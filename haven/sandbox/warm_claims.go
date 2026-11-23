@@ -90,6 +90,13 @@ func (wc *WarmClaims) fault(point string) error {
 	return nil
 }
 
+// dispatch runs one warm claim in a deduplicated worker. A previous run of
+// this same operation may have armed a direct policy retirement and crashed
+// mid-teardown, and a pending direct_policy cleanup blocks activation
+// (VerifyActivation refuses the VM), so the retirement debt is settled first
+// and exclusively. Only an operation without pending retirement proceeds to
+// the claim state machine; the startup/periodic reconcile routes enforce the
+// same order.
 func (wc *WarmClaims) dispatch(id string) {
 	if wc.store.Reviewed {
 		return
@@ -128,6 +135,8 @@ func (wc *WarmClaims) runResourceLink(parent, role string) (machine.ResourceLink
 }
 
 func (wc *WarmClaims) runResource(link machine.ResourceLink) error {
+	// Linked child operations follow the dispatch rule: settle a pending
+	// direct policy retirement before resuming the child workflow.
 	if handled, err := wc.directPolicies.ResumePendingRetirement(wc.ctx, link.ChildID); handled || err != nil {
 		return err
 	}
