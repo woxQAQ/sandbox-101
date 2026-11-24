@@ -119,9 +119,9 @@ func (f *Forks) fault(point string) error {
 	return nil
 }
 
-// replayExisting looks up the idempotent replay of key and resumes worker
-// custody for a non-terminal match.
-func (f *Forks) replayExisting(ctx context.Context, principal authorization.Principal, key string, credentials operation.CommandCredentials) (operation.State, bool, error) {
+// resumeIfAccepted returns the operation matching the retry and schedules
+// unfinished work for resumption when automatic recovery is enabled.
+func (f *Forks) resumeIfAccepted(ctx context.Context, principal authorization.Principal, key string, credentials operation.CommandCredentials) (operation.State, bool, error) {
 	accepted, found, err := f.identity.Existing(ctx, principal, key, credentials)
 	if found && err == nil && !operation.Terminal(accepted.Status) {
 		f.dispatch(accepted.ID)

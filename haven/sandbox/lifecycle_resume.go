@@ -30,7 +30,7 @@ func (l *Lifecycle) AdmitResume(ctx context.Context, principal authorization.Pri
 	releaseKey := l.tenantIdempotencyLocks.Lock(principal.TenantID, key)
 	defer releaseKey()
 	mac := l.identity.CommandMAC(principal, command)
-	if operation, found, err := l.replayExisting(ctx, principal, key, operation.CommandCredentials{
+	if operation, found, err := l.resumeIfAccepted(ctx, principal, key, operation.CommandCredentials{
 		MAC:     mac,
 		Secrets: credentials,
 	}); found || err != nil {
@@ -110,12 +110,12 @@ func (l *Lifecycle) AdmitResume(ctx context.Context, principal authorization.Pri
 		Key:        parent.ID + ":clone",
 		SnapshotID: sandboxRecord.SnapshotID,
 	}
-	frozen := machine.FreezeProvisionRequest(request, nil)
+	operationRequest := machine.NewProvisionOperationRequest(request, nil)
 	child, err := l.provisioning.Admit(ctx, ProvisionAdmission{
 		Request: supply.ProvisionRequest{
-			TenantID: sandboxRecord.TenantID,
-			Key:      request.Key,
-			Frozen:   frozen,
+			TenantID:         sandboxRecord.TenantID,
+			Key:              request.Key,
+			OperationRequest: operationRequest,
 			Template: supply.TemplateRecord{
 				ID:       prior.Input.TemplateID,
 				TenantID: sandboxRecord.TenantID,

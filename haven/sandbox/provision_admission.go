@@ -28,11 +28,11 @@ func (p *ResourceCoordinator) AdmitCold(ctx context.Context, request machine.Fre
 	if request.Key == "" || len(request.Key) > 256 || request.TenantID == "" || request.TemplateID == "" {
 		return empty, fmt.Errorf("%w: tenant, template and a key of 1..256 bytes are required", errs.ErrInvalid)
 	}
-	frozen := machine.FreezeProvisionRequest(request, nil)
+	operationRequest := machine.NewProvisionOperationRequest(request, nil)
 	if cached, found, err := operation.New(p.store.Database).LookupForReplay(ctx, operation.Scope{
 		Kind: "tenant",
 		ID:   request.TenantID,
-	}, request.Key, frozen); found || err != nil {
+	}, request.Key, operationRequest); found || err != nil {
 		if found && err == nil && !operation.Terminal(cached.Status) {
 			p.dispatch(cached.ID)
 		}
@@ -57,11 +57,11 @@ func (p *ResourceCoordinator) AdmitCold(ctx context.Context, request machine.Fre
 	}
 	return p.Admit(ctx, ProvisionAdmission{
 		Request: supply.ProvisionRequest{
-			TenantID: request.TenantID,
-			Key:      request.Key,
-			Frozen:   frozen,
-			Template: selected,
-			Image:    manifest,
+			TenantID:         request.TenantID,
+			Key:              request.Key,
+			OperationRequest: operationRequest,
+			Template:         selected,
+			Image:            manifest,
 		},
 	})
 }
@@ -71,11 +71,11 @@ func (p *ResourceCoordinator) AdmitClone(ctx context.Context, request machine.Cl
 	if request.TenantID == "" || request.Key == "" || len(request.Key) > 256 || !loom.ValidResourceID(request.SnapshotID, "snap-") {
 		return empty, fmt.Errorf("%w: clone requires tenant, snapshot and key", errs.ErrInvalid)
 	}
-	frozen := machine.FreezeProvisionRequest(request, nil)
+	operationRequest := machine.NewProvisionOperationRequest(request, nil)
 	if cached, found, err := operation.New(p.store.Database).LookupForReplay(ctx, operation.Scope{
 		Kind: "tenant",
 		ID:   request.TenantID,
-	}, request.Key, frozen); found || err != nil {
+	}, request.Key, operationRequest); found || err != nil {
 		if found && err == nil && !operation.Terminal(cached.Status) {
 			p.dispatch(cached.ID)
 		}
@@ -111,9 +111,9 @@ func (p *ResourceCoordinator) AdmitClone(ctx context.Context, request machine.Cl
 	}
 	return p.Admit(ctx, ProvisionAdmission{
 		Request: supply.ProvisionRequest{
-			TenantID: request.TenantID,
-			Key:      request.Key,
-			Frozen:   frozen,
+			TenantID:         request.TenantID,
+			Key:              request.Key,
+			OperationRequest: operationRequest,
 			Template: supply.TemplateRecord{
 				TenantID: request.TenantID,
 				Config:   config,
@@ -156,7 +156,7 @@ func (p *ResourceCoordinator) Admit(ctx context.Context, admission ProvisionAdmi
 	if cached, found, err := operation.NewInTx(tx).LookupForReplay(ctx, operation.Scope{
 		Kind: "tenant",
 		ID:   tenantID,
-	}, key, request.Frozen); found || err != nil {
+	}, key, request.OperationRequest); found || err != nil {
 		if claim != nil && found && err == nil && !operation.Terminal(cached.Status) {
 			p.registry.SetOperationSecrets(cached.ID, claim.Secrets)
 		}

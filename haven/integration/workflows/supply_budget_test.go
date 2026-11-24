@@ -46,14 +46,14 @@ func TestHavenSupplySlotBudgets(t *testing.T) {
 				Key:        "supply",
 				TemplateID: "cold",
 			}
-			frozen := machine.FreezeProvisionRequest(request, nil)
+			operationRequest := machine.NewProvisionOperationRequest(request, nil)
 			operation, err := service.Provisioning.Admit(ctx, sandbox.ProvisionAdmission{
 				Request: supply.ProvisionRequest{
-					TenantID: "tenant",
-					Key:      request.Key,
-					Frozen:   frozen,
-					Template: template,
-					Image:    imageManifest,
+					TenantID:         "tenant",
+					Key:              request.Key,
+					OperationRequest: operationRequest,
+					Template:         template,
+					Image:            imageManifest,
 				},
 				Target: &sandbox.ProvisionTarget{
 					Budget: &budget,

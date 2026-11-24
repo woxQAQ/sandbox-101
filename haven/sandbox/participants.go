@@ -239,7 +239,7 @@ func (ProvisionTxParticipant) FailActivation(ctx context.Context, tx *sql.Tx, id
 func (p *ResourceCoordinator) AdmitIn(ctx context.Context, tx *sql.Tx, admission ProvisionAdmission, free int64) (operation.State, error) {
 	var empty operation.State
 	request := admission.Request
-	tenantID, frozen := request.TenantID, request.Frozen
+	tenantID := request.TenantID
 	selected, manifest, restore := request.Template, request.Image, request.Restore
 	claim, target := admission.Claim, admission.Target
 	if err := p.verifyProvisionSources(ctx, tx, admission); err != nil {
@@ -293,7 +293,7 @@ func (p *ResourceCoordinator) AdmitIn(ctx context.Context, tx *sql.Tx, admission
 		Child:     accepted,
 		Kind:      action,
 		Candidate: resource.VMID,
-		Request:   frozen,
+		Request:   request.OperationRequest,
 	}
 	input := machine.ResourceInput{
 		SlotBudget:    budget,
@@ -375,7 +375,7 @@ func (p *ResourceCoordinator) AdmitIn(ctx context.Context, tx *sql.Tx, admission
 		ScopeKind: "tenant",
 		ScopeID:   request.TenantID,
 		Key:       request.Key,
-		Request:   frozen,
+		Request:   request.OperationRequest,
 		Status:    accepted.Status,
 		Result:    accepted.Result,
 	}); err != nil {

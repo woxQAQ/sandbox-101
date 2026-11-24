@@ -23,7 +23,7 @@ func (l *Lifecycle) AdmitRollback(ctx context.Context, principal authorization.P
 	releaseKey := l.tenantIdempotencyLocks.Lock(principal.TenantID, key)
 	defer releaseKey()
 	mac := l.identity.CommandMAC(principal, command)
-	if accepted, found, err := l.replayExisting(ctx, principal, key, operation.CommandCredentials{
+	if accepted, found, err := l.resumeIfAccepted(ctx, principal, key, operation.CommandCredentials{
 		MAC: mac,
 	}); found || err != nil {
 		return accepted, err

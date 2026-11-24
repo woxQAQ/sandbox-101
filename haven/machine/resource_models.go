@@ -250,8 +250,8 @@ type provisionRequest interface {
 	operationRequest() operation.Request
 }
 
-// FreezeProvisionRequest binds the original resource parameters and optional tenant command.
-func FreezeProvisionRequest[T provisionRequest](request T, claim *operation.Intent) operation.Request {
+// NewProvisionOperationRequest binds the original resource parameters and optional tenant command.
+func NewProvisionOperationRequest[T provisionRequest](request T, claim *operation.Intent) operation.Request {
 	r := request.operationRequest()
 	r.Command = claim
 	return r

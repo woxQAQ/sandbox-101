@@ -129,9 +129,9 @@ func (l *Lifecycle) fault(point string) error {
 	return nil
 }
 
-// replayExisting looks up the idempotent replay of key and resumes worker
-// custody for a non-terminal match.
-func (l *Lifecycle) replayExisting(ctx context.Context, principal authorization.Principal, key string, credentials operation.CommandCredentials) (operation.State, bool, error) {
+// resumeIfAccepted returns the operation matching the retry and schedules
+// unfinished work for resumption when automatic recovery is enabled.
+func (l *Lifecycle) resumeIfAccepted(ctx context.Context, principal authorization.Principal, key string, credentials operation.CommandCredentials) (operation.State, bool, error) {
 	accepted, found, err := l.identity.Existing(ctx, principal, key, credentials)
 	if found && err == nil && !operation.Terminal(accepted.Status) {
 		l.dispatch(accepted.ID)

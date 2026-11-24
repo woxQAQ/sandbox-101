@@ -108,9 +108,9 @@ func (sb *Sandboxes) fault(point string) error {
 	return nil
 }
 
-// replayExisting looks up the idempotent replay of key and resumes worker
-// custody for a non-terminal match.
-func (sb *Sandboxes) replayExisting(ctx context.Context, principal authorization.Principal, key string, credentials operation.CommandCredentials) (operation.State, bool, error) {
+// resumeIfAccepted returns the operation matching the retry and schedules
+// unfinished work for resumption when automatic recovery is enabled.
+func (sb *Sandboxes) resumeIfAccepted(ctx context.Context, principal authorization.Principal, key string, credentials operation.CommandCredentials) (operation.State, bool, error) {
 	accepted, found, err := sb.identity.Existing(ctx, principal, key, credentials)
 	if found && err == nil && !operation.Terminal(accepted.Status) {
 		sb.dispatch(accepted.ID)

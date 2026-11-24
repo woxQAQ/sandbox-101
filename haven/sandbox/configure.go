@@ -40,7 +40,7 @@ func (sb *Sandboxes) AdmitConfigure(ctx context.Context, principal authorization
 		MAC:     mac,
 		Secrets: secrets,
 	}
-	if accepted, found, err := sb.replayExisting(ctx, principal, key, retry); found || err != nil {
+	if accepted, found, err := sb.resumeIfAccepted(ctx, principal, key, retry); found || err != nil {
 		return accepted, err
 	}
 	unlock := sb.sandboxConfigLocks.Lock(command.SandboxID)

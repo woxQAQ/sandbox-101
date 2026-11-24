@@ -151,7 +151,7 @@ func (s *Supply) AdmitTemplate(ctx context.Context, principal authorization.Prin
 	unlock := s.tenantIdempotencyLocks.Lock(principal.TenantID, key)
 	defer unlock()
 	mac := s.commands.CommandMAC(principal, command)
-	if accepted, found, err := s.replayExisting(ctx, principal, key, mac); found || err != nil {
+	if accepted, found, err := s.resumeIfAccepted(ctx, principal, key, mac); found || err != nil {
 		return accepted, err
 	}
 	spec := *command.Template
@@ -265,13 +265,13 @@ func (s *Supply) AdmitTemplate(ctx context.Context, principal authorization.Prin
 		Key:        parent.ID + ":cold",
 		TemplateID: spec.ID,
 	}
-	frozen := machine.FreezeProvisionRequest(request, nil)
+	operationRequest := machine.NewProvisionOperationRequest(request, nil)
 	child, err := s.provisioning.AdmitBare(ctx, ProvisionRequest{
-		TenantID: spec.TenantID,
-		Key:      request.Key,
-		Frozen:   frozen,
-		Template: input.Template,
-		Image:    manifest,
+		TenantID:         spec.TenantID,
+		Key:              request.Key,
+		OperationRequest: operationRequest,
+		Template:         input.Template,
+		Image:            manifest,
 	}, BareTarget{
 		NewSandboxID: input.SandboxID,
 		Budget: &quota.SlotBudget{

@@ -172,7 +172,7 @@ func (wc *WarmClaims) runWarmClaim(step WarmClaimStep) (runErr error) {
 			Key:        step.OperationID + ":fallback",
 			SnapshotID: template.SnapshotID,
 		}
-		frozen := machine.FreezeProvisionRequest(request, nil)
+		operationRequest := machine.NewProvisionOperationRequest(request, nil)
 		parent := &WarmClaimAdmission{
 			ParentID: step.OperationID,
 			Input:    step.Input,
@@ -182,12 +182,12 @@ func (wc *WarmClaims) runWarmClaim(step WarmClaimStep) (runErr error) {
 		identity.ProvisionSource = "golden"
 		if _, err = wc.provisioning.Admit(wc.ctx, ProvisionAdmission{
 			Request: supply.ProvisionRequest{
-				TenantID: template.TenantID,
-				Key:      request.Key,
-				Frozen:   frozen,
-				Template: template,
-				Image:    manifest,
-				Restore:  &source,
+				TenantID:         template.TenantID,
+				Key:              request.Key,
+				OperationRequest: operationRequest,
+				Template:         template,
+				Image:            manifest,
+				Restore:          &source,
 			},
 			Target: &ProvisionTarget{
 				Identity:      &identity,

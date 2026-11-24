@@ -26,8 +26,15 @@ type ClaimAdmission struct {
 
 // AdmitClaim accepts one tenant claim and returns the operation responsible for delivery.
 // A matching retry resumes the original operation, including while the node is draining.
+//
+// New claims verify template and image materials before attempting warm delivery
+// or submitting a provision request.
 func (sb *Sandboxes) AdmitClaim(ctx context.Context, principal authorization.Principal, key string, command operation.Intent) (operation.State, error) {
 	var empty operation.State
+	// Claim produces guest-side effects, so a daemon without a real guest
+	// runtime cannot admit. The principal must be tenant-scoped: a credential
+	// already bound to a sandbox may not claim new ones. The intent shape and
+	// the 1..256 byte idempotency key are fixed parts of the operation contract.
 	if sb.guest == nil {
 		return empty, fmt.Errorf("%w: claim requires guest effects", errs.ErrInvalid)
 	}
@@ -41,6 +48,9 @@ func (sb *Sandboxes) AdmitClaim(ctx context.Context, principal authorization.Pri
 		return empty, fmt.Errorf("%w: claim requires a key of 1..256 bytes", errs.ErrInvalid)
 	}
 	// Validate settings before taking the per-key guard. Only redacted values may be frozen.
+	// The MAC binds caller and original command (including host secret values) so
+	// that a retry proves it carries the same command, not merely the same key.
+	// Both are computed outside the critical section to keep it short.
 	prepared, err := sb.admissionPolicy.PrepareCommand(command)
 	if err != nil {
 		return empty, err
@@ -51,17 +61,21 @@ func (sb *Sandboxes) AdmitClaim(ctx context.Context, principal authorization.Pri
 	}
 	unlock := sb.tenantIdempotencyLocks.Lock(principal.TenantID, key)
 	defer unlock()
-	if operation, found, err := sb.replayExisting(ctx, principal, key, operation.CommandCredentials{
+	// Handle retries before checking drain so accepted work can finish.
+	if operation, found, err := sb.resumeIfAccepted(ctx, principal, key, operation.CommandCredentials{
 		MAC:     admission.MAC,
 		Secrets: prepared.Secrets,
 	}); found || err != nil {
 		return operation, err
 	}
-	// Drain closes new admissions after the replay check.
+	// Drain closes admission for new claims.
 	if sb.availability.IsDraining() {
 		return empty, fmt.Errorf("%w: node is draining", errs.ErrExhausted)
 	}
 	// Verify the owned template and its local image before reserving resources.
+	// The layers run from declaration to physical material: tenant ownership,
+	// static config shape, this host's backend capacity, then the on-disk image
+	// files matching the manifest digest.
 	template, err := supply.NewTemplateCatalog(sb.store.Database).Owned(ctx, principal.TenantID, command.TemplateID)
 	if err != nil {
 		return empty, err
@@ -79,7 +93,7 @@ func (sb *Sandboxes) AdmitClaim(ctx context.Context, principal authorization.Pri
 	if err = image.VerifyFiles(manifest, filepath.Join(sb.store.Directory, "images", manifest.Digest[7:])); err != nil {
 		return empty, err
 	}
-	// Prefer a ready warm VM from this snapshot. Otherwise freeze the clone or fresh request.
+	// Prefer a ready warm VM from this snapshot. Otherwise prepare a clone or fresh request.
 	request := supply.ProvisionRequest{
 		TenantID: principal.TenantID,
 		Key:      key,
@@ -87,6 +101,9 @@ func (sb *Sandboxes) AdmitClaim(ctx context.Context, principal authorization.Pri
 		Image:    manifest,
 	}
 	if template.SnapshotID != "" {
+		// The restore source is a frozen historical proof, not current state.
+		// The template config must still equal the config frozen into the
+		// snapshot, and the snapshot files themselves must verify on disk.
 		verifiedSource, err := sb.snapshotProofs.LoadSnapshotSourceForRestore(ctx, sb.store.Database, principal.TenantID, template.SnapshotID)
 		if err != nil {
 			return empty, err
@@ -107,18 +124,19 @@ func (sb *Sandboxes) AdmitClaim(ctx context.Context, principal authorization.Pri
 			return warm, err
 		}
 		request.Restore = &verifiedSource
-		request.Frozen = machine.FreezeProvisionRequest(machine.CloneRequest{
+		request.OperationRequest = machine.NewProvisionOperationRequest(machine.CloneRequest{
 			TenantID:   principal.TenantID,
 			Key:        key,
 			SnapshotID: template.SnapshotID,
 		}, &admission.Command)
 	} else {
-		request.Frozen = machine.FreezeProvisionRequest(machine.FreshRequest{
+		request.OperationRequest = machine.NewProvisionOperationRequest(machine.FreshRequest{
 			TenantID:   principal.TenantID,
 			Key:        key,
 			TemplateID: template.ID,
 		}, &admission.Command)
 	}
+	// Provisioning admits the selected request together with the tenant claim.
 	return sb.provisioning.Admit(ctx, ProvisionAdmission{
 		Request: request,
 		Claim:   &admission,

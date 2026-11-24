@@ -51,7 +51,7 @@ func (f *Forks) AdmitFork(ctx context.Context, principal authorization.Principal
 		return empty, err
 	}
 	mac := f.identity.CommandMAC(principal, command)
-	if acceptedOperation, found, err := f.replayExisting(ctx, principal, key, operation.CommandCredentials{
+	if acceptedOperation, found, err := f.resumeIfAccepted(ctx, principal, key, operation.CommandCredentials{
 		MAC:     mac,
 		Secrets: secrets,
 	}); found || err != nil {

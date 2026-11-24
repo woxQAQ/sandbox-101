@@ -158,7 +158,7 @@ func (s *Supply) AdmitRefill(ctx context.Context, principal authorization.Princi
 	unlock := s.tenantIdempotencyLocks.Lock(principal.TenantID, key)
 	defer unlock()
 	mac := s.commands.CommandMAC(principal, command)
-	if accepted, found, err := s.replayExisting(ctx, principal, key, mac); found || err != nil {
+	if accepted, found, err := s.resumeIfAccepted(ctx, principal, key, mac); found || err != nil {
 		return accepted, err
 	}
 	draining := s.availability.IsDraining()
@@ -231,14 +231,14 @@ func (s *Supply) AdmitRefill(ctx context.Context, principal authorization.Princi
 		Key:        parent.ID + ":clone",
 		SnapshotID: selected.SnapshotID,
 	}
-	frozen := machine.FreezeProvisionRequest(request, nil)
+	operationRequest := machine.NewProvisionOperationRequest(request, nil)
 	child, err := s.provisioning.AdmitBare(ctx, ProvisionRequest{
-		TenantID: selected.TenantID,
-		Key:      request.Key,
-		Frozen:   frozen,
-		Template: selected,
-		Image:    manifest,
-		Restore:  &source,
+		TenantID:         selected.TenantID,
+		Key:              request.Key,
+		OperationRequest: operationRequest,
+		Template:         selected,
+		Image:            manifest,
+		Restore:          &source,
 	}, BareTarget{
 		NewSandboxID: input.SandboxID,
 		Budget: &quota.SlotBudget{

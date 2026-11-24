@@ -26,11 +26,11 @@ func (p *ResourceCoordinator) AdmitRestoreWithParent(ctx context.Context, reques
 	if request.TenantID == "" || request.SandboxID == "" || request.Key == "" || len(request.Key) > 256 || !loom.ValidResourceID(request.SnapshotID, "snap-") || !loom.ValidResourceID(request.ExpectedInstance, "run-") || !loom.ValidResourceID(request.StopOperationID, "op-") {
 		return empty, fmt.Errorf("%w: restore requires scoped snapshot, stopped instance, stop proof and key", errs.ErrInvalid)
 	}
-	frozen := machine.FreezeProvisionRequest(request, nil)
+	operationRequest := machine.NewProvisionOperationRequest(request, nil)
 	if cached, found, err := operation.New(p.store.Database).LookupForReplay(ctx, operation.Scope{
 		Kind: "tenant",
 		ID:   request.TenantID,
-	}, request.Key, frozen); found || err != nil {
+	}, request.Key, operationRequest); found || err != nil {
 		if found && err == nil && !operation.Terminal(cached.Status) {
 			p.dispatch(cached.ID)
 		}
@@ -70,7 +70,7 @@ func (p *ResourceCoordinator) AdmitRestoreWithParent(ctx context.Context, reques
 	if cached, found, err := operation.NewInTx(tx).LookupForReplay(ctx, operation.Scope{
 		Kind: "tenant",
 		ID:   request.TenantID,
-	}, request.Key, frozen); found || err != nil {
+	}, request.Key, operationRequest); found || err != nil {
 		if found && err == nil && !operation.Terminal(cached.Status) {
 			p.dispatch(cached.ID)
 		}
@@ -216,7 +216,7 @@ func (p *ResourceCoordinator) AdmitRestoreWithParent(ctx context.Context, reques
 		Child:     accepted,
 		Kind:      "restore",
 		Candidate: resource.VMID,
-		Request:   frozen,
+		Request:   operationRequest,
 	}); err != nil {
 		return empty, err
 	}
@@ -233,7 +233,7 @@ func (p *ResourceCoordinator) AdmitRestoreWithParent(ctx context.Context, reques
 		ScopeKind: "tenant",
 		ScopeID:   request.TenantID,
 		Key:       request.Key,
-		Request:   frozen,
+		Request:   operationRequest,
 		Status:    "pending",
 		Result:    accepted.Result,
 	}); err != nil {

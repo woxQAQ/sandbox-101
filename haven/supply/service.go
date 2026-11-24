@@ -125,9 +125,9 @@ func (s *Supply) fault(point string) error {
 	return nil
 }
 
-// replayExisting looks up the idempotent replay of key and resumes worker
-// custody for a non-terminal match.
-func (s *Supply) replayExisting(ctx context.Context, principal authorization.Principal, key, mac string) (operation.State, bool, error) {
+// resumeIfAccepted returns the operation matching the retry and schedules
+// unfinished work for resumption when automatic recovery is enabled.
+func (s *Supply) resumeIfAccepted(ctx context.Context, principal authorization.Principal, key, mac string) (operation.State, bool, error) {
 	accepted, found, err := s.commands.Existing(ctx, principal, key, operation.CommandCredentials{
 		MAC: mac,
 	})

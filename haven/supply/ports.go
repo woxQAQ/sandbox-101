@@ -20,12 +20,12 @@ type BareTarget struct {
 // ProvisionRequest carries the accepted parameters and their preflight materials.
 // Restore identifies the retained source of a clone allocation.
 type ProvisionRequest struct {
-	TenantID string
-	Key      string
-	Frozen   operation.Request
-	Template TemplateRecord
-	Image    host.ImageManifest
-	Restore  *machine.SnapshotSource
+	TenantID         string
+	Key              string
+	OperationRequest operation.Request
+	Template         TemplateRecord
+	Image            host.ImageManifest
+	Restore          *machine.SnapshotSource
 }
 
 // BareProvisioner retains the shared admission transaction and VM guard domain.

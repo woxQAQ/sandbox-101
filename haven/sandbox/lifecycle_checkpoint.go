@@ -131,7 +131,7 @@ func (l *Lifecycle) AdmitCheckpointDelete(ctx context.Context, principal authori
 	unlock := l.tenantIdempotencyLocks.Lock(principal.TenantID, key)
 	defer unlock()
 	mac := l.identity.CommandMAC(principal, command)
-	if cached, found, err := l.replayExisting(ctx, principal, key, operation.CommandCredentials{
+	if cached, found, err := l.resumeIfAccepted(ctx, principal, key, operation.CommandCredentials{
 		MAC: mac,
 	}); found || err != nil {
 		return cached, err

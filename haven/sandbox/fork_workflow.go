@@ -207,15 +207,15 @@ func (f *Forks) allocateFork(step *ForkStep) error {
 		}
 		command := step.Input.Command
 		command.Action, command.SandboxID, command.CheckpointID, command.Count = "fork_branch", target.ID, "", 0
-		frozen := machine.FreezeProvisionRequest(request, &command)
+		operationRequest := machine.NewProvisionOperationRequest(request, &command)
 		child, err := f.provisioning.AdmitIn(f.ctx, tx, ProvisionAdmission{
 			Request: supply.ProvisionRequest{
-				TenantID: request.TenantID,
-				Key:      request.Key,
-				Frozen:   frozen,
-				Template: step.Input.Template,
-				Image:    manifest,
-				Restore:  &source,
+				TenantID:         request.TenantID,
+				Key:              request.Key,
+				OperationRequest: operationRequest,
+				Template:         step.Input.Template,
+				Image:            manifest,
+				Restore:          &source,
 			},
 			Target: &ProvisionTarget{
 				Sandbox:       target,
