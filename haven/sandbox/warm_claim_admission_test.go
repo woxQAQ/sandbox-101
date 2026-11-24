@@ -4,8 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"fmt"
 	"reflect"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -119,87 +119,77 @@ func TestConcurrentClaimsConsumeReadySlotOnce(t *testing.T) {
 	}
 }
 
-func TestWarmClaimRollsBackWhenSlotSelectionFails(t *testing.T) {
+func TestWarmClaimRollsBackBeforeCommit(t *testing.T) {
 	testutil.ParallelLifecycle(t)
-	for _, scenario := range []struct {
-		name      string
-		rejection string
-	}{
-		{"ignore", "IGNORE"},
-		{"abort", "ABORT,'pool-write-refused'"},
-	} {
-		t.Run(scenario.name, func(t *testing.T) {
-			service, runtime, _ := testapp.GoldenSupplyFixture(t, 1)
-			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-			defer cancel()
-			principal := authorization.Principal{
-				TenantID: "tenant",
-			}
-			refill, err := service.CommandAdmission.Execute(ctx, principal, "refill", operation.Intent{
-				Action:     "refill",
-				TemplateID: "golden",
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			db := service.State.Database()
-			original, status, err := supply.LoadPoolReservation(ctx, db, refill.ID)
-			if err != nil || status != "ready" {
-				t.Fatalf("refill reservation status = %q, want ready: %v", status, err)
-			}
-			usageBefore, err := quota.TenantUsage(ctx, db, principal.TenantID)
-			if err != nil {
-				t.Fatal(err)
-			}
-			launches := runtime.Count("launch")
-			trigger := fmt.Sprintf("CREATE TRIGGER reject_pool_selection BEFORE UPDATE OF status ON pool_slots WHEN NEW.status='selected' BEGIN SELECT RAISE(%s); END", scenario.rejection)
-			if _, err = db.ExecContext(ctx, trigger); err != nil {
-				t.Fatal(err)
-			}
-			command := operation.Intent{
-				Action:     "claim",
-				TemplateID: "golden",
-				Policy: egress.Policy{
-					Mode: "none",
-				},
-			}
-			if _, err = service.CommandAdmission.Execute(ctx, principal, "claim", command); err == nil {
-				t.Fatal("claim accepted without acquiring the selected pool reservation")
-			}
-			retained, status, err := supply.LoadPoolReservation(ctx, db, refill.ID)
-			if err != nil || status != "ready" || !reflect.DeepEqual(retained, original) {
-				t.Fatal("failed selection changed the original ready reservation", err)
-			}
-			if id, err := operation.New(db).OperationIDByTenantKey(ctx, principal.TenantID, "claim"); !errors.Is(err, sql.ErrNoRows) {
-				t.Fatalf("operation for failed claim = %q, want no row: %v", id, err)
-			}
-			warmRefs, err := quota.CountResourceReference(ctx, db, quota.ResourceReference{
-				Kind:       "vm",
-				ID:         refill.Result.VMID,
-				HolderKind: "warm",
-				HolderID:   refill.ID,
-			})
-			if err != nil || warmRefs != 1 {
-				t.Fatalf("refill %s holds %d warm references to VM %s, want 1: %v", refill.ID, warmRefs, refill.Result.VMID, err)
-			}
-			usageAfter, err := quota.TenantUsage(ctx, db, principal.TenantID)
-			if err != nil || usageAfter != usageBefore {
-				t.Fatalf("tenant usage after failed claim = %+v, want %+v: %v", usageAfter, usageBefore, err)
-			}
-			if runtime.Count("launch") != launches {
-				t.Fatal("failed selection launched a replacement VM")
-			}
-			if _, err = db.ExecContext(ctx, "DROP TRIGGER reject_pool_selection"); err != nil {
-				t.Fatal(err)
-			}
-			claimed, err := service.CommandAdmission.Execute(ctx, principal, "claim", command)
-			if err != nil || claimed.Result.VMID != refill.Result.VMID || runtime.Count("launch") != launches {
-				t.Fatal("retry did not reuse the original warm resource", claimed, err)
-			}
-			ready, err := service.Dataplane.AdmitData(ctx, principal, claimed.Result.SandboxID)
-			if err != nil || ready.State != "running" || ready.VMID != refill.Result.VMID {
-				t.Fatal("retried claim did not complete activation", ready, err)
-			}
-		})
+	interrupted := errors.New("warm claim interrupted before commit")
+	var injected atomic.Bool
+	service, runtime, _ := testapp.GoldenSupplyFixtureWithFault(t, 1, func(point string) error {
+		if point == "warm_claim_admission_before_commit" && injected.CompareAndSwap(false, true) {
+			return interrupted
+		}
+		return nil
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	principal := authorization.Principal{
+		TenantID: "tenant",
+	}
+	refill, err := service.CommandAdmission.Execute(ctx, principal, "refill", operation.Intent{
+		Action:     "refill",
+		TemplateID: "golden",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	db := service.State.Database()
+	original, status, err := supply.LoadPoolReservation(ctx, db, refill.ID)
+	if err != nil || status != "ready" {
+		t.Fatalf("refill reservation status = %q, want ready: %v", status, err)
+	}
+	usageBefore, err := quota.TenantUsage(ctx, db, principal.TenantID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	launches := runtime.Count("launch")
+	command := operation.Intent{
+		Action:     "claim",
+		TemplateID: "golden",
+		Policy: egress.Policy{
+			Mode: "none",
+		},
+	}
+	if _, err = service.CommandAdmission.Execute(ctx, principal, "claim", command); !errors.Is(err, interrupted) {
+		t.Fatalf("claim error = %v, want %v", err, interrupted)
+	}
+	retained, status, err := supply.LoadPoolReservation(ctx, db, refill.ID)
+	if err != nil || status != "ready" || !reflect.DeepEqual(retained, original) {
+		t.Fatal("failed admission changed the original ready reservation", err)
+	}
+	if id, err := operation.New(db).OperationIDByTenantKey(ctx, principal.TenantID, "claim"); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("operation for failed claim = %q, want no row: %v", id, err)
+	}
+	warmRefs, err := quota.CountResourceReference(ctx, db, quota.ResourceReference{
+		Kind:       "vm",
+		ID:         refill.Result.VMID,
+		HolderKind: "warm",
+		HolderID:   refill.ID,
+	})
+	if err != nil || warmRefs != 1 {
+		t.Fatalf("refill %s holds %d warm references to VM %s, want 1: %v", refill.ID, warmRefs, refill.Result.VMID, err)
+	}
+	usageAfter, err := quota.TenantUsage(ctx, db, principal.TenantID)
+	if err != nil || usageAfter != usageBefore {
+		t.Fatalf("tenant usage after failed claim = %+v, want %+v: %v", usageAfter, usageBefore, err)
+	}
+	if runtime.Count("launch") != launches {
+		t.Fatal("failed admission launched a replacement VM")
+	}
+	claimed, err := service.CommandAdmission.Execute(ctx, principal, "claim", command)
+	if err != nil || claimed.Result.VMID != refill.Result.VMID || runtime.Count("launch") != launches {
+		t.Fatal("retry did not reuse the original warm resource", claimed, err)
+	}
+	ready, err := service.Dataplane.AdmitData(ctx, principal, claimed.Result.SandboxID)
+	if err != nil || ready.State != "running" || ready.VMID != refill.Result.VMID {
+		t.Fatal("retried claim did not complete activation", ready, err)
 	}
 }
