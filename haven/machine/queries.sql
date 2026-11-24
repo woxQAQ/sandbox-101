@@ -134,7 +134,7 @@ SELECT COUNT(*) FROM vm_memory_backings WHERE deleted_at IS NULL AND path=? AND 
 -- name: ListBackingPaths :many
 SELECT path FROM vm_memory_backings WHERE deleted_at IS NULL ORDER BY path;
 
--- name: GetSnapshotPublication :one
+-- name: GetPublishedSnapshotRecordHash :one
 SELECT record_hash FROM snapshot_publications WHERE deleted_at IS NULL AND snapshot_id=? AND tenant_id=? AND capture_operation_id=?;
 
 -- name: CountSnapshotPublication :one
@@ -164,7 +164,7 @@ INSERT INTO snapshot_publications(snapshot_id,tenant_id,capture_operation_id,rec
 -- name: DeleteSnapshotPublication :execrows
 UPDATE snapshot_publications SET deleted_at=CURRENT_TIMESTAMP WHERE deleted_at IS NULL AND snapshot_id=? AND tenant_id=? AND capture_operation_id=? AND record_hash=?;
 
--- name: GetOwnedPublication :one
+-- name: GetTenantSnapshotWithOwner :one
 SELECT sqlc.embed(s),o.source_operation_id,o.source_kind
 FROM snapshots s JOIN snapshot_owners o ON o.snapshot_id=s.id WHERE s.deleted_at IS NULL AND s.id=? AND o.tenant_id=?;
 

@@ -35,11 +35,11 @@ func (proofs SnapshotProofs) ValidateResource(step ResourceStep) error {
 	return ValidateResourceStep(proofs.directory, step)
 }
 
-// LoadForRestore loads a publication and validates restore compatibility with
+// LoadForRestore verifies the tenant's published snapshot and its compatibility with
 // this host's backend, CPU and architecture.
 func (proofs SnapshotProofs) LoadForRestore(ctx context.Context, query store.DBTX, tenant, id string) (SnapshotSource, error) {
 	var source SnapshotSource
-	row, err := dbgen.New(query).GetOwnedPublication(ctx, dbgen.GetOwnedPublicationParams{
+	row, err := dbgen.New(query).GetTenantSnapshotWithOwner(ctx, dbgen.GetTenantSnapshotWithOwnerParams{
 		ID:       id,
 		TenantID: tenant,
 	})
@@ -60,11 +60,11 @@ func (proofs SnapshotProofs) LoadForRestore(ctx context.Context, query store.DBT
 		return source, err
 	}
 	if capture.State.Boundary == nil {
-		return source, fmt.Errorf("capture publication identity missing")
+		return source, fmt.Errorf("capture lacks snapshot directory identity")
 	}
 	source.CaptureOperation = row.SourceOperationID
 	source.CaptureHash = capture.Hash
-	source.Publication = capture.State.Boundary.Publication
+	source.SnapshotDirIdentity = capture.State.Boundary.SnapshotDirIdentity
 	if err = proofs.ValidateRestoreSource(source, tenant, capture); err != nil {
 		return source, err
 	}
@@ -72,11 +72,11 @@ func (proofs SnapshotProofs) LoadForRestore(ctx context.Context, query store.DBT
 }
 
 func (proofs SnapshotProofs) ValidateSnapshotPublication(source SnapshotSource, tenant string, capture CaptureStep) error {
-	publication := source.Snapshot
-	if capture.Hash != source.CaptureHash || capture.OperationID != source.CaptureOperation || capture.State.Boundary == nil || capture.State.Boundary.Publication != source.Publication {
-		return fmt.Errorf("restore publication history identity changed")
+	snapshot := source.Snapshot
+	if capture.Hash != source.CaptureHash || capture.OperationID != source.CaptureOperation || capture.State.Boundary == nil || capture.State.Boundary.SnapshotDirIdentity != source.SnapshotDirIdentity {
+		return fmt.Errorf("snapshot source differs from capture history")
 	}
-	if publication.TenantID != tenant || capture.Input.Request.TenantID != tenant || publication.OperationID != capture.OperationID {
+	if snapshot.TenantID != tenant || capture.Input.Request.TenantID != tenant || snapshot.OperationID != capture.OperationID {
 		return fmt.Errorf("snapshot publication tenant or operation differs from capture")
 	}
 	if capture.Status != "succeeded" || capture.State.Phase != "complete" || capture.State.ResumeRequired {
@@ -85,15 +85,15 @@ func (proofs SnapshotProofs) ValidateSnapshotPublication(source SnapshotSource, 
 	if !capture.State.Captured || !capture.State.Materialized || !capture.State.ArtifactsSynced {
 		return fmt.Errorf("snapshot capture lacks synchronized artifacts")
 	}
-	if publication.Manifest == nil || len(capture.State.Files) != 4 {
+	if snapshot.Manifest == nil || len(capture.State.Files) != 4 {
 		return fmt.Errorf("snapshot publication lacks manifest or capture files")
 	}
 	expected := capture.Input.Snapshot
-	expected.Manifest = publication.Manifest
-	if !reflect.DeepEqual(expected, publication) || !reflect.DeepEqual(capture.State.Files, publication.Manifest.Files) || publication.Dir != filepath.Join(proofs.directory, "snapshots", publication.ID) {
+	expected.Manifest = snapshot.Manifest
+	if !reflect.DeepEqual(expected, snapshot) || !reflect.DeepEqual(capture.State.Files, snapshot.Manifest.Files) || snapshot.Dir != filepath.Join(proofs.directory, "snapshots", snapshot.ID) {
 		return fmt.Errorf("restore snapshot differs from original capture")
 	}
-	manifest := publication.Manifest
+	manifest := snapshot.Manifest
 	if manifest.Format != 1 || manifest.Backend != capture.Input.Backend || manifest.CPU != capture.Input.CPU || manifest.Architecture != capture.Input.Architecture || manifest.MemoryMode != "CopyOnWrite" || manifest.PublicationMode != "IndependentInodes" || !reflect.DeepEqual(manifest.Config, capture.Input.Source.Input.Resource.Config) {
 		return fmt.Errorf("%w: restore backend/CPU/shape/publication mismatch", errs.ErrIncompatible)
 	}
@@ -118,10 +118,10 @@ func (proofs SnapshotProofs) ValidateRestoreSource(source SnapshotSource, tenant
 	return nil
 }
 
-// LoadForDelete loads a publication and validates the preconditions for its deletion.
+// LoadForDelete verifies the tenant's published snapshot before deletion.
 func (proofs SnapshotProofs) LoadForDelete(ctx context.Context, query store.DBTX, tenant, id string) (SnapshotSource, error) {
 	var source SnapshotSource
-	row, err := dbgen.New(query).GetOwnedPublication(ctx, dbgen.GetOwnedPublicationParams{
+	row, err := dbgen.New(query).GetTenantSnapshotWithOwner(ctx, dbgen.GetTenantSnapshotWithOwnerParams{
 		ID:       id,
 		TenantID: tenant,
 	})
@@ -140,6 +140,6 @@ func (proofs SnapshotProofs) LoadForDelete(ctx context.Context, query store.DBTX
 	}
 	source.CaptureOperation = row.SourceOperationID
 	source.CaptureHash = capture.Hash
-	source.Publication = capture.State.Boundary.Publication
+	source.SnapshotDirIdentity = capture.State.Boundary.SnapshotDirIdentity
 	return source, proofs.ValidateSnapshotPublication(source, tenant, capture)
 }

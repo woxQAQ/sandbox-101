@@ -242,7 +242,7 @@ func TestHavenForkBatchReopensFrozenTargets(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				child, err := operation.LoadPublication(ctx, service.State.Database(), group.State.Children[0])
+				child, err := operation.LoadTerminalView(ctx, service.State.Database(), group.State.Children[0])
 				if err != nil || child.Result.Sandbox == nil {
 					t.Fatal(child, err)
 				}
@@ -336,7 +336,7 @@ func TestHavenForkCompletionRejectsSQL(t *testing.T) {
 			if err = service.State.Database().QueryRowContext(ctx, "SELECT (SELECT COUNT(*) FROM snapshot_source_leases WHERE deleted_at IS NULL AND operation_id=? AND step_key='fork_group'),(SELECT COUNT(*) FROM operation_publications WHERE operation_id=?)", accepted.ID, accepted.ID).Scan(&leases, &publications); err != nil || leases != 1 || publications != 0 {
 				t.Fatal("failed completion retired parent custody or published a result", leases, publications, err)
 			}
-			before, err := operation.LoadPublication(ctx, service.State.Database(), group.State.Children[0])
+			before, err := operation.LoadTerminalView(ctx, service.State.Database(), group.State.Children[0])
 			if err != nil || before.Status != "succeeded" || before.Result.Sandbox == nil {
 				t.Fatal("child publication was not retained", before, err)
 			}
@@ -351,7 +351,7 @@ func TestHavenForkCompletionRejectsSQL(t *testing.T) {
 			if runtime.Count("launch") != launches || runtime.Count("clone") != clones || runtime.Count("capture") != captures {
 				t.Fatal("group replay repeated resource effects")
 			}
-			after, err := operation.LoadPublication(ctx, service.State.Database(), group.State.Children[0])
+			after, err := operation.LoadTerminalView(ctx, service.State.Database(), group.State.Children[0])
 			if err != nil || !reflect.DeepEqual(before, after) {
 				t.Fatal("group replay changed original branch delivery", after, err)
 			}

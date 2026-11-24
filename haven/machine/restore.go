@@ -172,7 +172,7 @@ func VerifyRestoreSourceFiles(source SnapshotSource) error {
 	if closeErr != nil {
 		return closeErr
 	}
-	if loom.IdentityOf(info) != source.Publication {
+	if loom.IdentityOf(info) != source.SnapshotDirIdentity {
 		return fmt.Errorf("restore source directory identity changed")
 	}
 	if err = loom.VerifyFiles(source.Snapshot.Dir, source.Snapshot.Manifest.Files); err != nil {

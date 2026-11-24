@@ -610,43 +610,6 @@ func (q *Queries) GetNetworkPolicy(ctx context.Context, vmID string) (GetNetwork
 	return i, err
 }
 
-const getOwnedPublication = `-- name: GetOwnedPublication :one
-SELECT s.deleted_at, s.id, s.active_id, s.source_vm_id, s.tenant_id, s.capture_operation_id, s.source_instance, s.directory, s.published, s.deleting, s.manifest_hash,o.source_operation_id,o.source_kind
-FROM snapshots s JOIN snapshot_owners o ON o.snapshot_id=s.id WHERE s.deleted_at IS NULL AND s.id=? AND o.tenant_id=?
-`
-
-type GetOwnedPublicationParams struct {
-	ID       string
-	TenantID string
-}
-
-type GetOwnedPublicationRow struct {
-	Snapshot          Snapshot
-	SourceOperationID string
-	SourceKind        string
-}
-
-func (q *Queries) GetOwnedPublication(ctx context.Context, arg GetOwnedPublicationParams) (GetOwnedPublicationRow, error) {
-	row := q.db.QueryRowContext(ctx, getOwnedPublication, arg.ID, arg.TenantID)
-	var i GetOwnedPublicationRow
-	err := row.Scan(
-		&i.Snapshot.DeletedAt,
-		&i.Snapshot.ID,
-		&i.Snapshot.ActiveID,
-		&i.Snapshot.SourceVmID,
-		&i.Snapshot.TenantID,
-		&i.Snapshot.CaptureOperationID,
-		&i.Snapshot.SourceInstance,
-		&i.Snapshot.Directory,
-		&i.Snapshot.Published,
-		&i.Snapshot.Deleting,
-		&i.Snapshot.ManifestHash,
-		&i.SourceOperationID,
-		&i.SourceKind,
-	)
-	return i, err
-}
-
 const getPublishedBody = `-- name: GetPublishedBody :one
 SELECT deleted_at, id, active_id, source_vm_id, tenant_id, capture_operation_id, source_instance, directory, published, deleting, manifest_hash FROM snapshots WHERE deleted_at IS NULL AND id=? AND published=1 AND deleting=? AND source_vm_id=?
 `
@@ -676,21 +639,58 @@ func (q *Queries) GetPublishedBody(ctx context.Context, arg GetPublishedBodyPara
 	return i, err
 }
 
-const getSnapshotPublication = `-- name: GetSnapshotPublication :one
+const getPublishedSnapshotRecordHash = `-- name: GetPublishedSnapshotRecordHash :one
 SELECT record_hash FROM snapshot_publications WHERE deleted_at IS NULL AND snapshot_id=? AND tenant_id=? AND capture_operation_id=?
 `
 
-type GetSnapshotPublicationParams struct {
+type GetPublishedSnapshotRecordHashParams struct {
 	SnapshotID         string
 	TenantID           string
 	CaptureOperationID string
 }
 
-func (q *Queries) GetSnapshotPublication(ctx context.Context, arg GetSnapshotPublicationParams) (string, error) {
-	row := q.db.QueryRowContext(ctx, getSnapshotPublication, arg.SnapshotID, arg.TenantID, arg.CaptureOperationID)
+func (q *Queries) GetPublishedSnapshotRecordHash(ctx context.Context, arg GetPublishedSnapshotRecordHashParams) (string, error) {
+	row := q.db.QueryRowContext(ctx, getPublishedSnapshotRecordHash, arg.SnapshotID, arg.TenantID, arg.CaptureOperationID)
 	var record_hash string
 	err := row.Scan(&record_hash)
 	return record_hash, err
+}
+
+const getTenantSnapshotWithOwner = `-- name: GetTenantSnapshotWithOwner :one
+SELECT s.deleted_at, s.id, s.active_id, s.source_vm_id, s.tenant_id, s.capture_operation_id, s.source_instance, s.directory, s.published, s.deleting, s.manifest_hash,o.source_operation_id,o.source_kind
+FROM snapshots s JOIN snapshot_owners o ON o.snapshot_id=s.id WHERE s.deleted_at IS NULL AND s.id=? AND o.tenant_id=?
+`
+
+type GetTenantSnapshotWithOwnerParams struct {
+	ID       string
+	TenantID string
+}
+
+type GetTenantSnapshotWithOwnerRow struct {
+	Snapshot          Snapshot
+	SourceOperationID string
+	SourceKind        string
+}
+
+func (q *Queries) GetTenantSnapshotWithOwner(ctx context.Context, arg GetTenantSnapshotWithOwnerParams) (GetTenantSnapshotWithOwnerRow, error) {
+	row := q.db.QueryRowContext(ctx, getTenantSnapshotWithOwner, arg.ID, arg.TenantID)
+	var i GetTenantSnapshotWithOwnerRow
+	err := row.Scan(
+		&i.Snapshot.DeletedAt,
+		&i.Snapshot.ID,
+		&i.Snapshot.ActiveID,
+		&i.Snapshot.SourceVmID,
+		&i.Snapshot.TenantID,
+		&i.Snapshot.CaptureOperationID,
+		&i.Snapshot.SourceInstance,
+		&i.Snapshot.Directory,
+		&i.Snapshot.Published,
+		&i.Snapshot.Deleting,
+		&i.Snapshot.ManifestHash,
+		&i.SourceOperationID,
+		&i.SourceKind,
+	)
+	return i, err
 }
 
 const getVersion = `-- name: GetVersion :one

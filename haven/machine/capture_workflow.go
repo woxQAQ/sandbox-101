@@ -67,9 +67,9 @@ func transitionCapture(ctx context.Context, tx *sql.Tx, step CaptureStep, next C
 			ParentDevice:      int64(b.Parent.Device),
 			ParentInode:       int64(b.Parent.Inode),
 			ParentMode:        int64(b.Parent.Mode),
-			PublicationDevice: int64(b.Publication.Device),
-			PublicationInode:  int64(b.Publication.Inode),
-			PublicationMode:   int64(b.Publication.Mode),
+			PublicationDevice: int64(b.SnapshotDirIdentity.Device),
+			PublicationInode:  int64(b.SnapshotDirIdentity.Inode),
+			PublicationMode:   int64(b.SnapshotDirIdentity.Mode),
 		})); err != nil {
 			return err
 		}
@@ -361,7 +361,7 @@ func (c *Captures) runCapture(step CaptureStep) (runErr error) {
 	stage := filepath.Join(boundary.Path, "publication")
 	final := step.Input.Snapshot.Dir
 	if info, err := os.Lstat(final); err == nil {
-		if !step.State.ArtifactsSynced || loom.IdentityOf(info) != boundary.Publication {
+		if !step.State.ArtifactsSynced || loom.IdentityOf(info) != boundary.SnapshotDirIdentity {
 			return c.failCapture(&step, fmt.Errorf("unproved final snapshot directory"))
 		}
 		stage = final
@@ -372,7 +372,7 @@ func (c *Captures) runCapture(step CaptureStep) (runErr error) {
 	if err != nil {
 		return c.failCapture(&step, err)
 	}
-	if loom.IdentityOf(info) != boundary.Publication {
+	if loom.IdentityOf(info) != boundary.SnapshotDirIdentity {
 		return c.failCapture(&step, fmt.Errorf("publication inode changed"))
 	}
 	if !step.State.Materialized {

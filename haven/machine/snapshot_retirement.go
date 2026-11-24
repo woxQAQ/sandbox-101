@@ -76,7 +76,7 @@ func RetireDeletedSnapshot(ctx context.Context, tx *sql.Tx, source SnapshotSourc
 	if err != nil {
 		return err
 	}
-	if err = loom.VerifySnapshotDeletion(intent, publication.Dir, source.Publication); err != nil {
+	if err = loom.VerifySnapshotDeletion(intent, publication.Dir, source.SnapshotDirIdentity); err != nil {
 		return err
 	}
 	if err = loom.CheckLocalReaderIdentities(intent); err != nil {

@@ -33,7 +33,7 @@ func Project(ctx context.Context, q store.DBTX, id string) (types.Operation, err
 			return out, err
 		}
 		for index, childID := range group.State.Children {
-			child, err := operation.LoadPublication(ctx, q, childID)
+			child, err := operation.LoadTerminalView(ctx, q, childID)
 			if err != nil {
 				return out, err
 			}

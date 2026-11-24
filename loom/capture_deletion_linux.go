@@ -26,7 +26,7 @@ func InspectCaptureDeletion(ctx context.Context, stateRoot string, target Captur
 	}
 	raw := filepath.Join(r.Dir, "capture", operation)
 	final := filepath.Join(stateRoot, "snapshots", snapshot)
-	if boundary != nil && (boundary.Path != raw || boundary.Parent.Inode == 0 || boundary.Publication.Inode == 0) {
+	if boundary != nil && (boundary.Path != raw || boundary.Parent.Inode == 0 || boundary.SnapshotDirIdentity.Inode == 0) {
 		return nil, fmt.Errorf("capture preparation identity changed")
 	}
 	var intents []DeletionIntent
@@ -61,13 +61,13 @@ func InspectCaptureDeletion(ctx context.Context, stateRoot string, target Captur
 			}
 			if boundary != nil {
 				fixed["."] = boundary.Parent
-				fixed["publication"] = boundary.Publication
+				fixed["publication"] = boundary.SnapshotDirIdentity
 			}
 		} else {
 			files["disk.raw"] = 0
 			files["manifest.json"] = 0
 			if boundary != nil {
-				fixed["."] = boundary.Publication
+				fixed["."] = boundary.SnapshotDirIdentity
 			}
 		}
 		if boundary == nil {
@@ -108,7 +108,7 @@ func VerifyCaptureDeletion(intents []DeletionIntent, raw, final string, boundary
 		if boundary == nil || boundary.Path != raw {
 			return fmt.Errorf("capture deletion receipt lacks original preparation identity")
 		}
-		expected := boundary.Publication
+		expected := boundary.SnapshotDirIdentity
 		if index == 0 {
 			expected = boundary.Parent
 		}
@@ -116,7 +116,7 @@ func VerifyCaptureDeletion(intents []DeletionIntent, raw, final string, boundary
 			return fmt.Errorf("capture deletion root differs from preparation identity")
 		}
 		if index == 0 {
-			if actual, ok := intent.Nodes["publication"]; ok && actual != boundary.Publication {
+			if actual, ok := intent.Nodes["publication"]; ok && actual != boundary.SnapshotDirIdentity {
 				return fmt.Errorf("capture deletion publication identity changed")
 			}
 		}

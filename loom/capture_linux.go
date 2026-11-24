@@ -15,9 +15,9 @@ import (
 // CaptureBoundary pins the trusted operation parent and the private publication
 // directory. Only its ch child is ever delegated to the VMM identity.
 type CaptureBoundary struct {
-	Path        string       `json:"path"`
-	Parent      FileIdentity `json:"parent"`
-	Publication FileIdentity `json:"publication"`
+	Path                string       `json:"path"`
+	Parent              FileIdentity `json:"parent"`
+	SnapshotDirIdentity FileIdentity `json:"publication"`
 }
 
 // OpenCaptureDir resolves every component without following links, including
@@ -201,7 +201,7 @@ func MaterializeCapture(c *CaptureBoundary, memoryMiB int64) error {
 	if err != nil {
 		return err
 	}
-	if IdentityOf(st) != c.Publication {
+	if IdentityOf(st) != c.SnapshotDirIdentity {
 		return fmt.Errorf("publication identity changed")
 	}
 	source, err := CaptureChild(parent, "ch", 0o700)

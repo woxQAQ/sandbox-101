@@ -40,10 +40,10 @@ type SnapshotRecord struct {
 // SnapshotSource retains immutable provenance without importing a resource workflow.
 // The application must verify the original capture and current responsibility.
 type SnapshotSource struct {
-	Snapshot         SnapshotRecord    `json:"snapshot"`
-	CaptureOperation string            `json:"capture_operation"`
-	CaptureHash      string            `json:"capture_hash"`
-	Publication      loom.FileIdentity `json:"publication"`
+	Snapshot            SnapshotRecord    `json:"snapshot"`
+	CaptureOperation    string            `json:"capture_operation"`
+	CaptureHash         string            `json:"capture_hash"`
+	SnapshotDirIdentity loom.FileIdentity `json:"publication"`
 }
 
 // admitCapturePublication joins the catalog and permanent owner in the caller's transaction.
@@ -113,10 +113,10 @@ func CapturePublication(ctx context.Context, q store.DBTX, id string) (SnapshotS
 	snapshot := step.Input.Snapshot
 	snapshot.Manifest = &manifest
 	return SnapshotSource{
-		Snapshot:         snapshot,
-		CaptureOperation: id,
-		CaptureHash:      step.Hash,
-		Publication:      step.State.Boundary.Publication,
+		Snapshot:            snapshot,
+		CaptureOperation:    id,
+		CaptureHash:         step.Hash,
+		SnapshotDirIdentity: step.State.Boundary.SnapshotDirIdentity,
 	}, nil
 }
 
@@ -145,7 +145,7 @@ func snapshotRecord(ctx context.Context, q store.DBTX, row dbgen.Snapshot) (Snap
 func LoadOwnedSnapshot(ctx context.Context, query store.DBTX, tenant, id string) (SnapshotRecord, error) {
 	var record SnapshotRecord
 	err := store.ReadSnapshot(ctx, query, func(tx *sql.Tx) error {
-		row, err := dbgen.New(tx).GetOwnedPublication(ctx, dbgen.GetOwnedPublicationParams{
+		row, err := dbgen.New(tx).GetTenantSnapshotWithOwner(ctx, dbgen.GetTenantSnapshotWithOwnerParams{
 			ID:       id,
 			TenantID: tenant,
 		})

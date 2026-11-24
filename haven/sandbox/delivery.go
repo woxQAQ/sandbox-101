@@ -54,7 +54,7 @@ func (v *OperationViews) Get(ctx context.Context, principal authorization.Princi
 	if status != "succeeded" && status != "failed" {
 		out, _, err = operation.ProjectionHeader(ctx, tx, id)
 	} else {
-		out, err = operation.LoadPublication(ctx, tx, id)
+		out, err = operation.LoadTerminalView(ctx, tx, id)
 		if errors.Is(err, sql.ErrNoRows) {
 			return out, fmt.Errorf("%w: public terminal result is missing", errs.ErrManualRecovery)
 		}

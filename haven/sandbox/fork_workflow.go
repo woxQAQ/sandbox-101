@@ -316,7 +316,7 @@ func (f *Forks) completeFork(step ForkStep) error {
 			if err != nil {
 				return err
 			}
-			view, err := operation.LoadPublication(f.ctx, tx, child.ID)
+			view, err := operation.LoadTerminalView(f.ctx, tx, child.ID)
 			if err != nil {
 				return err
 			}

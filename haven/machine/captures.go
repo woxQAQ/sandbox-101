@@ -213,9 +213,9 @@ func readCapture(ctx context.Context, query *sql.Tx, operationID string) (Captur
 	b, err := queries.GetCaptureBoundary(ctx, operationID)
 	if err == nil {
 		step.State.Boundary = &loom.CaptureBoundary{
-			Path:        b.Path,
-			Parent:      fileIdentity(b.ParentDevice, b.ParentInode, b.ParentMode),
-			Publication: fileIdentity(b.PublicationDevice, b.PublicationInode, b.PublicationMode),
+			Path:                b.Path,
+			Parent:              fileIdentity(b.ParentDevice, b.ParentInode, b.ParentMode),
+			SnapshotDirIdentity: fileIdentity(b.PublicationDevice, b.PublicationInode, b.PublicationMode),
 		}
 	} else if err != sql.ErrNoRows {
 		return step, err

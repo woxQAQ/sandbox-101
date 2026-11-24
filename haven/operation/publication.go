@@ -85,19 +85,19 @@ func ValidateDelivery(view types.Operation) error {
 	return nil
 }
 
-// LoadPublication reads the original delivery. It never rebuilds a terminal
+// LoadTerminalView reads the original delivery. It never rebuilds a terminal
 // view from current resources and rejects persisted transport fields or tokens.
-func LoadPublication(ctx context.Context, query store.DBTX, id string) (types.Operation, error) {
+func LoadTerminalView(ctx context.Context, query store.DBTX, id string) (types.Operation, error) {
 	var view types.Operation
 	err := store.ReadSnapshot(ctx, query, func(tx *sql.Tx) error {
 		var err error
-		view, err = readPublication(ctx, tx, id)
+		view, err = readTerminalView(ctx, tx, id)
 		return err
 	})
 	return view, err
 }
 
-func readPublication(ctx context.Context, tx *sql.Tx, id string) (types.Operation, error) {
+func readTerminalView(ctx context.Context, tx *sql.Tx, id string) (types.Operation, error) {
 	q := dbgen.New(tx)
 	record, err := q.GetPublication(ctx, id)
 	if err != nil {
@@ -151,7 +151,7 @@ func (r *Repository) ValidateHistory(ctx context.Context) error {
 			return err
 		}
 		for _, id := range ids {
-			if _, err = readPublication(ctx, tx, id); err != nil {
+			if _, err = readTerminalView(ctx, tx, id); err != nil {
 				return err
 			}
 		}

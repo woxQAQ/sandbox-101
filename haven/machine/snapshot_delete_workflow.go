@@ -52,7 +52,7 @@ func (sd *SnapshotDeletion) snapshotDeleteProof(ctx context.Context, tx *sql.Tx,
 	if !reflect.DeepEqual(record, snapshot) {
 		return nil, fmt.Errorf("snapshot delete catalog changed")
 	}
-	publicationHash, err := dbgen.New(tx).GetSnapshotPublication(ctx, dbgen.GetSnapshotPublicationParams{
+	publishedRecordHash, err := dbgen.New(tx).GetPublishedSnapshotRecordHash(ctx, dbgen.GetPublishedSnapshotRecordHashParams{
 		SnapshotID:         snapshot.ID,
 		TenantID:           snapshot.TenantID,
 		CaptureOperationID: capture.OperationID,
@@ -60,7 +60,7 @@ func (sd *SnapshotDeletion) snapshotDeleteProof(ctx context.Context, tx *sql.Tx,
 	if err != nil {
 		return nil, err
 	}
-	if publicationHash != operation.Digest(operation.Encode(snapshot)) {
+	if publishedRecordHash != operation.Digest(operation.Encode(snapshot)) {
 		return nil, fmt.Errorf("snapshot publication changed")
 	}
 	operations := operation.New(tx)
@@ -222,15 +222,15 @@ func (sd *SnapshotDeletion) snapshotDeleteReceipt(step *SnapshotDeleteStep) (loo
 		if step.Phase != "deleting" && step.Phase != "files_removed" {
 			return intent, fmt.Errorf("snapshot deletion receipt outside phase")
 		}
-		return intent, loom.VerifySnapshotDeletion(intent, source.Snapshot.Dir, source.Publication)
+		return intent, loom.VerifySnapshotDeletion(intent, source.Snapshot.Dir, source.SnapshotDirIdentity)
 	}
 	if !errors.Is(err, sql.ErrNoRows) || step.Phase != "admitted" {
 		return intent, fmt.Errorf("snapshot deletion receipt unavailable: %w", err)
 	}
 	intent, err = loom.InspectSnapshotDeletion(sd.ctx, sd.store.Directory, loom.SnapshotDeletionTarget{
-		ID:          source.Snapshot.ID,
-		Publication: source.Publication,
-		Files:       source.Snapshot.Manifest.Files,
+		ID:                  source.Snapshot.ID,
+		SnapshotDirIdentity: source.SnapshotDirIdentity,
+		Files:               source.Snapshot.Manifest.Files,
 	})
 	if err != nil {
 		return intent, err
