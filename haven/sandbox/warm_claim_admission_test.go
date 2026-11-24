@@ -2,6 +2,7 @@ package sandbox_test
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"reflect"
@@ -14,6 +15,7 @@ import (
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testutil"
 	"github.com/woxQAQ/haven/operation"
+	"github.com/woxQAQ/haven/quota"
 	"github.com/woxQAQ/haven/sandbox"
 	"github.com/woxQAQ/haven/supply"
 )
@@ -117,7 +119,7 @@ func TestConcurrentClaimsConsumeReadySlotOnce(t *testing.T) {
 	}
 }
 
-func TestHavenWarmSelectionRejectsSQL(t *testing.T) {
+func TestWarmClaimRollsBackWhenSlotSelectionFails(t *testing.T) {
 	testutil.ParallelLifecycle(t)
 	for _, scenario := range []struct {
 		name      string
@@ -140,23 +142,18 @@ func TestHavenWarmSelectionRejectsSQL(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			original, status, err := supply.LoadPoolReservation(ctx, service.State.Database(), refill.ID)
+			db := service.State.Database()
+			original, status, err := supply.LoadPoolReservation(ctx, db, refill.ID)
 			if err != nil || status != "ready" {
-				t.Fatal(err)
+				t.Fatalf("refill reservation status = %q, want ready: %v", status, err)
 			}
-			const responsibility = `SELECT
-			 (SELECT COUNT(*) FROM operations),
-			 (SELECT COUNT(*) FROM resource_refs WHERE deleted_at IS NULL),
-			 (SELECT COUNT(*) FROM quota_refs WHERE deleted_at IS NULL),
-			 (SELECT SUM(sandbox_slots) FROM quota_resources WHERE deleted_at IS NULL),
-			 (SELECT SUM(storage_mib) FROM quota_resources WHERE deleted_at IS NULL)`
-			var before, after [5]int64
-			if err = service.State.Database().QueryRowContext(ctx, responsibility).Scan(&before[0], &before[1], &before[2], &before[3], &before[4]); err != nil {
+			usageBefore, err := quota.TenantUsage(ctx, db, principal.TenantID)
+			if err != nil {
 				t.Fatal(err)
 			}
 			launches := runtime.Count("launch")
 			trigger := fmt.Sprintf("CREATE TRIGGER reject_pool_selection BEFORE UPDATE OF status ON pool_slots WHEN NEW.status='selected' BEGIN SELECT RAISE(%s); END", scenario.rejection)
-			if _, err = service.State.Database().ExecContext(ctx, trigger); err != nil {
+			if _, err = db.ExecContext(ctx, trigger); err != nil {
 				t.Fatal(err)
 			}
 			command := operation.Intent{
@@ -169,21 +166,30 @@ func TestHavenWarmSelectionRejectsSQL(t *testing.T) {
 			if _, err = service.CommandAdmission.Execute(ctx, principal, "claim", command); err == nil {
 				t.Fatal("claim accepted without acquiring the selected pool reservation")
 			}
-			retained, status, err := supply.LoadPoolReservation(ctx, service.State.Database(), refill.ID)
+			retained, status, err := supply.LoadPoolReservation(ctx, db, refill.ID)
 			if err != nil || status != "ready" || !reflect.DeepEqual(retained, original) {
 				t.Fatal("failed selection changed the original ready reservation", err)
 			}
-			if err = service.State.Database().QueryRowContext(ctx, responsibility).Scan(&after[0], &after[1], &after[2], &after[3], &after[4]); err != nil || before != after {
-				t.Fatal("failed admission committed partial responsibility", before, after, err)
+			if id, err := operation.New(db).OperationIDByTenantKey(ctx, principal.TenantID, "claim"); !errors.Is(err, sql.ErrNoRows) {
+				t.Fatalf("operation for failed claim = %q, want no row: %v", id, err)
 			}
-			warm, err := (supply.ResourceUsage{}).VMUsers(ctx, service.State.Database(), refill.Result.VMID)
-			if err != nil || warm != 1 {
-				t.Fatal("failed selection removed warm availability", warm, err)
+			warmRefs, err := quota.CountResourceReference(ctx, db, quota.ResourceReference{
+				Kind:       "vm",
+				ID:         refill.Result.VMID,
+				HolderKind: "warm",
+				HolderID:   refill.ID,
+			})
+			if err != nil || warmRefs != 1 {
+				t.Fatalf("refill %s holds %d warm references to VM %s, want 1: %v", refill.ID, warmRefs, refill.Result.VMID, err)
+			}
+			usageAfter, err := quota.TenantUsage(ctx, db, principal.TenantID)
+			if err != nil || usageAfter != usageBefore {
+				t.Fatalf("tenant usage after failed claim = %+v, want %+v: %v", usageAfter, usageBefore, err)
 			}
 			if runtime.Count("launch") != launches {
 				t.Fatal("failed selection launched a replacement VM")
 			}
-			if _, err = service.State.Database().ExecContext(ctx, "DROP TRIGGER reject_pool_selection"); err != nil {
+			if _, err = db.ExecContext(ctx, "DROP TRIGGER reject_pool_selection"); err != nil {
 				t.Fatal(err)
 			}
 			claimed, err := service.CommandAdmission.Execute(ctx, principal, "claim", command)
