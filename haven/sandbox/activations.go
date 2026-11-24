@@ -229,7 +229,7 @@ func (a *Activations) FailBlockedGuarded(step ActivationStep, source machine.Res
 	if err = transitionActivation(ctx, tx, current, "blocked", "failed"); err != nil {
 		return errors.Join(cleanupErr, err)
 	}
-	status, result, err := operation.New(tx).StatusAndResult(ctx, step.OperationID)
+	status, result, err := operation.NewInTx(tx).StatusAndResult(ctx, step.OperationID)
 	if err != nil {
 		return errors.Join(cleanupErr, err)
 	}

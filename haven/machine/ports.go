@@ -124,7 +124,7 @@ type StopParentProof struct {
 type StopOwnershipReader interface {
 	SandboxOwnershipReader
 	// VerifyStopParent checks the original stop link and fence and returns the parent's frozen sandbox state.
-	VerifyStopParent(ctx context.Context, db store.DBTX, proof StopParentProof) (string, error)
+	VerifyStopParent(ctx context.Context, db *sql.Tx, proof StopParentProof) (string, error)
 }
 
 type ResumeDestinationProof struct {
@@ -138,7 +138,7 @@ type ResumeDestinationProof struct {
 type DeletionOwnershipReader interface {
 	SandboxOwnershipReader
 	// CurrentSlotBudget resolves the current slot responsibility for this provision source.
-	CurrentSlotBudget(ctx context.Context, db store.DBTX, sandbox ownership.Sandbox, source ResourceStep) (quota.SlotBudget, error)
+	CurrentSlotBudget(ctx context.Context, db *sql.Tx, sandbox ownership.Sandbox, source ResourceStep) (quota.SlotBudget, error)
 	// VerifyReleaseDestination checks the destination that assumes slot responsibility on release.
 	VerifyReleaseDestination(ctx context.Context, tx *sql.Tx, source ResourceStep) error
 	// VerifyResumeDestination verifies the resume operation and owner named by the slot destination.
@@ -191,7 +191,7 @@ type LifecycleParentAuthority interface {
 type CaptureDiscardOwnershipReader interface {
 	SandboxOwnershipReader
 	// VerifyCaptureDiscardParent checks release authority and reports whether the sandbox remains in the frozen state.
-	VerifyCaptureDiscardParent(ctx context.Context, db store.DBTX, step CaptureDiscardStep, sandbox ownership.Sandbox) (bool, error)
+	VerifyCaptureDiscardParent(ctx context.Context, db *sql.Tx, step CaptureDiscardStep, sandbox ownership.Sandbox) (bool, error)
 	// VerifyCaptureDiscardLink verifies the committed parent link to this failed-capture discard.
-	VerifyCaptureDiscardLink(ctx context.Context, db store.DBTX, step CaptureDiscardStep) error
+	VerifyCaptureDiscardLink(ctx context.Context, db *sql.Tx, step CaptureDiscardStep) error
 }

@@ -23,13 +23,13 @@ import (
 )
 
 // TemplateCatalog verifies catalog ownership against the original publication.
-// The catalog and frozen publisher are read from the same database or transaction.
+// Each ownership check reads the catalog and frozen publisher in one transaction.
 type TemplateCatalog struct {
 	queries  *dbgen.Queries
-	database store.DBTX
+	database store.WorkflowDatabase
 }
 
-func NewTemplateCatalog(database store.DBTX) *TemplateCatalog {
+func NewTemplateCatalog(database store.WorkflowDatabase) *TemplateCatalog {
 	return &TemplateCatalog{
 		queries:  dbgen.New(database),
 		database: database,
@@ -41,39 +41,40 @@ func (tc *TemplateCatalog) RequireFresh(ctx context.Context, tenant, id string) 
 	if err != nil {
 		return record, err
 	}
+	return record, record.ValidateFresh()
+}
+
+func (record TemplateRecord) ValidateFresh() error {
 	if record.SnapshotID != "" || record.TargetWarm != 0 {
-		return record, fmt.Errorf("%w: fresh workflow requires a fresh template without a warm pool", errs.ErrIncompatible)
+		return fmt.Errorf("%w: fresh workflow requires a fresh template without a warm pool", errs.ErrIncompatible)
 	}
-	return record, nil
+	return nil
 }
 
 func (tc *TemplateCatalog) Owned(ctx context.Context, tenant, id string) (TemplateRecord, error) {
-	var record TemplateRecord
-	err := store.ReadSnapshot(ctx, tc.database, func(tx *sql.Tx) error {
-		var err error
-		record, err = NewTemplateCatalog(tx).readOwned(ctx, tenant, id)
-		return err
+	return store.WithReadTx(ctx, tc.database, func(tx *sql.Tx) (TemplateRecord, error) {
+		return LoadOwnedTemplateInTx(ctx, tx, tenant, id)
 	})
-	return record, err
 }
 
-func (tc *TemplateCatalog) readOwned(ctx context.Context, tenant, id string) (TemplateRecord, error) {
+func LoadOwnedTemplateInTx(ctx context.Context, tx *sql.Tx, tenant, id string) (TemplateRecord, error) {
 	var record TemplateRecord
-	version, err := tc.queries.GetTemplate(ctx, id)
+	queries := dbgen.New(tx)
+	version, err := queries.GetTemplate(ctx, id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return record, fmt.Errorf("%w: template not found", errs.ErrNotFound)
 	}
 	if err != nil {
 		return record, err
 	}
-	record, err = loadTemplateVersion(ctx, tc.database, version)
+	record, err = loadTemplateVersion(ctx, tx, version)
 	if err != nil {
 		return record, err
 	}
 	if record.TenantID != tenant {
 		return TemplateRecord{}, fmt.Errorf("%w: template not found", errs.ErrNotFound)
 	}
-	owner, err := tc.queries.GetPublisher(ctx, dbgen.GetPublisherParams{
+	owner, err := queries.GetPublisher(ctx, dbgen.GetPublisherParams{
 		TemplateID:           id,
 		PublishedOperationID: version,
 	})
@@ -83,7 +84,7 @@ func (tc *TemplateCatalog) readOwned(ctx context.Context, tenant, id string) (Te
 	if err != nil {
 		return record, err
 	}
-	proof, err := LoadSupply(ctx, tc.database, version)
+	proof, err := LoadSupply(ctx, tx, version)
 	if err != nil {
 		return record, fmt.Errorf("%w: template immutable publication step is missing", errs.ErrManualRecovery)
 	}
@@ -195,7 +196,7 @@ func (s *Supply) AdmitTemplate(ctx context.Context, principal authorization.Prin
 	}
 	var source *machine.SnapshotSource
 	if spec.SnapshotID != "" {
-		captured, err := s.proofs.Snapshots().LoadForRestore(ctx, s.store.Database, spec.TenantID, spec.SnapshotID)
+		captured, err := s.proofs.Snapshots().LoadSnapshotSourceForRestore(ctx, s.store.Database, spec.TenantID, spec.SnapshotID)
 		if errors.Is(err, sql.ErrNoRows) {
 			return empty, errs.ErrNotFound
 		}
@@ -305,7 +306,7 @@ func (s *Supply) admitTemplatePut(ctx context.Context, parent operation.State, i
 	}()
 	frozen := operation.CommandRequest(input.Command)
 	payload := operation.Encode(input)
-	operations := operation.New(tx)
+	operations := operation.NewInTx(tx)
 	if err = operations.RecordAdmission(ctx, operation.Admission{
 		ID:        parent.ID,
 		ScopeKind: "tenant",
@@ -375,7 +376,7 @@ func (s *Supply) publishTemplate(ctx context.Context, tx *sql.Tx, step SupplySte
 	}
 	input := step.Input
 	queries := dbgen.New(tx)
-	operations := operation.New(tx)
+	operations := operation.NewInTx(tx)
 	intent, err := queries.GetIntent(ctx, input.Template.ID)
 	if err != nil {
 		return operation.Result{}, err
@@ -394,7 +395,7 @@ func (s *Supply) publishTemplate(ctx context.Context, tx *sql.Tx, step SupplySte
 	desired.State = "ready"
 	desired.SnapshotID = snapshot
 	if snapshot != "" {
-		source, err := s.proofs.Snapshots().LoadForDelete(ctx, tx, desired.TenantID, snapshot)
+		source, err := s.proofs.Snapshots().LoadForDeleteInTx(ctx, tx, desired.TenantID, snapshot)
 		if err != nil {
 			return operation.Result{}, err
 		}
@@ -406,21 +407,21 @@ func (s *Supply) publishTemplate(ctx context.Context, tx *sql.Tx, step SupplySte
 				return operation.Result{}, fmt.Errorf("template import original publication changed")
 			}
 		} else {
-			captured, status, err := machine.LoadResourceLink(ctx, tx, step.OperationID, "capture")
+			captured, status, err := machine.LoadResourceLinkInTx(ctx, tx, step.OperationID, "capture")
 			if err != nil {
 				return operation.Result{}, err
 			}
 			if status != "succeeded" || captured.ChildID != source.CaptureOperation {
 				return operation.Result{}, fmt.Errorf("build snapshot lacks original capture completion")
 			}
-			released, status, err := machine.LoadResourceLink(ctx, tx, step.OperationID, "release")
+			released, status, err := machine.LoadResourceLinkInTx(ctx, tx, step.OperationID, "release")
 			if err != nil {
 				return operation.Result{}, err
 			}
 			if status != "succeeded" {
 				return operation.Result{}, fmt.Errorf("build scratch retirement incomplete")
 			}
-			resource, err := machine.LoadResourceStep(ctx, tx, released.ChildID)
+			resource, err := machine.LoadResourceStepInTx(ctx, tx, released.ChildID)
 			if err != nil {
 				return operation.Result{}, err
 			}

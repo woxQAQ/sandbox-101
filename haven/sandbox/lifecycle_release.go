@@ -17,7 +17,7 @@ import (
 	"github.com/woxQAQ/haven/store"
 )
 
-func pausedReceipt(ctx context.Context, q store.DBTX, current ownership.Sandbox, source machine.ResourceStep) (string, error) {
+func pausedReceipt(ctx context.Context, q *sql.Tx, current ownership.Sandbox, source machine.ResourceStep) (string, error) {
 	ids, err := dbgen.New(q).ListSuccessfulPauses(ctx, current.ID)
 	if err != nil {
 		return "", err
@@ -33,14 +33,14 @@ func pausedReceipt(ctx context.Context, q store.DBTX, current ownership.Sandbox,
 		if parent.Input.Source.InputHash != source.Hash || parent.Input.SourceInstance != source.State.Witness || parent.Input.Sandbox.ID != current.ID || parent.Input.OwnerTenantID != current.TenantID || parent.State.Phase != "complete" {
 			return "", fmt.Errorf("%w: paused release history changed", errs.ErrManualRecovery)
 		}
-		link, status, err := machine.LoadResourceLink(ctx, q, id, "release")
+		link, status, err := machine.LoadResourceLinkInTx(ctx, q, id, "release")
 		if err != nil {
 			return "", err
 		}
 		if status != "succeeded" {
 			return "", fmt.Errorf("%w: paused release link has no successful deletion", errs.ErrManualRecovery)
 		}
-		released, err := machine.LoadResourceStep(ctx, q, link.ChildID)
+		released, err := machine.LoadResourceStepInTx(ctx, q, link.ChildID)
 		if err != nil {
 			return "", err
 		}
@@ -72,7 +72,7 @@ func (l *Lifecycle) admitPausedRelease(ctx context.Context, admission *Lifecycle
 	if err != nil {
 		return empty, err
 	}
-	settings, err := LoadSettings(ctx, tx, current.ID)
+	settings, err := LoadSettingsInTx(ctx, tx, current.ID)
 	if err != nil {
 		return empty, err
 	}
@@ -86,7 +86,7 @@ func (l *Lifecycle) admitPausedRelease(ctx context.Context, admission *Lifecycle
 	if fence != input.PriorFence {
 		return empty, fmt.Errorf("%w: paused release source fence changed", errs.ErrConflict)
 	}
-	source, err := machine.LoadResourceStep(ctx, tx, input.Source.OperationID)
+	source, err := machine.LoadResourceStepInTx(ctx, tx, input.Source.OperationID)
 	if err != nil {
 		return empty, err
 	}
@@ -98,7 +98,7 @@ func (l *Lifecycle) admitPausedRelease(ctx context.Context, admission *Lifecycle
 		return empty, err
 	}
 	input.PauseOperation = proof
-	snapshot, err := l.proofs.Snapshots().LoadForDelete(ctx, tx, input.OwnerTenantID, current.SnapshotID)
+	snapshot, err := l.proofs.Snapshots().LoadForDeleteInTx(ctx, tx, input.OwnerTenantID, current.SnapshotID)
 	if err != nil {
 		return empty, err
 	}
@@ -114,7 +114,7 @@ func (l *Lifecycle) admitPausedRelease(ctx context.Context, admission *Lifecycle
 	parent.Result.SnapshotID = current.SnapshotID
 	frozen := operation.CommandRequest(input.Command)
 	payload := operation.Encode(input)
-	operations := operation.New(tx)
+	operations := operation.NewInTx(tx)
 	if err = operations.RecordAdmission(ctx, operation.Admission{
 		ID:        parent.ID,
 		ScopeKind: "tenant",
@@ -255,9 +255,9 @@ func (l *Lifecycle) retireSupersededLifecycle(tx *sql.Tx, step LifecycleStep) ([
 	} else if prior.Input.Command.Action == "pause" && prior.State.Phase == "captured" {
 		sleepSnapshot = prior.State.SnapshotID
 	}
-	operations := operation.New(tx)
+	operations := operation.NewInTx(tx)
 	if sleepSnapshot != "" {
-		source, err := l.proofs.Snapshots().LoadForDelete(l.ctx, tx, step.Input.OwnerTenantID, sleepSnapshot)
+		source, err := l.proofs.Snapshots().LoadForDeleteInTx(l.ctx, tx, step.Input.OwnerTenantID, sleepSnapshot)
 		if err != nil {
 			return nil, err
 		}
@@ -463,7 +463,7 @@ func ValidateReleaseSlotDestination(ctx context.Context, tx *sql.Tx, resource ma
 	default:
 		return fmt.Errorf("unsupported release slot destination")
 	}
-	link, _, err := machine.LoadResourceLink(ctx, tx, parent.OperationID, role)
+	link, _, err := machine.LoadResourceLinkInTx(ctx, tx, parent.OperationID, role)
 	if err != nil {
 		return err
 	}

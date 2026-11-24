@@ -248,7 +248,7 @@ func (i *Images) completeImageCleanup(step imageCleanupStep) error {
 	defer func() {
 		_ = tx.Rollback()
 	}()
-	current, err := loadImageCleanup(i.ctx, tx, step.OperationID)
+	current, err := readImageCleanup(i.ctx, tx, step.OperationID)
 	if err != nil {
 		return err
 	}
@@ -257,14 +257,14 @@ func (i *Images) completeImageCleanup(step imageCleanupStep) error {
 	}
 	if step.Input.Cache != nil {
 		cache := step.Input.Cache
-		record, err := loadImageCache(i.ctx, tx, cache.Witness.Cache.Builder, cache.Witness.Cache.DiffID)
+		record, err := loadImageCacheInTx(i.ctx, tx, cache.Witness.Cache.Builder, cache.Witness.Cache.DiffID)
 		if err != nil {
 			return err
 		}
 		if !reflect.DeepEqual(record, *cache) {
 			return fmt.Errorf("retired cache ownership changed")
 		}
-		live, err := imageCacheLive(i.ctx, tx, cache.Witness)
+		live, err := imageCacheLiveInTx(i.ctx, tx, cache.Witness)
 		if err != nil {
 			return err
 		}
@@ -286,7 +286,7 @@ func (i *Images) completeImageCleanup(step imageCleanupStep) error {
 		}
 	} else {
 		source := step.Input.Source
-		original, err := loadImageImport(i.ctx, tx, source.OperationID)
+		original, err := readImageImport(i.ctx, tx, source.OperationID)
 		if err != nil {
 			return err
 		}
@@ -302,7 +302,7 @@ func (i *Images) completeImageCleanup(step imageCleanupStep) error {
 				if layer.Cache == nil {
 					continue
 				}
-				record, err := loadImageCache(i.ctx, tx, layer.Cache.Cache.Builder, layer.Cache.Cache.DiffID)
+				record, err := loadImageCacheInTx(i.ctx, tx, layer.Cache.Cache.Builder, layer.Cache.Cache.DiffID)
 				if err != nil || !reflect.DeepEqual(record.Witness, *layer.Cache) {
 					return fmt.Errorf("failed import cache responsibility missing: %v", err)
 				}
@@ -337,7 +337,7 @@ func (i *Images) completeImageCleanup(step imageCleanupStep) error {
 	}
 	state := step.State
 	state.Phase = "complete"
-	operations := operation.New(tx)
+	operations := operation.NewInTx(tx)
 	if err = store.RequireOne(dbgen.New(tx).CompletePendingCleanupResource(i.ctx, dbgen.CompletePendingCleanupResourceParams{
 		ID:           "image_cleanup:" + step.OperationID,
 		OperationID:  step.OperationID,

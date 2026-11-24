@@ -189,17 +189,13 @@ type WarmClaimStep struct {
 	State       WarmClaimState
 }
 
-func LoadWarmClaim(ctx context.Context, query store.DBTX, id string) (WarmClaimStep, error) {
-	var step WarmClaimStep
-	err := store.ReadSnapshot(ctx, query, func(tx *sql.Tx) error {
-		var err error
-		step, err = readWarmClaim(ctx, tx, id)
-		return err
+func LoadWarmClaim(ctx context.Context, query store.WorkflowDatabase, id string) (WarmClaimStep, error) {
+	return store.WithReadTx(ctx, query, func(tx *sql.Tx) (WarmClaimStep, error) {
+		return LoadWarmClaimInTx(ctx, tx, id)
 	})
-	return step, err
 }
 
-func readWarmClaim(ctx context.Context, query *sql.Tx, id string) (WarmClaimStep, error) {
+func LoadWarmClaimInTx(ctx context.Context, query *sql.Tx, id string) (WarmClaimStep, error) {
 	step := WarmClaimStep{
 		OperationID: id,
 	}
@@ -221,7 +217,7 @@ func readWarmClaim(ctx context.Context, query *sql.Tx, id string) (WarmClaimStep
 	if err = json.Unmarshal(row.Activation, &activation); err != nil {
 		return step, err
 	}
-	parent, err := operation.New(query).LoadProjectionSource(ctx, id)
+	parent, err := operation.NewInTx(query).LoadProjectionSource(ctx, id)
 	if err != nil {
 		return step, err
 	}
@@ -233,7 +229,7 @@ func readWarmClaim(ctx context.Context, query *sql.Tx, id string) (WarmClaimStep
 	if err != nil {
 		return step, fmt.Errorf("%w: missing warm refill history: %v", errs.ErrManualRecovery, err)
 	}
-	source, err := machine.LoadResourceStep(ctx, query, row.SourceOperationID)
+	source, err := machine.LoadResourceStepInTx(ctx, query, row.SourceOperationID)
 	if err != nil || source.Input.Restore == nil {
 		return step, fmt.Errorf("%w: missing warm resource history: %v", errs.ErrManualRecovery, err)
 	}
@@ -272,7 +268,7 @@ func readWarmClaim(ctx context.Context, query *sql.Tx, id string) (WarmClaimStep
 	return step, nil
 }
 
-func CurrentSlotBudget(ctx context.Context, query store.DBTX, record ownership.Sandbox, source machine.ResourceStep) (quota.SlotBudget, error) {
+func CurrentSlotBudget(ctx context.Context, query *sql.Tx, record ownership.Sandbox, source machine.ResourceStep) (quota.SlotBudget, error) {
 	if record.SlotAssignment == nil {
 		if source.Input.SlotAssignment != nil {
 			return quota.SlotBudget{}, fmt.Errorf("%w: current slot assignment proof missing", errs.ErrManualRecovery)
@@ -280,7 +276,7 @@ func CurrentSlotBudget(ctx context.Context, query store.DBTX, record ownership.S
 		return source.Input.SlotBudget, nil
 	}
 	assignment := record.SlotAssignment
-	claim, err := LoadWarmClaim(ctx, query, assignment.OperationID)
+	claim, err := LoadWarmClaimInTx(ctx, query, assignment.OperationID)
 	if err != nil {
 		return quota.SlotBudget{}, err
 	}
@@ -304,7 +300,7 @@ func CurrentSlotBudget(ctx context.Context, query store.DBTX, record ownership.S
 	if frozen := source.Input.SlotAssignment; frozen != nil && *frozen != *assignment {
 		return quota.SlotBudget{}, fmt.Errorf("%w: frozen slot assignment differs from current assignment", errs.ErrManualRecovery)
 	}
-	historical, err := machine.LoadResourceStep(ctx, query, original.OperationID)
+	historical, err := machine.LoadResourceStepInTx(ctx, query, original.OperationID)
 	if err != nil {
 		return quota.SlotBudget{}, err
 	}
@@ -319,14 +315,14 @@ func CurrentSlotBudget(ctx context.Context, query store.DBTX, record ownership.S
 
 func validateWarmSlotDestination(ctx context.Context, tx *sql.Tx, resource machine.ResourceStep) error {
 	destination := resource.Input.SlotDestination
-	parent, err := LoadWarmClaim(ctx, tx, destination.OperationID)
+	parent, err := LoadWarmClaimInTx(ctx, tx, destination.OperationID)
 	if err != nil {
 		return err
 	}
 	if operation.Terminal(parent.Status) || parent.State.Phase != warmFailed || destination.Kind != "claim" || destination.ID != parent.Input.Pool.SandboxID || destination.ID != resource.Input.SandboxID || parent.Input.Source.OperationID != resource.Input.SourceOperation || parent.Input.Source.State.Witness != resource.ExpectedInstance || parent.Input.Pool.Template.TenantID != resource.Input.TenantID {
 		return fmt.Errorf("warm pending slot destination changed")
 	}
-	link, _, err := machine.LoadResourceLink(ctx, tx, parent.OperationID, "warm_release")
+	link, _, err := machine.LoadResourceLinkInTx(ctx, tx, parent.OperationID, "warm_release")
 	if err != nil {
 		return err
 	}
@@ -344,7 +340,7 @@ func validateWarmSlotDestination(ctx context.Context, tx *sql.Tx, resource machi
 }
 
 func RetireSelectedPool(ctx context.Context, tx *sql.Tx, resource machine.ResourceStep) error {
-	parent, err := LoadWarmClaim(ctx, tx, resource.Input.SlotDestination.OperationID)
+	parent, err := LoadWarmClaimInTx(ctx, tx, resource.Input.SlotDestination.OperationID)
 	if err != nil {
 		return err
 	}

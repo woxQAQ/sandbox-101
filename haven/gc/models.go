@@ -35,14 +35,10 @@ type Step struct {
 	State       progress
 }
 
-func Load(ctx context.Context, database store.DBTX, id string) (Step, error) {
-	var step Step
-	err := store.ReadSnapshot(ctx, database, func(tx *sql.Tx) error {
-		var err error
-		step, err = readStep(ctx, tx, id)
-		return err
+func Load(ctx context.Context, database store.WorkflowDatabase, id string) (Step, error) {
+	return store.WithReadTx(ctx, database, func(tx *sql.Tx) (Step, error) {
+		return readStep(ctx, tx, id)
 	})
-	return step, err
 }
 
 func readStep(ctx context.Context, database *sql.Tx, id string) (Step, error) {

@@ -10,7 +10,6 @@ import (
 	"github.com/woxQAQ/haven/internal/errs"
 	operation "github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/sandbox"
-	"github.com/woxQAQ/haven/store"
 	"github.com/woxQAQ/haven/supply"
 	"github.com/woxQAQ/haven/types"
 )
@@ -18,7 +17,7 @@ import (
 // projectOperation builds a business view in the caller's SQLite snapshot.
 // Terminal views are frozen before commit; later queries read that publication.
 // Diagnostics, HTTP errors and bearer tokens are outside the persisted view.
-func Project(ctx context.Context, q store.DBTX, id string) (types.Operation, error) {
+func Project(ctx context.Context, q *sql.Tx, id string) (types.Operation, error) {
 	out, result, err := operation.ProjectionHeader(ctx, q, id)
 	if err != nil {
 		return out, err
@@ -28,12 +27,12 @@ func Project(ctx context.Context, q store.DBTX, id string) (types.Operation, err
 	}
 	switch {
 	case out.Command.Action == "fork" && out.Status == "succeeded":
-		group, err := sandbox.LoadFork(ctx, q, id)
+		group, err := sandbox.LoadForkInTx(ctx, q, id)
 		if err != nil {
 			return out, err
 		}
 		for index, childID := range group.State.Children {
-			child, err := operation.LoadTerminalView(ctx, q, childID)
+			child, err := operation.LoadTerminalViewInTx(ctx, q, childID)
 			if err != nil {
 				return out, err
 			}
@@ -48,7 +47,7 @@ func Project(ctx context.Context, q store.DBTX, id string) (types.Operation, err
 		// workflows. Their public result is the template or checkpoint below.
 	default:
 		for _, sandboxID := range out.IDs {
-			view, err := sandbox.NewCatalog(q).Get(ctx, authorization.Principal{
+			view, err := sandbox.LoadSandboxViewInTx(ctx, q, authorization.Principal{
 				Root: true,
 			}, sandboxID)
 			if err == nil {

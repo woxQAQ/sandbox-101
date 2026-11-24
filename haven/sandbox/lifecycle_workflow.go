@@ -209,14 +209,14 @@ func (l *Lifecycle) lifecycleProof(ctx context.Context, tx *sql.Tx, step Lifecyc
 	if fence != step.OperationID {
 		return fmt.Errorf("%w: lifecycle was superseded", errs.ErrConflict)
 	}
-	settings, err := LoadSettings(ctx, tx, step.Input.Sandbox.ID)
+	settings, err := LoadSettingsInTx(ctx, tx, step.Input.Sandbox.ID)
 	if err != nil {
 		return err
 	}
 	if !reflect.DeepEqual(settings, step.Input.Settings) {
 		return fmt.Errorf("%w: lifecycle source settings changed", errs.ErrConflict)
 	}
-	source, err := machine.LoadResourceStep(ctx, tx, step.Input.Source.OperationID)
+	source, err := machine.LoadResourceStepInTx(ctx, tx, step.Input.Source.OperationID)
 	if err != nil {
 		return err
 	}
@@ -227,7 +227,7 @@ func (l *Lifecycle) lifecycleProof(ctx context.Context, tx *sql.Tx, step Lifecyc
 	if source.Hash != step.Input.Source.InputHash || source.Input.SandboxID != step.Input.Sandbox.ID || source.Input.TenantID != step.Input.OwnerTenantID || source.State.Witness != step.Input.SourceInstance || !sourceTerminal {
 		return fmt.Errorf("lifecycle original resource witness changed")
 	}
-	identity, err := operation.New(tx).LoadProjectionSource(ctx, step.OperationID)
+	identity, err := operation.NewInTx(tx).LoadProjectionSource(ctx, step.OperationID)
 	if err != nil {
 		return err
 	}
@@ -250,7 +250,7 @@ func (l *Lifecycle) completeCheckpoint(step LifecycleStep, capture machine.Captu
 	if err = l.lifecycleProof(l.ctx, tx, step); err != nil {
 		return err
 	}
-	current, err := machine.LoadCapture(l.ctx, tx, capture.OperationID)
+	current, err := machine.LoadCaptureInTx(l.ctx, tx, capture.OperationID)
 	if err != nil {
 		return err
 	}
@@ -327,7 +327,7 @@ func (l *Lifecycle) completeReleaseLifecycle(step LifecycleStep) error {
 	if err = l.lifecycleProof(l.ctx, tx, step); err != nil {
 		return err
 	}
-	link, status, err := machine.LoadResourceLink(l.ctx, tx, step.OperationID, "release")
+	link, status, err := machine.LoadResourceLinkInTx(l.ctx, tx, step.OperationID, "release")
 	if err != nil {
 		return err
 	}
@@ -336,7 +336,7 @@ func (l *Lifecycle) completeReleaseLifecycle(step LifecycleStep) error {
 	}
 	switch link.Kind {
 	case "release":
-		released, err := machine.LoadResourceStep(l.ctx, tx, link.ChildID)
+		released, err := machine.LoadResourceStepInTx(l.ctx, tx, link.ChildID)
 		if err != nil {
 			return err
 		}
@@ -449,11 +449,11 @@ func (l *Lifecycle) runLifecycle(step LifecycleStep) (runErr error) {
 }
 
 func checkReleaseCaptures(ctx context.Context, tx *sql.Tx, input LifecycleInput) error {
-	source, err := machine.LoadResourceStep(ctx, tx, input.Source.OperationID)
+	source, err := machine.LoadResourceStepInTx(ctx, tx, input.Source.OperationID)
 	if err != nil {
 		return err
 	}
-	current, err := machine.FailedCaptureReferences(ctx, tx, source)
+	current, err := machine.FailedCaptureReferencesInTx(ctx, tx, source)
 	if err != nil {
 		return err
 	}
@@ -464,11 +464,11 @@ func checkReleaseCaptures(ctx context.Context, tx *sql.Tx, input LifecycleInput)
 }
 
 func checkRollbackCaptures(ctx context.Context, tx *sql.Tx, input LifecycleInput) error {
-	source, err := machine.LoadResourceStep(ctx, tx, input.Source.OperationID)
+	source, err := machine.LoadResourceStepInTx(ctx, tx, input.Source.OperationID)
 	if err != nil {
 		return err
 	}
-	refs, err := machine.PendingPublishedCaptures(ctx, tx, source)
+	refs, err := machine.PendingPublishedCapturesInTx(ctx, tx, source)
 	if err != nil {
 		return err
 	}
@@ -476,7 +476,7 @@ func checkRollbackCaptures(ctx context.Context, tx *sql.Tx, input LifecycleInput
 		return fmt.Errorf("rollback original capture responsibilities changed")
 	}
 	for _, ref := range refs {
-		capture, err := machine.LoadCapture(ctx, tx, ref.OperationID)
+		capture, err := machine.LoadCaptureInTx(ctx, tx, ref.OperationID)
 		if err != nil {
 			return err
 		}
@@ -512,7 +512,7 @@ func CompleteLifecycleOnActivation(ctx context.Context, tx *sql.Tx, activation A
 	if action == "rollback" {
 		role = "restore"
 	}
-	link, status, err := machine.LoadResourceLink(ctx, tx, lifecycle.OperationID, role)
+	link, status, err := machine.LoadResourceLinkInTx(ctx, tx, lifecycle.OperationID, role)
 	if err != nil {
 		return err
 	}
@@ -576,7 +576,7 @@ func (l *Lifecycle) failLifecycle(step LifecycleStep) error {
 	if current.Hash != step.Hash {
 		return fmt.Errorf("%w: lifecycle failure input changed", errs.ErrManualRecovery)
 	}
-	operations := operation.New(tx)
+	operations := operation.NewInTx(tx)
 	failed, err := dbgen.New(tx).CountFailedLifecycleChildren(l.ctx, step.OperationID)
 	if err != nil {
 		return err

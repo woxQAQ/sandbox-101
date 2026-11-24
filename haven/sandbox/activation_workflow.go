@@ -407,7 +407,7 @@ func (a *Activations) completeActivation(step ActivationStep) error {
 // fence in the caller's transaction before any activation progress is published.
 func VerifyActivation(proofs machine.ResourceProofs, ctx context.Context, tx *sql.Tx, step ActivationStep) (machine.ResourceStep, ownership.Sandbox, error) {
 	var record ownership.Sandbox
-	source, err := machine.LoadResourceStep(ctx, tx, step.Input.ResourceOperation)
+	source, err := machine.LoadResourceStepInTx(ctx, tx, step.Input.ResourceOperation)
 	if err != nil {
 		return source, record, err
 	}
@@ -434,7 +434,7 @@ func VerifyActivation(proofs machine.ResourceProofs, ctx context.Context, tx *sq
 	if record.SourceOperation != source.OperationID || record.VMID != source.Candidate || record.Instance != source.State.Witness || (record.State != ownership.StateProvisioning && record.State != "running") {
 		return source, record, fmt.Errorf("activation sandbox ownership changed")
 	}
-	resource, current, owner, err := machine.LoadVM(ctx, tx, source)
+	resource, current, owner, err := machine.LoadVMInTx(ctx, tx, source)
 	if err != nil {
 		return source, record, err
 	}
@@ -448,7 +448,7 @@ func VerifyActivation(proofs machine.ResourceProofs, ctx context.Context, tx *sq
 	if fence != step.OperationID {
 		return source, record, fmt.Errorf("%w: activation configuration was superseded", errs.ErrConflict)
 	}
-	settings, err := LoadSettings(ctx, tx, record.ID)
+	settings, err := LoadSettingsInTx(ctx, tx, record.ID)
 	if err != nil {
 		return source, record, err
 	}
@@ -459,14 +459,14 @@ func VerifyActivation(proofs machine.ResourceProofs, ctx context.Context, tx *sq
 	if !reflect.DeepEqual(settings, expectedSettings) || step.Input.Settings.Generation != step.OperationID {
 		return source, record, fmt.Errorf("activation desired settings changed")
 	}
-	identity, err := operation.New(tx).LoadProjectionSource(ctx, step.OperationID)
+	identity, err := operation.NewInTx(tx).LoadProjectionSource(ctx, step.OperationID)
 	if err != nil {
 		return source, record, err
 	}
 	if operation.Terminal(identity.Status) || identity.ScopeKind != "tenant" || identity.ScopeID != step.Input.RequestTenantID {
 		return source, record, fmt.Errorf("activation parent identity changed")
 	}
-	candidate, expected, err := operation.New(tx).StepTarget(ctx, step.OperationID, step.Key, step.Hash)
+	candidate, expected, err := operation.NewInTx(tx).StepTarget(ctx, step.OperationID, step.Key, step.Hash)
 	if err != nil {
 		return source, record, err
 	}

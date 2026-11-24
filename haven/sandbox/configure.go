@@ -103,7 +103,7 @@ func (sb *Sandboxes) admitConfiguration(ctx context.Context, principal authoriza
 	defer func() {
 		_ = tx.Rollback()
 	}()
-	current, err := NewCatalog(tx).OwnedRecord(ctx, principal, command.SandboxID)
+	current, err := ownedRecord(ctx, tx, principal, command.SandboxID)
 	if err != nil {
 		return empty, noResource, false, err
 	}
@@ -121,7 +121,7 @@ func (sb *Sandboxes) admitConfiguration(ctx context.Context, principal authoriza
 	} else if !errors.Is(fenceErr, sql.ErrNoRows) {
 		return empty, noResource, false, fenceErr
 	}
-	old, err := LoadSettings(ctx, tx, current.ID)
+	old, err := LoadSettingsInTx(ctx, tx, current.ID)
 	if err != nil {
 		return empty, noResource, false, err
 	}
@@ -141,7 +141,7 @@ func (sb *Sandboxes) admitConfiguration(ctx context.Context, principal authoriza
 	}
 	prepared.Settings.Deadline = old.Deadline
 	prepared.Settings.PausedUntil = old.PausedUntil
-	source, err := machine.LoadResourceStep(ctx, tx, current.SourceOperation)
+	source, err := machine.LoadResourceStepInTx(ctx, tx, current.SourceOperation)
 	if err != nil {
 		return empty, noResource, false, err
 	}
@@ -155,7 +155,7 @@ func (sb *Sandboxes) admitConfiguration(ctx context.Context, principal authoriza
 		}
 	}
 	frozen := operation.CommandRequest(operation.SanitizedCommand(command))
-	operations := operation.New(tx)
+	operations := operation.NewInTx(tx)
 	if cached, found, err := operations.LookupForReplay(ctx, operation.Scope{
 		Kind: "tenant",
 		ID:   principal.TenantID,

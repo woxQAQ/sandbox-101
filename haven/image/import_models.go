@@ -42,14 +42,10 @@ type imageImportStep struct {
 	State       imageImportState
 }
 
-func loadImageImport(ctx context.Context, q store.DBTX, id string) (imageImportStep, error) {
-	var step imageImportStep
-	err := store.ReadSnapshot(ctx, q, func(tx *sql.Tx) error {
-		var err error
-		step, err = readImageImport(ctx, tx, id)
-		return err
+func loadImageImport(ctx context.Context, q store.WorkflowDatabase, id string) (imageImportStep, error) {
+	return store.WithReadTx(ctx, q, func(tx *sql.Tx) (imageImportStep, error) {
+		return readImageImport(ctx, tx, id)
 	})
-	return step, err
 }
 
 func readImageImport(ctx context.Context, q *sql.Tx, id string) (imageImportStep, error) {
@@ -246,7 +242,7 @@ func (i *Images) saveImageImport(step *imageImportStep, phase string) error {
 	defer func() {
 		_ = tx.Rollback()
 	}()
-	operations := operation.New(tx)
+	operations := operation.NewInTx(tx)
 	if err = transitionImport(i.ctx, tx, *step, previousPhase, "running"); err != nil {
 		return err
 	}
@@ -312,7 +308,7 @@ func (i *Images) saveImageImport(step *imageImportStep, phase string) error {
 	return i.checkpoint()
 }
 
-func importRemainingCharge(ctx context.Context, q store.DBTX, source imageImportStep) (int64, error) {
+func importRemainingCharge(ctx context.Context, q *sql.Tx, source imageImportStep) (int64, error) {
 	funded, err := fundedCaches(ctx, q, source.OperationID)
 	if err != nil {
 		return 0, err
@@ -335,7 +331,7 @@ func importRemainingCharge(ctx context.Context, q store.DBTX, source imageImport
 		if layer.Cache == nil {
 			continue
 		}
-		record, err := loadImageCache(ctx, q, layer.Cache.Cache.Builder, layer.Cache.Cache.DiffID)
+		record, err := loadImageCacheInTx(ctx, q, layer.Cache.Cache.Builder, layer.Cache.Cache.DiffID)
 		if err != nil {
 			return 0, err
 		}

@@ -74,7 +74,7 @@ func (c *Collector) graphFence(ctx context.Context) ([]types.GCItem, error) {
 		var proofErr error
 		switch lease.StepKey {
 		case "resource":
-			source, lookup := machine.LoadResourceStep(ctx, tx, lease.OperationID)
+			source, lookup := machine.LoadResourceStepInTx(ctx, tx, lease.OperationID)
 			proofErr = lookup
 			if proofErr == nil {
 				if source.Input.Restore == nil || source.Input.Restore.Snapshot.ID != lease.SnapshotID || source.State.BackingReady {
@@ -84,13 +84,13 @@ func (c *Collector) graphFence(ctx context.Context) ([]types.GCItem, error) {
 				}
 			}
 		case "warm_claim":
-			source, lookup := sandbox.LoadWarmClaim(ctx, tx, lease.OperationID)
+			source, lookup := sandbox.LoadWarmClaimInTx(ctx, tx, lease.OperationID)
 			proofErr = lookup
 			if proofErr == nil && source.Input.Restore.Snapshot.ID != lease.SnapshotID {
 				proofErr = fmt.Errorf("warm source lease mismatch")
 			}
 		case "fork_group":
-			group, lookup := sandbox.LoadFork(ctx, tx, lease.OperationID)
+			group, lookup := sandbox.LoadForkInTx(ctx, tx, lease.OperationID)
 			proofErr = lookup
 			if proofErr == nil && (operation.Terminal(group.Status) || group.State.Snapshot == nil || group.State.Snapshot.Snapshot.ID != lease.SnapshotID) {
 				proofErr = fmt.Errorf("fork source lease mismatch")
@@ -118,7 +118,7 @@ func (c *Collector) graphFence(ctx context.Context) ([]types.GCItem, error) {
 	}
 	knownBackings := map[string]bool{}
 	for _, id := range versions {
-		source, lookup := machine.LoadResourceStep(ctx, tx, id)
+		source, lookup := machine.LoadResourceStepInTx(ctx, tx, id)
 		if lookup != nil {
 			deferred = append(deferred, types.GCItem{
 				Kind:   "version",

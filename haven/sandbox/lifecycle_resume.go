@@ -56,7 +56,7 @@ func (l *Lifecycle) AdmitResume(ctx context.Context, principal authorization.Pri
 	if l.admissionPolicy.CredentialsMissing(sandboxRecord.ID, settings) {
 		return empty, fmt.Errorf("%w: host credentials must be supplied again before resume", errs.ErrConflict)
 	}
-	source, err := l.proofs.Snapshots().LoadForRestore(ctx, l.store.Database, sandboxRecord.TenantID, sandboxRecord.SnapshotID)
+	source, err := l.proofs.Snapshots().LoadSnapshotSourceForRestore(ctx, l.store.Database, sandboxRecord.TenantID, sandboxRecord.SnapshotID)
 	if err != nil {
 		return empty, err
 	}
@@ -165,7 +165,7 @@ func (l *Lifecycle) restoreActivation(step LifecycleStep, child machine.Resource
 	if step.Input.Rollback != nil {
 		expectedSnapshot = step.Input.Rollback.Checkpoint.SnapshotID
 	}
-	current, err := machine.LoadResourceStep(l.ctx, tx, child.OperationID)
+	current, err := machine.LoadResourceStepInTx(l.ctx, tx, child.OperationID)
 	if err != nil {
 		return err
 	}
@@ -258,7 +258,7 @@ func (l *Lifecycle) finishResumeFailure(step LifecycleStep) error {
 	})); err != nil {
 		return err
 	}
-	operations := operation.New(tx)
+	operations := operation.NewInTx(tx)
 	if err = transitionLifecycle(l.ctx, tx, current, LifecycleState{
 		Phase:      "failed",
 		SnapshotID: sandboxRecord.SnapshotID,
@@ -386,11 +386,11 @@ func ReinstatePausedSandbox(ctx context.Context, tx *sql.Tx, destination *machin
 	if err != nil {
 		return err
 	}
-	link, _, err := machine.LoadResourceLink(ctx, tx, parent.OperationID, "clone")
+	link, _, err := machine.LoadResourceLinkInTx(ctx, tx, parent.OperationID, "clone")
 	if err != nil {
 		return err
 	}
-	candidate, err := machine.LoadResourceStep(ctx, tx, link.ChildID)
+	candidate, err := machine.LoadResourceStepInTx(ctx, tx, link.ChildID)
 	if err != nil {
 		return err
 	}
@@ -406,7 +406,7 @@ func ReinstatePausedSandbox(ctx context.Context, tx *sql.Tx, destination *machin
 	if err != nil || count != 0 {
 		return fmt.Errorf("resume candidate physical responsibility still present: %v", err)
 	}
-	settings, err := LoadSettings(ctx, tx, destination.ID)
+	settings, err := LoadSettingsInTx(ctx, tx, destination.ID)
 	if err != nil {
 		return err
 	}

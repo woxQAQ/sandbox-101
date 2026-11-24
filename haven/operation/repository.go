@@ -40,14 +40,21 @@ type State struct {
 // Repository uses either the shared read connection or the caller's transaction.
 // It does not decide admission, project business results, or commit transactions.
 type Repository struct {
-	database store.DBTX
+	database store.WorkflowDatabase
 	queries  *dbgen.Queries
 }
 
-func New(db store.DBTX) *Repository {
+func New(db store.WorkflowDatabase) *Repository {
 	return &Repository{
 		database: db,
 		queries:  dbgen.New(db),
+	}
+}
+
+// NewInTx binds operations to the transaction owned by the caller.
+func NewInTx(tx *sql.Tx) *Repository {
+	return &Repository{
+		queries: dbgen.New(tx),
 	}
 }
 

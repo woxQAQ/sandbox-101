@@ -14,7 +14,9 @@ func TestStaleReservationCannotSelectReadySlot(t *testing.T) {
 	testutil.ParallelLifecycle(t)
 	service, _, _ := testapp.GoldenSupplyFixture(t, 1)
 	ctx := t.Context()
-	principal := authorization.Principal{TenantID: "tenant"}
+	principal := authorization.Principal{
+		TenantID: "tenant",
+	}
 	refill, err := service.CommandAdmission.Execute(ctx, principal, "refill", operation.Intent{
 		Action:     "refill",
 		TemplateID: "golden",

@@ -81,7 +81,7 @@ func (p *ResourceCoordinator) AdmitClone(ctx context.Context, request machine.Cl
 		}
 		return cached, err
 	}
-	source, err := p.proofs.Snapshots().LoadForRestore(ctx, p.store.Database, request.TenantID, request.SnapshotID)
+	source, err := p.proofs.Snapshots().LoadSnapshotSourceForRestore(ctx, p.store.Database, request.TenantID, request.SnapshotID)
 	if err == sql.ErrNoRows {
 		return empty, fmt.Errorf("%w: snapshot not found", errs.ErrNotFound)
 	}
@@ -145,7 +145,7 @@ func (p *ResourceCoordinator) Admit(ctx context.Context, admission ProvisionAdmi
 		_ = tx.Rollback()
 	}()
 	if claim != nil {
-		previous, lookup := operation.New(tx).CommandMACByTenantKey(ctx, tenantID, key)
+		previous, lookup := operation.NewInTx(tx).CommandMACByTenantKey(ctx, tenantID, key)
 		if lookup == nil && previous != claim.MAC {
 			return empty, fmt.Errorf("%w: idempotency key has different parameters", errs.ErrConflict)
 		}
@@ -153,7 +153,7 @@ func (p *ResourceCoordinator) Admit(ctx context.Context, admission ProvisionAdmi
 			return empty, lookup
 		}
 	}
-	if cached, found, err := operation.New(tx).LookupForReplay(ctx, operation.Scope{
+	if cached, found, err := operation.NewInTx(tx).LookupForReplay(ctx, operation.Scope{
 		Kind: "tenant",
 		ID:   tenantID,
 	}, key, request.Frozen); found || err != nil {
@@ -206,7 +206,7 @@ func (p *ResourceCoordinator) verifyProvisionSources(ctx context.Context, tx *sq
 	request := admission.Request
 	selected, restore := request.Template, request.Restore
 	if admission.Claim != nil {
-		current, err := supply.NewTemplateCatalog(tx).Owned(ctx, request.TenantID, selected.ID)
+		current, err := supply.LoadOwnedTemplateInTx(ctx, tx, request.TenantID, selected.ID)
 		if err != nil {
 			return err
 		}
@@ -224,12 +224,10 @@ func (p *ResourceCoordinator) verifyProvisionSources(ctx context.Context, tx *sq
 		}
 	}
 	if restore == nil && !provisional {
-		catalog := supply.NewTemplateCatalog(tx)
-		loader := catalog.RequireFresh
-		if admission.Claim != nil {
-			loader = catalog.Owned
+		current, err := supply.LoadOwnedTemplateInTx(ctx, tx, request.TenantID, selected.ID)
+		if err == nil && admission.Claim == nil {
+			err = current.ValidateFresh()
 		}
-		current, err := loader(ctx, request.TenantID, selected.ID)
 		if err != nil {
 			return err
 		}
@@ -237,7 +235,7 @@ func (p *ResourceCoordinator) verifyProvisionSources(ctx context.Context, tx *sq
 			return fmt.Errorf("%w: template publication changed during preflight", errs.ErrConflict)
 		}
 	} else if restore != nil {
-		current, err := p.proofs.Snapshots().LoadForRestore(ctx, tx, request.TenantID, restore.Snapshot.ID)
+		current, err := p.proofs.Snapshots().LoadSnapshotSourceForRestoreInTx(ctx, tx, request.TenantID, restore.Snapshot.ID)
 		if err != nil {
 			return err
 		}
@@ -245,7 +243,7 @@ func (p *ResourceCoordinator) verifyProvisionSources(ctx context.Context, tx *sq
 			return fmt.Errorf("%w: snapshot publication changed during preflight", errs.ErrConflict)
 		}
 	}
-	currentImage, err := image.LoadManifest(ctx, tx, selected.Config.Image)
+	currentImage, err := image.LoadManifestInTx(ctx, tx, selected.Config.Image)
 	if err != nil {
 		return err
 	}
@@ -316,7 +314,7 @@ func (p *ResourceCoordinator) checkProvisionBudget(ctx context.Context, tx *sql.
 
 func VerifyProvisionIntent(proofs machine.ResourceProofs, ctx context.Context, tx *sql.Tx, step machine.ResourceStep) (machine.VMRecord, ownership.Sandbox, operation.Result, error) {
 	tenant := step.Input.TenantID
-	request, result, err := operation.New(tx).LiveTenantRequestAndResult(ctx, step.OperationID, tenant)
+	request, result, err := operation.NewInTx(tx).LiveTenantRequestAndResult(ctx, step.OperationID, tenant)
 	if err != nil {
 		return machine.VMRecord{}, ownership.Sandbox{}, result, err
 	}
@@ -365,7 +363,7 @@ func VerifyProvisionIntent(proofs machine.ResourceProofs, ctx context.Context, t
 	if record.OperationID != step.OperationID || record.SourceOperation != step.OperationID || record.VMID != step.Candidate || record.State != ownership.StateProvisioning {
 		return machine.VMRecord{}, record, result, fmt.Errorf("cold sandbox destination changed")
 	}
-	currentMachine, instance, owner, err := machine.LoadVM(ctx, tx, step)
+	currentMachine, instance, owner, err := machine.LoadVMInTx(ctx, tx, step)
 	if err != nil {
 		return currentMachine, record, result, err
 	}
@@ -387,7 +385,7 @@ func VerifyProvisionIntent(proofs machine.ResourceProofs, ctx context.Context, t
 			return currentMachine, record, result, err
 		}
 	}
-	manifest, err := image.LoadManifest(ctx, tx, currentMachine.Resource.Config.Image)
+	manifest, err := image.LoadManifestInTx(ctx, tx, currentMachine.Resource.Config.Image)
 	if err != nil || !reflect.DeepEqual(manifest, step.Input.Image) {
 		return currentMachine, record, result, fmt.Errorf("image publication proof changed: %v", err)
 	}

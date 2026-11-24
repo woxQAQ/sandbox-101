@@ -26,7 +26,7 @@ type CaptureCleanupTarget struct {
 // cleanup destination. Publication never by itself retires raw VMM output.
 func CaptureCleanupProof(ctx context.Context, tx *sql.Tx, step CaptureStep, target CaptureCleanupTarget) error {
 	vm, instance, status := target.VMID, target.Instance, target.Status
-	current, err := LoadCapture(ctx, tx, step.OperationID)
+	current, err := LoadCaptureInTx(ctx, tx, step.OperationID)
 	if err != nil {
 		return err
 	}
@@ -71,7 +71,7 @@ func LoadPendingReleaseCaptures(ctx context.Context, tx *sql.Tx, vm, instance st
 	}
 	var captures []CaptureStep
 	for _, id := range ids {
-		step, err := LoadCapture(ctx, tx, id)
+		step, err := LoadCaptureInTx(ctx, tx, id)
 		if err != nil {
 			return nil, err
 		}
@@ -137,7 +137,7 @@ func (c *Captures) captureProof(ctx context.Context, tx *sql.Tx, step CaptureSte
 	if (source.Action != "cold_start" && source.Action != "clone") || source.Status != "succeeded" || source.State.Witness == "" || source.State.Witness != input.Request.ExpectedInstance || source.State.Witness != source.Input.Resource.Instance || source.State.Observation == nil || source.State.DiskIdentity == nil || source.Input.TenantID != input.Request.TenantID || source.Input.SandboxID != input.Request.SandboxID {
 		return empty, fmt.Errorf("capture frozen source witness missing")
 	}
-	historical, err := LoadResourceStep(ctx, tx, source.OperationID)
+	historical, err := LoadResourceStepInTx(ctx, tx, source.OperationID)
 	if err != nil {
 		return empty, err
 	}
@@ -156,7 +156,7 @@ func (c *Captures) captureProof(ctx context.Context, tx *sql.Tx, step CaptureSte
 		return empty, fmt.Errorf("capture sandbox ownership changed")
 	}
 	var currentMachine VMRecord
-	current, err := LoadOwnership(ctx, tx, source.Candidate)
+	current, err := LoadOwnershipInTx(ctx, tx, source.Candidate)
 	if err != nil {
 		return currentMachine, err
 	}
@@ -164,7 +164,7 @@ func (c *Captures) captureProof(ctx context.Context, tx *sql.Tx, step CaptureSte
 	if !current.Owned || current.Instance != source.State.Witness || current.Owner != step.OperationID || current.State != "running" || currentMachine.Deleting || !currentMachine.Verified || !currentMachine.AgentReady || !reflect.DeepEqual(currentMachine.Resource, source.Input.Resource) {
 		return currentMachine, fmt.Errorf("capture current instance ownership changed")
 	}
-	projection, err := operation.New(tx).LoadProjectionSource(ctx, step.OperationID)
+	projection, err := operation.NewInTx(tx).LoadProjectionSource(ctx, step.OperationID)
 	if err != nil {
 		return currentMachine, err
 	}
@@ -189,7 +189,7 @@ func (c *Captures) captureProof(ctx context.Context, tx *sql.Tx, step CaptureSte
 	if err = VerifyVersion(ctx, tx, source); err != nil {
 		return currentMachine, err
 	}
-	manifest, err := image.LoadManifest(ctx, tx, source.Input.Resource.Config.Image)
+	manifest, err := image.LoadManifestInTx(ctx, tx, source.Input.Resource.Config.Image)
 	if err != nil || !reflect.DeepEqual(manifest, source.Input.Image) {
 		return currentMachine, fmt.Errorf("capture source image publication changed: %v", err)
 	}

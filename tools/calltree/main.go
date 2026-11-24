@@ -113,7 +113,10 @@ func writeReport(w io.Writer, result *report, html bool) error {
 }
 
 func analyze(root string) (*report, error) {
-	cfg := &packages.Config{Dir: root, Mode: packages.NeedName | packages.NeedImports | packages.NeedDeps | packages.NeedModule}
+	cfg := &packages.Config{
+		Dir:  root,
+		Mode: packages.NeedName | packages.NeedImports | packages.NeedDeps | packages.NeedModule,
+	}
 	deps, err := packages.Load(cfg, "./haven/cmd/haven")
 	if err != nil {
 		return nil, err
@@ -143,14 +146,18 @@ func analyze(root string) (*report, error) {
 	program, _ := ssautil.Packages(pkgs, ssa.InstantiateGenerics)
 	program.Build()
 	x := index{
-		root: root, fset: program.Fset, program: program,
-		local: map[*types.Package]bool{}, literals: map[*ast.FuncLit]*ssa.Function{},
+		root:     root,
+		fset:     program.Fset,
+		program:  program,
+		local:    map[*types.Package]bool{},
+		literals: map[*ast.FuncLit]*ssa.Function{},
 	}
 	out := &report{
-		Schema: 1,
-		Scope:  "Current Go build, workspace packages imported by haven/cmd/haven, excluding tests. External bodies, reflection, native and guest code are boundaries. Dynamic targets are VTA candidates; branches are not pruned.",
-		Main:   daemon + ".main",
-		Files:  map[string]*sourceFile{}, Functions: map[string]function{},
+		Schema:    1,
+		Scope:     "Current Go build, workspace packages imported by haven/cmd/haven, excluding tests. External bodies, reflection, native and guest code are boundaries. Dynamic targets are VTA candidates; branches are not pruned.",
+		Main:      daemon + ".main",
+		Files:     map[string]*sourceFile{},
+		Functions: map[string]function{},
 	}
 	for _, p := range pkgs {
 		x.local[p.Types] = true
@@ -174,7 +181,11 @@ func analyze(root string) (*report, error) {
 		if lit, ok := f.Syntax().(*ast.FuncLit); ok {
 			x.literals[lit] = f
 		}
-		entry := function{Signature: f.Signature.String(), At: x.position(f.Pos()), Synthetic: f.Synthetic}
+		entry := function{
+			Signature: f.Signature.String(),
+			At:        x.position(f.Pos()),
+			Synthetic: f.Synthetic,
+		}
 		if syntax := f.Syntax(); syntax != nil {
 			entry.End = x.position(syntax.End())
 		}
@@ -274,13 +285,19 @@ func (x index) callSite(call ssa.CallInstruction, targets []string) site {
 		targets = []string{}
 	}
 	slices.Sort(targets)
-	s := site{At: x.position(call.Pos()), Dispatch: "direct", Targets: slices.Compact(targets)}
+	s := site{
+		At:       x.position(call.Pos()),
+		Dispatch: "direct",
+		Targets:  slices.Compact(targets),
+	}
 	cc := call.Common()
 	switch {
 	case cc.IsInvoke():
 		s.Dispatch, s.Operand = "interface", cc.Method.FullName()
 	case cc.StaticCallee() != nil:
-		s.Targets = []string{functionID(cc.StaticCallee())}
+		s.Targets = []string{
+			functionID(cc.StaticCallee()),
+		}
 	case cc.Value != nil:
 		if builtin, ok := cc.Value.(*ssa.Builtin); ok {
 			s.Dispatch, s.Operand = "builtin", builtin.Name()

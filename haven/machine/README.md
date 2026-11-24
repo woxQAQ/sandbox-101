@@ -6,7 +6,7 @@ machine 收拢 VM generation、canonical snapshot、source lease/backing 和物�
 
 ## 证明与事务
 
-所有持久读取、写入与退休都借用调用者原 DBTX/事务，不创建独立数据库。必需写入保留 RequireOne、原 SQL 谓词和 SET 列。NULL current owner 仍以 `Owned=false` 表达，不能仅凭空字符串推断。query/scan 失败保留未知与责任，不能从当前 VM 补造历史 instance/version。
+跨表读取的独立入口在共享数据库上开短读事务。已有事务的工作流直接调用接收 `*sql.Tx` 的读取实现，例如 `LoadSnapshotSourceForRestoreInTx`，由工作流提交或回滚。必需写入保留 RequireOne、原 SQL 谓词和 SET 列。NULL current owner 仍以 `Owned=false` 表达，不能仅凭空字符串推断。query/scan 失败保留未知与责任，不能从当前 VM 补造历史 instance/version。
 
 - `Current` 是可变行。`VMRecord`、原 instance、原 version、resource step 和返回 witness 必须相互匹配。
 - `VerifyInstance` 核对原 VM、generation operation、instance、资源和启动观测摘要。`VerifyVersion` 按原 operation 读取 `resource_versions`，核对原资源步骤、资源摘要和记录的 disk identity。release 在当前 VM 上取得的执行权与 generation 的出生归属分别保存。

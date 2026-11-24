@@ -24,14 +24,10 @@ type LeaseCandidate struct {
 	Settings Settings
 }
 
-func LeaseCandidates(ctx context.Context, query store.DBTX) ([]LeaseCandidate, error) {
-	var candidates []LeaseCandidate
-	err := store.ReadSnapshot(ctx, query, func(tx *sql.Tx) error {
-		var err error
-		candidates, err = leaseCandidates(ctx, tx)
-		return err
+func LeaseCandidates(ctx context.Context, query store.WorkflowDatabase) ([]LeaseCandidate, error) {
+	return store.WithReadTx(ctx, query, func(tx *sql.Tx) ([]LeaseCandidate, error) {
+		return leaseCandidates(ctx, tx)
 	})
-	return candidates, err
 }
 
 func leaseCandidates(ctx context.Context, tx *sql.Tx) ([]LeaseCandidate, error) {
@@ -46,7 +42,7 @@ func leaseCandidates(ctx context.Context, tx *sql.Tx) ([]LeaseCandidate, error) 
 			TenantID: row.Tenant,
 			State:    row.State,
 		}
-		if candidate.Settings, err = readSettings(ctx, tx, row.ID); err != nil {
+		if candidate.Settings, err = LoadSettingsInTx(ctx, tx, row.ID); err != nil {
 			return nil, err
 		}
 		candidates = append(candidates, candidate)
@@ -107,12 +103,12 @@ func (l *Lifecycle) AdmitRenew(ctx context.Context, principal authorization.Prin
 	defer func() {
 		_ = tx.Rollback()
 	}()
-	current, err := NewCatalog(tx).OwnedRecord(ctx, principal, command.SandboxID)
+	current, err := ownedRecord(ctx, tx, principal, command.SandboxID)
 	if err != nil {
 		return empty, err
 	}
 
-	settings, err := LoadSettings(ctx, tx, current.ID)
+	settings, err := LoadSettingsInTx(ctx, tx, current.ID)
 	if err != nil {
 		return empty, err
 	}
@@ -168,7 +164,7 @@ func (l *Lifecycle) AdmitRenew(ctx context.Context, principal authorization.Prin
 		Before  Settings
 		After   Settings
 	}{current, settings, next})
-	operations := operation.New(tx)
+	operations := operation.NewInTx(tx)
 	if err = operations.RecordAdmission(ctx, operation.Admission{
 		ID:        accepted.ID,
 		ScopeKind: "tenant",

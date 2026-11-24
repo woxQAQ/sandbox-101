@@ -62,31 +62,34 @@ func RecordDeletionReceipt(ctx context.Context, tx *sql.Tx, operationID, stepKey
 }
 
 // LoadDeletionReceipt reads the complete tree in one SQLite snapshot and verifies it against the preparation digest.
-func LoadDeletionReceipt(ctx context.Context, query DBTX, operationID, stepKey, path string) (loom.DeletionIntent, error) {
-	var intent loom.DeletionIntent
-	err := ReadSnapshot(ctx, query, func(tx *sql.Tx) error {
-		hash, err := dbgen.New(tx).LiveDeletionHash(ctx, dbgen.LiveDeletionHashParams{
-			Path:        path,
-			OperationID: operationID,
-			StepKey:     stepKey,
-		})
-		if err != nil {
-			return err
-		}
-		intent, err = ReadDeletionHistory(ctx, tx, operationID, stepKey, path)
-		if err != nil {
-			return err
-		}
-		observed, err := receiptHash(intent)
-		if err != nil {
-			return err
-		}
-		if observed != hash {
-			return fmt.Errorf("deletion claim differs from original observation")
-		}
-		return nil
+func LoadDeletionReceipt(ctx context.Context, db WorkflowDatabase, operationID, stepKey, path string) (loom.DeletionIntent, error) {
+	return WithReadTx(ctx, db, func(tx *sql.Tx) (loom.DeletionIntent, error) {
+		return LoadDeletionReceiptInTx(ctx, tx, operationID, stepKey, path)
 	})
-	return intent, err
+}
+
+func LoadDeletionReceiptInTx(ctx context.Context, tx *sql.Tx, operationID, stepKey, path string) (loom.DeletionIntent, error) {
+	var intent loom.DeletionIntent
+	hash, err := dbgen.New(tx).LiveDeletionHash(ctx, dbgen.LiveDeletionHashParams{
+		Path:        path,
+		OperationID: operationID,
+		StepKey:     stepKey,
+	})
+	if err != nil {
+		return intent, err
+	}
+	intent, err = ReadDeletionHistory(ctx, tx, operationID, stepKey, path)
+	if err != nil {
+		return intent, err
+	}
+	observed, err := receiptHash(intent)
+	if err != nil {
+		return intent, err
+	}
+	if observed != hash {
+		return intent, fmt.Errorf("deletion claim differs from original observation")
+	}
+	return intent, nil
 }
 
 // ReadDeletionHistory reconstructs the original observation independently of the current path claim.
@@ -129,7 +132,7 @@ func ReadDeletionHistory(ctx context.Context, query *sql.Tx, operationID, stepKe
 
 // RetireDeletionReceipt releases the exact verified tree in the same transaction as its physical charge.
 func RetireDeletionReceipt(ctx context.Context, tx *sql.Tx, operationID, stepKey string, intent loom.DeletionIntent) error {
-	retained, err := LoadDeletionReceipt(ctx, tx, operationID, stepKey, intent.Path)
+	retained, err := LoadDeletionReceiptInTx(ctx, tx, operationID, stepKey, intent.Path)
 	if err != nil {
 		return err
 	}

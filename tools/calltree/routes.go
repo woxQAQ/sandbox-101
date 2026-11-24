@@ -45,7 +45,13 @@ type registrations struct {
 
 func (x index) routes(p *packages.Package) ([]route, error) {
 	var result []route
-	for _, entry := range []struct{ name, surface string }{{"New", "business"}, {"NewManagement", "management"}} {
+	for _, entry := range []struct {
+		name    string
+		surface string
+	}{
+		{"New", "business"},
+		{"NewManagement", "management"},
+	} {
 		obj, ok := p.Types.Scope().Lookup(entry.name).(*types.Func)
 		if !ok {
 			return nil, fmt.Errorf("missing API constructor %s", entry.name)
@@ -215,7 +221,9 @@ func (r registrations) register(c *ast.CallExpr) error {
 		return err
 	}
 	args := c.Args
-	methods := []string{sel.Sel.Name}
+	methods := []string{
+		sel.Sel.Name,
+	}
 	path := ""
 	switch sel.Sel.Name {
 	case "Use":
@@ -229,7 +237,17 @@ func (r registrations) register(c *ast.CallExpr) error {
 			methods, err = r.strings(args[0])
 			args = args[1:]
 		case "Any":
-			methods = []string{"GET", "POST", "PUT", "PATCH", "HEAD", "OPTIONS", "DELETE", "CONNECT", "TRACE"}
+			methods = []string{
+				"GET",
+				"POST",
+				"PUT",
+				"PATCH",
+				"HEAD",
+				"OPTIONS",
+				"DELETE",
+				"CONNECT",
+				"TRACE",
+			}
 		case "GET", "POST", "PUT", "PATCH", "HEAD", "OPTIONS", "DELETE":
 		default:
 			return fmt.Errorf("unsupported Gin registration %s", sel.Sel.Name)
@@ -269,7 +287,9 @@ func (r registrations) handlers(base []handler, exprs []ast.Expr) ([]handler, er
 func (r registrations) handler(expr ast.Expr) (handler, error) {
 	if lit, ok := expr.(*ast.FuncLit); ok {
 		if fn := r.literals[lit]; fn != nil {
-			return handler{Function: fn.String()}, nil
+			return handler{
+				Function: fn.String(),
+			}, nil
 		}
 	}
 	callee := expr
@@ -290,13 +310,18 @@ func (r registrations) handler(expr ast.Expr) (handler, error) {
 	}
 	fn := r.program.FuncValue(obj)
 	if !called {
-		return handler{Function: fn.String()}, nil
+		return handler{
+			Function: fn.String(),
+		}, nil
 	}
 	decl, ok := fn.Syntax().(*ast.FuncDecl)
 	if ok && len(decl.Body.List) == 1 {
 		if ret, ok := decl.Body.List[0].(*ast.ReturnStmt); ok && len(ret.Results) == 1 {
 			if lit, ok := ret.Results[0].(*ast.FuncLit); ok && r.literals[lit] != nil {
-				h := handler{Function: r.literals[lit].String(), Bindings: map[string]string{}}
+				h := handler{
+					Function: r.literals[lit].String(),
+					Bindings: map[string]string{},
+				}
 				for i, arg := range factory.Args {
 					v, err := r.text(arg)
 					if err != nil {

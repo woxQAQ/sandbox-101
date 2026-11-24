@@ -2,6 +2,7 @@ package image
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"reflect"
 	"slices"
@@ -15,7 +16,13 @@ import (
 	"github.com/woxQAQ/haven/types"
 )
 
-func loadImageCache(ctx context.Context, q store.DBTX, builder, diff string) (Cache, error) {
+func loadImageCache(ctx context.Context, db store.WorkflowDatabase, builder, diff string) (Cache, error) {
+	return store.WithReadTx(ctx, db, func(tx *sql.Tx) (Cache, error) {
+		return loadImageCacheInTx(ctx, tx, builder, diff)
+	})
+}
+
+func loadImageCacheInTx(ctx context.Context, q *sql.Tx, builder, diff string) (Cache, error) {
 	record, err := LoadCacheRecord(ctx, q, CacheKey{
 		Builder: builder,
 		DiffID:  diff,
@@ -26,7 +33,7 @@ func loadImageCache(ctx context.Context, q store.DBTX, builder, diff string) (Ca
 	if record.Witness.Cache.Builder != builder || record.Witness.Cache.DiffID != diff || record.SourceOperation == "" {
 		return record, fmt.Errorf("cache catalog ownership inconsistent")
 	}
-	source, err := loadImageImport(ctx, q, record.SourceOperation)
+	source, err := readImageImport(ctx, q, record.SourceOperation)
 	if err != nil {
 		return record, err
 	}
@@ -53,7 +60,13 @@ func loadImageCache(ctx context.Context, q store.DBTX, builder, diff string) (Ca
 	return record, nil
 }
 
-func imageCacheLive(ctx context.Context, q store.DBTX, witness imageimport.ImageCacheWitness) (bool, error) {
+func imageCacheLive(ctx context.Context, db store.WorkflowDatabase, witness imageimport.ImageCacheWitness) (bool, error) {
+	return store.WithReadTx(ctx, db, func(tx *sql.Tx) (bool, error) {
+		return imageCacheLiveInTx(ctx, tx, witness)
+	})
+}
+
+func imageCacheLiveInTx(ctx context.Context, q *sql.Tx, witness imageimport.ImageCacheWitness) (bool, error) {
 	manifests, err := loadManifests(ctx, q)
 	if err != nil {
 		return false, err
@@ -75,7 +88,7 @@ func imageCacheLive(ctx context.Context, q store.DBTX, witness imageimport.Image
 		return false, err
 	}
 	for _, id := range ids {
-		original, err := loadImageImport(ctx, q, id)
+		original, err := readImageImport(ctx, q, id)
 		if err != nil {
 			return false, err
 		}

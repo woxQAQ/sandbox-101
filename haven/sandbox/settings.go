@@ -42,17 +42,13 @@ func sandboxOwner(ctx context.Context, query store.DBTX, id string) (string, err
 	return dbgen.New(query).SandboxOwner(ctx, id)
 }
 
-func LoadSettings(ctx context.Context, query store.DBTX, id string) (Settings, error) {
-	var result Settings
-	err := store.ReadSnapshot(ctx, query, func(tx *sql.Tx) error {
-		var err error
-		result, err = readSettings(ctx, tx, id)
-		return err
+func LoadSettings(ctx context.Context, query store.WorkflowDatabase, id string) (Settings, error) {
+	return store.WithReadTx(ctx, query, func(tx *sql.Tx) (Settings, error) {
+		return LoadSettingsInTx(ctx, tx, id)
 	})
-	return result, err
 }
 
-func readSettings(ctx context.Context, tx *sql.Tx, id string) (Settings, error) {
+func LoadSettingsInTx(ctx context.Context, tx *sql.Tx, id string) (Settings, error) {
 	q := dbgen.New(tx)
 	row, err := q.GetSettings(ctx, id)
 	if err != nil {
@@ -194,7 +190,7 @@ func writeSettingsChildren(ctx context.Context, q *dbgen.Queries, id string, s S
 }
 
 func matchSettings(ctx context.Context, tx *sql.Tx, id string, expected Settings) error {
-	current, err := readSettings(ctx, tx, id)
+	current, err := LoadSettingsInTx(ctx, tx, id)
 	if err != nil {
 		return err
 	}

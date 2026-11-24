@@ -52,7 +52,7 @@ func (admission *SupplyAdmission) AdmitResource(ctx context.Context, tx *sql.Tx,
 			if blocked {
 				return fmt.Errorf("%w: template refill backoff is active", errs.ErrExhausted)
 			}
-			current, err := NewTemplateCatalog(tx).Owned(ctx, input.Template.TenantID, input.Template.ID)
+			current, err := LoadOwnedTemplateInTx(ctx, tx, input.Template.TenantID, input.Template.ID)
 			if err != nil {
 				return err
 			}
@@ -72,7 +72,7 @@ func (admission *SupplyAdmission) AdmitResource(ctx context.Context, tx *sql.Tx,
 		parent.Result.TemplateID = input.Template.ID
 		parent.Result.SandboxID = input.SandboxID
 		parent.Result.VMID = child.Result.VMID
-		operations := operation.New(tx)
+		operations := operation.NewInTx(tx)
 		if err = operations.RecordAdmission(ctx, operation.Admission{
 			ID:        parent.ID,
 			ScopeKind: "tenant",
@@ -105,7 +105,7 @@ func (admission *SupplyAdmission) AdmitResource(ctx context.Context, tx *sql.Tx,
 				return err
 			}
 		} else {
-			resource, err := machine.LoadResourceStep(ctx, tx, child.ID)
+			resource, err := machine.LoadResourceStepInTx(ctx, tx, child.ID)
 			if err != nil {
 				return err
 			}

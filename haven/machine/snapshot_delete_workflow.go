@@ -24,7 +24,7 @@ func (sd *SnapshotDeletion) snapshotDeleteProof(ctx context.Context, tx *sql.Tx,
 	if request.TenantID != snapshot.TenantID || request.SnapshotID != snapshot.ID {
 		return nil, fmt.Errorf("snapshot delete owner changed")
 	}
-	capture, err := LoadCapture(ctx, tx, source.CaptureOperation)
+	capture, err := LoadCaptureInTx(ctx, tx, source.CaptureOperation)
 	if err != nil {
 		return nil, err
 	}
@@ -63,7 +63,7 @@ func (sd *SnapshotDeletion) snapshotDeleteProof(ctx context.Context, tx *sql.Tx,
 	if publishedRecordHash != operation.Digest(operation.Encode(snapshot)) {
 		return nil, fmt.Errorf("snapshot publication changed")
 	}
-	operations := operation.New(tx)
+	operations := operation.NewInTx(tx)
 	if witnessHash, err = dbgen.New(tx).CleanupBody(ctx, dbgen.CleanupBodyParams{
 		ID:           "capture:" + capture.OperationID,
 		OperationID:  capture.OperationID,
@@ -394,7 +394,7 @@ func (sd *SnapshotDeletion) completeSnapshotDelete(step SnapshotDeleteStep) erro
 	publication := step.Input.Source.Snapshot
 	body := operation.Encode(publication)
 
-	operations := operation.New(tx)
+	operations := operation.NewInTx(tx)
 	if err = store.RequireOne(dbgen.New(tx).DeleteSnapshotPublication(sd.ctx, dbgen.DeleteSnapshotPublicationParams{
 		SnapshotID:         publication.ID,
 		TenantID:           publication.TenantID,

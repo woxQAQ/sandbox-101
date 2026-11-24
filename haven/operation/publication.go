@@ -13,10 +13,10 @@ import (
 
 // ProjectionHeader reads the accepted command and result in the caller's
 // snapshot. Completed domain views are added by the publication coordinator.
-func ProjectionHeader(ctx context.Context, query store.DBTX, id string) (types.Operation, Result, error) {
+func ProjectionHeader(ctx context.Context, query *sql.Tx, id string) (types.Operation, Result, error) {
 	var out types.Operation
 	var result Result
-	repository := New(query)
+	repository := NewInTx(query)
 	source, err := repository.LoadProjectionSource(ctx, id)
 	if err != nil {
 		return out, result, err
@@ -87,17 +87,13 @@ func ValidateDelivery(view types.Operation) error {
 
 // LoadTerminalView reads the original delivery. It never rebuilds a terminal
 // view from current resources and rejects persisted transport fields or tokens.
-func LoadTerminalView(ctx context.Context, query store.DBTX, id string) (types.Operation, error) {
-	var view types.Operation
-	err := store.ReadSnapshot(ctx, query, func(tx *sql.Tx) error {
-		var err error
-		view, err = readTerminalView(ctx, tx, id)
-		return err
+func LoadTerminalView(ctx context.Context, query store.WorkflowDatabase, id string) (types.Operation, error) {
+	return store.WithReadTx(ctx, query, func(tx *sql.Tx) (types.Operation, error) {
+		return LoadTerminalViewInTx(ctx, tx, id)
 	})
-	return view, err
 }
 
-func readTerminalView(ctx context.Context, tx *sql.Tx, id string) (types.Operation, error) {
+func LoadTerminalViewInTx(ctx context.Context, tx *sql.Tx, id string) (types.Operation, error) {
 	q := dbgen.New(tx)
 	record, err := q.GetPublication(ctx, id)
 	if err != nil {
@@ -127,36 +123,43 @@ func readTerminalView(ctx context.Context, tx *sql.Tx, id string) (types.Operati
 }
 
 // ValidateHistory checks accepted requests, including private work that can resume without a publication.
-func (r *Repository) ValidateHistory(ctx context.Context) error {
-	return store.ReadSnapshot(ctx, r.database, func(tx *sql.Tx) error {
-		q := dbgen.New(tx)
-		missing, err := q.CountMissingPublications(ctx)
-		if err != nil {
-			return err
-		}
-		if missing != 0 {
-			return fmt.Errorf("terminal public operation lacks frozen result")
-		}
-		unpublished, err := q.ListUnpublishedOperations(ctx)
-		if err != nil {
-			return err
-		}
-		for _, row := range unpublished {
-			if _, err = readRequest(ctx, q, row); err != nil {
-				return fmt.Errorf("invalid request for %s: %w", row.ID, err)
-			}
-		}
-		ids, err := q.ListPublicationIDs(ctx)
-		if err != nil {
-			return err
-		}
-		for _, id := range ids {
-			if _, err = readTerminalView(ctx, tx, id); err != nil {
-				return err
-			}
-		}
-		return nil
+func ValidateHistory(ctx context.Context, database store.WorkflowDatabase) error {
+	tx, err := database.BeginTx(ctx, &sql.TxOptions{
+		ReadOnly: true,
 	})
+	if err != nil {
+		return err
+	}
+	defer func() {
+		_ = tx.Rollback()
+	}()
+	q := dbgen.New(tx)
+	missing, err := q.CountMissingPublications(ctx)
+	if err != nil {
+		return err
+	}
+	if missing != 0 {
+		return fmt.Errorf("terminal public operation lacks frozen result")
+	}
+	unpublished, err := q.ListUnpublishedOperations(ctx)
+	if err != nil {
+		return err
+	}
+	for _, row := range unpublished {
+		if _, err = readRequest(ctx, q, row); err != nil {
+			return fmt.Errorf("invalid request for %s: %w", row.ID, err)
+		}
+	}
+	ids, err := q.ListPublicationIDs(ctx)
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		if _, err = LoadTerminalViewInTx(ctx, tx, id); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (r *Repository) RecoverySteps(ctx context.Context) ([]Step, error) {

@@ -106,7 +106,7 @@ func (f *Forks) captureForkSource(step *ForkStep, link machine.ResourceLink) err
 	if capture.Status != "succeeded" || capture.State.Phase != "complete" || step.Input.Source == nil || !reflect.DeepEqual(capture.Input.Source, *step.Input.Source) {
 		return fmt.Errorf("%w: fork capture lacks its original completed source", errs.ErrManualRecovery)
 	}
-	source, err := f.proofs.LoadForRestore(f.ctx, f.store.Database, step.Input.OwnerTenantID, capture.Input.Snapshot.ID)
+	source, err := f.proofs.LoadSnapshotSourceForRestore(f.ctx, f.store.Database, step.Input.OwnerTenantID, capture.Input.Snapshot.ID)
 	if err != nil {
 		return err
 	}
@@ -122,7 +122,7 @@ func (f *Forks) captureForkSource(step *ForkStep, link machine.ResourceLink) err
 	defer func() {
 		_ = tx.Rollback()
 	}()
-	current, err := LoadFork(f.ctx, tx, step.OperationID)
+	current, err := LoadForkInTx(f.ctx, tx, step.OperationID)
 	if err != nil {
 		return err
 	}
@@ -183,7 +183,7 @@ func (f *Forks) allocateFork(step *ForkStep) error {
 	defer func() {
 		_ = tx.Rollback()
 	}()
-	current, err := LoadFork(f.ctx, tx, step.OperationID)
+	current, err := LoadForkInTx(f.ctx, tx, step.OperationID)
 	if err != nil {
 		return err
 	}
@@ -269,7 +269,7 @@ func (f *Forks) completeFork(step ForkStep) error {
 	defer func() {
 		_ = tx.Rollback()
 	}()
-	current, err := LoadFork(f.ctx, tx, step.OperationID)
+	current, err := LoadForkInTx(f.ctx, tx, step.OperationID)
 	if err != nil {
 		return err
 	}
@@ -288,7 +288,7 @@ func (f *Forks) completeFork(step ForkStep) error {
 	for index, target := range step.Input.Targets {
 		if failed {
 			if len(step.State.Children) > 0 {
-				link, status, err := machine.LoadResourceLink(f.ctx, tx, step.OperationID, fmt.Sprintf("retire:%d", index))
+				link, status, err := machine.LoadResourceLinkInTx(f.ctx, tx, step.OperationID, fmt.Sprintf("retire:%d", index))
 				if err != nil {
 					return err
 				}
@@ -312,11 +312,11 @@ func (f *Forks) completeFork(step ForkStep) error {
 				return fmt.Errorf("%w: fork compensation lacks verified retirement", errs.ErrManualRecovery)
 			}
 		} else {
-			child, err := operation.New(tx).GetScopedState(f.ctx, "tenant", step.Input.OwnerTenantID, step.State.Children[index])
+			child, err := operation.NewInTx(tx).GetScopedState(f.ctx, "tenant", step.Input.OwnerTenantID, step.State.Children[index])
 			if err != nil {
 				return err
 			}
-			view, err := operation.LoadTerminalView(f.ctx, tx, child.ID)
+			view, err := operation.LoadTerminalViewInTx(f.ctx, tx, child.ID)
 			if err != nil {
 				return err
 			}
@@ -342,7 +342,7 @@ func (f *Forks) completeFork(step ForkStep) error {
 	}); err != nil {
 		return err
 	}
-	accepted, err := operation.New(tx).GetScopedState(f.ctx, "tenant", step.Input.RequestTenantID, step.OperationID)
+	accepted, err := operation.NewInTx(tx).GetScopedState(f.ctx, "tenant", step.Input.RequestTenantID, step.OperationID)
 	if err != nil {
 		return err
 	}
@@ -388,7 +388,7 @@ type forkCleanupAdmission struct {
 
 func (admission *forkCleanupAdmission) AdmitResource(ctx context.Context, tx *sql.Tx, request machine.ResourceAdmission) error {
 	child, kind := request.Child, request.Kind
-	group, err := LoadFork(ctx, tx, admission.Group.OperationID)
+	group, err := LoadForkInTx(ctx, tx, admission.Group.OperationID)
 	if err != nil {
 		return err
 	}
@@ -484,7 +484,7 @@ func (admission forkCleanupAdmission) retireDiscard(ctx context.Context, tx *sql
 	if present != 0 {
 		return fmt.Errorf("%w: fork discard retains a current VM", errs.ErrManualRecovery)
 	}
-	settings, err := LoadSettings(ctx, tx, target.ID)
+	settings, err := LoadSettingsInTx(ctx, tx, target.ID)
 	if err != nil {
 		return err
 	}

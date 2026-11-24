@@ -43,7 +43,7 @@ func (v *OperationViews) Get(ctx context.Context, principal authorization.Princi
 	defer func() {
 		_ = tx.Rollback()
 	}()
-	status, err := operation.New(tx).PublicStatus(ctx, id)
+	status, err := operation.NewInTx(tx).PublicStatus(ctx, id)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return types.Operation{}, fmt.Errorf("%w: operation not found", errs.ErrNotFound)
@@ -54,7 +54,7 @@ func (v *OperationViews) Get(ctx context.Context, principal authorization.Princi
 	if status != "succeeded" && status != "failed" {
 		out, _, err = operation.ProjectionHeader(ctx, tx, id)
 	} else {
-		out, err = operation.LoadTerminalView(ctx, tx, id)
+		out, err = operation.LoadTerminalViewInTx(ctx, tx, id)
 		if errors.Is(err, sql.ErrNoRows) {
 			return out, fmt.Errorf("%w: public terminal result is missing", errs.ErrManualRecovery)
 		}

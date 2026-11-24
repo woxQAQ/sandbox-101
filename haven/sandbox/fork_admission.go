@@ -79,7 +79,7 @@ func (f *Forks) AdmitFork(ctx context.Context, principal authorization.Principal
 		if err != nil {
 			return empty, err
 		}
-		source, err := f.proofs.LoadForRestore(ctx, f.store.Database, checkpoint.TenantID, checkpoint.SnapshotID)
+		source, err := f.proofs.LoadSnapshotSourceForRestore(ctx, f.store.Database, checkpoint.TenantID, checkpoint.SnapshotID)
 		if err != nil {
 			return empty, err
 		}
@@ -115,7 +115,7 @@ func (f *Forks) AdmitFork(ctx context.Context, principal authorization.Principal
 			command.Policy = settings.Policy
 		}
 		if sandbox.State == "paused" {
-			source, err := f.proofs.LoadForRestore(ctx, f.store.Database, sandbox.TenantID, sandbox.SnapshotID)
+			source, err := f.proofs.LoadSnapshotSourceForRestore(ctx, f.store.Database, sandbox.TenantID, sandbox.SnapshotID)
 			if err != nil {
 				return empty, err
 			}
@@ -281,7 +281,7 @@ func (admission *forkAdmission) admitIntent(ctx context.Context, tx *sql.Tx) err
 		}
 	}
 	if input.Snapshot != nil {
-		current, err := admission.proofs.LoadForRestore(ctx, tx, input.OwnerTenantID, input.Snapshot.Snapshot.ID)
+		current, err := admission.proofs.LoadSnapshotSourceForRestoreInTx(ctx, tx, input.OwnerTenantID, input.Snapshot.Snapshot.ID)
 		if err != nil {
 			return err
 		}
@@ -298,7 +298,7 @@ func (admission *forkAdmission) admitIntent(ctx context.Context, tx *sql.Tx) err
 		state.Phase = "captured"
 		state.Snapshot = input.Snapshot
 	}
-	operations := operation.New(tx)
+	operations := operation.NewInTx(tx)
 	if err := operations.RecordAdmission(ctx, operation.Admission{
 		ID:        admission.Parent.ID,
 		ScopeKind: "tenant",

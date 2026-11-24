@@ -36,7 +36,7 @@ func (p *ResourceCoordinator) AdmitRestoreWithParent(ctx context.Context, reques
 		}
 		return cached, err
 	}
-	source, err := p.proofs.Snapshots().LoadForRestore(ctx, p.store.Database, request.TenantID, request.SnapshotID)
+	source, err := p.proofs.Snapshots().LoadSnapshotSourceForRestore(ctx, p.store.Database, request.TenantID, request.SnapshotID)
 	if err != nil {
 		return empty, err
 	}
@@ -67,7 +67,7 @@ func (p *ResourceCoordinator) AdmitRestoreWithParent(ctx context.Context, reques
 	defer func() {
 		_ = tx.Rollback()
 	}()
-	if cached, found, err := operation.New(tx).LookupForReplay(ctx, operation.Scope{
+	if cached, found, err := operation.NewInTx(tx).LookupForReplay(ctx, operation.Scope{
 		Kind: "tenant",
 		ID:   request.TenantID,
 	}, request.Key, frozen); found || err != nil {
@@ -76,7 +76,7 @@ func (p *ResourceCoordinator) AdmitRestoreWithParent(ctx context.Context, reques
 		}
 		return cached, err
 	}
-	currentImage, err := image.LoadManifest(ctx, tx, manifest.Digest)
+	currentImage, err := image.LoadManifestInTx(ctx, tx, manifest.Digest)
 	if err != nil {
 		return empty, err
 	}
@@ -86,7 +86,7 @@ func (p *ResourceCoordinator) AdmitRestoreWithParent(ctx context.Context, reques
 	if lifecycle != nil && (lifecycle.Input.Rollback == nil || !reflect.DeepEqual(source, lifecycle.Input.Rollback.Source)) {
 		return empty, fmt.Errorf("%w: rollback frozen restore source changed", errs.ErrConflict)
 	}
-	currentSnapshot, err := p.proofs.Snapshots().LoadForRestore(ctx, tx, request.TenantID, request.SnapshotID)
+	currentSnapshot, err := p.proofs.Snapshots().LoadSnapshotSourceForRestoreInTx(ctx, tx, request.TenantID, request.SnapshotID)
 	if err != nil {
 		return empty, err
 	}
@@ -103,7 +103,7 @@ func (p *ResourceCoordinator) AdmitRestoreWithParent(ctx context.Context, reques
 	if (destination.State != "provisioning" && (lifecycle == nil || lifecycle.Input.Command.Action != "rollback" || destination.State != "running")) || destination.Instance != request.ExpectedInstance {
 		return empty, fmt.Errorf("restore requires original undelivered stopped sandbox")
 	}
-	prior, err := machine.LoadResourceStep(ctx, tx, destination.SourceOperation)
+	prior, err := machine.LoadResourceStepInTx(ctx, tx, destination.SourceOperation)
 	if err != nil {
 		return empty, err
 	}
@@ -120,12 +120,12 @@ func (p *ResourceCoordinator) AdmitRestoreWithParent(ctx context.Context, reques
 	if stopped.Status != "succeeded" || stopped.Phase != "complete" || stopped.Input.SourceOperation != prior.OperationID || stopped.Input.SourceHash != prior.Hash || stopped.Input.Request.ExpectedInstance != request.ExpectedInstance || stopped.Input.Request.TenantID != request.TenantID || stopped.Input.Request.SandboxID != destination.ID {
 		return empty, fmt.Errorf("restore stop proof differs from current generation")
 	}
-	currentMachine, current, owner, err := machine.LoadVM(ctx, tx, prior)
+	currentMachine, current, owner, err := machine.LoadVMInTx(ctx, tx, prior)
 	if err != nil {
 		return empty, err
 	}
 
-	currentOwnership, err := machine.LoadOwnership(ctx, tx, prior.Candidate)
+	currentOwnership, err := machine.LoadOwnershipInTx(ctx, tx, prior.Candidate)
 	if err != nil {
 		return empty, err
 	}
@@ -228,7 +228,7 @@ func (p *ResourceCoordinator) AdmitRestoreWithParent(ctx context.Context, reques
 	destination.OperationID = accepted.ID
 	destination.SourceOperation = accepted.ID
 	destination.Instance = ""
-	if err = operation.New(tx).RecordAdmission(ctx, operation.Admission{
+	if err = operation.NewInTx(tx).RecordAdmission(ctx, operation.Admission{
 		ID:        accepted.ID,
 		ScopeKind: "tenant",
 		ScopeID:   request.TenantID,

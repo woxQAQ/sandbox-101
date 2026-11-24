@@ -19,7 +19,7 @@ import (
 // retirement. Retained fees need an independent physical receipt, never an absent
 // catalog alone. Legacy private fixtures without that receipt remain charged.
 func RetireDeletedSnapshot(ctx context.Context, tx *sql.Tx, source SnapshotSource, history SnapshotProofs) error {
-	operations := operation.New(tx)
+	operations := operation.NewInTx(tx)
 	cleanup, err := dbgen.New(tx).GetRetainedCleanup(ctx, dbgen.GetRetainedCleanupParams{
 		ResourceKind: "snapshot",
 		ResourceID:   source.Snapshot.ID,
@@ -57,7 +57,7 @@ func RetireDeletedSnapshot(ctx context.Context, tx *sql.Tx, source SnapshotSourc
 	if refs != 0 || fees != 0 {
 		return nil
 	}
-	capture, err := LoadCapture(ctx, tx, source.CaptureOperation)
+	capture, err := LoadCaptureInTx(ctx, tx, source.CaptureOperation)
 	if err != nil {
 		return err
 	}
@@ -72,7 +72,7 @@ func RetireDeletedSnapshot(ctx context.Context, tx *sql.Tx, source SnapshotSourc
 			return fmt.Errorf("snapshot fee retirement physical absence unconfirmed: %v", err)
 		}
 	}
-	intent, err := store.LoadDeletionReceipt(ctx, tx, cleanup.OperationID, "snapshot_delete", publication.Dir)
+	intent, err := store.LoadDeletionReceiptInTx(ctx, tx, cleanup.OperationID, "snapshot_delete", publication.Dir)
 	if err != nil {
 		return err
 	}

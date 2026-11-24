@@ -13,14 +13,10 @@ import (
 
 // resultTransaction keeps ordered fork targets and scalar results in the same commit.
 func (r *Repository) resultTransaction(ctx context.Context, write func(*dbgen.Queries) error) error {
-	if _, ok := r.database.(*sql.Tx); ok {
+	if r.database == nil {
 		return write(r.queries)
 	}
-	db, ok := r.database.(store.WorkflowDatabase)
-	if !ok {
-		return fmt.Errorf("operation result requires a transaction")
-	}
-	tx, err := db.BeginTx(ctx, nil)
+	tx, err := r.database.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
@@ -60,37 +56,40 @@ func scalarResult(row dbgen.Operation) Result {
 }
 
 func (r *Repository) readOperation(ctx context.Context, lookup func(*dbgen.Queries) (dbgen.Operation, error)) (ProjectionSource, error) {
-	var source ProjectionSource
-	err := store.ReadSnapshot(ctx, r.database, func(tx *sql.Tx) error {
-		q := dbgen.New(tx)
-		row, err := lookup(q)
-		if err != nil {
-			return err
-		}
-		result := scalarResult(row)
-		result.SandboxIDs, err = q.ListResultSandboxes(ctx, row.ID)
-		if err != nil {
-			return err
-		}
-		request, err := readRequest(ctx, q, row)
-		if err != nil {
-			if errors.Is(err, sql.ErrNoRows) {
-				return fmt.Errorf("%w: operation %s has incomplete request", errs.ErrManualRecovery, row.ID)
-			}
-			return fmt.Errorf("read operation %s request: %w", row.ID, err)
-		}
-		source = ProjectionSource{
-			ID:        row.ID,
-			Key:       row.IdemKey,
-			ScopeKind: row.ScopeKind,
-			ScopeID:   row.ScopeID,
-			Status:    row.Status,
-			Request:   request,
-			Result:    result,
-		}
-		return nil
+	if r.database == nil {
+		return readOperation(ctx, r.queries, lookup)
+	}
+	return store.WithReadTx(ctx, r.database, func(tx *sql.Tx) (ProjectionSource, error) {
+		return readOperation(ctx, dbgen.New(tx), lookup)
 	})
-	return source, err
+}
+
+func readOperation(ctx context.Context, q *dbgen.Queries, lookup func(*dbgen.Queries) (dbgen.Operation, error)) (ProjectionSource, error) {
+	row, err := lookup(q)
+	if err != nil {
+		return ProjectionSource{}, err
+	}
+	result := scalarResult(row)
+	result.SandboxIDs, err = q.ListResultSandboxes(ctx, row.ID)
+	if err != nil {
+		return ProjectionSource{}, err
+	}
+	request, err := readRequest(ctx, q, row)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ProjectionSource{}, fmt.Errorf("%w: operation %s has incomplete request", errs.ErrManualRecovery, row.ID)
+		}
+		return ProjectionSource{}, fmt.Errorf("read operation %s request: %w", row.ID, err)
+	}
+	return ProjectionSource{
+		ID:        row.ID,
+		Key:       row.IdemKey,
+		ScopeKind: row.ScopeKind,
+		ScopeID:   row.ScopeID,
+		Status:    row.Status,
+		Request:   request,
+		Result:    result,
+	}, nil
 }
 
 func (r *Repository) updateResult(ctx context.Context, id, status string, result Result) error {

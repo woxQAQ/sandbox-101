@@ -48,5 +48,5 @@ func (r *Recovery) workflows(ctx context.Context, database *sql.DB, origin store
 }
 
 func (r *Recovery) publications(ctx context.Context, database *sql.DB) error {
-	return operation.New(database).ValidateHistory(ctx)
+	return operation.ValidateHistory(ctx, database)
 }

@@ -18,7 +18,11 @@ func TestHavenRouteReport(t *testing.T) {
 	}
 	routes := map[[3]string]route{}
 	for _, entry := range r.Routes {
-		key := [3]string{entry.Surface, entry.Method, entry.Path}
+		key := [3]string{
+			entry.Surface,
+			entry.Method,
+			entry.Path,
+		}
 		if _, exists := routes[key]; exists {
 			t.Fatalf("duplicate route %v", key)
 		}
@@ -29,12 +33,24 @@ func TestHavenRouteReport(t *testing.T) {
 			}
 		}
 	}
-	business := routes[[3]string{"business", "GET", "/v1/status"}]
-	management := routes[[3]string{"management", "GET", "/v1/status"}]
+	business := routes[[3]string{
+		"business",
+		"GET",
+		"/v1/status",
+	}]
+	management := routes[[3]string{
+		"management",
+		"GET",
+		"/v1/status",
+	}]
 	if len(business.Handlers) != 3 || len(management.Handlers) != 3 || business.Handlers[1].Function == management.Handlers[1].Function {
 		t.Fatal("expected distinct authentication chains for the two status routes")
 	}
-	pause := routes[[3]string{"business", "POST", "/v1/sandboxes/:id/pause"}]
+	pause := routes[[3]string{
+		"business",
+		"POST",
+		"/v1/sandboxes/:id/pause",
+	}]
 	if len(pause.Handlers) != 3 || pause.Handlers[2].Bindings["action"] != "pause" {
 		t.Fatalf("lost the route action: %+v", pause)
 	}

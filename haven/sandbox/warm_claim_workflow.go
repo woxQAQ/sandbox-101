@@ -55,7 +55,7 @@ func (wc *WarmClaims) seedFallbackActivation(step WarmClaimStep, source machine.
 	if latest.Input.Attempt == goldenAttempt {
 		return nil
 	}
-	current, err := LoadWarmClaim(wc.ctx, tx, step.OperationID)
+	current, err := LoadWarmClaimInTx(wc.ctx, tx, step.OperationID)
 	if err != nil {
 		return err
 	}
@@ -153,7 +153,7 @@ func (wc *WarmClaims) runWarmClaim(step WarmClaimStep) (runErr error) {
 		if err = image.VerifyFiles(manifest, filepath.Join(wc.store.Directory, "images", manifest.Digest[7:])); err != nil {
 			return err
 		}
-		source, err := wc.proofs.Snapshots().LoadForRestore(wc.ctx, wc.store.Database, template.TenantID, template.SnapshotID)
+		source, err := wc.proofs.Snapshots().LoadSnapshotSourceForRestore(wc.ctx, wc.store.Database, template.TenantID, template.SnapshotID)
 		if err != nil {
 			return err
 		}
@@ -227,7 +227,7 @@ func RetireWarmClaimLease(ctx context.Context, tx *sql.Tx, parent WarmClaimStep)
 // CompleteWarmClaimOnActivation transfers the selected pool responsibility in the caller's
 // activation transaction. A later publication failure rolls back the handoff.
 func CompleteWarmClaimOnActivation(ctx context.Context, tx *sql.Tx, activation ActivationStep) error {
-	parent, err := LoadWarmClaim(ctx, tx, activation.OperationID)
+	parent, err := LoadWarmClaimInTx(ctx, tx, activation.OperationID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -253,21 +253,21 @@ func CompleteWarmClaimOnActivation(ctx context.Context, tx *sql.Tx, activation A
 			return err
 		}
 	case goldenAttempt:
-		link, status, err := machine.LoadResourceLink(ctx, tx, parent.OperationID, "fallback")
+		link, status, err := machine.LoadResourceLinkInTx(ctx, tx, parent.OperationID, "fallback")
 		if err != nil {
 			return err
 		}
 		if status != "succeeded" || parent.State.Phase != warmRetired || link.ChildID != activation.Input.ResourceOperation {
 			return fmt.Errorf("fallback completion lacks original clone handoff")
 		}
-		released, status, err := machine.LoadResourceLink(ctx, tx, parent.OperationID, "warm_release")
+		released, status, err := machine.LoadResourceLinkInTx(ctx, tx, parent.OperationID, "warm_release")
 		if err != nil {
 			return err
 		}
 		if status != "succeeded" {
 			return fmt.Errorf("fallback completion lacks warm retirement")
 		}
-		retired, err := machine.LoadResourceStep(ctx, tx, released.ChildID)
+		retired, err := machine.LoadResourceStepInTx(ctx, tx, released.ChildID)
 		if err != nil {
 			return err
 		}
@@ -286,17 +286,17 @@ func CompleteWarmClaimOnActivation(ctx context.Context, tx *sql.Tx, activation A
 	if err = transitionWarmClaim(ctx, tx, parent, warmComplete, "succeeded"); err != nil {
 		return err
 	}
-	resource, err := machine.LoadResourceStep(ctx, tx, activation.Input.ResourceOperation)
+	resource, err := machine.LoadResourceStepInTx(ctx, tx, activation.Input.ResourceOperation)
 	if err != nil {
 		return err
 	}
-	result, err := operation.New(tx).LiveResult(ctx, parent.OperationID)
+	result, err := operation.NewInTx(tx).LiveResult(ctx, parent.OperationID)
 	if err != nil {
 		return err
 	}
 	result.VMID = resource.Candidate
 	result.ResourceReady = true
-	return operation.New(tx).ReplaceLiveResult(ctx, parent.OperationID, result)
+	return operation.NewInTx(tx).ReplaceLiveResult(ctx, parent.OperationID, result)
 }
 
 func (wc *WarmClaims) failWarmClaim(step WarmClaimStep) error {
@@ -309,7 +309,7 @@ func (wc *WarmClaims) failWarmClaim(step WarmClaimStep) error {
 	defer func() {
 		_ = tx.Rollback()
 	}()
-	current, err := LoadWarmClaim(wc.ctx, tx, step.OperationID)
+	current, err := LoadWarmClaimInTx(wc.ctx, tx, step.OperationID)
 	if err != nil {
 		return err
 	}
@@ -320,7 +320,7 @@ func (wc *WarmClaims) failWarmClaim(step WarmClaimStep) error {
 		return nil
 	}
 	known := false
-	if _, status, lookup := machine.LoadResourceLink(wc.ctx, tx, step.OperationID, "fallback"); lookup == nil {
+	if _, status, lookup := machine.LoadResourceLinkInTx(wc.ctx, tx, step.OperationID, "fallback"); lookup == nil {
 		known = status == "failed"
 	} else if !errors.Is(lookup, sql.ErrNoRows) {
 		return lookup
@@ -340,7 +340,7 @@ func (wc *WarmClaims) failWarmClaim(step WarmClaimStep) error {
 	if fence != step.OperationID {
 		return nil
 	}
-	operations := operation.New(tx)
+	operations := operation.NewInTx(tx)
 	status, result, err := operations.StatusAndResult(wc.ctx, step.OperationID)
 	if err != nil {
 		return err
@@ -379,7 +379,7 @@ func (wc *WarmClaims) failWarmClaim(step WarmClaimStep) error {
 // RetireSupersededIn joins warm pool/lease retirement to the release transaction.
 // The caller retains transaction, publication and checkpoint ownership.
 func (wc *WarmClaims) RetireSupersededIn(tx *sql.Tx, release LifecycleStep) ([]operation.Outcome, error) {
-	parent, err := LoadWarmClaim(wc.ctx, tx, release.Input.PriorFence)
+	parent, err := LoadWarmClaimInTx(wc.ctx, tx, release.Input.PriorFence)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -406,7 +406,7 @@ func (wc *WarmClaims) RetireSupersededIn(tx *sql.Tx, release LifecycleStep) ([]o
 	if err = RetireWarmClaimLease(wc.ctx, tx, parent); err != nil {
 		return nil, err
 	}
-	operations := operation.New(tx)
+	operations := operation.NewInTx(tx)
 	if !operation.Terminal(parent.Status) {
 		if err = transitionWarmClaim(wc.ctx, tx, parent, warmSuperseded, "failed"); err != nil {
 			return nil, err

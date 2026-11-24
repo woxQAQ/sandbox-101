@@ -40,13 +40,13 @@ type StopProofs struct {
 	OwnershipProofs
 }
 
-func (StopProofs) VerifyStopParent(ctx context.Context, query store.DBTX, proof machine.StopParentProof) (string, error) {
+func (StopProofs) VerifyStopParent(ctx context.Context, query *sql.Tx, proof machine.StopParentProof) (string, error) {
 	step, source, record := proof.Step, proof.Source, proof.Sandbox
 	parent, err := LoadLifecycleStep(ctx, query, step.Input.Lifecycle)
 	if err != nil {
 		return "", err
 	}
-	link, _, err := machine.LoadResourceLink(ctx, query, parent.OperationID, "stop")
+	link, _, err := machine.LoadResourceLinkInTx(ctx, query, parent.OperationID, "stop")
 	if err != nil {
 		return "", err
 	}
@@ -65,7 +65,7 @@ type CaptureDiscardProofs struct {
 	OwnershipProofs
 }
 
-func (CaptureDiscardProofs) VerifyCaptureDiscardParent(ctx context.Context, query store.DBTX, step machine.CaptureDiscardStep, record ownership.Sandbox) (bool, error) {
+func (CaptureDiscardProofs) VerifyCaptureDiscardParent(ctx context.Context, query *sql.Tx, step machine.CaptureDiscardStep, record ownership.Sandbox) (bool, error) {
 	input, request := step.Input, step.Input.Request
 	source := input.Source
 	resource := source.Input.Source
@@ -83,7 +83,7 @@ func (CaptureDiscardProofs) VerifyCaptureDiscardParent(ctx context.Context, quer
 			found = true
 		}
 	}
-	stopLink, _, err := machine.LoadResourceLink(ctx, query, parent.OperationID, "stop")
+	stopLink, _, err := machine.LoadResourceLinkInTx(ctx, query, parent.OperationID, "stop")
 	if err != nil {
 		return false, err
 	}
@@ -95,8 +95,8 @@ func (CaptureDiscardProofs) VerifyCaptureDiscardParent(ctx context.Context, quer
 
 // VerifyCaptureDiscardLink applies only after child admission has committed the
 // original parent link. Parent authority is verified separately in the same snapshot.
-func (CaptureDiscardProofs) VerifyCaptureDiscardLink(ctx context.Context, query store.DBTX, step machine.CaptureDiscardStep) error {
-	link, _, err := machine.LoadResourceLink(ctx, query, step.Input.Lifecycle, "failed-capture:"+step.Input.Source.OperationID)
+func (CaptureDiscardProofs) VerifyCaptureDiscardLink(ctx context.Context, query *sql.Tx, step machine.CaptureDiscardStep) error {
+	link, _, err := machine.LoadResourceLinkInTx(ctx, query, step.Input.Lifecycle, "failed-capture:"+step.Input.Source.OperationID)
 	if err != nil {
 		return err
 	}
@@ -139,7 +139,7 @@ type DeletionProofs struct {
 	OwnershipProofs
 }
 
-func (DeletionProofs) CurrentSlotBudget(ctx context.Context, query store.DBTX, record ownership.Sandbox, source machine.ResourceStep) (quota.SlotBudget, error) {
+func (DeletionProofs) CurrentSlotBudget(ctx context.Context, query *sql.Tx, record ownership.Sandbox, source machine.ResourceStep) (quota.SlotBudget, error) {
 	return CurrentSlotBudget(ctx, query, record, source)
 }
 
@@ -370,7 +370,7 @@ func (p *ResourceCoordinator) AdmitIn(ctx context.Context, tx *sql.Tx, admission
 	currentMachine := machine.VMRecord{
 		Resource: resource,
 	}
-	if err = operation.New(tx).RecordAdmission(ctx, operation.Admission{
+	if err = operation.NewInTx(tx).RecordAdmission(ctx, operation.Admission{
 		ID:        accepted.ID,
 		ScopeKind: "tenant",
 		ScopeID:   request.TenantID,
@@ -498,7 +498,7 @@ func (p *ResourceCoordinator) AdmitIn(ctx context.Context, tx *sql.Tx, admission
 			return empty, errors.New("resource has two activation admissions")
 		}
 		activation = &claim.Settings
-		if err = operation.New(tx).RecordCommandMAC(ctx, accepted.ID, claim.MAC); err != nil {
+		if err = operation.NewInTx(tx).RecordCommandMAC(ctx, accepted.ID, claim.MAC); err != nil {
 			return empty, err
 		}
 	}

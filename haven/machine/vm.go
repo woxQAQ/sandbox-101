@@ -89,17 +89,13 @@ type CurrentOwnership struct {
 // Repository reads current ownership and retained generation facts through the
 // caller's database or transaction. Generated SQL types stay inside this package.
 
-func LoadOwnership(ctx context.Context, query store.DBTX, id string) (CurrentOwnership, error) {
-	var result CurrentOwnership
-	err := store.ReadSnapshot(ctx, query, func(tx *sql.Tx) error {
-		var err error
-		result, err = readOwnership(ctx, tx, id)
-		return err
+func LoadOwnership(ctx context.Context, query store.WorkflowDatabase, id string) (CurrentOwnership, error) {
+	return store.WithReadTx(ctx, query, func(tx *sql.Tx) (CurrentOwnership, error) {
+		return LoadOwnershipInTx(ctx, tx, id)
 	})
-	return result, err
 }
 
-func readOwnership(ctx context.Context, query *sql.Tx, id string) (CurrentOwnership, error) {
+func LoadOwnershipInTx(ctx context.Context, query *sql.Tx, id string) (CurrentOwnership, error) {
 	row, err := dbgen.New(query).GetCurrent(ctx, id)
 	if err != nil {
 		return CurrentOwnership{}, err

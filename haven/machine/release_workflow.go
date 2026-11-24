@@ -30,7 +30,7 @@ func (d *Deletion) releaseGenerationSet(step ResourceStep) ([]ResourceStep, erro
 	if _, err = d.releaseProof(tx, step); err != nil {
 		return nil, err
 	}
-	source, err := LoadResourceStep(d.ctx, tx, step.Input.SourceOperation)
+	source, err := LoadResourceStepInTx(d.ctx, tx, step.Input.SourceOperation)
 	if err != nil {
 		return nil, err
 	}
@@ -255,7 +255,7 @@ func (d *Deletion) completeRelease(step ResourceStep) error {
 	defer func() {
 		_ = tx.Rollback()
 	}()
-	current, err := LoadResourceStep(d.ctx, tx, step.OperationID)
+	current, err := LoadResourceStepInTx(d.ctx, tx, step.OperationID)
 	if err != nil {
 		return err
 	}
@@ -269,7 +269,7 @@ func (d *Deletion) completeRelease(step ResourceStep) error {
 		return err
 	}
 	input := step.Input
-	source, err := LoadResourceStep(d.ctx, tx, input.SourceOperation)
+	source, err := LoadResourceStepInTx(d.ctx, tx, input.SourceOperation)
 	if err != nil {
 		return err
 	}
@@ -409,7 +409,7 @@ func (d *Deletion) completeRelease(step ResourceStep) error {
 	if err = transitionResource(d.ctx, tx, current, next, "succeeded"); err != nil {
 		return err
 	}
-	if err = operation.New(tx).MarkSucceeded(d.ctx, step.OperationID); err != nil {
+	if err = operation.NewInTx(tx).MarkSucceeded(d.ctx, step.OperationID); err != nil {
 		return err
 	}
 	if err = d.handoff.CompleteRelease(d.ctx, tx, step); err != nil {
@@ -446,7 +446,7 @@ func (d *Deletion) markRelease(step *ResourceStep, phase string) error {
 		return err
 	}
 	if phase == "stopped" {
-		_, _, _, err := LoadVM(d.ctx, tx, *step)
+		_, _, _, err := LoadVMInTx(d.ctx, tx, *step)
 		if err != nil {
 			return err
 		}

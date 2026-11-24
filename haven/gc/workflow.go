@@ -149,7 +149,7 @@ func (c *Collector) save(step Step, previous progress, complete bool) error {
 	defer func() {
 		_ = tx.Rollback()
 	}()
-	operations := operation.New(tx)
+	operations := operation.NewInTx(tx)
 	queries := dbgen.New(tx)
 	status, phase, finished := "running", "collecting", ""
 	if complete {

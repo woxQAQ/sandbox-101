@@ -58,7 +58,7 @@ func SeedPendingImageImport(t *testing.T, state *store.State) (string, imageimpo
 	defer func() {
 		_ = tx.Rollback()
 	}()
-	operations := operation.New(tx)
+	operations := operation.NewInTx(tx)
 	if err = operations.RecordAdmission(ctx, operation.Admission{
 		ID:        id,
 		ScopeKind: "node",

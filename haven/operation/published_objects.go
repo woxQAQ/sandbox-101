@@ -57,7 +57,7 @@ func publish(ctx context.Context, tx *sql.Tx, id string, view types.Operation) e
 			return err
 		}
 	}
-	_, err := readTerminalView(ctx, tx, id)
+	_, err := LoadTerminalViewInTx(ctx, tx, id)
 	return err
 }
 

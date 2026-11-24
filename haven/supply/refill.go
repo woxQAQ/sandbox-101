@@ -87,7 +87,7 @@ func (s *Supply) publishWarm(step SupplyStep, source machine.ResourceStep, reser
 	if err = s.proofs.VerifyGeneration(s.ctx, tx, source); err != nil {
 		return err
 	}
-	vm, instance, owner, err := machine.LoadVM(s.ctx, tx, source)
+	vm, instance, owner, err := machine.LoadVMInTx(s.ctx, tx, source)
 	if err != nil {
 		return err
 	}
@@ -95,7 +95,7 @@ func (s *Supply) publishWarm(step SupplyStep, source machine.ResourceStep, reser
 		return fmt.Errorf("refill candidate ownership changed")
 	}
 	reservation.Instance = source.State.Witness
-	result, err := operation.New(tx).LiveResult(s.ctx, step.OperationID)
+	result, err := operation.NewInTx(tx).LiveResult(s.ctx, step.OperationID)
 	if err != nil {
 		return err
 	}
@@ -185,7 +185,7 @@ func (s *Supply) AdmitRefill(ctx context.Context, principal authorization.Princi
 	if blocked {
 		return empty, fmt.Errorf("%w: template refill backoff is active", errs.ErrExhausted)
 	}
-	source, err := s.proofs.Snapshots().LoadForRestore(ctx, s.store.Database, selected.TenantID, selected.SnapshotID)
+	source, err := s.proofs.Snapshots().LoadSnapshotSourceForRestore(ctx, s.store.Database, selected.TenantID, selected.SnapshotID)
 	if err != nil {
 		return empty, err
 	}
@@ -278,7 +278,7 @@ func (s *Supply) recordRefillFailure(ctx context.Context, parent operation.State
 	payload := operation.Encode(input)
 	parent.Status = "failed"
 	parent.Result.Error = "refill admission exhausted"
-	operations := operation.New(tx)
+	operations := operation.NewInTx(tx)
 	if err = operations.RecordAdmission(ctx, operation.Admission{
 		ID:        parent.ID,
 		ScopeKind: "tenant",

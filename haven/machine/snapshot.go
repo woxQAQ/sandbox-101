@@ -101,8 +101,8 @@ func manifestHash(m *Manifest) sql.NullString {
 }
 
 // CapturePublication reads the original capture independently of the current snapshot catalog.
-func CapturePublication(ctx context.Context, q store.DBTX, id string) (SnapshotSource, error) {
-	step, err := LoadCapture(ctx, q, id)
+func CapturePublication(ctx context.Context, q *sql.Tx, id string) (SnapshotSource, error) {
+	step, err := LoadCaptureInTx(ctx, q, id)
 	if err != nil {
 		return SnapshotSource{}, err
 	}
@@ -120,15 +120,19 @@ func CapturePublication(ctx context.Context, q store.DBTX, id string) (SnapshotS
 	}, nil
 }
 
-func snapshotRecord(ctx context.Context, q store.DBTX, row dbgen.Snapshot) (SnapshotRecord, error) {
-	record := SnapshotRecord{
-		ID:             row.ID,
-		TenantID:       row.TenantID,
-		OperationID:    row.CaptureOperationID,
-		SourceVM:       row.SourceVmID,
-		SourceInstance: row.SourceInstance,
-		Dir:            row.Directory,
+func catalogSnapshotRecord(catalog dbgen.Snapshot) SnapshotRecord {
+	return SnapshotRecord{
+		ID:             catalog.ID,
+		TenantID:       catalog.TenantID,
+		OperationID:    catalog.CaptureOperationID,
+		SourceVM:       catalog.SourceVmID,
+		SourceInstance: catalog.SourceInstance,
+		Dir:            catalog.Directory,
 	}
+}
+
+func snapshotRecord(ctx context.Context, q *sql.Tx, row dbgen.Snapshot) (SnapshotRecord, error) {
+	record := catalogSnapshotRecord(row)
 	if row.ManifestHash.Valid {
 		source, err := CapturePublication(ctx, q, row.CaptureOperationID)
 		if err != nil {
@@ -142,39 +146,38 @@ func snapshotRecord(ctx context.Context, q store.DBTX, row dbgen.Snapshot) (Snap
 	return record, nil
 }
 
-func LoadOwnedSnapshot(ctx context.Context, query store.DBTX, tenant, id string) (SnapshotRecord, error) {
-	var record SnapshotRecord
-	err := store.ReadSnapshot(ctx, query, func(tx *sql.Tx) error {
+func LoadOwnedSnapshot(ctx context.Context, query store.WorkflowDatabase, tenant, id string) (SnapshotRecord, error) {
+	return store.WithReadTx(ctx, query, func(tx *sql.Tx) (SnapshotRecord, error) {
+		var record SnapshotRecord
 		row, err := dbgen.New(tx).GetTenantSnapshotWithOwner(ctx, dbgen.GetTenantSnapshotWithOwnerParams{
 			ID:       id,
 			TenantID: tenant,
 		})
 		if err != nil {
-			return err
+			return record, err
 		}
 		record, err = snapshotRecord(ctx, tx, row.Snapshot)
 		if err != nil {
-			return err
+			return record, err
 		}
 		if record.ID != id || record.TenantID != tenant {
-			return fmt.Errorf("snapshot provenance inconsistent")
+			return record, fmt.Errorf("snapshot provenance inconsistent")
 		}
-		return nil
+		return record, nil
 	})
-	return record, err
 }
 
-func SnapshotRoots(ctx context.Context, query store.DBTX) ([]SnapshotRoot, error) {
-	var roots []SnapshotRoot
-	err := store.ReadSnapshot(ctx, query, func(tx *sql.Tx) error {
+func SnapshotRoots(ctx context.Context, query store.WorkflowDatabase) ([]SnapshotRoot, error) {
+	return store.WithReadTx(ctx, query, func(tx *sql.Tx) ([]SnapshotRoot, error) {
+		var roots []SnapshotRoot
 		rows, err := dbgen.New(tx).ListSnapshots(ctx)
 		if err != nil {
-			return err
+			return roots, err
 		}
 		for _, row := range rows {
 			record, err := snapshotRecord(ctx, tx, row)
 			if err != nil {
-				return err
+				return roots, err
 			}
 			roots = append(roots, SnapshotRoot{
 				ID:        row.ID,
@@ -184,9 +187,8 @@ func SnapshotRoots(ctx context.Context, query store.DBTX) ([]SnapshotRoot, error
 				Deleting:  row.Deleting != 0,
 			})
 		}
-		return nil
+		return roots, nil
 	})
-	return roots, err
 }
 
 // CountSnapshotSourceLeases counts the operation steps that currently pin the snapshot as a source.
@@ -216,7 +218,7 @@ func (proofs SnapshotProofs) Backings(ctx context.Context, tx *sql.Tx, source Sn
 		if err != nil {
 			return nil, err
 		}
-		step, err := LoadResourceStep(ctx, tx, id)
+		step, err := LoadResourceStepInTx(ctx, tx, id)
 		if err != nil {
 			return nil, err
 		}

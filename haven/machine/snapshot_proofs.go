@@ -35,40 +35,59 @@ func (proofs SnapshotProofs) ValidateResource(step ResourceStep) error {
 	return ValidateResourceStep(proofs.directory, step)
 }
 
-// LoadForRestore verifies the tenant's published snapshot and its compatibility with
-// this host's backend, CPU and architecture.
-func (proofs SnapshotProofs) LoadForRestore(ctx context.Context, query store.DBTX, tenant, id string) (SnapshotSource, error) {
+// LoadSnapshotSourceForRestore verifies the tenant's published snapshot against its
+// original capture and checks compatibility with the current host.
+func (proofs SnapshotProofs) LoadSnapshotSourceForRestore(ctx context.Context, db store.WorkflowDatabase, tenantID, snapshotID string) (SnapshotSource, error) {
+	return store.WithReadTx(ctx, db, func(tx *sql.Tx) (SnapshotSource, error) {
+		return proofs.LoadSnapshotSourceForRestoreInTx(ctx, tx, tenantID, snapshotID)
+	})
+}
+
+func (proofs SnapshotProofs) LoadSnapshotSourceForRestoreInTx(ctx context.Context, tx *sql.Tx, tenantID, snapshotID string) (SnapshotSource, error) {
 	var source SnapshotSource
-	row, err := dbgen.New(query).GetTenantSnapshotWithOwner(ctx, dbgen.GetTenantSnapshotWithOwnerParams{
-		ID:       id,
-		TenantID: tenant,
+	ownedSnapshot, err := dbgen.New(tx).GetTenantSnapshotWithOwner(ctx, dbgen.GetTenantSnapshotWithOwnerParams{
+		ID:       snapshotID,
+		TenantID: tenantID,
 	})
 	if err != nil {
 		return source, err
 	}
-	if source.Snapshot, err = snapshotRecord(ctx, query, row.Snapshot); err != nil {
-		return source, err
+	catalog := ownedSnapshot.Snapshot
+	switch {
+	case catalog.TenantID != tenantID:
+		return source, fmt.Errorf("%w: snapshot tenant differs from its owner", errs.ErrManualRecovery)
+	case ownedSnapshot.SourceKind != "capture":
+		return source, fmt.Errorf("%w: snapshot owner source is %q, restore requires a capture", errs.ErrIncompatible, ownedSnapshot.SourceKind)
+	case catalog.CaptureOperationID != ownedSnapshot.SourceOperationID:
+		return source, fmt.Errorf("%w: snapshot capture operation differs from its owner's source operation", errs.ErrManualRecovery)
+	case catalog.Deleting != 0:
+		return source, fmt.Errorf("%w: snapshot is being deleted", errs.ErrConflict)
+	case catalog.Published != 1:
+		return source, fmt.Errorf("%w: snapshot has not been published", errs.ErrConflict)
 	}
-	if row.Snapshot.Published != 1 || row.Snapshot.Deleting != 0 || row.SourceKind != "capture" || source.Snapshot.ID != id || source.Snapshot.TenantID != tenant || source.Snapshot.OperationID != row.SourceOperationID || source.Snapshot.Manifest == nil {
-		return source, fmt.Errorf("%w: snapshot publication/provenance incomplete", errs.ErrManualRecovery)
-	}
-	capture, err := LoadCapture(ctx, query, row.SourceOperationID)
+	capture, err := LoadCaptureInTx(ctx, tx, catalog.CaptureOperationID)
 	if errors.Is(err, sql.ErrNoRows) {
-		return source, fmt.Errorf("%w: snapshot publication lacks its capture step", errs.ErrManualRecovery)
+		return source, fmt.Errorf("%w: published snapshot lacks its capture step", errs.ErrManualRecovery)
 	}
 	if err != nil {
 		return source, err
 	}
-	if capture.State.Boundary == nil {
-		return source, fmt.Errorf("capture lacks snapshot directory identity")
+	captureDirs := capture.State.Boundary
+	if captureDirs == nil {
+		return source, fmt.Errorf("%w: capture lacks the recorded publication directory identity", errs.ErrManualRecovery)
 	}
-	source.CaptureOperation = row.SourceOperationID
-	source.CaptureHash = capture.Hash
-	source.SnapshotDirIdentity = capture.State.Boundary.SnapshotDirIdentity
-	if err = proofs.ValidateRestoreSource(source, tenant, capture); err != nil {
-		return source, err
+	manifest := captureManifest(capture)
+	if manifestHash(&manifest) != catalog.ManifestHash {
+		return source, fmt.Errorf("%w: published snapshot manifest hash differs from its capture", errs.ErrManualRecovery)
 	}
-	return source, nil
+	source = SnapshotSource{
+		Snapshot:            catalogSnapshotRecord(catalog),
+		CaptureOperation:    capture.OperationID,
+		CaptureHash:         capture.Hash,
+		SnapshotDirIdentity: captureDirs.SnapshotDirIdentity,
+	}
+	source.Snapshot.Manifest = &manifest
+	return source, proofs.ValidateRestoreSource(source, tenantID, capture)
 }
 
 func (proofs SnapshotProofs) ValidateSnapshotPublication(source SnapshotSource, tenant string, capture CaptureStep) error {
@@ -112,33 +131,45 @@ func (proofs SnapshotProofs) ValidateRestoreSource(source SnapshotSource, tenant
 		return err
 	}
 	manifest := source.Snapshot.Manifest
-	if manifest.Backend != proofs.backend.Compatibility() || manifest.CPU != host.CPUIdentity() || manifest.Architecture != runtime.GOARCH {
-		return fmt.Errorf("%w: restore backend/CPU mismatch", errs.ErrIncompatible)
+	if backend := proofs.backend.Compatibility(); manifest.Backend != backend {
+		return fmt.Errorf("%w: snapshot backend %q differs from host backend %q", errs.ErrIncompatible, manifest.Backend, backend)
+	}
+	if manifest.CPU != host.CPUIdentity() {
+		return fmt.Errorf("%w: snapshot CPU identity differs from host CPU identity", errs.ErrIncompatible)
+	}
+	if manifest.Architecture != runtime.GOARCH {
+		return fmt.Errorf("%w: snapshot architecture %q differs from host architecture %q", errs.ErrIncompatible, manifest.Architecture, runtime.GOARCH)
 	}
 	return nil
 }
 
 // LoadForDelete verifies the tenant's published snapshot before deletion.
-func (proofs SnapshotProofs) LoadForDelete(ctx context.Context, query store.DBTX, tenant, id string) (SnapshotSource, error) {
+func (proofs SnapshotProofs) LoadForDelete(ctx context.Context, db store.WorkflowDatabase, tenant, id string) (SnapshotSource, error) {
+	return store.WithReadTx(ctx, db, func(tx *sql.Tx) (SnapshotSource, error) {
+		return proofs.LoadForDeleteInTx(ctx, tx, tenant, id)
+	})
+}
+
+func (proofs SnapshotProofs) LoadForDeleteInTx(ctx context.Context, query *sql.Tx, tenant, id string) (SnapshotSource, error) {
 	var source SnapshotSource
-	row, err := dbgen.New(query).GetTenantSnapshotWithOwner(ctx, dbgen.GetTenantSnapshotWithOwnerParams{
+	ownedSnapshot, err := dbgen.New(query).GetTenantSnapshotWithOwner(ctx, dbgen.GetTenantSnapshotWithOwnerParams{
 		ID:       id,
 		TenantID: tenant,
 	})
 	if err != nil {
 		return source, err
 	}
-	if source.Snapshot, err = snapshotRecord(ctx, query, row.Snapshot); err != nil {
+	if source.Snapshot, err = snapshotRecord(ctx, query, ownedSnapshot.Snapshot); err != nil {
 		return source, err
 	}
-	capture, err := LoadCapture(ctx, query, row.SourceOperationID)
+	capture, err := LoadCaptureInTx(ctx, query, ownedSnapshot.SourceOperationID)
 	if err != nil {
 		return source, err
 	}
-	if row.Snapshot.Published != 1 || row.Snapshot.Deleting != 0 || row.SourceKind != "capture" || capture.State.Boundary == nil || source.Snapshot.ID != id {
+	if ownedSnapshot.Snapshot.Published != 1 || ownedSnapshot.Snapshot.Deleting != 0 || ownedSnapshot.SourceKind != "capture" || capture.State.Boundary == nil || source.Snapshot.ID != id {
 		return source, fmt.Errorf("snapshot delete requires unmarked published capture")
 	}
-	source.CaptureOperation = row.SourceOperationID
+	source.CaptureOperation = ownedSnapshot.SourceOperationID
 	source.CaptureHash = capture.Hash
 	source.SnapshotDirIdentity = capture.State.Boundary.SnapshotDirIdentity
 	return source, proofs.ValidateSnapshotPublication(source, tenant, capture)

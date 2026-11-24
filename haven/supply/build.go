@@ -51,7 +51,7 @@ func (s *Supply) supplyCandidate(step SupplyStep, source machine.ResourceStep) e
 	if err = s.proofs.VerifyGeneration(s.ctx, tx, source); err != nil {
 		return err
 	}
-	vm, instance, ownerOperation, err := machine.LoadVM(s.ctx, tx, source)
+	vm, instance, ownerOperation, err := machine.LoadVMInTx(s.ctx, tx, source)
 	if err != nil {
 		return err
 	}
@@ -270,7 +270,7 @@ func (s *Supply) failSupply(step SupplyStep) error {
 	if current.Hash != step.Hash {
 		return fmt.Errorf("supply failure input changed")
 	}
-	operations := operation.New(tx)
+	operations := operation.NewInTx(tx)
 	pending, err := dbgen.New(tx).CountLiveResourceLinks(s.ctx, step.OperationID)
 	if err != nil {
 		return err

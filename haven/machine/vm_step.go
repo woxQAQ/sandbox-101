@@ -8,7 +8,6 @@ import (
 
 	"github.com/woxQAQ/haven/execution"
 	"github.com/woxQAQ/haven/internal/errs"
-	"github.com/woxQAQ/haven/store"
 )
 
 type vmStep interface {
@@ -18,23 +17,14 @@ type vmStep interface {
 
 // vmSteps associates a recovery route's frozen step loader with the shared VM domain.
 type vmSteps[S vmStep] struct {
-	database         store.DBTX
 	vmLifecycleLocks *execution.KeyedLocks[string]
-	load             func(context.Context, store.DBTX, string) (S, error)
-}
-
-func newVMSteps[S vmStep](database store.DBTX, vmLifecycleLocks *execution.KeyedLocks[string], load func(context.Context, store.DBTX, string) (S, error)) vmSteps[S] {
-	return vmSteps[S]{
-		database:         database,
-		vmLifecycleLocks: vmLifecycleLocks,
-		load:             load,
-	}
+	load             func(context.Context, string) (S, error)
 }
 
 // The first read routes recovery. Only the step reloaded under the VM lock may
 // advance effects. A missing second read is an error on an already matched route.
 func (steps vmSteps[S]) resume(ctx context.Context, id string, run func(S) error) (bool, error) {
-	original, err := steps.load(ctx, steps.database, id)
+	original, err := steps.load(ctx, id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -43,7 +33,7 @@ func (steps vmSteps[S]) resume(ctx context.Context, id string, run func(S) error
 	}
 	vmID := original.sourceVMID()
 	return true, steps.vmLifecycleLocks.With(vmID, func() error {
-		current, err := steps.load(ctx, steps.database, id)
+		current, err := steps.load(ctx, id)
 		if err != nil {
 			return err
 		}

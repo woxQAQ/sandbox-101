@@ -37,7 +37,7 @@ func (sd *SnapshotDeletion) AdmitSnapshotDelete(ctx context.Context, request Sna
 	defer func() {
 		_ = tx.Rollback()
 	}()
-	if cached, found, err := operation.New(tx).LookupForReplay(ctx, operation.Scope{
+	if cached, found, err := operation.NewInTx(tx).LookupForReplay(ctx, operation.Scope{
 		Kind: "tenant",
 		ID:   request.TenantID,
 	}, request.Key, frozen); found || err != nil {
@@ -46,7 +46,7 @@ func (sd *SnapshotDeletion) AdmitSnapshotDelete(ctx context.Context, request Sna
 		}
 		return cached, err
 	}
-	source, err := sd.proofs.LoadForDelete(ctx, tx, request.TenantID, request.SnapshotID)
+	source, err := sd.proofs.LoadForDeleteInTx(ctx, tx, request.TenantID, request.SnapshotID)
 	if err != nil {
 		return empty, err
 	}
@@ -73,7 +73,7 @@ func (sd *SnapshotDeletion) AdmitSnapshotDelete(ctx context.Context, request Sna
 	if _, err = sd.snapshotDeleteProof(ctx, tx, step, true); err != nil {
 		return empty, err
 	}
-	operations := operation.New(tx)
+	operations := operation.NewInTx(tx)
 	if err = operations.RecordAdmission(ctx, operation.Admission{
 		ID:        accepted.ID,
 		ScopeKind: "tenant",

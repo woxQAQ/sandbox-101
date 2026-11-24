@@ -173,7 +173,7 @@ func VerifyReadyWarm(ctx context.Context, proofs machine.ResourceProofs, tx *sql
 	if parent.Status != "succeeded" || parent.State.Phase != "complete" || parent.Input.Command.Action != "refill" || !reflect.DeepEqual(parent.Input.Template, reservation.Template) || parent.Input.SandboxID != reservation.SandboxID {
 		return reservation, machine.ResourceStep{}, fmt.Errorf("warm refill publication changed")
 	}
-	source, err := machine.LoadResourceStep(ctx, tx, reservation.Source.OperationID)
+	source, err := machine.LoadResourceStepInTx(ctx, tx, reservation.Source.OperationID)
 	if err != nil {
 		return reservation, source, err
 	}
@@ -200,7 +200,7 @@ func VerifyReadyWarm(ctx context.Context, proofs machine.ResourceProofs, tx *sql
 	if !input.Resource.Config.Equal(reservation.Template.Config) {
 		return reservation, source, fmt.Errorf("warm resource configuration differs from template")
 	}
-	link, linked, err := machine.LoadResourceLink(ctx, tx, id, "clone")
+	link, linked, err := machine.LoadResourceLinkInTx(ctx, tx, id, "clone")
 	if err != nil {
 		return reservation, source, err
 	}
@@ -210,7 +210,7 @@ func VerifyReadyWarm(ctx context.Context, proofs machine.ResourceProofs, tx *sql
 	if err = proofs.VerifyGeneration(ctx, tx, source); err != nil {
 		return reservation, source, err
 	}
-	currentMachine, instance, owner, err := machine.LoadVM(ctx, tx, source)
+	currentMachine, instance, owner, err := machine.LoadVMInTx(ctx, tx, source)
 	if err != nil {
 		return reservation, source, err
 	}

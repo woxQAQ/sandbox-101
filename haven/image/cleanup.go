@@ -41,14 +41,10 @@ type (
 	}
 )
 
-func loadImageCleanup(ctx context.Context, q store.DBTX, id string) (imageCleanupStep, error) {
-	var step imageCleanupStep
-	err := store.ReadSnapshot(ctx, q, func(tx *sql.Tx) error {
-		var err error
-		step, err = readImageCleanup(ctx, tx, id)
-		return err
+func loadImageCleanup(ctx context.Context, q store.WorkflowDatabase, id string) (imageCleanupStep, error) {
+	return store.WithReadTx(ctx, q, func(tx *sql.Tx) (imageCleanupStep, error) {
+		return readImageCleanup(ctx, tx, id)
 	})
-	return step, err
 }
 
 func readImageCleanup(ctx context.Context, q *sql.Tx, id string) (imageCleanupStep, error) {
@@ -180,7 +176,7 @@ func (i *Images) AdmitCleanup(ctx context.Context, principal authorization.Princ
 		return empty, err
 	}
 	if input.Source != nil {
-		current, err := loadImageImport(ctx, tx, input.Source.OperationID)
+		current, err := readImageImport(ctx, tx, input.Source.OperationID)
 		if err != nil {
 			return empty, err
 		}
@@ -199,14 +195,14 @@ func (i *Images) AdmitCleanup(ctx context.Context, principal authorization.Princ
 			return empty, fmt.Errorf("%w: image import lacks pending cleanup responsibility", errs.ErrConflict)
 		}
 	} else {
-		current, err := loadImageCache(ctx, tx, request.CacheBuilder, request.CacheDiffID)
+		current, err := loadImageCacheInTx(ctx, tx, request.CacheBuilder, request.CacheDiffID)
 		if err != nil {
 			return empty, err
 		}
 		if !reflect.DeepEqual(current, *input.Cache) {
 			return empty, fmt.Errorf("%w: cache ownership changed", errs.ErrConflict)
 		}
-		live, err := imageCacheLive(ctx, tx, current.Witness)
+		live, err := imageCacheLiveInTx(ctx, tx, current.Witness)
 		if err != nil {
 			return empty, err
 		}
@@ -220,7 +216,7 @@ func (i *Images) AdmitCleanup(ctx context.Context, principal authorization.Princ
 		Status: "pending",
 	}
 	payload := operation.Encode(input)
-	operations := operation.New(tx)
+	operations := operation.NewInTx(tx)
 	if err = operations.RecordAdmission(ctx, operation.Admission{
 		ID:        accepted.ID,
 		ScopeKind: "node",

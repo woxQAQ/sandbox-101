@@ -1131,7 +1131,7 @@ type imageImportEvidence struct {
 	Synced       bool
 }
 
-func observeImageImport(ctx context.Context, database store.DBTX, id string) (imageImportEvidence, error) {
+func observeImageImport(ctx context.Context, database store.WorkflowDatabase, id string) (imageImportEvidence, error) {
 	var evidence imageImportEvidence
 	if err := image.ValidateImageImport(ctx, database, id); err != nil {
 		return evidence, err

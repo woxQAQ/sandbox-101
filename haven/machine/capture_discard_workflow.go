@@ -272,7 +272,7 @@ func (cd *CaptureDiscard) completeCaptureDiscard(step CaptureDiscardStep) error 
 	source := step.Input.Source
 	publication := source.Input.Snapshot
 	resource := source.Input.Source
-	operations := operation.New(tx)
+	operations := operation.NewInTx(tx)
 	if err = quota.RemoveCostReference(cd.ctx, tx, quota.CostReference{
 		TenantID:   publication.TenantID,
 		Kind:       "pending_storage",

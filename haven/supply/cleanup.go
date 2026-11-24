@@ -195,11 +195,11 @@ func (sc *SupplyCleanup) AdmitSupplyCleanup(ctx context.Context, principal autho
 	if original.Input.Command.Action == "template_build" {
 		role = "cold"
 	}
-	link, _, err := machine.LoadResourceLink(ctx, tx, original.OperationID, role)
+	link, _, err := machine.LoadResourceLinkInTx(ctx, tx, original.OperationID, role)
 	if err != nil {
 		return empty, err
 	}
-	source, err := machine.LoadResourceStep(ctx, tx, link.ChildID)
+	source, err := machine.LoadResourceStepInTx(ctx, tx, link.ChildID)
 	if err != nil {
 		return empty, err
 	}
@@ -229,8 +229,8 @@ func (sc *SupplyCleanup) AdmitSupplyCleanup(ctx context.Context, principal autho
 		Original:        original,
 		Source:          source,
 	}
-	if released, status, lookup := machine.LoadResourceLink(ctx, tx, original.OperationID, "release"); lookup == nil && status == "succeeded" {
-		receipt, err := machine.LoadResourceStep(ctx, tx, released.ChildID)
+	if released, status, lookup := machine.LoadResourceLinkInTx(ctx, tx, original.OperationID, "release"); lookup == nil && status == "succeeded" {
+		receipt, err := machine.LoadResourceStepInTx(ctx, tx, released.ChildID)
 		if err != nil {
 			return empty, err
 		}
@@ -248,7 +248,7 @@ func (sc *SupplyCleanup) AdmitSupplyCleanup(ctx context.Context, principal autho
 		if record.State != "provisioning" {
 			return empty, fmt.Errorf("%w: supply current allocation changed", errs.ErrConflict)
 		}
-		currentMachine, instance, owner, err := machine.LoadVM(ctx, tx, source)
+		currentMachine, instance, owner, err := machine.LoadVMInTx(ctx, tx, source)
 		if err != nil {
 			return empty, err
 		}
@@ -256,7 +256,7 @@ func (sc *SupplyCleanup) AdmitSupplyCleanup(ctx context.Context, principal autho
 			return empty, fmt.Errorf("%w: supply current resource ownership changed", errs.ErrConflict)
 		}
 		if source.Status == "succeeded" {
-			refs, err := machine.FailedCaptureReferences(ctx, tx, source)
+			refs, err := machine.FailedCaptureReferencesInTx(ctx, tx, source)
 			if err != nil {
 				return empty, err
 			}
@@ -303,7 +303,7 @@ func (sc *SupplyCleanup) AdmitSupplyCleanup(ctx context.Context, principal autho
 		},
 	}
 	payload := operation.Encode(input)
-	operations := operation.New(tx)
+	operations := operation.NewInTx(tx)
 	if err = operations.RecordAdmission(ctx, operation.Admission{
 		ID:        accepted.ID,
 		ScopeKind: "node",
@@ -553,7 +553,7 @@ func (sc *SupplyCleanup) completeSupplyCleanup(step SupplyCleanupStep) error {
 	}
 	source := step.Input.Source
 	if step.Input.Retired != nil {
-		retired, err := machine.LoadResourceStep(sc.ctx, tx, step.Input.Retired.OperationID)
+		retired, err := machine.LoadResourceStepInTx(sc.ctx, tx, step.Input.Retired.OperationID)
 		if err != nil {
 			return err
 		}
@@ -561,7 +561,7 @@ func (sc *SupplyCleanup) completeSupplyCleanup(step SupplyCleanupStep) error {
 			return fmt.Errorf("supply cleanup original retirement proof changed")
 		}
 	} else {
-		link, status, err := machine.LoadResourceLink(sc.ctx, tx, step.OperationID, "resource")
+		link, status, err := machine.LoadResourceLinkInTx(sc.ctx, tx, step.OperationID, "resource")
 		if err != nil {
 			return err
 		}
@@ -570,7 +570,7 @@ func (sc *SupplyCleanup) completeSupplyCleanup(step SupplyCleanupStep) error {
 		}
 		switch link.Kind {
 		case "release":
-			retired, err := machine.LoadResourceStep(sc.ctx, tx, link.ChildID)
+			retired, err := machine.LoadResourceStepInTx(sc.ctx, tx, link.ChildID)
 			if err != nil {
 				return err
 			}
@@ -635,7 +635,7 @@ func (sc *SupplyCleanup) completeSupplyCleanup(step SupplyCleanupStep) error {
 	}); err != nil {
 		return err
 	}
-	operations := operation.New(tx)
+	operations := operation.NewInTx(tx)
 	if err = store.RequireOne(dbgen.New(tx).CompletePendingCleanupKind(sc.ctx, dbgen.CompletePendingCleanupKindParams{
 		ID:           "supply_cleanup:" + step.OperationID,
 		OperationID:  step.OperationID,

@@ -117,7 +117,7 @@ func (d *Deletion) AdmitDiscardForParent(ctx context.Context, request DiscardReq
 	defer func() {
 		_ = tx.Rollback()
 	}()
-	operations := operation.New(tx)
+	operations := operation.NewInTx(tx)
 	if cached, found, err := operations.LookupForReplay(ctx, operation.Scope{
 		Kind: "tenant",
 		ID:   request.TenantID,
@@ -143,11 +143,11 @@ func (d *Deletion) AdmitDiscardForParent(ctx context.Context, request DiscardReq
 	if record.SourceOperation != request.FailedOperationID || record.OperationID != request.FailedOperationID || record.Instance != "" {
 		return empty, fmt.Errorf("%w: discard source differs from original undelivered sandbox", errs.ErrConflict)
 	}
-	source, err := LoadResourceStep(ctx, tx, request.FailedOperationID)
+	source, err := LoadResourceStepInTx(ctx, tx, request.FailedOperationID)
 	if err != nil {
 		return empty, err
 	}
-	currentMachine, current, owner, err := LoadVM(ctx, tx, source)
+	currentMachine, current, owner, err := LoadVMInTx(ctx, tx, source)
 	if err != nil {
 		return empty, err
 	}
@@ -281,7 +281,7 @@ func (d *Deletion) AdmitDiscardForParent(ctx context.Context, request DiscardReq
 		}
 	}
 	for _, reference := range source.Input.Ancestors {
-		prior, err := LoadResourceStep(ctx, tx, reference.OperationID)
+		prior, err := LoadResourceStepInTx(ctx, tx, reference.OperationID)
 		if err != nil {
 			return empty, err
 		}
@@ -327,7 +327,7 @@ func (d *Deletion) discardSource(ctx context.Context, tx *sql.Tx, input DiscardI
 	if (source.Action != "cold_start" && source.Action != "clone" && source.Action != "restore") || source.Status != "failed" || source.State.Witness != "" || (source.Input.Restore != nil && !source.State.RestoreBlocked) || source.OperationID != request.FailedOperationID || source.Input.SandboxID != request.SandboxID || source.Input.TenantID != request.TenantID || source.Input.Resource.Instance != request.ExpectedInstance || (input.CurrentInstance != "" && !ExpectedCurrentInstance(source, input.CurrentInstance)) {
 		return currentMachine, fmt.Errorf("discard requires frozen failed generation intent")
 	}
-	historical, err := LoadResourceStep(ctx, tx, source.OperationID)
+	historical, err := LoadResourceStepInTx(ctx, tx, source.OperationID)
 	if err != nil {
 		return currentMachine, err
 	}
@@ -339,7 +339,7 @@ func (d *Deletion) discardSource(ctx context.Context, tx *sql.Tx, input DiscardI
 		if err != nil {
 			return currentMachine, err
 		}
-		link, _, err := LoadResourceLink(ctx, tx, parent.OperationID, "clone")
+		link, _, err := LoadResourceLinkInTx(ctx, tx, parent.OperationID, "clone")
 		if err != nil {
 			return currentMachine, err
 		}
@@ -347,7 +347,7 @@ func (d *Deletion) discardSource(ctx context.Context, tx *sql.Tx, input DiscardI
 			return currentMachine, fmt.Errorf("discard resume slot source changed")
 		}
 	}
-	projection, err := operation.New(tx).LoadProjectionSource(ctx, source.OperationID)
+	projection, err := operation.NewInTx(tx).LoadProjectionSource(ctx, source.OperationID)
 	if err != nil {
 		return currentMachine, err
 	}
@@ -405,7 +405,7 @@ func (d *Deletion) discardProof(ctx context.Context, tx *sql.Tx, step DiscardSte
 		return currentMachine, err
 	}
 	input, source := step.Input, step.Input.Source
-	current, err := LoadOwnership(ctx, tx, source.Candidate)
+	current, err := LoadOwnershipInTx(ctx, tx, source.Candidate)
 	if err != nil {
 		return currentMachine, err
 	}
@@ -420,7 +420,7 @@ func (d *Deletion) discardProof(ctx context.Context, tx *sql.Tx, step DiscardSte
 	if record.State != "terminated" || record.OperationID != step.OperationID || record.SourceOperation != source.OperationID || record.VMID != source.Candidate || record.Instance != "" {
 		return currentMachine, fmt.Errorf("discard sandbox destination changed")
 	}
-	operations := operation.New(tx)
+	operations := operation.NewInTx(tx)
 	projection, err := operations.LoadProjectionSource(ctx, step.OperationID)
 	if err != nil {
 		return currentMachine, err

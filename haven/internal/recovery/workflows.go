@@ -17,7 +17,7 @@ import (
 
 // validateWorkflowProof decodes each frozen workflow using the same loaders as
 // execution. Startup receives a read-only probe, never a partial Service.
-func validateWorkflowProof(ctx context.Context, database store.DBTX, origin store.Origin, item operation.Step) error {
+func validateWorkflowProof(ctx context.Context, database store.WorkflowDatabase, origin store.Origin, item operation.Step) error {
 	var proofErr error
 	switch {
 	case item.Key == "resource":

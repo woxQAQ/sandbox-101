@@ -38,20 +38,15 @@ type WorkflowDatabase interface {
 	BeginTx(ctx context.Context, options *sql.TxOptions) (*sql.Tx, error)
 }
 
-// ReadSnapshot shares an existing transaction or opens a consistent read for related rows.
-func ReadSnapshot(ctx context.Context, query DBTX, read func(*sql.Tx) error) error {
-	if tx, ok := query.(*sql.Tx); ok {
-		return read(tx)
-	}
-	db, ok := query.(WorkflowDatabase)
-	if !ok {
-		return fmt.Errorf("related records require a transaction-capable connection")
-	}
+// WithReadTx requests a new transaction with ReadOnly set and returns the result of read.
+// The callback leaves the transaction open for WithReadTx to roll back.
+func WithReadTx[T any](ctx context.Context, db WorkflowDatabase, read func(*sql.Tx) (T, error)) (T, error) {
 	tx, err := db.BeginTx(ctx, &sql.TxOptions{
 		ReadOnly: true,
 	})
 	if err != nil {
-		return err
+		var zero T
+		return zero, err
 	}
 	defer func() {
 		_ = tx.Rollback()

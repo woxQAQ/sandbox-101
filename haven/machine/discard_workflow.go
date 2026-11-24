@@ -416,7 +416,7 @@ func (d *Deletion) completeDiscard(step DiscardStep) error {
 	})); err != nil {
 		return err
 	}
-	operations := operation.New(tx)
+	operations := operation.NewInTx(tx)
 	if err = store.RequireOne(dbgen.New(tx).RetireDeletionReceipt(d.ctx, dbgen.RetireDeletionReceiptParams{
 		Path:        source.Input.Resource.Dir,
 		OperationID: step.OperationID,

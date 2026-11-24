@@ -49,12 +49,17 @@ func NewCaptureCleanup(state *store.State, dependencies CaptureCleanupDependenci
 		},
 		ctx:          dependencies.Workers.Context(),
 		storeWriteMu: dependencies.VMGuards.StoreWriteMu,
-		steps:        newVMSteps(state.Database(), dependencies.VMGuards.LifecycleLocks, LoadCaptureCleanup),
-		gate:         dependencies.Gate,
-		workers:      dependencies.Workers,
-		inspector:    dependencies.Inspector,
-		ownership:    dependencies.Ownership,
-		faultPoint:   fault,
+		steps: vmSteps[CaptureCleanupStep]{
+			vmLifecycleLocks: dependencies.VMGuards.LifecycleLocks,
+			load: func(ctx context.Context, id string) (CaptureCleanupStep, error) {
+				return LoadCaptureCleanup(ctx, state.Database(), id)
+			},
+		},
+		gate:       dependencies.Gate,
+		workers:    dependencies.Workers,
+		inspector:  dependencies.Inspector,
+		ownership:  dependencies.Ownership,
+		faultPoint: fault,
 	}
 }
 
@@ -185,7 +190,7 @@ func (cc *CaptureCleanup) Admit(ctx context.Context, request CaptureCleanupReque
 	defer func() {
 		_ = tx.Rollback()
 	}()
-	if cached, found, err := operation.New(tx).LookupForReplay(ctx, operation.Scope{
+	if cached, found, err := operation.NewInTx(tx).LookupForReplay(ctx, operation.Scope{
 		Kind: "tenant",
 		ID:   request.TenantID,
 	}, request.Key, frozen); found || err != nil {
@@ -194,7 +199,7 @@ func (cc *CaptureCleanup) Admit(ctx context.Context, request CaptureCleanupReque
 		}
 		return cached, err
 	}
-	capture, err := LoadCapture(ctx, tx, request.CaptureOperationID)
+	capture, err := LoadCaptureInTx(ctx, tx, request.CaptureOperationID)
 	if err != nil {
 		return empty, err
 	}
@@ -220,14 +225,14 @@ func (cc *CaptureCleanup) Admit(ctx context.Context, request CaptureCleanupReque
 	}); err != nil {
 		return empty, err
 	}
-	source, err := LoadResourceStep(ctx, tx, capture.Input.Source.OperationID)
+	source, err := LoadResourceStepInTx(ctx, tx, capture.Input.Source.OperationID)
 	if err != nil {
 		return empty, err
 	}
 	if !reflect.DeepEqual(source, capture.Input.Source) {
 		return empty, fmt.Errorf("%w: raw capture source history changed", errs.ErrConflict)
 	}
-	currentMachine, instance, owner, err := LoadVM(ctx, tx, source)
+	currentMachine, instance, owner, err := LoadVMInTx(ctx, tx, source)
 	if err != nil {
 		return empty, err
 	}
@@ -241,7 +246,7 @@ func (cc *CaptureCleanup) Admit(ctx context.Context, request CaptureCleanupReque
 	if sandbox.SourceOperation != source.OperationID || sandbox.Instance != source.State.Witness || sandbox.VMID != source.Candidate {
 		return empty, fmt.Errorf("%w: raw capture source ownership changed", errs.ErrConflict)
 	}
-	operations := operation.New(tx)
+	operations := operation.NewInTx(tx)
 	accepted := operation.State{
 		ID:     operation.NewID("op-"),
 		Key:    request.Key,
@@ -354,7 +359,7 @@ func (cc *CaptureCleanup) captureRawProof(tx *sql.Tx, step CaptureCleanupStep) e
 	if !reflect.DeepEqual(stopped, step.Input.Stop) {
 		return fmt.Errorf("raw capture original stop proof changed")
 	}
-	vm, instance, owner, err := LoadVM(cc.ctx, tx, source)
+	vm, instance, owner, err := LoadVMInTx(cc.ctx, tx, source)
 	if err != nil {
 		return err
 	}
@@ -370,7 +375,7 @@ func (cc *CaptureCleanup) captureRawProof(tx *sql.Tx, step CaptureCleanupStep) e
 	if err != nil || count != 1 {
 		return fmt.Errorf("raw capture responsibility missing: %v", err)
 	}
-	projection, err := operation.New(tx).LoadProjectionSource(cc.ctx, step.OperationID)
+	projection, err := operation.NewInTx(tx).LoadProjectionSource(cc.ctx, step.OperationID)
 	if err != nil {
 		return err
 	}
@@ -542,7 +547,7 @@ func (cc *CaptureCleanup) completeCaptureRaw(step CaptureCleanupStep, intent loo
 	}); err != nil {
 		return err
 	}
-	operations := operation.New(tx)
+	operations := operation.NewInTx(tx)
 	if err = store.RequireOne(dbgen.New(tx).CompleteTransferredCleanup(cc.ctx, dbgen.CompleteTransferredCleanupParams{
 		ID:          "capture:" + capture.OperationID,
 		OperationID: capture.OperationID,

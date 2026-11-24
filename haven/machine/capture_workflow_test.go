@@ -189,7 +189,7 @@ func TestHavenSnapshotIdentitySurvivesReopen(t *testing.T) {
 	}
 	proofs := machine.NewSnapshotProofs(service.State.Directory(), backend)
 	snapshotID := accepted.Result.SnapshotID
-	restore, err := proofs.LoadForRestore(ctx, db, request.TenantID, snapshotID)
+	restore, err := proofs.LoadSnapshotSourceForRestore(ctx, db, request.TenantID, snapshotID)
 	if err != nil || restore.CaptureOperation != accepted.ID {
 		t.Fatalf("restore proof has capture %q, err=%v", restore.CaptureOperation, err)
 	}

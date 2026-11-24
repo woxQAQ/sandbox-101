@@ -16,7 +16,7 @@ import (
 
 // Projector reads the business view in the caller's transaction. Implementations
 // must not write, commit, dispatch effects, or retain application state.
-type Projector func(context.Context, store.DBTX, string) (types.Operation, error)
+type Projector func(context.Context, *sql.Tx, string) (types.Operation, error)
 
 // Outcome identifies an operation and specifies the terminal status and result
 // its workflow expects Complete to record or verify.
@@ -56,7 +56,7 @@ func (committer *Committer) Complete(tx *sql.Tx, outcomes ...Outcome) error {
 		return errors.New("publication projector is required")
 	}
 	ctx := context.Background()
-	repository := New(tx)
+	repository := NewInTx(tx)
 	for _, outcome := range outcomes {
 		if outcome.Frozen {
 			status, result, err := repository.StatusAndResult(ctx, outcome.ID)

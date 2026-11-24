@@ -44,7 +44,7 @@ func (l *Lifecycle) AdmitRollback(ctx context.Context, principal authorization.P
 	if checkpoint.SandboxID != current.ID || checkpoint.TenantID != current.TenantID {
 		return empty, fmt.Errorf("%w: rollback checkpoint differs from sandbox owner", errs.ErrConflict)
 	}
-	snapshot, err := l.proofs.Snapshots().LoadForRestore(ctx, l.store.Database, current.TenantID, checkpoint.SnapshotID)
+	snapshot, err := l.proofs.Snapshots().LoadSnapshotSourceForRestore(ctx, l.store.Database, current.TenantID, checkpoint.SnapshotID)
 	if err != nil {
 		return empty, err
 	}
@@ -148,7 +148,7 @@ func (l *Lifecycle) admitPausedRollback(ctx context.Context, parent operation.St
 	if err != nil {
 		return empty, err
 	}
-	settings, err := LoadSettings(ctx, tx, current.ID)
+	settings, err := LoadSettingsInTx(ctx, tx, current.ID)
 	if err != nil {
 		return empty, err
 	}
@@ -168,7 +168,7 @@ func (l *Lifecycle) admitPausedRollback(ctx context.Context, parent operation.St
 	if !reflect.DeepEqual(checkpoint, input.Rollback.Checkpoint) {
 		return empty, fmt.Errorf("%w: paused rollback checkpoint changed", errs.ErrConflict)
 	}
-	source, err := l.proofs.Snapshots().LoadForRestore(ctx, tx, input.OwnerTenantID, checkpoint.SnapshotID)
+	source, err := l.proofs.Snapshots().LoadSnapshotSourceForRestoreInTx(ctx, tx, input.OwnerTenantID, checkpoint.SnapshotID)
 	if err != nil {
 		return empty, err
 	}
@@ -181,7 +181,7 @@ func (l *Lifecycle) admitPausedRollback(ctx context.Context, parent operation.St
 	desired.Generation = parent.ID
 	frozen := operation.CommandRequest(input.Command)
 	payload := operation.Encode(input)
-	operations := operation.New(tx)
+	operations := operation.NewInTx(tx)
 	if err = operations.RecordAdmission(ctx, operation.Admission{
 		ID:        parent.ID,
 		ScopeKind: "tenant",
@@ -348,7 +348,7 @@ func (admission *LifecycleAdmission) admitRollbackLease(ctx context.Context, tx 
 	if !reflect.DeepEqual(checkpoint, input.Rollback.Checkpoint) || checkpoint.SandboxID != input.Sandbox.ID {
 		return fmt.Errorf("%w: rollback checkpoint binding changed", errs.ErrConflict)
 	}
-	source, err := proofs.LoadForRestore(ctx, tx, input.OwnerTenantID, checkpoint.SnapshotID)
+	source, err := proofs.LoadSnapshotSourceForRestoreInTx(ctx, tx, input.OwnerTenantID, checkpoint.SnapshotID)
 	if err != nil {
 		return err
 	}

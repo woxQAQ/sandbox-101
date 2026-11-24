@@ -94,7 +94,7 @@ func (wc *WarmClaims) verifyReadyPool(ctx context.Context, tx *sql.Tx, request W
 	var selection warmClaimSelection
 	tenantID := request.Principal.TenantID
 	selectedTemplate, restore := request.Template, request.Restore
-	current, err := supply.NewTemplateCatalog(tx).Owned(ctx, tenantID, request.Admission.Command.TemplateID)
+	current, err := supply.LoadOwnedTemplateInTx(ctx, tx, tenantID, request.Admission.Command.TemplateID)
 	if err != nil {
 		return selection, false, err
 	}
@@ -108,7 +108,7 @@ func (wc *WarmClaims) verifyReadyPool(ctx context.Context, tx *sql.Tx, request W
 	if !found || err != nil {
 		return selection, false, err
 	}
-	currentRestore, err := wc.proofs.Snapshots().LoadForRestore(ctx, tx, tenantID, selectedTemplate.SnapshotID)
+	currentRestore, err := wc.proofs.Snapshots().LoadSnapshotSourceForRestoreInTx(ctx, tx, tenantID, selectedTemplate.SnapshotID)
 	if err != nil {
 		return selection, false, err
 	}
@@ -185,7 +185,7 @@ func persistWarmClaim(ctx context.Context, tx *sql.Tx, request WarmClaimRequest,
 		ResetIdentity:     true,
 	}
 	frozen := operation.CommandRequest(admission.Command)
-	operations := operation.New(tx)
+	operations := operation.NewInTx(tx)
 	var err error
 	if err = operations.RecordAdmission(ctx, operation.Admission{
 		ID:        accepted.ID,
@@ -265,21 +265,21 @@ func persistWarmClaim(ctx context.Context, tx *sql.Tx, request WarmClaimRequest,
 
 func (admission *WarmClaimAdmission) ValidateProvisionTarget(ctx context.Context, tx *sql.Tx, slot ProvisionSlotClaim) (*machine.QuotaDestination, error) {
 	record, source, holder := slot.Sandbox, slot.Source, slot.Holder
-	claim, err := LoadWarmClaim(ctx, tx, admission.ParentID)
+	claim, err := LoadWarmClaimInTx(ctx, tx, admission.ParentID)
 	if err != nil {
 		return nil, err
 	}
 	if claim.State.Phase != warmRetired || operation.Terminal(claim.Status) || record.State != "terminated" || holder != "claim:"+admission.ParentID || record.ID != claim.Input.Pool.SandboxID || source.Snapshot.ID != claim.Input.Restore.Snapshot.ID {
 		return nil, fmt.Errorf("%w: fallback target differs from retired warm responsibility", errs.ErrConflict)
 	}
-	released, status, err := machine.LoadResourceLink(ctx, tx, admission.ParentID, "warm_release")
+	released, status, err := machine.LoadResourceLinkInTx(ctx, tx, admission.ParentID, "warm_release")
 	if err != nil {
 		return nil, err
 	}
 	if status != "succeeded" {
 		return nil, fmt.Errorf("%w: fallback warm cleanup incomplete", errs.ErrConflict)
 	}
-	receipt, err := machine.LoadResourceStep(ctx, tx, released.ChildID)
+	receipt, err := machine.LoadResourceStepInTx(ctx, tx, released.ChildID)
 	if err != nil {
 		return nil, err
 	}
@@ -291,7 +291,7 @@ func (admission *WarmClaimAdmission) ValidateProvisionTarget(ctx context.Context
 
 func (admission *WarmClaimAdmission) AdmitResource(ctx context.Context, tx *sql.Tx, request machine.ResourceAdmission) error {
 	kind, candidate := request.Kind, request.Candidate
-	step, err := LoadWarmClaim(ctx, tx, admission.ParentID)
+	step, err := LoadWarmClaimInTx(ctx, tx, admission.ParentID)
 	if err != nil {
 		return err
 	}

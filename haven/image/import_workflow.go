@@ -153,7 +153,7 @@ func (i *Images) failImageImport(step imageImportStep) error {
 	defer func() {
 		_ = tx.Rollback()
 	}()
-	current, err := loadImageImport(i.ctx, tx, step.OperationID)
+	current, err := readImageImport(i.ctx, tx, step.OperationID)
 	if err != nil {
 		return err
 	}
@@ -166,7 +166,7 @@ func (i *Images) failImageImport(step imageImportStep) error {
 	current.State.FailedPhase = current.State.Phase
 	current.State.Phase = "failed"
 	current.State.Error = "image import failed; node storage responsibility retained"
-	operations := operation.New(tx)
+	operations := operation.NewInTx(tx)
 	if err = transitionImport(i.ctx, tx, current, current.State.FailedPhase, "failed"); err != nil {
 		return err
 	}
@@ -212,7 +212,7 @@ func (i *Images) completeImageImport(step imageImportStep) error {
 	defer func() {
 		_ = tx.Rollback()
 	}()
-	current, err := loadImageImport(i.ctx, tx, step.OperationID)
+	current, err := readImageImport(i.ctx, tx, step.OperationID)
 	if err != nil {
 		return err
 	}
@@ -238,7 +238,7 @@ func (i *Images) completeImageImport(step imageImportStep) error {
 	if err = quota.TransferStorageReservation(i.ctx, tx, "import:"+step.OperationID, "image:"+proof.Manifest.Digest, remaining); err != nil {
 		return err
 	}
-	operations := operation.New(tx)
+	operations := operation.NewInTx(tx)
 	if err = store.RequireOne(dbgen.New(tx).InsertCleanupIntent(i.ctx, dbgen.InsertCleanupIntentParams{
 		ID:           "image_import:" + step.OperationID,
 		OperationID:  step.OperationID,

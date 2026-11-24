@@ -65,7 +65,7 @@ func (c *Captures) AdmitForParent(ctx context.Context, request CaptureRequest, p
 	defer func() {
 		_ = tx.Rollback()
 	}()
-	if cached, found, err := operation.New(tx).LookupForReplay(ctx, operation.Scope{
+	if cached, found, err := operation.NewInTx(tx).LookupForReplay(ctx, operation.Scope{
 		Kind: "tenant",
 		ID:   request.TenantID,
 	}, request.Key, frozen); found || err != nil {
@@ -87,7 +87,7 @@ func (c *Captures) AdmitForParent(ctx context.Context, request CaptureRequest, p
 	if sandbox.Instance != request.ExpectedInstance || (sandbox.State != "provisioning" && sandbox.State != "running") {
 		return empty, fmt.Errorf("%w: capture source instance or state changed", errs.ErrConflict)
 	}
-	source, err := LoadResourceStep(ctx, tx, sandbox.SourceOperation)
+	source, err := LoadResourceStepInTx(ctx, tx, sandbox.SourceOperation)
 	if err != nil {
 		return empty, err
 	}
@@ -97,7 +97,7 @@ func (c *Captures) AdmitForParent(ctx context.Context, request CaptureRequest, p
 	if (source.Action != "cold_start" && source.Action != "clone") || source.Status != "succeeded" || source.State.Witness != request.ExpectedInstance || source.State.Observation == nil || source.State.DiskIdentity == nil || source.Input.TenantID != request.TenantID || source.Input.SandboxID != sandbox.ID || source.Candidate != sandbox.VMID {
 		return empty, fmt.Errorf("%w: capture requires original successful resource witness", errs.ErrManualRecovery)
 	}
-	currentMachine, instance, owner, err := LoadVM(ctx, tx, source)
+	currentMachine, instance, owner, err := LoadVMInTx(ctx, tx, source)
 	if err != nil {
 		return empty, err
 	}
@@ -161,7 +161,7 @@ func (c *Captures) AdmitForParent(ctx context.Context, request CaptureRequest, p
 	}); err != nil {
 		return empty, err
 	}
-	operations := operation.New(tx)
+	operations := operation.NewInTx(tx)
 	if err = operations.RecordAdmission(ctx, operation.Admission{
 		ID:        accepted.ID,
 		ScopeKind: "tenant",
@@ -243,7 +243,7 @@ func (c *Captures) AdmitForParent(ctx context.Context, request CaptureRequest, p
 	})); err != nil {
 		return empty, err
 	}
-	admitted, err := LoadCapture(ctx, tx, accepted.ID)
+	admitted, err := LoadCaptureInTx(ctx, tx, accepted.ID)
 	if err != nil {
 		return empty, err
 	}

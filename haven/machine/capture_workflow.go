@@ -40,7 +40,7 @@ func transitionCapture(ctx context.Context, tx *sql.Tx, step CaptureStep, next C
 	if status == "succeeded" && step.Status != "running" {
 		return fmt.Errorf("capture completion requires running step")
 	}
-	current, err := readCapture(ctx, tx, step.OperationID)
+	current, err := LoadCaptureInTx(ctx, tx, step.OperationID)
 	if err != nil {
 		return err
 	}
@@ -204,7 +204,7 @@ func (c *Captures) failCapture(step *CaptureStep, cause error) error {
 	}
 	next := step.State
 	next.Error = "capture could not establish durable publication"
-	operations := operation.New(tx)
+	operations := operation.NewInTx(tx)
 	if err = store.RequireOne(dbgen.New(tx).InsertBlockedCleanup(c.ctx, dbgen.InsertBlockedCleanupParams{
 		ID:           "capture:" + step.OperationID,
 		OperationID:  step.OperationID,
@@ -475,7 +475,7 @@ func (c *Captures) completeCapture(step CaptureStep, manifest Manifest) error {
 	defer func() {
 		_ = tx.Rollback()
 	}()
-	current, err := LoadCapture(c.ctx, tx, step.OperationID)
+	current, err := LoadCaptureInTx(c.ctx, tx, step.OperationID)
 	if err != nil {
 		return err
 	}
@@ -495,7 +495,7 @@ func (c *Captures) completeCapture(step CaptureStep, manifest Manifest) error {
 	next.Phase = "complete"
 	body := operation.Encode(publication)
 
-	operations := operation.New(tx)
+	operations := operation.NewInTx(tx)
 	if err = store.RequireOne(dbgen.New(tx).PublishSnapshot(c.ctx, dbgen.PublishSnapshotParams{
 		ID:                 publication.ID,
 		SourceVmID:         publication.SourceVM,
@@ -607,14 +607,20 @@ func (c *Captures) completeCapture(step CaptureStep, manifest Manifest) error {
 	return c.fault("capture_completed")
 }
 
-func FailedCaptureReferences(ctx context.Context, database store.DBTX, source ResourceStep) ([]ownership.GenerationRef, error) {
+func FailedCaptureReferences(ctx context.Context, db store.WorkflowDatabase, source ResourceStep) ([]ownership.GenerationRef, error) {
+	return store.WithReadTx(ctx, db, func(tx *sql.Tx) ([]ownership.GenerationRef, error) {
+		return FailedCaptureReferencesInTx(ctx, tx, source)
+	})
+}
+
+func FailedCaptureReferencesInTx(ctx context.Context, database *sql.Tx, source ResourceStep) ([]ownership.GenerationRef, error) {
 	ids, err := quota.ResourceHolderIDs(ctx, database, "vm", source.Candidate, "capture")
 	if err != nil {
 		return nil, err
 	}
 	var refs []ownership.GenerationRef
 	for _, id := range ids {
-		capture, err := LoadCapture(ctx, database, id)
+		capture, err := LoadCaptureInTx(ctx, database, id)
 		if err != nil {
 			return nil, err
 		}
@@ -634,14 +640,20 @@ func FailedCaptureReferences(ctx context.Context, database store.DBTX, source Re
 	return refs, nil
 }
 
-func PendingPublishedCaptures(ctx context.Context, database store.DBTX, source ResourceStep) ([]ownership.GenerationRef, error) {
+func PendingPublishedCaptures(ctx context.Context, db store.WorkflowDatabase, source ResourceStep) ([]ownership.GenerationRef, error) {
+	return store.WithReadTx(ctx, db, func(tx *sql.Tx) ([]ownership.GenerationRef, error) {
+		return PendingPublishedCapturesInTx(ctx, tx, source)
+	})
+}
+
+func PendingPublishedCapturesInTx(ctx context.Context, database *sql.Tx, source ResourceStep) ([]ownership.GenerationRef, error) {
 	ids, err := quota.ResourceHolderIDs(ctx, database, "vm", source.Candidate, "capture")
 	if err != nil {
 		return nil, err
 	}
 	var refs []ownership.GenerationRef
 	for _, id := range ids {
-		capture, err := LoadCapture(ctx, database, id)
+		capture, err := LoadCaptureInTx(ctx, database, id)
 		if err != nil {
 			return nil, err
 		}

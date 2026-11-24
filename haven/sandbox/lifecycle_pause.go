@@ -27,7 +27,7 @@ func (l *Lifecycle) markPauseCaptured(step *LifecycleStep, capture machine.Captu
 	if err = l.lifecycleProof(l.ctx, tx, *step); err != nil {
 		return err
 	}
-	current, err := machine.LoadCapture(l.ctx, tx, capture.OperationID)
+	current, err := machine.LoadCaptureInTx(l.ctx, tx, capture.OperationID)
 	if err != nil {
 		return err
 	}
@@ -129,14 +129,14 @@ func (l *Lifecycle) completePause(step LifecycleStep) error {
 	if err = l.lifecycleProof(l.ctx, tx, step); err != nil {
 		return err
 	}
-	link, status, err := machine.LoadResourceLink(l.ctx, tx, step.OperationID, "release")
+	link, status, err := machine.LoadResourceLinkInTx(l.ctx, tx, step.OperationID, "release")
 	if err != nil {
 		return err
 	}
 	if status != "succeeded" {
 		return errs.ErrInterrupted
 	}
-	released, err := machine.LoadResourceStep(l.ctx, tx, link.ChildID)
+	released, err := machine.LoadResourceStepInTx(l.ctx, tx, link.ChildID)
 	if err != nil {
 		return err
 	}

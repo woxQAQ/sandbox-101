@@ -53,7 +53,7 @@ func (proofs ResourceProofs) GenerationHistoryAt(ctx context.Context, tx *sql.Tx
 			return nil, fmt.Errorf("cyclic or duplicate generation history")
 		}
 		seen[reference.OperationID] = true
-		prior, err := LoadResourceStep(ctx, tx, reference.OperationID)
+		prior, err := LoadResourceStepInTx(ctx, tx, reference.OperationID)
 		if err != nil {
 			return nil, err
 		}
@@ -201,12 +201,12 @@ func InspectStoppedGenerations(ctx context.Context, inspector InstanceInspector,
 }
 
 // LoadReadyInstance verifies the provision witness and current VM ownership for data admission.
-func LoadReadyInstance(ctx context.Context, db store.DBTX, sourceOperation, instance string) (ResourceStep, error) {
-	source, err := LoadResourceStep(ctx, db, sourceOperation)
+func LoadReadyInstance(ctx context.Context, db *sql.Tx, sourceOperation, instance string) (ResourceStep, error) {
+	source, err := LoadResourceStepInTx(ctx, db, sourceOperation)
 	if err != nil {
 		return source, err
 	}
-	vm, current, owner, err := LoadVM(ctx, db, source)
+	vm, current, owner, err := LoadVMInTx(ctx, db, source)
 	if err != nil {
 		return source, err
 	}
@@ -216,8 +216,17 @@ func LoadReadyInstance(ctx context.Context, db store.DBTX, sourceOperation, inst
 	return source, nil
 }
 
-func LoadVM(ctx context.Context, database store.DBTX, step ResourceStep) (VMRecord, string, string, error) {
-	current, err := LoadOwnership(ctx, database, step.Candidate)
+func LoadVM(ctx context.Context, db store.WorkflowDatabase, step ResourceStep) (VMRecord, string, string, error) {
+	current, err := LoadOwnership(ctx, db, step.Candidate)
+	return verifyVM(step, current, err)
+}
+
+func LoadVMInTx(ctx context.Context, tx *sql.Tx, step ResourceStep) (VMRecord, string, string, error) {
+	current, err := LoadOwnershipInTx(ctx, tx, step.Candidate)
+	return verifyVM(step, current, err)
+}
+
+func verifyVM(step ResourceStep, current CurrentOwnership, err error) (VMRecord, string, string, error) {
 	var record VMRecord
 	if err != nil {
 		return record, "", "", err

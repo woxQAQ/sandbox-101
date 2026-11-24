@@ -71,17 +71,13 @@ type ResourceStep struct {
 	State            ResourceState
 }
 
-func LoadResourceStep(ctx context.Context, query store.DBTX, id string) (ResourceStep, error) {
-	var step ResourceStep
-	err := store.ReadSnapshot(ctx, query, func(tx *sql.Tx) error {
-		var err error
-		step, err = readResourceStep(ctx, tx, id)
-		return err
+func LoadResourceStep(ctx context.Context, query store.WorkflowDatabase, id string) (ResourceStep, error) {
+	return store.WithReadTx(ctx, query, func(tx *sql.Tx) (ResourceStep, error) {
+		return LoadResourceStepInTx(ctx, tx, id)
 	})
-	return step, err
 }
 
-func readResourceStep(ctx context.Context, tx *sql.Tx, id string) (ResourceStep, error) {
+func LoadResourceStepInTx(ctx context.Context, tx *sql.Tx, id string) (ResourceStep, error) {
 	q := dbgen.New(tx)
 	row, err := q.GetStep(ctx, dbgen.GetStepParams{
 		OperationID: id,
@@ -151,7 +147,7 @@ func readResourceStep(ctx context.Context, tx *sql.Tx, id string) (ResourceStep,
 }
 
 func transitionResource(ctx context.Context, tx *sql.Tx, step ResourceStep, next ResourceState, status string) error {
-	current, err := readResourceStep(ctx, tx, step.OperationID)
+	current, err := LoadResourceStepInTx(ctx, tx, step.OperationID)
 	if err != nil {
 		return err
 	}

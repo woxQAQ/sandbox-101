@@ -21,18 +21,20 @@ type ResourceLink struct {
 	Candidate   string `json:"candidate"`
 }
 
-func LoadResourceLink(ctx context.Context, database store.DBTX, parent, role string) (ResourceLink, string, error) {
-	var link ResourceLink
-	var status string
-	err := store.ReadSnapshot(ctx, database, func(tx *sql.Tx) error {
-		var err error
-		link, status, err = readResourceLink(ctx, tx, parent, role)
-		return err
+func LoadResourceLink(ctx context.Context, database store.WorkflowDatabase, parent, role string) (ResourceLink, string, error) {
+	tx, err := database.BeginTx(ctx, &sql.TxOptions{
+		ReadOnly: true,
 	})
-	return link, status, err
+	if err != nil {
+		return ResourceLink{}, "", err
+	}
+	defer func() {
+		_ = tx.Rollback()
+	}()
+	return LoadResourceLinkInTx(ctx, tx, parent, role)
 }
 
-func readResourceLink(ctx context.Context, tx *sql.Tx, parent, role string) (ResourceLink, string, error) {
+func LoadResourceLinkInTx(ctx context.Context, tx *sql.Tx, parent, role string) (ResourceLink, string, error) {
 	row, err := dbgen.New(tx).GetResourceLink(ctx, dbgen.GetResourceLinkParams{
 		ParentOperationID: parent,
 		StepKey:           "link:" + role,
@@ -43,7 +45,7 @@ func readResourceLink(ctx context.Context, tx *sql.Tx, parent, role string) (Res
 	if !row.ChildOperationID.Valid || !row.ChildKind.Valid {
 		return ResourceLink{}, row.Status, fmt.Errorf("%w: resource link detail missing", errs.ErrManualRecovery)
 	}
-	child, err := operation.New(tx).LoadProjectionSource(ctx, row.ChildOperationID.String)
+	child, err := operation.NewInTx(tx).LoadProjectionSource(ctx, row.ChildOperationID.String)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return ResourceLink{}, row.Status, fmt.Errorf("%w: resource link child missing", errs.ErrManualRecovery)
@@ -99,7 +101,7 @@ func InsertResourceLink(ctx context.Context, tx *sql.Tx, target ResourceLinkTarg
 // transaction. The returned flag reports a write requiring commit/checkpoint.
 // It neither runs the child nor commits or checkpoints the store.
 func (link ResourceLink) Complete(ctx context.Context, tx *sql.Tx, parent, role string) (bool, error) {
-	current, status, err := LoadResourceLink(ctx, tx, parent, role)
+	current, status, err := LoadResourceLinkInTx(ctx, tx, parent, role)
 	if err != nil {
 		return false, err
 	}
@@ -125,7 +127,7 @@ func (link ResourceLink) Complete(ctx context.Context, tx *sql.Tx, parent, role 
 	if key == "" {
 		return false, fmt.Errorf("unsupported resource link kind %q", link.Kind)
 	}
-	operations := operation.New(tx)
+	operations := operation.NewInTx(tx)
 	childStatus, err := operations.StepStatus(ctx, link.ChildID, key)
 	if err != nil {
 		return false, err

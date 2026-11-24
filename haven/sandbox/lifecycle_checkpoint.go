@@ -159,7 +159,7 @@ func (l *Lifecycle) AdmitCheckpointDelete(ctx context.Context, principal authori
 	if !reflect.DeepEqual(current, checkpoint) {
 		return empty, fmt.Errorf("%w: checkpoint binding changed", errs.ErrConflict)
 	}
-	publication, err := l.proofs.Snapshots().LoadForDelete(ctx, tx, checkpoint.TenantID, checkpoint.SnapshotID)
+	publication, err := l.proofs.Snapshots().LoadForDeleteInTx(ctx, tx, checkpoint.TenantID, checkpoint.SnapshotID)
 	if err != nil {
 		return empty, err
 	}
@@ -178,7 +178,7 @@ func (l *Lifecycle) AdmitCheckpointDelete(ctx context.Context, principal authori
 		Checkpoint  Checkpoint
 		Publication machine.SnapshotSource
 	}{checkpoint, publication})
-	operations := operation.New(tx)
+	operations := operation.NewInTx(tx)
 	if err = operations.RecordAdmission(ctx, operation.Admission{
 		ID:        record.ID,
 		ScopeKind: "tenant",
@@ -272,7 +272,7 @@ func (l *Lifecycle) admitPausedCheckpoint(ctx context.Context, parent operation.
 	if err != nil {
 		return empty, err
 	}
-	settings, err := LoadSettings(ctx, tx, current.ID)
+	settings, err := LoadSettingsInTx(ctx, tx, current.ID)
 	if err != nil {
 		return empty, err
 	}
@@ -284,7 +284,7 @@ func (l *Lifecycle) admitPausedCheckpoint(ctx context.Context, parent operation.
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return empty, err
 	}
-	source, err := machine.LoadResourceStep(ctx, tx, input.Source.OperationID)
+	source, err := machine.LoadResourceStepInTx(ctx, tx, input.Source.OperationID)
 	if err != nil {
 		return empty, err
 	}
@@ -296,7 +296,7 @@ func (l *Lifecycle) admitPausedCheckpoint(ctx context.Context, parent operation.
 		return empty, err
 	}
 	input.PauseOperation = proof
-	snapshot, err := l.proofs.Snapshots().LoadForRestore(ctx, tx, input.OwnerTenantID, current.SnapshotID)
+	snapshot, err := l.proofs.Snapshots().LoadSnapshotSourceForRestoreInTx(ctx, tx, input.OwnerTenantID, current.SnapshotID)
 	if err != nil {
 		return empty, err
 	}
@@ -313,7 +313,7 @@ func (l *Lifecycle) admitPausedCheckpoint(ctx context.Context, parent operation.
 	parent.Result.SnapshotID = cp.SnapshotID
 	frozen := operation.CommandRequest(input.Command)
 	payload := operation.Encode(input)
-	operations := operation.New(tx)
+	operations := operation.NewInTx(tx)
 	if err = operations.RecordAdmission(ctx, operation.Admission{
 		ID:        parent.ID,
 		ScopeKind: "tenant",

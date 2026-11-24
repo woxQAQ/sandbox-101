@@ -113,7 +113,7 @@ func (dp *DirectPolicies) retireDirect(ctx context.Context, operationID string) 
 			err = dp.proofs.VerifyGeneration(ctx, tx, source)
 		}
 		if err == nil {
-			currentMachine, instance, owner, lookup := LoadVM(ctx, tx, source)
+			currentMachine, instance, owner, lookup := LoadVMInTx(ctx, tx, source)
 			err = lookup
 			if err == nil && (instance != source.State.Witness || owner != "" || !currentMachine.Verified) {
 				err = fmt.Errorf("%w: direct retirement current instance is unverified or busy", errs.ErrConflict)

@@ -69,14 +69,19 @@ func NewCaptures(state *store.State, dependencies CapturesDependencies, options 
 		},
 		ctx:          dependencies.Workers.Context(),
 		storeWriteMu: dependencies.VMGuards.StoreWriteMu,
-		steps:        newVMSteps(state.Database(), dependencies.VMGuards.LifecycleLocks, LoadCapture),
-		captureSlot:  make(chan struct{}, 1),
-		lifetime:     dependencies.Lifetime,
-		workers:      dependencies.Workers,
-		backend:      dependencies.Backend,
-		ownership:    dependencies.Ownership,
-		safetyBytes:  options.SafetyBytes,
-		faultPoint:   options.Fault,
+		steps: vmSteps[CaptureStep]{
+			vmLifecycleLocks: dependencies.VMGuards.LifecycleLocks,
+			load: func(ctx context.Context, id string) (CaptureStep, error) {
+				return LoadCapture(ctx, state.Database(), id)
+			},
+		},
+		captureSlot: make(chan struct{}, 1),
+		lifetime:    dependencies.Lifetime,
+		workers:     dependencies.Workers,
+		backend:     dependencies.Backend,
+		ownership:   dependencies.Ownership,
+		safetyBytes: options.SafetyBytes,
+		faultPoint:  options.Fault,
 	}
 }
 
@@ -143,7 +148,7 @@ type CaptureInput struct {
 
 type CaptureState struct {
 	Phase           string                `json:"phase"`
-	Boundary        *loom.CaptureBoundary `json:"boundary,omitempty"`
+	Boundary        *loom.CaptureBoundary `json:"boundary,omitempty"` // Recorded identities of the capture parent and publication directory.
 	ResumeRequired  bool                  `json:"resume_required"`
 	Captured        bool                  `json:"captured"`
 	Materialized    bool                  `json:"materialized"`
@@ -164,17 +169,13 @@ func (step CaptureStep) sourceVMID() string {
 	return step.Input.Source.Candidate
 }
 
-func LoadCapture(ctx context.Context, query store.DBTX, operationID string) (CaptureStep, error) {
-	var step CaptureStep
-	err := store.ReadSnapshot(ctx, query, func(tx *sql.Tx) error {
-		var err error
-		step, err = readCapture(ctx, tx, operationID)
-		return err
+func LoadCapture(ctx context.Context, query store.WorkflowDatabase, operationID string) (CaptureStep, error) {
+	return store.WithReadTx(ctx, query, func(tx *sql.Tx) (CaptureStep, error) {
+		return LoadCaptureInTx(ctx, tx, operationID)
 	})
-	return step, err
 }
 
-func readCapture(ctx context.Context, query *sql.Tx, operationID string) (CaptureStep, error) {
+func LoadCaptureInTx(ctx context.Context, query *sql.Tx, operationID string) (CaptureStep, error) {
 	step := CaptureStep{
 		OperationID: operationID,
 	}

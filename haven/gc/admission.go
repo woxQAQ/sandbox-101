@@ -134,7 +134,7 @@ func (c *Collector) Collect(ctx context.Context, principal authorization.Princip
 		var tx *sql.Tx
 		tx, err = c.store.Database.BeginTx(ctx, nil)
 		if err == nil {
-			operations := operation.New(tx)
+			operations := operation.NewInTx(tx)
 			err = operations.RecordAdmission(ctx, operation.Admission{
 				ID:        accepted.ID,
 				ScopeKind: "node",

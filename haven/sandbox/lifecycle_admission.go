@@ -58,7 +58,7 @@ func (admission *LifecycleAdmission) VerifyCaptureCleanup(ctx context.Context, t
 	if !found {
 		return fmt.Errorf("%w: raw capture is absent from frozen rollback responsibilities", errs.ErrConflict)
 	}
-	stopped, _, err := machine.LoadResourceLink(ctx, tx, admission.Parent.ID, "stop")
+	stopped, _, err := machine.LoadResourceLinkInTx(ctx, tx, admission.Parent.ID, "stop")
 	if err != nil {
 		return err
 	}
@@ -98,7 +98,7 @@ func (admission *LifecycleAdmission) AdmitResource(ctx context.Context, tx *sql.
 		if !reflect.DeepEqual(current, input.Sandbox) {
 			return fmt.Errorf("%w: sandbox changed before lifecycle admission", errs.ErrConflict)
 		}
-		settings, err := LoadSettings(ctx, tx, current.ID)
+		settings, err := LoadSettingsInTx(ctx, tx, current.ID)
 		if err != nil {
 			return err
 		}
@@ -122,7 +122,7 @@ func (admission *LifecycleAdmission) AdmitResource(ctx context.Context, tx *sql.
 			parent.Result.VMID = child.Result.VMID
 			parent.Result.SnapshotID = input.Sandbox.SnapshotID
 		}
-		operations := operation.New(tx)
+		operations := operation.NewInTx(tx)
 		if err = operations.RecordAdmission(ctx, operation.Admission{
 			ID:        parent.ID,
 			ScopeKind: "tenant",

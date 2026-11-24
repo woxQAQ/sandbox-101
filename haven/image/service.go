@@ -133,12 +133,12 @@ func (i *Images) Resume(id string) (bool, error) {
 	return true, i.runImageImport(step)
 }
 
-func ValidateImageImport(ctx context.Context, database store.DBTX, id string) error {
+func ValidateImageImport(ctx context.Context, database store.WorkflowDatabase, id string) error {
 	_, err := loadImageImport(ctx, database, id)
 	return err
 }
 
-func ValidateImageCleanup(ctx context.Context, database store.DBTX, id string) error {
+func ValidateImageCleanup(ctx context.Context, database store.WorkflowDatabase, id string) error {
 	_, err := loadImageCleanup(ctx, database, id)
 	return err
 }

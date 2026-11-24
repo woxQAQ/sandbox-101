@@ -52,7 +52,7 @@ func (d *Deletion) AdmitReleaseForParent(ctx context.Context, request ReleaseReq
 	defer func() {
 		_ = tx.Rollback()
 	}()
-	operations := operation.New(tx)
+	operations := operation.NewInTx(tx)
 	if cached, found, err := operations.LookupForReplay(ctx, operation.Scope{
 		Kind: "tenant",
 		ID:   request.TenantID,
@@ -75,7 +75,7 @@ func (d *Deletion) AdmitReleaseForParent(ctx context.Context, request ReleaseReq
 	if record.State == "terminated" {
 		return empty, fmt.Errorf("%w: reuse the admitted release key", errs.ErrConflict)
 	}
-	source, err := LoadResourceStep(ctx, tx, record.SourceOperation)
+	source, err := LoadResourceStepInTx(ctx, tx, record.SourceOperation)
 	if err != nil {
 		return empty, err
 	}
@@ -91,7 +91,7 @@ func (d *Deletion) AdmitReleaseForParent(ctx context.Context, request ReleaseReq
 	if source.Input.SandboxID != record.ID || source.Input.TenantID != record.TenantID || source.Candidate != record.VMID {
 		return empty, fmt.Errorf("%w: release source differs from sandbox ownership", errs.ErrManualRecovery)
 	}
-	currentMachine, instance, owner, err := LoadVM(ctx, tx, source)
+	currentMachine, instance, owner, err := LoadVMInTx(ctx, tx, source)
 	if err != nil {
 		return empty, err
 	}
@@ -315,7 +315,7 @@ func (source *ResourceStep) hasCompletedGenerationWitness() bool {
 
 func (d *Deletion) releaseProof(tx *sql.Tx, step ResourceStep) (VMRecord, error) {
 	queries := dbgen.New(tx)
-	source, err := LoadResourceStep(d.ctx, tx, step.Input.SourceOperation)
+	source, err := LoadResourceStepInTx(d.ctx, tx, step.Input.SourceOperation)
 	if err != nil {
 		return VMRecord{}, err
 	}
@@ -342,7 +342,7 @@ func (d *Deletion) releaseProof(tx *sql.Tx, step ResourceStep) (VMRecord, error)
 	if !reflect.DeepEqual(expected, step.Input) {
 		return VMRecord{}, fmt.Errorf("release input differs from its frozen source")
 	}
-	currentMachine, instance, owner, err := LoadVM(d.ctx, tx, step)
+	currentMachine, instance, owner, err := LoadVMInTx(d.ctx, tx, step)
 	if err != nil {
 		return currentMachine, err
 	}
@@ -363,7 +363,7 @@ func (d *Deletion) releaseProof(tx *sql.Tx, step ResourceStep) (VMRecord, error)
 	if record.OperationID != step.OperationID || record.SourceOperation != step.Input.SourceOperation || record.State != "terminated" || record.Instance != step.ExpectedInstance || record.VMID != step.Candidate {
 		return currentMachine, fmt.Errorf("release cleanup destination changed")
 	}
-	operations := operation.New(tx)
+	operations := operation.NewInTx(tx)
 	cleanup, err := dbgen.New(tx).GetPendingCleanupBody(d.ctx, dbgen.GetPendingCleanupBodyParams{
 		ID:          "cleanup:" + step.OperationID,
 		OperationID: step.OperationID,

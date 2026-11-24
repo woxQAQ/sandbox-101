@@ -87,7 +87,7 @@ func (sb *Sandboxes) AdmitClaim(ctx context.Context, principal authorization.Pri
 		Image:    manifest,
 	}
 	if template.SnapshotID != "" {
-		verifiedSource, err := sb.snapshotProofs.LoadForRestore(ctx, sb.store.Database, principal.TenantID, template.SnapshotID)
+		verifiedSource, err := sb.snapshotProofs.LoadSnapshotSourceForRestore(ctx, sb.store.Database, principal.TenantID, template.SnapshotID)
 		if err != nil {
 			return empty, err
 		}

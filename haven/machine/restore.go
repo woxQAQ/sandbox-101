@@ -188,7 +188,7 @@ func (proofs SnapshotProofs) RestoreRelations(ctx context.Context, tx *sql.Tx, s
 	if source == nil {
 		return fmt.Errorf("restore source missing")
 	}
-	historical, err := LoadCapture(ctx, tx, source.CaptureOperation)
+	historical, err := LoadCaptureInTx(ctx, tx, source.CaptureOperation)
 	if err != nil {
 		return err
 	}
@@ -200,7 +200,7 @@ func (proofs SnapshotProofs) RestoreRelations(ctx context.Context, tx *sql.Tx, s
 			return fmt.Errorf("backing transfer lacks complete material proof")
 		}
 	} else {
-		current, err := proofs.LoadForRestore(ctx, tx, step.Input.TenantID, source.Snapshot.ID)
+		current, err := proofs.LoadSnapshotSourceForRestoreInTx(ctx, tx, step.Input.TenantID, source.Snapshot.ID)
 		if err != nil {
 			return err
 		}

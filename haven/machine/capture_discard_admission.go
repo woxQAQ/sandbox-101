@@ -57,7 +57,7 @@ func (cd *CaptureDiscard) AdmitForParent(ctx context.Context, request CaptureDis
 	defer func() {
 		_ = tx.Rollback()
 	}()
-	if cached, found, err := operation.New(tx).LookupForReplay(ctx, operation.Scope{
+	if cached, found, err := operation.NewInTx(tx).LookupForReplay(ctx, operation.Scope{
 		Kind: "tenant",
 		ID:   request.TenantID,
 	}, request.Key, frozen); found || err != nil {
@@ -66,7 +66,7 @@ func (cd *CaptureDiscard) AdmitForParent(ctx context.Context, request CaptureDis
 		}
 		return cached, err
 	}
-	source, err := LoadCapture(ctx, tx, request.FailedOperationID)
+	source, err := LoadCaptureInTx(ctx, tx, request.FailedOperationID)
 	if err != nil {
 		return empty, err
 	}
@@ -114,7 +114,7 @@ func (cd *CaptureDiscard) AdmitForParent(ctx context.Context, request CaptureDis
 	if err = cd.captureDiscardAdmissionProof(ctx, tx, step); err != nil {
 		return empty, err
 	}
-	operations := operation.New(tx)
+	operations := operation.NewInTx(tx)
 	if err = operations.RecordAdmission(ctx, operation.Admission{
 		ID:        accepted.ID,
 		ScopeKind: "tenant",
@@ -203,7 +203,7 @@ func (cd *CaptureDiscard) verifyCaptureDiscardSource(ctx context.Context, tx *sq
 	input, request := step.Input, step.Input.Request
 	source := input.Source
 	resource := source.Input.Source
-	historical, err := LoadCapture(ctx, tx, request.FailedOperationID)
+	historical, err := LoadCaptureInTx(ctx, tx, request.FailedOperationID)
 	if err != nil {
 		return empty, err
 	}
@@ -241,18 +241,18 @@ func (cd *CaptureDiscard) verifyCaptureDiscardSource(ctx context.Context, tx *sq
 	if !reflect.DeepEqual(sandboxRecord, source.Input.Sandbox) || sandboxRecord.SourceOperation != resource.OperationID || sandboxRecord.Instance != request.ExpectedInstance || !allowedState {
 		return empty, fmt.Errorf("capture discard current sandbox ownership changed")
 	}
-	currentMachine, current, owner, err := LoadVM(ctx, tx, resource)
+	currentMachine, current, owner, err := LoadVMInTx(ctx, tx, resource)
 	if err != nil {
 		return empty, err
 	}
-	currentOwnership, err := LoadOwnership(ctx, tx, resource.Candidate)
+	currentOwnership, err := LoadOwnershipInTx(ctx, tx, resource.Candidate)
 	if err != nil {
 		return empty, err
 	}
 	if owner != expectedOwner || current != request.ExpectedInstance || currentOwnership.State != "stopped" || currentMachine.Deleting || !currentMachine.Verified || currentMachine.AgentReady || !reflect.DeepEqual(currentMachine.Resource, resource.Input.Resource) {
 		return empty, fmt.Errorf("capture discard current stopped instance changed")
 	}
-	projection, err := operation.New(tx).LoadProjectionSource(ctx, source.OperationID)
+	projection, err := operation.NewInTx(tx).LoadProjectionSource(ctx, source.OperationID)
 	if err != nil {
 		return empty, err
 	}

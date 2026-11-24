@@ -49,13 +49,18 @@ func NewCaptureDiscard(state *store.State, dependencies CaptureDiscardDependenci
 		},
 		ctx:          dependencies.Workers.Context(),
 		storeWriteMu: dependencies.VMGuards.StoreWriteMu,
-		steps:        newVMSteps(state.Database(), dependencies.VMGuards.LifecycleLocks, LoadCaptureDiscard),
-		lifetime:     dependencies.Lifetime,
-		workers:      dependencies.Workers,
-		proofs:       dependencies.Proofs,
-		inspector:    dependencies.Inspector,
-		ownership:    dependencies.Ownership,
-		faultPoint:   fault,
+		steps: vmSteps[CaptureDiscardStep]{
+			vmLifecycleLocks: dependencies.VMGuards.LifecycleLocks,
+			load: func(ctx context.Context, id string) (CaptureDiscardStep, error) {
+				return LoadCaptureDiscard(ctx, state.Database(), id)
+			},
+		},
+		lifetime:   dependencies.Lifetime,
+		workers:    dependencies.Workers,
+		proofs:     dependencies.Proofs,
+		inspector:  dependencies.Inspector,
+		ownership:  dependencies.Ownership,
+		faultPoint: fault,
 	}
 }
 
@@ -221,7 +226,7 @@ func (cd *CaptureDiscard) captureDiscardProof(ctx context.Context, tx *sql.Tx, s
 	}
 	// Decode the discard result independently; missing fields cannot inherit
 	// identity from the original failed capture result.
-	projection, err := operation.New(tx).LoadProjectionSource(ctx, step.OperationID)
+	projection, err := operation.NewInTx(tx).LoadProjectionSource(ctx, step.OperationID)
 	if err != nil {
 		return err
 	}

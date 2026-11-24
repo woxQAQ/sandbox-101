@@ -19,10 +19,10 @@ import (
 // Catalog projects domain facts and verified lifecycle state from the same
 // connection or caller-owned transaction used for frozen publications.
 type Catalog struct {
-	database store.DBTX
+	database store.WorkflowDatabase
 }
 
-func NewCatalog(database store.DBTX) *Catalog {
+func NewCatalog(database store.WorkflowDatabase) *Catalog {
 	return &Catalog{
 		database: database,
 	}
@@ -31,7 +31,11 @@ func NewCatalog(database store.DBTX) *Catalog {
 // OwnedRecord checks the persisted owner and authenticated visibility before
 // returning the domain record used by admission and transaction proofs.
 func (c *Catalog) OwnedRecord(ctx context.Context, principal authorization.Principal, id string) (ownership.Sandbox, error) {
-	tenant, err := sandboxOwner(ctx, c.database, id)
+	return ownedRecord(ctx, c.database, principal, id)
+}
+
+func ownedRecord(ctx context.Context, query store.DBTX, principal authorization.Principal, id string) (ownership.Sandbox, error) {
+	tenant, err := sandboxOwner(ctx, query, id)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return ownership.Sandbox{}, errs.ErrNotFound
@@ -43,11 +47,17 @@ func (c *Catalog) OwnedRecord(ctx context.Context, principal authorization.Princ
 	if !principal.Visible(tenant, id) {
 		return ownership.Sandbox{}, errs.ErrNotVisible
 	}
-	return LoadSandbox(ctx, c.database, id, tenant)
+	return LoadSandbox(ctx, query, id, tenant)
 }
 
 func (c *Catalog) Get(ctx context.Context, principal authorization.Principal, id string) (types.Sandbox, error) {
-	record, err := c.OwnedRecord(ctx, principal, id)
+	return store.WithReadTx(ctx, c.database, func(tx *sql.Tx) (types.Sandbox, error) {
+		return LoadSandboxViewInTx(ctx, tx, principal, id)
+	})
+}
+
+func LoadSandboxViewInTx(ctx context.Context, tx *sql.Tx, principal authorization.Principal, id string) (types.Sandbox, error) {
+	record, err := ownedRecord(ctx, tx, principal, id)
 	if err != nil {
 		return types.Sandbox{}, err
 	}
@@ -55,19 +65,19 @@ func (c *Catalog) Get(ctx context.Context, principal authorization.Principal, id
 		return types.Sandbox{}, fmt.Errorf("%w: sandbox birth identity is incomplete", errs.ErrManualRecovery)
 	}
 
-	settings, err := LoadSettings(ctx, c.database, id)
+	settings, err := LoadSettingsInTx(ctx, tx, id)
 	if err != nil {
 		return types.Sandbox{}, err
 	}
 
 	state, operationID := record.State, record.OperationID
-	fence, fenceErr := LifecycleFence(ctx, c.database, id)
+	fence, fenceErr := LifecycleFence(ctx, tx, id)
 	if fenceErr != nil && !errors.Is(fenceErr, sql.ErrNoRows) {
 		return types.Sandbox{}, fenceErr
 	}
 	if fenceErr == nil {
 		// Configure also holds this fence. Only a live lifecycle step changes the displayed state.
-		lifecycle, err := LoadLifecycleStep(ctx, c.database, fence)
+		lifecycle, err := LoadLifecycleStep(ctx, tx, fence)
 		if err == nil && !operation.Terminal(lifecycle.Status) && lifecycle.Input.OwnerTenantID == record.TenantID && lifecycle.Input.Sandbox.ID == id {
 			switch lifecycle.Input.Command.Action {
 			case "rollback":
@@ -196,9 +206,11 @@ func (c *Catalog) RequireUnfenced(ctx context.Context, id string) error {
 // ReadyInstanceForData verifies persisted source and instance readiness for an
 // authorized view. Callers separately check the lease and live runtime state.
 func (c *Catalog) ReadyInstanceForData(ctx context.Context, view types.Sandbox) (machine.ResourceStep, error) {
-	record, err := LoadSandbox(ctx, c.database, view.ID, view.TenantID)
-	if err != nil {
-		return machine.ResourceStep{}, err
-	}
-	return machine.LoadReadyInstance(ctx, c.database, record.SourceOperation, view.Instance)
+	return store.WithReadTx(ctx, c.database, func(tx *sql.Tx) (machine.ResourceStep, error) {
+		record, err := LoadSandbox(ctx, tx, view.ID, view.TenantID)
+		if err != nil {
+			return machine.ResourceStep{}, err
+		}
+		return machine.LoadReadyInstance(ctx, tx, record.SourceOperation, view.Instance)
+	})
 }

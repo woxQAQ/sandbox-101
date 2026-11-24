@@ -17,23 +17,26 @@ import (
 
 // LoadManifest reads the immutable publication in the caller's snapshot and
 // verifies that its embedded identity matches the requested digest.
-func LoadManifest(ctx context.Context, query store.DBTX, digest string) (host.ImageManifest, error) {
-	var manifest host.ImageManifest
-	err := store.ReadSnapshot(ctx, query, func(tx *sql.Tx) error {
-		q := dbgen.New(tx)
-		hash, err := q.PublishedManifestHash(ctx, digest)
-		if err != nil {
-			return err
-		}
-		if err = readManifest(ctx, q, hash, &manifest); err != nil {
-			return err
-		}
-		if manifest.Digest != digest {
-			return fmt.Errorf("image publication identity changed")
-		}
-		return nil
+func LoadManifest(ctx context.Context, db store.WorkflowDatabase, digest string) (host.ImageManifest, error) {
+	return store.WithReadTx(ctx, db, func(tx *sql.Tx) (host.ImageManifest, error) {
+		return LoadManifestInTx(ctx, tx, digest)
 	})
-	return manifest, err
+}
+
+func LoadManifestInTx(ctx context.Context, tx *sql.Tx, digest string) (host.ImageManifest, error) {
+	var manifest host.ImageManifest
+	q := dbgen.New(tx)
+	hash, err := q.PublishedManifestHash(ctx, digest)
+	if err != nil {
+		return manifest, err
+	}
+	if err = readManifest(ctx, q, hash, &manifest); err != nil {
+		return manifest, err
+	}
+	if manifest.Digest != digest {
+		return manifest, fmt.Errorf("image publication identity changed")
+	}
+	return manifest, nil
 }
 
 func readManifest(ctx context.Context, q *dbgen.Queries, hash string, manifest *host.ImageManifest) error {
@@ -179,14 +182,14 @@ func PublishedDigests(ctx context.Context, query store.DBTX) ([]string, error) {
 	return dbgen.New(query).ListManifestDigests(ctx)
 }
 
-func loadManifests(ctx context.Context, query store.DBTX) ([]host.ImageManifest, error) {
+func loadManifests(ctx context.Context, query *sql.Tx) ([]host.ImageManifest, error) {
 	digests, err := PublishedDigests(ctx, query)
 	if err != nil {
 		return nil, err
 	}
 	var manifests []host.ImageManifest
 	for _, digest := range digests {
-		manifest, err := LoadManifest(ctx, query, digest)
+		manifest, err := LoadManifestInTx(ctx, query, digest)
 		if err != nil {
 			return nil, err
 		}

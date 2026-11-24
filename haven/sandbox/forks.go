@@ -231,17 +231,13 @@ type ForkStep struct {
 	State       ForkState
 }
 
-func LoadFork(ctx context.Context, query store.DBTX, id string) (ForkStep, error) {
-	var step ForkStep
-	err := store.ReadSnapshot(ctx, query, func(tx *sql.Tx) error {
-		var err error
-		step, err = readFork(ctx, tx, id)
-		return err
+func LoadFork(ctx context.Context, query store.WorkflowDatabase, id string) (ForkStep, error) {
+	return store.WithReadTx(ctx, query, func(tx *sql.Tx) (ForkStep, error) {
+		return LoadForkInTx(ctx, tx, id)
 	})
-	return step, err
 }
 
-func readFork(ctx context.Context, query *sql.Tx, id string) (ForkStep, error) {
+func LoadForkInTx(ctx context.Context, query *sql.Tx, id string) (ForkStep, error) {
 	step := ForkStep{
 		OperationID: id,
 	}
@@ -287,7 +283,7 @@ func readFork(ctx context.Context, query *sql.Tx, id string) (ForkStep, error) {
 		step.State.Snapshot = &source
 	}
 	for index := int64(0); index < progress.ChildCount; index++ {
-		link, _, err := machine.LoadResourceLink(ctx, query, id, fmt.Sprintf("branch:%d", index))
+		link, _, err := machine.LoadResourceLinkInTx(ctx, query, id, fmt.Sprintf("branch:%d", index))
 		if err != nil {
 			return step, fmt.Errorf("cannot read fork %s branch %d: %v", id, index, err)
 		}
@@ -335,7 +331,7 @@ func (admission *forkAdmission) AdmitResource(ctx context.Context, tx *sql.Tx, r
 	if admission.Input.Source == nil || kind != "capture" {
 		return fmt.Errorf("%w: fork capture dependency changed", errs.ErrConflict)
 	}
-	source, err := machine.LoadResourceStep(ctx, tx, admission.Input.Source.OperationID)
+	source, err := machine.LoadResourceStepInTx(ctx, tx, admission.Input.Source.OperationID)
 	if err != nil {
 		return err
 	}
@@ -355,14 +351,14 @@ func (admission *forkAdmission) AdmitResource(ctx context.Context, tx *sql.Tx, r
 
 func (admission *forkBranchAdmission) ValidateProvisionTarget(ctx context.Context, tx *sql.Tx, claim ProvisionSlotClaim) (*machine.QuotaDestination, error) {
 	target, source, holder := claim.Sandbox, claim.Source, claim.Holder
-	group, err := LoadFork(ctx, tx, admission.Group.OperationID)
+	group, err := LoadForkInTx(ctx, tx, admission.Group.OperationID)
 	if err != nil {
 		return nil, err
 	}
 	if group.Hash != admission.Group.Hash || operation.Terminal(group.Status) || group.State.Phase != "captured" || !reflect.DeepEqual(group.State.Snapshot, admission.Group.State.Snapshot) || group.State.Snapshot == nil || !reflect.DeepEqual(*group.State.Snapshot, source) || admission.Index < 0 || admission.Index >= len(group.Input.Targets) || !reflect.DeepEqual(group.Input.Targets[admission.Index], target) || holder != forkSlotHolder(group.OperationID, target.ID) {
 		return nil, fmt.Errorf("%w: fork placement no longer owns its prefunded slot", errs.ErrConflict)
 	}
-	settings, err := LoadSettings(ctx, tx, target.ID)
+	settings, err := LoadSettingsInTx(ctx, tx, target.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -408,7 +404,7 @@ func forkTargetIDs(input ForkInput) []string {
 }
 
 func transitionFork(ctx context.Context, tx *sql.Tx, step ForkStep, next ForkState, status string) error {
-	current, err := readFork(ctx, tx, step.OperationID)
+	current, err := LoadForkInTx(ctx, tx, step.OperationID)
 	if err != nil {
 		return err
 	}

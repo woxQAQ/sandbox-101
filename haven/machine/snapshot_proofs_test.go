@@ -1,0 +1,66 @@
+package machine_test
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"testing"
+
+	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/testapp"
+	"github.com/woxQAQ/haven/internal/testfixture"
+	"github.com/woxQAQ/haven/internal/testutil"
+	"github.com/woxQAQ/haven/machine"
+)
+
+func TestLoadSnapshotSourceForRestoreRejectsUnavailablePublication(t *testing.T) {
+	testutil.ParallelLifecycle(t)
+	ctx := context.Background()
+	service, backend := testapp.ColdService(t, nil)
+	accepted, request := testfixture.CaptureReady(t, service, "restore-source")
+	capture := testutil.AwaitCapture(t, service, accepted.ID)
+	testutil.CapturePublished(t, service, capture, true)
+	proofs := machine.NewSnapshotProofs(service.State.Directory(), backend)
+	db := service.State.Database()
+	snapshotID := capture.Input.Snapshot.ID
+	if _, err := proofs.LoadSnapshotSourceForRestore(ctx, db, "other", snapshotID); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("foreign tenant lookup returned %v", err)
+	}
+	for _, tc := range []struct {
+		name   string
+		update string
+		arg    string
+		want   error
+	}{
+		{"unpublished", "UPDATE snapshots SET published=0, manifest_hash=NULL WHERE id=?", snapshotID, errs.ErrConflict},
+		{"deleting", "UPDATE snapshots SET deleting=1 WHERE id=?", snapshotID, errs.ErrConflict},
+		{"tenant mismatch", "UPDATE snapshots SET tenant_id='other' WHERE id=?", snapshotID, errs.ErrManualRecovery},
+		{"capture operation mismatch", "UPDATE snapshot_owners SET source_operation_id=(SELECT id FROM operations WHERE id<>source_operation_id LIMIT 1) WHERE snapshot_id=?", snapshotID, errs.ErrManualRecovery},
+		{"unsupported source", "UPDATE snapshot_owners SET source_kind='root_import' WHERE snapshot_id=?", snapshotID, errs.ErrIncompatible},
+		{"missing directory identity", "DELETE FROM capture_boundaries WHERE operation_id=?", capture.OperationID, errs.ErrManualRecovery},
+		{"manifest mismatch", "UPDATE snapshots SET manifest_hash='damaged' WHERE id=?", snapshotID, errs.ErrManualRecovery},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tx, err := db.BeginTx(ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() {
+				_ = tx.Rollback()
+			}()
+			if _, err := tx.ExecContext(ctx, tc.update, tc.arg); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := proofs.LoadSnapshotSourceForRestoreInTx(ctx, tx, request.TenantID, snapshotID); !errors.Is(err, tc.want) {
+				t.Fatalf("got %v, want %v", err, tc.want)
+			}
+			if err := tx.Rollback(); err != nil {
+				t.Fatalf("caller could not roll back its transaction: %v", err)
+			}
+		})
+	}
+	source, err := proofs.LoadSnapshotSourceForRestore(ctx, db, request.TenantID, snapshotID)
+	if err != nil || source.CaptureOperation != capture.OperationID {
+		t.Fatalf("restore after rollback returned capture %q, err=%v", source.CaptureOperation, err)
+	}
+}

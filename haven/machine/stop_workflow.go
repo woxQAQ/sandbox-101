@@ -62,7 +62,7 @@ func (s *Stops) AdmitForParent(ctx context.Context, request StopRequest, parent 
 	defer func() {
 		_ = tx.Rollback()
 	}()
-	if cached, found, err := operation.New(tx).LookupForReplay(ctx, operation.Scope{
+	if cached, found, err := operation.NewInTx(tx).LookupForReplay(ctx, operation.Scope{
 		Kind: "tenant",
 		ID:   request.TenantID,
 	}, request.Key, frozen); found || err != nil {
@@ -81,7 +81,7 @@ func (s *Stops) AdmitForParent(ctx context.Context, request StopRequest, parent 
 	if (sandbox.State != "provisioning" && (!stopping || sandbox.State != "running")) || sandbox.Instance != request.ExpectedInstance {
 		return empty, fmt.Errorf("stop requires undelivered current sandbox instance")
 	}
-	source, err := LoadResourceStep(ctx, tx, sandbox.SourceOperation)
+	source, err := LoadResourceStepInTx(ctx, tx, sandbox.SourceOperation)
 	if err != nil {
 		return empty, err
 	}
@@ -91,14 +91,14 @@ func (s *Stops) AdmitForParent(ctx context.Context, request StopRequest, parent 
 	if _, err = s.proofs.GenerationHistory(ctx, tx, source); err != nil {
 		return empty, err
 	}
-	currentMachine, instance, owner, err := LoadVM(ctx, tx, source)
+	currentMachine, instance, owner, err := LoadVMInTx(ctx, tx, source)
 	if err != nil {
 		return empty, err
 	}
 	if owner != "" || instance != request.ExpectedInstance || !currentMachine.Verified || !currentMachine.AgentReady || currentMachine.Deleting {
 		return empty, fmt.Errorf("stop current ownership changed")
 	}
-	operations := operation.New(tx)
+	operations := operation.NewInTx(tx)
 	accepted := operation.State{
 		ID:     operation.NewID("op-"),
 		Key:    request.Key,
@@ -170,7 +170,7 @@ func (s *Stops) AdmitForParent(ctx context.Context, request StopRequest, parent 
 }
 
 func (s *Stops) stopProof(tx *sql.Tx, step StopStep) (ResourceStep, VMRecord, error) {
-	source, err := LoadResourceStep(s.ctx, tx, step.Input.SourceOperation)
+	source, err := LoadResourceStepInTx(s.ctx, tx, step.Input.SourceOperation)
 	if err != nil {
 		return source, VMRecord{}, err
 	}
@@ -180,7 +180,7 @@ func (s *Stops) stopProof(tx *sql.Tx, step StopStep) (ResourceStep, VMRecord, er
 	if err = s.proofs.VerifyGeneration(s.ctx, tx, source); err != nil {
 		return source, VMRecord{}, err
 	}
-	currentMachine, current, owner, err := LoadVM(s.ctx, tx, source)
+	currentMachine, current, owner, err := LoadVMInTx(s.ctx, tx, source)
 	if err != nil {
 		return source, currentMachine, err
 	}
@@ -202,7 +202,7 @@ func (s *Stops) stopProof(tx *sql.Tx, step StopStep) (ResourceStep, VMRecord, er
 	if owner != step.OperationID || current != step.Input.Request.ExpectedInstance || currentMachine.Deleting || record.SourceOperation != source.OperationID || record.State != state || record.Instance != current {
 		return source, currentMachine, fmt.Errorf("stop current instance or sandbox ownership changed")
 	}
-	projection, err := operation.New(tx).LoadProjectionSource(s.ctx, step.OperationID)
+	projection, err := operation.NewInTx(tx).LoadProjectionSource(s.ctx, step.OperationID)
 	if err != nil {
 		return source, currentMachine, err
 	}
@@ -302,7 +302,7 @@ func (s *Stops) runStop(step StopStep) error {
 	})); err != nil {
 		return err
 	}
-	operations := operation.New(tx)
+	operations := operation.NewInTx(tx)
 	if err = operation.AdvancePhase(s.ctx, tx, operation.PhaseChange{
 		OperationID:    step.OperationID,
 		StepKey:        "stop",

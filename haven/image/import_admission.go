@@ -104,7 +104,7 @@ func (i *Images) AdmitImport(ctx context.Context, principal authorization.Princi
 	}
 	catalog := dbgen.New(tx)
 	if input.Existing != nil {
-		current, err := LoadManifest(ctx, tx,
+		current, err := LoadManifestInTx(ctx, tx,
 
 			options.Digest)
 		if err != nil {
@@ -137,7 +137,7 @@ func (i *Images) AdmitImport(ctx context.Context, principal authorization.Princi
 		}
 	}
 	payload := operation.Encode(input)
-	operations := operation.New(tx)
+	operations := operation.NewInTx(tx)
 	if err = operations.RecordAdmission(ctx, operation.Admission{
 		ID:        accepted.ID,
 		ScopeKind: "node",
