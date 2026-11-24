@@ -274,7 +274,7 @@ func (p *Provisioning) failStep(step ResourceStep, cause error) error {
 		next.RestoreBlocked = true
 	}
 	next.Error = "resource effect failed; responsibility retained for inspection"
-	if err = p.handoff.BlockActivation(p.ctx, tx, step.OperationID); err != nil {
+	if err = p.handoff.FailActivation(p.ctx, tx, step.OperationID); err != nil {
 		return err
 	}
 	if err = transitionResource(p.ctx, tx, current, next, "failed"); err != nil {

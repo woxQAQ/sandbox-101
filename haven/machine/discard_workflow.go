@@ -339,7 +339,7 @@ func (d *Deletion) completeDiscard(step DiscardStep) error {
 	}
 	for _, charge := range quotas {
 		if charge.kind == "sandbox_slot" && source.Input.FailureSlotDestination != nil {
-			if err = d.handoff.RestoreResumeSlot(d.ctx, tx, source.Input.FailureSlotDestination, step.OperationID+":discard"); err != nil {
+			if err = d.handoff.ReturnSleepSlot(d.ctx, tx, source.Input.FailureSlotDestination, step.OperationID+":discard"); err != nil {
 				return err
 			}
 			continue
@@ -451,7 +451,7 @@ func (d *Deletion) completeDiscard(step DiscardStep) error {
 		return err
 	}
 	if source.Input.FailureSlotDestination != nil {
-		if err = d.handoff.RestorePausedSandbox(d.ctx, tx, source.Input.FailureSlotDestination); err != nil {
+		if err = d.handoff.ReinstatePausedSandbox(d.ctx, tx, source.Input.FailureSlotDestination); err != nil {
 			return err
 		}
 	}

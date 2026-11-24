@@ -98,7 +98,7 @@ func TestHavenWarmClaimAndFallback(t *testing.T) {
 			if err != nil || claimed.ID != admitted.ID {
 				t.Fatal("claim replay after template replacement", claimed, err)
 			}
-			sandbox, err := service.Dataplane.Ready(ctx, principal, claimed.Result.SandboxID)
+			sandbox, err := service.Dataplane.AdmitData(ctx, principal, claimed.Result.SandboxID)
 			if err != nil || sandbox.State != "running" || sandbox.ID != refill.Result.SandboxID || (sandbox.VMID == refill.Result.VMID) == fallback {
 				t.Fatal(sandbox, refill, err)
 			}

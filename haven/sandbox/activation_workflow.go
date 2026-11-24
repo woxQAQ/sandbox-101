@@ -19,7 +19,7 @@ import (
 	"github.com/woxQAQ/haven/store"
 )
 
-func (a *Activations) actualActivation(source machine.ResourceStep) error {
+func (a *Activations) verifyRuntimeReady(source machine.ResourceStep) error {
 	observation, err := a.backend.Inspect(a.ctx, source.Input.Resource)
 	if err != nil {
 		return err
@@ -38,8 +38,8 @@ func (a *Activations) activateVM(vmID, operationID string) error {
 
 // activate runs inside the VM lifecycle scope shared with physical provisioning.
 func (a *Activations) activate(vmID, acceptedOperation string) (runErr error) {
-	if a.store.Reviewed {
-		return fmt.Errorf("%w: reviewed rollback cannot activate sandbox", errs.ErrManualRecovery)
+	if a.store.ManualRecovery {
+		return fmt.Errorf("%w: manual recovery mode cannot activate sandbox", errs.ErrManualRecovery)
 	}
 	step, err := LoadActivation(a.ctx, a.store.Database, acceptedOperation)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -60,7 +60,7 @@ func (a *Activations) activate(vmID, acceptedOperation string) (runErr error) {
 	}
 	defer func() {
 		if runErr != nil && !errors.Is(runErr, errs.ErrInterrupted) && a.ctx.Err() == nil {
-			runErr = errors.Join(runErr, a.blockActivation(step, source))
+			runErr = errors.Join(runErr, a.failBlocked(step, source))
 		}
 	}()
 	source, err = a.checkActivation(step)
@@ -74,7 +74,7 @@ func (a *Activations) activate(vmID, acceptedOperation string) (runErr error) {
 		return err
 	}
 	resource := source.Input.Resource
-	if err = a.actualActivation(source); err != nil {
+	if err = a.verifyRuntimeReady(source); err != nil {
 		return err
 	}
 	if err = a.backend.SetNetworkEnabled(a.ctx, resource, false); err != nil {
@@ -180,7 +180,7 @@ func (a *Activations) activate(vmID, acceptedOperation string) (runErr error) {
 	if _, err = a.checkActivation(step); err != nil {
 		return err
 	}
-	if err = a.actualActivation(source); err != nil {
+	if err = a.verifyRuntimeReady(source); err != nil {
 		return err
 	}
 	if step.Input.Settings.Policy.Mode == "direct" {
@@ -358,10 +358,10 @@ func (a *Activations) completeActivation(step ActivationStep) error {
 	record.State = "running"
 	record.LastError = ""
 	record.OperationID = ""
-	if err = CompleteWarmClaim(a.ctx, tx, step); err != nil {
+	if err = CompleteWarmClaimOnActivation(a.ctx, tx, step); err != nil {
 		return err
 	}
-	if err = CompleteLifecycleActivation(a.ctx, tx, step); err != nil {
+	if err = CompleteLifecycleOnActivation(a.ctx, tx, step); err != nil {
 		return err
 	}
 	if err = store.RequireOne(dbgen.New(tx).PublishRunningSandbox(a.ctx, dbgen.PublishRunningSandboxParams{

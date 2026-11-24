@@ -91,7 +91,7 @@ type App struct {
 	Deletion         *machine.Deletion
 	SupplyCleanup    *supply.SupplyCleanup
 	GC               *gc.Collector
-	Provisioning     *sandbox.Provisioning
+	Provisioning     *sandbox.ResourceCoordinator
 	Supply           *supply.Supply
 	Lifecycle        *sandbox.Lifecycle
 	Sandboxes        *sandbox.Sandboxes
@@ -121,6 +121,9 @@ type App struct {
 	Workers        *execution.Workers
 }
 
+// Open opens the store at opts.StateDir and runs startup reconciliation, which
+// dispatches pending workflows and reconciles data-plane bindings. The caller
+// must close the returned App to drain workers and release the store writer lock.
 func Open(opts Options) (*App, error) {
 	committer := operation.NewCommitter(publication.Project)
 
@@ -164,9 +167,9 @@ func Open(opts Options) (*App, error) {
 	templateSupplyLocks := new(execution.KeyedLocks[string])
 	tenantIdempotencyLocks := new(operation.IdempotencyLocks)
 	nodeIdempotencyLocks := new(operation.IdempotencyLocks)
-	admissionGate := execution.NewAdmissionGate(registrationMu, lifetime, state.Reviewed())
+	admissionGate := execution.NewAdmissionGate(registrationMu, lifetime, state.ManualRecovery())
 	snapshotProofs := machine.NewSnapshotProofs(state.Directory(), opts.Backend)
-	resourceProofs := machine.NewResourceProofs(snapshotProofs, sandbox.ActivationHistory{})
+	resourceProofs := machine.NewResourceProofs(snapshotProofs, sandbox.ActivationProofs{})
 	authentication := authorization.NewAuthentication(opts.AdminToken, authorization.New(state.Database()), sandbox.NewCapabilityLookup(state.Database()), state.Sign)
 	operations := operation.NewMonitor(state.Database(), workers, state.Identity().Identity)
 	registry := ephemeral.New()
@@ -182,10 +185,10 @@ func Open(opts Options) (*App, error) {
 		OperationMonitor: operations,
 		OperationViews:   sandbox.NewOperationViews(state.Database(), operations, authentication),
 		Tenants: authorization.NewTenants(authorization.New(state.Database()), authorization.TenantDependencies{
-			StoreWriteMu: storeWriteMu,
-			Lifetime:     lifetime,
-			Reviewed:     state.Reviewed(),
-			Checkpoint:   state.Checkpoint,
+			StoreWriteMu:   storeWriteMu,
+			Lifetime:       lifetime,
+			ManualRecovery: state.ManualRecovery(),
+			Checkpoint:     state.Checkpoint,
 		}),
 		StoreWriteMu: storeWriteMu,
 		Ephemeral:    registry,
@@ -217,7 +220,7 @@ func Open(opts Options) (*App, error) {
 		VMGuards:  vmGuards,
 		Workers:   workers,
 		Inspector: opts.Backend,
-		Ownership: sandbox.OwnershipHistory{},
+		Ownership: sandbox.OwnershipProofs{},
 	}, opts.Fault)
 	service.CaptureDiscard = machine.NewCaptureDiscard(state, machine.CaptureDiscardDependencies{
 		VMGuards:  vmGuards,
@@ -225,14 +228,14 @@ func Open(opts Options) (*App, error) {
 		Workers:   workers,
 		Proofs:    resourceProofs,
 		Inspector: opts.Backend,
-		Ownership: sandbox.CaptureDiscardHistory{},
+		Ownership: sandbox.CaptureDiscardProofs{},
 	}, opts.Fault)
 	service.Captures = machine.NewCaptures(state, machine.CapturesDependencies{
 		VMGuards:  vmGuards,
 		Lifetime:  lifetime,
 		Workers:   workers,
 		Backend:   opts.Backend,
-		Ownership: sandbox.OwnershipHistory{},
+		Ownership: sandbox.OwnershipProofs{},
 	}, machine.CapturesOptions{
 		SafetyBytes: opts.SafetyBytes,
 		Fault:       opts.Fault,
@@ -243,7 +246,7 @@ func Open(opts Options) (*App, error) {
 		Workers:   workers,
 		Proofs:    resourceProofs,
 		Backend:   opts.Backend,
-		Ownership: sandbox.StopHistory{},
+		Ownership: sandbox.StopProofs{},
 	}, opts.Fault)
 	service.DirectPolicies = machine.NewDirectPolicies(state, machine.DirectPoliciesDependencies{
 		StoreWriteMu:       storeWriteMu,
@@ -259,8 +262,8 @@ func Open(opts Options) (*App, error) {
 		Proofs:    resourceProofs,
 		Backend:   opts.Backend,
 		Committer: committer,
-		Ownership: sandbox.DeletionHistory{},
-		Handoff:   sandbox.DeletionHandoff{},
+		Ownership: sandbox.DeletionProofs{},
+		Handoff:   sandbox.DeletionParticipant{},
 		Usage:     supply.ResourceUsage{},
 	}, opts.Fault)
 	service.SupplyCleanup = supply.NewSupplyCleanup(state, supply.SupplyCleanupDependencies{
@@ -273,7 +276,7 @@ func Open(opts Options) (*App, error) {
 		Stops:                service.Stops,
 		Captures:             service.CaptureDiscard,
 		Deletion:             service.Deletion,
-		Ownership:            sandbox.SupplyCleanupHistory{},
+		Ownership:            sandbox.SupplyCleanupProofs{},
 	}, opts.Fault)
 	service.GC = gc.NewCollector(state, gc.CollectorDependencies{
 		StoreWriteMu:         storeWriteMu,
@@ -298,7 +301,7 @@ func Open(opts Options) (*App, error) {
 			Audit:              audits.Audit,
 			PrepareProxySocket: proxySockets.PrepareProxySocket,
 			RecoverStaleSocket: proxySockets.RecoverStaleSocket,
-			InstallDirect:      bindings.InstallDirect,
+			BindVerifiedDirect: bindings.BindVerifiedDirect,
 		})
 		if err != nil {
 			closeCtx, stop := context.WithTimeout(context.Background(), 10*time.Second)
@@ -321,7 +324,7 @@ func Open(opts Options) (*App, error) {
 		Epoch:   registry.Epoch(),
 		Fault:   opts.Fault,
 	})
-	service.Provisioning = sandbox.NewVMProvisioning(state, sandbox.ProvisionDependencies{
+	service.Provisioning = sandbox.NewResourceCoordinator(state, sandbox.ProvisionDependencies{
 		VMGuards:       vmGuards,
 		Lifetime:       lifetime,
 		Gate:           admissionGate,
@@ -331,8 +334,8 @@ func Open(opts Options) (*App, error) {
 		Activations:    service.Activations,
 		DirectPolicies: service.DirectPolicies,
 		Committer:      committer,
-		Ownership:      sandbox.ProvisionHistory{},
-		Handoff:        sandbox.ProvisionHandoff{},
+		Ownership:      sandbox.ProvisionProofs{},
+		Handoff:        sandbox.ProvisionTxParticipant{},
 	}, sandbox.ProvisionOptions{
 		Backend: opts.Backend,
 		Capacity: sandbox.ProvisionCapacity{
@@ -352,7 +355,7 @@ func Open(opts Options) (*App, error) {
 		Proofs:                 resourceProofs,
 		Committer:              committer,
 		Commands:               commandIdentity,
-		Ownership:              sandbox.OwnershipHistory{},
+		Ownership:              sandbox.OwnershipProofs{},
 		Availability:           service.Availability,
 		Provisioning:           service.Provisioning,
 		Captures:               service.Captures,
@@ -435,7 +438,7 @@ func Open(opts Options) (*App, error) {
 		Gate:                   admissionGate,
 		Workers:                workers,
 		Registry:               registry,
-		History:                snapshotProofs,
+		Proofs:                 snapshotProofs,
 		Committer:              committer,
 		CommandIdentity:        commandIdentity,
 		AdmissionPolicy:        service.AdmissionPolicy,

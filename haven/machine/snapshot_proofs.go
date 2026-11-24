@@ -35,7 +35,9 @@ func (proofs SnapshotProofs) ValidateResource(step ResourceStep) error {
 	return ValidateResourceStep(proofs.directory, step)
 }
 
-func (proofs SnapshotProofs) LoadSnapshotSource(ctx context.Context, query store.DBTX, tenant, id string) (SnapshotSource, error) {
+// LoadForRestore loads a publication and validates restore compatibility with
+// this host's backend, CPU and architecture.
+func (proofs SnapshotProofs) LoadForRestore(ctx context.Context, query store.DBTX, tenant, id string) (SnapshotSource, error) {
 	var source SnapshotSource
 	row, err := dbgen.New(query).GetOwnedPublication(ctx, dbgen.GetOwnedPublicationParams{
 		ID:       id,
@@ -116,7 +118,8 @@ func (proofs SnapshotProofs) ValidateRestoreSource(source SnapshotSource, tenant
 	return nil
 }
 
-func (proofs SnapshotProofs) SnapshotPublication(ctx context.Context, query store.DBTX, tenant, id string) (SnapshotSource, error) {
+// LoadForDelete loads a publication and validates the preconditions for its deletion.
+func (proofs SnapshotProofs) LoadForDelete(ctx context.Context, query store.DBTX, tenant, id string) (SnapshotSource, error) {
 	var source SnapshotSource
 	row, err := dbgen.New(query).GetOwnedPublication(ctx, dbgen.GetOwnedPublicationParams{
 		ID:       id,

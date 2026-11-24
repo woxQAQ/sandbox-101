@@ -253,7 +253,7 @@ func RestoreBackup(ctx context.Context, destination, source string, validation V
 }
 
 // AcknowledgeRecovery records review without granting effect replay or GC
-// authority. A reviewed rollback remains available for metadata diagnostics.
+// authority. A store in manual recovery mode remains available for metadata diagnostics.
 func AcknowledgeRecovery(ctx context.Context, directory, note string) error {
 	if len(strings.TrimSpace(note)) < 16 || len(note) > 16384 {
 		return fmt.Errorf("%w: a bounded review note describing missing ownership history is required", errs.ErrInvalid)

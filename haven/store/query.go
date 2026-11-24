@@ -62,8 +62,8 @@ func ReadSnapshot(ctx context.Context, query DBTX, read func(*sql.Tx) error) err
 // workflowPersistence borrows query, transaction and checkpoint capabilities
 // without exposing database close, key ownership or writer-lock release.
 type Workflow struct {
-	Database   WorkflowDatabase
-	Directory  string
-	Reviewed   bool
-	Checkpoint func() error
+	Database       WorkflowDatabase
+	Directory      string
+	ManualRecovery bool
+	Checkpoint     func() error
 }

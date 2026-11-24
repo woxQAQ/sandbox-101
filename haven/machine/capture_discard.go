@@ -42,10 +42,10 @@ type CaptureDiscardDependencies struct {
 func NewCaptureDiscard(state *store.State, dependencies CaptureDiscardDependencies, fault func(string) error) *CaptureDiscard {
 	return &CaptureDiscard{
 		store: store.Workflow{
-			Database:   state.Database(),
-			Directory:  state.Directory(),
-			Reviewed:   state.Reviewed(),
-			Checkpoint: state.Checkpoint,
+			Database:       state.Database(),
+			Directory:      state.Directory(),
+			ManualRecovery: state.ManualRecovery(),
+			Checkpoint:     state.Checkpoint,
 		},
 		ctx:          dependencies.Workers.Context(),
 		storeWriteMu: dependencies.VMGuards.StoreWriteMu,
@@ -71,7 +71,7 @@ func (cd *CaptureDiscard) inspectStoppedGenerations(generations []ResourceStep) 
 }
 
 func (cd *CaptureDiscard) dispatch(id string) {
-	if cd.store.Reviewed {
+	if cd.store.ManualRecovery {
 		return
 	}
 	cd.workers.Start(id, func() error {
@@ -97,8 +97,8 @@ func (cd *CaptureDiscard) Resume(id string) (bool, error) {
 					ErrManualRecovery)
 	}
 
-	if cd.store.Reviewed {
-		return false, fmt.Errorf("%w: reviewed rollback cannot resume capture discard", errs.ErrManualRecovery)
+	if cd.store.ManualRecovery {
+		return false, fmt.Errorf("%w: manual recovery mode cannot resume capture discard", errs.ErrManualRecovery)
 	}
 	return cd.steps.resume(cd.ctx, id, cd.runCaptureDiscard)
 }

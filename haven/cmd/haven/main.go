@@ -148,19 +148,19 @@ func run(args []string) (result error) {
 		PausedTTL:    cfg.PausedTTL,
 		MaxWarm:      cfg.MaxWarm,
 		Interval:     cfg.MaintenanceInterval,
-		EgressFactory: func(host application.EgressCallbacks) (application.Egress, string, error) {
+		EgressFactory: func(callbacks application.EgressCallbacks) (application.Egress, string, error) {
 			manager, err := egress.New(egress.Options{
 				PrepareSocket: func(binding egress.Binding, path string, info os.FileInfo) error {
 					prepareCtx, stop := context.WithTimeout(ctx, 3*time.Second)
 					defer stop()
-					return host.PrepareProxySocket(prepareCtx, binding, path, info)
+					return callbacks.PrepareProxySocket(prepareCtx, binding, path, info)
 				},
-				InstallDirect:      host.InstallDirect,
-				RecoverStaleSocket: host.RecoverStaleSocket,
+				BindVerifiedDirect: callbacks.BindVerifiedDirect,
+				RecoverStaleSocket: callbacks.RecoverStaleSocket,
 				AuditRecord: func(event egress.AuditEvent) error {
 					auditCtx, stop := context.WithTimeout(ctx, 3*time.Second)
 					defer stop()
-					return host.Audit(auditCtx, event)
+					return callbacks.Audit(auditCtx, event)
 				},
 			})
 			if err != nil {

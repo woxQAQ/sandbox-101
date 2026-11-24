@@ -208,7 +208,7 @@ func TestHavenConfigureFailureMatrix(t *testing.T) {
 					t.Fatal("failed configure retained old data connection")
 				}
 			}
-			if _, err = service.Dataplane.Ready(ctx, principal, before.ID); err == nil {
+			if _, err = service.Dataplane.AdmitData(ctx, principal, before.ID); err == nil {
 				t.Fatal("failed configure admitted data")
 			}
 			runtime.Mu.Lock()
@@ -271,7 +271,7 @@ func TestHavenConfigureAdmission(t *testing.T) {
 		t.Fatal(err)
 	}
 	<-entered
-	if _, err = service.Dataplane.Ready(context.Background(), authorization.Principal{
+	if _, err = service.Dataplane.AdmitData(context.Background(), authorization.Principal{
 		TenantID: "tenant",
 	}, acceptedOperation.Result.SandboxID); err == nil {
 		t.Fatal("configure fence allowed data")
@@ -303,7 +303,7 @@ func TestHavenConfigureAdmission(t *testing.T) {
 	}, newer.ID); err != nil {
 		t.Fatal(err)
 	}
-	sandboxView, err := service.Dataplane.Ready(ctx, authorization.Principal{
+	sandboxView, err := service.Dataplane.AdmitData(ctx, authorization.Principal{
 		TenantID: "tenant",
 	}, acceptedOperation.Result.SandboxID)
 	if err != nil || sandboxView.Env["VALUE"] != "new" {

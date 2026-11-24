@@ -23,7 +23,7 @@ import (
 
 // AdmitCold freezes a tenant-owned template and all resource identities with its
 // slot, disk budget and source reference. Delivery remains separately fenced.
-func (p *Provisioning) AdmitCold(ctx context.Context, request machine.FreshRequest) (operation.State, error) {
+func (p *ResourceCoordinator) AdmitCold(ctx context.Context, request machine.FreshRequest) (operation.State, error) {
 	var empty operation.State
 	if request.Key == "" || len(request.Key) > 256 || request.TenantID == "" || request.TemplateID == "" {
 		return empty, fmt.Errorf("%w: tenant, template and a key of 1..256 bytes are required", errs.ErrInvalid)
@@ -38,7 +38,7 @@ func (p *Provisioning) AdmitCold(ctx context.Context, request machine.FreshReque
 		}
 		return cached, err
 	}
-	selected, err := supply.NewTemplateCatalog(p.store.Database).Fresh(ctx, request.TenantID, request.TemplateID)
+	selected, err := supply.NewTemplateCatalog(p.store.Database).RequireFresh(ctx, request.TenantID, request.TemplateID)
 	if err != nil {
 		return empty, err
 	}
@@ -66,7 +66,7 @@ func (p *Provisioning) AdmitCold(ctx context.Context, request machine.FreshReque
 	})
 }
 
-func (p *Provisioning) AdmitClone(ctx context.Context, request machine.CloneRequest) (operation.State, error) {
+func (p *ResourceCoordinator) AdmitClone(ctx context.Context, request machine.CloneRequest) (operation.State, error) {
 	var empty operation.State
 	if request.TenantID == "" || request.Key == "" || len(request.Key) > 256 || !loom.ValidResourceID(request.SnapshotID, "snap-") {
 		return empty, fmt.Errorf("%w: clone requires tenant, snapshot and key", errs.ErrInvalid)
@@ -81,7 +81,7 @@ func (p *Provisioning) AdmitClone(ctx context.Context, request machine.CloneRequ
 		}
 		return cached, err
 	}
-	source, err := p.proofs.Snapshots().LoadSnapshotSource(ctx, p.store.Database, request.TenantID, request.SnapshotID)
+	source, err := p.proofs.Snapshots().LoadForRestore(ctx, p.store.Database, request.TenantID, request.SnapshotID)
 	if err == sql.ErrNoRows {
 		return empty, fmt.Errorf("%w: snapshot not found", errs.ErrNotFound)
 	}
@@ -124,7 +124,7 @@ func (p *Provisioning) AdmitClone(ctx context.Context, request machine.CloneRequ
 	})
 }
 
-func (p *Provisioning) Admit(ctx context.Context, admission ProvisionAdmission) (operation.State, error) {
+func (p *ResourceCoordinator) Admit(ctx context.Context, admission ProvisionAdmission) (operation.State, error) {
 	var empty operation.State
 	request, claim := admission.Request, admission.Claim
 	tenantID, key := request.TenantID, request.Key
@@ -188,21 +188,21 @@ func (p *Provisioning) Admit(ctx context.Context, admission ProvisionAdmission) 
 	return accepted, nil
 }
 
-func (p *Provisioning) dispatch(id string) {
-	if p.store.Reviewed {
+func (p *ResourceCoordinator) dispatch(id string) {
+	if p.store.ManualRecovery {
 		return
 	}
 	p.workers.Start(id, func() error {
 		if handled, err := p.directPolicies.ResumePendingRetirement(p.ctx, id); handled || err != nil {
 			return err
 		}
-		return p.Continue(id)
+		return p.Resume(id)
 	})
 }
 
 // verifyProvisionSources rechecks preflight facts inside the allocation
 // transaction before writing any candidate, ownership or budget records.
-func (p *Provisioning) verifyProvisionSources(ctx context.Context, tx *sql.Tx, admission ProvisionAdmission) error {
+func (p *ResourceCoordinator) verifyProvisionSources(ctx context.Context, tx *sql.Tx, admission ProvisionAdmission) error {
 	request := admission.Request
 	selected, restore := request.Template, request.Restore
 	if admission.Claim != nil {
@@ -225,7 +225,7 @@ func (p *Provisioning) verifyProvisionSources(ctx context.Context, tx *sql.Tx, a
 	}
 	if restore == nil && !provisional {
 		catalog := supply.NewTemplateCatalog(tx)
-		loader := catalog.Fresh
+		loader := catalog.RequireFresh
 		if admission.Claim != nil {
 			loader = catalog.Owned
 		}
@@ -237,7 +237,7 @@ func (p *Provisioning) verifyProvisionSources(ctx context.Context, tx *sql.Tx, a
 			return fmt.Errorf("%w: template publication changed during preflight", errs.ErrConflict)
 		}
 	} else if restore != nil {
-		current, err := p.proofs.Snapshots().LoadSnapshotSource(ctx, tx, request.TenantID, restore.Snapshot.ID)
+		current, err := p.proofs.Snapshots().LoadForRestore(ctx, tx, request.TenantID, restore.Snapshot.ID)
 		if err != nil {
 			return err
 		}
@@ -264,7 +264,7 @@ type provisionBudget struct {
 	RestoreBytes int64
 }
 
-func (p *Provisioning) checkProvisionBudget(ctx context.Context, tx *sql.Tx, admission ProvisionAdmission, free int64) (provisionBudget, error) {
+func (p *ResourceCoordinator) checkProvisionBudget(ctx context.Context, tx *sql.Tx, admission ProvisionAdmission, free int64) (provisionBudget, error) {
 	var empty provisionBudget
 	request, target := admission.Request, admission.Target
 	limits, err := authorization.LoadTenantLimits(ctx, tx, request.TenantID)

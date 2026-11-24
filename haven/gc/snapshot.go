@@ -52,7 +52,7 @@ func (c *Collector) internalSnapshot(ctx context.Context, source machine.Snapsho
 }
 
 func (c *Collector) snapshotCandidate(ctx context.Context, record machine.SnapshotRecord) (bool, string, error) {
-	source, err := c.proofs.SnapshotPublication(ctx, c.store.Database, record.TenantID, record.ID)
+	source, err := c.proofs.LoadForDelete(ctx, c.store.Database, record.TenantID, record.ID)
 	if err != nil {
 		return false, "", err
 	}

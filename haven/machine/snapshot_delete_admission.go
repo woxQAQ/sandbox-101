@@ -26,7 +26,7 @@ func (sd *SnapshotDeletion) AdmitSnapshotDelete(ctx context.Context, request Sna
 	frozen := request.operationRequest()
 	sd.storeWriteMu.Lock()
 	defer sd.storeWriteMu.Unlock()
-	closing := sd.lifetime.Closing() || sd.store.Reviewed
+	closing := sd.lifetime.Closing() || sd.store.ManualRecovery
 	if closing {
 		return empty, fmt.Errorf("haven is closing")
 	}
@@ -46,7 +46,7 @@ func (sd *SnapshotDeletion) AdmitSnapshotDelete(ctx context.Context, request Sna
 		}
 		return cached, err
 	}
-	source, err := sd.proofs.SnapshotPublication(ctx, tx, request.TenantID, request.SnapshotID)
+	source, err := sd.proofs.LoadForDelete(ctx, tx, request.TenantID, request.SnapshotID)
 	if err != nil {
 		return empty, err
 	}

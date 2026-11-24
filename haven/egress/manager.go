@@ -95,9 +95,9 @@ type Options struct {
 	// AllowPrivateCIDRs permits explicit AllowedCIDRs exemptions for internal
 	// unicast ranges. Transition, metadata and non-unicast ranges stay blocked.
 	AllowPrivateCIDRs bool
-	// InstallDirect must install all host rules synchronously, before returning.
-	// It returns a teardown even on partial failure; no NIC is enabled here.
-	InstallDirect func(context.Context, Binding, Policy) (func() error, error)
+	// BindVerifiedDirect verifies the policy already installed by activation.
+	// Success returns teardown bound to that activation and VM instance.
+	BindVerifiedDirect func(context.Context, Binding, Policy) (func() error, error)
 	// RecoverStaleSocket must prove exclusive ownership of the VM runtime
 	// directory and that the previous binding is dead. Only refused, unchanged
 	// Unix sockets can be recovered; active sockets and regular files cannot.
@@ -189,9 +189,9 @@ type BindingTarget struct {
 	VSockPath string
 }
 
-// Bind is synchronous: success means both relay sockets, or direct host rules,
-// are installed. ctx covers installation, not the lifetime of the binding.
-// To change a policy, Revoke first. Existing bindings are never silently reused.
+// Bind opens both relay sockets for proxy mode or verifies the active policy and
+// retains its teardown for direct mode. ctx covers binding setup. Call Revoke
+// before changing the policy of an existing binding.
 func (m *Manager) Bind(ctx context.Context, target BindingTarget, policy Policy, secrets map[string]Secret) error {
 	sandboxID, tenantID, vsockPath := target.SandboxID, target.TenantID, target.VSockPath
 	if sandboxID == "" || tenantID == "" {
@@ -211,8 +211,8 @@ func (m *Manager) Bind(ctx context.Context, target BindingTarget, policy Policy,
 	if len(creds) != 0 && m.opts.Audit == nil && m.opts.AuditRecord == nil {
 		return errors.New("egress: credentials require a host audit sink")
 	}
-	if p.mode == "direct" && m.opts.InstallDirect == nil {
-		return errors.New("egress: direct host policy installer required")
+	if p.mode == "direct" && m.opts.BindVerifiedDirect == nil {
+		return errors.New("egress: direct policy binding callback required")
 	}
 	if err := ctx.Err(); err != nil {
 		return err
@@ -261,14 +261,14 @@ func (m *Manager) Bind(ctx context.Context, target BindingTarget, policy Policy,
 		b.startHTTP()
 		b.startSOCKS()
 	case "direct":
-		b.cleanup, err = m.opts.InstallDirect(ctx, b.info, copyPolicy(policy))
+		b.cleanup, err = m.opts.BindVerifiedDirect(ctx, b.info, copyPolicy(policy))
 		if err != nil {
 			_ = b.close()
-			return errors.New("egress: direct host policy installation failed")
+			return errors.New("egress: direct policy binding failed")
 		}
 		if b.cleanup == nil {
 			_ = b.close()
-			return errors.New("egress: direct installer must return teardown")
+			return errors.New("egress: direct policy binding requires teardown")
 		}
 	}
 	if err := ctx.Err(); err != nil {

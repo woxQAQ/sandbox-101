@@ -72,10 +72,10 @@ type Plane struct {
 func NewPlane(state *store.State, dependencies PlaneDependencies, options PlaneOptions) *Plane {
 	return &Plane{
 		store: store.Workflow{
-			Database:   state.Database(),
-			Directory:  state.Directory(),
-			Reviewed:   state.Reviewed(),
-			Checkpoint: state.Checkpoint,
+			Database:       state.Database(),
+			Directory:      state.Directory(),
+			ManualRecovery: state.ManualRecovery(),
+			Checkpoint:     state.Checkpoint,
 		},
 		ctx:                   dependencies.Lifetime.Context(),
 		lifetime:              dependencies.Lifetime,

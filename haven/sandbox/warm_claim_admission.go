@@ -108,7 +108,7 @@ func (wc *WarmClaims) verifyReadyPool(ctx context.Context, tx *sql.Tx, request W
 	if !found || err != nil {
 		return selection, false, err
 	}
-	currentRestore, err := wc.proofs.Snapshots().LoadSnapshotSource(ctx, tx, tenantID, selectedTemplate.SnapshotID)
+	currentRestore, err := wc.proofs.Snapshots().LoadForRestore(ctx, tx, tenantID, selectedTemplate.SnapshotID)
 	if err != nil {
 		return selection, false, err
 	}

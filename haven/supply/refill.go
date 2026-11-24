@@ -158,7 +158,7 @@ func (s *Supply) AdmitRefill(ctx context.Context, principal authorization.Princi
 	unlock := s.tenantIdempotencyLocks.Lock(principal.TenantID, key)
 	defer unlock()
 	mac := s.commands.CommandMAC(principal, command)
-	if accepted, found, err := s.existing(ctx, principal, key, mac); found || err != nil {
+	if accepted, found, err := s.replayExisting(ctx, principal, key, mac); found || err != nil {
 		return accepted, err
 	}
 	draining := s.availability.IsDraining()
@@ -185,7 +185,7 @@ func (s *Supply) AdmitRefill(ctx context.Context, principal authorization.Princi
 	if blocked {
 		return empty, fmt.Errorf("%w: template refill backoff is active", errs.ErrExhausted)
 	}
-	source, err := s.proofs.Snapshots().LoadSnapshotSource(ctx, s.store.Database, selected.TenantID, selected.SnapshotID)
+	source, err := s.proofs.Snapshots().LoadForRestore(ctx, s.store.Database, selected.TenantID, selected.SnapshotID)
 	if err != nil {
 		return empty, err
 	}
@@ -348,7 +348,7 @@ func RefillBackoff(ctx context.Context, database store.DBTX, template string, no
 // RefillReady considers verified templates and admits only missing warm supply.
 // Full pools and active backoff create no intent; admission rechecks capacity.
 func (s *Supply) RefillReady(ctx context.Context) error {
-	templates, err := NewTemplateCatalog(s.store.Database).Templates(ctx, authorization.Principal{
+	templates, err := NewTemplateCatalog(s.store.Database).List(ctx, authorization.Principal{
 		Root: true,
 	})
 	if err != nil {

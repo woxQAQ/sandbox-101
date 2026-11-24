@@ -106,7 +106,7 @@ func (d *Deletion) AdmitDiscardForParent(ctx context.Context, request DiscardReq
 	frozen := request.operationRequest()
 	d.storeWriteMu.Lock()
 	defer d.storeWriteMu.Unlock()
-	closing := d.lifetime.Closing() || d.store.Reviewed
+	closing := d.lifetime.Closing() || d.store.ManualRecovery
 	if closing {
 		return empty, fmt.Errorf("%w: Haven is closing", errs.ErrConflict)
 	}
@@ -335,7 +335,7 @@ func (d *Deletion) discardSource(ctx context.Context, tx *sql.Tx, input DiscardI
 		return currentMachine, fmt.Errorf("discard failed history changed")
 	}
 	if source.Input.FailureSlotDestination != nil {
-		parent, err := d.ownership.ResumeDestination(d.ctx, tx, source.Input.FailureSlotDestination)
+		parent, err := d.ownership.VerifyResumeDestination(d.ctx, tx, source.Input.FailureSlotDestination)
 		if err != nil {
 			return currentMachine, err
 		}

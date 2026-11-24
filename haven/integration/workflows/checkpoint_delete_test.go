@@ -95,7 +95,7 @@ func TestHavenCheckpointDeleteRetainsForkBacking(t *testing.T) {
 	if err = service.State.Database().QueryRow("SELECT SUM(sandbox_slots),SUM(storage_mib) FROM quota_resources WHERE deleted_at IS NULL").Scan(&slots, &storage); err != nil || slots != 1 || storage != 256 {
 		t.Fatal("snapshot backing responsibility retired early", slots, storage, err)
 	}
-	if _, err = service.Dataplane.Ready(ctx, principal, fork.Result.SandboxID); err != nil {
+	if _, err = service.Dataplane.AdmitData(ctx, principal, fork.Result.SandboxID); err != nil {
 		t.Fatal("checkpoint deletion invalidated independent fork", err)
 	}
 	if _, err = service.CommandAdmission.Execute(ctx, principal, "fork-release", operation.Intent{

@@ -46,7 +46,7 @@ type LifecycleDependencies struct {
 	AdmissionPolicy        *AdmissionPolicy
 	Activations            *Activations
 	WarmClaims             *WarmClaims
-	Provisioning           *Provisioning
+	Provisioning           *ResourceCoordinator
 	Captures               *machine.Captures
 	Stops                  *machine.Stops
 	Deletion               *machine.Deletion
@@ -75,7 +75,7 @@ type Lifecycle struct {
 	admissionPolicy        *AdmissionPolicy
 	activations            *Activations
 	warmClaims             *WarmClaims
-	provisioning           *Provisioning
+	provisioning           *ResourceCoordinator
 	captures               *machine.Captures
 	stops                  *machine.Stops
 	deletion               *machine.Deletion
@@ -90,10 +90,10 @@ type Lifecycle struct {
 func NewLifecycle(state *store.State, dependencies LifecycleDependencies, options LifecycleOptions) *Lifecycle {
 	return &Lifecycle{
 		store: store.Workflow{
-			Database:   state.Database(),
-			Directory:  state.Directory(),
-			Reviewed:   state.Reviewed(),
-			Checkpoint: state.Checkpoint,
+			Database:       state.Database(),
+			Directory:      state.Directory(),
+			ManualRecovery: state.ManualRecovery(),
+			Checkpoint:     state.Checkpoint,
 		},
 		ctx:                    dependencies.Workers.Context(),
 		storeWriteMu:           dependencies.StoreWriteMu,
@@ -129,7 +129,9 @@ func (l *Lifecycle) fault(point string) error {
 	return nil
 }
 
-func (l *Lifecycle) existing(ctx context.Context, principal authorization.Principal, key string, credentials operation.CommandCredentials) (operation.State, bool, error) {
+// replayExisting looks up the idempotent replay of key and resumes worker
+// custody for a non-terminal match.
+func (l *Lifecycle) replayExisting(ctx context.Context, principal authorization.Principal, key string, credentials operation.CommandCredentials) (operation.State, bool, error) {
 	accepted, found, err := l.identity.Existing(ctx, principal, key, credentials)
 	if found && err == nil && !operation.Terminal(accepted.Status) {
 		l.dispatch(accepted.ID)
@@ -138,7 +140,7 @@ func (l *Lifecycle) existing(ctx context.Context, principal authorization.Princi
 }
 
 func (l *Lifecycle) dispatch(id string) {
-	if l.store.Reviewed {
+	if l.store.ManualRecovery {
 		return
 	}
 	l.workers.Start(id, func() error {
@@ -151,8 +153,8 @@ func (l *Lifecycle) dispatch(id string) {
 }
 
 func (l *Lifecycle) Resume(id string) (bool, error) {
-	if l.store.Reviewed {
-		return false, fmt.Errorf("%w: reviewed rollback cannot resume lifecycle", errs.ErrManualRecovery)
+	if l.store.ManualRecovery {
+		return false, fmt.Errorf("%w: manual recovery mode cannot resume lifecycle", errs.ErrManualRecovery)
 	}
 	step, err := LoadLifecycleStep(l.ctx, l.store.Database, id)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -182,7 +184,7 @@ func (l *Lifecycle) runResource(link machine.ResourceLink) error {
 	var err error
 	switch link.Kind {
 	case "cold_start", "clone", "restore":
-		return l.provisioning.Continue(link.ChildID)
+		return l.provisioning.Resume(link.ChildID)
 	case "capture":
 		handled, err = l.captures.Resume(link.ChildID)
 	case "release":

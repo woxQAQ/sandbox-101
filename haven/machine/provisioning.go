@@ -40,10 +40,10 @@ type ProvisioningDependencies struct {
 func NewProvisioning(state *store.State, dependencies ProvisioningDependencies, fault func(string) error) *Provisioning {
 	return &Provisioning{
 		store: store.Workflow{
-			Database:   state.Database(),
-			Directory:  state.Directory(),
-			Reviewed:   state.Reviewed(),
-			Checkpoint: state.Checkpoint,
+			Database:       state.Database(),
+			Directory:      state.Directory(),
+			ManualRecovery: state.ManualRecovery(),
+			Checkpoint:     state.Checkpoint,
 		},
 		ctx:              dependencies.Context,
 		storeWriteMu:     dependencies.VMGuards.StoreWriteMu,
@@ -65,11 +65,11 @@ func (p *Provisioning) fault(point string) error {
 	return nil
 }
 
-// Continue reloads the frozen operation inside its VM scope. Successful new
+// Resume reloads the frozen operation inside its VM scope. Successful new
 // and replayed generations finish activation before competing effects can enter.
-func (p *Provisioning) Continue(operationID string) error {
-	if p.store.Reviewed {
-		return fmt.Errorf("%w: reviewed rollback cannot provision VM", errs.ErrManualRecovery)
+func (p *Provisioning) Resume(operationID string) error {
+	if p.store.ManualRecovery {
+		return fmt.Errorf("%w: manual recovery mode cannot provision VM", errs.ErrManualRecovery)
 	}
 	if p.ownership == nil || p.handoff == nil || p.activate == nil {
 		return fmt.Errorf("%w: provisioning or activation unavailable", errs.ErrManualRecovery)

@@ -18,7 +18,7 @@ func TestHavenImageCatalogRejectsOrphansAndChangedMaterialization(t *testing.T) 
 	testutil.ParallelLifecycle(t)
 	service, backend := testapp.ColdService(t, nil)
 	ctx := context.Background()
-	template, err := supply.NewTemplateCatalog(service.State.Database()).Fresh(ctx, "tenant", "cold")
+	template, err := supply.NewTemplateCatalog(service.State.Database()).RequireFresh(ctx, "tenant", "cold")
 	if err != nil {
 		t.Fatal(err)
 	}

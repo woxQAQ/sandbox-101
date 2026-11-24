@@ -17,15 +17,16 @@ import (
 )
 
 func (p *Plane) beginCall() error {
-	if p.store.Reviewed || !p.lifetime.Begin() {
+	if p.store.ManualRecovery || !p.lifetime.Begin() {
 		return fmt.Errorf("%w: sandbox data admission is closed", errs.ErrConflict)
 	}
 	return nil
 }
 
-// Ready verifies actual resource collaboration outside the short publication
-// guard, then repeats lease/fence/generation checks before local admission.
-func (p *Plane) Ready(ctx context.Context, principal authorization.Principal, id string) (types.Sandbox, error) {
+// AdmitData verifies actual resource collaboration outside the short publication
+// guard, then repeats lease/fence/generation checks before local admission. It
+// may resume a paused sandbox, rebind after restart and renew the lease.
+func (p *Plane) AdmitData(ctx context.Context, principal authorization.Principal, id string) (types.Sandbox, error) {
 	return p.admit(ctx, principal, id, nil)
 }
 
@@ -50,7 +51,7 @@ func (p *Plane) admit(ctx context.Context, principal authorization.Principal, id
 	if err != nil {
 		return view, err
 	}
-	if err = p.catalog.Unfenced(ctx, id); err != nil {
+	if err = p.catalog.RequireUnfenced(ctx, id); err != nil {
 		return view, err
 	}
 	if view.State != "running" || !time.Now().Before(view.Deadline) {
@@ -80,7 +81,7 @@ func (p *Plane) admit(ctx context.Context, principal authorization.Principal, id
 			return view, err
 		}
 	}
-	source, err := p.catalog.ResourceForData(ctx, view)
+	source, err := p.catalog.ReadyInstanceForData(ctx, view)
 	if err != nil {
 		return view, p.rejectNetwork(view, settings, err)
 	}
@@ -103,7 +104,7 @@ func (p *Plane) admit(ctx context.Context, principal authorization.Principal, id
 		}
 	}
 	if view.Policy.Mode == "none" {
-		if err = p.activations.RevokeSandbox(id); err != nil {
+		if err = p.activations.RevokeEgressBinding(id); err != nil {
 			return view, err
 		}
 	}
@@ -135,11 +136,11 @@ func (p *Plane) admit(ctx context.Context, principal authorization.Principal, id
 // or periodic connection enforcement.
 func (p *Plane) finalAdmission(ctx context.Context, principal authorization.Principal, identity ephemeral.ConnectionIdentity) (types.Sandbox, sandbox.Settings, error) {
 	id, instance, generation := identity.SandboxID, identity.Instance, identity.Generation
-	closed := p.lifetime.Closing() || p.store.Reviewed
+	closed := p.lifetime.Closing() || p.store.ManualRecovery
 	if closed {
 		return types.Sandbox{}, sandbox.Settings{}, fmt.Errorf("%w: sandbox data admission is closed", errs.ErrConflict)
 	}
-	if err := p.catalog.Unfenced(ctx, id); err != nil {
+	if err := p.catalog.RequireUnfenced(ctx, id); err != nil {
 		return types.Sandbox{}, sandbox.Settings{}, err
 	}
 	view, err := p.catalog.Get(ctx, principal, id)
@@ -152,13 +153,13 @@ func (p *Plane) finalAdmission(ctx context.Context, principal authorization.Prin
 		return view, sandbox.Settings{}, err
 	}
 	p.registrationMu.Lock()
-	closing := p.lifetime.Closing() || p.store.Reviewed
+	closing := p.lifetime.Closing() || p.store.ManualRecovery
 	bound := p.registry.Binding(id)
 	p.registrationMu.Unlock()
 	if closing || view.State != "running" || view.Instance != instance || settings.Generation != generation || settings.ActiveEpoch != p.epoch || !time.Now().Before(settings.Deadline) || p.admissionPolicy.CredentialsMissing(id, settings) {
 		return view, sandbox.Settings{}, fmt.Errorf("%w: sandbox data admission changed", errs.ErrConflict)
 	}
-	source, err := p.catalog.ResourceForData(ctx, view)
+	source, err := p.catalog.ReadyInstanceForData(ctx, view)
 	if err != nil {
 		return view, sandbox.Settings{}, err
 	}
@@ -228,7 +229,7 @@ func (p *Plane) open(ctx context.Context, admission streamAdmission, port int) (
 		return nil, AdmissionError{err}
 	}
 	p.registrationMu.Lock()
-	if p.store.Reviewed || !p.lifetime.Begin() {
+	if p.store.ManualRecovery || !p.lifetime.Begin() {
 		p.registrationMu.Unlock()
 		unlock()
 		_ = conn.Close()
@@ -281,7 +282,7 @@ func (p *Plane) Attach(ctx context.Context, principal authorization.Principal, r
 		return nil, err
 	}
 	p.registrationMu.Lock()
-	if p.store.Reviewed || !p.lifetime.Begin() {
+	if p.store.ManualRecovery || !p.lifetime.Begin() {
 		p.registrationMu.Unlock()
 		_ = conn.Close()
 		return nil, fmt.Errorf("%w: Haven is closing", errs.ErrConflict)

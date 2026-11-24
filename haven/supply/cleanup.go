@@ -56,10 +56,10 @@ type SupplyCleanupDependencies struct {
 func NewSupplyCleanup(state *store.State, dependencies SupplyCleanupDependencies, fault func(string) error) *SupplyCleanup {
 	return &SupplyCleanup{
 		store: store.Workflow{
-			Database:   state.Database(),
-			Directory:  state.Directory(),
-			Reviewed:   state.Reviewed(),
-			Checkpoint: state.Checkpoint,
+			Database:       state.Database(),
+			Directory:      state.Directory(),
+			ManualRecovery: state.ManualRecovery(),
+			Checkpoint:     state.Checkpoint,
 		},
 		ctx:                  dependencies.Workers.Context(),
 		nodeID:               state.Identity().Identity,
@@ -85,7 +85,7 @@ func (sc *SupplyCleanup) fault(point string) error {
 }
 
 func (sc *SupplyCleanup) dispatch(id string) {
-	if sc.store.Reviewed {
+	if sc.store.ManualRecovery {
 		return
 	}
 	sc.workers.Start(id, func() error {
@@ -95,8 +95,8 @@ func (sc *SupplyCleanup) dispatch(id string) {
 }
 
 func (sc *SupplyCleanup) Resume(id string) (bool, error) {
-	if sc.store.Reviewed {
-		return false, fmt.Errorf("%w: reviewed rollback cannot resume supply cleanup", errs.ErrManualRecovery)
+	if sc.store.ManualRecovery {
+		return false, fmt.Errorf("%w: manual recovery mode cannot resume supply cleanup", errs.ErrManualRecovery)
 	}
 	step, err := LoadSupplyCleanup(sc.ctx, sc.store.Database, id)
 	if errors.Is(err, sql.ErrNoRows) {

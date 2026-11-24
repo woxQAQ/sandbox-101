@@ -40,9 +40,9 @@ func (s *Stops) AdmitForParent(ctx context.Context, request StopRequest, parent 
 				errs.ErrManualRecovery)
 	}
 
-	lifecycle, allowRunning := "", false
+	lifecycle, stopping := "", false
 	if authority, ok := parent.(StopParentAuthority); ok {
-		lifecycle, allowRunning = authority.StopLifecycle()
+		lifecycle, stopping = authority.StoppingOperation()
 	}
 	var empty operation.State
 	if request.TenantID == "" || request.SandboxID == "" || request.ExpectedInstance == "" || request.Key == "" || len(request.Key) > 256 {
@@ -51,7 +51,7 @@ func (s *Stops) AdmitForParent(ctx context.Context, request StopRequest, parent 
 	frozen := request.operationRequest()
 	s.storeWriteMu.Lock()
 	defer s.storeWriteMu.Unlock()
-	closing := s.lifetime.Closing() || s.store.Reviewed
+	closing := s.lifetime.Closing() || s.store.ManualRecovery
 	if closing {
 		return empty, fmt.Errorf("haven is closing")
 	}
@@ -78,7 +78,7 @@ func (s *Stops) AdmitForParent(ctx context.Context, request StopRequest, parent 
 	if err = AllocationCleanupFence(ctx, tx, sandbox.VMID, parent); err != nil {
 		return empty, err
 	}
-	if (sandbox.State != "provisioning" && (!allowRunning || sandbox.State != "running")) || sandbox.Instance != request.ExpectedInstance {
+	if (sandbox.State != "provisioning" && (!stopping || sandbox.State != "running")) || sandbox.Instance != request.ExpectedInstance {
 		return empty, fmt.Errorf("stop requires undelivered current sandbox instance")
 	}
 	source, err := LoadResourceStep(ctx, tx, sandbox.SourceOperation)

@@ -27,9 +27,9 @@ func NewDirectBindings(database store.DBTX, directPolicies *machine.DirectPolici
 	}
 }
 
-// InstallDirect verifies the policy already installed by the activation step.
+// BindVerifiedDirect verifies the policy already installed by the activation step.
 // The returned cleanup retains that exact step and instance across retries.
-func (db *DirectBindings) InstallDirect(ctx context.Context, binding egress.Binding, policy egress.Policy) (func() error, error) {
+func (db *DirectBindings) BindVerifiedDirect(ctx context.Context, binding egress.Binding, policy egress.Policy) (func() error, error) {
 	expected, err := machine.DirectNetworkPolicy(policy)
 	if err != nil {
 		return nil, err

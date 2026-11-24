@@ -40,7 +40,7 @@ type SandboxDependencies struct {
 	OperationMonitor       *operation.Monitor
 	Activations            *Activations
 	WarmClaims             *WarmClaims
-	Provisioning           *Provisioning
+	Provisioning           *ResourceCoordinator
 	DirectPolicies         *machine.DirectPolicies
 }
 
@@ -62,7 +62,7 @@ type Sandboxes struct {
 	operationMonitor       *operation.Monitor
 	activations            *Activations
 	warmClaims             *WarmClaims
-	provisioning           *Provisioning
+	provisioning           *ResourceCoordinator
 	directPolicies         *machine.DirectPolicies
 	backend                SandboxBackend
 	guest                  ActivationGuest
@@ -73,10 +73,10 @@ type Sandboxes struct {
 func NewSandboxes(state *store.State, dependencies SandboxDependencies) *Sandboxes {
 	return &Sandboxes{
 		store: store.Workflow{
-			Database:   state.Database(),
-			Directory:  state.Directory(),
-			Reviewed:   state.Reviewed(),
-			Checkpoint: state.Checkpoint,
+			Database:       state.Database(),
+			Directory:      state.Directory(),
+			ManualRecovery: state.ManualRecovery(),
+			Checkpoint:     state.Checkpoint,
 		},
 		ctx:                    dependencies.Workers.Context(),
 		storeWriteMu:           dependencies.StoreWriteMu,
@@ -108,7 +108,9 @@ func (sb *Sandboxes) fault(point string) error {
 	return nil
 }
 
-func (sb *Sandboxes) existing(ctx context.Context, principal authorization.Principal, key string, credentials operation.CommandCredentials) (operation.State, bool, error) {
+// replayExisting looks up the idempotent replay of key and resumes worker
+// custody for a non-terminal match.
+func (sb *Sandboxes) replayExisting(ctx context.Context, principal authorization.Principal, key string, credentials operation.CommandCredentials) (operation.State, bool, error) {
 	accepted, found, err := sb.identity.Existing(ctx, principal, key, credentials)
 	if found && err == nil && !operation.Terminal(accepted.Status) {
 		sb.dispatch(accepted.ID)
@@ -117,7 +119,7 @@ func (sb *Sandboxes) existing(ctx context.Context, principal authorization.Princ
 }
 
 func (sb *Sandboxes) dispatch(id string) {
-	if sb.store.Reviewed {
+	if sb.store.ManualRecovery {
 		return
 	}
 	sb.workers.Start(id, func() error {
@@ -130,12 +132,12 @@ func (sb *Sandboxes) dispatch(id string) {
 		if handled, err := sb.activations.Resume(id); handled || err != nil {
 			return err
 		}
-		return sb.provisioning.Continue(id)
+		return sb.provisioning.Resume(id)
 	})
 }
 
 func (sb *Sandboxes) checkConfigurationOpen() error {
-	if sb.closing.Closing() || sb.store.Reviewed {
+	if sb.closing.Closing() || sb.store.ManualRecovery {
 		return fmt.Errorf("haven is closing")
 	}
 	return nil

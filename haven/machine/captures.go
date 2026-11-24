@@ -15,14 +15,17 @@ import (
 	"github.com/woxQAQ/haven/store"
 )
 
+// captureAction is the durable action for both the request and its capture step.
+const captureAction = "snapshot"
+
 type CaptureBackend interface {
 	InstanceInspector
 
 	loom.SnapshotCompatibility
 	// Pause suspends guest execution before capture.
 	Pause(ctx context.Context, resource loom.Resource) error
-	// Resume continues guest execution after a pause.
-	Resume(ctx context.Context, resource loom.Resource) error
+	// Unpause continues guest execution after a pause.
+	Unpause(ctx context.Context, resource loom.Resource) error
 	// Capture writes the paused VM state to the supplied directory.
 	Capture(ctx context.Context, resource loom.Resource, directory string) error
 }
@@ -59,10 +62,10 @@ type CapturesOptions struct {
 func NewCaptures(state *store.State, dependencies CapturesDependencies, options CapturesOptions) *Captures {
 	return &Captures{
 		store: store.Workflow{
-			Database:   state.Database(),
-			Directory:  state.Directory(),
-			Reviewed:   state.Reviewed(),
-			Checkpoint: state.Checkpoint,
+			Database:       state.Database(),
+			Directory:      state.Directory(),
+			ManualRecovery: state.ManualRecovery(),
+			Checkpoint:     state.Checkpoint,
 		},
 		ctx:          dependencies.Workers.Context(),
 		storeWriteMu: dependencies.VMGuards.StoreWriteMu,
@@ -89,7 +92,7 @@ func (c *Captures) validateStep(step ResourceStep) error {
 }
 
 func (c *Captures) dispatch(id string) {
-	if c.store.Reviewed {
+	if c.store.ManualRecovery {
 		return
 	}
 	c.workers.Start(id, func() error {
@@ -115,8 +118,8 @@ func (c *Captures) Resume(id string) (bool, error) {
 			)
 	}
 
-	if c.store.Reviewed {
-		return false, fmt.Errorf("%w: reviewed rollback cannot resume capture", errs.ErrManualRecovery)
+	if c.store.ManualRecovery {
+		return false, fmt.Errorf("%w: manual recovery mode cannot resume capture", errs.ErrManualRecovery)
 	}
 	return c.steps.resume(c.ctx, id, c.runCapture)
 }
@@ -227,7 +230,7 @@ func readCapture(ctx context.Context, query *sql.Tx, operationID string) (Captur
 			step.State.Files[file.Path] = file.Digest
 		}
 	}
-	if action != "snapshot" || candidate != step.Input.Snapshot.ID || instance != step.Input.Request.ExpectedInstance || !loom.ValidResourceID(candidate, "snap-") {
+	if action != captureAction || candidate != step.Input.Snapshot.ID || instance != step.Input.Request.ExpectedInstance || !loom.ValidResourceID(candidate, "snap-") {
 		return step, fmt.Errorf("capture identity changed")
 	}
 	return step, nil

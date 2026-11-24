@@ -84,10 +84,10 @@ type Activations struct {
 func NewActivations(state *store.State, dependencies ActivationDependencies, options ActivationOptions) *Activations {
 	return &Activations{
 		store: store.Workflow{
-			Database:   state.Database(),
-			Directory:  state.Directory(),
-			Reviewed:   state.Reviewed(),
-			Checkpoint: state.Checkpoint,
+			Database:       state.Database(),
+			Directory:      state.Directory(),
+			ManualRecovery: state.ManualRecovery(),
+			Checkpoint:     state.Checkpoint,
 		},
 		ctx:                dependencies.Lifetime.Context(),
 		storeWriteMu:       dependencies.VMGuards.StoreWriteMu,
@@ -187,16 +187,16 @@ func (a *Activations) Resume(operationID string) (bool, error) {
 	return false, nil
 }
 
-// blockActivation retains the configuration fence and all resource charges. A
+// failBlocked retains the configuration fence and all resource charges. A
 // superseded worker records only its own failure and cannot revoke a successor.
-func (a *Activations) blockActivation(step ActivationStep, source machine.ResourceStep) error {
+func (a *Activations) failBlocked(step ActivationStep, source machine.ResourceStep) error {
 	unlock := a.sandboxConfigLocks.Lock(step.Input.SandboxID)
 	defer unlock()
-	return a.BlockGuarded(step, source)
+	return a.FailBlockedGuarded(step, source)
 }
 
-// BlockGuarded borrows the configuration guard already held by the caller.
-func (a *Activations) BlockGuarded(step ActivationStep, source machine.ResourceStep) error {
+// FailBlockedGuarded borrows the configuration guard already held by the caller.
+func (a *Activations) FailBlockedGuarded(step ActivationStep, source machine.ResourceStep) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if current, err := LoadActivation(ctx, a.store.Database, step.OperationID); err != nil {
@@ -208,7 +208,7 @@ func (a *Activations) BlockGuarded(step ActivationStep, source machine.ResourceS
 	fence, queryErr := LifecycleFence(ctx, a.store.Database, step.Input.SandboxID)
 	if queryErr == nil && fence == step.OperationID {
 		cleanupErr = a.backend.SetNetworkEnabled(ctx, source.Input.Resource, false)
-		cleanupErr = errors.Join(cleanupErr, a.RevokeSandbox(step.Input.SandboxID))
+		cleanupErr = errors.Join(cleanupErr, a.RevokeEgressBinding(step.Input.SandboxID))
 	}
 	a.storeWriteMu.Lock()
 	defer a.storeWriteMu.Unlock()
@@ -287,7 +287,7 @@ func (a *Activations) bindActivation(step ActivationStep, source machine.Resourc
 		return err
 	}
 	if step.Input.Settings.Policy.Mode == "none" {
-		return a.RevokeSandbox(step.Input.SandboxID)
+		return a.RevokeEgressBinding(step.Input.SandboxID)
 	}
 	if a.egress == nil {
 		return fmt.Errorf("%w: egress effects required for this network mode", errs.ErrIncompatible)
@@ -299,7 +299,7 @@ func (a *Activations) bindActivation(step ActivationStep, source machine.Resourc
 	if bound == fingerprint {
 		return nil
 	}
-	if err = a.RevokeSandbox(step.Input.SandboxID); err != nil {
+	if err = a.RevokeEgressBinding(step.Input.SandboxID); err != nil {
 		return err
 	}
 	if err = a.egress.Bind(a.ctx, egress.BindingTarget{
@@ -313,7 +313,8 @@ func (a *Activations) bindActivation(step ActivationStep, source machine.Resourc
 	return nil
 }
 
-func (a *Activations) RevokeSandbox(id string) error {
+// RevokeEgressBinding retires the sandbox's active egress binding.
+func (a *Activations) RevokeEgressBinding(id string) error {
 	if a.egress != nil {
 		if err := a.egress.Revoke(id); err != nil {
 			return err

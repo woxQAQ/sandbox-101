@@ -194,7 +194,7 @@ func TestHavenPublicPublicationFailureKeepsConfigurationFenced(t *testing.T) {
 	if _, err = service.OperationMonitor.Wait(ctx, principal, configure.ID); err == nil {
 		t.Fatal("publication fault returned success")
 	}
-	if _, err = service.Dataplane.Ready(ctx, principal, acceptedRecord.Result.SandboxID); err == nil {
+	if _, err = service.Dataplane.AdmitData(ctx, principal, acceptedRecord.Result.SandboxID); err == nil {
 		t.Fatal("failed public completion reopened data")
 	}
 	proxy.Mu.Lock()

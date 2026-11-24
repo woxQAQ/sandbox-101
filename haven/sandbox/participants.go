@@ -18,29 +18,29 @@ import (
 	"github.com/woxQAQ/haven/store"
 )
 
-// OwnershipHistory reads canonical sandbox ownership without retaining a store,
+// OwnershipProofs reads canonical sandbox ownership without retaining a store,
 // runtime or application. The transaction is always supplied by the workflow.
-type OwnershipHistory struct{}
+type OwnershipProofs struct{}
 
-func (OwnershipHistory) ReadSandbox(ctx context.Context, query store.DBTX, id, tenant string) (ownership.Sandbox, error) {
+func (OwnershipProofs) ReadSandbox(ctx context.Context, query store.DBTX, id, tenant string) (ownership.Sandbox, error) {
 	return LoadSandbox(ctx, query, id, tenant)
 }
 
-// SupplyCleanupHistory holds no connection or running service.
-type SupplyCleanupHistory struct {
-	OwnershipHistory
+// SupplyCleanupProofs holds no connection or running service.
+type SupplyCleanupProofs struct {
+	OwnershipProofs
 }
 
-func (SupplyCleanupHistory) SettingsCount(ctx context.Context, query store.DBTX, id string) (int64, error) {
+func (SupplyCleanupProofs) SettingsCount(ctx context.Context, query store.DBTX, id string) (int64, error) {
 	return dbgen.New(query).CountSandboxSettings(ctx, id)
 }
 
-// StopHistory retains no running service or mutable connection.
-type StopHistory struct {
-	OwnershipHistory
+// StopProofs retains no running service or mutable connection.
+type StopProofs struct {
+	OwnershipProofs
 }
 
-func (StopHistory) VerifyStopParent(ctx context.Context, query store.DBTX, proof machine.StopParentProof) (string, error) {
+func (StopProofs) VerifyStopParent(ctx context.Context, query store.DBTX, proof machine.StopParentProof) (string, error) {
 	step, source, record := proof.Step, proof.Source, proof.Sandbox
 	parent, err := LoadLifecycleStep(ctx, query, step.Input.Lifecycle)
 	if err != nil {
@@ -60,12 +60,12 @@ func (StopHistory) VerifyStopParent(ctx context.Context, query store.DBTX, proof
 	return parent.Input.Sandbox.State, nil
 }
 
-// CaptureDiscardHistory is a stateless reader of retained release authority.
-type CaptureDiscardHistory struct {
-	OwnershipHistory
+// CaptureDiscardProofs is a stateless reader of retained release authority.
+type CaptureDiscardProofs struct {
+	OwnershipProofs
 }
 
-func (CaptureDiscardHistory) VerifyCaptureDiscardParent(ctx context.Context, query store.DBTX, step machine.CaptureDiscardStep, record ownership.Sandbox) (bool, error) {
+func (CaptureDiscardProofs) VerifyCaptureDiscardParent(ctx context.Context, query store.DBTX, step machine.CaptureDiscardStep, record ownership.Sandbox) (bool, error) {
 	input, request := step.Input, step.Input.Request
 	source := input.Source
 	resource := source.Input.Source
@@ -95,7 +95,7 @@ func (CaptureDiscardHistory) VerifyCaptureDiscardParent(ctx context.Context, que
 
 // VerifyCaptureDiscardLink applies only after child admission has committed the
 // original parent link. Parent authority is verified separately in the same snapshot.
-func (CaptureDiscardHistory) VerifyCaptureDiscardLink(ctx context.Context, query store.DBTX, step machine.CaptureDiscardStep) error {
+func (CaptureDiscardProofs) VerifyCaptureDiscardLink(ctx context.Context, query store.DBTX, step machine.CaptureDiscardStep) error {
 	link, _, err := machine.LoadResourceLink(ctx, query, step.Input.Lifecycle, "failed-capture:"+step.Input.Source.OperationID)
 	if err != nil {
 		return err
@@ -106,11 +106,11 @@ func (CaptureDiscardHistory) VerifyCaptureDiscardLink(ctx context.Context, query
 	return nil
 }
 
-// ActivationHistory is a stateless proof reader, usable with the read-only
+// ActivationProofs is a stateless proof reader, usable with the read-only
 // startup probe before application services or workers exist.
-type ActivationHistory struct{}
+type ActivationProofs struct{}
 
-func (ActivationHistory) ReadActivationProof(ctx context.Context, query store.DBTX, id string) (machine.ActivationProof, error) {
+func (ActivationProofs) ReadActivationProof(ctx context.Context, query store.DBTX, id string) (machine.ActivationProof, error) {
 	step, err := LoadActivation(ctx, query, id)
 	if err != nil {
 		return machine.ActivationProof{}, err
@@ -133,22 +133,22 @@ func (step ActivationStep) ResourceProof() machine.ActivationProof {
 	}
 }
 
-// DeletionHistory reads the original business authority without retaining a
+// DeletionProofs reads the original business authority without retaining a
 // connection or capturing a running application.
-type DeletionHistory struct {
-	OwnershipHistory
+type DeletionProofs struct {
+	OwnershipProofs
 }
 
-func (DeletionHistory) CurrentSlotBudget(ctx context.Context, query store.DBTX, record ownership.Sandbox, source machine.ResourceStep) (quota.SlotBudget, error) {
+func (DeletionProofs) CurrentSlotBudget(ctx context.Context, query store.DBTX, record ownership.Sandbox, source machine.ResourceStep) (quota.SlotBudget, error) {
 	return CurrentSlotBudget(ctx, query, record, source)
 }
 
-func (DeletionHistory) VerifyReleaseDestination(ctx context.Context, tx *sql.Tx, step machine.ResourceStep) error {
+func (DeletionProofs) VerifyReleaseDestination(ctx context.Context, tx *sql.Tx, step machine.ResourceStep) error {
 	return ValidateReleaseSlotDestination(ctx, tx, step)
 }
 
-func (DeletionHistory) ResumeDestination(ctx context.Context, tx *sql.Tx, destination *machine.QuotaDestination) (machine.ResumeDestinationProof, error) {
-	parent, err := ResumeDestination(ctx, tx, destination)
+func (DeletionProofs) VerifyResumeDestination(ctx context.Context, tx *sql.Tx, destination *machine.QuotaDestination) (machine.ResumeDestinationProof, error) {
+	parent, err := VerifyResumeDestination(ctx, tx, destination)
 	if err != nil {
 		return machine.ResumeDestinationProof{}, err
 	}
@@ -159,18 +159,18 @@ func (DeletionHistory) ResumeDestination(ctx context.Context, tx *sql.Tx, destin
 	}, nil
 }
 
-// DeletionHandoff participates in the transaction owned by physical deletion.
-type DeletionHandoff struct{}
+// DeletionParticipant participates in the transaction owned by physical deletion.
+type DeletionParticipant struct{}
 
-func (DeletionHandoff) RestoreResumeSlot(ctx context.Context, tx *sql.Tx, destination *machine.QuotaDestination, holder string) error {
-	return RestoreResumeSlot(ctx, tx, destination, holder)
+func (DeletionParticipant) ReturnSleepSlot(ctx context.Context, tx *sql.Tx, destination *machine.QuotaDestination, holder string) error {
+	return ReturnSleepSlot(ctx, tx, destination, holder)
 }
 
-func (DeletionHandoff) RestorePausedSandbox(ctx context.Context, tx *sql.Tx, destination *machine.QuotaDestination) error {
-	return RestorePausedSandbox(ctx, tx, destination)
+func (DeletionParticipant) ReinstatePausedSandbox(ctx context.Context, tx *sql.Tx, destination *machine.QuotaDestination) error {
+	return ReinstatePausedSandbox(ctx, tx, destination)
 }
 
-func (DeletionHandoff) TerminateSandbox(ctx context.Context, tx *sql.Tx, termination machine.SandboxTermination) error {
+func (DeletionParticipant) TerminateSandbox(ctx context.Context, tx *sql.Tx, termination machine.SandboxTermination) error {
 	record := termination.Sandbox
 	return store.RequireOne(dbgen.New(tx).TerminateLiveSandbox(ctx, dbgen.TerminateLiveSandboxParams{
 		ID:                record.ID,
@@ -181,7 +181,7 @@ func (DeletionHandoff) TerminateSandbox(ctx context.Context, tx *sql.Tx, termina
 	}))
 }
 
-func (DeletionHandoff) CompleteRelease(ctx context.Context, tx *sql.Tx, step machine.ResourceStep) error {
+func (DeletionParticipant) CompleteRelease(ctx context.Context, tx *sql.Tx, step machine.ResourceStep) error {
 	input := step.Input
 	if input.SlotDestination != nil && input.SlotDestination.Kind == "sleep" {
 		parent, err := LoadLifecycleStep(ctx, tx, input.SlotDestination.OperationID)
@@ -189,7 +189,7 @@ func (DeletionHandoff) CompleteRelease(ctx context.Context, tx *sql.Tx, step mac
 			return err
 		}
 		if parent.Input.Command.Action == "resume" {
-			if err = RestorePausedSandbox(ctx, tx, input.SlotDestination); err != nil {
+			if err = ReinstatePausedSandbox(ctx, tx, input.SlotDestination); err != nil {
 				return err
 			}
 		}
@@ -202,18 +202,18 @@ func (DeletionHandoff) CompleteRelease(ctx context.Context, tx *sql.Tx, step mac
 	return nil
 }
 
-// ProvisionHistory retains no connection or running service.
-type ProvisionHistory struct{}
+// ProvisionProofs retains no connection or running service.
+type ProvisionProofs struct{}
 
-func (ProvisionHistory) VerifyProvisionIntent(proofs machine.ResourceProofs, ctx context.Context, tx *sql.Tx, step machine.ResourceStep) (machine.VMRecord, ownership.Sandbox, operation.Result, error) {
+func (ProvisionProofs) VerifyProvisionIntent(proofs machine.ResourceProofs, ctx context.Context, tx *sql.Tx, step machine.ResourceStep) (machine.VMRecord, ownership.Sandbox, operation.Result, error) {
 	return VerifyProvisionIntent(proofs, ctx, tx, step)
 }
 
-// ProvisionHandoff writes only through the transaction owned by the resource
+// ProvisionTxParticipant writes only through the transaction owned by the resource
 // workflow; activation delivery remains under the coordinator's VM guard.
-type ProvisionHandoff struct{}
+type ProvisionTxParticipant struct{}
 
-func (ProvisionHandoff) PublishInstance(ctx context.Context, tx *sql.Tx, record ownership.Sandbox, instance string) error {
+func (ProvisionTxParticipant) PublishInstance(ctx context.Context, tx *sql.Tx, record ownership.Sandbox, instance string) error {
 	return store.RequireOne(dbgen.New(tx).PublishSandboxInstance(ctx, dbgen.PublishSandboxInstanceParams{
 		Instance:          instance,
 		SourceOperationID: optionalID(record.SourceOperation),
@@ -223,7 +223,7 @@ func (ProvisionHandoff) PublishInstance(ctx context.Context, tx *sql.Tx, record 
 	}))
 }
 
-func (ProvisionHandoff) BlockActivation(ctx context.Context, tx *sql.Tx, id string) error {
+func (ProvisionTxParticipant) FailActivation(ctx context.Context, tx *sql.Tx, id string) error {
 	if activation, lookup := LoadActivation(ctx, tx, id); lookup == nil && !operation.Terminal(activation.Status) {
 		if err := transitionActivation(ctx, tx, activation, "blocked", "failed"); err != nil {
 			return err
@@ -236,7 +236,7 @@ func (ProvisionHandoff) BlockActivation(ctx context.Context, tx *sql.Tx, id stri
 
 // AdmitIn joins resource intent and all charges to the caller's transaction.
 // A batch commits every destination before dispatching any effect.
-func (p *Provisioning) AdmitIn(ctx context.Context, tx *sql.Tx, admission ProvisionAdmission, free int64) (operation.State, error) {
+func (p *ResourceCoordinator) AdmitIn(ctx context.Context, tx *sql.Tx, admission ProvisionAdmission, free int64) (operation.State, error) {
 	var empty operation.State
 	request := admission.Request
 	tenantID, frozen := request.TenantID, request.Frozen
@@ -396,7 +396,7 @@ func (p *Provisioning) AdmitIn(ctx context.Context, tx *sql.Tx, admission Provis
 		if err = replaceSandbox(ctx, tx, target.Sandbox, destination); err != nil {
 			return empty, err
 		}
-		if err = quota.MoveCostReference(ctx, tx, quota.CostReference{
+		if err = quota.ReassignCostHolder(ctx, tx, quota.CostReference{
 			TenantID:   tenantID,
 			Kind:       "sandbox_slot",
 			Key:        destination.ID,

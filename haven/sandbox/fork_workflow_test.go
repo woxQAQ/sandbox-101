@@ -100,7 +100,7 @@ func TestHavenForkBatchSourcesAndDelivery(t *testing.T) {
 					t.Fatal(sandbox)
 				}
 				seen[sandbox.ID] = true
-				ready, err := service.Dataplane.Ready(ctx, principal, sandbox.ID)
+				ready, err := service.Dataplane.AdmitData(ctx, principal, sandbox.ID)
 				if err != nil || len(ready.Env) != 0 || ready.Policy.Mode != "none" {
 					t.Fatal("fork inherited source environment or lost source policy", ready, err)
 				}

@@ -150,7 +150,7 @@ func TestHavenRestartRebindDoesNotRenewLease(t *testing.T) {
 	if !bound {
 		t.Fatal("restart returned before saved proxy was rebound")
 	}
-	after, err := service.Dataplane.Ready(ctx, principal, before.ID)
+	after, err := service.Dataplane.AdmitData(ctx, principal, before.ID)
 	if err != nil || after.Instance != before.Instance || after.VMID != before.VMID || !after.Deadline.Equal(before.Deadline) {
 		t.Fatal("restart rebind changed identity or lease", before, after, err)
 	}

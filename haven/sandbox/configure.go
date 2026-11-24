@@ -40,7 +40,7 @@ func (sb *Sandboxes) AdmitConfigure(ctx context.Context, principal authorization
 		MAC:     mac,
 		Secrets: secrets,
 	}
-	if accepted, found, err := sb.existing(ctx, principal, key, retry); found || err != nil {
+	if accepted, found, err := sb.replayExisting(ctx, principal, key, retry); found || err != nil {
 		return accepted, err
 	}
 	unlock := sb.sandboxConfigLocks.Lock(command.SandboxID)
@@ -61,13 +61,13 @@ func (sb *Sandboxes) AdmitConfigure(ctx context.Context, principal authorization
 	// bounded context, independent of the submitting connection's cancellation.
 	cleanupCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	err = errors.Join(admissionErr, sb.backend.SetNetworkEnabled(cleanupCtx, resource, false), sb.activations.RevokeSandbox(command.SandboxID))
+	err = errors.Join(admissionErr, sb.backend.SetNetworkEnabled(cleanupCtx, resource, false), sb.activations.RevokeEgressBinding(command.SandboxID))
 	if err != nil {
 		step, lookup := LoadActivation(cleanupCtx, sb.store.Database, accepted.ID)
 		if lookup == nil {
 			source, sourceErr := machine.LoadResourceStep(cleanupCtx, sb.store.Database, step.Input.ResourceOperation)
 			if sourceErr == nil && source.Hash == step.Input.ResourceHash {
-				err = errors.Join(err, sb.activations.BlockGuarded(step, source))
+				err = errors.Join(err, sb.activations.FailBlockedGuarded(step, source))
 			} else {
 				err = errors.Join(err, sourceErr)
 			}

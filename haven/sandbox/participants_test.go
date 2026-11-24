@@ -43,11 +43,11 @@ func TestHavenCapabilityReadersBorrowReadOnlySnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, reader := range []machine.SandboxOwnershipReader{
-		sandbox.OwnershipHistory{},
-		sandbox.StopHistory{},
-		sandbox.CaptureDiscardHistory{},
-		sandbox.DeletionHistory{},
-		sandbox.SupplyCleanupHistory{},
+		sandbox.OwnershipProofs{},
+		sandbox.StopProofs{},
+		sandbox.CaptureDiscardProofs{},
+		sandbox.DeletionProofs{},
+		sandbox.SupplyCleanupProofs{},
 	} {
 		actual, err := reader.ReadSandbox(ctx, tx, expected.ID, expected.TenantID)
 		if err != nil || !reflect.DeepEqual(actual, expected) {
@@ -57,7 +57,7 @@ func TestHavenCapabilityReadersBorrowReadOnlySnapshot(t *testing.T) {
 			t.Fatalf("%T accepted foreign ownership", reader)
 		}
 	}
-	if _, err = (sandbox.ActivationHistory{}).ReadActivationProof(ctx, tx, accepted.ID); !errors.Is(err, sql.ErrNoRows) {
+	if _, err = (sandbox.ActivationProofs{}).ReadActivationProof(ctx, tx, accepted.ID); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatalf("raw generation acquired an inferred activation proof: %v", err)
 	}
 	if _, err = tx.ExecContext(ctx, "UPDATE sandboxes SET instance=instance WHERE id=?", expected.ID); err == nil {

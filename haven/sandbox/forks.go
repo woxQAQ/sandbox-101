@@ -40,13 +40,13 @@ type ForkDependencies struct {
 	Gate                   execution.AdmissionGate
 	Workers                *execution.Workers
 	Registry               *ephemeral.Registry
-	History                machine.SnapshotProofs
+	Proofs                 machine.SnapshotProofs
 	Committer              *operation.Committer
 	CommandIdentity        *operation.CommandIdentity
 	AdmissionPolicy        *AdmissionPolicy
 	Availability           *execution.Availability
 	OperationMonitor       *operation.Monitor
-	Provisioning           *Provisioning
+	Provisioning           *ResourceCoordinator
 	Captures               *machine.Captures
 	Deletion               *machine.Deletion
 	Lifecycle              *Lifecycle
@@ -65,13 +65,13 @@ type Forks struct {
 	forkBatchLocks         execution.KeyedLocks[string]
 	workers                *execution.Workers
 	registry               *ephemeral.Registry
-	history                machine.SnapshotProofs
+	proofs                 machine.SnapshotProofs
 	catalog                *Catalog
 	identity               *operation.CommandIdentity
 	admissionPolicy        *AdmissionPolicy
 	availability           *execution.Availability
 	operationMonitor       *operation.Monitor
-	provisioning           *Provisioning
+	provisioning           *ResourceCoordinator
 	captures               *machine.Captures
 	deletion               *machine.Deletion
 	lifecycle              *Lifecycle
@@ -84,10 +84,10 @@ type Forks struct {
 func NewForks(state *store.State, dependencies ForkDependencies, options ForkOptions) *Forks {
 	return &Forks{
 		store: store.Workflow{
-			Database:   state.Database(),
-			Directory:  state.Directory(),
-			Reviewed:   state.Reviewed(),
-			Checkpoint: state.Checkpoint,
+			Database:       state.Database(),
+			Directory:      state.Directory(),
+			ManualRecovery: state.ManualRecovery(),
+			Checkpoint:     state.Checkpoint,
 		},
 		ctx:                    dependencies.Workers.Context(),
 		storeWriteMu:           dependencies.StoreWriteMu,
@@ -95,7 +95,7 @@ func NewForks(state *store.State, dependencies ForkDependencies, options ForkOpt
 		tenantIdempotencyLocks: dependencies.TenantIdempotencyLocks,
 		workers:                dependencies.Workers,
 		registry:               dependencies.Registry,
-		history:                dependencies.History,
+		proofs:                 dependencies.Proofs,
 		catalog:                NewCatalog(state.Database()),
 		identity:               dependencies.CommandIdentity,
 		admissionPolicy:        dependencies.AdmissionPolicy,
@@ -119,7 +119,9 @@ func (f *Forks) fault(point string) error {
 	return nil
 }
 
-func (f *Forks) existing(ctx context.Context, principal authorization.Principal, key string, credentials operation.CommandCredentials) (operation.State, bool, error) {
+// replayExisting looks up the idempotent replay of key and resumes worker
+// custody for a non-terminal match.
+func (f *Forks) replayExisting(ctx context.Context, principal authorization.Principal, key string, credentials operation.CommandCredentials) (operation.State, bool, error) {
 	accepted, found, err := f.identity.Existing(ctx, principal, key, credentials)
 	if found && err == nil && !operation.Terminal(accepted.Status) {
 		f.dispatch(accepted.ID)
@@ -128,7 +130,7 @@ func (f *Forks) existing(ctx context.Context, principal authorization.Principal,
 }
 
 func (f *Forks) dispatch(id string) {
-	if f.store.Reviewed {
+	if f.store.ManualRecovery {
 		return
 	}
 	f.workers.Start(id, func() error {
@@ -141,20 +143,20 @@ func (f *Forks) dispatch(id string) {
 }
 
 func (f *Forks) dispatchBranch(id string) {
-	if f.store.Reviewed {
+	if f.store.ManualRecovery {
 		return
 	}
 	f.workers.Start(id, func() error {
 		if handled, err := f.directPolicies.ResumePendingRetirement(f.ctx, id); handled || err != nil {
 			return err
 		}
-		return f.provisioning.Continue(id)
+		return f.provisioning.Resume(id)
 	})
 }
 
 func (f *Forks) Resume(id string) (bool, error) {
-	if f.store.Reviewed {
-		return false, fmt.Errorf("%w: reviewed rollback cannot resume fork", errs.ErrManualRecovery)
+	if f.store.ManualRecovery {
+		return false, fmt.Errorf("%w: manual recovery mode cannot resume fork", errs.ErrManualRecovery)
 	}
 	group, err := LoadFork(f.ctx, f.store.Database, id)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -314,7 +316,7 @@ func readFork(ctx context.Context, query *sql.Tx, id string) (ForkStep, error) {
 
 type forkAdmission struct {
 	gate     execution.AdmissionGate
-	history  machine.SnapshotProofs
+	proofs   machine.SnapshotProofs
 	capacity ProvisionCapacity
 	Parent   operation.State
 	Input    ForkInput

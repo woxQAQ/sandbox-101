@@ -132,7 +132,7 @@ func TestHavenBackupRecoveryFence(t *testing.T) {
 	}); err == nil {
 		t.Fatal("review granted new resource authority")
 	}
-	if _, err = reviewed.Dataplane.Ready(ctx, principal, running.Result.SandboxID); err == nil {
+	if _, err = reviewed.Dataplane.AdmitData(ctx, principal, running.Result.SandboxID); err == nil {
 		t.Fatal("review granted data readiness")
 	}
 	report, err := reviewed.GC.Collect(ctx, root, "gc", types.GCOptions{})

@@ -30,7 +30,7 @@ func (l *Lifecycle) AdmitResume(ctx context.Context, principal authorization.Pri
 	releaseKey := l.tenantIdempotencyLocks.Lock(principal.TenantID, key)
 	defer releaseKey()
 	mac := l.identity.CommandMAC(principal, command)
-	if operation, found, err := l.existing(ctx, principal, key, operation.CommandCredentials{
+	if operation, found, err := l.replayExisting(ctx, principal, key, operation.CommandCredentials{
 		MAC:     mac,
 		Secrets: credentials,
 	}); found || err != nil {
@@ -56,7 +56,7 @@ func (l *Lifecycle) AdmitResume(ctx context.Context, principal authorization.Pri
 	if l.admissionPolicy.CredentialsMissing(sandboxRecord.ID, settings) {
 		return empty, fmt.Errorf("%w: host credentials must be supplied again before resume", errs.ErrConflict)
 	}
-	source, err := l.proofs.Snapshots().LoadSnapshotSource(ctx, l.store.Database, sandboxRecord.TenantID, sandboxRecord.SnapshotID)
+	source, err := l.proofs.Snapshots().LoadForRestore(ctx, l.store.Database, sandboxRecord.TenantID, sandboxRecord.SnapshotID)
 	if err != nil {
 		return empty, err
 	}
@@ -99,11 +99,11 @@ func (l *Lifecycle) AdmitResume(ctx context.Context, principal authorization.Pri
 		},
 	}
 	admission := &LifecycleAdmission{
-		History: l.proofs.Snapshots(),
-		Parent:  parent,
-		Input:   input,
-		MAC:     mac,
-		Role:    "clone",
+		Proofs: l.proofs.Snapshots(),
+		Parent: parent,
+		Input:  input,
+		MAC:    mac,
+		Role:   "clone",
 	}
 	request := machine.CloneRequest{
 		TenantID:   sandboxRecord.TenantID,
@@ -296,7 +296,7 @@ func (l *Lifecycle) compensateResumeCandidate(step LifecycleStep, candidate mach
 	_, _, err := machine.LoadResourceLink(l.ctx, l.store.Database, step.OperationID, role)
 	if errors.Is(err, sql.ErrNoRows) {
 		admission := &LifecycleAdmission{
-			History: l.proofs.Snapshots(),
+			Proofs: l.proofs.Snapshots(),
 			Parent: operation.State{
 				ID: step.OperationID,
 			},
@@ -328,7 +328,7 @@ func (l *Lifecycle) compensateResumeCandidate(step LifecycleStep, candidate mach
 	return l.finishResumeFailure(step)
 }
 
-func ResumeDestination(ctx context.Context, tx *sql.Tx, destination *machine.QuotaDestination) (LifecycleStep, error) {
+func VerifyResumeDestination(ctx context.Context, tx *sql.Tx, destination *machine.QuotaDestination) (LifecycleStep, error) {
 	var empty LifecycleStep
 	if destination == nil || destination.Kind != "sleep" {
 		return empty, fmt.Errorf("%w: resume slot destination missing", errs.ErrManualRecovery)
@@ -367,8 +367,8 @@ func ResumeDestination(ctx context.Context, tx *sql.Tx, destination *machine.Quo
 	return parent, nil
 }
 
-func RestoreResumeSlot(ctx context.Context, tx *sql.Tx, destination *machine.QuotaDestination, cleanup string) error {
-	parent, err := ResumeDestination(ctx, tx, destination)
+func ReturnSleepSlot(ctx context.Context, tx *sql.Tx, destination *machine.QuotaDestination, cleanup string) error {
+	parent, err := VerifyResumeDestination(ctx, tx, destination)
 	if err != nil {
 		return err
 	}
@@ -381,8 +381,8 @@ func RestoreResumeSlot(ctx context.Context, tx *sql.Tx, destination *machine.Quo
 	}, "active_use", "sleep:"+destination.ID)
 }
 
-func RestorePausedSandbox(ctx context.Context, tx *sql.Tx, destination *machine.QuotaDestination) error {
-	parent, err := ResumeDestination(ctx, tx, destination)
+func ReinstatePausedSandbox(ctx context.Context, tx *sql.Tx, destination *machine.QuotaDestination) error {
+	parent, err := VerifyResumeDestination(ctx, tx, destination)
 	if err != nil {
 		return err
 	}

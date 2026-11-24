@@ -18,27 +18,27 @@ type ClosingReader interface {
 // Tenants manages credentials and admission budgets. The admission guard is the
 // same instance used by resource transactions and final store shutdown.
 type Tenants struct {
-	repository   *Repository
-	storeWriteMu sync.Locker
-	lifetime     ClosingReader
-	reviewed     bool
-	checkpoint   func() error
+	repository     *Repository
+	storeWriteMu   sync.Locker
+	lifetime       ClosingReader
+	manualRecovery bool
+	checkpoint     func() error
 }
 
 type TenantDependencies struct {
-	StoreWriteMu sync.Locker
-	Lifetime     ClosingReader
-	Reviewed     bool
-	Checkpoint   func() error
+	StoreWriteMu   sync.Locker
+	Lifetime       ClosingReader
+	ManualRecovery bool
+	Checkpoint     func() error
 }
 
 func NewTenants(repository *Repository, dependencies TenantDependencies) *Tenants {
 	return &Tenants{
-		repository:   repository,
-		storeWriteMu: dependencies.StoreWriteMu,
-		lifetime:     dependencies.Lifetime,
-		reviewed:     dependencies.Reviewed,
-		checkpoint:   dependencies.Checkpoint,
+		repository:     repository,
+		storeWriteMu:   dependencies.StoreWriteMu,
+		lifetime:       dependencies.Lifetime,
+		manualRecovery: dependencies.ManualRecovery,
+		checkpoint:     dependencies.Checkpoint,
 	}
 }
 
@@ -48,8 +48,8 @@ func (t *Tenants) PutTenant(ctx context.Context, principal Principal, tenant typ
 	}
 	t.storeWriteMu.Lock()
 	defer t.storeWriteMu.Unlock()
-	if t.reviewed {
-		return types.Tenant{}, fmt.Errorf("%w: reviewed metadata rollback does not authorize new effects", errs.ErrManualRecovery)
+	if t.manualRecovery {
+		return types.Tenant{}, fmt.Errorf("%w: manual recovery mode does not authorize new effects", errs.ErrManualRecovery)
 	}
 	if t.lifetime.Closing() {
 		return types.Tenant{}, fmt.Errorf("%w: Haven is closing", errs.ErrConflict)

@@ -41,7 +41,7 @@ func (d *Deletion) AdmitReleaseForParent(ctx context.Context, request ReleaseReq
 	frozen := request.operationRequest()
 	d.storeWriteMu.Lock()
 	defer d.storeWriteMu.Unlock()
-	closing := d.lifetime.Closing() || d.store.Reviewed
+	closing := d.lifetime.Closing() || d.store.ManualRecovery
 	if closing {
 		return empty, fmt.Errorf("%w: Haven is closing", errs.ErrConflict)
 	}
@@ -118,7 +118,7 @@ func (d *Deletion) AdmitReleaseForParent(ctx context.Context, request ReleaseReq
 	if err != nil {
 		return empty, err
 	}
-	captures, err := ReleaseCaptures(ctx, tx, record.VMID, source.State.Witness)
+	captures, err := LoadPendingReleaseCaptures(ctx, tx, record.VMID, source.State.Witness)
 	if err != nil {
 		return empty, err
 	}

@@ -98,7 +98,7 @@ func (l *Lifecycle) admitPausedRelease(ctx context.Context, admission *Lifecycle
 		return empty, err
 	}
 	input.PauseOperation = proof
-	snapshot, err := l.proofs.Snapshots().SnapshotPublication(ctx, tx, input.OwnerTenantID, current.SnapshotID)
+	snapshot, err := l.proofs.Snapshots().LoadForDelete(ctx, tx, input.OwnerTenantID, current.SnapshotID)
 	if err != nil {
 		return empty, err
 	}
@@ -257,7 +257,7 @@ func (l *Lifecycle) retireSupersededLifecycle(tx *sql.Tx, step LifecycleStep) ([
 	}
 	operations := operation.New(tx)
 	if sleepSnapshot != "" {
-		source, err := l.proofs.Snapshots().SnapshotPublication(l.ctx, tx, step.Input.OwnerTenantID, sleepSnapshot)
+		source, err := l.proofs.Snapshots().LoadForDelete(l.ctx, tx, step.Input.OwnerTenantID, sleepSnapshot)
 		if err != nil {
 			return nil, err
 		}
@@ -326,8 +326,8 @@ func (l *Lifecycle) runReleaseCaptures(step LifecycleStep) error {
 	for _, ref := range step.Input.CaptureFailures {
 		role := "failed-capture:" + ref.OperationID
 		if _, _, lookup := machine.LoadResourceLink(l.ctx, l.store.Database, step.OperationID, role); errors.Is(lookup, sql.ErrNoRows) {
-			link := &LifecycleAdmission{
-				History: l.proofs.Snapshots(),
+			admission := &LifecycleAdmission{
+				Proofs: l.proofs.Snapshots(),
 				Parent: operation.State{
 					ID: step.OperationID,
 				},
@@ -342,7 +342,7 @@ func (l *Lifecycle) runReleaseCaptures(step LifecycleStep) error {
 				FailedOperationID: ref.OperationID,
 				ExpectedInstance:  step.Input.SourceInstance,
 				StopOperationID:   stopped.ChildID,
-			}, link)
+			}, admission)
 			if err != nil {
 				return err
 			}
@@ -354,8 +354,8 @@ func (l *Lifecycle) runReleaseCaptures(step LifecycleStep) error {
 		}
 	}
 	if _, _, lookup := machine.LoadResourceLink(l.ctx, l.store.Database, step.OperationID, "release"); errors.Is(lookup, sql.ErrNoRows) {
-		link := &LifecycleAdmission{
-			History: l.proofs.Snapshots(),
+		admission := &LifecycleAdmission{
+			Proofs: l.proofs.Snapshots(),
 			Parent: operation.State{
 				ID: step.OperationID,
 			},
@@ -366,7 +366,7 @@ func (l *Lifecycle) runReleaseCaptures(step LifecycleStep) error {
 			TenantID:  step.Input.OwnerTenantID,
 			Key:       step.OperationID + ":release",
 			SandboxID: step.Input.Sandbox.ID,
-		}, link); err != nil {
+		}, admission); err != nil {
 			return err
 		}
 	} else if lookup != nil {
@@ -450,7 +450,7 @@ func ValidateReleaseSlotDestination(ctx context.Context, tx *sql.Tx, resource ma
 		}
 	case "resume":
 		role = "compensate"
-		if _, err = ResumeDestination(ctx, tx, destination); err != nil {
+		if _, err = VerifyResumeDestination(ctx, tx, destination); err != nil {
 			return err
 		}
 		activation, err := LoadActivation(ctx, tx, parent.OperationID)

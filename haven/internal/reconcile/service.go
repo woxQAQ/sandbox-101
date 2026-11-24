@@ -27,43 +27,43 @@ type Dependencies struct {
 	Lifecycle    *sandbox.Lifecycle
 	Supply       *supply.Supply
 	Dataplane    *dataplane.Plane
-	Provisioning *sandbox.Provisioning
+	Provisioning *sandbox.ResourceCoordinator
 }
 
 // Coordinator resumes unfinished workflows and runs periodic recovery, lease
 // and warm-pool rounds. It shares worker custody and never owns resource effects.
 type Coordinator struct {
-	operations   *operation.Repository
-	reviewed     bool
-	lifetime     *execution.Lifetime
-	workers      *execution.Workers
-	routes       []ResumeWorkflow
-	availability *execution.Availability
-	lifecycle    *sandbox.Lifecycle
-	supply       *supply.Supply
-	plane        *dataplane.Plane
-	provisioning *sandbox.Provisioning
+	operations     *operation.Repository
+	manualRecovery bool
+	lifetime       *execution.Lifetime
+	workers        *execution.Workers
+	routes         []ResumeWorkflow
+	availability   *execution.Availability
+	lifecycle      *sandbox.Lifecycle
+	supply         *supply.Supply
+	plane          *dataplane.Plane
+	provisioning   *sandbox.ResourceCoordinator
 }
 
 func New(state *store.State, dependencies Dependencies, routes []ResumeWorkflow) *Coordinator {
 	return &Coordinator{
-		operations:   operation.New(state.Database()),
-		reviewed:     state.Reviewed(),
-		lifetime:     dependencies.Lifetime,
-		workers:      dependencies.Workers,
-		routes:       slices.Clone(routes),
-		availability: dependencies.Availability,
-		lifecycle:    dependencies.Lifecycle,
-		supply:       dependencies.Supply,
-		plane:        dependencies.Dataplane,
-		provisioning: dependencies.Provisioning,
+		operations:     operation.New(state.Database()),
+		manualRecovery: state.ManualRecovery(),
+		lifetime:       dependencies.Lifetime,
+		workers:        dependencies.Workers,
+		routes:         slices.Clone(routes),
+		availability:   dependencies.Availability,
+		lifecycle:      dependencies.Lifecycle,
+		supply:         dependencies.Supply,
+		plane:          dependencies.Dataplane,
+		provisioning:   dependencies.Provisioning,
 	}
 }
 
 // Dispatch resumes one retained operation. It applies after admission or
 // whenever a caller learns an operation lost its worker, and is safe to repeat.
 func (c *Coordinator) Dispatch(operationID string) {
-	if c.reviewed {
+	if c.manualRecovery {
 		return
 	}
 	c.workers.Start(operationID, func() error {
@@ -72,7 +72,7 @@ func (c *Coordinator) Dispatch(operationID string) {
 				return err
 			}
 		}
-		return c.provisioning.Continue(operationID)
+		return c.provisioning.Resume(operationID)
 	})
 }
 
@@ -81,7 +81,7 @@ func (c *Coordinator) Dispatch(operationID string) {
 // each periodic round. It reads only retained steps; resource directories never
 // establish ownership and another operation service cannot supply missing receipts.
 func (c *Coordinator) ResumePending() error {
-	if c.reviewed {
+	if c.manualRecovery {
 		return nil
 	}
 	pending, err := c.operations.ListIDsWithUnfinishedSteps(c.workers.Context())
@@ -96,9 +96,9 @@ func (c *Coordinator) ResumePending() error {
 
 // RunOnce executes one periodic round: resume pending work, reap expired
 // leases, and refill the warm pool while admission allows. It applies only to
-// the live serving loop, never to a reviewed (manually recovered) store.
+// the live serving loop, never to a store in manual recovery mode.
 func (c *Coordinator) RunOnce(ctx context.Context) error {
-	if c.reviewed {
+	if c.manualRecovery {
 		return nil
 	}
 	if !c.lifetime.Begin() {

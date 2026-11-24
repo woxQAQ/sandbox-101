@@ -15,12 +15,12 @@ import (
 )
 
 type LifecycleAdmission struct {
-	History machine.SnapshotProofs
-	Upper   machine.ResourceParent
-	Parent  operation.State
-	Input   LifecycleInput
-	MAC     string
-	Role    string
+	Proofs machine.SnapshotProofs
+	Upper  machine.ResourceParent
+	Parent operation.State
+	Input  LifecycleInput
+	MAC    string
+	Role   string
 }
 
 func (admission *LifecycleAdmission) LifecycleOperation() string {
@@ -30,7 +30,9 @@ func (admission *LifecycleAdmission) LifecycleOperation() string {
 	return admission.Parent.ID
 }
 
-func (admission *LifecycleAdmission) StopLifecycle() (string, bool) {
+// StoppingOperation identifies the parent lifecycle and whether its action
+// stops the sandbox (rollback or release).
+func (admission *LifecycleAdmission) StoppingOperation() (string, bool) {
 	if admission == nil {
 		return "", false
 	}

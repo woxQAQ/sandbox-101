@@ -44,7 +44,7 @@ pending 的 cleanup 是该资源的准入闸门：任何要在同一资源上推
 - **唯一依据**是库中未终结的 step（`ListIDsWithUnfinishedSteps`）；资源目录、进程状态和内存都不构成恢复依据。
 - **入口**有两处：服务开放前的 `ResumePending`，以及每个维护周期的 `RunOnce`。`Dispatch` 幂等可重入：`workers.Start` 按 operation ID 去重，只拒绝并发重复，已完成的 runner 可再次 dispatch。
 - **routes 契约**：`ResumeWorkflow = func(id string) (handled bool, err error)`。`(false, nil)` 表示"不是我的 operation"，放行下一个 route；`handled` 或 `err` 非空即终止链。route 在 `internal/application` 装配为有序列表，顺序即责任优先级（退役类 route 先于业务主流程）。
-- **reviewed store**（人工恢复/回滚过的库）拒绝一切 resume 与 dispatch。
+- **manual recovery store**（人工恢复/回滚过的库）拒绝一切 resume 与 dispatch。
 
 ## 错误语义
 

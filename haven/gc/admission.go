@@ -20,14 +20,14 @@ func (c *Collector) Collect(ctx context.Context, principal authorization.Princip
 	if !principal.Root || principal.TenantID == "" || principal.SandboxID != "" {
 		return empty, fmt.Errorf("%w: not found", errs.ErrNotFound)
 	}
-	if c.store.Reviewed {
+	if c.store.ManualRecovery {
 		return types.GCReport{
 			DryRun:  options.DryRun,
 			Blocked: true,
 			Deferred: []types.GCItem{
 				{
 					Kind:   "recovery",
-					Reason: "reviewed rollback has no complete ownership history",
+					Reason: "manual recovery mode has no complete ownership history",
 				},
 			},
 		}, nil

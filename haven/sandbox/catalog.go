@@ -165,7 +165,7 @@ type RunningSubject struct {
 	TenantID string
 }
 
-func BoundSubjects(ctx context.Context, query store.DBTX) ([]RunningSubject, error) {
+func RunningSubjects(ctx context.Context, query store.DBTX) ([]RunningSubject, error) {
 	rows, err := dbgen.New(query).ListRunningSubjects(ctx)
 	if err != nil {
 		return nil, err
@@ -180,7 +180,9 @@ func BoundSubjects(ctx context.Context, query store.DBTX) ([]RunningSubject, err
 	return subjects, nil
 }
 
-func (c *Catalog) Unfenced(ctx context.Context, id string) error {
+// RequireUnfenced fails when a lifecycle or configure fence currently blocks
+// data and configuration admission for this sandbox.
+func (c *Catalog) RequireUnfenced(ctx context.Context, id string) error {
 	_, err := LifecycleFence(ctx, c.database, id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
@@ -191,9 +193,9 @@ func (c *Catalog) Unfenced(ctx context.Context, id string) error {
 	return fmt.Errorf("%w: sandbox configuration is fenced", errs.ErrConflict)
 }
 
-// ResourceForData verifies persisted source and instance readiness for an
+// ReadyInstanceForData verifies persisted source and instance readiness for an
 // authorized view. Callers separately check the lease and live runtime state.
-func (c *Catalog) ResourceForData(ctx context.Context, view types.Sandbox) (machine.ResourceStep, error) {
+func (c *Catalog) ReadyInstanceForData(ctx context.Context, view types.Sandbox) (machine.ResourceStep, error) {
 	record, err := LoadSandbox(ctx, c.database, view.ID, view.TenantID)
 	if err != nil {
 		return machine.ResourceStep{}, err

@@ -48,7 +48,7 @@ func (h *Services) connectSandbox(c *gin.Context) {
 		})
 		return
 	}
-	if _, err := h.Dataplane.Ready(r.Context(), owner, id); err != nil {
+	if _, err := h.Dataplane.AdmitData(r.Context(), owner, id); err != nil {
 		writeError(c, err)
 		return
 	}

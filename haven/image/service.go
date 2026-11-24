@@ -25,7 +25,7 @@ type Images struct {
 	database             *store.Database
 	directory            string
 	nodeID               string
-	reviewed             bool
+	manualRecovery       bool
 	safetyBytes          int64
 	checkpoint           func() error
 	faultPoint           func(string) error
@@ -52,7 +52,7 @@ func NewImages(state *store.State, dependencies ImageDependencies, options Image
 		database:             state.Database(),
 		directory:            state.Directory(),
 		nodeID:               state.Identity().Identity,
-		reviewed:             state.Reviewed(),
+		manualRecovery:       state.ManualRecovery(),
 		safetyBytes:          options.SafetyBytes,
 		checkpoint:           state.Checkpoint,
 		faultPoint:           options.Fault,
@@ -73,7 +73,7 @@ func (i *Images) fault(point string) error {
 }
 
 func (i *Images) dispatch(id string) {
-	if i.reviewed {
+	if i.manualRecovery {
 		return
 	}
 	i.workers.Start(id, func() error {
@@ -91,8 +91,8 @@ func (i *Images) dispatch(id string) {
 // Resume selects existing frozen steps, preserving cleanup-before-import order.
 // An absent image step lets the application's dispatcher try its next use case.
 func (i *Images) Resume(id string) (bool, error) {
-	if i.reviewed {
-		return false, fmt.Errorf("%w: reviewed rollback cannot resume image effects", errs.ErrManualRecovery)
+	if i.manualRecovery {
+		return false, fmt.Errorf("%w: manual recovery mode cannot resume image effects", errs.ErrManualRecovery)
 	}
 	cleanup, err := loadImageCleanup(i.ctx, i.database, id)
 	if err == nil {

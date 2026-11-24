@@ -54,7 +54,7 @@ func (c *Captures) AdmitForParent(ctx context.Context, request CaptureRequest, p
 	compatibility, cpu := c.backend.Compatibility(), host.CPUIdentity()
 	c.storeWriteMu.Lock()
 	defer c.storeWriteMu.Unlock()
-	closing := c.lifetime.Closing() || c.store.Reviewed
+	closing := c.lifetime.Closing() || c.store.ManualRecovery
 	if closing {
 		return empty, fmt.Errorf("%w: Haven is closing", errs.ErrConflict)
 	}
@@ -176,7 +176,7 @@ func (c *Captures) AdmitForParent(ctx context.Context, request CaptureRequest, p
 	if err = operation.InsertPhaseStep(ctx, tx, operation.PhaseIntent{
 		OperationID:         accepted.ID,
 		StepKey:             "capture",
-		Action:              "snapshot",
+		Action:              captureAction,
 		Input:               payload,
 		CandidateResourceID: publication.ID,
 		ExpectedInstance:    request.ExpectedInstance,

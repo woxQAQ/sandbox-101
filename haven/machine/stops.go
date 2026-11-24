@@ -51,10 +51,10 @@ type VMStopsDependencies struct {
 func NewVMStops(state *store.State, dependencies VMStopsDependencies, fault func(string) error) *Stops {
 	return &Stops{
 		store: store.Workflow{
-			Database:   state.Database(),
-			Directory:  state.Directory(),
-			Reviewed:   state.Reviewed(),
-			Checkpoint: state.Checkpoint,
+			Database:       state.Database(),
+			Directory:      state.Directory(),
+			ManualRecovery: state.ManualRecovery(),
+			Checkpoint:     state.Checkpoint,
 		},
 		ctx:              dependencies.Workers.Context(),
 		storeWriteMu:     dependencies.VMGuards.StoreWriteMu,
@@ -76,7 +76,7 @@ func (s *Stops) fault(point string) error {
 }
 
 func (s *Stops) dispatch(id string) {
-	if s.store.Reviewed {
+	if s.store.ManualRecovery {
 		return
 	}
 	s.workers.Start(id, func() error {
@@ -102,8 +102,8 @@ func (s *Stops) Resume(id string) (bool, error) {
 			)
 	}
 
-	if s.store.Reviewed {
-		return false, fmt.Errorf("%w: reviewed rollback cannot resume stop", errs.ErrManualRecovery)
+	if s.store.ManualRecovery {
+		return false, fmt.Errorf("%w: manual recovery mode cannot resume stop", errs.ErrManualRecovery)
 	}
 	step, err := LoadStop(s.ctx, s.store.Database, id)
 	if errors.Is(err, sql.ErrNoRows) {

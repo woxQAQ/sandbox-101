@@ -31,7 +31,7 @@ func TestHavenClaimDelivery(t *testing.T) {
 	if err != nil || sandboxView.State != "running" || sandboxView.Instance == "" || !time.Now().Before(sandboxView.Deadline) {
 		t.Fatal(sandboxView, err)
 	}
-	if _, err = service.Dataplane.Ready(context.Background(), authorization.Principal{
+	if _, err = service.Dataplane.AdmitData(context.Background(), authorization.Principal{
 		TenantID: "tenant",
 	}, sandboxView.ID); err != nil {
 		t.Fatal(err)

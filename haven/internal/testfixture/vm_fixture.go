@@ -216,7 +216,7 @@ func (backend *ColdRuntime) Pause(_ context.Context, resource loom.Resource) err
 	return nil
 }
 
-func (backend *ColdRuntime) Resume(_ context.Context, resource loom.Resource) error {
+func (backend *ColdRuntime) Unpause(_ context.Context, resource loom.Resource) error {
 	if err := backend.Effect("resume", resource); err != nil {
 		return err
 	}

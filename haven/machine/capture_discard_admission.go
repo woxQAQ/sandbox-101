@@ -46,7 +46,7 @@ func (cd *CaptureDiscard) AdmitForParent(ctx context.Context, request CaptureDis
 	frozen := request.operationRequest()
 	cd.storeWriteMu.Lock()
 	defer cd.storeWriteMu.Unlock()
-	closing := cd.lifetime.Closing() || cd.store.Reviewed
+	closing := cd.lifetime.Closing() || cd.store.ManualRecovery
 	if closing {
 		return empty, fmt.Errorf("haven is closing")
 	}

@@ -101,7 +101,7 @@ func TestHavenProvisionRejectsChangedTemplateRequest(t *testing.T) {
 	if _, err := service.State.Database().Exec("UPDATE operation_resource_requests SET template_id='changed' WHERE operation_id=?", accepted.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := service.Provisioning.Continue(accepted.ID); err == nil || !strings.Contains(err.Error(), "cold request differs from frozen step") {
+	if err := service.Provisioning.Resume(accepted.ID); err == nil || !strings.Contains(err.Error(), "cold request differs from frozen step") {
 		t.Fatalf("expected changed template rejection, got %v", err)
 	}
 	if backend.Count("prepare") != 0 || backend.Count("launch") != 0 {

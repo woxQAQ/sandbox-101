@@ -84,8 +84,8 @@ type ProvisionOwnershipReader interface {
 type ProvisionParticipant interface {
 	// PublishInstance records the provisioned instance on its sandbox in the resource transaction.
 	PublishInstance(ctx context.Context, tx *sql.Tx, sandbox ownership.Sandbox, instance string) error
-	// BlockActivation marks a pending activation blocked when provisioning fails.
-	BlockActivation(ctx context.Context, tx *sql.Tx, operationID string) error
+	// FailActivation marks a pending activation blocked when provisioning fails.
+	FailActivation(ctx context.Context, tx *sql.Tx, operationID string) error
 }
 
 type ProvisionBackend interface {
@@ -107,8 +107,8 @@ type ProvisionBackend interface {
 // command permits stopping an activated sandbox. Admission still verifies parent
 // intent and the child link in the same transaction.
 type StopParentAuthority interface {
-	// StopLifecycle identifies the parent lifecycle and whether its action authorizes stopping a running sandbox.
-	StopLifecycle() (operationID string, allowRunning bool)
+	// StoppingOperation identifies the parent lifecycle and whether its action authorizes stopping a running sandbox.
+	StoppingOperation() (operationID string, stopping bool)
 }
 
 // StopParentProof compares the stop intent, immutable resource birth and current
@@ -141,8 +141,8 @@ type DeletionOwnershipReader interface {
 	CurrentSlotBudget(ctx context.Context, db store.DBTX, sandbox ownership.Sandbox, source ResourceStep) (quota.SlotBudget, error)
 	// VerifyReleaseDestination checks the destination that assumes slot responsibility on release.
 	VerifyReleaseDestination(ctx context.Context, tx *sql.Tx, source ResourceStep) error
-	// ResumeDestination verifies the resume operation and owner named by the slot destination.
-	ResumeDestination(ctx context.Context, tx *sql.Tx, destination *QuotaDestination) (ResumeDestinationProof, error)
+	// VerifyResumeDestination verifies the resume operation and owner named by the slot destination.
+	VerifyResumeDestination(ctx context.Context, tx *sql.Tx, destination *QuotaDestination) (ResumeDestinationProof, error)
 }
 
 // SandboxTermination keeps the authenticated tenant predicate separate from the
@@ -160,10 +160,10 @@ type DeletionParticipant interface {
 	TerminateSandbox(ctx context.Context, tx *sql.Tx, termination SandboxTermination) error
 	// CompleteRelease finishes the business release in the physical retirement transaction.
 	CompleteRelease(ctx context.Context, tx *sql.Tx, source ResourceStep) error
-	// RestoreResumeSlot returns the slot to its resume destination under the recorded holder.
-	RestoreResumeSlot(ctx context.Context, tx *sql.Tx, destination *QuotaDestination, holderID string) error
-	// RestorePausedSandbox restores the paused sandbox binding after an unsuccessful resume.
-	RestorePausedSandbox(ctx context.Context, tx *sql.Tx, destination *QuotaDestination) error
+	// ReturnSleepSlot returns the slot to its resume destination under the recorded holder.
+	ReturnSleepSlot(ctx context.Context, tx *sql.Tx, destination *QuotaDestination, holderID string) error
+	// ReinstatePausedSandbox restores the paused sandbox binding after an unsuccessful resume.
+	ReinstatePausedSandbox(ctx context.Context, tx *sql.Tx, destination *QuotaDestination) error
 }
 
 // VMUsageReader supplies the allocation owner's retained VM usage count.

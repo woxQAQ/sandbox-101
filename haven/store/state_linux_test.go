@@ -99,7 +99,7 @@ func TestStoreProofRejectionPrecedesWritableConnection(t *testing.T) {
 				validation.Publications = reject
 			} else {
 				validation.Workflows = func(ctx context.Context, db *sql.DB, origin Origin) error {
-					if origin.Directory != directory || origin.Reviewed {
+					if origin.Directory != directory || origin.ManualRecovery {
 						t.Fatal("wrong immutable startup origin", origin)
 					}
 					return reject(ctx, db)

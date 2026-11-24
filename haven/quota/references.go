@@ -117,7 +117,9 @@ func TransferResourceReference(ctx context.Context, db store.DBTX, previous Reso
 	}))
 }
 
-func MoveCostReference(ctx context.Context, db store.DBTX, previous CostReference, holderID string) error {
+// ReassignCostHolder moves only the holder ID; TransferCostReference updates
+// holder kind and ID together.
+func ReassignCostHolder(ctx context.Context, db store.DBTX, previous CostReference, holderID string) error {
 	return store.RequireOne(dbgen.New(db).MoveCostReference(ctx, dbgen.MoveCostReferenceParams{
 		NextID:      holderID,
 		TenantID:    previous.TenantID,

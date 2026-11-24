@@ -133,11 +133,11 @@ func TestModesActivationAndExistingPaths(t *testing.T) {
 	if string(data) != "owner data" {
 		t.Fatal("existing path changed")
 	}
-	var installed, removed atomic.Bool
+	var verified, removed atomic.Bool
 	direct, err := New(
 		Options{
-			InstallDirect: func(context.Context, Binding, Policy) (func() error, error) {
-				installed.Store(true)
+			BindVerifiedDirect: func(context.Context, Binding, Policy) (func() error, error) {
+				verified.Store(true)
 				return func() error {
 					removed.Store(true)
 					return nil
@@ -158,8 +158,8 @@ func TestModesActivationAndExistingPaths(t *testing.T) {
 	}, nil); err != nil {
 		t.Fatal(err)
 	}
-	if !installed.Load() {
-		t.Fatal("direct activated before installation")
+	if !verified.Load() {
+		t.Fatal("direct binding skipped policy verification")
 	}
 	if err := direct.Revoke("direct"); err != nil || !removed.Load() {
 		t.Fatal("direct teardown missing")

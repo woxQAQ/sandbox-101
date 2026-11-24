@@ -39,9 +39,9 @@ type ProvisionDependencies struct {
 	Handoff        machine.ProvisionParticipant
 }
 
-// Provisioning admits and executes cold/clone/restore intents using the shared
+// ResourceCoordinator admits and executes cold/clone/restore intents using the shared
 // admission gate and workers. It owns no independent shutdown or runner state.
-type Provisioning struct {
+type ResourceCoordinator struct {
 	store          store.Workflow
 	ctx            context.Context
 	lifetime       *execution.Lifetime
@@ -59,7 +59,7 @@ type Provisioning struct {
 	physical       *machine.Provisioning
 }
 
-func NewVMProvisioning(state *store.State, dependencies ProvisionDependencies, options ProvisionOptions) *Provisioning {
+func NewResourceCoordinator(state *store.State, dependencies ProvisionDependencies, options ProvisionOptions) *ResourceCoordinator {
 	physical := machine.NewProvisioning(state, machine.ProvisioningDependencies{
 		Context:   dependencies.Lifetime.Context(),
 		VMGuards:  dependencies.VMGuards,
@@ -70,12 +70,12 @@ func NewVMProvisioning(state *store.State, dependencies ProvisionDependencies, o
 		Activate:  dependencies.Activations.activate,
 		Committer: dependencies.Committer,
 	}, options.Fault)
-	return &Provisioning{
+	return &ResourceCoordinator{
 		store: store.Workflow{
-			Database:   state.Database(),
-			Directory:  state.Directory(),
-			Reviewed:   state.Reviewed(),
-			Checkpoint: state.Checkpoint,
+			Database:       state.Database(),
+			Directory:      state.Directory(),
+			ManualRecovery: state.ManualRecovery(),
+			Checkpoint:     state.Checkpoint,
 		},
 		ctx:            dependencies.Lifetime.Context(),
 		lifetime:       dependencies.Lifetime,
@@ -94,15 +94,15 @@ func NewVMProvisioning(state *store.State, dependencies ProvisionDependencies, o
 	}
 }
 
-func (p *Provisioning) fault(point string) error {
+func (p *ResourceCoordinator) fault(point string) error {
 	if p.faultPoint != nil {
 		return p.faultPoint(point)
 	}
 	return nil
 }
 
-func (p *Provisioning) Continue(id string) error {
-	return p.physical.Continue(id)
+func (p *ResourceCoordinator) Resume(id string) error {
+	return p.physical.Resume(id)
 }
 
 // ProvisionAdmission joins one preflight request to its business transaction
@@ -172,7 +172,7 @@ func (admission *LifecycleAdmission) ValidateProvisionTarget(_ context.Context, 
 
 // AdmitBare exposes only the undelivered build/refill subset of resource admission.
 // It shares the original transaction, gate, workers and continuous VM guard.
-func (p *Provisioning) AdmitBare(ctx context.Context, request supply.ProvisionRequest, target supply.BareTarget) (operation.State, error) {
+func (p *ResourceCoordinator) AdmitBare(ctx context.Context, request supply.ProvisionRequest, target supply.BareTarget) (operation.State, error) {
 	return p.Admit(ctx, ProvisionAdmission{
 		Request: request,
 		Target: &ProvisionTarget{

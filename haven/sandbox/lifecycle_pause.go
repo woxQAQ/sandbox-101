@@ -88,12 +88,12 @@ func (l *Lifecycle) runPause(step LifecycleStep) error {
 		return fmt.Errorf("unsupported pause phase")
 	}
 	l.registry.CloseSandboxConnections(step.Input.Sandbox.ID)
-	if err = l.activations.RevokeSandbox(step.Input.Sandbox.ID); err != nil {
+	if err = l.activations.RevokeEgressBinding(step.Input.Sandbox.ID); err != nil {
 		return err
 	}
 	if _, _, lookup := machine.LoadResourceLink(l.ctx, l.store.Database, step.OperationID, "release"); lookup == sql.ErrNoRows {
 		admission := &LifecycleAdmission{
-			History: l.proofs.Snapshots(),
+			Proofs: l.proofs.Snapshots(),
 			Parent: operation.State{
 				ID: step.OperationID,
 			},

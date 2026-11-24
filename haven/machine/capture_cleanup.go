@@ -42,10 +42,10 @@ type CaptureCleanupDependencies struct {
 func NewCaptureCleanup(state *store.State, dependencies CaptureCleanupDependencies, fault func(string) error) *CaptureCleanup {
 	return &CaptureCleanup{
 		store: store.Workflow{
-			Database:   state.Database(),
-			Directory:  state.Directory(),
-			Reviewed:   state.Reviewed(),
-			Checkpoint: state.Checkpoint,
+			Database:       state.Database(),
+			Directory:      state.Directory(),
+			ManualRecovery: state.ManualRecovery(),
+			Checkpoint:     state.Checkpoint,
 		},
 		ctx:          dependencies.Workers.Context(),
 		storeWriteMu: dependencies.VMGuards.StoreWriteMu,
@@ -70,7 +70,7 @@ func (cc *CaptureCleanup) inspectStoppedGenerations(generations []ResourceStep) 
 }
 
 func (cc *CaptureCleanup) dispatch(id string) {
-	if cc.store.Reviewed {
+	if cc.store.ManualRecovery {
 		return
 	}
 	cc.workers.Start(id, func() error {
@@ -90,8 +90,8 @@ func (cc *CaptureCleanup) Resume(id string) (bool, error) {
 		return false, fmt.Errorf("%w: required CaptureCleanup capability port unavailable", errs.ErrManualRecovery)
 	}
 
-	if cc.store.Reviewed {
-		return false, fmt.Errorf("%w: reviewed rollback cannot resume raw cleanup", errs.ErrManualRecovery)
+	if cc.store.ManualRecovery {
+		return false, fmt.Errorf("%w: manual recovery mode cannot resume raw cleanup", errs.ErrManualRecovery)
 	}
 	return cc.steps.resume(cc.ctx, id, cc.runCaptureCleanup)
 }

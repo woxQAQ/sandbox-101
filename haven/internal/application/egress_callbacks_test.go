@@ -18,7 +18,7 @@ func TestHavenEgressFactoryUsesOwnedCallbacks(t *testing.T) {
 	service, _ := testapp.ColdServiceWithOptions(t, application.Options{
 		EgressFactory: func(callbacks application.EgressCallbacks) (application.Egress, string, error) {
 			host = callbacks
-			if host.Audit == nil || host.PrepareProxySocket == nil || host.RecoverStaleSocket == nil || host.InstallDirect == nil {
+			if host.Audit == nil || host.PrepareProxySocket == nil || host.RecoverStaleSocket == nil || host.BindVerifiedDirect == nil {
 				return nil, "", fmt.Errorf("egress host callback missing")
 			}
 			return nil, "", host.Audit(context.Background(), map[string]string{

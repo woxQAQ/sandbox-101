@@ -27,8 +27,8 @@ func (i *Images) AdmitImport(ctx context.Context, principal authorization.Princi
 	if key == "" || len(key) > 256 {
 		return empty, fmt.Errorf("%w: image import requires bounded key", errs.ErrInvalid)
 	}
-	if i.reviewed {
-		return empty, fmt.Errorf("%w: reviewed rollback cannot admit image effects", errs.ErrManualRecovery)
+	if i.manualRecovery {
+		return empty, fmt.Errorf("%w: manual recovery mode cannot admit image effects", errs.ErrManualRecovery)
 	}
 	options, err := imageimport.NormalizeImageImportOptions(options)
 	if err != nil {

@@ -157,7 +157,7 @@ func TestHavenRenewPreservesConfiguration(t *testing.T) {
 	}); err == nil {
 		t.Fatal("stale deadline revoked renewed lease")
 	}
-	if _, err = service.Dataplane.Ready(context.Background(), principal, id); err != nil {
+	if _, err = service.Dataplane.AdmitData(context.Background(), principal, id); err != nil {
 		t.Fatal(err)
 	}
 }

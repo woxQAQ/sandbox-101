@@ -23,7 +23,7 @@ func (l *Lifecycle) AdmitRollback(ctx context.Context, principal authorization.P
 	releaseKey := l.tenantIdempotencyLocks.Lock(principal.TenantID, key)
 	defer releaseKey()
 	mac := l.identity.CommandMAC(principal, command)
-	if accepted, found, err := l.existing(ctx, principal, key, operation.CommandCredentials{
+	if accepted, found, err := l.replayExisting(ctx, principal, key, operation.CommandCredentials{
 		MAC: mac,
 	}); found || err != nil {
 		return accepted, err
@@ -44,7 +44,7 @@ func (l *Lifecycle) AdmitRollback(ctx context.Context, principal authorization.P
 	if checkpoint.SandboxID != current.ID || checkpoint.TenantID != current.TenantID {
 		return empty, fmt.Errorf("%w: rollback checkpoint differs from sandbox owner", errs.ErrConflict)
 	}
-	snapshot, err := l.proofs.Snapshots().LoadSnapshotSource(ctx, l.store.Database, current.TenantID, checkpoint.SnapshotID)
+	snapshot, err := l.proofs.Snapshots().LoadForRestore(ctx, l.store.Database, current.TenantID, checkpoint.SnapshotID)
 	if err != nil {
 		return empty, err
 	}
@@ -102,11 +102,11 @@ func (l *Lifecycle) AdmitRollback(ctx context.Context, principal authorization.P
 		return l.admitPausedRollback(ctx, parent, input, mac)
 	}
 	admission := &LifecycleAdmission{
-		History: l.proofs.Snapshots(),
-		Parent:  parent,
-		Input:   input,
-		MAC:     mac,
-		Role:    "stop",
+		Proofs: l.proofs.Snapshots(),
+		Parent: parent,
+		Input:  input,
+		MAC:    mac,
+		Role:   "stop",
 	}
 	child, err := l.stops.AdmitForParent(ctx, machine.StopRequest{
 		TenantID:         current.TenantID,
@@ -122,7 +122,7 @@ func (l *Lifecycle) AdmitRollback(ctx context.Context, principal authorization.P
 		return parent, err
 	}
 	l.registry.CloseSandboxConnections(current.ID)
-	if err = l.activations.RevokeSandbox(current.ID); err != nil {
+	if err = l.activations.RevokeEgressBinding(current.ID); err != nil {
 		return parent, err
 	}
 	l.dispatch(parent.ID)
@@ -168,7 +168,7 @@ func (l *Lifecycle) admitPausedRollback(ctx context.Context, parent operation.St
 	if !reflect.DeepEqual(checkpoint, input.Rollback.Checkpoint) {
 		return empty, fmt.Errorf("%w: paused rollback checkpoint changed", errs.ErrConflict)
 	}
-	source, err := l.proofs.Snapshots().LoadSnapshotSource(ctx, tx, input.OwnerTenantID, checkpoint.SnapshotID)
+	source, err := l.proofs.Snapshots().LoadForRestore(ctx, tx, input.OwnerTenantID, checkpoint.SnapshotID)
 	if err != nil {
 		return empty, err
 	}
@@ -270,8 +270,8 @@ func (l *Lifecycle) runRollback(step LifecycleStep) error {
 		return err
 	}
 	if _, _, lookup := machine.LoadResourceLink(l.ctx, l.store.Database, step.OperationID, "restore"); errors.Is(lookup, sql.ErrNoRows) {
-		link := &LifecycleAdmission{
-			History: l.proofs.Snapshots(),
+		admission := &LifecycleAdmission{
+			Proofs: l.proofs.Snapshots(),
 			Parent: operation.State{
 				ID: step.OperationID,
 			},
@@ -285,7 +285,7 @@ func (l *Lifecycle) runRollback(step LifecycleStep) error {
 			SnapshotID:       step.Input.Rollback.Checkpoint.SnapshotID,
 			ExpectedInstance: step.Input.SourceInstance,
 			StopOperationID:  stopped.ChildID,
-		}, link)
+		}, admission)
 		if err != nil {
 			return err
 		}
@@ -310,8 +310,8 @@ func (l *Lifecycle) cleanupRollbackCaptures(step LifecycleStep, stop string) err
 	for _, ref := range step.Input.Rollback.RawCaptures {
 		role := "raw:" + ref.OperationID
 		if _, _, lookup := machine.LoadResourceLink(l.ctx, l.store.Database, step.OperationID, role); errors.Is(lookup, sql.ErrNoRows) {
-			link := &LifecycleAdmission{
-				History: l.proofs.Snapshots(),
+			admission := &LifecycleAdmission{
+				Proofs: l.proofs.Snapshots(),
 				Parent: operation.State{
 					ID: step.OperationID,
 				},
@@ -323,7 +323,7 @@ func (l *Lifecycle) cleanupRollbackCaptures(step LifecycleStep, stop string) err
 				Key:                step.OperationID + ":" + role,
 				CaptureOperationID: ref.OperationID,
 				StopOperationID:    stop,
-			}, link); err != nil {
+			}, admission); err != nil {
 				return err
 			}
 		} else if lookup != nil {
@@ -337,7 +337,7 @@ func (l *Lifecycle) cleanupRollbackCaptures(step LifecycleStep, stop string) err
 }
 
 func (admission *LifecycleAdmission) admitRollbackLease(ctx context.Context, tx *sql.Tx) error {
-	parent, input, proofs := admission.Parent, admission.Input, admission.History
+	parent, input, proofs := admission.Parent, admission.Input, admission.Proofs
 	if input.Command.Action != "rollback" || input.Rollback == nil {
 		return fmt.Errorf("%w: rollback lease requires frozen source", errs.ErrInvalid)
 	}
@@ -348,7 +348,7 @@ func (admission *LifecycleAdmission) admitRollbackLease(ctx context.Context, tx 
 	if !reflect.DeepEqual(checkpoint, input.Rollback.Checkpoint) || checkpoint.SandboxID != input.Sandbox.ID {
 		return fmt.Errorf("%w: rollback checkpoint binding changed", errs.ErrConflict)
 	}
-	source, err := proofs.LoadSnapshotSource(ctx, tx, input.OwnerTenantID, checkpoint.SnapshotID)
+	source, err := proofs.LoadForRestore(ctx, tx, input.OwnerTenantID, checkpoint.SnapshotID)
 	if err != nil {
 		return err
 	}

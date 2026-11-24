@@ -14,8 +14,9 @@ import (
 type Metadata interface {
 	// Identity returns the stable identity of the open store.
 	Identity() store.Identity
-	// Reviewed reports whether the store was opened for recovery review.
-	Reviewed() bool
+	// ManualRecovery reports whether the store was opened in the operator
+	// acknowledged backup-rollback mode.
+	ManualRecovery() bool
 	// Epoch reads the current durable store epoch.
 	Epoch(ctx context.Context) (int64, error)
 }
@@ -38,7 +39,7 @@ func ReadNodeStatus(ctx context.Context, metadata Metadata) (types.NodeStatus, e
 		Format:           store.Format,
 		Version:          store.Version,
 		StoreID:          metadata.Identity().Identity,
-		RecoveryReviewed: metadata.Reviewed(),
+		RecoveryReviewed: metadata.ManualRecovery(),
 	}
 	var err error
 	status.Epoch, err = metadata.Epoch(ctx)

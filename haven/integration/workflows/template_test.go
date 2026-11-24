@@ -228,7 +228,7 @@ func TestHavenRollingTemplateBuildKeepsPublishedVersion(t *testing.T) {
 				if err != nil {
 					t.Fatal(key, err)
 				}
-				ready, err := service.Dataplane.Ready(ctx, principal, accepted.Result.SandboxID)
+				ready, err := service.Dataplane.AdmitData(ctx, principal, accepted.Result.SandboxID)
 				if err != nil || ready.ProvisionSource != wantSource {
 					t.Fatalf("%s: provision source %q, want %q: %v", key, ready.ProvisionSource, wantSource, err)
 				}
@@ -304,7 +304,7 @@ func TestHavenTemplateBuildAndGoldenClaim(t *testing.T) {
 	if err != nil {
 		t.Fatal(claim, err)
 	}
-	sandbox, err := service.Dataplane.Ready(ctx, principal, claim.Result.SandboxID)
+	sandbox, err := service.Dataplane.AdmitData(ctx, principal, claim.Result.SandboxID)
 	if err != nil || sandbox.State != "running" || sandbox.TemplateID != "golden" {
 		t.Fatal(sandbox, err)
 	}

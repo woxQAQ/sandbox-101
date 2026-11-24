@@ -74,7 +74,7 @@ func TestHavenResumeActivationHandoffRejectsSQL(t *testing.T) {
 			if err != nil || retained.State != "paused" || retained.SnapshotID != before.SnapshotID {
 				t.Fatal("failed activation lost recoverable paused source", retained, err)
 			}
-			if _, err = service.Dataplane.Ready(ctx, principal, before.ID); err == nil {
+			if _, err = service.Dataplane.AdmitData(ctx, principal, before.ID); err == nil {
 				t.Fatal("failed activation admitted data")
 			}
 			if _, err = service.State.Database().Exec("DROP TRIGGER reject_activation_completion"); err != nil {
@@ -85,7 +85,7 @@ func TestHavenResumeActivationHandoffRejectsSQL(t *testing.T) {
 				t.Fatal("explicit resume could not reuse retained sleep source", repaired, err)
 			}
 			checkResponsibility(0)
-			if _, err = service.Dataplane.Ready(ctx, principal, before.ID); err != nil {
+			if _, err = service.Dataplane.AdmitData(ctx, principal, before.ID); err != nil {
 				t.Fatal("successful activation did not publish data readiness", err)
 			}
 			for _, original := range []operation.State{
@@ -162,7 +162,7 @@ func TestHavenSecretRestart(t *testing.T) {
 	t.Cleanup(func() {
 		_ = restarted.Close(context.Background())
 	})
-	if _, err = restarted.Dataplane.Ready(context.Background(), authorization.Principal{
+	if _, err = restarted.Dataplane.AdmitData(context.Background(), authorization.Principal{
 		TenantID: "tenant",
 	}, acceptedOperation.Result.SandboxID); err == nil {
 		t.Fatal("restart admitted missing host credentials")
@@ -187,7 +187,7 @@ func TestHavenSecretRestart(t *testing.T) {
 	}, configured.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = restarted.Dataplane.Ready(ctx, authorization.Principal{
+	if _, err = restarted.Dataplane.AdmitData(ctx, authorization.Principal{
 		TenantID: "tenant",
 	}, acceptedOperation.Result.SandboxID); err != nil {
 		t.Fatal(err)

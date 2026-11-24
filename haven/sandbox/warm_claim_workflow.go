@@ -153,7 +153,7 @@ func (wc *WarmClaims) runWarmClaim(step WarmClaimStep) (runErr error) {
 		if err = image.VerifyFiles(manifest, filepath.Join(wc.store.Directory, "images", manifest.Digest[7:])); err != nil {
 			return err
 		}
-		source, err := wc.proofs.Snapshots().LoadSnapshotSource(wc.ctx, wc.store.Database, template.TenantID, template.SnapshotID)
+		source, err := wc.proofs.Snapshots().LoadForRestore(wc.ctx, wc.store.Database, template.TenantID, template.SnapshotID)
 		if err != nil {
 			return err
 		}
@@ -224,9 +224,9 @@ func RetireWarmClaimLease(ctx context.Context, tx *sql.Tx, parent WarmClaimStep)
 	})
 }
 
-// CompleteWarmClaim transfers the selected pool responsibility in the caller's
+// CompleteWarmClaimOnActivation transfers the selected pool responsibility in the caller's
 // activation transaction. A later publication failure rolls back the handoff.
-func CompleteWarmClaim(ctx context.Context, tx *sql.Tx, activation ActivationStep) error {
+func CompleteWarmClaimOnActivation(ctx context.Context, tx *sql.Tx, activation ActivationStep) error {
 	parent, err := LoadWarmClaim(ctx, tx, activation.OperationID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
@@ -345,7 +345,7 @@ func (wc *WarmClaims) failWarmClaim(step WarmClaimStep) error {
 	if err != nil {
 		return err
 	}
-	if err = transitionWarmClaim(wc.ctx, tx, current, warmClaimFailed, "failed"); err != nil {
+	if err = transitionWarmClaim(wc.ctx, tx, current, claimFailed, "failed"); err != nil {
 		return err
 	}
 	var outcomes []operation.Outcome

@@ -322,7 +322,7 @@ func (r StopRequest) operationRequest() operation.Request {
 
 func (r CaptureRequest) operationRequest() operation.Request {
 	return operation.Request{
-		Action: "snapshot",
+		Action: captureAction,
 		Resource: &operation.ResourceRequest{
 			TenantID:         r.TenantID,
 			Key:              r.Key,

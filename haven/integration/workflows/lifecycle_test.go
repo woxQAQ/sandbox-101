@@ -291,7 +291,7 @@ func TestHavenForkUsesCheckpointOwner(t *testing.T) {
 		fork.Result.SandboxID,
 		result.Sandboxes[0].ID,
 	} {
-		sandbox, err := service.Dataplane.Ready(ctx, principal, branch)
+		sandbox, err := service.Dataplane.AdmitData(ctx, principal, branch)
 		if err != nil || sandbox.State != "running" || sandbox.ID == claim.Result.SandboxID || sandbox.TenantID != "tenant" || sandbox.TemplateID != "cold" {
 			t.Fatal(sandbox, err)
 		}
@@ -435,7 +435,7 @@ func TestHavenDataResumeConverges(t *testing.T) {
 	completed := make(chan error, 8)
 	for range 8 {
 		go func() {
-			sandbox, err := service.Dataplane.Ready(ctx, authorization.Principal{
+			sandbox, err := service.Dataplane.AdmitData(ctx, authorization.Principal{
 				TenantID:  "tenant",
 				SandboxID: claim.Result.SandboxID,
 			}, claim.Result.SandboxID)
@@ -487,7 +487,7 @@ func TestHavenResumeRetainsSandboxSlot(t *testing.T) {
 		reason := service.Workers.State(resumed.ID).Err
 		t.Fatal(resumed, reason, err)
 	}
-	after, err := service.Dataplane.Ready(ctx, principal, before.ID)
+	after, err := service.Dataplane.AdmitData(ctx, principal, before.ID)
 	if err != nil || after.State != "running" || after.VMID == claim.Result.VMID || after.Instance == "" || after.SnapshotID != "" {
 		t.Fatal(after, err)
 	}

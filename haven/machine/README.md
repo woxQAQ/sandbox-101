@@ -36,13 +36,13 @@ source lease 固定 snapshot/operation/step 三元组。只有恢复材料证明
 
 `DirectPolicies` 拥有物理 policy 核验和回收，`sandbox.DirectBindings` 校验当前业务配置、原 activation 与绑定实例。回收闭包固定原 retirement operation；不得因当前 VM 换代而撤销后继实例。
 
-`ActivationProofReader` 是 machine 声明的只读端口。`sandbox.ActivationHistory` 不捕获 App/runtime/store 实例，先执行完整原 loader 的 hash/key/action/JSON 核验，再返回原资源关联。DBTX 本身含写方法，因此只读是实现约束，不能声称由接口静态保证。缺 reader 明确拒绝。
+`ActivationProofReader` 是 machine 声明的只读端口。`sandbox.ActivationProofs` 不捕获 App/runtime/store 实例，先执行完整原 loader 的 hash/key/action/JSON 核验，再返回原资源关联。DBTX 本身含写方法，因此只读是实现约束，不能声称由接口静态保证。缺 reader 明确拒绝。
 
 `network_policies` 保存实例、安装操作、策略摘要和对应的 `direct_retirement` 步骤。历史退役先核对原 activation 与 generation 的资源操作、输入摘要和实例，再按原归属删除。
 
 ## 运行编排与交接
 
-`Provisioning.Continue` 负责进入 VM 生命周期，锁内重读冻结步骤并核对候选和输入 hash。物理推进成功或重放已成功的 generation 时，在同一临界区内调用 sandbox 的激活回调。原 admission guard、Lifetime、Workers、故障点与 checkpoint 顺序继续共用。
+`Provisioning.Resume` 负责进入 VM 生命周期，锁内重读冻结步骤并核对候选和输入 hash。物理推进成功或重放已成功的 generation 时，在同一临界区内调用 sandbox 的激活回调。原 admission guard、Lifetime、Workers、故障点与 checkpoint 顺序继续共用。
 
 `SandboxOwnershipReader`、`StopOwnershipReader`、`CaptureDiscardOwnershipReader`、`DeletionOwnershipReader` 与 `ProvisionOwnershipReader` 读取调用方事务中的当前归属和原始历史证明。stop 与 capture-discard 的 sandbox 实现仍核对原 lifecycle、child link、冻结 source 和 fence，不能以当前状态替代它们。
 

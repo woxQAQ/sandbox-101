@@ -85,7 +85,7 @@ func (b *CloudHypervisor) Boot(ctx context.Context, r Resource, restore bool) er
 			if err = b.arm(r); err != nil {
 				return err
 			}
-			return b.Resume(ctx, r)
+			return b.Unpause(ctx, r)
 		}
 		return nil
 	}
@@ -134,7 +134,7 @@ func (b *CloudHypervisor) Boot(ctx context.Context, r Resource, restore bool) er
 		if err = b.arm(r); err != nil {
 			return err
 		}
-		return b.Resume(ctx, r)
+		return b.Unpause(ctx, r)
 	}
 	image, bindings, err := runtimeImage(r)
 	if err != nil {
@@ -323,7 +323,7 @@ func (b *CloudHypervisor) Pause(ctx context.Context, r Resource) error {
 	return err
 }
 
-func (b *CloudHypervisor) Resume(ctx context.Context, r Resource) error {
+func (b *CloudHypervisor) Unpause(ctx context.Context, r Resource) error {
 	_, err := b.api(ctx, r, vmmRequest{
 		Method:   "PUT",
 		Endpoint: "vm.resume",

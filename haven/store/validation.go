@@ -17,8 +17,8 @@ var (
 // Origin supplies immutable startup context without granting access to the
 // writer, node key, runtime effects, or application services.
 type Origin struct {
-	Directory string
-	Reviewed  bool
+	Directory      string
+	ManualRecovery bool
 }
 
 // Validation supplies application-owned proof checks. Both callbacks are
@@ -59,6 +59,8 @@ func (state *State) Identity() Identity {
 	return state.identity
 }
 
-func (state *State) Reviewed() bool {
-	return state.reviewed
+// ManualRecovery reports whether the store was opened in the operator
+// acknowledged backup-rollback mode that blocks all new effects.
+func (state *State) ManualRecovery() bool {
+	return state.manualRecovery
 }

@@ -240,11 +240,11 @@ func (h *Services) getOperation(c *gin.Context) {
 		writeError(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, operationView(view))
+	c.JSON(http.StatusOK, redactOperationError(view))
 }
 
 func (h *Services) listTemplates(c *gin.Context) {
-	value, err := h.Templates.Templates(c.Request.Context(), principal(c))
+	value, err := h.Templates.List(c.Request.Context(), principal(c))
 	if err != nil {
 		writeError(c, err)
 		return
@@ -364,7 +364,7 @@ func (h *Services) submit(c *gin.Context, command types.Command) {
 			return
 		}
 		c.Header("Location", "/v1/operations/"+accepted.ID)
-		c.JSON(http.StatusAccepted, operationView(view))
+		c.JSON(http.StatusAccepted, redactOperationError(view))
 		return
 	}
 	accepted, err = h.OperationMonitor.Wait(request.Context(), principal(c), accepted.ID)
@@ -386,10 +386,10 @@ func (h *Services) submit(c *gin.Context, command types.Command) {
 	c.JSON(http.StatusOK, view.Result)
 }
 
-// operationView adds transport error data to a copy of the frozen business
+// redactOperationError adds transport error data to a copy of the frozen business
 // view. Internal diagnostics never determine HTTP categories or enter this
 // view. Both asynchronous answers and operation GET use this representation.
-func operationView(view types.Operation) types.Operation {
+func redactOperationError(view types.Operation) types.Operation {
 	view.Error = nil
 	if view.Status == "failed" {
 		view.Error = &types.ApiError{

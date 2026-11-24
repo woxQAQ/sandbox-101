@@ -56,10 +56,10 @@ type CollectorDependencies struct {
 func NewCollector(state *store.State, dependencies CollectorDependencies, fault func(string) error) *Collector {
 	return &Collector{
 		store: store.Workflow{
-			Database:   state.Database(),
-			Directory:  state.Directory(),
-			Reviewed:   state.Reviewed(),
-			Checkpoint: state.Checkpoint,
+			Database:       state.Database(),
+			Directory:      state.Directory(),
+			ManualRecovery: state.ManualRecovery(),
+			Checkpoint:     state.Checkpoint,
 		},
 		ctx:                  dependencies.Workers.Context(),
 		nodeID:               state.Identity().Identity,
@@ -86,7 +86,7 @@ func (c *Collector) fault(point string) error {
 }
 
 func (c *Collector) dispatch(id string) {
-	if c.store.Reviewed {
+	if c.store.ManualRecovery {
 		return
 	}
 	c.workers.Start(id, func() error {
@@ -96,8 +96,8 @@ func (c *Collector) dispatch(id string) {
 }
 
 func (c *Collector) Resume(id string) (bool, error) {
-	if c.store.Reviewed {
-		return false, fmt.Errorf("%w: reviewed rollback cannot resume collection", errs.ErrManualRecovery)
+	if c.store.ManualRecovery {
+		return false, fmt.Errorf("%w: manual recovery mode cannot resume collection", errs.ErrManualRecovery)
 	}
 	step, err := Load(c.ctx, c.store.Database, id)
 	if errors.Is(err, sql.ErrNoRows) {

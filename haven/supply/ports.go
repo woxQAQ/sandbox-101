@@ -33,6 +33,6 @@ type ProvisionRequest struct {
 type BareProvisioner interface {
 	// AdmitBare admits the provision request for the parent's supply target.
 	AdmitBare(ctx context.Context, request ProvisionRequest, target BareTarget) (operation.State, error)
-	// Continue advances an already admitted provision operation.
-	Continue(operationID string) error
+	// Resume advances an already admitted provision operation.
+	Resume(operationID string) error
 }

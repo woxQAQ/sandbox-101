@@ -126,10 +126,10 @@ func newTenantFixture(t *testing.T) *tenantFixture {
 	fixture := &tenantFixture{
 		State: state,
 		Tenants: authorization.NewTenants(authorization.New(state.Database()), authorization.TenantDependencies{
-			StoreWriteMu: storeWriteMu,
-			Lifetime:     lifetime,
-			Reviewed:     state.Reviewed(),
-			Checkpoint:   state.Checkpoint,
+			StoreWriteMu:   storeWriteMu,
+			Lifetime:       lifetime,
+			ManualRecovery: state.ManualRecovery(),
+			Checkpoint:     state.Checkpoint,
 		}),
 		Authentication: authorization.NewAuthentication("fixture-root-token", authorization.New(state.Database()), sandbox.NewCapabilityLookup(state.Database()), state.Sign),
 		StoreWriteMu:   storeWriteMu,

@@ -127,10 +127,10 @@ func (backend *GenerationRuntime) Pause(ctx context.Context, r loom.Resource) er
 	return nil
 }
 
-func (backend *GenerationRuntime) Resume(ctx context.Context, r loom.Resource) error {
+func (backend *GenerationRuntime) Unpause(ctx context.Context, r loom.Resource) error {
 	backend.generations.Lock()
 	defer backend.generations.Unlock()
-	if err := backend.ColdRuntime.Resume(ctx, r); err != nil {
+	if err := backend.ColdRuntime.Unpause(ctx, r); err != nil {
 		return err
 	}
 	observation := backend.states[r.Instance]

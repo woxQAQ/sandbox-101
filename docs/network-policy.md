@@ -20,9 +20,9 @@ The namespace-local nft `ct count` budget is shared across outbound/reply traffi
 
 ## Haven activation and exact retirement
 
-`machine.DirectPolicies` owns binding verification, immutable teardown and retirement recovery. `ArmDirectRetirement`, `CompleteDirectReplacement` and `ResourceProofs.RetireVMPolicy` coordinate responsibility in the caller's original transaction. Arming consumes the original `DirectRetirementInput`; replacement names the prior and succeeding operations together with the exact VM/instance in `DirectPolicyReplacement`. These values preserve the existing frozen format and add no policy modes. Machine consumes private network-policy, retirement-step and cleanup queries; sandbox owns activation and business binding. Its stateless ActivationHistory reader supplies frozen activation identity through the caller's DBTX. See the [capability migration evidence](../plans/evidence/027-capability-map.md).
+`machine.DirectPolicies` owns binding verification, immutable teardown and retirement recovery. `ArmDirectRetirement`, `CompleteDirectReplacement` and `ResourceProofs.RetireVMPolicy` coordinate responsibility in the caller's original transaction. Arming consumes the original `DirectRetirementInput`; replacement names the prior and succeeding operations together with the exact VM/instance in `DirectPolicyReplacement`. These values preserve the existing frozen format and add no policy modes. Machine consumes private network-policy, retirement-step and cleanup queries; sandbox owns activation and business binding. Its stateless ActivationProofs reader supplies frozen activation identity through the caller's DBTX. See the [capability migration evidence](../plans/evidence/027-capability-map.md).
 
-The sequence in `haven/activation.go` is:
+Haven activates a sandbox in the following order in `haven/sandbox/activation_workflow.go`.
 
 1. Verify the original resource/instance and ensure every effective interface is off.
 2. Install and verify the frozen policy through Loom while off, recording its exact instance and durable activation/retirement relationship.
@@ -30,7 +30,7 @@ The sequence in `haven/activation.go` is:
 4. Verify policy, receipt, current ownership and live/System-ready instance before enabling links.
 5. Under the final configuration guard, recheck lease/fence/instance/settings and atomically publish delivery.
 
-`InstallDirect` verifies the policy already installed by that activation and returns teardown bound to its original step, policy and instance. Even partial/unknown installation retains explicit retirement responsibility. The callback never chooses a current successor by VM ID alone.
+`BindVerifiedDirect` verifies the policy already installed by that activation and returns teardown bound to its original step, policy and instance. Even partial/unknown installation retains explicit retirement responsibility. The callback never chooses a current successor by VM ID alone.
 
 New cold/restore/clone instances start off with no inherited policy. Installing an identical policy is a verified no-op only while all effective links remain off. Replacement/revocation refuses effective active interfaces; it does not silently shut them down to satisfy the precondition. Nil policy installs deny-all.
 

@@ -55,10 +55,10 @@ type VMDeletionDependencies struct {
 func NewVMDeletion(state *store.State, dependencies VMDeletionDependencies, fault func(string) error) *Deletion {
 	return &Deletion{
 		store: store.Workflow{
-			Database:   state.Database(),
-			Directory:  state.Directory(),
-			Reviewed:   state.Reviewed(),
-			Checkpoint: state.Checkpoint,
+			Database:       state.Database(),
+			Directory:      state.Directory(),
+			ManualRecovery: state.ManualRecovery(),
+			Checkpoint:     state.Checkpoint,
 		},
 		ctx:              dependencies.Workers.Context(),
 		storeWriteMu:     dependencies.VMGuards.StoreWriteMu,
@@ -91,7 +91,7 @@ func (d *Deletion) inspectStoppedGenerations(generations []ResourceStep) error {
 }
 
 func (d *Deletion) dispatch(id string) {
-	if d.store.Reviewed {
+	if d.store.ManualRecovery {
 		return
 	}
 	d.workers.Start(id, func() error {
@@ -118,8 +118,8 @@ func (d *Deletion) ResumeDiscard(id string) (bool, error) {
 			errs.ErrManualRecovery)
 	}
 
-	if d.store.Reviewed {
-		return false, fmt.Errorf("%w: reviewed rollback cannot resume discard", errs.ErrManualRecovery)
+	if d.store.ManualRecovery {
+		return false, fmt.Errorf("%w: manual recovery mode cannot resume discard", errs.ErrManualRecovery)
 	}
 	step, err := LoadDiscard(d.ctx, d.store.Database, id)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -148,8 +148,8 @@ func (d *Deletion) ResumeRelease(id string) (bool, error) {
 			errs.ErrManualRecovery)
 	}
 
-	if d.store.Reviewed {
-		return false, fmt.Errorf("%w: reviewed rollback cannot resume release", errs.ErrManualRecovery)
+	if d.store.ManualRecovery {
+		return false, fmt.Errorf("%w: manual recovery mode cannot resume release", errs.ErrManualRecovery)
 	}
 	step, err := LoadResourceStep(d.ctx, d.store.Database, id)
 	if errors.Is(err, sql.ErrNoRows) {

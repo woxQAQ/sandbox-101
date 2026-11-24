@@ -46,7 +46,7 @@ func (l *Lifecycle) AdmitForParent(ctx context.Context, request LifecycleRequest
 	releaseKey := l.tenantIdempotencyLocks.Lock(principal.TenantID, key)
 	defer releaseKey()
 	mac := l.identity.CommandMAC(principal, command)
-	if operation, found, err := l.existing(ctx, principal, key, operation.CommandCredentials{
+	if operation, found, err := l.replayExisting(ctx, principal, key, operation.CommandCredentials{
 		MAC: mac,
 	}); found || err != nil {
 		return operation, err
@@ -128,12 +128,12 @@ func (l *Lifecycle) AdmitForParent(ctx context.Context, request LifecycleRequest
 		return l.admitPausedCheckpoint(ctx, parent, input, mac)
 	}
 	admission := &LifecycleAdmission{
-		History: l.proofs.Snapshots(),
-		Upper:   upper,
-		Parent:  parent,
-		Input:   input,
-		MAC:     mac,
-		Role:    "capture",
+		Proofs: l.proofs.Snapshots(),
+		Upper:  upper,
+		Parent: parent,
+		Input:  input,
+		MAC:    mac,
+		Role:   "capture",
 	}
 	if command.Action == "release" && sandboxRecord.State == "paused" {
 		return l.admitPausedRelease(ctx, admission)
@@ -183,7 +183,7 @@ func (l *Lifecycle) AdmitForParent(ctx context.Context, request LifecycleRequest
 	parent.Result.SnapshotID = child.Result.SnapshotID
 	if command.Action == "release" {
 		l.registry.CloseSandboxConnections(sandboxRecord.ID)
-		if revokeErr := l.activations.RevokeSandbox(sandboxRecord.ID); revokeErr != nil {
+		if revokeErr := l.activations.RevokeEgressBinding(sandboxRecord.ID); revokeErr != nil {
 			return parent, revokeErr
 		}
 	}
@@ -415,7 +415,7 @@ func (l *Lifecycle) runLifecycle(step LifecycleStep) (runErr error) {
 	switch step.Input.Command.Action {
 	case "release":
 		l.registry.CloseSandboxConnections(step.Input.Sandbox.ID)
-		if err := l.activations.RevokeSandbox(step.Input.Sandbox.ID); err != nil {
+		if err := l.activations.RevokeEgressBinding(step.Input.Sandbox.ID); err != nil {
 			return err
 		}
 		if len(step.Input.CaptureFailures) > 0 {
@@ -491,9 +491,9 @@ func checkRollbackCaptures(ctx context.Context, tx *sql.Tx, input LifecycleInput
 	return nil
 }
 
-// CompleteLifecycleActivation transfers active sandbox ownership in the same
+// CompleteLifecycleOnActivation transfers active sandbox ownership in the same
 // transaction that publishes running, after the resource child has committed.
-func CompleteLifecycleActivation(ctx context.Context, tx *sql.Tx, activation ActivationStep) error {
+func CompleteLifecycleOnActivation(ctx context.Context, tx *sql.Tx, activation ActivationStep) error {
 	lifecycle, err := LoadLifecycleStep(ctx, tx, activation.OperationID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil

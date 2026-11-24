@@ -91,11 +91,11 @@ func TestHavenDirectActivationAndExactRetirement(t *testing.T) {
 	if before != after {
 		t.Fatal("old binding cleanup mutated successor policy", before, after)
 	}
-	sandbox, err := service.Dataplane.Ready(ctx, principal, claim.Result.SandboxID)
+	sandbox, err := service.Dataplane.AdmitData(ctx, principal, claim.Result.SandboxID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	source, err := service.Catalog.ResourceForData(ctx, sandbox)
+	source, err := service.Catalog.ReadyInstanceForData(ctx, sandbox)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -166,7 +166,7 @@ func TestHavenDirectRetirementUnknownRetainsFence(t *testing.T) {
 		}
 		time.Sleep(time.Millisecond)
 	}
-	if _, err = service.Dataplane.Ready(ctx, principal, claim.Result.SandboxID); err == nil {
+	if _, err = service.Dataplane.AdmitData(ctx, principal, claim.Result.SandboxID); err == nil {
 		t.Fatal("retirement removed failed configuration fence")
 	}
 	if _, err = service.CommandAdmission.Execute(ctx, principal, "repair", operation.Intent{
@@ -209,7 +209,7 @@ func TestHavenDirectDataAdmissionRevalidatesSavedPolicy(t *testing.T) {
 	runtime.PolicyMu.Lock()
 	runtime.Policy[before.VMID] = nil
 	runtime.PolicyMu.Unlock()
-	if _, err = service.Dataplane.Ready(ctx, principal, before.ID); err == nil {
+	if _, err = service.Dataplane.AdmitData(ctx, principal, before.ID); err == nil {
 		t.Fatal("data admission accepted missing host policy")
 	}
 	key := "network-revalidate:" + service.Ephemeral.Epoch() + ":" + before.ID + ":" + claim.ID
@@ -220,7 +220,7 @@ func TestHavenDirectDataAdmissionRevalidatesSavedPolicy(t *testing.T) {
 	if _, err = service.OperationMonitor.Wait(ctx, principal, acceptedRecord); err != nil {
 		t.Fatal(err)
 	}
-	after, err := service.Dataplane.Ready(ctx, principal, before.ID)
+	after, err := service.Dataplane.AdmitData(ctx, principal, before.ID)
 	if err != nil || after.Instance != before.Instance || !after.Deadline.Equal(before.Deadline) {
 		t.Fatal("saved policy repair changed identity or lease", before, after, err)
 	}
@@ -258,7 +258,7 @@ func TestHavenDirectDataAdmissionRevalidatesSavedPolicy(t *testing.T) {
 	if current != count {
 		t.Fatal("stale observer changed host networking")
 	}
-	final, err := service.Dataplane.Ready(ctx, principal, before.ID)
+	final, err := service.Dataplane.AdmitData(ctx, principal, before.ID)
 	if err != nil || !reflect.DeepEqual(final.Policy, newerPolicy) {
 		t.Fatal(final, err)
 	}
@@ -425,7 +425,7 @@ func TestHavenDirectOldBindingCannotRevokeResumedInstance(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	after, err := service.Dataplane.Ready(ctx, principal, before.ID)
+	after, err := service.Dataplane.AdmitData(ctx, principal, before.ID)
 	if err != nil || after.Instance == before.Instance || after.VMID == before.VMID {
 		t.Fatal(before, after, err)
 	}
@@ -441,7 +441,7 @@ func TestHavenDirectOldBindingCannotRevokeResumedInstance(t *testing.T) {
 	if current != count {
 		t.Fatal("old binding changed resumed instance networking")
 	}
-	if _, err = service.Dataplane.Ready(ctx, principal, before.ID); err != nil {
+	if _, err = service.Dataplane.AdmitData(ctx, principal, before.ID); err != nil {
 		t.Fatal("old binding revoked resumed direct access", err)
 	}
 }
@@ -496,7 +496,7 @@ func TestHavenDirectRetirementCompletionAtomicity(t *testing.T) {
 			if err = runtime.VerifyNetworkPolicy(ctx, source.Input.Resource, nil); err != nil {
 				t.Fatal("fixture did not cross policy removal boundary", err)
 			}
-			if _, err = service.Dataplane.Ready(ctx, principal, claim.Result.SandboxID); err == nil {
+			if _, err = service.Dataplane.AdmitData(ctx, principal, claim.Result.SandboxID); err == nil {
 				t.Fatal("uncommitted retirement authorized data delivery")
 			}
 			if _, err = service.State.Database().Exec("DROP TRIGGER deny_direct_completion"); err != nil {
@@ -588,7 +588,7 @@ type directEgress struct {
 func (manager *directEgress) Bind(ctx context.Context, target egress.BindingTarget, policy egress.Policy, secrets map[string]egress.Secret) error {
 	id, tenant, path := target.SandboxID, target.TenantID, target.VSockPath
 	if policy.Mode == "direct" {
-		cleanup, err := manager.Service.DirectBindings.InstallDirect(ctx, egress.Binding{
+		cleanup, err := manager.Service.DirectBindings.BindVerifiedDirect(ctx, egress.Binding{
 			SandboxID: id,
 			TenantID:  tenant,
 			VSockPath: path,

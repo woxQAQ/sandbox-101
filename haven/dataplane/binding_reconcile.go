@@ -15,11 +15,11 @@ import (
 // ReconcileBindings keeps an already published none policy free of residual
 // proxies and rebinds a restart without renewing its saved lease.
 func (p *Plane) ReconcileBindings() error {
-	if p.store.Reviewed {
+	if p.store.ManualRecovery {
 		return nil
 	}
 
-	subjects, err := sandbox.BoundSubjects(p.ctx, p.store.Database)
+	subjects, err := sandbox.RunningSubjects(p.ctx, p.store.Database)
 	if err != nil {
 		return err
 	}
@@ -41,7 +41,7 @@ func (p *Plane) ReconcileBindings() error {
 			}
 		}
 		if lookup == nil && (settings.Policy.Mode == "none" || (len(settings.Secrets) > 0 && settings.ActiveEpoch != p.epoch) || !time.Now().Before(settings.Deadline)) {
-			lookup = p.activations.RevokeSandbox(id)
+			lookup = p.activations.RevokeEgressBinding(id)
 		}
 		rebind := lookup == nil && settings.ActiveEpoch != p.epoch && len(settings.Secrets) == 0 && time.Now().Before(settings.Deadline) && p.opts.Guest != nil
 		unlock()

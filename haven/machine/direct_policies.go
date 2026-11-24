@@ -42,10 +42,10 @@ type DirectPoliciesDependencies struct {
 func NewDirectPolicies(state *store.State, dependencies DirectPoliciesDependencies, fault func(string) error) *DirectPolicies {
 	return &DirectPolicies{
 		store: store.Workflow{
-			Database:   state.Database(),
-			Directory:  state.Directory(),
-			Reviewed:   state.Reviewed(),
-			Checkpoint: state.Checkpoint,
+			Database:       state.Database(),
+			Directory:      state.Directory(),
+			ManualRecovery: state.ManualRecovery(),
+			Checkpoint:     state.Checkpoint,
 		},
 		storeWriteMu:       dependencies.StoreWriteMu,
 		sandboxConfigLocks: dependencies.SandboxConfigLocks,
@@ -66,8 +66,8 @@ func (dp *DirectPolicies) fault(point string) error {
 // It returns true when it attempts recovery, including when the attempt fails.
 // A (false, nil) result lets the caller continue the operation's workflow.
 func (dp *DirectPolicies) ResumePendingRetirement(ctx context.Context, operationID string) (bool, error) {
-	if dp.store.Reviewed {
-		return false, fmt.Errorf("%w: reviewed rollback cannot resume direct retirement", errs.ErrManualRecovery)
+	if dp.store.ManualRecovery {
+		return false, fmt.Errorf("%w: manual recovery mode cannot resume direct retirement", errs.ErrManualRecovery)
 	}
 	step, err := LoadDirectRetirement(ctx, dp.store.Database, operationID)
 	if errors.Is(err, sql.ErrNoRows) {

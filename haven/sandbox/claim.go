@@ -51,7 +51,7 @@ func (sb *Sandboxes) AdmitClaim(ctx context.Context, principal authorization.Pri
 	}
 	unlock := sb.tenantIdempotencyLocks.Lock(principal.TenantID, key)
 	defer unlock()
-	if operation, found, err := sb.existing(ctx, principal, key, operation.CommandCredentials{
+	if operation, found, err := sb.replayExisting(ctx, principal, key, operation.CommandCredentials{
 		MAC:     admission.MAC,
 		Secrets: prepared.Secrets,
 	}); found || err != nil {
@@ -87,7 +87,7 @@ func (sb *Sandboxes) AdmitClaim(ctx context.Context, principal authorization.Pri
 		Image:    manifest,
 	}
 	if template.SnapshotID != "" {
-		verifiedSource, err := sb.snapshotProofs.LoadSnapshotSource(ctx, sb.store.Database, principal.TenantID, template.SnapshotID)
+		verifiedSource, err := sb.snapshotProofs.LoadForRestore(ctx, sb.store.Database, principal.TenantID, template.SnapshotID)
 		if err != nil {
 			return empty, err
 		}

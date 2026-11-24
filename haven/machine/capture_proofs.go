@@ -62,7 +62,9 @@ func CaptureCleanupProof(ctx context.Context, tx *sql.Tx, step CaptureStep, targ
 	return nil
 }
 
-func ReleaseCaptures(ctx context.Context, tx *sql.Tx, vm, instance string) ([]CaptureStep, error) {
+// LoadPendingReleaseCaptures loads and verifies the captures still pending
+// cleanup for a released VM; it performs no deletion.
+func LoadPendingReleaseCaptures(ctx context.Context, tx *sql.Tx, vm, instance string) ([]CaptureStep, error) {
 	ids, err := quota.ResourceHolderIDs(ctx, tx, "vm", vm, "capture")
 	if err != nil {
 		return nil, err

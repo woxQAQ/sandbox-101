@@ -92,10 +92,10 @@ type Supply struct {
 func NewSupply(state *store.State, dependencies SupplyDependencies, options SupplyOptions) *Supply {
 	return &Supply{
 		store: store.Workflow{
-			Database:   state.Database(),
-			Directory:  state.Directory(),
-			Reviewed:   state.Reviewed(),
-			Checkpoint: state.Checkpoint,
+			Database:       state.Database(),
+			Directory:      state.Directory(),
+			ManualRecovery: state.ManualRecovery(),
+			Checkpoint:     state.Checkpoint,
 		},
 		ctx:                    dependencies.Workers.Context(),
 		storeWriteMu:           dependencies.VMGuards.StoreWriteMu,
@@ -125,7 +125,9 @@ func (s *Supply) fault(point string) error {
 	return nil
 }
 
-func (s *Supply) existing(ctx context.Context, principal authorization.Principal, key, mac string) (operation.State, bool, error) {
+// replayExisting looks up the idempotent replay of key and resumes worker
+// custody for a non-terminal match.
+func (s *Supply) replayExisting(ctx context.Context, principal authorization.Principal, key, mac string) (operation.State, bool, error) {
 	accepted, found, err := s.commands.Existing(ctx, principal, key, operation.CommandCredentials{
 		MAC: mac,
 	})
@@ -136,7 +138,7 @@ func (s *Supply) existing(ctx context.Context, principal authorization.Principal
 }
 
 func (s *Supply) dispatch(id string) {
-	if s.store.Reviewed {
+	if s.store.ManualRecovery {
 		return
 	}
 	s.workers.Start(id, func() error {
@@ -146,8 +148,8 @@ func (s *Supply) dispatch(id string) {
 }
 
 func (s *Supply) Resume(id string) (bool, error) {
-	if s.store.Reviewed {
-		return false, fmt.Errorf("%w: reviewed rollback cannot resume supply", errs.ErrManualRecovery)
+	if s.store.ManualRecovery {
+		return false, fmt.Errorf("%w: manual recovery mode cannot resume supply", errs.ErrManualRecovery)
 	}
 	step, err := LoadSupply(s.ctx, s.store.Database, id)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -177,7 +179,7 @@ func (s *Supply) runResource(link machine.ResourceLink) error {
 	var err error
 	switch link.Kind {
 	case "cold_start", "clone", "restore":
-		return s.provisioning.Continue(link.ChildID)
+		return s.provisioning.Resume(link.ChildID)
 	case "capture":
 		handled, err = s.captures.Resume(link.ChildID)
 	case "release":

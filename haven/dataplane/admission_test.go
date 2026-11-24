@@ -47,7 +47,7 @@ func TestHavenDataReadinessRenewsWithoutRenewingAttachedStreams(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ready, err := service.Dataplane.Ready(ctx, principal, id)
+	ready, err := service.Dataplane.AdmitData(ctx, principal, id)
 	if err != nil || !ready.Deadline.After(initial.Deadline) {
 		t.Fatal("fresh readiness did not renew the lease", initial.Deadline, ready.Deadline, err)
 	}

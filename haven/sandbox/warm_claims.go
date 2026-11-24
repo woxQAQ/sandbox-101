@@ -30,7 +30,7 @@ type WarmClaimDependencies struct {
 	Proofs                machine.ResourceProofs
 	Committer             *operation.Committer
 	Activations           *Activations
-	Provisioning          *Provisioning
+	Provisioning          *ResourceCoordinator
 	Deletion              *machine.Deletion
 	DirectPolicies        *machine.DirectPolicies
 	Links                 *machine.ResourceLinks
@@ -49,7 +49,7 @@ type WarmClaims struct {
 	registry              *ephemeral.Registry
 	proofs                machine.ResourceProofs
 	activations           *Activations
-	provisioning          *Provisioning
+	provisioning          *ResourceCoordinator
 	deletion              *machine.Deletion
 	directPolicies        *machine.DirectPolicies
 	links                 *machine.ResourceLinks
@@ -60,10 +60,10 @@ type WarmClaims struct {
 func NewWarmClaims(state *store.State, dependencies WarmClaimDependencies, fault func(string) error) *WarmClaims {
 	return &WarmClaims{
 		store: store.Workflow{
-			Database:   state.Database(),
-			Directory:  state.Directory(),
-			Reviewed:   state.Reviewed(),
-			Checkpoint: state.Checkpoint,
+			Database:       state.Database(),
+			Directory:      state.Directory(),
+			ManualRecovery: state.ManualRecovery(),
+			Checkpoint:     state.Checkpoint,
 		},
 		ctx:                   dependencies.Workers.Context(),
 		storeWriteMu:          dependencies.StoreWriteMu,
@@ -98,7 +98,7 @@ func (wc *WarmClaims) fault(point string) error {
 // the claim state machine; the startup/periodic reconcile routes enforce the
 // same order.
 func (wc *WarmClaims) dispatch(id string) {
-	if wc.store.Reviewed {
+	if wc.store.ManualRecovery {
 		return
 	}
 	wc.workers.Start(id, func() error {
@@ -111,8 +111,8 @@ func (wc *WarmClaims) dispatch(id string) {
 }
 
 func (wc *WarmClaims) Resume(id string) (bool, error) {
-	if wc.store.Reviewed {
-		return false, fmt.Errorf("%w: reviewed rollback cannot resume warm claim", errs.ErrManualRecovery)
+	if wc.store.ManualRecovery {
+		return false, fmt.Errorf("%w: manual recovery mode cannot resume warm claim", errs.ErrManualRecovery)
 	}
 	step, err := LoadWarmClaim(wc.ctx, wc.store.Database, id)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -142,7 +142,7 @@ func (wc *WarmClaims) runResource(link machine.ResourceLink) error {
 	}
 	switch link.Kind {
 	case "clone":
-		return wc.provisioning.Continue(link.ChildID)
+		return wc.provisioning.Resume(link.ChildID)
 	case "release":
 		handled, err := wc.deletion.ResumeRelease(link.ChildID)
 		if !handled && err == nil {
@@ -169,12 +169,12 @@ const warmClaimStepKey = "warm_claim"
 type warmClaimPhase string
 
 const (
-	warmSelected    warmClaimPhase = "selected"
-	warmFailed      warmClaimPhase = "warm_failed"
-	warmRetired     warmClaimPhase = "warm_retired"
-	warmComplete    warmClaimPhase = "complete"
-	warmClaimFailed warmClaimPhase = "failed"
-	warmSuperseded  warmClaimPhase = "superseded"
+	warmSelected   warmClaimPhase = "selected"
+	warmFailed     warmClaimPhase = "warm_failed"
+	warmRetired    warmClaimPhase = "warm_retired"
+	warmComplete   warmClaimPhase = "complete"
+	claimFailed    warmClaimPhase = "failed"
+	warmSuperseded warmClaimPhase = "superseded"
 )
 
 type WarmClaimState struct {
@@ -262,7 +262,7 @@ func readWarmClaim(ctx context.Context, query *sql.Tx, id string) (WarmClaimStep
 		return step, fmt.Errorf("warm claim checksum changed")
 	}
 	switch step.State.Phase {
-	case warmSelected, warmFailed, warmRetired, warmComplete, warmClaimFailed, warmSuperseded:
+	case warmSelected, warmFailed, warmRetired, warmComplete, claimFailed, warmSuperseded:
 	default:
 		return step, fmt.Errorf("warm claim phase is unsupported")
 	}

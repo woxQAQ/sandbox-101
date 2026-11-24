@@ -21,7 +21,7 @@ func (p *Plane) ensureResume(ctx context.Context, principal authorization.Princi
 	}
 	switch view.State {
 	case "paused":
-		if err = p.catalog.Unfenced(ctx, id); err != nil {
+		if err = p.catalog.RequireUnfenced(ctx, id); err != nil {
 			return err
 		}
 		settings, err := sandbox.LoadSettings(ctx, p.store.Database, id)

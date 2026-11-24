@@ -89,8 +89,8 @@ type Backend interface {
 	Pause(ctx context.Context, resource Resource) error
 	// Capture writes the paused VM state to the supplied directory.
 	Capture(ctx context.Context, resource Resource, directory string) error
-	// Resume continues guest execution after a pause.
-	Resume(ctx context.Context, resource Resource) error
+	// Unpause continues guest execution after a pause.
+	Unpause(ctx context.Context, resource Resource) error
 	// SetNetworkEnabled sets the host network link state for the identified instance.
 	SetNetworkEnabled(ctx context.Context, resource Resource, enabled bool) error
 	// Remove removes the stopped instance's runtime resources.

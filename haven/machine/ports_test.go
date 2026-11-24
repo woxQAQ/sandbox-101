@@ -116,7 +116,7 @@ func TestMissingCapabilityPortsRetainIntentAndResponsibility(t *testing.T) {
 			return err
 		}},
 		{"provisioning", func() error {
-			return provision.Continue("retained")
+			return provision.Resume("retained")
 		}},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {

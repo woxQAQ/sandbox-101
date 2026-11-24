@@ -36,7 +36,7 @@ func NewTemplateCatalog(database store.DBTX) *TemplateCatalog {
 	}
 }
 
-func (tc *TemplateCatalog) Fresh(ctx context.Context, tenant, id string) (TemplateRecord, error) {
+func (tc *TemplateCatalog) RequireFresh(ctx context.Context, tenant, id string) (TemplateRecord, error) {
 	record, err := tc.Owned(ctx, tenant, id)
 	if err != nil {
 		return record, err
@@ -120,7 +120,7 @@ func (tc *TemplateCatalog) GetTemplate(ctx context.Context, principal authorizat
 	return verified.Public(), nil
 }
 
-func (tc *TemplateCatalog) Templates(ctx context.Context, principal authorization.Principal) ([]types.Template, error) {
+func (tc *TemplateCatalog) List(ctx context.Context, principal authorization.Principal) ([]types.Template, error) {
 	if principal.SandboxID != "" {
 		return nil, fmt.Errorf("%w: tenant access required", errs.ErrConflict)
 	}
@@ -150,7 +150,7 @@ func (s *Supply) AdmitTemplate(ctx context.Context, principal authorization.Prin
 	unlock := s.tenantIdempotencyLocks.Lock(principal.TenantID, key)
 	defer unlock()
 	mac := s.commands.CommandMAC(principal, command)
-	if accepted, found, err := s.existing(ctx, principal, key, mac); found || err != nil {
+	if accepted, found, err := s.replayExisting(ctx, principal, key, mac); found || err != nil {
 		return accepted, err
 	}
 	spec := *command.Template
@@ -195,7 +195,7 @@ func (s *Supply) AdmitTemplate(ctx context.Context, principal authorization.Prin
 	}
 	var source *machine.SnapshotSource
 	if spec.SnapshotID != "" {
-		captured, err := s.proofs.Snapshots().LoadSnapshotSource(ctx, s.store.Database, spec.TenantID, spec.SnapshotID)
+		captured, err := s.proofs.Snapshots().LoadForRestore(ctx, s.store.Database, spec.TenantID, spec.SnapshotID)
 		if errors.Is(err, sql.ErrNoRows) {
 			return empty, errs.ErrNotFound
 		}
@@ -394,7 +394,7 @@ func (s *Supply) publishTemplate(ctx context.Context, tx *sql.Tx, step SupplySte
 	desired.State = "ready"
 	desired.SnapshotID = snapshot
 	if snapshot != "" {
-		source, err := s.proofs.Snapshots().SnapshotPublication(ctx, tx, desired.TenantID, snapshot)
+		source, err := s.proofs.Snapshots().LoadForDelete(ctx, tx, desired.TenantID, snapshot)
 		if err != nil {
 			return operation.Result{}, err
 		}

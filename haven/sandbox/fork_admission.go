@@ -51,7 +51,7 @@ func (f *Forks) AdmitFork(ctx context.Context, principal authorization.Principal
 		return empty, err
 	}
 	mac := f.identity.CommandMAC(principal, command)
-	if acceptedOperation, found, err := f.existing(ctx, principal, key, operation.CommandCredentials{
+	if acceptedOperation, found, err := f.replayExisting(ctx, principal, key, operation.CommandCredentials{
 		MAC:     mac,
 		Secrets: secrets,
 	}); found || err != nil {
@@ -79,7 +79,7 @@ func (f *Forks) AdmitFork(ctx context.Context, principal authorization.Principal
 		if err != nil {
 			return empty, err
 		}
-		source, err := f.history.LoadSnapshotSource(ctx, f.store.Database, checkpoint.TenantID, checkpoint.SnapshotID)
+		source, err := f.proofs.LoadForRestore(ctx, f.store.Database, checkpoint.TenantID, checkpoint.SnapshotID)
 		if err != nil {
 			return empty, err
 		}
@@ -106,7 +106,7 @@ func (f *Forks) AdmitFork(ctx context.Context, principal authorization.Principal
 		if err != nil {
 			return empty, err
 		}
-		if err = f.catalog.Unfenced(ctx, sandbox.ID); err != nil {
+		if err = f.catalog.RequireUnfenced(ctx, sandbox.ID); err != nil {
 			return empty, err
 		}
 		input.SourceSandbox = &sandbox
@@ -115,7 +115,7 @@ func (f *Forks) AdmitFork(ctx context.Context, principal authorization.Principal
 			command.Policy = settings.Policy
 		}
 		if sandbox.State == "paused" {
-			source, err := f.history.LoadSnapshotSource(ctx, f.store.Database, sandbox.TenantID, sandbox.SnapshotID)
+			source, err := f.proofs.LoadForRestore(ctx, f.store.Database, sandbox.TenantID, sandbox.SnapshotID)
 			if err != nil {
 				return empty, err
 			}
@@ -130,7 +130,7 @@ func (f *Forks) AdmitFork(ctx context.Context, principal authorization.Principal
 			if err != nil {
 				return empty, err
 			}
-			source, err := f.catalog.ResourceForData(ctx, public)
+			source, err := f.catalog.ReadyInstanceForData(ctx, public)
 			if err != nil {
 				return empty, err
 			}
@@ -190,7 +190,7 @@ func (f *Forks) AdmitFork(ctx context.Context, principal authorization.Principal
 	}
 	link := &forkAdmission{
 		gate:     f.gate,
-		history:  f.history,
+		proofs:   f.proofs,
 		capacity: f.opts.Capacity,
 		Parent:   parent,
 		Input:    input,
@@ -281,7 +281,7 @@ func (admission *forkAdmission) admitIntent(ctx context.Context, tx *sql.Tx) err
 		}
 	}
 	if input.Snapshot != nil {
-		current, err := admission.history.LoadSnapshotSource(ctx, tx, input.OwnerTenantID, input.Snapshot.Snapshot.ID)
+		current, err := admission.proofs.LoadForRestore(ctx, tx, input.OwnerTenantID, input.Snapshot.Snapshot.ID)
 		if err != nil {
 			return err
 		}

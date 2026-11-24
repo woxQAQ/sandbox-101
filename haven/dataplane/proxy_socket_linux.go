@@ -25,7 +25,7 @@ func (ps *ProxySockets) proxyResource(ctx context.Context, binding egress.Bindin
 	if sandbox.TenantID != binding.TenantID || sandbox.VMID == "" {
 		return loom.Resource{}, fmt.Errorf("%w: proxy binding ownership changed", errs.ErrConflict)
 	}
-	source, err := ps.catalog.ResourceForData(ctx, sandbox)
+	source, err := ps.catalog.ReadyInstanceForData(ctx, sandbox)
 	if err != nil {
 		return loom.Resource{}, err
 	}

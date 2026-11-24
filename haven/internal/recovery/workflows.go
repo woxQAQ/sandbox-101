@@ -23,7 +23,7 @@ func validateWorkflowProof(ctx context.Context, database store.DBTX, origin stor
 	case item.Key == "resource":
 		step, lookup := machine.LoadResourceStep(ctx, database, item.OperationID)
 		proofErr = lookup
-		if proofErr == nil && !origin.Reviewed {
+		if proofErr == nil && !origin.ManualRecovery {
 			proofErr = machine.ValidateResourceStep(origin.Directory, step)
 		}
 	case item.Key == "capture":

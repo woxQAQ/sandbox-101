@@ -592,7 +592,7 @@ func (backend *transportRuntime) Pause(context.Context, loom.Resource) error {
 	return errors.New("transport fixture does not implement capture")
 }
 
-func (backend *transportRuntime) Resume(context.Context, loom.Resource) error {
+func (backend *transportRuntime) Unpause(context.Context, loom.Resource) error {
 	return errors.New("transport fixture does not implement restore")
 }
 

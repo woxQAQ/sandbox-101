@@ -65,15 +65,15 @@ type storeHead struct {
 
 // State owns the writer lock, database, node key and durable HEAD.
 type State struct {
-	validation Validation
-	reviewed   bool
-	headMu     sync.Mutex
-	db         *Database
-	lock       *os.File
-	directory  string
-	key        []byte
-	identity   Identity
-	ready      bool
+	validation     Validation
+	manualRecovery bool
+	headMu         sync.Mutex
+	db             *Database
+	lock           *os.File
+	directory      string
+	key            []byte
+	identity       Identity
+	ready          bool
 }
 
 // Open owns one writer lock and one database. It performs no dispatch,
@@ -155,7 +155,7 @@ func Open(directory string, initialize bool, validation Validation) (*State, err
 			if review.Format != 1 || review.Backup.Store != state.identity || review.Backup.Format != 1 {
 				return nil, fmt.Errorf("%w: recovery review identity inconsistent", errStoreRecovery)
 			}
-			state.reviewed = true
+			state.manualRecovery = true
 		} else if !os.IsNotExist(err) {
 			return nil, err
 		}
@@ -222,8 +222,8 @@ func Open(directory string, initialize bool, validation Validation) (*State, err
 		}
 		if err == nil {
 			err = state.validation.Workflows(context.Background(), reader, Origin{
-				Directory: state.directory,
-				Reviewed:  state.reviewed,
+				Directory:      state.directory,
+				ManualRecovery: state.manualRecovery,
 			})
 		}
 		err = errors.Join(err, closeProbe())

@@ -144,7 +144,7 @@ func newImageFixture(t *testing.T) *imageFixture {
 	state := testfixture.OpenState(t)
 	lifetime := execution.NewLifetime(t.Context())
 	workers := execution.NewWorkers(lifetime)
-	gate := execution.NewAdmissionGate(new(sync.Mutex), lifetime, state.Reviewed())
+	gate := execution.NewAdmissionGate(new(sync.Mutex), lifetime, state.ManualRecovery())
 	fixture := &imageFixture{
 		State: state,
 		Images: image.NewImages(state, image.ImageDependencies{

@@ -164,6 +164,41 @@ func TestHavenSnapshotShutdownResumesSource(t *testing.T) {
 	testutil.CapturePublished(t, resumed, step, false)
 }
 
+func TestHavenSnapshotIdentitySurvivesReopen(t *testing.T) {
+	testutil.ParallelLifecycle(t)
+	ctx := context.Background()
+	service, backend := testapp.ColdService(t, nil)
+	accepted, request := testfixture.CaptureReady(t, service, "capture-replay")
+	step := testutil.AwaitCapture(t, service, accepted.ID)
+	testutil.CapturePublished(t, service, step, true)
+
+	service = testapp.ReopenCloneService(t, service, backend)
+	db := service.State.Database()
+	var requestAction, stepAction string
+	if err := db.QueryRowContext(ctx, `SELECT o.action, s.action FROM operations o
+		JOIN operation_steps s ON s.operation_id = o.id
+		WHERE o.id = ? AND s.step_key = 'capture'`, accepted.ID).Scan(&requestAction, &stepAction); err != nil {
+		t.Fatal(err)
+	}
+	if requestAction != "snapshot" || stepAction != "snapshot" {
+		t.Fatalf("persisted capture identity changed: request=%q step=%q", requestAction, stepAction)
+	}
+	replay, err := service.Captures.AdmitCapture(ctx, request)
+	if err != nil || replay.ID != accepted.ID || replay.Status != "succeeded" || backend.Count("capture") != 1 {
+		t.Fatalf("capture replay returned %+v, err=%v, capture calls=%d", replay, err, backend.Count("capture"))
+	}
+	proofs := machine.NewSnapshotProofs(service.State.Directory(), backend)
+	snapshotID := accepted.Result.SnapshotID
+	restore, err := proofs.LoadForRestore(ctx, db, request.TenantID, snapshotID)
+	if err != nil || restore.CaptureOperation != accepted.ID {
+		t.Fatalf("restore proof has capture %q, err=%v", restore.CaptureOperation, err)
+	}
+	deletion, err := proofs.LoadForDelete(ctx, db, request.TenantID, snapshotID)
+	if err != nil || deletion.CaptureOperation != accepted.ID {
+		t.Fatalf("deletion proof has capture %q, err=%v", deletion.CaptureOperation, err)
+	}
+}
+
 func TestHavenSnapshotOwnerIsPermanent(t *testing.T) {
 	testutil.ParallelLifecycle(t)
 	service, _ := testapp.ColdService(t, nil)

@@ -39,10 +39,10 @@ type SnapshotDeletionDependencies struct {
 func NewSnapshotDeletion(state *store.State, dependencies SnapshotDeletionDependencies, fault func(string) error) *SnapshotDeletion {
 	return &SnapshotDeletion{
 		store: store.Workflow{
-			Database:   state.Database(),
-			Directory:  state.Directory(),
-			Reviewed:   state.Reviewed(),
-			Checkpoint: state.Checkpoint,
+			Database:       state.Database(),
+			Directory:      state.Directory(),
+			ManualRecovery: state.ManualRecovery(),
+			Checkpoint:     state.Checkpoint,
 		},
 		proofs:       dependencies.Proofs,
 		usage:        dependencies.Usage,
@@ -62,7 +62,7 @@ func (sd *SnapshotDeletion) fault(point string) error {
 }
 
 func (sd *SnapshotDeletion) dispatch(id string) {
-	if sd.store.Reviewed {
+	if sd.store.ManualRecovery {
 		return
 	}
 	sd.workers.Start(id, func() error {
@@ -84,8 +84,8 @@ func (sd *SnapshotDeletion) Resume(id string) (bool, error) {
 		)
 	}
 
-	if sd.store.Reviewed {
-		return false, fmt.Errorf("%w: reviewed rollback cannot resume snapshot deletion", errs.ErrManualRecovery)
+	if sd.store.ManualRecovery {
+		return false, fmt.Errorf("%w: manual recovery mode cannot resume snapshot deletion", errs.ErrManualRecovery)
 	}
 	step, err := LoadSnapshotDelete(sd.ctx, sd.store.Database, id)
 	if errors.Is(err, sql.ErrNoRows) {

@@ -57,7 +57,7 @@ stateDiagram-v2
 
 pause 先阻断接纳、撤销数据/出网，capture 完整 sleep snapshot，再删除原 VM，最后提交 paused。capture 失败保源，不降级为丢状态删除。paused release 不启动 VM。
 
-dataplane Ready 在 sandbox 级接纳互斥下合并透明 resume；clone/激活后保留 sandbox identity、machine-id、进程/会话及 guest ledger，应用最新 settings/policy。running 发布同事务交接旧 sleep holder 给独立 cleanup；原 backing 费用继续存在。失败保留 sleep，新 intent 不修改旧失败结果。
+dataplane AdmitData 在 sandbox 级接纳互斥下合并透明 resume；clone/激活后保留 sandbox identity、machine-id、进程/会话及 guest ledger，应用最新 settings/policy。running 发布同事务交接旧 sleep holder 给独立 cleanup；原 backing 费用继续存在。失败保留 sleep，新 intent 不修改旧失败结果。
 
 checkpoint 在 running 源捕获新 SID，paused 源绑定原完整 sleep 而不唤醒。fork 接受 running/paused sandbox 或 checkpoint、count 1–32；running 源只捕获一次。整批 branch IDs、births、slot/storage/host peak 先冻结，并在一个 allocation 事务中承接责任后才执行。默认继承 source policy，不继承环境；分支通过 Admin 重置身份/env/ledger。失败 batch 沿原 branch 与 cleanup links 精确补偿，不凭当前对象推断未 dispatch。
 

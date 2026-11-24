@@ -27,7 +27,7 @@ sequenceDiagram
 
 `WorkerState.Active` 表示当前 runner 在途；`Completed` 区分“从未执行”与“已执行且 Err 为 nil”；`Err` 是最后一次返回的诊断。在新一次 runner 活跃期间，先前的 Completed/Err 仍可见，调用方必须同时检查 Active。这些字段不替代持久 operation 终态、授权或资源证明。公开终态与 worker 完成是两道条件，等待服务不能因为数据库已经提交成功就提前越过仍在收尾的 runner。
 
-`Workers.Context` 仅返回同一 Lifetime 的运行 context；业务服务不另建取消源。`AdmissionGate` 借用原登记 mutex、Closing 读取能力和不可变 reviewed 状态，在原短互斥下检查能否接纳。业务服务另外持有保护持久状态变更的 store 写锁。Images、VMProvisioning、Lifecycle、Supply、Forks 等接纳使用同一屏障。
+`Workers.Context` 仅返回同一 Lifetime 的运行 context；业务服务不另建取消源。`AdmissionGate` 借用原登记 mutex、Closing 读取能力和不可变 manual recovery 状态，在原短互斥下检查能否接纳。业务服务另外持有保护持久状态变更的 store 写锁。Images、ResourceCoordinator、Lifecycle、Supply、Forks 等接纳使用同一屏障。
 
 ## 锁的归属
 

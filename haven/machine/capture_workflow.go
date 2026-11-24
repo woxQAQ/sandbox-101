@@ -160,7 +160,7 @@ func (c *Captures) resumeCapture(step *CaptureStep) error {
 		return fmt.Errorf("capture source exit requires explicit recovery")
 	}
 	if observation.Paused {
-		if err = c.backend.Resume(ctx, r); err != nil {
+		if err = c.backend.Unpause(ctx, r); err != nil {
 			return err
 		}
 		observation, err = c.backend.Inspect(ctx, r)

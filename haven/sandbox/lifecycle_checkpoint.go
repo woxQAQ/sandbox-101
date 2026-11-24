@@ -131,7 +131,7 @@ func (l *Lifecycle) AdmitCheckpointDelete(ctx context.Context, principal authori
 	unlock := l.tenantIdempotencyLocks.Lock(principal.TenantID, key)
 	defer unlock()
 	mac := l.identity.CommandMAC(principal, command)
-	if cached, found, err := l.existing(ctx, principal, key, operation.CommandCredentials{
+	if cached, found, err := l.replayExisting(ctx, principal, key, operation.CommandCredentials{
 		MAC: mac,
 	}); found || err != nil {
 		return cached, err
@@ -159,7 +159,7 @@ func (l *Lifecycle) AdmitCheckpointDelete(ctx context.Context, principal authori
 	if !reflect.DeepEqual(current, checkpoint) {
 		return empty, fmt.Errorf("%w: checkpoint binding changed", errs.ErrConflict)
 	}
-	publication, err := l.proofs.Snapshots().SnapshotPublication(ctx, tx, checkpoint.TenantID, checkpoint.SnapshotID)
+	publication, err := l.proofs.Snapshots().LoadForDelete(ctx, tx, checkpoint.TenantID, checkpoint.SnapshotID)
 	if err != nil {
 		return empty, err
 	}
@@ -296,7 +296,7 @@ func (l *Lifecycle) admitPausedCheckpoint(ctx context.Context, parent operation.
 		return empty, err
 	}
 	input.PauseOperation = proof
-	snapshot, err := l.proofs.Snapshots().LoadSnapshotSource(ctx, tx, input.OwnerTenantID, current.SnapshotID)
+	snapshot, err := l.proofs.Snapshots().LoadForRestore(ctx, tx, input.OwnerTenantID, current.SnapshotID)
 	if err != nil {
 		return empty, err
 	}

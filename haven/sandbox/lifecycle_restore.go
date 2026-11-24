@@ -16,12 +16,12 @@ import (
 	"github.com/woxQAQ/haven/quota"
 )
 
-func (p *Provisioning) AdmitRestore(ctx context.Context, request machine.RestoreRequest) (operation.State, error) {
+func (p *ResourceCoordinator) AdmitRestore(ctx context.Context, request machine.RestoreRequest) (operation.State, error) {
 	return p.AdmitRestoreWithParent(ctx, request, nil)
 }
 
-func (p *Provisioning) AdmitRestoreWithParent(ctx context.Context, request machine.RestoreRequest, parent machine.ResourceParent) (operation.State, error) {
-	link, _ := parent.(*LifecycleAdmission)
+func (p *ResourceCoordinator) AdmitRestoreWithParent(ctx context.Context, request machine.RestoreRequest, parent machine.ResourceParent) (operation.State, error) {
+	lifecycle, _ := parent.(*LifecycleAdmission)
 	var empty operation.State
 	if request.TenantID == "" || request.SandboxID == "" || request.Key == "" || len(request.Key) > 256 || !loom.ValidResourceID(request.SnapshotID, "snap-") || !loom.ValidResourceID(request.ExpectedInstance, "run-") || !loom.ValidResourceID(request.StopOperationID, "op-") {
 		return empty, fmt.Errorf("%w: restore requires scoped snapshot, stopped instance, stop proof and key", errs.ErrInvalid)
@@ -36,7 +36,7 @@ func (p *Provisioning) AdmitRestoreWithParent(ctx context.Context, request machi
 		}
 		return cached, err
 	}
-	source, err := p.proofs.Snapshots().LoadSnapshotSource(ctx, p.store.Database, request.TenantID, request.SnapshotID)
+	source, err := p.proofs.Snapshots().LoadForRestore(ctx, p.store.Database, request.TenantID, request.SnapshotID)
 	if err != nil {
 		return empty, err
 	}
@@ -56,7 +56,7 @@ func (p *Provisioning) AdmitRestoreWithParent(ctx context.Context, request machi
 	}
 	p.storeWriteMu.Lock()
 	defer p.storeWriteMu.Unlock()
-	closing := p.lifetime.Closing() || p.store.Reviewed
+	closing := p.lifetime.Closing() || p.store.ManualRecovery
 	if closing {
 		return empty, fmt.Errorf("haven is closing")
 	}
@@ -83,10 +83,10 @@ func (p *Provisioning) AdmitRestoreWithParent(ctx context.Context, request machi
 	if !reflect.DeepEqual(currentImage, manifest) {
 		return empty, fmt.Errorf("%w: image publication changed during preflight", errs.ErrConflict)
 	}
-	if link != nil && (link.Input.Rollback == nil || !reflect.DeepEqual(source, link.Input.Rollback.Source)) {
+	if lifecycle != nil && (lifecycle.Input.Rollback == nil || !reflect.DeepEqual(source, lifecycle.Input.Rollback.Source)) {
 		return empty, fmt.Errorf("%w: rollback frozen restore source changed", errs.ErrConflict)
 	}
-	currentSnapshot, err := p.proofs.Snapshots().LoadSnapshotSource(ctx, tx, request.TenantID, request.SnapshotID)
+	currentSnapshot, err := p.proofs.Snapshots().LoadForRestore(ctx, tx, request.TenantID, request.SnapshotID)
 	if err != nil {
 		return empty, err
 	}
@@ -100,7 +100,7 @@ func (p *Provisioning) AdmitRestoreWithParent(ctx context.Context, request machi
 	if err = machine.AllocationCleanupFence(ctx, tx, destination.VMID, parent); err != nil {
 		return empty, err
 	}
-	if (destination.State != "provisioning" && (link == nil || link.Input.Command.Action != "rollback" || destination.State != "running")) || destination.Instance != request.ExpectedInstance {
+	if (destination.State != "provisioning" && (lifecycle == nil || lifecycle.Input.Command.Action != "rollback" || destination.State != "running")) || destination.Instance != request.ExpectedInstance {
 		return empty, fmt.Errorf("restore requires original undelivered stopped sandbox")
 	}
 	prior, err := machine.LoadResourceStep(ctx, tx, destination.SourceOperation)
