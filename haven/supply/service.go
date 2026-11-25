@@ -60,7 +60,7 @@ type SupplyDependencies struct {
 	Provisioning           BareProvisioner
 	Ownership              machine.SandboxOwnershipReader
 	Captures               *machine.Captures
-	Deletion               *machine.Deletion
+	VMReclamation          *machine.VMReclamation
 	DirectPolicies         *machine.DirectPolicies
 	ChildOperations        *machine.ChildOperations
 }
@@ -82,7 +82,7 @@ type Supply struct {
 	provisioning           BareProvisioner
 	ownership              machine.SandboxOwnershipReader
 	captures               *machine.Captures
-	deletion               *machine.Deletion
+	vmReclamation          *machine.VMReclamation
 	directPolicies         *machine.DirectPolicies
 	childOperations        *machine.ChildOperations
 	opts                   SupplyOptions
@@ -110,7 +110,7 @@ func NewSupply(state *store.State, dependencies SupplyDependencies, options Supp
 		provisioning:           dependencies.Provisioning,
 		ownership:              dependencies.Ownership,
 		captures:               dependencies.Captures,
-		deletion:               dependencies.Deletion,
+		vmReclamation:          dependencies.VMReclamation,
 		directPolicies:         dependencies.DirectPolicies,
 		childOperations:        dependencies.ChildOperations,
 		opts:                   options,
@@ -183,7 +183,7 @@ func (s *Supply) runResource(childOp machine.ChildOperation) error {
 	case "capture":
 		handled, err = s.captures.Resume(childOp.ID)
 	case "release":
-		handled, err = s.deletion.ResumeRelease(childOp.ID)
+		handled, err = s.vmReclamation.ResumeRelease(childOp.ID)
 	default:
 		return fmt.Errorf("unsupported supply resource kind %q", childOp.Kind)
 	}

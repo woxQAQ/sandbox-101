@@ -26,7 +26,7 @@ func TestHavenDiscardDoesNotMutateDevicesOnUnknownInspection(t *testing.T) {
 	backend.InspectError = errors.New("fixture unknown sibling")
 	backend.Mu.Unlock()
 	networks := backend.Count("network")
-	discard, err := service.Deletion.AdmitDiscard(context.Background(), discardRequest(source))
+	discard, err := service.VMReclamation.AdmitDiscard(context.Background(), discardRequest(source))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -62,7 +62,7 @@ func TestHavenDiscardRetainsUnprovedRestoreDirectory(t *testing.T) {
 	if source.Status != "failed" || source.State.Materials != nil {
 		t.Fatal("fixture unexpectedly established restore boundary", source.State)
 	}
-	discard, err := service.Deletion.AdmitDiscard(context.Background(), discardRequest(source))
+	discard, err := service.VMReclamation.AdmitDiscard(context.Background(), discardRequest(source))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,7 +105,7 @@ func TestHavenDiscardFailedCandidate(t *testing.T) {
 				t.Fatal(err)
 			}
 			request := discardRequest(source)
-			accepted, err := service.Deletion.AdmitDiscard(context.Background(), request)
+			accepted, err := service.VMReclamation.AdmitDiscard(context.Background(), request)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -115,7 +115,7 @@ func TestHavenDiscardFailedCandidate(t *testing.T) {
 				Original: operation.Encode(original),
 			})
 			service = testapp.ReopenCloneService(t, service, backend)
-			cached, err := service.Deletion.AdmitDiscard(context.Background(), request)
+			cached, err := service.VMReclamation.AdmitDiscard(context.Background(), request)
 			if err != nil || cached.ID != accepted.ID || cached.Status != "succeeded" {
 				t.Fatal("completed discard did not replay original result", err)
 			}
@@ -156,7 +156,7 @@ func TestHavenDiscardCrashRecovery(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			accepted, err := service.Deletion.AdmitDiscard(context.Background(), discardRequest(source))
+			accepted, err := service.VMReclamation.AdmitDiscard(context.Background(), discardRequest(source))
 			if err != nil && !errors.Is(err, errs.ErrInterrupted) {
 				t.Fatal(err)
 			}
@@ -207,7 +207,7 @@ func TestHavenDiscardAtomicRetirement(t *testing.T) {
 				if _, err = service.State.Database().Exec(statement); err != nil {
 					t.Fatal(err)
 				}
-				accepted, err := service.Deletion.AdmitDiscard(context.Background(), discardRequest(source))
+				accepted, err := service.VMReclamation.AdmitDiscard(context.Background(), discardRequest(source))
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -250,7 +250,7 @@ func TestHavenDiscardPreservesUnknownOrReplacedObjects(t *testing.T) {
 				}
 				return nil
 			})
-			accepted, err := service.Deletion.AdmitDiscard(context.Background(), discardRequest(source))
+			accepted, err := service.VMReclamation.AdmitDiscard(context.Background(), discardRequest(source))
 			if err != nil && !errors.Is(err, errs.ErrInterrupted) {
 				t.Fatal(err)
 			}

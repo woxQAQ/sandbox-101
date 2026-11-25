@@ -76,26 +76,26 @@ func LoadDiscard(ctx context.Context, query store.DBTX, operationID string) (Dis
 
 // AdmitDiscard is an explicit sandbox-scoped cleanup of one fixed failed intent.
 // It never upgrades that failure to a successful generation or invents a witness.
-func (d *Deletion) AdmitDiscard(ctx context.Context, request DiscardRequest) (operation.State, error) {
-	if d.
+func (vr *VMReclamation) AdmitDiscard(ctx context.Context, request DiscardRequest) (operation.State, error) {
+	if vr.
 		ownership ==
-		nil || d.
+		nil || vr.
 		handoff ==
-		nil || d.usage == nil {
-		return operation.State{}, fmt.Errorf("%w: required Deletion capability port unavailable",
+		nil || vr.usage == nil {
+		return operation.State{}, fmt.Errorf("%w: required VMReclamation capability port unavailable",
 			errs.ErrManualRecovery)
 	}
 
-	return d.AdmitDiscardForParent(ctx, request, nil)
+	return vr.AdmitDiscardForParent(ctx, request, nil)
 }
 
-func (d *Deletion) AdmitDiscardForParent(ctx context.Context, request DiscardRequest, parent ResourceParent) (operation.State, error) {
-	if d.
+func (vr *VMReclamation) AdmitDiscardForParent(ctx context.Context, request DiscardRequest, parent ResourceParent) (operation.State, error) {
+	if vr.
 		ownership ==
-		nil || d.
+		nil || vr.
 		handoff ==
-		nil || d.usage == nil {
-		return operation.State{}, fmt.Errorf("%w: required Deletion capability port unavailable",
+		nil || vr.usage == nil {
+		return operation.State{}, fmt.Errorf("%w: required VMReclamation capability port unavailable",
 			errs.ErrManualRecovery)
 	}
 
@@ -104,13 +104,13 @@ func (d *Deletion) AdmitDiscardForParent(ctx context.Context, request DiscardReq
 		return empty, fmt.Errorf("%w: discard requires sandbox, failed operation, candidate instance and key", errs.ErrInvalid)
 	}
 	frozen := request.operationRequest()
-	d.storeWriteMu.Lock()
-	defer d.storeWriteMu.Unlock()
-	closing := d.lifetime.Closing() || d.store.ManualRecovery
+	vr.storeWriteMu.Lock()
+	defer vr.storeWriteMu.Unlock()
+	closing := vr.lifetime.Closing() || vr.store.ManualRecovery
 	if closing {
 		return empty, fmt.Errorf("%w: Haven is closing", errs.ErrConflict)
 	}
-	tx, err := d.store.Database.BeginTx(ctx, nil)
+	tx, err := vr.store.Database.BeginTx(ctx, nil)
 	if err != nil {
 		return empty, err
 	}
@@ -123,11 +123,11 @@ func (d *Deletion) AdmitDiscardForParent(ctx context.Context, request DiscardReq
 		ID:   request.TenantID,
 	}, request.Key, frozen); found || err != nil {
 		if found && err == nil && !operation.IsTerminal(cached.Status) {
-			d.dispatch(cached.ID)
+			vr.dispatch(cached.ID)
 		}
 		return cached, err
 	}
-	record, err := d.ownership.ReadSandbox(ctx, tx, request.SandboxID, request.TenantID)
+	record, err := vr.ownership.ReadSandbox(ctx, tx, request.SandboxID, request.TenantID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return empty, fmt.Errorf("%w: sandbox not found", errs.ErrNotFound)
 	}
@@ -159,10 +159,10 @@ func (d *Deletion) AdmitDiscardForParent(ctx context.Context, request DiscardReq
 		Source:          source,
 		CurrentInstance: current,
 	}
-	if _, err = d.discardSource(ctx, tx, input); err != nil {
+	if _, err = vr.discardSource(ctx, tx, input); err != nil {
 		return empty, err
 	}
-	if _, err = d.proofs.GenerationHistory(ctx, tx, source); err != nil {
+	if _, err = vr.proofs.GenerationHistory(ctx, tx, source); err != nil {
 		return empty, err
 	}
 	accepted := operation.State{
@@ -238,7 +238,7 @@ func (d *Deletion) AdmitDiscardForParent(ctx context.Context, request DiscardReq
 	})); err != nil {
 		return empty, err
 	}
-	if err = d.handoff.TerminateSandbox(ctx, tx, SandboxTermination{
+	if err = vr.handoff.TerminateSandbox(ctx, tx, SandboxTermination{
 		Sandbox:     record,
 		OperationID: accepted.ID,
 		TenantID:    request.TenantID,
@@ -299,29 +299,29 @@ func (d *Deletion) AdmitDiscardForParent(ctx context.Context, request DiscardReq
 	if err != nil {
 		return empty, err
 	}
-	if _, err = d.discardProof(ctx, tx, step); err != nil {
+	if _, err = vr.discardProof(ctx, tx, step); err != nil {
 		return empty, fmt.Errorf("discard handoff: %w", err)
 	}
-	if err = d.fault("discard_admission_before_commit"); err != nil {
+	if err = vr.fault("discard_admission_before_commit"); err != nil {
 		return empty, err
 	}
 	if err = tx.Commit(); err != nil {
 		return empty, err
 	}
-	if err = d.store.Checkpoint(); err != nil {
+	if err = vr.store.Checkpoint(); err != nil {
 		return accepted, err
 	}
-	if err = d.fault("discard_admitted"); err != nil {
+	if err = vr.fault("discard_admitted"); err != nil {
 		return accepted, err
 	}
-	d.dispatch(accepted.ID)
+	vr.dispatch(accepted.ID)
 	return accepted, nil
 }
 
-func (d *Deletion) discardSource(ctx context.Context, tx *sql.Tx, input DiscardInput) (VMRecord, error) {
+func (vr *VMReclamation) discardSource(ctx context.Context, tx *sql.Tx, input DiscardInput) (VMRecord, error) {
 	var currentMachine VMRecord
 	source, request := input.Source, input.Request
-	if err := d.validateStep(source); err != nil {
+	if err := vr.validateStep(source); err != nil {
 		return currentMachine, err
 	}
 	if (source.Action != "cold_start" && source.Action != "clone" && source.Action != "restore") || source.Status != "failed" || source.State.Witness != "" || (source.Input.Restore != nil && !source.State.RestoreBlocked) || source.OperationID != request.FailedOperationID || source.Input.SandboxID != request.SandboxID || source.Input.TenantID != request.TenantID || source.Input.Resource.Instance != request.ExpectedInstance || (input.CurrentInstance != "" && !ExpectedCurrentInstance(source, input.CurrentInstance)) {
@@ -335,7 +335,7 @@ func (d *Deletion) discardSource(ctx context.Context, tx *sql.Tx, input DiscardI
 		return currentMachine, fmt.Errorf("discard failed history changed")
 	}
 	if source.Input.FailureSlotDestination != nil {
-		parent, err := d.ownership.VerifyResumeDestination(d.ctx, tx, source.Input.FailureSlotDestination)
+		parent, err := vr.ownership.VerifyResumeDestination(vr.ctx, tx, source.Input.FailureSlotDestination)
 		if err != nil {
 			return currentMachine, err
 		}
@@ -392,15 +392,15 @@ func (d *Deletion) discardSource(ctx context.Context, tx *sql.Tx, input DiscardI
 		return currentMachine, err
 	}
 	if source.Input.Restore != nil {
-		if err = d.proofs.Snapshots().RestoreRelations(ctx, tx, source); err != nil {
+		if err = vr.proofs.Snapshots().RestoreRelations(ctx, tx, source); err != nil {
 			return currentMachine, err
 		}
 	}
 	return currentMachine, nil
 }
 
-func (d *Deletion) discardProof(ctx context.Context, tx *sql.Tx, step DiscardStep) (VMRecord, error) {
-	currentMachine, err := d.discardSource(ctx, tx, step.Input)
+func (vr *VMReclamation) discardProof(ctx context.Context, tx *sql.Tx, step DiscardStep) (VMRecord, error) {
+	currentMachine, err := vr.discardSource(ctx, tx, step.Input)
 	if err != nil {
 		return currentMachine, err
 	}
@@ -413,7 +413,7 @@ func (d *Deletion) discardProof(ctx context.Context, tx *sql.Tx, step DiscardSte
 	if !current.Owned || current.Instance != input.CurrentInstance || current.Owner != step.OperationID || !currentMachine.Deleting || !reflect.DeepEqual(currentMachine.Resource, source.Input.Resource) || currentMachine.AgentReady || currentMachine.Verified && current.State != "stopped" {
 		return currentMachine, fmt.Errorf("discard lost current VM ownership")
 	}
-	record, err := d.ownership.ReadSandbox(ctx, tx, input.Request.SandboxID, input.Request.TenantID)
+	record, err := vr.ownership.ReadSandbox(ctx, tx, input.Request.SandboxID, input.Request.TenantID)
 	if err != nil {
 		return currentMachine, err
 	}
@@ -454,7 +454,7 @@ func (d *Deletion) discardProof(ctx context.Context, tx *sql.Tx, step DiscardSte
 	}
 	shape := source.Input.Resource.Config.Shape
 	vmBytes := source.Input.RuntimeBytes
-	generations, err := d.proofs.CleanupGenerations(ctx, tx, source, quota.Holder{
+	generations, err := vr.proofs.CleanupGenerations(ctx, tx, source, quota.Holder{
 		Kind: "cleanup",
 		ID:   step.OperationID + ":discard",
 	})
@@ -561,7 +561,7 @@ func (d *Deletion) discardProof(ctx context.Context, tx *sql.Tx, step DiscardSte
 			return currentMachine, fmt.Errorf("discard responsibility proof incomplete: %v", err)
 		}
 	}
-	warm, err := d.usage.VMUsers(ctx, tx, source.Candidate)
+	warm, err := vr.usage.VMUsers(ctx, tx, source.Candidate)
 	if err != nil || warm != 0 {
 		return currentMachine, fmt.Errorf("discard responsibility proof incomplete: %v", err)
 	}

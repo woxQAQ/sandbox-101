@@ -250,7 +250,7 @@ func TestHavenStepReleaseAtomicRetirement(t *testing.T) {
 				if _, err := service.State.Database().Exec(statement); err != nil {
 					t.Fatal(err)
 				}
-				release, err := service.Deletion.AdmitRelease(context.Background(), machine.ReleaseRequest{
+				release, err := service.VMReclamation.AdmitRelease(context.Background(), machine.ReleaseRequest{
 					TenantID:  "tenant",
 					Key:       "release",
 					SandboxID: claim.Result.SandboxID,
@@ -296,7 +296,7 @@ func TestHavenStepReleaseRetainsForeignReference(t *testing.T) {
 	if step := testutil.AwaitColdWorker(t, service, claim.ID); step.Status != "succeeded" {
 		t.Fatal(step.State)
 	}
-	release, err := service.Deletion.AdmitRelease(context.Background(), machine.ReleaseRequest{
+	release, err := service.VMReclamation.AdmitRelease(context.Background(), machine.ReleaseRequest{
 		TenantID:  "tenant",
 		Key:       "release",
 		SandboxID: claim.Result.SandboxID,

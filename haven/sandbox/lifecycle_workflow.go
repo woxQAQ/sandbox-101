@@ -151,7 +151,7 @@ func (l *Lifecycle) AdmitForParent(ctx context.Context, request LifecycleRequest
 				ExpectedInstance: source.State.Witness,
 			}, admission)
 		} else if source.Status == "failed" {
-			child, err = l.deletion.AdmitDiscardForParent(ctx, machine.DiscardRequest{
+			child, err = l.vmReclamation.AdmitDiscardForParent(ctx, machine.DiscardRequest{
 				TenantID:          sandboxRecord.TenantID,
 				Key:               parent.ID + ":release",
 				SandboxID:         sandboxRecord.ID,
@@ -159,7 +159,7 @@ func (l *Lifecycle) AdmitForParent(ctx context.Context, request LifecycleRequest
 				ExpectedInstance:  source.Input.Resource.Instance,
 			}, admission)
 		} else {
-			child, err = l.deletion.AdmitReleaseForParent(ctx, machine.ReleaseRequest{
+			child, err = l.vmReclamation.AdmitReleaseForParent(ctx, machine.ReleaseRequest{
 				TenantID:  sandboxRecord.TenantID,
 				Key:       parent.ID + ":release",
 				SandboxID: sandboxRecord.ID,

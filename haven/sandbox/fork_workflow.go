@@ -422,7 +422,7 @@ func (f *Forks) retireForkBranches(step ForkStep) error {
 				Index: index,
 			}
 			if source.Status == "failed" {
-				_, err = f.deletion.AdmitDiscardForParent(f.ctx, machine.DiscardRequest{
+				_, err = f.vmReclamation.AdmitDiscardForParent(f.ctx, machine.DiscardRequest{
 					TenantID:          target.TenantID,
 					Key:               step.OperationID + ":discard:" + target.ID,
 					SandboxID:         target.ID,

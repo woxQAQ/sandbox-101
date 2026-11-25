@@ -48,7 +48,7 @@ type ForkDependencies struct {
 	OperationMonitor       *operation.Monitor
 	Provisioning           *ResourceCoordinator
 	Captures               *machine.Captures
-	Deletion               *machine.Deletion
+	VMReclamation          *machine.VMReclamation
 	Lifecycle              *Lifecycle
 	DirectPolicies         *machine.DirectPolicies
 	ChildOperations        *machine.ChildOperations
@@ -73,7 +73,7 @@ type Forks struct {
 	operationMonitor       *operation.Monitor
 	provisioning           *ResourceCoordinator
 	captures               *machine.Captures
-	deletion               *machine.Deletion
+	vmReclamation          *machine.VMReclamation
 	lifecycle              *Lifecycle
 	directPolicies         *machine.DirectPolicies
 	childOperations        *machine.ChildOperations
@@ -103,7 +103,7 @@ func NewForks(state *store.State, dependencies ForkDependencies, options ForkOpt
 		operationMonitor:       dependencies.OperationMonitor,
 		provisioning:           dependencies.Provisioning,
 		captures:               dependencies.Captures,
-		deletion:               dependencies.Deletion,
+		vmReclamation:          dependencies.VMReclamation,
 		lifecycle:              dependencies.Lifecycle,
 		directPolicies:         dependencies.DirectPolicies,
 		childOperations:        dependencies.ChildOperations,
@@ -188,7 +188,7 @@ func (f *Forks) runChildOperation(parent, role string) (machine.ChildOperation, 
 		case "capture":
 			handled, err = f.captures.Resume(childOp.ID)
 		case "discard":
-			handled, err = f.deletion.ResumeDiscard(childOp.ID)
+			handled, err = f.vmReclamation.ResumeDiscard(childOp.ID)
 		case "lifecycle":
 			handled, err = f.lifecycle.Resume(childOp.ID)
 		default:

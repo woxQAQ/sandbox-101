@@ -82,7 +82,7 @@ func TestHavenRestoreSourceDeletionAfterHandoff(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	release, err := service.Deletion.AdmitRelease(ctx, machine.ReleaseRequest{
+	release, err := service.VMReclamation.AdmitRelease(ctx, machine.ReleaseRequest{
 		TenantID:  snapshot.TenantID,
 		Key:       "release-source",
 		SandboxID: capture.Input.Request.SandboxID,

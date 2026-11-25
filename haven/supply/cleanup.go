@@ -35,7 +35,7 @@ type SupplyCleanup struct {
 	proofs               machine.ResourceProofs
 	stops                *machine.Stops
 	captures             *machine.CaptureDiscard
-	deletion             *machine.Deletion
+	vmReclamation        *machine.VMReclamation
 	ownership            CleanupOwnershipReader
 	faultPoint           func(string) error
 }
@@ -49,7 +49,7 @@ type SupplyCleanupDependencies struct {
 	Proofs               machine.ResourceProofs
 	Stops                *machine.Stops
 	Captures             *machine.CaptureDiscard
-	Deletion             *machine.Deletion
+	VMReclamation        *machine.VMReclamation
 	Ownership            CleanupOwnershipReader
 }
 
@@ -71,7 +71,7 @@ func NewSupplyCleanup(state *store.State, dependencies SupplyCleanupDependencies
 		proofs:               dependencies.Proofs,
 		stops:                dependencies.Stops,
 		captures:             dependencies.Captures,
-		deletion:             dependencies.Deletion,
+		vmReclamation:        dependencies.VMReclamation,
 		ownership:            dependencies.Ownership,
 		faultPoint:           fault,
 	}
@@ -390,9 +390,9 @@ func (sc *SupplyCleanup) resumeChild(childOp machine.ChildOperation) error {
 	case "capture_discard":
 		handled, err = sc.captures.Resume(childOp.ID)
 	case "release":
-		handled, err = sc.deletion.ResumeRelease(childOp.ID)
+		handled, err = sc.vmReclamation.ResumeRelease(childOp.ID)
 	case "discard":
-		handled, err = sc.deletion.ResumeDiscard(childOp.ID)
+		handled, err = sc.vmReclamation.ResumeDiscard(childOp.ID)
 	default:
 		return fmt.Errorf("supply cleanup child kind unsupported")
 	}
@@ -499,7 +499,7 @@ func (sc *SupplyCleanup) runSupplyCleanup(step SupplyCleanupStep) error {
 				Role:   "resource",
 			}
 			if source.Status == "failed" {
-				if _, err := sc.deletion.AdmitDiscardForParent(sc.ctx, machine.DiscardRequest{
+				if _, err := sc.vmReclamation.AdmitDiscardForParent(sc.ctx, machine.DiscardRequest{
 					TenantID:          source.Input.TenantID,
 					Key:               step.OperationID + ":resource",
 					SandboxID:         source.Input.SandboxID,
@@ -509,7 +509,7 @@ func (sc *SupplyCleanup) runSupplyCleanup(step SupplyCleanupStep) error {
 					return err
 				}
 			} else {
-				if _, err := sc.deletion.AdmitReleaseForParent(sc.ctx, machine.ReleaseRequest{
+				if _, err := sc.vmReclamation.AdmitReleaseForParent(sc.ctx, machine.ReleaseRequest{
 					TenantID:  source.Input.TenantID,
 					Key:       step.OperationID + ":resource",
 					SandboxID: source.Input.SandboxID,

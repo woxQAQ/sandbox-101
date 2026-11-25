@@ -304,7 +304,7 @@ func (l *Lifecycle) compensateResumeCandidate(step LifecycleStep, candidate mach
 			Role:  role,
 		}
 		if kind == "discard" {
-			_, err = l.deletion.AdmitDiscardForParent(l.ctx, machine.DiscardRequest{
+			_, err = l.vmReclamation.AdmitDiscardForParent(l.ctx, machine.DiscardRequest{
 				TenantID:          step.Input.OwnerTenantID,
 				Key:               step.OperationID + ":discard",
 				SandboxID:         step.Input.Sandbox.ID,
@@ -312,7 +312,7 @@ func (l *Lifecycle) compensateResumeCandidate(step LifecycleStep, candidate mach
 				ExpectedInstance:  candidate.Input.Resource.Instance,
 			}, admission)
 		} else {
-			_, err = l.deletion.AdmitReleaseForParent(l.ctx, machine.ReleaseRequest{
+			_, err = l.vmReclamation.AdmitReleaseForParent(l.ctx, machine.ReleaseRequest{
 				TenantID:  step.Input.OwnerTenantID,
 				Key:       step.OperationID + ":compensate",
 				SandboxID: step.Input.Sandbox.ID,

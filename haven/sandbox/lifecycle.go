@@ -49,7 +49,7 @@ type LifecycleDependencies struct {
 	Provisioning           *ResourceCoordinator
 	Captures               *machine.Captures
 	Stops                  *machine.Stops
-	Deletion               *machine.Deletion
+	VMReclamation          *machine.VMReclamation
 	CaptureDiscard         *machine.CaptureDiscard
 	CaptureCleanup         *machine.CaptureCleanup
 	DirectPolicies         *machine.DirectPolicies
@@ -78,7 +78,7 @@ type Lifecycle struct {
 	provisioning           *ResourceCoordinator
 	captures               *machine.Captures
 	stops                  *machine.Stops
-	deletion               *machine.Deletion
+	vmReclamation          *machine.VMReclamation
 	captureDiscard         *machine.CaptureDiscard
 	captureCleanup         *machine.CaptureCleanup
 	directPolicies         *machine.DirectPolicies
@@ -112,7 +112,7 @@ func NewLifecycle(state *store.State, dependencies LifecycleDependencies, option
 		provisioning:           dependencies.Provisioning,
 		captures:               dependencies.Captures,
 		stops:                  dependencies.Stops,
-		deletion:               dependencies.Deletion,
+		vmReclamation:          dependencies.VMReclamation,
 		captureDiscard:         dependencies.CaptureDiscard,
 		captureCleanup:         dependencies.CaptureCleanup,
 		directPolicies:         dependencies.DirectPolicies,
@@ -188,9 +188,9 @@ func (l *Lifecycle) runResource(childOp machine.ChildOperation) error {
 	case "capture":
 		handled, err = l.captures.Resume(childOp.ID)
 	case "release":
-		handled, err = l.deletion.ResumeRelease(childOp.ID)
+		handled, err = l.vmReclamation.ResumeRelease(childOp.ID)
 	case "discard":
-		handled, err = l.deletion.ResumeDiscard(childOp.ID)
+		handled, err = l.vmReclamation.ResumeDiscard(childOp.ID)
 	case "stop":
 		handled, err = l.stops.Resume(childOp.ID)
 	case "capture_discard":

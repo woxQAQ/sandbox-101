@@ -46,7 +46,7 @@ func TestHavenCapabilityReadersBorrowReadOnlySnapshot(t *testing.T) {
 		sandbox.OwnershipProofs{},
 		sandbox.StopProofs{},
 		sandbox.CaptureDiscardProofs{},
-		sandbox.DeletionProofs{},
+		sandbox.VMReclamationProofs{},
 		sandbox.SupplyCleanupProofs{},
 	} {
 		actual, err := reader.ReadSandbox(ctx, tx, expected.ID, expected.TenantID)

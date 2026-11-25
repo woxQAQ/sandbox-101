@@ -183,7 +183,7 @@ func (s *Supply) runBuild(step SupplyStep) error {
 			Input: step.Input,
 			Role:  "release",
 		}
-		if _, err = s.deletion.AdmitReleaseForParent(s.ctx, machine.ReleaseRequest{
+		if _, err = s.vmReclamation.AdmitReleaseForParent(s.ctx, machine.ReleaseRequest{
 			TenantID:  step.Input.Template.TenantID,
 			Key:       step.OperationID + ":release",
 			SandboxID: step.Input.SandboxID,

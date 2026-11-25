@@ -70,7 +70,7 @@ func TestHavenSupplySlotBudgets(t *testing.T) {
 			if err = service.State.Database().QueryRow("SELECT SUM(sandbox_slots) FROM quota_resources WHERE deleted_at IS NULL AND tenant_id='tenant'").Scan(&slots); err != nil || slots != budget.Units {
 				t.Fatal(slots, err)
 			}
-			release, err := service.Deletion.AdmitRelease(ctx, machine.ReleaseRequest{
+			release, err := service.VMReclamation.AdmitRelease(ctx, machine.ReleaseRequest{
 				TenantID:  "tenant",
 				Key:       "release",
 				SandboxID: operation.Result.SandboxID,

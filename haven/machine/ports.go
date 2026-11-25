@@ -133,9 +133,9 @@ type ResumeDestinationProof struct {
 	SandboxID   string
 }
 
-// DeletionOwnershipReader checks business ownership in the caller's snapshot.
+// VMReclamationOwnershipReader checks business ownership in the caller's snapshot.
 // Its methods never write or obtain a separate workflow lock.
-type DeletionOwnershipReader interface {
+type VMReclamationOwnershipReader interface {
 	SandboxOwnershipReader
 	// CurrentSlotBudget resolves the current slot responsibility for this provision source.
 	CurrentSlotBudget(ctx context.Context, db *sql.Tx, sandbox ownership.Sandbox, source ResourceStep) (quota.SlotBudget, error)
@@ -153,9 +153,9 @@ type SandboxTermination struct {
 	TenantID    string
 }
 
-// DeletionParticipant joins the physical deletion transaction. It neither
+// VMReclamationParticipant joins the physical deletion transaction. It neither
 // commits nor checkpoints, dispatches effects, or obtains workflow locks.
-type DeletionParticipant interface {
+type VMReclamationParticipant interface {
 	// TerminateSandbox records termination under the tenant and operation predicates.
 	TerminateSandbox(ctx context.Context, tx *sql.Tx, termination SandboxTermination) error
 	// CompleteRelease finishes the business release in the physical retirement transaction.

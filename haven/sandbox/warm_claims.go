@@ -31,7 +31,7 @@ type WarmClaimDependencies struct {
 	Committer             *operation.Committer
 	Activations           *Activations
 	Provisioning          *ResourceCoordinator
-	Deletion              *machine.Deletion
+	VMReclamation         *machine.VMReclamation
 	DirectPolicies        *machine.DirectPolicies
 	ChildOperations       *machine.ChildOperations
 }
@@ -50,7 +50,7 @@ type WarmClaims struct {
 	proofs                machine.ResourceProofs
 	activations           *Activations
 	provisioning          *ResourceCoordinator
-	deletion              *machine.Deletion
+	vmReclamation         *machine.VMReclamation
 	directPolicies        *machine.DirectPolicies
 	childOperations       *machine.ChildOperations
 	faultPoint            func(string) error
@@ -75,7 +75,7 @@ func NewWarmClaims(state *store.State, dependencies WarmClaimDependencies, fault
 		proofs:                dependencies.Proofs,
 		activations:           dependencies.Activations,
 		provisioning:          dependencies.Provisioning,
-		deletion:              dependencies.Deletion,
+		vmReclamation:         dependencies.VMReclamation,
 		directPolicies:        dependencies.DirectPolicies,
 		childOperations:       dependencies.ChildOperations,
 		faultPoint:            fault,
@@ -147,7 +147,7 @@ func (wc *WarmClaims) runResource(childOp machine.ChildOperation) error {
 	case "clone":
 		return wc.provisioning.Resume(childOp.ID)
 	case "release":
-		handled, err := wc.deletion.ResumeRelease(childOp.ID)
+		handled, err := wc.vmReclamation.ResumeRelease(childOp.ID)
 		if !handled && err == nil {
 			return fmt.Errorf("warm release step missing")
 		}

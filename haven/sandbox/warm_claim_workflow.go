@@ -124,7 +124,7 @@ func (wc *WarmClaims) runWarmClaim(step WarmClaimStep) (runErr error) {
 				Input:    step.Input,
 				Role:     "warm_release",
 			}
-			if _, err := wc.deletion.AdmitReleaseForParent(wc.ctx, machine.ReleaseRequest{
+			if _, err := wc.vmReclamation.AdmitReleaseForParent(wc.ctx, machine.ReleaseRequest{
 				TenantID:  step.Input.Pool.Template.TenantID,
 				Key:       step.OperationID + ":warm_release",
 				SandboxID: step.Input.Pool.SandboxID,

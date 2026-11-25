@@ -17,19 +17,19 @@ import (
 // AdmitRelease revokes the logical sandbox and gives cleanup an independent
 // intent. An immutable successful source witness is required; unresolved or
 // failed generation attempts retain their responsibility for review.
-func (d *Deletion) AdmitRelease(ctx context.Context, request ReleaseRequest) (operation.State, error) {
-	if d.ownership == nil || d.handoff == nil || d.usage == nil {
-		return operation.State{}, fmt.Errorf("%w: required Deletion capability port unavailable",
+func (vr *VMReclamation) AdmitRelease(ctx context.Context, request ReleaseRequest) (operation.State, error) {
+	if vr.ownership == nil || vr.handoff == nil || vr.usage == nil {
+		return operation.State{}, fmt.Errorf("%w: required VMReclamation capability port unavailable",
 			errs.ErrManualRecovery,
 		)
 	}
 
-	return d.AdmitReleaseForParent(ctx, request, nil)
+	return vr.AdmitReleaseForParent(ctx, request, nil)
 }
 
-func (d *Deletion) AdmitReleaseForParent(ctx context.Context, request ReleaseRequest, parent ResourceParent) (operation.State, error) {
-	if d.ownership == nil || d.handoff == nil || d.usage == nil {
-		return operation.State{}, fmt.Errorf("%w: required Deletion capability port unavailable",
+func (vr *VMReclamation) AdmitReleaseForParent(ctx context.Context, request ReleaseRequest, parent ResourceParent) (operation.State, error) {
+	if vr.ownership == nil || vr.handoff == nil || vr.usage == nil {
+		return operation.State{}, fmt.Errorf("%w: required VMReclamation capability port unavailable",
 			errs.ErrManualRecovery,
 		)
 	}
@@ -39,13 +39,13 @@ func (d *Deletion) AdmitReleaseForParent(ctx context.Context, request ReleaseReq
 		return empty, fmt.Errorf("%w: tenant, sandbox and a key of 1..256 bytes are required", errs.ErrInvalid)
 	}
 	frozen := request.operationRequest()
-	d.storeWriteMu.Lock()
-	defer d.storeWriteMu.Unlock()
-	closing := d.lifetime.Closing() || d.store.ManualRecovery
+	vr.storeWriteMu.Lock()
+	defer vr.storeWriteMu.Unlock()
+	closing := vr.lifetime.Closing() || vr.store.ManualRecovery
 	if closing {
 		return empty, fmt.Errorf("%w: Haven is closing", errs.ErrConflict)
 	}
-	tx, err := d.store.Database.BeginTx(ctx, nil)
+	tx, err := vr.store.Database.BeginTx(ctx, nil)
 	if err != nil {
 		return empty, err
 	}
@@ -58,11 +58,11 @@ func (d *Deletion) AdmitReleaseForParent(ctx context.Context, request ReleaseReq
 		ID:   request.TenantID,
 	}, request.Key, frozen); found || err != nil {
 		if found && err == nil && !operation.IsTerminal(cached.Status) {
-			d.dispatch(cached.ID)
+			vr.dispatch(cached.ID)
 		}
 		return cached, err
 	}
-	record, err := d.ownership.ReadSandbox(ctx, tx, request.SandboxID, request.TenantID)
+	record, err := vr.ownership.ReadSandbox(ctx, tx, request.SandboxID, request.TenantID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return empty, fmt.Errorf("%w: sandbox not found", errs.ErrNotFound)
 	}
@@ -79,7 +79,7 @@ func (d *Deletion) AdmitReleaseForParent(ctx context.Context, request ReleaseReq
 	if err != nil {
 		return empty, err
 	}
-	if err = d.validateStep(source); err != nil {
+	if err = vr.validateStep(source); err != nil {
 		return empty, err
 	}
 	if !source.hasCompletedGenerationWitness() {
@@ -114,7 +114,7 @@ func (d *Deletion) AdmitReleaseForParent(ctx context.Context, request ReleaseReq
 	if err != nil {
 		return empty, err
 	}
-	warm, err := d.usage.VMUsers(ctx, tx, record.VMID)
+	warm, err := vr.usage.VMUsers(ctx, tx, record.VMID)
 	if err != nil {
 		return empty, err
 	}
@@ -122,14 +122,14 @@ func (d *Deletion) AdmitReleaseForParent(ctx context.Context, request ReleaseReq
 	if err != nil {
 		return empty, err
 	}
-	generations, err := d.proofs.CleanupGenerations(ctx, tx, source, quota.Holder{
+	generations, err := vr.proofs.CleanupGenerations(ctx, tx, source, quota.Holder{
 		Kind: "active_use",
 		ID:   "sandbox:" + record.ID,
 	})
 	if err != nil {
 		return empty, err
 	}
-	if err = d.proofs.VerifyGeneration(ctx, tx, source); err != nil {
+	if err = vr.proofs.VerifyGeneration(ctx, tx, source); err != nil {
 		return empty, err
 	}
 	if err = CheckGenerationCounts(ctx, tx, source, generations); err != nil {
@@ -147,7 +147,7 @@ func (d *Deletion) AdmitReleaseForParent(ctx context.Context, request ReleaseReq
 			VMID:      record.VMID,
 		},
 	}
-	budget, err := d.ownership.CurrentSlotBudget(ctx, tx, record, source)
+	budget, err := vr.ownership.CurrentSlotBudget(ctx, tx, record, source)
 	if err != nil {
 		return empty, err
 	}
@@ -205,7 +205,7 @@ func (d *Deletion) AdmitReleaseForParent(ctx context.Context, request ReleaseReq
 	})); err != nil {
 		return empty, err
 	}
-	if err = d.handoff.TerminateSandbox(ctx, tx, SandboxTermination{
+	if err = vr.handoff.TerminateSandbox(ctx, tx, SandboxTermination{
 		Sandbox:     record,
 		OperationID: accepted.ID,
 		TenantID:    record.TenantID,
@@ -282,22 +282,22 @@ func (d *Deletion) AdmitReleaseForParent(ctx context.Context, request ReleaseReq
 			Failed: true,
 		})
 	}
-	if err = d.fault("release_before_commit"); err != nil {
+	if err = vr.fault("release_before_commit"); err != nil {
 		return empty, err
 	}
-	if err = d.committer.Complete(tx, outcomes...); err != nil {
+	if err = vr.committer.Complete(tx, outcomes...); err != nil {
 		return empty, err
 	}
 	if err = tx.Commit(); err != nil {
 		return empty, err
 	}
-	if err = d.store.Checkpoint(); err != nil {
+	if err = vr.store.Checkpoint(); err != nil {
 		return accepted, err
 	}
-	if err = d.fault("release_admitted"); err != nil {
+	if err = vr.fault("release_admitted"); err != nil {
 		return accepted, err
 	}
-	d.dispatch(accepted.ID)
+	vr.dispatch(accepted.ID)
 	return accepted, nil
 }
 
@@ -313,9 +313,9 @@ func (source *ResourceStep) hasCompletedGenerationWitness() bool {
 	return source.State.Witness != "" && source.State.Observation != nil && source.State.DiskIdentity != nil
 }
 
-func (d *Deletion) releaseProof(tx *sql.Tx, step ResourceStep) (VMRecord, error) {
+func (vr *VMReclamation) releaseProof(tx *sql.Tx, step ResourceStep) (VMRecord, error) {
 	queries := dbgen.New(tx)
-	source, err := LoadResourceStepInTx(d.ctx, tx, step.Input.SourceOperation)
+	source, err := LoadResourceStepInTx(vr.ctx, tx, step.Input.SourceOperation)
 	if err != nil {
 		return VMRecord{}, err
 	}
@@ -336,24 +336,24 @@ func (d *Deletion) releaseProof(tx *sql.Tx, step ResourceStep) (VMRecord, error)
 	expected.SlotDestination = step.Input.SlotDestination
 	expected.SlotBudget = step.Input.SlotBudget
 	expected.SlotAssignment = step.Input.SlotAssignment
-	if err = d.ownership.VerifyReleaseDestination(d.ctx, tx, step); err != nil {
+	if err = vr.ownership.VerifyReleaseDestination(vr.ctx, tx, step); err != nil {
 		return VMRecord{}, err
 	}
 	if !reflect.DeepEqual(expected, step.Input) {
 		return VMRecord{}, fmt.Errorf("release input differs from its frozen source")
 	}
-	currentMachine, instance, owner, err := LoadVMInTx(d.ctx, tx, step)
+	currentMachine, instance, owner, err := LoadVMInTx(vr.ctx, tx, step)
 	if err != nil {
 		return currentMachine, err
 	}
 	if !currentMachine.Deleting || owner != step.OperationID || instance != step.ExpectedInstance {
 		return currentMachine, fmt.Errorf("release lost current instance ownership")
 	}
-	record, err := d.ownership.ReadSandbox(d.ctx, tx, step.Input.SandboxID, step.Input.TenantID)
+	record, err := vr.ownership.ReadSandbox(vr.ctx, tx, step.Input.SandboxID, step.Input.TenantID)
 	if err != nil {
 		return currentMachine, err
 	}
-	budget, budgetErr := d.ownership.CurrentSlotBudget(d.ctx, tx, record, source)
+	budget, budgetErr := vr.ownership.CurrentSlotBudget(vr.ctx, tx, record, source)
 	if budgetErr != nil {
 		return VMRecord{}, budgetErr
 	}
@@ -364,7 +364,7 @@ func (d *Deletion) releaseProof(tx *sql.Tx, step ResourceStep) (VMRecord, error)
 		return currentMachine, fmt.Errorf("release cleanup destination changed")
 	}
 	operations := operation.NewInTx(tx)
-	cleanup, err := dbgen.New(tx).GetPendingCleanupBody(d.ctx, dbgen.GetPendingCleanupBodyParams{
+	cleanup, err := dbgen.New(tx).GetPendingCleanupBody(vr.ctx, dbgen.GetPendingCleanupBodyParams{
 		ID:          "cleanup:" + step.OperationID,
 		OperationID: step.OperationID,
 	})
@@ -374,7 +374,7 @@ func (d *Deletion) releaseProof(tx *sql.Tx, step ResourceStep) (VMRecord, error)
 	if cleanup != step.Hash {
 		return currentMachine, fmt.Errorf("cleanup frozen input changed")
 	}
-	projection, err := operations.LoadProjectionSource(d.ctx, step.OperationID)
+	projection, err := operations.LoadProjectionSource(vr.ctx, step.OperationID)
 	if err != nil {
 		return currentMachine, err
 	}
@@ -388,29 +388,29 @@ func (d *Deletion) releaseProof(tx *sql.Tx, step ResourceStep) (VMRecord, error)
 	if !projection.Request.Equal(original.operationRequest()) || projection.ScopeKind != "tenant" || projection.ScopeID != step.Input.TenantID || operation.IsTerminal(projection.Status) || result.SandboxID != record.ID || result.VMID != step.Candidate {
 		return currentMachine, fmt.Errorf("release operation identity changed")
 	}
-	if err = d.validateStep(source); err != nil {
+	if err = vr.validateStep(source); err != nil {
 		return currentMachine, err
 	}
-	if err = VerifyVersion(d.ctx, tx, source); err != nil {
+	if err = VerifyVersion(vr.ctx, tx, source); err != nil {
 		return currentMachine, err
 	}
 	if step.ExpectedInstance != source.Input.Resource.Instance || source.State.Observation == nil {
 		return currentMachine, fmt.Errorf("release instance birth proof changed")
 	}
-	if err = VerifyInstance(d.ctx, tx, source.OperationID, source.Input.Resource, source.State.Observation); err != nil {
+	if err = VerifyInstance(vr.ctx, tx, source.OperationID, source.Input.Resource, source.State.Observation); err != nil {
 		return currentMachine, err
 	}
-	if err = CheckTransferredCaptures(d.ctx, tx, step); err != nil {
+	if err = CheckTransferredCaptures(vr.ctx, tx, step); err != nil {
 		return currentMachine, err
 	}
-	generations, err := d.proofs.CleanupGenerations(d.ctx, tx, source, quota.Holder{
+	generations, err := vr.proofs.CleanupGenerations(vr.ctx, tx, source, quota.Holder{
 		Kind: "cleanup",
 		ID:   step.OperationID + ":resource",
 	})
 	if err != nil {
 		return currentMachine, err
 	}
-	if err = CheckGenerationCounts(d.ctx, tx, source, generations); err != nil {
+	if err = CheckGenerationCounts(vr.ctx, tx, source, generations); err != nil {
 		return currentMachine, err
 	}
 	shape := step.Input.Resource.Config.Shape
@@ -421,7 +421,7 @@ func (d *Deletion) releaseProof(tx *sql.Tx, step ResourceStep) (VMRecord, error)
 			expectedBacking++
 		}
 	}
-	if count, err := quota.CountMatchingReservation(d.ctx, tx, quota.Reservation{
+	if count, err := quota.CountMatchingReservation(vr.ctx, tx, quota.Reservation{
 		Owner:     "vm:" + step.Candidate,
 		Bytes:     vmBytes,
 		MemoryMiB: shape.MemoryMiB + 128,
@@ -431,16 +431,16 @@ func (d *Deletion) releaseProof(tx *sql.Tx, step ResourceStep) (VMRecord, error)
 	}
 	checks := []func() (int64, error){
 		func() (int64, error) {
-			return dbgen.New(tx).CountUnfinishedCleanupResource(d.ctx, dbgen.CountUnfinishedCleanupResourceParams{
+			return dbgen.New(tx).CountUnfinishedCleanupResource(vr.ctx, dbgen.CountUnfinishedCleanupResourceParams{
 				ResourceKind: "vm",
 				ResourceID:   step.Candidate,
 			})
 		},
 		func() (int64, error) {
-			return quota.CountResourceHolders(d.ctx, tx, "vm", step.Candidate)
+			return quota.CountResourceHolders(vr.ctx, tx, "vm", step.Candidate)
 		},
 		func() (int64, error) {
-			return quota.CountResourceReference(d.ctx, tx, quota.ResourceReference{
+			return quota.CountResourceReference(vr.ctx, tx, quota.ResourceReference{
 				Kind:       "vm",
 				ID:         step.Candidate,
 				HolderKind: "cleanup",
@@ -448,7 +448,7 @@ func (d *Deletion) releaseProof(tx *sql.Tx, step ResourceStep) (VMRecord, error)
 			})
 		},
 		func() (int64, error) {
-			return quota.CountResourceReference(d.ctx, tx, quota.ResourceReference{
+			return quota.CountResourceReference(vr.ctx, tx, quota.ResourceReference{
 				Kind:       "image",
 				ID:         step.Input.Resource.Config.Image,
 				HolderKind: "vm",
@@ -456,7 +456,7 @@ func (d *Deletion) releaseProof(tx *sql.Tx, step ResourceStep) (VMRecord, error)
 			})
 		},
 		func() (int64, error) {
-			return quota.CountMatchingCost(d.ctx, tx, quota.Cost{
+			return quota.CountMatchingCost(vr.ctx, tx, quota.Cost{
 				CostIdentity: quota.CostIdentity{
 					TenantID:        tenant,
 					Kind:            "vm_disk",
@@ -467,7 +467,7 @@ func (d *Deletion) releaseProof(tx *sql.Tx, step ResourceStep) (VMRecord, error)
 			})
 		},
 		func() (int64, error) {
-			return quota.CountMatchingCost(d.ctx, tx, quota.Cost{
+			return quota.CountMatchingCost(vr.ctx, tx, quota.Cost{
 				CostIdentity: quota.CostIdentity{
 					TenantID:        tenant,
 					Kind:            step.Input.SlotBudget.Kind,
@@ -487,10 +487,10 @@ func (d *Deletion) releaseProof(tx *sql.Tx, step ResourceStep) (VMRecord, error)
 	} {
 		checks = append(checks,
 			func() (int64, error) {
-				return quota.CountTenantCostHolders(d.ctx, tx, tenant, charge.kind, charge.key)
+				return quota.CountTenantCostHolders(vr.ctx, tx, tenant, charge.kind, charge.key)
 			},
 			func() (int64, error) {
-				return quota.CountCostReference(d.ctx, tx, quota.CostReference{
+				return quota.CountCostReference(vr.ctx, tx, quota.CostReference{
 					TenantID:   tenant,
 					Kind:       charge.kind,
 					Key:        charge.key,
@@ -500,13 +500,13 @@ func (d *Deletion) releaseProof(tx *sql.Tx, step ResourceStep) (VMRecord, error)
 			},
 		)
 	}
-	if count, err := queries.CountInstances(d.ctx, step.Candidate); err != nil || count != int64(len(generations)) {
+	if count, err := queries.CountInstances(vr.ctx, step.Candidate); err != nil || count != int64(len(generations)) {
 		return currentMachine, fmt.Errorf("release responsibility proof changed: %v", err)
 	}
-	if count, err := queries.CountVersions(d.ctx, step.Candidate); err != nil || count != int64(len(generations)) {
+	if count, err := queries.CountVersions(vr.ctx, step.Candidate); err != nil || count != int64(len(generations)) {
 		return currentMachine, fmt.Errorf("release responsibility proof changed: %v", err)
 	}
-	if count, err := dbgen.New(tx).CountVMBackings(d.ctx, step.Candidate); err != nil || count != int64(expectedBacking) {
+	if count, err := dbgen.New(tx).CountVMBackings(vr.ctx, step.Candidate); err != nil || count != int64(expectedBacking) {
 		return currentMachine, fmt.Errorf("release responsibility proof changed: %v", err)
 	}
 	for _, check := range checks {
@@ -514,7 +514,7 @@ func (d *Deletion) releaseProof(tx *sql.Tx, step ResourceStep) (VMRecord, error)
 			return currentMachine, fmt.Errorf("release responsibility proof changed: %v", err)
 		}
 	}
-	warm, err := d.usage.VMUsers(d.ctx, tx, step.Candidate)
+	warm, err := vr.usage.VMUsers(vr.ctx, tx, step.Candidate)
 	if err != nil || warm != 0 {
 		return currentMachine, fmt.Errorf("release responsibility proof changed: %v", err)
 	}

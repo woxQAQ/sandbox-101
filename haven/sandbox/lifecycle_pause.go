@@ -100,7 +100,7 @@ func (l *Lifecycle) runPause(step LifecycleStep) error {
 			Input: step.Input,
 			Role:  "release",
 		}
-		if _, err = l.deletion.AdmitReleaseForParent(l.ctx, machine.ReleaseRequest{
+		if _, err = l.vmReclamation.AdmitReleaseForParent(l.ctx, machine.ReleaseRequest{
 			TenantID:  step.Input.OwnerTenantID,
 			Key:       step.OperationID + ":release",
 			SandboxID: step.Input.Sandbox.ID,

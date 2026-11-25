@@ -16,24 +16,24 @@ import (
 	"github.com/woxQAQ/haven/store"
 )
 
-func (d *Deletion) markDiscard(step *DiscardStep, phase string) error {
-	d.storeWriteMu.Lock()
-	defer d.storeWriteMu.Unlock()
-	tx, err := d.store.Database.BeginTx(d.ctx, nil)
+func (vr *VMReclamation) markDiscard(step *DiscardStep, phase string) error {
+	vr.storeWriteMu.Lock()
+	defer vr.storeWriteMu.Unlock()
+	tx, err := vr.store.Database.BeginTx(vr.ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer func() {
 		_ = tx.Rollback()
 	}()
-	_, err = d.discardProof(d.ctx, tx, *step)
+	_, err = vr.discardProof(vr.ctx, tx, *step)
 	if err != nil {
 		return err
 	}
 	next := DiscardState{
 		Phase: phase,
 	}
-	if err = operation.AdvancePhase(d.ctx, tx, operation.PhaseChange{
+	if err = operation.AdvancePhase(vr.ctx, tx, operation.PhaseChange{
 		OperationID:    step.OperationID,
 		StepKey:        "discard",
 		InputHash:      step.Hash,
@@ -45,7 +45,7 @@ func (d *Deletion) markDiscard(step *DiscardStep, phase string) error {
 		return err
 	}
 	if phase == "stopped" {
-		if err = store.RequireOne(dbgen.New(tx).RecordStopped(d.ctx, dbgen.RecordStoppedParams{
+		if err = store.RequireOne(dbgen.New(tx).RecordStopped(vr.ctx, dbgen.RecordStoppedParams{
 			ID:              step.Input.Source.Candidate,
 			CurrentInstance: step.Input.CurrentInstance,
 			OperationID: sql.NullString{
@@ -60,64 +60,64 @@ func (d *Deletion) markDiscard(step *DiscardStep, phase string) error {
 		return err
 	}
 	step.State, step.Status = next, "running"
-	if err = d.store.Checkpoint(); err != nil {
+	if err = vr.store.Checkpoint(); err != nil {
 		return err
 	}
-	return d.fault("discard_" + phase)
+	return vr.fault("discard_" + phase)
 }
 
-func (d *Deletion) discardGenerationSet(step DiscardStep) ([]ResourceStep, error) {
-	d.storeWriteMu.Lock()
-	defer d.storeWriteMu.Unlock()
-	tx, err := d.store.Database.BeginTx(d.ctx, nil)
+func (vr *VMReclamation) discardGenerationSet(step DiscardStep) ([]ResourceStep, error) {
+	vr.storeWriteMu.Lock()
+	defer vr.storeWriteMu.Unlock()
+	tx, err := vr.store.Database.BeginTx(vr.ctx, nil)
 	if err != nil {
 		return nil, err
 	}
 	defer func() {
 		_ = tx.Rollback()
 	}()
-	if _, err = d.discardProof(d.ctx, tx, step); err != nil {
+	if _, err = vr.discardProof(vr.ctx, tx, step); err != nil {
 		return nil, err
 	}
-	return d.proofs.CleanupGenerations(d.ctx, tx, step.Input.Source, quota.Holder{
+	return vr.proofs.CleanupGenerations(vr.ctx, tx, step.Input.Source, quota.Holder{
 		Kind: "cleanup",
 		ID:   step.OperationID + ":discard",
 	})
 }
 
-func (d *Deletion) runDiscard(step DiscardStep) error {
+func (vr *VMReclamation) runDiscard(step DiscardStep) error {
 	if operation.IsTerminal(step.Status) {
 		return nil
 	}
-	generations, err := d.discardGenerationSet(step)
+	generations, err := vr.discardGenerationSet(step)
 	if err != nil {
 		return err
 	}
-	d.storeWriteMu.Lock()
-	tx, err := d.store.Database.BeginTx(d.ctx, nil)
+	vr.storeWriteMu.Lock()
+	tx, err := vr.store.Database.BeginTx(vr.ctx, nil)
 	if err == nil {
-		_, err = d.discardProof(d.ctx, tx, step)
+		_, err = vr.discardProof(vr.ctx, tx, step)
 		err = errors.Join(err, tx.Rollback())
 	}
-	d.storeWriteMu.Unlock()
+	vr.storeWriteMu.Unlock()
 	if err != nil {
 		return err
 	}
 	r := step.Input.Source.Input.Resource
 	if step.State.Phase == "admitted" {
-		if err = d.markDiscard(&step, "stop_intent"); err != nil {
+		if err = vr.markDiscard(&step, "stop_intent"); err != nil {
 			return err
 		}
 	}
 	if step.State.Phase == "stop_intent" {
 		// All journal-owned instances stop before inspection authorizes mutation.
 		for _, generation := range slices.Backward(generations) {
-			if err = d.backend.Stop(d.ctx, generation.Input.Resource); err != nil {
+			if err = vr.backend.Stop(vr.ctx, generation.Input.Resource); err != nil {
 				return err
 			}
 		}
 		for _, generation := range generations {
-			observation, err := d.backend.Inspect(d.ctx, generation.Input.Resource)
+			observation, err := vr.backend.Inspect(vr.ctx, generation.Input.Resource)
 			if err != nil {
 				return err
 			}
@@ -125,7 +125,7 @@ func (d *Deletion) runDiscard(step DiscardStep) error {
 				return fmt.Errorf("%w: discard known instance exit unconfirmed", errs.ErrUnknown)
 			}
 		}
-		observation, err := d.backend.Inspect(d.ctx, r)
+		observation, err := vr.backend.Inspect(vr.ctx, r)
 		if err != nil {
 			return err
 		}
@@ -133,58 +133,58 @@ func (d *Deletion) runDiscard(step DiscardStep) error {
 			return fmt.Errorf("%w: discard cannot prove candidate exit", errs.ErrUnknown)
 		}
 		for _, generation := range generations {
-			if err = d.backend.SetNetworkEnabled(d.ctx, generation.Input.Resource, false); err != nil {
+			if err = vr.backend.SetNetworkEnabled(vr.ctx, generation.Input.Resource, false); err != nil {
 				return err
 			}
 		}
-		observation, err = d.backend.Inspect(d.ctx, r)
+		observation, err = vr.backend.Inspect(vr.ctx, r)
 		if err != nil {
 			return err
 		}
 		if observation.Alive || observation.Network {
 			return fmt.Errorf("%w: discard device shutdown unconfirmed", errs.ErrUnknown)
 		}
-		if err = d.fault("discard_effect_stopped"); err != nil {
+		if err = vr.fault("discard_effect_stopped"); err != nil {
 			return err
 		}
-		if err = d.markDiscard(&step, "stopped"); err != nil {
+		if err = vr.markDiscard(&step, "stopped"); err != nil {
 			return err
 		}
 	}
 	if step.State.Phase == "stopped" {
-		if err = d.markDiscard(&step, "remove_intent"); err != nil {
+		if err = vr.markDiscard(&step, "remove_intent"); err != nil {
 			return err
 		}
 	}
 	if step.State.Phase == "remove_intent" {
 		for _, generation := range generations {
-			if err = d.backend.Remove(d.ctx, generation.Input.Resource); err != nil {
+			if err = vr.backend.Remove(vr.ctx, generation.Input.Resource); err != nil {
 				return err
 			}
 		}
-		observation, err := d.backend.Inspect(d.ctx, r)
+		observation, err := vr.backend.Inspect(vr.ctx, r)
 		if err != nil {
 			return err
 		}
 		if observation.Alive || observation.Network {
 			return fmt.Errorf("%w: discard host removal unconfirmed", errs.ErrUnknown)
 		}
-		if err = d.fault("discard_effect_removed"); err != nil {
+		if err = vr.fault("discard_effect_removed"); err != nil {
 			return err
 		}
-		if err = d.markDiscard(&step, "removed"); err != nil {
+		if err = vr.markDiscard(&step, "removed"); err != nil {
 			return err
 		}
 	}
 	if step.State.Phase == "removed" {
-		if err = d.inspectStoppedGenerations(generations); err != nil {
+		if err = vr.inspectStoppedGenerations(generations); err != nil {
 			return err
 		}
-		intent, err := d.discardDeletion(step)
+		intent, err := vr.discardDeletion(step)
 		if err != nil {
 			return err
 		}
-		paths, err := loom.ResumeDeletion(d.ctx, d.store.Directory, intent)
+		paths, err := loom.ResumeDeletion(vr.ctx, vr.store.Directory, intent)
 		if err != nil {
 			return err
 		}
@@ -192,20 +192,20 @@ func (d *Deletion) runDiscard(step DiscardStep) error {
 			return err
 		}
 		for _, path := range paths {
-			if err = loom.RemoveDeletionFile(d.ctx, d.store.Directory, intent, path); err != nil {
+			if err = loom.RemoveDeletionFile(vr.ctx, vr.store.Directory, intent, path); err != nil {
 				return err
 			}
-			if err = d.fault("discard_unlinked"); err != nil {
+			if err = vr.fault("discard_unlinked"); err != nil {
 				return err
 			}
 		}
-		if err = loom.RemoveDeletionDirectories(d.ctx, d.store.Directory, intent); err != nil {
+		if err = loom.RemoveDeletionDirectories(vr.ctx, vr.store.Directory, intent); err != nil {
 			return err
 		}
-		if err = d.fault("discard_effect_files_removed"); err != nil {
+		if err = vr.fault("discard_effect_files_removed"); err != nil {
 			return err
 		}
-		if err = d.markDiscard(&step, "files_removed"); err != nil {
+		if err = vr.markDiscard(&step, "files_removed"); err != nil {
 			return err
 		}
 	}
@@ -215,24 +215,24 @@ func (d *Deletion) runDiscard(step DiscardStep) error {
 	if _, err = os.Lstat(r.Dir); !os.IsNotExist(err) {
 		return fmt.Errorf("discard candidate files not proven absent: %v", err)
 	}
-	observation, err := d.backend.Inspect(d.ctx, r)
+	observation, err := vr.backend.Inspect(vr.ctx, r)
 	if err != nil {
 		return err
 	}
 	if observation.Alive || observation.Network {
 		return fmt.Errorf("%w: discard absence proof no longer matches host", errs.ErrUnknown)
 	}
-	if err = d.inspectStoppedGenerations(generations); err != nil {
+	if err = vr.inspectStoppedGenerations(generations); err != nil {
 		return err
 	}
-	return d.completeDiscard(step)
+	return vr.completeDiscard(step)
 }
 
-func (d *Deletion) discardDeletion(step DiscardStep) (loom.DeletionIntent, error) {
+func (vr *VMReclamation) discardDeletion(step DiscardStep) (loom.DeletionIntent, error) {
 	var intent loom.DeletionIntent
 	source := step.Input.Source
 	r := source.Input.Resource
-	intent, err := store.LoadDeletionReceipt(d.ctx, d.store.Database, step.OperationID, "discard", r.Dir)
+	intent, err := store.LoadDeletionReceipt(vr.ctx, vr.store.Database, step.OperationID, "discard", r.Dir)
 
 	if err == nil {
 		if intent.Format != 1 || intent.Path != r.Dir || !intent.Dir {
@@ -243,7 +243,7 @@ func (d *Deletion) discardDeletion(step DiscardStep) (loom.DeletionIntent, error
 				return intent, fmt.Errorf("discard receipt differs from original identity")
 			}
 		}
-		generations, err := d.discardGenerationSet(step)
+		generations, err := vr.discardGenerationSet(step)
 		if err != nil {
 			return intent, err
 		}
@@ -255,49 +255,49 @@ func (d *Deletion) discardDeletion(step DiscardStep) (loom.DeletionIntent, error
 	if !errors.Is(err, sql.ErrNoRows) {
 		return intent, err
 	}
-	generations, err := d.discardGenerationSet(step)
+	generations, err := vr.discardGenerationSet(step)
 	if err != nil {
 		return intent, err
 	}
-	intent, _, err = loom.InspectVMSetDeletion(d.ctx, d.store.Directory, GenerationDeletionMembers(generations), nil)
+	intent, _, err = loom.InspectVMSetDeletion(vr.ctx, vr.store.Directory, GenerationDeletionMembers(generations), nil)
 	if err != nil {
 		return intent, err
 	}
-	d.storeWriteMu.Lock()
-	defer d.storeWriteMu.Unlock()
-	tx, err := d.store.Database.BeginTx(d.ctx, nil)
+	vr.storeWriteMu.Lock()
+	defer vr.storeWriteMu.Unlock()
+	tx, err := vr.store.Database.BeginTx(vr.ctx, nil)
 	if err != nil {
 		return intent, err
 	}
 	defer func() {
 		_ = tx.Rollback()
 	}()
-	if _, err = d.discardProof(d.ctx, tx, step); err != nil {
+	if _, err = vr.discardProof(vr.ctx, tx, step); err != nil {
 		return intent, err
 	}
-	if err = store.RecordDeletionReceipt(d.ctx, tx, step.OperationID, "discard", intent); err != nil {
+	if err = store.RecordDeletionReceipt(vr.ctx, tx, step.OperationID, "discard", intent); err != nil {
 		return intent, err
 	}
 	if err = tx.Commit(); err != nil {
 		return intent, err
 	}
-	if err = d.store.Checkpoint(); err != nil {
+	if err = vr.store.Checkpoint(); err != nil {
 		return intent, err
 	}
-	return intent, d.fault("discard_deletion_intent")
+	return intent, vr.fault("discard_deletion_intent")
 }
 
-func (d *Deletion) completeDiscard(step DiscardStep) error {
-	d.storeWriteMu.Lock()
-	defer d.storeWriteMu.Unlock()
-	tx, err := d.store.Database.BeginTx(d.ctx, nil)
+func (vr *VMReclamation) completeDiscard(step DiscardStep) error {
+	vr.storeWriteMu.Lock()
+	defer vr.storeWriteMu.Unlock()
+	tx, err := vr.store.Database.BeginTx(vr.ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer func() {
 		_ = tx.Rollback()
 	}()
-	current, err := LoadDiscard(d.ctx, tx, step.OperationID)
+	current, err := LoadDiscard(vr.ctx, tx, step.OperationID)
 	if err != nil {
 		return err
 	}
@@ -307,11 +307,11 @@ func (d *Deletion) completeDiscard(step DiscardStep) error {
 	if current.Hash != step.Hash || !reflect.DeepEqual(current.State, step.State) || current.State.Phase != "files_removed" {
 		return fmt.Errorf("discard completion identity changed")
 	}
-	if _, err = d.discardProof(d.ctx, tx, step); err != nil {
+	if _, err = vr.discardProof(vr.ctx, tx, step); err != nil {
 		return err
 	}
 	source, input := step.Input.Source, step.Input
-	generations, err := d.proofs.CleanupGenerations(d.ctx, tx, source, quota.Holder{
+	generations, err := vr.proofs.CleanupGenerations(vr.ctx, tx, source, quota.Holder{
 		Kind: "cleanup",
 		ID:   step.OperationID + ":discard",
 	})
@@ -339,12 +339,12 @@ func (d *Deletion) completeDiscard(step DiscardStep) error {
 	}
 	for _, charge := range quotas {
 		if charge.kind == "sandbox_slot" && source.Input.FailureSlotDestination != nil {
-			if err = d.handoff.ReturnSleepSlot(d.ctx, tx, source.Input.FailureSlotDestination, step.OperationID+":discard"); err != nil {
+			if err = vr.handoff.ReturnSleepSlot(vr.ctx, tx, source.Input.FailureSlotDestination, step.OperationID+":discard"); err != nil {
 				return err
 			}
 			continue
 		}
-		if err = quota.RemoveCostReference(d.ctx, tx, quota.CostReference{
+		if err = quota.RemoveCostReference(vr.ctx, tx, quota.CostReference{
 			TenantID:   input.Request.TenantID,
 			Kind:       charge.kind,
 			Key:        charge.key,
@@ -353,7 +353,7 @@ func (d *Deletion) completeDiscard(step DiscardStep) error {
 		}); err != nil {
 			return err
 		}
-		if err = quota.RetireMatchingCost(d.ctx, tx, quota.Cost{
+		if err = quota.RetireMatchingCost(vr.ctx, tx, quota.Cost{
 			CostIdentity: quota.CostIdentity{
 				TenantID:        input.Request.TenantID,
 				Kind:            charge.kind,
@@ -366,16 +366,16 @@ func (d *Deletion) completeDiscard(step DiscardStep) error {
 			return err
 		}
 	}
-	if err = d.proofs.RetireVMPolicy(d.ctx, tx, generations, step.OperationID); err != nil {
+	if err = vr.proofs.RetireVMPolicy(vr.ctx, tx, generations, step.OperationID); err != nil {
 		return err
 	}
 	for _, generation := range generations {
-		if err = RetireGeneration(d.ctx, tx, generation, d.proofs.Snapshots()); err != nil {
+		if err = RetireGeneration(vr.ctx, tx, generation, vr.proofs.Snapshots()); err != nil {
 			return err
 		}
 	}
 	if len(source.Input.Ancestors) > 0 {
-		if err = quota.RemoveResourceReference(d.ctx, tx, quota.ResourceReference{
+		if err = quota.RemoveResourceReference(vr.ctx, tx, quota.ResourceReference{
 			Kind:       "image",
 			ID:         source.Input.Resource.Config.Image,
 			HolderKind: "vm",
@@ -387,7 +387,7 @@ func (d *Deletion) completeDiscard(step DiscardStep) error {
 	next := DiscardState{
 		Phase: "complete",
 	}
-	if err = quota.RemoveResourceReference(d.ctx, tx, quota.ResourceReference{
+	if err = quota.RemoveResourceReference(vr.ctx, tx, quota.ResourceReference{
 		Kind:       "vm",
 		ID:         source.Candidate,
 		HolderKind: "cleanup",
@@ -395,7 +395,7 @@ func (d *Deletion) completeDiscard(step DiscardStep) error {
 	}); err != nil {
 		return err
 	}
-	if err = quota.RemoveResourceReference(d.ctx, tx, quota.ResourceReference{
+	if err = quota.RemoveResourceReference(vr.ctx, tx, quota.ResourceReference{
 		Kind:       "image",
 		ID:         source.Input.Resource.Config.Image,
 		HolderKind: "cleanup",
@@ -403,10 +403,10 @@ func (d *Deletion) completeDiscard(step DiscardStep) error {
 	}); err != nil {
 		return err
 	}
-	if err = quota.ReleaseReservation(d.ctx, tx, "vm:"+source.Candidate); err != nil {
+	if err = quota.ReleaseReservation(vr.ctx, tx, "vm:"+source.Candidate); err != nil {
 		return err
 	}
-	if err = store.RequireOne(dbgen.New(tx).DeleteStopped(d.ctx, dbgen.DeleteStoppedParams{
+	if err = store.RequireOne(dbgen.New(tx).DeleteStopped(vr.ctx, dbgen.DeleteStoppedParams{
 		ID:              source.Candidate,
 		CurrentInstance: input.CurrentInstance,
 		OperationID: sql.NullString{
@@ -417,26 +417,26 @@ func (d *Deletion) completeDiscard(step DiscardStep) error {
 		return err
 	}
 	operations := operation.NewInTx(tx)
-	if err = store.RequireOne(dbgen.New(tx).RetireDeletionReceipt(d.ctx, dbgen.RetireDeletionReceiptParams{
+	if err = store.RequireOne(dbgen.New(tx).RetireDeletionReceipt(vr.ctx, dbgen.RetireDeletionReceiptParams{
 		Path:        source.Input.Resource.Dir,
 		OperationID: step.OperationID,
 		StepKey:     "discard",
 	})); err != nil {
 		return err
 	}
-	if err = store.RequireOne(dbgen.New(tx).CompleteTransferredCleanup(d.ctx, dbgen.CompleteTransferredCleanupParams{
+	if err = store.RequireOne(dbgen.New(tx).CompleteTransferredCleanup(vr.ctx, dbgen.CompleteTransferredCleanupParams{
 		ID:          "blocked:" + source.OperationID,
 		OperationID: source.OperationID,
 	})); err != nil {
 		return err
 	}
-	if err = store.RequireOne(dbgen.New(tx).CompletePendingCleanup(d.ctx, dbgen.CompletePendingCleanupParams{
+	if err = store.RequireOne(dbgen.New(tx).CompletePendingCleanup(vr.ctx, dbgen.CompletePendingCleanupParams{
 		ID:          "discard:" + step.OperationID,
 		OperationID: step.OperationID,
 	})); err != nil {
 		return err
 	}
-	if err = operation.AdvancePhase(d.ctx, tx, operation.PhaseChange{
+	if err = operation.AdvancePhase(vr.ctx, tx, operation.PhaseChange{
 		OperationID:    step.OperationID,
 		StepKey:        "discard",
 		InputHash:      step.Hash,
@@ -447,22 +447,22 @@ func (d *Deletion) completeDiscard(step DiscardStep) error {
 	}); err != nil {
 		return err
 	}
-	if err = operations.MarkSucceeded(d.ctx, step.OperationID); err != nil {
+	if err = operations.MarkSucceeded(vr.ctx, step.OperationID); err != nil {
 		return err
 	}
 	if source.Input.FailureSlotDestination != nil {
-		if err = d.handoff.ReinstatePausedSandbox(d.ctx, tx, source.Input.FailureSlotDestination); err != nil {
+		if err = vr.handoff.ReinstatePausedSandbox(vr.ctx, tx, source.Input.FailureSlotDestination); err != nil {
 			return err
 		}
 	}
-	if err = d.fault("discard_completion_before_commit"); err != nil {
+	if err = vr.fault("discard_completion_before_commit"); err != nil {
 		return err
 	}
 	if err = tx.Commit(); err != nil {
 		return err
 	}
-	if err = d.store.Checkpoint(); err != nil {
+	if err = vr.store.Checkpoint(); err != nil {
 		return err
 	}
-	return d.fault("discard_completed")
+	return vr.fault("discard_completed")
 }

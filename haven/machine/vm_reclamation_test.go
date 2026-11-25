@@ -14,7 +14,7 @@ import (
 	"github.com/woxQAQ/haven/operation"
 )
 
-func TestHavenDeletionConflictDoesNotDispatch(t *testing.T) {
+func TestHavenVMReclamationConflictDoesNotDispatch(t *testing.T) {
 	testutil.ParallelLifecycle(t)
 	for _, action := range []string{
 		"release",
@@ -49,7 +49,7 @@ func TestHavenDeletionConflictDoesNotDispatch(t *testing.T) {
 					if conflict {
 						request.ExpectedInstance = operation.NewID("run-")
 					}
-					return service.Deletion.AdmitDiscard(ctx, request)
+					return service.VMReclamation.AdmitDiscard(ctx, request)
 				}
 				request := machine.ReleaseRequest{
 					TenantID:  "tenant",
@@ -59,7 +59,7 @@ func TestHavenDeletionConflictDoesNotDispatch(t *testing.T) {
 				if conflict {
 					request.SandboxID = operation.NewID("sandbox-")
 				}
-				return service.Deletion.AdmitRelease(ctx, request)
+				return service.VMReclamation.AdmitRelease(ctx, request)
 			}
 			accepted, err := admit(false)
 			if !errors.Is(err, errs.ErrInterrupted) || accepted.ID == "" {

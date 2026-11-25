@@ -14,7 +14,7 @@ func TestHavenDiscardAdmissionAtomicity(t *testing.T) {
 	if _, err := service.State.Database().Exec("CREATE TRIGGER deny_discard_handoff BEFORE UPDATE ON cleanup_intents WHEN NEW.status='transferred' BEGIN SELECT RAISE(IGNORE); END"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := service.Deletion.AdmitDiscard(context.Background(), discardRequest(source)); err == nil {
+	if _, err := service.VMReclamation.AdmitDiscard(context.Background(), discardRequest(source)); err == nil {
 		t.Fatal("ignored handoff accepted discard")
 	}
 	sandboxView, err := sandbox.LoadSandbox(context.Background(), service.State.Database(), source.Input.SandboxID, source.Input.TenantID)

@@ -78,7 +78,7 @@ func TestVMActivationSerializesCompetingEffects(t *testing.T) {
 					ExpectedInstance: source.State.Witness,
 				})
 			} else {
-				competing, err = service.Deletion.AdmitRelease(ctx, machine.ReleaseRequest{
+				competing, err = service.VMReclamation.AdmitRelease(ctx, machine.ReleaseRequest{
 					TenantID:  principal.TenantID,
 					Key:       action,
 					SandboxID: source.Input.SandboxID,
@@ -359,7 +359,7 @@ func TestHavenTerminalResultImmutable(t *testing.T) {
 	if err != nil || !bytes.Equal(operation.Encode(replayed), originalBytes) || backend.Count("launch") != 1 {
 		t.Fatal("failed key was re-executed or enriched", err)
 	}
-	if _, err = service.Deletion.AdmitRelease(context.Background(), machine.ReleaseRequest{
+	if _, err = service.VMReclamation.AdmitRelease(context.Background(), machine.ReleaseRequest{
 		TenantID:  "tenant",
 		Key:       "unproved-delete",
 		SandboxID: failed.Result.SandboxID,
@@ -382,7 +382,7 @@ func TestHavenTerminalResultImmutable(t *testing.T) {
 		}
 		return nil
 	})
-	release, err := service.Deletion.AdmitRelease(context.Background(), machine.ReleaseRequest{
+	release, err := service.VMReclamation.AdmitRelease(context.Background(), machine.ReleaseRequest{
 		TenantID:  "tenant",
 		Key:       "release",
 		SandboxID: current.Result.SandboxID,
@@ -416,7 +416,7 @@ func TestHavenTerminalResultImmutable(t *testing.T) {
 	if err = service.State.Database().QueryRow("SELECT COALESCE(SUM(storage_mib),0) FROM quota_resources WHERE deleted_at IS NULL AND tenant_id='tenant'").Scan(&held); err != nil || held != 64 {
 		t.Fatal("cleanup refunded unrelated unknown allocation", held, err)
 	}
-	cached, err := service.Deletion.AdmitRelease(context.Background(), machine.ReleaseRequest{
+	cached, err := service.VMReclamation.AdmitRelease(context.Background(), machine.ReleaseRequest{
 		TenantID:  "tenant",
 		Key:       "release",
 		SandboxID: current.Result.SandboxID,
@@ -450,7 +450,7 @@ func TestHavenStepReleaseRecovery(t *testing.T) {
 				t.Fatal(step.State)
 			}
 			armed = true
-			release, err := service.Deletion.AdmitRelease(context.Background(), machine.ReleaseRequest{
+			release, err := service.VMReclamation.AdmitRelease(context.Background(), machine.ReleaseRequest{
 				TenantID:  "tenant",
 				Key:       "release",
 				SandboxID: claim.Result.SandboxID,
@@ -494,7 +494,7 @@ func TestHavenStepReleasePreservesReplacedDisk(t *testing.T) {
 	if cold.Status != "succeeded" {
 		t.Fatal(cold.State)
 	}
-	release, err := service.Deletion.AdmitRelease(context.Background(), machine.ReleaseRequest{
+	release, err := service.VMReclamation.AdmitRelease(context.Background(), machine.ReleaseRequest{
 		TenantID:  "tenant",
 		Key:       "release",
 		SandboxID: claim.Result.SandboxID,

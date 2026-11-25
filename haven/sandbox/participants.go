@@ -133,21 +133,21 @@ func (step ActivationStep) ResourceProof() machine.ActivationProof {
 	}
 }
 
-// DeletionProofs reads the original business authority without retaining a
+// VMReclamationProofs reads the original business authority without retaining a
 // connection or capturing a running application.
-type DeletionProofs struct {
+type VMReclamationProofs struct {
 	OwnershipProofs
 }
 
-func (DeletionProofs) CurrentSlotBudget(ctx context.Context, query *sql.Tx, record ownership.Sandbox, source machine.ResourceStep) (quota.SlotBudget, error) {
+func (VMReclamationProofs) CurrentSlotBudget(ctx context.Context, query *sql.Tx, record ownership.Sandbox, source machine.ResourceStep) (quota.SlotBudget, error) {
 	return CurrentSlotBudget(ctx, query, record, source)
 }
 
-func (DeletionProofs) VerifyReleaseDestination(ctx context.Context, tx *sql.Tx, step machine.ResourceStep) error {
+func (VMReclamationProofs) VerifyReleaseDestination(ctx context.Context, tx *sql.Tx, step machine.ResourceStep) error {
 	return ValidateReleaseSlotDestination(ctx, tx, step)
 }
 
-func (DeletionProofs) VerifyResumeDestination(ctx context.Context, tx *sql.Tx, destination *machine.QuotaDestination) (machine.ResumeDestinationProof, error) {
+func (VMReclamationProofs) VerifyResumeDestination(ctx context.Context, tx *sql.Tx, destination *machine.QuotaDestination) (machine.ResumeDestinationProof, error) {
 	parent, err := VerifyResumeDestination(ctx, tx, destination)
 	if err != nil {
 		return machine.ResumeDestinationProof{}, err
@@ -159,18 +159,18 @@ func (DeletionProofs) VerifyResumeDestination(ctx context.Context, tx *sql.Tx, d
 	}, nil
 }
 
-// DeletionParticipant participates in the transaction owned by physical deletion.
-type DeletionParticipant struct{}
+// VMReclamationParticipant participates in the transaction owned by physical deletion.
+type VMReclamationParticipant struct{}
 
-func (DeletionParticipant) ReturnSleepSlot(ctx context.Context, tx *sql.Tx, destination *machine.QuotaDestination, holder string) error {
+func (VMReclamationParticipant) ReturnSleepSlot(ctx context.Context, tx *sql.Tx, destination *machine.QuotaDestination, holder string) error {
 	return ReturnSleepSlot(ctx, tx, destination, holder)
 }
 
-func (DeletionParticipant) ReinstatePausedSandbox(ctx context.Context, tx *sql.Tx, destination *machine.QuotaDestination) error {
+func (VMReclamationParticipant) ReinstatePausedSandbox(ctx context.Context, tx *sql.Tx, destination *machine.QuotaDestination) error {
 	return ReinstatePausedSandbox(ctx, tx, destination)
 }
 
-func (DeletionParticipant) TerminateSandbox(ctx context.Context, tx *sql.Tx, termination machine.SandboxTermination) error {
+func (VMReclamationParticipant) TerminateSandbox(ctx context.Context, tx *sql.Tx, termination machine.SandboxTermination) error {
 	record := termination.Sandbox
 	return store.RequireOne(dbgen.New(tx).TerminateLiveSandbox(ctx, dbgen.TerminateLiveSandboxParams{
 		ID:                record.ID,
@@ -181,7 +181,7 @@ func (DeletionParticipant) TerminateSandbox(ctx context.Context, tx *sql.Tx, ter
 	}))
 }
 
-func (DeletionParticipant) CompleteRelease(ctx context.Context, tx *sql.Tx, step machine.ResourceStep) error {
+func (VMReclamationParticipant) CompleteRelease(ctx context.Context, tx *sql.Tx, step machine.ResourceStep) error {
 	input := step.Input
 	if input.SlotDestination != nil && input.SlotDestination.Kind == "sleep" {
 		parent, err := LoadLifecycleStep(ctx, tx, input.SlotDestination.OperationID)

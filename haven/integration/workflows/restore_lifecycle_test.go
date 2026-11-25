@@ -35,7 +35,7 @@ func TestHavenRestoreReleaseRetiresOnlyClone(t *testing.T) {
 			historical := testutil.AwaitColdWorker(t, service, clone.ID)
 			cloneLiability(t, service, historical, true)
 			frozen := operation.Encode(historical)
-			release, err := service.Deletion.AdmitRelease(context.Background(), machine.ReleaseRequest{
+			release, err := service.VMReclamation.AdmitRelease(context.Background(), machine.ReleaseRequest{
 				TenantID:  "tenant",
 				Key:       "release-clone",
 				SandboxID: clone.Result.SandboxID,

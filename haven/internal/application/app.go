@@ -88,7 +88,7 @@ type App struct {
 	Stops            *machine.Stops
 	DirectPolicies   *machine.DirectPolicies
 	DirectBindings   *sandbox.DirectBindings
-	Deletion         *machine.Deletion
+	VMReclamation    *machine.VMReclamation
 	SupplyCleanup    *supply.SupplyCleanup
 	GC               *gc.Collector
 	Provisioning     *sandbox.ResourceCoordinator
@@ -255,15 +255,15 @@ func Open(opts Options) (*App, error) {
 		Backend:            opts.Backend,
 	}, opts.Fault)
 	service.DirectBindings = sandbox.NewDirectBindings(state.Database(), service.DirectPolicies)
-	service.Deletion = machine.NewVMDeletion(state, machine.VMDeletionDependencies{
+	service.VMReclamation = machine.NewVMReclamation(state, machine.VMReclamationDependencies{
 		VMGuards:  vmGuards,
 		Lifetime:  lifetime,
 		Workers:   workers,
 		Proofs:    resourceProofs,
 		Backend:   opts.Backend,
 		Committer: committer,
-		Ownership: sandbox.DeletionProofs{},
-		Handoff:   sandbox.DeletionParticipant{},
+		Ownership: sandbox.VMReclamationProofs{},
+		Handoff:   sandbox.VMReclamationParticipant{},
 		Usage:     supply.ResourceUsage{},
 	}, opts.Fault)
 	service.SupplyCleanup = supply.NewSupplyCleanup(state, supply.SupplyCleanupDependencies{
@@ -275,7 +275,7 @@ func Open(opts Options) (*App, error) {
 		Proofs:               resourceProofs,
 		Stops:                service.Stops,
 		Captures:             service.CaptureDiscard,
-		Deletion:             service.Deletion,
+		VMReclamation:        service.VMReclamation,
 		Ownership:            sandbox.SupplyCleanupProofs{},
 	}, opts.Fault)
 	service.GC = gc.NewCollector(state, gc.CollectorDependencies{
@@ -359,7 +359,7 @@ func Open(opts Options) (*App, error) {
 		Availability:           service.Availability,
 		Provisioning:           service.Provisioning,
 		Captures:               service.Captures,
-		Deletion:               service.Deletion,
+		VMReclamation:          service.VMReclamation,
 		DirectPolicies:         service.DirectPolicies,
 		ChildOperations:        service.ChildOperations,
 	}, supply.SupplyOptions{
@@ -379,7 +379,7 @@ func Open(opts Options) (*App, error) {
 		Committer:             committer,
 		Activations:           service.Activations,
 		Provisioning:          service.Provisioning,
-		Deletion:              service.Deletion,
+		VMReclamation:         service.VMReclamation,
 		DirectPolicies:        service.DirectPolicies,
 		ChildOperations:       service.ChildOperations,
 	}, opts.Fault)
@@ -400,7 +400,7 @@ func Open(opts Options) (*App, error) {
 		Provisioning:           service.Provisioning,
 		Captures:               service.Captures,
 		Stops:                  service.Stops,
-		Deletion:               service.Deletion,
+		VMReclamation:          service.VMReclamation,
 		CaptureDiscard:         service.CaptureDiscard,
 		CaptureCleanup:         service.CaptureCleanup,
 		DirectPolicies:         service.DirectPolicies,
@@ -446,7 +446,7 @@ func Open(opts Options) (*App, error) {
 		OperationMonitor:       service.OperationMonitor,
 		Provisioning:           service.Provisioning,
 		Captures:               service.Captures,
-		Deletion:               service.Deletion,
+		VMReclamation:          service.VMReclamation,
 		Lifecycle:              service.Lifecycle,
 		DirectPolicies:         service.DirectPolicies,
 		ChildOperations:        service.ChildOperations,
@@ -479,7 +479,7 @@ func Open(opts Options) (*App, error) {
 	service.Node = node.New(state, service.Availability)
 	service.CommandAdmission = sandbox.NewCommandAdmission(service.Sandboxes, service.Lifecycle, service.Supply, service.Forks, service.OperationMonitor)
 	directPolicies := service.DirectPolicies
-	deletion := service.Deletion
+	vmReclamation := service.VMReclamation
 	service.Reconcile = reconcile.New(state, reconcile.Dependencies{
 		Lifetime:     lifetime,
 		Workers:      workers,
@@ -503,10 +503,10 @@ func Open(opts Options) (*App, error) {
 		service.SnapshotDeletion.Resume,
 		service.CaptureDiscard.Resume,
 		service.Stops.Resume,
-		deletion.ResumeDiscard,
+		vmReclamation.ResumeDiscard,
 		service.Captures.Resume,
 		service.Activations.Resume,
-		deletion.ResumeRelease,
+		vmReclamation.ResumeRelease,
 	})
 	if err := service.Reconcile.ResumePending(); err != nil {
 		closeCtx, stop := context.WithTimeout(context.Background(), 10*time.Second)

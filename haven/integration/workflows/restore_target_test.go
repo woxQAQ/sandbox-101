@@ -57,7 +57,7 @@ func TestHavenRestoreStoppedTargetDiscard(t *testing.T) {
 				t.Fatal("failure lost old/new disk debt", cost, err)
 			}
 			faults.Set(nil)
-			discard, err := service.Deletion.AdmitDiscard(context.Background(), machine.DiscardRequest{
+			discard, err := service.VMReclamation.AdmitDiscard(context.Background(), machine.DiscardRequest{
 				TenantID:          "tenant",
 				Key:               "discard-target",
 				SandboxID:         request.SandboxID,
@@ -180,7 +180,7 @@ func TestHavenRestoreStoppedTargetRepeated(t *testing.T) {
 	if err = service.State.Database().QueryRow("SELECT COUNT(*) FROM vm_memory_backings WHERE vm_id=?", restored.Candidate).Scan(&backing); err != nil || backing != 2 {
 		t.Fatal("multiple retained RAM versions lost", backing, err)
 	}
-	release, err := service.Deletion.AdmitRelease(context.Background(), machine.ReleaseRequest{
+	release, err := service.VMReclamation.AdmitRelease(context.Background(), machine.ReleaseRequest{
 		TenantID:  "tenant",
 		Key:       "release-generations",
 		SandboxID: acceptedOperation.Result.SandboxID,
@@ -247,7 +247,7 @@ func TestHavenRestoreStoppedTargetRetirementAtomicity(t *testing.T) {
 			if _, err := service.State.Database().Exec(statement); err != nil {
 				t.Fatal(err)
 			}
-			release, err := service.Deletion.AdmitRelease(context.Background(), machine.ReleaseRequest{
+			release, err := service.VMReclamation.AdmitRelease(context.Background(), machine.ReleaseRequest{
 				TenantID:  "tenant",
 				Key:       "release-restored",
 				SandboxID: acceptedOperation.Result.SandboxID,
@@ -282,7 +282,7 @@ func TestHavenRestoreStoppedTargetRelease(t *testing.T) {
 	if step.Status != "succeeded" {
 		t.Fatal(step.State)
 	}
-	release, err := service.Deletion.AdmitRelease(context.Background(), machine.ReleaseRequest{
+	release, err := service.VMReclamation.AdmitRelease(context.Background(), machine.ReleaseRequest{
 		TenantID:  "tenant",
 		Key:       "release-restored",
 		SandboxID: acceptedOperation.Result.SandboxID,

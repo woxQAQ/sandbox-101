@@ -65,7 +65,7 @@ func TestMissingCapabilityPortsRetainIntentAndResponsibility(t *testing.T) {
 		Lifetime: lifetime,
 		Workers:  workers,
 	}, nil)
-	deletion := machine.NewVMDeletion(state, machine.VMDeletionDependencies{
+	vmReclamation := machine.NewVMReclamation(state, machine.VMReclamationDependencies{
 		VMGuards: guards,
 		Lifetime: lifetime,
 		Workers:  workers,
@@ -100,11 +100,11 @@ func TestMissingCapabilityPortsRetainIntentAndResponsibility(t *testing.T) {
 			return err
 		}},
 		{"release admission", func() error {
-			_, err := deletion.AdmitRelease(ctx, machine.ReleaseRequest{})
+			_, err := vmReclamation.AdmitRelease(ctx, machine.ReleaseRequest{})
 			return err
 		}},
 		{"release recovery", func() error {
-			_, err := deletion.ResumeRelease("retained")
+			_, err := vmReclamation.ResumeRelease("retained")
 			return err
 		}},
 		{"snapshot admission", func() error {

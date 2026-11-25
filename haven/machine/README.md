@@ -42,11 +42,13 @@ source lease 固定 snapshot/operation/step 三元组。只有恢复材料证明
 
 ## 运行编排与交接
 
+`VMReclamation` 负责回收 VM 资源并核验配额责任的交接。`Release` 使用成功建立的 VM generation 证明，`Discard` 使用已失败的 provisioning operation 和当时固定的候选实例。两条路径共享同一把 VM 生命周期锁，各自从原有的持久步骤恢复。
+
 `Provisioning.Resume` 负责进入 VM 生命周期，锁内重读冻结步骤并核对候选和输入 hash。物理推进成功或重放已成功的 generation 时，在同一临界区内调用 sandbox 的激活回调。原 admission guard、Lifetime、Workers、故障点与 checkpoint 顺序继续共用。
 
-`SandboxOwnershipReader`、`StopOwnershipReader`、`CaptureDiscardOwnershipReader`、`DeletionOwnershipReader` 与 `ProvisionOwnershipReader` 读取调用方事务中的当前归属和原始历史证明。stop 与 capture-discard 的 sandbox 实现仍核对原 lifecycle、child link、冻结 source 和 fence，不能以当前状态替代它们。
+`SandboxOwnershipReader`、`StopOwnershipReader`、`CaptureDiscardOwnershipReader`、`VMReclamationOwnershipReader` 与 `ProvisionOwnershipReader` 读取调用方事务中的当前归属和原始历史证明。stop 与 capture-discard 的 sandbox 实现仍核对原 lifecycle、child link、冻结 source 和 fence，不能以当前状态替代它们。
 
-`DeletionParticipant` 与 `ProvisionParticipant` 是明确的写参与接口：sandbox 终止、instance 观测发布、activation 阻断与 resume slot 恢复发生在资源调用者的原事务中。`SandboxTermination` 按已认证 tenant 和原 sandbox 身份更新归属。参与者不能 Commit、Checkpoint、启动 worker、执行外部效果或另取 workflow lock。必需的 reader/participant/usage 端口缺失时，接纳与恢复入口返回 ManualRecovery，保留 intent/费用且不启动 worker。适配器位于 sandbox，分别保留原历史核验与原事务写入。
+`VMReclamationParticipant` 与 `ProvisionParticipant` 是明确的写参与接口：sandbox 终止、instance 观测发布、activation 阻断与 resume slot 恢复发生在资源调用者的原事务中。`SandboxTermination` 按已认证 tenant 和原 sandbox 身份更新归属。参与者不能 Commit、Checkpoint、启动 worker、执行外部效果或另取 workflow lock。必需的 reader/participant/usage 端口缺失时，接纳与恢复入口返回 ManualRecovery，保留 intent/费用且不启动 worker。适配器位于 sandbox，分别保留原历史核验与原事务写入。
 
 `ReleaseParentAuthority` 只选择原父意图的 quota destination；返回的 selected 区分实际选择与保持源输入。nil 父 admission 保留原语义，release 的错误及查询顺序不变。`supply.ResourceUsage` 使用同一查询视图读取 pool/template 使用计数，machine 不导入 supply。
 

@@ -87,7 +87,7 @@ func TestHavenSnapshotDeleteBackingRetirement(t *testing.T) {
 				t.Fatal(err)
 			}
 			clone := fixture.Clones[0]
-			release, err := service.Deletion.AdmitRelease(context.Background(), machine.ReleaseRequest{
+			release, err := service.VMReclamation.AdmitRelease(context.Background(), machine.ReleaseRequest{
 				TenantID:  "tenant",
 				Key:       "release-last-backing",
 				SandboxID: clone.Result.SandboxID,
@@ -209,7 +209,7 @@ func TestHavenSnapshotDeleteFailedBacking(t *testing.T) {
 		reason := service.Workers.State(deletion.ID).Err
 		t.Fatal(step.Phase, reason)
 	}
-	release, err := service.Deletion.AdmitRelease(context.Background(), machine.ReleaseRequest{
+	release, err := service.VMReclamation.AdmitRelease(context.Background(), machine.ReleaseRequest{
 		TenantID:  "tenant",
 		Key:       "release-other-backing",
 		SandboxID: fixture.Clones[0].Result.SandboxID,
@@ -221,7 +221,7 @@ func TestHavenSnapshotDeleteFailedBacking(t *testing.T) {
 		t.Fatal(step.State)
 	}
 	snapshotDeleteCost(t, fixture, 192)
-	discard, err := service.Deletion.AdmitDiscard(context.Background(), machine.DiscardRequest{
+	discard, err := service.VMReclamation.AdmitDiscard(context.Background(), machine.DiscardRequest{
 		TenantID:          "tenant",
 		Key:               "discard-last-backing",
 		SandboxID:         failedOperation.Result.SandboxID,
@@ -327,7 +327,7 @@ func TestHavenSnapshotDelete(t *testing.T) {
 				if err = loom.VerifyRestoreMaterials(source.State.Materials, source.Input.Resource, source.Input.Restore.Snapshot.Manifest.Files, false); err != nil {
 					t.Fatal("deletion damaged retained backing", err)
 				}
-				release, err := service.Deletion.AdmitRelease(context.Background(), machine.ReleaseRequest{
+				release, err := service.VMReclamation.AdmitRelease(context.Background(), machine.ReleaseRequest{
 					TenantID:  "tenant",
 					Key:       fmt.Sprintf("release-deleted-clone-%d", index),
 					SandboxID: clone.Result.SandboxID,
@@ -434,7 +434,7 @@ func snapshotDeleteFixture(t *testing.T, clones int) *snapshotDeletionFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	release, err := service.Deletion.AdmitRelease(context.Background(), machine.ReleaseRequest{
+	release, err := service.VMReclamation.AdmitRelease(context.Background(), machine.ReleaseRequest{
 		TenantID:  "tenant",
 		Key:       "release-snapshot-source",
 		SandboxID: original.Input.Request.SandboxID,

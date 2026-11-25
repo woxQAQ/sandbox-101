@@ -14,17 +14,17 @@ import (
 	"github.com/woxQAQ/haven/store"
 )
 
-type DeletionBackend interface {
+type VMReclamationBackend interface {
 	StopBackend
 
 	// Remove removes the stopped instance's runtime resources.
 	Remove(ctx context.Context, resource loom.Resource) error
 }
 
-// Deletion reclaims retained successful or failed generations using their
+// VMReclamation reclaims retained successful or failed generations using their
 // original funding and deletion receipts before the final transaction retires
 // physical responsibility. Release and discard retain distinct frozen proofs.
-type Deletion struct {
+type VMReclamation struct {
 	store            store.Workflow
 	ctx              context.Context
 	storeWriteMu     execution.Guard
@@ -32,28 +32,28 @@ type Deletion struct {
 	lifetime         *execution.Lifetime
 	workers          *execution.Workers
 	proofs           ResourceProofs
-	backend          DeletionBackend
+	backend          VMReclamationBackend
 	faultPoint       func(string) error
 	committer        *operation.Committer
-	ownership        DeletionOwnershipReader
-	handoff          DeletionParticipant
+	ownership        VMReclamationOwnershipReader
+	handoff          VMReclamationParticipant
 	usage            VMUsageReader
 }
 
-type VMDeletionDependencies struct {
+type VMReclamationDependencies struct {
 	VMGuards  VMGuards
 	Lifetime  *execution.Lifetime
 	Workers   *execution.Workers
 	Proofs    ResourceProofs
-	Backend   DeletionBackend
+	Backend   VMReclamationBackend
 	Committer *operation.Committer
-	Ownership DeletionOwnershipReader
-	Handoff   DeletionParticipant
+	Ownership VMReclamationOwnershipReader
+	Handoff   VMReclamationParticipant
 	Usage     VMUsageReader
 }
 
-func NewVMDeletion(state *store.State, dependencies VMDeletionDependencies, fault func(string) error) *Deletion {
-	return &Deletion{
+func NewVMReclamation(state *store.State, dependencies VMReclamationDependencies, fault func(string) error) *VMReclamation {
+	return &VMReclamation{
 		store: store.Workflow{
 			Database:       state.Database(),
 			Directory:      state.Directory(),
@@ -75,83 +75,83 @@ func NewVMDeletion(state *store.State, dependencies VMDeletionDependencies, faul
 	}
 }
 
-func (d *Deletion) fault(point string) error {
-	if d.faultPoint != nil {
-		return d.faultPoint(point)
+func (vr *VMReclamation) fault(point string) error {
+	if vr.faultPoint != nil {
+		return vr.faultPoint(point)
 	}
 	return nil
 }
 
-func (d *Deletion) validateStep(step ResourceStep) error {
-	return ValidateResourceStep(d.store.Directory, step)
+func (vr *VMReclamation) validateStep(step ResourceStep) error {
+	return ValidateResourceStep(vr.store.Directory, step)
 }
 
-func (d *Deletion) inspectStoppedGenerations(generations []ResourceStep) error {
-	return InspectStoppedGenerations(d.ctx, d.backend, generations)
+func (vr *VMReclamation) inspectStoppedGenerations(generations []ResourceStep) error {
+	return InspectStoppedGenerations(vr.ctx, vr.backend, generations)
 }
 
-func (d *Deletion) dispatch(id string) {
-	if d.store.ManualRecovery {
+func (vr *VMReclamation) dispatch(id string) {
+	if vr.store.ManualRecovery {
 		return
 	}
-	d.workers.Start(id, func() error {
-		if handled, err := d.ResumeDiscard(id); handled || err != nil {
+	vr.workers.Start(id, func() error {
+		if handled, err := vr.ResumeDiscard(id); handled || err != nil {
 			return err
 		}
-		if handled, err := d.ResumeRelease(id); handled || err != nil {
+		if handled, err := vr.ResumeRelease(id); handled || err != nil {
 			return err
 		}
-		return fmt.Errorf("VM deletion lacks matching immutable step")
+		return fmt.Errorf("VM reclamation lacks matching immutable step")
 	})
 }
 
 // ResumeDiscard and ResumeRelease preserve their separate positions in the
 // application's recovery order while sharing the original per-VM lock domain.
-func (d *Deletion) ResumeDiscard(id string) (bool, error) {
-	if d.
+func (vr *VMReclamation) ResumeDiscard(id string) (bool, error) {
+	if vr.
 		ownership ==
-		nil || d.
+		nil || vr.
 		handoff ==
-		nil || d.usage == nil {
-		return false, fmt.Errorf("%w: required Deletion capability port unavailable",
+		nil || vr.usage == nil {
+		return false, fmt.Errorf("%w: required VMReclamation capability port unavailable",
 
 			errs.ErrManualRecovery)
 	}
 
-	if d.store.ManualRecovery {
+	if vr.store.ManualRecovery {
 		return false, fmt.Errorf("%w: manual recovery mode cannot resume discard", errs.ErrManualRecovery)
 	}
-	step, err := LoadDiscard(d.ctx, d.store.Database, id)
+	step, err := LoadDiscard(vr.ctx, vr.store.Database, id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
 	if err != nil {
 		return false, err
 	}
-	return true, d.vmLifecycleLocks.With(step.Input.Source.Candidate, func() error {
-		step, err := LoadDiscard(d.ctx, d.store.Database, id)
+	return true, vr.vmLifecycleLocks.With(step.Input.Source.Candidate, func() error {
+		step, err := LoadDiscard(vr.ctx, vr.store.Database, id)
 		if err != nil {
 			return err
 		}
-		return d.runDiscard(step)
+		return vr.runDiscard(step)
 	})
 }
 
-func (d *Deletion) ResumeRelease(id string) (bool, error) {
-	if d.
+func (vr *VMReclamation) ResumeRelease(id string) (bool, error) {
+	if vr.
 		ownership ==
-		nil || d.
+		nil || vr.
 		handoff ==
-		nil || d.usage == nil {
-		return false, fmt.Errorf("%w: required Deletion capability port unavailable",
+		nil || vr.usage == nil {
+		return false, fmt.Errorf("%w: required VMReclamation capability port unavailable",
 
 			errs.ErrManualRecovery)
 	}
 
-	if d.store.ManualRecovery {
+	if vr.store.ManualRecovery {
 		return false, fmt.Errorf("%w: manual recovery mode cannot resume release", errs.ErrManualRecovery)
 	}
-	step, err := LoadResourceStep(d.ctx, d.store.Database, id)
+	step, err := LoadResourceStep(vr.ctx, vr.store.Database, id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -161,25 +161,25 @@ func (d *Deletion) ResumeRelease(id string) (bool, error) {
 	if step.Action != "release" {
 		return false, nil
 	}
-	if err = d.validateStep(step); err != nil {
+	if err = vr.validateStep(step); err != nil {
 		return true, err
 	}
-	return true, d.vmLifecycleLocks.With(step.Candidate, func() error {
-		step, err := LoadResourceStep(d.ctx, d.store.Database, id)
+	return true, vr.vmLifecycleLocks.With(step.Candidate, func() error {
+		step, err := LoadResourceStep(vr.ctx, vr.store.Database, id)
 		if err != nil || operation.IsTerminal(step.Status) {
 			return err
 		}
-		if err = d.validateStep(step); err != nil {
+		if err = vr.validateStep(step); err != nil {
 			return err
 		}
-		currentMachine, instance, owner, err := LoadVM(d.ctx, d.store.Database, step)
+		currentMachine, instance, owner, err := LoadVM(vr.ctx, vr.store.Database, step)
 		if err != nil {
 			return err
 		}
 		if owner != step.OperationID || !currentMachine.Deleting || instance != "" && !ExpectedCurrentInstance(step, instance) {
 			return fmt.Errorf("resource step lost current VM ownership")
 		}
-		return d.runRelease(step)
+		return vr.runRelease(step)
 	})
 }
 
