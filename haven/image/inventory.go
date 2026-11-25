@@ -95,7 +95,7 @@ func imageCacheLiveInTx(ctx context.Context, q *sql.Tx, witness imageimport.Imag
 		if original.Input.Plan == nil || original.Input.Options.Materialization != host.LayeredEROFSLayout || original.Input.Plan.Builder != witness.Cache.Builder {
 			continue
 		}
-		rooted := !operation.Terminal(original.Status)
+		rooted := !operation.IsTerminal(original.Status)
 		if original.Status == "failed" {
 			count, err := dbgen.New(q).CountPendingCleanupID(ctx, dbgen.CountPendingCleanupIDParams{
 				ID:           "image_import:" + id,
@@ -118,7 +118,7 @@ func imageCacheLiveInTx(ctx context.Context, q *sql.Tx, witness imageimport.Imag
 }
 
 func imageWorkCleanupEligible(source imageImportStep) error {
-	if !operation.Terminal(source.Status) || source.Input.Plan == nil || source.State.Boundary == nil {
+	if !operation.IsTerminal(source.Status) || source.Input.Plan == nil || source.State.Boundary == nil {
 		return fmt.Errorf("import lacks terminal prepared-work proof")
 	}
 	if source.Status == "failed" && source.State.FailedPhase == "layer_intent" && source.Input.Options.Materialization == host.LayeredEROFSLayout {
@@ -154,7 +154,7 @@ func (i *Images) Inventory(ctx context.Context) ([]types.GCRoot, []types.GCItem,
 		if err != nil {
 			return nil, nil, nil, false, err
 		}
-		if !operation.Terminal(source.Status) || pending != 0 {
+		if !operation.IsTerminal(source.Status) || pending != 0 {
 			roots = append(roots, types.GCRoot{
 				Kind: "import_work",
 				ID:   id,

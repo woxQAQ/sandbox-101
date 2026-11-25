@@ -14,66 +14,69 @@ import (
 	"github.com/woxQAQ/haven/store"
 )
 
-type ResourceLink struct {
-	ChildID     string `json:"child_id"`
+// ChildOperation identifies the child admitted for one role in a parent workflow.
+type ChildOperation struct {
+	ID          string `json:"child_id"`
 	Kind        string `json:"kind"`
 	RequestHash string `json:"request_hash"`
 	Candidate   string `json:"candidate"`
 }
 
-func LoadResourceLink(ctx context.Context, database store.WorkflowDatabase, parent, role string) (ResourceLink, string, error) {
+// LoadChildOperation verifies the child for the given parent and role and returns
+// the status recorded by the parent step.
+func LoadChildOperation(ctx context.Context, database store.WorkflowDatabase, parent, role string) (ChildOperation, string, error) {
 	tx, err := database.BeginTx(ctx, &sql.TxOptions{
 		ReadOnly: true,
 	})
 	if err != nil {
-		return ResourceLink{}, "", err
+		return ChildOperation{}, "", err
 	}
 	defer func() {
 		_ = tx.Rollback()
 	}()
-	return LoadResourceLinkInTx(ctx, tx, parent, role)
+	return LoadChildOperationInTx(ctx, tx, parent, role)
 }
 
-func LoadResourceLinkInTx(ctx context.Context, tx *sql.Tx, parent, role string) (ResourceLink, string, error) {
+func LoadChildOperationInTx(ctx context.Context, tx *sql.Tx, parent, role string) (ChildOperation, string, error) {
 	row, err := dbgen.New(tx).GetResourceLink(ctx, dbgen.GetResourceLinkParams{
 		ParentOperationID: parent,
 		StepKey:           "link:" + role,
 	})
 	if err != nil {
-		return ResourceLink{}, "", err
+		return ChildOperation{}, "", err
 	}
 	if !row.ChildOperationID.Valid || !row.ChildKind.Valid {
-		return ResourceLink{}, row.Status, fmt.Errorf("%w: resource link detail missing", errs.ErrManualRecovery)
+		return ChildOperation{}, row.Status, fmt.Errorf("%w: child operation detail missing", errs.ErrManualRecovery)
 	}
 	child, err := operation.NewInTx(tx).LoadProjectionSource(ctx, row.ChildOperationID.String)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return ResourceLink{}, row.Status, fmt.Errorf("%w: resource link child missing", errs.ErrManualRecovery)
+			return ChildOperation{}, row.Status, fmt.Errorf("%w: child operation missing", errs.ErrManualRecovery)
 		}
-		return ResourceLink{}, row.Status, fmt.Errorf("resource link child request unavailable: %w", err)
+		return ChildOperation{}, row.Status, fmt.Errorf("child operation request unavailable: %w", err)
 	}
-	link := ResourceLink{
-		ChildID:     row.ChildOperationID.String,
+	childOp := ChildOperation{
+		ID:          row.ChildOperationID.String,
 		Kind:        row.ChildKind.String,
 		RequestHash: operation.Digest(operation.Encode(child.Request)),
 		Candidate:   row.CandidateResourceID,
 	}
-	if operation.Digest(operation.Encode(link)) != row.InputHash {
-		return link, row.Status, fmt.Errorf("resource link checksum changed")
+	if operation.Digest(operation.Encode(childOp)) != row.InputHash {
+		return childOp, row.Status, fmt.Errorf("child operation checksum changed")
 	}
-	return link, row.Status, nil
+	return childOp, row.Status, nil
 }
 
-// ResourceLinkTarget names the parent responsibility receiving a child link.
-type ResourceLinkTarget struct {
+// ChildOperationParent identifies the parent step that records the child operation.
+type ChildOperationParent struct {
 	OperationID      string
 	Role             string
 	ExpectedInstance string
 }
 
-func InsertResourceLink(ctx context.Context, tx *sql.Tx, target ResourceLinkTarget, request ResourceAdmission) error {
-	link := ResourceLink{
-		ChildID:     request.Child.ID,
+func RegisterChildOperation(ctx context.Context, tx *sql.Tx, target ChildOperationParent, request ResourceAdmission) error {
+	childOp := ChildOperation{
+		ID:          request.Child.ID,
 		Kind:        request.Kind,
 		RequestHash: operation.Digest(operation.Encode(request.Request)),
 		Candidate:   request.Candidate,
@@ -83,7 +86,7 @@ func InsertResourceLink(ctx context.Context, tx *sql.Tx, target ResourceLinkTarg
 	if err := store.RequireOne(queries.InsertLinkStep(ctx, dbgen.InsertLinkStepParams{
 		OperationID:         target.OperationID,
 		StepKey:             key,
-		InputHash:           operation.Digest(operation.Encode(link)),
+		InputHash:           operation.Digest(operation.Encode(childOp)),
 		CandidateResourceID: request.Candidate,
 		ExpectedInstance:    target.ExpectedInstance,
 	})); err != nil {
@@ -92,23 +95,23 @@ func InsertResourceLink(ctx context.Context, tx *sql.Tx, target ResourceLinkTarg
 	return store.RequireOne(queries.InsertResourceLink(ctx, dbgen.InsertResourceLinkParams{
 		ParentOperationID: target.OperationID,
 		StepKey:           key,
-		ChildOperationID:  link.ChildID,
-		ChildKind:         link.Kind,
+		ChildOperationID:  childOp.ID,
+		ChildKind:         childOp.Kind,
 	}))
 }
 
 // Complete verifies the original child dependency in the caller's
 // transaction. The returned flag reports a write requiring commit/checkpoint.
 // It neither runs the child nor commits or checkpoints the store.
-func (link ResourceLink) Complete(ctx context.Context, tx *sql.Tx, parent, role string) (bool, error) {
-	current, status, err := LoadResourceLinkInTx(ctx, tx, parent, role)
+func (childOp ChildOperation) Complete(ctx context.Context, tx *sql.Tx, parent, role string) (bool, error) {
+	current, status, err := LoadChildOperationInTx(ctx, tx, parent, role)
 	if err != nil {
 		return false, err
 	}
-	if !reflect.DeepEqual(current, link) {
-		return false, fmt.Errorf("resource link completion changed")
+	if !reflect.DeepEqual(current, childOp) {
+		return false, fmt.Errorf("child operation changed before completion")
 	}
-	if operation.Terminal(status) {
+	if operation.IsTerminal(status) {
 		return false, nil
 	}
 	key := map[string]string{
@@ -123,16 +126,16 @@ func (link ResourceLink) Complete(ctx context.Context, tx *sql.Tx, parent, role 
 		"snapshot_delete": "snapshot_delete",
 		"discard":         "discard",
 		"stop":            "stop",
-	}[link.Kind]
+	}[childOp.Kind]
 	if key == "" {
-		return false, fmt.Errorf("unsupported resource link kind %q", link.Kind)
+		return false, fmt.Errorf("unsupported child operation kind %q", childOp.Kind)
 	}
 	operations := operation.NewInTx(tx)
-	childStatus, err := operations.StepStatus(ctx, link.ChildID, key)
+	childStatus, err := operations.StepStatus(ctx, childOp.ID, key)
 	if err != nil {
 		return false, err
 	}
-	if !operation.Terminal(childStatus) {
+	if !operation.IsTerminal(childStatus) {
 		return false, errs.ErrInterrupted
 	}
 	if err = operations.CompletePendingLink(ctx, operation.LinkCompletion{
@@ -145,16 +148,16 @@ func (link ResourceLink) Complete(ctx context.Context, tx *sql.Tx, parent, role 
 	return true, nil
 }
 
-// ResourceLinks coordinates child receipts in the parent's workflow. The parent
+// ChildOperations coordinates child receipts in the parent's workflow. The parent
 // supplies its domain child execution; locks, transactions and HEAD are shared.
-type ResourceLinks struct {
+type ChildOperations struct {
 	store        store.Workflow
 	ctx          context.Context
 	storeWriteMu execution.Guard
 }
 
-func NewResourceLinks(state *store.State, storeWriteMu execution.Guard, ctx context.Context) *ResourceLinks {
-	return &ResourceLinks{
+func NewChildOperations(state *store.State, storeWriteMu execution.Guard, ctx context.Context) *ChildOperations {
+	return &ChildOperations{
 		store: store.Workflow{
 			Database:   state.Database(),
 			Checkpoint: state.Checkpoint,
@@ -164,50 +167,50 @@ func NewResourceLinks(state *store.State, storeWriteMu execution.Guard, ctx cont
 	}
 }
 
-func (rl *ResourceLinks) Complete(parent, role string, link ResourceLink) error {
-	rl.storeWriteMu.Lock()
-	defer rl.storeWriteMu.Unlock()
-	tx, err := rl.store.Database.BeginTx(rl.ctx, nil)
+func (children *ChildOperations) Complete(parent, role string, childOp ChildOperation) error {
+	children.storeWriteMu.Lock()
+	defer children.storeWriteMu.Unlock()
+	tx, err := children.store.Database.BeginTx(children.ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer func() {
 		_ = tx.Rollback()
 	}()
-	changed, err := link.Complete(rl.ctx, tx, parent, role)
+	changed, err := childOp.Complete(children.ctx, tx, parent, role)
 	if err != nil || !changed {
 		return err
 	}
 	if err = tx.Commit(); err != nil {
 		return err
 	}
-	return rl.store.Checkpoint()
+	return children.store.Checkpoint()
 }
 
-func (rl *ResourceLinks) Run(parent, role string, run func(ResourceLink) error) (ResourceLink, error) {
-	link, status, err := LoadResourceLink(rl.ctx, rl.store.Database, parent, role)
+func (children *ChildOperations) Run(parent, role string, run func(ChildOperation) error) (ChildOperation, error) {
+	childOp, status, err := LoadChildOperation(children.ctx, children.store.Database, parent, role)
 	if err != nil {
-		return link, err
+		return childOp, err
 	}
 	if status == "failed" {
-		return link, fmt.Errorf("%w: retained lifecycle resource failed", errs.ErrConflict)
+		return childOp, fmt.Errorf("%w: retained lifecycle resource failed", errs.ErrConflict)
 	}
 	if status == "succeeded" {
-		return link, nil
+		return childOp, nil
 	}
-	runErr := run(link)
+	runErr := run(childOp)
 	if errors.Is(runErr, errs.ErrInterrupted) {
-		return link, runErr
+		return childOp, runErr
 	}
-	if err = rl.Complete(parent, role, link); err != nil {
-		return link, errors.Join(err, runErr)
+	if err = children.Complete(parent, role, childOp); err != nil {
+		return childOp, errors.Join(err, runErr)
 	}
-	_, status, err = LoadResourceLink(rl.ctx, rl.store.Database, parent, role)
+	_, status, err = LoadChildOperation(children.ctx, children.store.Database, parent, role)
 	if err != nil {
-		return link, err
+		return childOp, err
 	}
 	if status != "succeeded" {
-		return link, fmt.Errorf("%w: retained lifecycle resource failed", errs.ErrConflict)
+		return childOp, fmt.Errorf("%w: retained lifecycle resource failed", errs.ErrConflict)
 	}
-	return link, nil
+	return childOp, nil
 }

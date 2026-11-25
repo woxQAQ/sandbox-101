@@ -263,7 +263,7 @@ func (p *Provisioning) failStep(step ResourceStep, cause error) error {
 	if err != nil {
 		return errors.Join(cause, err)
 	}
-	if operation.Terminal(current.Status) {
+	if operation.IsTerminal(current.Status) {
 		return cause
 	}
 	if current.Hash != step.Hash || !reflect.DeepEqual(current.State, step.State) {
@@ -285,7 +285,7 @@ func (p *Provisioning) failStep(step ResourceStep, cause error) error {
 		return errors.Join(cause, err)
 	}
 	var outcomes []operation.Outcome
-	if !operation.Terminal(status) {
+	if !operation.IsTerminal(status) {
 		result.Error = next.Error
 		outcomes = append(outcomes, operation.Outcome{
 			ID:     step.OperationID,
@@ -326,7 +326,7 @@ func (p *Provisioning) completeCold(step ResourceStep, observation loom.Observat
 	if err != nil {
 		return err
 	}
-	if operation.Terminal(current.Status) {
+	if operation.IsTerminal(current.Status) {
 		return nil
 	}
 	if current.Hash != step.Hash || !reflect.DeepEqual(current.Input, step.Input) || !reflect.DeepEqual(current.State, step.State) || current.State.Phase != "agent_ready" || current.State.DiskIdentity == nil || current.State.Witness != "" {

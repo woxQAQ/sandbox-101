@@ -371,7 +371,7 @@ func (s *Supply) publishTemplate(ctx context.Context, tx *sql.Tx, step SupplySte
 	if err != nil {
 		return operation.Result{}, err
 	}
-	if current.Hash != step.Hash || string(operation.Encode(current.Input)) != string(operation.Encode(step.Input)) || !reflect.DeepEqual(current.State, step.State) || operation.Terminal(current.Status) {
+	if current.Hash != step.Hash || string(operation.Encode(current.Input)) != string(operation.Encode(step.Input)) || !reflect.DeepEqual(current.State, step.State) || operation.IsTerminal(current.Status) {
 		return operation.Result{}, fmt.Errorf("template publication intent changed")
 	}
 	input := step.Input
@@ -407,21 +407,21 @@ func (s *Supply) publishTemplate(ctx context.Context, tx *sql.Tx, step SupplySte
 				return operation.Result{}, fmt.Errorf("template import original publication changed")
 			}
 		} else {
-			captured, status, err := machine.LoadResourceLinkInTx(ctx, tx, step.OperationID, "capture")
+			captured, status, err := machine.LoadChildOperationInTx(ctx, tx, step.OperationID, "capture")
 			if err != nil {
 				return operation.Result{}, err
 			}
-			if status != "succeeded" || captured.ChildID != source.CaptureOperation {
+			if status != "succeeded" || captured.ID != source.CaptureOperation {
 				return operation.Result{}, fmt.Errorf("build snapshot lacks original capture completion")
 			}
-			released, status, err := machine.LoadResourceLinkInTx(ctx, tx, step.OperationID, "release")
+			released, status, err := machine.LoadChildOperationInTx(ctx, tx, step.OperationID, "release")
 			if err != nil {
 				return operation.Result{}, err
 			}
 			if status != "succeeded" {
 				return operation.Result{}, fmt.Errorf("build scratch retirement incomplete")
 			}
-			resource, err := machine.LoadResourceStepInTx(ctx, tx, released.ChildID)
+			resource, err := machine.LoadResourceStepInTx(ctx, tx, released.ID)
 			if err != nil {
 				return operation.Result{}, err
 			}
@@ -507,7 +507,7 @@ func (s *Supply) publishTemplate(ctx context.Context, tx *sql.Tx, step SupplySte
 	if err != nil {
 		return operation.Result{}, err
 	}
-	if operation.Terminal(parent.Status) || parent.ScopeKind != "tenant" || parent.ScopeID != input.RequestTenantID {
+	if operation.IsTerminal(parent.Status) || parent.ScopeKind != "tenant" || parent.ScopeID != input.RequestTenantID {
 		return operation.Result{}, fmt.Errorf("template result authority changed")
 	}
 	result := parent.Result

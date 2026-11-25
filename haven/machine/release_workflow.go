@@ -259,7 +259,7 @@ func (d *Deletion) completeRelease(step ResourceStep) error {
 	if err != nil {
 		return err
 	}
-	if operation.Terminal(current.Status) {
+	if operation.IsTerminal(current.Status) {
 		return nil
 	}
 	if current.Hash != step.Hash || !reflect.DeepEqual(current.State, step.State) || current.State.Phase != "files_removed" {

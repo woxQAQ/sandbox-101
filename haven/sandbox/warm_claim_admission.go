@@ -269,17 +269,17 @@ func (admission *WarmClaimAdmission) ValidateProvisionTarget(ctx context.Context
 	if err != nil {
 		return nil, err
 	}
-	if claim.State.Phase != warmRetired || operation.Terminal(claim.Status) || record.State != "terminated" || holder != "claim:"+admission.ParentID || record.ID != claim.Input.Pool.SandboxID || source.Snapshot.ID != claim.Input.Restore.Snapshot.ID {
+	if claim.State.Phase != warmRetired || operation.IsTerminal(claim.Status) || record.State != "terminated" || holder != "claim:"+admission.ParentID || record.ID != claim.Input.Pool.SandboxID || source.Snapshot.ID != claim.Input.Restore.Snapshot.ID {
 		return nil, fmt.Errorf("%w: fallback target differs from retired warm responsibility", errs.ErrConflict)
 	}
-	released, status, err := machine.LoadResourceLinkInTx(ctx, tx, admission.ParentID, "warm_release")
+	released, status, err := machine.LoadChildOperationInTx(ctx, tx, admission.ParentID, "warm_release")
 	if err != nil {
 		return nil, err
 	}
 	if status != "succeeded" {
 		return nil, fmt.Errorf("%w: fallback warm cleanup incomplete", errs.ErrConflict)
 	}
-	receipt, err := machine.LoadResourceStepInTx(ctx, tx, released.ChildID)
+	receipt, err := machine.LoadResourceStepInTx(ctx, tx, released.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -295,7 +295,7 @@ func (admission *WarmClaimAdmission) AdmitResource(ctx context.Context, tx *sql.
 	if err != nil {
 		return err
 	}
-	if operation.Terminal(step.Status) || !reflect.DeepEqual(step.Input, admission.Input) {
+	if operation.IsTerminal(step.Status) || !reflect.DeepEqual(step.Input, admission.Input) {
 		return fmt.Errorf("%w: warm claim no longer owns resource admission", errs.ErrConflict)
 	}
 	fence, err := LifecycleFence(ctx, tx, step.Input.Pool.SandboxID)
@@ -321,7 +321,7 @@ func (admission *WarmClaimAdmission) AdmitResource(ctx context.Context, tx *sql.
 	default:
 		return fmt.Errorf("%w: unsupported warm claim resource role", errs.ErrInvalid)
 	}
-	return machine.InsertResourceLink(ctx, tx, machine.ResourceLinkTarget{
+	return machine.RegisterChildOperation(ctx, tx, machine.ChildOperationParent{
 		OperationID:      admission.ParentID,
 		Role:             admission.Role,
 		ExpectedInstance: step.Input.Pool.Instance,

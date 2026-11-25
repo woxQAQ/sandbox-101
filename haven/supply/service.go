@@ -62,7 +62,7 @@ type SupplyDependencies struct {
 	Captures               *machine.Captures
 	Deletion               *machine.Deletion
 	DirectPolicies         *machine.DirectPolicies
-	Links                  *machine.ResourceLinks
+	ChildOperations        *machine.ChildOperations
 }
 
 // Supply owns template put/build, refill, publication and failure retention.
@@ -84,7 +84,7 @@ type Supply struct {
 	captures               *machine.Captures
 	deletion               *machine.Deletion
 	directPolicies         *machine.DirectPolicies
-	links                  *machine.ResourceLinks
+	childOperations        *machine.ChildOperations
 	opts                   SupplyOptions
 	committer              *operation.Committer
 }
@@ -112,7 +112,7 @@ func NewSupply(state *store.State, dependencies SupplyDependencies, options Supp
 		captures:               dependencies.Captures,
 		deletion:               dependencies.Deletion,
 		directPolicies:         dependencies.DirectPolicies,
-		links:                  dependencies.Links,
+		childOperations:        dependencies.ChildOperations,
 		opts:                   options,
 		committer:              dependencies.Committer,
 	}
@@ -131,7 +131,7 @@ func (s *Supply) resumeIfAccepted(ctx context.Context, principal authorization.P
 	accepted, found, err := s.commands.Existing(ctx, principal, key, operation.CommandCredentials{
 		MAC: mac,
 	})
-	if found && err == nil && !operation.Terminal(accepted.Status) {
+	if found && err == nil && !operation.IsTerminal(accepted.Status) {
 		s.dispatch(accepted.ID)
 	}
 	return accepted, found, err
@@ -167,25 +167,25 @@ func (s *Supply) Resume(id string) (bool, error) {
 	return true, s.runSupply(step)
 }
 
-func (s *Supply) runResourceLink(parent, role string) (machine.ResourceLink, error) {
-	return s.links.Run(parent, role, s.runResource)
+func (s *Supply) runChildOperation(parent, role string) (machine.ChildOperation, error) {
+	return s.childOperations.Run(parent, role, s.runResource)
 }
 
-func (s *Supply) runResource(link machine.ResourceLink) error {
-	if handled, err := s.directPolicies.ResumePendingRetirement(s.ctx, link.ChildID); handled || err != nil {
+func (s *Supply) runResource(childOp machine.ChildOperation) error {
+	if handled, err := s.directPolicies.ResumePendingRetirement(s.ctx, childOp.ID); handled || err != nil {
 		return err
 	}
 	var handled bool
 	var err error
-	switch link.Kind {
+	switch childOp.Kind {
 	case "cold_start", "clone", "restore":
-		return s.provisioning.Resume(link.ChildID)
+		return s.provisioning.Resume(childOp.ID)
 	case "capture":
-		handled, err = s.captures.Resume(link.ChildID)
+		handled, err = s.captures.Resume(childOp.ID)
 	case "release":
-		handled, err = s.deletion.ResumeRelease(link.ChildID)
+		handled, err = s.deletion.ResumeRelease(childOp.ID)
 	default:
-		return fmt.Errorf("unsupported supply resource kind %q", link.Kind)
+		return fmt.Errorf("unsupported supply resource kind %q", childOp.Kind)
 	}
 	if !handled && err == nil {
 		return fmt.Errorf("supply resource step missing")

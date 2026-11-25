@@ -231,7 +231,7 @@ func (l *Lifecycle) lifecycleProof(ctx context.Context, tx *sql.Tx, step Lifecyc
 	if err != nil {
 		return err
 	}
-	if identity.ScopeKind != operation.ScopeTenant || identity.ScopeID != step.Input.RequestTenantID || operation.Terminal(identity.Status) || !identity.Request.Equal(operation.CommandRequest(step.Input.Command)) {
+	if identity.ScopeKind != operation.ScopeTenant || identity.ScopeID != step.Input.RequestTenantID || operation.IsTerminal(identity.Status) || !identity.Request.Equal(operation.CommandRequest(step.Input.Command)) {
 		return fmt.Errorf("lifecycle parent identity changed")
 	}
 	return nil
@@ -327,16 +327,16 @@ func (l *Lifecycle) completeReleaseLifecycle(step LifecycleStep) error {
 	if err = l.lifecycleProof(l.ctx, tx, step); err != nil {
 		return err
 	}
-	link, status, err := machine.LoadResourceLinkInTx(l.ctx, tx, step.OperationID, "release")
+	childOp, status, err := machine.LoadChildOperationInTx(l.ctx, tx, step.OperationID, "release")
 	if err != nil {
 		return err
 	}
 	if status != "succeeded" {
 		return errs.ErrInterrupted
 	}
-	switch link.Kind {
+	switch childOp.Kind {
 	case "release":
-		released, err := machine.LoadResourceStepInTx(l.ctx, tx, link.ChildID)
+		released, err := machine.LoadResourceStepInTx(l.ctx, tx, childOp.ID)
 		if err != nil {
 			return err
 		}
@@ -344,7 +344,7 @@ func (l *Lifecycle) completeReleaseLifecycle(step LifecycleStep) error {
 			return fmt.Errorf("lifecycle release lacks exact deletion proof")
 		}
 	case "discard":
-		discarded, err := machine.LoadDiscard(l.ctx, tx, link.ChildID)
+		discarded, err := machine.LoadDiscard(l.ctx, tx, childOp.ID)
 		if err != nil {
 			return err
 		}
@@ -362,7 +362,7 @@ func (l *Lifecycle) completeReleaseLifecycle(step LifecycleStep) error {
 	if err != nil {
 		return err
 	}
-	if tombstone.State != "terminated" || tombstone.OperationID != link.ChildID || tombstone.SourceOperation != step.Input.Source.OperationID || tombstone.VMID != step.Input.Sandbox.VMID || tombstone.Instance != step.Input.Sandbox.Instance {
+	if tombstone.State != "terminated" || tombstone.OperationID != childOp.ID || tombstone.SourceOperation != step.Input.Source.OperationID || tombstone.VMID != step.Input.Sandbox.VMID || tombstone.Instance != step.Input.Sandbox.Instance {
 		return fmt.Errorf("%w: release business ownership changed after reclamation", errs.ErrManualRecovery)
 	}
 	retired := tombstone
@@ -409,7 +409,7 @@ func (l *Lifecycle) runLifecycle(step LifecycleStep) (runErr error) {
 			runErr = errors.Join(runErr, l.failLifecycle(step))
 		}
 	}()
-	if operation.Terminal(step.Status) {
+	if operation.IsTerminal(step.Status) {
 		return nil
 	}
 	switch step.Input.Command.Action {
@@ -423,7 +423,7 @@ func (l *Lifecycle) runLifecycle(step LifecycleStep) (runErr error) {
 				return err
 			}
 		}
-		if _, err := l.runResourceLink(step.OperationID, "release"); err != nil {
+		if _, err := l.runChildOperation(step.OperationID, "release"); err != nil {
 			return err
 		}
 		return l.completeReleaseLifecycle(step)
@@ -434,11 +434,11 @@ func (l *Lifecycle) runLifecycle(step LifecycleStep) (runErr error) {
 	case "pause":
 		return l.runPause(step)
 	case "checkpoint":
-		link, err := l.runResourceLink(step.OperationID, "capture")
+		childOp, err := l.runChildOperation(step.OperationID, "capture")
 		if err != nil {
 			return err
 		}
-		capture, err := machine.LoadCapture(l.ctx, l.store.Database, link.ChildID)
+		capture, err := machine.LoadCapture(l.ctx, l.store.Database, childOp.ID)
 		if err != nil {
 			return err
 		}
@@ -505,18 +505,18 @@ func CompleteLifecycleOnActivation(ctx context.Context, tx *sql.Tx, activation A
 	if action != "resume" && action != "rollback" {
 		return nil
 	}
-	if operation.Terminal(lifecycle.Status) || lifecycle.Input.Sandbox.ID != activation.Input.SandboxID || lifecycle.Input.OwnerTenantID != activation.Input.TenantID {
+	if operation.IsTerminal(lifecycle.Status) || lifecycle.Input.Sandbox.ID != activation.Input.SandboxID || lifecycle.Input.OwnerTenantID != activation.Input.TenantID {
 		return fmt.Errorf("%w: activation no longer owns lifecycle handoff", errs.ErrConflict)
 	}
 	role := "clone"
 	if action == "rollback" {
 		role = "restore"
 	}
-	link, status, err := machine.LoadResourceLinkInTx(ctx, tx, lifecycle.OperationID, role)
+	childOp, status, err := machine.LoadChildOperationInTx(ctx, tx, lifecycle.OperationID, role)
 	if err != nil {
 		return err
 	}
-	if status != "succeeded" || link.ChildID != activation.Input.ResourceOperation {
+	if status != "succeeded" || childOp.ID != activation.Input.ResourceOperation {
 		return fmt.Errorf("%w: activation clone link changed", errs.ErrConflict)
 	}
 	snapshot := lifecycle.Input.Sandbox.SnapshotID
@@ -570,7 +570,7 @@ func (l *Lifecycle) failLifecycle(step LifecycleStep) error {
 	if err != nil {
 		return err
 	}
-	if operation.Terminal(current.Status) {
+	if operation.IsTerminal(current.Status) {
 		return nil
 	}
 	if current.Hash != step.Hash {
@@ -606,7 +606,7 @@ func (l *Lifecycle) failLifecycle(step LifecycleStep) error {
 		return err
 	}
 	var outcomes []operation.Outcome
-	if !operation.Terminal(status) {
+	if !operation.IsTerminal(status) {
 		result.Error = "sandbox workflow failed; resource responsibility retained"
 		outcomes = append(outcomes, operation.Outcome{
 			ID:     step.OperationID,

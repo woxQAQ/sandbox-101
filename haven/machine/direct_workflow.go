@@ -21,7 +21,7 @@ func ArmDirectRetirement(ctx context.Context, tx *sql.Tx, operationID string, in
 	source := input.Source
 	payload := operation.Encode(input)
 	if existing, err := LoadDirectRetirement(ctx, tx, operationID); err == nil {
-		if existing.Hash != operation.Digest(payload) || existing.State.Phase != "armed" || operation.Terminal(existing.Status) {
+		if existing.Hash != operation.Digest(payload) || existing.State.Phase != "armed" || operation.IsTerminal(existing.Status) {
 			return fmt.Errorf("direct retirement original arm changed")
 		}
 		return nil
@@ -70,7 +70,7 @@ func CompleteDirectReplacement(ctx context.Context, tx *sql.Tx, replacement Dire
 	if err != nil {
 		return err
 	}
-	if operation.Terminal(old.Status) {
+	if operation.IsTerminal(old.Status) {
 		return nil
 	}
 	if old.Input.Source.Candidate != vm || old.Input.Source.State.Witness != instance || old.State.Phase != "armed" {
@@ -97,7 +97,7 @@ func (dp *DirectPolicies) retireDirect(ctx context.Context, operationID string) 
 	if err != nil {
 		return err
 	}
-	if operation.Terminal(step.Status) {
+	if operation.IsTerminal(step.Status) {
 		return nil
 	}
 	dp.storeWriteMu.Lock()

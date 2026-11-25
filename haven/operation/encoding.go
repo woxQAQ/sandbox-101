@@ -32,7 +32,7 @@ func Digest(body []byte) string {
 	return hex.EncodeToString(hash[:])
 }
 
-func Terminal(status string) bool {
+func IsTerminal(status string) bool {
 	return status == "succeeded" || status == "failed"
 }
 

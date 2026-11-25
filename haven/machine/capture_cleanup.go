@@ -194,7 +194,7 @@ func (cc *CaptureCleanup) Admit(ctx context.Context, request CaptureCleanupReque
 		Kind: "tenant",
 		ID:   request.TenantID,
 	}, request.Key, frozen); found || err != nil {
-		if found && err == nil && !operation.Terminal(cached.Status) {
+		if found && err == nil && !operation.IsTerminal(cached.Status) {
 			cc.dispatch(cached.ID)
 		}
 		return cached, err
@@ -380,7 +380,7 @@ func (cc *CaptureCleanup) captureRawProof(tx *sql.Tx, step CaptureCleanupStep) e
 		return err
 	}
 	result := projection.Result
-	if operation.Terminal(projection.Status) || projection.ScopeKind != "tenant" || projection.ScopeID != source.Input.TenantID || !projection.Request.Equal(step.Input.Request.operationRequest()) || result.SandboxID != source.Input.SandboxID || result.VMID != source.Candidate || result.SnapshotID != capture.Input.Snapshot.ID {
+	if operation.IsTerminal(projection.Status) || projection.ScopeKind != "tenant" || projection.ScopeID != source.Input.TenantID || !projection.Request.Equal(step.Input.Request.operationRequest()) || result.SandboxID != source.Input.SandboxID || result.VMID != source.Candidate || result.SnapshotID != capture.Input.Snapshot.ID {
 		return fmt.Errorf("raw capture operation authority changed")
 	}
 	return nil
@@ -462,7 +462,7 @@ func (cc *CaptureCleanup) captureRawReceipt(step *CaptureCleanupStep) (loom.Dele
 }
 
 func (cc *CaptureCleanup) runCaptureCleanup(step CaptureCleanupStep) error {
-	if operation.Terminal(step.Status) {
+	if operation.IsTerminal(step.Status) {
 		return nil
 	}
 	if err := cc.checkCaptureRaw(step); err != nil {

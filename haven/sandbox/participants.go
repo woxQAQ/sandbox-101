@@ -46,7 +46,7 @@ func (StopProofs) VerifyStopParent(ctx context.Context, query *sql.Tx, proof mac
 	if err != nil {
 		return "", err
 	}
-	link, _, err := machine.LoadResourceLinkInTx(ctx, query, parent.OperationID, "stop")
+	childOp, _, err := machine.LoadChildOperationInTx(ctx, query, parent.OperationID, "stop")
 	if err != nil {
 		return "", err
 	}
@@ -54,7 +54,7 @@ func (StopProofs) VerifyStopParent(ctx context.Context, query *sql.Tx, proof mac
 	if err != nil {
 		return "", err
 	}
-	if (parent.Input.Command.Action != "rollback" && parent.Input.Command.Action != "release") || operation.Terminal(parent.Status) || parent.Input.OwnerTenantID != source.Input.TenantID || parent.Input.Source.OperationID != source.OperationID || parent.Input.Source.InputHash != source.Hash || parent.Input.SourceInstance != step.Input.Request.ExpectedInstance || link.ChildID != step.OperationID || fence != parent.OperationID {
+	if (parent.Input.Command.Action != "rollback" && parent.Input.Command.Action != "release") || operation.IsTerminal(parent.Status) || parent.Input.OwnerTenantID != source.Input.TenantID || parent.Input.Source.OperationID != source.OperationID || parent.Input.Source.InputHash != source.Hash || parent.Input.SourceInstance != step.Input.Request.ExpectedInstance || childOp.ID != step.OperationID || fence != parent.OperationID {
 		return "", fmt.Errorf("rollback stop no longer owns original instance")
 	}
 	return parent.Input.Sandbox.State, nil
@@ -83,11 +83,11 @@ func (CaptureDiscardProofs) VerifyCaptureDiscardParent(ctx context.Context, quer
 			found = true
 		}
 	}
-	stopLink, _, err := machine.LoadResourceLinkInTx(ctx, query, parent.OperationID, "stop")
+	stopOp, _, err := machine.LoadChildOperationInTx(ctx, query, parent.OperationID, "stop")
 	if err != nil {
 		return false, err
 	}
-	if !found || operation.Terminal(parent.Status) || parent.Input.Command.Action != "release" || parent.Input.OwnerTenantID != request.TenantID || parent.Input.Sandbox.ID != request.SandboxID || parent.Input.Source.OperationID != resource.OperationID || parent.Input.SourceInstance != request.ExpectedInstance || stopLink.ChildID != request.StopOperationID || fence != parent.OperationID {
+	if !found || operation.IsTerminal(parent.Status) || parent.Input.Command.Action != "release" || parent.Input.OwnerTenantID != request.TenantID || parent.Input.Sandbox.ID != request.SandboxID || parent.Input.Source.OperationID != resource.OperationID || parent.Input.SourceInstance != request.ExpectedInstance || stopOp.ID != request.StopOperationID || fence != parent.OperationID {
 		return false, fmt.Errorf("capture discard release authority changed")
 	}
 	return record.State == parent.Input.Sandbox.State, nil
@@ -96,11 +96,11 @@ func (CaptureDiscardProofs) VerifyCaptureDiscardParent(ctx context.Context, quer
 // VerifyCaptureDiscardLink applies only after child admission has committed the
 // original parent link. Parent authority is verified separately in the same snapshot.
 func (CaptureDiscardProofs) VerifyCaptureDiscardLink(ctx context.Context, query *sql.Tx, step machine.CaptureDiscardStep) error {
-	link, _, err := machine.LoadResourceLinkInTx(ctx, query, step.Input.Lifecycle, "failed-capture:"+step.Input.Source.OperationID)
+	childOp, _, err := machine.LoadChildOperationInTx(ctx, query, step.Input.Lifecycle, "failed-capture:"+step.Input.Source.OperationID)
 	if err != nil {
 		return err
 	}
-	if link.ChildID != step.OperationID {
+	if childOp.ID != step.OperationID {
 		return fmt.Errorf("capture discard release child changed")
 	}
 	return nil
@@ -224,7 +224,7 @@ func (ProvisionTxParticipant) PublishInstance(ctx context.Context, tx *sql.Tx, r
 }
 
 func (ProvisionTxParticipant) FailActivation(ctx context.Context, tx *sql.Tx, id string) error {
-	if activation, lookup := LoadActivation(ctx, tx, id); lookup == nil && !operation.Terminal(activation.Status) {
+	if activation, lookup := LoadActivation(ctx, tx, id); lookup == nil && !operation.IsTerminal(activation.Status) {
 		if err := transitionActivation(ctx, tx, activation, "blocked", "failed"); err != nil {
 			return err
 		}

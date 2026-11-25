@@ -82,7 +82,7 @@ func (c *Collector) admitChild(ctx context.Context, parent Step, item types.GCIt
 }
 
 func (c *Collector) run(step Step) error {
-	if operation.Terminal(step.Status) {
+	if operation.IsTerminal(step.Status) {
 		return nil
 	}
 	ctx, cancel := context.WithDeadline(c.ctx, step.Input.Deadline)

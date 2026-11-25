@@ -101,7 +101,7 @@ func readStep(ctx context.Context, database *sql.Tx, id string) (Step, error) {
 		}
 		*items = append(*items, item)
 	}
-	if !operation.Terminal(step.Status) && len(rows) != step.State.Next {
+	if !operation.IsTerminal(step.Status) && len(rows) != step.State.Next {
 		return step, fmt.Errorf("GC cursor differs from its durable outcomes")
 	}
 	if action != "gc" || candidate != step.Input.StoreID || !loom.ValidResourceID(candidate, "store-") || expected != "" || step.State.Next < 0 || step.State.Next > len(step.Input.Report.Candidates) {

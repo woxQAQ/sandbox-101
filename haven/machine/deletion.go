@@ -166,7 +166,7 @@ func (d *Deletion) ResumeRelease(id string) (bool, error) {
 	}
 	return true, d.vmLifecycleLocks.With(step.Candidate, func() error {
 		step, err := LoadResourceStep(d.ctx, d.store.Database, id)
-		if err != nil || operation.Terminal(step.Status) {
+		if err != nil || operation.IsTerminal(step.Status) {
 			return err
 		}
 		if err = d.validateStep(step); err != nil {

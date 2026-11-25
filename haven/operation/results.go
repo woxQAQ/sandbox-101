@@ -94,7 +94,7 @@ func readOperation(ctx context.Context, q *dbgen.Queries, lookup func(*dbgen.Que
 
 func (r *Repository) updateResult(ctx context.Context, id, status string, result Result) error {
 	finished := ""
-	if Terminal(status) {
+	if IsTerminal(status) {
 		finished = clockNow()
 	}
 	return r.resultTransaction(ctx, func(q *dbgen.Queries) error {

@@ -128,7 +128,7 @@ func (i *Images) AdmitCleanup(ctx context.Context, principal authorization.Princ
 		Kind: "node",
 		ID:   i.nodeID,
 	}, key, frozen); found || err != nil {
-		if found && err == nil && !operation.Terminal(cached.Status) {
+		if found && err == nil && !operation.IsTerminal(cached.Status) {
 			i.dispatch(cached.ID)
 		}
 		return cached, err

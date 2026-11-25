@@ -57,7 +57,7 @@ func (d *Deletion) AdmitReleaseForParent(ctx context.Context, request ReleaseReq
 		Kind: "tenant",
 		ID:   request.TenantID,
 	}, request.Key, frozen); found || err != nil {
-		if found && err == nil && !operation.Terminal(cached.Status) {
+		if found && err == nil && !operation.IsTerminal(cached.Status) {
 			d.dispatch(cached.ID)
 		}
 		return cached, err
@@ -274,7 +274,7 @@ func (d *Deletion) AdmitReleaseForParent(ctx context.Context, request ReleaseReq
 		return empty, err
 	}
 	var outcomes []operation.Outcome
-	if !operation.Terminal(parentStatus) {
+	if !operation.IsTerminal(parentStatus) {
 		result.Error = "released before sandbox delivery"
 		outcomes = append(outcomes, operation.Outcome{
 			ID:     source.OperationID,
@@ -385,7 +385,7 @@ func (d *Deletion) releaseProof(tx *sql.Tx, step ResourceStep) (VMRecord, error)
 		Key:       projection.Key,
 		SandboxID: record.ID,
 	}
-	if !projection.Request.Equal(original.operationRequest()) || projection.ScopeKind != "tenant" || projection.ScopeID != step.Input.TenantID || operation.Terminal(projection.Status) || result.SandboxID != record.ID || result.VMID != step.Candidate {
+	if !projection.Request.Equal(original.operationRequest()) || projection.ScopeKind != "tenant" || projection.ScopeID != step.Input.TenantID || operation.IsTerminal(projection.Status) || result.SandboxID != record.ID || result.VMID != step.Candidate {
 		return currentMachine, fmt.Errorf("release operation identity changed")
 	}
 	if err = d.validateStep(source); err != nil {

@@ -95,7 +95,7 @@ func (c *Collector) inventory(ctx context.Context) (types.GCReport, error) {
 	for _, item := range controls {
 		valid := operation.Digest(item.Input) == item.InputHash
 		if item.Action == "resource_link" {
-			_, _, lookup := machine.LoadResourceLink(ctx, c.store.Database, item.OperationID, strings.TrimPrefix(item.StepKey, "link:"))
+			_, _, lookup := machine.LoadChildOperation(ctx, c.store.Database, item.OperationID, strings.TrimPrefix(item.StepKey, "link:"))
 			valid = lookup == nil
 		} else if item.StepKey == "resource" {
 			_, lookup := machine.LoadResourceStep(ctx, c.store.Database, item.OperationID)
@@ -112,7 +112,7 @@ func (c *Collector) inventory(ctx context.Context) (types.GCReport, error) {
 				Reason: "immutable step checksum inconsistent",
 			})
 		}
-		if !operation.Terminal(item.Status) && item.Status != "blocked" {
+		if !operation.IsTerminal(item.Status) && item.Status != "blocked" {
 			addRoot("unresolved_step", item.OperationID, "")
 		}
 	}

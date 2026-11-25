@@ -201,16 +201,16 @@ func (l *Lifecycle) restoreActivation(step LifecycleStep, child machine.Resource
 }
 
 func (l *Lifecycle) runResume(step LifecycleStep) error {
-	link, err := l.runResourceLink(step.OperationID, "clone")
+	childOp, err := l.runChildOperation(step.OperationID, "clone")
 	if err != nil {
-		if !errors.Is(err, errs.ErrInterrupted) && link.ChildID != "" {
-			if candidate, lookup := machine.LoadResourceStep(l.ctx, l.store.Database, link.ChildID); lookup == nil && candidate.Status == "failed" {
+		if !errors.Is(err, errs.ErrInterrupted) && childOp.ID != "" {
+			if candidate, lookup := machine.LoadResourceStep(l.ctx, l.store.Database, childOp.ID); lookup == nil && candidate.Status == "failed" {
 				return l.compensateResumeCandidate(step, candidate)
 			}
 		}
 		return err
 	}
-	child, err := machine.LoadResourceStep(l.ctx, l.store.Database, link.ChildID)
+	child, err := machine.LoadResourceStep(l.ctx, l.store.Database, childOp.ID)
 	if err != nil {
 		return err
 	}
@@ -238,7 +238,7 @@ func (l *Lifecycle) finishResumeFailure(step LifecycleStep) error {
 	if err != nil {
 		return err
 	}
-	if operation.Terminal(current.Status) {
+	if operation.IsTerminal(current.Status) {
 		return nil
 	}
 	if current.Hash != step.Hash || !reflect.DeepEqual(current.Input, step.Input) {
@@ -270,7 +270,7 @@ func (l *Lifecycle) finishResumeFailure(step LifecycleStep) error {
 		return err
 	}
 	var outcomes []operation.Outcome
-	if !operation.Terminal(status) {
+	if !operation.IsTerminal(status) {
 		result.Error = "resume failed; sleep snapshot retained"
 		outcomes = append(outcomes, operation.Outcome{
 			ID:     step.OperationID,
@@ -293,7 +293,7 @@ func (l *Lifecycle) compensateResumeCandidate(step LifecycleStep, candidate mach
 		role = "compensate"
 		kind = "release"
 	}
-	_, _, err := machine.LoadResourceLink(l.ctx, l.store.Database, step.OperationID, role)
+	_, _, err := machine.LoadChildOperation(l.ctx, l.store.Database, step.OperationID, role)
 	if errors.Is(err, sql.ErrNoRows) {
 		admission := &LifecycleAdmission{
 			Proofs: l.proofs.Snapshots(),
@@ -322,7 +322,7 @@ func (l *Lifecycle) compensateResumeCandidate(step LifecycleStep, candidate mach
 	if err != nil {
 		return err
 	}
-	if _, err = l.runResourceLink(step.OperationID, role); err != nil {
+	if _, err = l.runChildOperation(step.OperationID, role); err != nil {
 		return err
 	}
 	return l.finishResumeFailure(step)
@@ -386,11 +386,11 @@ func ReinstatePausedSandbox(ctx context.Context, tx *sql.Tx, destination *machin
 	if err != nil {
 		return err
 	}
-	link, _, err := machine.LoadResourceLinkInTx(ctx, tx, parent.OperationID, "clone")
+	childOp, _, err := machine.LoadChildOperationInTx(ctx, tx, parent.OperationID, "clone")
 	if err != nil {
 		return err
 	}
-	candidate, err := machine.LoadResourceStepInTx(ctx, tx, link.ChildID)
+	candidate, err := machine.LoadResourceStepInTx(ctx, tx, childOp.ID)
 	if err != nil {
 		return err
 	}

@@ -84,7 +84,7 @@ func (l *Lifecycle) AdmitRenew(ctx context.Context, principal authorization.Prin
 		return previous, err
 	}
 	if found {
-		if !operation.Terminal(previous.Status) {
+		if !operation.IsTerminal(previous.Status) {
 			return previous, fmt.Errorf("%w: renewal operation %s has non-terminal status %q", errs.ErrManualRecovery, previous.ID, previous.Status)
 		}
 		return previous, nil

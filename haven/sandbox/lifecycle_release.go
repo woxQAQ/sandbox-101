@@ -33,14 +33,14 @@ func pausedReceipt(ctx context.Context, q *sql.Tx, current ownership.Sandbox, so
 		if parent.Input.Source.InputHash != source.Hash || parent.Input.SourceInstance != source.State.Witness || parent.Input.Sandbox.ID != current.ID || parent.Input.OwnerTenantID != current.TenantID || parent.State.Phase != "complete" {
 			return "", fmt.Errorf("%w: paused release history changed", errs.ErrManualRecovery)
 		}
-		link, status, err := machine.LoadResourceLinkInTx(ctx, q, id, "release")
+		childOp, status, err := machine.LoadChildOperationInTx(ctx, q, id, "release")
 		if err != nil {
 			return "", err
 		}
 		if status != "succeeded" {
 			return "", fmt.Errorf("%w: paused release link has no successful deletion", errs.ErrManualRecovery)
 		}
-		released, err := machine.LoadResourceStepInTx(ctx, q, link.ChildID)
+		released, err := machine.LoadResourceStepInTx(ctx, q, childOp.ID)
 		if err != nil {
 			return "", err
 		}
@@ -294,7 +294,7 @@ func (l *Lifecycle) retireSupersededLifecycle(tx *sql.Tx, step LifecycleStep) ([
 			return nil, err
 		}
 	}
-	if !operation.Terminal(prior.Status) {
+	if !operation.IsTerminal(prior.Status) {
 		if err = transitionLifecycle(l.ctx, tx, prior, LifecycleState{
 			Phase: "superseded",
 		}, "failed"); err != nil {
@@ -305,7 +305,7 @@ func (l *Lifecycle) retireSupersededLifecycle(tx *sql.Tx, step LifecycleStep) ([
 	if err != nil {
 		return nil, err
 	}
-	if !operation.Terminal(status) {
+	if !operation.IsTerminal(status) {
 		result.Error = "sandbox operation superseded by release"
 		return []operation.Outcome{
 			{
@@ -319,13 +319,13 @@ func (l *Lifecycle) retireSupersededLifecycle(tx *sql.Tx, step LifecycleStep) ([
 }
 
 func (l *Lifecycle) runReleaseCaptures(step LifecycleStep) error {
-	stopped, err := l.runResourceLink(step.OperationID, "stop")
+	stopped, err := l.runChildOperation(step.OperationID, "stop")
 	if err != nil {
 		return err
 	}
 	for _, ref := range step.Input.CaptureFailures {
 		role := "failed-capture:" + ref.OperationID
-		if _, _, lookup := machine.LoadResourceLink(l.ctx, l.store.Database, step.OperationID, role); errors.Is(lookup, sql.ErrNoRows) {
+		if _, _, lookup := machine.LoadChildOperation(l.ctx, l.store.Database, step.OperationID, role); errors.Is(lookup, sql.ErrNoRows) {
 			admission := &LifecycleAdmission{
 				Proofs: l.proofs.Snapshots(),
 				Parent: operation.State{
@@ -341,7 +341,7 @@ func (l *Lifecycle) runReleaseCaptures(step LifecycleStep) error {
 				SandboxID:         step.Input.Sandbox.ID,
 				FailedOperationID: ref.OperationID,
 				ExpectedInstance:  step.Input.SourceInstance,
-				StopOperationID:   stopped.ChildID,
+				StopOperationID:   stopped.ID,
 			}, admission)
 			if err != nil {
 				return err
@@ -349,11 +349,11 @@ func (l *Lifecycle) runReleaseCaptures(step LifecycleStep) error {
 		} else if lookup != nil {
 			return lookup
 		}
-		if _, err = l.runResourceLink(step.OperationID, role); err != nil {
+		if _, err = l.runChildOperation(step.OperationID, role); err != nil {
 			return err
 		}
 	}
-	if _, _, lookup := machine.LoadResourceLink(l.ctx, l.store.Database, step.OperationID, "release"); errors.Is(lookup, sql.ErrNoRows) {
+	if _, _, lookup := machine.LoadChildOperation(l.ctx, l.store.Database, step.OperationID, "release"); errors.Is(lookup, sql.ErrNoRows) {
 		admission := &LifecycleAdmission{
 			Proofs: l.proofs.Snapshots(),
 			Parent: operation.State{
@@ -439,7 +439,7 @@ func ValidateReleaseSlotDestination(ctx context.Context, tx *sql.Tx, resource ma
 	if err != nil {
 		return err
 	}
-	if operation.Terminal(parent.Status) || destination.Kind != "sleep" || destination.ID != resource.Input.SandboxID || parent.Input.Sandbox.ID != destination.ID || parent.Input.OwnerTenantID != resource.Input.TenantID {
+	if operation.IsTerminal(parent.Status) || destination.Kind != "sleep" || destination.ID != resource.Input.SandboxID || parent.Input.Sandbox.ID != destination.ID || parent.Input.OwnerTenantID != resource.Input.TenantID {
 		return fmt.Errorf("release slot handoff owner changed")
 	}
 	role := "release"
@@ -463,11 +463,11 @@ func ValidateReleaseSlotDestination(ctx context.Context, tx *sql.Tx, resource ma
 	default:
 		return fmt.Errorf("unsupported release slot destination")
 	}
-	link, _, err := machine.LoadResourceLinkInTx(ctx, tx, parent.OperationID, role)
+	childOp, _, err := machine.LoadChildOperationInTx(ctx, tx, parent.OperationID, role)
 	if err != nil {
 		return err
 	}
-	if link.ChildID != resource.OperationID {
+	if childOp.ID != resource.OperationID {
 		return fmt.Errorf("release slot handoff child changed")
 	}
 	if count, err := quota.CountResourceReference(ctx, tx, quota.ResourceReference{

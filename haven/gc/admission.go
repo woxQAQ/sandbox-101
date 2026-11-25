@@ -58,7 +58,7 @@ func (c *Collector) Collect(ctx context.Context, principal authorization.Princip
 			if err != nil {
 				return empty, err
 			}
-			if !operation.Terminal(cached.Status) {
+			if !operation.IsTerminal(cached.Status) {
 				c.dispatch(cached.ID)
 			}
 			return c.wait(ctx, principal, cached.ID)

@@ -31,7 +31,7 @@ func (p *ResourceCoordinator) AdmitRestoreWithParent(ctx context.Context, reques
 		Kind: "tenant",
 		ID:   request.TenantID,
 	}, request.Key, operationRequest); found || err != nil {
-		if found && err == nil && !operation.Terminal(cached.Status) {
+		if found && err == nil && !operation.IsTerminal(cached.Status) {
 			p.dispatch(cached.ID)
 		}
 		return cached, err
@@ -71,7 +71,7 @@ func (p *ResourceCoordinator) AdmitRestoreWithParent(ctx context.Context, reques
 		Kind: "tenant",
 		ID:   request.TenantID,
 	}, request.Key, operationRequest); found || err != nil {
-		if found && err == nil && !operation.Terminal(cached.Status) {
+		if found && err == nil && !operation.IsTerminal(cached.Status) {
 			p.dispatch(cached.ID)
 		}
 		return cached, err

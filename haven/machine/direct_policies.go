@@ -76,7 +76,7 @@ func (dp *DirectPolicies) ResumePendingRetirement(ctx context.Context, operation
 	if err != nil {
 		return false, err
 	}
-	if operation.Terminal(step.Status) || step.State.Phase != "pending" {
+	if operation.IsTerminal(step.Status) || step.State.Phase != "pending" {
 		return false, nil
 	}
 	unlock := dp.sandboxConfigLocks.Lock(step.Input.Source.Input.SandboxID)

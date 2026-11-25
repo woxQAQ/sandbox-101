@@ -131,10 +131,10 @@ func (admission *SupplyCleanupAdmission) AdmitResource(ctx context.Context, tx *
 	if err != nil {
 		return err
 	}
-	if operation.Terminal(current.Status) || current.Hash != admission.Parent.Hash || !reflect.DeepEqual(current.Input, admission.Parent.Input) {
+	if operation.IsTerminal(current.Status) || current.Hash != admission.Parent.Hash || !reflect.DeepEqual(current.Input, admission.Parent.Input) {
 		return fmt.Errorf("%w: supply cleanup admission changed", errs.ErrConflict)
 	}
-	return machine.InsertResourceLink(ctx, tx, machine.ResourceLinkTarget{
+	return machine.RegisterChildOperation(ctx, tx, machine.ChildOperationParent{
 		OperationID:      current.OperationID,
 		Role:             admission.Role,
 		ExpectedInstance: current.Input.Source.Input.Resource.Instance,
@@ -158,7 +158,7 @@ func (sc *SupplyCleanup) AdmitSupplyCleanup(ctx context.Context, principal autho
 		Kind: "node",
 		ID:   sc.nodeID,
 	}, key, frozen); found || err != nil {
-		if found && err == nil && !operation.Terminal(cached.Status) {
+		if found && err == nil && !operation.IsTerminal(cached.Status) {
 			sc.dispatch(cached.ID)
 		}
 		return cached, err
@@ -195,15 +195,15 @@ func (sc *SupplyCleanup) AdmitSupplyCleanup(ctx context.Context, principal autho
 	if original.Input.Command.Action == "template_build" {
 		role = "cold"
 	}
-	link, _, err := machine.LoadResourceLinkInTx(ctx, tx, original.OperationID, role)
+	childOp, _, err := machine.LoadChildOperationInTx(ctx, tx, original.OperationID, role)
 	if err != nil {
 		return empty, err
 	}
-	source, err := machine.LoadResourceStepInTx(ctx, tx, link.ChildID)
+	source, err := machine.LoadResourceStepInTx(ctx, tx, childOp.ID)
 	if err != nil {
 		return empty, err
 	}
-	if !operation.Terminal(source.Status) {
+	if !operation.IsTerminal(source.Status) {
 		return empty, fmt.Errorf("%w: supply resource outcome remains unresolved", errs.ErrConflict)
 	}
 	if err = machine.AllocationCleanupFence(ctx, tx, source.Candidate, nil); err != nil {
@@ -229,8 +229,8 @@ func (sc *SupplyCleanup) AdmitSupplyCleanup(ctx context.Context, principal autho
 		Original:        original,
 		Source:          source,
 	}
-	if released, status, lookup := machine.LoadResourceLinkInTx(ctx, tx, original.OperationID, "release"); lookup == nil && status == "succeeded" {
-		receipt, err := machine.LoadResourceStepInTx(ctx, tx, released.ChildID)
+	if released, status, lookup := machine.LoadChildOperationInTx(ctx, tx, original.OperationID, "release"); lookup == nil && status == "succeeded" {
+		receipt, err := machine.LoadResourceStepInTx(ctx, tx, released.ID)
 		if err != nil {
 			return empty, err
 		}
@@ -361,7 +361,7 @@ func (sc *SupplyCleanup) AdmitSupplyCleanup(ctx context.Context, principal autho
 	return accepted, nil
 }
 
-func (sc *SupplyCleanup) completeResourceLink(parent, role string, link machine.ResourceLink) error {
+func (sc *SupplyCleanup) completeChildOperation(parent, role string, childOp machine.ChildOperation) error {
 	sc.storeWriteMu.Lock()
 	defer sc.storeWriteMu.Unlock()
 	tx, err := sc.store.Database.BeginTx(sc.ctx, nil)
@@ -371,7 +371,7 @@ func (sc *SupplyCleanup) completeResourceLink(parent, role string, link machine.
 	defer func() {
 		_ = tx.Rollback()
 	}()
-	changed, err := link.Complete(sc.ctx, tx, parent, role)
+	changed, err := childOp.Complete(sc.ctx, tx, parent, role)
 	if err != nil || !changed {
 		return err
 	}
@@ -381,18 +381,18 @@ func (sc *SupplyCleanup) completeResourceLink(parent, role string, link machine.
 	return sc.store.Checkpoint()
 }
 
-func (sc *SupplyCleanup) resumeChild(link machine.ResourceLink) error {
+func (sc *SupplyCleanup) resumeChild(childOp machine.ChildOperation) error {
 	var handled bool
 	var err error
-	switch link.Kind {
+	switch childOp.Kind {
 	case "stop":
-		handled, err = sc.stops.Resume(link.ChildID)
+		handled, err = sc.stops.Resume(childOp.ID)
 	case "capture_discard":
-		handled, err = sc.captures.Resume(link.ChildID)
+		handled, err = sc.captures.Resume(childOp.ID)
 	case "release":
-		handled, err = sc.deletion.ResumeRelease(link.ChildID)
+		handled, err = sc.deletion.ResumeRelease(childOp.ID)
 	case "discard":
-		handled, err = sc.deletion.ResumeDiscard(link.ChildID)
+		handled, err = sc.deletion.ResumeDiscard(childOp.ID)
 	default:
 		return fmt.Errorf("supply cleanup child kind unsupported")
 	}
@@ -405,32 +405,32 @@ func (sc *SupplyCleanup) resumeChild(link machine.ResourceLink) error {
 	return nil
 }
 
-func (sc *SupplyCleanup) runResourceLink(parent, role string) (machine.ResourceLink, error) {
-	link, status, err := machine.LoadResourceLink(sc.ctx, sc.store.Database, parent, role)
+func (sc *SupplyCleanup) runChildOperation(parent, role string) (machine.ChildOperation, error) {
+	childOp, status, err := machine.LoadChildOperation(sc.ctx, sc.store.Database, parent, role)
 	if err != nil {
-		return link, err
+		return childOp, err
 	}
 	if status == "failed" {
-		return link, fmt.Errorf("%w: retained lifecycle resource failed", errs.ErrConflict)
+		return childOp, fmt.Errorf("%w: retained lifecycle resource failed", errs.ErrConflict)
 	}
 	if status == "succeeded" {
-		return link, nil
+		return childOp, nil
 	}
-	runErr := sc.resumeChild(link)
+	runErr := sc.resumeChild(childOp)
 	if errors.Is(runErr, errs.ErrInterrupted) {
-		return link, runErr
+		return childOp, runErr
 	}
-	if err = sc.completeResourceLink(parent, role, link); err != nil {
-		return link, errors.Join(err, runErr)
+	if err = sc.completeChildOperation(parent, role, childOp); err != nil {
+		return childOp, errors.Join(err, runErr)
 	}
-	_, status, err = machine.LoadResourceLink(sc.ctx, sc.store.Database, parent, role)
+	_, status, err = machine.LoadChildOperation(sc.ctx, sc.store.Database, parent, role)
 	if err != nil {
-		return link, err
+		return childOp, err
 	}
 	if status != "succeeded" {
-		return link, fmt.Errorf("%w: retained lifecycle resource failed", errs.ErrConflict)
+		return childOp, fmt.Errorf("%w: retained lifecycle resource failed", errs.ErrConflict)
 	}
-	return link, nil
+	return childOp, nil
 }
 
 // CleanupOwnershipReader checks that a retained raw allocation has not acquired
@@ -442,13 +442,13 @@ type CleanupOwnershipReader interface {
 }
 
 func (sc *SupplyCleanup) runSupplyCleanup(step SupplyCleanupStep) error {
-	if operation.Terminal(step.Status) {
+	if operation.IsTerminal(step.Status) {
 		return nil
 	}
 	if step.Input.Retired == nil {
 		source := step.Input.Source
 		if len(step.Input.CaptureFailures) > 0 {
-			if _, _, lookup := machine.LoadResourceLink(sc.ctx, sc.store.Database, step.OperationID, "stop"); errors.Is(lookup, sql.ErrNoRows) {
+			if _, _, lookup := machine.LoadChildOperation(sc.ctx, sc.store.Database, step.OperationID, "stop"); errors.Is(lookup, sql.ErrNoRows) {
 				parent := &SupplyCleanupAdmission{
 					Parent: step,
 					Role:   "stop",
@@ -464,13 +464,13 @@ func (sc *SupplyCleanup) runSupplyCleanup(step SupplyCleanupStep) error {
 			} else if lookup != nil {
 				return lookup
 			}
-			stopped, err := sc.runResourceLink(step.OperationID, "stop")
+			stopped, err := sc.runChildOperation(step.OperationID, "stop")
 			if err != nil {
 				return err
 			}
 			for _, reference := range step.Input.CaptureFailures {
 				role := "capture:" + reference.OperationID
-				if _, _, lookup := machine.LoadResourceLink(sc.ctx, sc.store.Database, step.OperationID, role); errors.Is(lookup, sql.ErrNoRows) {
+				if _, _, lookup := machine.LoadChildOperation(sc.ctx, sc.store.Database, step.OperationID, role); errors.Is(lookup, sql.ErrNoRows) {
 					parent := &SupplyCleanupAdmission{
 						Parent: step,
 						Role:   role,
@@ -481,19 +481,19 @@ func (sc *SupplyCleanup) runSupplyCleanup(step SupplyCleanupStep) error {
 						SandboxID:         source.Input.SandboxID,
 						FailedOperationID: reference.OperationID,
 						ExpectedInstance:  source.State.Witness,
-						StopOperationID:   stopped.ChildID,
+						StopOperationID:   stopped.ID,
 					}, parent); err != nil {
 						return err
 					}
 				} else if lookup != nil {
 					return lookup
 				}
-				if _, err = sc.runResourceLink(step.OperationID, role); err != nil {
+				if _, err = sc.runChildOperation(step.OperationID, role); err != nil {
 					return err
 				}
 			}
 		}
-		if _, _, lookup := machine.LoadResourceLink(sc.ctx, sc.store.Database, step.OperationID, "resource"); errors.Is(lookup, sql.ErrNoRows) {
+		if _, _, lookup := machine.LoadChildOperation(sc.ctx, sc.store.Database, step.OperationID, "resource"); errors.Is(lookup, sql.ErrNoRows) {
 			parent := &SupplyCleanupAdmission{
 				Parent: step,
 				Role:   "resource",
@@ -520,7 +520,7 @@ func (sc *SupplyCleanup) runSupplyCleanup(step SupplyCleanupStep) error {
 		} else if lookup != nil {
 			return lookup
 		}
-		if _, err := sc.runResourceLink(step.OperationID, "resource"); err != nil {
+		if _, err := sc.runChildOperation(step.OperationID, "resource"); err != nil {
 			return err
 		}
 	}
@@ -561,16 +561,16 @@ func (sc *SupplyCleanup) completeSupplyCleanup(step SupplyCleanupStep) error {
 			return fmt.Errorf("supply cleanup original retirement proof changed")
 		}
 	} else {
-		link, status, err := machine.LoadResourceLinkInTx(sc.ctx, tx, step.OperationID, "resource")
+		childOp, status, err := machine.LoadChildOperationInTx(sc.ctx, tx, step.OperationID, "resource")
 		if err != nil {
 			return err
 		}
 		if status != "succeeded" {
 			return errs.ErrInterrupted
 		}
-		switch link.Kind {
+		switch childOp.Kind {
 		case "release":
-			retired, err := machine.LoadResourceStepInTx(sc.ctx, tx, link.ChildID)
+			retired, err := machine.LoadResourceStepInTx(sc.ctx, tx, childOp.ID)
 			if err != nil {
 				return err
 			}
@@ -578,7 +578,7 @@ func (sc *SupplyCleanup) completeSupplyCleanup(step SupplyCleanupStep) error {
 				return fmt.Errorf("supply cleanup release receipt changed")
 			}
 		case "discard":
-			retired, err := machine.LoadDiscard(sc.ctx, tx, link.ChildID)
+			retired, err := machine.LoadDiscard(sc.ctx, tx, childOp.ID)
 			if err != nil {
 				return err
 			}

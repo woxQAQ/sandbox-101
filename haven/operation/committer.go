@@ -63,7 +63,7 @@ func (committer *Committer) Complete(tx *sql.Tx, outcomes ...Outcome) error {
 			if err != nil {
 				return err
 			}
-			if !Terminal(status) || (status == "failed") != outcome.Failed {
+			if !IsTerminal(status) || (status == "failed") != outcome.Failed {
 				return fmt.Errorf("%w: admission outcome changed before completion %s", errs.ErrManualRecovery, outcome.ID)
 			}
 			if !outcome.AdoptResult && !bytes.Equal(Encode(result), Encode(outcome.Result)) {
@@ -122,7 +122,7 @@ func (r *Repository) RecordAdmission(ctx context.Context, admission Admission) e
 	}
 	created := clockNow()
 	finished := ""
-	if Terminal(admission.Status) {
+	if IsTerminal(admission.Status) {
 		finished = created
 	}
 	result := admission.Result

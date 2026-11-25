@@ -33,7 +33,7 @@ func (p *ResourceCoordinator) AdmitCold(ctx context.Context, request machine.Fre
 		Kind: "tenant",
 		ID:   request.TenantID,
 	}, request.Key, operationRequest); found || err != nil {
-		if found && err == nil && !operation.Terminal(cached.Status) {
+		if found && err == nil && !operation.IsTerminal(cached.Status) {
 			p.dispatch(cached.ID)
 		}
 		return cached, err
@@ -76,7 +76,7 @@ func (p *ResourceCoordinator) AdmitClone(ctx context.Context, request machine.Cl
 		Kind: "tenant",
 		ID:   request.TenantID,
 	}, request.Key, operationRequest); found || err != nil {
-		if found && err == nil && !operation.Terminal(cached.Status) {
+		if found && err == nil && !operation.IsTerminal(cached.Status) {
 			p.dispatch(cached.ID)
 		}
 		return cached, err
@@ -157,10 +157,10 @@ func (p *ResourceCoordinator) Admit(ctx context.Context, admission ProvisionAdmi
 		Kind: "tenant",
 		ID:   tenantID,
 	}, key, request.OperationRequest); found || err != nil {
-		if claim != nil && found && err == nil && !operation.Terminal(cached.Status) {
+		if claim != nil && found && err == nil && !operation.IsTerminal(cached.Status) {
 			p.registry.SetOperationSecrets(cached.ID, claim.Secrets)
 		}
-		if found && err == nil && !operation.Terminal(cached.Status) {
+		if found && err == nil && !operation.IsTerminal(cached.Status) {
 			p.dispatch(cached.ID)
 		}
 		return cached, err

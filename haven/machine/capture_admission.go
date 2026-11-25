@@ -42,7 +42,7 @@ func (c *Captures) AdmitForParent(ctx context.Context, request CaptureRequest, p
 		Kind: "tenant",
 		ID:   request.TenantID,
 	}, request.Key, frozen); found || err != nil {
-		if found && err == nil && !operation.Terminal(cached.Status) {
+		if found && err == nil && !operation.IsTerminal(cached.Status) {
 			c.dispatch(cached.ID)
 		}
 		return cached, err
@@ -69,7 +69,7 @@ func (c *Captures) AdmitForParent(ctx context.Context, request CaptureRequest, p
 		Kind: "tenant",
 		ID:   request.TenantID,
 	}, request.Key, frozen); found || err != nil {
-		if found && err == nil && !operation.Terminal(cached.Status) {
+		if found && err == nil && !operation.IsTerminal(cached.Status) {
 			c.dispatch(cached.ID)
 		}
 		return cached, err

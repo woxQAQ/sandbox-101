@@ -76,9 +76,9 @@ func TestHavenSupplyCleanupRetiresFailedBuildCapture(t *testing.T) {
 		{"capture:" + step.Input.CaptureFailures[0].OperationID, "capture_discard"},
 		{"resource", "release"},
 	} {
-		link, status, err := machine.LoadResourceLink(ctx, service.State.Database(), accepted.ID, child.role)
-		if err != nil || status != "succeeded" || link.Kind != child.kind {
-			t.Fatal("collector skipped a historical child receipt", child, link, status, err)
+		childOp, status, err := machine.LoadChildOperation(ctx, service.State.Database(), accepted.ID, child.role)
+		if err != nil || status != "succeeded" || childOp.Kind != child.kind {
+			t.Fatal("collector skipped a historical child receipt", child, childOp, status, err)
 		}
 	}
 	var machines, storage, cleanup int

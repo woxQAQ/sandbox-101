@@ -66,11 +66,11 @@ func (s *Supply) supplyCandidate(step SupplyStep, source machine.ResourceStep) e
 }
 
 func (s *Supply) runBuild(step SupplyStep) error {
-	linked, err := s.runResourceLink(step.OperationID, "cold")
+	childOp, err := s.runChildOperation(step.OperationID, "cold")
 	if err != nil {
 		return err
 	}
-	source, err := machine.LoadResourceStep(s.ctx, s.store.Database, linked.ChildID)
+	source, err := machine.LoadResourceStep(s.ctx, s.store.Database, childOp.ID)
 	if err != nil {
 		return err
 	}
@@ -144,7 +144,7 @@ func (s *Supply) runBuild(step SupplyStep) error {
 			return err
 		}
 	}
-	if _, _, lookup := machine.LoadResourceLink(s.ctx, s.store.Database, step.OperationID, "capture"); errors.Is(lookup, sql.ErrNoRows) {
+	if _, _, lookup := machine.LoadChildOperation(s.ctx, s.store.Database, step.OperationID, "capture"); errors.Is(lookup, sql.ErrNoRows) {
 		if step.State.Phase != "prepared" {
 			return fmt.Errorf("build capture outside prepared phase")
 		}
@@ -167,15 +167,15 @@ func (s *Supply) runBuild(step SupplyStep) error {
 	} else if lookup != nil {
 		return lookup
 	}
-	captured, err := s.runResourceLink(step.OperationID, "capture")
+	captured, err := s.runChildOperation(step.OperationID, "capture")
 	if err != nil {
 		return err
 	}
-	capture, err := machine.LoadCapture(s.ctx, s.store.Database, captured.ChildID)
+	capture, err := machine.LoadCapture(s.ctx, s.store.Database, captured.ID)
 	if err != nil {
 		return err
 	}
-	if _, _, lookup := machine.LoadResourceLink(s.ctx, s.store.Database, step.OperationID, "release"); errors.Is(lookup, sql.ErrNoRows) {
+	if _, _, lookup := machine.LoadChildOperation(s.ctx, s.store.Database, step.OperationID, "release"); errors.Is(lookup, sql.ErrNoRows) {
 		parent := &SupplyAdmission{
 			Parent: operation.State{
 				ID: step.OperationID,
@@ -193,7 +193,7 @@ func (s *Supply) runBuild(step SupplyStep) error {
 	} else if lookup != nil {
 		return lookup
 	}
-	if _, err = s.runResourceLink(step.OperationID, "release"); err != nil {
+	if _, err = s.runChildOperation(step.OperationID, "release"); err != nil {
 		return err
 	}
 	if step.State.Phase != "retired" {
@@ -238,7 +238,7 @@ func (s *Supply) runSupply(step SupplyStep) (runErr error) {
 			runErr = errors.Join(runErr, s.failSupply(step))
 		}
 	}()
-	if operation.Terminal(step.Status) {
+	if operation.IsTerminal(step.Status) {
 		return nil
 	}
 	if step.Input.Command.Action == "refill" {
@@ -264,7 +264,7 @@ func (s *Supply) failSupply(step SupplyStep) error {
 	if err != nil {
 		return err
 	}
-	if operation.Terminal(current.Status) {
+	if operation.IsTerminal(current.Status) {
 		return nil
 	}
 	if current.Hash != step.Hash {

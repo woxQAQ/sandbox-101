@@ -169,7 +169,7 @@ func (c *Captures) captureProof(ctx context.Context, tx *sql.Tx, step CaptureSte
 		return currentMachine, err
 	}
 	result := projection.Result
-	if !projection.Request.Equal(input.Request.operationRequest()) || projection.ScopeKind != "tenant" || projection.ScopeID != input.Request.TenantID || operation.Terminal(projection.Status) || result.SnapshotID != publication.ID || result.VMID != source.Candidate || result.SandboxID != sandboxRecord.ID {
+	if !projection.Request.Equal(input.Request.operationRequest()) || projection.ScopeKind != "tenant" || projection.ScopeID != input.Request.TenantID || operation.IsTerminal(projection.Status) || result.SnapshotID != publication.ID || result.VMID != source.Candidate || result.SandboxID != sandboxRecord.ID {
 		return currentMachine, fmt.Errorf("capture parent identity changed")
 	}
 	var record SnapshotRecord

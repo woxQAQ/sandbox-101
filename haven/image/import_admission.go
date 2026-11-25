@@ -44,7 +44,7 @@ func (i *Images) AdmitImport(ctx context.Context, principal authorization.Princi
 		Kind: "node",
 		ID:   i.nodeID,
 	}, key, frozen); found || err != nil {
-		if found && err == nil && !operation.Terminal(cached.Status) {
+		if found && err == nil && !operation.IsTerminal(cached.Status) {
 			i.dispatch(cached.ID)
 		}
 		return cached, err
@@ -196,7 +196,7 @@ func (i *Images) AdmitImport(ctx context.Context, principal authorization.Princi
 	if err = i.checkpoint(); err != nil {
 		return accepted, err
 	}
-	if !operation.Terminal(accepted.Status) {
+	if !operation.IsTerminal(accepted.Status) {
 		i.dispatch(accepted.ID)
 	}
 	return accepted, nil

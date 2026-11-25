@@ -122,7 +122,7 @@ func (d *Deletion) AdmitDiscardForParent(ctx context.Context, request DiscardReq
 		Kind: "tenant",
 		ID:   request.TenantID,
 	}, request.Key, frozen); found || err != nil {
-		if found && err == nil && !operation.Terminal(cached.Status) {
+		if found && err == nil && !operation.IsTerminal(cached.Status) {
 			d.dispatch(cached.ID)
 		}
 		return cached, err
@@ -339,11 +339,11 @@ func (d *Deletion) discardSource(ctx context.Context, tx *sql.Tx, input DiscardI
 		if err != nil {
 			return currentMachine, err
 		}
-		link, _, err := LoadResourceLinkInTx(ctx, tx, parent.OperationID, "clone")
+		childOp, _, err := LoadChildOperationInTx(ctx, tx, parent.OperationID, "clone")
 		if err != nil {
 			return currentMachine, err
 		}
-		if link.ChildID != source.OperationID || parent.TenantID != source.Input.TenantID || parent.SandboxID != source.Input.SandboxID {
+		if childOp.ID != source.OperationID || parent.TenantID != source.Input.TenantID || parent.SandboxID != source.Input.SandboxID {
 			return currentMachine, fmt.Errorf("discard resume slot source changed")
 		}
 	}
@@ -426,7 +426,7 @@ func (d *Deletion) discardProof(ctx context.Context, tx *sql.Tx, step DiscardSte
 		return currentMachine, err
 	}
 	result := projection.Result
-	if operation.Terminal(projection.Status) || projection.ScopeKind != "tenant" || projection.ScopeID != input.Request.TenantID || !projection.Request.Equal(input.Request.operationRequest()) || result.SandboxID != record.ID || result.VMID != source.Candidate {
+	if operation.IsTerminal(projection.Status) || projection.ScopeKind != "tenant" || projection.ScopeID != input.Request.TenantID || !projection.Request.Equal(input.Request.operationRequest()) || result.SandboxID != record.ID || result.VMID != source.Candidate {
 		return currentMachine, fmt.Errorf("discard operation identity changed")
 	}
 	var witnessHash string

@@ -33,7 +33,7 @@ type WarmClaimDependencies struct {
 	Provisioning          *ResourceCoordinator
 	Deletion              *machine.Deletion
 	DirectPolicies        *machine.DirectPolicies
-	Links                 *machine.ResourceLinks
+	ChildOperations       *machine.ChildOperations
 }
 
 // WarmClaims selects original ready pool custody and owns warm activation,
@@ -52,7 +52,7 @@ type WarmClaims struct {
 	provisioning          *ResourceCoordinator
 	deletion              *machine.Deletion
 	directPolicies        *machine.DirectPolicies
-	links                 *machine.ResourceLinks
+	childOperations       *machine.ChildOperations
 	faultPoint            func(string) error
 	committer             *operation.Committer
 }
@@ -77,7 +77,7 @@ func NewWarmClaims(state *store.State, dependencies WarmClaimDependencies, fault
 		provisioning:          dependencies.Provisioning,
 		deletion:              dependencies.Deletion,
 		directPolicies:        dependencies.DirectPolicies,
-		links:                 dependencies.Links,
+		childOperations:       dependencies.ChildOperations,
 		faultPoint:            fault,
 		committer:             dependencies.Committer,
 	}
@@ -133,27 +133,27 @@ func (wc *WarmClaims) Resume(id string) (bool, error) {
 	return true, wc.runWarmClaim(step)
 }
 
-func (wc *WarmClaims) runResourceLink(parent, role string) (machine.ResourceLink, error) {
-	return wc.links.Run(parent, role, wc.runResource)
+func (wc *WarmClaims) runChildOperation(parent, role string) (machine.ChildOperation, error) {
+	return wc.childOperations.Run(parent, role, wc.runResource)
 }
 
-func (wc *WarmClaims) runResource(link machine.ResourceLink) error {
+func (wc *WarmClaims) runResource(childOp machine.ChildOperation) error {
 	// Linked child operations follow the dispatch rule: settle a pending
 	// direct policy retirement before resuming the child workflow.
-	if handled, err := wc.directPolicies.ResumePendingRetirement(wc.ctx, link.ChildID); handled || err != nil {
+	if handled, err := wc.directPolicies.ResumePendingRetirement(wc.ctx, childOp.ID); handled || err != nil {
 		return err
 	}
-	switch link.Kind {
+	switch childOp.Kind {
 	case "clone":
-		return wc.provisioning.Resume(link.ChildID)
+		return wc.provisioning.Resume(childOp.ID)
 	case "release":
-		handled, err := wc.deletion.ResumeRelease(link.ChildID)
+		handled, err := wc.deletion.ResumeRelease(childOp.ID)
 		if !handled && err == nil {
 			return fmt.Errorf("warm release step missing")
 		}
 		return err
 	default:
-		return fmt.Errorf("unsupported warm claim resource kind %q", link.Kind)
+		return fmt.Errorf("unsupported warm claim resource kind %q", childOp.Kind)
 	}
 }
 
@@ -322,14 +322,14 @@ func validateWarmSlotDestination(ctx context.Context, tx *sql.Tx, resource machi
 	if err != nil {
 		return err
 	}
-	if operation.Terminal(parent.Status) || parent.State.Phase != warmFailed || destination.Kind != "claim" || destination.ID != parent.Input.Pool.SandboxID || destination.ID != resource.Input.SandboxID || parent.Input.Source.OperationID != resource.Input.SourceOperation || parent.Input.Source.State.Witness != resource.ExpectedInstance || parent.Input.Pool.Template.TenantID != resource.Input.TenantID {
+	if operation.IsTerminal(parent.Status) || parent.State.Phase != warmFailed || destination.Kind != "claim" || destination.ID != parent.Input.Pool.SandboxID || destination.ID != resource.Input.SandboxID || parent.Input.Source.OperationID != resource.Input.SourceOperation || parent.Input.Source.State.Witness != resource.ExpectedInstance || parent.Input.Pool.Template.TenantID != resource.Input.TenantID {
 		return fmt.Errorf("warm pending slot destination changed")
 	}
-	link, _, err := machine.LoadResourceLinkInTx(ctx, tx, parent.OperationID, "warm_release")
+	childOp, _, err := machine.LoadChildOperationInTx(ctx, tx, parent.OperationID, "warm_release")
 	if err != nil {
 		return err
 	}
-	if link.ChildID != resource.OperationID {
+	if childOp.ID != resource.OperationID {
 		return fmt.Errorf("warm retirement child changed")
 	}
 	activation, err := LoadActivation(ctx, tx, parent.OperationID)

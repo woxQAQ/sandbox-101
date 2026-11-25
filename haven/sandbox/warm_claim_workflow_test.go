@@ -69,7 +69,7 @@ func TestHavenWarmClaimAndFallback(t *testing.T) {
 			}
 			admitted, err := service.CommandAdmission.Execute(ctx, principal, "claim", command)
 			if fallback {
-				if !errors.Is(err, errs.ErrInterrupted) || operation.Terminal(admitted.Status) {
+				if !errors.Is(err, errs.ErrInterrupted) || operation.IsTerminal(admitted.Status) {
 					t.Fatalf("expected interruption after warm release, got %+v, %v", admitted, err)
 				}
 			} else if err != nil {

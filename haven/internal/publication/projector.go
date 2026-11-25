@@ -22,7 +22,7 @@ func Project(ctx context.Context, q *sql.Tx, id string) (types.Operation, error)
 	if err != nil {
 		return out, err
 	}
-	if !operation.Terminal(out.Status) {
+	if !operation.IsTerminal(out.Status) {
 		return out, nil
 	}
 	switch {

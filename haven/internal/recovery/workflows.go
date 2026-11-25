@@ -66,7 +66,7 @@ func validateWorkflowProof(ctx context.Context, database store.WorkflowDatabase,
 		if !strings.HasPrefix(item.Key, "link:") {
 			proofErr = fmt.Errorf("resource link key invalid")
 		} else {
-			_, _, proofErr = machine.LoadResourceLink(ctx, database, item.OperationID, strings.TrimPrefix(item.Key, "link:"))
+			_, _, proofErr = machine.LoadChildOperation(ctx, database, item.OperationID, strings.TrimPrefix(item.Key, "link:"))
 		}
 	case item.Key == "configuration" && item.Action == "configure_paused", item.Key == "lease" && item.Action == "renew", item.Key == "checkpoint_delete" && item.Action == "checkpoint_delete":
 	default:

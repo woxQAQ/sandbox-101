@@ -56,11 +56,11 @@ type ResourceCoordinator struct {
 	capacity       ProvisionCapacity
 	faultPoint     func(string) error
 	committer      *operation.Committer
-	physical       *machine.Provisioning
+	provisioning   *machine.Provisioning
 }
 
 func NewResourceCoordinator(state *store.State, dependencies ProvisionDependencies, options ProvisionOptions) *ResourceCoordinator {
-	physical := machine.NewProvisioning(state, machine.ProvisioningDependencies{
+	provisioning := machine.NewProvisioning(state, machine.ProvisioningDependencies{
 		Context:   dependencies.Lifetime.Context(),
 		VMGuards:  dependencies.VMGuards,
 		Proofs:    dependencies.Proofs,
@@ -87,7 +87,7 @@ func NewResourceCoordinator(state *store.State, dependencies ProvisionDependenci
 		directPolicies: dependencies.DirectPolicies,
 		backend:        options.Backend,
 		activations:    dependencies.Activations,
-		physical:       physical,
+		provisioning:   provisioning,
 		capacity:       options.Capacity,
 		faultPoint:     options.Fault,
 		committer:      dependencies.Committer,
@@ -102,7 +102,7 @@ func (p *ResourceCoordinator) fault(point string) error {
 }
 
 func (p *ResourceCoordinator) Resume(id string) error {
-	return p.physical.Resume(id)
+	return p.provisioning.Resume(id)
 }
 
 // ProvisionAdmission joins one preflight request to its business transaction

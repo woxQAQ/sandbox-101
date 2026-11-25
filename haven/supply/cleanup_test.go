@@ -61,9 +61,9 @@ func TestHavenSupplyCleanupRetainsPoolAfterChildRetirement(t *testing.T) {
 			if count, err := machine.CurrentVMCount(ctx, service.State.Database(), step.Input.Source.Candidate); err != nil || count != 0 {
 				t.Fatal("fixture did not cross child VM retirement", count, err)
 			}
-			link, status, err := machine.LoadResourceLink(ctx, service.State.Database(), accepted.ID, "resource")
-			if err != nil || status != "succeeded" || link.Kind != "release" {
-				t.Fatal("completed child receipt was not retained", link, status, err)
+			childOp, status, err := machine.LoadChildOperation(ctx, service.State.Database(), accepted.ID, "resource")
+			if err != nil || status != "succeeded" || childOp.Kind != "release" {
+				t.Fatal("completed child receipt was not retained", childOp, status, err)
 			}
 			reservation, status, err := supply.LoadPoolReservation(ctx, service.State.Database(), original.ID)
 			if err != nil || status != "cleanup" || !reflect.DeepEqual(reservation, *step.Input.Pool) {

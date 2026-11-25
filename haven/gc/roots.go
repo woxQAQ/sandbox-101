@@ -92,7 +92,7 @@ func (c *Collector) graphFence(ctx context.Context) ([]types.GCItem, error) {
 		case "fork_group":
 			group, lookup := sandbox.LoadForkInTx(ctx, tx, lease.OperationID)
 			proofErr = lookup
-			if proofErr == nil && (operation.Terminal(group.Status) || group.State.Snapshot == nil || group.State.Snapshot.Snapshot.ID != lease.SnapshotID) {
+			if proofErr == nil && (operation.IsTerminal(group.Status) || group.State.Snapshot == nil || group.State.Snapshot.Snapshot.ID != lease.SnapshotID) {
 				proofErr = fmt.Errorf("fork source lease mismatch")
 			}
 		case "lifecycle":

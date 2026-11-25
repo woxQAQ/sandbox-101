@@ -249,7 +249,7 @@ func (c *Captures) runCapture(step CaptureStep) (runErr error) {
 			runErr = errors.Join(runErr, c.resumeCapture(&step))
 		}
 	}()
-	if operation.Terminal(step.Status) {
+	if operation.IsTerminal(step.Status) {
 		return nil
 	}
 	if err := c.checkCapture(step); err != nil {
@@ -479,7 +479,7 @@ func (c *Captures) completeCapture(step CaptureStep, manifest Manifest) error {
 	if err != nil {
 		return err
 	}
-	if operation.Terminal(current.Status) {
+	if operation.IsTerminal(current.Status) {
 		return nil
 	}
 	if current.Hash != step.Hash || !reflect.DeepEqual(current.Input, step.Input) || !reflect.DeepEqual(current.State, step.State) || current.State.Phase != "publish_intent" || current.State.ResumeRequired || !current.State.Captured || !current.State.Materialized || !current.State.ArtifactsSynced || len(current.State.Files) != 4 || !reflect.DeepEqual(manifest.Files, current.State.Files) {
@@ -624,7 +624,7 @@ func FailedCaptureReferencesInTx(ctx context.Context, database *sql.Tx, source R
 		if err != nil {
 			return nil, err
 		}
-		if !operation.Terminal(capture.Status) || capture.Input.Source.OperationID != source.OperationID || capture.Input.Source.Hash != source.Hash || capture.Input.Request.ExpectedInstance != source.State.Witness {
+		if !operation.IsTerminal(capture.Status) || capture.Input.Source.OperationID != source.OperationID || capture.Input.Source.Hash != source.Hash || capture.Input.Request.ExpectedInstance != source.State.Witness {
 			return nil, fmt.Errorf("release capture user lacks original terminal generation proof")
 		}
 		if capture.Status == "failed" {

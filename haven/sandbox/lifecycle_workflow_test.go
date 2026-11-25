@@ -49,11 +49,11 @@ func TestHavenLifecycleLinkRequiresWrite(t *testing.T) {
 			if worker := service.Workers.State(accepted.ID); !worker.Completed || worker.Err == nil {
 				t.Fatal("denied dependency completion was accepted", worker)
 			}
-			link, status, err := machine.LoadResourceLink(context.Background(), service.State.Database(), accepted.ID, "capture")
+			childOp, status, err := machine.LoadChildOperation(context.Background(), service.State.Database(), accepted.ID, "capture")
 			if err != nil || status != "pending" {
-				t.Fatal("denied write changed frozen dependency", link, status, err)
+				t.Fatal("denied write changed frozen dependency", childOp, status, err)
 			}
-			capture, err := machine.LoadCapture(context.Background(), service.State.Database(), link.ChildID)
+			capture, err := machine.LoadCapture(context.Background(), service.State.Database(), childOp.ID)
 			if err != nil || capture.Status != "succeeded" {
 				t.Fatal("completed child was lost", capture, err)
 			}
@@ -82,10 +82,10 @@ func TestHavenLifecycleLinkRequiresWrite(t *testing.T) {
 			if err != nil || binding.SnapshotID != capture.Input.Snapshot.ID {
 				t.Fatal("checkpoint rebound to another publication", binding, err)
 			}
-			if _, err = service.State.Database().ExecContext(ctx, "UPDATE operation_resource_requests SET expected_instance='different-instance' WHERE operation_id=?", link.ChildID); err != nil {
+			if _, err = service.State.Database().ExecContext(ctx, "UPDATE operation_resource_requests SET expected_instance='different-instance' WHERE operation_id=?", childOp.ID); err != nil {
 				t.Fatal(err)
 			}
-			if _, _, err = machine.LoadResourceLink(ctx, service.State.Database(), accepted.ID, "capture"); err == nil {
+			if _, _, err = machine.LoadChildOperation(ctx, service.State.Database(), accepted.ID, "capture"); err == nil {
 				t.Fatal("parent accepted a different child request")
 			}
 		})

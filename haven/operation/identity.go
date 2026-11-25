@@ -35,7 +35,7 @@ func (r *Repository) StepTarget(ctx context.Context, id, key, hash string) (cand
 
 func (r *Repository) LiveResult(ctx context.Context, id string) (Result, error) {
 	status, result, err := r.StatusAndResult(ctx, id)
-	if err == nil && Terminal(status) {
+	if err == nil && IsTerminal(status) {
 		return Result{}, sql.ErrNoRows
 	}
 	return result, err
@@ -99,7 +99,7 @@ func (ci *CommandIdentity) Existing(ctx context.Context, principal authorization
 	if err = ci.MatchCredentials(id, credentials.MAC); err != nil {
 		return accepted, true, err
 	}
-	if !Terminal(accepted.Status) {
+	if !IsTerminal(accepted.Status) {
 		ci.registry.SetOperationSecrets(id, credentials.Secrets)
 	}
 	return accepted, true, nil

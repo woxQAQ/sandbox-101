@@ -262,14 +262,14 @@ func (l *Lifecycle) admitPausedRollback(ctx context.Context, parent operation.St
 }
 
 func (l *Lifecycle) runRollback(step LifecycleStep) error {
-	stopped, err := l.runResourceLink(step.OperationID, "stop")
+	stopped, err := l.runChildOperation(step.OperationID, "stop")
 	if err != nil {
 		return err
 	}
-	if err = l.cleanupRollbackCaptures(step, stopped.ChildID); err != nil {
+	if err = l.cleanupRollbackCaptures(step, stopped.ID); err != nil {
 		return err
 	}
-	if _, _, lookup := machine.LoadResourceLink(l.ctx, l.store.Database, step.OperationID, "restore"); errors.Is(lookup, sql.ErrNoRows) {
+	if _, _, lookup := machine.LoadChildOperation(l.ctx, l.store.Database, step.OperationID, "restore"); errors.Is(lookup, sql.ErrNoRows) {
 		admission := &LifecycleAdmission{
 			Proofs: l.proofs.Snapshots(),
 			Parent: operation.State{
@@ -284,7 +284,7 @@ func (l *Lifecycle) runRollback(step LifecycleStep) error {
 			SandboxID:        step.Input.Sandbox.ID,
 			SnapshotID:       step.Input.Rollback.Checkpoint.SnapshotID,
 			ExpectedInstance: step.Input.SourceInstance,
-			StopOperationID:  stopped.ChildID,
+			StopOperationID:  stopped.ID,
 		}, admission)
 		if err != nil {
 			return err
@@ -292,11 +292,11 @@ func (l *Lifecycle) runRollback(step LifecycleStep) error {
 	} else if lookup != nil {
 		return lookup
 	}
-	restored, err := l.runResourceLink(step.OperationID, "restore")
+	restored, err := l.runChildOperation(step.OperationID, "restore")
 	if err != nil {
 		return err
 	}
-	child, err := machine.LoadResourceStep(l.ctx, l.store.Database, restored.ChildID)
+	child, err := machine.LoadResourceStep(l.ctx, l.store.Database, restored.ID)
 	if err != nil {
 		return err
 	}
@@ -309,7 +309,7 @@ func (l *Lifecycle) runRollback(step LifecycleStep) error {
 func (l *Lifecycle) cleanupRollbackCaptures(step LifecycleStep, stop string) error {
 	for _, ref := range step.Input.Rollback.RawCaptures {
 		role := "raw:" + ref.OperationID
-		if _, _, lookup := machine.LoadResourceLink(l.ctx, l.store.Database, step.OperationID, role); errors.Is(lookup, sql.ErrNoRows) {
+		if _, _, lookup := machine.LoadChildOperation(l.ctx, l.store.Database, step.OperationID, role); errors.Is(lookup, sql.ErrNoRows) {
 			admission := &LifecycleAdmission{
 				Proofs: l.proofs.Snapshots(),
 				Parent: operation.State{
@@ -329,7 +329,7 @@ func (l *Lifecycle) cleanupRollbackCaptures(step LifecycleStep, stop string) err
 		} else if lookup != nil {
 			return lookup
 		}
-		if _, err := l.runResourceLink(step.OperationID, role); err != nil {
+		if _, err := l.runChildOperation(step.OperationID, role); err != nil {
 			return err
 		}
 	}

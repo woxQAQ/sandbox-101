@@ -55,7 +55,7 @@ func (f *Forks) AdmitFork(ctx context.Context, principal authorization.Principal
 		MAC:     mac,
 		Secrets: secrets,
 	}); found || err != nil {
-		if found && err == nil && !operation.Terminal(acceptedOperation.Status) {
+		if found && err == nil && !operation.IsTerminal(acceptedOperation.Status) {
 			group, lookup := LoadFork(ctx, f.store.Database, acceptedOperation.ID)
 			if lookup != nil {
 				return acceptedOperation, lookup

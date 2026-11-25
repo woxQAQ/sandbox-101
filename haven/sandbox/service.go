@@ -112,7 +112,7 @@ func (sb *Sandboxes) fault(point string) error {
 // unfinished work for resumption when automatic recovery is enabled.
 func (sb *Sandboxes) resumeIfAccepted(ctx context.Context, principal authorization.Principal, key string, credentials operation.CommandCredentials) (operation.State, bool, error) {
 	accepted, found, err := sb.identity.Existing(ctx, principal, key, credentials)
-	if found && err == nil && !operation.Terminal(accepted.Status) {
+	if found && err == nil && !operation.IsTerminal(accepted.Status) {
 		sb.dispatch(accepted.ID)
 	}
 	return accepted, found, err

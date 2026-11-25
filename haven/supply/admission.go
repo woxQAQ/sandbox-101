@@ -135,7 +135,7 @@ func (admission *SupplyAdmission) AdmitResource(ctx context.Context, tx *sql.Tx,
 	} else if err != nil {
 		return err
 	} else {
-		if operation.Terminal(existing.Status) || !reflect.DeepEqual(existing.Input, input) {
+		if operation.IsTerminal(existing.Status) || !reflect.DeepEqual(existing.Input, input) {
 			return fmt.Errorf("%w: supply no longer owns resource admission", errs.ErrConflict)
 		}
 		if input.Command.Action == "template_build" && admission.Role != "release" && admission.Role != "discard" {
@@ -148,7 +148,7 @@ func (admission *SupplyAdmission) AdmitResource(ctx context.Context, tx *sql.Tx,
 			}
 		}
 	}
-	return machine.InsertResourceLink(ctx, tx, machine.ResourceLinkTarget{
+	return machine.RegisterChildOperation(ctx, tx, machine.ChildOperationParent{
 		OperationID: parent.ID,
 		Role:        admission.Role,
 	}, request)

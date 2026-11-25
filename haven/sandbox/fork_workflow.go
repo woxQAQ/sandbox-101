@@ -25,13 +25,13 @@ func (f *Forks) runForkGroup(step ForkStep) error {
 	for {
 		switch step.State.Phase {
 		case "admitted":
-			link, err := f.runResourceLink(step.OperationID, "capture")
+			childOp, err := f.runChildOperation(step.OperationID, "capture")
 			if err != nil {
 				if errors.Is(err, errs.ErrInterrupted) || f.ctx.Err() != nil {
 					return err
 				}
-				child, lookup := f.operationMonitor.GetForTenant(f.ctx, step.Input.OwnerTenantID, link.ChildID)
-				if lookup != nil || !operation.Terminal(child.Status) {
+				child, lookup := f.operationMonitor.GetForTenant(f.ctx, step.Input.OwnerTenantID, childOp.ID)
+				if lookup != nil || !operation.IsTerminal(child.Status) {
 					return err
 				}
 				if err = f.compensateFork(&step, "fork source capture failed"); err != nil {
@@ -39,7 +39,7 @@ func (f *Forks) runForkGroup(step ForkStep) error {
 				}
 				continue
 			}
-			if err = f.captureForkSource(&step, link); err != nil {
+			if err = f.captureForkSource(&step, childOp); err != nil {
 				return err
 			}
 		case "captured":
@@ -59,17 +59,17 @@ func (f *Forks) runForkGroup(step ForkStep) error {
 			failed := false
 			for index, id := range step.State.Children {
 				child, err := f.operationMonitor.WaitAccepted(f.ctx, step.Input.OwnerTenantID, id)
-				if err != nil && !operation.Terminal(child.Status) {
+				if err != nil && !operation.IsTerminal(child.Status) {
 					return err
 				}
-				link, _, err := machine.LoadResourceLink(f.ctx, f.store.Database, step.OperationID, fmt.Sprintf("branch:%d", index))
+				childOp, _, err := machine.LoadChildOperation(f.ctx, f.store.Database, step.OperationID, fmt.Sprintf("branch:%d", index))
 				if err != nil {
 					return err
 				}
-				if link.ChildID != id {
+				if childOp.ID != id {
 					return fmt.Errorf("%w: fork branch dependency changed", errs.ErrManualRecovery)
 				}
-				if err = f.links.Complete(step.OperationID, fmt.Sprintf("branch:%d", index), link); err != nil {
+				if err = f.childOperations.Complete(step.OperationID, fmt.Sprintf("branch:%d", index), childOp); err != nil {
 					return err
 				}
 				if child.Status != "succeeded" {
@@ -98,8 +98,8 @@ func (f *Forks) runForkGroup(step ForkStep) error {
 	}
 }
 
-func (f *Forks) captureForkSource(step *ForkStep, link machine.ResourceLink) error {
-	capture, err := machine.LoadCapture(f.ctx, f.store.Database, link.ChildID)
+func (f *Forks) captureForkSource(step *ForkStep, childOp machine.ChildOperation) error {
+	capture, err := machine.LoadCapture(f.ctx, f.store.Database, childOp.ID)
 	if err != nil {
 		return err
 	}
@@ -288,18 +288,18 @@ func (f *Forks) completeFork(step ForkStep) error {
 	for index, target := range step.Input.Targets {
 		if failed {
 			if len(step.State.Children) > 0 {
-				link, status, err := machine.LoadResourceLinkInTx(f.ctx, tx, step.OperationID, fmt.Sprintf("retire:%d", index))
+				childOp, status, err := machine.LoadChildOperationInTx(f.ctx, tx, step.OperationID, fmt.Sprintf("retire:%d", index))
 				if err != nil {
 					return err
 				}
 				if status != "succeeded" {
 					return fmt.Errorf("%w: fork retirement has no successful child receipt", errs.ErrManualRecovery)
 				}
-				if link.Kind == "discard" {
+				if childOp.Kind == "discard" {
 					if err = (forkCleanupAdmission{
 						Group: step,
 						Index: index,
-					}).retireDiscard(f.ctx, tx, link); err != nil {
+					}).retireDiscard(f.ctx, tx, childOp); err != nil {
 						return err
 					}
 				}
@@ -392,7 +392,7 @@ func (admission *forkCleanupAdmission) AdmitResource(ctx context.Context, tx *sq
 	if err != nil {
 		return err
 	}
-	if group.Hash != admission.Group.Hash || group.State.Phase != "compensating" || operation.Terminal(group.Status) || admission.Index < 0 || admission.Index >= len(group.Input.Targets) || child.Result.SandboxID != group.Input.Targets[admission.Index].ID || (kind != "lifecycle" && kind != "discard") {
+	if group.Hash != admission.Group.Hash || group.State.Phase != "compensating" || operation.IsTerminal(group.Status) || admission.Index < 0 || admission.Index >= len(group.Input.Targets) || child.Result.SandboxID != group.Input.Targets[admission.Index].ID || (kind != "lifecycle" && kind != "discard") {
 		return fmt.Errorf("%w: fork cleanup no longer owns its target", errs.ErrConflict)
 	}
 	target := group.Input.Targets[admission.Index]
@@ -403,7 +403,7 @@ func (admission *forkCleanupAdmission) AdmitResource(ctx context.Context, tx *sq
 	if current.Identity != target.Identity {
 		return fmt.Errorf("%w: fork cleanup birth ownership changed", errs.ErrManualRecovery)
 	}
-	return machine.InsertResourceLink(ctx, tx, machine.ResourceLinkTarget{
+	return machine.RegisterChildOperation(ctx, tx, machine.ChildOperationParent{
 		OperationID: group.OperationID,
 		Role:        fmt.Sprintf("retire:%d", admission.Index),
 	}, request)
@@ -412,7 +412,7 @@ func (admission *forkCleanupAdmission) AdmitResource(ctx context.Context, tx *sq
 func (f *Forks) retireForkBranches(step ForkStep) error {
 	for index, target := range step.Input.Targets {
 		role := fmt.Sprintf("retire:%d", index)
-		if _, _, err := machine.LoadResourceLink(f.ctx, f.store.Database, step.OperationID, role); errors.Is(err, sql.ErrNoRows) {
+		if _, _, err := machine.LoadChildOperation(f.ctx, f.store.Database, step.OperationID, role); errors.Is(err, sql.ErrNoRows) {
 			source, err := machine.LoadResourceStep(f.ctx, f.store.Database, step.State.Children[index])
 			if err != nil {
 				return err
@@ -448,7 +448,7 @@ func (f *Forks) retireForkBranches(step ForkStep) error {
 		} else if err != nil {
 			return err
 		}
-		if _, err := f.runResourceLink(step.OperationID, role); err != nil {
+		if _, err := f.runChildOperation(step.OperationID, role); err != nil {
 			return err
 		}
 	}
@@ -458,9 +458,9 @@ func (f *Forks) retireForkBranches(step ForkStep) error {
 // Failed births have no successful generation to release. Their exact discard
 // receipt, current tombstone and original settings jointly authorize retiring the
 // business fence; a missing VM by itself grants no handoff authority.
-func (admission forkCleanupAdmission) retireDiscard(ctx context.Context, tx *sql.Tx, link machine.ResourceLink) error {
+func (admission forkCleanupAdmission) retireDiscard(ctx context.Context, tx *sql.Tx, childOp machine.ChildOperation) error {
 	step, index := admission.Group, admission.Index
-	discard, err := machine.LoadDiscard(ctx, tx, link.ChildID)
+	discard, err := machine.LoadDiscard(ctx, tx, childOp.ID)
 	if err != nil {
 		return err
 	}

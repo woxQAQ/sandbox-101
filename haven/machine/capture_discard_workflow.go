@@ -147,7 +147,7 @@ func (cd *CaptureDiscard) captureDiscardReceipts(step *CaptureDiscardStep) ([]lo
 }
 
 func (cd *CaptureDiscard) runCaptureDiscard(step CaptureDiscardStep) error {
-	if operation.Terminal(step.Status) {
+	if operation.IsTerminal(step.Status) {
 		return nil
 	}
 	if err := cd.checkCaptureDiscard(step); err != nil {

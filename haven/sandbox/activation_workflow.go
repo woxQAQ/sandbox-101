@@ -48,7 +48,7 @@ func (a *Activations) activate(vmID, acceptedOperation string) (runErr error) {
 	if err != nil {
 		return err
 	}
-	if operation.Terminal(step.Status) {
+	if operation.IsTerminal(step.Status) {
 		return nil
 	}
 	source, err := machine.LoadResourceStep(a.ctx, a.store.Database, step.Input.ResourceOperation)
@@ -463,7 +463,7 @@ func VerifyActivation(proofs machine.ResourceProofs, ctx context.Context, tx *sq
 	if err != nil {
 		return source, record, err
 	}
-	if operation.Terminal(identity.Status) || identity.ScopeKind != "tenant" || identity.ScopeID != step.Input.RequestTenantID {
+	if operation.IsTerminal(identity.Status) || identity.ScopeKind != "tenant" || identity.ScopeID != step.Input.RequestTenantID {
 		return source, record, fmt.Errorf("activation parent identity changed")
 	}
 	candidate, expected, err := operation.NewInTx(tx).StepTarget(ctx, step.OperationID, step.Key, step.Hash)

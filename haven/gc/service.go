@@ -106,7 +106,7 @@ func (c *Collector) Resume(id string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if operation.Terminal(step.Status) {
+	if operation.IsTerminal(step.Status) {
 		return true, nil
 	}
 	unlock := c.collectionLocks.Lock(id)

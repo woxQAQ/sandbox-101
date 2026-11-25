@@ -86,7 +86,7 @@ func (d *Deletion) discardGenerationSet(step DiscardStep) ([]ResourceStep, error
 }
 
 func (d *Deletion) runDiscard(step DiscardStep) error {
-	if operation.Terminal(step.Status) {
+	if operation.IsTerminal(step.Status) {
 		return nil
 	}
 	generations, err := d.discardGenerationSet(step)
@@ -301,7 +301,7 @@ func (d *Deletion) completeDiscard(step DiscardStep) error {
 	if err != nil {
 		return err
 	}
-	if operation.Terminal(current.Status) {
+	if operation.IsTerminal(current.Status) {
 		return nil
 	}
 	if current.Hash != step.Hash || !reflect.DeepEqual(current.State, step.State) || current.State.Phase != "files_removed" {

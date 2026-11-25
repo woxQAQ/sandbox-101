@@ -71,11 +71,11 @@ func (l *Lifecycle) markPauseCaptured(step *LifecycleStep, capture machine.Captu
 }
 
 func (l *Lifecycle) runPause(step LifecycleStep) error {
-	link, err := l.runResourceLink(step.OperationID, "capture")
+	childOp, err := l.runChildOperation(step.OperationID, "capture")
 	if err != nil {
 		return err
 	}
-	capture, err := machine.LoadCapture(l.ctx, l.store.Database, link.ChildID)
+	capture, err := machine.LoadCapture(l.ctx, l.store.Database, childOp.ID)
 	if err != nil {
 		return err
 	}
@@ -91,7 +91,7 @@ func (l *Lifecycle) runPause(step LifecycleStep) error {
 	if err = l.activations.RevokeEgressBinding(step.Input.Sandbox.ID); err != nil {
 		return err
 	}
-	if _, _, lookup := machine.LoadResourceLink(l.ctx, l.store.Database, step.OperationID, "release"); lookup == sql.ErrNoRows {
+	if _, _, lookup := machine.LoadChildOperation(l.ctx, l.store.Database, step.OperationID, "release"); lookup == sql.ErrNoRows {
 		admission := &LifecycleAdmission{
 			Proofs: l.proofs.Snapshots(),
 			Parent: operation.State{
@@ -110,7 +110,7 @@ func (l *Lifecycle) runPause(step LifecycleStep) error {
 	} else if lookup != nil {
 		return lookup
 	}
-	if _, err = l.runResourceLink(step.OperationID, "release"); err != nil {
+	if _, err = l.runChildOperation(step.OperationID, "release"); err != nil {
 		return err
 	}
 	return l.completePause(step)
@@ -129,14 +129,14 @@ func (l *Lifecycle) completePause(step LifecycleStep) error {
 	if err = l.lifecycleProof(l.ctx, tx, step); err != nil {
 		return err
 	}
-	link, status, err := machine.LoadResourceLinkInTx(l.ctx, tx, step.OperationID, "release")
+	childOp, status, err := machine.LoadChildOperationInTx(l.ctx, tx, step.OperationID, "release")
 	if err != nil {
 		return err
 	}
 	if status != "succeeded" {
 		return errs.ErrInterrupted
 	}
-	released, err := machine.LoadResourceStepInTx(l.ctx, tx, link.ChildID)
+	released, err := machine.LoadResourceStepInTx(l.ctx, tx, childOp.ID)
 	if err != nil {
 		return err
 	}

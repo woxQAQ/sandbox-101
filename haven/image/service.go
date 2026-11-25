@@ -102,7 +102,7 @@ func (i *Images) Resume(id string) (bool, error) {
 		if err != nil {
 			return true, err
 		}
-		if operation.Terminal(cleanup.Status) {
+		if operation.IsTerminal(cleanup.Status) {
 			return true, nil
 		}
 		i.imageArtifactsMu.Lock()
@@ -125,7 +125,7 @@ func (i *Images) Resume(id string) (bool, error) {
 	if err != nil {
 		return true, err
 	}
-	if operation.Terminal(step.Status) {
+	if operation.IsTerminal(step.Status) {
 		return true, nil
 	}
 	i.imageArtifactsMu.Lock()

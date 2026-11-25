@@ -76,7 +76,7 @@ func (r *Repository) LiveTenantRequestAndResult(ctx context.Context, id, tenant 
 	if err != nil {
 		return Request{}, result, err
 	}
-	if row.ScopeKind != ScopeTenant || row.ScopeID != tenant || Terminal(row.Status) {
+	if row.ScopeKind != ScopeTenant || row.ScopeID != tenant || IsTerminal(row.Status) {
 		return Request{}, result, fmt.Errorf("operation tenant or lifecycle changed")
 	}
 	return row.Request, row.Result, nil

@@ -28,7 +28,7 @@ func (step imageImportStep) preparedWork(state string) imageimport.ImportWork {
 }
 
 func (i *Images) runImageImport(step imageImportStep) (returned error) {
-	if operation.Terminal(step.Status) {
+	if operation.IsTerminal(step.Status) {
 		return nil
 	}
 	defer func() {
@@ -157,7 +157,7 @@ func (i *Images) failImageImport(step imageImportStep) error {
 	if err != nil {
 		return err
 	}
-	if operation.Terminal(current.Status) {
+	if operation.IsTerminal(current.Status) {
 		return nil
 	}
 	if current.Hash != step.Hash {

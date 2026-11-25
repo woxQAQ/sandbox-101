@@ -231,7 +231,7 @@ func (cd *CaptureDiscard) captureDiscardProof(ctx context.Context, tx *sql.Tx, s
 		return err
 	}
 	result := projection.Result
-	if !projection.Request.Equal(request.operationRequest()) || operation.Terminal(projection.Status) || projection.ScopeKind != "tenant" || projection.ScopeID != request.TenantID || result.SnapshotID != snapshot.ID || result.VMID != resource.Candidate || result.SandboxID != record.ID {
+	if !projection.Request.Equal(request.operationRequest()) || operation.IsTerminal(projection.Status) || projection.ScopeKind != "tenant" || projection.ScopeID != request.TenantID || result.SnapshotID != snapshot.ID || result.VMID != resource.Candidate || result.SandboxID != record.ID {
 		return fmt.Errorf("capture discard parent identity changed")
 	}
 	return nil

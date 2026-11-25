@@ -143,7 +143,7 @@ func ValidateResourceStep(stateDirectory string, step ResourceStep) error {
 	if (step.Action != "cold_start" && step.Action != "clone" && step.Action != "restore" && step.Action != "release") || !loom.ValidResourceID(source, "op-") || !loom.ValidResourceID(r.VMID, "vm-") || !loom.ValidResourceID(r.Instance, "run-") || !loom.ValidResourceID(r.NetworkToken, "net-") || r.Slot < 1 || r.Slot >= 32768 {
 		return fmt.Errorf("unsupported or incomplete resource step identity")
 	}
-	if ((step.Action == "cold_start" || step.Action == "clone") && step.ExpectedInstance != "") || (step.Action == "release" && step.ExpectedInstance != r.Instance) || (!operation.Terminal(step.Status) && step.State.Witness != "") {
+	if ((step.Action == "cold_start" || step.Action == "clone") && step.ExpectedInstance != "") || (step.Action == "release" && step.ExpectedInstance != r.Instance) || (!operation.IsTerminal(step.Status) && step.State.Witness != "") {
 		return fmt.Errorf("step instance condition or historical witness is inconsistent")
 	}
 	if step.Action == "restore" && (step.ExpectedInstance == "" || step.ExpectedInstance == r.Instance || len(step.Input.Ancestors) == 0 || !loom.ValidResourceID(step.Input.StopOperation, "op-")) {

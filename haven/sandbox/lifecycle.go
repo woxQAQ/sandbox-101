@@ -53,7 +53,7 @@ type LifecycleDependencies struct {
 	CaptureDiscard         *machine.CaptureDiscard
 	CaptureCleanup         *machine.CaptureCleanup
 	DirectPolicies         *machine.DirectPolicies
-	Links                  *machine.ResourceLinks
+	ChildOperations        *machine.ChildOperations
 }
 
 // Lifecycle owns sandbox pause/resume, rollback, release and checkpoint custody.
@@ -82,7 +82,7 @@ type Lifecycle struct {
 	captureDiscard         *machine.CaptureDiscard
 	captureCleanup         *machine.CaptureCleanup
 	directPolicies         *machine.DirectPolicies
-	links                  *machine.ResourceLinks
+	childOperations        *machine.ChildOperations
 	opts                   LifecycleOptions
 	committer              *operation.Committer
 }
@@ -116,7 +116,7 @@ func NewLifecycle(state *store.State, dependencies LifecycleDependencies, option
 		captureDiscard:         dependencies.CaptureDiscard,
 		captureCleanup:         dependencies.CaptureCleanup,
 		directPolicies:         dependencies.DirectPolicies,
-		links:                  dependencies.Links,
+		childOperations:        dependencies.ChildOperations,
 		opts:                   options,
 		committer:              dependencies.Committer,
 	}
@@ -133,7 +133,7 @@ func (l *Lifecycle) fault(point string) error {
 // unfinished work for resumption when automatic recovery is enabled.
 func (l *Lifecycle) resumeIfAccepted(ctx context.Context, principal authorization.Principal, key string, credentials operation.CommandCredentials) (operation.State, bool, error) {
 	accepted, found, err := l.identity.Existing(ctx, principal, key, credentials)
-	if found && err == nil && !operation.Terminal(accepted.Status) {
+	if found && err == nil && !operation.IsTerminal(accepted.Status) {
 		l.dispatch(accepted.ID)
 	}
 	return accepted, found, err
@@ -172,33 +172,33 @@ func (l *Lifecycle) Resume(id string) (bool, error) {
 	return true, l.runLifecycle(step)
 }
 
-func (l *Lifecycle) runResourceLink(parent, role string) (machine.ResourceLink, error) {
-	return l.links.Run(parent, role, l.runResource)
+func (l *Lifecycle) runChildOperation(parent, role string) (machine.ChildOperation, error) {
+	return l.childOperations.Run(parent, role, l.runResource)
 }
 
-func (l *Lifecycle) runResource(link machine.ResourceLink) error {
-	if handled, err := l.directPolicies.ResumePendingRetirement(l.ctx, link.ChildID); handled || err != nil {
+func (l *Lifecycle) runResource(childOp machine.ChildOperation) error {
+	if handled, err := l.directPolicies.ResumePendingRetirement(l.ctx, childOp.ID); handled || err != nil {
 		return err
 	}
 	var handled bool
 	var err error
-	switch link.Kind {
+	switch childOp.Kind {
 	case "cold_start", "clone", "restore":
-		return l.provisioning.Resume(link.ChildID)
+		return l.provisioning.Resume(childOp.ID)
 	case "capture":
-		handled, err = l.captures.Resume(link.ChildID)
+		handled, err = l.captures.Resume(childOp.ID)
 	case "release":
-		handled, err = l.deletion.ResumeRelease(link.ChildID)
+		handled, err = l.deletion.ResumeRelease(childOp.ID)
 	case "discard":
-		handled, err = l.deletion.ResumeDiscard(link.ChildID)
+		handled, err = l.deletion.ResumeDiscard(childOp.ID)
 	case "stop":
-		handled, err = l.stops.Resume(link.ChildID)
+		handled, err = l.stops.Resume(childOp.ID)
 	case "capture_discard":
-		handled, err = l.captureDiscard.Resume(link.ChildID)
+		handled, err = l.captureDiscard.Resume(childOp.ID)
 	case "capture_cleanup":
-		handled, err = l.captureCleanup.Resume(link.ChildID)
+		handled, err = l.captureCleanup.Resume(childOp.ID)
 	default:
-		return fmt.Errorf("unsupported lifecycle resource kind %q", link.Kind)
+		return fmt.Errorf("unsupported lifecycle resource kind %q", childOp.Kind)
 	}
 	if !handled && err == nil {
 		return fmt.Errorf("lifecycle resource step missing")

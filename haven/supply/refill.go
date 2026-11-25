@@ -20,11 +20,11 @@ import (
 )
 
 func (s *Supply) runRefill(step SupplyStep) error {
-	linked, err := s.runResourceLink(step.OperationID, "clone")
+	childOp, err := s.runChildOperation(step.OperationID, "clone")
 	if err != nil {
 		return err
 	}
-	source, err := machine.LoadResourceStep(s.ctx, s.store.Database, linked.ChildID)
+	source, err := machine.LoadResourceStep(s.ctx, s.store.Database, childOp.ID)
 	if err != nil {
 		return err
 	}

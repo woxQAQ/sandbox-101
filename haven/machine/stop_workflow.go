@@ -66,7 +66,7 @@ func (s *Stops) AdmitForParent(ctx context.Context, request StopRequest, parent 
 		Kind: "tenant",
 		ID:   request.TenantID,
 	}, request.Key, frozen); found || err != nil {
-		if found && err == nil && !operation.Terminal(cached.Status) {
+		if found && err == nil && !operation.IsTerminal(cached.Status) {
 			s.dispatch(cached.ID)
 		}
 		return cached, err
@@ -207,14 +207,14 @@ func (s *Stops) stopProof(tx *sql.Tx, step StopStep) (ResourceStep, VMRecord, er
 		return source, currentMachine, err
 	}
 	result := projection.Result
-	if !projection.Request.Equal(step.Input.Request.operationRequest()) || projection.ScopeKind != "tenant" || projection.ScopeID != source.Input.TenantID || operation.Terminal(projection.Status) || result.VMID != source.Candidate || result.SandboxID != source.Input.SandboxID {
+	if !projection.Request.Equal(step.Input.Request.operationRequest()) || projection.ScopeKind != "tenant" || projection.ScopeID != source.Input.TenantID || operation.IsTerminal(projection.Status) || result.VMID != source.Candidate || result.SandboxID != source.Input.SandboxID {
 		return source, currentMachine, fmt.Errorf("stop parent identity changed")
 	}
 	return source, currentMachine, nil
 }
 
 func (s *Stops) runStop(step StopStep) error {
-	if operation.Terminal(step.Status) {
+	if operation.IsTerminal(step.Status) {
 		return nil
 	}
 	s.storeWriteMu.Lock()

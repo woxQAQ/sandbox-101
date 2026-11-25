@@ -168,7 +168,7 @@ func (i *Images) verifyImageCleanupReceipts(step imageCleanupStep) error {
 }
 
 func (i *Images) runImageCleanup(step imageCleanupStep) error {
-	if operation.Terminal(step.Status) {
+	if operation.IsTerminal(step.Status) {
 		return nil
 	}
 	if step.State.Phase == "admitted" {

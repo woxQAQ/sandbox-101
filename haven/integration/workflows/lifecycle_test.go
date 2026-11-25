@@ -51,11 +51,11 @@ func TestHavenReleaseFailedCapture(t *testing.T) {
 	if err == nil || failed.Status != "failed" {
 		t.Fatal(failed, err)
 	}
-	captureLink, _, err := machine.LoadResourceLink(ctx, service.State.Database(), failed.ID, "capture")
+	captureOp, _, err := machine.LoadChildOperation(ctx, service.State.Database(), failed.ID, "capture")
 	if err != nil {
 		t.Fatal(err)
 	}
-	original, err := service.OperationMonitor.GetForTenant(ctx, "tenant", captureLink.ChildID)
+	original, err := service.OperationMonitor.GetForTenant(ctx, "tenant", captureOp.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +71,7 @@ func TestHavenReleaseFailedCapture(t *testing.T) {
 	if err = service.State.Database().QueryRow("SELECT (SELECT COALESCE(SUM(sandbox_slots),0) FROM quota_resources WHERE deleted_at IS NULL),(SELECT COALESCE(SUM(storage_mib),0) FROM quota_resources WHERE deleted_at IS NULL),(SELECT COUNT(*) FROM vms WHERE deleted_at IS NULL)").Scan(&slots, &storage, &vms); err != nil || slots != 0 || storage != 0 || vms != 0 {
 		t.Fatal(slots, storage, vms, err)
 	}
-	after, err := service.OperationMonitor.GetForTenant(ctx, "tenant", captureLink.ChildID)
+	after, err := service.OperationMonitor.GetForTenant(ctx, "tenant", captureOp.ID)
 	if err != nil || !reflect.DeepEqual(original, after) {
 		t.Fatal("release changed original capture failure", original, after, err)
 	}

@@ -98,27 +98,27 @@ func (wc *WarmClaims) runWarmClaim(step WarmClaimStep) (runErr error) {
 			runErr = errors.Join(runErr, wc.failWarmClaim(step))
 		}
 	}()
-	if operation.Terminal(step.Status) {
+	if operation.IsTerminal(step.Status) {
 		return nil
 	}
 	if step.State.Phase == warmSelected {
-		err := wc.activations.activateVM(step.Input.Pool.VMID, step.OperationID)
-		activation, lookup := LoadActivation(wc.ctx, wc.store.Database, step.OperationID)
-		if lookup != nil {
-			return errors.Join(err, lookup)
+		activateErr := wc.activations.activateVM(step.Input.Pool.VMID, step.OperationID)
+		activation, loadErr := LoadActivation(wc.ctx, wc.store.Database, step.OperationID)
+		if loadErr != nil {
+			return errors.Join(activateErr, loadErr)
 		}
 		if activation.Status == "succeeded" {
 			return nil
 		}
 		if activation.Status != "failed" {
-			return err
+			return activateErr
 		}
-		if err = wc.setWarmClaimPhase(&step, warmFailed); err != nil {
+		if err := wc.setWarmClaimPhase(&step, warmFailed); err != nil {
 			return err
 		}
 	}
 	if step.State.Phase == warmFailed {
-		if _, _, lookup := machine.LoadResourceLink(wc.ctx, wc.store.Database, step.OperationID, "warm_release"); errors.Is(lookup, sql.ErrNoRows) {
+		if _, _, loadErr := machine.LoadChildOperation(wc.ctx, wc.store.Database, step.OperationID, "warm_release"); errors.Is(loadErr, sql.ErrNoRows) {
 			parent := &WarmClaimAdmission{
 				ParentID: step.OperationID,
 				Input:    step.Input,
@@ -131,10 +131,10 @@ func (wc *WarmClaims) runWarmClaim(step WarmClaimStep) (runErr error) {
 			}, parent); err != nil {
 				return err
 			}
-		} else if lookup != nil {
-			return lookup
+		} else if loadErr != nil {
+			return loadErr
 		}
-		if _, err := wc.runResourceLink(step.OperationID, "warm_release"); err != nil {
+		if _, err := wc.runChildOperation(step.OperationID, "warm_release"); err != nil {
 			return err
 		}
 		if err := wc.setWarmClaimPhase(&step, warmRetired); err != nil {
@@ -144,7 +144,7 @@ func (wc *WarmClaims) runWarmClaim(step WarmClaimStep) (runErr error) {
 	if step.State.Phase != warmRetired {
 		return fmt.Errorf("unsupported warm claim phase")
 	}
-	if _, _, lookup := machine.LoadResourceLink(wc.ctx, wc.store.Database, step.OperationID, "fallback"); errors.Is(lookup, sql.ErrNoRows) {
+	if _, _, loadErr := machine.LoadChildOperation(wc.ctx, wc.store.Database, step.OperationID, "fallback"); errors.Is(loadErr, sql.ErrNoRows) {
 		template := step.Input.Pool.Template
 		manifest, err := image.LoadManifest(wc.ctx, wc.store.Database, template.Config.Image)
 		if err != nil {
@@ -199,14 +199,14 @@ func (wc *WarmClaims) runWarmClaim(step WarmClaimStep) (runErr error) {
 		}); err != nil {
 			return err
 		}
-	} else if lookup != nil {
-		return lookup
+	} else if loadErr != nil {
+		return loadErr
 	}
-	fallback, err := wc.runResourceLink(step.OperationID, "fallback")
+	fallback, err := wc.runChildOperation(step.OperationID, "fallback")
 	if err != nil {
 		return err
 	}
-	source, err := machine.LoadResourceStep(wc.ctx, wc.store.Database, fallback.ChildID)
+	source, err := machine.LoadResourceStep(wc.ctx, wc.store.Database, fallback.ID)
 	if err != nil {
 		return err
 	}
@@ -234,7 +234,7 @@ func CompleteWarmClaimOnActivation(ctx context.Context, tx *sql.Tx, activation A
 	if err != nil {
 		return err
 	}
-	if operation.Terminal(parent.Status) || parent.Input.Pool.SandboxID != activation.Input.SandboxID || parent.Input.Pool.Template.TenantID != activation.Input.TenantID {
+	if operation.IsTerminal(parent.Status) || parent.Input.Pool.SandboxID != activation.Input.SandboxID || parent.Input.Pool.Template.TenantID != activation.Input.TenantID {
 		return fmt.Errorf("warm completion current claim changed")
 	}
 	switch activation.Input.Attempt {
@@ -253,21 +253,21 @@ func CompleteWarmClaimOnActivation(ctx context.Context, tx *sql.Tx, activation A
 			return err
 		}
 	case goldenAttempt:
-		link, status, err := machine.LoadResourceLinkInTx(ctx, tx, parent.OperationID, "fallback")
+		childOp, status, err := machine.LoadChildOperationInTx(ctx, tx, parent.OperationID, "fallback")
 		if err != nil {
 			return err
 		}
-		if status != "succeeded" || parent.State.Phase != warmRetired || link.ChildID != activation.Input.ResourceOperation {
+		if status != "succeeded" || parent.State.Phase != warmRetired || childOp.ID != activation.Input.ResourceOperation {
 			return fmt.Errorf("fallback completion lacks original clone handoff")
 		}
-		released, status, err := machine.LoadResourceLinkInTx(ctx, tx, parent.OperationID, "warm_release")
+		released, status, err := machine.LoadChildOperationInTx(ctx, tx, parent.OperationID, "warm_release")
 		if err != nil {
 			return err
 		}
 		if status != "succeeded" {
 			return fmt.Errorf("fallback completion lacks warm retirement")
 		}
-		retired, err := machine.LoadResourceStepInTx(ctx, tx, released.ChildID)
+		retired, err := machine.LoadResourceStepInTx(ctx, tx, released.ID)
 		if err != nil {
 			return err
 		}
@@ -316,14 +316,14 @@ func (wc *WarmClaims) failWarmClaim(step WarmClaimStep) error {
 	if current.Hash != step.Hash {
 		return fmt.Errorf("warm failure intent changed")
 	}
-	if operation.Terminal(current.Status) {
+	if operation.IsTerminal(current.Status) {
 		return nil
 	}
 	known := false
-	if _, status, lookup := machine.LoadResourceLinkInTx(wc.ctx, tx, step.OperationID, "fallback"); lookup == nil {
+	if _, status, loadErr := machine.LoadChildOperationInTx(wc.ctx, tx, step.OperationID, "fallback"); loadErr == nil {
 		known = status == "failed"
-	} else if !errors.Is(lookup, sql.ErrNoRows) {
-		return lookup
+	} else if !errors.Is(loadErr, sql.ErrNoRows) {
+		return loadErr
 	}
 	activation, err := LoadActivation(wc.ctx, tx, step.OperationID)
 	if err != nil {
@@ -349,7 +349,7 @@ func (wc *WarmClaims) failWarmClaim(step WarmClaimStep) error {
 		return err
 	}
 	var outcomes []operation.Outcome
-	if !operation.Terminal(status) {
+	if !operation.IsTerminal(status) {
 		result.Error = "warm claim fallback failed; resource responsibility retained"
 		outcomes = append(outcomes, operation.Outcome{
 			ID:     step.OperationID,
@@ -407,7 +407,7 @@ func (wc *WarmClaims) RetireSupersededIn(tx *sql.Tx, release LifecycleStep) ([]o
 		return nil, err
 	}
 	operations := operation.NewInTx(tx)
-	if !operation.Terminal(parent.Status) {
+	if !operation.IsTerminal(parent.Status) {
 		if err = transitionWarmClaim(wc.ctx, tx, parent, warmSuperseded, "failed"); err != nil {
 			return nil, err
 		}
@@ -417,7 +417,7 @@ func (wc *WarmClaims) RetireSupersededIn(tx *sql.Tx, release LifecycleStep) ([]o
 		return nil, err
 	}
 	var outcomes []operation.Outcome
-	if !operation.Terminal(state) {
+	if !operation.IsTerminal(state) {
 		result.Error = "warm claim superseded by release"
 		outcomes = append(outcomes, operation.Outcome{
 			ID:     parent.OperationID,

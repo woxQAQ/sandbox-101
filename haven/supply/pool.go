@@ -200,11 +200,11 @@ func VerifyReadyWarm(ctx context.Context, proofs machine.ResourceProofs, tx *sql
 	if !input.Resource.Config.Equal(reservation.Template.Config) {
 		return reservation, source, fmt.Errorf("warm resource configuration differs from template")
 	}
-	link, linked, err := machine.LoadResourceLinkInTx(ctx, tx, id, "clone")
+	childOp, childStatus, err := machine.LoadChildOperationInTx(ctx, tx, id, "clone")
 	if err != nil {
 		return reservation, source, err
 	}
-	if linked != "succeeded" || link.ChildID != source.OperationID {
+	if childStatus != "succeeded" || childOp.ID != source.OperationID {
 		return reservation, source, fmt.Errorf("warm clone link changed")
 	}
 	if err = proofs.VerifyGeneration(ctx, tx, source); err != nil {

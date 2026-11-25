@@ -107,7 +107,7 @@ func LoadTerminalViewInTx(ctx context.Context, tx *sql.Tx, id string) (types.Ope
 	if err = readPublishedObjects(ctx, q, record, &view); err != nil {
 		return view, err
 	}
-	if !Terminal(view.Status) || Digest(Encode(view)) != record.ResponseHash {
+	if !IsTerminal(view.Status) || Digest(Encode(view)) != record.ResponseHash {
 		return view, fmt.Errorf("%w: frozen delivery differs from accepted operation %s", errs.ErrManualRecovery, id)
 	}
 	if err = ValidateDelivery(view); err != nil {

@@ -98,7 +98,7 @@ func (sd *SnapshotDeletion) snapshotDeleteProof(ctx context.Context, tx *sql.Tx,
 		}
 		result := parent.Result
 		if !parent.Request.Equal(request.operationRequest()) ||
-			operation.Terminal(parent.Status) ||
+			operation.IsTerminal(parent.Status) ||
 			parent.ScopeKind != "tenant" ||
 			parent.ScopeID != request.TenantID ||
 			result.SnapshotID != snapshot.ID {
@@ -286,7 +286,7 @@ func (sd *SnapshotDeletion) snapshotDeleteReceipt(step *SnapshotDeleteStep) (loo
 }
 
 func (sd *SnapshotDeletion) runSnapshotDelete(step SnapshotDeleteStep) error {
-	if operation.Terminal(step.Status) {
+	if operation.IsTerminal(step.Status) {
 		return nil
 	}
 	if err := sd.checkSnapshotDelete(step); err != nil {

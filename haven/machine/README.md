@@ -16,7 +16,7 @@ machine 收拢 VM generation、canonical snapshot、source lease/backing 和物�
 
 `AvailableNetworkSlot` 在原 admission 事务中选择物理地址 slot；`AdmitCandidate` 按原顺序写入候选、instance、version。`ProvisionIntent` 整体传递原 operation/action、expected instance 与资源输入；`RestoreGenerationClaim` 从同一个 VMRecord 导出 VM key 和资源摘要，条件写入核对原 stopped instance。`RetainGenerationIntent` 只写后两项，restore 仍先 claim stopped VM，再更新 sandbox 归属，最后调用它。这些入口都不提交、不 checkpoint、不获取 workflow lock。VM 完成、停止、ownership 转换和 generation 退休直接使用本包生成查询；retained instance/version 也由 release proof 直接读取，不再复制为额外行类型。
 
-`ResourceAdmission` 传递子操作、kind、候选资源与类型化请求。`ResourceLinkTarget` 标识父 operation、role 与 expected instance。父步骤的输入摘要固定子 operation ID、kind、候选资源及当时的子请求摘要。链接与子接纳在原事务内一同提交。读取时在同一快照中沿 `resource_links` 找到子操作，按其接纳参数核对父步骤保留的证明。
+`ResourceAdmission` 传递子操作、kind、候选资源与类型化请求。`ChildOperationParent` 标识父 operation、role 与 expected instance。父步骤的输入摘要固定子 operation ID、kind、候选资源及当时的子请求摘要。链接与子接纳在原事务内一同提交。读取时在同一快照中沿 `resource_links` 找到子操作，按其接纳参数核对父步骤保留的证明。
 
 `ownership.Birth`、`ownership.Sandbox`、`ownership.GenerationRef` 是被两个能力共同冻结的唯一值定义，没有数据库或运行行为。resource/capture 的递归输入继续引用原完整归属内容，未复制或删减模型。
 

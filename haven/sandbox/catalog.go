@@ -78,7 +78,7 @@ func LoadSandboxViewInTx(ctx context.Context, tx *sql.Tx, principal authorizatio
 	if fenceErr == nil {
 		// Configure also holds this fence. Only a live lifecycle step changes the displayed state.
 		lifecycle, err := LoadLifecycleStep(ctx, tx, fence)
-		if err == nil && !operation.Terminal(lifecycle.Status) && lifecycle.Input.OwnerTenantID == record.TenantID && lifecycle.Input.Sandbox.ID == id {
+		if err == nil && !operation.IsTerminal(lifecycle.Status) && lifecycle.Input.OwnerTenantID == record.TenantID && lifecycle.Input.Sandbox.ID == id {
 			switch lifecycle.Input.Command.Action {
 			case "rollback":
 				state = "rolling_back"

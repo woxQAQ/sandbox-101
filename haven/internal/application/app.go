@@ -104,7 +104,7 @@ type App struct {
 	Reconcile        *reconcile.Coordinator
 
 	WarmClaims      *sandbox.WarmClaims
-	ResourceLinks   *machine.ResourceLinks
+	ChildOperations *machine.ChildOperations
 	CommandIdentity *operation.CommandIdentity
 	AdmissionPolicy *sandbox.AdmissionPolicy
 	Activations     *sandbox.Activations
@@ -345,7 +345,7 @@ func Open(opts Options) (*App, error) {
 		},
 		Fault: opts.Fault,
 	})
-	service.ResourceLinks = machine.NewResourceLinks(state, storeWriteMu, lifetime.Context())
+	service.ChildOperations = machine.NewChildOperations(state, storeWriteMu, lifetime.Context())
 	service.Supply = supply.NewSupply(state, supply.SupplyDependencies{
 		VMGuards:               vmGuards,
 		TemplateSupplyLocks:    templateSupplyLocks,
@@ -361,7 +361,7 @@ func Open(opts Options) (*App, error) {
 		Captures:               service.Captures,
 		Deletion:               service.Deletion,
 		DirectPolicies:         service.DirectPolicies,
-		Links:                  service.ResourceLinks,
+		ChildOperations:        service.ChildOperations,
 	}, supply.SupplyOptions{
 		Backend: opts.Backend,
 		Guest:   opts.Guest,
@@ -381,7 +381,7 @@ func Open(opts Options) (*App, error) {
 		Provisioning:          service.Provisioning,
 		Deletion:              service.Deletion,
 		DirectPolicies:        service.DirectPolicies,
-		Links:                 service.ResourceLinks,
+		ChildOperations:       service.ChildOperations,
 	}, opts.Fault)
 	service.Lifecycle = sandbox.NewLifecycle(state, sandbox.LifecycleDependencies{
 		StoreWriteMu:           storeWriteMu,
@@ -404,7 +404,7 @@ func Open(opts Options) (*App, error) {
 		CaptureDiscard:         service.CaptureDiscard,
 		CaptureCleanup:         service.CaptureCleanup,
 		DirectPolicies:         service.DirectPolicies,
-		Links:                  service.ResourceLinks,
+		ChildOperations:        service.ChildOperations,
 	}, sandbox.LifecycleOptions{
 		Backend:   opts.Backend,
 		MaxTTL:    opts.MaxTTL,
@@ -449,7 +449,7 @@ func Open(opts Options) (*App, error) {
 		Deletion:               service.Deletion,
 		Lifecycle:              service.Lifecycle,
 		DirectPolicies:         service.DirectPolicies,
-		Links:                  service.ResourceLinks,
+		ChildOperations:        service.ChildOperations,
 	}, sandbox.ForkOptions{
 		Backend: opts.Backend,
 		Guest:   opts.Guest,

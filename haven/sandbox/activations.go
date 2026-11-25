@@ -201,7 +201,7 @@ func (a *Activations) FailBlockedGuarded(step ActivationStep, source machine.Res
 	defer cancel()
 	if current, err := LoadActivation(ctx, a.store.Database, step.OperationID); err != nil {
 		return err
-	} else if current.Key != step.Key || current.Hash != step.Hash || operation.Terminal(current.Status) {
+	} else if current.Key != step.Key || current.Hash != step.Hash || operation.IsTerminal(current.Status) {
 		return nil
 	}
 	var cleanupErr error
@@ -223,7 +223,7 @@ func (a *Activations) FailBlockedGuarded(step ActivationStep, source machine.Res
 	if err != nil {
 		return errors.Join(cleanupErr, err)
 	}
-	if operation.Terminal(current.Status) {
+	if operation.IsTerminal(current.Status) {
 		return cleanupErr
 	}
 	if err = transitionActivation(ctx, tx, current, "blocked", "failed"); err != nil {
@@ -234,7 +234,7 @@ func (a *Activations) FailBlockedGuarded(step ActivationStep, source machine.Res
 		return errors.Join(cleanupErr, err)
 	}
 	var outcomes []operation.Outcome
-	if !operation.Terminal(status) && !step.Input.AllowFallback {
+	if !operation.IsTerminal(status) && !step.Input.AllowFallback {
 		result.Error = "sandbox activation could not establish delivery"
 		outcomes = append(outcomes, operation.Outcome{
 			ID:     step.OperationID,

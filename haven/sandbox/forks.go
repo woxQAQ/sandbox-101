@@ -51,7 +51,7 @@ type ForkDependencies struct {
 	Deletion               *machine.Deletion
 	Lifecycle              *Lifecycle
 	DirectPolicies         *machine.DirectPolicies
-	Links                  *machine.ResourceLinks
+	ChildOperations        *machine.ChildOperations
 }
 
 // Forks owns batch placement and compensation. Every target and reservation is
@@ -76,7 +76,7 @@ type Forks struct {
 	deletion               *machine.Deletion
 	lifecycle              *Lifecycle
 	directPolicies         *machine.DirectPolicies
-	links                  *machine.ResourceLinks
+	childOperations        *machine.ChildOperations
 	opts                   ForkOptions
 	committer              *operation.Committer
 }
@@ -106,7 +106,7 @@ func NewForks(state *store.State, dependencies ForkDependencies, options ForkOpt
 		deletion:               dependencies.Deletion,
 		lifecycle:              dependencies.Lifecycle,
 		directPolicies:         dependencies.DirectPolicies,
-		links:                  dependencies.Links,
+		childOperations:        dependencies.ChildOperations,
 		opts:                   options,
 		committer:              dependencies.Committer,
 	}
@@ -123,7 +123,7 @@ func (f *Forks) fault(point string) error {
 // unfinished work for resumption when automatic recovery is enabled.
 func (f *Forks) resumeIfAccepted(ctx context.Context, principal authorization.Principal, key string, credentials operation.CommandCredentials) (operation.State, bool, error) {
 	accepted, found, err := f.identity.Existing(ctx, principal, key, credentials)
-	if found && err == nil && !operation.Terminal(accepted.Status) {
+	if found && err == nil && !operation.IsTerminal(accepted.Status) {
 		f.dispatch(accepted.ID)
 	}
 	return accepted, found, err
@@ -171,28 +171,28 @@ func (f *Forks) Resume(id string) (bool, error) {
 	if err != nil {
 		return true, err
 	}
-	if operation.Terminal(group.Status) {
+	if operation.IsTerminal(group.Status) {
 		return true, nil
 	}
 	return true, f.runForkGroup(group)
 }
 
-func (f *Forks) runResourceLink(parent, role string) (machine.ResourceLink, error) {
-	return f.links.Run(parent, role, func(link machine.ResourceLink) error {
-		if handled, err := f.directPolicies.ResumePendingRetirement(f.ctx, link.ChildID); handled || err != nil {
+func (f *Forks) runChildOperation(parent, role string) (machine.ChildOperation, error) {
+	return f.childOperations.Run(parent, role, func(childOp machine.ChildOperation) error {
+		if handled, err := f.directPolicies.ResumePendingRetirement(f.ctx, childOp.ID); handled || err != nil {
 			return err
 		}
 		var handled bool
 		var err error
-		switch link.Kind {
+		switch childOp.Kind {
 		case "capture":
-			handled, err = f.captures.Resume(link.ChildID)
+			handled, err = f.captures.Resume(childOp.ID)
 		case "discard":
-			handled, err = f.deletion.ResumeDiscard(link.ChildID)
+			handled, err = f.deletion.ResumeDiscard(childOp.ID)
 		case "lifecycle":
-			handled, err = f.lifecycle.Resume(link.ChildID)
+			handled, err = f.lifecycle.Resume(childOp.ID)
 		default:
-			return fmt.Errorf("unsupported fork resource kind %q", link.Kind)
+			return fmt.Errorf("unsupported fork resource kind %q", childOp.Kind)
 		}
 		if !handled && err == nil {
 			return fmt.Errorf("fork resource step missing")
@@ -283,11 +283,11 @@ func LoadForkInTx(ctx context.Context, query *sql.Tx, id string) (ForkStep, erro
 		step.State.Snapshot = &source
 	}
 	for index := int64(0); index < progress.ChildCount; index++ {
-		link, _, err := machine.LoadResourceLinkInTx(ctx, query, id, fmt.Sprintf("branch:%d", index))
+		childOp, _, err := machine.LoadChildOperationInTx(ctx, query, id, fmt.Sprintf("branch:%d", index))
 		if err != nil {
 			return step, fmt.Errorf("cannot read fork %s branch %d: %v", id, index, err)
 		}
-		step.State.Children = append(step.State.Children, link.ChildID)
+		step.State.Children = append(step.State.Children, childOp.ID)
 	}
 	if action != "fork" || candidate != id || expected != "" || step.Input.Command.Action != "fork" || len(step.Input.Targets) < 1 || len(step.Input.Targets) > 32 || len(step.Input.Targets) != step.Input.Command.Count || (step.Input.Source == nil) == (step.Input.Snapshot == nil) {
 		return step, fmt.Errorf("fork group source or batch identity changed")
@@ -342,7 +342,7 @@ func (admission *forkAdmission) AdmitResource(ctx context.Context, tx *sql.Tx, r
 	if err = admission.admitIntent(ctx, tx); err != nil {
 		return err
 	}
-	return machine.InsertResourceLink(ctx, tx, machine.ResourceLinkTarget{
+	return machine.RegisterChildOperation(ctx, tx, machine.ChildOperationParent{
 		OperationID:      admission.Parent.ID,
 		Role:             "capture",
 		ExpectedInstance: admission.Input.Source.State.Witness,
@@ -355,7 +355,7 @@ func (admission *forkBranchAdmission) ValidateProvisionTarget(ctx context.Contex
 	if err != nil {
 		return nil, err
 	}
-	if group.Hash != admission.Group.Hash || operation.Terminal(group.Status) || group.State.Phase != "captured" || !reflect.DeepEqual(group.State.Snapshot, admission.Group.State.Snapshot) || group.State.Snapshot == nil || !reflect.DeepEqual(*group.State.Snapshot, source) || admission.Index < 0 || admission.Index >= len(group.Input.Targets) || !reflect.DeepEqual(group.Input.Targets[admission.Index], target) || holder != forkSlotHolder(group.OperationID, target.ID) {
+	if group.Hash != admission.Group.Hash || operation.IsTerminal(group.Status) || group.State.Phase != "captured" || !reflect.DeepEqual(group.State.Snapshot, admission.Group.State.Snapshot) || group.State.Snapshot == nil || !reflect.DeepEqual(*group.State.Snapshot, source) || admission.Index < 0 || admission.Index >= len(group.Input.Targets) || !reflect.DeepEqual(group.Input.Targets[admission.Index], target) || holder != forkSlotHolder(group.OperationID, target.ID) {
 		return nil, fmt.Errorf("%w: fork placement no longer owns its prefunded slot", errs.ErrConflict)
 	}
 	settings, err := LoadSettingsInTx(ctx, tx, target.ID)
@@ -385,7 +385,7 @@ func (admission *forkBranchAdmission) AdmitResource(ctx context.Context, tx *sql
 	})); err != nil {
 		return err
 	}
-	return machine.InsertResourceLink(ctx, tx, machine.ResourceLinkTarget{
+	return machine.RegisterChildOperation(ctx, tx, machine.ChildOperationParent{
 		OperationID: admission.Group.OperationID,
 		Role:        fmt.Sprintf("branch:%d", admission.Index),
 	}, request)

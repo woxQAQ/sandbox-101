@@ -58,11 +58,11 @@ func (admission *LifecycleAdmission) VerifyCaptureCleanup(ctx context.Context, t
 	if !found {
 		return fmt.Errorf("%w: raw capture is absent from frozen rollback responsibilities", errs.ErrConflict)
 	}
-	stopped, _, err := machine.LoadResourceLinkInTx(ctx, tx, admission.Parent.ID, "stop")
+	stopped, _, err := machine.LoadChildOperationInTx(ctx, tx, admission.Parent.ID, "stop")
 	if err != nil {
 		return err
 	}
-	if stopped.ChildID != stopOperationID {
+	if stopped.ID != stopOperationID {
 		return fmt.Errorf("%w: raw cleanup stop differs from original rollback", errs.ErrConflict)
 	}
 	return nil
@@ -173,7 +173,7 @@ func (admission *LifecycleAdmission) AdmitResource(ctx context.Context, tx *sql.
 	} else if err != nil {
 		return err
 	} else {
-		if operation.Terminal(existing.Status) || !reflect.DeepEqual(existing.Input, input) {
+		if operation.IsTerminal(existing.Status) || !reflect.DeepEqual(existing.Input, input) {
 			return fmt.Errorf("%w: lifecycle no longer owns resource admission", errs.ErrConflict)
 		}
 		fence, err := LifecycleFence(ctx, tx, input.Sandbox.ID)
@@ -184,7 +184,7 @@ func (admission *LifecycleAdmission) AdmitResource(ctx context.Context, tx *sql.
 			return fmt.Errorf("%w: lifecycle configuration was superseded", errs.ErrConflict)
 		}
 	}
-	return machine.InsertResourceLink(ctx, tx, machine.ResourceLinkTarget{
+	return machine.RegisterChildOperation(ctx, tx, machine.ChildOperationParent{
 		OperationID:      parent.ID,
 		Role:             admission.Role,
 		ExpectedInstance: input.Sandbox.Instance,

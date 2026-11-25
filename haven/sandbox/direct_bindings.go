@@ -49,7 +49,7 @@ func (db *DirectBindings) BindVerifiedDirect(ctx context.Context, binding egress
 		return nil, err
 	}
 	source := step.Input.Source
-	if operation.Terminal(step.Status) || step.State.Phase != "armed" || record.SourceOperation != source.OperationID || record.Instance != instance || instance != source.State.Witness || binding.VSockPath != guest.Socket(source.Input.Resource) || policyRecord.PolicyHash != machine.InstalledPolicyHash(expected) || !reflect.DeepEqual(expected, step.Input.Policy) {
+	if operation.IsTerminal(step.Status) || step.State.Phase != "armed" || record.SourceOperation != source.OperationID || record.Instance != instance || instance != source.State.Witness || binding.VSockPath != guest.Socket(source.Input.Resource) || policyRecord.PolicyHash != machine.InstalledPolicyHash(expected) || !reflect.DeepEqual(expected, step.Input.Policy) {
 		return nil, fmt.Errorf("%w: direct binding differs from original activation instance", errs.ErrConflict)
 	}
 	settings, err := LoadSettings(ctx, db.database, record.ID)
