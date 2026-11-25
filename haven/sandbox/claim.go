@@ -54,7 +54,10 @@ func (sb *Sandboxes) AdmitClaim(ctx context.Context, principal authorization.Pri
 	if err != nil {
 		return empty, err
 	}
-	admission := ClaimAdmission{PreparedCommand: *prepared, MAC: mac}
+	admission := ClaimAdmission{
+		PreparedCommand: *prepared,
+		MAC:             mac,
+	}
 	// Drain closes admission for new claims.
 	if sb.availability.IsDraining() {
 		return empty, fmt.Errorf("%w: node is draining", errs.ErrExhausted)

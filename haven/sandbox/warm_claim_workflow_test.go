@@ -27,9 +27,12 @@ func TestWarmClaimResumesAfterUnknownObservation(t *testing.T) {
 	service, runtime, _ := testapp.GoldenSupplyFixture(t, 1)
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
-	principal := authorization.Principal{TenantID: "tenant"}
+	principal := authorization.Principal{
+		TenantID: "tenant",
+	}
 	refill, err := service.CommandAdmission.Execute(ctx, principal, "refill", operation.Intent{
-		Action: "refill", TemplateID: "golden",
+		Action:     "refill",
+		TemplateID: "golden",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -38,7 +41,10 @@ func TestWarmClaimResumesAfterUnknownObservation(t *testing.T) {
 	runtime.Mu.Lock()
 	runtime.InspectError = errors.New("fixture observation unavailable")
 	runtime.Mu.Unlock()
-	command := operation.Intent{Action: "claim", TemplateID: "golden"}
+	command := operation.Intent{
+		Action:     "claim",
+		TemplateID: "golden",
+	}
 	pending, err := service.CommandAdmission.Execute(ctx, principal, "claim", command)
 	if !errors.Is(err, errs.ErrUnknown) || pending.ID == "" || operation.IsTerminal(pending.Status) {
 		t.Fatalf("unconfirmed warm activation returned status %q, err %v", pending.Status, err)

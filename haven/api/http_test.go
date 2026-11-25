@@ -121,8 +121,10 @@ func TestClaimReplayAfterTTLLimitChange(t *testing.T) {
 	app, _, _, _ := testapp.SandboxFixture(t)
 	handler := func(app *application.App) http.Handler {
 		return api.New(api.Services{
-			Authentication: app.Authentication, CommandAdmission: app.CommandAdmission,
-			OperationMonitor: app.OperationMonitor, OperationViews: app.OperationViews,
+			Authentication:   app.Authentication,
+			CommandAdmission: app.CommandAdmission,
+			OperationMonitor: app.OperationMonitor,
+			OperationViews:   app.OperationViews,
 		})
 	}
 	const body = `{"template_id":"cold","ttl_seconds":600}`
@@ -140,7 +142,9 @@ func TestClaimReplayAfterTTLLimitChange(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = restarted.Close(context.Background()) })
+	t.Cleanup(func() {
+		_ = restarted.Close(context.Background())
+	})
 	router := handler(restarted)
 	if err := json.Unmarshal(postClaim(t, router, "original", body, http.StatusOK), &replay); err != nil || !reflect.DeepEqual(original, replay) {
 		t.Fatal("replay changed the frozen claim result", err)

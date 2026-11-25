@@ -35,11 +35,18 @@ func TestDirectClaimRetriesUnconfirmedDelivery(t *testing.T) {
 	})
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
-	principal := authorization.Principal{TenantID: "tenant"}
+	principal := authorization.Principal{
+		TenantID: "tenant",
+	}
 	command := operation.Intent{
 		Action:     "claim",
 		TemplateID: "cold",
-		Policy:     egress.Policy{Mode: "direct", AllowedCIDRs: []string{"8.8.8.8/32"}},
+		Policy: egress.Policy{
+			Mode: "direct",
+			AllowedCIDRs: []string{
+				"8.8.8.8/32",
+			},
+		},
 	}
 	pending, err := service.CommandAdmission.Execute(ctx, principal, "claim", command)
 	if !errors.Is(err, errs.ErrUnknown) || pending.ID == "" || operation.IsTerminal(pending.Status) {
