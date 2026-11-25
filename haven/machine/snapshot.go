@@ -146,7 +146,7 @@ func snapshotRecord(ctx context.Context, q *sql.Tx, row dbgen.Snapshot) (Snapsho
 	return record, nil
 }
 
-func LoadOwnedSnapshot(ctx context.Context, query store.WorkflowDatabase, tenant, id string) (SnapshotRecord, error) {
+func LoadOwnedSnapshot(ctx context.Context, query store.TransactionalDB, tenant, id string) (SnapshotRecord, error) {
 	return store.WithReadTx(ctx, query, func(tx *sql.Tx) (SnapshotRecord, error) {
 		var record SnapshotRecord
 		row, err := dbgen.New(tx).GetTenantSnapshotWithOwner(ctx, dbgen.GetTenantSnapshotWithOwnerParams{
@@ -167,7 +167,7 @@ func LoadOwnedSnapshot(ctx context.Context, query store.WorkflowDatabase, tenant
 	})
 }
 
-func SnapshotRoots(ctx context.Context, query store.WorkflowDatabase) ([]SnapshotRoot, error) {
+func SnapshotRoots(ctx context.Context, query store.TransactionalDB) ([]SnapshotRoot, error) {
 	return store.WithReadTx(ctx, query, func(tx *sql.Tx) ([]SnapshotRoot, error) {
 		var roots []SnapshotRoot
 		rows, err := dbgen.New(tx).ListSnapshots(ctx)

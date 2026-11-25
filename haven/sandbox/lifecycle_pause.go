@@ -64,9 +64,6 @@ func (l *Lifecycle) markPauseCaptured(step *LifecycleStep, capture machine.Captu
 	}
 	step.State = next
 	step.Status = "running"
-	if err = l.store.Checkpoint(); err != nil {
-		return err
-	}
 	return l.fault("pause_captured")
 }
 
@@ -199,5 +196,5 @@ func (l *Lifecycle) completePause(step LifecycleStep) error {
 	if err = tx.Commit(); err != nil {
 		return err
 	}
-	return l.store.Checkpoint()
+	return nil
 }

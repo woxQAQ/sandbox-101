@@ -82,39 +82,10 @@ func TestHavenTenantCredentialUpdateRejectsSQL(t *testing.T) {
 	}
 }
 
-func TestHavenTenantCheckpointFailureRetainsCommittedCredential(t *testing.T) {
-	service := newTenantFixture(t)
-	failure := errors.New("fixture checkpoint unavailable")
-	service.Tenants = authorization.NewTenants(authorization.New(service.State.Database()), authorization.TenantDependencies{
-		StoreWriteMu: service.StoreWriteMu,
-		Lifetime:     service.Lifetime,
-		Checkpoint: func() error {
-			return failure
-		},
-	})
-	tenant := types.Tenant{
-		ID:            "private-tenant",
-		Token:         "fixture-committed-credential",
-		MaxSandboxes:  2,
-		MaxStorageMiB: 128,
-	}
-	result, err := service.Tenants.PutTenant(context.Background(), authorization.Principal{
-		Root: true,
-	}, tenant)
-	if !errors.Is(err, failure) || result.ID != tenant.ID || result.Token != "" {
-		t.Fatal("checkpoint failure changed committed result handling", err)
-	}
-	principal, err := service.Authentication.Authenticate(context.Background(), tenant.Token)
-	if err != nil || principal.TenantID != tenant.ID {
-		t.Fatal("checkpoint error was interpreted as credential rollback", err)
-	}
-}
-
 type tenantFixture struct {
 	State          *store.State
 	Tenants        *authorization.Tenants
 	Authentication *authorization.Authentication
-	StoreWriteMu   sync.Locker
 	Lifetime       *execution.Lifetime
 }
 
@@ -129,10 +100,8 @@ func newTenantFixture(t *testing.T) *tenantFixture {
 			StoreWriteMu:   storeWriteMu,
 			Lifetime:       lifetime,
 			ManualRecovery: state.ManualRecovery(),
-			Checkpoint:     state.Checkpoint,
 		}),
 		Authentication: authorization.NewAuthentication("fixture-root-token", authorization.New(state.Database()), sandbox.NewCapabilityLookup(state.Database()), state.Sign),
-		StoreWriteMu:   storeWriteMu,
 		Lifetime:       lifetime,
 	}
 	t.Cleanup(func() {

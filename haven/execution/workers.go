@@ -40,7 +40,7 @@ func (w *Workers) State(id string) WorkerState {
 }
 
 // Start registers custody before launching the callback. The callback releases
-// workflow guards and finishes HEAD before its result becomes observable here.
+// workflow guards before its result becomes observable here.
 // No callback executes while the registry mutex is held by its caller.
 func (w *Workers) Start(id string, run func() error) bool {
 	w.mu.Lock()

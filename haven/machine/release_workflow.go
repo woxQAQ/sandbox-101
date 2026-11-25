@@ -239,9 +239,6 @@ func (vr *VMReclamation) deletionIntent(step ResourceStep) (loom.DeletionIntent,
 	if err = tx.Commit(); err != nil {
 		return intent, err
 	}
-	if err = vr.store.Checkpoint(); err != nil {
-		return intent, err
-	}
 	return intent, vr.fault("deletion_intent")
 }
 
@@ -421,9 +418,6 @@ func (vr *VMReclamation) completeRelease(step ResourceStep) error {
 	if err = tx.Commit(); err != nil {
 		return err
 	}
-	if err = vr.store.Checkpoint(); err != nil {
-		return err
-	}
 	return vr.fault("release_completed")
 }
 
@@ -465,8 +459,5 @@ func (vr *VMReclamation) markRelease(step *ResourceStep, phase string) error {
 		return err
 	}
 	step.State, step.Status = next, "running"
-	if err = vr.store.Checkpoint(); err != nil {
-		return err
-	}
 	return vr.fault("step_" + phase)
 }

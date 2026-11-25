@@ -191,22 +191,6 @@ func (q *Queries) GetCommandMAC(ctx context.Context, operationID string) (string
 	return request_mac, err
 }
 
-const getCommandMACByTenantKey = `-- name: GetCommandMACByTenantKey :one
-SELECT c.request_mac FROM operations o JOIN operation_request_macs c ON c.operation_id=o.id WHERE o.scope_kind='tenant' AND o.scope_id=? AND o.idem_key=?
-`
-
-type GetCommandMACByTenantKeyParams struct {
-	ScopeID string
-	IdemKey string
-}
-
-func (q *Queries) GetCommandMACByTenantKey(ctx context.Context, arg GetCommandMACByTenantKeyParams) (string, error) {
-	row := q.db.QueryRowContext(ctx, getCommandMACByTenantKey, arg.ScopeID, arg.IdemKey)
-	var request_mac string
-	err := row.Scan(&request_mac)
-	return request_mac, err
-}
-
 const getCommandRules = `-- name: GetCommandRules :many
 SELECT operation_id, kind, position, value FROM command_policy_rules WHERE operation_id=? ORDER BY kind,position
 `

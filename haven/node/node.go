@@ -2,23 +2,16 @@
 package node
 
 import (
-	"context"
-
 	"github.com/woxQAQ/haven/authorization"
 	"github.com/woxQAQ/haven/execution"
 	"github.com/woxQAQ/haven/internal/errs"
-	"github.com/woxQAQ/haven/store"
 	"github.com/woxQAQ/haven/types"
 )
 
 type Metadata interface {
-	// Identity returns the stable identity of the open store.
-	Identity() store.Identity
 	// ManualRecovery reports whether the store was opened in the operator
 	// acknowledged backup-rollback mode.
 	ManualRecovery() bool
-	// Epoch reads the current durable store epoch.
-	Epoch(ctx context.Context) (int64, error)
 }
 
 type Service struct {
@@ -34,26 +27,17 @@ func New(metadata Metadata, availability *execution.Availability) *Service {
 }
 
 // ReadNodeStatus reads metadata under the caller's existing store custody.
-func ReadNodeStatus(ctx context.Context, metadata Metadata) (types.NodeStatus, error) {
-	status := types.NodeStatus{
-		Format:           store.Format,
-		Version:          store.Version,
-		StoreID:          metadata.Identity().Identity,
+func ReadNodeStatus(metadata Metadata) types.NodeStatus {
+	return types.NodeStatus{
 		RecoveryReviewed: metadata.ManualRecovery(),
 	}
-	var err error
-	status.Epoch, err = metadata.Epoch(ctx)
-	return status, err
 }
 
-func (s *Service) Status(ctx context.Context, principal authorization.Principal) (types.NodeStatus, error) {
+func (s *Service) Status(principal authorization.Principal) (types.NodeStatus, error) {
 	if !principal.Root || principal.SandboxID != "" {
 		return types.NodeStatus{}, errs.ErrForbidden
 	}
-	status, err := ReadNodeStatus(ctx, s.metadata)
-	if err != nil {
-		return status, err
-	}
+	status := ReadNodeStatus(s.metadata)
 	status.Draining = s.availability.IsDraining()
 	return status, nil
 }

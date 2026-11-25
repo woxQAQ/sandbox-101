@@ -28,7 +28,7 @@ type ProvisionOptions struct {
 type ProvisionDependencies struct {
 	VMGuards       machine.VMGuards
 	Lifetime       *execution.Lifetime
-	Gate           execution.AdmissionGate
+	AdmissionGate  execution.AdmissionGate
 	Workers        *execution.Workers
 	Registry       *ephemeral.Registry
 	Proofs         machine.ResourceProofs
@@ -39,14 +39,14 @@ type ProvisionDependencies struct {
 	Handoff        machine.ProvisionParticipant
 }
 
-// ResourceCoordinator admits and executes cold/clone/restore intents using the shared
+// Provisioner admits and executes cold/clone/restore intents using the shared
 // admission gate and workers. It owns no independent shutdown or runner state.
-type ResourceCoordinator struct {
-	store          store.Workflow
+type Provisioner struct {
+	store          store.Handle
 	ctx            context.Context
 	lifetime       *execution.Lifetime
 	storeWriteMu   execution.Guard
-	gate           execution.AdmissionGate
+	admissionGate  execution.AdmissionGate
 	workers        *execution.Workers
 	registry       *ephemeral.Registry
 	directPolicies *machine.DirectPolicies
@@ -59,7 +59,7 @@ type ResourceCoordinator struct {
 	provisioning   *machine.Provisioning
 }
 
-func NewResourceCoordinator(state *store.State, dependencies ProvisionDependencies, options ProvisionOptions) *ResourceCoordinator {
+func NewProvisioner(state *store.State, dependencies ProvisionDependencies, options ProvisionOptions) *Provisioner {
 	provisioning := machine.NewProvisioning(state, machine.ProvisioningDependencies{
 		Context:   dependencies.Lifetime.Context(),
 		VMGuards:  dependencies.VMGuards,
@@ -70,18 +70,13 @@ func NewResourceCoordinator(state *store.State, dependencies ProvisionDependenci
 		Activate:  dependencies.Activations.activate,
 		Committer: dependencies.Committer,
 	}, options.Fault)
-	return &ResourceCoordinator{
-		store: store.Workflow{
-			Database:       state.Database(),
-			Directory:      state.Directory(),
-			ManualRecovery: state.ManualRecovery(),
-			Checkpoint:     state.Checkpoint,
-		},
+	return &Provisioner{
+		store:          state.Handle(),
 		ctx:            dependencies.Lifetime.Context(),
 		lifetime:       dependencies.Lifetime,
 		storeWriteMu:   dependencies.VMGuards.StoreWriteMu,
 		proofs:         dependencies.Proofs,
-		gate:           dependencies.Gate,
+		admissionGate:  dependencies.AdmissionGate,
 		workers:        dependencies.Workers,
 		registry:       dependencies.Registry,
 		directPolicies: dependencies.DirectPolicies,
@@ -94,14 +89,14 @@ func NewResourceCoordinator(state *store.State, dependencies ProvisionDependenci
 	}
 }
 
-func (p *ResourceCoordinator) fault(point string) error {
+func (p *Provisioner) fault(point string) error {
 	if p.faultPoint != nil {
 		return p.faultPoint(point)
 	}
 	return nil
 }
 
-func (p *ResourceCoordinator) Resume(id string) error {
+func (p *Provisioner) Resume(id string) error {
 	return p.provisioning.Resume(id)
 }
 
@@ -172,7 +167,7 @@ func (admission *LifecycleAdmission) ValidateProvisionTarget(_ context.Context, 
 
 // AdmitBare exposes only the undelivered build/refill subset of resource admission.
 // It shares the original transaction, gate, workers and continuous VM guard.
-func (p *ResourceCoordinator) AdmitBare(ctx context.Context, request supply.ProvisionRequest, target supply.BareTarget) (operation.State, error) {
+func (p *Provisioner) AdmitBare(ctx context.Context, request supply.ProvisionRequest, target supply.BareTarget) (operation.State, error) {
 	return p.Admit(ctx, ProvisionAdmission{
 		Request: request,
 		Target: &ProvisionTarget{

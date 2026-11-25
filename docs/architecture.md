@@ -1,6 +1,6 @@
 # Haven / Loom 资源架构
 
-Haven 是单宿主唯一持久控制面。`haven/cmd/haven` 同时提供业务 HTTP 与私有管理 UDS；`haven/` 独占一份 SQLite、node key 和 HEAD，统一授权、资源/业务工作流、恢复、配额与 GC。`loom`、`loom/host`、`loom/imageimport` 接收明确资源及冻结证明，执行一次宿主效果并返回现场证据，没有控制数据库、自主重试或恢复循环。
+Haven 是单宿主唯一持久控制面。`haven/cmd/haven` 同时提供业务 HTTP 与私有管理 UDS；`haven/` 独占一份 SQLite 数据库和 node key，统一授权、资源/业务工作流、恢复、配额与 GC。`loom`、`loom/host`、`loom/imageimport` 接收明确资源及冻结证明，执行一次宿主效果并返回现场证据，没有控制数据库、自主重试或恢复循环。
 
 ```mermaid
 flowchart LR
@@ -8,7 +8,7 @@ flowchart LR
     M[havenctl admin] --> U[私有管理 UDS]
     B --> H[Haven 接纳与工作流]
     U --> H
-    H --> D[(唯一 SQLite / key / HEAD)]
+    H --> D[(唯一 SQLite / node key)]
     H --> L[Loom 显式资源效果]
     L --> V[Cloud Hypervisor / Linux / 文件系统]
     H --> A[Admin 与 Workload 接纳]
@@ -36,11 +36,11 @@ flowchart TD
 
 image 拥有镜像导入与 cleanup；machine 拥有 generation、snapshot、capture、物理 policy 和资源回收；supply 拥有模板、pool、build/refill 与供给 cleanup；sandbox 拥有 claim/configuration、activation、lifecycle、warm claim、fork 和 provisioning coordinator。dataplane 保持 live 接纳、连接、lease 与 preview；gc 组合各 owner 的 GC 事实，node 提供管理员节点状态查询与 drain。internal/reconcile 保留固定恢复次序，internal/recovery 在原只读阶段校验冻结记录，internal/publication 在调用方事务内为显式完成的 operation 冻结业务视图。
 
-私有 sqlc 位于 authorization、operation、quota、image、machine、supply、sandbox 和 store。生成行不越过 owner；semantic loader 保留 JSON 解码与历史证明。GC root reader 借用同一 read transaction；跨能力事务参与者不能提交、checkpoint、派发效果或获取额外 workflow lock。`machine.Provisioning.Resume` 从冻结的资源步骤选择 VM，在同一 VM 生命周期内重读意图、推进物理 generation 并调用 sandbox activation。v0 baseline 以整数列保存租户预算。冻结 JSON/hash、NULL owner 以及当前/历史身份的区分保持，见 [machine 契约](../haven/machine/README.md) 和 [store 契约](../haven/store/README.md)。
+私有 sqlc 位于 authorization、operation、quota、image、machine、supply、sandbox 和 store。生成行不越过 owner；semantic loader 保留 JSON 解码与历史证明。GC root reader 借用同一 read transaction；跨能力事务参与者不能提交、派发效果或获取额外 workflow lock。`machine.Provisioning.Resume` 从冻结的资源步骤选择 VM，在同一 VM 生命周期内重读意图、推进物理 generation 并调用 sandbox activation。v0 baseline 以整数列保存租户预算。冻结 JSON/hash、NULL owner 以及当前/历史身份的区分保持，见 [machine 契约](../haven/machine/README.md) 和 [store 契约](../haven/store/README.md)。
 
 旧 services、template/pool/vm/snapshot 包及迁移期间的持久 facade 已删除。业务能力直接消费私有 dbgen，operation 只保留公共请求、通用链接头与 publication/recovery 协议。step namespace 与 cleanup ID 前缀区分共享物理表的写入责任；实施和环境验收分别记录在 [027 证据](../plans/evidence/027-capability-map.md)。
 
-`store.State` 独占数据库、writer lock、node key 与 HEAD。各能力构造函数显式接收必需协作者，包括原 guards、Lifetime/Workers、证明与协作端口，运行配置由独立 options 或故障注入参数传入；构造过程只装配这些依赖，不从通用容器查找或回填缺失端口。`execution` 持有关闭接纳、在途计数与 worker 结果，并提供按键互斥。App 为跨服务协议注入同一锁实例，各服务持有其私有工作流的锁。数据登记和 Close 共用服务接纳短锁；`ephemeral.Registry` 唯一持有内存凭据、binding、连接和 daemon epoch。数据最终交接在对应 sandbox 的配置锁下重检，关闭等待原 Lifetime，见 [执行契约](../haven/execution/README.md)。egress factory 只接收绑定到 dataplane.Audits、dataplane.ProxySockets、sandbox.DirectBindings 的四项 `EgressCallbacks`。宿主 Guest port 与真实客户端见 [guest](../haven/guest/README.md)。
+`store.State` 独占数据库、writer lock 和 node key。各能力构造函数显式接收必需协作者，包括原 guards、Lifetime/Workers、证明与协作端口，运行配置由独立 options 或故障注入参数传入；构造过程只装配这些依赖，不从通用容器查找或回填缺失端口。`execution` 持有关闭接纳、在途计数与 worker 结果，并提供按键互斥。App 为跨服务协议注入同一锁实例，各服务持有其私有工作流的锁。数据登记和 Close 共用服务接纳短锁；`ephemeral.Registry` 唯一持有内存凭据、binding、连接和 daemon epoch。数据最终交接在对应 sandbox 的配置锁下重检，关闭等待原 Lifetime，见 [执行契约](../haven/execution/README.md)。egress factory 只接收绑定到 dataplane.Audits、dataplane.ProxySockets、sandbox.DirectBindings 的四项 `EgressCallbacks`。宿主 Guest port 与真实客户端见 [guest](../haven/guest/README.md)。
 
 controller 不得绕过用例或回指 App，业务层不得手写 SQL、跨领域导入 dbgen 或恢复根兼容 facade。SQLite 维护操作的范围见 [store 契约](../haven/store/README.md)。当前实施证据见 [027](../plans/evidence/027-capability-map.md)，剩余验收见 [未完成索引](../plans/README.md#待完成验收)，实际镜像工具、guest 启动与部署验证各自记录运行结果。
 
@@ -91,7 +91,7 @@ sandbox 接纳、VM 长期生命周期、artifact 发布和短 SQLite 事务是�
 
 副作用和完成核验位于同一生命周期保护内。最终发布短 guard 重核 operation、实例、settings generation、lease 与 fence。所有必要 SQL 写入检查实际影响行数；ABORT、IGNORE、COMMIT 失败均不能交付或退费。删除先建立持久 fence 和原 inode receipt，再执行 unlink/fsync，最后原子退休责任。
 
-Haven 退出先停接纳、撤销连接/代理并等待已接纳数据 setup、HTTP handoff 和 worker 安全收尾，writer lock 最后释放。同步返回等待原 worker 释放 workflow guard 并写完 HEAD。VMM 无 parent-death signal，位于独立 cgroup；daemon Close 不决定其生命周期。重启只接续可信原步骤，不重启未知机器。
+Haven 退出先停接纳、撤销连接/代理并等待已接纳数据 setup、HTTP handoff 和 worker 安全收尾，writer lock 最后释放。同步返回等待原 worker 释放 workflow guard。VMM 无 parent-death signal，位于独立 cgroup；daemon Close 不决定其生命周期。重启只接续可信原步骤，不重启未知机器。
 
 ## 存储、捕获与恢复
 
@@ -111,8 +111,8 @@ System ready 只证明资源协作；业务 running 还要求 Admin 激活、Wor
 
 ## 回收、备份和证据
 
-Haven 构造可信根、可达性、回收候选和持久删除责任；Loom 只处理明确候选。未知引用、损坏根、inspection 失败、开放 FD/mapping 和替换 inode 均保留责任。dry-run 不写 epoch、fence 或清理状态。未知文件枚举仅用于诊断，不能从名称或当前内容产生回收资格。
+Haven 构造可信根、可达性、回收候选和持久删除责任；Loom 只处理明确候选。未知引用、损坏根、inspection 失败、开放 FD/mapping 和替换 inode 均保留责任。dry-run 只读检查 fence 和清理状态。未知文件枚举仅用于诊断，不能从名称或当前内容产生回收资格。
 
-离线备份取得同一 writer lock，将 DB/key/HEAD 作为同一点保存。旧 schema、缺证明或恢复回退在 writable startup/effects 前拒绝。review 只授权元数据诊断，不重放 pending、不恢复数据授权、不补 GC witness；整个 DB 和本地历史一起回退超出本地 HEAD 检测范围。
+离线备份取得同一 writer lock，一起保存 SQLite 快照和 node key。旧 schema、缺证明或待审查的恢复目录在 writable startup/effects 前拒绝。review 只授权元数据诊断，不重放 pending、不恢复数据授权、不补 GC witness。
 
 组件 Service/SQLite、Rust transport、原生 OCI、跨 UID capture、宿主网络与 cgroup 策略、guest 镜像与快照恢复、Haven 生命周期分别提供证据。包的行为测试与实现同目录。`haven/integration/workflows` 使用真实 App/SQLite 和注入的宿主效果验证跨服务场景，带 `guest_image` 标签的 guest 启动与恢复测试位于 `haven/integration`。夹具分层与 Go 测试归属见 [Haven](../haven/README.md#测试归属)。Go 包使用 `-p=1` 串行调度且生命周期场景仍限四个。生产包不得导入任一 fixture 包；HTTP/管理 controller 也不得反向依赖 `internal/application`。host fixture 不证明 guest boot 或 Linux 隔离。当前镜像/测试调整记录在 [归档计划 026](../.agents/archive/026-direct-image-tools-and-tests.md)，VM 缺项见 [计划 024](../plans/024-haven-loom-single-control-design.md)；历史通过不挪用到新树。

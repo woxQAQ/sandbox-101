@@ -41,7 +41,7 @@ func (c *Collector) Collect(ctx context.Context, principal authorization.Princip
 	if options.Batch < 1 || options.Batch > 1024 || options.Budget <= 0 {
 		return empty, fmt.Errorf("%w: invalid GC batch or budget", errs.ErrInvalid)
 	}
-	unlock := c.nodeIdempotencyLocks.Lock(c.nodeID, key)
+	unlock := c.nodeIdempotencyLocks.Lock(key)
 	defer unlock()
 	request := operation.Request{
 		Action: "gc",
@@ -51,17 +51,16 @@ func (c *Collector) Collect(ctx context.Context, principal authorization.Princip
 		if key == "" || len(key) > 256 {
 			return empty, fmt.Errorf("%w: GC mutation requires key", errs.ErrInvalid)
 		}
-		if cached, found, err := operation.New(c.store.Database).LookupForReplay(ctx, operation.Scope{
+		if existing, found, err := operation.New(c.store.Database).FindByIdempotencyKey(ctx, operation.Scope{
 			Kind: "node",
-			ID:   c.nodeID,
 		}, key, request); found || err != nil {
 			if err != nil {
 				return empty, err
 			}
-			if !operation.IsTerminal(cached.Status) {
-				c.dispatch(cached.ID)
+			if !operation.IsTerminal(existing.Status) {
+				c.dispatch(existing.ID)
 			}
-			return c.wait(ctx, principal, cached.ID)
+			return c.wait(ctx, principal, existing.ID)
 		}
 	}
 	budgetCtx, cancel := context.WithTimeout(ctx, options.Budget)
@@ -122,7 +121,6 @@ func (c *Collector) Collect(ctx context.Context, principal authorization.Princip
 	}
 	report.OperationID = accepted.ID
 	input := input{
-		StoreID:         c.nodeID,
 		RequestTenantID: principal.TenantID,
 		Options:         options,
 		Deadline:        deadline,
@@ -130,7 +128,7 @@ func (c *Collector) Collect(ctx context.Context, principal authorization.Princip
 	}
 	payload := operation.Encode(input)
 	c.storeWriteMu.Lock()
-	if err = c.gate.Check(); err == nil {
+	if err = c.admissionGate.Check(); err == nil {
 		var tx *sql.Tx
 		tx, err = c.store.Database.BeginTx(ctx, nil)
 		if err == nil {
@@ -138,7 +136,6 @@ func (c *Collector) Collect(ctx context.Context, principal authorization.Princip
 			err = operations.RecordAdmission(ctx, operation.Admission{
 				ID:        accepted.ID,
 				ScopeKind: "node",
-				ScopeID:   c.nodeID,
 				Key:       key,
 				Request:   request,
 				Status:    "pending",
@@ -146,13 +143,12 @@ func (c *Collector) Collect(ctx context.Context, principal authorization.Princip
 			})
 			if err == nil {
 				err = operation.InsertPhaseStep(ctx, tx, operation.PhaseIntent{
-					OperationID:         accepted.ID,
-					StepKey:             "gc",
-					Action:              "gc",
-					Input:               payload,
-					CandidateResourceID: input.StoreID,
-					Status:              "pending",
-					Phase:               "admitted",
+					OperationID: accepted.ID,
+					StepKey:     "gc",
+					Action:      "gc",
+					Input:       payload,
+					Status:      "pending",
+					Phase:       "admitted",
 				})
 				if err == nil {
 					err = store.RequireOne(dbgen.New(tx).InsertGCProgress(ctx, accepted.ID))
@@ -170,9 +166,6 @@ func (c *Collector) Collect(ctx context.Context, principal authorization.Princip
 	}
 	c.storeWriteMu.Unlock()
 	if err != nil {
-		return report, err
-	}
-	if err = c.store.Checkpoint(); err != nil {
 		return report, err
 	}
 	c.dispatch(accepted.ID)

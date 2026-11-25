@@ -207,8 +207,5 @@ func (c *Collector) save(step Step, previous progress, complete bool) error {
 			return err
 		}
 	}
-	if err = tx.Commit(); err != nil {
-		return err
-	}
-	return c.store.Checkpoint()
+	return tx.Commit()
 }

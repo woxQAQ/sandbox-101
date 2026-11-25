@@ -57,7 +57,7 @@ func (l *Lifecycle) admitPausedRelease(ctx context.Context, admission *Lifecycle
 	var empty operation.State
 	l.storeWriteMu.Lock()
 	defer l.storeWriteMu.Unlock()
-	if err := l.gate.Check(); err != nil {
+	if err := l.admissionGate.Check(); err != nil {
 		return empty, err
 	}
 	tx, err := l.store.Database.BeginTx(ctx, nil)
@@ -228,7 +228,7 @@ func (l *Lifecycle) admitPausedRelease(ctx context.Context, admission *Lifecycle
 	}
 	l.registry.DropSandboxSecrets(current.ID)
 	parent.Status = "succeeded"
-	return parent, l.store.Checkpoint()
+	return parent, nil
 }
 
 func (l *Lifecycle) retireSupersededLifecycle(tx *sql.Tx, step LifecycleStep) ([]operation.Outcome, error) {

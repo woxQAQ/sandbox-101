@@ -16,11 +16,11 @@ import (
 // DirectBindings checks sandbox configuration and frozen activation authority
 // before binding a caller to the machine's original network policy.
 type DirectBindings struct {
-	database       store.WorkflowDatabase
+	database       store.TransactionalDB
 	directPolicies *machine.DirectPolicies
 }
 
-func NewDirectBindings(database store.WorkflowDatabase, directPolicies *machine.DirectPolicies) *DirectBindings {
+func NewDirectBindings(database store.TransactionalDB, directPolicies *machine.DirectPolicies) *DirectBindings {
 	return &DirectBindings{
 		database:       database,
 		directPolicies: directPolicies,

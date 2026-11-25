@@ -71,7 +71,7 @@ type ResourceStep struct {
 	State            ResourceState
 }
 
-func LoadResourceStep(ctx context.Context, query store.WorkflowDatabase, id string) (ResourceStep, error) {
+func LoadResourceStep(ctx context.Context, query store.TransactionalDB, id string) (ResourceStep, error) {
 	return store.WithReadTx(ctx, query, func(tx *sql.Tx) (ResourceStep, error) {
 		return LoadResourceStepInTx(ctx, tx, id)
 	})

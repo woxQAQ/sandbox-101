@@ -189,13 +189,13 @@ func (f *Forks) AdmitFork(ctx context.Context, principal authorization.Principal
 		return empty, err
 	}
 	link := &forkAdmission{
-		gate:     f.gate,
-		proofs:   f.proofs,
-		capacity: f.opts.Capacity,
-		Parent:   parent,
-		Input:    input,
-		MAC:      mac,
-		Free:     free,
+		admissionGate: f.admissionGate,
+		proofs:        f.proofs,
+		capacity:      f.opts.Capacity,
+		Parent:        parent,
+		Input:         input,
+		MAC:           mac,
+		Free:          free,
 	}
 	if input.Source != nil {
 		captures := f.captures
@@ -228,7 +228,7 @@ func (f *Forks) AdmitFork(ctx context.Context, principal authorization.Principal
 func (f *Forks) admitForkSnapshot(ctx context.Context, parent *forkAdmission) error {
 	f.storeWriteMu.Lock()
 	defer f.storeWriteMu.Unlock()
-	if err := f.gate.Check(); err != nil {
+	if err := f.admissionGate.Check(); err != nil {
 		return err
 	}
 	tx, err := f.store.Database.BeginTx(ctx, nil)
@@ -247,12 +247,12 @@ func (f *Forks) admitForkSnapshot(ctx context.Context, parent *forkAdmission) er
 	if err = tx.Commit(); err != nil {
 		return err
 	}
-	return f.store.Checkpoint()
+	return nil
 }
 
 func (admission *forkAdmission) admitIntent(ctx context.Context, tx *sql.Tx) error {
 	input := admission.Input
-	if err := admission.gate.Check(); err != nil {
+	if err := admission.admissionGate.Check(); err != nil {
 		return err
 	}
 	if input.SourceSandbox != nil {

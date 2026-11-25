@@ -31,7 +31,7 @@ HTTP 错误及 `Operation.Error` 使用 `types.ApiError` 数据，JSON 为 `{"co
 | Route | 行为 |
 |---|---|
 | GET /healthz | 公开进程健康 |
-| GET /v1/status | root store identity/schema/epoch |
+| GET /v1/status | root 查询恢复审查和 drain 状态 |
 | POST /v1/tenants | root tenant/quota/token 管理 |
 | GET、POST /v1/templates | 列表、template_put 登记 |
 | POST /v1/templates/{id}/build | template_build 构建 |

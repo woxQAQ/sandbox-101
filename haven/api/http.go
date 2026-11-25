@@ -174,7 +174,7 @@ func (h *Services) putTenant(c *gin.Context) {
 }
 
 func (h *Services) status(c *gin.Context) {
-	value, err := h.Node.Status(c.Request.Context(), principal(c))
+	value, err := h.Node.Status(principal(c))
 	if err != nil {
 		writeError(c, err)
 		return

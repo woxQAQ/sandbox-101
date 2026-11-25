@@ -25,7 +25,7 @@ type VMReclamationBackend interface {
 // original funding and deletion receipts before the final transaction retires
 // physical responsibility. Release and discard retain distinct frozen proofs.
 type VMReclamation struct {
-	store            store.Workflow
+	store            store.Handle
 	ctx              context.Context
 	storeWriteMu     execution.Guard
 	vmLifecycleLocks *execution.KeyedLocks[string]
@@ -54,12 +54,7 @@ type VMReclamationDependencies struct {
 
 func NewVMReclamation(state *store.State, dependencies VMReclamationDependencies, fault func(string) error) *VMReclamation {
 	return &VMReclamation{
-		store: store.Workflow{
-			Database:       state.Database(),
-			Directory:      state.Directory(),
-			ManualRecovery: state.ManualRecovery(),
-			Checkpoint:     state.Checkpoint,
-		},
+		store:            state.Handle(),
 		ctx:              dependencies.Workers.Context(),
 		storeWriteMu:     dependencies.VMGuards.StoreWriteMu,
 		vmLifecycleLocks: dependencies.VMGuards.LifecycleLocks,

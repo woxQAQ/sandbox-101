@@ -3,7 +3,6 @@ package store_test
 import (
 	"bytes"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -50,14 +49,13 @@ func TestHavenStoreExclusiveOwner(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = transaction.Exec("INSERT INTO tenants VALUES('tenant','hash',0,0); INSERT INTO operations(id,scope_kind,scope_id,idem_key,action,request_kind,status,created_at,finished_at) VALUES('op','node','node','key','gc','gc','running','created',''); INSERT INTO operation_gc_requests VALUES('op',0,1,100); INSERT INTO vms(id,slot,current_instance,state,generation_operation_id,directory,resource_hash) VALUES('vm',1,'','created','op','dir','hash')"); err != nil {
+	if _, err = transaction.Exec("INSERT INTO tenants VALUES('tenant','hash',0,0); INSERT INTO operations(id,scope_kind,scope_id,idem_key,action,request_kind,status,created_at,finished_at) VALUES('op','node','','key','gc','gc','running','created',''); INSERT INTO operation_gc_requests VALUES('op',0,1,100); INSERT INTO vms(id,slot,current_instance,state,generation_operation_id,directory,resource_hash) VALUES('vm',1,'','created','op','dir','hash')"); err != nil {
 		_ = transaction.Rollback()
 		t.Fatal(err)
 	}
 	if err = transaction.Commit(); err != nil {
 		t.Fatal(err)
 	}
-	identity := first.Identity()
 	key, err := os.ReadFile(filepath.Join(directory, "node.key"))
 	if err != nil {
 		t.Fatal(err)
@@ -74,8 +72,8 @@ func TestHavenStoreExclusiveOwner(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if reopened.Identity() != identity || !bytes.Equal(reopenedKey, key) {
-		t.Fatal("store identity or stable node key changed across reopen")
+	if !bytes.Equal(reopenedKey, key) {
+		t.Fatal("node key changed across reopen")
 	}
 	var tenants, vms int
 	if err := reopened.Database().QueryRow("SELECT (SELECT COUNT(*) FROM tenants),(SELECT COUNT(*) FROM vms)").Scan(&tenants, &vms); err != nil || tenants != 1 || vms != 1 {
@@ -120,9 +118,9 @@ func TestHavenStoreRejectsForeignStateBeforeDDL(t *testing.T) {
 		"missing-db",
 		"corrupt-db",
 		"foreign-application",
-		"previous-format",
+		"previous-identity-table",
 		"previous-version",
-		"missing-identity-version",
+		"mismatched-node-key",
 		"future-version",
 		"foreign-trigger",
 		"dangling-reference",
@@ -149,34 +147,10 @@ func TestHavenStoreRejectsForeignStateBeforeDDL(t *testing.T) {
 				err = os.WriteFile(filepath.Join(directory, "haven.db"), []byte("corrupt fixture"), 0o600)
 			case "foreign-application":
 				storeTestSQL(t, filepath.Join(directory, "haven.db"), "PRAGMA application_id=0; CREATE TABLE engine_marker(value TEXT)")
-			case "previous-format":
-				identity := state.Identity()
-				identity.Format = "haven-single-control"
-				body, err := json.Marshal(identity)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if err := os.WriteFile(filepath.Join(directory, "store.json"), body, 0o600); err != nil {
-					t.Fatal(err)
-				}
-			case "missing-identity-version":
-				path := filepath.Join(directory, "store.json")
-				body, err := os.ReadFile(path)
-				if err != nil {
-					t.Fatal(err)
-				}
-				var identity map[string]json.RawMessage
-				if err := json.Unmarshal(body, &identity); err != nil {
-					t.Fatal(err)
-				}
-				delete(identity, "version")
-				body, err = json.Marshal(identity)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if err := os.WriteFile(path, body, 0o600); err != nil {
-					t.Fatal(err)
-				}
+			case "previous-identity-table":
+				storeTestSQL(t, filepath.Join(directory, "haven.db"), "ALTER TABLE node_key_fingerprint RENAME TO store_identity")
+			case "mismatched-node-key":
+				err = os.WriteFile(filepath.Join(directory, "node.key"), make([]byte, 32), 0o600)
 			case "previous-version":
 				storeTestSQL(t, filepath.Join(directory, "haven.db"), "PRAGMA user_version=9")
 			case "future-version":
@@ -232,43 +206,6 @@ func TestHavenStoreRejectsForeignStateBeforeDDL(t *testing.T) {
 			t.Fatal("symlink rejection modified the original state")
 		}
 	})
-}
-
-func TestHavenStoreRejectsRollbackBehindHead(t *testing.T) {
-	testutil.ParallelLifecycle(t)
-	parent := t.TempDir()
-	directory := filepath.Join(parent, "state")
-	state, err := testapp.OpenStore(directory, true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	backup := filepath.Join(parent, "older.db")
-	if _, err := state.Database().Exec("VACUUM INTO ?", backup); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := state.Database().Exec("INSERT INTO tenants VALUES('later','hash',0,0)"); err != nil {
-		t.Fatal(err)
-	}
-	if err = state.Close(); err != nil {
-		t.Fatal(err)
-	}
-	data, err := os.ReadFile(backup)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = os.WriteFile(filepath.Join(directory, "haven.db"), data, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	before := testutil.StoreSnapshot(t, directory)
-	if reopened, err := testapp.OpenStore(directory, false); !errors.Is(err, store.ErrRecovery) {
-		if reopened != nil {
-			_ = reopened.Close()
-		}
-		t.Fatalf("metadata behind durable HEAD accepted: %v", err)
-	}
-	if after := testutil.StoreSnapshot(t, directory); !reflect.DeepEqual(before, after) {
-		t.Fatal("rollback rejection modified the retained point")
-	}
 }
 
 func storeTestSQL(t *testing.T, path, statement string) {

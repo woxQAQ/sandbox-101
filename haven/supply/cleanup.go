@@ -23,14 +23,13 @@ import (
 // unclaimed warm publication. Child services retain their original resource
 // proofs; the collector retires its own pool and image custody only afterward.
 type SupplyCleanup struct {
-	store                store.Workflow
+	store                store.Handle
 	ctx                  context.Context
-	nodeID               string
 	storeWriteMu         execution.Guard
-	gate                 execution.AdmissionGate
+	admissionGate        execution.AdmissionGate
 	candidateVMLocks     execution.KeyedLocks[string]
 	templateSupplyLocks  *execution.KeyedLocks[string]
-	nodeIdempotencyLocks *operation.IdempotencyLocks
+	nodeIdempotencyLocks *execution.KeyedLocks[string]
 	workers              *execution.Workers
 	proofs               machine.ResourceProofs
 	stops                *machine.Stops
@@ -43,8 +42,8 @@ type SupplyCleanup struct {
 type SupplyCleanupDependencies struct {
 	StoreWriteMu         execution.Guard
 	TemplateSupplyLocks  *execution.KeyedLocks[string]
-	NodeIdempotencyLocks *operation.IdempotencyLocks
-	Gate                 execution.AdmissionGate
+	NodeIdempotencyLocks *execution.KeyedLocks[string]
+	AdmissionGate        execution.AdmissionGate
 	Workers              *execution.Workers
 	Proofs               machine.ResourceProofs
 	Stops                *machine.Stops
@@ -55,16 +54,10 @@ type SupplyCleanupDependencies struct {
 
 func NewSupplyCleanup(state *store.State, dependencies SupplyCleanupDependencies, fault func(string) error) *SupplyCleanup {
 	return &SupplyCleanup{
-		store: store.Workflow{
-			Database:       state.Database(),
-			Directory:      state.Directory(),
-			ManualRecovery: state.ManualRecovery(),
-			Checkpoint:     state.Checkpoint,
-		},
+		store:                state.Handle(),
 		ctx:                  dependencies.Workers.Context(),
-		nodeID:               state.Identity().Identity,
 		storeWriteMu:         dependencies.StoreWriteMu,
-		gate:                 dependencies.Gate,
+		admissionGate:        dependencies.AdmissionGate,
 		templateSupplyLocks:  dependencies.TemplateSupplyLocks,
 		nodeIdempotencyLocks: dependencies.NodeIdempotencyLocks,
 		workers:              dependencies.Workers,
@@ -146,7 +139,7 @@ func (sc *SupplyCleanup) AdmitSupplyCleanup(ctx context.Context, principal autho
 	if !principal.Root || principal.TenantID == "" || principal.SandboxID != "" || key == "" || len(key) > 256 || !loom.ValidResourceID(request.OperationID, "op-") {
 		return empty, fmt.Errorf("%w: supply cleanup requires management authority, original operation and key", errs.ErrInvalid)
 	}
-	releaseKey := sc.nodeIdempotencyLocks.Lock(sc.nodeID, key)
+	releaseKey := sc.nodeIdempotencyLocks.Lock(key)
 	defer releaseKey()
 	frozen := operation.Request{
 		Action: "supply_cleanup",
@@ -154,14 +147,13 @@ func (sc *SupplyCleanup) AdmitSupplyCleanup(ctx context.Context, principal autho
 			SourceOperationID: request.OperationID,
 		},
 	}
-	if cached, found, err := operation.New(sc.store.Database).LookupForReplay(ctx, operation.Scope{
+	if existing, found, err := operation.New(sc.store.Database).FindByIdempotencyKey(ctx, operation.Scope{
 		Kind: "node",
-		ID:   sc.nodeID,
 	}, key, frozen); found || err != nil {
-		if found && err == nil && !operation.IsTerminal(cached.Status) {
-			sc.dispatch(cached.ID)
+		if found && err == nil && !operation.IsTerminal(existing.Status) {
+			sc.dispatch(existing.ID)
 		}
-		return cached, err
+		return existing, err
 	}
 	original, err := LoadSupply(ctx, sc.store.Database, request.OperationID)
 	if err != nil {
@@ -174,7 +166,7 @@ func (sc *SupplyCleanup) AdmitSupplyCleanup(ctx context.Context, principal autho
 	defer unlock()
 	sc.storeWriteMu.Lock()
 	defer sc.storeWriteMu.Unlock()
-	if err = sc.gate.Check(); err != nil {
+	if err = sc.admissionGate.Check(); err != nil {
 		return empty, err
 	}
 	tx, err := sc.store.Database.BeginTx(ctx, nil)
@@ -307,7 +299,6 @@ func (sc *SupplyCleanup) AdmitSupplyCleanup(ctx context.Context, principal autho
 	if err = operations.RecordAdmission(ctx, operation.Admission{
 		ID:        accepted.ID,
 		ScopeKind: "node",
-		ScopeID:   sc.nodeID,
 		Key:       key,
 		Request:   frozen,
 		Status:    "pending",
@@ -351,9 +342,6 @@ func (sc *SupplyCleanup) AdmitSupplyCleanup(ctx context.Context, principal autho
 	if err = tx.Commit(); err != nil {
 		return empty, err
 	}
-	if err = sc.store.Checkpoint(); err != nil {
-		return accepted, err
-	}
 	if err = sc.fault("supply_cleanup_admitted"); err != nil {
 		return accepted, err
 	}
@@ -375,10 +363,7 @@ func (sc *SupplyCleanup) completeChildOperation(parent, role string, childOp mac
 	if err != nil || !changed {
 		return err
 	}
-	if err = tx.Commit(); err != nil {
-		return err
-	}
-	return sc.store.Checkpoint()
+	return tx.Commit()
 }
 
 func (sc *SupplyCleanup) resumeChild(childOp machine.ChildOperation) error {
@@ -660,8 +645,5 @@ func (sc *SupplyCleanup) completeSupplyCleanup(step SupplyCleanupStep) error {
 	if err = sc.fault("supply_cleanup_completion_before_commit"); err != nil {
 		return err
 	}
-	if err = tx.Commit(); err != nil {
-		return err
-	}
-	return sc.store.Checkpoint()
+	return tx.Commit()
 }

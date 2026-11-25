@@ -147,7 +147,7 @@ func (s *Supply) publishWarm(step SupplyStep, source machine.ResourceStep, reser
 	if err = tx.Commit(); err != nil {
 		return err
 	}
-	return s.store.Checkpoint()
+	return nil
 }
 
 func (s *Supply) AdmitRefill(ctx context.Context, principal authorization.Principal, key string, command operation.Intent) (operation.State, error) {
@@ -264,7 +264,7 @@ func (s *Supply) AdmitRefill(ctx context.Context, principal authorization.Princi
 func (s *Supply) recordRefillFailure(ctx context.Context, parent operation.State, input SupplyInput, mac string) (operation.State, error) {
 	s.storeWriteMu.Lock()
 	defer s.storeWriteMu.Unlock()
-	if err := s.gate.Check(); err != nil {
+	if err := s.admissionGate.Check(); err != nil {
 		return operation.State{}, err
 	}
 	tx, err := s.store.Database.BeginTx(ctx, nil)
@@ -311,7 +311,7 @@ func (s *Supply) recordRefillFailure(ctx context.Context, parent operation.State
 	if err = tx.Commit(); err != nil {
 		return operation.State{}, err
 	}
-	return parent, s.store.Checkpoint()
+	return parent, nil
 }
 
 func RefillBackoff(ctx context.Context, database store.DBTX, template string, now time.Time) (bool, error) {

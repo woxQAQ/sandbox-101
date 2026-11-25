@@ -24,7 +24,7 @@ type ChildOperation struct {
 
 // LoadChildOperation verifies the child for the given parent and role and returns
 // the status recorded by the parent step.
-func LoadChildOperation(ctx context.Context, database store.WorkflowDatabase, parent, role string) (ChildOperation, string, error) {
+func LoadChildOperation(ctx context.Context, database store.TransactionalDB, parent, role string) (ChildOperation, string, error) {
 	tx, err := database.BeginTx(ctx, &sql.TxOptions{
 		ReadOnly: true,
 	})
@@ -101,8 +101,7 @@ func RegisterChildOperation(ctx context.Context, tx *sql.Tx, target ChildOperati
 }
 
 // Complete verifies the original child dependency in the caller's
-// transaction. The returned flag reports a write requiring commit/checkpoint.
-// It neither runs the child nor commits or checkpoints the store.
+// transaction. The returned flag reports a write requiring commit.
 func (childOp ChildOperation) Complete(ctx context.Context, tx *sql.Tx, parent, role string) (bool, error) {
 	current, status, err := LoadChildOperationInTx(ctx, tx, parent, role)
 	if err != nil {
@@ -149,19 +148,16 @@ func (childOp ChildOperation) Complete(ctx context.Context, tx *sql.Tx, parent, 
 }
 
 // ChildOperations coordinates child receipts in the parent's workflow. The parent
-// supplies its domain child execution; locks, transactions and HEAD are shared.
+// supplies its domain child execution; locks and transactions are shared.
 type ChildOperations struct {
-	store        store.Workflow
+	store        store.Handle
 	ctx          context.Context
 	storeWriteMu execution.Guard
 }
 
 func NewChildOperations(state *store.State, storeWriteMu execution.Guard, ctx context.Context) *ChildOperations {
 	return &ChildOperations{
-		store: store.Workflow{
-			Database:   state.Database(),
-			Checkpoint: state.Checkpoint,
-		},
+		store:        state.Handle(),
 		ctx:          ctx,
 		storeWriteMu: storeWriteMu,
 	}
@@ -181,10 +177,7 @@ func (children *ChildOperations) Complete(parent, role string, childOp ChildOper
 	if err != nil || !changed {
 		return err
 	}
-	if err = tx.Commit(); err != nil {
-		return err
-	}
-	return children.store.Checkpoint()
+	return tx.Commit()
 }
 
 func (children *ChildOperations) Run(parent, role string, run func(ChildOperation) error) (ChildOperation, error) {

@@ -86,7 +86,7 @@ func (c *Collector) graphFence(ctx context.Context) ([]types.GCItem, error) {
 		case "warm_claim":
 			source, lookup := sandbox.LoadWarmClaimInTx(ctx, tx, lease.OperationID)
 			proofErr = lookup
-			if proofErr == nil && source.Input.Restore.Snapshot.ID != lease.SnapshotID {
+			if proofErr == nil && source.Input.RestoreSource.Snapshot.ID != lease.SnapshotID {
 				proofErr = fmt.Errorf("warm source lease mismatch")
 			}
 		case "fork_group":

@@ -41,7 +41,7 @@ type (
 	}
 )
 
-func loadImageCleanup(ctx context.Context, q store.WorkflowDatabase, id string) (imageCleanupStep, error) {
+func loadImageCleanup(ctx context.Context, q store.TransactionalDB, id string) (imageCleanupStep, error) {
 	return store.WithReadTx(ctx, q, func(tx *sql.Tx) (imageCleanupStep, error) {
 		return readImageCleanup(ctx, tx, id)
 	})
@@ -114,7 +114,7 @@ func (i *Images) AdmitCleanup(ctx context.Context, principal authorization.Princ
 	if key == "" || len(key) > 256 || work == cache || (work && (request.CacheBuilder != "" || request.CacheDiffID != "")) {
 		return empty, fmt.Errorf("%w: image cleanup requires one exact import or cache", errs.ErrInvalid)
 	}
-	unlock := i.nodeIdempotencyLocks.Lock(i.nodeID, key)
+	unlock := i.nodeIdempotencyLocks.Lock(key)
 	defer unlock()
 	frozen := operation.Request{
 		Action: "image_cleanup",
@@ -124,14 +124,13 @@ func (i *Images) AdmitCleanup(ctx context.Context, principal authorization.Princ
 			CacheDiffID:       request.CacheDiffID,
 		},
 	}
-	if cached, found, err := operation.New(i.database).LookupForReplay(ctx, operation.Scope{
+	if existing, found, err := operation.New(i.database).FindByIdempotencyKey(ctx, operation.Scope{
 		Kind: "node",
-		ID:   i.nodeID,
 	}, key, frozen); found || err != nil {
-		if found && err == nil && !operation.IsTerminal(cached.Status) {
-			i.dispatch(cached.ID)
+		if found && err == nil && !operation.IsTerminal(existing.Status) {
+			i.dispatch(existing.ID)
 		}
-		return cached, err
+		return existing, err
 	}
 	if !i.imageArtifactsMu.TryLock() {
 		return empty, fmt.Errorf("%w: artifact producer or collector active", errs.ErrConflict)
@@ -162,7 +161,7 @@ func (i *Images) AdmitCleanup(ctx context.Context, principal authorization.Princ
 	}
 	i.storeWriteMu.Lock()
 	defer i.storeWriteMu.Unlock()
-	if err := i.gate.Check(); err != nil {
+	if err := i.admissionGate.Check(); err != nil {
 		return empty, err
 	}
 	tx, err := i.database.BeginTx(ctx, nil)
@@ -220,7 +219,6 @@ func (i *Images) AdmitCleanup(ctx context.Context, principal authorization.Princ
 	if err = operations.RecordAdmission(ctx, operation.Admission{
 		ID:        accepted.ID,
 		ScopeKind: "node",
-		ScopeID:   i.nodeID,
 		Key:       key,
 		Request:   frozen,
 		Status:    "pending",
@@ -255,9 +253,6 @@ func (i *Images) AdmitCleanup(ctx context.Context, principal authorization.Princ
 	}
 	if err = tx.Commit(); err != nil {
 		return empty, err
-	}
-	if err = i.checkpoint(); err != nil {
-		return accepted, err
 	}
 	i.dispatch(accepted.ID)
 	return accepted, nil

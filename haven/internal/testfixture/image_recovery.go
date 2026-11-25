@@ -62,7 +62,6 @@ func SeedPendingImageImport(t *testing.T, state *store.State) (string, imageimpo
 	if err = operations.RecordAdmission(ctx, operation.Admission{
 		ID:        id,
 		ScopeKind: "node",
-		ScopeID:   state.Identity().Identity,
 		Key:       "original",
 		Request:   request,
 		Status:    "pending",
@@ -93,9 +92,6 @@ func SeedPendingImageImport(t *testing.T, state *store.State) (string, imageimpo
 		t.Fatal(err)
 	}
 	if err = tx.Commit(); err != nil {
-		t.Fatal(err)
-	}
-	if err = state.Checkpoint(); err != nil {
 		t.Fatal(err)
 	}
 	return id, options

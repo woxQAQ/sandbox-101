@@ -142,7 +142,7 @@ func (l *Lifecycle) AdmitCheckpointDelete(ctx context.Context, principal authori
 	}
 	l.storeWriteMu.Lock()
 	defer l.storeWriteMu.Unlock()
-	if err = l.gate.Check(); err != nil {
+	if err = l.admissionGate.Check(); err != nil {
 		return empty, err
 	}
 	tx, err := l.store.Database.BeginTx(ctx, nil)
@@ -248,7 +248,7 @@ func (l *Lifecycle) AdmitCheckpointDelete(ctx context.Context, principal authori
 	if err = tx.Commit(); err != nil {
 		return empty, err
 	}
-	return record, l.store.Checkpoint()
+	return record, nil
 }
 
 // A paused checkpoint adds a binding to the proven sleep publication. It does
@@ -257,7 +257,7 @@ func (l *Lifecycle) admitPausedCheckpoint(ctx context.Context, parent operation.
 	var empty operation.State
 	l.storeWriteMu.Lock()
 	defer l.storeWriteMu.Unlock()
-	if err := l.gate.Check(); err != nil {
+	if err := l.admissionGate.Check(); err != nil {
 		return empty, err
 	}
 	tx, err := l.store.Database.BeginTx(ctx, nil)
@@ -374,5 +374,5 @@ func (l *Lifecycle) admitPausedCheckpoint(ctx context.Context, parent operation.
 	if err = tx.Commit(); err != nil {
 		return empty, err
 	}
-	return parent, l.store.Checkpoint()
+	return parent, nil
 }

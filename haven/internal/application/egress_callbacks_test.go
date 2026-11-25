@@ -44,7 +44,7 @@ func TestHavenEgressFactoryUsesOwnedCallbacks(t *testing.T) {
 	}); !errors.Is(err, errs.ErrConflict) {
 		t.Fatal("retained callback bypassed the shared closing barrier", err)
 	}
-	if _, err := application.InspectState(ctx, service.State.Directory()); err != nil {
+	if _, err := application.InspectState(service.State.Directory()); err != nil {
 		t.Fatal("factory audit did not preserve the authenticated store", err)
 	}
 }

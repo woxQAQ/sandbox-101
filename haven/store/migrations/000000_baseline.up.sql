@@ -1,16 +1,12 @@
-CREATE TABLE store_metadata (
+CREATE TABLE node_key_fingerprint (
 	singleton INTEGER PRIMARY KEY CHECK(singleton=1),
-	format TEXT NOT NULL,
-	version INTEGER NOT NULL,
-	identity TEXT NOT NULL,
-	node_key_sha256 TEXT NOT NULL,
-	epoch INTEGER NOT NULL CHECK(typeof(epoch)='integer' AND epoch>=0)
+	node_key_sha256 TEXT NOT NULL
 );
 
 CREATE TABLE operations (
 	id TEXT PRIMARY KEY NOT NULL CHECK(id<>''),
 	scope_kind TEXT NOT NULL CHECK(scope_kind IN ('tenant','node')),
-	scope_id TEXT NOT NULL CHECK(scope_id<>''),
+	scope_id TEXT NOT NULL CHECK((scope_kind='tenant') = (scope_id<>'')),
 	idem_key TEXT NOT NULL CHECK(idem_key<>''),
 	action TEXT NOT NULL CHECK(action<>''),
 	request_kind TEXT NOT NULL CHECK(request_kind IN ('command','resource','resource_command','image_import','gc')),
@@ -184,7 +180,7 @@ CREATE TABLE operation_steps (
 	action TEXT NOT NULL CHECK(action<>''),
 	input_hash TEXT NOT NULL,
 	input BLOB,
-	candidate_resource_id TEXT NOT NULL CHECK(candidate_resource_id<>''),
+	candidate_resource_id TEXT NOT NULL CHECK((action='gc') = (candidate_resource_id='')),
 	expected_instance TEXT NOT NULL,
 	status TEXT NOT NULL CHECK(status IN ('pending','running','succeeded','failed')),
 	phase TEXT,

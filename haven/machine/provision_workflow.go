@@ -237,9 +237,6 @@ func (p *Provisioning) markPhase(step *ResourceStep, phase string) error {
 		return err
 	}
 	step.State, step.Status = next, "running"
-	if err = p.store.Checkpoint(); err != nil {
-		return err
-	}
 	return p.fault("step_" + phase)
 }
 
@@ -309,7 +306,7 @@ func (p *Provisioning) failStep(step ResourceStep, cause error) error {
 	if err = tx.Commit(); err != nil {
 		return errors.Join(cause, err)
 	}
-	return errors.Join(cause, p.store.Checkpoint())
+	return cause
 }
 
 func (p *Provisioning) completeCold(step ResourceStep, observation loom.Observation) error {
@@ -433,9 +430,6 @@ func (p *Provisioning) completeCold(step ResourceStep, observation loom.Observat
 		return err
 	}
 	if err = tx.Commit(); err != nil {
-		return err
-	}
-	if err = p.store.Checkpoint(); err != nil {
 		return err
 	}
 	return p.fault("step_completed")

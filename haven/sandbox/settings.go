@@ -42,7 +42,7 @@ func sandboxOwner(ctx context.Context, query store.DBTX, id string) (string, err
 	return dbgen.New(query).SandboxOwner(ctx, id)
 }
 
-func LoadSettings(ctx context.Context, query store.WorkflowDatabase, id string) (Settings, error) {
+func LoadSettings(ctx context.Context, query store.TransactionalDB, id string) (Settings, error) {
 	return store.WithReadTx(ctx, query, func(tx *sql.Tx) (Settings, error) {
 		return LoadSettingsInTx(ctx, tx, id)
 	})

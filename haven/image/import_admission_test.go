@@ -150,11 +150,11 @@ func newImageFixture(t *testing.T) *imageFixture {
 		Images: image.NewImages(state, image.ImageDependencies{
 			StoreWriteMu:         new(sync.Mutex),
 			ImageArtifactsMu:     new(sync.Mutex),
-			NodeIdempotencyLocks: new(operation.IdempotencyLocks),
-			Gate:                 gate,
+			NodeIdempotencyLocks: new(execution.KeyedLocks[string]),
+			AdmissionGate:        gate,
 			Workers:              workers,
 		}, image.ImageOptions{}),
-		OperationMonitor: operation.NewMonitor(state.Database(), workers, state.Identity().Identity),
+		OperationMonitor: operation.NewMonitor(state.Database(), workers),
 		Workers:          workers,
 	}
 	t.Cleanup(func() {

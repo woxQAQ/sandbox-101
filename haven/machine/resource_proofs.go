@@ -21,10 +21,10 @@ import (
 // records. Current VM ownership never supplies a missing historical witness.
 type ResourceProofs struct {
 	snapshots   SnapshotProofs
-	activations ActivationProofReader
+	activations ActivationProofs
 }
 
-func NewResourceProofs(snapshots SnapshotProofs, activations ActivationProofReader) ResourceProofs {
+func NewResourceProofs(snapshots SnapshotProofs, activations ActivationProofs) ResourceProofs {
 	return ResourceProofs{
 		snapshots:   snapshots,
 		activations: activations,
@@ -216,7 +216,7 @@ func LoadReadyInstance(ctx context.Context, db *sql.Tx, sourceOperation, instanc
 	return source, nil
 }
 
-func LoadVM(ctx context.Context, db store.WorkflowDatabase, step ResourceStep) (VMRecord, string, string, error) {
+func LoadVM(ctx context.Context, db store.TransactionalDB, step ResourceStep) (VMRecord, string, string, error) {
 	current, err := LoadOwnership(ctx, db, step.Candidate)
 	return verifyVM(step, current, err)
 }

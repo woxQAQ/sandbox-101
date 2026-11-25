@@ -152,18 +152,14 @@ func (sb *Sandboxes) admitConfiguration(ctx context.Context, principal authoriza
 	}
 	frozen := operation.CommandRequest(operation.SanitizedCommand(command))
 	operations := operation.NewInTx(tx)
-	if cached, found, err := operations.LookupForReplay(ctx, operation.Scope{
+	if existing, found, err := operations.FindByIdempotencyKey(ctx, operation.Scope{
 		Kind: "tenant",
 		ID:   principal.TenantID,
 	}, key, frozen); found || err != nil {
 		if err == nil {
-			var prior string
-			prior, err = operations.CommandMAC(ctx, cached.ID)
-			if err == nil && prior != mac {
-				err = fmt.Errorf("%w: idempotency key has different parameters", errs.ErrConflict)
-			}
+			err = operations.MatchCommandMAC(ctx, existing.ID, mac)
 		}
-		return cached, noResource, false, err
+		return existing, noResource, false, err
 	}
 	accepted := operation.State{
 		ID:     operation.NewID("op-"),
@@ -253,9 +249,6 @@ func (sb *Sandboxes) admitConfiguration(ctx context.Context, principal authoriza
 	if err = tx.Commit(); err != nil {
 		return empty, noResource, false, err
 	}
-	if err = sb.store.Checkpoint(); err != nil {
-		return accepted, resource, paused, err
-	}
 	return accepted, resource, paused, nil
 }
 
@@ -297,5 +290,5 @@ func (a *Activations) saveConfigurationIntent(step *ActivationStep) error {
 	}
 	step.Phase = "configuration_saved"
 	step.Status = "running"
-	return a.store.Checkpoint()
+	return nil
 }

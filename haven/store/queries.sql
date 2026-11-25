@@ -19,14 +19,11 @@ LEFT JOIN deletion_nodes n ON n.receipt_path=r.path AND n.operation_id=r.operati
 -- name: DeleteMatchingReceipt :execrows
 UPDATE deletion_intents SET deleted_at=CURRENT_TIMESTAMP WHERE deleted_at IS NULL AND path=? AND operation_id=? AND step_key=? AND receipt_hash=?;
 
--- name: InitializeMetadata :exec
-INSERT INTO store_metadata(singleton,format,version,identity,node_key_sha256,epoch) VALUES(1,sqlc.arg(format),sqlc.arg(version),sqlc.arg(identity),sqlc.arg(node_key_sha256),0);
+-- name: InsertNodeKeyFingerprint :exec
+INSERT INTO node_key_fingerprint(singleton,node_key_sha256) VALUES(1,?);
 
--- name: GetMetadata :one
-SELECT format,version,identity,node_key_sha256,epoch FROM store_metadata WHERE singleton=1;
-
--- name: GetEpoch :one
-SELECT epoch FROM store_metadata WHERE singleton=1;
+-- name: GetNodeKeyFingerprint :one
+SELECT node_key_sha256 FROM node_key_fingerprint WHERE singleton=1;
 
 -- name: GetJournalTail :one
 SELECT hash FROM journal ORDER BY seq DESC LIMIT 1;

@@ -17,81 +17,6 @@ import (
 	"github.com/woxQAQ/haven/supply"
 )
 
-func transitionWarmClaim(ctx context.Context, query store.DBTX, step WarmClaimStep, phase warmClaimPhase, status string) error {
-	return store.RequireOne(dbgen.New(query).TransitionWarmClaim(ctx, dbgen.TransitionWarmClaimParams{
-		OperationID:   step.OperationID,
-		InputHash:     step.Hash,
-		PreviousPhase: optionalID(string(step.State.Phase)),
-		NextPhase:     optionalID(string(phase)),
-		NextStatus:    status,
-	}))
-}
-
-func (wc *WarmClaims) setWarmClaimPhase(step *WarmClaimStep, phase warmClaimPhase) error {
-	if err := transitionWarmClaim(wc.ctx, wc.store.Database, *step, phase, "running"); err != nil {
-		return err
-	}
-	step.State.Phase = phase
-	step.Status = "running"
-	return wc.store.Checkpoint()
-}
-
-func (wc *WarmClaims) seedFallbackActivation(step WarmClaimStep, source machine.ResourceStep) error {
-	unlock := wc.sandboxConfigLocks.Lock(step.Input.Pool.SandboxID)
-	defer unlock()
-	wc.storeWriteMu.Lock()
-	defer wc.storeWriteMu.Unlock()
-	tx, err := wc.store.Database.BeginTx(wc.ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		_ = tx.Rollback()
-	}()
-	latest, err := LoadActivation(wc.ctx, tx, step.OperationID)
-	if err != nil {
-		return err
-	}
-	if latest.Input.Attempt == goldenAttempt {
-		return nil
-	}
-	current, err := LoadWarmClaimInTx(wc.ctx, tx, step.OperationID)
-	if err != nil {
-		return err
-	}
-	if !reflect.DeepEqual(current, step) || step.State.Phase != warmRetired || latest.Status != "failed" || latest.Input.Attempt != warmAttempt {
-		return fmt.Errorf("%w: fallback activation no longer owns warm retirement", errs.ErrConflict)
-	}
-	fence, err := LifecycleFence(wc.ctx, tx, step.Input.Pool.SandboxID)
-	if err != nil {
-		return err
-	}
-	if fence != step.OperationID {
-		return fmt.Errorf("%w: warm claim was superseded", errs.ErrConflict)
-	}
-	if source.Status != "succeeded" || source.State.Witness == "" || source.Input.SandboxID != step.Input.Pool.SandboxID || source.Input.Restore == nil || source.Input.Restore.Snapshot.ID != step.Input.Restore.Snapshot.ID {
-		return fmt.Errorf("fallback lacks successful frozen clone witness")
-	}
-	input := ActivationInput{
-		Attempt:           goldenAttempt,
-		RequestTenantID:   step.Input.RequestTenantID,
-		TenantID:          step.Input.Pool.Template.TenantID,
-		SandboxID:         step.Input.Pool.SandboxID,
-		ResourceOperation: source.OperationID,
-		ResourceHash:      source.Hash,
-		ExpectedInstance:  source.State.Witness,
-		Settings:          step.Input.Settings,
-		ResetIdentity:     true,
-	}
-	if err = insertActivationStep(wc.ctx, tx, step.OperationID, source.Candidate, input); err != nil {
-		return err
-	}
-	if err = tx.Commit(); err != nil {
-		return err
-	}
-	return wc.store.Checkpoint()
-}
-
 func (wc *WarmClaims) runWarmClaim(step WarmClaimStep) (runErr error) {
 	defer func() {
 		if runErr != nil && !errors.Is(runErr, errs.ErrInterrupted) && wc.ctx.Err() == nil {
@@ -153,14 +78,14 @@ func (wc *WarmClaims) runWarmClaim(step WarmClaimStep) (runErr error) {
 		if err = image.VerifyFiles(manifest, filepath.Join(wc.store.Directory, "images", manifest.Digest[7:])); err != nil {
 			return err
 		}
-		source, err := wc.proofs.Snapshots().LoadSnapshotSourceForRestore(wc.ctx, wc.store.Database, template.TenantID, template.SnapshotID)
+		restoreSource, err := wc.proofs.Snapshots().LoadSnapshotSourceForRestore(wc.ctx, wc.store.Database, template.TenantID, template.SnapshotID)
 		if err != nil {
 			return err
 		}
-		if !reflect.DeepEqual(source, step.Input.Restore) {
+		if !reflect.DeepEqual(restoreSource, step.Input.RestoreSource) {
 			return fmt.Errorf("%w: frozen fallback source publication changed", errs.ErrConflict)
 		}
-		if err = machine.VerifyRestoreSourceFiles(source); err != nil {
+		if err = machine.VerifyRestoreSourceFiles(restoreSource); err != nil {
 			return err
 		}
 		destination, err := LoadSandbox(wc.ctx, wc.store.Database, step.Input.Pool.SandboxID, template.TenantID)
@@ -187,7 +112,7 @@ func (wc *WarmClaims) runWarmClaim(step WarmClaimStep) (runErr error) {
 				OperationRequest: operationRequest,
 				Template:         template,
 				Image:            manifest,
-				Restore:          &source,
+				Restore:          &restoreSource,
 			},
 			Target: &ProvisionTarget{
 				Identity:      &identity,
@@ -218,7 +143,7 @@ func (wc *WarmClaims) runWarmClaim(step WarmClaimStep) (runErr error) {
 
 func RetireWarmClaimLease(ctx context.Context, tx *sql.Tx, parent WarmClaimStep) error {
 	return machine.ReleaseSnapshotSource(ctx, tx, parent.Input.Pool.Template.TenantID, machine.SourceLease{
-		SnapshotID:  parent.Input.Restore.Snapshot.ID,
+		SnapshotID:  parent.Input.RestoreSource.Snapshot.ID,
 		OperationID: parent.OperationID,
 		StepKey:     warmClaimStepKey,
 	})
@@ -370,14 +295,11 @@ func (wc *WarmClaims) failWarmClaim(step WarmClaimStep) error {
 	if err = wc.committer.Complete(tx, outcomes...); err != nil {
 		return err
 	}
-	if err = tx.Commit(); err != nil {
-		return err
-	}
-	return wc.store.Checkpoint()
+	return tx.Commit()
 }
 
 // RetireSupersededIn joins warm pool/lease retirement to the release transaction.
-// The caller retains transaction, publication and checkpoint ownership.
+// The caller retains transaction and publication ownership.
 func (wc *WarmClaims) RetireSupersededIn(tx *sql.Tx, release LifecycleStep) ([]operation.Outcome, error) {
 	parent, err := LoadWarmClaimInTx(wc.ctx, tx, release.Input.PriorFence)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -433,4 +355,76 @@ func (wc *WarmClaims) RetireSupersededIn(tx *sql.Tx, release LifecycleStep) ([]o
 		return nil, err
 	}
 	return outcomes, nil
+}
+
+func (wc *WarmClaims) setWarmClaimPhase(step *WarmClaimStep, phase warmClaimPhase) error {
+	if err := transitionWarmClaim(wc.ctx, wc.store.Database, *step, phase, "running"); err != nil {
+		return err
+	}
+	step.State.Phase = phase
+	step.Status = "running"
+	return nil
+}
+
+func transitionWarmClaim(ctx context.Context, query store.DBTX, step WarmClaimStep, phase warmClaimPhase, status string) error {
+	return store.RequireOne(dbgen.New(query).TransitionWarmClaim(ctx, dbgen.TransitionWarmClaimParams{
+		OperationID:   step.OperationID,
+		InputHash:     step.Hash,
+		PreviousPhase: optionalID(string(step.State.Phase)),
+		NextPhase:     optionalID(string(phase)),
+		NextStatus:    status,
+	}))
+}
+
+func (wc *WarmClaims) seedFallbackActivation(step WarmClaimStep, source machine.ResourceStep) error {
+	unlock := wc.sandboxConfigLocks.Lock(step.Input.Pool.SandboxID)
+	defer unlock()
+	wc.storeWriteMu.Lock()
+	defer wc.storeWriteMu.Unlock()
+	tx, err := wc.store.Database.BeginTx(wc.ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		_ = tx.Rollback()
+	}()
+	latest, err := LoadActivation(wc.ctx, tx, step.OperationID)
+	if err != nil {
+		return err
+	}
+	if latest.Input.Attempt == goldenAttempt {
+		return nil
+	}
+	current, err := LoadWarmClaimInTx(wc.ctx, tx, step.OperationID)
+	if err != nil {
+		return err
+	}
+	if !reflect.DeepEqual(current, step) || step.State.Phase != warmRetired || latest.Status != "failed" || latest.Input.Attempt != warmAttempt {
+		return fmt.Errorf("%w: fallback activation no longer owns warm retirement", errs.ErrConflict)
+	}
+	fence, err := LifecycleFence(wc.ctx, tx, step.Input.Pool.SandboxID)
+	if err != nil {
+		return err
+	}
+	if fence != step.OperationID {
+		return fmt.Errorf("%w: warm claim was superseded", errs.ErrConflict)
+	}
+	if source.Status != "succeeded" || source.State.Witness == "" || source.Input.SandboxID != step.Input.Pool.SandboxID || source.Input.Restore == nil || source.Input.Restore.Snapshot.ID != step.Input.RestoreSource.Snapshot.ID {
+		return fmt.Errorf("fallback lacks successful frozen clone witness")
+	}
+	input := ActivationInput{
+		Attempt:           goldenAttempt,
+		RequestTenantID:   step.Input.RequestTenantID,
+		TenantID:          step.Input.Pool.Template.TenantID,
+		SandboxID:         step.Input.Pool.SandboxID,
+		ResourceOperation: source.OperationID,
+		ResourceHash:      source.Hash,
+		ExpectedInstance:  source.State.Witness,
+		Settings:          step.Input.Settings,
+		ResetIdentity:     true,
+	}
+	if err = insertActivationStep(wc.ctx, tx, step.OperationID, source.Candidate, input); err != nil {
+		return err
+	}
+	return tx.Commit()
 }

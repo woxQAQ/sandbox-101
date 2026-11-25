@@ -67,9 +67,6 @@ func (wc *WarmClaims) TryAdmit(ctx context.Context, request WarmClaimRequest) (o
 		return empty, false, err
 	}
 	wc.registry.SetOperationSecrets(accepted.ID, request.Admission.Secrets)
-	if err = wc.store.Checkpoint(); err != nil {
-		return accepted, true, err
-	}
 	if err = wc.fault("warm_claim_admitted"); err != nil {
 		return accepted, true, err
 	}
@@ -168,7 +165,7 @@ func persistWarmClaim(ctx context.Context, tx *sql.Tx, request WarmClaimRequest,
 		Pool:            selected,
 		Source:          source,
 		Settings:        settings,
-		Restore:         restore,
+		RestoreSource:   restore,
 	}
 	hash := operation.Digest(operation.Encode(input))
 	birth := NewSandboxBirth(selectedTemplate, warmAttempt)
@@ -269,7 +266,7 @@ func (admission *WarmClaimAdmission) ValidateProvisionTarget(ctx context.Context
 	if err != nil {
 		return nil, err
 	}
-	if claim.State.Phase != warmRetired || operation.IsTerminal(claim.Status) || record.State != "terminated" || holder != "claim:"+admission.ParentID || record.ID != claim.Input.Pool.SandboxID || source.Snapshot.ID != claim.Input.Restore.Snapshot.ID {
+	if claim.State.Phase != warmRetired || operation.IsTerminal(claim.Status) || record.State != "terminated" || holder != "claim:"+admission.ParentID || record.ID != claim.Input.Pool.SandboxID || source.Snapshot.ID != claim.Input.RestoreSource.Snapshot.ID {
 		return nil, fmt.Errorf("%w: fallback target differs from retired warm responsibility", errs.ErrConflict)
 	}
 	released, status, err := machine.LoadChildOperationInTx(ctx, tx, admission.ParentID, "warm_release")

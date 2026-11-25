@@ -62,14 +62,14 @@ func (s *Stops) AdmitForParent(ctx context.Context, request StopRequest, parent 
 	defer func() {
 		_ = tx.Rollback()
 	}()
-	if cached, found, err := operation.NewInTx(tx).LookupForReplay(ctx, operation.Scope{
+	if existing, found, err := operation.NewInTx(tx).FindByIdempotencyKey(ctx, operation.Scope{
 		Kind: "tenant",
 		ID:   request.TenantID,
 	}, request.Key, frozen); found || err != nil {
-		if found && err == nil && !operation.IsTerminal(cached.Status) {
-			s.dispatch(cached.ID)
+		if found && err == nil && !operation.IsTerminal(existing.Status) {
+			s.dispatch(existing.ID)
 		}
-		return cached, err
+		return existing, err
 	}
 	sandbox, err := s.ownership.ReadSandbox(ctx, tx, request.SandboxID, request.TenantID)
 	if err != nil {
@@ -159,9 +159,6 @@ func (s *Stops) AdmitForParent(ctx context.Context, request StopRequest, parent 
 	if err = tx.Commit(); err != nil {
 		return empty, err
 	}
-	if err = s.store.Checkpoint(); err != nil {
-		return accepted, err
-	}
 	if err = s.fault("stop_admitted"); err != nil {
 		return accepted, err
 	}
@@ -244,9 +241,6 @@ func (s *Stops) runStop(step StopStep) error {
 			return err
 		}
 		step.Phase = "stop_intent"
-		if err = s.store.Checkpoint(); err != nil {
-			return err
-		}
 	}
 	r := source.Input.Resource
 	if err = s.backend.Stop(s.ctx, r); err != nil {
@@ -320,8 +314,5 @@ func (s *Stops) runStop(step StopStep) error {
 	if err = s.fault("stop_completion_before_commit"); err != nil {
 		return err
 	}
-	if err = tx.Commit(); err != nil {
-		return err
-	}
-	return s.store.Checkpoint()
+	return tx.Commit()
 }

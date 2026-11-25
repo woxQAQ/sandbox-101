@@ -22,45 +22,43 @@ type ImageOptions struct {
 // Images coordinates import, immutable publication, cache funding and collection.
 // It borrows the shared store and execution owners; it does not close either.
 type Images struct {
-	database             *store.Database
-	directory            string
-	nodeID               string
-	manualRecovery       bool
-	safetyBytes          int64
-	checkpoint           func() error
+	database       *store.Database
+	directory      string
+	manualRecovery bool
+	safetyBytes    int64
+
 	faultPoint           func(string) error
 	ctx                  context.Context
 	imageArtifactsMu     execution.Guard
-	nodeIdempotencyLocks *operation.IdempotencyLocks
+	nodeIdempotencyLocks *execution.KeyedLocks[string]
 	importLocks          execution.KeyedLocks[string]
 	cleanupLocks         execution.KeyedLocks[string]
 	storeWriteMu         execution.Guard
-	gate                 execution.AdmissionGate
+	admissionGate        execution.AdmissionGate
 	workers              *execution.Workers
 }
 
 type ImageDependencies struct {
 	StoreWriteMu         execution.Guard
 	ImageArtifactsMu     execution.Guard
-	NodeIdempotencyLocks *operation.IdempotencyLocks
-	Gate                 execution.AdmissionGate
+	NodeIdempotencyLocks *execution.KeyedLocks[string]
+	AdmissionGate        execution.AdmissionGate
 	Workers              *execution.Workers
 }
 
 func NewImages(state *store.State, dependencies ImageDependencies, options ImageOptions) *Images {
 	return &Images{
-		database:             state.Database(),
-		directory:            state.Directory(),
-		nodeID:               state.Identity().Identity,
-		manualRecovery:       state.ManualRecovery(),
-		safetyBytes:          options.SafetyBytes,
-		checkpoint:           state.Checkpoint,
+		database:       state.Database(),
+		directory:      state.Directory(),
+		manualRecovery: state.ManualRecovery(),
+		safetyBytes:    options.SafetyBytes,
+
 		faultPoint:           options.Fault,
 		ctx:                  dependencies.Workers.Context(),
 		imageArtifactsMu:     dependencies.ImageArtifactsMu,
 		nodeIdempotencyLocks: dependencies.NodeIdempotencyLocks,
 		storeWriteMu:         dependencies.StoreWriteMu,
-		gate:                 dependencies.Gate,
+		admissionGate:        dependencies.AdmissionGate,
 		workers:              dependencies.Workers,
 	}
 }
@@ -133,12 +131,12 @@ func (i *Images) Resume(id string) (bool, error) {
 	return true, i.runImageImport(step)
 }
 
-func ValidateImageImport(ctx context.Context, database store.WorkflowDatabase, id string) error {
+func ValidateImageImport(ctx context.Context, database store.TransactionalDB, id string) error {
 	_, err := loadImageImport(ctx, database, id)
 	return err
 }
 
-func ValidateImageCleanup(ctx context.Context, database store.WorkflowDatabase, id string) error {
+func ValidateImageCleanup(ctx context.Context, database store.TransactionalDB, id string) error {
 	_, err := loadImageCleanup(ctx, database, id)
 	return err
 }

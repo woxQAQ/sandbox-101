@@ -156,9 +156,6 @@ func (dp *DirectPolicies) retireDirect(ctx context.Context, operationID string) 
 	if err != nil {
 		return err
 	}
-	if err = dp.store.Checkpoint(); err != nil {
-		return err
-	}
 	resource := step.Input.Source.Input.Resource
 	if err = dp.backend.SetNetworkEnabled(ctx, resource, false); err != nil {
 		return err
@@ -220,10 +217,7 @@ func (dp *DirectPolicies) retireDirect(ctx context.Context, operationID string) 
 	}, "succeeded"); err != nil {
 		return err
 	}
-	if err = tx.Commit(); err != nil {
-		return err
-	}
-	return dp.store.Checkpoint()
+	return tx.Commit()
 }
 
 func retireDirectGenerations(ctx context.Context, tx *sql.Tx, generations []ResourceStep, retirement string) error {

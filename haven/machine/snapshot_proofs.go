@@ -37,7 +37,7 @@ func (proofs SnapshotProofs) ValidateResource(step ResourceStep) error {
 
 // LoadSnapshotSourceForRestore verifies the tenant's published snapshot against its
 // original capture and checks compatibility with the current host.
-func (proofs SnapshotProofs) LoadSnapshotSourceForRestore(ctx context.Context, db store.WorkflowDatabase, tenantID, snapshotID string) (SnapshotSource, error) {
+func (proofs SnapshotProofs) LoadSnapshotSourceForRestore(ctx context.Context, db store.TransactionalDB, tenantID, snapshotID string) (SnapshotSource, error) {
 	return store.WithReadTx(ctx, db, func(tx *sql.Tx) (SnapshotSource, error) {
 		return proofs.LoadSnapshotSourceForRestoreInTx(ctx, tx, tenantID, snapshotID)
 	})
@@ -144,7 +144,7 @@ func (proofs SnapshotProofs) ValidateRestoreSource(source SnapshotSource, tenant
 }
 
 // LoadForDelete verifies the tenant's published snapshot before deletion.
-func (proofs SnapshotProofs) LoadForDelete(ctx context.Context, db store.WorkflowDatabase, tenant, id string) (SnapshotSource, error) {
+func (proofs SnapshotProofs) LoadForDelete(ctx context.Context, db store.TransactionalDB, tenant, id string) (SnapshotSource, error) {
 	return store.WithReadTx(ctx, db, func(tx *sql.Tx) (SnapshotSource, error) {
 		return proofs.LoadForDeleteInTx(ctx, tx, tenant, id)
 	})

@@ -60,9 +60,6 @@ func (vr *VMReclamation) markDiscard(step *DiscardStep, phase string) error {
 		return err
 	}
 	step.State, step.Status = next, "running"
-	if err = vr.store.Checkpoint(); err != nil {
-		return err
-	}
 	return vr.fault("discard_" + phase)
 }
 
@@ -281,9 +278,6 @@ func (vr *VMReclamation) discardDeletion(step DiscardStep) (loom.DeletionIntent,
 	if err = tx.Commit(); err != nil {
 		return intent, err
 	}
-	if err = vr.store.Checkpoint(); err != nil {
-		return intent, err
-	}
 	return intent, vr.fault("discard_deletion_intent")
 }
 
@@ -459,9 +453,6 @@ func (vr *VMReclamation) completeDiscard(step DiscardStep) error {
 		return err
 	}
 	if err = tx.Commit(); err != nil {
-		return err
-	}
-	if err = vr.store.Checkpoint(); err != nil {
 		return err
 	}
 	return vr.fault("discard_completed")

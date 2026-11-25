@@ -334,14 +334,6 @@ func TestRustPreviewUsesRawForward(t *testing.T) {
 		}
 		return response.Header.Get("Fixture-Peer")
 	}
-	epoch := func() int64 {
-		t.Helper()
-		value, err := service.State.Epoch(t.Context())
-		if err != nil {
-			t.Fatal(err)
-		}
-		return value
-	}
 	first := fetch(preview(id))
 	other, err := service.CommandAdmission.Execute(t.Context(), principal, "preview-auto-renew", operation.Intent{
 		Action:     "claim",
@@ -356,13 +348,39 @@ func TestRustPreviewUsesRawForward(t *testing.T) {
 	}
 	otherID := other.Result.SandboxID
 	url := preview(otherID)
-	before := epoch()
-	peer := fetch(url)
-	if peer == first || epoch() != before+1 {
-		t.Fatal("first request must open a sandbox-specific forward and checkpoint one renewal")
+	deadline := func() time.Time {
+		t.Helper()
+		view, err := service.Catalog.Get(t.Context(), principal, otherID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return view.Deadline
 	}
-	if fetch(url) != peer || epoch() != before+2 {
-		t.Fatal("second request must reuse its forward and checkpoint one fresh renewal")
+	// Record lease changes on the private fixture connection so a double renewal
+	// on one HTTP request cannot hide behind a single later deadline.
+	if _, err := service.State.Database().ExecContext(t.Context(), `CREATE TEMP TABLE preview_renewals (sandbox_id TEXT);
+		CREATE TEMP TRIGGER observe_preview_renewal AFTER UPDATE OF deadline ON sandbox_settings
+		WHEN NEW.deadline <> OLD.deadline BEGIN
+			INSERT INTO preview_renewals VALUES (NEW.sandbox_id);
+		END`); err != nil {
+		t.Fatal(err)
+	}
+	renewals := func() int {
+		t.Helper()
+		var count int
+		if err := service.State.Database().QueryRowContext(t.Context(), "SELECT count(*) FROM preview_renewals WHERE sandbox_id=?", otherID).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		return count
+	}
+	before := deadline()
+	peer := fetch(url)
+	renewed := deadline()
+	if peer == first || renewals() != 1 || !renewed.After(before) {
+		t.Fatal("first request must open a sandbox-specific forward and extend the lease")
+	}
+	if fetch(url) != peer || renewals() != 2 || !deadline().After(renewed) {
+		t.Fatal("second request must reuse its forward and renew the lease again")
 	}
 	_, err = service.CommandAdmission.Execute(t.Context(), principal, "preview-reconfigure", operation.Intent{
 		Action:    "configure",

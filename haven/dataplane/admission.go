@@ -185,9 +185,6 @@ func (p *Plane) renewLease(ctx context.Context, id string, view types.Sandbox, s
 		if err != nil {
 			return view, err
 		}
-		if err = p.store.Checkpoint(); err != nil {
-			return view, err
-		}
 		view.Deadline = deadline
 	}
 	return view, nil

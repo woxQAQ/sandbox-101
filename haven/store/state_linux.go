@@ -6,25 +6,18 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
-	"sync"
 	"syscall"
 
 	"golang.org/x/sys/unix"
 	_ "modernc.org/sqlite"
 
 	"github.com/woxQAQ/haven/loom"
-)
-
-const (
-	storeFormat        = "haven-single-control-soft-delete"
-	storeVersion       = Version
-	storeApplicationID = ApplicationID
+	"github.com/woxQAQ/haven/store/internal/dbgen"
 )
 
 var (
@@ -32,48 +25,14 @@ var (
 	errStoreConflict = errors.New("haven store already owned or initialized")
 )
 
-type Identity struct {
-	Format        string `json:"format"`
-	Version       int    `json:"version"`
-	Identity      string `json:"identity"`
-	NodeKeySHA256 string `json:"node_key_sha256"`
-}
-
-// UnmarshalJSON requires an explicit version in store, backup and review files.
-func (identity *Identity) UnmarshalJSON(data []byte) error {
-	type fields Identity
-	var decoded struct {
-		fields
-		Version *int `json:"version"`
-	}
-	if err := json.Unmarshal(data, &decoded); err != nil {
-		return err
-	}
-	if decoded.Version == nil {
-		return errors.New("store identity is missing its version")
-	}
-	*identity = Identity(decoded.fields)
-	identity.Version = *decoded.Version
-	return nil
-}
-
-type storeHead struct {
-	Format   string `json:"format"`
-	Identity string `json:"identity"`
-	Epoch    int64  `json:"epoch"`
-}
-
-// State owns the writer lock, database, node key and durable HEAD.
+// State owns the writer lock, database and node key.
 type State struct {
 	validation     Validation
 	manualRecovery bool
-	headMu         sync.Mutex
 	db             *Database
 	lock           *os.File
 	directory      string
 	key            []byte
-	identity       Identity
-	ready          bool
 }
 
 // Open owns one writer lock and one database. It performs no dispatch,
@@ -130,21 +89,13 @@ func Open(directory string, initialize bool, validation Validation) (*State, err
 			"haven.db",
 			"writer.lock",
 			"node.key",
-			"store.json",
-			"HEAD.json",
 		} {
 			if err = privateStoreFile(filepath.Join(directory, name)); err != nil {
 				return nil, fmt.Errorf("%w: incomplete store: %v", errStoreRecovery, err)
 			}
 		}
-		if err = loom.ReadJSON(filepath.Join(directory, "store.json"), &state.identity); err != nil {
-			return nil, fmt.Errorf("%w: invalid format identity: %v", errStoreRecovery, err)
-		}
-		if state.identity.Format != storeFormat || state.identity.Version != storeVersion || !loom.ValidResourceID(state.identity.Identity, "store-") {
-			return nil, fmt.Errorf("%w: foreign or unsupported format identity", errStoreRecovery)
-		}
 		state.key, err = os.ReadFile(filepath.Join(directory, "node.key"))
-		if err != nil || len(state.key) != 32 || keyHash(state.key) != state.identity.NodeKeySHA256 {
+		if err != nil || len(state.key) != 32 {
 			return nil, fmt.Errorf("%w: node key missing or inconsistent", errStoreRecovery)
 		}
 		if err = privateStoreFile(filepath.Join(directory, "RECOVERY_REVIEWED.json")); err == nil {
@@ -152,7 +103,7 @@ func Open(directory string, initialize bool, validation Validation) (*State, err
 			if err = loom.ReadJSON(filepath.Join(directory, "RECOVERY_REVIEWED.json"), &review); err != nil {
 				return nil, err
 			}
-			if review.Format != 1 || review.Backup.Store != state.identity || review.Backup.Format != 1 {
+			if review.Format != 1 || review.Backup.Files["node.key"] != "sha256:"+keyHash(state.key) || review.Backup.Format != backupFormat {
 				return nil, fmt.Errorf("%w: recovery review identity inconsistent", errStoreRecovery)
 			}
 			state.manualRecovery = true
@@ -182,16 +133,6 @@ func Open(directory string, initialize bool, validation Validation) (*State, err
 		if _, err = rand.Read(state.key); err != nil {
 			return fail(err)
 		}
-		identityBytes := make([]byte, 16)
-		if _, err = rand.Read(identityBytes); err != nil {
-			return fail(err)
-		}
-		state.identity = Identity{
-			Format:        storeFormat,
-			Version:       storeVersion,
-			Identity:      "store-" + hex.EncodeToString(identityBytes),
-			NodeKeySHA256: keyHash(state.key),
-		}
 		file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600)
 		if err != nil {
 			return fail(err)
@@ -200,8 +141,7 @@ func Open(directory string, initialize bool, validation Validation) (*State, err
 			return fail(err)
 		}
 	} else {
-		// Initialization checkpoints the static format and schema into the DB
-		// before publishing store.json. This probe never creates WAL/SHM files.
+		// Probe the checkpointed schema without creating WAL or SHM files.
 		probe, err := sql.Open("sqlite", storeDSN(path, "ro", true))
 		if err != nil {
 			return fail(err)
@@ -217,9 +157,6 @@ func Open(directory string, initialize bool, validation Validation) (*State, err
 			return fail(err)
 		}
 		err = state.validate(reader)
-		if err == nil {
-			err = state.validateHead(reader)
-		}
 		if err == nil {
 			err = state.validation.Workflows(context.Background(), reader, Origin{
 				Directory:      state.directory,
@@ -247,23 +184,8 @@ func Open(directory string, initialize bool, validation Validation) (*State, err
 		if err = loom.AtomicWrite(filepath.Join(directory, "node.key"), state.key, 0o600); err != nil {
 			return fail(err)
 		}
-		if err = loom.WriteJSON(filepath.Join(directory, "store.json"), state.identity); err != nil {
-			return fail(err)
-		}
 	} else if err = state.validate(state.db.DB); err != nil {
 		return fail(fmt.Errorf("%w: metadata integrity failed: %v", errStoreRecovery, err))
-	}
-	if !initialize {
-		if err = state.validateHead(state.db.DB); err != nil {
-			return fail(err)
-		}
-	}
-	state.ready = true
-	if initialize {
-		if err = state.Checkpoint(); err != nil {
-			state.ready = false
-			return fail(err)
-		}
 	}
 	return state, nil
 }
@@ -309,10 +231,7 @@ func storeDSN(path, mode string, immutable bool) string {
 
 func (state *State) initialize() error {
 	err := Migrate(context.Background(), state.db.DB, func(tx *sql.Tx) error {
-		if err := initializeMetadata(tx, state.identity); err != nil {
-			return err
-		}
-		return nil
+		return dbgen.New(tx).InsertNodeKeyFingerprint(context.Background(), keyHash(state.key))
 	})
 	if err != nil {
 		return err
@@ -339,13 +258,13 @@ func (state *State) validate(database *sql.DB) error {
 	if err := database.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 		return err
 	}
-	if application != storeApplicationID || version != storeVersion {
+	if application != ApplicationID || version != Version {
 		return fmt.Errorf("foreign application identity or schema version")
 	}
 	if err := validateMigrationVersion(context.Background(), database, Version); err != nil {
 		return err
 	}
-	if err := validateMetadata(database, state.identity); err != nil {
+	if err := validateNodeKey(database, state.key); err != nil {
 		return err
 	}
 	// The schema carries no triggers; any present one is foreign tampering.
@@ -366,68 +285,10 @@ func (state *State) validate(database *sql.DB) error {
 	return state.validateJournal(database)
 }
 
-func (state *State) validateHead(database *sql.DB) error {
-	var head storeHead
-	if err := loom.ReadJSON(filepath.Join(state.directory, "HEAD.json"), &head); err != nil {
-		return fmt.Errorf("%w: unreadable durable HEAD", errStoreRecovery)
-	}
-	epoch, err := readEpoch(context.Background(), database)
-	if err != nil {
-		return err
-	}
-	if head.Format != storeFormat || head.Identity != state.identity.Identity || head.Epoch < 0 || epoch < head.Epoch {
-		return fmt.Errorf("%w: database identity or epoch is behind durable HEAD", errStoreRecovery)
-	}
-	return nil
-}
-
-func (state *State) Checkpoint() error {
-	state.headMu.Lock()
-	defer state.headMu.Unlock()
-	head := storeHead{
-		Format:   storeFormat,
-		Identity: state.identity.Identity,
-	}
-	var err error
-	head.Epoch, err = state.advanceEpoch(context.Background())
-	if err != nil {
-		return err
-	}
-	return loom.WriteJSON(filepath.Join(state.directory, "HEAD.json"), head)
-}
-
-// advanceEpoch bumps the write counter and returns the new value. Every
-// workflow checkpoints after committing, so the epoch and the durable HEAD
-// move together and a restored store cannot pass the head check.
-func (state *State) advanceEpoch(ctx context.Context) (int64, error) {
-	tx, err := state.db.BeginTx(ctx, nil)
-	if err != nil {
-		return 0, err
-	}
-	defer func() {
-		_ = tx.Rollback()
-	}()
-	result, err := tx.ExecContext(ctx, "UPDATE store_metadata SET epoch=epoch+1 WHERE singleton=1")
-	if err != nil {
-		return 0, err
-	}
-	if changed, err := result.RowsAffected(); err != nil || changed != 1 {
-		return 0, fmt.Errorf("epoch advance affected %d rows: %v", changed, err)
-	}
-	var epoch int64
-	if err = tx.QueryRowContext(ctx, "SELECT epoch FROM store_metadata WHERE singleton=1").Scan(&epoch); err != nil {
-		return 0, err
-	}
-	return epoch, tx.Commit()
-}
-
 func (state *State) Close() error {
 	var result error
 	if state.db != nil {
-		if state.ready {
-			result = state.Checkpoint()
-		}
-		result = errors.Join(result, state.db.Close())
+		result = state.db.Close()
 	}
 	if state.lock != nil {
 		// Close alone can leave the open-file-description lock held by a
@@ -437,6 +298,5 @@ func (state *State) Close() error {
 		result = errors.Join(result, unlockErr, state.lock.Close())
 		state.lock = nil
 	}
-	state.ready = false
 	return result
 }

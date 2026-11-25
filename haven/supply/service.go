@@ -51,7 +51,7 @@ type SupplyDependencies struct {
 	VMGuards               machine.VMGuards
 	TemplateSupplyLocks    *execution.KeyedLocks[string]
 	TenantIdempotencyLocks *operation.IdempotencyLocks
-	Gate                   execution.AdmissionGate
+	AdmissionGate          execution.AdmissionGate
 	Workers                *execution.Workers
 	Proofs                 machine.ResourceProofs
 	Committer              *operation.Committer
@@ -68,10 +68,10 @@ type SupplyDependencies struct {
 // Supply owns template put/build, refill, publication and failure retention.
 // All effects and mutable execution mechanisms are borrowed at construction.
 type Supply struct {
-	store                  store.Workflow
+	store                  store.Handle
 	ctx                    context.Context
 	storeWriteMu           execution.Guard
-	gate                   execution.AdmissionGate
+	admissionGate          execution.AdmissionGate
 	vmLifecycleLocks       *execution.KeyedLocks[string]
 	templateSupplyLocks    *execution.KeyedLocks[string]
 	tenantIdempotencyLocks *operation.IdempotencyLocks
@@ -91,15 +91,10 @@ type Supply struct {
 
 func NewSupply(state *store.State, dependencies SupplyDependencies, options SupplyOptions) *Supply {
 	return &Supply{
-		store: store.Workflow{
-			Database:       state.Database(),
-			Directory:      state.Directory(),
-			ManualRecovery: state.ManualRecovery(),
-			Checkpoint:     state.Checkpoint,
-		},
+		store:                  state.Handle(),
 		ctx:                    dependencies.Workers.Context(),
 		storeWriteMu:           dependencies.VMGuards.StoreWriteMu,
-		gate:                   dependencies.Gate,
+		admissionGate:          dependencies.AdmissionGate,
 		vmLifecycleLocks:       dependencies.VMGuards.LifecycleLocks,
 		templateSupplyLocks:    dependencies.TemplateSupplyLocks,
 		tenantIdempotencyLocks: dependencies.TenantIdempotencyLocks,

@@ -139,7 +139,7 @@ def main():
             local = command("havenctl", [*admin_args, "status"],
                             {"HAVENCTL_ADMIN_SOCKET": str(directory / "wrong.sock")})
             assert business == local
-            assert local["format"] == "haven-single-control-soft-delete" and local["version"] == 0
+            assert set(local) == {"recovery_reviewed", "draining"}
             assert command("havenctl", [*haven_args, "list"]) == []
             # Both authenticated listeners use the same strict JSON failure contract.
             for path in ("/v1/tenants", "/v1/manage"):
@@ -167,7 +167,7 @@ def main():
             tenant = command("havenctl", [*haven_args, "--request-file", str(tenant_file), "tenant"])
             assert tenant["id"] == "smoke" and tenant["token"]
             assert request("/v1/sandboxes", bearer=tenant["token"]) == []
-            print("PASS: one Haven, both havenctl protocols, same store identity and tenant request file")
+            print("PASS: one Haven, both havenctl protocols, matching node status and tenant request file")
             malformed = directory / "malformed.json"
             for payload in ('{"unknown":true}', '{} {}', 'x' * ((1 << 20) + 1)):
                 malformed.write_text(payload)
@@ -194,7 +194,6 @@ def main():
             assert "another writer" in rejected.stderr and not blocked_backup.exists()
             print("PASS: second daemon and live offline-backup attempt respect writer exclusion")
 
-            before = command("havenctl", [*admin_args, "status"])
             dry_run = command("havenctl", [*admin_args, "gc", "--dry-run"])["gc"]
             request_file = directory / "gc.json"
             request_file.write_text(json.dumps({"action": "gc", "gc": {"dry_run": True}}))
@@ -204,14 +203,12 @@ def main():
             rejected = command("havenctl", [*admin_args, "request", "--key", "expected", "--request-file", str(request_file)], success=False)
             assert "key differs" in rejected.stderr
             command("havenctl", [*admin_args, "request"], success=False)
-            after = command("havenctl", [*admin_args, "status"])
             assert dry_run["dry_run"] and not dry_run.get("operation_id")
-            assert before["epoch"] == after["epoch"]
             collection = command("havenctl", [*admin_args, "gc", "--key", "smoke-collection"])
             operation_id = collection["gc"]["operation_id"]
             operation = command("havenctl", [*admin_args, "operation", operation_id])
             assert operation["status"] == "succeeded"
-            print("PASS: read-only GC preserves epoch; management mutation has a durable operation")
+            print("PASS: GC dry-run returns no operation; management mutation has a durable operation")
 
             stop(daemon)
             daemon = start(False)
@@ -221,12 +218,12 @@ def main():
             status = command("havenctl", ["--config", str(client_config), "status"], {
                 "HAVENCTL_ENDPOINT": endpoint, "SANDBOXCTL_ENDPOINT": "http://127.0.0.1:2",
             })
-            assert status["store_id"] == local["store_id"]
+            assert status == local
             assert request("/v1/sandboxes", bearer=tenant["token"]) == []
             assert command("havenctl", ["admin", "status"], {
                 "HAVENCTL_CONFIG": str(client_config), "HAVENCTL_TOKEN_FILE": str(directory / "missing.token"),
                 "HAVENCTL_ADMIN_CONFIG": str(admin_config), "HAVENCTL_ADMIN_SOCKET": str(management),
-            })["store_id"] == status["store_id"]
+            }) == status
             assert not (directory / "legacy-engine-must-not-exist").exists()
             assert not (directory / "legacy-sandboxd-must-not-exist").exists()
             print("PASS: restart preserves operation identity; HAVEN/HAVENCTL/HAVENCTL_ADMIN precedence")
@@ -236,23 +233,26 @@ def main():
             backup = directory / "backup"
             point = command("haven", ["--state-dir", str(state), "--mode", "backup",
                                       "--backup", str(backup)])
-            assert point["store"]["identity"] == status["store_id"]
-            assert set(point["files"]) == {"haven.db", "node.key", "store.json", "HEAD.json"}
+            assert set(point) == {"id", "format", "created_at", "files"}
+            assert set(point["files"]) == {"haven.db", "node.key"}
             for name, expected in point["files"].items():
                 actual = "sha256:" + hashlib.sha256((backup / name).read_bytes()).hexdigest()
                 assert actual == expected, name
             with sqlite3.connect(f"file:{backup / 'haven.db'}?mode=ro&immutable=1", uri=True) as database:
                 assert database.execute("SELECT id FROM tenants").fetchall() == [("smoke",)]
-                assert database.execute("SELECT scope_kind,status FROM operations WHERE id=?",
-                                        (operation_id,)).fetchone() == ("node", "succeeded")
-            assert json.loads((backup / "HEAD.json").read_text())["epoch"] == point["epoch"]
+                assert database.execute("SELECT scope_kind,scope_id,status FROM operations WHERE id=?",
+                                        (operation_id,)).fetchone() == ("node", "", "succeeded")
+                fingerprint, = database.execute("SELECT node_key_sha256 FROM node_key_fingerprint").fetchone()
+                assert "sha256:" + fingerprint == point["files"]["node.key"]
+            assert point["format"] == 3
+            assert not (state / "HEAD.json").exists() and not (backup / "HEAD.json").exists()
             logs.flush()
             logs.seek(0)
             entries = [json.loads(line) for line in logs.read().splitlines()]
             assert any(row["msg"] == "Haven listening" and row["level"] == "INFO" for row in entries)
             assert all("time" in row and "level" in row and "msg" in row for row in entries)
             print("PASS: JSON logging on stderr honors environment over file configuration")
-            print("PASS: one offline backup contains business and management state plus matching key/HEAD")
+            print("PASS: one offline backup contains business and management state and its matching node key")
         except BaseException:
             logs.flush()
             logs.seek(0)

@@ -279,9 +279,6 @@ func (sd *SnapshotDeletion) snapshotDeleteReceipt(step *SnapshotDeleteStep) (loo
 	}
 	step.Phase = "deleting"
 	step.Status = "running"
-	if err = sd.store.Checkpoint(); err != nil {
-		return intent, err
-	}
 	return intent, sd.fault("snapshot_delete_receipt")
 }
 
@@ -365,9 +362,6 @@ func (sd *SnapshotDeletion) markSnapshotRemoved(step *SnapshotDeleteStep) error 
 		return err
 	}
 	step.Phase = "files_removed"
-	if err = sd.store.Checkpoint(); err != nil {
-		return err
-	}
 	return sd.fault("snapshot_delete_files_removed")
 }
 
@@ -462,9 +456,6 @@ func (sd *SnapshotDeletion) completeSnapshotDelete(step SnapshotDeleteStep) erro
 		return err
 	}
 	if err = tx.Commit(); err != nil {
-		return err
-	}
-	if err = sd.store.Checkpoint(); err != nil {
 		return err
 	}
 	return sd.fault("snapshot_delete_completed")

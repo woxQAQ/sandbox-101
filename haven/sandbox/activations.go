@@ -64,7 +64,7 @@ type ActivationDependencies struct {
 // Activations establishes guest delivery under a frozen configuration. The
 // parent runner retains its original VM guard and worker custody throughout.
 type Activations struct {
-	store              store.Workflow
+	store              store.Handle
 	ctx                context.Context
 	storeWriteMu       execution.Guard
 	vmLifecycleLocks   *execution.KeyedLocks[string]
@@ -83,12 +83,7 @@ type Activations struct {
 
 func NewActivations(state *store.State, dependencies ActivationDependencies, options ActivationOptions) *Activations {
 	return &Activations{
-		store: store.Workflow{
-			Database:       state.Database(),
-			Directory:      state.Directory(),
-			ManualRecovery: state.ManualRecovery(),
-			Checkpoint:     state.Checkpoint,
-		},
+		store:              state.Handle(),
 		ctx:                dependencies.Lifetime.Context(),
 		storeWriteMu:       dependencies.VMGuards.StoreWriteMu,
 		vmLifecycleLocks:   dependencies.VMGuards.LifecycleLocks,
@@ -113,9 +108,9 @@ func (a *Activations) fault(point string) error {
 	return nil
 }
 
-// AdmitIn joins the initial activation and configuration fence to the caller's
+// admitInTx joins the initial activation and configuration fence to the caller's
 // resource transaction. Secret registration and dispatch follow its commit.
-func (a *Activations) AdmitIn(tx *sql.Tx, record operation.State, resource machine.ResourceInput, settings Settings) error {
+func (a *Activations) admitInTx(tx *sql.Tx, record operation.State, resource machine.ResourceInput, settings Settings) error {
 	settings.Generation = record.ID
 	input := ActivationInput{
 		RequestTenantID:   resource.TenantID,
@@ -268,7 +263,7 @@ func (a *Activations) blockActivationGuarded(step ActivationStep, source machine
 	if err = tx.Commit(); err != nil {
 		return errors.Join(cleanupErr, err)
 	}
-	return errors.Join(cleanupErr, a.store.Checkpoint())
+	return cleanupErr
 }
 
 func (a *Activations) activationSecrets(step ActivationStep) (map[string]egress.Secret, error) {

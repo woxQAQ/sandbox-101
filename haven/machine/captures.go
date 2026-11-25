@@ -33,7 +33,7 @@ type CaptureBackend interface {
 // Captures freezes source custody and peak responsibility before pausing, then
 // resumes the source before completing durable snapshot publication.
 type Captures struct {
-	store        store.Workflow
+	store        store.Handle
 	ctx          context.Context
 	storeWriteMu execution.Guard
 	steps        vmSteps[CaptureStep]
@@ -61,12 +61,7 @@ type CapturesOptions struct {
 
 func NewCaptures(state *store.State, dependencies CapturesDependencies, options CapturesOptions) *Captures {
 	return &Captures{
-		store: store.Workflow{
-			Database:       state.Database(),
-			Directory:      state.Directory(),
-			ManualRecovery: state.ManualRecovery(),
-			Checkpoint:     state.Checkpoint,
-		},
+		store:        state.Handle(),
 		ctx:          dependencies.Workers.Context(),
 		storeWriteMu: dependencies.VMGuards.StoreWriteMu,
 		steps: vmSteps[CaptureStep]{
@@ -169,7 +164,7 @@ func (step CaptureStep) sourceVMID() string {
 	return step.Input.Source.Candidate
 }
 
-func LoadCapture(ctx context.Context, query store.WorkflowDatabase, operationID string) (CaptureStep, error) {
+func LoadCapture(ctx context.Context, query store.TransactionalDB, operationID string) (CaptureStep, error) {
 	return store.WithReadTx(ctx, query, func(tx *sql.Tx) (CaptureStep, error) {
 		return LoadCaptureInTx(ctx, tx, operationID)
 	})

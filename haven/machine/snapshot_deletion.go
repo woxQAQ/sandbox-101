@@ -17,7 +17,7 @@ import (
 // SnapshotDeletion coordinates one immutable deletion intent and its retained
 // responsibility. The shared execution and persistence owners outlive this service.
 type SnapshotDeletion struct {
-	store               store.Workflow
+	store               store.Handle
 	proofs              SnapshotProofs
 	usage               SnapshotUsageReader
 	ctx                 context.Context
@@ -38,12 +38,7 @@ type SnapshotDeletionDependencies struct {
 
 func NewSnapshotDeletion(state *store.State, dependencies SnapshotDeletionDependencies, fault func(string) error) *SnapshotDeletion {
 	return &SnapshotDeletion{
-		store: store.Workflow{
-			Database:       state.Database(),
-			Directory:      state.Directory(),
-			ManualRecovery: state.ManualRecovery(),
-			Checkpoint:     state.Checkpoint,
-		},
+		store:        state.Handle(),
 		proofs:       dependencies.Proofs,
 		usage:        dependencies.Usage,
 		ctx:          dependencies.Workers.Context(),

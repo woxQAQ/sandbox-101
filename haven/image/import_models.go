@@ -42,7 +42,7 @@ type imageImportStep struct {
 	State       imageImportState
 }
 
-func loadImageImport(ctx context.Context, q store.WorkflowDatabase, id string) (imageImportStep, error) {
+func loadImageImport(ctx context.Context, q store.TransactionalDB, id string) (imageImportStep, error) {
 	return store.WithReadTx(ctx, q, func(tx *sql.Tx) (imageImportStep, error) {
 		return readImageImport(ctx, tx, id)
 	})
@@ -305,7 +305,7 @@ func (i *Images) saveImageImport(step *imageImportStep, phase string) error {
 		return err
 	}
 	step.Status = "running"
-	return i.checkpoint()
+	return nil
 }
 
 func importRemainingCharge(ctx context.Context, q *sql.Tx, source imageImportStep) (int64, error) {

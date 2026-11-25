@@ -50,7 +50,7 @@ type PlaneDependencies struct {
 // Plane owns live admission, tracked socket handoff, lease enforcement and preview
 // capabilities. All setup and connections borrow the application's one Lifetime.
 type Plane struct {
-	store                 store.Workflow
+	store                 store.Handle
 	ctx                   context.Context
 	lifetime              *execution.Lifetime
 	sandboxLifecycleLocks *execution.KeyedLocks[string]
@@ -71,12 +71,7 @@ type Plane struct {
 
 func NewPlane(state *store.State, dependencies PlaneDependencies, options PlaneOptions) *Plane {
 	return &Plane{
-		store: store.Workflow{
-			Database:       state.Database(),
-			Directory:      state.Directory(),
-			ManualRecovery: state.ManualRecovery(),
-			Checkpoint:     state.Checkpoint,
-		},
+		store:                 state.Handle(),
 		ctx:                   dependencies.Lifetime.Context(),
 		lifetime:              dependencies.Lifetime,
 		sandboxLifecycleLocks: dependencies.SandboxLifecycleLocks,

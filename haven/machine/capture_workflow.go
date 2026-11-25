@@ -124,9 +124,6 @@ func (c *Captures) saveCapture(ctx context.Context, step *CaptureStep, next Capt
 		return err
 	}
 	step.State, step.Status = next, "running"
-	if err = c.store.Checkpoint(); err != nil {
-		return err
-	}
 	if ctx == c.ctx {
 		return c.fault(next.Phase)
 	}
@@ -240,7 +237,7 @@ func (c *Captures) failCapture(step *CaptureStep, cause error) error {
 	if err = tx.Commit(); err != nil {
 		return err
 	}
-	return errors.Join(cause, c.store.Checkpoint())
+	return cause
 }
 
 func (c *Captures) runCapture(step CaptureStep) (runErr error) {
@@ -601,13 +598,10 @@ func (c *Captures) completeCapture(step CaptureStep, manifest Manifest) error {
 	if err = tx.Commit(); err != nil {
 		return err
 	}
-	if err = c.store.Checkpoint(); err != nil {
-		return err
-	}
 	return c.fault("capture_completed")
 }
 
-func FailedCaptureReferences(ctx context.Context, db store.WorkflowDatabase, source ResourceStep) ([]ownership.GenerationRef, error) {
+func FailedCaptureReferences(ctx context.Context, db store.TransactionalDB, source ResourceStep) ([]ownership.GenerationRef, error) {
 	return store.WithReadTx(ctx, db, func(tx *sql.Tx) ([]ownership.GenerationRef, error) {
 		return FailedCaptureReferencesInTx(ctx, tx, source)
 	})
@@ -640,7 +634,7 @@ func FailedCaptureReferencesInTx(ctx context.Context, database *sql.Tx, source R
 	return refs, nil
 }
 
-func PendingPublishedCaptures(ctx context.Context, db store.WorkflowDatabase, source ResourceStep) ([]ownership.GenerationRef, error) {
+func PendingPublishedCaptures(ctx context.Context, db store.TransactionalDB, source ResourceStep) ([]ownership.GenerationRef, error) {
 	return store.WithReadTx(ctx, db, func(tx *sql.Tx) ([]ownership.GenerationRef, error) {
 		return PendingPublishedCapturesInTx(ctx, tx, source)
 	})

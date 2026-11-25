@@ -24,7 +24,7 @@ type LeaseCandidate struct {
 	Settings Settings
 }
 
-func LeaseCandidates(ctx context.Context, query store.WorkflowDatabase) ([]LeaseCandidate, error) {
+func LeaseCandidates(ctx context.Context, query store.TransactionalDB) ([]LeaseCandidate, error) {
 	return store.WithReadTx(ctx, query, func(tx *sql.Tx) ([]LeaseCandidate, error) {
 		return leaseCandidates(ctx, tx)
 	})
@@ -51,9 +51,8 @@ func leaseCandidates(ctx context.Context, tx *sql.Tx) ([]LeaseCandidate, error) 
 }
 
 // RenewActivityLease extends the verified configuration under the caller's
-// continuous configuration guard. Admission, binding checks and checkpointing
-// remain with the data caller; the original settings body is the CAS witness.
-func RenewActivityLease(ctx context.Context, db store.WorkflowDatabase, id string, previous Settings) (time.Time, error) {
+// continuous configuration guard. The original settings are the CAS witness for the renewal.
+func RenewActivityLease(ctx context.Context, db store.TransactionalDB, id string, previous Settings) (time.Time, error) {
 	next := previous
 	next.Deadline = time.Now().UTC().Add(time.Duration(next.TTLSeconds) * time.Second)
 	tx, err := db.BeginTx(ctx, nil)
@@ -93,7 +92,7 @@ func (l *Lifecycle) AdmitRenew(ctx context.Context, principal authorization.Prin
 	defer unlock()
 	l.storeWriteMu.Lock()
 	defer l.storeWriteMu.Unlock()
-	if err := l.gate.Check(); err != nil {
+	if err := l.admissionGate.Check(); err != nil {
 		return empty, err
 	}
 	tx, err := l.store.Database.BeginTx(ctx, nil)
@@ -207,7 +206,7 @@ func (l *Lifecycle) AdmitRenew(ctx context.Context, principal authorization.Prin
 	if err = tx.Commit(); err != nil {
 		return empty, err
 	}
-	return accepted, l.store.Checkpoint()
+	return accepted, nil
 }
 
 // Reap submits normal durable workflows with the exact observed lease deadline.

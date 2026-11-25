@@ -37,7 +37,7 @@ type ForkOptions struct {
 type ForkDependencies struct {
 	StoreWriteMu           execution.Guard
 	TenantIdempotencyLocks *operation.IdempotencyLocks
-	Gate                   execution.AdmissionGate
+	AdmissionGate          execution.AdmissionGate
 	Workers                *execution.Workers
 	Registry               *ephemeral.Registry
 	Proofs                 machine.SnapshotProofs
@@ -46,7 +46,7 @@ type ForkDependencies struct {
 	AdmissionPolicy        *AdmissionPolicy
 	Availability           *execution.Availability
 	OperationMonitor       *operation.Monitor
-	Provisioning           *ResourceCoordinator
+	Provisioning           *Provisioner
 	Captures               *machine.Captures
 	VMReclamation          *machine.VMReclamation
 	Lifecycle              *Lifecycle
@@ -57,10 +57,10 @@ type ForkDependencies struct {
 // Forks owns batch placement and compensation. Every target and reservation is
 // committed together before branch effects; child publications remain immutable.
 type Forks struct {
-	store                  store.Workflow
+	store                  store.Handle
 	ctx                    context.Context
 	storeWriteMu           execution.Guard
-	gate                   execution.AdmissionGate
+	admissionGate          execution.AdmissionGate
 	tenantIdempotencyLocks *operation.IdempotencyLocks
 	forkBatchLocks         execution.KeyedLocks[string]
 	workers                *execution.Workers
@@ -71,7 +71,7 @@ type Forks struct {
 	admissionPolicy        *AdmissionPolicy
 	availability           *execution.Availability
 	operationMonitor       *operation.Monitor
-	provisioning           *ResourceCoordinator
+	provisioning           *Provisioner
 	captures               *machine.Captures
 	vmReclamation          *machine.VMReclamation
 	lifecycle              *Lifecycle
@@ -83,15 +83,10 @@ type Forks struct {
 
 func NewForks(state *store.State, dependencies ForkDependencies, options ForkOptions) *Forks {
 	return &Forks{
-		store: store.Workflow{
-			Database:       state.Database(),
-			Directory:      state.Directory(),
-			ManualRecovery: state.ManualRecovery(),
-			Checkpoint:     state.Checkpoint,
-		},
+		store:                  state.Handle(),
 		ctx:                    dependencies.Workers.Context(),
 		storeWriteMu:           dependencies.StoreWriteMu,
-		gate:                   dependencies.Gate,
+		admissionGate:          dependencies.AdmissionGate,
 		tenantIdempotencyLocks: dependencies.TenantIdempotencyLocks,
 		workers:                dependencies.Workers,
 		registry:               dependencies.Registry,
@@ -231,7 +226,7 @@ type ForkStep struct {
 	State       ForkState
 }
 
-func LoadFork(ctx context.Context, query store.WorkflowDatabase, id string) (ForkStep, error) {
+func LoadFork(ctx context.Context, query store.TransactionalDB, id string) (ForkStep, error) {
 	return store.WithReadTx(ctx, query, func(tx *sql.Tx) (ForkStep, error) {
 		return LoadForkInTx(ctx, tx, id)
 	})
@@ -311,13 +306,13 @@ func LoadForkInTx(ctx context.Context, query *sql.Tx, id string) (ForkStep, erro
 }
 
 type forkAdmission struct {
-	gate     execution.AdmissionGate
-	proofs   machine.SnapshotProofs
-	capacity ProvisionCapacity
-	Parent   operation.State
-	Input    ForkInput
-	MAC      string
-	Free     int64
+	admissionGate execution.AdmissionGate
+	proofs        machine.SnapshotProofs
+	capacity      ProvisionCapacity
+	Parent        operation.State
+	Input         ForkInput
+	MAC           string
+	Free          int64
 }
 
 type forkBranchAdmission struct {
@@ -459,7 +454,7 @@ func (f *Forks) saveFork(step *ForkStep, state ForkState) error {
 		return err
 	}
 	step.State, step.Status = state, "running"
-	return f.store.Checkpoint()
+	return nil
 }
 
 func (f *Forks) forkSecrets(group ForkStep) {

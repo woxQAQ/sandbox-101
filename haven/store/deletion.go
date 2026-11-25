@@ -62,7 +62,7 @@ func RecordDeletionReceipt(ctx context.Context, tx *sql.Tx, operationID, stepKey
 }
 
 // LoadDeletionReceipt reads the complete tree in one SQLite snapshot and verifies it against the preparation digest.
-func LoadDeletionReceipt(ctx context.Context, db WorkflowDatabase, operationID, stepKey, path string) (loom.DeletionIntent, error) {
+func LoadDeletionReceipt(ctx context.Context, db TransactionalDB, operationID, stepKey, path string) (loom.DeletionIntent, error) {
 	return WithReadTx(ctx, db, func(tx *sql.Tx) (loom.DeletionIntent, error) {
 		return LoadDeletionReceiptInTx(ctx, tx, operationID, stepKey, path)
 	})

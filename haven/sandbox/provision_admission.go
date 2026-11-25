@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"path/filepath"
 	"reflect"
@@ -23,20 +22,20 @@ import (
 
 // AdmitCold freezes a tenant-owned template and all resource identities with its
 // slot, disk budget and source reference. Delivery remains separately fenced.
-func (p *ResourceCoordinator) AdmitCold(ctx context.Context, request machine.FreshRequest) (operation.State, error) {
+func (p *Provisioner) AdmitCold(ctx context.Context, request machine.FreshRequest) (operation.State, error) {
 	var empty operation.State
 	if request.Key == "" || len(request.Key) > 256 || request.TenantID == "" || request.TemplateID == "" {
 		return empty, fmt.Errorf("%w: tenant, template and a key of 1..256 bytes are required", errs.ErrInvalid)
 	}
 	operationRequest := machine.NewProvisionOperationRequest(request, nil)
-	if cached, found, err := operation.New(p.store.Database).LookupForReplay(ctx, operation.Scope{
+	if existing, found, err := operation.New(p.store.Database).FindByIdempotencyKey(ctx, operation.Scope{
 		Kind: "tenant",
 		ID:   request.TenantID,
 	}, request.Key, operationRequest); found || err != nil {
-		if found && err == nil && !operation.IsTerminal(cached.Status) {
-			p.dispatch(cached.ID)
+		if found && err == nil && !operation.IsTerminal(existing.Status) {
+			p.dispatch(existing.ID)
 		}
-		return cached, err
+		return existing, err
 	}
 	selected, err := supply.NewTemplateCatalog(p.store.Database).RequireFresh(ctx, request.TenantID, request.TemplateID)
 	if err != nil {
@@ -66,20 +65,20 @@ func (p *ResourceCoordinator) AdmitCold(ctx context.Context, request machine.Fre
 	})
 }
 
-func (p *ResourceCoordinator) AdmitClone(ctx context.Context, request machine.CloneRequest) (operation.State, error) {
+func (p *Provisioner) AdmitClone(ctx context.Context, request machine.CloneRequest) (operation.State, error) {
 	var empty operation.State
 	if request.TenantID == "" || request.Key == "" || len(request.Key) > 256 || !loom.ValidResourceID(request.SnapshotID, "snap-") {
 		return empty, fmt.Errorf("%w: clone requires tenant, snapshot and key", errs.ErrInvalid)
 	}
 	operationRequest := machine.NewProvisionOperationRequest(request, nil)
-	if cached, found, err := operation.New(p.store.Database).LookupForReplay(ctx, operation.Scope{
+	if existing, found, err := operation.New(p.store.Database).FindByIdempotencyKey(ctx, operation.Scope{
 		Kind: "tenant",
 		ID:   request.TenantID,
 	}, request.Key, operationRequest); found || err != nil {
-		if found && err == nil && !operation.IsTerminal(cached.Status) {
-			p.dispatch(cached.ID)
+		if found && err == nil && !operation.IsTerminal(existing.Status) {
+			p.dispatch(existing.ID)
 		}
-		return cached, err
+		return existing, err
 	}
 	source, err := p.proofs.Snapshots().LoadSnapshotSourceForRestore(ctx, p.store.Database, request.TenantID, request.SnapshotID)
 	if err == sql.ErrNoRows {
@@ -124,71 +123,74 @@ func (p *ResourceCoordinator) AdmitClone(ctx context.Context, request machine.Cl
 	})
 }
 
-func (p *ResourceCoordinator) Admit(ctx context.Context, admission ProvisionAdmission) (operation.State, error) {
+// Admit owns the transaction for a single provision and schedules it after acceptance.
+func (p *Provisioner) Admit(ctx context.Context, admission ProvisionAdmission) (operation.State, error) {
 	var empty operation.State
-	request, claim := admission.Request, admission.Claim
-	tenantID, key := request.TenantID, request.Key
 	free, err := loom.FreeBytes(p.store.Directory)
 	if err != nil {
 		return empty, err
 	}
 	p.storeWriteMu.Lock()
 	defer p.storeWriteMu.Unlock()
-	if err = p.gate.Check(); err != nil {
+	if err = p.admissionGate.Check(); err != nil {
 		return empty, err
 	}
-	tx, err := p.store.Database.BeginTx(ctx, nil)
-	if err != nil {
-		return empty, err
+	accepted, created, err := p.admitOrReplay(ctx, admission, free)
+	if err != nil || operation.IsTerminal(accepted.Status) {
+		return accepted, err
 	}
-	defer func() {
-		_ = tx.Rollback()
-	}()
-	if claim != nil {
-		previous, lookup := operation.NewInTx(tx).CommandMACByTenantKey(ctx, tenantID, key)
-		if lookup == nil && previous != claim.MAC {
-			return empty, fmt.Errorf("%w: idempotency key has different parameters", errs.ErrConflict)
-		}
-		if lookup != nil && !errors.Is(lookup, sql.ErrNoRows) {
-			return empty, lookup
-		}
-	}
-	if cached, found, err := operation.NewInTx(tx).LookupForReplay(ctx, operation.Scope{
-		Kind: "tenant",
-		ID:   tenantID,
-	}, key, request.OperationRequest); found || err != nil {
-		if claim != nil && found && err == nil && !operation.IsTerminal(cached.Status) {
-			p.registry.SetOperationSecrets(cached.ID, claim.Secrets)
-		}
-		if found && err == nil && !operation.IsTerminal(cached.Status) {
-			p.dispatch(cached.ID)
-		}
-		return cached, err
-	}
-	accepted, err := p.AdmitIn(ctx, tx, admission, free)
-	if err != nil {
-		return empty, err
-	}
-	if err = p.fault("admission_before_commit"); err != nil {
-		return empty, err
-	}
-	if err = tx.Commit(); err != nil {
-		return empty, err
-	}
-	if claim != nil {
+	if claim := admission.Claim; claim != nil {
+		// Activation reads host secrets from process memory. A matching retry
+		// supplies them again if the daemon restarted after admission.
 		p.registry.SetOperationSecrets(accepted.ID, claim.Secrets)
 	}
-	if err = p.store.Checkpoint(); err != nil {
-		return accepted, err
-	}
-	if err = p.fault("admission_committed"); err != nil {
-		return accepted, err
+	if created {
+		if err = p.fault("admission_committed"); err != nil {
+			return accepted, err
+		}
 	}
 	p.dispatch(accepted.ID)
 	return accepted, nil
 }
 
-func (p *ResourceCoordinator) dispatch(id string) {
+// admitOrReplay returns created=true only after a new admission commits.
+func (p *Provisioner) admitOrReplay(ctx context.Context, admission ProvisionAdmission, freeBytes int64) (operation.State, bool, error) {
+	var empty operation.State
+	tx, err := p.store.Database.BeginTx(ctx, nil)
+	if err != nil {
+		return empty, false, err
+	}
+	defer func() {
+		_ = tx.Rollback()
+	}()
+	operations := operation.NewInTx(tx)
+	request := admission.Request
+	existing, found, err := operations.FindByIdempotencyKey(ctx, operation.Scope{
+		Kind: operation.ScopeTenant,
+		ID:   request.TenantID,
+	}, request.Key, request.OperationRequest)
+	if found && admission.Claim != nil {
+		if macErr := operations.MatchCommandMAC(ctx, existing.ID, admission.Claim.MAC); macErr != nil {
+			return empty, false, macErr
+		}
+	}
+	if found || err != nil {
+		return existing, false, err
+	}
+	accepted, err := p.admitInTx(ctx, tx, admission, freeBytes)
+	if err != nil {
+		return empty, false, err
+	}
+	if err = p.fault("admission_before_commit"); err != nil {
+		return empty, false, err
+	}
+	if err = tx.Commit(); err != nil {
+		return empty, false, err
+	}
+	return accepted, true, nil
+}
+
+func (p *Provisioner) dispatch(id string) {
 	if p.store.ManualRecovery {
 		return
 	}
@@ -202,7 +204,7 @@ func (p *ResourceCoordinator) dispatch(id string) {
 
 // verifyProvisionSources rechecks preflight facts inside the allocation
 // transaction before writing any candidate, ownership or budget records.
-func (p *ResourceCoordinator) verifyProvisionSources(ctx context.Context, tx *sql.Tx, admission ProvisionAdmission) error {
+func (p *Provisioner) verifyProvisionSources(ctx context.Context, tx *sql.Tx, admission ProvisionAdmission) error {
 	request := admission.Request
 	selected, restore := request.Template, request.Restore
 	if admission.Claim != nil {
@@ -262,7 +264,7 @@ type provisionBudget struct {
 	RestoreBytes int64
 }
 
-func (p *ResourceCoordinator) checkProvisionBudget(ctx context.Context, tx *sql.Tx, admission ProvisionAdmission, free int64) (provisionBudget, error) {
+func (p *Provisioner) checkProvisionBudget(ctx context.Context, tx *sql.Tx, admission ProvisionAdmission, free int64) (provisionBudget, error) {
 	var empty provisionBudget
 	request, target := admission.Request, admission.Target
 	limits, err := authorization.LoadTenantLimits(ctx, tx, request.TenantID)

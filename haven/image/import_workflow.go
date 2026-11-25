@@ -185,10 +185,7 @@ func (i *Images) failImageImport(step imageImportStep) error {
 	})); err != nil {
 		return err
 	}
-	if err = tx.Commit(); err != nil {
-		return err
-	}
-	return i.checkpoint()
+	return tx.Commit()
 }
 
 func (i *Images) completeImageImport(step imageImportStep) error {
@@ -260,8 +257,5 @@ func (i *Images) completeImageImport(step imageImportStep) error {
 	if err = i.fault("image_import_publication_before_commit"); err != nil {
 		return err
 	}
-	if err = tx.Commit(); err != nil {
-		return err
-	}
-	return i.checkpoint()
+	return tx.Commit()
 }

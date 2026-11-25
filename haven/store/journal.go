@@ -45,10 +45,7 @@ func (state *State) AppendAudit(ctx context.Context, body []byte) error {
 	})); err != nil {
 		return err
 	}
-	if err = tx.Commit(); err != nil {
-		return err
-	}
-	return state.Checkpoint()
+	return tx.Commit()
 }
 
 func (state *State) validateJournal(database *sql.DB) error {

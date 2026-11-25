@@ -33,9 +33,7 @@ type Outcome struct {
 }
 
 // Committer writes terminal state, completion time and the frozen publication
-// for the operations one transaction explicitly completes. Checkpoint custody
-// remains with the caller, and the transaction owner commits once every step
-// succeeded; any failure rolls back the whole round.
+// for the operations one transaction explicitly completes. The transaction owner commits after every step succeeds.
 type Committer struct {
 	project Projector
 }

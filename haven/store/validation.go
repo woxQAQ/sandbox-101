@@ -7,8 +7,6 @@ import (
 	"fmt"
 )
 
-const Format = storeFormat
-
 var (
 	ErrRecovery = errStoreRecovery
 	ErrConflict = errStoreConflict
@@ -53,10 +51,6 @@ func (state *State) Database() *Database {
 
 func (state *State) Directory() string {
 	return state.directory
-}
-
-func (state *State) Identity() Identity {
-	return state.identity
 }
 
 // ManualRecovery reports whether the store was opened in the operator

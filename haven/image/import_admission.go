@@ -34,20 +34,19 @@ func (i *Images) AdmitImport(ctx context.Context, principal authorization.Princi
 	if err != nil {
 		return empty, err
 	}
-	unlock := i.nodeIdempotencyLocks.Lock(i.nodeID, key)
+	unlock := i.nodeIdempotencyLocks.Lock(key)
 	defer unlock()
 	frozen := operation.Request{
 		Action: "image_import",
 		Import: &options,
 	}
-	if cached, found, err := operation.New(i.database).LookupForReplay(ctx, operation.Scope{
+	if existing, found, err := operation.New(i.database).FindByIdempotencyKey(ctx, operation.Scope{
 		Kind: "node",
-		ID:   i.nodeID,
 	}, key, frozen); found || err != nil {
-		if found && err == nil && !operation.IsTerminal(cached.Status) {
-			i.dispatch(cached.ID)
+		if found && err == nil && !operation.IsTerminal(existing.Status) {
+			i.dispatch(existing.ID)
 		}
-		return cached, err
+		return existing, err
 	}
 	i.imageArtifactsMu.Lock()
 	defer i.imageArtifactsMu.Unlock()
@@ -83,7 +82,7 @@ func (i *Images) AdmitImport(ctx context.Context, principal authorization.Princi
 	}
 	i.storeWriteMu.Lock()
 	defer i.storeWriteMu.Unlock()
-	if err = i.gate.Check(); err != nil {
+	if err = i.admissionGate.Check(); err != nil {
 		return empty, err
 	}
 	tx, err := i.database.BeginTx(ctx, nil)
@@ -141,7 +140,6 @@ func (i *Images) AdmitImport(ctx context.Context, principal authorization.Princi
 	if err = operations.RecordAdmission(ctx, operation.Admission{
 		ID:        accepted.ID,
 		ScopeKind: "node",
-		ScopeID:   i.nodeID,
 		Key:       key,
 		Request:   frozen,
 		Status:    accepted.Status,
@@ -192,9 +190,6 @@ func (i *Images) AdmitImport(ctx context.Context, principal authorization.Princi
 	}
 	if err = tx.Commit(); err != nil {
 		return empty, err
-	}
-	if err = i.checkpoint(); err != nil {
-		return accepted, err
 	}
 	if !operation.IsTerminal(accepted.Status) {
 		i.dispatch(accepted.ID)

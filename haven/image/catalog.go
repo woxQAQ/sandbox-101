@@ -17,7 +17,7 @@ import (
 
 // LoadManifest reads the immutable publication in the caller's snapshot and
 // verifies that its embedded identity matches the requested digest.
-func LoadManifest(ctx context.Context, db store.WorkflowDatabase, digest string) (host.ImageManifest, error) {
+func LoadManifest(ctx context.Context, db store.TransactionalDB, digest string) (host.ImageManifest, error) {
 	return store.WithReadTx(ctx, db, func(tx *sql.Tx) (host.ImageManifest, error) {
 		return LoadManifestInTx(ctx, tx, digest)
 	})

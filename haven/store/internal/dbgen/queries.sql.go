@@ -75,17 +75,6 @@ func (q *Queries) DeleteMatchingReceipt(ctx context.Context, arg DeleteMatchingR
 	return result.RowsAffected()
 }
 
-const getEpoch = `-- name: GetEpoch :one
-SELECT epoch FROM store_metadata WHERE singleton=1
-`
-
-func (q *Queries) GetEpoch(ctx context.Context) (int64, error) {
-	row := q.db.QueryRowContext(ctx, getEpoch)
-	var epoch int64
-	err := row.Scan(&epoch)
-	return epoch, err
-}
-
 const getJournalTail = `-- name: GetJournalTail :one
 SELECT hash FROM journal ORDER BY seq DESC LIMIT 1
 `
@@ -97,50 +86,15 @@ func (q *Queries) GetJournalTail(ctx context.Context) (string, error) {
 	return hash, err
 }
 
-const getMetadata = `-- name: GetMetadata :one
-SELECT format,version,identity,node_key_sha256,epoch FROM store_metadata WHERE singleton=1
+const getNodeKeyFingerprint = `-- name: GetNodeKeyFingerprint :one
+SELECT node_key_sha256 FROM node_key_fingerprint WHERE singleton=1
 `
 
-type GetMetadataRow struct {
-	Format        string
-	Version       int64
-	Identity      string
-	NodeKeySha256 string
-	Epoch         int64
-}
-
-func (q *Queries) GetMetadata(ctx context.Context) (GetMetadataRow, error) {
-	row := q.db.QueryRowContext(ctx, getMetadata)
-	var i GetMetadataRow
-	err := row.Scan(
-		&i.Format,
-		&i.Version,
-		&i.Identity,
-		&i.NodeKeySha256,
-		&i.Epoch,
-	)
-	return i, err
-}
-
-const initializeMetadata = `-- name: InitializeMetadata :exec
-INSERT INTO store_metadata(singleton,format,version,identity,node_key_sha256,epoch) VALUES(1,?1,?2,?3,?4,0)
-`
-
-type InitializeMetadataParams struct {
-	Format        string
-	Version       int64
-	Identity      string
-	NodeKeySha256 string
-}
-
-func (q *Queries) InitializeMetadata(ctx context.Context, arg InitializeMetadataParams) error {
-	_, err := q.db.ExecContext(ctx, initializeMetadata,
-		arg.Format,
-		arg.Version,
-		arg.Identity,
-		arg.NodeKeySha256,
-	)
-	return err
+func (q *Queries) GetNodeKeyFingerprint(ctx context.Context) (string, error) {
+	row := q.db.QueryRowContext(ctx, getNodeKeyFingerprint)
+	var node_key_sha256 string
+	err := row.Scan(&node_key_sha256)
+	return node_key_sha256, err
 }
 
 const insertDeletionNode = `-- name: InsertDeletionNode :execrows
@@ -201,6 +155,15 @@ func (q *Queries) InsertDeletionReceipt(ctx context.Context, arg InsertDeletionR
 		return 0, err
 	}
 	return result.RowsAffected()
+}
+
+const insertNodeKeyFingerprint = `-- name: InsertNodeKeyFingerprint :exec
+INSERT INTO node_key_fingerprint(singleton,node_key_sha256) VALUES(1,?)
+`
+
+func (q *Queries) InsertNodeKeyFingerprint(ctx context.Context, nodeKeySha256 string) error {
+	_, err := q.db.ExecContext(ctx, insertNodeKeyFingerprint, nodeKeySha256)
+	return err
 }
 
 const listJournal = `-- name: ListJournal :many

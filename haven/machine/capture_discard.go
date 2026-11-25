@@ -18,7 +18,7 @@ import (
 // CaptureDiscard reclaims a failed capture while retaining the original VM and
 // disk. Frozen stop, generation and funding proofs authorize each handoff.
 type CaptureDiscard struct {
-	store        store.Workflow
+	store        store.Handle
 	ctx          context.Context
 	storeWriteMu execution.Guard
 	steps        vmSteps[CaptureDiscardStep]
@@ -41,12 +41,7 @@ type CaptureDiscardDependencies struct {
 
 func NewCaptureDiscard(state *store.State, dependencies CaptureDiscardDependencies, fault func(string) error) *CaptureDiscard {
 	return &CaptureDiscard{
-		store: store.Workflow{
-			Database:       state.Database(),
-			Directory:      state.Directory(),
-			ManualRecovery: state.ManualRecovery(),
-			Checkpoint:     state.Checkpoint,
-		},
+		store:        state.Handle(),
 		ctx:          dependencies.Workers.Context(),
 		storeWriteMu: dependencies.VMGuards.StoreWriteMu,
 		steps: vmSteps[CaptureDiscardStep]{

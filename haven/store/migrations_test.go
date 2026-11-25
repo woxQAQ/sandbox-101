@@ -27,7 +27,7 @@ func TestSQLiteMigrationTransaction(t *testing.T) {
 		true,
 	} {
 		err = store.Migrate(ctx, db, func(tx *sql.Tx) error {
-			if _, err := tx.Exec("INSERT INTO store_metadata VALUES(1,'fixture',?,'identity','key-hash',0)", store.Version); err != nil {
+			if _, err := tx.Exec("INSERT INTO node_key_fingerprint(singleton,node_key_sha256) VALUES(1,'key-hash')"); err != nil {
 				return err
 			}
 			if !commit {
@@ -45,7 +45,7 @@ func TestSQLiteMigrationTransaction(t *testing.T) {
 		if err = db.QueryRow("PRAGMA application_id").Scan(&application); err != nil {
 			t.Fatal(err)
 		}
-		if err = db.QueryRow("SELECT COUNT(*) FROM sqlite_schema WHERE type='table' AND name IN ('operations','store_metadata','goose_db_version')").Scan(&tables); err != nil {
+		if err = db.QueryRow("SELECT COUNT(*) FROM sqlite_schema WHERE type='table' AND name IN ('operations','node_key_fingerprint','goose_db_version')").Scan(&tables); err != nil {
 			t.Fatal(err)
 		}
 		if !commit && (version != 0 || application != 0 || tables != 0) {

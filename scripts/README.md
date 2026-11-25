@@ -59,7 +59,7 @@ The invoking user needs access to `/dev/kvm`, namespaces/mappings, e2fsprogs and
 
 ### Haven daemon and VM lifecycle
 
-`just runtime-e2e` takes `VM_MATERIALS_DIR`, a bootable `RUNTIME_OCI_LAYOUT` and `RUNTIME_ARTIFACTS_DIR` (default `build/runtime`). Supply `SANDBOX_RUNTIME_IO_MAX` with the verified block-device budget. This runner also needs usable KVM/TUN and network tools, bindfs, `/dev/fuse`, subordinate UID/GID mappings, delegated cgroup controllers, procps, tar and gzip. It resolves PATH before masking `/run`, starts one Haven, imports through the management UDS, compares management and business store IDs, kills and restarts the daemon, and checks the live VMM and guest state.
+`just runtime-e2e` takes `VM_MATERIALS_DIR`, a bootable `RUNTIME_OCI_LAYOUT` and `RUNTIME_ARTIFACTS_DIR` (default `build/runtime`). Supply `SANDBOX_RUNTIME_IO_MAX` with the verified block-device budget. This runner also needs usable KVM/TUN and network tools, bindfs, `/dev/fuse`, subordinate UID/GID mappings, delegated cgroup controllers, procps, tar and gzip. It resolves PATH before masking `/run`, starts one Haven, imports through the management UDS, checks node status through both protocols, kills and restarts the daemon, and checks the live VMM and guest state.
 
 ### Caller-provisioned private deployment
 

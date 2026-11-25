@@ -8,14 +8,12 @@ import (
 	"time"
 
 	"github.com/woxQAQ/haven/gc/internal/dbgen"
-	"github.com/woxQAQ/haven/loom"
 	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/store"
 	"github.com/woxQAQ/haven/types"
 )
 
 type input struct {
-	StoreID         string          `json:"store_id"`
 	RequestTenantID string          `json:"request_tenant_id"`
 	Options         types.GCOptions `json:"options"`
 	Deadline        time.Time       `json:"deadline"`
@@ -35,7 +33,7 @@ type Step struct {
 	State       progress
 }
 
-func Load(ctx context.Context, database store.WorkflowDatabase, id string) (Step, error) {
+func Load(ctx context.Context, database store.TransactionalDB, id string) (Step, error) {
 	return store.WithReadTx(ctx, database, func(tx *sql.Tx) (Step, error) {
 		return readStep(ctx, tx, id)
 	})
@@ -104,7 +102,7 @@ func readStep(ctx context.Context, database *sql.Tx, id string) (Step, error) {
 	if !operation.IsTerminal(step.Status) && len(rows) != step.State.Next {
 		return step, fmt.Errorf("GC cursor differs from its durable outcomes")
 	}
-	if action != "gc" || candidate != step.Input.StoreID || !loom.ValidResourceID(candidate, "store-") || expected != "" || step.State.Next < 0 || step.State.Next > len(step.Input.Report.Candidates) {
+	if action != "gc" || candidate != "" || step.Input.Report.OperationID != id || expected != "" || step.State.Next < 0 || step.State.Next > len(step.Input.Report.Candidates) {
 		return step, fmt.Errorf("GC durable progress identity changed")
 	}
 	return step, nil

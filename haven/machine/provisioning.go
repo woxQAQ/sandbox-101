@@ -13,7 +13,7 @@ import (
 // Provisioning advances physical generations and completes their sandbox handoff
 // within the same VM lifecycle scope.
 type Provisioning struct {
-	store            store.Workflow
+	store            store.Handle
 	ctx              context.Context
 	storeWriteMu     execution.Guard
 	vmLifecycleLocks *execution.KeyedLocks[string]
@@ -39,12 +39,7 @@ type ProvisioningDependencies struct {
 
 func NewProvisioning(state *store.State, dependencies ProvisioningDependencies, fault func(string) error) *Provisioning {
 	return &Provisioning{
-		store: store.Workflow{
-			Database:       state.Database(),
-			Directory:      state.Directory(),
-			ManualRecovery: state.ManualRecovery(),
-			Checkpoint:     state.Checkpoint,
-		},
+		store:            state.Handle(),
 		ctx:              dependencies.Context,
 		storeWriteMu:     dependencies.VMGuards.StoreWriteMu,
 		vmLifecycleLocks: dependencies.VMGuards.LifecycleLocks,

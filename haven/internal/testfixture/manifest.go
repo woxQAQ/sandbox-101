@@ -10,7 +10,7 @@ import (
 )
 
 // PublishManifest installs a fixture's sealed manifest using the same catalog transaction as the importer.
-func PublishManifest(t *testing.T, db store.WorkflowDatabase, manifest host.ImageManifest) {
+func PublishManifest(t *testing.T, db store.TransactionalDB, manifest host.ImageManifest) {
 	t.Helper()
 	ctx := context.Background()
 	tx, err := db.BeginTx(ctx, nil)

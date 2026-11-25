@@ -27,7 +27,7 @@ type Dependencies struct {
 	Lifecycle    *sandbox.Lifecycle
 	Supply       *supply.Supply
 	Dataplane    *dataplane.Plane
-	Provisioning *sandbox.ResourceCoordinator
+	Provisioning *sandbox.Provisioner
 }
 
 // Coordinator resumes unfinished workflows and runs periodic recovery, lease
@@ -42,7 +42,7 @@ type Coordinator struct {
 	lifecycle      *sandbox.Lifecycle
 	supply         *supply.Supply
 	plane          *dataplane.Plane
-	provisioning   *sandbox.ResourceCoordinator
+	provisioning   *sandbox.Provisioner
 }
 
 func New(state *store.State, dependencies Dependencies, routes []ResumeWorkflow) *Coordinator {

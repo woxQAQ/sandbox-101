@@ -24,7 +24,7 @@ type DirectBackend interface {
 // effect caller retains its existing lifecycle/configuration guard; recovery
 // acquires the same configuration guard as the original application runner.
 type DirectPolicies struct {
-	store              store.Workflow
+	store              store.Handle
 	storeWriteMu       execution.Guard
 	sandboxConfigLocks *execution.KeyedLocks[string]
 	proofs             ResourceProofs
@@ -41,12 +41,7 @@ type DirectPoliciesDependencies struct {
 
 func NewDirectPolicies(state *store.State, dependencies DirectPoliciesDependencies, fault func(string) error) *DirectPolicies {
 	return &DirectPolicies{
-		store: store.Workflow{
-			Database:       state.Database(),
-			Directory:      state.Directory(),
-			ManualRecovery: state.ManualRecovery(),
-			Checkpoint:     state.Checkpoint,
-		},
+		store:              state.Handle(),
 		storeWriteMu:       dependencies.StoreWriteMu,
 		sandboxConfigLocks: dependencies.SandboxConfigLocks,
 		proofs:             dependencies.Proofs,

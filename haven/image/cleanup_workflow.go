@@ -131,7 +131,7 @@ func (i *Images) saveImageCleanup(step *imageCleanupStep, state imageCleanupStat
 	}
 	step.State = state
 	step.Status = "running"
-	return i.checkpoint()
+	return nil
 }
 
 func (i *Images) verifyImageCleanupReceipts(step imageCleanupStep) error {
@@ -363,8 +363,5 @@ func (i *Images) completeImageCleanup(step imageCleanupStep) error {
 	if err = i.fault("image_cleanup_completion_before_commit"); err != nil {
 		return err
 	}
-	if err = tx.Commit(); err != nil {
-		return err
-	}
-	return i.checkpoint()
+	return tx.Commit()
 }

@@ -62,7 +62,7 @@ snapshot 的 D+M 费用与 catalog/路径是不同事实。显式 snapshot delet
 
 ## Reference-aware garbage collection
 
-节点 GC 通过 `havenctl admin gc --key KEY` 进入同一 Haven。`--dry-run` 只读 inventory，不改变 epoch、fence、费用或删除 journal；`--gc-batch`、`--gc-budget` 限定一次处理预算。background maintenance 使用同一资格检查。
+节点 GC 通过 `havenctl admin gc --key KEY` 进入同一 Haven。`--dry-run` 只读 inventory，不改变 fence、费用或删除 journal；`--gc-batch`、`--gc-budget` 限定一次处理预算。background maintenance 使用同一资格检查。
 
 根包括 published image/snapshot、current VM、generation/backing、live/在途使用、未解决 step、source lease、pool 与独立 cleanup。规范化引用与原 step 关系必须完整。损坏/未知根保守阻断；未知目录与 cache child 只报告，不因名称、年龄、内容 hash 而接管。
 
@@ -78,11 +78,11 @@ direct desired policy、configuration generation 与原实例退休责任保存�
 
 ## Backup and explicit recovery
 
-停服后的 `haven --mode backup` 取得同一 writer lock，统一保存完整 `haven.db`、node key、HEAD 和 checksummed receipt。业务和节点管理事实位于同一点，不再协调两份元数据备份。资源字节须独立协调保存。
+停服后的 `haven --mode backup` 取得同一 writer lock，统一保存完整 `haven.db`、node key 和 checksummed receipt。业务和节点管理事实位于同一点，不再协调两份元数据备份。资源字节须独立协调保存。
 
 restore 到新私有目标，保留完整原现场，正常 startup 在 review 前拒绝。显式 review 仅允许元数据诊断；pending replay、数据面和 GC 仍阻断，不从 acknowledgment 补造 witness。具体命令及限制见 [离线备份和恢复](haven-control.md#统一离线备份与恢复)。
 
-writer lock、schema/identity、不可变 request/terminal/publication、完整证明和 HEAD 都在 writable connection/worker 前验证。必要 WAL/SHM 只在持锁下复制到私有 probe 解释；失败不修改原 state。HEAD 不能检测 DB 与全部本地历史一起回退。
+writer lock、schema/identity、不可变 request/terminal/publication和完整证明 都在 writable connection/worker 前验证。必要 WAL/SHM 只在持锁下复制到私有 probe 解释；失败不修改原 state。
 
 ## Runtime 与验证范围
 

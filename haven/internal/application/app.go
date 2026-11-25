@@ -91,7 +91,7 @@ type App struct {
 	VMReclamation    *machine.VMReclamation
 	SupplyCleanup    *supply.SupplyCleanup
 	GC               *gc.Collector
-	Provisioning     *sandbox.ResourceCoordinator
+	Provisioning     *sandbox.Provisioner
 	Supply           *supply.Supply
 	Lifecycle        *sandbox.Lifecycle
 	Sandboxes        *sandbox.Sandboxes
@@ -166,14 +166,14 @@ func Open(opts Options) (*App, error) {
 	sandboxLifecycleLocks := new(execution.KeyedLocks[string])
 	templateSupplyLocks := new(execution.KeyedLocks[string])
 	tenantIdempotencyLocks := new(operation.IdempotencyLocks)
-	nodeIdempotencyLocks := new(operation.IdempotencyLocks)
+	nodeIdempotencyLocks := new(execution.KeyedLocks[string])
 	admissionGate := execution.NewAdmissionGate(registrationMu, lifetime, state.ManualRecovery())
 	snapshotProofs := machine.NewSnapshotProofs(state.Directory(), opts.Backend)
 	resourceProofs := machine.NewResourceProofs(snapshotProofs, sandbox.ActivationProofs{})
 	authentication := authorization.NewAuthentication(opts.AdminToken, authorization.New(state.Database()), sandbox.NewCapabilityLookup(state.Database()), state.Sign)
-	operations := operation.NewMonitor(state.Database(), workers, state.Identity().Identity)
+	operations := operation.NewMonitor(state.Database(), workers)
 	registry := ephemeral.New()
-	commandIdentity := operation.NewCommandIdentity(lifetime.Context(), operation.New(state.Database()), operations, registry, state.Sign)
+	commandIdentity := operation.NewCommandIdentity(operation.New(state.Database()), operations, registry, state.Sign)
 	service := &App{
 		Authentication:   authentication,
 		Availability:     execution.NewAvailability(registrationMu),
@@ -188,7 +188,6 @@ func Open(opts Options) (*App, error) {
 			StoreWriteMu:   storeWriteMu,
 			Lifetime:       lifetime,
 			ManualRecovery: state.ManualRecovery(),
-			Checkpoint:     state.Checkpoint,
 		}),
 		StoreWriteMu: storeWriteMu,
 		Ephemeral:    registry,
@@ -202,7 +201,7 @@ func Open(opts Options) (*App, error) {
 		StoreWriteMu:         storeWriteMu,
 		ImageArtifactsMu:     imageArtifactsMu,
 		NodeIdempotencyLocks: nodeIdempotencyLocks,
-		Gate:                 admissionGate,
+		AdmissionGate:        admissionGate,
 		Workers:              workers,
 	}, image.ImageOptions{
 		SafetyBytes: opts.SafetyBytes,
@@ -216,11 +215,11 @@ func Open(opts Options) (*App, error) {
 		Usage:        supply.ResourceUsage{},
 	}, opts.Fault)
 	service.CaptureCleanup = machine.NewCaptureCleanup(state, machine.CaptureCleanupDependencies{
-		Gate:      admissionGate,
-		VMGuards:  vmGuards,
-		Workers:   workers,
-		Inspector: opts.Backend,
-		Ownership: sandbox.OwnershipProofs{},
+		AdmissionGate: admissionGate,
+		VMGuards:      vmGuards,
+		Workers:       workers,
+		Inspector:     opts.Backend,
+		Ownership:     sandbox.OwnershipProofs{},
 	}, opts.Fault)
 	service.CaptureDiscard = machine.NewCaptureDiscard(state, machine.CaptureDiscardDependencies{
 		VMGuards:  vmGuards,
@@ -270,7 +269,7 @@ func Open(opts Options) (*App, error) {
 		StoreWriteMu:         storeWriteMu,
 		TemplateSupplyLocks:  templateSupplyLocks,
 		NodeIdempotencyLocks: nodeIdempotencyLocks,
-		Gate:                 admissionGate,
+		AdmissionGate:        admissionGate,
 		Workers:              workers,
 		Proofs:               resourceProofs,
 		Stops:                service.Stops,
@@ -282,7 +281,7 @@ func Open(opts Options) (*App, error) {
 		StoreWriteMu:         storeWriteMu,
 		ImageArtifactsMu:     imageArtifactsMu,
 		NodeIdempotencyLocks: nodeIdempotencyLocks,
-		Gate:                 admissionGate,
+		AdmissionGate:        admissionGate,
 		Workers:              workers,
 		Proofs:               snapshotProofs,
 		OperationMonitor:     service.OperationMonitor,
@@ -324,10 +323,10 @@ func Open(opts Options) (*App, error) {
 		Epoch:   registry.Epoch(),
 		Fault:   opts.Fault,
 	})
-	service.Provisioning = sandbox.NewResourceCoordinator(state, sandbox.ProvisionDependencies{
+	service.Provisioning = sandbox.NewProvisioner(state, sandbox.ProvisionDependencies{
 		VMGuards:       vmGuards,
 		Lifetime:       lifetime,
-		Gate:           admissionGate,
+		AdmissionGate:  admissionGate,
 		Workers:        workers,
 		Registry:       service.Ephemeral,
 		Proofs:         resourceProofs,
@@ -350,7 +349,7 @@ func Open(opts Options) (*App, error) {
 		VMGuards:               vmGuards,
 		TemplateSupplyLocks:    templateSupplyLocks,
 		TenantIdempotencyLocks: tenantIdempotencyLocks,
-		Gate:                   admissionGate,
+		AdmissionGate:          admissionGate,
 		Workers:                workers,
 		Proofs:                 resourceProofs,
 		Committer:              committer,
@@ -372,7 +371,7 @@ func Open(opts Options) (*App, error) {
 		StoreWriteMu:          storeWriteMu,
 		SandboxLifecycleLocks: sandboxLifecycleLocks,
 		SandboxConfigLocks:    sandboxConfigLocks,
-		Gate:                  admissionGate,
+		AdmissionGate:         admissionGate,
 		Workers:               workers,
 		Registry:              registry,
 		Proofs:                resourceProofs,
@@ -388,7 +387,7 @@ func Open(opts Options) (*App, error) {
 		TenantIdempotencyLocks: tenantIdempotencyLocks,
 		SandboxLifecycleLocks:  sandboxLifecycleLocks,
 		SandboxConfigLocks:     sandboxConfigLocks,
-		Gate:                   admissionGate,
+		AdmissionGate:          admissionGate,
 		Workers:                workers,
 		Registry:               registry,
 		Proofs:                 resourceProofs,
@@ -435,7 +434,7 @@ func Open(opts Options) (*App, error) {
 	service.Forks = sandbox.NewForks(state, sandbox.ForkDependencies{
 		StoreWriteMu:           storeWriteMu,
 		TenantIdempotencyLocks: tenantIdempotencyLocks,
-		Gate:                   admissionGate,
+		AdmissionGate:          admissionGate,
 		Workers:                workers,
 		Registry:               registry,
 		Proofs:                 snapshotProofs,

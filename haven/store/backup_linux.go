@@ -5,7 +5,6 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -20,12 +19,12 @@ import (
 	"github.com/woxQAQ/haven/loom"
 )
 
+const backupFormat = 3
+
 type BackupPoint struct {
 	Format    int               `json:"format"`
 	ID        string            `json:"id"`
 	CreatedAt time.Time         `json:"created_at"`
-	Store     Identity          `json:"store"`
-	Epoch     int64             `json:"epoch"`
 	Files     map[string]string `json:"files"`
 }
 type recoveryReview struct {
@@ -38,8 +37,6 @@ type recoveryReview struct {
 var backupComponents = []string{
 	"haven.db",
 	"node.key",
-	"store.json",
-	"HEAD.json",
 }
 
 // BackupState takes the normal exclusive writer lock after the daemon exits.
@@ -59,10 +56,9 @@ func (state *State) backup(ctx context.Context, destination string) (BackupPoint
 		return BackupPoint{}, err
 	}
 	point := BackupPoint{
-		Format:    1,
+		Format:    backupFormat,
 		ID:        "backup-" + hex.EncodeToString(random[:]),
 		CreatedAt: time.Now().UTC(),
-		Store:     state.identity,
 		Files:     map[string]string{},
 	}
 	if err := os.Mkdir(destination, 0o700); err != nil {
@@ -81,33 +77,12 @@ func (state *State) backup(ctx context.Context, destination string) (BackupPoint
 	}
 	copyDB.SetMaxOpenConns(1)
 	err = state.validate(copyDB)
-	if err == nil {
-		point.Epoch, err = readEpoch(ctx, copyDB)
-	}
 	err = errors.Join(err, copyDB.Close())
 	if err != nil {
 		return point, err
 	}
-	identityJSON, err := json.Marshal(state.identity)
-	if err != nil {
+	if err = loom.AtomicWrite(filepath.Join(destination, "node.key"), state.key, 0o600); err != nil {
 		return point, err
-	}
-	headJSON, err := json.Marshal(storeHead{
-		Format:   storeFormat,
-		Identity: state.identity.Identity,
-		Epoch:    point.Epoch,
-	})
-	if err != nil {
-		return point, err
-	}
-	for name, payload := range map[string][]byte{
-		"node.key":   state.key,
-		"store.json": identityJSON,
-		"HEAD.json":  headJSON,
-	} {
-		if err = loom.AtomicWrite(filepath.Join(destination, name), payload, 0o600); err != nil {
-			return point, err
-		}
 	}
 	for _, name := range backupComponents {
 		point.Files[name], err = loom.DigestFileContext(ctx, filepath.Join(destination, name))
@@ -170,7 +145,7 @@ func readBackup(ctx context.Context, source string, validation Validation) (Back
 	if err = loom.ReadJSON(filepath.Join(source, "backup.json"), &point); err != nil {
 		return point, err
 	}
-	if point.Format != 1 || !loom.ValidResourceID(point.ID, "backup-") || point.Store.Format != storeFormat || point.Store.Version != storeVersion || point.Epoch < 0 || len(point.Files) != len(backupComponents) {
+	if point.Format != backupFormat || !loom.ValidResourceID(point.ID, "backup-") || len(point.Files) != len(backupComponents) {
 		return point, fmt.Errorf("%w: unsupported metadata backup", errs.ErrIncompatible)
 	}
 	for _, name := range backupComponents {
@@ -185,21 +160,16 @@ func readBackup(ctx context.Context, source string, validation Validation) (Back
 			return point, fmt.Errorf("%w: backup component checksum mismatch", errs.ErrIncompatible)
 		}
 	}
-	var identity Identity
-	if err = loom.ReadJSON(filepath.Join(source, "store.json"), &identity); err != nil {
-		return point, err
-	}
 	key, err := os.ReadFile(filepath.Join(source, "node.key"))
 	if err != nil {
 		return point, err
 	}
-	if identity != point.Store || len(key) != 32 || keyHash(key) != identity.NodeKeySHA256 {
-		return point, fmt.Errorf("%w: backup DB/node-key identity mismatch", errs.ErrIncompatible)
+	if len(key) != 32 {
+		return point, fmt.Errorf("%w: invalid backup node key length", errs.ErrIncompatible)
 	}
 	state := &State{
 		validation: validation,
 		directory:  source,
-		identity:   identity,
 		key:        key,
 	}
 	database, err := sql.Open("sqlite", storeDSN(filepath.Join(source, "haven.db"), "ro", true))
@@ -208,16 +178,6 @@ func readBackup(ctx context.Context, source string, validation Validation) (Back
 	}
 	database.SetMaxOpenConns(1)
 	err = state.validate(database)
-	if err == nil {
-		err = state.validateHead(database)
-	}
-	var epoch int64
-	if err == nil {
-		epoch, err = readEpoch(ctx, database)
-		if err == nil && epoch != point.Epoch {
-			err = fmt.Errorf("backup epoch differs from recorded SQLite point")
-		}
-	}
 	return point, errors.Join(err, database.Close())
 }
 
@@ -279,7 +239,7 @@ func AcknowledgeRecovery(ctx context.Context, directory, note string) error {
 	if err = loom.ReadJSON(filepath.Join(directory, "RECOVERY_REQUIRED"), &point); err != nil {
 		return err
 	}
-	if point.Format != 1 || point.Store.Format != storeFormat || point.Store.Version != storeVersion {
+	if point.Format != backupFormat || !loom.ValidResourceID(point.ID, "backup-") || len(point.Files) != len(backupComponents) {
 		return fmt.Errorf("%w: unsupported recovery review", errs.ErrIncompatible)
 	}
 	for _, name := range backupComponents {

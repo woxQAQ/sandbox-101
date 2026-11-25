@@ -89,7 +89,7 @@ func TestStoreProofRejectionPrecedesWritableConnection(t *testing.T) {
 			called := false
 			reject := func(ctx context.Context, db *sql.DB) error {
 				called = true
-				if _, err := db.ExecContext(ctx, "UPDATE store_metadata SET epoch=epoch+1 WHERE singleton=1"); err == nil {
+				if _, err := db.ExecContext(ctx, "UPDATE node_key_fingerprint SET node_key_sha256=node_key_sha256 WHERE singleton=1"); err == nil {
 					t.Fatal("startup proof validator received a writable database")
 				}
 				return denied

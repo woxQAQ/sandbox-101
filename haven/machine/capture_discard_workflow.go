@@ -140,9 +140,6 @@ func (cd *CaptureDiscard) captureDiscardReceipts(step *CaptureDiscardStep) ([]lo
 	}
 	step.Phase = "deleting"
 	step.Status = "running"
-	if err = cd.store.Checkpoint(); err != nil {
-		return nil, err
-	}
 	return intents, cd.fault("capture_discard_receipts")
 }
 
@@ -243,9 +240,6 @@ func (cd *CaptureDiscard) markCaptureDiscardRemoved(step *CaptureDiscardStep) er
 		return err
 	}
 	step.Phase = "files_removed"
-	if err = cd.store.Checkpoint(); err != nil {
-		return err
-	}
 	return cd.fault("capture_discard_files_removed")
 }
 
@@ -368,9 +362,6 @@ func (cd *CaptureDiscard) completeCaptureDiscard(step CaptureDiscardStep) error 
 		return err
 	}
 	if err = tx.Commit(); err != nil {
-		return err
-	}
-	if err = cd.store.Checkpoint(); err != nil {
 		return err
 	}
 	return cd.fault("capture_discard_completed")

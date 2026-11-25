@@ -48,16 +48,14 @@ func (r *Repository) ReplaceLiveResult(ctx context.Context, id string, result Re
 // CommandIdentity binds credential-bearing retries to the original authenticated
 // role and accepted operation. Complete secrets remain only in the shared registry.
 type CommandIdentity struct {
-	ctx              context.Context
 	repository       *Repository
 	operationMonitor *Monitor
 	registry         *ephemeral.Registry
 	sign             func(...string) string
 }
 
-func NewCommandIdentity(ctx context.Context, repository *Repository, operations *Monitor, registry *ephemeral.Registry, sign func(...string) string) *CommandIdentity {
+func NewCommandIdentity(repository *Repository, operations *Monitor, registry *ephemeral.Registry, sign func(...string) string) *CommandIdentity {
 	return &CommandIdentity{
-		ctx:              ctx,
 		repository:       repository,
 		operationMonitor: operations,
 		registry:         registry,
@@ -106,15 +104,16 @@ func (ci *CommandIdentity) MatchExisting(ctx context.Context, principal authoriz
 	if err != nil {
 		return accepted, true, err
 	}
-	return accepted, true, ci.MatchCredentials(id, mac)
+	return accepted, true, ci.repository.MatchCommandMAC(ctx, id, mac)
 }
 
-func (ci *CommandIdentity) MatchCredentials(operationID, mac string) error {
-	expected, err := ci.repository.CommandMAC(ci.ctx, operationID)
+// MatchCommandMAC verifies the original principal and unsanitized command in the repository scope.
+func (r *Repository) MatchCommandMAC(ctx context.Context, operationID, mac string) error {
+	storedMAC, err := r.CommandMAC(ctx, operationID)
 	if err != nil {
 		return err
 	}
-	if !hmac.Equal([]byte(expected), []byte(mac)) {
+	if !hmac.Equal([]byte(storedMAC), []byte(mac)) {
 		return fmt.Errorf("%w: idempotency key has different parameters", errs.ErrConflict)
 	}
 	return nil

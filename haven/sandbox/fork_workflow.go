@@ -149,7 +149,7 @@ func (f *Forks) captureForkSource(step *ForkStep, childOp machine.ChildOperation
 		return err
 	}
 	step.State, step.Status = state, "running"
-	return f.store.Checkpoint()
+	return nil
 }
 
 func (f *Forks) allocateFork(step *ForkStep) error {
@@ -173,7 +173,7 @@ func (f *Forks) allocateFork(step *ForkStep) error {
 	}
 	f.storeWriteMu.Lock()
 	defer f.storeWriteMu.Unlock()
-	if err = f.gate.Check(); err != nil {
+	if err = f.admissionGate.Check(); err != nil {
 		return err
 	}
 	tx, err := f.store.Database.BeginTx(f.ctx, nil)
@@ -208,7 +208,7 @@ func (f *Forks) allocateFork(step *ForkStep) error {
 		command := step.Input.Command
 		command.Action, command.SandboxID, command.CheckpointID, command.Count = "fork_branch", target.ID, "", 0
 		operationRequest := machine.NewProvisionOperationRequest(request, &command)
-		child, err := f.provisioning.AdmitIn(f.ctx, tx, ProvisionAdmission{
+		child, err := f.provisioning.admitInTx(f.ctx, tx, ProvisionAdmission{
 			Request: supply.ProvisionRequest{
 				TenantID:         request.TenantID,
 				Key:              request.Key,
@@ -244,9 +244,6 @@ func (f *Forks) allocateFork(step *ForkStep) error {
 	}
 	step.State, step.Status = state, "running"
 	f.forkSecrets(*step)
-	if err = f.store.Checkpoint(); err != nil {
-		return err
-	}
 	return f.fault("fork_allocated")
 }
 
@@ -378,7 +375,7 @@ func (f *Forks) completeFork(step ForkStep) error {
 	f.registry.DropOperationSecrets(append([]string{
 		step.OperationID,
 	}, step.State.Children...)...)
-	return f.store.Checkpoint()
+	return nil
 }
 
 type forkCleanupAdmission struct {

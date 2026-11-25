@@ -57,14 +57,14 @@ func (cd *CaptureDiscard) AdmitForParent(ctx context.Context, request CaptureDis
 	defer func() {
 		_ = tx.Rollback()
 	}()
-	if cached, found, err := operation.NewInTx(tx).LookupForReplay(ctx, operation.Scope{
+	if existing, found, err := operation.NewInTx(tx).FindByIdempotencyKey(ctx, operation.Scope{
 		Kind: "tenant",
 		ID:   request.TenantID,
 	}, request.Key, frozen); found || err != nil {
-		if found && err == nil && !operation.IsTerminal(cached.Status) {
-			cd.dispatch(cached.ID)
+		if found && err == nil && !operation.IsTerminal(existing.Status) {
+			cd.dispatch(existing.ID)
 		}
-		return cached, err
+		return existing, err
 	}
 	source, err := LoadCaptureInTx(ctx, tx, request.FailedOperationID)
 	if err != nil {
@@ -184,9 +184,6 @@ func (cd *CaptureDiscard) AdmitForParent(ctx context.Context, request CaptureDis
 	}
 	if err = tx.Commit(); err != nil {
 		return empty, err
-	}
-	if err = cd.store.Checkpoint(); err != nil {
-		return accepted, err
 	}
 	if err = cd.fault("capture_discard_admitted"); err != nil {
 		return accepted, err

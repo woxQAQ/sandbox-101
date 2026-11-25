@@ -6,9 +6,9 @@ sandbox 拥有 claim/configuration、activation、生命周期、checkpoint bind
 
 ## 证明与原子交接
 
-LifecycleAdmission 在资源调用者事务中核验当前 sandbox/settings/fence 与冻结父意图，写入 parent、credential、step、fence、source lease、上层责任和 child link。它不提交、不 checkpoint、不派发效果，也不另取 workflow lock。release/stop/capture-discard 的 history reader 仍检查原 lifecycle、hash、source、child link 和 fence；当前状态不能替代缺失历史。
+LifecycleAdmission 在资源调用者事务中核验当前 sandbox/settings/fence 与冻结父意图，写入 parent、credential、step、fence、source lease、上层责任和 child link。它不提交、不派发效果，也不另取 workflow lock。release/stop/capture-discard 的 history reader 仍检查原 lifecycle、hash、source、child link 和 fence；当前状态不能替代缺失历史。
 
-VMReclamationParticipant 和 ProvisionTxParticipant 是显式写参与者，使用调用方原事务更新 sandbox body、activation 或 slot。ResourceCoordinator 把 activation 交给 `machine.Provisioning.Resume`，由同一个 VM 生命周期覆盖资源步骤重读、物理推进和激活。独立激活由 Activations 进入来源 VM 的生命周期，并核对当前激活的来源与所持 VM 一致。admission、commit、secret 登记、checkpoint、fault 与 dispatch 仍按原次序发生。
+VMReclamationParticipant 和 ProvisionTxParticipant 是显式写参与者，使用调用方原事务更新 sandbox body、activation 或 slot。Provisioner 把 activation 交给 `machine.Provisioning.Resume`，由同一个 VM 生命周期覆盖资源步骤重读、物理推进和激活。独立激活由 Activations 进入来源 VM 的生命周期，并核对当前激活的来源与所持 VM 一致。admission、commit、secret 登记、fault 与 dispatch 仍按原次序发生。
 
 ## 生命周期
 
@@ -28,4 +28,4 @@ operation.CommandIdentity 负责原角色 MAC、幂等凭据匹配及 accepted o
 
 ## 持久访问
 
-用例直接消费本包私有 dbgen。LoadSandbox/LoadSettings/LoadOwnedCheckpoint 保留原解码和身份检查；CapabilityLookup 只实现授权的历史/活动 capability 查找。RenewActivityLease 在数据面的连续 configuration guard 内比较原 settings bytes 更新 deadline，checkpoint 仍由调用方执行。业务 step、cleanup 的 SQL 谓词、SET 列、RequireOne 与原事务顺序保持。验证见 [027 证据](../../plans/evidence/027-capability-map.md)。
+用例直接消费本包私有 dbgen。LoadSandbox/LoadSettings/LoadOwnedCheckpoint 保留原解码和身份检查；CapabilityLookup 只实现授权的历史/活动 capability 查找。RenewActivityLease 在数据面的连续 configuration guard 内比较原 settings bytes 更新 deadline 并提交续租事务。业务 step、cleanup 的 SQL 谓词、SET 列、RequireOne 与原事务顺序保持。验证见 [027 证据](../../plans/evidence/027-capability-map.md)。

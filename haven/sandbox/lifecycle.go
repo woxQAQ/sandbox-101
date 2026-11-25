@@ -37,7 +37,7 @@ type LifecycleDependencies struct {
 	TenantIdempotencyLocks *operation.IdempotencyLocks
 	SandboxConfigLocks     *execution.KeyedLocks[string]
 	SandboxLifecycleLocks  *execution.KeyedLocks[string]
-	Gate                   execution.AdmissionGate
+	AdmissionGate          execution.AdmissionGate
 	Workers                *execution.Workers
 	Registry               *ephemeral.Registry
 	Proofs                 machine.ResourceProofs
@@ -46,7 +46,7 @@ type LifecycleDependencies struct {
 	AdmissionPolicy        *AdmissionPolicy
 	Activations            *Activations
 	WarmClaims             *WarmClaims
-	Provisioning           *ResourceCoordinator
+	Provisioning           *Provisioner
 	Captures               *machine.Captures
 	Stops                  *machine.Stops
 	VMReclamation          *machine.VMReclamation
@@ -58,12 +58,12 @@ type LifecycleDependencies struct {
 
 // Lifecycle owns sandbox pause/resume, rollback, release and checkpoint custody.
 // Child effects keep their original services and guards; publication joins the
-// original parent transaction before the same store checkpoint boundary.
+// original parent transaction.
 type Lifecycle struct {
-	store                  store.Workflow
+	store                  store.Handle
 	ctx                    context.Context
 	storeWriteMu           execution.Guard
-	gate                   execution.AdmissionGate
+	admissionGate          execution.AdmissionGate
 	tenantIdempotencyLocks *operation.IdempotencyLocks
 	sandboxConfigLocks     *execution.KeyedLocks[string]
 	sandboxLifecycleLocks  *execution.KeyedLocks[string]
@@ -75,7 +75,7 @@ type Lifecycle struct {
 	admissionPolicy        *AdmissionPolicy
 	activations            *Activations
 	warmClaims             *WarmClaims
-	provisioning           *ResourceCoordinator
+	provisioning           *Provisioner
 	captures               *machine.Captures
 	stops                  *machine.Stops
 	vmReclamation          *machine.VMReclamation
@@ -89,15 +89,10 @@ type Lifecycle struct {
 
 func NewLifecycle(state *store.State, dependencies LifecycleDependencies, options LifecycleOptions) *Lifecycle {
 	return &Lifecycle{
-		store: store.Workflow{
-			Database:       state.Database(),
-			Directory:      state.Directory(),
-			ManualRecovery: state.ManualRecovery(),
-			Checkpoint:     state.Checkpoint,
-		},
+		store:                  state.Handle(),
 		ctx:                    dependencies.Workers.Context(),
 		storeWriteMu:           dependencies.StoreWriteMu,
-		gate:                   dependencies.Gate,
+		admissionGate:          dependencies.AdmissionGate,
 		tenantIdempotencyLocks: dependencies.TenantIdempotencyLocks,
 		sandboxConfigLocks:     dependencies.SandboxConfigLocks,
 		sandboxLifecycleLocks:  dependencies.SandboxLifecycleLocks,

@@ -22,14 +22,12 @@ type Tenants struct {
 	storeWriteMu   sync.Locker
 	lifetime       ClosingReader
 	manualRecovery bool
-	checkpoint     func() error
 }
 
 type TenantDependencies struct {
 	StoreWriteMu   sync.Locker
 	Lifetime       ClosingReader
 	ManualRecovery bool
-	Checkpoint     func() error
 }
 
 func NewTenants(repository *Repository, dependencies TenantDependencies) *Tenants {
@@ -38,7 +36,6 @@ func NewTenants(repository *Repository, dependencies TenantDependencies) *Tenant
 		storeWriteMu:   dependencies.StoreWriteMu,
 		lifetime:       dependencies.Lifetime,
 		manualRecovery: dependencies.ManualRecovery,
-		checkpoint:     dependencies.Checkpoint,
 	}
 }
 
@@ -61,7 +58,5 @@ func (t *Tenants) PutTenant(ctx context.Context, principal Principal, tenant typ
 		return types.Tenant{}, err
 	}
 	tenant.Token = ""
-	// An error here follows a committed write. It is never an instruction to
-	// retry a transaction or restore the previous credential in memory.
-	return tenant, t.checkpoint()
+	return tenant, nil
 }

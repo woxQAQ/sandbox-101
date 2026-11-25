@@ -1,6 +1,6 @@
 # Haven 启动、协议与管理入口
 
-默认构建产物为 `bin/haven` 和 `bin/havenctl`。Haven 同时持有业务与资源控制事实，只有一份 `haven.db`、node key、HEAD 和 writer lock。Loom 执行明确指定的宿主效果，不打开控制数据库。
+默认构建产物为 `bin/haven` 和 `bin/havenctl`。Haven 同时持有业务与资源控制事实，只有一份 `haven.db`、node key 和 writer lock。Loom 执行明确指定的宿主效果，不打开控制数据库。
 
 旧 Go 控制模块、daemon 与 engine UDS facade 已删除；workspace、CI、VM runner 和部署示例使用单 Haven。业务 API 与配额契约见 [Sandbox API](sandbox-api.md)，代理契约见 [Egress](../haven/egress/README.md)。既有部署没有切换，旧 state 不自动迁移。业务接口称为 Sandbox API，提供模板、租约、分支和配额操作。宿主上的 VM 生命周期由 `runtime-e2e` 单独验证，旧双 daemon 的运行结果见[历史验证记录](verification-history.md)。
 
@@ -10,7 +10,7 @@ flowchart LR
     M[havenctl admin] --> U[私有管理 UDS adapter]
     A --> H[Haven 工作流与接纳]
     U --> H
-    H --> D[(唯一 SQLite / key / HEAD)]
+    H --> D[(唯一 SQLite / node key)]
     H --> L[Loom 显式宿主效果]
     L --> V[Cloud Hypervisor / Linux 资源]
     H --> G[System / Admin / Workload 协作]
@@ -49,7 +49,7 @@ JSON 类型位于 [types](../types/types.go)，错误 payload 为 `types.ApiErro
 | 路由 | 用途 |
 |---|---|
 | `GET/HEAD /healthz` | liveness |
-| `GET /v1/status` | root 查询同一 store identity、epoch 与 recovery 状态 |
+| `GET /v1/status` | root 查询恢复审查和 drain 状态 |
 | `POST /v1/tenants`、`POST /v1/node/drain` | root 管理 |
 | `GET /v1/sandboxes`、`/v1/templates`、`/v1/checkpoints` | 租户列表 |
 | `GET /v1/sandboxes/:id`、`GET /v1/operations/:id` | 对象或操作查询 |
@@ -84,7 +84,7 @@ havenctl --endpoint http://127.0.0.1:7777 --token-file /private/sandbox.token ex
 
 管理 socket 所在目录必须由 daemon UID 控制且不可被 group/other 写入，socket 为 `0600`。HTTP header 不能构造管理身份；server 的 `ConnContext` 使用 Linux `SO_PEERCRED`，只接纳同 daemon UID 或 root。已有 listener 可达或身份不明时拒绝替换；死 socket 的恢复和 Close 都检查原 inode，保留被替换的路径。
 
-[管理 adapter](../haven/api/management/http.go) 只提供 `GET /v1/status`、`POST /v1/manage`、`GET /v1/operations/:id`。请求类型见 [management DTO](../types/management.go)；操作属于稳定 store identity 的 node scope，不出现在 tenant operation scope。业务与管理的 status 可核对同一个 store ID/epoch。
+[管理 adapter](../haven/api/management/http.go) 只提供 `GET /v1/status`、`POST /v1/manage`、`GET /v1/operations/:id`。请求类型见 [management DTO](../types/management.go)；节点操作按当前数据库内的幂等键去重；租户操作按租户和幂等键去重。业务和管理端点均返回恢复审查和 drain 状态。
 
 `havenctl admin` 只依赖配置、DTO 和 UDS HTTP 客户端，不能依赖 Haven 控制实现、Loom 或 SQLite。支持 `status`、`operation ID`、`import`、`gc`、`supply-cleanup`、`image-cleanup`、`request`。除只读 GC 外必须显式提供稳定 key；`request` 使用 `--request-file FILE` 显式读取一个管理 intent，不读取 stdin。业务 `tenant`、`claim`、`template`、`change ID`、`fork-checkpoint ID` 也使用此 flag；文件必须是普通文件，严格 JSON 上限 1 MiB，拒绝未知字段和多个值。
 
@@ -96,11 +96,11 @@ havenctl admin import --socket /private/haven-run/management.sock --key import-0
 havenctl admin supply-cleanup --socket /private/haven-run/management.sock --key cleanup-001 --source-operation original_operation_id
 ```
 
-GC dry-run 不接纳 operation、不改变 epoch。import/cleanup/GC 的持久意图、冻结材料、删除证明和费用均仍由 Haven 工作流处理。`loom/unixsocket` 使用已打开父目录上的 descriptor path 执行 bind/dial，支持长物理 runtime 路径；绑定身份和 teardown 仍使用原 canonical path/inode，不将临时 descriptor path 当作持久归属。
+GC dry-run 仅读取库存。import/cleanup/GC 的持久意图、冻结材料、删除证明和费用均仍由 Haven 工作流处理。`loom/unixsocket` 使用已打开父目录上的 descriptor path 执行 bind/dial，支持长物理 runtime 路径；绑定身份和 teardown 仍使用原 canonical path/inode，不将临时 descriptor path 当作持久归属。
 
 ## 统一离线备份与恢复
 
-备份使用正常 writer lock，运行中的 Haven 会拒绝第二个 writer。备份目录只包含一个 SQLite snapshot、`node.key`、`store.json`、匹配的 `HEAD.json` 与 checksum receipt，不包含镜像数据、VM 磁盘或 RAM。
+备份使用正常 writer lock，运行中的 Haven 会拒绝第二个 writer。备份目录只包含一个 SQLite snapshot、`node.key` 与 checksum receipt，不包含镜像数据、VM 磁盘或 RAM。
 
 ```nu
 haven --state-dir /private/haven-state --mode backup --backup /private/new-metadata-backup
@@ -111,10 +111,10 @@ haven --state-dir /private/new-recovery-state --mode doctor
 
 restore 只写新目录，先建立 `RECOVERY_REQUIRED`。review 验证备份组件未变并记录人工说明；它只解除 metadata 打开 gate，不授予重放、接管、数据面或 GC 权限。`doctor` 在独占锁下核验 metadata，不创建 runtime 或启动工作流；它没有承诺只读文件系统打开或有界恢复扫描。017/020/021 仍暂停。
 
-Haven 发布前的 store schema 版本固定为 **0**，表结构直接维护在同一份 baseline SQL 中。空库在 writer lock 下原子写入 schema、application ID、store identity 和 Goose 的零号记录，随后执行 checkpoint/HEAD 协议。正常 reopen 先在只读阶段核验数据库与节点身份。详见 [store 契约](../haven/store/README.md)。
+Haven 发布前的 store schema 版本固定为 **0**，表结构直接维护在同一份 baseline SQL 中。空库在 writer lock 下原子写入 schema、application ID、node key 指纹和 Goose 的零号记录。初始化将 WAL 中的 schema 写入数据库后发布 `node.key`。重新打开时在只读阶段核对该文件与库内指纹。详见 [store 契约](../haven/store/README.md)。
 
 ## 验证范围
 
 `just integration` 显式使用 `integration` build tag 和刚构建的 Rust Unix fixture；缺少 fixture 环境是 FAIL。fixture 仅替代 VM/System/Admin 效果，并离线预置私有不可变输入镜像；不插入操作、成功结果、witness 或费用记录。所有接纳、终态、权限与资源责任使用真实 Haven/SQLite，Workload RPC 使用真实 Rust dispatcher。原四项 transport 断言保留，另测 HTTP 契约和长 runtime 路径。
 
-`just smoke` 只启动一个真实 Haven，验证业务与本机管理命令、配置优先级/更名拒绝、writer 排他、重启幂等、GC dry-run 的 epoch 和同一份离线 backup。它不启动 VM。当前源码的命令、结果与未运行项见 [计划 024](../plans/024-haven-loom-single-control-design.md)；[阶段 E 证据](../plans/evidence/024-stage-e-entrypoints.md) 只绑定 E 完成树。
+`just smoke` 只启动一个真实 Haven，验证业务与本机管理命令、配置优先级/更名拒绝、writer 排他、重启幂等、GC dry-run 和同一份离线 backup。它不启动 VM。当前源码的命令、结果与未运行项见 [计划 024](../plans/024-haven-loom-single-control-design.md)；[阶段 E 证据](../plans/evidence/024-stage-e-entrypoints.md) 只绑定 E 完成树。

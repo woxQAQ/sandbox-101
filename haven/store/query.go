@@ -31,7 +31,8 @@ func RequireOne(count int64, err error) error {
 	return nil
 }
 
-type WorkflowDatabase interface {
+// TransactionalDB supports domain queries and opens transactions shared by their participants.
+type TransactionalDB interface {
 	DBTX
 
 	// BeginTx opens a transaction with the requested isolation and access mode.
@@ -40,7 +41,7 @@ type WorkflowDatabase interface {
 
 // WithReadTx requests a new transaction with ReadOnly set and returns the result of read.
 // The callback leaves the transaction open for WithReadTx to roll back.
-func WithReadTx[T any](ctx context.Context, db WorkflowDatabase, read func(*sql.Tx) (T, error)) (T, error) {
+func WithReadTx[T any](ctx context.Context, db TransactionalDB, read func(*sql.Tx) (T, error)) (T, error) {
 	tx, err := db.BeginTx(ctx, &sql.TxOptions{
 		ReadOnly: true,
 	})
@@ -54,11 +55,17 @@ func WithReadTx[T any](ctx context.Context, db WorkflowDatabase, read func(*sql.
 	return read(tx)
 }
 
-// workflowPersistence borrows query, transaction and checkpoint capabilities
-// without exposing database close, key ownership or writer-lock release.
-type Workflow struct {
-	Database       WorkflowDatabase
+// Handle borrows the open store for domain services. State owns its lifetime.
+type Handle struct {
+	Database       TransactionalDB
 	Directory      string
 	ManualRecovery bool
-	Checkpoint     func() error
+}
+
+func (state *State) Handle() Handle {
+	return Handle{
+		Database:       state.Database(),
+		Directory:      state.Directory(),
+		ManualRecovery: state.ManualRecovery(),
+	}
 }

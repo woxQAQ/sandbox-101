@@ -308,10 +308,7 @@ func (l *Lifecycle) completeCheckpoint(step LifecycleStep, capture machine.Captu
 	}); err != nil {
 		return err
 	}
-	if err = tx.Commit(); err != nil {
-		return err
-	}
-	return l.store.Checkpoint()
+	return tx.Commit()
 }
 
 func (l *Lifecycle) completeReleaseLifecycle(step LifecycleStep) error {
@@ -400,7 +397,7 @@ func (l *Lifecycle) completeReleaseLifecycle(step LifecycleStep) error {
 		return err
 	}
 	l.registry.RetireCredentials(step.Input.Sandbox.ID, step.OperationID)
-	return l.store.Checkpoint()
+	return nil
 }
 
 func (l *Lifecycle) runLifecycle(step LifecycleStep) (runErr error) {
@@ -617,8 +614,5 @@ func (l *Lifecycle) failLifecycle(step LifecycleStep) error {
 	if err = l.committer.Complete(tx, outcomes...); err != nil {
 		return err
 	}
-	if err = tx.Commit(); err != nil {
-		return err
-	}
-	return l.store.Checkpoint()
+	return tx.Commit()
 }

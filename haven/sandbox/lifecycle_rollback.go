@@ -133,7 +133,7 @@ func (l *Lifecycle) admitPausedRollback(ctx context.Context, parent operation.St
 	var empty operation.State
 	l.storeWriteMu.Lock()
 	defer l.storeWriteMu.Unlock()
-	if err := l.gate.Check(); err != nil {
+	if err := l.admissionGate.Check(); err != nil {
 		return empty, err
 	}
 	tx, err := l.store.Database.BeginTx(ctx, nil)
@@ -258,7 +258,7 @@ func (l *Lifecycle) admitPausedRollback(ctx context.Context, parent operation.St
 		return empty, err
 	}
 	parent.Status = "succeeded"
-	return parent, l.store.Checkpoint()
+	return parent, nil
 }
 
 func (l *Lifecycle) runRollback(step LifecycleStep) error {

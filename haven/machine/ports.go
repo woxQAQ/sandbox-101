@@ -48,10 +48,10 @@ type ActivationProof struct {
 	ExpectedInstance  string
 }
 
-// ActivationProofReader validates the complete frozen activation before exposing
+// ActivationProofs validates the complete frozen activation before exposing
 // its resource linkage. The borrowed DBTX is not statically read-only: readers
-// must not write, commit, checkpoint, dispatch work, or capture a running App.
-type ActivationProofReader interface {
+// must not write, commit, dispatch work, or capture a running App.
+type ActivationProofs interface {
 	// ReadActivationProof loads the frozen activation and verifies its resource linkage.
 	ReadActivationProof(ctx context.Context, db store.DBTX, operationID string) (ActivationProof, error)
 }
@@ -79,7 +79,7 @@ type ProvisionOwnershipReader interface {
 	VerifyProvisionIntent(proofs ResourceProofs, ctx context.Context, tx *sql.Tx, step ResourceStep) (VMRecord, ownership.Sandbox, operation.Result, error)
 }
 
-// ProvisionParticipant joins physical progress without committing, checkpointing,
+// ProvisionParticipant joins physical progress without committing,
 // dispatching effects, or obtaining a workflow lock.
 type ProvisionParticipant interface {
 	// PublishInstance records the provisioned instance on its sandbox in the resource transaction.
@@ -153,8 +153,8 @@ type SandboxTermination struct {
 	TenantID    string
 }
 
-// VMReclamationParticipant joins the physical deletion transaction. It neither
-// commits nor checkpoints, dispatches effects, or obtains workflow locks.
+// VMReclamationParticipant joins the physical deletion transaction. It never
+// commits, dispatches effects, or obtains workflow locks.
 type VMReclamationParticipant interface {
 	// TerminateSandbox records termination under the tenant and operation predicates.
 	TerminateSandbox(ctx context.Context, tx *sql.Tx, termination SandboxTermination) error

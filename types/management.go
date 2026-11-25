@@ -4,12 +4,8 @@ import "time"
 
 // NodeStatus identifies the single control store and its current admission state.
 type NodeStatus struct {
-	Format           string `json:"format"`
-	Version          int    `json:"version"`
-	StoreID          string `json:"store_id"`
-	Epoch            int64  `json:"epoch"`
-	RecoveryReviewed bool   `json:"recovery_reviewed"`
-	Draining         bool   `json:"draining"`
+	RecoveryReviewed bool `json:"recovery_reviewed"`
+	Draining         bool `json:"draining"`
 }
 
 // ImageImport selects a local OCI manifest and bounded materialization profile.

@@ -16,7 +16,7 @@ import (
 	"github.com/woxQAQ/haven/types"
 )
 
-func loadImageCache(ctx context.Context, db store.WorkflowDatabase, builder, diff string) (Cache, error) {
+func loadImageCache(ctx context.Context, db store.TransactionalDB, builder, diff string) (Cache, error) {
 	return store.WithReadTx(ctx, db, func(tx *sql.Tx) (Cache, error) {
 		return loadImageCacheInTx(ctx, tx, builder, diff)
 	})
@@ -60,7 +60,7 @@ func loadImageCacheInTx(ctx context.Context, q *sql.Tx, builder, diff string) (C
 	return record, nil
 }
 
-func imageCacheLive(ctx context.Context, db store.WorkflowDatabase, witness imageimport.ImageCacheWitness) (bool, error) {
+func imageCacheLive(ctx context.Context, db store.TransactionalDB, witness imageimport.ImageCacheWitness) (bool, error) {
 	return store.WithReadTx(ctx, db, func(tx *sql.Tx) (bool, error) {
 		return imageCacheLiveInTx(ctx, tx, witness)
 	})

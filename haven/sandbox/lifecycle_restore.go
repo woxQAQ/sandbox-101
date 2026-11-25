@@ -16,25 +16,25 @@ import (
 	"github.com/woxQAQ/haven/quota"
 )
 
-func (p *ResourceCoordinator) AdmitRestore(ctx context.Context, request machine.RestoreRequest) (operation.State, error) {
+func (p *Provisioner) AdmitRestore(ctx context.Context, request machine.RestoreRequest) (operation.State, error) {
 	return p.AdmitRestoreWithParent(ctx, request, nil)
 }
 
-func (p *ResourceCoordinator) AdmitRestoreWithParent(ctx context.Context, request machine.RestoreRequest, parent machine.ResourceParent) (operation.State, error) {
+func (p *Provisioner) AdmitRestoreWithParent(ctx context.Context, request machine.RestoreRequest, parent machine.ResourceParent) (operation.State, error) {
 	lifecycle, _ := parent.(*LifecycleAdmission)
 	var empty operation.State
 	if request.TenantID == "" || request.SandboxID == "" || request.Key == "" || len(request.Key) > 256 || !loom.ValidResourceID(request.SnapshotID, "snap-") || !loom.ValidResourceID(request.ExpectedInstance, "run-") || !loom.ValidResourceID(request.StopOperationID, "op-") {
 		return empty, fmt.Errorf("%w: restore requires scoped snapshot, stopped instance, stop proof and key", errs.ErrInvalid)
 	}
 	operationRequest := machine.NewProvisionOperationRequest(request, nil)
-	if cached, found, err := operation.New(p.store.Database).LookupForReplay(ctx, operation.Scope{
+	if existing, found, err := operation.New(p.store.Database).FindByIdempotencyKey(ctx, operation.Scope{
 		Kind: "tenant",
 		ID:   request.TenantID,
 	}, request.Key, operationRequest); found || err != nil {
-		if found && err == nil && !operation.IsTerminal(cached.Status) {
-			p.dispatch(cached.ID)
+		if found && err == nil && !operation.IsTerminal(existing.Status) {
+			p.dispatch(existing.ID)
 		}
-		return cached, err
+		return existing, err
 	}
 	source, err := p.proofs.Snapshots().LoadSnapshotSourceForRestore(ctx, p.store.Database, request.TenantID, request.SnapshotID)
 	if err != nil {
@@ -67,14 +67,14 @@ func (p *ResourceCoordinator) AdmitRestoreWithParent(ctx context.Context, reques
 	defer func() {
 		_ = tx.Rollback()
 	}()
-	if cached, found, err := operation.NewInTx(tx).LookupForReplay(ctx, operation.Scope{
+	if existing, found, err := operation.NewInTx(tx).FindByIdempotencyKey(ctx, operation.Scope{
 		Kind: "tenant",
 		ID:   request.TenantID,
 	}, request.Key, operationRequest); found || err != nil {
-		if found && err == nil && !operation.IsTerminal(cached.Status) {
-			p.dispatch(cached.ID)
+		if found && err == nil && !operation.IsTerminal(existing.Status) {
+			p.dispatch(existing.ID)
 		}
-		return cached, err
+		return existing, err
 	}
 	currentImage, err := image.LoadManifestInTx(ctx, tx, manifest.Digest)
 	if err != nil {
@@ -314,9 +314,6 @@ func (p *ResourceCoordinator) AdmitRestoreWithParent(ctx context.Context, reques
 	}
 	if err = tx.Commit(); err != nil {
 		return empty, err
-	}
-	if err = p.store.Checkpoint(); err != nil {
-		return accepted, err
 	}
 	if err = p.fault("restore_admitted"); err != nil {
 		return accepted, err

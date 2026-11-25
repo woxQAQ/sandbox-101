@@ -35,14 +35,12 @@ type WorkerReader interface {
 type Monitor struct {
 	repository *Repository
 	workers    WorkerReader
-	nodeID     string
 }
 
-func NewMonitor(database *store.Database, workers WorkerReader, nodeID string) *Monitor {
+func NewMonitor(database *store.Database, workers WorkerReader) *Monitor {
 	return &Monitor{
 		repository: New(database),
 		workers:    workers,
-		nodeID:     nodeID,
 	}
 }
 
@@ -56,7 +54,7 @@ func (o *Monitor) GetManagementOperation(ctx context.Context, principal authoriz
 	if !principal.Root || principal.SandboxID != "" {
 		return State{}, fmt.Errorf("%w: not found", errs.ErrNotFound)
 	}
-	return o.repository.GetScopedState(ctx, "node", o.nodeID, id)
+	return o.repository.GetScopedState(ctx, "node", "", id)
 }
 
 // Get returns operation state after checking the principal's access.
@@ -83,12 +81,12 @@ func (o *Monitor) authorized(ctx context.Context, principal authorization.Princi
 	if err != nil {
 		return record, "", err
 	}
-	mac, lookup := o.repository.CommandMAC(ctx, id)
-	if lookup == nil && strings.HasPrefix(mac, "root:") && !principal.Root {
+	mac, err := o.repository.CommandMAC(ctx, id)
+	if err == nil && strings.HasPrefix(mac, "root:") && !principal.Root {
 		return State{}, "", fmt.Errorf("%w: operation not found", errs.ErrNotFound)
 	}
-	if lookup != nil && !errors.Is(lookup, sql.ErrNoRows) {
-		return State{}, "", lookup
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return State{}, "", err
 	}
 	if principal.SandboxID != "" && record.Result.SandboxID != principal.SandboxID {
 		return State{}, "", fmt.Errorf("%w: operation not found", errs.ErrNotFound)
@@ -123,7 +121,6 @@ func (o *Monitor) WaitManagement(ctx context.Context, principal authorization.Pr
 	}
 	return o.wait(ctx, Scope{
 		Kind: "node",
-		ID:   o.nodeID,
 	}, id, "")
 }
 
@@ -141,7 +138,7 @@ func (o *Monitor) wait(ctx context.Context, scope Scope, id, sandbox string) (St
 		worker := o.workers.State(id)
 		terminal := record.Status == "succeeded" || record.Status == "failed"
 		// Synchronous delivery waits for the worker to release its workflow
-		// guard and finish the durable HEAD update before follow-up admission.
+		// guard before follow-up admission.
 		if terminal && !worker.Active {
 			if record.Status == "failed" {
 				return record, errFailed

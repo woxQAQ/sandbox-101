@@ -52,14 +52,14 @@ func TestHavenDrainPreservesReplayAndRunningAdmission(t *testing.T) {
 			t.Fatal("unauthorized drain", err)
 		}
 	}
-	status, err := service.Node.Status(ctx, root)
+	status, err := service.Node.Status(root)
 	if err != nil || status.Draining {
 		t.Fatal("rejected drain changed admission", status, err)
 	}
 	if err := service.Node.Drain(root); err != nil {
 		t.Fatal(err)
 	}
-	status, err = service.Node.Status(ctx, root)
+	status, err = service.Node.Status(root)
 	if err != nil || !status.Draining {
 		t.Fatal("drain decision was not visible to management", status, err)
 	}

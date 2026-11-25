@@ -20,33 +20,28 @@ import (
 // CaptureCleanup retires raw VMM output only after its original publication and
 // stop proofs establish that the retained generation no longer runs.
 type CaptureCleanup struct {
-	store        store.Workflow
-	ctx          context.Context
-	storeWriteMu execution.Guard
-	steps        vmSteps[CaptureCleanupStep]
-	gate         execution.AdmissionGate
-	workers      *execution.Workers
-	inspector    InstanceInspector
-	ownership    SandboxOwnershipReader
-	faultPoint   func(string) error
+	store         store.Handle
+	ctx           context.Context
+	storeWriteMu  execution.Guard
+	steps         vmSteps[CaptureCleanupStep]
+	admissionGate execution.AdmissionGate
+	workers       *execution.Workers
+	inspector     InstanceInspector
+	ownership     SandboxOwnershipReader
+	faultPoint    func(string) error
 }
 
 type CaptureCleanupDependencies struct {
-	Gate      execution.AdmissionGate
-	VMGuards  VMGuards
-	Workers   *execution.Workers
-	Inspector InstanceInspector
-	Ownership SandboxOwnershipReader
+	AdmissionGate execution.AdmissionGate
+	VMGuards      VMGuards
+	Workers       *execution.Workers
+	Inspector     InstanceInspector
+	Ownership     SandboxOwnershipReader
 }
 
 func NewCaptureCleanup(state *store.State, dependencies CaptureCleanupDependencies, fault func(string) error) *CaptureCleanup {
 	return &CaptureCleanup{
-		store: store.Workflow{
-			Database:       state.Database(),
-			Directory:      state.Directory(),
-			ManualRecovery: state.ManualRecovery(),
-			Checkpoint:     state.Checkpoint,
-		},
+		store:        state.Handle(),
 		ctx:          dependencies.Workers.Context(),
 		storeWriteMu: dependencies.VMGuards.StoreWriteMu,
 		steps: vmSteps[CaptureCleanupStep]{
@@ -55,11 +50,11 @@ func NewCaptureCleanup(state *store.State, dependencies CaptureCleanupDependenci
 				return LoadCaptureCleanup(ctx, state.Database(), id)
 			},
 		},
-		gate:       dependencies.Gate,
-		workers:    dependencies.Workers,
-		inspector:  dependencies.Inspector,
-		ownership:  dependencies.Ownership,
-		faultPoint: fault,
+		admissionGate: dependencies.AdmissionGate,
+		workers:       dependencies.Workers,
+		inspector:     dependencies.Inspector,
+		ownership:     dependencies.Ownership,
+		faultPoint:    fault,
 	}
 }
 
@@ -180,7 +175,7 @@ func (cc *CaptureCleanup) Admit(ctx context.Context, request CaptureCleanupReque
 	frozen := request.operationRequest()
 	cc.storeWriteMu.Lock()
 	defer cc.storeWriteMu.Unlock()
-	if err := cc.gate.Check(); err != nil {
+	if err := cc.admissionGate.Check(); err != nil {
 		return empty, err
 	}
 	tx, err := cc.store.Database.BeginTx(ctx, nil)
@@ -190,14 +185,14 @@ func (cc *CaptureCleanup) Admit(ctx context.Context, request CaptureCleanupReque
 	defer func() {
 		_ = tx.Rollback()
 	}()
-	if cached, found, err := operation.NewInTx(tx).LookupForReplay(ctx, operation.Scope{
+	if existing, found, err := operation.NewInTx(tx).FindByIdempotencyKey(ctx, operation.Scope{
 		Kind: "tenant",
 		ID:   request.TenantID,
 	}, request.Key, frozen); found || err != nil {
-		if found && err == nil && !operation.IsTerminal(cached.Status) {
-			cc.dispatch(cached.ID)
+		if found && err == nil && !operation.IsTerminal(existing.Status) {
+			cc.dispatch(existing.ID)
 		}
-		return cached, err
+		return existing, err
 	}
 	capture, err := LoadCaptureInTx(ctx, tx, request.CaptureOperationID)
 	if err != nil {
@@ -328,9 +323,6 @@ func (cc *CaptureCleanup) Admit(ctx context.Context, request CaptureCleanupReque
 	if err = tx.Commit(); err != nil {
 		return empty, err
 	}
-	if err = cc.store.Checkpoint(); err != nil {
-		return accepted, err
-	}
 	cc.dispatch(accepted.ID)
 	return accepted, nil
 }
@@ -455,9 +447,6 @@ func (cc *CaptureCleanup) captureRawReceipt(step *CaptureCleanupStep) (loom.Dele
 	}
 	step.Phase = "deleting"
 	step.Status = "running"
-	if err = cc.store.Checkpoint(); err != nil {
-		return intent, err
-	}
 	return intent, cc.fault("capture_cleanup_receipt")
 }
 
@@ -590,10 +579,7 @@ func (cc *CaptureCleanup) completeCaptureRaw(step CaptureCleanupStep, intent loo
 	if err = cc.fault("capture_cleanup_completion_before_commit"); err != nil {
 		return err
 	}
-	if err = tx.Commit(); err != nil {
-		return err
-	}
-	return cc.store.Checkpoint()
+	return tx.Commit()
 }
 
 // CaptureCleanupParentAuthority verifies a frozen rollback's raw capture and

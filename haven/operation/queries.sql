@@ -97,9 +97,6 @@ SELECT id FROM operations WHERE scope_kind='tenant' AND scope_id=? AND idem_key=
 -- name: GetTenantScope :one
 SELECT scope_id FROM operations WHERE id=? AND scope_kind='tenant';
 
--- name: GetCommandMACByTenantKey :one
-SELECT c.request_mac FROM operations o JOIN operation_request_macs c ON c.operation_id=o.id WHERE o.scope_kind='tenant' AND o.scope_id=? AND o.idem_key=?;
-
 -- name: GetCommandMAC :one
 SELECT request_mac FROM operation_request_macs WHERE operation_id=?;
 

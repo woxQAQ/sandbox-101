@@ -14,7 +14,7 @@ machine 收拢 VM generation、canonical snapshot、source lease/backing 和物�
 - `SnapshotProofs` 分开核验历史 publication 与当前恢复兼容性；删除旧 snapshot 不额外要求它兼容当前 runtime。
 - `ResourceProofs` 核对 ancestry、原费用与 holder、restore 材料及 backing/lease。`quota.Holder` 将责任类型与 ID 一起传递，避免跨 generation 核验时拆散目的地身份；不改变持久费用/引用结构。`Snapshots()` 返回同一历史核验器，不创建新的 authority。
 
-`AvailableNetworkSlot` 在原 admission 事务中选择物理地址 slot；`AdmitCandidate` 按原顺序写入候选、instance、version。`ProvisionIntent` 整体传递原 operation/action、expected instance 与资源输入；`RestoreGenerationClaim` 从同一个 VMRecord 导出 VM key 和资源摘要，条件写入核对原 stopped instance。`RetainGenerationIntent` 只写后两项，restore 仍先 claim stopped VM，再更新 sandbox 归属，最后调用它。这些入口都不提交、不 checkpoint、不获取 workflow lock。VM 完成、停止、ownership 转换和 generation 退休直接使用本包生成查询；retained instance/version 也由 release proof 直接读取，不再复制为额外行类型。
+`AvailableNetworkSlot` 在原 admission 事务中选择物理地址 slot；`AdmitCandidate` 按原顺序写入候选、instance、version。`ProvisionIntent` 整体传递原 operation/action、expected instance 与资源输入；`RestoreGenerationClaim` 从同一个 VMRecord 导出 VM key 和资源摘要，条件写入核对原 stopped instance。`RetainGenerationIntent` 只写后两项，restore 仍先 claim stopped VM，再更新 sandbox 归属，最后调用它。这些入口都不提交、不获取 workflow lock。VM 完成、停止、ownership 转换和 generation 退休直接使用本包生成查询；retained instance/version 也由 release proof 直接读取，不再复制为额外行类型。
 
 `ResourceAdmission` 传递子操作、kind、候选资源与类型化请求。`ChildOperationParent` 标识父 operation、role 与 expected instance。父步骤的输入摘要固定子 operation ID、kind、候选资源及当时的子请求摘要。链接与子接纳在原事务内一同提交。读取时在同一快照中沿 `resource_links` 找到子操作，按其接纳参数核对父步骤保留的证明。
 
@@ -36,7 +36,7 @@ source lease 固定 snapshot/operation/step 三元组。只有恢复材料证明
 
 `DirectPolicies` 拥有物理 policy 核验和回收，`sandbox.DirectBindings` 校验当前业务配置、原 activation 与绑定实例。回收闭包固定原 retirement operation；不得因当前 VM 换代而撤销后继实例。
 
-`ActivationProofReader` 是 machine 声明的只读端口。`sandbox.ActivationProofs` 不捕获 App/runtime/store 实例，先执行完整原 loader 的 hash/key/action/JSON 核验，再返回原资源关联。DBTX 本身含写方法，因此只读是实现约束，不能声称由接口静态保证。缺 reader 明确拒绝。
+`ActivationProofs` 是 machine 声明的只读端口。`sandbox.ActivationProofs` 不捕获 App/runtime/store 实例，先执行完整原 loader 的 hash/key/action/JSON 核验，再返回原资源关联。DBTX 本身含写方法，因此只读是实现约束，不能声称由接口静态保证。缺 reader 明确拒绝。
 
 `network_policies` 保存实例、安装操作、策略摘要和对应的 `direct_retirement` 步骤。历史退役先核对原 activation 与 generation 的资源操作、输入摘要和实例，再按原归属删除。
 
@@ -44,11 +44,11 @@ source lease 固定 snapshot/operation/step 三元组。只有恢复材料证明
 
 `VMReclamation` 负责回收 VM 资源并核验配额责任的交接。`Release` 使用成功建立的 VM generation 证明，`Discard` 使用已失败的 provisioning operation 和当时固定的候选实例。两条路径共享同一把 VM 生命周期锁，各自从原有的持久步骤恢复。
 
-`Provisioning.Resume` 负责进入 VM 生命周期，锁内重读冻结步骤并核对候选和输入 hash。物理推进成功或重放已成功的 generation 时，在同一临界区内调用 sandbox 的激活回调。原 admission guard、Lifetime、Workers、故障点与 checkpoint 顺序继续共用。
+`Provisioning.Resume` 负责进入 VM 生命周期，锁内重读冻结步骤并核对候选和输入 hash。物理推进成功或重放已成功的 generation 时，在同一临界区内调用 sandbox 的激活回调。原 admission guard、Lifetime、Workers、故障点继续共用。
 
 `SandboxOwnershipReader`、`StopOwnershipReader`、`CaptureDiscardOwnershipReader`、`VMReclamationOwnershipReader` 与 `ProvisionOwnershipReader` 读取调用方事务中的当前归属和原始历史证明。stop 与 capture-discard 的 sandbox 实现仍核对原 lifecycle、child link、冻结 source 和 fence，不能以当前状态替代它们。
 
-`VMReclamationParticipant` 与 `ProvisionParticipant` 是明确的写参与接口：sandbox 终止、instance 观测发布、activation 阻断与 resume slot 恢复发生在资源调用者的原事务中。`SandboxTermination` 按已认证 tenant 和原 sandbox 身份更新归属。参与者不能 Commit、Checkpoint、启动 worker、执行外部效果或另取 workflow lock。必需的 reader/participant/usage 端口缺失时，接纳与恢复入口返回 ManualRecovery，保留 intent/费用且不启动 worker。适配器位于 sandbox，分别保留原历史核验与原事务写入。
+`VMReclamationParticipant` 与 `ProvisionParticipant` 是明确的写参与接口：sandbox 终止、instance 观测发布、activation 阻断与 resume slot 恢复发生在资源调用者的原事务中。`SandboxTermination` 按已认证 tenant 和原 sandbox 身份更新归属。参与者不能 Commit、启动 worker、执行外部效果或另取 workflow lock。必需的 reader/participant/usage 端口缺失时，接纳与恢复入口返回 ManualRecovery，保留 intent/费用且不启动 worker。适配器位于 sandbox，分别保留原历史核验与原事务写入。
 
 `ReleaseParentAuthority` 只选择原父意图的 quota destination；返回的 selected 区分实际选择与保持源输入。nil 父 admission 保留原语义，release 的错误及查询顺序不变。`supply.ResourceUsage` 使用同一查询视图读取 pool/template 使用计数，machine 不导入 supply。
 

@@ -38,14 +38,14 @@ func (c *Captures) AdmitForParent(ctx context.Context, request CaptureRequest, p
 		return empty, fmt.Errorf("%w: capture requires tenant, sandbox, key and expected instance", errs.ErrInvalid)
 	}
 	frozen := request.operationRequest()
-	if cached, found, err := operation.New(c.store.Database).LookupForReplay(ctx, operation.Scope{
+	if existing, found, err := operation.New(c.store.Database).FindByIdempotencyKey(ctx, operation.Scope{
 		Kind: "tenant",
 		ID:   request.TenantID,
 	}, request.Key, frozen); found || err != nil {
-		if found && err == nil && !operation.IsTerminal(cached.Status) {
-			c.dispatch(cached.ID)
+		if found && err == nil && !operation.IsTerminal(existing.Status) {
+			c.dispatch(existing.ID)
 		}
-		return cached, err
+		return existing, err
 	}
 	free, err := loom.FreeBytes(c.store.Directory)
 	if err != nil {
@@ -65,14 +65,14 @@ func (c *Captures) AdmitForParent(ctx context.Context, request CaptureRequest, p
 	defer func() {
 		_ = tx.Rollback()
 	}()
-	if cached, found, err := operation.NewInTx(tx).LookupForReplay(ctx, operation.Scope{
+	if existing, found, err := operation.NewInTx(tx).FindByIdempotencyKey(ctx, operation.Scope{
 		Kind: "tenant",
 		ID:   request.TenantID,
 	}, request.Key, frozen); found || err != nil {
-		if found && err == nil && !operation.IsTerminal(cached.Status) {
-			c.dispatch(cached.ID)
+		if found && err == nil && !operation.IsTerminal(existing.Status) {
+			c.dispatch(existing.ID)
 		}
-		return cached, err
+		return existing, err
 	}
 	sandbox, err := c.ownership.ReadSandbox(ctx, tx, request.SandboxID, request.TenantID)
 	if err == sql.ErrNoRows {
@@ -255,9 +255,6 @@ func (c *Captures) AdmitForParent(ctx context.Context, request CaptureRequest, p
 	}
 	if err = tx.Commit(); err != nil {
 		return empty, err
-	}
-	if err = c.store.Checkpoint(); err != nil {
-		return accepted, err
 	}
 	if err = c.fault("capture_admitted"); err != nil {
 		return accepted, err

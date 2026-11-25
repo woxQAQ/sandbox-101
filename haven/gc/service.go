@@ -20,13 +20,12 @@ import (
 // proved child collectors within the original frozen batch and deadline.
 // Unknown roots or child outcomes retain their existing responsibility.
 type Collector struct {
-	store                store.Workflow
+	store                store.Handle
 	ctx                  context.Context
-	nodeID               string
 	storeWriteMu         execution.Guard
-	gate                 execution.AdmissionGate
+	admissionGate        execution.AdmissionGate
 	imageArtifactsMu     execution.Guard
-	nodeIdempotencyLocks *operation.IdempotencyLocks
+	nodeIdempotencyLocks *execution.KeyedLocks[string]
 	inventoryMu          sync.Mutex
 	collectionLocks      execution.KeyedLocks[string]
 	workers              *execution.Workers
@@ -42,8 +41,8 @@ type Collector struct {
 type CollectorDependencies struct {
 	StoreWriteMu         execution.Guard
 	ImageArtifactsMu     execution.Guard
-	NodeIdempotencyLocks *operation.IdempotencyLocks
-	Gate                 execution.AdmissionGate
+	NodeIdempotencyLocks *execution.KeyedLocks[string]
+	AdmissionGate        execution.AdmissionGate
 	Workers              *execution.Workers
 	Proofs               machine.SnapshotProofs
 	OperationMonitor     *operation.Monitor
@@ -55,16 +54,10 @@ type CollectorDependencies struct {
 
 func NewCollector(state *store.State, dependencies CollectorDependencies, fault func(string) error) *Collector {
 	return &Collector{
-		store: store.Workflow{
-			Database:       state.Database(),
-			Directory:      state.Directory(),
-			ManualRecovery: state.ManualRecovery(),
-			Checkpoint:     state.Checkpoint,
-		},
+		store:                state.Handle(),
 		ctx:                  dependencies.Workers.Context(),
-		nodeID:               state.Identity().Identity,
 		storeWriteMu:         dependencies.StoreWriteMu,
-		gate:                 dependencies.Gate,
+		admissionGate:        dependencies.AdmissionGate,
 		imageArtifactsMu:     dependencies.ImageArtifactsMu,
 		nodeIdempotencyLocks: dependencies.NodeIdempotencyLocks,
 		workers:              dependencies.Workers,

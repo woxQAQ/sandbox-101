@@ -21,7 +21,7 @@ func (s *Supply) setSupplyState(step *SupplyStep, next SupplyState) error {
 	}
 	step.State = next
 	step.Status = "running"
-	return s.store.Checkpoint()
+	return nil
 }
 
 func (s *Supply) supplyCandidate(step SupplyStep, source machine.ResourceStep) error {
@@ -229,7 +229,7 @@ func (s *Supply) runBuild(step SupplyStep) error {
 	if err = tx.Commit(); err != nil {
 		return err
 	}
-	return s.store.Checkpoint()
+	return nil
 }
 
 func (s *Supply) runSupply(step SupplyStep) (runErr error) {
@@ -315,5 +315,5 @@ func (s *Supply) failSupply(step SupplyStep) error {
 	if err = tx.Commit(); err != nil {
 		return err
 	}
-	return s.store.Checkpoint()
+	return nil
 }

@@ -91,7 +91,7 @@ func run(args []string) (result error) {
 			"reviewed": true,
 		})
 	case "doctor":
-		status, err := application.InspectState(ctx, cfg.StateDir)
+		status, err := application.InspectState(cfg.StateDir)
 		if err != nil {
 			return err
 		}

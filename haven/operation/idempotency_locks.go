@@ -3,7 +3,7 @@ package operation
 import "github.com/woxQAQ/haven/execution"
 
 // IdempotencyLocks serialize replay lookup and admission within a request scope.
-// Tenant and node admissions each share their own instance.
+// Tenant admissions share one instance across workflows.
 type IdempotencyLocks struct {
 	keys execution.KeyedLocks[requestKey]
 }

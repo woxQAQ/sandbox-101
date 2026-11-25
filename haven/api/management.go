@@ -58,7 +58,7 @@ func NewManagement(services ManagementServices) http.Handler {
 }
 
 func (s ManagementServices) status(c *gin.Context) {
-	value, err := s.Node.Status(c.Request.Context(), principal(c))
+	value, err := s.Node.Status(principal(c))
 	if err != nil {
 		writeError(c, err)
 		return

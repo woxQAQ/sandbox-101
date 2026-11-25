@@ -265,9 +265,6 @@ func (a *Activations) markActivation(step *ActivationStep, phase string) error {
 	}
 	step.Phase = phase
 	step.Status = "running"
-	if err = a.store.Checkpoint(); err != nil {
-		return err
-	}
 	return a.fault("activation_" + phase)
 }
 
@@ -331,10 +328,7 @@ func (a *Activations) commitActivationPolicy(step ActivationStep, source machine
 	}); err != nil {
 		return err
 	}
-	if err = tx.Commit(); err != nil {
-		return err
-	}
-	return a.store.Checkpoint()
+	return tx.Commit()
 }
 
 func (a *Activations) publishRunningSandbox(step ActivationStep) error {
@@ -406,9 +400,6 @@ func (a *Activations) publishRunningSandbox(step ActivationStep) error {
 		return err
 	}
 	a.registry.DropOperationSecrets(step.OperationID)
-	if err = a.store.Checkpoint(); err != nil {
-		return err
-	}
 	return a.fault("activation_completed")
 }
 

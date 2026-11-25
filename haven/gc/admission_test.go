@@ -37,7 +37,7 @@ func TestHavenGCDryRunAndSupplyCollection(t *testing.T) {
 		t.Fatal(err)
 	}
 	var before, after int64
-	if err = service.State.Database().QueryRow("SELECT epoch FROM store_metadata").Scan(&before); err != nil {
+	if err = service.State.Database().QueryRow("SELECT total_changes()").Scan(&before); err != nil {
 		t.Fatal(err)
 	}
 	report, err := service.GC.Collect(ctx, authorization.Principal{
@@ -50,7 +50,7 @@ func TestHavenGCDryRunAndSupplyCollection(t *testing.T) {
 	if err != nil || report.Blocked || len(report.Candidates) != 1 || report.Candidates[0].Kind != "supply" {
 		t.Fatal(report, err)
 	}
-	if err = service.State.Database().QueryRow("SELECT epoch FROM store_metadata").Scan(&after); err != nil || before != after {
+	if err = service.State.Database().QueryRow("SELECT total_changes()").Scan(&after); err != nil || before != after {
 		t.Fatal("dry-run changed metadata", before, after, err)
 	}
 	result, err := service.GC.Collect(ctx, authorization.Principal{

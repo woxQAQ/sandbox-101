@@ -40,11 +40,11 @@ type State struct {
 // Repository uses either the shared read connection or the caller's transaction.
 // It does not decide admission, project business results, or commit transactions.
 type Repository struct {
-	database store.WorkflowDatabase
+	database store.TransactionalDB
 	queries  *dbgen.Queries
 }
 
-func New(db store.WorkflowDatabase) *Repository {
+func New(db store.TransactionalDB) *Repository {
 	return &Repository{
 		database: db,
 		queries:  dbgen.New(db),
@@ -88,9 +88,9 @@ func (r *Repository) OperationIDByTenantKey(ctx context.Context, tenant, key str
 	})
 }
 
-// LookupForReplay returns the operation for a scoped key. A parameter mismatch
+// FindByIdempotencyKey returns the operation for a scoped key. A parameter mismatch
 // returns the existing operation, found=true and ErrConflict.
-func (r *Repository) LookupForReplay(ctx context.Context, scope Scope, key string, request Request) (State, bool, error) {
+func (r *Repository) FindByIdempotencyKey(ctx context.Context, scope Scope, key string, request Request) (State, bool, error) {
 	row, err := r.readOperation(ctx, func(q *dbgen.Queries) (dbgen.Operation, error) {
 		return q.GetScopedRequest(ctx, dbgen.GetScopedRequestParams{
 			ScopeKind: scope.Kind,
@@ -118,13 +118,6 @@ func (r *Repository) LookupForReplay(ctx context.Context, scope Scope, key strin
 
 func (r *Repository) TenantScope(ctx context.Context, id string) (string, error) {
 	return r.queries.GetTenantScope(ctx, id)
-}
-
-func (r *Repository) CommandMACByTenantKey(ctx context.Context, tenant, key string) (string, error) {
-	return r.queries.GetCommandMACByTenantKey(ctx, dbgen.GetCommandMACByTenantKeyParams{
-		ScopeID: tenant,
-		IdemKey: key,
-	})
 }
 
 func (r *Repository) CommandMAC(ctx context.Context, id string) (string, error) {

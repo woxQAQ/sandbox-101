@@ -197,7 +197,7 @@ func (l *Lifecycle) restoreActivation(step LifecycleStep, child machine.Resource
 	if err = tx.Commit(); err != nil {
 		return err
 	}
-	return l.store.Checkpoint()
+	return nil
 }
 
 func (l *Lifecycle) runResume(step LifecycleStep) error {
@@ -284,7 +284,7 @@ func (l *Lifecycle) finishResumeFailure(step LifecycleStep) error {
 	if err = tx.Commit(); err != nil {
 		return err
 	}
-	return l.store.Checkpoint()
+	return nil
 }
 
 func (l *Lifecycle) compensateResumeCandidate(step LifecycleStep, candidate machine.ResourceStep) error {

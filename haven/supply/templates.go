@@ -26,10 +26,10 @@ import (
 // Each ownership check reads the catalog and frozen publisher in one transaction.
 type TemplateCatalog struct {
 	queries  *dbgen.Queries
-	database store.WorkflowDatabase
+	database store.TransactionalDB
 }
 
-func NewTemplateCatalog(database store.WorkflowDatabase) *TemplateCatalog {
+func NewTemplateCatalog(database store.TransactionalDB) *TemplateCatalog {
 	return &TemplateCatalog{
 		queries:  dbgen.New(database),
 		database: database,
@@ -294,7 +294,7 @@ func (s *Supply) AdmitTemplate(ctx context.Context, principal authorization.Prin
 func (s *Supply) admitTemplatePut(ctx context.Context, parent operation.State, input SupplyInput, mac string) (operation.State, error) {
 	s.storeWriteMu.Lock()
 	defer s.storeWriteMu.Unlock()
-	if err := s.gate.Check(); err != nil {
+	if err := s.admissionGate.Check(); err != nil {
 		return operation.State{}, err
 	}
 	tx, err := s.store.Database.BeginTx(ctx, nil)
@@ -363,7 +363,7 @@ func (s *Supply) admitTemplatePut(ctx context.Context, parent operation.State, i
 	}
 	parent.Status = "succeeded"
 	parent.Result.SnapshotID = input.Template.SnapshotID
-	return parent, s.store.Checkpoint()
+	return parent, nil
 }
 
 func (s *Supply) publishTemplate(ctx context.Context, tx *sql.Tx, step SupplyStep, snapshot string) (operation.Result, error) {

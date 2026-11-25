@@ -40,14 +40,14 @@ type SandboxDependencies struct {
 	OperationMonitor       *operation.Monitor
 	Activations            *Activations
 	WarmClaims             *WarmClaims
-	Provisioning           *ResourceCoordinator
+	Provisioning           *Provisioner
 	DirectPolicies         *machine.DirectPolicies
 }
 
 // Sandboxes owns logical sandbox claim and configuration admission. Resource
 // execution and activation remain in their services with the same shared guards.
 type Sandboxes struct {
-	store                  store.Workflow
+	store                  store.Handle
 	ctx                    context.Context
 	storeWriteMu           execution.Guard
 	tenantIdempotencyLocks *operation.IdempotencyLocks
@@ -62,7 +62,7 @@ type Sandboxes struct {
 	operationMonitor       *operation.Monitor
 	activations            *Activations
 	warmClaims             *WarmClaims
-	provisioning           *ResourceCoordinator
+	provisioning           *Provisioner
 	directPolicies         *machine.DirectPolicies
 	backend                SandboxBackend
 	guest                  ActivationGuest
@@ -72,12 +72,7 @@ type Sandboxes struct {
 
 func NewSandboxes(state *store.State, dependencies SandboxDependencies) *Sandboxes {
 	return &Sandboxes{
-		store: store.Workflow{
-			Database:       state.Database(),
-			Directory:      state.Directory(),
-			ManualRecovery: state.ManualRecovery(),
-			Checkpoint:     state.Checkpoint,
-		},
+		store:                  state.Handle(),
 		ctx:                    dependencies.Workers.Context(),
 		storeWriteMu:           dependencies.StoreWriteMu,
 		tenantIdempotencyLocks: dependencies.TenantIdempotencyLocks,

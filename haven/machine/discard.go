@@ -118,14 +118,14 @@ func (vr *VMReclamation) AdmitDiscardForParent(ctx context.Context, request Disc
 		_ = tx.Rollback()
 	}()
 	operations := operation.NewInTx(tx)
-	if cached, found, err := operations.LookupForReplay(ctx, operation.Scope{
+	if existing, found, err := operations.FindByIdempotencyKey(ctx, operation.Scope{
 		Kind: "tenant",
 		ID:   request.TenantID,
 	}, request.Key, frozen); found || err != nil {
-		if found && err == nil && !operation.IsTerminal(cached.Status) {
-			vr.dispatch(cached.ID)
+		if found && err == nil && !operation.IsTerminal(existing.Status) {
+			vr.dispatch(existing.ID)
 		}
-		return cached, err
+		return existing, err
 	}
 	record, err := vr.ownership.ReadSandbox(ctx, tx, request.SandboxID, request.TenantID)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -307,9 +307,6 @@ func (vr *VMReclamation) AdmitDiscardForParent(ctx context.Context, request Disc
 	}
 	if err = tx.Commit(); err != nil {
 		return empty, err
-	}
-	if err = vr.store.Checkpoint(); err != nil {
-		return accepted, err
 	}
 	if err = vr.fault("discard_admitted"); err != nil {
 		return accepted, err

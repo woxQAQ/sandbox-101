@@ -27,7 +27,7 @@ type StopBackend interface {
 // Stops retains the original generation and funding proof while confirming
 // process exit and network removal before publishing the stopped state.
 type Stops struct {
-	store            store.Workflow
+	store            store.Handle
 	ctx              context.Context
 	storeWriteMu     execution.Guard
 	vmLifecycleLocks *execution.KeyedLocks[string]
@@ -50,12 +50,7 @@ type VMStopsDependencies struct {
 
 func NewVMStops(state *store.State, dependencies VMStopsDependencies, fault func(string) error) *Stops {
 	return &Stops{
-		store: store.Workflow{
-			Database:       state.Database(),
-			Directory:      state.Directory(),
-			ManualRecovery: state.ManualRecovery(),
-			Checkpoint:     state.Checkpoint,
-		},
+		store:            state.Handle(),
 		ctx:              dependencies.Workers.Context(),
 		storeWriteMu:     dependencies.VMGuards.StoreWriteMu,
 		vmLifecycleLocks: dependencies.VMGuards.LifecycleLocks,

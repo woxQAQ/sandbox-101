@@ -343,9 +343,6 @@ func (p *Provisioning) saveRestore(step *ResourceStep, next ResourceState) error
 		return err
 	}
 	step.State, step.Status = next, "running"
-	if err = p.store.Checkpoint(); err != nil {
-		return err
-	}
 	return p.fault(next.Phase)
 }
 
@@ -419,8 +416,5 @@ func (p *Provisioning) transferRestore(step *ResourceStep) error {
 		return err
 	}
 	step.State = next
-	if err = p.store.Checkpoint(); err != nil {
-		return err
-	}
 	return p.fault(next.Phase)
 }

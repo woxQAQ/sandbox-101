@@ -87,7 +87,7 @@ func ValidateDelivery(view types.Operation) error {
 
 // LoadTerminalView reads the original delivery. It never rebuilds a terminal
 // view from current resources and rejects persisted transport fields or tokens.
-func LoadTerminalView(ctx context.Context, query store.WorkflowDatabase, id string) (types.Operation, error) {
+func LoadTerminalView(ctx context.Context, query store.TransactionalDB, id string) (types.Operation, error) {
 	return store.WithReadTx(ctx, query, func(tx *sql.Tx) (types.Operation, error) {
 		return LoadTerminalViewInTx(ctx, tx, id)
 	})
@@ -123,7 +123,7 @@ func LoadTerminalViewInTx(ctx context.Context, tx *sql.Tx, id string) (types.Ope
 }
 
 // ValidateHistory checks accepted requests, including private work that can resume without a publication.
-func ValidateHistory(ctx context.Context, database store.WorkflowDatabase) error {
+func ValidateHistory(ctx context.Context, database store.TransactionalDB) error {
 	tx, err := database.BeginTx(ctx, &sql.TxOptions{
 		ReadOnly: true,
 	})

@@ -34,7 +34,6 @@ func TestMissingCapabilityPortsRetainIntentAndResponsibility(t *testing.T) {
 	if err = operation.New(state.Database()).RecordAdmission(ctx, operation.Admission{
 		ID:        "retained",
 		ScopeKind: "node",
-		ScopeID:   state.Identity().Identity,
 		Key:       "retained",
 		Request: operation.Request{
 			Action:   "snapshot",
@@ -50,8 +49,8 @@ func TestMissingCapabilityPortsRetainIntentAndResponsibility(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	var epoch int64
-	if err = state.Database().QueryRowContext(ctx, "SELECT epoch FROM store_metadata WHERE singleton=1").Scan(&epoch); err != nil {
+	var changesBefore int64
+	if err = state.Database().QueryRowContext(ctx, "SELECT total_changes()").Scan(&changesBefore); err != nil {
 		t.Fatal(err)
 	}
 
@@ -124,8 +123,8 @@ func TestMissingCapabilityPortsRetainIntentAndResponsibility(t *testing.T) {
 				t.Fatalf("missing port did not fail closed: %v", err)
 			}
 			var current int64
-			if err := state.Database().QueryRowContext(ctx, "SELECT epoch FROM store_metadata WHERE singleton=1").Scan(&current); err != nil || current != epoch {
-				t.Fatalf("missing port mutated durable state: %d/%d %v", current, epoch, err)
+			if err := state.Database().QueryRowContext(ctx, "SELECT total_changes()").Scan(&current); err != nil || current != changesBefore {
+				t.Fatalf("missing port mutated durable state: %d/%d %v", current, changesBefore, err)
 			}
 			worker := workers.State("retained")
 			if worker.Active || worker.Completed {

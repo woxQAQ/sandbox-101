@@ -19,10 +19,10 @@ import (
 // Catalog projects domain facts and verified lifecycle state from the same
 // connection or caller-owned transaction used for frozen publications.
 type Catalog struct {
-	database store.WorkflowDatabase
+	database store.TransactionalDB
 }
 
-func NewCatalog(database store.WorkflowDatabase) *Catalog {
+func NewCatalog(database store.TransactionalDB) *Catalog {
 	return &Catalog{
 		database: database,
 	}

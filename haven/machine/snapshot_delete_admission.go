@@ -37,14 +37,14 @@ func (sd *SnapshotDeletion) AdmitSnapshotDelete(ctx context.Context, request Sna
 	defer func() {
 		_ = tx.Rollback()
 	}()
-	if cached, found, err := operation.NewInTx(tx).LookupForReplay(ctx, operation.Scope{
+	if existing, found, err := operation.NewInTx(tx).FindByIdempotencyKey(ctx, operation.Scope{
 		Kind: "tenant",
 		ID:   request.TenantID,
 	}, request.Key, frozen); found || err != nil {
-		if found && err == nil && !operation.IsTerminal(cached.Status) {
-			sd.dispatch(cached.ID)
+		if found && err == nil && !operation.IsTerminal(existing.Status) {
+			sd.dispatch(existing.ID)
 		}
-		return cached, err
+		return existing, err
 	}
 	source, err := sd.proofs.LoadForDeleteInTx(ctx, tx, request.TenantID, request.SnapshotID)
 	if err != nil {
@@ -143,9 +143,6 @@ func (sd *SnapshotDeletion) AdmitSnapshotDelete(ctx context.Context, request Sna
 	}
 	if err = tx.Commit(); err != nil {
 		return empty, err
-	}
-	if err = sd.store.Checkpoint(); err != nil {
-		return accepted, err
 	}
 	if err = sd.fault("snapshot_delete_admitted"); err != nil {
 		return accepted, err

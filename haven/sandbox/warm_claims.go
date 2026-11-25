@@ -24,13 +24,13 @@ type WarmClaimDependencies struct {
 	StoreWriteMu          execution.Guard
 	SandboxConfigLocks    *execution.KeyedLocks[string]
 	SandboxLifecycleLocks *execution.KeyedLocks[string]
-	Gate                  execution.AdmissionGate
+	AdmissionGate         execution.AdmissionGate
 	Workers               *execution.Workers
 	Registry              *ephemeral.Registry
 	Proofs                machine.ResourceProofs
 	Committer             *operation.Committer
 	Activations           *Activations
-	Provisioning          *ResourceCoordinator
+	Provisioning          *Provisioner
 	VMReclamation         *machine.VMReclamation
 	DirectPolicies        *machine.DirectPolicies
 	ChildOperations       *machine.ChildOperations
@@ -39,7 +39,7 @@ type WarmClaimDependencies struct {
 // WarmClaims selects original ready pool custody and owns warm activation,
 // release/fallback, failure retention and supersession by sandbox release.
 type WarmClaims struct {
-	store                 store.Workflow
+	store                 store.Handle
 	ctx                   context.Context
 	storeWriteMu          execution.Guard
 	admissionGate         execution.AdmissionGate
@@ -49,7 +49,7 @@ type WarmClaims struct {
 	registry              *ephemeral.Registry
 	proofs                machine.ResourceProofs
 	activations           *Activations
-	provisioning          *ResourceCoordinator
+	provisioning          *Provisioner
 	vmReclamation         *machine.VMReclamation
 	directPolicies        *machine.DirectPolicies
 	childOperations       *machine.ChildOperations
@@ -59,15 +59,10 @@ type WarmClaims struct {
 
 func NewWarmClaims(state *store.State, dependencies WarmClaimDependencies, fault func(string) error) *WarmClaims {
 	return &WarmClaims{
-		store: store.Workflow{
-			Database:       state.Database(),
-			Directory:      state.Directory(),
-			ManualRecovery: state.ManualRecovery(),
-			Checkpoint:     state.Checkpoint,
-		},
+		store:                 state.Handle(),
 		ctx:                   dependencies.Workers.Context(),
 		storeWriteMu:          dependencies.StoreWriteMu,
-		admissionGate:         dependencies.Gate,
+		admissionGate:         dependencies.AdmissionGate,
 		sandboxConfigLocks:    dependencies.SandboxConfigLocks,
 		sandboxLifecycleLocks: dependencies.SandboxLifecycleLocks,
 		workers:               dependencies.Workers,
@@ -164,7 +159,7 @@ type WarmClaimInput struct {
 	Pool            supply.PoolReservation `json:"pool"`
 	Source          machine.ResourceStep   `json:"source"`
 	Settings        Settings               `json:"settings"`
-	Restore         machine.SnapshotSource `json:"restore"`
+	RestoreSource   machine.SnapshotSource `json:"restore"`
 }
 
 const warmClaimStepKey = "warm_claim"
@@ -172,11 +167,27 @@ const warmClaimStepKey = "warm_claim"
 type warmClaimPhase string
 
 const (
-	warmSelected   warmClaimPhase = "selected"
-	warmFailed     warmClaimPhase = "warm_failed"
-	warmRetired    warmClaimPhase = "warm_retired"
-	warmComplete   warmClaimPhase = "complete"
-	claimFailed    warmClaimPhase = "failed"
+	// warmSelected: we hold the selected pool reservation and are activating
+	// the frozen warm VM.
+	warmSelected warmClaimPhase = "selected"
+	// warmFailed: the warm activation failed; we still hold the pool custody
+	// until the warm_release child retires it.
+	warmFailed warmClaimPhase = "warm_failed"
+	// warmRetired: the warm_release child has retired the selected pool
+	// custody, so we no longer own the warm VM or its slot. This is the
+	// responsibility handoff's point of no return: the fallback clone from
+	// the frozen golden snapshot source is the only remaining way to fulfill
+	// the claim, and a resume replays the fallback instead of re-touching
+	// retired warm state.
+	warmRetired warmClaimPhase = "warm_retired"
+	// warmComplete: an activation receipt (warm or golden) transferred the
+	// resource responsibility and ended the claim successfully.
+	warmComplete warmClaimPhase = "complete"
+	// claimFailed: the fallback failed; we retain the resource responsibility
+	// and register a cleanup intent instead of releasing unknown state.
+	claimFailed warmClaimPhase = "failed"
+	// warmSuperseded: the sandbox release overtook the claim and retired the
+	// warm custody in its own transaction.
 	warmSuperseded warmClaimPhase = "superseded"
 )
 
@@ -192,7 +203,7 @@ type WarmClaimStep struct {
 	State       WarmClaimState
 }
 
-func LoadWarmClaim(ctx context.Context, query store.WorkflowDatabase, id string) (WarmClaimStep, error) {
+func LoadWarmClaim(ctx context.Context, query store.TransactionalDB, id string) (WarmClaimStep, error) {
 	return store.WithReadTx(ctx, query, func(tx *sql.Tx) (WarmClaimStep, error) {
 		return LoadWarmClaimInTx(ctx, tx, id)
 	})
@@ -251,9 +262,9 @@ func LoadWarmClaimInTx(ctx context.Context, query *sql.Tx, id string) (WarmClaim
 				InputHash:   source.Hash,
 			},
 		},
-		Source:   source,
-		Settings: activation.Settings,
-		Restore:  *source.Input.Restore,
+		Source:        source,
+		Settings:      activation.Settings,
+		RestoreSource: *source.Input.Restore,
 	}
 	step.Hash, step.Status = record.InputHash, record.Status
 	step.State.Phase = warmClaimPhase(row.Phase.String)

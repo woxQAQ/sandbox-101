@@ -1440,8 +1440,11 @@ func startHaven(t *testing.T, ctx context.Context, launch havenLaunch) (*running
 		return nil, err
 	}
 	managementStatus, err := management.Status(ctx)
-	if err != nil || businessStatus.StoreID != managementStatus.StoreID {
-		return nil, fmt.Errorf("business and management store differ: %w", err)
+	if err != nil {
+		return nil, err
+	}
+	if businessStatus != managementStatus {
+		return nil, fmt.Errorf("node status differs across endpoints: business=%+v management=%+v", businessStatus, managementStatus)
 	}
 	return &runningHaven{
 		process: process,

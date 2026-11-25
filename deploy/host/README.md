@@ -14,7 +14,7 @@ Haven setup 使用 root。每个 VMM 使用配置的非零 UID/GID，清空 supp
 
 ## 存储与资源预算
 
-`/var/lib/haven` 为 root 私有目录，包含唯一 `haven.db`、node key、HEAD 及归属明确的资源目录。初始化只接受显式 `--init` 和新空目录。保留损坏/旧格式现场，不以初始化覆盖。
+`/var/lib/haven` 为 root 私有目录，包含唯一 `haven.db`、node key 及归属明确的资源目录。初始化只接受显式 `--init` 和新空目录。保留损坏/旧格式现场，不以初始化覆盖。
 
 文件系统须可靠支持 file/directory fsync、sparse files、hardlinks；镜像、snapshot 与 RAM backing 保持所需同文件系统关系。可写盘始终独立 inode。reflink 减少复制，不减少保守 admission 费用。实际 COW 必须满足 stat 与 `/proc/PID/maps` 的 device/inode 一致；历史开发 Btrfs 环境因身份不一致被拒绝，reflink 能力本身不能证明 restore 兼容。
 
@@ -50,7 +50,7 @@ haven --config /etc/haven/config.yaml --init
 
 它是前台服务；完成初始化后正常终止，再由 service 启动同一配置。service 不包含 `--init`。配置优先级为显式 flags > `HAVEN_*` > 显式 file > defaults；文件不自动发现。TLS cert/key 成对提供。HTTP 默认 loopback；网关须保留 HTTP/1.1 Upgrade、streaming 与长连接。
 
-管理 socket 为 0600，父目录须受控且私有；Linux `SO_PEERCRED` 仅允许 daemon UID/root。不要向租户开放此 socket。`havenctl admin status` 和 root 业务 `/v1/status` 应给出相同 store identity。在线导入通过管理端完成：
+管理 socket 为 0600，父目录须受控且私有；Linux `SO_PEERCRED` 仅允许 daemon UID/root。不要向租户开放此 socket。`havenctl admin status` 和 root 业务 `/v1/status` 应给出相同的恢复审查和 drain 状态。在线导入通过管理端完成：
 
 ```nu
 havenctl admin import --key import-reviewed-image --oci-layout /private/oci --digest 'sha256:REPLACE_WITH_MANIFEST_HEX'
@@ -62,6 +62,6 @@ havenctl admin import --key import-reviewed-image --oci-layout /private/oci --di
 
 ## 备份、恢复与部署验证
 
-使用 [统一离线备份与恢复门禁](../../docs/haven-control.md#统一离线备份与恢复)。备份由停服后的同一 writer lock 排他取得，覆盖完整 DB/key/HEAD，不复制磁盘、镜像、快照或 RAM。恢复 review 只解锁元数据诊断，不授权数据面、工作流 replay 或 GC。DB 与完整本地历史一起回退无法靠本机 HEAD 检出。
+使用 [统一离线备份与恢复门禁](../../docs/haven-control.md#统一离线备份与恢复)。备份由停服后的同一 writer lock 排他取得，覆盖完整数据库和 node key，不复制磁盘、镜像、快照或 RAM。恢复 review 只解锁元数据诊断，不授权数据面、工作流 replay 或 GC。
 
 `just runtime-e2e` 在新建私有环境中以 512 MiB 默认 guest shape 运行真实 launcher，检查 daemon 重启后接管原 VM、golden/warm 供给及 fork/resume 后的 TAP/SNAT。`just privileged-e2e` 在 `SANDBOX_E2E_*` 指定的私有部署上检查 sandbox 生命周期。记录目标宿主的设备、预算、namespace/mapping 与 delegation，缺少必需输入时标记 BLOCKED。运行条件见[测试入口](../../scripts/README.md)，旧双 daemon 的结果见[历史验证记录](../../docs/verification-history.md)，当前迁移缺项见[计划 024](../../plans/024-haven-loom-single-control-design.md)。
