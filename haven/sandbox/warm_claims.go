@@ -114,18 +114,21 @@ func (wc *WarmClaims) Resume(id string) (bool, error) {
 	if wc.store.ManualRecovery {
 		return false, fmt.Errorf("%w: manual recovery mode cannot resume warm claim", errs.ErrManualRecovery)
 	}
-	step, err := LoadWarmClaim(wc.ctx, wc.store.Database, id)
+	sandboxID, err := dbgen.New(wc.store.Database).GetWarmClaimSandboxID(wc.ctx, id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
 	if err != nil {
 		return false, err
 	}
-	unlock := wc.sandboxLifecycleLocks.Lock(step.Input.Pool.SandboxID)
+	unlock := wc.sandboxLifecycleLocks.Lock(sandboxID)
 	defer unlock()
-	step, err = LoadWarmClaim(wc.ctx, wc.store.Database, id)
+	step, err := LoadWarmClaim(wc.ctx, wc.store.Database, id)
 	if err != nil {
 		return true, err
+	}
+	if step.Input.Pool.SandboxID != sandboxID {
+		return true, fmt.Errorf("%w: warm claim sandbox changed while acquiring lifecycle lock", errs.ErrManualRecovery)
 	}
 	return true, wc.runWarmClaim(step)
 }

@@ -167,6 +167,17 @@ func (q *Queries) GetWarmClaimInputs(ctx context.Context, operationID string) (G
 	return i, err
 }
 
+const getWarmClaimSandboxID = `-- name: GetWarmClaimSandboxID :one
+SELECT candidate_resource_id FROM operation_steps WHERE operation_id=? AND step_key='warm_claim'
+`
+
+func (q *Queries) GetWarmClaimSandboxID(ctx context.Context, operationID string) (string, error) {
+	row := q.db.QueryRowContext(ctx, getWarmClaimSandboxID, operationID)
+	var candidate_resource_id string
+	err := row.Scan(&candidate_resource_id)
+	return candidate_resource_id, err
+}
+
 const insertActivation = `-- name: InsertActivation :execrows
 INSERT INTO operation_steps(operation_id,step_key,action,input_hash,input,candidate_resource_id,expected_instance,status,phase) VALUES(?,?,'activate',?,?,?,?,'pending','admitted')
 `

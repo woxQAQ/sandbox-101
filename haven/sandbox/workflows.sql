@@ -11,6 +11,9 @@ INSERT INTO operation_steps(operation_id,step_key,action,input_hash,candidate_re
 -- name: InsertWarmClaim :execrows
 INSERT INTO warm_claims(operation_id,refill_operation_id,source_operation_id) VALUES(?,?,?);
 
+-- name: GetWarmClaimSandboxID :one
+SELECT candidate_resource_id FROM operation_steps WHERE operation_id=? AND step_key='warm_claim';
+
 -- name: GetWarmClaimInputs :one
 SELECT w.refill_operation_id,w.source_operation_id,s.phase,a.input AS activation,a.input_hash AS activation_hash,o.scope_id
 FROM warm_claims w JOIN operation_steps s ON s.operation_id=w.operation_id AND s.step_key=w.step_key
