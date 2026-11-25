@@ -44,7 +44,7 @@ func TestWarmClaimRechecksRequestedTemplate(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, found, err := service.WarmClaims.Admit(ctx, sandbox.WarmClaimRequest{
+			_, found, err := service.WarmClaims.TryAdmit(ctx, sandbox.WarmClaimRequest{
 				Principal: authorization.Principal{
 					TenantID: tc.tenantID,
 				},

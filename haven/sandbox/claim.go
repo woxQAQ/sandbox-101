@@ -31,13 +31,6 @@ type ClaimAdmission struct {
 // or submitting a provision request.
 func (sb *Sandboxes) AdmitClaim(ctx context.Context, principal authorization.Principal, key string, command operation.Intent) (operation.State, error) {
 	var empty operation.State
-	// Claim produces guest-side effects, so a daemon without a real guest
-	// runtime cannot admit. The principal must be tenant-scoped: a credential
-	// already bound to a sandbox may not claim new ones. The intent shape and
-	// the 1..256 byte idempotency key are fixed parts of the operation contract.
-	if sb.guest == nil {
-		return empty, fmt.Errorf("%w: claim requires guest effects", errs.ErrInvalid)
-	}
 	if principal.TenantID == "" || principal.SandboxID != "" {
 		return empty, fmt.Errorf("%w: claim requires tenant authority without sandbox scope", errs.ErrInvalid)
 	}
@@ -47,27 +40,21 @@ func (sb *Sandboxes) AdmitClaim(ctx context.Context, principal authorization.Pri
 	if key == "" || len(key) > 256 {
 		return empty, fmt.Errorf("%w: claim requires a key of 1..256 bytes", errs.ErrInvalid)
 	}
-	// Validate settings before taking the per-key guard. Only redacted values may be frozen.
-	// The MAC binds caller and original command (including host secret values) so
-	// that a retry proves it carries the same command, not merely the same key.
-	// Both are computed outside the critical section to keep it short.
+	// Replay uses the original command even when host limits have changed.
+	mac := sb.identity.CommandMAC(principal, command)
+	unlock := sb.tenantIdempotencyLocks.Lock(principal.TenantID, key)
+	defer unlock()
+	if accepted, found, err := sb.resumeIfAccepted(ctx, principal, key, mac, command); found || err != nil {
+		return accepted, err
+	}
+	if sb.guest == nil {
+		return empty, fmt.Errorf("%w: claim requires guest effects", errs.ErrInvalid)
+	}
 	prepared, err := sb.admissionPolicy.PrepareCommand(command)
 	if err != nil {
 		return empty, err
 	}
-	admission := ClaimAdmission{
-		PreparedCommand: *prepared,
-		MAC:             sb.identity.CommandMAC(principal, command),
-	}
-	unlock := sb.tenantIdempotencyLocks.Lock(principal.TenantID, key)
-	defer unlock()
-	// Handle retries before checking drain so accepted work can finish.
-	if operation, found, err := sb.resumeIfAccepted(ctx, principal, key, operation.CommandCredentials{
-		MAC:     admission.MAC,
-		Secrets: prepared.Secrets,
-	}); found || err != nil {
-		return operation, err
-	}
+	admission := ClaimAdmission{PreparedCommand: *prepared, MAC: mac}
 	// Drain closes admission for new claims.
 	if sb.availability.IsDraining() {
 		return empty, fmt.Errorf("%w: node is draining", errs.ErrExhausted)
@@ -114,7 +101,7 @@ func (sb *Sandboxes) AdmitClaim(ctx context.Context, principal authorization.Pri
 		if err = machine.VerifyRestoreSourceFiles(verifiedSource); err != nil {
 			return empty, err
 		}
-		if warm, found, err := sb.warmClaims.Admit(ctx, WarmClaimRequest{
+		if warm, found, err := sb.warmClaims.TryAdmit(ctx, WarmClaimRequest{
 			Principal: principal,
 			Key:       key,
 			Admission: admission,

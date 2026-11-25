@@ -85,6 +85,16 @@ type CommandCredentials struct {
 // Existing preserves scoped publication and original credential matching before
 // restoring the accepted request's in-memory secrets.
 func (ci *CommandIdentity) Existing(ctx context.Context, principal authorization.Principal, key string, credentials CommandCredentials) (State, bool, error) {
+	accepted, found, err := ci.MatchExisting(ctx, principal, key, credentials.MAC)
+	if found && err == nil && !IsTerminal(accepted.Status) {
+		ci.registry.SetOperationSecrets(accepted.ID, credentials.Secrets)
+	}
+	return accepted, found, err
+}
+
+// MatchExisting checks replay authority and the original request MAC before
+// callers restore credentials or apply admission policy to a new request.
+func (ci *CommandIdentity) MatchExisting(ctx context.Context, principal authorization.Principal, key, mac string) (State, bool, error) {
 	id, err := ci.repository.OperationIDByTenantKey(ctx, principal.TenantID, key)
 	if errors.Is(err, sql.ErrNoRows) {
 		return State{}, false, nil
@@ -96,13 +106,7 @@ func (ci *CommandIdentity) Existing(ctx context.Context, principal authorization
 	if err != nil {
 		return accepted, true, err
 	}
-	if err = ci.MatchCredentials(id, credentials.MAC); err != nil {
-		return accepted, true, err
-	}
-	if !IsTerminal(accepted.Status) {
-		ci.registry.SetOperationSecrets(id, credentials.Secrets)
-	}
-	return accepted, true, nil
+	return accepted, true, ci.MatchCredentials(id, mac)
 }
 
 func (ci *CommandIdentity) MatchCredentials(operationID, mac string) error {

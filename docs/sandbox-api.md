@@ -66,6 +66,8 @@ claim 示例：
 
 供给依次使用 ready warm、golden、cold。warm 选择、sandbox slot 与磁盘 holder 交接同事务；坏 warm 精确退休后才 fallback。business birth 独立于 warm age 与资源 generations。delivery 前仍需 Admin/Workload、lease/settings/fence 和实际网络接纳。
 
+claim 激活时若无法确认实例或网络状态，原 operation 保留 fence、实例与配额，恢复时重新核验同一实例。激活已选中的 warm 实例时出现这种情况，池记录保留 `selected` 状态。`max-ttl` 约束新 claim；重启后收紧上限，已接纳的同键同参请求仍可续跑或读取冻结结果。
+
 paused 为完整 sleep snapshot 且无 VMM；并发数据请求合并为一次透明 resume。resume 保留 machine-id、进程/session/ledger，并应用当前 settings/policy。running 发布同事务把 sleep holder 交给独立 cleanup，backing 费用继续保留。pause 失败保源，resume 失败保 sleep，paused release 不启动 VM。
 
 fork 支持 running/paused sandbox 或 checkpoint，count 默认 1、范围 1–32。running 源只捕获一次；整批固定 IDs、births、slot/storage/host peak 并原子承接后才执行。省略 policy 时继承 source policy，env 不继承。分支通过 Admin 重置身份/env/ledger；失败沿原 branch intent 精确补偿。paused checkpoint 直接绑定原完整 sleep，不唤醒。

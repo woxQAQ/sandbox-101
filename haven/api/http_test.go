@@ -1,14 +1,18 @@
 package api_test
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/woxQAQ/haven/api"
 	"github.com/woxQAQ/haven/authorization"
+	"github.com/woxQAQ/haven/internal/application"
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/types"
@@ -105,23 +109,56 @@ func TestClaimReplayDuringDrain(t *testing.T) {
 		OperationViews:   app.OperationViews,
 	})
 	const body = `{"template_id":"cold","ttl_seconds":60,"env":{"TOKEN":{"guest":false,"value":"fixture-value","inject":{"hosts":["example.test"],"header":"Authorization"}}}}`
-	post := func(key, payload string, status int) []byte {
-		t.Helper()
-		req := httptest.NewRequest(http.MethodPost, "/v1/sandboxes", strings.NewReader(payload))
-		req.Header.Set("Authorization", "Bearer fixture-root-token")
-		req.Header.Set("X-Tenant-ID", principal.TenantID)
-		req.Header.Set("Idempotency-Key", key)
-		w := httptest.NewRecorder()
-		handler.ServeHTTP(w, req)
-		if w.Code != status {
-			t.Fatalf("POST claim returned %d, want %d: %s", w.Code, status, w.Body)
-		}
-		return w.Body.Bytes()
-	}
 	var result types.Result
-	if err := json.Unmarshal(post("original", body, http.StatusOK), &result); err != nil || result.OperationID != accepted.ID {
+	if err := json.Unmarshal(postClaim(t, handler, "original", body, http.StatusOK), &result); err != nil || result.OperationID != accepted.ID {
 		t.Fatalf("replay returned operation %q, want %q: %v", result.OperationID, accepted.ID, err)
 	}
-	post("original", strings.Replace(body, "fixture-value", "changed", 1), http.StatusConflict)
-	post("new-key", body, http.StatusTooManyRequests)
+	postClaim(t, handler, "original", strings.Replace(body, "fixture-value", "changed", 1), http.StatusConflict)
+	postClaim(t, handler, "new-key", body, http.StatusTooManyRequests)
+}
+
+func TestClaimReplayAfterTTLLimitChange(t *testing.T) {
+	app, _, _, _ := testapp.SandboxFixture(t)
+	handler := func(app *application.App) http.Handler {
+		return api.New(api.Services{
+			Authentication: app.Authentication, CommandAdmission: app.CommandAdmission,
+			OperationMonitor: app.OperationMonitor, OperationViews: app.OperationViews,
+		})
+	}
+	const body = `{"template_id":"cold","ttl_seconds":600}`
+	var original, replay types.Result
+	if err := json.Unmarshal(postClaim(t, handler(app), "original", body, http.StatusOK), &original); err != nil || original.OperationID == "" {
+		t.Fatal("missing original claim result", err)
+	}
+	if err := app.Close(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	opts := app.Options
+	opts.Initialize = false
+	opts.MaxTTL = 5 * time.Minute
+	restarted, err := application.Open(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = restarted.Close(context.Background()) })
+	router := handler(restarted)
+	if err := json.Unmarshal(postClaim(t, router, "original", body, http.StatusOK), &replay); err != nil || !reflect.DeepEqual(original, replay) {
+		t.Fatal("replay changed the frozen claim result", err)
+	}
+	postClaim(t, router, "original", strings.Replace(body, "600", "601", 1), http.StatusConflict)
+	postClaim(t, router, "new-key", body, http.StatusBadRequest)
+}
+
+func postClaim(t *testing.T, handler http.Handler, key, body string, status int) []byte {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodPost, "/v1/sandboxes", strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer fixture-root-token")
+	req.Header.Set("X-Tenant-ID", "tenant")
+	req.Header.Set("Idempotency-Key", key)
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, req)
+	if w.Code != status {
+		t.Fatalf("POST claim returned %d, want %d", w.Code, status)
+	}
+	return w.Body.Bytes()
 }

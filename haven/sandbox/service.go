@@ -110,9 +110,14 @@ func (sb *Sandboxes) fault(point string) error {
 
 // resumeIfAccepted returns the operation matching the retry and schedules
 // unfinished work for resumption when automatic recovery is enabled.
-func (sb *Sandboxes) resumeIfAccepted(ctx context.Context, principal authorization.Principal, key string, credentials operation.CommandCredentials) (operation.State, bool, error) {
-	accepted, found, err := sb.identity.Existing(ctx, principal, key, credentials)
+func (sb *Sandboxes) resumeIfAccepted(ctx context.Context, principal authorization.Principal, key, mac string, command operation.Intent) (operation.State, bool, error) {
+	accepted, found, err := sb.identity.MatchExisting(ctx, principal, key, mac)
 	if found && err == nil && !operation.IsTerminal(accepted.Status) {
+		_, secrets, _, err := SplitEnv(command.Env)
+		if err != nil {
+			return accepted, true, err
+		}
+		sb.registry.SetOperationSecrets(accepted.ID, secrets)
 		sb.dispatch(accepted.ID)
 	}
 	return accepted, found, err

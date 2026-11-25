@@ -19,8 +19,16 @@ import (
 	"github.com/woxQAQ/haven/store"
 )
 
+func (a *Activations) inspectRuntime(resource loom.Resource) (loom.Observation, error) {
+	observation, err := a.backend.Inspect(a.ctx, resource)
+	if err != nil {
+		return observation, errors.Join(errs.ErrUnknown, err)
+	}
+	return observation, nil
+}
+
 func (a *Activations) verifyRuntimeReady(source machine.ResourceStep) error {
-	observation, err := a.backend.Inspect(a.ctx, source.Input.Resource)
+	observation, err := a.inspectRuntime(source.Input.Resource)
 	if err != nil {
 		return err
 	}
@@ -60,11 +68,12 @@ func (a *Activations) activate(vmID, acceptedOperation string) (runErr error) {
 	}
 	defer func() {
 		if runErr != nil && !errors.Is(runErr, errs.ErrInterrupted) && a.ctx.Err() == nil {
-			runErr = errors.Join(runErr, a.failBlocked(step, source))
+			unlock := a.sandboxConfigLocks.Lock(step.Input.SandboxID)
+			defer unlock()
+			runErr = errors.Join(runErr, a.blockActivationGuarded(step, source, runErr))
 		}
 	}()
-	source, err = a.checkActivation(step)
-	if err != nil {
+	if err = a.checkActivation(step); err != nil {
 		return err
 	}
 	if a.guest == nil {
@@ -94,7 +103,7 @@ func (a *Activations) activate(vmID, acceptedOperation string) (runErr error) {
 		if err = a.backend.SetNetworkEnabled(a.ctx, resource, false); err != nil {
 			return err
 		}
-		observation, err := a.backend.Inspect(a.ctx, resource)
+		observation, err := a.inspectRuntime(resource)
 		if err != nil {
 			return err
 		}
@@ -144,7 +153,7 @@ func (a *Activations) activate(vmID, acceptedOperation string) (runErr error) {
 		if err = a.guest.Info(a.ctx, resource); err != nil {
 			return err
 		}
-		if _, err = a.checkActivation(step); err != nil {
+		if err = a.checkActivation(step); err != nil {
 			return err
 		}
 		activation := guest.Activation{
@@ -177,7 +186,7 @@ func (a *Activations) activate(vmID, acceptedOperation string) (runErr error) {
 	}
 	unlock := a.sandboxConfigLocks.Lock(step.Input.SandboxID)
 	defer unlock()
-	if _, err = a.checkActivation(step); err != nil {
+	if err = a.checkActivation(step); err != nil {
 		return err
 	}
 	if err = a.verifyRuntimeReady(source); err != nil {
@@ -198,7 +207,7 @@ func (a *Activations) activate(vmID, acceptedOperation string) (runErr error) {
 		if err = a.backend.SetNetworkEnabled(a.ctx, resource, true); err != nil {
 			return err
 		}
-		observation, err := a.backend.Inspect(a.ctx, resource)
+		observation, err := a.inspectRuntime(resource)
 		if err != nil {
 			return err
 		}
@@ -211,28 +220,28 @@ func (a *Activations) activate(vmID, acceptedOperation string) (runErr error) {
 			return err
 		}
 	}
-	return a.completeActivation(step)
+	return a.publishRunningSandbox(step)
 }
 
-func (a *Activations) checkActivation(step ActivationStep) (machine.ResourceStep, error) {
+func (a *Activations) checkActivation(step ActivationStep) error {
 	a.storeWriteMu.Lock()
 	defer a.storeWriteMu.Unlock()
 	tx, err := a.store.Database.BeginTx(a.ctx, nil)
 	if err != nil {
-		return machine.ResourceStep{}, err
+		return err
 	}
 	defer func() {
 		_ = tx.Rollback()
 	}()
 	current, err := LoadActivation(a.ctx, tx, step.OperationID)
 	if err != nil {
-		return machine.ResourceStep{}, err
+		return err
 	}
 	if !reflect.DeepEqual(current, step) {
-		return machine.ResourceStep{}, fmt.Errorf("activation current intent changed")
+		return fmt.Errorf("activation current intent changed")
 	}
-	source, _, err := VerifyActivation(a.proofs, a.ctx, tx, step)
-	return source, err
+	_, _, err = VerifyActivation(a.proofs, a.ctx, tx, step)
+	return err
 }
 
 func (a *Activations) markActivation(step *ActivationStep, phase string) error {
@@ -328,7 +337,7 @@ func (a *Activations) commitActivationPolicy(step ActivationStep, source machine
 	return a.store.Checkpoint()
 }
 
-func (a *Activations) completeActivation(step ActivationStep) error {
+func (a *Activations) publishRunningSandbox(step ActivationStep) error {
 	a.storeWriteMu.Lock()
 	defer a.storeWriteMu.Unlock()
 	tx, err := a.store.Database.BeginTx(a.ctx, nil)

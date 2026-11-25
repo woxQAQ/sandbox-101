@@ -22,6 +22,49 @@ import (
 	"github.com/woxQAQ/haven/types"
 )
 
+func TestWarmClaimResumesAfterUnknownObservation(t *testing.T) {
+	testutil.ParallelLifecycle(t)
+	service, runtime, _ := testapp.GoldenSupplyFixture(t, 1)
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	principal := authorization.Principal{TenantID: "tenant"}
+	refill, err := service.CommandAdmission.Execute(ctx, principal, "refill", operation.Intent{
+		Action: "refill", TemplateID: "golden",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	launches := runtime.Count("launch")
+	runtime.Mu.Lock()
+	runtime.InspectError = errors.New("fixture observation unavailable")
+	runtime.Mu.Unlock()
+	command := operation.Intent{Action: "claim", TemplateID: "golden"}
+	pending, err := service.CommandAdmission.Execute(ctx, principal, "claim", command)
+	if !errors.Is(err, errs.ErrUnknown) || pending.ID == "" || operation.IsTerminal(pending.Status) {
+		t.Fatalf("unconfirmed warm activation returned status %q, err %v", pending.Status, err)
+	}
+	db := service.State.Database()
+	if _, _, err = machine.LoadChildOperation(ctx, db, pending.ID, "warm_release"); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("unexpected warm release lookup after unknown observation: %v", err)
+	}
+	selected, status, err := supply.LoadPoolReservation(ctx, db, refill.ID)
+	if err != nil || status != "selected" || selected.VMID != refill.Result.VMID {
+		t.Fatalf("warm reservation after unknown observation = %q, %v", status, err)
+	}
+	runtime.Mu.Lock()
+	runtime.InspectError = nil
+	runtime.Mu.Unlock()
+	service = testapp.ReopenCloneService(t, service, service.Options.Backend)
+	done, err := service.CommandAdmission.Execute(ctx, principal, "claim", command)
+	if err != nil || done.ID != pending.ID || done.Status != "succeeded" || runtime.Count("launch") != launches {
+		t.Fatalf("retry returned operation %q status %q, err %v", done.ID, done.Status, err)
+	}
+	ready, err := service.Dataplane.AdmitData(ctx, principal, selected.SandboxID)
+	if err != nil || ready.VMID != selected.VMID || ready.Instance != selected.Instance {
+		t.Fatalf("retry did not deliver the selected warm instance: %v", err)
+	}
+}
+
 func TestHavenWarmClaimAndFallback(t *testing.T) {
 	testutil.ParallelLifecycle(t)
 	for _, fallback := range []bool{

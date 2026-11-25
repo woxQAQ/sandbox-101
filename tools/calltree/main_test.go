@@ -55,7 +55,7 @@ func TestHavenRouteReport(t *testing.T) {
 		t.Fatalf("lost the route action: %+v", pause)
 	}
 	closure := pause.Handlers[2].Function
-	submit := "(*" + api + ".Services).submit"
+	submit := "(*" + api + ".Services).submitAndRespond"
 	admission := "(*github.com/woxQAQ/haven/sandbox.CommandAdmission).Submit"
 	if !slices.Contains(r.Functions[submit].Callers, closure) || !slices.Contains(r.Functions[admission].Callers, submit) {
 		t.Fatal("missing call chain from the pause closure through the HTTP adapter to command admission")

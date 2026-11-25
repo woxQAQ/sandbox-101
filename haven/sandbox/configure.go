@@ -29,19 +29,15 @@ func (sb *Sandboxes) AdmitConfigure(ctx context.Context, principal authorization
 	if principal.TenantID == "" || principal.SandboxID != "" || command.Action != "configure" || command.SandboxID == "" || key == "" || len(key) > 256 {
 		return empty, fmt.Errorf("%w: configure requires tenant authority, sandbox and key", errs.ErrInvalid)
 	}
+	mac := sb.identity.CommandMAC(principal, command)
+	releaseKey := sb.tenantIdempotencyLocks.Lock(principal.TenantID, key)
+	defer releaseKey()
+	if accepted, found, err := sb.resumeIfAccepted(ctx, principal, key, mac, command); found || err != nil {
+		return accepted, err
+	}
 	_, secrets, _, err := SplitEnv(command.Env)
 	if err != nil {
 		return empty, err
-	}
-	releaseKey := sb.tenantIdempotencyLocks.Lock(principal.TenantID, key)
-	defer releaseKey()
-	mac := sb.identity.CommandMAC(principal, command)
-	retry := operation.CommandCredentials{
-		MAC:     mac,
-		Secrets: secrets,
-	}
-	if accepted, found, err := sb.resumeIfAccepted(ctx, principal, key, retry); found || err != nil {
-		return accepted, err
 	}
 	unlock := sb.sandboxConfigLocks.Lock(command.SandboxID)
 	defer unlock()
@@ -67,7 +63,7 @@ func (sb *Sandboxes) AdmitConfigure(ctx context.Context, principal authorization
 		if lookup == nil {
 			source, sourceErr := machine.LoadResourceStep(cleanupCtx, sb.store.Database, step.Input.ResourceOperation)
 			if sourceErr == nil && source.Hash == step.Input.ResourceHash {
-				err = errors.Join(err, sb.activations.FailBlockedGuarded(step, source))
+				err = errors.Join(err, sb.activations.blockActivationGuarded(step, source, err))
 			} else {
 				err = errors.Join(err, sourceErr)
 			}

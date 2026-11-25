@@ -215,7 +215,7 @@ func (h *Services) claimSandbox(c *gin.Context) {
 	if !ok {
 		return
 	}
-	h.submit(c, command)
+	h.submitAndRespond(c, command)
 }
 
 // sandboxAction registers one lifecycle command explicitly. The route fixes
@@ -230,7 +230,7 @@ func (h *Services) sandboxAction(action string) gin.HandlerFunc {
 			invalidRequest(c, "sandbox fork source is the route sandbox")
 			return
 		}
-		h.submit(c, command)
+		h.submitAndRespond(c, command)
 	}
 }
 
@@ -257,7 +257,7 @@ func (h *Services) registerTemplate(c *gin.Context) {
 	if !ok {
 		return
 	}
-	h.submit(c, command)
+	h.submitAndRespond(c, command)
 }
 
 func (h *Services) buildTemplate(c *gin.Context) {
@@ -276,7 +276,7 @@ func (h *Services) buildTemplate(c *gin.Context) {
 		invalidRequest(c, "request template id disagrees with the route")
 		return
 	}
-	h.submit(c, command)
+	h.submitAndRespond(c, command)
 }
 
 func (h *Services) listCheckpoints(c *gin.Context) {
@@ -289,7 +289,7 @@ func (h *Services) listCheckpoints(c *gin.Context) {
 }
 
 func (h *Services) deleteCheckpoint(c *gin.Context) {
-	h.submit(c, types.Command{
+	h.submitAndRespond(c, types.Command{
 		// Clients use the public "delete_checkpoint" spelling; the stored
 		// action is "checkpoint_delete". The reverse translation lives in
 		// operation decode.
@@ -307,7 +307,7 @@ func (h *Services) forkCheckpoint(c *gin.Context) {
 		invalidRequest(c, "checkpoint fork source is the route checkpoint")
 		return
 	}
-	h.submit(c, command)
+	h.submitAndRespond(c, command)
 }
 
 // decode strictly reads one public command. The path decides action and target;
@@ -342,10 +342,10 @@ func decode(c *gin.Context, action, sandboxID, checkpointID string) (types.Comma
 	return command, true
 }
 
-// submit accepts one business command and delivers the accepted operation
+// submitAndRespond accepts one business command and delivers the accepted operation
 // synchronously or as an asynchronous pointer. All routes share this single
 // submit, wait and response behavior.
-func (h *Services) submit(c *gin.Context, command types.Command) {
+func (h *Services) submitAndRespond(c *gin.Context, command types.Command) {
 	request := c.Request
 	key := request.Header.Get("Idempotency-Key")
 	if len(key) < 1 || len(key) > 256 {

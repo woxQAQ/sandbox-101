@@ -187,16 +187,9 @@ func (a *Activations) Resume(operationID string) (bool, error) {
 	return false, nil
 }
 
-// failBlocked retains the configuration fence and all resource charges. A
-// superseded worker records only its own failure and cannot revoke a successor.
-func (a *Activations) failBlocked(step ActivationStep, source machine.ResourceStep) error {
-	unlock := a.sandboxConfigLocks.Lock(step.Input.SandboxID)
-	defer unlock()
-	return a.FailBlockedGuarded(step, source)
-}
-
-// FailBlockedGuarded borrows the configuration guard already held by the caller.
-func (a *Activations) FailBlockedGuarded(step ActivationStep, source machine.ResourceStep) error {
+// blockActivationGuarded closes access under the caller's configuration guard.
+// A retry retains the activation phase, its fence and its resource responsibility.
+func (a *Activations) blockActivationGuarded(step ActivationStep, source machine.ResourceStep, cause error) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if current, err := LoadActivation(ctx, a.store.Database, step.OperationID); err != nil {
@@ -204,11 +197,21 @@ func (a *Activations) FailBlockedGuarded(step ActivationStep, source machine.Res
 	} else if current.Key != step.Key || current.Hash != step.Hash || operation.IsTerminal(current.Status) {
 		return nil
 	}
+	// Reconfiguration failures require explicit repair. An uncertain delivery
+	// can resume under its original fence and instance.
+	retry := step.Input.PreviousSettings == nil && errors.Is(cause, errs.ErrUnknown)
 	var cleanupErr error
 	fence, queryErr := LifecycleFence(ctx, a.store.Database, step.Input.SandboxID)
 	if queryErr == nil && fence == step.OperationID {
 		cleanupErr = a.backend.SetNetworkEnabled(ctx, source.Input.Resource, false)
-		cleanupErr = errors.Join(cleanupErr, a.RevokeEgressBinding(step.Input.SandboxID))
+		// Direct teardown retires the policy witness. A retry needs that witness
+		// to verify the installed rules before enabling the NIC again.
+		if !retry || step.Input.Settings.Policy.Mode != "direct" {
+			cleanupErr = errors.Join(cleanupErr, a.RevokeEgressBinding(step.Input.SandboxID))
+		}
+	}
+	if retry {
+		return errors.Join(cleanupErr, queryErr)
 	}
 	a.storeWriteMu.Lock()
 	defer a.storeWriteMu.Unlock()
@@ -279,7 +282,7 @@ func (a *Activations) activationSecrets(step ActivationStep) (map[string]egress.
 func (a *Activations) bindActivation(step ActivationStep, source machine.ResourceStep) error {
 	unlock := a.sandboxConfigLocks.Lock(step.Input.SandboxID)
 	defer unlock()
-	if _, err := a.checkActivation(step); err != nil {
+	if err := a.checkActivation(step); err != nil {
 		return err
 	}
 	secrets, err := a.activationSecrets(step)

@@ -23,6 +23,50 @@ import (
 	"github.com/woxQAQ/haven/types"
 )
 
+func TestDirectClaimRetriesUnconfirmedDelivery(t *testing.T) {
+	testutil.ParallelLifecycle(t)
+	faults := &testfixture.SnapshotFaults{}
+	service, runtime, _ := directFixtureWithFault(t, faults.Check)
+	faults.Set(func(point string) error {
+		if point == "activation_network_on" {
+			return errs.ErrUnknown
+		}
+		return nil
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	principal := authorization.Principal{TenantID: "tenant"}
+	command := operation.Intent{
+		Action:     "claim",
+		TemplateID: "cold",
+		Policy:     egress.Policy{Mode: "direct", AllowedCIDRs: []string{"8.8.8.8/32"}},
+	}
+	pending, err := service.CommandAdmission.Execute(ctx, principal, "claim", command)
+	if !errors.Is(err, errs.ErrUnknown) || pending.ID == "" || operation.IsTerminal(pending.Status) {
+		t.Fatalf("unconfirmed claim returned status %q, err %v", pending.Status, err)
+	}
+	step, err := machine.LoadResourceStep(ctx, service.State.Database(), pending.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	obs, err := runtime.Inspect(ctx, step.Input.Resource)
+	if err != nil || obs.Network {
+		t.Fatal("unconfirmed delivery left the NIC enabled", err)
+	}
+	if _, err = service.Dataplane.AdmitData(ctx, principal, pending.Result.SandboxID); err == nil {
+		t.Fatal("unconfirmed delivery admitted data")
+	}
+	faults.Set(nil)
+	done, err := service.CommandAdmission.Execute(ctx, principal, "claim", command)
+	if err != nil || done.ID != pending.ID || done.Status != "succeeded" {
+		t.Fatalf("retried claim returned status %q, err %v", done.Status, err)
+	}
+	ready, err := service.Dataplane.AdmitData(ctx, principal, done.Result.SandboxID)
+	if err != nil || ready.Instance != step.State.Witness || ready.VMID != step.Candidate {
+		t.Fatal("retried direct claim did not deliver its original instance", err)
+	}
+}
+
 func TestHavenDirectActivationAndExactRetirement(t *testing.T) {
 	testutil.ParallelLifecycle(t)
 	service, runtime, manager := directFixture(t)

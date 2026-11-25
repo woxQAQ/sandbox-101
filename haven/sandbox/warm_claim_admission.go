@@ -36,9 +36,9 @@ type WarmClaimAdmission struct {
 	Input    WarmClaimInput
 }
 
-// Admit borrows the caller's tenant request guard and selects a ready warm
-// allocation atomically. A false found result permits the original cold path.
-func (wc *WarmClaims) Admit(ctx context.Context, request WarmClaimRequest) (operation.State, bool, error) {
+// TryAdmit borrows the caller's tenant request guard and selects a ready warm
+// allocation atomically. A pool miss allows cloning the verified golden snapshot.
+func (wc *WarmClaims) TryAdmit(ctx context.Context, request WarmClaimRequest) (operation.State, bool, error) {
 	var empty operation.State
 	wc.storeWriteMu.Lock()
 	defer wc.storeWriteMu.Unlock()
@@ -77,7 +77,7 @@ func (wc *WarmClaims) Admit(ctx context.Context, request WarmClaimRequest) (oper
 	return accepted, true, nil
 }
 
-// warmClaimSelection carries the verified ready-pool custody that Admit
+// warmClaimSelection carries the verified ready-pool custody that TryAdmit
 // freezes into the new claim step.
 type warmClaimSelection struct {
 	poolID   string
@@ -89,7 +89,7 @@ type warmClaimSelection struct {
 // their current records, enforces the tenant claim quota and returns the
 // ready-pool custody still owned by its original refill source. A false found
 // result means no ready allocation exists and the caller falls back to the
-// original cold path.
+// golden snapshot clone.
 func (wc *WarmClaims) verifyReadyPool(ctx context.Context, tx *sql.Tx, request WarmClaimRequest) (warmClaimSelection, bool, error) {
 	var selection warmClaimSelection
 	tenantID := request.Principal.TenantID
