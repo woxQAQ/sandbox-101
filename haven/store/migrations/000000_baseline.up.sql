@@ -90,37 +90,19 @@ CREATE TABLE sandboxes (
 );
 
 CREATE TABLE template_versions (
-	operation_id TEXT PRIMARY KEY NOT NULL REFERENCES operations(id),
-	template_id TEXT NOT NULL REFERENCES template_owners(template_id),
-	image TEXT NOT NULL,
-	vcpus INTEGER NOT NULL CHECK(vcpus>0),
-	memory_mib INTEGER NOT NULL CHECK(memory_mib>0),
-	disk_mib INTEGER NOT NULL CHECK(disk_mib>0),
-	warmup TEXT NOT NULL,
+	version_id TEXT PRIMARY KEY NOT NULL REFERENCES operations(id),
+	template_id TEXT NOT NULL,
 	snapshot_id TEXT NOT NULL,
-	target_warm INTEGER NOT NULL CHECK(target_warm>=0),
-	record BLOB,
-	UNIQUE(template_id,operation_id)
+	record BLOB NOT NULL
 );
 CREATE INDEX template_versions_by_snapshot ON template_versions(snapshot_id);
-CREATE TABLE template_version_labels (
-	version_id TEXT NOT NULL REFERENCES template_versions(operation_id),
-	name TEXT NOT NULL,
-	value TEXT NOT NULL,
-	PRIMARY KEY(version_id,name)
-);
 CREATE TABLE templates (
 	id TEXT PRIMARY KEY NOT NULL,
-	published_operation_id TEXT NOT NULL,
-	record BLOB,
-	FOREIGN KEY(id,published_operation_id) REFERENCES template_versions(template_id,operation_id)
+	tenant_id TEXT NOT NULL,
+	candidate_operation_id TEXT NOT NULL REFERENCES operations(id),
+	published_version TEXT NOT NULL DEFAULT ''
 );
 
-CREATE TABLE template_owners (
-	template_id TEXT PRIMARY KEY NOT NULL,
-	tenant_id TEXT NOT NULL,
-	candidate_operation_id TEXT NOT NULL REFERENCES operations(id)
-);
 
 CREATE TABLE snapshot_publications (
 	deleted_at TEXT,
@@ -163,7 +145,7 @@ CREATE TABLE pool_slots (
 	created_at_unix_ns INTEGER NOT NULL,
 	status TEXT NOT NULL CHECK(status IN ('pending','ready','selected','cleanup')),
 	CHECK(status NOT IN ('ready','selected') OR instance<>''),
-	FOREIGN KEY(template_id,template_version) REFERENCES template_versions(template_id,operation_id)
+	FOREIGN KEY(template_version) REFERENCES template_versions(version_id)
 );
 CREATE UNIQUE INDEX current_pool_operations ON pool_slots(operation_id) WHERE deleted_at IS NULL;
 CREATE UNIQUE INDEX current_pool_vms ON pool_slots(vm_id) WHERE deleted_at IS NULL;

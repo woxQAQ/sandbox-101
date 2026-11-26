@@ -128,21 +128,9 @@ func TestHavenStepMissingSourceAndQuotaRetainState(t *testing.T) {
 					t.Fatal(err)
 				}
 			case "missing-template-owner":
-				// Simulate damage to an existing file. Normal writes are protected by the version's owner FK.
-				conn, err := service.State.Database().Conn(t.Context())
-				if err != nil {
-					t.Fatal(err)
-				}
-				if _, err = conn.ExecContext(t.Context(), "PRAGMA foreign_keys=OFF"); err != nil {
-					t.Fatal(err)
-				}
-				result, err := conn.ExecContext(t.Context(), "DELETE FROM template_owners WHERE template_id='cold'")
-				if _, reset := conn.ExecContext(t.Context(), "PRAGMA foreign_keys=ON"); reset != nil {
-					t.Fatal(reset)
-				}
-				if closeErr := conn.Close(); closeErr != nil {
-					t.Fatal(closeErr)
-				}
+				// Simulate damage to the registry entry. Normal writes are guarded by
+				// the publisher cross-check in LoadOwnedTemplateInTx.
+				result, err := service.State.Database().Exec("DELETE FROM templates WHERE id='cold'")
 				if err != nil {
 					t.Fatal(err)
 				}

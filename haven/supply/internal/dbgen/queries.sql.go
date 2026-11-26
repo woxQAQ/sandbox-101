@@ -10,16 +10,16 @@ import (
 )
 
 const countOwnedIntent = `-- name: CountOwnedIntent :one
-SELECT COUNT(*) FROM template_owners WHERE template_id=? AND tenant_id=?
+SELECT COUNT(*) FROM templates WHERE id=? AND tenant_id=?
 `
 
 type CountOwnedIntentParams struct {
-	TemplateID string
-	TenantID   string
+	ID       string
+	TenantID string
 }
 
 func (q *Queries) CountOwnedIntent(ctx context.Context, arg CountOwnedIntentParams) (int64, error) {
-	row := q.db.QueryRowContext(ctx, countOwnedIntent, arg.TemplateID, arg.TenantID)
+	row := q.db.QueryRowContext(ctx, countOwnedIntent, arg.ID, arg.TenantID)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
@@ -37,7 +37,7 @@ func (q *Queries) CountReservation(ctx context.Context, operationID string) (int
 }
 
 const countSnapshotUsers = `-- name: CountSnapshotUsers :one
-SELECT COUNT(*) FROM templates t JOIN template_versions v ON v.operation_id=t.published_operation_id WHERE v.snapshot_id=?
+SELECT COUNT(*) FROM templates t JOIN template_versions v ON v.version_id=t.published_version WHERE v.snapshot_id=?
 `
 
 func (q *Queries) CountSnapshotUsers(ctx context.Context, snapshotID string) (int64, error) {
@@ -59,7 +59,7 @@ func (q *Queries) CountTemplateReservations(ctx context.Context, templateID stri
 }
 
 const countWarmIdentity = `-- name: CountWarmIdentity :one
-SELECT COUNT(*) FROM pool_slots p JOIN template_versions v ON v.operation_id=p.template_version WHERE p.deleted_at IS NULL AND p.status='ready' AND p.vm_id=? AND p.template_id=? AND v.snapshot_id=?
+SELECT COUNT(*) FROM pool_slots p JOIN template_versions v ON v.version_id=p.template_version WHERE p.deleted_at IS NULL AND p.status='ready' AND p.vm_id=? AND p.template_id=? AND v.snapshot_id=?
 `
 
 type CountWarmIdentityParams struct {
@@ -76,7 +76,7 @@ func (q *Queries) CountWarmIdentity(ctx context.Context, arg CountWarmIdentityPa
 }
 
 const countWarmSnapshot = `-- name: CountWarmSnapshot :one
-SELECT COUNT(*) FROM pool_slots p JOIN template_versions v ON v.operation_id=p.template_version WHERE p.deleted_at IS NULL AND p.status='ready' AND v.snapshot_id=?
+SELECT COUNT(*) FROM pool_slots p JOIN template_versions v ON v.version_id=p.template_version WHERE p.deleted_at IS NULL AND p.status='ready' AND v.snapshot_id=?
 `
 
 func (q *Queries) CountWarmSnapshot(ctx context.Context, snapshotID string) (int64, error) {
@@ -139,7 +139,7 @@ func (q *Queries) FirstReady(ctx context.Context, arg FirstReadyParams) (string,
 }
 
 const getIntent = `-- name: GetIntent :one
-SELECT tenant_id,candidate_operation_id FROM template_owners WHERE template_id=?
+SELECT tenant_id,candidate_operation_id FROM templates WHERE id=?
 `
 
 type GetIntentRow struct {
@@ -147,16 +147,16 @@ type GetIntentRow struct {
 	CandidateOperationID string
 }
 
-func (q *Queries) GetIntent(ctx context.Context, templateID string) (GetIntentRow, error) {
-	row := q.db.QueryRowContext(ctx, getIntent, templateID)
+func (q *Queries) GetIntent(ctx context.Context, id string) (GetIntentRow, error) {
+	row := q.db.QueryRowContext(ctx, getIntent, id)
 	var i GetIntentRow
 	err := row.Scan(&i.TenantID, &i.CandidateOperationID)
 	return i, err
 }
 
 const getPublisher = `-- name: GetPublisher :one
-SELECT i.tenant_id,o.scope_kind,o.scope_id,o.status
-FROM template_owners i JOIN operations o ON o.id=?1 WHERE i.template_id=?2
+SELECT t.tenant_id,o.scope_kind,o.scope_id,o.status
+FROM templates t JOIN operations o ON o.id=?1 WHERE t.id=?2
 `
 
 type GetPublisherParams struct {
@@ -218,82 +218,30 @@ func (q *Queries) GetReservationForVM(ctx context.Context, vmID string) (string,
 }
 
 const getTemplate = `-- name: GetTemplate :one
-SELECT published_operation_id FROM templates WHERE id=?
+SELECT published_version FROM templates WHERE id=? AND published_version<>''
 `
 
 func (q *Queries) GetTemplate(ctx context.Context, id string) (string, error) {
 	row := q.db.QueryRowContext(ctx, getTemplate, id)
-	var published_operation_id string
-	err := row.Scan(&published_operation_id)
-	return published_operation_id, err
-}
-
-const getTemplateLabels = `-- name: GetTemplateLabels :many
-SELECT name,value FROM template_version_labels WHERE version_id=?
-`
-
-type GetTemplateLabelsRow struct {
-	Name  string
-	Value string
-}
-
-func (q *Queries) GetTemplateLabels(ctx context.Context, versionID string) ([]GetTemplateLabelsRow, error) {
-	rows, err := q.db.QueryContext(ctx, getTemplateLabels, versionID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []GetTemplateLabelsRow
-	for rows.Next() {
-		var i GetTemplateLabelsRow
-		if err := rows.Scan(&i.Name, &i.Value); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
+	var published_version string
+	err := row.Scan(&published_version)
+	return published_version, err
 }
 
 const getTemplateVersion = `-- name: GetTemplateVersion :one
-SELECT v.operation_id, v.template_id, v.image, v.vcpus, v.memory_mib, v.disk_mib, v.warmup, v.snapshot_id, v.target_warm, v.record,o.tenant_id FROM template_versions v JOIN template_owners o ON o.template_id=v.template_id WHERE v.operation_id=?
+SELECT template_id,snapshot_id,record FROM template_versions WHERE version_id=?
 `
 
 type GetTemplateVersionRow struct {
-	OperationID string
-	TemplateID  string
-	Image       string
-	Vcpus       int64
-	MemoryMib   int64
-	DiskMib     int64
-	Warmup      string
-	SnapshotID  string
-	TargetWarm  int64
-	Record      []byte
-	TenantID    string
+	TemplateID string
+	SnapshotID string
+	Record     []byte
 }
 
-func (q *Queries) GetTemplateVersion(ctx context.Context, operationID string) (GetTemplateVersionRow, error) {
-	row := q.db.QueryRowContext(ctx, getTemplateVersion, operationID)
+func (q *Queries) GetTemplateVersion(ctx context.Context, versionID string) (GetTemplateVersionRow, error) {
+	row := q.db.QueryRowContext(ctx, getTemplateVersion, versionID)
 	var i GetTemplateVersionRow
-	err := row.Scan(
-		&i.OperationID,
-		&i.TemplateID,
-		&i.Image,
-		&i.Vcpus,
-		&i.MemoryMib,
-		&i.DiskMib,
-		&i.Warmup,
-		&i.SnapshotID,
-		&i.TargetWarm,
-		&i.Record,
-		&i.TenantID,
-	)
+	err := row.Scan(&i.TemplateID, &i.SnapshotID, &i.Record)
 	return i, err
 }
 
@@ -329,68 +277,23 @@ func (q *Queries) InsertReservation(ctx context.Context, arg InsertReservationPa
 	return result.RowsAffected()
 }
 
-const insertTemplate = `-- name: InsertTemplate :execrows
-INSERT INTO templates(id,published_operation_id) VALUES(?,?)
-`
-
-type InsertTemplateParams struct {
-	ID                   string
-	PublishedOperationID string
-}
-
-func (q *Queries) InsertTemplate(ctx context.Context, arg InsertTemplateParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, insertTemplate, arg.ID, arg.PublishedOperationID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
-const insertTemplateLabel = `-- name: InsertTemplateLabel :execrows
-INSERT INTO template_version_labels(version_id,name,value) VALUES(?,?,?)
-`
-
-type InsertTemplateLabelParams struct {
-	VersionID string
-	Name      string
-	Value     string
-}
-
-func (q *Queries) InsertTemplateLabel(ctx context.Context, arg InsertTemplateLabelParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, insertTemplateLabel, arg.VersionID, arg.Name, arg.Value)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
 const insertTemplateVersion = `-- name: InsertTemplateVersion :execrows
-INSERT INTO template_versions(operation_id,template_id,image,vcpus,memory_mib,disk_mib,warmup,snapshot_id,target_warm) VALUES(?,?,?,?,?,?,?,?,?)
+INSERT INTO template_versions(version_id,template_id,snapshot_id,record) VALUES(?,?,?,?)
 `
 
 type InsertTemplateVersionParams struct {
-	OperationID string
-	TemplateID  string
-	Image       string
-	Vcpus       int64
-	MemoryMib   int64
-	DiskMib     int64
-	Warmup      string
-	SnapshotID  string
-	TargetWarm  int64
+	VersionID  string
+	TemplateID string
+	SnapshotID string
+	Record     []byte
 }
 
 func (q *Queries) InsertTemplateVersion(ctx context.Context, arg InsertTemplateVersionParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, insertTemplateVersion,
-		arg.OperationID,
+		arg.VersionID,
 		arg.TemplateID,
-		arg.Image,
-		arg.Vcpus,
-		arg.MemoryMib,
-		arg.DiskMib,
-		arg.Warmup,
 		arg.SnapshotID,
-		arg.TargetWarm,
+		arg.Record,
 	)
 	if err != nil {
 		return 0, err
@@ -426,7 +329,7 @@ func (q *Queries) ListReady(ctx context.Context) ([]string, error) {
 }
 
 const listTemplateIDs = `-- name: ListTemplateIDs :many
-SELECT t.id,CAST(coalesce(o.tenant_id,'') AS TEXT) AS tenant FROM templates t LEFT JOIN template_owners o ON o.template_id=t.id ORDER BY t.id
+SELECT id,tenant_id AS tenant FROM templates WHERE published_version<>'' ORDER BY id
 `
 
 type ListTemplateIDsRow struct {
@@ -558,18 +461,18 @@ func (q *Queries) MarkSelected(ctx context.Context, arg MarkSelectedParams) (int
 	return result.RowsAffected()
 }
 
-const replaceTemplate = `-- name: ReplaceTemplate :execrows
-UPDATE templates SET published_operation_id=?1 WHERE id=?2 AND published_operation_id=?3
+const publishTemplate = `-- name: PublishTemplate :execrows
+UPDATE templates SET published_version=?1 WHERE id=?2 AND published_version=?3
 `
 
-type ReplaceTemplateParams struct {
-	PublishedOperationID string
-	ID                   string
-	PreviousOperationID  string
+type PublishTemplateParams struct {
+	NextVersion     string
+	ID              string
+	PreviousVersion string
 }
 
-func (q *Queries) ReplaceTemplate(ctx context.Context, arg ReplaceTemplateParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, replaceTemplate, arg.PublishedOperationID, arg.ID, arg.PreviousOperationID)
+func (q *Queries) PublishTemplate(ctx context.Context, arg PublishTemplateParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, publishTemplate, arg.NextVersion, arg.ID, arg.PreviousVersion)
 	if err != nil {
 		return 0, err
 	}
@@ -577,17 +480,17 @@ func (q *Queries) ReplaceTemplate(ctx context.Context, arg ReplaceTemplateParams
 }
 
 const reservePublication = `-- name: ReservePublication :execrows
-INSERT INTO template_owners(template_id,tenant_id,candidate_operation_id) VALUES(?,?,?) ON CONFLICT(template_id) DO UPDATE SET candidate_operation_id=excluded.candidate_operation_id WHERE tenant_id=excluded.tenant_id
+INSERT INTO templates(id,tenant_id,candidate_operation_id) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET candidate_operation_id=excluded.candidate_operation_id WHERE tenant_id=excluded.tenant_id
 `
 
 type ReservePublicationParams struct {
-	TemplateID           string
+	ID                   string
 	TenantID             string
 	CandidateOperationID string
 }
 
 func (q *Queries) ReservePublication(ctx context.Context, arg ReservePublicationParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, reservePublication, arg.TemplateID, arg.TenantID, arg.CandidateOperationID)
+	result, err := q.db.ExecContext(ctx, reservePublication, arg.ID, arg.TenantID, arg.CandidateOperationID)
 	if err != nil {
 		return 0, err
 	}

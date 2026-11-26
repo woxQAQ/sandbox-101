@@ -90,7 +90,7 @@ func TestHavenTemplateRootOwnerAndPublicationProvenance(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = service.State.Database().Exec("UPDATE template_versions SET warmup=? WHERE operation_id=?", "unpublished fixture command", record.Version); err != nil {
+	if _, err = service.State.Database().Exec("UPDATE template_versions SET record=replace(record,'\"state\":\"ready\"','\"state\":\"changed\"') WHERE version_id=?", record.Version); err != nil {
 		t.Fatal(err)
 	}
 	before := runtime.Count("launch")
