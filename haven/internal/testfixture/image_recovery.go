@@ -76,10 +76,8 @@ func SeedPendingImageImport(t *testing.T, state *store.State) (string, imageimpo
 		CandidateResourceID: options.Digest,
 		Status:              "pending",
 		Phase:               "admitted",
+		Payload:             []byte(`{"phase":"admitted"}`),
 	}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = tx.ExecContext(ctx, "INSERT INTO image_import_progress(operation_id) VALUES(?)", id); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = tx.ExecContext(ctx, `INSERT INTO image_intents(digest,operation_id,layout,input_hash) VALUES(?,?,?,?)`, options.Digest, id, options.Materialization, operation.Digest(input)); err != nil {

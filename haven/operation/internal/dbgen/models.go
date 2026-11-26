@@ -9,25 +9,17 @@ import (
 )
 
 type Operation struct {
-	ID                 string
-	ScopeKind          string
-	ScopeID            string
-	IdemKey            string
-	Action             string
-	RequestKind        string
-	Status             string
-	ResultSandboxID    string
-	ResultVmID         string
-	ResultImageDigest  string
-	ResultTemplateID   string
-	ResultCheckpointID string
-	ResultSnapshotID   string
-	ResourceReady      bool
-	ResultError        string
-	Request            []byte
-	Result             []byte
-	Publication        []byte
-	RequestMac         sql.NullString
-	CreatedAt          string
-	FinishedAt         string
+	ID          string
+	ScopeKind   string
+	ScopeID     string
+	IdemKey     string
+	Action      string
+	RequestKind string
+	Status      string
+	Request     []byte
+	Result      []byte
+	Publication []byte
+	RequestMac  sql.NullString
+	CreatedAt   string
+	FinishedAt  string
 }

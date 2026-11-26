@@ -156,10 +156,8 @@ func (i *Images) AdmitImport(ctx context.Context, principal authorization.Princi
 		ExpectedInstance:    "",
 		Status:              accepted.Status,
 		Phase:               state.Phase,
+		Payload:             operation.Encode(state),
 	}); err != nil {
-		return empty, err
-	}
-	if err = store.RequireOne(catalog.InsertImportProgress(ctx, accepted.ID)); err != nil {
 		return empty, err
 	}
 	if input.Existing == nil {

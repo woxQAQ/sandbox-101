@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/binary"
 	"encoding/json"
 	"os"
@@ -27,6 +28,7 @@ import (
 	"github.com/woxQAQ/haven/loom"
 	"github.com/woxQAQ/haven/loom/host"
 	"github.com/woxQAQ/haven/loom/imageimport"
+	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/store"
 	"github.com/woxQAQ/haven/types"
 )
@@ -1144,8 +1146,28 @@ func observeImageImport(ctx context.Context, database store.TransactionalDB, id 
 		return evidence, err
 	}
 	b := &evidence.Boundary
-	err = database.QueryRowContext(ctx, `SELECT b.path,b.work_device,b.work_inode,b.work_mode,b.output_device,b.output_inode,b.output_mode,p.output_manifest_hash,p.output_file_hash,p.output_synced FROM image_preparations b JOIN image_import_progress p USING(operation_id) WHERE b.operation_id=?`, id).Scan(&b.Path, &b.Work.Device, &b.Work.Inode, &b.Work.Mode, &b.Output.Device, &b.Output.Inode, &b.Output.Mode, &evidence.ManifestHash, &evidence.FileHash, &evidence.Synced)
-	return evidence, err
+	var doc struct {
+		Boundary *imageimport.ImageImportBoundary `json:"boundary"`
+		Proof    *imageimport.ImageImportProof    `json:"proof"`
+	}
+	var payload []byte
+	err = database.QueryRowContext(ctx, `SELECT payload FROM operation_steps WHERE operation_id=? AND step_key='image_import'`, id).Scan(&payload)
+	if err != nil {
+		return evidence, err
+	}
+	if err = json.Unmarshal(payload, &doc); err != nil {
+		return evidence, err
+	}
+	if doc.Boundary == nil {
+		return evidence, sql.ErrNoRows
+	}
+	*b = *doc.Boundary
+	if doc.Proof != nil {
+		evidence.ManifestHash = operation.Digest(operation.Encode(doc.Proof.Manifest))
+		evidence.FileHash = doc.Proof.ManifestSHA256
+		evidence.Synced = doc.Proof.Synced
+	}
+	return evidence, nil
 }
 
 func importMergedFixture(t *testing.T, layers ...[]testfixture.TarEntry) (*testapp.NativeImageFixture, string, host.ImageManifest) {

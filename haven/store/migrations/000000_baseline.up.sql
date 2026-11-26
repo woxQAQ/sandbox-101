@@ -11,14 +11,6 @@ CREATE TABLE operations (
 	action TEXT NOT NULL CHECK(action<>''),
 	request_kind TEXT NOT NULL CHECK(request_kind IN ('command','resource','resource_command','image_import','gc')),
 	status TEXT NOT NULL CHECK(status IN ('pending','running','succeeded','failed')),
-	result_sandbox_id TEXT NOT NULL DEFAULT '',
-	result_vm_id TEXT NOT NULL DEFAULT '',
-	result_image_digest TEXT NOT NULL DEFAULT '',
-	result_template_id TEXT NOT NULL DEFAULT '',
-	result_checkpoint_id TEXT NOT NULL DEFAULT '',
-	result_snapshot_id TEXT NOT NULL DEFAULT '',
-	resource_ready BOOLEAN NOT NULL DEFAULT 0 CHECK(resource_ready IN (0,1)),
-	result_error TEXT NOT NULL DEFAULT '',
 	request BLOB,
 	result BLOB,
 	publication BLOB,
@@ -29,154 +21,8 @@ CREATE TABLE operations (
 	UNIQUE(scope_kind,scope_id,idem_key)
 );
 
-CREATE TABLE operation_resource_requests (
-	operation_id TEXT PRIMARY KEY NOT NULL REFERENCES operations(id),
-	template_id TEXT NOT NULL,
-	sandbox_id TEXT NOT NULL,
-	snapshot_id TEXT NOT NULL,
-	expected_instance TEXT NOT NULL,
-	stop_operation_id TEXT NOT NULL,
-	source_operation_id TEXT NOT NULL,
-	cache_builder TEXT NOT NULL,
-	cache_diff_id TEXT NOT NULL
-);
-CREATE TABLE operation_import_requests (
-	operation_id TEXT PRIMARY KEY NOT NULL REFERENCES operations(id),
-	layout TEXT NOT NULL,
-	digest TEXT NOT NULL,
-	materialization TEXT NOT NULL,
-	max_bytes INTEGER NOT NULL,
-	max_files INTEGER NOT NULL
-);
-CREATE TABLE operation_gc_requests (
-	operation_id TEXT PRIMARY KEY NOT NULL REFERENCES operations(id),
-	dry_run BOOLEAN NOT NULL,
-	batch INTEGER NOT NULL,
-	budget_ns INTEGER NOT NULL
-);
-CREATE TABLE operation_commands (
-	operation_id TEXT PRIMARY KEY NOT NULL REFERENCES operations(id),
-	claim_action TEXT,
-	observed_generation TEXT NOT NULL,
-	sandbox_id TEXT NOT NULL,
-	checkpoint_id TEXT NOT NULL,
-	template_id TEXT NOT NULL,
-	ttl_seconds INTEGER NOT NULL,
-	on_expire TEXT NOT NULL,
-	auto_renew BOOLEAN NOT NULL,
-	lease_deadline TEXT NOT NULL,
-	policy_mode TEXT NOT NULL,
-	max_connections INTEGER NOT NULL,
-	branch_count INTEGER NOT NULL,
-	has_template BOOLEAN NOT NULL,
-	policy_rule_count INTEGER NOT NULL CHECK(policy_rule_count>=0),
-	environment_count INTEGER NOT NULL CHECK(environment_count>=0)
-);
-CREATE TABLE command_templates (
-	operation_id TEXT PRIMARY KEY NOT NULL REFERENCES operation_commands(operation_id),
-	id TEXT NOT NULL,
-	tenant_id TEXT NOT NULL,
-	image TEXT NOT NULL,
-	vcpus INTEGER NOT NULL,
-	memory_mib INTEGER NOT NULL,
-	disk_mib INTEGER NOT NULL,
-	snapshot_id TEXT NOT NULL,
-	state TEXT NOT NULL,
-	target_warm INTEGER NOT NULL,
-	warmup TEXT NOT NULL
-);
-CREATE TABLE command_policy_rules (
-	operation_id TEXT NOT NULL REFERENCES operation_commands(operation_id),
-	kind TEXT NOT NULL CHECK(kind IN ('host','cidr')),
-	position INTEGER NOT NULL CHECK(position>=0),
-	value TEXT NOT NULL,
-	PRIMARY KEY(operation_id,kind,position)
-);
-CREATE TABLE command_environment (
-	operation_id TEXT NOT NULL REFERENCES operation_commands(operation_id),
-	name TEXT NOT NULL,
-	value TEXT NOT NULL,
-	guest BOOLEAN,
-	header TEXT,
-	placeholder TEXT,
-	host_count INTEGER CHECK(host_count IS NULL OR (host_count>=0 AND header IS NOT NULL)),
-	CHECK((header IS NULL)=(placeholder IS NULL)),
-	CHECK((guest IS NOT 0 AND header IS NULL) OR value=''),
-	PRIMARY KEY(operation_id,name)
-);
-CREATE TABLE command_injection_hosts (
-	operation_id TEXT NOT NULL,
-	name TEXT NOT NULL,
-	position INTEGER NOT NULL CHECK(position>=0),
-	host TEXT NOT NULL,
-	PRIMARY KEY(operation_id,name,position),
-	FOREIGN KEY(operation_id,name) REFERENCES command_environment(operation_id,name)
-);
 
-CREATE TABLE operation_result_sandboxes (
-	deleted_at TEXT,
-	operation_id TEXT NOT NULL REFERENCES operations(id),
-	position INTEGER NOT NULL,
-	sandbox_id TEXT NOT NULL
-);
-CREATE UNIQUE INDEX current_result_positions ON operation_result_sandboxes(operation_id,position) WHERE deleted_at IS NULL;
 
-CREATE TABLE operation_publications (
-	operation_id TEXT PRIMARY KEY NOT NULL REFERENCES operations(id),
-	response_hash TEXT NOT NULL,
-	charge_tenant_id TEXT NOT NULL,
-	template_version_id TEXT REFERENCES template_versions(operation_id),
-	template_state TEXT NOT NULL
-);
-CREATE TABLE published_sandboxes (
-	operation_id TEXT NOT NULL REFERENCES operation_publications(operation_id),
-	position INTEGER NOT NULL CHECK(position >= 0),
-	sandbox_id TEXT NOT NULL,
-	tenant_id TEXT NOT NULL,
-	state TEXT NOT NULL,
-	vm_id TEXT NOT NULL,
-	snapshot_id TEXT NOT NULL,
-	instance TEXT NOT NULL,
-	template_id TEXT NOT NULL,
-	provision_source TEXT NOT NULL,
-	vcpus INTEGER NOT NULL,
-	memory_mib INTEGER NOT NULL,
-	disk_mib INTEGER NOT NULL,
-	deadline TEXT NOT NULL,
-	paused_until TEXT NOT NULL,
-	ttl_seconds INTEGER NOT NULL,
-	on_expire TEXT NOT NULL,
-	auto_renew BOOLEAN NOT NULL,
-	policy_mode TEXT NOT NULL,
-	max_connections INTEGER NOT NULL,
-	requires_secrets BOOLEAN NOT NULL,
-	resume_attempt INTEGER NOT NULL,
-	epoch TEXT NOT NULL,
-	sandbox_operation_id TEXT NOT NULL,
-	last_error TEXT NOT NULL,
-	created_at TEXT NOT NULL,
-	PRIMARY KEY(operation_id,position)
-);
-CREATE TABLE published_sandbox_rules (
-	operation_id TEXT NOT NULL,
-	sandbox_position INTEGER NOT NULL,
-	kind TEXT NOT NULL CHECK(kind IN ('host','cidr')),
-	position INTEGER NOT NULL CHECK(position >= 0),
-	value TEXT NOT NULL,
-	PRIMARY KEY(operation_id,sandbox_position,kind,position),
-	FOREIGN KEY(operation_id,sandbox_position) REFERENCES published_sandboxes(operation_id,position)
-);
-CREATE TABLE published_checkpoints (
-	operation_id TEXT PRIMARY KEY NOT NULL REFERENCES operation_publications(operation_id),
-	checkpoint_id TEXT NOT NULL,
-	tenant_id TEXT NOT NULL,
-	sandbox_id TEXT NOT NULL,
-	snapshot_id TEXT NOT NULL,
-	vcpus INTEGER NOT NULL,
-	memory_mib INTEGER NOT NULL,
-	disk_mib INTEGER NOT NULL,
-	created_at TEXT NOT NULL
-);
 
 CREATE TABLE operation_steps (
 	operation_id TEXT NOT NULL REFERENCES operations(id),
@@ -204,145 +50,10 @@ CREATE TABLE operation_steps (
 
 CREATE INDEX unfinished_steps_by_operation ON operation_steps(operation_id) WHERE status IN ('pending','running');
 
-CREATE TABLE image_import_progress (
-	operation_id TEXT PRIMARY KEY NOT NULL,
-	step_key TEXT NOT NULL DEFAULT 'image_import' CHECK(step_key='image_import'),
-	failed_phase TEXT NOT NULL DEFAULT '',
-	output_manifest_hash TEXT REFERENCES image_manifests(manifest_hash),
-	output_file_hash TEXT,
-	output_synced BOOLEAN,
-	CHECK ((output_manifest_hash IS NULL)=(output_file_hash IS NULL) AND (output_manifest_hash IS NULL)=(output_synced IS NULL)),
-	FOREIGN KEY(operation_id,step_key) REFERENCES operation_steps(operation_id,step_key)
-);
-CREATE TABLE image_preparations (
-	operation_id TEXT PRIMARY KEY NOT NULL REFERENCES image_import_progress(operation_id),
-	path TEXT NOT NULL,
-	work_device INTEGER NOT NULL,
-	work_inode INTEGER NOT NULL,
-	work_mode INTEGER NOT NULL,
-	output_device INTEGER NOT NULL,
-	output_inode INTEGER NOT NULL,
-	output_mode INTEGER NOT NULL
-);
-CREATE TABLE image_import_layers (
-	operation_id TEXT NOT NULL REFERENCES image_import_progress(operation_id),
-	ordinal INTEGER NOT NULL CHECK(ordinal>=0),
-	tar_bytes INTEGER NOT NULL CHECK(tar_bytes>=0),
-	entries INTEGER NOT NULL CHECK(entries>=0),
-	cache_hash TEXT REFERENCES image_cache_witnesses(witness_hash),
-	artifact_hash TEXT REFERENCES image_artifact_values(artifact_hash),
-	PRIMARY KEY(operation_id,ordinal)
-);
 
-CREATE TABLE fork_progress (
-	operation_id TEXT PRIMARY KEY NOT NULL,
-	step_key TEXT NOT NULL DEFAULT 'fork_group' CHECK(step_key='fork_group'),
-	capture_operation_id TEXT REFERENCES capture_progress(operation_id),
-	publication_hash TEXT,
-	child_count INTEGER NOT NULL DEFAULT 0 CHECK(child_count BETWEEN 0 AND 32),
-	CHECK((capture_operation_id IS NULL)=(publication_hash IS NULL)),
-	FOREIGN KEY(operation_id,step_key) REFERENCES operation_steps(operation_id,step_key)
-);
 
-CREATE TABLE capture_progress (
-	operation_id TEXT PRIMARY KEY NOT NULL,
-	step_key TEXT NOT NULL DEFAULT 'capture' CHECK(step_key='capture'),
-	resume_required BOOLEAN NOT NULL DEFAULT 0 CHECK(resume_required IN (0,1)),
-	captured BOOLEAN NOT NULL DEFAULT 0 CHECK(captured IN (0,1)),
-	materialized BOOLEAN NOT NULL DEFAULT 0 CHECK(materialized IN (0,1)),
-	artifacts_synced BOOLEAN NOT NULL DEFAULT 0 CHECK(artifacts_synced IN (0,1)),
-	FOREIGN KEY(operation_id,step_key) REFERENCES operation_steps(operation_id,step_key)
-);
-CREATE TABLE capture_boundaries (
-	operation_id TEXT PRIMARY KEY NOT NULL REFERENCES capture_progress(operation_id),
-	path TEXT NOT NULL,
-	parent_device INTEGER NOT NULL,
-	parent_inode INTEGER NOT NULL,
-	parent_mode INTEGER NOT NULL,
-	publication_device INTEGER NOT NULL,
-	publication_inode INTEGER NOT NULL,
-	publication_mode INTEGER NOT NULL
-);
-CREATE TABLE capture_files (
-	operation_id TEXT NOT NULL REFERENCES capture_progress(operation_id),
-	path TEXT NOT NULL,
-	digest TEXT NOT NULL,
-	PRIMARY KEY(operation_id,path)
-);
 
-CREATE TABLE gc_progress (
-	operation_id TEXT PRIMARY KEY NOT NULL,
-	step_key TEXT NOT NULL DEFAULT 'gc' CHECK(step_key='gc'),
-	next_candidate INTEGER NOT NULL DEFAULT 0 CHECK(next_candidate>=0),
-	FOREIGN KEY(operation_id,step_key) REFERENCES operation_steps(operation_id,step_key)
-);
-CREATE TABLE gc_outcomes (
-	operation_id TEXT NOT NULL REFERENCES gc_progress(operation_id),
-	disposition TEXT NOT NULL CHECK(disposition IN ('collected','deferred')),
-	ordinal INTEGER NOT NULL CHECK(ordinal>=0),
-	kind TEXT NOT NULL,
-	resource_id TEXT NOT NULL,
-	tenant_id TEXT NOT NULL,
-	cache_builder TEXT NOT NULL,
-	cache_diff_id TEXT NOT NULL,
-	proof TEXT NOT NULL,
-	child_operation_id TEXT NOT NULL,
-	reason TEXT NOT NULL,
-	PRIMARY KEY(operation_id,disposition,ordinal)
-);
 
-CREATE TABLE resource_progress (
-	operation_id TEXT PRIMARY KEY NOT NULL,
-	step_key TEXT NOT NULL DEFAULT 'resource' CHECK(step_key='resource'),
-	restore_snapshot_id TEXT,
-	backing_holder TEXT,
-	backing_ready BOOLEAN NOT NULL DEFAULT 0 CHECK(backing_ready IN (0,1)),
-	restore_blocked BOOLEAN NOT NULL DEFAULT 0 CHECK(restore_blocked IN (0,1)),
-	disk_device INTEGER,
-	disk_inode INTEGER,
-	disk_mode INTEGER,
-	materials_hash TEXT,
-	observation_present BOOLEAN NOT NULL DEFAULT 0,
-	alive BOOLEAN NOT NULL DEFAULT 0,
-	paused BOOLEAN NOT NULL DEFAULT 0,
-	booted BOOLEAN NOT NULL DEFAULT 0,
-	configured BOOLEAN NOT NULL DEFAULT 0,
-	pid INTEGER NOT NULL DEFAULT 0,
-	start_time INTEGER NOT NULL DEFAULT 0,
-	network BOOLEAN NOT NULL DEFAULT 0,
-	result_instance TEXT NOT NULL DEFAULT '',
-	error TEXT NOT NULL DEFAULT '',
-	CHECK((disk_device IS NULL)=(disk_inode IS NULL) AND (disk_device IS NULL)=(disk_mode IS NULL)),
-	FOREIGN KEY(operation_id,step_key) REFERENCES operation_steps(operation_id,step_key)
-);
-CREATE TABLE restore_materials (
-	deleted_at TEXT,
-	operation_id TEXT NOT NULL REFERENCES resource_progress(operation_id),
-	active_operation_id TEXT GENERATED ALWAYS AS (CASE WHEN deleted_at IS NULL THEN operation_id END) UNIQUE,
-	complete BOOLEAN NOT NULL,
-	files_present BOOLEAN NOT NULL,
-	version_device INTEGER NOT NULL,
-	version_inode INTEGER NOT NULL,
-	version_mode INTEGER NOT NULL,
-	restore_device INTEGER NOT NULL,
-	restore_inode INTEGER NOT NULL,
-	restore_mode INTEGER NOT NULL
-);
-CREATE INDEX current_restore_materials ON restore_materials(operation_id) WHERE deleted_at IS NULL;
-CREATE TABLE restore_files (
-	deleted_at TEXT,
-	operation_id TEXT NOT NULL,
-	active_operation_id TEXT GENERATED ALWAYS AS (CASE WHEN deleted_at IS NULL THEN operation_id END) REFERENCES restore_materials(active_operation_id),
-	name TEXT NOT NULL,
-	source TEXT NOT NULL,
-	candidate TEXT NOT NULL,
-	size INTEGER NOT NULL,
-	device INTEGER NOT NULL,
-	inode INTEGER NOT NULL,
-	mode INTEGER NOT NULL
-);
-CREATE UNIQUE INDEX current_restore_files ON restore_files(operation_id,name) WHERE deleted_at IS NULL;
-CREATE INDEX resource_backing_sources ON resource_progress(restore_snapshot_id,backing_holder) WHERE backing_holder IS NOT NULL;
 
 CREATE TABLE resource_links (
 	parent_operation_id TEXT NOT NULL,
@@ -354,13 +65,6 @@ CREATE TABLE resource_links (
 );
 CREATE INDEX resource_links_by_child ON resource_links(child_operation_id,step_key);
 
-CREATE TABLE warm_claims (
-	operation_id TEXT PRIMARY KEY NOT NULL REFERENCES operations(id),
-	step_key TEXT NOT NULL DEFAULT 'warm_claim' CHECK(step_key='warm_claim'),
-	refill_operation_id TEXT NOT NULL UNIQUE REFERENCES operations(id),
-	source_operation_id TEXT NOT NULL REFERENCES resource_progress(operation_id),
-	FOREIGN KEY(operation_id,step_key) REFERENCES operation_steps(operation_id,step_key)
-);
 
 CREATE TABLE tenants (
 	id TEXT PRIMARY KEY NOT NULL,
@@ -616,56 +320,11 @@ CREATE UNIQUE INDEX current_resource_versions ON resource_versions(operation_id)
 CREATE TABLE image_manifests (
 	manifest_hash TEXT PRIMARY KEY NOT NULL,
 	digest TEXT NOT NULL,
-	format INTEGER NOT NULL,
-	layout TEXT NOT NULL,
-	architecture TEXT NOT NULL,
-	builder TEXT NOT NULL,
-	layers_present BOOLEAN NOT NULL,
-	tools_present BOOLEAN NOT NULL,
-	doc BLOB,
-	UNIQUE(digest,manifest_hash)
+	doc BLOB NOT NULL
 );
 CREATE TABLE images (
 	digest TEXT PRIMARY KEY NOT NULL,
-	manifest_hash TEXT NOT NULL,
-	FOREIGN KEY(digest,manifest_hash) REFERENCES image_manifests(digest,manifest_hash)
-);
-CREATE TABLE image_layers (
-	manifest_hash TEXT NOT NULL REFERENCES image_manifests(manifest_hash),
-	position INTEGER NOT NULL,
-	layer_digest TEXT NOT NULL,
-	diff_id TEXT NOT NULL,
-	PRIMARY KEY(manifest_hash,position)
-);
-CREATE INDEX image_layers_by_diff ON image_layers(diff_id,manifest_hash);
-CREATE TABLE image_tools (
-	manifest_hash TEXT NOT NULL REFERENCES image_manifests(manifest_hash),
-	name TEXT NOT NULL,
-	version TEXT NOT NULL,
-	PRIMARY KEY(manifest_hash,name)
-);
-CREATE TABLE image_files (
-	manifest_hash TEXT NOT NULL REFERENCES image_manifests(manifest_hash),
-	path TEXT NOT NULL,
-	sha256 TEXT NOT NULL,
-	PRIMARY KEY(manifest_hash,path)
-);
-CREATE TABLE image_artifact_values (
-	artifact_hash TEXT PRIMARY KEY NOT NULL,
-	role TEXT NOT NULL,
-	path TEXT NOT NULL,
-	sha256 TEXT NOT NULL,
-	diff_id TEXT NOT NULL,
-	device_id INTEGER NOT NULL,
-	guest_path TEXT NOT NULL,
-	serial TEXT NOT NULL,
-	cache_sha256 TEXT NOT NULL
-);
-CREATE TABLE image_artifacts (
-	manifest_hash TEXT NOT NULL REFERENCES image_manifests(manifest_hash),
-	position INTEGER NOT NULL,
-	artifact_hash TEXT NOT NULL REFERENCES image_artifact_values(artifact_hash),
-	PRIMARY KEY(manifest_hash,position)
+	manifest_hash TEXT NOT NULL REFERENCES image_manifests(manifest_hash)
 );
 
 CREATE TABLE image_intents (
@@ -681,37 +340,13 @@ CREATE TABLE image_intents (
 CREATE UNIQUE INDEX current_image_intent_digest ON image_intents(digest) WHERE deleted_at IS NULL;
 CREATE UNIQUE INDEX current_image_intent_operation ON image_intents(operation_id) WHERE deleted_at IS NULL;
 
-CREATE TABLE image_cache_witnesses (
-	witness_hash TEXT PRIMARY KEY NOT NULL,
-	builder TEXT NOT NULL,
-	diff_id TEXT NOT NULL,
-	physical_bytes INTEGER NOT NULL CHECK(physical_bytes>0),
-	path TEXT NOT NULL,
-	directory_device INTEGER NOT NULL,
-	directory_inode INTEGER NOT NULL,
-	directory_mode INTEGER NOT NULL,
-	data_device INTEGER NOT NULL,
-	data_inode INTEGER NOT NULL,
-	data_mode INTEGER NOT NULL,
-	receipt_device INTEGER NOT NULL,
-	receipt_inode INTEGER NOT NULL,
-	receipt_mode INTEGER NOT NULL,
-	receipt_sha256 TEXT NOT NULL,
-	format INTEGER NOT NULL,
-	profile TEXT NOT NULL,
-	sha256 TEXT NOT NULL,
-	tar_bytes INTEGER NOT NULL,
-	entries INTEGER NOT NULL,
-	UNIQUE(builder,diff_id,witness_hash)
-);
 CREATE TABLE image_caches (
 	deleted_at TEXT,
 	builder TEXT NOT NULL,
 	diff_id TEXT NOT NULL,
 	witness_hash TEXT NOT NULL,
-	witness BLOB,
-	source_operation_id TEXT NOT NULL REFERENCES operations(id),
-	FOREIGN KEY(builder,diff_id,witness_hash) REFERENCES image_cache_witnesses(builder,diff_id,witness_hash)
+	witness BLOB NOT NULL,
+	source_operation_id TEXT NOT NULL REFERENCES operations(id)
 );
 CREATE UNIQUE INDEX current_image_caches ON image_caches(builder,diff_id) WHERE deleted_at IS NULL;
 CREATE INDEX image_caches_by_source ON image_caches(source_operation_id) WHERE deleted_at IS NULL;

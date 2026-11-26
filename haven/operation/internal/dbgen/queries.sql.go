@@ -110,7 +110,7 @@ func (q *Queries) GetOperationIDByTenantKey(ctx context.Context, arg GetOperatio
 }
 
 const getOperationProjection = `-- name: GetOperationProjection :one
-SELECT id, scope_kind, scope_id, idem_key, "action", request_kind, status, result_sandbox_id, result_vm_id, result_image_digest, result_template_id, result_checkpoint_id, result_snapshot_id, resource_ready, result_error, request, result, publication, request_mac, created_at, finished_at FROM operations WHERE id=?
+SELECT id, scope_kind, scope_id, idem_key, "action", request_kind, status, request, result, publication, request_mac, created_at, finished_at FROM operations WHERE id=?
 `
 
 func (q *Queries) GetOperationProjection(ctx context.Context, id string) (Operation, error) {
@@ -124,14 +124,6 @@ func (q *Queries) GetOperationProjection(ctx context.Context, id string) (Operat
 		&i.Action,
 		&i.RequestKind,
 		&i.Status,
-		&i.ResultSandboxID,
-		&i.ResultVmID,
-		&i.ResultImageDigest,
-		&i.ResultTemplateID,
-		&i.ResultCheckpointID,
-		&i.ResultSnapshotID,
-		&i.ResourceReady,
-		&i.ResultError,
 		&i.Request,
 		&i.Result,
 		&i.Publication,
@@ -192,7 +184,7 @@ func (q *Queries) GetRequestMAC(ctx context.Context, id string) (sql.NullString,
 }
 
 const getScopedOperation = `-- name: GetScopedOperation :one
-SELECT id, scope_kind, scope_id, idem_key, "action", request_kind, status, result_sandbox_id, result_vm_id, result_image_digest, result_template_id, result_checkpoint_id, result_snapshot_id, resource_ready, result_error, request, result, publication, request_mac, created_at, finished_at FROM operations WHERE id=? AND scope_kind=? AND scope_id=?
+SELECT id, scope_kind, scope_id, idem_key, "action", request_kind, status, request, result, publication, request_mac, created_at, finished_at FROM operations WHERE id=? AND scope_kind=? AND scope_id=?
 `
 
 type GetScopedOperationParams struct {
@@ -212,14 +204,6 @@ func (q *Queries) GetScopedOperation(ctx context.Context, arg GetScopedOperation
 		&i.Action,
 		&i.RequestKind,
 		&i.Status,
-		&i.ResultSandboxID,
-		&i.ResultVmID,
-		&i.ResultImageDigest,
-		&i.ResultTemplateID,
-		&i.ResultCheckpointID,
-		&i.ResultSnapshotID,
-		&i.ResourceReady,
-		&i.ResultError,
 		&i.Request,
 		&i.Result,
 		&i.Publication,
@@ -231,7 +215,7 @@ func (q *Queries) GetScopedOperation(ctx context.Context, arg GetScopedOperation
 }
 
 const getScopedRequest = `-- name: GetScopedRequest :one
-SELECT id, scope_kind, scope_id, idem_key, "action", request_kind, status, result_sandbox_id, result_vm_id, result_image_digest, result_template_id, result_checkpoint_id, result_snapshot_id, resource_ready, result_error, request, result, publication, request_mac, created_at, finished_at FROM operations WHERE scope_kind=? AND scope_id=? AND idem_key=?
+SELECT id, scope_kind, scope_id, idem_key, "action", request_kind, status, request, result, publication, request_mac, created_at, finished_at FROM operations WHERE scope_kind=? AND scope_id=? AND idem_key=?
 `
 
 type GetScopedRequestParams struct {
@@ -251,14 +235,6 @@ func (q *Queries) GetScopedRequest(ctx context.Context, arg GetScopedRequestPara
 		&i.Action,
 		&i.RequestKind,
 		&i.Status,
-		&i.ResultSandboxID,
-		&i.ResultVmID,
-		&i.ResultImageDigest,
-		&i.ResultTemplateID,
-		&i.ResultCheckpointID,
-		&i.ResultSnapshotID,
-		&i.ResourceReady,
-		&i.ResultError,
 		&i.Request,
 		&i.Result,
 		&i.Publication,
