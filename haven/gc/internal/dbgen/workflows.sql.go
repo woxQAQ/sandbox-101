@@ -10,24 +10,6 @@ import (
 	"database/sql"
 )
 
-const advanceGCProgress = `-- name: AdvanceGCProgress :execrows
-UPDATE gc_progress SET next_candidate=?1 WHERE operation_id=?2 AND next_candidate=?3
-`
-
-type AdvanceGCProgressParams struct {
-	NextCandidate     int64
-	OperationID       string
-	PreviousCandidate int64
-}
-
-func (q *Queries) AdvanceGCProgress(ctx context.Context, arg AdvanceGCProgressParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, advanceGCProgress, arg.NextCandidate, arg.OperationID, arg.PreviousCandidate)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
 const countPendingOwnedCleanup = `-- name: CountPendingOwnedCleanup :one
 SELECT COUNT(*) FROM cleanup_intents WHERE id=? AND operation_id=? AND resource_kind=? AND status='pending'
 `
@@ -62,19 +44,8 @@ func (q *Queries) GetCleanupKindStatus(ctx context.Context, arg GetCleanupKindSt
 	return status, err
 }
 
-const getGCProgress = `-- name: GetGCProgress :one
-SELECT next_candidate FROM gc_progress WHERE operation_id=?
-`
-
-func (q *Queries) GetGCProgress(ctx context.Context, operationID string) (int64, error) {
-	row := q.db.QueryRowContext(ctx, getGCProgress, operationID)
-	var next_candidate int64
-	err := row.Scan(&next_candidate)
-	return next_candidate, err
-}
-
 const getStep = `-- name: GetStep :one
-SELECT operation_id,step_key,action,status,input_hash,input,candidate_resource_id,expected_instance,completed_at
+SELECT operation_id,step_key,action,status,input_hash,input,candidate_resource_id,expected_instance,payload,completed_at
 FROM operation_steps WHERE operation_id=? AND step_key=?
 `
 
@@ -92,6 +63,7 @@ type GetStepRow struct {
 	Input               []byte
 	CandidateResourceID string
 	ExpectedInstance    string
+	Payload             []byte
 	CompletedAt         string
 }
 
@@ -107,59 +79,10 @@ func (q *Queries) GetStep(ctx context.Context, arg GetStepParams) (GetStepRow, e
 		&i.Input,
 		&i.CandidateResourceID,
 		&i.ExpectedInstance,
+		&i.Payload,
 		&i.CompletedAt,
 	)
 	return i, err
-}
-
-const insertGCOutcome = `-- name: InsertGCOutcome :execrows
-INSERT INTO gc_outcomes(operation_id,disposition,ordinal,kind,resource_id,tenant_id,cache_builder,cache_diff_id,proof,child_operation_id,reason) VALUES(?,?,?,?,?,?,?,?,?,?,?)
-`
-
-type InsertGCOutcomeParams struct {
-	OperationID      string
-	Disposition      string
-	Ordinal          int64
-	Kind             string
-	ResourceID       string
-	TenantID         string
-	CacheBuilder     string
-	CacheDiffID      string
-	Proof            string
-	ChildOperationID string
-	Reason           string
-}
-
-func (q *Queries) InsertGCOutcome(ctx context.Context, arg InsertGCOutcomeParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, insertGCOutcome,
-		arg.OperationID,
-		arg.Disposition,
-		arg.Ordinal,
-		arg.Kind,
-		arg.ResourceID,
-		arg.TenantID,
-		arg.CacheBuilder,
-		arg.CacheDiffID,
-		arg.Proof,
-		arg.ChildOperationID,
-		arg.Reason,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
-const insertGCProgress = `-- name: InsertGCProgress :execrows
-INSERT INTO gc_progress(operation_id) VALUES(?)
-`
-
-func (q *Queries) InsertGCProgress(ctx context.Context, operationID string) (int64, error) {
-	result, err := q.db.ExecContext(ctx, insertGCProgress, operationID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
 }
 
 const listCaptureLinks = `-- name: ListCaptureLinks :many
@@ -208,57 +131,6 @@ func (q *Queries) ListFailedSupplySteps(ctx context.Context) ([]ListFailedSupply
 	for rows.Next() {
 		var i ListFailedSupplyStepsRow
 		if err := rows.Scan(&i.OperationID, &i.Status); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listGCOutcomes = `-- name: ListGCOutcomes :many
-SELECT disposition,ordinal,kind,resource_id,tenant_id,cache_builder,cache_diff_id,proof,child_operation_id,reason FROM gc_outcomes WHERE operation_id=? ORDER BY disposition,ordinal
-`
-
-type ListGCOutcomesRow struct {
-	Disposition      string
-	Ordinal          int64
-	Kind             string
-	ResourceID       string
-	TenantID         string
-	CacheBuilder     string
-	CacheDiffID      string
-	Proof            string
-	ChildOperationID string
-	Reason           string
-}
-
-func (q *Queries) ListGCOutcomes(ctx context.Context, operationID string) ([]ListGCOutcomesRow, error) {
-	rows, err := q.db.QueryContext(ctx, listGCOutcomes, operationID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ListGCOutcomesRow
-	for rows.Next() {
-		var i ListGCOutcomesRow
-		if err := rows.Scan(
-			&i.Disposition,
-			&i.Ordinal,
-			&i.Kind,
-			&i.ResourceID,
-			&i.TenantID,
-			&i.CacheBuilder,
-			&i.CacheDiffID,
-			&i.Proof,
-			&i.ChildOperationID,
-			&i.Reason,
-		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -374,24 +246,26 @@ func (q *Queries) ListSuccessfulStops(ctx context.Context, arg ListSuccessfulSto
 	return items, nil
 }
 
-const setGCStatus = `-- name: SetGCStatus :execrows
-UPDATE operation_steps SET status=?1,phase=?2,completed_at=?3 WHERE operation_id=?4 AND step_key='gc' AND input_hash=?5 AND status=?6 AND status IN ('pending','running')
+const transitionGC = `-- name: TransitionGC :execrows
+UPDATE operation_steps SET status=?1,phase=?2,completed_at=?3,payload=?4 WHERE operation_id=?5 AND step_key='gc' AND input_hash=?6 AND status=?7 AND status IN ('pending','running')
 `
 
-type SetGCStatusParams struct {
+type TransitionGCParams struct {
 	NextStatus     string
 	NextPhase      sql.NullString
 	CompletedAt    string
+	Payload        []byte
 	OperationID    string
 	InputHash      string
 	PreviousStatus string
 }
 
-func (q *Queries) SetGCStatus(ctx context.Context, arg SetGCStatusParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, setGCStatus,
+func (q *Queries) TransitionGC(ctx context.Context, arg TransitionGCParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, transitionGC,
 		arg.NextStatus,
 		arg.NextPhase,
 		arg.CompletedAt,
+		arg.Payload,
 		arg.OperationID,
 		arg.InputHash,
 		arg.PreviousStatus,

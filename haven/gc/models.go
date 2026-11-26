@@ -25,6 +25,15 @@ type progress struct {
 	Report types.GCReport `json:"report"`
 }
 
+// progressDoc is the GC step's durable payload: the candidate cursor and the
+// outcomes added by candidate processing. The candidate list and the
+// inventory-phase report stay in the input.
+type progressDoc struct {
+	Next      int            `json:"next"`
+	Collected []types.GCItem `json:"collected,omitempty"`
+	Deferred  []types.GCItem `json:"deferred,omitempty"`
+}
+
 type Step struct {
 	OperationID string
 	Hash        string
@@ -62,44 +71,22 @@ func readStep(ctx context.Context, database *sql.Tx, id string) (Step, error) {
 	if err = json.Unmarshal(payload, &step.Input); err != nil {
 		return step, err
 	}
-	queries := dbgen.New(database)
-	next, err := queries.GetGCProgress(ctx, id)
-	if err != nil {
+	doc, present, err := store.UnmarshalDoc[progressDoc](record.Payload)
+	if err != nil || !present {
 		return step, fmt.Errorf("cannot read GC progress for %s: %v", id, err)
 	}
-	step.State.Next = int(next)
+	step.State.Next = doc.Next
 	step.State.Report = step.Input.Report
+	step.State.Report.Collected = append(step.State.Report.Collected, doc.Collected...)
+	step.State.Report.Deferred = append(step.State.Report.Deferred, doc.Deferred...)
 	if record.CompletedAt != "" {
 		step.State.Report.FinishedAt, err = time.Parse(time.RFC3339Nano, record.CompletedAt)
 		if err != nil {
 			return step, err
 		}
 	}
-	rows, err := queries.ListGCOutcomes(ctx, id)
-	if err != nil {
-		return step, err
-	}
-	for _, row := range rows {
-		item := types.GCItem{
-			Kind:         row.Kind,
-			ID:           row.ResourceID,
-			TenantID:     row.TenantID,
-			CacheBuilder: row.CacheBuilder,
-			CacheDiffID:  row.CacheDiffID,
-			Proof:        row.Proof,
-			OperationID:  row.ChildOperationID,
-			Reason:       row.Reason,
-		}
-		items := &step.State.Report.Collected
-		if row.Disposition == "deferred" {
-			items = &step.State.Report.Deferred
-		}
-		if int64(len(*items)) != row.Ordinal {
-			return step, fmt.Errorf("GC outcome sequence changed")
-		}
-		*items = append(*items, item)
-	}
-	if !operation.IsTerminal(step.Status) && len(rows) != step.State.Next {
+	outcomes := len(doc.Collected) + len(doc.Deferred)
+	if !operation.IsTerminal(step.Status) && outcomes != step.State.Next {
 		return step, fmt.Errorf("GC cursor differs from its durable outcomes")
 	}
 	if action != "gc" || candidate != "" || step.Input.Report.OperationID != id || expected != "" || step.State.Next < 0 || step.State.Next > len(step.Input.Report.Candidates) {

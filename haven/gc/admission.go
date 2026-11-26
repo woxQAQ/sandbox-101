@@ -8,10 +8,8 @@ import (
 	"time"
 
 	"github.com/woxQAQ/haven/authorization"
-	"github.com/woxQAQ/haven/gc/internal/dbgen"
 	"github.com/woxQAQ/haven/internal/errs"
 	"github.com/woxQAQ/haven/operation"
-	"github.com/woxQAQ/haven/store"
 	"github.com/woxQAQ/haven/types"
 )
 
@@ -149,10 +147,8 @@ func (c *Collector) Collect(ctx context.Context, principal authorization.Princip
 					Input:       payload,
 					Status:      "pending",
 					Phase:       "admitted",
+					Payload:     operation.Encode(progressDoc{}),
 				})
-				if err == nil {
-					err = store.RequireOne(dbgen.New(tx).InsertGCProgress(ctx, accepted.ID))
-				}
 			}
 			if err == nil {
 				err = c.fault("gc_admission_before_commit")
