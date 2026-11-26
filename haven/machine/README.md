@@ -22,13 +22,13 @@ machine 收拢 VM generation、canonical snapshot、source lease/backing 和物�
 
 ## Snapshot 与 generation 退休
 
-snapshot_owners 在 catalog 删除后仍保留。单独的目录行、计数或 `Backing` 不授予回收权；必须核对原 capture、publication inode、manifest、物理删除 receipt 和全部引用。
+snapshots 退休行保留 owner 与 capture 身份。单独的目录行、计数或 `Backing` 不授予回收权；必须核对原 capture、publication inode、manifest、物理删除 receipt 和全部引用。
 
 snapshot publication、删除、source lease/backing 转换与内部计数直接消费私有生成查询。`admitCapturePublication` 在调用方事务内先写 catalog，再写永久 capture owner。发布时固定 manifest 和记录的摘要。读取时沿原 capture 重建 manifest，包括镜像、配置和文件摘要。删除时核对原 publication、published/deleting 状态及物理删除证明。`SnapshotRoots` 从 catalog 字段重建记录，GC 组合全局候选与未知状态。
 
 source lease 固定 snapshot/operation/step 三元组。只有恢复材料证明完成后才接管 backing，step 推进仍保留原 running 条件。generation 退休按原顺序解除 backing/lease、退 restore reservation、尝试 snapshot 最后退责，再删除原 version/instance。它们使用同一事务；查询失败继续保留费用。
 
-`SnapshotDeletion` 保留原接纳、冻结 intent、物理核验、精确删除与原子退责。sandbox 的 `checkpoint_bindings` 保存业务 checkpoint 到 snapshot 的绑定，machine 的 `snapshot_publications` 保存 capture operation 和当时 SnapshotRecord 的摘要。
+`SnapshotDeletion` 保留原接纳、冻结 intent、物理核验、精确删除与原子退责。sandbox 的 `checkpoint_bindings` 保存业务 checkpoint 到 snapshot 的绑定，snapshots 行的 `record_hash` 固定发布时 SnapshotRecord 的摘要。
 
 失败 capture 的 discard 分开核验两个责任边界：接纳前要求原 failed capture 仍持有 blocked cleanup、未设置删除标记及 engine_dependency 费用；执行期要求原 discard 已取得 stopped VM owner、transferred cleanup、删除标记与 cleanup 费用，并核对原 child link 和未提交终态的 discard 身份；discard 结果独立解码，缺失 sandbox/VM/snapshot 字段不能继承原失败结果的值。两者共享不随阶段变化的失败、stop、generation、sandbox 与 snapshot 历史；不使用 `admitting` 模式开关，也不接受另一阶段的责任作为替代。成功 capture 的 raw cleanup 使用 `CaptureCleanupTarget` 显式核对 VM、instance 和原 cleanup 状态，publication 成功本身不退休 raw 责任。
 

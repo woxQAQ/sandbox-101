@@ -37,11 +37,6 @@ CREATE TABLE operation_steps (
 	receipts_hash TEXT,
 	retired_by TEXT REFERENCES operations(id),
 	step_error TEXT NOT NULL DEFAULT '',
-	CHECK ((action='resource_link' AND input IS NULL AND phase IS NULL) OR
-	       (step_key='warm_claim' AND action='claim' AND input IS NULL AND phase IS NOT NULL AND phase IN ('selected','warm_failed','warm_retired','complete','failed','superseded')) OR
-	       (action='activate' AND input IS NOT NULL AND phase IS NOT NULL AND phase IN ('admitted','configuration_saved','off_intent','off','policy_intent','policy','activated','workload_ready','network_on','complete','blocked')) OR
-	       (step_key IN ('image_import','image_cleanup','fork_group','capture','direct_retirement','gc','lifecycle','resource','supply','stop','snapshot_delete','capture_cleanup','capture_discard','supply_cleanup','discard') AND input IS NOT NULL AND phase IS NOT NULL AND phase<>'') OR
-	       (step_key IN ('configuration','lease','checkpoint_delete') AND input IS NOT NULL AND phase IS NOT NULL AND phase='complete' AND status='succeeded')),
 	PRIMARY KEY(operation_id,step_key)
 );
 

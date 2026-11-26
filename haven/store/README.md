@@ -31,15 +31,17 @@ journal 与 `node_key_fingerprint` 的读写由本包 `internal/dbgen` 生成。
 
 领域 SQL 由 `haven/sqlc.yaml` 生成到所属包的 `internal/dbgen/`。相同业务键和归属条件下，多个调用方可以从同一份查询结果读取所需字段。按 tenant 查询、按 witness 比对、核验影响行数等契约分别保留。生成结构留在领域内，事务内操作绑定原 `*sql.Tx`。
 
-打开数据库时计算 `node.key` 的 SHA-256，与建库时记录的指纹核对。离线备份清单的 `format` 为 3，分别记录 `haven.db` 和 `node.key` 的校验和。VM、checkpoint、配额、租约、配置明细和其他可退休记录以 `deleted_at` 保存 UTC 删除时间。接纳、恢复、GC 和计费只读取 `deleted_at IS NULL` 的行。退休更新同时匹配活动行与原归属条件，成功后历史行保留原业务键和内容。可重用的键只约束活动记录；`active_*` 生成列在退休后为 NULL，让 SQLite 外键阻止仍有活动子项的父记录退休。配置和恢复材料在同一事务先退休子项，再替换或退休父项。备份包含这些历史行。
+打开数据库时计算 `node.key` 的 SHA-256，与建库时记录的指纹核对。离线备份清单的 `format` 为 3，分别记录 `haven.db` 和 `node.key` 的校验和。VM、checkpoint、配额、镜像缓存和其他可退休记录以 `deleted_at` 保存 UTC 删除时间。接纳、恢复、GC 和计费只读取 `deleted_at IS NULL` 的行。退休更新同时匹配活动行与原归属条件，成功后历史行保留原业务键和内容。可重用的键只约束活动记录。备份包含这些历史行。
 
-`templates` 指向当前 `template_versions`，标签按版本存入 `template_version_labels`。`pool_slots` 的 ready 索引服务于选择，`warm_claims` 固定原 refill 和资源操作。重启时从这些历史记录、接纳请求和 `activation:warm` 的设置重建 claim，再核对接纳时的摘要。模板替换、slot 退休和当前 VM 归属转移都遵循这条历史链。
+持久化分两类形状。**当前态目录行**（sandboxes、vms、snapshots、checkpoints、pool_slots、quota 等）保留为列：这些列是真实的筛选条件或 CAS 守卫，每次转移由带全部见证字段的守卫写入 + `RequireOne` 保护。**工作流状态与聚合**（请求、结果、发布、步骤进度、manifest、cache witness、settings、模板版本）是不可变意图或整体替换的文档，存为 blob 列，读回时按内容 hash 或身份断言重验。列只为真实 SQL 筛选或守卫存在；文档内不复制列字段。
 
-`operation_steps` 保存步骤身份、候选资源、期望实例、状态和阶段。`resource_links` 固定父步骤与子操作。`operation_steps.input` 保留需要按字节核验的步骤输入。关联型步骤按保留的关系重建输入，读写跨表时共享 SQLite 事务。资源、capture、fork、镜像导入和 GC 各自保存进度；GC 按序追加回收结果，删除流程分别保留原始文件树与当前路径的回收权。
+`templates` 一行登记 owner、候选与当前发布版本；版本内容在 `template_versions.record`。`pool_slots` 的 ready 索引服务于选择。重启时从这些记录与 `activation:warm` 的步骤重建 claim，再核对接纳时的摘要。模板替换、slot 退休和当前 VM 归属转移都遵循这条历史链。
 
-`operations` 保存类型化结果，`operation_result_sandboxes` 按位置保存交付顺序。终态事务在 `operation_publications` 固定响应摘要和模板版本，同时写入当时可见的 sandbox、网络规则及 checkpoint 字段。重放在同一个读快照中结合原请求与终态结果重建响应，并核验该摘要。资源的 launch observation、恢复文件身份、capture 边界及镜像导入证明均由列和子表保存。
+`operation_steps` 保存步骤身份、候选资源、期望实例、状态、阶段和 `progress` 负载文档；`input` 保留需要按字节核验的冻结输入。各工作流（resource、capture、fork、镜像导入、GC、warm claim 等）的 progress 结构是该步骤 payload 的私有 schema，读写共享 SQLite 事务。
 
-`operations` 固定作用域、幂等键、动作与请求种类。资源目标、镜像导入选项、GC 参数及公开命令分别写入请求明细表。命令的模板、环境、策略规则和注入 host 随同 operation 原子写入，列表按位置恢复。同键重试比较接纳时的字段。`journal.signed_payload` 保存 HMAC 覆盖的原字节。
+`operations` 固定作用域、幂等键、动作与请求种类，意图整体冻结在 `request`，终态结果在 `result`，发布快照在 `publication`（含响应摘要，重放时与冻结准入交叉核验），`request_mac` 单次写入后不可变。同键重试解码原请求逐字段比较。
+
+`deletion_claims` 合并删除回执与当前路径回收权：退休行即历史证明。`cleanup_intents` 与 `resource_refs` 是跨资源的通用责任登记。journal 与认证存储不变。
 
 `tenants.max_sandboxes` 和 `tenants.max_storage_mib` 是非负整数列。`authorization.Repository` 在同一条 UPSERT 中写入 token hash 和两项预算。认证 sandbox token 时只查询 `sandboxes.tenant` 和 `sandboxes.id`，普通认证按 `state` 排除已终止记录。
 

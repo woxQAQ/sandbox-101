@@ -2,7 +2,7 @@
 
 ## 状态与范围
 
-**IN PROGRESS**。范围：`haven/store/migrations/000000_baseline.up.sql` 的 schema 重设计，`haven` 下 operation、machine、sandbox、image、quota、supply、gc、authorization、store 各包的持久化实现与查询，以及相关文档（store README、docs/durable-workflows.md、docs/engine-integration.md 等）。
+**IMPLEMENTED（普通验证绿，原生验收缺项不变）**。范围：`haven/store/migrations/000000_baseline.up.sql` 的 schema 重设计，`haven` 下 operation、machine、sandbox、image、quota、supply、gc、authorization、store 各包的持久化实现与查询，以及相关文档（store README、docs/durable-workflows.md、docs/engine-integration.md 等）。
 
 不改业务协议、不改 Loom/guest 机制、不改 workflow 的 phase 语义与错误语义。schema 仍是未发布的 v0，直接重整 baseline，不做旧库迁移。
 
@@ -29,63 +29,37 @@
    - `resource_refs`：按 `(resource_kind,resource_id,holder)`（已是通用表）。
    - `tenants`：`token_hash` 唯一。`journal`、`node_key_fingerprint` 不动。
 
-## 目标 schema（73 → 19 表）
+## 结果（73 表/844 行 → 30 表/383 行；命名查询 364 → 276）
 
-列的存在规则：**真实 SQL 筛选/聚合，或 CAS 守卫字段**。doc blob 不复制列字段，避免双真相。每张某文档表带 `rev` 整数列：读后写以 `WHERE id=? AND rev=?` 比对，等价于现在逐字段 witness 守卫（写路径本就经 storeWriteMu 串行 + 同事务读改写）。
+落地的划分规则：**列只为真实 SQL 筛选/聚合或 CAS 守卫存在；不可变意图、聚合进度与发布快照是文档 blob**。当前态目录行（sandboxes、vms、snapshots、checkpoint_bindings、pool_slots、quota 系列）保持列式——它们的每一列都在守卫条件里。工作流状态全部进入 `operation_steps.progress` 或所属文档列：
 
-```sql
--- 不动（4）
-node_key_fingerprint, journal, tenants, resource_links(parent_operation_id,step_key,child_operation_id,child_kind)
+- `operations`：`request`（冻结意图）、`result`（终态）、`publication`（冻结交付视图+响应摘要）、`request_mac`（单次写入）。吸收原请求明细、命令明细、结果列表、published_* 共 14 表。
+- `operation_steps.progress`：resource/capture/fork/gc/image_import/warm_claim 的进度文档，吸收 15 张 progress 及卫星表。每类转移收敛为单条带 `input_hash`+前态守卫的 CAS。
+- `sandbox_settings.settings`：env/规则/secrets 从 4 表并为一份文档。
+- `image_manifests.manifest`（内容寻址）+ `image_caches.witness`：吸收 layers/tools/files/artifacts/witnesses 6 表。
+- `templates`（owner+候选+当前版本一行）+ `template_versions.record`：吸收 labels/owners 拆分。
+- `snapshots`：吸收 snapshot_owners/snapshot_publications（`source_kind`、`record_hash` 列）。
+- `deletion_claims`：删除回执（含文件树）+ 当前路径回收权合一，退休行即历史。
 
--- 操作与步骤（2）
-operations(id PK, scope_kind, scope_id, idem_key, action, request_kind, status,
-           request BLOB NOT NULL,        -- 冻结意图整体（Resource/Command/Import/GC 联合）
-           result BLOB,                  -- 终态 Result
-           publication BLOB,             -- 发布快照+response_hash，NULL 即未发布
-           created_at, finished_at, UNIQUE(scope_kind,scope_id,idem_key))
-operation_steps(operation_id, step_key, action, status, phase, input_hash,
-                payload BLOB,            -- 输入+各类 progress+witness+删除回执
-                result_snapshot_id, receipts_hash, retired_by,  -- CAS 守卫列
-                step_error, completed_at, PK(operation_id,step_key))
+有意保留的 Slim 表：`instances`/`resource_versions`（代际 witness 日志）、`vm_memory_backings`/`network_policies`（真实唯一性闸门）、`snapshot_source_leases`（避免 holder 编码耦合）、`quota_refs`+`resource_refs`（已是通用机制）、`cleanup_intents`（通用退役状态机）、`image_intents`（digest 占用闸门）、`resource_links`（子操作反查）。
 
--- 当前态文档（6）
-sandboxes(id PK, tenant, state, rev, doc BLOB, )                    -- settings/env/rules/secrets/fence 入 doc
-vms(id, slot, state, current_instance, rev, doc BLOB, deleted_at)   -- instances/versions/backings/policy 入 doc
-snapshots(id PK, tenant_id, published, deleting, rev, doc BLOB, deleted_at)
-checkpoints(id PK, tenant, doc BLOB, deleted_at)
-templates(id PK, tenant_id, published_version, rev, doc BLOB)       -- owners/labels 入 doc
-template_versions(version_id PK, template_id, snapshot_id, doc BLOB)
+防护去向：全部写入本就是代码内 witness-guarded CAS（`RequireOne`），FK 图只是第二道网。payload 化后新增的自验：文档读回即 hash/身份断言（manifest、cache witness、settings generation、模板版本身份、warm claim 锚点），`LoadTerminalView` 对冻结交付与冻结准入做双源交叉核验。`operation_steps` 的 phase 词表 CHECK 与 `active_*` generated-column 退休闸门退役；退休顺序本就在代码同事务保证。`HasForeignKeyViolations` 保留，覆盖剩余 FK。
 
--- 真实关系列（5）
-pool_slots(...)        -- 选择列保留，去掉 FK
-quota_resources(...)   -- 聚合列保留
-host_capacity_reservations(...)
-image_manifests(digest PK, manifest_hash UNIQUE, doc BLOB)          -- layers/tools/files/artifacts 入 doc
-image_caches(builder, diff_id, witness_hash, witness BLOB, source_operation_id, deleted_at)
+## 实施记录（按提交）
 
--- 通用责任机制（2，收敛而非新增）
-cleanup_intents(id, operation_id, resource_kind, resource_id, status, step_key, witness_hash)
-   -- 吸收 deletion_intents（kind='deletion'）与 image_intents（kind='image_import'）
-resource_refs(resource_kind, resource_id, holder_kind, holder_id, payload BLOB, deleted_at)
-   -- 吸收 quota_refs、sandbox_operation_fences、snapshot_source_leases
-```
+- B1 schema 加法 + store 文档工具（`b979796`）
+- B2 operation：请求/结果/发布文档化；发布自验改为冻结视图×冻结准入双源交叉核验（`c521cd6`）
+- B4a resource 步骤 progress + warm claim 锚点（`6e1dbec`）
+- B4b capture/fork progress（`2604aa1`）
+- B4c gc progress/outcomes（`d5f575b`）
+- B6a image 目录与导入 progress；删除 23 张死表（`c6f18c2`）
+- B5a sandbox settings 文档化 + blob 列按内容命名（`474731d`）
+- B6b templates 注册表/版本两表化（`3a46c58`）
+- B3 deletion_claims 三表合一（`29bf49b`）
+- B4d snapshot owners/publications 并入 snapshots（`8978365`）
+- B7 收尾：mega CHECK 退役、死列清理、文档
 
-被吸收删除的表（54）：operation 请求明细 5 + command 系列 4 + result/publication 系列 5 + 各类 progress/progress 卫星 15 + sandbox 配置系列 6 + vm 卫星 4 + snapshot 系列 2 + template 系列 3 + image 系列 6 + quota_refs + deletion_history/nodes + 其余杂物。generated column 与 `active_*` 退休闸门随之消失——退休顺序本就在代码同事务内保证（先子后父），FK 只是断言。
-
-`HasForeignKeyViolations` 随 FK 图退役；启动结构自检改为抽查关键不变量（或整个移除，由 faultPoint 测试覆盖）。
-
-## 实施批次（绞杀者：每批 `just test` 常绿）
-
-schema 变更先做加法（新列/新表入 baseline），逐包迁移，最后做减法（删被吸收的旧表旧列）。sqlc 保留，各包 queries.sql 随迁移重写；blob 编解码在包内 models，复用 `operation.Encode/Digest` 模式。
-
-- **B1**：schema 加法（doc/payload/request/result/publication 列 + rev 列）+ store 文档工具。
-- **B2**：operation 包（请求/结果/发布 → blob；step payload 落列）。
-- **B3**：quota + gc + 责任层收敛（deletion/image intent 归并 cleanup_intents，refs 归并）。
-- **B4**：machine（vms/snapshots 文档化，progress → step payload）。
-- **B5**：sandbox（settings/env/rules/secrets/fence → doc；activation/warm/fork progress → payload）。
-- **B6**：supply（templates/versions 文档化）+ image（manifest/cache 文档化）。
-- **B7**：减法——删被吸收表与列、退役 generated column/部分索引、收缩 validation、全量 test+race+check-sql。
-- **B8**：文档（store README、durable-workflows、engine-integration、architecture、AGENTS.md 如涉及）。
+每批 `just generate-sql && just check-sql && go test ./...` 常绿；唯二失败为既有原生环境缺项（eUID 0 / security.capability，见计划索引）。
 
 ## 验证
 
