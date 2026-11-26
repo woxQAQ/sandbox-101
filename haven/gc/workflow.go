@@ -159,7 +159,7 @@ func (c *Collector) save(step Step, complete bool) error {
 		PreviousStatus: step.Status,
 		NextStatus:     status,
 		CompletedAt:    finished,
-		Payload: operation.Encode(progressDoc{
+		Progress: operation.Encode(progressDoc{
 			Next:      step.State.Next,
 			Collected: step.State.Report.Collected[len(step.Input.Report.Collected):],
 			Deferred:  step.State.Report.Deferred[len(step.Input.Report.Deferred):],

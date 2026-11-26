@@ -105,7 +105,7 @@ func LoadResourceStepInTx(ctx context.Context, tx *sql.Tx, id string) (ResourceS
 	if err = json.Unmarshal(input, &step.Input); err != nil {
 		return step, err
 	}
-	state, present, err := store.UnmarshalDoc[ResourceState](row.Payload)
+	state, present, err := store.UnmarshalDoc[ResourceState](row.Progress)
 	if err != nil {
 		return step, fmt.Errorf("resource progress unavailable for %s: %v", id, err)
 	}
@@ -138,7 +138,7 @@ func transitionResource(ctx context.Context, tx *sql.Tx, step ResourceStep, next
 		InputHash:      step.Hash,
 		PreviousStatus: step.Status,
 		NextStatus:     status,
-		Payload:        operation.Encode(next),
+		Progress:        operation.Encode(next),
 		PreviousPhase: sql.NullString{
 			String: step.State.Phase,
 			Valid:  true,

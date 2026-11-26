@@ -182,7 +182,7 @@ func (c *Captures) AdmitForParent(ctx context.Context, request CaptureRequest, p
 		ExpectedInstance:    request.ExpectedInstance,
 		Status:              "pending",
 		Phase:               "admitted",
-		Payload: operation.Encode(CaptureState{
+		Progress: operation.Encode(CaptureState{
 			Phase: "admitted",
 		}),
 	}); err != nil {

@@ -156,7 +156,7 @@ func (i *Images) AdmitImport(ctx context.Context, principal authorization.Princi
 		ExpectedInstance:    "",
 		Status:              accepted.Status,
 		Phase:               state.Phase,
-		Payload:             operation.Encode(state),
+		Progress:             operation.Encode(state),
 	}); err != nil {
 		return empty, err
 	}

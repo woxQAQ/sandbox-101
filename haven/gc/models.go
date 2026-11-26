@@ -71,7 +71,7 @@ func readStep(ctx context.Context, database *sql.Tx, id string) (Step, error) {
 	if err = json.Unmarshal(payload, &step.Input); err != nil {
 		return step, err
 	}
-	doc, present, err := store.UnmarshalDoc[progressDoc](record.Payload)
+	doc, present, err := store.UnmarshalDoc[progressDoc](record.Progress)
 	if err != nil || !present {
 		return step, fmt.Errorf("cannot read GC progress for %s: %v", id, err)
 	}

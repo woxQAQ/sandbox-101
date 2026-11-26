@@ -21,9 +21,6 @@ CREATE TABLE operations (
 	UNIQUE(scope_kind,scope_id,idem_key)
 );
 
-
-
-
 CREATE TABLE operation_steps (
 	operation_id TEXT NOT NULL REFERENCES operations(id),
 	step_key TEXT NOT NULL CHECK(step_key<>''),
@@ -34,7 +31,7 @@ CREATE TABLE operation_steps (
 	expected_instance TEXT NOT NULL,
 	status TEXT NOT NULL CHECK(status IN ('pending','running','succeeded','failed')),
 	phase TEXT,
-	payload BLOB,
+	progress BLOB,
 	completed_at TEXT NOT NULL DEFAULT '',
 	result_snapshot_id TEXT NOT NULL DEFAULT '',
 	receipts_hash TEXT,
@@ -49,11 +46,6 @@ CREATE TABLE operation_steps (
 );
 
 CREATE INDEX unfinished_steps_by_operation ON operation_steps(operation_id) WHERE status IN ('pending','running');
-
-
-
-
-
 
 CREATE TABLE resource_links (
 	parent_operation_id TEXT NOT NULL,
@@ -93,7 +85,7 @@ CREATE TABLE sandboxes (
 	slot_operation_id TEXT REFERENCES operations(id) DEFERRABLE INITIALLY DEFERRED,
 	slot_input_hash TEXT,
 	rev INTEGER NOT NULL DEFAULT 0,
-	doc BLOB,
+	record BLOB,
 	CHECK((slot_operation_id IS NULL)=(slot_input_hash IS NULL))
 );
 
@@ -107,7 +99,7 @@ CREATE TABLE template_versions (
 	warmup TEXT NOT NULL,
 	snapshot_id TEXT NOT NULL,
 	target_warm INTEGER NOT NULL CHECK(target_warm>=0),
-	doc BLOB,
+	record BLOB,
 	UNIQUE(template_id,operation_id)
 );
 CREATE INDEX template_versions_by_snapshot ON template_versions(snapshot_id);
@@ -120,7 +112,7 @@ CREATE TABLE template_version_labels (
 CREATE TABLE templates (
 	id TEXT PRIMARY KEY NOT NULL,
 	published_operation_id TEXT NOT NULL,
-	doc BLOB,
+	record BLOB,
 	FOREIGN KEY(id,published_operation_id) REFERENCES template_versions(template_id,operation_id)
 );
 
@@ -153,7 +145,7 @@ CREATE TABLE checkpoint_bindings (
 	memory_mib INTEGER NOT NULL,
 	disk_mib INTEGER NOT NULL,
 	created_at TEXT NOT NULL,
-	doc BLOB
+	record BLOB
 );
 
 CREATE UNIQUE INDEX current_checkpoint_ids ON checkpoint_bindings(id) WHERE deleted_at IS NULL;
@@ -192,57 +184,12 @@ CREATE TABLE operation_request_macs (
 CREATE TABLE sandbox_settings (
 	deleted_at TEXT,
 	sandbox_id TEXT NOT NULL REFERENCES sandboxes(id),
-	active_sandbox_id TEXT GENERATED ALWAYS AS (CASE WHEN deleted_at IS NULL THEN sandbox_id END) UNIQUE,
 	generation TEXT NOT NULL REFERENCES operations(id) DEFERRABLE INITIALLY DEFERRED,
-	instance TEXT NOT NULL,
-	active_epoch TEXT NOT NULL,
-	ttl_seconds INTEGER NOT NULL,
-	on_expire TEXT NOT NULL,
-	auto_renew BOOLEAN NOT NULL,
-	deadline TEXT NOT NULL,
-	paused_until TEXT NOT NULL,
-	policy_mode TEXT NOT NULL,
-	max_connections INTEGER NOT NULL,
-	env_present BOOLEAN NOT NULL
+	settings BLOB NOT NULL
 );
-CREATE INDEX current_sandbox_settings ON sandbox_settings(sandbox_id) WHERE deleted_at IS NULL;
-CREATE TABLE sandbox_environment (
-	deleted_at TEXT,
-	sandbox_id TEXT NOT NULL,
-	active_sandbox_id TEXT GENERATED ALWAYS AS (CASE WHEN deleted_at IS NULL THEN sandbox_id END) REFERENCES sandbox_settings(active_sandbox_id),
-	name TEXT NOT NULL,
-	value TEXT NOT NULL
-);
-CREATE UNIQUE INDEX current_environment_names ON sandbox_environment(sandbox_id,name) WHERE deleted_at IS NULL;
-CREATE TABLE sandbox_policy_rules (
-	deleted_at TEXT,
-	sandbox_id TEXT NOT NULL,
-	active_sandbox_id TEXT GENERATED ALWAYS AS (CASE WHEN deleted_at IS NULL THEN sandbox_id END) REFERENCES sandbox_settings(active_sandbox_id),
-	kind TEXT NOT NULL CHECK(kind IN ('host','cidr')),
-	position INTEGER NOT NULL CHECK(position>=0),
-	value TEXT NOT NULL
-);
-CREATE UNIQUE INDEX current_policy_positions ON sandbox_policy_rules(sandbox_id,kind,position) WHERE deleted_at IS NULL;
-CREATE TABLE sandbox_secret_descriptors (
-	deleted_at TEXT,
-	sandbox_id TEXT NOT NULL,
-	active_sandbox_id TEXT GENERATED ALWAYS AS (CASE WHEN deleted_at IS NULL THEN sandbox_id END) REFERENCES sandbox_settings(active_sandbox_id),
-	name TEXT NOT NULL,
-	header TEXT NOT NULL,
-	placeholder TEXT NOT NULL,
-	UNIQUE(active_sandbox_id,name)
-);
-CREATE INDEX current_secret_descriptors ON sandbox_secret_descriptors(sandbox_id,name) WHERE deleted_at IS NULL;
-CREATE TABLE sandbox_secret_hosts (
-	deleted_at TEXT,
-	active_sandbox_id TEXT GENERATED ALWAYS AS (CASE WHEN deleted_at IS NULL THEN sandbox_id END),
-	sandbox_id TEXT NOT NULL,
-	name TEXT NOT NULL,
-	position INTEGER NOT NULL CHECK(position>=0),
-	host TEXT NOT NULL,
-	FOREIGN KEY(active_sandbox_id,name) REFERENCES sandbox_secret_descriptors(active_sandbox_id,name)
-);
-CREATE UNIQUE INDEX current_secret_host_positions ON sandbox_secret_hosts(sandbox_id,name,position) WHERE deleted_at IS NULL;
+CREATE INDEX current_sandbox_settings
+ON sandbox_settings(sandbox_id)
+WHERE deleted_at IS NULL;
 
 CREATE TABLE network_policies (
 	deleted_at TEXT,
@@ -256,7 +203,9 @@ CREATE TABLE network_policies (
 	FOREIGN KEY(operation_id,retirement_step) REFERENCES operation_steps(operation_id,step_key)
 );
 
-CREATE INDEX current_network_policies ON network_policies(vm_id) WHERE deleted_at IS NULL;
+CREATE INDEX current_network_policies
+ON network_policies(vm_id)
+WHERE deleted_at IS NULL;
 
 CREATE TABLE sandbox_operation_fences (
 	deleted_at TEXT,
@@ -264,7 +213,9 @@ CREATE TABLE sandbox_operation_fences (
 	operation_id TEXT NOT NULL REFERENCES operations(id)
 );
 
-CREATE UNIQUE INDEX current_sandbox_fences ON sandbox_operation_fences(sandbox_id) WHERE deleted_at IS NULL;
+CREATE UNIQUE INDEX current_sandbox_fences
+ON sandbox_operation_fences(sandbox_id)
+WHERE deleted_at IS NULL;
 
 CREATE TABLE vms (
 	deleted_at TEXT,
@@ -282,11 +233,14 @@ CREATE TABLE vms (
 	deleting INTEGER NOT NULL DEFAULT 0 CHECK(deleting IN (0,1)),
 	observation_hash TEXT,
 	rev INTEGER NOT NULL DEFAULT 0,
-	doc BLOB
+	record BLOB
 );
-
-CREATE INDEX current_vm_ids ON vms(id) WHERE deleted_at IS NULL;
-CREATE UNIQUE INDEX current_vm_slots ON vms(slot) WHERE deleted_at IS NULL;
+CREATE INDEX current_vm_ids
+ON vms(id)
+WHERE deleted_at IS NULL;
+CREATE UNIQUE INDEX current_vm_slots
+ON vms(slot)
+WHERE deleted_at IS NULL;
 
 CREATE TABLE instances (
 	deleted_at TEXT,
@@ -320,7 +274,7 @@ CREATE UNIQUE INDEX current_resource_versions ON resource_versions(operation_id)
 CREATE TABLE image_manifests (
 	manifest_hash TEXT PRIMARY KEY NOT NULL,
 	digest TEXT NOT NULL,
-	doc BLOB NOT NULL
+	manifest BLOB NOT NULL
 );
 CREATE TABLE images (
 	digest TEXT PRIMARY KEY NOT NULL,
@@ -364,7 +318,7 @@ CREATE TABLE snapshots (
 	deleting INTEGER NOT NULL CHECK(deleting IN (0,1)),
 	manifest_hash TEXT,
 	rev INTEGER NOT NULL DEFAULT 0,
-	doc BLOB,
+	record BLOB,
 	CHECK((published=1)=(manifest_hash IS NOT NULL))
 );
 
@@ -376,7 +330,7 @@ CREATE TABLE resource_refs (
 	resource_id TEXT NOT NULL,
 	holder_kind TEXT NOT NULL,
 	holder_id TEXT NOT NULL,
-	payload BLOB
+	detail BLOB
 );
 CREATE UNIQUE INDEX current_resource_refs ON resource_refs(resource_kind,resource_id,holder_kind,holder_id) WHERE deleted_at IS NULL;
 

@@ -110,7 +110,7 @@ func TestHavenStartupRejectsMalformedWarmStepBeforeEffects(t *testing.T) {
 		t.Fatal(err)
 	}
 	testutil.WaitFixtureWorker(t, service, claim.ID)
-	if _, err = service.State.Database().Exec("UPDATE operation_steps SET payload=NULL WHERE operation_id=? AND step_key='warm_claim'", claim.ID); err != nil {
+	if _, err = service.State.Database().Exec("UPDATE operation_steps SET progress=NULL WHERE operation_id=? AND step_key='warm_claim'", claim.ID); err != nil {
 		t.Fatal(err)
 	}
 	options := service.Options

@@ -118,7 +118,7 @@ func LoadOwnershipInTx(ctx context.Context, query *sql.Tx, id string) (CurrentOw
 		Deleting:   vm.Deleting == 1,
 	}
 	if vm.ObservationHash.Valid {
-		state, present, err := store.UnmarshalDoc[ResourceState](row.Payload)
+		state, present, err := store.UnmarshalDoc[ResourceState](row.Progress)
 		if err != nil || !present {
 			return CurrentOwnership{}, fmt.Errorf("VM launch history unavailable: %v", err)
 		}

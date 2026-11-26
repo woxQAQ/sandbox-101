@@ -321,7 +321,7 @@ func (admission *forkAdmission) admitIntent(ctx context.Context, tx *sql.Tx) err
 		ExpectedInstance:    "",
 		Status:              "pending",
 		Phase:               state.Phase,
-		Payload:             operation.Encode(forkProgressDoc{}),
+		Progress:             operation.Encode(forkProgressDoc{}),
 	}); err != nil {
 		return err
 	}

@@ -249,23 +249,23 @@ func (q *Queries) GetImportIntent(ctx context.Context, digest string) (GetImport
 }
 
 const getManifestDoc = `-- name: GetManifestDoc :one
-SELECT digest,doc FROM image_manifests WHERE manifest_hash=?
+SELECT digest,manifest FROM image_manifests WHERE manifest_hash=?
 `
 
 type GetManifestDocRow struct {
-	Digest string
-	Doc    []byte
+	Digest   string
+	Manifest []byte
 }
 
 func (q *Queries) GetManifestDoc(ctx context.Context, manifestHash string) (GetManifestDocRow, error) {
 	row := q.db.QueryRowContext(ctx, getManifestDoc, manifestHash)
 	var i GetManifestDocRow
-	err := row.Scan(&i.Digest, &i.Doc)
+	err := row.Scan(&i.Digest, &i.Manifest)
 	return i, err
 }
 
 const getStep = `-- name: GetStep :one
-SELECT operation_id,step_key,action,status,input_hash,input,candidate_resource_id,expected_instance,phase,payload,step_error,receipts_hash
+SELECT operation_id,step_key,action,status,input_hash,input,candidate_resource_id,expected_instance,phase,progress,step_error,receipts_hash
 FROM operation_steps WHERE operation_id=? AND step_key=?
 `
 
@@ -284,7 +284,7 @@ type GetStepRow struct {
 	CandidateResourceID string
 	ExpectedInstance    string
 	Phase               sql.NullString
-	Payload             []byte
+	Progress            []byte
 	StepError           string
 	ReceiptsHash        sql.NullString
 }
@@ -302,7 +302,7 @@ func (q *Queries) GetStep(ctx context.Context, arg GetStepParams) (GetStepRow, e
 		&i.CandidateResourceID,
 		&i.ExpectedInstance,
 		&i.Phase,
-		&i.Payload,
+		&i.Progress,
 		&i.StepError,
 		&i.ReceiptsHash,
 	)
@@ -388,17 +388,17 @@ func (q *Queries) InsertImportIntent(ctx context.Context, arg InsertImportIntent
 }
 
 const insertManifestDoc = `-- name: InsertManifestDoc :execrows
-INSERT INTO image_manifests(manifest_hash,digest,doc) VALUES(?,?,?)
+INSERT INTO image_manifests(manifest_hash,digest,manifest) VALUES(?,?,?)
 `
 
 type InsertManifestDocParams struct {
 	ManifestHash string
 	Digest       string
-	Doc          []byte
+	Manifest     []byte
 }
 
 func (q *Queries) InsertManifestDoc(ctx context.Context, arg InsertManifestDocParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, insertManifestDoc, arg.ManifestHash, arg.Digest, arg.Doc)
+	result, err := q.db.ExecContext(ctx, insertManifestDoc, arg.ManifestHash, arg.Digest, arg.Manifest)
 	if err != nil {
 		return 0, err
 	}
@@ -580,13 +580,13 @@ func (q *Queries) PublishedManifestHash(ctx context.Context, digest string) (str
 }
 
 const transitionImport = `-- name: TransitionImport :execrows
-UPDATE operation_steps SET status=?1,phase=?2,payload=?3 WHERE operation_id=?4 AND step_key='image_import' AND input_hash=?5 AND status=?6 AND phase=?7 AND status IN ('pending','running')
+UPDATE operation_steps SET status=?1,phase=?2,progress=?3 WHERE operation_id=?4 AND step_key='image_import' AND input_hash=?5 AND status=?6 AND phase=?7 AND status IN ('pending','running')
 `
 
 type TransitionImportParams struct {
 	NextStatus     string
 	NextPhase      sql.NullString
-	Payload        []byte
+	Progress       []byte
 	OperationID    string
 	InputHash      string
 	PreviousStatus string
@@ -597,7 +597,7 @@ func (q *Queries) TransitionImport(ctx context.Context, arg TransitionImportPara
 	result, err := q.db.ExecContext(ctx, transitionImport,
 		arg.NextStatus,
 		arg.NextPhase,
-		arg.Payload,
+		arg.Progress,
 		arg.OperationID,
 		arg.InputHash,
 		arg.PreviousStatus,

@@ -255,7 +255,7 @@ func LoadForkInTx(ctx context.Context, query *sql.Tx, id string) (ForkStep, erro
 	if err = json.Unmarshal(payload, &step.Input); err != nil {
 		return step, err
 	}
-	doc, present, err := store.UnmarshalDoc[forkProgressDoc](record.Payload)
+	doc, present, err := store.UnmarshalDoc[forkProgressDoc](record.Progress)
 	if err != nil || !present {
 		return step, fmt.Errorf("cannot read fork progress for %s: %v", id, err)
 	}
@@ -371,9 +371,6 @@ func (admission *forkBranchAdmission) AdmitResource(ctx context.Context, tx *sql
 		return err
 	}
 	q := dbgen.New(tx)
-	if err := retireSettingsChildren(ctx, q, admission.Target.ID); err != nil {
-		return err
-	}
 	if err := store.RequireOne(q.DeleteUnchangedSettings(ctx, dbgen.DeleteUnchangedSettingsParams{
 		SandboxID:  admission.Target.ID,
 		Generation: admission.Group.Input.Settings.Generation,
@@ -429,7 +426,7 @@ func transitionFork(ctx context.Context, tx *sql.Tx, step ForkStep, next ForkSta
 		InputHash:      step.Hash,
 		PreviousStatus: step.Status,
 		NextStatus:     status,
-		Payload:        operation.Encode(doc),
+		Progress:        operation.Encode(doc),
 		PreviousPhase: sql.NullString{
 			String: step.State.Phase,
 			Valid:  true,

@@ -21,7 +21,7 @@ type Snapshot struct {
 	Deleting           int64
 	ManifestHash       sql.NullString
 	Rev                int64
-	Doc                []byte
+	Record             []byte
 }
 
 type Vm struct {
@@ -40,5 +40,5 @@ type Vm struct {
 	Deleting              int64
 	ObservationHash       sql.NullString
 	Rev                   int64
-	Doc                   []byte
+	Record                []byte
 }

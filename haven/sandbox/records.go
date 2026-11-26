@@ -116,10 +116,10 @@ func replaceSandbox(ctx context.Context, tx *sql.Tx, before, after ownership.San
 	if err != nil {
 		return err
 	}
-	// Doc is transition state owned by 029 and excluded from the ownership comparison.
-	current.Doc = nil
+	// Record is transition state owned by 029 and excluded from the ownership comparison.
+	current.Record = nil
 	want := sandboxRow(before)
-	want.Doc = nil
+	want.Record = nil
 	if !reflect.DeepEqual(current, want) || before.ID != after.ID || before.TenantID != after.TenantID {
 		return fmt.Errorf("sandbox %s prior ownership changed", before.ID)
 	}

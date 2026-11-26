@@ -18,6 +18,7 @@ import (
 	"github.com/woxQAQ/haven/internal/testutil"
 	"github.com/woxQAQ/haven/loom"
 	"github.com/woxQAQ/haven/operation"
+	"github.com/woxQAQ/haven/sandbox"
 	"github.com/woxQAQ/haven/store"
 	"github.com/woxQAQ/haven/types"
 )
@@ -217,7 +218,7 @@ func TestHavenDataAdmissionRepeatsFinalGuard(t *testing.T) {
 					t.Fatal(err)
 				}
 			case "configuration_provenance":
-				if _, err = service.State.Database().Exec("INSERT INTO sandbox_environment(sandbox_id,name,value) VALUES(?,'UNPUBLISHED','private-fixture')", sandboxView.ID); err != nil {
+				if _, err = service.State.Database().Exec("UPDATE sandbox_settings SET settings=replace(settings,'\"env\"','\"unpublished_env\"') WHERE sandbox_id=?", sandboxView.ID); err != nil {
 					t.Fatal(err)
 				}
 			case "unverified_instance":
@@ -225,7 +226,12 @@ func TestHavenDataAdmissionRepeatsFinalGuard(t *testing.T) {
 					t.Fatal(err)
 				}
 			case "deadline":
-				if _, err = service.State.Database().Exec("UPDATE sandbox_settings SET deadline=? WHERE sandbox_id=?", time.Now().Add(-time.Second).Format(time.RFC3339Nano), sandboxView.ID); err != nil {
+				settings, loadErr := sandbox.LoadSettings(ctx, service.State.Database(), sandboxView.ID)
+				if loadErr != nil {
+					t.Fatal(loadErr)
+				}
+				settings.Deadline = time.Now().UTC().Add(-time.Second)
+				if _, err = service.State.Database().Exec("UPDATE sandbox_settings SET settings=? WHERE sandbox_id=?", operation.Encode(settings), sandboxView.ID); err != nil {
 					t.Fatal(err)
 				}
 			case "shutdown":

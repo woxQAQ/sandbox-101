@@ -2,10 +2,10 @@
 SELECT manifest_hash FROM images WHERE digest=?;
 
 -- name: GetManifestDoc :one
-SELECT digest,doc FROM image_manifests WHERE manifest_hash=?;
+SELECT digest,manifest FROM image_manifests WHERE manifest_hash=?;
 
 -- name: InsertManifestDoc :execrows
-INSERT INTO image_manifests(manifest_hash,digest,doc) VALUES(?,?,?);
+INSERT INTO image_manifests(manifest_hash,digest,manifest) VALUES(?,?,?);
 
 -- name: ListManifestDigests :many
 SELECT digest FROM images ORDER BY digest;
@@ -82,8 +82,8 @@ SELECT path FROM deletion_history WHERE operation_id=? AND step_key='image_clean
 UPDATE operation_steps SET receipts_hash=? WHERE operation_id=? AND step_key='image_cleanup' AND receipts_hash IS NULL;
 
 -- name: TransitionImport :execrows
-UPDATE operation_steps SET status=sqlc.arg(next_status),phase=sqlc.arg(next_phase),payload=sqlc.arg(payload) WHERE operation_id=sqlc.arg(operation_id) AND step_key='image_import' AND input_hash=sqlc.arg(input_hash) AND status=sqlc.arg(previous_status) AND phase=sqlc.arg(previous_phase) AND status IN ('pending','running');
+UPDATE operation_steps SET status=sqlc.arg(next_status),phase=sqlc.arg(next_phase),progress=sqlc.arg(progress) WHERE operation_id=sqlc.arg(operation_id) AND step_key='image_import' AND input_hash=sqlc.arg(input_hash) AND status=sqlc.arg(previous_status) AND phase=sqlc.arg(previous_phase) AND status IN ('pending','running');
 
 -- name: GetStep :one
-SELECT operation_id,step_key,action,status,input_hash,input,candidate_resource_id,expected_instance,phase,payload,step_error,receipts_hash
+SELECT operation_id,step_key,action,status,input_hash,input,candidate_resource_id,expected_instance,phase,progress,step_error,receipts_hash
 FROM operation_steps WHERE operation_id=? AND step_key=?;

@@ -93,7 +93,7 @@ WHERE deleted_at IS NULL AND id=sqlc.arg('id') AND current_instance=sqlc.arg('in
 UPDATE vms SET operation_id=NULL WHERE deleted_at IS NULL AND id=? AND current_instance=? AND operation_id=?;
 
 -- name: GetCurrent :one
-SELECT sqlc.embed(v),s.input,s.input_hash,s.payload FROM vms v LEFT JOIN operation_steps s ON s.operation_id=v.generation_operation_id AND s.step_key='resource' WHERE v.deleted_at IS NULL AND v.id=?;
+SELECT sqlc.embed(v),s.input,s.input_hash,s.progress FROM vms v LEFT JOIN operation_steps s ON s.operation_id=v.generation_operation_id AND s.step_key='resource' WHERE v.deleted_at IS NULL AND v.id=?;
 
 -- name: GetInstance :one
 SELECT resource_hash,observation_hash FROM instances WHERE deleted_at IS NULL AND id = ? AND vm_id = ? AND operation_id = ?;

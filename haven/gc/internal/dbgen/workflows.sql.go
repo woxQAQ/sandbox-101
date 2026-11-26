@@ -45,7 +45,7 @@ func (q *Queries) GetCleanupKindStatus(ctx context.Context, arg GetCleanupKindSt
 }
 
 const getStep = `-- name: GetStep :one
-SELECT operation_id,step_key,action,status,input_hash,input,candidate_resource_id,expected_instance,payload,completed_at
+SELECT operation_id,step_key,action,status,input_hash,input,candidate_resource_id,expected_instance,progress,completed_at
 FROM operation_steps WHERE operation_id=? AND step_key=?
 `
 
@@ -63,7 +63,7 @@ type GetStepRow struct {
 	Input               []byte
 	CandidateResourceID string
 	ExpectedInstance    string
-	Payload             []byte
+	Progress            []byte
 	CompletedAt         string
 }
 
@@ -79,7 +79,7 @@ func (q *Queries) GetStep(ctx context.Context, arg GetStepParams) (GetStepRow, e
 		&i.Input,
 		&i.CandidateResourceID,
 		&i.ExpectedInstance,
-		&i.Payload,
+		&i.Progress,
 		&i.CompletedAt,
 	)
 	return i, err
@@ -247,14 +247,14 @@ func (q *Queries) ListSuccessfulStops(ctx context.Context, arg ListSuccessfulSto
 }
 
 const transitionGC = `-- name: TransitionGC :execrows
-UPDATE operation_steps SET status=?1,phase=?2,completed_at=?3,payload=?4 WHERE operation_id=?5 AND step_key='gc' AND input_hash=?6 AND status=?7 AND status IN ('pending','running')
+UPDATE operation_steps SET status=?1,phase=?2,completed_at=?3,progress=?4 WHERE operation_id=?5 AND step_key='gc' AND input_hash=?6 AND status=?7 AND status IN ('pending','running')
 `
 
 type TransitionGCParams struct {
 	NextStatus     string
 	NextPhase      sql.NullString
 	CompletedAt    string
-	Payload        []byte
+	Progress       []byte
 	OperationID    string
 	InputHash      string
 	PreviousStatus string
@@ -265,7 +265,7 @@ func (q *Queries) TransitionGC(ctx context.Context, arg TransitionGCParams) (int
 		arg.NextStatus,
 		arg.NextPhase,
 		arg.CompletedAt,
-		arg.Payload,
+		arg.Progress,
 		arg.OperationID,
 		arg.InputHash,
 		arg.PreviousStatus,

@@ -193,7 +193,7 @@ func LoadCaptureInTx(ctx context.Context, query *sql.Tx, operationID string) (Ca
 	if err = json.Unmarshal(input, &step.Input); err != nil {
 		return step, err
 	}
-	state, present, err := store.UnmarshalDoc[CaptureState](record.Payload)
+	state, present, err := store.UnmarshalDoc[CaptureState](record.Progress)
 	if err != nil || !present {
 		return step, fmt.Errorf("cannot read capture progress for %s: %v", operationID, err)
 	}

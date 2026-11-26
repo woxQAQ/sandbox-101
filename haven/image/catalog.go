@@ -45,10 +45,10 @@ func readManifest(ctx context.Context, q *dbgen.Queries, hash string, manifest *
 	if err != nil {
 		return err
 	}
-	if operation.Digest(row.Doc) != hash {
+	if operation.Digest(row.Manifest) != hash {
 		return fmt.Errorf("image manifest changed for %s", hash)
 	}
-	return json.Unmarshal(row.Doc, manifest)
+	return json.Unmarshal(row.Manifest, manifest)
 }
 
 // PublishManifest saves the sealed image's ordered devices, layers, tools and file digests in the caller's transaction.
@@ -84,7 +84,7 @@ func retainManifest(ctx context.Context, q *dbgen.Queries, hash string, m host.I
 	return store.RequireOne(q.InsertManifestDoc(ctx, dbgen.InsertManifestDocParams{
 		ManifestHash: hash,
 		Digest:       m.Digest,
-		Doc:          doc,
+		Manifest:     doc,
 	}))
 }
 

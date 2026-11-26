@@ -49,144 +49,26 @@ func LoadSettings(ctx context.Context, query store.TransactionalDB, id string) (
 }
 
 func LoadSettingsInTx(ctx context.Context, tx *sql.Tx, id string) (Settings, error) {
-	q := dbgen.New(tx)
-	row, err := q.GetSettings(ctx, id)
+	row, err := dbgen.New(tx).GetSettings(ctx, id)
 	if err != nil {
 		return Settings{}, err
 	}
-	s := Settings{
-		Generation:  row.Generation,
-		Instance:    row.Instance,
-		ActiveEpoch: row.ActiveEpoch,
-		TTLSeconds:  row.TtlSeconds,
-		OnExpire:    row.OnExpire,
-		AutoRenew:   row.AutoRenew,
-		Policy: egress.Policy{
-			Mode:           row.PolicyMode,
-			MaxConnections: int(row.MaxConnections),
-		},
-	}
-	if s.Deadline, err = time.Parse(time.RFC3339Nano, row.Deadline); err != nil {
-		return Settings{}, err
-	}
-	if s.PausedUntil, err = time.Parse(time.RFC3339Nano, row.PausedUntil); err != nil {
-		return Settings{}, err
-	}
-	env, err := q.ReadEnvironment(ctx, id)
+	s, present, err := store.UnmarshalDoc[Settings](row.Settings)
 	if err != nil {
 		return Settings{}, err
 	}
-	if row.EnvPresent {
-		s.Env = make(map[string]string, len(env))
-	} else if len(env) > 0 {
-		return Settings{}, fmt.Errorf("sandbox environment ownership changed")
-	}
-	for _, entry := range env {
-		s.Env[entry.Name] = entry.Value
-	}
-	rules, err := q.ReadPolicyRules(ctx, id)
-	if err != nil {
-		return Settings{}, err
-	}
-	for _, rule := range rules {
-		switch rule.Kind {
-		case "host":
-			s.Policy.AllowedHosts = append(s.Policy.AllowedHosts, rule.Value)
-		case "cidr":
-			s.Policy.AllowedCIDRs = append(s.Policy.AllowedCIDRs, rule.Value)
-		default:
-			return Settings{}, fmt.Errorf("invalid policy rule kind %q", rule.Kind)
-		}
-	}
-	descriptors, err := q.ReadSecretDescriptors(ctx, id)
-	if err != nil {
-		return Settings{}, err
-	}
-	if len(descriptors) > 0 {
-		s.Secrets = map[string]egress.Injection{}
-	}
-	for _, entry := range descriptors {
-		d := s.Secrets[entry.Name]
-		d.Header, d.Placeholder = entry.Header, entry.Placeholder
-		if entry.Host.Valid {
-			d.Hosts = append(d.Hosts, entry.Host.String)
-		}
-		s.Secrets[entry.Name] = d
+	if !present || s.Generation != row.Generation {
+		return Settings{}, fmt.Errorf("sandbox %s settings generation changed", id)
 	}
 	return s, nil
 }
 
-func settingsRow(id string, s Settings) dbgen.InsertSandboxSettingsParams {
-	return dbgen.InsertSandboxSettingsParams{
-		SandboxID:      id,
-		Generation:     s.Generation,
-		Instance:       s.Instance,
-		ActiveEpoch:    s.ActiveEpoch,
-		TtlSeconds:     s.TTLSeconds,
-		OnExpire:       s.OnExpire,
-		AutoRenew:      s.AutoRenew,
-		Deadline:       s.Deadline.Format(time.RFC3339Nano),
-		PausedUntil:    s.PausedUntil.Format(time.RFC3339Nano),
-		PolicyMode:     s.Policy.Mode,
-		MaxConnections: int64(s.Policy.MaxConnections),
-		EnvPresent:     s.Env != nil,
-	}
-}
-
 func insertSettings(ctx context.Context, tx *sql.Tx, id string, s Settings) error {
-	q := dbgen.New(tx)
-	if err := store.RequireOne(q.InsertSandboxSettings(ctx, settingsRow(id, s))); err != nil {
-		return err
-	}
-	return writeSettingsChildren(ctx, q, id, s)
-}
-
-func writeSettingsChildren(ctx context.Context, q *dbgen.Queries, id string, s Settings) error {
-	for name, value := range s.Env {
-		if err := store.RequireOne(q.InsertEnvironment(ctx, dbgen.InsertEnvironmentParams{
-			SandboxID: id,
-			Name:      name,
-			Value:     value,
-		})); err != nil {
-			return err
-		}
-	}
-	for kind, values := range map[string][]string{
-		"host": s.Policy.AllowedHosts,
-		"cidr": s.Policy.AllowedCIDRs,
-	} {
-		for index, value := range values {
-			if err := store.RequireOne(q.InsertPolicyRule(ctx, dbgen.InsertPolicyRuleParams{
-				SandboxID: id,
-				Kind:      kind,
-				Position:  int64(index),
-				Value:     value,
-			})); err != nil {
-				return err
-			}
-		}
-	}
-	for name, d := range s.Secrets {
-		if err := store.RequireOne(q.InsertSecretDescriptor(ctx, dbgen.InsertSecretDescriptorParams{
-			SandboxID:   id,
-			Name:        name,
-			Header:      d.Header,
-			Placeholder: d.Placeholder,
-		})); err != nil {
-			return err
-		}
-		for index, host := range d.Hosts {
-			if err := store.RequireOne(q.InsertSecretHost(ctx, dbgen.InsertSecretHostParams{
-				SandboxID: id,
-				Name:      name,
-				Position:  int64(index),
-				Host:      host,
-			})); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
+	return store.RequireOne(dbgen.New(tx).InsertSandboxSettings(ctx, dbgen.InsertSandboxSettingsParams{
+		SandboxID:  id,
+		Generation: s.Generation,
+		Settings:   operation.Encode(s),
+	}))
 }
 
 func matchSettings(ctx context.Context, tx *sql.Tx, id string, expected Settings) error {
@@ -200,46 +82,14 @@ func matchSettings(ctx context.Context, tx *sql.Tx, id string, expected Settings
 	return nil
 }
 
-func retireSettingsChildren(ctx context.Context, q *dbgen.Queries, id string) error {
-	if err := q.ClearEnvironment(ctx, id); err != nil {
-		return err
-	}
-	if err := q.ClearPolicyRules(ctx, id); err != nil {
-		return err
-	}
-	if err := q.ClearSecretHosts(ctx, id); err != nil {
-		return err
-	}
-	return q.ClearSecretDescriptors(ctx, id)
-}
-
 func replaceSettings(ctx context.Context, tx *sql.Tx, id string, before, after Settings) error {
 	if err := matchSettings(ctx, tx, id, before); err != nil {
 		return err
 	}
-	q := dbgen.New(tx)
-	row := settingsRow(id, after)
-	if !reflect.DeepEqual(before.Env, after.Env) || !reflect.DeepEqual(before.Policy, after.Policy) || !reflect.DeepEqual(before.Secrets, after.Secrets) {
-		if err := retireSettingsChildren(ctx, q, id); err != nil {
-			return err
-		}
-		if err := writeSettingsChildren(ctx, q, id, after); err != nil {
-			return err
-		}
-	}
-	if err := store.RequireOne(q.ReplaceSettings(ctx, dbgen.ReplaceSettingsParams{
-		SandboxID:      id,
-		Generation:     row.Generation,
-		Instance:       row.Instance,
-		ActiveEpoch:    row.ActiveEpoch,
-		TtlSeconds:     row.TtlSeconds,
-		OnExpire:       row.OnExpire,
-		AutoRenew:      row.AutoRenew,
-		Deadline:       row.Deadline,
-		PausedUntil:    row.PausedUntil,
-		PolicyMode:     row.PolicyMode,
-		MaxConnections: row.MaxConnections,
-		EnvPresent:     row.EnvPresent,
+	if err := store.RequireOne(dbgen.New(tx).ReplaceSettings(ctx, dbgen.ReplaceSettingsParams{
+		SandboxID:  id,
+		Generation: after.Generation,
+		Settings:   operation.Encode(after),
 	})); err != nil {
 		return err
 	}

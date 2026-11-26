@@ -146,11 +146,11 @@ func TestHavenConfigureFailureMatrix(t *testing.T) {
 					return nil
 				}
 			case "save_intent":
-				statement = `CREATE TRIGGER deny_config BEFORE UPDATE ON sandbox_settings WHEN EXISTS(SELECT 1 FROM sandbox_environment WHERE sandbox_id=NEW.sandbox_id AND name='REVISION' AND value='new') BEGIN SELECT RAISE(ABORT,'private settings refusal'); END`
+				statement = `CREATE TRIGGER deny_config BEFORE UPDATE ON sandbox_settings WHEN CAST(NEW.settings AS TEXT) LIKE '%"REVISION":"new"%' BEGIN SELECT RAISE(ABORT,'private settings refusal'); END`
 			case "running_save":
 				statement = `CREATE TRIGGER deny_config BEFORE UPDATE ON sandboxes WHEN NEW.last_error='' BEGIN SELECT RAISE(ABORT,'private running refusal'); END`
 			case "final_settings":
-				statement = `CREATE TRIGGER deny_config BEFORE UPDATE ON sandbox_settings WHEN NEW.active_epoch<>'' AND EXISTS(SELECT 1 FROM sandbox_environment WHERE sandbox_id=NEW.sandbox_id AND name='REVISION' AND value='new') BEGIN SELECT RAISE(ABORT,'private final settings refusal'); END`
+				statement = `CREATE TRIGGER deny_config BEFORE UPDATE ON sandbox_settings WHEN CAST(NEW.settings AS TEXT) LIKE '%"active_epoch"%' AND CAST(NEW.settings AS TEXT) LIKE '%"REVISION":"new"%' BEGIN SELECT RAISE(ABORT,'private final settings refusal'); END`
 			case "fence_delete":
 				statement = `CREATE TRIGGER deny_config BEFORE UPDATE OF deleted_at ON sandbox_operation_fences BEGIN SELECT RAISE(ABORT,'private fence refusal'); END`
 			case "fence_ignored":

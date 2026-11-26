@@ -8,20 +8,20 @@ WHERE s.operation_id=sqlc.arg(parent_operation_id) AND s.step_key=sqlc.arg(step_
 INSERT INTO resource_links(parent_operation_id,step_key,child_operation_id,child_kind) VALUES(?,?,?,?);
 
 -- name: InsertResourceStep :execrows
-INSERT INTO operation_steps(operation_id,step_key,action,input_hash,input,payload,candidate_resource_id,expected_instance,status,phase) VALUES(?,'resource',?,?,?,?,?,?,'pending','admitted');
+INSERT INTO operation_steps(operation_id,step_key,action,input_hash,input,progress,candidate_resource_id,expected_instance,status,phase) VALUES(?,'resource',?,?,?,?,?,?,'pending','admitted');
 
 
 -- name: TransitionResource :execrows
-UPDATE operation_steps SET phase=sqlc.arg(next_phase),status=sqlc.arg(next_status),payload=sqlc.arg(payload) WHERE operation_id=sqlc.arg(operation_id) AND step_key='resource' AND phase=sqlc.arg(previous_phase) AND status=sqlc.arg(previous_status) AND input_hash=sqlc.arg(input_hash) AND status IN ('pending','running') AND (sqlc.arg(next_status)<>'succeeded' OR status='running');
+UPDATE operation_steps SET phase=sqlc.arg(next_phase),status=sqlc.arg(next_status),progress=sqlc.arg(progress) WHERE operation_id=sqlc.arg(operation_id) AND step_key='resource' AND phase=sqlc.arg(previous_phase) AND status=sqlc.arg(previous_status) AND input_hash=sqlc.arg(input_hash) AND status IN ('pending','running') AND (sqlc.arg(next_status)<>'succeeded' OR status='running');
 
 -- name: TransitionCapture :execrows
-UPDATE operation_steps SET status=sqlc.arg(next_status),phase=sqlc.arg(next_phase),payload=sqlc.arg(payload) WHERE operation_id=sqlc.arg(operation_id) AND step_key='capture' AND input_hash=sqlc.arg(input_hash) AND status=sqlc.arg(previous_status) AND phase=sqlc.arg(previous_phase) AND status IN ('pending','running');
+UPDATE operation_steps SET status=sqlc.arg(next_status),phase=sqlc.arg(next_phase),progress=sqlc.arg(progress) WHERE operation_id=sqlc.arg(operation_id) AND step_key='capture' AND input_hash=sqlc.arg(input_hash) AND status=sqlc.arg(previous_status) AND phase=sqlc.arg(previous_phase) AND status IN ('pending','running');
 
 -- name: TransitionDirectRetirement :execrows
 UPDATE operation_steps SET status=sqlc.arg(next_status),phase=sqlc.arg(next_phase),retired_by=sqlc.narg(retired_by) WHERE operation_id=sqlc.arg(operation_id) AND step_key='direct_retirement' AND input_hash=sqlc.arg(input_hash) AND status=sqlc.arg(previous_status) AND phase=sqlc.arg(previous_phase) AND retired_by IS NULL AND status IN ('pending','running') AND (sqlc.arg(next_phase)<>'pending' OR status='pending') AND (sqlc.arg(next_phase)<>'replaced' OR status='pending') AND (sqlc.arg(next_phase)<>'complete' OR status='running');
 
 -- name: GetStep :one
-SELECT operation_id,step_key,action,status,input_hash,input,candidate_resource_id,expected_instance,phase,payload,step_error,retired_by
+SELECT operation_id,step_key,action,status,input_hash,input,candidate_resource_id,expected_instance,phase,progress,step_error,retired_by
 FROM operation_steps WHERE operation_id=? AND step_key=?;
 
 -- name: GetPendingCleanupBody :one

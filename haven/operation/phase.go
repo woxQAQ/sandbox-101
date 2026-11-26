@@ -19,7 +19,7 @@ type PhaseIntent struct {
 	Phase               string
 	SnapshotID          string
 	Input               []byte
-	Payload             []byte
+	Progress             []byte
 }
 
 func InsertPhaseStep(ctx context.Context, tx *sql.Tx, intent PhaseIntent) error {
@@ -37,7 +37,7 @@ func InsertPhaseStep(ctx context.Context, tx *sql.Tx, intent PhaseIntent) error 
 			Valid:  true,
 		},
 		ResultSnapshotID: intent.SnapshotID,
-		Payload:          intent.Payload,
+		Progress:          intent.Progress,
 	}))
 }
 

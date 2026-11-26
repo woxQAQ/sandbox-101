@@ -20,7 +20,7 @@ type CheckpointBinding struct {
 	MemoryMib   int64
 	DiskMib     int64
 	CreatedAt   string
-	Doc         []byte
+	Record      []byte
 }
 
 type Sandbox struct {
@@ -43,22 +43,5 @@ type Sandbox struct {
 	SlotOperationID   sql.NullString
 	SlotInputHash     sql.NullString
 	Rev               int64
-	Doc               []byte
-}
-
-type SandboxSetting struct {
-	DeletedAt       sql.NullString
-	SandboxID       string
-	ActiveSandboxID sql.NullString
-	Generation      string
-	Instance        string
-	ActiveEpoch     string
-	TtlSeconds      int64
-	OnExpire        string
-	AutoRenew       bool
-	Deadline        string
-	PausedUntil     string
-	PolicyMode      string
-	MaxConnections  int64
-	EnvPresent      bool
+	Record            []byte
 }

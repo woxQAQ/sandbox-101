@@ -34,7 +34,11 @@ UPDATE sandboxes SET instance=? WHERE id=? AND tenant=? AND state='provisioning'
 UPDATE sandboxes SET state='terminated',operation_id=sqlc.narg(operation_id) WHERE id=sqlc.arg(id) AND tenant=sqlc.arg(tenant) AND state!='terminated' AND source_operation_id IS sqlc.narg(source_operation_id) AND instance=sqlc.arg(instance);
 
 -- name: InsertSandboxSettings :execrows
-INSERT INTO sandbox_settings(sandbox_id,generation,instance,active_epoch,ttl_seconds,on_expire,auto_renew,deadline,paused_until,policy_mode,max_connections,env_present) VALUES(?,?,?,?,?,?,?,?,?,?,?,?);
+INSERT INTO sandbox_settings(sandbox_id,generation,settings) VALUES(?,?,?);
+-- name: GetSettings :one
+SELECT generation,settings FROM sandbox_settings WHERE deleted_at IS NULL AND sandbox_id=?;
+-- name: ReplaceSettings :execrows
+UPDATE sandbox_settings SET generation=sqlc.arg(generation),settings=sqlc.arg(settings) WHERE deleted_at IS NULL AND sandbox_id=sqlc.arg(sandbox_id);
 
 -- name: InsertFence :execrows
 INSERT INTO sandbox_operation_fences(sandbox_id,operation_id) VALUES(?,?);
@@ -42,45 +46,12 @@ INSERT INTO sandbox_operation_fences(sandbox_id,operation_id) VALUES(?,?);
 -- name: CountSandboxSettings :one
 SELECT COUNT(*) FROM sandbox_settings WHERE deleted_at IS NULL AND sandbox_id=?;
 
--- name: ReplaceSettings :execrows
-UPDATE sandbox_settings SET generation=?,instance=?,active_epoch=?,ttl_seconds=?,on_expire=?,auto_renew=?,deadline=?,paused_until=?,policy_mode=?,max_connections=?,env_present=? WHERE deleted_at IS NULL AND sandbox_id=?;
-
--- name: InsertEnvironment :execrows
-INSERT INTO sandbox_environment(sandbox_id,name,value) VALUES(?,?,?);
--- name: InsertPolicyRule :execrows
-INSERT INTO sandbox_policy_rules(sandbox_id,kind,position,value) VALUES(?,?,?,?);
--- name: InsertSecretDescriptor :execrows
-INSERT INTO sandbox_secret_descriptors(sandbox_id,name,header,placeholder) VALUES(?,?,?,?);
--- name: InsertSecretHost :execrows
-INSERT INTO sandbox_secret_hosts(sandbox_id,name,position,host) VALUES(?,?,?,?);
--- name: ClearEnvironment :exec
-UPDATE sandbox_environment SET deleted_at=CURRENT_TIMESTAMP WHERE deleted_at IS NULL AND sandbox_id=?;
--- name: ClearPolicyRules :exec
-UPDATE sandbox_policy_rules SET deleted_at=CURRENT_TIMESTAMP WHERE deleted_at IS NULL AND sandbox_id=?;
--- name: ClearSecretDescriptors :exec
-UPDATE sandbox_secret_descriptors SET deleted_at=CURRENT_TIMESTAMP WHERE deleted_at IS NULL AND sandbox_id=?;
--- name: ClearSecretHosts :exec
-UPDATE sandbox_secret_hosts SET deleted_at=CURRENT_TIMESTAMP WHERE deleted_at IS NULL AND sandbox_id=?;
-
 -- name: GetSandbox :one
 SELECT * FROM sandboxes WHERE id=? AND tenant=?;
 
 -- name: SandboxOwner :one
 SELECT tenant FROM sandboxes WHERE id=?;
 
--- name: GetSettings :one
-SELECT * FROM sandbox_settings WHERE deleted_at IS NULL AND sandbox_id=?;
-
--- name: ReadEnvironment :many
-SELECT name,value FROM sandbox_environment WHERE deleted_at IS NULL AND sandbox_id=? ORDER BY name;
-
--- name: ReadPolicyRules :many
-SELECT kind,value FROM sandbox_policy_rules WHERE deleted_at IS NULL AND sandbox_id=? ORDER BY kind,position;
-
--- name: ReadSecretDescriptors :many
-SELECT d.name,d.header,d.placeholder,h.host FROM sandbox_secret_descriptors d
-LEFT JOIN sandbox_secret_hosts h ON h.sandbox_id=d.sandbox_id AND h.name=d.name AND h.deleted_at IS NULL
-WHERE d.deleted_at IS NULL AND d.sandbox_id=? ORDER BY d.name,h.position;
 
 -- name: UpsertFence :execrows
 INSERT INTO sandbox_operation_fences(sandbox_id,operation_id) VALUES(?,?) ON CONFLICT(sandbox_id) WHERE deleted_at IS NULL DO UPDATE SET operation_id=excluded.operation_id;

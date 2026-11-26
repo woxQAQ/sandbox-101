@@ -1150,12 +1150,12 @@ func observeImageImport(ctx context.Context, database store.TransactionalDB, id 
 		Boundary *imageimport.ImageImportBoundary `json:"boundary"`
 		Proof    *imageimport.ImageImportProof    `json:"proof"`
 	}
-	var payload []byte
-	err = database.QueryRowContext(ctx, `SELECT payload FROM operation_steps WHERE operation_id=? AND step_key='image_import'`, id).Scan(&payload)
+	var progress []byte
+	err = database.QueryRowContext(ctx, `SELECT progress FROM operation_steps WHERE operation_id=? AND step_key='image_import'`, id).Scan(&progress)
 	if err != nil {
 		return evidence, err
 	}
-	if err = json.Unmarshal(payload, &doc); err != nil {
+	if err = json.Unmarshal(progress, &doc); err != nil {
 		return evidence, err
 	}
 	if doc.Boundary == nil {

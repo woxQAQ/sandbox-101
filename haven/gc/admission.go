@@ -147,7 +147,7 @@ func (c *Collector) Collect(ctx context.Context, principal authorization.Princip
 					Input:       payload,
 					Status:      "pending",
 					Phase:       "admitted",
-					Payload:     operation.Encode(progressDoc{}),
+					Progress:     operation.Encode(progressDoc{}),
 				})
 			}
 			if err == nil {

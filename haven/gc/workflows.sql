@@ -1,8 +1,8 @@
 -- name: TransitionGC :execrows
-UPDATE operation_steps SET status=sqlc.arg(next_status),phase=sqlc.arg(next_phase),completed_at=sqlc.arg(completed_at),payload=sqlc.arg(payload) WHERE operation_id=sqlc.arg(operation_id) AND step_key='gc' AND input_hash=sqlc.arg(input_hash) AND status=sqlc.arg(previous_status) AND status IN ('pending','running');
+UPDATE operation_steps SET status=sqlc.arg(next_status),phase=sqlc.arg(next_phase),completed_at=sqlc.arg(completed_at),progress=sqlc.arg(progress) WHERE operation_id=sqlc.arg(operation_id) AND step_key='gc' AND input_hash=sqlc.arg(input_hash) AND status=sqlc.arg(previous_status) AND status IN ('pending','running');
 
 -- name: GetStep :one
-SELECT operation_id,step_key,action,status,input_hash,input,candidate_resource_id,expected_instance,payload,completed_at
+SELECT operation_id,step_key,action,status,input_hash,input,candidate_resource_id,expected_instance,progress,completed_at
 FROM operation_steps WHERE operation_id=? AND step_key=?;
 
 -- name: CountPendingOwnedCleanup :one

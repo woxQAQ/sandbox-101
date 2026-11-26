@@ -337,11 +337,11 @@ func TestHavenSnapshotRejectsUnprovenBytes(t *testing.T) {
 					t.Fatal(err)
 				}
 			case "missing-checksums":
-				if _, err := service.State.Database().Exec("UPDATE operation_steps SET payload=replace(payload,'\"files\"','\"dropped\"') WHERE operation_id=? AND step_key='capture'", step.OperationID); err != nil {
+				if _, err := service.State.Database().Exec("UPDATE operation_steps SET progress=replace(progress,'\"files\"','\"dropped\"') WHERE operation_id=? AND step_key='capture'", step.OperationID); err != nil {
 					t.Fatal(err)
 				}
 			case "missing-boundary":
-				if _, err := service.State.Database().Exec("UPDATE operation_steps SET payload=replace(payload,'\"boundary\"','\"dropped\"') WHERE operation_id=? AND step_key='capture'", step.OperationID); err != nil {
+				if _, err := service.State.Database().Exec("UPDATE operation_steps SET progress=replace(progress,'\"boundary\"','\"dropped\"') WHERE operation_id=? AND step_key='capture'", step.OperationID); err != nil {
 					t.Fatal(err)
 				}
 			}

@@ -258,7 +258,7 @@ func (q *Queries) GetRetainedCleanup(ctx context.Context, arg GetRetainedCleanup
 }
 
 const getStep = `-- name: GetStep :one
-SELECT operation_id,step_key,action,status,input_hash,input,candidate_resource_id,expected_instance,phase,payload,step_error,retired_by
+SELECT operation_id,step_key,action,status,input_hash,input,candidate_resource_id,expected_instance,phase,progress,step_error,retired_by
 FROM operation_steps WHERE operation_id=? AND step_key=?
 `
 
@@ -277,7 +277,7 @@ type GetStepRow struct {
 	CandidateResourceID string
 	ExpectedInstance    string
 	Phase               sql.NullString
-	Payload             []byte
+	Progress            []byte
 	StepError           string
 	RetiredBy           sql.NullString
 }
@@ -295,7 +295,7 @@ func (q *Queries) GetStep(ctx context.Context, arg GetStepParams) (GetStepRow, e
 		&i.CandidateResourceID,
 		&i.ExpectedInstance,
 		&i.Phase,
-		&i.Payload,
+		&i.Progress,
 		&i.StepError,
 		&i.RetiredBy,
 	)
@@ -437,7 +437,7 @@ func (q *Queries) InsertResourceLink(ctx context.Context, arg InsertResourceLink
 }
 
 const insertResourceStep = `-- name: InsertResourceStep :execrows
-INSERT INTO operation_steps(operation_id,step_key,action,input_hash,input,payload,candidate_resource_id,expected_instance,status,phase) VALUES(?,'resource',?,?,?,?,?,?,'pending','admitted')
+INSERT INTO operation_steps(operation_id,step_key,action,input_hash,input,progress,candidate_resource_id,expected_instance,status,phase) VALUES(?,'resource',?,?,?,?,?,?,'pending','admitted')
 `
 
 type InsertResourceStepParams struct {
@@ -445,7 +445,7 @@ type InsertResourceStepParams struct {
 	Action              string
 	InputHash           string
 	Input               []byte
-	Payload             []byte
+	Progress            []byte
 	CandidateResourceID string
 	ExpectedInstance    string
 }
@@ -456,7 +456,7 @@ func (q *Queries) InsertResourceStep(ctx context.Context, arg InsertResourceStep
 		arg.Action,
 		arg.InputHash,
 		arg.Input,
-		arg.Payload,
+		arg.Progress,
 		arg.CandidateResourceID,
 		arg.ExpectedInstance,
 	)
@@ -686,13 +686,13 @@ func (q *Queries) TransferPendingCleanupResource(ctx context.Context, arg Transf
 }
 
 const transitionCapture = `-- name: TransitionCapture :execrows
-UPDATE operation_steps SET status=?1,phase=?2,payload=?3 WHERE operation_id=?4 AND step_key='capture' AND input_hash=?5 AND status=?6 AND phase=?7 AND status IN ('pending','running')
+UPDATE operation_steps SET status=?1,phase=?2,progress=?3 WHERE operation_id=?4 AND step_key='capture' AND input_hash=?5 AND status=?6 AND phase=?7 AND status IN ('pending','running')
 `
 
 type TransitionCaptureParams struct {
 	NextStatus     string
 	NextPhase      sql.NullString
-	Payload        []byte
+	Progress       []byte
 	OperationID    string
 	InputHash      string
 	PreviousStatus string
@@ -703,7 +703,7 @@ func (q *Queries) TransitionCapture(ctx context.Context, arg TransitionCapturePa
 	result, err := q.db.ExecContext(ctx, transitionCapture,
 		arg.NextStatus,
 		arg.NextPhase,
-		arg.Payload,
+		arg.Progress,
 		arg.OperationID,
 		arg.InputHash,
 		arg.PreviousStatus,
@@ -770,13 +770,13 @@ func (q *Queries) TransitionDirectRetirement(ctx context.Context, arg Transition
 }
 
 const transitionResource = `-- name: TransitionResource :execrows
-UPDATE operation_steps SET phase=?1,status=?2,payload=?3 WHERE operation_id=?4 AND step_key='resource' AND phase=?5 AND status=?6 AND input_hash=?7 AND status IN ('pending','running') AND (?2<>'succeeded' OR status='running')
+UPDATE operation_steps SET phase=?1,status=?2,progress=?3 WHERE operation_id=?4 AND step_key='resource' AND phase=?5 AND status=?6 AND input_hash=?7 AND status IN ('pending','running') AND (?2<>'succeeded' OR status='running')
 `
 
 type TransitionResourceParams struct {
 	NextPhase      sql.NullString
 	NextStatus     string
-	Payload        []byte
+	Progress       []byte
 	OperationID    string
 	PreviousPhase  sql.NullString
 	PreviousStatus string
@@ -787,7 +787,7 @@ func (q *Queries) TransitionResource(ctx context.Context, arg TransitionResource
 	result, err := q.db.ExecContext(ctx, transitionResource,
 		arg.NextPhase,
 		arg.NextStatus,
-		arg.Payload,
+		arg.Progress,
 		arg.OperationID,
 		arg.PreviousPhase,
 		arg.PreviousStatus,

@@ -68,7 +68,7 @@ func readImageImport(ctx context.Context, q *sql.Tx, id string) (imageImportStep
 	if err = json.Unmarshal(payload, &step.Input); err != nil {
 		return step, err
 	}
-	state, present, err := store.UnmarshalDoc[imageImportState](record.Payload)
+	state, present, err := store.UnmarshalDoc[imageImportState](record.Progress)
 	if err != nil || !present {
 		return step, fmt.Errorf("cannot read import progress for %s: %v", id, err)
 	}
@@ -121,7 +121,7 @@ func transitionImport(ctx context.Context, tx *sql.Tx, step imageImportStep, pre
 			String: next.Phase,
 			Valid:  true,
 		},
-		Payload: operation.Encode(next),
+		Progress: operation.Encode(next),
 	}))
 }
 

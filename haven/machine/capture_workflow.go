@@ -59,7 +59,7 @@ func transitionCapture(ctx context.Context, tx *sql.Tx, step CaptureStep, next C
 		InputHash:      step.Hash,
 		PreviousStatus: step.Status,
 		NextStatus:     status,
-		Payload:        operation.Encode(next),
+		Progress:        operation.Encode(next),
 		PreviousPhase: sql.NullString{
 			String: step.State.Phase,
 			Valid:  true,

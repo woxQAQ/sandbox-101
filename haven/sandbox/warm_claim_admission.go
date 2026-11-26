@@ -202,7 +202,7 @@ func persistWarmClaim(ctx context.Context, tx *sql.Tx, request WarmClaimRequest,
 	if err = store.RequireOne(queries.InsertWarmClaimStep(ctx, dbgen.InsertWarmClaimStepParams{
 		OperationID:         accepted.ID,
 		InputHash:           hash,
-		Payload: operation.Encode(warmClaimAnchors{
+		Progress: operation.Encode(warmClaimAnchors{
 			Refill: poolID,
 			Source: source.OperationID,
 		}),

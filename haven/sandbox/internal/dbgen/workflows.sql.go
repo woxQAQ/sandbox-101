@@ -95,7 +95,7 @@ func (q *Queries) GetLatestActivationStep(ctx context.Context, operationID strin
 }
 
 const getStep = `-- name: GetStep :one
-SELECT operation_id,step_key,action,status,input_hash,input,candidate_resource_id,expected_instance,phase,payload,result_snapshot_id,step_error
+SELECT operation_id,step_key,action,status,input_hash,input,candidate_resource_id,expected_instance,phase,progress,result_snapshot_id,step_error
 FROM operation_steps WHERE operation_id=? AND step_key=?
 `
 
@@ -114,7 +114,7 @@ type GetStepRow struct {
 	CandidateResourceID string
 	ExpectedInstance    string
 	Phase               sql.NullString
-	Payload             []byte
+	Progress            []byte
 	ResultSnapshotID    string
 	StepError           string
 }
@@ -132,7 +132,7 @@ func (q *Queries) GetStep(ctx context.Context, arg GetStepParams) (GetStepRow, e
 		&i.CandidateResourceID,
 		&i.ExpectedInstance,
 		&i.Phase,
-		&i.Payload,
+		&i.Progress,
 		&i.ResultSnapshotID,
 		&i.StepError,
 	)
@@ -140,7 +140,7 @@ func (q *Queries) GetStep(ctx context.Context, arg GetStepParams) (GetStepRow, e
 }
 
 const getWarmClaimInputs = `-- name: GetWarmClaimInputs :one
-SELECT s.payload, a.input AS activation, a.input_hash AS activation_hash, o.scope_id
+SELECT s.progress, a.input AS activation, a.input_hash AS activation_hash, o.scope_id
 FROM operation_steps a
 JOIN operations o ON o.id=a.operation_id AND o.scope_kind='tenant'
 JOIN operation_steps s ON s.operation_id=a.operation_id AND s.step_key='warm_claim'
@@ -148,7 +148,7 @@ WHERE s.operation_id=? AND a.step_key='activation:warm' AND a.action='activate'
 `
 
 type GetWarmClaimInputsRow struct {
-	Payload        []byte
+	Progress       []byte
 	Activation     []byte
 	ActivationHash string
 	ScopeID        string
@@ -158,7 +158,7 @@ func (q *Queries) GetWarmClaimInputs(ctx context.Context, operationID string) (G
 	row := q.db.QueryRowContext(ctx, getWarmClaimInputs, operationID)
 	var i GetWarmClaimInputsRow
 	err := row.Scan(
-		&i.Payload,
+		&i.Progress,
 		&i.Activation,
 		&i.ActivationHash,
 		&i.ScopeID,
@@ -234,13 +234,13 @@ func (q *Queries) InsertCleanupIntent(ctx context.Context, arg InsertCleanupInte
 }
 
 const insertWarmClaimStep = `-- name: InsertWarmClaimStep :execrows
-INSERT INTO operation_steps(operation_id,step_key,action,input_hash,payload,candidate_resource_id,expected_instance,status,phase) VALUES(?,'warm_claim','claim',?,?,?,?,'pending','selected')
+INSERT INTO operation_steps(operation_id,step_key,action,input_hash,progress,candidate_resource_id,expected_instance,status,phase) VALUES(?,'warm_claim','claim',?,?,?,?,'pending','selected')
 `
 
 type InsertWarmClaimStepParams struct {
 	OperationID         string
 	InputHash           string
-	Payload             []byte
+	Progress            []byte
 	CandidateResourceID string
 	ExpectedInstance    string
 }
@@ -249,7 +249,7 @@ func (q *Queries) InsertWarmClaimStep(ctx context.Context, arg InsertWarmClaimSt
 	result, err := q.db.ExecContext(ctx, insertWarmClaimStep,
 		arg.OperationID,
 		arg.InputHash,
-		arg.Payload,
+		arg.Progress,
 		arg.CandidateResourceID,
 		arg.ExpectedInstance,
 	)
@@ -318,13 +318,13 @@ func (q *Queries) TransitionActivation(ctx context.Context, arg TransitionActiva
 }
 
 const transitionFork = `-- name: TransitionFork :execrows
-UPDATE operation_steps SET status=?1,phase=?2,payload=?3 WHERE operation_id=?4 AND step_key='fork_group' AND input_hash=?5 AND status=?6 AND phase=?7 AND status IN ('pending','running')
+UPDATE operation_steps SET status=?1,phase=?2,progress=?3 WHERE operation_id=?4 AND step_key='fork_group' AND input_hash=?5 AND status=?6 AND phase=?7 AND status IN ('pending','running')
 `
 
 type TransitionForkParams struct {
 	NextStatus     string
 	NextPhase      sql.NullString
-	Payload        []byte
+	Progress       []byte
 	OperationID    string
 	InputHash      string
 	PreviousStatus string
@@ -335,7 +335,7 @@ func (q *Queries) TransitionFork(ctx context.Context, arg TransitionForkParams) 
 	result, err := q.db.ExecContext(ctx, transitionFork,
 		arg.NextStatus,
 		arg.NextPhase,
-		arg.Payload,
+		arg.Progress,
 		arg.OperationID,
 		arg.InputHash,
 		arg.PreviousStatus,

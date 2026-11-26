@@ -1,5 +1,5 @@
 -- name: InsertPhaseStep :execrows
-INSERT INTO operation_steps(operation_id,step_key,action,input_hash,input,candidate_resource_id,expected_instance,status,phase,result_snapshot_id,payload) VALUES(?,?,?,?,?,?,?,?,?,?,?);
+INSERT INTO operation_steps(operation_id,step_key,action,input_hash,input,candidate_resource_id,expected_instance,status,phase,result_snapshot_id,progress) VALUES(?,?,?,?,?,?,?,?,?,?,?);
 
 -- name: AdvancePhase :execrows
 UPDATE operation_steps SET status=sqlc.arg(next_status),phase=sqlc.arg(next_phase),result_snapshot_id=sqlc.arg(next_snapshot) WHERE operation_id=sqlc.arg(operation_id) AND step_key=sqlc.arg(step_key) AND input_hash=sqlc.arg(input_hash) AND status=sqlc.arg(previous_status) AND phase=sqlc.arg(previous_phase) AND result_snapshot_id=sqlc.arg(previous_snapshot) AND status IN ('pending','running');

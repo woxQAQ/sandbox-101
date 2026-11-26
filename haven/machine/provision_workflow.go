@@ -168,7 +168,7 @@ func AdmitProvisionIntent(ctx context.Context, tx *sql.Tx, intent ProvisionInten
 		Action:              intent.Action,
 		InputHash:           operation.Digest(payload),
 		Input:               payload,
-		Payload:             operation.Encode(state),
+		Progress:             operation.Encode(state),
 		CandidateResourceID: intent.Input.Resource.VMID,
 		ExpectedInstance:    intent.ExpectedInstance,
 	}))

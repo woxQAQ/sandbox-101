@@ -231,7 +231,7 @@ func LoadWarmClaimInTx(ctx context.Context, query *sql.Tx, id string) (WarmClaim
 	if err != nil {
 		return step, fmt.Errorf("%w: missing frozen warm claim inputs: %v", errs.ErrManualRecovery, err)
 	}
-	anchors, present, err := store.UnmarshalDoc[warmClaimAnchors](row.Payload)
+	anchors, present, err := store.UnmarshalDoc[warmClaimAnchors](row.Progress)
 	if err != nil || !present {
 		return step, fmt.Errorf("%w: missing frozen warm claim anchors", errs.ErrManualRecovery)
 	}
