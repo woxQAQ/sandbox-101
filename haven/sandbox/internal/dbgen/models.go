@@ -42,6 +42,5 @@ type Sandbox struct {
 	SourceOperationID sql.NullString
 	SlotOperationID   sql.NullString
 	SlotInputHash     sql.NullString
-	Rev               int64
 	Record            []byte
 }

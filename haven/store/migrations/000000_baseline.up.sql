@@ -84,7 +84,6 @@ CREATE TABLE sandboxes (
 	source_operation_id TEXT REFERENCES operations(id) DEFERRABLE INITIALLY DEFERRED,
 	slot_operation_id TEXT REFERENCES operations(id) DEFERRABLE INITIALLY DEFERRED,
 	slot_input_hash TEXT,
-	rev INTEGER NOT NULL DEFAULT 0,
 	record BLOB,
 	CHECK((slot_operation_id IS NULL)=(slot_input_hash IS NULL))
 );
@@ -158,10 +157,6 @@ CREATE TABLE snapshot_owners (
 	source_kind TEXT NOT NULL CHECK(source_kind IN ('capture','root_import'))
 );
 
-CREATE TABLE operation_request_macs (
-	operation_id TEXT PRIMARY KEY NOT NULL REFERENCES operations(id),
-	request_mac TEXT NOT NULL
-);
 
 CREATE TABLE sandbox_settings (
 	deleted_at TEXT,
@@ -214,7 +209,6 @@ CREATE TABLE vms (
 	agent_ready INTEGER NOT NULL DEFAULT 0 CHECK(agent_ready IN (0,1)),
 	deleting INTEGER NOT NULL DEFAULT 0 CHECK(deleting IN (0,1)),
 	observation_hash TEXT,
-	rev INTEGER NOT NULL DEFAULT 0,
 	record BLOB
 );
 CREATE INDEX current_vm_ids
@@ -299,7 +293,6 @@ CREATE TABLE snapshots (
 	published INTEGER NOT NULL CHECK(published IN (0,1)),
 	deleting INTEGER NOT NULL CHECK(deleting IN (0,1)),
 	manifest_hash TEXT,
-	rev INTEGER NOT NULL DEFAULT 0,
 	record BLOB,
 	CHECK((published=1)=(manifest_hash IS NOT NULL))
 );
@@ -392,38 +385,19 @@ CREATE UNIQUE INDEX active_image_collector ON cleanup_intents (
 
 CREATE UNIQUE INDEX active_supply_collector ON cleanup_intents (resource_id) WHERE resource_kind='supply_cleanup' AND status='pending';
 
-CREATE TABLE deletion_history (
-	path TEXT NOT NULL,
-	operation_id TEXT NOT NULL,
-	step_key TEXT NOT NULL,
-	format INTEGER NOT NULL CHECK(format=1),
-	directory BOOLEAN NOT NULL CHECK(directory IN (0,1)),
-	receipt_hash TEXT NOT NULL,
-	ordinal INTEGER NOT NULL CHECK(ordinal>=0),
-	UNIQUE(operation_id,step_key,ordinal),
-	PRIMARY KEY(operation_id,step_key,path),
-	FOREIGN KEY(operation_id,step_key) REFERENCES operation_steps(operation_id,step_key)
-);
-CREATE TABLE deletion_intents (
+
+CREATE TABLE deletion_claims (
 	deleted_at TEXT,
 	path TEXT NOT NULL,
 	operation_id TEXT NOT NULL,
 	step_key TEXT NOT NULL,
+	ordinal INTEGER NOT NULL CHECK(ordinal>=0),
 	receipt_hash TEXT NOT NULL,
-	FOREIGN KEY(operation_id,step_key,path) REFERENCES deletion_history(operation_id,step_key,path)
+	receipt BLOB NOT NULL,
+	PRIMARY KEY(operation_id,step_key,path),
+	FOREIGN KEY(operation_id,step_key) REFERENCES operation_steps(operation_id,step_key)
 );
-CREATE UNIQUE INDEX current_deletion_paths ON deletion_intents(path) WHERE deleted_at IS NULL;
-CREATE TABLE deletion_nodes (
-	operation_id TEXT NOT NULL,
-	step_key TEXT NOT NULL,
-	receipt_path TEXT NOT NULL,
-	relative_path TEXT NOT NULL,
-	device INTEGER NOT NULL,
-	inode INTEGER NOT NULL,
-	mode INTEGER NOT NULL CHECK(mode BETWEEN 0 AND 4294967295),
-	PRIMARY KEY(operation_id,step_key,receipt_path,relative_path),
-	FOREIGN KEY(operation_id,step_key,receipt_path) REFERENCES deletion_history(operation_id,step_key,path)
-);
+CREATE UNIQUE INDEX current_deletion_paths ON deletion_claims(path) WHERE deleted_at IS NULL;
 
 CREATE TABLE journal (
 	seq INTEGER PRIMARY KEY AUTOINCREMENT,

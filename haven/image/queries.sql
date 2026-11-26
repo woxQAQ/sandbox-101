@@ -76,7 +76,7 @@ INSERT INTO cleanup_intents(id,operation_id,resource_kind,resource_id,status,ste
 
 
 -- name: CleanupHistoryPaths :many
-SELECT path FROM deletion_history WHERE operation_id=? AND step_key='image_cleanup' ORDER BY ordinal;
+SELECT path FROM deletion_claims WHERE operation_id=? AND step_key='image_cleanup' ORDER BY ordinal;
 
 -- name: BindCleanupReceipts :execrows
 UPDATE operation_steps SET receipts_hash=? WHERE operation_id=? AND step_key='image_cleanup' AND receipts_hash IS NULL;

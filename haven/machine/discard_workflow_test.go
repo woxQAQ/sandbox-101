@@ -216,7 +216,7 @@ func TestHavenDiscardAtomicRetirement(t *testing.T) {
 					t.Fatal("rejected SQL published discard success", result.State)
 				}
 				var held, vm, receipt int
-				if err = service.State.Database().QueryRow("SELECT (SELECT SUM(storage_mib) FROM quota_resources WHERE deleted_at IS NULL AND source_operation_id=?),(SELECT COUNT(*) FROM vms WHERE deleted_at IS NULL AND id=?),(SELECT COUNT(*) FROM deletion_intents WHERE deleted_at IS NULL AND operation_id=?)", source.OperationID, source.Candidate, accepted.ID).Scan(&held, &vm, &receipt); err != nil || held != 64 || vm != 1 || receipt != 1 {
+				if err = service.State.Database().QueryRow("SELECT (SELECT SUM(storage_mib) FROM quota_resources WHERE deleted_at IS NULL AND source_operation_id=?),(SELECT COUNT(*) FROM vms WHERE deleted_at IS NULL AND id=?),(SELECT COUNT(*) FROM deletion_claims WHERE deleted_at IS NULL AND operation_id=?)", source.OperationID, source.Candidate, accepted.ID).Scan(&held, &vm, &receipt); err != nil || held != 64 || vm != 1 || receipt != 1 {
 					t.Fatal("partial discard retirement", held, vm, receipt, err)
 				}
 				if _, err = service.State.Database().Exec("DROP TRIGGER deny_discard_retirement"); err != nil {

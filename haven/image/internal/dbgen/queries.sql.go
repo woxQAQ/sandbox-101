@@ -28,7 +28,7 @@ func (q *Queries) BindCleanupReceipts(ctx context.Context, arg BindCleanupReceip
 }
 
 const cleanupHistoryPaths = `-- name: CleanupHistoryPaths :many
-SELECT path FROM deletion_history WHERE operation_id=? AND step_key='image_cleanup' ORDER BY ordinal
+SELECT path FROM deletion_claims WHERE operation_id=? AND step_key='image_cleanup' ORDER BY ordinal
 `
 
 func (q *Queries) CleanupHistoryPaths(ctx context.Context, operationID string) ([]string, error) {

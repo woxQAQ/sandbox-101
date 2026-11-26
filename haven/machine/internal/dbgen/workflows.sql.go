@@ -586,7 +586,7 @@ func (q *Queries) RetainCleanup(ctx context.Context, arg RetainCleanupParams) (i
 }
 
 const retireDeletionReceipt = `-- name: RetireDeletionReceipt :execrows
-UPDATE deletion_intents SET deleted_at=CURRENT_TIMESTAMP WHERE deleted_at IS NULL AND path=? AND operation_id=? AND step_key=?
+UPDATE deletion_claims SET deleted_at=CURRENT_TIMESTAMP WHERE deleted_at IS NULL AND path=? AND operation_id=? AND step_key=?
 `
 
 type RetireDeletionReceiptParams struct {

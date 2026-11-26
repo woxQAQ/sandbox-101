@@ -7,7 +7,6 @@ package dbgen
 
 import (
 	"context"
-	"database/sql"
 )
 
 const appendJournal = `-- name: AppendJournal :execrows
@@ -27,32 +26,8 @@ func (q *Queries) AppendJournal(ctx context.Context, arg AppendJournalParams) (i
 	return result.RowsAffected()
 }
 
-const claimDeletion = `-- name: ClaimDeletion :execrows
-INSERT INTO deletion_intents(path,operation_id,step_key,receipt_hash) VALUES(?,?,?,?)
-`
-
-type ClaimDeletionParams struct {
-	Path        string
-	OperationID string
-	StepKey     string
-	ReceiptHash string
-}
-
-func (q *Queries) ClaimDeletion(ctx context.Context, arg ClaimDeletionParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, claimDeletion,
-		arg.Path,
-		arg.OperationID,
-		arg.StepKey,
-		arg.ReceiptHash,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
 const deleteMatchingReceipt = `-- name: DeleteMatchingReceipt :execrows
-UPDATE deletion_intents SET deleted_at=CURRENT_TIMESTAMP WHERE deleted_at IS NULL AND path=? AND operation_id=? AND step_key=? AND receipt_hash=?
+UPDATE deletion_claims SET deleted_at=CURRENT_TIMESTAMP WHERE deleted_at IS NULL AND path=? AND operation_id=? AND step_key=? AND receipt_hash=?
 `
 
 type DeleteMatchingReceiptParams struct {
@@ -97,66 +72,6 @@ func (q *Queries) GetNodeKeyFingerprint(ctx context.Context) (string, error) {
 	return node_key_sha256, err
 }
 
-const insertDeletionNode = `-- name: InsertDeletionNode :execrows
-INSERT INTO deletion_nodes(operation_id,step_key,receipt_path,relative_path,device,inode,mode) VALUES(?,?,?,?,?,?,?)
-`
-
-type InsertDeletionNodeParams struct {
-	OperationID  string
-	StepKey      string
-	ReceiptPath  string
-	RelativePath string
-	Device       int64
-	Inode        int64
-	Mode         int64
-}
-
-func (q *Queries) InsertDeletionNode(ctx context.Context, arg InsertDeletionNodeParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, insertDeletionNode,
-		arg.OperationID,
-		arg.StepKey,
-		arg.ReceiptPath,
-		arg.RelativePath,
-		arg.Device,
-		arg.Inode,
-		arg.Mode,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
-const insertDeletionReceipt = `-- name: InsertDeletionReceipt :execrows
-INSERT INTO deletion_history(path,operation_id,step_key,format,directory,receipt_hash,ordinal)
-VALUES(?1,?2,?3,?4,?5,?6,
- (SELECT COUNT(*) FROM deletion_history WHERE operation_id=?2 AND step_key=?3))
-`
-
-type InsertDeletionReceiptParams struct {
-	Path        string
-	OperationID string
-	StepKey     string
-	Format      int64
-	Directory   bool
-	ReceiptHash string
-}
-
-func (q *Queries) InsertDeletionReceipt(ctx context.Context, arg InsertDeletionReceiptParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, insertDeletionReceipt,
-		arg.Path,
-		arg.OperationID,
-		arg.StepKey,
-		arg.Format,
-		arg.Directory,
-		arg.ReceiptHash,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
 const insertNodeKeyFingerprint = `-- name: InsertNodeKeyFingerprint :exec
 INSERT INTO node_key_fingerprint(singleton,node_key_sha256) VALUES(1,?)
 `
@@ -199,7 +114,7 @@ func (q *Queries) ListJournal(ctx context.Context) ([]ListJournalRow, error) {
 }
 
 const liveDeletionHash = `-- name: LiveDeletionHash :one
-SELECT receipt_hash FROM deletion_intents WHERE deleted_at IS NULL AND path=? AND operation_id=? AND step_key=?
+SELECT receipt_hash FROM deletion_claims WHERE deleted_at IS NULL AND path=? AND operation_id=? AND step_key=?
 `
 
 type LiveDeletionHashParams struct {
@@ -215,9 +130,8 @@ func (q *Queries) LiveDeletionHash(ctx context.Context, arg LiveDeletionHashPara
 	return receipt_hash, err
 }
 
-const readDeletionReceipt = `-- name: ReadDeletionReceipt :many
-SELECT r.format,r.directory,r.receipt_hash,n.relative_path,n.device,n.inode,n.mode FROM deletion_history r
-LEFT JOIN deletion_nodes n ON n.receipt_path=r.path AND n.operation_id=r.operation_id AND n.step_key=r.step_key WHERE r.path=? AND r.operation_id=? AND r.step_key=?
+const readDeletionReceipt = `-- name: ReadDeletionReceipt :one
+SELECT receipt_hash,receipt FROM deletion_claims WHERE path=? AND operation_id=? AND step_key=?
 `
 
 type ReadDeletionReceiptParams struct {
@@ -227,42 +141,41 @@ type ReadDeletionReceiptParams struct {
 }
 
 type ReadDeletionReceiptRow struct {
-	Format       int64
-	Directory    bool
-	ReceiptHash  string
-	RelativePath sql.NullString
-	Device       sql.NullInt64
-	Inode        sql.NullInt64
-	Mode         sql.NullInt64
+	ReceiptHash string
+	Receipt     []byte
 }
 
-func (q *Queries) ReadDeletionReceipt(ctx context.Context, arg ReadDeletionReceiptParams) ([]ReadDeletionReceiptRow, error) {
-	rows, err := q.db.QueryContext(ctx, readDeletionReceipt, arg.Path, arg.OperationID, arg.StepKey)
+func (q *Queries) ReadDeletionReceipt(ctx context.Context, arg ReadDeletionReceiptParams) (ReadDeletionReceiptRow, error) {
+	row := q.db.QueryRowContext(ctx, readDeletionReceipt, arg.Path, arg.OperationID, arg.StepKey)
+	var i ReadDeletionReceiptRow
+	err := row.Scan(&i.ReceiptHash, &i.Receipt)
+	return i, err
+}
+
+const recordDeletionClaim = `-- name: RecordDeletionClaim :execrows
+INSERT INTO deletion_claims(path,operation_id,step_key,receipt_hash,receipt,ordinal)
+VALUES(?1,?2,?3,?4,?5,
+ (SELECT COUNT(*) FROM deletion_claims WHERE operation_id=?2 AND step_key=?3))
+`
+
+type RecordDeletionClaimParams struct {
+	Path        string
+	OperationID string
+	StepKey     string
+	ReceiptHash string
+	Receipt     []byte
+}
+
+func (q *Queries) RecordDeletionClaim(ctx context.Context, arg RecordDeletionClaimParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, recordDeletionClaim,
+		arg.Path,
+		arg.OperationID,
+		arg.StepKey,
+		arg.ReceiptHash,
+		arg.Receipt,
+	)
 	if err != nil {
-		return nil, err
+		return 0, err
 	}
-	defer rows.Close()
-	var items []ReadDeletionReceiptRow
-	for rows.Next() {
-		var i ReadDeletionReceiptRow
-		if err := rows.Scan(
-			&i.Format,
-			&i.Directory,
-			&i.ReceiptHash,
-			&i.RelativePath,
-			&i.Device,
-			&i.Inode,
-			&i.Mode,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
+	return result.RowsAffected()
 }

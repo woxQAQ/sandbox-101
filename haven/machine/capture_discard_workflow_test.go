@@ -142,7 +142,7 @@ func TestHavenCaptureDiscardReceiptAtomicity(t *testing.T) {
 	} {
 		t.Run(mode, func(t *testing.T) {
 			service, backend, request, failed := failedCaptureFixture(t, true)
-			statement := fmt.Sprintf("CREATE TRIGGER deny_capture_receipt BEFORE INSERT ON deletion_intents WHEN NEW.path LIKE '%%/snapshots/%%' BEGIN SELECT RAISE(%s); END", mode)
+			statement := fmt.Sprintf("CREATE TRIGGER deny_capture_receipt BEFORE INSERT ON deletion_claims WHEN NEW.path LIKE '%%/snapshots/%%' BEGIN SELECT RAISE(%s); END", mode)
 			if _, err := service.State.Database().Exec(statement); err != nil {
 				t.Fatal(err)
 			}
@@ -155,7 +155,7 @@ func TestHavenCaptureDiscardReceiptAtomicity(t *testing.T) {
 				t.Fatal("receipt denial advanced phase", step.Phase)
 			}
 			var receipts int
-			if err = service.State.Database().QueryRow("SELECT COUNT(*) FROM deletion_intents WHERE operation_id=?", operation.ID).Scan(&receipts); err != nil || receipts != 0 {
+			if err = service.State.Database().QueryRow("SELECT COUNT(*) FROM deletion_claims WHERE operation_id=?", operation.ID).Scan(&receipts); err != nil || receipts != 0 {
 				t.Fatal("partial receipt set committed", receipts, err)
 			}
 			captureDiscardLiability(t, service, failed, 192)
@@ -473,7 +473,7 @@ func TestHavenCaptureDiscardRejectsCustodyFromAnotherStage(t *testing.T) {
 						t.Fatal("rejected execution advanced the child", step, err)
 					}
 					var receipts int
-					if err = service.State.Database().QueryRowContext(ctx, "SELECT COUNT(*) FROM deletion_intents WHERE operation_id=?", discardID).Scan(&receipts); err != nil || receipts != 0 {
+					if err = service.State.Database().QueryRowContext(ctx, "SELECT COUNT(*) FROM deletion_claims WHERE operation_id=?", discardID).Scan(&receipts); err != nil || receipts != 0 {
 						t.Fatal("rejected custody authorized deletion receipts", receipts, err)
 					}
 				}
@@ -526,7 +526,7 @@ func TestHavenCaptureDiscardRequiresOwnPendingResult(t *testing.T) {
 				t.Fatal("incomplete result advanced the discard", step, err)
 			}
 			var receipts int
-			if err = service.State.Database().QueryRowContext(ctx, "SELECT COUNT(*) FROM deletion_intents WHERE operation_id=?", accepted.ID).Scan(&receipts); err != nil || receipts != 0 {
+			if err = service.State.Database().QueryRowContext(ctx, "SELECT COUNT(*) FROM deletion_claims WHERE operation_id=?", accepted.ID).Scan(&receipts); err != nil || receipts != 0 {
 				t.Fatal("incomplete result authorized deletion receipts", receipts, err)
 			}
 			captureDiscardLiability(t, service, failed, 192)

@@ -31,7 +31,7 @@ func TestHavenSnapshotDeleteAtomicRetirement(t *testing.T) {
 		{"UPDATE OF deleted_at", "snapshots", "1"},
 		{"UPDATE OF deleted_at", "host_capacity_reservations", "OLD.owner_key LIKE 'snapshot:%'"},
 		{"UPDATE OF deleted_at", "quota_resources", "OLD.kind='snapshot'"},
-		{"UPDATE OF deleted_at", "deletion_intents", "1"},
+		{"UPDATE OF deleted_at", "deletion_claims", "1"},
 		{"UPDATE OF deleted_at", "resource_refs", "OLD.holder_kind='snapshot'"},
 		{"UPDATE", "operation_steps", "NEW.action='snapshot_delete' AND NEW.status='succeeded'"},
 		{"UPDATE", "operations", "NEW.status='succeeded'"},

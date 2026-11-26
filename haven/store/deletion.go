@@ -26,39 +26,13 @@ func RecordDeletionReceipt(ctx context.Context, tx *sql.Tx, operationID, stepKey
 	if err != nil {
 		return err
 	}
-	q := dbgen.New(tx)
-	if err = RequireOne(q.InsertDeletionReceipt(ctx, dbgen.InsertDeletionReceiptParams{
-		Path:        intent.Path,
-		OperationID: operationID,
-		StepKey:     stepKey,
-		Format:      int64(intent.Format),
-		Directory:   intent.Dir,
-		ReceiptHash: hash,
-	})); err != nil {
-		return err
-	}
-	if err = RequireOne(q.ClaimDeletion(ctx, dbgen.ClaimDeletionParams{
-		Path:        intent.Path,
-		OperationID: operationID,
-		StepKey:     stepKey,
-		ReceiptHash: hash,
-	})); err != nil {
-		return err
-	}
-	for name, node := range intent.Nodes {
-		if err = RequireOne(q.InsertDeletionNode(ctx, dbgen.InsertDeletionNodeParams{
-			OperationID:  operationID,
-			StepKey:      stepKey,
-			ReceiptPath:  intent.Path,
-			RelativePath: name,
-			Device:       int64(node.Device),
-			Inode:        int64(node.Inode),
-			Mode:         int64(node.Mode),
-		})); err != nil {
-			return err
-		}
-	}
-	return nil
+	return RequireOne(dbgen.New(tx).RecordDeletionClaim(ctx, dbgen.RecordDeletionClaimParams{
+		Path:         intent.Path,
+		OperationID:  operationID,
+		StepKey:      stepKey,
+		ReceiptHash:  hash,
+		Receipt:      MarshalDoc(intent),
+	}))
 }
 
 // LoadDeletionReceipt reads the complete tree in one SQLite snapshot and verifies it against the preparation digest.
@@ -94,7 +68,7 @@ func LoadDeletionReceiptInTx(ctx context.Context, tx *sql.Tx, operationID, stepK
 
 // ReadDeletionHistory reconstructs the original observation independently of the current path claim.
 func ReadDeletionHistory(ctx context.Context, query *sql.Tx, operationID, stepKey, path string) (loom.DeletionIntent, error) {
-	rows, err := dbgen.New(query).ReadDeletionReceipt(ctx, dbgen.ReadDeletionReceiptParams{
+	row, err := dbgen.New(query).ReadDeletionReceipt(ctx, dbgen.ReadDeletionReceiptParams{
 		Path:        path,
 		OperationID: operationID,
 		StepKey:     stepKey,
@@ -102,29 +76,18 @@ func ReadDeletionHistory(ctx context.Context, query *sql.Tx, operationID, stepKe
 	if err != nil {
 		return loom.DeletionIntent{}, err
 	}
-	if len(rows) == 0 {
+	intent, present, err := UnmarshalDoc[loom.DeletionIntent](row.Receipt)
+	if err != nil {
+		return loom.DeletionIntent{}, err
+	}
+	if !present {
 		return loom.DeletionIntent{}, sql.ErrNoRows
-	}
-	intent := loom.DeletionIntent{
-		Format: int(rows[0].Format),
-		Path:   path,
-		Dir:    rows[0].Directory,
-		Nodes:  map[string]loom.FileIdentity{},
-	}
-	for _, row := range rows {
-		if row.RelativePath.Valid {
-			intent.Nodes[row.RelativePath.String] = loom.FileIdentity{
-				Device: uint64(row.Device.Int64),
-				Inode:  uint64(row.Inode.Int64),
-				Mode:   uint32(row.Mode.Int64),
-			}
-		}
 	}
 	hash, err := receiptHash(intent)
 	if err != nil {
 		return loom.DeletionIntent{}, err
 	}
-	if hash != rows[0].ReceiptHash {
+	if hash != row.ReceiptHash {
 		return loom.DeletionIntent{}, fmt.Errorf("deletion receipt node set changed")
 	}
 	return intent, nil

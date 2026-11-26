@@ -197,7 +197,7 @@ func (q *Queries) GetOwnedCheckpoint(ctx context.Context, arg GetOwnedCheckpoint
 }
 
 const getSandbox = `-- name: GetSandbox :one
-SELECT id, tenant, state, template_id, vcpus, memory_mib, disk_mib, creation_epoch, created_at, provision_source, last_error, operation_id, vm_id, instance, snapshot_id, source_operation_id, slot_operation_id, slot_input_hash, rev, record FROM sandboxes WHERE id=? AND tenant=?
+SELECT id, tenant, state, template_id, vcpus, memory_mib, disk_mib, creation_epoch, created_at, provision_source, last_error, operation_id, vm_id, instance, snapshot_id, source_operation_id, slot_operation_id, slot_input_hash, record FROM sandboxes WHERE id=? AND tenant=?
 `
 
 type GetSandboxParams struct {
@@ -227,7 +227,6 @@ func (q *Queries) GetSandbox(ctx context.Context, arg GetSandboxParams) (Sandbox
 		&i.SourceOperationID,
 		&i.SlotOperationID,
 		&i.SlotInputHash,
-		&i.Rev,
 		&i.Record,
 	)
 	return i, err
