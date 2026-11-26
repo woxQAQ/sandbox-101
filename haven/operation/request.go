@@ -1,11 +1,11 @@
 package operation
 
 import (
-	"context"
+	"database/sql"
 	"fmt"
 	"reflect"
-	"time"
 
+	"github.com/woxQAQ/haven/internal/errs"
 	"github.com/woxQAQ/haven/loom/imageimport"
 	"github.com/woxQAQ/haven/operation/internal/dbgen"
 	"github.com/woxQAQ/haven/store"
@@ -15,26 +15,27 @@ import (
 // ResourceRequest identifies the original allocation, predecessor or cleanup target.
 // TenantID and Key come from the operation's immutable scope and idempotency key.
 type ResourceRequest struct {
-	TenantID          string
-	Key               string
-	TemplateID        string
-	SandboxID         string
-	SnapshotID        string
-	ExpectedInstance  string
-	StopOperationID   string
-	SourceOperationID string
-	CacheBuilder      string
-	CacheDiffID       string
+	TenantID          string `json:"tenant_id,omitempty"`
+	Key               string `json:"key,omitempty"`
+	TemplateID        string `json:"template_id,omitempty"`
+	SandboxID         string `json:"sandbox_id,omitempty"`
+	SnapshotID        string `json:"snapshot_id,omitempty"`
+	ExpectedInstance  string `json:"expected_instance,omitempty"`
+	StopOperationID   string `json:"stop_operation_id,omitempty"`
+	SourceOperationID string `json:"source_operation_id,omitempty"`
+	CacheBuilder      string `json:"cache_builder,omitempty"`
+	CacheDiffID       string `json:"cache_diff_id,omitempty"`
 }
 
 // Request is the admitted intent. A resource admission can also carry the tenant
 // command that caused it, for example a claim served by cloning a golden snapshot.
+// The whole value is frozen as one document on the operation row.
 type Request struct {
-	Action   string
-	Resource *ResourceRequest
-	Command  *Intent
-	Import   *imageimport.ImageImportOptions
-	GC       *types.GCOptions
+	Action   string                          `json:"action"`
+	Resource *ResourceRequest                `json:"resource,omitempty"`
+	Command  *Intent                         `json:"command,omitempty"`
+	Import   *imageimport.ImageImportOptions `json:"import,omitempty"`
+	GC       *types.GCOptions                `json:"gc,omitempty"`
 }
 
 func (r Request) kind() (string, error) {
@@ -75,110 +76,48 @@ func (r Request) ResourceFor(action string) (ResourceRequest, error) {
 	return *r.Resource, nil
 }
 
-func insertRequest(ctx context.Context, q *dbgen.Queries, a Admission) error {
+// encodeRequest freezes the admitted intent as one document. The scope check
+// binds tenant resource requests to the operation's immutable identity.
+func encodeRequest(a Admission) ([]byte, error) {
 	r := a.Request
 	if s := r.Resource; s != nil {
 		if a.ScopeKind == ScopeTenant && (s.TenantID != a.ScopeID || s.Key != a.Key) {
-			return fmt.Errorf("resource request scope or key changed")
+			return nil, fmt.Errorf("resource request scope or key changed")
 		}
 		if a.ScopeKind != ScopeTenant && (s.TenantID != "" || s.Key != "") {
-			return fmt.Errorf("node request has tenant identity")
-		}
-		if err := store.RequireOne(q.InsertRequestResource(ctx, dbgen.InsertRequestResourceParams{
-			OperationID:       a.ID,
-			TemplateID:        s.TemplateID,
-			SandboxID:         s.SandboxID,
-			SnapshotID:        s.SnapshotID,
-			ExpectedInstance:  s.ExpectedInstance,
-			StopOperationID:   s.StopOperationID,
-			SourceOperationID: s.SourceOperationID,
-			CacheBuilder:      s.CacheBuilder,
-			CacheDiffID:       s.CacheDiffID,
-		})); err != nil {
-			return err
+			return nil, fmt.Errorf("node request has tenant identity")
 		}
 	}
-	if c := r.Command; c != nil {
-		return insertCommand(ctx, q, a.ID, *c, r.Resource != nil)
-	}
-	if o := r.Import; o != nil {
-		return store.RequireOne(q.InsertRequestImport(ctx, dbgen.InsertRequestImportParams{
-			OperationID:     a.ID,
-			Layout:          o.Layout,
-			Digest:          o.Digest,
-			Materialization: o.Materialization,
-			MaxBytes:        o.MaxBytes,
-			MaxFiles:        o.MaxFiles,
-		}))
-	}
-	if o := r.GC; o != nil {
-		return store.RequireOne(q.InsertRequestGC(ctx, dbgen.InsertRequestGCParams{
-			OperationID: a.ID,
-			DryRun:      o.DryRun,
-			Batch:       int64(o.Batch),
-			BudgetNs:    int64(o.Budget),
-		}))
-	}
-	return nil
+	return Encode(r), nil
 }
 
-func readRequest(ctx context.Context, q *dbgen.Queries, row dbgen.Operation) (Request, error) {
-	r := Request{
-		Action: row.Action,
+// decodeRequest reloads and reverifies the frozen intent. A missing or
+// inconsistent document is corrupt durable state, never a defaulted request.
+func decodeRequest(row dbgen.Operation) (Request, error) {
+	request, present, err := store.UnmarshalDoc[Request](row.Request)
+	if err != nil {
+		return request, err
 	}
-	switch row.RequestKind {
-	case "resource", "resource_command":
-		s, err := q.GetRequestResource(ctx, row.ID)
-		if err != nil {
-			return r, err
-		}
-		r.Resource = &ResourceRequest{
-			TemplateID:        s.TemplateID,
-			SandboxID:         s.SandboxID,
-			SnapshotID:        s.SnapshotID,
-			ExpectedInstance:  s.ExpectedInstance,
-			StopOperationID:   s.StopOperationID,
-			SourceOperationID: s.SourceOperationID,
-			CacheBuilder:      s.CacheBuilder,
-			CacheDiffID:       s.CacheDiffID,
-		}
-		if row.ScopeKind == ScopeTenant {
-			r.Resource.TenantID = row.ScopeID
-			r.Resource.Key = row.IdemKey
-		}
-	case "image_import":
-		o, err := q.GetRequestImport(ctx, row.ID)
-		if err != nil {
-			return r, err
-		}
-		r.Import = &imageimport.ImageImportOptions{
-			Layout:          o.Layout,
-			Digest:          o.Digest,
-			Materialization: o.Materialization,
-			MaxBytes:        o.MaxBytes,
-			MaxFiles:        o.MaxFiles,
-		}
-	case "gc":
-		o, err := q.GetRequestGC(ctx, row.ID)
-		if err != nil {
-			return r, err
-		}
-		r.GC = &types.GCOptions{
-			DryRun: o.DryRun,
-			Batch:  int(o.Batch),
-			Budget: time.Duration(o.BudgetNs),
-		}
-	case "command":
-	default:
-		return r, fmt.Errorf("unknown request kind %q", row.RequestKind)
+	if !present {
+		return request, sql.ErrNoRows
 	}
-	if row.RequestKind == "command" || row.RequestKind == "resource_command" {
-		c, err := readCommand(ctx, q, row)
-		if err != nil {
-			return r, err
-		}
-		r.Command = &c
+	if request.Action != row.Action {
+		return request, fmt.Errorf("%w: operation %s request action changed", errs.ErrManualRecovery, row.ID)
 	}
-	_, err := r.kind()
-	return r, err
+	if s := request.Resource; s != nil {
+		if row.ScopeKind == ScopeTenant && (s.TenantID != row.ScopeID || s.Key != row.IdemKey) {
+			return request, fmt.Errorf("%w: operation %s request scope changed", errs.ErrManualRecovery, row.ID)
+		}
+		if row.ScopeKind != ScopeTenant && (s.TenantID != "" || s.Key != "") {
+			return request, fmt.Errorf("%w: operation %s request scope changed", errs.ErrManualRecovery, row.ID)
+		}
+	}
+	kind, err := request.kind()
+	if err != nil {
+		return request, err
+	}
+	if kind != row.RequestKind {
+		return request, fmt.Errorf("%w: operation %s request kind changed", errs.ErrManualRecovery, row.ID)
+	}
+	return request, nil
 }

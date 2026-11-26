@@ -39,15 +39,15 @@ func TestHavenStartupRejectsChangedOperationHistoryBeforeEffects(t *testing.T) {
 			switch corruption {
 			case "missing_private_request":
 				id, _ = testfixture.SeedPendingImageImport(t, service.State)
-				statement = "DELETE FROM operation_import_requests WHERE operation_id=?"
+				statement = "UPDATE operations SET request=NULL WHERE id=?"
 			case "accepted_command":
-				statement = "UPDATE operation_commands SET ttl_seconds=ttl_seconds+1 WHERE operation_id=?"
+				statement = "UPDATE operations SET request=replace(request,'\"mode\":\"none\"','\"mode\":\"proxy\"') WHERE id=?"
 			case "identity":
 				statement = "UPDATE operations SET idem_key='changed-request-identity' WHERE id=?"
 			case "missing_sandbox":
-				statement = "DELETE FROM published_sandboxes WHERE operation_id=?"
+				statement = "UPDATE operations SET publication=NULL WHERE id=?"
 			case "sandbox_epoch":
-				statement = "UPDATE published_sandboxes SET epoch='changed' WHERE operation_id=?"
+				statement = "UPDATE operations SET publication=replace(publication,'\"creation_epoch\":\"','\"creation_epoch\":\"changed-') WHERE id=?"
 			}
 			_, err := service.State.Database().Exec(statement, id)
 			if err != nil {

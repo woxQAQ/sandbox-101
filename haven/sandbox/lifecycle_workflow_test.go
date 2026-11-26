@@ -82,7 +82,7 @@ func TestHavenLifecycleLinkRequiresWrite(t *testing.T) {
 			if err != nil || binding.SnapshotID != capture.Input.Snapshot.ID {
 				t.Fatal("checkpoint rebound to another publication", binding, err)
 			}
-			if _, err = service.State.Database().ExecContext(ctx, "UPDATE operation_resource_requests SET expected_instance='different-instance' WHERE operation_id=?", childOp.ID); err != nil {
+			if _, err = service.State.Database().ExecContext(ctx, `UPDATE operations SET request=replace(request,'"expected_instance"','"changed_instance"') WHERE id=?`, childOp.ID); err != nil {
 				t.Fatal(err)
 			}
 			if _, _, err = machine.LoadChildOperation(ctx, service.State.Database(), accepted.ID, "capture"); err == nil {

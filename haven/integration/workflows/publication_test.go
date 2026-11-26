@@ -178,7 +178,7 @@ func TestHavenPublicPublicationFailureKeepsConfigurationFenced(t *testing.T) {
 	}).Claim(t, "claim-before-publication-fault", nil, egress.Policy{
 		Mode: "proxy",
 	})
-	if _, err := service.State.Database().Exec(`CREATE TRIGGER reject_public_delivery BEFORE INSERT ON operation_publications BEGIN SELECT RAISE(ABORT,'publication blocked'); END`); err != nil {
+	if _, err := service.State.Database().Exec(`CREATE TRIGGER reject_public_delivery BEFORE UPDATE OF publication ON operations WHEN NEW.publication IS NOT NULL BEGIN SELECT RAISE(ABORT,'publication blocked'); END`); err != nil {
 		t.Fatal(err)
 	}
 	configure, err := service.Sandboxes.AdmitConfigure(ctx, principal, "configure-publication-fault", operation.Intent{

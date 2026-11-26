@@ -98,7 +98,9 @@ func TestHavenProvisionRejectsChangedTemplateRequest(t *testing.T) {
 	if !errors.Is(err, errs.ErrInterrupted) || accepted.ID == "" {
 		t.Fatalf("expected a committed admission before dispatch, got %v", err)
 	}
-	if _, err := service.State.Database().Exec("UPDATE operation_resource_requests SET template_id='changed' WHERE operation_id=?", accepted.ID); err != nil {
+	// Tamper with the frozen intent document; the equivalent legacy write hit
+	// operation_resource_requests before 029 moved requests into operations.request.
+	if _, err := service.State.Database().Exec("UPDATE operations SET request=replace(request,'\"cold\"','\"changed\"') WHERE id=?", accepted.ID); err != nil {
 		t.Fatal(err)
 	}
 	if err := service.Provisioning.Resume(accepted.ID); err == nil || !strings.Contains(err.Error(), "cold request differs from frozen step") {

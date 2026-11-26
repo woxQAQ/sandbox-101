@@ -22,6 +22,7 @@ CREATE TABLE operations (
 	request BLOB,
 	result BLOB,
 	publication BLOB,
+	request_mac TEXT,
 	created_at TEXT NOT NULL CHECK(created_at<>''),
 	finished_at TEXT NOT NULL,
 	CHECK((status IN ('succeeded','failed')) = (finished_at<>'')),

@@ -294,7 +294,7 @@ func TestHavenInstanceAtomicCompletion(t *testing.T) {
 		{"pending-cost", "UPDATE OF deleted_at", "quota_resources", "OLD.kind='pending_storage'"},
 		{"source-ref", "UPDATE OF deleted_at", "resource_refs", "OLD.holder_kind='step'"},
 		{"witness", "UPDATE", "operation_steps", "NEW.status='succeeded'"},
-		{"parent", "UPDATE", "operations", "NEW.resource_ready=1"},
+		{"parent", "UPDATE", "operations", "CAST(NEW.result AS TEXT) LIKE '%resource_ready%'"},
 	} {
 		for _, mode := range []string{
 			"ABORT,'fixture completion rejection'",

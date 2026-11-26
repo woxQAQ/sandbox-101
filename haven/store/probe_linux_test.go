@@ -49,7 +49,7 @@ func TestHavenStoreExclusiveOwner(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = transaction.Exec("INSERT INTO tenants VALUES('tenant','hash',0,0); INSERT INTO operations(id,scope_kind,scope_id,idem_key,action,request_kind,status,created_at,finished_at) VALUES('op','node','','key','gc','gc','running','created',''); INSERT INTO operation_gc_requests VALUES('op',0,1,100); INSERT INTO vms(id,slot,current_instance,state,generation_operation_id,directory,resource_hash) VALUES('vm',1,'','created','op','dir','hash')"); err != nil {
+	if _, err = transaction.Exec("INSERT INTO tenants VALUES('tenant','hash',0,0); INSERT INTO operations(id,scope_kind,scope_id,idem_key,action,request_kind,status,request,created_at,finished_at) VALUES('op','node','','key','gc','gc','running','{\"action\":\"gc\",\"gc\":{\"batch\":1,\"budget\":100}}','created',''); INSERT INTO vms(id,slot,current_instance,state,generation_operation_id,directory,resource_hash) VALUES('vm',1,'','created','op','dir','hash')"); err != nil {
 		_ = transaction.Rollback()
 		t.Fatal(err)
 	}

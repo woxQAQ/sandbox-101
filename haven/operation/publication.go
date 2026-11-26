@@ -1,15 +1,48 @@
 package operation
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"fmt"
+	"slices"
 
 	"github.com/woxQAQ/haven/internal/errs"
 	"github.com/woxQAQ/haven/operation/internal/dbgen"
 	"github.com/woxQAQ/haven/store"
 	"github.com/woxQAQ/haven/types"
 )
+
+// Publication is the frozen terminal delivery: the exact view served to later
+// reads, plus the hash that reverifies it. Transport fields and bearer tokens
+// are added at delivery time and never enter this document.
+type Publication struct {
+	ResponseHash   string          `json:"response_hash"`
+	ChargeTenantID string          `json:"charge_tenant_id,omitempty"`
+	View           types.Operation `json:"view"`
+}
+
+// publish freezes the terminal view on the operation row before the terminal
+// transaction commits. The accepted command and ordered result identities
+// already belong to the operation.
+func publish(ctx context.Context, tx *sql.Tx, id string, view types.Operation) error {
+	q := dbgen.New(tx)
+	view.Result.Tokens = nil
+	view.Error = nil
+	doc := Publication{
+		ResponseHash:   Digest(Encode(view)),
+		ChargeTenantID: view.ChargeTenantID,
+		View:           view,
+	}
+	if err := store.RequireOne(q.FreezePublication(ctx, dbgen.FreezePublicationParams{
+		ID:          id,
+		Publication: Encode(doc),
+	})); err != nil {
+		return err
+	}
+	_, err := LoadTerminalViewInTx(ctx, tx, id)
+	return err
+}
 
 // ProjectionHeader reads the accepted command and result in the caller's
 // snapshot. Completed domain views are added by the publication coordinator.
@@ -95,23 +128,38 @@ func LoadTerminalView(ctx context.Context, query store.TransactionalDB, id strin
 
 func LoadTerminalViewInTx(ctx context.Context, tx *sql.Tx, id string) (types.Operation, error) {
 	q := dbgen.New(tx)
-	record, err := q.GetPublication(ctx, id)
+	blob, err := q.GetPublication(ctx, id)
 	if err != nil {
 		return types.Operation{}, err
 	}
-	view, result, err := ProjectionHeader(ctx, tx, id)
+	doc, present, err := store.UnmarshalDoc[Publication](blob)
 	if err != nil {
-		return view, err
+		return types.Operation{}, err
 	}
-	view.ChargeTenantID = record.ChargeTenantID
-	if err = readPublishedObjects(ctx, q, record, &view); err != nil {
-		return view, err
+	if !present {
+		return types.Operation{}, sql.ErrNoRows
 	}
-	if !IsTerminal(view.Status) || Digest(Encode(view)) != record.ResponseHash {
+	view := doc.View
+	if view.Error != nil || view.Result.Tokens != nil {
+		return view, fmt.Errorf("%w: frozen delivery carries transport fields", errs.ErrManualRecovery)
+	}
+	if !IsTerminal(view.Status) || Digest(Encode(view)) != doc.ResponseHash {
 		return view, fmt.Errorf("%w: frozen delivery differs from accepted operation %s", errs.ErrManualRecovery, id)
 	}
 	if err = ValidateDelivery(view); err != nil {
 		return view, err
+	}
+	// The frozen delivery must still agree with the frozen admission: the
+	// request and the publication were written by different transactions.
+	header, result, err := ProjectionHeader(ctx, tx, id)
+	if err != nil {
+		return view, err
+	}
+	if view.ID != header.ID || view.Key != header.Key || view.TenantID != header.TenantID ||
+		view.Status != header.Status || view.Step != header.Step || view.SnapshotID != header.SnapshotID ||
+		!view.CreatedAt.Equal(header.CreatedAt) || !view.FinishedAt.Equal(header.FinishedAt) ||
+		!slices.Equal(view.IDs, header.IDs) || !bytes.Equal(Encode(view.Command), Encode(header.Command)) {
+		return view, fmt.Errorf("%w: frozen delivery no longer matches accepted operation %s", errs.ErrManualRecovery, id)
 	}
 	if c := view.Result.Checkpoint; c != nil && c.ID != result.CheckpointID {
 		return view, fmt.Errorf("frozen checkpoint identity changed")
@@ -146,7 +194,14 @@ func ValidateHistory(ctx context.Context, database store.TransactionalDB) error 
 		return err
 	}
 	for _, row := range unpublished {
-		if _, err = readRequest(ctx, q, row); err != nil {
+		request, present, decErr := store.UnmarshalDoc[Request](row.Request)
+		if decErr != nil {
+			return fmt.Errorf("invalid request for %s: %w", row.ID, decErr)
+		}
+		if !present {
+			return fmt.Errorf("invalid request for %s: missing document", row.ID)
+		}
+		if _, err = request.kind(); err != nil {
 			return fmt.Errorf("invalid request for %s: %w", row.ID, err)
 		}
 	}

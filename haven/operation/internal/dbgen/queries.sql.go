@@ -44,15 +44,6 @@ func (q *Queries) AdvancePhase(ctx context.Context, arg AdvancePhaseParams) (int
 	return result.RowsAffected()
 }
 
-const clearResultSandboxes = `-- name: ClearResultSandboxes :exec
-UPDATE operation_result_sandboxes SET deleted_at=CURRENT_TIMESTAMP WHERE deleted_at IS NULL AND operation_id=?
-`
-
-func (q *Queries) ClearResultSandboxes(ctx context.Context, operationID string) error {
-	_, err := q.db.ExecContext(ctx, clearResultSandboxes, operationID)
-	return err
-}
-
 const completePendingLink = `-- name: CompletePendingLink :execrows
 UPDATE operation_steps SET status=? WHERE operation_id=? AND step_key=? AND action='resource_link' AND status='pending'
 `
@@ -72,9 +63,9 @@ func (q *Queries) CompletePendingLink(ctx context.Context, arg CompletePendingLi
 }
 
 const countMissingPublications = `-- name: CountMissingPublications :one
-SELECT COUNT(*) FROM operations o LEFT JOIN operation_publications p ON p.operation_id=o.id
-WHERE o.status IN ('succeeded','failed') AND p.operation_id IS NULL
-AND (EXISTS(SELECT 1 FROM operation_request_macs c WHERE c.operation_id=o.id)
+SELECT COUNT(*) FROM operations o
+WHERE o.status IN ('succeeded','failed') AND o.publication IS NULL
+AND (o.request_mac IS NOT NULL
   OR EXISTS(SELECT 1 FROM operation_steps s WHERE s.operation_id=o.id AND s.action='activate'))
 `
 
@@ -85,165 +76,21 @@ func (q *Queries) CountMissingPublications(ctx context.Context) (int64, error) {
 	return count, err
 }
 
-const getCommand = `-- name: GetCommand :one
-SELECT operation_id, claim_action, observed_generation, sandbox_id, checkpoint_id, template_id, ttl_seconds, on_expire, auto_renew, lease_deadline, policy_mode, max_connections, branch_count, has_template, policy_rule_count, environment_count FROM operation_commands WHERE operation_id=?
+const freezePublication = `-- name: FreezePublication :execrows
+UPDATE operations SET publication=?1 WHERE id=?2 AND publication IS NULL AND status IN ('succeeded','failed')
 `
 
-func (q *Queries) GetCommand(ctx context.Context, operationID string) (OperationCommand, error) {
-	row := q.db.QueryRowContext(ctx, getCommand, operationID)
-	var i OperationCommand
-	err := row.Scan(
-		&i.OperationID,
-		&i.ClaimAction,
-		&i.ObservedGeneration,
-		&i.SandboxID,
-		&i.CheckpointID,
-		&i.TemplateID,
-		&i.TtlSeconds,
-		&i.OnExpire,
-		&i.AutoRenew,
-		&i.LeaseDeadline,
-		&i.PolicyMode,
-		&i.MaxConnections,
-		&i.BranchCount,
-		&i.HasTemplate,
-		&i.PolicyRuleCount,
-		&i.EnvironmentCount,
-	)
-	return i, err
+type FreezePublicationParams struct {
+	Publication []byte
+	ID          string
 }
 
-const getCommandEnv = `-- name: GetCommandEnv :many
-SELECT operation_id, name, value, guest, header, placeholder, host_count FROM command_environment WHERE operation_id=? ORDER BY name
-`
-
-func (q *Queries) GetCommandEnv(ctx context.Context, operationID string) ([]CommandEnvironment, error) {
-	rows, err := q.db.QueryContext(ctx, getCommandEnv, operationID)
+func (q *Queries) FreezePublication(ctx context.Context, arg FreezePublicationParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, freezePublication, arg.Publication, arg.ID)
 	if err != nil {
-		return nil, err
+		return 0, err
 	}
-	defer rows.Close()
-	var items []CommandEnvironment
-	for rows.Next() {
-		var i CommandEnvironment
-		if err := rows.Scan(
-			&i.OperationID,
-			&i.Name,
-			&i.Value,
-			&i.Guest,
-			&i.Header,
-			&i.Placeholder,
-			&i.HostCount,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const getCommandHosts = `-- name: GetCommandHosts :many
-SELECT operation_id, name, position, host FROM command_injection_hosts WHERE operation_id=? ORDER BY name,position
-`
-
-func (q *Queries) GetCommandHosts(ctx context.Context, operationID string) ([]CommandInjectionHost, error) {
-	rows, err := q.db.QueryContext(ctx, getCommandHosts, operationID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []CommandInjectionHost
-	for rows.Next() {
-		var i CommandInjectionHost
-		if err := rows.Scan(
-			&i.OperationID,
-			&i.Name,
-			&i.Position,
-			&i.Host,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const getCommandMAC = `-- name: GetCommandMAC :one
-SELECT request_mac FROM operation_request_macs WHERE operation_id=?
-`
-
-func (q *Queries) GetCommandMAC(ctx context.Context, operationID string) (string, error) {
-	row := q.db.QueryRowContext(ctx, getCommandMAC, operationID)
-	var request_mac string
-	err := row.Scan(&request_mac)
-	return request_mac, err
-}
-
-const getCommandRules = `-- name: GetCommandRules :many
-SELECT operation_id, kind, position, value FROM command_policy_rules WHERE operation_id=? ORDER BY kind,position
-`
-
-func (q *Queries) GetCommandRules(ctx context.Context, operationID string) ([]CommandPolicyRule, error) {
-	rows, err := q.db.QueryContext(ctx, getCommandRules, operationID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []CommandPolicyRule
-	for rows.Next() {
-		var i CommandPolicyRule
-		if err := rows.Scan(
-			&i.OperationID,
-			&i.Kind,
-			&i.Position,
-			&i.Value,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const getCommandTemplate = `-- name: GetCommandTemplate :one
-SELECT operation_id, id, tenant_id, image, vcpus, memory_mib, disk_mib, snapshot_id, state, target_warm, warmup FROM command_templates WHERE operation_id=?
-`
-
-func (q *Queries) GetCommandTemplate(ctx context.Context, operationID string) (CommandTemplate, error) {
-	row := q.db.QueryRowContext(ctx, getCommandTemplate, operationID)
-	var i CommandTemplate
-	err := row.Scan(
-		&i.OperationID,
-		&i.ID,
-		&i.TenantID,
-		&i.Image,
-		&i.Vcpus,
-		&i.MemoryMib,
-		&i.DiskMib,
-		&i.SnapshotID,
-		&i.State,
-		&i.TargetWarm,
-		&i.Warmup,
-	)
-	return i, err
+	return result.RowsAffected()
 }
 
 const getOperationIDByTenantKey = `-- name: GetOperationIDByTenantKey :one
@@ -263,7 +110,7 @@ func (q *Queries) GetOperationIDByTenantKey(ctx context.Context, arg GetOperatio
 }
 
 const getOperationProjection = `-- name: GetOperationProjection :one
-SELECT id, scope_kind, scope_id, idem_key, "action", request_kind, status, result_sandbox_id, result_vm_id, result_image_digest, result_template_id, result_checkpoint_id, result_snapshot_id, resource_ready, result_error, request, result, publication, created_at, finished_at FROM operations WHERE id=?
+SELECT id, scope_kind, scope_id, idem_key, "action", request_kind, status, result_sandbox_id, result_vm_id, result_image_digest, result_template_id, result_checkpoint_id, result_snapshot_id, resource_ready, result_error, request, result, publication, request_mac, created_at, finished_at FROM operations WHERE id=?
 `
 
 func (q *Queries) GetOperationProjection(ctx context.Context, id string) (Operation, error) {
@@ -288,6 +135,7 @@ func (q *Queries) GetOperationProjection(ctx context.Context, id string) (Operat
 		&i.Request,
 		&i.Result,
 		&i.Publication,
+		&i.RequestMac,
 		&i.CreatedAt,
 		&i.FinishedAt,
 	)
@@ -311,9 +159,7 @@ func (q *Queries) GetOperationTimes(ctx context.Context, id string) (GetOperatio
 }
 
 const getPublicStatus = `-- name: GetPublicStatus :one
-SELECT o.status FROM operations o
-JOIN operation_request_macs c ON c.operation_id=o.id
-WHERE o.id=? AND o.scope_kind='tenant'
+SELECT status FROM operations WHERE id=? AND scope_kind='tenant' AND request_mac IS NOT NULL
 `
 
 func (q *Queries) GetPublicStatus(ctx context.Context, id string) (string, error) {
@@ -324,137 +170,29 @@ func (q *Queries) GetPublicStatus(ctx context.Context, id string) (string, error
 }
 
 const getPublication = `-- name: GetPublication :one
-SELECT operation_id, response_hash, charge_tenant_id, template_version_id, template_state FROM operation_publications WHERE operation_id=?
+SELECT publication FROM operations WHERE id=?
 `
 
-func (q *Queries) GetPublication(ctx context.Context, operationID string) (OperationPublication, error) {
-	row := q.db.QueryRowContext(ctx, getPublication, operationID)
-	var i OperationPublication
-	err := row.Scan(
-		&i.OperationID,
-		&i.ResponseHash,
-		&i.ChargeTenantID,
-		&i.TemplateVersionID,
-		&i.TemplateState,
-	)
-	return i, err
+func (q *Queries) GetPublication(ctx context.Context, id string) ([]byte, error) {
+	row := q.db.QueryRowContext(ctx, getPublication, id)
+	var publication []byte
+	err := row.Scan(&publication)
+	return publication, err
 }
 
-const getPublishedCheckpoint = `-- name: GetPublishedCheckpoint :one
-SELECT operation_id, checkpoint_id, tenant_id, sandbox_id, snapshot_id, vcpus, memory_mib, disk_mib, created_at FROM published_checkpoints WHERE operation_id=?
+const getRequestMAC = `-- name: GetRequestMAC :one
+SELECT request_mac FROM operations WHERE id=?
 `
 
-func (q *Queries) GetPublishedCheckpoint(ctx context.Context, operationID string) (PublishedCheckpoint, error) {
-	row := q.db.QueryRowContext(ctx, getPublishedCheckpoint, operationID)
-	var i PublishedCheckpoint
-	err := row.Scan(
-		&i.OperationID,
-		&i.CheckpointID,
-		&i.TenantID,
-		&i.SandboxID,
-		&i.SnapshotID,
-		&i.Vcpus,
-		&i.MemoryMib,
-		&i.DiskMib,
-		&i.CreatedAt,
-	)
-	return i, err
-}
-
-const getPublishedTemplate = `-- name: GetPublishedTemplate :one
-SELECT v.operation_id, v.template_id, v.image, v.vcpus, v.memory_mib, v.disk_mib, v.warmup, v.snapshot_id, v.target_warm, v.doc,o.tenant_id FROM template_versions v JOIN template_owners o ON o.template_id=v.template_id WHERE v.operation_id=?
-`
-
-type GetPublishedTemplateRow struct {
-	OperationID string
-	TemplateID  string
-	Image       string
-	Vcpus       int64
-	MemoryMib   int64
-	DiskMib     int64
-	Warmup      string
-	SnapshotID  string
-	TargetWarm  int64
-	Doc         []byte
-	TenantID    string
-}
-
-func (q *Queries) GetPublishedTemplate(ctx context.Context, operationID string) (GetPublishedTemplateRow, error) {
-	row := q.db.QueryRowContext(ctx, getPublishedTemplate, operationID)
-	var i GetPublishedTemplateRow
-	err := row.Scan(
-		&i.OperationID,
-		&i.TemplateID,
-		&i.Image,
-		&i.Vcpus,
-		&i.MemoryMib,
-		&i.DiskMib,
-		&i.Warmup,
-		&i.SnapshotID,
-		&i.TargetWarm,
-		&i.Doc,
-		&i.TenantID,
-	)
-	return i, err
-}
-
-const getRequestGC = `-- name: GetRequestGC :one
-SELECT operation_id, dry_run, batch, budget_ns FROM operation_gc_requests WHERE operation_id=?
-`
-
-func (q *Queries) GetRequestGC(ctx context.Context, operationID string) (OperationGcRequest, error) {
-	row := q.db.QueryRowContext(ctx, getRequestGC, operationID)
-	var i OperationGcRequest
-	err := row.Scan(
-		&i.OperationID,
-		&i.DryRun,
-		&i.Batch,
-		&i.BudgetNs,
-	)
-	return i, err
-}
-
-const getRequestImport = `-- name: GetRequestImport :one
-SELECT operation_id, layout, digest, materialization, max_bytes, max_files FROM operation_import_requests WHERE operation_id=?
-`
-
-func (q *Queries) GetRequestImport(ctx context.Context, operationID string) (OperationImportRequest, error) {
-	row := q.db.QueryRowContext(ctx, getRequestImport, operationID)
-	var i OperationImportRequest
-	err := row.Scan(
-		&i.OperationID,
-		&i.Layout,
-		&i.Digest,
-		&i.Materialization,
-		&i.MaxBytes,
-		&i.MaxFiles,
-	)
-	return i, err
-}
-
-const getRequestResource = `-- name: GetRequestResource :one
-SELECT operation_id, template_id, sandbox_id, snapshot_id, expected_instance, stop_operation_id, source_operation_id, cache_builder, cache_diff_id FROM operation_resource_requests WHERE operation_id=?
-`
-
-func (q *Queries) GetRequestResource(ctx context.Context, operationID string) (OperationResourceRequest, error) {
-	row := q.db.QueryRowContext(ctx, getRequestResource, operationID)
-	var i OperationResourceRequest
-	err := row.Scan(
-		&i.OperationID,
-		&i.TemplateID,
-		&i.SandboxID,
-		&i.SnapshotID,
-		&i.ExpectedInstance,
-		&i.StopOperationID,
-		&i.SourceOperationID,
-		&i.CacheBuilder,
-		&i.CacheDiffID,
-	)
-	return i, err
+func (q *Queries) GetRequestMAC(ctx context.Context, id string) (sql.NullString, error) {
+	row := q.db.QueryRowContext(ctx, getRequestMAC, id)
+	var request_mac sql.NullString
+	err := row.Scan(&request_mac)
+	return request_mac, err
 }
 
 const getScopedOperation = `-- name: GetScopedOperation :one
-SELECT id, scope_kind, scope_id, idem_key, "action", request_kind, status, result_sandbox_id, result_vm_id, result_image_digest, result_template_id, result_checkpoint_id, result_snapshot_id, resource_ready, result_error, request, result, publication, created_at, finished_at FROM operations WHERE id=? AND scope_kind=? AND scope_id=?
+SELECT id, scope_kind, scope_id, idem_key, "action", request_kind, status, result_sandbox_id, result_vm_id, result_image_digest, result_template_id, result_checkpoint_id, result_snapshot_id, resource_ready, result_error, request, result, publication, request_mac, created_at, finished_at FROM operations WHERE id=? AND scope_kind=? AND scope_id=?
 `
 
 type GetScopedOperationParams struct {
@@ -485,6 +223,7 @@ func (q *Queries) GetScopedOperation(ctx context.Context, arg GetScopedOperation
 		&i.Request,
 		&i.Result,
 		&i.Publication,
+		&i.RequestMac,
 		&i.CreatedAt,
 		&i.FinishedAt,
 	)
@@ -492,7 +231,7 @@ func (q *Queries) GetScopedOperation(ctx context.Context, arg GetScopedOperation
 }
 
 const getScopedRequest = `-- name: GetScopedRequest :one
-SELECT id, scope_kind, scope_id, idem_key, "action", request_kind, status, result_sandbox_id, result_vm_id, result_image_digest, result_template_id, result_checkpoint_id, result_snapshot_id, resource_ready, result_error, request, result, publication, created_at, finished_at FROM operations WHERE scope_kind=? AND scope_id=? AND idem_key=?
+SELECT id, scope_kind, scope_id, idem_key, "action", request_kind, status, result_sandbox_id, result_vm_id, result_image_digest, result_template_id, result_checkpoint_id, result_snapshot_id, resource_ready, result_error, request, result, publication, request_mac, created_at, finished_at FROM operations WHERE scope_kind=? AND scope_id=? AND idem_key=?
 `
 
 type GetScopedRequestParams struct {
@@ -523,6 +262,7 @@ func (q *Queries) GetScopedRequest(ctx context.Context, arg GetScopedRequestPara
 		&i.Request,
 		&i.Result,
 		&i.Publication,
+		&i.RequestMac,
 		&i.CreatedAt,
 		&i.FinishedAt,
 	)
@@ -589,209 +329,22 @@ func (q *Queries) HasActivateStep(ctx context.Context, operationID string) (int6
 	return has_activate, err
 }
 
-const insertCommand = `-- name: InsertCommand :execrows
-INSERT INTO operation_commands(operation_id,claim_action,observed_generation,sandbox_id,checkpoint_id,template_id,ttl_seconds,on_expire,auto_renew,lease_deadline,policy_mode,max_connections,branch_count,has_template,policy_rule_count,environment_count) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-`
-
-type InsertCommandParams struct {
-	OperationID        string
-	ClaimAction        sql.NullString
-	ObservedGeneration string
-	SandboxID          string
-	CheckpointID       string
-	TemplateID         string
-	TtlSeconds         int64
-	OnExpire           string
-	AutoRenew          bool
-	LeaseDeadline      string
-	PolicyMode         string
-	MaxConnections     int64
-	BranchCount        int64
-	HasTemplate        bool
-	PolicyRuleCount    int64
-	EnvironmentCount   int64
-}
-
-func (q *Queries) InsertCommand(ctx context.Context, arg InsertCommandParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, insertCommand,
-		arg.OperationID,
-		arg.ClaimAction,
-		arg.ObservedGeneration,
-		arg.SandboxID,
-		arg.CheckpointID,
-		arg.TemplateID,
-		arg.TtlSeconds,
-		arg.OnExpire,
-		arg.AutoRenew,
-		arg.LeaseDeadline,
-		arg.PolicyMode,
-		arg.MaxConnections,
-		arg.BranchCount,
-		arg.HasTemplate,
-		arg.PolicyRuleCount,
-		arg.EnvironmentCount,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
-const insertCommandEnv = `-- name: InsertCommandEnv :execrows
-INSERT INTO command_environment(operation_id,name,value,guest,header,placeholder,host_count) VALUES(?,?,?,?,?,?,?)
-`
-
-type InsertCommandEnvParams struct {
-	OperationID string
-	Name        string
-	Value       string
-	Guest       sql.NullBool
-	Header      sql.NullString
-	Placeholder sql.NullString
-	HostCount   sql.NullInt64
-}
-
-func (q *Queries) InsertCommandEnv(ctx context.Context, arg InsertCommandEnvParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, insertCommandEnv,
-		arg.OperationID,
-		arg.Name,
-		arg.Value,
-		arg.Guest,
-		arg.Header,
-		arg.Placeholder,
-		arg.HostCount,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
-const insertCommandHost = `-- name: InsertCommandHost :execrows
-INSERT INTO command_injection_hosts(operation_id,name,position,host) VALUES(?,?,?,?)
-`
-
-type InsertCommandHostParams struct {
-	OperationID string
-	Name        string
-	Position    int64
-	Host        string
-}
-
-func (q *Queries) InsertCommandHost(ctx context.Context, arg InsertCommandHostParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, insertCommandHost,
-		arg.OperationID,
-		arg.Name,
-		arg.Position,
-		arg.Host,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
-const insertCommandMAC = `-- name: InsertCommandMAC :execrows
-INSERT INTO operation_request_macs(operation_id,request_mac) VALUES(?,?)
-`
-
-type InsertCommandMACParams struct {
-	OperationID string
-	RequestMac  string
-}
-
-func (q *Queries) InsertCommandMAC(ctx context.Context, arg InsertCommandMACParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, insertCommandMAC, arg.OperationID, arg.RequestMac)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
-const insertCommandRule = `-- name: InsertCommandRule :execrows
-INSERT INTO command_policy_rules(operation_id,kind,position,value) VALUES(?,?,?,?)
-`
-
-type InsertCommandRuleParams struct {
-	OperationID string
-	Kind        string
-	Position    int64
-	Value       string
-}
-
-func (q *Queries) InsertCommandRule(ctx context.Context, arg InsertCommandRuleParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, insertCommandRule,
-		arg.OperationID,
-		arg.Kind,
-		arg.Position,
-		arg.Value,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
-const insertCommandTemplate = `-- name: InsertCommandTemplate :execrows
-INSERT INTO command_templates(operation_id,id,tenant_id,image,vcpus,memory_mib,disk_mib,snapshot_id,state,target_warm,warmup) VALUES(?,?,?,?,?,?,?,?,?,?,?)
-`
-
-type InsertCommandTemplateParams struct {
-	OperationID string
-	ID          string
-	TenantID    string
-	Image       string
-	Vcpus       int64
-	MemoryMib   int64
-	DiskMib     int64
-	SnapshotID  string
-	State       string
-	TargetWarm  int64
-	Warmup      string
-}
-
-func (q *Queries) InsertCommandTemplate(ctx context.Context, arg InsertCommandTemplateParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, insertCommandTemplate,
-		arg.OperationID,
-		arg.ID,
-		arg.TenantID,
-		arg.Image,
-		arg.Vcpus,
-		arg.MemoryMib,
-		arg.DiskMib,
-		arg.SnapshotID,
-		arg.State,
-		arg.TargetWarm,
-		arg.Warmup,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
 const insertOperation = `-- name: InsertOperation :execrows
-INSERT INTO operations(id,scope_kind,scope_id,idem_key,action,request_kind,status,created_at,finished_at,result_sandbox_id,result_vm_id,result_image_digest,result_template_id,result_checkpoint_id,result_snapshot_id,resource_ready,result_error) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+INSERT INTO operations(id,scope_kind,scope_id,idem_key,action,request_kind,status,request,result,created_at,finished_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)
 `
 
 type InsertOperationParams struct {
-	ID                 string
-	ScopeKind          string
-	ScopeID            string
-	IdemKey            string
-	Action             string
-	RequestKind        string
-	Status             string
-	CreatedAt          string
-	FinishedAt         string
-	ResultSandboxID    string
-	ResultVmID         string
-	ResultImageDigest  string
-	ResultTemplateID   string
-	ResultCheckpointID string
-	ResultSnapshotID   string
-	ResourceReady      bool
-	ResultError        string
+	ID          string
+	ScopeKind   string
+	ScopeID     string
+	IdemKey     string
+	Action      string
+	RequestKind string
+	Status      string
+	Request     []byte
+	Result      []byte
+	CreatedAt   string
+	FinishedAt  string
 }
 
 func (q *Queries) InsertOperation(ctx context.Context, arg InsertOperationParams) (int64, error) {
@@ -803,16 +356,10 @@ func (q *Queries) InsertOperation(ctx context.Context, arg InsertOperationParams
 		arg.Action,
 		arg.RequestKind,
 		arg.Status,
+		arg.Request,
+		arg.Result,
 		arg.CreatedAt,
 		arg.FinishedAt,
-		arg.ResultSandboxID,
-		arg.ResultVmID,
-		arg.ResultImageDigest,
-		arg.ResultTemplateID,
-		arg.ResultCheckpointID,
-		arg.ResultSnapshotID,
-		arg.ResourceReady,
-		arg.ResultError,
 	)
 	if err != nil {
 		return 0, err
@@ -856,267 +403,6 @@ func (q *Queries) InsertPhaseStep(ctx context.Context, arg InsertPhaseStepParams
 	return result.RowsAffected()
 }
 
-const insertPublication = `-- name: InsertPublication :execrows
-INSERT INTO operation_publications(operation_id,response_hash,charge_tenant_id,template_version_id,template_state)
-VALUES(?1,?2,?3,
- (SELECT published_operation_id FROM templates WHERE id=?4),?5)
-`
-
-type InsertPublicationParams struct {
-	OperationID    string
-	ResponseHash   string
-	ChargeTenantID string
-	TemplateID     sql.NullString
-	TemplateState  string
-}
-
-func (q *Queries) InsertPublication(ctx context.Context, arg InsertPublicationParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, insertPublication,
-		arg.OperationID,
-		arg.ResponseHash,
-		arg.ChargeTenantID,
-		arg.TemplateID,
-		arg.TemplateState,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
-const insertPublishedCheckpoint = `-- name: InsertPublishedCheckpoint :execrows
-INSERT INTO published_checkpoints(operation_id,checkpoint_id,tenant_id,sandbox_id,snapshot_id,vcpus,memory_mib,disk_mib,created_at) VALUES(?,?,?,?,?,?,?,?,?)
-`
-
-type InsertPublishedCheckpointParams struct {
-	OperationID  string
-	CheckpointID string
-	TenantID     string
-	SandboxID    string
-	SnapshotID   string
-	Vcpus        int64
-	MemoryMib    int64
-	DiskMib      int64
-	CreatedAt    string
-}
-
-func (q *Queries) InsertPublishedCheckpoint(ctx context.Context, arg InsertPublishedCheckpointParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, insertPublishedCheckpoint,
-		arg.OperationID,
-		arg.CheckpointID,
-		arg.TenantID,
-		arg.SandboxID,
-		arg.SnapshotID,
-		arg.Vcpus,
-		arg.MemoryMib,
-		arg.DiskMib,
-		arg.CreatedAt,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
-const insertPublishedRule = `-- name: InsertPublishedRule :execrows
-INSERT INTO published_sandbox_rules(operation_id,sandbox_position,kind,position,value) VALUES(?,?,?,?,?)
-`
-
-type InsertPublishedRuleParams struct {
-	OperationID     string
-	SandboxPosition int64
-	Kind            string
-	Position        int64
-	Value           string
-}
-
-func (q *Queries) InsertPublishedRule(ctx context.Context, arg InsertPublishedRuleParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, insertPublishedRule,
-		arg.OperationID,
-		arg.SandboxPosition,
-		arg.Kind,
-		arg.Position,
-		arg.Value,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
-const insertPublishedSandbox = `-- name: InsertPublishedSandbox :execrows
-INSERT INTO published_sandboxes(operation_id,position,sandbox_id,tenant_id,state,vm_id,snapshot_id,instance,template_id,provision_source,vcpus,memory_mib,disk_mib,deadline,paused_until,ttl_seconds,on_expire,auto_renew,policy_mode,max_connections,requires_secrets,resume_attempt,epoch,sandbox_operation_id,last_error,created_at)
-VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-`
-
-type InsertPublishedSandboxParams struct {
-	OperationID        string
-	Position           int64
-	SandboxID          string
-	TenantID           string
-	State              string
-	VmID               string
-	SnapshotID         string
-	Instance           string
-	TemplateID         string
-	ProvisionSource    string
-	Vcpus              int64
-	MemoryMib          int64
-	DiskMib            int64
-	Deadline           string
-	PausedUntil        string
-	TtlSeconds         int64
-	OnExpire           string
-	AutoRenew          bool
-	PolicyMode         string
-	MaxConnections     int64
-	RequiresSecrets    bool
-	ResumeAttempt      int64
-	Epoch              string
-	SandboxOperationID string
-	LastError          string
-	CreatedAt          string
-}
-
-func (q *Queries) InsertPublishedSandbox(ctx context.Context, arg InsertPublishedSandboxParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, insertPublishedSandbox,
-		arg.OperationID,
-		arg.Position,
-		arg.SandboxID,
-		arg.TenantID,
-		arg.State,
-		arg.VmID,
-		arg.SnapshotID,
-		arg.Instance,
-		arg.TemplateID,
-		arg.ProvisionSource,
-		arg.Vcpus,
-		arg.MemoryMib,
-		arg.DiskMib,
-		arg.Deadline,
-		arg.PausedUntil,
-		arg.TtlSeconds,
-		arg.OnExpire,
-		arg.AutoRenew,
-		arg.PolicyMode,
-		arg.MaxConnections,
-		arg.RequiresSecrets,
-		arg.ResumeAttempt,
-		arg.Epoch,
-		arg.SandboxOperationID,
-		arg.LastError,
-		arg.CreatedAt,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
-const insertRequestGC = `-- name: InsertRequestGC :execrows
-INSERT INTO operation_gc_requests(operation_id,dry_run,batch,budget_ns) VALUES(?,?,?,?)
-`
-
-type InsertRequestGCParams struct {
-	OperationID string
-	DryRun      bool
-	Batch       int64
-	BudgetNs    int64
-}
-
-func (q *Queries) InsertRequestGC(ctx context.Context, arg InsertRequestGCParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, insertRequestGC,
-		arg.OperationID,
-		arg.DryRun,
-		arg.Batch,
-		arg.BudgetNs,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
-const insertRequestImport = `-- name: InsertRequestImport :execrows
-INSERT INTO operation_import_requests(operation_id,layout,digest,materialization,max_bytes,max_files) VALUES(?,?,?,?,?,?)
-`
-
-type InsertRequestImportParams struct {
-	OperationID     string
-	Layout          string
-	Digest          string
-	Materialization string
-	MaxBytes        int64
-	MaxFiles        int64
-}
-
-func (q *Queries) InsertRequestImport(ctx context.Context, arg InsertRequestImportParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, insertRequestImport,
-		arg.OperationID,
-		arg.Layout,
-		arg.Digest,
-		arg.Materialization,
-		arg.MaxBytes,
-		arg.MaxFiles,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
-const insertRequestResource = `-- name: InsertRequestResource :execrows
-INSERT INTO operation_resource_requests(operation_id,template_id,sandbox_id,snapshot_id,expected_instance,stop_operation_id,source_operation_id,cache_builder,cache_diff_id) VALUES(?,?,?,?,?,?,?,?,?)
-`
-
-type InsertRequestResourceParams struct {
-	OperationID       string
-	TemplateID        string
-	SandboxID         string
-	SnapshotID        string
-	ExpectedInstance  string
-	StopOperationID   string
-	SourceOperationID string
-	CacheBuilder      string
-	CacheDiffID       string
-}
-
-func (q *Queries) InsertRequestResource(ctx context.Context, arg InsertRequestResourceParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, insertRequestResource,
-		arg.OperationID,
-		arg.TemplateID,
-		arg.SandboxID,
-		arg.SnapshotID,
-		arg.ExpectedInstance,
-		arg.StopOperationID,
-		arg.SourceOperationID,
-		arg.CacheBuilder,
-		arg.CacheDiffID,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
-const insertResultSandbox = `-- name: InsertResultSandbox :execrows
-INSERT INTO operation_result_sandboxes(operation_id,position,sandbox_id) VALUES(?,?,?)
-`
-
-type InsertResultSandboxParams struct {
-	OperationID string
-	Position    int64
-	SandboxID   string
-}
-
-func (q *Queries) InsertResultSandbox(ctx context.Context, arg InsertResultSandboxParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, insertResultSandbox, arg.OperationID, arg.Position, arg.SandboxID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
 const listIDsWithUnfinishedSteps = `-- name: ListIDsWithUnfinishedSteps :many
 SELECT DISTINCT operation_id FROM operation_steps
 WHERE status IN ('pending','running') ORDER BY operation_id
@@ -1146,7 +432,7 @@ func (q *Queries) ListIDsWithUnfinishedSteps(ctx context.Context) ([]string, err
 }
 
 const listPublicationIDs = `-- name: ListPublicationIDs :many
-SELECT operation_id FROM operation_publications ORDER BY operation_id
+SELECT id FROM operations WHERE publication IS NOT NULL ORDER BY id
 `
 
 func (q *Queries) ListPublicationIDs(ctx context.Context) ([]string, error) {
@@ -1157,125 +443,11 @@ func (q *Queries) ListPublicationIDs(ctx context.Context) ([]string, error) {
 	defer rows.Close()
 	var items []string
 	for rows.Next() {
-		var operation_id string
-		if err := rows.Scan(&operation_id); err != nil {
+		var id string
+		if err := rows.Scan(&id); err != nil {
 			return nil, err
 		}
-		items = append(items, operation_id)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listPublishedRules = `-- name: ListPublishedRules :many
-SELECT operation_id, sandbox_position, kind, position, value FROM published_sandbox_rules WHERE operation_id=? ORDER BY sandbox_position,kind,position
-`
-
-func (q *Queries) ListPublishedRules(ctx context.Context, operationID string) ([]PublishedSandboxRule, error) {
-	rows, err := q.db.QueryContext(ctx, listPublishedRules, operationID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []PublishedSandboxRule
-	for rows.Next() {
-		var i PublishedSandboxRule
-		if err := rows.Scan(
-			&i.OperationID,
-			&i.SandboxPosition,
-			&i.Kind,
-			&i.Position,
-			&i.Value,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listPublishedSandboxes = `-- name: ListPublishedSandboxes :many
-SELECT operation_id, position, sandbox_id, tenant_id, state, vm_id, snapshot_id, instance, template_id, provision_source, vcpus, memory_mib, disk_mib, deadline, paused_until, ttl_seconds, on_expire, auto_renew, policy_mode, max_connections, requires_secrets, resume_attempt, epoch, sandbox_operation_id, last_error, created_at FROM published_sandboxes WHERE operation_id=? ORDER BY position
-`
-
-func (q *Queries) ListPublishedSandboxes(ctx context.Context, operationID string) ([]PublishedSandbox, error) {
-	rows, err := q.db.QueryContext(ctx, listPublishedSandboxes, operationID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []PublishedSandbox
-	for rows.Next() {
-		var i PublishedSandbox
-		if err := rows.Scan(
-			&i.OperationID,
-			&i.Position,
-			&i.SandboxID,
-			&i.TenantID,
-			&i.State,
-			&i.VmID,
-			&i.SnapshotID,
-			&i.Instance,
-			&i.TemplateID,
-			&i.ProvisionSource,
-			&i.Vcpus,
-			&i.MemoryMib,
-			&i.DiskMib,
-			&i.Deadline,
-			&i.PausedUntil,
-			&i.TtlSeconds,
-			&i.OnExpire,
-			&i.AutoRenew,
-			&i.PolicyMode,
-			&i.MaxConnections,
-			&i.RequiresSecrets,
-			&i.ResumeAttempt,
-			&i.Epoch,
-			&i.SandboxOperationID,
-			&i.LastError,
-			&i.CreatedAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listResultSandboxes = `-- name: ListResultSandboxes :many
-SELECT sandbox_id FROM operation_result_sandboxes WHERE deleted_at IS NULL AND operation_id=? ORDER BY position
-`
-
-func (q *Queries) ListResultSandboxes(ctx context.Context, operationID string) ([]string, error) {
-	rows, err := q.db.QueryContext(ctx, listResultSandboxes, operationID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []string
-	for rows.Next() {
-		var sandbox_id string
-		if err := rows.Scan(&sandbox_id); err != nil {
-			return nil, err
-		}
-		items = append(items, sandbox_id)
+		items = append(items, id)
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err
@@ -1335,41 +507,24 @@ func (q *Queries) ListStepsForRecovery(ctx context.Context) ([]ListStepsForRecov
 }
 
 const listUnpublishedOperations = `-- name: ListUnpublishedOperations :many
-SELECT o.id, o.scope_kind, o.scope_id, o.idem_key, o."action", o.request_kind, o.status, o.result_sandbox_id, o.result_vm_id, o.result_image_digest, o.result_template_id, o.result_checkpoint_id, o.result_snapshot_id, o.resource_ready, o.result_error, o.request, o.result, o.publication, o.created_at, o.finished_at FROM operations o LEFT JOIN operation_publications p ON p.operation_id=o.id
-WHERE p.operation_id IS NULL ORDER BY o.id
+SELECT id,request FROM operations WHERE publication IS NULL ORDER BY id
 `
 
-func (q *Queries) ListUnpublishedOperations(ctx context.Context) ([]Operation, error) {
+type ListUnpublishedOperationsRow struct {
+	ID      string
+	Request []byte
+}
+
+func (q *Queries) ListUnpublishedOperations(ctx context.Context) ([]ListUnpublishedOperationsRow, error) {
 	rows, err := q.db.QueryContext(ctx, listUnpublishedOperations)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []Operation
+	var items []ListUnpublishedOperationsRow
 	for rows.Next() {
-		var i Operation
-		if err := rows.Scan(
-			&i.ID,
-			&i.ScopeKind,
-			&i.ScopeID,
-			&i.IdemKey,
-			&i.Action,
-			&i.RequestKind,
-			&i.Status,
-			&i.ResultSandboxID,
-			&i.ResultVmID,
-			&i.ResultImageDigest,
-			&i.ResultTemplateID,
-			&i.ResultCheckpointID,
-			&i.ResultSnapshotID,
-			&i.ResourceReady,
-			&i.ResultError,
-			&i.Request,
-			&i.Result,
-			&i.Publication,
-			&i.CreatedAt,
-			&i.FinishedAt,
-		); err != nil {
+		var i ListUnpublishedOperationsRow
+		if err := rows.Scan(&i.ID, &i.Request); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -1412,39 +567,39 @@ func (q *Queries) MarkLiveOperationSucceeded(ctx context.Context, arg MarkLiveOp
 	return result.RowsAffected()
 }
 
+const recordRequestMAC = `-- name: RecordRequestMAC :execrows
+UPDATE operations SET request_mac=?1 WHERE id=?2 AND request_mac IS NULL
+`
+
+type RecordRequestMACParams struct {
+	RequestMac sql.NullString
+	ID         string
+}
+
+func (q *Queries) RecordRequestMAC(ctx context.Context, arg RecordRequestMACParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, recordRequestMAC, arg.RequestMac, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const updateLiveResult = `-- name: UpdateLiveResult :execrows
-UPDATE operations SET status=COALESCE(?1,status),finished_at=?2,
- result_sandbox_id=?3,result_vm_id=?4,result_image_digest=?5,
- result_template_id=?6,result_checkpoint_id=?7,result_snapshot_id=?8,
- resource_ready=?9,result_error=?10 WHERE id=?11 AND status IN ('pending','running')
+UPDATE operations SET status=COALESCE(?1,status),finished_at=?2,result=?3 WHERE id=?4 AND status IN ('pending','running')
 `
 
 type UpdateLiveResultParams struct {
-	NextStatus         sql.NullString
-	FinishedAt         string
-	ResultSandboxID    string
-	ResultVmID         string
-	ResultImageDigest  string
-	ResultTemplateID   string
-	ResultCheckpointID string
-	ResultSnapshotID   string
-	ResourceReady      bool
-	ResultError        string
-	ID                 string
+	NextStatus sql.NullString
+	FinishedAt string
+	Result     []byte
+	ID         string
 }
 
 func (q *Queries) UpdateLiveResult(ctx context.Context, arg UpdateLiveResultParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, updateLiveResult,
 		arg.NextStatus,
 		arg.FinishedAt,
-		arg.ResultSandboxID,
-		arg.ResultVmID,
-		arg.ResultImageDigest,
-		arg.ResultTemplateID,
-		arg.ResultCheckpointID,
-		arg.ResultSnapshotID,
-		arg.ResourceReady,
-		arg.ResultError,
+		arg.Result,
 		arg.ID,
 	)
 	if err != nil {

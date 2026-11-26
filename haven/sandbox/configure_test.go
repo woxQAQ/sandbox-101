@@ -41,17 +41,18 @@ func TestHavenConfigureRollsBackIncompleteRequest(t *testing.T) {
 		},
 	}
 	db := service.State.Database()
-	if _, err := db.ExecContext(ctx, `CREATE TRIGGER reject_second_rule BEFORE INSERT ON command_policy_rules WHEN NEW.position=1 BEGIN SELECT RAISE(IGNORE); END`); err != nil {
+	// The admitted intent is one document; a faulted admission must retain no key.
+	if _, err := db.ExecContext(ctx, `CREATE TRIGGER reject_admission BEFORE INSERT ON operations BEGIN SELECT RAISE(IGNORE); END`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := service.Sandboxes.AdmitConfigure(ctx, principal, "configure-rules", command); err == nil {
-		t.Fatal("admitted an incomplete command")
+		t.Fatal("admitted a command whose durable intent write failed")
 	}
 	var count int
 	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM operations WHERE scope_id='tenant' AND idem_key='configure-rules'`).Scan(&count); err != nil || count != 0 {
 		t.Fatal("rejected command retained its key", count, err)
 	}
-	if _, err := db.ExecContext(ctx, "DROP TRIGGER reject_second_rule"); err != nil {
+	if _, err := db.ExecContext(ctx, "DROP TRIGGER reject_admission"); err != nil {
 		t.Fatal(err)
 	}
 	done, err := service.CommandAdmission.Execute(ctx, principal, "configure-rules", command)
@@ -62,11 +63,12 @@ func TestHavenConfigureRollsBackIncompleteRequest(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(view.Command.Policy, command.Policy) {
 		t.Fatal("retry changed command policy", view.Command.Policy, err)
 	}
-	if _, err = db.ExecContext(ctx, "DELETE FROM command_policy_rules WHERE operation_id=? AND position=1", done.ID); err != nil {
+	// A tampered frozen request must not pass as the original command.
+	if _, err = db.ExecContext(ctx, "UPDATE operations SET request=replace(request,'second.invalid','changed.invalid') WHERE id=?", done.ID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = service.OperationViews.Get(ctx, principal, done.ID); err == nil {
-		t.Fatal("accepted a truncated policy as the original command")
+		t.Fatal("accepted a tampered request as the original command")
 	}
 }
 

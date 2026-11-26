@@ -118,46 +118,39 @@ func (r *Repository) RecordAdmission(ctx context.Context, admission Admission) e
 	if err != nil {
 		return err
 	}
+	request, err := encodeRequest(admission)
+	if err != nil {
+		return err
+	}
 	created := clockNow()
 	finished := ""
 	if IsTerminal(admission.Status) {
 		finished = created
 	}
-	result := admission.Result
-	return r.resultTransaction(ctx, func(q *dbgen.Queries) error {
-		if err := store.RequireOne(q.InsertOperation(ctx, dbgen.InsertOperationParams{
-			ID:                 admission.ID,
-			ScopeKind:          admission.ScopeKind,
-			ScopeID:            admission.ScopeID,
-			IdemKey:            admission.Key,
-			Action:             admission.Request.Action,
-			RequestKind:        kind,
-			Status:             admission.Status,
-			ResultSandboxID:    result.SandboxID,
-			ResultVmID:         result.VMID,
-			ResultImageDigest:  result.ImageDigest,
-			ResultTemplateID:   result.TemplateID,
-			ResultCheckpointID: result.CheckpointID,
-			ResultSnapshotID:   result.SnapshotID,
-			ResourceReady:      result.ResourceReady,
-			ResultError:        result.Error,
-			CreatedAt:          created,
-			FinishedAt:         finished,
-		})); err != nil {
-			return err
-		}
-		if err := insertRequest(ctx, q, admission); err != nil {
-			return err
-		}
-		return insertResultSandboxes(ctx, q, admission.ID, result.SandboxIDs)
-	})
+	return store.RequireOne(r.queries.InsertOperation(ctx, dbgen.InsertOperationParams{
+		ID:          admission.ID,
+		ScopeKind:   admission.ScopeKind,
+		ScopeID:     admission.ScopeID,
+		IdemKey:     admission.Key,
+		Action:      admission.Request.Action,
+		RequestKind: kind,
+		Status:      admission.Status,
+		Request:     request,
+		Result:      Encode(admission.Result),
+		CreatedAt:   created,
+		FinishedAt:  finished,
+	}))
 }
 
 // RecordCommandMAC binds the admitted operation to the signed principal and command.
+// The request document stays immutable; the MAC lands in its own once-only column.
 func (r *Repository) RecordCommandMAC(ctx context.Context, operationID, mac string) error {
-	return store.RequireOne(r.queries.InsertCommandMAC(ctx, dbgen.InsertCommandMACParams{
-		OperationID: operationID,
-		RequestMac:  mac,
+	return store.RequireOne(r.queries.RecordRequestMAC(ctx, dbgen.RecordRequestMACParams{
+		ID: operationID,
+		RequestMac: sql.NullString{
+			String: mac,
+			Valid:  true,
+		},
 	}))
 }
 
@@ -165,7 +158,7 @@ func (r *Repository) RecordCommandMAC(ctx context.Context, operationID, mac stri
 // view: tenant-admitted operations carry a credential, and activation
 // operations carry their activate step. Other operations stay internal.
 func (r *Repository) PublicationEligible(ctx context.Context, operationID string) (bool, error) {
-	if _, err := r.queries.GetCommandMAC(ctx, operationID); err == nil {
+	if _, err := r.CommandMAC(ctx, operationID); err == nil {
 		return true, nil
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return false, err

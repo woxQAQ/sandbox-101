@@ -514,8 +514,8 @@ func TestHavenCaptureDiscardRequiresOwnPendingResult(t *testing.T) {
 			if !errors.Is(err, errs.ErrInterrupted) || accepted.ID == "" {
 				t.Fatal("fixture did not stop after committed admission", accepted, err)
 			}
-			column := "result_" + field
-			if err = testutil.RequireWrite(service.State.Database().ExecContext(ctx, "UPDATE operations SET "+column+"='' WHERE id=? AND status='pending' AND "+column+"<>''", accepted.ID)); err != nil {
+			key := `"` + field + `":"`
+			if err = testutil.RequireWrite(service.State.Database().ExecContext(ctx, "UPDATE operations SET result=replace(result,?,'\"'||?||'\":\"missing-') WHERE id=? AND status='pending' AND CAST(result AS TEXT) LIKE '%'||?||'%'", key, field, accepted.ID, key)); err != nil {
 				t.Fatal(err)
 			}
 			if handled, err := service.CaptureDiscard.Resume(accepted.ID); !handled || err == nil {

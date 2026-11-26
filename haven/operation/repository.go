@@ -121,7 +121,14 @@ func (r *Repository) TenantScope(ctx context.Context, id string) (string, error)
 }
 
 func (r *Repository) CommandMAC(ctx context.Context, id string) (string, error) {
-	return r.queries.GetCommandMAC(ctx, id)
+	mac, err := r.queries.GetRequestMAC(ctx, id)
+	if err != nil {
+		return "", err
+	}
+	if !mac.Valid {
+		return "", sql.ErrNoRows
+	}
+	return mac.String, nil
 }
 
 func (r *Repository) ListIDsWithUnfinishedSteps(ctx context.Context) ([]string, error) {
