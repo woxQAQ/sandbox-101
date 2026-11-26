@@ -368,7 +368,7 @@ func (q *Queries) InsertOperation(ctx context.Context, arg InsertOperationParams
 }
 
 const insertPhaseStep = `-- name: InsertPhaseStep :execrows
-INSERT INTO operation_steps(operation_id,step_key,action,input_hash,input,candidate_resource_id,expected_instance,status,phase,result_snapshot_id) VALUES(?,?,?,?,?,?,?,?,?,?)
+INSERT INTO operation_steps(operation_id,step_key,action,input_hash,input,candidate_resource_id,expected_instance,status,phase,result_snapshot_id,payload) VALUES(?,?,?,?,?,?,?,?,?,?,?)
 `
 
 type InsertPhaseStepParams struct {
@@ -382,6 +382,7 @@ type InsertPhaseStepParams struct {
 	Status              string
 	Phase               sql.NullString
 	ResultSnapshotID    string
+	Payload             []byte
 }
 
 func (q *Queries) InsertPhaseStep(ctx context.Context, arg InsertPhaseStepParams) (int64, error) {
@@ -396,6 +397,7 @@ func (q *Queries) InsertPhaseStep(ctx context.Context, arg InsertPhaseStepParams
 		arg.Status,
 		arg.Phase,
 		arg.ResultSnapshotID,
+		arg.Payload,
 	)
 	if err != nil {
 		return 0, err

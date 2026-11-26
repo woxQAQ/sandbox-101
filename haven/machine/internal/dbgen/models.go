@@ -8,17 +8,6 @@ import (
 	"database/sql"
 )
 
-type CaptureBoundary struct {
-	OperationID       string
-	Path              string
-	ParentDevice      int64
-	ParentInode       int64
-	ParentMode        int64
-	PublicationDevice int64
-	PublicationInode  int64
-	PublicationMode   int64
-}
-
 type Snapshot struct {
 	DeletedAt          sql.NullString
 	ID                 string

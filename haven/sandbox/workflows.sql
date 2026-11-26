@@ -22,20 +22,11 @@ WHERE s.operation_id=? AND a.step_key='activation:warm' AND a.action='activate';
 UPDATE operation_steps SET phase=sqlc.arg(next_phase),status=sqlc.arg(next_status)
 WHERE operation_id=sqlc.arg(operation_id) AND step_key='warm_claim' AND input_hash=sqlc.arg(input_hash) AND phase=sqlc.arg(previous_phase) AND status IN ('pending','running');
 
--- name: InsertForkProgress :execrows
-INSERT INTO fork_progress(operation_id) VALUES(?);
-
--- name: ReadForkProgress :one
-SELECT capture_operation_id,publication_hash,child_count FROM fork_progress WHERE operation_id=?;
-
--- name: SaveForkProgress :execrows
-UPDATE fork_progress SET capture_operation_id=?,publication_hash=?,child_count=? WHERE operation_id=?;
-
--- name: SetForkError :execrows
-UPDATE operation_steps SET step_error=? WHERE operation_id=? AND step_key='fork_group';
+-- name: TransitionFork :execrows
+UPDATE operation_steps SET status=sqlc.arg(next_status),phase=sqlc.arg(next_phase),payload=sqlc.arg(payload) WHERE operation_id=sqlc.arg(operation_id) AND step_key='fork_group' AND input_hash=sqlc.arg(input_hash) AND status=sqlc.arg(previous_status) AND phase=sqlc.arg(previous_phase) AND status IN ('pending','running');
 
 -- name: GetStep :one
-SELECT operation_id,step_key,action,status,input_hash,input,candidate_resource_id,expected_instance,phase,result_snapshot_id,step_error
+SELECT operation_id,step_key,action,status,input_hash,input,candidate_resource_id,expected_instance,phase,payload,result_snapshot_id,step_error
 FROM operation_steps WHERE operation_id=? AND step_key=?;
 
 -- name: ListSuccessfulPauses :many

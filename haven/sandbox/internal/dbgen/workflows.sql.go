@@ -95,7 +95,7 @@ func (q *Queries) GetLatestActivationStep(ctx context.Context, operationID strin
 }
 
 const getStep = `-- name: GetStep :one
-SELECT operation_id,step_key,action,status,input_hash,input,candidate_resource_id,expected_instance,phase,result_snapshot_id,step_error
+SELECT operation_id,step_key,action,status,input_hash,input,candidate_resource_id,expected_instance,phase,payload,result_snapshot_id,step_error
 FROM operation_steps WHERE operation_id=? AND step_key=?
 `
 
@@ -114,6 +114,7 @@ type GetStepRow struct {
 	CandidateResourceID string
 	ExpectedInstance    string
 	Phase               sql.NullString
+	Payload             []byte
 	ResultSnapshotID    string
 	StepError           string
 }
@@ -131,6 +132,7 @@ func (q *Queries) GetStep(ctx context.Context, arg GetStepParams) (GetStepRow, e
 		&i.CandidateResourceID,
 		&i.ExpectedInstance,
 		&i.Phase,
+		&i.Payload,
 		&i.ResultSnapshotID,
 		&i.StepError,
 	)
@@ -231,18 +233,6 @@ func (q *Queries) InsertCleanupIntent(ctx context.Context, arg InsertCleanupInte
 	return result.RowsAffected()
 }
 
-const insertForkProgress = `-- name: InsertForkProgress :execrows
-INSERT INTO fork_progress(operation_id) VALUES(?)
-`
-
-func (q *Queries) InsertForkProgress(ctx context.Context, operationID string) (int64, error) {
-	result, err := q.db.ExecContext(ctx, insertForkProgress, operationID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
 const insertWarmClaimStep = `-- name: InsertWarmClaimStep :execrows
 INSERT INTO operation_steps(operation_id,step_key,action,input_hash,payload,candidate_resource_id,expected_instance,status,phase) VALUES(?,'warm_claim','claim',?,?,?,?,'pending','selected')
 `
@@ -296,64 +286,6 @@ func (q *Queries) ListSuccessfulPauses(ctx context.Context, candidateResourceID 
 	return items, nil
 }
 
-const readForkProgress = `-- name: ReadForkProgress :one
-SELECT capture_operation_id,publication_hash,child_count FROM fork_progress WHERE operation_id=?
-`
-
-type ReadForkProgressRow struct {
-	CaptureOperationID sql.NullString
-	PublicationHash    sql.NullString
-	ChildCount         int64
-}
-
-func (q *Queries) ReadForkProgress(ctx context.Context, operationID string) (ReadForkProgressRow, error) {
-	row := q.db.QueryRowContext(ctx, readForkProgress, operationID)
-	var i ReadForkProgressRow
-	err := row.Scan(&i.CaptureOperationID, &i.PublicationHash, &i.ChildCount)
-	return i, err
-}
-
-const saveForkProgress = `-- name: SaveForkProgress :execrows
-UPDATE fork_progress SET capture_operation_id=?,publication_hash=?,child_count=? WHERE operation_id=?
-`
-
-type SaveForkProgressParams struct {
-	CaptureOperationID sql.NullString
-	PublicationHash    sql.NullString
-	ChildCount         int64
-	OperationID        string
-}
-
-func (q *Queries) SaveForkProgress(ctx context.Context, arg SaveForkProgressParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, saveForkProgress,
-		arg.CaptureOperationID,
-		arg.PublicationHash,
-		arg.ChildCount,
-		arg.OperationID,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
-const setForkError = `-- name: SetForkError :execrows
-UPDATE operation_steps SET step_error=? WHERE operation_id=? AND step_key='fork_group'
-`
-
-type SetForkErrorParams struct {
-	StepError   string
-	OperationID string
-}
-
-func (q *Queries) SetForkError(ctx context.Context, arg SetForkErrorParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, setForkError, arg.StepError, arg.OperationID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
 const transitionActivation = `-- name: TransitionActivation :execrows
 UPDATE operation_steps SET phase=?1,status=?2 WHERE operation_id=?3 AND step_key=?4 AND action='activate'
 AND input_hash=?5 AND phase=?6 AND status=?7 AND status IN ('pending','running')
@@ -378,6 +310,36 @@ func (q *Queries) TransitionActivation(ctx context.Context, arg TransitionActiva
 		arg.InputHash,
 		arg.PreviousPhase,
 		arg.PreviousStatus,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const transitionFork = `-- name: TransitionFork :execrows
+UPDATE operation_steps SET status=?1,phase=?2,payload=?3 WHERE operation_id=?4 AND step_key='fork_group' AND input_hash=?5 AND status=?6 AND phase=?7 AND status IN ('pending','running')
+`
+
+type TransitionForkParams struct {
+	NextStatus     string
+	NextPhase      sql.NullString
+	Payload        []byte
+	OperationID    string
+	InputHash      string
+	PreviousStatus string
+	PreviousPhase  sql.NullString
+}
+
+func (q *Queries) TransitionFork(ctx context.Context, arg TransitionForkParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, transitionFork,
+		arg.NextStatus,
+		arg.NextPhase,
+		arg.Payload,
+		arg.OperationID,
+		arg.InputHash,
+		arg.PreviousStatus,
+		arg.PreviousPhase,
 	)
 	if err != nil {
 		return 0, err

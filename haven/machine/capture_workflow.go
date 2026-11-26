@@ -47,60 +47,27 @@ func transitionCapture(ctx context.Context, tx *sql.Tx, step CaptureStep, next C
 	if !reflect.DeepEqual(current.State, step.State) {
 		return fmt.Errorf("capture progress changed")
 	}
-	if err = operation.AdvancePhase(ctx, tx, operation.PhaseChange{
-		OperationID:    step.OperationID,
-		StepKey:        "capture",
-		InputHash:      step.Hash,
-		PreviousStatus: step.Status,
-		PreviousPhase:  step.State.Phase,
-		NextStatus:     status,
-		NextPhase:      next.Phase,
-	}); err != nil {
-		return err
-	}
-	q := dbgen.New(tx)
-	if next.Boundary != nil && step.State.Boundary == nil {
-		b := next.Boundary
-		if err = store.RequireOne(q.InsertCaptureBoundary(ctx, dbgen.InsertCaptureBoundaryParams{
-			OperationID:       step.OperationID,
-			Path:              b.Path,
-			ParentDevice:      int64(b.Parent.Device),
-			ParentInode:       int64(b.Parent.Inode),
-			ParentMode:        int64(b.Parent.Mode),
-			PublicationDevice: int64(b.SnapshotDirIdentity.Device),
-			PublicationInode:  int64(b.SnapshotDirIdentity.Inode),
-			PublicationMode:   int64(b.SnapshotDirIdentity.Mode),
-		})); err != nil {
-			return err
-		}
-	} else if !reflect.DeepEqual(next.Boundary, step.State.Boundary) {
+	// The boundary and the artifact digests are write-once witness sets.
+	if next.Boundary != nil && step.State.Boundary != nil && !reflect.DeepEqual(next.Boundary, step.State.Boundary) {
 		return fmt.Errorf("capture boundary changed")
 	}
-	if err = store.RequireOne(q.UpdateCaptureProgress(ctx, dbgen.UpdateCaptureProgressParams{
-		OperationID:     step.OperationID,
-		ResumeRequired:  next.ResumeRequired,
-		Captured:        next.Captured,
-		Materialized:    next.Materialized,
-		ArtifactsSynced: next.ArtifactsSynced,
-	})); err != nil {
-		return err
-	}
-	if len(step.State.Files) == 0 {
-		for path, digest := range next.Files {
-			if err = store.RequireOne(q.InsertCaptureFile(ctx, dbgen.InsertCaptureFileParams{
-				OperationID: step.OperationID,
-				Path:        path,
-				Digest:      digest,
-			})); err != nil {
-				return err
-			}
-		}
-	} else if !reflect.DeepEqual(step.State.Files, next.Files) {
+	if len(step.State.Files) > 0 && !reflect.DeepEqual(step.State.Files, next.Files) {
 		return fmt.Errorf("capture artifact digests changed")
 	}
-	return store.RequireOne(q.UpdateCaptureError(ctx, dbgen.UpdateCaptureErrorParams{
-		OperationID: step.OperationID,
-		StepError:   next.Error,
+	return store.RequireOne(dbgen.New(tx).TransitionCapture(ctx, dbgen.TransitionCaptureParams{
+		OperationID:    step.OperationID,
+		InputHash:      step.Hash,
+		PreviousStatus: step.Status,
+		NextStatus:     status,
+		Payload:        operation.Encode(next),
+		PreviousPhase: sql.NullString{
+			String: step.State.Phase,
+			Valid:  true,
+		},
+		NextPhase: sql.NullString{
+			String: next.Phase,
+			Valid:  true,
+		},
 	}))
 }
 

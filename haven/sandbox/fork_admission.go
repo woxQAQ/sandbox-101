@@ -17,7 +17,6 @@ import (
 	"github.com/woxQAQ/haven/ownership"
 	"github.com/woxQAQ/haven/quota"
 	"github.com/woxQAQ/haven/sandbox/internal/dbgen"
-	"github.com/woxQAQ/haven/store"
 	"github.com/woxQAQ/haven/supply"
 )
 
@@ -322,10 +321,8 @@ func (admission *forkAdmission) admitIntent(ctx context.Context, tx *sql.Tx) err
 		ExpectedInstance:    "",
 		Status:              "pending",
 		Phase:               state.Phase,
+		Payload:             operation.Encode(forkProgressDoc{}),
 	}); err != nil {
-		return err
-	}
-	if err := store.RequireOne(dbgen.New(tx).InsertForkProgress(ctx, admission.Parent.ID)); err != nil {
 		return err
 	}
 	if err := quota.AddResourceReference(ctx, tx, quota.ResourceReference{

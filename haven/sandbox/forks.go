@@ -255,29 +255,29 @@ func LoadForkInTx(ctx context.Context, query *sql.Tx, id string) (ForkStep, erro
 	if err = json.Unmarshal(payload, &step.Input); err != nil {
 		return step, err
 	}
-	progress, err := dbgen.New(query).ReadForkProgress(ctx, id)
-	if err != nil {
+	doc, present, err := store.UnmarshalDoc[forkProgressDoc](record.Payload)
+	if err != nil || !present {
 		return step, fmt.Errorf("cannot read fork progress for %s: %v", id, err)
 	}
 	step.State = ForkState{
 		Phase:    record.Phase.String,
-		Error:    record.StepError,
+		Error:    doc.Error,
 		Snapshot: step.Input.Snapshot,
 	}
-	if progress.CaptureOperationID.Valid {
+	if doc.CaptureOperationID != "" {
 		if step.Input.Snapshot != nil {
 			return step, fmt.Errorf("fork has conflicting snapshot sources")
 		}
-		source, err := machine.CapturePublication(ctx, query, progress.CaptureOperationID.String)
+		source, err := machine.CapturePublication(ctx, query, doc.CaptureOperationID)
 		if err != nil {
 			return step, err
 		}
-		if operation.Digest(operation.Encode(source)) != progress.PublicationHash.String {
+		if operation.Digest(operation.Encode(source)) != doc.PublicationHash {
 			return step, fmt.Errorf("fork original capture publication changed")
 		}
 		step.State.Snapshot = &source
 	}
-	for index := int64(0); index < progress.ChildCount; index++ {
+	for index := 0; index < doc.ChildCount; index++ {
 		childOp, _, err := machine.LoadChildOperationInTx(ctx, query, id, fmt.Sprintf("branch:%d", index))
 		if err != nil {
 			return step, fmt.Errorf("cannot read fork %s branch %d: %v", id, index, err)
@@ -398,6 +398,16 @@ func forkTargetIDs(input ForkInput) []string {
 	return ids
 }
 
+// forkProgressDoc persists the fork anchors: the source capture identity and
+// the branch count. The snapshot and children are rebuilt from those anchors
+// and reverified on every load.
+type forkProgressDoc struct {
+	CaptureOperationID string `json:"capture_operation_id,omitempty"`
+	PublicationHash    string `json:"publication_hash,omitempty"`
+	ChildCount         int    `json:"child_count"`
+	Error              string `json:"error,omitempty"`
+}
+
 func transitionFork(ctx context.Context, tx *sql.Tx, step ForkStep, next ForkState, status string) error {
 	current, err := LoadForkInTx(ctx, tx, step.OperationID)
 	if err != nil {
@@ -406,34 +416,28 @@ func transitionFork(ctx context.Context, tx *sql.Tx, step ForkStep, next ForkSta
 	if !reflect.DeepEqual(current.State, step.State) {
 		return fmt.Errorf("fork progress changed")
 	}
-	if err = operation.AdvancePhase(ctx, tx, operation.PhaseChange{
+	doc := forkProgressDoc{
+		ChildCount: len(next.Children),
+		Error:      next.Error,
+	}
+	if next.Snapshot != nil && step.Input.Snapshot == nil {
+		doc.CaptureOperationID = next.Snapshot.CaptureOperation
+		doc.PublicationHash = operation.Digest(operation.Encode(next.Snapshot))
+	}
+	return store.RequireOne(dbgen.New(tx).TransitionFork(ctx, dbgen.TransitionForkParams{
 		OperationID:    step.OperationID,
-		StepKey:        "fork_group",
 		InputHash:      step.Hash,
 		PreviousStatus: step.Status,
-		PreviousPhase:  step.State.Phase,
 		NextStatus:     status,
-		NextPhase:      next.Phase,
-	}); err != nil {
-		return err
-	}
-	var captureID, hash sql.NullString
-	if step.Input.Snapshot == nil && next.Snapshot != nil {
-		captureID = optionalID(next.Snapshot.CaptureOperation)
-		hash = optionalID(operation.Digest(operation.Encode(next.Snapshot)))
-	}
-	q := dbgen.New(tx)
-	if err = store.RequireOne(q.SaveForkProgress(ctx, dbgen.SaveForkProgressParams{
-		OperationID:        step.OperationID,
-		CaptureOperationID: captureID,
-		PublicationHash:    hash,
-		ChildCount:         int64(len(next.Children)),
-	})); err != nil {
-		return err
-	}
-	return store.RequireOne(q.SetForkError(ctx, dbgen.SetForkErrorParams{
-		OperationID: step.OperationID,
-		StepError:   next.Error,
+		Payload:        operation.Encode(doc),
+		PreviousPhase: sql.NullString{
+			String: step.State.Phase,
+			Valid:  true,
+		},
+		NextPhase: sql.NullString{
+			String: next.Phase,
+			Valid:  true,
+		},
 	}))
 }
 

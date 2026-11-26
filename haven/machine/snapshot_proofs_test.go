@@ -37,7 +37,7 @@ func TestLoadSnapshotSourceForRestoreRejectsUnavailablePublication(t *testing.T)
 		{"tenant mismatch", "UPDATE snapshots SET tenant_id='other' WHERE id=?", snapshotID, errs.ErrManualRecovery},
 		{"capture operation mismatch", "UPDATE snapshot_owners SET source_operation_id=(SELECT id FROM operations WHERE id<>source_operation_id LIMIT 1) WHERE snapshot_id=?", snapshotID, errs.ErrManualRecovery},
 		{"unsupported source", "UPDATE snapshot_owners SET source_kind='root_import' WHERE snapshot_id=?", snapshotID, errs.ErrIncompatible},
-		{"missing directory identity", "DELETE FROM capture_boundaries WHERE operation_id=?", capture.OperationID, errs.ErrManualRecovery},
+		{"missing directory identity", "UPDATE operation_steps SET payload=replace(payload,'\"boundary\"','\"dropped\"') WHERE operation_id=? AND step_key='capture'", capture.OperationID, errs.ErrManualRecovery},
 		{"manifest mismatch", "UPDATE snapshots SET manifest_hash='damaged' WHERE id=?", snapshotID, errs.ErrManualRecovery},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

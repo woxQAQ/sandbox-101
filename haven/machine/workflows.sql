@@ -14,29 +14,8 @@ INSERT INTO operation_steps(operation_id,step_key,action,input_hash,input,payloa
 -- name: TransitionResource :execrows
 UPDATE operation_steps SET phase=sqlc.arg(next_phase),status=sqlc.arg(next_status),payload=sqlc.arg(payload) WHERE operation_id=sqlc.arg(operation_id) AND step_key='resource' AND phase=sqlc.arg(previous_phase) AND status=sqlc.arg(previous_status) AND input_hash=sqlc.arg(input_hash) AND status IN ('pending','running') AND (sqlc.arg(next_status)<>'succeeded' OR status='running');
 
--- name: InsertCaptureProgress :execrows
-INSERT INTO capture_progress(operation_id) VALUES(?);
-
--- name: GetCaptureBoundary :one
-SELECT * FROM capture_boundaries WHERE operation_id=?;
-
--- name: InsertCaptureBoundary :execrows
-INSERT INTO capture_boundaries(operation_id,path,parent_device,parent_inode,parent_mode,publication_device,publication_inode,publication_mode) VALUES(?,?,?,?,?,?,?,?);
-
--- name: ReadCaptureProgress :one
-SELECT resume_required,captured,materialized,artifacts_synced FROM capture_progress WHERE operation_id=?;
-
--- name: UpdateCaptureProgress :execrows
-UPDATE capture_progress SET resume_required=?,captured=?,materialized=?,artifacts_synced=? WHERE operation_id=?;
-
--- name: ListCaptureFiles :many
-SELECT path,digest FROM capture_files WHERE operation_id=? ORDER BY path;
-
--- name: InsertCaptureFile :execrows
-INSERT INTO capture_files(operation_id,path,digest) VALUES(?,?,?);
-
--- name: UpdateCaptureError :execrows
-UPDATE operation_steps SET step_error=? WHERE operation_id=? AND step_key='capture';
+-- name: TransitionCapture :execrows
+UPDATE operation_steps SET status=sqlc.arg(next_status),phase=sqlc.arg(next_phase),payload=sqlc.arg(payload) WHERE operation_id=sqlc.arg(operation_id) AND step_key='capture' AND input_hash=sqlc.arg(input_hash) AND status=sqlc.arg(previous_status) AND phase=sqlc.arg(previous_phase) AND status IN ('pending','running');
 
 -- name: TransitionDirectRetirement :execrows
 UPDATE operation_steps SET status=sqlc.arg(next_status),phase=sqlc.arg(next_phase),retired_by=sqlc.narg(retired_by) WHERE operation_id=sqlc.arg(operation_id) AND step_key='direct_retirement' AND input_hash=sqlc.arg(input_hash) AND status=sqlc.arg(previous_status) AND phase=sqlc.arg(previous_phase) AND retired_by IS NULL AND status IN ('pending','running') AND (sqlc.arg(next_phase)<>'pending' OR status='pending') AND (sqlc.arg(next_phase)<>'replaced' OR status='pending') AND (sqlc.arg(next_phase)<>'complete' OR status='running');

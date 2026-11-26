@@ -187,26 +187,6 @@ func (q *Queries) CountUnfinishedCleanupResource(ctx context.Context, arg CountU
 	return count, err
 }
 
-const getCaptureBoundary = `-- name: GetCaptureBoundary :one
-SELECT operation_id, path, parent_device, parent_inode, parent_mode, publication_device, publication_inode, publication_mode FROM capture_boundaries WHERE operation_id=?
-`
-
-func (q *Queries) GetCaptureBoundary(ctx context.Context, operationID string) (CaptureBoundary, error) {
-	row := q.db.QueryRowContext(ctx, getCaptureBoundary, operationID)
-	var i CaptureBoundary
-	err := row.Scan(
-		&i.OperationID,
-		&i.Path,
-		&i.ParentDevice,
-		&i.ParentInode,
-		&i.ParentMode,
-		&i.PublicationDevice,
-		&i.PublicationInode,
-		&i.PublicationMode,
-	)
-	return i, err
-}
-
 const getPendingCleanupBody = `-- name: GetPendingCleanupBody :one
 SELECT witness_hash FROM cleanup_intents WHERE id=? AND operation_id=? AND status='pending'
 `
@@ -378,68 +358,6 @@ func (q *Queries) InsertBlockedCleanup(ctx context.Context, arg InsertBlockedCle
 	return result.RowsAffected()
 }
 
-const insertCaptureBoundary = `-- name: InsertCaptureBoundary :execrows
-INSERT INTO capture_boundaries(operation_id,path,parent_device,parent_inode,parent_mode,publication_device,publication_inode,publication_mode) VALUES(?,?,?,?,?,?,?,?)
-`
-
-type InsertCaptureBoundaryParams struct {
-	OperationID       string
-	Path              string
-	ParentDevice      int64
-	ParentInode       int64
-	ParentMode        int64
-	PublicationDevice int64
-	PublicationInode  int64
-	PublicationMode   int64
-}
-
-func (q *Queries) InsertCaptureBoundary(ctx context.Context, arg InsertCaptureBoundaryParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, insertCaptureBoundary,
-		arg.OperationID,
-		arg.Path,
-		arg.ParentDevice,
-		arg.ParentInode,
-		arg.ParentMode,
-		arg.PublicationDevice,
-		arg.PublicationInode,
-		arg.PublicationMode,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
-const insertCaptureFile = `-- name: InsertCaptureFile :execrows
-INSERT INTO capture_files(operation_id,path,digest) VALUES(?,?,?)
-`
-
-type InsertCaptureFileParams struct {
-	OperationID string
-	Path        string
-	Digest      string
-}
-
-func (q *Queries) InsertCaptureFile(ctx context.Context, arg InsertCaptureFileParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, insertCaptureFile, arg.OperationID, arg.Path, arg.Digest)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
-const insertCaptureProgress = `-- name: InsertCaptureProgress :execrows
-INSERT INTO capture_progress(operation_id) VALUES(?)
-`
-
-func (q *Queries) InsertCaptureProgress(ctx context.Context, operationID string) (int64, error) {
-	result, err := q.db.ExecContext(ctx, insertCaptureProgress, operationID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
 const insertCleanupIntent = `-- name: InsertCleanupIntent :execrows
 INSERT INTO cleanup_intents(id,operation_id,resource_kind,resource_id,status,step_key,witness_hash) VALUES(?,?,?,?,'pending',?,?)
 `
@@ -548,38 +466,6 @@ func (q *Queries) InsertResourceStep(ctx context.Context, arg InsertResourceStep
 	return result.RowsAffected()
 }
 
-const listCaptureFiles = `-- name: ListCaptureFiles :many
-SELECT path,digest FROM capture_files WHERE operation_id=? ORDER BY path
-`
-
-type ListCaptureFilesRow struct {
-	Path   string
-	Digest string
-}
-
-func (q *Queries) ListCaptureFiles(ctx context.Context, operationID string) ([]ListCaptureFilesRow, error) {
-	rows, err := q.db.QueryContext(ctx, listCaptureFiles, operationID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ListCaptureFilesRow
-	for rows.Next() {
-		var i ListCaptureFilesRow
-		if err := rows.Scan(&i.Path, &i.Digest); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listLiveDirectRetirements = `-- name: ListLiveDirectRetirements :many
 SELECT operation_id FROM operation_steps WHERE step_key='direct_retirement' AND candidate_resource_id=? AND status IN ('pending','running')
 `
@@ -680,29 +566,6 @@ func (q *Queries) PendingCleanupResourceOwner(ctx context.Context, arg PendingCl
 	var operation_id string
 	err := row.Scan(&operation_id)
 	return operation_id, err
-}
-
-const readCaptureProgress = `-- name: ReadCaptureProgress :one
-SELECT resume_required,captured,materialized,artifacts_synced FROM capture_progress WHERE operation_id=?
-`
-
-type ReadCaptureProgressRow struct {
-	ResumeRequired  bool
-	Captured        bool
-	Materialized    bool
-	ArtifactsSynced bool
-}
-
-func (q *Queries) ReadCaptureProgress(ctx context.Context, operationID string) (ReadCaptureProgressRow, error) {
-	row := q.db.QueryRowContext(ctx, readCaptureProgress, operationID)
-	var i ReadCaptureProgressRow
-	err := row.Scan(
-		&i.ResumeRequired,
-		&i.Captured,
-		&i.Materialized,
-		&i.ArtifactsSynced,
-	)
-	return i, err
 }
 
 const retainCleanup = `-- name: RetainCleanup :execrows
@@ -822,6 +685,36 @@ func (q *Queries) TransferPendingCleanupResource(ctx context.Context, arg Transf
 	return result.RowsAffected()
 }
 
+const transitionCapture = `-- name: TransitionCapture :execrows
+UPDATE operation_steps SET status=?1,phase=?2,payload=?3 WHERE operation_id=?4 AND step_key='capture' AND input_hash=?5 AND status=?6 AND phase=?7 AND status IN ('pending','running')
+`
+
+type TransitionCaptureParams struct {
+	NextStatus     string
+	NextPhase      sql.NullString
+	Payload        []byte
+	OperationID    string
+	InputHash      string
+	PreviousStatus string
+	PreviousPhase  sql.NullString
+}
+
+func (q *Queries) TransitionCapture(ctx context.Context, arg TransitionCaptureParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, transitionCapture,
+		arg.NextStatus,
+		arg.NextPhase,
+		arg.Payload,
+		arg.OperationID,
+		arg.InputHash,
+		arg.PreviousStatus,
+		arg.PreviousPhase,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const transitionDirectCleanup = `-- name: TransitionDirectCleanup :execrows
 UPDATE cleanup_intents SET status=?1 WHERE id=?2 AND operation_id=?3 AND resource_kind='direct_policy' AND status=?4
 `
@@ -899,49 +792,6 @@ func (q *Queries) TransitionResource(ctx context.Context, arg TransitionResource
 		arg.PreviousPhase,
 		arg.PreviousStatus,
 		arg.InputHash,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
-const updateCaptureError = `-- name: UpdateCaptureError :execrows
-UPDATE operation_steps SET step_error=? WHERE operation_id=? AND step_key='capture'
-`
-
-type UpdateCaptureErrorParams struct {
-	StepError   string
-	OperationID string
-}
-
-func (q *Queries) UpdateCaptureError(ctx context.Context, arg UpdateCaptureErrorParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, updateCaptureError, arg.StepError, arg.OperationID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
-const updateCaptureProgress = `-- name: UpdateCaptureProgress :execrows
-UPDATE capture_progress SET resume_required=?,captured=?,materialized=?,artifacts_synced=? WHERE operation_id=?
-`
-
-type UpdateCaptureProgressParams struct {
-	ResumeRequired  bool
-	Captured        bool
-	Materialized    bool
-	ArtifactsSynced bool
-	OperationID     string
-}
-
-func (q *Queries) UpdateCaptureProgress(ctx context.Context, arg UpdateCaptureProgressParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, updateCaptureProgress,
-		arg.ResumeRequired,
-		arg.Captured,
-		arg.Materialized,
-		arg.ArtifactsSynced,
-		arg.OperationID,
 	)
 	if err != nil {
 		return 0, err

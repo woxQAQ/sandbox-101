@@ -182,10 +182,10 @@ func (c *Captures) AdmitForParent(ctx context.Context, request CaptureRequest, p
 		ExpectedInstance:    request.ExpectedInstance,
 		Status:              "pending",
 		Phase:               "admitted",
+		Payload: operation.Encode(CaptureState{
+			Phase: "admitted",
+		}),
 	}); err != nil {
-		return empty, err
-	}
-	if err = store.RequireOne(dbgen.New(tx).InsertCaptureProgress(ctx, accepted.ID)); err != nil {
 		return empty, err
 	}
 	if err = admitCapturePublication(ctx, tx, publication); err != nil {
