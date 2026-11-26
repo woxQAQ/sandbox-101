@@ -510,7 +510,7 @@ func (q *Queries) DeleteVersion(ctx context.Context, arg DeleteVersionParams) (i
 }
 
 const getCapture = `-- name: GetCapture :one
-SELECT deleted_at, id, active_id, source_vm_id, tenant_id, capture_operation_id, source_instance, directory, published, deleting, manifest_hash FROM snapshots WHERE deleted_at IS NULL AND id=? AND source_vm_id=?
+SELECT deleted_at, id, active_id, source_vm_id, tenant_id, capture_operation_id, source_instance, directory, published, deleting, manifest_hash, rev, doc FROM snapshots WHERE deleted_at IS NULL AND id=? AND source_vm_id=?
 `
 
 type GetCaptureParams struct {
@@ -533,12 +533,14 @@ func (q *Queries) GetCapture(ctx context.Context, arg GetCaptureParams) (Snapsho
 		&i.Published,
 		&i.Deleting,
 		&i.ManifestHash,
+		&i.Rev,
+		&i.Doc,
 	)
 	return i, err
 }
 
 const getCurrent = `-- name: GetCurrent :one
-SELECT v.deleted_at, v.id, v.active_id, v.slot, v.current_instance, v.state, v.operation_id, v.generation_operation_id, v.directory, v.resource_hash, v.verified, v.agent_ready, v.deleting, v.observation_hash,s.input,s.input_hash FROM vms v LEFT JOIN operation_steps s ON s.operation_id=v.generation_operation_id AND s.step_key='resource' WHERE v.deleted_at IS NULL AND v.id=?
+SELECT v.deleted_at, v.id, v.active_id, v.slot, v.current_instance, v.state, v.operation_id, v.generation_operation_id, v.directory, v.resource_hash, v.verified, v.agent_ready, v.deleting, v.observation_hash, v.rev, v.doc,s.input,s.input_hash FROM vms v LEFT JOIN operation_steps s ON s.operation_id=v.generation_operation_id AND s.step_key='resource' WHERE v.deleted_at IS NULL AND v.id=?
 `
 
 type GetCurrentRow struct {
@@ -565,6 +567,8 @@ func (q *Queries) GetCurrent(ctx context.Context, id string) (GetCurrentRow, err
 		&i.Vm.AgentReady,
 		&i.Vm.Deleting,
 		&i.Vm.ObservationHash,
+		&i.Vm.Rev,
+		&i.Vm.Doc,
 		&i.Input,
 		&i.InputHash,
 	)
@@ -611,7 +615,7 @@ func (q *Queries) GetNetworkPolicy(ctx context.Context, vmID string) (GetNetwork
 }
 
 const getPublishedBody = `-- name: GetPublishedBody :one
-SELECT deleted_at, id, active_id, source_vm_id, tenant_id, capture_operation_id, source_instance, directory, published, deleting, manifest_hash FROM snapshots WHERE deleted_at IS NULL AND id=? AND published=1 AND deleting=? AND source_vm_id=?
+SELECT deleted_at, id, active_id, source_vm_id, tenant_id, capture_operation_id, source_instance, directory, published, deleting, manifest_hash, rev, doc FROM snapshots WHERE deleted_at IS NULL AND id=? AND published=1 AND deleting=? AND source_vm_id=?
 `
 
 type GetPublishedBodyParams struct {
@@ -635,6 +639,8 @@ func (q *Queries) GetPublishedBody(ctx context.Context, arg GetPublishedBodyPara
 		&i.Published,
 		&i.Deleting,
 		&i.ManifestHash,
+		&i.Rev,
+		&i.Doc,
 	)
 	return i, err
 }
@@ -657,7 +663,7 @@ func (q *Queries) GetPublishedSnapshotRecordHash(ctx context.Context, arg GetPub
 }
 
 const getTenantSnapshotWithOwner = `-- name: GetTenantSnapshotWithOwner :one
-SELECT s.deleted_at, s.id, s.active_id, s.source_vm_id, s.tenant_id, s.capture_operation_id, s.source_instance, s.directory, s.published, s.deleting, s.manifest_hash,o.source_operation_id,o.source_kind
+SELECT s.deleted_at, s.id, s.active_id, s.source_vm_id, s.tenant_id, s.capture_operation_id, s.source_instance, s.directory, s.published, s.deleting, s.manifest_hash, s.rev, s.doc,o.source_operation_id,o.source_kind
 FROM snapshots s JOIN snapshot_owners o ON o.snapshot_id=s.id WHERE s.deleted_at IS NULL AND s.id=? AND o.tenant_id=?
 `
 
@@ -687,6 +693,8 @@ func (q *Queries) GetTenantSnapshotWithOwner(ctx context.Context, arg GetTenantS
 		&i.Snapshot.Published,
 		&i.Snapshot.Deleting,
 		&i.Snapshot.ManifestHash,
+		&i.Snapshot.Rev,
+		&i.Snapshot.Doc,
 		&i.SourceOperationID,
 		&i.SourceKind,
 	)
@@ -965,7 +973,7 @@ func (q *Queries) ListSlots(ctx context.Context) ([]int64, error) {
 }
 
 const listSnapshots = `-- name: ListSnapshots :many
-SELECT deleted_at, id, active_id, source_vm_id, tenant_id, capture_operation_id, source_instance, directory, published, deleting, manifest_hash FROM snapshots WHERE deleted_at IS NULL ORDER BY id
+SELECT deleted_at, id, active_id, source_vm_id, tenant_id, capture_operation_id, source_instance, directory, published, deleting, manifest_hash, rev, doc FROM snapshots WHERE deleted_at IS NULL ORDER BY id
 `
 
 func (q *Queries) ListSnapshots(ctx context.Context) ([]Snapshot, error) {
@@ -989,6 +997,8 @@ func (q *Queries) ListSnapshots(ctx context.Context) ([]Snapshot, error) {
 			&i.Published,
 			&i.Deleting,
 			&i.ManifestHash,
+			&i.Rev,
+			&i.Doc,
 		); err != nil {
 			return nil, err
 		}

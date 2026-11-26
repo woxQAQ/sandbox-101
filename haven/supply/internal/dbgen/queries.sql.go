@@ -261,7 +261,7 @@ func (q *Queries) GetTemplateLabels(ctx context.Context, versionID string) ([]Ge
 }
 
 const getTemplateVersion = `-- name: GetTemplateVersion :one
-SELECT v.operation_id, v.template_id, v.image, v.vcpus, v.memory_mib, v.disk_mib, v.warmup, v.snapshot_id, v.target_warm,o.tenant_id FROM template_versions v JOIN template_owners o ON o.template_id=v.template_id WHERE v.operation_id=?
+SELECT v.operation_id, v.template_id, v.image, v.vcpus, v.memory_mib, v.disk_mib, v.warmup, v.snapshot_id, v.target_warm, v.doc,o.tenant_id FROM template_versions v JOIN template_owners o ON o.template_id=v.template_id WHERE v.operation_id=?
 `
 
 type GetTemplateVersionRow struct {
@@ -274,6 +274,7 @@ type GetTemplateVersionRow struct {
 	Warmup      string
 	SnapshotID  string
 	TargetWarm  int64
+	Doc         []byte
 	TenantID    string
 }
 
@@ -290,6 +291,7 @@ func (q *Queries) GetTemplateVersion(ctx context.Context, operationID string) (G
 		&i.Warmup,
 		&i.SnapshotID,
 		&i.TargetWarm,
+		&i.Doc,
 		&i.TenantID,
 	)
 	return i, err

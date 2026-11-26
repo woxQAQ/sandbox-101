@@ -48,6 +48,7 @@ type ImageManifest struct {
 	Builder       string
 	LayersPresent bool
 	ToolsPresent  bool
+	Doc           []byte
 }
 
 type ImagePreparation struct {

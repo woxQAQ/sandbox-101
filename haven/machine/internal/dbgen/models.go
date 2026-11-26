@@ -81,6 +81,8 @@ type Snapshot struct {
 	Published          int64
 	Deleting           int64
 	ManifestHash       sql.NullString
+	Rev                int64
+	Doc                []byte
 }
 
 type Vm struct {
@@ -98,4 +100,6 @@ type Vm struct {
 	AgentReady            int64
 	Deleting              int64
 	ObservationHash       sql.NullString
+	Rev                   int64
+	Doc                   []byte
 }

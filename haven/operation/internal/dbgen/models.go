@@ -62,6 +62,9 @@ type Operation struct {
 	ResultSnapshotID   string
 	ResourceReady      bool
 	ResultError        string
+	Request            []byte
+	Result             []byte
+	Publication        []byte
 	CreatedAt          string
 	FinishedAt         string
 }

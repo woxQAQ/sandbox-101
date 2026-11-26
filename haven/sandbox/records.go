@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"reflect"
 	"time"
 
 	"github.com/woxQAQ/haven/loom"
@@ -93,7 +94,15 @@ func LoadSandbox(ctx context.Context, query store.DBTX, id, tenant string) (owne
 }
 
 func insertSandbox(ctx context.Context, tx *sql.Tx, record ownership.Sandbox) error {
-	return store.RequireOne(dbgen.New(tx).InsertSandbox(ctx, dbgen.InsertSandboxParams(sandboxRow(record))))
+	row := sandboxRow(record)
+	return store.RequireOne(dbgen.New(tx).InsertSandbox(ctx, dbgen.InsertSandboxParams{
+		ID: row.ID, Tenant: row.Tenant, State: row.State, TemplateID: row.TemplateID,
+		Vcpus: row.Vcpus, MemoryMib: row.MemoryMib, DiskMib: row.DiskMib,
+		CreationEpoch: row.CreationEpoch, CreatedAt: row.CreatedAt, ProvisionSource: row.ProvisionSource,
+		LastError: row.LastError, OperationID: row.OperationID, VmID: row.VmID, Instance: row.Instance,
+		SnapshotID: row.SnapshotID, SourceOperationID: row.SourceOperationID,
+		SlotOperationID: row.SlotOperationID, SlotInputHash: row.SlotInputHash,
+	}))
 }
 
 // replaceSandbox compares the complete prior row in the same write transaction.
@@ -107,7 +116,11 @@ func replaceSandbox(ctx context.Context, tx *sql.Tx, before, after ownership.San
 	if err != nil {
 		return err
 	}
-	if current != sandboxRow(before) || before.ID != after.ID || before.TenantID != after.TenantID {
+	// Doc is transition state owned by 029 and excluded from the ownership comparison.
+	current.Doc = nil
+	want := sandboxRow(before)
+	want.Doc = nil
+	if !reflect.DeepEqual(current, want) || before.ID != after.ID || before.TenantID != after.TenantID {
 		return fmt.Errorf("sandbox %s prior ownership changed", before.ID)
 	}
 	row := sandboxRow(after)

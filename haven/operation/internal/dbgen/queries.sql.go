@@ -263,7 +263,7 @@ func (q *Queries) GetOperationIDByTenantKey(ctx context.Context, arg GetOperatio
 }
 
 const getOperationProjection = `-- name: GetOperationProjection :one
-SELECT id, scope_kind, scope_id, idem_key, "action", request_kind, status, result_sandbox_id, result_vm_id, result_image_digest, result_template_id, result_checkpoint_id, result_snapshot_id, resource_ready, result_error, created_at, finished_at FROM operations WHERE id=?
+SELECT id, scope_kind, scope_id, idem_key, "action", request_kind, status, result_sandbox_id, result_vm_id, result_image_digest, result_template_id, result_checkpoint_id, result_snapshot_id, resource_ready, result_error, request, result, publication, created_at, finished_at FROM operations WHERE id=?
 `
 
 func (q *Queries) GetOperationProjection(ctx context.Context, id string) (Operation, error) {
@@ -285,6 +285,9 @@ func (q *Queries) GetOperationProjection(ctx context.Context, id string) (Operat
 		&i.ResultSnapshotID,
 		&i.ResourceReady,
 		&i.ResultError,
+		&i.Request,
+		&i.Result,
+		&i.Publication,
 		&i.CreatedAt,
 		&i.FinishedAt,
 	)
@@ -359,7 +362,7 @@ func (q *Queries) GetPublishedCheckpoint(ctx context.Context, operationID string
 }
 
 const getPublishedTemplate = `-- name: GetPublishedTemplate :one
-SELECT v.operation_id, v.template_id, v.image, v.vcpus, v.memory_mib, v.disk_mib, v.warmup, v.snapshot_id, v.target_warm,o.tenant_id FROM template_versions v JOIN template_owners o ON o.template_id=v.template_id WHERE v.operation_id=?
+SELECT v.operation_id, v.template_id, v.image, v.vcpus, v.memory_mib, v.disk_mib, v.warmup, v.snapshot_id, v.target_warm, v.doc,o.tenant_id FROM template_versions v JOIN template_owners o ON o.template_id=v.template_id WHERE v.operation_id=?
 `
 
 type GetPublishedTemplateRow struct {
@@ -372,6 +375,7 @@ type GetPublishedTemplateRow struct {
 	Warmup      string
 	SnapshotID  string
 	TargetWarm  int64
+	Doc         []byte
 	TenantID    string
 }
 
@@ -388,6 +392,7 @@ func (q *Queries) GetPublishedTemplate(ctx context.Context, operationID string) 
 		&i.Warmup,
 		&i.SnapshotID,
 		&i.TargetWarm,
+		&i.Doc,
 		&i.TenantID,
 	)
 	return i, err
@@ -449,7 +454,7 @@ func (q *Queries) GetRequestResource(ctx context.Context, operationID string) (O
 }
 
 const getScopedOperation = `-- name: GetScopedOperation :one
-SELECT id, scope_kind, scope_id, idem_key, "action", request_kind, status, result_sandbox_id, result_vm_id, result_image_digest, result_template_id, result_checkpoint_id, result_snapshot_id, resource_ready, result_error, created_at, finished_at FROM operations WHERE id=? AND scope_kind=? AND scope_id=?
+SELECT id, scope_kind, scope_id, idem_key, "action", request_kind, status, result_sandbox_id, result_vm_id, result_image_digest, result_template_id, result_checkpoint_id, result_snapshot_id, resource_ready, result_error, request, result, publication, created_at, finished_at FROM operations WHERE id=? AND scope_kind=? AND scope_id=?
 `
 
 type GetScopedOperationParams struct {
@@ -477,6 +482,9 @@ func (q *Queries) GetScopedOperation(ctx context.Context, arg GetScopedOperation
 		&i.ResultSnapshotID,
 		&i.ResourceReady,
 		&i.ResultError,
+		&i.Request,
+		&i.Result,
+		&i.Publication,
 		&i.CreatedAt,
 		&i.FinishedAt,
 	)
@@ -484,7 +492,7 @@ func (q *Queries) GetScopedOperation(ctx context.Context, arg GetScopedOperation
 }
 
 const getScopedRequest = `-- name: GetScopedRequest :one
-SELECT id, scope_kind, scope_id, idem_key, "action", request_kind, status, result_sandbox_id, result_vm_id, result_image_digest, result_template_id, result_checkpoint_id, result_snapshot_id, resource_ready, result_error, created_at, finished_at FROM operations WHERE scope_kind=? AND scope_id=? AND idem_key=?
+SELECT id, scope_kind, scope_id, idem_key, "action", request_kind, status, result_sandbox_id, result_vm_id, result_image_digest, result_template_id, result_checkpoint_id, result_snapshot_id, resource_ready, result_error, request, result, publication, created_at, finished_at FROM operations WHERE scope_kind=? AND scope_id=? AND idem_key=?
 `
 
 type GetScopedRequestParams struct {
@@ -512,6 +520,9 @@ func (q *Queries) GetScopedRequest(ctx context.Context, arg GetScopedRequestPara
 		&i.ResultSnapshotID,
 		&i.ResourceReady,
 		&i.ResultError,
+		&i.Request,
+		&i.Result,
+		&i.Publication,
 		&i.CreatedAt,
 		&i.FinishedAt,
 	)
@@ -1324,7 +1335,7 @@ func (q *Queries) ListStepsForRecovery(ctx context.Context) ([]ListStepsForRecov
 }
 
 const listUnpublishedOperations = `-- name: ListUnpublishedOperations :many
-SELECT o.id, o.scope_kind, o.scope_id, o.idem_key, o."action", o.request_kind, o.status, o.result_sandbox_id, o.result_vm_id, o.result_image_digest, o.result_template_id, o.result_checkpoint_id, o.result_snapshot_id, o.resource_ready, o.result_error, o.created_at, o.finished_at FROM operations o LEFT JOIN operation_publications p ON p.operation_id=o.id
+SELECT o.id, o.scope_kind, o.scope_id, o.idem_key, o."action", o.request_kind, o.status, o.result_sandbox_id, o.result_vm_id, o.result_image_digest, o.result_template_id, o.result_checkpoint_id, o.result_snapshot_id, o.resource_ready, o.result_error, o.request, o.result, o.publication, o.created_at, o.finished_at FROM operations o LEFT JOIN operation_publications p ON p.operation_id=o.id
 WHERE p.operation_id IS NULL ORDER BY o.id
 `
 
@@ -1353,6 +1364,9 @@ func (q *Queries) ListUnpublishedOperations(ctx context.Context) ([]Operation, e
 			&i.ResultSnapshotID,
 			&i.ResourceReady,
 			&i.ResultError,
+			&i.Request,
+			&i.Result,
+			&i.Publication,
 			&i.CreatedAt,
 			&i.FinishedAt,
 		); err != nil {

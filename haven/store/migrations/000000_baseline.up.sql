@@ -19,6 +19,9 @@ CREATE TABLE operations (
 	result_snapshot_id TEXT NOT NULL DEFAULT '',
 	resource_ready BOOLEAN NOT NULL DEFAULT 0 CHECK(resource_ready IN (0,1)),
 	result_error TEXT NOT NULL DEFAULT '',
+	request BLOB,
+	result BLOB,
+	publication BLOB,
 	created_at TEXT NOT NULL CHECK(created_at<>''),
 	finished_at TEXT NOT NULL,
 	CHECK((status IN ('succeeded','failed')) = (finished_at<>'')),
@@ -184,6 +187,7 @@ CREATE TABLE operation_steps (
 	expected_instance TEXT NOT NULL,
 	status TEXT NOT NULL CHECK(status IN ('pending','running','succeeded','failed')),
 	phase TEXT,
+	payload BLOB,
 	completed_at TEXT NOT NULL DEFAULT '',
 	result_snapshot_id TEXT NOT NULL DEFAULT '',
 	receipts_hash TEXT,
@@ -383,6 +387,8 @@ CREATE TABLE sandboxes (
 	source_operation_id TEXT REFERENCES operations(id) DEFERRABLE INITIALLY DEFERRED,
 	slot_operation_id TEXT REFERENCES operations(id) DEFERRABLE INITIALLY DEFERRED,
 	slot_input_hash TEXT,
+	rev INTEGER NOT NULL DEFAULT 0,
+	doc BLOB,
 	CHECK((slot_operation_id IS NULL)=(slot_input_hash IS NULL))
 );
 
@@ -396,6 +402,7 @@ CREATE TABLE template_versions (
 	warmup TEXT NOT NULL,
 	snapshot_id TEXT NOT NULL,
 	target_warm INTEGER NOT NULL CHECK(target_warm>=0),
+	doc BLOB,
 	UNIQUE(template_id,operation_id)
 );
 CREATE INDEX template_versions_by_snapshot ON template_versions(snapshot_id);
@@ -408,6 +415,7 @@ CREATE TABLE template_version_labels (
 CREATE TABLE templates (
 	id TEXT PRIMARY KEY NOT NULL,
 	published_operation_id TEXT NOT NULL,
+	doc BLOB,
 	FOREIGN KEY(id,published_operation_id) REFERENCES template_versions(template_id,operation_id)
 );
 
@@ -439,7 +447,8 @@ CREATE TABLE checkpoint_bindings (
 	vcpus INTEGER NOT NULL,
 	memory_mib INTEGER NOT NULL,
 	disk_mib INTEGER NOT NULL,
-	created_at TEXT NOT NULL
+	created_at TEXT NOT NULL,
+	doc BLOB
 );
 
 CREATE UNIQUE INDEX current_checkpoint_ids ON checkpoint_bindings(id) WHERE deleted_at IS NULL;
@@ -566,7 +575,9 @@ CREATE TABLE vms (
 	verified INTEGER NOT NULL DEFAULT 0 CHECK(verified IN (0,1)),
 	agent_ready INTEGER NOT NULL DEFAULT 0 CHECK(agent_ready IN (0,1)),
 	deleting INTEGER NOT NULL DEFAULT 0 CHECK(deleting IN (0,1)),
-	observation_hash TEXT
+	observation_hash TEXT,
+	rev INTEGER NOT NULL DEFAULT 0,
+	doc BLOB
 );
 
 CREATE INDEX current_vm_ids ON vms(id) WHERE deleted_at IS NULL;
@@ -610,6 +621,7 @@ CREATE TABLE image_manifests (
 	builder TEXT NOT NULL,
 	layers_present BOOLEAN NOT NULL,
 	tools_present BOOLEAN NOT NULL,
+	doc BLOB,
 	UNIQUE(digest,manifest_hash)
 );
 CREATE TABLE images (
@@ -696,6 +708,7 @@ CREATE TABLE image_caches (
 	builder TEXT NOT NULL,
 	diff_id TEXT NOT NULL,
 	witness_hash TEXT NOT NULL,
+	witness BLOB,
 	source_operation_id TEXT NOT NULL REFERENCES operations(id),
 	FOREIGN KEY(builder,diff_id,witness_hash) REFERENCES image_cache_witnesses(builder,diff_id,witness_hash)
 );
@@ -714,6 +727,8 @@ CREATE TABLE snapshots (
 	published INTEGER NOT NULL CHECK(published IN (0,1)),
 	deleting INTEGER NOT NULL CHECK(deleting IN (0,1)),
 	manifest_hash TEXT,
+	rev INTEGER NOT NULL DEFAULT 0,
+	doc BLOB,
 	CHECK((published=1)=(manifest_hash IS NOT NULL))
 );
 
@@ -724,7 +739,8 @@ CREATE TABLE resource_refs (
 	resource_kind TEXT NOT NULL,
 	resource_id TEXT NOT NULL,
 	holder_kind TEXT NOT NULL,
-	holder_id TEXT NOT NULL
+	holder_id TEXT NOT NULL,
+	payload BLOB
 );
 CREATE UNIQUE INDEX current_resource_refs ON resource_refs(resource_kind,resource_id,holder_kind,holder_id) WHERE deleted_at IS NULL;
 

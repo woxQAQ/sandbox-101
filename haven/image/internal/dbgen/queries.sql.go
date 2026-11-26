@@ -371,7 +371,7 @@ func (q *Queries) GetImportIntent(ctx context.Context, digest string) (GetImport
 }
 
 const getManifest = `-- name: GetManifest :one
-SELECT manifest_hash, digest, format, layout, architecture, builder, layers_present, tools_present FROM image_manifests WHERE manifest_hash=?
+SELECT manifest_hash, digest, format, layout, architecture, builder, layers_present, tools_present, doc FROM image_manifests WHERE manifest_hash=?
 `
 
 func (q *Queries) GetManifest(ctx context.Context, manifestHash string) (ImageManifest, error) {
@@ -386,6 +386,7 @@ func (q *Queries) GetManifest(ctx context.Context, manifestHash string) (ImageMa
 		&i.Builder,
 		&i.LayersPresent,
 		&i.ToolsPresent,
+		&i.Doc,
 	)
 	return i, err
 }
