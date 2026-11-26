@@ -6,19 +6,17 @@ UPDATE operation_steps SET phase=sqlc.arg(next_phase),status=sqlc.arg(next_statu
 AND input_hash=sqlc.arg(input_hash) AND phase=sqlc.arg(previous_phase) AND status=sqlc.arg(previous_status) AND status IN ('pending','running');
 
 -- name: InsertWarmClaimStep :execrows
-INSERT INTO operation_steps(operation_id,step_key,action,input_hash,candidate_resource_id,expected_instance,status,phase) VALUES(?,'warm_claim','claim',?,?,?,'pending','selected');
-
--- name: InsertWarmClaim :execrows
-INSERT INTO warm_claims(operation_id,refill_operation_id,source_operation_id) VALUES(?,?,?);
+INSERT INTO operation_steps(operation_id,step_key,action,input_hash,payload,candidate_resource_id,expected_instance,status,phase) VALUES(?,'warm_claim','claim',?,?,?,?,'pending','selected');
 
 -- name: GetWarmClaimSandboxID :one
 SELECT candidate_resource_id FROM operation_steps WHERE operation_id=? AND step_key='warm_claim';
 
 -- name: GetWarmClaimInputs :one
-SELECT w.refill_operation_id,w.source_operation_id,s.phase,a.input AS activation,a.input_hash AS activation_hash,o.scope_id
-FROM warm_claims w JOIN operation_steps s ON s.operation_id=w.operation_id AND s.step_key=w.step_key
-JOIN operation_steps a ON a.operation_id=w.operation_id AND a.step_key='activation:warm' AND a.action='activate'
-JOIN operations o ON o.id=w.operation_id AND o.scope_kind='tenant' WHERE w.operation_id=?;
+SELECT s.payload, a.input AS activation, a.input_hash AS activation_hash, o.scope_id
+FROM operation_steps a
+JOIN operations o ON o.id=a.operation_id AND o.scope_kind='tenant'
+JOIN operation_steps s ON s.operation_id=a.operation_id AND s.step_key='warm_claim'
+WHERE s.operation_id=? AND a.step_key='activation:warm' AND a.action='activate';
 
 -- name: TransitionWarmClaim :execrows
 UPDATE operation_steps SET phase=sqlc.arg(next_phase),status=sqlc.arg(next_status)

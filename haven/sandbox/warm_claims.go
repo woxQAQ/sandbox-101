@@ -195,6 +195,13 @@ type WarmClaimState struct {
 	Phase warmClaimPhase `json:"phase"`
 }
 
+// warmClaimAnchors pin the refill and source operation identities the frozen
+// claim input is rebuilt and verified from. They never change after admission.
+type warmClaimAnchors struct {
+	Refill string `json:"refill_operation_id"`
+	Source string `json:"source_operation_id"`
+}
+
 type WarmClaimStep struct {
 	OperationID string
 	Hash        string
@@ -224,6 +231,10 @@ func LoadWarmClaimInTx(ctx context.Context, query *sql.Tx, id string) (WarmClaim
 	if err != nil {
 		return step, fmt.Errorf("%w: missing frozen warm claim inputs: %v", errs.ErrManualRecovery, err)
 	}
+	anchors, present, err := store.UnmarshalDoc[warmClaimAnchors](row.Payload)
+	if err != nil || !present {
+		return step, fmt.Errorf("%w: missing frozen warm claim anchors", errs.ErrManualRecovery)
+	}
 	if operation.Digest(row.Activation) != row.ActivationHash {
 		return step, fmt.Errorf("warm claim activation or request changed")
 	}
@@ -239,11 +250,11 @@ func LoadWarmClaimInTx(ctx context.Context, query *sql.Tx, id string) (WarmClaim
 	if command == nil || parent.Request.Resource != nil || parent.Request.Action != claimAction {
 		return step, fmt.Errorf("warm claim command missing or changed")
 	}
-	refill, err := supply.LoadSupply(ctx, query, row.RefillOperationID)
+	refill, err := supply.LoadSupply(ctx, query, anchors.Refill)
 	if err != nil {
 		return step, fmt.Errorf("%w: missing warm refill history: %v", errs.ErrManualRecovery, err)
 	}
-	source, err := machine.LoadResourceStepInTx(ctx, query, row.SourceOperationID)
+	source, err := machine.LoadResourceStepInTx(ctx, query, anchors.Source)
 	if err != nil || source.Input.Restore == nil {
 		return step, fmt.Errorf("%w: missing warm resource history: %v", errs.ErrManualRecovery, err)
 	}
@@ -267,7 +278,7 @@ func LoadWarmClaimInTx(ctx context.Context, query *sql.Tx, id string) (WarmClaim
 		RestoreSource: *source.Input.Restore,
 	}
 	step.Hash, step.Status = record.InputHash, record.Status
-	step.State.Phase = warmClaimPhase(row.Phase.String)
+	step.State.Phase = warmClaimPhase(record.Phase.String)
 	if operation.Digest(operation.Encode(step.Input)) != step.Hash {
 		return step, fmt.Errorf("warm claim checksum changed")
 	}

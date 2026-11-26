@@ -540,13 +540,14 @@ func (q *Queries) GetCapture(ctx context.Context, arg GetCaptureParams) (Snapsho
 }
 
 const getCurrent = `-- name: GetCurrent :one
-SELECT v.deleted_at, v.id, v.active_id, v.slot, v.current_instance, v.state, v.operation_id, v.generation_operation_id, v.directory, v.resource_hash, v.verified, v.agent_ready, v.deleting, v.observation_hash, v.rev, v.doc,s.input,s.input_hash FROM vms v LEFT JOIN operation_steps s ON s.operation_id=v.generation_operation_id AND s.step_key='resource' WHERE v.deleted_at IS NULL AND v.id=?
+SELECT v.deleted_at, v.id, v.active_id, v.slot, v.current_instance, v.state, v.operation_id, v.generation_operation_id, v.directory, v.resource_hash, v.verified, v.agent_ready, v.deleting, v.observation_hash, v.rev, v.doc,s.input,s.input_hash,s.payload FROM vms v LEFT JOIN operation_steps s ON s.operation_id=v.generation_operation_id AND s.step_key='resource' WHERE v.deleted_at IS NULL AND v.id=?
 `
 
 type GetCurrentRow struct {
 	Vm        Vm
 	Input     []byte
 	InputHash sql.NullString
+	Payload   []byte
 }
 
 func (q *Queries) GetCurrent(ctx context.Context, id string) (GetCurrentRow, error) {
@@ -571,6 +572,7 @@ func (q *Queries) GetCurrent(ctx context.Context, id string) (GetCurrentRow, err
 		&i.Vm.Doc,
 		&i.Input,
 		&i.InputHash,
+		&i.Payload,
 	)
 	return i, err
 }

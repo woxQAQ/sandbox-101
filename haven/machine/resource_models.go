@@ -105,41 +105,17 @@ func LoadResourceStepInTx(ctx context.Context, tx *sql.Tx, id string) (ResourceS
 	if err = json.Unmarshal(input, &step.Input); err != nil {
 		return step, err
 	}
-	progress, err := q.GetResourceProgress(ctx, id)
+	state, present, err := store.UnmarshalDoc[ResourceState](row.Payload)
 	if err != nil {
-		return step, fmt.Errorf("resource progress missing for %s: %v", id, err)
+		return step, fmt.Errorf("resource progress unavailable for %s: %v", id, err)
 	}
-	snapshot := ""
-	if step.Input.Restore != nil {
-		snapshot = step.Input.Restore.Snapshot.ID
+	if !present {
+		return step, fmt.Errorf("resource progress missing for %s", id)
 	}
-	if progress.RestoreSnapshotID.String != snapshot || progress.BackingHolder.String != step.Input.BackingHolder {
-		return step, fmt.Errorf("resource backing provenance changed")
+	if state.Phase != row.Phase.String {
+		return step, fmt.Errorf("resource step phase disagrees with its progress")
 	}
-	step.State = ResourceState{
-		Phase:          row.Phase.String,
-		BackingReady:   progress.BackingReady,
-		RestoreBlocked: progress.RestoreBlocked,
-		Witness:        progress.ResultInstance,
-		Error:          progress.Error,
-	}
-	if progress.DiskDevice.Valid {
-		step.State.DiskIdentity = &loom.FileIdentity{
-			Device: uint64(progress.DiskDevice.Int64),
-			Inode:  uint64(progress.DiskInode.Int64),
-			Mode:   uint32(progress.DiskMode.Int64),
-		}
-	}
-	if progress.MaterialsHash.Valid {
-		step.State.Materials, err = readMaterials(ctx, q, id, step.Input.Resource)
-		if err != nil {
-			return step, fmt.Errorf("resource restore proof unavailable: %v", err)
-		}
-		if operation.Digest(operation.Encode(step.State.Materials)) != progress.MaterialsHash.String {
-			return step, fmt.Errorf("resource restore proof changed")
-		}
-	}
-	step.State.Observation = launchObservation(progress)
+	step.State = state
 	if step.Input.Resource.VMID != step.Candidate || step.Input.TenantID == "" || step.Input.SandboxID == "" || step.Input.Resource.Instance == "" {
 		return step, fmt.Errorf("resource step candidate proof missing")
 	}
@@ -154,47 +130,15 @@ func transitionResource(ctx context.Context, tx *sql.Tx, step ResourceStep, next
 	if current.Hash != step.Hash || !reflect.DeepEqual(current.State, step.State) {
 		return fmt.Errorf("resource step %s changed before transition", step.OperationID)
 	}
-	device, inode, mode := diskColumns(next.DiskIdentity)
-	params := dbgen.SetResourceProgressParams{
-		OperationID:    step.OperationID,
-		BackingReady:   next.BackingReady,
-		RestoreBlocked: next.RestoreBlocked,
-		DiskDevice:     device,
-		DiskInode:      inode,
-		DiskMode:       mode,
-		ResultInstance: next.Witness,
-		Error:          next.Error,
+	if next.Materials != nil && !reflect.DeepEqual(step.Input.Resource, next.Materials.Resource) {
+		return fmt.Errorf("restore materials belong to a different resource")
 	}
-	q := dbgen.New(tx)
-	if !reflect.DeepEqual(step.State.Materials, next.Materials) {
-		if err = replaceMaterials(ctx, q, step, next.Materials); err != nil {
-			return err
-		}
-	}
-	if next.Materials != nil {
-		params.MaterialsHash = sql.NullString{
-			String: operation.Digest(operation.Encode(next.Materials)),
-			Valid:  true,
-		}
-	}
-	if o := next.Observation; o != nil {
-		params.ObservationPresent = true
-		params.Alive = o.Alive
-		params.Paused = o.Paused
-		params.Booted = o.Booted
-		params.Configured = o.Configured
-		params.Pid = int64(o.PID)
-		params.StartTime = int64(o.StartTime)
-		params.Network = o.Network
-	}
-	if err = store.RequireOne(q.SetResourceProgress(ctx, params)); err != nil {
-		return err
-	}
-	return store.RequireOne(q.TransitionResource(ctx, dbgen.TransitionResourceParams{
+	return store.RequireOne(dbgen.New(tx).TransitionResource(ctx, dbgen.TransitionResourceParams{
 		OperationID:    step.OperationID,
 		InputHash:      step.Hash,
 		PreviousStatus: step.Status,
 		NextStatus:     status,
+		Payload:        operation.Encode(next),
 		PreviousPhase: sql.NullString{
 			String: step.State.Phase,
 			Valid:  true,

@@ -160,30 +160,17 @@ type ProvisionIntent struct {
 // sandbox and quota writes. It borrows the existing admission transaction.
 func AdmitProvisionIntent(ctx context.Context, tx *sql.Tx, intent ProvisionIntent) error {
 	payload := operation.Encode(intent.Input)
-	if err := store.RequireOne(dbgen.New(tx).InsertResourceStep(ctx, dbgen.InsertResourceStepParams{
+	state := ResourceState{
+		Phase: "admitted",
+	}
+	return store.RequireOne(dbgen.New(tx).InsertResourceStep(ctx, dbgen.InsertResourceStepParams{
 		OperationID:         intent.OperationID,
 		Action:              intent.Action,
 		InputHash:           operation.Digest(payload),
 		Input:               payload,
+		Payload:             operation.Encode(state),
 		CandidateResourceID: intent.Input.Resource.VMID,
 		ExpectedInstance:    intent.ExpectedInstance,
-	})); err != nil {
-		return err
-	}
-	var snapshot string
-	if intent.Input.Restore != nil {
-		snapshot = intent.Input.Restore.Snapshot.ID
-	}
-	return store.RequireOne(dbgen.New(tx).InsertResourceProgress(ctx, dbgen.InsertResourceProgressParams{
-		OperationID: intent.OperationID,
-		RestoreSnapshotID: sql.NullString{
-			String: snapshot,
-			Valid:  snapshot != "",
-		},
-		BackingHolder: sql.NullString{
-			String: intent.Input.BackingHolder,
-			Valid:  intent.Input.BackingHolder != "",
-		},
 	}))
 }
 

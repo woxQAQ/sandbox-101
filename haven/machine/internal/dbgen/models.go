@@ -19,56 +19,6 @@ type CaptureBoundary struct {
 	PublicationMode   int64
 }
 
-type ResourceProgress struct {
-	OperationID        string
-	StepKey            string
-	RestoreSnapshotID  sql.NullString
-	BackingHolder      sql.NullString
-	BackingReady       bool
-	RestoreBlocked     bool
-	DiskDevice         sql.NullInt64
-	DiskInode          sql.NullInt64
-	DiskMode           sql.NullInt64
-	MaterialsHash      sql.NullString
-	ObservationPresent bool
-	Alive              bool
-	Paused             bool
-	Booted             bool
-	Configured         bool
-	Pid                int64
-	StartTime          int64
-	Network            bool
-	ResultInstance     string
-	Error              string
-}
-
-type RestoreFile struct {
-	DeletedAt         sql.NullString
-	OperationID       string
-	ActiveOperationID sql.NullString
-	Name              string
-	Source            string
-	Candidate         string
-	Size              int64
-	Device            int64
-	Inode             int64
-	Mode              int64
-}
-
-type RestoreMaterial struct {
-	DeletedAt         sql.NullString
-	OperationID       string
-	ActiveOperationID sql.NullString
-	Complete          bool
-	FilesPresent      bool
-	VersionDevice     int64
-	VersionInode      int64
-	VersionMode       int64
-	RestoreDevice     int64
-	RestoreInode      int64
-	RestoreMode       int64
-}
-
 type Snapshot struct {
 	DeletedAt          sql.NullString
 	ID                 string

@@ -203,20 +203,25 @@ func (proofs SnapshotProofs) Backings(ctx context.Context, tx *sql.Tx, source Sn
 	if err != nil {
 		return nil, err
 	}
+	candidates, err := dbgen.New(tx).ListRestoreStepInputs(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var result []ResourceStep
 	for _, holder := range holders {
-		id, err := dbgen.New(tx).RestoreBackingOperation(ctx, dbgen.RestoreBackingOperationParams{
-			BackingHolder: sql.NullString{
-				String: holder,
-				Valid:  true,
-			},
-			RestoreSnapshotID: sql.NullString{
-				String: source.Snapshot.ID,
-				Valid:  true,
-			},
-		})
-		if err != nil {
-			return nil, err
+		id := ""
+		for _, candidate := range candidates {
+			var input ResourceInput
+			if err := json.Unmarshal(candidate.Input, &input); err != nil {
+				return nil, err
+			}
+			if input.BackingHolder == holder && input.Restore != nil && input.Restore.Snapshot.ID == source.Snapshot.ID {
+				id = candidate.OperationID
+				break
+			}
+		}
+		if id == "" {
+			return nil, fmt.Errorf("snapshot retained backing operation missing")
 		}
 		step, err := LoadResourceStepInTx(ctx, tx, id)
 		if err != nil {

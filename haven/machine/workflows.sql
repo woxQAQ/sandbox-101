@@ -8,37 +8,11 @@ WHERE s.operation_id=sqlc.arg(parent_operation_id) AND s.step_key=sqlc.arg(step_
 INSERT INTO resource_links(parent_operation_id,step_key,child_operation_id,child_kind) VALUES(?,?,?,?);
 
 -- name: InsertResourceStep :execrows
-INSERT INTO operation_steps(operation_id,step_key,action,input_hash,input,candidate_resource_id,expected_instance,status,phase) VALUES(?,'resource',?,?,?,?,?,'pending','admitted');
+INSERT INTO operation_steps(operation_id,step_key,action,input_hash,input,payload,candidate_resource_id,expected_instance,status,phase) VALUES(?,'resource',?,?,?,?,?,?,'pending','admitted');
 
--- name: InsertResourceProgress :execrows
-INSERT INTO resource_progress(operation_id,restore_snapshot_id,backing_holder) VALUES(?,?,?);
-
--- name: ReadRestoreMaterials :one
-SELECT * FROM restore_materials WHERE deleted_at IS NULL AND operation_id=?;
-
--- name: ClearRestoreFiles :exec
-UPDATE restore_files SET deleted_at=CURRENT_TIMESTAMP WHERE deleted_at IS NULL AND operation_id=?;
-
--- name: ClearRestoreMaterials :execrows
-UPDATE restore_materials SET deleted_at=CURRENT_TIMESTAMP WHERE deleted_at IS NULL AND operation_id=?;
-
--- name: InsertRestoreMaterials :execrows
-INSERT INTO restore_materials(operation_id,complete,files_present,version_device,version_inode,version_mode,restore_device,restore_inode,restore_mode) VALUES(?,?,?,?,?,?,?,?,?);
-
--- name: ReadRestoreFiles :many
-SELECT * FROM restore_files WHERE deleted_at IS NULL AND operation_id=?;
-
--- name: InsertRestoreFile :execrows
-INSERT INTO restore_files(operation_id,name,source,candidate,size,device,inode,mode) VALUES(?,?,?,?,?,?,?,?);
-
--- name: GetResourceProgress :one
-SELECT * FROM resource_progress WHERE operation_id=?;
-
--- name: SetResourceProgress :execrows
-UPDATE resource_progress SET backing_ready=?,restore_blocked=?,disk_device=?,disk_inode=?,disk_mode=?,materials_hash=?,observation_present=?,alive=?,paused=?,booted=?,configured=?,pid=?,start_time=?,network=?,result_instance=?,error=? WHERE operation_id=?;
 
 -- name: TransitionResource :execrows
-UPDATE operation_steps SET phase=sqlc.arg(next_phase),status=sqlc.arg(next_status) WHERE operation_id=sqlc.arg(operation_id) AND step_key='resource' AND phase=sqlc.arg(previous_phase) AND status=sqlc.arg(previous_status) AND input_hash=sqlc.arg(input_hash) AND status IN ('pending','running') AND (sqlc.arg(next_status)<>'succeeded' OR status='running');
+UPDATE operation_steps SET phase=sqlc.arg(next_phase),status=sqlc.arg(next_status),payload=sqlc.arg(payload) WHERE operation_id=sqlc.arg(operation_id) AND step_key='resource' AND phase=sqlc.arg(previous_phase) AND status=sqlc.arg(previous_status) AND input_hash=sqlc.arg(input_hash) AND status IN ('pending','running') AND (sqlc.arg(next_status)<>'succeeded' OR status='running');
 
 -- name: InsertCaptureProgress :execrows
 INSERT INTO capture_progress(operation_id) VALUES(?);
@@ -68,7 +42,7 @@ UPDATE operation_steps SET step_error=? WHERE operation_id=? AND step_key='captu
 UPDATE operation_steps SET status=sqlc.arg(next_status),phase=sqlc.arg(next_phase),retired_by=sqlc.narg(retired_by) WHERE operation_id=sqlc.arg(operation_id) AND step_key='direct_retirement' AND input_hash=sqlc.arg(input_hash) AND status=sqlc.arg(previous_status) AND phase=sqlc.arg(previous_phase) AND retired_by IS NULL AND status IN ('pending','running') AND (sqlc.arg(next_phase)<>'pending' OR status='pending') AND (sqlc.arg(next_phase)<>'replaced' OR status='pending') AND (sqlc.arg(next_phase)<>'complete' OR status='running');
 
 -- name: GetStep :one
-SELECT operation_id,step_key,action,status,input_hash,input,candidate_resource_id,expected_instance,phase,step_error,retired_by
+SELECT operation_id,step_key,action,status,input_hash,input,candidate_resource_id,expected_instance,phase,payload,step_error,retired_by
 FROM operation_steps WHERE operation_id=? AND step_key=?;
 
 -- name: GetPendingCleanupBody :one
@@ -184,7 +158,6 @@ INSERT INTO cleanup_intents(id,operation_id,resource_kind,resource_id,status,ste
 SELECT operation_id,witness_hash FROM cleanup_intents WHERE resource_kind=? AND resource_id=? AND status='retained';
 
 
--- name: RestoreBackingOperation :one
-SELECT r.operation_id FROM resource_progress r JOIN operation_steps s ON s.operation_id=r.operation_id AND s.step_key=r.step_key
-WHERE s.action IN ('clone','restore') AND r.backing_holder=? AND r.restore_snapshot_id=?;
+-- name: ListRestoreStepInputs :many
+SELECT operation_id,input FROM operation_steps WHERE step_key='resource' AND action IN ('clone','restore') ORDER BY rowid;
 

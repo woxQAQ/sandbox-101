@@ -167,7 +167,7 @@ func TestHavenRestoreHandoffRejectsSQL(t *testing.T) {
 		{"INSERT", "vm_memory_backings", "1"},
 		{"UPDATE OF deleted_at", "snapshot_source_leases", "1"},
 		{"UPDATE", "quota_refs", "NEW.holder_id LIKE 'backing:%'"},
-		{"UPDATE", "resource_progress", "NEW.backing_ready=1"},
+		{"UPDATE OF payload", "operation_steps", "CAST(NEW.payload AS TEXT) LIKE '%backing_ready%'"},
 	} {
 		for _, mode := range []string{
 			"ABORT,'fixture handoff rejection'",

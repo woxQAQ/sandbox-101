@@ -138,28 +138,25 @@ func (q *Queries) GetStep(ctx context.Context, arg GetStepParams) (GetStepRow, e
 }
 
 const getWarmClaimInputs = `-- name: GetWarmClaimInputs :one
-SELECT w.refill_operation_id,w.source_operation_id,s.phase,a.input AS activation,a.input_hash AS activation_hash,o.scope_id
-FROM warm_claims w JOIN operation_steps s ON s.operation_id=w.operation_id AND s.step_key=w.step_key
-JOIN operation_steps a ON a.operation_id=w.operation_id AND a.step_key='activation:warm' AND a.action='activate'
-JOIN operations o ON o.id=w.operation_id AND o.scope_kind='tenant' WHERE w.operation_id=?
+SELECT s.payload, a.input AS activation, a.input_hash AS activation_hash, o.scope_id
+FROM operation_steps a
+JOIN operations o ON o.id=a.operation_id AND o.scope_kind='tenant'
+JOIN operation_steps s ON s.operation_id=a.operation_id AND s.step_key='warm_claim'
+WHERE s.operation_id=? AND a.step_key='activation:warm' AND a.action='activate'
 `
 
 type GetWarmClaimInputsRow struct {
-	RefillOperationID string
-	SourceOperationID string
-	Phase             sql.NullString
-	Activation        []byte
-	ActivationHash    string
-	ScopeID           string
+	Payload        []byte
+	Activation     []byte
+	ActivationHash string
+	ScopeID        string
 }
 
 func (q *Queries) GetWarmClaimInputs(ctx context.Context, operationID string) (GetWarmClaimInputsRow, error) {
 	row := q.db.QueryRowContext(ctx, getWarmClaimInputs, operationID)
 	var i GetWarmClaimInputsRow
 	err := row.Scan(
-		&i.RefillOperationID,
-		&i.SourceOperationID,
-		&i.Phase,
+		&i.Payload,
 		&i.Activation,
 		&i.ActivationHash,
 		&i.ScopeID,
@@ -246,31 +243,14 @@ func (q *Queries) InsertForkProgress(ctx context.Context, operationID string) (i
 	return result.RowsAffected()
 }
 
-const insertWarmClaim = `-- name: InsertWarmClaim :execrows
-INSERT INTO warm_claims(operation_id,refill_operation_id,source_operation_id) VALUES(?,?,?)
-`
-
-type InsertWarmClaimParams struct {
-	OperationID       string
-	RefillOperationID string
-	SourceOperationID string
-}
-
-func (q *Queries) InsertWarmClaim(ctx context.Context, arg InsertWarmClaimParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, insertWarmClaim, arg.OperationID, arg.RefillOperationID, arg.SourceOperationID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
 const insertWarmClaimStep = `-- name: InsertWarmClaimStep :execrows
-INSERT INTO operation_steps(operation_id,step_key,action,input_hash,candidate_resource_id,expected_instance,status,phase) VALUES(?,'warm_claim','claim',?,?,?,'pending','selected')
+INSERT INTO operation_steps(operation_id,step_key,action,input_hash,payload,candidate_resource_id,expected_instance,status,phase) VALUES(?,'warm_claim','claim',?,?,?,?,'pending','selected')
 `
 
 type InsertWarmClaimStepParams struct {
 	OperationID         string
 	InputHash           string
+	Payload             []byte
 	CandidateResourceID string
 	ExpectedInstance    string
 }
@@ -279,6 +259,7 @@ func (q *Queries) InsertWarmClaimStep(ctx context.Context, arg InsertWarmClaimSt
 	result, err := q.db.ExecContext(ctx, insertWarmClaimStep,
 		arg.OperationID,
 		arg.InputHash,
+		arg.Payload,
 		arg.CandidateResourceID,
 		arg.ExpectedInstance,
 	)

@@ -114,7 +114,7 @@ func TestConcurrentClaimsConsumeReadySlotOnce(t *testing.T) {
 		t.Fatalf("claims returned sandbox IDs %v and used the ready VM %d times", ids, warm)
 	}
 	var claims int
-	if err = service.State.Database().QueryRowContext(ctx, "SELECT COUNT(*) FROM warm_claims WHERE refill_operation_id=?", refill.ID).Scan(&claims); err != nil || claims != 1 {
+	if err = service.State.Database().QueryRowContext(ctx, `SELECT COUNT(*) FROM operation_steps WHERE step_key='warm_claim' AND CAST(payload AS TEXT) LIKE '%"refill_operation_id":"'||?||'"%'`, refill.ID).Scan(&claims); err != nil || claims != 1 {
 		t.Fatalf("ready slot has %d claims: %v", claims, err)
 	}
 }

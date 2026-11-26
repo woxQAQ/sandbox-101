@@ -52,27 +52,6 @@ func (q *Queries) CleanupResourceCount(ctx context.Context, arg CleanupResourceC
 	return count, err
 }
 
-const clearRestoreFiles = `-- name: ClearRestoreFiles :exec
-UPDATE restore_files SET deleted_at=CURRENT_TIMESTAMP WHERE deleted_at IS NULL AND operation_id=?
-`
-
-func (q *Queries) ClearRestoreFiles(ctx context.Context, operationID string) error {
-	_, err := q.db.ExecContext(ctx, clearRestoreFiles, operationID)
-	return err
-}
-
-const clearRestoreMaterials = `-- name: ClearRestoreMaterials :execrows
-UPDATE restore_materials SET deleted_at=CURRENT_TIMESTAMP WHERE deleted_at IS NULL AND operation_id=?
-`
-
-func (q *Queries) ClearRestoreMaterials(ctx context.Context, operationID string) (int64, error) {
-	result, err := q.db.ExecContext(ctx, clearRestoreMaterials, operationID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
 const completeLiveDirectCleanup = `-- name: CompleteLiveDirectCleanup :execrows
 UPDATE cleanup_intents SET status='done' WHERE id=? AND operation_id=? AND resource_kind='direct_policy' AND status IN ('armed','pending')
 `
@@ -277,38 +256,6 @@ func (q *Queries) GetResourceLink(ctx context.Context, arg GetResourceLinkParams
 	return i, err
 }
 
-const getResourceProgress = `-- name: GetResourceProgress :one
-SELECT operation_id, step_key, restore_snapshot_id, backing_holder, backing_ready, restore_blocked, disk_device, disk_inode, disk_mode, materials_hash, observation_present, alive, paused, booted, configured, pid, start_time, network, result_instance, error FROM resource_progress WHERE operation_id=?
-`
-
-func (q *Queries) GetResourceProgress(ctx context.Context, operationID string) (ResourceProgress, error) {
-	row := q.db.QueryRowContext(ctx, getResourceProgress, operationID)
-	var i ResourceProgress
-	err := row.Scan(
-		&i.OperationID,
-		&i.StepKey,
-		&i.RestoreSnapshotID,
-		&i.BackingHolder,
-		&i.BackingReady,
-		&i.RestoreBlocked,
-		&i.DiskDevice,
-		&i.DiskInode,
-		&i.DiskMode,
-		&i.MaterialsHash,
-		&i.ObservationPresent,
-		&i.Alive,
-		&i.Paused,
-		&i.Booted,
-		&i.Configured,
-		&i.Pid,
-		&i.StartTime,
-		&i.Network,
-		&i.ResultInstance,
-		&i.Error,
-	)
-	return i, err
-}
-
 const getRetainedCleanup = `-- name: GetRetainedCleanup :one
 SELECT operation_id,witness_hash FROM cleanup_intents WHERE resource_kind=? AND resource_id=? AND status='retained'
 `
@@ -331,7 +278,7 @@ func (q *Queries) GetRetainedCleanup(ctx context.Context, arg GetRetainedCleanup
 }
 
 const getStep = `-- name: GetStep :one
-SELECT operation_id,step_key,action,status,input_hash,input,candidate_resource_id,expected_instance,phase,step_error,retired_by
+SELECT operation_id,step_key,action,status,input_hash,input,candidate_resource_id,expected_instance,phase,payload,step_error,retired_by
 FROM operation_steps WHERE operation_id=? AND step_key=?
 `
 
@@ -350,6 +297,7 @@ type GetStepRow struct {
 	CandidateResourceID string
 	ExpectedInstance    string
 	Phase               sql.NullString
+	Payload             []byte
 	StepError           string
 	RetiredBy           sql.NullString
 }
@@ -367,6 +315,7 @@ func (q *Queries) GetStep(ctx context.Context, arg GetStepParams) (GetStepRow, e
 		&i.CandidateResourceID,
 		&i.ExpectedInstance,
 		&i.Phase,
+		&i.Payload,
 		&i.StepError,
 		&i.RetiredBy,
 	)
@@ -569,26 +518,8 @@ func (q *Queries) InsertResourceLink(ctx context.Context, arg InsertResourceLink
 	return result.RowsAffected()
 }
 
-const insertResourceProgress = `-- name: InsertResourceProgress :execrows
-INSERT INTO resource_progress(operation_id,restore_snapshot_id,backing_holder) VALUES(?,?,?)
-`
-
-type InsertResourceProgressParams struct {
-	OperationID       string
-	RestoreSnapshotID sql.NullString
-	BackingHolder     sql.NullString
-}
-
-func (q *Queries) InsertResourceProgress(ctx context.Context, arg InsertResourceProgressParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, insertResourceProgress, arg.OperationID, arg.RestoreSnapshotID, arg.BackingHolder)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
 const insertResourceStep = `-- name: InsertResourceStep :execrows
-INSERT INTO operation_steps(operation_id,step_key,action,input_hash,input,candidate_resource_id,expected_instance,status,phase) VALUES(?,'resource',?,?,?,?,?,'pending','admitted')
+INSERT INTO operation_steps(operation_id,step_key,action,input_hash,input,payload,candidate_resource_id,expected_instance,status,phase) VALUES(?,'resource',?,?,?,?,?,?,'pending','admitted')
 `
 
 type InsertResourceStepParams struct {
@@ -596,6 +527,7 @@ type InsertResourceStepParams struct {
 	Action              string
 	InputHash           string
 	Input               []byte
+	Payload             []byte
 	CandidateResourceID string
 	ExpectedInstance    string
 }
@@ -606,74 +538,9 @@ func (q *Queries) InsertResourceStep(ctx context.Context, arg InsertResourceStep
 		arg.Action,
 		arg.InputHash,
 		arg.Input,
+		arg.Payload,
 		arg.CandidateResourceID,
 		arg.ExpectedInstance,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
-const insertRestoreFile = `-- name: InsertRestoreFile :execrows
-INSERT INTO restore_files(operation_id,name,source,candidate,size,device,inode,mode) VALUES(?,?,?,?,?,?,?,?)
-`
-
-type InsertRestoreFileParams struct {
-	OperationID string
-	Name        string
-	Source      string
-	Candidate   string
-	Size        int64
-	Device      int64
-	Inode       int64
-	Mode        int64
-}
-
-func (q *Queries) InsertRestoreFile(ctx context.Context, arg InsertRestoreFileParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, insertRestoreFile,
-		arg.OperationID,
-		arg.Name,
-		arg.Source,
-		arg.Candidate,
-		arg.Size,
-		arg.Device,
-		arg.Inode,
-		arg.Mode,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
-const insertRestoreMaterials = `-- name: InsertRestoreMaterials :execrows
-INSERT INTO restore_materials(operation_id,complete,files_present,version_device,version_inode,version_mode,restore_device,restore_inode,restore_mode) VALUES(?,?,?,?,?,?,?,?,?)
-`
-
-type InsertRestoreMaterialsParams struct {
-	OperationID   string
-	Complete      bool
-	FilesPresent  bool
-	VersionDevice int64
-	VersionInode  int64
-	VersionMode   int64
-	RestoreDevice int64
-	RestoreInode  int64
-	RestoreMode   int64
-}
-
-func (q *Queries) InsertRestoreMaterials(ctx context.Context, arg InsertRestoreMaterialsParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, insertRestoreMaterials,
-		arg.OperationID,
-		arg.Complete,
-		arg.FilesPresent,
-		arg.VersionDevice,
-		arg.VersionInode,
-		arg.VersionMode,
-		arg.RestoreDevice,
-		arg.RestoreInode,
-		arg.RestoreMode,
 	)
 	if err != nil {
 		return 0, err
@@ -730,6 +597,38 @@ func (q *Queries) ListLiveDirectRetirements(ctx context.Context, candidateResour
 			return nil, err
 		}
 		items = append(items, operation_id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listRestoreStepInputs = `-- name: ListRestoreStepInputs :many
+SELECT operation_id,input FROM operation_steps WHERE step_key='resource' AND action IN ('clone','restore') ORDER BY rowid
+`
+
+type ListRestoreStepInputsRow struct {
+	OperationID string
+	Input       []byte
+}
+
+func (q *Queries) ListRestoreStepInputs(ctx context.Context) ([]ListRestoreStepInputsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listRestoreStepInputs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListRestoreStepInputsRow
+	for rows.Next() {
+		var i ListRestoreStepInputsRow
+		if err := rows.Scan(&i.OperationID, &i.Input); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err
@@ -806,84 +705,6 @@ func (q *Queries) ReadCaptureProgress(ctx context.Context, operationID string) (
 	return i, err
 }
 
-const readRestoreFiles = `-- name: ReadRestoreFiles :many
-SELECT deleted_at, operation_id, active_operation_id, name, source, candidate, size, device, inode, mode FROM restore_files WHERE deleted_at IS NULL AND operation_id=?
-`
-
-func (q *Queries) ReadRestoreFiles(ctx context.Context, operationID string) ([]RestoreFile, error) {
-	rows, err := q.db.QueryContext(ctx, readRestoreFiles, operationID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []RestoreFile
-	for rows.Next() {
-		var i RestoreFile
-		if err := rows.Scan(
-			&i.DeletedAt,
-			&i.OperationID,
-			&i.ActiveOperationID,
-			&i.Name,
-			&i.Source,
-			&i.Candidate,
-			&i.Size,
-			&i.Device,
-			&i.Inode,
-			&i.Mode,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const readRestoreMaterials = `-- name: ReadRestoreMaterials :one
-SELECT deleted_at, operation_id, active_operation_id, complete, files_present, version_device, version_inode, version_mode, restore_device, restore_inode, restore_mode FROM restore_materials WHERE deleted_at IS NULL AND operation_id=?
-`
-
-func (q *Queries) ReadRestoreMaterials(ctx context.Context, operationID string) (RestoreMaterial, error) {
-	row := q.db.QueryRowContext(ctx, readRestoreMaterials, operationID)
-	var i RestoreMaterial
-	err := row.Scan(
-		&i.DeletedAt,
-		&i.OperationID,
-		&i.ActiveOperationID,
-		&i.Complete,
-		&i.FilesPresent,
-		&i.VersionDevice,
-		&i.VersionInode,
-		&i.VersionMode,
-		&i.RestoreDevice,
-		&i.RestoreInode,
-		&i.RestoreMode,
-	)
-	return i, err
-}
-
-const restoreBackingOperation = `-- name: RestoreBackingOperation :one
-SELECT r.operation_id FROM resource_progress r JOIN operation_steps s ON s.operation_id=r.operation_id AND s.step_key=r.step_key
-WHERE s.action IN ('clone','restore') AND r.backing_holder=? AND r.restore_snapshot_id=?
-`
-
-type RestoreBackingOperationParams struct {
-	BackingHolder     sql.NullString
-	RestoreSnapshotID sql.NullString
-}
-
-func (q *Queries) RestoreBackingOperation(ctx context.Context, arg RestoreBackingOperationParams) (string, error) {
-	row := q.db.QueryRowContext(ctx, restoreBackingOperation, arg.BackingHolder, arg.RestoreSnapshotID)
-	var operation_id string
-	err := row.Scan(&operation_id)
-	return operation_id, err
-}
-
 const retainCleanup = `-- name: RetainCleanup :execrows
 UPDATE cleanup_intents SET status='retained' WHERE id=? AND operation_id=? AND status='pending'
 `
@@ -913,56 +734,6 @@ type RetireDeletionReceiptParams struct {
 
 func (q *Queries) RetireDeletionReceipt(ctx context.Context, arg RetireDeletionReceiptParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, retireDeletionReceipt, arg.Path, arg.OperationID, arg.StepKey)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
-const setResourceProgress = `-- name: SetResourceProgress :execrows
-UPDATE resource_progress SET backing_ready=?,restore_blocked=?,disk_device=?,disk_inode=?,disk_mode=?,materials_hash=?,observation_present=?,alive=?,paused=?,booted=?,configured=?,pid=?,start_time=?,network=?,result_instance=?,error=? WHERE operation_id=?
-`
-
-type SetResourceProgressParams struct {
-	BackingReady       bool
-	RestoreBlocked     bool
-	DiskDevice         sql.NullInt64
-	DiskInode          sql.NullInt64
-	DiskMode           sql.NullInt64
-	MaterialsHash      sql.NullString
-	ObservationPresent bool
-	Alive              bool
-	Paused             bool
-	Booted             bool
-	Configured         bool
-	Pid                int64
-	StartTime          int64
-	Network            bool
-	ResultInstance     string
-	Error              string
-	OperationID        string
-}
-
-func (q *Queries) SetResourceProgress(ctx context.Context, arg SetResourceProgressParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, setResourceProgress,
-		arg.BackingReady,
-		arg.RestoreBlocked,
-		arg.DiskDevice,
-		arg.DiskInode,
-		arg.DiskMode,
-		arg.MaterialsHash,
-		arg.ObservationPresent,
-		arg.Alive,
-		arg.Paused,
-		arg.Booted,
-		arg.Configured,
-		arg.Pid,
-		arg.StartTime,
-		arg.Network,
-		arg.ResultInstance,
-		arg.Error,
-		arg.OperationID,
-	)
 	if err != nil {
 		return 0, err
 	}
@@ -1106,12 +877,13 @@ func (q *Queries) TransitionDirectRetirement(ctx context.Context, arg Transition
 }
 
 const transitionResource = `-- name: TransitionResource :execrows
-UPDATE operation_steps SET phase=?1,status=?2 WHERE operation_id=?3 AND step_key='resource' AND phase=?4 AND status=?5 AND input_hash=?6 AND status IN ('pending','running') AND (?2<>'succeeded' OR status='running')
+UPDATE operation_steps SET phase=?1,status=?2,payload=?3 WHERE operation_id=?4 AND step_key='resource' AND phase=?5 AND status=?6 AND input_hash=?7 AND status IN ('pending','running') AND (?2<>'succeeded' OR status='running')
 `
 
 type TransitionResourceParams struct {
 	NextPhase      sql.NullString
 	NextStatus     string
+	Payload        []byte
 	OperationID    string
 	PreviousPhase  sql.NullString
 	PreviousStatus string
@@ -1122,6 +894,7 @@ func (q *Queries) TransitionResource(ctx context.Context, arg TransitionResource
 	result, err := q.db.ExecContext(ctx, transitionResource,
 		arg.NextPhase,
 		arg.NextStatus,
+		arg.Payload,
 		arg.OperationID,
 		arg.PreviousPhase,
 		arg.PreviousStatus,
