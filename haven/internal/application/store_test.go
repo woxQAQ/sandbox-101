@@ -26,6 +26,7 @@ func TestHavenStartupRejectsChangedOperationHistoryBeforeEffects(t *testing.T) {
 		"missing_sandbox",
 		"accepted_command",
 		"missing_private_request",
+		"header_conflict",
 	} {
 		t.Run(corruption, func(t *testing.T) {
 			service, runtime, _, _ := testapp.SandboxFixture(t)
@@ -40,6 +41,9 @@ func TestHavenStartupRejectsChangedOperationHistoryBeforeEffects(t *testing.T) {
 			case "missing_private_request":
 				id, _ = testfixture.SeedPendingImageImport(t, service.State)
 				statement = "UPDATE operations SET request=NULL WHERE id=?"
+			case "header_conflict":
+				id, _ = testfixture.SeedPendingImageImport(t, service.State)
+				statement = "UPDATE operations SET action='gc' WHERE id=?"
 			case "accepted_command":
 				statement = "UPDATE operations SET request=replace(request,'\"mode\":\"none\"','\"mode\":\"proxy\"') WHERE id=?"
 			case "identity":
@@ -139,6 +143,75 @@ func TestHavenStartupRejectsMalformedWarmStepBeforeEffects(t *testing.T) {
 				t.Log("created", path)
 			}
 		}
+		t.Fatal("rejected startup changed private durable state")
+	}
+	if runtime.Count("launch") != launches {
+		t.Fatal("rejected step started runtime effects")
+	}
+}
+
+func TestHavenStartupRejectsTruncatedForkProgress(t *testing.T) {
+	testutil.ParallelLifecycle(t)
+	faults := &testfixture.SnapshotFaults{}
+	service, runtime, _, _ := testapp.SandboxFixtureWithBackend(t, faults.Check, testfixture.RestorableBackend)
+	principal := authorization.Principal{
+		TenantID: "tenant",
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	source := (testfixture.SandboxClaims{
+		App: service,
+	}).Claim(t, "source", nil, egress.Policy{
+		Mode: "none",
+	})
+	checkpoint, err := service.CommandAdmission.Execute(ctx, principal, "checkpoint", operation.Intent{
+		Action:    "checkpoint",
+		SandboxID: source.Result.SandboxID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	faults.Set(func(point string) error {
+		if point == "fork_allocated" {
+			return errs.ErrInterrupted
+		}
+		return nil
+	})
+	fork, err := service.Forks.AdmitFork(ctx, principal, "batch", operation.Intent{
+		Action:       "fork",
+		CheckpointID: checkpoint.Result.CheckpointID,
+		Count:        2,
+		Policy: egress.Policy{
+			Mode: "none",
+		},
+	})
+	if fork.ID == "" {
+		t.Fatal(err)
+	}
+	if _, err = service.OperationMonitor.Wait(ctx, principal, fork.ID); !errors.Is(err, errs.ErrInterrupted) {
+		t.Fatal(err)
+	}
+	testutil.WaitFixtureWorker(t, service, fork.ID)
+	// Truncate the allocated branch list: two targets but zero recorded children.
+	if _, err = service.State.Database().Exec(`UPDATE operation_steps SET progress=replace(progress,'"child_count":2','"child_count":0') WHERE operation_id=? AND step_key='fork_group'`, fork.ID); err != nil {
+		t.Fatal(err)
+	}
+	options := service.Options
+	options.Initialize = false
+	options.Fault = nil
+	if err = service.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+	before := testutil.StoreSnapshot(t, options.StateDir)
+	launches := runtime.Count("launch")
+	opened, err := application.Open(options)
+	if opened != nil {
+		_ = opened.Close(ctx)
+	}
+	if !errors.Is(err, store.ErrRecovery) {
+		t.Fatal("truncated fork progress passed startup", err)
+	}
+	if after := testutil.StoreSnapshot(t, options.StateDir); !reflect.DeepEqual(before, after) {
 		t.Fatal("rejected startup changed private durable state")
 	}
 	if runtime.Count("launch") != launches {

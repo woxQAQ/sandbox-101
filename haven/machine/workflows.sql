@@ -137,6 +137,8 @@ INSERT INTO cleanup_intents(id,operation_id,resource_kind,resource_id,status,ste
 SELECT operation_id,witness_hash FROM cleanup_intents WHERE resource_kind=? AND resource_id=? AND status='retained';
 
 
--- name: ListRestoreStepInputs :many
-SELECT operation_id,input FROM operation_steps WHERE step_key='resource' AND action IN ('clone','restore') ORDER BY rowid;
+-- name: FindRestoreStepByBacking :many
+SELECT operation_id FROM operation_steps WHERE step_key='resource' AND action IN ('clone','restore')
+AND json_extract(CAST(input AS TEXT),'$.restore.snapshot.id')=CAST(sqlc.arg(snapshot_id) AS TEXT)
+AND json_extract(CAST(input AS TEXT),'$.backing_holder')=CAST(sqlc.arg(backing_holder) AS TEXT);
 

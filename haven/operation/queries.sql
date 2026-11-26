@@ -70,7 +70,7 @@ SELECT operation_id,step_key,action,status,input_hash,input,candidate_resource_i
 FROM operation_steps ORDER BY rowid;
 
 -- name: ListUnpublishedOperations :many
-SELECT id,request FROM operations WHERE publication IS NULL ORDER BY id;
+SELECT * FROM operations WHERE publication IS NULL ORDER BY id;
 
 -- name: ListPublicationIDs :many
 SELECT id FROM operations WHERE publication IS NOT NULL ORDER BY id;

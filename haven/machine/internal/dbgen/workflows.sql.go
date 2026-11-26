@@ -187,6 +187,40 @@ func (q *Queries) CountUnfinishedCleanupResource(ctx context.Context, arg CountU
 	return count, err
 }
 
+const findRestoreStepByBacking = `-- name: FindRestoreStepByBacking :many
+SELECT operation_id FROM operation_steps WHERE step_key='resource' AND action IN ('clone','restore')
+AND json_extract(CAST(input AS TEXT),'$.restore.snapshot.id')=CAST(?1 AS TEXT)
+AND json_extract(CAST(input AS TEXT),'$.backing_holder')=CAST(?2 AS TEXT)
+`
+
+type FindRestoreStepByBackingParams struct {
+	SnapshotID    string
+	BackingHolder string
+}
+
+func (q *Queries) FindRestoreStepByBacking(ctx context.Context, arg FindRestoreStepByBackingParams) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, findRestoreStepByBacking, arg.SnapshotID, arg.BackingHolder)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var operation_id string
+		if err := rows.Scan(&operation_id); err != nil {
+			return nil, err
+		}
+		items = append(items, operation_id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const getPendingCleanupBody = `-- name: GetPendingCleanupBody :one
 SELECT witness_hash FROM cleanup_intents WHERE id=? AND operation_id=? AND status='pending'
 `
@@ -483,38 +517,6 @@ func (q *Queries) ListLiveDirectRetirements(ctx context.Context, candidateResour
 			return nil, err
 		}
 		items = append(items, operation_id)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listRestoreStepInputs = `-- name: ListRestoreStepInputs :many
-SELECT operation_id,input FROM operation_steps WHERE step_key='resource' AND action IN ('clone','restore') ORDER BY rowid
-`
-
-type ListRestoreStepInputsRow struct {
-	OperationID string
-	Input       []byte
-}
-
-func (q *Queries) ListRestoreStepInputs(ctx context.Context) ([]ListRestoreStepInputsRow, error) {
-	rows, err := q.db.QueryContext(ctx, listRestoreStepInputs)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ListRestoreStepInputsRow
-	for rows.Next() {
-		var i ListRestoreStepInputsRow
-		if err := rows.Scan(&i.OperationID, &i.Input); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err

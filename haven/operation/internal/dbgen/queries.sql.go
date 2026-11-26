@@ -485,24 +485,33 @@ func (q *Queries) ListStepsForRecovery(ctx context.Context) ([]ListStepsForRecov
 }
 
 const listUnpublishedOperations = `-- name: ListUnpublishedOperations :many
-SELECT id,request FROM operations WHERE publication IS NULL ORDER BY id
+SELECT id, scope_kind, scope_id, idem_key, "action", request_kind, status, request, result, publication, request_mac, created_at, finished_at FROM operations WHERE publication IS NULL ORDER BY id
 `
 
-type ListUnpublishedOperationsRow struct {
-	ID      string
-	Request []byte
-}
-
-func (q *Queries) ListUnpublishedOperations(ctx context.Context) ([]ListUnpublishedOperationsRow, error) {
+func (q *Queries) ListUnpublishedOperations(ctx context.Context) ([]Operation, error) {
 	rows, err := q.db.QueryContext(ctx, listUnpublishedOperations)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []ListUnpublishedOperationsRow
+	var items []Operation
 	for rows.Next() {
-		var i ListUnpublishedOperationsRow
-		if err := rows.Scan(&i.ID, &i.Request); err != nil {
+		var i Operation
+		if err := rows.Scan(
+			&i.ID,
+			&i.ScopeKind,
+			&i.ScopeID,
+			&i.IdemKey,
+			&i.Action,
+			&i.RequestKind,
+			&i.Status,
+			&i.Request,
+			&i.Result,
+			&i.Publication,
+			&i.RequestMac,
+			&i.CreatedAt,
+			&i.FinishedAt,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

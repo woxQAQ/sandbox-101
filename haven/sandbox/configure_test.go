@@ -312,3 +312,38 @@ func TestHavenConfigureAdmission(t *testing.T) {
 		t.Fatal(sandboxView, err)
 	}
 }
+
+func TestHavenConfigureRejectsUnpurgedCredential(t *testing.T) {
+	testutil.ParallelLifecycle(t)
+	service, _, _, _ := testapp.SandboxFixture(t)
+	ctx := t.Context()
+	principal := authorization.Principal{
+		TenantID: "tenant",
+	}
+	claim := (testfixture.SandboxClaims{
+		App: service,
+	}).Claim(t, "claim", nil, egress.Policy{
+		Mode: "none",
+	})
+	// An injection descriptor with an unpurged value must never be frozen:
+	// the value is a host-side credential by contract.
+	if _, err := service.Sandboxes.AdmitConfigure(ctx, principal, "unpurged", operation.Intent{
+		Action:    "configure",
+		SandboxID: claim.Result.SandboxID,
+		Env: map[string]types.EnvVar{
+			"TOKEN": {
+				Value: "fixture-marker-not-a-real-credential",
+				Inject: &types.Injection{
+					Hosts:  []string{"api.example.com"},
+					Header: "Authorization",
+				},
+			},
+		},
+	}); err == nil {
+		t.Fatal("admitted an unpurged credential")
+	}
+	var count int
+	if err := service.State.Database().QueryRowContext(ctx, `SELECT COUNT(*) FROM operations WHERE idem_key='unpurged'`).Scan(&count); err != nil || count != 0 {
+		t.Fatal("rejected admission retained its key", count, err)
+	}
+}

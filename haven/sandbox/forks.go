@@ -259,6 +259,11 @@ func LoadForkInTx(ctx context.Context, query *sql.Tx, id string) (ForkStep, erro
 	if err != nil || !present {
 		return step, fmt.Errorf("cannot read fork progress for %s: %v", id, err)
 	}
+	// The retired fork_progress table bounded child_count at 0..32; keep that
+	// contract at the loader so corrupt progress fails before any dispatch.
+	if doc.ChildCount < 0 || doc.ChildCount > 32 {
+		return step, fmt.Errorf("%w: fork child count out of bounds", errs.ErrManualRecovery)
+	}
 	step.State = ForkState{
 		Phase:    record.Phase.String,
 		Error:    doc.Error,
@@ -293,6 +298,14 @@ func LoadForkInTx(ctx context.Context, query *sql.Tx, id string) (ForkStep, erro
 			return step, fmt.Errorf("fork placement identity changed")
 		}
 		ids[target.ID] = true
+	}
+	switch step.State.Phase {
+	case "allocated", "compensating", "complete":
+		// Past allocation every target owns one verified branch link; an empty
+		// or short child list would index outside the target set at resume.
+		if len(step.State.Children) != len(step.Input.Targets) {
+			return step, fmt.Errorf("%w: fork allocation lacks verified branch links", errs.ErrManualRecovery)
+		}
 	}
 	if len(step.State.Children) != 0 && len(step.State.Children) != len(step.Input.Targets) {
 		return step, fmt.Errorf("fork child batch is incomplete")

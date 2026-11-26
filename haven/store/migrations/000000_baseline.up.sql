@@ -40,6 +40,7 @@ CREATE TABLE operation_steps (
 	PRIMARY KEY(operation_id,step_key)
 );
 
+CREATE INDEX resource_backing_sources ON operation_steps(json_extract(CAST(input AS TEXT),'$.restore.snapshot.id'),json_extract(CAST(input AS TEXT),'$.backing_holder')) WHERE step_key='resource';
 CREATE INDEX unfinished_steps_by_operation ON operation_steps(operation_id) WHERE status IN ('pending','running');
 
 CREATE TABLE resource_links (
@@ -130,11 +131,18 @@ CREATE TABLE pool_slots (
 	CHECK(status NOT IN ('ready','selected') OR instance<>''),
 	FOREIGN KEY(template_version) REFERENCES template_versions(version_id)
 );
-CREATE UNIQUE INDEX current_pool_operations ON pool_slots(operation_id) WHERE deleted_at IS NULL;
-CREATE UNIQUE INDEX current_pool_vms ON pool_slots(vm_id) WHERE deleted_at IS NULL;
-CREATE INDEX ready_warm_selection ON pool_slots(template_id,template_version,created_at_unix_ns,vm_id) WHERE deleted_at IS NULL AND status='ready';
+CREATE UNIQUE INDEX current_pool_operations
+ON pool_slots(operation_id)
+WHERE deleted_at IS NULL;
 
+CREATE UNIQUE INDEX current_pool_vms
+ON pool_slots(vm_id)
+WHERE deleted_at IS NULL;
 
+CREATE INDEX ready_warm_selection
+ON pool_slots(template_id,template_version,created_at_unix_ns,vm_id)
+WHERE deleted_at IS NULL
+AND status='ready';
 
 CREATE TABLE sandbox_settings (
 	deleted_at TEXT,
@@ -142,7 +150,7 @@ CREATE TABLE sandbox_settings (
 	generation TEXT NOT NULL REFERENCES operations(id) DEFERRABLE INITIALLY DEFERRED,
 	settings BLOB NOT NULL
 );
-CREATE INDEX current_sandbox_settings
+CREATE UNIQUE INDEX current_sandbox_settings
 ON sandbox_settings(sandbox_id)
 WHERE deleted_at IS NULL;
 
@@ -255,8 +263,13 @@ CREATE TABLE image_caches (
 	witness BLOB NOT NULL,
 	source_operation_id TEXT NOT NULL REFERENCES operations(id)
 );
-CREATE UNIQUE INDEX current_image_caches ON image_caches(builder,diff_id) WHERE deleted_at IS NULL;
-CREATE INDEX image_caches_by_source ON image_caches(source_operation_id) WHERE deleted_at IS NULL;
+CREATE UNIQUE INDEX current_image_caches
+ON image_caches(builder,diff_id)
+WHERE deleted_at IS NULL;
+
+CREATE INDEX image_caches_by_source
+ON image_caches(source_operation_id)
+WHERE deleted_at IS NULL;
 
 CREATE TABLE snapshots (
 	deleted_at TEXT,
@@ -275,7 +288,9 @@ CREATE TABLE snapshots (
 	CHECK((published=1)=(manifest_hash IS NOT NULL))
 );
 
-CREATE INDEX current_snapshot_ids ON snapshots(id) WHERE deleted_at IS NULL;
+CREATE INDEX current_snapshot_ids
+ON snapshots(id)
+WHERE deleted_at IS NULL;
 
 CREATE TABLE resource_refs (
 	deleted_at TEXT,
@@ -284,7 +299,9 @@ CREATE TABLE resource_refs (
 	holder_kind TEXT NOT NULL,
 	holder_id TEXT NOT NULL
 );
-CREATE UNIQUE INDEX current_resource_refs ON resource_refs(resource_kind,resource_id,holder_kind,holder_id) WHERE deleted_at IS NULL;
+CREATE UNIQUE INDEX current_resource_refs
+ON resource_refs(resource_kind,resource_id,holder_kind,holder_id)
+WHERE deleted_at IS NULL;
 
 CREATE TABLE snapshot_source_leases (
 	deleted_at TEXT,

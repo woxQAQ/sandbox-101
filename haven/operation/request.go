@@ -76,6 +76,21 @@ func (r Request) ResourceFor(action string) (ResourceRequest, error) {
 	return *r.Resource, nil
 }
 
+// purgeCheck enforces the credential contract at the persistence boundary: a
+// secret (guest=false) or injected value must have been purged before it can
+// be frozen. This replaces the former command_environment column CHECK.
+func purgeCheck(command *Intent) error {
+	if command == nil {
+		return nil
+	}
+	for name, value := range command.Env {
+		if value.Value != "" && (value.IsSecret() || value.Inject != nil) {
+			return fmt.Errorf("%w: environment %s carries an unpurged credential", errs.ErrInvalid, name)
+		}
+	}
+	return nil
+}
+
 // encodeRequest freezes the admitted intent as one document. The scope check
 // binds tenant resource requests to the operation's immutable identity.
 func encodeRequest(a Admission) ([]byte, error) {
@@ -87,6 +102,9 @@ func encodeRequest(a Admission) ([]byte, error) {
 		if a.ScopeKind != ScopeTenant && (s.TenantID != "" || s.Key != "") {
 			return nil, fmt.Errorf("node request has tenant identity")
 		}
+	}
+	if err := purgeCheck(r.Command); err != nil {
+		return nil, err
 	}
 	return Encode(r), nil
 }
@@ -118,6 +136,9 @@ func decodeRequest(row dbgen.Operation) (Request, error) {
 	}
 	if kind != row.RequestKind {
 		return request, fmt.Errorf("%w: operation %s request kind changed", errs.ErrManualRecovery, row.ID)
+	}
+	if err := purgeCheck(request.Command); err != nil {
+		return request, fmt.Errorf("%w: operation %s request retains a credential: %v", errs.ErrManualRecovery, row.ID, err)
 	}
 	return request, nil
 }

@@ -194,14 +194,7 @@ func ValidateHistory(ctx context.Context, database store.TransactionalDB) error 
 		return err
 	}
 	for _, row := range unpublished {
-		request, present, decErr := store.UnmarshalDoc[Request](row.Request)
-		if decErr != nil {
-			return fmt.Errorf("invalid request for %s: %w", row.ID, decErr)
-		}
-		if !present {
-			return fmt.Errorf("invalid request for %s: missing document", row.ID)
-		}
-		if _, err = request.kind(); err != nil {
+		if _, err = decodeRequest(row); err != nil {
 			return fmt.Errorf("invalid request for %s: %w", row.ID, err)
 		}
 	}

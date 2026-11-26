@@ -47,8 +47,9 @@ func transitionCapture(ctx context.Context, tx *sql.Tx, step CaptureStep, next C
 	if !reflect.DeepEqual(current.State, step.State) {
 		return fmt.Errorf("capture progress changed")
 	}
-	// The boundary and the artifact digests are write-once witness sets.
-	if next.Boundary != nil && step.State.Boundary != nil && !reflect.DeepEqual(next.Boundary, step.State.Boundary) {
+	// The boundary and the artifact digests are write-once witness sets; a
+	// recorded boundary can never be cleared or replaced.
+	if step.State.Boundary != nil && !reflect.DeepEqual(next.Boundary, step.State.Boundary) {
 		return fmt.Errorf("capture boundary changed")
 	}
 	if len(step.State.Files) > 0 && !reflect.DeepEqual(step.State.Files, next.Files) {
