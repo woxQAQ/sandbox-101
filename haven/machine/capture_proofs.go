@@ -260,9 +260,9 @@ func (c *Captures) captureProof(ctx context.Context, tx *sql.Tx, step CaptureSte
 		}
 	}
 	owners, err := dbgen.New(tx).CountCaptureOwner(ctx, dbgen.CountCaptureOwnerParams{
-		SnapshotID:        publication.ID,
+		ID:        publication.ID,
 		TenantID:          publication.TenantID,
-		SourceOperationID: step.OperationID,
+		CaptureOperationID: step.OperationID,
 	})
 
 	if err != nil || owners != 1 {

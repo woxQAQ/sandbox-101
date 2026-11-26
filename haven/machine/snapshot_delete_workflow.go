@@ -53,7 +53,7 @@ func (sd *SnapshotDeletion) snapshotDeleteProof(ctx context.Context, tx *sql.Tx,
 		return nil, fmt.Errorf("snapshot delete catalog changed")
 	}
 	publishedRecordHash, err := dbgen.New(tx).GetPublishedSnapshotRecordHash(ctx, dbgen.GetPublishedSnapshotRecordHashParams{
-		SnapshotID:         snapshot.ID,
+		ID:         snapshot.ID,
 		TenantID:           snapshot.TenantID,
 		CaptureOperationID: capture.OperationID,
 	})
@@ -173,9 +173,9 @@ func (sd *SnapshotDeletion) snapshotDeleteProof(ctx context.Context, tx *sql.Tx,
 		return nil, fmt.Errorf("snapshot deletion responsibility changed: %v", err)
 	}
 	count, err = dbgen.New(tx).CountCaptureOwner(ctx, dbgen.CountCaptureOwnerParams{
-		SnapshotID:        snapshot.ID,
+		ID:        snapshot.ID,
 		TenantID:          snapshot.TenantID,
-		SourceOperationID: capture.OperationID,
+		CaptureOperationID: capture.OperationID,
 	})
 
 	if err != nil || count != 1 {
@@ -389,13 +389,14 @@ func (sd *SnapshotDeletion) completeSnapshotDelete(step SnapshotDeleteStep) erro
 	body := operation.Encode(publication)
 
 	operations := operation.NewInTx(tx)
-	if err = store.RequireOne(dbgen.New(tx).DeleteSnapshotPublication(sd.ctx, dbgen.DeleteSnapshotPublicationParams{
-		SnapshotID:         publication.ID,
+	publicationCount, err := dbgen.New(tx).CountSnapshotPublicationProof(sd.ctx, dbgen.CountSnapshotPublicationProofParams{
+		ID:                 publication.ID,
 		TenantID:           publication.TenantID,
 		CaptureOperationID: publication.OperationID,
 		RecordHash:         operation.Digest(body),
-	})); err != nil {
-		return err
+	})
+	if err != nil || publicationCount != 1 {
+		return fmt.Errorf("snapshot publication retired before its deletion: %v", err)
 	}
 	if err = quota.RemoveResourceReference(sd.ctx, tx, quota.ResourceReference{
 		Kind:       "snapshot",

@@ -84,7 +84,6 @@ CREATE TABLE sandboxes (
 	source_operation_id TEXT REFERENCES operations(id) DEFERRABLE INITIALLY DEFERRED,
 	slot_operation_id TEXT REFERENCES operations(id) DEFERRABLE INITIALLY DEFERRED,
 	slot_input_hash TEXT,
-	record BLOB,
 	CHECK((slot_operation_id IS NULL)=(slot_input_hash IS NULL))
 );
 
@@ -103,16 +102,7 @@ CREATE TABLE templates (
 );
 
 
-CREATE TABLE snapshot_publications (
-	deleted_at TEXT,
-	snapshot_id TEXT NOT NULL,
-	active_snapshot_id TEXT GENERATED ALWAYS AS (CASE WHEN deleted_at IS NULL THEN snapshot_id END) UNIQUE REFERENCES snapshots(active_id),
-	tenant_id TEXT NOT NULL,
-	capture_operation_id TEXT NOT NULL REFERENCES operations(id),
-	record_hash TEXT NOT NULL
-);
 
-CREATE INDEX current_snapshot_publications ON snapshot_publications(snapshot_id) WHERE deleted_at IS NULL;
 
 CREATE TABLE checkpoint_bindings (
 	deleted_at TEXT,
@@ -125,8 +115,7 @@ CREATE TABLE checkpoint_bindings (
 	vcpus INTEGER NOT NULL,
 	memory_mib INTEGER NOT NULL,
 	disk_mib INTEGER NOT NULL,
-	created_at TEXT NOT NULL,
-	record BLOB
+	created_at TEXT NOT NULL
 );
 
 CREATE UNIQUE INDEX current_checkpoint_ids ON checkpoint_bindings(id) WHERE deleted_at IS NULL;
@@ -150,12 +139,6 @@ CREATE UNIQUE INDEX current_pool_operations ON pool_slots(operation_id) WHERE de
 CREATE UNIQUE INDEX current_pool_vms ON pool_slots(vm_id) WHERE deleted_at IS NULL;
 CREATE INDEX ready_warm_selection ON pool_slots(template_id,template_version,created_at_unix_ns,vm_id) WHERE deleted_at IS NULL AND status='ready';
 
-CREATE TABLE snapshot_owners (
-	snapshot_id TEXT PRIMARY KEY NOT NULL,
-	tenant_id TEXT NOT NULL,
-	source_operation_id TEXT NOT NULL REFERENCES operations(id),
-	source_kind TEXT NOT NULL CHECK(source_kind IN ('capture','root_import'))
-);
 
 
 CREATE TABLE sandbox_settings (
@@ -208,8 +191,7 @@ CREATE TABLE vms (
 	verified INTEGER NOT NULL DEFAULT 0 CHECK(verified IN (0,1)),
 	agent_ready INTEGER NOT NULL DEFAULT 0 CHECK(agent_ready IN (0,1)),
 	deleting INTEGER NOT NULL DEFAULT 0 CHECK(deleting IN (0,1)),
-	observation_hash TEXT,
-	record BLOB
+	observation_hash TEXT
 );
 CREATE INDEX current_vm_ids
 ON vms(id)
@@ -290,10 +272,11 @@ CREATE TABLE snapshots (
 	capture_operation_id TEXT NOT NULL REFERENCES operations(id),
 	source_instance TEXT NOT NULL,
 	directory TEXT NOT NULL,
+	source_kind TEXT NOT NULL DEFAULT 'capture' CHECK(source_kind IN ('capture','root_import')),
+	record_hash TEXT NOT NULL DEFAULT '',
 	published INTEGER NOT NULL CHECK(published IN (0,1)),
 	deleting INTEGER NOT NULL CHECK(deleting IN (0,1)),
 	manifest_hash TEXT,
-	record BLOB,
 	CHECK((published=1)=(manifest_hash IS NOT NULL))
 );
 
@@ -304,8 +287,7 @@ CREATE TABLE resource_refs (
 	resource_kind TEXT NOT NULL,
 	resource_id TEXT NOT NULL,
 	holder_kind TEXT NOT NULL,
-	holder_id TEXT NOT NULL,
-	detail BLOB
+	holder_id TEXT NOT NULL
 );
 CREATE UNIQUE INDEX current_resource_refs ON resource_refs(resource_kind,resource_id,holder_kind,holder_id) WHERE deleted_at IS NULL;
 

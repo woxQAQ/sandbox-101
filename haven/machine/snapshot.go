@@ -48,21 +48,13 @@ type SnapshotSource struct {
 
 // admitCapturePublication joins the catalog and permanent owner in the caller's transaction.
 func admitCapturePublication(ctx context.Context, tx *sql.Tx, record SnapshotRecord) error {
-	queries := dbgen.New(tx)
-	if err := store.RequireOne(queries.InsertSnapshot(ctx, dbgen.InsertSnapshotParams{
+	return store.RequireOne(dbgen.New(tx).InsertSnapshot(ctx, dbgen.InsertSnapshotParams{
 		ID:                 record.ID,
 		SourceVmID:         record.SourceVM,
 		TenantID:           record.TenantID,
 		CaptureOperationID: record.OperationID,
 		SourceInstance:     record.SourceInstance,
 		Directory:          record.Dir,
-	})); err != nil {
-		return err
-	}
-	return store.RequireOne(queries.InsertCaptureOwner(ctx, dbgen.InsertCaptureOwnerParams{
-		SnapshotID:        record.ID,
-		TenantID:          record.TenantID,
-		SourceOperationID: record.OperationID,
 	}))
 }
 
@@ -156,7 +148,7 @@ func LoadOwnedSnapshot(ctx context.Context, query store.TransactionalDB, tenant,
 		if err != nil {
 			return record, err
 		}
-		record, err = snapshotRecord(ctx, tx, row.Snapshot)
+		record, err = snapshotRecord(ctx, tx, row)
 		if err != nil {
 			return record, err
 		}

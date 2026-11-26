@@ -210,9 +210,9 @@ func (proofs SnapshotProofs) RestoreRelations(ctx context.Context, tx *sql.Tx, s
 	}
 
 	count, err := dbgen.New(tx).CountCaptureOwner(ctx, dbgen.CountCaptureOwnerParams{
-		SnapshotID:        source.Snapshot.ID,
+		ID:        source.Snapshot.ID,
 		TenantID:          step.Input.TenantID,
-		SourceOperationID: source.CaptureOperation,
+		CaptureOperationID: source.CaptureOperation,
 	})
 
 	if err != nil || count != 1 {

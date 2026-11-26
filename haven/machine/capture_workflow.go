@@ -468,13 +468,6 @@ func (c *Captures) completeCapture(step CaptureStep, manifest Manifest) error {
 		Directory:          publication.Dir,
 		SourceInstance:     publication.SourceInstance,
 		ManifestHash:       manifestHash(publication.Manifest),
-	})); err != nil {
-		return err
-	}
-	if err = store.RequireOne(dbgen.New(tx).InsertSnapshotPublication(c.ctx, dbgen.InsertSnapshotPublicationParams{
-		SnapshotID:         publication.ID,
-		TenantID:           publication.TenantID,
-		CaptureOperationID: step.OperationID,
 		RecordHash:         operation.Digest(body),
 	})); err != nil {
 		return err

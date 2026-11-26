@@ -52,14 +52,12 @@ func (proofs SnapshotProofs) LoadSnapshotSourceForRestoreInTx(ctx context.Contex
 	if err != nil {
 		return source, err
 	}
-	catalog := ownedSnapshot.Snapshot
+	catalog := ownedSnapshot
 	switch {
 	case catalog.TenantID != tenantID:
 		return source, fmt.Errorf("%w: snapshot tenant differs from its owner", errs.ErrManualRecovery)
-	case ownedSnapshot.SourceKind != "capture":
-		return source, fmt.Errorf("%w: snapshot owner source is %q, restore requires a capture", errs.ErrIncompatible, ownedSnapshot.SourceKind)
-	case catalog.CaptureOperationID != ownedSnapshot.SourceOperationID:
-		return source, fmt.Errorf("%w: snapshot capture operation differs from its owner's source operation", errs.ErrManualRecovery)
+	case catalog.SourceKind != "capture":
+		return source, fmt.Errorf("%w: snapshot owner source is %q, restore requires a capture", errs.ErrIncompatible, catalog.SourceKind)
 	case catalog.Deleting != 0:
 		return source, fmt.Errorf("%w: snapshot is being deleted", errs.ErrConflict)
 	case catalog.Published != 1:
@@ -159,17 +157,17 @@ func (proofs SnapshotProofs) LoadForDeleteInTx(ctx context.Context, query *sql.T
 	if err != nil {
 		return source, err
 	}
-	if source.Snapshot, err = snapshotRecord(ctx, query, ownedSnapshot.Snapshot); err != nil {
+	if source.Snapshot, err = snapshotRecord(ctx, query, ownedSnapshot); err != nil {
 		return source, err
 	}
-	capture, err := LoadCaptureInTx(ctx, query, ownedSnapshot.SourceOperationID)
+	capture, err := LoadCaptureInTx(ctx, query, ownedSnapshot.CaptureOperationID)
 	if err != nil {
 		return source, err
 	}
-	if ownedSnapshot.Snapshot.Published != 1 || ownedSnapshot.Snapshot.Deleting != 0 || ownedSnapshot.SourceKind != "capture" || capture.State.Boundary == nil || source.Snapshot.ID != id {
+	if ownedSnapshot.Published != 1 || ownedSnapshot.Deleting != 0 || ownedSnapshot.SourceKind != "capture" || capture.State.Boundary == nil || source.Snapshot.ID != id {
 		return source, fmt.Errorf("snapshot delete requires unmarked published capture")
 	}
-	source.CaptureOperation = ownedSnapshot.SourceOperationID
+	source.CaptureOperation = ownedSnapshot.CaptureOperationID
 	source.CaptureHash = capture.Hash
 	source.SnapshotDirIdentity = capture.State.Boundary.SnapshotDirIdentity
 	return source, proofs.ValidateSnapshotPublication(source, tenant, capture)

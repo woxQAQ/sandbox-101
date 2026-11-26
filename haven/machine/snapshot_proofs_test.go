@@ -34,9 +34,11 @@ func TestLoadSnapshotSourceForRestoreRejectsUnavailablePublication(t *testing.T)
 	}{
 		{"unpublished", "UPDATE snapshots SET published=0, manifest_hash=NULL WHERE id=?", snapshotID, errs.ErrConflict},
 		{"deleting", "UPDATE snapshots SET deleting=1 WHERE id=?", snapshotID, errs.ErrConflict},
-		{"tenant mismatch", "UPDATE snapshots SET tenant_id='other' WHERE id=?", snapshotID, errs.ErrManualRecovery},
-		{"capture operation mismatch", "UPDATE snapshot_owners SET source_operation_id=(SELECT id FROM operations WHERE id<>source_operation_id LIMIT 1) WHERE snapshot_id=?", snapshotID, errs.ErrManualRecovery},
-		{"unsupported source", "UPDATE snapshot_owners SET source_kind='root_import' WHERE snapshot_id=?", snapshotID, errs.ErrIncompatible},
+		// The merged registry row has a single tenant identity: a foreign tenant
+		// read is absent rather than inconsistent.
+		{"tenant mismatch", "UPDATE snapshots SET tenant_id='other' WHERE id=?", snapshotID, sql.ErrNoRows},
+		{"capture operation mismatch", "UPDATE snapshots SET capture_operation_id=(SELECT id FROM operations WHERE id<>capture_operation_id LIMIT 1) WHERE id=?", snapshotID, errs.ErrManualRecovery},
+		{"unsupported source", "UPDATE snapshots SET source_kind='root_import' WHERE id=?", snapshotID, errs.ErrIncompatible},
 		{"missing directory identity", "UPDATE operation_steps SET progress=replace(progress,'\"boundary\"','\"dropped\"') WHERE operation_id=? AND step_key='capture'", capture.OperationID, errs.ErrManualRecovery},
 		{"manifest mismatch", "UPDATE snapshots SET manifest_hash='damaged' WHERE id=?", snapshotID, errs.ErrManualRecovery},
 	} {

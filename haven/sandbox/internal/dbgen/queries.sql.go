@@ -133,7 +133,7 @@ func (q *Queries) DeleteUnchangedSettings(ctx context.Context, arg DeleteUnchang
 }
 
 const getCheckpoint = `-- name: GetCheckpoint :one
-SELECT deleted_at, id, tenant, snapshot_id, operation_id, sandbox_id, template_id, vcpus, memory_mib, disk_mib, created_at, record FROM checkpoint_bindings WHERE deleted_at IS NULL AND id=?
+SELECT deleted_at, id, tenant, snapshot_id, operation_id, sandbox_id, template_id, vcpus, memory_mib, disk_mib, created_at FROM checkpoint_bindings WHERE deleted_at IS NULL AND id=?
 `
 
 func (q *Queries) GetCheckpoint(ctx context.Context, id string) (CheckpointBinding, error) {
@@ -151,7 +151,6 @@ func (q *Queries) GetCheckpoint(ctx context.Context, id string) (CheckpointBindi
 		&i.MemoryMib,
 		&i.DiskMib,
 		&i.CreatedAt,
-		&i.Record,
 	)
 	return i, err
 }
@@ -168,7 +167,7 @@ func (q *Queries) GetFence(ctx context.Context, sandboxID string) (string, error
 }
 
 const getOwnedCheckpoint = `-- name: GetOwnedCheckpoint :one
-SELECT deleted_at, id, tenant, snapshot_id, operation_id, sandbox_id, template_id, vcpus, memory_mib, disk_mib, created_at, record FROM checkpoint_bindings WHERE deleted_at IS NULL AND id=? AND tenant=?
+SELECT deleted_at, id, tenant, snapshot_id, operation_id, sandbox_id, template_id, vcpus, memory_mib, disk_mib, created_at FROM checkpoint_bindings WHERE deleted_at IS NULL AND id=? AND tenant=?
 `
 
 type GetOwnedCheckpointParams struct {
@@ -191,13 +190,12 @@ func (q *Queries) GetOwnedCheckpoint(ctx context.Context, arg GetOwnedCheckpoint
 		&i.MemoryMib,
 		&i.DiskMib,
 		&i.CreatedAt,
-		&i.Record,
 	)
 	return i, err
 }
 
 const getSandbox = `-- name: GetSandbox :one
-SELECT id, tenant, state, template_id, vcpus, memory_mib, disk_mib, creation_epoch, created_at, provision_source, last_error, operation_id, vm_id, instance, snapshot_id, source_operation_id, slot_operation_id, slot_input_hash, record FROM sandboxes WHERE id=? AND tenant=?
+SELECT id, tenant, state, template_id, vcpus, memory_mib, disk_mib, creation_epoch, created_at, provision_source, last_error, operation_id, vm_id, instance, snapshot_id, source_operation_id, slot_operation_id, slot_input_hash FROM sandboxes WHERE id=? AND tenant=?
 `
 
 type GetSandboxParams struct {
@@ -227,7 +225,6 @@ func (q *Queries) GetSandbox(ctx context.Context, arg GetSandboxParams) (Sandbox
 		&i.SourceOperationID,
 		&i.SlotOperationID,
 		&i.SlotInputHash,
-		&i.Record,
 	)
 	return i, err
 }
@@ -405,7 +402,7 @@ func (q *Queries) ListCapabilitySubjects(ctx context.Context, includeRetired boo
 }
 
 const listCheckpoints = `-- name: ListCheckpoints :many
-SELECT deleted_at, id, tenant, snapshot_id, operation_id, sandbox_id, template_id, vcpus, memory_mib, disk_mib, created_at, record FROM checkpoint_bindings WHERE deleted_at IS NULL ORDER BY id
+SELECT deleted_at, id, tenant, snapshot_id, operation_id, sandbox_id, template_id, vcpus, memory_mib, disk_mib, created_at FROM checkpoint_bindings WHERE deleted_at IS NULL ORDER BY id
 `
 
 func (q *Queries) ListCheckpoints(ctx context.Context) ([]CheckpointBinding, error) {
@@ -429,7 +426,6 @@ func (q *Queries) ListCheckpoints(ctx context.Context) ([]CheckpointBinding, err
 			&i.MemoryMib,
 			&i.DiskMib,
 			&i.CreatedAt,
-			&i.Record,
 		); err != nil {
 			return nil, err
 		}

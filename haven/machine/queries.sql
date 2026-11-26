@@ -135,19 +135,19 @@ SELECT COUNT(*) FROM vm_memory_backings WHERE deleted_at IS NULL AND path=? AND 
 SELECT path FROM vm_memory_backings WHERE deleted_at IS NULL ORDER BY path;
 
 -- name: GetPublishedSnapshotRecordHash :one
-SELECT record_hash FROM snapshot_publications WHERE deleted_at IS NULL AND snapshot_id=? AND tenant_id=? AND capture_operation_id=?;
+SELECT record_hash FROM snapshots WHERE deleted_at IS NULL AND id=? AND tenant_id=? AND capture_operation_id=? AND published=1;
 
 -- name: CountSnapshotPublication :one
-SELECT COUNT(*) FROM snapshot_publications WHERE deleted_at IS NULL AND snapshot_id=?;
+SELECT COUNT(*) FROM snapshots WHERE deleted_at IS NULL AND id=? AND published=1;
+
+-- name: CountSnapshotPublicationProof :one
+SELECT COUNT(*) FROM snapshots WHERE deleted_at IS NULL AND id=? AND tenant_id=? AND capture_operation_id=? AND record_hash=? AND published=1;
 
 -- name: InsertSnapshot :execrows
 INSERT INTO snapshots(id,source_vm_id,tenant_id,capture_operation_id,source_instance,directory,published,deleting) VALUES(?,?,?,?,?,?,0,0);
 
--- name: InsertCaptureOwner :execrows
-INSERT INTO snapshot_owners(snapshot_id,tenant_id,source_operation_id,source_kind) VALUES(?,?,?,'capture');
-
 -- name: PublishSnapshot :execrows
-UPDATE snapshots SET published=1,manifest_hash=? WHERE deleted_at IS NULL AND id=? AND source_vm_id=? AND capture_operation_id=? AND tenant_id=? AND source_instance=? AND directory=? AND published=0 AND deleting=0;
+UPDATE snapshots SET published=1,manifest_hash=?,record_hash=? WHERE deleted_at IS NULL AND id=? AND source_vm_id=? AND capture_operation_id=? AND tenant_id=? AND source_instance=? AND directory=? AND published=0 AND deleting=0;
 
 -- name: MarkFailedDeleting :execrows
 UPDATE snapshots SET deleting=1 WHERE deleted_at IS NULL AND id=? AND published=0 AND deleting=0;
@@ -158,15 +158,8 @@ UPDATE snapshots SET deleting=1 WHERE deleted_at IS NULL AND id=? AND published=
 -- name: DeleteSnapshot :execrows
 UPDATE snapshots SET deleted_at=CURRENT_TIMESTAMP WHERE deleted_at IS NULL AND id=sqlc.arg(id) AND published=sqlc.arg(published) AND deleting=1 AND capture_operation_id=sqlc.arg(capture_operation_id) AND tenant_id=sqlc.arg(tenant_id) AND source_vm_id=sqlc.arg(source_vm_id) AND source_instance=sqlc.arg(source_instance) AND directory=sqlc.arg(directory) AND manifest_hash IS sqlc.narg(manifest_hash);
 
--- name: InsertSnapshotPublication :execrows
-INSERT INTO snapshot_publications(snapshot_id,tenant_id,capture_operation_id,record_hash) VALUES(?,?,?,?);
-
--- name: DeleteSnapshotPublication :execrows
-UPDATE snapshot_publications SET deleted_at=CURRENT_TIMESTAMP WHERE deleted_at IS NULL AND snapshot_id=? AND tenant_id=? AND capture_operation_id=? AND record_hash=?;
-
 -- name: GetTenantSnapshotWithOwner :one
-SELECT sqlc.embed(s),o.source_operation_id,o.source_kind
-FROM snapshots s JOIN snapshot_owners o ON o.snapshot_id=s.id WHERE s.deleted_at IS NULL AND s.id=? AND o.tenant_id=?;
+SELECT * FROM snapshots WHERE deleted_at IS NULL AND id=? AND tenant_id=?;
 
 -- name: GetCapture :one
 SELECT * FROM snapshots WHERE deleted_at IS NULL AND id=? AND source_vm_id=?;
@@ -181,7 +174,7 @@ SELECT * FROM snapshots WHERE deleted_at IS NULL AND id=? AND published=1 AND de
 SELECT COUNT(*) FROM snapshots WHERE deleted_at IS NULL AND id=?;
 
 -- name: CountCaptureOwner :one
-SELECT COUNT(*) FROM snapshot_owners WHERE snapshot_id=? AND tenant_id=? AND source_operation_id=? AND source_kind='capture';
+SELECT COUNT(*) FROM snapshots WHERE id=? AND tenant_id=? AND capture_operation_id=? AND source_kind='capture';
 
 -- name: CountSnapshotSourceLeases :one
 SELECT COUNT(*) FROM snapshot_source_leases WHERE deleted_at IS NULL AND snapshot_id=?;

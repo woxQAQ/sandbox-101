@@ -333,9 +333,9 @@ func verifyCaptureDiscardCustody(ctx context.Context, tx *sql.Tx, step CaptureDi
 		}
 	}
 	owners, err := dbgen.New(tx).CountCaptureOwner(ctx, dbgen.CountCaptureOwnerParams{
-		SnapshotID:        snapshot.ID,
+		ID:        snapshot.ID,
 		TenantID:          request.TenantID,
-		SourceOperationID: source.OperationID,
+		CaptureOperationID: source.OperationID,
 	})
 	if err != nil || owners != 1 {
 		return fmt.Errorf("capture discard responsibility changed: %v", err)

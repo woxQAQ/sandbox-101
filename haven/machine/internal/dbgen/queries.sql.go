@@ -150,17 +150,17 @@ func (q *Queries) CountBacking(ctx context.Context, path string) (int64, error) 
 }
 
 const countCaptureOwner = `-- name: CountCaptureOwner :one
-SELECT COUNT(*) FROM snapshot_owners WHERE snapshot_id=? AND tenant_id=? AND source_operation_id=? AND source_kind='capture'
+SELECT COUNT(*) FROM snapshots WHERE id=? AND tenant_id=? AND capture_operation_id=? AND source_kind='capture'
 `
 
 type CountCaptureOwnerParams struct {
-	SnapshotID        string
-	TenantID          string
-	SourceOperationID string
+	ID                 string
+	TenantID           string
+	CaptureOperationID string
 }
 
 func (q *Queries) CountCaptureOwner(ctx context.Context, arg CountCaptureOwnerParams) (int64, error) {
-	row := q.db.QueryRowContext(ctx, countCaptureOwner, arg.SnapshotID, arg.TenantID, arg.SourceOperationID)
+	row := q.db.QueryRowContext(ctx, countCaptureOwner, arg.ID, arg.TenantID, arg.CaptureOperationID)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
@@ -217,11 +217,34 @@ func (q *Queries) CountSnapshot(ctx context.Context, id string) (int64, error) {
 }
 
 const countSnapshotPublication = `-- name: CountSnapshotPublication :one
-SELECT COUNT(*) FROM snapshot_publications WHERE deleted_at IS NULL AND snapshot_id=?
+SELECT COUNT(*) FROM snapshots WHERE deleted_at IS NULL AND id=? AND published=1
 `
 
-func (q *Queries) CountSnapshotPublication(ctx context.Context, snapshotID string) (int64, error) {
-	row := q.db.QueryRowContext(ctx, countSnapshotPublication, snapshotID)
+func (q *Queries) CountSnapshotPublication(ctx context.Context, id string) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countSnapshotPublication, id)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const countSnapshotPublicationProof = `-- name: CountSnapshotPublicationProof :one
+SELECT COUNT(*) FROM snapshots WHERE deleted_at IS NULL AND id=? AND tenant_id=? AND capture_operation_id=? AND record_hash=? AND published=1
+`
+
+type CountSnapshotPublicationProofParams struct {
+	ID                 string
+	TenantID           string
+	CaptureOperationID string
+	RecordHash         string
+}
+
+func (q *Queries) CountSnapshotPublicationProof(ctx context.Context, arg CountSnapshotPublicationProofParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countSnapshotPublicationProof,
+		arg.ID,
+		arg.TenantID,
+		arg.CaptureOperationID,
+		arg.RecordHash,
+	)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
@@ -431,30 +454,6 @@ func (q *Queries) DeleteSnapshot(ctx context.Context, arg DeleteSnapshotParams) 
 	return result.RowsAffected()
 }
 
-const deleteSnapshotPublication = `-- name: DeleteSnapshotPublication :execrows
-UPDATE snapshot_publications SET deleted_at=CURRENT_TIMESTAMP WHERE deleted_at IS NULL AND snapshot_id=? AND tenant_id=? AND capture_operation_id=? AND record_hash=?
-`
-
-type DeleteSnapshotPublicationParams struct {
-	SnapshotID         string
-	TenantID           string
-	CaptureOperationID string
-	RecordHash         string
-}
-
-func (q *Queries) DeleteSnapshotPublication(ctx context.Context, arg DeleteSnapshotPublicationParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, deleteSnapshotPublication,
-		arg.SnapshotID,
-		arg.TenantID,
-		arg.CaptureOperationID,
-		arg.RecordHash,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
 const deleteSourceLease = `-- name: DeleteSourceLease :execrows
 UPDATE snapshot_source_leases SET deleted_at=CURRENT_TIMESTAMP WHERE deleted_at IS NULL AND snapshot_id=? AND operation_id=? AND step_key=?
 `
@@ -510,7 +509,7 @@ func (q *Queries) DeleteVersion(ctx context.Context, arg DeleteVersionParams) (i
 }
 
 const getCapture = `-- name: GetCapture :one
-SELECT deleted_at, id, active_id, source_vm_id, tenant_id, capture_operation_id, source_instance, directory, published, deleting, manifest_hash, record FROM snapshots WHERE deleted_at IS NULL AND id=? AND source_vm_id=?
+SELECT deleted_at, id, active_id, source_vm_id, tenant_id, capture_operation_id, source_instance, directory, source_kind, record_hash, published, deleting, manifest_hash FROM snapshots WHERE deleted_at IS NULL AND id=? AND source_vm_id=?
 `
 
 type GetCaptureParams struct {
@@ -530,16 +529,17 @@ func (q *Queries) GetCapture(ctx context.Context, arg GetCaptureParams) (Snapsho
 		&i.CaptureOperationID,
 		&i.SourceInstance,
 		&i.Directory,
+		&i.SourceKind,
+		&i.RecordHash,
 		&i.Published,
 		&i.Deleting,
 		&i.ManifestHash,
-		&i.Record,
 	)
 	return i, err
 }
 
 const getCurrent = `-- name: GetCurrent :one
-SELECT v.deleted_at, v.id, v.active_id, v.slot, v.current_instance, v.state, v.operation_id, v.generation_operation_id, v.directory, v.resource_hash, v.verified, v.agent_ready, v.deleting, v.observation_hash, v.record,s.input,s.input_hash,s.progress FROM vms v LEFT JOIN operation_steps s ON s.operation_id=v.generation_operation_id AND s.step_key='resource' WHERE v.deleted_at IS NULL AND v.id=?
+SELECT v.deleted_at, v.id, v.active_id, v.slot, v.current_instance, v.state, v.operation_id, v.generation_operation_id, v.directory, v.resource_hash, v.verified, v.agent_ready, v.deleting, v.observation_hash,s.input,s.input_hash,s.progress FROM vms v LEFT JOIN operation_steps s ON s.operation_id=v.generation_operation_id AND s.step_key='resource' WHERE v.deleted_at IS NULL AND v.id=?
 `
 
 type GetCurrentRow struct {
@@ -567,7 +567,6 @@ func (q *Queries) GetCurrent(ctx context.Context, id string) (GetCurrentRow, err
 		&i.Vm.AgentReady,
 		&i.Vm.Deleting,
 		&i.Vm.ObservationHash,
-		&i.Vm.Record,
 		&i.Input,
 		&i.InputHash,
 		&i.Progress,
@@ -615,7 +614,7 @@ func (q *Queries) GetNetworkPolicy(ctx context.Context, vmID string) (GetNetwork
 }
 
 const getPublishedBody = `-- name: GetPublishedBody :one
-SELECT deleted_at, id, active_id, source_vm_id, tenant_id, capture_operation_id, source_instance, directory, published, deleting, manifest_hash, record FROM snapshots WHERE deleted_at IS NULL AND id=? AND published=1 AND deleting=? AND source_vm_id=?
+SELECT deleted_at, id, active_id, source_vm_id, tenant_id, capture_operation_id, source_instance, directory, source_kind, record_hash, published, deleting, manifest_hash FROM snapshots WHERE deleted_at IS NULL AND id=? AND published=1 AND deleting=? AND source_vm_id=?
 `
 
 type GetPublishedBodyParams struct {
@@ -636,34 +635,34 @@ func (q *Queries) GetPublishedBody(ctx context.Context, arg GetPublishedBodyPara
 		&i.CaptureOperationID,
 		&i.SourceInstance,
 		&i.Directory,
+		&i.SourceKind,
+		&i.RecordHash,
 		&i.Published,
 		&i.Deleting,
 		&i.ManifestHash,
-		&i.Record,
 	)
 	return i, err
 }
 
 const getPublishedSnapshotRecordHash = `-- name: GetPublishedSnapshotRecordHash :one
-SELECT record_hash FROM snapshot_publications WHERE deleted_at IS NULL AND snapshot_id=? AND tenant_id=? AND capture_operation_id=?
+SELECT record_hash FROM snapshots WHERE deleted_at IS NULL AND id=? AND tenant_id=? AND capture_operation_id=? AND published=1
 `
 
 type GetPublishedSnapshotRecordHashParams struct {
-	SnapshotID         string
+	ID                 string
 	TenantID           string
 	CaptureOperationID string
 }
 
 func (q *Queries) GetPublishedSnapshotRecordHash(ctx context.Context, arg GetPublishedSnapshotRecordHashParams) (string, error) {
-	row := q.db.QueryRowContext(ctx, getPublishedSnapshotRecordHash, arg.SnapshotID, arg.TenantID, arg.CaptureOperationID)
+	row := q.db.QueryRowContext(ctx, getPublishedSnapshotRecordHash, arg.ID, arg.TenantID, arg.CaptureOperationID)
 	var record_hash string
 	err := row.Scan(&record_hash)
 	return record_hash, err
 }
 
 const getTenantSnapshotWithOwner = `-- name: GetTenantSnapshotWithOwner :one
-SELECT s.deleted_at, s.id, s.active_id, s.source_vm_id, s.tenant_id, s.capture_operation_id, s.source_instance, s.directory, s.published, s.deleting, s.manifest_hash, s.record,o.source_operation_id,o.source_kind
-FROM snapshots s JOIN snapshot_owners o ON o.snapshot_id=s.id WHERE s.deleted_at IS NULL AND s.id=? AND o.tenant_id=?
+SELECT deleted_at, id, active_id, source_vm_id, tenant_id, capture_operation_id, source_instance, directory, source_kind, record_hash, published, deleting, manifest_hash FROM snapshots WHERE deleted_at IS NULL AND id=? AND tenant_id=?
 `
 
 type GetTenantSnapshotWithOwnerParams struct {
@@ -671,30 +670,23 @@ type GetTenantSnapshotWithOwnerParams struct {
 	TenantID string
 }
 
-type GetTenantSnapshotWithOwnerRow struct {
-	Snapshot          Snapshot
-	SourceOperationID string
-	SourceKind        string
-}
-
-func (q *Queries) GetTenantSnapshotWithOwner(ctx context.Context, arg GetTenantSnapshotWithOwnerParams) (GetTenantSnapshotWithOwnerRow, error) {
+func (q *Queries) GetTenantSnapshotWithOwner(ctx context.Context, arg GetTenantSnapshotWithOwnerParams) (Snapshot, error) {
 	row := q.db.QueryRowContext(ctx, getTenantSnapshotWithOwner, arg.ID, arg.TenantID)
-	var i GetTenantSnapshotWithOwnerRow
+	var i Snapshot
 	err := row.Scan(
-		&i.Snapshot.DeletedAt,
-		&i.Snapshot.ID,
-		&i.Snapshot.ActiveID,
-		&i.Snapshot.SourceVmID,
-		&i.Snapshot.TenantID,
-		&i.Snapshot.CaptureOperationID,
-		&i.Snapshot.SourceInstance,
-		&i.Snapshot.Directory,
-		&i.Snapshot.Published,
-		&i.Snapshot.Deleting,
-		&i.Snapshot.ManifestHash,
-		&i.Snapshot.Record,
-		&i.SourceOperationID,
+		&i.DeletedAt,
+		&i.ID,
+		&i.ActiveID,
+		&i.SourceVmID,
+		&i.TenantID,
+		&i.CaptureOperationID,
+		&i.SourceInstance,
+		&i.Directory,
 		&i.SourceKind,
+		&i.RecordHash,
+		&i.Published,
+		&i.Deleting,
+		&i.ManifestHash,
 	)
 	return i, err
 }
@@ -748,24 +740,6 @@ func (q *Queries) InsertBacking(ctx context.Context, arg InsertBackingParams) (i
 	return result.RowsAffected()
 }
 
-const insertCaptureOwner = `-- name: InsertCaptureOwner :execrows
-INSERT INTO snapshot_owners(snapshot_id,tenant_id,source_operation_id,source_kind) VALUES(?,?,?,'capture')
-`
-
-type InsertCaptureOwnerParams struct {
-	SnapshotID        string
-	TenantID          string
-	SourceOperationID string
-}
-
-func (q *Queries) InsertCaptureOwner(ctx context.Context, arg InsertCaptureOwnerParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, insertCaptureOwner, arg.SnapshotID, arg.TenantID, arg.SourceOperationID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
 const insertInstance = `-- name: InsertInstance :execrows
 INSERT INTO instances(id,vm_id,operation_id,resource_hash) VALUES(?,?,?,?)
 `
@@ -811,30 +785,6 @@ func (q *Queries) InsertSnapshot(ctx context.Context, arg InsertSnapshotParams) 
 		arg.CaptureOperationID,
 		arg.SourceInstance,
 		arg.Directory,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
-const insertSnapshotPublication = `-- name: InsertSnapshotPublication :execrows
-INSERT INTO snapshot_publications(snapshot_id,tenant_id,capture_operation_id,record_hash) VALUES(?,?,?,?)
-`
-
-type InsertSnapshotPublicationParams struct {
-	SnapshotID         string
-	TenantID           string
-	CaptureOperationID string
-	RecordHash         string
-}
-
-func (q *Queries) InsertSnapshotPublication(ctx context.Context, arg InsertSnapshotPublicationParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, insertSnapshotPublication,
-		arg.SnapshotID,
-		arg.TenantID,
-		arg.CaptureOperationID,
-		arg.RecordHash,
 	)
 	if err != nil {
 		return 0, err
@@ -971,7 +921,7 @@ func (q *Queries) ListSlots(ctx context.Context) ([]int64, error) {
 }
 
 const listSnapshots = `-- name: ListSnapshots :many
-SELECT deleted_at, id, active_id, source_vm_id, tenant_id, capture_operation_id, source_instance, directory, published, deleting, manifest_hash, record FROM snapshots WHERE deleted_at IS NULL ORDER BY id
+SELECT deleted_at, id, active_id, source_vm_id, tenant_id, capture_operation_id, source_instance, directory, source_kind, record_hash, published, deleting, manifest_hash FROM snapshots WHERE deleted_at IS NULL ORDER BY id
 `
 
 func (q *Queries) ListSnapshots(ctx context.Context) ([]Snapshot, error) {
@@ -992,10 +942,11 @@ func (q *Queries) ListSnapshots(ctx context.Context) ([]Snapshot, error) {
 			&i.CaptureOperationID,
 			&i.SourceInstance,
 			&i.Directory,
+			&i.SourceKind,
+			&i.RecordHash,
 			&i.Published,
 			&i.Deleting,
 			&i.ManifestHash,
-			&i.Record,
 		); err != nil {
 			return nil, err
 		}
@@ -1139,11 +1090,12 @@ func (q *Queries) PublishInstanceObservation(ctx context.Context, arg PublishIns
 }
 
 const publishSnapshot = `-- name: PublishSnapshot :execrows
-UPDATE snapshots SET published=1,manifest_hash=? WHERE deleted_at IS NULL AND id=? AND source_vm_id=? AND capture_operation_id=? AND tenant_id=? AND source_instance=? AND directory=? AND published=0 AND deleting=0
+UPDATE snapshots SET published=1,manifest_hash=?,record_hash=? WHERE deleted_at IS NULL AND id=? AND source_vm_id=? AND capture_operation_id=? AND tenant_id=? AND source_instance=? AND directory=? AND published=0 AND deleting=0
 `
 
 type PublishSnapshotParams struct {
 	ManifestHash       sql.NullString
+	RecordHash         string
 	ID                 string
 	SourceVmID         string
 	CaptureOperationID string
@@ -1155,6 +1107,7 @@ type PublishSnapshotParams struct {
 func (q *Queries) PublishSnapshot(ctx context.Context, arg PublishSnapshotParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, publishSnapshot,
 		arg.ManifestHash,
+		arg.RecordHash,
 		arg.ID,
 		arg.SourceVmID,
 		arg.CaptureOperationID,

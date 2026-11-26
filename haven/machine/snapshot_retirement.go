@@ -127,9 +127,9 @@ func RetireDeletedSnapshot(ctx context.Context, tx *sql.Tx, source SnapshotSourc
 		return fmt.Errorf("snapshot retained retirement proof changed: %v", err)
 	}
 	count, err = dbgen.New(tx).CountCaptureOwner(ctx, dbgen.CountCaptureOwnerParams{
-		SnapshotID:        publication.ID,
+		ID:        publication.ID,
 		TenantID:          publication.TenantID,
-		SourceOperationID: source.CaptureOperation,
+		CaptureOperationID: source.CaptureOperation,
 	})
 
 	if err != nil || count != 1 {

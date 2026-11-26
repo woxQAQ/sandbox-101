@@ -17,10 +17,11 @@ type Snapshot struct {
 	CaptureOperationID string
 	SourceInstance     string
 	Directory          string
+	SourceKind         string
+	RecordHash         string
 	Published          int64
 	Deleting           int64
 	ManifestHash       sql.NullString
-	Record             []byte
 }
 
 type Vm struct {
@@ -38,5 +39,4 @@ type Vm struct {
 	AgentReady            int64
 	Deleting              int64
 	ObservationHash       sql.NullString
-	Record                []byte
 }

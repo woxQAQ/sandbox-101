@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
-	"reflect"
 	"time"
 
 	"github.com/woxQAQ/haven/loom"
@@ -116,11 +115,7 @@ func replaceSandbox(ctx context.Context, tx *sql.Tx, before, after ownership.San
 	if err != nil {
 		return err
 	}
-	// Record is transition state owned by 029 and excluded from the ownership comparison.
-	current.Record = nil
-	want := sandboxRow(before)
-	want.Record = nil
-	if !reflect.DeepEqual(current, want) || before.ID != after.ID || before.TenantID != after.TenantID {
+	if current != sandboxRow(before) || before.ID != after.ID || before.TenantID != after.TenantID {
 		return fmt.Errorf("sandbox %s prior ownership changed", before.ID)
 	}
 	row := sandboxRow(after)

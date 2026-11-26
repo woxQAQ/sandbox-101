@@ -27,7 +27,7 @@ func TestHavenSnapshotDeleteAtomicRetirement(t *testing.T) {
 		table     string
 		condition string
 	}{
-		{"UPDATE OF deleted_at", "snapshot_publications", "1"},
+		{"UPDATE OF deleted_at", "snapshots", "1"},
 		{"UPDATE OF deleted_at", "snapshots", "1"},
 		{"UPDATE OF deleted_at", "host_capacity_reservations", "OLD.owner_key LIKE 'snapshot:%'"},
 		{"UPDATE OF deleted_at", "quota_resources", "OLD.kind='snapshot'"},
@@ -471,7 +471,7 @@ func awaitSnapshotDelete(t *testing.T, service *application.App, id string) mach
 func snapshotDeleteCost(t *testing.T, fixture *snapshotDeletionFixture, want int) {
 	t.Helper()
 	var cost, owner int
-	if err := fixture.Service.State.Database().QueryRow("SELECT (SELECT COALESCE(SUM(storage_mib),0) FROM quota_resources WHERE deleted_at IS NULL AND kind='snapshot' AND resource_key=?),(SELECT COUNT(*) FROM snapshot_owners WHERE snapshot_id=?)", fixture.Capture.Result.SnapshotID, fixture.Capture.Result.SnapshotID).Scan(&cost, &owner); err != nil || cost != want || owner != 1 {
+	if err := fixture.Service.State.Database().QueryRow("SELECT (SELECT COALESCE(SUM(storage_mib),0) FROM quota_resources WHERE deleted_at IS NULL AND kind='snapshot' AND resource_key=?),(SELECT COUNT(*) FROM snapshots WHERE id=? AND source_kind='capture')", fixture.Capture.Result.SnapshotID, fixture.Capture.Result.SnapshotID).Scan(&cost, &owner); err != nil || cost != want || owner != 1 {
 		t.Fatal("snapshot debt or permanent owner changed", cost, owner, err)
 	}
 }

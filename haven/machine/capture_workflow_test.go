@@ -229,7 +229,7 @@ END`); err != nil {
 	}
 	testutil.CapturePublished(t, service, step, false)
 	var publications int
-	if err := service.State.Database().QueryRow("SELECT COUNT(*) FROM snapshot_publications").Scan(&publications); err != nil || publications != 0 {
+	if err := service.State.Database().QueryRow("SELECT COUNT(*) FROM snapshots WHERE published=1").Scan(&publications); err != nil || publications != 0 {
 		t.Fatal("rejected capture published a snapshot record", publications, err)
 	}
 	if _, err := service.State.Database().Exec("DROP TRIGGER change_capture_status"); err != nil {
@@ -369,7 +369,6 @@ func TestHavenSnapshotAtomicPublication(t *testing.T) {
 		condition string
 	}{
 		{"UPDATE", "snapshots", "NEW.published=1"},
-		{"INSERT", "snapshot_publications", "1"},
 		{"INSERT", "quota_resources", "NEW.kind='snapshot'"},
 		{"UPDATE OF deleted_at", "quota_refs", "OLD.kind='pending_storage'"},
 		{"UPDATE", "vms", "NEW.operation_id IS NULL"},
@@ -406,7 +405,7 @@ func TestHavenSnapshotAtomicPublication(t *testing.T) {
 				}
 				testutil.CapturePublished(t, service, step, false)
 				var publications int
-				if err = service.State.Database().QueryRow("SELECT COUNT(*) FROM snapshot_publications").Scan(&publications); err != nil || publications != 0 {
+				if err = service.State.Database().QueryRow("SELECT COUNT(*) FROM snapshots WHERE published=1").Scan(&publications); err != nil || publications != 0 {
 					t.Fatal("rejected capture published a snapshot record", publications, err)
 				}
 				if _, err = service.State.Database().Exec("DROP TRIGGER deny_snapshot"); err != nil {
@@ -448,7 +447,7 @@ func TestHavenSnapshotAdmissionAndShutdown(t *testing.T) {
 		service, backend := testapp.ColdService(t, nil)
 		claim := testfixture.ColdClaim(t, service, "source")
 		source := testutil.AwaitColdWorker(t, service, claim.ID)
-		if _, err := service.State.Database().Exec("CREATE TRIGGER deny_capture_owner BEFORE INSERT ON snapshot_owners BEGIN SELECT RAISE(IGNORE); END"); err != nil {
+		if _, err := service.State.Database().Exec("CREATE TRIGGER deny_capture_owner BEFORE INSERT ON snapshots BEGIN SELECT RAISE(IGNORE); END"); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := service.Captures.AdmitCapture(context.Background(), machine.CaptureRequest{

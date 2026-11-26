@@ -275,7 +275,7 @@ func TestHavenCaptureDiscard(t *testing.T) {
 				t.Fatal("cleanup changed original public result", err)
 			}
 			var owner, slot, disk int
-			if err = service.State.Database().QueryRow("SELECT (SELECT COUNT(*) FROM snapshot_owners WHERE snapshot_id=?),(SELECT SUM(sandbox_slots) FROM quota_resources WHERE deleted_at IS NULL AND tenant_id='tenant'),(SELECT SUM(storage_mib) FROM quota_resources WHERE deleted_at IS NULL AND kind='vm_disk' AND tenant_id='tenant')", failed.Input.Snapshot.ID).Scan(&owner, &slot, &disk); err != nil || owner != 1 || slot != 1 || disk != 64 {
+			if err = service.State.Database().QueryRow("SELECT (SELECT COUNT(*) FROM snapshots WHERE id=? AND source_kind='capture'),(SELECT SUM(sandbox_slots) FROM quota_resources WHERE deleted_at IS NULL AND tenant_id='tenant'),(SELECT SUM(storage_mib) FROM quota_resources WHERE deleted_at IS NULL AND kind='vm_disk' AND tenant_id='tenant')", failed.Input.Snapshot.ID).Scan(&owner, &slot, &disk); err != nil || owner != 1 || slot != 1 || disk != 64 {
 				t.Fatal("cleanup changed permanent owner or source debt", owner, slot, disk, err)
 			}
 			replay, err := service.CaptureDiscard.AdmitCaptureDiscard(context.Background(), request)

@@ -20,7 +20,6 @@ type CheckpointBinding struct {
 	MemoryMib   int64
 	DiskMib     int64
 	CreatedAt   string
-	Record      []byte
 }
 
 type Sandbox struct {
@@ -42,5 +41,4 @@ type Sandbox struct {
 	SourceOperationID sql.NullString
 	SlotOperationID   sql.NullString
 	SlotInputHash     sql.NullString
-	Record            []byte
 }
