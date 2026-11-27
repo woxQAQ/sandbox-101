@@ -138,7 +138,7 @@ func transitionResource(ctx context.Context, tx *sql.Tx, step ResourceStep, next
 		InputHash:      step.Hash,
 		PreviousStatus: step.Status,
 		NextStatus:     status,
-		Progress:        operation.Encode(next),
+		Progress:       operation.Encode(next),
 		PreviousPhase: sql.NullString{
 			String: step.State.Phase,
 			Valid:  true,

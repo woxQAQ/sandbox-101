@@ -68,7 +68,9 @@ func (p *Provisioner) admitInTx(ctx context.Context, tx *sql.Tx, admission Provi
 			return empty, err
 		}
 	}
-	if err := machine.AdmitCandidate(ctx, tx, accepted.ID, machine.VMRecord{Resource: input.Resource}); err != nil {
+	if err := machine.AdmitCandidate(ctx, tx, accepted.ID, machine.VMRecord{
+		Resource: input.Resource,
+	}); err != nil {
 		return empty, err
 	}
 	if err := reserveProvisionResources(ctx, tx, accepted.ID, input, budget); err != nil {

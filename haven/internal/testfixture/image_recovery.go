@@ -76,7 +76,7 @@ func SeedPendingImageImport(t *testing.T, state *store.State) (string, imageimpo
 		CandidateResourceID: options.Digest,
 		Status:              "pending",
 		Phase:               "admitted",
-		Progress:             []byte(`{"phase":"admitted"}`),
+		Progress:            []byte(`{"phase":"admitted"}`),
 	}); err != nil {
 		t.Fatal(err)
 	}

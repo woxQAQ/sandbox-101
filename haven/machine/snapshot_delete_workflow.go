@@ -53,7 +53,7 @@ func (sd *SnapshotDeletion) snapshotDeleteProof(ctx context.Context, tx *sql.Tx,
 		return nil, fmt.Errorf("snapshot delete catalog changed")
 	}
 	publishedRecordHash, err := dbgen.New(tx).GetPublishedSnapshotRecordHash(ctx, dbgen.GetPublishedSnapshotRecordHashParams{
-		ID:         snapshot.ID,
+		ID:                 snapshot.ID,
 		TenantID:           snapshot.TenantID,
 		CaptureOperationID: capture.OperationID,
 	})
@@ -173,8 +173,8 @@ func (sd *SnapshotDeletion) snapshotDeleteProof(ctx context.Context, tx *sql.Tx,
 		return nil, fmt.Errorf("snapshot deletion responsibility changed: %v", err)
 	}
 	count, err = dbgen.New(tx).CountCaptureOwner(ctx, dbgen.CountCaptureOwnerParams{
-		ID:        snapshot.ID,
-		TenantID:          snapshot.TenantID,
+		ID:                 snapshot.ID,
+		TenantID:           snapshot.TenantID,
 		CaptureOperationID: capture.OperationID,
 	})
 

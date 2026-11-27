@@ -94,14 +94,7 @@ func LoadSandbox(ctx context.Context, query store.DBTX, id, tenant string) (owne
 
 func insertSandbox(ctx context.Context, tx *sql.Tx, record ownership.Sandbox) error {
 	row := sandboxRow(record)
-	return store.RequireOne(dbgen.New(tx).InsertSandbox(ctx, dbgen.InsertSandboxParams{
-		ID: row.ID, Tenant: row.Tenant, State: row.State, TemplateID: row.TemplateID,
-		Vcpus: row.Vcpus, MemoryMib: row.MemoryMib, DiskMib: row.DiskMib,
-		CreationEpoch: row.CreationEpoch, CreatedAt: row.CreatedAt, ProvisionSource: row.ProvisionSource,
-		LastError: row.LastError, OperationID: row.OperationID, VmID: row.VmID, Instance: row.Instance,
-		SnapshotID: row.SnapshotID, SourceOperationID: row.SourceOperationID,
-		SlotOperationID: row.SlotOperationID, SlotInputHash: row.SlotInputHash,
-	}))
+	return store.RequireOne(dbgen.New(tx).InsertSandbox(ctx, dbgen.InsertSandboxParams(row)))
 }
 
 // replaceSandbox compares the complete prior row in the same write transaction.

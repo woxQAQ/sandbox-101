@@ -333,8 +333,8 @@ func verifyCaptureDiscardCustody(ctx context.Context, tx *sql.Tx, step CaptureDi
 		}
 	}
 	owners, err := dbgen.New(tx).CountCaptureOwner(ctx, dbgen.CountCaptureOwnerParams{
-		ID:        snapshot.ID,
-		TenantID:          request.TenantID,
+		ID:                 snapshot.ID,
+		TenantID:           request.TenantID,
 		CaptureOperationID: source.OperationID,
 	})
 	if err != nil || owners != 1 {

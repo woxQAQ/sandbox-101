@@ -19,6 +19,7 @@ const claimAction = "claim"
 // ClaimAdmission carries the prepared command and its identity for claim retries.
 type ClaimAdmission struct {
 	PreparedCommand
+
 	// MAC is the message authentication code that binds the caller and original
 	// command, including host secret values, for comparison on idempotent retries.
 	MAC string

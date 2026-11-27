@@ -334,7 +334,9 @@ func TestHavenConfigureRejectsUnpurgedCredential(t *testing.T) {
 			"TOKEN": {
 				Value: "fixture-marker-not-a-real-credential",
 				Inject: &types.Injection{
-					Hosts:  []string{"api.example.com"},
+					Hosts: []string{
+						"api.example.com",
+					},
 					Header: "Authorization",
 				},
 			},

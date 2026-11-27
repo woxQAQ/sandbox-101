@@ -42,7 +42,11 @@ func TestClaimReplayRequiresRecordedCommandMAC(t *testing.T) {
 		Claim: &sandbox.ClaimAdmission{
 			MAC: "fixture-claim-mac",
 			PreparedCommand: sandbox.PreparedCommand{
-				Secrets: map[string]egress.Secret{"TOKEN": {Value: "fixture-value"}},
+				Secrets: map[string]egress.Secret{
+					"TOKEN": {
+						Value: "fixture-value",
+					},
+				},
 			},
 		},
 	})

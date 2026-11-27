@@ -439,7 +439,7 @@ func transitionFork(ctx context.Context, tx *sql.Tx, step ForkStep, next ForkSta
 		InputHash:      step.Hash,
 		PreviousStatus: step.Status,
 		NextStatus:     status,
-		Progress:        operation.Encode(doc),
+		Progress:       operation.Encode(doc),
 		PreviousPhase: sql.NullString{
 			String: step.State.Phase,
 			Valid:  true,

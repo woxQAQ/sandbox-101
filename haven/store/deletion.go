@@ -27,11 +27,11 @@ func RecordDeletionReceipt(ctx context.Context, tx *sql.Tx, operationID, stepKey
 		return err
 	}
 	return RequireOne(dbgen.New(tx).RecordDeletionClaim(ctx, dbgen.RecordDeletionClaimParams{
-		Path:         intent.Path,
-		OperationID:  operationID,
-		StepKey:      stepKey,
-		ReceiptHash:  hash,
-		Receipt:      MarshalDoc(intent),
+		Path:        intent.Path,
+		OperationID: operationID,
+		StepKey:     stepKey,
+		ReceiptHash: hash,
+		Receipt:     MarshalDoc(intent),
 	}))
 }
 

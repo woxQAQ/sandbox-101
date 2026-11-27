@@ -201,7 +201,7 @@ func (proofs SnapshotProofs) Backings(ctx context.Context, tx *sql.Tx, source Sn
 	}
 	for _, holder := range holders {
 		ids, err := dbgen.New(tx).FindRestoreStepByBacking(ctx, dbgen.FindRestoreStepByBackingParams{
-			SnapshotID:     source.Snapshot.ID,
+			SnapshotID:    source.Snapshot.ID,
 			BackingHolder: holder,
 		})
 		if err != nil {

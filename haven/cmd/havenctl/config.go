@@ -23,7 +23,7 @@ const businessUsage = `usage: havenctl --token-file FILE [options] {status|tenan
 func commandFlags(name, usage string) *pflag.FlagSet {
 	flags := pflag.NewFlagSet(name, pflag.ContinueOnError)
 	flags.Usage = func() {
-		fmt.Fprintln(flags.Output(), usage)
+		_, _ = fmt.Fprintln(flags.Output(), usage)
 		flags.PrintDefaults()
 	}
 	flags.String("config", "", "explicit configuration file")

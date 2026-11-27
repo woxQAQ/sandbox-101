@@ -103,8 +103,8 @@ func CurrentTemplate(ctx context.Context, query store.DBTX, id string) (*Templat
 
 func RequireTemplateOwner(ctx context.Context, query store.DBTX, id, tenant string) error {
 	count, err := dbgen.New(query).CountOwnedIntent(ctx, dbgen.CountOwnedIntentParams{
-		ID: id,
-		TenantID:   tenant,
+		ID:       id,
+		TenantID: tenant,
 	})
 	if err != nil || count != 1 {
 		return fmt.Errorf("template owner proof missing: %v", err)
@@ -133,7 +133,7 @@ func (record TemplateRecord) reservePublication(ctx context.Context, query store
 		return fmt.Errorf("%w: template permanent owner cannot change", errs.ErrConflict)
 	}
 	return store.RequireOne(queries.ReservePublication(ctx, dbgen.ReservePublicationParams{
-		ID:           record.ID,
+		ID:                   record.ID,
 		TenantID:             record.TenantID,
 		CandidateOperationID: operationID,
 	}))

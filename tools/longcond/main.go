@@ -16,7 +16,7 @@ import (
 func main() {
 	maxTerms := flag.Int("max", 4, "maximum logical terms per condition")
 	flag.Usage = func() {
-		fmt.Fprintln(flag.CommandLine.Output(), "Usage: longcond [flags] FILE_OR_DIR...")
+		_, _ = fmt.Fprintln(flag.CommandLine.Output(), "Usage: longcond [flags] FILE_OR_DIR...")
 		flag.PrintDefaults()
 	}
 	flag.Parse()
