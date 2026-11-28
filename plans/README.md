@@ -4,6 +4,7 @@
 
 | 计划 | 当前状态 | 剩余边界 |
 |---|---|---|
+| [030：Haven 控制状态、运行文件与审计的持久化设计](030-haven-persistence-boundaries.md) | PROPOSED / 待评审 | 按快照 ID 供给、内存预热队列、清理归属与宿主预算复算，baseline 目标 30 表→12 表 |
 | [029：Haven 持久层文档化重设计](029-haven-document-persistence.md) | IMPLEMENTED | 73 表→30 表、命名查询 364→276；普通套件与 check-sql 绿；两个 image 失败为既有原生环境缺项，与本次无关 |
 | [028：Haven review 实施提示词](028-haven-review-prompt.md) | IMPLEMENTED | 第 2、10、14、15、22、23 条复查缺口已修复，条件 release、checkpoint fork 和冻结结果完整性已有行为回归。第 19 条补做完成，业务 HTTP 与管理 UDS 统一选择公开错误响应。普通测试中因 `mkfs.erofs` 跳过的 35 条 Go 测试事件，在 dev shell 内用私有 UID namespace、tmpfs 及 required 模式复跑，35/35 逐项通过（image、gc 共 75 条通过事件，0 fail/skip）。普通套件另有 700 条 Go 通过事件，Rust 34 项通过。`just integration`、`just smoke`、`just check` 及变更相关 Haven 包 race 通过。VM 与完整原生验收仍按对应计划跟踪 |
 | [027：按业务能力重组 Haven](027-haven-capability-boundaries.md) | IMPLEMENTED / VALIDATION_BLOCKED | 能力、私有 SQL、测试与文档实施完成，剩余完整 required-native 门禁 |
