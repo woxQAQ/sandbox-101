@@ -260,11 +260,27 @@ func TestHavenRuntimeLifecycle(t *testing.T) {
 	ec := newVMInventory(t, "/run/p/e", backend)
 	defer ec.close()
 	client := store.client
+	restarts := 0
+	restart := func(extra ...string) {
+		t.Helper()
+		store.process.stop(t)
+		restarts++
+		store.process = startProcess(t, artifacts, processCommand{
+			Name:   "haven-restart-" + strconv.Itoa(restarts),
+			Binary: "/run/p/bin/haven",
+			Args:   append(append([]string{}, store.args...), extra...),
+		})
+		awaitProcess(t, ctx, store.process, func(attempt context.Context) error {
+			_, err := client.List(attempt)
+			return err
+		})
+	}
 	scenario := runtimeScenario{
 		Client:    client,
 		Inventory: ec,
 		Artifacts: artifacts,
 		Image:     image,
+		Restart:   restart,
 	}
 	tokenPath := "/run/p/root-token"
 	endpoint := client.Endpoint
@@ -299,29 +315,23 @@ func TestHavenRuntimeLifecycle(t *testing.T) {
 	t.Setenv("SANDBOX_E2E_VMM_GID", "65534")
 
 	t.Run("live-daemon-adoption", func(t *testing.T) {
-		_, err := client.PutTemplate(
-			ctx,
-			"adoption-template",
-			types.Template{
-				ID:    "adoption",
-				Image: image,
-				Shape: types.Shape{
-					VCPUs:     1,
-					MemoryMiB: microVMMemoryMiB(t),
-					DiskMiB:   512,
-				},
+		adoption, err := client.Build(ctx, "adoption-build", types.Command{
+			Image: image,
+			Shape: types.Shape{
+				VCPUs:     1,
+				MemoryMiB: microVMMemoryMiB(t),
+				DiskMiB:   512,
 			},
-			false,
-		)
-		if err != nil {
-			t.Fatal(err)
+		})
+		if err != nil || adoption.Checkpoint == nil {
+			t.Fatal("adoption golden build", adoption, err)
 		}
 		claim, err := client.Claim(
 			ctx,
 			"adoption-claim",
 			types.Command{
 				Action:     "claim",
-				TemplateID: "adoption",
+				SnapshotID: adoption.Checkpoint.SnapshotID,
 				TTLSeconds: 900,
 				Policy: types.Policy{
 					Mode: "none",
@@ -490,34 +500,34 @@ type runtimeScenario struct {
 	Inventory *vmInventory
 	Artifacts string
 	Image     string
+	// Restart relaunches the owned daemon with extra flags. Warm supply is
+	// deployment configuration, so a newly published snapshot needs it.
+	Restart func(extra ...string)
 }
 
 func (scenario runtimeScenario) verifyProvisioningTiers(t *testing.T, ctx context.Context) {
 	client, ec, artifacts, image := scenario.Client, scenario.Inventory, scenario.Artifacts, scenario.Image
 	t.Helper()
-	template := types.Template{
-		ID:    "runtime-tiers",
-		Image: image,
-		Shape: types.Shape{
-			VCPUs:     1,
-			MemoryMiB: microVMMemoryMiB(t),
-			DiskMiB:   512,
-		},
+	shape := types.Shape{
+		VCPUs:     1,
+		MemoryMiB: microVMMemoryMiB(t),
+		DiskMiB:   512,
+	}
+	built, err := client.Build(ctx, "tier-build", types.Command{
+		Image:  image,
+		Shape:  shape,
 		Warmup: "printf prepared > /workspace/template-warmup; sync",
+	})
+	if err != nil || built.Checkpoint == nil || built.Checkpoint.SnapshotID == "" {
+		t.Fatalf("real golden build/prepare_template failed: %+v: %v", built.Checkpoint, err)
 	}
-	built, err := client.PutTemplate(ctx, "tier-build", template, true)
-	if err != nil || built.Template == nil || built.Template.SnapshotID == "" || built.Template.State != "ready" {
-		t.Fatalf("real template_build/prepare_template failed: %+v: %v", built.Template, err)
-	}
-	template = *built.Template
+	snapshotID := built.Checkpoint.SnapshotID
 	var owned []string
 	defer func() {
 		cleanup, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
-		template.TargetWarm = 0
-		if _, err := client.PutTemplate(cleanup, "tier-disable-refill", template, false); err != nil {
-			t.Errorf("disable owned warm pool: %v", err)
-		}
+		// Dropping the deployment target retires any unclaimed warm supply.
+		scenario.Restart()
 		for _, id := range owned {
 			if _, err := client.Change(
 				cleanup,
@@ -536,7 +546,7 @@ func (scenario runtimeScenario) verifyProvisioningTiers(t *testing.T, ctx contex
 		"tier-golden",
 		types.Command{
 			Action:     "claim",
-			TemplateID: template.ID,
+			SnapshotID: snapshotID,
 			TTLSeconds: 600,
 			Policy: types.Policy{
 				Mode: "none",
@@ -575,10 +585,9 @@ func (scenario runtimeScenario) verifyProvisioningTiers(t *testing.T, ctx contex
 		t.Fatal(err)
 	}
 	owned = nil
-	template.TargetWarm = 1
-	if _, err := client.PutTemplate(ctx, "tier-enable-refill", template, false); err != nil {
-		t.Fatal(err)
-	}
+	// Warm supply is deployment configuration: the freshly published snapshot
+	// only becomes a pool target after the owned daemon restarts with it.
+	scenario.Restart("--warm-target=" + client.Tenant + "/" + snapshotID + "=1")
 	// Observe the actual committed ready-pool row read-only; do not infer warm
 	// readiness from a sleep or from an unclaimed but still loading VMM.
 	db, err := sql.Open("sqlite", "file:/run/p/e/haven.db?mode=ro&_pragma=busy_timeout(1000)")
@@ -590,7 +599,12 @@ func (scenario runtimeScenario) verifyProvisioningTiers(t *testing.T, ctx contex
 	defer cancel()
 	var warmID string
 	for {
-		err := db.QueryRowContext(poolCtx, "SELECT vm_id FROM pool_slots WHERE deleted_at IS NULL AND template_id=? AND status='ready'", template.ID).Scan(&warmID)
+		err := db.QueryRowContext(poolCtx, `SELECT link.candidate_resource_id FROM operation_steps s
+JOIN operation_steps link ON link.operation_id=s.operation_id AND link.step_key='link:clone' AND link.status='succeeded'
+WHERE s.step_key='supply' AND s.action='refill' AND s.status='succeeded' AND s.candidate_resource_id=?
+AND EXISTS (SELECT 1 FROM sandboxes sb WHERE sb.vm_id=link.candidate_resource_id AND sb.state='provisioning')
+AND NOT EXISTS (SELECT 1 FROM operation_steps claim WHERE claim.step_key='warm_claim' AND claim.source_operation_id=s.operation_id)
+LIMIT 1`, client.Tenant+":"+snapshotID).Scan(&warmID)
 		if err == nil {
 			break
 		}
@@ -599,7 +613,7 @@ func (scenario runtimeScenario) verifyProvisioningTiers(t *testing.T, ctx contex
 		}
 		select {
 		case <-poolCtx.Done():
-			t.Fatalf("target_warm=1 never published a ready pool VM: %v", poolCtx.Err())
+			t.Fatalf("configured warm target=1 never published a ready pool VM: %v", poolCtx.Err())
 		case <-time.After(100 * time.Millisecond):
 		}
 	}
@@ -612,7 +626,7 @@ func (scenario runtimeScenario) verifyProvisioningTiers(t *testing.T, ctx contex
 		"tier-warm",
 		types.Command{
 			Action:     "claim",
-			TemplateID: template.ID,
+			SnapshotID: snapshotID,
 			TTLSeconds: 600,
 			Policy: types.Policy{
 				Mode: "none",
@@ -655,7 +669,7 @@ func (scenario runtimeScenario) verifyProvisioningTiers(t *testing.T, ctx contex
 	recordVMMProof(t, artifacts, "warm", after)
 	proof, err := json.MarshalIndent(
 		map[string]any{
-			"snapshot_id":     template.SnapshotID,
+			"snapshot_id":     snapshotID,
 			"golden_source":   golden.Sandbox.ProvisionSource,
 			"warm_source":     warm.Sandbox.ProvisionSource,
 			"warm_vm_id":      warmID,
@@ -671,7 +685,7 @@ func (scenario runtimeScenario) verifyProvisioningTiers(t *testing.T, ctx contex
 	}
 	writeArtifact(t, artifacts, "provisioning-tiers.json", proof)
 	t.Logf(
-		"real template_build warmup+prepare_template, golden clone, and target_warm=1 ready-pool claim passed; warm PID %d was reused",
+		"real golden build warmup+prepare_template, golden clone, and configured target=1 ready-pool claim passed; warm PID %d was reused",
 		after.PID,
 	)
 }
@@ -1078,23 +1092,6 @@ func (scenario runtimeScenario) probeGuestTCP(t *testing.T, ctx context.Context)
 		listener.Close()
 		<-serverDone
 	}()
-	_, err = client.PutTemplate(
-		ctx,
-		"tcp-template",
-		types.Template{
-			ID:    "runtime-tcp",
-			Image: image,
-			Shape: types.Shape{
-				VCPUs:     1,
-				MemoryMiB: microVMMemoryMiB(t),
-				DiskMiB:   512,
-			},
-		},
-		false,
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
 	var owned []string
 	defer func() {
 		cleanup, cancel := context.WithTimeout(context.Background(), time.Minute)
@@ -1127,8 +1124,13 @@ func (scenario runtimeScenario) probeGuestTCP(t *testing.T, ctx context.Context)
 			ctx,
 			"tcp-claim-"+key,
 			types.Command{
-				Action:     "claim",
-				TemplateID: "runtime-tcp",
+				Action: "claim",
+				Image:  image,
+				Shape: types.Shape{
+					VCPUs:     1,
+					MemoryMiB: microVMMemoryMiB(t),
+					DiskMiB:   512,
+				},
 				TTLSeconds: 600,
 				Policy:     policy,
 			},

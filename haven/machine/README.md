@@ -1,6 +1,6 @@
 # Machine 资源责任
 
-machine 收拢 VM generation、canonical snapshot、source lease/backing 和物理网络 policy，因为这些资源的原始证明相互引用。sandbox 的业务身份、设置、activation 和 checkpoint binding 仍由 sandbox 负责。
+machine 收拢 VM generation、canonical snapshot、source lease/backing 和物理网络 policy，因为这些资源的原始证明相互引用。sandbox 的业务身份、设置、activation 和公开 checkpoint 入口仍由 sandbox 负责。
 
 本包拥有冻结资源/capture 模型、历史证明、snapshot 删除、物理 policy、capture/stop/discard/release 执行，以及 provision/restore 的物理推进。VM/snapshot 与资源 step/cleanup 行族使用本包私有 sqlc。业务 admission 与 provisioning coordinator 属于 sandbox，供给用例属于 supply。VMState/SnapshotState 已删除；跨能力仅暴露 ownership/history、publication roots、资源接纳与退休所需的语义入口。
 
@@ -26,9 +26,9 @@ snapshots 退休行保留 owner 与 capture 身份。单独的目录行、计数
 
 snapshot publication、删除、source lease/backing 转换与内部计数直接消费私有生成查询。`admitCapturePublication` 在调用方事务内先写 catalog，再写永久 capture owner。发布时固定 manifest 和记录的摘要。读取时沿原 capture 重建 manifest，包括镜像、配置和文件摘要。删除时核对原 publication、published/deleting 状态及物理删除证明。`SnapshotRoots` 从 catalog 字段重建记录，GC 组合全局候选与未知状态。
 
-source lease 固定 snapshot/operation/step 三元组。只有恢复材料证明完成后才接管 backing，step 推进仍保留原 running 条件。generation 退休按原顺序解除 backing/lease、退 restore reservation、尝试 snapshot 最后退责，再删除原 version/instance。它们使用同一事务；查询失败继续保留费用。
+source lease 固定 snapshot/operation/step 三元组。只有恢复材料证明完成后才接管 backing，step 推进仍保留原 running 条件。generation 退休按原顺序解除 backing/lease、尝试 snapshot 退责，再删除原 version/instance；restore 复制峰值随 `operation_steps.host_*` 留在该代上，代际行删除即不再计入宿主预算，无需显式释放。它们使用同一事务；查询失败继续保留费用。
 
-`SnapshotDeletion` 保留原接纳、冻结 intent、物理核验、精确删除与原子退责。sandbox 的 `checkpoint_bindings` 保存业务 checkpoint 到 snapshot 的绑定，snapshots 行的 `record_hash` 固定发布时 SnapshotRecord 的摘要。
+`SnapshotDeletion` 保留原接纳、冻结 intent、物理核验、精确删除与原子退责。snapshots 行的 `record_hash` 固定捕获完成时 SnapshotRecord 的摘要，`published` 只表达租户是否可引用；checkpoint 没有独立绑定行，删除只取消发布，物理删除仍按用户与 inode 证明推进。
 
 失败 capture 的 discard 分开核验两个责任边界：接纳前要求原 failed capture 仍持有 blocked cleanup、未设置删除标记及 engine_dependency 费用；执行期要求原 discard 已取得 stopped VM owner、transferred cleanup、删除标记与 cleanup 费用，并核对原 child link 和未提交终态的 discard 身份；discard 结果独立解码，缺失 sandbox/VM/snapshot 字段不能继承原失败结果的值。两者共享不随阶段变化的失败、stop、generation、sandbox 与 snapshot 历史；不使用 `admitting` 模式开关，也不接受另一阶段的责任作为替代。成功 capture 的 raw cleanup 使用 `CaptureCleanupTarget` 显式核对 VM、instance 和原 cleanup 状态，publication 成功本身不退休 raw 责任。
 
@@ -50,7 +50,7 @@ source lease 固定 snapshot/operation/step 三元组。只有恢复材料证明
 
 `VMReclamationParticipant` 与 `ProvisionParticipant` 是明确的写参与接口：sandbox 终止、instance 观测发布、activation 阻断与 resume slot 恢复发生在资源调用者的原事务中。`SandboxTermination` 按已认证 tenant 和原 sandbox 身份更新归属。参与者不能 Commit、启动 worker、执行外部效果或另取 workflow lock。必需的 reader/participant/usage 端口缺失时，接纳与恢复入口返回 ManualRecovery，保留 intent/费用且不启动 worker。适配器位于 sandbox，分别保留原历史核验与原事务写入。
 
-`ReleaseParentAuthority` 只选择原父意图的 quota destination；返回的 selected 区分实际选择与保持源输入。nil 父 admission 保留原语义，release 的错误及查询顺序不变。`supply.ResourceUsage` 使用同一查询视图读取 pool/template 使用计数，machine 不导入 supply。
+`ReleaseParentAuthority` 只选择原父意图的 quota destination；返回的 selected 区分实际选择与保持源输入。nil 父 admission 保留原语义，release 的错误及查询顺序不变。`supply.ResourceUsage` 使用同一查询视图读取 pool 与 VM 使用计数，machine 不导入 supply。
 
 ## 验证边界
 

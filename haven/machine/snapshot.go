@@ -10,7 +10,6 @@ import (
 	"github.com/woxQAQ/haven/loom"
 	"github.com/woxQAQ/haven/machine/internal/dbgen"
 	"github.com/woxQAQ/haven/operation"
-	"github.com/woxQAQ/haven/quota"
 	"github.com/woxQAQ/haven/store"
 )
 
@@ -46,8 +45,72 @@ type SnapshotSource struct {
 	SnapshotDirIdentity loom.FileIdentity `json:"publication"`
 }
 
-// admitCapturePublication joins the catalog and permanent owner in the caller's transaction.
-func admitCapturePublication(ctx context.Context, tx *sql.Tx, record SnapshotRecord) error {
+// TenantPublication reads one tenant snapshot's publication state and its
+// original capture operation. A missing row is sql.ErrNoRows.
+func TenantPublication(ctx context.Context, query store.DBTX, tenantID, snapshotID string) (published bool, captureOperationID string, err error) {
+	row, err := dbgen.New(query).GetTenantSnapshotWithOwner(ctx, dbgen.GetTenantSnapshotWithOwnerParams{
+		ID:       snapshotID,
+		TenantID: tenantID,
+	})
+	if err != nil {
+		return false, "", err
+	}
+	return row.Published == 1 && row.ManifestHash.Valid, row.CaptureOperationID, nil
+}
+
+// SnapshotPublicationByID reads one snapshot's publication state, tenant and
+// original capture regardless of tenant scope.
+func SnapshotPublicationByID(ctx context.Context, query store.DBTX, snapshotID string) (published bool, tenantID, captureOperationID string, err error) {
+	row, err := dbgen.New(query).GetSnapshot(ctx, snapshotID)
+	if err != nil {
+		return false, "", "", err
+	}
+	return row.Published == 1 && row.ManifestHash.Valid, row.TenantID, row.CaptureOperationID, nil
+}
+
+// PublishSnapshot makes one captured snapshot tenant-referenceable. The CAS
+// requires the capture's durable proof; an already published snapshot is a
+// successful no-op, so republishing returns the same identity.
+func PublishSnapshot(ctx context.Context, query store.DBTX, tenantID, snapshotID string) error {
+	count, err := dbgen.New(query).CountPublishedSnapshot(ctx, dbgen.CountPublishedSnapshotParams{
+		ID:       snapshotID,
+		TenantID: tenantID,
+	})
+	if err != nil {
+		return err
+	}
+	if count == 1 {
+		return nil
+	}
+	return store.RequireOne(dbgen.New(query).PublishSnapshot(ctx, dbgen.PublishSnapshotParams{
+		ID:       snapshotID,
+		TenantID: tenantID,
+	}))
+}
+
+// UnpublishSnapshot retires the public entry. Sleep snapshots keep waking and
+// proven readers keep their frozen inputs; physical deletion follows the
+// existing user and inode proofs.
+func UnpublishSnapshot(ctx context.Context, query store.DBTX, tenantID, snapshotID string) error {
+	return store.RequireOne(dbgen.New(query).UnpublishSnapshot(ctx, dbgen.UnpublishSnapshotParams{
+		ID:       snapshotID,
+		TenantID: tenantID,
+	}))
+}
+
+// SnapshotPublished reports whether tenants may reference the snapshot.
+func SnapshotPublished(ctx context.Context, query store.DBTX, tenantID, snapshotID string) (bool, error) {
+	count, err := dbgen.New(query).CountPublishedSnapshot(ctx, dbgen.CountPublishedSnapshotParams{
+		ID:       snapshotID,
+		TenantID: tenantID,
+	})
+	return count == 1, err
+}
+
+// admitCapturePublication joins the catalog, its permanent owner and the frozen
+// capture peak in the caller's transaction. The peak stays on this row until the
+// row itself is retired.
+func admitCapturePublication(ctx context.Context, tx *sql.Tx, record SnapshotRecord, hostBytes int64) error {
 	return store.RequireOne(dbgen.New(tx).InsertSnapshot(ctx, dbgen.InsertSnapshotParams{
 		ID:                 record.ID,
 		SourceVmID:         record.SourceVM,
@@ -55,6 +118,7 @@ func admitCapturePublication(ctx context.Context, tx *sql.Tx, record SnapshotRec
 		CaptureOperationID: record.OperationID,
 		SourceInstance:     record.SourceInstance,
 		Directory:          record.Dir,
+		HostBytes:          hostBytes,
 	}))
 }
 
@@ -191,7 +255,7 @@ func CountSnapshotSourceLeases(ctx context.Context, query store.DBTX, snapshotID
 // Backings enumerates explicit retained users. No name or current VM query
 // substitutes for their immutable material and lease handoff proof.
 func (proofs SnapshotProofs) Backings(ctx context.Context, tx *sql.Tx, source SnapshotSource) ([]ResourceStep, error) {
-	holders, err := quota.ResourceHolderIDs(ctx, tx, "snapshot", source.Snapshot.ID, "backing")
+	holders, err := SnapshotBackingHolders(ctx, tx, source.Snapshot.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -200,24 +264,14 @@ func (proofs SnapshotProofs) Backings(ctx context.Context, tx *sql.Tx, source Sn
 		return result, nil
 	}
 	for _, holder := range holders {
-		ids, err := dbgen.New(tx).FindRestoreStepByBacking(ctx, dbgen.FindRestoreStepByBackingParams{
-			SnapshotID:    source.Snapshot.ID,
-			BackingHolder: holder,
-		})
-		if err != nil {
-			return nil, err
-		}
-		if len(ids) != 1 {
-			return nil, fmt.Errorf("snapshot retained backing operation count is %d", len(ids))
-		}
-		step, err := LoadResourceStepInTx(ctx, tx, ids[0])
+		step, err := LoadResourceStepInTx(ctx, tx, holder)
 		if err != nil {
 			return nil, err
 		}
 		if err = ValidateResourceStep(proofs.directory, step); err != nil {
 			return nil, err
 		}
-		if step.Input.Restore == nil || !reflect.DeepEqual(*step.Input.Restore, source) || step.Input.BackingHolder != holder || !step.State.BackingReady {
+		if step.Input.Restore == nil || !reflect.DeepEqual(*step.Input.Restore, source) || step.OperationID != holder || step.Input.BackingHolder == "" || !step.State.BackingReady {
 			return nil, fmt.Errorf("snapshot retained backing history changed")
 		}
 		if err = proofs.RestoreRelations(ctx, tx, step); err != nil {
@@ -255,58 +309,56 @@ func SourceLeases(ctx context.Context, query store.DBTX) ([]SourceLease, error) 
 	return leases, nil
 }
 
-// Source pinning follows the caller's frozen parent/source proof. These writes
-// only join the lease and both responsibilities in that caller's transaction.
-func PinSnapshotSource(ctx context.Context, tx *sql.Tx, tenant string, lease SourceLease) error {
-	if err := store.RequireOne(dbgen.New(tx).InsertSourceLease(ctx, dbgen.InsertSourceLeaseParams{
+// Source pinning follows the caller's frozen parent/source proof. The lease row
+// itself is the dependency: a reading step is the holder until the same
+// transaction replaces the lease with the long-lived backing.
+func PinSnapshotSource(ctx context.Context, tx *sql.Tx, lease SourceLease) error {
+	return store.RequireOne(dbgen.New(tx).InsertSourceLease(ctx, dbgen.InsertSourceLeaseParams{
 		SnapshotID:  lease.SnapshotID,
 		OperationID: lease.OperationID,
 		StepKey:     lease.StepKey,
-	})); err != nil {
-		return err
-	}
-	holder := lease.OperationID + ":" + lease.StepKey
-	if err := quota.AddResourceReference(ctx, tx, quota.ResourceReference{
-		Kind:       "snapshot",
-		ID:         lease.SnapshotID,
-		HolderKind: "step",
-		HolderID:   holder,
-	}); err != nil {
-		return err
-	}
-	return quota.AddCostReference(ctx, tx, quota.CostReference{
-		TenantID:   tenant,
-		Kind:       "snapshot",
-		Key:        lease.SnapshotID,
-		HolderKind: "engine_dependency",
-		HolderID:   holder,
-	})
+	}))
 }
 
 // Release requires the caller's completed handoff or reclamation proof; absence
 // of a lease is not accepted as evidence that another path discharged it.
-func ReleaseSnapshotSource(ctx context.Context, tx *sql.Tx, tenant string, lease SourceLease) error {
-	if err := store.RequireOne(dbgen.New(tx).DeleteSourceLease(ctx, dbgen.DeleteSourceLeaseParams{
+func ReleaseSnapshotSource(ctx context.Context, tx *sql.Tx, lease SourceLease) error {
+	return store.RequireOne(dbgen.New(tx).DeleteSourceLease(ctx, dbgen.DeleteSourceLeaseParams{
 		SnapshotID:  lease.SnapshotID,
 		OperationID: lease.OperationID,
 		StepKey:     lease.StepKey,
-	})); err != nil {
-		return err
+	}))
+}
+
+// ListPublishedSnapshots enumerates one tenant's published snapshot ids.
+func ListPublishedSnapshots(ctx context.Context, query store.DBTX, tenantID string) ([]string, error) {
+	rows, err := dbgen.New(query).ListSnapshots(ctx)
+	if err != nil {
+		return nil, err
 	}
-	holder := lease.OperationID + ":" + lease.StepKey
-	if err := quota.RemoveResourceReference(ctx, tx, quota.ResourceReference{
-		Kind:       "snapshot",
-		ID:         lease.SnapshotID,
-		HolderKind: "step",
-		HolderID:   holder,
-	}); err != nil {
-		return err
+	var out []string
+	for _, row := range rows {
+		if row.TenantID == tenantID && row.Published == 1 && !row.DeletedAt.Valid {
+			out = append(out, row.ID)
+		}
 	}
-	return quota.RemoveCostReference(ctx, tx, quota.CostReference{
-		TenantID:   tenant,
-		Kind:       "snapshot",
-		Key:        lease.SnapshotID,
-		HolderKind: "engine_dependency",
-		HolderID:   holder,
-	})
+	return out, nil
+}
+
+// RecordSleepPublication writes the sleep snapshot's durable publication
+// proof. The paused sandbox retains its sleep holder regardless.
+func RecordSleepPublication(ctx context.Context, tx *sql.Tx, record SnapshotRecord) error {
+	if record.Manifest == nil {
+		return fmt.Errorf("sleep publication lacks its frozen manifest")
+	}
+	return store.RequireOne(dbgen.New(tx).RecordCapturePublication(ctx, dbgen.RecordCapturePublicationParams{
+		ID:                 record.ID,
+		SourceVmID:         record.SourceVM,
+		TenantID:           record.TenantID,
+		CaptureOperationID: record.OperationID,
+		Directory:          record.Dir,
+		SourceInstance:     record.SourceInstance,
+		ManifestHash:       manifestHash(record.Manifest),
+		RecordHash:         operation.Digest(operation.Encode(record.Manifest)),
+	}))
 }

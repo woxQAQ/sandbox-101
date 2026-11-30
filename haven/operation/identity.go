@@ -2,14 +2,11 @@ package operation
 
 import (
 	"context"
-	"crypto/hmac"
 	"database/sql"
 	"errors"
 	"fmt"
 
 	"github.com/woxQAQ/haven/authorization"
-	"github.com/woxQAQ/haven/egress"
-	"github.com/woxQAQ/haven/ephemeral"
 	"github.com/woxQAQ/haven/internal/errs"
 	"github.com/woxQAQ/haven/operation/internal/dbgen"
 	"github.com/woxQAQ/haven/types"
@@ -22,6 +19,20 @@ const ScopeTenant = "tenant"
 type Scope struct {
 	Kind string
 	ID   string
+}
+
+// CallerRole derives the durable caller role frozen with an admission. The
+// structured role replaces the former request MAC: root history visibility and
+// sandbox capability confinement read this field instead of a signature.
+func CallerRole(principal authorization.Principal) string {
+	switch {
+	case principal.Root:
+		return "root"
+	case principal.SandboxID != "":
+		return "sandbox"
+	default:
+		return "tenant"
+	}
 }
 
 func (r *Repository) StepTarget(ctx context.Context, id, key, hash string) (candidate, expected string, err error) {
@@ -45,54 +56,26 @@ func (r *Repository) ReplaceLiveResult(ctx context.Context, id string, result Re
 	return r.updateResult(ctx, id, "", result)
 }
 
-// CommandIdentity binds credential-bearing retries to the original authenticated
-// role and accepted operation. Complete secrets remain only in the shared registry.
-type CommandIdentity struct {
+// RetryIdentity authorizes idempotent replay matching for tenant commands.
+// It compares the frozen request document and caller role against the
+// incoming retry; credential versions ride inside the frozen command, so a
+// retry under a different version is a different request. Secret values are
+// never part of this comparison: requests carry references only.
+type RetryIdentity struct {
 	repository       *Repository
 	operationMonitor *Monitor
-	registry         *ephemeral.Registry
-	sign             func(...string) string
 }
 
-func NewCommandIdentity(repository *Repository, operations *Monitor, registry *ephemeral.Registry, sign func(...string) string) *CommandIdentity {
-	return &CommandIdentity{
+func NewRetryIdentity(repository *Repository, operations *Monitor) *RetryIdentity {
+	return &RetryIdentity{
 		repository:       repository,
 		operationMonitor: operations,
-		registry:         registry,
-		sign:             sign,
 	}
 }
 
-func (ci *CommandIdentity) CommandMAC(principal authorization.Principal, command Intent) string {
-	role := "tenant"
-	if principal.Root {
-		role = "root"
-	} else if principal.SandboxID != "" {
-		role = "sandbox"
-	}
-	return role + ":" + ci.sign("sandbox-command-v1", string(Encode(principal)), string(Encode(command)))
-}
-
-// CommandCredentials binds the stored credential MAC to the ephemeral secrets
-// supplied for that same retry. Secrets are restored only after MAC verification.
-type CommandCredentials struct {
-	MAC     string
-	Secrets map[string]egress.Secret
-}
-
-// Existing preserves scoped publication and original credential matching before
-// restoring the accepted request's in-memory secrets.
-func (ci *CommandIdentity) Existing(ctx context.Context, principal authorization.Principal, key string, credentials CommandCredentials) (State, bool, error) {
-	accepted, found, err := ci.MatchExisting(ctx, principal, key, credentials.MAC)
-	if found && err == nil && !IsTerminal(accepted.Status) {
-		ci.registry.SetOperationSecrets(accepted.ID, credentials.Secrets)
-	}
-	return accepted, found, err
-}
-
-// MatchExisting checks replay authority and the original request MAC before
-// callers restore credentials or apply admission policy to a new request.
-func (ci *CommandIdentity) MatchExisting(ctx context.Context, principal authorization.Principal, key, mac string) (State, bool, error) {
+// Existing returns the operation matching this retry. The caller restores
+// credentials and schedules resumption only after a non-terminal match.
+func (ci *RetryIdentity) Existing(ctx context.Context, principal authorization.Principal, key string, command Intent) (State, bool, error) {
 	id, err := ci.repository.OperationIDByTenantKey(ctx, principal.TenantID, key)
 	if errors.Is(err, sql.ErrNoRows) {
 		return State{}, false, nil
@@ -104,16 +87,31 @@ func (ci *CommandIdentity) MatchExisting(ctx context.Context, principal authoriz
 	if err != nil {
 		return accepted, true, err
 	}
-	return accepted, true, ci.repository.MatchCommandMAC(ctx, id, mac)
+	source, err := ci.repository.LoadProjectionSource(ctx, id)
+	if err != nil {
+		return accepted, true, err
+	}
+	if err = matchRetry(source, principal, command); err != nil {
+		return accepted, true, err
+	}
+	return accepted, true, nil
 }
 
-// MatchCommandMAC verifies the original principal and unsanitized command in the repository scope.
-func (r *Repository) MatchCommandMAC(ctx context.Context, operationID, mac string) error {
-	storedMAC, err := r.CommandMAC(ctx, operationID)
-	if err != nil {
-		return err
+// matchRetry compares the frozen admission with the incoming retry. The
+// frozen command carries no secret values, so equality covers the business
+// parameters, the credential version and the injection descriptors. Workflows
+// that normalize the admitted command (source-policy inheritance, owner
+// completion) freeze the submitted copy alongside it, and the retry compares
+// that raw identity.
+func matchRetry(source ProjectionSource, principal authorization.Principal, command Intent) error {
+	frozen := source.Request.Submitted
+	if frozen == nil {
+		frozen = source.Request.Command
 	}
-	if !hmac.Equal([]byte(storedMAC), []byte(mac)) {
+	if frozen == nil || source.Request.Action != command.Action || !frozen.equal(SanitizedCommand(command)) {
+		return fmt.Errorf("%w: idempotency key has different parameters", errs.ErrConflict)
+	}
+	if source.CallerRole != CallerRole(principal) {
 		return fmt.Errorf("%w: idempotency key has different parameters", errs.ErrConflict)
 	}
 	return nil
@@ -126,18 +124,21 @@ func AcceptedCommand(request Request) (types.Command, error) {
 		return types.Command{}, fmt.Errorf("%w: public operation lacks accepted command", errs.ErrManualRecovery)
 	}
 	command := types.Command{
-		Action:        c.Action,
-		Template:      c.Template,
-		SandboxID:     c.SandboxID,
-		CheckpointID:  c.CheckpointID,
-		TemplateID:    c.TemplateID,
-		TTLSeconds:    c.TTLSeconds,
-		OnExpire:      c.OnExpire,
-		AutoRenew:     c.AutoRenew,
-		LeaseDeadline: c.LeaseDeadline,
-		Env:           c.Env,
-		Policy:        c.Policy,
-		Count:         c.Count,
+		Action:             c.Action,
+		SandboxID:          c.SandboxID,
+		CheckpointID:       c.CheckpointID,
+		Image:              c.Image,
+		Shape:              c.Shape,
+		SnapshotID:         c.SnapshotID,
+		Warmup:             c.Warmup,
+		TTLSeconds:         c.TTLSeconds,
+		OnExpire:           c.OnExpire,
+		AutoRenew:          c.AutoRenew,
+		LeaseDeadline:      c.LeaseDeadline,
+		Env:                c.Env,
+		Policy:             c.Policy,
+		Count:              c.Count,
+		CredentialsVersion: c.CredentialsVersion,
 	}
 	if command.Action == "" {
 		return command, fmt.Errorf("%w: public operation lacks accepted command", errs.ErrManualRecovery)

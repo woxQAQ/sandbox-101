@@ -11,7 +11,6 @@ import (
 	"github.com/woxQAQ/haven/loom"
 	"github.com/woxQAQ/haven/loom/imageimport"
 	"github.com/woxQAQ/haven/operation"
-	"github.com/woxQAQ/haven/quota"
 	"github.com/woxQAQ/haven/store"
 )
 
@@ -271,17 +270,12 @@ func (i *Images) completeImageCleanup(step imageCleanupStep) error {
 		if live {
 			return fmt.Errorf("retired cache gained a consumer")
 		}
+		// The guarded soft delete retires the cache's own physical charge.
 		if err = store.RequireOne(dbgen.New(tx).DeleteCache(i.ctx, dbgen.DeleteCacheParams{
 			Builder:           cache.Witness.Cache.Builder,
 			DiffID:            cache.Witness.Cache.DiffID,
 			SourceOperationID: cache.SourceOperation,
 		})); err != nil {
-			return err
-		}
-		if err = quota.ReleaseMatchingReservation(i.ctx, tx, quota.Reservation{
-			Owner: "cache:" + cache.Witness.Cache.Builder + ":" + cache.Witness.Cache.DiffID,
-			Bytes: cache.Witness.PhysicalBytes,
-		}); err != nil {
 			return err
 		}
 	} else {
@@ -294,31 +288,20 @@ func (i *Images) completeImageCleanup(step imageCleanupStep) error {
 			return fmt.Errorf("original import terminal changed")
 		}
 		if source.Status == "failed" {
-			remaining, err := importRemainingCharge(i.ctx, tx, *source)
-			if err != nil {
+			if err = verifyImportCharges(i.ctx, tx, *source); err != nil {
 				return err
 			}
-			for _, layer := range source.State.Layers {
-				if layer.Cache == nil {
-					continue
-				}
-				record, err := loadImageCacheInTx(i.ctx, tx, layer.Cache.Cache.Builder, layer.Cache.Cache.DiffID)
-				if err != nil || !reflect.DeepEqual(record.Witness, *layer.Cache) {
-					return fmt.Errorf("failed import cache responsibility missing: %v", err)
-				}
-			}
+			// Deleting the intent row retires the unlanded remainder; each
+			// landed cache keeps its own charge until its server cleanup.
 			if err = store.RequireOne(dbgen.New(tx).DeleteImportIntent(i.ctx, dbgen.DeleteImportIntentParams{
-				Digest:      source.Input.Options.Digest,
-				OperationID: source.OperationID,
-				InputHash:   source.Hash,
-				Layout:      source.Input.Options.Materialization,
+				Digest: source.Input.Options.Digest,
+				OperationID: sql.NullString{
+					String: source.OperationID,
+					Valid:  true,
+				},
+				InputHash: source.Hash,
+				Layout:    source.Input.Options.Materialization,
 			})); err != nil {
-				return err
-			}
-			if err = quota.ReleaseMatchingReservation(i.ctx, tx, quota.Reservation{
-				Owner: "import:" + source.OperationID,
-				Bytes: remaining,
-			}); err != nil {
 				return err
 			}
 		}

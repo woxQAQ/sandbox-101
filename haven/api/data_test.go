@@ -16,6 +16,7 @@ import (
 	"github.com/woxQAQ/haven/dataplane"
 	"github.com/woxQAQ/haven/internal/errs"
 	"github.com/woxQAQ/haven/internal/testapp"
+	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/loom"
 	"github.com/woxQAQ/haven/operation"
 )
@@ -26,8 +27,9 @@ func TestPreviewSigningParameters(t *testing.T) {
 		TenantID: "tenant",
 	}
 	claim, err := app.CommandAdmission.Execute(t.Context(), owner, "preview", operation.Intent{
-		Action:     "claim",
-		TemplateID: "cold",
+		Action: "claim",
+		Image:  testfixture.ColdImage,
+		Shape:  testfixture.ColdShape,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -70,8 +72,9 @@ func TestPreviewPreservesAdmissionErrorsDuringForward(t *testing.T) {
 		TenantID: "tenant",
 	}
 	claim, err := app.CommandAdmission.Execute(t.Context(), owner, "preview-handoff", operation.Intent{
-		Action:     "claim",
-		TemplateID: "cold",
+		Action: "claim",
+		Image:  testfixture.ColdImage,
+		Shape:  testfixture.ColdShape,
 	})
 	if err != nil {
 		t.Fatal(err)

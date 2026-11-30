@@ -193,7 +193,10 @@ func TestHavenSnapshotIdentitySurvivesReopen(t *testing.T) {
 	if err != nil || restore.CaptureOperation != accepted.ID {
 		t.Fatalf("restore proof has capture %q, err=%v", restore.CaptureOperation, err)
 	}
-	deletion, err := proofs.LoadForDelete(ctx, db, request.TenantID, snapshotID)
+	if err := machine.PublishSnapshot(ctx, db, request.TenantID, snapshotID); err != nil {
+		t.Fatal(err)
+	}
+	deletion, err := proofs.LoadPublishedForDelete(ctx, db, request.TenantID, snapshotID)
 	if err != nil || deletion.CaptureOperation != accepted.ID {
 		t.Fatalf("deletion proof has capture %q, err=%v", deletion.CaptureOperation, err)
 	}
@@ -216,7 +219,7 @@ func TestHavenSnapshotCompletionRequiresRunningStep(t *testing.T) {
 	// The private trigger changes the step after proof loading, inside the
 	// publication transaction. Completion must still require a running step.
 	if _, err := service.State.Database().Exec(`CREATE TRIGGER change_capture_status
-AFTER UPDATE OF published ON snapshots WHEN NEW.published=1 BEGIN
+AFTER UPDATE OF record_hash ON snapshots WHEN NEW.record_hash<>'' BEGIN
  UPDATE operation_steps SET status='pending'
  WHERE operation_id=NEW.capture_operation_id AND step_key='capture';
 END`); err != nil {
@@ -368,9 +371,8 @@ func TestHavenSnapshotAtomicPublication(t *testing.T) {
 		table     string
 		condition string
 	}{
-		{"UPDATE", "snapshots", "NEW.published=1"},
+		{"UPDATE", "snapshots", "NEW.record_hash<>''"},
 		{"INSERT", "quota_resources", "NEW.kind='snapshot'"},
-		{"UPDATE OF deleted_at", "quota_refs", "OLD.kind='pending_storage'"},
 		{"UPDATE", "vms", "NEW.operation_id IS NULL"},
 		{"UPDATE", "operation_steps", "NEW.action='snapshot' AND NEW.status='succeeded'"},
 		{"UPDATE", "operations", "NEW.status='succeeded'"},

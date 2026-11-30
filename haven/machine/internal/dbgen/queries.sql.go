@@ -139,11 +139,11 @@ func (q *Queries) CompleteStop(ctx context.Context, arg CompleteStopParams) (int
 }
 
 const countBacking = `-- name: CountBacking :one
-SELECT COUNT(*) FROM vm_memory_backings WHERE deleted_at IS NULL AND path=?
+SELECT COUNT(*) FROM vm_generations WHERE deleted_at IS NULL AND memory_path=?
 `
 
-func (q *Queries) CountBacking(ctx context.Context, path string) (int64, error) {
-	row := q.db.QueryRowContext(ctx, countBacking, path)
+func (q *Queries) CountBacking(ctx context.Context, memoryPath string) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countBacking, memoryPath)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
@@ -177,8 +177,74 @@ func (q *Queries) CountCurrent(ctx context.Context, id string) (int64, error) {
 	return count, err
 }
 
+const countDiskCostHolder = `-- name: CountDiskCostHolder :one
+SELECT
+  (SELECT COUNT(*) FROM operation_steps g
+     JOIN sandboxes s ON s.vm_id=g.candidate_resource_id
+     WHERE g.operation_id=?1 AND g.step_key='resource'
+       AND ?2='active_use' AND ?3='sandbox:'||s.id
+       AND s.state IN ('provisioning','running'))
+  + (SELECT COUNT(*) FROM operation_steps g
+     JOIN operation_steps c ON c.cleanup_resource_kind='vm' AND c.cleanup_resource_id=g.candidate_resource_id
+     WHERE g.operation_id=?1 AND g.step_key='resource'
+       AND ?2='cleanup' AND ?3=c.operation_id||':'||c.step_key
+       AND c.operation_id<>g.operation_id AND c.action IN ('release','discard')
+       AND c.cleanup_status IN ('armed','blocked','pending'))
+`
+
+type CountDiskCostHolderParams struct {
+	SourceOperationID string
+	HolderKind        interface{}
+	HolderID          string
+}
+
+func (q *Queries) CountDiskCostHolder(ctx context.Context, arg CountDiskCostHolderParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countDiskCostHolder, arg.SourceOperationID, arg.HolderKind, arg.HolderID)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const countDiskCostHolders = `-- name: CountDiskCostHolders :one
+SELECT
+  (SELECT COUNT(*) FROM operation_steps g
+     JOIN sandboxes s ON s.vm_id=g.candidate_resource_id AND s.state IN ('provisioning','running')
+     WHERE g.operation_id=?1 AND g.step_key='resource')
+  + (SELECT COUNT(*) FROM operation_steps g
+     JOIN operation_steps c ON c.cleanup_resource_kind='vm' AND c.cleanup_resource_id=g.candidate_resource_id
+     WHERE g.operation_id=?1 AND g.step_key='resource'
+       AND c.operation_id<>g.operation_id AND c.action IN ('release','discard')
+       AND c.cleanup_status IN ('armed','blocked','pending'))
+`
+
+// A vm_disk charge belongs to the sandbox that still owns the VM of its
+// original resource step, or to the live release/discard step that took that VM
+// over. The resource step carries the key as its candidate or its own id.
+func (q *Queries) CountDiskCostHolders(ctx context.Context, sourceOperationID string) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countDiskCostHolders, sourceOperationID)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const countGenerationHolder = `-- name: CountGenerationHolder :one
+SELECT COUNT(*) FROM vm_generations WHERE deleted_at IS NULL AND vm_id=?1 AND operation_id=?2 AND step_key='resource'
+`
+
+type CountGenerationHolderParams struct {
+	VmID        string
+	OperationID string
+}
+
+func (q *Queries) CountGenerationHolder(ctx context.Context, arg CountGenerationHolderParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countGenerationHolder, arg.VmID, arg.OperationID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countInstances = `-- name: CountInstances :one
-SELECT COUNT(*) FROM instances WHERE deleted_at IS NULL AND vm_id=?
+SELECT COUNT(*) FROM vm_generations WHERE deleted_at IS NULL AND vm_id=?
 `
 
 func (q *Queries) CountInstances(ctx context.Context, vmID string) (int64, error) {
@@ -189,20 +255,163 @@ func (q *Queries) CountInstances(ctx context.Context, vmID string) (int64, error
 }
 
 const countMatchingBacking = `-- name: CountMatchingBacking :one
-SELECT COUNT(*) FROM vm_memory_backings WHERE deleted_at IS NULL AND path=? AND vm_id=? AND file_digest=?
+SELECT COUNT(*) FROM vm_generations WHERE deleted_at IS NULL AND memory_path=? AND vm_id=? AND memory_digest=?
 `
 
 type CountMatchingBackingParams struct {
-	Path       string
-	VmID       string
-	FileDigest string
+	MemoryPath   string
+	VmID         string
+	MemoryDigest string
 }
 
 func (q *Queries) CountMatchingBacking(ctx context.Context, arg CountMatchingBackingParams) (int64, error) {
-	row := q.db.QueryRowContext(ctx, countMatchingBacking, arg.Path, arg.VmID, arg.FileDigest)
+	row := q.db.QueryRowContext(ctx, countMatchingBacking, arg.MemoryPath, arg.VmID, arg.MemoryDigest)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
+}
+
+const countPendingStorageCostHolder = `-- name: CountPendingStorageCostHolder :one
+SELECT
+  (SELECT COUNT(*) FROM operation_steps g
+     WHERE g.operation_id=?1 AND g.step_key=?2
+       AND ?3='engine_dependency'
+       AND ?4=g.operation_id||':'||g.step_key
+       AND (g.cleanup_status IS NULL OR g.cleanup_status IN ('armed','blocked','pending')))
+  + (SELECT COUNT(*) FROM operation_steps g
+     JOIN operation_steps c ON c.operation_id<>g.operation_id
+     WHERE g.operation_id=?1 AND g.step_key=?2
+       AND ?3='cleanup' AND ?4=c.operation_id||':'||c.step_key
+       AND c.cleanup_status IN ('armed','blocked','pending')
+       AND ((g.step_key='resource' AND c.action='discard' AND c.cleanup_resource_kind='vm' AND c.cleanup_resource_id=g.candidate_resource_id)
+         OR (g.step_key='capture' AND c.action='capture_discard' AND c.cleanup_resource_kind='snapshot' AND c.cleanup_resource_id=g.candidate_resource_id)))
+`
+
+type CountPendingStorageCostHolderParams struct {
+	SourceOperationID string
+	StepKey           string
+	HolderKind        interface{}
+	HolderID          string
+}
+
+func (q *Queries) CountPendingStorageCostHolder(ctx context.Context, arg CountPendingStorageCostHolderParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countPendingStorageCostHolder,
+		arg.SourceOperationID,
+		arg.StepKey,
+		arg.HolderKind,
+		arg.HolderID,
+	)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const countPendingStorageCostHolders = `-- name: CountPendingStorageCostHolders :one
+SELECT
+  (SELECT COUNT(*) FROM operation_steps g
+     WHERE g.operation_id=?1 AND g.step_key=?2
+       AND (g.cleanup_status IS NULL OR g.cleanup_status IN ('armed','blocked','pending')))
+  + (SELECT COUNT(*) FROM operation_steps g
+     JOIN operation_steps c ON c.operation_id<>g.operation_id
+     WHERE g.operation_id=?1 AND g.step_key=?2
+       AND c.cleanup_status IN ('armed','blocked','pending')
+       AND ((g.step_key='resource' AND c.action='discard' AND c.cleanup_resource_kind='vm' AND c.cleanup_resource_id=g.candidate_resource_id)
+         OR (g.step_key='capture' AND c.action='capture_discard' AND c.cleanup_resource_kind='snapshot' AND c.cleanup_resource_id=g.candidate_resource_id)))
+`
+
+type CountPendingStorageCostHoldersParams struct {
+	SourceOperationID string
+	StepKey           string
+}
+
+// A pending_storage charge belongs to the step whose frozen budget created it
+// until that step's own cleanup is handed over, and then to the exact cleanup
+// step that continued it: discard for a resource step, capture_discard for a
+// capture step. A bare forecast (`:<step>_group`) has no successor.
+func (q *Queries) CountPendingStorageCostHolders(ctx context.Context, arg CountPendingStorageCostHoldersParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countPendingStorageCostHolders, arg.SourceOperationID, arg.StepKey)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const countPublishedSnapshot = `-- name: CountPublishedSnapshot :one
+SELECT COUNT(*) FROM snapshots WHERE deleted_at IS NULL AND id=? AND tenant_id=? AND published=1
+`
+
+type CountPublishedSnapshotParams struct {
+	ID       string
+	TenantID string
+}
+
+func (q *Queries) CountPublishedSnapshot(ctx context.Context, arg CountPublishedSnapshotParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countPublishedSnapshot, arg.ID, arg.TenantID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const countSlotCostHolder = `-- name: CountSlotCostHolder :one
+SELECT
+  (SELECT COUNT(*) FROM sandboxes sb
+     WHERE sb.id=?1 AND sb.tenant=?2
+       AND ((?3='active_use' AND ?4='sandbox:'||sb.id AND sb.state IN ('provisioning','running'))
+         OR (?3='active_use' AND ?4='sleep:'||sb.id AND sb.state='paused')))
+  + (SELECT COUNT(*) FROM operation_steps c JOIN sandboxes s ON s.id=?1
+     WHERE ?3='cleanup' AND ?4=c.operation_id||':'||c.step_key
+       AND c.action IN ('release','discard') AND c.cleanup_resource_kind='vm'
+       AND s.vm_id<>'' AND c.cleanup_resource_id=s.vm_id
+       AND c.cleanup_status IN ('armed','blocked','pending'))
+`
+
+type CountSlotCostHolderParams struct {
+	SandboxID  string
+	TenantID   string
+	HolderKind interface{}
+	HolderID   string
+}
+
+func (q *Queries) CountSlotCostHolder(ctx context.Context, arg CountSlotCostHolderParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countSlotCostHolder,
+		arg.SandboxID,
+		arg.TenantID,
+		arg.HolderKind,
+		arg.HolderID,
+	)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const countSlotCostHolders = `-- name: CountSlotCostHolders :one
+
+SELECT
+  (SELECT COUNT(*) FROM sandboxes sb
+     WHERE sb.id=?1 AND sb.tenant=?2 AND sb.state<>'terminated')
+  + (SELECT COUNT(*) FROM operation_steps c JOIN sandboxes s ON s.id=?1
+     WHERE c.action IN ('release','discard') AND c.cleanup_resource_kind='vm'
+       AND s.vm_id<>'' AND c.cleanup_resource_id=s.vm_id
+       AND c.cleanup_status IN ('armed','blocked','pending'))
+`
+
+type CountSlotCostHoldersParams struct {
+	SandboxID string
+	TenantID  string
+}
+
+// Cost custody. A charged row is only retired after the caller proves who
+// holds it; every holder below is a concrete business row or operation step,
+// never an entry in a separate dependency registry. Holder identities keep the
+// shape recorded by the retired registry: `sandbox:<id>`, `sleep:<id>`,
+// `checkpoint:<snapshot>`, `backing:<holder>`, `<operation>:<step>`.
+// A sandbox or build slot belongs to its sandbox row while that row still runs,
+// provisions or sleeps, or to the live release/discard step that took the
+// sandbox's VM over. A terminated, unclaimed row holds nothing.
+func (q *Queries) CountSlotCostHolders(ctx context.Context, arg CountSlotCostHoldersParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countSlotCostHolders, arg.SandboxID, arg.TenantID)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
 }
 
 const countSnapshot = `-- name: CountSnapshot :one
@@ -211,6 +420,170 @@ SELECT COUNT(*) FROM snapshots WHERE deleted_at IS NULL AND id=?
 
 func (q *Queries) CountSnapshot(ctx context.Context, id string) (int64, error) {
 	row := q.db.QueryRowContext(ctx, countSnapshot, id)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const countSnapshotBackingHolder = `-- name: CountSnapshotBackingHolder :one
+SELECT COUNT(*) FROM vm_generations WHERE deleted_at IS NULL AND memory_path<>'' AND source_snapshot_id=?1 AND operation_id=?2
+`
+
+type CountSnapshotBackingHolderParams struct {
+	SnapshotID  string
+	OperationID string
+}
+
+func (q *Queries) CountSnapshotBackingHolder(ctx context.Context, arg CountSnapshotBackingHolderParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countSnapshotBackingHolder, arg.SnapshotID, arg.OperationID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const countSnapshotCostHolder = `-- name: CountSnapshotCostHolder :one
+SELECT COUNT(*) FROM (
+  SELECT 1 FROM snapshots WHERE snapshots.deleted_at IS NULL AND snapshots.id=?1 AND snapshots.manifest_hash IS NOT NULL AND snapshots.deleting=0
+    AND ?2='active_use' AND ?3='checkpoint:'||snapshots.id
+  UNION ALL
+  SELECT 1 FROM operation_steps WHERE action='snapshot_delete' AND cleanup_resource_kind='snapshot' AND cleanup_resource_id=?1 AND cleanup_status IN ('armed','blocked','pending','transferred')
+    AND ?2='cleanup' AND ?3=operation_id||':'||step_key
+  UNION ALL
+  SELECT 1 FROM vm_generations WHERE deleted_at IS NULL AND source_snapshot_id=?1 AND memory_path<>''
+    AND ?2='active_use' AND (?3='backing:'||vm_id OR ?3='backing:'||operation_id)
+  UNION ALL
+  SELECT 1 FROM snapshot_source_leases WHERE deleted_at IS NULL AND snapshot_id=?1
+    AND ?2='engine_dependency' AND ?3=operation_id||':'||step_key
+  UNION ALL
+  SELECT 1 FROM sandboxes WHERE snapshot_id=?1 AND snapshot_id<>''
+    AND ?2='active_use' AND ?3='sleep:'||id
+)
+`
+
+type CountSnapshotCostHolderParams struct {
+	SnapshotID string
+	HolderKind interface{}
+	HolderID   string
+}
+
+func (q *Queries) CountSnapshotCostHolder(ctx context.Context, arg CountSnapshotCostHolderParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countSnapshotCostHolder, arg.SnapshotID, arg.HolderKind, arg.HolderID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const countSnapshotCostHolders = `-- name: CountSnapshotCostHolders :one
+SELECT COUNT(*) FROM (
+  SELECT 1 FROM snapshots WHERE snapshots.deleted_at IS NULL AND snapshots.id=?1 AND snapshots.manifest_hash IS NOT NULL AND snapshots.deleting=0
+  UNION ALL
+  SELECT 1 FROM operation_steps WHERE action='snapshot_delete' AND cleanup_resource_kind='snapshot' AND cleanup_resource_id=?1 AND cleanup_status IN ('armed','blocked','pending','transferred')
+  UNION ALL
+  SELECT 1 FROM vm_generations WHERE deleted_at IS NULL AND source_snapshot_id=?1 AND memory_path<>''
+  UNION ALL
+  SELECT 1 FROM snapshot_source_leases WHERE deleted_at IS NULL AND snapshot_id=?1
+  UNION ALL
+  SELECT 1 FROM sandboxes WHERE snapshot_id=?1 AND snapshot_id<>''
+)
+`
+
+// A snapshot charge belongs to its publication or admitted deletion step, to
+// every generation whose memory backing still reads it, to every source lease
+// and to every sandbox that still names it as its sleep source.
+func (q *Queries) CountSnapshotCostHolders(ctx context.Context, snapshotID string) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countSnapshotCostHolders, snapshotID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const countSnapshotDeletionHolder = `-- name: CountSnapshotDeletionHolder :one
+SELECT COUNT(*) FROM operation_steps WHERE action='snapshot_delete' AND cleanup_resource_kind='snapshot' AND cleanup_resource_id=?1 AND cleanup_status IN ('armed','blocked','pending','transferred')
+`
+
+// The admitted snapshot deletion step owns the snapshot once the publication
+// row is marked deleting; retained fees keep the same step until they retire.
+func (q *Queries) CountSnapshotDeletionHolder(ctx context.Context, snapshotID string) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countSnapshotDeletionHolder, snapshotID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const countSnapshotHolders = `-- name: CountSnapshotHolders :one
+SELECT COUNT(*) FROM (
+  SELECT 1 FROM snapshots WHERE snapshots.deleted_at IS NULL AND snapshots.id=?1 AND snapshots.manifest_hash IS NOT NULL AND snapshots.deleting=0
+  UNION ALL
+  SELECT 1 FROM operation_steps WHERE action='snapshot_delete' AND cleanup_resource_kind='snapshot' AND cleanup_resource_id=?1 AND cleanup_status IN ('armed','blocked','pending','transferred')
+  UNION ALL
+  SELECT 1 FROM vm_generations WHERE deleted_at IS NULL AND source_snapshot_id=?1 AND memory_path<>''
+  UNION ALL
+  SELECT 1 FROM snapshot_source_leases WHERE deleted_at IS NULL AND snapshot_id=?1
+  UNION ALL
+  SELECT 1 FROM sandboxes WHERE state='paused' AND snapshot_id=?1
+)
+`
+
+// Every durable holder of one snapshot identity: the publication it retains,
+// the deletion step that took it over, memory backings, active source leases
+// and paused sandboxes that sleep on it.
+func (q *Queries) CountSnapshotHolders(ctx context.Context, snapshotID string) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countSnapshotHolders, snapshotID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const countSnapshotHostCharge = `-- name: CountSnapshotHostCharge :one
+SELECT COUNT(*) FROM snapshots WHERE deleted_at IS NULL AND id=?1 AND host_bytes=?2
+`
+
+type CountSnapshotHostChargeParams struct {
+	SnapshotID string
+	HostBytes  int64
+}
+
+// The publication row owns its capture peak until the row itself is retired.
+func (q *Queries) CountSnapshotHostCharge(ctx context.Context, arg CountSnapshotHostChargeParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countSnapshotHostCharge, arg.SnapshotID, arg.HostBytes)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const countSnapshotImageHolder = `-- name: CountSnapshotImageHolder :one
+SELECT COUNT(*) FROM snapshots sn
+JOIN operation_steps c ON c.operation_id=sn.capture_operation_id AND c.step_key='capture'
+WHERE sn.deleted_at IS NULL AND sn.id=?1 AND sn.manifest_hash IS NOT NULL AND c.image_digest=?2 AND c.image_digest<>''
+`
+
+type CountSnapshotImageHolderParams struct {
+	SnapshotID  string
+	ImageDigest string
+}
+
+// A completed snapshot publication keeps its capture's image alive.
+func (q *Queries) CountSnapshotImageHolder(ctx context.Context, arg CountSnapshotImageHolderParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countSnapshotImageHolder, arg.SnapshotID, arg.ImageDigest)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const countSnapshotLiveHolders = `-- name: CountSnapshotLiveHolders :one
+SELECT COUNT(*) FROM (
+  SELECT 1 FROM operation_steps WHERE action='snapshot_delete' AND cleanup_resource_kind='snapshot' AND cleanup_resource_id=?1 AND cleanup_status IN ('armed','blocked','pending','transferred')
+  UNION ALL
+  SELECT 1 FROM vm_generations WHERE deleted_at IS NULL AND source_snapshot_id=?1 AND memory_path<>''
+  UNION ALL
+  SELECT 1 FROM sandboxes WHERE state='paused' AND snapshot_id=?1
+)
+`
+
+// Holders of one snapshot identity other than its own catalog row: admitted
+// deletions, memory backings and paused sandboxes that sleep on it.
+func (q *Queries) CountSnapshotLiveHolders(ctx context.Context, snapshotID string) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countSnapshotLiveHolders, snapshotID)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
@@ -227,19 +600,32 @@ func (q *Queries) CountSnapshotPublication(ctx context.Context, id string) (int6
 	return count, err
 }
 
-const countSnapshotPublicationProof = `-- name: CountSnapshotPublicationProof :one
-SELECT COUNT(*) FROM snapshots WHERE deleted_at IS NULL AND id=? AND tenant_id=? AND capture_operation_id=? AND record_hash=? AND published=1
+const countSnapshotPublicationHolder = `-- name: CountSnapshotPublicationHolder :one
+SELECT COUNT(*) FROM snapshots WHERE deleted_at IS NULL AND id=?1 AND manifest_hash IS NOT NULL AND deleting=0
 `
 
-type CountSnapshotPublicationProofParams struct {
+// The snapshot row itself retains the publication until an admitted deletion
+// moves it to the cleanup step.
+func (q *Queries) CountSnapshotPublicationHolder(ctx context.Context, snapshotID string) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countSnapshotPublicationHolder, snapshotID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const countSnapshotRecordProof = `-- name: CountSnapshotRecordProof :one
+SELECT COUNT(*) FROM snapshots WHERE deleted_at IS NULL AND id=? AND tenant_id=? AND capture_operation_id=? AND record_hash=?
+`
+
+type CountSnapshotRecordProofParams struct {
 	ID                 string
 	TenantID           string
 	CaptureOperationID string
 	RecordHash         string
 }
 
-func (q *Queries) CountSnapshotPublicationProof(ctx context.Context, arg CountSnapshotPublicationProofParams) (int64, error) {
-	row := q.db.QueryRowContext(ctx, countSnapshotPublicationProof,
+func (q *Queries) CountSnapshotRecordProof(ctx context.Context, arg CountSnapshotRecordProofParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countSnapshotRecordProof,
 		arg.ID,
 		arg.TenantID,
 		arg.CaptureOperationID,
@@ -278,6 +664,24 @@ func (q *Queries) CountSourceLease(ctx context.Context, arg CountSourceLeasePara
 	return count, err
 }
 
+const countStepImageHolder = `-- name: CountStepImageHolder :one
+SELECT COUNT(*) FROM operation_steps WHERE operation_id=?1 AND image_digest=?2 AND image_digest<>''
+`
+
+type CountStepImageHolderParams struct {
+	OperationID string
+	ImageDigest string
+}
+
+// One step keeps one image publication alive while its row exists; the typed
+// digest is compared with the same frozen identity the step was admitted from.
+func (q *Queries) CountStepImageHolder(ctx context.Context, arg CountStepImageHolderParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countStepImageHolder, arg.OperationID, arg.ImageDigest)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countStepLease = `-- name: CountStepLease :one
 SELECT COUNT(*) FROM snapshot_source_leases WHERE deleted_at IS NULL AND operation_id=? AND step_key=?
 `
@@ -295,7 +699,7 @@ func (q *Queries) CountStepLease(ctx context.Context, arg CountStepLeaseParams) 
 }
 
 const countVMBackings = `-- name: CountVMBackings :one
-SELECT COUNT(*) FROM vm_memory_backings WHERE deleted_at IS NULL AND vm_id=?
+SELECT COUNT(*) FROM vm_generations WHERE deleted_at IS NULL AND vm_id=? AND memory_path<>''
 `
 
 func (q *Queries) CountVMBackings(ctx context.Context, vmID string) (int64, error) {
@@ -305,8 +709,87 @@ func (q *Queries) CountVMBackings(ctx context.Context, vmID string) (int64, erro
 	return count, err
 }
 
+const countVMHostCharge = `-- name: CountVMHostCharge :one
+SELECT COUNT(*) FROM vms WHERE deleted_at IS NULL AND id=?1 AND host_bytes=?2 AND host_memory_mib=?3 AND host_vcpus=?4
+`
+
+type CountVMHostChargeParams struct {
+	VmID          string
+	HostBytes     int64
+	HostMemoryMib int64
+	HostVcpus     int64
+}
+
+// The live VM row owns the logical runtime budget; a release or discard can
+// only proceed while that exact frozen bound is still the row's record.
+func (q *Queries) CountVMHostCharge(ctx context.Context, arg CountVMHostChargeParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countVMHostCharge,
+		arg.VmID,
+		arg.HostBytes,
+		arg.HostMemoryMib,
+		arg.HostVcpus,
+	)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const countVMImageHolder = `-- name: CountVMImageHolder :one
+SELECT COUNT(*) FROM vms v
+JOIN operation_steps s ON s.operation_id=v.generation_operation_id AND s.step_key='resource'
+WHERE v.deleted_at IS NULL AND v.id=?1 AND s.image_digest=?2 AND s.image_digest<>''
+`
+
+type CountVMImageHolderParams struct {
+	VmID        string
+	ImageDigest string
+}
+
+// A VM keeps its current generation's image alive; the current generation is
+// the row its ownership row points at, so exactly one row can answer.
+func (q *Queries) CountVMImageHolder(ctx context.Context, arg CountVMImageHolderParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countVMImageHolder, arg.VmID, arg.ImageDigest)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const countVMOwnerHolders = `-- name: CountVMOwnerHolders :one
+SELECT COUNT(*) FROM (
+  SELECT 1 FROM sandboxes WHERE vm_id=?1 AND state<>'terminated'
+  UNION ALL
+  SELECT 1 FROM operation_steps WHERE cleanup_resource_kind='vm' AND cleanup_resource_id=?1 AND cleanup_status IN ('armed','pending')
+)
+`
+
+// The current VM responsibility is exactly one of: a sandbox that still owns
+// the VM, or the armed/pending cleanup step that took it over. Any other count
+// keeps the unknown state visible to the caller.
+func (q *Queries) CountVMOwnerHolders(ctx context.Context, vmID string) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countVMOwnerHolders, vmID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const countVMSourceCaptureStep = `-- name: CountVMSourceCaptureStep :one
+SELECT COUNT(*) FROM operation_steps WHERE step_key='capture' AND source_vm_id=?1 AND operation_id=?2 AND (cleanup_status IS NULL OR cleanup_status<>'done')
+`
+
+type CountVMSourceCaptureStepParams struct {
+	VmID        string
+	OperationID string
+}
+
+func (q *Queries) CountVMSourceCaptureStep(ctx context.Context, arg CountVMSourceCaptureStepParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countVMSourceCaptureStep, arg.VmID, arg.OperationID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countVersions = `-- name: CountVersions :one
-SELECT COUNT(*) FROM resource_versions WHERE deleted_at IS NULL AND vm_id=?
+SELECT COUNT(*) FROM vm_generations WHERE deleted_at IS NULL AND vm_id=?
 `
 
 func (q *Queries) CountVersions(ctx context.Context, vmID string) (int64, error) {
@@ -317,7 +800,7 @@ func (q *Queries) CountVersions(ctx context.Context, vmID string) (int64, error)
 }
 
 const createCandidate = `-- name: CreateCandidate :execrows
-INSERT INTO vms(id,slot,current_instance,state,operation_id,generation_operation_id,directory,resource_hash) VALUES(?,?,'','creating',?,?,?,?)
+INSERT INTO vms(id,slot,current_instance,state,operation_id,generation_operation_id,directory,resource_hash,host_bytes,host_memory_mib,host_vcpus) VALUES(?,?,'','creating',?,?,?,?,?,?,?)
 `
 
 type CreateCandidateParams struct {
@@ -327,6 +810,9 @@ type CreateCandidateParams struct {
 	GenerationOperationID string
 	Directory             string
 	ResourceHash          string
+	HostBytes             int64
+	HostMemoryMib         int64
+	HostVcpus             int64
 }
 
 func (q *Queries) CreateCandidate(ctx context.Context, arg CreateCandidateParams) (int64, error) {
@@ -337,6 +823,9 @@ func (q *Queries) CreateCandidate(ctx context.Context, arg CreateCandidateParams
 		arg.GenerationOperationID,
 		arg.Directory,
 		arg.ResourceHash,
+		arg.HostBytes,
+		arg.HostMemoryMib,
+		arg.HostVcpus,
 	)
 	if err != nil {
 		return 0, err
@@ -345,35 +834,18 @@ func (q *Queries) CreateCandidate(ctx context.Context, arg CreateCandidateParams
 }
 
 const deleteBacking = `-- name: DeleteBacking :execrows
-UPDATE vm_memory_backings SET deleted_at=CURRENT_TIMESTAMP WHERE deleted_at IS NULL AND path=? AND vm_id=? AND file_digest=?
+UPDATE vm_generations SET memory_path='',memory_digest='',source_snapshot_id=''
+WHERE deleted_at IS NULL AND memory_path=? AND vm_id=? AND memory_digest=?
 `
 
 type DeleteBackingParams struct {
-	Path       string
-	VmID       string
-	FileDigest string
+	MemoryPath   string
+	VmID         string
+	MemoryDigest string
 }
 
 func (q *Queries) DeleteBacking(ctx context.Context, arg DeleteBackingParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, deleteBacking, arg.Path, arg.VmID, arg.FileDigest)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
-const deleteInstance = `-- name: DeleteInstance :execrows
-UPDATE instances SET deleted_at=CURRENT_TIMESTAMP WHERE deleted_at IS NULL AND id=? AND vm_id=? AND operation_id=?
-`
-
-type DeleteInstanceParams struct {
-	ID          string
-	VmID        string
-	OperationID string
-}
-
-func (q *Queries) DeleteInstance(ctx context.Context, arg DeleteInstanceParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, deleteInstance, arg.ID, arg.VmID, arg.OperationID)
+	result, err := q.db.ExecContext(ctx, deleteBacking, arg.MemoryPath, arg.VmID, arg.MemoryDigest)
 	if err != nil {
 		return 0, err
 	}
@@ -381,13 +853,14 @@ func (q *Queries) DeleteInstance(ctx context.Context, arg DeleteInstanceParams) 
 }
 
 const deleteMatchingNetworkPolicy = `-- name: DeleteMatchingNetworkPolicy :execrows
-UPDATE network_policies SET deleted_at=CURRENT_TIMESTAMP WHERE deleted_at IS NULL AND vm_id=?1 AND instance=?2 AND operation_id=?3 AND policy_hash IS ?4
+UPDATE vms SET network_instance='',network_operation_id=NULL,network_policy_hash=NULL,network_retirement_step=NULL
+WHERE deleted_at IS NULL AND id=?1 AND network_instance=?2 AND network_operation_id=?3 AND network_policy_hash IS ?4
 `
 
 type DeleteMatchingNetworkPolicyParams struct {
 	VmID        string
 	Instance    string
-	OperationID string
+	OperationID sql.NullString
 	PolicyHash  sql.NullString
 }
 
@@ -405,17 +878,18 @@ func (q *Queries) DeleteMatchingNetworkPolicy(ctx context.Context, arg DeleteMat
 }
 
 const deleteNetworkPolicy = `-- name: DeleteNetworkPolicy :execrows
-UPDATE network_policies SET deleted_at=CURRENT_TIMESTAMP WHERE deleted_at IS NULL AND vm_id=? AND instance=? AND operation_id=?
+UPDATE vms SET network_instance='',network_operation_id=NULL,network_policy_hash=NULL,network_retirement_step=NULL
+WHERE deleted_at IS NULL AND id=? AND network_instance=? AND network_operation_id=?
 `
 
 type DeleteNetworkPolicyParams struct {
-	VmID        string
-	Instance    string
-	OperationID string
+	ID                 string
+	NetworkInstance    string
+	NetworkOperationID sql.NullString
 }
 
 func (q *Queries) DeleteNetworkPolicy(ctx context.Context, arg DeleteNetworkPolicyParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, deleteNetworkPolicy, arg.VmID, arg.Instance, arg.OperationID)
+	result, err := q.db.ExecContext(ctx, deleteNetworkPolicy, arg.ID, arg.NetworkInstance, arg.NetworkOperationID)
 	if err != nil {
 		return 0, err
 	}
@@ -423,12 +897,11 @@ func (q *Queries) DeleteNetworkPolicy(ctx context.Context, arg DeleteNetworkPoli
 }
 
 const deleteSnapshot = `-- name: DeleteSnapshot :execrows
-UPDATE snapshots SET deleted_at=CURRENT_TIMESTAMP WHERE deleted_at IS NULL AND id=?1 AND published=?2 AND deleting=1 AND capture_operation_id=?3 AND tenant_id=?4 AND source_vm_id=?5 AND source_instance=?6 AND directory=?7 AND manifest_hash IS ?8
+UPDATE snapshots SET deleted_at=CURRENT_TIMESTAMP WHERE deleted_at IS NULL AND id=?1 AND deleting=1 AND capture_operation_id=?2 AND tenant_id=?3 AND source_vm_id=?4 AND source_instance=?5 AND directory=?6 AND manifest_hash IS ?7
 `
 
 type DeleteSnapshotParams struct {
 	ID                 string
-	Published          int64
 	CaptureOperationID string
 	TenantID           string
 	SourceVmID         string
@@ -440,7 +913,6 @@ type DeleteSnapshotParams struct {
 func (q *Queries) DeleteSnapshot(ctx context.Context, arg DeleteSnapshotParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, deleteSnapshot,
 		arg.ID,
-		arg.Published,
 		arg.CaptureOperationID,
 		arg.TenantID,
 		arg.SourceVmID,
@@ -491,17 +963,23 @@ func (q *Queries) DeleteStopped(ctx context.Context, arg DeleteStoppedParams) (i
 }
 
 const deleteVersion = `-- name: DeleteVersion :execrows
-UPDATE resource_versions SET deleted_at=CURRENT_TIMESTAMP WHERE deleted_at IS NULL AND vm_id=? AND operation_id=? AND step_key=?
+UPDATE vm_generations SET deleted_at=CURRENT_TIMESTAMP WHERE deleted_at IS NULL AND vm_id=? AND operation_id=? AND step_key=? AND instance=?
 `
 
 type DeleteVersionParams struct {
 	VmID        string
 	OperationID string
 	StepKey     string
+	Instance    string
 }
 
 func (q *Queries) DeleteVersion(ctx context.Context, arg DeleteVersionParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, deleteVersion, arg.VmID, arg.OperationID, arg.StepKey)
+	result, err := q.db.ExecContext(ctx, deleteVersion,
+		arg.VmID,
+		arg.OperationID,
+		arg.StepKey,
+		arg.Instance,
+	)
 	if err != nil {
 		return 0, err
 	}
@@ -509,7 +987,7 @@ func (q *Queries) DeleteVersion(ctx context.Context, arg DeleteVersionParams) (i
 }
 
 const getCapture = `-- name: GetCapture :one
-SELECT deleted_at, id, active_id, source_vm_id, tenant_id, capture_operation_id, source_instance, directory, source_kind, record_hash, published, deleting, manifest_hash FROM snapshots WHERE deleted_at IS NULL AND id=? AND source_vm_id=?
+SELECT deleted_at, id, active_id, source_vm_id, tenant_id, capture_operation_id, source_instance, directory, source_kind, record_hash, published, deleting, manifest_hash, host_bytes FROM snapshots WHERE deleted_at IS NULL AND id=? AND source_vm_id=?
 `
 
 type GetCaptureParams struct {
@@ -534,12 +1012,13 @@ func (q *Queries) GetCapture(ctx context.Context, arg GetCaptureParams) (Snapsho
 		&i.Published,
 		&i.Deleting,
 		&i.ManifestHash,
+		&i.HostBytes,
 	)
 	return i, err
 }
 
 const getCurrent = `-- name: GetCurrent :one
-SELECT v.deleted_at, v.id, v.active_id, v.slot, v.current_instance, v.state, v.operation_id, v.generation_operation_id, v.directory, v.resource_hash, v.verified, v.agent_ready, v.deleting, v.observation_hash,s.input,s.input_hash,s.progress FROM vms v LEFT JOIN operation_steps s ON s.operation_id=v.generation_operation_id AND s.step_key='resource' WHERE v.deleted_at IS NULL AND v.id=?
+SELECT v.deleted_at, v.id, v.active_id, v.slot, v.current_instance, v.state, v.operation_id, v.generation_operation_id, v.directory, v.resource_hash, v.host_bytes, v.host_memory_mib, v.host_vcpus, v.verified, v.agent_ready, v.deleting, v.observation_hash, v.network_instance, v.network_operation_id, v.network_policy_hash, v.network_retirement_step,s.input,s.input_hash,s.progress FROM vms v LEFT JOIN operation_steps s ON s.operation_id=v.generation_operation_id AND s.step_key='resource' WHERE v.deleted_at IS NULL AND v.id=?
 `
 
 type GetCurrentRow struct {
@@ -563,10 +1042,17 @@ func (q *Queries) GetCurrent(ctx context.Context, id string) (GetCurrentRow, err
 		&i.Vm.GenerationOperationID,
 		&i.Vm.Directory,
 		&i.Vm.ResourceHash,
+		&i.Vm.HostBytes,
+		&i.Vm.HostMemoryMib,
+		&i.Vm.HostVcpus,
 		&i.Vm.Verified,
 		&i.Vm.AgentReady,
 		&i.Vm.Deleting,
 		&i.Vm.ObservationHash,
+		&i.Vm.NetworkInstance,
+		&i.Vm.NetworkOperationID,
+		&i.Vm.NetworkPolicyHash,
+		&i.Vm.NetworkRetirementStep,
 		&i.Input,
 		&i.InputHash,
 		&i.Progress,
@@ -575,11 +1061,11 @@ func (q *Queries) GetCurrent(ctx context.Context, id string) (GetCurrentRow, err
 }
 
 const getInstance = `-- name: GetInstance :one
-SELECT resource_hash,observation_hash FROM instances WHERE deleted_at IS NULL AND id = ? AND vm_id = ? AND operation_id = ?
+SELECT resource_hash,observation_hash FROM vm_generations WHERE deleted_at IS NULL AND instance = ? AND vm_id = ? AND operation_id = ?
 `
 
 type GetInstanceParams struct {
-	ID          string
+	Instance    string
 	VmID        string
 	OperationID string
 }
@@ -590,18 +1076,18 @@ type GetInstanceRow struct {
 }
 
 func (q *Queries) GetInstance(ctx context.Context, arg GetInstanceParams) (GetInstanceRow, error) {
-	row := q.db.QueryRowContext(ctx, getInstance, arg.ID, arg.VmID, arg.OperationID)
+	row := q.db.QueryRowContext(ctx, getInstance, arg.Instance, arg.VmID, arg.OperationID)
 	var i GetInstanceRow
 	err := row.Scan(&i.ResourceHash, &i.ObservationHash)
 	return i, err
 }
 
 const getNetworkPolicy = `-- name: GetNetworkPolicy :one
-SELECT operation_id,instance,policy_hash FROM network_policies WHERE deleted_at IS NULL AND vm_id=?
+SELECT network_operation_id AS operation_id,network_instance AS instance,network_policy_hash AS policy_hash FROM vms WHERE deleted_at IS NULL AND id=?1 AND network_operation_id IS NOT NULL
 `
 
 type GetNetworkPolicyRow struct {
-	OperationID string
+	OperationID sql.NullString
 	Instance    string
 	PolicyHash  sql.NullString
 }
@@ -614,7 +1100,7 @@ func (q *Queries) GetNetworkPolicy(ctx context.Context, vmID string) (GetNetwork
 }
 
 const getPublishedBody = `-- name: GetPublishedBody :one
-SELECT deleted_at, id, active_id, source_vm_id, tenant_id, capture_operation_id, source_instance, directory, source_kind, record_hash, published, deleting, manifest_hash FROM snapshots WHERE deleted_at IS NULL AND id=? AND published=1 AND deleting=? AND source_vm_id=?
+SELECT deleted_at, id, active_id, source_vm_id, tenant_id, capture_operation_id, source_instance, directory, source_kind, record_hash, published, deleting, manifest_hash, host_bytes FROM snapshots WHERE deleted_at IS NULL AND id=? AND deleting=? AND source_vm_id=?
 `
 
 type GetPublishedBodyParams struct {
@@ -640,29 +1126,56 @@ func (q *Queries) GetPublishedBody(ctx context.Context, arg GetPublishedBodyPara
 		&i.Published,
 		&i.Deleting,
 		&i.ManifestHash,
+		&i.HostBytes,
 	)
 	return i, err
 }
 
-const getPublishedSnapshotRecordHash = `-- name: GetPublishedSnapshotRecordHash :one
-SELECT record_hash FROM snapshots WHERE deleted_at IS NULL AND id=? AND tenant_id=? AND capture_operation_id=? AND published=1
+const getSnapshot = `-- name: GetSnapshot :one
+SELECT deleted_at, id, active_id, source_vm_id, tenant_id, capture_operation_id, source_instance, directory, source_kind, record_hash, published, deleting, manifest_hash, host_bytes FROM snapshots WHERE deleted_at IS NULL AND id=?
 `
 
-type GetPublishedSnapshotRecordHashParams struct {
+func (q *Queries) GetSnapshot(ctx context.Context, id string) (Snapshot, error) {
+	row := q.db.QueryRowContext(ctx, getSnapshot, id)
+	var i Snapshot
+	err := row.Scan(
+		&i.DeletedAt,
+		&i.ID,
+		&i.ActiveID,
+		&i.SourceVmID,
+		&i.TenantID,
+		&i.CaptureOperationID,
+		&i.SourceInstance,
+		&i.Directory,
+		&i.SourceKind,
+		&i.RecordHash,
+		&i.Published,
+		&i.Deleting,
+		&i.ManifestHash,
+		&i.HostBytes,
+	)
+	return i, err
+}
+
+const getSnapshotRecordHash = `-- name: GetSnapshotRecordHash :one
+SELECT record_hash FROM snapshots WHERE deleted_at IS NULL AND id=? AND tenant_id=? AND capture_operation_id=?
+`
+
+type GetSnapshotRecordHashParams struct {
 	ID                 string
 	TenantID           string
 	CaptureOperationID string
 }
 
-func (q *Queries) GetPublishedSnapshotRecordHash(ctx context.Context, arg GetPublishedSnapshotRecordHashParams) (string, error) {
-	row := q.db.QueryRowContext(ctx, getPublishedSnapshotRecordHash, arg.ID, arg.TenantID, arg.CaptureOperationID)
+func (q *Queries) GetSnapshotRecordHash(ctx context.Context, arg GetSnapshotRecordHashParams) (string, error) {
+	row := q.db.QueryRowContext(ctx, getSnapshotRecordHash, arg.ID, arg.TenantID, arg.CaptureOperationID)
 	var record_hash string
 	err := row.Scan(&record_hash)
 	return record_hash, err
 }
 
 const getTenantSnapshotWithOwner = `-- name: GetTenantSnapshotWithOwner :one
-SELECT deleted_at, id, active_id, source_vm_id, tenant_id, capture_operation_id, source_instance, directory, source_kind, record_hash, published, deleting, manifest_hash FROM snapshots WHERE deleted_at IS NULL AND id=? AND tenant_id=?
+SELECT deleted_at, id, active_id, source_vm_id, tenant_id, capture_operation_id, source_instance, directory, source_kind, record_hash, published, deleting, manifest_hash, host_bytes FROM snapshots WHERE deleted_at IS NULL AND id=? AND tenant_id=?
 `
 
 type GetTenantSnapshotWithOwnerParams struct {
@@ -687,12 +1200,13 @@ func (q *Queries) GetTenantSnapshotWithOwner(ctx context.Context, arg GetTenantS
 		&i.Published,
 		&i.Deleting,
 		&i.ManifestHash,
+		&i.HostBytes,
 	)
 	return i, err
 }
 
 const getVersion = `-- name: GetVersion :one
-SELECT instance,resource_hash,disk_device,disk_inode,disk_mode FROM resource_versions WHERE deleted_at IS NULL AND vm_id = ? AND operation_id = ? AND step_key = ?
+SELECT instance,resource_hash,disk_device,disk_inode,disk_mode FROM vm_generations WHERE deleted_at IS NULL AND vm_id = ? AND operation_id = ? AND step_key = ?
 `
 
 type GetVersionParams struct {
@@ -723,39 +1237,48 @@ func (q *Queries) GetVersion(ctx context.Context, arg GetVersionParams) (GetVers
 }
 
 const insertBacking = `-- name: InsertBacking :execrows
-INSERT INTO vm_memory_backings(path,vm_id,file_digest) VALUES(?,?,?)
+UPDATE vm_generations SET memory_path=?1,memory_digest=?2,source_snapshot_id=?3
+WHERE deleted_at IS NULL AND vm_id=?4 AND operation_id=?5 AND step_key='resource' AND memory_path=''
 `
 
 type InsertBackingParams struct {
-	Path       string
-	VmID       string
-	FileDigest string
+	Path             string
+	FileDigest       string
+	SourceSnapshotID string
+	VmID             string
+	OperationID      string
 }
 
 func (q *Queries) InsertBacking(ctx context.Context, arg InsertBackingParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, insertBacking, arg.Path, arg.VmID, arg.FileDigest)
+	result, err := q.db.ExecContext(ctx, insertBacking,
+		arg.Path,
+		arg.FileDigest,
+		arg.SourceSnapshotID,
+		arg.VmID,
+		arg.OperationID,
+	)
 	if err != nil {
 		return 0, err
 	}
 	return result.RowsAffected()
 }
 
-const insertInstance = `-- name: InsertInstance :execrows
-INSERT INTO instances(id,vm_id,operation_id,resource_hash) VALUES(?,?,?,?)
+const insertGeneration = `-- name: InsertGeneration :execrows
+INSERT INTO vm_generations(vm_id,operation_id,step_key,instance,resource_hash) VALUES(?,?,'resource',?,?)
 `
 
-type InsertInstanceParams struct {
-	ID           string
+type InsertGenerationParams struct {
 	VmID         string
 	OperationID  string
+	Instance     string
 	ResourceHash string
 }
 
-func (q *Queries) InsertInstance(ctx context.Context, arg InsertInstanceParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, insertInstance,
-		arg.ID,
+func (q *Queries) InsertGeneration(ctx context.Context, arg InsertGenerationParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, insertGeneration,
 		arg.VmID,
 		arg.OperationID,
+		arg.Instance,
 		arg.ResourceHash,
 	)
 	if err != nil {
@@ -765,7 +1288,7 @@ func (q *Queries) InsertInstance(ctx context.Context, arg InsertInstanceParams) 
 }
 
 const insertSnapshot = `-- name: InsertSnapshot :execrows
-INSERT INTO snapshots(id,source_vm_id,tenant_id,capture_operation_id,source_instance,directory,published,deleting) VALUES(?,?,?,?,?,?,0,0)
+INSERT INTO snapshots(id,source_vm_id,tenant_id,capture_operation_id,source_instance,directory,published,deleting,host_bytes) VALUES(?,?,?,?,?,?,0,0,?)
 `
 
 type InsertSnapshotParams struct {
@@ -775,6 +1298,7 @@ type InsertSnapshotParams struct {
 	CaptureOperationID string
 	SourceInstance     string
 	Directory          string
+	HostBytes          int64
 }
 
 func (q *Queries) InsertSnapshot(ctx context.Context, arg InsertSnapshotParams) (int64, error) {
@@ -785,6 +1309,7 @@ func (q *Queries) InsertSnapshot(ctx context.Context, arg InsertSnapshotParams) 
 		arg.CaptureOperationID,
 		arg.SourceInstance,
 		arg.Directory,
+		arg.HostBytes,
 	)
 	if err != nil {
 		return 0, err
@@ -810,32 +1335,8 @@ func (q *Queries) InsertSourceLease(ctx context.Context, arg InsertSourceLeasePa
 	return result.RowsAffected()
 }
 
-const insertVersion = `-- name: InsertVersion :execrows
-INSERT INTO resource_versions(vm_id,operation_id,step_key,instance,resource_hash) VALUES(?,?,'resource',?,?)
-`
-
-type InsertVersionParams struct {
-	VmID         string
-	OperationID  string
-	Instance     string
-	ResourceHash string
-}
-
-func (q *Queries) InsertVersion(ctx context.Context, arg InsertVersionParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, insertVersion,
-		arg.VmID,
-		arg.OperationID,
-		arg.Instance,
-		arg.ResourceHash,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
 const listBackingPaths = `-- name: ListBackingPaths :many
-SELECT path FROM vm_memory_backings WHERE deleted_at IS NULL ORDER BY path
+SELECT memory_path AS path FROM vm_generations WHERE deleted_at IS NULL AND memory_path<>'' ORDER BY memory_path
 `
 
 func (q *Queries) ListBackingPaths(ctx context.Context) ([]string, error) {
@@ -920,8 +1421,35 @@ func (q *Queries) ListSlots(ctx context.Context) ([]int64, error) {
 	return items, nil
 }
 
+const listSnapshotBackingHolders = `-- name: ListSnapshotBackingHolders :many
+SELECT operation_id FROM vm_generations WHERE deleted_at IS NULL AND memory_path<>'' AND source_snapshot_id=?1 ORDER BY operation_id
+`
+
+func (q *Queries) ListSnapshotBackingHolders(ctx context.Context, snapshotID string) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listSnapshotBackingHolders, snapshotID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var operation_id string
+		if err := rows.Scan(&operation_id); err != nil {
+			return nil, err
+		}
+		items = append(items, operation_id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listSnapshots = `-- name: ListSnapshots :many
-SELECT deleted_at, id, active_id, source_vm_id, tenant_id, capture_operation_id, source_instance, directory, source_kind, record_hash, published, deleting, manifest_hash FROM snapshots WHERE deleted_at IS NULL ORDER BY id
+SELECT deleted_at, id, active_id, source_vm_id, tenant_id, capture_operation_id, source_instance, directory, source_kind, record_hash, published, deleting, manifest_hash, host_bytes FROM snapshots WHERE deleted_at IS NULL ORDER BY id
 `
 
 func (q *Queries) ListSnapshots(ctx context.Context) ([]Snapshot, error) {
@@ -947,6 +1475,7 @@ func (q *Queries) ListSnapshots(ctx context.Context) ([]Snapshot, error) {
 			&i.Published,
 			&i.Deleting,
 			&i.ManifestHash,
+			&i.HostBytes,
 		); err != nil {
 			return nil, err
 		}
@@ -994,8 +1523,37 @@ func (q *Queries) ListSourceLeases(ctx context.Context) ([]ListSourceLeasesRow, 
 	return items, nil
 }
 
+const listVMCaptureSteps = `-- name: ListVMCaptureSteps :many
+SELECT operation_id FROM operation_steps WHERE step_key='capture' AND source_vm_id=?1 AND source_vm_id<>'' AND (cleanup_status IS NULL OR cleanup_status<>'done') ORDER BY rowid
+`
+
+// A capture still uses its source VM until its own raw-output cleanup is done;
+// discard, raw cleanup and release all converge on that step column.
+func (q *Queries) ListVMCaptureSteps(ctx context.Context, vmID string) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listVMCaptureSteps, vmID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var operation_id string
+		if err := rows.Scan(&operation_id); err != nil {
+			return nil, err
+		}
+		items = append(items, operation_id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listVersionIDs = `-- name: ListVersionIDs :many
-SELECT operation_id FROM resource_versions WHERE deleted_at IS NULL ORDER BY operation_id
+SELECT operation_id FROM vm_generations WHERE deleted_at IS NULL ORDER BY operation_id
 `
 
 func (q *Queries) ListVersionIDs(ctx context.Context) ([]string, error) {
@@ -1034,7 +1592,7 @@ func (q *Queries) MarkFailedDeleting(ctx context.Context, id string) (int64, err
 }
 
 const markPublishedDeleting = `-- name: MarkPublishedDeleting :execrows
-UPDATE snapshots SET deleting=1 WHERE deleted_at IS NULL AND id=? AND published=1 AND deleting=0 AND capture_operation_id=? AND tenant_id=? AND source_vm_id=? AND source_instance=? AND directory=? AND manifest_hash=?
+UPDATE snapshots SET deleting=1 WHERE deleted_at IS NULL AND id=? AND deleting=0 AND capture_operation_id=? AND tenant_id=? AND source_vm_id=? AND source_instance=? AND directory=? AND manifest_hash=?
 `
 
 type MarkPublishedDeletingParams struct {
@@ -1064,12 +1622,12 @@ func (q *Queries) MarkPublishedDeleting(ctx context.Context, arg MarkPublishedDe
 }
 
 const publishInstanceObservation = `-- name: PublishInstanceObservation :execrows
-UPDATE instances SET observation_hash=? WHERE deleted_at IS NULL AND id=? AND vm_id=? AND operation_id=? AND resource_hash=? AND observation_hash IS NULL
+UPDATE vm_generations SET observation_hash=? WHERE deleted_at IS NULL AND instance=? AND vm_id=? AND operation_id=? AND resource_hash=? AND observation_hash IS NULL
 `
 
 type PublishInstanceObservationParams struct {
 	ObservationHash sql.NullString
-	ID              string
+	Instance        string
 	VmID            string
 	OperationID     string
 	ResourceHash    string
@@ -1078,7 +1636,7 @@ type PublishInstanceObservationParams struct {
 func (q *Queries) PublishInstanceObservation(ctx context.Context, arg PublishInstanceObservationParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, publishInstanceObservation,
 		arg.ObservationHash,
-		arg.ID,
+		arg.Instance,
 		arg.VmID,
 		arg.OperationID,
 		arg.ResourceHash,
@@ -1090,10 +1648,27 @@ func (q *Queries) PublishInstanceObservation(ctx context.Context, arg PublishIns
 }
 
 const publishSnapshot = `-- name: PublishSnapshot :execrows
-UPDATE snapshots SET published=1,manifest_hash=?,record_hash=? WHERE deleted_at IS NULL AND id=? AND source_vm_id=? AND capture_operation_id=? AND tenant_id=? AND source_instance=? AND directory=? AND published=0 AND deleting=0
+UPDATE snapshots SET published=1 WHERE deleted_at IS NULL AND id=? AND tenant_id=? AND published=0 AND manifest_hash IS NOT NULL AND deleting=0
 `
 
 type PublishSnapshotParams struct {
+	ID       string
+	TenantID string
+}
+
+func (q *Queries) PublishSnapshot(ctx context.Context, arg PublishSnapshotParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, publishSnapshot, arg.ID, arg.TenantID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const recordCapturePublication = `-- name: RecordCapturePublication :execrows
+UPDATE snapshots SET manifest_hash=?,record_hash=? WHERE deleted_at IS NULL AND id=? AND source_vm_id=? AND capture_operation_id=? AND tenant_id=? AND source_instance=? AND directory=? AND published=0 AND manifest_hash IS NULL AND deleting=0
+`
+
+type RecordCapturePublicationParams struct {
 	ManifestHash       sql.NullString
 	RecordHash         string
 	ID                 string
@@ -1104,8 +1679,8 @@ type PublishSnapshotParams struct {
 	Directory          string
 }
 
-func (q *Queries) PublishSnapshot(ctx context.Context, arg PublishSnapshotParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, publishSnapshot,
+func (q *Queries) RecordCapturePublication(ctx context.Context, arg RecordCapturePublicationParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, recordCapturePublication,
 		arg.ManifestHash,
 		arg.RecordHash,
 		arg.ID,
@@ -1158,7 +1733,7 @@ func (q *Queries) RecordStopped(ctx context.Context, arg RecordStoppedParams) (i
 }
 
 const recordVersionDisk = `-- name: RecordVersionDisk :execrows
-UPDATE resource_versions SET disk_device=?,disk_inode=?,disk_mode=?
+UPDATE vm_generations SET disk_device=?,disk_inode=?,disk_mode=?
 WHERE deleted_at IS NULL AND vm_id=? AND operation_id=? AND step_key='resource' AND instance=? AND resource_hash=? AND disk_device IS NULL
 `
 
@@ -1249,24 +1824,41 @@ func (q *Queries) TransferOwnership(ctx context.Context, arg TransferOwnershipPa
 	return result.RowsAffected()
 }
 
+const unpublishSnapshot = `-- name: UnpublishSnapshot :execrows
+UPDATE snapshots SET published=0 WHERE deleted_at IS NULL AND id=? AND tenant_id=? AND published=1 AND deleting=0
+`
+
+type UnpublishSnapshotParams struct {
+	ID       string
+	TenantID string
+}
+
+func (q *Queries) UnpublishSnapshot(ctx context.Context, arg UnpublishSnapshotParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, unpublishSnapshot, arg.ID, arg.TenantID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const upsertNetworkPolicy = `-- name: UpsertNetworkPolicy :execrows
-INSERT INTO network_policies(vm_id,instance,operation_id,policy_hash,retirement_step) VALUES(?1,?2,?3,?4,CASE WHEN ?4 IS NOT NULL THEN 'direct_retirement' END)
-ON CONFLICT(active_vm_id) DO UPDATE SET instance=excluded.instance,operation_id=excluded.operation_id,policy_hash=excluded.policy_hash,retirement_step=excluded.retirement_step
+UPDATE vms SET network_instance=?1,network_operation_id=?2,network_policy_hash=?3,network_retirement_step=CASE WHEN ?3 IS NOT NULL THEN 'direct_retirement' END
+WHERE deleted_at IS NULL AND id=?4
 `
 
 type UpsertNetworkPolicyParams struct {
-	VmID        string
 	Instance    string
-	OperationID string
+	OperationID sql.NullString
 	PolicyHash  sql.NullString
+	VmID        string
 }
 
 func (q *Queries) UpsertNetworkPolicy(ctx context.Context, arg UpsertNetworkPolicyParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, upsertNetworkPolicy,
-		arg.VmID,
 		arg.Instance,
 		arg.OperationID,
 		arg.PolicyHash,
+		arg.VmID,
 	)
 	if err != nil {
 		return 0, err

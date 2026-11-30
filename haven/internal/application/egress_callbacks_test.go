@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"testing"
 
+	"github.com/woxQAQ/haven/audit"
 	"github.com/woxQAQ/haven/internal/application"
 	"github.com/woxQAQ/haven/internal/errs"
 	"github.com/woxQAQ/haven/internal/testapp"
@@ -27,8 +29,8 @@ func TestHavenEgressFactoryUsesOwnedCallbacks(t *testing.T) {
 		},
 	}, nil)
 	ctx := context.Background()
-	var records int
-	if err := service.State.Database().QueryRowContext(ctx, "SELECT COUNT(*) FROM journal").Scan(&records); err != nil || records != 1 {
+	records, err := audit.Read(filepath.Join(service.State.Directory(), "audit"), audit.Filter{})
+	if err != nil || len(records) != 1 {
 		t.Fatal("factory callback did not commit its audit before startup", records, err)
 	}
 	if err := host.Audit(ctx, map[string]string{

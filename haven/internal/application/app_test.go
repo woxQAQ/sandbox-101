@@ -27,7 +27,8 @@ func TestHavenDrainPreservesReplayAndRunningAdmission(t *testing.T) {
 	}
 	command := operation.Intent{
 		Action:     "claim",
-		TemplateID: "cold",
+		Image:      testfixture.ColdImage,
+		Shape:      testfixture.ColdShape,
 		TTLSeconds: 60,
 		Policy: egress.Policy{
 			Mode: "none",

@@ -378,10 +378,7 @@ func (a *Activations) publishRunningSandbox(step ActivationStep) error {
 	if err = replaceSettings(a.ctx, tx, record.ID, step.Input.Settings, settings); err != nil {
 		return err
 	}
-	if err = store.RequireOne(dbgen.New(tx).DeleteFence(a.ctx, dbgen.DeleteFenceParams{
-		SandboxID:   record.ID,
-		OperationID: step.OperationID,
-	})); err != nil {
+	if err = deleteFence(a.ctx, tx, record.ID, step.OperationID); err != nil {
 		return err
 	}
 	if err = transitionActivation(a.ctx, tx, step, "complete", "succeeded"); err != nil {

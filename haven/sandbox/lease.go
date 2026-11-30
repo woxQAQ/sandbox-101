@@ -75,10 +75,7 @@ func (l *Lifecycle) AdmitRenew(ctx context.Context, principal authorization.Prin
 	}
 	releaseKey := l.tenantIdempotencyLocks.Lock(principal.TenantID, key)
 	defer releaseKey()
-	mac := l.identity.CommandMAC(principal, command)
-	previous, found, err := l.identity.Existing(ctx, principal, key, operation.CommandCredentials{
-		MAC: mac,
-	})
+	previous, found, err := l.identity.Existing(ctx, principal, key, command)
 	if err != nil {
 		return previous, err
 	}
@@ -165,17 +162,15 @@ func (l *Lifecycle) AdmitRenew(ctx context.Context, principal authorization.Prin
 	}{current, settings, next})
 	operations := operation.NewInTx(tx)
 	if err = operations.RecordAdmission(ctx, operation.Admission{
-		ID:        accepted.ID,
-		ScopeKind: "tenant",
-		ScopeID:   principal.TenantID,
-		Key:       key,
-		Request:   frozen,
-		Status:    "succeeded",
-		Result:    accepted.Result,
+		ID:         accepted.ID,
+		ScopeKind:  "tenant",
+		ScopeID:    principal.TenantID,
+		Key:        key,
+		CallerRole: operation.CallerRole(principal),
+		Request:    frozen,
+		Status:     "succeeded",
+		Result:     accepted.Result,
 	}); err != nil {
-		return empty, err
-	}
-	if err = operations.RecordCommandMAC(ctx, accepted.ID, mac); err != nil {
 		return empty, err
 	}
 	if err = operation.InsertPhaseStep(ctx, tx, operation.PhaseIntent{

@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+
+	"github.com/woxQAQ/haven/credentials"
 )
 
 // DBTX is the connection used by domain queries. A workflow passes its existing
@@ -60,6 +62,7 @@ type Handle struct {
 	Database       TransactionalDB
 	Directory      string
 	ManualRecovery bool
+	Credentials    *credentials.Store
 }
 
 func (state *State) Handle() Handle {
@@ -67,5 +70,6 @@ func (state *State) Handle() Handle {
 		Database:       state.Database(),
 		Directory:      state.Directory(),
 		ManualRecovery: state.ManualRecovery(),
+		Credentials:    state.credentials,
 	}
 }

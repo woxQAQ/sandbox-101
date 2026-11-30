@@ -39,8 +39,8 @@ func TestDirectClaimRetriesUnconfirmedDelivery(t *testing.T) {
 		TenantID: "tenant",
 	}
 	command := operation.Intent{
-		Action:     "claim",
-		TemplateID: "cold",
+		Action: "claim",
+		Image:  testfixture.ColdImage, Shape: testfixture.ColdShape,
 		Policy: egress.Policy{
 			Mode: "direct",
 			AllowedCIDRs: []string{
@@ -426,10 +426,10 @@ func TestHavenDirectAdmissionRejectsHostnameAndHostCredentials(t *testing.T) {
 			if _, err := service.Sandboxes.AdmitClaim(context.Background(), authorization.Principal{
 				TenantID: "tenant",
 			}, "claim", operation.Intent{
-				Action:     "claim",
-				TemplateID: "cold",
-				Env:        env,
-				Policy:     policy,
+				Action: "claim",
+				Image:  testfixture.ColdImage, Shape: testfixture.ColdShape,
+				Env:    env,
+				Policy: policy,
 			}); err == nil {
 				t.Fatal("unsafe direct input admitted")
 			}
@@ -541,7 +541,7 @@ func TestHavenDirectRetirementCompletionAtomicity(t *testing.T) {
 				t.Fatal("failed completion partially removed policy ownership", policy, err)
 			}
 			var cleanup string
-			if err = service.State.Database().QueryRow("SELECT status FROM cleanup_intents WHERE id=?", "direct_policy:"+claim.ID).Scan(&cleanup); err != nil || cleanup != "pending" {
+			if err = service.State.Database().QueryRow("SELECT cleanup_status FROM operation_steps WHERE cleanup_id=?", "direct_policy:"+claim.ID).Scan(&cleanup); err != nil || cleanup != "pending" {
 				t.Fatal("failed completion partially retired cleanup", cleanup, err)
 			}
 			if err = runtime.VerifyNetworkPolicy(ctx, source.Input.Resource, nil); err != nil {

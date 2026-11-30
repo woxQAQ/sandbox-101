@@ -42,7 +42,7 @@ type LifecycleDependencies struct {
 	Registry               *ephemeral.Registry
 	Proofs                 machine.ResourceProofs
 	Committer              *operation.Committer
-	CommandIdentity        *operation.CommandIdentity
+	CommandIdentity        *operation.RetryIdentity
 	AdmissionPolicy        *AdmissionPolicy
 	Activations            *Activations
 	WarmClaims             *WarmClaims
@@ -71,7 +71,7 @@ type Lifecycle struct {
 	registry               *ephemeral.Registry
 	proofs                 machine.ResourceProofs
 	catalog                *Catalog
-	identity               *operation.CommandIdentity
+	identity               *operation.RetryIdentity
 	admissionPolicy        *AdmissionPolicy
 	activations            *Activations
 	warmClaims             *WarmClaims
@@ -126,8 +126,8 @@ func (l *Lifecycle) fault(point string) error {
 
 // resumeIfAccepted returns the operation matching the retry and schedules
 // unfinished work for resumption when automatic recovery is enabled.
-func (l *Lifecycle) resumeIfAccepted(ctx context.Context, principal authorization.Principal, key string, credentials operation.CommandCredentials) (operation.State, bool, error) {
-	accepted, found, err := l.identity.Existing(ctx, principal, key, credentials)
+func (l *Lifecycle) resumeIfAccepted(ctx context.Context, principal authorization.Principal, key string, command operation.Intent) (operation.State, bool, error) {
+	accepted, found, err := l.identity.Existing(ctx, principal, key, command)
 	if found && err == nil && !operation.IsTerminal(accepted.Status) {
 		l.dispatch(accepted.ID)
 	}

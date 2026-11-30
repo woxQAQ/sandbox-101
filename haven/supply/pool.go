@@ -5,11 +5,11 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"reflect"
 	"time"
 
 	"github.com/woxQAQ/haven/internal/errs"
 	"github.com/woxQAQ/haven/machine"
+	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/ownership"
 	"github.com/woxQAQ/haven/quota"
 	"github.com/woxQAQ/haven/store"
@@ -17,146 +17,206 @@ import (
 	"github.com/woxQAQ/haven/types"
 )
 
-func LoadPoolReservation(ctx context.Context, query store.DBTX, id string) (PoolReservation, string, error) {
-	var reservation PoolReservation
-	row, err := dbgen.New(query).GetReservation(ctx, id)
-	if err != nil {
-		return reservation, row.Status, err
-	}
-	template, err := loadTemplateVersion(ctx, query, row.TemplateVersion)
-	if err != nil {
-		return reservation, row.Status, err
-	}
-	if template.ID != row.TemplateID {
-		return reservation, row.Status, fmt.Errorf("pool reservation frozen template changed")
-	}
-	return PoolReservation{
-		Template:  template,
-		VMID:      row.VmID,
-		SandboxID: row.SandboxID,
-		Instance:  row.Instance,
-		CreatedAt: time.Unix(0, row.CreatedAtUnixNs).UTC(),
-		Source: ownership.GenerationRef{
-			OperationID: row.SourceOperationID,
-			InputHash:   row.SourceInputHash,
-		},
-	}, row.Status, nil
+// PoolReservation is the frozen identity of one warm pool member. The persisted
+// identity is the refill step plus its clone generation and warm VM reference;
+// the ready queue itself lives in this process.
+type PoolReservation struct {
+	TenantID   string                  `json:"tenant_id"`
+	SnapshotID string                  `json:"snapshot_id"`
+	SandboxID  string                  `json:"sandbox_id"`
+	VMID       string                  `json:"vm_id"`
+	Source     ownership.GenerationRef `json:"source"`
+	Instance   string                  `json:"instance,omitempty"`
+	CreatedAt  time.Time               `json:"created_at"`
 }
 
-// ValidateWarmCatalog checks every ready allocation against its original refill
-// and permanent template owner before the caller selects a candidate.
-func ValidateWarmCatalog(ctx context.Context, proofs machine.ResourceProofs, tx *sql.Tx, selectedTemplate TemplateRecord) error {
-	queries := dbgen.New(tx)
-	ids, err := queries.ListWarmVMs(ctx, selectedTemplate.ID)
+// LoadPoolReservation reconstructs one warm member from its refill step, clone
+// generation and warm reference. The returned status distinguishes pending and
+// failed supply from a ready member and from one already selected by a claim.
+func LoadPoolReservation(ctx context.Context, query store.DBTX, refillID string) (PoolReservation, string, error) {
+	var member PoolReservation
+	step, err := LoadSupply(ctx, query, refillID)
 	if err != nil {
-		return err
+		return member, "", err
 	}
-	for _, id := range ids {
-		poolID, lookup := queries.GetReservationForVM(ctx, id)
-		if lookup != nil {
-			return fmt.Errorf("%w: ready warm pool provenance missing", errs.ErrManualRecovery)
-		}
-		selected, _, err := VerifyReadyWarm(ctx, proofs, tx, poolID)
-		if err != nil {
-			return err
-		}
-		if selected.Template.ID != selectedTemplate.ID || selected.Template.TenantID != selectedTemplate.TenantID {
-			return fmt.Errorf("%w: ready warm permanent owner changed", errs.ErrManualRecovery)
-		}
+	member = PoolReservation{
+		TenantID:   step.Input.Spec.TenantID,
+		SnapshotID: step.Input.Spec.SnapshotID,
+		SandboxID:  step.Input.SandboxID,
+		CreatedAt:  step.Input.CreatedAt,
 	}
-	return nil
-}
-
-// ReadyWarm distinguishes an empty pool from a selected entry whose retained
-// publication cannot be verified. Only the former permits cold fallback.
-func ReadyWarm(ctx context.Context, proofs machine.ResourceProofs, tx *sql.Tx, template TemplateRecord) (string, PoolReservation, machine.ResourceStep, bool, error) {
-	id, err := dbgen.New(tx).FirstReady(ctx, dbgen.FirstReadyParams{
-		TemplateID:      template.ID,
-		TemplateVersion: template.Version,
-	})
+	var child machine.ChildOperation
+	var childStatus string
+	if tx, ok := query.(*sql.Tx); ok {
+		child, childStatus, err = machine.LoadChildOperationInTx(ctx, tx, refillID, "clone")
+	} else if database, ok := query.(store.TransactionalDB); ok {
+		child, childStatus, err = machine.LoadChildOperation(ctx, database, refillID, "clone")
+	} else {
+		err = fmt.Errorf("warm pool lookup requires a transaction or database")
+	}
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", PoolReservation{}, machine.ResourceStep{}, false, nil
+		if operation.IsTerminal(step.Status) {
+			return member, "failed", nil
+		}
+		return member, "pending", nil
 	}
 	if err != nil {
-		return "", PoolReservation{}, machine.ResourceStep{}, false, err
+		return member, "", err
 	}
-	reservation, source, err := VerifyReadyWarm(ctx, proofs, tx, id)
-	return id, reservation, source, true, err
-}
-
-// SelectWarm transfers the exact ready row and warm holder in the caller's claim
-// transaction. It cannot commit or dispatch the accepted activation.
-func SelectWarm(ctx context.Context, tx *sql.Tx, id string, reservation PoolReservation) error {
-	queries := dbgen.New(tx)
-	if err := quota.RemoveResourceReference(ctx, tx, quota.ResourceReference{
-		Kind:       "vm",
-		ID:         reservation.VMID,
-		HolderKind: "warm",
-		HolderID:   id,
-	}); err != nil {
-		return err
+	var source machine.ResourceStep
+	if tx, ok := query.(*sql.Tx); ok {
+		source, err = machine.LoadResourceStepInTx(ctx, tx, child.ID)
+	} else if database, ok := query.(store.TransactionalDB); ok {
+		source, err = machine.LoadResourceStep(ctx, database, child.ID)
+	} else {
+		err = fmt.Errorf("warm pool lookup requires a transaction or database")
 	}
-	return store.RequireOne(queries.MarkSelected(ctx, dbgen.MarkSelectedParams{
-		OperationID:     id,
-		VmID:            reservation.VMID,
-		Instance:        reservation.Instance,
-		SourceInputHash: reservation.Source.InputHash,
-		TemplateVersion: reservation.Template.Version,
-	}))
-}
-
-func RetireSelectedReservation(ctx context.Context, tx *sql.Tx, id string, expected PoolReservation) error {
-	return store.RequireOne(dbgen.New(tx).DeleteReservation(ctx, dbgen.DeleteReservationParams{
-		OperationID:     id,
-		Status:          "selected",
-		Instance:        expected.Instance,
-		SourceInputHash: expected.Source.InputHash,
-	}))
-}
-
-func RequireRetiredWarm(ctx context.Context, tx *sql.Tx, id string) error {
-	count, lookup := dbgen.New(tx).CountReservation(ctx, id)
-	if lookup != nil || count != 0 {
-		return fmt.Errorf("fallback warm pool slot still occupied: %v", lookup)
+	if err != nil {
+		return member, "", err
 	}
-	return nil
+	member.Source = ownership.GenerationRef{OperationID: child.ID, InputHash: source.Hash}
+	member.VMID = source.Candidate
+	member.Instance = source.State.Witness
+	if step.Status == "failed" {
+		return member, "cleanup", nil
+	}
+	if !operation.IsTerminal(step.Status) || childStatus != "succeeded" {
+		return member, "pending", nil
+	}
+	count, err := dbgen.New(query).CountWarmHolder(ctx, refillID)
+	if err != nil {
+		return member, "", err
+	}
+	if count > 0 {
+		return member, "ready", nil
+	}
+	claims, err := dbgen.New(query).CountWarmClaimAnchor(ctx, refillID)
+	if err != nil {
+		return member, "", err
+	}
+	if claims > 0 {
+		return member, "selected", nil
+	}
+	pending, err := dbgen.New(query).CountPendingCleanupIntent(ctx, dbgen.CountPendingCleanupIntentParams{
+		ResourceKind: "supply_cleanup",
+		ResourceID:   member.VMID,
+	})
+	if err != nil {
+		return member, "", err
+	}
+	if pending > 0 {
+		return member, "cleanup", nil
+	}
+	return member, "", sql.ErrNoRows
 }
 
-// ObsoleteWarmCandidates preserves ready-row order and returns prior candidates
-// with an error when a later publication is unreadable. It opens no new snapshot.
-func ObsoleteWarmCandidates(ctx context.Context, query store.DBTX) ([]types.GCItem, error) {
-	ids, err := dbgen.New(query).ListReady(ctx)
+// WarmRef names one ready warm member by its refill operation.
+type WarmRef struct {
+	Refill   string
+	TenantID string
+}
+
+// ListWarmMembers enumerates ready members from their persisted warm references.
+func (s *Supply) ListWarmMembers(ctx context.Context) ([]WarmRef, error) {
+	holders, err := dbgen.New(s.store.Database).ListWarmHolders(ctx)
 	if err != nil {
 		return nil, err
 	}
-	var candidates []types.GCItem
-	for _, id := range ids {
-		reservation, _, err := LoadPoolReservation(ctx, query, id)
+	var members []WarmRef
+	for _, holder := range holders {
+		reservation, status, err := LoadPoolReservation(ctx, s.store.Database, holder.RefillOperationID)
 		if err != nil {
-			return candidates, err
+			return nil, err
 		}
-		current, err := CurrentTemplate(ctx, query, reservation.Template.ID)
-		if err != nil {
-			return candidates, err
+		if status == "ready" {
+			members = append(members, WarmRef{Refill: holder.RefillOperationID, TenantID: reservation.TenantID})
 		}
-		if current == nil || current.Version != reservation.Template.Version || current.TargetWarm == 0 {
-			original, err := LoadSupply(ctx, query, id)
-			if err != nil {
-				return candidates, err
+	}
+	return members, nil
+}
+
+// SelectWarm verifies, before the caller's claim writes, that the pool member
+// is still unclaimed and identical to the frozen reservation. The handoff
+// itself is the warm_claim anchor plus the sandbox slot assignment written in
+// the same transaction, so this check performs no reference mutation.
+func SelectWarm(ctx context.Context, tx *sql.Tx, id string, reservation PoolReservation) error {
+	current, status, err := LoadPoolReservation(ctx, tx, id)
+	if err != nil {
+		return err
+	}
+	if status != "ready" || current != reservation {
+		return fmt.Errorf("%w: warm member changed before selection", errs.ErrConflict)
+	}
+	return nil
+}
+
+// RequireWarmRetired verifies the refill operation retains no warm reference:
+// selection, retirement and supersession all converge on this proof.
+func RequireWarmRetired(ctx context.Context, tx *sql.Tx, id string) error {
+	count, err := dbgen.New(tx).CountWarmHolder(ctx, id)
+	if err != nil || count != 0 {
+		return fmt.Errorf("warm pool responsibility still retained: %v", err)
+	}
+	return nil
+}
+
+// RequireRetiredWarm verifies an original refill no longer owns a warm VM.
+func RequireRetiredWarm(ctx context.Context, tx *sql.Tx, id string) error {
+	return RequireWarmRetired(ctx, tx, id)
+}
+
+// ObsoleteWarmCandidates preserves publication order and returns prior members
+// whose pool key is no longer configured or exceeds its current target. Only
+// verifiable members become candidates; an unreadable member retains budget.
+func ObsoleteWarmCandidates(ctx context.Context, query store.DBTX, targets []WarmTarget) ([]types.GCItem, error) {
+	holders, err := dbgen.New(query).ListWarmHolders(ctx)
+	if err != nil {
+		return nil, err
+	}
+	configured := func(tenant, snapshot string) (WarmTarget, bool) {
+		for _, target := range targets {
+			if target.TenantID == tenant && target.SnapshotID == snapshot {
+				return target, true
 			}
-			candidates = append(candidates, types.GCItem{
-				Kind:     "supply",
-				ID:       id,
-				TenantID: reservation.Template.TenantID,
-				Proof:    original.Hash,
-			})
 		}
+		return WarmTarget{}, false
+	}
+	seen := map[string]int{}
+	var candidates []types.GCItem
+	for _, holder := range holders {
+		reservation, status, err := LoadPoolReservation(ctx, query, holder.RefillOperationID)
+		if err != nil {
+			return candidates, err
+		}
+		if status != "ready" {
+			continue
+		}
+		key := reservation.TenantID + "\x00" + reservation.SnapshotID
+		seen[key]++
+		target, found := configured(reservation.TenantID, reservation.SnapshotID)
+		published, err := machine.SnapshotPublished(ctx, query, reservation.TenantID, reservation.SnapshotID)
+		if err != nil {
+			return candidates, err
+		}
+		if found && published && seen[key] <= target.Target {
+			continue
+		}
+		original, err := LoadSupply(ctx, query, holder.RefillOperationID)
+		if err != nil {
+			return candidates, err
+		}
+		candidates = append(candidates, types.GCItem{
+			Kind:     "supply",
+			ID:       holder.RefillOperationID,
+			TenantID: reservation.TenantID,
+			Proof:    original.Hash,
+		})
 	}
 	return candidates, nil
 }
 
-// VerifyReadyWarm verifies the original refill publication, generation and zero-slot
-// funding before a selection or collector can transfer the pool responsibility.
+// VerifyReadyWarm verifies the original refill publication, generation, warm
+// reference and zero-slot funding before a claim or collector can transfer it.
 func VerifyReadyWarm(ctx context.Context, proofs machine.ResourceProofs, tx *sql.Tx, id string) (PoolReservation, machine.ResourceStep, error) {
 	queries := dbgen.New(tx)
 	reservation, status, err := LoadPoolReservation(ctx, tx, id)
@@ -164,13 +224,13 @@ func VerifyReadyWarm(ctx context.Context, proofs machine.ResourceProofs, tx *sql
 		return reservation, machine.ResourceStep{}, err
 	}
 	if status != "ready" || reservation.Instance == "" {
-		return reservation, machine.ResourceStep{}, fmt.Errorf("pool entry is not ready")
+		return reservation, machine.ResourceStep{}, fmt.Errorf("%w: pool entry is not ready", errs.ErrConflict)
 	}
 	parent, err := LoadSupply(ctx, tx, id)
 	if err != nil {
 		return reservation, machine.ResourceStep{}, err
 	}
-	if parent.Status != "succeeded" || parent.State.Phase != "complete" || parent.Input.Command.Action != "refill" || !reflect.DeepEqual(parent.Input.Template, reservation.Template) || parent.Input.SandboxID != reservation.SandboxID {
+	if parent.Status != "succeeded" || parent.State.Phase != "complete" || parent.Input.Command.Action != "refill" || parent.Input.Spec.SnapshotID != reservation.SnapshotID || parent.Input.Spec.TenantID != reservation.TenantID || parent.Input.SandboxID != reservation.SandboxID {
 		return reservation, machine.ResourceStep{}, fmt.Errorf("warm refill publication changed")
 	}
 	source, err := machine.LoadResourceStepInTx(ctx, tx, reservation.Source.OperationID)
@@ -184,7 +244,7 @@ func VerifyReadyWarm(ctx context.Context, proofs machine.ResourceProofs, tx *sql
 		return reservation, source, fmt.Errorf("warm VM or instance differs from reservation")
 	}
 	input := source.Input
-	if input.SandboxID != reservation.SandboxID || input.TenantID != reservation.Template.TenantID {
+	if input.SandboxID != reservation.SandboxID || input.TenantID != reservation.TenantID {
 		return reservation, source, fmt.Errorf("warm resource sandbox or tenant differs from reservation")
 	}
 	warmBudget := quota.SlotBudget{
@@ -194,11 +254,11 @@ func VerifyReadyWarm(ctx context.Context, proofs machine.ResourceProofs, tx *sql
 	if input.SlotBudget != warmBudget {
 		return reservation, source, fmt.Errorf("warm resource requires a zero-unit sandbox slot budget")
 	}
-	if input.Restore == nil || input.Restore.Snapshot.ID != reservation.Template.SnapshotID {
-		return reservation, source, fmt.Errorf("warm restore source differs from template snapshot")
+	if input.Restore == nil || input.Restore.Snapshot.ID != reservation.SnapshotID {
+		return reservation, source, fmt.Errorf("warm restore source differs from the pool snapshot")
 	}
-	if !input.Resource.Config.Equal(reservation.Template.Config) {
-		return reservation, source, fmt.Errorf("warm resource configuration differs from template")
+	if !input.Resource.Config.Equal(parent.Input.Spec.Config()) {
+		return reservation, source, fmt.Errorf("warm resource configuration differs from the pool snapshot")
 	}
 	childOp, childStatus, err := machine.LoadChildOperationInTx(ctx, tx, id, "clone")
 	if err != nil {
@@ -218,9 +278,9 @@ func VerifyReadyWarm(ctx context.Context, proofs machine.ResourceProofs, tx *sql
 		return reservation, source, fmt.Errorf("warm current resource ownership changed")
 	}
 	warm, err := queries.CountWarmIdentity(ctx, dbgen.CountWarmIdentityParams{
-		VmID:       reservation.VMID,
-		TemplateID: reservation.Template.ID,
-		SnapshotID: reservation.Template.SnapshotID,
+		VmID:              reservation.VMID,
+		RefillOperationID: id,
+		PoolKey:           refillPoolKey(reservation.TenantID, reservation.SnapshotID),
 	})
 	if err != nil || warm != 1 {
 		return reservation, source, fmt.Errorf("warm responsibility incomplete: %v", err)
@@ -230,20 +290,19 @@ func VerifyReadyWarm(ctx context.Context, proofs machine.ResourceProofs, tx *sql
 		want int64
 	}{
 		{func() (int64, error) {
-			return quota.CountResourceHolders(ctx, tx, "vm", reservation.VMID)
-		}, 2},
+			return machine.CountVMOwnerHolders(ctx, tx, reservation.VMID)
+		}, 1},
 		{func() (int64, error) {
-			return quota.CountResourceReference(ctx, tx, quota.ResourceReference{
-				Kind:       "vm",
-				ID:         reservation.VMID,
-				HolderKind: "warm",
-				HolderID:   id,
+			return queries.CountWarmIdentity(ctx, dbgen.CountWarmIdentityParams{
+				VmID:              reservation.VMID,
+				RefillOperationID: id,
+				PoolKey:           refillPoolKey(reservation.TenantID, reservation.SnapshotID),
 			})
 		}, 1},
 		{func() (int64, error) {
 			return quota.CountMatchingCost(ctx, tx, quota.Cost{
 				CostIdentity: quota.CostIdentity{
-					TenantID:        reservation.Template.TenantID,
+					TenantID:        reservation.TenantID,
 					Kind:            "sandbox_slot",
 					Key:             reservation.SandboxID,
 					SourceOperation: source.Input.SlotOperation,
@@ -251,12 +310,14 @@ func VerifyReadyWarm(ctx context.Context, proofs machine.ResourceProofs, tx *sql
 			})
 		}, 1},
 		{func() (int64, error) {
-			return quota.CountCostReference(ctx, tx, quota.CostReference{
-				TenantID:   reservation.Template.TenantID,
-				Kind:       "sandbox_slot",
-				Key:        reservation.SandboxID,
-				HolderKind: "active_use",
-				HolderID:   "sandbox:" + reservation.SandboxID,
+			return machine.CountCostHolder(ctx, tx, quota.CostIdentity{
+				TenantID:        reservation.TenantID,
+				Kind:            "sandbox_slot",
+				Key:             reservation.SandboxID,
+				SourceOperation: source.Input.SlotOperation,
+			}, machine.CostHolder{
+				Kind: "active_use",
+				ID:   "sandbox:" + reservation.SandboxID,
 			})
 		}, 1},
 	}

@@ -15,9 +15,6 @@ import (
 	"github.com/woxQAQ/haven/loom"
 	"github.com/woxQAQ/haven/machine"
 	"github.com/woxQAQ/haven/operation"
-	"github.com/woxQAQ/haven/quota"
-	"github.com/woxQAQ/haven/sandbox/internal/dbgen"
-	"github.com/woxQAQ/haven/store"
 	"github.com/woxQAQ/haven/supply"
 )
 
@@ -129,7 +126,7 @@ func (f *Forks) captureForkSource(step *ForkStep, childOp machine.ChildOperation
 	if current.Hash != step.Hash || !reflect.DeepEqual(current.State, step.State) {
 		return fmt.Errorf("%w: fork capture handoff changed", errs.ErrConflict)
 	}
-	if err = machine.PinSnapshotSource(f.ctx, tx, step.Input.OwnerTenantID, machine.SourceLease{
+	if err = machine.PinSnapshotSource(f.ctx, tx, machine.SourceLease{
 		SnapshotID:  source.Snapshot.ID,
 		OperationID: step.OperationID,
 		StepKey:     "fork_group",
@@ -160,7 +157,7 @@ func (f *Forks) allocateFork(step *ForkStep) error {
 	if err := machine.VerifyRestoreSourceFiles(source); err != nil {
 		return err
 	}
-	manifest, err := image.LoadManifest(f.ctx, f.store.Database, step.Input.Template.Config.Image)
+	manifest, err := image.LoadManifest(f.ctx, f.store.Database, step.Input.Spec.Image)
 	if err != nil {
 		return err
 	}
@@ -190,9 +187,6 @@ func (f *Forks) allocateFork(step *ForkStep) error {
 	if current.Hash != step.Hash || !reflect.DeepEqual(current.State, step.State) || current.State.Phase != "captured" {
 		return fmt.Errorf("%w: fork allocation intent changed", errs.ErrConflict)
 	}
-	if err = consumeForkForecast(f.ctx, tx, *step); err != nil {
-		return err
-	}
 	var children []string
 	for index, target := range step.Input.Targets {
 		parent := &forkBranchAdmission{
@@ -213,10 +207,11 @@ func (f *Forks) allocateFork(step *ForkStep) error {
 				TenantID:         request.TenantID,
 				Key:              request.Key,
 				OperationRequest: operationRequest,
-				Template:         step.Input.Template,
+				Spec:             forkBranchSpec(step.Input.Spec, source),
 				Image:            manifest,
 				Restore:          &source,
 			},
+			CallerRole: step.Input.CallerRole,
 			Target: &ProvisionTarget{
 				Sandbox:       target,
 				SlotOperation: step.OperationID,
@@ -229,6 +224,11 @@ func (f *Forks) allocateFork(step *ForkStep) error {
 			return err
 		}
 		children = append(children, child.ID)
+	}
+	// The forecast retires only after every branch admitted its own budget in this
+	// same transaction, so the batch charge never lapses in between.
+	if err = consumeForkForecast(f.ctx, tx, *step); err != nil {
+		return err
 	}
 	state := step.State
 	state.Phase = "allocated"
@@ -323,21 +323,13 @@ func (f *Forks) completeFork(step ForkStep) error {
 		}
 	}
 	if step.State.Snapshot != nil {
-		if err = machine.ReleaseSnapshotSource(f.ctx, tx, step.Input.OwnerTenantID, machine.SourceLease{
+		if err = machine.ReleaseSnapshotSource(f.ctx, tx, machine.SourceLease{
 			SnapshotID:  step.State.Snapshot.Snapshot.ID,
 			OperationID: step.OperationID,
 			StepKey:     "fork_group",
 		}); err != nil {
 			return err
 		}
-	}
-	if err = quota.RemoveResourceReference(f.ctx, tx, quota.ResourceReference{
-		Kind:       "image",
-		ID:         step.Input.Template.Config.Image,
-		HolderKind: "step",
-		HolderID:   step.OperationID + ":fork_group",
-	}); err != nil {
-		return err
 	}
 	accepted, err := operation.NewInTx(tx).GetScopedState(f.ctx, "tenant", step.Input.RequestTenantID, step.OperationID)
 	if err != nil {
@@ -498,10 +490,7 @@ func (admission forkCleanupAdmission) retireDiscard(ctx context.Context, tx *sql
 	desired.Instance = ""
 	desired.Deadline = time.Time{}
 	desired.PausedUntil = time.Time{}
-	if err = store.RequireOne(dbgen.New(tx).DeleteFence(ctx, dbgen.DeleteFenceParams{
-		SandboxID:   target.ID,
-		OperationID: source.OperationID,
-	})); err != nil {
+	if err = deleteFence(ctx, tx, target.ID, source.OperationID); err != nil {
 		return err
 	}
 	if err = replaceSettings(ctx, tx, target.ID, settings, desired); err != nil {
@@ -511,4 +500,11 @@ func (admission forkCleanupAdmission) retireDiscard(ctx context.Context, tx *sql
 		return err
 	}
 	return nil
+}
+
+// forkBranchSpec binds the group's image and shape to the exact snapshot the
+// branch restores from.
+func forkBranchSpec(spec supply.ProvisionSpec, source machine.SnapshotSource) supply.ProvisionSpec {
+	spec.SnapshotID = source.Snapshot.ID
+	return spec
 }

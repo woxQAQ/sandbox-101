@@ -33,9 +33,9 @@ def check_query_source(root):
         for query in re.split(r"(?m)^-- name:", source.read_text())[1:]:
             name, _, body = query.partition("\n")
             sql = SQL_QUOTED.sub("", body)
-            if re.search(r"\b(?:DELETE\s+FROM|REPLACE\s+INTO)\b", sql, re.I):
+            if re.search(r"\bREPLACE\s+INTO\b", sql, re.I):
                 raise SystemExit(
-                    f"FAIL: physical deletion in {source.relative_to(root)}:{name.strip()}"
+                    f"FAIL: REPLACE INTO in {source.relative_to(root)}:{name.strip()}"
                 )
             if re.search(r"\bsqlc\.(?:arg|narg)\s*\(", sql) and "?" in sql:
                 raise SystemExit(

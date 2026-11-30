@@ -12,6 +12,7 @@ import (
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testutil"
 	"github.com/woxQAQ/haven/operation"
+	"github.com/woxQAQ/haven/supply"
 	"github.com/woxQAQ/haven/types"
 )
 
@@ -27,7 +28,7 @@ func TestHavenGCDryRunAndSupplyCollection(t *testing.T) {
 		TenantID: "tenant",
 	}, "refill", operation.Intent{
 		Action:     "refill",
-		TemplateID: "golden",
+		SnapshotID: testapp.WarmSnapshot(t, service),
 	})
 	if err == nil || failed.Status != "failed" {
 		t.Fatal(failed, err)
@@ -66,15 +67,17 @@ func TestHavenGCDryRunAndSupplyCollection(t *testing.T) {
 	if _, err = os.Stat(unknown); err != nil {
 		t.Fatal("collector removed unknown entry", err)
 	}
-	var count int
-	if err = service.State.Database().QueryRow("SELECT COUNT(*) FROM pool_slots WHERE deleted_at IS NULL").Scan(&count); err != nil || count != 0 {
-		t.Fatal(count, err)
+	if members, err := (supply.ResourceUsage{}).WarmMembers(ctx, service.State.Database()); err != nil || members != 0 {
+		t.Fatal(members, err)
 	}
 }
 
 func TestHavenGCBatchAndCancellation(t *testing.T) {
 	testutil.ParallelLifecycle(t)
-	service, _, _ := testapp.GoldenSupplyFixture(t, 2)
+	service, runtime, _ := testapp.GoldenSupplyFixture(t, 2)
+	runtime.Mu.Lock()
+	runtime.FailBoot = true
+	runtime.Mu.Unlock()
 	tenant := authorization.Principal{
 		TenantID: "tenant",
 	}
@@ -88,34 +91,29 @@ func TestHavenGCBatchAndCancellation(t *testing.T) {
 		"one",
 		"two",
 	} {
-		if _, err := service.CommandAdmission.Execute(ctx, tenant, key, operation.Intent{
+		failed, err := service.CommandAdmission.Execute(ctx, tenant, key, operation.Intent{
 			Action:     "refill",
-			TemplateID: "golden",
-		}); err != nil {
+			SnapshotID: testapp.WarmSnapshot(t, service),
+		})
+		if err == nil || failed.Status != "failed" {
+			t.Fatal(failed, err)
+		}
+		// Age the failure so the shared pool key's retry backoff does not
+		// block the second independent failed supply.
+		if _, err := service.State.Database().Exec("UPDATE operation_steps SET completed_at='2000-01-01T00:00:00Z' WHERE operation_id=? AND step_key='supply'", failed.ID); err != nil {
 			t.Fatal(err)
 		}
-	}
-	template, err := service.TemplateCatalog.GetTemplate(ctx, tenant, "golden")
-	if err != nil {
-		t.Fatal(err)
-	}
-	template.TargetWarm = 0
-	if _, err = service.CommandAdmission.Execute(ctx, tenant, "retarget", operation.Intent{
-		Action:   "template_put",
-		Template: &template,
-	}); err != nil {
-		t.Fatal(err)
 	}
 	report, err := service.GC.Collect(ctx, root, "bounded", types.GCOptions{
 		Batch:  1,
 		Budget: 20 * time.Second,
 	})
-	if err != nil || len(report.Collected) != 1 || len(report.Candidates) != 1 {
+	if err != nil || len(report.Collected) != 1 {
 		t.Fatal(report, err)
 	}
 	var remaining int
-	if err = service.State.Database().QueryRow("SELECT COUNT(*) FROM pool_slots WHERE deleted_at IS NULL").Scan(&remaining); err != nil || remaining != 1 {
-		t.Fatal("batch consumed extra pool responsibility", remaining, err)
+	if err = service.State.Database().QueryRow("SELECT COUNT(*) FROM operation_steps WHERE cleanup_resource_kind='supply' AND cleanup_status='pending'").Scan(&remaining); err != nil || remaining != 1 {
+		t.Fatal("batch consumed extra supply responsibility", remaining, err)
 	}
 	var before, after int
 	if err = service.State.Database().QueryRow("SELECT COUNT(*) FROM operations").Scan(&before); err != nil {
@@ -137,7 +135,7 @@ func TestHavenGCBatchAndCancellation(t *testing.T) {
 	if err != nil || len(report.Collected) != 1 {
 		t.Fatal(report, err)
 	}
-	if err = service.State.Database().QueryRow("SELECT COUNT(*) FROM pool_slots WHERE deleted_at IS NULL").Scan(&remaining); err != nil || remaining != 0 {
+	if err = service.State.Database().QueryRow("SELECT COUNT(*) FROM operation_steps WHERE cleanup_resource_kind='supply' AND cleanup_status='pending'").Scan(&remaining); err != nil || remaining != 0 {
 		t.Fatal(remaining, err)
 	}
 }

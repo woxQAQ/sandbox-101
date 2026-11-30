@@ -22,6 +22,7 @@ type Snapshot struct {
 	Published          int64
 	Deleting           int64
 	ManifestHash       sql.NullString
+	HostBytes          int64
 }
 
 type Vm struct {
@@ -35,8 +36,15 @@ type Vm struct {
 	GenerationOperationID string
 	Directory             string
 	ResourceHash          string
+	HostBytes             int64
+	HostMemoryMib         int64
+	HostVcpus             int64
 	Verified              int64
 	AgentReady            int64
 	Deleting              int64
 	ObservationHash       sql.NullString
+	NetworkInstance       string
+	NetworkOperationID    sql.NullString
+	NetworkPolicyHash     sql.NullString
+	NetworkRetirementStep sql.NullString
 }

@@ -96,13 +96,13 @@ func TestHavenStartupRejectsMalformedWarmStepBeforeEffects(t *testing.T) {
 	defer cancel()
 	if _, err := service.CommandAdmission.Execute(ctx, principal, "refill", operation.Intent{
 		Action:     "refill",
-		TemplateID: "golden",
+		SnapshotID: testapp.WarmSnapshot(t, service),
 	}); err != nil {
 		t.Fatal(err)
 	}
 	claim, err := service.Sandboxes.AdmitClaim(ctx, principal, "warm", operation.Intent{
 		Action:     "claim",
-		TemplateID: "golden",
+		SnapshotID: testapp.WarmSnapshot(t, service),
 		Policy: egress.Policy{
 			Mode: "none",
 		},

@@ -110,7 +110,7 @@ func (vr *VMReclamation) AdmitReleaseForParent(ctx context.Context, request Rele
 	if _, err = dbgen.New(tx).CountVMBackings(ctx, record.VMID); err != nil {
 		return empty, err
 	}
-	holders, err := quota.CountResourceHolders(ctx, tx, "vm", record.VMID)
+	owners, err := CountVMOwnerHolders(ctx, tx, record.VMID)
 	if err != nil {
 		return empty, err
 	}
@@ -122,7 +122,7 @@ func (vr *VMReclamation) AdmitReleaseForParent(ctx context.Context, request Rele
 	if err != nil {
 		return empty, err
 	}
-	generations, err := vr.proofs.CleanupGenerations(ctx, tx, source, quota.Holder{
+	generations, err := vr.proofs.CleanupGenerations(ctx, tx, source, CostHolder{
 		Kind: "active_use",
 		ID:   "sandbox:" + record.ID,
 	})
@@ -135,7 +135,7 @@ func (vr *VMReclamation) AdmitReleaseForParent(ctx context.Context, request Rele
 	if err = CheckGenerationCounts(ctx, tx, source, generations); err != nil {
 		return empty, err
 	}
-	if instances != int64(len(generations)) || versions != int64(len(generations)) || warm != 0 || holders != 1+int64(len(captures)) {
+	if instances != int64(len(generations)) || versions != int64(len(generations)) || warm != 0 || owners != 1 {
 		return empty, fmt.Errorf("%w: cold release has additional or missing resource responsibilities", errs.ErrManualRecovery)
 	}
 	accepted := operation.State{
@@ -222,50 +222,14 @@ func (vr *VMReclamation) AdmitReleaseForParent(ctx context.Context, request Rele
 	})); err != nil {
 		return empty, err
 	}
-	charges := []struct {
-		kind string
-		key  string
-	}{
-		{input.SlotBudget.Kind, record.ID},
-	}
-	for _, generation := range generations {
-		charges = append(charges, struct {
-			kind string
-			key  string
-		}{"vm_disk", generation.Input.DiskKey})
-	}
-	for _, charge := range charges {
-		if err = quota.TransferCostReference(ctx, tx, quota.CostReference{
-			TenantID:   record.TenantID,
-			Kind:       charge.kind,
-			Key:        charge.key,
-			HolderKind: "active_use",
-			HolderID:   "sandbox:" + record.ID,
-		}, "cleanup", accepted.ID+":resource"); err != nil {
-			return empty, err
-		}
-	}
-	if err = quota.TransferResourceReference(ctx, tx, quota.ResourceReference{
-		Kind:       "vm",
-		ID:         record.VMID,
-		HolderKind: "sandbox",
-		HolderID:   record.ID,
-	}, "cleanup", accepted.ID+":resource"); err != nil {
-		return empty, err
-	}
+	// The release step's own cleanup registration, the sandbox tombstone and the
+	// VM claim above are the handoff: the slot and every generation disk are held
+	// by this step from here on, so no separate cost reference is transferred.
 	for _, capture := range captures {
 		if err = store.RequireOne(dbgen.New(tx).TransferPendingCleanup(ctx, dbgen.TransferPendingCleanupParams{
 			ID:          "capture:" + capture.OperationID,
 			OperationID: capture.OperationID,
 		})); err != nil {
-			return empty, err
-		}
-		if err = quota.RemoveResourceReference(ctx, tx, quota.ResourceReference{
-			Kind:       "vm",
-			ID:         record.VMID,
-			HolderKind: "capture",
-			HolderID:   capture.OperationID,
-		}); err != nil {
 			return empty, err
 		}
 	}
@@ -400,7 +364,7 @@ func (vr *VMReclamation) releaseProof(tx *sql.Tx, step ResourceStep) (VMRecord, 
 	if err = CheckTransferredCaptures(vr.ctx, tx, step); err != nil {
 		return currentMachine, err
 	}
-	generations, err := vr.proofs.CleanupGenerations(vr.ctx, tx, source, quota.Holder{
+	generations, err := vr.proofs.CleanupGenerations(vr.ctx, tx, source, CostHolder{
 		Kind: "cleanup",
 		ID:   step.OperationID + ":resource",
 	})
@@ -418,8 +382,7 @@ func (vr *VMReclamation) releaseProof(tx *sql.Tx, step ResourceStep) (VMRecord, 
 			expectedBacking++
 		}
 	}
-	if count, err := quota.CountMatchingReservation(vr.ctx, tx, quota.Reservation{
-		Owner:     "vm:" + step.Candidate,
+	if count, err := CountVMHostCharge(vr.ctx, tx, step.Candidate, quota.HostBound{
 		Bytes:     vmBytes,
 		MemoryMiB: shape.MemoryMiB + 128,
 		CPUs:      int64(shape.VCPUs),
@@ -434,23 +397,10 @@ func (vr *VMReclamation) releaseProof(tx *sql.Tx, step ResourceStep) (VMRecord, 
 			})
 		},
 		func() (int64, error) {
-			return quota.CountResourceHolders(vr.ctx, tx, "vm", step.Candidate)
+			return CountVMOwnerHolders(vr.ctx, tx, step.Candidate)
 		},
 		func() (int64, error) {
-			return quota.CountResourceReference(vr.ctx, tx, quota.ResourceReference{
-				Kind:       "vm",
-				ID:         step.Candidate,
-				HolderKind: "cleanup",
-				HolderID:   step.OperationID + ":resource",
-			})
-		},
-		func() (int64, error) {
-			return quota.CountResourceReference(vr.ctx, tx, quota.ResourceReference{
-				Kind:       "image",
-				ID:         step.Input.Resource.Config.Image,
-				HolderKind: "vm",
-				HolderID:   step.Candidate,
-			})
+			return CountVMImageHolder(vr.ctx, tx, step.Candidate, step.Input.Resource.Config.Image)
 		},
 		func() (int64, error) {
 			return quota.CountMatchingCost(vr.ctx, tx, quota.Cost{
@@ -475,24 +425,28 @@ func (vr *VMReclamation) releaseProof(tx *sql.Tx, step ResourceStep) (VMRecord, 
 			})
 		},
 	}
-	for _, charge := range []struct {
-		kind string
-		key  string
-	}{
-		{"vm_disk", step.Input.DiskKey},
-		{step.Input.SlotBudget.Kind, record.ID},
+	for _, charge := range []quota.CostIdentity{
+		{
+			TenantID:        tenant,
+			Kind:            "vm_disk",
+			Key:             step.Input.DiskKey,
+			SourceOperation: step.Input.SourceOperation,
+		},
+		{
+			TenantID:        tenant,
+			Kind:            step.Input.SlotBudget.Kind,
+			Key:             record.ID,
+			SourceOperation: step.Input.SlotOperation,
+		},
 	} {
 		checks = append(checks,
 			func() (int64, error) {
-				return quota.CountTenantCostHolders(vr.ctx, tx, tenant, charge.kind, charge.key)
+				return CountCostHolders(vr.ctx, tx, charge)
 			},
 			func() (int64, error) {
-				return quota.CountCostReference(vr.ctx, tx, quota.CostReference{
-					TenantID:   tenant,
-					Kind:       charge.kind,
-					Key:        charge.key,
-					HolderKind: "cleanup",
-					HolderID:   step.OperationID + ":resource",
+				return CountCostHolder(vr.ctx, tx, charge, CostHolder{
+					Kind: "cleanup",
+					ID:   step.OperationID + ":resource",
 				})
 			},
 		)

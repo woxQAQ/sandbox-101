@@ -20,13 +20,6 @@ func TestRetiredCostKeyCanBeChargedAgain(t *testing.T) {
 		},
 		StorageMiB: 32,
 	}
-	ref := quota.CostReference{
-		TenantID:   cost.TenantID,
-		Kind:       cost.Kind,
-		Key:        cost.Key,
-		HolderKind: "active_use",
-		HolderID:   "reader",
-	}
 	for _, id := range []string{
 		"first",
 		"second",
@@ -51,18 +44,14 @@ func TestRetiredCostKeyCanBeChargedAgain(t *testing.T) {
 		if err := quota.AddCost(ctx, db, cost); err != nil {
 			t.Fatal(err)
 		}
-		if err := quota.AddCostReference(ctx, db, ref); err != nil {
-			t.Fatal(err)
-		}
-		if err := quota.RetireMatchingCost(ctx, db, cost); err == nil {
-			t.Fatal("retired a cost with an active holder")
+		// A retired key must not be charged a third time before its successor
+		// is retired in turn: the current row is unique per identity.
+		if err := quota.AddCost(ctx, db, cost); err == nil {
+			t.Fatal("charged the same current cost twice")
 		}
 		usage, err := quota.TenantUsage(ctx, db, cost.TenantID)
 		if err != nil || usage.StorageMiB != cost.StorageMiB {
 			t.Fatalf("charged usage for %s: %+v, %v", id, usage, err)
-		}
-		if err := quota.RemoveCostReference(ctx, db, ref); err != nil {
-			t.Fatal(err)
 		}
 		if err := quota.RetireMatchingCost(ctx, db, cost); err != nil {
 			t.Fatal(err)
@@ -70,14 +59,12 @@ func TestRetiredCostKeyCanBeChargedAgain(t *testing.T) {
 		if err := quota.RetireMatchingCost(ctx, db, cost); err == nil {
 			t.Fatal("retired the same charge twice")
 		}
-		if err := quota.AddCostReference(ctx, db, ref); err == nil {
-			t.Fatal("attached a holder to a retired charge")
+		if usage, err = quota.TenantUsage(ctx, db, cost.TenantID); err != nil || usage.StorageMiB != 0 {
+			t.Fatalf("retirement left usage for %s: %+v, %v", id, usage, err)
 		}
 	}
-	var charges, holders int
-	if err := db.QueryRowContext(ctx, `SELECT
-		(SELECT count(DISTINCT source_operation_id) FROM quota_resources WHERE resource_key=? AND deleted_at IS NOT NULL),
-		(SELECT count(*) FROM quota_refs WHERE resource_key=? AND deleted_at IS NOT NULL)`, cost.Key, ref.Key).Scan(&charges, &holders); err != nil || charges != 2 || holders != 2 {
-		t.Fatalf("retained charge history: charges=%d holders=%d err=%v", charges, holders, err)
+	var charges int
+	if err := db.QueryRowContext(ctx, `SELECT count(DISTINCT source_operation_id) FROM quota_resources WHERE resource_key=? AND deleted_at IS NOT NULL`, cost.Key).Scan(&charges); err != nil || charges != 2 {
+		t.Fatalf("retained charge history: charges=%d err=%v", charges, err)
 	}
 }

@@ -168,23 +168,13 @@ func (c *Client) DeleteCheckpoint(ctx context.Context, id, key string) (types.Re
 	})
 }
 
-func (c *Client) PutTemplate(ctx context.Context, key string, template types.Template, build bool) (types.Result, error) {
-	command := types.Command{
-		Template: &template,
-	}
-	if build {
-		command.Action = "template_build"
-		return call[types.Result](ctx, c, controlRequest{
-			Method: "POST",
-			Path:   "/v1/templates/" + url.PathEscape(template.ID) + "/build",
-			Key:    key,
-			Body:   command,
-		})
-	}
-	command.Action = "template_put"
+// Build admits a golden-snapshot build from an image digest and shape. The
+// completed operation delivers the published snapshot as its checkpoint.
+func (c *Client) Build(ctx context.Context, key string, command types.Command) (types.Result, error) {
+	command.Action = "build"
 	return call[types.Result](ctx, c, controlRequest{
 		Method: "POST",
-		Path:   "/v1/templates",
+		Path:   "/v1/builds",
 		Key:    key,
 		Body:   command,
 	})
@@ -198,10 +188,14 @@ func (c *Client) PutTenant(ctx context.Context, tenant types.Tenant) (types.Tena
 	})
 }
 
-func (c *Client) Templates(ctx context.Context) ([]types.Template, error) {
-	return call[[]types.Template](ctx, c, controlRequest{
-		Method: "GET",
-		Path:   "/v1/templates",
+// CreateCredentials freezes one immutable host-only credential version. Claim
+// and configure requests reference the returned version instead of carrying
+// secret values.
+func (c *Client) CreateCredentials(ctx context.Context, credentials types.CredentialsRequest) (types.CredentialsVersion, error) {
+	return call[types.CredentialsVersion](ctx, c, controlRequest{
+		Method: "POST",
+		Path:   "/v1/credentials",
+		Body:   credentials,
 	})
 }
 

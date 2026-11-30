@@ -231,8 +231,7 @@ func (proofs SnapshotProofs) RestoreRelations(ctx context.Context, tx *sql.Tx, s
 	if err != nil || count != 1 {
 		return fmt.Errorf("restore dependency responsibility changed: %v", err)
 	}
-	count, err = quota.CountMatchingReservation(ctx, tx, quota.Reservation{
-		Owner: "restore:" + step.OperationID,
+	count, err = quota.CountStepHostCharge(ctx, tx, step.OperationID, step.Key, quota.HostBound{
 		Bytes: (shape.MemoryMiB + shape.DiskMiB + 64) << 20,
 	})
 	if err != nil || count != 1 {
@@ -242,29 +241,16 @@ func (proofs SnapshotProofs) RestoreRelations(ctx context.Context, tx *sql.Tx, s
 	var expectedStep int64 = 1
 	if step.State.BackingReady {
 		expectedStep = 0
-		count, err = dbgen.New(tx).CountStepLease(ctx, dbgen.CountStepLeaseParams{
-			OperationID: step.OperationID,
-			StepKey:     step.Key,
-		})
-
-		if err != nil || count != 0 {
-			return fmt.Errorf("restore dependency responsibility changed: %v", err)
-		}
 		count, err = dbgen.New(tx).CountMatchingBacking(ctx, dbgen.CountMatchingBackingParams{
-			Path:       path,
-			VmID:       step.Candidate,
-			FileDigest: source.Snapshot.Manifest.Files["ch/memory-ranges"],
+			MemoryPath:   path,
+			VmID:         step.Candidate,
+			MemoryDigest: source.Snapshot.Manifest.Files["ch/memory-ranges"],
 		})
 
 		if err != nil || count != 1 {
 			return fmt.Errorf("restore dependency responsibility changed: %v", err)
 		}
-		count, err = quota.CountResourceReference(ctx, tx, quota.ResourceReference{
-			Kind:       "snapshot",
-			ID:         source.Snapshot.ID,
-			HolderKind: "backing",
-			HolderID:   step.Input.BackingHolder,
-		})
+		count, err = CountSnapshotBackingHolder(ctx, tx, source.Snapshot.ID, step.OperationID)
 		if err != nil || count != 1 {
 			return fmt.Errorf("restore dependency responsibility changed: %v", err)
 		}
@@ -284,33 +270,33 @@ func (proofs SnapshotProofs) RestoreRelations(ctx context.Context, tx *sql.Tx, s
 			return fmt.Errorf("restore dependency responsibility changed: %v", err)
 		}
 	}
-	count, err = quota.CountResourceReference(ctx, tx, quota.ResourceReference{
-		Kind:       "snapshot",
-		ID:         source.Snapshot.ID,
-		HolderKind: "step",
-		HolderID:   step.OperationID + ":resource",
+	// One source lease per reading step; the backing transfer replaced this
+	// generation's own lease with its durable memory backing.
+	own, err := dbgen.New(tx).CountStepLease(ctx, dbgen.CountStepLeaseParams{
+		OperationID: step.OperationID,
+		StepKey:     step.Key,
 	})
-	if err != nil || count != expectedStep {
+	if err != nil || own != expectedStep {
 		return fmt.Errorf("restore dependency responsibility changed: %v", err)
 	}
+	cost := quota.CostIdentity{
+		TenantID:        step.Input.TenantID,
+		Kind:            "snapshot",
+		Key:             source.Snapshot.ID,
+		SourceOperation: source.CaptureOperation,
+	}
 	if step.State.BackingReady {
-		count, err = quota.CountCostReference(ctx, tx, quota.CostReference{
-			TenantID:   step.Input.TenantID,
-			Kind:       "snapshot",
-			Key:        source.Snapshot.ID,
-			HolderKind: "active_use",
-			HolderID:   "backing:" + step.Input.BackingHolder,
+		count, err = CountCostHolder(ctx, tx, cost, CostHolder{
+			Kind: "active_use",
+			ID:   "backing:" + step.Input.BackingHolder,
 		})
 		if err != nil || count != 1 {
 			return fmt.Errorf("restore dependency responsibility changed: %v", err)
 		}
 	}
-	count, err = quota.CountCostReference(ctx, tx, quota.CostReference{
-		TenantID:   step.Input.TenantID,
-		Kind:       "snapshot",
-		Key:        source.Snapshot.ID,
-		HolderKind: "engine_dependency",
-		HolderID:   step.OperationID + ":resource",
+	count, err = CountCostHolder(ctx, tx, cost, CostHolder{
+		Kind: "engine_dependency",
+		ID:   step.OperationID + ":resource",
 	})
 	if err != nil || count != expectedStep {
 		return fmt.Errorf("restore dependency responsibility changed: %v", err)
@@ -368,37 +354,17 @@ func (p *Provisioning) transferRestore(step *ResourceStep) error {
 	next.Phase = "restore_resources_ready"
 
 	if err = store.RequireOne(dbgen.New(tx).InsertBacking(p.ctx, dbgen.InsertBackingParams{
-		Path:       filepath.Join(step.Input.Resource.RestoreDir, "memory-ranges"),
-		VmID:       step.Candidate,
-		FileDigest: source.Manifest.Files["ch/memory-ranges"],
+		Path:             filepath.Join(step.Input.Resource.RestoreDir, "memory-ranges"),
+		FileDigest:       source.Manifest.Files["ch/memory-ranges"],
+		SourceSnapshotID: source.ID,
+		VmID:             step.Candidate,
+		OperationID:      step.OperationID,
 	})); err != nil {
 		return err
 	}
-	if err = quota.AddResourceReference(p.ctx, tx, quota.ResourceReference{
-		Kind:       "snapshot",
-		ID:         source.ID,
-		HolderKind: "backing",
-		HolderID:   step.Input.BackingHolder,
-	}); err != nil {
-		return err
-	}
-	if err = quota.RemoveResourceReference(p.ctx, tx, quota.ResourceReference{
-		Kind:       "snapshot",
-		ID:         source.ID,
-		HolderKind: "step",
-		HolderID:   step.OperationID + ":resource",
-	}); err != nil {
-		return err
-	}
-	if err = quota.TransferCostReference(p.ctx, tx, quota.CostReference{
-		TenantID:   step.Input.TenantID,
-		Kind:       "snapshot",
-		Key:        source.ID,
-		HolderKind: "engine_dependency",
-		HolderID:   step.OperationID + ":resource",
-	}, "active_use", "backing:"+step.Input.BackingHolder); err != nil {
-		return err
-	}
+	// The backing row written above is the long-lived dependency; deleting this
+	// step's source lease below ends the reading dependency in the same
+	// transaction.
 	if err = store.RequireOne(dbgen.New(tx).DeleteSourceLease(p.ctx, dbgen.DeleteSourceLeaseParams{
 		SnapshotID:  source.ID,
 		OperationID: step.OperationID,

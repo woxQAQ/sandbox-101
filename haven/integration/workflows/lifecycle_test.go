@@ -101,8 +101,8 @@ func TestHavenReleasePausedAndFailedCandidates(t *testing.T) {
 				runtime.Mu.Unlock()
 			}
 			claim, err := service.Sandboxes.AdmitClaim(ctx, principal, "claim", operation.Intent{
-				Action:     "claim",
-				TemplateID: "cold",
+				Action: "claim",
+				Image:  testfixture.ColdImage, Shape: testfixture.ColdShape,
 				Policy: egress.Policy{
 					Mode: "none",
 				},
@@ -292,7 +292,7 @@ func TestHavenForkUsesCheckpointOwner(t *testing.T) {
 		result.Sandboxes[0].ID,
 	} {
 		sandbox, err := service.Dataplane.AdmitData(ctx, principal, branch)
-		if err != nil || sandbox.State != "running" || sandbox.ID == claim.Result.SandboxID || sandbox.TenantID != "tenant" || sandbox.TemplateID != "cold" {
+		if err != nil || sandbox.State != "running" || sandbox.ID == claim.Result.SandboxID || sandbox.TenantID != "tenant" || sandbox.Image != testfixture.ColdImage {
 			t.Fatal(sandbox, err)
 		}
 	}
@@ -309,10 +309,12 @@ func TestHavenForkUsesCheckpointOwner(t *testing.T) {
 	}
 	// Neither missing settings nor missing restore evidence may reveal a foreign source.
 	db := service.State.Database()
-	if _, err = db.Exec(`DELETE FROM sandbox_settings WHERE sandbox_id=?`, claim.Result.SandboxID); err != nil {
+	if _, err = db.Exec(`UPDATE sandboxes SET settings=NULL,settings_generation=NULL WHERE id=?`, claim.Result.SandboxID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = db.Exec(`UPDATE checkpoint_bindings SET snapshot_id='missing' WHERE id=?`, checkpoint.Result.CheckpointID); err != nil {
+	// The checkpoint identity is the snapshot identity; break its restore
+	// evidence so a foreign lookup must still stop at ownership.
+	if _, err = db.Exec(`UPDATE snapshots SET directory='missing' WHERE id=?`, checkpoint.Result.CheckpointID); err != nil {
 		t.Fatal(err)
 	}
 	for _, source := range []operation.Intent{

@@ -3,6 +3,7 @@ package api_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -14,9 +15,13 @@ import (
 	"github.com/woxQAQ/haven/authorization"
 	"github.com/woxQAQ/haven/internal/application"
 	"github.com/woxQAQ/haven/internal/testapp"
+	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/types"
 )
+
+// claimShape is the fixture capacity that matches testfixture.ColdImage.
+const claimShape = `"shape":{"vcpus":1,"memory_mib":128,"disk_mib":64}`
 
 func TestClaimResponsePreference(t *testing.T) {
 	app, _, _, _ := testapp.SandboxFixture(t)
@@ -56,7 +61,7 @@ func TestClaimResponsePreference(t *testing.T) {
 		}, http.StatusOK},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			req := httptest.NewRequest(http.MethodPost, "/v1/sandboxes", strings.NewReader(`{"template_id":"cold","ttl_seconds":60}`))
+			req := httptest.NewRequest(http.MethodPost, "/v1/sandboxes", strings.NewReader(fmt.Sprintf(`{"image":%q,`+claimShape+`,"ttl_seconds":60}`, testfixture.ColdImage)))
 			req.Header.Set("Authorization", "Bearer fixture-root-token")
 			req.Header.Set("X-Tenant-ID", "tenant")
 			req.Header.Set("Idempotency-Key", "preference-claim")
@@ -79,13 +84,25 @@ func TestClaimReplayDuringDrain(t *testing.T) {
 		TenantID: "tenant",
 	}
 	hostOnly := false
+	version, err := app.State.Credentials().WriteSecretVersion("tenant", map[string]string{
+		"TOKEN": "fixture-value",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	replacement, err := app.State.Credentials().WriteSecretVersion("tenant", map[string]string{
+		"TOKEN": "changed",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	accepted, err := app.Sandboxes.AdmitClaim(t.Context(), principal, "original", operation.Intent{
 		Action:     "claim",
-		TemplateID: "cold",
+		Image:      testfixture.ColdImage,
+		Shape:      testfixture.ColdShape,
 		TTLSeconds: 60,
 		Env: map[string]types.EnvVar{
 			"TOKEN": {
-				Value: "fixture-value",
 				Guest: &hostOnly,
 				Inject: &types.Injection{
 					Hosts: []string{
@@ -95,6 +112,7 @@ func TestClaimReplayDuringDrain(t *testing.T) {
 				},
 			},
 		},
+		CredentialsVersion: version,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -108,12 +126,12 @@ func TestClaimReplayDuringDrain(t *testing.T) {
 		OperationMonitor: app.OperationMonitor,
 		OperationViews:   app.OperationViews,
 	})
-	const body = `{"template_id":"cold","ttl_seconds":60,"env":{"TOKEN":{"guest":false,"value":"fixture-value","inject":{"hosts":["example.test"],"header":"Authorization"}}}}`
+	body := fmt.Sprintf(`{"image":%q,`+claimShape+`,"ttl_seconds":60,"credentials_version":%q,"env":{"TOKEN":{"guest":false,"inject":{"hosts":["example.test"],"header":"Authorization"}}}}`, testfixture.ColdImage, version)
 	var result types.Result
 	if err := json.Unmarshal(postClaim(t, handler, "original", body, http.StatusOK), &result); err != nil || result.OperationID != accepted.ID {
 		t.Fatalf("replay returned operation %q, want %q: %v", result.OperationID, accepted.ID, err)
 	}
-	postClaim(t, handler, "original", strings.Replace(body, "fixture-value", "changed", 1), http.StatusConflict)
+	postClaim(t, handler, "original", fmt.Sprintf(`{"image":%q,`+claimShape+`,"ttl_seconds":60,"credentials_version":%q,"env":{"TOKEN":{"guest":false,"inject":{"hosts":["example.test"],"header":"Authorization"}}}}`, testfixture.ColdImage, replacement), http.StatusConflict)
 	postClaim(t, handler, "new-key", body, http.StatusTooManyRequests)
 }
 
@@ -127,7 +145,7 @@ func TestClaimReplayAfterTTLLimitChange(t *testing.T) {
 			OperationViews:   app.OperationViews,
 		})
 	}
-	const body = `{"template_id":"cold","ttl_seconds":600}`
+	body := fmt.Sprintf(`{"image":%q,`+claimShape+`,"ttl_seconds":600}`, testfixture.ColdImage)
 	var original, replay types.Result
 	if err := json.Unmarshal(postClaim(t, handler(app), "original", body, http.StatusOK), &original); err != nil || original.OperationID == "" {
 		t.Fatal("missing original claim result", err)

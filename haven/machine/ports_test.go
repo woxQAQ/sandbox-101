@@ -43,10 +43,9 @@ func TestMissingCapabilityPortsRetainIntentAndResponsibility(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err = quota.Reserve(ctx, state.Database(), quota.Reservation{
-		Owner: "snapshot:retained",
-		Bytes: 4096,
-	}); err != nil {
+	// A live publication row owns its capture peak; the missing ports below must
+	// leave that exact charge untouched.
+	if _, err = state.Database().ExecContext(ctx, "INSERT INTO snapshots(id,source_vm_id,tenant_id,capture_operation_id,source_instance,directory,published,deleting,host_bytes) VALUES('retained','vm-retained','tenant','retained','run-retained','/retained',0,0,4096)"); err != nil {
 		t.Fatal(err)
 	}
 	var changesBefore int64
@@ -136,7 +135,7 @@ func TestMissingCapabilityPortsRetainIntentAndResponsibility(t *testing.T) {
 	if err = state.Database().QueryRowContext(ctx, "SELECT status FROM operations WHERE id='retained'").Scan(&status); err != nil || status != "pending" {
 		t.Fatal(status, err)
 	}
-	capacity, err := quota.ReservedCapacity(ctx, state.Database())
+	capacity, err := quota.HostUsage(ctx, state.Database())
 	if err != nil || capacity.Bytes != 4096 {
 		t.Fatal("missing port retired responsibility", capacity, err)
 	}

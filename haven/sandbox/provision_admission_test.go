@@ -7,13 +7,14 @@ import (
 	"github.com/woxQAQ/haven/egress"
 	"github.com/woxQAQ/haven/internal/errs"
 	"github.com/woxQAQ/haven/internal/testapp"
+	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
 	"github.com/woxQAQ/haven/machine"
 	"github.com/woxQAQ/haven/sandbox"
 	"github.com/woxQAQ/haven/supply"
 )
 
-func TestClaimReplayRequiresRecordedCommandMAC(t *testing.T) {
+func TestClaimReplayRequiresFrozenCallerIdentity(t *testing.T) {
 	testutil.ParallelLifecycle(t)
 	service, runtime := testapp.ColdService(t, func(point string) error {
 		if point == "admission_committed" {
@@ -23,9 +24,10 @@ func TestClaimReplayRequiresRecordedCommandMAC(t *testing.T) {
 	})
 	ctx := t.Context()
 	request := machine.FreshRequest{
-		TenantID:   "tenant",
-		TemplateID: "cold",
-		Key:        "bare-provision",
+		TenantID: "tenant",
+		Image:    testfixture.ColdImage,
+		Shape:    testfixture.ColdShape,
+		Key:      "bare-provision",
 	}
 	bare, err := service.Provisioning.AdmitCold(ctx, request)
 	if !errors.Is(err, errs.ErrInterrupted) || bare.ID == "" {
@@ -40,7 +42,7 @@ func TestClaimReplayRequiresRecordedCommandMAC(t *testing.T) {
 			OperationRequest: machine.NewProvisionOperationRequest(request, nil),
 		},
 		Claim: &sandbox.ClaimAdmission{
-			MAC: "fixture-claim-mac",
+			CallerRole: "root",
 			PreparedCommand: sandbox.PreparedCommand{
 				Secrets: map[string]egress.Secret{
 					"TOKEN": {
@@ -51,7 +53,7 @@ func TestClaimReplayRequiresRecordedCommandMAC(t *testing.T) {
 		},
 	})
 	if err == nil || replayed.ID != "" || len(service.Ephemeral.OperationSecrets(bare.ID)) != 0 {
-		t.Fatalf("claim replay accepted credentials without a command MAC: id=%q, err=%v", replayed.ID, err)
+		t.Fatalf("claim replay accepted credentials with a changed caller identity: id=%q, err=%v", replayed.ID, err)
 	}
 	replayed, err = service.Provisioning.AdmitCold(ctx, request)
 	if err != nil || replayed.ID != bare.ID {

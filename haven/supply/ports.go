@@ -23,13 +23,13 @@ type ProvisionRequest struct {
 	TenantID         string
 	Key              string
 	OperationRequest operation.Request
-	Template         TemplateRecord
+	Spec             ProvisionSpec
 	Image            host.ImageManifest
 	Restore          *machine.SnapshotSource
 }
 
 // BareProvisioner retains the shared admission transaction and VM guard domain.
-// Supply owns its template parent; the resource coordinator owns child execution.
+// Supply owns its frozen spec; the resource coordinator owns child execution.
 type BareProvisioner interface {
 	// AdmitBare admits the provision request for the parent's supply target.
 	AdmitBare(ctx context.Context, request ProvisionRequest, target BareTarget) (operation.State, error)

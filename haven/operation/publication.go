@@ -110,9 +110,9 @@ func ValidateDelivery(view types.Operation) error {
 		if view.Result.Checkpoint == nil {
 			return fmt.Errorf("%w: missing checkpoint delivery for %s", errs.ErrManualRecovery, view.ID)
 		}
-	case "template_put", "template_build", "refill":
-		if view.Result.Template == nil {
-			return fmt.Errorf("%w: missing template delivery for %s", errs.ErrManualRecovery, view.ID)
+	case "build":
+		if view.Result.Checkpoint == nil {
+			return fmt.Errorf("%w: missing build delivery for %s", errs.ErrManualRecovery, view.ID)
 		}
 	}
 	return nil
@@ -163,9 +163,6 @@ func LoadTerminalViewInTx(ctx context.Context, tx *sql.Tx, id string) (types.Ope
 	}
 	if c := view.Result.Checkpoint; c != nil && c.ID != result.CheckpointID {
 		return view, fmt.Errorf("frozen checkpoint identity changed")
-	}
-	if t := view.Result.Template; t != nil && t.ID != result.TemplateID {
-		return view, fmt.Errorf("frozen template identity changed")
 	}
 	return view, nil
 }

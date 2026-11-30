@@ -11,7 +11,7 @@ import (
 )
 
 const completePendingCleanupKind = `-- name: CompletePendingCleanupKind :execrows
-UPDATE cleanup_intents SET status='done' WHERE id=? AND operation_id=? AND resource_kind=? AND status='pending'
+UPDATE operation_steps SET cleanup_status='done' WHERE cleanup_id=?1 AND operation_id=?2 AND cleanup_resource_kind=?3 AND cleanup_status='pending'
 `
 
 type CompletePendingCleanupKindParams struct {
@@ -39,8 +39,36 @@ func (q *Queries) CountLiveResourceLinks(ctx context.Context, operationID string
 	return count, err
 }
 
+const countPendingCleanupIntent = `-- name: CountPendingCleanupIntent :one
+SELECT COUNT(*) FROM operation_steps WHERE cleanup_resource_kind=?1 AND cleanup_resource_id=?2 AND cleanup_status='pending'
+`
+
+type CountPendingCleanupIntentParams struct {
+	ResourceKind string
+	ResourceID   string
+}
+
+func (q *Queries) CountPendingCleanupIntent(ctx context.Context, arg CountPendingCleanupIntentParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countPendingCleanupIntent, arg.ResourceKind, arg.ResourceID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const countWarmClaimAnchor = `-- name: CountWarmClaimAnchor :one
+SELECT COUNT(*) FROM operation_steps
+WHERE step_key='warm_claim' AND source_operation_id=?1 AND source_operation_id<>''
+`
+
+func (q *Queries) CountWarmClaimAnchor(ctx context.Context, refillOperationID string) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countWarmClaimAnchor, refillOperationID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const getStep = `-- name: GetStep :one
-SELECT operation_id,step_key,action,status,input_hash,input,candidate_resource_id,expected_instance,phase,completed_at,result_snapshot_id,step_error
+SELECT operation_id,step_key,action,status,input_hash,input,candidate_resource_id,expected_instance,phase,completed_at,result_snapshot_id,step_error,image_digest
 FROM operation_steps WHERE operation_id=? AND step_key=?
 `
 
@@ -62,6 +90,7 @@ type GetStepRow struct {
 	CompletedAt         string
 	ResultSnapshotID    string
 	StepError           string
+	ImageDigest         string
 }
 
 func (q *Queries) GetStep(ctx context.Context, arg GetStepParams) (GetStepRow, error) {
@@ -80,31 +109,33 @@ func (q *Queries) GetStep(ctx context.Context, arg GetStepParams) (GetStepRow, e
 		&i.CompletedAt,
 		&i.ResultSnapshotID,
 		&i.StepError,
+		&i.ImageDigest,
 	)
 	return i, err
 }
 
 const insertCleanupIntent = `-- name: InsertCleanupIntent :execrows
-INSERT INTO cleanup_intents(id,operation_id,resource_kind,resource_id,status,step_key,witness_hash) VALUES(?,?,?,?,'pending',?,?)
+UPDATE operation_steps SET cleanup_id=?1,cleanup_resource_kind=?2,cleanup_resource_id=?3,cleanup_status='pending',cleanup_witness_hash=?4
+WHERE operation_id=?5 AND step_key=?6 AND cleanup_id=''
 `
 
 type InsertCleanupIntentParams struct {
 	ID           string
-	OperationID  string
 	ResourceKind string
 	ResourceID   string
-	StepKey      string
 	WitnessHash  string
+	OperationID  string
+	StepKey      string
 }
 
 func (q *Queries) InsertCleanupIntent(ctx context.Context, arg InsertCleanupIntentParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, insertCleanupIntent,
 		arg.ID,
-		arg.OperationID,
 		arg.ResourceKind,
 		arg.ResourceID,
-		arg.StepKey,
 		arg.WitnessHash,
+		arg.OperationID,
+		arg.StepKey,
 	)
 	if err != nil {
 		return 0, err
@@ -113,7 +144,7 @@ func (q *Queries) InsertCleanupIntent(ctx context.Context, arg InsertCleanupInte
 }
 
 const insertSupply = `-- name: InsertSupply :execrows
-INSERT INTO operation_steps(operation_id,step_key,action,input_hash,input,candidate_resource_id,expected_instance,status,phase,completed_at,step_error) VALUES(?,'supply',?,?,?,?,'',?,?,?,?)
+INSERT INTO operation_steps(operation_id,step_key,action,input_hash,input,candidate_resource_id,expected_instance,status,phase,completed_at,step_error,image_digest) VALUES(?,'supply',?,?,?,?,'',?,?,?,?,?)
 `
 
 type InsertSupplyParams struct {
@@ -126,6 +157,7 @@ type InsertSupplyParams struct {
 	Phase               sql.NullString
 	CompletedAt         string
 	StepError           string
+	ImageDigest         string
 }
 
 func (q *Queries) InsertSupply(ctx context.Context, arg InsertSupplyParams) (int64, error) {
@@ -139,6 +171,7 @@ func (q *Queries) InsertSupply(ctx context.Context, arg InsertSupplyParams) (int
 		arg.Phase,
 		arg.CompletedAt,
 		arg.StepError,
+		arg.ImageDigest,
 	)
 	if err != nil {
 		return 0, err
@@ -180,8 +213,8 @@ func (q *Queries) ListRefillAttempts(ctx context.Context, candidateResourceID st
 }
 
 const transitionSupply = `-- name: TransitionSupply :execrows
-UPDATE operation_steps SET status=?1,phase=?2,completed_at=?3,result_snapshot_id=?4,step_error=?5
-WHERE operation_id=?6 AND step_key='supply' AND input_hash=?7 AND status=?8 AND status IN ('pending','running') AND phase=?9 AND completed_at=?10 AND result_snapshot_id=?11 AND step_error=?12
+UPDATE operation_steps SET status=CAST(?1 AS TEXT),phase=?2,completed_at=?3,result_snapshot_id=?4,step_error=?5
+WHERE operation_id=?6 AND step_key='supply' AND input_hash=?7 AND status=CAST(?8 AS TEXT) AND status IN ('pending','running') AND phase=?9 AND completed_at=?10 AND result_snapshot_id=?11 AND step_error=?12
 `
 
 type TransitionSupplyParams struct {

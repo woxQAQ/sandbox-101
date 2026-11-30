@@ -9,13 +9,15 @@ import (
 	"github.com/woxQAQ/haven/gc/internal/dbgen"
 	"github.com/woxQAQ/haven/machine"
 	"github.com/woxQAQ/haven/operation"
-	"github.com/woxQAQ/haven/quota"
 	"github.com/woxQAQ/haven/sandbox"
 	"github.com/woxQAQ/haven/supply"
 )
 
 func (c *Collector) internalSnapshot(ctx context.Context, source machine.SnapshotSource) (bool, bool, error) {
-	entries, err := dbgen.New(c.store.Database).ListCaptureLinks(ctx, source.CaptureOperation)
+	entries, err := dbgen.New(c.store.Database).ListCaptureLinks(ctx, sql.NullString{
+		String: source.CaptureOperation,
+		Valid:  true,
+	})
 	if err != nil {
 		return false, false, err
 	}
@@ -45,14 +47,16 @@ func (c *Collector) internalSnapshot(ctx context.Context, source machine.Snapsho
 	if err != nil {
 		return false, false, err
 	}
-	if supply.Input.Command.Action != "template_build" || supply.Input.Template.TenantID != source.Snapshot.TenantID {
+	if supply.Input.Command.Action != "build" || supply.Input.Spec.TenantID != source.Snapshot.TenantID {
 		return false, false, fmt.Errorf("snapshot supply publication scope changed")
 	}
 	return true, operation.IsTerminal(supply.Status) && status == "succeeded", nil
 }
 
 func (c *Collector) snapshotCandidate(ctx context.Context, record machine.SnapshotRecord) (bool, string, error) {
-	source, err := c.proofs.LoadForDelete(ctx, c.store.Database, record.TenantID, record.ID)
+	// Unpublished captures (sleep snapshots, unpublished checkpoints) delete
+	// through the same settled-proof path; referenceability is irrelevant here.
+	source, err := c.proofs.LoadCapturePublication(ctx, c.store.Database, record.TenantID, record.ID)
 	if err != nil {
 		return false, "", err
 	}
@@ -73,7 +77,7 @@ func (c *Collector) snapshotCandidate(ctx context.Context, record machine.Snapsh
 	if leases != 0 {
 		return false, "source lease retained", nil
 	}
-	references, err := quota.ActiveSnapshotReferences(ctx, c.store.Database, record.ID)
+	references, err := dbgen.New(c.store.Database).CountActiveSnapshotReferences(ctx, record.ID)
 	if err != nil {
 		return false, "", err
 	}

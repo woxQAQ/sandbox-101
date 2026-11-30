@@ -38,7 +38,7 @@ sequenceDiagram
 | VM 生命周期 | 物理推进、激活、捕获、停止、回收和完成核验按逻辑 VM 串行 |
 | sandbox 生命周期与配置 | 生命周期推进与就绪检查共用一组锁。配置、撤权、binding 和数据最终交付共用另一组锁 |
 | tenant 与 node 请求 | `operation.IdempotencyLocks` 按 `(ownerID, key)` 固定查询到接纳的范围，两类请求使用独立实例 |
-| template | 构建、补池与供给清理按模板串行 |
+| supply | 构建、补池与供给清理按冻结 pool 键串行 |
 | 镜像制品 | Images 发布、清理与 GC inventory 共用一个 mutex |
 | store 写入 | 节点内持久接纳、责任交接、tenant 写入及最终关闭共用一个短锁，长 syscall、RPC 和 hash/copy 在锁外执行 |
 | 服务接纳 | 连接登记、drain 与关闭时的连接快照共用一个短锁 |

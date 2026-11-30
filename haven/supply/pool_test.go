@@ -19,7 +19,7 @@ func TestStaleReservationCannotSelectReadySlot(t *testing.T) {
 	}
 	refill, err := service.CommandAdmission.Execute(ctx, principal, "refill", operation.Intent{
 		Action:     "refill",
-		TemplateID: "golden",
+		SnapshotID: testapp.WarmSnapshot(t, service),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -35,14 +35,14 @@ func TestStaleReservationCannotSelectReadySlot(t *testing.T) {
 	}
 	reservation.Instance = "previous-instance"
 	if err := supply.SelectWarm(ctx, tx, refill.ID, reservation); err == nil {
-		t.Fatal("selected the ready slot with a stale instance")
+		t.Fatal("selected the ready member with a stale instance")
 	}
 	if err := tx.Rollback(); err != nil {
 		t.Fatal(err)
 	}
 	claimed, err := service.CommandAdmission.Execute(ctx, principal, "claim", operation.Intent{
 		Action:     "claim",
-		TemplateID: "golden",
+		SnapshotID: testapp.WarmSnapshot(t, service),
 	})
 	if err != nil || claimed.Result.VMID != refill.Result.VMID {
 		t.Fatalf("claim after stale selection returned VM %q, want %q: %v", claimed.Result.VMID, refill.Result.VMID, err)

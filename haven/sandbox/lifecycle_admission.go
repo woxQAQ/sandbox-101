@@ -10,17 +10,15 @@ import (
 	"github.com/woxQAQ/haven/internal/errs"
 	"github.com/woxQAQ/haven/machine"
 	"github.com/woxQAQ/haven/operation"
-	"github.com/woxQAQ/haven/sandbox/internal/dbgen"
-	"github.com/woxQAQ/haven/store"
 )
 
 type LifecycleAdmission struct {
-	Proofs machine.SnapshotProofs
-	Upper  machine.ResourceParent
-	Parent operation.State
-	Input  LifecycleInput
-	MAC    string
-	Role   string
+	Proofs     machine.SnapshotProofs
+	Upper      machine.ResourceParent
+	Parent     operation.State
+	Input      LifecycleInput
+	CallerRole string
+	Role       string
 }
 
 func (admission *LifecycleAdmission) LifecycleOperation() string {
@@ -124,17 +122,15 @@ func (admission *LifecycleAdmission) AdmitResource(ctx context.Context, tx *sql.
 		}
 		operations := operation.NewInTx(tx)
 		if err = operations.RecordAdmission(ctx, operation.Admission{
-			ID:        parent.ID,
-			ScopeKind: "tenant",
-			ScopeID:   input.RequestTenantID,
-			Key:       parent.Key,
-			Request:   frozen,
-			Status:    "pending",
-			Result:    parent.Result,
+			ID:         parent.ID,
+			ScopeKind:  "tenant",
+			ScopeID:    input.RequestTenantID,
+			Key:        parent.Key,
+			CallerRole: admission.CallerRole,
+			Request:    frozen,
+			Status:     "pending",
+			Result:     parent.Result,
 		}); err != nil {
-			return err
-		}
-		if err = operations.RecordCommandMAC(ctx, parent.ID, admission.MAC); err != nil {
 			return err
 		}
 		if err = operation.InsertPhaseStep(ctx, tx, operation.PhaseIntent{
@@ -149,10 +145,7 @@ func (admission *LifecycleAdmission) AdmitResource(ctx context.Context, tx *sql.
 		}); err != nil {
 			return err
 		}
-		if err = store.RequireOne(dbgen.New(tx).UpsertFence(ctx, dbgen.UpsertFenceParams{
-			SandboxID:   current.ID,
-			OperationID: parent.ID,
-		})); err != nil {
+		if err = upsertFence(ctx, tx, current.ID, parent.ID); err != nil {
 			return err
 		}
 		if input.Rollback != nil {

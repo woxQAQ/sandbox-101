@@ -43,7 +43,7 @@ func (p *Plane) ReconcileBindings() error {
 		if lookup == nil && (settings.Policy.Mode == "none" || (len(settings.Secrets) > 0 && settings.ActiveEpoch != p.epoch) || !time.Now().Before(settings.Deadline)) {
 			lookup = p.activations.RevokeEgressBinding(id)
 		}
-		rebind := lookup == nil && settings.ActiveEpoch != p.epoch && len(settings.Secrets) == 0 && time.Now().Before(settings.Deadline) && p.opts.Guest != nil
+		rebind := lookup == nil && settings.ActiveEpoch != p.epoch && (len(settings.Secrets) == 0 || settings.CredentialsVersion != "") && time.Now().Before(settings.Deadline) && p.opts.Guest != nil
 		unlock()
 		if rebind {
 			bindingCtx, cancel := context.WithTimeout(p.ctx, 10*time.Second)
@@ -67,6 +67,15 @@ func (p *Plane) waitRestartBinding(ctx context.Context, view types.Sandbox, sett
 			Value: value,
 		}
 	}
+	// Secret descriptors ride the frozen configuration; values resolve from
+	// the frozen credential version during re-activation.
+	for name, descriptor := range settings.Secrets {
+		guest := false
+		env[name] = types.EnvVar{
+			Guest:  &guest,
+			Inject: &descriptor,
+		}
+	}
 	accepted, err := p.sandboxes.AdmitConfigure(ctx, authorization.Principal{
 		TenantID: view.TenantID,
 	}, "rebind:"+p.epoch+":"+view.ID+":"+settings.Generation, operation.Intent{
@@ -75,6 +84,7 @@ func (p *Plane) waitRestartBinding(ctx context.Context, view types.Sandbox, sett
 		ObservedGeneration: settings.Generation,
 		Env:                env,
 		Policy:             settings.Policy,
+		CredentialsVersion: settings.CredentialsVersion,
 	})
 	if err != nil {
 		return accepted, err

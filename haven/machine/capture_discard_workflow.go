@@ -267,42 +267,8 @@ func (cd *CaptureDiscard) completeCaptureDiscard(step CaptureDiscardStep) error 
 	publication := source.Input.Snapshot
 	resource := source.Input.Source
 	operations := operation.NewInTx(tx)
-	if err = quota.RemoveCostReference(cd.ctx, tx, quota.CostReference{
-		TenantID:   publication.TenantID,
-		Kind:       "pending_storage",
-		Key:        source.OperationID + ":capture",
-		HolderKind: "cleanup",
-		HolderID:   step.OperationID + ":capture_discard",
-	}); err != nil {
-		return err
-	}
-	if err = quota.RetireCost(cd.ctx, tx, quota.CostIdentity{
-		TenantID:        publication.TenantID,
-		Kind:            "pending_storage",
-		Key:             source.OperationID + ":capture",
-		SourceOperation: source.OperationID,
-	}); err != nil {
-		return err
-	}
-	if err = quota.ReleaseReservation(cd.ctx, tx, "snapshot:"+publication.ID); err != nil {
-		return err
-	}
-	if err = quota.RemoveResourceReference(cd.ctx, tx, quota.ResourceReference{
-		Kind:       "vm",
-		ID:         resource.Candidate,
-		HolderKind: "capture",
-		HolderID:   source.OperationID,
-	}); err != nil {
-		return err
-	}
-	if err = quota.RemoveResourceReference(cd.ctx, tx, quota.ResourceReference{
-		Kind:       "image",
-		ID:         resource.Input.Resource.Config.Image,
-		HolderKind: "capture",
-		HolderID:   source.OperationID,
-	}); err != nil {
-		return err
-	}
+	// The retired snapshot row is the only record of its capture peak, so the
+	// guarded delete below retires that charge in the same write.
 	if err = store.RequireOne(dbgen.New(tx).DeleteSnapshot(cd.ctx, dbgen.DeleteSnapshotParams{
 		ID:                 publication.ID,
 		CaptureOperationID: publication.OperationID,
@@ -323,6 +289,22 @@ func (cd *CaptureDiscard) completeCaptureDiscard(step CaptureDiscardStep) error 
 		ID:          "capture_discard:" + step.OperationID,
 		OperationID: step.OperationID,
 	})); err != nil {
+		return err
+	}
+	// The staging budget retires last: the failed capture's own cleanup is
+	// transferred, this discard step's cleanup is done, and the snapshot catalog
+	// row is gone.
+	staging := quota.CostIdentity{
+		TenantID:        publication.TenantID,
+		Kind:            "pending_storage",
+		Key:             source.OperationID + ":capture",
+		SourceOperation: source.OperationID,
+	}
+	count, err := CountCostHolders(cd.ctx, tx, staging)
+	if err != nil || count != 0 {
+		return fmt.Errorf("capture discard cost custody changed: %v", err)
+	}
+	if err = quota.RetireCost(cd.ctx, tx, staging); err != nil {
 		return err
 	}
 	if err = store.RequireOne(dbgen.New(tx).ReleaseStoppedOwnership(cd.ctx, dbgen.ReleaseStoppedOwnershipParams{

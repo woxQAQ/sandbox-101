@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"reflect"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -13,49 +14,37 @@ import (
 	"github.com/woxQAQ/haven/egress"
 	"github.com/woxQAQ/haven/internal/errs"
 	"github.com/woxQAQ/haven/internal/testapp"
+	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
 	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/quota"
-	"github.com/woxQAQ/haven/sandbox"
 	"github.com/woxQAQ/haven/supply"
 )
 
-func TestWarmClaimRechecksRequestedTemplate(t *testing.T) {
+// A claim names exactly one source: a published snapshot fixes its own shape,
+// while a cold claim names an image and shape. Ownership and material checks
+// happen before any slot is reserved.
+func TestClaimSourceContract(t *testing.T) {
 	testutil.ParallelLifecycle(t)
 	service, _, _ := testapp.GoldenSupplyFixture(t, 0)
 	ctx := t.Context()
-	template, err := service.TemplateCatalog.Owned(ctx, "tenant", "golden")
-	if err != nil {
-		t.Fatal(err)
-	}
+	snapshotID := testapp.WarmSnapshot(t, service)
 	for _, tc := range []struct {
-		tenantID   string
-		templateID string
-		want       error
+		name    string
+		tenant  string
+		command operation.Intent
+		want    error
 	}{
-		{"other", "golden", errs.ErrNotFound},
-		{"tenant", "cold", errs.ErrConflict},
+		{"snapshot with explicit shape", "tenant", operation.Intent{Action: "claim", SnapshotID: snapshotID, Shape: testfixture.ColdShape}, errs.ErrInvalid},
+		{"no source", "tenant", operation.Intent{Action: "claim"}, errs.ErrInvalid},
+		{"both sources", "tenant", operation.Intent{Action: "claim", SnapshotID: snapshotID, Image: testfixture.ColdImage, Shape: testfixture.ColdShape}, errs.ErrInvalid},
+		{"foreign snapshot", "other", operation.Intent{Action: "claim", SnapshotID: snapshotID}, errs.ErrNotFound},
+		{"unknown image", "tenant", operation.Intent{Action: "claim", Image: "sha256:" + strings.Repeat("b", 64), Shape: testfixture.ColdShape}, errs.ErrNotFound},
 	} {
-		t.Run(tc.tenantID+"/"+tc.templateID, func(t *testing.T) {
-			prepared, err := service.AdmissionPolicy.PrepareCommand(operation.Intent{
-				Action:     "claim",
-				TemplateID: tc.templateID,
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			_, found, err := service.WarmClaims.TryAdmit(ctx, sandbox.WarmClaimRequest{
-				Principal: authorization.Principal{
-					TenantID: tc.tenantID,
-				},
-				Key: "claim",
-				Admission: sandbox.ClaimAdmission{
-					PreparedCommand: *prepared,
-				},
-				Template: template,
-			})
-			if found || !errors.Is(err, tc.want) {
-				t.Fatalf("admission with mismatched template returned found=%t, err=%v, want %v", found, err, tc.want)
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := service.Sandboxes.AdmitClaim(ctx, authorization.Principal{TenantID: tc.tenant}, tc.name, tc.command)
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("claim returned %v, want %v", err, tc.want)
 			}
 		})
 	}
@@ -70,7 +59,7 @@ func TestConcurrentClaimsConsumeReadySlotOnce(t *testing.T) {
 	}
 	refill, err := service.CommandAdmission.Execute(ctx, principal, "refill", operation.Intent{
 		Action:     "refill",
-		TemplateID: "golden",
+		SnapshotID: testapp.WarmSnapshot(t, service),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -89,7 +78,7 @@ func TestConcurrentClaimsConsumeReadySlotOnce(t *testing.T) {
 			<-start
 			claim, err := service.CommandAdmission.Execute(ctx, principal, key, operation.Intent{
 				Action:     "claim",
-				TemplateID: "golden",
+				SnapshotID: testapp.WarmSnapshot(t, service),
 			})
 			results <- outcome{
 				claim: claim,
@@ -115,7 +104,7 @@ func TestConcurrentClaimsConsumeReadySlotOnce(t *testing.T) {
 	}
 	var claims int
 	if err = service.State.Database().QueryRowContext(ctx, `SELECT COUNT(*) FROM operation_steps WHERE step_key='warm_claim' AND CAST(progress AS TEXT) LIKE '%"refill_operation_id":"'||?||'"%'`, refill.ID).Scan(&claims); err != nil || claims != 1 {
-		t.Fatalf("ready slot has %d claims: %v", claims, err)
+		t.Fatalf("ready member has %d claims: %v", claims, err)
 	}
 }
 
@@ -136,7 +125,7 @@ func TestWarmClaimRollsBackBeforeCommit(t *testing.T) {
 	}
 	refill, err := service.CommandAdmission.Execute(ctx, principal, "refill", operation.Intent{
 		Action:     "refill",
-		TemplateID: "golden",
+		SnapshotID: testapp.WarmSnapshot(t, service),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -153,7 +142,7 @@ func TestWarmClaimRollsBackBeforeCommit(t *testing.T) {
 	launches := runtime.Count("launch")
 	command := operation.Intent{
 		Action:     "claim",
-		TemplateID: "golden",
+		SnapshotID: testapp.WarmSnapshot(t, service),
 		Policy: egress.Policy{
 			Mode: "none",
 		},
@@ -168,14 +157,9 @@ func TestWarmClaimRollsBackBeforeCommit(t *testing.T) {
 	if id, err := operation.New(db).OperationIDByTenantKey(ctx, principal.TenantID, "claim"); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatalf("operation for failed claim = %q, want no row: %v", id, err)
 	}
-	warmRefs, err := quota.CountResourceReference(ctx, db, quota.ResourceReference{
-		Kind:       "vm",
-		ID:         refill.Result.VMID,
-		HolderKind: "warm",
-		HolderID:   refill.ID,
-	})
-	if err != nil || warmRefs != 1 {
-		t.Fatalf("refill %s holds %d warm references to VM %s, want 1: %v", refill.ID, warmRefs, refill.Result.VMID, err)
+	warmMembers, err := (supply.ResourceUsage{}).WarmMembers(ctx, db)
+	if err != nil || warmMembers != 1 {
+		t.Fatalf("failed claim left %d unclaimed warm members for refill %s, want 1: %v", warmMembers, refill.ID, err)
 	}
 	usageAfter, err := quota.TenantUsage(ctx, db, principal.TenantID)
 	if err != nil || usageAfter != usageBefore {

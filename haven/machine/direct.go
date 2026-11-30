@@ -138,7 +138,7 @@ func InstalledPolicyHash(policy *loom.NetworkPolicy) sql.NullString {
 
 func policyOwner(ctx context.Context, query store.DBTX, id string) (instance, operationID string, err error) {
 	row, err := dbgen.New(query).GetNetworkPolicy(ctx, id)
-	return row.Instance, row.OperationID, err
+	return row.Instance, row.OperationID.String, err
 }
 
 func LoadPolicyWitness(ctx context.Context, query store.DBTX, id string) (NetworkPolicyRecord, error) {
@@ -146,26 +146,32 @@ func LoadPolicyWitness(ctx context.Context, query store.DBTX, id string) (Networ
 	return NetworkPolicyRecord{
 		VMID:        id,
 		Instance:    row.Instance,
-		OperationID: row.OperationID,
+		OperationID: row.OperationID.String,
 		PolicyHash:  row.PolicyHash,
 	}, err
 }
 
 func RecordPolicyWitness(ctx context.Context, query store.DBTX, policy NetworkPolicyRecord) error {
 	return store.RequireOne(dbgen.New(query).UpsertNetworkPolicy(ctx, dbgen.UpsertNetworkPolicyParams{
-		VmID:        policy.VMID,
-		Instance:    policy.Instance,
-		OperationID: policy.OperationID,
-		PolicyHash:  policy.PolicyHash,
+		VmID:     policy.VMID,
+		Instance: policy.Instance,
+		OperationID: sql.NullString{
+			String: policy.OperationID,
+			Valid:  true,
+		},
+		PolicyHash: policy.PolicyHash,
 	}))
 }
 
 func deletePolicyWitness(ctx context.Context, query store.DBTX, policy NetworkPolicyRecord) error {
 	return store.RequireOne(dbgen.New(query).DeleteMatchingNetworkPolicy(ctx, dbgen.DeleteMatchingNetworkPolicyParams{
-		VmID:        policy.VMID,
-		Instance:    policy.Instance,
-		OperationID: policy.OperationID,
-		PolicyHash:  policy.PolicyHash,
+		VmID:     policy.VMID,
+		Instance: policy.Instance,
+		OperationID: sql.NullString{
+			String: policy.OperationID,
+			Valid:  true,
+		},
+		PolicyHash: policy.PolicyHash,
 	}))
 }
 

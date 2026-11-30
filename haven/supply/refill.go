@@ -5,12 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"reflect"
 	"time"
 
 	"github.com/woxQAQ/haven/authorization"
-	"github.com/woxQAQ/haven/image"
 	"github.com/woxQAQ/haven/internal/errs"
 	"github.com/woxQAQ/haven/machine"
 	"github.com/woxQAQ/haven/operation"
@@ -36,7 +34,7 @@ func (s *Supply) runRefill(step SupplyStep) error {
 		Kind:  "sandbox_slot",
 		Units: 0,
 	}) {
-		return fmt.Errorf("refill source differs from original pool reservation")
+		return fmt.Errorf("refill source differs from the original warm member")
 	}
 	return s.vmLifecycleLocks.With(source.Candidate, func() error {
 		return s.publishWarm(step, source, reservation)
@@ -76,7 +74,6 @@ func (s *Supply) publishWarm(step SupplyStep, source machine.ResourceStep, reser
 	if !reflect.DeepEqual(current, step) {
 		return fmt.Errorf("refill current intent changed")
 	}
-	queries := dbgen.New(tx)
 	original, state, err := LoadPoolReservation(s.ctx, tx, step.OperationID)
 	if err != nil {
 		return err
@@ -103,31 +100,8 @@ func (s *Supply) publishWarm(step SupplyStep, source machine.ResourceStep, reser
 	result.ResourceReady = true
 	completed := SupplyState{
 		Phase:      "complete",
-		SnapshotID: reservation.Template.SnapshotID,
+		SnapshotID: reservation.SnapshotID,
 		FinishedAt: time.Now().UTC(),
-	}
-	if err = quota.AddResourceReference(s.ctx, tx, quota.ResourceReference{
-		Kind:       "vm",
-		ID:         reservation.VMID,
-		HolderKind: "warm",
-		HolderID:   step.OperationID,
-	}); err != nil {
-		return err
-	}
-	if err = store.RequireOne(queries.MarkReady(s.ctx, dbgen.MarkReadyParams{
-		OperationID:     step.OperationID,
-		Instance:        reservation.Instance,
-		SourceInputHash: original.Source.InputHash,
-	})); err != nil {
-		return err
-	}
-	if err = quota.RemoveResourceReference(s.ctx, tx, quota.ResourceReference{
-		Kind:       "image",
-		ID:         reservation.Template.Config.Image,
-		HolderKind: "step",
-		HolderID:   step.OperationID + ":supply",
-	}); err != nil {
-		return err
 	}
 	if err = transitionSupply(s.ctx, tx, step, completed, "succeeded"); err != nil {
 		return err
@@ -147,175 +121,14 @@ func (s *Supply) publishWarm(step SupplyStep, source machine.ResourceStep, reser
 	if err = tx.Commit(); err != nil {
 		return err
 	}
+	s.warmQueue.Publish(step.OperationID, reservation)
 	return nil
 }
 
-func (s *Supply) AdmitRefill(ctx context.Context, principal authorization.Principal, key string, command operation.Intent) (operation.State, error) {
-	var empty operation.State
-	if principal.TenantID == "" || principal.SandboxID != "" || key == "" || len(key) > 256 || command.Action != "refill" || command.TemplateID == "" {
-		return empty, fmt.Errorf("%w: refill requires tenant authority, template and key", errs.ErrInvalid)
-	}
-	unlock := s.tenantIdempotencyLocks.Lock(principal.TenantID, key)
-	defer unlock()
-	mac := s.commands.CommandMAC(principal, command)
-	if accepted, found, err := s.resumeIfAccepted(ctx, principal, key, mac); found || err != nil {
-		return accepted, err
-	}
-	draining := s.availability.IsDraining()
-	if draining {
-		return empty, fmt.Errorf("%w: node is draining", errs.ErrExhausted)
-	}
-	catalog := NewTemplateCatalog(s.store.Database)
-	public, err := catalog.GetTemplate(ctx, principal, command.TemplateID)
-	if err != nil {
-		return empty, err
-	}
-	selected, err := catalog.Owned(ctx, public.TenantID, public.ID)
-	if err != nil {
-		return empty, err
-	}
-	if selected.TargetWarm < 1 || selected.SnapshotID == "" {
-		return empty, fmt.Errorf("%w: refill requires golden template with warm target", errs.ErrInvalid)
-	}
-	now := time.Now().UTC()
-	blocked, err := RefillBackoff(ctx, s.store.Database, selected.ID, now)
-	if err != nil {
-		return empty, err
-	}
-	if blocked {
-		return empty, fmt.Errorf("%w: template refill backoff is active", errs.ErrExhausted)
-	}
-	source, err := s.proofs.Snapshots().LoadSnapshotSourceForRestore(ctx, s.store.Database, selected.TenantID, selected.SnapshotID)
-	if err != nil {
-		return empty, err
-	}
-	if err = machine.VerifyRestoreSourceFiles(source); err != nil {
-		return empty, err
-	}
-	if err = s.opts.Backend.ValidateHostConfig(ctx, selected.Config); err != nil {
-		return empty, err
-	}
-	manifest, err := image.LoadManifest(ctx, s.store.Database, selected.Config.Image)
-	if err != nil {
-		return empty, err
-	}
-	if err = image.VerifyFiles(manifest, filepath.Join(s.store.Directory, "images", manifest.Digest[7:])); err != nil {
-		return empty, err
-	}
-	parent := operation.State{
-		ID:     operation.NewID("op-"),
-		Key:    key,
-		Status: "pending",
-		Result: operation.Result{
-			TemplateID: selected.ID,
-			SandboxID:  operation.NewID("sandbox_"),
-			SnapshotID: selected.SnapshotID,
-		},
-	}
-	input := SupplyInput{
-		CreatedAt:       now,
-		RequestTenantID: principal.TenantID,
-		Command:         operation.SanitizedCommand(command),
-		Template:        selected,
-		Source:          &source,
-		SandboxID:       parent.Result.SandboxID,
-	}
-	admission := &SupplyAdmission{
-		Parent: parent,
-		Input:  input,
-		MAC:    mac,
-		Role:   "clone",
-	}
-	request := machine.CloneRequest{
-		TenantID:   selected.TenantID,
-		Key:        parent.ID + ":clone",
-		SnapshotID: selected.SnapshotID,
-	}
-	operationRequest := machine.NewProvisionOperationRequest(request, nil)
-	child, err := s.provisioning.AdmitBare(ctx, ProvisionRequest{
-		TenantID:         selected.TenantID,
-		Key:              request.Key,
-		OperationRequest: operationRequest,
-		Template:         selected,
-		Image:            manifest,
-		Restore:          &source,
-	}, BareTarget{
-		NewSandboxID: input.SandboxID,
-		Budget: &quota.SlotBudget{
-			Kind:  "sandbox_slot",
-			Units: 0,
-		},
-		Parent: admission,
-	})
-	if child.ID == "" {
-		if errors.Is(err, errs.ErrExhausted) {
-			return s.recordRefillFailure(ctx, parent, input, mac)
-		}
-		return empty, err
-	}
-	parent.Result.VMID = child.Result.VMID
-	if err != nil {
-		return parent, err
-	}
-	s.dispatch(parent.ID)
-	return parent, nil
-}
-
-func (s *Supply) recordRefillFailure(ctx context.Context, parent operation.State, input SupplyInput, mac string) (operation.State, error) {
-	s.storeWriteMu.Lock()
-	defer s.storeWriteMu.Unlock()
-	if err := s.admissionGate.Check(); err != nil {
-		return operation.State{}, err
-	}
-	tx, err := s.store.Database.BeginTx(ctx, nil)
-	if err != nil {
-		return operation.State{}, err
-	}
-	defer func() {
-		_ = tx.Rollback()
-	}()
-	frozen := operation.CommandRequest(input.Command)
-	payload := operation.Encode(input)
-	parent.Status = "failed"
-	parent.Result.Error = "refill admission exhausted"
-	operations := operation.NewInTx(tx)
-	if err = operations.RecordAdmission(ctx, operation.Admission{
-		ID:        parent.ID,
-		ScopeKind: "tenant",
-		ScopeID:   input.RequestTenantID,
-		Key:       parent.Key,
-		Request:   frozen,
-		Status:    "failed",
-		Result:    parent.Result,
-	}); err != nil {
-		return operation.State{}, err
-	}
-	if err = operations.RecordCommandMAC(ctx, parent.ID, mac); err != nil {
-		return operation.State{}, err
-	}
-	if err = insertSupply(ctx, tx, parent.ID, input.Command.Action, input.Template.ID, "failed", payload, SupplyState{
-		Phase:      "failed",
-		FinishedAt: time.Now().UTC(),
-		Error:      parent.Result.Error,
-	}); err != nil {
-		return operation.State{}, err
-	}
-	if err = s.committer.Complete(tx, operation.Outcome{
-		ID:     parent.ID,
-		Result: parent.Result,
-		Failed: true,
-		Frozen: true,
-	}); err != nil {
-		return operation.State{}, err
-	}
-	if err = tx.Commit(); err != nil {
-		return operation.State{}, err
-	}
-	return parent, nil
-}
-
-func RefillBackoff(ctx context.Context, database store.DBTX, template string, now time.Time) (bool, error) {
-	attempts, err := dbgen.New(database).ListRefillAttempts(ctx, template)
+// RefillBackoff reads the pool key's recent supply attempts and reports whether
+// a retry must wait. Query or decode failures keep the caller conservative.
+func RefillBackoff(ctx context.Context, database store.DBTX, poolKey string, now time.Time) (bool, error) {
+	attempts, err := dbgen.New(database).ListRefillAttempts(ctx, poolKey)
 	if err != nil {
 		return true, err
 	}
@@ -345,32 +158,32 @@ func RefillBackoff(ctx context.Context, database store.DBTX, template string, no
 	return now.Before(latest.Add(delay)), nil
 }
 
-// RefillReady considers verified templates and admits only missing warm supply.
-// Full pools and active backoff create no intent; admission rechecks capacity.
+// RefillReady considers node-configured warm targets and admits only missing
+// warm supply. Full pools and active backoff create no intent; admission
+// rechecks capacity and the published snapshot.
 func (s *Supply) RefillReady(ctx context.Context) error {
-	templates, err := NewTemplateCatalog(s.store.Database).List(ctx, authorization.Principal{
-		Root: true,
-	})
-	if err != nil {
-		return err
-	}
 	var failures []error
-	for _, candidate := range templates {
+	for _, target := range s.configuredWarmTargets() {
 		if err := ctx.Err(); err != nil {
 			return errors.Join(append(failures, err)...)
 		}
-		if candidate.TargetWarm < 1 || candidate.SnapshotID == "" {
-			continue
-		}
-		count, err := dbgen.New(s.store.Database).CountTemplateReservations(ctx, candidate.ID)
+		published, err := machine.SnapshotPublished(ctx, s.store.Database, target.TenantID, target.SnapshotID)
 		if err != nil {
 			failures = append(failures, err)
 			continue
 		}
-		if count >= int64(candidate.TargetWarm) {
+		if !published {
 			continue
 		}
-		blocked, err := RefillBackoff(ctx, s.store.Database, candidate.ID, time.Now().UTC())
+		count, err := dbgen.New(s.store.Database).CountPoolTarget(ctx, refillPoolKey(target.TenantID, target.SnapshotID))
+		if err != nil {
+			failures = append(failures, err)
+			continue
+		}
+		if count >= int64(target.Target) {
+			continue
+		}
+		blocked, err := RefillBackoff(ctx, s.store.Database, refillPoolKey(target.TenantID, target.SnapshotID), time.Now().UTC())
 		if err != nil {
 			failures = append(failures, err)
 			continue
@@ -380,10 +193,10 @@ func (s *Supply) RefillReady(ctx context.Context) error {
 		}
 		_, err = s.AdmitRefill(ctx, authorization.Principal{
 			Root:     true,
-			TenantID: candidate.TenantID,
+			TenantID: target.TenantID,
 		}, "refill:"+operation.NewID(""), operation.Intent{
 			Action:     "refill",
-			TemplateID: candidate.ID,
+			SnapshotID: target.SnapshotID,
 		})
 		if err != nil && !errors.Is(err, errs.ErrExhausted) && !errors.Is(err, errs.ErrConflict) {
 			failures = append(failures, err)

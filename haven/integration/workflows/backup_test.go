@@ -16,6 +16,7 @@ import (
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
 	"github.com/woxQAQ/haven/operation"
+	"github.com/woxQAQ/haven/sandbox"
 	"github.com/woxQAQ/haven/store"
 	"github.com/woxQAQ/haven/types"
 )
@@ -56,7 +57,8 @@ func TestHavenBackupRecoveryFence(t *testing.T) {
 	}
 	pending, err := service.Sandboxes.AdmitClaim(ctx, principal, "pending", operation.Intent{
 		Action:     "claim",
-		TemplateID: "cold",
+		Image:      testfixture.ColdImage,
+		Shape:      testfixture.ColdShape,
 		TTLSeconds: 60,
 		Policy: egress.Policy{
 			Mode: "none",
@@ -112,19 +114,28 @@ func TestHavenBackupRecoveryFence(t *testing.T) {
 			t.Fatal("backup changed committed result or pending identity", copy, acceptedOperation, err)
 		}
 	}
-	var count int
-	if err = reviewed.State.Database().QueryRow("SELECT COUNT(*) FROM journal").Scan(&count); err != nil || count != 2 {
-		t.Fatal("authenticated audit history missing from unified backup", count, err)
+	// The unified backup carries the re-deliverable sandbox credential files
+	// and checks them against the committed digests on restore.
+	for _, acceptedSandbox := range []string{
+		running.Result.SandboxID,
+		pending.Result.SandboxID,
+	} {
+		token, err := sandbox.DeliverSandboxToken(ctx, reviewed.State.Database(), reviewed.State.Credentials(), "tenant", acceptedSandbox)
+		if err != nil || token == "" {
+			t.Fatal("sandbox credential missing from unified backup", acceptedSandbox, err)
+		}
 	}
-	if err = reviewed.State.Database().QueryRow("SELECT COUNT(*) FROM sandbox_settings WHERE deleted_at IS NULL").Scan(&count); err != nil || count != 2 {
+	var count int
+	if err = reviewed.State.Database().QueryRow("SELECT COUNT(*) FROM sandboxes WHERE settings IS NOT NULL").Scan(&count); err != nil || count != 2 {
 		t.Fatal("business settings missing from unified backup", count, err)
 	}
-	if err = reviewed.State.Database().QueryRow("SELECT COUNT(*) FROM host_capacity_reservations WHERE deleted_at IS NULL AND owner_key LIKE 'vm:%'").Scan(&count); err != nil || count != 2 {
+	if err = reviewed.State.Database().QueryRow("SELECT COUNT(*) FROM vms WHERE deleted_at IS NULL AND host_bytes>0").Scan(&count); err != nil || count != 2 {
 		t.Fatal("resource responsibility missing from unified backup", count, err)
 	}
 	if _, err = reviewed.Sandboxes.AdmitClaim(ctx, principal, "new", operation.Intent{
 		Action:     "claim",
-		TemplateID: "cold",
+		Image:      testfixture.ColdImage,
+		Shape:      testfixture.ColdShape,
 		TTLSeconds: 60,
 		Policy: egress.Policy{
 			Mode: "none",

@@ -9,23 +9,6 @@ import (
 	"context"
 )
 
-const appendJournal = `-- name: AppendJournal :execrows
-INSERT INTO journal(signed_payload,hash) VALUES(?,?)
-`
-
-type AppendJournalParams struct {
-	SignedPayload []byte
-	Hash          string
-}
-
-func (q *Queries) AppendJournal(ctx context.Context, arg AppendJournalParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, appendJournal, arg.SignedPayload, arg.Hash)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
 const deleteMatchingReceipt = `-- name: DeleteMatchingReceipt :execrows
 UPDATE deletion_claims SET deleted_at=CURRENT_TIMESTAMP WHERE deleted_at IS NULL AND path=? AND operation_id=? AND step_key=? AND receipt_hash=?
 `
@@ -50,56 +33,25 @@ func (q *Queries) DeleteMatchingReceipt(ctx context.Context, arg DeleteMatchingR
 	return result.RowsAffected()
 }
 
-const getJournalTail = `-- name: GetJournalTail :one
-SELECT hash FROM journal ORDER BY seq DESC LIMIT 1
+const listSandboxTokenDigests = `-- name: ListSandboxTokenDigests :many
+SELECT id, token_digest FROM sandboxes WHERE token_digest<>'' ORDER BY id
 `
 
-func (q *Queries) GetJournalTail(ctx context.Context) (string, error) {
-	row := q.db.QueryRowContext(ctx, getJournalTail)
-	var hash string
-	err := row.Scan(&hash)
-	return hash, err
+type ListSandboxTokenDigestsRow struct {
+	ID          string
+	TokenDigest string
 }
 
-const getNodeKeyFingerprint = `-- name: GetNodeKeyFingerprint :one
-SELECT node_key_sha256 FROM node_key_fingerprint WHERE singleton=1
-`
-
-func (q *Queries) GetNodeKeyFingerprint(ctx context.Context) (string, error) {
-	row := q.db.QueryRowContext(ctx, getNodeKeyFingerprint)
-	var node_key_sha256 string
-	err := row.Scan(&node_key_sha256)
-	return node_key_sha256, err
-}
-
-const insertNodeKeyFingerprint = `-- name: InsertNodeKeyFingerprint :exec
-INSERT INTO node_key_fingerprint(singleton,node_key_sha256) VALUES(1,?)
-`
-
-func (q *Queries) InsertNodeKeyFingerprint(ctx context.Context, nodeKeySha256 string) error {
-	_, err := q.db.ExecContext(ctx, insertNodeKeyFingerprint, nodeKeySha256)
-	return err
-}
-
-const listJournal = `-- name: ListJournal :many
-SELECT signed_payload,hash FROM journal ORDER BY seq
-`
-
-type ListJournalRow struct {
-	SignedPayload []byte
-	Hash          string
-}
-
-func (q *Queries) ListJournal(ctx context.Context) ([]ListJournalRow, error) {
-	rows, err := q.db.QueryContext(ctx, listJournal)
+func (q *Queries) ListSandboxTokenDigests(ctx context.Context) ([]ListSandboxTokenDigestsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listSandboxTokenDigests)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []ListJournalRow
+	var items []ListSandboxTokenDigestsRow
 	for rows.Next() {
-		var i ListJournalRow
-		if err := rows.Scan(&i.SignedPayload, &i.Hash); err != nil {
+		var i ListSandboxTokenDigestsRow
+		if err := rows.Scan(&i.ID, &i.TokenDigest); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

@@ -177,7 +177,7 @@ func TestHavenRestoreStoppedTargetRepeated(t *testing.T) {
 		t.Fatal(restored.State, reason)
 	}
 	var backing int
-	if err = service.State.Database().QueryRow("SELECT COUNT(*) FROM vm_memory_backings WHERE vm_id=?", restored.Candidate).Scan(&backing); err != nil || backing != 2 {
+	if err = service.State.Database().QueryRow("SELECT COUNT(*) FROM vm_generations WHERE vm_id=? AND memory_path<>''", restored.Candidate).Scan(&backing); err != nil || backing != 2 {
 		t.Fatal("multiple retained RAM versions lost", backing, err)
 	}
 	release, err := service.VMReclamation.AdmitRelease(context.Background(), machine.ReleaseRequest{
@@ -204,10 +204,10 @@ func TestHavenRestoreStoppedTargetAdmissionAtomicity(t *testing.T) {
 		table     string
 		condition string
 	}{
-		{"INSERT", "instances", "1"},
+		{"INSERT", "vm_generations", "1"},
 		{"INSERT", "quota_resources", "NEW.kind='pending_storage'"},
 		{"UPDATE", "vms", "NEW.operation_id IS NOT NULL"},
-		{"UPDATE", "resource_refs", "NEW.resource_kind='vm'"},
+		{"INSERT", "snapshot_source_leases", "NEW.step_key='resource'"},
 	} {
 		for _, mode := range []string{
 			"ABORT,'fixture target admission rejection'",
@@ -223,7 +223,7 @@ func TestHavenRestoreStoppedTargetAdmissionAtomicity(t *testing.T) {
 					t.Fatal("admission denial ignored")
 				}
 				var versions, instances, operations int
-				if err := service.State.Database().QueryRow("SELECT (SELECT COUNT(*) FROM resource_versions WHERE vm_id=?),(SELECT COUNT(*) FROM instances WHERE vm_id=?),(SELECT COUNT(*) FROM operations WHERE idem_key=?)", prior.Candidate, prior.Candidate, request.Key).Scan(&versions, &instances, &operations); err != nil || versions != 1 || instances != 1 || operations != 0 {
+				if err := service.State.Database().QueryRow("SELECT (SELECT COUNT(*) FROM vm_generations WHERE vm_id=?),(SELECT COUNT(*) FROM vm_generations WHERE vm_id=?),(SELECT COUNT(*) FROM operations WHERE idem_key=?)", prior.Candidate, prior.Candidate, request.Key).Scan(&versions, &instances, &operations); err != nil || versions != 1 || instances != 1 || operations != 0 {
 					t.Fatal("admission partly committed", versions, instances, operations, err)
 				}
 			})
@@ -243,7 +243,7 @@ func TestHavenRestoreStoppedTargetRetirementAtomicity(t *testing.T) {
 				t.Fatal(step.State)
 			}
 			ancestor := step.Input.Ancestors[0].OperationID
-			statement := fmt.Sprintf("CREATE TRIGGER deny_old_generation_retirement BEFORE UPDATE OF deleted_at ON instances WHEN OLD.operation_id='%s' BEGIN SELECT RAISE(%s); END", ancestor, mode)
+			statement := fmt.Sprintf("CREATE TRIGGER deny_old_generation_retirement BEFORE UPDATE OF deleted_at ON vm_generations WHEN OLD.operation_id='%s' BEGIN SELECT RAISE(%s); END", ancestor, mode)
 			if _, err := service.State.Database().Exec(statement); err != nil {
 				t.Fatal(err)
 			}
@@ -260,7 +260,7 @@ func TestHavenRestoreStoppedTargetRetirementAtomicity(t *testing.T) {
 				t.Fatal("retirement denial committed", pending.State)
 			}
 			var instances, versions, cost int
-			if err = service.State.Database().QueryRow("SELECT (SELECT COUNT(*) FROM instances WHERE deleted_at IS NULL AND vm_id=?),(SELECT COUNT(*) FROM resource_versions WHERE deleted_at IS NULL AND vm_id=?),(SELECT SUM(storage_mib) FROM quota_resources WHERE deleted_at IS NULL AND source_operation_id IN (?,?))", step.Candidate, step.Candidate, ancestor, acceptedOperation.ID).Scan(&instances, &versions, &cost); err != nil || instances != 2 || versions != 2 || cost != 128 {
+			if err = service.State.Database().QueryRow("SELECT (SELECT COUNT(*) FROM vm_generations WHERE deleted_at IS NULL AND vm_id=?),(SELECT COUNT(*) FROM vm_generations WHERE deleted_at IS NULL AND vm_id=?),(SELECT SUM(storage_mib) FROM quota_resources WHERE deleted_at IS NULL AND source_operation_id IN (?,?))", step.Candidate, step.Candidate, ancestor, acceptedOperation.ID).Scan(&instances, &versions, &cost); err != nil || instances != 2 || versions != 2 || cost != 128 {
 				t.Fatal("retirement denial partially removed history/debt", instances, versions, cost, err)
 			}
 			if _, err = service.State.Database().Exec("DROP TRIGGER deny_old_generation_retirement"); err != nil {
@@ -296,7 +296,7 @@ func TestHavenRestoreStoppedTargetRelease(t *testing.T) {
 		t.Fatal("multi-version release failed", deleted.State, reason)
 	}
 	var versions, instances int
-	if err = service.State.Database().QueryRow("SELECT (SELECT COUNT(*) FROM resource_versions WHERE deleted_at IS NULL AND vm_id=?),(SELECT COUNT(*) FROM instances WHERE deleted_at IS NULL AND vm_id=?)", step.Candidate, step.Candidate).Scan(&versions, &instances); err != nil || versions != 0 || instances != 0 {
+	if err = service.State.Database().QueryRow("SELECT (SELECT COUNT(*) FROM vm_generations WHERE deleted_at IS NULL AND vm_id=?),(SELECT COUNT(*) FROM vm_generations WHERE deleted_at IS NULL AND vm_id=?)", step.Candidate, step.Candidate).Scan(&versions, &instances); err != nil || versions != 0 || instances != 0 {
 		t.Fatal("historical versions were not retired", versions, instances, err)
 	}
 	if backend.Count("launch") != 3 {

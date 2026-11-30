@@ -57,7 +57,7 @@ func TestHavenRenewRejectedWriteKeepsLeaseAndRequest(t *testing.T) {
 				if rejection == "ABORT" {
 					raise = "RAISE(ABORT,'lease write rejected')"
 				}
-				if _, err = service.State.Database().ExecContext(ctx, fmt.Sprintf("CREATE TRIGGER reject_renew BEFORE UPDATE OF settings ON sandbox_settings BEGIN SELECT %s; END", raise)); err != nil {
+				if _, err = service.State.Database().ExecContext(ctx, fmt.Sprintf("CREATE TRIGGER reject_renew BEFORE UPDATE OF settings ON sandboxes BEGIN SELECT %s; END", raise)); err != nil {
 					t.Fatal(err)
 				}
 				command := operation.Intent{
@@ -198,18 +198,15 @@ func TestHavenRenewReplayRequiresTerminalOperation(t *testing.T) {
 	request := operation.CommandRequest(command)
 	operations := operation.New(service.State.Database())
 	if err = operations.RecordAdmission(ctx, operation.Admission{
-		ID:        original.ID,
-		ScopeKind: "tenant",
-		ScopeID:   principal.TenantID,
-		Key:       original.Key,
-		Request:   request,
-		Status:    original.Status,
-		Result:    original.Result,
+		ID:         original.ID,
+		ScopeKind:  "tenant",
+		ScopeID:    principal.TenantID,
+		Key:        original.Key,
+		CallerRole: operation.CallerRole(principal),
+		Request:    request,
+		Status:     original.Status,
+		Result:     original.Result,
 	}); err != nil {
-		t.Fatal(err)
-	}
-	mac := service.CommandIdentity.CommandMAC(principal, command)
-	if err = operations.RecordCommandMAC(ctx, original.ID, mac); err != nil {
 		t.Fatal(err)
 	}
 
@@ -274,7 +271,7 @@ func TestHavenLeaseReaper(t *testing.T) {
 				settings.Deadline = deadline
 				settings.OnExpire = state
 			}
-			if err = testutil.RequireWrite(service.State.Database().ExecContext(ctx, "UPDATE sandbox_settings SET settings=? WHERE sandbox_id=?", operation.Encode(settings), id)); err != nil {
+			if err = testutil.RequireWrite(service.State.Database().ExecContext(ctx, "UPDATE sandboxes SET settings=? WHERE id=?", operation.Encode(settings), id)); err != nil {
 				t.Fatal(err)
 			}
 			if _, err = service.Lifecycle.AdmitRenew(ctx, principal, "late-renew", operation.Intent{

@@ -37,13 +37,13 @@ func (proofs ResourceProofs) Snapshots() SnapshotProofs {
 }
 
 func (proofs ResourceProofs) GenerationHistory(ctx context.Context, tx *sql.Tx, step ResourceStep) ([]ResourceStep, error) {
-	return proofs.GenerationHistoryAt(ctx, tx, step, quota.Holder{
+	return proofs.GenerationHistoryAt(ctx, tx, step, CostHolder{
 		Kind: "active_use",
 		ID:   "sandbox:" + step.Input.SandboxID,
 	})
 }
 
-func (proofs ResourceProofs) GenerationHistoryAt(ctx context.Context, tx *sql.Tx, step ResourceStep, holder quota.Holder) ([]ResourceStep, error) {
+func (proofs ResourceProofs) GenerationHistoryAt(ctx context.Context, tx *sql.Tx, step ResourceStep, holder CostHolder) ([]ResourceStep, error) {
 	seen := map[string]bool{
 		step.OperationID: true,
 	}
@@ -88,13 +88,13 @@ func (proofs ResourceProofs) GenerationHistoryAt(ctx context.Context, tx *sql.Tx
 }
 
 func (proofs ResourceProofs) VerifyGeneration(ctx context.Context, tx *sql.Tx, source ResourceStep) error {
-	return proofs.VerifyGenerationAt(ctx, tx, source, quota.Holder{
+	return proofs.VerifyGenerationAt(ctx, tx, source, CostHolder{
 		Kind: "active_use",
 		ID:   "sandbox:" + source.Input.SandboxID,
 	})
 }
 
-func (proofs ResourceProofs) VerifyGenerationAt(ctx context.Context, tx *sql.Tx, source ResourceStep, holder quota.Holder) error {
+func (proofs ResourceProofs) VerifyGenerationAt(ctx context.Context, tx *sql.Tx, source ResourceStep, holder CostHolder) error {
 	if err := proofs.snapshots.ValidateResource(source); err != nil {
 		return err
 	}
@@ -108,14 +108,19 @@ func (proofs ResourceProofs) VerifyGenerationAt(ctx context.Context, tx *sql.Tx,
 	if err := VerifyInstance(ctx, tx, source.OperationID, source.Input.Resource, source.State.Observation); err != nil {
 		return err
 	}
-	count, err := quota.CountStorageCostReference(ctx, tx, quota.CostIdentity{
+	disk := quota.CostIdentity{
 		TenantID:        source.Input.TenantID,
 		Kind:            "vm_disk",
 		Key:             source.Input.DiskKey,
 		SourceOperation: source.OperationID,
-	}, source.Input.Resource.Config.Shape.DiskMiB, holder)
+	}
+	count, err := quota.CountStorageCost(ctx, tx, disk, source.Input.Resource.Config.Shape.DiskMiB)
 	if err != nil || count != 1 {
 		return fmt.Errorf("retained generation disk responsibility missing: %v", err)
+	}
+	count, err = CountCostHolder(ctx, tx, disk, holder)
+	if err != nil || count != 1 {
+		return fmt.Errorf("retained generation disk custody changed: %v", err)
 	}
 	if source.Input.Restore != nil {
 		return proofs.snapshots.RestoreRelations(ctx, tx, source)
@@ -123,7 +128,7 @@ func (proofs ResourceProofs) VerifyGenerationAt(ctx context.Context, tx *sql.Tx,
 	return nil
 }
 
-func (proofs ResourceProofs) CleanupGenerations(ctx context.Context, tx *sql.Tx, source ResourceStep, holder quota.Holder) ([]ResourceStep, error) {
+func (proofs ResourceProofs) CleanupGenerations(ctx context.Context, tx *sql.Tx, source ResourceStep, holder CostHolder) ([]ResourceStep, error) {
 	history, err := proofs.GenerationHistoryAt(ctx, tx, source, holder)
 	if err != nil {
 		return nil, err

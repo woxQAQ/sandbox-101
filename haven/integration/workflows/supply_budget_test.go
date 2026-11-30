@@ -7,7 +7,9 @@ import (
 
 	"github.com/woxQAQ/haven/image"
 	"github.com/woxQAQ/haven/internal/testapp"
+	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
+	"github.com/woxQAQ/haven/loom"
 	"github.com/woxQAQ/haven/machine"
 	"github.com/woxQAQ/haven/quota"
 	"github.com/woxQAQ/haven/sandbox"
@@ -33,18 +35,14 @@ func TestHavenSupplySlotBudgets(t *testing.T) {
 		t.Run(fmt.Sprintf("%s-%d", budget.Kind, budget.Units), func(t *testing.T) {
 			service, _ := testapp.ColdService(t, nil)
 			ctx := context.Background()
-			template, err := supply.NewTemplateCatalog(service.State.Database()).RequireFresh(ctx, "tenant", "cold")
-			if err != nil {
-				t.Fatal(err)
-			}
-			imageManifest, err := image.LoadManifest(ctx, service.State.Database(), template.Config.Image)
+			imageManifest, err := image.LoadManifest(ctx, service.State.Database(), testfixture.ColdImage)
 			if err != nil {
 				t.Fatal(err)
 			}
 			request := machine.FreshRequest{
-				TenantID:   "tenant",
-				Key:        "supply",
-				TemplateID: "cold",
+				TenantID: "tenant",
+				Key:      "supply",
+				Image:    testfixture.ColdImage, Shape: testfixture.ColdShape,
 			}
 			operationRequest := machine.NewProvisionOperationRequest(request, nil)
 			operation, err := service.Provisioning.Admit(ctx, sandbox.ProvisionAdmission{
@@ -52,8 +50,12 @@ func TestHavenSupplySlotBudgets(t *testing.T) {
 					TenantID:         "tenant",
 					Key:              request.Key,
 					OperationRequest: operationRequest,
-					Template:         template,
-					Image:            imageManifest,
+					Spec: supply.ProvisionSpec{
+						TenantID: "tenant",
+						Image:    testfixture.ColdImage,
+						Shape:    loom.Shape(testfixture.ColdShape),
+					},
+					Image: imageManifest,
 				},
 				Target: &sandbox.ProvisionTarget{
 					Budget: &budget,

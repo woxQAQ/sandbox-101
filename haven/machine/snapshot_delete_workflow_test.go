@@ -29,10 +29,9 @@ func TestHavenSnapshotDeleteAtomicRetirement(t *testing.T) {
 	}{
 		{"UPDATE OF deleted_at", "snapshots", "1"},
 		{"UPDATE OF deleted_at", "snapshots", "1"},
-		{"UPDATE OF deleted_at", "host_capacity_reservations", "OLD.owner_key LIKE 'snapshot:%'"},
 		{"UPDATE OF deleted_at", "quota_resources", "OLD.kind='snapshot'"},
 		{"UPDATE OF deleted_at", "deletion_claims", "1"},
-		{"UPDATE OF deleted_at", "resource_refs", "OLD.holder_kind='snapshot'"},
+		{"UPDATE", "operation_steps", "NEW.cleanup_status='done'"},
 		{"UPDATE", "operation_steps", "NEW.action='snapshot_delete' AND NEW.status='succeeded'"},
 		{"UPDATE", "operations", "NEW.status='succeeded'"},
 	} {
@@ -101,7 +100,7 @@ func TestHavenSnapshotDeleteBackingRetirement(t *testing.T) {
 			}
 			snapshotDeleteCost(t, fixture, 192)
 			var backing, versions int
-			if err = service.State.Database().QueryRow("SELECT (SELECT COUNT(*) FROM vm_memory_backings WHERE deleted_at IS NULL AND vm_id=?),(SELECT COUNT(*) FROM resource_versions WHERE deleted_at IS NULL AND vm_id=?)", clone.Result.VMID, clone.Result.VMID).Scan(&backing, &versions); err != nil || backing != 1 || versions != 1 {
+			if err = service.State.Database().QueryRow("SELECT (SELECT COUNT(*) FROM vm_generations WHERE deleted_at IS NULL AND vm_id=? AND memory_path<>''),(SELECT COUNT(*) FROM vm_generations WHERE deleted_at IS NULL AND vm_id=?)", clone.Result.VMID, clone.Result.VMID).Scan(&backing, &versions); err != nil || backing != 1 || versions != 1 {
 				t.Fatal("last backing retirement not atomic", backing, versions, err)
 			}
 			if _, err = service.State.Database().Exec("DROP TRIGGER deny_backing_fee"); err != nil {
@@ -414,7 +413,7 @@ func snapshotDeleteFixture(t *testing.T, clones int) *snapshotDeletionFixture {
 	backend := service.Options.Backend
 	capture, _ := testfixture.CaptureReady(t, service, "delete-source")
 	if step := testutil.AwaitCapture(t, service, capture.ID); step.Status != "succeeded" {
-		t.Fatal(step.State)
+		t.Fatal(step.State, service.Workers.State(capture.ID).Err)
 	}
 	fixture := &snapshotDeletionFixture{
 		Faults:  faults,

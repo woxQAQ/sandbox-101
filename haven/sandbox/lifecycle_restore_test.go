@@ -51,9 +51,9 @@ func TestHavenRestorePeakQuotaPreservesIntegerBoundary(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "restore tenant peak quota exhausted") || accepted.ID != "" {
 		t.Fatal("restore rounded away retained storage", accepted, err)
 	}
-	var operations, instances, versions int
-	if err = service.State.Database().QueryRowContext(ctx, "SELECT (SELECT COUNT(*) FROM operations WHERE scope_kind='tenant' AND scope_id=? AND idem_key=?),(SELECT COUNT(*) FROM instances WHERE vm_id=?),(SELECT COUNT(*) FROM resource_versions WHERE vm_id=?)", request.TenantID, request.Key, prior.Candidate, prior.Candidate).Scan(&operations, &instances, &versions); err != nil || operations != 0 || instances != 1 || versions != 1 {
-		t.Fatal("rejected quota admission changed generation custody", operations, instances, versions, err)
+	var operations, generations int
+	if err = service.State.Database().QueryRowContext(ctx, "SELECT (SELECT COUNT(*) FROM operations WHERE scope_kind='tenant' AND scope_id=? AND idem_key=?),(SELECT COUNT(*) FROM vm_generations WHERE vm_id=?)", request.TenantID, request.Key, prior.Candidate).Scan(&operations, &generations); err != nil || operations != 0 || generations != 1 {
+		t.Fatal("rejected quota admission changed generation custody", operations, generations, err)
 	}
 	tenant.MaxStorageMiB++
 	if _, err = service.Tenants.PutTenant(ctx, root, tenant); err != nil {

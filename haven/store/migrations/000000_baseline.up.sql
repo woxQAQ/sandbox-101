@@ -1,8 +1,3 @@
-CREATE TABLE node_key_fingerprint (
-	singleton INTEGER PRIMARY KEY CHECK(singleton=1),
-	node_key_sha256 TEXT NOT NULL
-);
-
 CREATE TABLE operations (
 	id TEXT PRIMARY KEY NOT NULL CHECK(id<>''),
 	scope_kind TEXT NOT NULL CHECK(scope_kind IN ('tenant','node')),
@@ -11,10 +6,10 @@ CREATE TABLE operations (
 	action TEXT NOT NULL CHECK(action<>''),
 	request_kind TEXT NOT NULL CHECK(request_kind IN ('command','resource','resource_command','image_import','gc')),
 	status TEXT NOT NULL CHECK(status IN ('pending','running','succeeded','failed')),
+	caller_role TEXT NOT NULL DEFAULT '' CHECK(caller_role IN ('','root','tenant','sandbox')),
 	request BLOB,
 	result BLOB,
 	publication BLOB,
-	request_mac TEXT,
 	created_at TEXT NOT NULL CHECK(created_at<>''),
 	finished_at TEXT NOT NULL,
 	CHECK((status IN ('succeeded','failed')) = (finished_at<>'')),
@@ -29,6 +24,29 @@ CREATE TABLE operation_steps (
 	input BLOB,
 	candidate_resource_id TEXT NOT NULL CHECK((action='gc') = (candidate_resource_id='')),
 	expected_instance TEXT NOT NULL,
+	-- image_digest denormalizes the frozen image identity of a step that keeps
+	-- the publication alive (resource, supply, supply_cleanup, fork, capture,
+	-- discard). Loaders compare it with the immutable input so it stays a
+	-- checked copy rather than a second registry.
+	image_digest TEXT NOT NULL DEFAULT '',
+	-- source_vm_id is the frozen source VM of a capture step. It outlives the
+	-- captured generation and lets holders be enumerated without a generic
+	-- reference row.
+	source_vm_id TEXT NOT NULL DEFAULT '',
+	-- source_operation_id anchors a claim step to the operation it continues
+	-- (warm_claim to its refill). It is the only warm ownership anchor.
+	source_operation_id TEXT NOT NULL DEFAULT '',
+	-- host_bytes/host_memory_mib/host_vcpus freeze the host upper bound of the
+	-- step's own unlanded effect (a restore copy peak or a fork batch forecast).
+	-- They are a checked copy of the bound the step's immutable input was
+	-- admitted with, and they are only charged while the step is unfinished,
+	-- while a generation it created is still retained, or while a failed
+	-- attempt still owns its live candidate. A landed effect shrinks the
+	-- owning resource row, never this bound, so unknown results keep the full
+	-- upper bound.
+	host_bytes INTEGER NOT NULL DEFAULT 0 CHECK(typeof(host_bytes)='integer' AND host_bytes>=0),
+	host_memory_mib INTEGER NOT NULL DEFAULT 0 CHECK(typeof(host_memory_mib)='integer' AND host_memory_mib>=0),
+	host_vcpus INTEGER NOT NULL DEFAULT 0 CHECK(typeof(host_vcpus)='integer' AND host_vcpus>=0),
 	status TEXT NOT NULL CHECK(status IN ('pending','running','succeeded','failed')),
 	phase TEXT,
 	progress BLOB,
@@ -37,21 +55,32 @@ CREATE TABLE operation_steps (
 	receipts_hash TEXT,
 	retired_by TEXT REFERENCES operations(id),
 	step_error TEXT NOT NULL DEFAULT '',
-	PRIMARY KEY(operation_id,step_key)
+	child_operation_id TEXT REFERENCES operations(id) DEFERRABLE INITIALLY DEFERRED,
+	child_kind TEXT,
+	cleanup_id TEXT NOT NULL DEFAULT '',
+	cleanup_resource_kind TEXT NOT NULL DEFAULT '',
+	cleanup_resource_id TEXT NOT NULL DEFAULT '',
+	cleanup_status TEXT CHECK(cleanup_status IN ('armed','blocked','pending','retained','transferred','done')),
+	cleanup_witness_hash TEXT NOT NULL DEFAULT '',
+	PRIMARY KEY(operation_id,step_key),
+	CHECK((source_vm_id='') OR (action='snapshot')),
+	CHECK((action='resource_link') = (child_operation_id IS NOT NULL)),
+	CHECK((child_operation_id IS NULL) = (child_kind IS NULL)),
+	CHECK((cleanup_id='') = (cleanup_status IS NULL)),
+	CHECK(cleanup_status IS NULL OR (cleanup_resource_kind<>'' AND cleanup_resource_id<>'' AND cleanup_witness_hash<>''))
 );
 
-CREATE INDEX resource_backing_sources ON operation_steps(json_extract(CAST(input AS TEXT),'$.restore.snapshot.id'),json_extract(CAST(input AS TEXT),'$.backing_holder')) WHERE step_key='resource';
 CREATE INDEX unfinished_steps_by_operation ON operation_steps(operation_id) WHERE status IN ('pending','running');
-
-CREATE TABLE resource_links (
-	parent_operation_id TEXT NOT NULL,
-	step_key TEXT NOT NULL CHECK(step_key LIKE 'link:%'),
-	child_operation_id TEXT NOT NULL REFERENCES operations(id) DEFERRABLE INITIALLY DEFERRED,
-	child_kind TEXT NOT NULL CHECK(child_kind<>''),
-	PRIMARY KEY(parent_operation_id,step_key),
-	FOREIGN KEY(parent_operation_id,step_key) REFERENCES operation_steps(operation_id,step_key)
-);
-CREATE INDEX resource_links_by_child ON resource_links(child_operation_id,step_key);
+CREATE INDEX link_steps_by_child ON operation_steps(child_operation_id) WHERE action='resource_link';
+CREATE UNIQUE INDEX current_cleanup_id ON operation_steps(cleanup_id) WHERE cleanup_id<>'';
+CREATE INDEX cleanup_steps_by_resource ON operation_steps(cleanup_resource_kind,cleanup_resource_id,cleanup_status);
+CREATE INDEX capture_steps_by_source_vm ON operation_steps(source_vm_id) WHERE source_vm_id<>'';
+CREATE INDEX steps_by_image ON operation_steps(image_digest) WHERE image_digest<>'';
+CREATE INDEX claim_steps_by_source ON operation_steps(source_operation_id) WHERE source_operation_id<>'';
+CREATE UNIQUE INDEX active_image_collector ON operation_steps(cleanup_resource_kind,cleanup_resource_id)
+WHERE cleanup_status='pending' AND cleanup_resource_kind IN ('import_work','image_cache');
+CREATE UNIQUE INDEX active_supply_collector ON operation_steps(cleanup_resource_id)
+WHERE cleanup_status='pending' AND cleanup_resource_kind='supply_cleanup';
 
 
 CREATE TABLE tenants (
@@ -65,7 +94,7 @@ CREATE TABLE sandboxes (
 	id TEXT PRIMARY KEY NOT NULL,
 	tenant TEXT NOT NULL,
 	state TEXT NOT NULL CHECK(state IN ('provisioning','running','paused','terminated')),
-	template_id TEXT NOT NULL,
+	image TEXT NOT NULL,
 	vcpus INTEGER NOT NULL,
 	memory_mib INTEGER NOT NULL,
 	disk_mib INTEGER NOT NULL,
@@ -80,105 +109,17 @@ CREATE TABLE sandboxes (
 	source_operation_id TEXT REFERENCES operations(id) DEFERRABLE INITIALLY DEFERRED,
 	slot_operation_id TEXT REFERENCES operations(id) DEFERRABLE INITIALLY DEFERRED,
 	slot_input_hash TEXT,
-	CHECK((slot_operation_id IS NULL)=(slot_input_hash IS NULL))
+	token_digest TEXT NOT NULL DEFAULT '',
+	settings BLOB,
+	settings_generation TEXT REFERENCES operations(id) DEFERRABLE INITIALLY DEFERRED,
+	fence_operation_id TEXT REFERENCES operations(id) DEFERRABLE INITIALLY DEFERRED,
+	CHECK((slot_operation_id IS NULL)=(slot_input_hash IS NULL)),
+	CHECK((settings IS NULL) = (settings_generation IS NULL))
 );
 
-CREATE TABLE template_versions (
-	version_id TEXT PRIMARY KEY NOT NULL REFERENCES operations(id),
-	template_id TEXT NOT NULL,
-	snapshot_id TEXT NOT NULL,
-	record BLOB NOT NULL
-);
-CREATE INDEX template_versions_by_snapshot ON template_versions(snapshot_id);
-CREATE TABLE templates (
-	id TEXT PRIMARY KEY NOT NULL,
-	tenant_id TEXT NOT NULL,
-	candidate_operation_id TEXT NOT NULL REFERENCES operations(id),
-	published_version TEXT NOT NULL DEFAULT ''
-);
-
-
-
-
-CREATE TABLE checkpoint_bindings (
-	deleted_at TEXT,
-	id TEXT NOT NULL,
-	tenant TEXT NOT NULL,
-	snapshot_id TEXT NOT NULL,
-	operation_id TEXT NOT NULL REFERENCES operations(id),
-	sandbox_id TEXT NOT NULL REFERENCES sandboxes(id),
-	template_id TEXT NOT NULL,
-	vcpus INTEGER NOT NULL,
-	memory_mib INTEGER NOT NULL,
-	disk_mib INTEGER NOT NULL,
-	created_at TEXT NOT NULL
-);
-
-CREATE UNIQUE INDEX current_checkpoint_ids ON checkpoint_bindings(id) WHERE deleted_at IS NULL;
-
-CREATE TABLE pool_slots (
-	deleted_at TEXT,
-	operation_id TEXT NOT NULL REFERENCES operations(id),
-	template_id TEXT NOT NULL,
-	template_version TEXT NOT NULL,
-	sandbox_id TEXT NOT NULL,
-	vm_id TEXT NOT NULL,
-	source_operation_id TEXT NOT NULL REFERENCES operations(id) DEFERRABLE INITIALLY DEFERRED,
-	source_input_hash TEXT NOT NULL,
-	instance TEXT NOT NULL DEFAULT '',
-	created_at_unix_ns INTEGER NOT NULL,
-	status TEXT NOT NULL CHECK(status IN ('pending','ready','selected','cleanup')),
-	CHECK(status NOT IN ('ready','selected') OR instance<>''),
-	FOREIGN KEY(template_version) REFERENCES template_versions(version_id)
-);
-CREATE UNIQUE INDEX current_pool_operations
-ON pool_slots(operation_id)
-WHERE deleted_at IS NULL;
-
-CREATE UNIQUE INDEX current_pool_vms
-ON pool_slots(vm_id)
-WHERE deleted_at IS NULL;
-
-CREATE INDEX ready_warm_selection
-ON pool_slots(template_id,template_version,created_at_unix_ns,vm_id)
-WHERE deleted_at IS NULL
-AND status='ready';
-
-CREATE TABLE sandbox_settings (
-	deleted_at TEXT,
-	sandbox_id TEXT NOT NULL REFERENCES sandboxes(id),
-	generation TEXT NOT NULL REFERENCES operations(id) DEFERRABLE INITIALLY DEFERRED,
-	settings BLOB NOT NULL
-);
-CREATE UNIQUE INDEX current_sandbox_settings
-ON sandbox_settings(sandbox_id)
-WHERE deleted_at IS NULL;
-
-CREATE TABLE network_policies (
-	deleted_at TEXT,
-	vm_id TEXT NOT NULL,
-	active_vm_id TEXT GENERATED ALWAYS AS (CASE WHEN deleted_at IS NULL THEN vm_id END) UNIQUE REFERENCES vms(active_id),
-	instance TEXT NOT NULL,
-	operation_id TEXT NOT NULL REFERENCES operations(id),
-	policy_hash TEXT,
-	retirement_step TEXT CHECK(retirement_step='direct_retirement'),
-	CHECK((policy_hash IS NULL)=(retirement_step IS NULL)),
-	FOREIGN KEY(operation_id,retirement_step) REFERENCES operation_steps(operation_id,step_key)
-);
-
-CREATE INDEX current_network_policies
-ON network_policies(vm_id)
-WHERE deleted_at IS NULL;
-
-CREATE TABLE sandbox_operation_fences (
-	deleted_at TEXT,
-	sandbox_id TEXT NOT NULL,
-	operation_id TEXT NOT NULL REFERENCES operations(id)
-);
-
-CREATE UNIQUE INDEX current_sandbox_fences
-ON sandbox_operation_fences(sandbox_id)
-WHERE deleted_at IS NULL;
+CREATE UNIQUE INDEX sandbox_token_digests
+ON sandboxes(token_digest)
+WHERE token_digest<>'';
 
 CREATE TABLE vms (
 	deleted_at TEXT,
@@ -191,10 +132,23 @@ CREATE TABLE vms (
 	generation_operation_id TEXT NOT NULL REFERENCES operations(id),
 	directory TEXT NOT NULL,
 	resource_hash TEXT NOT NULL,
+	-- The logical VM runtime budget is charged once per live row and covers
+	-- every retained generation. host_bytes is the frozen start spec's runtime
+	-- allocation, host_memory_mib adds the runtime margin, host_vcpus is the
+	-- shape's vCPU count; loaders recheck them against the frozen resource step.
+	host_bytes INTEGER NOT NULL DEFAULT 0 CHECK(typeof(host_bytes)='integer' AND host_bytes>=0),
+	host_memory_mib INTEGER NOT NULL DEFAULT 0 CHECK(typeof(host_memory_mib)='integer' AND host_memory_mib>=0),
+	host_vcpus INTEGER NOT NULL DEFAULT 0 CHECK(typeof(host_vcpus)='integer' AND host_vcpus>=0),
 	verified INTEGER NOT NULL DEFAULT 0 CHECK(verified IN (0,1)),
 	agent_ready INTEGER NOT NULL DEFAULT 0 CHECK(agent_ready IN (0,1)),
 	deleting INTEGER NOT NULL DEFAULT 0 CHECK(deleting IN (0,1)),
-	observation_hash TEXT
+	observation_hash TEXT,
+	network_instance TEXT NOT NULL DEFAULT '',
+	network_operation_id TEXT REFERENCES operations(id),
+	network_policy_hash TEXT,
+	network_retirement_step TEXT CHECK(network_retirement_step='direct_retirement'),
+	CHECK((network_operation_id IS NULL) = (network_instance='')),
+	CHECK((network_policy_hash IS NULL) = (network_retirement_step IS NULL))
 );
 CREATE INDEX current_vm_ids
 ON vms(id)
@@ -203,57 +157,58 @@ CREATE UNIQUE INDEX current_vm_slots
 ON vms(slot)
 WHERE deleted_at IS NULL;
 
-CREATE TABLE instances (
+-- vm_generations merges the former instances, resource_versions and
+-- vm_memory_backings rows: one active row per original resource step fixes the
+-- execution instance, birth observation, disk proof and the optional
+-- memory-ranges backing, together with the restore source snapshot for
+-- reverse dependency lookups.
+CREATE TABLE vm_generations (
 	deleted_at TEXT,
-	id TEXT NOT NULL,
 	vm_id TEXT NOT NULL,
 	active_vm_id TEXT GENERATED ALWAYS AS (CASE WHEN deleted_at IS NULL THEN vm_id END) REFERENCES vms(active_id),
-	operation_id TEXT NOT NULL REFERENCES operations(id),
-	resource_hash TEXT NOT NULL,
-	observation_hash TEXT
-);
-
-CREATE UNIQUE INDEX current_instance_ids ON instances(id) WHERE deleted_at IS NULL;
-
-CREATE TABLE resource_versions (
-	deleted_at TEXT,
 	operation_id TEXT NOT NULL,
-	vm_id TEXT NOT NULL,
-	active_vm_id TEXT GENERATED ALWAYS AS (CASE WHEN deleted_at IS NULL THEN vm_id END) REFERENCES vms(active_id),
 	step_key TEXT NOT NULL,
 	instance TEXT NOT NULL CHECK(instance<>''),
 	resource_hash TEXT NOT NULL,
+	observation_hash TEXT,
 	disk_device INTEGER,
 	disk_inode INTEGER,
 	disk_mode INTEGER,
+	memory_path TEXT NOT NULL DEFAULT '',
+	memory_digest TEXT NOT NULL DEFAULT '',
+	source_snapshot_id TEXT NOT NULL DEFAULT '',
 	CHECK((disk_device IS NULL)=(disk_inode IS NULL) AND (disk_device IS NULL)=(disk_mode IS NULL)),
+	CHECK((memory_path='') = (memory_digest='')),
+	CHECK((memory_path='') OR (source_snapshot_id<>'')),
+	PRIMARY KEY(operation_id,step_key),
 	FOREIGN KEY(operation_id,step_key) REFERENCES operation_steps(operation_id,step_key)
 );
 
-CREATE UNIQUE INDEX current_resource_versions ON resource_versions(operation_id) WHERE deleted_at IS NULL;
+CREATE UNIQUE INDEX current_generation_instances ON vm_generations(instance) WHERE deleted_at IS NULL;
 
-CREATE TABLE image_manifests (
-	manifest_hash TEXT PRIMARY KEY NOT NULL,
-	digest TEXT NOT NULL,
-	manifest BLOB NOT NULL
-);
+CREATE UNIQUE INDEX current_memory_backings ON vm_generations(memory_path) WHERE deleted_at IS NULL AND memory_path<>'';
+
+CREATE INDEX current_generations_by_vm ON vm_generations(vm_id) WHERE deleted_at IS NULL;
+
+CREATE INDEX generations_by_snapshot ON vm_generations(source_snapshot_id) WHERE deleted_at IS NULL AND source_snapshot_id<>'';
+
 CREATE TABLE images (
 	digest TEXT PRIMARY KEY NOT NULL,
-	manifest_hash TEXT NOT NULL REFERENCES image_manifests(manifest_hash)
+	manifest_hash TEXT NOT NULL DEFAULT '',
+	manifest BLOB,
+	operation_id TEXT,
+	layout TEXT NOT NULL DEFAULT '',
+	input_hash TEXT NOT NULL DEFAULT '',
+	-- host_bytes is the unlanded import upper bound minus the layer bytes that
+	-- already landed as image_caches rows; a published image keeps the remainder
+	-- on this same row instead of transferring it to a second ledger.
+	host_bytes INTEGER NOT NULL DEFAULT 0 CHECK(typeof(host_bytes)='integer' AND host_bytes>=0),
+	CHECK((manifest IS NULL) = (manifest_hash='')),
+	CHECK((operation_id IS NULL) = ((layout='') AND (input_hash=''))),
+	CHECK((manifest IS NULL) OR (operation_id IS NULL))
 );
 
-CREATE TABLE image_intents (
-	deleted_at TEXT,
-	digest TEXT NOT NULL,
-	operation_id TEXT NOT NULL REFERENCES operations(id),
-	layout TEXT NOT NULL,
-	step_key TEXT NOT NULL DEFAULT 'image_import' CHECK(step_key='image_import'),
-	input_hash TEXT NOT NULL,
-	FOREIGN KEY(operation_id,step_key) REFERENCES operation_steps(operation_id,step_key)
-);
-
-CREATE UNIQUE INDEX current_image_intent_digest ON image_intents(digest) WHERE deleted_at IS NULL;
-CREATE UNIQUE INDEX current_image_intent_operation ON image_intents(operation_id) WHERE deleted_at IS NULL;
+CREATE INDEX published_images ON images(manifest_hash) WHERE manifest IS NOT NULL;
 
 CREATE TABLE image_caches (
 	deleted_at TEXT,
@@ -261,7 +216,10 @@ CREATE TABLE image_caches (
 	diff_id TEXT NOT NULL,
 	witness_hash TEXT NOT NULL,
 	witness BLOB NOT NULL,
-	source_operation_id TEXT NOT NULL REFERENCES operations(id)
+	source_operation_id TEXT NOT NULL REFERENCES operations(id),
+	-- host_bytes repeats the witness's physical bytes so the node host budget
+	-- can be summed from durable rows without decoding the cache witness.
+	host_bytes INTEGER NOT NULL DEFAULT 0 CHECK(typeof(host_bytes)='integer' AND host_bytes>=0)
 );
 CREATE UNIQUE INDEX current_image_caches
 ON image_caches(builder,diff_id)
@@ -285,22 +243,14 @@ CREATE TABLE snapshots (
 	published INTEGER NOT NULL CHECK(published IN (0,1)),
 	deleting INTEGER NOT NULL CHECK(deleting IN (0,1)),
 	manifest_hash TEXT,
-	CHECK((published=1)=(manifest_hash IS NOT NULL))
+	-- host_bytes is the conservative capture/publication peak frozen by the
+	-- capture admission; it stays charged until the row itself is retired.
+	host_bytes INTEGER NOT NULL DEFAULT 0 CHECK(typeof(host_bytes)='integer' AND host_bytes>=0),
+	CHECK((manifest_hash IS NULL) = (record_hash=''))
 );
 
 CREATE INDEX current_snapshot_ids
 ON snapshots(id)
-WHERE deleted_at IS NULL;
-
-CREATE TABLE resource_refs (
-	deleted_at TEXT,
-	resource_kind TEXT NOT NULL,
-	resource_id TEXT NOT NULL,
-	holder_kind TEXT NOT NULL,
-	holder_id TEXT NOT NULL
-);
-CREATE UNIQUE INDEX current_resource_refs
-ON resource_refs(resource_kind,resource_id,holder_kind,holder_id)
 WHERE deleted_at IS NULL;
 
 CREATE TABLE snapshot_source_leases (
@@ -314,26 +264,6 @@ CREATE TABLE snapshot_source_leases (
 CREATE UNIQUE INDEX current_snapshot_source_steps ON snapshot_source_leases(operation_id,step_key) WHERE deleted_at IS NULL;
 
 CREATE INDEX source_leases_by_snapshot ON snapshot_source_leases(snapshot_id) WHERE deleted_at IS NULL;
-
-CREATE TABLE vm_memory_backings (
-	deleted_at TEXT,
-	path TEXT NOT NULL,
-	vm_id TEXT NOT NULL,
-	active_vm_id TEXT GENERATED ALWAYS AS (CASE WHEN deleted_at IS NULL THEN vm_id END) REFERENCES vms(active_id),
-	file_digest TEXT NOT NULL
-);
-
-CREATE UNIQUE INDEX current_memory_backings ON vm_memory_backings(path) WHERE deleted_at IS NULL;
-
-CREATE TABLE host_capacity_reservations (
-	deleted_at TEXT,
-	owner_key TEXT NOT NULL,
-	storage_bytes INTEGER NOT NULL CHECK(typeof(storage_bytes)='integer' AND storage_bytes>=0),
-	memory_mib INTEGER NOT NULL CHECK(typeof(memory_mib)='integer' AND memory_mib>=0),
-	vcpus INTEGER NOT NULL CHECK(typeof(vcpus)='integer' AND vcpus>=0)
-);
-
-CREATE UNIQUE INDEX current_capacity_owners ON host_capacity_reservations(owner_key) WHERE deleted_at IS NULL;
 
 CREATE TABLE quota_resources (
 	deleted_at TEXT,
@@ -349,37 +279,6 @@ CREATE TABLE quota_resources (
 
 CREATE INDEX current_quota_costs ON quota_resources(tenant_id,kind,resource_key) WHERE deleted_at IS NULL;
 
-CREATE TABLE quota_refs (
-	deleted_at TEXT,
-	active_resource_key TEXT GENERATED ALWAYS AS (CASE WHEN deleted_at IS NULL THEN resource_key END),
-	tenant_id TEXT NOT NULL,
-	kind TEXT NOT NULL,
-	resource_key TEXT NOT NULL,
-	holder_kind TEXT NOT NULL CHECK(holder_kind IN ('active_use','engine_dependency','cleanup')),
-	holder_id TEXT NOT NULL,
-	FOREIGN KEY(tenant_id,kind,active_resource_key) REFERENCES quota_resources(tenant_id,kind,active_resource_key)
-);
-CREATE UNIQUE INDEX current_quota_refs ON quota_refs(tenant_id,kind,resource_key,holder_kind,holder_id) WHERE deleted_at IS NULL;
-
-CREATE TABLE cleanup_intents (
-	id TEXT PRIMARY KEY NOT NULL,
-	operation_id TEXT NOT NULL REFERENCES operations(id),
-	resource_kind TEXT NOT NULL,
-	resource_id TEXT NOT NULL,
-	status TEXT NOT NULL CHECK(status IN ('armed','blocked','pending','retained','transferred','done')),
-	step_key TEXT NOT NULL,
-	witness_hash TEXT NOT NULL,
-	FOREIGN KEY(operation_id,step_key) REFERENCES operation_steps(operation_id,step_key) DEFERRABLE INITIALLY DEFERRED
-);
-
-CREATE UNIQUE INDEX active_image_collector ON cleanup_intents (
-	resource_kind,
-	resource_id
-) WHERE resource_kind IN ('import_work','image_cache') AND status='pending';
-
-CREATE UNIQUE INDEX active_supply_collector ON cleanup_intents (resource_id) WHERE resource_kind='supply_cleanup' AND status='pending';
-
-
 CREATE TABLE deletion_claims (
 	deleted_at TEXT,
 	path TEXT NOT NULL,
@@ -392,9 +291,3 @@ CREATE TABLE deletion_claims (
 	FOREIGN KEY(operation_id,step_key) REFERENCES operation_steps(operation_id,step_key)
 );
 CREATE UNIQUE INDEX current_deletion_paths ON deletion_claims(path) WHERE deleted_at IS NULL;
-
-CREATE TABLE journal (
-	seq INTEGER PRIMARY KEY AUTOINCREMENT,
-	signed_payload BLOB NOT NULL,
-	hash TEXT NOT NULL
-);

@@ -12,7 +12,6 @@ import (
 	"github.com/woxQAQ/haven/machine/internal/dbgen"
 	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/ownership"
-	"github.com/woxQAQ/haven/quota"
 	"github.com/woxQAQ/haven/store"
 )
 
@@ -151,15 +150,9 @@ func (cd *CaptureDiscard) AdmitForParent(ctx context.Context, request CaptureDis
 	})); err != nil {
 		return empty, err
 	}
-	if err = quota.TransferCostReference(ctx, tx, quota.CostReference{
-		TenantID:   request.TenantID,
-		Kind:       "pending_storage",
-		Key:        source.OperationID + ":capture",
-		HolderKind: "engine_dependency",
-		HolderID:   source.OperationID + ":capture",
-	}, "cleanup", accepted.ID+":capture_discard"); err != nil {
-		return empty, err
-	}
+	// The capture cleanup transfer below and this step's own cleanup registration
+	// are the handoff: the failed capture's staging budget is held by this step
+	// from here on.
 	if err = store.RequireOne(dbgen.New(tx).TransferBlockedCleanup(ctx, dbgen.TransferBlockedCleanupParams{
 		ID:          "capture:" + source.OperationID,
 		OperationID: source.OperationID,

@@ -32,7 +32,9 @@ func TestLoadSnapshotSourceForRestoreRejectsUnavailablePublication(t *testing.T)
 		arg    string
 		want   error
 	}{
-		{"unpublished", "UPDATE snapshots SET published=0, manifest_hash=NULL WHERE id=?", snapshotID, errs.ErrConflict},
+		// Capture publication is independent of tenant referenceability: the
+		// restore proof requires the recorded manifest, not the public flag.
+		{"missing capture publication", "UPDATE snapshots SET manifest_hash=NULL, record_hash='' WHERE id=?", snapshotID, errs.ErrManualRecovery},
 		{"deleting", "UPDATE snapshots SET deleting=1 WHERE id=?", snapshotID, errs.ErrConflict},
 		// The merged registry row has a single tenant identity: a foreign tenant
 		// read is absent rather than inconsistent.

@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"path/filepath"
 	"sync"
 	"time"
 
+	"github.com/woxQAQ/haven/audit"
 	"github.com/woxQAQ/haven/authorization"
 	"github.com/woxQAQ/haven/dataplane"
 	"github.com/woxQAQ/haven/ephemeral"
@@ -66,8 +68,14 @@ type Options struct {
 	// Interval records the configured maintenance cadence. Open defaults it to one second when nonpositive.
 	// The daemon schedules its ticker from config.Daemon.MaintenanceInterval.
 	Interval time.Duration
-	// MaxWarm caps the warm-pool target per template. Nonpositive values default to 32.
+	// MaxWarm caps each configured warm-pool target. Nonpositive values default to 32.
 	MaxWarm int
+	// WarmTargets is the deployment's desired unclaimed warm supply, keyed by
+	// tenant and published snapshot.
+	WarmTargets []supply.WarmTarget
+	// AuditMaxBytes caps one egress audit segment before rotation. Nonpositive
+	// values default to 16 MiB.
+	AuditMaxBytes int64
 	// Fault is an optional test hook that returns an injected error at a named workflow point.
 	Fault func(string) error
 }
@@ -78,7 +86,6 @@ type App struct {
 	Authentication   *authorization.Authentication
 	Availability     *execution.Availability
 	Catalog          *sandbox.Catalog
-	TemplateCatalog  *supply.TemplateCatalog
 	OperationMonitor *operation.Monitor
 	OperationViews   *sandbox.OperationViews
 	Tenants          *authorization.Tenants
@@ -99,13 +106,14 @@ type App struct {
 	Dataplane        *dataplane.Plane
 	Audits           *dataplane.Audits
 	ProxySockets     *dataplane.ProxySockets
+	auditLog         *audit.Writer
 	Node             *node.Service
 	CommandAdmission *sandbox.CommandAdmission
 	Reconcile        *reconcile.Coordinator
 
 	WarmClaims      *sandbox.WarmClaims
 	ChildOperations *machine.ChildOperations
-	CommandIdentity *operation.CommandIdentity
+	CommandIdentity *operation.RetryIdentity
 	AdmissionPolicy *sandbox.AdmissionPolicy
 	Activations     *sandbox.Activations
 	Images          *image.Images
@@ -142,6 +150,9 @@ func Open(opts Options) (*App, error) {
 	if opts.MaxWarm <= 0 {
 		opts.MaxWarm = 32
 	}
+	if err := supply.ValidateWarmTargets(opts.WarmTargets, opts.MaxWarm); err != nil {
+		return nil, fmt.Errorf("%w: %s", errs.ErrInvalid, err)
+	}
 	if opts.Egress != nil && opts.EgressFactory != nil {
 		return nil, fmt.Errorf("%w: egress and egress factory are mutually exclusive", errs.ErrInvalid)
 	}
@@ -164,26 +175,25 @@ func Open(opts Options) (*App, error) {
 	}
 	sandboxConfigLocks := new(execution.KeyedLocks[string])
 	sandboxLifecycleLocks := new(execution.KeyedLocks[string])
-	templateSupplyLocks := new(execution.KeyedLocks[string])
+	supplyLocks := new(execution.KeyedLocks[string])
 	tenantIdempotencyLocks := new(operation.IdempotencyLocks)
 	nodeIdempotencyLocks := new(execution.KeyedLocks[string])
 	admissionGate := execution.NewAdmissionGate(registrationMu, lifetime, state.ManualRecovery())
 	snapshotProofs := machine.NewSnapshotProofs(state.Directory(), opts.Backend)
 	resourceProofs := machine.NewResourceProofs(snapshotProofs, sandbox.ActivationProofs{})
-	authentication := authorization.NewAuthentication(opts.AdminToken, authorization.New(state.Database()), sandbox.NewCapabilityLookup(state.Database()), state.Sign)
+	authentication := authorization.NewAuthentication(opts.AdminToken, authorization.New(state.Database()), sandbox.NewCapabilityLookup(state.Database()))
 	operations := operation.NewMonitor(state.Database(), workers)
 	registry := ephemeral.New()
-	commandIdentity := operation.NewCommandIdentity(operation.New(state.Database()), operations, registry, state.Sign)
+	commandIdentity := operation.NewRetryIdentity(operation.New(state.Database()), operations)
 	service := &App{
 		Authentication:   authentication,
 		Availability:     execution.NewAvailability(registrationMu),
 		registrationMu:   registrationMu,
 		CommandIdentity:  commandIdentity,
-		AdmissionPolicy:  sandbox.NewAdmissionPolicy(opts.MaxTTL, registry),
+		AdmissionPolicy:  sandbox.NewAdmissionPolicy(opts.MaxTTL, registry, state.Credentials()),
 		Catalog:          sandbox.NewCatalog(state.Database()),
-		TemplateCatalog:  supply.NewTemplateCatalog(state.Database()),
 		OperationMonitor: operations,
-		OperationViews:   sandbox.NewOperationViews(state.Database(), operations, authentication),
+		OperationViews:   sandbox.NewOperationViews(state.Database(), operations, authentication, state.Credentials()),
 		Tenants: authorization.NewTenants(authorization.New(state.Database()), authorization.TenantDependencies{
 			StoreWriteMu:   storeWriteMu,
 			Lifetime:       lifetime,
@@ -265,9 +275,10 @@ func Open(opts Options) (*App, error) {
 		Handoff:   sandbox.VMReclamationParticipant{},
 		Usage:     supply.ResourceUsage{},
 	}, opts.Fault)
+	warmQueue := supply.NewWarmQueue()
 	service.SupplyCleanup = supply.NewSupplyCleanup(state, supply.SupplyCleanupDependencies{
 		StoreWriteMu:         storeWriteMu,
-		TemplateSupplyLocks:  templateSupplyLocks,
+		SupplyLocks:          supplyLocks,
 		NodeIdempotencyLocks: nodeIdempotencyLocks,
 		AdmissionGate:        admissionGate,
 		Workers:              workers,
@@ -275,6 +286,7 @@ func Open(opts Options) (*App, error) {
 		Stops:                service.Stops,
 		Captures:             service.CaptureDiscard,
 		VMReclamation:        service.VMReclamation,
+		WarmQueue:            warmQueue,
 		Ownership:            sandbox.SupplyCleanupProofs{},
 	}, opts.Fault)
 	service.GC = gc.NewCollector(state, gc.CollectorDependencies{
@@ -289,11 +301,22 @@ func Open(opts Options) (*App, error) {
 		Supply:               service.SupplyCleanup,
 		Snapshots:            service.SnapshotDeletion,
 		Raw:                  service.CaptureCleanup,
+		WarmTargets:          opts.WarmTargets,
 	}, opts.Fault)
-	audits := dataplane.NewAudits(state, storeWriteMu, lifetime)
+	if opts.AuditMaxBytes <= 0 {
+		opts.AuditMaxBytes = 16 << 20
+	}
+	auditLog, err := audit.Open(filepath.Join(state.Directory(), "audit"), opts.AuditMaxBytes)
+	if err != nil {
+		closeCtx, stop := context.WithTimeout(context.Background(), 10*time.Second)
+		defer stop()
+		return nil, errors.Join(err, service.Close(closeCtx))
+	}
+	audits := dataplane.NewAudits(auditLog, storeWriteMu, lifetime, state.ManualRecovery())
 	proxySockets := dataplane.NewProxySockets(state, lifetime.Context(), opts.Backend)
 	service.Audits = audits
 	service.ProxySockets = proxySockets
+	service.auditLog = auditLog
 	if opts.EgressFactory != nil {
 		bindings := service.DirectBindings
 		service.Options.Egress, service.Options.CAPEM, err = opts.EgressFactory(EgressCallbacks{
@@ -347,7 +370,8 @@ func Open(opts Options) (*App, error) {
 	service.ChildOperations = machine.NewChildOperations(state, storeWriteMu, lifetime.Context())
 	service.Supply = supply.NewSupply(state, supply.SupplyDependencies{
 		VMGuards:               vmGuards,
-		TemplateSupplyLocks:    templateSupplyLocks,
+		SupplyLocks:            supplyLocks,
+		WarmQueue:              warmQueue,
 		TenantIdempotencyLocks: tenantIdempotencyLocks,
 		AdmissionGate:          admissionGate,
 		Workers:                workers,
@@ -362,10 +386,11 @@ func Open(opts Options) (*App, error) {
 		DirectPolicies:         service.DirectPolicies,
 		ChildOperations:        service.ChildOperations,
 	}, supply.SupplyOptions{
-		Backend: opts.Backend,
-		Guest:   opts.Guest,
-		MaxWarm: opts.MaxWarm,
-		Fault:   opts.Fault,
+		Backend:     opts.Backend,
+		Guest:       opts.Guest,
+		MaxWarm:     opts.MaxWarm,
+		WarmTargets: opts.WarmTargets,
+		Fault:       opts.Fault,
 	})
 	service.WarmClaims = sandbox.NewWarmClaims(state, sandbox.WarmClaimDependencies{
 		StoreWriteMu:          storeWriteMu,
@@ -381,6 +406,7 @@ func Open(opts Options) (*App, error) {
 		VMReclamation:         service.VMReclamation,
 		DirectPolicies:        service.DirectPolicies,
 		ChildOperations:       service.ChildOperations,
+		WarmQueue:             warmQueue,
 	}, opts.Fault)
 	service.Lifecycle = sandbox.NewLifecycle(state, sandbox.LifecycleDependencies{
 		StoreWriteMu:           storeWriteMu,
@@ -480,13 +506,14 @@ func Open(opts Options) (*App, error) {
 	directPolicies := service.DirectPolicies
 	vmReclamation := service.VMReclamation
 	service.Reconcile = reconcile.New(state, reconcile.Dependencies{
-		Lifetime:     lifetime,
-		Workers:      workers,
-		Availability: service.Availability,
-		Lifecycle:    service.Lifecycle,
-		Supply:       service.Supply,
-		Dataplane:    service.Dataplane,
-		Provisioning: service.Provisioning,
+		Lifetime:      lifetime,
+		Workers:       workers,
+		Availability:  service.Availability,
+		Lifecycle:     service.Lifecycle,
+		Supply:        service.Supply,
+		SupplyCleanup: service.SupplyCleanup,
+		Dataplane:     service.Dataplane,
+		Provisioning:  service.Provisioning,
 	}, []reconcile.ResumeWorkflow{
 		func(id string) (bool, error) {
 			return directPolicies.ResumePendingRetirement(lifetime.Context(), id)
@@ -534,6 +561,9 @@ func (a *App) Close(ctx context.Context) error {
 		defer a.StoreWriteMu.Unlock()
 		if closer, ok := a.Options.Backend.(io.Closer); ok {
 			err = errors.Join(err, closer.Close())
+		}
+		if a.auditLog != nil {
+			err = errors.Join(err, a.auditLog.Close())
 		}
 		return errors.Join(err, a.State.Close())
 	})

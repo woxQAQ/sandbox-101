@@ -15,17 +15,18 @@ import (
 )
 
 type Settings struct {
-	Env         map[string]string           `json:"env"`
-	Policy      egress.Policy               `json:"policy"`
-	Secrets     map[string]egress.Injection `json:"secrets,omitempty"`
-	TTLSeconds  int64                       `json:"ttl_seconds"`
-	OnExpire    string                      `json:"on_expire"`
-	AutoRenew   bool                        `json:"auto_renew"`
-	Deadline    time.Time                   `json:"deadline"`
-	PausedUntil time.Time                   `json:"paused_until"`
-	Generation  string                      `json:"generation"`
-	Instance    string                      `json:"instance"`
-	ActiveEpoch string                      `json:"active_epoch,omitempty"`
+	Env                map[string]string           `json:"env"`
+	Policy             egress.Policy               `json:"policy"`
+	Secrets            map[string]egress.Injection `json:"secrets,omitempty"`
+	CredentialsVersion string                      `json:"credentials_version,omitempty"` // Frozen credential reference; values stay in the credential store.
+	TTLSeconds         int64                       `json:"ttl_seconds"`
+	OnExpire           string                      `json:"on_expire"`
+	AutoRenew          bool                        `json:"auto_renew"`
+	Deadline           time.Time                   `json:"deadline"`
+	PausedUntil        time.Time                   `json:"paused_until"`
+	Generation         string                      `json:"generation"`
+	Instance           string                      `json:"instance"`
+	ActiveEpoch        string                      `json:"active_epoch,omitempty"`
 }
 
 func (s Settings) hasCredentials(secrets map[string]egress.Secret) bool {
@@ -65,9 +66,9 @@ func LoadSettingsInTx(ctx context.Context, tx *sql.Tx, id string) (Settings, err
 
 func insertSettings(ctx context.Context, tx *sql.Tx, id string, s Settings) error {
 	return store.RequireOne(dbgen.New(tx).InsertSandboxSettings(ctx, dbgen.InsertSandboxSettingsParams{
-		SandboxID:  id,
-		Generation: s.Generation,
-		Settings:   operation.Encode(s),
+		ID:                 id,
+		SettingsGeneration: optionalID(s.Generation),
+		Settings:           operation.Encode(s),
 	}))
 }
 
@@ -87,9 +88,10 @@ func replaceSettings(ctx context.Context, tx *sql.Tx, id string, before, after S
 		return err
 	}
 	if err := store.RequireOne(dbgen.New(tx).ReplaceSettings(ctx, dbgen.ReplaceSettingsParams{
-		SandboxID:  id,
-		Generation: after.Generation,
-		Settings:   operation.Encode(after),
+		ID:                   id,
+		SettingsGeneration:   optionalID(after.Generation),
+		Settings:             operation.Encode(after),
+		SettingsGeneration_2: optionalID(before.Generation),
 	})); err != nil {
 		return err
 	}
@@ -100,4 +102,37 @@ func replaceSettings(ctx context.Context, tx *sql.Tx, id string, before, after S
 // admission for this sandbox. sql.ErrNoRows means no operation holds the fence.
 func LifecycleFence(ctx context.Context, query store.DBTX, id string) (string, error) {
 	return dbgen.New(query).GetFence(ctx, id)
+}
+
+// insertFence claims the sandbox's single fence slot for one operation.
+func insertFence(ctx context.Context, tx *sql.Tx, sandboxID, operationID string) error {
+	return store.RequireOne(dbgen.New(tx).InsertFence(ctx, dbgen.InsertFenceParams{
+		FenceOperationID: optionalID(operationID),
+		ID:               sandboxID,
+	}))
+}
+
+// upsertFence hands the fence slot to the next operation in the caller's workflow.
+func upsertFence(ctx context.Context, tx *sql.Tx, sandboxID, operationID string) error {
+	return store.RequireOne(dbgen.New(tx).UpsertFence(ctx, dbgen.UpsertFenceParams{
+		FenceOperationID: optionalID(operationID),
+		ID:               sandboxID,
+	}))
+}
+
+// deleteFence releases the fence only under its owning operation.
+func deleteFence(ctx context.Context, tx *sql.Tx, sandboxID, operationID string) error {
+	return store.RequireOne(dbgen.New(tx).DeleteFence(ctx, dbgen.DeleteFenceParams{
+		ID:               sandboxID,
+		FenceOperationID: optionalID(operationID),
+	}))
+}
+
+// clearSettings retires settings that still carry one unchanged generation,
+// so the next guarded insert can claim the column pair.
+func clearSettings(ctx context.Context, tx *sql.Tx, sandboxID, generation string) error {
+	return store.RequireOne(dbgen.New(tx).ClearSettings(ctx, dbgen.ClearSettingsParams{
+		ID:                 sandboxID,
+		SettingsGeneration: optionalID(generation),
+	}))
 }

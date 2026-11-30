@@ -50,14 +50,12 @@ func CaptureCleanupProof(ctx context.Context, tx *sql.Tx, step CaptureStep, targ
 	if body != step.Hash {
 		return fmt.Errorf("raw capture cleanup input changed")
 	}
-	count, err := quota.CountResourceReference(ctx, tx, quota.ResourceReference{
-		Kind:       "image",
-		ID:         r.Config.Image,
-		HolderKind: "capture",
-		HolderID:   step.OperationID,
-	})
+	count, err := CountStepImageHolder(ctx, tx, step.OperationID, r.Config.Image)
 	if err != nil || count != 1 {
 		return fmt.Errorf("raw capture image dependency missing: %v", err)
+	}
+	if count, err = CountVMSourceCaptureStep(ctx, tx, vm, step.OperationID); err != nil || count != 1 {
+		return fmt.Errorf("raw capture source VM holder missing: %v", err)
 	}
 	return nil
 }
@@ -65,7 +63,7 @@ func CaptureCleanupProof(ctx context.Context, tx *sql.Tx, step CaptureStep, targ
 // LoadPendingReleaseCaptures loads and verifies the captures still pending
 // cleanup for a released VM; it performs no deletion.
 func LoadPendingReleaseCaptures(ctx context.Context, tx *sql.Tx, vm, instance string) ([]CaptureStep, error) {
-	ids, err := quota.ResourceHolderIDs(ctx, tx, "vm", vm, "capture")
+	ids, err := VMCaptureSteps(ctx, tx, vm)
 	if err != nil {
 		return nil, err
 	}
@@ -194,10 +192,7 @@ func (c *Captures) captureProof(ctx context.Context, tx *sql.Tx, step CaptureSte
 		return currentMachine, fmt.Errorf("capture source image publication changed: %v", err)
 	}
 	shape := currentMachine.Resource.Config.Shape
-	if count, err := quota.CountMatchingReservation(ctx, tx, quota.Reservation{
-		Owner: "snapshot:" + publication.ID,
-		Bytes: (2*shape.MemoryMiB + shape.DiskMiB + 224) << 20,
-	}); err != nil || count != 1 {
+	if count, err := CountSnapshotHostCharge(ctx, tx, publication.ID, (2*shape.MemoryMiB+shape.DiskMiB+224)<<20); err != nil || count != 1 {
 		return currentMachine, fmt.Errorf("capture responsibility missing: %v", err)
 	}
 	checks := []func() (int64, error){
@@ -210,12 +205,7 @@ func (c *Captures) captureProof(ctx context.Context, tx *sql.Tx, step CaptureSte
 			}, shape.DiskMiB)
 		},
 		func() (int64, error) {
-			return quota.CountResourceReference(ctx, tx, quota.ResourceReference{
-				Kind:       "vm",
-				ID:         source.Candidate,
-				HolderKind: "sandbox",
-				HolderID:   sandboxRecord.ID,
-			})
+			return CountVMOwnerHolders(ctx, tx, source.Candidate)
 		},
 		func() (int64, error) {
 			return quota.CountMatchingCost(ctx, tx, quota.Cost{
@@ -229,29 +219,21 @@ func (c *Captures) captureProof(ctx context.Context, tx *sql.Tx, step CaptureSte
 			})
 		},
 		func() (int64, error) {
-			return quota.CountCostReference(ctx, tx, quota.CostReference{
-				TenantID:   publication.TenantID,
-				Kind:       "pending_storage",
-				Key:        step.OperationID + ":capture",
-				HolderKind: "engine_dependency",
-				HolderID:   step.OperationID + ":capture",
+			return CountCostHolder(ctx, tx, quota.CostIdentity{
+				TenantID:        publication.TenantID,
+				Kind:            "pending_storage",
+				Key:             step.OperationID + ":capture",
+				SourceOperation: step.OperationID,
+			}, CostHolder{
+				Kind: "engine_dependency",
+				ID:   step.OperationID + ":capture",
 			})
 		},
 		func() (int64, error) {
-			return quota.CountResourceReference(ctx, tx, quota.ResourceReference{
-				Kind:       "vm",
-				ID:         source.Candidate,
-				HolderKind: "capture",
-				HolderID:   step.OperationID,
-			})
+			return CountVMSourceCaptureStep(ctx, tx, source.Candidate, step.OperationID)
 		},
 		func() (int64, error) {
-			return quota.CountResourceReference(ctx, tx, quota.ResourceReference{
-				Kind:       "image",
-				ID:         currentMachine.Resource.Config.Image,
-				HolderKind: "capture",
-				HolderID:   step.OperationID,
-			})
+			return CountStepImageHolder(ctx, tx, step.OperationID, currentMachine.Resource.Config.Image)
 		},
 	}
 	for _, check := range checks {

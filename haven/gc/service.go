@@ -35,6 +35,7 @@ type Collector struct {
 	supply               *supply.SupplyCleanup
 	snapshots            *machine.SnapshotDeletion
 	raw                  *machine.CaptureCleanup
+	warmTargets          []supply.WarmTarget
 	faultPoint           func(string) error
 }
 
@@ -50,6 +51,7 @@ type CollectorDependencies struct {
 	Supply               *supply.SupplyCleanup
 	Snapshots            *machine.SnapshotDeletion
 	Raw                  *machine.CaptureCleanup
+	WarmTargets          []supply.WarmTarget
 }
 
 func NewCollector(state *store.State, dependencies CollectorDependencies, fault func(string) error) *Collector {
@@ -67,6 +69,7 @@ func NewCollector(state *store.State, dependencies CollectorDependencies, fault 
 		supply:               dependencies.Supply,
 		snapshots:            dependencies.Snapshots,
 		raw:                  dependencies.Raw,
+		warmTargets:          dependencies.WarmTargets,
 		faultPoint:           fault,
 	}
 }

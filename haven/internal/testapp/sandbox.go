@@ -19,6 +19,22 @@ func SandboxFixtureWithFault(t *testing.T, fault func(string) error) (*applicati
 	return SandboxFixtureWithBackend(t, fault, nil)
 }
 
+// SandboxCapacityFixture starts the sandbox fixture with explicit node capacity
+// and the configured backend, so admission tests can exhaust the host budget.
+func SandboxCapacityFixture(t *testing.T, options application.Options, factory func(*testfixture.ColdRuntime) loom.Backend) (*application.App, *testfixture.ColdRuntime, loom.Backend) {
+	t.Helper()
+	guest := &testfixture.WorkloadFixture{}
+	proxy := &testfixture.EgressFixture{
+		Binds: map[string]map[string]egress.Secret{},
+	}
+	options.Guest = guest
+	options.Egress = proxy
+	options.AdminToken = "fixture-root-token"
+	service, runtime := ColdServiceWithOptions(t, options, factory)
+	t.Cleanup(guest.Close)
+	return service, runtime, service.Options.Backend
+}
+
 func SandboxFixtureWithBackend(t *testing.T, fault func(string) error, factory func(*testfixture.ColdRuntime) loom.Backend) (*application.App, *testfixture.ColdRuntime, *testfixture.WorkloadFixture, *testfixture.EgressFixture) {
 	t.Helper()
 	guest := &testfixture.WorkloadFixture{}

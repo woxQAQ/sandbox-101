@@ -24,8 +24,8 @@ func TestHavenSnapshotDeleteAdmissionAtomicity(t *testing.T) {
 	}{
 		{"INSERT", "operations", "1"},
 		{"UPDATE", "snapshots", "NEW.deleting=1"},
-		{"UPDATE", "resource_refs", "NEW.holder_kind='cleanup'"},
-		{"UPDATE", "quota_refs", "NEW.holder_kind='cleanup'"},
+		{"UPDATE", "operation_steps", "NEW.cleanup_resource_kind='snapshot'"},
+		{"UPDATE OF cleanup_status", "operation_steps", "NEW.cleanup_status='pending'"},
 	} {
 		for _, mode := range []string{
 			"ABORT,'fixture snapshot admission rejection'",

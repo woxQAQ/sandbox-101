@@ -8,10 +8,8 @@ import (
 
 	"github.com/woxQAQ/haven/machine"
 	operation "github.com/woxQAQ/haven/operation"
-	"github.com/woxQAQ/haven/quota"
 	"github.com/woxQAQ/haven/sandbox"
 	"github.com/woxQAQ/haven/store"
-	"github.com/woxQAQ/haven/supply"
 	"github.com/woxQAQ/haven/types"
 )
 
@@ -38,34 +36,6 @@ func (c *Collector) graphFence(ctx context.Context) ([]types.GCItem, error) {
 			Reason: "dangling normalized root reference",
 		})
 	}
-	references, err := quota.ResourceReferences(ctx, tx)
-	if err != nil {
-		return nil, err
-	}
-	for _, reference := range references {
-		kind, id, holder, owner := reference.Kind, reference.ID, reference.HolderKind, reference.HolderID
-		validKind := kind == "vm" || kind == "image" || kind == "snapshot"
-		validHolder := holder == "template" || holder == "vm" || holder == "snapshot" || holder == "capture" || holder == "step" || holder == "checkpoint" || holder == "checkpoint_binding" || holder == "warm" || holder == "sleep" || holder == "backing" || holder == "sandbox" || holder == "cleanup"
-		if !validKind || !validHolder || id == "" || owner == "" {
-			deferred = append(deferred, types.GCItem{
-				Kind:   "metadata",
-				ID:     id,
-				Reason: "unknown resource reference root",
-			})
-		}
-	}
-	templates, err := supply.UnresolvedTemplates(ctx, tx)
-	if err != nil {
-		return nil, err
-	}
-	for _, id := range templates {
-		deferred = append(deferred, types.GCItem{
-			Kind:   "template",
-			ID:     id,
-			Reason: "template publication root is unresolved or inconsistent",
-		})
-	}
-
 	leases, err := machine.SourceLeases(ctx, tx)
 	if err != nil {
 		return nil, err

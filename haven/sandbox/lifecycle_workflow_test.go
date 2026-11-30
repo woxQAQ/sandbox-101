@@ -2,8 +2,6 @@ package sandbox_test
 
 import (
 	"context"
-	"database/sql"
-	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -15,7 +13,6 @@ import (
 	"github.com/woxQAQ/haven/internal/testutil"
 	"github.com/woxQAQ/haven/machine"
 	"github.com/woxQAQ/haven/operation"
-	"github.com/woxQAQ/haven/sandbox"
 )
 
 func TestHavenLifecycleLinkRequiresWrite(t *testing.T) {
@@ -57,8 +54,9 @@ func TestHavenLifecycleLinkRequiresWrite(t *testing.T) {
 			if err != nil || capture.Status != "succeeded" {
 				t.Fatal("completed child was lost", capture, err)
 			}
-			if _, err = sandbox.LoadCheckpoint(context.Background(), service.State.Database(), accepted.Result.CheckpointID); !errors.Is(err, sql.ErrNoRows) {
-				t.Fatal("checkpoint published without dependency handoff", err)
+			published, err := machine.SnapshotPublished(context.Background(), service.State.Database(), "tenant", capture.Input.Snapshot.ID)
+			if err != nil || published {
+				t.Fatal("checkpoint published without dependency handoff", published, err)
 			}
 			var slots, storage int
 			if err = service.State.Database().QueryRow("SELECT COALESCE(SUM(sandbox_slots),0),COALESCE(SUM(storage_mib),0) FROM quota_resources WHERE deleted_at IS NULL AND tenant_id='tenant'").Scan(&slots, &storage); err != nil || slots != 1 || storage != 256 {
@@ -78,8 +76,11 @@ func TestHavenLifecycleLinkRequiresWrite(t *testing.T) {
 			if err != nil || done.Status != "succeeded" || backend.Count("capture") != captures {
 				t.Fatal("replay failed to reuse original child", done, err)
 			}
-			binding, err := service.Catalog.GetCheckpoint(ctx, principal, accepted.Result.CheckpointID)
-			if err != nil || binding.SnapshotID != capture.Input.Snapshot.ID {
+			binding, err := service.Catalog.GetCheckpoint(ctx, principal, done.Result.CheckpointID)
+			if err != nil {
+				t.Fatal("checkpoint rebound to another publication", binding, err)
+			}
+			if binding.SnapshotID != capture.Input.Snapshot.ID || binding.ID != capture.Input.Snapshot.ID {
 				t.Fatal("checkpoint rebound to another publication", binding, err)
 			}
 			if _, err = service.State.Database().ExecContext(ctx, `UPDATE operations SET request=replace(request,'"expected_instance"','"changed_instance"') WHERE id=?`, childOp.ID); err != nil {

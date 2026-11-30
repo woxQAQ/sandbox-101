@@ -103,8 +103,14 @@ func TestHavenStopRequiresOriginalDiskFunding(t *testing.T) {
 				query = "UPDATE quota_resources SET storage_mib=? WHERE tenant_id='tenant' AND kind='vm_disk' AND resource_key=?"
 				changed, original = history.Input.Resource.Config.Shape.DiskMiB+1, history.Input.Resource.Config.Shape.DiskMiB
 			case "holder":
-				query = "UPDATE quota_refs SET holder_id=? WHERE tenant_id='tenant' AND kind='vm_disk' AND resource_key=? AND holder_kind='active_use'"
-				changed, original = "sandbox:"+other.Result.SandboxID, "sandbox:"+claim.Result.SandboxID
+				// The disk holder is derived from the owning sandbox row: a row
+				// that no longer runs holds nothing.
+				var state string
+				if err := service.State.Database().QueryRow("SELECT state FROM sandboxes WHERE vm_id=?", claim.Result.VMID).Scan(&state); err != nil {
+					t.Fatal(err)
+				}
+				query = "UPDATE sandboxes SET state=? WHERE vm_id=?"
+				changed, original = "terminated", state
 			}
 			if err := testutil.RequireWrite(service.State.Database().Exec(query, changed, history.Input.DiskKey)); err != nil {
 				t.Fatal(err)

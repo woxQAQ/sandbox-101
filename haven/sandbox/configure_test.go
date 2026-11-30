@@ -146,19 +146,19 @@ func TestHavenConfigureFailureMatrix(t *testing.T) {
 					return nil
 				}
 			case "save_intent":
-				statement = `CREATE TRIGGER deny_config BEFORE UPDATE ON sandbox_settings WHEN CAST(NEW.settings AS TEXT) LIKE '%"REVISION":"new"%' BEGIN SELECT RAISE(ABORT,'private settings refusal'); END`
+				statement = `CREATE TRIGGER deny_config BEFORE UPDATE ON sandboxes WHEN CAST(NEW.settings AS TEXT) LIKE '%"REVISION":"new"%' BEGIN SELECT RAISE(ABORT,'private settings refusal'); END`
 			case "running_save":
-				statement = `CREATE TRIGGER deny_config BEFORE UPDATE ON sandboxes WHEN NEW.last_error='' BEGIN SELECT RAISE(ABORT,'private running refusal'); END`
+				statement = `CREATE TRIGGER deny_config BEFORE UPDATE OF settings ON sandboxes WHEN NEW.last_error='' BEGIN SELECT RAISE(ABORT,'private running refusal'); END`
 			case "final_settings":
-				statement = `CREATE TRIGGER deny_config BEFORE UPDATE ON sandbox_settings WHEN CAST(NEW.settings AS TEXT) LIKE '%"active_epoch"%' AND CAST(NEW.settings AS TEXT) LIKE '%"REVISION":"new"%' BEGIN SELECT RAISE(ABORT,'private final settings refusal'); END`
+				statement = `CREATE TRIGGER deny_config BEFORE UPDATE ON sandboxes WHEN CAST(NEW.settings AS TEXT) LIKE '%"active_epoch"%' AND CAST(NEW.settings AS TEXT) LIKE '%"REVISION":"new"%' BEGIN SELECT RAISE(ABORT,'private final settings refusal'); END`
 			case "fence_delete":
-				statement = `CREATE TRIGGER deny_config BEFORE UPDATE OF deleted_at ON sandbox_operation_fences BEGIN SELECT RAISE(ABORT,'private fence refusal'); END`
+				statement = `CREATE TRIGGER deny_config BEFORE UPDATE OF fence_operation_id ON sandboxes WHEN NEW.fence_operation_id IS NULL BEGIN SELECT RAISE(ABORT,'private fence refusal'); END`
 			case "fence_ignored":
-				statement = `CREATE TRIGGER deny_config BEFORE UPDATE OF deleted_at ON sandbox_operation_fences BEGIN SELECT RAISE(IGNORE); END`
+				statement = `CREATE TRIGGER deny_config BEFORE UPDATE OF fence_operation_id ON sandboxes WHEN NEW.fence_operation_id IS NULL BEGIN SELECT RAISE(IGNORE); END`
 			case "operation_result":
 				statement = `CREATE TRIGGER deny_config BEFORE UPDATE ON operations WHEN NEW.status='succeeded' BEGIN SELECT RAISE(ABORT,'private result refusal'); END`
 			case "commit":
-				statement = `CREATE TABLE fault_parent(id INTEGER PRIMARY KEY); CREATE TABLE fault_child(id INTEGER REFERENCES fault_parent(id) DEFERRABLE INITIALLY DEFERRED); CREATE TRIGGER deny_config AFTER UPDATE OF deleted_at ON sandbox_operation_fences BEGIN INSERT INTO fault_child VALUES(1); END`
+				statement = `CREATE TABLE fault_parent(id INTEGER PRIMARY KEY); CREATE TABLE fault_child(id INTEGER REFERENCES fault_parent(id) DEFERRABLE INITIALLY DEFERRED); CREATE TRIGGER deny_config AFTER UPDATE OF fence_operation_id ON sandboxes WHEN NEW.fence_operation_id IS NULL BEGIN INSERT INTO fault_child VALUES(1); END`
 			}
 			if statement != "" {
 				if _, err = service.State.Database().Exec(statement); err != nil {
@@ -188,7 +188,7 @@ func TestHavenConfigureFailureMatrix(t *testing.T) {
 			}
 			testutil.WaitFixtureWorker(t, service, failed.ID)
 			var fence string
-			if err = service.State.Database().QueryRow("SELECT operation_id FROM sandbox_operation_fences WHERE deleted_at IS NULL AND sandbox_id=?", before.ID).Scan(&fence); err != nil || fence != failed.ID {
+			if err = service.State.Database().QueryRow("SELECT fence_operation_id FROM sandboxes WHERE id=? AND fence_operation_id IS NOT NULL", before.ID).Scan(&fence); err != nil || fence != failed.ID {
 				t.Fatal("failure lost durable fence", fence, failed, err)
 			}
 			after, err := service.Catalog.Get(ctx, principal, before.ID)

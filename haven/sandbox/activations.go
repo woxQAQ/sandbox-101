@@ -76,7 +76,6 @@ type Activations struct {
 	caPEM              string
 	epoch              string
 	registry           *ephemeral.Registry
-	sign               func(...string) string
 	faultPoint         func(string) error
 	committer          *operation.Committer
 }
@@ -95,7 +94,6 @@ func NewActivations(state *store.State, dependencies ActivationDependencies, opt
 		caPEM:              options.CAPEM,
 		epoch:              options.Epoch,
 		registry:           dependencies.Registry,
-		sign:               state.Sign,
 		faultPoint:         options.Fault,
 		committer:          dependencies.Committer,
 	}
@@ -125,10 +123,7 @@ func (a *Activations) admitInTx(tx *sql.Tx, record operation.State, resource mac
 	if err := insertSettings(a.ctx, tx, resource.SandboxID, settings); err != nil {
 		return err
 	}
-	if err := store.RequireOne(dbgen.New(tx).InsertFence(a.ctx, dbgen.InsertFenceParams{
-		SandboxID:   resource.SandboxID,
-		OperationID: record.ID,
-	})); err != nil {
+	if err := insertFence(a.ctx, tx, resource.SandboxID, record.ID); err != nil {
 		return err
 	}
 	return insertActivationStep(a.ctx, tx, record.ID, resource.Resource.VMID, input)
@@ -268,8 +263,18 @@ func (a *Activations) blockActivationGuarded(step ActivationStep, source machine
 
 func (a *Activations) activationSecrets(step ActivationStep) (map[string]egress.Secret, error) {
 	secrets := a.registry.OperationSecrets(step.OperationID)
+	if len(secrets) == 0 && len(step.Input.Settings.Secrets) != 0 {
+		// The frozen credential version resolves values from the node-private
+		// source, so a restart does not require re-delivering secret truth.
+		resolved, err := ResolveCredentialsVersion(a.store.Credentials, step.Input.Settings.CredentialsVersion, step.Input.TenantID, step.Input.Settings.Secrets)
+		if err != nil {
+			return nil, err
+		}
+		a.registry.SetOperationSecrets(step.OperationID, resolved)
+		secrets = resolved
+	}
 	if !step.Input.Settings.hasCredentials(secrets) {
-		return nil, fmt.Errorf("%w: host credentials must be supplied again after restart", errs.ErrConflict)
+		return nil, fmt.Errorf("%w: host credentials are unavailable for this activation", errs.ErrConflict)
 	}
 	return secrets, nil
 }
@@ -290,9 +295,10 @@ func (a *Activations) bindActivation(step ActivationStep, source machine.Resourc
 	if a.egress == nil {
 		return fmt.Errorf("%w: egress effects required for this network mode", errs.ErrIncompatible)
 	}
-	// Binding fingerprints remain keyed and ephemeral. Secret values stay in the
-	// shared ephemeral registry and never enter the unified metadata.
-	fingerprint := a.sign("binding-v1", step.OperationID, guest.Socket(source.Input.Resource))
+	// Binding fingerprints are deterministic in-process keys recomputed from
+	// the frozen identities. Secret values stay in the shared ephemeral
+	// registry and never enter the unified metadata.
+	fingerprint := BindingFingerprint(step.OperationID, guest.Socket(source.Input.Resource))
 	bound := a.registry.Binding(step.Input.SandboxID)
 	if bound == fingerprint {
 		return nil

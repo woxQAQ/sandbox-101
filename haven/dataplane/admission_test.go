@@ -33,7 +33,8 @@ func TestHavenDataReadinessRenewsWithoutRenewingAttachedStreams(t *testing.T) {
 	}
 	accepted, err := service.CommandAdmission.Execute(ctx, principal, "auto-renew-stream", operation.Intent{
 		Action:     "claim",
-		TemplateID: "cold",
+		Image:      testfixture.ColdImage,
+		Shape:      testfixture.ColdShape,
 		TTLSeconds: 60,
 		AutoRenew:  true,
 		Policy: egress.Policy{
@@ -218,7 +219,7 @@ func TestHavenDataAdmissionRepeatsFinalGuard(t *testing.T) {
 					t.Fatal(err)
 				}
 			case "configuration_provenance":
-				if _, err = service.State.Database().Exec("UPDATE sandbox_settings SET settings=replace(settings,'\"env\"','\"unpublished_env\"') WHERE sandbox_id=?", sandboxView.ID); err != nil {
+				if _, err = service.State.Database().Exec("UPDATE sandboxes SET settings=replace(CAST(settings AS TEXT),'\"env\"','\"unpublished_env\"') WHERE id=?", sandboxView.ID); err != nil {
 					t.Fatal(err)
 				}
 			case "unverified_instance":
@@ -231,7 +232,7 @@ func TestHavenDataAdmissionRepeatsFinalGuard(t *testing.T) {
 					t.Fatal(loadErr)
 				}
 				settings.Deadline = time.Now().UTC().Add(-time.Second)
-				if _, err = service.State.Database().Exec("UPDATE sandbox_settings SET settings=? WHERE sandbox_id=?", operation.Encode(settings), sandboxView.ID); err != nil {
+				if _, err = service.State.Database().Exec("UPDATE sandboxes SET settings=? WHERE id=?", operation.Encode(settings), sandboxView.ID); err != nil {
 					t.Fatal(err)
 				}
 			case "shutdown":

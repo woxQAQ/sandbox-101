@@ -11,7 +11,7 @@ import (
 )
 
 const cleanupBody = `-- name: CleanupBody :one
-SELECT witness_hash FROM cleanup_intents WHERE id=? AND operation_id=? AND resource_kind=? AND resource_id=? AND status=?
+SELECT cleanup_witness_hash AS witness_hash FROM operation_steps WHERE cleanup_id=?1 AND operation_id=?2 AND cleanup_resource_kind=?3 AND cleanup_resource_id=?4 AND cleanup_status=CAST(?5 AS TEXT)
 `
 
 type CleanupBodyParams struct {
@@ -36,7 +36,7 @@ func (q *Queries) CleanupBody(ctx context.Context, arg CleanupBodyParams) (strin
 }
 
 const cleanupResourceCount = `-- name: CleanupResourceCount :one
-SELECT COUNT(*) FROM cleanup_intents WHERE resource_kind=? AND resource_id=? AND status=?
+SELECT COUNT(*) FROM operation_steps WHERE cleanup_resource_kind=?1 AND cleanup_resource_id=?2 AND cleanup_status=CAST(?3 AS TEXT)
 `
 
 type CleanupResourceCountParams struct {
@@ -53,7 +53,7 @@ func (q *Queries) CleanupResourceCount(ctx context.Context, arg CleanupResourceC
 }
 
 const completeLiveDirectCleanup = `-- name: CompleteLiveDirectCleanup :execrows
-UPDATE cleanup_intents SET status='done' WHERE id=? AND operation_id=? AND resource_kind='direct_policy' AND status IN ('armed','pending')
+UPDATE operation_steps SET cleanup_status='done' WHERE cleanup_id=?1 AND operation_id=?2 AND cleanup_resource_kind='direct_policy' AND cleanup_status IN ('armed','pending')
 `
 
 type CompleteLiveDirectCleanupParams struct {
@@ -70,7 +70,7 @@ func (q *Queries) CompleteLiveDirectCleanup(ctx context.Context, arg CompleteLiv
 }
 
 const completePendingCleanup = `-- name: CompletePendingCleanup :execrows
-UPDATE cleanup_intents SET status='done' WHERE id=? AND operation_id=? AND status='pending'
+UPDATE operation_steps SET cleanup_status='done' WHERE cleanup_id=?1 AND operation_id=?2 AND cleanup_status='pending'
 `
 
 type CompletePendingCleanupParams struct {
@@ -87,7 +87,7 @@ func (q *Queries) CompletePendingCleanup(ctx context.Context, arg CompletePendin
 }
 
 const completePendingCleanupKind = `-- name: CompletePendingCleanupKind :execrows
-UPDATE cleanup_intents SET status='done' WHERE id=? AND operation_id=? AND resource_kind=? AND status='pending'
+UPDATE operation_steps SET cleanup_status='done' WHERE cleanup_id=?1 AND operation_id=?2 AND cleanup_resource_kind=?3 AND cleanup_status='pending'
 `
 
 type CompletePendingCleanupKindParams struct {
@@ -105,7 +105,7 @@ func (q *Queries) CompletePendingCleanupKind(ctx context.Context, arg CompletePe
 }
 
 const completeRetainedCleanup = `-- name: CompleteRetainedCleanup :execrows
-UPDATE cleanup_intents SET status='done' WHERE id=? AND operation_id=? AND status='retained'
+UPDATE operation_steps SET cleanup_status='done' WHERE cleanup_id=?1 AND operation_id=?2 AND cleanup_status='retained'
 `
 
 type CompleteRetainedCleanupParams struct {
@@ -122,7 +122,7 @@ func (q *Queries) CompleteRetainedCleanup(ctx context.Context, arg CompleteRetai
 }
 
 const completeTransferredCleanup = `-- name: CompleteTransferredCleanup :execrows
-UPDATE cleanup_intents SET status='done' WHERE id=? AND operation_id=? AND status='transferred'
+UPDATE operation_steps SET cleanup_status='done' WHERE cleanup_id=?1 AND operation_id=?2 AND cleanup_status='transferred'
 `
 
 type CompleteTransferredCleanupParams struct {
@@ -139,7 +139,7 @@ func (q *Queries) CompleteTransferredCleanup(ctx context.Context, arg CompleteTr
 }
 
 const countCompletedCleanup = `-- name: CountCompletedCleanup :one
-SELECT COUNT(*) FROM cleanup_intents WHERE id=? AND operation_id=? AND status='done' AND witness_hash=?
+SELECT COUNT(*) FROM operation_steps WHERE cleanup_id=?1 AND operation_id=?2 AND cleanup_status='done' AND cleanup_witness_hash=?3
 `
 
 type CountCompletedCleanupParams struct {
@@ -156,7 +156,7 @@ func (q *Queries) CountCompletedCleanup(ctx context.Context, arg CountCompletedC
 }
 
 const countPendingCleanupResource = `-- name: CountPendingCleanupResource :one
-SELECT COUNT(*) FROM cleanup_intents WHERE resource_kind=? AND resource_id=? AND status='pending'
+SELECT COUNT(*) FROM operation_steps WHERE cleanup_resource_kind=?1 AND cleanup_resource_id=?2 AND cleanup_status='pending'
 `
 
 type CountPendingCleanupResourceParams struct {
@@ -172,7 +172,7 @@ func (q *Queries) CountPendingCleanupResource(ctx context.Context, arg CountPend
 }
 
 const countUnfinishedCleanupResource = `-- name: CountUnfinishedCleanupResource :one
-SELECT COUNT(*) FROM cleanup_intents WHERE resource_kind=? AND resource_id=? AND status!='done'
+SELECT COUNT(*) FROM operation_steps WHERE cleanup_resource_kind=?1 AND cleanup_resource_id=?2 AND cleanup_status IS NOT NULL AND cleanup_status!='done'
 `
 
 type CountUnfinishedCleanupResourceParams struct {
@@ -188,9 +188,8 @@ func (q *Queries) CountUnfinishedCleanupResource(ctx context.Context, arg CountU
 }
 
 const findRestoreStepByBacking = `-- name: FindRestoreStepByBacking :many
-SELECT operation_id FROM operation_steps WHERE step_key='resource' AND action IN ('clone','restore')
-AND json_extract(CAST(input AS TEXT),'$.restore.snapshot.id')=CAST(?1 AS TEXT)
-AND json_extract(CAST(input AS TEXT),'$.backing_holder')=CAST(?2 AS TEXT)
+SELECT operation_id FROM vm_generations WHERE deleted_at IS NULL AND memory_path<>''
+AND source_snapshot_id=?1 AND (vm_id=?2 OR operation_id=?2)
 `
 
 type FindRestoreStepByBackingParams struct {
@@ -222,7 +221,7 @@ func (q *Queries) FindRestoreStepByBacking(ctx context.Context, arg FindRestoreS
 }
 
 const getPendingCleanupBody = `-- name: GetPendingCleanupBody :one
-SELECT witness_hash FROM cleanup_intents WHERE id=? AND operation_id=? AND status='pending'
+SELECT cleanup_witness_hash AS witness_hash FROM operation_steps WHERE cleanup_id=?1 AND operation_id=?2 AND cleanup_status='pending'
 `
 
 type GetPendingCleanupBodyParams struct {
@@ -238,10 +237,9 @@ func (q *Queries) GetPendingCleanupBody(ctx context.Context, arg GetPendingClean
 }
 
 const getResourceLink = `-- name: GetResourceLink :one
-SELECT s.status,s.input_hash,s.candidate_resource_id,l.child_operation_id,l.child_kind
-FROM operation_steps s
-LEFT JOIN resource_links l ON l.parent_operation_id=s.operation_id AND l.step_key=s.step_key
-WHERE s.operation_id=?1 AND s.step_key=?2 AND s.action='resource_link'
+SELECT status,input_hash,candidate_resource_id,child_operation_id,child_kind
+FROM operation_steps
+WHERE operation_id=?1 AND step_key=?2 AND action='resource_link'
 `
 
 type GetResourceLinkParams struct {
@@ -271,7 +269,7 @@ func (q *Queries) GetResourceLink(ctx context.Context, arg GetResourceLinkParams
 }
 
 const getRetainedCleanup = `-- name: GetRetainedCleanup :one
-SELECT operation_id,witness_hash FROM cleanup_intents WHERE resource_kind=? AND resource_id=? AND status='retained'
+SELECT operation_id,cleanup_witness_hash AS witness_hash FROM operation_steps WHERE cleanup_resource_kind=?1 AND cleanup_resource_id=?2 AND cleanup_status='retained'
 `
 
 type GetRetainedCleanupParams struct {
@@ -292,7 +290,7 @@ func (q *Queries) GetRetainedCleanup(ctx context.Context, arg GetRetainedCleanup
 }
 
 const getStep = `-- name: GetStep :one
-SELECT operation_id,step_key,action,status,input_hash,input,candidate_resource_id,expected_instance,phase,progress,step_error,retired_by
+SELECT operation_id,step_key,action,status,input_hash,input,candidate_resource_id,expected_instance,phase,progress,step_error,retired_by,image_digest,source_vm_id,source_operation_id
 FROM operation_steps WHERE operation_id=? AND step_key=?
 `
 
@@ -314,6 +312,9 @@ type GetStepRow struct {
 	Progress            []byte
 	StepError           string
 	RetiredBy           sql.NullString
+	ImageDigest         string
+	SourceVmID          string
+	SourceOperationID   string
 }
 
 func (q *Queries) GetStep(ctx context.Context, arg GetStepParams) (GetStepRow, error) {
@@ -332,31 +333,35 @@ func (q *Queries) GetStep(ctx context.Context, arg GetStepParams) (GetStepRow, e
 		&i.Progress,
 		&i.StepError,
 		&i.RetiredBy,
+		&i.ImageDigest,
+		&i.SourceVmID,
+		&i.SourceOperationID,
 	)
 	return i, err
 }
 
 const insertArmedCleanup = `-- name: InsertArmedCleanup :execrows
-INSERT INTO cleanup_intents(id,operation_id,resource_kind,resource_id,status,step_key,witness_hash) VALUES(?,?,?,?,'armed',?,?)
+UPDATE operation_steps SET cleanup_id=?1,cleanup_resource_kind=?2,cleanup_resource_id=?3,cleanup_status='armed',cleanup_witness_hash=?4
+WHERE operation_id=?5 AND step_key=?6 AND cleanup_id=''
 `
 
 type InsertArmedCleanupParams struct {
 	ID           string
-	OperationID  string
 	ResourceKind string
 	ResourceID   string
-	StepKey      string
 	WitnessHash  string
+	OperationID  string
+	StepKey      string
 }
 
 func (q *Queries) InsertArmedCleanup(ctx context.Context, arg InsertArmedCleanupParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, insertArmedCleanup,
 		arg.ID,
-		arg.OperationID,
 		arg.ResourceKind,
 		arg.ResourceID,
-		arg.StepKey,
 		arg.WitnessHash,
+		arg.OperationID,
+		arg.StepKey,
 	)
 	if err != nil {
 		return 0, err
@@ -365,26 +370,27 @@ func (q *Queries) InsertArmedCleanup(ctx context.Context, arg InsertArmedCleanup
 }
 
 const insertBlockedCleanup = `-- name: InsertBlockedCleanup :execrows
-INSERT INTO cleanup_intents(id,operation_id,resource_kind,resource_id,status,step_key,witness_hash) VALUES(?,?,?,?,'blocked',?,?)
+UPDATE operation_steps SET cleanup_id=?1,cleanup_resource_kind=?2,cleanup_resource_id=?3,cleanup_status='blocked',cleanup_witness_hash=?4
+WHERE operation_id=?5 AND step_key=?6 AND cleanup_id=''
 `
 
 type InsertBlockedCleanupParams struct {
 	ID           string
-	OperationID  string
 	ResourceKind string
 	ResourceID   string
-	StepKey      string
 	WitnessHash  string
+	OperationID  string
+	StepKey      string
 }
 
 func (q *Queries) InsertBlockedCleanup(ctx context.Context, arg InsertBlockedCleanupParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, insertBlockedCleanup,
 		arg.ID,
-		arg.OperationID,
 		arg.ResourceKind,
 		arg.ResourceID,
-		arg.StepKey,
 		arg.WitnessHash,
+		arg.OperationID,
+		arg.StepKey,
 	)
 	if err != nil {
 		return 0, err
@@ -393,26 +399,27 @@ func (q *Queries) InsertBlockedCleanup(ctx context.Context, arg InsertBlockedCle
 }
 
 const insertCleanupIntent = `-- name: InsertCleanupIntent :execrows
-INSERT INTO cleanup_intents(id,operation_id,resource_kind,resource_id,status,step_key,witness_hash) VALUES(?,?,?,?,'pending',?,?)
+UPDATE operation_steps SET cleanup_id=?1,cleanup_resource_kind=?2,cleanup_resource_id=?3,cleanup_status='pending',cleanup_witness_hash=?4
+WHERE operation_id=?5 AND step_key=?6 AND cleanup_id=''
 `
 
 type InsertCleanupIntentParams struct {
 	ID           string
-	OperationID  string
 	ResourceKind string
 	ResourceID   string
-	StepKey      string
 	WitnessHash  string
+	OperationID  string
+	StepKey      string
 }
 
 func (q *Queries) InsertCleanupIntent(ctx context.Context, arg InsertCleanupIntentParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, insertCleanupIntent,
 		arg.ID,
-		arg.OperationID,
 		arg.ResourceKind,
 		arg.ResourceID,
-		arg.StepKey,
 		arg.WitnessHash,
+		arg.OperationID,
+		arg.StepKey,
 	)
 	if err != nil {
 		return 0, err
@@ -421,7 +428,7 @@ func (q *Queries) InsertCleanupIntent(ctx context.Context, arg InsertCleanupInte
 }
 
 const insertLinkStep = `-- name: InsertLinkStep :execrows
-INSERT INTO operation_steps(operation_id,step_key,action,input_hash,candidate_resource_id,expected_instance,status) VALUES(?,?,'resource_link',?,?,?,'pending')
+INSERT INTO operation_steps(operation_id,step_key,action,input_hash,candidate_resource_id,expected_instance,status,child_operation_id,child_kind) VALUES(?,?,'resource_link',?,?,?,'pending',?,?)
 `
 
 type InsertLinkStepParams struct {
@@ -430,6 +437,8 @@ type InsertLinkStepParams struct {
 	InputHash           string
 	CandidateResourceID string
 	ExpectedInstance    string
+	ChildOperationID    sql.NullString
+	ChildKind           sql.NullString
 }
 
 func (q *Queries) InsertLinkStep(ctx context.Context, arg InsertLinkStepParams) (int64, error) {
@@ -439,28 +448,6 @@ func (q *Queries) InsertLinkStep(ctx context.Context, arg InsertLinkStepParams) 
 		arg.InputHash,
 		arg.CandidateResourceID,
 		arg.ExpectedInstance,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
-const insertResourceLink = `-- name: InsertResourceLink :execrows
-INSERT INTO resource_links(parent_operation_id,step_key,child_operation_id,child_kind) VALUES(?,?,?,?)
-`
-
-type InsertResourceLinkParams struct {
-	ParentOperationID string
-	StepKey           string
-	ChildOperationID  string
-	ChildKind         string
-}
-
-func (q *Queries) InsertResourceLink(ctx context.Context, arg InsertResourceLinkParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, insertResourceLink,
-		arg.ParentOperationID,
-		arg.StepKey,
 		arg.ChildOperationID,
 		arg.ChildKind,
 	)
@@ -471,7 +458,7 @@ func (q *Queries) InsertResourceLink(ctx context.Context, arg InsertResourceLink
 }
 
 const insertResourceStep = `-- name: InsertResourceStep :execrows
-INSERT INTO operation_steps(operation_id,step_key,action,input_hash,input,progress,candidate_resource_id,expected_instance,status,phase) VALUES(?,'resource',?,?,?,?,?,?,'pending','admitted')
+INSERT INTO operation_steps(operation_id,step_key,action,input_hash,input,progress,candidate_resource_id,expected_instance,status,phase,image_digest) VALUES(?,'resource',?,?,?,?,?,?,'pending','admitted',?)
 `
 
 type InsertResourceStepParams struct {
@@ -482,6 +469,7 @@ type InsertResourceStepParams struct {
 	Progress            []byte
 	CandidateResourceID string
 	ExpectedInstance    string
+	ImageDigest         string
 }
 
 func (q *Queries) InsertResourceStep(ctx context.Context, arg InsertResourceStepParams) (int64, error) {
@@ -493,6 +481,7 @@ func (q *Queries) InsertResourceStep(ctx context.Context, arg InsertResourceStep
 		arg.Progress,
 		arg.CandidateResourceID,
 		arg.ExpectedInstance,
+		arg.ImageDigest,
 	)
 	if err != nil {
 		return 0, err
@@ -528,7 +517,7 @@ func (q *Queries) ListLiveDirectRetirements(ctx context.Context, candidateResour
 }
 
 const matchingCleanupCount = `-- name: MatchingCleanupCount :one
-SELECT COUNT(*) FROM cleanup_intents WHERE id=? AND operation_id=? AND resource_kind=? AND resource_id=? AND status=? AND witness_hash=?
+SELECT COUNT(*) FROM operation_steps WHERE cleanup_id=?1 AND operation_id=?2 AND cleanup_resource_kind=?3 AND cleanup_resource_id=?4 AND cleanup_status=CAST(?5 AS TEXT) AND cleanup_witness_hash=?6
 `
 
 type MatchingCleanupCountParams struct {
@@ -555,7 +544,7 @@ func (q *Queries) MatchingCleanupCount(ctx context.Context, arg MatchingCleanupC
 }
 
 const pendingCleanupResourceOwner = `-- name: PendingCleanupResourceOwner :one
-SELECT operation_id FROM cleanup_intents WHERE resource_kind=? AND resource_id=? AND status='pending'
+SELECT operation_id FROM operation_steps WHERE cleanup_resource_kind=?1 AND cleanup_resource_id=?2 AND cleanup_status='pending'
 `
 
 type PendingCleanupResourceOwnerParams struct {
@@ -571,7 +560,7 @@ func (q *Queries) PendingCleanupResourceOwner(ctx context.Context, arg PendingCl
 }
 
 const retainCleanup = `-- name: RetainCleanup :execrows
-UPDATE cleanup_intents SET status='retained' WHERE id=? AND operation_id=? AND status='pending'
+UPDATE operation_steps SET cleanup_status='retained' WHERE cleanup_id=?1 AND operation_id=?2 AND cleanup_status='pending'
 `
 
 type RetainCleanupParams struct {
@@ -606,7 +595,7 @@ func (q *Queries) RetireDeletionReceipt(ctx context.Context, arg RetireDeletionR
 }
 
 const transferBlockedCleanup = `-- name: TransferBlockedCleanup :execrows
-UPDATE cleanup_intents SET status='transferred' WHERE id=? AND operation_id=? AND status='blocked'
+UPDATE operation_steps SET cleanup_status='transferred' WHERE cleanup_id=?1 AND operation_id=?2 AND cleanup_status='blocked'
 `
 
 type TransferBlockedCleanupParams struct {
@@ -623,7 +612,7 @@ func (q *Queries) TransferBlockedCleanup(ctx context.Context, arg TransferBlocke
 }
 
 const transferBlockedCleanupResource = `-- name: TransferBlockedCleanupResource :execrows
-UPDATE cleanup_intents SET status='transferred' WHERE id=? AND operation_id=? AND resource_kind=? AND resource_id=? AND status='blocked'
+UPDATE operation_steps SET cleanup_status='transferred' WHERE cleanup_id=?1 AND operation_id=?2 AND cleanup_resource_kind=?3 AND cleanup_resource_id=?4 AND cleanup_status='blocked'
 `
 
 type TransferBlockedCleanupResourceParams struct {
@@ -647,7 +636,7 @@ func (q *Queries) TransferBlockedCleanupResource(ctx context.Context, arg Transf
 }
 
 const transferPendingCleanup = `-- name: TransferPendingCleanup :execrows
-UPDATE cleanup_intents SET status='transferred' WHERE id=? AND operation_id=? AND status='pending'
+UPDATE operation_steps SET cleanup_status='transferred' WHERE cleanup_id=?1 AND operation_id=?2 AND cleanup_status='pending'
 `
 
 type TransferPendingCleanupParams struct {
@@ -664,7 +653,7 @@ func (q *Queries) TransferPendingCleanup(ctx context.Context, arg TransferPendin
 }
 
 const transferPendingCleanupResource = `-- name: TransferPendingCleanupResource :execrows
-UPDATE cleanup_intents SET status='transferred' WHERE id=? AND operation_id=? AND resource_kind=? AND resource_id=? AND status='pending'
+UPDATE operation_steps SET cleanup_status='transferred' WHERE cleanup_id=?1 AND operation_id=?2 AND cleanup_resource_kind=?3 AND cleanup_resource_id=?4 AND cleanup_status='pending'
 `
 
 type TransferPendingCleanupResourceParams struct {
@@ -688,7 +677,7 @@ func (q *Queries) TransferPendingCleanupResource(ctx context.Context, arg Transf
 }
 
 const transitionCapture = `-- name: TransitionCapture :execrows
-UPDATE operation_steps SET status=?1,phase=?2,progress=?3 WHERE operation_id=?4 AND step_key='capture' AND input_hash=?5 AND status=?6 AND phase=?7 AND status IN ('pending','running')
+UPDATE operation_steps SET status=CAST(?1 AS TEXT),phase=?2,progress=?3 WHERE operation_id=?4 AND step_key='capture' AND input_hash=?5 AND status=CAST(?6 AS TEXT) AND phase=?7 AND status IN ('pending','running')
 `
 
 type TransitionCaptureParams struct {
@@ -718,7 +707,7 @@ func (q *Queries) TransitionCapture(ctx context.Context, arg TransitionCapturePa
 }
 
 const transitionDirectCleanup = `-- name: TransitionDirectCleanup :execrows
-UPDATE cleanup_intents SET status=?1 WHERE id=?2 AND operation_id=?3 AND resource_kind='direct_policy' AND status=?4
+UPDATE operation_steps SET cleanup_status=CAST(?1 AS TEXT) WHERE cleanup_id=?2 AND operation_id=?3 AND cleanup_resource_kind='direct_policy' AND cleanup_status=CAST(?4 AS TEXT)
 `
 
 type TransitionDirectCleanupParams struct {
@@ -742,7 +731,7 @@ func (q *Queries) TransitionDirectCleanup(ctx context.Context, arg TransitionDir
 }
 
 const transitionDirectRetirement = `-- name: TransitionDirectRetirement :execrows
-UPDATE operation_steps SET status=?1,phase=?2,retired_by=?3 WHERE operation_id=?4 AND step_key='direct_retirement' AND input_hash=?5 AND status=?6 AND phase=?7 AND retired_by IS NULL AND status IN ('pending','running') AND (?2<>'pending' OR status='pending') AND (?2<>'replaced' OR status='pending') AND (?2<>'complete' OR status='running')
+UPDATE operation_steps SET status=CAST(?1 AS TEXT),phase=?2,retired_by=?3 WHERE operation_id=?4 AND step_key='direct_retirement' AND input_hash=?5 AND status=CAST(?6 AS TEXT) AND phase=?7 AND retired_by IS NULL AND status IN ('pending','running') AND (?2<>'pending' OR status='pending') AND (?2<>'replaced' OR status='pending') AND (?2<>'complete' OR status='running')
 `
 
 type TransitionDirectRetirementParams struct {
@@ -772,7 +761,7 @@ func (q *Queries) TransitionDirectRetirement(ctx context.Context, arg Transition
 }
 
 const transitionResource = `-- name: TransitionResource :execrows
-UPDATE operation_steps SET phase=?1,status=?2,progress=?3 WHERE operation_id=?4 AND step_key='resource' AND phase=?5 AND status=?6 AND input_hash=?7 AND status IN ('pending','running') AND (?2<>'succeeded' OR status='running')
+UPDATE operation_steps SET phase=?1,status=CAST(?2 AS TEXT),progress=?3 WHERE operation_id=?4 AND step_key='resource' AND phase=?5 AND status=CAST(?6 AS TEXT) AND input_hash=?7 AND status IN ('pending','running') AND (CAST(?2 AS TEXT)<>'succeeded' OR status='running')
 `
 
 type TransitionResourceParams struct {

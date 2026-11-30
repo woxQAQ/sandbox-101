@@ -1,6 +1,6 @@
 # 030：Haven 控制状态、运行文件与审计的持久化设计
 
-**状态：PROPOSED，待评审。** 本文描述目标设计与实施判据。当前契约仍见 [Engine 架构](../docs/architecture.md)、[持久工作流](../docs/durable-workflows.md) 和 [Store](../haven/store/README.md)。本设计承接 [029](029-haven-document-persistence.md) 和 [参考实现逐表对照](../docs/research/haven-schema-reference-comparison.md)。
+**状态：阶段 1、2、3a、3b、3c、4a、4b、4c 与 5 已实施（见 [证据 1](evidence/030-stage-1-audit-identity.md)、[证据 2](evidence/030-stage-2-merged-relations.md)、[证据 3a](evidence/030-stage-3a-checkpoint-snapshots.md)、[证据 3b](evidence/030-stage-3b-direct-supply.md)、[证据 3c](evidence/030-stage-3c-warm-queue.md)、[证据 4a](evidence/030-stage-4a-cleanup-steps.md)、[证据 4b](evidence/030-stage-4b-business-holders.md)、[证据 4c](evidence/030-stage-4c-cost-holders.md) 与 [证据 5](evidence/030-stage-5-host-budget.md)）；普通与 integration 套件、定向 race 和静态检查通过，`just smoke`、真实 VM 与完整原生验收未运行，故状态为 IMPLEMENTED / VALIDATION_BLOCKED。** 本文描述目标设计与实施判据。当前契约仍见 [Engine 架构](../docs/architecture.md)、[持久工作流](../docs/durable-workflows.md) 和 [Store](../haven/store/README.md)。本设计承接 [029](029-haven-document-persistence.md) 和 [参考实现逐表对照](../docs/research/haven-schema-reference-comparison.md)。
 
 ## 决策
 
@@ -96,13 +96,13 @@ sequenceDiagram
 |---|---|
 | 仍有资源行的关闭、退租或失败导入 | 对应 VM、snapshot、镜像或缓存记下正在清理及负责的原 operation/step。该归属阻止新的冲突操作。 |
 | 未发布的半成品、资源行删除后还欠的工作、终态 operation 的后续清理 | 对应的清理 step 保存原工作流及证明、资源身份和接手的额度。需要独立推进的清理使用独立 step。一个原操作可交接多个目标，每项可以单独恢复。公开终态继续固定。 |
-| 删除过程中路径归谁、核验哪些 inode | `deletion_receipts` 按 `(operation_id, step_key, path)` 固定原目录及文件证明。当前路径占用以条件唯一索引保护。确认删除后释放占用，保留后续退额或核验所需的回执。 |
+| 删除过程中路径归谁、核验哪些 inode | `deletion_claims` 按 `(operation_id, step_key, path)` 固定原目录及文件证明。当前路径占用以条件唯一索引保护。确认删除后释放占用，保留后续退额或核验所需的回执。 |
 
-接手清理时，在同一事务固定接手 step 并更新原归属。调度从尚待推进的清理 step 和持久归属读取，保留清理优先级。文件缺失或效果未知时保留责任与额度。快照目录删除后仍有 backing 时，由清理 step 保留 capture 归属、镜像依赖和删除回执，末次代际回收再核验退额。照此迁移各条路径后删除 `cleanup_intents`。Cocoon 在资源 tombstone 中保存清理，CubeSandbox 从资源表查依赖并保留待清理状态，Microsandbox 用隔离目录或硬链接固定删除目标。Haven 保留现有 inode 回执协议。 [CubeSandbox 依赖查询](../references/cubesandbox/CubeMaster/pkg/templatecenter/artifact_lifecycle.go#L48) · [CubeSandbox 清理计划](../references/cubesandbox/CubeMaster/pkg/templatecenter/snapshot_table.go#L225) · [Microsandbox 删除回执](../references/microsandbox/sdk/rust/lib/image/cleanup_journal.rs#L54) · [Haven 快照退额](../haven/machine/snapshot_retirement.go#L21)
+接手清理时，在同一事务固定接手 step 并更新原归属。调度从尚待推进的清理 step 和持久归属读取，保留清理优先级。文件缺失或效果未知时保留责任与额度。快照目录删除后仍有 backing 时，由清理 step 保留 capture 归属、镜像依赖和删除回执，末次代际回收再核验退额。阶段 4a 已按此把清理身份、状态与 witness 并入所属 step，并删除 `cleanup_intents`。Cocoon 在资源 tombstone 中保存清理，CubeSandbox 从资源表查依赖并保留待清理状态，Microsandbox 用隔离目录或硬链接固定删除目标。Haven 保留现有 inode 回执协议。 [CubeSandbox 依赖查询](../references/cubesandbox/CubeMaster/pkg/templatecenter/artifact_lifecycle.go#L48) · [CubeSandbox 清理计划](../references/cubesandbox/CubeMaster/pkg/templatecenter/snapshot_table.go#L225) · [Microsandbox 删除回执](../references/microsandbox/sdk/rust/lib/image/cleanup_journal.rs#L54) · [Haven 快照退额](../haven/machine/snapshot_retirement.go#L21)
 
 ### 移除两张通用关系表
 
-GC 在同一个事务快照中从已发布目录、当前 Sandbox/VM 归属、代际 backing、在途 lease、冻结 step 和清理归属枚举具体持有人。`quota_allocations` 仍记录每笔当前额度，以 `(tenant_id, kind, resource_key)` 唯一确定。租户用量只从这张表汇总。清理 step 固定接手的精确额度键和原分配身份，末次依赖释放后核验证明，再同事务退额。共享快照仍按租户和快照 ID 只占一笔。在途预算、批量 fork、预热 VM 的零 slot 和领用后的 slot 交接都要从已登记的身份复核。
+GC 在同一个事务快照中从已发布目录、当前 Sandbox/VM 归属、代际 backing、在途 lease、冻结 step 和清理归属枚举具体持有人。`quota_resources` 仍记录每笔当前额度，以 `(tenant_id, kind, resource_key)` 唯一确定。租户用量只从这张表汇总。清理 step 固定接手的精确额度键和原分配身份，末次依赖释放后核验证明，再同事务退额。共享快照仍按租户和快照 ID 只占一笔。在途预算、批量 fork、预热 VM 的零 slot 和领用后的 slot 交接都要从已登记的身份复核。
 
 切换时对照每类现有 holder 的写入、移交和释放，比较**具体身份集合**及退额决策。路径未知、查询失败或身份集合不完整时阻断回收。覆盖全部持有人后停止双写并删除 `resource_refs` 和 `quota_refs`。 [当前 GC 根核验](../haven/gc/roots.go#L20) · [Release 额度交接](../haven/machine/release.go#L225) · [配额责任](../docs/sandbox-api.md#durable-quota-responsibility)
 
@@ -112,17 +112,86 @@ GC 在同一个事务快照中从已发布目录、当前 Sandbox/VM 归属、�
 
 进程内汇总可以缓存。重启时先从持久状态和已核验现场重建，下次接纳才使用结果。对照现有表验证各阶段及并发场景的预算，尤其是 VM 跨 daemon 重启存活、同一事务里的批量预算交接、失败后的未清理资源，以及文件系统已见占用与未落地上界的计量边界。只有恢复后仍能保守复算每项责任，才删除 `host_capacity_reservations`。E2B 的 pause 实现可参考“可见用量加未落地预留”的划分，Haven 的在途责任继续可跨重启读取。 [E2B 磁盘准入](../references/e2b-runtime/packages/orchestrator/pkg/server/pause_disk_admission.go#L168) · [Haven 宿主容量契约](../docs/engine-integration.md#容量)
 
+阶段 5 已按此交付（12 表，`user_version` 9）：删除 `host_capacity_reservations`，宿主预算改为同一次准入事务内的求和。`vms`、`operation_steps`、`snapshots`、`images`、`image_caches` 各带自己的 checked copy（`host_bytes`，以及 VM/step 的 `host_memory_mib`、`host_vcpus`），`quota.HostUsage` 一次读快照求和；`quota/queries.sql` 的 `SetStepHostCharge`/`ClearStepHostCharge`/`CountStepHostCharge` 取代 `Reserve`/`ReleaseReservation`/`TransferStorageReservation` 系列。详见 [证据 5](evidence/030-stage-5-host-budget.md)。
+
+## 阶段 4 实施分解
+
+阶段 4 删除的三张表都参与删除安全证明，不能按表名直接移除。先切换读取来源，再停止双写，最后删表；每一步都保留旧表供对照，失败时回到旧证明。执行顺序按依赖方向排列：
+
+```mermaid
+flowchart LR
+  A[4a cleanup_intents] --> B[4b resource_refs]
+  B --> C[4c quota_refs]
+  A --> D[清理 step 成为唯一调度来源]
+  B --> E[GC 根与删除证明从业务行枚举]
+  C --> F[额度退还必须由业务持有者证明]
+```
+
+### 4a：清理责任跟随 step 与资源行
+
+`cleanup_intents` 的每一条记录都必须能由已有 step 或资源行唯一重建：
+
+| 现有 intent | 迁移后的权威记录 |
+|---|---|
+| `cleanup:<op>`（release） | `release` step 行上的 `cleanup_id`/资源身份/`cleanup_status`/witness hash |
+| `discard:<op>` | `discard` step 行；被接手状态由源 step 的终态 receipt 与 discard step 的 link 表达 |
+| `capture_discard:<op>` | `capture_discard` step 行及源 capture step 的冻结引用 |
+| `snapshot_delete:<op>` | `snapshot_delete` step 行与 `deletion_claims` |
+| `direct_retirement:<op>` | `direct_retirement` step 行；`armed`/`blocked` 保存在 `cleanup_status` |
+| `supply:<op>`、`supply_cleanup:<op>` | failed/succeeded supply step 与独立 `supply_cleanup` step 行 |
+| `import_work`、`image_cache` | `images`/`image_caches` 行的导入状态，加对应 cleanup step 行 |
+
+查询替换规则：
+
+- `GetPendingCleanupBody`、`CleanupBody`、`MatchingCleanupCount` 改为读取 cleanup step 的 `input_hash` 与 phase。
+- `CountUnfinishedCleanupResource`、`PendingCleanupResourceOwner` 改为按 `candidate_resource_id` 与 cleanup action/status 查询 step。
+- `ListPendingCleanupOperations` 改为按 cleanup action 与未终态 status 查询 step；GC 不再维护第二份待清理清单。
+- 唯一索引 `active_image_collector`、`active_supply_collector` 改为 step 上的条件唯一性，或由「每个资源最多一个未终态 cleanup step」的同一查询保证。
+
+4a 已按此交付：`cleanup_intents` 的列并入 `operation_steps`，`cleanup_id` 部分唯一索引取代主键，资源/状态查询与 collector 唯一索引改读 step；输入 hash 继续作为 witness。下一步 4b 删除 `resource_refs`。
+
+### 4b：删除通用 `resource_refs`
+
+先枚举每类 holder 的具体身份，再逐类替换读取：
+
+| holder | 业务来源 |
+|---|---|
+| `vm` | `sandboxes.vm_id`/`vms` 当前归属、`vm_generations`、未终态 release/discard/capture step、warm 队列的 refill step 与 warm 引用（4b 前先把它并入 refill 状态） |
+| `snapshot` | `snapshots` 证件行、`vm_generations.source_snapshot_id` 与 memory backing、`snapshot_source_leases`、未终态 backup/fork/restore step |
+| `image` | 已发布/导入中的 `images` 行、`image_caches`、未终态 supply/build/import step |
+| 临时存储 | 未终态 clone/capture/fork/import step 冻结的预算与文件证明 |
+
+GC 从这些表枚举根，不再接受任意 `resource_kind/resource_id` 字符串。未知 step、缺失资源行或身份集合不完整时阻断，不推断为无引用。删除判据：`CountResourceHolders`、`ResourceHolderIDs`、`CountActiveSnapshotReferences` 等每个调用点都有业务查询替代，且对照测试对每类 holder 的具体 ID 集合一致。
+
+4b 已按此交付（14 表，`user_version` 7）：`operation_steps` 增加 `image_digest`、`source_vm_id`、`source_operation_id` 三个窄类型列，`machine/holders.go` 与 `supply`/`gc` 的私有查询集中表达每类 holder；warm 未领取归属由 refill step、`link:clone` VM 身份、仍 `provisioning` 的 pool sandbox、缺失的 `warm_claim` anchor 与已接纳的 `supply_cleanup` 推导，领取交接就是 anchor 与 slot 赋值。sleep 绑定改为 `sandboxes.snapshot_id`（pause capture 安装，publish running 与 release 墓碑清空）。删除 `quota/inventory.go`、`quota/queries.sql` 的引用块与 GC `graphFence` 的引用校验；未运行 `just smoke`、真实 VM 与原生镜像门禁。下一步 4c 删除 `quota_refs`。
+
+### 4c：删除 `quota_refs`
+
+`quota_resources` 继续保存每笔当前额度。依赖不再存第二张表：
+
+- `active_use`：由 sandbox 的 slot/模式、snapshot 的 sleep/publication 状态、VM 归属推导。
+- `engine_dependency`：由未终态 step 的冻结预算、VM 代际 backing、source lease 推导。
+- `cleanup`：由未终态 cleanup step 的接手额度键推导。
+
+退额只在调用方完成对应业务证明后执行；`CountCostHolders`/`CountTenantCostHolders` 的每个调用点改为一个明确的业务持有者查询，不能用「旧表为空」代替证明。删除判据：每个持有者的写入、移交和释放都有直接来源；对照测试覆盖共享快照单笔额度、warm 零 slot 到 claim slot、fork 批量预算和末次 backing 释放。
+
+4c 已按此交付（13 表，`user_version` 8）：`machine/custody.go` 以 `CostHolder` 与每类费用各一组私有查询表达完整集合与单个具名责任（slot 取 sandbox 状态与 release/discard step，`vm_disk` 取原 resource step 的 VM 归属，`snapshot` 取 publication/backing/lease/sleep，`pending_storage` 取冻结该预算的 step 及其后继 cleanup）；未知 kind、缺 operation 或 key 与 source 矛盾时返回错误而不是 0。删除 `quota/references.go` 与 `quota/queries.sql` 的引用块后，责任转移就是同事务的业务行更新：paused release 与被取代的 resume/pause 清空 `sandboxes.snapshot_id`，capture/fork/provision 在改变 step 状态后复核唯一 holder 再退休 staging 预算，release/discard/snapshot 完成在集合为空后才删费用。`quota_resources` 的 CAS 条件与租户用量语义未改。未运行 `just smoke`、真实 VM 与原生镜像门禁。阶段 5 已按此复算宿主预算。
+
+### 验证与回滚
+
+每张表删除前都要有：旧表与新读取的具体身份集合对照、重启后清理续跑、SQL 拒写保留责任、未知效果保留额度、GC 阻断与预算取消。对照不一致时停止删除并保留旧表；已删除后不提供运行时回退，开发库按 [Store 版本规则](../haven/store/README.md) 拒绝旧布局并保留现场。
+
 ## 目标 schema
 
 从现有 **30 张** baseline 表收敛到 **12 张**，另计 Goose 的 `goose_db_version`。12 张是完成所有切换后的目标，实施阶段保留仍承担有效责任的旧表。 [当前 baseline](../haven/store/migrations/000000_baseline.up.sql)
 
 | 范围 | 目标表 |
 |---|---|
-| 工作流与删除证明（3） | `operations`、`operation_steps`、`deletion_receipts` |
+| 工作流与删除证明（3） | `operations`、`operation_steps`、`deletion_claims` |
 | 租户与 Sandbox（2） | `tenants`、`sandboxes` |
 | VM 与快照（4） | `vms`、`vm_generations`、`snapshots`、`snapshot_source_leases` |
 | 镜像（2） | `images`、`image_caches` |
-| 租户额度（1） | `quota_allocations` |
+| 租户额度（1） | `quota_resources` |
 
 | 现有表 | 去向 |
 |---|---|
@@ -135,8 +204,8 @@ GC 在同一个事务快照中从已发布目录、当前 Sandbox/VM 归属、�
 | `templates`、`template_versions`、`checkpoint_bindings` | 发布、领取和 fork 直接用快照身份。 |
 | `pool_slots` | 可领取队列放内存，持久归属和已接纳的交接留在 VM 与 step。 |
 | `resource_refs`、`quota_refs` | 从业务关系和原工作流读取。 |
-| `cleanup_intents`、`host_capacity_reservations` | 清理跟随资源或原 step，宿主预算从资源和 step 复算。分别在运行路径完整切换后删除。 |
-| `deletion_claims`、`quota_resources` | 分别改名 `deletion_receipts`、`quota_allocations`。 |
+| `cleanup_intents`、`host_capacity_reservations` | 清理跟随资源或原 step，宿主预算从资源和 step 复算。分别在运行路径完整切换后删除（4a 与 5 已交付）。 |
+| `deletion_claims`、`quota_resources` | 保留现名。最后阶段不做纯内部改名：两者已分别承担删除回执与当前额度责任，改名不改变持久化边界；若以后需要对外命名，再单独评审别名。 |
 
 按业务键硬删只表达当前占用的行。`DELETE` 匹配原所有者、实例或摘要，必要写入验证影响一行。保留 operation、冻结终态、`sandboxes.terminated` 和仍被读取的历史证据。FK 保护需要存在的业务身份，跨资源硬删后仍需核验的关系关联稳定的历史身份。保留真实字段 CHECK 和业务唯一性约束，清理使用显式事务交接。同步调整 SQL 检查中对物理删除的限制。 [历史回执读取](../haven/store/deletion.go#L69) · [SQL 检查](../scripts/check-sql.py#L25)
 
@@ -146,9 +215,9 @@ GC 在同一个事务快照中从已发布目录、当前 Sandbox/VM 归属、�
 |---|---|---|
 | 1. 审计与按用途替换节点签名 | 28 表。审计接入 JSONL，替换 token、Preview、请求身份和出网绑定后删除 key 与指纹。 | 注入先同步落盘，失败 503 且无上游请求，轮转与重启恢复。覆盖凭据文件写入后事务失败、历史 token 重放、重启后重新签发 Preview、同键异版本冲突、凭据恢复及离线备份与 review。 |
 | 2. 合并直接存储关系 | 20 表。合并配置和 fence、link、VM 代际与 backing、网络安装记录、镜像 manifest 和导入占用。按历史证明准备当前态硬删。 | 核验原配置 fence、link 反查、旧实例网络回调、lease 到 backing、最终 backing 枚举、导入失败后 digest 独占和目录发布。 |
-| 3. 供给直接使用来源 ID | 16 表。去掉模板、模板版本、checkpoint binding 与池位表。 | 冷启动和快照创建使用明确来源。覆盖暂停时发布与取消发布后仍可唤醒、多 fork 共享源、切换快照后仍兑现旧 claim、并发领池和重启后的已领取与未领取分类。 |
-| 4. 清理归属与依赖切换 | 13 表。删除 `resource_refs`、`quota_refs`、`cleanup_intents`，完成依赖旧表的硬删改造。 | 核对 GC 根和额度持有人身份。覆盖终态后的清理重启、snapshot 目录硬删仍保留 backing 和额度、末次 backing 释放、原 inode 核验、失败半成品、清理移交拒写和未知结果。 |
-| 5. 宿主预算复算 | 12 表。预算可从资源和工作流核对后，删除宿主预留表。 | 验证两项并发预留不能用同一份容量、跨 daemon 重启的存活 VM、导入或复制落盘后重启、部分效果和批量 fork 峰值。旧表与新计算按责任身份及各维度进行对照。 |
+| 3. 供给直接使用来源 ID | 16 表。去掉模板、模板版本、checkpoint binding 与池位表。3a（checkpoint binding，19 表）、3b（模板，17 表）与 3c（池位，16 表）已交付。 | 冷启动和快照创建使用明确来源。覆盖暂停时发布与取消发布后仍可唤醒、多 fork 共享源、切换快照后仍兑现旧 claim、并发领池和重启后的已领取与未领取分类。 |
+| 4. 清理归属与依赖切换 | 13 表。删除 `resource_refs`、`quota_refs`、`cleanup_intents`，完成依赖旧表的硬删改造。4a（`cleanup_intents`，15 表）、4b（`resource_refs`，14 表）与 4c（`quota_refs`，13 表）已交付。 | 核对 GC 根和额度持有人身份。覆盖终态后的清理重启、snapshot 目录硬删仍保留 backing 和额度、末次 backing 释放、原 inode 核验、失败半成品、清理移交拒写和未知结果。 |
+| 5. 宿主预算复算 | 12 表。预算可从资源和工作流核对后，删除宿主预留表。已交付：12 表、`user_version` 9，删除 `host_capacity_reservations` 与 `quota.Reserve` 系列。 | 验证两项并发预留不能用同一份容量、跨 daemon 重启的存活 VM、导入或复制落盘后重启、部分效果和批量 fork 峰值。已覆盖并发接纳、重启存活 VM、导入落盘、fork 峰值与中断恢复；原生/真实 VM 门禁未运行。 |
 
 各阶段在默认 dev shell 下生成并校验 SQL，再选覆盖行为的测试。原生镜像、跨 UID 与真实 VM 验收按现行 runner 输入和权限报告。 [验证入口](../README.md#build-and-local-verification) · [Runner 边界](../scripts/README.md)
 

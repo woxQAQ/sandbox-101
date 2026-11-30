@@ -158,8 +158,8 @@ func (VMReclamationProofs) VerifyResumeDestination(ctx context.Context, tx *sql.
 // VMReclamationParticipant participates in the transaction owned by physical deletion.
 type VMReclamationParticipant struct{}
 
-func (VMReclamationParticipant) ReturnSleepSlot(ctx context.Context, tx *sql.Tx, destination *machine.QuotaDestination, holder string) error {
-	return ReturnSleepSlot(ctx, tx, destination, holder)
+func (VMReclamationParticipant) ReturnSleepSlot(ctx context.Context, tx *sql.Tx, destination *machine.QuotaDestination) error {
+	return ReturnSleepSlot(ctx, tx, destination)
 }
 
 func (VMReclamationParticipant) ReinstatePausedSandbox(ctx context.Context, tx *sql.Tx, destination *machine.QuotaDestination) error {

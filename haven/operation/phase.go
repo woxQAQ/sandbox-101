@@ -20,6 +20,12 @@ type PhaseIntent struct {
 	SnapshotID          string
 	Input               []byte
 	Progress            []byte
+	// ImageDigest is the frozen image identity this step keeps alive. It is an
+	// empty string for steps without an image dependency.
+	ImageDigest string
+	// SourceVMID is the frozen source VM of a capture step; the step column, not
+	// the captured generation, answers which VM the capture still holds.
+	SourceVMID string
 }
 
 func InsertPhaseStep(ctx context.Context, tx *sql.Tx, intent PhaseIntent) error {
@@ -38,6 +44,8 @@ func InsertPhaseStep(ctx context.Context, tx *sql.Tx, intent PhaseIntent) error 
 		},
 		ResultSnapshotID: intent.SnapshotID,
 		Progress:         intent.Progress,
+		ImageDigest:      intent.ImageDigest,
+		SourceVmID:       intent.SourceVMID,
 	}))
 }
 

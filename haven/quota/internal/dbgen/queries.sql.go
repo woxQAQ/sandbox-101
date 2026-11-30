@@ -27,22 +27,34 @@ func (q *Queries) ChargeWarmSlot(ctx context.Context, arg ChargeWarmSlotParams) 
 	return result.RowsAffected()
 }
 
-const countActiveSnapshotReferences = `-- name: CountActiveSnapshotReferences :one
-SELECT COUNT(*) FROM resource_refs WHERE deleted_at IS NULL AND resource_kind='snapshot' AND resource_id=?1 AND holder_kind!='backing' AND (holder_kind!='checkpoint' OR holder_id!=?2)
+const clearStepHostCharge = `-- name: ClearStepHostCharge :execrows
+UPDATE operation_steps SET host_bytes=0,host_memory_mib=0,host_vcpus=0
+WHERE operation_id=?1 AND step_key=?2
+  AND host_bytes=?3 AND host_memory_mib=?4 AND host_vcpus=?5
 `
 
-type CountActiveSnapshotReferencesParams struct {
-	ResourceID string
-	HolderID   string
+type ClearStepHostChargeParams struct {
+	OperationID   string
+	StepKey       string
+	HostBytes     int64
+	HostMemoryMib int64
+	HostVcpus     int64
 }
 
-// sqlc v1.30.0 does not visit bindings below NOT. De Morgan's equivalent
-// preserves the original backing/checkpoint exclusion, including NULL logic.
-func (q *Queries) CountActiveSnapshotReferences(ctx context.Context, arg CountActiveSnapshotReferencesParams) (int64, error) {
-	row := q.db.QueryRowContext(ctx, countActiveSnapshotReferences, arg.ResourceID, arg.HolderID)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
+// Responsibility handed over to the successor rows in the same transaction
+// retires the exact frozen peak; a changed amount refuses the handoff.
+func (q *Queries) ClearStepHostCharge(ctx context.Context, arg ClearStepHostChargeParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, clearStepHostCharge,
+		arg.OperationID,
+		arg.StepKey,
+		arg.HostBytes,
+		arg.HostMemoryMib,
+		arg.HostVcpus,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const countCost = `-- name: CountCost :one
@@ -56,47 +68,6 @@ type CountCostParams struct {
 
 func (q *Queries) CountCost(ctx context.Context, arg CountCostParams) (int64, error) {
 	row := q.db.QueryRowContext(ctx, countCost, arg.Kind, arg.ResourceKey)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
-const countCostHolders = `-- name: CountCostHolders :one
-SELECT COUNT(*) FROM quota_refs WHERE deleted_at IS NULL AND kind=? AND resource_key=?
-`
-
-type CountCostHoldersParams struct {
-	Kind        string
-	ResourceKey string
-}
-
-func (q *Queries) CountCostHolders(ctx context.Context, arg CountCostHoldersParams) (int64, error) {
-	row := q.db.QueryRowContext(ctx, countCostHolders, arg.Kind, arg.ResourceKey)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
-const countCostReference = `-- name: CountCostReference :one
-SELECT COUNT(*) FROM quota_refs WHERE deleted_at IS NULL AND tenant_id=? AND kind=? AND resource_key=? AND holder_kind=? AND holder_id=?
-`
-
-type CountCostReferenceParams struct {
-	TenantID    string
-	Kind        string
-	ResourceKey string
-	HolderKind  string
-	HolderID    string
-}
-
-func (q *Queries) CountCostReference(ctx context.Context, arg CountCostReferenceParams) (int64, error) {
-	row := q.db.QueryRowContext(ctx, countCostReference,
-		arg.TenantID,
-		arg.Kind,
-		arg.ResourceKey,
-		arg.HolderKind,
-		arg.HolderID,
-	)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
@@ -130,73 +101,27 @@ func (q *Queries) CountMatchingCost(ctx context.Context, arg CountMatchingCostPa
 	return count, err
 }
 
-const countMatchingReservation = `-- name: CountMatchingReservation :one
-SELECT COUNT(*) FROM host_capacity_reservations WHERE deleted_at IS NULL AND owner_key=? AND storage_bytes=? AND memory_mib=? AND vcpus=?
+const countStepHostCharge = `-- name: CountStepHostCharge :one
+SELECT COUNT(*) FROM operation_steps
+WHERE operation_id=?1 AND step_key=?2
+  AND host_bytes=?3 AND host_memory_mib=?4 AND host_vcpus=?5
 `
 
-type CountMatchingReservationParams struct {
-	OwnerKey     string
-	StorageBytes int64
-	MemoryMib    int64
-	Vcpus        int64
+type CountStepHostChargeParams struct {
+	OperationID   string
+	StepKey       string
+	HostBytes     int64
+	HostMemoryMib int64
+	HostVcpus     int64
 }
 
-func (q *Queries) CountMatchingReservation(ctx context.Context, arg CountMatchingReservationParams) (int64, error) {
-	row := q.db.QueryRowContext(ctx, countMatchingReservation,
-		arg.OwnerKey,
-		arg.StorageBytes,
-		arg.MemoryMib,
-		arg.Vcpus,
-	)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
-const countReservation = `-- name: CountReservation :one
-SELECT COUNT(*) FROM host_capacity_reservations WHERE deleted_at IS NULL AND owner_key=?
-`
-
-func (q *Queries) CountReservation(ctx context.Context, ownerKey string) (int64, error) {
-	row := q.db.QueryRowContext(ctx, countReservation, ownerKey)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
-const countResourceHolders = `-- name: CountResourceHolders :one
-SELECT COUNT(*) FROM resource_refs WHERE deleted_at IS NULL AND resource_kind=? AND resource_id=?
-`
-
-type CountResourceHoldersParams struct {
-	ResourceKind string
-	ResourceID   string
-}
-
-func (q *Queries) CountResourceHolders(ctx context.Context, arg CountResourceHoldersParams) (int64, error) {
-	row := q.db.QueryRowContext(ctx, countResourceHolders, arg.ResourceKind, arg.ResourceID)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
-const countResourceReference = `-- name: CountResourceReference :one
-SELECT COUNT(*) FROM resource_refs WHERE deleted_at IS NULL AND resource_kind=? AND resource_id=? AND holder_kind=? AND holder_id=?
-`
-
-type CountResourceReferenceParams struct {
-	ResourceKind string
-	ResourceID   string
-	HolderKind   string
-	HolderID     string
-}
-
-func (q *Queries) CountResourceReference(ctx context.Context, arg CountResourceReferenceParams) (int64, error) {
-	row := q.db.QueryRowContext(ctx, countResourceReference,
-		arg.ResourceKind,
-		arg.ResourceID,
-		arg.HolderKind,
-		arg.HolderID,
+func (q *Queries) CountStepHostCharge(ctx context.Context, arg CountStepHostChargeParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countStepHostCharge,
+		arg.OperationID,
+		arg.StepKey,
+		arg.HostBytes,
+		arg.HostMemoryMib,
+		arg.HostVcpus,
 	)
 	var count int64
 	err := row.Scan(&count)
@@ -226,70 +151,6 @@ func (q *Queries) CountStorageCost(ctx context.Context, arg CountStorageCostPara
 	var count int64
 	err := row.Scan(&count)
 	return count, err
-}
-
-const countStorageCostReference = `-- name: CountStorageCostReference :one
-SELECT COUNT(*) FROM quota_resources q JOIN quota_refs r USING(tenant_id,kind,resource_key)
-WHERE q.deleted_at IS NULL AND r.deleted_at IS NULL AND q.tenant_id=? AND q.kind=? AND q.resource_key=? AND q.storage_mib=? AND q.source_operation_id=? AND r.holder_kind=? AND r.holder_id=?
-`
-
-type CountStorageCostReferenceParams struct {
-	TenantID          string
-	Kind              string
-	ResourceKey       string
-	StorageMib        int64
-	SourceOperationID string
-	HolderKind        string
-	HolderID          string
-}
-
-func (q *Queries) CountStorageCostReference(ctx context.Context, arg CountStorageCostReferenceParams) (int64, error) {
-	row := q.db.QueryRowContext(ctx, countStorageCostReference,
-		arg.TenantID,
-		arg.Kind,
-		arg.ResourceKey,
-		arg.StorageMib,
-		arg.SourceOperationID,
-		arg.HolderKind,
-		arg.HolderID,
-	)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
-const countTenantCostHolders = `-- name: CountTenantCostHolders :one
-SELECT COUNT(*) FROM quota_refs WHERE deleted_at IS NULL AND tenant_id=? AND kind=? AND resource_key=?
-`
-
-type CountTenantCostHoldersParams struct {
-	TenantID    string
-	Kind        string
-	ResourceKey string
-}
-
-func (q *Queries) CountTenantCostHolders(ctx context.Context, arg CountTenantCostHoldersParams) (int64, error) {
-	row := q.db.QueryRowContext(ctx, countTenantCostHolders, arg.TenantID, arg.Kind, arg.ResourceKey)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
-const deductReservationBytes = `-- name: DeductReservationBytes :execrows
-UPDATE host_capacity_reservations SET storage_bytes=storage_bytes-?1 WHERE deleted_at IS NULL AND owner_key=?2 AND storage_bytes>=?1
-`
-
-type DeductReservationBytesParams struct {
-	Amount   int64
-	OwnerKey string
-}
-
-func (q *Queries) DeductReservationBytes(ctx context.Context, arg DeductReservationBytesParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, deductReservationBytes, arg.Amount, arg.OwnerKey)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
 }
 
 const deleteCost = `-- name: DeleteCost :execrows
@@ -334,32 +195,6 @@ func (q *Queries) DeleteCostAtKey(ctx context.Context, arg DeleteCostAtKeyParams
 	return result.RowsAffected()
 }
 
-const deleteCostReference = `-- name: DeleteCostReference :execrows
-UPDATE quota_refs SET deleted_at=CURRENT_TIMESTAMP WHERE deleted_at IS NULL AND tenant_id=? AND kind=? AND resource_key=? AND holder_kind=? AND holder_id=?
-`
-
-type DeleteCostReferenceParams struct {
-	TenantID    string
-	Kind        string
-	ResourceKey string
-	HolderKind  string
-	HolderID    string
-}
-
-func (q *Queries) DeleteCostReference(ctx context.Context, arg DeleteCostReferenceParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, deleteCostReference,
-		arg.TenantID,
-		arg.Kind,
-		arg.ResourceKey,
-		arg.HolderKind,
-		arg.HolderID,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
 const deleteMatchingCost = `-- name: DeleteMatchingCost :execrows
 UPDATE quota_resources SET deleted_at=CURRENT_TIMESTAMP WHERE deleted_at IS NULL AND tenant_id=? AND kind=? AND resource_key=? AND sandbox_slots=? AND storage_mib=? AND source_operation_id=?
 `
@@ -381,66 +216,6 @@ func (q *Queries) DeleteMatchingCost(ctx context.Context, arg DeleteMatchingCost
 		arg.SandboxSlots,
 		arg.StorageMib,
 		arg.SourceOperationID,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
-const deleteMatchingReservation = `-- name: DeleteMatchingReservation :execrows
-UPDATE host_capacity_reservations SET deleted_at=CURRENT_TIMESTAMP WHERE deleted_at IS NULL AND owner_key=? AND storage_bytes=? AND memory_mib=? AND vcpus=?
-`
-
-type DeleteMatchingReservationParams struct {
-	OwnerKey     string
-	StorageBytes int64
-	MemoryMib    int64
-	Vcpus        int64
-}
-
-func (q *Queries) DeleteMatchingReservation(ctx context.Context, arg DeleteMatchingReservationParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, deleteMatchingReservation,
-		arg.OwnerKey,
-		arg.StorageBytes,
-		arg.MemoryMib,
-		arg.Vcpus,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
-const deleteReservation = `-- name: DeleteReservation :execrows
-UPDATE host_capacity_reservations SET deleted_at=CURRENT_TIMESTAMP WHERE deleted_at IS NULL AND owner_key=?
-`
-
-func (q *Queries) DeleteReservation(ctx context.Context, ownerKey string) (int64, error) {
-	result, err := q.db.ExecContext(ctx, deleteReservation, ownerKey)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
-const deleteResourceReference = `-- name: DeleteResourceReference :execrows
-UPDATE resource_refs SET deleted_at=CURRENT_TIMESTAMP WHERE deleted_at IS NULL AND resource_kind=? AND resource_id=? AND holder_kind=? AND holder_id=?
-`
-
-type DeleteResourceReferenceParams struct {
-	ResourceKind string
-	ResourceID   string
-	HolderKind   string
-	HolderID     string
-}
-
-func (q *Queries) DeleteResourceReference(ctx context.Context, arg DeleteResourceReferenceParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, deleteResourceReference,
-		arg.ResourceKind,
-		arg.ResourceID,
-		arg.HolderKind,
-		arg.HolderID,
 	)
 	if err != nil {
 		return 0, err
@@ -482,6 +257,54 @@ func (q *Queries) GetUsage(ctx context.Context, tenantID string) (GetUsageRow, e
 	return i, err
 }
 
+const hostUsage = `-- name: HostUsage :one
+
+SELECT
+  CAST(COALESCE(SUM(bytes),0) AS INTEGER) AS bytes,
+  CAST(COALESCE(SUM(memory_mib),0) AS INTEGER) AS memory_mib,
+  CAST(COALESCE(SUM(vcpus),0) AS INTEGER) AS vcpus
+FROM (
+  SELECT host_bytes AS bytes,host_memory_mib AS memory_mib,host_vcpus AS vcpus
+  FROM vms WHERE deleted_at IS NULL
+  UNION ALL
+  SELECT s.host_bytes,s.host_memory_mib,s.host_vcpus
+  FROM operation_steps s
+  WHERE (s.host_bytes>0 OR s.host_memory_mib>0 OR s.host_vcpus>0)
+    AND (s.status IN ('pending','running')
+      OR EXISTS (SELECT 1 FROM vm_generations g
+        WHERE g.deleted_at IS NULL AND g.operation_id=s.operation_id AND g.step_key=s.step_key)
+      OR (s.status='failed' AND EXISTS (SELECT 1 FROM vms v
+        WHERE v.deleted_at IS NULL AND v.id=s.candidate_resource_id)))
+  UNION ALL
+  SELECT host_bytes,0,0 FROM snapshots WHERE deleted_at IS NULL
+  UNION ALL
+  SELECT host_bytes,0,0 FROM images
+  UNION ALL
+  SELECT host_bytes,0,0 FROM image_caches WHERE deleted_at IS NULL
+)
+`
+
+type HostUsageRow struct {
+	Bytes     int64
+	MemoryMib int64
+	Vcpus     int64
+}
+
+// Node host budget. Every bound below belongs to a durable business row; the
+// retired capacity ledger is not replaced by another registry.
+// Admission reads one consistent snapshot of every row that still owes host
+// space. A row stops contributing when its own lifetime ends: a live VM covers
+// its runtime once across generations, a step keeps its unlanded peak while it
+// is unfinished, while a generation it created is retained, or while a failed
+// attempt still owns a live candidate, and publications, image rows and landed
+// caches carry their own bytes.
+func (q *Queries) HostUsage(ctx context.Context) (HostUsageRow, error) {
+	row := q.db.QueryRowContext(ctx, hostUsage)
+	var i HostUsageRow
+	err := row.Scan(&i.Bytes, &i.MemoryMib, &i.Vcpus)
+	return i, err
+}
+
 const insertCost = `-- name: InsertCost :execrows
 INSERT INTO quota_resources(tenant_id,kind,resource_key,sandbox_slots,storage_mib,source_operation_id) VALUES(?,?,?,?,?,?)
 `
@@ -510,285 +333,29 @@ func (q *Queries) InsertCost(ctx context.Context, arg InsertCostParams) (int64, 
 	return result.RowsAffected()
 }
 
-const insertCostReference = `-- name: InsertCostReference :execrows
-INSERT INTO quota_refs(tenant_id,kind,resource_key,holder_kind,holder_id) VALUES(?,?,?,?,?)
+const setStepHostCharge = `-- name: SetStepHostCharge :execrows
+UPDATE operation_steps SET host_bytes=?1,host_memory_mib=?2,host_vcpus=?3
+WHERE operation_id=?4 AND step_key=?5 AND host_bytes=0 AND host_memory_mib=0 AND host_vcpus=0
 `
 
-type InsertCostReferenceParams struct {
-	TenantID    string
-	Kind        string
-	ResourceKey string
-	HolderKind  string
-	HolderID    string
+type SetStepHostChargeParams struct {
+	HostBytes     int64
+	HostMemoryMib int64
+	HostVcpus     int64
+	OperationID   string
+	StepKey       string
 }
 
-func (q *Queries) InsertCostReference(ctx context.Context, arg InsertCostReferenceParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, insertCostReference,
-		arg.TenantID,
-		arg.Kind,
-		arg.ResourceKey,
-		arg.HolderKind,
-		arg.HolderID,
+// The owning step freezes its own unlanded peak. Only an uncharged step is
+// accepted, so a resumed admission cannot replace a bound already recorded.
+func (q *Queries) SetStepHostCharge(ctx context.Context, arg SetStepHostChargeParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, setStepHostCharge,
+		arg.HostBytes,
+		arg.HostMemoryMib,
+		arg.HostVcpus,
+		arg.OperationID,
+		arg.StepKey,
 	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
-const insertReservation = `-- name: InsertReservation :execrows
-INSERT INTO host_capacity_reservations(owner_key,storage_bytes,memory_mib,vcpus) VALUES(?,?,?,?)
-`
-
-type InsertReservationParams struct {
-	OwnerKey     string
-	StorageBytes int64
-	MemoryMib    int64
-	Vcpus        int64
-}
-
-func (q *Queries) InsertReservation(ctx context.Context, arg InsertReservationParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, insertReservation,
-		arg.OwnerKey,
-		arg.StorageBytes,
-		arg.MemoryMib,
-		arg.Vcpus,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
-const insertResourceReference = `-- name: InsertResourceReference :execrows
-INSERT INTO resource_refs(resource_kind,resource_id,holder_kind,holder_id) VALUES(?,?,?,?)
-`
-
-type InsertResourceReferenceParams struct {
-	ResourceKind string
-	ResourceID   string
-	HolderKind   string
-	HolderID     string
-}
-
-func (q *Queries) InsertResourceReference(ctx context.Context, arg InsertResourceReferenceParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, insertResourceReference,
-		arg.ResourceKind,
-		arg.ResourceID,
-		arg.HolderKind,
-		arg.HolderID,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
-const listResourceReferences = `-- name: ListResourceReferences :many
-SELECT resource_kind,resource_id,holder_kind,holder_id FROM resource_refs WHERE deleted_at IS NULL ORDER BY resource_kind,resource_id
-`
-
-type ListResourceReferencesRow struct {
-	ResourceKind string
-	ResourceID   string
-	HolderKind   string
-	HolderID     string
-}
-
-func (q *Queries) ListResourceReferences(ctx context.Context) ([]ListResourceReferencesRow, error) {
-	rows, err := q.db.QueryContext(ctx, listResourceReferences)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ListResourceReferencesRow
-	for rows.Next() {
-		var i ListResourceReferencesRow
-		if err := rows.Scan(
-			&i.ResourceKind,
-			&i.ResourceID,
-			&i.HolderKind,
-			&i.HolderID,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const moveCostReference = `-- name: MoveCostReference :execrows
-UPDATE quota_refs SET holder_id=?1
-WHERE deleted_at IS NULL AND tenant_id=?2 AND kind=?3 AND resource_key=?4
-AND holder_kind=?5 AND holder_id=?6
-`
-
-type MoveCostReferenceParams struct {
-	NextID      string
-	TenantID    string
-	CostKind    string
-	ResourceKey string
-	HolderKind  string
-	PreviousID  string
-}
-
-func (q *Queries) MoveCostReference(ctx context.Context, arg MoveCostReferenceParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, moveCostReference,
-		arg.NextID,
-		arg.TenantID,
-		arg.CostKind,
-		arg.ResourceKey,
-		arg.HolderKind,
-		arg.PreviousID,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
-const reservedBytes = `-- name: ReservedBytes :one
-SELECT CAST(COALESCE(SUM(storage_bytes),0) AS INTEGER) FROM host_capacity_reservations WHERE deleted_at IS NULL
-`
-
-func (q *Queries) ReservedBytes(ctx context.Context) (int64, error) {
-	row := q.db.QueryRowContext(ctx, reservedBytes)
-	var column_1 int64
-	err := row.Scan(&column_1)
-	return column_1, err
-}
-
-const reservedCapacity = `-- name: ReservedCapacity :one
-SELECT CAST(COALESCE(SUM(storage_bytes),0) AS INTEGER) AS storage_bytes, CAST(COALESCE(SUM(memory_mib),0) AS INTEGER) AS memory_mib, CAST(COALESCE(SUM(vcpus),0) AS INTEGER) AS vcpus FROM host_capacity_reservations WHERE deleted_at IS NULL
-`
-
-type ReservedCapacityRow struct {
-	StorageBytes int64
-	MemoryMib    int64
-	Vcpus        int64
-}
-
-func (q *Queries) ReservedCapacity(ctx context.Context) (ReservedCapacityRow, error) {
-	row := q.db.QueryRowContext(ctx, reservedCapacity)
-	var i ReservedCapacityRow
-	err := row.Scan(&i.StorageBytes, &i.MemoryMib, &i.Vcpus)
-	return i, err
-}
-
-const resourceHolderIDs = `-- name: ResourceHolderIDs :many
-SELECT holder_id FROM resource_refs WHERE deleted_at IS NULL AND resource_kind=? AND resource_id=? AND holder_kind=? ORDER BY holder_id
-`
-
-type ResourceHolderIDsParams struct {
-	ResourceKind string
-	ResourceID   string
-	HolderKind   string
-}
-
-func (q *Queries) ResourceHolderIDs(ctx context.Context, arg ResourceHolderIDsParams) ([]string, error) {
-	rows, err := q.db.QueryContext(ctx, resourceHolderIDs, arg.ResourceKind, arg.ResourceID, arg.HolderKind)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []string
-	for rows.Next() {
-		var holder_id string
-		if err := rows.Scan(&holder_id); err != nil {
-			return nil, err
-		}
-		items = append(items, holder_id)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const transferCostReference = `-- name: TransferCostReference :execrows
-UPDATE quota_refs SET holder_kind=?1,holder_id=?2
-WHERE deleted_at IS NULL AND tenant_id=?3 AND kind=?4 AND resource_key=?5
-AND holder_kind=?6 AND holder_id=?7
-`
-
-type TransferCostReferenceParams struct {
-	NextKind     string
-	NextID       string
-	TenantID     string
-	CostKind     string
-	ResourceKey  string
-	PreviousKind string
-	PreviousID   string
-}
-
-func (q *Queries) TransferCostReference(ctx context.Context, arg TransferCostReferenceParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, transferCostReference,
-		arg.NextKind,
-		arg.NextID,
-		arg.TenantID,
-		arg.CostKind,
-		arg.ResourceKey,
-		arg.PreviousKind,
-		arg.PreviousID,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
-const transferResourceReference = `-- name: TransferResourceReference :execrows
-UPDATE resource_refs SET holder_kind=?1,holder_id=?2
-WHERE deleted_at IS NULL AND resource_kind=?3 AND resource_id=?4
-AND holder_kind=?5 AND holder_id=?6
-`
-
-type TransferResourceReferenceParams struct {
-	NextKind     string
-	NextID       string
-	ResourceKind string
-	ResourceID   string
-	PreviousKind string
-	PreviousID   string
-}
-
-func (q *Queries) TransferResourceReference(ctx context.Context, arg TransferResourceReferenceParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, transferResourceReference,
-		arg.NextKind,
-		arg.NextID,
-		arg.ResourceKind,
-		arg.ResourceID,
-		arg.PreviousKind,
-		arg.PreviousID,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
-const transferStorageReservation = `-- name: TransferStorageReservation :execrows
-UPDATE host_capacity_reservations SET owner_key=?1
-WHERE deleted_at IS NULL AND owner_key=?2 AND storage_bytes=?3 AND memory_mib=0 AND vcpus=0
-`
-
-type TransferStorageReservationParams struct {
-	NextOwnerKey     string
-	PreviousOwnerKey string
-	StorageBytes     int64
-}
-
-func (q *Queries) TransferStorageReservation(ctx context.Context, arg TransferStorageReservationParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, transferStorageReservation, arg.NextOwnerKey, arg.PreviousOwnerKey, arg.StorageBytes)
 	if err != nil {
 		return 0, err
 	}

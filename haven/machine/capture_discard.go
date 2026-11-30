@@ -176,7 +176,7 @@ func (cd *CaptureDiscard) captureDiscardAdmissionProof(ctx context.Context, tx *
 	return verifyCaptureDiscardCustody(ctx, tx, step, captureDiscardCustody{
 		Deleting:      0,
 		CleanupStatus: "blocked",
-		Holder: quota.Holder{
+		Holder: CostHolder{
 			Kind: "engine_dependency",
 			ID:   step.Input.Source.OperationID + ":capture",
 		},
@@ -198,7 +198,7 @@ func (cd *CaptureDiscard) captureDiscardProof(ctx context.Context, tx *sql.Tx, s
 	if err = verifyCaptureDiscardCustody(ctx, tx, step, captureDiscardCustody{
 		Deleting:      1,
 		CleanupStatus: "transferred",
-		Holder: quota.Holder{
+		Holder: CostHolder{
 			Kind: "cleanup",
 			ID:   step.OperationID + ":capture_discard",
 		},
@@ -238,7 +238,7 @@ func (cd *CaptureDiscard) captureDiscardProof(ctx context.Context, tx *sql.Tx, s
 type captureDiscardCustody struct {
 	Deleting      int64
 	CleanupStatus string
-	Holder        quota.Holder
+	Holder        CostHolder
 }
 
 func verifyCaptureDiscardCustody(ctx context.Context, tx *sql.Tx, step CaptureDiscardStep, expected captureDiscardCustody) error {
@@ -274,10 +274,7 @@ func verifyCaptureDiscardCustody(ctx context.Context, tx *sql.Tx, step CaptureDi
 		return fmt.Errorf("capture discard original cleanup changed")
 	}
 	shape := resource.Input.Resource.Config.Shape
-	if count, err := quota.CountMatchingReservation(ctx, tx, quota.Reservation{
-		Owner: "snapshot:" + snapshot.ID,
-		Bytes: (2*shape.MemoryMiB + shape.DiskMiB + 224) << 20,
-	}); err != nil || count != 1 {
+	if count, err := CountSnapshotHostCharge(ctx, tx, snapshot.ID, (2*shape.MemoryMiB+shape.DiskMiB+224)<<20); err != nil || count != 1 {
 		return fmt.Errorf("capture discard responsibility changed: %v", err)
 	}
 	checks := []struct {
@@ -296,35 +293,29 @@ func verifyCaptureDiscardCustody(ctx context.Context, tx *sql.Tx, step CaptureDi
 			})
 		}, 1},
 		{func() (int64, error) {
-			return quota.CountTenantCostHolders(ctx, tx, request.TenantID, "pending_storage", source.OperationID+":capture")
-		}, 1},
-		{func() (int64, error) {
-			return quota.CountCostReference(ctx, tx, quota.CostReference{
-				TenantID:   request.TenantID,
-				Kind:       "pending_storage",
-				Key:        source.OperationID + ":capture",
-				HolderKind: expected.Holder.Kind,
-				HolderID:   expected.Holder.ID,
+			return CountCostHolders(ctx, tx, quota.CostIdentity{
+				TenantID:        request.TenantID,
+				Kind:            "pending_storage",
+				Key:             source.OperationID + ":capture",
+				SourceOperation: source.OperationID,
 			})
 		}, 1},
 		{func() (int64, error) {
-			return quota.CountResourceReference(ctx, tx, quota.ResourceReference{
-				Kind:       "vm",
-				ID:         resource.Candidate,
-				HolderKind: "capture",
-				HolderID:   source.OperationID,
-			})
+			return CountCostHolder(ctx, tx, quota.CostIdentity{
+				TenantID:        request.TenantID,
+				Kind:            "pending_storage",
+				Key:             source.OperationID + ":capture",
+				SourceOperation: source.OperationID,
+			}, expected.Holder)
 		}, 1},
 		{func() (int64, error) {
-			return quota.CountResourceReference(ctx, tx, quota.ResourceReference{
-				Kind:       "image",
-				ID:         resource.Input.Resource.Config.Image,
-				HolderKind: "capture",
-				HolderID:   source.OperationID,
-			})
+			return CountVMSourceCaptureStep(ctx, tx, resource.Candidate, source.OperationID)
 		}, 1},
 		{func() (int64, error) {
-			return quota.CountResourceHolders(ctx, tx, "snapshot", snapshot.ID)
+			return CountStepImageHolder(ctx, tx, source.OperationID, resource.Input.Resource.Config.Image)
+		}, 1},
+		{func() (int64, error) {
+			return CountSnapshotLiveHolders(ctx, tx, snapshot.ID)
 		}, 0},
 	}
 	for _, check := range checks {

@@ -10,6 +10,7 @@ import (
 	"slices"
 
 	"github.com/woxQAQ/haven/authorization"
+	"github.com/woxQAQ/haven/credentials"
 	"github.com/woxQAQ/haven/ephemeral"
 	"github.com/woxQAQ/haven/execution"
 	"github.com/woxQAQ/haven/internal/errs"
@@ -42,7 +43,7 @@ type ForkDependencies struct {
 	Registry               *ephemeral.Registry
 	Proofs                 machine.SnapshotProofs
 	Committer              *operation.Committer
-	CommandIdentity        *operation.CommandIdentity
+	CommandIdentity        *operation.RetryIdentity
 	AdmissionPolicy        *AdmissionPolicy
 	Availability           *execution.Availability
 	OperationMonitor       *operation.Monitor
@@ -67,7 +68,7 @@ type Forks struct {
 	registry               *ephemeral.Registry
 	proofs                 machine.SnapshotProofs
 	catalog                *Catalog
-	identity               *operation.CommandIdentity
+	identity               *operation.RetryIdentity
 	admissionPolicy        *AdmissionPolicy
 	availability           *execution.Availability
 	operationMonitor       *operation.Monitor
@@ -116,8 +117,8 @@ func (f *Forks) fault(point string) error {
 
 // resumeIfAccepted returns the operation matching the retry and schedules
 // unfinished work for resumption when automatic recovery is enabled.
-func (f *Forks) resumeIfAccepted(ctx context.Context, principal authorization.Principal, key string, credentials operation.CommandCredentials) (operation.State, bool, error) {
-	accepted, found, err := f.identity.Existing(ctx, principal, key, credentials)
+func (f *Forks) resumeIfAccepted(ctx context.Context, principal authorization.Principal, key string, command operation.Intent) (operation.State, bool, error) {
+	accepted, found, err := f.identity.Existing(ctx, principal, key, command)
 	if found && err == nil && !operation.IsTerminal(accepted.Status) {
 		f.dispatch(accepted.ID)
 	}
@@ -201,8 +202,9 @@ func (f *Forks) runChildOperation(parent, role string) (machine.ChildOperation, 
 type ForkInput struct {
 	RequestTenantID string                  `json:"request_tenant_id"`
 	OwnerTenantID   string                  `json:"owner_tenant_id"`
+	CallerRole      string                  `json:"caller_role,omitempty"`
 	Command         operation.Intent        `json:"command"`
-	Template        supply.TemplateRecord   `json:"template"`
+	Spec            supply.ProvisionSpec    `json:"spec"`
 	Settings        Settings                `json:"settings"`
 	Targets         []ownership.Sandbox     `json:"targets"`
 	SourceSandbox   *ownership.Sandbox      `json:"source_sandbox,omitempty"`
@@ -294,7 +296,7 @@ func LoadForkInTx(ctx context.Context, query *sql.Tx, id string) (ForkStep, erro
 	}
 	ids := map[string]bool{}
 	for _, target := range step.Input.Targets {
-		if target.TenantID != step.Input.OwnerTenantID || target.OperationID != id || target.State != "provisioning" || target.VMID != "" || target.SourceOperation != "" || target.Identity.TemplateID != step.Input.Template.ID || target.Identity.Shape != step.Input.Template.Config.Shape || target.Identity.Epoch == "" || ids[target.ID] {
+		if target.TenantID != step.Input.OwnerTenantID || target.OperationID != id || target.State != "provisioning" || target.VMID != "" || target.SourceOperation != "" || target.Identity.Image != step.Input.Spec.Image || target.Identity.Shape != step.Input.Spec.Shape || target.Identity.Epoch == "" || ids[target.ID] {
 			return step, fmt.Errorf("fork placement identity changed")
 		}
 		ids[target.ID] = true
@@ -322,10 +324,14 @@ type forkAdmission struct {
 	admissionGate execution.AdmissionGate
 	proofs        machine.SnapshotProofs
 	capacity      ProvisionCapacity
+	credentials   *credentials.Store
 	Parent        operation.State
-	Input         ForkInput
-	MAC           string
-	Free          int64
+	// Submitted is the caller's raw command before source-policy inheritance;
+	// the frozen request document matches idempotent retries against it.
+	Submitted  operation.Intent
+	Input      ForkInput
+	CallerRole string
+	Free       int64
 }
 
 type forkBranchAdmission struct {
@@ -383,11 +389,7 @@ func (admission *forkBranchAdmission) AdmitResource(ctx context.Context, tx *sql
 	if err := matchSettings(ctx, tx, admission.Target.ID, admission.Group.Input.Settings); err != nil {
 		return err
 	}
-	q := dbgen.New(tx)
-	if err := store.RequireOne(q.DeleteUnchangedSettings(ctx, dbgen.DeleteUnchangedSettingsParams{
-		SandboxID:  admission.Target.ID,
-		Generation: admission.Group.Input.Settings.Generation,
-	})); err != nil {
+	if err := clearSettings(ctx, tx, admission.Target.ID, admission.Group.Input.Settings.Generation); err != nil {
 		return err
 	}
 	return machine.RegisterChildOperation(ctx, tx, machine.ChildOperationParent{

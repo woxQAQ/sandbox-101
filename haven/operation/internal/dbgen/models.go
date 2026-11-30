@@ -4,10 +4,6 @@
 
 package dbgen
 
-import (
-	"database/sql"
-)
-
 type Operation struct {
 	ID          string
 	ScopeKind   string
@@ -16,10 +12,10 @@ type Operation struct {
 	Action      string
 	RequestKind string
 	Status      string
+	CallerRole  string
 	Request     []byte
 	Result      []byte
 	Publication []byte
-	RequestMac  sql.NullString
 	CreatedAt   string
 	FinishedAt  string
 }

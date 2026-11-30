@@ -14,9 +14,10 @@ import (
 func ColdClaim(t *testing.T, service *application.App, key string) operation.State {
 	t.Helper()
 	acceptedOperation, err := service.Provisioning.AdmitCold(context.Background(), machine.FreshRequest{
-		TenantID:   "tenant",
-		Key:        key,
-		TemplateID: "cold",
+		TenantID: "tenant",
+		Key:      key,
+		Image:    ColdImage,
+		Shape:    ColdShape,
 	})
 	if err != nil && !errors.Is(err, errs.ErrInterrupted) {
 		t.Fatal(err)

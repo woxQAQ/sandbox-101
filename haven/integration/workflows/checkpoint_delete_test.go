@@ -69,12 +69,12 @@ func TestHavenCheckpointDeleteRetainsForkBacking(t *testing.T) {
 		t.Fatal(replay, deleted, err)
 	}
 	if _, err = service.Catalog.GetCheckpoint(ctx, principal, checkpoint.Result.CheckpointID); err == nil {
-		t.Fatal("checkpoint binding remained published")
+		t.Fatal("checkpoint public entry remained listed")
 	}
-	var sourceSnapshot string
-	if err := service.State.Database().QueryRowContext(ctx, `SELECT snapshot_id FROM checkpoint_bindings
-		WHERE id=? AND tenant=? AND deleted_at IS NOT NULL`, checkpoint.Result.CheckpointID, principal.TenantID).Scan(&sourceSnapshot); err != nil || sourceSnapshot != checkpoint.Result.SnapshotID {
-		t.Fatalf("retired checkpoint binding: snapshot=%q err=%v", sourceSnapshot, err)
+	var published int64
+	if err := service.State.Database().QueryRowContext(ctx, `SELECT published FROM snapshots
+		WHERE id=? AND tenant_id=? AND deleted_at IS NULL`, checkpoint.Result.SnapshotID, principal.TenantID).Scan(&published); err != nil || published != 0 {
+		t.Fatalf("retired checkpoint publication: published=%d err=%v", published, err)
 	}
 	if _, err = service.CommandAdmission.Execute(ctx, principal, "source-release", operation.Intent{
 		Action:    "release",

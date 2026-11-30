@@ -4,11 +4,11 @@
 
 ## Tokens、幂等和错误
 
-HTTP 使用 `Authorization: Bearer TOKEN`。root 管理 tenant/node status；tenant 管理自身模板、sandbox/checkpoint；sandbox token 仅访问自身。root 修改 owner-scoped 模板或 fork 时，使用 `X-Tenant-ID` 明确选择 owner。外来与缺失对象均返回同一 404。
+HTTP 使用 `Authorization: Bearer TOKEN`。root 管理 tenant/node status；tenant 管理自身 sandbox/checkpoint/build；sandbox token 仅访问自身。root 以 owner-scoped 方式构建或 fork 时，使用 `X-Tenant-ID` 明确选择 owner。外来与缺失对象均返回同一 404。
 
-mutation 使用 1–256 字节稳定 `Idempotency-Key`。同键同参数返回原 operation/冻结 result，包括失败；异参冲突。认证 role/scope 和 secret-safe HMAC 参与请求身份。取消 HTTP 只结束等待。`Prefer: respond-async` 返回 202、operation 与 Location，由同一 authority 查询。sandbox token 只能查询自己的 renew/release operation；终止后仅能读取对应历史，不能进入资源/数据路由。
+mutation 使用 1–256 字节稳定 `Idempotency-Key`。同键同参数返回原 operation/冻结 result，包括失败；异参冲突。认证 role/scope 以结构化调用者角色冻结；幂等匹配比较冻结的业务参数、调用者角色与凭据版本，不再使用请求 MAC。取消 HTTP 只结束等待。`Prefer: respond-async` 返回 202、operation 与 Location，由同一 authority 查询。sandbox token 只能查询自己的 renew/release operation；终止后仅能读取对应历史，不能进入资源/数据路由。
 
-终态 result 和时间在原工作流事务中冻结。成功操作缺少应交付的 sandbox、分支、checkpoint 或模板时，事务回滚。启动核验同样检查原 publication 的必需对象。后来 renew/configure/release 不修改原 delivery。result 可能含 sandbox token，应私密保存；令牌不以真值写入 DB。
+终态 result 和时间在原工作流事务中冻结。成功操作缺少应交付的 sandbox、分支、checkpoint 或已发布 snapshot 时，事务回滚。启动核验同样检查原 publication 的必需对象。后来 renew/configure/release 不修改原 delivery。result 可能含 sandbox token，应私密保存；每个 Sandbox 使用独立随机 token，数据库只保存摘要，真值保存在节点私有凭据文件。
 
 HTTP 错误及 `Operation.Error` 使用 `types.ApiError` 数据，JSON 为 `{"code":"...","message":"..."}`。该 DTO 不实现 Go error，也不携带 Cause；SDK 将失败响应转换为普通 Go error。wire payload 不作为 Loom absence proof。需要 operator 诊断的资源丢失不变成 tenant 404。
 
@@ -33,9 +33,8 @@ HTTP 错误及 `Operation.Error` 使用 `types.ApiError` 数据，JSON 为 `{"co
 | GET /healthz | 公开进程健康 |
 | GET /v1/status | root 查询恢复审查和 drain 状态 |
 | POST /v1/tenants | root tenant/quota/token 管理 |
-| GET、POST /v1/templates | 列表、template_put 登记 |
-| POST /v1/templates/{id}/build | template_build 构建 |
-| POST /v1/sandboxes | 领取 sandbox |
+| POST /v1/builds | 从 image digest + shape 构建并发布 golden snapshot |
+| POST /v1/sandboxes | 领取 sandbox：image+shape 冷启动，或已发布 snapshot_id 克隆 |
 | GET /v1/sandboxes、/v1/sandboxes/{id} | 可见 inventory |
 | POST /v1/sandboxes/{id}/{action} | renew/configure/pause/resume/checkpoint/fork/rollback，每个动作显式注册 |
 | DELETE /v1/sandboxes/{id} | release 可省略 body。传入非零 `lease_deadline` 时，仅在当前 deadline 与其相等且已到期时释放，否则返回 409 |
@@ -48,23 +47,17 @@ HTTP 错误及 `Operation.Error` 使用 `types.ApiError` 数据，JSON 为 `{"co
 
 body 为严格 JSON，上限 1 MiB，未知字段/多余 JSON 拒绝。URL 决定命令与目标；body 中重复出现的 action 或 ID 必须与路径一致。路由不自动 redirect。错误 method 与非 HTTP/1.1 Upgrade 保持明确拒绝。
 
-root 创建 tenant：`{"id":"team","max_sandboxes":20,"max_storage_mib":65536}`。使用该 tenant 注册 template：
+root 创建 tenant：`{"id":"team","max_sandboxes":20,"max_storage_mib":65536}`。镜像先通过 `havenctl admin import` 进入同一 store，随后按镜像与容量直接领取：
 
 ```json
-{"action":"template_put","template":{"id":"python","image":"sha256:REPLACE_WITH_IMPORTED_MANIFEST_HEX","shape":{"vcpus":1,"memory_mib":512,"disk_mib":512},"target_warm":0}}
+{"action":"claim","image":"sha256:REPLACE_WITH_IMPORTED_MANIFEST_HEX","shape":{"vcpus":1,"memory_mib":512,"disk_mib":512}}
 ```
 
-镜像先通过 `havenctl admin import` 进入同一 store。模板首次接纳永久绑定 owner，失败保留占位，滚动 build 继续服务旧版本；published catalog 必须匹配原 immutable publication step。snapshot published 不授予访问权，snapshots 行的 `source_kind` 与捕获操作身份是永久 authorization provenance。root 外部 golden grant 必须明确 tenant，不能转移已有 owner。
+claim 只接受一个来源：`image`+`shape`（冷启动）或 `snapshot_id`（从已发布快照克隆/恢复，shape 与 image 来自快照 manifest）。snapshot published 不授予跨租户访问权，snapshots 行的 `source_kind` 与捕获操作身份是永久 authorization provenance。
 
-`template_build` 固定 build slot/D/D+M，运行一次确定性 keyed warmup，Admin prepare_template 后 capture golden，实际回收 build VM 后发布。unknown warmup 不重放，build 网络保持 off。prepare_template 不通用清理应用内存、RNG 或外部注册。ordinary 首次 target=0、后续保持发布 target；root 选 owner 才能改。refill 使用 owner 的有限普通预算，unknown/pending/cleanup 继续占 target。
+`build` 固定 build slot/D/D+M，运行一次确定性 keyed warmup，Admin prepare_template 后 capture golden，实际回收 build VM 后把 snapshot 标为租户可引用。unknown warmup 不重放，build 网络保持 off。prepare_template 不通用清理应用内存、RNG 或外部注册。预热目标不在租户 API 中登记：部署配置按 `(tenant, snapshot_id)` 指定 desired warm count，Daemon 以 `--warm-target TENANT/SNAPSHOT=COUNT` 或配置文件 `warm-targets` 提供；变更目标需要重启 daemon。
 
-claim 示例：
-
-```json
-{"template_id":"python","ttl_seconds":300,"on_expire":"pause","auto_renew":true,"policy":{"mode":"none"},"env":{"PROJECT":{"value":"demo"}}}
-```
-
-供给依次使用 ready warm、golden、cold。warm 选择、sandbox slot 与磁盘 holder 交接同事务；坏 warm 精确退休后才 fallback。business birth 独立于 warm age 与资源 generations。delivery 前仍需 Admin/Workload、lease/settings/fence 和实际网络接纳。
+供给依次使用 ready warm、golden、cold。warm 选择、sandbox slot 与磁盘 holder 交接同事务；坏 warm 精确退休后才 fallback。business birth 由 image+shape 冻结，独立于 warm age 与资源 generations。delivery 前仍需 Admin/Workload、lease/settings/fence 和实际网络接纳。
 
 claim 激活时若无法确认实例或网络状态，原 operation 保留 fence、实例与配额，恢复时重新核验同一实例。激活已选中的 warm 实例时出现这种情况，池记录保留 `selected` 状态。`max-ttl` 约束新 claim；重启后收紧上限，已接纳的同键同参请求仍可续跑或读取冻结结果。
 
@@ -86,7 +79,9 @@ import (
 
 client := sdk.New("https://sandbox.example", tenantToken)
 result, err := client.Claim(ctx, "persisted-claim-key", types.Command{
-    TemplateID: "python", TTLSeconds: 300, Policy: types.Policy{Mode: "none"},
+    Image: "sha256:REPLACE_WITH_IMPORTED_MANIFEST_HEX",
+    Shape: types.Shape{VCPUs: 1, MemoryMiB: 512, DiskMiB: 512},
+    TTLSeconds: 300, Policy: types.Policy{Mode: "none"},
 })
 ```
 
@@ -102,14 +97,14 @@ claim JSON 通过 `--request-file /private/claim.json` 显式文件传入，不�
 
 ## Durable quota responsibility
 
-`quota_resources` 唯一计总量，`quota_refs` 表示 active_use/engine_dependency/cleanup。授权来源不是费用或 GC root。query error、unknown dispatch、未确认删除继续收费；访问终止、字段清空、catalog/path 消失不自动退款。D 为磁盘 MiB、M 为捕获 RAM MiB，root 也计可信 owner；maintenance/refill 使用 owner 普通预算。
+`quota_resources` 唯一计总量。active_use/engine_dependency/cleanup 不再有独立引用表，而是按费用类别由具体业务行与 `operation_steps` 推导；推导不出完整集合时保留费用。授权来源不是费用或 GC root。query error、unknown dispatch、未确认删除继续收费；访问终止、字段清空、catalog/path 消失不自动退款。D 为磁盘 MiB、M 为捕获 RAM MiB，root 也计可信 owner；maintenance/refill 使用 owner 普通预算。
 
 | 资源 | 费用 | 交接与退休 |
 |---|---|---|
 | sandbox_slot | 1 slot | unknown allocation、VM、必要独占 sleep cleanup 保留；实际退休或可信独立目的地才退出 |
 | build_slot | 1 slot | 原 build 的未知/实际资源完全退休或交接后退出 |
 | vm_disk | 每独立 generation D | 按原步骤/目录/inode 核验实际回收，旧 restore 盘保守保留 |
-| snapshot | 同 owner/SID 去重 D+M | sleep/checkpoint/template/reader/backing/cleanup；最后实际 backing 与必要资源回收才退休 |
+| snapshot | 同 owner/SID 去重 D+M | sleep/checkpoint/warm/reader/backing/cleanup；已发布条目是 GC root，取消发布后最后实际 backing 与必要资源回收才退休 |
 | pending_storage | 固定意图上界 | admission 前持久；同事务转入实际责任或可信 never-dispatched/回收目的地 |
 
 | 生命周期 | 原子责任边界 |
@@ -117,20 +112,20 @@ claim JSON 通过 `--request-file /private/claim.json` 显式文件传入，不�
 | claim/fork | 固定整批 slot、D、source dependency 与必要 D+M；branch admission 同事务接过 forecasts |
 | pause | 先保留 VM D 和 D+M capture；sleep publication 与可信 VM 退休分别完成 |
 | resume | 保留 sleep SID，预留新 D；交接长期 backing 与独立 sleep cleanup |
-| checkpoint/delete | publication 与 holder 同事务；删除 binding 只释放自己的引用 |
+| checkpoint/delete | publication 与 holder 同事务；删除只取消发布，物理回收仍按用户与 inode 证明 |
 | rollback/restore | 新 D/version/backing 与旧 ancestry 连续保留，不用当前 instance 补 witness |
 | release/discard | 先终止访问与固定 cleanup；精确回收所有 known generations 后退休费用 |
-| build/publish | build D/slot 退休后发布 golden holder，并交接旧 SID cleanup |
-| warm | 零 slot birth 固定；claim SlotAssignment、row selection、holder 同事务；unknown 继续占池位 |
+| build/publish | build D/slot 退休后把 golden snapshot 标为已发布；不再建立独立模板 holder |
+| warm | 零 slot birth 固定；claim、SlotAssignment 与 warm 引用移除同事务；unknown 继续占费用与 warm 引用 |
 | backup/restart | 同一 DB 保存归属/ledger/fence/历史；review 不授予 replay、数据或 GC |
 
-实例清理同时验证冻结历史和当前归属；缺 witness、foreign generation、未知 sibling、SQL 拒写或效果未知保留费用、slot/池位与原 intent。失败 candidate 的显式 discard 使用原 preparation 证明，不伪造成功 witness。operation/step、parent/child 与 cleanup 目的地在同库事务内交接；旧跨库 receipt adoption/Resolution JSON 不再是运行路径。
+实例清理同时验证冻结历史和当前归属；缺 witness、foreign generation、未知 sibling、SQL 拒写或效果未知保留费用、slot/warm 引用与原 intent。失败 candidate 的显式 discard 使用原 preparation 证明，不伪造成功 witness。operation/step、parent/child 与 cleanup 目的地在同库事务内交接；旧跨库 receipt adoption/Resolution JSON 不再是运行路径。
 
 D=64、M=128 时，cold=64，checkpoint/resume peak=256，running 单 branch fork peak=320，已有共享 checkpoint/backing 再 pause peak=448。63/255/319/447 在效果前拒绝。多 holder 不重复计 SID192；删除一个 source 不退休仍被 branch backing 持有的 SID192。
 
 ## Egress、配置与 Preview
 
-proxy 规则、DNS/TLS/HTTP、secret 注入和审计详见 [Egress](../haven/egress/README.md)。secret 真值只在内存，guest 只收 harmless placeholders，注入前需 durable sanitized audit；重启必须显式重供。none/proxy NIC off。direct 为 canonical IPv4 CIDR/flow（默认 256），拒绝 hostname 与 host-only secret；空 CIDRs deny all，`0.0.0.0/0` 仍受 reserved deny。宿主 bandwidth/conntrack 限额由部署承担。
+proxy 规则、DNS/TLS/HTTP、secret 注入和审计详见 [Egress](../haven/egress/README.md)。secret 真值保存在独立凭据来源（节点私有凭据版本），claim/configure 请求引用凭据版本而非携带真值；guest 只收 harmless placeholders，注入前需 durable sanitized JSONL audit；重启后激活从冻结版本重新解析真值。none/proxy NIC off。direct 为 canonical IPv4 CIDR/flow（默认 256），拒绝 hostname 与 host-only secret；空 CIDRs deny all，`0.0.0.0/0` 仍受 reserved deny。宿主 bandwidth/conntrack 限额由部署承担。
 
 configure admission 持久 fence 并撤销旧数据/proxy，之后才保存新 settings。runtime/guest/bind/SQL 失败保留阻断；自动 rebind/reconcile 不清 fence。最终 running/result/settings/fence retirement 原子提交，失败撤销新 binding。迟到 worker 或旧 direct callback 不影响后继实例。
 

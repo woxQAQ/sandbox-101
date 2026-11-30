@@ -1,8 +1,8 @@
 # Haven 启动、协议与管理入口
 
-默认构建产物为 `bin/haven` 和 `bin/havenctl`。Haven 同时持有业务与资源控制事实，只有一份 `haven.db`、node key 和 writer lock。Loom 执行明确指定的宿主效果，不打开控制数据库。
+默认构建产物为 `bin/haven` 和 `bin/havenctl`。Haven 同时持有业务与资源控制事实，只有一份 `haven.db`、writer lock 和节点私有凭据目录。Loom 执行明确指定的宿主效果，不打开控制数据库。
 
-旧 Go 控制模块、daemon 与 engine UDS facade 已删除；workspace、CI、VM runner 和部署示例使用单 Haven。业务 API 与配额契约见 [Sandbox API](sandbox-api.md)，代理契约见 [Egress](../haven/egress/README.md)。既有部署没有切换，旧 state 不自动迁移。业务接口称为 Sandbox API，提供模板、租约、分支和配额操作。宿主上的 VM 生命周期由 `runtime-e2e` 单独验证，旧双 daemon 的运行结果见[历史验证记录](verification-history.md)。
+旧 Go 控制模块、daemon 与 engine UDS facade 已删除；workspace、CI、VM runner 和部署示例使用单 Haven。业务 API 与配额契约见 [Sandbox API](sandbox-api.md)，代理契约见 [Egress](../haven/egress/README.md)。既有部署没有切换，旧 state 不自动迁移。业务接口称为 Sandbox API，提供 golden snapshot 构建、环境领取、租约、分支和配额操作。宿主上的 VM 生命周期由 `runtime-e2e` 单独验证，旧双 daemon 的运行结果见[历史验证记录](verification-history.md)。
 
 ```mermaid
 flowchart LR
@@ -10,7 +10,7 @@ flowchart LR
     M[havenctl admin] --> U[私有管理 UDS adapter]
     A --> H[Haven 工作流与接纳]
     U --> H
-    H --> D[(唯一 SQLite / node key)]
+    H --> D[(唯一 SQLite / 凭据目录)]
     H --> L[Loom 显式宿主效果]
     L --> V[Cloud Hypervisor / Linux 资源]
     H --> G[System / Admin / Workload 协作]
@@ -51,17 +51,17 @@ JSON 类型位于 [types](../types/types.go)，错误 payload 为 `types.ApiErro
 | `GET/HEAD /healthz` | liveness |
 | `GET /v1/status` | root 查询恢复审查和 drain 状态 |
 | `POST /v1/tenants`、`POST /v1/node/drain` | root 管理 |
-| `GET /v1/sandboxes`、`/v1/templates`、`/v1/checkpoints` | 租户列表 |
+| `GET /v1/sandboxes`、`/v1/checkpoints` | 租户列表 |
 | `GET /v1/sandboxes/:id`、`GET /v1/operations/:id` | 对象或操作查询 |
 | `POST /v1/sandboxes` | 领取 sandbox |
-| `POST /v1/templates`、`POST /v1/templates/:id/build` | 模板登记、模板构建 |
+| `POST /v1/builds` | 从 image digest + shape 构建并发布 golden snapshot |
 | `POST /v1/sandboxes/:id/{configure,renew,checkpoint,pause,resume,rollback,fork}` | 已有对象的生命周期命令，URL 显式决定动作与目标 |
 | `DELETE /v1/sandboxes/:id` | release。可省略 body，或用 `lease_deadline` 指定必须匹配且已到期的租约 |
-| `DELETE /v1/checkpoints/:id`、`POST /v1/checkpoints/:id/fork` | 删除 checkpoint binding、从 checkpoint fork |
+| `DELETE /v1/checkpoints/:id`、`POST /v1/checkpoints/:id/fork` | 取消发布 checkpoint、从公开 snapshot fork |
 | `GET /v1/sandboxes/:id/connect` | HTTP/1.1 `sandbox-v1` Upgrade 字节中继 |
 | `POST /v1/sandboxes/:id/preview`、`/preview/<capability>/...` | 有 lease 上限的签名 Preview 路径 |
 
-Bearer 鉴权、root 的 `X-Tenant-ID`、未知与 foreign 对象同为 404 的边界保持。sandbox token 只能读取自身对象并提交 renew/release；操作查询只允许自身 renew/release。已终止 token 仅能通过对应操作 GET 读取历史结果，不能重新访问业务或数据面。root fork 通过 `X-Tenant-ID` 指定资源租户；模板 root 发布必须提供显式 target owner。
+Bearer 鉴权、root 的 `X-Tenant-ID`、未知与 foreign 对象同为 404 的边界保持。sandbox token 只能读取自身对象并提交 renew/release；操作查询只允许自身 renew/release。已终止 token 仅能通过对应操作 GET 读取历史结果，不能重新访问业务或数据面。root fork 或 build 通过 `X-Tenant-ID` 指定资源租户。
 
 mutation 使用 1–256 字节稳定 `Idempotency-Key`。同键异参返回 409；取消只结束等待，已接纳工作仍按服务生命周期推进。`Prefer: respond-async` 返回 202、原 operation JSON 与 `Location`；同步请求返回 Result。状态与冻结结果在同一 SQLite 读 snapshot 中查询，避免完成并发被误判为历史缺失。终态视图与工作流终态在同一事务冻结，后续 configure、续租、release 或重启不重新投影旧结果。冻结记录不包含 HTTP 错误 DTO、诊断或 bearer token；HTTP 错误在响应时生成，token 在已授权查询时派生。包含 transport 字段的旧/损坏记录明确拒绝，不在原数据库中自动改写。
 
@@ -69,10 +69,11 @@ HTTP body 上限为 1 MiB，解码拒绝未知字段和多余 JSON 值。业务�
 
 sandbox catalog 区分对象缺失（`ErrNotFound`）和超出身份范围（`ErrNotVisible`）。HTTP 将两者映射为同一 404 响应。内部记录查询遇到未分类的 `sql.ErrNoRows` 只公开 500/internal。服务通过 `errors.Is` 保留原始错误分类。HTTP 边界为每种失败选定公开消息；业务输入校验可通过 `errs.InvalidInput` 显式选择一条固定的纠错提示。包装错误附带的诊断保留在服务内。取消等待与已接纳待恢复都返回 503/result_unknown，消息分别为 `operation wait ended` 与 `accepted operation retained for recovery`。已接纳 operation 的终态失败在同步响应中返回 500，GET operation 返回 200，两者使用同一 `internal/internal service error` payload。
 
-默认新 lease 为 300 秒。暂停中的 checkpoint 复用原 pause receipt 和睡眠 publication，只增加 checkpoint binding，不唤醒或重新捕获。fork 的 count 为 1–32，省略取 1；支持 running/paused sandbox 或 checkpoint。running 来源只捕获一次供整批分支使用。接纳事务固定全部目标与业务 birth identity，并同时预留整批 slot、磁盘及宿主峰值；资源分配事务将整批 forecast 交给每个真实候选后才 dispatch。失败分支使用原 failed intent 的 discard，成功分支使用正常业务 release；父工作流持久链接各清理子操作，核验回收后才完成失败。各分支原激活结果独立冻结，父结果不会被后来续租或配置覆盖。
+默认新 lease 为 300 秒。暂停中的 checkpoint 复用原 pause receipt 和睡眠 publication，只把该 snapshot 标为可引用，不唤醒或重新捕获。fork 的 count 为 1–32，省略取 1；支持 running/paused sandbox 或 checkpoint。running 来源只捕获一次供整批分支使用。接纳事务固定全部目标与业务 birth identity，并同时预留整批 slot、磁盘及宿主峰值；资源分配事务将整批 forecast 交给每个真实候选后才 dispatch。失败分支使用原 failed intent 的 discard，成功分支使用正常业务 release；父工作流持久链接各清理子操作，核验回收后才完成失败。各分支原激活结果独立冻结，父结果不会被后来续租或配置覆盖。
 
 ```nu
 havenctl --endpoint http://127.0.0.1:7777 --token-file /private/tenant.token list
+havenctl --endpoint http://127.0.0.1:7777 --token-file /private/tenant.token --key build-001 --request-file /private/build.json build
 havenctl --endpoint http://127.0.0.1:7777 --token-file /private/tenant.token --key claim-001 --request-file /private/claim.json claim
 havenctl --endpoint http://127.0.0.1:7777 --token-file /private/tenant.token --key fork-001 --request-file /private/fork.json fork-checkpoint checkpoint_id
 havenctl --endpoint http://127.0.0.1:7777 --token-file /private/sandbox.token exec sandbox_id 'printf hello'
@@ -86,7 +87,7 @@ havenctl --endpoint http://127.0.0.1:7777 --token-file /private/sandbox.token ex
 
 [管理 adapter](../haven/api/management/http.go) 只提供 `GET /v1/status`、`POST /v1/manage`、`GET /v1/operations/:id`。请求类型见 [management DTO](../types/management.go)；节点操作按当前数据库内的幂等键去重；租户操作按租户和幂等键去重。业务和管理端点均返回恢复审查和 drain 状态。
 
-`havenctl admin` 只依赖配置、DTO 和 UDS HTTP 客户端，不能依赖 Haven 控制实现、Loom 或 SQLite。支持 `status`、`operation ID`、`import`、`gc`、`supply-cleanup`、`image-cleanup`、`request`。除只读 GC 外必须显式提供稳定 key；`request` 使用 `--request-file FILE` 显式读取一个管理 intent，不读取 stdin。业务 `tenant`、`claim`、`template`、`change ID`、`fork-checkpoint ID` 也使用此 flag；文件必须是普通文件，严格 JSON 上限 1 MiB，拒绝未知字段和多个值。
+`havenctl admin` 只依赖配置、DTO 和 UDS HTTP 客户端，不能依赖 Haven 控制实现、Loom 或 SQLite。支持 `status`、`operation ID`、`import`、`gc`、`supply-cleanup`、`image-cleanup`、`request`。除只读 GC 外必须显式提供稳定 key；`request` 使用 `--request-file FILE` 显式读取一个管理 intent，不读取 stdin。业务 `tenant`、`claim`、`build`、`change ID`、`fork-checkpoint ID` 也使用此 flag；文件必须是普通文件，严格 JSON 上限 1 MiB，拒绝未知字段和多个值。
 
 ```nu
 havenctl admin status --socket /private/haven-run/management.sock
@@ -100,7 +101,7 @@ GC dry-run 仅读取库存。import/cleanup/GC 的持久意图、冻结材料、
 
 ## 统一离线备份与恢复
 
-备份使用正常 writer lock，运行中的 Haven 会拒绝第二个 writer。备份目录只包含一个 SQLite snapshot、`node.key` 与 checksum receipt，不包含镜像数据、VM 磁盘或 RAM。
+备份使用正常 writer lock，运行中的 Haven 会拒绝第二个 writer。备份目录包含一个 SQLite snapshot、可重新交付的 sandbox 凭据文件（credentials/）与 checksum receipt；备份前按数据库中的 token 摘要核验每个凭据文件，恢复到新目录时复核同一对记录。出网审计另行归档，不进入控制面备份；镜像数据、VM 磁盘或 RAM 也不在备份内。
 
 ```nu
 haven --state-dir /private/haven-state --mode backup --backup /private/new-metadata-backup
@@ -111,7 +112,7 @@ haven --state-dir /private/new-recovery-state --mode doctor
 
 restore 只写新目录，先建立 `RECOVERY_REQUIRED`。review 验证备份组件未变并记录人工说明；它只解除 metadata 打开 gate，不授予重放、接管、数据面或 GC 权限。`doctor` 在独占锁下核验 metadata，不创建 runtime 或启动工作流；它没有承诺只读文件系统打开或有界恢复扫描。017/020/021 仍暂停。
 
-Haven 发布前的 store schema 版本固定为 **0**，表结构直接维护在同一份 baseline SQL 中。空库在 writer lock 下原子写入 schema、application ID、node key 指纹和 Goose 的零号记录。初始化将 WAL 中的 schema 写入数据库后发布 `node.key`。重新打开时在只读阶段核对该文件与库内指纹。详见 [store 契约](../haven/store/README.md)。
+Haven 发布前的 store schema 版本随阶段推进（030 阶段 4c 起 user_version 为 **8**），表结构直接维护在同一份 baseline SQL 中。空库在 writer lock 下原子写入 schema、application ID、user_version 和 Goose 的零号记录；版本不符的旧布局直接拒绝，保留现场供人工恢复。详见 [store 契约](../haven/store/README.md)。
 
 ## 验证范围
 

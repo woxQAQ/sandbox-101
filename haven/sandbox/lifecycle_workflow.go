@@ -13,9 +13,7 @@ import (
 	"github.com/woxQAQ/haven/machine"
 	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/ownership"
-	"github.com/woxQAQ/haven/quota"
 	"github.com/woxQAQ/haven/sandbox/internal/dbgen"
-	"github.com/woxQAQ/haven/store"
 )
 
 // LifecycleRequest binds the authenticated scope, stable key and command before
@@ -45,10 +43,7 @@ func (l *Lifecycle) AdmitForParent(ctx context.Context, request LifecycleRequest
 	}
 	releaseKey := l.tenantIdempotencyLocks.Lock(principal.TenantID, key)
 	defer releaseKey()
-	mac := l.identity.CommandMAC(principal, command)
-	if operation, found, err := l.resumeIfAccepted(ctx, principal, key, operation.CommandCredentials{
-		MAC: mac,
-	}); found || err != nil {
+	if operation, found, err := l.resumeIfAccepted(ctx, principal, key, command); found || err != nil {
 		return operation, err
 	}
 	unlock := l.sandboxConfigLocks.Lock(command.SandboxID)
@@ -111,29 +106,27 @@ func (l *Lifecycle) AdmitForParent(ctx context.Context, request LifecycleRequest
 		}
 		input.CaptureFailures = refs
 	}
-	if command.Action == "checkpoint" {
-		input.CheckpointID = operation.NewID("cp_")
-	}
+	// The checkpoint identity is the published snapshot identity, assigned
+	// when the capture or sleep publication completes.
 	parent := operation.State{
 		ID:     operation.NewID("op-"),
 		Key:    key,
 		Status: "pending",
 		Result: operation.Result{
-			SandboxID:    sandboxRecord.ID,
-			VMID:         sandboxRecord.VMID,
-			CheckpointID: input.CheckpointID,
+			SandboxID: sandboxRecord.ID,
+			VMID:      sandboxRecord.VMID,
 		},
 	}
 	if command.Action == "checkpoint" && sandboxRecord.State == "paused" {
-		return l.admitPausedCheckpoint(ctx, parent, input, mac)
+		return l.admitPausedCheckpoint(ctx, principal, parent, input)
 	}
 	admission := &LifecycleAdmission{
-		Proofs: l.proofs.Snapshots(),
-		Upper:  upper,
-		Parent: parent,
-		Input:  input,
-		MAC:    mac,
-		Role:   "capture",
+		Proofs:     l.proofs.Snapshots(),
+		Upper:      upper,
+		Parent:     parent,
+		Input:      input,
+		CallerRole: operation.CallerRole(principal),
+		Role:       "capture",
 	}
 	if command.Action == "release" && sandboxRecord.State == "paused" {
 		return l.admitPausedRelease(ctx, admission)
@@ -257,9 +250,10 @@ func (l *Lifecycle) completeCheckpoint(step LifecycleStep, capture machine.Captu
 	if !reflect.DeepEqual(current, capture) || capture.Status != "succeeded" || capture.State.Phase != "complete" || capture.State.ResumeRequired || !capture.State.ArtifactsSynced {
 		return fmt.Errorf("checkpoint lacks original capture publication")
 	}
+	// The published snapshot is the checkpoint: its identity is the snapshot
+	// identity and the public entry stops admitting once unpublished.
 	cp := Checkpoint{
-		TemplateID: capture.Input.Source.Input.TemplateID,
-		ID:         step.Input.CheckpointID,
+		ID:         capture.Input.Snapshot.ID,
 		TenantID:   step.Input.OwnerTenantID,
 		SandboxID:  step.Input.Sandbox.ID,
 		SnapshotID: capture.Input.Snapshot.ID,
@@ -267,30 +261,10 @@ func (l *Lifecycle) completeCheckpoint(step LifecycleStep, capture machine.Captu
 		CreatedAt:  time.Now().UTC(),
 	}
 
-	if err = bindCheckpoint(l.ctx, tx, cp, step.OperationID); err != nil {
+	if err = publishCheckpoint(l.ctx, tx, cp); err != nil {
 		return err
 	}
-	if err = quota.AddResourceReference(l.ctx, tx, quota.ResourceReference{
-		Kind:       "snapshot",
-		ID:         cp.SnapshotID,
-		HolderKind: "checkpoint_binding",
-		HolderID:   cp.ID,
-	}); err != nil {
-		return err
-	}
-	if err = quota.AddCostReference(l.ctx, tx, quota.CostReference{
-		TenantID:   cp.TenantID,
-		Kind:       "snapshot",
-		Key:        cp.SnapshotID,
-		HolderKind: "active_use",
-		HolderID:   "checkpoint-binding:" + cp.ID,
-	}); err != nil {
-		return err
-	}
-	if err = store.RequireOne(dbgen.New(tx).DeleteFence(l.ctx, dbgen.DeleteFenceParams{
-		SandboxID:   cp.SandboxID,
-		OperationID: step.OperationID,
-	})); err != nil {
+	if err = deleteFence(l.ctx, tx, cp.SandboxID, step.OperationID); err != nil {
 		return err
 	}
 	if err = transitionLifecycle(l.ctx, tx, step, LifecycleState{
@@ -300,6 +274,16 @@ func (l *Lifecycle) completeCheckpoint(step LifecycleStep, capture machine.Captu
 		return err
 	}
 	if err = l.fault("checkpoint_completion_before_commit"); err != nil {
+		return err
+	}
+	// The published snapshot identity is the frozen checkpoint delivery.
+	operations := operation.NewInTx(tx)
+	live, err := operations.LiveResult(l.ctx, step.OperationID)
+	if err != nil {
+		return err
+	}
+	live.CheckpointID = cp.SnapshotID
+	if err = operations.ReplaceLiveResult(l.ctx, step.OperationID, live); err != nil {
 		return err
 	}
 	if err = l.committer.Complete(tx, operation.Outcome{
@@ -362,8 +346,10 @@ func (l *Lifecycle) completeReleaseLifecycle(step LifecycleStep) error {
 	if tombstone.State != "terminated" || tombstone.OperationID != childOp.ID || tombstone.SourceOperation != step.Input.Source.OperationID || tombstone.VMID != step.Input.Sandbox.VMID || tombstone.Instance != step.Input.Sandbox.Instance {
 		return fmt.Errorf("%w: release business ownership changed after reclamation", errs.ErrManualRecovery)
 	}
+	// The retired tombstone keeps its business identity but no physical
+	// binding: the sleep snapshot is no longer reachable from it.
 	retired := tombstone
-	retired.VMID, retired.Instance, retired.OperationID = "", "", ""
+	retired.VMID, retired.Instance, retired.OperationID, retired.SnapshotID = "", "", "", ""
 	if err = replaceSandbox(l.ctx, tx, tombstone, retired); err != nil {
 		return err
 	}
@@ -376,10 +362,7 @@ func (l *Lifecycle) completeReleaseLifecycle(step LifecycleStep) error {
 	if err = replaceSettings(l.ctx, tx, step.Input.Sandbox.ID, step.Input.Settings, desired); err != nil {
 		return err
 	}
-	if err = store.RequireOne(dbgen.New(tx).DeleteFence(l.ctx, dbgen.DeleteFenceParams{
-		SandboxID:   step.Input.Sandbox.ID,
-		OperationID: step.OperationID,
-	})); err != nil {
+	if err = deleteFence(l.ctx, tx, step.Input.Sandbox.ID, step.OperationID); err != nil {
 		return err
 	}
 	if err = transitionLifecycle(l.ctx, tx, step, LifecycleState{
@@ -522,23 +505,8 @@ func CompleteLifecycleOnActivation(ctx context.Context, tx *sql.Tx, activation A
 		if snapshot == "" {
 			return fmt.Errorf("%w: resume sleep snapshot missing", errs.ErrManualRecovery)
 		}
-		if err = quota.RemoveResourceReference(ctx, tx, quota.ResourceReference{
-			Kind:       "snapshot",
-			ID:         snapshot,
-			HolderKind: "sleep",
-			HolderID:   activation.Input.SandboxID,
-		}); err != nil {
-			return err
-		}
-		if err = quota.RemoveCostReference(ctx, tx, quota.CostReference{
-			TenantID:   activation.Input.TenantID,
-			Kind:       "snapshot",
-			Key:        snapshot,
-			HolderKind: "active_use",
-			HolderID:   "sleep:" + activation.Input.SandboxID,
-		}); err != nil {
-			return err
-		}
+		// Publishing this sandbox as running clears its sleep binding, which is the
+		// snapshot's active_use holder for a resume.
 	case "rollback":
 		if err = RetireRollbackLease(ctx, tx, lifecycle); err != nil {
 			return err

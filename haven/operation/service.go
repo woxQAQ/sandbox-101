@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/woxQAQ/haven/authorization"
@@ -64,7 +63,8 @@ func (o *Monitor) Get(ctx context.Context, principal authorization.Principal, op
 }
 
 // authorized resolves root reads to the immutable tenant scope and preserves
-// root-only command credentials and sandbox capability confinement.
+// root-only command history and sandbox capability confinement. The stored
+// caller role carries the original admission identity.
 func (o *Monitor) authorized(ctx context.Context, principal authorization.Principal, id string) (State, string, error) {
 	tenant := principal.TenantID
 	if principal.Root {
@@ -81,8 +81,8 @@ func (o *Monitor) authorized(ctx context.Context, principal authorization.Princi
 	if err != nil {
 		return record, "", err
 	}
-	mac, err := o.repository.CommandMAC(ctx, id)
-	if err == nil && strings.HasPrefix(mac, "root:") && !principal.Root {
+	role, err := o.repository.CallerRoleOf(ctx, id)
+	if err == nil && role == "root" && !principal.Root {
 		return State{}, "", fmt.Errorf("%w: operation not found", errs.ErrNotFound)
 	}
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {

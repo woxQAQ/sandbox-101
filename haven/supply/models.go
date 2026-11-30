@@ -19,10 +19,19 @@ type SupplyInput struct {
 	CreatedAt       time.Time               `json:"created_at"`
 	RequestTenantID string                  `json:"request_tenant_id"`
 	Command         operation.Intent        `json:"command"`
-	Template        TemplateRecord          `json:"template"`
-	Previous        *TemplateRecord         `json:"previous,omitempty"`
+	Spec            ProvisionSpec           `json:"spec"`
 	Source          *machine.SnapshotSource `json:"source,omitempty"`
 	SandboxID       string                  `json:"sandbox_id"`
+	WarmTarget      int                     `json:"warm_target,omitempty"`
+}
+
+// candidate is the stable identity a supply step is responsible for: the
+// scratch sandbox of a build, or the node-configured pool of a refill.
+func (input SupplyInput) candidate() string {
+	if input.Command.Action == "refill" {
+		return refillPoolKey(input.Spec.TenantID, input.Spec.SnapshotID)
+	}
+	return input.SandboxID
 }
 
 type SupplyState struct {
@@ -70,6 +79,10 @@ func supplyTime(t time.Time) string {
 }
 
 func insertSupply(ctx context.Context, tx *sql.Tx, id, action, candidate, status string, input []byte, state SupplyState) error {
+	var spec SupplyInput
+	if err := json.Unmarshal(input, &spec); err != nil {
+		return err
+	}
 	return store.RequireOne(dbgen.New(tx).InsertSupply(ctx, dbgen.InsertSupplyParams{
 		OperationID:         id,
 		Action:              action,
@@ -83,6 +96,7 @@ func insertSupply(ctx context.Context, tx *sql.Tx, id, action, candidate, status
 		},
 		CompletedAt: supplyTime(state.FinishedAt),
 		StepError:   state.Error,
+		ImageDigest: spec.Spec.Image,
 	}))
 }
 
@@ -142,8 +156,11 @@ func LoadSupply(ctx context.Context, database store.DBTX, id string) (SupplyStep
 			return step, err
 		}
 	}
-	if action != step.Input.Command.Action || candidate != step.Input.Template.ID || expected != "" || step.Input.Template.TenantID == "" {
+	if action != step.Input.Command.Action || candidate != step.Input.candidate() || expected != "" || step.Input.Spec.TenantID == "" {
 		return step, fmt.Errorf("supply frozen identity changed")
+	}
+	if record.ImageDigest != step.Input.Spec.Image {
+		return step, fmt.Errorf("supply image identity disagrees with its frozen input")
 	}
 	return step, nil
 }

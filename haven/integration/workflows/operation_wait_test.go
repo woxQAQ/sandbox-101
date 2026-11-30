@@ -10,6 +10,7 @@ import (
 	"github.com/woxQAQ/haven/authorization"
 	"github.com/woxQAQ/haven/egress"
 	"github.com/woxQAQ/haven/internal/testapp"
+	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
 	"github.com/woxQAQ/haven/operation"
 )
@@ -37,8 +38,8 @@ func TestHavenOperationWaitRetainsWorkerCustodyAfterCommit(t *testing.T) {
 	accepted, err := service.Sandboxes.AdmitClaim(context.Background(), authorization.Principal{
 		TenantID: "tenant",
 	}, "wait-custody", operation.Intent{
-		Action:     "claim",
-		TemplateID: "cold",
+		Action: "claim",
+		Image:  testfixture.ColdImage, Shape: testfixture.ColdShape,
 		TTLSeconds: 60,
 		Policy: egress.Policy{
 			Mode: "none",

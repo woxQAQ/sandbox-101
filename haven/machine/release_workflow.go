@@ -34,7 +34,7 @@ func (vr *VMReclamation) releaseGenerationSet(step ResourceStep) ([]ResourceStep
 	if err != nil {
 		return nil, err
 	}
-	return vr.proofs.CleanupGenerations(vr.ctx, tx, source, quota.Holder{
+	return vr.proofs.CleanupGenerations(vr.ctx, tx, source, CostHolder{
 		Kind: "cleanup",
 		ID:   step.OperationID + ":resource",
 	})
@@ -270,96 +270,14 @@ func (vr *VMReclamation) completeRelease(step ResourceStep) error {
 	if err != nil {
 		return err
 	}
-	generations, err := vr.proofs.CleanupGenerations(vr.ctx, tx, source, quota.Holder{
+	generations, err := vr.proofs.CleanupGenerations(vr.ctx, tx, source, CostHolder{
 		Kind: "cleanup",
 		ID:   step.OperationID + ":resource",
 	})
 	if err != nil {
 		return err
 	}
-	quotas := []struct {
-		kind    string
-		key     string
-		source  string
-		slots   int64
-		storage int64
-	}{}
-	if input.SlotDestination == nil {
-		quotas = append(quotas, struct {
-			kind    string
-			key     string
-			source  string
-			slots   int64
-			storage int64
-		}{input.SlotBudget.Kind, input.SandboxID, input.SlotOperation, input.SlotBudget.Units, 0})
-	} else {
-		if err = quota.TransferCostReference(vr.ctx, tx, quota.CostReference{
-			TenantID:   input.TenantID,
-			Kind:       "sandbox_slot",
-			Key:        input.SandboxID,
-			HolderKind: "cleanup",
-			HolderID:   step.OperationID + ":resource",
-		}, "active_use", SlotDestinationHolder(input.SlotDestination)); err != nil {
-			return err
-		}
-	}
-	for _, generation := range generations {
-		quotas = append(quotas, struct {
-			kind    string
-			key     string
-			source  string
-			slots   int64
-			storage int64
-		}{"vm_disk", generation.Input.DiskKey, generation.OperationID, 0, generation.Input.Resource.Config.Shape.DiskMiB})
-	}
-	for _, charge := range quotas {
-		if err = quota.RemoveCostReference(vr.ctx, tx, quota.CostReference{
-			TenantID:   input.TenantID,
-			Kind:       charge.kind,
-			Key:        charge.key,
-			HolderKind: "cleanup",
-			HolderID:   step.OperationID + ":resource",
-		}); err != nil {
-			return err
-		}
-		if err = quota.RetireMatchingCost(vr.ctx, tx, quota.Cost{
-			CostIdentity: quota.CostIdentity{
-				TenantID:        input.TenantID,
-				Kind:            charge.kind,
-				Key:             charge.key,
-				SourceOperation: charge.source,
-			},
-			Slots:      charge.slots,
-			StorageMiB: charge.storage,
-		}); err != nil {
-			return err
-		}
-	}
-	if err = quota.RemoveResourceReference(vr.ctx, tx, quota.ResourceReference{
-		Kind:       "vm",
-		ID:         step.Candidate,
-		HolderKind: "cleanup",
-		HolderID:   step.OperationID + ":resource",
-	}); err != nil {
-		return err
-	}
-	if err = quota.RemoveResourceReference(vr.ctx, tx, quota.ResourceReference{
-		Kind:       "image",
-		ID:         input.Resource.Config.Image,
-		HolderKind: "vm",
-		HolderID:   step.Candidate,
-	}); err != nil {
-		return err
-	}
 	for _, capture := range step.Input.Captures {
-		if err = quota.RemoveResourceReference(vr.ctx, tx, quota.ResourceReference{
-			Kind:       "image",
-			ID:         capture.Input.Source.Input.Resource.Config.Image,
-			HolderKind: "capture",
-			HolderID:   capture.OperationID,
-		}); err != nil {
-			return err
-		}
 		if err = store.RequireOne(dbgen.New(tx).CompleteTransferredCleanup(vr.ctx, dbgen.CompleteTransferredCleanupParams{
 			ID:          "capture:" + capture.OperationID,
 			OperationID: capture.OperationID,
@@ -375,9 +293,8 @@ func (vr *VMReclamation) completeRelease(step ResourceStep) error {
 			return err
 		}
 	}
-	if err = quota.ReleaseReservation(vr.ctx, tx, "vm:"+step.Candidate); err != nil {
-		return err
-	}
+	// The guarded VM row delete below retires the logical runtime charge; the
+	// retired generations already released their own peaks.
 	if err = store.RequireOne(dbgen.New(tx).DeleteStopped(vr.ctx, dbgen.DeleteStoppedParams{
 		ID:              step.Candidate,
 		CurrentInstance: step.ExpectedInstance,
@@ -400,6 +317,41 @@ func (vr *VMReclamation) completeRelease(step ResourceStep) error {
 		OperationID: step.OperationID,
 	})); err != nil {
 		return err
+	}
+	// Cost retirement follows the last row that could answer for it: the slot
+	// unless a frozen sleep/claim destination continues it, and every generation
+	// disk once its generation is retired and this step no longer holds the VM.
+	charges := []quota.Cost{}
+	if input.SlotDestination == nil {
+		charges = append(charges, quota.Cost{
+			CostIdentity: quota.CostIdentity{
+				TenantID:        input.TenantID,
+				Kind:            input.SlotBudget.Kind,
+				Key:             input.SandboxID,
+				SourceOperation: input.SlotOperation,
+			},
+			Slots: input.SlotBudget.Units,
+		})
+	}
+	for _, generation := range generations {
+		charges = append(charges, quota.Cost{
+			CostIdentity: quota.CostIdentity{
+				TenantID:        input.TenantID,
+				Kind:            "vm_disk",
+				Key:             generation.Input.DiskKey,
+				SourceOperation: generation.OperationID,
+			},
+			StorageMiB: generation.Input.Resource.Config.Shape.DiskMiB,
+		})
+	}
+	for _, charge := range charges {
+		count, err := CountCostHolders(vr.ctx, tx, charge.CostIdentity)
+		if err != nil || count != 0 {
+			return fmt.Errorf("release cost custody changed: %v", err)
+		}
+		if err = quota.RetireMatchingCost(vr.ctx, tx, charge); err != nil {
+			return err
+		}
 	}
 	next := step.State
 	next.Phase = "complete"

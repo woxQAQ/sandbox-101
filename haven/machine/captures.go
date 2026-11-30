@@ -204,5 +204,8 @@ func LoadCaptureInTx(ctx context.Context, query *sql.Tx, operationID string) (Ca
 	if action != captureAction || candidate != step.Input.Snapshot.ID || instance != step.Input.Request.ExpectedInstance || !loom.ValidResourceID(candidate, "snap-") {
 		return step, fmt.Errorf("capture identity changed")
 	}
+	if record.SourceVmID != step.Input.Source.Candidate || record.ImageDigest != step.Input.Source.Input.Resource.Config.Image {
+		return step, fmt.Errorf("capture source VM or image identity disagrees with its frozen input")
+	}
 	return step, nil
 }

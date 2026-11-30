@@ -58,7 +58,9 @@ snapshot 的 D+M 费用与 catalog/路径是不同事实。显式 snapshot delet
 
 ### 容量
 
-保守 admission 使用完整上界，reflink、稀疏分配或预计共享收益均不减免未知效果责任。tenant 的 D/M 费用见 [配额责任](sandbox-api.md#durable-quota-responsibility)；host reservations 还覆盖 runtime、capture/restore 复制、导入 staging/cache/metadata 与空间 margin。预算不能替代实际 byte/inode quota。
+保守 admission 使用完整上界，reflink、稀疏分配或预计共享收益均不减免未知效果责任。tenant 的 D/M 费用见 [配额责任](sandbox-api.md#durable-quota-responsibility)；host 预算另包括 runtime、capture/restore 复制、导入 staging/cache/metadata 与空间 margin。预算不能替代实际 byte/inode quota。
+
+宿主预算不存预留表：它由仍欠宿主空间的业务行在同一接纳事务内求和。逻辑 VM 的运行预算随 `vms` 行，跨所有保留代际只计一次；restore 复制峰值与批量 fork 预测随冻结它们的 `operation_steps` 行，step 终态且其 generation 退休后才退出；捕获/发布峰值随 `snapshots` 行；导入的未落地上界随 `images` 行，层缓存落地时同事务扣除未落地字节并写入自己的 `image_caches` 行。落盘结果未知时继续计原上界，只有经过核验的落盘或同事务移交才缩减它。三个维度（bytes、memory MiB、vCPU）都从这些列求和，所以一次接纳的检查与它随后冻结的行是同一组数字。
 
 ## Reference-aware garbage collection
 

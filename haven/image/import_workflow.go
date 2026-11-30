@@ -12,7 +12,6 @@ import (
 	"github.com/woxQAQ/haven/loom/host"
 	"github.com/woxQAQ/haven/loom/imageimport"
 	"github.com/woxQAQ/haven/operation"
-	"github.com/woxQAQ/haven/quota"
 	"github.com/woxQAQ/haven/store"
 )
 
@@ -221,18 +220,20 @@ func (i *Images) completeImageImport(step imageImportStep) error {
 	if err != nil {
 		return err
 	}
-	if intent.OperationID != step.OperationID || intent.Layout != step.Input.Options.Materialization || intent.InputHash != step.Hash {
+	if intent.OperationID.String != step.OperationID || intent.Layout != step.Input.Options.Materialization || intent.InputHash != step.Hash {
 		return fmt.Errorf("image publication ownership claim changed")
 	}
-	remaining, err := importRemainingCharge(i.ctx, tx, step)
-	if err != nil {
+	if err = verifyImportCharges(i.ctx, tx, step); err != nil {
 		return err
 	}
 	step.State.Phase = "complete"
-	if err = PublishManifest(i.ctx, tx, proof.Manifest); err != nil {
-		return err
-	}
-	if err = quota.TransferStorageReservation(i.ctx, tx, "import:"+step.OperationID, "image:"+proof.Manifest.Digest, remaining); err != nil {
+	// Publishing the manifest keeps the unlanded remainder on the same row, so
+	// the image's charge never lapses between intent and publication.
+	if err = PublishManifest(i.ctx, tx, proof.Manifest, ImportIntentIdentity{
+		OperationID: step.OperationID,
+		Layout:      step.Input.Options.Materialization,
+		InputHash:   step.Hash,
+	}); err != nil {
 		return err
 	}
 	operations := operation.NewInTx(tx)

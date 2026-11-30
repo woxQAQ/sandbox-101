@@ -8,37 +8,27 @@ import (
 	"database/sql"
 )
 
-type CheckpointBinding struct {
-	DeletedAt   sql.NullString
-	ID          string
-	Tenant      string
-	SnapshotID  string
-	OperationID string
-	SandboxID   string
-	TemplateID  string
-	Vcpus       int64
-	MemoryMib   int64
-	DiskMib     int64
-	CreatedAt   string
-}
-
 type Sandbox struct {
-	ID                string
-	Tenant            string
-	State             string
-	TemplateID        string
-	Vcpus             int64
-	MemoryMib         int64
-	DiskMib           int64
-	CreationEpoch     string
-	CreatedAt         string
-	ProvisionSource   string
-	LastError         string
-	OperationID       sql.NullString
-	VmID              string
-	Instance          string
-	SnapshotID        string
-	SourceOperationID sql.NullString
-	SlotOperationID   sql.NullString
-	SlotInputHash     sql.NullString
+	ID                 string
+	Tenant             string
+	State              string
+	Image              string
+	Vcpus              int64
+	MemoryMib          int64
+	DiskMib            int64
+	CreationEpoch      string
+	CreatedAt          string
+	ProvisionSource    string
+	LastError          string
+	OperationID        sql.NullString
+	VmID               string
+	Instance           string
+	SnapshotID         string
+	SourceOperationID  sql.NullString
+	SlotOperationID    sql.NullString
+	SlotInputHash      sql.NullString
+	TokenDigest        string
+	Settings           []byte
+	SettingsGeneration sql.NullString
+	FenceOperationID   sql.NullString
 }

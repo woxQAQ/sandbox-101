@@ -289,8 +289,11 @@ func (proofs ResourceProofs) RetireVMPolicy(ctx context.Context, tx *sql.Tx, gen
 		return fmt.Errorf("%w: network policy retirement lacks exact historical instance", errs.ErrManualRecovery)
 	}
 	return store.RequireOne(dbgen.New(tx).DeleteNetworkPolicy(ctx, dbgen.DeleteNetworkPolicyParams{
-		VmID:        vmID,
-		Instance:    instance,
-		OperationID: operationID,
+		ID:              vmID,
+		NetworkInstance: instance,
+		NetworkOperationID: sql.NullString{
+			String: operationID,
+			Valid:  true,
+		},
 	}))
 }

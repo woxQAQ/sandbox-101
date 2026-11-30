@@ -9,14 +9,17 @@ import (
 )
 
 // Intent includes the generation observed by host-initiated configuration changes.
-// Its JSON field order is part of the input to the durable request MAC.
+// Its JSON encoding is frozen as the durable request document; equal retries
+// must produce equal encodings.
 type Intent struct {
 	ObservedGeneration string                  `json:"observed_generation,omitempty"`
-	Template           *types.Template         `json:"template,omitempty"`
 	Action             string                  `json:"action"`
 	SandboxID          string                  `json:"sandbox_id,omitempty"`
 	CheckpointID       string                  `json:"checkpoint_id,omitempty"`
-	TemplateID         string                  `json:"template_id,omitempty"`
+	Image              string                  `json:"image,omitempty"`
+	Shape              types.Shape             `json:"shape,omitempty"`
+	SnapshotID         string                  `json:"snapshot_id,omitempty"`
+	Warmup             string                  `json:"warmup,omitempty"`
 	TTLSeconds         int64                   `json:"ttl_seconds,omitempty"`
 	OnExpire           string                  `json:"on_expire,omitempty"`
 	AutoRenew          bool                    `json:"auto_renew,omitempty"`
@@ -24,23 +27,27 @@ type Intent struct {
 	Env                map[string]types.EnvVar `json:"env,omitempty"`
 	Policy             types.Policy            `json:"policy"`
 	Count              int                     `json:"count,omitempty"`
+	CredentialsVersion string                  `json:"credentials_version,omitempty"`
 }
 
 // NewIntent copies the public fields into the stable representation used for replay.
 func NewIntent(command types.Command) Intent {
 	return Intent{
-		Template:      command.Template,
-		Action:        command.Action,
-		SandboxID:     command.SandboxID,
-		CheckpointID:  command.CheckpointID,
-		TemplateID:    command.TemplateID,
-		TTLSeconds:    command.TTLSeconds,
-		OnExpire:      command.OnExpire,
-		AutoRenew:     command.AutoRenew,
-		LeaseDeadline: command.LeaseDeadline,
-		Env:           command.Env,
-		Policy:        command.Policy,
-		Count:         command.Count,
+		Action:             command.Action,
+		SandboxID:          command.SandboxID,
+		CheckpointID:       command.CheckpointID,
+		Image:              command.Image,
+		Shape:              command.Shape,
+		SnapshotID:         command.SnapshotID,
+		Warmup:             command.Warmup,
+		TTLSeconds:         command.TTLSeconds,
+		OnExpire:           command.OnExpire,
+		AutoRenew:          command.AutoRenew,
+		LeaseDeadline:      command.LeaseDeadline,
+		Env:                command.Env,
+		Policy:             command.Policy,
+		Count:              command.Count,
+		CredentialsVersion: command.CredentialsVersion,
 	}
 }
 

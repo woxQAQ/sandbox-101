@@ -32,7 +32,7 @@ func TestHavenHTTPFormatsFrozenOperationFailure(t *testing.T) {
 	}
 	service, scoped, principal, _ := transportFixtureRoot(t, false, guest)
 	guest.fail.Store(true)
-	command := []byte(`{"template_id":"fixture","policy":{"mode":"none"}}`)
+	command := []byte(fmt.Sprintf(`{"image":%q,"shape":{"vcpus":1,"memory_mib":128,"disk_mib":64},"policy":{"mode":"none"}}`, fixtureImageDigest))
 	payload := controlHTTP(t, scoped.Endpoint, contractRequest{
 		Method: "POST",
 		Path:   "/v1/sandboxes",

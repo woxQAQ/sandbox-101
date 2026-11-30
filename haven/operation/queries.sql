@@ -1,5 +1,5 @@
 -- name: InsertPhaseStep :execrows
-INSERT INTO operation_steps(operation_id,step_key,action,input_hash,input,candidate_resource_id,expected_instance,status,phase,result_snapshot_id,progress) VALUES(?,?,?,?,?,?,?,?,?,?,?);
+INSERT INTO operation_steps(operation_id,step_key,action,input_hash,input,candidate_resource_id,expected_instance,status,phase,result_snapshot_id,progress,image_digest,source_vm_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?);
 
 -- name: AdvancePhase :execrows
 UPDATE operation_steps SET status=sqlc.arg(next_status),phase=sqlc.arg(next_phase),result_snapshot_id=sqlc.arg(next_snapshot) WHERE operation_id=sqlc.arg(operation_id) AND step_key=sqlc.arg(step_key) AND input_hash=sqlc.arg(input_hash) AND status=sqlc.arg(previous_status) AND phase=sqlc.arg(previous_phase) AND result_snapshot_id=sqlc.arg(previous_snapshot) AND status IN ('pending','running');
@@ -20,10 +20,7 @@ UPDATE operation_steps SET status=? WHERE operation_id=? AND step_key=? AND acti
 UPDATE operations SET status='running' WHERE id=? AND status IN ('pending','running');
 
 -- name: InsertOperation :execrows
-INSERT INTO operations(id,scope_kind,scope_id,idem_key,action,request_kind,status,request,result,created_at,finished_at) VALUES(?,?,?,?,?,?,?,?,?,?,?);
-
--- name: RecordRequestMAC :execrows
-UPDATE operations SET request_mac=sqlc.arg(request_mac) WHERE id=sqlc.arg(id) AND request_mac IS NULL;
+INSERT INTO operations(id,scope_kind,scope_id,idem_key,action,request_kind,status,caller_role,request,result,created_at,finished_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?);
 
 -- name: MarkLiveOperationSucceeded :execrows
 UPDATE operations SET status='succeeded',finished_at=? WHERE id=? AND status IN ('pending','running');
@@ -37,8 +34,8 @@ SELECT id FROM operations WHERE scope_kind='tenant' AND scope_id=? AND idem_key=
 -- name: GetTenantScope :one
 SELECT scope_id FROM operations WHERE id=? AND scope_kind='tenant';
 
--- name: GetRequestMAC :one
-SELECT request_mac FROM operations WHERE id=?;
+-- name: GetCallerRole :one
+SELECT caller_role FROM operations WHERE id=?;
 
 -- name: GetScopedOperation :one
 SELECT * FROM operations WHERE id=? AND scope_kind=? AND scope_id=?;
@@ -54,7 +51,7 @@ SELECT created_at, finished_at FROM operations WHERE id=?;
 SELECT * FROM operations WHERE id=?;
 
 -- name: GetPublicStatus :one
-SELECT status FROM operations WHERE id=? AND scope_kind='tenant' AND request_mac IS NOT NULL;
+SELECT status FROM operations WHERE id=? AND scope_kind='tenant' AND caller_role<>'';
 
 -- name: HasActivateStep :one
 SELECT EXISTS(SELECT 1 FROM operation_steps WHERE operation_id=? AND action='activate') AS has_activate;
@@ -78,5 +75,5 @@ SELECT id FROM operations WHERE publication IS NOT NULL ORDER BY id;
 -- name: CountMissingPublications :one
 SELECT COUNT(*) FROM operations o
 WHERE o.status IN ('succeeded','failed') AND o.publication IS NULL
-AND (o.request_mac IS NOT NULL
+AND (o.caller_role<>''
   OR EXISTS(SELECT 1 FROM operation_steps s WHERE s.operation_id=o.id AND s.action='activate'));

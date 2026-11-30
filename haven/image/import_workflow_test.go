@@ -791,7 +791,7 @@ func TestHavenActualOCIImportRejectsReplacedOutput(t *testing.T) {
 		t.Fatal(result, err)
 	}
 	var count int
-	if err = service.State.Database().QueryRow("SELECT COUNT(*) FROM images WHERE digest=?", options.Digest).Scan(&count); err != nil || count != 0 {
+	if err = service.State.Database().QueryRow("SELECT COUNT(*) FROM images WHERE digest=? AND manifest IS NOT NULL", options.Digest).Scan(&count); err != nil || count != 0 {
 		t.Fatal("replacement was published", count, err)
 	}
 	if _, err = os.Stat(original); err != nil {
@@ -1094,7 +1094,9 @@ func TestActualSharedOCIRejectsUnresolvedLinksAndSymlinkParents(t *testing.T) {
 				t.Fatal("invalid namespace was published")
 			}
 			var count int
-			if err := e.DB.QueryRow("SELECT count(*) FROM images WHERE digest=?", image).
+			// The failed import retains its occupancy row until trusted
+			// cleanup; no publication may exist for the digest.
+			if err := e.DB.QueryRow("SELECT count(*) FROM images WHERE digest=? AND manifest IS NOT NULL", image).
 				Scan(&count); err != nil || count != 0 {
 				t.Fatalf("failed OCI import has catalog entry: %d %v", count, err)
 			}

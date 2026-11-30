@@ -336,9 +336,10 @@ func TestRustPreviewUsesRawForward(t *testing.T) {
 	}
 	first := fetch(preview(id))
 	other, err := service.CommandAdmission.Execute(t.Context(), principal, "preview-auto-renew", operation.Intent{
-		Action:     "claim",
-		TemplateID: "fixture",
-		AutoRenew:  true,
+		Action:    "claim",
+		Image:     fixtureImageDigest,
+		Shape:     fixtureShape,
+		AutoRenew: true,
 		Policy: egress.Policy{
 			Mode: "none",
 		},
@@ -739,6 +740,12 @@ func transportFixture(t *testing.T) (*application.App, *sdk.Client, authorizatio
 	return transportFixtureRoot(t, false, transportGuest{})
 }
 
+// fixtureImageDigest is the image digest seedFixtureImage materializes, and
+// fixtureShape is the capacity every integration claim names directly.
+var fixtureImageDigest = "sha256:" + strings.Repeat("a", 64)
+
+var fixtureShape = types.Shape{VCPUs: 1, MemoryMiB: 128, DiskMiB: 64}
+
 func transportFixtureRoot(t *testing.T, longPath bool, guest guest.Agent) (*application.App, *sdk.Client, authorization.Principal, string) {
 	t.Helper()
 	binary := os.Getenv("SANDBOX_AGENT_FIXTURE")
@@ -840,23 +847,10 @@ func transportFixtureRoot(t *testing.T, longPath bool, guest guest.Agent) (*appl
 	principal := authorization.Principal{
 		TenantID: "transport",
 	}
-	if _, err = service.CommandAdmission.Execute(ctx, principal, "template", operation.Intent{
-		Action: "template_put",
-		Template: &types.Template{
-			ID:    "fixture",
-			Image: image,
-			Shape: types.Shape{
-				VCPUs:     1,
-				MemoryMiB: 128,
-				DiskMiB:   64,
-			},
-		},
-	}); err != nil {
-		t.Fatal(err)
-	}
 	acceptedRecord, err := service.CommandAdmission.Execute(ctx, principal, "claim", operation.Intent{
-		Action:     "claim",
-		TemplateID: "fixture",
+		Action: "claim",
+		Image:  image,
+		Shape:  fixtureShape,
 		Policy: egress.Policy{
 			Mode: "none",
 		},
@@ -871,7 +865,6 @@ func transportFixtureRoot(t *testing.T, longPath bool, guest guest.Agent) (*appl
 	server := httptest.NewServer(api.New(api.Services{
 		Authentication:   service.Authentication,
 		Catalog:          service.Catalog,
-		Templates:        service.TemplateCatalog,
 		OperationMonitor: service.OperationMonitor,
 		Tenants:          service.Tenants,
 		CommandAdmission: service.CommandAdmission,

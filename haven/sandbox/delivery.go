@@ -7,8 +7,10 @@ import (
 	"fmt"
 
 	"github.com/woxQAQ/haven/authorization"
+	"github.com/woxQAQ/haven/credentials"
 	"github.com/woxQAQ/haven/internal/errs"
 	"github.com/woxQAQ/haven/operation"
+	"github.com/woxQAQ/haven/sandbox/internal/dbgen"
 	"github.com/woxQAQ/haven/store"
 	"github.com/woxQAQ/haven/types"
 )
@@ -18,13 +20,15 @@ type OperationViews struct {
 	database         *store.Database
 	operationMonitor *operation.Monitor
 	authentication   *authorization.Authentication
+	credentials      *credentials.Store
 }
 
-func NewOperationViews(database *store.Database, operations *operation.Monitor, authentication *authorization.Authentication) *OperationViews {
+func NewOperationViews(database *store.Database, operations *operation.Monitor, authentication *authorization.Authentication, credentials *credentials.Store) *OperationViews {
 	return &OperationViews{
 		database:         database,
 		operationMonitor: operations,
 		authentication:   authentication,
+		credentials:      credentials,
 	}
 }
 
@@ -77,11 +81,54 @@ func (v *OperationViews) Get(ctx context.Context, principal authorization.Princi
 			if sandbox.State == "terminated" {
 				continue
 			}
+			token, err := deliverSandboxTokenInTx(ctx, tx, v.credentials, sandbox.TenantID, sandbox.ID)
+			if err != nil {
+				return types.Operation{}, err
+			}
 			if out.Result.Tokens == nil {
 				out.Result.Tokens = make(map[string]string)
 			}
-			out.Result.Tokens[sandbox.ID] = v.authentication.SandboxToken(sandbox.TenantID, sandbox.ID)
+			out.Result.Tokens[sandbox.ID] = token
 		}
 	}
 	return out, nil
+}
+
+// DeliverSandboxToken returns the private credential token for one delivered
+// sandbox after verifying the file against the committed digest. A missing or
+// replaced file is manual recovery, never a re-issued value.
+func DeliverSandboxToken(ctx context.Context, database *store.Database, credentialStore *credentials.Store, tenantID, sandboxID string) (string, error) {
+	tx, err := database.BeginTx(ctx, &sql.TxOptions{
+		ReadOnly: true,
+	})
+	if err != nil {
+		return "", err
+	}
+	defer func() {
+		_ = tx.Rollback()
+	}()
+	return deliverSandboxTokenInTx(ctx, tx, credentialStore, tenantID, sandboxID)
+}
+
+// deliverSandboxTokenInTx reads the committed digest in the caller's snapshot
+// and verifies the credential file against it.
+func deliverSandboxTokenInTx(ctx context.Context, tx *sql.Tx, credentialStore *credentials.Store, tenantID, sandboxID string) (string, error) {
+	committed, err := dbgen.New(tx).GetSandboxTokenDigest(ctx, dbgen.GetSandboxTokenDigestParams{
+		ID:     sandboxID,
+		Tenant: tenantID,
+	})
+	if err != nil {
+		return "", err
+	}
+	if committed == "" {
+		return "", fmt.Errorf("%w: sandbox %s has no committed token", errs.ErrManualRecovery, sandboxID)
+	}
+	token, err := credentialStore.EnsureSandboxToken(sandboxID, committed)
+	if err != nil {
+		return "", err
+	}
+	if credentials.TokenDigest(token) != committed {
+		return "", fmt.Errorf("%w: sandbox %s credential file disagrees with its committed digest", errs.ErrManualRecovery, sandboxID)
+	}
+	return token, nil
 }

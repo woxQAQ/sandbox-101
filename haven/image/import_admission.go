@@ -123,7 +123,7 @@ func (i *Images) AdmitImport(ctx context.Context, principal authorization.Princi
 		if count != 0 {
 			return empty, fmt.Errorf("%w: image digest retains another import intent", errs.ErrConflict)
 		}
-		reserved, err := quota.ReservedBytes(ctx, tx)
+		reserved, err := quota.HostUsage(ctx, tx)
 		if err != nil {
 			return empty, err
 		}
@@ -131,7 +131,7 @@ func (i *Images) AdmitImport(ctx context.Context, principal authorization.Princi
 		if err != nil {
 			return empty, err
 		}
-		if reserved > available || i.safetyBytes > available-reserved || input.Reservation > available-reserved-i.safetyBytes {
+		if reserved.Bytes > available || i.safetyBytes > available-reserved.Bytes || input.Reservation > available-reserved.Bytes-i.safetyBytes {
 			return empty, fmt.Errorf("%w: insufficient image import free space", errs.ErrExhausted)
 		}
 	}
@@ -168,18 +168,18 @@ func (i *Images) AdmitImport(ctx context.Context, principal authorization.Princi
 				}
 			}
 		}
+		// The import intent row owns the unlanded upper bound from here on; each
+		// landed layer deducts its physical bytes from the same row.
 		if err = store.RequireOne(catalog.InsertImportIntent(ctx, dbgen.InsertImportIntentParams{
-			Digest:      options.Digest,
-			OperationID: accepted.ID,
-			Layout:      options.Materialization,
-			InputHash:   operation.Digest(payload),
+			Digest: options.Digest,
+			OperationID: sql.NullString{
+				String: accepted.ID,
+				Valid:  true,
+			},
+			Layout:    options.Materialization,
+			InputHash: operation.Digest(payload),
+			HostBytes: input.Reservation,
 		})); err != nil {
-			return empty, err
-		}
-		if err = quota.Reserve(ctx, tx, quota.Reservation{
-			Owner: "import:" + accepted.ID,
-			Bytes: input.Reservation,
-		}); err != nil {
 			return empty, err
 		}
 	}

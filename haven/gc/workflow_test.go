@@ -35,8 +35,10 @@ func TestHavenActualOCIFailedImportAndIndependentCacheGC(t *testing.T) {
 	if err != nil || len(report.Collected) != 1 || report.Collected[0].Kind != "image_work" {
 		t.Fatal(report, err)
 	}
+	// The import intent row is gone (its unlanded bound retired with it) while
+	// the landed cache row still owns its own physical bytes.
 	var caches, imports, cacheCharges int
-	if err = service.State.Database().QueryRow("SELECT (SELECT COUNT(*) FROM image_caches WHERE deleted_at IS NULL),(SELECT COUNT(*) FROM host_capacity_reservations WHERE deleted_at IS NULL AND owner_key LIKE 'import:%'),(SELECT COUNT(*) FROM host_capacity_reservations WHERE deleted_at IS NULL AND owner_key LIKE 'cache:%')").Scan(&caches, &imports, &cacheCharges); err != nil || caches != 1 || imports != 0 || cacheCharges != 1 {
+	if err = service.State.Database().QueryRow("SELECT (SELECT COUNT(*) FROM image_caches WHERE deleted_at IS NULL),(SELECT COUNT(*) FROM images WHERE manifest IS NULL),(SELECT COUNT(*) FROM image_caches WHERE deleted_at IS NULL AND host_bytes>0)").Scan(&caches, &imports, &cacheCharges); err != nil || caches != 1 || imports != 0 || cacheCharges != 1 {
 		t.Fatal(caches, imports, cacheCharges, err)
 	}
 	report, err = service.GC.Collect(ctx, root, "cache", types.GCOptions{
@@ -45,7 +47,7 @@ func TestHavenActualOCIFailedImportAndIndependentCacheGC(t *testing.T) {
 	if err != nil || len(report.Collected) != 1 || report.Collected[0].Kind != "image_cache" {
 		t.Fatal(report, err)
 	}
-	if err = service.State.Database().QueryRow("SELECT (SELECT COUNT(*) FROM image_caches WHERE deleted_at IS NULL),(SELECT COUNT(*) FROM host_capacity_reservations WHERE deleted_at IS NULL AND owner_key LIKE 'cache:%')").Scan(&caches, &cacheCharges); err != nil || caches != 0 || cacheCharges != 0 {
+	if err = service.State.Database().QueryRow("SELECT (SELECT COUNT(*) FROM image_caches WHERE deleted_at IS NULL),(SELECT COUNT(*) FROM image_caches WHERE deleted_at IS NULL AND host_bytes>0)").Scan(&caches, &cacheCharges); err != nil || caches != 0 || cacheCharges != 0 {
 		t.Fatal(caches, cacheCharges, err)
 	}
 	unchanged, err := service.OperationMonitor.GetManagementOperation(ctx, authorization.Principal{
@@ -184,7 +186,7 @@ func TestHavenGCCompletionRetainsChildProgress(t *testing.T) {
 				TenantID: "tenant",
 			}, "failed-refill", operation.Intent{
 				Action:     "refill",
-				TemplateID: "golden",
+				SnapshotID: testapp.WarmSnapshot(t, service),
 			})
 			if err == nil || original.Status != "failed" {
 				t.Fatal("fixture did not retain failed supply", original, err)

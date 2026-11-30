@@ -14,7 +14,6 @@ import (
 	"github.com/woxQAQ/haven/machine"
 	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/ownership"
-	"github.com/woxQAQ/haven/quota"
 	"github.com/woxQAQ/haven/store"
 	"github.com/woxQAQ/haven/supply/internal/dbgen"
 )
@@ -28,20 +27,21 @@ type SupplyCleanup struct {
 	storeWriteMu         execution.Guard
 	admissionGate        execution.AdmissionGate
 	candidateVMLocks     execution.KeyedLocks[string]
-	templateSupplyLocks  *execution.KeyedLocks[string]
+	supplyLocks          *execution.KeyedLocks[string]
 	nodeIdempotencyLocks *execution.KeyedLocks[string]
 	workers              *execution.Workers
 	proofs               machine.ResourceProofs
 	stops                *machine.Stops
 	captures             *machine.CaptureDiscard
 	vmReclamation        *machine.VMReclamation
+	warmQueue            *WarmQueue
 	ownership            CleanupOwnershipReader
 	faultPoint           func(string) error
 }
 
 type SupplyCleanupDependencies struct {
 	StoreWriteMu         execution.Guard
-	TemplateSupplyLocks  *execution.KeyedLocks[string]
+	SupplyLocks          *execution.KeyedLocks[string]
 	NodeIdempotencyLocks *execution.KeyedLocks[string]
 	AdmissionGate        execution.AdmissionGate
 	Workers              *execution.Workers
@@ -49,6 +49,7 @@ type SupplyCleanupDependencies struct {
 	Stops                *machine.Stops
 	Captures             *machine.CaptureDiscard
 	VMReclamation        *machine.VMReclamation
+	WarmQueue            *WarmQueue
 	Ownership            CleanupOwnershipReader
 }
 
@@ -58,13 +59,14 @@ func NewSupplyCleanup(state *store.State, dependencies SupplyCleanupDependencies
 		ctx:                  dependencies.Workers.Context(),
 		storeWriteMu:         dependencies.StoreWriteMu,
 		admissionGate:        dependencies.AdmissionGate,
-		templateSupplyLocks:  dependencies.TemplateSupplyLocks,
+		supplyLocks:          dependencies.SupplyLocks,
 		nodeIdempotencyLocks: dependencies.NodeIdempotencyLocks,
 		workers:              dependencies.Workers,
 		proofs:               dependencies.Proofs,
 		stops:                dependencies.Stops,
 		captures:             dependencies.Captures,
 		vmReclamation:        dependencies.VMReclamation,
+		warmQueue:            dependencies.WarmQueue,
 		ownership:            dependencies.Ownership,
 		faultPoint:           fault,
 	}
@@ -159,7 +161,7 @@ func (sc *SupplyCleanup) AdmitSupplyCleanup(ctx context.Context, principal autho
 	if err != nil {
 		return empty, err
 	}
-	unlock := sc.templateSupplyLocks.TryLock(original.Input.Template.ID)
+	unlock := sc.supplyLocks.TryLock(original.Input.candidate())
 	if unlock == nil {
 		return empty, fmt.Errorf("%w: supply workflow is active", errs.ErrConflict)
 	}
@@ -184,7 +186,7 @@ func (sc *SupplyCleanup) AdmitSupplyCleanup(ctx context.Context, principal autho
 		return empty, fmt.Errorf("%w: supply cleanup requires fixed failed intent or unclaimed warm publication", errs.ErrConflict)
 	}
 	role := "clone"
-	if original.Input.Command.Action == "template_build" {
+	if original.Input.Command.Action == "build" {
 		role = "cold"
 	}
 	childOp, _, err := machine.LoadChildOperationInTx(ctx, tx, original.OperationID, role)
@@ -201,7 +203,7 @@ func (sc *SupplyCleanup) AdmitSupplyCleanup(ctx context.Context, principal autho
 	if err = machine.AllocationCleanupFence(ctx, tx, source.Candidate, nil); err != nil {
 		return empty, err
 	}
-	if source.Input.SandboxID != original.Input.SandboxID || source.Input.TenantID != original.Input.Template.TenantID {
+	if source.Input.SandboxID != original.Input.SandboxID || source.Input.TenantID != original.Input.Spec.TenantID {
 		return empty, fmt.Errorf("%w: supply source ownership changed", errs.ErrManualRecovery)
 	}
 	record, err := sc.ownership.ReadSandbox(ctx, tx, source.Input.SandboxID, source.Input.TenantID)
@@ -267,21 +269,6 @@ func (sc *SupplyCleanup) AdmitSupplyCleanup(ctx context.Context, principal autho
 			if _, _, err = VerifyReadyWarm(ctx, sc.proofs, tx, original.OperationID); err != nil {
 				return empty, err
 			}
-			if err = quota.RemoveResourceReference(ctx, tx, quota.ResourceReference{
-				Kind:       "vm",
-				ID:         reservation.VMID,
-				HolderKind: "warm",
-				HolderID:   original.OperationID,
-			}); err != nil {
-				return empty, err
-			}
-			if err = store.RequireOne(dbgen.New(tx).MarkReadyCleanup(ctx, dbgen.MarkReadyCleanupParams{
-				OperationID:     original.OperationID,
-				Instance:        reservation.Instance,
-				SourceInputHash: reservation.Source.InputHash,
-			})); err != nil {
-				return empty, err
-			}
 		}
 		input.Pool = &reservation
 	}
@@ -315,6 +302,7 @@ func (sc *SupplyCleanup) AdmitSupplyCleanup(ctx context.Context, principal autho
 		ExpectedInstance:    source.Input.Resource.Instance,
 		Status:              "pending",
 		Phase:               "admitted",
+		ImageDigest:         source.Input.Resource.Config.Image,
 	}); err != nil {
 		return empty, err
 	}
@@ -328,20 +316,13 @@ func (sc *SupplyCleanup) AdmitSupplyCleanup(ctx context.Context, principal autho
 	})); err != nil {
 		return empty, err
 	}
-	if err = quota.AddResourceReference(ctx, tx, quota.ResourceReference{
-		Kind:       "image",
-		ID:         source.Input.Resource.Config.Image,
-		HolderKind: "step",
-		HolderID:   accepted.ID + ":supply_cleanup",
-	}); err != nil {
-		return empty, err
-	}
 	if err = sc.fault("supply_cleanup_admission_before_commit"); err != nil {
 		return empty, err
 	}
 	if err = tx.Commit(); err != nil {
 		return empty, err
 	}
+	sc.warmQueue.Remove(original.OperationID)
 	if err = sc.fault("supply_cleanup_admitted"); err != nil {
 		return accepted, err
 	}
@@ -579,31 +560,18 @@ func (sc *SupplyCleanup) completeSupplyCleanup(step SupplyCleanupStep) error {
 		return fmt.Errorf("supply cleanup VM responsibility remains: %v", err)
 	}
 	if step.Input.Pool != nil {
-		reservation, status, err := LoadPoolReservation(sc.ctx, tx, original.OperationID)
+		reservation, _, err := LoadPoolReservation(sc.ctx, tx, original.OperationID)
 		if err != nil {
 			return err
 		}
-		if status != "cleanup" || !reflect.DeepEqual(reservation, *step.Input.Pool) {
-			return fmt.Errorf("supply cleanup pool slot changed")
+		if !reflect.DeepEqual(reservation, *step.Input.Pool) {
+			return fmt.Errorf("supply cleanup pool member changed")
 		}
-		if err = store.RequireOne(dbgen.New(tx).DeleteReservation(sc.ctx, dbgen.DeleteReservationParams{
-			OperationID:     original.OperationID,
-			Status:          "cleanup",
-			Instance:        reservation.Instance,
-			SourceInputHash: reservation.Source.InputHash,
-		})); err != nil {
+		if err = RequireRetiredWarm(sc.ctx, tx, original.OperationID); err != nil {
 			return err
 		}
 	}
 	if original.Status == "failed" {
-		if err = quota.RemoveResourceReference(sc.ctx, tx, quota.ResourceReference{
-			Kind:       "image",
-			ID:         source.Input.Resource.Config.Image,
-			HolderKind: "step",
-			HolderID:   original.OperationID + ":supply",
-		}); err != nil {
-			return err
-		}
 		if err = store.RequireOne(dbgen.New(tx).CompletePendingCleanupKind(sc.ctx, dbgen.CompletePendingCleanupKindParams{
 			ID:           "supply:" + original.OperationID,
 			OperationID:  original.OperationID,
@@ -611,14 +579,6 @@ func (sc *SupplyCleanup) completeSupplyCleanup(step SupplyCleanupStep) error {
 		})); err != nil {
 			return err
 		}
-	}
-	if err = quota.RemoveResourceReference(sc.ctx, tx, quota.ResourceReference{
-		Kind:       "image",
-		ID:         source.Input.Resource.Config.Image,
-		HolderKind: "step",
-		HolderID:   step.OperationID + ":supply_cleanup",
-	}); err != nil {
-		return err
 	}
 	operations := operation.NewInTx(tx)
 	if err = store.RequireOne(dbgen.New(tx).CompletePendingCleanupKind(sc.ctx, dbgen.CompletePendingCleanupKindParams{

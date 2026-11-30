@@ -74,7 +74,7 @@ func TestHavenSnapshotReleaseRetainsPublishedSnapshot(t *testing.T) {
 				t.Fatal("VM cleanup rewrote historical capture", err)
 			}
 			var storage, slots, done int
-			if err = service.State.Database().QueryRow("SELECT (SELECT SUM(storage_mib) FROM quota_resources WHERE deleted_at IS NULL),(SELECT SUM(sandbox_slots) FROM quota_resources WHERE deleted_at IS NULL),(SELECT COUNT(*) FROM cleanup_intents WHERE id=? AND status='done')", "capture:"+capture.ID).Scan(&storage, &slots, &done); err != nil || storage != 192 || slots != 0 || done != 1 {
+			if err = service.State.Database().QueryRow("SELECT (SELECT SUM(storage_mib) FROM quota_resources WHERE deleted_at IS NULL),(SELECT SUM(sandbox_slots) FROM quota_resources WHERE deleted_at IS NULL),(SELECT COUNT(*) FROM operation_steps WHERE cleanup_id=? AND cleanup_status='done')", "capture:"+capture.ID).Scan(&storage, &slots, &done); err != nil || storage != 192 || slots != 0 || done != 1 {
 				t.Fatal("VM cleanup lost snapshot charge or raw-output responsibility", storage, slots, done, err)
 			}
 			if backend.Count("capture") != 1 || backend.Count("launch") != 1 {
@@ -90,7 +90,7 @@ func TestHavenSnapshotReleaseHandoffAtomicity(t *testing.T) {
 	operation, request := testfixture.CaptureReady(t, service, "handoff")
 	historical := testutil.AwaitCapture(t, service, operation.ID)
 	testutil.CapturePublished(t, service, historical, true)
-	if _, err := service.State.Database().Exec("CREATE TRIGGER deny_capture_handoff BEFORE UPDATE ON cleanup_intents WHEN NEW.status='transferred' BEGIN SELECT RAISE(IGNORE); END"); err != nil {
+	if _, err := service.State.Database().Exec("CREATE TRIGGER deny_capture_handoff BEFORE UPDATE ON operation_steps WHEN NEW.cleanup_status='transferred' BEGIN SELECT RAISE(IGNORE); END"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := service.VMReclamation.AdmitRelease(context.Background(), machine.ReleaseRequest{
@@ -105,7 +105,7 @@ func TestHavenSnapshotReleaseHandoffAtomicity(t *testing.T) {
 		t.Fatal("failed handoff partially revoked sandbox", err)
 	}
 	var refs, cleanup int
-	if err = service.State.Database().QueryRow("SELECT (SELECT COUNT(*) FROM resource_refs WHERE deleted_at IS NULL AND resource_kind='vm' AND holder_kind='capture' AND holder_id=?),(SELECT COUNT(*) FROM cleanup_intents WHERE id=? AND status='pending')", operation.ID, "capture:"+operation.ID).Scan(&refs, &cleanup); err != nil || refs != 1 || cleanup != 1 {
+	if err = service.State.Database().QueryRow("SELECT (SELECT COUNT(*) FROM operation_steps WHERE step_key='capture' AND source_vm_id=? AND operation_id=?),(SELECT COUNT(*) FROM operation_steps WHERE cleanup_id=? AND cleanup_status='pending')", historical.Input.Sandbox.VMID, operation.ID, "capture:"+operation.ID).Scan(&refs, &cleanup); err != nil || refs != 1 || cleanup != 1 {
 		t.Fatal("failed handoff lost capture obligation", refs, cleanup, err)
 	}
 	if backend.Count("stop") != 0 || backend.Count("remove") != 0 {
@@ -116,10 +116,8 @@ func TestHavenSnapshotReleaseHandoffAtomicity(t *testing.T) {
 func TestHavenReleaseRequiresOriginalGenerationRecords(t *testing.T) {
 	testutil.ParallelLifecycle(t)
 	for _, damage := range []string{
-		"version-owner",
-		"instance-owner",
-		"missing-version",
-		"missing-instance",
+		"generation-owner",
+		"missing-generation",
 	} {
 		t.Run(damage, func(t *testing.T) {
 			service, backend := testapp.ColdService(t, func(point string) error {
@@ -149,14 +147,10 @@ func TestHavenReleaseRequiresOriginalGenerationRecords(t *testing.T) {
 				t.Fatal(err)
 			}
 			switch damage {
-			case "version-owner":
-				err = testutil.RequireWrite(service.State.Database().Exec("UPDATE resource_versions SET operation_id=? WHERE operation_id=?", release.ID, claim.ID))
-			case "instance-owner":
-				err = testutil.RequireWrite(service.State.Database().Exec("UPDATE instances SET operation_id=? WHERE vm_id=?", release.ID, claim.Result.VMID))
-			case "missing-version":
-				err = testutil.RequireWrite(service.State.Database().Exec("DELETE FROM resource_versions WHERE operation_id=?", claim.ID))
-			case "missing-instance":
-				err = testutil.RequireWrite(service.State.Database().Exec("DELETE FROM instances WHERE vm_id=?", claim.Result.VMID))
+			case "generation-owner":
+				err = testutil.RequireWrite(service.State.Database().Exec("UPDATE vm_generations SET operation_id=? WHERE operation_id=?", release.ID, claim.ID))
+			case "missing-generation":
+				err = testutil.RequireWrite(service.State.Database().Exec("DELETE FROM vm_generations WHERE vm_id=?", claim.Result.VMID))
 			}
 			if err != nil {
 				t.Fatal(err)

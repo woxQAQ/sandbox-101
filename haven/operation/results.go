@@ -44,13 +44,14 @@ func readOperation(ctx context.Context, q *dbgen.Queries, lookup func(*dbgen.Que
 		return ProjectionSource{}, fmt.Errorf("read operation %s request: %w", row.ID, err)
 	}
 	return ProjectionSource{
-		ID:        row.ID,
-		Key:       row.IdemKey,
-		ScopeKind: row.ScopeKind,
-		ScopeID:   row.ScopeID,
-		Status:    row.Status,
-		Request:   request,
-		Result:    result,
+		ID:         row.ID,
+		Key:        row.IdemKey,
+		ScopeKind:  row.ScopeKind,
+		ScopeID:    row.ScopeID,
+		Status:     row.Status,
+		CallerRole: row.CallerRole,
+		Request:    request,
+		Result:     result,
 	}, nil
 }
 

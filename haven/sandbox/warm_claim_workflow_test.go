@@ -19,7 +19,6 @@ import (
 	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/quota"
 	"github.com/woxQAQ/haven/supply"
-	"github.com/woxQAQ/haven/types"
 )
 
 func TestWarmClaimResumesAfterUnknownObservation(t *testing.T) {
@@ -32,7 +31,7 @@ func TestWarmClaimResumesAfterUnknownObservation(t *testing.T) {
 	}
 	refill, err := service.CommandAdmission.Execute(ctx, principal, "refill", operation.Intent{
 		Action:     "refill",
-		TemplateID: "golden",
+		SnapshotID: testapp.WarmSnapshot(t, service),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -43,7 +42,7 @@ func TestWarmClaimResumesAfterUnknownObservation(t *testing.T) {
 	runtime.Mu.Unlock()
 	command := operation.Intent{
 		Action:     "claim",
-		TemplateID: "golden",
+		SnapshotID: testapp.WarmSnapshot(t, service),
 	}
 	pending, err := service.CommandAdmission.Execute(ctx, principal, "claim", command)
 	if !errors.Is(err, errs.ErrUnknown) || pending.ID == "" || operation.IsTerminal(pending.Status) {
@@ -87,7 +86,7 @@ func TestHavenWarmClaimAndFallback(t *testing.T) {
 			defer cancel()
 			refill, err := service.CommandAdmission.Execute(ctx, principal, "refill", operation.Intent{
 				Action:     "refill",
-				TemplateID: "golden",
+				SnapshotID: testapp.WarmSnapshot(t, service),
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -111,7 +110,7 @@ func TestHavenWarmClaimAndFallback(t *testing.T) {
 			}
 			command := operation.Intent{
 				Action:     "claim",
-				TemplateID: "golden",
+				SnapshotID: testapp.WarmSnapshot(t, service),
 				Policy: egress.Policy{
 					Mode: "none",
 				},
@@ -124,28 +123,13 @@ func TestHavenWarmClaimAndFallback(t *testing.T) {
 			} else if err != nil {
 				t.Fatal(err)
 			}
-			var slots int
-			if err = service.State.Database().QueryRowContext(ctx, "SELECT COUNT(*) FROM pool_slots WHERE deleted_at IS NULL AND operation_id=?", refill.ID).Scan(&slots); err != nil || slots != 0 {
-				t.Fatalf("expected retired refill slot, got %d, %v", slots, err)
-			}
-			published, err := service.TemplateCatalog.GetTemplate(ctx, principal, "golden")
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err = service.CommandAdmission.Execute(ctx, principal, "replace-golden", operation.Intent{
-				Action: "template_put",
-				Template: &types.Template{
-					ID:    published.ID,
-					Image: published.Image,
-					Shape: published.Shape,
-				},
-			}); err != nil {
-				t.Fatal(err)
+			if _, status, err := supply.LoadPoolReservation(ctx, service.State.Database(), refill.ID); err != nil || status == "ready" {
+				t.Fatalf("expected retired refill slot, got status %q: %v", status, err)
 			}
 			service = testapp.ReopenCloneService(t, service, service.Options.Backend)
 			claimed, err := service.CommandAdmission.Execute(ctx, principal, "claim", command)
 			if err != nil || claimed.ID != admitted.ID {
-				t.Fatal("claim replay after template replacement", claimed, err)
+				t.Fatal("claim replay after restart", claimed, err)
 			}
 			sandbox, err := service.Dataplane.AdmitData(ctx, principal, claimed.Result.SandboxID)
 			if err != nil || sandbox.State != "running" || sandbox.ID != refill.Result.SandboxID || (sandbox.VMID == refill.Result.VMID) == fallback {

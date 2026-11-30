@@ -106,7 +106,10 @@ func (p *Provisioner) Resume(id string) error {
 type ProvisionAdmission struct {
 	Request supply.ProvisionRequest
 	Claim   *ClaimAdmission
-	Target  *ProvisionTarget
+	// CallerRole freezes the tenant command role for provisioned child
+	// operations that are not tenant claims themselves (fork branches).
+	CallerRole string
+	Target     *ProvisionTarget
 }
 
 type ProvisionTarget struct {
@@ -127,16 +130,16 @@ type ProvisionCapacity struct {
 	SafetyBytes  int64
 }
 
-type provisionalTemplateParent interface {
-	// ProvisioningTemplate returns the parent-authorized template when provisioning precedes publication.
-	ProvisioningTemplate() (supply.TemplateRecord, bool)
+type provisionalSpecParent interface {
+	// ProvisioningSpec returns the parent-authorized spec when provisioning precedes supply publication.
+	ProvisioningSpec() (supply.ProvisionSpec, bool)
 }
 
-func provisionalTemplate(parent machine.ResourceParent) (supply.TemplateRecord, bool) {
-	if provider, ok := parent.(provisionalTemplateParent); ok {
-		return provider.ProvisioningTemplate()
+func provisionalSpec(parent machine.ResourceParent) (supply.ProvisionSpec, bool) {
+	if provider, ok := parent.(provisionalSpecParent); ok {
+		return provider.ProvisioningSpec()
 	}
-	return supply.TemplateRecord{}, false
+	return supply.ProvisionSpec{}, false
 }
 
 // ProvisionSlotClaim binds the current sandbox and restore source to the

@@ -171,6 +171,7 @@ func AdmitProvisionIntent(ctx context.Context, tx *sql.Tx, intent ProvisionInten
 		Progress:            operation.Encode(state),
 		CandidateResourceID: intent.Input.Resource.VMID,
 		ExpectedInstance:    intent.ExpectedInstance,
+		ImageDigest:         intent.Input.Resource.Config.Image,
 	}))
 }
 
@@ -333,7 +334,7 @@ func (p *Provisioning) completeCold(step ResourceStep, observation loom.Observat
 		return err
 	}
 	if err = store.RequireOne(dbgen.New(tx).PublishInstanceObservation(p.ctx, dbgen.PublishInstanceObservationParams{
-		ID:              r.Instance,
+		Instance:        r.Instance,
 		VmID:            r.VMID,
 		OperationID:     step.OperationID,
 		ResourceHash:    operation.Digest(operation.Encode(r)),
@@ -355,58 +356,44 @@ func (p *Provisioning) completeCold(step ResourceStep, observation loom.Observat
 	}); err != nil {
 		return err
 	}
-	if err = quota.AddCostReference(p.ctx, tx, quota.CostReference{
-		TenantID:   record.TenantID,
-		Kind:       "vm_disk",
-		Key:        current.Input.DiskKey,
-		HolderKind: "active_use",
-		HolderID:   "sandbox:" + record.ID,
-	}); err != nil {
-		return err
-	}
-	if err = quota.RemoveCostReference(p.ctx, tx, quota.CostReference{
-		TenantID:   record.TenantID,
-		Kind:       "pending_storage",
-		Key:        step.OperationID + ":resource",
-		HolderKind: "engine_dependency",
-		HolderID:   step.OperationID + ":resource",
-	}); err != nil {
-		return err
-	}
-	if err = quota.RetireCostAtKey(p.ctx, tx, record.TenantID, "pending_storage", step.OperationID+":resource"); err != nil {
-		return err
-	}
-	for _, reference := range []struct {
-		kind       string
-		id         string
-		holderKind string
-		holder     string
-	}{
-		{"vm", r.VMID, "sandbox", record.ID},
-		{"image", r.Config.Image, "vm", r.VMID},
-	} {
-		if current.Action != "restore" || reference.kind != "image" {
-			if err = quota.AddResourceReference(p.ctx, tx, quota.ResourceReference{
-				Kind:       reference.kind,
-				ID:         reference.id,
-				HolderKind: reference.holderKind,
-				HolderID:   reference.holder,
-			}); err != nil {
-				return err
-			}
-		}
-		if err = quota.RemoveResourceReference(p.ctx, tx, quota.ResourceReference{
-			Kind:       reference.kind,
-			ID:         reference.id,
-			HolderKind: "step",
-			HolderID:   step.OperationID + ":resource",
-		}); err != nil {
-			return err
-		}
-	}
+	// The sandbox row published above owns the disk charge; the staging budget
+	// retires only after this step reaches its terminal state, and both proofs
+	// name the business row that answers for the charge.
 	next := current.State
 	next.Phase, next.Witness, next.Observation = "complete", r.Instance, &observation
 	if err = transitionResource(p.ctx, tx, current, next, "succeeded"); err != nil {
+		return err
+	}
+	disk := quota.CostIdentity{
+		TenantID:        record.TenantID,
+		Kind:            "vm_disk",
+		Key:             current.Input.DiskKey,
+		SourceOperation: step.OperationID,
+	}
+	count, err := CountCostHolder(p.ctx, tx, disk, CostHolder{
+		Kind: "active_use",
+		ID:   "sandbox:" + record.ID,
+	})
+	if err != nil || count != 1 {
+		return fmt.Errorf("started generation disk custody changed: %v", err)
+	}
+	pending := quota.CostIdentity{
+		TenantID:        record.TenantID,
+		Kind:            "pending_storage",
+		Key:             step.OperationID + ":resource",
+		SourceOperation: step.OperationID,
+	}
+	count, err = CountCostHolders(p.ctx, tx, pending)
+	if err == nil && count == 1 {
+		count, err = CountCostHolder(p.ctx, tx, pending, CostHolder{
+			Kind: "engine_dependency",
+			ID:   step.OperationID + ":resource",
+		})
+	}
+	if err != nil || count != 1 {
+		return fmt.Errorf("provision staging custody changed: %d %v", count, err)
+	}
+	if err = quota.RetireCostAtKey(p.ctx, tx, record.TenantID, "pending_storage", step.OperationID+":resource"); err != nil {
 		return err
 	}
 	result.ResourceReady = true

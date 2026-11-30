@@ -13,7 +13,6 @@ import (
 	"github.com/woxQAQ/haven/loom"
 	"github.com/woxQAQ/haven/machine/internal/dbgen"
 	"github.com/woxQAQ/haven/operation"
-	"github.com/woxQAQ/haven/quota"
 	"github.com/woxQAQ/haven/store"
 )
 
@@ -358,12 +357,7 @@ func (cc *CaptureCleanup) captureRawProof(tx *sql.Tx, step CaptureCleanupStep) e
 	if owner != step.OperationID || instance != source.State.Witness || vm.Deleting || vm.AgentReady {
 		return fmt.Errorf("raw capture current stopped ownership changed")
 	}
-	count, err := quota.CountResourceReference(cc.ctx, tx, quota.ResourceReference{
-		Kind:       "vm",
-		ID:         source.Candidate,
-		HolderKind: "capture",
-		HolderID:   capture.OperationID,
-	})
+	count, err := CountVMSourceCaptureStep(cc.ctx, tx, source.Candidate, capture.OperationID)
 	if err != nil || count != 1 {
 		return fmt.Errorf("raw capture responsibility missing: %v", err)
 	}
@@ -520,22 +514,6 @@ func (cc *CaptureCleanup) completeCaptureRaw(step CaptureCleanupStep, intent loo
 	}
 	capture := step.Input.Capture
 	source := capture.Input.Source
-	if err = quota.RemoveResourceReference(cc.ctx, tx, quota.ResourceReference{
-		Kind:       "vm",
-		ID:         source.Candidate,
-		HolderKind: "capture",
-		HolderID:   capture.OperationID,
-	}); err != nil {
-		return err
-	}
-	if err = quota.RemoveResourceReference(cc.ctx, tx, quota.ResourceReference{
-		Kind:       "image",
-		ID:         source.Input.Resource.Config.Image,
-		HolderKind: "capture",
-		HolderID:   capture.OperationID,
-	}); err != nil {
-		return err
-	}
 	operations := operation.NewInTx(tx)
 	if err = store.RequireOne(dbgen.New(tx).CompleteTransferredCleanup(cc.ctx, dbgen.CompleteTransferredCleanupParams{
 		ID:          "capture:" + capture.OperationID,

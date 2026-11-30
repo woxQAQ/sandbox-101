@@ -11,18 +11,13 @@ import (
 	"github.com/woxQAQ/haven/internal/testutil"
 	"github.com/woxQAQ/haven/loom"
 	"github.com/woxQAQ/haven/machine"
-	"github.com/woxQAQ/haven/supply"
 )
 
 func TestHavenImageCatalogRejectsOrphansAndChangedMaterialization(t *testing.T) {
 	testutil.ParallelLifecycle(t)
 	service, backend := testapp.ColdService(t, nil)
 	ctx := context.Background()
-	template, err := supply.NewTemplateCatalog(service.State.Database()).RequireFresh(ctx, "tenant", "cold")
-	if err != nil {
-		t.Fatal(err)
-	}
-	imageManifest, err := image.LoadManifest(ctx, service.State.Database(), template.Config.Image)
+	imageManifest, err := image.LoadManifest(ctx, service.State.Database(), testfixture.ColdImage)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -31,9 +26,9 @@ func TestHavenImageCatalogRejectsOrphansAndChangedMaterialization(t *testing.T) 
 		t.Fatal(err)
 	}
 	if _, err = service.Provisioning.AdmitCold(ctx, machine.FreshRequest{
-		TenantID:   "tenant",
-		Key:        "orphan",
-		TemplateID: "cold",
+		TenantID: "tenant",
+		Key:      "orphan",
+		Image:    testfixture.ColdImage, Shape: testfixture.ColdShape,
 	}); err == nil || backend.Count("prepare") != 0 {
 		t.Fatal("filesystem-only image granted provisioning authority", err)
 	}
@@ -50,9 +45,9 @@ func TestHavenImageCatalogRejectsOrphansAndChangedMaterialization(t *testing.T) 
 		t.Fatal(err)
 	}
 	if _, err = service.Provisioning.AdmitCold(ctx, machine.FreshRequest{
-		TenantID:   "tenant",
-		Key:        "changed",
-		TemplateID: "cold",
+		TenantID: "tenant",
+		Key:      "changed",
+		Image:    testfixture.ColdImage, Shape: testfixture.ColdShape,
 	}); err == nil || backend.Count("prepare") != before {
 		t.Fatal("changed file materialization granted provisioning authority", err)
 	}

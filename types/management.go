@@ -85,7 +85,6 @@ type ManagementRequest struct {
 type ManagementResult struct {
 	SandboxIDs    []string `json:"sandbox_ids,omitempty"`
 	ImageDigest   string   `json:"image_digest,omitempty"`
-	TemplateID    string   `json:"template_id,omitempty"`
 	CheckpointID  string   `json:"checkpoint_id,omitempty"`
 	SnapshotID    string   `json:"snapshot_id,omitempty"`
 	SandboxID     string   `json:"sandbox_id"`

@@ -5,16 +5,12 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"strings"
 	"testing"
 
-	"github.com/woxQAQ/haven/authorization"
 	"github.com/woxQAQ/haven/internal/application"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/loom"
 	"github.com/woxQAQ/haven/loom/host"
-	"github.com/woxQAQ/haven/operation"
-	"github.com/woxQAQ/haven/types"
 )
 
 func ColdServiceWithOptions(t *testing.T, options application.Options, factory func(*testfixture.ColdRuntime) loom.Backend) (*application.App, *testfixture.ColdRuntime) {
@@ -28,9 +24,17 @@ func ColdServiceWithOptions(t *testing.T, options application.Options, factory f
 	options.StateDir = filepath.Join(t.TempDir(), "state")
 	options.Initialize = true
 	options.Backend = configured
-	options.MaxMemoryMiB = 8192
-	options.MaxVCPUs = 64
-	options.SafetyBytes = 1
+	// Explicit capacity is honored so admission tests can exhaust the node
+	// budget deterministically; the fixture otherwise keeps a wide default.
+	if options.MaxMemoryMiB <= 0 {
+		options.MaxMemoryMiB = 8192
+	}
+	if options.MaxVCPUs <= 0 {
+		options.MaxVCPUs = 64
+	}
+	if options.SafetyBytes == 0 {
+		options.SafetyBytes = 1
+	}
 	service, err := application.Open(options)
 	if err != nil {
 		t.Fatal(err)
@@ -43,7 +47,7 @@ func ColdServiceWithOptions(t *testing.T, options application.Options, factory f
 	manifest := host.ImageManifest{
 		Format:       1,
 		Layout:       "merged-erofs-v1",
-		Digest:       "sha256:" + strings.Repeat("a", 64),
+		Digest:       testfixture.ColdImage,
 		Architecture: runtime.GOARCH,
 		Files:        map[string]string{},
 	}
@@ -72,25 +76,7 @@ func ColdServiceWithOptions(t *testing.T, options application.Options, factory f
 		t.Fatal(err)
 	}
 	testfixture.PublishManifest(t, service.State.Database(), manifest)
-	service.Options.Fault = nil
-	_, err = service.Supply.AdmitTemplate(context.Background(), authorization.Principal{
-		TenantID: "tenant",
-	}, "publish-cold", operation.Intent{
-		Action: "template_put",
-		Template: &types.Template{
-			ID:    "cold",
-			Image: manifest.Digest,
-			Shape: types.Shape{
-				VCPUs:     1,
-				MemoryMiB: 128,
-				DiskMiB:   64,
-			},
-		},
-	})
 	service.Options.Fault = fault
-	if err != nil {
-		t.Fatal(err)
-	}
 	return service, backend
 }
 

@@ -1,7 +1,6 @@
 package store_test
 
 import (
-	"bytes"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -56,10 +55,6 @@ func TestHavenStoreExclusiveOwner(t *testing.T) {
 	if err = transaction.Commit(); err != nil {
 		t.Fatal(err)
 	}
-	key, err := os.ReadFile(filepath.Join(directory, "node.key"))
-	if err != nil {
-		t.Fatal(err)
-	}
 	if err := first.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -68,13 +63,6 @@ func TestHavenStoreExclusiveOwner(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer reopened.Close()
-	reopenedKey, err := os.ReadFile(filepath.Join(directory, "node.key"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(reopenedKey, key) {
-		t.Fatal("node key changed across reopen")
-	}
 	var tenants, vms int
 	if err := reopened.Database().QueryRow("SELECT (SELECT COUNT(*) FROM tenants),(SELECT COUNT(*) FROM vms)").Scan(&tenants, &vms); err != nil || tenants != 1 || vms != 1 {
 		t.Fatalf("one DB did not preserve tenant and resource facts: tenants=%d vms=%d error=%v", tenants, vms, err)
@@ -118,14 +106,11 @@ func TestHavenStoreRejectsForeignStateBeforeDDL(t *testing.T) {
 		"missing-db",
 		"corrupt-db",
 		"foreign-application",
-		"previous-identity-table",
-		"previous-version",
-		"mismatched-node-key",
-		"future-version",
+		"legacy-version",
+		"foreign-version",
 		"foreign-trigger",
 		"dangling-reference",
 		"recovery-gate",
-		"missing-key",
 		"public-directory",
 	} {
 		t.Run(scenario, func(t *testing.T) {
@@ -147,13 +132,9 @@ func TestHavenStoreRejectsForeignStateBeforeDDL(t *testing.T) {
 				err = os.WriteFile(filepath.Join(directory, "haven.db"), []byte("corrupt fixture"), 0o600)
 			case "foreign-application":
 				storeTestSQL(t, filepath.Join(directory, "haven.db"), "PRAGMA application_id=0; CREATE TABLE engine_marker(value TEXT)")
-			case "previous-identity-table":
-				storeTestSQL(t, filepath.Join(directory, "haven.db"), "ALTER TABLE node_key_fingerprint RENAME TO store_identity")
-			case "mismatched-node-key":
-				err = os.WriteFile(filepath.Join(directory, "node.key"), make([]byte, 32), 0o600)
-			case "previous-version":
-				storeTestSQL(t, filepath.Join(directory, "haven.db"), "PRAGMA user_version=9")
-			case "future-version":
+			case "legacy-version":
+				storeTestSQL(t, filepath.Join(directory, "haven.db"), "PRAGMA user_version=0")
+			case "foreign-version":
 				storeTestSQL(t, filepath.Join(directory, "haven.db"), "PRAGMA user_version=99")
 			case "foreign-trigger":
 				storeTestSQL(t, filepath.Join(directory, "haven.db"), "CREATE TRIGGER foreign_guard BEFORE UPDATE ON operations BEGIN SELECT 1; END")
@@ -161,8 +142,6 @@ func TestHavenStoreRejectsForeignStateBeforeDDL(t *testing.T) {
 				storeTestSQL(t, filepath.Join(directory, "haven.db"), "PRAGMA foreign_keys=OFF; INSERT INTO vms(id,slot,current_instance,state,generation_operation_id,directory,resource_hash) VALUES('dangling',1,'','created','missing','dir','hash')")
 			case "recovery-gate":
 				err = os.WriteFile(filepath.Join(directory, "RECOVERY_REQUIRED"), []byte("review required"), 0o600)
-			case "missing-key":
-				err = os.Remove(filepath.Join(directory, "node.key"))
 			case "public-directory":
 				err = os.Chmod(directory, 0o755)
 			}

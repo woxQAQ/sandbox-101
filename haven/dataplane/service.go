@@ -6,6 +6,11 @@ package dataplane
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
 	"net"
 
 	"github.com/woxQAQ/haven/ephemeral"
@@ -59,14 +64,16 @@ type Plane struct {
 	registrationMu        execution.Guard
 	registry              *ephemeral.Registry
 	epoch                 string
-	sign                  func(...string) string
-	catalog               *sandbox.Catalog
-	admissionPolicy       *sandbox.AdmissionPolicy
-	sandboxes             *sandbox.Sandboxes
-	lifecycle             *sandbox.Lifecycle
-	operationMonitor      *operation.Monitor
-	activations           *sandbox.Activations
-	opts                  PlaneOptions
+	// previewKey signs preview capability URLs for this process only. Restart
+	// invalidates every issued link until re-issuance.
+	previewKey       []byte
+	catalog          *sandbox.Catalog
+	admissionPolicy  *sandbox.AdmissionPolicy
+	sandboxes        *sandbox.Sandboxes
+	lifecycle        *sandbox.Lifecycle
+	operationMonitor *operation.Monitor
+	activations      *sandbox.Activations
+	opts             PlaneOptions
 }
 
 func NewPlane(state *store.State, dependencies PlaneDependencies, options PlaneOptions) *Plane {
@@ -79,7 +86,7 @@ func NewPlane(state *store.State, dependencies PlaneDependencies, options PlaneO
 		registrationMu:        dependencies.RegistrationMu,
 		registry:              dependencies.Registry,
 		epoch:                 options.Epoch,
-		sign:                  state.Sign,
+		previewKey:            newProcessKey(),
 		catalog:               sandbox.NewCatalog(state.Database()),
 		admissionPolicy:       dependencies.AdmissionPolicy,
 		sandboxes:             dependencies.Sandboxes,
@@ -88,4 +95,25 @@ func NewPlane(state *store.State, dependencies PlaneDependencies, options PlaneO
 		activations:           dependencies.Activations,
 		opts:                  options,
 	}
+}
+
+// newProcessKey generates the ephemeral preview signing key for this process.
+func newProcessKey() []byte {
+	var key [32]byte
+	if _, err := rand.Read(key[:]); err != nil {
+		panic(err)
+	}
+	return key[:]
+}
+
+// previewMAC signs length-delimited preview fields with the process-local key.
+func (p *Plane) previewMAC(context string, parts ...string) string {
+	mac := hmac.New(sha256.New, p.previewKey)
+	_, _ = fmt.Fprintf(mac, "%d:", len(context))
+	_, _ = mac.Write([]byte(context))
+	for _, part := range parts {
+		_, _ = fmt.Fprintf(mac, "%d:", len(part))
+		_, _ = mac.Write([]byte(part))
+	}
+	return hex.EncodeToString(mac.Sum(nil))
 }

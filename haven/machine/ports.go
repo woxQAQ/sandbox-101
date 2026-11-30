@@ -66,10 +66,8 @@ func (proofs ResourceProofs) Activation(ctx context.Context, query store.DBTX, i
 // SnapshotUsageReader reads supply's retained holders in the same snapshot as
 // deletion proof. The two reads remain separate to retain failure ordering.
 type SnapshotUsageReader interface {
-	// TemplateSnapshotUsers counts templates retaining the snapshot in the caller's database scope.
-	TemplateSnapshotUsers(ctx context.Context, db store.DBTX, snapshotID string) (int64, error)
-	// PoolSnapshotUsers counts pool entries retaining the snapshot in the caller's database scope.
-	PoolSnapshotUsers(ctx context.Context, db store.DBTX, snapshotID string) (int64, error)
+	// PoolSnapshotUsers counts warm pool entries retaining the snapshot in the caller's database scope.
+	PoolSnapshotUsers(ctx context.Context, db store.DBTX, tenantID, snapshotID string) (int64, error)
 }
 
 // ProvisionOwnershipReader checks the retained resource and sandbox intent in
@@ -160,8 +158,9 @@ type VMReclamationParticipant interface {
 	TerminateSandbox(ctx context.Context, tx *sql.Tx, termination SandboxTermination) error
 	// CompleteRelease finishes the business release in the physical retirement transaction.
 	CompleteRelease(ctx context.Context, tx *sql.Tx, source ResourceStep) error
-	// ReturnSleepSlot returns the slot to its resume destination under the recorded holder.
-	ReturnSleepSlot(ctx context.Context, tx *sql.Tx, destination *QuotaDestination, holderID string) error
+	// ReturnSleepSlot verifies the frozen resume destination before a failed
+	// attempt returns its slot to the reinstated paused sandbox.
+	ReturnSleepSlot(ctx context.Context, tx *sql.Tx, destination *QuotaDestination) error
 	// ReinstatePausedSandbox restores the paused sandbox binding after an unsuccessful resume.
 	ReinstatePausedSandbox(ctx context.Context, tx *sql.Tx, destination *QuotaDestination) error
 }

@@ -46,11 +46,17 @@ func RetireDeletedSnapshot(ctx context.Context, tx *sql.Tx, source SnapshotSourc
 	if !parent.Request.Equal(step.Input.Request.operationRequest()) || parent.Status != "succeeded" || parent.ScopeKind != "tenant" || parent.ScopeID != publication.TenantID || result.SnapshotID != publication.ID {
 		return fmt.Errorf("snapshot retained deletion parent changed")
 	}
-	refs, err := quota.CountResourceHolders(ctx, tx, "snapshot", publication.ID)
+	refs, err := CountSnapshotHolders(ctx, tx, publication.ID)
 	if err != nil {
 		return err
 	}
-	fees, err := quota.CountCostHolders(ctx, tx, "snapshot", publication.ID)
+	cost := quota.CostIdentity{
+		TenantID:        publication.TenantID,
+		Kind:            "snapshot",
+		Key:             publication.ID,
+		SourceOperation: source.CaptureOperation,
+	}
+	fees, err := CountCostHolders(ctx, tx, cost)
 	if err != nil {
 		return err
 	}
@@ -87,10 +93,9 @@ func RetireDeletedSnapshot(ctx context.Context, tx *sql.Tx, source SnapshotSourc
 	if err != nil || count != 0 {
 		return fmt.Errorf("snapshot retained retirement proof changed: %v", err)
 	}
-	count, err = quota.CountReservation(ctx, tx, "snapshot:"+publication.ID)
-	if err != nil || count != 0 {
-		return fmt.Errorf("snapshot retained retirement proof changed: %v", err)
-	}
+	// The capture peak lives on the snapshot row itself, so the live-publication
+	// checks in this function are also the complete charge proof; there is no
+	// second ledger row to release.
 	count, err = dbgen.New(tx).CountCompletedCleanup(ctx, dbgen.CountCompletedCleanupParams{
 		ID:          "capture:" + source.CaptureOperation,
 		OperationID: source.CaptureOperation,
@@ -103,12 +108,6 @@ func RetireDeletedSnapshot(ctx context.Context, tx *sql.Tx, source SnapshotSourc
 	count, err = quota.CountCost(ctx, tx, "snapshot", publication.ID)
 	if err != nil || count != 1 {
 		return fmt.Errorf("snapshot retained retirement proof changed: %v", err)
-	}
-	cost := quota.CostIdentity{
-		TenantID:        publication.TenantID,
-		Kind:            "snapshot",
-		Key:             publication.ID,
-		SourceOperation: source.CaptureOperation,
 	}
 	count, err = quota.CountMatchingCost(ctx, tx, quota.Cost{
 		CostIdentity: cost,
@@ -134,14 +133,6 @@ func RetireDeletedSnapshot(ctx context.Context, tx *sql.Tx, source SnapshotSourc
 
 	if err != nil || count != 1 {
 		return fmt.Errorf("snapshot retained retirement proof changed: %v", err)
-	}
-	if err = quota.RemoveResourceReference(ctx, tx, quota.ResourceReference{
-		Kind:       "image",
-		ID:         publication.Manifest.Config.Image,
-		HolderKind: "snapshot",
-		HolderID:   publication.ID,
-	}); err != nil {
-		return err
 	}
 	if err = quota.RetireCost(ctx, tx, cost); err != nil {
 		return err

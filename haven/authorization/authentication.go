@@ -7,14 +7,16 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/woxQAQ/haven/credentials"
 	"github.com/woxQAQ/haven/internal/errs"
 )
 
 // CapabilityReader resolves a sandbox-scoped principal using the caller's
-// token check. includeRetired extends the search to terminated sandboxes.
+// token digest. includeRetired extends the search to terminated sandboxes,
+// whose tokens remain valid only for history lookup.
 type CapabilityReader interface {
-	// FindSandboxPrincipal returns the first eligible persisted identity accepted by the credential matcher.
-	FindSandboxPrincipal(ctx context.Context, includeRetired bool, matches func(tenantID, sandboxID string) bool) (Principal, error)
+	// FindSandboxPrincipal returns the sandbox whose committed token digest matches.
+	FindSandboxPrincipal(ctx context.Context, includeRetired bool, tokenDigest string) (Principal, error)
 }
 
 // Authentication resolves an administrator, tenant or sandbox capability. It has
@@ -23,15 +25,13 @@ type Authentication struct {
 	adminToken string
 	tenants    *Repository
 	sandboxes  CapabilityReader
-	sign       func(...string) string
 }
 
-func NewAuthentication(adminToken string, tenants *Repository, sandboxes CapabilityReader, sign func(...string) string) *Authentication {
+func NewAuthentication(adminToken string, tenants *Repository, sandboxes CapabilityReader) *Authentication {
 	return &Authentication{
 		adminToken: adminToken,
 		tenants:    tenants,
 		sandboxes:  sandboxes,
-		sign:       sign,
 	}
 }
 
@@ -64,9 +64,9 @@ func (a *Authentication) authenticate(ctx context.Context, token string, include
 	if !errors.Is(err, sql.ErrNoRows) {
 		return Principal{}, err
 	}
-	principal, err := a.sandboxes.FindSandboxPrincipal(ctx, includeRetired, func(tenantID, sandboxID string) bool {
-		return subtle.ConstantTimeCompare([]byte(token), []byte(a.SandboxToken(tenantID, sandboxID))) == 1
-	})
+	// Sandbox tokens are random per-sandbox values; only their digest is
+	// persisted, so authorization looks the sandbox up by that digest.
+	principal, err := a.sandboxes.FindSandboxPrincipal(ctx, includeRetired, credentials.TokenDigest(token))
 	if err == nil {
 		return principal, nil
 	}
@@ -74,8 +74,4 @@ func (a *Authentication) authenticate(ctx context.Context, token string, include
 		return Principal{}, err
 	}
 	return Principal{}, fmt.Errorf("%w: not found", errs.ErrNotFound)
-}
-
-func (a *Authentication) SandboxToken(tenant, id string) string {
-	return a.sign("sandbox-token-v1", tenant, id)
 }

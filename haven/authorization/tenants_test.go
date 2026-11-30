@@ -101,7 +101,7 @@ func newTenantFixture(t *testing.T) *tenantFixture {
 			Lifetime:       lifetime,
 			ManualRecovery: state.ManualRecovery(),
 		}),
-		Authentication: authorization.NewAuthentication("fixture-root-token", authorization.New(state.Database()), sandbox.NewCapabilityLookup(state.Database()), state.Sign),
+		Authentication: authorization.NewAuthentication("fixture-root-token", authorization.New(state.Database()), sandbox.NewCapabilityLookup(state.Database())),
 		Lifetime:       lifetime,
 	}
 	t.Cleanup(func() {

@@ -14,6 +14,7 @@ import (
 	"github.com/woxQAQ/haven/ownership"
 	"github.com/woxQAQ/haven/quota"
 	"github.com/woxQAQ/haven/store"
+	"github.com/woxQAQ/haven/types"
 )
 
 // QuotaDestination freezes the parent workflow that receives a resource slot.
@@ -42,7 +43,6 @@ type ResourceInput struct {
 	DiskIdentity           *loom.FileIdentity        `json:"disk_identity,omitempty"`
 	Resource               loom.Resource             `json:"resource"`
 	Image                  host.ImageManifest        `json:"image"`
-	TemplateID             string                    `json:"template_id"`
 	TenantID               string                    `json:"tenant_id"`
 	SandboxID              string                    `json:"sandbox_id"`
 	SourceOperation        string                    `json:"source_operation,omitempty"`
@@ -119,6 +119,9 @@ func LoadResourceStepInTx(ctx context.Context, tx *sql.Tx, id string) (ResourceS
 	if step.Input.Resource.VMID != step.Candidate || step.Input.TenantID == "" || step.Input.SandboxID == "" || step.Input.Resource.Instance == "" {
 		return step, fmt.Errorf("resource step candidate proof missing")
 	}
+	if row.ImageDigest != step.Input.Resource.Config.Image {
+		return step, fmt.Errorf("resource step image identity disagrees with its frozen input")
+	}
 	return step, nil
 }
 
@@ -162,9 +165,10 @@ func SlotDestinationHolder(destination *QuotaDestination) string {
 }
 
 type FreshRequest struct {
-	TenantID   string `json:"tenant_id"`
-	Key        string `json:"key"`
-	TemplateID string `json:"template_id"`
+	TenantID string      `json:"tenant_id"`
+	Key      string      `json:"key"`
+	Image    string      `json:"image"`
+	Shape    types.Shape `json:"shape"`
 }
 
 type ReleaseRequest struct {
@@ -205,9 +209,10 @@ func (r FreshRequest) operationRequest() operation.Request {
 	return operation.Request{
 		Action: "claim",
 		Resource: &operation.ResourceRequest{
-			TenantID:   r.TenantID,
-			Key:        r.Key,
-			TemplateID: r.TemplateID,
+			TenantID: r.TenantID,
+			Key:      r.Key,
+			Image:    r.Image,
+			Shape:    r.Shape,
 		},
 	}
 }

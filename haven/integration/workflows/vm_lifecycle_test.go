@@ -23,6 +23,7 @@ import (
 	"github.com/woxQAQ/haven/machine"
 	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/sandbox"
+	"github.com/woxQAQ/haven/types"
 )
 
 func TestVMActivationSerializesCompetingEffects(t *testing.T) {
@@ -52,8 +53,8 @@ func TestVMActivationSerializesCompetingEffects(t *testing.T) {
 				TenantID: "tenant",
 			}
 			command := operation.Intent{
-				Action:     "claim",
-				TemplateID: "cold",
+				Action: "claim",
+				Image:  testfixture.ColdImage, Shape: testfixture.ColdShape,
 				TTLSeconds: 60,
 			}
 			claim, err := service.Sandboxes.AdmitClaim(ctx, principal, "claim", command)
@@ -131,7 +132,7 @@ func TestHavenStepAdmissionAtomicity(t *testing.T) {
 					t.Fatal(err)
 				}
 			case "ignore-version":
-				_, err := service.State.Database().Exec("CREATE TRIGGER deny_version BEFORE INSERT ON resource_versions BEGIN SELECT RAISE(IGNORE); END")
+				_, err := service.State.Database().Exec("CREATE TRIGGER deny_version BEFORE INSERT ON vm_generations BEGIN SELECT RAISE(IGNORE); END")
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -140,12 +141,8 @@ func TestHavenStepAdmissionAtomicity(t *testing.T) {
 				"sandboxes",
 				"operation_steps",
 				"vms",
-				"instances",
-				"resource_versions",
-				"host_capacity_reservations",
+				"vm_generations",
 				"quota_resources",
-				"quota_refs",
-				"resource_refs",
 			}
 			baseline := map[string]int{}
 			for _, table := range tables {
@@ -156,9 +153,9 @@ func TestHavenStepAdmissionAtomicity(t *testing.T) {
 				baseline[table] = count
 			}
 			if _, err := service.Provisioning.AdmitCold(context.Background(), machine.FreshRequest{
-				TenantID:   "tenant",
-				Key:        "atomic",
-				TemplateID: "cold",
+				TenantID: "tenant",
+				Key:      "atomic",
+				Image:    testfixture.ColdImage, Shape: testfixture.ColdShape,
 			}); err == nil {
 				t.Fatal("failed admission reported success")
 			}
@@ -185,7 +182,7 @@ func TestHavenStepAdmissionAtomicity(t *testing.T) {
 			}
 			service.StoreWriteMu.Unlock()
 			var count int
-			if err := service.State.Database().QueryRow("SELECT COUNT(*) FROM vms v JOIN instances i ON i.vm_id=v.id JOIN resource_versions r ON r.vm_id=v.id WHERE v.deleted_at IS NULL AND i.deleted_at IS NULL AND r.deleted_at IS NULL AND v.id=? AND i.id=?", resource.VMID, resource.Instance).Scan(&count); err != nil {
+			if err := service.State.Database().QueryRow("SELECT COUNT(*) FROM vms v JOIN vm_generations g ON g.vm_id=v.id WHERE v.deleted_at IS NULL AND g.deleted_at IS NULL AND v.id=? AND g.instance=?", resource.VMID, resource.Instance).Scan(&count); err != nil {
 				return err
 			}
 			if count != 1 {
@@ -200,17 +197,18 @@ func TestHavenStepAdmissionAtomicity(t *testing.T) {
 		}
 		coldResponsibility(t, service, operation, true)
 		original, err := service.Provisioning.AdmitCold(context.Background(), machine.FreshRequest{
-			TenantID:   "tenant",
-			Key:        "committed",
-			TemplateID: "cold",
+			TenantID: "tenant",
+			Key:      "committed",
+			Image:    testfixture.ColdImage, Shape: testfixture.ColdShape,
 		})
 		if err != nil || original.ID != operation.ID {
 			t.Fatal("same-key replay lost original admission", err)
 		}
 		if _, err = service.Provisioning.AdmitCold(context.Background(), machine.FreshRequest{
-			TenantID:   "tenant",
-			Key:        "committed",
-			TemplateID: "changed",
+			TenantID: "tenant",
+			Key:      "committed",
+			Image:    testfixture.ColdImage,
+			Shape:    types.Shape{VCPUs: 2, MemoryMiB: 128, DiskMiB: 64},
 		}); err == nil {
 			t.Fatal("same key changed its request")
 		}
@@ -287,12 +285,10 @@ func TestHavenInstanceAtomicCompletion(t *testing.T) {
 		condition string
 	}{
 		{"vm", "UPDATE", "vms", "NEW.state='running'"},
-		{"instance", "UPDATE", "instances", "NEW.observation_hash IS NOT NULL"},
+		{"instance", "UPDATE", "vm_generations", "NEW.observation_hash IS NOT NULL"},
 		{"sandbox", "UPDATE", "sandboxes", "NEW.instance!=''"},
 		{"disk", "INSERT", "quota_resources", "NEW.kind='vm_disk'"},
-		{"pending-ref", "UPDATE OF deleted_at", "quota_refs", "OLD.kind='pending_storage'"},
 		{"pending-cost", "UPDATE OF deleted_at", "quota_resources", "OLD.kind='pending_storage'"},
-		{"source-ref", "UPDATE OF deleted_at", "resource_refs", "OLD.holder_kind='step'"},
 		{"witness", "UPDATE", "operation_steps", "NEW.status='succeeded'"},
 		{"parent", "UPDATE", "operations", "CAST(NEW.result AS TEXT) LIKE '%resource_ready%'"},
 	} {
@@ -313,7 +309,7 @@ func TestHavenInstanceAtomicCompletion(t *testing.T) {
 				}
 				coldResponsibility(t, service, operation, false)
 				var ready int
-				if err := service.State.Database().QueryRow("SELECT COUNT(*) FROM instances WHERE deleted_at IS NULL AND observation_hash IS NOT NULL").Scan(&ready); err != nil || ready != 0 {
+				if err := service.State.Database().QueryRow("SELECT COUNT(*) FROM vm_generations WHERE deleted_at IS NULL AND observation_hash IS NOT NULL").Scan(&ready); err != nil || ready != 0 {
 					t.Fatal("instance became ready outside completion transaction", ready, err)
 				}
 				if backend.Count("launch") != 1 {
@@ -352,9 +348,9 @@ func TestHavenTerminalResultImmutable(t *testing.T) {
 	backend.Mu.Unlock()
 	service = testapp.ReopenCloneService(t, service, backend)
 	replayed, err := service.Provisioning.AdmitCold(context.Background(), machine.FreshRequest{
-		TenantID:   "tenant",
-		Key:        "failed",
-		TemplateID: "cold",
+		TenantID: "tenant",
+		Key:      "failed",
+		Image:    testfixture.ColdImage, Shape: testfixture.ColdShape,
 	})
 	if err != nil || !bytes.Equal(operation.Encode(replayed), originalBytes) || backend.Count("launch") != 1 {
 		t.Fatal("failed key was re-executed or enriched", err)
@@ -558,11 +554,20 @@ func coldResponsibility(t *testing.T, service *application.App, acceptedOperatio
 	if err != nil || witness && sandboxView.Instance != step.State.Witness || !witness && sandboxView.Instance != "" {
 		t.Fatal("sandbox instance handoff was not atomic", err)
 	}
-	var vmHolder, imageHolder, stepHolders int
-	if err := service.State.Database().QueryRow("SELECT (SELECT COUNT(*) FROM resource_refs WHERE deleted_at IS NULL AND resource_kind='vm' AND resource_id=? AND holder_kind='sandbox' AND holder_id=?),(SELECT COUNT(*) FROM resource_refs WHERE deleted_at IS NULL AND resource_kind='image' AND holder_kind='vm' AND holder_id=?),(SELECT COUNT(*) FROM resource_refs WHERE deleted_at IS NULL AND holder_kind='step' AND holder_id=?)", acceptedOperation.Result.VMID, acceptedOperation.Result.SandboxID, acceptedOperation.Result.VMID, acceptedOperation.ID+":resource").Scan(&vmHolder, &imageHolder, &stepHolders); err != nil {
+	// The resource step fixes the VM and image identity, the current generation
+	// answers for that image and the provisioning sandbox is the only VM owner.
+	// Completion adds the witness instead of rewriting a generic reference set.
+	var stepImage, generationImage, owners int
+	if err := service.State.Database().QueryRow(`SELECT
+		(SELECT COUNT(*) FROM operation_steps WHERE operation_id=? AND step_key='resource' AND candidate_resource_id=? AND image_digest<>''),
+		(SELECT COUNT(*) FROM vms v JOIN operation_steps s ON s.operation_id=v.generation_operation_id AND s.step_key='resource' WHERE v.deleted_at IS NULL AND v.id=? AND s.image_digest<>''),
+		(SELECT COUNT(*) FROM sandboxes WHERE vm_id=? AND state<>'terminated')`,
+		acceptedOperation.ID, acceptedOperation.Result.VMID,
+		acceptedOperation.Result.VMID,
+		acceptedOperation.Result.VMID).Scan(&stepImage, &generationImage, &owners); err != nil {
 		t.Fatal(err)
 	}
-	if witness && (vmHolder != 1 || imageHolder != 1 || stepHolders != 0) || !witness && (vmHolder != 0 || imageHolder != 0 || stepHolders != 2) {
-		t.Fatal("physical references were not transferred atomically", vmHolder, imageHolder, stepHolders)
+	if stepImage != 1 || generationImage != 1 || owners != 1 {
+		t.Fatal("physical responsibility diverged from business rows", stepImage, generationImage, owners)
 	}
 }

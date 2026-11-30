@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"testing"
@@ -56,7 +57,7 @@ func TestHavenHTTPContractAndIdempotency(t *testing.T) {
 		Key:    "scoped-forbidden",
 		Body:   []byte(`{}`),
 	}, 404)
-	command := []byte(`{"template_id":"fixture","policy":{"mode":"none"}}`)
+	command := []byte(fmt.Sprintf(`{"image":%q,"shape":{"vcpus":1,"memory_mib":128,"disk_mib":64},"policy":{"mode":"none"}}`, fixtureImageDigest))
 	missingKey := controlHTTP(t, endpoint, contractRequest{
 		Method: "POST",
 		Path:   "/v1/sandboxes",
@@ -120,7 +121,8 @@ func TestHavenHTTPContractAndIdempotency(t *testing.T) {
 		t.Fatal(acceptedRecord)
 	}
 	replay, err := tenant.Claim(ctx, "http-claim", types.Command{
-		TemplateID: "fixture",
+		Image: fixtureImageDigest,
+		Shape: fixtureShape,
 		Policy: types.Policy{
 			Mode: "none",
 		},
@@ -138,7 +140,7 @@ func TestHavenHTTPContractAndIdempotency(t *testing.T) {
 		Path:   "/v1/sandboxes",
 		Token:  "transport-token",
 		Key:    "http-claim",
-		Body:   []byte(`{"template_id":"fixture","ttl_seconds":301,"policy":{"mode":"none"}}`),
+		Body:   []byte(fmt.Sprintf(`{"image":%q,"shape":{"vcpus":1,"memory_mib":128,"disk_mib":64},"ttl_seconds":301,"policy":{"mode":"none"}}`, fixtureImageDigest)),
 	}, 409)
 	controlHTTP(t, endpoint, contractRequest{
 		Method: "GET",

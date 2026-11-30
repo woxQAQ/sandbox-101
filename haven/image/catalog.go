@@ -51,40 +51,51 @@ func readManifest(ctx context.Context, q *dbgen.Queries, hash string, manifest *
 	return json.Unmarshal(row.Manifest, manifest)
 }
 
-// PublishManifest saves the sealed image's ordered devices, layers, tools and file digests in the caller's transaction.
-func PublishManifest(ctx context.Context, tx *sql.Tx, m host.ImageManifest) error {
-	q := dbgen.New(tx)
-	hash := operation.Digest(operation.Encode(m))
-	if err := retainManifest(ctx, q, hash, m); err != nil {
-		return err
-	}
-	return store.RequireOne(q.PublishImage(ctx, dbgen.PublishImageParams{
-		Digest:       m.Digest,
-		ManifestHash: hash,
-	}))
+// ImportIntentIdentity fixes the import occupancy that a publication claims.
+type ImportIntentIdentity struct {
+	OperationID string
+	Layout      string
+	InputHash   string
 }
 
-// retainManifest stores the manifest under its content hash. Manifests are
-// content-addressed: an existing row with the same hash is the same manifest.
-func retainManifest(ctx context.Context, q *dbgen.Queries, hash string, m host.ImageManifest) error {
+// PublishManifest replaces one digest's import occupancy with the sealed
+// image's ordered devices, layers, tools and file digests in the caller's
+// transaction. The occupancy identity guards the single-row handover.
+func PublishManifest(ctx context.Context, tx *sql.Tx, m host.ImageManifest, intent ImportIntentIdentity) error {
 	doc := operation.Encode(m)
-	if operation.Digest(doc) != hash {
+	hash := operation.Digest(doc)
+	if hash == "" || hash != operation.Digest(doc) {
 		return fmt.Errorf("image manifest identity changed")
 	}
 	if len(m.Layers) != len(m.DiffIDs) || (m.Layers == nil) != (m.DiffIDs == nil) || m.Files == nil {
 		return fmt.Errorf("image manifest lacks paired layer identities or file inventory")
 	}
-	var existing host.ImageManifest
-	switch err := readManifest(ctx, q, hash, &existing); {
-	case err == nil:
-		return nil
-	case err != sql.ErrNoRows:
-		return err
+	if m.Digest == "" || intent.OperationID == "" || intent.Layout == "" || intent.InputHash == "" {
+		return fmt.Errorf("image publication lacks its import occupancy identity")
 	}
-	return store.RequireOne(q.InsertManifestDoc(ctx, dbgen.InsertManifestDocParams{
-		ManifestHash: hash,
+	return store.RequireOne(dbgen.New(tx).PublishImage(ctx, dbgen.PublishImageParams{
 		Digest:       m.Digest,
+		ManifestHash: hash,
 		Manifest:     doc,
+		OperationID: sql.NullString{
+			String: intent.OperationID,
+			Valid:  true,
+		},
+		InputHash: intent.InputHash,
+		Layout:    intent.Layout,
+	}))
+}
+
+// StageFixtureOccupancy installs an import occupancy for a fixture publication.
+func StageFixtureOccupancy(ctx context.Context, tx *sql.Tx, m host.ImageManifest) error {
+	return store.RequireOne(dbgen.New(tx).InsertImportIntent(ctx, dbgen.InsertImportIntentParams{
+		Digest: m.Digest,
+		OperationID: sql.NullString{
+			String: "fixture:" + m.Digest,
+			Valid:  true,
+		},
+		Layout:    "fixture",
+		InputHash: operation.Digest(operation.Encode(m)),
 	}))
 }
 
@@ -177,4 +188,15 @@ func VerifyFiles(manifest host.ImageManifest, directory string) error {
 		return fmt.Errorf("image file manifest differs from frozen catalog")
 	}
 	return manifest.Verify(directory, manifest.Digest)
+}
+
+// CountCacheHostCharge reports whether the live cache row still carries exactly
+// its landed physical bytes. Import progress and cleanup use it as the proof of
+// independent cache responsibility.
+func CountCacheHostCharge(ctx context.Context, db store.DBTX, key CacheKey, bytes int64) (int64, error) {
+	return dbgen.New(db).CountCacheHostCharge(ctx, dbgen.CountCacheHostChargeParams{
+		Builder:   key.Builder,
+		DiffID:    key.DiffID,
+		HostBytes: bytes,
+	})
 }

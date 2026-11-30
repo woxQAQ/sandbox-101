@@ -45,9 +45,6 @@ func LoadChildOperationInTx(ctx context.Context, tx *sql.Tx, parent, role string
 	if err != nil {
 		return ChildOperation{}, "", err
 	}
-	if !row.ChildOperationID.Valid || !row.ChildKind.Valid {
-		return ChildOperation{}, row.Status, fmt.Errorf("%w: child operation detail missing", errs.ErrManualRecovery)
-	}
 	child, err := operation.NewInTx(tx).LoadProjectionSource(ctx, row.ChildOperationID.String)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -81,22 +78,23 @@ func RegisterChildOperation(ctx context.Context, tx *sql.Tx, target ChildOperati
 		RequestHash: operation.Digest(operation.Encode(request.Request)),
 		Candidate:   request.Candidate,
 	}
-	queries := dbgen.New(tx)
+	// The link step itself carries the child identity; the child-to-parent
+	// reverse index lives on the same row.
 	key := "link:" + target.Role
-	if err := store.RequireOne(queries.InsertLinkStep(ctx, dbgen.InsertLinkStepParams{
+	return store.RequireOne(dbgen.New(tx).InsertLinkStep(ctx, dbgen.InsertLinkStepParams{
 		OperationID:         target.OperationID,
 		StepKey:             key,
 		InputHash:           operation.Digest(operation.Encode(childOp)),
 		CandidateResourceID: request.Candidate,
 		ExpectedInstance:    target.ExpectedInstance,
-	})); err != nil {
-		return err
-	}
-	return store.RequireOne(queries.InsertResourceLink(ctx, dbgen.InsertResourceLinkParams{
-		ParentOperationID: target.OperationID,
-		StepKey:           key,
-		ChildOperationID:  childOp.ID,
-		ChildKind:         childOp.Kind,
+		ChildOperationID: sql.NullString{
+			String: childOp.ID,
+			Valid:  true,
+		},
+		ChildKind: sql.NullString{
+			String: childOp.Kind,
+			Valid:  true,
+		},
 	}))
 }
 

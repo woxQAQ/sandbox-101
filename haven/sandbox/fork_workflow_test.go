@@ -88,6 +88,11 @@ func TestHavenForkBatchSourcesAndDelivery(t *testing.T) {
 			if err != nil || len(view.Result.Sandboxes) != 3 || view.Result.Sandbox != nil || len(view.Result.Tokens) != 3 || len(view.IDs) != 3 {
 				t.Fatal(view, err)
 			}
+			// The published command shows the admitted business view: the
+			// policy inherited from the source sandbox, not the raw omission.
+			if view.Command.Policy.Mode != "none" {
+				t.Fatalf("published fork command lost the inherited policy: %+v", view.Command.Policy)
+			}
 			if kind == "running" && runtime.Count("capture") != before+1 {
 				t.Fatal("running batch did not share exactly one capture")
 			}

@@ -12,7 +12,7 @@ import (
 
 // Identity fixes business birth independently of VM generations and pool age.
 type Birth struct {
-	TemplateID      string     `json:"template_id"`
+	Image           string     `json:"image"`
 	Shape           loom.Shape `json:"shape"`
 	Epoch           string     `json:"creation_epoch"`
 	CreatedAt       time.Time  `json:"created_at"`

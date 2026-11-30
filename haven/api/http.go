@@ -10,11 +10,11 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/woxQAQ/haven/authorization"
+	"github.com/woxQAQ/haven/credentials"
 	"github.com/woxQAQ/haven/dataplane"
 	"github.com/woxQAQ/haven/node"
 	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/sandbox"
-	"github.com/woxQAQ/haven/supply"
 	"github.com/woxQAQ/haven/types"
 )
 
@@ -23,13 +23,13 @@ import (
 type Services struct {
 	Authentication   *authorization.Authentication
 	Catalog          *sandbox.Catalog
-	Templates        *supply.TemplateCatalog
 	OperationMonitor *operation.Monitor
 	OperationViews   *sandbox.OperationViews
 	Tenants          *authorization.Tenants
 	CommandAdmission *sandbox.CommandAdmission
 	Dataplane        *dataplane.Plane
 	Node             *node.Service
+	Credentials      *credentials.Store
 }
 
 func New(h Services) http.Handler {
@@ -73,6 +73,7 @@ func New(h Services) http.Handler {
 	v1 := router.Group("/v1", h.authenticate)
 	{
 		v1.POST("/tenants", h.putTenant)
+		v1.POST("/credentials", h.postCredentials)
 		v1.GET("/status", h.status)
 		v1.POST("/node/drain", h.drainNode)
 		v1.GET("/sandboxes", h.listSandboxes)
@@ -95,9 +96,7 @@ func New(h Services) http.Handler {
 		}
 
 		v1.GET("/operations/:id", h.getOperation)
-		v1.GET("/templates", h.listTemplates)
-		v1.POST("/templates", h.registerTemplate)
-		v1.POST("/templates/:id/build", h.buildTemplate)
+		v1.POST("/builds", h.buildSnapshot)
 
 		v1.GET("/checkpoints", h.listCheckpoints)
 		v1.DELETE("/checkpoints/:id", h.deleteCheckpoint)
@@ -243,37 +242,11 @@ func (h *Services) getOperation(c *gin.Context) {
 	c.JSON(http.StatusOK, redactOperationError(view))
 }
 
-func (h *Services) listTemplates(c *gin.Context) {
-	value, err := h.Templates.List(c.Request.Context(), principal(c))
-	if err != nil {
-		writeError(c, err)
-		return
-	}
-	c.JSON(http.StatusOK, value)
-}
-
-func (h *Services) registerTemplate(c *gin.Context) {
-	command, ok := decode(c, "template_put", "", "")
+// buildSnapshot admits one golden-snapshot build. The completed operation
+// delivers the published snapshot as its checkpoint.
+func (h *Services) buildSnapshot(c *gin.Context) {
+	command, ok := decode(c, "build", "", "")
 	if !ok {
-		return
-	}
-	h.submitAndRespond(c, command)
-}
-
-func (h *Services) buildTemplate(c *gin.Context) {
-	command, ok := decode(c, "template_build", "", "")
-	if !ok {
-		return
-	}
-	if command.Template == nil {
-		invalidRequest(c, "template field is required")
-		return
-	}
-	if command.Template.ID == "" {
-		command.Template.ID = c.Param("id")
-	}
-	if command.Template.ID != c.Param("id") {
-		invalidRequest(c, "request template id disagrees with the route")
 		return
 	}
 	h.submitAndRespond(c, command)

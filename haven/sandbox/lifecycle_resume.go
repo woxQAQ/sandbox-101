@@ -17,7 +17,6 @@ import (
 	"github.com/woxQAQ/haven/ownership"
 	"github.com/woxQAQ/haven/quota"
 	"github.com/woxQAQ/haven/sandbox/internal/dbgen"
-	"github.com/woxQAQ/haven/store"
 	"github.com/woxQAQ/haven/supply"
 )
 
@@ -26,14 +25,9 @@ func (l *Lifecycle) AdmitResume(ctx context.Context, principal authorization.Pri
 	if command.Action != "resume" || command.SandboxID == "" || key == "" || len(key) > 256 || principal.TenantID == "" || principal.SandboxID != "" {
 		return empty, fmt.Errorf("%w: resume requires tenant authority, sandbox and key", errs.ErrInvalid)
 	}
-	credentials := l.registry.SandboxSecrets(command.SandboxID)
 	releaseKey := l.tenantIdempotencyLocks.Lock(principal.TenantID, key)
 	defer releaseKey()
-	mac := l.identity.CommandMAC(principal, command)
-	if operation, found, err := l.resumeIfAccepted(ctx, principal, key, operation.CommandCredentials{
-		MAC:     mac,
-		Secrets: credentials,
-	}); found || err != nil {
+	if operation, found, err := l.resumeIfAccepted(ctx, principal, key, command); found || err != nil {
 		return operation, err
 	}
 	unlock := l.sandboxConfigLocks.Lock(command.SandboxID)
@@ -99,11 +93,11 @@ func (l *Lifecycle) AdmitResume(ctx context.Context, principal authorization.Pri
 		},
 	}
 	admission := &LifecycleAdmission{
-		Proofs: l.proofs.Snapshots(),
-		Parent: parent,
-		Input:  input,
-		MAC:    mac,
-		Role:   "clone",
+		Proofs:     l.proofs.Snapshots(),
+		Parent:     parent,
+		Input:      input,
+		CallerRole: operation.CallerRole(principal),
+		Role:       "clone",
 	}
 	request := machine.CloneRequest{
 		TenantID:   sandboxRecord.TenantID,
@@ -116,10 +110,11 @@ func (l *Lifecycle) AdmitResume(ctx context.Context, principal authorization.Pri
 			TenantID:         sandboxRecord.TenantID,
 			Key:              request.Key,
 			OperationRequest: operationRequest,
-			Template: supply.TemplateRecord{
-				ID:       prior.Input.TemplateID,
-				TenantID: sandboxRecord.TenantID,
-				Config:   source.Snapshot.Manifest.Config,
+			Spec: supply.ProvisionSpec{
+				TenantID:   sandboxRecord.TenantID,
+				Image:      source.Snapshot.Manifest.Config.Image,
+				Shape:      source.Snapshot.Manifest.Config.Shape,
+				SnapshotID: source.Snapshot.ID,
 			},
 			Image:   manifest,
 			Restore: &source,
@@ -135,7 +130,6 @@ func (l *Lifecycle) AdmitResume(ctx context.Context, principal authorization.Pri
 		return empty, err
 	}
 	parent.Result.VMID = child.Result.VMID
-	l.registry.SetOperationSecrets(parent.ID, credentials)
 	if err != nil {
 		return parent, err
 	}
@@ -252,10 +246,7 @@ func (l *Lifecycle) finishResumeFailure(step LifecycleStep) error {
 	if sandboxRecord.State != "paused" || sandboxRecord.SnapshotID != step.Input.Sandbox.SnapshotID || sandboxRecord.VMID != "" {
 		return fmt.Errorf("%w: failed resume has no trusted paused destination", errs.ErrManualRecovery)
 	}
-	if err = store.RequireOne(dbgen.New(tx).DeleteFence(l.ctx, dbgen.DeleteFenceParams{
-		SandboxID:   sandboxRecord.ID,
-		OperationID: step.OperationID,
-	})); err != nil {
+	if err = deleteFence(l.ctx, tx, sandboxRecord.ID, step.OperationID); err != nil {
 		return err
 	}
 	operations := operation.NewInTx(tx)
@@ -347,38 +338,31 @@ func VerifyResumeDestination(ctx context.Context, tx *sql.Tx, destination *machi
 	if fence != parent.OperationID {
 		return parent, fmt.Errorf("%w: resume compensation was superseded", errs.ErrConflict)
 	}
-	if refs, err := quota.CountResourceReference(ctx, tx, quota.ResourceReference{
-		Kind:       "snapshot",
-		ID:         destination.SnapshotID,
-		HolderKind: "sleep",
-		HolderID:   destination.ID,
+	if refs, err := dbgen.New(tx).CountSleepHolder(ctx, dbgen.CountSleepHolderParams{
+		SandboxID:  destination.ID,
+		SnapshotID: destination.SnapshotID,
 	}); err != nil || refs != 1 {
 		return parent, fmt.Errorf("resume original sleep holder missing: %v", err)
 	}
-	if refs, err := quota.CountCostReference(ctx, tx, quota.CostReference{
-		TenantID:   parent.Input.OwnerTenantID,
-		Kind:       "snapshot",
-		Key:        destination.SnapshotID,
-		HolderKind: "active_use",
-		HolderID:   "sleep:" + destination.ID,
+	if refs, err := machine.CountCostHolder(ctx, tx, quota.CostIdentity{
+		TenantID: parent.Input.OwnerTenantID,
+		Kind:     "snapshot",
+		Key:      destination.SnapshotID,
+	}, machine.CostHolder{
+		Kind: "active_use",
+		ID:   "sleep:" + destination.ID,
 	}); err != nil || refs != 1 {
 		return parent, fmt.Errorf("resume original sleep fee missing: %v", err)
 	}
 	return parent, nil
 }
 
-func ReturnSleepSlot(ctx context.Context, tx *sql.Tx, destination *machine.QuotaDestination, cleanup string) error {
-	parent, err := VerifyResumeDestination(ctx, tx, destination)
-	if err != nil {
-		return err
-	}
-	return quota.TransferCostReference(ctx, tx, quota.CostReference{
-		TenantID:   parent.Input.OwnerTenantID,
-		Kind:       "sandbox_slot",
-		Key:        destination.ID,
-		HolderKind: "cleanup",
-		HolderID:   cleanup,
-	}, "active_use", "sleep:"+destination.ID)
+// ReturnSleepSlot verifies that a failed resume still points at its original
+// paused sandbox. The slot charge is never moved: the resumed sandbox row and
+// the reinstate step below are the only holders, and the row keeps keying it.
+func ReturnSleepSlot(ctx context.Context, tx *sql.Tx, destination *machine.QuotaDestination) error {
+	_, err := VerifyResumeDestination(ctx, tx, destination)
+	return err
 }
 
 func ReinstatePausedSandbox(ctx context.Context, tx *sql.Tx, destination *machine.QuotaDestination) error {

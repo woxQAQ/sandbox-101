@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"reflect"
 	"time"
 
 	"github.com/woxQAQ/haven/loom"
@@ -25,7 +26,7 @@ func sandboxRow(record ownership.Sandbox) dbgen.Sandbox {
 		ID:                record.ID,
 		Tenant:            record.TenantID,
 		State:             record.State,
-		TemplateID:        birth.TemplateID,
+		Image:             birth.Image,
 		CreationEpoch:     birth.Epoch,
 		CreatedAt:         birth.CreatedAt.Format(time.RFC3339Nano),
 		ProvisionSource:   birth.ProvisionSource,
@@ -72,7 +73,7 @@ func LoadSandbox(ctx context.Context, query store.DBTX, id, tenant string) (owne
 		Instance:        row.Instance,
 		SnapshotID:      row.SnapshotID,
 		Identity: ownership.Birth{
-			TemplateID:      row.TemplateID,
+			Image:           row.Image,
 			Epoch:           row.CreationEpoch,
 			CreatedAt:       createdAt,
 			ProvisionSource: row.ProvisionSource,
@@ -94,7 +95,28 @@ func LoadSandbox(ctx context.Context, query store.DBTX, id, tenant string) (owne
 
 func insertSandbox(ctx context.Context, tx *sql.Tx, record ownership.Sandbox) error {
 	row := sandboxRow(record)
-	return store.RequireOne(dbgen.New(tx).InsertSandbox(ctx, dbgen.InsertSandboxParams(row)))
+	// The token digest is registered by the frozen delivery transaction, never
+	// by the admission insert.
+	return store.RequireOne(dbgen.New(tx).InsertSandbox(ctx, dbgen.InsertSandboxParams{
+		ID:                row.ID,
+		Tenant:            row.Tenant,
+		State:             row.State,
+		Image:             row.Image,
+		Vcpus:             row.Vcpus,
+		MemoryMib:         row.MemoryMib,
+		DiskMib:           row.DiskMib,
+		CreationEpoch:     row.CreationEpoch,
+		CreatedAt:         row.CreatedAt,
+		ProvisionSource:   row.ProvisionSource,
+		LastError:         row.LastError,
+		OperationID:       row.OperationID,
+		VmID:              row.VmID,
+		Instance:          row.Instance,
+		SnapshotID:        row.SnapshotID,
+		SourceOperationID: row.SourceOperationID,
+		SlotOperationID:   row.SlotOperationID,
+		SlotInputHash:     row.SlotInputHash,
+	}))
 }
 
 // replaceSandbox compares the complete prior row in the same write transaction.
@@ -108,7 +130,15 @@ func replaceSandbox(ctx context.Context, tx *sql.Tx, before, after ownership.San
 	if err != nil {
 		return err
 	}
-	if current != sandboxRow(before) || before.ID != after.ID || before.TenantID != after.TenantID {
+	// The delivery digest, settings document and fence slot are registered by
+	// their own guarded workflows (digest CAS, matchSettings, fence writes),
+	// so they are not part of the ownership row this comparison verifies.
+	prior := sandboxRow(before)
+	current.TokenDigest = prior.TokenDigest
+	current.Settings, prior.Settings = nil, nil
+	current.SettingsGeneration, prior.SettingsGeneration = sql.NullString{}, sql.NullString{}
+	current.FenceOperationID, prior.FenceOperationID = sql.NullString{}, sql.NullString{}
+	if !reflect.DeepEqual(current, prior) || before.ID != after.ID || before.TenantID != after.TenantID {
 		return fmt.Errorf("sandbox %s prior ownership changed", before.ID)
 	}
 	row := sandboxRow(after)
@@ -116,7 +146,7 @@ func replaceSandbox(ctx context.Context, tx *sql.Tx, before, after ownership.San
 		ID:                row.ID,
 		Tenant:            row.Tenant,
 		State:             row.State,
-		TemplateID:        row.TemplateID,
+		Image:             row.Image,
 		Vcpus:             row.Vcpus,
 		MemoryMib:         row.MemoryMib,
 		DiskMib:           row.DiskMib,

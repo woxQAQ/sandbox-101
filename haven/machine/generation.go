@@ -33,9 +33,10 @@ func AvailableNetworkSlot(ctx context.Context, tx *sql.Tx) (int, error) {
 	return slot, nil
 }
 
-// AdmitCandidate records the physical candidate and its original generation
-// intent. The caller retains the transaction, quota admission and commit.
-func AdmitCandidate(ctx context.Context, tx *sql.Tx, owner string, record VMRecord) error {
+// AdmitCandidate records the physical candidate, its logical runtime budget
+// and its original generation intent. The caller retains the transaction, quota
+// admission and commit; runtime is the same bound the admission compared.
+func AdmitCandidate(ctx context.Context, tx *sql.Tx, owner string, record VMRecord, runtime quota.HostBound) error {
 	if err := store.RequireOne(dbgen.New(tx).CreateCandidate(ctx, dbgen.CreateCandidateParams{
 		ID:   record.Resource.VMID,
 		Slot: int64(record.Resource.Slot),
@@ -46,6 +47,9 @@ func AdmitCandidate(ctx context.Context, tx *sql.Tx, owner string, record VMReco
 		GenerationOperationID: owner,
 		Directory:             record.Resource.Dir,
 		ResourceHash:          operation.Digest(operation.Encode(record.Resource)),
+		HostBytes:             runtime.Bytes,
+		HostMemoryMib:         runtime.MemoryMiB,
+		HostVcpus:             runtime.CPUs,
 	})); err != nil {
 		return err
 	}
@@ -56,16 +60,9 @@ func AdmitCandidate(ctx context.Context, tx *sql.Tx, owner string, record VMReco
 // this after claiming the stopped VM and updating sandbox ownership; those
 // intervening business writes remain in the caller's transaction.
 func RetainGenerationIntent(ctx context.Context, tx *sql.Tx, owner string, record VMRecord) error {
-	queries := dbgen.New(tx)
-	if err := store.RequireOne(queries.InsertInstance(ctx, dbgen.InsertInstanceParams{
-		ID:           record.Resource.Instance,
-		VmID:         record.Resource.VMID,
-		OperationID:  owner,
-		ResourceHash: operation.Digest(operation.Encode(record.Resource)),
-	})); err != nil {
-		return err
-	}
-	return store.RequireOne(queries.InsertVersion(ctx, dbgen.InsertVersionParams{
+	// One generation row fixes the instance identity, frozen resource proof
+	// and later observation, disk and backing witnesses together.
+	return store.RequireOne(dbgen.New(tx).InsertGeneration(ctx, dbgen.InsertGenerationParams{
 		VmID:         record.Resource.VMID,
 		OperationID:  owner,
 		Instance:     record.Resource.Instance,
@@ -129,27 +126,10 @@ func RetireGeneration(ctx context.Context, tx *sql.Tx, generation ResourceStep, 
 
 		if generation.State.BackingReady {
 			if err := store.RequireOne(dbgen.New(tx).DeleteBacking(ctx, dbgen.DeleteBackingParams{
-				Path:       filepath.Join(generation.Input.Resource.RestoreDir, "memory-ranges"),
-				VmID:       generation.Candidate,
-				FileDigest: source.Manifest.Files["ch/memory-ranges"],
+				MemoryPath:   filepath.Join(generation.Input.Resource.RestoreDir, "memory-ranges"),
+				VmID:         generation.Candidate,
+				MemoryDigest: source.Manifest.Files["ch/memory-ranges"],
 			})); err != nil {
-				return err
-			}
-			if err := quota.RemoveResourceReference(ctx, tx, quota.ResourceReference{
-				Kind:       "snapshot",
-				ID:         source.ID,
-				HolderKind: "backing",
-				HolderID:   generation.Input.BackingHolder,
-			}); err != nil {
-				return err
-			}
-			if err := quota.RemoveCostReference(ctx, tx, quota.CostReference{
-				TenantID:   generation.Input.TenantID,
-				Kind:       "snapshot",
-				Key:        source.ID,
-				HolderKind: "active_use",
-				HolderID:   "backing:" + generation.Input.BackingHolder,
-			}); err != nil {
 				return err
 			}
 		} else {
@@ -160,42 +140,20 @@ func RetireGeneration(ctx context.Context, tx *sql.Tx, generation ResourceStep, 
 			})); err != nil {
 				return err
 			}
-			if err := quota.RemoveResourceReference(ctx, tx, quota.ResourceReference{
-				Kind:       "snapshot",
-				ID:         source.ID,
-				HolderKind: "step",
-				HolderID:   generation.OperationID + ":resource",
-			}); err != nil {
-				return err
-			}
-			if err := quota.RemoveCostReference(ctx, tx, quota.CostReference{
-				TenantID:   generation.Input.TenantID,
-				Kind:       "snapshot",
-				Key:        source.ID,
-				HolderKind: "engine_dependency",
-				HolderID:   generation.OperationID + ":resource",
-			}); err != nil {
-				return err
-			}
 		}
-		if err := quota.ReleaseReservation(ctx, tx, "restore:"+generation.OperationID); err != nil {
-			return err
-		}
+		// The generation row itself carries the restore peak: retiring it below
+		// ends the charge, and an unfinished step keeps it either way.
 		if err := RetireDeletedSnapshot(ctx, tx, *generation.Input.Restore, history); err != nil {
 			return err
 		}
 	}
 
-	if err := store.RequireOne(dbgen.New(tx).DeleteVersion(ctx, dbgen.DeleteVersionParams{
+	// Retiring the generation row releases the instance identity, disk proof
+	// and any memory backing in the same guarded write.
+	return store.RequireOne(dbgen.New(tx).DeleteVersion(ctx, dbgen.DeleteVersionParams{
 		VmID:        generation.Candidate,
 		OperationID: generation.OperationID,
 		StepKey:     generation.Key,
-	})); err != nil {
-		return err
-	}
-	return store.RequireOne(dbgen.New(tx).DeleteInstance(ctx, dbgen.DeleteInstanceParams{
-		ID:          generation.Input.Resource.Instance,
-		VmID:        generation.Candidate,
-		OperationID: generation.OperationID,
+		Instance:    generation.Input.Resource.Instance,
 	}))
 }

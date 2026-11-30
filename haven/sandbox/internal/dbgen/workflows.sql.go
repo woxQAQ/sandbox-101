@@ -11,7 +11,7 @@ import (
 )
 
 const completePendingCleanupIfPresent = `-- name: CompletePendingCleanupIfPresent :exec
-UPDATE cleanup_intents SET status='done' WHERE id=? AND operation_id=? AND resource_kind=? AND status='pending'
+UPDATE operation_steps SET cleanup_status='done' WHERE cleanup_id=?1 AND operation_id=?2 AND cleanup_resource_kind=?3 AND cleanup_status='pending'
 `
 
 type CompletePendingCleanupIfPresentParams struct {
@@ -48,7 +48,7 @@ func (q *Queries) CountForkBranchLinks(ctx context.Context, operationID string) 
 }
 
 const countPendingCleanupResource = `-- name: CountPendingCleanupResource :one
-SELECT COUNT(*) FROM cleanup_intents WHERE resource_kind=? AND resource_id=? AND status='pending'
+SELECT COUNT(*) FROM operation_steps WHERE cleanup_resource_kind=?1 AND cleanup_resource_id=?2 AND cleanup_status='pending'
 `
 
 type CountPendingCleanupResourceParams struct {
@@ -95,7 +95,7 @@ func (q *Queries) GetLatestActivationStep(ctx context.Context, operationID strin
 }
 
 const getStep = `-- name: GetStep :one
-SELECT operation_id,step_key,action,status,input_hash,input,candidate_resource_id,expected_instance,phase,progress,result_snapshot_id,step_error
+SELECT operation_id,step_key,action,status,input_hash,input,candidate_resource_id,expected_instance,phase,progress,result_snapshot_id,step_error,source_operation_id
 FROM operation_steps WHERE operation_id=? AND step_key=?
 `
 
@@ -117,6 +117,7 @@ type GetStepRow struct {
 	Progress            []byte
 	ResultSnapshotID    string
 	StepError           string
+	SourceOperationID   string
 }
 
 func (q *Queries) GetStep(ctx context.Context, arg GetStepParams) (GetStepRow, error) {
@@ -135,6 +136,7 @@ func (q *Queries) GetStep(ctx context.Context, arg GetStepParams) (GetStepRow, e
 		&i.Progress,
 		&i.ResultSnapshotID,
 		&i.StepError,
+		&i.SourceOperationID,
 	)
 	return i, err
 }
@@ -206,26 +208,27 @@ func (q *Queries) InsertActivation(ctx context.Context, arg InsertActivationPara
 }
 
 const insertCleanupIntent = `-- name: InsertCleanupIntent :execrows
-INSERT INTO cleanup_intents(id,operation_id,resource_kind,resource_id,status,step_key,witness_hash) VALUES(?,?,?,?,'pending',?,?)
+UPDATE operation_steps SET cleanup_id=?1,cleanup_resource_kind=?2,cleanup_resource_id=?3,cleanup_status='pending',cleanup_witness_hash=?4
+WHERE operation_id=?5 AND step_key=?6 AND cleanup_id=''
 `
 
 type InsertCleanupIntentParams struct {
 	ID           string
-	OperationID  string
 	ResourceKind string
 	ResourceID   string
-	StepKey      string
 	WitnessHash  string
+	OperationID  string
+	StepKey      string
 }
 
 func (q *Queries) InsertCleanupIntent(ctx context.Context, arg InsertCleanupIntentParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, insertCleanupIntent,
 		arg.ID,
-		arg.OperationID,
 		arg.ResourceKind,
 		arg.ResourceID,
-		arg.StepKey,
 		arg.WitnessHash,
+		arg.OperationID,
+		arg.StepKey,
 	)
 	if err != nil {
 		return 0, err
@@ -234,7 +237,7 @@ func (q *Queries) InsertCleanupIntent(ctx context.Context, arg InsertCleanupInte
 }
 
 const insertWarmClaimStep = `-- name: InsertWarmClaimStep :execrows
-INSERT INTO operation_steps(operation_id,step_key,action,input_hash,progress,candidate_resource_id,expected_instance,status,phase) VALUES(?,'warm_claim','claim',?,?,?,?,'pending','selected')
+INSERT INTO operation_steps(operation_id,step_key,action,input_hash,progress,candidate_resource_id,expected_instance,status,phase,source_operation_id) VALUES(?,'warm_claim','claim',?,?,?,?,'pending','selected',?)
 `
 
 type InsertWarmClaimStepParams struct {
@@ -243,6 +246,7 @@ type InsertWarmClaimStepParams struct {
 	Progress            []byte
 	CandidateResourceID string
 	ExpectedInstance    string
+	SourceOperationID   string
 }
 
 func (q *Queries) InsertWarmClaimStep(ctx context.Context, arg InsertWarmClaimStepParams) (int64, error) {
@@ -252,6 +256,7 @@ func (q *Queries) InsertWarmClaimStep(ctx context.Context, arg InsertWarmClaimSt
 		arg.Progress,
 		arg.CandidateResourceID,
 		arg.ExpectedInstance,
+		arg.SourceOperationID,
 	)
 	if err != nil {
 		return 0, err
@@ -287,8 +292,8 @@ func (q *Queries) ListSuccessfulPauses(ctx context.Context, candidateResourceID 
 }
 
 const transitionActivation = `-- name: TransitionActivation :execrows
-UPDATE operation_steps SET phase=?1,status=?2 WHERE operation_id=?3 AND step_key=?4 AND action='activate'
-AND input_hash=?5 AND phase=?6 AND status=?7 AND status IN ('pending','running')
+UPDATE operation_steps SET phase=?1,status=CAST(?2 AS TEXT) WHERE operation_id=?3 AND step_key=?4 AND action='activate'
+AND input_hash=?5 AND phase=?6 AND status=CAST(?7 AS TEXT) AND status IN ('pending','running')
 `
 
 type TransitionActivationParams struct {
@@ -318,7 +323,7 @@ func (q *Queries) TransitionActivation(ctx context.Context, arg TransitionActiva
 }
 
 const transitionFork = `-- name: TransitionFork :execrows
-UPDATE operation_steps SET status=?1,phase=?2,progress=?3 WHERE operation_id=?4 AND step_key='fork_group' AND input_hash=?5 AND status=?6 AND phase=?7 AND status IN ('pending','running')
+UPDATE operation_steps SET status=CAST(?1 AS TEXT),phase=?2,progress=?3 WHERE operation_id=?4 AND step_key='fork_group' AND input_hash=?5 AND status=CAST(?6 AS TEXT) AND phase=?7 AND status IN ('pending','running')
 `
 
 type TransitionForkParams struct {
@@ -348,7 +353,7 @@ func (q *Queries) TransitionFork(ctx context.Context, arg TransitionForkParams) 
 }
 
 const transitionWarmClaim = `-- name: TransitionWarmClaim :execrows
-UPDATE operation_steps SET phase=?1,status=?2
+UPDATE operation_steps SET phase=?1,status=CAST(?2 AS TEXT)
 WHERE operation_id=?3 AND step_key='warm_claim' AND input_hash=?4 AND phase=?5 AND status IN ('pending','running')
 `
 

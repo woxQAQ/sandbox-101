@@ -12,7 +12,6 @@ import (
 	"github.com/woxQAQ/haven/machine"
 	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/ownership"
-	"github.com/woxQAQ/haven/quota"
 )
 
 func (l *Lifecycle) AdmitRollback(ctx context.Context, principal authorization.Principal, key string, command operation.Intent) (operation.State, error) {
@@ -22,10 +21,7 @@ func (l *Lifecycle) AdmitRollback(ctx context.Context, principal authorization.P
 	}
 	releaseKey := l.tenantIdempotencyLocks.Lock(principal.TenantID, key)
 	defer releaseKey()
-	mac := l.identity.CommandMAC(principal, command)
-	if accepted, found, err := l.resumeIfAccepted(ctx, principal, key, operation.CommandCredentials{
-		MAC: mac,
-	}); found || err != nil {
+	if accepted, found, err := l.resumeIfAccepted(ctx, principal, key, command); found || err != nil {
 		return accepted, err
 	}
 	unlock := l.sandboxConfigLocks.Lock(command.SandboxID)
@@ -37,7 +33,7 @@ func (l *Lifecycle) AdmitRollback(ctx context.Context, principal authorization.P
 	if current.State != "running" && current.State != "paused" {
 		return empty, fmt.Errorf("%w: rollback requires running or paused sandbox", errs.ErrConflict)
 	}
-	checkpoint, err := l.catalog.GetCheckpoint(ctx, principal, command.CheckpointID)
+	checkpoint, err := LoadPublicSnapshot(ctx, l.store.Database, principal.TenantID, command.CheckpointID)
 	if err != nil {
 		return empty, err
 	}
@@ -99,14 +95,14 @@ func (l *Lifecycle) AdmitRollback(ctx context.Context, principal authorization.P
 		},
 	}
 	if current.State == "paused" {
-		return l.admitPausedRollback(ctx, parent, input, mac)
+		return l.admitPausedRollback(ctx, principal, parent, input)
 	}
 	admission := &LifecycleAdmission{
-		Proofs: l.proofs.Snapshots(),
-		Parent: parent,
-		Input:  input,
-		MAC:    mac,
-		Role:   "stop",
+		Proofs:     l.proofs.Snapshots(),
+		Parent:     parent,
+		Input:      input,
+		CallerRole: operation.CallerRole(principal),
+		Role:       "stop",
 	}
 	child, err := l.stops.AdmitForParent(ctx, machine.StopRequest{
 		TenantID:         current.TenantID,
@@ -129,7 +125,7 @@ func (l *Lifecycle) AdmitRollback(ctx context.Context, principal authorization.P
 	return parent, nil
 }
 
-func (l *Lifecycle) admitPausedRollback(ctx context.Context, parent operation.State, input LifecycleInput, mac string) (operation.State, error) {
+func (l *Lifecycle) admitPausedRollback(ctx context.Context, principal authorization.Principal, parent operation.State, input LifecycleInput) (operation.State, error) {
 	var empty operation.State
 	l.storeWriteMu.Lock()
 	defer l.storeWriteMu.Unlock()
@@ -161,7 +157,7 @@ func (l *Lifecycle) admitPausedRollback(ctx context.Context, parent operation.St
 		}
 		return empty, fmt.Errorf("%w: paused rollback source is fenced", errs.ErrConflict)
 	}
-	checkpoint, err := LoadOwnedCheckpoint(ctx, tx, input.CheckpointID, input.OwnerTenantID)
+	checkpoint, err := LoadPublicSnapshotInTx(ctx, tx, input.OwnerTenantID, input.CheckpointID)
 	if err != nil {
 		return empty, err
 	}
@@ -183,17 +179,15 @@ func (l *Lifecycle) admitPausedRollback(ctx context.Context, parent operation.St
 	payload := operation.Encode(input)
 	operations := operation.NewInTx(tx)
 	if err = operations.RecordAdmission(ctx, operation.Admission{
-		ID:        parent.ID,
-		ScopeKind: "tenant",
-		ScopeID:   input.RequestTenantID,
-		Key:       parent.Key,
-		Request:   frozen,
-		Status:    "succeeded",
-		Result:    parent.Result,
+		ID:         parent.ID,
+		ScopeKind:  "tenant",
+		ScopeID:    input.RequestTenantID,
+		Key:        parent.Key,
+		CallerRole: operation.CallerRole(principal),
+		Request:    frozen,
+		Status:     "succeeded",
+		Result:     parent.Result,
 	}); err != nil {
-		return empty, err
-	}
-	if err = operations.RecordCommandMAC(ctx, parent.ID, mac); err != nil {
 		return empty, err
 	}
 	if err = operation.InsertPhaseStep(ctx, tx, operation.PhaseIntent{
@@ -215,42 +209,9 @@ func (l *Lifecycle) admitPausedRollback(ctx context.Context, parent operation.St
 	if err = replaceSettings(ctx, tx, current.ID, settings, desired); err != nil {
 		return empty, err
 	}
-	if current.SnapshotID != checkpoint.SnapshotID {
-		if err = quota.AddResourceReference(ctx, tx, quota.ResourceReference{
-			Kind:       "snapshot",
-			ID:         checkpoint.SnapshotID,
-			HolderKind: "sleep",
-			HolderID:   current.ID,
-		}); err != nil {
-			return empty, err
-		}
-		if err = quota.AddCostReference(ctx, tx, quota.CostReference{
-			TenantID:   input.OwnerTenantID,
-			Kind:       "snapshot",
-			Key:        checkpoint.SnapshotID,
-			HolderKind: "active_use",
-			HolderID:   "sleep:" + current.ID,
-		}); err != nil {
-			return empty, err
-		}
-		if err = quota.RemoveResourceReference(ctx, tx, quota.ResourceReference{
-			Kind:       "snapshot",
-			ID:         current.SnapshotID,
-			HolderKind: "sleep",
-			HolderID:   current.ID,
-		}); err != nil {
-			return empty, err
-		}
-		if err = quota.RemoveCostReference(ctx, tx, quota.CostReference{
-			TenantID:   input.OwnerTenantID,
-			Kind:       "snapshot",
-			Key:        current.SnapshotID,
-			HolderKind: "active_use",
-			HolderID:   "sleep:" + current.ID,
-		}); err != nil {
-			return empty, err
-		}
-	}
+	// replaceSandbox above installs the checkpoint as the paused sandbox's sleep
+	// source, which is the snapshot's active_use holder; the previous sleep
+	// binding ends in the same guarded write.
 	if err = l.fault("paused_rollback_before_commit"); err != nil {
 		return empty, err
 	}
@@ -341,7 +302,7 @@ func (admission *LifecycleAdmission) admitRollbackLease(ctx context.Context, tx 
 	if input.Command.Action != "rollback" || input.Rollback == nil {
 		return fmt.Errorf("%w: rollback lease requires frozen source", errs.ErrInvalid)
 	}
-	checkpoint, err := LoadOwnedCheckpoint(ctx, tx, input.CheckpointID, input.OwnerTenantID)
+	checkpoint, err := LoadPublicSnapshotInTx(ctx, tx, input.OwnerTenantID, input.CheckpointID)
 	if err != nil {
 		return err
 	}
@@ -358,7 +319,7 @@ func (admission *LifecycleAdmission) admitRollbackLease(ctx context.Context, tx 
 	if err = checkRollbackCaptures(ctx, tx, input); err != nil {
 		return err
 	}
-	return machine.PinSnapshotSource(ctx, tx, input.OwnerTenantID, machine.SourceLease{
+	return machine.PinSnapshotSource(ctx, tx, machine.SourceLease{
 		SnapshotID:  checkpoint.SnapshotID,
 		OperationID: parent.ID,
 		StepKey:     "lifecycle",
@@ -370,7 +331,7 @@ func RetireRollbackLease(ctx context.Context, tx *sql.Tx, parent LifecycleStep) 
 	if source == nil {
 		return fmt.Errorf("%w: rollback source lease proof missing", errs.ErrManualRecovery)
 	}
-	return machine.ReleaseSnapshotSource(ctx, tx, parent.Input.OwnerTenantID, machine.SourceLease{
+	return machine.ReleaseSnapshotSource(ctx, tx, machine.SourceLease{
 		SnapshotID:  source.Checkpoint.SnapshotID,
 		OperationID: parent.OperationID,
 		StepKey:     "lifecycle",

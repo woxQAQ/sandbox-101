@@ -201,6 +201,7 @@ func (vr *VMReclamation) AdmitDiscardForParent(ctx context.Context, request Disc
 		Input:               payload,
 		CandidateResourceID: source.Candidate,
 		ExpectedInstance:    request.ExpectedInstance,
+		ImageDigest:         source.Input.Resource.Config.Image,
 		Status:              "pending",
 		Phase:               "admitted",
 	}); err != nil {
@@ -245,56 +246,9 @@ func (vr *VMReclamation) AdmitDiscardForParent(ctx context.Context, request Disc
 	}); err != nil {
 		return empty, err
 	}
-	for _, reference := range []struct {
-		kind string
-		id   string
-	}{
-		{"vm", source.Candidate},
-		{"image", source.Input.Resource.Config.Image},
-	} {
-		if err = quota.TransferResourceReference(ctx, tx, quota.ResourceReference{
-			Kind:       reference.kind,
-			ID:         reference.id,
-			HolderKind: "step",
-			HolderID:   source.OperationID + ":resource",
-		}, "cleanup", accepted.ID+":discard"); err != nil {
-			return empty, err
-		}
-	}
-	for _, charge := range []struct {
-		kind       string
-		key        string
-		holderKind string
-		holder     string
-	}{
-		{"pending_storage", source.OperationID + ":resource", "engine_dependency", source.OperationID + ":resource"},
-		{source.Input.SlotBudget.Kind, record.ID, "active_use", "sandbox:" + record.ID},
-	} {
-		if err = quota.TransferCostReference(ctx, tx, quota.CostReference{
-			TenantID:   request.TenantID,
-			Kind:       charge.kind,
-			Key:        charge.key,
-			HolderKind: charge.holderKind,
-			HolderID:   charge.holder,
-		}, "cleanup", accepted.ID+":discard"); err != nil {
-			return empty, err
-		}
-	}
-	for _, reference := range source.Input.Ancestors {
-		prior, err := LoadResourceStepInTx(ctx, tx, reference.OperationID)
-		if err != nil {
-			return empty, err
-		}
-		if err = quota.TransferCostReference(ctx, tx, quota.CostReference{
-			TenantID:   request.TenantID,
-			Kind:       "vm_disk",
-			Key:        prior.Input.DiskKey,
-			HolderKind: "active_use",
-			HolderID:   "sandbox:" + record.ID,
-		}, "cleanup", accepted.ID+":discard"); err != nil {
-			return empty, err
-		}
-	}
+	// The blocked source cleanup, the sandbox tombstone and the VM claim above are
+	// the handoff: the failed step's pending budget, the slot and every ancestor
+	// disk are held by this discard step from here on.
 	step, err := LoadDiscard(ctx, tx, accepted.ID)
 	if err != nil {
 		return empty, err
@@ -375,7 +329,7 @@ func (vr *VMReclamation) discardSource(ctx context.Context, tx *sql.Tx, input Di
 		if err != nil {
 			return currentMachine, err
 		}
-		if frozen.TenantID != tenant || frozen.TemplateID != source.Input.TemplateID {
+		if frozen.TenantID != tenant || frozen.Image != source.Input.Resource.Config.Image || loom.Shape(frozen.Shape) != source.Input.Resource.Config.Shape {
 			return currentMachine, fmt.Errorf("discard original cold request changed")
 		}
 	}
@@ -451,7 +405,7 @@ func (vr *VMReclamation) discardProof(ctx context.Context, tx *sql.Tx, step Disc
 	}
 	shape := source.Input.Resource.Config.Shape
 	vmBytes := source.Input.RuntimeBytes
-	generations, err := vr.proofs.CleanupGenerations(ctx, tx, source, quota.Holder{
+	generations, err := vr.proofs.CleanupGenerations(ctx, tx, source, CostHolder{
 		Kind: "cleanup",
 		ID:   step.OperationID + ":discard",
 	})
@@ -467,8 +421,7 @@ func (vr *VMReclamation) discardProof(ctx context.Context, tx *sql.Tx, step Disc
 			expectedBacking++
 		}
 	}
-	if count, err := quota.CountMatchingReservation(ctx, tx, quota.Reservation{
-		Owner:     "vm:" + source.Candidate,
+	if count, err := CountVMHostCharge(ctx, tx, source.Candidate, quota.HostBound{
 		Bytes:     vmBytes,
 		MemoryMiB: shape.MemoryMiB + 128,
 		CPUs:      int64(shape.VCPUs),
@@ -481,23 +434,10 @@ func (vr *VMReclamation) discardProof(ctx context.Context, tx *sql.Tx, step Disc
 	}
 	checks := []countCheck{
 		{func() (int64, error) {
-			return quota.CountResourceHolders(ctx, tx, "vm", source.Candidate)
+			return CountVMOwnerHolders(ctx, tx, source.Candidate)
 		}, 1},
 		{func() (int64, error) {
-			return quota.CountResourceReference(ctx, tx, quota.ResourceReference{
-				Kind:       "vm",
-				ID:         source.Candidate,
-				HolderKind: "cleanup",
-				HolderID:   step.OperationID + ":discard",
-			})
-		}, 1},
-		{func() (int64, error) {
-			return quota.CountResourceReference(ctx, tx, quota.ResourceReference{
-				Kind:       "image",
-				ID:         source.Input.Resource.Config.Image,
-				HolderKind: "cleanup",
-				HolderID:   step.OperationID + ":discard",
-			})
+			return CountStepImageHolder(ctx, tx, step.OperationID, source.Input.Resource.Config.Image)
 		}, 1},
 		{func() (int64, error) {
 			return dbgen.New(tx).CountUnfinishedCleanupResource(ctx, dbgen.CountUnfinishedCleanupResourceParams{
@@ -531,15 +471,12 @@ func (vr *VMReclamation) discardProof(ctx context.Context, tx *sql.Tx, step Disc
 				return quota.CountMatchingCost(ctx, tx, cost)
 			}, 1},
 			countCheck{func() (int64, error) {
-				return quota.CountTenantCostHolders(ctx, tx, cost.TenantID, cost.Kind, cost.Key)
+				return CountCostHolders(ctx, tx, cost.CostIdentity)
 			}, 1},
 			countCheck{func() (int64, error) {
-				return quota.CountCostReference(ctx, tx, quota.CostReference{
-					TenantID:   cost.TenantID,
-					Kind:       cost.Kind,
-					Key:        cost.Key,
-					HolderKind: "cleanup",
-					HolderID:   step.OperationID + ":discard",
+				return CountCostHolder(ctx, tx, cost.CostIdentity, CostHolder{
+					Kind: "cleanup",
+					ID:   step.OperationID + ":discard",
 				})
 			}, 1},
 		)

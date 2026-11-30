@@ -36,7 +36,11 @@ func TestHavenSandboxOperationAuthorization(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	scoped, err := service.Authentication.Authenticate(ctx, service.Authentication.SandboxToken(record.TenantID, record.ID))
+	token, err := sandbox.DeliverSandboxToken(ctx, service.State.Database(), service.State.Credentials(), record.TenantID, record.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scoped, err := service.Authentication.Authenticate(ctx, token)
 	if err != nil || scoped.SandboxID != record.ID {
 		t.Fatal(scoped, err)
 	}

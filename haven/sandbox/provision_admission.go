@@ -20,12 +20,12 @@ import (
 	"github.com/woxQAQ/haven/supply"
 )
 
-// AdmitCold freezes a tenant-owned template and all resource identities with its
-// slot, disk budget and source reference. Delivery remains separately fenced.
+// AdmitCold freezes an image digest and shape with all resource identities,
+// the slot, disk budget and source reference. Delivery remains separately fenced.
 func (p *Provisioner) AdmitCold(ctx context.Context, request machine.FreshRequest) (operation.State, error) {
 	var empty operation.State
-	if request.Key == "" || len(request.Key) > 256 || request.TenantID == "" || request.TemplateID == "" {
-		return empty, fmt.Errorf("%w: tenant, template and a key of 1..256 bytes are required", errs.ErrInvalid)
+	if request.Key == "" || len(request.Key) > 256 || request.TenantID == "" || request.Image == "" {
+		return empty, fmt.Errorf("%w: tenant, image and a key of 1..256 bytes are required", errs.ErrInvalid)
 	}
 	operationRequest := machine.NewProvisionOperationRequest(request, nil)
 	if existing, found, err := operation.New(p.store.Database).FindByIdempotencyKey(ctx, operation.Scope{
@@ -37,17 +37,23 @@ func (p *Provisioner) AdmitCold(ctx context.Context, request machine.FreshReques
 		}
 		return existing, err
 	}
-	selected, err := supply.NewTemplateCatalog(p.store.Database).RequireFresh(ctx, request.TenantID, request.TemplateID)
-	if err != nil {
+	spec := supply.ProvisionSpec{
+		TenantID: request.TenantID,
+		Image:    request.Image,
+		Shape:    loom.Shape(request.Shape),
+	}
+	var err error
+	if err = spec.ValidateConfig(); err != nil {
+		return empty, fmt.Errorf("%w: %s", errs.ErrInvalid, err)
+	}
+	config := spec.Config()
+	if err = host.CheckConfig(&config); err != nil {
 		return empty, err
 	}
-	if err = host.CheckConfig(&selected.Config); err != nil {
+	if err = p.backend.ValidateHostConfig(ctx, config); err != nil {
 		return empty, err
 	}
-	if err = p.backend.ValidateHostConfig(ctx, selected.Config); err != nil {
-		return empty, err
-	}
-	manifest, err := image.LoadManifest(ctx, p.store.Database, selected.Config.Image)
+	manifest, err := image.LoadManifest(ctx, p.store.Database, spec.Image)
 	if err != nil {
 		return empty, err
 	}
@@ -59,7 +65,7 @@ func (p *Provisioner) AdmitCold(ctx context.Context, request machine.FreshReques
 			TenantID:         request.TenantID,
 			Key:              request.Key,
 			OperationRequest: operationRequest,
-			Template:         selected,
+			Spec:             spec,
 			Image:            manifest,
 		},
 	})
@@ -113,9 +119,11 @@ func (p *Provisioner) AdmitClone(ctx context.Context, request machine.CloneReque
 			TenantID:         request.TenantID,
 			Key:              request.Key,
 			OperationRequest: operationRequest,
-			Template: supply.TemplateRecord{
-				TenantID: request.TenantID,
-				Config:   config,
+			Spec: supply.ProvisionSpec{
+				TenantID:   request.TenantID,
+				Image:      config.Image,
+				Shape:      config.Shape,
+				SnapshotID: source.Snapshot.ID,
 			},
 			Image:   manifest,
 			Restore: &source,
@@ -170,7 +178,7 @@ func (p *Provisioner) admitOrReplay(ctx context.Context, admission ProvisionAdmi
 		ID:   request.TenantID,
 	}, request.Key, request.OperationRequest)
 	if found && admission.Claim != nil {
-		if macErr := operations.MatchCommandMAC(ctx, existing.ID, admission.Claim.MAC); macErr != nil {
+		if macErr := operations.MatchCallerRole(ctx, existing.ID, admission.Claim.CallerRole); macErr != nil {
 			return empty, false, macErr
 		}
 	}
@@ -206,37 +214,13 @@ func (p *Provisioner) dispatch(id string) {
 // transaction before writing any candidate, ownership or budget records.
 func (p *Provisioner) verifyProvisionSources(ctx context.Context, tx *sql.Tx, admission ProvisionAdmission) error {
 	request := admission.Request
-	selected, restore := request.Template, request.Restore
-	if admission.Claim != nil {
-		current, err := supply.LoadOwnedTemplateInTx(ctx, tx, request.TenantID, selected.ID)
-		if err != nil {
-			return err
-		}
-		if !reflect.DeepEqual(current, selected) {
-			return fmt.Errorf("%w: template publication changed during preflight", errs.ErrConflict)
-		}
-	}
-	provisional := false
+	spec, restore := request.Spec, request.Restore
 	if admission.Target != nil {
-		if declared, ok := provisionalTemplate(admission.Target.Parent); ok {
-			if !reflect.DeepEqual(declared, selected) {
-				return fmt.Errorf("%w: provisional resource template differs from supply intent", errs.ErrConflict)
-			}
-			provisional = true
+		if declared, ok := provisionalSpec(admission.Target.Parent); ok && !reflect.DeepEqual(declared, spec) {
+			return fmt.Errorf("%w: provisional resource spec differs from supply intent", errs.ErrConflict)
 		}
 	}
-	if restore == nil && !provisional {
-		current, err := supply.LoadOwnedTemplateInTx(ctx, tx, request.TenantID, selected.ID)
-		if err == nil && admission.Claim == nil {
-			err = current.ValidateFresh()
-		}
-		if err != nil {
-			return err
-		}
-		if !reflect.DeepEqual(current, selected) {
-			return fmt.Errorf("%w: template publication changed during preflight", errs.ErrConflict)
-		}
-	} else if restore != nil {
+	if restore != nil {
 		current, err := p.proofs.Snapshots().LoadSnapshotSourceForRestoreInTx(ctx, tx, request.TenantID, restore.Snapshot.ID)
 		if err != nil {
 			return err
@@ -244,8 +228,11 @@ func (p *Provisioner) verifyProvisionSources(ctx context.Context, tx *sql.Tx, ad
 		if !reflect.DeepEqual(current, *restore) {
 			return fmt.Errorf("%w: snapshot publication changed during preflight", errs.ErrConflict)
 		}
+		if spec.SnapshotID != restore.Snapshot.ID || !restore.Snapshot.Manifest.Config.Equal(spec.Config()) {
+			return fmt.Errorf("%w: clone spec differs from its restore source", errs.ErrConflict)
+		}
 	}
-	currentImage, err := image.LoadManifestInTx(ctx, tx, selected.Config.Image)
+	currentImage, err := image.LoadManifestInTx(ctx, tx, spec.Image)
 	if err != nil {
 		return err
 	}
@@ -259,6 +246,7 @@ func (p *Provisioner) verifyProvisionSources(ctx context.Context, tx *sql.Tx, ad
 // subsequent intent, reservation and charge writes in the same transaction.
 type provisionBudget struct {
 	Slot         quota.SlotBudget
+	Runtime      quota.HostBound
 	ReuseSlot    bool
 	VMBytes      int64
 	RestoreBytes int64
@@ -295,11 +283,11 @@ func (p *Provisioner) checkProvisionBudget(ctx context.Context, tx *sql.Tx, admi
 	if budget.ReuseSlot {
 		newSlots = 0
 	}
-	shape := request.Template.Config.Shape
+	shape := request.Spec.Shape
 	if usage.Slots > limits.MaxSandboxes || newSlots > limits.MaxSandboxes-usage.Slots || usage.StorageMiB > limits.MaxStorageMiB || shape.DiskMiB > limits.MaxStorageMiB-usage.StorageMiB {
 		return empty, fmt.Errorf("%w: tenant quota exhausted", errs.ErrExhausted)
 	}
-	reserved, err := quota.ReservedCapacity(ctx, tx)
+	reserved, err := quota.HostUsage(ctx, tx)
 	if err != nil {
 		return empty, err
 	}
@@ -309,7 +297,14 @@ func (p *Provisioner) checkProvisionBudget(ctx context.Context, tx *sql.Tx, admi
 		budget.RestoreBytes = (shape.MemoryMiB + shape.DiskMiB + 64) << 20
 	}
 	if reserved.Bytes > free || p.capacity.SafetyBytes > free-reserved.Bytes || budget.VMBytes+budget.RestoreBytes > free-reserved.Bytes-p.capacity.SafetyBytes || reserved.MemoryMiB > p.capacity.MaxMemoryMiB || shape.MemoryMiB+128 > p.capacity.MaxMemoryMiB-reserved.MemoryMiB || reserved.CPUs > int64(p.capacity.MaxVCPUs) || int64(shape.VCPUs) > int64(p.capacity.MaxVCPUs)-reserved.CPUs {
-		return empty, fmt.Errorf("%w: host reservation exhausted", errs.ErrExhausted)
+		return empty, fmt.Errorf("%w: host budget exhausted", errs.ErrExhausted)
+	}
+	// The admitted rows below freeze these exact numbers: the VM row owns the
+	// runtime, and a restore step additionally owns its copy peak.
+	budget.Runtime = quota.HostBound{
+		Bytes:     budget.VMBytes,
+		MemoryMiB: shape.MemoryMiB + 128,
+		CPUs:      int64(shape.VCPUs),
 	}
 	return budget, nil
 }
@@ -349,7 +344,7 @@ func VerifyProvisionIntent(proofs machine.ResourceProofs, ctx context.Context, t
 		if err != nil {
 			return machine.VMRecord{}, ownership.Sandbox{}, result, err
 		}
-		if frozen.TenantID != tenant || frozen.TemplateID != step.Input.TemplateID {
+		if frozen.TenantID != tenant || frozen.Image != step.Input.Resource.Config.Image || loom.Shape(frozen.Shape) != step.Input.Resource.Config.Shape {
 			return machine.VMRecord{}, ownership.Sandbox{}, result, fmt.Errorf("cold request differs from frozen step")
 		}
 	default:
@@ -375,11 +370,7 @@ func VerifyProvisionIntent(proofs machine.ResourceProofs, ctx context.Context, t
 	if _, err = proofs.GenerationHistory(ctx, tx, step); err != nil {
 		return currentMachine, record, result, err
 	}
-	if step.Action == "cold_start" {
-		if err = supply.RequireTemplateOwner(ctx, tx, step.Input.TemplateID, tenant); err != nil {
-			return currentMachine, record, result, err
-		}
-	} else {
+	if step.Action != "cold_start" {
 		if step.State.RestoreBlocked {
 			return currentMachine, record, result, fmt.Errorf("%w: restore blocked; explicit cleanup required", errs.ErrManualRecovery)
 		}
@@ -399,8 +390,7 @@ func VerifyProvisionIntent(proofs machine.ResourceProofs, ctx context.Context, t
 	}
 	shape := currentMachine.Resource.Config.Shape
 	vmBytes := step.Input.RuntimeBytes
-	if count, err := quota.CountMatchingReservation(ctx, tx, quota.Reservation{
-		Owner:     "vm:" + step.Candidate,
+	if count, err := machine.CountVMHostCharge(ctx, tx, step.Candidate, quota.HostBound{
 		Bytes:     vmBytes,
 		MemoryMiB: shape.MemoryMiB + 128,
 		CPUs:      int64(shape.VCPUs),
@@ -408,9 +398,8 @@ func VerifyProvisionIntent(proofs machine.ResourceProofs, ctx context.Context, t
 		return currentMachine, record, result, fmt.Errorf("cold responsibility proof missing: %v", err)
 	}
 	for _, charge := range []struct {
-		cost       quota.Cost
-		holderKind string
-		holderID   string
+		cost   quota.Cost
+		holder machine.CostHolder
 	}{
 		{quota.Cost{
 			CostIdentity: quota.CostIdentity{
@@ -420,7 +409,7 @@ func VerifyProvisionIntent(proofs machine.ResourceProofs, ctx context.Context, t
 				SourceOperation: step.OperationID,
 			},
 			StorageMiB: shape.DiskMiB,
-		}, "engine_dependency", step.OperationID + ":resource"},
+		}, machine.CostHolder{Kind: "engine_dependency", ID: step.OperationID + ":resource"}},
 		{quota.Cost{
 			CostIdentity: quota.CostIdentity{
 				TenantID:        tenant,
@@ -429,38 +418,20 @@ func VerifyProvisionIntent(proofs machine.ResourceProofs, ctx context.Context, t
 				SourceOperation: step.Input.SlotOperation,
 			},
 			Slots: step.Input.SlotBudget.Units,
-		}, "active_use", "sandbox:" + record.ID},
+		}, machine.CostHolder{Kind: "active_use", ID: "sandbox:" + record.ID}},
 	} {
 		if count, err := quota.CountMatchingCost(ctx, tx, charge.cost); err != nil || count != 1 {
 			return currentMachine, record, result, fmt.Errorf("cold responsibility proof missing: %v", err)
 		}
-		if count, err := quota.CountCostReference(ctx, tx, quota.CostReference{
-			TenantID:   charge.cost.TenantID,
-			Kind:       charge.cost.Kind,
-			Key:        charge.cost.Key,
-			HolderKind: charge.holderKind,
-			HolderID:   charge.holderID,
-		}); err != nil || count != 1 {
+		if count, err := machine.CountCostHolder(ctx, tx, charge.cost.CostIdentity, charge.holder); err != nil || count != 1 {
 			return currentMachine, record, result, fmt.Errorf("cold responsibility proof missing: %v", err)
 		}
 	}
-	for _, reference := range []quota.ResourceReference{
-		{
-			Kind:       "vm",
-			ID:         step.Candidate,
-			HolderKind: "step",
-			HolderID:   step.OperationID + ":resource",
-		},
-		{
-			Kind:       "image",
-			ID:         currentMachine.Resource.Config.Image,
-			HolderKind: "step",
-			HolderID:   step.OperationID + ":resource",
-		},
-	} {
-		if count, err := quota.CountResourceReference(ctx, tx, reference); err != nil || count != 1 {
-			return currentMachine, record, result, fmt.Errorf("cold responsibility proof missing: %v", err)
-		}
+	if count, err := machine.CountGenerationHolder(ctx, tx, step.Candidate, step.OperationID); err != nil || count != 1 {
+		return currentMachine, record, result, fmt.Errorf("cold responsibility proof missing: %v", err)
+	}
+	if count, err := machine.CountStepImageHolder(ctx, tx, step.OperationID, currentMachine.Resource.Config.Image); err != nil || count != 1 {
+		return currentMachine, record, result, fmt.Errorf("cold responsibility proof missing: %v", err)
 	}
 	return currentMachine, record, result, nil
 }

@@ -11,7 +11,6 @@ import (
 	"github.com/woxQAQ/haven/internal/errs"
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testutil"
-	"github.com/woxQAQ/haven/quota"
 )
 
 func TestHavenActualOCIWorkCleanupRecovery(t *testing.T) {
@@ -40,10 +39,9 @@ func TestHavenActualOCIWorkCleanupRecovery(t *testing.T) {
 				t.Fatal(err)
 			}
 			testutil.WaitImportInterruption(t, service, collector.ID)
-			owner := "import:" + original.ID
-			imports, err := quota.CountReservation(ctx, service.State.Database(), owner)
-			if err != nil || imports != 1 {
-				t.Fatal("unconfirmed collection retired the import reservation", imports, err)
+			var intents int
+			if err = service.State.Database().QueryRow("SELECT COUNT(*) FROM images WHERE manifest IS NULL AND host_bytes>0").Scan(&intents); err != nil || intents != 1 {
+				t.Fatal("unconfirmed collection retired the unlanded import bound", intents, err)
 			}
 			service = testapp.ReopenCloneService(t, service, backend)
 			if _, err = service.OperationMonitor.WaitManagement(ctx, authorization.Principal{
@@ -52,8 +50,8 @@ func TestHavenActualOCIWorkCleanupRecovery(t *testing.T) {
 			}, collector.ID); err != nil {
 				t.Fatal(err)
 			}
-			if imports, err = quota.CountReservation(ctx, service.State.Database(), owner); err != nil || imports != 0 {
-				t.Fatal(imports, err)
+			if err = service.State.Database().QueryRow("SELECT COUNT(*) FROM images WHERE manifest IS NULL AND host_bytes>0").Scan(&intents); err != nil || intents != 0 {
+				t.Fatal("collected import intent kept its unlanded bound", intents, err)
 			}
 			unchanged, err := service.OperationMonitor.GetManagementOperation(ctx, authorization.Principal{
 				Root: true,

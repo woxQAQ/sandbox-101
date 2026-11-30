@@ -45,15 +45,7 @@ func (f *Forks) AdmitFork(ctx context.Context, principal authorization.Principal
 	}
 	unlock := f.tenantIdempotencyLocks.Lock(principal.TenantID, key)
 	defer unlock()
-	_, secrets, _, err := SplitEnv(command.Env)
-	if err != nil {
-		return empty, err
-	}
-	mac := f.identity.CommandMAC(principal, command)
-	if acceptedOperation, found, err := f.resumeIfAccepted(ctx, principal, key, operation.CommandCredentials{
-		MAC:     mac,
-		Secrets: secrets,
-	}); found || err != nil {
+	if acceptedOperation, found, err := f.resumeIfAccepted(ctx, principal, key, command); found || err != nil {
 		if found && err == nil && !operation.IsTerminal(acceptedOperation.Status) {
 			group, lookup := LoadFork(ctx, f.store.Database, acceptedOperation.ID)
 			if lookup != nil {
@@ -69,9 +61,13 @@ func (f *Forks) AdmitFork(ctx context.Context, principal authorization.Principal
 	}
 	input := ForkInput{
 		RequestTenantID: principal.TenantID,
+		CallerRole:      operation.CallerRole(principal),
 	}
+	// Retries replay against the submitted command, before source-policy
+	// inheritance normalizes the workflow copy below.
+	submitted := operation.SanitizedCommand(command)
 	if command.CheckpointID != "" {
-		checkpoint, err := LoadOwnedCheckpoint(ctx, f.store.Database, command.CheckpointID, principal.TenantID)
+		checkpoint, err := LoadPublicSnapshot(ctx, f.store.Database, principal.TenantID, command.CheckpointID)
 		if errors.Is(err, sql.ErrNoRows) {
 			return empty, errs.ErrNotFound
 		}
@@ -85,10 +81,11 @@ func (f *Forks) AdmitFork(ctx context.Context, principal authorization.Principal
 		input.OwnerTenantID = checkpoint.TenantID
 		input.Snapshot = &source
 		input.Checkpoint = &checkpoint
-		input.Template = supply.TemplateRecord{
-			ID:       checkpoint.TemplateID,
-			TenantID: checkpoint.TenantID,
-			Config:   source.Snapshot.Manifest.Config,
+		input.Spec = supply.ProvisionSpec{
+			TenantID:   checkpoint.TenantID,
+			Image:      source.Snapshot.Manifest.Config.Image,
+			Shape:      source.Snapshot.Manifest.Config.Shape,
+			SnapshotID: checkpoint.SnapshotID,
 		}
 	} else {
 		sandbox, err := LoadSandbox(ctx, f.store.Database, command.SandboxID, principal.TenantID)
@@ -119,10 +116,11 @@ func (f *Forks) AdmitFork(ctx context.Context, principal authorization.Principal
 				return empty, err
 			}
 			input.Snapshot = &source
-			input.Template = supply.TemplateRecord{
-				ID:       sandbox.Identity.TemplateID,
-				TenantID: sandbox.TenantID,
-				Config:   source.Snapshot.Manifest.Config,
+			input.Spec = supply.ProvisionSpec{
+				TenantID:   sandbox.TenantID,
+				Image:      source.Snapshot.Manifest.Config.Image,
+				Shape:      source.Snapshot.Manifest.Config.Shape,
+				SnapshotID: sandbox.SnapshotID,
 			}
 		} else {
 			public, err := f.catalog.Get(ctx, principal, sandbox.ID)
@@ -134,14 +132,14 @@ func (f *Forks) AdmitFork(ctx context.Context, principal authorization.Principal
 				return empty, err
 			}
 			input.Source = &source
-			input.Template = supply.TemplateRecord{
-				ID:       sandbox.Identity.TemplateID,
+			input.Spec = supply.ProvisionSpec{
 				TenantID: sandbox.TenantID,
-				Config:   source.Input.Resource.Config,
+				Image:    source.Input.Resource.Config.Image,
+				Shape:    source.Input.Resource.Config.Shape,
 			}
 		}
 	}
-	prepared, err := f.admissionPolicy.PrepareCommand(command)
+	prepared, err := f.admissionPolicy.PrepareCommand(principal, command)
 	if err != nil {
 		return empty, err
 	}
@@ -150,10 +148,10 @@ func (f *Forks) AdmitFork(ctx context.Context, principal authorization.Principal
 			return empty, err
 		}
 	}
-	if err = f.opts.Backend.ValidateHostConfig(ctx, input.Template.Config); err != nil {
+	if err = f.opts.Backend.ValidateHostConfig(ctx, input.Spec.Config()); err != nil {
 		return empty, err
 	}
-	manifest, err := image.LoadManifest(ctx, f.store.Database, input.Template.Config.Image)
+	manifest, err := image.LoadManifest(ctx, f.store.Database, input.Spec.Image)
 	if err != nil {
 		return empty, err
 	}
@@ -174,7 +172,7 @@ func (f *Forks) AdmitFork(ctx context.Context, principal authorization.Principal
 			TenantID:    input.OwnerTenantID,
 			OperationID: parent.ID,
 			State:       "provisioning",
-			Identity:    NewSandboxBirth(input.Template, ""),
+			Identity:    NewSandboxBirth(input.Spec, ""),
 		}
 		input.Targets = append(input.Targets, target)
 	}
@@ -191,9 +189,11 @@ func (f *Forks) AdmitFork(ctx context.Context, principal authorization.Principal
 		admissionGate: f.admissionGate,
 		proofs:        f.proofs,
 		capacity:      f.opts.Capacity,
+		credentials:   f.store.Credentials,
 		Parent:        parent,
+		Submitted:     submitted,
 		Input:         input,
-		MAC:           mac,
+		CallerRole:    operation.CallerRole(principal),
 		Free:          free,
 	}
 	if input.Source != nil {
@@ -271,7 +271,7 @@ func (admission *forkAdmission) admitIntent(ctx context.Context, tx *sql.Tx) err
 		}
 	}
 	if input.Checkpoint != nil {
-		current, err := LoadOwnedCheckpoint(ctx, tx, input.Checkpoint.ID, input.OwnerTenantID)
+		current, err := LoadPublicSnapshotInTx(ctx, tx, input.OwnerTenantID, input.Checkpoint.ID)
 		if err != nil {
 			return err
 		}
@@ -288,7 +288,10 @@ func (admission *forkAdmission) admitIntent(ctx context.Context, tx *sql.Tx) err
 			return fmt.Errorf("%w: fork source snapshot changed before admission", errs.ErrConflict)
 		}
 	}
+	// The frozen command is the admitted business view after source-policy
+	// inheritance; the submitted copy keeps the raw retry identity.
 	frozen := operation.CommandRequest(input.Command)
+	frozen.Submitted = &admission.Submitted
 	payload := operation.Encode(input)
 	state := ForkState{
 		Phase: "admitted",
@@ -299,17 +302,15 @@ func (admission *forkAdmission) admitIntent(ctx context.Context, tx *sql.Tx) err
 	}
 	operations := operation.NewInTx(tx)
 	if err := operations.RecordAdmission(ctx, operation.Admission{
-		ID:        admission.Parent.ID,
-		ScopeKind: "tenant",
-		ScopeID:   input.RequestTenantID,
-		Key:       admission.Parent.Key,
-		Request:   frozen,
-		Status:    "pending",
-		Result:    admission.Parent.Result,
+		ID:         admission.Parent.ID,
+		ScopeKind:  "tenant",
+		ScopeID:    input.RequestTenantID,
+		Key:        admission.Parent.Key,
+		CallerRole: admission.CallerRole,
+		Request:    frozen,
+		Status:     "pending",
+		Result:     admission.Parent.Result,
 	}); err != nil {
-		return err
-	}
-	if err := operations.RecordCommandMAC(ctx, admission.Parent.ID, admission.MAC); err != nil {
 		return err
 	}
 	if err := operation.InsertPhaseStep(ctx, tx, operation.PhaseIntent{
@@ -321,15 +322,8 @@ func (admission *forkAdmission) admitIntent(ctx context.Context, tx *sql.Tx) err
 		ExpectedInstance:    "",
 		Status:              "pending",
 		Phase:               state.Phase,
+		ImageDigest:         input.Spec.Image,
 		Progress:            operation.Encode(forkProgressDoc{}),
-	}); err != nil {
-		return err
-	}
-	if err := quota.AddResourceReference(ctx, tx, quota.ResourceReference{
-		Kind:       "image",
-		ID:         input.Template.Config.Image,
-		HolderKind: "step",
-		HolderID:   admission.Parent.ID + ":fork_group",
 	}); err != nil {
 		return err
 	}
@@ -337,7 +331,7 @@ func (admission *forkAdmission) admitIntent(ctx context.Context, tx *sql.Tx) err
 		return err
 	}
 	if input.Snapshot != nil {
-		return machine.PinSnapshotSource(ctx, tx, input.OwnerTenantID, machine.SourceLease{
+		return machine.PinSnapshotSource(ctx, tx, machine.SourceLease{
 			SnapshotID:  input.Snapshot.Snapshot.ID,
 			OperationID: admission.Parent.ID,
 			StepKey:     "fork_group",
@@ -354,7 +348,7 @@ type forkBudget struct {
 }
 
 func forkFunding(input ForkInput) forkBudget {
-	shape := input.Template.Config.Shape
+	shape := input.Spec.Shape
 	count := int64(len(input.Targets))
 	return forkBudget{
 		Bytes:   count * ((2*(shape.MemoryMiB+shape.DiskMiB) + 64) << 20),
@@ -378,22 +372,25 @@ func (admission *forkAdmission) reserveTargets(ctx context.Context, tx *sql.Tx) 
 	}
 	var captureStorage, captureBytes int64
 	if input.Source != nil {
-		shape := input.Template.Config.Shape
+		shape := input.Spec.Shape
 		captureStorage = shape.MemoryMiB + shape.DiskMiB
 		captureBytes = (2*shape.MemoryMiB + shape.DiskMiB + 224) << 20
 	}
 	if limits.MaxSandboxes < 0 || limits.MaxStorageMiB < 0 || usage.Slots > limits.MaxSandboxes || int64(len(input.Targets)) > limits.MaxSandboxes-usage.Slots || usage.StorageMiB > limits.MaxStorageMiB || budget.Storage+captureStorage > limits.MaxStorageMiB-usage.StorageMiB {
 		return fmt.Errorf("%w: fork batch exceeds tenant quota", errs.ErrExhausted)
 	}
-	reserved, err := quota.ReservedCapacity(ctx, tx)
+	reserved, err := quota.HostUsage(ctx, tx)
 	if err != nil {
 		return err
 	}
 	if reserved.Bytes > free || capacity.SafetyBytes > free-reserved.Bytes || budget.Bytes+captureBytes > free-reserved.Bytes-capacity.SafetyBytes || reserved.MemoryMiB > capacity.MaxMemoryMiB || budget.Memory > capacity.MaxMemoryMiB-reserved.MemoryMiB || reserved.CPUs > int64(capacity.MaxVCPUs) || int64(budget.CPUs) > int64(capacity.MaxVCPUs)-reserved.CPUs {
-		return fmt.Errorf("%w: fork batch exceeds host reservation", errs.ErrExhausted)
+		return fmt.Errorf("%w: fork batch exceeds host budget", errs.ErrExhausted)
 	}
 	for _, target := range input.Targets {
 		if err := insertSandbox(ctx, tx, target); err != nil {
+			return err
+		}
+		if err := ensureSandboxCredential(ctx, admission.credentials, tx, target.TenantID, target.ID); err != nil {
 			return err
 		}
 		if err := insertSettings(ctx, tx, target.ID, input.Settings); err != nil {
@@ -410,18 +407,10 @@ func (admission *forkAdmission) reserveTargets(ctx context.Context, tx *sql.Tx) 
 		}); err != nil {
 			return err
 		}
-		if err := quota.AddCostReference(ctx, tx, quota.CostReference{
-			TenantID:   target.TenantID,
-			Kind:       "sandbox_slot",
-			Key:        target.ID,
-			HolderKind: "active_use",
-			HolderID:   forkSlotHolder(acceptedOperation.ID, target.ID),
-		}); err != nil {
-			return err
-		}
 	}
-	if err := quota.Reserve(ctx, tx, quota.Reservation{
-		Owner:     "fork:" + acceptedOperation.ID,
+	// The group step freezes the whole batch peak; each branch then replaces its
+	// share with its own VM runtime and restore peak in the allocator transaction.
+	if err := quota.SetStepHostCharge(ctx, tx, acceptedOperation.ID, "fork_group", quota.HostBound{
 		Bytes:     budget.Bytes,
 		MemoryMiB: budget.Memory,
 		CPUs:      int64(budget.CPUs),
@@ -439,44 +428,44 @@ func (admission *forkAdmission) reserveTargets(ctx context.Context, tx *sql.Tx) 
 	}); err != nil {
 		return err
 	}
-	return quota.AddCostReference(ctx, tx, quota.CostReference{
-		TenantID:   input.OwnerTenantID,
-		Kind:       "pending_storage",
-		Key:        acceptedOperation.ID + ":fork_group",
-		HolderKind: "engine_dependency",
-		HolderID:   acceptedOperation.ID + ":fork_group",
-	})
+	// The branch rows inserted above and their frozen staging budgets carry the
+	// forecast from here; the group's own forecast is retired by the allocator.
+	return nil
 }
 
-// consumeForkForecast removes only the forecast. Real branch reservations replace
-// it in this same transaction, so neither storage nor host responsibility lapses.
+// consumeForkForecast removes only the forecast. Real branch rows replace it in
+// this same transaction, so neither storage nor host responsibility lapses.
 func consumeForkForecast(ctx context.Context, tx *sql.Tx, step ForkStep) error {
 	budget := forkFunding(step.Input)
-	if err := quota.ReleaseMatchingReservation(ctx, tx, quota.Reservation{
-		Owner:     "fork:" + step.OperationID,
+	if err := quota.ClearStepHostCharge(ctx, tx, step.OperationID, "fork_group", quota.HostBound{
 		Bytes:     budget.Bytes,
 		MemoryMiB: budget.Memory,
 		CPUs:      int64(budget.CPUs),
 	}); err != nil {
 		return err
 	}
-	if err := quota.RemoveCostReference(ctx, tx, quota.CostReference{
-		TenantID:   step.Input.OwnerTenantID,
-		Kind:       "pending_storage",
-		Key:        step.OperationID + ":fork_group",
-		HolderKind: "engine_dependency",
-		HolderID:   step.OperationID + ":fork_group",
-	}); err != nil {
-		return err
+	// The forecast is only ever held by this group step; the caller proves that
+	// the batch either converted it into branch budgets or admitted no branch,
+	// then retires it with the exact frozen amount.
+	forecast := quota.CostIdentity{
+		TenantID:        step.Input.OwnerTenantID,
+		Kind:            "pending_storage",
+		Key:             step.OperationID + ":fork_group",
+		SourceOperation: step.OperationID,
+	}
+	count, err := machine.CountCostHolders(ctx, tx, forecast)
+	if err == nil && count == 1 {
+		count, err = machine.CountCostHolder(ctx, tx, forecast, machine.CostHolder{
+			Kind: "engine_dependency",
+			ID:   step.OperationID + ":fork_group",
+		})
+	}
+	if err != nil || count != 1 {
+		return fmt.Errorf("fork forecast custody changed: %v", err)
 	}
 	return quota.RetireMatchingCost(ctx, tx, quota.Cost{
-		CostIdentity: quota.CostIdentity{
-			TenantID:        step.Input.OwnerTenantID,
-			Kind:            "pending_storage",
-			Key:             step.OperationID + ":fork_group",
-			SourceOperation: step.OperationID,
-		},
-		StorageMiB: budget.Storage,
+		CostIdentity: forecast,
+		StorageMiB:   budget.Storage,
 	})
 }
 
@@ -505,27 +494,22 @@ func retireUnallocatedFork(ctx context.Context, tx *sql.Tx, step ForkStep) error
 		terminated := current
 		terminated.State = "terminated"
 		terminated.OperationID = ""
-		if err = quota.RemoveCostReference(ctx, tx, quota.CostReference{
-			TenantID:   target.TenantID,
-			Kind:       "sandbox_slot",
-			Key:        target.ID,
-			HolderKind: "active_use",
-			HolderID:   forkSlotHolder(step.OperationID, target.ID),
-		}); err != nil {
+		if err = replaceSandbox(ctx, tx, current, terminated); err != nil {
 			return err
+		}
+		slot := quota.CostIdentity{
+			TenantID:        target.TenantID,
+			Kind:            "sandbox_slot",
+			Key:             target.ID,
+			SourceOperation: step.OperationID,
+		}
+		if count, err := machine.CountCostHolders(ctx, tx, slot); err != nil || count != 0 {
+			return fmt.Errorf("unallocated fork slot custody changed: %v", err)
 		}
 		if err = quota.RetireMatchingCost(ctx, tx, quota.Cost{
-			CostIdentity: quota.CostIdentity{
-				TenantID:        target.TenantID,
-				Kind:            "sandbox_slot",
-				Key:             target.ID,
-				SourceOperation: step.OperationID,
-			},
-			Slots: 1,
+			CostIdentity: slot,
+			Slots:        1,
 		}); err != nil {
-			return err
-		}
-		if err = replaceSandbox(ctx, tx, current, terminated); err != nil {
 			return err
 		}
 	}

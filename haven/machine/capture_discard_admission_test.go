@@ -21,7 +21,7 @@ func TestHavenCaptureDiscardAdmissionAtomicity(t *testing.T) {
 		{"INSERT", "operations", "1"},
 		{"INSERT", "operation_steps", "NEW.action='capture_discard'"},
 		{"UPDATE", "snapshots", "NEW.deleting=1"},
-		{"UPDATE", "quota_refs", "NEW.holder_kind='cleanup'"},
+		{"UPDATE OF cleanup_status", "operation_steps", "NEW.cleanup_status='transferred'"},
 		{"UPDATE", "vms", "NEW.operation_id IS NOT NULL"},
 	} {
 		for _, mode := range []string{
@@ -73,11 +73,19 @@ func TestHavenCaptureDiscardAuthorization(t *testing.T) {
 			case "not_capture":
 				request.FailedOperationID = failed.Input.Source.OperationID
 			case "extra_fee_holder":
-				if _, err := service.State.Database().Exec("INSERT INTO quota_refs(tenant_id,kind,resource_key,holder_kind,holder_id) VALUES(?,'pending_storage',?,'cleanup','foreign')", request.TenantID, failed.OperationID+":capture"); err != nil {
+				// A second admitted capture_discard step naming the same snapshot
+				// is a real second claimant of the frozen capture budget.
+				foreign := "capture-discard-foreign"
+				if _, err := service.State.Database().Exec("INSERT INTO operations(id,scope_kind,scope_id,idem_key,action,request_kind,status,created_at,finished_at) VALUES(?,?,'tenant',?,'capture_discard','resource','pending','fixture','')", foreign, request.TenantID, foreign); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := service.State.Database().Exec("INSERT INTO operation_steps(operation_id,step_key,action,input_hash,candidate_resource_id,expected_instance,status,cleanup_id,cleanup_resource_kind,cleanup_resource_id,cleanup_status,cleanup_witness_hash) VALUES(?,'capture_discard','capture_discard','fixture',?,'','pending',?, 'snapshot',?,'pending','fixture')", foreign, failed.Input.Snapshot.ID, "capture_discard:"+foreign, failed.Input.Snapshot.ID); err != nil {
 					t.Fatal(err)
 				}
 			case "snapshot_reader":
-				if _, err := service.State.Database().Exec("INSERT INTO resource_refs(resource_kind,resource_id,holder_kind,holder_id) VALUES('snapshot',?,'step','foreign')", failed.Input.Snapshot.ID); err != nil {
+				// A foreign source lease keeps the snapshot reachable, so the
+				// capture discard proof cannot reclaim its bytes.
+				if _, err := service.State.Database().Exec("INSERT INTO snapshot_source_leases(snapshot_id,operation_id,step_key) VALUES(?,?,'capture')", failed.Input.Snapshot.ID, failed.OperationID); err != nil {
 					t.Fatal(err)
 				}
 			}

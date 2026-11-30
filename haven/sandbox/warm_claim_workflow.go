@@ -50,7 +50,7 @@ func (wc *WarmClaims) runWarmClaim(step WarmClaimStep) (runErr error) {
 				Role:     "warm_release",
 			}
 			if _, err := wc.vmReclamation.AdmitReleaseForParent(wc.ctx, machine.ReleaseRequest{
-				TenantID:  step.Input.Pool.Template.TenantID,
+				TenantID:  step.Input.Pool.TenantID,
 				Key:       step.OperationID + ":warm_release",
 				SandboxID: step.Input.Pool.SandboxID,
 			}, parent); err != nil {
@@ -70,15 +70,20 @@ func (wc *WarmClaims) runWarmClaim(step WarmClaimStep) (runErr error) {
 		return fmt.Errorf("unsupported warm claim phase")
 	}
 	if _, _, loadErr := machine.LoadChildOperation(wc.ctx, wc.store.Database, step.OperationID, "fallback"); errors.Is(loadErr, sql.ErrNoRows) {
-		template := step.Input.Pool.Template
-		manifest, err := image.LoadManifest(wc.ctx, wc.store.Database, template.Config.Image)
+		spec := supply.ProvisionSpec{
+			TenantID:   step.Input.Pool.TenantID,
+			Image:      step.Input.RestoreSource.Snapshot.Manifest.Config.Image,
+			Shape:      step.Input.RestoreSource.Snapshot.Manifest.Config.Shape,
+			SnapshotID: step.Input.Pool.SnapshotID,
+		}
+		manifest, err := image.LoadManifest(wc.ctx, wc.store.Database, spec.Image)
 		if err != nil {
 			return err
 		}
 		if err = image.VerifyFiles(manifest, filepath.Join(wc.store.Directory, "images", manifest.Digest[7:])); err != nil {
 			return err
 		}
-		restoreSource, err := wc.proofs.Snapshots().LoadSnapshotSourceForRestore(wc.ctx, wc.store.Database, template.TenantID, template.SnapshotID)
+		restoreSource, err := wc.proofs.Snapshots().LoadSnapshotSourceForRestore(wc.ctx, wc.store.Database, spec.TenantID, spec.SnapshotID)
 		if err != nil {
 			return err
 		}
@@ -88,14 +93,14 @@ func (wc *WarmClaims) runWarmClaim(step WarmClaimStep) (runErr error) {
 		if err = machine.VerifyRestoreSourceFiles(restoreSource); err != nil {
 			return err
 		}
-		destination, err := LoadSandbox(wc.ctx, wc.store.Database, step.Input.Pool.SandboxID, template.TenantID)
+		destination, err := LoadSandbox(wc.ctx, wc.store.Database, step.Input.Pool.SandboxID, spec.TenantID)
 		if err != nil {
 			return err
 		}
 		request := machine.CloneRequest{
-			TenantID:   template.TenantID,
+			TenantID:   spec.TenantID,
 			Key:        step.OperationID + ":fallback",
-			SnapshotID: template.SnapshotID,
+			SnapshotID: spec.SnapshotID,
 		}
 		operationRequest := machine.NewProvisionOperationRequest(request, nil)
 		parent := &WarmClaimAdmission{
@@ -107,10 +112,10 @@ func (wc *WarmClaims) runWarmClaim(step WarmClaimStep) (runErr error) {
 		identity.ProvisionSource = "golden"
 		if _, err = wc.provisioning.Admit(wc.ctx, ProvisionAdmission{
 			Request: supply.ProvisionRequest{
-				TenantID:         template.TenantID,
+				TenantID:         spec.TenantID,
 				Key:              request.Key,
 				OperationRequest: operationRequest,
-				Template:         template,
+				Spec:             spec,
 				Image:            manifest,
 				Restore:          &restoreSource,
 			},
@@ -142,7 +147,7 @@ func (wc *WarmClaims) runWarmClaim(step WarmClaimStep) (runErr error) {
 }
 
 func RetireWarmClaimLease(ctx context.Context, tx *sql.Tx, parent WarmClaimStep) error {
-	return machine.ReleaseSnapshotSource(ctx, tx, parent.Input.Pool.Template.TenantID, machine.SourceLease{
+	return machine.ReleaseSnapshotSource(ctx, tx, machine.SourceLease{
 		SnapshotID:  parent.Input.RestoreSource.Snapshot.ID,
 		OperationID: parent.OperationID,
 		StepKey:     warmClaimStepKey,
@@ -159,7 +164,7 @@ func CompleteWarmClaimOnActivation(ctx context.Context, tx *sql.Tx, activation A
 	if err != nil {
 		return err
 	}
-	if operation.IsTerminal(parent.Status) || parent.Input.Pool.SandboxID != activation.Input.SandboxID || parent.Input.Pool.Template.TenantID != activation.Input.TenantID {
+	if operation.IsTerminal(parent.Status) || parent.Input.Pool.SandboxID != activation.Input.SandboxID || parent.Input.Pool.TenantID != activation.Input.TenantID {
 		return fmt.Errorf("warm completion current claim changed")
 	}
 	switch activation.Input.Attempt {
@@ -174,7 +179,7 @@ func CompleteWarmClaimOnActivation(ctx context.Context, tx *sql.Tx, activation A
 		if status != "selected" || !reflect.DeepEqual(reservation, parent.Input.Pool) {
 			return fmt.Errorf("warm completion pool responsibility changed")
 		}
-		if err = supply.RetireSelectedReservation(ctx, tx, parent.Input.PoolID, reservation); err != nil {
+		if err = supply.RequireWarmRetired(ctx, tx, parent.Input.PoolID); err != nil {
 			return err
 		}
 	case goldenAttempt:
@@ -308,7 +313,7 @@ func (wc *WarmClaims) RetireSupersededIn(tx *sql.Tx, release LifecycleStep) ([]o
 	if err != nil {
 		return nil, err
 	}
-	if parent.Input.Pool.SandboxID != release.Input.Sandbox.ID || parent.Input.Pool.Template.TenantID != release.Input.OwnerTenantID {
+	if parent.Input.Pool.SandboxID != release.Input.Sandbox.ID || parent.Input.Pool.TenantID != release.Input.OwnerTenantID {
 		return nil, fmt.Errorf("release superseded warm claim scope changed")
 	}
 	if parent.Status == "succeeded" {
@@ -319,7 +324,7 @@ func (wc *WarmClaims) RetireSupersededIn(tx *sql.Tx, release LifecycleStep) ([]o
 		if status != "selected" || !reflect.DeepEqual(reservation, parent.Input.Pool) || release.Input.Sandbox.VMID != reservation.VMID {
 			return nil, fmt.Errorf("release superseded pool responsibility changed")
 		}
-		if err = supply.RetireSelectedReservation(wc.ctx, tx, parent.Input.PoolID, reservation); err != nil {
+		if err = supply.RequireWarmRetired(wc.ctx, tx, parent.Input.PoolID); err != nil {
 			return nil, err
 		}
 	} else if !errors.Is(err, sql.ErrNoRows) {
@@ -415,7 +420,7 @@ func (wc *WarmClaims) seedFallbackActivation(step WarmClaimStep, source machine.
 	input := ActivationInput{
 		Attempt:           goldenAttempt,
 		RequestTenantID:   step.Input.RequestTenantID,
-		TenantID:          step.Input.Pool.Template.TenantID,
+		TenantID:          step.Input.Pool.TenantID,
 		SandboxID:         step.Input.Pool.SandboxID,
 		ResourceOperation: source.OperationID,
 		ResourceHash:      source.Hash,

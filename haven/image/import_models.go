@@ -13,7 +13,6 @@ import (
 	"github.com/woxQAQ/haven/loom/host"
 	"github.com/woxQAQ/haven/loom/imageimport"
 	"github.com/woxQAQ/haven/operation"
-	"github.com/woxQAQ/haven/quota"
 	"github.com/woxQAQ/haven/store"
 )
 
@@ -103,11 +102,8 @@ func transitionImport(ctx context.Context, tx *sql.Tx, step imageImportStep, pre
 	if current.State.Proof != nil && !reflect.DeepEqual(current.State.Proof, next.Proof) {
 		return fmt.Errorf("image output proof changed")
 	}
-	if p := next.Proof; p != nil && current.State.Proof == nil {
-		if err = retainManifest(ctx, dbgen.New(tx), operation.Digest(operation.Encode(p.Manifest)), p.Manifest); err != nil {
-			return err
-		}
-	}
+	// The output proof is a write-once witness inside the frozen progress;
+	// the manifest bytes land in the images row at the publication handover.
 	return store.RequireOne(dbgen.New(tx).TransitionImport(ctx, dbgen.TransitionImportParams{
 		OperationID:    step.OperationID,
 		InputHash:      step.Hash,
@@ -160,10 +156,7 @@ func (i *Images) saveImageImport(step *imageImportStep, phase string) error {
 			if !reflect.DeepEqual(record.Witness, *cache) {
 				return fmt.Errorf("%w: image cache immutable ownership changed", errs.ErrManualRecovery)
 			}
-			owned, err := quota.CountMatchingReservation(i.ctx, tx, quota.Reservation{
-				Owner: "cache:" + cache.Cache.Builder + ":" + cache.Cache.DiffID,
-				Bytes: cache.PhysicalBytes,
-			})
+			owned, err := CountCacheHostCharge(i.ctx, tx, key, cache.PhysicalBytes)
 			if err != nil {
 				return err
 			}
@@ -174,14 +167,16 @@ func (i *Images) saveImageImport(step *imageImportStep, phase string) error {
 			if cache.PhysicalBytes <= 0 {
 				return fmt.Errorf("%w: image cache lacks physical charge", errs.ErrIncompatible)
 			}
-			owner := "cache:" + cache.Cache.Builder + ":" + cache.Cache.DiffID
-			if err = quota.DeductReservationBytes(i.ctx, tx, "import:"+step.OperationID, cache.PhysicalBytes); err != nil {
-				return err
-			}
-			if err = quota.Reserve(i.ctx, tx, quota.Reservation{
-				Owner: owner,
-				Bytes: cache.PhysicalBytes,
-			}); err != nil {
+			// The landed layer moves its bytes from the import's unlanded bound
+			// to its own cache row in the same transaction.
+			if err = store.RequireOne(catalog.DeductImportHostBytes(i.ctx, dbgen.DeductImportHostBytesParams{
+				Amount: cache.PhysicalBytes,
+				Digest: step.Input.Options.Digest,
+				OperationID: sql.NullString{
+					String: step.OperationID,
+					Valid:  true,
+				},
+			})); err != nil {
 				return err
 			}
 			if err = store.RequireOne(catalog.InsertCache(i.ctx, dbgen.InsertCacheParams{
@@ -190,6 +185,7 @@ func (i *Images) saveImageImport(step *imageImportStep, phase string) error {
 				SourceOperationID: step.OperationID,
 				WitnessHash:       operation.Digest(operation.Encode(cache)),
 				Witness:           operation.Encode(cache),
+				HostBytes:         cache.PhysicalBytes,
 			})); err != nil {
 				return err
 			}
@@ -204,12 +200,27 @@ func (i *Images) saveImageImport(step *imageImportStep, phase string) error {
 	return nil
 }
 
-func importRemainingCharge(ctx context.Context, q *sql.Tx, source imageImportStep) (int64, error) {
+// verifyImportCharges proves every landed layer still carries its own physical
+// charge and that the import row still owns exactly the frozen reservation minus
+// the layers this import landed. A tampered remainder is refused rather than
+// handed over, so the derived host budget cannot silently shrink.
+func verifyImportCharges(ctx context.Context, q *sql.Tx, source imageImportStep) error {
+	catalog := dbgen.New(q)
+	landed, err := catalog.SumImportCacheBytes(ctx, source.OperationID)
+	if err != nil {
+		return err
+	}
+	charge, err := catalog.GetImportHostCharge(ctx, source.Input.Options.Digest)
+	if err != nil {
+		return err
+	}
+	if source.Input.Reservation < landed || charge != source.Input.Reservation-landed {
+		return fmt.Errorf("%w: import host charge differs from its landed layers", errs.ErrManualRecovery)
+	}
 	funded, err := fundedCaches(ctx, q, source.OperationID)
 	if err != nil {
-		return 0, err
+		return err
 	}
-	remaining := source.Input.Reservation
 	for _, record := range funded {
 		found := false
 		for _, layer := range source.State.Layers {
@@ -218,10 +229,9 @@ func importRemainingCharge(ctx context.Context, q *sql.Tx, source imageImportSte
 				break
 			}
 		}
-		if !found || record.Witness.PhysicalBytes <= 0 || record.Witness.PhysicalBytes > remaining {
-			return 0, fmt.Errorf("import cache funding lacks original returned witness")
+		if !found || record.Witness.PhysicalBytes <= 0 {
+			return fmt.Errorf("import cache funding lacks original returned witness")
 		}
-		remaining -= record.Witness.PhysicalBytes
 	}
 	for _, layer := range source.State.Layers {
 		if layer.Cache == nil {
@@ -229,21 +239,21 @@ func importRemainingCharge(ctx context.Context, q *sql.Tx, source imageImportSte
 		}
 		record, err := loadImageCacheInTx(ctx, q, layer.Cache.Cache.Builder, layer.Cache.Cache.DiffID)
 		if err != nil {
-			return 0, err
+			return err
 		}
 		if !reflect.DeepEqual(record.Witness, *layer.Cache) {
-			return 0, fmt.Errorf("import cache historical ownership changed")
+			return fmt.Errorf("import cache historical ownership changed")
 		}
-		count, err := quota.CountMatchingReservation(ctx, q, quota.Reservation{
-			Owner: "cache:" + record.Witness.Cache.Builder + ":" + record.Witness.Cache.DiffID,
-			Bytes: record.Witness.PhysicalBytes,
-		})
+		count, err := CountCacheHostCharge(ctx, q, CacheKey{
+			Builder: record.Witness.Cache.Builder,
+			DiffID:  record.Witness.Cache.DiffID,
+		}, record.Witness.PhysicalBytes)
 		if err != nil {
-			return 0, err
+			return err
 		}
 		if count != 1 {
-			return 0, fmt.Errorf("cache independent physical charge missing")
+			return fmt.Errorf("cache independent physical charge missing")
 		}
 	}
-	return remaining, nil
+	return nil
 }

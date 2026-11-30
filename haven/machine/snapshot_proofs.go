@@ -60,9 +60,9 @@ func (proofs SnapshotProofs) LoadSnapshotSourceForRestoreInTx(ctx context.Contex
 		return source, fmt.Errorf("%w: snapshot owner source is %q, restore requires a capture", errs.ErrIncompatible, catalog.SourceKind)
 	case catalog.Deleting != 0:
 		return source, fmt.Errorf("%w: snapshot is being deleted", errs.ErrConflict)
-	case catalog.Published != 1:
-		return source, fmt.Errorf("%w: snapshot has not been published", errs.ErrConflict)
 	}
+	// Restore material access is tenant-gated here; the public reference gate
+	// (claim, fork by checkpoint, warm supply) checks the published entry.
 	capture, err := LoadCaptureInTx(ctx, tx, catalog.CaptureOperationID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return source, fmt.Errorf("%w: published snapshot lacks its capture step", errs.ErrManualRecovery)
@@ -141,14 +141,43 @@ func (proofs SnapshotProofs) ValidateRestoreSource(source SnapshotSource, tenant
 	return nil
 }
 
-// LoadForDelete verifies the tenant's published snapshot before deletion.
-func (proofs SnapshotProofs) LoadForDelete(ctx context.Context, db store.TransactionalDB, tenant, id string) (SnapshotSource, error) {
+// LoadPublishedForDelete verifies the tenant's still-published snapshot before
+// a checkpoint delete retires the public entry. Physical deletion of an
+// already unpublished snapshot verifies LoadCapturePublication instead.
+func (proofs SnapshotProofs) LoadPublishedForDelete(ctx context.Context, db store.TransactionalDB, tenant, id string) (SnapshotSource, error) {
 	return store.WithReadTx(ctx, db, func(tx *sql.Tx) (SnapshotSource, error) {
-		return proofs.LoadForDeleteInTx(ctx, tx, tenant, id)
+		return proofs.LoadPublishedForDeleteInTx(ctx, tx, tenant, id)
 	})
 }
 
-func (proofs SnapshotProofs) LoadForDeleteInTx(ctx context.Context, query *sql.Tx, tenant, id string) (SnapshotSource, error) {
+// LoadCapturePublicationInTx verifies a captured snapshot's durable proof
+// without requiring the public entry; builds publish their own flag after.
+func (proofs SnapshotProofs) LoadCapturePublicationInTx(ctx context.Context, query *sql.Tx, tenant, id string) (SnapshotSource, error) {
+	var source SnapshotSource
+	ownedSnapshot, err := dbgen.New(query).GetTenantSnapshotWithOwner(ctx, dbgen.GetTenantSnapshotWithOwnerParams{
+		ID:       id,
+		TenantID: tenant,
+	})
+	if err != nil {
+		return source, err
+	}
+	if source.Snapshot, err = snapshotRecord(ctx, query, ownedSnapshot); err != nil {
+		return source, err
+	}
+	capture, err := LoadCaptureInTx(ctx, query, ownedSnapshot.CaptureOperationID)
+	if err != nil {
+		return source, err
+	}
+	if ownedSnapshot.Deleting != 0 || ownedSnapshot.SourceKind != "capture" || capture.State.Boundary == nil || source.Snapshot.ID != id {
+		return source, fmt.Errorf("snapshot publication proof requires a settled capture")
+	}
+	source.CaptureOperation = ownedSnapshot.CaptureOperationID
+	source.CaptureHash = capture.Hash
+	source.SnapshotDirIdentity = capture.State.Boundary.SnapshotDirIdentity
+	return source, proofs.ValidateSnapshotPublication(source, tenant, capture)
+}
+
+func (proofs SnapshotProofs) LoadPublishedForDeleteInTx(ctx context.Context, query *sql.Tx, tenant, id string) (SnapshotSource, error) {
 	var source SnapshotSource
 	ownedSnapshot, err := dbgen.New(query).GetTenantSnapshotWithOwner(ctx, dbgen.GetTenantSnapshotWithOwnerParams{
 		ID:       id,
@@ -165,10 +194,18 @@ func (proofs SnapshotProofs) LoadForDeleteInTx(ctx context.Context, query *sql.T
 		return source, err
 	}
 	if ownedSnapshot.Published != 1 || ownedSnapshot.Deleting != 0 || ownedSnapshot.SourceKind != "capture" || capture.State.Boundary == nil || source.Snapshot.ID != id {
-		return source, fmt.Errorf("snapshot delete requires unmarked published capture")
+		return source, fmt.Errorf("checkpoint delete requires an unmarked published capture")
 	}
 	source.CaptureOperation = ownedSnapshot.CaptureOperationID
 	source.CaptureHash = capture.Hash
 	source.SnapshotDirIdentity = capture.State.Boundary.SnapshotDirIdentity
 	return source, proofs.ValidateSnapshotPublication(source, tenant, capture)
+}
+
+// LoadCapturePublication is the transaction-free variant of the settled
+// capture publication proof used by collection scans.
+func (proofs SnapshotProofs) LoadCapturePublication(ctx context.Context, db store.TransactionalDB, tenant, id string) (SnapshotSource, error) {
+	return store.WithReadTx(ctx, db, func(tx *sql.Tx) (SnapshotSource, error) {
+		return proofs.LoadCapturePublicationInTx(ctx, tx, tenant, id)
+	})
 }

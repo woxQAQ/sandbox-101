@@ -66,7 +66,7 @@ func (p *Plane) admit(ctx context.Context, principal authorization.Principal, id
 		return view, fmt.Errorf("%w: host credentials must be supplied again after restart", errs.ErrConflict)
 	}
 	if settings.ActiveEpoch != p.epoch {
-		if len(settings.Secrets) > 0 {
+		if len(settings.Secrets) > 0 && settings.CredentialsVersion == "" {
 			return view, fmt.Errorf("%w: host credentials require explicit configuration after restart", errs.ErrConflict)
 		}
 		if _, err = p.waitRestartBinding(ctx, view, settings); err != nil {
@@ -170,7 +170,7 @@ func (p *Plane) finalAdmission(ctx context.Context, principal authorization.Prin
 	if activation.Status != "succeeded" || activation.Phase != "complete" || activation.Input.ResourceOperation != source.OperationID || activation.Input.ResourceHash != source.Hash || activation.Input.ExpectedInstance != view.Instance || !reflect.DeepEqual(activation.Input.Settings.Env, settings.Env) || !reflect.DeepEqual(activation.Input.Settings.Policy, settings.Policy) || !reflect.DeepEqual(activation.Input.Settings.Secrets, settings.Secrets) {
 		return view, sandbox.Settings{}, fmt.Errorf("%w: data configuration differs from original activation witness", errs.ErrManualRecovery)
 	}
-	expectedBinding := p.sign("binding-v1", settings.Generation, guest.Socket(source.Input.Resource))
+	expectedBinding := sandbox.BindingFingerprint(settings.Generation, guest.Socket(source.Input.Resource))
 	if settings.Policy.Mode != "none" && bound != expectedBinding {
 		return view, sandbox.Settings{}, fmt.Errorf("%w: sandbox proxy binding is not ready", errs.ErrConflict)
 	}

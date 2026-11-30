@@ -24,24 +24,28 @@ func TestHavenSettingsSingleActiveDocument(t *testing.T) {
 	sandboxID := claim.Result.SandboxID
 	ctx := t.Context()
 	var generation string
-	if err := service.State.Database().QueryRowContext(ctx, "SELECT generation FROM sandbox_settings WHERE deleted_at IS NULL AND sandbox_id=?", sandboxID).Scan(&generation); err != nil {
+	if err := service.State.Database().QueryRowContext(ctx, "SELECT settings_generation FROM sandboxes WHERE settings IS NOT NULL AND id=?", sandboxID).Scan(&generation); err != nil {
 		t.Fatal(err)
 	}
 	settings, err := sandbox.LoadSettings(ctx, service.State.Database(), sandboxID)
 	if err != nil || settings.Generation != generation {
 		t.Fatal("claim settings unreadable", err)
 	}
-	if _, err = service.State.Database().ExecContext(ctx, "INSERT INTO sandbox_settings(sandbox_id,generation,settings) VALUES(?,?,?)", sandboxID, generation, operation.Encode(settings)); err == nil {
+	// The column pair admits exactly one active document; the guarded write
+	// must refuse a second one.
+	if err := testutil.RequireWrite(service.State.Database().ExecContext(ctx, "UPDATE sandboxes SET settings=?,settings_generation=? WHERE id=? AND settings IS NULL", operation.Encode(settings), generation, sandboxID)); err == nil {
 		t.Fatal("second active settings row accepted")
 	}
-	if err = testutil.RequireWrite(service.State.Database().ExecContext(ctx, "UPDATE sandbox_settings SET deleted_at=CURRENT_TIMESTAMP WHERE deleted_at IS NULL AND sandbox_id=?", sandboxID)); err != nil {
+	if err = testutil.RequireWrite(service.State.Database().ExecContext(ctx, "UPDATE sandboxes SET settings=NULL,settings_generation=NULL WHERE settings IS NOT NULL AND id=?", sandboxID)); err != nil {
 		t.Fatal(err)
 	}
-	if err = testutil.RequireWrite(service.State.Database().ExecContext(ctx, "INSERT INTO sandbox_settings(sandbox_id,generation,settings) VALUES(?,?,?)", sandboxID, generation, operation.Encode(settings))); err != nil {
+	if err = testutil.RequireWrite(service.State.Database().ExecContext(ctx, "UPDATE sandboxes SET settings=?,settings_generation=? WHERE id=? AND settings IS NULL", operation.Encode(settings), generation, sandboxID)); err != nil {
 		t.Fatal("retired settings blocked a successor", err)
 	}
-	var active, history int
-	if err = service.State.Database().QueryRowContext(ctx, "SELECT (SELECT COUNT(*) FROM sandbox_settings WHERE deleted_at IS NULL AND sandbox_id=?),(SELECT COUNT(*) FROM sandbox_settings WHERE deleted_at IS NOT NULL AND sandbox_id=?)", sandboxID, sandboxID).Scan(&active, &history); err != nil || active != 1 || history != 1 {
-		t.Fatal("settings history not retained", active, history, err)
+	// Column storage keeps one active document; the replaced generation stays
+	// readable from its frozen activation step history.
+	active := 0
+	if err = service.State.Database().QueryRowContext(ctx, "SELECT COUNT(*) FROM sandboxes WHERE settings IS NOT NULL AND id=?", sandboxID).Scan(&active); err != nil || active != 1 {
+		t.Fatal("active settings missing after retirement round-trip", active, err)
 	}
 }

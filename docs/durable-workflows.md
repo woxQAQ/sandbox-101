@@ -51,7 +51,7 @@ pending 的 cleanup 是该资源的准入闸门：任何要在同一资源上推
 | sentinel | 语义 | 工作流义务 |
 |---|---|---|
 | `ErrInterrupted` | 活跃依赖占用（如 pending cleanup） | 保留意图原样返回，不标失败 |
-| 普通错误 | 本次推进失败 | deferred 失败处理标 failed，**保留**资源责任并登记 cleanup intent |
+| 普通错误 | 本次推进失败 | deferred 失败处理标 failed，**保留**资源责任并在所属 step 登记 cleanup 状态 |
 | `ErrUnknown` | 效果结果未知 | 保持 pending，等重试核验 |
 | `ErrConflict` | 被取代或与当前状态冲突 | 放弃推进，由取代者负责 |
 | `ErrManualRecovery` | 缺证明、旧 schema、身份不符 | 明确拒绝，人工恢复 |

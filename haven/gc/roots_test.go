@@ -24,11 +24,13 @@ func TestHavenGCUnknownNormalizedRootBlocksCollection(t *testing.T) {
 		TenantID: "tenant",
 	}, "refill", operation.Intent{
 		Action:     "refill",
-		TemplateID: "golden",
+		SnapshotID: testapp.WarmSnapshot(t, service),
 	}); err == nil || acceptedRecord.Status != "failed" {
 		t.Fatal(acceptedRecord, err)
 	}
-	if _, err := service.State.Database().Exec("INSERT INTO resource_refs(resource_kind,resource_id,holder_kind,holder_id) VALUES('unknown-resource','private-object','unknown-holder','private-holder')"); err != nil {
+	// A source lease whose purpose no step kind declares is an unknown holder:
+	// the snapshot is reachable from a business row the fence cannot classify.
+	if _, err := service.State.Database().Exec("INSERT INTO snapshot_source_leases(snapshot_id,operation_id,step_key) SELECT (SELECT id FROM snapshots WHERE deleted_at IS NULL LIMIT 1),operation_id,'supply' FROM operation_steps WHERE step_key='supply' AND action='refill' LIMIT 1"); err != nil {
 		t.Fatal(err)
 	}
 	var before, after int
@@ -48,7 +50,7 @@ func TestHavenGCUnknownNormalizedRootBlocksCollection(t *testing.T) {
 		t.Fatal("blocked graph admitted destructive work", before, after, err)
 	}
 	var pending int
-	if err = service.State.Database().QueryRow("SELECT COUNT(*) FROM pool_slots WHERE deleted_at IS NULL AND status='cleanup'").Scan(&pending); err != nil || pending != 1 {
+	if err = service.State.Database().QueryRow("SELECT COUNT(*) FROM operation_steps WHERE cleanup_resource_kind='supply'").Scan(&pending); err != nil || pending != 1 {
 		t.Fatal("blocked graph lost supply responsibility", pending, err)
 	}
 }

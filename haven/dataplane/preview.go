@@ -12,6 +12,7 @@ import (
 	"github.com/woxQAQ/haven/authorization"
 	"github.com/woxQAQ/haven/internal/errs"
 	operation "github.com/woxQAQ/haven/operation"
+	sandboxpkg "github.com/woxQAQ/haven/sandbox"
 )
 
 type previewCapability struct {
@@ -66,12 +67,12 @@ func (p *Plane) PreviewURL(ctx context.Context, principal authorization.Principa
 		Expires: expires.Unix(),
 	}
 	body := base64.RawURLEncoding.EncodeToString(operation.Encode(value))
-	return "/preview/" + body + "." + p.sign("preview-v1", body) + "/", nil
+	return "/preview/" + body + "." + p.previewMAC("preview-v1", body) + "/", nil
 }
 
 func (p *Plane) AdmitPreview(ctx context.Context, body, signature string) (PreviewTarget, error) {
 	denied := fmt.Errorf("%w: not found", errs.ErrNotFound)
-	if !hmac.Equal([]byte(signature), []byte(p.sign("preview-v1", body))) {
+	if !hmac.Equal([]byte(signature), []byte(p.previewMAC("preview-v1", body))) {
 		return PreviewTarget{}, denied
 	}
 	payload, err := base64.RawURLEncoding.DecodeString(body)
@@ -96,7 +97,7 @@ func (p *Plane) AdmitPreview(ctx context.Context, body, signature string) (Previ
 		return PreviewTarget{}, denied
 	}
 	return PreviewTarget{
-		PoolHost: p.sign("preview-pool-v1", view.TenantID, view.ID, view.Epoch, stream.identity.Instance, stream.identity.Generation),
+		PoolHost: sandboxpkg.PreviewPoolKey(view.TenantID, view.ID, view.Epoch, stream.identity.Instance, stream.identity.Generation),
 		Port:     value.Port,
 		Forward: func(ctx context.Context) (net.Conn, error) {
 			return p.open(ctx, stream, value.Port)

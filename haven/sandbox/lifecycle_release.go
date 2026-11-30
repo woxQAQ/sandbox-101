@@ -53,7 +53,7 @@ func pausedReceipt(ctx context.Context, q *sql.Tx, current ownership.Sandbox, so
 }
 
 func (l *Lifecycle) admitPausedRelease(ctx context.Context, admission *LifecycleAdmission) (operation.State, error) {
-	parent, input, mac, upper := admission.Parent, admission.Input, admission.MAC, admission.Upper
+	parent, input, upper := admission.Parent, admission.Input, admission.Upper
 	var empty operation.State
 	l.storeWriteMu.Lock()
 	defer l.storeWriteMu.Unlock()
@@ -98,7 +98,7 @@ func (l *Lifecycle) admitPausedRelease(ctx context.Context, admission *Lifecycle
 		return empty, err
 	}
 	input.PauseOperation = proof
-	snapshot, err := l.proofs.Snapshots().LoadForDeleteInTx(ctx, tx, input.OwnerTenantID, current.SnapshotID)
+	snapshot, err := l.proofs.Snapshots().LoadCapturePublicationInTx(ctx, tx, input.OwnerTenantID, current.SnapshotID)
 	if err != nil {
 		return empty, err
 	}
@@ -111,22 +111,24 @@ func (l *Lifecycle) admitPausedRelease(ctx context.Context, admission *Lifecycle
 	next := current
 	next.State = "terminated"
 	next.OperationID = ""
+	// The release tombstone retires the sleep binding: the snapshot's remaining
+	// holder is its own publication, and the sleep cleanup registered below owns
+	// its physical retirement.
+	next.SnapshotID = ""
 	parent.Result.SnapshotID = current.SnapshotID
 	frozen := operation.CommandRequest(input.Command)
 	payload := operation.Encode(input)
 	operations := operation.NewInTx(tx)
 	if err = operations.RecordAdmission(ctx, operation.Admission{
-		ID:        parent.ID,
-		ScopeKind: "tenant",
-		ScopeID:   input.RequestTenantID,
-		Key:       parent.Key,
-		Request:   frozen,
-		Status:    "succeeded",
-		Result:    parent.Result,
+		ID:         parent.ID,
+		ScopeKind:  "tenant",
+		ScopeID:    input.RequestTenantID,
+		Key:        parent.Key,
+		CallerRole: admission.CallerRole,
+		Request:    frozen,
+		Status:     "succeeded",
+		Result:     parent.Result,
 	}); err != nil {
-		return empty, err
-	}
-	if err = operations.RecordCommandMAC(ctx, parent.ID, mac); err != nil {
 		return empty, err
 	}
 	if err = operation.InsertPhaseStep(ctx, tx, operation.PhaseIntent{
@@ -142,44 +144,24 @@ func (l *Lifecycle) admitPausedRelease(ctx context.Context, admission *Lifecycle
 	}); err != nil {
 		return empty, err
 	}
-	if err = quota.RemoveResourceReference(ctx, tx, quota.ResourceReference{
-		Kind:       "snapshot",
-		ID:         current.SnapshotID,
-		HolderKind: "sleep",
-		HolderID:   current.ID,
-	}); err != nil {
+	if err = replaceSandbox(ctx, tx, current, next); err != nil {
 		return empty, err
 	}
-	if err = quota.RemoveCostReference(ctx, tx, quota.CostReference{
-		TenantID:   input.OwnerTenantID,
-		Kind:       "snapshot",
-		Key:        current.SnapshotID,
-		HolderKind: "active_use",
-		HolderID:   "sleep:" + current.ID,
-	}); err != nil {
-		return empty, err
+	slot := quota.CostIdentity{
+		TenantID:        input.OwnerTenantID,
+		Kind:            "sandbox_slot",
+		Key:             current.ID,
+		SourceOperation: source.Input.SlotOperation,
 	}
-	if err = quota.RemoveCostReference(ctx, tx, quota.CostReference{
-		TenantID:   input.OwnerTenantID,
-		Kind:       "sandbox_slot",
-		Key:        current.ID,
-		HolderKind: "active_use",
-		HolderID:   "sleep:" + current.ID,
-	}); err != nil {
-		return empty, err
+	// Retiring the paused row's slot follows the tombstone above: no sandbox row
+	// and no release step answers for the charge any more.
+	if count, err := machine.CountCostHolders(ctx, tx, slot); err != nil || count != 0 {
+		return empty, fmt.Errorf("paused release slot custody changed: %v", err)
 	}
 	if err = quota.RetireMatchingCost(ctx, tx, quota.Cost{
-		CostIdentity: quota.CostIdentity{
-			TenantID:        input.OwnerTenantID,
-			Kind:            "sandbox_slot",
-			Key:             current.ID,
-			SourceOperation: source.Input.SlotOperation,
-		},
-		Slots: 1,
+		CostIdentity: slot,
+		Slots:        1,
 	}); err != nil {
-		return empty, err
-	}
-	if err = replaceSandbox(ctx, tx, current, next); err != nil {
 		return empty, err
 	}
 	if err = replaceSettings(ctx, tx, current.ID, settings, desired); err != nil {
@@ -196,10 +178,7 @@ func (l *Lifecycle) admitPausedRelease(ctx context.Context, admission *Lifecycle
 		return empty, err
 	}
 	if input.PriorFence != "" {
-		if err = store.RequireOne(dbgen.New(tx).DeleteFence(ctx, dbgen.DeleteFenceParams{
-			SandboxID:   current.ID,
-			OperationID: input.PriorFence,
-		})); err != nil {
+		if err = deleteFence(ctx, tx, current.ID, input.PriorFence); err != nil {
 			return empty, err
 		}
 	}
@@ -257,26 +236,22 @@ func (l *Lifecycle) retireSupersededLifecycle(tx *sql.Tx, step LifecycleStep) ([
 	}
 	operations := operation.NewInTx(tx)
 	if sleepSnapshot != "" {
-		source, err := l.proofs.Snapshots().LoadForDeleteInTx(l.ctx, tx, step.Input.OwnerTenantID, sleepSnapshot)
+		source, err := l.proofs.Snapshots().LoadCapturePublicationInTx(l.ctx, tx, step.Input.OwnerTenantID, sleepSnapshot)
 		if err != nil {
 			return nil, err
 		}
-		if err = quota.RemoveResourceReference(l.ctx, tx, quota.ResourceReference{
-			Kind:       "snapshot",
-			ID:         sleepSnapshot,
-			HolderKind: "sleep",
-			HolderID:   step.Input.Sandbox.ID,
-		}); err != nil {
+		// The superseding release retires the sleep binding first; the cleanup
+		// registered below then owns the snapshot's physical retirement.
+		sleeping, err := LoadSandbox(l.ctx, tx, step.Input.Sandbox.ID, step.Input.OwnerTenantID)
+		if err != nil {
 			return nil, err
 		}
-		if err = quota.RemoveCostReference(l.ctx, tx, quota.CostReference{
-			TenantID:   step.Input.OwnerTenantID,
-			Kind:       "snapshot",
-			Key:        sleepSnapshot,
-			HolderKind: "active_use",
-			HolderID:   "sleep:" + step.Input.Sandbox.ID,
-		}); err != nil {
-			return nil, err
+		if sleeping.SnapshotID != "" {
+			unslept := sleeping
+			unslept.SnapshotID = ""
+			if err = replaceSandbox(l.ctx, tx, sleeping, unslept); err != nil {
+				return nil, err
+			}
 		}
 		if err = store.RequireOne(dbgen.New(tx).InsertCleanupIntent(l.ctx, dbgen.InsertCleanupIntentParams{
 			ID:           "sleep:" + step.OperationID,
@@ -386,7 +361,7 @@ func (admission *WarmClaimAdmission) ReleaseDestination(_ context.Context, _ *sq
 		OperationID: admission.ParentID,
 		Kind:        "claim",
 		ID:          record.ID,
-		SnapshotID:  admission.Input.Pool.Template.SnapshotID,
+		SnapshotID:  admission.Input.Pool.SnapshotID,
 	}, true, nil
 }
 
@@ -470,20 +445,19 @@ func ValidateReleaseSlotDestination(ctx context.Context, tx *sql.Tx, resource ma
 	if childOp.ID != resource.OperationID {
 		return fmt.Errorf("release slot handoff child changed")
 	}
-	if count, err := quota.CountResourceReference(ctx, tx, quota.ResourceReference{
-		Kind:       "snapshot",
-		ID:         destination.SnapshotID,
-		HolderKind: "sleep",
-		HolderID:   destination.ID,
+	if count, err := dbgen.New(tx).CountSleepHolder(ctx, dbgen.CountSleepHolderParams{
+		SandboxID:  destination.ID,
+		SnapshotID: destination.SnapshotID,
 	}); err != nil || count != 1 {
 		return fmt.Errorf("pause sleep holder missing: %v", err)
 	}
-	if count, err := quota.CountCostReference(ctx, tx, quota.CostReference{
-		TenantID:   resource.Input.TenantID,
-		Kind:       "snapshot",
-		Key:        destination.SnapshotID,
-		HolderKind: "active_use",
-		HolderID:   "sleep:" + destination.ID,
+	if count, err := machine.CountCostHolder(ctx, tx, quota.CostIdentity{
+		TenantID: resource.Input.TenantID,
+		Kind:     "snapshot",
+		Key:      destination.SnapshotID,
+	}, machine.CostHolder{
+		Kind: "active_use",
+		ID:   "sleep:" + destination.ID,
 	}); err != nil || count != 1 {
 		return fmt.Errorf("pause sleep fee holder missing: %v", err)
 	}

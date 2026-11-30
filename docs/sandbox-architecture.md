@@ -8,33 +8,33 @@ Haven 将 VM/快照资源编排为租户独占、可认领、休眠、分支和�
 
 | 对象 | 不可替代的身份或职责 |
 |---|---|
-| Template | 首次接纳即永久绑定 tenant 的名字，发布完整 shape、镜像及可选 golden snapshot |
-| Warm allocation | 模板 clone 的未交付实例；ready/pending/unknown cleanup 都占 target |
+| Golden snapshot | build 产出的已发布 snapshot；shape 与 image 来自 capture manifest，租户按 snapshot id 引用 |
+| Warm allocation | 已发布 snapshot 的 clone 未交付实例；节点配置按 (tenant, snapshot) 指定 desired count |
 | Sandbox | 稳定 tenant/creation epoch/birth identity，绑定当前 VM generation 或 sleep snapshot、lease、settings |
-| Checkpoint | 有永久授权来源的业务 binding，引用 canonical resource snapshot |
+| Checkpoint | 已发布 snapshot 的公开入口；身份就是 snapshot id，取消发布即停止接纳 |
 | Haven | 唯一持久权威，统一 operations/steps、归属、费用/引用、恢复与交付 |
 | Loom | 显式资源效果与实际 inspection，不接纳业务或保存控制状态 |
 | Guest agent | 分离的 System/Admin/Workload 门户 |
 
 资源 running/System ready 与业务交付是两个边界。只有 Admin 激活、Workload 探测、有效租约、凭据与出网接纳完成，才能发布 sandbox running。guest 回复本身不证明可信。
 
-## 模板、供给与持久责任
+## 供给与持久责任
 
-模板占位、发布 operation、固定版本与 catalog 必须一致。首次失败保留永久 owner，滚动 build 继续服务旧发布。root 更新明确选择该 owner，不转移授权，不从残存 catalog 或 labels 补造来源。
+冷启动、build 与领取都以 image digest、shape 和已发布 snapshot 为来源，没有模板注册表。build 失败保留原 build step 与资源责任，不替换任何既有发布。部署配置按 `(tenant, snapshot)` 指定预热目标；租户不能通过 API 改写节点池目标。
 
-build 同事务固定镜像/shape、build slot、D 磁盘及 D+M capture 上界；准备临时 VM 后以固定 keyed exec intent 运行 warmup，未知 exec 不盲目重放。Admin prepare_template 排空 Workload/session、清理 guest 身份/env/ledger；golden 完整发布且临时 VM 实际退休后，原子交接模板 holder 与旧 SID cleanup。build 网络保持关闭，依赖须预置。
+build 同事务固定镜像/shape、build slot、D 磁盘及 D+M capture 上界；准备临时 VM 后以固定 keyed exec intent 运行 warmup，未知 exec 不盲目重放。Admin prepare_template 排空 Workload/session、清理 guest 身份/env/ledger；capture 完成后把 snapshot 标为租户可引用，并在临时 VM 实际退休后提交终态。build 网络保持关闭，依赖须预置。
 
-prepare_template/fork 的重置不通用清理已有应用进程的内存、身份缓存、RNG 或外部注册。模板作者负责选择可安全派生的捕获点。
+prepare_template/fork 的重置不通用清理已有应用进程的内存、身份缓存、RNG 或外部注册。镜像作者负责选择可安全派生的捕获点。
 
 | 供给 | 接纳与交接 |
 |---|---|
 | Cold | 固定已发布镜像、候选、slot/磁盘费用，执行资源步骤后激活 |
 | Golden | 先持 source lease 与新盘责任，clone 完整持久后交接 backing，再激活 |
-| Warm | 同库选中 ready row，分配真实 sandbox slot，并原子交接既有磁盘 holder 后激活 |
+| Warm | 从进程内 ready 队列取候选，同库核验 refill、实例与 warm 归属，分配真实 sandbox slot，并原子交接既有磁盘 holder 后激活 |
 
-warm birth 是零 sandbox slot 的资源历史；claim 的 SlotAssignment 与 sandbox birth 独立记录。池内实例不接触租户凭据、NIC off。坏 warm 先固定 cleanup，精确退休后才转 fallback；unknown 保留原费用和池位。ordinary 首次 target=0，后续保持发布 target；root 显式 owner 才能修改。refill 使用 owner 的有限普通预算，缺 owner 不建账，失败走持久 backoff。
+warm birth 是零 sandbox slot 的资源历史；claim 的 SlotAssignment 与 sandbox birth 独立记录。未领取成员只在进程内队列，持久身份由 refill step、clone generation 与 warm 引用表达；重启时已知未领取成员走可信清理后重新补池。池内实例不接触租户凭据、NIC off。坏 warm 先固定 cleanup，精确退休后才转 fallback；unknown 保留原费用和 warm 引用。ordinary 首次 target=0，后续保持发布 target；root 显式 owner 才能修改。refill 使用 owner 的有限普通预算，缺 owner 不建账，失败走持久 backoff。
 
-`quota_resources` 为总量来源，`quota_refs` 为真实 holder/依赖/cleanup。访问终止、字段清空、catalog/path 消失都不证明退款。D 为可写盘 MiB，M 为捕获 RAM；snapshot 同 tenant/SID 去重 D+M，clone backing 存在时保留。root 请求计可信 owner，maintenance 不绕普通 owner 预算。完整 [责任矩阵](sandbox-api.md#durable-quota-responsibility) 单独维护。
+`quota_resources` 为唯一总量来源；holder/依赖/cleanup 不另存表，由 sandbox 状态、generation backing、source lease、publication、`operation_steps` 的冻结输入与 cleanup 列推导，集合不完整时继续收费。访问终止、字段清空、catalog/path 消失都不证明退款。D 为可写盘 MiB，M 为捕获 RAM；snapshot 同 tenant/SID 去重 D+M，clone backing 存在时保留。root 请求计可信 owner，maintenance 不绕普通 owner 预算。完整 [责任矩阵](sandbox-api.md#durable-quota-responsibility) 单独维护。
 
 ## 生命周期与分支
 

@@ -5,8 +5,10 @@ package reconcile
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"slices"
 
+	"github.com/woxQAQ/haven/authorization"
 	"github.com/woxQAQ/haven/dataplane"
 	"github.com/woxQAQ/haven/execution"
 	"github.com/woxQAQ/haven/internal/errs"
@@ -21,13 +23,14 @@ import (
 type ResumeWorkflow func(string) (bool, error)
 
 type Dependencies struct {
-	Lifetime     *execution.Lifetime
-	Workers      *execution.Workers
-	Availability *execution.Availability
-	Lifecycle    *sandbox.Lifecycle
-	Supply       *supply.Supply
-	Dataplane    *dataplane.Plane
-	Provisioning *sandbox.Provisioner
+	Lifetime      *execution.Lifetime
+	Workers       *execution.Workers
+	Availability  *execution.Availability
+	Lifecycle     *sandbox.Lifecycle
+	Supply        *supply.Supply
+	SupplyCleanup *supply.SupplyCleanup
+	Dataplane     *dataplane.Plane
+	Provisioning  *sandbox.Provisioner
 }
 
 // Coordinator resumes unfinished workflows and runs periodic recovery, lease
@@ -41,6 +44,8 @@ type Coordinator struct {
 	availability   *execution.Availability
 	lifecycle      *sandbox.Lifecycle
 	supply         *supply.Supply
+	supplyCleanup  *supply.SupplyCleanup
+	warmRecovered  bool
 	plane          *dataplane.Plane
 	provisioning   *sandbox.Provisioner
 }
@@ -55,6 +60,7 @@ func New(state *store.State, dependencies Dependencies, routes []ResumeWorkflow)
 		availability:   dependencies.Availability,
 		lifecycle:      dependencies.Lifecycle,
 		supply:         dependencies.Supply,
+		supplyCleanup:  dependencies.SupplyCleanup,
 		plane:          dependencies.Dataplane,
 		provisioning:   dependencies.Provisioning,
 	}
@@ -84,6 +90,12 @@ func (c *Coordinator) ResumePending() error {
 	if c.manualRecovery {
 		return nil
 	}
+	if !c.warmRecovered {
+		if err := c.recoverWarm(); err != nil {
+			return err
+		}
+		c.warmRecovered = true
+	}
 	pending, err := c.operations.ListIDsWithUnfinishedSteps(c.workers.Context())
 	if err != nil {
 		return err
@@ -92,6 +104,26 @@ func (c *Coordinator) ResumePending() error {
 		c.Dispatch(operationID)
 	}
 	return c.plane.ReconcileBindings()
+}
+
+// recoverWarm retires known ready members left by a previous process. A member
+// that no longer verifies keeps its warm reference and budget; only a trusted
+// cleanup admission may release it. Refills restart from configuration.
+func (c *Coordinator) recoverWarm() error {
+	ctx := c.workers.Context()
+	members, err := c.supply.ListWarmMembers(ctx)
+	if err != nil {
+		return err
+	}
+	for _, member := range members {
+		if _, err := c.supplyCleanup.AdmitSupplyCleanup(ctx, authorization.Principal{
+			Root:     true,
+			TenantID: member.TenantID,
+		}, "warm-restart:"+member.Refill, supply.SupplyCleanupRequest{OperationID: member.Refill}); err != nil {
+			slog.Warn("Haven retained an unverified warm member", "refill", member.Refill, "error", err)
+		}
+	}
+	return nil
 }
 
 // RunOnce executes one periodic round: resume pending work, reap expired

@@ -12,7 +12,7 @@ import (
 
 const assignWarmSandbox = `-- name: AssignWarmSandbox :execrows
 UPDATE sandboxes SET operation_id=?1,slot_operation_id=?1,slot_input_hash=?2,creation_epoch=?3,created_at=?4,provision_source='warm'
-WHERE id=?5 AND tenant=?6 AND state='provisioning' AND source_operation_id=?7 AND vm_id=?8 AND instance=?9 AND slot_operation_id IS NULL AND template_id=?10 AND vcpus=?11 AND memory_mib=?12 AND disk_mib=?13
+WHERE id=?5 AND tenant=?6 AND state='provisioning' AND source_operation_id=?7 AND vm_id=?8 AND instance=?9 AND slot_operation_id IS NULL AND image=?10 AND vcpus=?11 AND memory_mib=?12 AND disk_mib=?13
 `
 
 type AssignWarmSandboxParams struct {
@@ -25,7 +25,7 @@ type AssignWarmSandboxParams struct {
 	SourceOperationID sql.NullString
 	VmID              string
 	Instance          string
-	TemplateID        string
+	Image             string
 	Vcpus             int64
 	MemoryMib         int64
 	DiskMib           int64
@@ -42,7 +42,7 @@ func (q *Queries) AssignWarmSandbox(ctx context.Context, arg AssignWarmSandboxPa
 		arg.SourceOperationID,
 		arg.VmID,
 		arg.Instance,
-		arg.TemplateID,
+		arg.Image,
 		arg.Vcpus,
 		arg.MemoryMib,
 		arg.DiskMib,
@@ -53,8 +53,25 @@ func (q *Queries) AssignWarmSandbox(ctx context.Context, arg AssignWarmSandboxPa
 	return result.RowsAffected()
 }
 
+const clearSettings = `-- name: ClearSettings :execrows
+UPDATE sandboxes SET settings=NULL,settings_generation=NULL WHERE id=? AND settings_generation=?
+`
+
+type ClearSettingsParams struct {
+	ID                 string
+	SettingsGeneration sql.NullString
+}
+
+func (q *Queries) ClearSettings(ctx context.Context, arg ClearSettingsParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, clearSettings, arg.ID, arg.SettingsGeneration)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const countSandboxSettings = `-- name: CountSandboxSettings :one
-SELECT COUNT(*) FROM sandbox_settings WHERE deleted_at IS NULL AND sandbox_id=?
+SELECT COUNT(*) FROM sandboxes WHERE settings IS NOT NULL AND id=?1
 `
 
 func (q *Queries) CountSandboxSettings(ctx context.Context, sandboxID string) (int64, error) {
@@ -64,138 +81,54 @@ func (q *Queries) CountSandboxSettings(ctx context.Context, sandboxID string) (i
 	return count, err
 }
 
-const deleteCheckpoint = `-- name: DeleteCheckpoint :execrows
-UPDATE checkpoint_bindings SET deleted_at=CURRENT_TIMESTAMP WHERE deleted_at IS NULL AND id=? AND tenant=? AND snapshot_id=? AND sandbox_id=? AND template_id=? AND vcpus=? AND memory_mib=? AND disk_mib=? AND created_at=?
+const countSleepHolder = `-- name: CountSleepHolder :one
+SELECT COUNT(*) FROM sandboxes WHERE id=?1 AND snapshot_id=?2 AND snapshot_id<>''
 `
 
-type DeleteCheckpointParams struct {
-	ID         string
-	Tenant     string
-	SnapshotID string
+type CountSleepHolderParams struct {
 	SandboxID  string
-	TemplateID string
-	Vcpus      int64
-	MemoryMib  int64
-	DiskMib    int64
-	CreatedAt  string
+	SnapshotID string
 }
 
-func (q *Queries) DeleteCheckpoint(ctx context.Context, arg DeleteCheckpointParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, deleteCheckpoint,
-		arg.ID,
-		arg.Tenant,
-		arg.SnapshotID,
-		arg.SandboxID,
-		arg.TemplateID,
-		arg.Vcpus,
-		arg.MemoryMib,
-		arg.DiskMib,
-		arg.CreatedAt,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
+// A sandbox row names its sleep snapshot from the pause capture until the
+// release tombstone or the running publication retires that binding.
+func (q *Queries) CountSleepHolder(ctx context.Context, arg CountSleepHolderParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countSleepHolder, arg.SandboxID, arg.SnapshotID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
 }
 
 const deleteFence = `-- name: DeleteFence :execrows
-UPDATE sandbox_operation_fences SET deleted_at=CURRENT_TIMESTAMP WHERE deleted_at IS NULL AND sandbox_id=? AND operation_id=?
+UPDATE sandboxes SET fence_operation_id=NULL WHERE id=? AND fence_operation_id=?
 `
 
 type DeleteFenceParams struct {
-	SandboxID   string
-	OperationID string
+	ID               string
+	FenceOperationID sql.NullString
 }
 
 func (q *Queries) DeleteFence(ctx context.Context, arg DeleteFenceParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, deleteFence, arg.SandboxID, arg.OperationID)
+	result, err := q.db.ExecContext(ctx, deleteFence, arg.ID, arg.FenceOperationID)
 	if err != nil {
 		return 0, err
 	}
 	return result.RowsAffected()
-}
-
-const deleteUnchangedSettings = `-- name: DeleteUnchangedSettings :execrows
-UPDATE sandbox_settings SET deleted_at=CURRENT_TIMESTAMP WHERE deleted_at IS NULL AND sandbox_id=? AND generation=?
-`
-
-type DeleteUnchangedSettingsParams struct {
-	SandboxID  string
-	Generation string
-}
-
-func (q *Queries) DeleteUnchangedSettings(ctx context.Context, arg DeleteUnchangedSettingsParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, deleteUnchangedSettings, arg.SandboxID, arg.Generation)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
-const getCheckpoint = `-- name: GetCheckpoint :one
-SELECT deleted_at, id, tenant, snapshot_id, operation_id, sandbox_id, template_id, vcpus, memory_mib, disk_mib, created_at FROM checkpoint_bindings WHERE deleted_at IS NULL AND id=?
-`
-
-func (q *Queries) GetCheckpoint(ctx context.Context, id string) (CheckpointBinding, error) {
-	row := q.db.QueryRowContext(ctx, getCheckpoint, id)
-	var i CheckpointBinding
-	err := row.Scan(
-		&i.DeletedAt,
-		&i.ID,
-		&i.Tenant,
-		&i.SnapshotID,
-		&i.OperationID,
-		&i.SandboxID,
-		&i.TemplateID,
-		&i.Vcpus,
-		&i.MemoryMib,
-		&i.DiskMib,
-		&i.CreatedAt,
-	)
-	return i, err
 }
 
 const getFence = `-- name: GetFence :one
-SELECT operation_id FROM sandbox_operation_fences WHERE deleted_at IS NULL AND sandbox_id=?
+SELECT CAST(fence_operation_id AS TEXT) AS operation_id FROM sandboxes WHERE id=? AND fence_operation_id IS NOT NULL
 `
 
-func (q *Queries) GetFence(ctx context.Context, sandboxID string) (string, error) {
-	row := q.db.QueryRowContext(ctx, getFence, sandboxID)
+func (q *Queries) GetFence(ctx context.Context, id string) (string, error) {
+	row := q.db.QueryRowContext(ctx, getFence, id)
 	var operation_id string
 	err := row.Scan(&operation_id)
 	return operation_id, err
 }
 
-const getOwnedCheckpoint = `-- name: GetOwnedCheckpoint :one
-SELECT deleted_at, id, tenant, snapshot_id, operation_id, sandbox_id, template_id, vcpus, memory_mib, disk_mib, created_at FROM checkpoint_bindings WHERE deleted_at IS NULL AND id=? AND tenant=?
-`
-
-type GetOwnedCheckpointParams struct {
-	ID     string
-	Tenant string
-}
-
-func (q *Queries) GetOwnedCheckpoint(ctx context.Context, arg GetOwnedCheckpointParams) (CheckpointBinding, error) {
-	row := q.db.QueryRowContext(ctx, getOwnedCheckpoint, arg.ID, arg.Tenant)
-	var i CheckpointBinding
-	err := row.Scan(
-		&i.DeletedAt,
-		&i.ID,
-		&i.Tenant,
-		&i.SnapshotID,
-		&i.OperationID,
-		&i.SandboxID,
-		&i.TemplateID,
-		&i.Vcpus,
-		&i.MemoryMib,
-		&i.DiskMib,
-		&i.CreatedAt,
-	)
-	return i, err
-}
-
 const getSandbox = `-- name: GetSandbox :one
-SELECT id, tenant, state, template_id, vcpus, memory_mib, disk_mib, creation_epoch, created_at, provision_source, last_error, operation_id, vm_id, instance, snapshot_id, source_operation_id, slot_operation_id, slot_input_hash FROM sandboxes WHERE id=? AND tenant=?
+SELECT id, tenant, state, image, vcpus, memory_mib, disk_mib, creation_epoch, created_at, provision_source, last_error, operation_id, vm_id, instance, snapshot_id, source_operation_id, slot_operation_id, slot_input_hash, token_digest, settings, settings_generation, fence_operation_id FROM sandboxes WHERE id=? AND tenant=?
 `
 
 type GetSandboxParams struct {
@@ -210,7 +143,7 @@ func (q *Queries) GetSandbox(ctx context.Context, arg GetSandboxParams) (Sandbox
 		&i.ID,
 		&i.Tenant,
 		&i.State,
-		&i.TemplateID,
+		&i.Image,
 		&i.Vcpus,
 		&i.MemoryMib,
 		&i.DiskMib,
@@ -225,12 +158,49 @@ func (q *Queries) GetSandbox(ctx context.Context, arg GetSandboxParams) (Sandbox
 		&i.SourceOperationID,
 		&i.SlotOperationID,
 		&i.SlotInputHash,
+		&i.TokenDigest,
+		&i.Settings,
+		&i.SettingsGeneration,
+		&i.FenceOperationID,
 	)
 	return i, err
 }
 
+const getSandboxByTokenDigest = `-- name: GetSandboxByTokenDigest :one
+SELECT tenant,id,state FROM sandboxes WHERE token_digest=?1
+`
+
+type GetSandboxByTokenDigestRow struct {
+	Tenant string
+	ID     string
+	State  string
+}
+
+func (q *Queries) GetSandboxByTokenDigest(ctx context.Context, tokenDigest string) (GetSandboxByTokenDigestRow, error) {
+	row := q.db.QueryRowContext(ctx, getSandboxByTokenDigest, tokenDigest)
+	var i GetSandboxByTokenDigestRow
+	err := row.Scan(&i.Tenant, &i.ID, &i.State)
+	return i, err
+}
+
+const getSandboxTokenDigest = `-- name: GetSandboxTokenDigest :one
+SELECT token_digest FROM sandboxes WHERE id=? AND tenant=?
+`
+
+type GetSandboxTokenDigestParams struct {
+	ID     string
+	Tenant string
+}
+
+func (q *Queries) GetSandboxTokenDigest(ctx context.Context, arg GetSandboxTokenDigestParams) (string, error) {
+	row := q.db.QueryRowContext(ctx, getSandboxTokenDigest, arg.ID, arg.Tenant)
+	var token_digest string
+	err := row.Scan(&token_digest)
+	return token_digest, err
+}
+
 const getSettings = `-- name: GetSettings :one
-SELECT generation,settings FROM sandbox_settings WHERE deleted_at IS NULL AND sandbox_id=?
+SELECT CAST(settings_generation AS TEXT) AS generation,settings FROM sandboxes WHERE id=? AND settings IS NOT NULL
 `
 
 type GetSettingsRow struct {
@@ -238,60 +208,24 @@ type GetSettingsRow struct {
 	Settings   []byte
 }
 
-func (q *Queries) GetSettings(ctx context.Context, sandboxID string) (GetSettingsRow, error) {
-	row := q.db.QueryRowContext(ctx, getSettings, sandboxID)
+func (q *Queries) GetSettings(ctx context.Context, id string) (GetSettingsRow, error) {
+	row := q.db.QueryRowContext(ctx, getSettings, id)
 	var i GetSettingsRow
 	err := row.Scan(&i.Generation, &i.Settings)
 	return i, err
 }
 
-const insertCheckpoint = `-- name: InsertCheckpoint :execrows
-INSERT INTO checkpoint_bindings(id,tenant,snapshot_id,operation_id,sandbox_id,template_id,vcpus,memory_mib,disk_mib,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)
-`
-
-type InsertCheckpointParams struct {
-	ID          string
-	Tenant      string
-	SnapshotID  string
-	OperationID string
-	SandboxID   string
-	TemplateID  string
-	Vcpus       int64
-	MemoryMib   int64
-	DiskMib     int64
-	CreatedAt   string
-}
-
-func (q *Queries) InsertCheckpoint(ctx context.Context, arg InsertCheckpointParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, insertCheckpoint,
-		arg.ID,
-		arg.Tenant,
-		arg.SnapshotID,
-		arg.OperationID,
-		arg.SandboxID,
-		arg.TemplateID,
-		arg.Vcpus,
-		arg.MemoryMib,
-		arg.DiskMib,
-		arg.CreatedAt,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
 const insertFence = `-- name: InsertFence :execrows
-INSERT INTO sandbox_operation_fences(sandbox_id,operation_id) VALUES(?,?)
+UPDATE sandboxes SET fence_operation_id=? WHERE id=? AND fence_operation_id IS NULL
 `
 
 type InsertFenceParams struct {
-	SandboxID   string
-	OperationID string
+	FenceOperationID sql.NullString
+	ID               string
 }
 
 func (q *Queries) InsertFence(ctx context.Context, arg InsertFenceParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, insertFence, arg.SandboxID, arg.OperationID)
+	result, err := q.db.ExecContext(ctx, insertFence, arg.FenceOperationID, arg.ID)
 	if err != nil {
 		return 0, err
 	}
@@ -299,7 +233,7 @@ func (q *Queries) InsertFence(ctx context.Context, arg InsertFenceParams) (int64
 }
 
 const insertSandbox = `-- name: InsertSandbox :execrows
-INSERT INTO sandboxes(id,tenant,state,template_id,vcpus,memory_mib,disk_mib,creation_epoch,created_at,provision_source,last_error,operation_id,vm_id,instance,snapshot_id,source_operation_id,slot_operation_id,slot_input_hash)
+INSERT INTO sandboxes(id,tenant,state,image,vcpus,memory_mib,disk_mib,creation_epoch,created_at,provision_source,last_error,operation_id,vm_id,instance,snapshot_id,source_operation_id,slot_operation_id,slot_input_hash)
 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 `
 
@@ -307,7 +241,7 @@ type InsertSandboxParams struct {
 	ID                string
 	Tenant            string
 	State             string
-	TemplateID        string
+	Image             string
 	Vcpus             int64
 	MemoryMib         int64
 	DiskMib           int64
@@ -329,7 +263,7 @@ func (q *Queries) InsertSandbox(ctx context.Context, arg InsertSandboxParams) (i
 		arg.ID,
 		arg.Tenant,
 		arg.State,
-		arg.TemplateID,
+		arg.Image,
 		arg.Vcpus,
 		arg.MemoryMib,
 		arg.DiskMib,
@@ -352,17 +286,17 @@ func (q *Queries) InsertSandbox(ctx context.Context, arg InsertSandboxParams) (i
 }
 
 const insertSandboxSettings = `-- name: InsertSandboxSettings :execrows
-INSERT INTO sandbox_settings(sandbox_id,generation,settings) VALUES(?,?,?)
+UPDATE sandboxes SET settings=?,settings_generation=? WHERE id=? AND settings IS NULL
 `
 
 type InsertSandboxSettingsParams struct {
-	SandboxID  string
-	Generation string
-	Settings   []byte
+	Settings           []byte
+	SettingsGeneration sql.NullString
+	ID                 string
 }
 
 func (q *Queries) InsertSandboxSettings(ctx context.Context, arg InsertSandboxSettingsParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, insertSandboxSettings, arg.SandboxID, arg.Generation, arg.Settings)
+	result, err := q.db.ExecContext(ctx, insertSandboxSettings, arg.Settings, arg.SettingsGeneration, arg.ID)
 	if err != nil {
 		return 0, err
 	}
@@ -401,47 +335,8 @@ func (q *Queries) ListCapabilitySubjects(ctx context.Context, includeRetired boo
 	return items, nil
 }
 
-const listCheckpoints = `-- name: ListCheckpoints :many
-SELECT deleted_at, id, tenant, snapshot_id, operation_id, sandbox_id, template_id, vcpus, memory_mib, disk_mib, created_at FROM checkpoint_bindings WHERE deleted_at IS NULL ORDER BY id
-`
-
-func (q *Queries) ListCheckpoints(ctx context.Context) ([]CheckpointBinding, error) {
-	rows, err := q.db.QueryContext(ctx, listCheckpoints)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []CheckpointBinding
-	for rows.Next() {
-		var i CheckpointBinding
-		if err := rows.Scan(
-			&i.DeletedAt,
-			&i.ID,
-			&i.Tenant,
-			&i.SnapshotID,
-			&i.OperationID,
-			&i.SandboxID,
-			&i.TemplateID,
-			&i.Vcpus,
-			&i.MemoryMib,
-			&i.DiskMib,
-			&i.CreatedAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listLeaseCandidates = `-- name: ListLeaseCandidates :many
-SELECT s.id,s.tenant,s.state FROM sandboxes s JOIN sandbox_settings c ON c.sandbox_id=s.id WHERE c.deleted_at IS NULL AND s.state IN ('running','paused') ORDER BY s.id
+SELECT id,tenant,state FROM sandboxes WHERE settings IS NOT NULL AND state IN ('running','paused') ORDER BY id
 `
 
 type ListLeaseCandidatesRow struct {
@@ -474,7 +369,7 @@ func (q *Queries) ListLeaseCandidates(ctx context.Context) ([]ListLeaseCandidate
 }
 
 const listRunningSubjects = `-- name: ListRunningSubjects :many
-SELECT s.id,s.tenant FROM sandboxes s JOIN sandbox_settings c ON c.sandbox_id=s.id WHERE c.deleted_at IS NULL AND s.state='running' ORDER BY s.id
+SELECT id,tenant FROM sandboxes WHERE settings IS NOT NULL AND state='running' ORDER BY id
 `
 
 type ListRunningSubjectsRow struct {
@@ -538,7 +433,7 @@ func (q *Queries) ListSandboxIDs(ctx context.Context) ([]ListSandboxIDsRow, erro
 }
 
 const publishRunningSandbox = `-- name: PublishRunningSandbox :execrows
-UPDATE sandboxes SET state='running', last_error='', operation_id=NULL WHERE id=? AND tenant=? AND state IN ('provisioning','running') AND source_operation_id=? AND instance=?
+UPDATE sandboxes SET state='running', last_error='', operation_id=NULL, snapshot_id='' WHERE id=? AND tenant=? AND state IN ('provisioning','running') AND source_operation_id=? AND instance=?
 `
 
 type PublishRunningSandboxParams struct {
@@ -548,6 +443,8 @@ type PublishRunningSandboxParams struct {
 	Instance          string
 }
 
+// Publishing running retires the sleep binding: a running sandbox holds no
+// paused snapshot identity of its own.
 func (q *Queries) PublishRunningSandbox(ctx context.Context, arg PublishRunningSandboxParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, publishRunningSandbox,
 		arg.ID,
@@ -588,7 +485,7 @@ func (q *Queries) PublishSandboxInstance(ctx context.Context, arg PublishSandbox
 }
 
 const replaceSandbox = `-- name: ReplaceSandbox :execrows
-UPDATE sandboxes SET state=?1,template_id=?2,vcpus=?3,memory_mib=?4,disk_mib=?5,
+UPDATE sandboxes SET state=?1,image=?2,vcpus=?3,memory_mib=?4,disk_mib=?5,
  creation_epoch=?6,created_at=?7,provision_source=?8,last_error=?9,
  operation_id=?10,vm_id=?11,instance=?12,snapshot_id=?13,source_operation_id=?14,slot_operation_id=?15,slot_input_hash=?16
 WHERE id=?17 AND tenant=?18 AND state=?19 AND source_operation_id IS ?20 AND instance=?21 AND operation_id IS ?22
@@ -596,7 +493,7 @@ WHERE id=?17 AND tenant=?18 AND state=?19 AND source_operation_id IS ?20 AND ins
 
 type ReplaceSandboxParams struct {
 	State             string
-	TemplateID        string
+	Image             string
 	Vcpus             int64
 	MemoryMib         int64
 	DiskMib           int64
@@ -622,7 +519,7 @@ type ReplaceSandboxParams struct {
 func (q *Queries) ReplaceSandbox(ctx context.Context, arg ReplaceSandboxParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, replaceSandbox,
 		arg.State,
-		arg.TemplateID,
+		arg.Image,
 		arg.Vcpus,
 		arg.MemoryMib,
 		arg.DiskMib,
@@ -651,17 +548,23 @@ func (q *Queries) ReplaceSandbox(ctx context.Context, arg ReplaceSandboxParams) 
 }
 
 const replaceSettings = `-- name: ReplaceSettings :execrows
-UPDATE sandbox_settings SET generation=?1,settings=?2 WHERE deleted_at IS NULL AND sandbox_id=?3
+UPDATE sandboxes SET settings=?,settings_generation=? WHERE id=? AND settings_generation=?
 `
 
 type ReplaceSettingsParams struct {
-	Generation string
-	Settings   []byte
-	SandboxID  string
+	Settings             []byte
+	SettingsGeneration   sql.NullString
+	ID                   string
+	SettingsGeneration_2 sql.NullString
 }
 
 func (q *Queries) ReplaceSettings(ctx context.Context, arg ReplaceSettingsParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, replaceSettings, arg.Generation, arg.Settings, arg.SandboxID)
+	result, err := q.db.ExecContext(ctx, replaceSettings,
+		arg.Settings,
+		arg.SettingsGeneration,
+		arg.ID,
+		arg.SettingsGeneration_2,
+	)
 	if err != nil {
 		return 0, err
 	}
@@ -705,6 +608,24 @@ func (q *Queries) SetSandboxError(ctx context.Context, arg SetSandboxErrorParams
 	return result.RowsAffected()
 }
 
+const setSandboxTokenDigest = `-- name: SetSandboxTokenDigest :execrows
+UPDATE sandboxes SET token_digest=?1 WHERE id=?2 AND tenant=?3 AND token_digest=''
+`
+
+type SetSandboxTokenDigestParams struct {
+	TokenDigest string
+	ID          string
+	Tenant      string
+}
+
+func (q *Queries) SetSandboxTokenDigest(ctx context.Context, arg SetSandboxTokenDigestParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, setSandboxTokenDigest, arg.TokenDigest, arg.ID, arg.Tenant)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const terminateLiveSandbox = `-- name: TerminateLiveSandbox :execrows
 UPDATE sandboxes SET state='terminated',operation_id=?1 WHERE id=?2 AND tenant=?3 AND state!='terminated' AND source_operation_id IS ?4 AND instance=?5
 `
@@ -732,16 +653,16 @@ func (q *Queries) TerminateLiveSandbox(ctx context.Context, arg TerminateLiveSan
 }
 
 const upsertFence = `-- name: UpsertFence :execrows
-INSERT INTO sandbox_operation_fences(sandbox_id,operation_id) VALUES(?,?) ON CONFLICT(sandbox_id) WHERE deleted_at IS NULL DO UPDATE SET operation_id=excluded.operation_id
+UPDATE sandboxes SET fence_operation_id=? WHERE id=?
 `
 
 type UpsertFenceParams struct {
-	SandboxID   string
-	OperationID string
+	FenceOperationID sql.NullString
+	ID               string
 }
 
 func (q *Queries) UpsertFence(ctx context.Context, arg UpsertFenceParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, upsertFence, arg.SandboxID, arg.OperationID)
+	result, err := q.db.ExecContext(ctx, upsertFence, arg.FenceOperationID, arg.ID)
 	if err != nil {
 		return 0, err
 	}

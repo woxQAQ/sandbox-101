@@ -38,18 +38,6 @@ func (value EnvVar) IsSecret() bool {
 	return value.Guest != nil && !*value.Guest
 }
 
-// Template publishes a tenant-owned image and shape, optionally with a golden snapshot.
-type Template struct {
-	ID         string `json:"id"`
-	TenantID   string `json:"tenant_id"` // Permanent owner; root publication must select it explicitly.
-	Image      string `json:"image"`     // Published OCI manifest digest.
-	Shape      Shape  `json:"shape"`
-	SnapshotID string `json:"snapshot_id,omitempty"`
-	State      string `json:"state"`
-	TargetWarm int    `json:"target_warm"`      // Desired number of unclaimed warm instances.
-	Warmup     string `json:"warmup,omitempty"` // Guest command executed during template build.
-}
-
 // Tenant defines the admission quotas and bearer credential for one owner.
 type Tenant struct {
 	ID            string `json:"id"`
@@ -61,18 +49,42 @@ type Tenant struct {
 // Command is a business intent. Action selects the applicable fields; unused
 // fields do not grant authority. Mutations require a stable Idempotency-Key.
 type Command struct {
-	Action        string            `json:"action"`
-	SandboxID     string            `json:"sandbox_id,omitempty"`
-	CheckpointID  string            `json:"checkpoint_id,omitempty"`
-	TemplateID    string            `json:"template_id,omitempty"`
-	Template      *Template         `json:"template,omitempty"`
-	TTLSeconds    int64             `json:"ttl_seconds,omitempty"` // Zero selects the default 300-second lease.
-	OnExpire      string            `json:"on_expire,omitempty"`   // pause or kill.
-	AutoRenew     bool              `json:"auto_renew,omitempty"`  // Renew on connection admission, not continuously on an open stream.
-	LeaseDeadline time.Time         `json:"lease_deadline"`        // Frozen expected deadline for expiry intents.
-	Env           map[string]EnvVar `json:"env,omitempty"`         // Secret values are never persisted in operation views.
-	Policy        Policy            `json:"policy"`
-	Count         int               `json:"count,omitempty"` // Fork branches: 1–32; zero selects one.
+	Action             string            `json:"action"`
+	SandboxID          string            `json:"sandbox_id,omitempty"`
+	CheckpointID       string            `json:"checkpoint_id,omitempty"`
+	Image              string            `json:"image,omitempty"`       // Cold start or build source: published OCI manifest digest.
+	Shape              Shape             `json:"shape,omitempty"`       // Cold start or build capacity; snapshots carry their own.
+	SnapshotID         string            `json:"snapshot_id,omitempty"` // Published snapshot source for clone/restore or warm supply.
+	Warmup             string            `json:"warmup,omitempty"`      // Guest command executed while building a golden snapshot.
+	TTLSeconds         int64             `json:"ttl_seconds,omitempty"` // Zero selects the default 300-second lease.
+	OnExpire           string            `json:"on_expire,omitempty"`   // pause or kill.
+	AutoRenew          bool              `json:"auto_renew,omitempty"`  // Renew on connection admission, not continuously on an open stream.
+	LeaseDeadline      time.Time         `json:"lease_deadline"`        // Frozen expected deadline for expiry intents.
+	Env                map[string]EnvVar `json:"env,omitempty"`         // Secret values are never persisted in operation views.
+	Policy             Policy            `json:"policy"`
+	Count              int               `json:"count,omitempty"`               // Fork branches: 1–32; zero selects one.
+	CredentialsVersion string            `json:"credentials_version,omitempty"` // Immutable host-side credential reference; values stay outside requests.
+}
+
+// CredentialInput supplies one host-only secret truth value with its
+// authorized injection descriptor. Values live only in the node-private
+// credential source; requests afterwards reference the returned version.
+type CredentialInput struct {
+	Value       string   `json:"value"`
+	Hosts       []string `json:"hosts"`
+	Header      string   `json:"header"`
+	Placeholder string   `json:"placeholder,omitempty"`
+}
+
+// CredentialsRequest freezes one immutable set of host-only credentials.
+type CredentialsRequest struct {
+	Credentials map[string]CredentialInput `json:"credentials"`
+}
+
+// CredentialsVersion returns the immutable version identifier created for the
+// submitted credentials.
+type CredentialsVersion struct {
+	Version string `json:"version"`
 }
 
 // Sandbox is the tenant-visible state of a logical sandbox across VM generations.
@@ -83,7 +95,7 @@ type Sandbox struct {
 	VMID            string            `json:"vm_id,omitempty"`       // Logical resource identity, distinct from one execution instance.
 	SnapshotID      string            `json:"snapshot_id,omitempty"` // Retained sleep snapshot while paused.
 	Instance        string            `json:"instance,omitempty"`    // Exact VMM execution identity.
-	TemplateID      string            `json:"template_id"`
+	Image           string            `json:"image"`                 // Image digest frozen at sandbox birth.
 	ProvisionSource string            `json:"provision_source,omitempty"` // cold, golden or warm.
 	Shape           Shape             `json:"shape"`
 	Deadline        time.Time         `json:"deadline"`     // Running lease deadline.
@@ -119,7 +131,6 @@ type Result struct {
 	Sandboxes   []Sandbox         `json:"sandboxes,omitempty"`
 	Tokens      map[string]string `json:"tokens,omitempty"` // Sensitive bearer credentials keyed by sandbox ID.
 	Checkpoint  *Checkpoint       `json:"checkpoint,omitempty"`
-	Template    *Template         `json:"template,omitempty"`
 }
 
 // Operation describes an accepted, durable business intent and its frozen result.

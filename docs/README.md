@@ -7,7 +7,7 @@
 | 需要回答的问题 | 文档 |
 |---|---|
 | VM、存储、快照、网络与隔离由谁负责？ | [Engine 架构](architecture.md) |
-| 模板、租约、分支、配额与数据接纳如何协同？ | [Sandbox 架构](sandbox-architecture.md) |
+| golden 构建、租约、分支、配额与数据接纳如何协同？ | [Sandbox 架构](sandbox-architecture.md) |
 | 持久步骤、外部效果与崩溃恢复按什么模型编写？ | [持久工作流编程模型](durable-workflows.md) |
 | Engine 调用、receipt、持久步骤、GC 与恢复怎么使用？ | [Engine 集成](engine-integration.md) |
 | OCI 支持哪些语义，如何生成和验证 EROFS？ | [镜像物化](image-materialization.md) |

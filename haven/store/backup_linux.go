@@ -15,11 +15,21 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/woxQAQ/haven/credentials"
 	"github.com/woxQAQ/haven/internal/errs"
 	"github.com/woxQAQ/haven/loom"
+	"github.com/woxQAQ/haven/store/internal/dbgen"
 )
 
-const backupFormat = 3
+// The control-plane backup carries the database and the re-deliverable
+// sandbox credential files. Egress audit archives and runtime resources are
+// owned by their own retention and recovery paths.
+const backupFormat = 4
+
+const databaseComponent = "haven.db"
+
+// credentialRoot is the relative credential directory inside one backup.
+const credentialRoot = "credentials"
 
 type BackupPoint struct {
 	Format    int               `json:"format"`
@@ -32,11 +42,6 @@ type recoveryReview struct {
 	Backup     BackupPoint `json:"backup"`
 	Note       string      `json:"note"`
 	ReviewedAt time.Time   `json:"reviewed_at"`
-}
-
-var backupComponents = []string{
-	"haven.db",
-	"node.key",
 }
 
 // BackupState takes the normal exclusive writer lock after the daemon exits.
@@ -64,7 +69,7 @@ func (state *State) backup(ctx context.Context, destination string) (BackupPoint
 	if err := os.Mkdir(destination, 0o700); err != nil {
 		return point, err
 	}
-	database := filepath.Join(destination, "haven.db")
+	database := filepath.Join(destination, databaseComponent)
 	if _, err := state.db.ExecContext(ctx, "VACUUM INTO ?", database); err != nil {
 		return point, err
 	}
@@ -81,11 +86,21 @@ func (state *State) backup(ctx context.Context, destination string) (BackupPoint
 	if err != nil {
 		return point, err
 	}
-	if err = loom.AtomicWrite(filepath.Join(destination, "node.key"), state.key, 0o600); err != nil {
+	// Committed token identities must pair with their credential files before
+	// the backup can claim re-deliverable sandbox credentials.
+	if err = verifyCredentialPairs(ctx, state.db.DB, state.credentials); err != nil {
 		return point, err
 	}
-	for _, name := range backupComponents {
-		point.Files[name], err = loom.DigestFileContext(ctx, filepath.Join(destination, name))
+	files, err := copyCredentialMaterial(ctx, state.credentials, destination)
+	if err != nil {
+		return point, err
+	}
+	point.Files[databaseComponent], err = loom.DigestFileContext(ctx, database)
+	if err != nil {
+		return point, err
+	}
+	for relative, source := range files {
+		point.Files[relative], err = loom.DigestFileContext(ctx, source)
 		if err != nil {
 			return point, err
 		}
@@ -107,7 +122,58 @@ func syncBackupFile(path string) error {
 	return errors.Join(file.Sync(), file.Close())
 }
 
+// verifyCredentialPairs checks every committed sandbox token digest against
+// its private credential file. A mismatch is manual recovery, never a repair.
+func verifyCredentialPairs(ctx context.Context, database *sql.DB, store *credentials.Store) error {
+	rows, err := dbgen.New(database).ListSandboxTokenDigests(ctx)
+	if err != nil {
+		return err
+	}
+	for _, row := range rows {
+		token, err := store.ReadSandboxToken(row.ID)
+		if err != nil {
+			return err
+		}
+		if credentials.TokenDigest(token) != row.TokenDigest {
+			return fmt.Errorf("%w: sandbox %s credential file disagrees with its committed digest", errs.ErrManualRecovery, row.ID)
+		}
+	}
+	return nil
+}
+
+// copyCredentialMaterial copies the private credential tree into destination
+// and returns the copied relative paths keyed to their sources.
+func copyCredentialMaterial(ctx context.Context, store *credentials.Store, destination string) (map[string]string, error) {
+	files := map[string]string{}
+	sandboxIDs, err := store.SandboxTokenIDs()
+	if err != nil {
+		return nil, err
+	}
+	for _, id := range sandboxIDs {
+		relative := credentialRoot + "/sandboxes/" + id
+		if err = copyBackupComponent(ctx, filepath.Join(store.Directory(), "sandboxes", id), filepath.Join(destination, relative)); err != nil {
+			return nil, err
+		}
+		files[relative] = filepath.Join(store.Directory(), "sandboxes", id)
+	}
+	versionIDs, err := store.SecretVersionIDs()
+	if err != nil {
+		return nil, err
+	}
+	for _, version := range versionIDs {
+		relative := credentialRoot + "/secrets/" + version
+		if err = copyBackupComponent(ctx, filepath.Join(store.Directory(), "secrets", version), filepath.Join(destination, relative)); err != nil {
+			return nil, err
+		}
+		files[relative] = filepath.Join(store.Directory(), "secrets", version)
+	}
+	return files, loom.SyncDir(filepath.Join(destination, credentialRoot))
+}
+
 func copyBackupComponent(ctx context.Context, source, destination string) error {
+	if err := os.MkdirAll(filepath.Dir(destination), 0o700); err != nil {
+		return err
+	}
 	input, err := os.Open(source)
 	if err != nil {
 		return err
@@ -129,6 +195,33 @@ func copyBackupComponent(ctx context.Context, source, destination string) error 
 	return errors.Join(err, output.Close())
 }
 
+// verifyBackupMaterials confirms each listed file is a private regular file
+// matching its checksum, and re-pairs committed token digests with the
+// credential files carried by this backup.
+func verifyBackupMaterials(ctx context.Context, source string, point BackupPoint, database *sql.DB) error {
+	for relative, checksum := range point.Files {
+		if relative != databaseComponent && !credentialComponent(relative) {
+			return fmt.Errorf("%w: unsupported backup component %s", errs.ErrIncompatible, relative)
+		}
+		path := filepath.Join(source, relative)
+		if !credentials.PrivateFile(path) {
+			return fmt.Errorf("%w: backup component %s is not a private regular file", errs.ErrIncompatible, relative)
+		}
+		hash, err := loom.DigestFileContext(ctx, path)
+		if err != nil {
+			return err
+		}
+		if hash != checksum {
+			return fmt.Errorf("%w: backup component checksum mismatch", errs.ErrIncompatible)
+		}
+	}
+	restored := credentials.NewStore(source)
+	if err := verifyCredentialPairs(ctx, database, restored); err != nil {
+		return err
+	}
+	return nil
+}
+
 func readBackup(ctx context.Context, source string, validation Validation) (BackupPoint, error) {
 	if err := validation.check(); err != nil {
 		return BackupPoint{}, err
@@ -145,39 +238,24 @@ func readBackup(ctx context.Context, source string, validation Validation) (Back
 	if err = loom.ReadJSON(filepath.Join(source, "backup.json"), &point); err != nil {
 		return point, err
 	}
-	if point.Format != backupFormat || !loom.ValidResourceID(point.ID, "backup-") || len(point.Files) != len(backupComponents) {
+	if point.Format != backupFormat || !loom.ValidResourceID(point.ID, "backup-") || len(point.Files) == 0 || point.Files[databaseComponent] == "" {
 		return point, fmt.Errorf("%w: unsupported metadata backup", errs.ErrIncompatible)
 	}
-	for _, name := range backupComponents {
-		if err = privateStoreFile(filepath.Join(source, name)); err != nil {
-			return point, err
-		}
-		hash, err := loom.DigestFileContext(ctx, filepath.Join(source, name))
-		if err != nil {
-			return point, err
-		}
-		if hash != point.Files[name] {
-			return point, fmt.Errorf("%w: backup component checksum mismatch", errs.ErrIncompatible)
-		}
-	}
-	key, err := os.ReadFile(filepath.Join(source, "node.key"))
-	if err != nil {
-		return point, err
-	}
-	if len(key) != 32 {
-		return point, fmt.Errorf("%w: invalid backup node key length", errs.ErrIncompatible)
-	}
-	state := &State{
-		validation: validation,
-		directory:  source,
-		key:        key,
-	}
-	database, err := sql.Open("sqlite", storeDSN(filepath.Join(source, "haven.db"), "ro", true))
+	database, err := sql.Open("sqlite", storeDSN(filepath.Join(source, databaseComponent), "ro", true))
 	if err != nil {
 		return point, err
 	}
 	database.SetMaxOpenConns(1)
+	restored := credentials.NewStore(source)
+	state := &State{
+		validation:  validation,
+		directory:   source,
+		credentials: restored,
+	}
 	err = state.validate(database)
+	if err == nil {
+		err = verifyBackupMaterials(ctx, source, point, database)
+	}
 	return point, errors.Join(err, database.Close())
 }
 
@@ -194,8 +272,12 @@ func RestoreBackup(ctx context.Context, destination, source string, validation V
 	if err = loom.WriteJSON(filepath.Join(destination, "RECOVERY_REQUIRED"), point); err != nil {
 		return point, err
 	}
-	for _, name := range backupComponents {
-		if err = copyBackupComponent(ctx, filepath.Join(source, name), filepath.Join(destination, name)); err != nil {
+	order, err := backupComponentOrder(point)
+	if err != nil {
+		return point, err
+	}
+	for _, relative := range order {
+		if err = copyBackupComponent(ctx, filepath.Join(source, relative), filepath.Join(destination, relative)); err != nil {
 			return point, err
 		}
 	}
@@ -210,6 +292,34 @@ func RestoreBackup(ctx context.Context, destination, source string, validation V
 		return point, err
 	}
 	return point, loom.SyncDir(filepath.Dir(destination))
+}
+
+// credentialComponent reports whether the relative path is one the backup
+// itself writes. Unknown entries fail closed instead of being copied.
+func credentialComponent(relative string) bool {
+	if !strings.HasPrefix(relative, credentialRoot+"/") {
+		return false
+	}
+	rest := strings.TrimPrefix(relative, credentialRoot+"/")
+	return rest == filepath.Clean(rest) && rest != "" && !strings.Contains(rest, "..")
+}
+
+// backupComponentOrder keeps the database first, then credential paths in a
+// stable order for deterministic restore behavior. Unknown entries are rejected.
+func backupComponentOrder(point BackupPoint) ([]string, error) {
+	order := []string{
+		databaseComponent,
+	}
+	for relative := range point.Files {
+		if relative == databaseComponent {
+			continue
+		}
+		if !credentialComponent(relative) {
+			return nil, fmt.Errorf("%w: unsupported backup component %s", errs.ErrIncompatible, relative)
+		}
+		order = append(order, relative)
+	}
+	return order, nil
 }
 
 // AcknowledgeRecovery records review without granting effect replay or GC
@@ -239,18 +349,22 @@ func AcknowledgeRecovery(ctx context.Context, directory, note string) error {
 	if err = loom.ReadJSON(filepath.Join(directory, "RECOVERY_REQUIRED"), &point); err != nil {
 		return err
 	}
-	if point.Format != backupFormat || !loom.ValidResourceID(point.ID, "backup-") || len(point.Files) != len(backupComponents) {
+	if point.Format != backupFormat || !loom.ValidResourceID(point.ID, "backup-") || len(point.Files) == 0 {
 		return fmt.Errorf("%w: unsupported recovery review", errs.ErrIncompatible)
 	}
-	for _, name := range backupComponents {
-		if err = privateStoreFile(filepath.Join(directory, name)); err != nil {
+	order, err := backupComponentOrder(point)
+	if err != nil {
+		return err
+	}
+	for _, relative := range order {
+		if err = privateStoreFile(filepath.Join(directory, relative)); err != nil {
 			return err
 		}
-		hash, err := loom.DigestFileContext(ctx, filepath.Join(directory, name))
+		hash, err := loom.DigestFileContext(ctx, filepath.Join(directory, relative))
 		if err != nil {
 			return err
 		}
-		if hash != point.Files[name] {
+		if hash != point.Files[relative] {
 			return fmt.Errorf("%w: restored metadata changed before review", errs.ErrManualRecovery)
 		}
 	}

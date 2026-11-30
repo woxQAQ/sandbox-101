@@ -44,8 +44,8 @@ func (sr *CommandAdmission) Submit(ctx context.Context, principal authorization.
 		return sr.lifecycle.AdmitCheckpointDelete(ctx, principal, key, command)
 	case "refill":
 		return sr.supply.AdmitRefill(ctx, principal, key, command)
-	case "template_put", "template_build":
-		return sr.supply.AdmitTemplate(ctx, principal, key, command)
+	case "build":
+		return sr.supply.AdmitBuild(ctx, principal, key, command)
 	case "renew":
 		return sr.lifecycle.AdmitRenew(ctx, principal, key, command)
 	case "rollback":

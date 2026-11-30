@@ -51,7 +51,7 @@ func run(arguments []string) error {
 	defer cancel()
 	var value any
 	switch args[0] {
-	case "status", "list", "templates", "checkpoints":
+	case "status", "list", "checkpoints":
 		if len(args) != 1 {
 			return fmt.Errorf("%s takes no arguments", args[0])
 		}
@@ -60,8 +60,6 @@ func run(arguments []string) error {
 			value, err = client.Status(ctx)
 		case "list":
 			value, err = client.List(ctx)
-		case "templates":
-			value, err = client.Templates(ctx)
 		case "checkpoints":
 			value, err = client.Checkpoints(ctx)
 		}
@@ -83,7 +81,7 @@ func run(arguments []string) error {
 			return err
 		}
 		value, err = client.PutTenant(ctx, tenant)
-	case "claim", "template", "change", "fork-checkpoint":
+	case "claim", "build", "change", "fork-checkpoint":
 		if cfg.Key == "" {
 			return errors.New("--key is required; reuse it when retrying this intent")
 		}
@@ -101,11 +99,8 @@ func run(arguments []string) error {
 		switch args[0] {
 		case "claim":
 			value, err = client.Claim(ctx, cfg.Key, command)
-		case "template":
-			if command.Template == nil {
-				return errors.New("template field is required")
-			}
-			value, err = client.PutTemplate(ctx, cfg.Key, *command.Template, command.Action == "template_build")
+		case "build":
+			value, err = client.Build(ctx, cfg.Key, command)
 		case "fork-checkpoint":
 			value, err = client.ForkCheckpoint(ctx, args[1], cfg.Key, command)
 		case "change":

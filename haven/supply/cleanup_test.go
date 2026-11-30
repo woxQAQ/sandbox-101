@@ -14,7 +14,6 @@ import (
 	"github.com/woxQAQ/haven/internal/testutil"
 	"github.com/woxQAQ/haven/machine"
 	"github.com/woxQAQ/haven/operation"
-	"github.com/woxQAQ/haven/quota"
 	"github.com/woxQAQ/haven/supply"
 )
 
@@ -32,7 +31,7 @@ func TestHavenSupplyCleanupRetainsPoolAfterChildRetirement(t *testing.T) {
 				TenantID: "tenant",
 			}, "refill", operation.Intent{
 				Action:     "refill",
-				TemplateID: "golden",
+				SnapshotID: testapp.WarmSnapshot(t, service),
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -69,16 +68,12 @@ func TestHavenSupplyCleanupRetainsPoolAfterChildRetirement(t *testing.T) {
 			if err != nil || status != "cleanup" || !reflect.DeepEqual(reservation, *step.Input.Pool) {
 				t.Fatal("failed collector completion lost pool custody", reservation, status, err)
 			}
-			if count, err := quota.CountResourceReference(ctx, service.State.Database(), quota.ResourceReference{
-				Kind:       "image",
-				ID:         step.Input.Source.Input.Resource.Config.Image,
-				HolderKind: "step",
-				HolderID:   accepted.ID + ":supply_cleanup",
-			}); err != nil || count != 1 {
-				t.Fatal("failed collector completion lost image custody", count, err)
+			var imageDigest string
+			if err := service.State.Database().QueryRowContext(ctx, "SELECT image_digest FROM operation_steps WHERE operation_id=? AND step_key='supply_cleanup'", accepted.ID).Scan(&imageDigest); err != nil || imageDigest != step.Input.Source.Input.Resource.Config.Image {
+				t.Fatal("failed collector completion lost image custody", imageDigest, err)
 			}
 			var pendingCleanup int64
-			if err := service.State.Database().QueryRowContext(ctx, "SELECT COUNT(*) FROM cleanup_intents WHERE resource_kind=? AND resource_id=? AND status='pending'", "supply_cleanup", step.Input.Source.Candidate).Scan(&pendingCleanup); err != nil || pendingCleanup != 1 {
+			if err := service.State.Database().QueryRowContext(ctx, "SELECT COUNT(*) FROM operation_steps WHERE cleanup_resource_kind=? AND cleanup_resource_id=? AND cleanup_status='pending'", "supply_cleanup", step.Input.Source.Candidate).Scan(&pendingCleanup); err != nil || pendingCleanup != 1 {
 				t.Fatal("failed collector completion lost allocation fence", pendingCleanup, err)
 			}
 			if _, err = service.State.Database().Exec("DROP TRIGGER reject_collector_completion"); err != nil {
@@ -96,7 +91,7 @@ func TestHavenSupplyCleanupRetainsPoolAfterChildRetirement(t *testing.T) {
 				t.Fatal("collector replay changed frozen responsibility", done, err)
 			}
 			if _, _, err = supply.LoadPoolReservation(ctx, service.State.Database(), original.ID); !errors.Is(err, sql.ErrNoRows) {
-				t.Fatal("completed collector retained pool reservation", err)
+				t.Fatal("completed collector retained a warm member", err)
 			}
 			unchanged, err := service.OperationMonitor.GetForTenant(ctx, "tenant", original.ID)
 			if err != nil || !reflect.DeepEqual(unchanged, original) {
@@ -128,7 +123,7 @@ func TestHavenSupplyCleanupConservesResponsibility(t *testing.T) {
 				TenantID: "tenant",
 			}, "refill", operation.Intent{
 				Action:     "refill",
-				TemplateID: "golden",
+				SnapshotID: testapp.WarmSnapshot(t, service),
 			})
 			if !failed && err != nil {
 				t.Fatal(err)
@@ -155,9 +150,13 @@ func TestHavenSupplyCleanupConservesResponsibility(t *testing.T) {
 			if _, err = service.OperationMonitor.GetForTenant(ctx, "tenant", collector.ID); err == nil {
 				t.Fatal("node maintenance appeared in tenant operation scope")
 			}
-			var pool, warm, vms, slots, storage int
-			if err = service.State.Database().QueryRow("SELECT (SELECT COUNT(*) FROM pool_slots WHERE deleted_at IS NULL),(SELECT COUNT(*) FROM pool_slots WHERE deleted_at IS NULL AND status='ready'),(SELECT COUNT(*) FROM vms WHERE deleted_at IS NULL),(SELECT SUM(sandbox_slots) FROM quota_resources WHERE deleted_at IS NULL),(SELECT SUM(storage_mib) FROM quota_resources WHERE deleted_at IS NULL)").Scan(&pool, &warm, &vms, &slots, &storage); err != nil || pool != 0 || warm != 0 || vms != 0 || slots != 0 || storage != 192 {
-				t.Fatal(pool, warm, vms, slots, storage, err)
+			pool, err := (supply.ResourceUsage{}).WarmMembers(ctx, service.State.Database())
+			if err != nil {
+				t.Fatal(err)
+			}
+			var vms, slots, storage int
+			if err = service.State.Database().QueryRow("SELECT (SELECT COUNT(*) FROM vms WHERE deleted_at IS NULL),(SELECT SUM(sandbox_slots) FROM quota_resources WHERE deleted_at IS NULL),(SELECT SUM(storage_mib) FROM quota_resources WHERE deleted_at IS NULL)").Scan(&vms, &slots, &storage); err != nil || pool != 0 || vms != 0 || slots != 0 || storage != 192 {
+				t.Fatal(pool, vms, slots, storage, err)
 			}
 			unchanged, err := service.OperationMonitor.GetForTenant(ctx, "tenant", original.ID)
 			if err != nil || !reflect.DeepEqual(unchanged, original) {
@@ -186,7 +185,7 @@ func TestHavenSupplyCleanupFenceAndRecovery(t *testing.T) {
 				TenantID: "tenant",
 			}, "refill", operation.Intent{
 				Action:     "refill",
-				TemplateID: "golden",
+				SnapshotID: testapp.WarmSnapshot(t, service),
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -226,7 +225,7 @@ func TestHavenSupplyCleanupFenceAndRecovery(t *testing.T) {
 				}
 			}
 			var count int
-			if err = service.State.Database().QueryRow("SELECT COUNT(*) FROM pool_slots WHERE deleted_at IS NULL AND status='cleanup'").Scan(&count); err != nil || count != 1 {
+			if err = service.State.Database().QueryRow("SELECT COUNT(*) FROM operation_steps WHERE cleanup_resource_kind='supply_cleanup' AND cleanup_status='pending'").Scan(&count); err != nil || count != 1 {
 				t.Fatal("unproved cleanup freed pool capacity", count, err)
 			}
 			service = testapp.ReopenCloneService(t, service, service.Options.Backend)
@@ -236,8 +235,9 @@ func TestHavenSupplyCleanupFenceAndRecovery(t *testing.T) {
 			}, collector.ID); err != nil {
 				t.Fatal(err)
 			}
-			if err = service.State.Database().QueryRow("SELECT COUNT(*) FROM pool_slots WHERE deleted_at IS NULL").Scan(&count); err != nil || count != 0 {
-				t.Fatal(count, err)
+			members, err := (supply.ResourceUsage{}).WarmMembers(ctx, service.State.Database())
+			if err != nil || members != 0 {
+				t.Fatal(members, err)
 			}
 		})
 	}

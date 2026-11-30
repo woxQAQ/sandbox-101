@@ -10,6 +10,7 @@ import (
 	"github.com/woxQAQ/haven/egress"
 	"github.com/woxQAQ/haven/internal/errs"
 	"github.com/woxQAQ/haven/internal/testapp"
+	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
 	"github.com/woxQAQ/haven/operation"
 )
@@ -26,7 +27,8 @@ func TestHavenClaimNetworkModeVocabulary(t *testing.T) {
 	admit := func(key, mode string) (operation.State, error) {
 		return service.Sandboxes.AdmitClaim(context.Background(), principal, key, operation.Intent{
 			Action:     "claim",
-			TemplateID: "cold",
+			Image:      testfixture.ColdImage,
+			Shape:      testfixture.ColdShape,
 			TTLSeconds: 60,
 			Policy: egress.Policy{
 				Mode: mode,

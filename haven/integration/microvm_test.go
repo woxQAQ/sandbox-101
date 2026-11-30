@@ -43,19 +43,6 @@ func TestMicroVMLifecycle(t *testing.T) {
 		MemoryMiB: microVMMemoryMiB(t),
 		DiskMiB:   512,
 	}
-	_, err = client.PutTemplate(
-		ctx,
-		prefix+"-template",
-		types.Template{
-			ID:    prefix,
-			Image: image,
-			Shape: shape,
-		},
-		false,
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
 	var ids []string
 	defer func() {
 		cleanup, stop := context.WithTimeout(context.Background(), time.Minute)
@@ -78,7 +65,8 @@ func TestMicroVMLifecycle(t *testing.T) {
 		prefix+"-claim",
 		types.Command{
 			Action:     "claim",
-			TemplateID: prefix,
+			Image:      image,
+			Shape:      shape,
 			TTLSeconds: 600,
 			Policy: types.Policy{
 				Mode: "none",

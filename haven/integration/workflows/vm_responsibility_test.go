@@ -31,9 +31,9 @@ func TestHavenStepConcurrentReplayAndCancellation(t *testing.T) {
 	for range 16 {
 		workers.Go(func() {
 			operation, err := service.Provisioning.AdmitCold(context.Background(), machine.FreshRequest{
-				TenantID:   "tenant",
-				Key:        "concurrent",
-				TemplateID: "cold",
+				TenantID: "tenant",
+				Key:      "concurrent",
+				Image:    testfixture.ColdImage, Shape: testfixture.ColdShape,
 			})
 			if err != nil {
 				t.Error(err)
@@ -68,9 +68,9 @@ func TestHavenStepConcurrentReplayAndCancellation(t *testing.T) {
 		return nil
 	})
 	operation, err := service.Provisioning.AdmitCold(ctx, machine.FreshRequest{
-		TenantID:   "tenant",
-		Key:        "cancel-wait",
-		TemplateID: "cold",
+		TenantID: "tenant",
+		Key:      "cancel-wait",
+		Image:    testfixture.ColdImage, Shape: testfixture.ColdShape,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -91,20 +91,21 @@ func TestHavenProvisionRejectsChangedTemplateRequest(t *testing.T) {
 		return nil
 	})
 	accepted, err := service.Provisioning.AdmitCold(t.Context(), machine.FreshRequest{
-		TenantID:   "tenant",
-		Key:        "interrupted",
-		TemplateID: "cold",
+		TenantID: "tenant",
+		Key:      "interrupted",
+		Image:    testfixture.ColdImage, Shape: testfixture.ColdShape,
 	})
 	if !errors.Is(err, errs.ErrInterrupted) || accepted.ID == "" {
 		t.Fatalf("expected a committed admission before dispatch, got %v", err)
 	}
 	// Tamper with the frozen intent document; the equivalent legacy write hit
 	// operation_resource_requests before 029 moved requests into operations.request.
-	if _, err := service.State.Database().Exec("UPDATE operations SET request=replace(request,'\"cold\"','\"changed\"') WHERE id=?", accepted.ID); err != nil {
+	changed := "sha256:" + strings.Repeat("b", 64)
+	if _, err := service.State.Database().Exec("UPDATE operations SET request=replace(request,?,?) WHERE id=?", testfixture.ColdImage, changed, accepted.ID); err != nil {
 		t.Fatal(err)
 	}
 	if err := service.Provisioning.Resume(accepted.ID); err == nil || !strings.Contains(err.Error(), "cold request differs from frozen step") {
-		t.Fatalf("expected changed template rejection, got %v", err)
+		t.Fatalf("expected changed image rejection, got %v", err)
 	}
 	if backend.Count("prepare") != 0 || backend.Count("launch") != 0 {
 		t.Fatal("provisioning acted on changed template request")
@@ -115,7 +116,7 @@ func TestHavenStepMissingSourceAndQuotaRetainState(t *testing.T) {
 	testutil.ParallelLifecycle(t)
 	for _, scenario := range []string{
 		"quota-boundary",
-		"missing-template-owner",
+		"missing-image-owner",
 		"missing-tenant",
 		"catalog-manifest-mismatch",
 	} {
@@ -127,15 +128,15 @@ func TestHavenStepMissingSourceAndQuotaRetainState(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-			case "missing-template-owner":
-				// Simulate damage to the registry entry. Normal writes are guarded by
-				// the publisher cross-check in LoadOwnedTemplateInTx.
-				result, err := service.State.Database().Exec("DELETE FROM templates WHERE id='cold'")
+			case "missing-image-owner":
+				// Simulate damage to the published image catalog. Provisioning
+				// must re-read the image authority inside its transaction.
+				result, err := service.State.Database().Exec("DELETE FROM images WHERE digest=?", testfixture.ColdImage)
 				if err != nil {
 					t.Fatal(err)
 				}
 				if err := store.RequireOne(result.RowsAffected()); err != nil {
-					t.Fatal("remove cold template owner", err)
+					t.Fatal("remove fixture image owner", err)
 				}
 			case "missing-tenant":
 				if _, err := service.State.Database().Exec("DELETE FROM tenants WHERE id='tenant'"); err != nil {
@@ -158,9 +159,9 @@ func TestHavenStepMissingSourceAndQuotaRetainState(t *testing.T) {
 				t.Fatal(err)
 			}
 			if _, err := service.Provisioning.AdmitCold(context.Background(), machine.FreshRequest{
-				TenantID:   "tenant",
-				Key:        "denied",
-				TemplateID: "cold",
+				TenantID: "tenant",
+				Key:      "denied",
+				Image:    testfixture.ColdImage, Shape: testfixture.ColdShape,
 			}); err == nil {
 				t.Fatal("unproved admission accepted")
 			}
@@ -217,12 +218,11 @@ func TestHavenStepReleaseAtomicRetirement(t *testing.T) {
 		table     string
 		condition string
 	}{
-		{"UPDATE OF deleted_at", "quota_refs", "OLD.kind='vm_disk'"},
 		{"UPDATE OF deleted_at", "quota_resources", "OLD.kind='vm_disk'"},
-		{"UPDATE OF deleted_at", "instances", "1"},
+		{"UPDATE OF deleted_at", "vm_generations", "1"},
 		{"UPDATE OF deleted_at", "vms", "1"},
 		{"UPDATE OF deleted_at", "deletion_claims", "1"},
-		{"UPDATE", "cleanup_intents", "NEW.status='done'"},
+		{"UPDATE", "operation_steps", "NEW.cleanup_status='done'"},
 		{"UPDATE", "operation_steps", "NEW.action='release' AND NEW.status='succeeded'"},
 		{"UPDATE", "operations", "NEW.status='succeeded'"},
 	} {
@@ -256,7 +256,7 @@ func TestHavenStepReleaseAtomicRetirement(t *testing.T) {
 					t.Fatal("fixture did not reach actual file removal", err)
 				}
 				var slots, storage, vm, receipt, cleanup int
-				if err = service.State.Database().QueryRow("SELECT (SELECT SUM(sandbox_slots) FROM quota_resources WHERE deleted_at IS NULL),(SELECT SUM(storage_mib) FROM quota_resources WHERE deleted_at IS NULL),(SELECT COUNT(*) FROM vms WHERE deleted_at IS NULL),(SELECT COUNT(*) FROM deletion_claims WHERE deleted_at IS NULL),(SELECT COUNT(*) FROM cleanup_intents WHERE status='pending')").Scan(&slots, &storage, &vm, &receipt, &cleanup); err != nil || slots != 1 || storage != 64 || vm != 1 || receipt != 1 || cleanup != 1 {
+				if err = service.State.Database().QueryRow("SELECT (SELECT SUM(sandbox_slots) FROM quota_resources WHERE deleted_at IS NULL),(SELECT SUM(storage_mib) FROM quota_resources WHERE deleted_at IS NULL),(SELECT COUNT(*) FROM vms WHERE deleted_at IS NULL),(SELECT COUNT(*) FROM deletion_claims WHERE deleted_at IS NULL),(SELECT COUNT(*) FROM operation_steps WHERE cleanup_status='pending')").Scan(&slots, &storage, &vm, &receipt, &cleanup); err != nil || slots != 1 || storage != 64 || vm != 1 || receipt != 1 || cleanup != 1 {
 					t.Fatal("partial responsibility retirement", slots, storage, vm, receipt, cleanup, err)
 				}
 				if _, err = service.State.Database().Exec("DROP TRIGGER reject_retirement"); err != nil {
@@ -294,7 +294,10 @@ func TestHavenStepReleaseRetainsForeignReference(t *testing.T) {
 	if !errors.Is(err, errs.ErrInterrupted) {
 		t.Fatal(err)
 	}
-	if _, err = service.State.Database().Exec("INSERT INTO resource_refs(resource_kind,resource_id,holder_kind,holder_id) VALUES('vm',?,'reader','foreign-reader')", claim.Result.VMID); err != nil {
+	// A second sandbox that still claims the VM is a foreign reader the release
+	// never handed over.
+	if _, err = service.State.Database().Exec(`INSERT INTO sandboxes(id,tenant,state,image,vcpus,memory_mib,disk_mib,creation_epoch,created_at,provision_source,last_error,operation_id,vm_id,instance,snapshot_id,source_operation_id,slot_operation_id,slot_input_hash,token_digest,settings,settings_generation,fence_operation_id)
+SELECT 'foreign-reader',tenant,'running',image,vcpus,memory_mib,disk_mib,creation_epoch,created_at,provision_source,last_error,NULL,vm_id,instance,snapshot_id,NULL,NULL,NULL,'',NULL,NULL,NULL FROM sandboxes WHERE vm_id=?`, claim.Result.VMID); err != nil {
 		t.Fatal(err)
 	}
 	service = testapp.ReopenCloneService(t, service, backend)

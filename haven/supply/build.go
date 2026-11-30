@@ -41,13 +41,6 @@ func (s *Supply) supplyCandidate(step SupplyStep, source machine.ResourceStep) e
 	if !reflect.DeepEqual(current, step) {
 		return fmt.Errorf("supply current intent changed")
 	}
-	intent, err := dbgen.New(tx).GetIntent(s.ctx, step.Input.Template.ID)
-	if err != nil {
-		return err
-	}
-	if intent.TenantID != step.Input.Template.TenantID || intent.CandidateOperationID != step.OperationID {
-		return fmt.Errorf("%w: template build was superseded", errs.ErrConflict)
-	}
 	if err = s.proofs.VerifyGeneration(s.ctx, tx, source); err != nil {
 		return err
 	}
@@ -55,7 +48,7 @@ func (s *Supply) supplyCandidate(step SupplyStep, source machine.ResourceStep) e
 	if err != nil {
 		return err
 	}
-	destination, err := s.ownership.ReadSandbox(s.ctx, tx, step.Input.SandboxID, step.Input.Template.TenantID)
+	destination, err := s.ownership.ReadSandbox(s.ctx, tx, step.Input.SandboxID, step.Input.Spec.TenantID)
 	if err != nil {
 		return err
 	}
@@ -87,7 +80,7 @@ func (s *Supply) runBuild(step SupplyStep) error {
 		if err = s.opts.Guest.Info(s.ctx, source.Input.Resource); err != nil {
 			return err
 		}
-		if step.Input.Template.Warmup != "" {
+		if step.Input.Spec.Warmup != "" {
 			if err = s.setSupplyState(&step, SupplyState{
 				Phase: "warmup_inflight",
 			}); err != nil {
@@ -96,7 +89,7 @@ func (s *Supply) runBuild(step SupplyStep) error {
 			if err = s.fault("build_warmup_intent"); err != nil {
 				return err
 			}
-			if err = s.opts.Guest.Exec(s.ctx, source.Input.Resource, "haven-op:"+step.OperationID+":template-warmup", step.Input.Template.Warmup); err != nil {
+			if err = s.opts.Guest.Exec(s.ctx, source.Input.Resource, "haven-op:"+step.OperationID+":template-warmup", step.Input.Spec.Warmup); err != nil {
 				return err
 			}
 		}
@@ -124,8 +117,8 @@ func (s *Supply) runBuild(step SupplyStep) error {
 			return fmt.Errorf("%w: build source network/readiness verification failed", errs.ErrConflict)
 		}
 		if err = s.opts.Guest.Activate(s.ctx, source.Input.Resource, guest.Activation{
-			SandboxID:     "template-" + step.Input.Template.ID,
-			Hostname:      "sandbox-template",
+			SandboxID:     "build-" + step.Input.SandboxID,
+			Hostname:      "sandbox-build",
 			ResetIdentity: true,
 			Env:           map[string]string{},
 			Network:       "none",
@@ -157,7 +150,7 @@ func (s *Supply) runBuild(step SupplyStep) error {
 		}
 		captures := s.captures
 		if _, err = captures.AdmitForParent(s.ctx, machine.CaptureRequest{
-			TenantID:         step.Input.Template.TenantID,
+			TenantID:         step.Input.Spec.TenantID,
 			Key:              step.OperationID + ":capture",
 			SandboxID:        step.Input.SandboxID,
 			ExpectedInstance: source.State.Witness,
@@ -184,7 +177,7 @@ func (s *Supply) runBuild(step SupplyStep) error {
 			Role:  "release",
 		}
 		if _, err = s.vmReclamation.AdmitReleaseForParent(s.ctx, machine.ReleaseRequest{
-			TenantID:  step.Input.Template.TenantID,
+			TenantID:  step.Input.Spec.TenantID,
 			Key:       step.OperationID + ":release",
 			SandboxID: step.Input.SandboxID,
 		}, parent); err != nil {
@@ -213,7 +206,7 @@ func (s *Supply) runBuild(step SupplyStep) error {
 	defer func() {
 		_ = tx.Rollback()
 	}()
-	result, err := s.publishTemplate(s.ctx, tx, step, capture.Input.Snapshot.ID)
+	result, err := s.publishBuild(s.ctx, tx, step, capture.Input.Snapshot.ID)
 	if err != nil {
 		return err
 	}
@@ -244,7 +237,7 @@ func (s *Supply) runSupply(step SupplyStep) (runErr error) {
 	if step.Input.Command.Action == "refill" {
 		return s.runRefill(step)
 	}
-	if step.Input.Command.Action == "template_build" {
+	if step.Input.Command.Action == "build" {
 		return s.runBuild(step)
 	}
 	return fmt.Errorf("unsupported supply workflow")
@@ -299,11 +292,6 @@ func (s *Supply) failSupply(step SupplyStep) error {
 		WitnessHash:  step.Hash,
 	})); err != nil {
 		return err
-	}
-	if step.Input.Command.Action == "refill" {
-		if err = store.RequireOne(dbgen.New(tx).MarkPendingCleanup(s.ctx, step.OperationID)); err != nil {
-			return err
-		}
 	}
 	if err = s.committer.Complete(tx, operation.Outcome{
 		ID:     step.OperationID,

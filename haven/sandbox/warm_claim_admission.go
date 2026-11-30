@@ -3,11 +3,13 @@ package sandbox
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"reflect"
 	"time"
 
 	"github.com/woxQAQ/haven/authorization"
+	"github.com/woxQAQ/haven/credentials"
 	"github.com/woxQAQ/haven/internal/errs"
 	"github.com/woxQAQ/haven/machine"
 	"github.com/woxQAQ/haven/operation"
@@ -24,7 +26,7 @@ type WarmClaimRequest struct {
 	Principal authorization.Principal
 	Key       string
 	Admission ClaimAdmission
-	Template  supply.TemplateRecord
+	Spec      supply.ProvisionSpec
 	Restore   machine.SnapshotSource
 }
 
@@ -56,7 +58,7 @@ func (wc *WarmClaims) TryAdmit(ctx context.Context, request WarmClaimRequest) (o
 	if !found || err != nil {
 		return empty, false, err
 	}
-	accepted, err := persistWarmClaim(ctx, tx, request, selection)
+	accepted, err := persistWarmClaim(ctx, tx, wc.store.Credentials, request, selection)
 	if err != nil {
 		return empty, false, err
 	}
@@ -66,6 +68,7 @@ func (wc *WarmClaims) TryAdmit(ctx context.Context, request WarmClaimRequest) (o
 	if err = tx.Commit(); err != nil {
 		return empty, false, err
 	}
+	wc.warmQueue.Remove(selection.poolID)
 	wc.registry.SetOperationSecrets(accepted.ID, request.Admission.Secrets)
 	if err = wc.fault("warm_claim_admitted"); err != nil {
 		return accepted, true, err
@@ -90,60 +93,64 @@ type warmClaimSelection struct {
 func (wc *WarmClaims) verifyReadyPool(ctx context.Context, tx *sql.Tx, request WarmClaimRequest) (warmClaimSelection, bool, error) {
 	var selection warmClaimSelection
 	tenantID := request.Principal.TenantID
-	selectedTemplate, restore := request.Template, request.Restore
-	current, err := supply.LoadOwnedTemplateInTx(ctx, tx, tenantID, request.Admission.Command.TemplateID)
+	spec, restore := request.Spec, request.Restore
+	if spec.TenantID != tenantID || spec.SnapshotID == "" || !spec.Config().Equal(restore.Snapshot.Manifest.Config) {
+		return selection, false, fmt.Errorf("%w: warm claim spec differs from its source", errs.ErrConflict)
+	}
+	currentRestore, err := wc.proofs.Snapshots().LoadSnapshotSourceForRestoreInTx(ctx, tx, tenantID, spec.SnapshotID)
 	if err != nil {
 		return selection, false, err
 	}
-	if !reflect.DeepEqual(current, selectedTemplate) {
-		return selection, false, fmt.Errorf("%w: warm claim template version changed", errs.ErrConflict)
-	}
-	if err = supply.ValidateWarmCatalog(ctx, wc.proofs, tx, selectedTemplate); err != nil {
-		return selection, false, err
-	}
-	poolID, selected, source, found, err := supply.ReadyWarm(ctx, wc.proofs, tx, selectedTemplate)
-	if !found || err != nil {
-		return selection, false, err
-	}
-	currentRestore, err := wc.proofs.Snapshots().LoadSnapshotSourceForRestoreInTx(ctx, tx, tenantID, selectedTemplate.SnapshotID)
-	if err != nil {
-		return selection, false, err
-	}
-	if !reflect.DeepEqual(currentRestore, restore) || !reflect.DeepEqual(source.Input.Restore, &restore) {
+	if !reflect.DeepEqual(currentRestore, restore) {
 		return selection, false, fmt.Errorf("%w: warm fallback source publication changed", errs.ErrConflict)
 	}
-	limits, err := authorization.LoadTenantLimits(ctx, tx, tenantID)
-	if err != nil {
-		return selection, false, err
+	for _, candidate := range wc.warmQueue.Candidates(tenantID, spec.SnapshotID) {
+		selected, source, err := supply.VerifyReadyWarm(ctx, wc.proofs, tx, candidate.Refill)
+		if errors.Is(err, errs.ErrConflict) {
+			// The member was selected or retired after it entered the ready
+			// index; the next frozen candidate may still serve this claim.
+			continue
+		}
+		if err != nil {
+			return selection, false, err
+		}
+		if !reflect.DeepEqual(source.Input.Restore, &restore) {
+			return selection, false, fmt.Errorf("%w: warm fallback source publication changed", errs.ErrConflict)
+		}
+		limits, err := authorization.LoadTenantLimits(ctx, tx, tenantID)
+		if err != nil {
+			return selection, false, err
+		}
+		usage, err := quota.TenantUsage(ctx, tx, tenantID)
+		if err != nil {
+			return selection, false, err
+		}
+		if usage.Slots >= limits.MaxSandboxes || usage.StorageMiB > limits.MaxStorageMiB {
+			return selection, false, fmt.Errorf("%w: tenant claim quota exhausted", errs.ErrExhausted)
+		}
+		pooledSandbox, err := LoadSandbox(ctx, tx, selected.SandboxID, tenantID)
+		if err != nil {
+			return selection, false, err
+		}
+		if pooledSandbox.State != ownership.StateProvisioning || pooledSandbox.SourceOperation != source.OperationID || pooledSandbox.Instance != selected.Instance || pooledSandbox.SlotAssignment != nil {
+			return selection, false, fmt.Errorf("%w: warm allocation current sandbox identity changed", errs.ErrManualRecovery)
+		}
+		return warmClaimSelection{
+			poolID:   candidate.Refill,
+			selected: selected,
+			source:   source,
+		}, true, nil
 	}
-	usage, err := quota.TenantUsage(ctx, tx, tenantID)
-	if err != nil {
-		return selection, false, err
-	}
-	if usage.Slots >= limits.MaxSandboxes || usage.StorageMiB > limits.MaxStorageMiB {
-		return selection, false, fmt.Errorf("%w: tenant claim quota exhausted", errs.ErrExhausted)
-	}
-	pooledSandbox, err := LoadSandbox(ctx, tx, selected.SandboxID, tenantID)
-	if err != nil {
-		return selection, false, err
-	}
-	if pooledSandbox.State != ownership.StateProvisioning || pooledSandbox.SourceOperation != source.OperationID || pooledSandbox.Instance != selected.Instance || pooledSandbox.SlotAssignment != nil {
-		return selection, false, fmt.Errorf("%w: warm allocation current sandbox identity changed", errs.ErrManualRecovery)
-	}
-	return warmClaimSelection{
-		poolID:   poolID,
-		selected: selected,
-		source:   source,
-	}, true, nil
+	return selection, false, nil
 }
 
 // persistWarmClaim freezes the accepted claim, its activation and the pool
 // custody transfer into the caller's transaction; the caller still owns the
 // commit and the post-commit secret registration and dispatch.
-func persistWarmClaim(ctx context.Context, tx *sql.Tx, request WarmClaimRequest, selection warmClaimSelection) (operation.State, error) {
+func persistWarmClaim(ctx context.Context, tx *sql.Tx, credentialStore *credentials.Store, request WarmClaimRequest, selection warmClaimSelection) (operation.State, error) {
 	var empty operation.State
 	tenantID, key, admission := request.Principal.TenantID, request.Key, request.Admission
-	selectedTemplate, restore := request.Template, request.Restore
+	spec, restore := request.Spec, request.Restore
 	poolID, selected, source := selection.poolID, selection.selected, selection.source
 	accepted := operation.State{
 		ID:     operation.NewID("op-"),
@@ -152,7 +159,7 @@ func persistWarmClaim(ctx context.Context, tx *sql.Tx, request WarmClaimRequest,
 		Result: operation.Result{
 			SandboxID:     selected.SandboxID,
 			VMID:          selected.VMID,
-			SnapshotID:    selectedTemplate.SnapshotID,
+			SnapshotID:    selected.SnapshotID,
 			ResourceReady: true,
 		},
 	}
@@ -168,7 +175,7 @@ func persistWarmClaim(ctx context.Context, tx *sql.Tx, request WarmClaimRequest,
 		RestoreSource:   restore,
 	}
 	hash := operation.Digest(operation.Encode(input))
-	birth := NewSandboxBirth(selectedTemplate, warmAttempt)
+	birth := NewSandboxBirth(spec, warmAttempt)
 	activation := ActivationInput{
 		Attempt:           warmAttempt,
 		AllowFallback:     true,
@@ -185,17 +192,20 @@ func persistWarmClaim(ctx context.Context, tx *sql.Tx, request WarmClaimRequest,
 	operations := operation.NewInTx(tx)
 	var err error
 	if err = operations.RecordAdmission(ctx, operation.Admission{
-		ID:        accepted.ID,
-		ScopeKind: operation.ScopeTenant,
-		ScopeID:   tenantID,
-		Key:       key,
-		Request:   frozen,
-		Status:    accepted.Status,
-		Result:    accepted.Result,
+		ID:         accepted.ID,
+		ScopeKind:  operation.ScopeTenant,
+		ScopeID:    tenantID,
+		Key:        key,
+		CallerRole: operation.CallerRole(request.Principal),
+		Request:    frozen,
+		Status:     accepted.Status,
+		Result:     accepted.Result,
 	}); err != nil {
 		return empty, err
 	}
-	if err = operations.RecordCommandMAC(ctx, accepted.ID, admission.MAC); err != nil {
+	// The pool custody is verified while it is still unclaimed; the anchor and
+	// slot assignment below are the handoff that ends it.
+	if err = supply.SelectWarm(ctx, tx, poolID, selected); err != nil {
 		return empty, err
 	}
 	queries := dbgen.New(tx)
@@ -208,6 +218,7 @@ func persistWarmClaim(ctx context.Context, tx *sql.Tx, request WarmClaimRequest,
 		}),
 		CandidateResourceID: selected.SandboxID,
 		ExpectedInstance:    selected.Instance,
+		SourceOperationID:   poolID,
 	})); err != nil {
 		return empty, err
 	}
@@ -215,10 +226,7 @@ func persistWarmClaim(ctx context.Context, tx *sql.Tx, request WarmClaimRequest,
 	if err = insertSettings(ctx, tx, selected.SandboxID, settings); err != nil {
 		return empty, err
 	}
-	if err = store.RequireOne(dbgen.New(tx).InsertFence(ctx, dbgen.InsertFenceParams{
-		SandboxID:   selected.SandboxID,
-		OperationID: accepted.ID,
-	})); err != nil {
+	if err = insertFence(ctx, tx, selected.SandboxID, accepted.ID); err != nil {
 		return empty, err
 	}
 	if err = insertActivationStep(ctx, tx, accepted.ID, selected.VMID, activation); err != nil {
@@ -232,7 +240,7 @@ func persistWarmClaim(ctx context.Context, tx *sql.Tx, request WarmClaimRequest,
 		SourceOperationID: optionalID(source.OperationID),
 		ClaimID:           optionalID(accepted.ID),
 		SlotInputHash:     optionalID(hash),
-		TemplateID:        birth.TemplateID,
+		Image:             birth.Image,
 		Vcpus:             int64(birth.Shape.VCPUs),
 		MemoryMib:         birth.Shape.MemoryMiB,
 		DiskMib:           birth.Shape.DiskMiB,
@@ -241,14 +249,14 @@ func persistWarmClaim(ctx context.Context, tx *sql.Tx, request WarmClaimRequest,
 	})); err != nil {
 		return empty, err
 	}
+	if err = ensureSandboxCredential(ctx, credentialStore, tx, tenantID, selected.SandboxID); err != nil {
+		return empty, err
+	}
 	if err = quota.ChargeWarmSlot(ctx, tx, tenantID, selected.SandboxID, source.Input.SlotOperation); err != nil {
 		return empty, err
 	}
-	if err = supply.SelectWarm(ctx, tx, poolID, selected); err != nil {
-		return empty, err
-	}
-	if err = machine.PinSnapshotSource(ctx, tx, tenantID, machine.SourceLease{
-		SnapshotID:  selectedTemplate.SnapshotID,
+	if err = machine.PinSnapshotSource(ctx, tx, machine.SourceLease{
+		SnapshotID:  selected.SnapshotID,
 		OperationID: accepted.ID,
 		StepKey:     warmClaimStepKey,
 	}); err != nil {

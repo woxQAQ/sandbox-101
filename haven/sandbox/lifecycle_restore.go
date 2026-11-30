@@ -136,7 +136,7 @@ func (p *Provisioner) AdmitRestoreWithParent(ctx context.Context, request machin
 	if !reflect.DeepEqual(currentMachine.Resource.Config.Shape, config.Shape) || currentMachine.Resource.Config.Image != config.Image {
 		return empty, fmt.Errorf("restore target shape/image mismatch")
 	}
-	refs, err := quota.CountResourceHolders(ctx, tx, "vm", prior.Candidate)
+	owners, err := machine.CountVMOwnerHolders(ctx, tx, prior.Candidate)
 	if err != nil {
 		return empty, err
 	}
@@ -148,7 +148,7 @@ func (p *Provisioner) AdmitRestoreWithParent(ctx context.Context, request machin
 	if err != nil {
 		return empty, err
 	}
-	if refs != 1 || instances != 1+int64(len(prior.Input.Ancestors)) || versions != instances {
+	if owners != 1 || instances != 1+int64(len(prior.Input.Ancestors)) || versions != instances {
 		return empty, fmt.Errorf("restore target has unrecorded resource users or versions")
 	}
 	limits, err := authorization.LoadTenantLimits(ctx, tx, request.TenantID)
@@ -163,13 +163,13 @@ func (p *Provisioner) AdmitRestoreWithParent(ctx context.Context, request machin
 	if limits.MaxSandboxes < 0 || limits.MaxStorageMiB < 0 || usage.Slots > limits.MaxSandboxes || usage.StorageMiB > limits.MaxStorageMiB || shape.DiskMiB > limits.MaxStorageMiB-usage.StorageMiB {
 		return empty, fmt.Errorf("restore tenant peak quota exhausted")
 	}
-	held, err := quota.ReservedBytes(ctx, tx)
+	held, err := quota.HostUsage(ctx, tx)
 	if err != nil {
 		return empty, err
 	}
 	reserve := (shape.MemoryMiB + shape.DiskMiB + 64) << 20
-	if held > free || p.capacity.SafetyBytes > free-held || reserve > free-held-p.capacity.SafetyBytes {
-		return empty, fmt.Errorf("restore host peak reservation exhausted")
+	if held.Bytes > free || p.capacity.SafetyBytes > free-held.Bytes || reserve > free-held.Bytes-p.capacity.SafetyBytes {
+		return empty, fmt.Errorf("restore host peak budget exhausted")
 	}
 	accepted := operation.State{
 		ID:     operation.NewID("op-"),
@@ -199,7 +199,6 @@ func (p *Provisioner) AdmitRestoreWithParent(ctx context.Context, request machin
 	input := machine.ResourceInput{
 		SlotAssignment: destination.SlotAssignment,
 		SlotBudget:     budget,
-		TemplateID:     prior.Input.TemplateID,
 		Resource:       resource,
 		Image:          manifest,
 		TenantID:       request.TenantID,
@@ -260,10 +259,7 @@ func (p *Provisioner) AdmitRestoreWithParent(ctx context.Context, request machin
 	if err = machine.RetainGenerationIntent(ctx, tx, accepted.ID, currentMachine); err != nil {
 		return empty, err
 	}
-	if err = quota.Reserve(ctx, tx, quota.Reservation{
-		Owner: "restore:" + accepted.ID,
-		Bytes: reserve,
-	}); err != nil {
+	if err = quota.SetStepHostCharge(ctx, tx, accepted.ID, "resource", quota.HostBound{Bytes: reserve}); err != nil {
 		return empty, err
 	}
 	if err = quota.AddCost(ctx, tx, quota.Cost{
@@ -277,35 +273,10 @@ func (p *Provisioner) AdmitRestoreWithParent(ctx context.Context, request machin
 	}); err != nil {
 		return empty, err
 	}
-	if err = quota.AddCostReference(ctx, tx, quota.CostReference{
-		TenantID:   request.TenantID,
-		Kind:       "pending_storage",
-		Key:        accepted.ID + ":resource",
-		HolderKind: "engine_dependency",
-		HolderID:   accepted.ID + ":resource",
-	}); err != nil {
-		return empty, err
-	}
-	if err = machine.PinSnapshotSource(ctx, tx, request.TenantID, machine.SourceLease{
+	if err = machine.PinSnapshotSource(ctx, tx, machine.SourceLease{
 		SnapshotID:  request.SnapshotID,
 		OperationID: accepted.ID,
 		StepKey:     "resource",
-	}); err != nil {
-		return empty, err
-	}
-	if err = quota.TransferResourceReference(ctx, tx, quota.ResourceReference{
-		Kind:       "vm",
-		ID:         resource.VMID,
-		HolderKind: "sandbox",
-		HolderID:   destination.ID,
-	}, "step", accepted.ID+":resource"); err != nil {
-		return empty, err
-	}
-	if err = quota.AddResourceReference(ctx, tx, quota.ResourceReference{
-		Kind:       "image",
-		ID:         resource.Config.Image,
-		HolderKind: "step",
-		HolderID:   accepted.ID + ":resource",
 	}); err != nil {
 		return empty, err
 	}

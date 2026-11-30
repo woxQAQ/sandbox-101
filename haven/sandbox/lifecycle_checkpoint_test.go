@@ -2,7 +2,6 @@ package sandbox_test
 
 import (
 	"context"
-	"fmt"
 	"reflect"
 	"testing"
 	"time"
@@ -43,6 +42,7 @@ func TestHavenCheckpointResponsibilityRejectsSQL(t *testing.T) {
 					SandboxID: claim.Result.SandboxID,
 				}
 				var original operation.State
+				publishedID := ""
 				if mode == "paused" {
 					if _, err := service.CommandAdmission.Execute(ctx, principal, "pause", operation.Intent{
 						Action:    "pause",
@@ -57,9 +57,13 @@ func TestHavenCheckpointResponsibilityRejectsSQL(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
+					publishedID = original.Result.CheckpointID
+					if publishedID == "" {
+						publishedID = original.Result.SnapshotID
+					}
 					command = operation.Intent{
 						Action:       "checkpoint_delete",
-						CheckpointID: original.Result.CheckpointID,
+						CheckpointID: publishedID,
 					}
 				}
 				captures := backend.Count("capture")
@@ -67,32 +71,32 @@ func TestHavenCheckpointResponsibilityRejectsSQL(t *testing.T) {
 				if err := service.State.Database().QueryRow("SELECT SUM(storage_mib) FROM quota_resources WHERE deleted_at IS NULL").Scan(&storageBefore); err != nil {
 					t.Fatal(err)
 				}
-				transition, row := "INSERT", "NEW"
-				if mode == "delete" {
-					transition, row = "UPDATE OF deleted_at", "OLD"
-				}
+				// The checkpoint publication is the guarded flag flip on the
+				// snapshot row; rejection targets that exact write.
 				raise := "RAISE(IGNORE)"
 				if rejection == "ABORT" {
 					raise = "RAISE(ABORT,'checkpoint reference rejected')"
 				}
-				trigger := fmt.Sprintf("CREATE TRIGGER reject_checkpoint_reference BEFORE %s ON quota_refs WHEN %s.holder_kind='active_use' AND %s.holder_id LIKE 'checkpoint-binding:%%' BEGIN SELECT %s; END", transition, row, row, raise)
+				trigger := "CREATE TRIGGER reject_checkpoint_reference BEFORE UPDATE OF published ON snapshots BEGIN SELECT " + raise + "; END"
 				if _, err := service.State.Database().Exec(trigger); err != nil {
 					t.Fatal(err)
 				}
 				if _, err := service.CommandAdmission.Execute(ctx, principal, "blocked", command); err == nil {
 					t.Fatal("checkpoint responsibility rejection was reported as success")
 				}
-				var bindings, resources, costs, requests int
+				// A public checkpoint identity is its published snapshot row, and the
+				// same row must be witnessed by the completed checkpoint step.
+				var checkpoints, backed, costs, requests int
 				if err := service.State.Database().QueryRow(`SELECT
-					(SELECT COUNT(*) FROM checkpoint_bindings WHERE deleted_at IS NULL),
-					(SELECT COUNT(*) FROM resource_refs WHERE deleted_at IS NULL AND holder_kind='checkpoint_binding'),
-					(SELECT COUNT(*) FROM quota_refs WHERE deleted_at IS NULL AND holder_id LIKE 'checkpoint-binding:%'),
-					(SELECT COUNT(*) FROM operations WHERE scope_kind='tenant' AND scope_id='tenant' AND idem_key='blocked')`).Scan(&bindings, &resources, &costs, &requests); err != nil {
+					(SELECT COUNT(*) FROM snapshots WHERE deleted_at IS NULL AND published=1 AND tenant_id='tenant'),
+					(SELECT COUNT(*) FROM snapshots s JOIN operation_steps st ON st.operation_id=s.capture_operation_id AND st.step_key='capture' AND st.status='succeeded' WHERE s.deleted_at IS NULL AND s.published=1 AND s.tenant_id='tenant'),
+					(SELECT COUNT(*) FROM quota_resources WHERE deleted_at IS NULL AND tenant_id='tenant' AND kind='snapshot'),
+					(SELECT COUNT(*) FROM operations WHERE scope_kind='tenant' AND scope_id='tenant' AND idem_key='blocked')`).Scan(&checkpoints, &backed, &costs, &requests); err != nil {
 					t.Fatal(err)
 				}
-				wantBindings, wantRequests := 0, 0
+				wantCheckpoints, wantRequests := 0, 0
 				if mode == "delete" {
-					wantBindings = 1
+					wantCheckpoints = 1
 				}
 				if mode == "running" {
 					wantRequests = 1
@@ -102,8 +106,11 @@ func TestHavenCheckpointResponsibilityRejectsSQL(t *testing.T) {
 				} else if backend.Count("capture") != captures {
 					t.Fatal("metadata checkpoint path captured the source")
 				}
-				if bindings != wantBindings || resources != wantBindings || costs != wantBindings || requests != wantRequests {
-					t.Fatal("partial checkpoint responsibility committed", bindings, resources, costs, requests)
+				// Capture custody refs and snapshot costs exist from the
+				// capture itself; only the publication flag and the operation
+				// receipt distinguish a committed checkpoint here.
+				if checkpoints != wantCheckpoints || checkpoints != backed || requests != wantRequests || costs < 1 {
+					t.Fatal("partial checkpoint responsibility committed", checkpoints, backed, costs, requests)
 				}
 				var retained int64
 				if err := service.State.Database().QueryRow("SELECT SUM(storage_mib) FROM quota_resources WHERE deleted_at IS NULL").Scan(&retained); err != nil || retained < storageBefore {

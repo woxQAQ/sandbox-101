@@ -34,6 +34,7 @@ type WarmClaimDependencies struct {
 	VMReclamation         *machine.VMReclamation
 	DirectPolicies        *machine.DirectPolicies
 	ChildOperations       *machine.ChildOperations
+	WarmQueue             *supply.WarmQueue
 }
 
 // WarmClaims selects original ready pool custody and owns warm activation,
@@ -53,6 +54,7 @@ type WarmClaims struct {
 	vmReclamation         *machine.VMReclamation
 	directPolicies        *machine.DirectPolicies
 	childOperations       *machine.ChildOperations
+	warmQueue             *supply.WarmQueue
 	faultPoint            func(string) error
 	committer             *operation.Committer
 }
@@ -73,6 +75,7 @@ func NewWarmClaims(state *store.State, dependencies WarmClaimDependencies, fault
 		vmReclamation:         dependencies.VMReclamation,
 		directPolicies:        dependencies.DirectPolicies,
 		childOperations:       dependencies.ChildOperations,
+		warmQueue:             dependencies.WarmQueue,
 		faultPoint:            fault,
 		committer:             dependencies.Committer,
 	}
@@ -167,7 +170,7 @@ const warmClaimStepKey = "warm_claim"
 type warmClaimPhase string
 
 const (
-	// warmSelected: we hold the selected pool reservation and are activating
+	// warmSelected: we hold the selected warm member and are activating
 	// the frozen warm VM.
 	warmSelected warmClaimPhase = "selected"
 	// warmFailed: the warm activation failed; we still hold the pool custody
@@ -235,6 +238,9 @@ func LoadWarmClaimInTx(ctx context.Context, query *sql.Tx, id string) (WarmClaim
 	if err != nil || !present {
 		return step, fmt.Errorf("%w: missing frozen warm claim anchors", errs.ErrManualRecovery)
 	}
+	if record.SourceOperationID != anchors.Refill {
+		return step, fmt.Errorf("%w: warm claim refill anchor changed", errs.ErrManualRecovery)
+	}
 	if operation.Digest(row.Activation) != row.ActivationHash {
 		return step, fmt.Errorf("warm claim activation or request changed")
 	}
@@ -263,11 +269,12 @@ func LoadWarmClaimInTx(ctx context.Context, query *sql.Tx, id string) (WarmClaim
 		Command:         *command,
 		PoolID:          refill.OperationID,
 		Pool: supply.PoolReservation{
-			Template:  refill.Input.Template,
-			CreatedAt: refill.Input.CreatedAt,
-			SandboxID: refill.Input.SandboxID,
-			VMID:      source.Candidate,
-			Instance:  source.State.Witness,
+			TenantID:   refill.Input.Spec.TenantID,
+			SnapshotID: refill.Input.Spec.SnapshotID,
+			CreatedAt:  refill.Input.CreatedAt,
+			SandboxID:  refill.Input.SandboxID,
+			VMID:       source.Candidate,
+			Instance:   source.State.Witness,
 			Source: ownership.GenerationRef{
 				OperationID: source.OperationID,
 				InputHash:   source.Hash,
@@ -306,7 +313,7 @@ func CurrentSlotBudget(ctx context.Context, query *sql.Tx, record ownership.Sand
 		return quota.SlotBudget{}, err
 	}
 	original := claim.Input.Source
-	if claim.Hash != assignment.InputHash || claim.Input.Pool.SandboxID != record.ID || claim.Input.Pool.Template.TenantID != record.TenantID {
+	if claim.Hash != assignment.InputHash || claim.Input.Pool.SandboxID != record.ID || claim.Input.Pool.TenantID != record.TenantID {
 		return quota.SlotBudget{}, fmt.Errorf("%w: slot assignment differs from its warm claim", errs.ErrManualRecovery)
 	}
 	if original.OperationID != source.Input.SlotOperation || original.Hash != claim.Input.Pool.Source.InputHash {
@@ -344,7 +351,7 @@ func validateWarmSlotDestination(ctx context.Context, tx *sql.Tx, resource machi
 	if err != nil {
 		return err
 	}
-	if operation.IsTerminal(parent.Status) || parent.State.Phase != warmFailed || destination.Kind != "claim" || destination.ID != parent.Input.Pool.SandboxID || destination.ID != resource.Input.SandboxID || parent.Input.Source.OperationID != resource.Input.SourceOperation || parent.Input.Source.State.Witness != resource.ExpectedInstance || parent.Input.Pool.Template.TenantID != resource.Input.TenantID {
+	if operation.IsTerminal(parent.Status) || parent.State.Phase != warmFailed || destination.Kind != "claim" || destination.ID != parent.Input.Pool.SandboxID || destination.ID != resource.Input.SandboxID || parent.Input.Source.OperationID != resource.Input.SourceOperation || parent.Input.Source.State.Witness != resource.ExpectedInstance || parent.Input.Pool.TenantID != resource.Input.TenantID {
 		return fmt.Errorf("warm pending slot destination changed")
 	}
 	childOp, _, err := machine.LoadChildOperationInTx(ctx, tx, parent.OperationID, "warm_release")
@@ -376,5 +383,5 @@ func RetireSelectedPool(ctx context.Context, tx *sql.Tx, resource machine.Resour
 	if status != "selected" || !reflect.DeepEqual(reservation, parent.Input.Pool) || reservation.VMID != resource.Candidate {
 		return fmt.Errorf("retired warm pool responsibility changed")
 	}
-	return supply.RetireSelectedReservation(ctx, tx, parent.Input.PoolID, reservation)
+	return supply.RequireWarmRetired(ctx, tx, parent.Input.PoolID)
 }

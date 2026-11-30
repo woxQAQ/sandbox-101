@@ -11,7 +11,6 @@ import (
 	"github.com/woxQAQ/haven/loom/host"
 	"github.com/woxQAQ/haven/loom/imageimport"
 	"github.com/woxQAQ/haven/operation"
-	"github.com/woxQAQ/haven/quota"
 	"github.com/woxQAQ/haven/store"
 	"github.com/woxQAQ/haven/types"
 )
@@ -47,10 +46,7 @@ func loadImageCacheInTx(ctx context.Context, q *sql.Tx, builder, diff string) (C
 	if !matched {
 		return record, fmt.Errorf("cache catalog lacks original returned witness")
 	}
-	count, err := quota.CountMatchingReservation(ctx, q, quota.Reservation{
-		Owner: "cache:" + builder + ":" + diff,
-		Bytes: record.Witness.PhysicalBytes,
-	})
+	count, err := CountCacheHostCharge(ctx, q, CacheKey{Builder: builder, DiffID: diff}, record.Witness.PhysicalBytes)
 	if err != nil {
 		return record, err
 	}
@@ -195,10 +191,7 @@ func (i *Images) Inventory(ctx context.Context) ([]types.GCRoot, []types.GCItem,
 			})
 			continue
 		}
-		held, err := quota.CountMatchingReservation(ctx, i.database, quota.Reservation{
-			Owner: "cache:" + key.Builder + ":" + key.DiffID,
-			Bytes: record.Witness.PhysicalBytes,
-		})
+		held, err := CountCacheHostCharge(ctx, i.database, CacheKey{Builder: key.Builder, DiffID: key.DiffID}, record.Witness.PhysicalBytes)
 		if err != nil {
 			return nil, nil, nil, false, err
 		}

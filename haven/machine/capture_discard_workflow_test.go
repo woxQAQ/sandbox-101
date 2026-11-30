@@ -352,7 +352,6 @@ func TestHavenCaptureDiscardRetirementAtomicity(t *testing.T) {
 	}{
 		{"UPDATE OF deleted_at", "quota_resources", "OLD.kind='pending_storage'"},
 		{"UPDATE OF deleted_at", "snapshots", "1"},
-		{"UPDATE OF deleted_at", "host_capacity_reservations", "OLD.owner_key LIKE 'snapshot:%'"},
 		{"UPDATE", "operation_steps", "NEW.action='capture_discard' AND NEW.status='succeeded'"},
 		{"UPDATE", "operations", "NEW.status='succeeded'"},
 	} {
@@ -420,9 +419,9 @@ func TestHavenCaptureDiscardRejectsCustodyFromAnotherStage(t *testing.T) {
 					}
 					discardID = accepted.ID
 				}
-				deleting, status, holderKind, holderID := 1, "transferred", "cleanup", "foreign-stage"
+				deleting, status := 1, "transferred"
 				if stage == "execution" {
-					deleting, status, holderKind, holderID = 0, "blocked", "engine_dependency", failed.OperationID+":capture"
+					deleting, status = 0, "blocked"
 				}
 				var statement string
 				var args []any
@@ -434,18 +433,20 @@ func TestHavenCaptureDiscardRejectsCustodyFromAnotherStage(t *testing.T) {
 						failed.Input.Snapshot.ID,
 					}
 				case "cleanup":
-					statement = "UPDATE cleanup_intents SET status=? WHERE id=?"
+					statement = "UPDATE operation_steps SET cleanup_status=? WHERE cleanup_id=?"
 					args = []any{
 						status,
 						"capture:" + failed.OperationID,
 					}
 				case "holder":
-					statement = "UPDATE quota_refs SET holder_kind=?,holder_id=? WHERE tenant_id=? AND kind='pending_storage' AND resource_key=?"
+					// A second cleanup step on another operation claims the same
+					// frozen capture budget, so the derived holder set is ambiguous.
+					statement = "INSERT INTO operation_steps(operation_id,step_key,action,input_hash,candidate_resource_id,expected_instance,status,cleanup_id,cleanup_resource_kind,cleanup_resource_id,cleanup_status,cleanup_witness_hash) VALUES(?,'capture_discard','capture_discard','fixture',?,'','pending',?,'snapshot',?,'pending','fixture')"
 					args = []any{
-						holderKind,
-						holderID,
-						request.TenantID,
-						failed.OperationID + ":capture",
+						failed.Input.Source.OperationID,
+						failed.Input.Snapshot.ID,
+						"capture_discard:foreign-stage",
+						failed.Input.Snapshot.ID,
 					}
 				}
 				result, err := service.State.Database().ExecContext(ctx, statement, args...)
@@ -619,7 +620,7 @@ func failedCaptureFixtureWithFault(t *testing.T, final bool, fault func(string) 
 func captureDiscardLiability(t *testing.T, service *application.App, failed machine.CaptureStep, want int) {
 	t.Helper()
 	var cost, reserved int
-	if err := service.State.Database().QueryRow("SELECT (SELECT COALESCE(SUM(storage_mib),0) FROM quota_resources WHERE deleted_at IS NULL AND source_operation_id=?),(SELECT COUNT(*) FROM host_capacity_reservations WHERE deleted_at IS NULL AND owner_key=?)", failed.OperationID, "snapshot:"+failed.Input.Snapshot.ID).Scan(&cost, &reserved); err != nil || cost != want || (want > 0) != (reserved == 1) {
+	if err := service.State.Database().QueryRow("SELECT (SELECT COALESCE(SUM(storage_mib),0) FROM quota_resources WHERE deleted_at IS NULL AND source_operation_id=?),(SELECT COUNT(*) FROM snapshots WHERE deleted_at IS NULL AND host_bytes>0 AND id=?)", failed.OperationID, failed.Input.Snapshot.ID).Scan(&cost, &reserved); err != nil || cost != want || (want > 0) != (reserved == 1) {
 		t.Fatal("capture liability changed without retirement", cost, reserved, err)
 	}
 }

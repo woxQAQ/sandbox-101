@@ -15,6 +15,7 @@ import (
 	"github.com/woxQAQ/haven/internal/testutil"
 	"github.com/woxQAQ/haven/machine"
 	"github.com/woxQAQ/haven/operation"
+	"github.com/woxQAQ/haven/quota"
 )
 
 func TestHavenRestoreReleaseRetiresOnlyClone(t *testing.T) {
@@ -56,7 +57,7 @@ func TestHavenRestoreReleaseRetiresOnlyClone(t *testing.T) {
 				t.Fatal("clone files retained after successful deletion", err)
 			}
 			var backing, held, sourceCost int
-			if err = service.State.Database().QueryRow("SELECT (SELECT COUNT(*) FROM vm_memory_backings WHERE deleted_at IS NULL AND vm_id=?),(SELECT COUNT(*) FROM quota_resources WHERE deleted_at IS NULL AND source_operation_id=?),(SELECT SUM(storage_mib) FROM quota_resources WHERE deleted_at IS NULL AND kind='snapshot' AND resource_key=?)", clone.Result.VMID, clone.ID, source.Result.SnapshotID).Scan(&backing, &held, &sourceCost); err != nil || backing != 0 || held != 0 || sourceCost != 192 {
+			if err = service.State.Database().QueryRow("SELECT (SELECT COUNT(*) FROM vm_generations WHERE deleted_at IS NULL AND vm_id=? AND memory_path<>''),(SELECT COUNT(*) FROM quota_resources WHERE deleted_at IS NULL AND source_operation_id=?),(SELECT SUM(storage_mib) FROM quota_resources WHERE deleted_at IS NULL AND kind='snapshot' AND resource_key=?)", clone.Result.VMID, clone.ID, source.Result.SnapshotID).Scan(&backing, &held, &sourceCost); err != nil || backing != 0 || held != 0 || sourceCost != 192 {
 				t.Fatal("clone release retired source cost or retained clone debt", backing, held, sourceCost, err)
 			}
 			after, err := machine.LoadResourceStep(context.Background(), service.State.Database(), clone.ID)
@@ -138,7 +139,7 @@ func TestHavenRestoreLeaseAndIncompleteProof(t *testing.T) {
 				t.Fatal("failure reconstructed source lease instead of retaining backing")
 			}
 			var leases, backing, held int
-			if err := service.State.Database().QueryRow("SELECT (SELECT COUNT(*) FROM snapshot_source_leases WHERE deleted_at IS NULL AND operation_id=?),(SELECT COUNT(*) FROM vm_memory_backings WHERE deleted_at IS NULL AND vm_id=?),(SELECT SUM(storage_mib) FROM quota_resources WHERE deleted_at IS NULL AND source_operation_id=?)", clone.ID, clone.Result.VMID, clone.ID).Scan(&leases, &backing, &held); err != nil || leases != 0 || backing != 1 || held != 64 {
+			if err := service.State.Database().QueryRow("SELECT (SELECT COUNT(*) FROM snapshot_source_leases WHERE deleted_at IS NULL AND operation_id=?),(SELECT COUNT(*) FROM vm_generations WHERE deleted_at IS NULL AND vm_id=? AND memory_path<>''),(SELECT SUM(storage_mib) FROM quota_resources WHERE deleted_at IS NULL AND source_operation_id=?)", clone.ID, clone.Result.VMID, clone.ID).Scan(&leases, &backing, &held); err != nil || leases != 0 || backing != 1 || held != 64 {
 				t.Fatal("damaged restore lost conservative debt", leases, backing, held, err)
 			}
 		})
@@ -173,7 +174,7 @@ func TestHavenRestoreHandoffRequiresRunningStep(t *testing.T) {
 	// Change the step inside the attempted handoff, after its original proof was
 	// loaded. The conditional write must roll back backing, lease and costs.
 	if _, err := service.State.Database().Exec(`CREATE TRIGGER change_restore_status
-AFTER INSERT ON vm_memory_backings BEGIN
+AFTER UPDATE OF memory_path ON vm_generations WHEN NEW.memory_path<>'' BEGIN
  UPDATE operation_steps SET status='pending'
  WHERE operation_id=(SELECT operation_id FROM vms WHERE id=NEW.vm_id) AND step_key='resource';
 END`); err != nil {
@@ -207,7 +208,7 @@ func cloneFixture(t *testing.T) (*application.App, *testfixture.RestorableRuntim
 func cloneLiability(t *testing.T, service *application.App, step machine.ResourceStep, ready bool) {
 	t.Helper()
 	var lease, backing, storage int
-	if err := service.State.Database().QueryRow("SELECT (SELECT COUNT(*) FROM snapshot_source_leases WHERE deleted_at IS NULL AND operation_id=?),(SELECT COUNT(*) FROM vm_memory_backings WHERE deleted_at IS NULL AND vm_id=?),(SELECT SUM(storage_mib) FROM quota_resources WHERE deleted_at IS NULL AND source_operation_id=?)", step.OperationID, step.Candidate, step.OperationID).Scan(&lease, &backing, &storage); err != nil {
+	if err := service.State.Database().QueryRow("SELECT (SELECT COUNT(*) FROM snapshot_source_leases WHERE deleted_at IS NULL AND operation_id=?),(SELECT COUNT(*) FROM vm_generations WHERE deleted_at IS NULL AND vm_id=? AND memory_path<>''),(SELECT SUM(storage_mib) FROM quota_resources WHERE deleted_at IS NULL AND source_operation_id=?)", step.OperationID, step.Candidate, step.OperationID).Scan(&lease, &backing, &storage); err != nil {
 		t.Fatal(err)
 	}
 	if storage != 64 || step.State.BackingReady && (lease != 0 || backing != 1) || !step.State.BackingReady && (lease != 1 || backing != 0) {
@@ -215,5 +216,12 @@ func cloneLiability(t *testing.T, service *application.App, step machine.Resourc
 	}
 	if ready != (step.Status == "succeeded") || ready != (step.State.Witness != "") {
 		t.Fatal("clone instance publication disagrees", step.State)
+	}
+	// The copy peak stays on the restore step for the whole life of its
+	// generation, so a restart cannot reclaim it from a current-path guess.
+	shape := step.Input.Resource.Config.Shape
+	peak := quota.HostBound{Bytes: (shape.MemoryMiB + shape.DiskMiB + 64) << 20}
+	if count, err := quota.CountStepHostCharge(context.Background(), service.State.Database(), step.OperationID, step.Key, peak); err != nil || count != 1 {
+		t.Fatal("restore copy peak is not owned by its step", count, err)
 	}
 }

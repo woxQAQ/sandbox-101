@@ -137,7 +137,7 @@ func TestHavenRenewRollsBackWithoutSandboxDelivery(t *testing.T) {
 		t.Fatal(err)
 	}
 	db := service.State.Database()
-	if _, err = db.Exec(`CREATE TRIGGER lose_settings AFTER UPDATE ON sandbox_settings BEGIN DELETE FROM sandbox_settings WHERE sandbox_id=NEW.sandbox_id; END`); err != nil {
+	if _, err = db.Exec(`CREATE TRIGGER lose_settings AFTER UPDATE ON sandboxes BEGIN DELETE FROM sandboxes WHERE sandbox_id=NEW.sandbox_id; END`); err != nil {
 		t.Fatal(err)
 	}
 	command := operation.Intent{

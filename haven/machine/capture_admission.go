@@ -117,12 +117,12 @@ func (c *Captures) AdmitForParent(ctx context.Context, request CaptureRequest, p
 	if limits.MaxSandboxes < 0 || limits.MaxStorageMiB < 0 || usage.Slots > limits.MaxSandboxes || usage.StorageMiB > limits.MaxStorageMiB || cost > limits.MaxStorageMiB-usage.StorageMiB {
 		return empty, fmt.Errorf("%w: capture tenant quota exhausted", errs.ErrExhausted)
 	}
-	held, err := quota.ReservedBytes(ctx, tx)
+	held, err := quota.HostUsage(ctx, tx)
 	if err != nil {
 		return empty, err
 	}
 	reserve := (2*shape.MemoryMiB + shape.DiskMiB + 224) << 20
-	if held > free || c.safetyBytes > free-held || reserve > free-held-c.safetyBytes {
+	if held.Bytes > free || c.safetyBytes > free-held.Bytes || reserve > free-held.Bytes-c.safetyBytes {
 		return empty, fmt.Errorf("%w: capture host peak reservation exhausted", errs.ErrExhausted)
 	}
 	accepted := operation.State{
@@ -182,19 +182,15 @@ func (c *Captures) AdmitForParent(ctx context.Context, request CaptureRequest, p
 		ExpectedInstance:    request.ExpectedInstance,
 		Status:              "pending",
 		Phase:               "admitted",
+		ImageDigest:         source.Input.Resource.Config.Image,
+		SourceVMID:          sandbox.VMID,
 		Progress: operation.Encode(CaptureState{
 			Phase: "admitted",
 		}),
 	}); err != nil {
 		return empty, err
 	}
-	if err = admitCapturePublication(ctx, tx, publication); err != nil {
-		return empty, err
-	}
-	if err = quota.Reserve(ctx, tx, quota.Reservation{
-		Owner: "snapshot:" + publication.ID,
-		Bytes: reserve,
-	}); err != nil {
+	if err = admitCapturePublication(ctx, tx, publication, reserve); err != nil {
 		return empty, err
 	}
 	if err = quota.AddCost(ctx, tx, quota.Cost{
@@ -205,31 +201,6 @@ func (c *Captures) AdmitForParent(ctx context.Context, request CaptureRequest, p
 			SourceOperation: accepted.ID,
 		},
 		StorageMiB: cost,
-	}); err != nil {
-		return empty, err
-	}
-	if err = quota.AddCostReference(ctx, tx, quota.CostReference{
-		TenantID:   request.TenantID,
-		Kind:       "pending_storage",
-		Key:        accepted.ID + ":capture",
-		HolderKind: "engine_dependency",
-		HolderID:   accepted.ID + ":capture",
-	}); err != nil {
-		return empty, err
-	}
-	if err = quota.AddResourceReference(ctx, tx, quota.ResourceReference{
-		Kind:       "vm",
-		ID:         sandbox.VMID,
-		HolderKind: "capture",
-		HolderID:   accepted.ID,
-	}); err != nil {
-		return empty, err
-	}
-	if err = quota.AddResourceReference(ctx, tx, quota.ResourceReference{
-		Kind:       "image",
-		ID:         currentMachine.Resource.Config.Image,
-		HolderKind: "capture",
-		HolderID:   accepted.ID,
 	}); err != nil {
 		return empty, err
 	}

@@ -149,7 +149,7 @@ func observationHash(observation *loom.Observation) sql.NullString {
 // VerifyInstance binds the original allocation and its published launch observation to their retained hashes.
 func VerifyInstance(ctx context.Context, query store.DBTX, operationID string, resource loom.Resource, observation *loom.Observation) error {
 	row, err := dbgen.New(query).GetInstance(ctx, dbgen.GetInstanceParams{
-		ID:          resource.Instance,
+		Instance:    resource.Instance,
 		VmID:        resource.VMID,
 		OperationID: operationID,
 	})

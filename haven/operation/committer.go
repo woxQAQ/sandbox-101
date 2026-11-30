@@ -101,15 +101,18 @@ func (committer *Committer) Complete(tx *sql.Tx, outcomes ...Outcome) error {
 	return nil
 }
 
-// Admission fixes an operation's scoped request identity and initial result.
+// Admission fixes an operation's scoped request identity, caller role and
+// initial result. The role is the structured record of who admitted the
+// command; publication eligibility and root history visibility read it.
 type Admission struct {
-	ID        string
-	ScopeKind string
-	ScopeID   string
-	Key       string
-	Status    string
-	Request   Request
-	Result    Result
+	ID         string
+	ScopeKind  string
+	ScopeID    string
+	Key        string
+	Status     string
+	CallerRole string
+	Request    Request
+	Result     Result
 }
 
 // RecordAdmission persists the scoped request, initial status and result together.
@@ -127,6 +130,14 @@ func (r *Repository) RecordAdmission(ctx context.Context, admission Admission) e
 	if IsTerminal(admission.Status) {
 		finished = created
 	}
+	role := admission.CallerRole
+	if admission.Request.Command != nil {
+		if role == "" || role == "node" {
+			return fmt.Errorf("%w: tenant command admission %s lacks its caller role", errs.ErrInvalid, admission.ID)
+		}
+	} else if role != "" && admission.ScopeKind != ScopeTenant {
+		return fmt.Errorf("%w: node admission cannot carry a caller role", errs.ErrInvalid)
+	}
 	return store.RequireOne(r.queries.InsertOperation(ctx, dbgen.InsertOperationParams{
 		ID:          admission.ID,
 		ScopeKind:   admission.ScopeKind,
@@ -135,6 +146,7 @@ func (r *Repository) RecordAdmission(ctx context.Context, admission Admission) e
 		Action:      admission.Request.Action,
 		RequestKind: kind,
 		Status:      admission.Status,
+		CallerRole:  role,
 		Request:     request,
 		Result:      Encode(admission.Result),
 		CreatedAt:   created,
@@ -142,26 +154,16 @@ func (r *Repository) RecordAdmission(ctx context.Context, admission Admission) e
 	}))
 }
 
-// RecordCommandMAC binds the admitted operation to the signed principal and command.
-// The request document stays immutable; the MAC lands in its own once-only column.
-func (r *Repository) RecordCommandMAC(ctx context.Context, operationID, mac string) error {
-	return store.RequireOne(r.queries.RecordRequestMAC(ctx, dbgen.RecordRequestMACParams{
-		ID: operationID,
-		RequestMac: sql.NullString{
-			String: mac,
-			Valid:  true,
-		},
-	}))
-}
-
 // PublicationEligible reports whether a terminal operation freezes a business
-// view: tenant-admitted operations carry a credential, and activation
+// view: tenant-admitted operations carry their caller role, and activation
 // operations carry their activate step. Other operations stay internal.
 func (r *Repository) PublicationEligible(ctx context.Context, operationID string) (bool, error) {
-	if _, err := r.CommandMAC(ctx, operationID); err == nil {
-		return true, nil
-	} else if !errors.Is(err, sql.ErrNoRows) {
+	source, err := r.LoadProjectionSource(ctx, operationID)
+	if err != nil {
 		return false, err
+	}
+	if source.CallerRole != "" {
+		return true, nil
 	}
 	activate, err := r.queries.HasActivateStep(ctx, operationID)
 	return activate != 0, err

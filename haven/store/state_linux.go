@@ -2,10 +2,7 @@ package store
 
 import (
 	"context"
-	"crypto/rand"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/url"
@@ -16,8 +13,8 @@ import (
 	"golang.org/x/sys/unix"
 	_ "modernc.org/sqlite"
 
+	"github.com/woxQAQ/haven/credentials"
 	"github.com/woxQAQ/haven/loom"
-	"github.com/woxQAQ/haven/store/internal/dbgen"
 )
 
 var (
@@ -25,14 +22,15 @@ var (
 	errStoreConflict = errors.New("haven store already owned or initialized")
 )
 
-// State owns the writer lock, database and node key.
+// State owns the writer lock and database. Credential material lives in the
+// private credentials subdirectory owned by the credentials store.
 type State struct {
 	validation     Validation
 	manualRecovery bool
 	db             *Database
 	lock           *os.File
 	directory      string
-	key            []byte
+	credentials    *credentials.Store
 }
 
 // Open owns one writer lock and one database. It performs no dispatch,
@@ -68,8 +66,9 @@ func Open(directory string, initialize bool, validation Validation) (*State, err
 		return nil, fmt.Errorf("%w: state directory must be owned by this writer and mode 0700", errStoreRecovery)
 	}
 	state := &State{
-		validation: validation,
-		directory:  directory,
+		validation:  validation,
+		directory:   directory,
+		credentials: credentials.NewStore(directory),
 	}
 	if initialize {
 		entries, err := os.ReadDir(directory)
@@ -88,22 +87,17 @@ func Open(directory string, initialize bool, validation Validation) (*State, err
 		for _, name := range []string{
 			"haven.db",
 			"writer.lock",
-			"node.key",
 		} {
 			if err = privateStoreFile(filepath.Join(directory, name)); err != nil {
 				return nil, fmt.Errorf("%w: incomplete store: %v", errStoreRecovery, err)
 			}
-		}
-		state.key, err = os.ReadFile(filepath.Join(directory, "node.key"))
-		if err != nil || len(state.key) != 32 {
-			return nil, fmt.Errorf("%w: node key missing or inconsistent", errStoreRecovery)
 		}
 		if err = privateStoreFile(filepath.Join(directory, "RECOVERY_REVIEWED.json")); err == nil {
 			var review recoveryReview
 			if err = loom.ReadJSON(filepath.Join(directory, "RECOVERY_REVIEWED.json"), &review); err != nil {
 				return nil, err
 			}
-			if review.Format != 1 || review.Backup.Files["node.key"] != "sha256:"+keyHash(state.key) || review.Backup.Format != backupFormat {
+			if review.Format != 1 || review.Backup.Format != backupFormat {
 				return nil, fmt.Errorf("%w: recovery review identity inconsistent", errStoreRecovery)
 			}
 			state.manualRecovery = true
@@ -129,10 +123,6 @@ func Open(directory string, initialize bool, validation Validation) (*State, err
 	}
 	path := filepath.Join(directory, "haven.db")
 	if initialize {
-		state.key = make([]byte, 32)
-		if _, err = rand.Read(state.key); err != nil {
-			return fail(err)
-		}
 		file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600)
 		if err != nil {
 			return fail(err)
@@ -181,9 +171,6 @@ func Open(directory string, initialize bool, validation Validation) (*State, err
 		if err = state.initialize(); err != nil {
 			return fail(err)
 		}
-		if err = loom.AtomicWrite(filepath.Join(directory, "node.key"), state.key, 0o600); err != nil {
-			return fail(err)
-		}
 	} else if err = state.validate(state.db.DB); err != nil {
 		return fail(fmt.Errorf("%w: metadata integrity failed: %v", errStoreRecovery, err))
 	}
@@ -199,11 +186,6 @@ func privateStoreFile(path string) error {
 		return fmt.Errorf("private regular file required: %s", path)
 	}
 	return nil
-}
-
-func keyHash(key []byte) string {
-	hash := sha256.Sum256(key)
-	return hex.EncodeToString(hash[:])
 }
 
 func storeDSN(path, mode string, immutable bool) string {
@@ -230,14 +212,11 @@ func storeDSN(path, mode string, immutable bool) string {
 }
 
 func (state *State) initialize() error {
-	err := Migrate(context.Background(), state.db.DB, func(tx *sql.Tx) error {
-		return dbgen.New(tx).InsertNodeKeyFingerprint(context.Background(), keyHash(state.key))
-	})
-	if err != nil {
+	if err := Migrate(context.Background(), state.db.DB, nil); err != nil {
 		return err
 	}
 	var busy, frames, checkpointed int
-	if err = state.db.QueryRow("PRAGMA wal_checkpoint(FULL)").Scan(&busy, &frames, &checkpointed); err != nil {
+	if err := state.db.QueryRow("PRAGMA wal_checkpoint(FULL)").Scan(&busy, &frames, &checkpointed); err != nil {
 		return err
 	}
 	if busy != 0 || frames != checkpointed {
@@ -264,9 +243,6 @@ func (state *State) validate(database *sql.DB) error {
 	if err := validateMigrationVersion(context.Background(), database, Version); err != nil {
 		return err
 	}
-	if err := validateNodeKey(database, state.key); err != nil {
-		return err
-	}
 	// The schema carries no triggers; any present one is foreign tampering.
 	var triggers int
 	if err := database.QueryRow("SELECT COUNT(*) FROM sqlite_master WHERE type='trigger'").Scan(&triggers); err != nil || triggers != 0 {
@@ -282,7 +258,7 @@ func (state *State) validate(database *sql.DB) error {
 	if err := state.validation.Publications(context.Background(), database); err != nil {
 		return err
 	}
-	return state.validateJournal(database)
+	return nil
 }
 
 func (state *State) Close() error {

@@ -13,27 +13,28 @@ import (
 	"github.com/woxQAQ/haven/loom"
 	"github.com/woxQAQ/haven/machine"
 	"github.com/woxQAQ/haven/operation"
-	"github.com/woxQAQ/haven/quota"
 	"github.com/woxQAQ/haven/sandbox/internal/dbgen"
 	"github.com/woxQAQ/haven/store"
 	"github.com/woxQAQ/haven/types"
 )
 
-// Checkpoint is a tenant-owned business binding to a retained snapshot. Its
-// identity is independent of the sandbox's current VM generation.
+// Checkpoint is a tenant-referenceable published snapshot. Its identity is
+// the snapshot identity: fork, claim and warm supply address it by
+// snapshot_id, and unpublishing retires the public entry.
 type Checkpoint struct {
-	TemplateID string     `json:"template_id,omitempty"`
-	ID         string     `json:"id"`
-	TenantID   string     `json:"tenant_id"`
-	SandboxID  string     `json:"sandbox_id"`
-	SnapshotID string     `json:"snapshot_id"`
-	Shape      loom.Shape `json:"shape"`
-	CreatedAt  time.Time  `json:"created_at"`
+	ID         string `json:"id"`
+	TenantID   string `json:"tenant_id"`
+	SandboxID  string `json:"sandbox_id"`
+	SnapshotID string `json:"snapshot_id"`
+	// Image is the image digest the source sandbox was born from.
+	Image     string     `json:"image"`
+	Shape     loom.Shape `json:"shape"`
+	CreatedAt time.Time  `json:"created_at"`
 }
 
 func (checkpoint Checkpoint) Public() types.Checkpoint {
 	return types.Checkpoint{
-		ID:         checkpoint.ID,
+		ID:         checkpoint.SnapshotID,
 		TenantID:   checkpoint.TenantID,
 		SandboxID:  checkpoint.SandboxID,
 		SnapshotID: checkpoint.SnapshotID,
@@ -42,81 +43,66 @@ func (checkpoint Checkpoint) Public() types.Checkpoint {
 	}
 }
 
-func bindCheckpoint(ctx context.Context, query store.DBTX, checkpoint Checkpoint, operationID string) error {
-	return store.RequireOne(dbgen.New(query).InsertCheckpoint(ctx, dbgen.InsertCheckpointParams{
-		ID:          checkpoint.ID,
-		Tenant:      checkpoint.TenantID,
-		SnapshotID:  checkpoint.SnapshotID,
-		OperationID: operationID,
-		TemplateID:  checkpoint.TemplateID,
-		SandboxID:   checkpoint.SandboxID,
-		CreatedAt:   checkpoint.CreatedAt.Format(time.RFC3339Nano),
-		Vcpus:       int64(checkpoint.Shape.VCPUs),
-		MemoryMib:   checkpoint.Shape.MemoryMiB,
-		DiskMib:     checkpoint.Shape.DiskMiB,
-	}))
+// publishCheckpoint flips a captured snapshot to its public entry. Capture
+// custody references (snapshot, image and cost) already exist from the
+// capture workflow; publication only changes referenceability.
+func publishCheckpoint(ctx context.Context, query store.DBTX, checkpoint Checkpoint) error {
+	return machine.PublishSnapshot(ctx, query, checkpoint.TenantID, checkpoint.SnapshotID)
 }
 
-func unbindCheckpoint(ctx context.Context, query store.DBTX, checkpoint Checkpoint) error {
-	return store.RequireOne(dbgen.New(query).DeleteCheckpoint(ctx, dbgen.DeleteCheckpointParams{
-		ID:         checkpoint.ID,
-		Tenant:     checkpoint.TenantID,
-		SnapshotID: checkpoint.SnapshotID,
-		TemplateID: checkpoint.TemplateID,
-		SandboxID:  checkpoint.SandboxID,
-		CreatedAt:  checkpoint.CreatedAt.Format(time.RFC3339Nano),
-		Vcpus:      int64(checkpoint.Shape.VCPUs),
-		MemoryMib:  checkpoint.Shape.MemoryMiB,
-		DiskMib:    checkpoint.Shape.DiskMiB,
-	}))
+// unpublishCheckpoint retires the public entry; the sleep snapshot keeps
+// waking and physical deletion still follows the existing user proofs.
+func unpublishCheckpoint(ctx context.Context, query store.DBTX, checkpoint Checkpoint) error {
+	return machine.UnpublishSnapshot(ctx, query, checkpoint.TenantID, checkpoint.SnapshotID)
 }
 
-func LoadCheckpoint(ctx context.Context, query store.DBTX, id string) (Checkpoint, error) {
-	row, err := dbgen.New(query).GetCheckpoint(ctx, id)
-	if err != nil {
-		return Checkpoint{}, err
-	}
-	return checkpointFromRow(row)
-}
-
-func checkpointFromRow(row dbgen.CheckpointBinding) (Checkpoint, error) {
-	created, err := time.Parse(time.RFC3339Nano, row.CreatedAt)
-	return Checkpoint{
-		ID:         row.ID,
-		TenantID:   row.Tenant,
-		SnapshotID: row.SnapshotID,
-		SandboxID:  row.SandboxID,
-		TemplateID: row.TemplateID,
-		CreatedAt:  created,
-		Shape: loom.Shape{
-			VCPUs:     int(row.Vcpus),
-			MemoryMiB: row.MemoryMib,
-			DiskMiB:   row.DiskMib,
-		},
-	}, err
-}
-
-func LoadOwnedCheckpoint(ctx context.Context, query store.DBTX, id, tenant string) (Checkpoint, error) {
-	row, err := dbgen.New(query).GetOwnedCheckpoint(ctx, dbgen.GetOwnedCheckpointParams{
-		ID:     id,
-		Tenant: tenant,
+// LoadPublicSnapshot resolves one tenant's published snapshot identity from
+// the snapshots publication row plus its original capture.
+func LoadPublicSnapshot(ctx context.Context, query store.TransactionalDB, tenant, snapshotID string) (Checkpoint, error) {
+	return store.WithReadTx(ctx, query, func(tx *sql.Tx) (Checkpoint, error) {
+		return LoadPublicSnapshotInTx(ctx, tx, tenant, snapshotID)
 	})
+}
+
+// LoadPublicSnapshotInTx is the transaction-bound variant.
+func LoadPublicSnapshotInTx(ctx context.Context, tx *sql.Tx, tenant, snapshotID string) (Checkpoint, error) {
+	published, captureOperation, err := machine.TenantPublication(ctx, tx, tenant, snapshotID)
 	if err != nil {
 		return Checkpoint{}, err
 	}
-	return checkpointFromRow(row)
+	if !published {
+		return Checkpoint{}, sql.ErrNoRows
+	}
+	capture, err := machine.LoadCaptureInTx(ctx, tx, captureOperation)
+	if err != nil {
+		return Checkpoint{}, err
+	}
+	created, _, err := operation.NewInTx(tx).Times(ctx, captureOperation)
+	if err != nil {
+		return Checkpoint{}, err
+	}
+	return Checkpoint{
+		ID:         snapshotID,
+		TenantID:   tenant,
+		SnapshotID: snapshotID,
+		SandboxID:  capture.Input.Sandbox.ID,
+		Image:      capture.Input.Sandbox.Identity.Image,
+		Shape:      capture.Input.Source.Input.Resource.Config.Shape,
+		CreatedAt:  created,
+	}, nil
 }
 
-func CheckpointInventory(ctx context.Context, query store.DBTX) ([]Checkpoint, error) {
-	rows, err := dbgen.New(query).ListCheckpoints(ctx)
+// ListPublicSnapshots enumerates the tenant's published snapshots.
+func ListPublicSnapshots(ctx context.Context, query store.TransactionalDB, tenant string) ([]Checkpoint, error) {
+	ids, err := machine.ListPublishedSnapshots(ctx, query, tenant)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]Checkpoint, 0, len(rows))
-	for _, row := range rows {
-		checkpoint, err := checkpointFromRow(row)
+	out := make([]Checkpoint, 0, len(ids))
+	for _, id := range ids {
+		checkpoint, err := LoadPublicSnapshot(ctx, query, tenant, id)
 		if err != nil {
-			return out, err
+			return nil, err
 		}
 		out = append(out, checkpoint)
 	}
@@ -130,15 +116,12 @@ func (l *Lifecycle) AdmitCheckpointDelete(ctx context.Context, principal authori
 	}
 	unlock := l.tenantIdempotencyLocks.Lock(principal.TenantID, key)
 	defer unlock()
-	mac := l.identity.CommandMAC(principal, command)
-	if cached, found, err := l.resumeIfAccepted(ctx, principal, key, operation.CommandCredentials{
-		MAC: mac,
-	}); found || err != nil {
+	if cached, found, err := l.resumeIfAccepted(ctx, principal, key, command); found || err != nil {
 		return cached, err
 	}
-	checkpoint, err := l.catalog.GetCheckpoint(ctx, principal, command.CheckpointID)
+	checkpoint, err := LoadPublicSnapshot(ctx, l.store.Database, principal.TenantID, command.CheckpointID)
 	if err != nil {
-		return empty, err
+		return empty, errs.ErrNotFound
 	}
 	l.storeWriteMu.Lock()
 	defer l.storeWriteMu.Unlock()
@@ -152,14 +135,7 @@ func (l *Lifecycle) AdmitCheckpointDelete(ctx context.Context, principal authori
 	defer func() {
 		_ = tx.Rollback()
 	}()
-	current, err := LoadOwnedCheckpoint(ctx, tx, checkpoint.ID, checkpoint.TenantID)
-	if err != nil {
-		return empty, err
-	}
-	if !reflect.DeepEqual(current, checkpoint) {
-		return empty, fmt.Errorf("%w: checkpoint binding changed", errs.ErrConflict)
-	}
-	publication, err := l.proofs.Snapshots().LoadForDeleteInTx(ctx, tx, checkpoint.TenantID, checkpoint.SnapshotID)
+	publication, err := l.proofs.Snapshots().LoadPublishedForDeleteInTx(ctx, tx, checkpoint.TenantID, checkpoint.SnapshotID)
 	if err != nil {
 		return empty, err
 	}
@@ -180,17 +156,15 @@ func (l *Lifecycle) AdmitCheckpointDelete(ctx context.Context, principal authori
 	}{checkpoint, publication})
 	operations := operation.NewInTx(tx)
 	if err = operations.RecordAdmission(ctx, operation.Admission{
-		ID:        record.ID,
-		ScopeKind: "tenant",
-		ScopeID:   principal.TenantID,
-		Key:       key,
-		Request:   frozen,
-		Status:    "succeeded",
-		Result:    record.Result,
+		ID:         record.ID,
+		ScopeKind:  "tenant",
+		ScopeID:    principal.TenantID,
+		Key:        key,
+		CallerRole: operation.CallerRole(principal),
+		Request:    frozen,
+		Status:     "succeeded",
+		Result:     record.Result,
 	}); err != nil {
-		return empty, err
-	}
-	if err = operations.RecordCommandMAC(ctx, record.ID, mac); err != nil {
 		return empty, err
 	}
 	if err = operation.InsertPhaseStep(ctx, tx, operation.PhaseIntent{
@@ -205,26 +179,11 @@ func (l *Lifecycle) AdmitCheckpointDelete(ctx context.Context, principal authori
 	}); err != nil {
 		return empty, err
 	}
-	if err = unbindCheckpoint(ctx, tx, checkpoint); err != nil {
+	if err = unpublishCheckpoint(ctx, tx, checkpoint); err != nil {
 		return empty, err
 	}
-	if err = quota.RemoveResourceReference(ctx, tx, quota.ResourceReference{
-		Kind:       "snapshot",
-		ID:         checkpoint.SnapshotID,
-		HolderKind: "checkpoint_binding",
-		HolderID:   checkpoint.ID,
-	}); err != nil {
-		return empty, err
-	}
-	if err = quota.RemoveCostReference(ctx, tx, quota.CostReference{
-		TenantID:   checkpoint.TenantID,
-		Kind:       "snapshot",
-		Key:        checkpoint.SnapshotID,
-		HolderKind: "active_use",
-		HolderID:   "checkpoint-binding:" + checkpoint.ID,
-	}); err != nil {
-		return empty, err
-	}
+	// Physical deletion still follows the existing user and inode proofs;
+	// the collector owns it after the public entry retired.
 	if err = store.RequireOne(dbgen.New(tx).InsertCleanupIntent(ctx, dbgen.InsertCleanupIntentParams{
 		ID:           "checkpoint:" + record.ID,
 		OperationID:  record.ID,
@@ -253,7 +212,7 @@ func (l *Lifecycle) AdmitCheckpointDelete(ctx context.Context, principal authori
 
 // A paused checkpoint adds a binding to the proven sleep publication. It does
 // not launch, capture or renew the source and cannot infer a missing pause receipt.
-func (l *Lifecycle) admitPausedCheckpoint(ctx context.Context, parent operation.State, input LifecycleInput, mac string) (operation.State, error) {
+func (l *Lifecycle) admitPausedCheckpoint(ctx context.Context, principal authorization.Principal, parent operation.State, input LifecycleInput) (operation.State, error) {
 	var empty operation.State
 	l.storeWriteMu.Lock()
 	defer l.storeWriteMu.Unlock()
@@ -301,31 +260,29 @@ func (l *Lifecycle) admitPausedCheckpoint(ctx context.Context, parent operation.
 		return empty, err
 	}
 	cp := Checkpoint{
-		ID:         input.CheckpointID,
+		ID:         current.SnapshotID,
 		TenantID:   input.OwnerTenantID,
 		SandboxID:  current.ID,
-		TemplateID: current.Identity.TemplateID,
 		Shape:      snapshot.Snapshot.Manifest.Config.Shape,
 		SnapshotID: current.SnapshotID,
 		CreatedAt:  time.Now().UTC(),
 	}
 	parent.Status = "succeeded"
 	parent.Result.SnapshotID = cp.SnapshotID
+	parent.Result.CheckpointID = cp.SnapshotID
 	frozen := operation.CommandRequest(input.Command)
 	payload := operation.Encode(input)
 	operations := operation.NewInTx(tx)
 	if err = operations.RecordAdmission(ctx, operation.Admission{
-		ID:        parent.ID,
-		ScopeKind: "tenant",
-		ScopeID:   input.RequestTenantID,
-		Key:       parent.Key,
-		Request:   frozen,
-		Status:    "succeeded",
-		Result:    parent.Result,
+		ID:         parent.ID,
+		ScopeKind:  "tenant",
+		ScopeID:    input.RequestTenantID,
+		Key:        parent.Key,
+		CallerRole: operation.CallerRole(principal),
+		Request:    frozen,
+		Status:     "succeeded",
+		Result:     parent.Result,
 	}); err != nil {
-		return empty, err
-	}
-	if err = operations.RecordCommandMAC(ctx, parent.ID, mac); err != nil {
 		return empty, err
 	}
 	if err = operation.InsertPhaseStep(ctx, tx, operation.PhaseIntent{
@@ -341,24 +298,9 @@ func (l *Lifecycle) admitPausedCheckpoint(ctx context.Context, parent operation.
 	}); err != nil {
 		return empty, err
 	}
-	if err = bindCheckpoint(ctx, tx, cp, parent.ID); err != nil {
-		return empty, err
-	}
-	if err = quota.AddResourceReference(ctx, tx, quota.ResourceReference{
-		Kind:       "snapshot",
-		ID:         cp.SnapshotID,
-		HolderKind: "checkpoint_binding",
-		HolderID:   cp.ID,
-	}); err != nil {
-		return empty, err
-	}
-	if err = quota.AddCostReference(ctx, tx, quota.CostReference{
-		TenantID:   cp.TenantID,
-		Kind:       "snapshot",
-		Key:        cp.SnapshotID,
-		HolderKind: "active_use",
-		HolderID:   "checkpoint-binding:" + cp.ID,
-	}); err != nil {
+	// The sleep snapshot already carries its capture proof; publication only
+	// opens the public entry.
+	if err = publishCheckpoint(ctx, tx, cp); err != nil {
 		return empty, err
 	}
 	if err = l.fault("paused_checkpoint_before_commit"); err != nil {
@@ -375,4 +317,49 @@ func (l *Lifecycle) admitPausedCheckpoint(ctx context.Context, parent operation.
 		return empty, err
 	}
 	return parent, nil
+}
+
+// LoadPublishedCheckpointForOperation projects one checkpoint operation's
+// public snapshot view. A lifecycle checkpoint resolves its tenant from the
+// frozen lifecycle step; forks reference the same published snapshot by id.
+func LoadPublishedCheckpointForOperation(ctx context.Context, tx *sql.Tx, operationID, snapshotID string) (Checkpoint, error) {
+	step, err := LoadLifecycleStep(ctx, tx, operationID)
+	if err == nil && step.Input.OwnerTenantID != "" {
+		id := step.State.SnapshotID
+		if id == "" {
+			id = step.Input.CheckpointID
+		}
+		if id != "" {
+			return LoadPublicSnapshotInTx(ctx, tx, step.Input.OwnerTenantID, id)
+		}
+	} else if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return Checkpoint{}, err
+	}
+	if snapshotID == "" {
+		return Checkpoint{}, fmt.Errorf("%w: checkpoint publication lacks its frozen identity", errs.ErrManualRecovery)
+	}
+	published, tenant, captureOperation, err := machine.SnapshotPublicationByID(ctx, tx, snapshotID)
+	if err != nil {
+		return Checkpoint{}, err
+	}
+	if !published {
+		return Checkpoint{}, sql.ErrNoRows
+	}
+	capture, err := machine.LoadCaptureInTx(ctx, tx, captureOperation)
+	if err != nil {
+		return Checkpoint{}, err
+	}
+	created, _, err := operation.NewInTx(tx).Times(ctx, captureOperation)
+	if err != nil {
+		return Checkpoint{}, err
+	}
+	return Checkpoint{
+		ID:         snapshotID,
+		TenantID:   tenant,
+		SnapshotID: snapshotID,
+		SandboxID:  capture.Input.Sandbox.ID,
+		Image:      capture.Input.Sandbox.Identity.Image,
+		Shape:      capture.Input.Source.Input.Resource.Config.Shape,
+		CreatedAt:  created,
+	}, nil
 }

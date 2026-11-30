@@ -226,3 +226,43 @@ func (h *Services) preview(c *gin.Context, transport *http.Transport) {
 	}
 	proxy.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), previewTargetKey{}, target)))
 }
+
+// postCredentials freezes one immutable host-only credential version. The
+// truth values move into the node-private credential source; claim and
+// configure requests reference the returned version instead of carrying
+// secret values.
+func (h *Services) postCredentials(c *gin.Context) {
+	owner := principal(c)
+	if owner.TenantID == "" || owner.SandboxID != "" {
+		c.AbortWithStatusJSON(http.StatusUnauthorized, types.ApiError{
+			Code:    types.CodeForbidden,
+			Message: "tenant authority required",
+		})
+		return
+	}
+	var request types.CredentialsRequest
+	if err := c.ShouldBindJSON(&request); err != nil {
+		invalidRequest(c, "invalid credentials request")
+		return
+	}
+	if len(request.Credentials) == 0 || len(request.Credentials) > 64 {
+		invalidRequest(c, "credentials require 1..64 entries")
+		return
+	}
+	values := make(map[string]string, len(request.Credentials))
+	for name, input := range request.Credentials {
+		if name == "" || len(name) > 256 || len(input.Value) == 0 || len(input.Value) > 1<<16 || input.Header == "" || len(input.Hosts) == 0 {
+			invalidRequest(c, "credential entry requires a name, value, header and authorized hosts")
+			return
+		}
+		values[name] = input.Value
+	}
+	version, err := h.Credentials.WriteSecretVersion(owner.TenantID, values)
+	if err != nil {
+		writeError(c, err)
+		return
+	}
+	c.JSON(http.StatusCreated, types.CredentialsVersion{
+		Version: version,
+	})
+}

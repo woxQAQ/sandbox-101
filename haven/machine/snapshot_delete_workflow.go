@@ -52,7 +52,7 @@ func (sd *SnapshotDeletion) snapshotDeleteProof(ctx context.Context, tx *sql.Tx,
 	if !reflect.DeepEqual(record, snapshot) {
 		return nil, fmt.Errorf("snapshot delete catalog changed")
 	}
-	publishedRecordHash, err := dbgen.New(tx).GetPublishedSnapshotRecordHash(ctx, dbgen.GetPublishedSnapshotRecordHashParams{
+	publishedRecordHash, err := dbgen.New(tx).GetSnapshotRecordHash(ctx, dbgen.GetSnapshotRecordHashParams{
 		ID:                 snapshot.ID,
 		TenantID:           snapshot.TenantID,
 		CaptureOperationID: capture.OperationID,
@@ -80,15 +80,7 @@ func (sd *SnapshotDeletion) snapshotDeleteProof(ctx context.Context, tx *sql.Tx,
 	if err != nil {
 		return nil, err
 	}
-	physicalHolderKind, physicalHolderID := "cleanup", step.OperationID
-	if admitting {
-		physicalHolderKind = "checkpoint"
-		physicalHolderID = snapshot.ID
-	}
-	if count, err := quota.CountMatchingReservation(ctx, tx, quota.Reservation{
-		Owner: "snapshot:" + snapshot.ID,
-		Bytes: (2*snapshot.Manifest.Config.Shape.MemoryMiB + snapshot.Manifest.Config.Shape.DiskMiB + 224) << 20,
-	}); err != nil || count != 1 {
+	if count, err := CountSnapshotHostCharge(ctx, tx, snapshot.ID, (2*snapshot.Manifest.Config.Shape.MemoryMiB+snapshot.Manifest.Config.Shape.DiskMiB+224)<<20); err != nil || count != 1 {
 		return nil, fmt.Errorf("snapshot deletion responsibility changed: %v", err)
 	}
 	if !admitting {
@@ -119,38 +111,39 @@ func (sd *SnapshotDeletion) snapshotDeleteProof(ctx context.Context, tx *sql.Tx,
 	}); err != nil || count != 1 {
 		return nil, fmt.Errorf("snapshot deletion responsibility changed: %v", err)
 	}
-	if count, err := quota.CountCostHolders(ctx, tx, "snapshot", snapshot.ID); err != nil || count != int64(len(backings)+1) {
+	cost := quota.CostIdentity{
+		TenantID:        snapshot.TenantID,
+		Kind:            "snapshot",
+		Key:             snapshot.ID,
+		SourceOperation: capture.OperationID,
+	}
+	if count, err := CountCostHolders(ctx, tx, cost); err != nil || count != int64(len(backings)+1) {
 		return nil, fmt.Errorf("snapshot deletion responsibility changed: %v", err)
 	}
-	if count, err := quota.CountCostReference(ctx, tx, quota.CostReference{
-		TenantID:   snapshot.TenantID,
-		Kind:       "snapshot",
-		Key:        snapshot.ID,
-		HolderKind: holderKind,
-		HolderID:   holderID,
+	if count, err := CountCostHolder(ctx, tx, cost, CostHolder{
+		Kind: holderKind,
+		ID:   holderID,
 	}); err != nil || count != 1 {
 		return nil, fmt.Errorf("snapshot deletion responsibility changed: %v", err)
 	}
-	if count, err := quota.CountResourceHolders(ctx, tx, "snapshot", snapshot.ID); err != nil || count != int64(len(backings)+1) {
+	// The publication row retains the snapshot until admission moves that
+	// responsibility to the deletion step; exactly one of them answers here.
+	publicationHolder, err := CountSnapshotPublicationHolder(ctx, tx, snapshot.ID)
+	if err != nil {
+		return nil, err
+	}
+	deletionHolder, err := CountSnapshotDeletionHolder(ctx, tx, snapshot.ID)
+	if err != nil {
+		return nil, err
+	}
+	if publicationHolder+deletionHolder != 1 {
+		return nil, fmt.Errorf("snapshot deletion responsibility changed: %d publication and %d deletion holders", publicationHolder, deletionHolder)
+	}
+	if count, err := CountSnapshotHolders(ctx, tx, snapshot.ID); err != nil || count != int64(len(backings)+1) {
 		return nil, fmt.Errorf("snapshot deletion responsibility changed: %v", err)
 	}
-	for _, reference := range []quota.ResourceReference{
-		{
-			Kind:       "snapshot",
-			ID:         snapshot.ID,
-			HolderKind: physicalHolderKind,
-			HolderID:   physicalHolderID,
-		},
-		{
-			Kind:       "image",
-			ID:         snapshot.Manifest.Config.Image,
-			HolderKind: "snapshot",
-			HolderID:   snapshot.ID,
-		},
-	} {
-		if count, err := quota.CountResourceReference(ctx, tx, reference); err != nil || count != 1 {
-			return nil, fmt.Errorf("snapshot deletion responsibility changed: %v", err)
-		}
+	if count, err := CountSnapshotImageHolder(ctx, tx, snapshot.ID, snapshot.Manifest.Config.Image); err != nil || count != 1 {
+		return nil, fmt.Errorf("snapshot deletion responsibility changed: %v", err)
 	}
 	if !admitting {
 		if count, err := dbgen.New(tx).MatchingCleanupCount(ctx, dbgen.MatchingCleanupCountParams{
@@ -164,11 +157,7 @@ func (sd *SnapshotDeletion) snapshotDeleteProof(ctx context.Context, tx *sql.Tx,
 			return nil, fmt.Errorf("snapshot deletion responsibility changed: %v", err)
 		}
 	}
-	count, err := sd.usage.TemplateSnapshotUsers(ctx, tx, snapshot.ID)
-	if err != nil || count != 0 {
-		return nil, fmt.Errorf("snapshot deletion responsibility changed: %v", err)
-	}
-	count, err = sd.usage.PoolSnapshotUsers(ctx, tx, snapshot.ID)
+	count, err := sd.usage.PoolSnapshotUsers(ctx, tx, snapshot.TenantID, snapshot.ID)
 	if err != nil || count != 0 {
 		return nil, fmt.Errorf("snapshot deletion responsibility changed: %v", err)
 	}
@@ -389,7 +378,7 @@ func (sd *SnapshotDeletion) completeSnapshotDelete(step SnapshotDeleteStep) erro
 	body := operation.Encode(publication)
 
 	operations := operation.NewInTx(tx)
-	publicationCount, err := dbgen.New(tx).CountSnapshotPublicationProof(sd.ctx, dbgen.CountSnapshotPublicationProofParams{
+	publicationCount, err := dbgen.New(tx).CountSnapshotRecordProof(sd.ctx, dbgen.CountSnapshotRecordProofParams{
 		ID:                 publication.ID,
 		TenantID:           publication.TenantID,
 		CaptureOperationID: publication.OperationID,
@@ -398,29 +387,10 @@ func (sd *SnapshotDeletion) completeSnapshotDelete(step SnapshotDeleteStep) erro
 	if err != nil || publicationCount != 1 {
 		return fmt.Errorf("snapshot publication retired before its deletion: %v", err)
 	}
-	if err = quota.RemoveResourceReference(sd.ctx, tx, quota.ResourceReference{
-		Kind:       "snapshot",
-		ID:         publication.ID,
-		HolderKind: "cleanup",
-		HolderID:   step.OperationID,
-	}); err != nil {
-		return err
-	}
-	if err = quota.RemoveCostReference(sd.ctx, tx, quota.CostReference{
-		TenantID:   publication.TenantID,
-		Kind:       "snapshot",
-		Key:        publication.ID,
-		HolderKind: "cleanup",
-		HolderID:   step.OperationID + ":snapshot_delete",
-	}); err != nil {
-		return err
-	}
-	if err = quota.ReleaseReservation(sd.ctx, tx, "snapshot:"+publication.ID); err != nil {
-		return err
-	}
+	// The guarded delete below retires the row that owns the capture peak, so no
+	// second ledger write is needed for the handoff.
 	if err = store.RequireOne(dbgen.New(tx).DeleteSnapshot(sd.ctx, dbgen.DeleteSnapshotParams{
 		ID:                 publication.ID,
-		Published:          1,
 		CaptureOperationID: publication.OperationID,
 		TenantID:           publication.TenantID,
 		SourceVmID:         publication.SourceVM,

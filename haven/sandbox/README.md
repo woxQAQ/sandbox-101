@@ -2,7 +2,7 @@
 
 业务 HTTP、令牌、SDK 与配额责任见 [Sandbox API 契约](../../docs/sandbox-api.md)。
 
-sandbox 拥有 claim/configuration、activation、生命周期、checkpoint binding、warm claim、fork、业务投递与 provisioning coordinator。物理 generation、capture、stop 和删除由 machine 执行，模板与 pool 由 supply 持有。`CommandAdmission` 在分派前校验 sandbox token 的目标与动作，HTTP 和进程内提交共用这项检查。模板和 refill 的接纳由 `supply.Supply` 执行。
+sandbox 拥有 claim/configuration、activation、生命周期、公开 checkpoint 入口、warm claim、fork、业务投递与 provisioning coordinator。物理 generation、capture、stop 和删除由 machine 执行，golden 构建与 pool 由 supply 持有。`CommandAdmission` 在分派前校验 sandbox token 的目标与动作，HTTP 和进程内提交共用这项检查。build 和 refill 的接纳由 `supply.Supply` 执行。
 
 ## 证明与原子交接
 
@@ -18,7 +18,7 @@ renew 使用原 owner、deadline 与 fence。reaper 完整读取租约候选后�
 
 fork 先提交全部目标、slot 与 forecast，再在原事务接纳各 branch；效果只在提交后派发。补偿等待每个 discard/release receipt，父终态消费原 branch publication，不从当前 sandbox 重建历史结果。
 
-warm claim 原子选择 ready pool、接管 slot、settings 与 activation；fallback 保留原 snapshot、零 slot 出生证明与失败 activation。Supply 的 pool 写入和 sandbox 的 slot/归属写入使用同一事务，原 CAS/RequireOne 条件保持。
+warm claim 从进程内队列原子选择 ready 成员、接管 slot、settings 与 activation；fallback 保留原 snapshot、零 slot 出生证明与失败 activation。Supply 的 pool 写入和 sandbox 的 slot/归属写入使用同一事务，原 CAS/RequireOne 条件保持。
 
 ## 命令、secret 与投递
 

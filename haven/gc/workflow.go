@@ -41,7 +41,7 @@ func (c *Collector) admitChild(ctx context.Context, parent Step, item types.GCIt
 		})
 		return result, "", err
 	case "snapshot":
-		source, err := c.proofs.LoadForDelete(ctx, c.store.Database, item.TenantID, item.ID)
+		source, err := c.proofs.LoadCapturePublication(ctx, c.store.Database, item.TenantID, item.ID)
 		if err != nil {
 			return operation.State{}, "", err
 		}

@@ -10,7 +10,6 @@ import (
 	"github.com/woxQAQ/haven/internal/errs"
 	operation "github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/sandbox"
-	"github.com/woxQAQ/haven/supply"
 	"github.com/woxQAQ/haven/types"
 )
 
@@ -42,7 +41,7 @@ func Project(ctx context.Context, q *sql.Tx, id string) (types.Operation, error)
 			out.Result.Sandboxes = append(out.Result.Sandboxes, *child.Result.Sandbox)
 			out.ChargeTenantID = child.Result.Sandbox.TenantID
 		}
-	case out.Command.Action == "checkpoint", out.Command.Action == "delete_checkpoint", out.Command.Action == "template_build", out.Command.Action == "refill":
+	case out.Command.Action == "checkpoint", out.Command.Action == "delete_checkpoint", out.Command.Action == "build", out.Command.Action == "refill":
 		// Scratch and checkpoint source IDs identify resources used by these
 		// workflows. Their public result is the template or checkpoint below.
 	default:
@@ -64,22 +63,13 @@ func Project(ctx context.Context, q *sql.Tx, id string) (types.Operation, error)
 		}
 	}
 	if result.CheckpointID != "" && out.Command.Action != "delete_checkpoint" {
-		value, lookup := sandbox.LoadCheckpoint(ctx, q, result.CheckpointID)
+		// The published snapshot is the checkpoint view; an unpublished entry
+		// has no public projection.
+		value, lookup := sandbox.LoadPublishedCheckpointForOperation(ctx, q, id, result.CheckpointID)
 		err = lookup
 		if err == nil {
 			view := value.Public()
 			out.Result.Checkpoint = &view
-			out.ChargeTenantID = view.TenantID
-		} else if !errors.Is(err, sql.ErrNoRows) {
-			return out, err
-		}
-	}
-	if result.TemplateID != "" {
-		value, lookup := supply.LoadTemplate(ctx, q, result.TemplateID)
-		err = lookup
-		if err == nil {
-			view := value.Public()
-			out.Result.Template = &view
 			out.ChargeTenantID = view.TenantID
 		} else if !errors.Is(err, sql.ErrNoRows) {
 			return out, err

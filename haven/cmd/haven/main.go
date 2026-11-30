@@ -135,19 +135,20 @@ func run(args []string) (result error) {
 		_ = backend.Close()
 	}()
 	service, err := application.Open(application.Options{
-		Context:      ctx,
-		StateDir:     cfg.StateDir,
-		Initialize:   cfg.Init,
-		Backend:      backend,
-		Guest:        guest.Client{},
-		AdminToken:   token,
-		MaxMemoryMiB: cfg.MaxMemoryMiB,
-		MaxVCPUs:     cfg.MaxVCPUs,
-		SafetyBytes:  cfg.StorageMarginBytes,
-		MaxTTL:       cfg.MaxTTL,
-		PausedTTL:    cfg.PausedTTL,
-		MaxWarm:      cfg.MaxWarm,
-		Interval:     cfg.MaintenanceInterval,
+		Context:       ctx,
+		StateDir:      cfg.StateDir,
+		Initialize:    cfg.Init,
+		Backend:       backend,
+		Guest:         guest.Client{},
+		AdminToken:    token,
+		MaxMemoryMiB:  cfg.MaxMemoryMiB,
+		MaxVCPUs:      cfg.MaxVCPUs,
+		SafetyBytes:   cfg.StorageMarginBytes,
+		MaxTTL:        cfg.MaxTTL,
+		PausedTTL:     cfg.PausedTTL,
+		MaxWarm:       cfg.MaxWarm,
+		AuditMaxBytes: cfg.AuditMaxBytes,
+		Interval:      cfg.MaintenanceInterval,
 		EgressFactory: func(callbacks application.EgressCallbacks) (application.Egress, string, error) {
 			manager, err := egress.New(egress.Options{
 				PrepareSocket: func(binding egress.Binding, path string, info os.FileInfo) error {
@@ -199,13 +200,13 @@ func serve(ctx context.Context, cfg config.Daemon, service *application.App) err
 		Handler: api.New(api.Services{
 			Authentication:   service.Authentication,
 			Catalog:          service.Catalog,
-			Templates:        service.TemplateCatalog,
 			OperationMonitor: service.OperationMonitor,
 			Tenants:          service.Tenants,
 			CommandAdmission: service.CommandAdmission,
 			Dataplane:        service.Dataplane,
 			Node:             service.Node,
 			OperationViews:   service.OperationViews,
+			Credentials:      service.State.Credentials(),
 		}),
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       90 * time.Second,

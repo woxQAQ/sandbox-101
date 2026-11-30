@@ -41,7 +41,10 @@ type SupplyOptions struct {
 	Backend SupplyBackend
 	Guest   SupplyGuest
 	MaxWarm int
-	Fault   func(string) error
+	// WarmTargets is the deployment's desired unclaimed warm supply, keyed by
+	// tenant and published snapshot. Reconcile and admission read the same list.
+	WarmTargets []WarmTarget
+	Fault       func(string) error
 }
 
 // SupplyDependencies names the shared execution mechanisms and capabilities
@@ -49,13 +52,14 @@ type SupplyOptions struct {
 // its own custody.
 type SupplyDependencies struct {
 	VMGuards               machine.VMGuards
-	TemplateSupplyLocks    *execution.KeyedLocks[string]
+	SupplyLocks            *execution.KeyedLocks[string]
+	WarmQueue              *WarmQueue
 	TenantIdempotencyLocks *operation.IdempotencyLocks
 	AdmissionGate          execution.AdmissionGate
 	Workers                *execution.Workers
 	Proofs                 machine.ResourceProofs
 	Committer              *operation.Committer
-	Commands               *operation.CommandIdentity
+	Commands               *operation.RetryIdentity
 	Availability           *execution.Availability
 	Provisioning           BareProvisioner
 	Ownership              machine.SandboxOwnershipReader
@@ -65,7 +69,7 @@ type SupplyDependencies struct {
 	ChildOperations        *machine.ChildOperations
 }
 
-// Supply owns template put/build, refill, publication and failure retention.
+// Supply owns golden-snapshot builds, warm supply, publication and failure retention.
 // All effects and mutable execution mechanisms are borrowed at construction.
 type Supply struct {
 	store                  store.Handle
@@ -73,11 +77,12 @@ type Supply struct {
 	storeWriteMu           execution.Guard
 	admissionGate          execution.AdmissionGate
 	vmLifecycleLocks       *execution.KeyedLocks[string]
-	templateSupplyLocks    *execution.KeyedLocks[string]
+	supplyLocks            *execution.KeyedLocks[string]
+	warmQueue              *WarmQueue
 	tenantIdempotencyLocks *operation.IdempotencyLocks
 	workers                *execution.Workers
 	proofs                 machine.ResourceProofs
-	commands               *operation.CommandIdentity
+	commands               *operation.RetryIdentity
 	availability           *execution.Availability
 	provisioning           BareProvisioner
 	ownership              machine.SandboxOwnershipReader
@@ -96,7 +101,8 @@ func NewSupply(state *store.State, dependencies SupplyDependencies, options Supp
 		storeWriteMu:           dependencies.VMGuards.StoreWriteMu,
 		admissionGate:          dependencies.AdmissionGate,
 		vmLifecycleLocks:       dependencies.VMGuards.LifecycleLocks,
-		templateSupplyLocks:    dependencies.TemplateSupplyLocks,
+		supplyLocks:            dependencies.SupplyLocks,
+		warmQueue:              dependencies.WarmQueue,
 		tenantIdempotencyLocks: dependencies.TenantIdempotencyLocks,
 		workers:                dependencies.Workers,
 		proofs:                 dependencies.Proofs,
@@ -122,10 +128,8 @@ func (s *Supply) fault(point string) error {
 
 // resumeIfAccepted returns the operation matching the retry and schedules
 // unfinished work for resumption when automatic recovery is enabled.
-func (s *Supply) resumeIfAccepted(ctx context.Context, principal authorization.Principal, key, mac string) (operation.State, bool, error) {
-	accepted, found, err := s.commands.Existing(ctx, principal, key, operation.CommandCredentials{
-		MAC: mac,
-	})
+func (s *Supply) resumeIfAccepted(ctx context.Context, principal authorization.Principal, key string, command operation.Intent) (operation.State, bool, error) {
+	accepted, found, err := s.commands.Existing(ctx, principal, key, command)
 	if found && err == nil && !operation.IsTerminal(accepted.Status) {
 		s.dispatch(accepted.ID)
 	}
@@ -153,7 +157,7 @@ func (s *Supply) Resume(id string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	unlock := s.templateSupplyLocks.Lock(step.Input.Template.ID)
+	unlock := s.supplyLocks.Lock(step.Input.candidate())
 	defer unlock()
 	step, err = LoadSupply(s.ctx, s.store.Database, id)
 	if err != nil {

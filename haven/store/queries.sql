@@ -12,17 +12,5 @@ SELECT receipt_hash,receipt FROM deletion_claims WHERE path=? AND operation_id=?
 -- name: DeleteMatchingReceipt :execrows
 UPDATE deletion_claims SET deleted_at=CURRENT_TIMESTAMP WHERE deleted_at IS NULL AND path=? AND operation_id=? AND step_key=? AND receipt_hash=?;
 
--- name: InsertNodeKeyFingerprint :exec
-INSERT INTO node_key_fingerprint(singleton,node_key_sha256) VALUES(1,?);
-
--- name: GetNodeKeyFingerprint :one
-SELECT node_key_sha256 FROM node_key_fingerprint WHERE singleton=1;
-
--- name: GetJournalTail :one
-SELECT hash FROM journal ORDER BY seq DESC LIMIT 1;
-
--- name: AppendJournal :execrows
-INSERT INTO journal(signed_payload,hash) VALUES(?,?);
-
--- name: ListJournal :many
-SELECT signed_payload,hash FROM journal ORDER BY seq;
+-- name: ListSandboxTokenDigests :many
+SELECT id, token_digest FROM sandboxes WHERE token_digest<>'' ORDER BY id;

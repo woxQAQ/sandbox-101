@@ -61,7 +61,7 @@ func LoadSandboxViewInTx(ctx context.Context, tx *sql.Tx, principal authorizatio
 	if err != nil {
 		return types.Sandbox{}, err
 	}
-	if record.Identity.TemplateID == "" || record.Identity.Epoch == "" || record.Identity.CreatedAt.IsZero() {
+	if record.Identity.Image == "" || record.Identity.Epoch == "" || record.Identity.CreatedAt.IsZero() {
 		return types.Sandbox{}, fmt.Errorf("%w: sandbox birth identity is incomplete", errs.ErrManualRecovery)
 	}
 
@@ -105,7 +105,7 @@ func LoadSandboxViewInTx(ctx context.Context, tx *sql.Tx, principal authorizatio
 		VMID:            record.VMID,
 		Instance:        record.Instance,
 		SnapshotID:      record.SnapshotID,
-		TemplateID:      record.Identity.TemplateID,
+		Image:           record.Identity.Image,
 		Shape:           types.Shape(record.Identity.Shape),
 		Deadline:        settings.Deadline,
 		PausedUntil:     settings.PausedUntil,
@@ -141,15 +141,22 @@ func (c *Catalog) List(ctx context.Context, principal authorization.Principal) (
 }
 
 func (c *Catalog) GetCheckpoint(ctx context.Context, principal authorization.Principal, id string) (Checkpoint, error) {
-	checkpoint, err := LoadCheckpoint(ctx, c.database, id)
+	tenant := principal.TenantID
+	if !principal.Root && principal.TenantID == "" {
+		return Checkpoint{}, errs.ErrNotVisible
+	}
+	if principal.Root && principal.SandboxID != "" {
+		return Checkpoint{}, errs.ErrNotVisible
+	}
+	checkpoint, err := LoadPublicSnapshot(ctx, c.database, tenant, id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Checkpoint{}, errs.ErrNotFound
 	}
 	if err != nil {
 		return checkpoint, err
 	}
-	if principal.SandboxID != "" || (!principal.Root && checkpoint.TenantID != principal.TenantID) {
-		return Checkpoint{}, errs.ErrNotVisible
+	if !principal.Root && checkpoint.TenantID != principal.TenantID {
+		return Checkpoint{}, errs.ErrNotFound
 	}
 	return checkpoint, nil
 }
@@ -158,14 +165,15 @@ func (c *Catalog) Checkpoints(ctx context.Context, principal authorization.Princ
 	if principal.SandboxID != "" {
 		return nil, fmt.Errorf("%w: tenant access required", errs.ErrConflict)
 	}
-	checkpoints, err := CheckpointInventory(ctx, c.database)
+	checkpoints, err := ListPublicSnapshots(ctx, c.database, principal.TenantID)
+	if err != nil {
+		return nil, err
+	}
 	out := make([]types.Checkpoint, 0, len(checkpoints))
 	for _, checkpoint := range checkpoints {
-		if principal.Root || checkpoint.TenantID == principal.TenantID {
-			out = append(out, checkpoint.Public())
-		}
+		out = append(out, checkpoint.Public())
 	}
-	return out, err
+	return out, nil
 }
 
 // RunningSubject identifies a running sandbox with persisted settings. It does

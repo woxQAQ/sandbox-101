@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+
+	"github.com/woxQAQ/haven/credentials"
 )
 
 var (
@@ -55,6 +57,11 @@ func (state *State) Directory() string {
 
 // ManualRecovery reports whether the store was opened in the operator
 // acknowledged backup-rollback mode that blocks all new effects.
+// Credentials exposes the private credential store rooted in this state.
+func (state *State) Credentials() *credentials.Store {
+	return state.credentials
+}
+
 func (state *State) ManualRecovery() bool {
 	return state.manualRecovery
 }

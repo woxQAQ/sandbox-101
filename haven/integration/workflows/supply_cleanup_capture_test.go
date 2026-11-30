@@ -16,7 +16,6 @@ import (
 	"github.com/woxQAQ/haven/machine"
 	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/supply"
-	"github.com/woxQAQ/haven/types"
 )
 
 func TestHavenSupplyCleanupRetiresFailedBuildCapture(t *testing.T) {
@@ -35,18 +34,10 @@ func TestHavenSupplyCleanupRetiresFailedBuildCapture(t *testing.T) {
 	principal := authorization.Principal{
 		TenantID: "tenant",
 	}
-	cold, err := service.TemplateCatalog.GetTemplate(ctx, principal, "cold")
-	if err != nil {
-		t.Fatal(err)
-	}
 	original, err := service.CommandAdmission.Execute(ctx, principal, "failed-build", operation.Intent{
-		Action: "template_build",
-		Template: &types.Template{
-			ID:         "failed-build",
-			Image:      cold.Image,
-			Shape:      cold.Shape,
-			TargetWarm: 1,
-		},
+		Action: "build",
+		Image:  testfixture.ColdImage,
+		Shape:  testfixture.ColdShape,
 	})
 	if err == nil || original.Status != "failed" {
 		t.Fatal("fixture did not retain failed build", original, err)
@@ -82,7 +73,7 @@ func TestHavenSupplyCleanupRetiresFailedBuildCapture(t *testing.T) {
 		}
 	}
 	var machines, storage, cleanup int
-	if err = service.State.Database().QueryRow("SELECT (SELECT COUNT(*) FROM vms WHERE deleted_at IS NULL),(SELECT COALESCE(SUM(storage_mib),0) FROM quota_resources WHERE deleted_at IS NULL),(SELECT COUNT(*) FROM cleanup_intents WHERE status IN ('pending','blocked','transferred'))").Scan(&machines, &storage, &cleanup); err != nil || machines != 0 || storage != 0 || cleanup != 0 {
+	if err = service.State.Database().QueryRow("SELECT (SELECT COUNT(*) FROM vms WHERE deleted_at IS NULL),(SELECT COALESCE(SUM(storage_mib),0) FROM quota_resources WHERE deleted_at IS NULL),(SELECT COUNT(*) FROM operation_steps WHERE cleanup_status IN ('pending','blocked','transferred'))").Scan(&machines, &storage, &cleanup); err != nil || machines != 0 || storage != 0 || cleanup != 0 {
 		t.Fatal("collector did not retire completed child responsibility", machines, storage, cleanup, err)
 	}
 	unchanged, err := service.OperationMonitor.GetForTenant(ctx, "tenant", original.ID)

@@ -26,7 +26,7 @@ func TestHavenPublishedRawCleanupRequiresTransfer(t *testing.T) {
 	} {
 		t.Run(mode, func(t *testing.T) {
 			service, _, capture, request := rawCleanupFixture(t, nil)
-			if _, err := service.State.Database().Exec(fmt.Sprintf("CREATE TRIGGER deny_raw_transfer BEFORE UPDATE OF status ON cleanup_intents WHEN OLD.resource_kind='capture' AND NEW.status='transferred' BEGIN SELECT RAISE(%s); END", mode)); err != nil {
+			if _, err := service.State.Database().Exec(fmt.Sprintf("CREATE TRIGGER deny_raw_transfer BEFORE UPDATE OF cleanup_status ON operation_steps WHEN OLD.cleanup_resource_kind='capture' AND NEW.cleanup_status='transferred' BEGIN SELECT RAISE(%s); END", mode)); err != nil {
 				t.Fatal(err)
 			}
 			accepted, err := service.CaptureCleanup.Admit(context.Background(), request, nil)
@@ -34,7 +34,7 @@ func TestHavenPublishedRawCleanupRequiresTransfer(t *testing.T) {
 				t.Fatal("raw cleanup accepted without responsibility transfer", accepted, err)
 			}
 			var status string
-			if err = service.State.Database().QueryRow("SELECT status FROM cleanup_intents WHERE id=?", "capture:"+capture.OperationID).Scan(&status); err != nil || status != "pending" {
+			if err = service.State.Database().QueryRow("SELECT cleanup_status FROM operation_steps WHERE cleanup_id=?", "capture:"+capture.OperationID).Scan(&status); err != nil || status != "pending" {
 				t.Fatal("rejected handoff changed original responsibility", status, err)
 			}
 			var operations, owners, storage int
@@ -73,7 +73,7 @@ func TestHavenPublishedRawCleanupRetainsUnknownInstance(t *testing.T) {
 		t.Fatal("unknown instance allowed raw removal", err)
 	}
 	var holders, storage int
-	if err = service.State.Database().QueryRow("SELECT (SELECT COUNT(*) FROM resource_refs WHERE deleted_at IS NULL AND holder_kind='capture'),(SELECT SUM(storage_mib) FROM quota_resources WHERE deleted_at IS NULL)").Scan(&holders, &storage); err != nil || holders != 2 || storage != 256 {
+	if err = service.State.Database().QueryRow("SELECT (SELECT COUNT(*) FROM operation_steps WHERE step_key='capture' AND source_vm_id<>'' AND cleanup_status<>'done')+(SELECT COUNT(*) FROM operation_steps WHERE step_key='capture' AND image_digest<>'' AND cleanup_status<>'done'),(SELECT SUM(storage_mib) FROM quota_resources WHERE deleted_at IS NULL)").Scan(&holders, &storage); err != nil || holders != 2 || storage != 256 {
 		t.Fatal("unknown instance lost original responsibility", holders, storage, err)
 	}
 	backend.Mu.Lock()
@@ -111,7 +111,7 @@ func TestHavenPublishedRawCleanup(t *testing.T) {
 		t.Fatal("publication removed", err)
 	}
 	var slots, storage, vms, raw int
-	if err = service.State.Database().QueryRow("SELECT (SELECT SUM(sandbox_slots) FROM quota_resources WHERE deleted_at IS NULL),(SELECT SUM(storage_mib) FROM quota_resources WHERE deleted_at IS NULL),(SELECT COUNT(*) FROM vms WHERE deleted_at IS NULL),(SELECT COUNT(*) FROM resource_refs WHERE deleted_at IS NULL AND holder_kind='capture')").Scan(&slots, &storage, &vms, &raw); err != nil || slots != 1 || storage != 256 || vms != 1 || raw != 0 {
+	if err = service.State.Database().QueryRow("SELECT (SELECT SUM(sandbox_slots) FROM quota_resources WHERE deleted_at IS NULL),(SELECT SUM(storage_mib) FROM quota_resources WHERE deleted_at IS NULL),(SELECT COUNT(*) FROM vms WHERE deleted_at IS NULL),(SELECT COUNT(*) FROM operation_steps WHERE step_key='capture' AND source_vm_id<>'' AND cleanup_status<>'done')+(SELECT COUNT(*) FROM operation_steps WHERE step_key='capture' AND image_digest<>'' AND cleanup_status<>'done')").Scan(&slots, &storage, &vms, &raw); err != nil || slots != 1 || storage != 256 || vms != 1 || raw != 0 {
 		t.Fatal(slots, storage, vms, raw, err)
 	}
 }
@@ -161,7 +161,7 @@ func TestHavenPublishedRawCleanupRejectsUnknown(t *testing.T) {
 	}
 	awaitRetainedRaw(t, service, operation.ID)
 	var status string
-	if err = service.State.Database().QueryRow("SELECT status FROM cleanup_intents WHERE id=?", "capture:"+capture.OperationID).Scan(&status); err != nil || status != "transferred" {
+	if err = service.State.Database().QueryRow("SELECT cleanup_status FROM operation_steps WHERE cleanup_id=?", "capture:"+capture.OperationID).Scan(&status); err != nil || status != "transferred" {
 		t.Fatal(status, err)
 	}
 	if _, err = os.Stat(unknown); err != nil {

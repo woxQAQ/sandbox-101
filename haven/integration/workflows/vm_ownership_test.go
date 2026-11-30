@@ -9,6 +9,7 @@ import (
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
 	"github.com/woxQAQ/haven/operation"
+	"github.com/woxQAQ/haven/types"
 )
 
 func TestHavenInstanceRejectsLateCompletionAfterOwnershipChange(t *testing.T) {
@@ -29,11 +30,21 @@ func TestHavenInstanceRejectsLateCompletionAfterOwnershipChange(t *testing.T) {
 			before := testutil.AwaitColdWorker(t, service, claim.ID)
 			switch change {
 			case "vm-owner":
-				publisher, err := service.TemplateCatalog.Owned(t.Context(), "tenant", "cold")
-				if err != nil {
+				// A separate terminal operation is a valid foreign owner that
+				// the late worker must reject.
+				foreign := operation.NewID("op-")
+				if err := operation.New(service.State.Database()).RecordAdmission(context.Background(), operation.Admission{
+					ID:        foreign,
+					ScopeKind: "node",
+					ScopeID:   "",
+					Key:       "foreign-owner",
+					Request:   operation.Request{Action: "gc", GC: &types.GCOptions{}},
+					Status:    "succeeded",
+					Result:    operation.Result{SandboxID: claim.Result.SandboxID},
+				}); err != nil {
 					t.Fatal(err)
 				}
-				if _, err := service.State.Database().Exec("UPDATE vms SET operation_id=? WHERE id=?", publisher.Version, before.Candidate); err != nil {
+				if _, err := service.State.Database().Exec("UPDATE vms SET operation_id=? WHERE id=?", foreign, before.Candidate); err != nil {
 					t.Fatal(err)
 				}
 			case "current-instance":
@@ -41,7 +52,7 @@ func TestHavenInstanceRejectsLateCompletionAfterOwnershipChange(t *testing.T) {
 					t.Fatal(err)
 				}
 			case "resource-version":
-				if _, err := service.State.Database().Exec("UPDATE resource_versions SET instance=? WHERE vm_id=?", operation.NewID("run-"), before.Candidate); err != nil {
+				if _, err := service.State.Database().Exec("UPDATE vm_generations SET instance=? WHERE vm_id=?", operation.NewID("run-"), before.Candidate); err != nil {
 					t.Fatal(err)
 				}
 			}

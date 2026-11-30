@@ -9,9 +9,6 @@ import (
 	"github.com/woxQAQ/haven/internal/errs"
 	"github.com/woxQAQ/haven/machine"
 	"github.com/woxQAQ/haven/operation"
-	"github.com/woxQAQ/haven/quota"
-	"github.com/woxQAQ/haven/sandbox/internal/dbgen"
-	"github.com/woxQAQ/haven/store"
 )
 
 func (l *Lifecycle) markPauseCaptured(step *LifecycleStep, capture machine.CaptureStep) error {
@@ -39,21 +36,20 @@ func (l *Lifecycle) markPauseCaptured(step *LifecycleStep, capture machine.Captu
 		Phase:      "captured",
 		SnapshotID: snapshot.ID,
 	}
-	if err = quota.AddResourceReference(l.ctx, tx, quota.ResourceReference{
-		Kind:       "snapshot",
-		ID:         snapshot.ID,
-		HolderKind: "sleep",
-		HolderID:   step.Input.Sandbox.ID,
-	}); err != nil {
+	// replaceSandbox below installs the captured snapshot as the sandbox's sleep
+	// source, which already is the snapshot's active_use holder.
+	// The captured snapshot becomes the sandbox's sleep binding immediately; the
+	// row keeps its current VM ownership until the source release retires it.
+	owner, err := LoadSandbox(l.ctx, tx, step.Input.Sandbox.ID, step.Input.OwnerTenantID)
+	if err != nil {
 		return err
 	}
-	if err = quota.AddCostReference(l.ctx, tx, quota.CostReference{
-		TenantID:   step.Input.OwnerTenantID,
-		Kind:       "snapshot",
-		Key:        snapshot.ID,
-		HolderKind: "active_use",
-		HolderID:   "sleep:" + step.Input.Sandbox.ID,
-	}); err != nil {
+	if owner.VMID != step.Input.Sandbox.VMID || owner.Instance != step.Input.Sandbox.Instance || owner.SourceOperation != step.Input.Source.OperationID {
+		return fmt.Errorf("pause captured source ownership changed")
+	}
+	sleeping := owner
+	sleeping.SnapshotID = snapshot.ID
+	if err = replaceSandbox(l.ctx, tx, owner, sleeping); err != nil {
 		return err
 	}
 	if err = transitionLifecycle(l.ctx, tx, *step, next, "running"); err != nil {
@@ -172,10 +168,7 @@ func (l *Lifecycle) completePause(step LifecycleStep) error {
 	if err = replaceSettings(l.ctx, tx, sandbox.ID, step.Input.Settings, settings); err != nil {
 		return err
 	}
-	if err = store.RequireOne(dbgen.New(tx).DeleteFence(l.ctx, dbgen.DeleteFenceParams{
-		SandboxID:   sandbox.ID,
-		OperationID: step.OperationID,
-	})); err != nil {
+	if err = deleteFence(l.ctx, tx, sandbox.ID, step.OperationID); err != nil {
 		return err
 	}
 	if step.Status != "running" {

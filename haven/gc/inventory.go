@@ -138,12 +138,12 @@ func (c *Collector) inventory(ctx context.Context) (types.GCReport, error) {
 			report.Candidates = append(report.Candidates, types.GCItem{
 				Kind:     "supply",
 				ID:       id,
-				TenantID: original.Input.Template.TenantID,
+				TenantID: original.Input.Spec.TenantID,
 				Proof:    original.Hash,
 			})
 		}
 	}
-	warmCandidates, err := supply.ObsoleteWarmCandidates(ctx, c.store.Database)
+	warmCandidates, err := supply.ObsoleteWarmCandidates(ctx, c.store.Database, c.warmTargets)
 	report.Candidates = append(report.Candidates, warmCandidates...)
 	if err != nil {
 		return report, err
@@ -152,9 +152,15 @@ func (c *Collector) inventory(ctx context.Context) (types.GCReport, error) {
 	for _, item := range publications {
 		record := item.Record
 		addRoot("snapshot", item.ID, record.Dir)
-		if !item.Published || item.Deleting {
+		// A published snapshot is the tenant-referenceable entry; it stays a
+		// root until an explicit unpublish or checkpoint delete retires it.
+		if item.Published || item.Deleting {
 			continue
 		}
+		// Publication is no longer the reclaim gate: unpublished settled
+		// captures (sleep snapshots, unpublished checkpoints) are candidates
+		// once no sleep holder, lease or reference remains. Failed or foreign
+		// captures belong to their own cleanup flows.
 		candidate, deferReason, err := c.snapshotCandidate(ctx, record)
 		if err != nil {
 			return report, err

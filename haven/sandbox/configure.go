@@ -13,15 +13,13 @@ import (
 	"github.com/woxQAQ/haven/loom"
 	"github.com/woxQAQ/haven/machine"
 	"github.com/woxQAQ/haven/operation"
-	"github.com/woxQAQ/haven/sandbox/internal/dbgen"
-	"github.com/woxQAQ/haven/store"
 )
 
-// configurationRequest freezes the original command and credential MAC before
+// configurationRequest freezes the original command and caller role before
 // preparing its replacement settings inside the admission transaction.
 type configurationRequest struct {
-	Command operation.Intent
-	MAC     string
+	Command    operation.Intent
+	CallerRole string
 }
 
 func (sb *Sandboxes) AdmitConfigure(ctx context.Context, principal authorization.Principal, key string, command operation.Intent) (operation.State, error) {
@@ -29,21 +27,20 @@ func (sb *Sandboxes) AdmitConfigure(ctx context.Context, principal authorization
 	if principal.TenantID == "" || principal.SandboxID != "" || command.Action != "configure" || command.SandboxID == "" || key == "" || len(key) > 256 {
 		return empty, fmt.Errorf("%w: configure requires tenant authority, sandbox and key", errs.ErrInvalid)
 	}
-	mac := sb.identity.CommandMAC(principal, command)
 	releaseKey := sb.tenantIdempotencyLocks.Lock(principal.TenantID, key)
 	defer releaseKey()
-	if accepted, found, err := sb.resumeIfAccepted(ctx, principal, key, mac, command); found || err != nil {
+	if accepted, found, err := sb.resumeIfAccepted(ctx, principal, key, command); found || err != nil {
 		return accepted, err
 	}
-	_, secrets, _, err := SplitEnv(command.Env)
+	secrets, err := sb.admissionPolicy.ResolveSecrets(principal, command)
 	if err != nil {
 		return empty, err
 	}
 	unlock := sb.sandboxConfigLocks.Lock(command.SandboxID)
 	defer unlock()
 	accepted, resource, paused, admissionErr := sb.admitConfiguration(ctx, principal, key, configurationRequest{
-		Command: command,
-		MAC:     mac,
+		Command:    command,
+		CallerRole: operation.CallerRole(principal),
 	})
 	if accepted.ID == "" || resource.VMID == "" {
 		return accepted, admissionErr
@@ -84,7 +81,7 @@ func (sb *Sandboxes) AdmitConfigure(ctx context.Context, principal authorization
 }
 
 func (sb *Sandboxes) admitConfiguration(ctx context.Context, principal authorization.Principal, key string, request configurationRequest) (operation.State, loom.Resource, bool, error) {
-	command, mac := request.Command, request.MAC
+	command := request.Command
 	var empty operation.State
 	var noResource loom.Resource
 	sb.storeWriteMu.Lock()
@@ -131,7 +128,7 @@ func (sb *Sandboxes) admitConfiguration(ctx context.Context, principal authoriza
 	desired.TTLSeconds = old.TTLSeconds
 	desired.OnExpire = old.OnExpire
 	desired.AutoRenew = old.AutoRenew
-	prepared, err := sb.admissionPolicy.PrepareCommand(desired)
+	prepared, err := sb.admissionPolicy.PrepareCommand(principal, desired)
 	if err != nil {
 		return empty, noResource, false, err
 	}
@@ -157,7 +154,7 @@ func (sb *Sandboxes) admitConfiguration(ctx context.Context, principal authoriza
 		ID:   principal.TenantID,
 	}, key, frozen); found || err != nil {
 		if err == nil {
-			err = operations.MatchCommandMAC(ctx, existing.ID, mac)
+			err = operations.MatchCallerRole(ctx, existing.ID, operation.CallerRole(principal))
 		}
 		return existing, noResource, false, err
 	}
@@ -186,23 +183,18 @@ func (sb *Sandboxes) admitConfiguration(ctx context.Context, principal authoriza
 		input.PreviousSettings = &old
 	}
 	if err = operations.RecordAdmission(ctx, operation.Admission{
-		ID:        accepted.ID,
-		ScopeKind: "tenant",
-		ScopeID:   principal.TenantID,
-		Key:       key,
-		Request:   frozen,
-		Status:    "pending",
-		Result:    accepted.Result,
+		ID:         accepted.ID,
+		ScopeKind:  "tenant",
+		ScopeID:    principal.TenantID,
+		Key:        key,
+		CallerRole: request.CallerRole,
+		Request:    frozen,
+		Status:     "pending",
+		Result:     accepted.Result,
 	}); err != nil {
 		return empty, noResource, false, err
 	}
-	if err = operations.RecordCommandMAC(ctx, accepted.ID, mac); err != nil {
-		return empty, noResource, false, err
-	}
-	if err = store.RequireOne(dbgen.New(tx).UpsertFence(ctx, dbgen.UpsertFenceParams{
-		SandboxID:   current.ID,
-		OperationID: accepted.ID,
-	})); err != nil {
+	if err = upsertFence(ctx, tx, current.ID, accepted.ID); err != nil {
 		return empty, noResource, false, err
 	}
 	paused := current.State == "paused"
@@ -224,10 +216,7 @@ func (sb *Sandboxes) admitConfiguration(ctx context.Context, principal authoriza
 		}); err != nil {
 			return empty, noResource, false, err
 		}
-		if err = store.RequireOne(dbgen.New(tx).DeleteFence(ctx, dbgen.DeleteFenceParams{
-			SandboxID:   current.ID,
-			OperationID: accepted.ID,
-		})); err != nil {
+		if err = deleteFence(ctx, tx, current.ID, accepted.ID); err != nil {
 			return empty, noResource, false, err
 		}
 		accepted.Status = "succeeded"

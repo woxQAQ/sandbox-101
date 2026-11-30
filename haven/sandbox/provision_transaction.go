@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"reflect"
 
+	"github.com/woxQAQ/haven/credentials"
 	"github.com/woxQAQ/haven/internal/errs"
 	"github.com/woxQAQ/haven/loom"
 	"github.com/woxQAQ/haven/machine"
@@ -42,14 +43,19 @@ func (p *Provisioner) admitInTx(ctx context.Context, tx *sql.Tx, admission Provi
 		}
 	}
 	accepted := child.Child
+	role := admission.CallerRole
+	if admission.Claim != nil {
+		role = admission.Claim.CallerRole
+	}
 	if err := operation.NewInTx(tx).RecordAdmission(ctx, operation.Admission{
-		ID:        accepted.ID,
-		ScopeKind: operation.ScopeTenant,
-		ScopeID:   input.TenantID,
-		Key:       accepted.Key,
-		Request:   child.Request,
-		Status:    accepted.Status,
-		Result:    accepted.Result,
+		ID:         accepted.ID,
+		ScopeKind:  operation.ScopeTenant,
+		ScopeID:    input.TenantID,
+		Key:        accepted.Key,
+		CallerRole: role,
+		Request:    child.Request,
+		Status:     accepted.Status,
+		Result:     accepted.Result,
 	}); err != nil {
 		return empty, err
 	}
@@ -60,7 +66,7 @@ func (p *Provisioner) admitInTx(ctx context.Context, tx *sql.Tx, admission Provi
 	}); err != nil {
 		return empty, err
 	}
-	if err := assignProvisionSandbox(ctx, tx, admission, accepted.ID, input); err != nil {
+	if err := assignProvisionSandbox(ctx, tx, p.store.Credentials, admission, accepted.ID, input); err != nil {
 		return empty, err
 	}
 	if target != nil && !budget.ReuseSlot && target.Parent != nil {
@@ -70,7 +76,7 @@ func (p *Provisioner) admitInTx(ctx context.Context, tx *sql.Tx, admission Provi
 	}
 	if err := machine.AdmitCandidate(ctx, tx, accepted.ID, machine.VMRecord{
 		Resource: input.Resource,
-	}); err != nil {
+	}, budget.Runtime); err != nil {
 		return empty, err
 	}
 	if err := reserveProvisionResources(ctx, tx, accepted.ID, input, budget); err != nil {
@@ -84,7 +90,7 @@ func (p *Provisioner) admitInTx(ctx context.Context, tx *sql.Tx, admission Provi
 
 func (p *Provisioner) provisionCandidate(admission ProvisionAdmission, budget provisionBudget, slot int) (machine.ResourceAdmission, machine.ResourceInput) {
 	request, target := admission.Request, admission.Target
-	selected, restore := request.Template, request.Restore
+	spec, restore := request.Spec, request.Restore
 	accepted := operation.State{
 		ID:     operation.NewID("op-"),
 		Key:    request.Key,
@@ -104,7 +110,7 @@ func (p *Provisioner) provisionCandidate(admission ProvisionAdmission, budget pr
 	resource := loom.Resource{
 		VMID:         accepted.Result.VMID,
 		Instance:     operation.NewID("run-"),
-		Config:       selected.Config,
+		Config:       spec.Config(),
 		Slot:         slot,
 		NetworkToken: operation.NewID("net-"),
 	}
@@ -131,7 +137,6 @@ func (p *Provisioner) provisionCandidate(admission ProvisionAdmission, budget pr
 		RuntimeBytes:  budget.VMBytes,
 		Resource:      resource,
 		Image:         request.Image,
-		TemplateID:    selected.ID,
 		TenantID:      request.TenantID,
 		SandboxID:     accepted.Result.SandboxID,
 		Restore:       restore,
@@ -180,14 +185,14 @@ func inheritProvisionSlot(ctx context.Context, tx *sql.Tx, target *ProvisionTarg
 	return nil
 }
 
-func assignProvisionSandbox(ctx context.Context, tx *sql.Tx, admission ProvisionAdmission, operationID string, input machine.ResourceInput) error {
+func assignProvisionSandbox(ctx context.Context, tx *sql.Tx, credentialStore *credentials.Store, admission ProvisionAdmission, operationID string, input machine.ResourceInput) error {
 	target := admission.Target
 	reuseSlot := target != nil && target.Sandbox.ID != ""
 	provisionSource := "cold"
 	if input.Restore != nil {
 		provisionSource = "golden"
 	}
-	identity := NewSandboxBirth(admission.Request.Template, provisionSource)
+	identity := NewSandboxBirth(admission.Request.Spec, provisionSource)
 	if reuseSlot {
 		identity = target.Sandbox.Identity
 	}
@@ -204,46 +209,41 @@ func assignProvisionSandbox(ctx context.Context, tx *sql.Tx, admission Provision
 		State:           ownership.StateProvisioning,
 		SourceOperation: operationID,
 	}
+	if reuseSlot {
+		// The reused row keeps its sleep binding until publishing running retires
+		// it; a resume may still be compensated back to the paused source.
+		destination.SnapshotID = target.Sandbox.SnapshotID
+	}
 	if !reuseSlot {
-		return insertSandbox(ctx, tx, destination)
+		if err := insertSandbox(ctx, tx, destination); err != nil {
+			return err
+		}
+		return ensureSandboxCredential(ctx, credentialStore, tx, input.TenantID, input.SandboxID)
 	}
-	if err := replaceSandbox(ctx, tx, target.Sandbox, destination); err != nil {
-		return err
-	}
-	return quota.ReassignCostHolder(ctx, tx, quota.CostReference{
-		TenantID:   input.TenantID,
-		Kind:       "sandbox_slot",
-		Key:        destination.ID,
-		HolderKind: "active_use",
-		HolderID:   target.SlotHolder,
-	}, "sandbox:"+destination.ID)
+	// The replaced row is the slot's new holder; the predecessor (a paused sleep
+	// binding, a fork placement or a warm claim) was verified by the target
+	// validator above and ends with this same guarded write.
+	return replaceSandbox(ctx, tx, target.Sandbox, destination)
 }
 
 func reserveProvisionResources(ctx context.Context, tx *sql.Tx, operationID string, input machine.ResourceInput, budget provisionBudget) error {
 	resource := input.Resource
 	shape := resource.Config.Shape
-	if err := quota.Reserve(ctx, tx, quota.Reservation{
-		Owner:     "vm:" + resource.VMID,
-		Bytes:     input.RuntimeBytes,
-		MemoryMiB: shape.MemoryMiB + 128,
-		CPUs:      int64(shape.VCPUs),
-	}); err != nil {
-		return err
-	}
 	for _, charge := range []struct {
-		kind       string
-		key        string
-		slots      int64
-		storage    int64
-		holderKind string
-		holder     string
+		kind    string
+		key     string
+		slots   int64
+		storage int64
 	}{
-		{input.SlotBudget.Kind, input.SandboxID, input.SlotBudget.Units, 0, "active_use", "sandbox:" + input.SandboxID},
-		{"pending_storage", operationID + ":resource", 0, shape.DiskMiB, "engine_dependency", operationID + ":resource"},
+		{input.SlotBudget.Kind, input.SandboxID, input.SlotBudget.Units, 0},
+		{"pending_storage", operationID + ":resource", 0, shape.DiskMiB},
 	} {
 		if budget.ReuseSlot && charge.kind == input.SlotBudget.Kind {
 			continue
 		}
+		// The sandbox row inserted or replaced by this transaction owns the slot,
+		// and the resource step row owns the staging budget; both are charged in
+		// the same transaction that writes them.
 		if err := quota.AddCost(ctx, tx, quota.Cost{
 			CostIdentity: quota.CostIdentity{
 				TenantID:        input.TenantID,
@@ -256,40 +256,14 @@ func reserveProvisionResources(ctx context.Context, tx *sql.Tx, operationID stri
 		}); err != nil {
 			return err
 		}
-		if err := quota.AddCostReference(ctx, tx, quota.CostReference{
-			TenantID:   input.TenantID,
-			Kind:       charge.kind,
-			Key:        charge.key,
-			HolderKind: charge.holderKind,
-			HolderID:   charge.holder,
-		}); err != nil {
-			return err
-		}
-	}
-	for _, reference := range []struct {
-		kind string
-		id   string
-	}{
-		{"vm", resource.VMID},
-		{"image", resource.Config.Image},
-	} {
-		if err := quota.AddResourceReference(ctx, tx, quota.ResourceReference{
-			Kind:       reference.kind,
-			ID:         reference.id,
-			HolderKind: "step",
-			HolderID:   operationID + ":resource",
-		}); err != nil {
-			return err
-		}
 	}
 	if input.Restore != nil {
-		if err := quota.Reserve(ctx, tx, quota.Reservation{
-			Owner: "restore:" + operationID,
-			Bytes: budget.RestoreBytes,
-		}); err != nil {
+		// The step keeps its copy peak until its generation is retired; the VM
+		// row already carries the runtime budget in the same transaction.
+		if err := quota.SetStepHostCharge(ctx, tx, operationID, "resource", quota.HostBound{Bytes: budget.RestoreBytes}); err != nil {
 			return err
 		}
-		if err := machine.PinSnapshotSource(ctx, tx, input.TenantID, machine.SourceLease{
+		if err := machine.PinSnapshotSource(ctx, tx, machine.SourceLease{
 			SnapshotID:  input.Restore.Snapshot.ID,
 			OperationID: operationID,
 			StepKey:     "resource",
@@ -311,9 +285,6 @@ func (p *Provisioner) admitProvisionActivation(ctx context.Context, tx *sql.Tx, 
 			return errors.New("resource has two activation admissions")
 		}
 		activation = &claim.Settings
-		if err := operation.NewInTx(tx).RecordCommandMAC(ctx, accepted.ID, claim.MAC); err != nil {
-			return err
-		}
 	}
 	if activation != nil {
 		return p.activations.admitInTx(tx, accepted, input, *activation)

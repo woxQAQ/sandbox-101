@@ -18,7 +18,6 @@ import (
 type Result struct {
 	SandboxIDs    []string `json:"sandbox_ids,omitempty"`
 	ImageDigest   string   `json:"image_digest,omitempty"`
-	TemplateID    string   `json:"template_id,omitempty"`
 	CheckpointID  string   `json:"checkpoint_id,omitempty"`
 	SnapshotID    string   `json:"snapshot_id,omitempty"`
 	SandboxID     string   `json:"sandbox_id"`
@@ -120,15 +119,21 @@ func (r *Repository) TenantScope(ctx context.Context, id string) (string, error)
 	return r.queries.GetTenantScope(ctx, id)
 }
 
-func (r *Repository) CommandMAC(ctx context.Context, id string) (string, error) {
-	mac, err := r.queries.GetRequestMAC(ctx, id)
+// CallerRoleOf reads the durable caller role recorded with the admission.
+func (r *Repository) CallerRoleOf(ctx context.Context, id string) (string, error) {
+	return r.queries.GetCallerRole(ctx, id)
+}
+
+// MatchCallerRole verifies an idempotent retry against the frozen admission role.
+func (r *Repository) MatchCallerRole(ctx context.Context, operationID, role string) error {
+	stored, err := r.CallerRoleOf(ctx, operationID)
 	if err != nil {
-		return "", err
+		return err
 	}
-	if !mac.Valid {
-		return "", sql.ErrNoRows
+	if stored != role {
+		return fmt.Errorf("%w: idempotency key has different parameters", errs.ErrConflict)
 	}
-	return mac.String, nil
+	return nil
 }
 
 func (r *Repository) ListIDsWithUnfinishedSteps(ctx context.Context) ([]string, error) {
@@ -154,13 +159,14 @@ func (r *Repository) Times(ctx context.Context, id string) (time.Time, time.Time
 // ProjectionSource is the original request and result read in the caller's
 // snapshot. Application services interpret it to build a business publication.
 type ProjectionSource struct {
-	ID        string
-	Key       string
-	ScopeKind string
-	ScopeID   string
-	Status    string
-	Request   Request
-	Result    Result
+	ID         string
+	Key        string
+	ScopeKind  string
+	ScopeID    string
+	Status     string
+	CallerRole string
+	Request    Request
+	Result     Result
 }
 
 func (r *Repository) LoadProjectionSource(ctx context.Context, id string) (ProjectionSource, error) {

@@ -189,7 +189,7 @@ func TestHavenDiscardAtomicRetirement(t *testing.T) {
 	}{
 		{"UPDATE OF deleted_at", "quota_resources", "1"},
 		{"UPDATE OF deleted_at", "vms", "1"},
-		{"UPDATE", "cleanup_intents", "NEW.status='done'"},
+		{"UPDATE", "operation_steps", "NEW.cleanup_status='done'"},
 		{"UPDATE", "operation_steps", "NEW.action='discard' AND NEW.status='succeeded'"},
 		{"UPDATE", "operations", "NEW.status='succeeded'"},
 	} {
@@ -260,7 +260,10 @@ func TestHavenDiscardPreservesUnknownOrReplacedObjects(t *testing.T) {
 			var path string
 			switch damage {
 			case "foreign-ref":
-				if _, err = service.State.Database().Exec("INSERT INTO resource_refs(resource_kind,resource_id,holder_kind,holder_id) VALUES('vm',?,'reader','foreign')", source.Candidate); err != nil {
+				// A second sandbox on the same VM is a holder the failed cold step
+				// never handed over, so the discard proof cannot claim the VM.
+				if _, err = service.State.Database().Exec(`INSERT INTO sandboxes(id,tenant,state,image,vcpus,memory_mib,disk_mib,creation_epoch,created_at,provision_source,last_error,operation_id,vm_id,instance,snapshot_id,source_operation_id,slot_operation_id,slot_input_hash,token_digest,settings,settings_generation,fence_operation_id)
+SELECT 'foreign-reader',tenant,'running',image,vcpus,memory_mib,disk_mib,creation_epoch,created_at,provision_source,last_error,NULL,vm_id,instance,snapshot_id,NULL,NULL,NULL,'',NULL,NULL,NULL FROM sandboxes WHERE vm_id=?`, source.Candidate); err != nil {
 					t.Fatal(err)
 				}
 			case "unknown-file":
@@ -384,7 +387,7 @@ func discardSucceeded(t *testing.T, service *application.App, discard machine.Di
 		{"SELECT COUNT(*) FROM vms WHERE deleted_at IS NULL AND id=?", source.Candidate},
 		{"SELECT COUNT(*) FROM quota_resources WHERE deleted_at IS NULL AND source_operation_id=?", source.OperationID},
 		{"SELECT COUNT(*) FROM snapshot_source_leases WHERE deleted_at IS NULL AND operation_id=?", source.OperationID},
-		{"SELECT COUNT(*) FROM vm_memory_backings WHERE deleted_at IS NULL AND vm_id=?", source.Candidate},
+		{"SELECT COUNT(*) FROM vm_generations WHERE deleted_at IS NULL AND vm_id=? AND memory_path<>''", source.Candidate},
 	} {
 		var count int
 		if err = service.State.Database().QueryRow(check.q, check.arg).Scan(&count); err != nil || count != 0 {

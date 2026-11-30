@@ -11,7 +11,7 @@ import (
 func TestHavenDiscardAdmissionAtomicity(t *testing.T) {
 	testutil.ParallelLifecycle(t)
 	service, backend, source := failedColdFixture(t)
-	if _, err := service.State.Database().Exec("CREATE TRIGGER deny_discard_handoff BEFORE UPDATE ON cleanup_intents WHEN NEW.status='transferred' BEGIN SELECT RAISE(IGNORE); END"); err != nil {
+	if _, err := service.State.Database().Exec("CREATE TRIGGER deny_discard_handoff BEFORE UPDATE ON operation_steps WHEN NEW.cleanup_status='transferred' BEGIN SELECT RAISE(IGNORE); END"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := service.VMReclamation.AdmitDiscard(context.Background(), discardRequest(source)); err == nil {
@@ -26,7 +26,7 @@ func TestHavenDiscardAdmissionAtomicity(t *testing.T) {
 		t.Fatal("discard admission lost failed owner", owner, err)
 	}
 	var pending, step int
-	if err = service.State.Database().QueryRow("SELECT (SELECT COUNT(*) FROM cleanup_intents WHERE id=? AND status='blocked'),(SELECT COUNT(*) FROM operation_steps WHERE action='discard')", "blocked:"+source.OperationID).Scan(&pending, &step); err != nil || pending != 1 || step != 0 {
+	if err = service.State.Database().QueryRow("SELECT (SELECT COUNT(*) FROM operation_steps WHERE cleanup_id=? AND cleanup_status='blocked'),(SELECT COUNT(*) FROM operation_steps WHERE action='discard')", "blocked:"+source.OperationID).Scan(&pending, &step); err != nil || pending != 1 || step != 0 {
 		t.Fatal("partial discard intent", pending, step, err)
 	}
 	if backend.Count("stop") != 0 || backend.Count("remove") != 0 {

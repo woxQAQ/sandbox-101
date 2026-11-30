@@ -9,85 +9,110 @@ import (
 	"context"
 )
 
-const countOwnedIntent = `-- name: CountOwnedIntent :one
-SELECT COUNT(*) FROM templates WHERE id=? AND tenant_id=?
+const countPoolTarget = `-- name: CountPoolTarget :one
+SELECT
+  (SELECT COUNT(*) FROM operation_steps refill
+   JOIN operation_steps link ON link.operation_id=refill.operation_id AND link.step_key='link:clone' AND link.status='succeeded'
+   WHERE refill.step_key='supply' AND refill.action='refill' AND refill.status='succeeded'
+   AND refill.candidate_resource_id=?1
+   AND EXISTS (SELECT 1 FROM sandboxes sb WHERE sb.vm_id=link.candidate_resource_id AND sb.state='provisioning')
+   AND NOT EXISTS (SELECT 1 FROM operation_steps claim WHERE claim.step_key='warm_claim' AND claim.source_operation_id=refill.operation_id)
+AND NOT EXISTS (SELECT 1 FROM operation_steps sc WHERE sc.cleanup_resource_kind='supply_cleanup' AND sc.cleanup_resource_id=link.candidate_resource_id AND sc.cleanup_status IN ('armed','pending','blocked','transferred')))
+  +
+  (SELECT COUNT(*) FROM operation_steps s
+   WHERE s.step_key='supply' AND s.candidate_resource_id=?1
+   AND s.status NOT IN ('succeeded','failed'))
 `
 
-type CountOwnedIntentParams struct {
-	ID       string
-	TenantID string
+func (q *Queries) CountPoolTarget(ctx context.Context, poolKey string) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countPoolTarget, poolKey)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
 }
 
-func (q *Queries) CountOwnedIntent(ctx context.Context, arg CountOwnedIntentParams) (int64, error) {
-	row := q.db.QueryRowContext(ctx, countOwnedIntent, arg.ID, arg.TenantID)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
-const countReservation = `-- name: CountReservation :one
-SELECT COUNT(*) FROM pool_slots WHERE deleted_at IS NULL AND operation_id=?
+const countWarmHolder = `-- name: CountWarmHolder :one
+SELECT COUNT(*) FROM operation_steps refill
+JOIN operation_steps link ON link.operation_id=refill.operation_id AND link.step_key='link:clone' AND link.status='succeeded'
+WHERE refill.step_key='supply' AND refill.action='refill' AND refill.status='succeeded' AND refill.operation_id=?1
+AND EXISTS (SELECT 1 FROM sandboxes sb WHERE sb.vm_id=link.candidate_resource_id AND sb.state='provisioning')
+AND NOT EXISTS (SELECT 1 FROM operation_steps claim WHERE claim.step_key='warm_claim' AND claim.source_operation_id=refill.operation_id)
+AND NOT EXISTS (SELECT 1 FROM operation_steps sc WHERE sc.cleanup_resource_kind='supply_cleanup' AND sc.cleanup_resource_id=link.candidate_resource_id AND sc.cleanup_status IN ('armed','pending','blocked','transferred'))
 `
 
-func (q *Queries) CountReservation(ctx context.Context, operationID string) (int64, error) {
-	row := q.db.QueryRowContext(ctx, countReservation, operationID)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
-const countSnapshotUsers = `-- name: CountSnapshotUsers :one
-SELECT COUNT(*) FROM templates t JOIN template_versions v ON v.version_id=t.published_version WHERE v.snapshot_id=?
-`
-
-func (q *Queries) CountSnapshotUsers(ctx context.Context, snapshotID string) (int64, error) {
-	row := q.db.QueryRowContext(ctx, countSnapshotUsers, snapshotID)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
-const countTemplateReservations = `-- name: CountTemplateReservations :one
-SELECT COUNT(*) FROM pool_slots WHERE deleted_at IS NULL AND template_id=?
-`
-
-func (q *Queries) CountTemplateReservations(ctx context.Context, templateID string) (int64, error) {
-	row := q.db.QueryRowContext(ctx, countTemplateReservations, templateID)
+func (q *Queries) CountWarmHolder(ctx context.Context, refillOperationID string) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countWarmHolder, refillOperationID)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
 }
 
 const countWarmIdentity = `-- name: CountWarmIdentity :one
-SELECT COUNT(*) FROM pool_slots p JOIN template_versions v ON v.version_id=p.template_version WHERE p.deleted_at IS NULL AND p.status='ready' AND p.vm_id=? AND p.template_id=? AND v.snapshot_id=?
+SELECT COUNT(*) FROM operation_steps refill
+JOIN operation_steps link ON link.operation_id=refill.operation_id AND link.step_key='link:clone' AND link.status='succeeded'
+WHERE refill.step_key='supply' AND refill.action='refill' AND refill.status='succeeded'
+AND link.candidate_resource_id=?1 AND refill.operation_id=?2
+AND refill.candidate_resource_id=?3
+AND EXISTS (SELECT 1 FROM sandboxes sb WHERE sb.vm_id=link.candidate_resource_id AND sb.state='provisioning')
+AND NOT EXISTS (SELECT 1 FROM operation_steps claim WHERE claim.step_key='warm_claim' AND claim.source_operation_id=refill.operation_id)
+AND NOT EXISTS (SELECT 1 FROM operation_steps sc WHERE sc.cleanup_resource_kind='supply_cleanup' AND sc.cleanup_resource_id=link.candidate_resource_id AND sc.cleanup_status IN ('armed','pending','blocked','transferred'))
 `
 
 type CountWarmIdentityParams struct {
-	VmID       string
-	TemplateID string
-	SnapshotID string
+	VmID              string
+	RefillOperationID string
+	PoolKey           string
 }
 
 func (q *Queries) CountWarmIdentity(ctx context.Context, arg CountWarmIdentityParams) (int64, error) {
-	row := q.db.QueryRowContext(ctx, countWarmIdentity, arg.VmID, arg.TemplateID, arg.SnapshotID)
+	row := q.db.QueryRowContext(ctx, countWarmIdentity, arg.VmID, arg.RefillOperationID, arg.PoolKey)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const countWarmMembers = `-- name: CountWarmMembers :one
+SELECT COUNT(*) FROM operation_steps refill
+JOIN operation_steps link ON link.operation_id=refill.operation_id AND link.step_key='link:clone' AND link.status='succeeded'
+WHERE refill.step_key='supply' AND refill.action='refill' AND refill.status='succeeded'
+AND EXISTS (SELECT 1 FROM sandboxes sb WHERE sb.vm_id=link.candidate_resource_id AND sb.state='provisioning')
+AND NOT EXISTS (SELECT 1 FROM operation_steps claim WHERE claim.step_key='warm_claim' AND claim.source_operation_id=refill.operation_id)
+AND NOT EXISTS (SELECT 1 FROM operation_steps sc WHERE sc.cleanup_resource_kind='supply_cleanup' AND sc.cleanup_resource_id=link.candidate_resource_id AND sc.cleanup_status IN ('armed','pending','blocked','transferred'))
+`
+
+// Ready, unclaimed warm members in the caller's whole database scope.
+func (q *Queries) CountWarmMembers(ctx context.Context) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countWarmMembers)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
 }
 
 const countWarmSnapshot = `-- name: CountWarmSnapshot :one
-SELECT COUNT(*) FROM pool_slots p JOIN template_versions v ON v.version_id=p.template_version WHERE p.deleted_at IS NULL AND p.status='ready' AND v.snapshot_id=?
+SELECT COUNT(*) FROM operation_steps refill
+JOIN operation_steps link ON link.operation_id=refill.operation_id AND link.step_key='link:clone' AND link.status='succeeded'
+WHERE refill.step_key='supply' AND refill.action='refill' AND refill.status='succeeded'
+AND refill.candidate_resource_id=?1
+AND EXISTS (SELECT 1 FROM sandboxes sb WHERE sb.vm_id=link.candidate_resource_id AND sb.state='provisioning')
+AND NOT EXISTS (SELECT 1 FROM operation_steps claim WHERE claim.step_key='warm_claim' AND claim.source_operation_id=refill.operation_id)
+AND NOT EXISTS (SELECT 1 FROM operation_steps sc WHERE sc.cleanup_resource_kind='supply_cleanup' AND sc.cleanup_resource_id=link.candidate_resource_id AND sc.cleanup_status IN ('armed','pending','blocked','transferred'))
 `
 
-func (q *Queries) CountWarmSnapshot(ctx context.Context, snapshotID string) (int64, error) {
-	row := q.db.QueryRowContext(ctx, countWarmSnapshot, snapshotID)
+func (q *Queries) CountWarmSnapshot(ctx context.Context, poolKey string) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countWarmSnapshot, poolKey)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
 }
 
 const countWarmVM = `-- name: CountWarmVM :one
-SELECT COUNT(*) FROM pool_slots WHERE deleted_at IS NULL AND vm_id=? AND status='ready'
+SELECT COUNT(*) FROM operation_steps refill
+JOIN operation_steps link ON link.operation_id=refill.operation_id AND link.step_key='link:clone' AND link.status='succeeded'
+WHERE refill.step_key='supply' AND refill.action='refill' AND refill.status='succeeded'
+AND link.candidate_resource_id=?1
+AND EXISTS (SELECT 1 FROM sandboxes sb WHERE sb.vm_id=link.candidate_resource_id AND sb.state='provisioning')
+AND NOT EXISTS (SELECT 1 FROM operation_steps claim WHERE claim.step_key='warm_claim' AND claim.source_operation_id=refill.operation_id)
+AND NOT EXISTS (SELECT 1 FROM operation_steps sc WHERE sc.cleanup_resource_kind='supply_cleanup' AND sc.cleanup_resource_id=link.candidate_resource_id AND sc.cleanup_status IN ('armed','pending','blocked','transferred'))
 `
 
 func (q *Queries) CountWarmVM(ctx context.Context, vmID string) (int64, error) {
@@ -97,256 +122,35 @@ func (q *Queries) CountWarmVM(ctx context.Context, vmID string) (int64, error) {
 	return count, err
 }
 
-const deleteReservation = `-- name: DeleteReservation :execrows
-UPDATE pool_slots SET deleted_at=CURRENT_TIMESTAMP WHERE deleted_at IS NULL AND operation_id=? AND status=? AND instance=? AND source_input_hash=?
+const listWarmHolders = `-- name: ListWarmHolders :many
+SELECT link.candidate_resource_id AS vm_id, refill.operation_id AS refill_operation_id
+FROM operation_steps refill
+JOIN operation_steps link ON link.operation_id=refill.operation_id AND link.step_key='link:clone' AND link.action='resource_link' AND link.status='succeeded'
+WHERE refill.step_key='supply' AND refill.action='refill' AND refill.status='succeeded'
+AND EXISTS (SELECT 1 FROM sandboxes sb WHERE sb.vm_id=link.candidate_resource_id AND sb.state='provisioning')
+AND NOT EXISTS (SELECT 1 FROM operation_steps claim WHERE claim.step_key='warm_claim' AND claim.source_operation_id=refill.operation_id)
+AND NOT EXISTS (SELECT 1 FROM operation_steps sc WHERE sc.cleanup_resource_kind='supply_cleanup' AND sc.cleanup_resource_id=link.candidate_resource_id AND sc.cleanup_status IN ('armed','pending','blocked','transferred'))
+ORDER BY refill.rowid
 `
 
-type DeleteReservationParams struct {
-	OperationID     string
-	Status          string
-	Instance        string
-	SourceInputHash string
-}
-
-func (q *Queries) DeleteReservation(ctx context.Context, arg DeleteReservationParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, deleteReservation,
-		arg.OperationID,
-		arg.Status,
-		arg.Instance,
-		arg.SourceInputHash,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
-const firstReady = `-- name: FirstReady :one
-SELECT p.operation_id FROM pool_slots p WHERE p.deleted_at IS NULL AND p.template_id=? AND p.template_version=? AND p.status='ready'
-ORDER BY p.created_at_unix_ns,p.vm_id LIMIT 1
-`
-
-type FirstReadyParams struct {
-	TemplateID      string
-	TemplateVersion string
-}
-
-func (q *Queries) FirstReady(ctx context.Context, arg FirstReadyParams) (string, error) {
-	row := q.db.QueryRowContext(ctx, firstReady, arg.TemplateID, arg.TemplateVersion)
-	var operation_id string
-	err := row.Scan(&operation_id)
-	return operation_id, err
-}
-
-const getIntent = `-- name: GetIntent :one
-SELECT tenant_id,candidate_operation_id FROM templates WHERE id=?
-`
-
-type GetIntentRow struct {
-	TenantID             string
-	CandidateOperationID string
-}
-
-func (q *Queries) GetIntent(ctx context.Context, id string) (GetIntentRow, error) {
-	row := q.db.QueryRowContext(ctx, getIntent, id)
-	var i GetIntentRow
-	err := row.Scan(&i.TenantID, &i.CandidateOperationID)
-	return i, err
-}
-
-const getPublisher = `-- name: GetPublisher :one
-SELECT t.tenant_id,o.scope_kind,o.scope_id,o.status
-FROM templates t JOIN operations o ON o.id=?1 WHERE t.id=?2
-`
-
-type GetPublisherParams struct {
-	PublishedOperationID string
-	TemplateID           string
-}
-
-type GetPublisherRow struct {
-	TenantID  string
-	ScopeKind string
-	ScopeID   string
-	Status    string
-}
-
-func (q *Queries) GetPublisher(ctx context.Context, arg GetPublisherParams) (GetPublisherRow, error) {
-	row := q.db.QueryRowContext(ctx, getPublisher, arg.PublishedOperationID, arg.TemplateID)
-	var i GetPublisherRow
-	err := row.Scan(
-		&i.TenantID,
-		&i.ScopeKind,
-		&i.ScopeID,
-		&i.Status,
-	)
-	return i, err
-}
-
-const getReservation = `-- name: GetReservation :one
-SELECT deleted_at, operation_id, template_id, template_version, sandbox_id, vm_id, source_operation_id, source_input_hash, instance, created_at_unix_ns, status FROM pool_slots WHERE deleted_at IS NULL AND operation_id=?
-`
-
-func (q *Queries) GetReservation(ctx context.Context, operationID string) (PoolSlot, error) {
-	row := q.db.QueryRowContext(ctx, getReservation, operationID)
-	var i PoolSlot
-	err := row.Scan(
-		&i.DeletedAt,
-		&i.OperationID,
-		&i.TemplateID,
-		&i.TemplateVersion,
-		&i.SandboxID,
-		&i.VmID,
-		&i.SourceOperationID,
-		&i.SourceInputHash,
-		&i.Instance,
-		&i.CreatedAtUnixNs,
-		&i.Status,
-	)
-	return i, err
-}
-
-const getReservationForVM = `-- name: GetReservationForVM :one
-SELECT operation_id FROM pool_slots WHERE deleted_at IS NULL AND vm_id=?
-`
-
-func (q *Queries) GetReservationForVM(ctx context.Context, vmID string) (string, error) {
-	row := q.db.QueryRowContext(ctx, getReservationForVM, vmID)
-	var operation_id string
-	err := row.Scan(&operation_id)
-	return operation_id, err
-}
-
-const getTemplate = `-- name: GetTemplate :one
-SELECT published_version FROM templates WHERE id=? AND published_version<>''
-`
-
-func (q *Queries) GetTemplate(ctx context.Context, id string) (string, error) {
-	row := q.db.QueryRowContext(ctx, getTemplate, id)
-	var published_version string
-	err := row.Scan(&published_version)
-	return published_version, err
-}
-
-const getTemplateVersion = `-- name: GetTemplateVersion :one
-SELECT template_id,snapshot_id,record FROM template_versions WHERE version_id=?
-`
-
-type GetTemplateVersionRow struct {
-	TemplateID string
-	SnapshotID string
-	Record     []byte
-}
-
-func (q *Queries) GetTemplateVersion(ctx context.Context, versionID string) (GetTemplateVersionRow, error) {
-	row := q.db.QueryRowContext(ctx, getTemplateVersion, versionID)
-	var i GetTemplateVersionRow
-	err := row.Scan(&i.TemplateID, &i.SnapshotID, &i.Record)
-	return i, err
-}
-
-const insertReservation = `-- name: InsertReservation :execrows
-INSERT INTO pool_slots(operation_id,template_id,template_version,vm_id,sandbox_id,source_operation_id,source_input_hash,created_at_unix_ns,status) VALUES(?,?,?,?,?,?,?,?,'pending')
-`
-
-type InsertReservationParams struct {
-	OperationID       string
-	TemplateID        string
-	TemplateVersion   string
+type ListWarmHoldersRow struct {
 	VmID              string
-	SandboxID         string
-	SourceOperationID string
-	SourceInputHash   string
-	CreatedAtUnixNs   int64
+	RefillOperationID string
 }
 
-func (q *Queries) InsertReservation(ctx context.Context, arg InsertReservationParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, insertReservation,
-		arg.OperationID,
-		arg.TemplateID,
-		arg.TemplateVersion,
-		arg.VmID,
-		arg.SandboxID,
-		arg.SourceOperationID,
-		arg.SourceInputHash,
-		arg.CreatedAtUnixNs,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
-const insertTemplateVersion = `-- name: InsertTemplateVersion :execrows
-INSERT INTO template_versions(version_id,template_id,snapshot_id,record) VALUES(?,?,?,?)
-`
-
-type InsertTemplateVersionParams struct {
-	VersionID  string
-	TemplateID string
-	SnapshotID string
-	Record     []byte
-}
-
-func (q *Queries) InsertTemplateVersion(ctx context.Context, arg InsertTemplateVersionParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, insertTemplateVersion,
-		arg.VersionID,
-		arg.TemplateID,
-		arg.SnapshotID,
-		arg.Record,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
-const listReady = `-- name: ListReady :many
-SELECT operation_id FROM pool_slots WHERE deleted_at IS NULL AND status='ready' ORDER BY operation_id
-`
-
-func (q *Queries) ListReady(ctx context.Context) ([]string, error) {
-	rows, err := q.db.QueryContext(ctx, listReady)
+// An unclaimed warm member is a succeeded refill whose clone produced the VM,
+// whose pooled sandbox is still provisioning and which has no warm_claim step
+// anchored to that refill. The clone link carries the exact VM identity.
+func (q *Queries) ListWarmHolders(ctx context.Context) ([]ListWarmHoldersRow, error) {
+	rows, err := q.db.QueryContext(ctx, listWarmHolders)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []string
+	var items []ListWarmHoldersRow
 	for rows.Next() {
-		var operation_id string
-		if err := rows.Scan(&operation_id); err != nil {
-			return nil, err
-		}
-		items = append(items, operation_id)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listTemplateIDs = `-- name: ListTemplateIDs :many
-SELECT id,tenant_id AS tenant FROM templates WHERE published_version<>'' ORDER BY id
-`
-
-type ListTemplateIDsRow struct {
-	ID     string
-	Tenant string
-}
-
-func (q *Queries) ListTemplateIDs(ctx context.Context) ([]ListTemplateIDsRow, error) {
-	rows, err := q.db.QueryContext(ctx, listTemplateIDs)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ListTemplateIDsRow
-	for rows.Next() {
-		var i ListTemplateIDsRow
-		if err := rows.Scan(&i.ID, &i.Tenant); err != nil {
+		var i ListWarmHoldersRow
+		if err := rows.Scan(&i.VmID, &i.RefillOperationID); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -358,141 +162,4 @@ func (q *Queries) ListTemplateIDs(ctx context.Context) ([]ListTemplateIDsRow, er
 		return nil, err
 	}
 	return items, nil
-}
-
-const listWarmVMs = `-- name: ListWarmVMs :many
-SELECT vm_id FROM pool_slots WHERE deleted_at IS NULL AND template_id=? AND status='ready' ORDER BY vm_id
-`
-
-func (q *Queries) ListWarmVMs(ctx context.Context, templateID string) ([]string, error) {
-	rows, err := q.db.QueryContext(ctx, listWarmVMs, templateID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []string
-	for rows.Next() {
-		var vm_id string
-		if err := rows.Scan(&vm_id); err != nil {
-			return nil, err
-		}
-		items = append(items, vm_id)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const markPendingCleanup = `-- name: MarkPendingCleanup :execrows
-UPDATE pool_slots SET status='cleanup' WHERE deleted_at IS NULL AND operation_id=? AND status='pending'
-`
-
-func (q *Queries) MarkPendingCleanup(ctx context.Context, operationID string) (int64, error) {
-	result, err := q.db.ExecContext(ctx, markPendingCleanup, operationID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
-const markReady = `-- name: MarkReady :execrows
-UPDATE pool_slots SET status='ready',instance=? WHERE deleted_at IS NULL AND operation_id=? AND status='pending' AND instance='' AND source_input_hash=?
-`
-
-type MarkReadyParams struct {
-	Instance        string
-	OperationID     string
-	SourceInputHash string
-}
-
-func (q *Queries) MarkReady(ctx context.Context, arg MarkReadyParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, markReady, arg.Instance, arg.OperationID, arg.SourceInputHash)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
-const markReadyCleanup = `-- name: MarkReadyCleanup :execrows
-UPDATE pool_slots SET status='cleanup' WHERE deleted_at IS NULL AND operation_id=? AND status='ready' AND instance=? AND source_input_hash=?
-`
-
-type MarkReadyCleanupParams struct {
-	OperationID     string
-	Instance        string
-	SourceInputHash string
-}
-
-func (q *Queries) MarkReadyCleanup(ctx context.Context, arg MarkReadyCleanupParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, markReadyCleanup, arg.OperationID, arg.Instance, arg.SourceInputHash)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
-const markSelected = `-- name: MarkSelected :execrows
-UPDATE pool_slots SET status='selected' WHERE deleted_at IS NULL AND operation_id=? AND status='ready' AND vm_id=? AND instance=? AND source_input_hash=? AND template_version=?
-`
-
-type MarkSelectedParams struct {
-	OperationID     string
-	VmID            string
-	Instance        string
-	SourceInputHash string
-	TemplateVersion string
-}
-
-func (q *Queries) MarkSelected(ctx context.Context, arg MarkSelectedParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, markSelected,
-		arg.OperationID,
-		arg.VmID,
-		arg.Instance,
-		arg.SourceInputHash,
-		arg.TemplateVersion,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
-const publishTemplate = `-- name: PublishTemplate :execrows
-UPDATE templates SET published_version=?1 WHERE id=?2 AND published_version=?3
-`
-
-type PublishTemplateParams struct {
-	NextVersion     string
-	ID              string
-	PreviousVersion string
-}
-
-func (q *Queries) PublishTemplate(ctx context.Context, arg PublishTemplateParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, publishTemplate, arg.NextVersion, arg.ID, arg.PreviousVersion)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
-const reservePublication = `-- name: ReservePublication :execrows
-INSERT INTO templates(id,tenant_id,candidate_operation_id) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET candidate_operation_id=excluded.candidate_operation_id WHERE tenant_id=excluded.tenant_id
-`
-
-type ReservePublicationParams struct {
-	ID                   string
-	TenantID             string
-	CandidateOperationID string
-}
-
-func (q *Queries) ReservePublication(ctx context.Context, arg ReservePublicationParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, reservePublication, arg.ID, arg.TenantID, arg.CandidateOperationID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
 }

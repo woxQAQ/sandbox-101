@@ -55,7 +55,7 @@ func (q *Queries) CleanupHistoryPaths(ctx context.Context, operationID string) (
 }
 
 const completePendingCleanupKind = `-- name: CompletePendingCleanupKind :execrows
-UPDATE cleanup_intents SET status='done' WHERE id=? AND operation_id=? AND resource_kind=? AND status='pending'
+UPDATE operation_steps SET cleanup_status='done' WHERE cleanup_id=?1 AND operation_id=?2 AND cleanup_resource_kind=?3 AND cleanup_status='pending'
 `
 
 type CompletePendingCleanupKindParams struct {
@@ -73,7 +73,7 @@ func (q *Queries) CompletePendingCleanupKind(ctx context.Context, arg CompletePe
 }
 
 const completePendingCleanupResource = `-- name: CompletePendingCleanupResource :execrows
-UPDATE cleanup_intents SET status='done' WHERE id=? AND operation_id=? AND resource_kind=? AND resource_id=? AND status='pending'
+UPDATE operation_steps SET cleanup_status='done' WHERE cleanup_id=?1 AND operation_id=?2 AND cleanup_resource_kind=?3 AND cleanup_resource_id=?4 AND cleanup_status='pending'
 `
 
 type CompletePendingCleanupResourceParams struct {
@@ -96,8 +96,42 @@ func (q *Queries) CompletePendingCleanupResource(ctx context.Context, arg Comple
 	return result.RowsAffected()
 }
 
+const countCacheHostCharge = `-- name: CountCacheHostCharge :one
+SELECT COUNT(*) FROM image_caches WHERE deleted_at IS NULL AND builder=?1 AND diff_id=?2 AND host_bytes=?3
+`
+
+type CountCacheHostChargeParams struct {
+	Builder   string
+	DiffID    string
+	HostBytes int64
+}
+
+func (q *Queries) CountCacheHostCharge(ctx context.Context, arg CountCacheHostChargeParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countCacheHostCharge, arg.Builder, arg.DiffID, arg.HostBytes)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const countImportHostCharge = `-- name: CountImportHostCharge :one
+SELECT COUNT(*) FROM images WHERE digest=?1 AND operation_id=?2 AND manifest IS NULL AND host_bytes=?3
+`
+
+type CountImportHostChargeParams struct {
+	Digest      string
+	OperationID sql.NullString
+	HostBytes   int64
+}
+
+func (q *Queries) CountImportHostCharge(ctx context.Context, arg CountImportHostChargeParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countImportHostCharge, arg.Digest, arg.OperationID, arg.HostBytes)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countImportIntent = `-- name: CountImportIntent :one
-SELECT COUNT(*) FROM image_intents WHERE deleted_at IS NULL AND digest=?
+SELECT COUNT(*) FROM images WHERE digest=? AND manifest IS NULL AND operation_id IS NOT NULL
 `
 
 func (q *Queries) CountImportIntent(ctx context.Context, digest string) (int64, error) {
@@ -108,7 +142,7 @@ func (q *Queries) CountImportIntent(ctx context.Context, digest string) (int64, 
 }
 
 const countManifest = `-- name: CountManifest :one
-SELECT COUNT(*) FROM images WHERE digest=?
+SELECT COUNT(*) FROM images WHERE digest=? AND manifest IS NOT NULL
 `
 
 func (q *Queries) CountManifest(ctx context.Context, digest string) (int64, error) {
@@ -119,7 +153,7 @@ func (q *Queries) CountManifest(ctx context.Context, digest string) (int64, erro
 }
 
 const countPendingCleanupID = `-- name: CountPendingCleanupID :one
-SELECT COUNT(*) FROM cleanup_intents WHERE id=? AND resource_kind=? AND status='pending'
+SELECT COUNT(*) FROM operation_steps WHERE cleanup_id=?1 AND cleanup_resource_kind=?2 AND cleanup_status='pending'
 `
 
 type CountPendingCleanupIDParams struct {
@@ -135,7 +169,7 @@ func (q *Queries) CountPendingCleanupID(ctx context.Context, arg CountPendingCle
 }
 
 const countPendingCleanupResource = `-- name: CountPendingCleanupResource :one
-SELECT COUNT(*) FROM cleanup_intents WHERE resource_kind=? AND resource_id=? AND status='pending'
+SELECT COUNT(*) FROM operation_steps WHERE cleanup_resource_kind=?1 AND cleanup_resource_id=?2 AND cleanup_status='pending'
 `
 
 type CountPendingCleanupResourceParams struct {
@@ -151,7 +185,7 @@ func (q *Queries) CountPendingCleanupResource(ctx context.Context, arg CountPend
 }
 
 const countPendingOwnedCleanup = `-- name: CountPendingOwnedCleanup :one
-SELECT COUNT(*) FROM cleanup_intents WHERE id=? AND operation_id=? AND resource_kind=? AND status='pending'
+SELECT COUNT(*) FROM operation_steps WHERE cleanup_id=?1 AND operation_id=?2 AND cleanup_resource_kind=?3 AND cleanup_status='pending'
 `
 
 type CountPendingOwnedCleanupParams struct {
@@ -165,6 +199,27 @@ func (q *Queries) CountPendingOwnedCleanup(ctx context.Context, arg CountPending
 	var count int64
 	err := row.Scan(&count)
 	return count, err
+}
+
+const deductImportHostBytes = `-- name: DeductImportHostBytes :execrows
+UPDATE images SET host_bytes=host_bytes-?1
+WHERE digest=?2 AND operation_id=?3 AND manifest IS NULL AND host_bytes>=?1
+`
+
+type DeductImportHostBytesParams struct {
+	Amount      int64
+	Digest      string
+	OperationID sql.NullString
+}
+
+// A landed layer replaces that part of the unlanded import upper bound: the
+// cache row inserted below carries the physical bytes from here on.
+func (q *Queries) DeductImportHostBytes(ctx context.Context, arg DeductImportHostBytesParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deductImportHostBytes, arg.Amount, arg.Digest, arg.OperationID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const deleteCache = `-- name: DeleteCache :execrows
@@ -186,12 +241,12 @@ func (q *Queries) DeleteCache(ctx context.Context, arg DeleteCacheParams) (int64
 }
 
 const deleteImportIntent = `-- name: DeleteImportIntent :execrows
-UPDATE image_intents SET deleted_at=CURRENT_TIMESTAMP WHERE deleted_at IS NULL AND digest=? AND operation_id=? AND input_hash=? AND layout=?
+DELETE FROM images WHERE digest=? AND operation_id=? AND input_hash=? AND layout=? AND manifest IS NULL
 `
 
 type DeleteImportIntentParams struct {
 	Digest      string
-	OperationID string
+	OperationID sql.NullString
 	InputHash   string
 	Layout      string
 }
@@ -231,12 +286,23 @@ func (q *Queries) GetCache(ctx context.Context, arg GetCacheParams) (GetCacheRow
 	return i, err
 }
 
+const getImportHostCharge = `-- name: GetImportHostCharge :one
+SELECT host_bytes FROM images WHERE digest=? AND operation_id IS NOT NULL AND manifest IS NULL
+`
+
+func (q *Queries) GetImportHostCharge(ctx context.Context, digest string) (int64, error) {
+	row := q.db.QueryRowContext(ctx, getImportHostCharge, digest)
+	var host_bytes int64
+	err := row.Scan(&host_bytes)
+	return host_bytes, err
+}
+
 const getImportIntent = `-- name: GetImportIntent :one
-SELECT operation_id,layout,input_hash FROM image_intents WHERE deleted_at IS NULL AND digest=?
+SELECT operation_id,layout,input_hash FROM images WHERE digest=? AND manifest IS NULL AND operation_id IS NOT NULL
 `
 
 type GetImportIntentRow struct {
-	OperationID string
+	OperationID sql.NullString
 	Layout      string
 	InputHash   string
 }
@@ -249,7 +315,7 @@ func (q *Queries) GetImportIntent(ctx context.Context, digest string) (GetImport
 }
 
 const getManifestDoc = `-- name: GetManifestDoc :one
-SELECT digest,manifest FROM image_manifests WHERE manifest_hash=?
+SELECT digest,manifest FROM images WHERE manifest_hash=? AND manifest IS NOT NULL
 `
 
 type GetManifestDocRow struct {
@@ -310,7 +376,7 @@ func (q *Queries) GetStep(ctx context.Context, arg GetStepParams) (GetStepRow, e
 }
 
 const insertCache = `-- name: InsertCache :execrows
-INSERT INTO image_caches(builder,diff_id,witness_hash,witness,source_operation_id) VALUES(?,?,?,?,?)
+INSERT INTO image_caches(builder,diff_id,witness_hash,witness,source_operation_id,host_bytes) VALUES(?,?,?,?,?,?)
 `
 
 type InsertCacheParams struct {
@@ -319,6 +385,7 @@ type InsertCacheParams struct {
 	WitnessHash       string
 	Witness           []byte
 	SourceOperationID string
+	HostBytes         int64
 }
 
 func (q *Queries) InsertCache(ctx context.Context, arg InsertCacheParams) (int64, error) {
@@ -328,6 +395,7 @@ func (q *Queries) InsertCache(ctx context.Context, arg InsertCacheParams) (int64
 		arg.WitnessHash,
 		arg.Witness,
 		arg.SourceOperationID,
+		arg.HostBytes,
 	)
 	if err != nil {
 		return 0, err
@@ -336,26 +404,27 @@ func (q *Queries) InsertCache(ctx context.Context, arg InsertCacheParams) (int64
 }
 
 const insertCleanupIntent = `-- name: InsertCleanupIntent :execrows
-INSERT INTO cleanup_intents(id,operation_id,resource_kind,resource_id,status,step_key,witness_hash) VALUES(?,?,?,?,'pending',?,?)
+UPDATE operation_steps SET cleanup_id=?1,cleanup_resource_kind=?2,cleanup_resource_id=?3,cleanup_status='pending',cleanup_witness_hash=?4
+WHERE operation_id=?5 AND step_key=?6 AND cleanup_id=''
 `
 
 type InsertCleanupIntentParams struct {
 	ID           string
-	OperationID  string
 	ResourceKind string
 	ResourceID   string
-	StepKey      string
 	WitnessHash  string
+	OperationID  string
+	StepKey      string
 }
 
 func (q *Queries) InsertCleanupIntent(ctx context.Context, arg InsertCleanupIntentParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, insertCleanupIntent,
 		arg.ID,
-		arg.OperationID,
 		arg.ResourceKind,
 		arg.ResourceID,
-		arg.StepKey,
 		arg.WitnessHash,
+		arg.OperationID,
+		arg.StepKey,
 	)
 	if err != nil {
 		return 0, err
@@ -364,14 +433,15 @@ func (q *Queries) InsertCleanupIntent(ctx context.Context, arg InsertCleanupInte
 }
 
 const insertImportIntent = `-- name: InsertImportIntent :execrows
-INSERT INTO image_intents(digest,operation_id,layout,input_hash) VALUES(?,?,?,?)
+INSERT INTO images(digest,operation_id,layout,input_hash,host_bytes) VALUES(?,?,?,?,?)
 `
 
 type InsertImportIntentParams struct {
 	Digest      string
-	OperationID string
+	OperationID sql.NullString
 	Layout      string
 	InputHash   string
+	HostBytes   int64
 }
 
 func (q *Queries) InsertImportIntent(ctx context.Context, arg InsertImportIntentParams) (int64, error) {
@@ -380,25 +450,8 @@ func (q *Queries) InsertImportIntent(ctx context.Context, arg InsertImportIntent
 		arg.OperationID,
 		arg.Layout,
 		arg.InputHash,
+		arg.HostBytes,
 	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
-const insertManifestDoc = `-- name: InsertManifestDoc :execrows
-INSERT INTO image_manifests(manifest_hash,digest,manifest) VALUES(?,?,?)
-`
-
-type InsertManifestDocParams struct {
-	ManifestHash string
-	Digest       string
-	Manifest     []byte
-}
-
-func (q *Queries) InsertManifestDoc(ctx context.Context, arg InsertManifestDocParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, insertManifestDoc, arg.ManifestHash, arg.Digest, arg.Manifest)
 	if err != nil {
 		return 0, err
 	}
@@ -471,7 +524,7 @@ func (q *Queries) ListFundedCaches(ctx context.Context, sourceOperationID string
 }
 
 const listManifestDigests = `-- name: ListManifestDigests :many
-SELECT digest FROM images ORDER BY digest
+SELECT digest FROM images WHERE manifest IS NOT NULL ORDER BY digest
 `
 
 func (q *Queries) ListManifestDigests(ctx context.Context) ([]string, error) {
@@ -552,16 +605,28 @@ func (q *Queries) ListStepOperations(ctx context.Context, stepKey string) ([]str
 }
 
 const publishImage = `-- name: PublishImage :execrows
-INSERT INTO images(digest,manifest_hash) VALUES(?,?)
+UPDATE images SET manifest_hash=?1,manifest=?2,operation_id=NULL,layout='',input_hash=''
+WHERE digest=?3 AND operation_id=?4 AND input_hash=?5 AND layout=?6 AND manifest IS NULL
 `
 
 type PublishImageParams struct {
-	Digest       string
 	ManifestHash string
+	Manifest     []byte
+	Digest       string
+	OperationID  sql.NullString
+	InputHash    string
+	Layout       string
 }
 
 func (q *Queries) PublishImage(ctx context.Context, arg PublishImageParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, publishImage, arg.Digest, arg.ManifestHash)
+	result, err := q.db.ExecContext(ctx, publishImage,
+		arg.ManifestHash,
+		arg.Manifest,
+		arg.Digest,
+		arg.OperationID,
+		arg.InputHash,
+		arg.Layout,
+	)
 	if err != nil {
 		return 0, err
 	}
@@ -569,7 +634,7 @@ func (q *Queries) PublishImage(ctx context.Context, arg PublishImageParams) (int
 }
 
 const publishedManifestHash = `-- name: PublishedManifestHash :one
-SELECT manifest_hash FROM images WHERE digest=?
+SELECT manifest_hash FROM images WHERE digest=? AND manifest IS NOT NULL
 `
 
 func (q *Queries) PublishedManifestHash(ctx context.Context, digest string) (string, error) {
@@ -579,8 +644,21 @@ func (q *Queries) PublishedManifestHash(ctx context.Context, digest string) (str
 	return manifest_hash, err
 }
 
+const sumImportCacheBytes = `-- name: SumImportCacheBytes :one
+SELECT CAST(COALESCE(SUM(host_bytes),0) AS INTEGER) FROM image_caches WHERE source_operation_id=?
+`
+
+// Every layer this import created, retired or live: retirement keeps the row's
+// witness, so the deduction history stays auditable after the bytes are gone.
+func (q *Queries) SumImportCacheBytes(ctx context.Context, sourceOperationID string) (int64, error) {
+	row := q.db.QueryRowContext(ctx, sumImportCacheBytes, sourceOperationID)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const transitionImport = `-- name: TransitionImport :execrows
-UPDATE operation_steps SET status=?1,phase=?2,progress=?3 WHERE operation_id=?4 AND step_key='image_import' AND input_hash=?5 AND status=?6 AND phase=?7 AND status IN ('pending','running')
+UPDATE operation_steps SET status=CAST(?1 AS TEXT),phase=?2,progress=?3 WHERE operation_id=?4 AND step_key='image_import' AND input_hash=?5 AND status=CAST(?6 AS TEXT) AND phase=?7 AND status IN ('pending','running')
 `
 
 type TransitionImportParams struct {

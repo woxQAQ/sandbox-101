@@ -461,7 +461,9 @@ func (c *Captures) completeCapture(step CaptureStep, manifest Manifest) error {
 	body := operation.Encode(publication)
 
 	operations := operation.NewInTx(tx)
-	if err = store.RequireOne(dbgen.New(tx).PublishSnapshot(c.ctx, dbgen.PublishSnapshotParams{
+	// Capture records its durable publication proof; the snapshot becomes
+	// tenant-referenceable only through an explicit checkpoint publication.
+	if err = store.RequireOne(dbgen.New(tx).RecordCapturePublication(c.ctx, dbgen.RecordCapturePublicationParams{
 		ID:                 publication.ID,
 		SourceVmID:         publication.SourceVM,
 		TenantID:           publication.TenantID,
@@ -484,48 +486,8 @@ func (c *Captures) completeCapture(step CaptureStep, manifest Manifest) error {
 	}); err != nil {
 		return err
 	}
-	if err = quota.AddCostReference(c.ctx, tx, quota.CostReference{
-		TenantID:   publication.TenantID,
-		Kind:       "snapshot",
-		Key:        publication.ID,
-		HolderKind: "active_use",
-		HolderID:   "checkpoint:" + publication.ID,
-	}); err != nil {
-		return err
-	}
-	if err = quota.RemoveCostReference(c.ctx, tx, quota.CostReference{
-		TenantID:   publication.TenantID,
-		Kind:       "pending_storage",
-		Key:        step.OperationID + ":capture",
-		HolderKind: "engine_dependency",
-		HolderID:   step.OperationID + ":capture",
-	}); err != nil {
-		return err
-	}
-	if err = quota.RetireCost(c.ctx, tx, quota.CostIdentity{
-		TenantID:        publication.TenantID,
-		Kind:            "pending_storage",
-		Key:             step.OperationID + ":capture",
-		SourceOperation: step.OperationID,
-	}); err != nil {
-		return err
-	}
-	if err = quota.AddResourceReference(c.ctx, tx, quota.ResourceReference{
-		Kind:       "snapshot",
-		ID:         publication.ID,
-		HolderKind: "checkpoint",
-		HolderID:   publication.ID,
-	}); err != nil {
-		return err
-	}
-	if err = quota.AddResourceReference(c.ctx, tx, quota.ResourceReference{
-		Kind:       "image",
-		ID:         manifest.Config.Image,
-		HolderKind: "snapshot",
-		HolderID:   publication.ID,
-	}); err != nil {
-		return err
-	}
+	// The capture publication above is the snapshot's first holder; the staging
+	// budget below retires only once this step reaches its terminal state.
 	// Raw VMM output and its capture boundary retain their own cleanup obligation.
 	if err = store.RequireOne(dbgen.New(tx).InsertCleanupIntent(c.ctx, dbgen.InsertCleanupIntentParams{
 		ID:           "capture:" + step.OperationID,
@@ -550,6 +512,25 @@ func (c *Captures) completeCapture(step CaptureStep, manifest Manifest) error {
 	if err = transitionCapture(c.ctx, tx, step, next, "succeeded"); err != nil {
 		return err
 	}
+	pending := quota.CostIdentity{
+		TenantID:        publication.TenantID,
+		Kind:            "pending_storage",
+		Key:             step.OperationID + ":capture",
+		SourceOperation: step.OperationID,
+	}
+	count, err := CountCostHolders(c.ctx, tx, pending)
+	if err == nil && count == 1 {
+		count, err = CountCostHolder(c.ctx, tx, pending, CostHolder{
+			Kind: "engine_dependency",
+			ID:   step.OperationID + ":capture",
+		})
+	}
+	if err != nil || count != 1 {
+		return fmt.Errorf("capture staging custody changed: %d %v", count, err)
+	}
+	if err = quota.RetireCost(c.ctx, tx, pending); err != nil {
+		return err
+	}
 	if err = operations.MarkSucceeded(c.ctx, step.OperationID); err != nil {
 		return err
 	}
@@ -569,7 +550,7 @@ func FailedCaptureReferences(ctx context.Context, db store.TransactionalDB, sour
 }
 
 func FailedCaptureReferencesInTx(ctx context.Context, database *sql.Tx, source ResourceStep) ([]ownership.GenerationRef, error) {
-	ids, err := quota.ResourceHolderIDs(ctx, database, "vm", source.Candidate, "capture")
+	ids, err := VMCaptureSteps(ctx, database, source.Candidate)
 	if err != nil {
 		return nil, err
 	}
@@ -602,7 +583,7 @@ func PendingPublishedCaptures(ctx context.Context, db store.TransactionalDB, sou
 }
 
 func PendingPublishedCapturesInTx(ctx context.Context, database *sql.Tx, source ResourceStep) ([]ownership.GenerationRef, error) {
-	ids, err := quota.ResourceHolderIDs(ctx, database, "vm", source.Candidate, "capture")
+	ids, err := VMCaptureSteps(ctx, database, source.Candidate)
 	if err != nil {
 		return nil, err
 	}

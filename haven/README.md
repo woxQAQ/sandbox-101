@@ -5,7 +5,7 @@ Haven 按 image、machine、supply、sandbox、dataplane、gc、node 组织业�
 和 internal/reconcile 组合跨能力投影、只读验证与固定顺序的恢复。所有组件共用 store、
 execution/ephemeral 及关闭边界，HTTP 与管理 adapter 直接接收所需用例。
 
-template/pool 查询归 supply，VM/snapshot 查询归 machine；旧 services 与表仓库包已删除。
+供给与 pool 查询归 supply，VM/snapshot 查询归 machine；旧 services 与表仓库包已删除。
 各 owner 直接消费私有 dbgen，跨能力入口表达历史证明、授权、资源接纳或事务参与。
 实施与验收证据见 [027 证据](../plans/evidence/027-capability-map.md)。
 
@@ -15,7 +15,7 @@ template/pool 查询归 supply，VM/snapshot 查询归 machine；旧 services �
 
 | 位置 | 示例 |
 |---|---|
-| `machine/`、`sandbox/`、`supply/` | 捕获与删除的原子性、租约与 fork、模板与 warm pool 回收 |
+| `machine/`、`sandbox/`、`supply/` | 捕获与删除的原子性、租约与 fork、golden 构建与 warm pool 回收 |
 | `image/`、`gc/` | 用真实 OCI/EROFS 材料验证导入、发布、元数据和缓存回收 |
 | `internal/application/` | 启动时拒绝不完整的工作流、装配回调、关闭时保护 writer |
 | `integration/workflows/` | 跨服务行为，如从 checkpoint 分支、删除原 checkpoint 后验证分支，或备份后恢复整个 App。随普通 `go test ./...` 执行 |

@@ -76,7 +76,7 @@ func (vr *VMReclamation) discardGenerationSet(step DiscardStep) ([]ResourceStep,
 	if _, err = vr.discardProof(vr.ctx, tx, step); err != nil {
 		return nil, err
 	}
-	return vr.proofs.CleanupGenerations(vr.ctx, tx, step.Input.Source, quota.Holder{
+	return vr.proofs.CleanupGenerations(vr.ctx, tx, step.Input.Source, CostHolder{
 		Kind: "cleanup",
 		ID:   step.OperationID + ":discard",
 	})
@@ -305,7 +305,7 @@ func (vr *VMReclamation) completeDiscard(step DiscardStep) error {
 		return err
 	}
 	source, input := step.Input.Source, step.Input
-	generations, err := vr.proofs.CleanupGenerations(vr.ctx, tx, source, quota.Holder{
+	generations, err := vr.proofs.CleanupGenerations(vr.ctx, tx, source, CostHolder{
 		Kind: "cleanup",
 		ID:   step.OperationID + ":discard",
 	})
@@ -332,32 +332,12 @@ func (vr *VMReclamation) completeDiscard(step DiscardStep) error {
 		}{"vm_disk", generation.Input.DiskKey, generation.OperationID, 0, generation.Input.Resource.Config.Shape.DiskMiB})
 	}
 	for _, charge := range quotas {
-		if charge.kind == "sandbox_slot" && source.Input.FailureSlotDestination != nil {
-			if err = vr.handoff.ReturnSleepSlot(vr.ctx, tx, source.Input.FailureSlotDestination, step.OperationID+":discard"); err != nil {
+		if charge.kind == source.Input.SlotBudget.Kind && source.Input.FailureSlotDestination != nil {
+			// A frozen sleep destination keeps the slot charge; only its holder
+			// moves back to the paused sandbox this discard reinstates.
+			if err = vr.handoff.ReturnSleepSlot(vr.ctx, tx, source.Input.FailureSlotDestination); err != nil {
 				return err
 			}
-			continue
-		}
-		if err = quota.RemoveCostReference(vr.ctx, tx, quota.CostReference{
-			TenantID:   input.Request.TenantID,
-			Kind:       charge.kind,
-			Key:        charge.key,
-			HolderKind: "cleanup",
-			HolderID:   step.OperationID + ":discard",
-		}); err != nil {
-			return err
-		}
-		if err = quota.RetireMatchingCost(vr.ctx, tx, quota.Cost{
-			CostIdentity: quota.CostIdentity{
-				TenantID:        input.Request.TenantID,
-				Kind:            charge.kind,
-				Key:             charge.key,
-				SourceOperation: charge.operation,
-			},
-			Slots:      charge.slots,
-			StorageMiB: charge.storage,
-		}); err != nil {
-			return err
 		}
 	}
 	if err = vr.proofs.RetireVMPolicy(vr.ctx, tx, generations, step.OperationID); err != nil {
@@ -368,38 +348,11 @@ func (vr *VMReclamation) completeDiscard(step DiscardStep) error {
 			return err
 		}
 	}
-	if len(source.Input.Ancestors) > 0 {
-		if err = quota.RemoveResourceReference(vr.ctx, tx, quota.ResourceReference{
-			Kind:       "image",
-			ID:         source.Input.Resource.Config.Image,
-			HolderKind: "vm",
-			HolderID:   source.Candidate,
-		}); err != nil {
-			return err
-		}
-	}
 	next := DiscardState{
 		Phase: "complete",
 	}
-	if err = quota.RemoveResourceReference(vr.ctx, tx, quota.ResourceReference{
-		Kind:       "vm",
-		ID:         source.Candidate,
-		HolderKind: "cleanup",
-		HolderID:   step.OperationID + ":discard",
-	}); err != nil {
-		return err
-	}
-	if err = quota.RemoveResourceReference(vr.ctx, tx, quota.ResourceReference{
-		Kind:       "image",
-		ID:         source.Input.Resource.Config.Image,
-		HolderKind: "cleanup",
-		HolderID:   step.OperationID + ":discard",
-	}); err != nil {
-		return err
-	}
-	if err = quota.ReleaseReservation(vr.ctx, tx, "vm:"+source.Candidate); err != nil {
-		return err
-	}
+	// The guarded VM row delete below retires the logical runtime charge; the
+	// retired generations already released their own peaks.
 	if err = store.RequireOne(dbgen.New(tx).DeleteStopped(vr.ctx, dbgen.DeleteStoppedParams{
 		ID:              source.Candidate,
 		CurrentInstance: input.CurrentInstance,
@@ -429,6 +382,31 @@ func (vr *VMReclamation) completeDiscard(step DiscardStep) error {
 		OperationID: step.OperationID,
 	})); err != nil {
 		return err
+	}
+	// Each charge retires only after every business row that could answer for it
+	// is gone: the failed step's budget, the ancestor generations and this step's
+	// own cleanup. A frozen sleep slot is kept for the reinstated sandbox.
+	for _, charge := range quotas {
+		if charge.kind == source.Input.SlotBudget.Kind && source.Input.FailureSlotDestination != nil {
+			continue
+		}
+		cost := quota.CostIdentity{
+			TenantID:        input.Request.TenantID,
+			Kind:            charge.kind,
+			Key:             charge.key,
+			SourceOperation: charge.operation,
+		}
+		count, err := CountCostHolders(vr.ctx, tx, cost)
+		if err != nil || count != 0 {
+			return fmt.Errorf("discard cost custody changed: %v", err)
+		}
+		if err = quota.RetireMatchingCost(vr.ctx, tx, quota.Cost{
+			CostIdentity: cost,
+			Slots:        charge.slots,
+			StorageMiB:   charge.storage,
+		}); err != nil {
+			return err
+		}
 	}
 	if err = operation.AdvancePhase(vr.ctx, tx, operation.PhaseChange{
 		OperationID:    step.OperationID,

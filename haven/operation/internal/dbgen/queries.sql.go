@@ -65,7 +65,7 @@ func (q *Queries) CompletePendingLink(ctx context.Context, arg CompletePendingLi
 const countMissingPublications = `-- name: CountMissingPublications :one
 SELECT COUNT(*) FROM operations o
 WHERE o.status IN ('succeeded','failed') AND o.publication IS NULL
-AND (o.request_mac IS NOT NULL
+AND (o.caller_role<>''
   OR EXISTS(SELECT 1 FROM operation_steps s WHERE s.operation_id=o.id AND s.action='activate'))
 `
 
@@ -93,6 +93,17 @@ func (q *Queries) FreezePublication(ctx context.Context, arg FreezePublicationPa
 	return result.RowsAffected()
 }
 
+const getCallerRole = `-- name: GetCallerRole :one
+SELECT caller_role FROM operations WHERE id=?
+`
+
+func (q *Queries) GetCallerRole(ctx context.Context, id string) (string, error) {
+	row := q.db.QueryRowContext(ctx, getCallerRole, id)
+	var caller_role string
+	err := row.Scan(&caller_role)
+	return caller_role, err
+}
+
 const getOperationIDByTenantKey = `-- name: GetOperationIDByTenantKey :one
 SELECT id FROM operations WHERE scope_kind='tenant' AND scope_id=? AND idem_key=?
 `
@@ -110,7 +121,7 @@ func (q *Queries) GetOperationIDByTenantKey(ctx context.Context, arg GetOperatio
 }
 
 const getOperationProjection = `-- name: GetOperationProjection :one
-SELECT id, scope_kind, scope_id, idem_key, "action", request_kind, status, request, result, publication, request_mac, created_at, finished_at FROM operations WHERE id=?
+SELECT id, scope_kind, scope_id, idem_key, "action", request_kind, status, caller_role, request, result, publication, created_at, finished_at FROM operations WHERE id=?
 `
 
 func (q *Queries) GetOperationProjection(ctx context.Context, id string) (Operation, error) {
@@ -124,10 +135,10 @@ func (q *Queries) GetOperationProjection(ctx context.Context, id string) (Operat
 		&i.Action,
 		&i.RequestKind,
 		&i.Status,
+		&i.CallerRole,
 		&i.Request,
 		&i.Result,
 		&i.Publication,
-		&i.RequestMac,
 		&i.CreatedAt,
 		&i.FinishedAt,
 	)
@@ -151,7 +162,7 @@ func (q *Queries) GetOperationTimes(ctx context.Context, id string) (GetOperatio
 }
 
 const getPublicStatus = `-- name: GetPublicStatus :one
-SELECT status FROM operations WHERE id=? AND scope_kind='tenant' AND request_mac IS NOT NULL
+SELECT status FROM operations WHERE id=? AND scope_kind='tenant' AND caller_role<>''
 `
 
 func (q *Queries) GetPublicStatus(ctx context.Context, id string) (string, error) {
@@ -172,19 +183,8 @@ func (q *Queries) GetPublication(ctx context.Context, id string) ([]byte, error)
 	return publication, err
 }
 
-const getRequestMAC = `-- name: GetRequestMAC :one
-SELECT request_mac FROM operations WHERE id=?
-`
-
-func (q *Queries) GetRequestMAC(ctx context.Context, id string) (sql.NullString, error) {
-	row := q.db.QueryRowContext(ctx, getRequestMAC, id)
-	var request_mac sql.NullString
-	err := row.Scan(&request_mac)
-	return request_mac, err
-}
-
 const getScopedOperation = `-- name: GetScopedOperation :one
-SELECT id, scope_kind, scope_id, idem_key, "action", request_kind, status, request, result, publication, request_mac, created_at, finished_at FROM operations WHERE id=? AND scope_kind=? AND scope_id=?
+SELECT id, scope_kind, scope_id, idem_key, "action", request_kind, status, caller_role, request, result, publication, created_at, finished_at FROM operations WHERE id=? AND scope_kind=? AND scope_id=?
 `
 
 type GetScopedOperationParams struct {
@@ -204,10 +204,10 @@ func (q *Queries) GetScopedOperation(ctx context.Context, arg GetScopedOperation
 		&i.Action,
 		&i.RequestKind,
 		&i.Status,
+		&i.CallerRole,
 		&i.Request,
 		&i.Result,
 		&i.Publication,
-		&i.RequestMac,
 		&i.CreatedAt,
 		&i.FinishedAt,
 	)
@@ -215,7 +215,7 @@ func (q *Queries) GetScopedOperation(ctx context.Context, arg GetScopedOperation
 }
 
 const getScopedRequest = `-- name: GetScopedRequest :one
-SELECT id, scope_kind, scope_id, idem_key, "action", request_kind, status, request, result, publication, request_mac, created_at, finished_at FROM operations WHERE scope_kind=? AND scope_id=? AND idem_key=?
+SELECT id, scope_kind, scope_id, idem_key, "action", request_kind, status, caller_role, request, result, publication, created_at, finished_at FROM operations WHERE scope_kind=? AND scope_id=? AND idem_key=?
 `
 
 type GetScopedRequestParams struct {
@@ -235,10 +235,10 @@ func (q *Queries) GetScopedRequest(ctx context.Context, arg GetScopedRequestPara
 		&i.Action,
 		&i.RequestKind,
 		&i.Status,
+		&i.CallerRole,
 		&i.Request,
 		&i.Result,
 		&i.Publication,
-		&i.RequestMac,
 		&i.CreatedAt,
 		&i.FinishedAt,
 	)
@@ -306,7 +306,7 @@ func (q *Queries) HasActivateStep(ctx context.Context, operationID string) (int6
 }
 
 const insertOperation = `-- name: InsertOperation :execrows
-INSERT INTO operations(id,scope_kind,scope_id,idem_key,action,request_kind,status,request,result,created_at,finished_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)
+INSERT INTO operations(id,scope_kind,scope_id,idem_key,action,request_kind,status,caller_role,request,result,created_at,finished_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
 `
 
 type InsertOperationParams struct {
@@ -317,6 +317,7 @@ type InsertOperationParams struct {
 	Action      string
 	RequestKind string
 	Status      string
+	CallerRole  string
 	Request     []byte
 	Result      []byte
 	CreatedAt   string
@@ -332,6 +333,7 @@ func (q *Queries) InsertOperation(ctx context.Context, arg InsertOperationParams
 		arg.Action,
 		arg.RequestKind,
 		arg.Status,
+		arg.CallerRole,
 		arg.Request,
 		arg.Result,
 		arg.CreatedAt,
@@ -344,7 +346,7 @@ func (q *Queries) InsertOperation(ctx context.Context, arg InsertOperationParams
 }
 
 const insertPhaseStep = `-- name: InsertPhaseStep :execrows
-INSERT INTO operation_steps(operation_id,step_key,action,input_hash,input,candidate_resource_id,expected_instance,status,phase,result_snapshot_id,progress) VALUES(?,?,?,?,?,?,?,?,?,?,?)
+INSERT INTO operation_steps(operation_id,step_key,action,input_hash,input,candidate_resource_id,expected_instance,status,phase,result_snapshot_id,progress,image_digest,source_vm_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
 `
 
 type InsertPhaseStepParams struct {
@@ -359,6 +361,8 @@ type InsertPhaseStepParams struct {
 	Phase               sql.NullString
 	ResultSnapshotID    string
 	Progress            []byte
+	ImageDigest         string
+	SourceVmID          string
 }
 
 func (q *Queries) InsertPhaseStep(ctx context.Context, arg InsertPhaseStepParams) (int64, error) {
@@ -374,6 +378,8 @@ func (q *Queries) InsertPhaseStep(ctx context.Context, arg InsertPhaseStepParams
 		arg.Phase,
 		arg.ResultSnapshotID,
 		arg.Progress,
+		arg.ImageDigest,
+		arg.SourceVmID,
 	)
 	if err != nil {
 		return 0, err
@@ -485,7 +491,7 @@ func (q *Queries) ListStepsForRecovery(ctx context.Context) ([]ListStepsForRecov
 }
 
 const listUnpublishedOperations = `-- name: ListUnpublishedOperations :many
-SELECT id, scope_kind, scope_id, idem_key, "action", request_kind, status, request, result, publication, request_mac, created_at, finished_at FROM operations WHERE publication IS NULL ORDER BY id
+SELECT id, scope_kind, scope_id, idem_key, "action", request_kind, status, caller_role, request, result, publication, created_at, finished_at FROM operations WHERE publication IS NULL ORDER BY id
 `
 
 func (q *Queries) ListUnpublishedOperations(ctx context.Context) ([]Operation, error) {
@@ -505,10 +511,10 @@ func (q *Queries) ListUnpublishedOperations(ctx context.Context) ([]Operation, e
 			&i.Action,
 			&i.RequestKind,
 			&i.Status,
+			&i.CallerRole,
 			&i.Request,
 			&i.Result,
 			&i.Publication,
-			&i.RequestMac,
 			&i.CreatedAt,
 			&i.FinishedAt,
 		); err != nil {
@@ -548,23 +554,6 @@ type MarkLiveOperationSucceededParams struct {
 
 func (q *Queries) MarkLiveOperationSucceeded(ctx context.Context, arg MarkLiveOperationSucceededParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, markLiveOperationSucceeded, arg.FinishedAt, arg.ID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
-const recordRequestMAC = `-- name: RecordRequestMAC :execrows
-UPDATE operations SET request_mac=?1 WHERE id=?2 AND request_mac IS NULL
-`
-
-type RecordRequestMACParams struct {
-	RequestMac sql.NullString
-	ID         string
-}
-
-func (q *Queries) RecordRequestMAC(ctx context.Context, arg RecordRequestMACParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, recordRequestMAC, arg.RequestMac, arg.ID)
 	if err != nil {
 		return 0, err
 	}

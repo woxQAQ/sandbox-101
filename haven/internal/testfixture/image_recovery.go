@@ -10,7 +10,6 @@ import (
 	"github.com/woxQAQ/haven/loom/host"
 	"github.com/woxQAQ/haven/loom/imageimport"
 	"github.com/woxQAQ/haven/operation"
-	"github.com/woxQAQ/haven/quota"
 	"github.com/woxQAQ/haven/store"
 )
 
@@ -80,13 +79,7 @@ func SeedPendingImageImport(t *testing.T, state *store.State) (string, imageimpo
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = tx.ExecContext(ctx, `INSERT INTO image_intents(digest,operation_id,layout,input_hash) VALUES(?,?,?,?)`, options.Digest, id, options.Materialization, operation.Digest(input)); err != nil {
-		t.Fatal(err)
-	}
-	if err = quota.Reserve(ctx, tx, quota.Reservation{
-		Owner: "import:" + id,
-		Bytes: 64 << 20,
-	}); err != nil {
+	if _, err = tx.ExecContext(ctx, `INSERT INTO images(digest,operation_id,layout,input_hash,host_bytes) VALUES(?,?,?,?,?)`, options.Digest, id, options.Materialization, operation.Digest(input), 64<<20); err != nil {
 		t.Fatal(err)
 	}
 	if err = tx.Commit(); err != nil {

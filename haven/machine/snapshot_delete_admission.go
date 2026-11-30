@@ -8,7 +8,6 @@ import (
 	"github.com/woxQAQ/haven/loom"
 	"github.com/woxQAQ/haven/machine/internal/dbgen"
 	"github.com/woxQAQ/haven/operation"
-	"github.com/woxQAQ/haven/quota"
 	"github.com/woxQAQ/haven/store"
 )
 
@@ -46,7 +45,7 @@ func (sd *SnapshotDeletion) AdmitSnapshotDelete(ctx context.Context, request Sna
 		}
 		return existing, err
 	}
-	source, err := sd.proofs.LoadForDeleteInTx(ctx, tx, request.TenantID, request.SnapshotID)
+	source, err := sd.proofs.LoadCapturePublicationInTx(ctx, tx, request.TenantID, request.SnapshotID)
 	if err != nil {
 		return empty, err
 	}
@@ -108,23 +107,8 @@ func (sd *SnapshotDeletion) AdmitSnapshotDelete(ctx context.Context, request Sna
 	})); err != nil {
 		return empty, err
 	}
-	if err = quota.TransferResourceReference(ctx, tx, quota.ResourceReference{
-		Kind:       "snapshot",
-		ID:         request.SnapshotID,
-		HolderKind: "checkpoint",
-		HolderID:   request.SnapshotID,
-	}, "cleanup", accepted.ID); err != nil {
-		return empty, err
-	}
-	if err = quota.TransferCostReference(ctx, tx, quota.CostReference{
-		TenantID:   request.TenantID,
-		Kind:       "snapshot",
-		Key:        request.SnapshotID,
-		HolderKind: "active_use",
-		HolderID:   "checkpoint:" + request.SnapshotID,
-	}, "cleanup", accepted.ID+":snapshot_delete"); err != nil {
-		return empty, err
-	}
+	// The publication tombstone above and this step's cleanup registration are the
+	// handoff: the snapshot charge belongs to the deletion step from here on.
 	if err = store.RequireOne(dbgen.New(tx).InsertCleanupIntent(ctx, dbgen.InsertCleanupIntentParams{
 		ID:           "snapshot_delete:" + accepted.ID,
 		OperationID:  accepted.ID,
