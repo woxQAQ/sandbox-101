@@ -14,6 +14,12 @@ import (
 	"github.com/woxQAQ/haven/ownership"
 )
 
+type RollbackInput struct {
+	RawCaptures []ownership.StepInputRef `json:"raw_captures,omitempty"`
+	Checkpoint  Checkpoint               `json:"checkpoint"`
+	Source      machine.SnapshotSource   `json:"source"`
+}
+
 func (l *Lifecycle) AdmitRollback(ctx context.Context, principal authorization.Principal, key string, command operation.Intent) (operation.State, error) {
 	var empty operation.State
 	if command.Action != "rollback" || command.SandboxID == "" || command.CheckpointID == "" || principal.SandboxID != "" || principal.TenantID == "" || key == "" || len(key) > 256 {

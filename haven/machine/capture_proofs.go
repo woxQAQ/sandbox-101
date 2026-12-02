@@ -14,54 +14,6 @@ import (
 	"github.com/woxQAQ/haven/quota"
 )
 
-// CaptureCleanupTarget identifies the exact source instance and the retained
-// cleanup state expected at this transaction boundary.
-type CaptureCleanupTarget struct {
-	VMID     string
-	Instance string
-	Status   string
-}
-
-// CaptureCleanupProof checks historical publication separately from the current
-// cleanup destination. Publication never by itself retires raw VMM output.
-func CaptureCleanupProof(ctx context.Context, tx *sql.Tx, step CaptureStep, target CaptureCleanupTarget) error {
-	vm, instance, status := target.VMID, target.Instance, target.Status
-	current, err := LoadCaptureInTx(ctx, tx, step.OperationID)
-	if err != nil {
-		return err
-	}
-	if !reflect.DeepEqual(current, step) || step.Status != "succeeded" || step.State.Phase != "complete" || step.State.ResumeRequired || !step.State.Materialized || !step.State.ArtifactsSynced || !loom.CompleteCaptureFiles(step.State.Files) || step.State.Boundary == nil || step.Input.Source.Candidate != vm || step.Input.Request.ExpectedInstance != instance {
-		return fmt.Errorf("raw capture lacks frozen publication proof")
-	}
-	r := step.Input.Source.Input.Resource
-	if step.State.Boundary.Path != filepath.Join(r.Dir, "capture", step.OperationID) {
-		return fmt.Errorf("raw capture boundary differs from historical source")
-	}
-	body, err := dbgen.New(tx).CleanupBody(ctx, dbgen.CleanupBodyParams{
-		ID:           "capture:" + step.OperationID,
-		OperationID:  step.OperationID,
-		ResourceKind: "capture",
-		ResourceID:   vm,
-		Status:       status,
-	})
-	if err != nil {
-		return err
-	}
-	if body != step.Hash {
-		return fmt.Errorf("raw capture cleanup input changed")
-	}
-	count, err := CountStepImageHolder(ctx, tx, step.OperationID, r.Config.Image)
-	if err != nil || count != 1 {
-		return fmt.Errorf("raw capture image dependency missing: %v", err)
-	}
-	if count, err = countVMSourceCaptureStep(ctx, tx, vm, step.OperationID); err != nil || count != 1 {
-		return fmt.Errorf("raw capture source VM holder missing: %v", err)
-	}
-	return nil
-}
-
-// loadPendingReleaseCaptures loads and verifies the captures still pending
-// cleanup for a released VM; it performs no deletion.
 func loadPendingReleaseCaptures(ctx context.Context, tx *sql.Tx, vm, instance string) ([]CaptureStep, error) {
 	ids, err := vmCaptureSteps(ctx, tx, vm)
 	if err != nil {

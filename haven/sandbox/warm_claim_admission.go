@@ -20,6 +20,21 @@ import (
 	"github.com/woxQAQ/haven/supply"
 )
 
+func (admission *WarmClaimAdmission) ReleaseDestination(_ context.Context, _ *sql.Tx, record ownership.SandboxRecord, _ machine.ResourceStep) (*machine.QuotaDestination, bool, error) {
+	if admission == nil {
+		return nil, false, nil
+	}
+	if admission.Role != "warm_release" {
+		return nil, false, fmt.Errorf("%w: warm claim release role invalid", errs.ErrInvalid)
+	}
+	return &machine.QuotaDestination{
+		OperationID: admission.ParentID,
+		Kind:        "claim",
+		ID:          record.ID,
+		SnapshotID:  admission.Input.Pool.SnapshotID,
+	}, true, nil
+}
+
 // WarmClaimRequest carries the prepared claim credentials and the concrete
 // golden publication used to verify ready-pool selection and fallback custody.
 type WarmClaimRequest struct {

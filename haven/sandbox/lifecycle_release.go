@@ -339,21 +339,6 @@ func (l *Lifecycle) runReleaseCaptures(step LifecycleStep) error {
 	return nil
 }
 
-func (admission *WarmClaimAdmission) ReleaseDestination(_ context.Context, _ *sql.Tx, record ownership.SandboxRecord, _ machine.ResourceStep) (*machine.QuotaDestination, bool, error) {
-	if admission == nil {
-		return nil, false, nil
-	}
-	if admission.Role != "warm_release" {
-		return nil, false, fmt.Errorf("%w: warm claim release role invalid", errs.ErrInvalid)
-	}
-	return &machine.QuotaDestination{
-		OperationID: admission.ParentID,
-		Kind:        "claim",
-		ID:          record.ID,
-		SnapshotID:  admission.Input.Pool.SnapshotID,
-	}, true, nil
-}
-
 func (admission *LifecycleAdmission) ReleaseDestination(ctx context.Context, tx *sql.Tx, record ownership.SandboxRecord, source machine.ResourceStep) (*machine.QuotaDestination, bool, error) {
 	if admission == nil {
 		return nil, false, nil

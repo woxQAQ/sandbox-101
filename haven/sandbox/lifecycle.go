@@ -217,12 +217,6 @@ type LifecycleInput struct {
 	Source          ownership.StepInputRef   `json:"source"`
 }
 
-type RollbackInput struct {
-	RawCaptures []ownership.StepInputRef `json:"raw_captures,omitempty"`
-	Checkpoint  Checkpoint               `json:"checkpoint"`
-	Source      machine.SnapshotSource   `json:"source"`
-}
-
 type LifecycleState struct {
 	Phase      string `json:"phase"`
 	SnapshotID string `json:"snapshot_id,omitempty"`
