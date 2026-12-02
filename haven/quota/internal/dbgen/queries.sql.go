@@ -10,7 +10,7 @@ import (
 )
 
 const chargeWarmSlot = `-- name: ChargeWarmSlot :execrows
-UPDATE quota_resources SET sandbox_slots=1 WHERE deleted_at IS NULL AND tenant_id=? AND kind='sandbox_slot' AND resource_key=? AND sandbox_slots=0 AND storage_mib=0 AND source_operation_id=?
+UPDATE quota_resources SET sandbox_slots=1 WHERE tenant_id=? AND kind='sandbox_slot' AND resource_key=? AND sandbox_slots=0 AND storage_mib=0 AND source_operation_id=?
 `
 
 type ChargeWarmSlotParams struct {
@@ -58,7 +58,7 @@ func (q *Queries) ClearStepHostCharge(ctx context.Context, arg ClearStepHostChar
 }
 
 const countCost = `-- name: CountCost :one
-SELECT COUNT(*) FROM quota_resources WHERE deleted_at IS NULL AND kind=? AND resource_key=?
+SELECT COUNT(*) FROM quota_resources WHERE kind=? AND resource_key=?
 `
 
 type CountCostParams struct {
@@ -74,7 +74,7 @@ func (q *Queries) CountCost(ctx context.Context, arg CountCostParams) (int64, er
 }
 
 const countMatchingCost = `-- name: CountMatchingCost :one
-SELECT COUNT(*) FROM quota_resources WHERE deleted_at IS NULL AND tenant_id=? AND kind=? AND resource_key=?
+SELECT COUNT(*) FROM quota_resources WHERE tenant_id=? AND kind=? AND resource_key=?
 AND storage_mib=? AND sandbox_slots=? AND source_operation_id=?
 `
 
@@ -129,7 +129,7 @@ func (q *Queries) CountStepHostCharge(ctx context.Context, arg CountStepHostChar
 }
 
 const countStorageCost = `-- name: CountStorageCost :one
-SELECT COUNT(*) FROM quota_resources WHERE deleted_at IS NULL AND tenant_id=? AND kind=? AND resource_key=? AND storage_mib=? AND source_operation_id=?
+SELECT COUNT(*) FROM quota_resources WHERE tenant_id=? AND kind=? AND resource_key=? AND storage_mib=? AND source_operation_id=?
 `
 
 type CountStorageCostParams struct {
@@ -154,7 +154,7 @@ func (q *Queries) CountStorageCost(ctx context.Context, arg CountStorageCostPara
 }
 
 const deleteCost = `-- name: DeleteCost :execrows
-UPDATE quota_resources SET deleted_at=CURRENT_TIMESTAMP WHERE deleted_at IS NULL AND tenant_id=? AND kind=? AND resource_key=? AND source_operation_id=?
+DELETE FROM quota_resources WHERE tenant_id=? AND kind=? AND resource_key=? AND source_operation_id=?
 `
 
 type DeleteCostParams struct {
@@ -178,7 +178,7 @@ func (q *Queries) DeleteCost(ctx context.Context, arg DeleteCostParams) (int64, 
 }
 
 const deleteCostAtKey = `-- name: DeleteCostAtKey :execrows
-UPDATE quota_resources SET deleted_at=CURRENT_TIMESTAMP WHERE deleted_at IS NULL AND tenant_id=? AND kind=? AND resource_key=?
+DELETE FROM quota_resources WHERE tenant_id=? AND kind=? AND resource_key=?
 `
 
 type DeleteCostAtKeyParams struct {
@@ -196,7 +196,7 @@ func (q *Queries) DeleteCostAtKey(ctx context.Context, arg DeleteCostAtKeyParams
 }
 
 const deleteMatchingCost = `-- name: DeleteMatchingCost :execrows
-UPDATE quota_resources SET deleted_at=CURRENT_TIMESTAMP WHERE deleted_at IS NULL AND tenant_id=? AND kind=? AND resource_key=? AND sandbox_slots=? AND storage_mib=? AND source_operation_id=?
+DELETE FROM quota_resources WHERE tenant_id=? AND kind=? AND resource_key=? AND sandbox_slots=? AND storage_mib=? AND source_operation_id=?
 `
 
 type DeleteMatchingCostParams struct {
@@ -224,7 +224,7 @@ func (q *Queries) DeleteMatchingCost(ctx context.Context, arg DeleteMatchingCost
 }
 
 const getFundedUsage = `-- name: GetFundedUsage :one
-SELECT CAST(SUM(storage_mib) AS INTEGER) AS storage_mib,CAST(SUM(sandbox_slots) AS INTEGER) AS sandbox_slots FROM quota_resources WHERE deleted_at IS NULL AND tenant_id=?
+SELECT CAST(SUM(storage_mib) AS INTEGER) AS storage_mib,CAST(SUM(sandbox_slots) AS INTEGER) AS sandbox_slots FROM quota_resources WHERE tenant_id=?
 `
 
 type GetFundedUsageRow struct {
@@ -242,7 +242,7 @@ func (q *Queries) GetFundedUsage(ctx context.Context, tenantID string) (GetFunde
 const getUsage = `-- name: GetUsage :one
 SELECT CAST(COALESCE(SUM(sandbox_slots),0) AS INTEGER) AS slots,
 CAST(COALESCE(SUM(storage_mib),0) AS INTEGER) AS storage_mib
-FROM quota_resources WHERE deleted_at IS NULL AND tenant_id=?
+FROM quota_resources WHERE tenant_id=?
 `
 
 type GetUsageRow struct {
@@ -265,22 +265,22 @@ SELECT
   CAST(COALESCE(SUM(vcpus),0) AS INTEGER) AS vcpus
 FROM (
   SELECT host_bytes AS bytes,host_memory_mib AS memory_mib,host_vcpus AS vcpus
-  FROM vms WHERE deleted_at IS NULL
+  FROM vms
   UNION ALL
   SELECT s.host_bytes,s.host_memory_mib,s.host_vcpus
   FROM operation_steps s
   WHERE (s.host_bytes>0 OR s.host_memory_mib>0 OR s.host_vcpus>0)
     AND (s.status IN ('pending','running')
       OR EXISTS (SELECT 1 FROM vm_generations g
-        WHERE g.deleted_at IS NULL AND g.operation_id=s.operation_id AND g.step_key=s.step_key)
+        WHERE g.operation_id=s.operation_id AND g.step_key=s.step_key)
       OR (s.status='failed' AND EXISTS (SELECT 1 FROM vms v
-        WHERE v.deleted_at IS NULL AND v.id=s.candidate_resource_id)))
+        WHERE v.id=s.candidate_resource_id)))
   UNION ALL
-  SELECT host_bytes,0,0 FROM snapshots WHERE deleted_at IS NULL
+  SELECT host_bytes,0,0 FROM snapshots
   UNION ALL
   SELECT host_bytes,0,0 FROM images
   UNION ALL
-  SELECT host_bytes,0,0 FROM image_caches WHERE deleted_at IS NULL
+  SELECT host_bytes,0,0 FROM image_caches
 )
 `
 

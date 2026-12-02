@@ -37,7 +37,7 @@ func TestHavenGCUnknownNormalizedRootBlocksCollection(t *testing.T) {
 	}
 	// A source lease whose purpose no step kind declares is an unknown holder:
 	// the snapshot is reachable from a business row the fence cannot classify.
-	if _, err := service.State.Database().Exec("INSERT INTO snapshot_source_leases(snapshot_id,operation_id,step_key) SELECT (SELECT id FROM snapshots WHERE deleted_at IS NULL LIMIT 1),operation_id,'supply' FROM operation_steps WHERE step_key='supply' AND action='refill' LIMIT 1"); err != nil {
+	if _, err := service.State.Database().Exec("INSERT INTO snapshot_source_leases(snapshot_id,operation_id,step_key) SELECT (SELECT id FROM snapshots LIMIT 1),operation_id,'supply' FROM operation_steps WHERE step_key='supply' AND action='refill' LIMIT 1"); err != nil {
 		t.Fatal(err)
 	}
 	var before, after int
@@ -66,7 +66,9 @@ func TestHavenGCChecksRestoreHostAfterReadingLease(t *testing.T) {
 	testutil.ParallelLifecycle(t)
 	faults := &testfixture.SnapshotFaults{}
 	var backend gcCompatibilityBackend
-	service, _ := testapp.ColdServiceWithOptions(t, application.Options{Fault: faults.Check}, func(runtime *testfixture.ColdRuntime) loom.Backend {
+	service, _ := testapp.ColdServiceWithOptions(t, application.Options{
+		Fault: faults.Check,
+	}, func(runtime *testfixture.ColdRuntime) loom.Backend {
 		backend.Backend = testfixture.RestorableBackend(runtime)
 		return &backend
 	})
@@ -84,7 +86,13 @@ func TestHavenGCChecksRestoreHostAfterReadingLease(t *testing.T) {
 	// InUse > 0. The changed host must still fence collection after that read.
 	backend.connectionsInUse.Store(-1)
 	backend.observe.Store(service.State.Database().DB)
-	report, err := service.GC.Collect(t.Context(), authorization.Principal{Root: true, TenantID: "root"}, "", types.GCOptions{DryRun: true, Budget: 15 * time.Second})
+	report, err := service.GC.Collect(t.Context(), authorization.Principal{
+		Root:     true,
+		TenantID: "root",
+	}, "", types.GCOptions{
+		DryRun: true,
+		Budget: 15 * time.Second,
+	})
 	if err != nil || !report.Blocked || backend.connectionsInUse.Load() != 0 || !slices.ContainsFunc(report.Deferred, func(item types.GCItem) bool {
 		return item.Kind == "source_lease" && item.ID == clone.ID
 	}) {

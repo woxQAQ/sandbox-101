@@ -70,7 +70,7 @@ func TestHavenGCReclaimsInternalSleepSnapshot(t *testing.T) {
 		t.Fatal(report, err)
 	}
 	var storage int
-	if err = service.State.Database().QueryRow("SELECT COALESCE(SUM(storage_mib),0) FROM quota_resources WHERE deleted_at IS NULL").Scan(&storage); err != nil || storage != 0 {
+	if err = service.State.Database().QueryRow("SELECT COALESCE(SUM(storage_mib),0) FROM quota_resources").Scan(&storage); err != nil || storage != 0 {
 		t.Fatal(storage, err)
 	}
 }
@@ -80,17 +80,31 @@ func TestHavenGCRunningForkSnapshot(t *testing.T) {
 	faults := &testfixture.SnapshotFaults{}
 	service, _, _, _ := testapp.SandboxFixtureWithBackend(t, faults.Check, testfixture.RestorableBackend)
 	ctx := t.Context()
-	tenant := authorization.Principal{TenantID: "tenant"}
-	claims := testfixture.SandboxClaims{App: service}
-	source := claims.Claim(t, "source", nil, egress.Policy{Mode: "none"})
-	other := claims.Claim(t, "other", nil, egress.Policy{Mode: "none"})
-	sleep, err := service.CommandAdmission.Execute(ctx, tenant, "pause", operation.Intent{Action: "pause", SandboxID: other.Result.SandboxID})
+	tenant := authorization.Principal{
+		TenantID: "tenant",
+	}
+	claims := testfixture.SandboxClaims{
+		App: service,
+	}
+	source := claims.Claim(t, "source", nil, egress.Policy{
+		Mode: "none",
+	})
+	other := claims.Claim(t, "other", nil, egress.Policy{
+		Mode: "none",
+	})
+	sleep, err := service.CommandAdmission.Execute(ctx, tenant, "pause", operation.Intent{
+		Action:    "pause",
+		SandboxID: other.Result.SandboxID,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	release := func(id string) {
 		t.Helper()
-		if _, err := service.CommandAdmission.Execute(ctx, tenant, "release:"+id, operation.Intent{Action: "release", SandboxID: id}); err != nil {
+		if _, err := service.CommandAdmission.Execute(ctx, tenant, "release:"+id, operation.Intent{
+			Action:    "release",
+			SandboxID: id,
+		}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -101,7 +115,11 @@ func TestHavenGCRunningForkSnapshot(t *testing.T) {
 		}
 		return nil
 	})
-	fork, err := service.Forks.AdmitFork(ctx, tenant, "fork", operation.Intent{Action: "fork", SandboxID: source.Result.SandboxID, Count: 2})
+	fork, err := service.Forks.AdmitFork(ctx, tenant, "fork", operation.Intent{
+		Action:    "fork",
+		SandboxID: source.Result.SandboxID,
+		Count:     2,
+	})
 	if !errors.Is(err, errs.ErrInterrupted) || fork.Result.SnapshotID == "" {
 		t.Fatal("expected fork awaiting capture", fork, err)
 	}
@@ -138,7 +156,11 @@ func TestHavenGCRunningForkSnapshot(t *testing.T) {
 		}
 		return nil
 	})
-	request := machine.CloneRequest{TenantID: tenant.TenantID, Key: "reader", SnapshotID: id}
+	request := machine.CloneRequest{
+		TenantID:   tenant.TenantID,
+		Key:        "reader",
+		SnapshotID: id,
+	}
 	reader, err := service.Provisioning.AdmitClone(ctx, request)
 	if !errors.Is(err, errs.ErrInterrupted) || reader.ID == "" {
 		t.Fatal("expected reader lease before dispatch", reader, err)
@@ -151,7 +173,11 @@ func TestHavenGCRunningForkSnapshot(t *testing.T) {
 	if step := testutil.AwaitColdWorker(t, service, reader.ID); step.Status != "succeeded" {
 		t.Fatal("clone reader did not finish", step.Status)
 	}
-	retirement, err := service.VMReclamation.AdmitRelease(ctx, machine.ReleaseRequest{TenantID: tenant.TenantID, Key: "release-reader", SandboxID: reader.Result.SandboxID})
+	retirement, err := service.VMReclamation.AdmitRelease(ctx, machine.ReleaseRequest{
+		TenantID:  tenant.TenantID,
+		Key:       "release-reader",
+		SandboxID: reader.Result.SandboxID,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -169,15 +195,25 @@ func TestHavenGCCompensatedForkSnapshot(t *testing.T) {
 	faults := &testfixture.SnapshotFaults{}
 	service, _, _, _ := testapp.SandboxFixtureWithBackend(t, faults.Check, testfixture.RestorableBackend)
 	ctx, db := t.Context(), service.State.Database()
-	tenant := authorization.Principal{TenantID: "tenant"}
-	source := (testfixture.SandboxClaims{App: service}).Claim(t, "source", nil, egress.Policy{Mode: "none"})
+	tenant := authorization.Principal{
+		TenantID: "tenant",
+	}
+	source := (testfixture.SandboxClaims{
+		App: service,
+	}).Claim(t, "source", nil, egress.Policy{
+		Mode: "none",
+	})
 	faults.Set(func(point string) error {
 		if point == "provision_resources_funded" {
 			return errs.ErrExhausted
 		}
 		return nil
 	})
-	fork, err := service.CommandAdmission.Execute(ctx, tenant, "fork", operation.Intent{Action: "fork", SandboxID: source.Result.SandboxID, Count: 2})
+	fork, err := service.CommandAdmission.Execute(ctx, tenant, "fork", operation.Intent{
+		Action:    "fork",
+		SandboxID: source.Result.SandboxID,
+		Count:     2,
+	})
 	if err == nil || fork.Status != "failed" {
 		t.Fatal("expected allocation refusal", fork, err)
 	}
@@ -188,7 +224,10 @@ func TestHavenGCCompensatedForkSnapshot(t *testing.T) {
 	faults.Set(nil)
 	id := fork.Result.SnapshotID
 	requireDeferredSnapshot(t, collectSnapshots(t, service, "raw"), id, "raw capture cleanup not retired")
-	if _, err := service.CommandAdmission.Execute(ctx, tenant, "release", operation.Intent{Action: "release", SandboxID: source.Result.SandboxID}); err != nil {
+	if _, err := service.CommandAdmission.Execute(ctx, tenant, "release", operation.Intent{
+		Action:    "release",
+		SandboxID: source.Result.SandboxID,
+	}); err != nil {
 		t.Fatal(err)
 	}
 	var progress []byte
@@ -205,8 +244,8 @@ func TestHavenGCCompensatedForkSnapshot(t *testing.T) {
 		t.Fatal("missing fork proof reached deletion admission", report)
 	}
 	var live, charged, deletions int
-	if err := db.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM snapshots WHERE id=? AND deleted_at IS NULL AND deleting=0),
-		(SELECT count(*) FROM quota_resources WHERE resource_key=? AND kind='snapshot' AND deleted_at IS NULL),
+	if err := db.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM snapshots WHERE id=? AND deleting=0),
+		(SELECT count(*) FROM quota_resources WHERE resource_key=? AND kind='snapshot'),
 		(SELECT count(*) FROM operation_steps WHERE step_key='snapshot_delete' AND candidate_resource_id=?)`, id, id, id).Scan(&live, &charged, &deletions); err != nil || live != 1 || charged != 1 || deletions != 0 {
 		t.Fatal("lost proof changed snapshot custody", live, charged, deletions, err)
 	}
@@ -220,7 +259,7 @@ func TestHavenGCCompensatedForkSnapshot(t *testing.T) {
 	if len(report.Collected) != 1 || report.Collected[0].ID != id {
 		t.Fatal("zero-branch fork snapshot survived compensation and raw cleanup", report)
 	}
-	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM quota_resources WHERE resource_key=? AND kind='snapshot' AND deleted_at IS NULL`, id).Scan(&charged); err != nil || charged != 0 {
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM quota_resources WHERE resource_key=? AND kind='snapshot'`, id).Scan(&charged); err != nil || charged != 0 {
 		t.Fatal("fork snapshot still charged", charged, err)
 	}
 	if original, err := service.OperationMonitor.GetForTenant(ctx, tenant.TenantID, fork.ID); err != nil || !reflect.DeepEqual(original, fork) {
@@ -230,7 +269,12 @@ func TestHavenGCCompensatedForkSnapshot(t *testing.T) {
 
 func collectSnapshots(t *testing.T, service *application.App, key string) types.GCReport {
 	t.Helper()
-	report, err := service.GC.Collect(t.Context(), authorization.Principal{Root: true, TenantID: "root"}, key, types.GCOptions{Budget: 15 * time.Second})
+	report, err := service.GC.Collect(t.Context(), authorization.Principal{
+		Root:     true,
+		TenantID: "root",
+	}, key, types.GCOptions{
+		Budget: 15 * time.Second,
+	})
 	if err != nil || report.Blocked {
 		t.Fatal("collect", key, report, err)
 	}
@@ -239,7 +283,9 @@ func collectSnapshots(t *testing.T, service *application.App, key string) types.
 
 func requireDeferredSnapshot(t *testing.T, report types.GCReport, id, reason string) {
 	t.Helper()
-	matches := func(item types.GCItem) bool { return item.Kind == "snapshot" && item.ID == id }
+	matches := func(item types.GCItem) bool {
+		return item.Kind == "snapshot" && item.ID == id
+	}
 	index := slices.IndexFunc(report.Deferred, matches)
 	if index < 0 || report.Deferred[index].Reason != reason || slices.ContainsFunc(report.Candidates, matches) || slices.ContainsFunc(report.Collected, matches) {
 		t.Fatalf("snapshot %s should be deferred for %q: %+v", id, reason, report)

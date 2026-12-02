@@ -9,9 +9,7 @@ import (
 )
 
 type Snapshot struct {
-	DeletedAt          sql.NullString
 	ID                 string
-	ActiveID           sql.NullString
 	SourceVmID         string
 	TenantID           string
 	CaptureOperationID string
@@ -25,10 +23,14 @@ type Snapshot struct {
 	HostBytes          int64
 }
 
+type SnapshotSourceLease struct {
+	SnapshotID  string
+	OperationID string
+	StepKey     string
+}
+
 type Vm struct {
-	DeletedAt             sql.NullString
 	ID                    string
-	ActiveID              sql.NullString
 	Slot                  int64
 	CurrentInstance       string
 	State                 string

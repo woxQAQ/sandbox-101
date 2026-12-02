@@ -45,11 +45,13 @@ func GoldenSupplyFixtureWithFault(t *testing.T, target int, fault func(string) e
 	}
 	opts.Initialize = false
 	if target > 0 {
-		opts.WarmTargets = []supply.WarmTarget{{
-			TenantID:   "tenant",
-			SnapshotID: build.Result.CheckpointID,
-			Target:     target,
-		}}
+		opts.WarmTargets = []supply.WarmTarget{
+			{
+				TenantID:   "tenant",
+				SnapshotID: build.Result.CheckpointID,
+				Target:     target,
+			},
+		}
 	}
 	reopened, err := application.Open(opts)
 	if err != nil {
@@ -67,7 +69,7 @@ func WarmSnapshot(t *testing.T, service *application.App) string {
 	t.Helper()
 	var id string
 	if err := service.State.Database().QueryRow(
-		"SELECT id FROM snapshots WHERE deleted_at IS NULL AND published=1 AND tenant_id='tenant' ORDER BY rowid DESC LIMIT 1",
+		"SELECT id FROM snapshots WHERE published=1 AND tenant_id='tenant' ORDER BY rowid DESC LIMIT 1",
 	).Scan(&id); err != nil {
 		t.Fatal(err)
 	}

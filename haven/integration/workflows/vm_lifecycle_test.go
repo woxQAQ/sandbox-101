@@ -53,8 +53,9 @@ func TestVMActivationSerializesCompetingEffects(t *testing.T) {
 				TenantID: "tenant",
 			}
 			command := operation.Intent{
-				Action: "claim",
-				Image:  testfixture.ColdImage, Shape: testfixture.ColdShape,
+				Action:     "claim",
+				Image:      testfixture.ColdImage,
+				Shape:      testfixture.ColdShape,
 				TTLSeconds: 60,
 			}
 			claim, err := service.Sandboxes.AdmitClaim(ctx, principal, "claim", command)
@@ -155,7 +156,8 @@ func TestHavenStepAdmissionAtomicity(t *testing.T) {
 			if _, err := service.Provisioning.AdmitCold(context.Background(), machine.FreshRequest{
 				TenantID: "tenant",
 				Key:      "atomic",
-				Image:    testfixture.ColdImage, Shape: testfixture.ColdShape,
+				Image:    testfixture.ColdImage,
+				Shape:    testfixture.ColdShape,
 			}); err == nil {
 				t.Fatal("failed admission reported success")
 			}
@@ -182,7 +184,7 @@ func TestHavenStepAdmissionAtomicity(t *testing.T) {
 			}
 			service.StoreWriteMu.Unlock()
 			var count int
-			if err := service.State.Database().QueryRow("SELECT COUNT(*) FROM vms v JOIN vm_generations g ON g.vm_id=v.id WHERE v.deleted_at IS NULL AND g.deleted_at IS NULL AND v.id=? AND g.instance=?", resource.VMID, resource.Instance).Scan(&count); err != nil {
+			if err := service.State.Database().QueryRow("SELECT COUNT(*) FROM vms v JOIN vm_generations g ON g.vm_id=v.id WHERE v.id=? AND g.instance=?", resource.VMID, resource.Instance).Scan(&count); err != nil {
 				return err
 			}
 			if count != 1 {
@@ -199,7 +201,8 @@ func TestHavenStepAdmissionAtomicity(t *testing.T) {
 		original, err := service.Provisioning.AdmitCold(context.Background(), machine.FreshRequest{
 			TenantID: "tenant",
 			Key:      "committed",
-			Image:    testfixture.ColdImage, Shape: testfixture.ColdShape,
+			Image:    testfixture.ColdImage,
+			Shape:    testfixture.ColdShape,
 		})
 		if err != nil || original.ID != operation.ID {
 			t.Fatal("same-key replay lost original admission", err)
@@ -208,7 +211,11 @@ func TestHavenStepAdmissionAtomicity(t *testing.T) {
 			TenantID: "tenant",
 			Key:      "committed",
 			Image:    testfixture.ColdImage,
-			Shape:    types.Shape{VCPUs: 2, MemoryMiB: 128, DiskMiB: 64},
+			Shape: types.Shape{
+				VCPUs:     2,
+				MemoryMiB: 128,
+				DiskMiB:   64,
+			},
 		}); err == nil {
 			t.Fatal("same key changed its request")
 		}
@@ -288,7 +295,7 @@ func TestHavenInstanceAtomicCompletion(t *testing.T) {
 		{"instance", "UPDATE", "vm_generations", "NEW.observation_hash IS NOT NULL"},
 		{"sandbox", "UPDATE", "sandboxes", "NEW.instance!=''"},
 		{"disk", "INSERT", "quota_resources", "NEW.kind='vm_disk'"},
-		{"pending-cost", "UPDATE OF deleted_at", "quota_resources", "OLD.kind='pending_storage'"},
+		{"pending-cost", "DELETE", "quota_resources", "OLD.kind='pending_storage'"},
 		{"witness", "UPDATE", "operation_steps", "NEW.status='succeeded'"},
 		{"parent", "UPDATE", "operations", "CAST(NEW.result AS TEXT) LIKE '%resource_ready%'"},
 	} {
@@ -309,7 +316,7 @@ func TestHavenInstanceAtomicCompletion(t *testing.T) {
 				}
 				coldResponsibility(t, service, operation, false)
 				var ready int
-				if err := service.State.Database().QueryRow("SELECT COUNT(*) FROM vm_generations WHERE deleted_at IS NULL AND observation_hash IS NOT NULL").Scan(&ready); err != nil || ready != 0 {
+				if err := service.State.Database().QueryRow("SELECT COUNT(*) FROM vm_generations WHERE observation_hash IS NOT NULL").Scan(&ready); err != nil || ready != 0 {
 					t.Fatal("instance became ready outside completion transaction", ready, err)
 				}
 				if backend.Count("launch") != 1 {
@@ -350,7 +357,8 @@ func TestHavenTerminalResultImmutable(t *testing.T) {
 	replayed, err := service.Provisioning.AdmitCold(context.Background(), machine.FreshRequest{
 		TenantID: "tenant",
 		Key:      "failed",
-		Image:    testfixture.ColdImage, Shape: testfixture.ColdShape,
+		Image:    testfixture.ColdImage,
+		Shape:    testfixture.ColdShape,
 	})
 	if err != nil || !bytes.Equal(operation.Encode(replayed), originalBytes) || backend.Count("launch") != 1 {
 		t.Fatal("failed key was re-executed or enriched", err)
@@ -409,7 +417,7 @@ func TestHavenTerminalResultImmutable(t *testing.T) {
 		t.Fatal("another generation/cleanup changed original failure", err)
 	}
 	var held int64
-	if err = service.State.Database().QueryRow("SELECT COALESCE(SUM(storage_mib),0) FROM quota_resources WHERE deleted_at IS NULL AND tenant_id='tenant'").Scan(&held); err != nil || held != 64 {
+	if err = service.State.Database().QueryRow("SELECT COALESCE(SUM(storage_mib),0) FROM quota_resources WHERE tenant_id='tenant'").Scan(&held); err != nil || held != 64 {
 		t.Fatal("cleanup refunded unrelated unknown allocation", held, err)
 	}
 	cached, err := service.VMReclamation.AdmitRelease(context.Background(), machine.ReleaseRequest{
@@ -458,7 +466,7 @@ func TestHavenStepReleaseRecovery(t *testing.T) {
 				testutil.AwaitColdWorker(t, service, release.ID)
 			}
 			var storage int64
-			if err = service.State.Database().QueryRow("SELECT SUM(storage_mib) FROM quota_resources WHERE deleted_at IS NULL AND tenant_id='tenant'").Scan(&storage); err != nil || storage != 64 {
+			if err = service.State.Database().QueryRow("SELECT SUM(storage_mib) FROM quota_resources WHERE tenant_id='tenant'").Scan(&storage); err != nil || storage != 64 {
 				t.Fatal("incomplete deletion refunded charge", storage, err)
 			}
 			service = testapp.ReopenCloneService(t, service, backend)
@@ -467,7 +475,7 @@ func TestHavenStepReleaseRecovery(t *testing.T) {
 				t.Fatal("release did not resume original cleanup", step.State)
 			}
 			var remaining int
-			if err = service.State.Database().QueryRow("SELECT COUNT(*) FROM quota_resources WHERE deleted_at IS NULL").Scan(&remaining); err != nil || remaining != 0 {
+			if err = service.State.Database().QueryRow("SELECT COUNT(*) FROM quota_resources").Scan(&remaining); err != nil || remaining != 0 {
 				t.Fatal("trusted cleanup did not retire responsibility", remaining, err)
 			}
 			if backend.Count("launch") != 1 {
@@ -515,7 +523,7 @@ func TestHavenStepReleasePreservesReplacedDisk(t *testing.T) {
 		t.Fatal("replacement file changed", err)
 	}
 	var storage int64
-	if err = service.State.Database().QueryRow("SELECT SUM(storage_mib) FROM quota_resources WHERE deleted_at IS NULL").Scan(&storage); err != nil || storage != 64 {
+	if err = service.State.Database().QueryRow("SELECT SUM(storage_mib) FROM quota_resources").Scan(&storage); err != nil || storage != 64 {
 		t.Fatal("uncertain replacement retired its charge", storage, err)
 	}
 }
@@ -523,7 +531,7 @@ func TestHavenStepReleasePreservesReplacedDisk(t *testing.T) {
 func coldResponsibility(t *testing.T, service *application.App, acceptedOperation operation.State, witness bool) {
 	t.Helper()
 	var slots, storage, pending, disks int64
-	if err := service.State.Database().QueryRow("SELECT COALESCE(SUM(sandbox_slots),0),COALESCE(SUM(storage_mib),0),COALESCE(SUM(kind='pending_storage'),0),COALESCE(SUM(kind='vm_disk'),0) FROM quota_resources WHERE deleted_at IS NULL AND source_operation_id=?", acceptedOperation.ID).Scan(&slots, &storage, &pending, &disks); err != nil {
+	if err := service.State.Database().QueryRow("SELECT COALESCE(SUM(sandbox_slots),0),COALESCE(SUM(storage_mib),0),COALESCE(SUM(kind='pending_storage'),0),COALESCE(SUM(kind='vm_disk'),0) FROM quota_resources WHERE source_operation_id=?", acceptedOperation.ID).Scan(&slots, &storage, &pending, &disks); err != nil {
 		t.Fatal(err)
 	}
 	if slots != 1 || storage != 64 || witness && (pending != 0 || disks != 1) || !witness && (pending != 1 || disks != 0) {
@@ -537,7 +545,7 @@ func coldResponsibility(t *testing.T, service *application.App, acceptedOperatio
 		t.Fatalf("witness and step completion disagree: %+v", step.State)
 	}
 	var phase, instance string
-	if err := service.State.Database().QueryRow("SELECT state,current_instance FROM vms WHERE deleted_at IS NULL AND id=?", acceptedOperation.Result.VMID).Scan(&phase, &instance); err != nil {
+	if err := service.State.Database().QueryRow("SELECT state,current_instance FROM vms WHERE id=?", acceptedOperation.Result.VMID).Scan(&phase, &instance); err != nil {
 		t.Fatal(err)
 	}
 	if witness && (phase != "running" || instance != step.State.Witness) || !witness && phase == "running" {
@@ -560,7 +568,7 @@ func coldResponsibility(t *testing.T, service *application.App, acceptedOperatio
 	var stepImage, generationImage, owners int
 	if err := service.State.Database().QueryRow(`SELECT
 		(SELECT COUNT(*) FROM operation_steps WHERE operation_id=? AND step_key='resource' AND candidate_resource_id=? AND image_digest<>''),
-		(SELECT COUNT(*) FROM vms v JOIN operation_steps s ON s.operation_id=v.generation_operation_id AND s.step_key='resource' WHERE v.deleted_at IS NULL AND v.id=? AND s.image_digest<>''),
+		(SELECT COUNT(*) FROM vms v JOIN operation_steps s ON s.operation_id=v.generation_operation_id AND s.step_key='resource' WHERE v.id=? AND s.image_digest<>''),
 		(SELECT COUNT(*) FROM sandboxes WHERE vm_id=? AND state<>'terminated')`,
 		acceptedOperation.ID, acceptedOperation.Result.VMID,
 		acceptedOperation.Result.VMID,

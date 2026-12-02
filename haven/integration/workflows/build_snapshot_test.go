@@ -81,10 +81,15 @@ func TestHavenRestartRetiresUnclaimedWarmMember(t *testing.T) {
 	for _, scenario := range []struct {
 		name        string
 		refuseFirst bool
-	}{{"normal", false}, {"cleanup admission rolled back", true}} {
+	}{
+		{"normal", false},
+		{"cleanup admission rolled back", true},
+	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			service, _, _ := testapp.GoldenSupplyFixture(t, 1)
-			principal := authorization.Principal{TenantID: "tenant"}
+			principal := authorization.Principal{
+				TenantID: "tenant",
+			}
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 			defer cancel()
 			first, err := service.CommandAdmission.Execute(ctx, principal, "refill", operation.Intent{
@@ -133,7 +138,10 @@ func TestHavenRestartRetiresUnclaimedWarmMember(t *testing.T) {
 
 func TestHavenRestartWithRemovedTargetFinishesPendingRefill(t *testing.T) {
 	testutil.ParallelLifecycle(t)
-	for _, boundary := range []string{"admission_committed", "warm_publication_before_commit"} {
+	for _, boundary := range []string{
+		"admission_committed",
+		"warm_publication_before_commit",
+	} {
 		t.Run(boundary, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 			defer cancel()
@@ -144,10 +152,15 @@ func TestHavenRestartWithRemovedTargetFinishesPendingRefill(t *testing.T) {
 				}
 				return nil
 			})
-			principal := authorization.Principal{TenantID: "tenant"}
+			principal := authorization.Principal{
+				TenantID: "tenant",
+			}
 			snapshot := testapp.WarmSnapshot(t, service)
 			interrupt.Store(true)
-			refill, err := service.CommandAdmission.Execute(ctx, principal, "refill", operation.Intent{Action: "refill", SnapshotID: snapshot})
+			refill, err := service.CommandAdmission.Execute(ctx, principal, "refill", operation.Intent{
+				Action:     "refill",
+				SnapshotID: snapshot,
+			})
 			if !errors.Is(err, errs.ErrInterrupted) || refill.ID == "" {
 				t.Fatal("refill did not interrupt", refill, err)
 			}
@@ -167,7 +180,10 @@ func TestHavenRestartWithRemovedTargetFinishesPendingRefill(t *testing.T) {
 			if boundary == "warm_publication_before_commit" && ready.Instance != before.Instance {
 				t.Fatal("restart replaced the committed clone witness", before.Instance, ready.Instance)
 			}
-			claim, err := service.CommandAdmission.Execute(ctx, principal, "claim", operation.Intent{Action: "claim", SnapshotID: snapshot})
+			claim, err := service.CommandAdmission.Execute(ctx, principal, "claim", operation.Intent{
+				Action:     "claim",
+				SnapshotID: snapshot,
+			})
 			if err != nil || claim.Result.VMID == ready.VMID {
 				t.Fatal("claim selected the removed pool or failed to clone", claim, err)
 			}
@@ -194,8 +210,13 @@ func TestHavenRestartRetriesOnlyOriginalWarmIDs(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 	service, _, _ := testapp.GoldenSupplyFixture(t, 2)
-	principal := authorization.Principal{TenantID: "tenant"}
-	refill := operation.Intent{Action: "refill", SnapshotID: testapp.WarmSnapshot(t, service)}
+	principal := authorization.Principal{
+		TenantID: "tenant",
+	}
+	refill := operation.Intent{
+		Action:     "refill",
+		SnapshotID: testapp.WarmSnapshot(t, service),
+	}
 	original, err := service.CommandAdmission.Execute(ctx, principal, "original", refill)
 	if err != nil {
 		t.Fatal(err)
@@ -330,7 +351,7 @@ func TestHavenBuildWarmupCrashDoesNotReplay(t *testing.T) {
 		t.Fatal(fmt.Sprint(failed), err, executions.Load())
 	}
 	var slots int
-	if err = service.State.Database().QueryRow("SELECT SUM(sandbox_slots) FROM quota_resources WHERE deleted_at IS NULL").Scan(&slots); err != nil || slots != 1 {
+	if err = service.State.Database().QueryRow("SELECT SUM(sandbox_slots) FROM quota_resources").Scan(&slots); err != nil || slots != 1 {
 		t.Fatal("unknown warmup discarded build responsibility", slots, err)
 	}
 }
@@ -395,7 +416,9 @@ func TestHavenBuildPublishesSnapshotWithoutReplacingFailures(t *testing.T) {
 				Action: "claim",
 				Image:  testfixture.ColdImage,
 				Shape:  testfixture.ColdShape,
-				Policy: egress.Policy{Mode: "none"},
+				Policy: egress.Policy{
+					Mode: "none",
+				},
 			}
 			claim("during-build", "cold", cold)
 			close(resume)
@@ -410,7 +433,9 @@ func TestHavenBuildPublishesSnapshotWithoutReplacingFailures(t *testing.T) {
 			claim("after-build", scenario.provisionSource, operation.Intent{
 				Action:     "claim",
 				SnapshotID: finished.Result.CheckpointID,
-				Policy:     egress.Policy{Mode: "none"},
+				Policy: egress.Policy{
+					Mode: "none",
+				},
 			})
 		})
 	}
@@ -439,7 +464,7 @@ func TestHavenBuildAndSnapshotClaim(t *testing.T) {
 		t.Fatal("build did not publish its snapshot", acceptedRecord.Result, published, err)
 	}
 	var vms, slots, storage int
-	if err = service.State.Database().QueryRow("SELECT (SELECT COUNT(*) FROM vms WHERE deleted_at IS NULL),(SELECT SUM(sandbox_slots) FROM quota_resources WHERE deleted_at IS NULL),(SELECT SUM(storage_mib) FROM quota_resources WHERE deleted_at IS NULL)").Scan(&vms, &slots, &storage); err != nil || vms != 0 || slots != 0 || storage != 192 {
+	if err = service.State.Database().QueryRow("SELECT (SELECT COUNT(*) FROM vms),(SELECT SUM(sandbox_slots) FROM quota_resources),(SELECT SUM(storage_mib) FROM quota_resources)").Scan(&vms, &slots, &storage); err != nil || vms != 0 || slots != 0 || storage != 192 {
 		t.Fatal(vms, slots, storage, err)
 	}
 	claim, err := service.CommandAdmission.Execute(ctx, principal, "golden-claim", operation.Intent{
@@ -464,7 +489,9 @@ func waitRestartCleanup(t *testing.T, ctx context.Context, service *application.
 	if err := service.State.Database().QueryRowContext(ctx, "SELECT id FROM operations WHERE scope_kind='node' AND idem_key=?", "warm-restart:"+refillID).Scan(&cleanupID); err != nil {
 		t.Fatal("restart did not admit cleanup", err)
 	}
-	if _, err := service.OperationMonitor.WaitManagement(ctx, authorization.Principal{Root: true}, cleanupID); err != nil {
+	if _, err := service.OperationMonitor.WaitManagement(ctx, authorization.Principal{
+		Root: true,
+	}, cleanupID); err != nil {
 		t.Fatal(err)
 	}
 	step, err := supply.LoadSupplyCleanup(ctx, service.State.Database(), cleanupID)

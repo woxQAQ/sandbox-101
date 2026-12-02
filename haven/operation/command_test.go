@@ -27,8 +27,8 @@ func TestIntentFreezesThePublicCommandFields(t *testing.T) {
 func frozenFields(value any) map[string]reflect.Type {
 	structType := reflect.TypeOf(value)
 	fields := make(map[string]reflect.Type, structType.NumField())
-	for index := 0; index < structType.NumField(); index++ {
-		field := structType.Field(index)
+	for field := range structType.Fields() {
+		field := field
 		name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
 		if name == "" || name == "-" {
 			continue

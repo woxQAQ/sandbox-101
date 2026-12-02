@@ -14,7 +14,7 @@ const countActiveSnapshotReferences = `-- name: CountActiveSnapshotReferences :o
 SELECT COUNT(*) FROM (
   SELECT 1 FROM sandboxes WHERE sandboxes.state='paused' AND sandboxes.snapshot_id=?1
   UNION ALL
-  SELECT 1 FROM snapshot_source_leases WHERE snapshot_source_leases.deleted_at IS NULL AND snapshot_source_leases.snapshot_id=?1
+  SELECT 1 FROM snapshot_source_leases WHERE snapshot_source_leases.snapshot_id=?1
   UNION ALL
   SELECT 1 FROM operation_steps WHERE action='snapshot_delete' AND cleanup_resource_kind='snapshot' AND cleanup_resource_id=?1 AND cleanup_status IN ('armed','blocked','pending','transferred')
 )

@@ -31,9 +31,8 @@ type CaptureCleanup struct {
 }
 
 type CaptureCleanupDependencies struct {
+	VMExecution
 	AdmissionGate execution.AdmissionGate
-	VMGuards      VMGuards
-	Workers       *execution.Workers
 	Inspector     InstanceInspector
 	Ownership     SandboxOwnershipReader
 }

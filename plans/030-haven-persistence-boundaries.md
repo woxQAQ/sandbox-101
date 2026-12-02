@@ -209,6 +209,44 @@ GC 从这些表枚举根，不再接受任意 `resource_kind/resource_id` 字符
 
 按业务键硬删只表达当前占用的行。`DELETE` 匹配原所有者、实例或摘要，必要写入验证影响一行。保留 operation、冻结终态、`sandboxes.terminated` 和仍被读取的历史证据。FK 保护需要存在的业务身份，跨资源硬删后仍需核验的关系关联稳定的历史身份。保留真实字段 CHECK 和业务唯一性约束，清理使用显式事务交接。同步调整 SQL 检查中对物理删除的限制。 [历史回执读取](../haven/store/deletion.go#L69) · [SQL 检查](../scripts/check-sql.py#L25)
 
+## 阶段 6：当前态硬删收尾
+
+阶段 1–5 交付后退休写入仍是 `UPDATE ... SET deleted_at`，只有 images 导入占用行真正 `DELETE`。本阶段落实上段「按业务键硬删只表达当前占用的行」：删除 7 张表的 `deleted_at` 与 5 个 `active_*` 生成列，退休改为匹配原归属条件的 `DELETE` + `RequireOne`。决策来源是 schema 评审中用户明确的「可以硬删除，不保留软删除」。
+
+### 逐表处置
+
+| 表 | 处置 | 退休写入改为 |
+|---|---|---|
+| `vms` | 硬删；`id` 系统生成不复用，直接 `UNIQUE`；删 `active_id` 与 `current_vm_ids` | `DeleteStopped` → `DELETE ... WHERE id=? AND operation_id=? AND current_instance=? AND state='stopped'` |
+| `vm_generations` | 硬删；删 `active_vm_id` 及其对 `vms(active_id)` 的 FK；`instance` 直接 `UNIQUE`，`memory_path` 保留 `WHERE memory_path<>''` 部分唯一 | `DeleteVersion` → `DELETE` 带原 `(vm_id,operation_id,step_key,instance)` |
+| `snapshots` | 硬删；`id` 直接 `UNIQUE`；删 `active_id` | `DeleteSnapshot` → `DELETE` 带全部冻结身份条件 |
+| `snapshot_source_leases` | 硬删；删 `active_snapshot_id` 及其对 `snapshots(active_id)` 的 FK | `DeleteSourceLease` → `DELETE` 带原 `(snapshot_id,operation_id,step_key)` |
+| `quota_resources` | 硬删；无退休行后 `UNIQUE(tenant_id,kind,resource_key)` 直接约束；删 `active_resource_key` | `DeleteCost`/`DeleteCostAtKey`/`DeleteMatchingCost` → `DELETE` 带原金额与来源 |
+| `image_caches` | 硬删；`(builder,diff_id)` 直接 `UNIQUE` | `DeleteCache` → `DELETE` 带原 `(builder,diff_id,source_operation_id)` |
+| `deletion_claims` | **不删行**：回执是被读取的历史证据（`ReadDeletionHistory` 明确独立于当前认领读取），没有「删除」可硬。`deleted_at` 的实质是认领失效标志，改列 `claimed INTEGER NOT NULL DEFAULT 1`（1=该路径的当前独占认领，0=已核验结算的历史回执）；`current_deletion_paths` 改 `WHERE claimed=1`；`RetireDeletionReceipt`/`DeleteMatchingReceipt` 改 `SET claimed=0` 匹配原 `receipt_hash`；`LiveDeletionHash` 改 `WHERE claimed=1` |
+| `sandboxes` | 已是 `terminated` 状态机，无 `deleted_at`，不动 | — |
+
+### 退休后读取者改道
+
+三处生产路径刻意读退休行，硬删前必须改道：
+
+1. **`CountCaptureOwner`**（capture_proofs、snapshot_retirement、snapshot_delete_workflow、restore）：退休快照行的原 capture 归属证明。capture step 的冻结输入已含 `request.tenant_id` 与 `snapshot` 记录（`CaptureInput`），改为读取原 capture operation 的冻结输入核对 `(snapshot id, tenant)`，并要求该 operation 为成功终态。
+2. **`SnapshotPublicationByID`**（checkpoint 投影的 fork-by-id 回退，`sandbox/lifecycle_checkpoint.go`）：快照行硬删后 `GetSnapshot` 返回 `sql.ErrNoRows`，与今天退休行 `published=0` 殊途同归（调用方同样映射为 `sql.ErrNoRows`）；确认错误映射即可，无行为变化。
+3. **`SumImportCacheBytes`**（`verifyImportCharges` 的 landed 求和，不过滤 `deleted_at`）：删除该查询。复用其他 import 缓存的层带 witness 但从未从本 import 预留扣减，按冻结 layers 求和会高估；改为 `imageImportState.FundedBytes` 在本 import 插入 `image_caches` 行的同一事务单调累加，`transitionImport` 守卫不许回退。
+
+`loadImageCacheInTx` 本来就要求活行（`countCacheHostCharge==1`），硬删后语义不变，只去掉过滤条件。
+
+### FK 与索引
+
+沿用已确认的 FK 政策：FK 只指 append-only/immutable 表（`operations`、`operation_steps`、`images`），current-state 表无入向 FK。删 `vms.active_id`、`vm_generations.active_vm_id`、`snapshots.active_id`、`snapshot_source_leases.active_snapshot_id`、`quota_resources.active_resource_key` 五个生成列与附属双索引；条件唯一改为普通唯一（无退休行后全部行都是当前行）。baseline 仍是 v0，不做旧库迁移；旧布局库由启动 probe 明确拒绝，走人工恢复。
+
+### 测试、检查与文档
+
+- 原子性触发器 `UPDATE OF deleted_at`（`vm_responsibility_test`、`vm_lifecycle_test` 的 quota_resources/vm_generations/vms/deletion_claims）改拦 `DELETE`；deletion_claims 改拦 `UPDATE OF claimed`。
+- `quota/cost_test.go` 的 `deleted_at IS NOT NULL` 断言改为行不存在断言；其余测试中 `deleted_at IS NULL` 的存活过滤随列删除移除。
+- `scripts/check-sql.py` 的 `DELETE FROM` 边界描述同步：当前态行按业务键硬删是常规退休路径，不再是例外。
+- `haven/store/README.md`（软删段、`DELETE FROM` 边界段）与 `haven/quota/README.md`（责任退出条件表的 `deleted_at` 行）同步改写；实施证据记入 `evidence/030-stage-6-hard-delete.md`。
+
 ## 分阶段交付与验收
 
 | 阶段 | 结果 | 最窄验证 |
@@ -218,6 +256,7 @@ GC 从这些表枚举根，不再接受任意 `resource_kind/resource_id` 字符
 | 3. 供给直接使用来源 ID | 16 表。去掉模板、模板版本、checkpoint binding 与池位表。3a（checkpoint binding，19 表）、3b（模板，17 表）与 3c（池位，16 表）已交付。 | 冷启动和快照创建使用明确来源。覆盖暂停时发布与取消发布后仍可唤醒、多 fork 共享源、切换快照后仍兑现旧 claim、并发领池和重启后的已领取与未领取分类。 |
 | 4. 清理归属与依赖切换 | 13 表。删除 `resource_refs`、`quota_refs`、`cleanup_intents`，完成依赖旧表的硬删改造。4a（`cleanup_intents`，15 表）、4b（`resource_refs`，14 表）与 4c（`quota_refs`，13 表）已交付。 | 核对 GC 根和额度持有人身份。覆盖终态后的清理重启、snapshot 目录硬删仍保留 backing 和额度、末次 backing 释放、原 inode 核验、失败半成品、清理移交拒写和未知结果。 |
 | 5. 宿主预算复算 | 12 表。预算可从资源和工作流核对后，删除宿主预留表。已交付：12 表、`user_version` 9，删除 `host_capacity_reservations` 与 `quota.Reserve` 系列。 | 验证两项并发预留不能用同一份容量、跨 daemon 重启的存活 VM、导入或复制落盘后重启、部分效果和批量 fork 峰值。已覆盖并发接纳、重启存活 VM、导入落盘、fork 峰值与中断恢复；原生/真实 VM 门禁未运行。 |
+| 6. 当前态硬删收尾 | 12 表不变。7 张表去 `deleted_at` 与 5 个 `active_*` 生成列，退休改 `DELETE` 带原归属 CAS；deletion_claims 改 append-only 回执 + `claimed` 认领标志；三处退休读取者改道。已交付，见 [证据 6](evidence/030-stage-6-hard-delete.md)。 | 核验 capture 归属改道、退休 CAS 精确一行、崩溃注入点重启续跑不补造历史行、备份不再含退休行、原子性触发器拦 `DELETE`。普通套件、integration 与定向 race 通过；两条 image 失败为既有原生缺项，base 复现相同。 |
 
 各阶段在默认 dev shell 下生成并校验 SQL，再选覆盖行为的测试。原生镜像、跨 UID 与真实 VM 验收按现行 runner 输入和权限报告。 [验证入口](../README.md#build-and-local-verification) · [Runner 边界](../scripts/README.md)
 

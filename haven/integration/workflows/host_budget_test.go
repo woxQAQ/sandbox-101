@@ -46,7 +46,7 @@ func hostUsage(t *testing.T, service *application.App) quota.HostBound {
 func liveVMs(t *testing.T, service *application.App) int {
 	t.Helper()
 	var count int
-	if err := service.State.Database().QueryRow("SELECT COUNT(*) FROM vms WHERE deleted_at IS NULL").Scan(&count); err != nil {
+	if err := service.State.Database().QueryRow("SELECT COUNT(*) FROM vms").Scan(&count); err != nil {
 		t.Fatal(err)
 	}
 	return count
@@ -126,7 +126,9 @@ func TestHavenHostBudgetCountsVMSurvivingRestart(t *testing.T) {
 	principal := authorization.Principal{
 		TenantID: "tenant",
 	}
-	claim := (testfixture.SandboxClaims{App: service}).Claim(t, "survivor", nil, testfixtureNoEgress(t))
+	claim := (testfixture.SandboxClaims{
+		App: service,
+	}).Claim(t, "survivor", nil, testfixtureNoEgress(t))
 	before := hostUsage(t, service)
 	if before != runtime {
 		t.Fatal("admitted VM did not own the runtime budget", before)
@@ -155,7 +157,7 @@ func TestHavenImportLandedBytesSurviveRestart(t *testing.T) {
 		t.Helper()
 		if err := service.State.Database().QueryRow(`SELECT
 			(SELECT COALESCE(SUM(host_bytes),0) FROM images WHERE manifest IS NULL),
-			(SELECT COALESCE(SUM(host_bytes),0) FROM image_caches WHERE deleted_at IS NULL)`).Scan(&bound, &landed); err != nil {
+			(SELECT COALESCE(SUM(host_bytes),0) FROM image_caches)`).Scan(&bound, &landed); err != nil {
 			t.Fatal(err)
 		}
 		return bound, landed
@@ -181,10 +183,16 @@ func TestRunningForkChargesCaptureOnceAtAdmission(t *testing.T) {
 	testutil.ParallelLifecycle(t)
 	const branches = 2
 	faults := &testfixture.SnapshotFaults{}
-	app, _, backend := testapp.SandboxCapacityFixture(t, application.Options{Fault: faults.Check}, testfixture.RestorableBackend)
+	app, _, backend := testapp.SandboxCapacityFixture(t, application.Options{
+		Fault: faults.Check,
+	}, testfixture.RestorableBackend)
 	ctx := t.Context()
-	principal := authorization.Principal{TenantID: "tenant"}
-	source := (testfixture.SandboxClaims{App: app}).Claim(t, "source", nil, testfixtureNoEgress(t))
+	principal := authorization.Principal{
+		TenantID: "tenant",
+	}
+	source := (testfixture.SandboxClaims{
+		App: app,
+	}).Claim(t, "source", nil, testfixtureNoEgress(t))
 	before := hostUsage(t, app)
 	faults.Set(func(point string) error {
 		if point == "capture_admitted" {
@@ -193,7 +201,9 @@ func TestRunningForkChargesCaptureOnceAtAdmission(t *testing.T) {
 		return nil
 	})
 	batch, err := app.Forks.AdmitFork(ctx, principal, "batch", operation.Intent{
-		Action: "fork", SandboxID: source.Result.SandboxID, Count: branches,
+		Action:    "fork",
+		SandboxID: source.Result.SandboxID,
+		Count:     branches,
 	})
 	if !errors.Is(err, errs.ErrInterrupted) || batch.ID == "" || batch.Result.SnapshotID == "" {
 		t.Fatalf("expected a committed fork and capture before dispatch: %+v, %v", batch, err)
@@ -213,7 +223,8 @@ func TestRunningForkChargesCaptureOnceAtAdmission(t *testing.T) {
 		t.Fatalf("host budget at capture admission = %+v, want %+v", got, want)
 	}
 	if rebound, err := app.Sandboxes.AdmitConfigure(ctx, principal, "during-capture", operation.Intent{
-		Action: "configure", SandboxID: source.Result.SandboxID,
+		Action:    "configure",
+		SandboxID: source.Result.SandboxID,
 	}); !errors.Is(err, errs.ErrConflict) || rebound.ID != "" {
 		t.Fatalf("configuration displaced the active capture: %+v, %v", rebound, err)
 	}
@@ -238,7 +249,9 @@ func TestHavenForkBatchPeakSurvivesPartialAllocation(t *testing.T) {
 	principal := authorization.Principal{
 		TenantID: "tenant",
 	}
-	claim := (testfixture.SandboxClaims{App: service}).Claim(t, "fork-source", nil, testfixtureNoEgress(t))
+	claim := (testfixture.SandboxClaims{
+		App: service,
+	}).Claim(t, "fork-source", nil, testfixtureNoEgress(t))
 	checkpoint, err := service.CommandAdmission.Execute(ctx, principal, "checkpoint", operation.Intent{
 		Action:    "checkpoint",
 		SandboxID: claim.Result.SandboxID,
@@ -254,7 +267,9 @@ func TestHavenForkBatchPeakSurvivesPartialAllocation(t *testing.T) {
 		Slots:      1 + branches,
 		StorageMiB: (2+branches)*shape.DiskMiB + shape.MemoryMiB,
 	}
-	if _, err = service.Tenants.PutTenant(ctx, authorization.Principal{Root: true}, types.Tenant{
+	if _, err = service.Tenants.PutTenant(ctx, authorization.Principal{
+		Root: true,
+	}, types.Tenant{
 		ID:            principal.TenantID,
 		Token:         "fork-test-token",
 		MaxSandboxes:  wantTenant.Slots,
@@ -329,7 +344,11 @@ func TestHavenForkBatchPeakSurvivesPartialAllocation(t *testing.T) {
 		t.Fatal("rolled-back allocation changed parent intent", group.State, err)
 	}
 	assertNoForkBranches(t, service, accepted.ID)
-	for _, other := range []error{errs.ErrUnknown, errs.ErrManualRecovery, writeErr} {
+	for _, other := range []error{
+		errs.ErrUnknown,
+		errs.ErrManualRecovery,
+		writeErr,
+	} {
 		setFundingError(fmt.Errorf("branch admission: %w", errors.Join(errs.ErrExhausted, other)))
 		if handled, err := service.Forks.Resume(accepted.ID); !handled || !errors.Is(err, other) || !errors.Is(err, errs.ErrExhausted) {
 			t.Fatalf("resume with mixed refusal: handled=%v, err=%v, want both exhausted and %v", handled, err, other)
@@ -352,11 +371,17 @@ func TestHavenForkBatchPeakSurvivesPartialAllocation(t *testing.T) {
 func TestHavenForkRetiresForecastAfterAllocationFailure(t *testing.T) {
 	testutil.ParallelLifecycle(t)
 	faults := &testfixture.SnapshotFaults{}
-	service, _, backend := testapp.SandboxCapacityFixture(t, application.Options{Fault: faults.Check}, testfixture.RestorableBackend)
+	service, _, backend := testapp.SandboxCapacityFixture(t, application.Options{
+		Fault: faults.Check,
+	}, testfixture.RestorableBackend)
 	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
 	defer cancel()
-	principal := authorization.Principal{TenantID: "tenant"}
-	source := (testfixture.SandboxClaims{App: service}).Claim(t, "source", nil, testfixtureNoEgress(t))
+	principal := authorization.Principal{
+		TenantID: "tenant",
+	}
+	source := (testfixture.SandboxClaims{
+		App: service,
+	}).Claim(t, "source", nil, testfixtureNoEgress(t))
 	checkpoint, err := service.CommandAdmission.Execute(ctx, principal, "checkpoint", operation.Intent{
 		Action:    "checkpoint",
 		SandboxID: source.Result.SandboxID,
@@ -382,7 +407,11 @@ func TestHavenForkRetiresForecastAfterAllocationFailure(t *testing.T) {
 		}
 		return nil
 	})
-	batch := operation.Intent{Action: "fork", CheckpointID: checkpoint.Result.CheckpointID, Count: branches}
+	batch := operation.Intent{
+		Action:       "fork",
+		CheckpointID: checkpoint.Result.CheckpointID,
+		Count:        branches,
+	}
 	accepted, err := service.Forks.AdmitFork(ctx, principal, "failed-batch", batch)
 	if err != nil {
 		t.Fatal(err)
@@ -446,9 +475,13 @@ func TestHavenForkRetiresForecastAfterAllocationFailure(t *testing.T) {
 // The network allocator can report exhaustion through Is without returning the sentinel.
 type networkCapacityError struct{}
 
-func (networkCapacityError) Error() string { return "network capacity reached" }
+func (networkCapacityError) Error() string {
+	return "network capacity reached"
+}
 
-func (networkCapacityError) Is(target error) bool { return target == errs.ErrExhausted }
+func (networkCapacityError) Is(target error) bool {
+	return target == errs.ErrExhausted
+}
 
 func forkHostForecast(branches int64) quota.HostBound {
 	shape, runtime := testfixture.ColdShape, hostRuntime()
@@ -475,5 +508,7 @@ func assertNoForkBranches(t *testing.T, service *application.App, parentID strin
 // capacity assertions above.
 func testfixtureNoEgress(t *testing.T) egress.Policy {
 	t.Helper()
-	return egress.Policy{Mode: "none"}
+	return egress.Policy{
+		Mode: "none",
+	}
 }

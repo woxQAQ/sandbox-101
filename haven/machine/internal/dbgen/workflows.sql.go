@@ -188,7 +188,7 @@ func (q *Queries) CountUnfinishedCleanupResource(ctx context.Context, arg CountU
 }
 
 const findRestoreStepByBacking = `-- name: FindRestoreStepByBacking :many
-SELECT operation_id FROM vm_generations WHERE deleted_at IS NULL AND memory_path<>''
+SELECT operation_id FROM vm_generations WHERE memory_path<>''
 AND source_snapshot_id=?1 AND (vm_id=?2 OR operation_id=?2)
 `
 
@@ -577,7 +577,7 @@ func (q *Queries) RetainCleanup(ctx context.Context, arg RetainCleanupParams) (i
 }
 
 const retireDeletionReceipt = `-- name: RetireDeletionReceipt :execrows
-UPDATE deletion_claims SET deleted_at=CURRENT_TIMESTAMP WHERE deleted_at IS NULL AND path=? AND operation_id=? AND step_key=?
+UPDATE deletion_claims SET claimed=0 WHERE claimed=1 AND path=? AND operation_id=? AND step_key=?
 `
 
 type RetireDeletionReceiptParams struct {

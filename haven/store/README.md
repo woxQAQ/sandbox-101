@@ -31,7 +31,7 @@
 
 领域 SQL 由 `haven/sqlc.yaml` 生成到所属包的 `internal/dbgen/`。相同业务键和归属条件下，多个调用方可以从同一份查询结果读取所需字段。按 tenant 查询、按 witness 比对、核验影响行数等契约分别保留。生成结构留在领域内，事务内操作绑定原 `*sql.Tx`。
 
-数据库无节点签名密钥：sandbox token 与 preview 凭据按对象分别取自节点私有凭据目录和进程内临时密钥。离线备份清单的 `format` 为 4，记录 `haven.db` 与全部可重新交付的凭据文件的校验和；备份前按数据库中的身份与摘要核验每个凭据文件，恢复时复核同一对记录。VM、checkpoint、配额、镜像缓存和其他可退休记录以 `deleted_at` 保存 UTC 删除时间。接纳、恢复、GC 和计费只读取 `deleted_at IS NULL` 的行。退休更新同时匹配活动行与原归属条件，成功后历史行保留原业务键和内容。可重用的键只约束活动记录。备份包含这些历史行。
+数据库无节点签名密钥：sandbox token 与 preview 凭据按对象分别取自节点私有凭据目录和进程内临时密钥。离线备份清单的 `format` 为 4，记录 `haven.db` 与全部可重新交付的凭据文件的校验和；备份前按数据库中的身份与摘要核验每个凭据文件，恢复时复核同一对记录。VM、checkpoint、配额、镜像缓存和其他可退休记录退休即物理删除：`DELETE` 同时匹配原业务键与原归属条件，`RequireOne` 验证影响一行。退休后仍需核验的历史证明由 operation 终态、冻结 step 输入与 `deletion_claims` 回执承担，不保留退休资源行。
 
 持久化分两类形状。**当前态目录行**（sandboxes、vms、snapshots、quota 等）保留为列：这些列是真实的筛选条件或 CAS 守卫，每次转移由带全部见证字段的守卫写入 + `RequireOne` 保护。**工作流状态与聚合**（请求、结果、发布、步骤进度、manifest、cache witness、settings、供给 spec）是不可变意图或整体替换的文档，存为 blob 列，读回时按内容 hash 或身份断言重验。列只为真实 SQL 筛选或守卫存在；文档内不复制列字段。
 
@@ -54,4 +54,4 @@ just generate-sql
 just check-sql
 ```
 
-工具版本固定在 `tools/go.mod`，生成绑定提交到版本控制，普通构建不需要 sqlc。`check-sql` 在私有临时目录重新生成并逐文件比较，能检测缺失、多余和修改的生成文件，拒绝 REPLACE INTO、命名/位置参数混用及生成后残留的 sqlc 参数宏，不改写工作树。`DELETE FROM` 只允许表达当前态占用行的可信回收（匹配原所有者、实例或摘要，必要写入验证影响一行），历史行仍以软删保留。`just fmt` 的 structfmt 阶段排除 sqlc 输出。
+工具版本固定在 `tools/go.mod`，生成绑定提交到版本控制，普通构建不需要 sqlc。`check-sql` 在私有临时目录重新生成并逐文件比较，能检测缺失、多余和修改的生成文件，拒绝 REPLACE INTO、命名/位置参数混用及生成后残留的 sqlc 参数宏，不改写工作树。`DELETE FROM` 表达当前态行的可信退休（匹配原所有者、实例或摘要，验证影响一行）；`deletion_claims` 是 append-only 回执台账，行不删除，认领失效只清 `claimed` 标志。`just fmt` 的 structfmt 阶段排除 sqlc 输出。

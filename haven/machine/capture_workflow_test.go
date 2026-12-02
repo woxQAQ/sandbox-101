@@ -301,7 +301,10 @@ func TestHavenSnapshotDurability(t *testing.T) {
 
 func TestHavenSnapshotReopensAfterDirectoryRename(t *testing.T) {
 	testutil.ParallelLifecycle(t)
-	for _, point := range []string{"capture_materialized", "artifacts_synced"} {
+	for _, point := range []string{
+		"capture_materialized",
+		"artifacts_synced",
+	} {
 		t.Run(point, func(t *testing.T) {
 			service, backend := testapp.ColdService(t, func(phase string) error {
 				if phase == point {
@@ -495,7 +498,7 @@ func TestHavenSnapshotAdmissionAndShutdown(t *testing.T) {
 			t.Fatal("ignored owner registration was accepted")
 		}
 		var snapshots int
-		if err := service.State.Database().QueryRow("SELECT COUNT(*) FROM snapshots WHERE deleted_at IS NULL").Scan(&snapshots); err != nil || snapshots != 0 {
+		if err := service.State.Database().QueryRow("SELECT COUNT(*) FROM snapshots").Scan(&snapshots); err != nil || snapshots != 0 {
 			t.Fatal("partial capture admission", err)
 		}
 		if backend.Count("pause") != 0 {

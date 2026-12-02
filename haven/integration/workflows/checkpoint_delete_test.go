@@ -73,7 +73,7 @@ func TestHavenCheckpointDeleteRetainsForkBacking(t *testing.T) {
 	}
 	var published int64
 	if err := service.State.Database().QueryRowContext(ctx, `SELECT published FROM snapshots
-		WHERE id=? AND tenant_id=? AND deleted_at IS NULL`, checkpoint.Result.SnapshotID, principal.TenantID).Scan(&published); err != nil || published != 0 {
+		WHERE id=? AND tenant_id=?`, checkpoint.Result.SnapshotID, principal.TenantID).Scan(&published); err != nil || published != 0 {
 		t.Fatalf("retired checkpoint publication: published=%d err=%v", published, err)
 	}
 	if _, err = service.CommandAdmission.Execute(ctx, principal, "source-release", operation.Intent{
@@ -92,7 +92,7 @@ func TestHavenCheckpointDeleteRetainsForkBacking(t *testing.T) {
 		t.Fatal(report, err)
 	}
 	var slots, storage int
-	if err = service.State.Database().QueryRow("SELECT SUM(sandbox_slots),SUM(storage_mib) FROM quota_resources WHERE deleted_at IS NULL").Scan(&slots, &storage); err != nil || slots != 1 || storage != 256 {
+	if err = service.State.Database().QueryRow("SELECT SUM(sandbox_slots),SUM(storage_mib) FROM quota_resources").Scan(&slots, &storage); err != nil || slots != 1 || storage != 256 {
 		t.Fatal("snapshot backing responsibility retired early", slots, storage, err)
 	}
 	if _, err = service.Dataplane.AdmitData(ctx, principal, fork.Result.SandboxID); err != nil {
@@ -104,7 +104,7 @@ func TestHavenCheckpointDeleteRetainsForkBacking(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err = service.State.Database().QueryRow("SELECT COALESCE(SUM(sandbox_slots),0),COALESCE(SUM(storage_mib),0) FROM quota_resources WHERE deleted_at IS NULL").Scan(&slots, &storage); err != nil || slots != 0 || storage != 0 {
+	if err = service.State.Database().QueryRow("SELECT COALESCE(SUM(sandbox_slots),0),COALESCE(SUM(storage_mib),0) FROM quota_resources").Scan(&slots, &storage); err != nil || slots != 0 || storage != 0 {
 		t.Fatal("last backing reclamation did not retire snapshot", slots, storage, err)
 	}
 	original, err := service.OperationMonitor.GetForTenant(ctx, "tenant", checkpoint.ID)

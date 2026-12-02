@@ -247,7 +247,13 @@ func (proofs SnapshotProofs) SnapshotRootsInTx(ctx context.Context, tx *sql.Tx) 
 	}
 	var roots []SnapshotRoot
 	for _, row := range rows {
-		root := SnapshotRoot{ID: row.ID, Directory: row.Directory, Hash: row.RecordHash, Published: row.Published == 1, Deleting: row.Deleting != 0}
+		root := SnapshotRoot{
+			ID:        row.ID,
+			Directory: row.Directory,
+			Hash:      row.RecordHash,
+			Published: row.Published == 1,
+			Deleting:  row.Deleting != 0,
+		}
 		if root.Published || root.Deleting {
 			if _, err := snapshotRecord(ctx, tx, row); err != nil {
 				return nil, err
@@ -381,7 +387,7 @@ func ListPublishedSnapshots(ctx context.Context, query store.DBTX, tenantID stri
 	}
 	var out []string
 	for _, row := range rows {
-		if row.TenantID == tenantID && row.Published == 1 && !row.DeletedAt.Valid {
+		if row.TenantID == tenantID && row.Published == 1 {
 			out = append(out, row.ID)
 		}
 	}

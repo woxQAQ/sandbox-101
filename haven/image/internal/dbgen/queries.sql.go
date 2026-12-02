@@ -97,7 +97,7 @@ func (q *Queries) CompletePendingCleanupResource(ctx context.Context, arg Comple
 }
 
 const countCacheHostCharge = `-- name: CountCacheHostCharge :one
-SELECT COUNT(*) FROM image_caches WHERE deleted_at IS NULL AND builder=?1 AND diff_id=?2 AND host_bytes=?3
+SELECT COUNT(*) FROM image_caches WHERE builder=?1 AND diff_id=?2 AND host_bytes=?3
 `
 
 type CountCacheHostChargeParams struct {
@@ -223,7 +223,7 @@ func (q *Queries) DeductImportHostBytes(ctx context.Context, arg DeductImportHos
 }
 
 const deleteCache = `-- name: DeleteCache :execrows
-UPDATE image_caches SET deleted_at=CURRENT_TIMESTAMP WHERE deleted_at IS NULL AND builder=? AND diff_id=? AND source_operation_id=?
+DELETE FROM image_caches WHERE builder=? AND diff_id=? AND source_operation_id=?
 `
 
 type DeleteCacheParams struct {
@@ -265,7 +265,7 @@ func (q *Queries) DeleteImportIntent(ctx context.Context, arg DeleteImportIntent
 }
 
 const getCache = `-- name: GetCache :one
-SELECT source_operation_id,witness,witness_hash FROM image_caches WHERE deleted_at IS NULL AND builder=? AND diff_id=?
+SELECT source_operation_id,witness,witness_hash FROM image_caches WHERE builder=? AND diff_id=?
 `
 
 type GetCacheParams struct {
@@ -459,7 +459,7 @@ func (q *Queries) InsertImportIntent(ctx context.Context, arg InsertImportIntent
 }
 
 const listCacheKeys = `-- name: ListCacheKeys :many
-SELECT builder,diff_id FROM image_caches WHERE deleted_at IS NULL ORDER BY builder,diff_id
+SELECT builder,diff_id FROM image_caches ORDER BY builder,diff_id
 `
 
 type ListCacheKeysRow struct {
@@ -491,7 +491,7 @@ func (q *Queries) ListCacheKeys(ctx context.Context) ([]ListCacheKeysRow, error)
 }
 
 const listFundedCaches = `-- name: ListFundedCaches :many
-SELECT source_operation_id,witness,witness_hash FROM image_caches WHERE deleted_at IS NULL AND source_operation_id=? ORDER BY builder,diff_id
+SELECT source_operation_id,witness,witness_hash FROM image_caches WHERE source_operation_id=? ORDER BY builder,diff_id
 `
 
 type ListFundedCachesRow struct {
@@ -642,19 +642,6 @@ func (q *Queries) PublishedManifestHash(ctx context.Context, digest string) (str
 	var manifest_hash string
 	err := row.Scan(&manifest_hash)
 	return manifest_hash, err
-}
-
-const sumImportCacheBytes = `-- name: SumImportCacheBytes :one
-SELECT CAST(COALESCE(SUM(host_bytes),0) AS INTEGER) FROM image_caches WHERE source_operation_id=?
-`
-
-// Every layer this import created, retired or live: retirement keeps the row's
-// witness, so the deduction history stays auditable after the bytes are gone.
-func (q *Queries) SumImportCacheBytes(ctx context.Context, sourceOperationID string) (int64, error) {
-	row := q.db.QueryRowContext(ctx, sumImportCacheBytes, sourceOperationID)
-	var column_1 int64
-	err := row.Scan(&column_1)
-	return column_1, err
 }
 
 const transitionImport = `-- name: TransitionImport :execrows

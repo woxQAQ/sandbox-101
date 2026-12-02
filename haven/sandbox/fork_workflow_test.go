@@ -119,7 +119,7 @@ func TestHavenForkBatchSourcesAndDelivery(t *testing.T) {
 				t.Fatal(replay, err)
 			}
 			var slots int
-			if err = service.State.Database().QueryRow("SELECT SUM(sandbox_slots) FROM quota_resources WHERE deleted_at IS NULL AND tenant_id='tenant'").Scan(&slots); err != nil || slots != 4 {
+			if err = service.State.Database().QueryRow("SELECT SUM(sandbox_slots) FROM quota_resources WHERE tenant_id='tenant'").Scan(&slots); err != nil || slots != 4 {
 				t.Fatal(slots, err)
 			}
 			for _, id := range acceptedOperation.Result.SandboxIDs {
@@ -130,7 +130,7 @@ func TestHavenForkBatchSourcesAndDelivery(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if err = service.State.Database().QueryRow("SELECT SUM(sandbox_slots) FROM quota_resources WHERE deleted_at IS NULL AND tenant_id='tenant'").Scan(&slots); err != nil || slots != 1 {
+			if err = service.State.Database().QueryRow("SELECT SUM(sandbox_slots) FROM quota_resources WHERE tenant_id='tenant'").Scan(&slots); err != nil || slots != 1 {
 				t.Fatal("batch retirement changed the source slot", slots, err)
 			}
 		})
@@ -181,7 +181,9 @@ func TestHavenForkBatchCompensatesFailedBirth(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer func() { _ = tx.Rollback() }()
+		defer func() {
+			_ = tx.Rollback()
+		}()
 		group, err := sandbox.LoadForkInTx(ctx, tx, parent.ID)
 		if err != nil || group.State.Phase != "compensating" || group.State.Batch == nil || len(group.State.Batch.Branches) != batch.Count {
 			t.Fatal("expected the allocated batch in compensation", group.State, err)
@@ -207,21 +209,30 @@ func TestHavenForkBatchCompensatesFailedBirth(t *testing.T) {
 		}
 	}
 	var slots, vms int
-	if err = service.State.Database().QueryRow("SELECT (SELECT SUM(sandbox_slots) FROM quota_resources WHERE deleted_at IS NULL),(SELECT COUNT(*) FROM vms WHERE deleted_at IS NULL)").Scan(&slots, &vms); err != nil || slots != 1 || vms != 1 {
+	if err = service.State.Database().QueryRow("SELECT (SELECT SUM(sandbox_slots) FROM quota_resources),(SELECT COUNT(*) FROM vms)").Scan(&slots, &vms); err != nil || slots != 1 || vms != 1 {
 		t.Fatal("compensation retired unproven or unrelated responsibility", slots, vms, err)
 	}
 }
 
 func TestHavenForkCompensationReopensOriginalRetirements(t *testing.T) {
 	testutil.ParallelLifecycle(t)
-	for _, boundary := range []string{"discard_completion_before_commit", "release_admitted"} {
+	for _, boundary := range []string{
+		"discard_completion_before_commit",
+		"release_admitted",
+	} {
 		t.Run(boundary, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 			defer cancel()
 			faults := &testfixture.SnapshotFaults{}
 			service, runtime, _, _ := testapp.SandboxFixtureWithBackend(t, faults.Check, testfixture.RestorableBackend)
-			principal := authorization.Principal{TenantID: "tenant"}
-			source := (testfixture.SandboxClaims{App: service}).Claim(t, "source", nil, egress.Policy{Mode: "none"})
+			principal := authorization.Principal{
+				TenantID: "tenant",
+			}
+			source := (testfixture.SandboxClaims{
+				App: service,
+			}).Claim(t, "source", nil, egress.Policy{
+				Mode: "none",
+			})
 			var failed, interrupted atomic.Bool
 			runtime.Before = func(name string, resource loom.Resource) error {
 				if name == "boot" && resource.VMID != source.Result.VMID && !failed.Swap(true) {
@@ -236,7 +247,11 @@ func TestHavenForkCompensationReopensOriginalRetirements(t *testing.T) {
 				}
 				return nil
 			})
-			parent, err := service.CommandAdmission.Execute(ctx, principal, "partial", operation.Intent{Action: "fork", SandboxID: source.Result.SandboxID, Count: 2})
+			parent, err := service.CommandAdmission.Execute(ctx, principal, "partial", operation.Intent{
+				Action:    "fork",
+				SandboxID: source.Result.SandboxID,
+				Count:     2,
+			})
 			if !errors.Is(err, errs.ErrInterrupted) || !interrupted.Load() {
 				t.Fatal("did not reach retirement boundary", err)
 			}
@@ -418,9 +433,18 @@ func TestHavenForkAllocationRequiresParentSourceLease(t *testing.T) {
 	faults := &testfixture.SnapshotFaults{}
 	service, runtime, _, _ := testapp.SandboxFixtureWithBackend(t, faults.Check, testfixture.RestorableBackend)
 	db := service.State.Database()
-	principal := authorization.Principal{TenantID: "tenant"}
-	source := (testfixture.SandboxClaims{App: service}).Claim(t, "source", nil, egress.Policy{Mode: "none"})
-	checkpoint, err := service.CommandAdmission.Execute(ctx, principal, "checkpoint", operation.Intent{Action: "checkpoint", SandboxID: source.Result.SandboxID})
+	principal := authorization.Principal{
+		TenantID: "tenant",
+	}
+	source := (testfixture.SandboxClaims{
+		App: service,
+	}).Claim(t, "source", nil, egress.Policy{
+		Mode: "none",
+	})
+	checkpoint, err := service.CommandAdmission.Execute(ctx, principal, "checkpoint", operation.Intent{
+		Action:    "checkpoint",
+		SandboxID: source.Result.SandboxID,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -430,7 +454,11 @@ func TestHavenForkAllocationRequiresParentSourceLease(t *testing.T) {
 		}
 		return nil
 	})
-	command := operation.Intent{Action: "fork", CheckpointID: checkpoint.Result.CheckpointID, Count: 2}
+	command := operation.Intent{
+		Action:       "fork",
+		CheckpointID: checkpoint.Result.CheckpointID,
+		Count:        2,
+	}
 	// Another reader keeps this exact publication pinned during the retry.
 	if _, err := service.Forks.AdmitFork(ctx, principal, "other", command); !errors.Is(err, errs.ErrInterrupted) {
 		t.Fatal("admitting the other reader", err)
@@ -439,8 +467,8 @@ func TestHavenForkAllocationRequiresParentSourceLease(t *testing.T) {
 	if !errors.Is(err, errs.ErrInterrupted) || batch.ID == "" {
 		t.Fatal(batch, err)
 	}
-	retired, err := db.ExecContext(ctx, `UPDATE snapshot_source_leases SET deleted_at=CURRENT_TIMESTAMP
-		WHERE operation_id=? AND step_key='fork_group' AND snapshot_id=? AND deleted_at IS NULL`, batch.ID, command.CheckpointID)
+	retired, err := db.ExecContext(ctx, `DELETE FROM snapshot_source_leases
+		WHERE operation_id=? AND step_key='fork_group' AND snapshot_id=?`, batch.ID, command.CheckpointID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -454,7 +482,7 @@ func TestHavenForkAllocationRequiresParentSourceLease(t *testing.T) {
 	var links, forecasts int
 	err = db.QueryRowContext(ctx, `SELECT g.phase,
 		(SELECT COUNT(*) FROM operation_steps WHERE operation_id=g.operation_id AND step_key LIKE 'link:branch:%'),
-		(SELECT COUNT(*) FROM quota_resources WHERE source_operation_id=g.operation_id AND kind='pending_storage' AND deleted_at IS NULL)
+		(SELECT COUNT(*) FROM quota_resources WHERE source_operation_id=g.operation_id AND kind='pending_storage')
 		FROM operation_steps g WHERE g.operation_id=? AND g.step_key='fork_group' AND g.host_bytes>0`, batch.ID).Scan(&phase, &links, &forecasts)
 	if err != nil || phase != "captured" || links != 0 || forecasts != 1 || runtime.Count("launch") != 1 {
 		t.Fatal("missing lease changed the batch", phase, links, forecasts, err)
@@ -463,15 +491,29 @@ func TestHavenForkAllocationRequiresParentSourceLease(t *testing.T) {
 
 func TestHavenForkRejectsMisboundBranchesBeforeDispatch(t *testing.T) {
 	testutil.ParallelLifecycle(t)
-	for _, damage := range []string{"swapped_roles", "foreign_child", "wrong_candidate", "replaced_placement"} {
+	for _, damage := range []string{
+		"swapped_roles",
+		"foreign_child",
+		"wrong_candidate",
+		"replaced_placement",
+	} {
 		t.Run(damage, func(t *testing.T) {
 			ctx := t.Context()
 			faults := &testfixture.SnapshotFaults{}
 			service, runtime, _, _ := testapp.SandboxFixtureWithBackend(t, faults.Check, testfixture.RestorableBackend)
 			db := service.State.Database()
-			principal := authorization.Principal{TenantID: "tenant"}
-			source := (testfixture.SandboxClaims{App: service}).Claim(t, "source", nil, egress.Policy{Mode: "none"})
-			checkpoint, err := service.CommandAdmission.Execute(ctx, principal, "checkpoint", operation.Intent{Action: "checkpoint", SandboxID: source.Result.SandboxID})
+			principal := authorization.Principal{
+				TenantID: "tenant",
+			}
+			source := (testfixture.SandboxClaims{
+				App: service,
+			}).Claim(t, "source", nil, egress.Policy{
+				Mode: "none",
+			})
+			checkpoint, err := service.CommandAdmission.Execute(ctx, principal, "checkpoint", operation.Intent{
+				Action:    "checkpoint",
+				SandboxID: source.Result.SandboxID,
+			})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -483,7 +525,11 @@ func TestHavenForkRejectsMisboundBranchesBeforeDispatch(t *testing.T) {
 			})
 			allocate := func(key string) sandbox.ForkStep {
 				t.Helper()
-				parent, err := service.CommandAdmission.Execute(ctx, principal, key, operation.Intent{Action: "fork", CheckpointID: checkpoint.Result.CheckpointID, Count: 2})
+				parent, err := service.CommandAdmission.Execute(ctx, principal, key, operation.Intent{
+					Action:       "fork",
+					CheckpointID: checkpoint.Result.CheckpointID,
+					Count:        2,
+				})
 				if !errors.Is(err, errs.ErrInterrupted) {
 					t.Fatalf("expected interruption after allocation of %s: %v", key, err)
 				}
@@ -495,7 +541,10 @@ func TestHavenForkRejectsMisboundBranchesBeforeDispatch(t *testing.T) {
 			}
 			group := allocate("parent")
 			branches := group.State.Batch.Branches
-			children := []machine.ChildOperation{branches[0].Child, branches[1].Child}
+			children := []machine.ChildOperation{
+				branches[0].Child,
+				branches[1].Child,
+			}
 			links := slices.Clone(children)
 			switch damage {
 			case "swapped_roles":
@@ -541,7 +590,7 @@ func TestHavenForkRejectsMisboundBranchesBeforeDispatch(t *testing.T) {
 			err = db.QueryRowContext(ctx, `SELECT count(*) FROM operation_steps g JOIN operations o ON o.id=g.operation_id
 				JOIN snapshot_source_leases l ON l.operation_id=g.operation_id AND l.step_key=g.step_key
 				WHERE g.operation_id=? AND g.step_key='fork_group' AND g.phase='allocated' AND o.publication IS NULL
-				AND l.snapshot_id=? AND l.deleted_at IS NULL`, group.OperationID, checkpoint.Result.CheckpointID).Scan(&retained)
+				AND l.snapshot_id=?`, group.OperationID, checkpoint.Result.CheckpointID).Scan(&retained)
 			if err != nil || retained != 1 || runtime.Count("launch") != 1 {
 				t.Fatal("rejected resume changed the parent, its lease or VM launches", retained, runtime.Count("launch"), err)
 			}
@@ -564,19 +613,32 @@ func TestHavenForkRejectsMisboundBranchesBeforeDispatch(t *testing.T) {
 
 func TestHavenForkResumeRejectsCorruptProof(t *testing.T) {
 	testutil.ParallelLifecycle(t)
-	for _, phase := range []string{"allocated", "compensating"} {
+	for _, phase := range []string{
+		"allocated",
+		"compensating",
+	} {
 		t.Run(phase, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 			defer cancel()
 			faults := &testfixture.SnapshotFaults{}
 			service, runtime, _, _ := testapp.SandboxFixtureWithBackend(t, faults.Check, testfixture.RestorableBackend)
 			db := service.State.Database()
-			principal := authorization.Principal{TenantID: "tenant"}
-			source := (testfixture.SandboxClaims{App: service}).Claim(t, "source", nil, egress.Policy{Mode: "none"})
+			principal := authorization.Principal{
+				TenantID: "tenant",
+			}
+			source := (testfixture.SandboxClaims{
+				App: service,
+			}).Claim(t, "source", nil, egress.Policy{
+				Mode: "none",
+			})
 			if handled, err := service.Forks.Resume(source.ID); handled || err != nil {
 				t.Fatalf("fork route for source claim: handled=%v, err=%v", handled, err)
 			}
-			command := operation.Intent{Action: "fork", SandboxID: source.Result.SandboxID, Count: 1}
+			command := operation.Intent{
+				Action:    "fork",
+				SandboxID: source.Result.SandboxID,
+				Count:     1,
+			}
 			boundary := "fork_allocated"
 			faults.Set(func(point string) error {
 				if point == boundary {
@@ -617,7 +679,9 @@ func TestHavenForkResumeRejectsCorruptProof(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					defer func() { _ = tx.Rollback() }()
+					defer func() {
+						_ = tx.Rollback()
+					}()
 					result, err := tx.ExecContext(ctx, query, args...)
 					if err != nil {
 						t.Fatal(err)
@@ -648,7 +712,10 @@ func TestHavenForkResumeRejectsCorruptProof(t *testing.T) {
 			check("missing_branch_link", removeStep, parent.ID, "link:branch:0")
 			check("missing_capture_step", removeStep, captureID, "capture")
 			check("missing_publication", `UPDATE operation_steps SET progress=json_remove(progress,'$.capture_operation_id','$.publication_hash') WHERE operation_id=? AND step_key='fork_group'`, parent.ID)
-			for _, field := range []string{"capture_operation_id", "publication_hash"} {
+			for _, field := range []string{
+				"capture_operation_id",
+				"publication_hash",
+			} {
 				check("missing_"+field, `UPDATE operation_steps SET progress=json_remove(progress,?) WHERE operation_id=? AND step_key='fork_group'`, "$."+field, parent.ID)
 			}
 			check("truncated_publication", `UPDATE operation_steps SET progress=json_remove(progress,'$.files."ch/memory-ranges"') WHERE operation_id=? AND step_key='capture'`, captureID)
@@ -659,7 +726,9 @@ func TestHavenForkResumeRejectsCorruptProof(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				defer func() { _ = tx.Rollback() }()
+				defer func() {
+					_ = tx.Rollback()
+				}()
 				// The replacement link and publication agree with each other, but
 				// belong to another fork of the very same source generation.
 				if _, err = tx.ExecContext(ctx, `UPDATE operation_steps SET (input_hash, candidate_resource_id, child_operation_id) =
@@ -675,7 +744,11 @@ func TestHavenForkResumeRejectsCorruptProof(t *testing.T) {
 					t.Fatal("fork accepted another parent's completed capture", err)
 				}
 			})
-			for _, flag := range []string{"captured", "materialized", "artifacts_synced"} {
+			for _, flag := range []string{
+				"captured",
+				"materialized",
+				"artifacts_synced",
+			} {
 				check("missing_"+flag, `UPDATE operation_steps SET progress=json_remove(progress,?) WHERE operation_id=? AND step_key='capture'`, "$."+flag, captureID)
 			}
 
@@ -695,7 +768,7 @@ func TestHavenForkResumeRejectsCorruptProof(t *testing.T) {
 			var retained int
 			if err = db.QueryRowContext(ctx, `SELECT COUNT(*) FROM operations o
 				JOIN operation_steps g ON g.operation_id=o.id AND g.step_key='fork_group'
-				JOIN snapshot_source_leases l ON l.operation_id=o.id AND l.step_key=g.step_key AND l.deleted_at IS NULL
+				JOIN snapshot_source_leases l ON l.operation_id=o.id AND l.step_key=g.step_key
 				WHERE o.id=? AND o.publication IS NULL AND g.phase=? AND l.snapshot_id=?`, parent.ID, phase, group.State.Snapshot.Snapshot.ID).Scan(&retained); err != nil || retained != 1 || runtime.Count("launch") != launches {
 				t.Fatal("resume lost parent phase or lease, published the batch, or launched a branch", retained, err)
 			}
@@ -710,8 +783,14 @@ func TestHavenForkConfirmedCaptureFailureCompensatesWithoutBranches(t *testing.T
 	faults := &testfixture.SnapshotFaults{}
 	service, runtime, _, _ := testapp.SandboxFixtureWithBackend(t, faults.Check, testfixture.RestorableBackend)
 	db := service.State.Database()
-	principal := authorization.Principal{TenantID: "tenant"}
-	source := (testfixture.SandboxClaims{App: service}).Claim(t, "source", nil, egress.Policy{Mode: "none"})
+	principal := authorization.Principal{
+		TenantID: "tenant",
+	}
+	source := (testfixture.SandboxClaims{
+		App: service,
+	}).Claim(t, "source", nil, egress.Policy{
+		Mode: "none",
+	})
 	runtime.Before = func(name string, _ loom.Resource) error {
 		if name == "capture" {
 			return errors.New("source capture failure")
@@ -724,7 +803,11 @@ func TestHavenForkConfirmedCaptureFailureCompensatesWithoutBranches(t *testing.T
 		}
 		return nil
 	})
-	parent, err := service.CommandAdmission.Execute(ctx, principal, "fork", operation.Intent{Action: "fork", SandboxID: source.Result.SandboxID, Count: 2})
+	parent, err := service.CommandAdmission.Execute(ctx, principal, "fork", operation.Intent{
+		Action:    "fork",
+		SandboxID: source.Result.SandboxID,
+		Count:     2,
+	})
 	if !errors.Is(err, errs.ErrInterrupted) {
 		t.Fatal("fork did not reach compensation", err)
 	}
@@ -745,7 +828,9 @@ func TestHavenForkConfirmedCaptureFailureCompensatesWithoutBranches(t *testing.T
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer func() { _ = tx.Rollback() }()
+		defer func() {
+			_ = tx.Rollback()
+		}()
 		if _, err = tx.ExecContext(ctx, `DELETE FROM operation_steps WHERE operation_id=? AND step_key='capture'`, child.ID); err != nil {
 			t.Fatal(err)
 		}
@@ -768,7 +853,7 @@ func TestHavenForkConfirmedCaptureFailureCompensatesWithoutBranches(t *testing.T
 		}
 	}
 	var slots, branches int
-	if err = db.QueryRowContext(ctx, `SELECT (SELECT SUM(sandbox_slots) FROM quota_resources WHERE tenant_id=? AND deleted_at IS NULL),
+	if err = db.QueryRowContext(ctx, `SELECT (SELECT SUM(sandbox_slots) FROM quota_resources WHERE tenant_id=?),
 		(SELECT COUNT(*) FROM operation_steps WHERE operation_id=? AND step_key LIKE 'link:branch:%')`, principal.TenantID, parent.ID).Scan(&slots, &branches); err != nil || slots != 1 || branches != 0 || runtime.Count("launch") != 1 {
 		t.Fatal("capture failure lost the source slot or allocated branches", slots, branches, err)
 	}
@@ -780,13 +865,23 @@ func TestHavenForkCaptureLinkCompletionRefusalRetainsAdmission(t *testing.T) {
 	defer cancel()
 	service, runtime, _, _ := testapp.SandboxFixtureWithBackend(t, nil, testfixture.RestorableBackend)
 	db := service.State.Database()
-	principal := authorization.Principal{TenantID: "tenant"}
-	source := (testfixture.SandboxClaims{App: service}).Claim(t, "source", nil, egress.Policy{Mode: "none"})
+	principal := authorization.Principal{
+		TenantID: "tenant",
+	}
+	source := (testfixture.SandboxClaims{
+		App: service,
+	}).Claim(t, "source", nil, egress.Policy{
+		Mode: "none",
+	})
 	if _, err := db.ExecContext(ctx, `CREATE TRIGGER reject_capture_link BEFORE UPDATE OF status ON operation_steps
 		WHEN OLD.step_key='link:capture' AND NEW.status='succeeded' BEGIN SELECT RAISE(IGNORE); END`); err != nil {
 		t.Fatal(err)
 	}
-	parent, err := service.CommandAdmission.Execute(ctx, principal, "fork", operation.Intent{Action: "fork", SandboxID: source.Result.SandboxID, Count: 1})
+	parent, err := service.CommandAdmission.Execute(ctx, principal, "fork", operation.Intent{
+		Action:    "fork",
+		SandboxID: source.Result.SandboxID,
+		Count:     1,
+	})
 	if err == nil || ctx.Err() != nil || parent.ID == "" || operation.IsTerminal(parent.Status) {
 		t.Fatal("refused capture link completion did not stop an unfinished parent", parent, err)
 	}
@@ -866,7 +961,7 @@ func TestHavenForkCompletionRejectsSQL(t *testing.T) {
 				t.Fatal("failed completion lost committed branch progress", group, err)
 			}
 			var leases, publications int
-			if err = service.State.Database().QueryRowContext(ctx, "SELECT (SELECT COUNT(*) FROM snapshot_source_leases WHERE deleted_at IS NULL AND operation_id=? AND step_key='fork_group'),(SELECT COUNT(*) FROM operations WHERE id=? AND publication IS NOT NULL)", accepted.ID, accepted.ID).Scan(&leases, &publications); err != nil || leases != 1 || publications != 0 {
+			if err = service.State.Database().QueryRowContext(ctx, "SELECT (SELECT COUNT(*) FROM snapshot_source_leases WHERE operation_id=? AND step_key='fork_group'),(SELECT COUNT(*) FROM operations WHERE id=? AND publication IS NOT NULL)", accepted.ID, accepted.ID).Scan(&leases, &publications); err != nil || leases != 1 || publications != 0 {
 				t.Fatal("failed completion retired parent custody or published a result", leases, publications, err)
 			}
 			before, err := operation.LoadTerminalView(ctx, service.State.Database(), group.State.Batch.Branches[0].Child.ID)

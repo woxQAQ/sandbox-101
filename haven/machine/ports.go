@@ -35,6 +35,14 @@ type VMGuards struct {
 	LifecycleLocks *execution.KeyedLocks[string]
 }
 
+// VMExecution borrows the shared VM guards together with the worker runtime
+// that dispatches asynchronous resource steps under those guards. VM-scoped
+// workflow services embed it instead of repeating the two fields.
+type VMExecution struct {
+	VMGuards
+	Workers *execution.Workers
+}
+
 // ActivationProof carries only the original step identity and resource linkage.
 // Settings and business transition decisions remain with sandbox.
 type ActivationProof struct {

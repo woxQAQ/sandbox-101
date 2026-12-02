@@ -31,9 +31,8 @@ type CaptureDiscard struct {
 }
 
 type CaptureDiscardDependencies struct {
-	VMGuards  VMGuards
+	VMExecution
 	Lifetime  *execution.Lifetime
-	Workers   *execution.Workers
 	Proofs    ResourceProofs
 	Inspector InstanceInspector
 	Ownership CaptureDiscardOwnershipReader
@@ -323,11 +322,7 @@ func verifyCaptureDiscardCustody(ctx context.Context, tx *sql.Tx, step CaptureDi
 			return fmt.Errorf("capture discard responsibility changed: %v", err)
 		}
 	}
-	owners, err := dbgen.New(tx).CountCaptureOwner(ctx, dbgen.CountCaptureOwnerParams{
-		ID:                 snapshot.ID,
-		TenantID:           request.TenantID,
-		CaptureOperationID: source.OperationID,
-	})
+	owners, err := countCaptureOwnerInTx(ctx, tx, snapshot.ID, request.TenantID, source.OperationID)
 	if err != nil || owners != 1 {
 		return fmt.Errorf("capture discard responsibility changed: %v", err)
 	}

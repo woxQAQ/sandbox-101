@@ -28,9 +28,21 @@ func TestRollbackRestoreRequiresParentSourceLease(t *testing.T) {
 		unpublish bool
 		change    string
 	}{
-		{name: "retained after unpublication", unpublish: true},
-		{name: "retired while still published", change: `SET deleted_at=CURRENT_TIMESTAMP`},
-		{name: "held by checkpoint after unpublication", unpublish: true, change: `SET operation_id=:checkpoint`},
+		{
+			name:      "retained after unpublication",
+			unpublish: true,
+		},
+		{
+			name: "retired while still published",
+			change: `DELETE FROM snapshot_source_leases
+						WHERE operation_id=:parent AND step_key='lifecycle' AND snapshot_id=:snapshot`,
+		},
+		{
+			name:      "held by checkpoint after unpublication",
+			unpublish: true,
+			change: `UPDATE snapshot_source_leases SET operation_id=:checkpoint
+						WHERE operation_id=:parent AND step_key='lifecycle' AND snapshot_id=:snapshot`,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -44,8 +56,14 @@ func TestRollbackRestoreRequiresParentSourceLease(t *testing.T) {
 				backend.Backend = testfixture.GenerationBackend(runtime)
 				return backend
 			})
-			principal := authorization.Principal{TenantID: "tenant"}
-			claim := (testfixture.SandboxClaims{App: service}).Claim(t, "claim", nil, egress.Policy{Mode: "none"})
+			principal := authorization.Principal{
+				TenantID: "tenant",
+			}
+			claim := (testfixture.SandboxClaims{
+				App: service,
+			}).Claim(t, "claim", nil, egress.Policy{
+				Mode: "none",
+			})
 			sandboxID := claim.Result.SandboxID
 			checkpoint, err := service.CommandAdmission.Execute(ctx, principal, "checkpoint", operation.Intent{
 				Action:    "checkpoint",
@@ -73,8 +91,7 @@ func TestRollbackRestoreRequiresParentSourceLease(t *testing.T) {
 			db := service.State.Database()
 			if tc.change != "" {
 				backend.preflight = func() error {
-					result, err := db.ExecContext(ctx, `UPDATE snapshot_source_leases `+tc.change+`
-						WHERE operation_id=:parent AND step_key='lifecycle' AND snapshot_id=:snapshot AND deleted_at IS NULL`,
+					result, err := db.ExecContext(ctx, tc.change,
 						sql.Named("parent", parent.ID), sql.Named("snapshot", checkpoint.Result.SnapshotID), sql.Named("checkpoint", checkpoint.ID))
 					if err != nil {
 						return err
@@ -111,7 +128,7 @@ func TestHavenRestorePeakQuotaPreservesIntegerBoundary(t *testing.T) {
 	service, _, request, prior := testapp.TargetSetup(t)
 	ctx := context.Background()
 	var charged int64
-	if err := service.State.Database().QueryRowContext(ctx, "SELECT SUM(storage_mib) FROM quota_resources WHERE deleted_at IS NULL AND tenant_id=?", request.TenantID).Scan(&charged); err != nil {
+	if err := service.State.Database().QueryRowContext(ctx, "SELECT SUM(storage_mib) FROM quota_resources WHERE tenant_id=?", request.TenantID).Scan(&charged); err != nil {
 		t.Fatal(err)
 	}
 	// An independently retained charge places the tenant one unit above the

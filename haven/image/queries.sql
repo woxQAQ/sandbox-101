@@ -32,11 +32,6 @@ WHERE digest=sqlc.arg(digest) AND operation_id=sqlc.arg(operation_id) AND manife
 -- name: GetImportHostCharge :one
 SELECT host_bytes FROM images WHERE digest=? AND operation_id IS NOT NULL AND manifest IS NULL;
 
--- name: SumImportCacheBytes :one
--- Every layer this import created, retired or live: retirement keeps the row's
--- witness, so the deduction history stays auditable after the bytes are gone.
-SELECT CAST(COALESCE(SUM(host_bytes),0) AS INTEGER) FROM image_caches WHERE source_operation_id=?;
-
 -- name: CountImportHostCharge :one
 SELECT COUNT(*) FROM images WHERE digest=sqlc.arg(digest) AND operation_id=sqlc.arg(operation_id) AND manifest IS NULL AND host_bytes=sqlc.arg(host_bytes);
 
@@ -44,22 +39,22 @@ SELECT COUNT(*) FROM images WHERE digest=sqlc.arg(digest) AND operation_id=sqlc.
 DELETE FROM images WHERE digest=? AND operation_id=? AND input_hash=? AND layout=? AND manifest IS NULL;
 
 -- name: GetCache :one
-SELECT source_operation_id,witness,witness_hash FROM image_caches WHERE deleted_at IS NULL AND builder=? AND diff_id=?;
+SELECT source_operation_id,witness,witness_hash FROM image_caches WHERE builder=? AND diff_id=?;
 
 -- name: InsertCache :execrows
 INSERT INTO image_caches(builder,diff_id,witness_hash,witness,source_operation_id,host_bytes) VALUES(?,?,?,?,?,?);
 
 -- name: CountCacheHostCharge :one
-SELECT COUNT(*) FROM image_caches WHERE deleted_at IS NULL AND builder=sqlc.arg(builder) AND diff_id=sqlc.arg(diff_id) AND host_bytes=sqlc.arg(host_bytes);
+SELECT COUNT(*) FROM image_caches WHERE builder=sqlc.arg(builder) AND diff_id=sqlc.arg(diff_id) AND host_bytes=sqlc.arg(host_bytes);
 
 -- name: DeleteCache :execrows
-UPDATE image_caches SET deleted_at=CURRENT_TIMESTAMP WHERE deleted_at IS NULL AND builder=? AND diff_id=? AND source_operation_id=?;
+DELETE FROM image_caches WHERE builder=? AND diff_id=? AND source_operation_id=?;
 
 -- name: ListCacheKeys :many
-SELECT builder,diff_id FROM image_caches WHERE deleted_at IS NULL ORDER BY builder,diff_id;
+SELECT builder,diff_id FROM image_caches ORDER BY builder,diff_id;
 
 -- name: ListFundedCaches :many
-SELECT source_operation_id,witness,witness_hash FROM image_caches WHERE deleted_at IS NULL AND source_operation_id=? ORDER BY builder,diff_id;
+SELECT source_operation_id,witness,witness_hash FROM image_caches WHERE source_operation_id=? ORDER BY builder,diff_id;
 
 -- name: ListStepOperations :many
 SELECT operation_id FROM operation_steps WHERE step_key=?;

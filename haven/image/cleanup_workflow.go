@@ -270,7 +270,7 @@ func (i *Images) completeImageCleanup(step imageCleanupStep) error {
 		if live {
 			return fmt.Errorf("retired cache gained a consumer")
 		}
-		// The guarded soft delete retires the cache's own physical charge.
+		// The guarded delete retires the cache's own physical charge.
 		if err = store.RequireOne(dbgen.New(tx).DeleteCache(i.ctx, dbgen.DeleteCacheParams{
 			Builder:           cache.Witness.Cache.Builder,
 			DiffID:            cache.Witness.Cache.DiffID,

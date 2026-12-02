@@ -165,11 +165,7 @@ func (sd *SnapshotDeletion) snapshotDeleteProof(ctx context.Context, tx *sql.Tx,
 	if err != nil || count != 0 {
 		return nil, fmt.Errorf("snapshot deletion responsibility changed: %v", err)
 	}
-	count, err = dbgen.New(tx).CountCaptureOwner(ctx, dbgen.CountCaptureOwnerParams{
-		ID:                 snapshot.ID,
-		TenantID:           snapshot.TenantID,
-		CaptureOperationID: capture.OperationID,
-	})
+	count, err = countCaptureOwnerInTx(ctx, tx, snapshot.ID, snapshot.TenantID, capture.OperationID)
 
 	if err != nil || count != 1 {
 		return nil, fmt.Errorf("snapshot deletion responsibility changed: %v", err)

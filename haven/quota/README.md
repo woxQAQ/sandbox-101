@@ -11,11 +11,11 @@
 
 | 责任 | 权威行 | 何时退出 |
 |---|---|---|
-| 逻辑 VM 运行预算 | `vms.host_bytes`/`host_memory_mib`/`host_vcpus` | `vms.deleted_at` 写入后 |
+| 逻辑 VM 运行预算 | `vms.host_bytes`/`host_memory_mib`/`host_vcpus` | `vms` 行被可信删除后 |
 | 未落地峰值（restore 复制、批量 fork 预测） | `operation_steps.host_*` | step 终态且其 generation 已退休，或责任已在同事务移交给分支行 |
 | 捕获/发布峰值 | `snapshots.host_bytes` | snapshot 行退休后 |
 | 导入未落地上界（发布后是镜像本体占用） | `images.host_bytes` | 导入意图行被可信清理删除；已发布行长期保留 |
-| 已落地层缓存 | `image_caches.host_bytes` | 缓存行软删后 |
+| 已落地层缓存 | `image_caches.host_bytes` | 缓存行删除后 |
 
 这些列是各自冻结输入的 checked copy（与 4b 的 `image_digest` 同类）：写入发生在接纳事务，核验路径用同一上界与冻结输入比对，不另设注册表。落盘只改动拥有该字节的行：层缓存落地时从 `images.host_bytes` 扣除并把同样的物理字节写入新的 `image_caches` 行；restore 的复制峰值仍随 generation 保留，直到该代实际退休。结果未知时原上界继续计入。
 

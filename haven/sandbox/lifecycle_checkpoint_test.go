@@ -68,7 +68,7 @@ func TestHavenCheckpointResponsibilityRejectsSQL(t *testing.T) {
 				}
 				captures := backend.Count("capture")
 				var storageBefore int64
-				if err := service.State.Database().QueryRow("SELECT SUM(storage_mib) FROM quota_resources WHERE deleted_at IS NULL").Scan(&storageBefore); err != nil {
+				if err := service.State.Database().QueryRow("SELECT SUM(storage_mib) FROM quota_resources").Scan(&storageBefore); err != nil {
 					t.Fatal(err)
 				}
 				// The checkpoint publication is the guarded flag flip on the
@@ -88,9 +88,9 @@ func TestHavenCheckpointResponsibilityRejectsSQL(t *testing.T) {
 				// same row must be witnessed by the completed checkpoint step.
 				var checkpoints, backed, costs, requests int
 				if err := service.State.Database().QueryRow(`SELECT
-					(SELECT COUNT(*) FROM snapshots WHERE deleted_at IS NULL AND published=1 AND tenant_id='tenant'),
-					(SELECT COUNT(*) FROM snapshots s JOIN operation_steps st ON st.operation_id=s.capture_operation_id AND st.step_key='capture' AND st.status='succeeded' WHERE s.deleted_at IS NULL AND s.published=1 AND s.tenant_id='tenant'),
-					(SELECT COUNT(*) FROM quota_resources WHERE deleted_at IS NULL AND tenant_id='tenant' AND kind='snapshot'),
+					(SELECT COUNT(*) FROM snapshots WHERE published=1 AND tenant_id='tenant'),
+					(SELECT COUNT(*) FROM snapshots s JOIN operation_steps st ON st.operation_id=s.capture_operation_id AND st.step_key='capture' AND st.status='succeeded' WHERE s.published=1 AND s.tenant_id='tenant'),
+					(SELECT COUNT(*) FROM quota_resources WHERE tenant_id='tenant' AND kind='snapshot'),
 					(SELECT COUNT(*) FROM operations WHERE scope_kind='tenant' AND scope_id='tenant' AND idem_key='blocked')`).Scan(&checkpoints, &backed, &costs, &requests); err != nil {
 					t.Fatal(err)
 				}
@@ -113,7 +113,7 @@ func TestHavenCheckpointResponsibilityRejectsSQL(t *testing.T) {
 					t.Fatal("partial checkpoint responsibility committed", checkpoints, backed, costs, requests)
 				}
 				var retained int64
-				if err := service.State.Database().QueryRow("SELECT SUM(storage_mib) FROM quota_resources WHERE deleted_at IS NULL").Scan(&retained); err != nil || retained < storageBefore {
+				if err := service.State.Database().QueryRow("SELECT SUM(storage_mib) FROM quota_resources").Scan(&retained); err != nil || retained < storageBefore {
 					t.Fatal("failed handoff retired storage responsibility", retained, storageBefore, err)
 				}
 				if mode == "delete" {
@@ -132,7 +132,7 @@ func TestHavenCheckpointResponsibilityRejectsSQL(t *testing.T) {
 				}
 				if mode == "running" {
 					var after int64
-					if err = service.State.Database().QueryRow("SELECT SUM(storage_mib) FROM quota_resources WHERE deleted_at IS NULL").Scan(&after); err != nil || after != retained {
+					if err = service.State.Database().QueryRow("SELECT SUM(storage_mib) FROM quota_resources").Scan(&after); err != nil || after != retained {
 						t.Fatal("replay changed retained capture cost", after, retained, err)
 					}
 				}

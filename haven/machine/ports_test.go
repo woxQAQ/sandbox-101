@@ -24,6 +24,10 @@ func TestMissingCapabilityPortsRetainIntentAndResponsibility(t *testing.T) {
 		StoreWriteMu:   new(sync.Mutex),
 		LifecycleLocks: new(execution.KeyedLocks[string]),
 	}
+	vmExecution := machine.VMExecution{
+		VMGuards: guards,
+		Workers:  workers,
+	}
 	defer func() {
 		if err := lifetime.Close(ctx, func() {}, func() error {
 			return nil
@@ -53,19 +57,16 @@ func TestMissingCapabilityPortsRetainIntentAndResponsibility(t *testing.T) {
 	}
 
 	captures := machine.NewCaptures(state, machine.CapturesDependencies{
-		VMGuards: guards,
-		Lifetime: lifetime,
-		Workers:  workers,
+		VMExecution: vmExecution,
+		Lifetime:    lifetime,
 	}, machine.CapturesOptions{})
 	stops := machine.NewVMStops(state, machine.VMStopsDependencies{
-		VMGuards: guards,
-		Lifetime: lifetime,
-		Workers:  workers,
+		VMExecution: vmExecution,
+		Lifetime:    lifetime,
 	}, nil)
 	vmReclamation := machine.NewVMReclamation(state, machine.VMReclamationDependencies{
-		VMGuards: guards,
-		Lifetime: lifetime,
-		Workers:  workers,
+		VMExecution: vmExecution,
+		Lifetime:    lifetime,
 	}, nil)
 	snapshots := machine.NewSnapshotDeletion(state, machine.SnapshotDeletionDependencies{
 		StoreWriteMu: guards.StoreWriteMu,

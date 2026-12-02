@@ -50,7 +50,7 @@ func TestHavenSnapshotDeleteAdmissionAtomicity(t *testing.T) {
 				if err := service.State.Database().QueryRow("SELECT (SELECT COUNT(*) FROM operations WHERE idem_key='delete-denied'),(SELECT deleting FROM snapshots WHERE id=?)", fixture.Capture.Result.SnapshotID).Scan(&operations, &deleting); err != nil || operations != 0 || deleting != 0 {
 					t.Fatal("snapshot fence partially committed", operations, deleting, err)
 				}
-				snapshotDeleteCost(t, fixture, 192)
+				snapshotDeleteCost(t, fixture, 192, 1)
 			})
 		}
 	}
@@ -92,7 +92,7 @@ func TestHavenSnapshotDeleteFence(t *testing.T) {
 	if done := awaitSnapshotDelete(t, fixture.Service, operation.ID); done.Status != "succeeded" {
 		t.Fatal(done.Phase)
 	}
-	snapshotDeleteCost(t, fixture, 0)
+	snapshotDeleteCost(t, fixture, 0, 0)
 }
 
 func TestRepublishedSnapshotRefusesPendingDelete(t *testing.T) {
@@ -104,7 +104,11 @@ func TestRepublishedSnapshotRefusesPendingDelete(t *testing.T) {
 	if err := machine.PublishSnapshot(ctx, db, "tenant", id); err != nil {
 		t.Fatal(err)
 	}
-	request := machine.SnapshotDeleteRequest{TenantID: "tenant", Key: "collect", SnapshotID: id}
+	request := machine.SnapshotDeleteRequest{
+		TenantID:   "tenant",
+		Key:        "collect",
+		SnapshotID: id,
+	}
 	if _, err := fixture.Service.SnapshotDeletion.AdmitSnapshotDelete(ctx, request); !errors.Is(err, errs.ErrConflict) {
 		t.Fatalf("published capture deletion returned %v", err)
 	}
@@ -149,7 +153,7 @@ func TestHavenSnapshotDeleteLeaseFence(t *testing.T) {
 	}); err == nil {
 		t.Fatal("snapshot deleted with unresolved source lease")
 	}
-	snapshotDeleteCost(t, fixture, 192)
+	snapshotDeleteCost(t, fixture, 192, 1)
 }
 
 func TestHavenSnapshotDeleteConflictDoesNotDispatch(t *testing.T) {
@@ -188,5 +192,5 @@ func TestHavenSnapshotDeleteConflictDoesNotDispatch(t *testing.T) {
 	if done.Status != "succeeded" || done.Hash != original.Hash || !reflect.DeepEqual(done.Input, original.Input) {
 		t.Fatal("matching replay failed to preserve frozen deletion", done)
 	}
-	snapshotDeleteCost(t, fixture, 0)
+	snapshotDeleteCost(t, fixture, 0, 0)
 }

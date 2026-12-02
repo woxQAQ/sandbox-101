@@ -173,6 +173,10 @@ func Open(opts Options) (*App, error) {
 		StoreWriteMu:   storeWriteMu,
 		LifecycleLocks: new(execution.KeyedLocks[string]),
 	}
+	vmExecution := machine.VMExecution{
+		VMGuards: vmGuards,
+		Workers:  workers,
+	}
 	sandboxConfigLocks := new(execution.KeyedLocks[string])
 	sandboxLifecycleLocks := new(execution.KeyedLocks[string])
 	supplyLocks := new(execution.KeyedLocks[string])
@@ -225,37 +229,33 @@ func Open(opts Options) (*App, error) {
 		Usage:        supply.ResourceUsage{},
 	}, opts.Fault)
 	service.CaptureCleanup = machine.NewCaptureCleanup(state, machine.CaptureCleanupDependencies{
+		VMExecution:   vmExecution,
 		AdmissionGate: admissionGate,
-		VMGuards:      vmGuards,
-		Workers:       workers,
 		Inspector:     opts.Backend,
 		Ownership:     sandbox.OwnershipProofs{},
 	}, opts.Fault)
 	service.CaptureDiscard = machine.NewCaptureDiscard(state, machine.CaptureDiscardDependencies{
-		VMGuards:  vmGuards,
-		Lifetime:  lifetime,
-		Workers:   workers,
-		Proofs:    resourceProofs,
-		Inspector: opts.Backend,
-		Ownership: sandbox.CaptureDiscardProofs{},
+		VMExecution: vmExecution,
+		Lifetime:    lifetime,
+		Proofs:      resourceProofs,
+		Inspector:   opts.Backend,
+		Ownership:   sandbox.CaptureDiscardProofs{},
 	}, opts.Fault)
 	service.Captures = machine.NewCaptures(state, machine.CapturesDependencies{
-		VMGuards:  vmGuards,
-		Lifetime:  lifetime,
-		Workers:   workers,
-		Backend:   opts.Backend,
-		Ownership: sandbox.OwnershipProofs{},
+		VMExecution: vmExecution,
+		Lifetime:    lifetime,
+		Backend:     opts.Backend,
+		Ownership:   sandbox.OwnershipProofs{},
 	}, machine.CapturesOptions{
 		SafetyBytes: opts.SafetyBytes,
 		Fault:       opts.Fault,
 	})
 	service.Stops = machine.NewVMStops(state, machine.VMStopsDependencies{
-		VMGuards:  vmGuards,
-		Lifetime:  lifetime,
-		Workers:   workers,
-		Proofs:    resourceProofs,
-		Backend:   opts.Backend,
-		Ownership: sandbox.StopProofs{},
+		VMExecution: vmExecution,
+		Lifetime:    lifetime,
+		Proofs:      resourceProofs,
+		Backend:     opts.Backend,
+		Ownership:   sandbox.StopProofs{},
 	}, opts.Fault)
 	service.DirectPolicies = machine.NewDirectPolicies(state, machine.DirectPoliciesDependencies{
 		StoreWriteMu:       storeWriteMu,
@@ -265,15 +265,14 @@ func Open(opts Options) (*App, error) {
 	}, opts.Fault)
 	service.DirectBindings = sandbox.NewDirectBindings(state.Database(), service.DirectPolicies)
 	service.VMReclamation = machine.NewVMReclamation(state, machine.VMReclamationDependencies{
-		VMGuards:  vmGuards,
-		Lifetime:  lifetime,
-		Workers:   workers,
-		Proofs:    resourceProofs,
-		Backend:   opts.Backend,
-		Finalizer: finalizer,
-		Ownership: sandbox.VMReclamationProofs{},
-		Handoff:   sandbox.VMReclamationParticipant{},
-		Usage:     supply.ResourceUsage{},
+		VMExecution: vmExecution,
+		Lifetime:    lifetime,
+		Proofs:      resourceProofs,
+		Backend:     opts.Backend,
+		Finalizer:   finalizer,
+		Ownership:   sandbox.VMReclamationProofs{},
+		Handoff:     sandbox.VMReclamationParticipant{},
+		Usage:       supply.ResourceUsage{},
 	}, opts.Fault)
 	warmQueue := supply.NewWarmQueue()
 	service.SupplyCleanup = supply.NewSupplyCleanup(state, supply.SupplyCleanupDependencies{

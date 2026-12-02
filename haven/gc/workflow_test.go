@@ -38,7 +38,7 @@ func TestHavenActualOCIFailedImportAndIndependentCacheGC(t *testing.T) {
 	// The import intent row is gone (its unlanded bound retired with it) while
 	// the landed cache row still owns its own physical bytes.
 	var caches, imports, cacheCharges int
-	if err = service.State.Database().QueryRow("SELECT (SELECT COUNT(*) FROM image_caches WHERE deleted_at IS NULL),(SELECT COUNT(*) FROM images WHERE manifest IS NULL),(SELECT COUNT(*) FROM image_caches WHERE deleted_at IS NULL AND host_bytes>0)").Scan(&caches, &imports, &cacheCharges); err != nil || caches != 1 || imports != 0 || cacheCharges != 1 {
+	if err = service.State.Database().QueryRow("SELECT (SELECT COUNT(*) FROM image_caches),(SELECT COUNT(*) FROM images WHERE manifest IS NULL),(SELECT COUNT(*) FROM image_caches WHERE host_bytes>0)").Scan(&caches, &imports, &cacheCharges); err != nil || caches != 1 || imports != 0 || cacheCharges != 1 {
 		t.Fatal(caches, imports, cacheCharges, err)
 	}
 	report, err = service.GC.Collect(ctx, root, "cache", types.GCOptions{
@@ -47,7 +47,7 @@ func TestHavenActualOCIFailedImportAndIndependentCacheGC(t *testing.T) {
 	if err != nil || len(report.Collected) != 1 || report.Collected[0].Kind != "image_cache" {
 		t.Fatal(report, err)
 	}
-	if err = service.State.Database().QueryRow("SELECT (SELECT COUNT(*) FROM image_caches WHERE deleted_at IS NULL),(SELECT COUNT(*) FROM image_caches WHERE deleted_at IS NULL AND host_bytes>0)").Scan(&caches, &cacheCharges); err != nil || caches != 0 || cacheCharges != 0 {
+	if err = service.State.Database().QueryRow("SELECT (SELECT COUNT(*) FROM image_caches),(SELECT COUNT(*) FROM image_caches WHERE host_bytes>0)").Scan(&caches, &cacheCharges); err != nil || caches != 0 || cacheCharges != 0 {
 		t.Fatal(caches, cacheCharges, err)
 	}
 	unchanged, err := service.OperationMonitor.GetManagementOperation(ctx, authorization.Principal{

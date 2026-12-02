@@ -20,7 +20,7 @@ type Intent struct {
 	SandboxID          string                  `json:"sandbox_id,omitempty"`
 	CheckpointID       string                  `json:"checkpoint_id,omitempty"`
 	Image              string                  `json:"image,omitempty"`
-	Shape              types.Shape             `json:"shape,omitempty"`
+	Shape              types.Shape             `json:"shape"`
 	SnapshotID         string                  `json:"snapshot_id,omitempty"`
 	Warmup             string                  `json:"warmup,omitempty"`
 	TTLSeconds         int64                   `json:"ttl_seconds,omitempty"`

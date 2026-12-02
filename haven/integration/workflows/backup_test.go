@@ -129,7 +129,7 @@ func TestHavenBackupRecoveryFence(t *testing.T) {
 	if err = reviewed.State.Database().QueryRow("SELECT COUNT(*) FROM sandboxes WHERE settings IS NOT NULL").Scan(&count); err != nil || count != 2 {
 		t.Fatal("business settings missing from unified backup", count, err)
 	}
-	if err = reviewed.State.Database().QueryRow("SELECT COUNT(*) FROM vms WHERE deleted_at IS NULL AND host_bytes>0").Scan(&count); err != nil || count != 2 {
+	if err = reviewed.State.Database().QueryRow("SELECT COUNT(*) FROM vms WHERE host_bytes>0").Scan(&count); err != nil || count != 2 {
 		t.Fatal("resource responsibility missing from unified backup", count, err)
 	}
 	if _, err = reviewed.Sandboxes.AdmitClaim(ctx, principal, "new", operation.Intent{

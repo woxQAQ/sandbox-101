@@ -62,8 +62,8 @@ func TestRetiredCostKeyCanBeChargedAgain(t *testing.T) {
 			t.Fatalf("retirement left usage for %s: %+v, %v", id, usage, err)
 		}
 	}
-	var charges int
-	if err := db.QueryRowContext(ctx, `SELECT count(DISTINCT source_operation_id) FROM quota_resources WHERE resource_key=? AND deleted_at IS NOT NULL`, cost.Key).Scan(&charges); err != nil || charges != 2 {
-		t.Fatalf("retained charge history: charges=%d err=%v", charges, err)
+	var remaining int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM quota_resources WHERE resource_key=?`, cost.Key).Scan(&remaining); err != nil || remaining != 0 {
+		t.Fatalf("retired charges left rows: remaining=%d err=%v", remaining, err)
 	}
 }

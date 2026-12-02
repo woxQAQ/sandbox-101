@@ -1343,7 +1343,7 @@ func (inventory *vmInventory) getVM(ctx context.Context, id string) (vmObservati
 }
 
 func (inventory *vmInventory) listVMs(ctx context.Context) ([]string, error) {
-	rows, err := inventory.db.QueryContext(ctx, "SELECT id FROM vms WHERE deleted_at IS NULL ORDER BY id")
+	rows, err := inventory.db.QueryContext(ctx, "SELECT id FROM vms ORDER BY id")
 	if err != nil {
 		return nil, err
 	}

@@ -44,7 +44,7 @@ func TestHavenForkRequiresExactlyOneSource(t *testing.T) {
 	readTotals := func() totals {
 		t.Helper()
 		var got totals
-		const query = `SELECT (SELECT COUNT(*) FROM operations), SUM(sandbox_slots), SUM(storage_mib) FROM quota_resources WHERE deleted_at IS NULL`
+		const query = `SELECT (SELECT COUNT(*) FROM operations), SUM(sandbox_slots), SUM(storage_mib) FROM quota_resources`
 		if err := service.State.Database().QueryRowContext(ctx, query).Scan(&got.operations, &got.slots, &got.storage); err != nil {
 			t.Fatal(err)
 		}
@@ -76,9 +76,18 @@ func TestHavenForkRetainsForecastOnDamagedSnapshotProof(t *testing.T) {
 	faults := &testfixture.SnapshotFaults{}
 	service, runtime, _, _ := testapp.SandboxFixtureWithBackend(t, faults.Check, testfixture.RestorableBackend)
 	ctx := t.Context()
-	principal := authorization.Principal{TenantID: "tenant"}
-	source := (testfixture.SandboxClaims{App: service}).Claim(t, "source", nil, egress.Policy{Mode: "none"})
-	checkpoint, err := service.CommandAdmission.Execute(ctx, principal, "checkpoint", operation.Intent{Action: "checkpoint", SandboxID: source.Result.SandboxID})
+	principal := authorization.Principal{
+		TenantID: "tenant",
+	}
+	source := (testfixture.SandboxClaims{
+		App: service,
+	}).Claim(t, "source", nil, egress.Policy{
+		Mode: "none",
+	})
+	checkpoint, err := service.CommandAdmission.Execute(ctx, principal, "checkpoint", operation.Intent{
+		Action:    "checkpoint",
+		SandboxID: source.Result.SandboxID,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,7 +97,11 @@ func TestHavenForkRetainsForecastOnDamagedSnapshotProof(t *testing.T) {
 		}
 		return nil
 	})
-	batch, err := service.Forks.AdmitFork(ctx, principal, "batch", operation.Intent{Action: "fork", CheckpointID: checkpoint.Result.CheckpointID, Count: 2})
+	batch, err := service.Forks.AdmitFork(ctx, principal, "batch", operation.Intent{
+		Action:       "fork",
+		CheckpointID: checkpoint.Result.CheckpointID,
+		Count:        2,
+	})
 	if !errors.Is(err, errs.ErrInterrupted) || batch.ID == "" {
 		t.Fatal(batch, err)
 	}
@@ -101,7 +114,7 @@ func TestHavenForkRetainsForecastOnDamagedSnapshotProof(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	result, err := db.ExecContext(ctx, `UPDATE snapshots SET manifest_hash='damaged' WHERE active_id=?`, batch.Result.SnapshotID)
+	result, err := db.ExecContext(ctx, `UPDATE snapshots SET manifest_hash='damaged' WHERE id=?`, batch.Result.SnapshotID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -160,7 +173,7 @@ func TestHavenForkBatchAdmissionIsAtomic(t *testing.T) {
 		t.Fatal(acceptedOperation, err)
 	}
 	var after, slots int
-	if err := service.State.Database().QueryRow("SELECT (SELECT COUNT(*) FROM operations),(SELECT SUM(sandbox_slots) FROM quota_resources WHERE deleted_at IS NULL)").Scan(&after, &slots); err != nil || after != before || slots != 1 || runtime.Count("capture") != 0 || runtime.Count("launch") != 1 {
+	if err := service.State.Database().QueryRow("SELECT (SELECT COUNT(*) FROM operations),(SELECT SUM(sandbox_slots) FROM quota_resources)").Scan(&after, &slots); err != nil || after != before || slots != 1 || runtime.Count("capture") != 0 || runtime.Count("launch") != 1 {
 		t.Fatal("rejected batch left intent or launched effects", after, before, slots, err)
 	}
 }

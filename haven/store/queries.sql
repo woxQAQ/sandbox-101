@@ -4,13 +4,13 @@ VALUES(sqlc.arg(path),sqlc.arg(operation_id),sqlc.arg(step_key),sqlc.arg(receipt
  (SELECT COUNT(*) FROM deletion_claims WHERE operation_id=sqlc.arg(operation_id) AND step_key=sqlc.arg(step_key)));
 
 -- name: LiveDeletionHash :one
-SELECT receipt_hash FROM deletion_claims WHERE deleted_at IS NULL AND path=? AND operation_id=? AND step_key=?;
+SELECT receipt_hash FROM deletion_claims WHERE claimed=1 AND path=? AND operation_id=? AND step_key=?;
 
 -- name: ReadDeletionReceipt :one
 SELECT receipt_hash,receipt FROM deletion_claims WHERE path=? AND operation_id=? AND step_key=?;
 
--- name: DeleteMatchingReceipt :execrows
-UPDATE deletion_claims SET deleted_at=CURRENT_TIMESTAMP WHERE deleted_at IS NULL AND path=? AND operation_id=? AND step_key=? AND receipt_hash=?;
+-- name: SettleMatchingReceipt :execrows
+UPDATE deletion_claims SET claimed=0 WHERE claimed=1 AND path=? AND operation_id=? AND step_key=? AND receipt_hash=?;
 
 -- name: ListSandboxTokenDigests :many
 SELECT id, token_digest FROM sandboxes WHERE token_digest<>'' ORDER BY id;

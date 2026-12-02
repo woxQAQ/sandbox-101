@@ -18,7 +18,7 @@ type ResourceRequest struct {
 	TenantID          string      `json:"tenant_id,omitempty"`
 	Key               string      `json:"key,omitempty"`
 	Image             string      `json:"image,omitempty"`
-	Shape             types.Shape `json:"shape,omitempty"`
+	Shape             types.Shape `json:"shape"`
 	SandboxID         string      `json:"sandbox_id,omitempty"`
 	SnapshotID        string      `json:"snapshot_id,omitempty"`
 	ExpectedInstance  string      `json:"expected_instance,omitempty"`

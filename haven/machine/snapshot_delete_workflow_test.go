@@ -27,10 +27,10 @@ func TestHavenSnapshotDeleteAtomicRetirement(t *testing.T) {
 		table     string
 		condition string
 	}{
-		{"UPDATE OF deleted_at", "snapshots", "1"},
-		{"UPDATE OF deleted_at", "snapshots", "1"},
-		{"UPDATE OF deleted_at", "quota_resources", "OLD.kind='snapshot'"},
-		{"UPDATE OF deleted_at", "deletion_claims", "1"},
+		{"DELETE", "snapshots", "1"},
+		{"DELETE", "snapshots", "1"},
+		{"DELETE", "quota_resources", "OLD.kind='snapshot'"},
+		{"UPDATE OF claimed", "deletion_claims", "1"},
 		{"UPDATE", "operation_steps", "NEW.cleanup_status='done'"},
 		{"UPDATE", "operation_steps", "NEW.action='snapshot_delete' AND NEW.status='succeeded'"},
 		{"UPDATE", "operations", "NEW.status='succeeded'"},
@@ -51,7 +51,7 @@ func TestHavenSnapshotDeleteAtomicRetirement(t *testing.T) {
 				if testutil.Terminal(step.Status) || step.Phase != "files_removed" {
 					t.Fatal("snapshot retirement denial committed", step.Phase)
 				}
-				snapshotDeleteCost(t, fixture, 192)
+				snapshotDeleteCost(t, fixture, 192, 1)
 				if _, err := os.Stat(step.Input.Source.Snapshot.Dir); !os.IsNotExist(err) {
 					t.Fatal("fixture did not reclaim snapshot bytes", err)
 				}
@@ -63,7 +63,7 @@ func TestHavenSnapshotDeleteAtomicRetirement(t *testing.T) {
 					reason := fixture.Service.Workers.State(operation.ID).Err
 					t.Fatal(done.Phase, reason)
 				}
-				snapshotDeleteCost(t, fixture, 0)
+				snapshotDeleteCost(t, fixture, 0, 0)
 			})
 		}
 	}
@@ -82,7 +82,7 @@ func TestHavenSnapshotDeleteBackingRetirement(t *testing.T) {
 			if step := awaitSnapshotDelete(t, service, operation.ID); step.Status != "succeeded" {
 				t.Fatal(step.Phase)
 			}
-			if _, err := service.State.Database().Exec(fmt.Sprintf("CREATE TRIGGER deny_backing_fee BEFORE UPDATE OF deleted_at ON quota_resources WHEN OLD.kind='snapshot' BEGIN SELECT RAISE(%s); END", mode)); err != nil {
+			if _, err := service.State.Database().Exec(fmt.Sprintf("CREATE TRIGGER deny_backing_fee BEFORE DELETE ON quota_resources WHEN OLD.kind='snapshot' BEGIN SELECT RAISE(%s); END", mode)); err != nil {
 				t.Fatal(err)
 			}
 			clone := fixture.Clones[0]
@@ -98,9 +98,9 @@ func TestHavenSnapshotDeleteBackingRetirement(t *testing.T) {
 			if testutil.Terminal(step.Status) || step.State.Phase != "files_removed" {
 				t.Fatal("backing fee denial partially retired VM", step.State)
 			}
-			snapshotDeleteCost(t, fixture, 192)
+			snapshotDeleteCost(t, fixture, 192, 0)
 			var backing, versions int
-			if err = service.State.Database().QueryRow("SELECT (SELECT COUNT(*) FROM vm_generations WHERE deleted_at IS NULL AND vm_id=? AND memory_path<>''),(SELECT COUNT(*) FROM vm_generations WHERE deleted_at IS NULL AND vm_id=?)", clone.Result.VMID, clone.Result.VMID).Scan(&backing, &versions); err != nil || backing != 1 || versions != 1 {
+			if err = service.State.Database().QueryRow("SELECT (SELECT COUNT(*) FROM vm_generations WHERE vm_id=? AND memory_path<>''),(SELECT COUNT(*) FROM vm_generations WHERE vm_id=?)", clone.Result.VMID, clone.Result.VMID).Scan(&backing, &versions); err != nil || backing != 1 || versions != 1 {
 				t.Fatal("last backing retirement not atomic", backing, versions, err)
 			}
 			if _, err = service.State.Database().Exec("DROP TRIGGER deny_backing_fee"); err != nil {
@@ -111,7 +111,7 @@ func TestHavenSnapshotDeleteBackingRetirement(t *testing.T) {
 				reason := fixture.Service.Workers.State(release.ID).Err
 				t.Fatal(done.State, reason)
 			}
-			snapshotDeleteCost(t, fixture, 0)
+			snapshotDeleteCost(t, fixture, 0, 0)
 		})
 	}
 }
@@ -187,7 +187,7 @@ func TestHavenSnapshotDeleteRetainsUncertainObjects(t *testing.T) {
 			if step := awaitSnapshotDelete(t, service, operation.ID); testutil.Terminal(step.Status) {
 				t.Fatal("uncertain snapshot retired", step.Phase)
 			}
-			snapshotDeleteCost(t, fixture, 192)
+			snapshotDeleteCost(t, fixture, 192, 1)
 			if marker != "" {
 				if data, err := os.ReadFile(marker); err != nil || string(data) != "retained" {
 					t.Fatal("unknown material removed", err)
@@ -224,7 +224,7 @@ func TestHavenSnapshotDeleteFailedBacking(t *testing.T) {
 	if step := testutil.AwaitColdWorker(t, service, release.ID); step.Status != "succeeded" {
 		t.Fatal(step.State)
 	}
-	snapshotDeleteCost(t, fixture, 192)
+	snapshotDeleteCost(t, fixture, 192, 0)
 	discard, err := service.VMReclamation.AdmitDiscard(context.Background(), machine.DiscardRequest{
 		TenantID:          "tenant",
 		Key:               "discard-last-backing",
@@ -239,7 +239,7 @@ func TestHavenSnapshotDeleteFailedBacking(t *testing.T) {
 		reason := service.Workers.State(discard.ID).Err
 		t.Fatal(step.State, reason)
 	}
-	snapshotDeleteCost(t, fixture, 0)
+	snapshotDeleteCost(t, fixture, 0, 0)
 }
 
 func TestHavenSnapshotDeleteUnlinkedReader(t *testing.T) {
@@ -273,7 +273,7 @@ func TestHavenSnapshotDeleteUnlinkedReader(t *testing.T) {
 	if pending := awaitSnapshotDelete(t, fixture.Service, operation.ID); testutil.Terminal(pending.Status) {
 		t.Fatal("unlinked reader was treated as reclaimed")
 	}
-	snapshotDeleteCost(t, fixture, 192)
+	snapshotDeleteCost(t, fixture, 192, 1)
 	if err = file.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -281,7 +281,7 @@ func TestHavenSnapshotDeleteUnlinkedReader(t *testing.T) {
 	if done := awaitSnapshotDelete(t, fixture.Service, operation.ID); done.Status != "succeeded" {
 		t.Fatal(done.Phase)
 	}
-	snapshotDeleteCost(t, fixture, 0)
+	snapshotDeleteCost(t, fixture, 0, 0)
 }
 
 func TestHavenSnapshotDelete(t *testing.T) {
@@ -320,7 +320,7 @@ func TestHavenSnapshotDelete(t *testing.T) {
 			if clones > 0 {
 				want = 192
 			}
-			snapshotDeleteCost(t, fixture, want)
+			snapshotDeleteCost(t, fixture, want, 0)
 			fixture.Service = testapp.ReopenCloneService(t, service, fixture.Backend)
 			service = fixture.Service
 			for index, clone := range fixture.Clones {
@@ -347,7 +347,7 @@ func TestHavenSnapshotDelete(t *testing.T) {
 				if index == len(fixture.Clones)-1 {
 					want = 0
 				}
-				snapshotDeleteCost(t, fixture, want)
+				snapshotDeleteCost(t, fixture, want, 0)
 			}
 			after, err := service.OperationMonitor.GetForTenant(context.Background(), "tenant", fixture.Capture.ID)
 			if err != nil || !reflect.DeepEqual(after, original) {
@@ -393,7 +393,7 @@ func TestHavenSnapshotDeleteRecovery(t *testing.T) {
 				reason := fixture.Service.Workers.State(acceptedOperation.ID).Err
 				t.Fatal(step.Phase, reason)
 			}
-			snapshotDeleteCost(t, fixture, 0)
+			snapshotDeleteCost(t, fixture, 0, 0)
 		})
 	}
 }
@@ -472,11 +472,11 @@ func awaitSnapshotDelete(t *testing.T, service *application.App, id string) mach
 	}
 }
 
-func snapshotDeleteCost(t *testing.T, fixture *snapshotDeletionFixture, want int) {
+func snapshotDeleteCost(t *testing.T, fixture *snapshotDeletionFixture, want, owner int) {
 	t.Helper()
-	var cost, owner int
-	if err := fixture.Service.State.Database().QueryRow("SELECT (SELECT COALESCE(SUM(storage_mib),0) FROM quota_resources WHERE deleted_at IS NULL AND kind='snapshot' AND resource_key=?),(SELECT COUNT(*) FROM snapshots WHERE id=? AND source_kind='capture')", fixture.Capture.Result.SnapshotID, fixture.Capture.Result.SnapshotID).Scan(&cost, &owner); err != nil || cost != want || owner != 1 {
-		t.Fatal("snapshot debt or permanent owner changed", cost, owner, err)
+	var cost, ownerRows int
+	if err := fixture.Service.State.Database().QueryRow("SELECT (SELECT COALESCE(SUM(storage_mib),0) FROM quota_resources WHERE kind='snapshot' AND resource_key=?),(SELECT COUNT(*) FROM snapshots WHERE id=? AND source_kind='capture')", fixture.Capture.Result.SnapshotID, fixture.Capture.Result.SnapshotID).Scan(&cost, &ownerRows); err != nil || cost != want || ownerRows != owner {
+		t.Fatal("snapshot debt or catalog row changed", cost, ownerRows, err)
 	}
 }
 

@@ -140,9 +140,7 @@ WHERE refill.step_key = 'supply' AND refill.action = 'refill' AND refill.status 
                     AND cleanup.cleanup_status IN ('armed','pending','blocked','transferred'));
 
 CREATE TABLE vms (
-	deleted_at TEXT,
-	id TEXT NOT NULL,
-	active_id TEXT GENERATED ALWAYS AS (CASE WHEN deleted_at IS NULL THEN id END) UNIQUE,
+	id TEXT NOT NULL UNIQUE,
 	slot INTEGER NOT NULL CHECK(slot>=0),
 	current_instance TEXT NOT NULL,
 	state TEXT NOT NULL CHECK(state IN ('creating','created','running','stopped')),
@@ -168,12 +166,7 @@ CREATE TABLE vms (
 	CHECK((network_operation_id IS NULL) = (network_instance='')),
 	CHECK((network_policy_hash IS NULL) = (network_retirement_step IS NULL))
 );
-CREATE INDEX current_vm_ids
-ON vms(id)
-WHERE deleted_at IS NULL;
-CREATE UNIQUE INDEX current_vm_slots
-ON vms(slot)
-WHERE deleted_at IS NULL;
+CREATE UNIQUE INDEX vm_slots ON vms(slot);
 
 -- vm_generations merges the former instances, resource_versions and
 -- vm_memory_backings rows: one active row per original resource step fixes the
@@ -181,9 +174,7 @@ WHERE deleted_at IS NULL;
 -- memory-ranges backing, together with the restore source snapshot for
 -- reverse dependency lookups.
 CREATE TABLE vm_generations (
-	deleted_at TEXT,
 	vm_id TEXT NOT NULL,
-	active_vm_id TEXT GENERATED ALWAYS AS (CASE WHEN deleted_at IS NULL THEN vm_id END) REFERENCES vms(active_id),
 	operation_id TEXT NOT NULL,
 	step_key TEXT NOT NULL,
 	instance TEXT NOT NULL CHECK(instance<>''),
@@ -202,13 +193,13 @@ CREATE TABLE vm_generations (
 	FOREIGN KEY(operation_id,step_key) REFERENCES operation_steps(operation_id,step_key)
 );
 
-CREATE UNIQUE INDEX current_generation_instances ON vm_generations(instance) WHERE deleted_at IS NULL;
+CREATE UNIQUE INDEX generation_instances ON vm_generations(instance);
 
-CREATE UNIQUE INDEX current_memory_backings ON vm_generations(memory_path) WHERE deleted_at IS NULL AND memory_path<>'';
+CREATE UNIQUE INDEX memory_backings ON vm_generations(memory_path) WHERE memory_path<>'';
 
-CREATE INDEX current_generations_by_vm ON vm_generations(vm_id) WHERE deleted_at IS NULL;
+CREATE INDEX generations_by_vm ON vm_generations(vm_id);
 
-CREATE INDEX generations_by_snapshot ON vm_generations(source_snapshot_id) WHERE deleted_at IS NULL AND source_snapshot_id<>'';
+CREATE INDEX generations_by_snapshot ON vm_generations(source_snapshot_id) WHERE source_snapshot_id<>'';
 
 CREATE TABLE images (
 	digest TEXT PRIMARY KEY NOT NULL,
@@ -229,7 +220,6 @@ CREATE TABLE images (
 CREATE INDEX published_images ON images(manifest_hash) WHERE manifest IS NOT NULL;
 
 CREATE TABLE image_caches (
-	deleted_at TEXT,
 	builder TEXT NOT NULL,
 	diff_id TEXT NOT NULL,
 	witness_hash TEXT NOT NULL,
@@ -239,18 +229,14 @@ CREATE TABLE image_caches (
 	-- can be summed from durable rows without decoding the cache witness.
 	host_bytes INTEGER NOT NULL DEFAULT 0 CHECK(typeof(host_bytes)='integer' AND host_bytes>=0)
 );
-CREATE UNIQUE INDEX current_image_caches
-ON image_caches(builder,diff_id)
-WHERE deleted_at IS NULL;
+CREATE UNIQUE INDEX image_cache_keys
+ON image_caches(builder,diff_id);
 
 CREATE INDEX image_caches_by_source
-ON image_caches(source_operation_id)
-WHERE deleted_at IS NULL;
+ON image_caches(source_operation_id);
 
 CREATE TABLE snapshots (
-	deleted_at TEXT,
-	id TEXT NOT NULL,
-	active_id TEXT GENERATED ALWAYS AS (CASE WHEN deleted_at IS NULL THEN id END) UNIQUE,
+	id TEXT NOT NULL UNIQUE,
 	source_vm_id TEXT NOT NULL,
 	tenant_id TEXT NOT NULL,
 	capture_operation_id TEXT NOT NULL REFERENCES operations(id),
@@ -267,45 +253,38 @@ CREATE TABLE snapshots (
 	CHECK((manifest_hash IS NULL) = (record_hash=''))
 );
 
-CREATE INDEX current_snapshot_ids
-ON snapshots(id)
-WHERE deleted_at IS NULL;
-
 CREATE TABLE snapshot_source_leases (
-	deleted_at TEXT,
 	snapshot_id TEXT NOT NULL,
-	active_snapshot_id TEXT GENERATED ALWAYS AS (CASE WHEN deleted_at IS NULL THEN snapshot_id END) REFERENCES snapshots(active_id),
 	operation_id TEXT NOT NULL,
 	step_key TEXT NOT NULL,
 	FOREIGN KEY(operation_id,step_key) REFERENCES operation_steps(operation_id,step_key)
 );
-CREATE UNIQUE INDEX current_snapshot_source_steps ON snapshot_source_leases(operation_id,step_key) WHERE deleted_at IS NULL;
+CREATE UNIQUE INDEX snapshot_source_steps ON snapshot_source_leases(operation_id,step_key);
 
-CREATE INDEX source_leases_by_snapshot ON snapshot_source_leases(snapshot_id) WHERE deleted_at IS NULL;
+CREATE INDEX source_leases_by_snapshot ON snapshot_source_leases(snapshot_id);
 
 CREATE TABLE quota_resources (
-	deleted_at TEXT,
-	active_resource_key TEXT GENERATED ALWAYS AS (CASE WHEN deleted_at IS NULL THEN resource_key END),
 	tenant_id TEXT NOT NULL,
 	kind TEXT NOT NULL CHECK(kind IN ('sandbox_slot','build_slot','vm_disk','snapshot','pending_storage')),
 	resource_key TEXT NOT NULL,
 	sandbox_slots INTEGER NOT NULL CHECK(typeof(sandbox_slots)='integer' AND sandbox_slots>=0),
 	storage_mib INTEGER NOT NULL CHECK(typeof(storage_mib)='integer' AND storage_mib>=0),
 	source_operation_id TEXT NOT NULL REFERENCES operations(id),
-	UNIQUE(tenant_id,kind,active_resource_key)
+	UNIQUE(tenant_id,kind,resource_key)
 );
 
-CREATE INDEX current_quota_costs ON quota_resources(tenant_id,kind,resource_key) WHERE deleted_at IS NULL;
-
+-- deletion_claims is an append-only receipt ledger: rows are never deleted.
+-- claimed=1 marks the path's current exclusive claim; settling the claim
+-- (claimed=0) keeps the verified receipt as historical proof.
 CREATE TABLE deletion_claims (
-	deleted_at TEXT,
 	path TEXT NOT NULL,
 	operation_id TEXT NOT NULL,
 	step_key TEXT NOT NULL,
 	ordinal INTEGER NOT NULL CHECK(ordinal>=0),
 	receipt_hash TEXT NOT NULL,
 	receipt BLOB NOT NULL,
+	claimed INTEGER NOT NULL DEFAULT 1 CHECK(claimed IN (0,1)),
 	PRIMARY KEY(operation_id,step_key,path),
 	FOREIGN KEY(operation_id,step_key) REFERENCES operation_steps(operation_id,step_key)
 );
-CREATE UNIQUE INDEX current_deletion_paths ON deletion_claims(path) WHERE deleted_at IS NULL;
+CREATE UNIQUE INDEX current_deletion_paths ON deletion_claims(path) WHERE claimed=1;

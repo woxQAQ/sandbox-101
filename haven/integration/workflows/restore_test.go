@@ -165,7 +165,7 @@ func TestHavenRestoreHandoffRejectsSQL(t *testing.T) {
 		condition string
 	}{
 		{"UPDATE OF memory_path", "vm_generations", "NEW.memory_path<>''"},
-		{"UPDATE OF deleted_at", "snapshot_source_leases", "1"},
+		{"DELETE", "snapshot_source_leases", "1"},
 		{"UPDATE OF memory_path", "vm_generations", "NEW.memory_path<>'' AND NEW.state<>'deleted'"},
 		{"UPDATE OF progress", "operation_steps", "CAST(NEW.progress AS TEXT) LIKE '%backing_ready%'"},
 	} {

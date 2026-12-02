@@ -43,7 +43,7 @@ func TestRestoreRechecksCaptureFilesBeforeCreatingBacking(t *testing.T) {
 	}
 	var leases int
 	err = service.State.Database().QueryRowContext(t.Context(), `SELECT count(*) FROM snapshot_source_leases
-		WHERE snapshot_id=? AND operation_id=? AND step_key='resource' AND deleted_at IS NULL`, source.Result.SnapshotID, clone.ID).Scan(&leases)
+		WHERE snapshot_id=? AND operation_id=? AND step_key='resource'`, source.Result.SnapshotID, clone.ID).Scan(&leases)
 	if err != nil || leases != 1 {
 		t.Fatal("damaged capture lost its restore lease", leases, err)
 	}

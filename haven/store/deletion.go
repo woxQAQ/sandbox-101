@@ -106,7 +106,7 @@ func RetireDeletionReceipt(ctx context.Context, tx *sql.Tx, operationID, stepKey
 	if err != nil {
 		return err
 	}
-	return RequireOne(dbgen.New(tx).DeleteMatchingReceipt(ctx, dbgen.DeleteMatchingReceiptParams{
+	return RequireOne(dbgen.New(tx).SettleMatchingReceipt(ctx, dbgen.SettleMatchingReceiptParams{
 		Path:        intent.Path,
 		OperationID: operationID,
 		StepKey:     stepKey,

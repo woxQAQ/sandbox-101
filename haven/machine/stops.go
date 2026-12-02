@@ -40,9 +40,8 @@ type Stops struct {
 }
 
 type VMStopsDependencies struct {
-	VMGuards  VMGuards
+	VMExecution
 	Lifetime  *execution.Lifetime
-	Workers   *execution.Workers
 	Proofs    ResourceProofs
 	Backend   StopBackend
 	Ownership StopOwnershipReader

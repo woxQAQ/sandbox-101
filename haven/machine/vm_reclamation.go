@@ -41,9 +41,8 @@ type VMReclamation struct {
 }
 
 type VMReclamationDependencies struct {
-	VMGuards  VMGuards
+	VMExecution
 	Lifetime  *execution.Lifetime
-	Workers   *execution.Workers
 	Proofs    ResourceProofs
 	Backend   VMReclamationBackend
 	Finalizer *operation.Finalizer

@@ -30,8 +30,13 @@ type imageImportState struct {
 	FailedPhase string                           `json:"failed_phase,omitempty"`
 	Boundary    *imageimport.ImageImportBoundary `json:"boundary,omitempty"`
 	Layers      []imageimport.ImageLayerProof    `json:"layers,omitempty"`
-	Proof       *imageimport.ImageImportProof    `json:"proof,omitempty"`
-	Error       string                           `json:"error,omitempty"`
+	// FundedBytes accumulates the layer bytes this import moved from its
+	// unlanded reservation onto cache rows of its own; layers reusing caches
+	// funded by other imports are excluded. Retired cache rows are deleted,
+	// so this is the durable deduction history verifyImportCharges rechecks.
+	FundedBytes int64                         `json:"funded_bytes,omitempty"`
+	Proof       *imageimport.ImageImportProof `json:"proof,omitempty"`
+	Error       string                        `json:"error,omitempty"`
 }
 type imageImportStep struct {
 	OperationID string
@@ -95,6 +100,9 @@ func transitionImport(ctx context.Context, tx *sql.Tx, step imageImportStep, pre
 	if len(next.Layers) < n || (n > 0 && !reflect.DeepEqual(current.State.Layers, next.Layers[:n])) {
 		return fmt.Errorf("image import layer history changed")
 	}
+	if next.FundedBytes < current.State.FundedBytes {
+		return fmt.Errorf("image import funded history shrank")
+	}
 	// The preparation boundary and the output proof are write-once witnesses.
 	if current.State.Boundary != nil && !reflect.DeepEqual(current.State.Boundary, next.Boundary) {
 		return fmt.Errorf("image preparation changed")
@@ -134,12 +142,6 @@ func (i *Images) saveImageImport(step *imageImportStep, phase string) error {
 		_ = tx.Rollback()
 	}()
 	operations := operation.NewInTx(tx)
-	if err = transitionImport(i.ctx, tx, *step, previousPhase, "running"); err != nil {
-		return err
-	}
-	if err = operations.MarkRunning(i.ctx, step.OperationID); err != nil {
-		return err
-	}
 	catalog := dbgen.New(tx)
 	for _, layer := range step.State.Layers {
 		if layer.Cache == nil {
@@ -189,9 +191,16 @@ func (i *Images) saveImageImport(step *imageImportStep, phase string) error {
 			})); err != nil {
 				return err
 			}
+			step.State.FundedBytes += cache.PhysicalBytes
 		} else {
 			return err
 		}
+	}
+	if err = transitionImport(i.ctx, tx, *step, previousPhase, "running"); err != nil {
+		return err
+	}
+	if err = operations.MarkRunning(i.ctx, step.OperationID); err != nil {
+		return err
 	}
 	if err = tx.Commit(); err != nil {
 		return err
@@ -202,14 +211,14 @@ func (i *Images) saveImageImport(step *imageImportStep, phase string) error {
 
 // verifyImportCharges proves every landed layer still carries its own physical
 // charge and that the import row still owns exactly the frozen reservation minus
-// the layers this import landed. A tampered remainder is refused rather than
-// handed over, so the derived host budget cannot silently shrink.
+// the funded bytes this import accumulated. The funded total lives in the
+// step's progress: retired cache rows are deleted, and layers reusing another
+// import's cache were never deducted here, so neither can re-derive it. A
+// tampered remainder is refused rather than handed over, so the derived host
+// budget cannot silently shrink.
 func verifyImportCharges(ctx context.Context, q *sql.Tx, source imageImportStep) error {
 	catalog := dbgen.New(q)
-	landed, err := catalog.SumImportCacheBytes(ctx, source.OperationID)
-	if err != nil {
-		return err
-	}
+	landed := source.State.FundedBytes
 	charge, err := catalog.GetImportHostCharge(ctx, source.Input.Options.Digest)
 	if err != nil {
 		return err

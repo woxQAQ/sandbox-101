@@ -46,12 +46,20 @@ func TestWarmMaintenanceReducesTargetWithInflightClonesAcrossRestart(t *testing.
 	service, _, _ := testapp.GoldenSupplyFixtureWithFault(t, 2, faults.Check)
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
-	principal := authorization.Principal{TenantID: "tenant"}
+	principal := authorization.Principal{
+		TenantID: "tenant",
+	}
 	snapshot := testapp.WarmSnapshot(t, service)
 	clones := make(map[string]supply.PoolReservation)
 	faults.Set(interruptCommittedAdmission)
-	for _, key := range []string{"first", "second"} {
-		refill, err := service.Supply.AdmitRefill(ctx, principal, key, operation.Intent{Action: "refill", SnapshotID: snapshot})
+	for _, key := range []string{
+		"first",
+		"second",
+	} {
+		refill, err := service.Supply.AdmitRefill(ctx, principal, key, operation.Intent{
+			Action:     "refill",
+			SnapshotID: snapshot,
+		})
 		if !errors.Is(err, errs.ErrInterrupted) || refill.ID == "" {
 			t.Fatalf("%s refill admission: id=%q err=%v", key, refill.ID, err)
 		}
@@ -62,7 +70,13 @@ func TestWarmMaintenanceReducesTargetWithInflightClonesAcrossRestart(t *testing.
 		clones[refill.ID] = member
 	}
 	faults.Set(nil)
-	service = testapp.ReopenWithWarmTargets(t, service, []supply.WarmTarget{{TenantID: principal.TenantID, SnapshotID: snapshot, Target: 1}})
+	service = testapp.ReopenWithWarmTargets(t, service, []supply.WarmTarget{
+		{
+			TenantID:   principal.TenantID,
+			SnapshotID: snapshot,
+			Target:     1,
+		},
+	})
 	for id, original := range clones {
 		finished, err := service.OperationMonitor.Wait(ctx, principal, id)
 		if err != nil || finished.Status != "succeeded" || finished.Result.VMID != original.VMID {
@@ -83,7 +97,10 @@ func TestWarmMaintenanceReducesTargetWithInflightClonesAcrossRestart(t *testing.
 	if err != nil || ready != 1 {
 		t.Fatalf("target reduced to 1: ready=%d err=%v", ready, err)
 	}
-	claim, err := service.CommandAdmission.Execute(ctx, principal, "claim-survivor", operation.Intent{Action: "claim", SnapshotID: snapshot})
+	claim, err := service.CommandAdmission.Execute(ctx, principal, "claim-survivor", operation.Intent{
+		Action:     "claim",
+		SnapshotID: snapshot,
+	})
 	if err != nil || claim.Result.VMID != survivor {
 		t.Fatalf("warm claim returned VM %q, want surviving clone %q: %v", claim.Result.VMID, survivor, err)
 	}
@@ -93,10 +110,16 @@ func TestWarmMaintenanceIsolatesCorruptMemberFromWorkflowAndLease(t *testing.T) 
 	testutil.ParallelLifecycle(t)
 	var faults testfixture.SnapshotFaults
 	service, _, _ := testapp.GoldenSupplyFixtureWithFault(t, 2, faults.Check)
-	principal := authorization.Principal{TenantID: "tenant"}
+	principal := authorization.Principal{
+		TenantID: "tenant",
+	}
 	bad := refillWarmMember(t, service, "unreadable")
 	good := refillWarmMember(t, service, "healthy")
-	lease := (testfixture.SandboxClaims{App: service}).Claim(t, "lease", nil, egress.Policy{Mode: "none"})
+	lease := (testfixture.SandboxClaims{
+		App: service,
+	}).Claim(t, "lease", nil, egress.Policy{
+		Mode: "none",
+	})
 	unpublishWarmSnapshot(t, service, bad.SnapshotID)
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
@@ -116,7 +139,12 @@ func TestWarmMaintenanceIsolatesCorruptMemberFromWorkflowAndLease(t *testing.T) 
 	}
 	faults.Set(interruptCommittedAdmission)
 	cold, err := service.Sandboxes.AdmitClaim(ctx, principal, "interrupted-cold", operation.Intent{
-		Action: "claim", Image: testfixture.ColdImage, Shape: testfixture.ColdShape, Policy: egress.Policy{Mode: "none"},
+		Action: "claim",
+		Image:  testfixture.ColdImage,
+		Shape:  testfixture.ColdShape,
+		Policy: egress.Policy{
+			Mode: "none",
+		},
 	})
 	if !errors.Is(err, errs.ErrInterrupted) || cold.ID == "" {
 		t.Fatalf("cold admission: id=%q err=%v", cold.ID, err)
@@ -158,8 +186,11 @@ func refillWarmMember(t *testing.T, service *application.App, key string) supply
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	refill, err := service.CommandAdmission.Execute(ctx, authorization.Principal{TenantID: "tenant"}, key, operation.Intent{
-		Action: "refill", SnapshotID: testapp.WarmSnapshot(t, service),
+	refill, err := service.CommandAdmission.Execute(ctx, authorization.Principal{
+		TenantID: "tenant",
+	}, key, operation.Intent{
+		Action:     "refill",
+		SnapshotID: testapp.WarmSnapshot(t, service),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -173,8 +204,11 @@ func refillWarmMember(t *testing.T, service *application.App, key string) supply
 
 func unpublishWarmSnapshot(t *testing.T, service *application.App, snapshotID string) {
 	t.Helper()
-	_, err := service.CommandAdmission.Execute(t.Context(), authorization.Principal{TenantID: "tenant"}, "unpublish", operation.Intent{
-		Action: "checkpoint_delete", CheckpointID: snapshotID,
+	_, err := service.CommandAdmission.Execute(t.Context(), authorization.Principal{
+		TenantID: "tenant",
+	}, "unpublish", operation.Intent{
+		Action:       "checkpoint_delete",
+		CheckpointID: snapshotID,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -213,8 +247,8 @@ func requireWarmCustody(t *testing.T, service *application.App, member supply.Po
 	var warm, live, diskMiB int
 	err := service.State.Database().QueryRowContext(t.Context(), `SELECT
 		(SELECT COUNT(*) FROM unclaimed_warm_members WHERE vm_id=?),
-		(SELECT COUNT(*) FROM vms WHERE id=? AND deleted_at IS NULL),
-		(SELECT COALESCE(SUM(storage_mib),0) FROM quota_resources WHERE kind='vm_disk' AND source_operation_id=? AND deleted_at IS NULL)`,
+		(SELECT COUNT(*) FROM vms WHERE id=?),
+		(SELECT COALESCE(SUM(storage_mib),0) FROM quota_resources WHERE kind='vm_disk' AND source_operation_id=?)`,
 		member.VMID, member.VMID, member.Source.OperationID).Scan(&warm, &live, &diskMiB)
 	if err != nil || warm != want || live != want || diskMiB != want*int(testfixture.ColdShape.DiskMiB) {
 		t.Fatalf("VM %s: warm=%d live=%d disk=%d MiB, want %d live warm members with matching disk charge: %v", member.VMID, warm, live, diskMiB, want, err)

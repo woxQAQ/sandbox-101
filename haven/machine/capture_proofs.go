@@ -241,14 +241,24 @@ func (c *Captures) captureProof(ctx context.Context, tx *sql.Tx, step CaptureSte
 			return currentMachine, fmt.Errorf("capture responsibility missing: %v", err)
 		}
 	}
-	owners, err := dbgen.New(tx).CountCaptureOwner(ctx, dbgen.CountCaptureOwnerParams{
-		ID:                 publication.ID,
-		TenantID:           publication.TenantID,
-		CaptureOperationID: step.OperationID,
-	})
-
+	owners, err := countCaptureOwnerInTx(ctx, tx, publication.ID, publication.TenantID, step.OperationID)
 	if err != nil || owners != 1 {
 		return currentMachine, fmt.Errorf("capture responsibility missing: %v", err)
 	}
 	return currentMachine, nil
+}
+
+// countCaptureOwnerInTx proves the original capture operation froze exactly
+// this snapshot identity and tenant. The snapshots row is hard-deleted at
+// retirement, so the durable ownership proof is the capture step's immutable
+// input rather than a retained catalog row.
+func countCaptureOwnerInTx(ctx context.Context, tx *sql.Tx, snapshotID, tenantID, captureOperationID string) (int64, error) {
+	capture, err := LoadCaptureInTx(ctx, tx, captureOperationID)
+	if err != nil {
+		return 0, err
+	}
+	if capture.Input.Snapshot.ID != snapshotID || capture.Input.Request.TenantID != tenantID {
+		return 0, nil
+	}
+	return 1, nil
 }

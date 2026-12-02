@@ -21,7 +21,11 @@ import (
 
 func TestHavenRemovedTargetCleansFailedRefill(t *testing.T) {
 	testutil.ParallelLifecycle(t)
-	for _, boundary := range []string{"maintenance", "restart after failure", "mismatched cleanup witness"} {
+	for _, boundary := range []string{
+		"maintenance",
+		"restart after failure",
+		"mismatched cleanup witness",
+	} {
 		t.Run(boundary, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 			defer cancel()
@@ -31,7 +35,9 @@ func TestHavenRemovedTargetCleansFailedRefill(t *testing.T) {
 				}
 				return nil
 			})
-			principal := authorization.Principal{TenantID: "tenant"}
+			principal := authorization.Principal{
+				TenantID: "tenant",
+			}
 			refill, err := service.CommandAdmission.Execute(ctx, principal, "refill", operation.Intent{
 				Action:     "refill",
 				SnapshotID: testapp.WarmSnapshot(t, service),
@@ -86,7 +92,9 @@ func TestHavenRemovedTargetCleansFailedRefill(t *testing.T) {
 			if err = service.State.Database().QueryRowContext(ctx, "SELECT id FROM operations WHERE scope_kind='node' AND idem_key=?", "warm-restart:"+refill.ID).Scan(&collectorID); err != nil {
 				t.Fatal("recovery did not admit cleanup for the failed refill", err)
 			}
-			if _, err = service.OperationMonitor.WaitManagement(ctx, authorization.Principal{Root: true}, collectorID); err != nil {
+			if _, err = service.OperationMonitor.WaitManagement(ctx, authorization.Principal{
+				Root: true,
+			}, collectorID); err != nil {
 				t.Fatal(err)
 			}
 			collector, err := supply.LoadSupplyCleanup(ctx, service.State.Database(), collectorID)
@@ -250,7 +258,7 @@ func TestHavenSupplyCleanupConservesResponsibility(t *testing.T) {
 				t.Fatal(err)
 			}
 			var vms, slots, storage int
-			if err = service.State.Database().QueryRow("SELECT (SELECT COUNT(*) FROM vms WHERE deleted_at IS NULL),(SELECT SUM(sandbox_slots) FROM quota_resources WHERE deleted_at IS NULL),(SELECT SUM(storage_mib) FROM quota_resources WHERE deleted_at IS NULL)").Scan(&vms, &slots, &storage); err != nil || pool != 0 || vms != 0 || slots != 0 || storage != 192 {
+			if err = service.State.Database().QueryRow("SELECT (SELECT COUNT(*) FROM vms),(SELECT SUM(sandbox_slots) FROM quota_resources),(SELECT SUM(storage_mib) FROM quota_resources)").Scan(&vms, &slots, &storage); err != nil || pool != 0 || vms != 0 || slots != 0 || storage != 192 {
 				t.Fatal(pool, vms, slots, storage, err)
 			}
 			unchanged, err := service.OperationMonitor.GetForTenant(ctx, "tenant", original.ID)

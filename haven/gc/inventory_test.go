@@ -27,14 +27,26 @@ func TestHavenGCInventoryUsesOneDatabaseSnapshot(t *testing.T) {
 	faults := &testfixture.SnapshotFaults{}
 	service, _, _, _ := testapp.SandboxFixtureWithFault(t, faults.Check)
 	ctx := t.Context()
-	tenant := authorization.Principal{TenantID: "tenant"}
-	claims := testfixture.SandboxClaims{App: service}
-	claim := claims.Claim(t, "claim", nil, egress.Policy{Mode: "none"})
-	pause, err := service.CommandAdmission.Execute(ctx, tenant, "pause", operation.Intent{Action: "pause", SandboxID: claim.Result.SandboxID})
+	tenant := authorization.Principal{
+		TenantID: "tenant",
+	}
+	claims := testfixture.SandboxClaims{
+		App: service,
+	}
+	claim := claims.Claim(t, "claim", nil, egress.Policy{
+		Mode: "none",
+	})
+	pause, err := service.CommandAdmission.Execute(ctx, tenant, "pause", operation.Intent{
+		Action:    "pause",
+		SandboxID: claim.Result.SandboxID,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := service.CommandAdmission.Execute(ctx, tenant, "release", operation.Intent{Action: "release", SandboxID: claim.Result.SandboxID}); err != nil {
+	if _, err := service.CommandAdmission.Execute(ctx, tenant, "release", operation.Intent{
+		Action:    "release",
+		SandboxID: claim.Result.SandboxID,
+	}); err != nil {
 		t.Fatal(err)
 	}
 	snapshotID := pause.Result.SnapshotID
@@ -42,7 +54,9 @@ func TestHavenGCInventoryUsesOneDatabaseSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = writer.Close() })
+	t.Cleanup(func() {
+		_ = writer.Close()
+	})
 
 	// The released snapshot is eligible. A pause step has no authority to hold a
 	// source lease, so this one commit both fences GC and pins the snapshot.
@@ -55,8 +69,14 @@ func TestHavenGCInventoryUsesOneDatabaseSnapshot(t *testing.T) {
 		committed = err == nil
 		return err
 	})
-	root := authorization.Principal{Root: true, TenantID: "root"}
-	options := types.GCOptions{DryRun: true, Budget: 15 * time.Second}
+	root := authorization.Principal{
+		Root:     true,
+		TenantID: "root",
+	}
+	options := types.GCOptions{
+		DryRun: true,
+		Budget: 15 * time.Second,
+	}
 	report, err := service.GC.Collect(ctx, root, "", options)
 	if err != nil {
 		t.Fatal(err)
@@ -149,7 +169,7 @@ func TestHavenActualOCICacheReaderAndReplacementFence(t *testing.T) {
 				t.Fatal("unconfirmed cache lacks independent cleanup", report)
 			}
 			var charge int
-			if err = service.State.Database().QueryRow("SELECT COUNT(*) FROM image_caches WHERE deleted_at IS NULL AND host_bytes>0").Scan(&charge); err != nil || charge != 1 {
+			if err = service.State.Database().QueryRow("SELECT COUNT(*) FROM image_caches WHERE host_bytes>0").Scan(&charge); err != nil || charge != 1 {
 				t.Fatal("uncertain cache retired physical charge", charge, err)
 			}
 			if condition == "reader" {
@@ -189,7 +209,7 @@ func TestHavenActualOCICacheReaderAndReplacementFence(t *testing.T) {
 				if _, err = os.Stat(path); err != nil {
 					t.Fatal("replaced cache file was deleted", err)
 				}
-				if err = service.State.Database().QueryRow("SELECT COUNT(*) FROM image_caches WHERE deleted_at IS NULL AND host_bytes>0").Scan(&charge); err != nil || charge != 1 {
+				if err = service.State.Database().QueryRow("SELECT COUNT(*) FROM image_caches WHERE host_bytes>0").Scan(&charge); err != nil || charge != 1 {
 					t.Fatal("replacement retired cache charge", charge, err)
 				}
 			}

@@ -47,9 +47,8 @@ type Captures struct {
 }
 
 type CapturesDependencies struct {
-	VMGuards  VMGuards
+	VMExecution
 	Lifetime  *execution.Lifetime
-	Workers   *execution.Workers
 	Backend   CaptureBackend
 	Ownership SandboxOwnershipReader
 }

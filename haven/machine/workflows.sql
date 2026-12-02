@@ -67,7 +67,7 @@ UPDATE operation_steps SET cleanup_status='done' WHERE cleanup_id=sqlc.arg(id) A
 -- name: CompletePendingCleanup :execrows
 UPDATE operation_steps SET cleanup_status='done' WHERE cleanup_id=sqlc.arg(id) AND operation_id=sqlc.arg(operation_id) AND cleanup_status='pending';
 -- name: RetireDeletionReceipt :execrows
-UPDATE deletion_claims SET deleted_at=CURRENT_TIMESTAMP WHERE deleted_at IS NULL AND path=? AND operation_id=? AND step_key=?;
+UPDATE deletion_claims SET claimed=0 WHERE claimed=1 AND path=? AND operation_id=? AND step_key=?;
 
 
 -- name: RetainCleanup :execrows
@@ -82,6 +82,6 @@ WHERE operation_id=sqlc.arg(operation_id) AND step_key=sqlc.arg(step_key) AND cl
 -- name: GetRetainedCleanup :one
 SELECT operation_id,cleanup_witness_hash AS witness_hash FROM operation_steps WHERE cleanup_resource_kind=sqlc.arg(resource_kind) AND cleanup_resource_id=sqlc.arg(resource_id) AND cleanup_status='retained';
 -- name: FindRestoreStepByBacking :many
-SELECT operation_id FROM vm_generations WHERE deleted_at IS NULL AND memory_path<>''
+SELECT operation_id FROM vm_generations WHERE memory_path<>''
 AND source_snapshot_id=sqlc.arg(snapshot_id) AND (vm_id=sqlc.arg(backing_holder) OR operation_id=sqlc.arg(backing_holder));
 

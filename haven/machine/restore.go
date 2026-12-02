@@ -208,11 +208,7 @@ func (proofs SnapshotProofs) RestoreRelationMetadataInTx(ctx context.Context, tx
 		}
 	}
 
-	count, err := dbgen.New(tx).CountCaptureOwner(ctx, dbgen.CountCaptureOwnerParams{
-		ID:                 source.Snapshot.ID,
-		TenantID:           step.Input.TenantID,
-		CaptureOperationID: source.CaptureOperation,
-	})
+	count, err := countCaptureOwnerInTx(ctx, tx, source.Snapshot.ID, step.Input.TenantID, source.CaptureOperation)
 
 	if err != nil || count != 1 {
 		return fmt.Errorf("restore dependency responsibility changed: %v", err)

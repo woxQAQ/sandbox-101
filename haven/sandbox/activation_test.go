@@ -52,7 +52,7 @@ func TestHavenResumeActivationHandoffRejectsSQL(t *testing.T) {
 			// still owns the bytes.
 			const responsibility = `SELECT
 			 (SELECT COUNT(*) FROM sandboxes WHERE id=? AND state='paused' AND snapshot_id=?),
-			 (SELECT COUNT(*) FROM quota_resources WHERE deleted_at IS NULL AND tenant_id='tenant' AND kind='snapshot' AND resource_key=?)`
+			 (SELECT COUNT(*) FROM quota_resources WHERE tenant_id='tenant' AND kind='snapshot' AND resource_key=?)`
 			checkResponsibility := func(sleeping, charged int) {
 				t.Helper()
 				var bindings, charges int

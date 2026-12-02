@@ -9,30 +9,6 @@ import (
 	"context"
 )
 
-const deleteMatchingReceipt = `-- name: DeleteMatchingReceipt :execrows
-UPDATE deletion_claims SET deleted_at=CURRENT_TIMESTAMP WHERE deleted_at IS NULL AND path=? AND operation_id=? AND step_key=? AND receipt_hash=?
-`
-
-type DeleteMatchingReceiptParams struct {
-	Path        string
-	OperationID string
-	StepKey     string
-	ReceiptHash string
-}
-
-func (q *Queries) DeleteMatchingReceipt(ctx context.Context, arg DeleteMatchingReceiptParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, deleteMatchingReceipt,
-		arg.Path,
-		arg.OperationID,
-		arg.StepKey,
-		arg.ReceiptHash,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
 const listSandboxTokenDigests = `-- name: ListSandboxTokenDigests :many
 SELECT id, token_digest FROM sandboxes WHERE token_digest<>'' ORDER BY id
 `
@@ -66,7 +42,7 @@ func (q *Queries) ListSandboxTokenDigests(ctx context.Context) ([]ListSandboxTok
 }
 
 const liveDeletionHash = `-- name: LiveDeletionHash :one
-SELECT receipt_hash FROM deletion_claims WHERE deleted_at IS NULL AND path=? AND operation_id=? AND step_key=?
+SELECT receipt_hash FROM deletion_claims WHERE claimed=1 AND path=? AND operation_id=? AND step_key=?
 `
 
 type LiveDeletionHashParams struct {
@@ -125,6 +101,30 @@ func (q *Queries) RecordDeletionClaim(ctx context.Context, arg RecordDeletionCla
 		arg.StepKey,
 		arg.ReceiptHash,
 		arg.Receipt,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const settleMatchingReceipt = `-- name: SettleMatchingReceipt :execrows
+UPDATE deletion_claims SET claimed=0 WHERE claimed=1 AND path=? AND operation_id=? AND step_key=? AND receipt_hash=?
+`
+
+type SettleMatchingReceiptParams struct {
+	Path        string
+	OperationID string
+	StepKey     string
+	ReceiptHash string
+}
+
+func (q *Queries) SettleMatchingReceipt(ctx context.Context, arg SettleMatchingReceiptParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, settleMatchingReceipt,
+		arg.Path,
+		arg.OperationID,
+		arg.StepKey,
+		arg.ReceiptHash,
 	)
 	if err != nil {
 		return 0, err
