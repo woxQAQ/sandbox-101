@@ -15,62 +15,89 @@ import (
 	"github.com/woxQAQ/haven/supply"
 )
 
+// proofLoader validates one frozen workflow with the same loader used at
+// execution time.
+type proofLoader func(ctx context.Context, db store.TransactionalDB, operationID string) error
+
+// loadStep adapts a typed step loader into a proofLoader.
+func loadStep[T any](load func(context.Context, store.DBTX, string) (T, error)) proofLoader {
+	return func(ctx context.Context, db store.TransactionalDB, operationID string) error {
+		_, err := load(ctx, db, operationID)
+		return err
+	}
+}
+
+// loadStepTx adapts a loader that requires the transactional handle.
+func loadStepTx[T any](load func(context.Context, store.TransactionalDB, string) (T, error)) proofLoader {
+	return func(ctx context.Context, db store.TransactionalDB, operationID string) error {
+		_, err := load(ctx, db, operationID)
+		return err
+	}
+}
+
+// validate adapts an error-only validator into a proofLoader.
+func validate(check func(context.Context, store.DBTX, string) error) proofLoader {
+	return func(ctx context.Context, db store.TransactionalDB, operationID string) error {
+		return check(ctx, db, operationID)
+	}
+}
+
+// proofLoaders registers one loader per step key. Adding a step kind requires
+// exactly one entry here; an unregistered key is rejected rather than skipped.
+var proofLoaders = map[string]proofLoader{
+	"capture":           loadStepTx(machine.LoadCapture),
+	"lifecycle":         loadStep(sandbox.LoadLifecycleStep),
+	"supply":            loadStep(supply.LoadSupply),
+	"fork_group":        loadStepTx(sandbox.LoadFork),
+	"warm_claim":        loadStepTx(sandbox.LoadWarmClaim),
+	"supply_cleanup":    loadStep(supply.LoadSupplyCleanup),
+	"image_import":      image.ValidateImageImport,
+	"image_cleanup":     image.ValidateImageCleanup,
+	"direct_retirement": loadStep(machine.LoadDirectRetirement),
+	"gc":                loadStepTx(gc.Load),
+	"stop":              loadStep(machine.LoadStop),
+	"discard":           loadStep(machine.LoadDiscard),
+	"capture_discard":   validate(machine.ValidateCaptureDiscard),
+	"capture_cleanup":   validate(machine.ValidateCaptureCleanup),
+	"snapshot_delete":   validate(machine.ValidateSnapshotDelete),
+}
+
 // validateWorkflowProof decodes each frozen workflow using the same loaders as
 // execution. Startup receives a read-only probe, never a partial Service.
 func validateWorkflowProof(ctx context.Context, database store.TransactionalDB, origin store.Origin, item operation.Step) error {
-	var proofErr error
 	switch {
 	case item.Key == "resource":
-		step, lookup := machine.LoadResourceStep(ctx, database, item.OperationID)
-		proofErr = lookup
-		if proofErr == nil && !origin.ManualRecovery {
-			proofErr = machine.ValidateResourceStep(origin.Directory, step)
+		step, err := machine.LoadResourceStep(ctx, database, item.OperationID)
+		if err != nil {
+			return err
 		}
-	case item.Key == "capture":
-		_, proofErr = machine.LoadCapture(ctx, database, item.OperationID)
-	case item.Key == "lifecycle":
-		_, proofErr = sandbox.LoadLifecycleStep(ctx, database, item.OperationID)
-	case item.Key == "supply":
-		_, proofErr = supply.LoadSupply(ctx, database, item.OperationID)
-	case item.Key == "fork_group":
-		_, proofErr = sandbox.LoadFork(ctx, database, item.OperationID)
-	case item.Key == "warm_claim":
-		_, proofErr = sandbox.LoadWarmClaim(ctx, database, item.OperationID)
-	case item.Key == "supply_cleanup":
-		_, proofErr = supply.LoadSupplyCleanup(ctx, database, item.OperationID)
-	case item.Key == "image_import":
-		proofErr = image.ValidateImageImport(ctx, database, item.OperationID)
-	case item.Key == "image_cleanup":
-		proofErr = image.ValidateImageCleanup(ctx, database, item.OperationID)
-	case item.Key == "direct_retirement":
-		_, proofErr = machine.LoadDirectRetirement(ctx, database, item.OperationID)
-	case item.Key == "gc":
-		_, proofErr = gc.Load(ctx, database, item.OperationID)
-	case item.Key == "stop":
-		_, proofErr = machine.LoadStop(ctx, database, item.OperationID)
-	case item.Key == "discard":
-		_, proofErr = machine.LoadDiscard(ctx, database, item.OperationID)
-	case item.Key == "capture_discard":
-		proofErr = machine.ValidateCaptureDiscard(ctx, database, item.OperationID)
-	case item.Key == "capture_cleanup":
-		proofErr = machine.ValidateCaptureCleanup(ctx, database, item.OperationID)
-	case item.Key == "snapshot_delete":
-		proofErr = machine.ValidateSnapshotDelete(ctx, database, item.OperationID)
+		if !origin.ManualRecovery {
+			return machine.ValidateResourceStep(origin.Directory, step)
+		}
+		return nil
 	case item.Action == "activate":
 		var input sandbox.ActivationInput
-		proofErr = json.Unmarshal(item.Input, &input)
-		if proofErr == nil && (item.Key != sandbox.ActivationKey(input.Attempt) || input.ResourceHash == "" || input.ExpectedInstance == "") {
-			proofErr = fmt.Errorf("activation original resource identity incomplete")
+		if err := json.Unmarshal(item.Input, &input); err != nil {
+			return err
 		}
+		if item.Key != sandbox.ActivationKey(input.Attempt) || input.ResourceHash == "" || input.ExpectedInstance == "" {
+			return fmt.Errorf("activation original resource identity incomplete")
+		}
+		return nil
 	case item.Action == "resource_link":
 		if !strings.HasPrefix(item.Key, "link:") {
-			proofErr = fmt.Errorf("resource link key invalid")
-		} else {
-			_, _, proofErr = machine.LoadChildOperation(ctx, database, item.OperationID, strings.TrimPrefix(item.Key, "link:"))
+			return fmt.Errorf("resource link key invalid")
 		}
-	case item.Key == "configuration" && item.Action == "configure_paused", item.Key == "lease" && item.Action == "renew", item.Key == "checkpoint_delete" && item.Action == "checkpoint_delete":
-	default:
-		proofErr = fmt.Errorf("unsupported control step kind")
+		_, _, err := machine.LoadChildOperation(ctx, database, item.OperationID, strings.TrimPrefix(item.Key, "link:"))
+		return err
+	case item.Key == "configuration" && item.Action == "configure_paused",
+		item.Key == "lease" && item.Action == "renew",
+		item.Key == "checkpoint_delete" && item.Action == "checkpoint_delete":
+		return nil
 	}
-	return proofErr
+	loader, ok := proofLoaders[item.Key]
+	if !ok {
+		return fmt.Errorf("unsupported control step kind")
+	}
+	return loader(ctx, database, item.OperationID)
 }
