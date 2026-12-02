@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"sync"
 
 	"github.com/woxQAQ/haven/execution"
 	"github.com/woxQAQ/haven/internal/errs"
@@ -35,7 +36,7 @@ type CaptureBackend interface {
 type Captures struct {
 	store        store.Handle
 	ctx          context.Context
-	storeWriteMu execution.Guard
+	storeWriteMu *sync.Mutex
 	steps        vmSteps[CaptureStep]
 	captureSlot  chan struct{}
 	lifetime     *execution.Lifetime

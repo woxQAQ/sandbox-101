@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sync"
 
 	"github.com/woxQAQ/haven/execution"
 	"github.com/woxQAQ/haven/internal/errs"
@@ -21,7 +22,7 @@ type SnapshotDeletion struct {
 	proofs              SnapshotProofs
 	usage               SnapshotUsageReader
 	ctx                 context.Context
-	storeWriteMu        execution.Guard
+	storeWriteMu        *sync.Mutex
 	snapshotDeleteLocks execution.KeyedLocks[string]
 	lifetime            *execution.Lifetime
 	workers             *execution.Workers
@@ -30,7 +31,7 @@ type SnapshotDeletion struct {
 
 type SnapshotDeletionDependencies struct {
 	Proofs       SnapshotProofs
-	StoreWriteMu execution.Guard
+	StoreWriteMu *sync.Mutex
 	Lifetime     *execution.Lifetime
 	Workers      *execution.Workers
 	Usage        SnapshotUsageReader

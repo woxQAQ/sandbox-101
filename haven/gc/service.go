@@ -22,9 +22,9 @@ import (
 type Collector struct {
 	store                store.Handle
 	ctx                  context.Context
-	storeWriteMu         execution.Guard
+	storeWriteMu         *sync.Mutex
 	admissionGate        execution.AdmissionGate
-	imageArtifactsMu     execution.Guard
+	imageArtifactsMu     *sync.Mutex
 	nodeIdempotencyLocks *execution.KeyedLocks[string]
 	inventoryMu          sync.Mutex
 	collectionLocks      execution.KeyedLocks[string]
@@ -40,8 +40,8 @@ type Collector struct {
 }
 
 type CollectorDependencies struct {
-	StoreWriteMu         execution.Guard
-	ImageArtifactsMu     execution.Guard
+	StoreWriteMu         *sync.Mutex
+	ImageArtifactsMu     *sync.Mutex
 	NodeIdempotencyLocks *execution.KeyedLocks[string]
 	AdmissionGate        execution.AdmissionGate
 	Workers              *execution.Workers

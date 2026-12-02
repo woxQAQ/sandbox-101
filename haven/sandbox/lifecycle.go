@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/woxQAQ/haven/authorization"
@@ -33,7 +34,7 @@ type LifecycleOptions struct {
 }
 
 type LifecycleDependencies struct {
-	StoreWriteMu           execution.Guard
+	StoreWriteMu           *sync.Mutex
 	TenantIdempotencyLocks *operation.IdempotencyLocks
 	SandboxConfigLocks     *execution.KeyedLocks[string]
 	SandboxLifecycleLocks  *execution.KeyedLocks[string]
@@ -62,7 +63,7 @@ type LifecycleDependencies struct {
 type Lifecycle struct {
 	store                  store.Handle
 	ctx                    context.Context
-	storeWriteMu           execution.Guard
+	storeWriteMu           *sync.Mutex
 	admissionGate          execution.AdmissionGate
 	tenantIdempotencyLocks *operation.IdempotencyLocks
 	sandboxConfigLocks     *execution.KeyedLocks[string]

@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"sync"
+	"sync/atomic"
 
 	"github.com/woxQAQ/haven/authorization"
 	"github.com/woxQAQ/haven/credentials"
@@ -36,7 +38,7 @@ type ForkOptions struct {
 }
 
 type ForkDependencies struct {
-	StoreWriteMu           execution.Guard
+	StoreWriteMu           *sync.Mutex
 	TenantIdempotencyLocks *operation.IdempotencyLocks
 	AdmissionGate          execution.AdmissionGate
 	Workers                *execution.Workers
@@ -45,7 +47,7 @@ type ForkDependencies struct {
 	Finalizer              *operation.Finalizer
 	CommandIdentity        *operation.RetryIdentity
 	AdmissionPolicy        *AdmissionPolicy
-	Availability           *execution.Availability
+	Availability           *atomic.Bool
 	OperationMonitor       *operation.Monitor
 	Provisioning           *Provisioner
 	Captures               *machine.Captures
@@ -60,7 +62,7 @@ type ForkDependencies struct {
 type Forks struct {
 	store                  store.Handle
 	ctx                    context.Context
-	storeWriteMu           execution.Guard
+	storeWriteMu           *sync.Mutex
 	admissionGate          execution.AdmissionGate
 	tenantIdempotencyLocks *operation.IdempotencyLocks
 	forkBatchLocks         execution.KeyedLocks[string]
@@ -70,7 +72,7 @@ type Forks struct {
 	catalog                *Catalog
 	identity               *operation.RetryIdentity
 	admissionPolicy        *AdmissionPolicy
-	availability           *execution.Availability
+	availability           *atomic.Bool
 	operationMonitor       *operation.Monitor
 	provisioning           *Provisioner
 	captures               *machine.Captures

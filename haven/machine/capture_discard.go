@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"sync"
 
 	"github.com/woxQAQ/haven/execution"
 	"github.com/woxQAQ/haven/internal/errs"
@@ -20,7 +21,7 @@ import (
 type CaptureDiscard struct {
 	store        store.Handle
 	ctx          context.Context
-	storeWriteMu execution.Guard
+	storeWriteMu *sync.Mutex
 	steps        vmSteps[CaptureDiscardStep]
 	lifetime     *execution.Lifetime
 	workers      *execution.Workers

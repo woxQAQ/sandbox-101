@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"sync"
 
 	"github.com/woxQAQ/haven/execution"
 	"github.com/woxQAQ/haven/internal/errs"
@@ -25,7 +26,7 @@ type DirectBackend interface {
 // acquires the same configuration guard as the original application runner.
 type DirectPolicies struct {
 	store              store.Handle
-	storeWriteMu       execution.Guard
+	storeWriteMu       *sync.Mutex
 	sandboxConfigLocks *execution.KeyedLocks[string]
 	proofs             ResourceProofs
 	backend            DirectBackend
@@ -33,7 +34,7 @@ type DirectPolicies struct {
 }
 
 type DirectPoliciesDependencies struct {
-	StoreWriteMu       execution.Guard
+	StoreWriteMu       *sync.Mutex
 	SandboxConfigLocks *execution.KeyedLocks[string]
 	Proofs             ResourceProofs
 	Backend            DirectBackend

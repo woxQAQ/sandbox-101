@@ -4,6 +4,8 @@ package sandbox
 import (
 	"context"
 	"fmt"
+	"sync"
+	"sync/atomic"
 
 	"github.com/woxQAQ/haven/authorization"
 	"github.com/woxQAQ/haven/ephemeral"
@@ -26,7 +28,7 @@ type SandboxDependencies struct {
 	Backend                SandboxBackend
 	Guest                  ActivationGuest
 	Fault                  func(string) error
-	StoreWriteMu           execution.Guard
+	StoreWriteMu           *sync.Mutex
 	TenantIdempotencyLocks *operation.IdempotencyLocks
 	SandboxConfigLocks     *execution.KeyedLocks[string]
 	Workers                *execution.Workers
@@ -36,7 +38,7 @@ type SandboxDependencies struct {
 	Finalizer              *operation.Finalizer
 	CommandIdentity        *operation.RetryIdentity
 	AdmissionPolicy        *AdmissionPolicy
-	Availability           *execution.Availability
+	Availability           *atomic.Bool
 	OperationMonitor       *operation.Monitor
 	Activations            *Activations
 	WarmClaims             *WarmClaims
@@ -49,7 +51,7 @@ type SandboxDependencies struct {
 type Sandboxes struct {
 	store                  store.Handle
 	ctx                    context.Context
-	storeWriteMu           execution.Guard
+	storeWriteMu           *sync.Mutex
 	tenantIdempotencyLocks *operation.IdempotencyLocks
 	sandboxConfigLocks     *execution.KeyedLocks[string]
 	workers                *execution.Workers
@@ -58,7 +60,7 @@ type Sandboxes struct {
 	snapshotProofs         machine.SnapshotProofs
 	identity               *operation.RetryIdentity
 	admissionPolicy        *AdmissionPolicy
-	availability           *execution.Availability
+	availability           *atomic.Bool
 	operationMonitor       *operation.Monitor
 	activations            *Activations
 	warmClaims             *WarmClaims

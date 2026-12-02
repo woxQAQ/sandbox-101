@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"sync"
 
 	"github.com/woxQAQ/haven/authorization"
 	"github.com/woxQAQ/haven/execution"
@@ -29,18 +30,18 @@ type Images struct {
 
 	faultPoint           func(string) error
 	ctx                  context.Context
-	imageArtifactsMu     execution.Guard
+	imageArtifactsMu     *sync.Mutex
 	nodeIdempotencyLocks *execution.KeyedLocks[string]
 	importLocks          execution.KeyedLocks[string]
 	cleanupLocks         execution.KeyedLocks[string]
-	storeWriteMu         execution.Guard
+	storeWriteMu         *sync.Mutex
 	admissionGate        execution.AdmissionGate
 	workers              *execution.Workers
 }
 
 type ImageDependencies struct {
-	StoreWriteMu         execution.Guard
-	ImageArtifactsMu     execution.Guard
+	StoreWriteMu         *sync.Mutex
+	ImageArtifactsMu     *sync.Mutex
 	NodeIdempotencyLocks *execution.KeyedLocks[string]
 	AdmissionGate        execution.AdmissionGate
 	Workers              *execution.Workers

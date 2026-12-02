@@ -73,7 +73,7 @@ func (sb *Sandboxes) AdmitClaim(ctx context.Context, principal authorization.Pri
 		CallerRole:      operation.CallerRole(principal),
 	}
 	// Drain closes admission for new claims.
-	if sb.availability.IsDraining() {
+	if sb.availability.Load() {
 		return empty, fmt.Errorf("%w: node is draining", errs.ErrExhausted)
 	}
 	var spec supply.ProvisionSpec

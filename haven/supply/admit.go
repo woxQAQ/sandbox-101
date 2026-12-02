@@ -137,7 +137,7 @@ func (s *Supply) AdmitRefill(ctx context.Context, principal authorization.Princi
 	if accepted, found, err := s.resumeIfAccepted(ctx, principal, key, command); found || err != nil {
 		return accepted, err
 	}
-	if s.availability.IsDraining() {
+	if s.availability.Load() {
 		return empty, fmt.Errorf("%w: node is draining", errs.ErrExhausted)
 	}
 	target, configured := s.warmTarget(principal.TenantID, command.SnapshotID)

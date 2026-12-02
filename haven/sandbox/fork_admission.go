@@ -57,7 +57,7 @@ func (f *Forks) AdmitFork(ctx context.Context, principal authorization.Principal
 	if command.Count < 1 || command.Count > 32 {
 		return empty, errs.InvalidInput("fork count must be 1..32")
 	}
-	draining := f.availability.IsDraining()
+	draining := f.availability.Load()
 	if draining {
 		return empty, fmt.Errorf("%w: node is draining", errs.ErrExhausted)
 	}

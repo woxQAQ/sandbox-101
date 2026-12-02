@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/woxQAQ/haven/egress"
@@ -66,7 +67,7 @@ type ActivationDependencies struct {
 type Activations struct {
 	store              store.Handle
 	ctx                context.Context
-	storeWriteMu       execution.Guard
+	storeWriteMu       *sync.Mutex
 	vmLifecycleLocks   *execution.KeyedLocks[string]
 	sandboxConfigLocks *execution.KeyedLocks[string]
 	proofs             machine.ResourceProofs

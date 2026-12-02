@@ -3,6 +3,7 @@ package machine
 import (
 	"context"
 	"fmt"
+	"sync"
 
 	"github.com/woxQAQ/haven/execution"
 	"github.com/woxQAQ/haven/internal/errs"
@@ -16,7 +17,7 @@ import (
 type Provisioning struct {
 	store            store.Handle
 	ctx              context.Context
-	storeWriteMu     execution.Guard
+	storeWriteMu     *sync.Mutex
 	vmLifecycleLocks *execution.KeyedLocks[string]
 	proofs           ResourceProofs
 	backend          ProvisionBackend

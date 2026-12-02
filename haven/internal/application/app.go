@@ -7,6 +7,7 @@ import (
 	"io"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/woxQAQ/haven/audit"
@@ -84,7 +85,7 @@ type Options struct {
 // services. Components own their use cases; App owns final shutdown order.
 type App struct {
 	Authentication   *authorization.Authentication
-	Availability     *execution.Availability
+	Availability     *atomic.Bool
 	Catalog          *sandbox.Catalog
 	OperationMonitor *operation.Monitor
 	OperationViews   *sandbox.OperationViews
@@ -124,8 +125,8 @@ type App struct {
 	State          *store.State
 	ctx            context.Context
 	Lifetime       *execution.Lifetime
-	StoreWriteMu   execution.Guard
-	registrationMu execution.Guard
+	StoreWriteMu   *sync.Mutex
+	registrationMu *sync.Mutex
 	Workers        *execution.Workers
 }
 
@@ -191,7 +192,7 @@ func Open(opts Options) (*App, error) {
 	commandIdentity := operation.NewRetryIdentity(operation.New(state.Database()), operations)
 	service := &App{
 		Authentication:   authentication,
-		Availability:     execution.NewAvailability(registrationMu),
+		Availability:     new(atomic.Bool),
 		registrationMu:   registrationMu,
 		CommandIdentity:  commandIdentity,
 		AdmissionPolicy:  sandbox.NewAdmissionPolicy(opts.MaxTTL, registry, state.Credentials()),

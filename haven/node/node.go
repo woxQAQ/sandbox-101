@@ -2,8 +2,9 @@
 package node
 
 import (
+	"sync/atomic"
+
 	"github.com/woxQAQ/haven/authorization"
-	"github.com/woxQAQ/haven/execution"
 	"github.com/woxQAQ/haven/internal/errs"
 	"github.com/woxQAQ/haven/types"
 )
@@ -16,10 +17,10 @@ type Metadata interface {
 
 type Service struct {
 	metadata     Metadata
-	availability *execution.Availability
+	availability *atomic.Bool
 }
 
-func New(metadata Metadata, availability *execution.Availability) *Service {
+func New(metadata Metadata, availability *atomic.Bool) *Service {
 	return &Service{
 		metadata:     metadata,
 		availability: availability,
@@ -38,7 +39,7 @@ func (s *Service) Status(principal authorization.Principal) (types.NodeStatus, e
 		return types.NodeStatus{}, errs.ErrForbidden
 	}
 	status := ReadNodeStatus(s.metadata)
-	status.Draining = s.availability.IsDraining()
+	status.Draining = s.availability.Load()
 	return status, nil
 }
 
@@ -46,6 +47,6 @@ func (s *Service) Drain(principal authorization.Principal) error {
 	if !principal.Root || principal.SandboxID != "" {
 		return errs.ErrForbidden
 	}
-	s.availability.Drain()
+	s.availability.Store(true)
 	return nil
 }

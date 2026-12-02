@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"sync"
+	"sync/atomic"
 
 	"github.com/woxQAQ/haven/authorization"
 	"github.com/woxQAQ/haven/execution"
@@ -60,7 +62,7 @@ type SupplyDependencies struct {
 	Proofs                 machine.ResourceProofs
 	Finalizer              *operation.Finalizer
 	Commands               *operation.RetryIdentity
-	Availability           *execution.Availability
+	Availability           *atomic.Bool
 	Provisioning           BareProvisioner
 	Ownership              machine.SandboxOwnershipReader
 	Captures               *machine.Captures
@@ -74,7 +76,7 @@ type SupplyDependencies struct {
 type Supply struct {
 	store                  store.Handle
 	ctx                    context.Context
-	storeWriteMu           execution.Guard
+	storeWriteMu           *sync.Mutex
 	admissionGate          execution.AdmissionGate
 	vmLifecycleLocks       *execution.KeyedLocks[string]
 	supplyLocks            *execution.KeyedLocks[string]
@@ -83,7 +85,7 @@ type Supply struct {
 	workers                *execution.Workers
 	proofs                 machine.ResourceProofs
 	commands               *operation.RetryIdentity
-	availability           *execution.Availability
+	availability           *atomic.Bool
 	provisioning           BareProvisioner
 	ownership              machine.SandboxOwnershipReader
 	captures               *machine.Captures

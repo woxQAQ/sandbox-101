@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sync"
 
 	"github.com/woxQAQ/haven/execution"
 	"github.com/woxQAQ/haven/internal/errs"
@@ -29,7 +30,7 @@ type StopBackend interface {
 type Stops struct {
 	store            store.Handle
 	ctx              context.Context
-	storeWriteMu     execution.Guard
+	storeWriteMu     *sync.Mutex
 	vmLifecycleLocks *execution.KeyedLocks[string]
 	lifetime         *execution.Lifetime
 	workers          *execution.Workers

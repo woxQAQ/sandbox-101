@@ -255,7 +255,7 @@ func serve(ctx context.Context, cfg config.Daemon, service *application.App) err
 	case <-ctx.Done():
 	case serveErr = <-done:
 	}
-	service.Availability.Drain()
+	service.Availability.Store(true)
 	stopWork()
 	shutdownCtx, stop := context.WithTimeout(context.Background(), 5*time.Second)
 	defer stop()

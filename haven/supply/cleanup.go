@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"sync"
 
 	"github.com/woxQAQ/haven/authorization"
 	"github.com/woxQAQ/haven/execution"
@@ -24,7 +25,7 @@ import (
 type SupplyCleanup struct {
 	store                store.Handle
 	ctx                  context.Context
-	storeWriteMu         execution.Guard
+	storeWriteMu         *sync.Mutex
 	admissionGate        execution.AdmissionGate
 	candidateVMLocks     execution.KeyedLocks[string]
 	supplyLocks          *execution.KeyedLocks[string]
@@ -40,7 +41,7 @@ type SupplyCleanup struct {
 }
 
 type SupplyCleanupDependencies struct {
-	StoreWriteMu         execution.Guard
+	StoreWriteMu         *sync.Mutex
 	SupplyLocks          *execution.KeyedLocks[string]
 	NodeIdempotencyLocks *execution.KeyedLocks[string]
 	AdmissionGate        execution.AdmissionGate

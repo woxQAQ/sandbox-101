@@ -3,6 +3,7 @@ package dataplane
 import (
 	"context"
 	"fmt"
+	"sync"
 
 	"github.com/woxQAQ/haven/audit"
 	"github.com/woxQAQ/haven/execution"
@@ -15,13 +16,13 @@ import (
 // shutdown custody.
 type Audits struct {
 	writer         *audit.Writer
-	storeWriteMu   execution.Guard
+	storeWriteMu   *sync.Mutex
 	lifetime       *execution.Lifetime
 	manualRecovery bool
 }
 
 // NewAudits binds the audit log writer for one Haven process.
-func NewAudits(writer *audit.Writer, storeWriteMu execution.Guard, lifetime *execution.Lifetime, manualRecovery bool) *Audits {
+func NewAudits(writer *audit.Writer, storeWriteMu *sync.Mutex, lifetime *execution.Lifetime, manualRecovery bool) *Audits {
 	return &Audits{
 		writer:         writer,
 		storeWriteMu:   storeWriteMu,

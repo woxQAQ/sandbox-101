@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"sync"
 
 	"github.com/woxQAQ/haven/ephemeral"
 	"github.com/woxQAQ/haven/execution"
@@ -21,7 +22,7 @@ import (
 )
 
 type WarmClaimDependencies struct {
-	StoreWriteMu          execution.Guard
+	StoreWriteMu          *sync.Mutex
 	SandboxConfigLocks    *execution.KeyedLocks[string]
 	SandboxLifecycleLocks *execution.KeyedLocks[string]
 	AdmissionGate         execution.AdmissionGate
@@ -42,7 +43,7 @@ type WarmClaimDependencies struct {
 type WarmClaims struct {
 	store                 store.Handle
 	ctx                   context.Context
-	storeWriteMu          execution.Guard
+	storeWriteMu          *sync.Mutex
 	admissionGate         execution.AdmissionGate
 	sandboxConfigLocks    *execution.KeyedLocks[string]
 	sandboxLifecycleLocks *execution.KeyedLocks[string]

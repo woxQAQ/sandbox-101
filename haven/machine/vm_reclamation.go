@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"sync"
 
 	"github.com/woxQAQ/haven/execution"
 	"github.com/woxQAQ/haven/internal/errs"
@@ -27,7 +28,7 @@ type VMReclamationBackend interface {
 type VMReclamation struct {
 	store            store.Handle
 	ctx              context.Context
-	storeWriteMu     execution.Guard
+	storeWriteMu     *sync.Mutex
 	vmLifecycleLocks *execution.KeyedLocks[string]
 	lifetime         *execution.Lifetime
 	workers          *execution.Workers

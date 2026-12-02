@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"sync"
 
 	"github.com/woxQAQ/haven/execution"
 	"github.com/woxQAQ/haven/internal/errs"
@@ -31,7 +32,7 @@ type SupplyCleanupAuthority interface {
 
 // VMGuards borrows the shared admission and per-VM lock domains.
 type VMGuards struct {
-	StoreWriteMu   execution.Guard
+	StoreWriteMu   *sync.Mutex
 	LifecycleLocks *execution.KeyedLocks[string]
 }
 

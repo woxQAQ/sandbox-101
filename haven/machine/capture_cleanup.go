@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"sync"
 
 	"github.com/woxQAQ/haven/execution"
 	"github.com/woxQAQ/haven/internal/errs"
@@ -21,7 +22,7 @@ import (
 type CaptureCleanup struct {
 	store         store.Handle
 	ctx           context.Context
-	storeWriteMu  execution.Guard
+	storeWriteMu  *sync.Mutex
 	steps         vmSteps[CaptureCleanupStep]
 	admissionGate execution.AdmissionGate
 	workers       *execution.Workers

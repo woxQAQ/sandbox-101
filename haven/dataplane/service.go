@@ -12,6 +12,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"net"
+	"sync"
 
 	"github.com/woxQAQ/haven/ephemeral"
 	"github.com/woxQAQ/haven/execution"
@@ -40,7 +41,7 @@ type PlaneOptions struct {
 }
 
 type PlaneDependencies struct {
-	RegistrationMu        execution.Guard
+	RegistrationMu        *sync.Mutex
 	SandboxLifecycleLocks *execution.KeyedLocks[string]
 	SandboxConfigLocks    *execution.KeyedLocks[string]
 	Lifetime              *execution.Lifetime
@@ -61,7 +62,7 @@ type Plane struct {
 	sandboxLifecycleLocks *execution.KeyedLocks[string]
 	sandboxConfigLocks    *execution.KeyedLocks[string]
 	wakeupLocks           execution.KeyedLocks[string]
-	registrationMu        execution.Guard
+	registrationMu        *sync.Mutex
 	registry              *ephemeral.Registry
 	epoch                 string
 	// previewKey signs preview capability URLs for this process only. Restart

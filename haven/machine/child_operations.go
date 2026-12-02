@@ -6,8 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"sync"
 
-	"github.com/woxQAQ/haven/execution"
 	"github.com/woxQAQ/haven/internal/errs"
 	"github.com/woxQAQ/haven/machine/internal/dbgen"
 	"github.com/woxQAQ/haven/operation"
@@ -150,10 +150,10 @@ func (childOp ChildOperation) Complete(ctx context.Context, tx *sql.Tx, parent, 
 type ChildOperations struct {
 	store        store.Handle
 	ctx          context.Context
-	storeWriteMu execution.Guard
+	storeWriteMu *sync.Mutex
 }
 
-func NewChildOperations(state *store.State, storeWriteMu execution.Guard, ctx context.Context) *ChildOperations {
+func NewChildOperations(state *store.State, storeWriteMu *sync.Mutex, ctx context.Context) *ChildOperations {
 	return &ChildOperations{
 		store:        state.Handle(),
 		ctx:          ctx,

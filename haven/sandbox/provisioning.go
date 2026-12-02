@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"sync"
 
 	"github.com/woxQAQ/haven/ephemeral"
 	"github.com/woxQAQ/haven/execution"
@@ -47,7 +48,7 @@ type Provisioner struct {
 	store          store.Handle
 	ctx            context.Context
 	lifetime       *execution.Lifetime
-	storeWriteMu   execution.Guard
+	storeWriteMu   *sync.Mutex
 	admissionGate  execution.AdmissionGate
 	workers        *execution.Workers
 	registry       *ephemeral.Registry

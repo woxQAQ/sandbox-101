@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"sync/atomic"
 
 	"github.com/woxQAQ/haven/dataplane"
 	"github.com/woxQAQ/haven/execution"
@@ -25,7 +26,7 @@ type ResumeWorkflow func(string) (bool, error)
 type Dependencies struct {
 	Lifetime      *execution.Lifetime
 	Workers       *execution.Workers
-	Availability  *execution.Availability
+	Availability  *atomic.Bool
 	Lifecycle     *sandbox.Lifecycle
 	Supply        *supply.Supply
 	SupplyCleanup *supply.SupplyCleanup
@@ -41,7 +42,7 @@ type Coordinator struct {
 	lifetime       *execution.Lifetime
 	workers        *execution.Workers
 	routes         []ResumeWorkflow
-	availability   *execution.Availability
+	availability   *atomic.Bool
 	lifecycle      *sandbox.Lifecycle
 	supply         *supply.Supply
 	supplyCleanup  *supply.SupplyCleanup
@@ -141,7 +142,7 @@ func (c *Coordinator) RunOnce(ctx context.Context) error {
 	if err := c.lifecycle.Reap(ctx); err != nil {
 		return err
 	}
-	if c.availability.IsDraining() {
+	if c.availability.Load() {
 		return nil
 	}
 	return c.supply.RefillReady(ctx)
