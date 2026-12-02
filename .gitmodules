@@ -34,3 +34,6 @@
 [submodule "references/cocoonstack/cocoon-operator"]
 	path = references/cocoonstack/cocoon-operator
 	url = https://github.com/cocoonstack/cocoon-operator
+[submodule "references/substrate"]
+	path = references/substrate
+	url = https://github.com/agent-substrate/substrate
