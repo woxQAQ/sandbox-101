@@ -10,20 +10,13 @@ import (
 )
 
 const countPoolTarget = `-- name: CountPoolTarget :one
-SELECT
-  (SELECT COUNT(*) FROM operation_steps refill
-   JOIN operation_steps link ON link.operation_id=refill.operation_id AND link.step_key='link:clone' AND link.status='succeeded'
-   WHERE refill.step_key='supply' AND refill.action='refill' AND refill.status='succeeded'
-   AND refill.candidate_resource_id=?1
-   AND EXISTS (SELECT 1 FROM sandboxes sb WHERE sb.vm_id=link.candidate_resource_id AND sb.state='provisioning')
-   AND NOT EXISTS (SELECT 1 FROM operation_steps claim WHERE claim.step_key='warm_claim' AND claim.source_operation_id=refill.operation_id)
-AND NOT EXISTS (SELECT 1 FROM operation_steps sc WHERE sc.cleanup_resource_kind='supply_cleanup' AND sc.cleanup_resource_id=link.candidate_resource_id AND sc.cleanup_status IN ('armed','pending','blocked','transferred')))
-  +
-  (SELECT COUNT(*) FROM operation_steps s
-   WHERE s.step_key='supply' AND s.candidate_resource_id=?1
-   AND s.status NOT IN ('succeeded','failed'))
+SELECT (SELECT COUNT(*) FROM unclaimed_warm_members WHERE pool_key=?1)
+     + (SELECT COUNT(*) FROM operation_steps
+        WHERE step_key='supply' AND action='refill' AND candidate_resource_id=?1
+          AND status IN ('pending','running'))
 `
 
+// In-flight refills reserve one place until they publish a ready clone or fail.
 func (q *Queries) CountPoolTarget(ctx context.Context, poolKey string) (int64, error) {
 	row := q.db.QueryRowContext(ctx, countPoolTarget, poolKey)
 	var column_1 int64
@@ -32,12 +25,7 @@ func (q *Queries) CountPoolTarget(ctx context.Context, poolKey string) (int64, e
 }
 
 const countWarmHolder = `-- name: CountWarmHolder :one
-SELECT COUNT(*) FROM operation_steps refill
-JOIN operation_steps link ON link.operation_id=refill.operation_id AND link.step_key='link:clone' AND link.status='succeeded'
-WHERE refill.step_key='supply' AND refill.action='refill' AND refill.status='succeeded' AND refill.operation_id=?1
-AND EXISTS (SELECT 1 FROM sandboxes sb WHERE sb.vm_id=link.candidate_resource_id AND sb.state='provisioning')
-AND NOT EXISTS (SELECT 1 FROM operation_steps claim WHERE claim.step_key='warm_claim' AND claim.source_operation_id=refill.operation_id)
-AND NOT EXISTS (SELECT 1 FROM operation_steps sc WHERE sc.cleanup_resource_kind='supply_cleanup' AND sc.cleanup_resource_id=link.candidate_resource_id AND sc.cleanup_status IN ('armed','pending','blocked','transferred'))
+SELECT COUNT(*) FROM unclaimed_warm_members WHERE refill_operation_id=?1
 `
 
 func (q *Queries) CountWarmHolder(ctx context.Context, refillOperationID string) (int64, error) {
@@ -48,14 +36,8 @@ func (q *Queries) CountWarmHolder(ctx context.Context, refillOperationID string)
 }
 
 const countWarmIdentity = `-- name: CountWarmIdentity :one
-SELECT COUNT(*) FROM operation_steps refill
-JOIN operation_steps link ON link.operation_id=refill.operation_id AND link.step_key='link:clone' AND link.status='succeeded'
-WHERE refill.step_key='supply' AND refill.action='refill' AND refill.status='succeeded'
-AND link.candidate_resource_id=?1 AND refill.operation_id=?2
-AND refill.candidate_resource_id=?3
-AND EXISTS (SELECT 1 FROM sandboxes sb WHERE sb.vm_id=link.candidate_resource_id AND sb.state='provisioning')
-AND NOT EXISTS (SELECT 1 FROM operation_steps claim WHERE claim.step_key='warm_claim' AND claim.source_operation_id=refill.operation_id)
-AND NOT EXISTS (SELECT 1 FROM operation_steps sc WHERE sc.cleanup_resource_kind='supply_cleanup' AND sc.cleanup_resource_id=link.candidate_resource_id AND sc.cleanup_status IN ('armed','pending','blocked','transferred'))
+SELECT COUNT(*) FROM unclaimed_warm_members
+WHERE vm_id=?1 AND refill_operation_id=?2 AND pool_key=?3
 `
 
 type CountWarmIdentityParams struct {
@@ -72,15 +54,9 @@ func (q *Queries) CountWarmIdentity(ctx context.Context, arg CountWarmIdentityPa
 }
 
 const countWarmMembers = `-- name: CountWarmMembers :one
-SELECT COUNT(*) FROM operation_steps refill
-JOIN operation_steps link ON link.operation_id=refill.operation_id AND link.step_key='link:clone' AND link.status='succeeded'
-WHERE refill.step_key='supply' AND refill.action='refill' AND refill.status='succeeded'
-AND EXISTS (SELECT 1 FROM sandboxes sb WHERE sb.vm_id=link.candidate_resource_id AND sb.state='provisioning')
-AND NOT EXISTS (SELECT 1 FROM operation_steps claim WHERE claim.step_key='warm_claim' AND claim.source_operation_id=refill.operation_id)
-AND NOT EXISTS (SELECT 1 FROM operation_steps sc WHERE sc.cleanup_resource_kind='supply_cleanup' AND sc.cleanup_resource_id=link.candidate_resource_id AND sc.cleanup_status IN ('armed','pending','blocked','transferred'))
+SELECT COUNT(*) FROM unclaimed_warm_members
 `
 
-// Ready, unclaimed warm members in the caller's whole database scope.
 func (q *Queries) CountWarmMembers(ctx context.Context) (int64, error) {
 	row := q.db.QueryRowContext(ctx, countWarmMembers)
 	var count int64
@@ -89,13 +65,7 @@ func (q *Queries) CountWarmMembers(ctx context.Context) (int64, error) {
 }
 
 const countWarmSnapshot = `-- name: CountWarmSnapshot :one
-SELECT COUNT(*) FROM operation_steps refill
-JOIN operation_steps link ON link.operation_id=refill.operation_id AND link.step_key='link:clone' AND link.status='succeeded'
-WHERE refill.step_key='supply' AND refill.action='refill' AND refill.status='succeeded'
-AND refill.candidate_resource_id=?1
-AND EXISTS (SELECT 1 FROM sandboxes sb WHERE sb.vm_id=link.candidate_resource_id AND sb.state='provisioning')
-AND NOT EXISTS (SELECT 1 FROM operation_steps claim WHERE claim.step_key='warm_claim' AND claim.source_operation_id=refill.operation_id)
-AND NOT EXISTS (SELECT 1 FROM operation_steps sc WHERE sc.cleanup_resource_kind='supply_cleanup' AND sc.cleanup_resource_id=link.candidate_resource_id AND sc.cleanup_status IN ('armed','pending','blocked','transferred'))
+SELECT COUNT(*) FROM unclaimed_warm_members WHERE pool_key=?1
 `
 
 func (q *Queries) CountWarmSnapshot(ctx context.Context, poolKey string) (int64, error) {
@@ -106,13 +76,7 @@ func (q *Queries) CountWarmSnapshot(ctx context.Context, poolKey string) (int64,
 }
 
 const countWarmVM = `-- name: CountWarmVM :one
-SELECT COUNT(*) FROM operation_steps refill
-JOIN operation_steps link ON link.operation_id=refill.operation_id AND link.step_key='link:clone' AND link.status='succeeded'
-WHERE refill.step_key='supply' AND refill.action='refill' AND refill.status='succeeded'
-AND link.candidate_resource_id=?1
-AND EXISTS (SELECT 1 FROM sandboxes sb WHERE sb.vm_id=link.candidate_resource_id AND sb.state='provisioning')
-AND NOT EXISTS (SELECT 1 FROM operation_steps claim WHERE claim.step_key='warm_claim' AND claim.source_operation_id=refill.operation_id)
-AND NOT EXISTS (SELECT 1 FROM operation_steps sc WHERE sc.cleanup_resource_kind='supply_cleanup' AND sc.cleanup_resource_id=link.candidate_resource_id AND sc.cleanup_status IN ('armed','pending','blocked','transferred'))
+SELECT COUNT(*) FROM unclaimed_warm_members WHERE vm_id=?1
 `
 
 func (q *Queries) CountWarmVM(ctx context.Context, vmID string) (int64, error) {
@@ -122,38 +86,59 @@ func (q *Queries) CountWarmVM(ctx context.Context, vmID string) (int64, error) {
 	return count, err
 }
 
+const listFailedRefillPools = `-- name: ListFailedRefillPools :many
+SELECT operation_id, candidate_resource_id AS pool_key FROM operation_steps
+WHERE step_key='supply' AND action='refill' AND status='failed' AND cleanup_status='pending'
+ORDER BY rowid
+`
+
+type ListFailedRefillPoolsRow struct {
+	OperationID string
+	PoolKey     string
+}
+
+func (q *Queries) ListFailedRefillPools(ctx context.Context) ([]ListFailedRefillPoolsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listFailedRefillPools)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListFailedRefillPoolsRow
+	for rows.Next() {
+		var i ListFailedRefillPoolsRow
+		if err := rows.Scan(&i.OperationID, &i.PoolKey); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listWarmHolders = `-- name: ListWarmHolders :many
-SELECT link.candidate_resource_id AS vm_id, refill.operation_id AS refill_operation_id
-FROM operation_steps refill
-JOIN operation_steps link ON link.operation_id=refill.operation_id AND link.step_key='link:clone' AND link.action='resource_link' AND link.status='succeeded'
-WHERE refill.step_key='supply' AND refill.action='refill' AND refill.status='succeeded'
-AND EXISTS (SELECT 1 FROM sandboxes sb WHERE sb.vm_id=link.candidate_resource_id AND sb.state='provisioning')
-AND NOT EXISTS (SELECT 1 FROM operation_steps claim WHERE claim.step_key='warm_claim' AND claim.source_operation_id=refill.operation_id)
-AND NOT EXISTS (SELECT 1 FROM operation_steps sc WHERE sc.cleanup_resource_kind='supply_cleanup' AND sc.cleanup_resource_id=link.candidate_resource_id AND sc.cleanup_status IN ('armed','pending','blocked','transferred'))
+SELECT member.refill_operation_id FROM unclaimed_warm_members AS member
+JOIN operation_steps AS refill ON refill.operation_id=member.refill_operation_id AND refill.step_key='supply'
 ORDER BY refill.rowid
 `
 
-type ListWarmHoldersRow struct {
-	VmID              string
-	RefillOperationID string
-}
-
-// An unclaimed warm member is a succeeded refill whose clone produced the VM,
-// whose pooled sandbox is still provisioning and which has no warm_claim step
-// anchored to that refill. The clone link carries the exact VM identity.
-func (q *Queries) ListWarmHolders(ctx context.Context) ([]ListWarmHoldersRow, error) {
+func (q *Queries) ListWarmHolders(ctx context.Context) ([]string, error) {
 	rows, err := q.db.QueryContext(ctx, listWarmHolders)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []ListWarmHoldersRow
+	var items []string
 	for rows.Next() {
-		var i ListWarmHoldersRow
-		if err := rows.Scan(&i.VmID, &i.RefillOperationID); err != nil {
+		var refill_operation_id string
+		if err := rows.Scan(&refill_operation_id); err != nil {
 			return nil, err
 		}
-		items = append(items, i)
+		items = append(items, refill_operation_id)
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err

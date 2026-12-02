@@ -33,7 +33,7 @@ type SandboxDependencies struct {
 	Closing                authorization.ClosingReader
 	Registry               *ephemeral.Registry
 	SnapshotProofs         machine.SnapshotProofs
-	Committer              *operation.Committer
+	Finalizer              *operation.Finalizer
 	CommandIdentity        *operation.RetryIdentity
 	AdmissionPolicy        *AdmissionPolicy
 	Availability           *execution.Availability
@@ -67,7 +67,7 @@ type Sandboxes struct {
 	backend                SandboxBackend
 	guest                  ActivationGuest
 	injectFault            func(string) error
-	committer              *operation.Committer
+	finalizer              *operation.Finalizer
 }
 
 func NewSandboxes(state *store.State, dependencies SandboxDependencies) *Sandboxes {
@@ -92,7 +92,7 @@ func NewSandboxes(state *store.State, dependencies SandboxDependencies) *Sandbox
 		backend:                dependencies.Backend,
 		guest:                  dependencies.Guest,
 		injectFault:            dependencies.Fault,
-		committer:              dependencies.Committer,
+		finalizer:              dependencies.Finalizer,
 	}
 }
 

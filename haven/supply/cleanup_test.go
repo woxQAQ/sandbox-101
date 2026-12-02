@@ -12,10 +12,105 @@ import (
 	"github.com/woxQAQ/haven/internal/errs"
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testutil"
+	"github.com/woxQAQ/haven/loom"
 	"github.com/woxQAQ/haven/machine"
 	"github.com/woxQAQ/haven/operation"
+	"github.com/woxQAQ/haven/quota"
 	"github.com/woxQAQ/haven/supply"
 )
+
+func TestHavenRemovedTargetCleansFailedRefill(t *testing.T) {
+	testutil.ParallelLifecycle(t)
+	for _, boundary := range []string{"maintenance", "restart after failure", "mismatched cleanup witness"} {
+		t.Run(boundary, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+			defer cancel()
+			service, _, guest := testapp.GoldenSupplyFixtureWithFault(t, 1, func(point string) error {
+				if point == "warm_publication_before_commit" {
+					return errs.ErrInterrupted
+				}
+				return nil
+			})
+			principal := authorization.Principal{TenantID: "tenant"}
+			refill, err := service.CommandAdmission.Execute(ctx, principal, "refill", operation.Intent{
+				Action:     "refill",
+				SnapshotID: testapp.WarmSnapshot(t, service),
+			})
+			if !errors.Is(err, errs.ErrInterrupted) {
+				t.Fatal("expected interrupted refill publication", refill, err)
+			}
+			clone, status, err := supply.LoadPoolReservation(ctx, service.State.Database(), refill.ID)
+			if err != nil || status != "pending" || clone.Instance == "" {
+				t.Fatal("expected a committed clone witness before publication", clone, status, err)
+			}
+			guest.Before = func(name string, resource loom.Resource) error {
+				if name == "info" && resource.VMID == clone.VMID && resource.Instance == clone.Instance {
+					return errors.New("workload portal unavailable")
+				}
+				return nil
+			}
+			service = testapp.ReopenWithWarmTargets(t, service, nil)
+			failed, err := service.OperationMonitor.Wait(ctx, principal, refill.ID)
+			if err == nil || failed.Status != "failed" {
+				t.Fatal("expected Guest.Info failure on the resumed clone", failed, err)
+			}
+			if usage, err := quota.TenantUsage(ctx, service.State.Database(), principal.TenantID); err != nil || usage.StorageMiB != 256 {
+				t.Fatal("failed refill lost its disk charge before cleanup", usage, err)
+			}
+			if boundary == "mismatched cleanup witness" {
+				db := service.State.Database()
+				if err = testutil.RequireWrite(db.ExecContext(ctx, `UPDATE operation_steps SET cleanup_witness_hash='wrong'
+					WHERE operation_id=? AND step_key='supply' AND cleanup_status='pending'`, refill.ID)); err != nil {
+					t.Fatal(err)
+				}
+				if err = service.Reconcile.RunOnce(ctx); err != nil {
+					t.Fatal(err)
+				}
+				var collectors int
+				if err = db.QueryRowContext(ctx, "SELECT COUNT(*) FROM operation_steps WHERE step_key='supply_cleanup' AND candidate_resource_id=?", clone.VMID).Scan(&collectors); err != nil || collectors != 0 {
+					t.Fatal("maintenance admitted cleanup without the original witness", collectors, err)
+				}
+				if count, err := machine.CurrentVMCount(ctx, db, clone.VMID); err != nil || count != 1 {
+					t.Fatal("lost the clone after refusing cleanup", count, err)
+				}
+				return
+			}
+			// Recovery runs without a GC round, including after a second restart.
+			if boundary == "restart after failure" {
+				service = testapp.ReopenWithWarmTargets(t, service, nil)
+			}
+			if err = service.Reconcile.RunOnce(ctx); err != nil {
+				t.Fatal(err)
+			}
+			var collectorID string
+			if err = service.State.Database().QueryRowContext(ctx, "SELECT id FROM operations WHERE scope_kind='node' AND idem_key=?", "warm-restart:"+refill.ID).Scan(&collectorID); err != nil {
+				t.Fatal("recovery did not admit cleanup for the failed refill", err)
+			}
+			if _, err = service.OperationMonitor.WaitManagement(ctx, authorization.Principal{Root: true}, collectorID); err != nil {
+				t.Fatal(err)
+			}
+			collector, err := supply.LoadSupplyCleanup(ctx, service.State.Database(), collectorID)
+			if err != nil || collector.Phase != "complete" || collector.Input.Original.OperationID != refill.ID {
+				t.Fatal("collector did not finish the failed refill", collector, err)
+			}
+			if collector.Input.Pool == nil || *collector.Input.Pool != clone || collector.Input.Source.State.Witness != clone.Instance {
+				t.Fatal("collector lost the original clone proof", collector.Input.Pool)
+			}
+			if _, _, err = supply.LoadPoolReservation(ctx, service.State.Database(), refill.ID); !errors.Is(err, sql.ErrNoRows) {
+				t.Fatal("completed cleanup still holds the failed refill reservation", err)
+			}
+			if count, err := machine.CurrentVMCount(ctx, service.State.Database(), clone.VMID); err != nil || count != 0 {
+				t.Fatal("clone still occupies a VM", count, err)
+			}
+			if usage, err := quota.TenantUsage(ctx, service.State.Database(), principal.TenantID); err != nil || usage.Slots != 0 || usage.StorageMiB != 192 {
+				t.Fatal("expected only the published snapshot charge after cleanup", usage, err)
+			}
+			if unchanged, err := service.OperationMonitor.GetForTenant(ctx, principal.TenantID, refill.ID); err != nil || !reflect.DeepEqual(unchanged, failed) {
+				t.Fatal("cleanup changed the failed refill result", unchanged, err)
+			}
+		})
+	}
+}
 
 func TestHavenSupplyCleanupRetainsPoolAfterChildRetirement(t *testing.T) {
 	testutil.ParallelLifecycle(t)

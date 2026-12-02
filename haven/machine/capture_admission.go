@@ -122,7 +122,7 @@ func (c *Captures) AdmitForParent(ctx context.Context, request CaptureRequest, p
 		return empty, err
 	}
 	reserve := (2*shape.MemoryMiB + shape.DiskMiB + 224) << 20
-	if held.Bytes > free || c.safetyBytes > free-held.Bytes || reserve > free-held.Bytes-c.safetyBytes {
+	if !held.FitsDisk(free, c.safetyBytes, reserve) {
 		return empty, fmt.Errorf("%w: capture host peak reservation exhausted", errs.ErrExhausted)
 	}
 	accepted := operation.State{
@@ -168,7 +168,6 @@ func (c *Captures) AdmitForParent(ctx context.Context, request CaptureRequest, p
 		ScopeID:   request.TenantID,
 		Key:       request.Key,
 		Request:   frozen,
-		Status:    "pending",
 		Result:    accepted.Result,
 	}); err != nil {
 		return empty, err

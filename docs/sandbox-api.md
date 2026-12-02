@@ -6,7 +6,9 @@
 
 HTTP 使用 `Authorization: Bearer TOKEN`。root 管理 tenant/node status；tenant 管理自身 sandbox/checkpoint/build；sandbox token 仅访问自身。root 以 owner-scoped 方式构建或 fork 时，使用 `X-Tenant-ID` 明确选择 owner。外来与缺失对象均返回同一 404。
 
-mutation 使用 1–256 字节稳定 `Idempotency-Key`。同键同参数返回原 operation/冻结 result，包括失败；异参冲突。认证 role/scope 以结构化调用者角色冻结；幂等匹配比较冻结的业务参数、调用者角色与凭据版本，不再使用请求 MAC。取消 HTTP 只结束等待。`Prefer: respond-async` 返回 202、operation 与 Location，由同一 authority 查询。sandbox token 只能查询自己的 renew/release operation；终止后仅能读取对应历史，不能进入资源/数据路由。
+产生 operation 的 mutation 使用 1–256 字节稳定 `Idempotency-Key`。同键同参数返回原 operation/冻结 result，包括失败；异参冲突。首次提交命令时，host-only 环境变量或带 `inject` 的环境变量携带非空 `value` 会返回 400，key 仍可使用。已接纳后，同键重试加入这样的值会返回 409。认证 role/scope 以结构化调用者角色冻结；幂等匹配比较冻结的业务参数、调用者角色与凭据版本，不再使用请求 MAC。取消 HTTP 只结束等待。`Prefer: respond-async` 返回 202、operation 与 Location，由同一 authority 查询。sandbox token 只能查询自己的 renew/release operation；终止后仅能读取对应历史，不能进入资源/数据路由。
+
+凭据版本创建（`POST /v1/credentials`）不经过 operation 与幂等键：每次成功都冻结一个新的不可变版本并返回其随机标识。调用方在响应丢失后不能靠重试取回原版本，只能接受可能多出一个未被引用的版本。
 
 终态 result 和时间在原工作流事务中冻结。成功操作缺少应交付的 sandbox、分支、checkpoint 或已发布 snapshot 时，事务回滚。启动核验同样检查原 publication 的必需对象。后来 renew/configure/release 不修改原 delivery。result 可能含 sandbox token，应私密保存；每个 Sandbox 使用独立随机 token，数据库只保存摘要，真值保存在节点私有凭据文件。
 
@@ -33,6 +35,7 @@ HTTP 错误及 `Operation.Error` 使用 `types.ApiError` 数据，JSON 为 `{"co
 | GET /healthz | 公开进程健康 |
 | GET /v1/status | root 查询恢复审查和 drain 状态 |
 | POST /v1/tenants | root tenant/quota/token 管理 |
+| POST /v1/credentials | tenant 冻结一组 host-only 凭据，返回不可变版本标识；claim/configure 引用该版本 |
 | POST /v1/builds | 从 image digest + shape 构建并发布 golden snapshot |
 | POST /v1/sandboxes | 领取 sandbox：image+shape 冷启动，或已发布 snapshot_id 克隆 |
 | GET /v1/sandboxes、/v1/sandboxes/{id} | 可见 inventory |
@@ -53,9 +56,9 @@ root 创建 tenant：`{"id":"team","max_sandboxes":20,"max_storage_mib":65536}`�
 {"action":"claim","image":"sha256:REPLACE_WITH_IMPORTED_MANIFEST_HEX","shape":{"vcpus":1,"memory_mib":512,"disk_mib":512}}
 ```
 
-claim 只接受一个来源：`image`+`shape`（冷启动）或 `snapshot_id`（从已发布快照克隆/恢复，shape 与 image 来自快照 manifest）。snapshot published 不授予跨租户访问权，snapshots 行的 `source_kind` 与捕获操作身份是永久 authorization provenance。
+claim 只接受一个来源：`image`+`shape`（冷启动）或 `snapshot_id`（从已发布快照克隆/恢复，shape 与 image 来自快照 manifest）。接纳事务按租户复核发布状态，并登记源 lease 或领取现有 warm VM。取消发布先提交时，新的快照 claim 返回 404；已接纳操作的重试按冻结命令取回原 operation。暂停中的 Sandbox 仍可凭原 sleep 归属恢复。
 
-`build` 固定 build slot/D/D+M，运行一次确定性 keyed warmup，Admin prepare_template 后 capture golden，实际回收 build VM 后把 snapshot 标为租户可引用。unknown warmup 不重放，build 网络保持 off。prepare_template 不通用清理应用内存、RNG 或外部注册。预热目标不在租户 API 中登记：部署配置按 `(tenant, snapshot_id)` 指定 desired warm count，Daemon 以 `--warm-target TENANT/SNAPSHOT=COUNT` 或配置文件 `warm-targets` 提供；变更目标需要重启 daemon。
+`build` 固定 build slot/D/D+M，运行一次确定性 keyed warmup，Admin prepare_template 后 capture golden，实际回收 build VM 后把 snapshot 标为租户可引用。unknown warmup 不重放，build 网络保持 off。prepare_template 不通用清理应用内存、RNG 或外部注册。预热目标不在租户 API 中登记：部署配置按 `(tenant, snapshot_id)` 指定 desired warm count，变更目标需要重启 daemon。CLI、环境变量与文件示例见 [Haven 启动与配置](haven-control.md#启动与配置)。
 
 供给依次使用 ready warm、golden、cold。warm 选择、sandbox slot 与磁盘 holder 交接同事务；坏 warm 精确退休后才 fallback。business birth 由 image+shape 冻结，独立于 warm age 与资源 generations。delivery 前仍需 Admin/Workload、lease/settings/fence 和实际网络接纳。
 
@@ -63,7 +66,7 @@ claim 激活时若无法确认实例或网络状态，原 operation 保留 fence
 
 paused 为完整 sleep snapshot 且无 VMM；并发数据请求合并为一次透明 resume。resume 保留 machine-id、进程/session/ledger，并应用当前 settings/policy。running 发布同事务把 sleep holder 交给独立 cleanup，backing 费用继续保留。pause 失败保源，resume 失败保 sleep，paused release 不启动 VM。
 
-fork 支持 running/paused sandbox 或 checkpoint，count 默认 1、范围 1–32。running 源只捕获一次；整批固定 IDs、births、slot/storage/host peak 并原子承接后才执行。省略 policy 时继承 source policy，env 不继承。分支通过 Admin 重置身份/env/ledger；失败沿原 branch intent 精确补偿。paused checkpoint 直接绑定原完整 sleep，不唤醒。
+fork 支持 running/paused sandbox 或 checkpoint，count 默认 1、范围 1–32。省略 `count` 和显式提交 `"count":1` 都创建一个分支。幂等身份保留调用方提交的参数，同一 key 在这两种写法之间切换会返回 409。running 源只捕获一次；整批固定 IDs、births、slot/storage/host peak 并原子承接后才执行。省略 policy 时继承 source policy，env 不继承。分支通过 Admin 重置身份/env/ledger；失败沿原 branch intent 精确补偿。paused checkpoint 直接绑定原完整 sleep，不唤醒。
 
 rollback 保留逻辑 sandbox 身份，但回滚 guest ledger；跨 rollback 的去重需独立 host fence。默认 lease 300s。reaper 冻结并重核预期 deadline，不能处理后来的 renew。auto_renew 只在连接或 Preview admission 刷新，不能复活过期租约；raw stream 内 RPC 不持续续租。
 

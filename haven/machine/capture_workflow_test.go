@@ -299,6 +299,40 @@ func TestHavenSnapshotDurability(t *testing.T) {
 	}
 }
 
+func TestHavenSnapshotReopensAfterDirectoryRename(t *testing.T) {
+	testutil.ParallelLifecycle(t)
+	for _, point := range []string{"capture_materialized", "artifacts_synced"} {
+		t.Run(point, func(t *testing.T) {
+			service, backend := testapp.ColdService(t, func(phase string) error {
+				if phase == point {
+					return errs.ErrInterrupted
+				}
+				return nil
+			})
+			accepted, _ := testfixture.CaptureReady(t, service, "rename")
+			step := testutil.AwaitCapture(t, service, accepted.ID)
+			if step.State.Phase != point {
+				t.Fatalf("capture stopped at %s, want %s", step.State.Phase, point)
+			}
+			// Place the original inode at the final name before the next SQL write.
+			final := step.Input.Snapshot.Dir
+			if err := os.MkdirAll(filepath.Dir(final), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Rename(filepath.Join(step.State.Boundary.Path, "publication"), final); err != nil {
+				t.Fatal(err)
+			}
+			service = testapp.ReopenCloneService(t, service, backend)
+			after := testutil.AwaitCapture(t, service, accepted.ID)
+			testutil.CapturePublished(t, service, after, point == "artifacts_synced")
+			info, err := os.Lstat(final)
+			if err != nil || loom.IdentityOf(info) != step.State.Boundary.SnapshotDirIdentity || backend.Count("capture") != 1 {
+				t.Fatal("capture recovery lost the original directory or repeated capture", err)
+			}
+		})
+	}
+}
+
 func TestHavenSnapshotRejectsUnprovenBytes(t *testing.T) {
 	testutil.ParallelLifecycle(t)
 	for _, damage := range []string{

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"reflect"
 
+	"github.com/woxQAQ/haven/internal/errs"
 	"github.com/woxQAQ/haven/loom"
 	"github.com/woxQAQ/haven/loom/host"
 	"github.com/woxQAQ/haven/machine/internal/dbgen"
@@ -27,25 +28,25 @@ type QuotaDestination struct {
 
 // ResourceInput is the cross-domain intent; it is not a mutable VM record.
 type ResourceInput struct {
-	SlotAssignment         *ownership.GenerationRef  `json:"slot_assignment,omitempty"`
-	SlotBudget             quota.SlotBudget          `json:"slot_budget"`
-	FailureSlotDestination *QuotaDestination         `json:"failure_slot_destination,omitempty"`
-	SlotDestination        *QuotaDestination         `json:"slot_destination,omitempty"`
-	StopOperation          string                    `json:"stop_operation,omitempty"`
-	Ancestors              []ownership.GenerationRef `json:"ancestors,omitempty"`
-	DiskKey                string                    `json:"disk_key"`
-	SlotOperation          string                    `json:"slot_operation"`
-	RuntimeBytes           int64                     `json:"runtime_bytes"`
-	BackingHolder          string                    `json:"backing_holder,omitempty"`
-	RestoreMaterials       *loom.RestoreMaterials    `json:"restore_materials,omitempty"`
-	Restore                *SnapshotSource           `json:"restore,omitempty"`
-	Captures               []CaptureStep             `json:"captures,omitempty"`
-	DiskIdentity           *loom.FileIdentity        `json:"disk_identity,omitempty"`
-	Resource               loom.Resource             `json:"resource"`
-	Image                  host.ImageManifest        `json:"image"`
-	TenantID               string                    `json:"tenant_id"`
-	SandboxID              string                    `json:"sandbox_id"`
-	SourceOperation        string                    `json:"source_operation,omitempty"`
+	SlotAssignment         *ownership.StepInputRef  `json:"slot_assignment,omitempty"`
+	SlotBudget             quota.SlotBudget         `json:"slot_budget"`
+	FailureSlotDestination *QuotaDestination        `json:"failure_slot_destination,omitempty"`
+	SlotDestination        *QuotaDestination        `json:"slot_destination,omitempty"`
+	StopOperation          string                   `json:"stop_operation,omitempty"`
+	Ancestors              []ownership.StepInputRef `json:"ancestors,omitempty"`
+	DiskKey                string                   `json:"disk_key"`
+	SlotOperation          string                   `json:"slot_operation"`
+	RuntimeBytes           int64                    `json:"runtime_bytes"`
+	BackingHolder          string                   `json:"backing_holder,omitempty"`
+	RestoreMaterials       *loom.RestoreMaterials   `json:"restore_materials,omitempty"`
+	Restore                *SnapshotSource          `json:"restore,omitempty"`
+	Captures               []CaptureStep            `json:"captures,omitempty"`
+	DiskIdentity           *loom.FileIdentity       `json:"disk_identity,omitempty"`
+	Resource               loom.Resource            `json:"resource"`
+	Image                  host.ImageManifest       `json:"image"`
+	TenantID               string                   `json:"tenant_id"`
+	SandboxID              string                   `json:"sandbox_id"`
+	SourceOperation        string                   `json:"source_operation,omitempty"`
 }
 
 type ResourceState struct {
@@ -84,7 +85,7 @@ func LoadResourceStepInTx(ctx context.Context, tx *sql.Tx, id string) (ResourceS
 		StepKey:     "resource",
 	})
 	if err != nil {
-		row = dbgen.GetStepRow{}
+		return ResourceStep{}, err
 	}
 	step := ResourceStep{
 		OperationID:      row.OperationID,
@@ -96,31 +97,28 @@ func LoadResourceStepInTx(ctx context.Context, tx *sql.Tx, id string) (ResourceS
 		ExpectedInstance: row.ExpectedInstance,
 	}
 	input := row.Input
-	if err != nil {
-		return step, err
-	}
 	if operation.Digest(input) != step.Hash {
-		return step, fmt.Errorf("resource step input checksum mismatch")
+		return step, fmt.Errorf("%w: resource step input checksum mismatch", errs.ErrManualRecovery)
 	}
 	if err = json.Unmarshal(input, &step.Input); err != nil {
-		return step, err
+		return step, fmt.Errorf("%w: invalid resource step input: %v", errs.ErrManualRecovery, err)
 	}
 	state, present, err := store.UnmarshalDoc[ResourceState](row.Progress)
 	if err != nil {
-		return step, fmt.Errorf("resource progress unavailable for %s: %v", id, err)
+		return step, fmt.Errorf("%w: resource progress unavailable for %s: %v", errs.ErrManualRecovery, id, err)
 	}
 	if !present {
-		return step, fmt.Errorf("resource progress missing for %s", id)
+		return step, fmt.Errorf("%w: resource progress missing for %s", errs.ErrManualRecovery, id)
 	}
 	if state.Phase != row.Phase.String {
-		return step, fmt.Errorf("resource step phase disagrees with its progress")
+		return step, fmt.Errorf("%w: resource step phase disagrees with its progress", errs.ErrManualRecovery)
 	}
 	step.State = state
 	if step.Input.Resource.VMID != step.Candidate || step.Input.TenantID == "" || step.Input.SandboxID == "" || step.Input.Resource.Instance == "" {
-		return step, fmt.Errorf("resource step candidate proof missing")
+		return step, fmt.Errorf("%w: resource step candidate proof missing", errs.ErrManualRecovery)
 	}
 	if row.ImageDigest != step.Input.Resource.Config.Image {
-		return step, fmt.Errorf("resource step image identity disagrees with its frozen input")
+		return step, fmt.Errorf("%w: resource step image identity disagrees with its frozen input", errs.ErrManualRecovery)
 	}
 	return step, nil
 }
@@ -151,17 +149,6 @@ func transitionResource(ctx context.Context, tx *sql.Tx, step ResourceStep, next
 			Valid:  true,
 		},
 	}))
-}
-
-func SlotDestinationHolder(destination *QuotaDestination) string {
-	switch destination.Kind {
-	case "sleep":
-		return "sleep:" + destination.ID
-	case "claim":
-		return "claim:" + destination.OperationID
-	default:
-		return ""
-	}
 }
 
 type FreshRequest struct {

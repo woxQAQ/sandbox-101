@@ -24,13 +24,13 @@ type LeaseCandidate struct {
 	Settings Settings
 }
 
-func LeaseCandidates(ctx context.Context, query store.TransactionalDB) ([]LeaseCandidate, error) {
+func leaseCandidates(ctx context.Context, query store.TransactionalDB) ([]LeaseCandidate, error) {
 	return store.WithReadTx(ctx, query, func(tx *sql.Tx) ([]LeaseCandidate, error) {
-		return leaseCandidates(ctx, tx)
+		return leaseCandidatesInTx(ctx, tx)
 	})
 }
 
-func leaseCandidates(ctx context.Context, tx *sql.Tx) ([]LeaseCandidate, error) {
+func leaseCandidatesInTx(ctx context.Context, tx *sql.Tx) ([]LeaseCandidate, error) {
 	rows, err := dbgen.New(tx).ListLeaseCandidates(ctx)
 	if err != nil {
 		return nil, err
@@ -42,7 +42,7 @@ func leaseCandidates(ctx context.Context, tx *sql.Tx) ([]LeaseCandidate, error) 
 			TenantID: row.Tenant,
 			State:    row.State,
 		}
-		if candidate.Settings, err = LoadSettingsInTx(ctx, tx, row.ID); err != nil {
+		if candidate.Settings, err = loadSettingsInTx(ctx, tx, row.ID); err != nil {
 			return nil, err
 		}
 		candidates = append(candidates, candidate)
@@ -104,7 +104,7 @@ func (l *Lifecycle) AdmitRenew(ctx context.Context, principal authorization.Prin
 		return empty, err
 	}
 
-	settings, err := LoadSettingsInTx(ctx, tx, current.ID)
+	settings, err := loadSettingsInTx(ctx, tx, current.ID)
 	if err != nil {
 		return empty, err
 	}
@@ -156,7 +156,7 @@ func (l *Lifecycle) AdmitRenew(ctx context.Context, principal authorization.Prin
 	}
 	frozen := operation.CommandRequest(operation.SanitizedCommand(command))
 	input := operation.Encode(struct {
-		Sandbox ownership.Sandbox
+		Sandbox ownership.SandboxRecord
 		Before  Settings
 		After   Settings
 	}{current, settings, next})
@@ -168,7 +168,6 @@ func (l *Lifecycle) AdmitRenew(ctx context.Context, principal authorization.Prin
 		Key:        key,
 		CallerRole: operation.CallerRole(principal),
 		Request:    frozen,
-		Status:     "succeeded",
 		Result:     accepted.Result,
 	}); err != nil {
 		return empty, err
@@ -191,11 +190,7 @@ func (l *Lifecycle) AdmitRenew(ctx context.Context, principal authorization.Prin
 	if err = l.fault("renew_before_commit"); err != nil {
 		return empty, err
 	}
-	if err = l.committer.Complete(tx, operation.Outcome{
-		ID:     accepted.ID,
-		Result: accepted.Result,
-		Frozen: true,
-	}); err != nil {
+	if err = l.finalizer.Apply(ctx, tx, operation.SucceedWithResult(accepted.ID, accepted.Result)); err != nil {
 		return empty, err
 	}
 	if err = tx.Commit(); err != nil {
@@ -207,7 +202,7 @@ func (l *Lifecycle) AdmitRenew(ctx context.Context, principal authorization.Prin
 // Reap submits normal durable workflows with the exact observed lease deadline.
 // Renewal winning the configuration guard invalidates that expiration intent.
 func (l *Lifecycle) Reap(ctx context.Context) error {
-	candidates, err := LeaseCandidates(ctx, l.store.Database)
+	candidates, err := leaseCandidates(ctx, l.store.Database)
 	if err != nil {
 		return err
 	}

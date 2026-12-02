@@ -11,17 +11,27 @@ import (
 )
 
 const completePendingCleanupKind = `-- name: CompletePendingCleanupKind :execrows
-UPDATE operation_steps SET cleanup_status='done' WHERE cleanup_id=?1 AND operation_id=?2 AND cleanup_resource_kind=?3 AND cleanup_status='pending'
+UPDATE operation_steps SET cleanup_status='done'
+WHERE cleanup_id=?1 AND operation_id=?2 AND cleanup_resource_kind=?3
+  AND cleanup_resource_id=?4 AND cleanup_witness_hash=?5 AND cleanup_status='pending'
 `
 
 type CompletePendingCleanupKindParams struct {
 	ID           string
 	OperationID  string
 	ResourceKind string
+	ResourceID   string
+	WitnessHash  string
 }
 
 func (q *Queries) CompletePendingCleanupKind(ctx context.Context, arg CompletePendingCleanupKindParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, completePendingCleanupKind, arg.ID, arg.OperationID, arg.ResourceKind)
+	result, err := q.db.ExecContext(ctx, completePendingCleanupKind,
+		arg.ID,
+		arg.OperationID,
+		arg.ResourceKind,
+		arg.ResourceID,
+		arg.WitnessHash,
+	)
 	if err != nil {
 		return 0, err
 	}
@@ -65,6 +75,27 @@ func (q *Queries) CountWarmClaimAnchor(ctx context.Context, refillOperationID st
 	var count int64
 	err := row.Scan(&count)
 	return count, err
+}
+
+const getFailedSupplyCleanupStatus = `-- name: GetFailedSupplyCleanupStatus :one
+SELECT CAST(cleanup_status AS TEXT) AS status FROM operation_steps
+WHERE operation_id=?1 AND step_key='supply' AND status='failed'
+  AND cleanup_id='supply:' || operation_id AND cleanup_resource_kind='supply'
+  AND cleanup_resource_id=?2 AND cleanup_witness_hash=?3
+  AND cleanup_status IN ('pending','done')
+`
+
+type GetFailedSupplyCleanupStatusParams struct {
+	OperationID string
+	SandboxID   string
+	InputHash   string
+}
+
+func (q *Queries) GetFailedSupplyCleanupStatus(ctx context.Context, arg GetFailedSupplyCleanupStatusParams) (string, error) {
+	row := q.db.QueryRowContext(ctx, getFailedSupplyCleanupStatus, arg.OperationID, arg.SandboxID, arg.InputHash)
+	var status string
+	err := row.Scan(&status)
+	return status, err
 }
 
 const getStep = `-- name: GetStep :one

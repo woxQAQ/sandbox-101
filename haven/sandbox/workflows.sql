@@ -41,6 +41,27 @@ SELECT COUNT(*) FROM operation_steps WHERE operation_id=? AND status='failed' AN
 SELECT COUNT(*) FROM operation_steps WHERE cleanup_resource_kind=sqlc.arg(resource_kind) AND cleanup_resource_id=sqlc.arg(resource_id) AND cleanup_status='pending';
 -- name: CompletePendingCleanupIfPresent :exec
 UPDATE operation_steps SET cleanup_status='done' WHERE cleanup_id=sqlc.arg(id) AND operation_id=sqlc.arg(operation_id) AND cleanup_resource_kind=sqlc.arg(resource_kind) AND cleanup_status='pending';
+-- name: ForkBranchDispatch :one
+-- An unfinished branch remains under its batch if the command or the parent
+-- link identifies it. A changed command cannot turn a linked branch into an independent clone.
+SELECT o.status, CAST(COALESCE(json_extract(o.request,'$.command.action'),'') AS TEXT) AS command_action,
+       EXISTS(SELECT 1 FROM operation_steps l WHERE l.action='resource_link'
+              AND l.child_operation_id=o.id AND l.step_key GLOB 'link:branch:*') AS linked
+FROM operations o WHERE o.id=?;
+
+-- name: FindUnlinkedPendingForkBranch :one
+-- A live fork branch can only belong to an allocated batch. The admitted
+-- command still identifies it when the parent root or its link is missing.
+SELECT o.id FROM operations o
+WHERE o.scope_kind='tenant' AND o.status IN ('pending','running')
+  AND o.request_kind='resource_command' AND json_extract(o.request,'$.command.action')='fork_branch'
+  AND NOT EXISTS (
+    SELECT 1 FROM operation_steps l JOIN operation_steps g ON g.operation_id=l.operation_id
+    WHERE l.action='resource_link' AND l.child_operation_id=o.id AND l.child_kind='clone'
+      AND l.step_key GLOB 'link:branch:*' AND o.idem_key=l.operation_id || ':' || substr(l.step_key,6)
+      AND g.step_key='fork_group' AND g.action='fork' AND g.status='running' AND g.phase='allocated'
+  ) LIMIT 1;
+
 -- name: CountForkBranchLinks :one
 SELECT COUNT(*) FROM operation_steps WHERE operation_id=? AND step_key LIKE 'link:branch:%';
 

@@ -16,12 +16,8 @@ import (
 	"github.com/woxQAQ/haven/quota"
 )
 
+// AdmitRestore admits a direct resource restore of an undelivered stopped VM.
 func (p *Provisioner) AdmitRestore(ctx context.Context, request machine.RestoreRequest) (operation.State, error) {
-	return p.AdmitRestoreWithParent(ctx, request, nil)
-}
-
-func (p *Provisioner) AdmitRestoreWithParent(ctx context.Context, request machine.RestoreRequest, parent machine.ResourceParent) (operation.State, error) {
-	lifecycle, _ := parent.(*LifecycleAdmission)
 	var empty operation.State
 	if request.TenantID == "" || request.SandboxID == "" || request.Key == "" || len(request.Key) > 256 || !loom.ValidResourceID(request.SnapshotID, "snap-") || !loom.ValidResourceID(request.ExpectedInstance, "run-") || !loom.ValidResourceID(request.StopOperationID, "op-") {
 		return empty, fmt.Errorf("%w: restore requires scoped snapshot, stopped instance, stop proof and key", errs.ErrInvalid)
@@ -40,7 +36,18 @@ func (p *Provisioner) AdmitRestoreWithParent(ctx context.Context, request machin
 	if err != nil {
 		return empty, err
 	}
-	if err = p.backend.ValidateHostConfig(ctx, source.Snapshot.Manifest.Config); err != nil {
+	return p.admitRestore(ctx, request, trustedResourceSnapshot(source), nil)
+}
+
+// Rollback reaches this admission only when its frozen restore child is absent.
+// A direct restore has already checked replay before loading its trusted source.
+func (p *Provisioner) admitRestore(ctx context.Context, request machine.RestoreRequest, restore *snapshotAdmission, parent *LifecycleAdmission) (operation.State, error) {
+	var empty operation.State
+	source := restore.source
+	if source.Snapshot.ID != request.SnapshotID || source.Snapshot.TenantID != request.TenantID || source.Snapshot.Manifest == nil {
+		return empty, fmt.Errorf("%w: restore differs from its frozen source", errs.ErrManualRecovery)
+	}
+	if err := p.backend.ValidateHostConfig(ctx, source.Snapshot.Manifest.Config); err != nil {
 		return empty, err
 	}
 	manifest, err := image.LoadManifest(ctx, p.store.Database, source.Snapshot.Manifest.Config.Image)
@@ -67,6 +74,7 @@ func (p *Provisioner) AdmitRestoreWithParent(ctx context.Context, request machin
 	defer func() {
 		_ = tx.Rollback()
 	}()
+	operationRequest := machine.NewProvisionOperationRequest(request, nil)
 	if existing, found, err := operation.NewInTx(tx).FindByIdempotencyKey(ctx, operation.Scope{
 		Kind: "tenant",
 		ID:   request.TenantID,
@@ -83,15 +91,8 @@ func (p *Provisioner) AdmitRestoreWithParent(ctx context.Context, request machin
 	if !reflect.DeepEqual(currentImage, manifest) {
 		return empty, fmt.Errorf("%w: image publication changed during preflight", errs.ErrConflict)
 	}
-	if lifecycle != nil && (lifecycle.Input.Rollback == nil || !reflect.DeepEqual(source, lifecycle.Input.Rollback.Source)) {
-		return empty, fmt.Errorf("%w: rollback frozen restore source changed", errs.ErrConflict)
-	}
-	currentSnapshot, err := p.proofs.Snapshots().LoadSnapshotSourceForRestoreInTx(ctx, tx, request.TenantID, request.SnapshotID)
-	if err != nil {
+	if err = restore.verify(ctx, tx, p.proofs.Snapshots(), request.TenantID); err != nil {
 		return empty, err
-	}
-	if !reflect.DeepEqual(currentSnapshot, source) {
-		return empty, fmt.Errorf("restore source changed during preflight")
 	}
 	destination, err := LoadSandbox(ctx, tx, request.SandboxID, request.TenantID)
 	if err != nil {
@@ -100,7 +101,7 @@ func (p *Provisioner) AdmitRestoreWithParent(ctx context.Context, request machin
 	if err = machine.AllocationCleanupFence(ctx, tx, destination.VMID, parent); err != nil {
 		return empty, err
 	}
-	if (destination.State != "provisioning" && (lifecycle == nil || lifecycle.Input.Command.Action != "rollback" || destination.State != "running")) || destination.Instance != request.ExpectedInstance {
+	if (destination.State != "provisioning" && (parent == nil || parent.Input.Command.Action != "rollback" || destination.State != "running")) || destination.Instance != request.ExpectedInstance {
 		return empty, fmt.Errorf("restore requires original undelivered stopped sandbox")
 	}
 	prior, err := machine.LoadResourceStepInTx(ctx, tx, destination.SourceOperation)
@@ -168,7 +169,7 @@ func (p *Provisioner) AdmitRestoreWithParent(ctx context.Context, request machin
 		return empty, err
 	}
 	reserve := (shape.MemoryMiB + shape.DiskMiB + 64) << 20
-	if held.Bytes > free || p.capacity.SafetyBytes > free-held.Bytes || reserve > free-held.Bytes-p.capacity.SafetyBytes {
+	if !held.FitsDisk(free, p.capacity.SafetyBytes, reserve) {
 		return empty, fmt.Errorf("restore host peak budget exhausted")
 	}
 	accepted := operation.State{
@@ -187,12 +188,12 @@ func (p *Provisioner) AdmitRestoreWithParent(ctx context.Context, request machin
 	resource.RunDir = filepath.Join(resource.Dir, "runs", resource.Instance)
 	resource.RestoreDir = filepath.Join(resource.Dir, "versions", accepted.ID, "restore")
 	resource.Disk = filepath.Join(resource.Dir, "versions", accepted.ID, "disk.raw")
-	ancestors := append([]ownership.GenerationRef(nil), prior.Input.Ancestors...)
-	ancestors = append(ancestors, ownership.GenerationRef{
+	ancestors := append([]ownership.StepInputRef(nil), prior.Input.Ancestors...)
+	ancestors = append(ancestors, ownership.StepInputRef{
 		OperationID: prior.OperationID,
 		InputHash:   prior.Hash,
 	})
-	budget, err := CurrentSlotBudget(ctx, tx, destination, prior)
+	budget, err := currentSlotBudget(ctx, tx, destination, prior)
 	if err != nil {
 		return empty, err
 	}
@@ -211,7 +212,7 @@ func (p *Provisioner) AdmitRestoreWithParent(ctx context.Context, request machin
 		BackingHolder:  accepted.ID,
 		StopOperation:  request.StopOperationID,
 	}
-	if err = machine.AdmitResourceParent(ctx, tx, parent, machine.ResourceAdmission{
+	if err = parent.AdmitResource(ctx, tx, machine.ResourceAdmission{
 		Child:     accepted,
 		Kind:      "restore",
 		Candidate: resource.VMID,
@@ -233,7 +234,6 @@ func (p *Provisioner) AdmitRestoreWithParent(ctx context.Context, request machin
 		ScopeID:   request.TenantID,
 		Key:       request.Key,
 		Request:   operationRequest,
-		Status:    "pending",
 		Result:    accepted.Result,
 	}); err != nil {
 		return empty, err

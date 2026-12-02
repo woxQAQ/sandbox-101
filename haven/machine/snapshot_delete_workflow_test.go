@@ -122,6 +122,7 @@ func TestHavenSnapshotDeleteRetainsUncertainObjects(t *testing.T) {
 		"unknown",
 		"replaced",
 		"missing",
+		"missing_manifest",
 		"corrupt",
 		"reader",
 		"raw_reappeared",
@@ -152,6 +153,10 @@ func TestHavenSnapshotDeleteRetainsUncertainObjects(t *testing.T) {
 					if err = os.WriteFile(marker, []byte("retained"), 0o600); err != nil {
 						t.Fatal(err)
 					}
+				}
+			case "missing_manifest":
+				if err = os.Remove(filepath.Join(snapshot.Dir, "manifest.json")); err != nil {
+					t.Fatal(err)
 				}
 			case "corrupt":
 				path := filepath.Join(snapshot.Dir, "ch/state.json")

@@ -45,13 +45,6 @@ func (sb *Sandboxes) AdmitClaim(ctx context.Context, principal authorization.Pri
 	if command.Action != claimAction {
 		return empty, fmt.Errorf("%w: claim requires the claim action", errs.ErrInvalid)
 	}
-	snapshotClaim := command.SnapshotID != ""
-	if snapshotClaim == (command.Image != "") {
-		return empty, fmt.Errorf("%w: claim requires exactly one of snapshot or image source", errs.ErrInvalid)
-	}
-	if snapshotClaim && command.Shape != (types.Shape{}) {
-		return empty, fmt.Errorf("%w: snapshot claim fixes its own shape", errs.ErrInvalid)
-	}
 	if key == "" || len(key) > 256 {
 		return empty, fmt.Errorf("%w: claim requires a key of 1..256 bytes", errs.ErrInvalid)
 	}
@@ -60,6 +53,13 @@ func (sb *Sandboxes) AdmitClaim(ctx context.Context, principal authorization.Pri
 	defer unlock()
 	if accepted, found, err := sb.resumeIfAccepted(ctx, principal, key, command); found || err != nil {
 		return accepted, err
+	}
+	snapshotClaim := command.SnapshotID != ""
+	if snapshotClaim == (command.Image != "") {
+		return empty, fmt.Errorf("%w: claim requires exactly one of snapshot or image source", errs.ErrInvalid)
+	}
+	if snapshotClaim && command.Shape != (types.Shape{}) {
+		return empty, fmt.Errorf("%w: snapshot claim fixes its own shape", errs.ErrInvalid)
 	}
 	if sb.guest == nil {
 		return empty, fmt.Errorf("%w: claim requires guest effects", errs.ErrInvalid)
@@ -78,21 +78,9 @@ func (sb *Sandboxes) AdmitClaim(ctx context.Context, principal authorization.Pri
 	}
 	var spec supply.ProvisionSpec
 	var request supply.ProvisionRequest
+	var restore *snapshotAdmission
 	if snapshotClaim {
-		published, err := machine.SnapshotPublished(ctx, sb.store.Database, principal.TenantID, command.SnapshotID)
-		if err != nil {
-			return empty, err
-		}
-		if !published {
-			return empty, errs.ErrNotFound
-		}
-		// The restore source is a frozen historical proof, not current state.
-		// The published entry must still resolve to its original capture and
-		// the snapshot files themselves must verify on disk.
-		verifiedSource, err := sb.snapshotProofs.LoadSnapshotSourceForRestore(ctx, sb.store.Database, principal.TenantID, command.SnapshotID)
-		if errors.Is(err, sql.ErrNoRows) {
-			return empty, errs.ErrNotFound
-		}
+		verifiedSource, err := sb.snapshotProofs.LoadPublishedRestoreSource(ctx, sb.store.Database, principal.TenantID, command.SnapshotID)
 		if err != nil {
 			return empty, err
 		}
@@ -126,6 +114,9 @@ func (sb *Sandboxes) AdmitClaim(ctx context.Context, principal authorization.Pri
 			Shape:      manifest.Config.Shape,
 			SnapshotID: verifiedSource.Snapshot.ID,
 		}
+		if err = sb.fault("claim_source_verified"); err != nil {
+			return empty, err
+		}
 		if warm, found, err := sb.warmClaims.TryAdmit(ctx, WarmClaimRequest{
 			Principal: principal,
 			Key:       key,
@@ -135,12 +126,12 @@ func (sb *Sandboxes) AdmitClaim(ctx context.Context, principal authorization.Pri
 		}); found || err != nil {
 			return warm, err
 		}
+		restore = PublishedSnapshot(verifiedSource)
 		request = supply.ProvisionRequest{
 			TenantID: principal.TenantID,
 			Key:      key,
 			Spec:     spec,
 			Image:    currentImage,
-			Restore:  &verifiedSource,
 			OperationRequest: machine.NewProvisionOperationRequest(machine.CloneRequest{
 				TenantID:   principal.TenantID,
 				Key:        key,
@@ -189,6 +180,7 @@ func (sb *Sandboxes) AdmitClaim(ctx context.Context, principal authorization.Pri
 	// Provisioning admits the selected request together with the tenant claim.
 	return sb.provisioning.Admit(ctx, ProvisionAdmission{
 		Request: request,
+		Restore: restore,
 		Claim:   &admission,
 	})
 }

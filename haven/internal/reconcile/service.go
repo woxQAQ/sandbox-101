@@ -4,11 +4,11 @@ package reconcile
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
 
-	"github.com/woxQAQ/haven/authorization"
 	"github.com/woxQAQ/haven/dataplane"
 	"github.com/woxQAQ/haven/execution"
 	"github.com/woxQAQ/haven/internal/errs"
@@ -45,7 +45,6 @@ type Coordinator struct {
 	lifecycle      *sandbox.Lifecycle
 	supply         *supply.Supply
 	supplyCleanup  *supply.SupplyCleanup
-	warmRecovered  bool
 	plane          *dataplane.Plane
 	provisioning   *sandbox.Provisioner
 }
@@ -68,9 +67,12 @@ func New(state *store.State, dependencies Dependencies, routes []ResumeWorkflow)
 
 // Dispatch resumes one retained operation. It applies after admission or
 // whenever a caller learns an operation lost its worker, and is safe to repeat.
-func (c *Coordinator) Dispatch(operationID string) {
+func (c *Coordinator) Dispatch(operationID string) error {
 	if c.manualRecovery {
-		return
+		return nil
+	}
+	if branch, err := c.provisioning.DispatchForkBranchRetirement(operationID); branch || err != nil {
+		return err
 	}
 	c.workers.Start(operationID, func() error {
 		for _, resume := range c.routes {
@@ -80,6 +82,7 @@ func (c *Coordinator) Dispatch(operationID string) {
 		}
 		return c.provisioning.Resume(operationID)
 	})
+	return nil
 }
 
 // ResumePending resumes every durably unfinished operation and verifies
@@ -90,37 +93,32 @@ func (c *Coordinator) ResumePending() error {
 	if c.manualRecovery {
 		return nil
 	}
-	if !c.warmRecovered {
-		if err := c.recoverWarm(); err != nil {
-			return err
-		}
-		c.warmRecovered = true
+	if err := c.recoverWarm(); err != nil {
+		return err
 	}
 	pending, err := c.operations.ListIDsWithUnfinishedSteps(c.workers.Context())
 	if err != nil {
 		return err
 	}
 	for _, operationID := range pending {
-		c.Dispatch(operationID)
+		if dispatchErr := c.Dispatch(operationID); dispatchErr != nil {
+			err = errors.Join(err, dispatchErr)
+		}
 	}
-	return c.plane.ReconcileBindings()
+	return errors.Join(err, c.plane.ReconcileBindings())
 }
 
-// recoverWarm retires known ready members left by a previous process. A member
-// that no longer verifies keeps its warm reference and budget; only a trusted
-// cleanup admission may release it. Refills restart from configuration.
+// recoverWarm admits cleanup for each obsolete refill independently. Its
+// durable holder or failed-supply intent remains discoverable until handoff.
 func (c *Coordinator) recoverWarm() error {
 	ctx := c.workers.Context()
-	members, err := c.supply.ListWarmMembers(ctx)
+	ids, err := c.supply.WarmRetirements(ctx)
 	if err != nil {
 		return err
 	}
-	for _, member := range members {
-		if _, err := c.supplyCleanup.AdmitSupplyCleanup(ctx, authorization.Principal{
-			Root:     true,
-			TenantID: member.TenantID,
-		}, "warm-restart:"+member.Refill, supply.SupplyCleanupRequest{OperationID: member.Refill}); err != nil {
-			slog.Warn("Haven retained an unverified warm member", "refill", member.Refill, "error", err)
+	for _, id := range ids {
+		if err := c.supplyCleanup.RetireWarmRefill(ctx, id); err != nil {
+			slog.Warn("Haven deferred warm cleanup", "refill", id, "error", err)
 		}
 	}
 	return nil

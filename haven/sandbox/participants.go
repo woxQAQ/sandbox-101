@@ -18,7 +18,7 @@ import (
 // runtime or application. The transaction is always supplied by the workflow.
 type OwnershipProofs struct{}
 
-func (OwnershipProofs) ReadSandbox(ctx context.Context, query store.DBTX, id, tenant string) (ownership.Sandbox, error) {
+func (OwnershipProofs) ReadSandbox(ctx context.Context, query store.DBTX, id, tenant string) (ownership.SandboxRecord, error) {
 	return LoadSandbox(ctx, query, id, tenant)
 }
 
@@ -61,7 +61,7 @@ type CaptureDiscardProofs struct {
 	OwnershipProofs
 }
 
-func (CaptureDiscardProofs) VerifyCaptureDiscardParent(ctx context.Context, query *sql.Tx, step machine.CaptureDiscardStep, record ownership.Sandbox) (bool, error) {
+func (CaptureDiscardProofs) VerifyCaptureDiscardParent(ctx context.Context, query *sql.Tx, step machine.CaptureDiscardStep, record ownership.SandboxRecord) (bool, error) {
 	input, request := step.Input, step.Input.Request
 	source := input.Source
 	resource := source.Input.Source
@@ -135,16 +135,16 @@ type VMReclamationProofs struct {
 	OwnershipProofs
 }
 
-func (VMReclamationProofs) CurrentSlotBudget(ctx context.Context, query *sql.Tx, record ownership.Sandbox, source machine.ResourceStep) (quota.SlotBudget, error) {
-	return CurrentSlotBudget(ctx, query, record, source)
+func (VMReclamationProofs) CurrentSlotBudget(ctx context.Context, query *sql.Tx, record ownership.SandboxRecord, source machine.ResourceStep) (quota.SlotBudget, error) {
+	return currentSlotBudget(ctx, query, record, source)
 }
 
 func (VMReclamationProofs) VerifyReleaseDestination(ctx context.Context, tx *sql.Tx, step machine.ResourceStep) error {
-	return ValidateReleaseSlotDestination(ctx, tx, step)
+	return validateReleaseSlotDestination(ctx, tx, step)
 }
 
 func (VMReclamationProofs) VerifyResumeDestination(ctx context.Context, tx *sql.Tx, destination *machine.QuotaDestination) (machine.ResumeDestinationProof, error) {
-	parent, err := VerifyResumeDestination(ctx, tx, destination)
+	parent, err := verifyResumeDestination(ctx, tx, destination)
 	if err != nil {
 		return machine.ResumeDestinationProof{}, err
 	}
@@ -159,11 +159,11 @@ func (VMReclamationProofs) VerifyResumeDestination(ctx context.Context, tx *sql.
 type VMReclamationParticipant struct{}
 
 func (VMReclamationParticipant) ReturnSleepSlot(ctx context.Context, tx *sql.Tx, destination *machine.QuotaDestination) error {
-	return ReturnSleepSlot(ctx, tx, destination)
+	return returnSleepSlot(ctx, tx, destination)
 }
 
 func (VMReclamationParticipant) ReinstatePausedSandbox(ctx context.Context, tx *sql.Tx, destination *machine.QuotaDestination) error {
-	return ReinstatePausedSandbox(ctx, tx, destination)
+	return reinstatePausedSandbox(ctx, tx, destination)
 }
 
 func (VMReclamationParticipant) TerminateSandbox(ctx context.Context, tx *sql.Tx, termination machine.SandboxTermination) error {
@@ -185,13 +185,13 @@ func (VMReclamationParticipant) CompleteRelease(ctx context.Context, tx *sql.Tx,
 			return err
 		}
 		if parent.Input.Command.Action == "resume" {
-			if err = ReinstatePausedSandbox(ctx, tx, input.SlotDestination); err != nil {
+			if err = reinstatePausedSandbox(ctx, tx, input.SlotDestination); err != nil {
 				return err
 			}
 		}
 	}
 	if input.SlotDestination != nil && input.SlotDestination.Kind == "claim" {
-		if err := RetireSelectedPool(ctx, tx, step); err != nil {
+		if err := retireSelectedPool(ctx, tx, step); err != nil {
 			return err
 		}
 	}
@@ -201,15 +201,15 @@ func (VMReclamationParticipant) CompleteRelease(ctx context.Context, tx *sql.Tx,
 // ProvisionProofs retains no connection or running service.
 type ProvisionProofs struct{}
 
-func (ProvisionProofs) VerifyProvisionIntent(proofs machine.ResourceProofs, ctx context.Context, tx *sql.Tx, step machine.ResourceStep) (machine.VMRecord, ownership.Sandbox, operation.Result, error) {
-	return VerifyProvisionIntent(proofs, ctx, tx, step)
+func (ProvisionProofs) VerifyProvisionIntent(proofs machine.ResourceProofs, ctx context.Context, tx *sql.Tx, step machine.ResourceStep) (machine.VMRecord, ownership.SandboxRecord, operation.Result, error) {
+	return verifyProvisionIntent(proofs, ctx, tx, step)
 }
 
 // ProvisionTxParticipant writes only through the transaction owned by the resource
 // workflow; activation delivery remains under the coordinator's VM guard.
 type ProvisionTxParticipant struct{}
 
-func (ProvisionTxParticipant) PublishInstance(ctx context.Context, tx *sql.Tx, record ownership.Sandbox, instance string) error {
+func (ProvisionTxParticipant) PublishInstance(ctx context.Context, tx *sql.Tx, record ownership.SandboxRecord, instance string) error {
 	return store.RequireOne(dbgen.New(tx).PublishSandboxInstance(ctx, dbgen.PublishSandboxInstanceParams{
 		Instance:          instance,
 		SourceOperationID: optionalID(record.SourceOperation),

@@ -17,17 +17,10 @@ import (
 	"github.com/woxQAQ/haven/quota"
 )
 
-// admitInTx records one provision and its responsibilities in the caller's transaction.
-// Fork uses it for every branch before committing the group allocation.
-func (p *Provisioner) admitInTx(ctx context.Context, tx *sql.Tx, admission ProvisionAdmission, freeBytes int64) (operation.State, error) {
+// admitInTx installs a provision after the caller verifies its sources and
+// funds it from fresh capacity or the fork forecast in this transaction.
+func (p *Provisioner) admitInTx(ctx context.Context, tx *sql.Tx, admission ProvisionAdmission, budget provisionBudget) (operation.State, error) {
 	var empty operation.State
-	if err := p.verifyProvisionSources(ctx, tx, admission); err != nil {
-		return empty, err
-	}
-	budget, err := p.checkProvisionBudget(ctx, tx, admission, freeBytes)
-	if err != nil {
-		return empty, err
-	}
 	slot, err := machine.AvailableNetworkSlot(ctx, tx)
 	if err != nil {
 		return empty, err
@@ -54,7 +47,6 @@ func (p *Provisioner) admitInTx(ctx context.Context, tx *sql.Tx, admission Provi
 		Key:        accepted.Key,
 		CallerRole: role,
 		Request:    child.Request,
-		Status:     accepted.Status,
 		Result:     accepted.Result,
 	}); err != nil {
 		return empty, err
@@ -82,6 +74,9 @@ func (p *Provisioner) admitInTx(ctx context.Context, tx *sql.Tx, admission Provi
 	if err := reserveProvisionResources(ctx, tx, accepted.ID, input, budget); err != nil {
 		return empty, err
 	}
+	if err := p.fault("provision_resources_funded"); err != nil {
+		return empty, err
+	}
 	if err := p.admitProvisionActivation(ctx, tx, admission, accepted, input); err != nil {
 		return empty, err
 	}
@@ -90,7 +85,11 @@ func (p *Provisioner) admitInTx(ctx context.Context, tx *sql.Tx, admission Provi
 
 func (p *Provisioner) provisionCandidate(admission ProvisionAdmission, budget provisionBudget, slot int) (machine.ResourceAdmission, machine.ResourceInput) {
 	request, target := admission.Request, admission.Target
-	spec, restore := request.Spec, request.Restore
+	spec := request.Spec
+	var restore *machine.SnapshotSource
+	if admission.Restore != nil {
+		restore = &admission.Restore.source
+	}
 	accepted := operation.State{
 		ID:     operation.NewID("op-"),
 		Key:    request.Key,
@@ -134,7 +133,7 @@ func (p *Provisioner) provisionCandidate(admission ProvisionAdmission, budget pr
 		SlotBudget:    budget.Slot,
 		DiskKey:       resource.VMID,
 		SlotOperation: accepted.ID,
-		RuntimeBytes:  budget.VMBytes,
+		RuntimeBytes:  budget.Runtime.Bytes,
 		Resource:      resource,
 		Image:         request.Image,
 		TenantID:      request.TenantID,
@@ -192,15 +191,15 @@ func assignProvisionSandbox(ctx context.Context, tx *sql.Tx, credentialStore *cr
 	if input.Restore != nil {
 		provisionSource = "golden"
 	}
-	identity := NewSandboxBirth(admission.Request.Spec, provisionSource)
+	birth := newSandboxBirth(admission.Request.Spec, provisionSource)
 	if reuseSlot {
-		identity = target.Sandbox.Identity
+		birth = target.Sandbox.Birth
 	}
-	if target != nil && target.Identity != nil {
-		identity = *target.Identity
+	if target != nil && target.Birth != nil {
+		birth = *target.Birth
 	}
-	destination := ownership.Sandbox{
-		Identity:        identity,
+	destination := ownership.SandboxRecord{
+		Birth:           birth,
 		SlotAssignment:  input.SlotAssignment,
 		ID:              input.SandboxID,
 		TenantID:        input.TenantID,
@@ -227,8 +226,6 @@ func assignProvisionSandbox(ctx context.Context, tx *sql.Tx, credentialStore *cr
 }
 
 func reserveProvisionResources(ctx context.Context, tx *sql.Tx, operationID string, input machine.ResourceInput, budget provisionBudget) error {
-	resource := input.Resource
-	shape := resource.Config.Shape
 	for _, charge := range []struct {
 		kind    string
 		key     string
@@ -236,7 +233,7 @@ func reserveProvisionResources(ctx context.Context, tx *sql.Tx, operationID stri
 		storage int64
 	}{
 		{input.SlotBudget.Kind, input.SandboxID, input.SlotBudget.Units, 0},
-		{"pending_storage", operationID + ":resource", 0, shape.DiskMiB},
+		{"pending_storage", operationID + ":resource", 0, budget.StorageMiB},
 	} {
 		if budget.ReuseSlot && charge.kind == input.SlotBudget.Kind {
 			continue

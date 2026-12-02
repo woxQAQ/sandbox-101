@@ -129,7 +129,6 @@ func (s *Stops) AdmitForParent(ctx context.Context, request StopRequest, parent 
 		ScopeID:   request.TenantID,
 		Key:       request.Key,
 		Request:   frozen,
-		Status:    "pending",
 		Result:    accepted.Result,
 	}); err != nil {
 		return empty, err

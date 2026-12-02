@@ -17,7 +17,7 @@ import (
 	"github.com/woxQAQ/haven/store"
 )
 
-func pausedReceipt(ctx context.Context, q *sql.Tx, current ownership.Sandbox, source machine.ResourceStep) (string, error) {
+func pausedReceipt(ctx context.Context, q *sql.Tx, current ownership.SandboxRecord, source machine.ResourceStep) (string, error) {
 	ids, err := dbgen.New(q).ListSuccessfulPauses(ctx, current.ID)
 	if err != nil {
 		return "", err
@@ -72,7 +72,7 @@ func (l *Lifecycle) admitPausedRelease(ctx context.Context, admission *Lifecycle
 	if err != nil {
 		return empty, err
 	}
-	settings, err := LoadSettingsInTx(ctx, tx, current.ID)
+	settings, err := loadSettingsInTx(ctx, tx, current.ID)
 	if err != nil {
 		return empty, err
 	}
@@ -126,7 +126,6 @@ func (l *Lifecycle) admitPausedRelease(ctx context.Context, admission *Lifecycle
 		Key:        parent.Key,
 		CallerRole: admission.CallerRole,
 		Request:    frozen,
-		Status:     "succeeded",
 		Result:     parent.Result,
 	}); err != nil {
 		return empty, err
@@ -195,22 +194,18 @@ func (l *Lifecycle) admitPausedRelease(ctx context.Context, admission *Lifecycle
 	if err = l.fault("paused_release_before_commit"); err != nil {
 		return empty, err
 	}
-	if err = l.committer.Complete(tx, operation.Outcome{
-		ID:     parent.ID,
-		Result: parent.Result,
-		Frozen: true,
-	}); err != nil {
+	if err = l.finalizer.Apply(ctx, tx, operation.SucceedWithResult(parent.ID, parent.Result)); err != nil {
 		return empty, err
 	}
 	if err = tx.Commit(); err != nil {
 		return empty, err
 	}
-	l.registry.DropSandboxSecrets(current.ID)
 	parent.Status = "succeeded"
+	l.registry.DropSandboxSecrets(current.ID)
 	return parent, nil
 }
 
-func (l *Lifecycle) retireSupersededLifecycle(tx *sql.Tx, step LifecycleStep) ([]operation.Outcome, error) {
+func (l *Lifecycle) retireSupersededLifecycle(tx *sql.Tx, step LifecycleStep) ([]operation.Transition, error) {
 	id := step.Input.PriorFence
 	if id == "" {
 		return nil, nil
@@ -265,7 +260,7 @@ func (l *Lifecycle) retireSupersededLifecycle(tx *sql.Tx, step LifecycleStep) ([
 		}
 	}
 	if prior.Input.Rollback != nil {
-		if err = RetireRollbackLease(l.ctx, tx, prior); err != nil {
+		if err = retireRollbackLease(l.ctx, tx, prior); err != nil {
 			return nil, err
 		}
 	}
@@ -282,13 +277,7 @@ func (l *Lifecycle) retireSupersededLifecycle(tx *sql.Tx, step LifecycleStep) ([
 	}
 	if !operation.IsTerminal(status) {
 		result.Error = "sandbox operation superseded by release"
-		return []operation.Outcome{
-			{
-				ID:     id,
-				Result: result,
-				Failed: true,
-			},
-		}, nil
+		return []operation.Transition{operation.Fail(id, result)}, nil
 	}
 	return nil, nil
 }
@@ -350,7 +339,7 @@ func (l *Lifecycle) runReleaseCaptures(step LifecycleStep) error {
 	return nil
 }
 
-func (admission *WarmClaimAdmission) ReleaseDestination(_ context.Context, _ *sql.Tx, record ownership.Sandbox, _ machine.ResourceStep) (*machine.QuotaDestination, bool, error) {
+func (admission *WarmClaimAdmission) ReleaseDestination(_ context.Context, _ *sql.Tx, record ownership.SandboxRecord, _ machine.ResourceStep) (*machine.QuotaDestination, bool, error) {
 	if admission == nil {
 		return nil, false, nil
 	}
@@ -365,7 +354,7 @@ func (admission *WarmClaimAdmission) ReleaseDestination(_ context.Context, _ *sq
 	}, true, nil
 }
 
-func (admission *LifecycleAdmission) ReleaseDestination(ctx context.Context, tx *sql.Tx, record ownership.Sandbox, source machine.ResourceStep) (*machine.QuotaDestination, bool, error) {
+func (admission *LifecycleAdmission) ReleaseDestination(ctx context.Context, tx *sql.Tx, record ownership.SandboxRecord, source machine.ResourceStep) (*machine.QuotaDestination, bool, error) {
 	if admission == nil {
 		return nil, false, nil
 	}
@@ -402,7 +391,7 @@ func (admission *LifecycleAdmission) ReleaseDestination(ctx context.Context, tx 
 	return nil, false, nil
 }
 
-func ValidateReleaseSlotDestination(ctx context.Context, tx *sql.Tx, resource machine.ResourceStep) error {
+func validateReleaseSlotDestination(ctx context.Context, tx *sql.Tx, resource machine.ResourceStep) error {
 	destination := resource.Input.SlotDestination
 	if destination == nil {
 		return nil
@@ -425,7 +414,7 @@ func ValidateReleaseSlotDestination(ctx context.Context, tx *sql.Tx, resource ma
 		}
 	case "resume":
 		role = "compensate"
-		if _, err = VerifyResumeDestination(ctx, tx, destination); err != nil {
+		if _, err = verifyResumeDestination(ctx, tx, destination); err != nil {
 			return err
 		}
 		activation, err := LoadActivation(ctx, tx, parent.OperationID)

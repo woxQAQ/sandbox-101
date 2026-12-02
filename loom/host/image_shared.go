@@ -366,6 +366,9 @@ func (m metadataFS) ReadDir(n string) ([]fs.DirEntry, error) {
 	return entries, nil
 }
 
+// BlockSize and DeviceBlocks are consumed by go-erofs CopyFrom through
+// interface assertions (mkfs.go) rather than a named interface: upgrading the
+// pinned erofs module must keep these two methods.
 func (m metadataFS) BlockSize() uint32 {
 	return 4096
 }

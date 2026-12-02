@@ -12,6 +12,8 @@ import (
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
 	"github.com/woxQAQ/haven/operation"
+	"github.com/woxQAQ/haven/quota"
+	"github.com/woxQAQ/haven/sandbox"
 	"github.com/woxQAQ/haven/types"
 )
 
@@ -66,6 +68,61 @@ func TestHavenForkRequiresExactlyOneSource(t *testing.T) {
 		if after := readTotals(); after != before {
 			t.Fatalf("rejected fork changed operations or quota: before %+v, after %+v", before, after)
 		}
+	}
+}
+
+func TestHavenForkRetainsForecastOnDamagedSnapshotProof(t *testing.T) {
+	testutil.ParallelLifecycle(t)
+	faults := &testfixture.SnapshotFaults{}
+	service, runtime, _, _ := testapp.SandboxFixtureWithBackend(t, faults.Check, testfixture.RestorableBackend)
+	ctx := t.Context()
+	principal := authorization.Principal{TenantID: "tenant"}
+	source := (testfixture.SandboxClaims{App: service}).Claim(t, "source", nil, egress.Policy{Mode: "none"})
+	checkpoint, err := service.CommandAdmission.Execute(ctx, principal, "checkpoint", operation.Intent{Action: "checkpoint", SandboxID: source.Result.SandboxID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	faults.Set(func(point string) error {
+		if point == "fork_admitted" {
+			return errs.ErrInterrupted
+		}
+		return nil
+	})
+	batch, err := service.Forks.AdmitFork(ctx, principal, "batch", operation.Intent{Action: "fork", CheckpointID: checkpoint.Result.CheckpointID, Count: 2})
+	if !errors.Is(err, errs.ErrInterrupted) || batch.ID == "" {
+		t.Fatal(batch, err)
+	}
+	db := service.State.Database()
+	hostBefore, err := quota.HostUsage(ctx, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tenantBefore, err := quota.TenantUsage(ctx, db, principal.TenantID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := db.ExecContext(ctx, `UPDATE snapshots SET manifest_hash='damaged' WHERE active_id=?`, batch.Result.SnapshotID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if count, err := result.RowsAffected(); err != nil || count != 1 {
+		t.Fatal(count, err)
+	}
+	if handled, err := service.Forks.Resume(batch.ID); !handled || !errors.Is(err, errs.ErrManualRecovery) {
+		t.Fatal("fork accepted a damaged catalog proof", handled, err)
+	}
+	group, err := sandbox.LoadFork(ctx, db, batch.ID)
+	if err != nil || group.State.Phase != "captured" || group.State.Batch != nil || group.State.Error != "" {
+		t.Fatal("proof error changed the fork", group.State, err)
+	}
+	if host, err := quota.HostUsage(ctx, db); err != nil || host != hostBefore {
+		t.Fatal("proof error changed host forecast", host, hostBefore, err)
+	}
+	if tenant, err := quota.TenantUsage(ctx, db, principal.TenantID); err != nil || tenant != tenantBefore {
+		t.Fatal("proof error changed tenant charges", tenant, tenantBefore, err)
+	}
+	if runtime.Count("launch") != 1 {
+		t.Fatal("proof error dispatched a branch")
 	}
 }
 

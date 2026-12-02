@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"reflect"
 
+	"github.com/woxQAQ/haven/internal/errs"
 	"github.com/woxQAQ/haven/loom"
 	"github.com/woxQAQ/haven/machine/internal/dbgen"
 	"github.com/woxQAQ/haven/operation"
@@ -46,6 +47,9 @@ func (sd *SnapshotDeletion) snapshotDeleteProof(ctx context.Context, tx *sql.Tx,
 	if err != nil {
 		return nil, err
 	}
+	if row.Published != 0 {
+		return nil, fmt.Errorf("%w: snapshot is publicly referenceable", errs.ErrConflict)
+	}
 	if record, err = snapshotRecord(ctx, tx, row); err != nil {
 		return nil, err
 	}
@@ -80,7 +84,7 @@ func (sd *SnapshotDeletion) snapshotDeleteProof(ctx context.Context, tx *sql.Tx,
 	if err != nil {
 		return nil, err
 	}
-	if count, err := CountSnapshotHostCharge(ctx, tx, snapshot.ID, (2*snapshot.Manifest.Config.Shape.MemoryMiB+snapshot.Manifest.Config.Shape.DiskMiB+224)<<20); err != nil || count != 1 {
+	if count, err := countSnapshotHostCharge(ctx, tx, snapshot.ID, (2*snapshot.Manifest.Config.Shape.MemoryMiB+snapshot.Manifest.Config.Shape.DiskMiB+224)<<20); err != nil || count != 1 {
 		return nil, fmt.Errorf("snapshot deletion responsibility changed: %v", err)
 	}
 	if !admitting {
@@ -128,21 +132,21 @@ func (sd *SnapshotDeletion) snapshotDeleteProof(ctx context.Context, tx *sql.Tx,
 	}
 	// The publication row retains the snapshot until admission moves that
 	// responsibility to the deletion step; exactly one of them answers here.
-	publicationHolder, err := CountSnapshotPublicationHolder(ctx, tx, snapshot.ID)
+	publicationHolder, err := countSnapshotPublicationHolder(ctx, tx, snapshot.ID)
 	if err != nil {
 		return nil, err
 	}
-	deletionHolder, err := CountSnapshotDeletionHolder(ctx, tx, snapshot.ID)
+	deletionHolder, err := countSnapshotDeletionHolder(ctx, tx, snapshot.ID)
 	if err != nil {
 		return nil, err
 	}
 	if publicationHolder+deletionHolder != 1 {
 		return nil, fmt.Errorf("snapshot deletion responsibility changed: %d publication and %d deletion holders", publicationHolder, deletionHolder)
 	}
-	if count, err := CountSnapshotHolders(ctx, tx, snapshot.ID); err != nil || count != int64(len(backings)+1) {
+	if count, err := countSnapshotHolders(ctx, tx, snapshot.ID); err != nil || count != int64(len(backings)+1) {
 		return nil, fmt.Errorf("snapshot deletion responsibility changed: %v", err)
 	}
-	if count, err := CountSnapshotImageHolder(ctx, tx, snapshot.ID, snapshot.Manifest.Config.Image); err != nil || count != 1 {
+	if count, err := countSnapshotImageHolder(ctx, tx, snapshot.ID, snapshot.Manifest.Config.Image); err != nil || count != 1 {
 		return nil, fmt.Errorf("snapshot deletion responsibility changed: %v", err)
 	}
 	if !admitting {
@@ -420,7 +424,7 @@ func (sd *SnapshotDeletion) completeSnapshotDelete(step SnapshotDeleteStep) erro
 	if err = operations.MarkSucceeded(sd.ctx, step.OperationID); err != nil {
 		return err
 	}
-	if err = RetireDeletedSnapshot(sd.ctx, tx, step.Input.Source, sd.proofs); err != nil {
+	if err = retireDeletedSnapshot(sd.ctx, tx, step.Input.Source, sd.proofs); err != nil {
 		return err
 	}
 	if err = sd.fault("snapshot_delete_completion_before_commit"); err != nil {

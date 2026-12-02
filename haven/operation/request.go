@@ -88,28 +88,32 @@ func (r Request) ResourceFor(action string) (ResourceRequest, error) {
 	return *r.Resource, nil
 }
 
-// purgeCheck enforces the credential contract at the persistence boundary: a
-// secret (guest=false) or injected value must have been purged before it can
-// be frozen. This replaces the former command_environment column CHECK.
-func purgeCheck(command *Intent) error {
-	if command == nil {
-		return nil
+// The admitted and submitted commands describe the same public action, even
+// when the resource workflow executes a different action such as clone. The
+// action must belong to the declared command vocabulary.
+func (r Request) validateCommands() error {
+	if r.Command != nil && r.Command.Action == "" {
+		return fmt.Errorf("%w: admitted command requires a public action", errs.ErrInvalid)
 	}
-	for name, value := range command.Env {
-		if value.Value != "" && (value.IsSecret() || value.Inject != nil) {
-			return fmt.Errorf("%w: environment %s carries an unpurged credential", errs.ErrInvalid, name)
+	if r.Command != nil {
+		if _, declared := commandActions[r.Command.Action]; !declared {
+			return fmt.Errorf("%w: undeclared public action %q", errs.ErrInvalid, r.Command.Action)
 		}
 	}
-	return nil
+	if r.Submitted != nil && (r.Command == nil || r.Submitted.Action != r.Command.Action) {
+		return fmt.Errorf("%w: submitted command must match the admitted public action", errs.ErrInvalid)
+	}
+	if err := r.Command.ValidateCredentialValues(); err != nil {
+		return err
+	}
+	return r.Submitted.ValidateCredentialValues()
 }
 
 // encodeRequest freezes the admitted intent as one document. The scope check
-// binds tenant resource requests to the operation's immutable identity.
+// binds tenant resource requests to the operation's immutable identity; the
+// action checks reject parameters no reader would accept.
 func encodeRequest(a Admission) ([]byte, error) {
 	r := a.Request
-	if r.Submitted != nil && r.Command == nil {
-		return nil, fmt.Errorf("%w: submitted command requires the admitted command", errs.ErrInvalid)
-	}
 	if s := r.Resource; s != nil {
 		if a.ScopeKind == ScopeTenant && (s.TenantID != a.ScopeID || s.Key != a.Key) {
 			return nil, fmt.Errorf("resource request scope or key changed")
@@ -118,10 +122,13 @@ func encodeRequest(a Admission) ([]byte, error) {
 			return nil, fmt.Errorf("node request has tenant identity")
 		}
 	}
-	if err := purgeCheck(r.Command); err != nil {
+	if err := r.validateResource(); err != nil {
 		return nil, err
 	}
-	if err := purgeCheck(r.Submitted); err != nil {
+	if err := r.validateCommands(); err != nil {
+		return nil, err
+	}
+	if err := r.validateResourceCommand(); err != nil {
 		return nil, err
 	}
 	return Encode(r), nil
@@ -150,16 +157,19 @@ func decodeRequest(row dbgen.Operation) (Request, error) {
 	}
 	kind, err := request.kind()
 	if err != nil {
-		return request, err
+		return request, fmt.Errorf("%w: operation %s: %v", errs.ErrManualRecovery, row.ID, err)
 	}
 	if kind != row.RequestKind {
 		return request, fmt.Errorf("%w: operation %s request kind changed", errs.ErrManualRecovery, row.ID)
 	}
-	if err := purgeCheck(request.Command); err != nil {
-		return request, fmt.Errorf("%w: operation %s request retains a credential: %v", errs.ErrManualRecovery, row.ID, err)
+	// Reading reverifies the declared shape only. Same-source equality is an
+	// admission contract: a stored pair that disagrees was already refused, and
+	// re-deriving it here would guess at the caller's original intent.
+	if err := request.validateResource(); err != nil {
+		return request, fmt.Errorf("%w: operation %s: %v", errs.ErrManualRecovery, row.ID, err)
 	}
-	if err := purgeCheck(request.Submitted); err != nil {
-		return request, fmt.Errorf("%w: operation %s request retains a credential: %v", errs.ErrManualRecovery, row.ID, err)
+	if err := request.validateCommands(); err != nil {
+		return request, fmt.Errorf("%w: operation %s: %v", errs.ErrManualRecovery, row.ID, err)
 	}
 	return request, nil
 }

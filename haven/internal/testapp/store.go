@@ -6,5 +6,5 @@ import (
 )
 
 func OpenStore(directory string, initialize bool) (*store.State, error) {
-	return store.Open(directory, initialize, recovery.NewRecovery().Validation())
+	return store.Open(directory, initialize, recovery.Validation())
 }

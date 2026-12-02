@@ -32,19 +32,31 @@ func TestHavenInstanceRejectsLateCompletionAfterOwnershipChange(t *testing.T) {
 			case "vm-owner":
 				// A separate terminal operation is a valid foreign owner that
 				// the late worker must reject.
+				ctx := t.Context()
+				tx, err := service.State.Database().BeginTx(ctx, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer tx.Rollback()
+				operations := operation.NewInTx(tx)
 				foreign := operation.NewID("op-")
-				if err := operation.New(service.State.Database()).RecordAdmission(context.Background(), operation.Admission{
+				if err := operations.RecordAdmission(ctx, operation.Admission{
 					ID:        foreign,
 					ScopeKind: "node",
 					ScopeID:   "",
 					Key:       "foreign-owner",
 					Request:   operation.Request{Action: "gc", GC: &types.GCOptions{}},
-					Status:    "succeeded",
 					Result:    operation.Result{SandboxID: claim.Result.SandboxID},
 				}); err != nil {
 					t.Fatal(err)
 				}
-				if _, err := service.State.Database().Exec("UPDATE vms SET operation_id=? WHERE id=?", foreign, before.Candidate); err != nil {
+				if err := operations.MarkSucceeded(ctx, foreign); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := tx.ExecContext(ctx, "UPDATE vms SET operation_id=? WHERE id=?", foreign, before.Candidate); err != nil {
+					t.Fatal(err)
+				}
+				if err := tx.Commit(); err != nil {
 					t.Fatal(err)
 				}
 			case "current-instance":

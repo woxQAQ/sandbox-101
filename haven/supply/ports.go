@@ -15,17 +15,17 @@ type BareTarget struct {
 	NewSandboxID string
 	Budget       *quota.SlotBudget
 	Parent       machine.ResourceParent
+	// PublishedSnapshot requires a tenant-visible source for refill clones.
+	PublishedSnapshot *machine.SnapshotSource
 }
 
-// ProvisionRequest carries the accepted parameters and their preflight materials.
-// Restore identifies the retained source of a clone allocation.
+// ProvisionRequest carries the resource spec and preflight image shared by allocations.
 type ProvisionRequest struct {
 	TenantID         string
 	Key              string
 	OperationRequest operation.Request
 	Spec             ProvisionSpec
 	Image            host.ImageManifest
-	Restore          *machine.SnapshotSource
 }
 
 // BareProvisioner retains the shared admission transaction and VM guard domain.

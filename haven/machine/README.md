@@ -18,13 +18,13 @@ machine 收拢 VM generation、canonical snapshot、source lease/backing 和物�
 
 `ResourceAdmission` 传递子操作、kind、候选资源与类型化请求。`ChildOperationParent` 标识父 operation、role 与 expected instance。父步骤的输入摘要固定子 operation ID、kind、候选资源及当时的子请求摘要。链接与子接纳在原事务内一同提交。读取时在同一快照中沿 `resource_links` 找到子操作，按其接纳参数核对父步骤保留的证明。
 
-`ownership.Birth`、`ownership.Sandbox`、`ownership.GenerationRef` 是被两个能力共同冻结的唯一值定义，没有数据库或运行行为。resource/capture 的递归输入继续引用原完整归属内容，未复制或删减模型。
+`ownership.SandboxBirth`、`ownership.SandboxRecord`、`ownership.StepInputRef` 是 sandbox、machine 和 supply 共享的冻结值。resource/capture 的递归输入继续引用原完整归属内容，未复制或删减模型。
 
 ## Snapshot 与 generation 退休
 
 snapshots 退休行保留 owner 与 capture 身份。单独的目录行、计数或 `Backing` 不授予回收权；必须核对原 capture、publication inode、manifest、物理删除 receipt 和全部引用。
 
-snapshot publication、删除、source lease/backing 转换与内部计数直接消费私有生成查询。`admitCapturePublication` 在调用方事务内先写 catalog，再写永久 capture owner。发布时固定 manifest 和记录的摘要。读取时沿原 capture 重建 manifest，包括镜像、配置和文件摘要。删除时核对原 publication、published/deleting 状态及物理删除证明。`SnapshotRoots` 从 catalog 字段重建记录，GC 组合全局候选与未知状态。
+snapshot publication、删除、source lease/backing 转换与内部计数直接消费私有生成查询。`admitCapturePublication` 在调用方事务内先写 catalog，再写永久 capture owner。发布时固定 manifest 和记录的摘要。读取时沿原 capture 重建 manifest，包括镜像、配置和文件摘要。删除时核对原 publication、published/deleting 状态及物理删除证明。`SnapshotRootsInTx` 在 GC 的读事务内重建 catalog 记录，GC 在同一事务内核对 fork 的原 capture、source lease 和代际 backing，并在接纳删除的事务内复核回收资格。
 
 source lease 固定 snapshot/operation/step 三元组。只有恢复材料证明完成后才接管 backing，step 推进仍保留原 running 条件。generation 退休按原顺序解除 backing/lease、尝试 snapshot 退责，再删除原 version/instance；restore 复制峰值随 `operation_steps.host_*` 留在该代上，代际行删除即不再计入宿主预算，无需显式释放。它们使用同一事务；查询失败继续保留费用。
 

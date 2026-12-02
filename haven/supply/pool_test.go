@@ -29,7 +29,7 @@ func TestStaleReservationCannotSelectReadySlot(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback()
-	reservation, status, err := supply.LoadPoolReservation(ctx, tx, refill.ID)
+	reservation, status, err := supply.LoadPoolReservationInTx(ctx, tx, refill.ID)
 	if err != nil || status != "ready" {
 		t.Fatalf("refill reservation status = %q, want ready: %v", status, err)
 	}

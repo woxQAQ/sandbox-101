@@ -63,7 +63,7 @@ havenctl --config /private/havenctl.yaml --key claim-001 --request-file /private
 havenctl admin gc --config /private/havenctl-admin.yaml --dry-run
 ```
 
-Business intents (`tenant`, `claim`, `build`, `change ID`) and generic management `request` use an explicit `--request-file FILE`. Each file must contain one JSON value, at most 1 MiB, with no unknown fields. Stdin is never read. Simple management commands use named flags. Keep tokens and secret-bearing request files private. Daemon logs go to stderr; `--log-level` accepts debug/info/warn/error and `--log-format` accepts text/json.
+Business intents (`tenant`, `claim`, `build`, `change ID`, `fork-checkpoint ID`) and generic management `request` use an explicit `--request-file FILE`. Each file must contain one JSON value, at most 1 MiB, with no unknown fields. Stdin is never read. Simple management commands use named flags. Keep tokens and secret-bearing request files private. Daemon logs go to stderr; `--log-level` accepts debug/info/warn/error and `--log-format` accepts text/json.
 
 Use `--init` only for the first start in a new empty private state directory. Full startup, HTTP, management and recovery contracts are in [Haven control](docs/haven-control.md). Deployment examples: [daemon](deploy/host/haven.example.yaml), [service](deploy/host/haven.service), [havenctl](deploy/client/havenctl.example.yaml), [havenctl admin](deploy/client/havenctl-admin.example.yaml).
 

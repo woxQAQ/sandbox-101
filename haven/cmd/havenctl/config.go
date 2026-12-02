@@ -17,7 +17,7 @@ type settings struct {
 	RequestFile string `mapstructure:"request-file"`
 }
 
-const businessUsage = `usage: havenctl --token-file FILE [options] {status|tenant|list|templates|checkpoints|get ID|operation ID|claim|template|change ID|fork-checkpoint ID|exec ID COMMAND...}
+const businessUsage = `usage: havenctl --token-file FILE [options] {status|tenant|list|checkpoints|get ID|operation ID|claim|build|change ID|fork-checkpoint ID|exec ID COMMAND...}
        havenctl admin COMMAND [options]  (see havenctl admin --help)`
 
 func commandFlags(name, usage string) *pflag.FlagSet {
@@ -37,7 +37,7 @@ func newFlagSet() *pflag.FlagSet {
 	flags.String("endpoint", "http://127.0.0.1:7777", "Haven business HTTP endpoint")
 	flags.String("token-file", "", "private bearer token file")
 	flags.String("tenant", "", "root administrator's target tenant")
-	flags.String("request-file", "", "private JSON intent file for tenant, claim, template, change or fork-checkpoint")
+	flags.String("request-file", "", "private JSON file containing the tenant or command request")
 	return flags
 }
 

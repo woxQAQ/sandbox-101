@@ -1,9 +1,7 @@
 package host
 
 import (
-	"archive/tar"
 	"context"
-	"io/fs"
 )
 
 // These operations accept explicit files, directories and frozen format inputs.
@@ -74,10 +72,6 @@ func LayerRelativePath(builder, diff string) string {
 	return layerRelativePath(builder, diff)
 }
 
-func LayerUUID(diff string) string {
-	return layerUUID(diff)
-}
-
 func LoadLayerCache(state, builder, diff string) (LayerCache, error) {
 	return loadLayerCache(state, builder, diff)
 }
@@ -88,24 +82,4 @@ func MaterializeMergedOCI(ctx context.Context, input, output, digest string) err
 
 func RunImageTool(ctx context.Context, work, tool string, args ...string) error {
 	return runImageTool(ctx, work, tool, args...)
-}
-
-func VerifyImageDeviceTable(meta string, layers, diffs []string, shared bool) error {
-	return verifyImageDeviceTable(meta, layers, diffs, shared)
-}
-
-func EROFSSuper(file string) ([]byte, int64, error) {
-	return erofsSuper(file)
-}
-
-func SharedHeaders(image fs.FS, receipt LayerCache) ([]tar.Header, error) {
-	return sharedHeaders(image, receipt)
-}
-
-func CacheHeader(header tar.Header) CachedHeader {
-	return cacheHeader(header)
-}
-
-func ValidateLayerEntry(header *tar.Header, entries map[string]byte, whiteouts map[string]bool) error {
-	return validateLayerEntry(header, entries, whiteouts)
 }

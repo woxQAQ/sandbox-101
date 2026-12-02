@@ -2,6 +2,7 @@ package machine_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"reflect"
@@ -92,6 +93,31 @@ func TestHavenSnapshotDeleteFence(t *testing.T) {
 		t.Fatal(done.Phase)
 	}
 	snapshotDeleteCost(t, fixture, 0)
+}
+
+func TestRepublishedSnapshotRefusesPendingDelete(t *testing.T) {
+	testutil.ParallelLifecycle(t)
+	fixture := snapshotDeleteFixture(t, 0)
+	ctx, db := t.Context(), fixture.Service.State.Database()
+	id := fixture.Capture.Result.SnapshotID
+	// The collector chose the capture before a tenant published it.
+	if err := machine.PublishSnapshot(ctx, db, "tenant", id); err != nil {
+		t.Fatal(err)
+	}
+	request := machine.SnapshotDeleteRequest{TenantID: "tenant", Key: "collect", SnapshotID: id}
+	if _, err := fixture.Service.SnapshotDeletion.AdmitSnapshotDelete(ctx, request); !errors.Is(err, errs.ErrConflict) {
+		t.Fatalf("published capture deletion returned %v", err)
+	}
+	if err := machine.UnpublishSnapshot(ctx, db, "tenant", id); err != nil {
+		t.Fatal(err)
+	}
+	accepted, err := fixture.Service.SnapshotDeletion.AdmitSnapshotDelete(ctx, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if done := awaitSnapshotDelete(t, fixture.Service, accepted.ID); done.Status != "succeeded" {
+		t.Fatal(done.Phase)
+	}
 }
 
 func TestHavenSnapshotDeleteLeaseFence(t *testing.T) {

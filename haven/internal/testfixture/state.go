@@ -17,7 +17,7 @@ func OpenState(t *testing.T) *store.State {
 	if err := os.Mkdir(directory, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	state, err := store.Open(directory, true, recovery.NewRecovery().Validation())
+	state, err := store.Open(directory, true, recovery.Validation())
 	if err != nil {
 		t.Fatal(err)
 	}

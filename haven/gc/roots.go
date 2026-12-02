@@ -13,18 +13,30 @@ import (
 	"github.com/woxQAQ/haven/types"
 )
 
+type restoreHostCheck struct {
+	source  machine.SnapshotSource
+	failure types.GCItem
+}
+
+func (materials inventoryMaterials) verifyRestoreHosts(proofs machine.SnapshotProofs, report *types.GCReport) {
+	for _, check := range materials.restoreChecks {
+		if err := proofs.CheckRestoreHostCompatibility(check.source); err != nil {
+			report.Blocked = true
+			report.Deferred = append(report.Deferred, check.failure)
+		}
+	}
+}
+
 // graphFence checks normalized roots before any collector can be admitted.
 // Unknown relationships are retained instead of being treated as absent users.
-func (c *Collector) graphFence(ctx context.Context) ([]types.GCItem, error) {
-	tx, err := c.store.Database.BeginTx(ctx, &sql.TxOptions{
-		ReadOnly: true,
-	})
-	if err != nil {
-		return nil, err
+func (c *Collector) graphFence(ctx context.Context, tx *sql.Tx, materials *inventoryMaterials) ([]types.GCItem, error) {
+	checkRestore := func(step machine.ResourceStep, failure types.GCItem) error {
+		if err := c.proofs.RestoreRelationMetadataInTx(ctx, tx, step); err != nil {
+			return err
+		}
+		materials.restoreChecks = append(materials.restoreChecks, restoreHostCheck{source: *step.Input.Restore, failure: failure})
+		return nil
 	}
-	defer func() {
-		_ = tx.Rollback()
-	}()
 	var deferred []types.GCItem
 	invalid, err := store.HasForeignKeyViolations(ctx, tx)
 	if err != nil {
@@ -41,6 +53,11 @@ func (c *Collector) graphFence(ctx context.Context) ([]types.GCItem, error) {
 		return nil, err
 	}
 	for _, lease := range leases {
+		failure := types.GCItem{
+			Kind:   "source_lease",
+			ID:     lease.OperationID,
+			Reason: "source lease lacks matching immutable dependency",
+		}
 		var proofErr error
 		switch lease.StepKey {
 		case "resource":
@@ -50,7 +67,7 @@ func (c *Collector) graphFence(ctx context.Context) ([]types.GCItem, error) {
 				if source.Input.Restore == nil || source.Input.Restore.Snapshot.ID != lease.SnapshotID || source.State.BackingReady {
 					proofErr = fmt.Errorf("source lease original step mismatch")
 				} else {
-					proofErr = c.proofs.RestoreRelations(ctx, tx, source)
+					proofErr = checkRestore(source, failure)
 				}
 			}
 		case "warm_claim":
@@ -75,11 +92,7 @@ func (c *Collector) graphFence(ctx context.Context) ([]types.GCItem, error) {
 			proofErr = fmt.Errorf("unknown source lease purpose")
 		}
 		if proofErr != nil {
-			deferred = append(deferred, types.GCItem{
-				Kind:   "source_lease",
-				ID:     lease.OperationID,
-				Reason: "source lease lacks matching immutable dependency",
-			})
+			deferred = append(deferred, failure)
 		}
 	}
 	versions, err := machine.VersionRoots(ctx, tx)
@@ -117,12 +130,13 @@ func (c *Collector) graphFence(ctx context.Context) ([]types.GCItem, error) {
 			})
 		}
 		knownBackings[path] = true
-		if err = c.proofs.RestoreRelations(ctx, tx, source); err != nil {
-			deferred = append(deferred, types.GCItem{
-				Kind:   "backing",
-				ID:     id,
-				Reason: "backing responsibility or original material proof inconsistent",
-			})
+		failure := types.GCItem{
+			Kind:   "backing",
+			ID:     id,
+			Reason: "backing responsibility or original material proof inconsistent",
+		}
+		if err := checkRestore(source, failure); err != nil {
+			deferred = append(deferred, failure)
 		}
 	}
 	paths, err := machine.BackingRoots(ctx, tx)

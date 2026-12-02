@@ -44,7 +44,7 @@ func NewAdmissionPolicy(maxTTL time.Duration, registry *ephemeral.Registry, cred
 // resolves host secret values from the frozen credential version. Requests
 // never carry credential truth: a secret entry with a value is rejected.
 func (sc *AdmissionPolicy) PrepareCommand(principal authorization.Principal, command operation.Intent) (*PreparedCommand, error) {
-	env, descriptors, err := SplitEnv(command.Env)
+	env, descriptors, err := splitEnv(command.Env)
 	if err != nil {
 		return nil, err
 	}
@@ -136,10 +136,10 @@ func (sc *AdmissionPolicy) ResolveSecrets(principal authorization.Principal, com
 	return buildSecrets(version, descriptors)
 }
 
-// ResolveCredentialsVersion reads one frozen credential version for its owning
+// resolveCredentialsVersion reads one frozen credential version for its owning
 // tenant and pairs the values with the configuration's descriptors. A missing
 // version keeps the caller's responsibility; it retries later.
-func ResolveCredentialsVersion(credentialStore *credentials.Store, version, tenantID string, descriptors map[string]egress.Injection) (map[string]egress.Secret, error) {
+func resolveCredentialsVersion(credentialStore *credentials.Store, version, tenantID string, descriptors map[string]egress.Injection) (map[string]egress.Secret, error) {
 	if credentialStore == nil {
 		return nil, fmt.Errorf("%w: credential source unavailable", errs.ErrIncompatible)
 	}
@@ -185,10 +185,10 @@ func (sc *AdmissionPolicy) CredentialsMissing(id string, settings Settings) bool
 	return settings.CredentialsVersion == ""
 }
 
-// SplitEnv separates guest-visible environment values from host-only
+// splitEnv separates guest-visible environment values from host-only
 // credential descriptors. Secret values are never accepted inline; callers
 // resolve them from the credential version.
-func SplitEnv(env map[string]types.EnvVar) (map[string]string, map[string]egress.Injection, error) {
+func splitEnv(env map[string]types.EnvVar) (map[string]string, map[string]egress.Injection, error) {
 	visible := map[string]string{}
 	descriptors := map[string]egress.Injection{}
 	for key, value := range env {

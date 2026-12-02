@@ -3,6 +3,7 @@ package machine
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -311,34 +312,23 @@ func (c *Captures) runCapture(step CaptureStep) (runErr error) {
 	if err := c.resumeCapture(&step); err != nil {
 		return err
 	}
-	if !capturedThisAttempt && (!step.State.Materialized || len(step.State.Files) != 4) {
+	if !capturedThisAttempt && (!step.State.Materialized || !loom.CompleteCaptureFiles(step.State.Files)) {
 		return c.failCapture(&step, fmt.Errorf("capture lacks pre-crash durable bytes proof"))
 	}
 	boundary := step.State.Boundary
 	if boundary == nil || boundary.Path != filepath.Join(r.Dir, "capture", step.OperationID) {
 		return c.failCapture(&step, fmt.Errorf("capture boundary missing"))
 	}
-	parent, err := boundary.Open()
-	if err != nil {
-		return c.failCapture(&step, err)
-	}
-	_ = parent.Close()
-	stage := filepath.Join(boundary.Path, "publication")
 	final := step.Input.Snapshot.Dir
-	if info, err := os.Lstat(final); err == nil {
-		if !step.State.ArtifactsSynced || loom.IdentityOf(info) != boundary.SnapshotDirIdentity {
-			return c.failCapture(&step, fmt.Errorf("unproved final snapshot directory"))
+	stage, err := boundary.PublicationDirectory(final)
+	if err != nil {
+		if errors.Is(err, loom.ErrCaptureBoundaryChanged) || errors.Is(err, os.ErrNotExist) {
+			return c.failCapture(&step, err)
 		}
-		stage = final
-	} else if !os.IsNotExist(err) {
 		return err
 	}
-	info, err := os.Lstat(stage)
-	if err != nil {
-		return c.failCapture(&step, err)
-	}
-	if loom.IdentityOf(info) != boundary.SnapshotDirIdentity {
-		return c.failCapture(&step, fmt.Errorf("publication inode changed"))
+	if stage == final && !step.State.ArtifactsSynced {
+		return c.failCapture(&step, fmt.Errorf("unproved final snapshot directory"))
 	}
 	if !step.State.Materialized {
 		if err = loom.MaterializeCapture(boundary, r.Config.Shape.MemoryMiB); err != nil {
@@ -354,18 +344,8 @@ func (c *Captures) runCapture(step CaptureStep) (runErr error) {
 	if err != nil {
 		return c.failCapture(&step, err)
 	}
-	if len(files) != 4 {
+	if !loom.CompleteCaptureFiles(files) {
 		return c.failCapture(&step, fmt.Errorf("capture artifact set incomplete"))
-	}
-	for _, name := range []string{
-		"ch/config.json",
-		"ch/state.json",
-		"ch/memory-ranges",
-		"disk.raw",
-	} {
-		if files[name] == "" {
-			return c.failCapture(&step, fmt.Errorf("missing capture artifact"))
-		}
 	}
 	if step.State.Materialized {
 		if !reflect.DeepEqual(files, step.State.Files) {
@@ -384,13 +364,11 @@ func (c *Captures) runCapture(step CaptureStep) (runErr error) {
 		}
 	}
 	manifest := captureManifest(step)
-	if err = loom.WriteJSON(filepath.Join(stage, "manifest.json"), manifest); err != nil {
+	encoded, err := json.MarshalIndent(manifest, "", "  ")
+	if err != nil {
 		return err
 	}
-	if err = loom.SealTree(stage); err != nil {
-		return err
-	}
-	if err = loom.SyncTree(stage); err != nil {
+	if err = boundary.SealPublication(stage, encoded); err != nil {
 		return err
 	}
 	next := step.State
@@ -399,28 +377,8 @@ func (c *Captures) runCapture(step CaptureStep) (runErr error) {
 	if err = c.saveCapture(c.ctx, &step, next); err != nil {
 		return err
 	}
-	if stage != final {
-		root, err := loom.OpenCaptureDir(c.store.Directory)
-		if err != nil {
-			return err
-		}
-		destination, err := loom.CaptureChild(root, "snapshots", 0o700)
-		if err == nil {
-			err = errors.Join(destination.Sync(), destination.Close(), root.Sync())
-		}
-		err = errors.Join(err, root.Close())
-		if err != nil {
-			return err
-		}
-		if err = os.Rename(stage, final); err != nil {
-			return err
-		}
-		if err = loom.SyncDir(filepath.Dir(stage)); err != nil {
-			return err
-		}
-		if err = loom.SyncDir(filepath.Dir(final)); err != nil {
-			return err
-		}
+	if err = boundary.Publish(final); err != nil {
+		return err
 	}
 	next = step.State
 	next.Phase = "publish_intent"
@@ -447,7 +405,7 @@ func (c *Captures) completeCapture(step CaptureStep, manifest Manifest) error {
 	if operation.IsTerminal(current.Status) {
 		return nil
 	}
-	if current.Hash != step.Hash || !reflect.DeepEqual(current.Input, step.Input) || !reflect.DeepEqual(current.State, step.State) || current.State.Phase != "publish_intent" || current.State.ResumeRequired || !current.State.Captured || !current.State.Materialized || !current.State.ArtifactsSynced || len(current.State.Files) != 4 || !reflect.DeepEqual(manifest.Files, current.State.Files) {
+	if current.Hash != step.Hash || !reflect.DeepEqual(current.Input, step.Input) || !reflect.DeepEqual(current.State, step.State) || current.State.Phase != "publish_intent" || current.State.ResumeRequired || !current.State.Captured || !current.State.Materialized || !current.State.ArtifactsSynced || !loom.CompleteCaptureFiles(current.State.Files) || !reflect.DeepEqual(manifest.Files, current.State.Files) {
 		return fmt.Errorf("snapshot completion lacks frozen durable proof")
 	}
 	if _, err = c.captureProof(c.ctx, tx, current); err != nil {
@@ -543,18 +501,18 @@ func (c *Captures) completeCapture(step CaptureStep, manifest Manifest) error {
 	return c.fault("capture_completed")
 }
 
-func FailedCaptureReferences(ctx context.Context, db store.TransactionalDB, source ResourceStep) ([]ownership.GenerationRef, error) {
-	return store.WithReadTx(ctx, db, func(tx *sql.Tx) ([]ownership.GenerationRef, error) {
+func FailedCaptureReferences(ctx context.Context, db store.TransactionalDB, source ResourceStep) ([]ownership.StepInputRef, error) {
+	return store.WithReadTx(ctx, db, func(tx *sql.Tx) ([]ownership.StepInputRef, error) {
 		return FailedCaptureReferencesInTx(ctx, tx, source)
 	})
 }
 
-func FailedCaptureReferencesInTx(ctx context.Context, database *sql.Tx, source ResourceStep) ([]ownership.GenerationRef, error) {
-	ids, err := VMCaptureSteps(ctx, database, source.Candidate)
+func FailedCaptureReferencesInTx(ctx context.Context, database *sql.Tx, source ResourceStep) ([]ownership.StepInputRef, error) {
+	ids, err := vmCaptureSteps(ctx, database, source.Candidate)
 	if err != nil {
 		return nil, err
 	}
-	var refs []ownership.GenerationRef
+	var refs []ownership.StepInputRef
 	for _, id := range ids {
 		capture, err := LoadCaptureInTx(ctx, database, id)
 		if err != nil {
@@ -567,7 +525,7 @@ func FailedCaptureReferencesInTx(ctx context.Context, database *sql.Tx, source R
 			if capture.State.ResumeRequired || capture.State.Error == "" {
 				return nil, fmt.Errorf("release capture failure has unresolved source resume")
 			}
-			refs = append(refs, ownership.GenerationRef{
+			refs = append(refs, ownership.StepInputRef{
 				OperationID: id,
 				InputHash:   capture.Hash,
 			})
@@ -576,18 +534,18 @@ func FailedCaptureReferencesInTx(ctx context.Context, database *sql.Tx, source R
 	return refs, nil
 }
 
-func PendingPublishedCaptures(ctx context.Context, db store.TransactionalDB, source ResourceStep) ([]ownership.GenerationRef, error) {
-	return store.WithReadTx(ctx, db, func(tx *sql.Tx) ([]ownership.GenerationRef, error) {
+func PendingPublishedCaptures(ctx context.Context, db store.TransactionalDB, source ResourceStep) ([]ownership.StepInputRef, error) {
+	return store.WithReadTx(ctx, db, func(tx *sql.Tx) ([]ownership.StepInputRef, error) {
 		return PendingPublishedCapturesInTx(ctx, tx, source)
 	})
 }
 
-func PendingPublishedCapturesInTx(ctx context.Context, database *sql.Tx, source ResourceStep) ([]ownership.GenerationRef, error) {
-	ids, err := VMCaptureSteps(ctx, database, source.Candidate)
+func PendingPublishedCapturesInTx(ctx context.Context, database *sql.Tx, source ResourceStep) ([]ownership.StepInputRef, error) {
+	ids, err := vmCaptureSteps(ctx, database, source.Candidate)
 	if err != nil {
 		return nil, err
 	}
-	var refs []ownership.GenerationRef
+	var refs []ownership.StepInputRef
 	for _, id := range ids {
 		capture, err := LoadCaptureInTx(ctx, database, id)
 		if err != nil {
@@ -596,7 +554,7 @@ func PendingPublishedCapturesInTx(ctx context.Context, database *sql.Tx, source 
 		if capture.Status != "succeeded" || capture.State.Phase != "complete" || capture.State.ResumeRequired || capture.Input.Source.OperationID != source.OperationID || capture.Input.Source.Hash != source.Hash || capture.Input.Request.ExpectedInstance != source.State.Witness {
 			return nil, fmt.Errorf("rollback capture user lacks original published generation proof")
 		}
-		refs = append(refs, ownership.GenerationRef{
+		refs = append(refs, ownership.StepInputRef{
 			OperationID: id,
 			InputHash:   capture.Hash,
 		})

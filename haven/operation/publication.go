@@ -87,17 +87,23 @@ func ProjectionHeader(ctx context.Context, query *sql.Tx, id string) (types.Oper
 }
 
 // ValidateDelivery checks the object promised by a successful business action
-// using only the frozen view. Failed operations may carry partial results.
+// using only the frozen view. Failed operations may carry partial results, and
+// an action outside the declared vocabulary is corrupt durable state rather
+// than a delivery without obligations.
 func ValidateDelivery(view types.Operation) error {
 	if view.Status != "succeeded" {
 		return nil
 	}
-	switch view.Command.Action {
-	case "claim", "fork_branch", "renew", "configure", "pause", "resume", "rollback", "release":
+	rule, declared := commandActions[view.Command.Action]
+	if !declared {
+		return fmt.Errorf("%w: undeclared delivered action %q for %s", errs.ErrManualRecovery, view.Command.Action, view.ID)
+	}
+	switch rule.Delivery {
+	case deliverSandbox:
 		if len(view.IDs) != 1 || view.Result.Sandbox == nil || view.Result.Sandbox.ID != view.IDs[0] {
 			return fmt.Errorf("%w: missing sandbox delivery for %s", errs.ErrManualRecovery, view.ID)
 		}
-	case "fork":
+	case deliverForkBranches:
 		if len(view.IDs) == 0 || len(view.Result.Sandboxes) != len(view.IDs) {
 			return fmt.Errorf("%w: incomplete fork delivery for %s", errs.ErrManualRecovery, view.ID)
 		}
@@ -106,14 +112,13 @@ func ValidateDelivery(view types.Operation) error {
 				return fmt.Errorf("%w: fork delivery order changed for %s", errs.ErrManualRecovery, view.ID)
 			}
 		}
-	case "checkpoint":
+	case deliverCheckpoint:
 		if view.Result.Checkpoint == nil {
 			return fmt.Errorf("%w: missing checkpoint delivery for %s", errs.ErrManualRecovery, view.ID)
 		}
-	case "build":
-		if view.Result.Checkpoint == nil {
-			return fmt.Errorf("%w: missing build delivery for %s", errs.ErrManualRecovery, view.ID)
-		}
+	case deliverNone:
+		// Refill and checkpoint deletion promise no object; success is the state
+		// change the workflow already verified.
 	}
 	return nil
 }

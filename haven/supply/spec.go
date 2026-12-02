@@ -33,9 +33,9 @@ func (spec ProvisionSpec) ValidateConfig() error {
 // WarmTarget is one node-configured warm pool target. Tenants do not register
 // templates; the deployment names the published snapshots it keeps warm.
 type WarmTarget struct {
-	TenantID   string `json:"tenant_id"`
-	SnapshotID string `json:"snapshot_id"`
-	Target     int    `json:"target"`
+	TenantID   string `json:"tenant_id" mapstructure:"tenant"`
+	SnapshotID string `json:"snapshot_id" mapstructure:"snapshot"`
+	Target     int    `json:"target" mapstructure:"target"`
 }
 
 // warmTarget resolves the configured pool target for one (tenant, snapshot) key.
@@ -63,7 +63,7 @@ func ValidateWarmTargets(targets []WarmTarget, maxWarm int) error {
 		if target.Target < 1 || target.Target > maxWarm {
 			return fmt.Errorf("warm target for %s/%s must be 1..%d", target.TenantID, target.SnapshotID, maxWarm)
 		}
-		key := target.TenantID + "\x00" + target.SnapshotID
+		key := refillPoolKey(target.TenantID, target.SnapshotID)
 		if seen[key] {
 			return fmt.Errorf("duplicate warm target for %s/%s", target.TenantID, target.SnapshotID)
 		}

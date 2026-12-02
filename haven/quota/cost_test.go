@@ -29,7 +29,6 @@ func TestRetiredCostKeyCanBeChargedAgain(t *testing.T) {
 			ScopeKind: "tenant",
 			ScopeID:   cost.TenantID,
 			Key:       id,
-			Status:    "pending",
 			Request: operation.Request{
 				Action: "snapshot",
 				Resource: &operation.ResourceRequest{

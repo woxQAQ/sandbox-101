@@ -85,7 +85,7 @@ type warmClaimSelection struct {
 	source   machine.ResourceStep
 }
 
-// verifyReadyPool checks the frozen template and restore publication against
+// verifyReadyPool checks the requested spec and restore publication against
 // their current records, enforces the tenant claim quota and returns the
 // ready-pool custody still owned by its original refill source. A false found
 // result means no ready allocation exists and the caller falls back to the
@@ -94,18 +94,14 @@ func (wc *WarmClaims) verifyReadyPool(ctx context.Context, tx *sql.Tx, request W
 	var selection warmClaimSelection
 	tenantID := request.Principal.TenantID
 	spec, restore := request.Spec, request.Restore
-	if spec.TenantID != tenantID || spec.SnapshotID == "" || !spec.Config().Equal(restore.Snapshot.Manifest.Config) {
+	if spec.TenantID != tenantID || spec.SnapshotID != restore.Snapshot.ID || restore.Snapshot.Manifest == nil || !spec.Config().Equal(restore.Snapshot.Manifest.Config) {
 		return selection, false, fmt.Errorf("%w: warm claim spec differs from its source", errs.ErrConflict)
 	}
-	currentRestore, err := wc.proofs.Snapshots().LoadSnapshotSourceForRestoreInTx(ctx, tx, tenantID, spec.SnapshotID)
-	if err != nil {
+	if err := PublishedSnapshot(restore).verify(ctx, tx, wc.proofs.Snapshots(), tenantID); err != nil {
 		return selection, false, err
 	}
-	if !reflect.DeepEqual(currentRestore, restore) {
-		return selection, false, fmt.Errorf("%w: warm fallback source publication changed", errs.ErrConflict)
-	}
-	for _, candidate := range wc.warmQueue.Candidates(tenantID, spec.SnapshotID) {
-		selected, source, err := supply.VerifyReadyWarm(ctx, wc.proofs, tx, candidate.Refill)
+	for _, refillID := range wc.warmQueue.Candidates(tenantID, spec.SnapshotID) {
+		selected, source, err := supply.VerifyReadyWarm(ctx, wc.proofs, tx, refillID)
 		if errors.Is(err, errs.ErrConflict) {
 			// The member was selected or retired after it entered the ready
 			// index; the next frozen candidate may still serve this claim.
@@ -136,7 +132,7 @@ func (wc *WarmClaims) verifyReadyPool(ctx context.Context, tx *sql.Tx, request W
 			return selection, false, fmt.Errorf("%w: warm allocation current sandbox identity changed", errs.ErrManualRecovery)
 		}
 		return warmClaimSelection{
-			poolID:   candidate.Refill,
+			poolID:   refillID,
 			selected: selected,
 			source:   source,
 		}, true, nil
@@ -175,7 +171,7 @@ func persistWarmClaim(ctx context.Context, tx *sql.Tx, credentialStore *credenti
 		RestoreSource:   restore,
 	}
 	hash := operation.Digest(operation.Encode(input))
-	birth := NewSandboxBirth(spec, warmAttempt)
+	birth := newSandboxBirth(spec, warmAttempt)
 	activation := ActivationInput{
 		Attempt:           warmAttempt,
 		AllowFallback:     true,
@@ -198,7 +194,6 @@ func persistWarmClaim(ctx context.Context, tx *sql.Tx, credentialStore *credenti
 		Key:        key,
 		CallerRole: operation.CallerRole(request.Principal),
 		Request:    frozen,
-		Status:     accepted.Status,
 		Result:     accepted.Result,
 	}); err != nil {
 		return empty, err
@@ -271,7 +266,7 @@ func (admission *WarmClaimAdmission) ValidateProvisionTarget(ctx context.Context
 	if err != nil {
 		return nil, err
 	}
-	if claim.State.Phase != warmRetired || operation.IsTerminal(claim.Status) || record.State != "terminated" || holder != "claim:"+admission.ParentID || record.ID != claim.Input.Pool.SandboxID || source.Snapshot.ID != claim.Input.RestoreSource.Snapshot.ID {
+	if claim.State.Phase != warmRetired || operation.IsTerminal(claim.Status) || record.State != "terminated" || holder != "claim:"+admission.ParentID || record.ID != claim.Input.Pool.SandboxID || !reflect.DeepEqual(source, claim.Input.RestoreSource) {
 		return nil, fmt.Errorf("%w: fallback target differs from retired warm responsibility", errs.ErrConflict)
 	}
 	released, status, err := machine.LoadChildOperationInTx(ctx, tx, admission.ParentID, "warm_release")

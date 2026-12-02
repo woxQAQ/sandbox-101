@@ -3,7 +3,6 @@ package machine
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -14,6 +13,7 @@ import (
 	"github.com/woxQAQ/haven/loom"
 	"github.com/woxQAQ/haven/loom/host"
 	"github.com/woxQAQ/haven/machine/internal/dbgen"
+	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/store"
 )
 
@@ -35,8 +35,27 @@ func (proofs SnapshotProofs) ValidateResource(step ResourceStep) error {
 	return ValidateResourceStep(proofs.directory, step)
 }
 
-// LoadSnapshotSourceForRestore verifies the tenant's published snapshot against its
-// original capture and checks compatibility with the current host.
+// LoadPublishedRestoreSource resolves a tenant's public reference and verifies its capture.
+func (proofs SnapshotProofs) LoadPublishedRestoreSource(ctx context.Context, db store.TransactionalDB, tenantID, snapshotID string) (SnapshotSource, error) {
+	return store.WithReadTx(ctx, db, func(tx *sql.Tx) (SnapshotSource, error) {
+		return proofs.LoadPublishedRestoreSourceInTx(ctx, tx, tenantID, snapshotID)
+	})
+}
+
+// LoadPublishedRestoreSourceInTx checks publication in the transaction that admits a new reader.
+func (proofs SnapshotProofs) LoadPublishedRestoreSourceInTx(ctx context.Context, tx *sql.Tx, tenantID, snapshotID string) (SnapshotSource, error) {
+	published, err := SnapshotPublished(ctx, tx, tenantID, snapshotID)
+	if err != nil {
+		return SnapshotSource{}, err
+	}
+	if !published {
+		return SnapshotSource{}, errs.ErrNotFound
+	}
+	return proofs.LoadSnapshotSourceForRestoreInTx(ctx, tx, tenantID, snapshotID)
+}
+
+// LoadSnapshotSourceForRestore verifies a tenant's capture and host compatibility.
+// Internal restores establish authority through their owning resource or workflow.
 func (proofs SnapshotProofs) LoadSnapshotSourceForRestore(ctx context.Context, db store.TransactionalDB, tenantID, snapshotID string) (SnapshotSource, error) {
 	return store.WithReadTx(ctx, db, func(tx *sql.Tx) (SnapshotSource, error) {
 		return proofs.LoadSnapshotSourceForRestoreInTx(ctx, tx, tenantID, snapshotID)
@@ -44,6 +63,14 @@ func (proofs SnapshotProofs) LoadSnapshotSourceForRestore(ctx context.Context, d
 }
 
 func (proofs SnapshotProofs) LoadSnapshotSourceForRestoreInTx(ctx context.Context, tx *sql.Tx, tenantID, snapshotID string) (SnapshotSource, error) {
+	source, err := proofs.loadRestoreSourceMetadataInTx(ctx, tx, tenantID, snapshotID)
+	if err != nil {
+		return source, err
+	}
+	return source, proofs.CheckRestoreHostCompatibility(source)
+}
+
+func (proofs SnapshotProofs) loadRestoreSourceMetadataInTx(ctx context.Context, tx *sql.Tx, tenantID, snapshotID string) (SnapshotSource, error) {
 	var source SnapshotSource
 	ownedSnapshot, err := dbgen.New(tx).GetTenantSnapshotWithOwner(ctx, dbgen.GetTenantSnapshotWithOwnerParams{
 		ID:       snapshotID,
@@ -70,56 +97,17 @@ func (proofs SnapshotProofs) LoadSnapshotSourceForRestoreInTx(ctx context.Contex
 	if err != nil {
 		return source, err
 	}
-	captureDirs := capture.State.Boundary
-	if captureDirs == nil {
-		return source, fmt.Errorf("%w: capture lacks the recorded publication directory identity", errs.ErrManualRecovery)
-	}
-	manifest := captureManifest(capture)
-	if manifestHash(&manifest) != catalog.ManifestHash {
-		return source, fmt.Errorf("%w: published snapshot manifest hash differs from its capture", errs.ErrManualRecovery)
-	}
-	source = SnapshotSource{
-		Snapshot:            catalogSnapshotRecord(catalog),
-		CaptureOperation:    capture.OperationID,
-		CaptureHash:         capture.Hash,
-		SnapshotDirIdentity: captureDirs.SnapshotDirIdentity,
-	}
-	source.Snapshot.Manifest = &manifest
-	return source, proofs.ValidateRestoreSource(source, tenantID, capture)
+	return proofs.settledCapture(catalog, capture)
 }
 
+// ValidateSnapshotPublication binds the frozen publication to its original capture and store path.
 func (proofs SnapshotProofs) ValidateSnapshotPublication(source SnapshotSource, tenant string, capture CaptureStep) error {
-	snapshot := source.Snapshot
-	if capture.Hash != source.CaptureHash || capture.OperationID != source.CaptureOperation || capture.State.Boundary == nil || capture.State.Boundary.SnapshotDirIdentity != source.SnapshotDirIdentity {
-		return fmt.Errorf("snapshot source differs from capture history")
-	}
-	if snapshot.TenantID != tenant || capture.Input.Request.TenantID != tenant || snapshot.OperationID != capture.OperationID {
-		return fmt.Errorf("snapshot publication tenant or operation differs from capture")
-	}
-	if capture.Status != "succeeded" || capture.State.Phase != "complete" || capture.State.ResumeRequired {
-		return fmt.Errorf("snapshot capture has not completed")
-	}
-	if !capture.State.Captured || !capture.State.Materialized || !capture.State.ArtifactsSynced {
-		return fmt.Errorf("snapshot capture lacks synchronized artifacts")
-	}
-	if snapshot.Manifest == nil || len(capture.State.Files) != 4 {
-		return fmt.Errorf("snapshot publication lacks manifest or capture files")
-	}
-	expected := capture.Input.Snapshot
-	expected.Manifest = snapshot.Manifest
-	if !reflect.DeepEqual(expected, snapshot) || !reflect.DeepEqual(capture.State.Files, snapshot.Manifest.Files) || snapshot.Dir != filepath.Join(proofs.directory, "snapshots", snapshot.ID) {
-		return fmt.Errorf("restore snapshot differs from original capture")
-	}
-	manifest := snapshot.Manifest
-	if manifest.Format != 1 || manifest.Backend != capture.Input.Backend || manifest.CPU != capture.Input.CPU || manifest.Architecture != capture.Input.Architecture || manifest.MemoryMode != "CopyOnWrite" || manifest.PublicationMode != "IndependentInodes" || !reflect.DeepEqual(manifest.Config, capture.Input.Source.Input.Resource.Config) {
-		return fmt.Errorf("%w: restore backend/CPU/shape/publication mismatch", errs.ErrIncompatible)
-	}
-	var image host.ImageManifest
-	if err := json.Unmarshal(manifest.Image, &image); err != nil {
+	expected, err := capture.Publication(tenant)
+	if err != nil {
 		return err
 	}
-	if !reflect.DeepEqual(image, capture.Input.Source.Input.Image) {
-		return fmt.Errorf("restore image differs from historical capture")
+	if !reflect.DeepEqual(source, expected) || source.Snapshot.Dir != filepath.Join(proofs.directory, "snapshots", source.Snapshot.ID) {
+		return fmt.Errorf("%w: snapshot publication differs from its original capture", errs.ErrManualRecovery)
 	}
 	return nil
 }
@@ -128,6 +116,11 @@ func (proofs SnapshotProofs) ValidateRestoreSource(source SnapshotSource, tenant
 	if err := proofs.ValidateSnapshotPublication(source, tenant, capture); err != nil {
 		return err
 	}
+	return proofs.CheckRestoreHostCompatibility(source)
+}
+
+// CheckRestoreHostCompatibility compares a verified publication with the current host.
+func (proofs SnapshotProofs) CheckRestoreHostCompatibility(source SnapshotSource) error {
 	manifest := source.Snapshot.Manifest
 	if backend := proofs.backend.Compatibility(); manifest.Backend != backend {
 		return fmt.Errorf("%w: snapshot backend %q differs from host backend %q", errs.ErrIncompatible, manifest.Backend, backend)
@@ -161,20 +154,28 @@ func (proofs SnapshotProofs) LoadCapturePublicationInTx(ctx context.Context, que
 	if err != nil {
 		return source, err
 	}
-	if source.Snapshot, err = snapshotRecord(ctx, query, ownedSnapshot); err != nil {
-		return source, err
-	}
 	capture, err := LoadCaptureInTx(ctx, query, ownedSnapshot.CaptureOperationID)
 	if err != nil {
 		return source, err
 	}
-	if ownedSnapshot.Deleting != 0 || ownedSnapshot.SourceKind != "capture" || capture.State.Boundary == nil || source.Snapshot.ID != id {
-		return source, fmt.Errorf("snapshot publication proof requires a settled capture")
+	return proofs.settledCapture(ownedSnapshot, capture)
+}
+
+// settledCapture binds the capture's historical material and inode to the live catalog row.
+func (proofs SnapshotProofs) settledCapture(row dbgen.Snapshot, capture CaptureStep) (SnapshotSource, error) {
+	source, err := capture.Publication(row.TenantID)
+	if err != nil {
+		return SnapshotSource{}, err
 	}
-	source.CaptureOperation = ownedSnapshot.CaptureOperationID
-	source.CaptureHash = capture.Hash
-	source.SnapshotDirIdentity = capture.State.Boundary.SnapshotDirIdentity
-	return source, proofs.ValidateSnapshotPublication(source, tenant, capture)
+	record := catalogSnapshotRecord(row)
+	record.Manifest = source.Snapshot.Manifest
+	if row.Deleting != 0 || row.SourceKind != "capture" || record.Dir != filepath.Join(proofs.directory, "snapshots", row.ID) {
+		return SnapshotSource{}, fmt.Errorf("%w: snapshot catalog lacks a settled capture at its original path", errs.ErrManualRecovery)
+	}
+	if !reflect.DeepEqual(record, source.Snapshot) || manifestHash(record.Manifest) != row.ManifestHash || operation.Digest(operation.Encode(record)) != row.RecordHash {
+		return SnapshotSource{}, fmt.Errorf("%w: snapshot catalog differs from its settled capture", errs.ErrManualRecovery)
+	}
+	return source, nil
 }
 
 func (proofs SnapshotProofs) LoadPublishedForDeleteInTx(ctx context.Context, query *sql.Tx, tenant, id string) (SnapshotSource, error) {
@@ -186,24 +187,17 @@ func (proofs SnapshotProofs) LoadPublishedForDeleteInTx(ctx context.Context, que
 	if err != nil {
 		return source, err
 	}
-	if source.Snapshot, err = snapshotRecord(ctx, query, ownedSnapshot); err != nil {
-		return source, err
+	if ownedSnapshot.Published != 1 {
+		return source, fmt.Errorf("checkpoint delete requires a published capture")
 	}
 	capture, err := LoadCaptureInTx(ctx, query, ownedSnapshot.CaptureOperationID)
 	if err != nil {
 		return source, err
 	}
-	if ownedSnapshot.Published != 1 || ownedSnapshot.Deleting != 0 || ownedSnapshot.SourceKind != "capture" || capture.State.Boundary == nil || source.Snapshot.ID != id {
-		return source, fmt.Errorf("checkpoint delete requires an unmarked published capture")
-	}
-	source.CaptureOperation = ownedSnapshot.CaptureOperationID
-	source.CaptureHash = capture.Hash
-	source.SnapshotDirIdentity = capture.State.Boundary.SnapshotDirIdentity
-	return source, proofs.ValidateSnapshotPublication(source, tenant, capture)
+	return proofs.settledCapture(ownedSnapshot, capture)
 }
 
-// LoadCapturePublication is the transaction-free variant of the settled
-// capture publication proof used by collection scans.
+// LoadCapturePublication verifies a settled capture in its own read transaction.
 func (proofs SnapshotProofs) LoadCapturePublication(ctx context.Context, db store.TransactionalDB, tenant, id string) (SnapshotSource, error) {
 	return store.WithReadTx(ctx, db, func(tx *sql.Tx) (SnapshotSource, error) {
 		return proofs.LoadCapturePublicationInTx(ctx, tx, tenant, id)

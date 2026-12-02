@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"reflect"
 	"strconv"
 	"strings"
 	"time"
@@ -10,11 +11,19 @@ import (
 
 	loader "github.com/woxQAQ/haven/common/config"
 	"github.com/woxQAQ/haven/config"
+	"github.com/woxQAQ/haven/supply"
 )
 
 func parseConfig(args []string) (config.Daemon, error) {
 	flags := pflag.NewFlagSet("haven", pflag.ContinueOnError)
 	flags.SetInterspersed(false)
+	// Bind repeated --warm-target flags to the same list as the file and environment.
+	flags.SetNormalizeFunc(func(_ *pflag.FlagSet, name string) pflag.NormalizedName {
+		if name == "warm-target" {
+			name = "warm-targets"
+		}
+		return pflag.NormalizedName(name)
+	})
 	flags.String("config", "", "explicit configuration file")
 	flags.String("state-dir", "/var/lib/haven", "single durable state directory")
 	flags.String("socket", "/run/haven/management.sock", "local administration socket")
@@ -41,34 +50,30 @@ func parseConfig(args []string) (config.Daemon, error) {
 	flags.Duration("max-ttl", time.Hour, "maximum running sandbox lease")
 	flags.Duration("paused-ttl", 24*time.Hour, "maximum paused sandbox lease")
 	flags.Int("max-warm", 32, "per-snapshot warm pool ceiling")
-	flags.StringSlice("warm-target", nil, "warm pool target as TENANT/SNAPSHOT=COUNT (repeatable)")
+	warmTargets := flags.StringSlice("warm-targets", nil, "warm pool targets as TENANT/SNAPSHOT=COUNT (repeat --warm-target to append, --warm-target= to clear)")
 	flags.Duration("maintenance-interval", time.Second, "workflow, binding, lease and pool maintenance interval")
 	flags.Duration("gc-interval", time.Minute, "background collection interval (0 disables)")
 	flags.Int("gc-batch", 16, "maximum artifacts per collection pass")
+	flags.Int64("audit-max-bytes", 0, "egress audit segment rotation bound in bytes (0 selects 16 MiB)")
 	var result config.Daemon
-	if err := flags.Parse(args); err != nil {
+	if err := flags.ParseAll(args, func(flag *pflag.Flag, value string) error {
+		if flag.Name == "warm-targets" && value == "" {
+			*warmTargets = nil
+		}
+		return flags.Set(flag.Name, value)
+	}); err != nil {
 		return result, err
 	}
 	if flags.NArg() != 0 {
 		return result, fmt.Errorf("unexpected positional arguments")
 	}
-	if err := loader.Load(flags, "HAVEN", &result); err != nil {
+	if err := loader.Load(flags, "HAVEN", &result, decodeWarmTargets); err != nil {
 		return result, err
-	}
-	configured, err := flags.GetStringSlice("warm-target")
-	if err != nil {
-		return result, err
-	}
-	if len(configured) > 0 {
-		result.WarmTargets, err = parseWarmTargets(configured)
-		if err != nil {
-			return result, err
-		}
 	}
 	if result.Mode != "serve" && result.Mode != "backup" && result.Mode != "restore-backup" && result.Mode != "recover" && result.Mode != "doctor" {
 		return result, fmt.Errorf("unsupported --mode %s", result.Mode)
 	}
-	if result.MaxMemoryMiB < 0 || result.MaxVCPUs < 0 || result.StorageMarginBytes < 0 || result.MaxTTL < time.Second || result.PausedTTL < time.Second || result.MaxWarm < 1 || result.MaintenanceInterval <= 0 || result.GCInterval < 0 || result.GCBatch < 1 || result.GCBatch > 1024 {
+	if result.MaxMemoryMiB < 0 || result.MaxVCPUs < 0 || result.StorageMarginBytes < 0 || result.MaxTTL < time.Second || result.PausedTTL < time.Second || result.MaxWarm < 1 || result.MaintenanceInterval <= 0 || result.GCInterval < 0 || result.GCBatch < 1 || result.GCBatch > 1024 || result.AuditMaxBytes < 0 {
 		return result, fmt.Errorf("invalid resource or maintenance bounds")
 	}
 	if result.VMMUID == 0 || result.VMMGID == 0 || uint64(result.VMMUID) > 1<<32-1 || uint64(result.VMMGID) > 1<<32-1 {
@@ -80,21 +85,30 @@ func parseConfig(args []string) (config.Daemon, error) {
 	return result, nil
 }
 
-// parseWarmTargets reads repeatable deployment warm targets of the form
-// TENANT/SNAPSHOT=COUNT.
-func parseWarmTargets(values []string) ([]config.WarmTarget, error) {
-	out := make([]config.WarmTarget, 0, len(values))
-	for _, value := range values {
+// The environment supplies one comma-separated string, repeated flags supply
+// individual strings, and file objects use WarmTarget's mapstructure fields.
+func decodeWarmTargets(_, to reflect.Type, data any) (any, error) {
+	value, ok := data.(string)
+	if !ok {
+		return data, nil
+	}
+	switch to {
+	case reflect.TypeFor[[]supply.WarmTarget]():
+		if value == "" {
+			return []string{}, nil
+		}
+		return strings.Split(value, ","), nil
+	case reflect.TypeFor[supply.WarmTarget]():
 		key, count, ok := strings.Cut(value, "=")
 		tenant, snapshot, split := strings.Cut(key, "/")
-		if !ok || !split || tenant == "" || snapshot == "" {
+		if !ok || !split || tenant == "" || snapshot == "" || strings.Contains(snapshot, "/") {
 			return nil, fmt.Errorf("warm target %q must be TENANT/SNAPSHOT=COUNT", value)
 		}
-		target, err := strconv.Atoi(count)
-		if err != nil || target < 1 {
+		n, err := strconv.Atoi(count)
+		if err != nil || n < 1 {
 			return nil, fmt.Errorf("warm target %q requires a positive count", value)
 		}
-		out = append(out, config.WarmTarget{Tenant: tenant, Snapshot: snapshot, Target: target})
+		return supply.WarmTarget{TenantID: tenant, SnapshotID: snapshot, Target: n}, nil
 	}
-	return out, nil
+	return data, nil
 }

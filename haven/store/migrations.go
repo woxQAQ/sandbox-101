@@ -7,24 +7,15 @@ import (
 	_ "embed"
 	"errors"
 	"fmt"
+	"maps"
+	"sync"
 
 	"github.com/pressly/goose/v3/database"
 )
 
 const (
-	// Stage 030 advances the unpublished development baseline toward the
-	// target persistence boundaries: stores without this layout require
-	// manual recovery. 3 is the checkpoint-as-published-snapshot layout; 4
-	// removes the template registry and keys warm supply by snapshot; 5 removes
-	// the persisted warm pool table in favor of warm references; 6 moves cleanup
-	// responsibility onto the owning operation step; 7 removes the generic resource
-	// reference registry, deriving holders from business rows and typed step columns;
-	// 8 removes the generic quota dependency registry, so every cost holder is
-	// derived from the business row or operation step that owns it; 9 removes the
-	// host capacity reservation table, so node admission derives its conservative
-	// budget from live VMs, retained generations, publications, image rows and the
-	// unfinished steps that still owe a peak.
-	Version        = 9
+	// Version stays zero while changes are folded into the unpublished baseline.
+	Version        = 0
 	ApplicationID  = 0x4841564e
 	migrationTable = "goose_db_version"
 )
@@ -54,10 +45,8 @@ func Migrate(ctx context.Context, db *sql.DB, initialize func(*sql.Tx) error) er
 	case application == 0 && current == 0:
 		// An empty database enters initialization below.
 	case application == ApplicationID && current == Version:
-		return validateMigrationVersion(ctx, tx, Version)
+		return validateBaseline(ctx, tx)
 	default:
-		// A v0 development store predates the target layout and requires
-		// manual recovery; the baseline is no longer migrated in place.
 		return fmt.Errorf("unsupported store migration origin: application=%d version=%d", application, current)
 	}
 	var objects int
@@ -67,25 +56,7 @@ func Migrate(ctx context.Context, db *sql.DB, initialize func(*sql.Tx) error) er
 	if objects != 0 {
 		return errors.New("store baseline requires an empty database")
 	}
-	if _, err := tx.ExecContext(ctx, baselineSQL); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, fmt.Sprintf("PRAGMA application_id=%d", ApplicationID)); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version=%d", Version)); err != nil {
-		return err
-	}
-	journal, err := database.NewStore(database.DialectSQLite3, migrationTable)
-	if err != nil {
-		return err
-	}
-	if err := journal.CreateVersionTable(ctx, tx); err != nil {
-		return err
-	}
-	if err := journal.Insert(ctx, tx, database.InsertRequest{
-		Version: Version,
-	}); err != nil {
+	if err := installBaseline(ctx, tx); err != nil {
 		return err
 	}
 	if initialize != nil {
@@ -96,17 +67,86 @@ func Migrate(ctx context.Context, db *sql.DB, initialize func(*sql.Tx) error) er
 	return tx.Commit()
 }
 
-func validateMigrationVersion(ctx context.Context, query DBTX, expected int64) error {
+func installBaseline(ctx context.Context, db DBTX) error {
+	if _, err := db.ExecContext(ctx, baselineSQL); err != nil {
+		return err
+	}
+	if _, err := db.ExecContext(ctx, fmt.Sprintf("PRAGMA application_id=%d", ApplicationID)); err != nil {
+		return err
+	}
+	if _, err := db.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version=%d", Version)); err != nil {
+		return err
+	}
 	journal, err := database.NewStore(database.DialectSQLite3, migrationTable)
 	if err != nil {
 		return err
 	}
-	version, err := journal.GetLatestVersion(ctx, query)
+	if err := journal.CreateVersionTable(ctx, db); err != nil {
+		return err
+	}
+	if err := journal.Insert(ctx, db, database.InsertRequest{
+		Version: Version,
+	}); err != nil {
+		return err
+	}
+	return nil
+}
+
+// Read definitions from SQLite so initialization and validation use the same DDL.
+// The reference database exists only while building this process-local catalog.
+var baselineCatalog = sync.OnceValues(func() (map[string]string, error) {
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		return nil, err
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	if err = installBaseline(context.Background(), db); err != nil {
+		return nil, err
+	}
+	return schemaCatalog(context.Background(), db)
+})
+
+func schemaCatalog(ctx context.Context, query DBTX) (map[string]string, error) {
+	rows, err := query.QueryContext(ctx, `SELECT type || ' ' || name, sql FROM main.sqlite_schema
+		WHERE name NOT GLOB 'sqlite_*'`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	definitions := make(map[string]string)
+	for rows.Next() {
+		var name, ddl string
+		if err := rows.Scan(&name, &ddl); err != nil {
+			return nil, err
+		}
+		definitions[name] = ddl
+	}
+	return definitions, rows.Err()
+}
+
+func validateBaseline(ctx context.Context, query DBTX) error {
+	journal, err := database.NewStore(database.DialectSQLite3, migrationTable)
+	if err != nil {
+		return err
+	}
+	want, err := baselineCatalog()
+	if err != nil {
+		return err
+	}
+	got, err := schemaCatalog(ctx, query)
+	if err != nil {
+		return err
+	}
+	if !maps.Equal(got, want) {
+		return errors.New("store schema differs from the development baseline")
+	}
+	history, err := journal.ListMigrations(ctx, query)
 	if err != nil {
 		return fmt.Errorf("read goose migration history: %w", err)
 	}
-	if version != expected {
-		return fmt.Errorf("goose migration version %d differs from store version %d", version, expected)
+	if len(history) != 1 || history[0].Version != Version || !history[0].IsApplied {
+		return errors.New("expected one applied Goose baseline migration")
 	}
 	return nil
 }

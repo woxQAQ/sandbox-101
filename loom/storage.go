@@ -29,10 +29,10 @@ func WriteJSON(path string, v any) error {
 	if e != nil {
 		return e
 	}
-	return AtomicWrite(path, b, 0o600)
+	return atomicWrite(path, b, 0o600)
 }
 
-func AtomicWrite(path string, b []byte, mode os.FileMode) error {
+func atomicWrite(path string, b []byte, mode os.FileMode) error {
 	f, e := os.CreateTemp(filepath.Dir(path), ".pending-")
 	if e != nil {
 		return e

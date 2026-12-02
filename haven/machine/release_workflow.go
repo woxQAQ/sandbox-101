@@ -202,7 +202,7 @@ func (vr *VMReclamation) deletionIntent(step ResourceStep) (loom.DeletionIntent,
 		if err != nil {
 			return intent, err
 		}
-		if err = VerifyGenerationDeletion(intent, generations); err != nil {
+		if err = verifyGenerationDeletion(intent, generations); err != nil {
 			return intent, err
 		}
 		return intent, nil
@@ -217,7 +217,7 @@ func (vr *VMReclamation) deletionIntent(step ResourceStep) (loom.DeletionIntent,
 	if err != nil {
 		return intent, err
 	}
-	intent, _, err = loom.InspectVMSetDeletion(vr.ctx, vr.store.Directory, GenerationDeletionMembers(generations), CaptureBoundaries(step))
+	intent, _, err = loom.InspectVMSetDeletion(vr.ctx, vr.store.Directory, generationDeletionMembers(generations), captureBoundaries(step))
 	if err != nil {
 		return intent, err
 	}
@@ -289,7 +289,7 @@ func (vr *VMReclamation) completeRelease(step ResourceStep) error {
 		return err
 	}
 	for _, generation := range generations {
-		if err = RetireGeneration(vr.ctx, tx, generation, vr.proofs.Snapshots()); err != nil {
+		if err = retireGeneration(vr.ctx, tx, generation, vr.proofs.Snapshots()); err != nil {
 			return err
 		}
 	}

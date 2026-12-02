@@ -19,7 +19,7 @@ import (
 // Implementations perform no writes, commits or runtime effects.
 type SandboxOwnershipReader interface {
 	// ReadSandbox loads the current sandbox binding for this owner in the caller's snapshot.
-	ReadSandbox(ctx context.Context, db store.DBTX, sandboxID, tenantID string) (ownership.Sandbox, error)
+	ReadSandbox(ctx context.Context, db store.DBTX, sandboxID, tenantID string) (ownership.SandboxRecord, error)
 }
 
 // SupplyCleanupAuthority identifies the original collector participating in
@@ -74,14 +74,14 @@ type SnapshotUsageReader interface {
 // the caller's transaction. It never changes business or physical state.
 type ProvisionOwnershipReader interface {
 	// VerifyProvisionIntent checks the original provision request and current ownership before advancing the step.
-	VerifyProvisionIntent(proofs ResourceProofs, ctx context.Context, tx *sql.Tx, step ResourceStep) (VMRecord, ownership.Sandbox, operation.Result, error)
+	VerifyProvisionIntent(proofs ResourceProofs, ctx context.Context, tx *sql.Tx, step ResourceStep) (VMRecord, ownership.SandboxRecord, operation.Result, error)
 }
 
 // ProvisionParticipant joins physical progress without committing,
 // dispatching effects, or obtaining a workflow lock.
 type ProvisionParticipant interface {
 	// PublishInstance records the provisioned instance on its sandbox in the resource transaction.
-	PublishInstance(ctx context.Context, tx *sql.Tx, sandbox ownership.Sandbox, instance string) error
+	PublishInstance(ctx context.Context, tx *sql.Tx, sandbox ownership.SandboxRecord, instance string) error
 	// FailActivation marks a pending activation blocked when provisioning fails.
 	FailActivation(ctx context.Context, tx *sql.Tx, operationID string) error
 }
@@ -114,7 +114,7 @@ type StopParentAuthority interface {
 type StopParentProof struct {
 	Step    StopStep
 	Source  ResourceStep
-	Sandbox ownership.Sandbox
+	Sandbox ownership.SandboxRecord
 }
 
 // StopOwnershipReader validates the original lifecycle, stop link and sandbox
@@ -136,7 +136,7 @@ type ResumeDestinationProof struct {
 type VMReclamationOwnershipReader interface {
 	SandboxOwnershipReader
 	// CurrentSlotBudget resolves the current slot responsibility for this provision source.
-	CurrentSlotBudget(ctx context.Context, db *sql.Tx, sandbox ownership.Sandbox, source ResourceStep) (quota.SlotBudget, error)
+	CurrentSlotBudget(ctx context.Context, db *sql.Tx, sandbox ownership.SandboxRecord, source ResourceStep) (quota.SlotBudget, error)
 	// VerifyReleaseDestination checks the destination that assumes slot responsibility on release.
 	VerifyReleaseDestination(ctx context.Context, tx *sql.Tx, source ResourceStep) error
 	// VerifyResumeDestination verifies the resume operation and owner named by the slot destination.
@@ -146,7 +146,7 @@ type VMReclamationOwnershipReader interface {
 // SandboxTermination keeps the authenticated tenant predicate separate from the
 // serialized sandbox body while fixing the operation that takes termination.
 type SandboxTermination struct {
-	Sandbox     ownership.Sandbox
+	Sandbox     ownership.SandboxRecord
 	OperationID string
 	TenantID    string
 }
@@ -175,7 +175,7 @@ type VMUsageReader interface {
 // admission. The boolean distinguishes selection from leaving the source intact.
 type ReleaseParentAuthority interface {
 	// ReleaseDestination selects the slot handoff authorized by the parent and reports whether one was selected.
-	ReleaseDestination(ctx context.Context, tx *sql.Tx, sandbox ownership.Sandbox, source ResourceStep) (*QuotaDestination, bool, error)
+	ReleaseDestination(ctx context.Context, tx *sql.Tx, sandbox ownership.SandboxRecord, source ResourceStep) (*QuotaDestination, bool, error)
 }
 
 // LifecycleParentAuthority exposes the original parent identity, without moving
@@ -190,7 +190,7 @@ type LifecycleParentAuthority interface {
 type CaptureDiscardOwnershipReader interface {
 	SandboxOwnershipReader
 	// VerifyCaptureDiscardParent checks release authority and reports whether the sandbox remains in the frozen state.
-	VerifyCaptureDiscardParent(ctx context.Context, db *sql.Tx, step CaptureDiscardStep, sandbox ownership.Sandbox) (bool, error)
+	VerifyCaptureDiscardParent(ctx context.Context, db *sql.Tx, step CaptureDiscardStep, sandbox ownership.SandboxRecord) (bool, error)
 	// VerifyCaptureDiscardLink verifies the committed parent link to this failed-capture discard.
 	VerifyCaptureDiscardLink(ctx context.Context, db *sql.Tx, step CaptureDiscardStep) error
 }

@@ -71,6 +71,8 @@ func (p *Provisioner) AdmitCold(ctx context.Context, request machine.FreshReques
 	})
 }
 
+// AdmitClone admits a trusted resource clone in the tenant's scope. Public snapshot
+// claims enter through Sandboxes.AdmitClaim and carry ClaimAdmission into the write transaction.
 func (p *Provisioner) AdmitClone(ctx context.Context, request machine.CloneRequest) (operation.State, error) {
 	var empty operation.State
 	if request.TenantID == "" || request.Key == "" || len(request.Key) > 256 || !loom.ValidResourceID(request.SnapshotID, "snap-") {
@@ -125,9 +127,9 @@ func (p *Provisioner) AdmitClone(ctx context.Context, request machine.CloneReque
 				Shape:      config.Shape,
 				SnapshotID: source.Snapshot.ID,
 			},
-			Image:   manifest,
-			Restore: &source,
+			Image: manifest,
 		},
+		Restore: trustedResourceSnapshot(source),
 	})
 }
 
@@ -185,7 +187,14 @@ func (p *Provisioner) admitOrReplay(ctx context.Context, admission ProvisionAdmi
 	if found || err != nil {
 		return existing, false, err
 	}
-	accepted, err := p.admitInTx(ctx, tx, admission, freeBytes)
+	if err = p.verifyProvisionSources(ctx, tx, admission); err != nil {
+		return empty, false, err
+	}
+	budget, err := p.checkProvisionBudget(ctx, tx, admission, freeBytes)
+	if err != nil {
+		return empty, false, err
+	}
+	accepted, err := p.admitInTx(ctx, tx, admission, budget)
 	if err != nil {
 		return empty, false, err
 	}
@@ -213,21 +222,29 @@ func (p *Provisioner) dispatch(id string) {
 // verifyProvisionSources rechecks preflight facts inside the allocation
 // transaction before writing any candidate, ownership or budget records.
 func (p *Provisioner) verifyProvisionSources(ctx context.Context, tx *sql.Tx, admission ProvisionAdmission) error {
+	if admission.Restore != nil {
+		if err := admission.Restore.verify(ctx, tx, p.proofs.Snapshots(), admission.Request.TenantID); err != nil {
+			return err
+		}
+	}
+	return verifyProvisionMaterials(ctx, tx, admission)
+}
+
+// verifyProvisionMaterials binds the spec and image to the verified source in
+// both single allocation and prepaid fork transactions.
+func verifyProvisionMaterials(ctx context.Context, tx *sql.Tx, admission ProvisionAdmission) error {
 	request := admission.Request
-	spec, restore := request.Spec, request.Restore
+	spec := request.Spec
 	if admission.Target != nil {
 		if declared, ok := provisionalSpec(admission.Target.Parent); ok && !reflect.DeepEqual(declared, spec) {
 			return fmt.Errorf("%w: provisional resource spec differs from supply intent", errs.ErrConflict)
 		}
 	}
-	if restore != nil {
-		current, err := p.proofs.Snapshots().LoadSnapshotSourceForRestoreInTx(ctx, tx, request.TenantID, restore.Snapshot.ID)
-		if err != nil {
-			return err
-		}
-		if !reflect.DeepEqual(current, *restore) {
-			return fmt.Errorf("%w: snapshot publication changed during preflight", errs.ErrConflict)
-		}
+	if (spec.SnapshotID != "") != (admission.Restore != nil) || spec.TenantID != request.TenantID {
+		return fmt.Errorf("%w: provision spec differs from its source scope", errs.ErrConflict)
+	}
+	if admission.Restore != nil {
+		restore := admission.Restore.source
 		if spec.SnapshotID != restore.Snapshot.ID || !restore.Snapshot.Manifest.Config.Equal(spec.Config()) {
 			return fmt.Errorf("%w: clone spec differs from its restore source", errs.ErrConflict)
 		}
@@ -242,14 +259,39 @@ func (p *Provisioner) verifyProvisionSources(ctx context.Context, tx *sql.Tx, ad
 	return nil
 }
 
-// provisionBudget is the checked allocation cost, reused unchanged by the
-// subsequent intent, reservation and charge writes in the same transaction.
+// provisionBudget describes the rows one provision must fund. Both fresh
+// admission and a fork's prepaid batch use the same runtime and copy bounds.
 type provisionBudget struct {
 	Slot         quota.SlotBudget
 	Runtime      quota.HostBound
 	ReuseSlot    bool
-	VMBytes      int64
+	StorageMiB   int64
 	RestoreBytes int64
+}
+
+func newProvisionBudget(shape loom.Shape, restore bool) provisionBudget {
+	budget := provisionBudget{
+		Slot:       quota.SlotBudget{Kind: "sandbox_slot", Units: 1},
+		StorageMiB: shape.DiskMiB,
+		Runtime: quota.HostBound{
+			Bytes:     shape.DiskMiB << 20,
+			MemoryMiB: shape.MemoryMiB + 128,
+			CPUs:      int64(shape.VCPUs),
+		},
+	}
+	if restore {
+		budget.Runtime.Bytes += shape.MemoryMiB << 20
+		budget.RestoreBytes = (shape.MemoryMiB + shape.DiskMiB + 64) << 20
+	}
+	return budget
+}
+
+func (budget provisionBudget) hostPeak(count int64) quota.HostBound {
+	return quota.HostBound{
+		Bytes:     count * (budget.Runtime.Bytes + budget.RestoreBytes),
+		MemoryMiB: count * budget.Runtime.MemoryMiB,
+		CPUs:      count * budget.Runtime.CPUs,
+	}
 }
 
 func (p *Provisioner) checkProvisionBudget(ctx context.Context, tx *sql.Tx, admission ProvisionAdmission, free int64) (provisionBudget, error) {
@@ -266,13 +308,8 @@ func (p *Provisioner) checkProvisionBudget(ctx context.Context, tx *sql.Tx, admi
 	if limits.MaxSandboxes < 0 || limits.MaxStorageMiB < 0 {
 		return empty, fmt.Errorf("invalid tenant budget")
 	}
-	budget := provisionBudget{
-		Slot: quota.SlotBudget{
-			Kind:  "sandbox_slot",
-			Units: 1,
-		},
-		ReuseSlot: target != nil && target.Sandbox.ID != "",
-	}
+	budget := newProvisionBudget(request.Spec.Shape, admission.Restore != nil)
+	budget.ReuseSlot = target != nil && target.Sandbox.ID != ""
 	if target != nil && target.Budget != nil {
 		budget.Slot = *target.Budget
 	}
@@ -283,75 +320,62 @@ func (p *Provisioner) checkProvisionBudget(ctx context.Context, tx *sql.Tx, admi
 	if budget.ReuseSlot {
 		newSlots = 0
 	}
-	shape := request.Spec.Shape
-	if usage.Slots > limits.MaxSandboxes || newSlots > limits.MaxSandboxes-usage.Slots || usage.StorageMiB > limits.MaxStorageMiB || shape.DiskMiB > limits.MaxStorageMiB-usage.StorageMiB {
+	if usage.Slots > limits.MaxSandboxes || newSlots > limits.MaxSandboxes-usage.Slots || usage.StorageMiB > limits.MaxStorageMiB || budget.StorageMiB > limits.MaxStorageMiB-usage.StorageMiB {
 		return empty, fmt.Errorf("%w: tenant quota exhausted", errs.ErrExhausted)
 	}
 	reserved, err := quota.HostUsage(ctx, tx)
 	if err != nil {
 		return empty, err
 	}
-	budget.VMBytes = shape.DiskMiB << 20
-	if request.Restore != nil {
-		budget.VMBytes += shape.MemoryMiB << 20
-		budget.RestoreBytes = (shape.MemoryMiB + shape.DiskMiB + 64) << 20
-	}
-	if reserved.Bytes > free || p.capacity.SafetyBytes > free-reserved.Bytes || budget.VMBytes+budget.RestoreBytes > free-reserved.Bytes-p.capacity.SafetyBytes || reserved.MemoryMiB > p.capacity.MaxMemoryMiB || shape.MemoryMiB+128 > p.capacity.MaxMemoryMiB-reserved.MemoryMiB || reserved.CPUs > int64(p.capacity.MaxVCPUs) || int64(shape.VCPUs) > int64(p.capacity.MaxVCPUs)-reserved.CPUs {
+	if !p.capacity.Fits(free, reserved, budget.hostPeak(1)) {
 		return empty, fmt.Errorf("%w: host budget exhausted", errs.ErrExhausted)
-	}
-	// The admitted rows below freeze these exact numbers: the VM row owns the
-	// runtime, and a restore step additionally owns its copy peak.
-	budget.Runtime = quota.HostBound{
-		Bytes:     budget.VMBytes,
-		MemoryMiB: shape.MemoryMiB + 128,
-		CPUs:      int64(shape.VCPUs),
 	}
 	return budget, nil
 }
 
-func VerifyProvisionIntent(proofs machine.ResourceProofs, ctx context.Context, tx *sql.Tx, step machine.ResourceStep) (machine.VMRecord, ownership.Sandbox, operation.Result, error) {
+func verifyProvisionIntent(proofs machine.ResourceProofs, ctx context.Context, tx *sql.Tx, step machine.ResourceStep) (machine.VMRecord, ownership.SandboxRecord, operation.Result, error) {
 	tenant := step.Input.TenantID
 	request, result, err := operation.NewInTx(tx).LiveTenantRequestAndResult(ctx, step.OperationID, tenant)
 	if err != nil {
-		return machine.VMRecord{}, ownership.Sandbox{}, result, err
+		return machine.VMRecord{}, ownership.SandboxRecord{}, result, err
 	}
 	switch step.Action {
 	case "restore":
 		frozen, err := request.ResourceFor("restore")
 		if err != nil {
-			return machine.VMRecord{}, ownership.Sandbox{}, result, err
+			return machine.VMRecord{}, ownership.SandboxRecord{}, result, err
 		}
 		if step.Input.Restore == nil || frozen.TenantID != tenant || frozen.SandboxID != step.Input.SandboxID || frozen.SnapshotID != step.Input.Restore.Snapshot.ID || frozen.ExpectedInstance != step.ExpectedInstance || frozen.StopOperationID != step.Input.StopOperation {
-			return machine.VMRecord{}, ownership.Sandbox{}, result, fmt.Errorf("restore request differs from frozen predecessor")
+			return machine.VMRecord{}, ownership.SandboxRecord{}, result, fmt.Errorf("restore request differs from frozen predecessor")
 		}
 		stop, err := machine.LoadStop(ctx, tx, step.Input.StopOperation)
 		if err != nil {
-			return machine.VMRecord{}, ownership.Sandbox{}, result, err
+			return machine.VMRecord{}, ownership.SandboxRecord{}, result, err
 		}
 		if stop.Status != "succeeded" || stop.Phase != "complete" || len(step.Input.Ancestors) == 0 || stop.Input.SourceOperation != step.Input.Ancestors[len(step.Input.Ancestors)-1].OperationID || stop.Input.Request.ExpectedInstance != step.ExpectedInstance {
-			return machine.VMRecord{}, ownership.Sandbox{}, result, fmt.Errorf("restore stop history changed")
+			return machine.VMRecord{}, ownership.SandboxRecord{}, result, fmt.Errorf("restore stop history changed")
 		}
 	case "clone":
 		frozen, err := request.ResourceFor("clone")
 		if err != nil {
-			return machine.VMRecord{}, ownership.Sandbox{}, result, err
+			return machine.VMRecord{}, ownership.SandboxRecord{}, result, err
 		}
 		if step.Input.Restore == nil || frozen.TenantID != tenant || frozen.SnapshotID != step.Input.Restore.Snapshot.ID {
-			return machine.VMRecord{}, ownership.Sandbox{}, result, fmt.Errorf("clone request differs from frozen source")
+			return machine.VMRecord{}, ownership.SandboxRecord{}, result, fmt.Errorf("clone request differs from frozen source")
 		}
 	case "cold_start":
 		frozen, err := request.ResourceFor("claim")
 		if err != nil {
-			return machine.VMRecord{}, ownership.Sandbox{}, result, err
+			return machine.VMRecord{}, ownership.SandboxRecord{}, result, err
 		}
 		if frozen.TenantID != tenant || frozen.Image != step.Input.Resource.Config.Image || loom.Shape(frozen.Shape) != step.Input.Resource.Config.Shape {
-			return machine.VMRecord{}, ownership.Sandbox{}, result, fmt.Errorf("cold request differs from frozen step")
+			return machine.VMRecord{}, ownership.SandboxRecord{}, result, fmt.Errorf("cold request differs from frozen step")
 		}
 	default:
-		return machine.VMRecord{}, ownership.Sandbox{}, result, fmt.Errorf("unknown provision action %q", step.Action)
+		return machine.VMRecord{}, ownership.SandboxRecord{}, result, fmt.Errorf("unknown provision action %q", step.Action)
 	}
 	if result.SandboxID != step.Input.SandboxID || result.VMID != step.Candidate {
-		return machine.VMRecord{}, ownership.Sandbox{}, result, fmt.Errorf("cold result destination changed")
+		return machine.VMRecord{}, ownership.SandboxRecord{}, result, fmt.Errorf("cold result destination changed")
 	}
 	record, err := LoadSandbox(ctx, tx, step.Input.SandboxID, tenant)
 	if err != nil {

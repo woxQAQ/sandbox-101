@@ -213,10 +213,7 @@ func (s *Supply) runBuild(step SupplyStep) error {
 	if err = s.fault("template_publication_before_commit"); err != nil {
 		return err
 	}
-	if err = s.committer.Complete(tx, operation.Outcome{
-		ID:     step.OperationID,
-		Result: result,
-	}); err != nil {
+	if err = s.finalizer.Apply(s.ctx, tx, operation.SucceedWithResult(step.OperationID, result)); err != nil {
 		return err
 	}
 	if err = tx.Commit(); err != nil {
@@ -293,11 +290,7 @@ func (s *Supply) failSupply(step SupplyStep) error {
 	})); err != nil {
 		return err
 	}
-	if err = s.committer.Complete(tx, operation.Outcome{
-		ID:     step.OperationID,
-		Result: result,
-		Failed: true,
-	}); err != nil {
+	if err = s.finalizer.Apply(s.ctx, tx, operation.Fail(step.OperationID, result)); err != nil {
 		return err
 	}
 	if err = tx.Commit(); err != nil {

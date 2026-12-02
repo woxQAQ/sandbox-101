@@ -34,7 +34,7 @@ type VMReclamation struct {
 	proofs           ResourceProofs
 	backend          VMReclamationBackend
 	faultPoint       func(string) error
-	committer        *operation.Committer
+	finalizer        *operation.Finalizer
 	ownership        VMReclamationOwnershipReader
 	handoff          VMReclamationParticipant
 	usage            VMUsageReader
@@ -46,7 +46,7 @@ type VMReclamationDependencies struct {
 	Workers   *execution.Workers
 	Proofs    ResourceProofs
 	Backend   VMReclamationBackend
-	Committer *operation.Committer
+	Finalizer *operation.Finalizer
 	Ownership VMReclamationOwnershipReader
 	Handoff   VMReclamationParticipant
 	Usage     VMUsageReader
@@ -66,7 +66,7 @@ func NewVMReclamation(state *store.State, dependencies VMReclamationDependencies
 		handoff:          dependencies.Handoff,
 		usage:            dependencies.Usage,
 		faultPoint:       fault,
-		committer:        dependencies.Committer,
+		finalizer:        dependencies.Finalizer,
 	}
 }
 
@@ -82,7 +82,7 @@ func (vr *VMReclamation) validateStep(step ResourceStep) error {
 }
 
 func (vr *VMReclamation) inspectStoppedGenerations(generations []ResourceStep) error {
-	return InspectStoppedGenerations(vr.ctx, vr.backend, generations)
+	return inspectStoppedGenerations(vr.ctx, vr.backend, generations)
 }
 
 func (vr *VMReclamation) dispatch(id string) {
@@ -167,7 +167,7 @@ func (vr *VMReclamation) ResumeRelease(id string) (bool, error) {
 		if err = vr.validateStep(step); err != nil {
 			return err
 		}
-		currentMachine, instance, owner, err := LoadVM(vr.ctx, vr.store.Database, step)
+		currentMachine, instance, owner, err := loadVM(vr.ctx, vr.store.Database, step)
 		if err != nil {
 			return err
 		}
@@ -178,7 +178,7 @@ func (vr *VMReclamation) ResumeRelease(id string) (bool, error) {
 	})
 }
 
-func GenerationFixedNodes(source ResourceStep) map[string]loom.FileIdentity {
+func generationFixedNodes(source ResourceStep) map[string]loom.FileIdentity {
 	fixed := map[string]loom.FileIdentity{}
 	r := source.Input.Resource
 	if source.State.DiskIdentity != nil {

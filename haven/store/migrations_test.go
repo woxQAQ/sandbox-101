@@ -91,6 +91,7 @@ func TestSQLiteMigrationRejectsUnsupportedOrigins(t *testing.T) {
 		"unversioned foreign":     "CREATE TABLE foreign_state(id TEXT)",
 		"legacy":                  "PRAGMA application_id=1212241486; PRAGMA user_version=10",
 		"future":                  "PRAGMA application_id=1212241486; PRAGMA user_version=999",
+		"previous warm layout":    "PRAGMA application_id=1212241486; PRAGMA user_version=9",
 		"previous v11":            "PRAGMA application_id=1212241486; PRAGMA user_version=11",
 		"foreign application":     "PRAGMA application_id=42",
 		"missing goose history":   "PRAGMA application_id=1212241486",
@@ -117,7 +118,7 @@ func TestSQLiteMigrationRejectsUnsupportedOrigins(t *testing.T) {
 	}
 }
 
-// The baseline is the published persistence contract: the derived host budget
+// The baseline defines the current development schema: the derived host budget
 // replaced the reservation table, so both the exact business tables and the
 // absence of the retired ledger are checked against a real store.
 func TestSQLiteBaselineTableInventory(t *testing.T) {
@@ -169,7 +170,7 @@ func TestSQLiteBaselineTableInventory(t *testing.T) {
 		}
 	}
 	var version int
-	if err = db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != int(store.Version) {
+	if err = db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 0 {
 		t.Fatalf("baseline user_version: %d %v", version, err)
 	}
 }

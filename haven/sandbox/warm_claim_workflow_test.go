@@ -70,6 +70,83 @@ func TestWarmClaimResumesAfterUnknownObservation(t *testing.T) {
 	}
 }
 
+func TestWarmFallbackRequiresOriginalClaimLease(t *testing.T) {
+	testutil.ParallelLifecycle(t)
+	ctx := t.Context()
+	faults := &testfixture.SnapshotFaults{}
+	service, runtime, guest := testapp.GoldenSupplyFixtureWithFault(t, 1, faults.Check)
+	tenant := authorization.Principal{TenantID: "tenant"}
+	snapshotID := testapp.WarmSnapshot(t, service)
+	refill, err := service.CommandAdmission.Execute(ctx, tenant, "refill", operation.Intent{Action: "refill", SnapshotID: snapshotID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Keep an independently admitted reader of the same still-published snapshot.
+	faults.Set(func(point string) error {
+		if point == "admission_committed" {
+			return errs.ErrInterrupted
+		}
+		return nil
+	})
+	reader, err := service.Provisioning.AdmitClone(ctx, machine.CloneRequest{TenantID: tenant.TenantID, Key: "reader", SnapshotID: snapshotID})
+	if !errors.Is(err, errs.ErrInterrupted) || reader.ID == "" {
+		t.Fatalf("admit independent reader: %q, %v", reader.ID, err)
+	}
+	guest.Before = func(name string, resource loom.Resource) error {
+		if name == "activate" && resource.VMID == refill.Result.VMID {
+			return errors.New("fixture rejected selected VM")
+		}
+		return nil
+	}
+	faults.Set(func(point string) error {
+		if point == "admission_before_commit" {
+			return errs.ErrInterrupted
+		}
+		return nil
+	})
+	claim, err := service.CommandAdmission.Execute(ctx, tenant, "claim", operation.Intent{Action: "claim", SnapshotID: snapshotID})
+	if !errors.Is(err, errs.ErrInterrupted) || claim.ID == "" {
+		t.Fatalf("interrupt fallback after warm retirement: %q, %v", claim.ID, err)
+	}
+	faults.Set(nil)
+	db := service.State.Database()
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if err := machine.ReleaseSnapshotSource(ctx, tx, machine.SourceLease{OperationID: claim.ID, StepKey: "warm_claim", SnapshotID: snapshotID}); err != nil {
+		t.Fatal(err)
+	}
+	if err := machine.VerifySnapshotSourceLease(ctx, tx, machine.SourceLease{OperationID: reader.ID, StepKey: "resource", SnapshotID: snapshotID}); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	counts := func() [3]int {
+		t.Helper()
+		var vms, costs int
+		if err := db.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM vms), (SELECT count(*) FROM quota_resources)`).Scan(&vms, &costs); err != nil {
+			t.Fatal(err)
+		}
+		return [3]int{vms, costs, runtime.Count("launch")}
+	}
+	before := counts()
+	if handled, err := service.WarmClaims.Resume(claim.ID); !handled || !errors.Is(err, errs.ErrManualRecovery) {
+		t.Fatalf("fallback without claim lease: handled=%v err=%v", handled, err)
+	}
+	if child, _, err := machine.LoadChildOperation(ctx, db, claim.ID, "fallback"); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("unexpected fallback link: %q, %v", child.ID, err)
+	}
+	if id, err := operation.New(db).OperationIDByTenantKey(ctx, tenant.TenantID, claim.ID+":fallback"); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("unexpected fallback operation: %q, %v", id, err)
+	}
+	if after := counts(); after != before {
+		t.Fatalf("VM rows, quota rows, launches = %v, want %v", after, before)
+	}
+}
+
 func TestHavenWarmClaimAndFallback(t *testing.T) {
 	testutil.ParallelLifecycle(t)
 	for _, fallback := range []bool{
@@ -126,6 +203,12 @@ func TestHavenWarmClaimAndFallback(t *testing.T) {
 			if _, status, err := supply.LoadPoolReservation(ctx, service.State.Database(), refill.ID); err != nil || status == "ready" {
 				t.Fatalf("expected retired refill slot, got status %q: %v", status, err)
 			}
+			if _, err = service.CommandAdmission.Execute(ctx, principal, "unpublish-after-claim", operation.Intent{
+				Action:       "checkpoint_delete",
+				CheckpointID: command.SnapshotID,
+			}); err != nil {
+				t.Fatal(err)
+			}
 			service = testapp.ReopenCloneService(t, service, service.Options.Backend)
 			claimed, err := service.CommandAdmission.Execute(ctx, principal, "claim", command)
 			if err != nil || claimed.ID != admitted.ID {
@@ -157,7 +240,7 @@ func TestHavenWarmClaimAndFallback(t *testing.T) {
 			if err != nil || usage.Slots != 1 || usage.StorageMiB != 256 {
 				t.Fatal("claimed sandbox has unexpected quota usage", usage, err)
 			}
-			if err := supply.RequireRetiredWarm(ctx, tx, refill.ID); err != nil {
+			if err := supply.RequireWarmRetired(ctx, tx, refill.ID); err != nil {
 				t.Fatal(err)
 			}
 			warm, err := (supply.ResourceUsage{}).VMUsers(ctx, tx, refill.Result.VMID)

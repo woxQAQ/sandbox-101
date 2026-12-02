@@ -238,9 +238,9 @@ func writeCaptureFixture(t *testing.T, c *CaptureBoundary) {
 }
 
 func TestCaptureIsolationPublishedFilesAreIndependent(t *testing.T) {
-	_, c := isolationFixture(t)
+	r, c := isolationFixture(t)
 	writeCaptureFixture(t, c)
-	publication := filepath.Join(filepath.Dir(filepath.Dir(c.Path)), "published")
+	publication := filepath.Join(r.Dir, "snapshots", "snap-0123456789abcdef0123456789abcdef")
 	cmd := writerCommand(t, c, "retain")
 	cmd.Env = append(cmd.Env, "CAPTURE_PUBLICATION_PATH="+publication)
 	input, err := cmd.StdinPipe()
@@ -278,17 +278,18 @@ func TestCaptureIsolationPublishedFilesAreIndependent(t *testing.T) {
 	if os.SameFile(a, b) || b.Sys().(*syscall.Stat_t).Uid != 0 {
 		t.Fatal("publication did not create root-owned independent inode")
 	}
-	before, err := HashTree(filepath.Join(c.Path, "publication"))
+	stage, err := c.PublicationDirectory(publication)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = SealTree(filepath.Join(c.Path, "publication")); err != nil {
+	before, err := HashTree(stage)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err = SyncTree(filepath.Join(c.Path, "publication")); err != nil {
+	if err = c.SealPublication(stage, []byte(`{}`)); err != nil {
 		t.Fatal(err)
 	}
-	if err = os.Rename(filepath.Join(c.Path, "publication"), publication); err != nil {
+	if err = c.Publish(publication); err != nil {
 		t.Fatal(err)
 	}
 	fmt.Fprintln(input, "mutate")

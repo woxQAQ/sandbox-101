@@ -31,7 +31,7 @@ func RecordDeletionReceipt(ctx context.Context, tx *sql.Tx, operationID, stepKey
 		OperationID: operationID,
 		StepKey:     stepKey,
 		ReceiptHash: hash,
-		Receipt:     MarshalDoc(intent),
+		Receipt:     marshalDoc(intent),
 	}))
 }
 

@@ -221,4 +221,4 @@ GC 从这些表枚举根，不再接受任意 `resource_kind/resource_id` 字符
 
 各阶段在默认 dev shell 下生成并校验 SQL，再选覆盖行为的测试。原生镜像、跨 UID 与真实 VM 验收按现行 runner 输入和权限报告。 [验证入口](../README.md#build-and-local-verification) · [Runner 边界](../scripts/README.md)
 
-阶段 1 从开发 v0 切换到新的 `PRAGMA user_version`，用于只读 probe 识别目标布局。空库在初始化事务内写入版本。后续不兼容布局和备份格式同步推进版本。原数据库、密钥和备份保留供人工恢复。 [当前初始化](../haven/store/migrations.go#L14) · [现有人工恢复](../docs/haven-control.md#统一离线备份与恢复)
+阶段 1 至 5 曾以递增的 `PRAGMA user_version` 区分开发布局。当前发布前基线固定为 0，只读 probe 按嵌入的 baseline 核验已有库的实际布局。备份格式由备份契约单独管理。原数据库、密钥和备份保留供人工恢复。 [当前初始化](../haven/store/migrations.go#L14) · [现有人工恢复](../docs/haven-control.md#统一离线备份与恢复)

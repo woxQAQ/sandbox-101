@@ -11,6 +11,7 @@ import (
 
 	"github.com/woxQAQ/haven/authorization"
 	"github.com/woxQAQ/haven/egress"
+	"github.com/woxQAQ/haven/internal/application"
 	"github.com/woxQAQ/haven/internal/errs"
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
@@ -77,37 +78,176 @@ func TestHavenRefillConservesPoolOccupation(t *testing.T) {
 
 func TestHavenRestartRetiresUnclaimedWarmMember(t *testing.T) {
 	testutil.ParallelLifecycle(t)
-	service, _, _ := testapp.GoldenSupplyFixture(t, 1)
-	principal := authorization.Principal{TenantID: "tenant"}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-	first, err := service.CommandAdmission.Execute(ctx, principal, "refill", operation.Intent{
-		Action:     "refill",
-		SnapshotID: testapp.WarmSnapshot(t, service),
-	})
-	if err != nil || first.Status != "succeeded" {
-		t.Fatal(first, err)
+	for _, scenario := range []struct {
+		name        string
+		refuseFirst bool
+	}{{"normal", false}, {"cleanup admission rolled back", true}} {
+		t.Run(scenario.name, func(t *testing.T) {
+			service, _, _ := testapp.GoldenSupplyFixture(t, 1)
+			principal := authorization.Principal{TenantID: "tenant"}
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			first, err := service.CommandAdmission.Execute(ctx, principal, "refill", operation.Intent{
+				Action:     "refill",
+				SnapshotID: testapp.WarmSnapshot(t, service),
+			})
+			if err != nil || first.Status != "succeeded" {
+				t.Fatal(first, err)
+			}
+			// A new process has an empty ready queue: the known unclaimed member is
+			// retired through trusted cleanup and refill restarts from configuration.
+			var refused atomic.Bool
+			service = testapp.ReopenCloneServiceWithFault(t, service, service.Options.Backend, func(point string) error {
+				if scenario.refuseFirst && point == "supply_cleanup_admission_before_commit" && refused.CompareAndSwap(false, true) {
+					return errs.ErrInterrupted
+				}
+				return nil
+			})
+			if scenario.refuseFirst {
+				_, status, err := supply.LoadPoolReservation(ctx, service.State.Database(), first.ID)
+				if !refused.Load() || err != nil || status != "ready" {
+					t.Fatalf("refused cleanup did not retain the original refill: status=%q err=%v", status, err)
+				}
+			}
+			deadline := time.Now().Add(15 * time.Second)
+			for {
+				if err = service.Reconcile.RunOnce(ctx); err != nil {
+					t.Fatal(err)
+				}
+				warm, err := (supply.ResourceUsage{}).PoolSnapshotUsers(ctx, service.State.Database(), "tenant", testapp.WarmSnapshot(t, service))
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, status, lookup := supply.LoadPoolReservation(ctx, service.State.Database(), first.ID)
+				if warm == 1 && errors.Is(lookup, sql.ErrNoRows) {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatalf("restart did not retire and refill the unclaimed member: warm=%d status=%q err=%v", warm, status, lookup)
+				}
+				time.Sleep(20 * time.Millisecond)
+			}
+		})
 	}
-	// A new process has an empty ready queue: the known unclaimed member is
-	// retired through trusted cleanup and refill restarts from configuration.
-	service = testapp.ReopenCloneService(t, service, service.Options.Backend)
-	deadline := time.Now().Add(15 * time.Second)
-	for {
-		if err = service.Reconcile.RunOnce(ctx); err != nil {
-			t.Fatal(err)
+}
+
+func TestHavenRestartWithRemovedTargetFinishesPendingRefill(t *testing.T) {
+	testutil.ParallelLifecycle(t)
+	for _, boundary := range []string{"admission_committed", "warm_publication_before_commit"} {
+		t.Run(boundary, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+			defer cancel()
+			var interrupt atomic.Bool
+			service, _, _ := testapp.GoldenSupplyFixtureWithFault(t, 1, func(point string) error {
+				if point == boundary && interrupt.CompareAndSwap(true, false) {
+					return errs.ErrInterrupted
+				}
+				return nil
+			})
+			principal := authorization.Principal{TenantID: "tenant"}
+			snapshot := testapp.WarmSnapshot(t, service)
+			interrupt.Store(true)
+			refill, err := service.CommandAdmission.Execute(ctx, principal, "refill", operation.Intent{Action: "refill", SnapshotID: snapshot})
+			if !errors.Is(err, errs.ErrInterrupted) || refill.ID == "" {
+				t.Fatal("refill did not interrupt", refill, err)
+			}
+			before, status, err := supply.LoadPoolReservation(ctx, service.State.Database(), refill.ID)
+			if err != nil || status != "pending" || before.VMID == "" {
+				t.Fatal("interrupted refill lost its clone", before, status, err)
+			}
+			service = testapp.ReopenWithWarmTargets(t, service, nil)
+			finished, err := service.OperationMonitor.Wait(ctx, principal, refill.ID)
+			if err != nil || finished.Status != "succeeded" || finished.Result.VMID != before.VMID {
+				t.Fatal("refill did not complete with its admitted clone", finished, err)
+			}
+			ready, status, err := supply.LoadPoolReservation(ctx, service.State.Database(), refill.ID)
+			if err != nil || status != "ready" || ready.Source != before.Source || ready.Instance == "" {
+				t.Fatal("obsolete publication lost warm custody", ready, status, err)
+			}
+			if boundary == "warm_publication_before_commit" && ready.Instance != before.Instance {
+				t.Fatal("restart replaced the committed clone witness", before.Instance, ready.Instance)
+			}
+			claim, err := service.CommandAdmission.Execute(ctx, principal, "claim", operation.Intent{Action: "claim", SnapshotID: snapshot})
+			if err != nil || claim.Result.VMID == ready.VMID {
+				t.Fatal("claim selected the removed pool or failed to clone", claim, err)
+			}
+			if boundary == "warm_publication_before_commit" {
+				// Crash after the refill commit and before cleanup admission.
+				service = testapp.ReopenWithWarmTargets(t, service, nil)
+			} else if err = service.Reconcile.RunOnce(ctx); err != nil {
+				t.Fatal(err)
+			}
+			cleanup := waitRestartCleanup(t, ctx, service, refill.ID)
+			if cleanup.Input.Pool == nil || *cleanup.Input.Pool != ready || cleanup.Input.Source.State.Witness != ready.Instance {
+				t.Fatal("cleanup did not retain the successful clone witness", cleanup.Input.Pool)
+			}
+			usage, err := quota.TenantUsage(ctx, service.State.Database(), principal.TenantID)
+			if err != nil || usage.Slots != 1 || usage.StorageMiB != 256 {
+				t.Fatal("expected only the golden snapshot and the claimed clone to remain charged", usage, err)
+			}
+		})
+	}
+}
+
+func TestHavenRestartRetriesOnlyOriginalWarmIDs(t *testing.T) {
+	testutil.ParallelLifecycle(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	service, _, _ := testapp.GoldenSupplyFixture(t, 2)
+	principal := authorization.Principal{TenantID: "tenant"}
+	refill := operation.Intent{Action: "refill", SnapshotID: testapp.WarmSnapshot(t, service)}
+	original, err := service.CommandAdmission.Execute(ctx, principal, "original", refill)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var refuseCleanup, interruptCold atomic.Bool
+	refuseCleanup.Store(true)
+	service = testapp.ReopenCloneServiceWithFault(t, service, service.Options.Backend, func(point string) error {
+		switch point {
+		case "supply_cleanup_admission_before_commit":
+			if refuseCleanup.Load() {
+				return errs.ErrInterrupted
+			}
+		case "admission_committed":
+			if interruptCold.Load() {
+				return errs.ErrInterrupted
+			}
 		}
-		warm, err := (supply.ResourceUsage{}).PoolSnapshotUsers(ctx, service.State.Database(), "tenant", testapp.WarmSnapshot(t, service))
-		if err != nil {
-			t.Fatal(err)
-		}
-		_, status, lookup := supply.LoadPoolReservation(ctx, service.State.Database(), first.ID)
-		if warm == 1 && errors.Is(lookup, sql.ErrNoRows) {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("restart did not retire and refill the unclaimed member: warm=%d status=%q err=%v", warm, status, lookup)
-		}
-		time.Sleep(20 * time.Millisecond)
+		return nil
+	})
+	fresh, err := service.CommandAdmission.Execute(ctx, principal, "new", refill)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Reading the new member's supply input now fails. It still holds its VM
+	// and quota, but it is outside the restart cleanup snapshot.
+	if _, err = service.State.Database().ExecContext(ctx, "UPDATE operation_steps SET input_hash='unreadable' WHERE step_key='supply' AND operation_id=?", fresh.ID); err != nil {
+		t.Fatal(err)
+	}
+	interruptCold.Store(true)
+	cold, err := service.Provisioning.AdmitCold(ctx, machine.FreshRequest{
+		TenantID: principal.TenantID,
+		Key:      "unrelated",
+		Image:    testfixture.ColdImage,
+		Shape:    testfixture.ColdShape,
+	})
+	if !errors.Is(err, errs.ErrInterrupted) || cold.ID == "" {
+		t.Fatal("cold operation did not stop after admission", cold, err)
+	}
+	if err = service.Reconcile.ResumePending(); err != nil {
+		t.Fatal(err)
+	}
+	if step := testutil.AwaitColdWorker(t, service, cold.ID); step.Status != "succeeded" || step.State.Witness == "" {
+		t.Fatal("deferred cleanup blocked the cold resource step", step.Status, step.State, service.Workers.State(cold.ID).Err)
+	}
+	refuseCleanup.Store(false)
+	if err = service.Reconcile.ResumePending(); err != nil {
+		t.Fatal(err)
+	}
+	waitRestartCleanup(t, ctx, service, original.ID)
+	var retained string
+	if err = service.State.Database().QueryRowContext(ctx, "SELECT refill_operation_id FROM unclaimed_warm_members WHERE vm_id=?", fresh.Result.VMID).Scan(&retained); err != nil || retained != fresh.ID {
+		t.Fatal("retry lost the new member's warm custody", retained, err)
 	}
 }
 
@@ -316,4 +456,20 @@ func TestHavenBuildAndSnapshotClaim(t *testing.T) {
 	if err != nil || sandbox.State != "running" || sandbox.Image != testfixture.ColdImage {
 		t.Fatal(sandbox, err)
 	}
+}
+
+func waitRestartCleanup(t *testing.T, ctx context.Context, service *application.App, refillID string) supply.SupplyCleanupStep {
+	t.Helper()
+	var cleanupID string
+	if err := service.State.Database().QueryRowContext(ctx, "SELECT id FROM operations WHERE scope_kind='node' AND idem_key=?", "warm-restart:"+refillID).Scan(&cleanupID); err != nil {
+		t.Fatal("restart did not admit cleanup", err)
+	}
+	if _, err := service.OperationMonitor.WaitManagement(ctx, authorization.Principal{Root: true}, cleanupID); err != nil {
+		t.Fatal(err)
+	}
+	step, err := supply.LoadSupplyCleanup(ctx, service.State.Database(), cleanupID)
+	if err != nil || step.Input.Original.OperationID != refillID || step.Phase != "complete" {
+		t.Fatal("restart cleanup did not retire the original refill", step.Phase, err)
+	}
+	return step
 }

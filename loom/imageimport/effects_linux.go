@@ -28,7 +28,7 @@ type (
 
 func (work ImportWork) Stage(ctx context.Context) error {
 	state, operation, plan, boundary := work.StateRoot, work.OperationID, work.Plan, work.Boundary
-	if err := VerifyImageImportBoundary(state, operation, boundary, true); err != nil {
+	if err := verifyImageImportBoundary(state, operation, boundary, true); err != nil {
 		return err
 	}
 	stage := func(digest string, limit, exact int64) error {
@@ -87,7 +87,7 @@ func (work ImportWork) MaterializeLayer(ctx context.Context, index int, limits h
 	state, operation, plan, boundary := work.StateRoot, work.OperationID, work.Plan, work.Boundary
 	bytesLeft, filesLeft := limits.MaxBytes, limits.MaxFiles
 	var proof ImageLayerProof
-	if err := VerifyImageImportBoundary(state, operation, boundary, true); err != nil {
+	if err := verifyImageImportBoundary(state, operation, boundary, true); err != nil {
 		return proof, err
 	}
 	if index < 0 || index >= len(plan.Layers) {
@@ -193,7 +193,7 @@ func (work ImportWork) MaterializeLayer(ctx context.Context, index int, limits h
 func (work ImportWork) BuildOutput(ctx context.Context, layers []ImageLayerProof) (ImageImportProof, error) {
 	state, operation, plan, boundary := work.StateRoot, work.OperationID, work.Plan, work.Boundary
 	var proof ImageImportProof
-	if err := VerifyImageImportBoundary(state, operation, boundary, true); err != nil {
+	if err := verifyImageImportBoundary(state, operation, boundary, true); err != nil {
 		return proof, err
 	}
 	if len(layers) != len(plan.Layers) {
@@ -312,7 +312,7 @@ func (proof ImageImportProof) Verify(ctx context.Context, state, path string, bo
 }
 
 func (proof ImageImportProof) Publish(ctx context.Context, state, operation string, boundary ImageImportBoundary) error {
-	if err := VerifyImageImportBoundary(state, operation, boundary, false); err != nil {
+	if err := verifyImageImportBoundary(state, operation, boundary, false); err != nil {
 		return err
 	}
 	name, err := host.SHAName(proof.Manifest.Digest)

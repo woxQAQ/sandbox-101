@@ -67,7 +67,7 @@ func (cd *CaptureDiscard) fault(point string) error {
 }
 
 func (cd *CaptureDiscard) inspectStoppedGenerations(generations []ResourceStep) error {
-	return InspectStoppedGenerations(cd.ctx, cd.inspector, generations)
+	return inspectStoppedGenerations(cd.ctx, cd.inspector, generations)
 }
 
 func (cd *CaptureDiscard) dispatch(id string) {
@@ -274,7 +274,7 @@ func verifyCaptureDiscardCustody(ctx context.Context, tx *sql.Tx, step CaptureDi
 		return fmt.Errorf("capture discard original cleanup changed")
 	}
 	shape := resource.Input.Resource.Config.Shape
-	if count, err := CountSnapshotHostCharge(ctx, tx, snapshot.ID, (2*shape.MemoryMiB+shape.DiskMiB+224)<<20); err != nil || count != 1 {
+	if count, err := countSnapshotHostCharge(ctx, tx, snapshot.ID, (2*shape.MemoryMiB+shape.DiskMiB+224)<<20); err != nil || count != 1 {
 		return fmt.Errorf("capture discard responsibility changed: %v", err)
 	}
 	checks := []struct {
@@ -309,13 +309,13 @@ func verifyCaptureDiscardCustody(ctx context.Context, tx *sql.Tx, step CaptureDi
 			}, expected.Holder)
 		}, 1},
 		{func() (int64, error) {
-			return CountVMSourceCaptureStep(ctx, tx, resource.Candidate, source.OperationID)
+			return countVMSourceCaptureStep(ctx, tx, resource.Candidate, source.OperationID)
 		}, 1},
 		{func() (int64, error) {
 			return CountStepImageHolder(ctx, tx, source.OperationID, resource.Input.Resource.Config.Image)
 		}, 1},
 		{func() (int64, error) {
-			return CountSnapshotLiveHolders(ctx, tx, snapshot.ID)
+			return countSnapshotLiveHolders(ctx, tx, snapshot.ID)
 		}, 0},
 	}
 	for _, check := range checks {

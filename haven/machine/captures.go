@@ -132,13 +132,13 @@ type CaptureRequest struct {
 }
 
 type CaptureInput struct {
-	Request      CaptureRequest    `json:"request"`
-	Source       ResourceStep      `json:"source"`
-	Sandbox      ownership.Sandbox `json:"sandbox"`
-	Snapshot     SnapshotRecord    `json:"snapshot"`
-	Backend      string            `json:"backend"`
-	Architecture string            `json:"architecture"`
-	CPU          string            `json:"cpu"`
+	Request      CaptureRequest          `json:"request"`
+	Source       ResourceStep            `json:"source"`
+	Sandbox      ownership.SandboxRecord `json:"sandbox"`
+	Snapshot     SnapshotRecord          `json:"snapshot"`
+	Backend      string                  `json:"backend"`
+	Architecture string                  `json:"architecture"`
+	CPU          string                  `json:"cpu"`
 }
 
 type CaptureState struct {
@@ -179,33 +179,30 @@ func LoadCaptureInTx(ctx context.Context, query *sql.Tx, operationID string) (Ca
 		StepKey:     "capture",
 	})
 	if err != nil {
-		record = dbgen.GetStepRow{}
+		return step, err
 	}
 	input := record.Input
 	action, candidate, instance := record.Action, record.CandidateResourceID, record.ExpectedInstance
 	step.Hash, step.Status = record.InputHash, record.Status
-	if err != nil {
-		return step, err
-	}
 	if operation.Digest(input) != step.Hash {
-		return step, fmt.Errorf("capture input checksum changed")
+		return step, fmt.Errorf("%w: capture input checksum changed", errs.ErrManualRecovery)
 	}
 	if err = json.Unmarshal(input, &step.Input); err != nil {
-		return step, err
+		return step, fmt.Errorf("%w: invalid capture input: %v", errs.ErrManualRecovery, err)
 	}
 	state, present, err := store.UnmarshalDoc[CaptureState](record.Progress)
 	if err != nil || !present {
-		return step, fmt.Errorf("cannot read capture progress for %s: %v", operationID, err)
+		return step, fmt.Errorf("%w: cannot read capture progress for %s: %v", errs.ErrManualRecovery, operationID, err)
 	}
 	if state.Phase != record.Phase.String {
-		return step, fmt.Errorf("capture phase disagrees with its progress")
+		return step, fmt.Errorf("%w: capture phase disagrees with its progress", errs.ErrManualRecovery)
 	}
 	step.State = state
 	if action != captureAction || candidate != step.Input.Snapshot.ID || instance != step.Input.Request.ExpectedInstance || !loom.ValidResourceID(candidate, "snap-") {
-		return step, fmt.Errorf("capture identity changed")
+		return step, fmt.Errorf("%w: capture identity changed", errs.ErrManualRecovery)
 	}
 	if record.SourceVmID != step.Input.Source.Candidate || record.ImageDigest != step.Input.Source.Input.Resource.Config.Image {
-		return step, fmt.Errorf("capture source VM or image identity disagrees with its frozen input")
+		return step, fmt.Errorf("%w: capture source VM or image identity disagrees with its frozen input", errs.ErrManualRecovery)
 	}
 	return step, nil
 }

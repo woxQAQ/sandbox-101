@@ -120,7 +120,6 @@ func (cd *CaptureDiscard) AdmitForParent(ctx context.Context, request CaptureDis
 		ScopeID:   request.TenantID,
 		Key:       request.Key,
 		Request:   frozen,
-		Status:    "pending",
 		Result:    accepted.Result,
 	}); err != nil {
 		return empty, err
@@ -188,8 +187,8 @@ func (cd *CaptureDiscard) AdmitForParent(ctx context.Context, request CaptureDis
 // verifyCaptureDiscardSource verifies the immutable failure and stopped source
 // against the owner expected at this transaction boundary. Custody transfer and
 // the admitted child operation are checked by their separate stage entrypoints.
-func (cd *CaptureDiscard) verifyCaptureDiscardSource(ctx context.Context, tx *sql.Tx, step CaptureDiscardStep, expectedOwner string) (ownership.Sandbox, error) {
-	var empty ownership.Sandbox
+func (cd *CaptureDiscard) verifyCaptureDiscardSource(ctx context.Context, tx *sql.Tx, step CaptureDiscardStep, expectedOwner string) (ownership.SandboxRecord, error) {
+	var empty ownership.SandboxRecord
 	input, request := step.Input, step.Input.Request
 	source := input.Source
 	resource := source.Input.Source
@@ -207,7 +206,7 @@ func (cd *CaptureDiscard) verifyCaptureDiscardSource(ctx context.Context, tx *sq
 	if err != nil {
 		return empty, err
 	}
-	if err = CheckGenerationCounts(ctx, tx, resource, append(generations, resource)); err != nil {
+	if err = checkGenerationCounts(ctx, tx, resource, append(generations, resource)); err != nil {
 		return empty, err
 	}
 	stopped, err := LoadStop(ctx, tx, request.StopOperationID)

@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -386,10 +387,7 @@ func TestActualMergedOCIForwardHardlinkRefusal(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "link: no such file or directory") {
 		t.Fatalf("expected explicit native umoci forward-hardlink failure: %v", err)
 	}
-	var count int
-	if err := e.DB.QueryRow("SELECT count(*) FROM images WHERE digest=?", image).Scan(&count); err != nil || count != 0 {
-		t.Fatalf("failed unpack published an image: %d %v", count, err)
-	}
+	requireUnpublishedImage(t, e.DB, image)
 }
 
 func TestActualMergedOCISymlinkHardlinkAndConfinement(t *testing.T) {
@@ -596,11 +594,7 @@ func TestActualMergedOCIUnpublishedDestinationGuard(t *testing.T) {
 			if err != nil || !os.SameFile(before, after) {
 				t.Fatalf("existing destination changed: %v", err)
 			}
-			var count int
-			if err := e.DB.QueryRow("SELECT count(*) FROM images WHERE digest=?", image).
-				Scan(&count); err != nil || count != 0 {
-				t.Fatalf("failed import published image: %d %v", count, err)
-			}
+			requireUnpublishedImage(t, e.DB, image)
 		})
 	}
 }
@@ -684,11 +678,7 @@ func TestActualMergedOCIInvalidInputsDoNotPublish(t *testing.T) {
 			if _, err := e.ImportOCI(context.Background(), opts); err == nil {
 				t.Fatal("invalid/unsupported image accepted")
 			}
-			var count int
-			if err := e.DB.QueryRow("SELECT count(*) FROM images WHERE digest=?", image).
-				Scan(&count); err != nil || count != 0 {
-				t.Fatalf("failed import published image: %d %v", count, err)
-			}
+			requireUnpublishedImage(t, e.DB, image)
 		})
 	}
 }
@@ -860,12 +850,18 @@ func TestHavenActualOCIImportPublishesSingleCatalog(t *testing.T) {
 			if err = image.VerifyFiles(manifest, filepath.Join(service.State.Directory(), "images", options.Digest[7:])); err != nil {
 				t.Fatal("work cleanup affected publication", err)
 			}
-			replay, err := service.Images.AdmitImport(ctx, authorization.Principal{
-				Root:     true,
-				TenantID: "root",
-			}, "import", options)
+			root := authorization.Principal{Root: true, TenantID: "root"}
+			replay, err := service.Images.AdmitImport(ctx, root, "import", options)
 			if err != nil || replay.ID != operation.ID {
 				t.Fatal(replay, err)
+			}
+			cached, err := service.Images.AdmitImport(ctx, root, "import-cached", options)
+			if err != nil || cached.ID == operation.ID || cached.Status != "succeeded" {
+				t.Fatalf("admitting the published digest with a new key returned %+v, %v", cached, err)
+			}
+			stored, err := service.OperationMonitor.GetManagementOperation(ctx, root, cached.ID)
+			if err != nil || stored.Status != "succeeded" || stored.Result.ImageDigest != options.Digest {
+				t.Fatalf("cached import after admission commit = %+v, %v", stored, err)
 			}
 			conflict := options
 			if layout == host.LayeredEROFSLayout {
@@ -1133,6 +1129,13 @@ type imageImportEvidence struct {
 	ManifestHash string
 	FileHash     string
 	Synced       bool
+}
+
+func requireUnpublishedImage(t *testing.T, database store.TransactionalDB, digest string) {
+	t.Helper()
+	if _, err := image.LoadManifest(t.Context(), database, digest); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("failed import left catalog lookup for %s with %v, want no published manifest", digest, err)
+	}
 }
 
 func observeImageImport(ctx context.Context, database store.TransactionalDB, id string) (imageImportEvidence, error) {

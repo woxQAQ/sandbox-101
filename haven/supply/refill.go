@@ -74,7 +74,7 @@ func (s *Supply) publishWarm(step SupplyStep, source machine.ResourceStep, reser
 	if !reflect.DeepEqual(current, step) {
 		return fmt.Errorf("refill current intent changed")
 	}
-	original, state, err := LoadPoolReservation(s.ctx, tx, step.OperationID)
+	original, state, err := LoadPoolReservationInTx(s.ctx, tx, step.OperationID)
 	if err != nil {
 		return err
 	}
@@ -109,25 +109,30 @@ func (s *Supply) publishWarm(step SupplyStep, source machine.ResourceStep, reser
 	if _, _, err = VerifyReadyWarm(s.ctx, s.proofs, tx, step.OperationID); err != nil {
 		return err
 	}
+	target, configured := s.warmTarget(reservation.TenantID, reservation.SnapshotID)
+	published, err := machine.SnapshotPublished(s.ctx, tx, reservation.TenantID, reservation.SnapshotID)
+	if err != nil {
+		return err
+	}
 	if err = s.fault("warm_publication_before_commit"); err != nil {
 		return err
 	}
-	if err = s.committer.Complete(tx, operation.Outcome{
-		ID:     step.OperationID,
-		Result: result,
-	}); err != nil {
+	if err = s.finalizer.Apply(s.ctx, tx, operation.SucceedWithResult(step.OperationID, result)); err != nil {
 		return err
 	}
 	if err = tx.Commit(); err != nil {
 		return err
 	}
-	s.warmQueue.Publish(step.OperationID, reservation)
+	// Even an excess clone retains its completion witness for ordinary cleanup.
+	if configured && published {
+		s.warmQueue.Publish(step.OperationID, target)
+	}
 	return nil
 }
 
-// RefillBackoff reads the pool key's recent supply attempts and reports whether
+// refillBackoff reads the pool key's recent supply attempts and reports whether
 // a retry must wait. Query or decode failures keep the caller conservative.
-func RefillBackoff(ctx context.Context, database store.DBTX, poolKey string, now time.Time) (bool, error) {
+func refillBackoff(ctx context.Context, database store.DBTX, poolKey string, now time.Time) (bool, error) {
 	attempts, err := dbgen.New(database).ListRefillAttempts(ctx, poolKey)
 	if err != nil {
 		return true, err
@@ -183,7 +188,7 @@ func (s *Supply) RefillReady(ctx context.Context) error {
 		if count >= int64(target.Target) {
 			continue
 		}
-		blocked, err := RefillBackoff(ctx, s.store.Database, refillPoolKey(target.TenantID, target.SnapshotID), time.Now().UTC())
+		blocked, err := refillBackoff(ctx, s.store.Database, refillPoolKey(target.TenantID, target.SnapshotID), time.Now().UTC())
 		if err != nil {
 			failures = append(failures, err)
 			continue

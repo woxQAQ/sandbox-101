@@ -306,7 +306,7 @@ func (q *Queries) HasActivateStep(ctx context.Context, operationID string) (int6
 }
 
 const insertOperation = `-- name: InsertOperation :execrows
-INSERT INTO operations(id,scope_kind,scope_id,idem_key,action,request_kind,status,caller_role,request,result,created_at,finished_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
+INSERT INTO operations(id,scope_kind,scope_id,idem_key,action,request_kind,status,caller_role,request,result,created_at,finished_at) VALUES(?,?,?,?,?,?,'pending',?,?,?,?,'')
 `
 
 type InsertOperationParams struct {
@@ -316,12 +316,10 @@ type InsertOperationParams struct {
 	IdemKey     string
 	Action      string
 	RequestKind string
-	Status      string
 	CallerRole  string
 	Request     []byte
 	Result      []byte
 	CreatedAt   string
-	FinishedAt  string
 }
 
 func (q *Queries) InsertOperation(ctx context.Context, arg InsertOperationParams) (int64, error) {
@@ -332,12 +330,10 @@ func (q *Queries) InsertOperation(ctx context.Context, arg InsertOperationParams
 		arg.IdemKey,
 		arg.Action,
 		arg.RequestKind,
-		arg.Status,
 		arg.CallerRole,
 		arg.Request,
 		arg.Result,
 		arg.CreatedAt,
-		arg.FinishedAt,
 	)
 	if err != nil {
 		return 0, err

@@ -25,3 +25,6 @@ gc-batch: 16
 max-ttl: 1h
 paused-ttl: 24h
 max-warm: 32
+# Example entry for a published snapshot
+#   - {tenant: team-a, snapshot: snap-0123456789abcdef0123456789abcdef, target: 2}
+warm-targets: []

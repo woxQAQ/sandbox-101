@@ -49,11 +49,11 @@ func restorePath(resource Resource, name string) string {
 	return filepath.Join(resource.RestoreDir, name)
 }
 
-func restoreSource(directory, name string) string {
+func captureFilePath(name string) string {
 	if name == "disk.raw" {
-		return filepath.Join(directory, name)
+		return name
 	}
-	return filepath.Join(directory, "ch", name)
+	return filepath.Join("ch", name)
 }
 
 // All checks and syncing refer to the same no-follow descriptor.
@@ -184,7 +184,7 @@ func (request RestorePreparation) prepare(root *os.File) (*RestoreBoundary, erro
 		}
 	}()
 	boundary.directories = append(boundary.directories, root)
-	versions, err := CaptureChild(root, "versions", 0o700)
+	versions, err := captureChild(root, "versions", 0o700)
 	if err != nil {
 		return nil, err
 	}
@@ -197,17 +197,14 @@ func (request RestorePreparation) prepare(root *os.File) (*RestoreBoundary, erro
 		return nil, err
 	}
 	boundary.directories = append(boundary.directories, version)
-	restore, err := CaptureChild(version, "restore", 0o700)
+	restore, err := captureChild(version, "restore", 0o700)
 	if err != nil {
 		return nil, err
 	}
 	boundary.directories = append(boundary.directories, restore)
 	for _, name := range restoreNames {
-		key := "ch/" + name
-		if name == "disk.raw" {
-			key = name
-		}
-		proof, err := inspectRestoreFile(restoreSource(source, name), digests[key], -1, false)
+		key := captureFilePath(name)
+		proof, err := inspectRestoreFile(filepath.Join(source, key), digests[key], -1, false)
 		if err != nil {
 			return nil, err
 		}
@@ -250,7 +247,7 @@ func (boundary *RestoreBoundary) CopyFile(name string) error {
 		return errors.New("unknown restore file")
 	}
 	destination := restorePath(boundary.Materials.Resource, name)
-	source := restoreSource(boundary.source, name)
+	source := filepath.Join(boundary.source, captureFilePath(name))
 	if name == "memory-ranges" {
 		return os.Link(source, destination)
 	}
@@ -315,11 +312,7 @@ func VerifyRestoreMaterials(proof *RestoreMaterials, expected Resource, digests 
 	}
 	for _, name := range restoreNames {
 		file := proof.Files[name]
-		key := "ch/" + name
-		if name == "disk.raw" {
-			key = name
-		}
-		if file.Source != digests[key] || file.Candidate != file.Source || file.Size <= 0 {
+		if file.Source != digests[captureFilePath(name)] || file.Candidate != file.Source || file.Size <= 0 {
 			return errors.New("restore fixed source proof mismatch")
 		}
 		if name == "disk.raw" && !disk {

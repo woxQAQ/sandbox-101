@@ -31,7 +31,7 @@ flowchart TD
 
 cache 物理费用从 import reservation 扣出后独立持有。清理 import work 不代表可以同时释放 cache 费用；最后一个消费者和原始返回证明均须重新核验。发布或清理的责任写入必须恰好一行，保留原 owner、resource、证明摘要、费用值和 step 状态条件。任一条件失败回滚整笔元数据交接，即使文件已经删除也保留 receipt、原责任及费用，供明确恢复使用。
 
-`Images.Inventory` 提供 import work 与 cache 的 roots、候选和未知项；全局 GC 结合其他资源关系决定是否继续。`CollectCandidate` 先验证 GC 冻结的 cache body 摘要或 import input hash，独立接纳仍再次核验当前责任。
+GC 在持有镜像文件锁时调用 `image.ReadInventoryInTx`，在全局读事务内固定 import work 的清理责任、cache 的历史 witness、物理费用及引用状态。事务结束后，调用方继续持锁执行 `Inventory.Verify`，逐个核验磁盘上的 cache，返回根、候选、暂缓项及阻断状态。`CollectCandidate` 先验证 GC 冻结的 cache body 摘要或 import input hash，独立接纳仍再次核验当前责任。
 
 ## 验证范围
 

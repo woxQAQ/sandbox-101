@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"reflect"
 
+	"github.com/woxQAQ/haven/internal/errs"
 	"github.com/woxQAQ/haven/loom"
 	"github.com/woxQAQ/haven/machine/internal/dbgen"
 	"github.com/woxQAQ/haven/operation"
@@ -122,14 +123,15 @@ func admitCapturePublication(ctx context.Context, tx *sql.Tx, record SnapshotRec
 	}))
 }
 
-// SnapshotRoot keeps the catalog key distinct from decoded ownership and hashes
-// the original bytes. Collection eligibility still requires historical proof.
+// SnapshotRoot records a catalog path and the settled capture eligible for GC inspection.
+// Published and deleting roots remain owned by their existing workflows.
 type SnapshotRoot struct {
 	ID        string
-	Record    SnapshotRecord
+	Directory string
 	Hash      string
 	Published bool
 	Deleting  bool
+	Capture   *SnapshotSource
 }
 
 func captureManifest(step CaptureStep) Manifest {
@@ -156,21 +158,31 @@ func manifestHash(m *Manifest) sql.NullString {
 	}
 }
 
-// CapturePublication reads the original capture independently of the current snapshot catalog.
-func CapturePublication(ctx context.Context, q *sql.Tx, id string) (SnapshotSource, error) {
-	step, err := LoadCaptureInTx(ctx, q, id)
-	if err != nil {
-		return SnapshotSource{}, err
+// Publication verifies this tenant's historical capture before reconstructing its
+// snapshot. Current catalog membership and host compatibility are checked by callers.
+func (step CaptureStep) Publication(tenantID string) (SnapshotSource, error) {
+	state := step.State
+	if step.Status != "succeeded" || state.Phase != "complete" || state.ResumeRequired {
+		return SnapshotSource{}, fmt.Errorf("%w: capture %s has not completed", errs.ErrManualRecovery, step.OperationID)
 	}
-	if step.Status != "succeeded" || step.State.Phase != "complete" || step.State.Boundary == nil {
-		return SnapshotSource{}, fmt.Errorf("capture %s lacks a completed publication", id)
+	if !state.Captured || !state.Materialized || !state.ArtifactsSynced || !loom.CompleteCaptureFiles(state.Files) {
+		return SnapshotSource{}, fmt.Errorf("%w: capture %s lacks synchronized artifacts", errs.ErrManualRecovery, step.OperationID)
+	}
+	if state.Boundary == nil || state.Boundary.SnapshotDirIdentity.Inode == 0 {
+		return SnapshotSource{}, fmt.Errorf("%w: capture %s lacks its publication inode", errs.ErrManualRecovery, step.OperationID)
+	}
+	snapshot, source := step.Input.Snapshot, step.Input.Source
+	if step.Input.Request.TenantID != tenantID || snapshot.TenantID != tenantID || snapshot.OperationID != step.OperationID {
+		return SnapshotSource{}, fmt.Errorf("%w: capture %s publication owner changed", errs.ErrManualRecovery, step.OperationID)
+	}
+	if source.State.Witness == "" || snapshot.SourceInstance != source.State.Witness || snapshot.SourceVM != source.Candidate {
+		return SnapshotSource{}, fmt.Errorf("%w: capture %s publication source changed", errs.ErrManualRecovery, step.OperationID)
 	}
 	manifest := captureManifest(step)
-	snapshot := step.Input.Snapshot
 	snapshot.Manifest = &manifest
 	return SnapshotSource{
 		Snapshot:            snapshot,
-		CaptureOperation:    id,
+		CaptureOperation:    step.OperationID,
 		CaptureHash:         step.Hash,
 		SnapshotDirIdentity: step.State.Boundary.SnapshotDirIdentity,
 	}, nil
@@ -190,7 +202,11 @@ func catalogSnapshotRecord(catalog dbgen.Snapshot) SnapshotRecord {
 func snapshotRecord(ctx context.Context, q *sql.Tx, row dbgen.Snapshot) (SnapshotRecord, error) {
 	record := catalogSnapshotRecord(row)
 	if row.ManifestHash.Valid {
-		source, err := CapturePublication(ctx, q, row.CaptureOperationID)
+		step, err := LoadCaptureInTx(ctx, q, row.CaptureOperationID)
+		if err != nil {
+			return record, err
+		}
+		source, err := step.Publication(row.TenantID)
 		if err != nil {
 			return record, err
 		}
@@ -223,28 +239,38 @@ func LoadOwnedSnapshot(ctx context.Context, query store.TransactionalDB, tenant,
 	})
 }
 
-func SnapshotRoots(ctx context.Context, query store.TransactionalDB) ([]SnapshotRoot, error) {
-	return store.WithReadTx(ctx, query, func(tx *sql.Tx) ([]SnapshotRoot, error) {
-		var roots []SnapshotRoot
-		rows, err := dbgen.New(tx).ListSnapshots(ctx)
-		if err != nil {
-			return roots, err
-		}
-		for _, row := range rows {
-			record, err := snapshotRecord(ctx, tx, row)
-			if err != nil {
-				return roots, err
+// SnapshotRootsInTx enumerates catalog roots in the same database view as their GC holders.
+func (proofs SnapshotProofs) SnapshotRootsInTx(ctx context.Context, tx *sql.Tx) ([]SnapshotRoot, error) {
+	rows, err := dbgen.New(tx).ListSnapshots(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var roots []SnapshotRoot
+	for _, row := range rows {
+		root := SnapshotRoot{ID: row.ID, Directory: row.Directory, Hash: row.RecordHash, Published: row.Published == 1, Deleting: row.Deleting != 0}
+		if root.Published || root.Deleting {
+			if _, err := snapshotRecord(ctx, tx, row); err != nil {
+				return nil, err
 			}
-			roots = append(roots, SnapshotRoot{
-				ID:        row.ID,
-				Record:    record,
-				Hash:      operation.Digest(operation.Encode(record)),
-				Published: row.Published == 1,
-				Deleting:  row.Deleting != 0,
-			})
+		} else {
+			capture, err := LoadCaptureInTx(ctx, tx, row.CaptureOperationID)
+			if err != nil {
+				return nil, err
+			}
+			// Before publication, this catalog row belongs to the original capture
+			// or its failure cleanup. Only its exact untouched intent may be deferred.
+			pending := row.SourceKind == "capture" && !row.ManifestHash.Valid && row.RecordHash == "" && capture.Status != "succeeded" && reflect.DeepEqual(capture.Input.Snapshot, catalogSnapshotRecord(row))
+			if !pending {
+				source, err := proofs.settledCapture(row, capture)
+				if err != nil {
+					return nil, err
+				}
+				root.Capture = &source
+			}
 		}
-		return roots, nil
-	})
+		roots = append(roots, root)
+	}
+	return roots, nil
 }
 
 // CountSnapshotSourceLeases counts the operation steps that currently pin the snapshot as a source.
@@ -320,6 +346,23 @@ func PinSnapshotSource(ctx context.Context, tx *sql.Tx, lease SourceLease) error
 	}))
 }
 
+// VerifySnapshotSourceLease checks the frozen step's active lease in the transaction
+// admitting its reader. A different holder cannot authorize that admission.
+func VerifySnapshotSourceLease(ctx context.Context, tx *sql.Tx, lease SourceLease) error {
+	count, err := dbgen.New(tx).CountSourceLease(ctx, dbgen.CountSourceLeaseParams{
+		SnapshotID:  lease.SnapshotID,
+		OperationID: lease.OperationID,
+		StepKey:     lease.StepKey,
+	})
+	if err != nil {
+		return err
+	}
+	if count != 1 {
+		return fmt.Errorf("%w: step %s/%s lacks its source lease for %s", errs.ErrManualRecovery, lease.OperationID, lease.StepKey, lease.SnapshotID)
+	}
+	return nil
+}
+
 // Release requires the caller's completed handoff or reclamation proof; absence
 // of a lease is not accepted as evidence that another path discharged it.
 func ReleaseSnapshotSource(ctx context.Context, tx *sql.Tx, lease SourceLease) error {
@@ -343,22 +386,4 @@ func ListPublishedSnapshots(ctx context.Context, query store.DBTX, tenantID stri
 		}
 	}
 	return out, nil
-}
-
-// RecordSleepPublication writes the sleep snapshot's durable publication
-// proof. The paused sandbox retains its sleep holder regardless.
-func RecordSleepPublication(ctx context.Context, tx *sql.Tx, record SnapshotRecord) error {
-	if record.Manifest == nil {
-		return fmt.Errorf("sleep publication lacks its frozen manifest")
-	}
-	return store.RequireOne(dbgen.New(tx).RecordCapturePublication(ctx, dbgen.RecordCapturePublicationParams{
-		ID:                 record.ID,
-		SourceVmID:         record.SourceVM,
-		TenantID:           record.TenantID,
-		CaptureOperationID: record.OperationID,
-		Directory:          record.Dir,
-		SourceInstance:     record.SourceInstance,
-		ManifestHash:       manifestHash(record.Manifest),
-		RecordHash:         operation.Digest(operation.Encode(record.Manifest)),
-	}))
 }

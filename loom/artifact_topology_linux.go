@@ -17,7 +17,7 @@ func inspectArtifactTopology(ctx context.Context, stateRoot, root string, topolo
 	if _, err := os.Lstat(root); os.IsNotExist(err) {
 		return intent, nil, nil
 	}
-	if err := ValidatePath(ctx, stateRoot, root, true); err != nil {
+	if err := validatePath(ctx, stateRoot, root, true); err != nil {
 		return intent, nil, err
 	}
 	var paths []string

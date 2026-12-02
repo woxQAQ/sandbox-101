@@ -10,8 +10,8 @@ import (
 	"github.com/woxQAQ/haven/loom"
 )
 
-// Identity fixes business birth independently of VM generations and pool age.
-type Birth struct {
+// SandboxBirth records how and when a logical sandbox was created.
+type SandboxBirth struct {
 	Image           string     `json:"image"`
 	Shape           loom.Shape `json:"shape"`
 	Epoch           string     `json:"creation_epoch"`
@@ -21,22 +21,23 @@ type Birth struct {
 
 const StateProvisioning = "provisioning"
 
-type Sandbox struct {
-	Identity        Birth          `json:"identity"`
-	LastError       string         `json:"last_error,omitempty"`
-	SlotAssignment  *GenerationRef `json:"slot_assignment,omitempty"`
-	ID              string         `json:"id"`
-	TenantID        string         `json:"tenant_id"`
-	OperationID     string         `json:"operation_id"`
-	VMID            string         `json:"vm_id"`
-	Instance        string         `json:"instance,omitempty"`
-	State           string         `json:"state"`
-	SnapshotID      string         `json:"snapshot_id,omitempty"`
-	SourceOperation string         `json:"source_operation"`
+// SandboxRecord holds the sandbox ownership fields read from the catalog or frozen in a workflow.
+type SandboxRecord struct {
+	Birth           SandboxBirth  `json:"identity"`
+	LastError       string        `json:"last_error,omitempty"`
+	SlotAssignment  *StepInputRef `json:"slot_assignment,omitempty"`
+	ID              string        `json:"id"`
+	TenantID        string        `json:"tenant_id"`
+	OperationID     string        `json:"operation_id"`
+	VMID            string        `json:"vm_id"`
+	Instance        string        `json:"instance,omitempty"`
+	State           string        `json:"state"`
+	SnapshotID      string        `json:"snapshot_id,omitempty"`
+	SourceOperation string        `json:"source_operation"`
 }
 
-// GenerationRef names an immutable completed resource step without copying ancestry.
-type GenerationRef struct {
+// StepInputRef identifies the frozen input of a step. The referring field determines the step kind.
+type StepInputRef struct {
 	OperationID string `json:"operation_id"`
 	InputHash   string `json:"input_hash"`
 }

@@ -224,6 +224,10 @@ func TestHavenRollbackKeepsLogicalSandbox(t *testing.T) {
 				t.Fatal(after, err)
 			}
 			if state == "paused" {
+				view, err := service.OperationViews.Get(ctx, principal, rollback.ID)
+				if err != nil || view.Result.Sandbox == nil || view.Result.Sandbox.SnapshotID != checkpoint.Result.SnapshotID {
+					t.Fatalf("paused rollback did not deliver its frozen checkpoint: %v", err)
+				}
 				if after.SnapshotID != checkpoint.Result.SnapshotID || after.VMID != "" {
 					t.Fatal(after)
 				}

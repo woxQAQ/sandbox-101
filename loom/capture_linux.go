@@ -41,7 +41,7 @@ func OpenCaptureDir(path string) (*os.File, error) {
 	return os.NewFile(uintptr(fd), path), nil
 }
 
-func CaptureChild(parent *os.File, name string, mode uint32) (*os.File, error) {
+func captureChild(parent *os.File, name string, mode uint32) (*os.File, error) {
 	if err := unix.Mkdirat(int(parent.Fd()), name, mode); err != nil && !errors.Is(err, unix.EEXIST) {
 		return nil, err
 	}
@@ -77,7 +77,7 @@ func PrepareCapture(r Resource, operation string) (*CaptureBoundary, error) {
 	if err = privateCaptureDir(root, 0o711); err != nil {
 		return nil, err
 	}
-	parent, err := CaptureChild(root, operation, 0o711)
+	parent, err := captureChild(root, operation, 0o711)
 	if err != nil {
 		return nil, err
 	}
@@ -87,14 +87,14 @@ func PrepareCapture(r Resource, operation string) (*CaptureBoundary, error) {
 	if err = privateCaptureDir(parent, 0o711); err != nil {
 		return nil, err
 	}
-	ch, err := CaptureChild(parent, "ch", 0o700)
+	ch, err := captureChild(parent, "ch", 0o700)
 	if err != nil {
 		return nil, err
 	}
 	defer func() {
 		_ = ch.Close()
 	}()
-	stage, err := CaptureChild(parent, "publication", 0o700)
+	stage, err := captureChild(parent, "publication", 0o700)
 	if err != nil {
 		return nil, err
 	}
@@ -136,7 +136,7 @@ func (c *CaptureBoundary) Open() (*os.File, error) {
 	}
 	st, err := f.Stat()
 	if err == nil && IdentityOf(st) != c.Parent {
-		err = fmt.Errorf("capture parent identity changed")
+		err = fmt.Errorf("%w: capture parent", ErrCaptureBoundaryChanged)
 	}
 	if err == nil {
 		err = privateCaptureDir(f, 0o711)
@@ -164,7 +164,7 @@ func DelegateCapture(r Resource, dst string, uid, gid int) error {
 	if err = privateCaptureDir(parent, 0o711); err != nil {
 		return err
 	}
-	ch, err := CaptureChild(parent, "ch", 0o700)
+	ch, err := captureChild(parent, "ch", 0o700)
 	if err != nil {
 		return err
 	}
@@ -190,7 +190,7 @@ func MaterializeCapture(c *CaptureBoundary, memoryMiB int64) error {
 	defer func() {
 		_ = parent.Close()
 	}()
-	stage, err := CaptureChild(parent, "publication", 0o700)
+	stage, err := captureChild(parent, "publication", 0o700)
 	if err != nil {
 		return err
 	}
@@ -204,7 +204,7 @@ func MaterializeCapture(c *CaptureBoundary, memoryMiB int64) error {
 	if IdentityOf(st) != c.SnapshotDirIdentity {
 		return fmt.Errorf("publication identity changed")
 	}
-	source, err := CaptureChild(parent, "ch", 0o700)
+	source, err := captureChild(parent, "ch", 0o700)
 	if err != nil {
 		return err
 	}
@@ -223,7 +223,7 @@ func MaterializeCapture(c *CaptureBoundary, memoryMiB int64) error {
 		"state.json":    64 << 20,
 		"memory-ranges": memoryMiB << 20,
 	}
-	dest, err := CaptureChild(stage, "ch", 0o700)
+	dest, err := captureChild(stage, "ch", 0o700)
 	if err != nil {
 		return err
 	}

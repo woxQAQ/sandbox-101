@@ -63,7 +63,6 @@ func SeedPendingImageImport(t *testing.T, state *store.State) (string, imageimpo
 		ScopeKind: "node",
 		Key:       "original",
 		Request:   request,
-		Status:    "pending",
 	}); err != nil {
 		t.Fatal(err)
 	}

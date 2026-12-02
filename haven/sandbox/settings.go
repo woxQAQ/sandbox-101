@@ -45,11 +45,11 @@ func sandboxOwner(ctx context.Context, query store.DBTX, id string) (string, err
 
 func LoadSettings(ctx context.Context, query store.TransactionalDB, id string) (Settings, error) {
 	return store.WithReadTx(ctx, query, func(tx *sql.Tx) (Settings, error) {
-		return LoadSettingsInTx(ctx, tx, id)
+		return loadSettingsInTx(ctx, tx, id)
 	})
 }
 
-func LoadSettingsInTx(ctx context.Context, tx *sql.Tx, id string) (Settings, error) {
+func loadSettingsInTx(ctx context.Context, tx *sql.Tx, id string) (Settings, error) {
 	row, err := dbgen.New(tx).GetSettings(ctx, id)
 	if err != nil {
 		return Settings{}, err
@@ -73,7 +73,7 @@ func insertSettings(ctx context.Context, tx *sql.Tx, id string, s Settings) erro
 }
 
 func matchSettings(ctx context.Context, tx *sql.Tx, id string, expected Settings) error {
-	current, err := LoadSettingsInTx(ctx, tx, id)
+	current, err := loadSettingsInTx(ctx, tx, id)
 	if err != nil {
 		return err
 	}

@@ -107,6 +107,7 @@ func TestHavenStoreRejectsForeignStateBeforeDDL(t *testing.T) {
 		"corrupt-db",
 		"foreign-application",
 		"legacy-version",
+		"earlier-zero-baseline",
 		"foreign-version",
 		"foreign-trigger",
 		"dangling-reference",
@@ -133,7 +134,9 @@ func TestHavenStoreRejectsForeignStateBeforeDDL(t *testing.T) {
 			case "foreign-application":
 				storeTestSQL(t, filepath.Join(directory, "haven.db"), "PRAGMA application_id=0; CREATE TABLE engine_marker(value TEXT)")
 			case "legacy-version":
-				storeTestSQL(t, filepath.Join(directory, "haven.db"), "PRAGMA user_version=0")
+				storeTestSQL(t, filepath.Join(directory, "haven.db"), "PRAGMA user_version=12")
+			case "earlier-zero-baseline":
+				storeTestSQL(t, filepath.Join(directory, "haven.db"), "DROP VIEW unclaimed_warm_members")
 			case "foreign-version":
 				storeTestSQL(t, filepath.Join(directory, "haven.db"), "PRAGMA user_version=99")
 			case "foreign-trigger":

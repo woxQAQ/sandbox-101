@@ -121,6 +121,24 @@ CREATE UNIQUE INDEX sandbox_token_digests
 ON sandboxes(token_digest)
 WHERE token_digest<>'';
 
+-- A completed refill owns its clone until a warm claim or cleanup takes custody.
+-- All warm occupancy, GC and recovery reads select from this same relation.
+CREATE VIEW unclaimed_warm_members AS
+SELECT refill.operation_id AS refill_operation_id, refill.candidate_resource_id AS pool_key,
+       link.candidate_resource_id AS vm_id
+FROM operation_steps AS refill
+JOIN operation_steps AS link ON link.operation_id = refill.operation_id
+  AND link.step_key = 'link:clone' AND link.action = 'resource_link' AND link.status = 'succeeded'
+WHERE refill.step_key = 'supply' AND refill.action = 'refill' AND refill.status = 'succeeded'
+  AND EXISTS (SELECT 1 FROM sandboxes AS sb
+              WHERE sb.vm_id = link.candidate_resource_id AND sb.state = 'provisioning')
+  AND NOT EXISTS (SELECT 1 FROM operation_steps AS claim
+                  WHERE claim.step_key = 'warm_claim' AND claim.source_operation_id = refill.operation_id)
+  AND NOT EXISTS (SELECT 1 FROM operation_steps AS cleanup
+                  WHERE cleanup.cleanup_resource_kind = 'supply_cleanup'
+                    AND cleanup.cleanup_resource_id = link.candidate_resource_id
+                    AND cleanup.cleanup_status IN ('armed','pending','blocked','transferred'));
+
 CREATE TABLE vms (
 	deleted_at TEXT,
 	id TEXT NOT NULL,

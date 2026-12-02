@@ -2,19 +2,86 @@ package gc_test
 
 import (
 	"context"
+	"database/sql"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/woxQAQ/haven/authorization"
+	"github.com/woxQAQ/haven/egress"
 	"github.com/woxQAQ/haven/image"
 	"github.com/woxQAQ/haven/internal/errs"
 	"github.com/woxQAQ/haven/internal/testapp"
+	"github.com/woxQAQ/haven/internal/testfixture"
+	"github.com/woxQAQ/haven/internal/testutil"
 	"github.com/woxQAQ/haven/loom"
+	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/types"
 )
+
+func TestHavenGCInventoryUsesOneDatabaseSnapshot(t *testing.T) {
+	testutil.ParallelLifecycle(t)
+	faults := &testfixture.SnapshotFaults{}
+	service, _, _, _ := testapp.SandboxFixtureWithFault(t, faults.Check)
+	ctx := t.Context()
+	tenant := authorization.Principal{TenantID: "tenant"}
+	claims := testfixture.SandboxClaims{App: service}
+	claim := claims.Claim(t, "claim", nil, egress.Policy{Mode: "none"})
+	pause, err := service.CommandAdmission.Execute(ctx, tenant, "pause", operation.Intent{Action: "pause", SandboxID: claim.Result.SandboxID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.CommandAdmission.Execute(ctx, tenant, "release", operation.Intent{Action: "release", SandboxID: claim.Result.SandboxID}); err != nil {
+		t.Fatal(err)
+	}
+	snapshotID := pause.Result.SnapshotID
+	writer, err := sql.Open("sqlite", filepath.Join(service.State.Directory(), "haven.db")+"?_pragma=foreign_keys(ON)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = writer.Close() })
+
+	// The released snapshot is eligible. A pause step has no authority to hold a
+	// source lease, so this one commit both fences GC and pins the snapshot.
+	committed := false
+	faults.Set(func(point string) error {
+		if point != "gc_inventory_after_graph_read" {
+			return nil
+		}
+		_, err := writer.ExecContext(ctx, `INSERT INTO snapshot_source_leases(snapshot_id,operation_id,step_key) VALUES(?,?,'lifecycle')`, snapshotID, pause.ID)
+		committed = err == nil
+		return err
+	})
+	root := authorization.Principal{Root: true, TenantID: "root"}
+	options := types.GCOptions{DryRun: true, Budget: 15 * time.Second}
+	report, err := service.GC.Collect(ctx, root, "", options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !committed {
+		t.Fatal("source lease did not commit during inventory")
+	}
+	if report.Blocked || !slices.ContainsFunc(report.Candidates, func(item types.GCItem) bool {
+		return item.Kind == "snapshot" && item.ID == snapshotID
+	}) {
+		t.Fatalf("in-flight inventory should still allow collection of snapshot %s: %+v", snapshotID, report)
+	}
+
+	faults.Set(nil)
+	report, err = service.GC.Collect(ctx, root, "", options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !report.Blocked || !slices.ContainsFunc(report.Deferred, func(item types.GCItem) bool {
+		return item.Kind == "source_lease" && item.ID == pause.ID
+	}) {
+		t.Fatalf("next inventory should be blocked by lease for %s: %+v", pause.ID, report)
+	}
+	requireDeferredSnapshot(t, report, snapshotID, "source lease retained")
+}
 
 func TestHavenActualOCICacheReaderAndReplacementFence(t *testing.T) {
 	for _, condition := range []string{

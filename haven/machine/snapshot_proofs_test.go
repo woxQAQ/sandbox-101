@@ -41,7 +41,10 @@ func TestLoadSnapshotSourceForRestoreRejectsUnavailablePublication(t *testing.T)
 		{"tenant mismatch", "UPDATE snapshots SET tenant_id='other' WHERE id=?", snapshotID, sql.ErrNoRows},
 		{"capture operation mismatch", "UPDATE snapshots SET capture_operation_id=(SELECT id FROM operations WHERE id<>capture_operation_id LIMIT 1) WHERE id=?", snapshotID, errs.ErrManualRecovery},
 		{"unsupported source", "UPDATE snapshots SET source_kind='root_import' WHERE id=?", snapshotID, errs.ErrIncompatible},
+		{"capture input checksum mismatch", "UPDATE operation_steps SET input_hash='damaged' WHERE operation_id=? AND step_key='capture'", capture.OperationID, errs.ErrManualRecovery},
+		{"missing payload digest", "UPDATE operation_steps SET progress=json_remove(progress,'$.files.\"disk.raw\"') WHERE operation_id=? AND step_key='capture'", capture.OperationID, errs.ErrManualRecovery},
 		{"missing directory identity", "UPDATE operation_steps SET progress=replace(progress,'\"boundary\"','\"dropped\"') WHERE operation_id=? AND step_key='capture'", capture.OperationID, errs.ErrManualRecovery},
+		{"catalog record checksum mismatch", "UPDATE snapshots SET record_hash='damaged' WHERE id=?", snapshotID, errs.ErrManualRecovery},
 		{"manifest mismatch", "UPDATE snapshots SET manifest_hash='damaged' WHERE id=?", snapshotID, errs.ErrManualRecovery},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

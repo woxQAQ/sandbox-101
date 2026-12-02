@@ -30,12 +30,15 @@ func Project(ctx context.Context, q *sql.Tx, id string) (types.Operation, error)
 		if err != nil {
 			return out, err
 		}
-		for index, childID := range group.State.Children {
-			child, err := operation.LoadTerminalViewInTx(ctx, q, childID)
+		if group.State.Phase != "complete" || group.Status != "succeeded" || group.State.Batch == nil {
+			return out, fmt.Errorf("%w: successful fork lacks its completed batch", errs.ErrManualRecovery)
+		}
+		for _, branch := range group.State.Batch.Branches {
+			child, err := operation.LoadTerminalViewInTx(ctx, q, branch.Child.ID)
 			if err != nil {
 				return out, err
 			}
-			if child.Status != "succeeded" || child.Result.Sandbox == nil || child.Result.Sandbox.ID != group.Input.Targets[index].ID || child.Result.Sandbox.TenantID != group.Input.OwnerTenantID {
+			if child.Status != "succeeded" || child.Result.Sandbox == nil || child.Result.Sandbox.ID != branch.Target.ID || child.Result.Sandbox.TenantID != branch.Target.TenantID {
 				return out, fmt.Errorf("%w: fork historical branch delivery changed", errs.ErrManualRecovery)
 			}
 			out.Result.Sandboxes = append(out.Result.Sandboxes, *child.Result.Sandbox)

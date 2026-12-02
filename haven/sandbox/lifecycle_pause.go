@@ -21,7 +21,7 @@ func (l *Lifecycle) markPauseCaptured(step *LifecycleStep, capture machine.Captu
 	defer func() {
 		_ = tx.Rollback()
 	}()
-	if err = l.lifecycleProof(l.ctx, tx, *step); err != nil {
+	if err = verifyLifecycleStepInTx(l.ctx, tx, *step); err != nil {
 		return err
 	}
 	current, err := machine.LoadCaptureInTx(l.ctx, tx, capture.OperationID)
@@ -119,7 +119,7 @@ func (l *Lifecycle) completePause(step LifecycleStep) error {
 	defer func() {
 		_ = tx.Rollback()
 	}()
-	if err = l.lifecycleProof(l.ctx, tx, step); err != nil {
+	if err = verifyLifecycleStepInTx(l.ctx, tx, step); err != nil {
 		return err
 	}
 	childOp, status, err := machine.LoadChildOperationInTx(l.ctx, tx, step.OperationID, "release")
@@ -180,10 +180,7 @@ func (l *Lifecycle) completePause(step LifecycleStep) error {
 	if err = l.fault("pause_completion_before_commit"); err != nil {
 		return err
 	}
-	if err = l.committer.Complete(tx, operation.Outcome{
-		ID:          step.OperationID,
-		AdoptResult: true,
-	}); err != nil {
+	if err = l.finalizer.Apply(l.ctx, tx, operation.Succeed(step.OperationID)); err != nil {
 		return err
 	}
 	if err = tx.Commit(); err != nil {

@@ -114,7 +114,7 @@ func (sb *Sandboxes) admitConfiguration(ctx context.Context, principal authoriza
 	} else if !errors.Is(fenceErr, sql.ErrNoRows) {
 		return empty, noResource, false, fenceErr
 	}
-	old, err := LoadSettingsInTx(ctx, tx, current.ID)
+	old, err := loadSettingsInTx(ctx, tx, current.ID)
 	if err != nil {
 		return empty, noResource, false, err
 	}
@@ -134,7 +134,14 @@ func (sb *Sandboxes) admitConfiguration(ctx context.Context, principal authoriza
 	}
 	prepared.Settings.Deadline = old.Deadline
 	prepared.Settings.PausedUntil = old.PausedUntil
-	source, err := machine.LoadResourceStepInTx(ctx, tx, current.SourceOperation)
+	var source machine.ResourceStep
+	if current.State == "paused" {
+		source, err = machine.LoadResourceStepInTx(ctx, tx, current.SourceOperation)
+	} else {
+		// A capture can own a running VM across daemon restart. Rebinding must
+		// wait for that original owner before installing a configuration fence.
+		source, err = machine.LoadReadyInstance(ctx, tx, current.SourceOperation, current.Instance)
+	}
 	if err != nil {
 		return empty, noResource, false, err
 	}
@@ -143,7 +150,7 @@ func (sb *Sandboxes) admitConfiguration(ctx context.Context, principal authoriza
 		if sb.guest == nil {
 			return empty, noResource, false, fmt.Errorf("%w: guest activation effects unavailable", errs.ErrIncompatible)
 		}
-		if source.Input.TenantID != current.TenantID || source.Input.SandboxID != current.ID || source.Status != "succeeded" || source.State.Witness != current.Instance || source.Candidate != current.VMID {
+		if source.Input.TenantID != current.TenantID || source.Input.SandboxID != current.ID || source.Candidate != current.VMID {
 			return empty, noResource, false, fmt.Errorf("%w: configuration lacks original resource delivery witness", errs.ErrConflict)
 		}
 	}
@@ -189,7 +196,6 @@ func (sb *Sandboxes) admitConfiguration(ctx context.Context, principal authoriza
 		Key:        key,
 		CallerRole: request.CallerRole,
 		Request:    frozen,
-		Status:     "pending",
 		Result:     accepted.Result,
 	}); err != nil {
 		return empty, noResource, false, err
@@ -198,7 +204,6 @@ func (sb *Sandboxes) admitConfiguration(ctx context.Context, principal authoriza
 		return empty, noResource, false, err
 	}
 	paused := current.State == "paused"
-	var outcomes []operation.Outcome
 	if paused {
 		if err = replaceSettings(ctx, tx, current.ID, old, prepared.Settings); err != nil {
 			return empty, noResource, false, err
@@ -220,10 +225,6 @@ func (sb *Sandboxes) admitConfiguration(ctx context.Context, principal authoriza
 			return empty, noResource, false, err
 		}
 		accepted.Status = "succeeded"
-		outcomes = append(outcomes, operation.Outcome{
-			ID:          accepted.ID,
-			AdoptResult: true,
-		})
 	} else {
 		if err = insertActivationStep(ctx, tx, accepted.ID, current.VMID, input); err != nil {
 			return empty, noResource, false, err
@@ -232,8 +233,10 @@ func (sb *Sandboxes) admitConfiguration(ctx context.Context, principal authoriza
 	if err = sb.fault("configure_admission_before_commit"); err != nil {
 		return empty, noResource, false, err
 	}
-	if err = sb.committer.Complete(tx, outcomes...); err != nil {
-		return empty, noResource, false, err
+	if paused {
+		if err = sb.finalizer.Apply(ctx, tx, operation.Succeed(accepted.ID)); err != nil {
+			return empty, noResource, false, err
+		}
 	}
 	if err = tx.Commit(); err != nil {
 		return empty, noResource, false, err
@@ -262,7 +265,7 @@ func (a *Activations) saveConfigurationIntent(step *ActivationStep) error {
 	if !reflect.DeepEqual(current, *step) || step.Phase != "admitted" || step.Input.PreviousSettings == nil {
 		return fmt.Errorf("configuration accepted revocation intent changed")
 	}
-	if _, _, err = VerifyActivation(a.proofs, a.ctx, tx, *step); err != nil {
+	if _, _, err = verifyActivation(a.proofs, a.ctx, tx, *step); err != nil {
 		return err
 	}
 	if err = replaceSettings(a.ctx, tx, step.Input.SandboxID, *step.Input.PreviousSettings, step.Input.Settings); err != nil {

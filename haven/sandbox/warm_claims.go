@@ -28,7 +28,7 @@ type WarmClaimDependencies struct {
 	Workers               *execution.Workers
 	Registry              *ephemeral.Registry
 	Proofs                machine.ResourceProofs
-	Committer             *operation.Committer
+	Finalizer             *operation.Finalizer
 	Activations           *Activations
 	Provisioning          *Provisioner
 	VMReclamation         *machine.VMReclamation
@@ -56,7 +56,7 @@ type WarmClaims struct {
 	childOperations       *machine.ChildOperations
 	warmQueue             *supply.WarmQueue
 	faultPoint            func(string) error
-	committer             *operation.Committer
+	finalizer             *operation.Finalizer
 }
 
 func NewWarmClaims(state *store.State, dependencies WarmClaimDependencies, fault func(string) error) *WarmClaims {
@@ -77,7 +77,7 @@ func NewWarmClaims(state *store.State, dependencies WarmClaimDependencies, fault
 		childOperations:       dependencies.ChildOperations,
 		warmQueue:             dependencies.WarmQueue,
 		faultPoint:            fault,
-		committer:             dependencies.Committer,
+		finalizer:             dependencies.Finalizer,
 	}
 }
 
@@ -275,7 +275,7 @@ func LoadWarmClaimInTx(ctx context.Context, query *sql.Tx, id string) (WarmClaim
 			SandboxID:  refill.Input.SandboxID,
 			VMID:       source.Candidate,
 			Instance:   source.State.Witness,
-			Source: ownership.GenerationRef{
+			Source: ownership.StepInputRef{
 				OperationID: source.OperationID,
 				InputHash:   source.Hash,
 			},
@@ -300,7 +300,7 @@ func LoadWarmClaimInTx(ctx context.Context, query *sql.Tx, id string) (WarmClaim
 	return step, nil
 }
 
-func CurrentSlotBudget(ctx context.Context, query *sql.Tx, record ownership.Sandbox, source machine.ResourceStep) (quota.SlotBudget, error) {
+func currentSlotBudget(ctx context.Context, query *sql.Tx, record ownership.SandboxRecord, source machine.ResourceStep) (quota.SlotBudget, error) {
 	if record.SlotAssignment == nil {
 		if source.Input.SlotAssignment != nil {
 			return quota.SlotBudget{}, fmt.Errorf("%w: current slot assignment proof missing", errs.ErrManualRecovery)
@@ -371,12 +371,12 @@ func validateWarmSlotDestination(ctx context.Context, tx *sql.Tx, resource machi
 	return nil
 }
 
-func RetireSelectedPool(ctx context.Context, tx *sql.Tx, resource machine.ResourceStep) error {
+func retireSelectedPool(ctx context.Context, tx *sql.Tx, resource machine.ResourceStep) error {
 	parent, err := LoadWarmClaimInTx(ctx, tx, resource.Input.SlotDestination.OperationID)
 	if err != nil {
 		return err
 	}
-	reservation, status, err := supply.LoadPoolReservation(ctx, tx, parent.Input.PoolID)
+	reservation, status, err := supply.LoadPoolReservationInTx(ctx, tx, parent.Input.PoolID)
 	if err != nil {
 		return err
 	}

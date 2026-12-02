@@ -155,7 +155,9 @@ func TestHavenReleaseRequiresOriginalGenerationRecords(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			service.Reconcile.Dispatch(release.ID)
+			if err := service.Reconcile.Dispatch(release.ID); err != nil {
+				t.Fatal(err)
+			}
 			step := testutil.AwaitColdWorker(t, service, release.ID)
 			if step.Status == "succeeded" || service.Workers.State(release.ID).Err == nil || backend.Count("stop") != 0 || backend.Count("remove") != 0 {
 				t.Fatal("current ownership replaced the original generation proof", step.State)

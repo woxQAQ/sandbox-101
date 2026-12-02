@@ -2,12 +2,19 @@ package gc_test
 
 import (
 	"context"
+	"database/sql"
+	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/woxQAQ/haven/authorization"
+	"github.com/woxQAQ/haven/internal/application"
+	"github.com/woxQAQ/haven/internal/errs"
 	"github.com/woxQAQ/haven/internal/testapp"
+	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
+	"github.com/woxQAQ/haven/loom"
 	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/types"
 )
@@ -53,4 +60,48 @@ func TestHavenGCUnknownNormalizedRootBlocksCollection(t *testing.T) {
 	if err = service.State.Database().QueryRow("SELECT COUNT(*) FROM operation_steps WHERE cleanup_resource_kind='supply'").Scan(&pending); err != nil || pending != 1 {
 		t.Fatal("blocked graph lost supply responsibility", pending, err)
 	}
+}
+
+func TestHavenGCChecksRestoreHostAfterReadingLease(t *testing.T) {
+	testutil.ParallelLifecycle(t)
+	faults := &testfixture.SnapshotFaults{}
+	var backend gcCompatibilityBackend
+	service, _ := testapp.ColdServiceWithOptions(t, application.Options{Fault: faults.Check}, func(runtime *testfixture.ColdRuntime) loom.Backend {
+		backend.Backend = testfixture.RestorableBackend(runtime)
+		return &backend
+	})
+	accepted, _ := testfixture.CaptureReady(t, service, "capture")
+	capture := testutil.AwaitCapture(t, service, accepted.ID)
+	faults.Set(func(point string) error {
+		if point == "admission_committed" {
+			return errs.ErrInterrupted
+		}
+		return nil
+	})
+	clone := testfixture.AdmitCloneFixture(t, service, capture.Input.Snapshot.ID, "leased-clone")
+	faults.Set(nil)
+	// The store has one connection. A host check while GC owns it would observe
+	// InUse > 0. The changed host must still fence collection after that read.
+	backend.connectionsInUse.Store(-1)
+	backend.observe.Store(service.State.Database().DB)
+	report, err := service.GC.Collect(t.Context(), authorization.Principal{Root: true, TenantID: "root"}, "", types.GCOptions{DryRun: true, Budget: 15 * time.Second})
+	if err != nil || !report.Blocked || backend.connectionsInUse.Load() != 0 || !slices.ContainsFunc(report.Deferred, func(item types.GCItem) bool {
+		return item.Kind == "source_lease" && item.ID == clone.ID
+	}) {
+		t.Fatalf("host compatibility for leased clone %s: connections in use=%d report=%+v err=%v", clone.ID, backend.connectionsInUse.Load(), report, err)
+	}
+}
+
+type gcCompatibilityBackend struct {
+	loom.Backend
+	observe          atomic.Pointer[sql.DB]
+	connectionsInUse atomic.Int64
+}
+
+func (b *gcCompatibilityBackend) Compatibility() string {
+	if db := b.observe.Load(); db != nil {
+		b.connectionsInUse.CompareAndSwap(-1, int64(db.Stats().InUse))
+		return "changed-gc-host"
+	}
+	return b.Backend.Compatibility()
 }

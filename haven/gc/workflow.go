@@ -41,24 +41,22 @@ func (c *Collector) admitChild(ctx context.Context, parent Step, item types.GCIt
 		})
 		return result, "", err
 	case "snapshot":
-		source, err := c.proofs.LoadCapturePublication(ctx, c.store.Database, item.TenantID, item.ID)
-		if err != nil {
-			return operation.State{}, "", err
-		}
-		if operation.Digest(operation.Encode(source.Snapshot)) != item.Proof {
-			return operation.State{}, "", fmt.Errorf("%w: GC frozen snapshot input changed", errs.ErrManualRecovery)
-		}
-		eligible, _, err := c.snapshotCandidate(ctx, source.Snapshot)
-		if err != nil {
-			return operation.State{}, "", err
-		}
-		if !eligible {
-			return operation.State{}, "", fmt.Errorf("%w: snapshot gained an active consumer", errs.ErrConflict)
-		}
-		result, err := c.snapshots.AdmitSnapshotDelete(ctx, machine.SnapshotDeleteRequest{
+		result, err := c.snapshots.AdmitSnapshotDeleteIf(ctx, machine.SnapshotDeleteRequest{
 			TenantID:   item.TenantID,
 			Key:        key,
 			SnapshotID: item.ID,
+		}, func(tx *sql.Tx, source machine.SnapshotSource) error {
+			if operation.Digest(operation.Encode(source.Snapshot)) != item.Proof {
+				return fmt.Errorf("%w: GC frozen snapshot input changed", errs.ErrManualRecovery)
+			}
+			eligible, reason, err := snapshotCandidate(ctx, tx, source)
+			if err != nil {
+				return err
+			}
+			if !eligible {
+				return fmt.Errorf("%w: snapshot no longer collectible: %s", errs.ErrConflict, reason)
+			}
+			return nil
 		})
 		return result, item.TenantID, err
 	case "raw_capture":

@@ -25,8 +25,8 @@ type DeletionIntent struct {
 	Nodes  map[string]FileIdentity `json:"nodes"`
 }
 
-// ValidatePath rejects symlinks at every component, including the private root.
-func ValidatePath(ctx context.Context, stateRoot, path string, directory bool) error {
+// validatePath rejects symlinks at every component, including the private root.
+func validatePath(ctx context.Context, stateRoot, path string, directory bool) error {
 	relative, err := filepath.Rel(stateRoot, path)
 	if err != nil || filepath.Clean(path) != path || relative == ".." || strings.HasPrefix(relative, "../") {
 		return fmt.Errorf("GC path outside state: %s", path)
@@ -89,13 +89,13 @@ func DigestFileContext(ctx context.Context, path string) (string, error) {
 	return "sha256:" + hex.EncodeToString(hash.Sum(nil)), nil
 }
 
-// OwnedDirectoryFiles checks only the supplied directory and exact allowlist.
+// ownedDirectoryFiles checks only the supplied directory and exact allowlist.
 // Unknown names, special files or mounts retain the entire object.
-func OwnedDirectoryFiles(ctx context.Context, stateRoot, path string, allowed map[string]string) ([]string, error) {
+func ownedDirectoryFiles(ctx context.Context, stateRoot, path string, allowed map[string]string) ([]string, error) {
 	if _, err := os.Lstat(path); os.IsNotExist(err) {
 		return nil, nil
 	}
-	if err := ValidatePath(ctx, stateRoot, path, true); err != nil {
+	if err := validatePath(ctx, stateRoot, path, true); err != nil {
 		return nil, err
 	}
 	directories := map[string]bool{
@@ -275,7 +275,7 @@ func CheckLocalReaderIdentities(intent DeletionIntent) error {
 	return scanLocalReaders(readers, paths)
 }
 
-func InspectDeletion(ctx context.Context, path string, files []string, directory bool) (DeletionIntent, error) {
+func inspectDeletion(ctx context.Context, path string, files []string, directory bool) (DeletionIntent, error) {
 	intent := DeletionIntent{
 		Format: 1,
 		Path:   path,
@@ -314,7 +314,7 @@ func ResumeDeletion(ctx context.Context, stateRoot string, intent DeletionIntent
 	if _, err := os.Lstat(intent.Path); os.IsNotExist(err) {
 		return nil, nil
 	}
-	if err := ValidatePath(ctx, stateRoot, intent.Path, intent.Dir); err != nil {
+	if err := validatePath(ctx, stateRoot, intent.Path, intent.Dir); err != nil {
 		return nil, err
 	}
 	if intent.Dir {
@@ -369,7 +369,7 @@ func RemoveDeletionFile(ctx context.Context, stateRoot string, intent DeletionIn
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := ValidatePath(ctx, stateRoot, filepath.Dir(path), true); err != nil {
+	if err := validatePath(ctx, stateRoot, filepath.Dir(path), true); err != nil {
 		return err
 	}
 	if err := verifyDeletionNode(intent, path); err != nil {
@@ -423,7 +423,7 @@ func RemoveDeletionDirectories(ctx context.Context, stateRoot string, intent Del
 			_ = root.Close()
 		}()
 		for _, directory := range slices.Backward(directories) {
-			if err = ValidatePath(ctx, stateRoot, directory, true); err != nil {
+			if err = validatePath(ctx, stateRoot, directory, true); err != nil {
 				return err
 			}
 			if err = verifyDeletionNode(intent, directory); err != nil {
@@ -440,7 +440,7 @@ func RemoveDeletionDirectories(ctx context.Context, stateRoot string, intent Del
 	}
 	parent := filepath.Dir(intent.Path)
 	for {
-		if err := ValidatePath(ctx, stateRoot, parent, true); err != nil {
+		if err := validatePath(ctx, stateRoot, parent, true); err != nil {
 			if os.IsNotExist(err) && parent != stateRoot {
 				parent = filepath.Dir(parent)
 				continue

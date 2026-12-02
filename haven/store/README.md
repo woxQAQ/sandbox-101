@@ -6,11 +6,11 @@
 
 `State.Handle()` 向业务服务借出 `TransactionalDB`（查询与 `BeginTx`）、目录、恢复模式和凭据存储。业务写入在 SQLite 事务提交时完成。`State` 负责关闭数据库和释放 writer lock。
 
-发布前 schema 版本随阶段推进：030 阶段 5 起 user_version 为 **9**。表、约束和索引直接维护在 `migrations/000000_baseline.up.sql`，运行时通过 embed 读取，sqlc 读取同一份 SQL。`operations` 每行保存创建时间，提交终态时在同一条更新中写入完成时间。
+发布前 `user_version` 固定为 **0**。预热成员共享查询视图 `unclaimed_warm_members`。表、视图、约束和索引直接维护在 `migrations/000000_baseline.up.sql`，运行时通过 embed 读取，sqlc 读取同一份 SQL。`operations` 每行保存创建时间，提交终态时在同一条更新中写入完成时间。
 
-`Migrate` 在 writer lock 下检查 SQLite `application_id`、`user_version` 和库内对象。新 SQLite 文件（application ID 为 0 且没有用户对象）进入初始化；阶段 030 将开发 baseline 从 user_version 0 依次切换到 1、2、3、4、5、6、7、8、9；版本不符的库直接拒绝并保留现场供人工恢复。schema、Haven application ID、user_version 和 Goose 的零号记录在同一事务提交；初始化失败时一起回滚。成功后 State 执行 SQLite WAL checkpoint。
+`Migrate` 在 writer lock 下检查 SQLite `application_id`、`user_version` 和库内对象。只有 `application_id` 和 `user_version` 都为零且没有用户对象的数据库可以初始化。schema、Haven application ID、user_version 和 Goose 的零号记录在同一事务提交；初始化失败时一起回滚。成功后 State 执行 SQLite WAL checkpoint。
 
-已有 state 在只读 probe 中核对 Goose 版本记录、DB application ID 和 schema 版本、publication 和 workflow proof。普通启动拒绝旧原型、v0 布局及不完整格式，保留现场供人工恢复。
+已有 state 在只读 probe 中核对 Goose 版本记录、DB application ID 和 schema 版本、publication 和 workflow proof。只读 probe 将业务表、Goose 表、视图、索引及其他用户对象的 SQLite DDL 与新库逐项比对，并要求迁移历史恰好包含一条已应用的零号记录。同为 v0 的开发库也必须匹配当前布局，否则保留现场供人工恢复。
 
 `HasForeignKeyViolations` 为启动结构验证和 GC 的只读事务提供 normalized reference 检查；PRAGMA 由 store 持有，query/row/close 失败保留未知，不解释为不存在引用。
 
@@ -21,8 +21,8 @@
 | 位置 | 允许的维护操作 |
 |---|---|
 | `state_linux.go:initialize` | `wal_checkpoint(FULL)` |
-| `state_linux.go:validate` | quick_check、application_id/user_version、`sqlite_master` 的 trigger 检查 |
-| `migrations.go:Migrate` | SQLite header、空库检查、嵌入的 v0 baseline 和 Goose 零号记录 |
+| `state_linux.go:validate` | quick_check、application_id/user_version |
+| `migrations.go` | SQLite header、空库检查、嵌入的 v0 baseline、`sqlite_schema` 布局核验和 Goose 零号记录 |
 | `validation.go:HasForeignKeyViolations` | foreign_key_check |
 | `backup_linux.go:backup` | VACUUM INTO |
 | `statements.go` | 原 bounded statement cache 的 PrepareContext/QueryContext/QueryRowContext 委托 |

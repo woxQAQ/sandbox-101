@@ -156,7 +156,7 @@ func (i *Images) saveImageImport(step *imageImportStep, phase string) error {
 			if !reflect.DeepEqual(record.Witness, *cache) {
 				return fmt.Errorf("%w: image cache immutable ownership changed", errs.ErrManualRecovery)
 			}
-			owned, err := CountCacheHostCharge(i.ctx, tx, key, cache.PhysicalBytes)
+			owned, err := countCacheHostCharge(i.ctx, tx, key, cache.PhysicalBytes)
 			if err != nil {
 				return err
 			}
@@ -244,7 +244,7 @@ func verifyImportCharges(ctx context.Context, q *sql.Tx, source imageImportStep)
 		if !reflect.DeepEqual(record.Witness, *layer.Cache) {
 			return fmt.Errorf("import cache historical ownership changed")
 		}
-		count, err := CountCacheHostCharge(ctx, q, CacheKey{
+		count, err := countCacheHostCharge(ctx, q, CacheKey{
 			Builder: record.Witness.Cache.Builder,
 			DiffID:  record.Witness.Cache.DiffID,
 		}, record.Witness.PhysicalBytes)

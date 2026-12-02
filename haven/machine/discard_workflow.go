@@ -235,7 +235,7 @@ func (vr *VMReclamation) discardDeletion(step DiscardStep) (loom.DeletionIntent,
 		if intent.Format != 1 || intent.Path != r.Dir || !intent.Dir {
 			return intent, fmt.Errorf("discard deletion receipt changed")
 		}
-		for relative, expected := range GenerationFixedNodes(source) {
+		for relative, expected := range generationFixedNodes(source) {
 			if actual, known := intent.Nodes[relative]; known && actual != expected {
 				return intent, fmt.Errorf("discard receipt differs from original identity")
 			}
@@ -244,7 +244,7 @@ func (vr *VMReclamation) discardDeletion(step DiscardStep) (loom.DeletionIntent,
 		if err != nil {
 			return intent, err
 		}
-		if err = VerifyGenerationDeletion(intent, generations); err != nil {
+		if err = verifyGenerationDeletion(intent, generations); err != nil {
 			return intent, err
 		}
 		return intent, nil
@@ -256,7 +256,7 @@ func (vr *VMReclamation) discardDeletion(step DiscardStep) (loom.DeletionIntent,
 	if err != nil {
 		return intent, err
 	}
-	intent, _, err = loom.InspectVMSetDeletion(vr.ctx, vr.store.Directory, GenerationDeletionMembers(generations), nil)
+	intent, _, err = loom.InspectVMSetDeletion(vr.ctx, vr.store.Directory, generationDeletionMembers(generations), nil)
 	if err != nil {
 		return intent, err
 	}
@@ -344,7 +344,7 @@ func (vr *VMReclamation) completeDiscard(step DiscardStep) error {
 		return err
 	}
 	for _, generation := range generations {
-		if err = RetireGeneration(vr.ctx, tx, generation, vr.proofs.Snapshots()); err != nil {
+		if err = retireGeneration(vr.ctx, tx, generation, vr.proofs.Snapshots()); err != nil {
 			return err
 		}
 	}

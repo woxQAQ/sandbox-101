@@ -31,7 +31,9 @@ func TestHavenImageCleanupRetainsResponsibilityUntilAtomicCompletion(t *testing.
 				Root:     true,
 				TenantID: "root",
 			}
-			service.Reconcile.Dispatch(id)
+			if err := service.Reconcile.Dispatch(id); err != nil {
+				t.Fatal(err)
+			}
 			original, err := service.OperationMonitor.WaitManagement(ctx, root, id)
 			if err == nil || original.Status != "failed" {
 				t.Fatal(original, err)

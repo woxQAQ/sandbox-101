@@ -77,7 +77,7 @@ func (l *Lifecycle) AdmitResume(ctx context.Context, principal authorization.Pri
 		Command:         operation.SanitizedCommand(command),
 		Sandbox:         sandboxRecord,
 		Settings:        settings,
-		Source: ownership.GenerationRef{
+		Source: ownership.StepInputRef{
 			OperationID: prior.OperationID,
 			InputHash:   prior.Hash,
 		},
@@ -116,9 +116,9 @@ func (l *Lifecycle) AdmitResume(ctx context.Context, principal authorization.Pri
 				Shape:      source.Snapshot.Manifest.Config.Shape,
 				SnapshotID: source.Snapshot.ID,
 			},
-			Image:   manifest,
-			Restore: &source,
+			Image: manifest,
 		},
+		Restore: sleepSnapshot(source, sandboxRecord.ID),
 		Target: &ProvisionTarget{
 			SlotHolder:    "sleep:" + sandboxRecord.ID,
 			Sandbox:       sandboxRecord,
@@ -152,7 +152,7 @@ func (l *Lifecycle) restoreActivation(step LifecycleStep, child machine.Resource
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	if err = l.lifecycleProof(l.ctx, tx, step); err != nil {
+	if err = verifyLifecycleStepInTx(l.ctx, tx, step); err != nil {
 		return err
 	}
 	expectedSnapshot := step.Input.Sandbox.SnapshotID
@@ -260,17 +260,11 @@ func (l *Lifecycle) finishResumeFailure(step LifecycleStep) error {
 	if err != nil {
 		return err
 	}
-	var outcomes []operation.Outcome
 	if !operation.IsTerminal(status) {
 		result.Error = "resume failed; sleep snapshot retained"
-		outcomes = append(outcomes, operation.Outcome{
-			ID:     step.OperationID,
-			Result: result,
-			Failed: true,
-		})
-	}
-	if err = l.committer.Complete(tx, outcomes...); err != nil {
-		return err
+		if err = l.finalizer.Apply(l.ctx, tx, operation.Fail(step.OperationID, result)); err != nil {
+			return err
+		}
 	}
 	if err = tx.Commit(); err != nil {
 		return err
@@ -319,7 +313,7 @@ func (l *Lifecycle) compensateResumeCandidate(step LifecycleStep, candidate mach
 	return l.finishResumeFailure(step)
 }
 
-func VerifyResumeDestination(ctx context.Context, tx *sql.Tx, destination *machine.QuotaDestination) (LifecycleStep, error) {
+func verifyResumeDestination(ctx context.Context, tx *sql.Tx, destination *machine.QuotaDestination) (LifecycleStep, error) {
 	var empty LifecycleStep
 	if destination == nil || destination.Kind != "sleep" {
 		return empty, fmt.Errorf("%w: resume slot destination missing", errs.ErrManualRecovery)
@@ -357,16 +351,16 @@ func VerifyResumeDestination(ctx context.Context, tx *sql.Tx, destination *machi
 	return parent, nil
 }
 
-// ReturnSleepSlot verifies that a failed resume still points at its original
+// returnSleepSlot verifies that a failed resume still points at its original
 // paused sandbox. The slot charge is never moved: the resumed sandbox row and
 // the reinstate step below are the only holders, and the row keeps keying it.
-func ReturnSleepSlot(ctx context.Context, tx *sql.Tx, destination *machine.QuotaDestination) error {
-	_, err := VerifyResumeDestination(ctx, tx, destination)
+func returnSleepSlot(ctx context.Context, tx *sql.Tx, destination *machine.QuotaDestination) error {
+	_, err := verifyResumeDestination(ctx, tx, destination)
 	return err
 }
 
-func ReinstatePausedSandbox(ctx context.Context, tx *sql.Tx, destination *machine.QuotaDestination) error {
-	parent, err := VerifyResumeDestination(ctx, tx, destination)
+func reinstatePausedSandbox(ctx context.Context, tx *sql.Tx, destination *machine.QuotaDestination) error {
+	parent, err := verifyResumeDestination(ctx, tx, destination)
 	if err != nil {
 		return err
 	}
@@ -390,7 +384,7 @@ func ReinstatePausedSandbox(ctx context.Context, tx *sql.Tx, destination *machin
 	if err != nil || count != 0 {
 		return fmt.Errorf("resume candidate physical responsibility still present: %v", err)
 	}
-	settings, err := LoadSettingsInTx(ctx, tx, destination.ID)
+	settings, err := loadSettingsInTx(ctx, tx, destination.ID)
 	if err != nil {
 		return err
 	}

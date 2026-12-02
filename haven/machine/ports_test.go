@@ -39,7 +39,6 @@ func TestMissingCapabilityPortsRetainIntentAndResponsibility(t *testing.T) {
 			Action:   "snapshot",
 			Resource: &operation.ResourceRequest{},
 		},
-		Status: "pending",
 	}); err != nil {
 		t.Fatal(err)
 	}

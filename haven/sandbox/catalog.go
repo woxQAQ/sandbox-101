@@ -30,22 +30,22 @@ func NewCatalog(database store.TransactionalDB) *Catalog {
 
 // OwnedRecord checks the persisted owner and authenticated visibility before
 // returning the domain record used by admission and transaction proofs.
-func (c *Catalog) OwnedRecord(ctx context.Context, principal authorization.Principal, id string) (ownership.Sandbox, error) {
+func (c *Catalog) OwnedRecord(ctx context.Context, principal authorization.Principal, id string) (ownership.SandboxRecord, error) {
 	return ownedRecord(ctx, c.database, principal, id)
 }
 
-func ownedRecord(ctx context.Context, query store.DBTX, principal authorization.Principal, id string) (ownership.Sandbox, error) {
+func ownedRecord(ctx context.Context, query store.DBTX, principal authorization.Principal, id string) (ownership.SandboxRecord, error) {
 	tenant, err := sandboxOwner(ctx, query, id)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return ownership.Sandbox{}, errs.ErrNotFound
+			return ownership.SandboxRecord{}, errs.ErrNotFound
 		}
-		return ownership.Sandbox{}, err
+		return ownership.SandboxRecord{}, err
 	}
 	// Foreign and absent objects have the same public response. Check visibility
 	// before decoding any private state belonging to the owner.
 	if !principal.Visible(tenant, id) {
-		return ownership.Sandbox{}, errs.ErrNotVisible
+		return ownership.SandboxRecord{}, errs.ErrNotVisible
 	}
 	return LoadSandbox(ctx, query, id, tenant)
 }
@@ -61,11 +61,11 @@ func LoadSandboxViewInTx(ctx context.Context, tx *sql.Tx, principal authorizatio
 	if err != nil {
 		return types.Sandbox{}, err
 	}
-	if record.Identity.Image == "" || record.Identity.Epoch == "" || record.Identity.CreatedAt.IsZero() {
+	if record.Birth.Image == "" || record.Birth.Epoch == "" || record.Birth.CreatedAt.IsZero() {
 		return types.Sandbox{}, fmt.Errorf("%w: sandbox birth identity is incomplete", errs.ErrManualRecovery)
 	}
 
-	settings, err := LoadSettingsInTx(ctx, tx, id)
+	settings, err := loadSettingsInTx(ctx, tx, id)
 	if err != nil {
 		return types.Sandbox{}, err
 	}
@@ -95,9 +95,9 @@ func LoadSandboxViewInTx(ctx context.Context, tx *sql.Tx, principal authorizatio
 		}
 	}
 	return types.Sandbox{
-		Epoch:           record.Identity.Epoch,
-		CreatedAt:       record.Identity.CreatedAt,
-		ProvisionSource: record.Identity.ProvisionSource,
+		Epoch:           record.Birth.Epoch,
+		CreatedAt:       record.Birth.CreatedAt,
+		ProvisionSource: record.Birth.ProvisionSource,
 		LastError:       record.LastError,
 		ID:              record.ID,
 		TenantID:        record.TenantID,
@@ -105,8 +105,8 @@ func LoadSandboxViewInTx(ctx context.Context, tx *sql.Tx, principal authorizatio
 		VMID:            record.VMID,
 		Instance:        record.Instance,
 		SnapshotID:      record.SnapshotID,
-		Image:           record.Identity.Image,
-		Shape:           types.Shape(record.Identity.Shape),
+		Image:           record.Birth.Image,
+		Shape:           types.Shape(record.Birth.Shape),
 		Deadline:        settings.Deadline,
 		PausedUntil:     settings.PausedUntil,
 		TTLSeconds:      settings.TTLSeconds,
@@ -148,7 +148,7 @@ func (c *Catalog) GetCheckpoint(ctx context.Context, principal authorization.Pri
 	if principal.Root && principal.SandboxID != "" {
 		return Checkpoint{}, errs.ErrNotVisible
 	}
-	checkpoint, err := LoadPublicSnapshot(ctx, c.database, tenant, id)
+	checkpoint, err := loadPublicSnapshot(ctx, c.database, tenant, id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Checkpoint{}, errs.ErrNotFound
 	}
@@ -165,7 +165,7 @@ func (c *Catalog) Checkpoints(ctx context.Context, principal authorization.Princ
 	if principal.SandboxID != "" {
 		return nil, fmt.Errorf("%w: tenant access required", errs.ErrConflict)
 	}
-	checkpoints, err := ListPublicSnapshots(ctx, c.database, principal.TenantID)
+	checkpoints, err := listPublicSnapshots(ctx, c.database, principal.TenantID)
 	if err != nil {
 		return nil, err
 	}

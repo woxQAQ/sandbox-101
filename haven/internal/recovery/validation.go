@@ -9,28 +9,22 @@ import (
 	"fmt"
 
 	"github.com/woxQAQ/haven/operation"
+	"github.com/woxQAQ/haven/sandbox"
 	"github.com/woxQAQ/haven/store"
 )
 
-// Recovery validates frozen workflows and publications for all store entrypoints.
-// It owns no running service, backend, worker, or mutable store connection.
-type Recovery struct{}
-
-func NewRecovery() *Recovery {
-	return &Recovery{}
-}
-
-func (r *Recovery) Validation() store.Validation {
-	if r == nil {
-		return store.Validation{}
-	}
+// Validation supplies the read-only proof checks for store entrypoints.
+func Validation() store.Validation {
 	return store.Validation{
-		Publications: r.publications,
-		Workflows:    r.workflows,
+		Publications: validatePublications,
+		Workflows:    validateWorkflows,
 	}
 }
 
-func (r *Recovery) workflows(ctx context.Context, database *sql.DB, origin store.Origin) error {
+func validateWorkflows(ctx context.Context, database *sql.DB, origin store.Origin) error {
+	if err := sandbox.ValidatePendingForkLinks(ctx, database); err != nil {
+		return err
+	}
 	entries, err := operation.New(database).RecoverySteps(ctx)
 	if err != nil {
 		return err
@@ -47,6 +41,6 @@ func (r *Recovery) workflows(ctx context.Context, database *sql.DB, origin store
 	return nil
 }
 
-func (r *Recovery) publications(ctx context.Context, database *sql.DB) error {
+func validatePublications(ctx context.Context, database *sql.DB) error {
 	return operation.ValidateHistory(ctx, database)
 }

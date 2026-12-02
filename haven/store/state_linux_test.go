@@ -128,8 +128,12 @@ func TestStoreProofRejectionPrecedesWritableConnection(t *testing.T) {
 
 func TestStoreMigrationHistoryRejectionIsReadOnly(t *testing.T) {
 	for name, damage := range map[string]string{
-		"missing":       "DROP TABLE goose_db_version",
-		"wrong version": "UPDATE goose_db_version SET version_id=99 WHERE version_id=(SELECT MAX(version_id) FROM goose_db_version)",
+		"missing":            "DROP TABLE goose_db_version",
+		"wrong layout":       "ALTER TABLE goose_db_version DROP COLUMN tstamp",
+		"unapplied":          "UPDATE goose_db_version SET is_applied=0",
+		"empty":              "DELETE FROM goose_db_version",
+		"duplicate baseline": "INSERT INTO goose_db_version(version_id,is_applied) VALUES(0,1)",
+		"wrong version":      "UPDATE goose_db_version SET version_id=99 WHERE version_id=(SELECT MAX(version_id) FROM goose_db_version)",
 	} {
 		t.Run(name, func(t *testing.T) {
 			directory := filepath.Join(t.TempDir(), "state")

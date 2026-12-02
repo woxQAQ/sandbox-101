@@ -15,10 +15,10 @@ import (
 	"github.com/woxQAQ/haven/store"
 )
 
-// RetireDeletedSnapshot runs only after a durable catalog deletion or a backing
+// retireDeletedSnapshot runs only after a durable catalog deletion or a backing
 // retirement. Retained fees need an independent physical receipt, never an absent
 // catalog alone. Legacy private fixtures without that receipt remain charged.
-func RetireDeletedSnapshot(ctx context.Context, tx *sql.Tx, source SnapshotSource, history SnapshotProofs) error {
+func retireDeletedSnapshot(ctx context.Context, tx *sql.Tx, source SnapshotSource, history SnapshotProofs) error {
 	operations := operation.NewInTx(tx)
 	cleanup, err := dbgen.New(tx).GetRetainedCleanup(ctx, dbgen.GetRetainedCleanupParams{
 		ResourceKind: "snapshot",
@@ -46,7 +46,7 @@ func RetireDeletedSnapshot(ctx context.Context, tx *sql.Tx, source SnapshotSourc
 	if !parent.Request.Equal(step.Input.Request.operationRequest()) || parent.Status != "succeeded" || parent.ScopeKind != "tenant" || parent.ScopeID != publication.TenantID || result.SnapshotID != publication.ID {
 		return fmt.Errorf("snapshot retained deletion parent changed")
 	}
-	refs, err := CountSnapshotHolders(ctx, tx, publication.ID)
+	refs, err := countSnapshotHolders(ctx, tx, publication.ID)
 	if err != nil {
 		return err
 	}

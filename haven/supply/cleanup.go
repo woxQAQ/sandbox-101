@@ -136,6 +136,35 @@ func (admission *SupplyCleanupAdmission) AdmitResource(ctx context.Context, tx *
 	}, request)
 }
 
+func failedSupplyCleanupStatus(ctx context.Context, db store.DBTX, step SupplyStep) (string, error) {
+	status, err := dbgen.New(db).GetFailedSupplyCleanupStatus(ctx, dbgen.GetFailedSupplyCleanupStatusParams{
+		OperationID: step.OperationID,
+		SandboxID:   step.Input.SandboxID,
+		InputHash:   step.Hash,
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", fmt.Errorf("%w: failed supply %s lacks its cleanup proof", errs.ErrManualRecovery, step.OperationID)
+	}
+	return status, err
+}
+
+// RetireWarmRefill admits cleanup under a stable key for a completed refill
+// which maintenance found outside the published pool.
+func (sc *SupplyCleanup) RetireWarmRefill(ctx context.Context, id string) error {
+	step, err := LoadSupply(ctx, sc.store.Database, id)
+	if err != nil {
+		return err
+	}
+	if step.Input.Command.Action != "refill" || !operation.IsTerminal(step.Status) {
+		return fmt.Errorf("%w: warm retirement requires a terminal refill", errs.ErrConflict)
+	}
+	_, err = sc.AdmitSupplyCleanup(ctx, authorization.Principal{
+		Root:     true,
+		TenantID: step.Input.Spec.TenantID,
+	}, "warm-restart:"+id, SupplyCleanupRequest{OperationID: id})
+	return err
+}
+
 func (sc *SupplyCleanup) AdmitSupplyCleanup(ctx context.Context, principal authorization.Principal, key string, request SupplyCleanupRequest) (operation.State, error) {
 	var empty operation.State
 	if !principal.Root || principal.TenantID == "" || principal.SandboxID != "" || key == "" || len(key) > 256 || !loom.ValidResourceID(request.OperationID, "op-") {
@@ -231,7 +260,7 @@ func (sc *SupplyCleanup) AdmitSupplyCleanup(ctx context.Context, principal autho
 		if receipt.Status != "succeeded" || receipt.State.Phase != "complete" || receipt.Input.SourceOperation != source.OperationID || receipt.Candidate != source.Candidate || record.State != "terminated" {
 			return empty, fmt.Errorf("%w: supply original retirement receipt changed", errs.ErrManualRecovery)
 		}
-		input.Retired = &ownership.GenerationRef{
+		input.Retired = &ownership.StepInputRef{
 			OperationID: receipt.OperationID,
 			InputHash:   receipt.Hash,
 		}
@@ -258,7 +287,7 @@ func (sc *SupplyCleanup) AdmitSupplyCleanup(ctx context.Context, principal autho
 		}
 	}
 	if original.Input.Command.Action == "refill" {
-		reservation, status, err := LoadPoolReservation(ctx, tx, original.OperationID)
+		reservation, status, err := LoadPoolReservationInTx(ctx, tx, original.OperationID)
 		if err != nil {
 			return empty, err
 		}
@@ -288,7 +317,6 @@ func (sc *SupplyCleanup) AdmitSupplyCleanup(ctx context.Context, principal autho
 		ScopeKind: "node",
 		Key:       key,
 		Request:   frozen,
-		Status:    "pending",
 		Result:    accepted.Result,
 	}); err != nil {
 		return empty, err
@@ -560,14 +588,14 @@ func (sc *SupplyCleanup) completeSupplyCleanup(step SupplyCleanupStep) error {
 		return fmt.Errorf("supply cleanup VM responsibility remains: %v", err)
 	}
 	if step.Input.Pool != nil {
-		reservation, _, err := LoadPoolReservation(sc.ctx, tx, original.OperationID)
+		reservation, _, err := LoadPoolReservationInTx(sc.ctx, tx, original.OperationID)
 		if err != nil {
 			return err
 		}
 		if !reflect.DeepEqual(reservation, *step.Input.Pool) {
 			return fmt.Errorf("supply cleanup pool member changed")
 		}
-		if err = RequireRetiredWarm(sc.ctx, tx, original.OperationID); err != nil {
+		if err = RequireWarmRetired(sc.ctx, tx, original.OperationID); err != nil {
 			return err
 		}
 	}
@@ -576,6 +604,8 @@ func (sc *SupplyCleanup) completeSupplyCleanup(step SupplyCleanupStep) error {
 			ID:           "supply:" + original.OperationID,
 			OperationID:  original.OperationID,
 			ResourceKind: "supply",
+			ResourceID:   original.Input.SandboxID,
+			WitnessHash:  original.Hash,
 		})); err != nil {
 			return err
 		}
@@ -585,6 +615,8 @@ func (sc *SupplyCleanup) completeSupplyCleanup(step SupplyCleanupStep) error {
 		ID:           "supply_cleanup:" + step.OperationID,
 		OperationID:  step.OperationID,
 		ResourceKind: "supply_cleanup",
+		ResourceID:   source.Candidate,
+		WitnessHash:  step.Hash,
 	})); err != nil {
 		return err
 	}

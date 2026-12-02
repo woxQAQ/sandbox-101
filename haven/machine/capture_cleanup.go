@@ -65,7 +65,7 @@ func (cc *CaptureCleanup) fault(point string) error {
 }
 
 func (cc *CaptureCleanup) inspectStoppedGenerations(generations []ResourceStep) error {
-	return InspectStoppedGenerations(cc.ctx, cc.inspector, generations)
+	return inspectStoppedGenerations(cc.ctx, cc.inspector, generations)
 }
 
 func (cc *CaptureCleanup) dispatch(id string) {
@@ -271,7 +271,6 @@ func (cc *CaptureCleanup) Admit(ctx context.Context, request CaptureCleanupReque
 		ScopeID:   request.TenantID,
 		Key:       request.Key,
 		Request:   frozen,
-		Status:    "pending",
 		Result:    accepted.Result,
 	}); err != nil {
 		return empty, err
@@ -357,7 +356,7 @@ func (cc *CaptureCleanup) captureRawProof(tx *sql.Tx, step CaptureCleanupStep) e
 	if owner != step.OperationID || instance != source.State.Witness || vm.Deleting || vm.AgentReady {
 		return fmt.Errorf("raw capture current stopped ownership changed")
 	}
-	count, err := CountVMSourceCaptureStep(cc.ctx, tx, source.Candidate, capture.OperationID)
+	count, err := countVMSourceCaptureStep(cc.ctx, tx, source.Candidate, capture.OperationID)
 	if err != nil || count != 1 {
 		return fmt.Errorf("raw capture responsibility missing: %v", err)
 	}

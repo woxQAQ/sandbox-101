@@ -1579,23 +1579,11 @@ func (q *Queries) ListVersionIDs(ctx context.Context) ([]string, error) {
 	return items, nil
 }
 
-const markFailedDeleting = `-- name: MarkFailedDeleting :execrows
-UPDATE snapshots SET deleting=1 WHERE deleted_at IS NULL AND id=? AND published=0 AND deleting=0
+const markCaptureDeleting = `-- name: MarkCaptureDeleting :execrows
+UPDATE snapshots SET deleting=1 WHERE deleted_at IS NULL AND id=? AND published=0 AND deleting=0 AND capture_operation_id=? AND tenant_id=? AND source_vm_id=? AND source_instance=? AND directory=? AND manifest_hash=?
 `
 
-func (q *Queries) MarkFailedDeleting(ctx context.Context, id string) (int64, error) {
-	result, err := q.db.ExecContext(ctx, markFailedDeleting, id)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
-const markPublishedDeleting = `-- name: MarkPublishedDeleting :execrows
-UPDATE snapshots SET deleting=1 WHERE deleted_at IS NULL AND id=? AND deleting=0 AND capture_operation_id=? AND tenant_id=? AND source_vm_id=? AND source_instance=? AND directory=? AND manifest_hash=?
-`
-
-type MarkPublishedDeletingParams struct {
+type MarkCaptureDeletingParams struct {
 	ID                 string
 	CaptureOperationID string
 	TenantID           string
@@ -1605,8 +1593,8 @@ type MarkPublishedDeletingParams struct {
 	ManifestHash       sql.NullString
 }
 
-func (q *Queries) MarkPublishedDeleting(ctx context.Context, arg MarkPublishedDeletingParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, markPublishedDeleting,
+func (q *Queries) MarkCaptureDeleting(ctx context.Context, arg MarkCaptureDeletingParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, markCaptureDeleting,
 		arg.ID,
 		arg.CaptureOperationID,
 		arg.TenantID,
@@ -1615,6 +1603,18 @@ func (q *Queries) MarkPublishedDeleting(ctx context.Context, arg MarkPublishedDe
 		arg.Directory,
 		arg.ManifestHash,
 	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const markFailedDeleting = `-- name: MarkFailedDeleting :execrows
+UPDATE snapshots SET deleting=1 WHERE deleted_at IS NULL AND id=? AND published=0 AND deleting=0
+`
+
+func (q *Queries) MarkFailedDeleting(ctx context.Context, id string) (int64, error) {
+	result, err := q.db.ExecContext(ctx, markFailedDeleting, id)
 	if err != nil {
 		return 0, err
 	}

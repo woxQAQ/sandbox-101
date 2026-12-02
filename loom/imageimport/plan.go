@@ -225,7 +225,7 @@ func PrepareImageImport(state, operation string) (ImageImportBoundary, error) {
 	return boundary, loom.SyncDir(parent)
 }
 
-func VerifyImageImportBoundary(state, operation string, boundary ImageImportBoundary, output bool) error {
+func verifyImageImportBoundary(state, operation string, boundary ImageImportBoundary, output bool) error {
 	if boundary.Path != filepath.Join(state, "imports", operation) || !loom.ValidResourceID(operation, "op-") {
 		return errors.New("import boundary path changed")
 	}

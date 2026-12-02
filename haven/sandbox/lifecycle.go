@@ -41,7 +41,7 @@ type LifecycleDependencies struct {
 	Workers                *execution.Workers
 	Registry               *ephemeral.Registry
 	Proofs                 machine.ResourceProofs
-	Committer              *operation.Committer
+	Finalizer              *operation.Finalizer
 	CommandIdentity        *operation.RetryIdentity
 	AdmissionPolicy        *AdmissionPolicy
 	Activations            *Activations
@@ -84,7 +84,7 @@ type Lifecycle struct {
 	directPolicies         *machine.DirectPolicies
 	childOperations        *machine.ChildOperations
 	opts                   LifecycleOptions
-	committer              *operation.Committer
+	finalizer              *operation.Finalizer
 }
 
 func NewLifecycle(state *store.State, dependencies LifecycleDependencies, options LifecycleOptions) *Lifecycle {
@@ -113,7 +113,7 @@ func NewLifecycle(state *store.State, dependencies LifecycleDependencies, option
 		directPolicies:         dependencies.DirectPolicies,
 		childOperations:        dependencies.ChildOperations,
 		opts:                   options,
-		committer:              dependencies.Committer,
+		finalizer:              dependencies.Finalizer,
 	}
 }
 
@@ -202,24 +202,24 @@ func (l *Lifecycle) runResource(childOp machine.ChildOperation) error {
 }
 
 type LifecycleInput struct {
-	CaptureFailures []ownership.GenerationRef `json:"capture_failures,omitempty"`
-	PauseOperation  string                    `json:"pause_operation,omitempty"`
-	PriorFence      string                    `json:"prior_fence,omitempty"`
-	Rollback        *RollbackInput            `json:"rollback,omitempty"`
-	SourceInstance  string                    `json:"source_instance"`
-	CheckpointID    string                    `json:"checkpoint_id,omitempty"`
-	RequestTenantID string                    `json:"request_tenant_id"`
-	OwnerTenantID   string                    `json:"owner_tenant_id"`
-	Command         operation.Intent          `json:"command"`
-	Sandbox         ownership.Sandbox         `json:"sandbox"`
-	Settings        Settings                  `json:"settings"`
-	Source          ownership.GenerationRef   `json:"source"`
+	CaptureFailures []ownership.StepInputRef `json:"capture_failures,omitempty"`
+	PauseOperation  string                   `json:"pause_operation,omitempty"`
+	PriorFence      string                   `json:"prior_fence,omitempty"`
+	Rollback        *RollbackInput           `json:"rollback,omitempty"`
+	SourceInstance  string                   `json:"source_instance"`
+	CheckpointID    string                   `json:"checkpoint_id,omitempty"`
+	RequestTenantID string                   `json:"request_tenant_id"`
+	OwnerTenantID   string                   `json:"owner_tenant_id"`
+	Command         operation.Intent         `json:"command"`
+	Sandbox         ownership.SandboxRecord  `json:"sandbox"`
+	Settings        Settings                 `json:"settings"`
+	Source          ownership.StepInputRef   `json:"source"`
 }
 
 type RollbackInput struct {
-	RawCaptures []ownership.GenerationRef `json:"raw_captures,omitempty"`
-	Checkpoint  Checkpoint                `json:"checkpoint"`
-	Source      machine.SnapshotSource    `json:"source"`
+	RawCaptures []ownership.StepInputRef `json:"raw_captures,omitempty"`
+	Checkpoint  Checkpoint               `json:"checkpoint"`
+	Source      machine.SnapshotSource   `json:"source"`
 }
 
 type LifecycleState struct {

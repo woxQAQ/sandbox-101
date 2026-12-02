@@ -46,7 +46,7 @@ func loadImageCacheInTx(ctx context.Context, q *sql.Tx, builder, diff string) (C
 	if !matched {
 		return record, fmt.Errorf("cache catalog lacks original returned witness")
 	}
-	count, err := CountCacheHostCharge(ctx, q, CacheKey{Builder: builder, DiffID: diff}, record.Witness.PhysicalBytes)
+	count, err := countCacheHostCharge(ctx, q, CacheKey{Builder: builder, DiffID: diff}, record.Witness.PhysicalBytes)
 	if err != nil {
 		return record, err
 	}
@@ -54,12 +54,6 @@ func loadImageCacheInTx(ctx context.Context, q *sql.Tx, builder, diff string) (C
 		return record, fmt.Errorf("cache physical charge missing")
 	}
 	return record, nil
-}
-
-func imageCacheLive(ctx context.Context, db store.TransactionalDB, witness imageimport.ImageCacheWitness) (bool, error) {
-	return store.WithReadTx(ctx, db, func(tx *sql.Tx) (bool, error) {
-		return imageCacheLiveInTx(ctx, tx, witness)
-	})
 }
 
 func imageCacheLiveInTx(ctx context.Context, q *sql.Tx, witness imageimport.ImageCacheWitness) (bool, error) {
@@ -126,32 +120,44 @@ func imageWorkCleanupEligible(source imageImportStep) error {
 	return nil
 }
 
-func (i *Images) Inventory(ctx context.Context) ([]types.GCRoot, []types.GCItem, []types.GCItem, bool, error) {
-	var roots []types.GCRoot
-	var candidates, deferred []types.GCItem
-	blocked := false
+// Inventory holds the import work and cache facts from one GC read transaction.
+type Inventory struct {
+	roots      []types.GCRoot
+	candidates []types.GCItem
+	deferred   []types.GCItem
+	caches     []inventoryCache
+}
 
-	ids, err := dbgen.New(i.database).ListStepAdmissions(ctx, "image_import")
+type inventoryCache struct {
+	record Cache
+	live   bool
+}
+
+// ReadInventoryInTx reads import and cache responsibility from the caller's snapshot.
+func ReadInventoryInTx(ctx context.Context, tx *sql.Tx) (Inventory, error) {
+	var inventory Inventory
+	queries := dbgen.New(tx)
+	ids, err := queries.ListStepAdmissions(ctx, "image_import")
 	if err != nil {
-		return nil, nil, nil, false, err
+		return Inventory{}, err
 	}
 	for _, id := range ids {
-		source, err := loadImageImport(ctx, i.database, id)
+		source, err := readImageImport(ctx, tx, id)
 		if err != nil {
-			return nil, nil, nil, false, err
+			return Inventory{}, err
 		}
 		if source.Input.Existing != nil {
 			continue
 		}
-		pending, err := dbgen.New(i.database).CountPendingCleanupID(ctx, dbgen.CountPendingCleanupIDParams{
+		pending, err := queries.CountPendingCleanupID(ctx, dbgen.CountPendingCleanupIDParams{
 			ID:           "image_import:" + id,
 			ResourceKind: "image_import",
 		})
 		if err != nil {
-			return nil, nil, nil, false, err
+			return Inventory{}, err
 		}
 		if !operation.IsTerminal(source.Status) || pending != 0 {
-			roots = append(roots, types.GCRoot{
+			inventory.roots = append(inventory.roots, types.GCRoot{
 				Kind: "import_work",
 				ID:   id,
 				Path: source.Input.Work,
@@ -159,13 +165,13 @@ func (i *Images) Inventory(ctx context.Context) ([]types.GCRoot, []types.GCItem,
 		}
 		if pending == 1 {
 			if err = imageWorkCleanupEligible(source); err != nil {
-				deferred = append(deferred, types.GCItem{
+				inventory.deferred = append(inventory.deferred, types.GCItem{
 					Kind:   "image_work",
 					ID:     id,
 					Reason: "import effect lacks complete historical ownership proof",
 				})
 			} else {
-				candidates = append(candidates, types.GCItem{
+				inventory.candidates = append(inventory.candidates, types.GCItem{
 					Kind:  "image_work",
 					ID:    id,
 					Proof: source.Hash,
@@ -173,16 +179,38 @@ func (i *Images) Inventory(ctx context.Context) ([]types.GCRoot, []types.GCItem,
 			}
 		}
 	}
-	keys, err := dbgen.New(i.database).ListCacheKeys(ctx)
+	keys, err := queries.ListCacheKeys(ctx)
 	if err != nil {
-		return nil, nil, nil, false, err
+		return Inventory{}, err
 	}
 	for _, key := range keys {
-		record, err := loadImageCache(ctx, i.database, key.Builder, key.DiffID)
+		record, err := loadImageCacheInTx(ctx, tx, key.Builder, key.DiffID)
 		if err != nil {
+			return Inventory{}, err
+		}
+		live, err := imageCacheLiveInTx(ctx, tx, record.Witness)
+		if err != nil {
+			return Inventory{}, err
+		}
+		inventory.caches = append(inventory.caches, inventoryCache{record: record, live: live})
+	}
+	return inventory, nil
+}
+
+// Verify checks cache files after the read transaction ends. The caller holds
+// the shared image artifacts lock across the read and verification.
+func (inventory Inventory) Verify(ctx context.Context, directory string) ([]types.GCRoot, []types.GCItem, []types.GCItem, bool, error) {
+	roots := slices.Clone(inventory.roots)
+	candidates := slices.Clone(inventory.candidates)
+	deferred := slices.Clone(inventory.deferred)
+	blocked := false
+	for _, cache := range inventory.caches {
+		if err := ctx.Err(); err != nil {
 			return nil, nil, nil, false, err
 		}
-		if err = imageimport.VerifyCacheWitness(ctx, i.directory, record.Witness); err != nil {
+		record := cache.record
+		key := record.Witness.Cache
+		if err := imageimport.VerifyCacheWitness(ctx, directory, record.Witness); err != nil {
 			blocked = true
 			deferred = append(deferred, types.GCItem{
 				Kind:   "image_cache",
@@ -191,24 +219,7 @@ func (i *Images) Inventory(ctx context.Context) ([]types.GCRoot, []types.GCItem,
 			})
 			continue
 		}
-		held, err := CountCacheHostCharge(ctx, i.database, CacheKey{Builder: key.Builder, DiffID: key.DiffID}, record.Witness.PhysicalBytes)
-		if err != nil {
-			return nil, nil, nil, false, err
-		}
-		if held != 1 {
-			blocked = true
-			deferred = append(deferred, types.GCItem{
-				Kind:   "image_cache",
-				ID:     key.Builder + ":" + key.DiffID,
-				Reason: "cache physical responsibility missing",
-			})
-			continue
-		}
-		live, err := imageCacheLive(ctx, i.database, record.Witness)
-		if err != nil {
-			return nil, nil, nil, false, err
-		}
-		if live {
+		if cache.live {
 			roots = append(roots, types.GCRoot{
 				Kind: "image_cache",
 				ID:   key.Builder + ":" + key.DiffID,
@@ -224,5 +235,5 @@ func (i *Images) Inventory(ctx context.Context) ([]types.GCRoot, []types.GCItem,
 			})
 		}
 	}
-	return roots, candidates, deferred, blocked, nil
+	return roots, candidates, deferred, blocked, ctx.Err()
 }

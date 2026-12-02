@@ -20,8 +20,8 @@ func optionalID(id string) sql.NullString {
 	}
 }
 
-func sandboxRow(record ownership.Sandbox) dbgen.Sandbox {
-	birth := record.Identity
+func sandboxRow(record ownership.SandboxRecord) dbgen.Sandbox {
+	birth := record.Birth
 	row := dbgen.Sandbox{
 		ID:                record.ID,
 		Tenant:            record.TenantID,
@@ -50,19 +50,19 @@ func sandboxRow(record ownership.Sandbox) dbgen.Sandbox {
 	return row
 }
 
-func LoadSandbox(ctx context.Context, query store.DBTX, id, tenant string) (ownership.Sandbox, error) {
+func LoadSandbox(ctx context.Context, query store.DBTX, id, tenant string) (ownership.SandboxRecord, error) {
 	row, err := dbgen.New(query).GetSandbox(ctx, dbgen.GetSandboxParams{
 		ID:     id,
 		Tenant: tenant,
 	})
 	if err != nil {
-		return ownership.Sandbox{}, err
+		return ownership.SandboxRecord{}, err
 	}
 	createdAt, err := time.Parse(time.RFC3339Nano, row.CreatedAt)
 	if err != nil {
-		return ownership.Sandbox{}, err
+		return ownership.SandboxRecord{}, err
 	}
-	record := ownership.Sandbox{
+	record := ownership.SandboxRecord{
 		ID:              row.ID,
 		TenantID:        row.Tenant,
 		State:           row.State,
@@ -72,7 +72,7 @@ func LoadSandbox(ctx context.Context, query store.DBTX, id, tenant string) (owne
 		VMID:            row.VmID,
 		Instance:        row.Instance,
 		SnapshotID:      row.SnapshotID,
-		Identity: ownership.Birth{
+		Birth: ownership.SandboxBirth{
 			Image:           row.Image,
 			Epoch:           row.CreationEpoch,
 			CreatedAt:       createdAt,
@@ -85,7 +85,7 @@ func LoadSandbox(ctx context.Context, query store.DBTX, id, tenant string) (owne
 		},
 	}
 	if row.SlotOperationID.Valid {
-		record.SlotAssignment = &ownership.GenerationRef{
+		record.SlotAssignment = &ownership.StepInputRef{
 			OperationID: row.SlotOperationID.String,
 			InputHash:   row.SlotInputHash.String,
 		}
@@ -93,7 +93,7 @@ func LoadSandbox(ctx context.Context, query store.DBTX, id, tenant string) (owne
 	return record, nil
 }
 
-func insertSandbox(ctx context.Context, tx *sql.Tx, record ownership.Sandbox) error {
+func insertSandbox(ctx context.Context, tx *sql.Tx, record ownership.SandboxRecord) error {
 	row := sandboxRow(record)
 	// The token digest is registered by the frozen delivery transaction, never
 	// by the admission insert.
@@ -121,7 +121,7 @@ func insertSandbox(ctx context.Context, tx *sql.Tx, record ownership.Sandbox) er
 
 // replaceSandbox compares the complete prior row in the same write transaction.
 // Lifecycle compensation may supply a historical value as the replacement.
-func replaceSandbox(ctx context.Context, tx *sql.Tx, before, after ownership.Sandbox) error {
+func replaceSandbox(ctx context.Context, tx *sql.Tx, before, after ownership.SandboxRecord) error {
 	queries := dbgen.New(tx)
 	current, err := queries.GetSandbox(ctx, dbgen.GetSandboxParams{
 		ID:     before.ID,

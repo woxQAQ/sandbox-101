@@ -2,6 +2,7 @@ package machine
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 
 	"github.com/woxQAQ/haven/internal/errs"
@@ -12,6 +13,12 @@ import (
 )
 
 func (sd *SnapshotDeletion) AdmitSnapshotDelete(ctx context.Context, request SnapshotDeleteRequest) (operation.State, error) {
+	return sd.AdmitSnapshotDeleteIf(ctx, request, nil)
+}
+
+// AdmitSnapshotDeleteIf rechecks the caller's collection proof in the transaction
+// that fences new readers. A replay uses the already admitted deletion intent.
+func (sd *SnapshotDeletion) AdmitSnapshotDeleteIf(ctx context.Context, request SnapshotDeleteRequest, verify func(*sql.Tx, SnapshotSource) error) (operation.State, error) {
 	if sd.usage == nil {
 		return operation.State{}, fmt.Errorf("%w: required SnapshotDeletion capability port unavailable",
 			errs.ErrManualRecovery,
@@ -49,6 +56,11 @@ func (sd *SnapshotDeletion) AdmitSnapshotDelete(ctx context.Context, request Sna
 	if err != nil {
 		return empty, err
 	}
+	if verify != nil {
+		if err = verify(tx, source); err != nil {
+			return empty, err
+		}
+	}
 	accepted := operation.State{
 		ID:     operation.NewID("op-"),
 		Key:    request.Key,
@@ -79,7 +91,6 @@ func (sd *SnapshotDeletion) AdmitSnapshotDelete(ctx context.Context, request Sna
 		ScopeID:   request.TenantID,
 		Key:       request.Key,
 		Request:   frozen,
-		Status:    "pending",
 		Result:    accepted.Result,
 	}); err != nil {
 		return empty, err
@@ -96,7 +107,7 @@ func (sd *SnapshotDeletion) AdmitSnapshotDelete(ctx context.Context, request Sna
 	}); err != nil {
 		return empty, err
 	}
-	if err = store.RequireOne(dbgen.New(tx).MarkPublishedDeleting(ctx, dbgen.MarkPublishedDeletingParams{
+	if err = store.RequireOne(dbgen.New(tx).MarkCaptureDeleting(ctx, dbgen.MarkCaptureDeletingParams{
 		ID:                 request.SnapshotID,
 		CaptureOperationID: source.CaptureOperation,
 		TenantID:           source.Snapshot.TenantID,

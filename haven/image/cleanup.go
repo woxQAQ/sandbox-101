@@ -221,7 +221,6 @@ func (i *Images) AdmitCleanup(ctx context.Context, principal authorization.Princ
 		ScopeKind: "node",
 		Key:       key,
 		Request:   frozen,
-		Status:    "pending",
 		Result:    accepted.Result,
 	}); err != nil {
 		return empty, err

@@ -21,9 +21,9 @@ func CountVMHostCharge(ctx context.Context, db store.DBTX, vmID string, bound qu
 	})
 }
 
-// CountSnapshotHostCharge reports whether the live publication row still carries
+// countSnapshotHostCharge reports whether the live publication row still carries
 // exactly the capture peak its admission froze.
-func CountSnapshotHostCharge(ctx context.Context, db store.DBTX, snapshotID string, bytes int64) (int64, error) {
+func countSnapshotHostCharge(ctx context.Context, db store.DBTX, snapshotID string, bytes int64) (int64, error) {
 	return dbgen.New(db).CountSnapshotHostCharge(ctx, dbgen.CountSnapshotHostChargeParams{
 		SnapshotID: snapshotID,
 		HostBytes:  bytes,

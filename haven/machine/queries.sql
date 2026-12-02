@@ -159,8 +159,8 @@ SELECT COUNT(*) FROM snapshots WHERE deleted_at IS NULL AND id=? AND tenant_id=?
 -- name: MarkFailedDeleting :execrows
 UPDATE snapshots SET deleting=1 WHERE deleted_at IS NULL AND id=? AND published=0 AND deleting=0;
 
--- name: MarkPublishedDeleting :execrows
-UPDATE snapshots SET deleting=1 WHERE deleted_at IS NULL AND id=? AND deleting=0 AND capture_operation_id=? AND tenant_id=? AND source_vm_id=? AND source_instance=? AND directory=? AND manifest_hash=?;
+-- name: MarkCaptureDeleting :execrows
+UPDATE snapshots SET deleting=1 WHERE deleted_at IS NULL AND id=? AND published=0 AND deleting=0 AND capture_operation_id=? AND tenant_id=? AND source_vm_id=? AND source_instance=? AND directory=? AND manifest_hash=?;
 
 -- name: DeleteSnapshot :execrows
 UPDATE snapshots SET deleted_at=CURRENT_TIMESTAMP WHERE deleted_at IS NULL AND id=sqlc.arg(id) AND deleting=1 AND capture_operation_id=sqlc.arg(capture_operation_id) AND tenant_id=sqlc.arg(tenant_id) AND source_vm_id=sqlc.arg(source_vm_id) AND source_instance=sqlc.arg(source_instance) AND directory=sqlc.arg(directory) AND manifest_hash IS sqlc.narg(manifest_hash);

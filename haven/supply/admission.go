@@ -48,7 +48,7 @@ func (admission *SupplyAdmission) AdmitResource(ctx context.Context, tx *sql.Tx,
 			return fmt.Errorf("%w: supply admission timestamp missing", errs.ErrInvalid)
 		}
 		if action == "refill" {
-			blocked, err := RefillBackoff(ctx, tx, refillPoolKey(input.Spec.TenantID, input.Spec.SnapshotID), input.CreatedAt)
+			blocked, err := refillBackoff(ctx, tx, refillPoolKey(input.Spec.TenantID, input.Spec.SnapshotID), input.CreatedAt)
 			if err != nil {
 				return err
 			}
@@ -91,7 +91,6 @@ func (admission *SupplyAdmission) AdmitResource(ctx context.Context, tx *sql.Tx,
 			Key:        parent.Key,
 			CallerRole: admission.CallerRole,
 			Request:    frozen,
-			Status:     "pending",
 			Result:     parent.Result,
 		}); err != nil {
 			return err

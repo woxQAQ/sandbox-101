@@ -57,6 +57,27 @@ func (dp *DirectPolicies) fault(point string) error {
 	return nil
 }
 
+// PendingRetirement reports whether this operation has a direct policy cleanup
+// ready to run independently of its original workflow.
+func (dp *DirectPolicies) PendingRetirement(ctx context.Context, operationID string) (bool, error) {
+	step, err := dp.pendingRetirement(ctx, operationID)
+	return step != nil, err
+}
+
+func (dp *DirectPolicies) pendingRetirement(ctx context.Context, operationID string) (*DirectRetirementStep, error) {
+	step, err := LoadDirectRetirement(ctx, dp.store.Database, operationID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if operation.IsTerminal(step.Status) || step.State.Phase != "pending" {
+		return nil, nil
+	}
+	return &step, nil
+}
+
 // ResumePendingRetirement retries the operation's pending direct policy retirement.
 // It returns true when it attempts recovery, including when the attempt fails.
 // A (false, nil) result lets the caller continue the operation's workflow.
@@ -64,15 +85,9 @@ func (dp *DirectPolicies) ResumePendingRetirement(ctx context.Context, operation
 	if dp.store.ManualRecovery {
 		return false, fmt.Errorf("%w: manual recovery mode cannot resume direct retirement", errs.ErrManualRecovery)
 	}
-	step, err := LoadDirectRetirement(ctx, dp.store.Database, operationID)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
-	}
-	if err != nil {
+	step, err := dp.pendingRetirement(ctx, operationID)
+	if step == nil {
 		return false, err
-	}
-	if operation.IsTerminal(step.Status) || step.State.Phase != "pending" {
-		return false, nil
 	}
 	unlock := dp.sandboxConfigLocks.Lock(step.Input.Source.Input.SandboxID)
 	defer unlock()

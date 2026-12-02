@@ -131,7 +131,7 @@ func (i *Images) AdmitImport(ctx context.Context, principal authorization.Princi
 		if err != nil {
 			return empty, err
 		}
-		if reserved.Bytes > available || i.safetyBytes > available-reserved.Bytes || input.Reservation > available-reserved.Bytes-i.safetyBytes {
+		if !reserved.FitsDisk(available, i.safetyBytes, input.Reservation) {
 			return empty, fmt.Errorf("%w: insufficient image import free space", errs.ErrExhausted)
 		}
 	}
@@ -142,7 +142,6 @@ func (i *Images) AdmitImport(ctx context.Context, principal authorization.Princi
 		ScopeKind: "node",
 		Key:       key,
 		Request:   frozen,
-		Status:    accepted.Status,
 		Result:    accepted.Result,
 	}); err != nil {
 		return empty, err
@@ -160,7 +159,11 @@ func (i *Images) AdmitImport(ctx context.Context, principal authorization.Princi
 	}); err != nil {
 		return empty, err
 	}
-	if input.Existing == nil {
+	if input.Existing != nil {
+		if err = operations.MarkSucceeded(ctx, accepted.ID); err != nil {
+			return empty, err
+		}
+	} else {
 		if input.Plan.Options.Materialization == "layered-erofs-v1" {
 			for _, layer := range input.Plan.Layers {
 				if err = imageCleanupFence(ctx, tx, "image_cache", input.Plan.Builder+":"+layer.DiffID); err != nil {

@@ -240,7 +240,7 @@ func (a *Activations) checkActivation(step ActivationStep) error {
 	if !reflect.DeepEqual(current, step) {
 		return fmt.Errorf("activation current intent changed")
 	}
-	_, _, err = VerifyActivation(a.proofs, a.ctx, tx, step)
+	_, _, err = verifyActivation(a.proofs, a.ctx, tx, step)
 	return err
 }
 
@@ -254,7 +254,7 @@ func (a *Activations) markActivation(step *ActivationStep, phase string) error {
 	defer func() {
 		_ = tx.Rollback()
 	}()
-	if _, _, err = VerifyActivation(a.proofs, a.ctx, tx, *step); err != nil {
+	if _, _, err = verifyActivation(a.proofs, a.ctx, tx, *step); err != nil {
 		return err
 	}
 	if err = transitionActivation(a.ctx, tx, *step, phase, "running"); err != nil {
@@ -278,7 +278,7 @@ func (a *Activations) commitActivationPolicy(step ActivationStep, source machine
 	defer func() {
 		_ = tx.Rollback()
 	}()
-	if _, _, err = VerifyActivation(a.proofs, a.ctx, tx, step); err != nil {
+	if _, _, err = verifyActivation(a.proofs, a.ctx, tx, step); err != nil {
 		return err
 	}
 	policyRecord, lookup := machine.LoadPolicyWitness(a.ctx, tx, source.Candidate)
@@ -348,7 +348,7 @@ func (a *Activations) publishRunningSandbox(step ActivationStep) error {
 	if !reflect.DeepEqual(current, step) || step.Phase != "network_on" {
 		return fmt.Errorf("sandbox completion lacks original activation proof")
 	}
-	source, record, err := VerifyActivation(a.proofs, a.ctx, tx, step)
+	source, record, err := verifyActivation(a.proofs, a.ctx, tx, step)
 	if err != nil {
 		return err
 	}
@@ -361,10 +361,10 @@ func (a *Activations) publishRunningSandbox(step ActivationStep) error {
 	record.State = "running"
 	record.LastError = ""
 	record.OperationID = ""
-	if err = CompleteWarmClaimOnActivation(a.ctx, tx, step); err != nil {
+	if err = completeWarmClaimOnActivation(a.ctx, tx, step); err != nil {
 		return err
 	}
-	if err = CompleteLifecycleOnActivation(a.ctx, tx, step); err != nil {
+	if err = completeLifecycleOnActivation(a.ctx, tx, step); err != nil {
 		return err
 	}
 	if err = store.RequireOne(dbgen.New(tx).PublishRunningSandbox(a.ctx, dbgen.PublishRunningSandboxParams{
@@ -387,10 +387,7 @@ func (a *Activations) publishRunningSandbox(step ActivationStep) error {
 	if err = a.fault("activation_completion_before_commit"); err != nil {
 		return err
 	}
-	if err = a.committer.Complete(tx, operation.Outcome{
-		ID:          step.OperationID,
-		AdoptResult: true,
-	}); err != nil {
+	if err = a.finalizer.Apply(a.ctx, tx, operation.Succeed(step.OperationID)); err != nil {
 		return err
 	}
 	if err = tx.Commit(); err != nil {
@@ -402,8 +399,8 @@ func (a *Activations) publishRunningSandbox(step ActivationStep) error {
 
 // Activation verifies historical resource custody and the current configuration
 // fence in the caller's transaction before any activation progress is published.
-func VerifyActivation(proofs machine.ResourceProofs, ctx context.Context, tx *sql.Tx, step ActivationStep) (machine.ResourceStep, ownership.Sandbox, error) {
-	var record ownership.Sandbox
+func verifyActivation(proofs machine.ResourceProofs, ctx context.Context, tx *sql.Tx, step ActivationStep) (machine.ResourceStep, ownership.SandboxRecord, error) {
+	var record ownership.SandboxRecord
 	source, err := machine.LoadResourceStepInTx(ctx, tx, step.Input.ResourceOperation)
 	if err != nil {
 		return source, record, err
@@ -445,7 +442,7 @@ func VerifyActivation(proofs machine.ResourceProofs, ctx context.Context, tx *sq
 	if fence != step.OperationID {
 		return source, record, fmt.Errorf("%w: activation configuration was superseded", errs.ErrConflict)
 	}
-	settings, err := LoadSettingsInTx(ctx, tx, record.ID)
+	settings, err := loadSettingsInTx(ctx, tx, record.ID)
 	if err != nil {
 		return source, record, err
 	}

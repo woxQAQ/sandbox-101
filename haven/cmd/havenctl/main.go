@@ -38,17 +38,56 @@ func run(arguments []string) error {
 	if len(args) == 0 || cfg.TokenFile == "" {
 		return errors.New(businessUsage)
 	}
-	if cfg.RequestFile != "" && args[0] != "tenant" && args[0] != "claim" && args[0] != "template" && args[0] != "change" && args[0] != "fork-checkpoint" {
-		return errors.New("--request-file is only valid for tenant, claim, template, change or fork-checkpoint")
+	client := sdk.New(cfg.Endpoint, "")
+	var submit func(context.Context, string, types.Command) (types.Result, error)
+	var submitForID func(context.Context, string, string, types.Command) (types.Result, error)
+	switch args[0] {
+	case "claim":
+		submit = client.Claim
+	case "build":
+		submit = client.Build
+	case "change":
+		submitForID = client.Change
+	case "fork-checkpoint":
+		submitForID = client.ForkCheckpoint
+	}
+	if cfg.RequestFile != "" && args[0] != "tenant" && submit == nil && submitForID == nil {
+		return fmt.Errorf("%s does not accept --request-file", args[0])
 	}
 	token, err := os.ReadFile(cfg.TokenFile)
 	if err != nil {
 		return err
 	}
-	client := sdk.New(cfg.Endpoint, strings.TrimSpace(string(token)))
+	client.Token = strings.TrimSpace(string(token))
 	client.Tenant = cfg.Tenant
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
+	if submit != nil || submitForID != nil {
+		if cfg.Key == "" {
+			return errors.New("--key is required; reuse it when retrying this intent")
+		}
+		wantArgs := 1
+		if submitForID != nil {
+			wantArgs++
+		}
+		if len(args) != wantArgs {
+			return fmt.Errorf("%s expects %d positional arguments", args[0], wantArgs-1)
+		}
+		var command types.Command
+		if err := clijson.ReadFile(cfg.RequestFile, &command); err != nil {
+			return err
+		}
+		var result types.Result
+		if submitForID != nil {
+			result, err = submitForID(ctx, args[1], cfg.Key, command)
+		} else {
+			result, err = submit(ctx, cfg.Key, command)
+		}
+		if err != nil {
+			return err
+		}
+		return clijson.Write(os.Stdout, result)
+	}
 	var value any
 	switch args[0] {
 	case "status", "list", "checkpoints":
@@ -81,31 +120,6 @@ func run(arguments []string) error {
 			return err
 		}
 		value, err = client.PutTenant(ctx, tenant)
-	case "claim", "build", "change", "fork-checkpoint":
-		if cfg.Key == "" {
-			return errors.New("--key is required; reuse it when retrying this intent")
-		}
-		wantArgs := 1
-		if args[0] == "change" || args[0] == "fork-checkpoint" {
-			wantArgs = 2
-		}
-		if len(args) != wantArgs {
-			return fmt.Errorf("%s expects %d positional arguments", args[0], wantArgs-1)
-		}
-		var command types.Command
-		if err = clijson.ReadFile(cfg.RequestFile, &command); err != nil {
-			return err
-		}
-		switch args[0] {
-		case "claim":
-			value, err = client.Claim(ctx, cfg.Key, command)
-		case "build":
-			value, err = client.Build(ctx, cfg.Key, command)
-		case "fork-checkpoint":
-			value, err = client.ForkCheckpoint(ctx, args[1], cfg.Key, command)
-		case "change":
-			value, err = client.Change(ctx, args[1], cfg.Key, command)
-		}
 	case "exec":
 		if len(args) < 3 {
 			return errors.New("exec requires sandbox id and command")

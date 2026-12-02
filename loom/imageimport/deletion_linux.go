@@ -16,7 +16,7 @@ import (
 func (work ImportWork) inputDeletionTopology() (loom.ArtifactTopology, error) {
 	var empty loom.ArtifactTopology
 	state, operation, plan, boundary := work.StateRoot, work.OperationID, work.Plan, work.Boundary
-	if err := VerifyImageImportBoundary(state, operation, boundary, false); err != nil {
+	if err := verifyImageImportBoundary(state, operation, boundary, false); err != nil {
 		return empty, err
 	}
 	topology := loom.ArtifactTopology{

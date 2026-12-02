@@ -18,7 +18,7 @@ func TestCheckLocalReaderIdentitiesUnlinkedReader(t *testing.T) {
 	if err := os.WriteFile(path, []byte("frozen"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	intent, err := InspectDeletion(context.Background(), dir, nil, true)
+	intent, err := inspectDeletion(context.Background(), dir, nil, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -92,7 +92,7 @@ func TestCheckLocalReaderIdentitiesMappedReader(t *testing.T) {
 	defer func() {
 		_ = unix.Munmap(mapping)
 	}()
-	intent, err := InspectDeletion(context.Background(), mapped, nil, true)
+	intent, err := inspectDeletion(context.Background(), mapped, nil, true)
 	if err != nil {
 		t.Fatal(err)
 	}

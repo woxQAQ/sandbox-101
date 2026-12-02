@@ -70,7 +70,7 @@ func RetainGenerationIntent(ctx context.Context, tx *sql.Tx, owner string, recor
 	}))
 }
 
-func CheckGenerationCounts(ctx context.Context, tx *sql.Tx, source ResourceStep, generations []ResourceStep) error {
+func checkGenerationCounts(ctx context.Context, tx *sql.Tx, source ResourceStep, generations []ResourceStep) error {
 	var expectedBacking int64
 	for _, generation := range generations {
 		if generation.State.BackingReady {
@@ -94,9 +94,9 @@ func CheckGenerationCounts(ctx context.Context, tx *sql.Tx, source ResourceStep,
 	return nil
 }
 
-func VerifyGenerationDeletion(intent loom.DeletionIntent, generations []ResourceStep) error {
+func verifyGenerationDeletion(intent loom.DeletionIntent, generations []ResourceStep) error {
 	for _, generation := range generations {
-		for path, identity := range GenerationFixedNodes(generation) {
+		for path, identity := range generationFixedNodes(generation) {
 			node, ok := intent.Nodes[path]
 			if !ok || node != identity {
 				return fmt.Errorf("deletion receipt differs from retained generation proof")
@@ -106,7 +106,7 @@ func VerifyGenerationDeletion(intent loom.DeletionIntent, generations []Resource
 	return nil
 }
 
-func GenerationDeletionMembers(generations []ResourceStep) []loom.VMDeletionMember {
+func generationDeletionMembers(generations []ResourceStep) []loom.VMDeletionMember {
 	members := make([]loom.VMDeletionMember, 0, len(generations))
 	for _, generation := range generations {
 		members = append(members, loom.VMDeletionMember{
@@ -120,7 +120,7 @@ func GenerationDeletionMembers(generations []ResourceStep) []loom.VMDeletionMemb
 	return members
 }
 
-func RetireGeneration(ctx context.Context, tx *sql.Tx, generation ResourceStep, history SnapshotProofs) error {
+func retireGeneration(ctx context.Context, tx *sql.Tx, generation ResourceStep, history SnapshotProofs) error {
 	if generation.Input.Restore != nil {
 		source := generation.Input.Restore.Snapshot
 
@@ -143,7 +143,7 @@ func RetireGeneration(ctx context.Context, tx *sql.Tx, generation ResourceStep, 
 		}
 		// The generation row itself carries the restore peak: retiring it below
 		// ends the charge, and an unfinished step keeps it either way.
-		if err := RetireDeletedSnapshot(ctx, tx, *generation.Input.Restore, history); err != nil {
+		if err := retireDeletedSnapshot(ctx, tx, *generation.Input.Restore, history); err != nil {
 			return err
 		}
 	}

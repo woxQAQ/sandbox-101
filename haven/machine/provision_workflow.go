@@ -269,15 +269,6 @@ func (p *Provisioning) failStep(step ResourceStep, cause error) error {
 	if err != nil {
 		return errors.Join(cause, err)
 	}
-	var outcomes []operation.Outcome
-	if !operation.IsTerminal(status) {
-		result.Error = next.Error
-		outcomes = append(outcomes, operation.Outcome{
-			ID:     step.OperationID,
-			Result: result,
-			Failed: true,
-		})
-	}
 	if err = store.RequireOne(dbgen.New(tx).InsertBlockedCleanup(p.ctx, dbgen.InsertBlockedCleanupParams{
 		ID:           "blocked:" + step.OperationID,
 		OperationID:  step.OperationID,
@@ -288,8 +279,11 @@ func (p *Provisioning) failStep(step ResourceStep, cause error) error {
 	})); err != nil {
 		return errors.Join(cause, err)
 	}
-	if err = p.committer.Complete(tx, outcomes...); err != nil {
-		return errors.Join(cause, err)
+	if !operation.IsTerminal(status) {
+		result.Error = next.Error
+		if err = p.finalizer.Apply(p.ctx, tx, operation.Fail(step.OperationID, result)); err != nil {
+			return errors.Join(cause, err)
+		}
 	}
 	if err = tx.Commit(); err != nil {
 		return errors.Join(cause, err)

@@ -14,6 +14,7 @@ import (
 	"github.com/woxQAQ/haven/execution"
 	"github.com/woxQAQ/haven/image"
 	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/loom/host"
 	"github.com/woxQAQ/haven/loom/imageimport"
@@ -58,6 +59,41 @@ func TestActualMergedOCIMaterializationConflict(t *testing.T) {
 	_, err = e.ImportOCI(context.Background(), opts)
 	if !errors.Is(err, errs.ErrConflict) {
 		t.Fatalf("layered-first materialization change must conflict: %v", err)
+	}
+}
+
+func TestCachedImportAdmissionRollsBackAndReplays(t *testing.T) {
+	fixture, layout, _, manifest := testapp.ImportFixture(t)
+	ctx := t.Context()
+	root := authorization.Principal{Root: true, TenantID: "root"}
+	options := imageimport.ImageImportOptions{Layout: layout, Digest: manifest.Digest}
+	interruptCommit := func(point string) error {
+		if point == "image_import_admission_before_commit" {
+			return errs.ErrInterrupted
+		}
+		return nil
+	}
+	fixture.Faults.Set(interruptCommit)
+	images := fixture.Service.Images
+	if rejected, err := images.AdmitImport(ctx, root, "cache-hit", options); !errors.Is(err, errs.ErrInterrupted) || rejected.ID != "" {
+		t.Fatalf("interrupted cache hit returned %+v, %v", rejected, err)
+	}
+	var retained int
+	if err := fixture.DB.QueryRowContext(ctx, "SELECT COUNT(*) FROM operations WHERE scope_kind='node' AND idem_key='cache-hit'").Scan(&retained); err != nil || retained != 0 {
+		t.Fatalf("interrupted admission retained %d operations, err %v", retained, err)
+	}
+	fixture.Faults.Set(nil)
+	accepted, err := images.AdmitImport(ctx, root, "cache-hit", options)
+	if err != nil || accepted.Status != "succeeded" || accepted.Result.ImageDigest != manifest.Digest {
+		t.Fatalf("cache hit returned %+v, %v", accepted, err)
+	}
+	fixture.Faults.Set(interruptCommit)
+	replay, err := images.AdmitImport(ctx, root, "cache-hit", options)
+	if err != nil || replay.ID != accepted.ID || replay.Status != "succeeded" || replay.Result.ImageDigest != manifest.Digest {
+		t.Fatalf("cache hit replay returned %+v, %v", replay, err)
+	}
+	if worker := fixture.Service.Workers.State(accepted.ID); worker.Active || worker.Completed {
+		t.Fatalf("cache hit dispatched an import worker: %+v", worker)
 	}
 }
 

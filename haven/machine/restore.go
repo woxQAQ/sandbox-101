@@ -79,7 +79,7 @@ func (p *Provisioning) runClone(step ResourceStep) error {
 				_ = boundary.Close()
 			}()
 			next := step.State
-			next.Materials = CopyRestoreMaterials(boundary.Materials)
+			next.Materials = copyRestoreMaterials(boundary.Materials)
 			next.Phase = "restore_candidate_prepared"
 			if err = p.saveRestore(&step, next); err != nil {
 				return err
@@ -109,13 +109,13 @@ func (p *Provisioning) runClone(step ResourceStep) error {
 				return p.failStep(step, err)
 			}
 			next = step.State
-			next.Materials = CopyRestoreMaterials(boundary.Materials)
+			next.Materials = copyRestoreMaterials(boundary.Materials)
 			next.Phase = "restore_candidate_synced"
 			if err = p.saveRestore(&step, next); err != nil {
 				return err
 			}
 			next = step.State
-			next.Materials = CopyRestoreMaterials(boundary.Materials)
+			next.Materials = copyRestoreMaterials(boundary.Materials)
 			next.Materials.Complete = true
 			identity := next.Materials.Files["disk.raw"].Identity
 			next.DiskIdentity = &identity
@@ -159,31 +159,30 @@ func (p *Provisioning) runClone(step ResourceStep) error {
 	return p.startCandidate(step, true)
 }
 
+// VerifyRestoreSourceFiles checks the snapshot's physical restore inputs using its frozen manifest.
 func VerifyRestoreSourceFiles(source SnapshotSource) error {
-	directory, err := loom.OpenCaptureDir(source.Snapshot.Dir)
-	if err != nil {
-		return err
+	manifest := source.Snapshot.Manifest
+	if manifest == nil {
+		return fmt.Errorf("%w: restore source manifest missing", errs.ErrManualRecovery)
 	}
-	info, err := directory.Stat()
-	closeErr := directory.Close()
-	if err != nil {
-		return err
-	}
-	if closeErr != nil {
-		return closeErr
-	}
-	if loom.IdentityOf(info) != source.SnapshotDirIdentity {
-		return fmt.Errorf("restore source directory identity changed")
-	}
-	if err = loom.VerifyFiles(source.Snapshot.Dir, source.Snapshot.Manifest.Files); err != nil {
-		return err
-	}
-	return loom.ValidateCOWTopology(filepath.Join(source.Snapshot.Dir, "ch"), uint64(source.Snapshot.Manifest.Config.Shape.MemoryMiB)<<20)
+	return loom.VerifyRestoreSourceFiles(
+		source.Snapshot.Dir, source.SnapshotDirIdentity, manifest.Files,
+		uint64(manifest.Config.Shape.MemoryMiB)<<20,
+	)
 }
 
 // RestoreRelations verifies retained dependencies without authorizing execution.
 // Explicit cleanup can check a blocked step through this read-only relation proof.
 func (proofs SnapshotProofs) RestoreRelations(ctx context.Context, tx *sql.Tx, step ResourceStep) error {
+	if err := proofs.RestoreRelationMetadataInTx(ctx, tx, step); err != nil {
+		return err
+	}
+	return proofs.CheckRestoreHostCompatibility(*step.Input.Restore)
+}
+
+// RestoreRelationMetadataInTx verifies retained dependencies in the caller's database snapshot.
+// GC checks the verified source against the host after releasing the transaction.
+func (proofs SnapshotProofs) RestoreRelationMetadataInTx(ctx context.Context, tx *sql.Tx, step ResourceStep) error {
 	source := step.Input.Restore
 	if source == nil {
 		return fmt.Errorf("restore source missing")
@@ -192,7 +191,7 @@ func (proofs SnapshotProofs) RestoreRelations(ctx context.Context, tx *sql.Tx, s
 	if err != nil {
 		return err
 	}
-	if err = proofs.ValidateRestoreSource(*source, step.Input.TenantID, historical); err != nil {
+	if err = proofs.ValidateSnapshotPublication(*source, step.Input.TenantID, historical); err != nil {
 		return err
 	}
 	if step.State.BackingReady {
@@ -200,7 +199,7 @@ func (proofs SnapshotProofs) RestoreRelations(ctx context.Context, tx *sql.Tx, s
 			return fmt.Errorf("backing transfer lacks complete material proof")
 		}
 	} else {
-		current, err := proofs.LoadSnapshotSourceForRestoreInTx(ctx, tx, step.Input.TenantID, source.Snapshot.ID)
+		current, err := proofs.loadRestoreSourceMetadataInTx(ctx, tx, step.Input.TenantID, source.Snapshot.ID)
 		if err != nil {
 			return err
 		}
@@ -250,7 +249,7 @@ func (proofs SnapshotProofs) RestoreRelations(ctx context.Context, tx *sql.Tx, s
 		if err != nil || count != 1 {
 			return fmt.Errorf("restore dependency responsibility changed: %v", err)
 		}
-		count, err = CountSnapshotBackingHolder(ctx, tx, source.Snapshot.ID, step.OperationID)
+		count, err = countSnapshotBackingHolder(ctx, tx, source.Snapshot.ID, step.OperationID)
 		if err != nil || count != 1 {
 			return fmt.Errorf("restore dependency responsibility changed: %v", err)
 		}

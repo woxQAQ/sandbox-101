@@ -29,36 +29,41 @@ func NewCommandAdmission(sandboxes *Sandboxes, lifecycle *Lifecycle, supply *sup
 	}
 }
 
+// commandHandler admits one public action. Every admission entry point takes
+// the same caller scope, idempotency key and frozen command.
+type commandHandler func(context.Context, authorization.Principal, string, operation.Intent) (operation.State, error)
+
+// handlers binds each submittable public action to its admission entry point.
+// operation.SubmittableActions declares the same vocabulary; the two are checked
+// against each other so a new action cannot be admitted by only one side.
+func (sr *CommandAdmission) handlers() map[string]commandHandler {
+	return map[string]commandHandler{
+		"claim":             sr.sandboxes.AdmitClaim,
+		"configure":         sr.sandboxes.AdmitConfigure,
+		"checkpoint_delete": sr.lifecycle.AdmitCheckpointDelete,
+		"refill":            sr.supply.AdmitRefill,
+		"build":             sr.supply.AdmitBuild,
+		"renew":             sr.lifecycle.AdmitRenew,
+		"rollback":          sr.lifecycle.AdmitRollback,
+		"fork":              sr.forks.AdmitFork,
+		"resume":            sr.lifecycle.AdmitResume,
+		"release":           sr.lifecycle.AdmitLifecycle,
+		"checkpoint":        sr.lifecycle.AdmitLifecycle,
+		"pause":             sr.lifecycle.AdmitLifecycle,
+	}
+}
+
 func (sr *CommandAdmission) Submit(ctx context.Context, principal authorization.Principal, key string, command operation.Intent) (operation.State, error) {
 	// A sandbox capability admits only renewal or release of its own sandbox.
 	// This admission boundary covers direct service calls, not only HTTP.
 	if principal.SandboxID != "" && (command.SandboxID != principal.SandboxID || (command.Action != "renew" && command.Action != "release")) {
 		return operation.State{}, fmt.Errorf("%w: not found", errs.ErrNotFound)
 	}
-	switch command.Action {
-	case "claim":
-		return sr.sandboxes.AdmitClaim(ctx, principal, key, command)
-	case "configure":
-		return sr.sandboxes.AdmitConfigure(ctx, principal, key, command)
-	case "checkpoint_delete":
-		return sr.lifecycle.AdmitCheckpointDelete(ctx, principal, key, command)
-	case "refill":
-		return sr.supply.AdmitRefill(ctx, principal, key, command)
-	case "build":
-		return sr.supply.AdmitBuild(ctx, principal, key, command)
-	case "renew":
-		return sr.lifecycle.AdmitRenew(ctx, principal, key, command)
-	case "rollback":
-		return sr.lifecycle.AdmitRollback(ctx, principal, key, command)
-	case "fork":
-		return sr.forks.AdmitFork(ctx, principal, key, command)
-	case "resume":
-		return sr.lifecycle.AdmitResume(ctx, principal, key, command)
-	case "release", "checkpoint", "pause":
-		return sr.lifecycle.AdmitLifecycle(ctx, principal, key, command)
-	default:
+	handler, declared := sr.handlers()[command.Action]
+	if !declared {
 		return operation.State{}, fmt.Errorf("%w: unsupported sandbox action", errs.ErrInvalid)
 	}
+	return handler(ctx, principal, key, command)
 }
 
 func (sr *CommandAdmission) Execute(ctx context.Context, principal authorization.Principal, key string, command operation.Intent) (operation.State, error) {

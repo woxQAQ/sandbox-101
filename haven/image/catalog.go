@@ -87,6 +87,9 @@ func PublishManifest(ctx context.Context, tx *sql.Tx, m host.ImageManifest, inte
 }
 
 // StageFixtureOccupancy installs an import occupancy for a fixture publication.
+// It is consumed only by internal/testfixture but must live here: it writes
+// through the package's internal dbgen, which cannot be imported from outside
+// the image package tree.
 func StageFixtureOccupancy(ctx context.Context, tx *sql.Tx, m host.ImageManifest) error {
 	return store.RequireOne(dbgen.New(tx).InsertImportIntent(ctx, dbgen.InsertImportIntentParams{
 		Digest: m.Digest,
@@ -190,10 +193,10 @@ func VerifyFiles(manifest host.ImageManifest, directory string) error {
 	return manifest.Verify(directory, manifest.Digest)
 }
 
-// CountCacheHostCharge reports whether the live cache row still carries exactly
+// countCacheHostCharge reports whether the live cache row still carries exactly
 // its landed physical bytes. Import progress and cleanup use it as the proof of
 // independent cache responsibility.
-func CountCacheHostCharge(ctx context.Context, db store.DBTX, key CacheKey, bytes int64) (int64, error) {
+func countCacheHostCharge(ctx context.Context, db store.DBTX, key CacheKey, bytes int64) (int64, error) {
 	return dbgen.New(db).CountCacheHostCharge(ctx, dbgen.CountCacheHostChargeParams{
 		Builder:   key.Builder,
 		DiffID:    key.DiffID,

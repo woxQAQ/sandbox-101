@@ -3,6 +3,8 @@ package workflows_test
 import (
 	"bytes"
 	"context"
+	"database/sql"
+	"errors"
 	"testing"
 	"time"
 
@@ -137,7 +139,10 @@ func TestHavenRenewRollsBackWithoutSandboxDelivery(t *testing.T) {
 		t.Fatal(err)
 	}
 	db := service.State.Database()
-	if _, err = db.Exec(`CREATE TRIGGER lose_settings AFTER UPDATE ON sandboxes BEGIN DELETE FROM sandboxes WHERE sandbox_id=NEW.sandbox_id; END`); err != nil {
+	if _, err = db.Exec(`CREATE TRIGGER lose_settings AFTER UPDATE OF settings ON sandboxes
+		WHEN NEW.settings IS NOT NULL BEGIN
+			UPDATE sandboxes SET settings=NULL, settings_generation=NULL WHERE id=NEW.id;
+		END`); err != nil {
 		t.Fatal(err)
 	}
 	command := operation.Intent{
@@ -145,8 +150,8 @@ func TestHavenRenewRollsBackWithoutSandboxDelivery(t *testing.T) {
 		SandboxID:  id,
 		TTLSeconds: 120,
 	}
-	if _, err = service.CommandAdmission.Execute(ctx, principal, "renew", command); err == nil {
-		t.Fatal("renew published success with no settings")
+	if _, err = service.CommandAdmission.Execute(ctx, principal, "renew", command); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("renew with missing settings returned %v, want sql.ErrNoRows", err)
 	}
 	after, err := service.Catalog.Get(ctx, principal, id)
 	if err != nil || !after.Deadline.Equal(before.Deadline) {

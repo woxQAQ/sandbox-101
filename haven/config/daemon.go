@@ -1,15 +1,11 @@
 // Package config defines Haven daemon settings. Command-line parsing belongs to cmd/haven.
 package config
 
-import "time"
+import (
+	"time"
 
-// WarmTarget keeps one published snapshot warm for its tenant. Targets live in
-// deployment configuration; tenants do not register templates.
-type WarmTarget struct {
-	Tenant   string `mapstructure:"tenant"`
-	Snapshot string `mapstructure:"snapshot"`
-	Target   int    `mapstructure:"target"`
-}
+	"github.com/woxQAQ/haven/supply"
+)
 
 type Daemon struct {
 	Config              string        `mapstructure:"config"`
@@ -38,9 +34,10 @@ type Daemon struct {
 	MaxTTL              time.Duration `mapstructure:"max-ttl"`
 	PausedTTL           time.Duration `mapstructure:"paused-ttl"`
 	MaxWarm             int           `mapstructure:"max-warm"`
-	WarmTargets         []WarmTarget  `mapstructure:"warm-targets"`
 	AuditMaxBytes       int64         `mapstructure:"audit-max-bytes"`
 	MaintenanceInterval time.Duration `mapstructure:"maintenance-interval"`
 	GCInterval          time.Duration `mapstructure:"gc-interval"`
 	GCBatch             int           `mapstructure:"gc-batch"`
+
+	WarmTargets []supply.WarmTarget `mapstructure:"warm-targets"`
 }

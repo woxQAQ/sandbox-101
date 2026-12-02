@@ -118,7 +118,7 @@ func (vr *VMReclamation) AdmitReleaseForParent(ctx context.Context, request Rele
 	if err != nil {
 		return empty, err
 	}
-	captures, err := LoadPendingReleaseCaptures(ctx, tx, record.VMID, source.State.Witness)
+	captures, err := loadPendingReleaseCaptures(ctx, tx, record.VMID, source.State.Witness)
 	if err != nil {
 		return empty, err
 	}
@@ -132,7 +132,7 @@ func (vr *VMReclamation) AdmitReleaseForParent(ctx context.Context, request Rele
 	if err = vr.proofs.VerifyGeneration(ctx, tx, source); err != nil {
 		return empty, err
 	}
-	if err = CheckGenerationCounts(ctx, tx, source, generations); err != nil {
+	if err = checkGenerationCounts(ctx, tx, source, generations); err != nil {
 		return empty, err
 	}
 	if instances != int64(len(generations)) || versions != int64(len(generations)) || warm != 0 || owners != 1 {
@@ -157,7 +157,7 @@ func (vr *VMReclamation) AdmitReleaseForParent(ctx context.Context, request Rele
 	input.Captures = captures
 	input.SourceOperation = source.OperationID
 	input.DiskIdentity = source.State.DiskIdentity
-	input.RestoreMaterials = CopyRestoreMaterials(source.State.Materials)
+	input.RestoreMaterials = copyRestoreMaterials(source.State.Materials)
 	if authority, ok := parent.(ReleaseParentAuthority); ok {
 		destination, selected, err := authority.ReleaseDestination(ctx, tx, record, source)
 		if err != nil {
@@ -181,7 +181,6 @@ func (vr *VMReclamation) AdmitReleaseForParent(ctx context.Context, request Rele
 		ScopeID:   request.TenantID,
 		Key:       request.Key,
 		Request:   frozen,
-		Status:    accepted.Status,
 		Result:    accepted.Result,
 	}); err != nil {
 		return empty, err
@@ -237,20 +236,14 @@ func (vr *VMReclamation) AdmitReleaseForParent(ctx context.Context, request Rele
 	if err != nil {
 		return empty, err
 	}
-	var outcomes []operation.Outcome
-	if !operation.IsTerminal(parentStatus) {
-		result.Error = "released before sandbox delivery"
-		outcomes = append(outcomes, operation.Outcome{
-			ID:     source.OperationID,
-			Result: result,
-			Failed: true,
-		})
-	}
 	if err = vr.fault("release_before_commit"); err != nil {
 		return empty, err
 	}
-	if err = vr.committer.Complete(tx, outcomes...); err != nil {
-		return empty, err
+	if !operation.IsTerminal(parentStatus) {
+		result.Error = "released before sandbox delivery"
+		if err = vr.finalizer.Apply(ctx, tx, operation.Fail(source.OperationID, result)); err != nil {
+			return empty, err
+		}
 	}
 	if err = tx.Commit(); err != nil {
 		return empty, err
@@ -293,7 +286,7 @@ func (vr *VMReclamation) releaseProof(tx *sql.Tx, step ResourceStep) (VMRecord, 
 	expected.Captures = step.Input.Captures
 	expected.SourceOperation = source.OperationID
 	expected.DiskIdentity = source.State.DiskIdentity
-	expected.RestoreMaterials = CopyRestoreMaterials(source.State.Materials)
+	expected.RestoreMaterials = copyRestoreMaterials(source.State.Materials)
 	expected.SlotDestination = step.Input.SlotDestination
 	expected.SlotBudget = step.Input.SlotBudget
 	expected.SlotAssignment = step.Input.SlotAssignment
@@ -361,7 +354,7 @@ func (vr *VMReclamation) releaseProof(tx *sql.Tx, step ResourceStep) (VMRecord, 
 	if err = VerifyInstance(vr.ctx, tx, source.OperationID, source.Input.Resource, source.State.Observation); err != nil {
 		return currentMachine, err
 	}
-	if err = CheckTransferredCaptures(vr.ctx, tx, step); err != nil {
+	if err = checkTransferredCaptures(vr.ctx, tx, step); err != nil {
 		return currentMachine, err
 	}
 	generations, err := vr.proofs.CleanupGenerations(vr.ctx, tx, source, CostHolder{
@@ -371,7 +364,7 @@ func (vr *VMReclamation) releaseProof(tx *sql.Tx, step ResourceStep) (VMRecord, 
 	if err != nil {
 		return currentMachine, err
 	}
-	if err = CheckGenerationCounts(vr.ctx, tx, source, generations); err != nil {
+	if err = checkGenerationCounts(vr.ctx, tx, source, generations); err != nil {
 		return currentMachine, err
 	}
 	shape := step.Input.Resource.Config.Shape
@@ -400,7 +393,7 @@ func (vr *VMReclamation) releaseProof(tx *sql.Tx, step ResourceStep) (VMRecord, 
 			return CountVMOwnerHolders(vr.ctx, tx, step.Candidate)
 		},
 		func() (int64, error) {
-			return CountVMImageHolder(vr.ctx, tx, step.Candidate, step.Input.Resource.Config.Image)
+			return countVMImageHolder(vr.ctx, tx, step.Candidate, step.Input.Resource.Config.Image)
 		},
 		func() (int64, error) {
 			return quota.CountMatchingCost(vr.ctx, tx, quota.Cost{

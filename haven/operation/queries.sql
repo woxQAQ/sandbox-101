@@ -20,7 +20,7 @@ UPDATE operation_steps SET status=? WHERE operation_id=? AND step_key=? AND acti
 UPDATE operations SET status='running' WHERE id=? AND status IN ('pending','running');
 
 -- name: InsertOperation :execrows
-INSERT INTO operations(id,scope_kind,scope_id,idem_key,action,request_kind,status,caller_role,request,result,created_at,finished_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?);
+INSERT INTO operations(id,scope_kind,scope_id,idem_key,action,request_kind,status,caller_role,request,result,created_at,finished_at) VALUES(?,?,?,?,?,?,'pending',?,?,?,?,'');
 
 -- name: MarkLiveOperationSucceeded :execrows
 UPDATE operations SET status='succeeded',finished_at=? WHERE id=? AND status IN ('pending','running');

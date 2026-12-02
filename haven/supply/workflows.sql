@@ -13,8 +13,17 @@ FROM operation_steps WHERE operation_id=? AND step_key=?;
 SELECT COUNT(*) FROM operation_steps WHERE operation_id=? AND action='resource_link' AND status IN ('pending','running');
 
 
+-- name: GetFailedSupplyCleanupStatus :one
+SELECT CAST(cleanup_status AS TEXT) AS status FROM operation_steps
+WHERE operation_id=sqlc.arg(operation_id) AND step_key='supply' AND status='failed'
+  AND cleanup_id='supply:' || operation_id AND cleanup_resource_kind='supply'
+  AND cleanup_resource_id=sqlc.arg(sandbox_id) AND cleanup_witness_hash=sqlc.arg(input_hash)
+  AND cleanup_status IN ('pending','done');
+
 -- name: CompletePendingCleanupKind :execrows
-UPDATE operation_steps SET cleanup_status='done' WHERE cleanup_id=sqlc.arg(id) AND operation_id=sqlc.arg(operation_id) AND cleanup_resource_kind=sqlc.arg(resource_kind) AND cleanup_status='pending';
+UPDATE operation_steps SET cleanup_status='done'
+WHERE cleanup_id=sqlc.arg(id) AND operation_id=sqlc.arg(operation_id) AND cleanup_resource_kind=sqlc.arg(resource_kind)
+  AND cleanup_resource_id=sqlc.arg(resource_id) AND cleanup_witness_hash=sqlc.arg(witness_hash) AND cleanup_status='pending';
 -- name: InsertCleanupIntent :execrows
 UPDATE operation_steps SET cleanup_id=sqlc.arg(id),cleanup_resource_kind=sqlc.arg(resource_kind),cleanup_resource_id=sqlc.arg(resource_id),cleanup_status='pending',cleanup_witness_hash=sqlc.arg(witness_hash)
 WHERE operation_id=sqlc.arg(operation_id) AND step_key=sqlc.arg(step_key) AND cleanup_id='';

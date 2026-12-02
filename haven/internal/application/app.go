@@ -133,7 +133,7 @@ type App struct {
 // dispatches pending workflows and reconciles data-plane bindings. The caller
 // must close the returned App to drain workers and release the store writer lock.
 func Open(opts Options) (*App, error) {
-	committer := operation.NewCommitter(publication.Project)
+	finalizer := operation.NewFinalizer(publication.Project)
 
 	if opts.Backend == nil || opts.MaxMemoryMiB <= 0 || opts.MaxVCPUs <= 0 || opts.SafetyBytes < 0 {
 		return nil, fmt.Errorf("%w: runtime and positive host budgets are required", errs.ErrInvalid)
@@ -270,7 +270,7 @@ func Open(opts Options) (*App, error) {
 		Workers:   workers,
 		Proofs:    resourceProofs,
 		Backend:   opts.Backend,
-		Committer: committer,
+		Finalizer: finalizer,
 		Ownership: sandbox.VMReclamationProofs{},
 		Handoff:   sandbox.VMReclamationParticipant{},
 		Usage:     supply.ResourceUsage{},
@@ -337,7 +337,7 @@ func Open(opts Options) (*App, error) {
 		Lifetime:           lifetime,
 		Registry:           service.Ephemeral,
 		Proofs:             resourceProofs,
-		Committer:          committer,
+		Finalizer:          finalizer,
 	}, sandbox.ActivationOptions{
 		Backend: opts.Backend,
 		Guest:   opts.Guest,
@@ -355,7 +355,7 @@ func Open(opts Options) (*App, error) {
 		Proofs:         resourceProofs,
 		Activations:    service.Activations,
 		DirectPolicies: service.DirectPolicies,
-		Committer:      committer,
+		Finalizer:      finalizer,
 		Ownership:      sandbox.ProvisionProofs{},
 		Handoff:        sandbox.ProvisionTxParticipant{},
 	}, sandbox.ProvisionOptions{
@@ -376,7 +376,7 @@ func Open(opts Options) (*App, error) {
 		AdmissionGate:          admissionGate,
 		Workers:                workers,
 		Proofs:                 resourceProofs,
-		Committer:              committer,
+		Finalizer:              finalizer,
 		Commands:               commandIdentity,
 		Ownership:              sandbox.OwnershipProofs{},
 		Availability:           service.Availability,
@@ -400,7 +400,7 @@ func Open(opts Options) (*App, error) {
 		Workers:               workers,
 		Registry:              registry,
 		Proofs:                resourceProofs,
-		Committer:             committer,
+		Finalizer:             finalizer,
 		Activations:           service.Activations,
 		Provisioning:          service.Provisioning,
 		VMReclamation:         service.VMReclamation,
@@ -417,7 +417,7 @@ func Open(opts Options) (*App, error) {
 		Workers:                workers,
 		Registry:               registry,
 		Proofs:                 resourceProofs,
-		Committer:              committer,
+		Finalizer:              finalizer,
 		CommandIdentity:        commandIdentity,
 		AdmissionPolicy:        service.AdmissionPolicy,
 		Activations:            service.Activations,
@@ -444,7 +444,7 @@ func Open(opts Options) (*App, error) {
 		Closing:                lifetime,
 		Registry:               registry,
 		SnapshotProofs:         snapshotProofs,
-		Committer:              committer,
+		Finalizer:              finalizer,
 		CommandIdentity:        commandIdentity,
 		AdmissionPolicy:        service.AdmissionPolicy,
 		Availability:           service.Availability,
@@ -464,7 +464,7 @@ func Open(opts Options) (*App, error) {
 		Workers:                workers,
 		Registry:               registry,
 		Proofs:                 snapshotProofs,
-		Committer:              committer,
+		Finalizer:              finalizer,
 		CommandIdentity:        commandIdentity,
 		AdmissionPolicy:        service.AdmissionPolicy,
 		Availability:           service.Availability,

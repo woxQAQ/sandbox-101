@@ -54,13 +54,13 @@ type SupplyCleanupRequest struct {
 }
 
 type SupplyCleanupInput struct {
-	RequestTenantID string                    `json:"request_tenant_id"`
-	Request         SupplyCleanupRequest      `json:"request"`
-	Original        SupplyStep                `json:"original"`
-	Source          machine.ResourceStep      `json:"source"`
-	Pool            *PoolReservation          `json:"pool,omitempty"`
-	Retired         *ownership.GenerationRef  `json:"retired,omitempty"`
-	CaptureFailures []ownership.GenerationRef `json:"capture_failures,omitempty"`
+	RequestTenantID string                   `json:"request_tenant_id"`
+	Request         SupplyCleanupRequest     `json:"request"`
+	Original        SupplyStep               `json:"original"`
+	Source          machine.ResourceStep     `json:"source"`
+	Pool            *PoolReservation         `json:"pool,omitempty"`
+	Retired         *ownership.StepInputRef  `json:"retired,omitempty"`
+	CaptureFailures []ownership.StepInputRef `json:"capture_failures,omitempty"`
 }
 
 type SupplyCleanupStep struct {

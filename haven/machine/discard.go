@@ -189,7 +189,6 @@ func (vr *VMReclamation) AdmitDiscardForParent(ctx context.Context, request Disc
 		ScopeID:   request.TenantID,
 		Key:       request.Key,
 		Request:   frozen,
-		Status:    "pending",
 		Result:    accepted.Result,
 	}); err != nil {
 		return empty, err
@@ -412,7 +411,7 @@ func (vr *VMReclamation) discardProof(ctx context.Context, tx *sql.Tx, step Disc
 	if err != nil {
 		return currentMachine, err
 	}
-	if err = CheckGenerationCounts(ctx, tx, source, generations); err != nil {
+	if err = checkGenerationCounts(ctx, tx, source, generations); err != nil {
 		return currentMachine, err
 	}
 	expectedBacking := 0

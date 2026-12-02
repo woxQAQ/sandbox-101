@@ -147,6 +147,7 @@ func run(args []string) (result error) {
 		MaxTTL:        cfg.MaxTTL,
 		PausedTTL:     cfg.PausedTTL,
 		MaxWarm:       cfg.MaxWarm,
+		WarmTargets:   cfg.WarmTargets,
 		AuditMaxBytes: cfg.AuditMaxBytes,
 		Interval:      cfg.MaintenanceInterval,
 		EgressFactory: func(callbacks application.EgressCallbacks) (application.Egress, string, error) {

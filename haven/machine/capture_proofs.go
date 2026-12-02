@@ -30,7 +30,7 @@ func CaptureCleanupProof(ctx context.Context, tx *sql.Tx, step CaptureStep, targ
 	if err != nil {
 		return err
 	}
-	if !reflect.DeepEqual(current, step) || step.Status != "succeeded" || step.State.Phase != "complete" || step.State.ResumeRequired || !step.State.Materialized || !step.State.ArtifactsSynced || len(step.State.Files) != 4 || step.State.Boundary == nil || step.Input.Source.Candidate != vm || step.Input.Request.ExpectedInstance != instance {
+	if !reflect.DeepEqual(current, step) || step.Status != "succeeded" || step.State.Phase != "complete" || step.State.ResumeRequired || !step.State.Materialized || !step.State.ArtifactsSynced || !loom.CompleteCaptureFiles(step.State.Files) || step.State.Boundary == nil || step.Input.Source.Candidate != vm || step.Input.Request.ExpectedInstance != instance {
 		return fmt.Errorf("raw capture lacks frozen publication proof")
 	}
 	r := step.Input.Source.Input.Resource
@@ -54,16 +54,16 @@ func CaptureCleanupProof(ctx context.Context, tx *sql.Tx, step CaptureStep, targ
 	if err != nil || count != 1 {
 		return fmt.Errorf("raw capture image dependency missing: %v", err)
 	}
-	if count, err = CountVMSourceCaptureStep(ctx, tx, vm, step.OperationID); err != nil || count != 1 {
+	if count, err = countVMSourceCaptureStep(ctx, tx, vm, step.OperationID); err != nil || count != 1 {
 		return fmt.Errorf("raw capture source VM holder missing: %v", err)
 	}
 	return nil
 }
 
-// LoadPendingReleaseCaptures loads and verifies the captures still pending
+// loadPendingReleaseCaptures loads and verifies the captures still pending
 // cleanup for a released VM; it performs no deletion.
-func LoadPendingReleaseCaptures(ctx context.Context, tx *sql.Tx, vm, instance string) ([]CaptureStep, error) {
-	ids, err := VMCaptureSteps(ctx, tx, vm)
+func loadPendingReleaseCaptures(ctx context.Context, tx *sql.Tx, vm, instance string) ([]CaptureStep, error) {
+	ids, err := vmCaptureSteps(ctx, tx, vm)
 	if err != nil {
 		return nil, err
 	}
@@ -85,7 +85,7 @@ func LoadPendingReleaseCaptures(ctx context.Context, tx *sql.Tx, vm, instance st
 	return captures, nil
 }
 
-func CheckTransferredCaptures(ctx context.Context, tx *sql.Tx, step ResourceStep) error {
+func checkTransferredCaptures(ctx context.Context, tx *sql.Tx, step ResourceStep) error {
 	seen := map[string]bool{}
 	for _, capture := range step.Input.Captures {
 		if seen[capture.OperationID] {
@@ -115,7 +115,7 @@ func CheckTransferredCaptures(ctx context.Context, tx *sql.Tx, step ResourceStep
 	return nil
 }
 
-func CaptureBoundaries(step ResourceStep) []loom.CaptureBoundary {
+func captureBoundaries(step ResourceStep) []loom.CaptureBoundary {
 	var boundaries []loom.CaptureBoundary
 	for _, capture := range step.Input.Captures {
 		if capture.State.Boundary != nil {
@@ -192,7 +192,7 @@ func (c *Captures) captureProof(ctx context.Context, tx *sql.Tx, step CaptureSte
 		return currentMachine, fmt.Errorf("capture source image publication changed: %v", err)
 	}
 	shape := currentMachine.Resource.Config.Shape
-	if count, err := CountSnapshotHostCharge(ctx, tx, publication.ID, (2*shape.MemoryMiB+shape.DiskMiB+224)<<20); err != nil || count != 1 {
+	if count, err := countSnapshotHostCharge(ctx, tx, publication.ID, (2*shape.MemoryMiB+shape.DiskMiB+224)<<20); err != nil || count != 1 {
 		return currentMachine, fmt.Errorf("capture responsibility missing: %v", err)
 	}
 	checks := []func() (int64, error){
@@ -230,7 +230,7 @@ func (c *Captures) captureProof(ctx context.Context, tx *sql.Tx, step CaptureSte
 			})
 		},
 		func() (int64, error) {
-			return CountVMSourceCaptureStep(ctx, tx, source.Candidate, step.OperationID)
+			return countVMSourceCaptureStep(ctx, tx, source.Candidate, step.OperationID)
 		},
 		func() (int64, error) {
 			return CountStepImageHolder(ctx, tx, step.OperationID, currentMachine.Resource.Config.Image)

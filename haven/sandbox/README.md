@@ -16,13 +16,15 @@ pause 分别保留 capture publication、sleep 引用/费用与 VM deletion rece
 
 renew 使用原 owner、deadline 与 fence。reaper 完整读取租约候选后，提交带 observed deadline 的普通生命周期命令；后续续期能阻断旧回收意图。未知、损坏或 SQL 失败保留资源与费用。
 
-fork 先提交全部目标、slot 与 forecast，再在原事务接纳各 branch；效果只在提交后派发。补偿等待每个 discard/release receipt，父终态消费原 branch publication，不从当前 sandbox 重建历史结果。
+接纳使用快照的子操作时，在写入子 operation、VM 和费用的事务中核对快照使用资格。公开 claim 和 refill 按租户核对 publication。fork 分支、warm fallback 和 rollback restore 按原 snapshot、父 operation 和 step key 核对仍有效的 source lease。暂停后 resume 核对原 Sandbox 仍持有同一 sleep snapshot，并核对冻结的目标身份与 slot。取消公开发布后，已接纳工作流仍能凭原责任推进。
+
+fork 先提交全部目标、slot 与 forecast，再在一个分配事务中接纳所有 branch。加载已分配批次时，按提交顺序核对每个目标 Sandbox、分支角色、clone 请求、operation 和候选 VM，整批核验通过后派发。零分支补偿核对整笔 forecast 和未分配目标，已分配批次的补偿核对每个原分支的 discard/release receipt。父操作从原 branch publication 交付终态。
 
 warm claim 从进程内队列原子选择 ready 成员、接管 slot、settings 与 activation；fallback 保留原 snapshot、零 slot 出生证明与失败 activation。Supply 的 pool 写入和 sandbox 的 slot/归属写入使用同一事务，原 CAS/RequireOne 条件保持。
 
 ## 命令、secret 与投递
 
-operation.CommandIdentity 负责原角色 MAC、幂等凭据匹配及 accepted operation 的内存 secret 恢复。AdmissionPolicy 验证环境、policy、TTL，分离 guest 值、host secret 与描述；只有净化后的命令进入 SQLite。完整 secret 仅留在共享 ephemeral.Registry，publication 不保留凭据。
+`operation.RetryIdentity` 核验调用者权限，比较冻结的角色与提交参数。新命令在接纳前检查 host-only 与注入变量的内联值。`AdmissionPolicy` 验证 env、policy 与 TTL，按凭据版本从节点私有来源解析真值。SQLite 中的命令只记录 guest 可见值、凭据版本及注入描述。
 
 `OperationViews.Get` 按调用者权限读取 operation 状态与冻结结果，并在读取时派生 sandbox token。DirectBindings 核验业务设置和原 activation，再借 machine 执行物理 policy；回收闭包固定原实例与原 operation。配置失败和持久完成失败继续保留 fence，不能误撤后继实例。
 

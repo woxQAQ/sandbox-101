@@ -216,6 +216,10 @@ type Connection struct {
 	unusable bool
 }
 
+// Call serializes admission: use it for RPC. The promoted net.Conn methods and
+// Send/Receive bypass that discipline and are the raw duplex channel; mixing
+// them with concurrent Call use interleaves frames and is unsupported.
+
 func (c *Connection) acquire(ctx context.Context) error {
 	c.once.Do(func() {
 		c.admit = make(chan struct{}, 1)

@@ -63,6 +63,49 @@ func (q *Queries) CountPendingCleanupResource(ctx context.Context, arg CountPend
 	return count, err
 }
 
+const findUnlinkedPendingForkBranch = `-- name: FindUnlinkedPendingForkBranch :one
+SELECT o.id FROM operations o
+WHERE o.scope_kind='tenant' AND o.status IN ('pending','running')
+  AND o.request_kind='resource_command' AND json_extract(o.request,'$.command.action')='fork_branch'
+  AND NOT EXISTS (
+    SELECT 1 FROM operation_steps l JOIN operation_steps g ON g.operation_id=l.operation_id
+    WHERE l.action='resource_link' AND l.child_operation_id=o.id AND l.child_kind='clone'
+      AND l.step_key GLOB 'link:branch:*' AND o.idem_key=l.operation_id || ':' || substr(l.step_key,6)
+      AND g.step_key='fork_group' AND g.action='fork' AND g.status='running' AND g.phase='allocated'
+  ) LIMIT 1
+`
+
+// A live fork branch can only belong to an allocated batch. The admitted
+// command still identifies it when the parent root or its link is missing.
+func (q *Queries) FindUnlinkedPendingForkBranch(ctx context.Context) (string, error) {
+	row := q.db.QueryRowContext(ctx, findUnlinkedPendingForkBranch)
+	var id string
+	err := row.Scan(&id)
+	return id, err
+}
+
+const forkBranchDispatch = `-- name: ForkBranchDispatch :one
+SELECT o.status, CAST(COALESCE(json_extract(o.request,'$.command.action'),'') AS TEXT) AS command_action,
+       EXISTS(SELECT 1 FROM operation_steps l WHERE l.action='resource_link'
+              AND l.child_operation_id=o.id AND l.step_key GLOB 'link:branch:*') AS linked
+FROM operations o WHERE o.id=?
+`
+
+type ForkBranchDispatchRow struct {
+	Status        string
+	CommandAction string
+	Linked        int64
+}
+
+// An unfinished branch remains under its batch if the command or the parent
+// link identifies it. A changed command cannot turn a linked branch into an independent clone.
+func (q *Queries) ForkBranchDispatch(ctx context.Context, id string) (ForkBranchDispatchRow, error) {
+	row := q.db.QueryRowContext(ctx, forkBranchDispatch, id)
+	var i ForkBranchDispatchRow
+	err := row.Scan(&i.Status, &i.CommandAction, &i.Linked)
+	return i, err
+}
+
 const getLatestActivationStep = `-- name: GetLatestActivationStep :one
 SELECT step_key,input_hash,input,status,phase,candidate_resource_id,expected_instance,action FROM operation_steps WHERE operation_id=? AND action='activate' ORDER BY rowid DESC LIMIT 1
 `

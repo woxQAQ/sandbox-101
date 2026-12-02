@@ -3,6 +3,7 @@ package loom
 import (
 	"context"
 	"fmt"
+	"maps"
 	"path/filepath"
 )
 
@@ -19,47 +20,23 @@ type SnapshotDeletionTarget struct {
 func InspectSnapshotDeletion(ctx context.Context, stateRoot string, target SnapshotDeletionTarget) (DeletionIntent, error) {
 	id, dirIdentity, files := target.ID, target.SnapshotDirIdentity, target.Files
 	var empty DeletionIntent
-	if !ValidResourceID(id, "snap-") || dirIdentity.Inode == 0 || len(files) != 4 {
+	if !ValidResourceID(id, "snap-") || dirIdentity.Inode == 0 || !CompleteCaptureFiles(files) {
 		return empty, fmt.Errorf("snapshot deletion target proof missing")
 	}
 	path := filepath.Join(stateRoot, "snapshots", id)
-	root, err := OpenCaptureDir(path)
+	if err := verifySnapshotDirectory(path, dirIdentity); err != nil {
+		return empty, err
+	}
+	allowed := maps.Clone(files)
+	allowed["manifest.json"] = ""
+	paths, err := ownedDirectoryFiles(ctx, stateRoot, path, allowed)
 	if err != nil {
 		return empty, err
 	}
-	info, err := root.Stat()
-	closeErr := root.Close()
-	if err != nil {
-		return empty, err
-	}
-	if closeErr != nil {
-		return empty, closeErr
-	}
-	if IdentityOf(info) != dirIdentity {
-		return empty, fmt.Errorf("snapshot directory identity changed")
-	}
-	allowed := map[string]string{
-		"manifest.json": "",
-	}
-	for _, name := range []string{
-		"ch/config.json",
-		"ch/state.json",
-		"ch/memory-ranges",
-		"disk.raw",
-	} {
-		if files[name] == "" {
-			return empty, fmt.Errorf("snapshot artifact digest missing")
-		}
-		allowed[name] = files[name]
-	}
-	paths, err := OwnedDirectoryFiles(ctx, stateRoot, path, allowed)
-	if err != nil {
-		return empty, err
-	}
-	if len(paths) != 5 {
+	if len(paths) != len(allowed) {
 		return empty, fmt.Errorf("snapshot published artifact set incomplete")
 	}
-	intent, err := InspectDeletion(ctx, path, paths, true)
+	intent, err := inspectDeletion(ctx, path, paths, true)
 	if err != nil {
 		return empty, err
 	}
@@ -67,18 +44,18 @@ func InspectSnapshotDeletion(ctx context.Context, stateRoot string, target Snaps
 }
 
 func VerifySnapshotDeletion(intent DeletionIntent, path string, dirIdentity FileIdentity) error {
-	if intent.Format != 1 || !intent.Dir || intent.Path != path || intent.Nodes["."] != dirIdentity {
+	if dirIdentity.Inode == 0 || intent.Nodes["."] != dirIdentity {
 		return fmt.Errorf("snapshot deletion receipt differs from snapshot directory identity")
 	}
-	for _, name := range []string{
-		"ch",
-		"ch/config.json",
-		"ch/state.json",
-		"ch/memory-ranges",
-		"disk.raw",
-		"manifest.json",
-	} {
-		if intent.Nodes[name].Inode == 0 {
+	if intent.Format != 1 || !intent.Dir || intent.Path != path {
+		return fmt.Errorf("snapshot deletion receipt differs from snapshot directory")
+	}
+	// The receipt also pins the publication root, ch directory and manifest.
+	if len(intent.Nodes) != len(restoreNames)+3 || intent.Nodes["ch"].Inode == 0 || intent.Nodes["manifest.json"].Inode == 0 {
+		return fmt.Errorf("snapshot deletion receipt differs from published artifact set")
+	}
+	for _, name := range restoreNames {
+		if intent.Nodes[captureFilePath(name)].Inode == 0 {
 			return fmt.Errorf("snapshot deletion receipt lacks published artifact")
 		}
 	}

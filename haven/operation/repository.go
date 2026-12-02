@@ -1,4 +1,3 @@
-// Package operation owns durable request identities, steps and publications.
 package operation
 
 import (

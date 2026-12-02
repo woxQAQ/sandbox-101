@@ -59,7 +59,7 @@ func LoadChildOperationInTx(ctx context.Context, tx *sql.Tx, parent, role string
 		Candidate:   row.CandidateResourceID,
 	}
 	if operation.Digest(operation.Encode(childOp)) != row.InputHash {
-		return childOp, row.Status, fmt.Errorf("child operation checksum changed")
+		return childOp, row.Status, fmt.Errorf("%w: child operation checksum changed", errs.ErrManualRecovery)
 	}
 	return childOp, row.Status, nil
 }

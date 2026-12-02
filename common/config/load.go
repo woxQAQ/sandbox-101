@@ -19,8 +19,8 @@ import (
 // names. The flag set must include a string "config" flag, and the struct must
 // include its corresponding field. No configuration file is discovered implicitly.
 // Explicit flags take precedence over prefixed environment variables, the file,
-// and flag defaults, in that order.
-func Load(flags *pflag.FlagSet, prefix string, out any) error {
+// and flag defaults, in that order. Optional hooks decode command-specific types.
+func Load(flags *pflag.FlagSet, prefix string, out any, hooks ...mapstructure.DecodeHookFunc) error {
 	v := viper.New()
 	v.SetEnvPrefix(prefix)
 	v.SetEnvKeyReplacer(strings.NewReplacer("-", "_"))
@@ -46,7 +46,8 @@ func Load(flags *pflag.FlagSet, prefix string, out any) error {
 		// Check the flat file keys before merging: Viper's AllSettings omits
 		// null values and empty maps, so UnmarshalExact alone cannot check them.
 		for key, value := range values {
-			if flags.Lookup(strings.ToLower(key)) == nil {
+			name := strings.ToLower(key)
+			if flag := flags.Lookup(name); flag == nil || flag.Name != name {
 				return fmt.Errorf("config %q: unknown key %q", path, key)
 			}
 			if value == nil {
@@ -59,11 +60,11 @@ func Load(flags *pflag.FlagSet, prefix string, out any) error {
 	}
 	if err := v.UnmarshalExact(out, func(c *mapstructure.DecoderConfig) {
 		c.WeaklyTypedInput = false
-		c.DecodeHook = mapstructure.ComposeDecodeHookFunc(
+		c.DecodeHook = mapstructure.ComposeDecodeHookFunc(append(hooks,
 			exactNumber,
 			mapstructure.StringToTimeDurationHookFunc(),
 			mapstructure.StringToBasicTypeHookFunc(),
-		)
+		)...)
 	}); err != nil {
 		return fmt.Errorf("decode config: %w", err)
 	}

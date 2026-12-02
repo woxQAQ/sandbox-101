@@ -58,7 +58,7 @@ type SupplyDependencies struct {
 	AdmissionGate          execution.AdmissionGate
 	Workers                *execution.Workers
 	Proofs                 machine.ResourceProofs
-	Committer              *operation.Committer
+	Finalizer              *operation.Finalizer
 	Commands               *operation.RetryIdentity
 	Availability           *execution.Availability
 	Provisioning           BareProvisioner
@@ -91,7 +91,7 @@ type Supply struct {
 	directPolicies         *machine.DirectPolicies
 	childOperations        *machine.ChildOperations
 	opts                   SupplyOptions
-	committer              *operation.Committer
+	finalizer              *operation.Finalizer
 }
 
 func NewSupply(state *store.State, dependencies SupplyDependencies, options SupplyOptions) *Supply {
@@ -115,7 +115,7 @@ func NewSupply(state *store.State, dependencies SupplyDependencies, options Supp
 		directPolicies:         dependencies.DirectPolicies,
 		childOperations:        dependencies.ChildOperations,
 		opts:                   options,
-		committer:              dependencies.Committer,
+		finalizer:              dependencies.Finalizer,
 	}
 }
 

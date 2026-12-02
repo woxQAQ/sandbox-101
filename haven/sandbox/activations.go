@@ -58,7 +58,7 @@ type ActivationDependencies struct {
 	Lifetime           *execution.Lifetime
 	Registry           *ephemeral.Registry
 	Proofs             machine.ResourceProofs
-	Committer          *operation.Committer
+	Finalizer          *operation.Finalizer
 }
 
 // Activations establishes guest delivery under a frozen configuration. The
@@ -77,7 +77,7 @@ type Activations struct {
 	epoch              string
 	registry           *ephemeral.Registry
 	faultPoint         func(string) error
-	committer          *operation.Committer
+	finalizer          *operation.Finalizer
 }
 
 func NewActivations(state *store.State, dependencies ActivationDependencies, options ActivationOptions) *Activations {
@@ -95,7 +95,7 @@ func NewActivations(state *store.State, dependencies ActivationDependencies, opt
 		epoch:              options.Epoch,
 		registry:           dependencies.Registry,
 		faultPoint:         options.Fault,
-		committer:          dependencies.Committer,
+		finalizer:          dependencies.Finalizer,
 	}
 }
 
@@ -165,6 +165,13 @@ func transitionActivation(ctx context.Context, tx *sql.Tx, step ActivationStep, 
 func (a *Activations) Resume(operationID string) (bool, error) {
 	activation, err := LoadActivation(a.ctx, a.store.Database, operationID)
 	if err == nil && activation.Input.ResourceOperation != operationID {
+		branch, err := pendingForkBranch(a.ctx, a.store.Database, operationID)
+		if err != nil {
+			return true, err
+		}
+		if branch {
+			return true, fmt.Errorf("%w: fork branch activation lost its own resource operation", errs.ErrManualRecovery)
+		}
 		source, lookup := machine.LoadResourceStep(a.ctx, a.store.Database, activation.Input.ResourceOperation)
 		if lookup != nil {
 			return false, lookup
@@ -226,15 +233,6 @@ func (a *Activations) blockActivationGuarded(step ActivationStep, source machine
 	if err != nil {
 		return errors.Join(cleanupErr, err)
 	}
-	var outcomes []operation.Outcome
-	if !operation.IsTerminal(status) && !step.Input.AllowFallback {
-		result.Error = "sandbox activation could not establish delivery"
-		outcomes = append(outcomes, operation.Outcome{
-			ID:     step.OperationID,
-			Result: result,
-			Failed: true,
-		})
-	}
 	if queryErr == nil && fence == step.OperationID {
 		record, err := LoadSandbox(ctx, tx, step.Input.SandboxID, step.Input.TenantID)
 		if err != nil {
@@ -252,8 +250,11 @@ func (a *Activations) blockActivationGuarded(step ActivationStep, source machine
 			}
 		}
 	}
-	if err = a.committer.Complete(tx, outcomes...); err != nil {
-		return errors.Join(cleanupErr, err)
+	if !operation.IsTerminal(status) && !step.Input.AllowFallback {
+		result.Error = "sandbox activation could not establish delivery"
+		if err = a.finalizer.Apply(ctx, tx, operation.Fail(step.OperationID, result)); err != nil {
+			return errors.Join(cleanupErr, err)
+		}
 	}
 	if err = tx.Commit(); err != nil {
 		return errors.Join(cleanupErr, err)
@@ -266,7 +267,7 @@ func (a *Activations) activationSecrets(step ActivationStep) (map[string]egress.
 	if len(secrets) == 0 && len(step.Input.Settings.Secrets) != 0 {
 		// The frozen credential version resolves values from the node-private
 		// source, so a restart does not require re-delivering secret truth.
-		resolved, err := ResolveCredentialsVersion(a.store.Credentials, step.Input.Settings.CredentialsVersion, step.Input.TenantID, step.Input.Settings.Secrets)
+		resolved, err := resolveCredentialsVersion(a.store.Credentials, step.Input.Settings.CredentialsVersion, step.Input.TenantID, step.Input.Settings.Secrets)
 		if err != nil {
 			return nil, err
 		}
@@ -368,17 +369,17 @@ func LoadActivation(ctx context.Context, query store.DBTX, id string) (Activatio
 		return step, err
 	}
 	if operation.Digest(record.Input) != step.Hash {
-		return step, fmt.Errorf("activation input checksum changed")
+		return step, fmt.Errorf("%w: activation input checksum changed", errs.ErrManualRecovery)
 	}
 	if err = json.Unmarshal(record.Input, &step.Input); err != nil {
-		return step, err
+		return step, fmt.Errorf("%w: invalid activation input: %v", errs.ErrManualRecovery, err)
 	}
 	step.Phase = record.Phase.String
 	if step.Key != ActivationKey(step.Input.Attempt) {
-		return step, fmt.Errorf("activation attempt key changed")
+		return step, fmt.Errorf("%w: activation attempt key changed", errs.ErrManualRecovery)
 	}
 	if record.Action != activateAction || record.ExpectedInstance != step.Input.ExpectedInstance || record.CandidateResourceID == "" {
-		return step, fmt.Errorf("activation frozen identity changed")
+		return step, fmt.Errorf("%w: activation frozen identity changed", errs.ErrManualRecovery)
 	}
 	return step, nil
 }

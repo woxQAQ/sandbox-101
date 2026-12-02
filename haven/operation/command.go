@@ -3,8 +3,11 @@ package operation
 import (
 	"context"
 	"fmt"
+	"reflect"
+	"slices"
 	"time"
 
+	"github.com/woxQAQ/haven/internal/errs"
 	"github.com/woxQAQ/haven/types"
 )
 
@@ -59,21 +62,61 @@ func CommandRequest(command Intent) Request {
 	}
 }
 
+// ValidateCredentialValues checks that a command can be frozen without storing
+// a host-only or injected value. An absent command carries no credentials.
+func (command *Intent) ValidateCredentialValues() error {
+	if command == nil {
+		return nil
+	}
+	for name, value := range command.Env {
+		if value.Value != "" && (value.IsSecret() || value.Inject != nil) {
+			return fmt.Errorf("%w: environment %s carries an unpurged credential", errs.ErrInvalid, name)
+		}
+	}
+	return nil
+}
+
+func (c Intent) equal(other Intent) bool {
+	if !c.LeaseDeadline.Equal(other.LeaseDeadline) || !slices.Equal(c.Policy.AllowedHosts, other.Policy.AllowedHosts) || !slices.Equal(c.Policy.AllowedCIDRs, other.Policy.AllowedCIDRs) {
+		return false
+	}
+	c.LeaseDeadline = other.LeaseDeadline
+	c.Policy.AllowedHosts = nil
+	other.Policy.AllowedHosts = nil
+	c.Policy.AllowedCIDRs = nil
+	other.Policy.AllowedCIDRs = nil
+	c.Env = canonicalEnv(c.Env)
+	other.Env = canonicalEnv(other.Env)
+	return reflect.DeepEqual(c, other)
+}
+
+// canonicalEnv copies the submitted values and descriptors using the frozen
+// representation of empty host lists. Credential values still participate in equality.
+func canonicalEnv(env map[string]types.EnvVar) map[string]types.EnvVar {
+	if len(env) == 0 {
+		return nil
+	}
+	result := make(map[string]types.EnvVar, len(env))
+	for key, value := range env {
+		if value.Inject != nil {
+			inject := *value.Inject
+			inject.Hosts = append([]string(nil), inject.Hosts...)
+			value.Inject = &inject
+		}
+		result[key] = value
+	}
+	return result
+}
+
 func SanitizedCommand(command Intent) Intent {
-	result := command
-	result.Env = map[string]types.EnvVar{}
+	command.Env = canonicalEnv(command.Env)
 	for key, value := range command.Env {
 		if value.IsSecret() {
 			value.Value = ""
+			command.Env[key] = value
 		}
-		if value.Inject != nil {
-			copy := *value.Inject
-			copy.Hosts = append([]string(nil), copy.Hosts...)
-			value.Inject = &copy
-		}
-		result.Env[key] = value
 	}
-	return result
+	return command
 }
 
 // LiveTenantRequestAndResult returns the admitted parameters and result in one snapshot.

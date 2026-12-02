@@ -58,9 +58,8 @@ func (r *Repository) ReplaceLiveResult(ctx context.Context, id string, result Re
 
 // RetryIdentity authorizes idempotent replay matching for tenant commands.
 // It compares the frozen request document and caller role against the
-// incoming retry; credential versions ride inside the frozen command, so a
-// retry under a different version is a different request. Secret values are
-// never part of this comparison: requests carry references only.
+// incoming retry. The credential version and injection descriptors identify
+// credentials in a public command. Matching requires no credential store lookup.
 type RetryIdentity struct {
 	repository       *Repository
 	operationMonitor *Monitor
@@ -73,12 +72,12 @@ func NewRetryIdentity(repository *Repository, operations *Monitor) *RetryIdentit
 	}
 }
 
-// Existing returns the operation matching this retry. The caller restores
-// credentials and schedules resumption only after a non-terminal match.
+// Existing matches an occupied key against the raw submission. For an unused key,
+// it validates credential values before the caller can sanitize or admit the command.
 func (ci *RetryIdentity) Existing(ctx context.Context, principal authorization.Principal, key string, command Intent) (State, bool, error) {
 	id, err := ci.repository.OperationIDByTenantKey(ctx, principal.TenantID, key)
 	if errors.Is(err, sql.ErrNoRows) {
-		return State{}, false, nil
+		return State{}, false, command.ValidateCredentialValues()
 	}
 	if err != nil {
 		return State{}, false, err
@@ -108,7 +107,9 @@ func matchRetry(source ProjectionSource, principal authorization.Principal, comm
 	if frozen == nil {
 		frozen = source.Request.Command
 	}
-	if frozen == nil || source.Request.Action != command.Action || !frozen.equal(SanitizedCommand(command)) {
+	// Resource-backed commands also have a physical action (for example clone).
+	// Compare the public command as submitted, including any inline value on the retry.
+	if frozen == nil || !frozen.equal(command) {
 		return fmt.Errorf("%w: idempotency key has different parameters", errs.ErrConflict)
 	}
 	if source.CallerRole != CallerRole(principal) {

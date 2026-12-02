@@ -30,6 +30,18 @@ flowchart LR
 
 daemon 的 `--log-level` 接受 debug/info/warn/error，`--log-format` 接受 text/json，默认 info/text。两者遵循相同配置优先级，日志写 stderr；`common/logging` 只初始化标准 slog handler。CLI flags 的注册与解析位于 `haven/cmd/havenctl`，通用文件/env/flag 解码在 `common/config`。
 
+`warm-targets` 指定每个租户的已发布 snapshot 应保留多少台可领取的 VM。下面的配置为 `team-a` 的一个 snapshot 保留两台 VM。
+
+```yaml
+max-warm: 4
+warm-targets:
+  - tenant: team-a
+    snapshot: snap-0123456789abcdef0123456789abcdef
+    target: 2
+```
+
+CLI 可重复传入 `--warm-target TENANT/SNAPSHOT=COUNT`。环境变量 `HAVEN_WARM_TARGETS` 接受同一格式的条目，多个条目用逗号分隔。高优先级来源替换整个列表。`--warm-target=` 清空此前的 CLI 条目，此后传入的条目按顺序追加。单独使用 `--warm-target=`、设置空环境变量或在文件中指定 `warm-targets: []` 均表示空列表，默认也为空。每个 `(tenant, snapshot)` 组合只能出现一次，计数为 1 到 `max-warm` 的整数，默认上限为 32。调整目标后重启 daemon 生效。
+
 首次启动只对新的空私有 state 目录使用 `--init`：
 
 ```nu
@@ -63,7 +75,7 @@ JSON 类型位于 [types](../types/types.go)，错误 payload 为 `types.ApiErro
 
 Bearer 鉴权、root 的 `X-Tenant-ID`、未知与 foreign 对象同为 404 的边界保持。sandbox token 只能读取自身对象并提交 renew/release；操作查询只允许自身 renew/release。已终止 token 仅能通过对应操作 GET 读取历史结果，不能重新访问业务或数据面。root fork 或 build 通过 `X-Tenant-ID` 指定资源租户。
 
-mutation 使用 1–256 字节稳定 `Idempotency-Key`。同键异参返回 409；取消只结束等待，已接纳工作仍按服务生命周期推进。`Prefer: respond-async` 返回 202、原 operation JSON 与 `Location`；同步请求返回 Result。状态与冻结结果在同一 SQLite 读 snapshot 中查询，避免完成并发被误判为历史缺失。终态视图与工作流终态在同一事务冻结，后续 configure、续租、release 或重启不重新投影旧结果。冻结记录不包含 HTTP 错误 DTO、诊断或 bearer token；HTTP 错误在响应时生成，token 在已授权查询时派生。包含 transport 字段的旧/损坏记录明确拒绝，不在原数据库中自动改写。
+产生 operation 的 mutation 使用 1–256 字节稳定 `Idempotency-Key`。同键异参返回 409；取消只结束等待，已接纳工作仍按服务生命周期推进。凭据版本创建不经 operation，每次成功生成新的不可变版本。`Prefer: respond-async` 返回 202、原 operation JSON 与 `Location`；同步请求返回 Result。状态与冻结结果在同一 SQLite 读 snapshot 中查询，避免完成并发被误判为历史缺失。终态视图与工作流终态在同一事务冻结，后续 configure、续租、release 或重启不重新投影旧结果。冻结记录不包含 HTTP 错误 DTO、诊断或 bearer token；HTTP 错误在响应时生成，token 在已授权查询时派生。包含 transport 字段的旧/损坏记录明确拒绝，不在原数据库中自动改写。
 
 HTTP body 上限为 1 MiB，解码拒绝未知字段和多余 JSON 值。业务和本机管理 HTTP 共同选择失败响应的状态、`code` 和公开 `message`。常规分类为 invalid→400、forbidden→403、not_found→404、conflict→409、resource_exhausted→429、incompatible→422、result_unknown/manual_recovery_required→503、internal→500。业务路由 method 不受支持时返回 405/invalid，Upgrade 缺头返回 426/invalid，Preview 上游不可用返回 502/internal。
 
@@ -112,7 +124,7 @@ haven --state-dir /private/new-recovery-state --mode doctor
 
 restore 只写新目录，先建立 `RECOVERY_REQUIRED`。review 验证备份组件未变并记录人工说明；它只解除 metadata 打开 gate，不授予重放、接管、数据面或 GC 权限。`doctor` 在独占锁下核验 metadata，不创建 runtime 或启动工作流；它没有承诺只读文件系统打开或有界恢复扫描。017/020/021 仍暂停。
 
-Haven 发布前的 store schema 版本随阶段推进（030 阶段 4c 起 user_version 为 **8**），表结构直接维护在同一份 baseline SQL 中。空库在 writer lock 下原子写入 schema、application ID、user_version 和 Goose 的零号记录；版本不符的旧布局直接拒绝，保留现场供人工恢复。详见 [store 契约](../haven/store/README.md)。
+Haven 发布前的 `user_version` 固定为 **0**，表结构直接维护在同一份 baseline SQL 中。空库在 writer lock 下原子写入 schema、application ID、user_version 和 Goose 的零号记录；打开已有库时，只读核验版本和实际 schema，布局不符的库保留供人工恢复。详见 [store 契约](../haven/store/README.md)。
 
 ## 验证范围
 

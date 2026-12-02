@@ -83,13 +83,7 @@ func (wc *WarmClaims) runWarmClaim(step WarmClaimStep) (runErr error) {
 		if err = image.VerifyFiles(manifest, filepath.Join(wc.store.Directory, "images", manifest.Digest[7:])); err != nil {
 			return err
 		}
-		restoreSource, err := wc.proofs.Snapshots().LoadSnapshotSourceForRestore(wc.ctx, wc.store.Database, spec.TenantID, spec.SnapshotID)
-		if err != nil {
-			return err
-		}
-		if !reflect.DeepEqual(restoreSource, step.Input.RestoreSource) {
-			return fmt.Errorf("%w: frozen fallback source publication changed", errs.ErrConflict)
-		}
+		restoreSource := step.Input.RestoreSource
 		if err = machine.VerifyRestoreSourceFiles(restoreSource); err != nil {
 			return err
 		}
@@ -108,8 +102,8 @@ func (wc *WarmClaims) runWarmClaim(step WarmClaimStep) (runErr error) {
 			Input:    step.Input,
 			Role:     "fallback",
 		}
-		identity := destination.Identity
-		identity.ProvisionSource = "golden"
+		birth := destination.Birth
+		birth.ProvisionSource = "golden"
 		if _, err = wc.provisioning.Admit(wc.ctx, ProvisionAdmission{
 			Request: supply.ProvisionRequest{
 				TenantID:         spec.TenantID,
@@ -117,10 +111,10 @@ func (wc *WarmClaims) runWarmClaim(step WarmClaimStep) (runErr error) {
 				OperationRequest: operationRequest,
 				Spec:             spec,
 				Image:            manifest,
-				Restore:          &restoreSource,
 			},
+			Restore: leasedSnapshot(restoreSource, step.OperationID, warmClaimStepKey),
 			Target: &ProvisionTarget{
-				Identity:      &identity,
+				Birth:         &birth,
 				Sandbox:       destination,
 				SlotOperation: step.Input.Source.Input.SlotOperation,
 				SlotHolder:    "claim:" + step.OperationID,
@@ -146,7 +140,7 @@ func (wc *WarmClaims) runWarmClaim(step WarmClaimStep) (runErr error) {
 	return wc.activations.activateVM(source.Candidate, step.OperationID)
 }
 
-func RetireWarmClaimLease(ctx context.Context, tx *sql.Tx, parent WarmClaimStep) error {
+func retireWarmClaimLease(ctx context.Context, tx *sql.Tx, parent WarmClaimStep) error {
 	return machine.ReleaseSnapshotSource(ctx, tx, machine.SourceLease{
 		SnapshotID:  parent.Input.RestoreSource.Snapshot.ID,
 		OperationID: parent.OperationID,
@@ -154,9 +148,9 @@ func RetireWarmClaimLease(ctx context.Context, tx *sql.Tx, parent WarmClaimStep)
 	})
 }
 
-// CompleteWarmClaimOnActivation transfers the selected pool responsibility in the caller's
+// completeWarmClaimOnActivation transfers the selected pool responsibility in the caller's
 // activation transaction. A later publication failure rolls back the handoff.
-func CompleteWarmClaimOnActivation(ctx context.Context, tx *sql.Tx, activation ActivationStep) error {
+func completeWarmClaimOnActivation(ctx context.Context, tx *sql.Tx, activation ActivationStep) error {
 	parent, err := LoadWarmClaimInTx(ctx, tx, activation.OperationID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
@@ -172,7 +166,7 @@ func CompleteWarmClaimOnActivation(ctx context.Context, tx *sql.Tx, activation A
 		if parent.State.Phase != warmSelected || activation.Input.ResourceOperation != parent.Input.Source.OperationID || activation.Input.ExpectedInstance != parent.Input.Pool.Instance {
 			return fmt.Errorf("warm completion original selection changed")
 		}
-		reservation, status, err := supply.LoadPoolReservation(ctx, tx, parent.Input.PoolID)
+		reservation, status, err := supply.LoadPoolReservationInTx(ctx, tx, parent.Input.PoolID)
 		if err != nil {
 			return err
 		}
@@ -204,13 +198,13 @@ func CompleteWarmClaimOnActivation(ctx context.Context, tx *sql.Tx, activation A
 		if retired.Status != "succeeded" || retired.State.Phase != "complete" || retired.Input.SourceOperation != parent.Input.Source.OperationID {
 			return fmt.Errorf("fallback warm retirement receipt changed")
 		}
-		if err = supply.RequireRetiredWarm(ctx, tx, parent.Input.PoolID); err != nil {
+		if err = supply.RequireWarmRetired(ctx, tx, parent.Input.PoolID); err != nil {
 			return err
 		}
 	default:
 		return fmt.Errorf("unknown warm claim activation attempt")
 	}
-	if err = RetireWarmClaimLease(ctx, tx, parent); err != nil {
+	if err = retireWarmClaimLease(ctx, tx, parent); err != nil {
 		return err
 	}
 	if err = transitionWarmClaim(ctx, tx, parent, warmComplete, "succeeded"); err != nil {
@@ -278,15 +272,6 @@ func (wc *WarmClaims) failWarmClaim(step WarmClaimStep) error {
 	if err = transitionWarmClaim(wc.ctx, tx, current, claimFailed, "failed"); err != nil {
 		return err
 	}
-	var outcomes []operation.Outcome
-	if !operation.IsTerminal(status) {
-		result.Error = "warm claim fallback failed; resource responsibility retained"
-		outcomes = append(outcomes, operation.Outcome{
-			ID:     step.OperationID,
-			Result: result,
-			Failed: true,
-		})
-	}
 	if err = store.RequireOne(dbgen.New(tx).InsertCleanupIntent(wc.ctx, dbgen.InsertCleanupIntentParams{
 		ID:           "warm_claim:" + step.OperationID,
 		OperationID:  step.OperationID,
@@ -297,15 +282,18 @@ func (wc *WarmClaims) failWarmClaim(step WarmClaimStep) error {
 	})); err != nil {
 		return err
 	}
-	if err = wc.committer.Complete(tx, outcomes...); err != nil {
-		return err
+	if !operation.IsTerminal(status) {
+		result.Error = "warm claim fallback failed; resource responsibility retained"
+		if err = wc.finalizer.Apply(wc.ctx, tx, operation.Fail(step.OperationID, result)); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }
 
 // RetireSupersededIn joins warm pool/lease retirement to the release transaction.
-// The caller retains transaction and publication ownership.
-func (wc *WarmClaims) RetireSupersededIn(tx *sql.Tx, release LifecycleStep) ([]operation.Outcome, error) {
+// The caller applies the returned transition together with the release outcome.
+func (wc *WarmClaims) RetireSupersededIn(tx *sql.Tx, release LifecycleStep) ([]operation.Transition, error) {
 	parent, err := LoadWarmClaimInTx(wc.ctx, tx, release.Input.PriorFence)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -319,7 +307,7 @@ func (wc *WarmClaims) RetireSupersededIn(tx *sql.Tx, release LifecycleStep) ([]o
 	if parent.Status == "succeeded" {
 		return nil, fmt.Errorf("completed warm claim retained a configuration fence")
 	}
-	reservation, status, err := supply.LoadPoolReservation(wc.ctx, tx, parent.Input.PoolID)
+	reservation, status, err := supply.LoadPoolReservationInTx(wc.ctx, tx, parent.Input.PoolID)
 	if err == nil {
 		if status != "selected" || !reflect.DeepEqual(reservation, parent.Input.Pool) || release.Input.Sandbox.VMID != reservation.VMID {
 			return nil, fmt.Errorf("release superseded pool responsibility changed")
@@ -330,7 +318,7 @@ func (wc *WarmClaims) RetireSupersededIn(tx *sql.Tx, release LifecycleStep) ([]o
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
 	}
-	if err = RetireWarmClaimLease(wc.ctx, tx, parent); err != nil {
+	if err = retireWarmClaimLease(wc.ctx, tx, parent); err != nil {
 		return nil, err
 	}
 	operations := operation.NewInTx(tx)
@@ -343,15 +331,6 @@ func (wc *WarmClaims) RetireSupersededIn(tx *sql.Tx, release LifecycleStep) ([]o
 	if err != nil {
 		return nil, err
 	}
-	var outcomes []operation.Outcome
-	if !operation.IsTerminal(state) {
-		result.Error = "warm claim superseded by release"
-		outcomes = append(outcomes, operation.Outcome{
-			ID:     parent.OperationID,
-			Result: result,
-			Failed: true,
-		})
-	}
 	if err = dbgen.New(tx).CompletePendingCleanupIfPresent(wc.ctx, dbgen.CompletePendingCleanupIfPresentParams{
 		ID:           "warm_claim:" + parent.OperationID,
 		OperationID:  parent.OperationID,
@@ -359,7 +338,11 @@ func (wc *WarmClaims) RetireSupersededIn(tx *sql.Tx, release LifecycleStep) ([]o
 	}); err != nil {
 		return nil, err
 	}
-	return outcomes, nil
+	if operation.IsTerminal(state) {
+		return nil, nil
+	}
+	result.Error = "warm claim superseded by release"
+	return []operation.Transition{operation.Fail(parent.OperationID, result)}, nil
 }
 
 func (wc *WarmClaims) setWarmClaimPhase(step *WarmClaimStep, phase warmClaimPhase) error {

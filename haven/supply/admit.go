@@ -5,7 +5,9 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"net/url"
 	"path/filepath"
+	"reflect"
 	"time"
 
 	"github.com/woxQAQ/haven/authorization"
@@ -19,10 +21,11 @@ import (
 	"github.com/woxQAQ/haven/types"
 )
 
-// refillPoolKey names one node-configured warm pool inside a supply step's
-// candidate identity and refill backoff history.
+// refillPoolKey identifies a (tenant, snapshot) pair in memory and in SQLite.
+// Escaping the snapshot makes the last colon the field boundary and preserves
+// existing keys for generated snapshot IDs, even when tenants contain colons.
 func refillPoolKey(tenant, snapshot string) string {
-	return tenant + ":" + snapshot
+	return tenant + ":" + url.QueryEscape(snapshot)
 }
 
 // AdmitBuild accepts one golden-snapshot build. The scratch sandbox, capture
@@ -32,6 +35,11 @@ func (s *Supply) AdmitBuild(ctx context.Context, principal authorization.Princip
 	var empty operation.State
 	if principal.TenantID == "" || principal.SandboxID != "" || key == "" || len(key) > 256 || command.Action != "build" {
 		return empty, fmt.Errorf("%w: build requires tenant authority and a key of 1..256 bytes", errs.ErrInvalid)
+	}
+	unlock := s.tenantIdempotencyLocks.Lock(principal.TenantID, key)
+	defer unlock()
+	if accepted, found, err := s.resumeIfAccepted(ctx, principal, key, command); found || err != nil {
+		return accepted, err
 	}
 	if s.opts.Guest == nil {
 		return empty, fmt.Errorf("%w: build requires guest effects", errs.ErrInvalid)
@@ -44,11 +52,6 @@ func (s *Supply) AdmitBuild(ctx context.Context, principal authorization.Princip
 	}
 	if err := spec.ValidateConfig(); err != nil {
 		return empty, fmt.Errorf("%w: %s", errs.ErrInvalid, err)
-	}
-	unlock := s.tenantIdempotencyLocks.Lock(principal.TenantID, key)
-	defer unlock()
-	if accepted, found, err := s.resumeIfAccepted(ctx, principal, key, command); found || err != nil {
-		return accepted, err
 	}
 	if err := host.CheckConfig(&loom.Config{Image: spec.Image, Shape: spec.Shape}); err != nil {
 		return empty, err
@@ -79,7 +82,7 @@ func (s *Supply) AdmitBuild(ctx context.Context, principal authorization.Princip
 		RequesterRoot:   principal.Root,
 		CreatedAt:       time.Now().UTC(),
 		RequestTenantID: principal.TenantID,
-		Command:         operation.SanitizedCommand(command),
+		Command:         submitted,
 		Spec:            spec,
 		SandboxID:       parent.Result.SandboxID,
 	}
@@ -141,14 +144,7 @@ func (s *Supply) AdmitRefill(ctx context.Context, principal authorization.Princi
 	if !configured {
 		return empty, fmt.Errorf("%w: snapshot has no configured warm target", errs.ErrNotFound)
 	}
-	published, err := machine.SnapshotPublished(ctx, s.store.Database, principal.TenantID, command.SnapshotID)
-	if err != nil {
-		return empty, err
-	}
-	if !published {
-		return empty, errs.ErrNotFound
-	}
-	source, err := s.proofs.Snapshots().LoadSnapshotSourceForRestore(ctx, s.store.Database, principal.TenantID, command.SnapshotID)
+	source, err := s.proofs.Snapshots().LoadPublishedRestoreSource(ctx, s.store.Database, principal.TenantID, command.SnapshotID)
 	if err != nil {
 		return empty, err
 	}
@@ -168,7 +164,7 @@ func (s *Supply) AdmitRefill(ctx context.Context, principal authorization.Princi
 		return empty, err
 	}
 	now := time.Now().UTC()
-	blocked, err := RefillBackoff(ctx, s.store.Database, refillPoolKey(spec.TenantID, spec.SnapshotID), now)
+	blocked, err := refillBackoff(ctx, s.store.Database, refillPoolKey(spec.TenantID, spec.SnapshotID), now)
 	if err != nil {
 		return empty, err
 	}
@@ -211,9 +207,9 @@ func (s *Supply) AdmitRefill(ctx context.Context, principal authorization.Princi
 		OperationRequest: operationRequest,
 		Spec:             spec,
 		Image:            manifest,
-		Restore:          &source,
 	}, BareTarget{
-		NewSandboxID: input.SandboxID,
+		PublishedSnapshot: &source,
+		NewSandboxID:      input.SandboxID,
 		Budget: &quota.SlotBudget{
 			Kind:  "sandbox_slot",
 			Units: 0,
@@ -222,7 +218,7 @@ func (s *Supply) AdmitRefill(ctx context.Context, principal authorization.Princi
 	})
 	if child.ID == "" {
 		if errors.Is(err, errs.ErrExhausted) {
-			return s.recordRefillFailure(ctx, principal, parent, input, command)
+			return s.recordRefillFailure(ctx, principal, parent, input)
 		}
 		return empty, err
 	}
@@ -300,7 +296,7 @@ func (s *Supply) publishBuild(ctx context.Context, tx *sql.Tx, step SupplyStep, 
 
 // recordRefillFailure pins one exhausted refill intent so backoff and quota
 // never depend on the current pool state.
-func (s *Supply) recordRefillFailure(ctx context.Context, principal authorization.Principal, parent operation.State, input SupplyInput, command operation.Intent) (operation.State, error) {
+func (s *Supply) recordRefillFailure(ctx context.Context, principal authorization.Principal, parent operation.State, input SupplyInput) (operation.State, error) {
 	s.storeWriteMu.Lock()
 	defer s.storeWriteMu.Unlock()
 	if err := s.admissionGate.Check(); err != nil {
@@ -313,6 +309,15 @@ func (s *Supply) recordRefillFailure(ctx context.Context, principal authorizatio
 	defer func() {
 		_ = tx.Rollback()
 	}()
+	// Exhaustion rolled back the allocation transaction. This separate admission
+	// must still own the published source before it can record pool backoff.
+	source, err := s.proofs.Snapshots().LoadPublishedRestoreSourceInTx(ctx, tx, input.Spec.TenantID, input.Spec.SnapshotID)
+	if err != nil {
+		return operation.State{}, err
+	}
+	if !reflect.DeepEqual(&source, input.Source) {
+		return operation.State{}, fmt.Errorf("%w: refill source changed before recording exhaustion", errs.ErrConflict)
+	}
 	payload := operation.Encode(input)
 	parent.Status = "failed"
 	parent.Result.Error = "refill admission exhausted"
@@ -324,24 +329,18 @@ func (s *Supply) recordRefillFailure(ctx context.Context, principal authorizatio
 		Key:        parent.Key,
 		CallerRole: operation.CallerRole(principal),
 		Request:    operation.CommandRequest(input.Command),
-		Status:     "failed",
 		Result:     parent.Result,
 	}); err != nil {
 		return operation.State{}, err
 	}
-	if err = insertSupply(ctx, tx, parent.ID, input.Command.Action, input.candidate(), "failed", payload, SupplyState{
+	if err = insertSupply(ctx, tx, parent.ID, input.Command.Action, input.candidate(), parent.Status, payload, SupplyState{
 		Phase:      "failed",
 		FinishedAt: time.Now().UTC(),
 		Error:      parent.Result.Error,
 	}); err != nil {
 		return operation.State{}, err
 	}
-	if err = s.committer.Complete(tx, operation.Outcome{
-		ID:     parent.ID,
-		Result: parent.Result,
-		Failed: true,
-		Frozen: true,
-	}); err != nil {
+	if err = s.finalizer.Apply(ctx, tx, operation.Fail(parent.ID, parent.Result)); err != nil {
 		return operation.State{}, err
 	}
 	if err = tx.Commit(); err != nil {

@@ -192,7 +192,7 @@ type InstanceInspector interface {
 	Inspect(ctx context.Context, resource loom.Resource) (loom.Observation, error)
 }
 
-func InspectStoppedGenerations(ctx context.Context, inspector InstanceInspector, generations []ResourceStep) error {
+func inspectStoppedGenerations(ctx context.Context, inspector InstanceInspector, generations []ResourceStep) error {
 	for _, generation := range generations {
 		observation, err := inspector.Inspect(ctx, generation.Input.Resource)
 		if err != nil {
@@ -221,7 +221,7 @@ func LoadReadyInstance(ctx context.Context, db *sql.Tx, sourceOperation, instanc
 	return source, nil
 }
 
-func LoadVM(ctx context.Context, db store.TransactionalDB, step ResourceStep) (VMRecord, string, string, error) {
+func loadVM(ctx context.Context, db store.TransactionalDB, step ResourceStep) (VMRecord, string, string, error) {
 	current, err := LoadOwnership(ctx, db, step.Candidate)
 	return verifyVM(step, current, err)
 }
@@ -258,7 +258,7 @@ func ExpectedCurrentInstance(step ResourceStep, current string) bool {
 	}
 }
 
-func CopyRestoreMaterials(proof *loom.RestoreMaterials) *loom.RestoreMaterials {
+func copyRestoreMaterials(proof *loom.RestoreMaterials) *loom.RestoreMaterials {
 	if proof == nil {
 		return nil
 	}

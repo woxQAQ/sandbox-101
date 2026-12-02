@@ -94,7 +94,7 @@ func (l *Lifecycle) AdmitForParent(ctx context.Context, request LifecycleRequest
 		Command:         operation.SanitizedCommand(command),
 		Sandbox:         sandboxRecord,
 		Settings:        settings,
-		Source: ownership.GenerationRef{
+		Source: ownership.StepInputRef{
 			OperationID: source.OperationID,
 			InputHash:   source.Hash,
 		},
@@ -187,7 +187,7 @@ func (l *Lifecycle) AdmitForParent(ctx context.Context, request LifecycleRequest
 	return parent, nil
 }
 
-func (l *Lifecycle) lifecycleProof(ctx context.Context, tx *sql.Tx, step LifecycleStep) error {
+func verifyLifecycleStepInTx(ctx context.Context, tx *sql.Tx, step LifecycleStep) error {
 	current, err := LoadLifecycleStep(ctx, tx, step.OperationID)
 	if err != nil {
 		return err
@@ -202,7 +202,7 @@ func (l *Lifecycle) lifecycleProof(ctx context.Context, tx *sql.Tx, step Lifecyc
 	if fence != step.OperationID {
 		return fmt.Errorf("%w: lifecycle was superseded", errs.ErrConflict)
 	}
-	settings, err := LoadSettingsInTx(ctx, tx, step.Input.Sandbox.ID)
+	settings, err := loadSettingsInTx(ctx, tx, step.Input.Sandbox.ID)
 	if err != nil {
 		return err
 	}
@@ -240,7 +240,7 @@ func (l *Lifecycle) completeCheckpoint(step LifecycleStep, capture machine.Captu
 	defer func() {
 		_ = tx.Rollback()
 	}()
-	if err = l.lifecycleProof(l.ctx, tx, step); err != nil {
+	if err = verifyLifecycleStepInTx(l.ctx, tx, step); err != nil {
 		return err
 	}
 	current, err := machine.LoadCaptureInTx(l.ctx, tx, capture.OperationID)
@@ -277,19 +277,12 @@ func (l *Lifecycle) completeCheckpoint(step LifecycleStep, capture machine.Captu
 		return err
 	}
 	// The published snapshot identity is the frozen checkpoint delivery.
-	operations := operation.NewInTx(tx)
-	live, err := operations.LiveResult(l.ctx, step.OperationID)
+	live, err := operation.NewInTx(tx).LiveResult(l.ctx, step.OperationID)
 	if err != nil {
 		return err
 	}
 	live.CheckpointID = cp.SnapshotID
-	if err = operations.ReplaceLiveResult(l.ctx, step.OperationID, live); err != nil {
-		return err
-	}
-	if err = l.committer.Complete(tx, operation.Outcome{
-		ID:          step.OperationID,
-		AdoptResult: true,
-	}); err != nil {
+	if err = l.finalizer.Apply(l.ctx, tx, operation.SucceedWithResult(step.OperationID, live)); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -305,7 +298,7 @@ func (l *Lifecycle) completeReleaseLifecycle(step LifecycleStep) error {
 	defer func() {
 		_ = tx.Rollback()
 	}()
-	if err = l.lifecycleProof(l.ctx, tx, step); err != nil {
+	if err = verifyLifecycleStepInTx(l.ctx, tx, step); err != nil {
 		return err
 	}
 	childOp, status, err := machine.LoadChildOperationInTx(l.ctx, tx, step.OperationID, "release")
@@ -370,10 +363,7 @@ func (l *Lifecycle) completeReleaseLifecycle(step LifecycleStep) error {
 	}, "succeeded"); err != nil {
 		return err
 	}
-	if err = l.committer.Complete(tx, append(superseded, operation.Outcome{
-		ID:          step.OperationID,
-		AdoptResult: true,
-	})...); err != nil {
+	if err = l.finalizer.Apply(l.ctx, tx, append(superseded, operation.Succeed(step.OperationID))...); err != nil {
 		return err
 	}
 	if err = tx.Commit(); err != nil {
@@ -471,9 +461,9 @@ func checkRollbackCaptures(ctx context.Context, tx *sql.Tx, input LifecycleInput
 	return nil
 }
 
-// CompleteLifecycleOnActivation transfers active sandbox ownership in the same
+// completeLifecycleOnActivation transfers active sandbox ownership in the same
 // transaction that publishes running, after the resource child has committed.
-func CompleteLifecycleOnActivation(ctx context.Context, tx *sql.Tx, activation ActivationStep) error {
+func completeLifecycleOnActivation(ctx context.Context, tx *sql.Tx, activation ActivationStep) error {
 	lifecycle, err := LoadLifecycleStep(ctx, tx, activation.OperationID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
@@ -508,7 +498,7 @@ func CompleteLifecycleOnActivation(ctx context.Context, tx *sql.Tx, activation A
 		// Publishing this sandbox as running clears its sleep binding, which is the
 		// snapshot's active_use holder for a resume.
 	case "rollback":
-		if err = RetireRollbackLease(ctx, tx, lifecycle); err != nil {
+		if err = retireRollbackLease(ctx, tx, lifecycle); err != nil {
 			return err
 		}
 		snapshot = lifecycle.Input.Rollback.Checkpoint.SnapshotID
@@ -570,17 +560,11 @@ func (l *Lifecycle) failLifecycle(step LifecycleStep) error {
 	if err = transitionLifecycle(l.ctx, tx, current, next, "failed"); err != nil {
 		return err
 	}
-	var outcomes []operation.Outcome
 	if !operation.IsTerminal(status) {
 		result.Error = "sandbox workflow failed; resource responsibility retained"
-		outcomes = append(outcomes, operation.Outcome{
-			ID:     step.OperationID,
-			Result: result,
-			Failed: true,
-		})
-	}
-	if err = l.committer.Complete(tx, outcomes...); err != nil {
-		return err
+		if err = l.finalizer.Apply(l.ctx, tx, operation.Fail(step.OperationID, result)); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }

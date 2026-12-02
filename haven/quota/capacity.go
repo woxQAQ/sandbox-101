@@ -16,6 +16,15 @@ type HostBound struct {
 	CPUs      int64
 }
 
+// FitsDisk reports whether a new peak fits after the held bytes and safety margin.
+// Subtract each charge from the observed free space to avoid summing large bounds.
+func (held HostBound) FitsDisk(freeBytes, safetyBytes, needBytes int64) bool {
+	return held.Bytes <= freeBytes &&
+		safetyBytes <= freeBytes-held.Bytes &&
+		needBytes >= 0 &&
+		needBytes <= freeBytes-held.Bytes-safetyBytes
+}
+
 // HostUsage derives the node host budget from every durable row that still owes
 // host space: live VMs, retained generations, publications, image rows, landed
 // caches and the unfinished steps that froze a peak. It assigns nothing to a

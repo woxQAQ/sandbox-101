@@ -1,78 +1,69 @@
 package supply
 
-import "sync"
+import (
+	"slices"
+	"sync"
+)
 
-// WarmQueue is the process-local ready index for warm members. The durable
-// identity is the refill step, its clone generation and the warm VM reference;
-// a restart retires unclaimed members and refills from configuration.
+// WarmQueue indexes verified refill IDs for this process. Ownership and
+// generation proofs are read in the transaction that claims or retires a VM.
 type WarmQueue struct {
-	mu      sync.Mutex
-	members map[string][]queuedWarm
-	seen    map[string]bool
-}
-
-type queuedWarm struct {
-	Refill string
-	Member PoolReservation
+	mu           sync.Mutex
+	refills      map[string][]string
+	poolByRefill map[string]string
 }
 
 // NewWarmQueue builds an empty ready index for the current process.
 func NewWarmQueue() *WarmQueue {
-	return &WarmQueue{
-		members: map[string][]queuedWarm{},
-		seen:    map[string]bool{},
-	}
+	return &WarmQueue{refills: make(map[string][]string), poolByRefill: make(map[string]string)}
 }
 
-// Publish appends one verified member. Publishing the same refill twice is a
-// no-op, so recovery and retries cannot duplicate a candidate.
-func (q *WarmQueue) Publish(refill string, member PoolReservation) {
+// Publish indexes a committed refill if the current pool still has room.
+func (q *WarmQueue) Publish(refillID string, target WarmTarget) {
 	if q == nil {
 		return
 	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	if q.seen[refill] {
+	if _, exists := q.poolByRefill[refillID]; exists {
 		return
 	}
-	q.seen[refill] = true
-	key := refillPoolKey(member.TenantID, member.SnapshotID)
-	q.members[key] = append(q.members[key], queuedWarm{Refill: refill, Member: member})
+	key := refillPoolKey(target.TenantID, target.SnapshotID)
+	if len(q.refills[key]) >= target.Target {
+		return
+	}
+	q.poolByRefill[refillID] = key
+	q.refills[key] = append(q.refills[key], refillID)
 }
 
-// Candidates copies the current candidates for one pool key in publication order.
-func (q *WarmQueue) Candidates(tenantID, snapshotID string) []queuedWarm {
+// Candidates copies one pool's refill IDs in publication order.
+func (q *WarmQueue) Candidates(tenantID, snapshotID string) []string {
 	if q == nil {
 		return nil
 	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	source := q.members[refillPoolKey(tenantID, snapshotID)]
-	return append([]queuedWarm(nil), source...)
+	return slices.Clone(q.refills[refillPoolKey(tenantID, snapshotID)])
 }
 
-// Remove drops one member after selection or retirement.
-func (q *WarmQueue) Remove(refill string) {
+// Remove drops a refill after its selection or retirement commits.
+func (q *WarmQueue) Remove(refillID string) {
 	if q == nil {
 		return
 	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	if !q.seen[refill] {
+	key, exists := q.poolByRefill[refillID]
+	if !exists {
 		return
 	}
-	delete(q.seen, refill)
-	for key, items := range q.members {
-		kept := items[:0]
-		for _, item := range items {
-			if item.Refill != refill {
-				kept = append(kept, item)
-			}
-		}
-		if len(kept) == 0 {
-			delete(q.members, key)
-		} else {
-			q.members[key] = kept
-		}
+	delete(q.poolByRefill, refillID)
+	ids := q.refills[key]
+	i := slices.Index(ids, refillID)
+	ids = slices.Delete(ids, i, i+1)
+	if len(ids) == 0 {
+		delete(q.refills, key)
+	} else {
+		q.refills[key] = ids
 	}
 }

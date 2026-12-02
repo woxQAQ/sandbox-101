@@ -204,7 +204,6 @@ func TestHavenRenewReplayRequiresTerminalOperation(t *testing.T) {
 		Key:        original.Key,
 		CallerRole: operation.CallerRole(principal),
 		Request:    request,
-		Status:     original.Status,
 		Result:     original.Result,
 	}); err != nil {
 		t.Fatal(err)

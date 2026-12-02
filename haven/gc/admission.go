@@ -92,12 +92,6 @@ func (c *Collector) Collect(ctx context.Context, principal authorization.Princip
 	if err != nil {
 		return report, err
 	}
-	raw, deferred, err := c.rawCandidates(budgetCtx)
-	if err != nil {
-		return report, err
-	}
-	report.Candidates = append(report.Candidates, raw...)
-	report.Deferred = append(report.Deferred, deferred...)
 	if options.DryRun || report.Blocked {
 		return report, nil
 	}
@@ -136,7 +130,6 @@ func (c *Collector) Collect(ctx context.Context, principal authorization.Princip
 				ScopeKind: "node",
 				Key:       key,
 				Request:   request,
-				Status:    "pending",
 				Result:    accepted.Result,
 			})
 			if err == nil {

@@ -96,7 +96,7 @@ func (admission *LifecycleAdmission) AdmitResource(ctx context.Context, tx *sql.
 		if !reflect.DeepEqual(current, input.Sandbox) {
 			return fmt.Errorf("%w: sandbox changed before lifecycle admission", errs.ErrConflict)
 		}
-		settings, err := LoadSettingsInTx(ctx, tx, current.ID)
+		settings, err := loadSettingsInTx(ctx, tx, current.ID)
 		if err != nil {
 			return err
 		}
@@ -128,7 +128,6 @@ func (admission *LifecycleAdmission) AdmitResource(ctx context.Context, tx *sql.
 			Key:        parent.Key,
 			CallerRole: admission.CallerRole,
 			Request:    frozen,
-			Status:     "pending",
 			Result:     parent.Result,
 		}); err != nil {
 			return err

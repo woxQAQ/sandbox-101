@@ -3,6 +3,7 @@ package sandbox
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 
 	"github.com/woxQAQ/haven/ephemeral"
@@ -12,6 +13,7 @@ import (
 	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/ownership"
 	"github.com/woxQAQ/haven/quota"
+	"github.com/woxQAQ/haven/sandbox/internal/dbgen"
 	"github.com/woxQAQ/haven/store"
 	"github.com/woxQAQ/haven/supply"
 )
@@ -34,7 +36,7 @@ type ProvisionDependencies struct {
 	Proofs         machine.ResourceProofs
 	Activations    *Activations
 	DirectPolicies *machine.DirectPolicies
-	Committer      *operation.Committer
+	Finalizer      *operation.Finalizer
 	Ownership      machine.ProvisionOwnershipReader
 	Handoff        machine.ProvisionParticipant
 }
@@ -55,7 +57,7 @@ type Provisioner struct {
 	activations    *Activations
 	capacity       ProvisionCapacity
 	faultPoint     func(string) error
-	committer      *operation.Committer
+	finalizer      *operation.Finalizer
 	provisioning   *machine.Provisioning
 }
 
@@ -68,7 +70,7 @@ func NewProvisioner(state *store.State, dependencies ProvisionDependencies, opti
 		Ownership: dependencies.Ownership,
 		Handoff:   dependencies.Handoff,
 		Activate:  dependencies.Activations.activate,
-		Committer: dependencies.Committer,
+		Finalizer: dependencies.Finalizer,
 	}, options.Fault)
 	return &Provisioner{
 		store:          state.Handle(),
@@ -85,7 +87,7 @@ func NewProvisioner(state *store.State, dependencies ProvisionDependencies, opti
 		provisioning:   provisioning,
 		capacity:       options.Capacity,
 		faultPoint:     options.Fault,
-		committer:      dependencies.Committer,
+		finalizer:      dependencies.Finalizer,
 	}
 }
 
@@ -96,8 +98,74 @@ func (p *Provisioner) fault(point string) error {
 	return nil
 }
 
+// ValidatePendingForkLinks checks the branch side of admission. The normal fork
+// loader verifies each complete group, but cannot see a deleted root or an
+// orphan branch outside the links it traverses.
+func ValidatePendingForkLinks(ctx context.Context, db store.DBTX) error {
+	id, err := dbgen.New(db).FindUnlinkedPendingForkBranch(ctx)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return fmt.Errorf("%w: pending fork branch %s lacks its allocated parent link", errs.ErrManualRecovery, id)
+}
+
+// Either side of the durable parent/child relation identifies a live branch.
+// A linked operation with a changed command must never be dispatched as an independent clone.
+func pendingForkBranch(ctx context.Context, db store.DBTX, id string) (bool, error) {
+	row, err := dbgen.New(db).ForkBranchDispatch(ctx, id)
+	if err != nil || operation.IsTerminal(row.Status) {
+		return false, err
+	}
+	if row.Linked != 0 && row.CommandAction != "fork_branch" {
+		return false, fmt.Errorf("%w: fork branch %s lost its admitted command", errs.ErrManualRecovery, id)
+	}
+	return row.CommandAction == "fork_branch", nil
+}
+
+// DispatchForkBranchRetirement claims live fork branches before independent
+// dispatch takes worker custody. Only an already pending retirement may run.
+func (p *Provisioner) DispatchForkBranchRetirement(id string) (bool, error) {
+	if p.store.ManualRecovery {
+		return false, fmt.Errorf("%w: manual recovery mode cannot dispatch a branch", errs.ErrManualRecovery)
+	}
+	branch, err := pendingForkBranch(p.ctx, p.store.Database, id)
+	if err != nil || !branch {
+		return false, err
+	}
+	pending, err := p.directPolicies.PendingRetirement(p.ctx, id)
+	if err != nil || !pending {
+		return true, err
+	}
+	p.workers.Start(id, func() error {
+		_, err := p.directPolicies.ResumePendingRetirement(p.ctx, id)
+		return err
+	})
+	return true, nil
+}
+
+// Resume executes an independently admitted provision. A live fork branch
+// requires the proof passed by the parent dispatcher to resumeForkBranch.
 func (p *Provisioner) Resume(id string) error {
+	branch, err := pendingForkBranch(p.ctx, p.store.Database, id)
+	if err != nil {
+		return err
+	}
+	if branch {
+		return fmt.Errorf("%w: pending fork branch %s requires its allocated batch", errs.ErrInterrupted, id)
+	}
 	return p.provisioning.Resume(id)
+}
+
+// resumeForkBranch accepts a member of the complete batch verified by the fork
+// owner. Only the parent dispatcher enters provisioning with this proof.
+func (p *Provisioner) resumeForkBranch(branch ForkBranch) error {
+	return p.provisioning.ResumeGeneration(branch.Child.Candidate, ownership.StepInputRef{
+		OperationID: branch.Child.ID,
+		InputHash:   branch.ResourceHash,
+	})
 }
 
 // ProvisionAdmission joins one preflight request to its business transaction
@@ -105,6 +173,7 @@ func (p *Provisioner) Resume(id string) error {
 // on an existing sandbox.
 type ProvisionAdmission struct {
 	Request supply.ProvisionRequest
+	Restore *snapshotAdmission
 	Claim   *ClaimAdmission
 	// CallerRole freezes the tenant command role for provisioned child
 	// operations that are not tenant claims themselves (fork branches).
@@ -114,11 +183,11 @@ type ProvisionAdmission struct {
 
 type ProvisionTarget struct {
 	Activation    *Settings
-	Identity      *ownership.Birth
+	Birth         *ownership.SandboxBirth
 	SlotHolder    string
 	Budget        *quota.SlotBudget
 	NewSandboxID  string
-	Sandbox       ownership.Sandbox
+	Sandbox       ownership.SandboxRecord
 	SlotOperation string
 	Parent        machine.ResourceParent
 }
@@ -128,6 +197,14 @@ type ProvisionCapacity struct {
 	MaxMemoryMiB int64
 	MaxVCPUs     int
 	SafetyBytes  int64
+}
+
+// Fits reports whether a new VM allocation fits all three host limits at admission.
+func (capacity ProvisionCapacity) Fits(freeBytes int64, held, peak quota.HostBound) bool {
+	remainingMemory := capacity.MaxMemoryMiB - held.MemoryMiB
+	remainingCPUs := int64(capacity.MaxVCPUs) - held.CPUs
+	return held.FitsDisk(freeBytes, capacity.SafetyBytes, peak.Bytes) &&
+		peak.MemoryMiB <= remainingMemory && peak.CPUs <= remainingCPUs
 }
 
 type provisionalSpecParent interface {
@@ -145,7 +222,7 @@ func provisionalSpec(parent machine.ResourceParent) (supply.ProvisionSpec, bool)
 // ProvisionSlotClaim binds the current sandbox and restore source to the
 // original funded slot holder. It is verified in the allocation transaction.
 type ProvisionSlotClaim struct {
-	Sandbox ownership.Sandbox
+	Sandbox ownership.SandboxRecord
 	Source  machine.SnapshotSource
 	Holder  string
 }
@@ -171,8 +248,13 @@ func (admission *LifecycleAdmission) ValidateProvisionTarget(_ context.Context, 
 // AdmitBare exposes only the undelivered build/refill subset of resource admission.
 // It shares the original transaction, gate, workers and continuous VM guard.
 func (p *Provisioner) AdmitBare(ctx context.Context, request supply.ProvisionRequest, target supply.BareTarget) (operation.State, error) {
+	var restore *snapshotAdmission
+	if target.PublishedSnapshot != nil {
+		restore = PublishedSnapshot(*target.PublishedSnapshot)
+	}
 	return p.Admit(ctx, ProvisionAdmission{
 		Request: request,
+		Restore: restore,
 		Target: &ProvisionTarget{
 			NewSandboxID: target.NewSandboxID,
 			Budget:       target.Budget,

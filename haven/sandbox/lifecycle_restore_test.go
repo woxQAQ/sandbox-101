@@ -2,15 +2,109 @@ package sandbox_test
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"strings"
 	"testing"
 
 	"github.com/woxQAQ/haven/authorization"
+	"github.com/woxQAQ/haven/egress"
+	"github.com/woxQAQ/haven/internal/errs"
 	"github.com/woxQAQ/haven/internal/testapp"
+	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
+	"github.com/woxQAQ/haven/loom"
+	"github.com/woxQAQ/haven/machine"
+	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/quota"
+	"github.com/woxQAQ/haven/store"
 	"github.com/woxQAQ/haven/types"
 )
+
+func TestRollbackRestoreRequiresParentSourceLease(t *testing.T) {
+	testutil.ParallelLifecycle(t)
+	for _, tc := range []struct {
+		name      string
+		unpublish bool
+		change    string
+	}{
+		{name: "retained after unpublication", unpublish: true},
+		{name: "retired while still published", change: `SET deleted_at=CURRENT_TIMESTAMP`},
+		{name: "held by checkpoint after unpublication", unpublish: true, change: `SET operation_id=:checkpoint`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			backend := &rollbackPreflightBackend{}
+			service, _, _, _ := testapp.SandboxFixtureWithBackend(t, func(point string) error {
+				if point == "stop_admitted" {
+					return errs.ErrInterrupted
+				}
+				return nil
+			}, func(runtime *testfixture.ColdRuntime) loom.Backend {
+				backend.Backend = testfixture.GenerationBackend(runtime)
+				return backend
+			})
+			principal := authorization.Principal{TenantID: "tenant"}
+			claim := (testfixture.SandboxClaims{App: service}).Claim(t, "claim", nil, egress.Policy{Mode: "none"})
+			sandboxID := claim.Result.SandboxID
+			checkpoint, err := service.CommandAdmission.Execute(ctx, principal, "checkpoint", operation.Intent{
+				Action:    "checkpoint",
+				SandboxID: sandboxID,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			parent, err := service.Lifecycle.AdmitRollback(ctx, principal, "rollback", operation.Intent{
+				Action:       "rollback",
+				SandboxID:    sandboxID,
+				CheckpointID: checkpoint.Result.CheckpointID,
+			})
+			if !errors.Is(err, errs.ErrInterrupted) || parent.ID == "" {
+				t.Fatalf("rollback admission = %q, want interrupted parent: %v", parent.ID, err)
+			}
+			if tc.unpublish {
+				if _, err := service.Lifecycle.AdmitCheckpointDelete(ctx, principal, "unpublish", operation.Intent{
+					Action:       "checkpoint_delete",
+					CheckpointID: checkpoint.Result.CheckpointID,
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			db := service.State.Database()
+			if tc.change != "" {
+				backend.preflight = func() error {
+					result, err := db.ExecContext(ctx, `UPDATE snapshot_source_leases `+tc.change+`
+						WHERE operation_id=:parent AND step_key='lifecycle' AND snapshot_id=:snapshot AND deleted_at IS NULL`,
+						sql.Named("parent", parent.ID), sql.Named("snapshot", checkpoint.Result.SnapshotID), sql.Named("checkpoint", checkpoint.ID))
+					if err != nil {
+						return err
+					}
+					return store.RequireOne(result.RowsAffected())
+				}
+			}
+			_, err = service.Lifecycle.Resume(parent.ID)
+			if tc.change == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				child, status, err := machine.LoadChildOperation(ctx, db, parent.ID, "restore")
+				if err != nil || status != "succeeded" {
+					t.Fatalf("restore child %q status = %q, want succeeded: %v", child.ID, status, err)
+				}
+				return
+			}
+			if !errors.Is(err, errs.ErrManualRecovery) {
+				t.Fatalf("rollback with damaged lease = %v, want manual recovery", err)
+			}
+			if child, _, err := machine.LoadChildOperation(ctx, db, parent.ID, "restore"); !errors.Is(err, sql.ErrNoRows) {
+				t.Fatalf("restore child = %+v, want no link: %v", child, err)
+			}
+			if id, err := operation.New(db).OperationIDByTenantKey(ctx, principal.TenantID, parent.ID+":restore"); !errors.Is(err, sql.ErrNoRows) {
+				t.Fatalf("restore operation = %q, want no admission: %v", id, err)
+			}
+		})
+	}
+}
 
 func TestHavenRestorePeakQuotaPreservesIntegerBoundary(t *testing.T) {
 	testutil.ParallelLifecycle(t)
@@ -66,4 +160,16 @@ func TestHavenRestorePeakQuotaPreservesIntegerBoundary(t *testing.T) {
 	if step := testutil.AwaitColdWorker(t, service, accepted.ID); step.Status != "succeeded" {
 		t.Fatal("accepted restore failed", step.State)
 	}
+}
+
+type rollbackPreflightBackend struct {
+	loom.Backend
+	preflight func() error
+}
+
+func (b *rollbackPreflightBackend) ValidateHostConfig(ctx context.Context, config loom.Config) error {
+	if b.preflight != nil {
+		return b.preflight()
+	}
+	return b.Backend.ValidateHostConfig(ctx, config)
 }

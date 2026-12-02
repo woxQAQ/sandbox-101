@@ -360,9 +360,9 @@ func TestRustPreviewUsesRawForward(t *testing.T) {
 	// Record lease changes on the private fixture connection so a double renewal
 	// on one HTTP request cannot hide behind a single later deadline.
 	if _, err := service.State.Database().ExecContext(t.Context(), `CREATE TEMP TABLE preview_renewals (sandbox_id TEXT);
-		CREATE TEMP TRIGGER observe_preview_renewal AFTER UPDATE OF deadline ON sandbox_settings
-		WHEN NEW.deadline <> OLD.deadline BEGIN
-			INSERT INTO preview_renewals VALUES (NEW.sandbox_id);
+		CREATE TEMP TRIGGER observe_preview_renewal AFTER UPDATE OF settings ON sandboxes
+		WHEN json_extract(CAST(NEW.settings AS TEXT), '$.deadline') <> json_extract(CAST(OLD.settings AS TEXT), '$.deadline') BEGIN
+			INSERT INTO preview_renewals VALUES (NEW.id);
 		END`); err != nil {
 		t.Fatal(err)
 	}

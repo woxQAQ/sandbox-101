@@ -240,13 +240,8 @@ func (state *State) validate(database *sql.DB) error {
 	if application != ApplicationID || version != Version {
 		return fmt.Errorf("foreign application identity or schema version")
 	}
-	if err := validateMigrationVersion(context.Background(), database, Version); err != nil {
+	if err := validateBaseline(context.Background(), database); err != nil {
 		return err
-	}
-	// The schema carries no triggers; any present one is foreign tampering.
-	var triggers int
-	if err := database.QueryRow("SELECT COUNT(*) FROM sqlite_master WHERE type='trigger'").Scan(&triggers); err != nil || triggers != 0 {
-		return fmt.Errorf("foreign trigger present in store schema: %d: %v", triggers, err)
 	}
 	invalid, err := HasForeignKeyViolations(context.Background(), database)
 	if err != nil {
