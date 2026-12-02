@@ -15,27 +15,17 @@
 - 保留 `Lifetime`（Begin/Close 互斥防 WaitGroup 竞态，真实不变量）与 `KeyedLocks`（引用计数 per-key 锁，约 8 个包使用）。
 - `AdmissionGate`、`Workers` 保留，仅把其中的 Guard 字段换为标准库原语。
 
-### 步骤 2：单实现接口收敛为函数字段
+### 步骤 2：单实现端口统一为 SandboxCollaborator（实际执行与计划的偏差）
 
-事实依据（已逐接口核对实现数）：约 16 个接口为单一生产实现且无 test fake，是替换点仪式。收敛为 `func` 类型字段（由 `internal/application` 装配时注入 method value）。**不能**收敛为具体类型：实现方 `sandbox` 已 import `machine`，具体类型会造成 import cycle。函数字段同时消灭原注释防御的 typed-nil 陷阱。
+- 实施中用户要求彻底重构而非逐端口平移：10 个端口类型（ownership reader、proof reader、participant）的实现全部来自同一个协作者——sandbox 的零字段证明结构体。统一为 `machine.SandboxCollaborator`（15 个 func 的单一 struct）与 `machine.SupplyUsage`（2 个 func），装配从 10 处缩到一处：`sandbox.Collaborator()` 与 `supply.Usage()` 工厂归属实现方。
+- 消费方只调用自己需要的 func；"capability unavailable" 检查按 func 粒度（比按端口粒度更精确），顺带消除了既有的多行 nil 检查格式伤疤。
+- 保留为接口的：断言式 authority 接口（`StopParentAuthority`、`SupplyCleanupAuthority`、`LifecycleParentAuthority`——经 `parent.(X)` type assertion 消费，func 化会使断言失败）与 `ReleaseParentAuthority`、`ProvisionBackend`（fixture 替身边界）、sandbox 的 backend/guest 六件套、`ProvisionTargetValidator`、`SupplyBackend`、`SupplyGuest`。
+- `supply.CleanupOwnershipReader` 并入 SandboxCollaborator；`supply.BareProvisioner` 收敛为 2-func struct。
 
-收敛对象（单一生产实现）：
+### 步骤 3：recovery 单一注册点（实际执行与计划的偏差）
 
-- machine/ports.go：`SandboxOwnershipReader`、`SupplyCleanupAuthority`、`ActivationProofs`、`SnapshotUsageReader`、`ProvisionOwnershipReader`、`ProvisionParticipant`、`StopParentAuthority`、`StopOwnershipReader`、`VMReclamationOwnershipReader`、`VMReclamationParticipant`、`VMUsageReader`、`LifecycleParentAuthority`、`CaptureDiscardOwnershipReader`（13 个）
-- sandbox：`provisionalSpecParent`
-- supply：`BareProvisioner`、`CleanupOwnershipReader`
-
-保留（真实替换点）：
-
-- `ProvisionBackend`（多个 fixture/测试替身）、`ReleaseParentAuthority`（两个生产 admission）
-- sandbox：`SandboxBackend`、`ActivationBackend`、`ActivationGuest`、`EgressBindings`、`LifecycleBackend`、`ForkBackend`（fixture 替身）、`ProvisionTargetValidator`（三个生产实现）
-- supply：`SupplyBackend`、`SupplyGuest`
-
-### 步骤 3：recovery/reconcile 单一注册点
-
-- `internal/recovery/workflows.go` 的 20+ 分支 switch 与 `internal/reconcile/service.go` 的 routes 列表收敛为一份 `map[stepKey]{loader, resume}` registry，校验与派发共用注册表。
-- 新增 step kind 只改一处；未知 kind 保持明确拒绝（"不在 registry 即拒绝"），行为不变。
-- registry 放置位置按现有 import 方向在实施时确定，不预设。
+- 实施时发现 reconcile 的派发 routes 已经是 `internal/application` 装配的数据驱动 method-value 列表（`[]reconcile.ResumeWorkflow`），按 operation ID 逐个尝试而非按 step key 查找；强行与 recovery 共用注册表会扭曲 dispatch 语义。
+- 因此 registry 只覆盖真正列举式的那一处：`internal/recovery/workflows.go` 的 20+ 分支 switch 收敛为一份 `map[string]proofLoader`（泛型 adapter 处理 DBTX / TransactionalDB 签名差异）。新增 step kind 只改一处；未知 kind 保持明确拒绝。需要 origin 元数据（resource）、自带输入语法（activate、resource_link）或无需证明（configuration、lease、checkpoint_delete）的特殊分支保留显式代码。
 
 ### 步骤 4：命名词汇表收敛
 
@@ -80,6 +70,10 @@ sandbox/：
 - 全部完成后跑一次 `just test-race` 收尾。
 - 不跑 `just integration` / `test-native` / `smoke`：四步不改协议、不改跨服务行为、不碰镜像工具。行为不变性由现有测试套件保证。
 - 证据记录到 `plans/evidence/032-ceremony-reduction.md`，绑定实际命令与结果。
+
+## 证据
+
+实施与验证记录见 [evidence/032-ceremony-reduction.md](evidence/032-ceremony-reduction.md)。
 
 ## 回滚粒度
 
