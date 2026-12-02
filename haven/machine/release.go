@@ -18,7 +18,7 @@ import (
 // intent. An immutable successful source witness is required; unresolved or
 // failed generation attempts retain their responsibility for review.
 func (vr *VMReclamation) AdmitRelease(ctx context.Context, request ReleaseRequest) (operation.State, error) {
-	if vr.ownership == nil || vr.handoff == nil || vr.usage == nil {
+	if vr.capabilityMissing() {
 		return operation.State{}, fmt.Errorf("%w: required VMReclamation capability port unavailable",
 			errs.ErrManualRecovery,
 		)
@@ -28,7 +28,7 @@ func (vr *VMReclamation) AdmitRelease(ctx context.Context, request ReleaseReques
 }
 
 func (vr *VMReclamation) AdmitReleaseForParent(ctx context.Context, request ReleaseRequest, parent ResourceParent) (operation.State, error) {
-	if vr.ownership == nil || vr.handoff == nil || vr.usage == nil {
+	if vr.capabilityMissing() {
 		return operation.State{}, fmt.Errorf("%w: required VMReclamation capability port unavailable",
 			errs.ErrManualRecovery,
 		)
@@ -62,7 +62,7 @@ func (vr *VMReclamation) AdmitReleaseForParent(ctx context.Context, request Rele
 		}
 		return existing, err
 	}
-	record, err := vr.ownership.ReadSandbox(ctx, tx, request.SandboxID, request.TenantID)
+	record, err := vr.collaborator.ReadSandbox(ctx, tx, request.SandboxID, request.TenantID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return empty, fmt.Errorf("%w: sandbox not found", errs.ErrNotFound)
 	}
@@ -147,7 +147,7 @@ func (vr *VMReclamation) AdmitReleaseForParent(ctx context.Context, request Rele
 			VMID:      record.VMID,
 		},
 	}
-	budget, err := vr.ownership.CurrentSlotBudget(ctx, tx, record, source)
+	budget, err := vr.collaborator.CurrentSlotBudget(ctx, tx, record, source)
 	if err != nil {
 		return empty, err
 	}
@@ -204,7 +204,7 @@ func (vr *VMReclamation) AdmitReleaseForParent(ctx context.Context, request Rele
 	})); err != nil {
 		return empty, err
 	}
-	if err = vr.handoff.TerminateSandbox(ctx, tx, SandboxTermination{
+	if err = vr.collaborator.TerminateSandbox(ctx, tx, SandboxTermination{
 		Sandbox:     record,
 		OperationID: accepted.ID,
 		TenantID:    record.TenantID,
@@ -290,7 +290,7 @@ func (vr *VMReclamation) releaseProof(tx *sql.Tx, step ResourceStep) (VMRecord, 
 	expected.SlotDestination = step.Input.SlotDestination
 	expected.SlotBudget = step.Input.SlotBudget
 	expected.SlotAssignment = step.Input.SlotAssignment
-	if err = vr.ownership.VerifyReleaseDestination(vr.ctx, tx, step); err != nil {
+	if err = vr.collaborator.VerifyReleaseDestination(vr.ctx, tx, step); err != nil {
 		return VMRecord{}, err
 	}
 	if !reflect.DeepEqual(expected, step.Input) {
@@ -303,11 +303,11 @@ func (vr *VMReclamation) releaseProof(tx *sql.Tx, step ResourceStep) (VMRecord, 
 	if !currentMachine.Deleting || owner != step.OperationID || instance != step.ExpectedInstance {
 		return currentMachine, fmt.Errorf("release lost current instance ownership")
 	}
-	record, err := vr.ownership.ReadSandbox(vr.ctx, tx, step.Input.SandboxID, step.Input.TenantID)
+	record, err := vr.collaborator.ReadSandbox(vr.ctx, tx, step.Input.SandboxID, step.Input.TenantID)
 	if err != nil {
 		return currentMachine, err
 	}
-	budget, budgetErr := vr.ownership.CurrentSlotBudget(vr.ctx, tx, record, source)
+	budget, budgetErr := vr.collaborator.CurrentSlotBudget(vr.ctx, tx, record, source)
 	if budgetErr != nil {
 		return VMRecord{}, budgetErr
 	}

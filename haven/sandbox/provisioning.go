@@ -38,8 +38,6 @@ type ProvisionDependencies struct {
 	Activations    *Activations
 	DirectPolicies *machine.DirectPolicies
 	Finalizer      *operation.Finalizer
-	Ownership      machine.ProvisionOwnershipReader
-	Handoff        machine.ProvisionParticipant
 }
 
 // Provisioner admits and executes cold/clone/restore intents using the shared
@@ -64,14 +62,13 @@ type Provisioner struct {
 
 func NewProvisioner(state *store.State, dependencies ProvisionDependencies, options ProvisionOptions) *Provisioner {
 	provisioning := machine.NewProvisioning(state, machine.ProvisioningDependencies{
-		Context:   dependencies.Lifetime.Context(),
-		VMGuards:  dependencies.VMGuards,
-		Proofs:    dependencies.Proofs,
-		Backend:   options.Backend,
-		Ownership: dependencies.Ownership,
-		Handoff:   dependencies.Handoff,
-		Activate:  dependencies.Activations.activate,
-		Finalizer: dependencies.Finalizer,
+		Context:      dependencies.Lifetime.Context(),
+		VMGuards:     dependencies.VMGuards,
+		Proofs:       dependencies.Proofs,
+		Backend:      options.Backend,
+		Collaborator: Collaborator(),
+		Activate:     dependencies.Activations.activate,
+		Finalizer:    dependencies.Finalizer,
 	}, options.Fault)
 	return &Provisioner{
 		store:          state.Handle(),

@@ -19,7 +19,7 @@ func (sd *SnapshotDeletion) AdmitSnapshotDelete(ctx context.Context, request Sna
 // AdmitSnapshotDeleteIf rechecks the caller's collection proof in the transaction
 // that fences new readers. A replay uses the already admitted deletion intent.
 func (sd *SnapshotDeletion) AdmitSnapshotDeleteIf(ctx context.Context, request SnapshotDeleteRequest, verify func(*sql.Tx, SnapshotSource) error) (operation.State, error) {
-	if sd.usage == nil {
+	if sd.usage.PoolSnapshotUsers == nil {
 		return operation.State{}, fmt.Errorf("%w: required SnapshotDeletion capability port unavailable",
 			errs.ErrManualRecovery,
 		)

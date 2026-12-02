@@ -23,7 +23,7 @@ func (p *Provisioning) runClone(step ResourceStep) error {
 	p.storeWriteMu.Lock()
 	tx, err := p.store.Database.BeginTx(p.ctx, nil)
 	if err == nil {
-		_, _, _, err = p.ownership.VerifyProvisionIntent(p.proofs, p.ctx, tx, step)
+		_, _, _, err = p.collaborator.VerifyProvisionIntent(p.proofs, p.ctx, tx, step)
 		err = errors.Join(err, tx.Rollback())
 	}
 	p.storeWriteMu.Unlock()
@@ -309,7 +309,7 @@ func (p *Provisioning) saveRestore(step *ResourceStep, next ResourceState) error
 	defer func() {
 		_ = tx.Rollback()
 	}()
-	if _, _, _, err = p.ownership.VerifyProvisionIntent(p.proofs, p.ctx, tx, *step); err != nil {
+	if _, _, _, err = p.collaborator.VerifyProvisionIntent(p.proofs, p.ctx, tx, *step); err != nil {
 		return err
 	}
 	if err = transitionResource(p.ctx, tx, *step, next, "running"); err != nil {
@@ -337,7 +337,7 @@ func (p *Provisioning) transferRestore(step *ResourceStep) error {
 	defer func() {
 		_ = tx.Rollback()
 	}()
-	if _, _, _, err = p.ownership.VerifyProvisionIntent(p.proofs, p.ctx, tx, *step); err != nil {
+	if _, _, _, err = p.collaborator.VerifyProvisionIntent(p.proofs, p.ctx, tx, *step); err != nil {
 		return err
 	}
 	if step.State.Materials == nil || !step.State.Materials.Complete || step.State.DiskIdentity == nil || step.State.BackingReady {

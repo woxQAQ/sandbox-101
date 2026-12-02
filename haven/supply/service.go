@@ -64,7 +64,7 @@ type SupplyDependencies struct {
 	Commands               *operation.RetryIdentity
 	Availability           *atomic.Bool
 	Provisioning           BareProvisioner
-	Ownership              machine.SandboxOwnershipReader
+	Collaborator           machine.SandboxCollaborator
 	Captures               *machine.Captures
 	VMReclamation          *machine.VMReclamation
 	DirectPolicies         *machine.DirectPolicies
@@ -87,7 +87,7 @@ type Supply struct {
 	commands               *operation.RetryIdentity
 	availability           *atomic.Bool
 	provisioning           BareProvisioner
-	ownership              machine.SandboxOwnershipReader
+	collaborator           machine.SandboxCollaborator
 	captures               *machine.Captures
 	vmReclamation          *machine.VMReclamation
 	directPolicies         *machine.DirectPolicies
@@ -111,7 +111,7 @@ func NewSupply(state *store.State, dependencies SupplyDependencies, options Supp
 		commands:               dependencies.Commands,
 		availability:           dependencies.Availability,
 		provisioning:           dependencies.Provisioning,
-		ownership:              dependencies.Ownership,
+		collaborator:           dependencies.Collaborator,
 		captures:               dependencies.Captures,
 		vmReclamation:          dependencies.VMReclamation,
 		directPolicies:         dependencies.DirectPolicies,

@@ -30,9 +30,9 @@ type ProvisionRequest struct {
 
 // BareProvisioner retains the shared admission transaction and VM guard domain.
 // Supply owns its frozen spec; the resource coordinator owns child execution.
-type BareProvisioner interface {
+type BareProvisioner struct {
 	// AdmitBare admits the provision request for the parent's supply target.
-	AdmitBare(ctx context.Context, request ProvisionRequest, target BareTarget) (operation.State, error)
+	AdmitBare func(ctx context.Context, request ProvisionRequest, target BareTarget) (operation.State, error)
 	// Resume advances an already admitted provision operation.
-	Resume(operationID string) error
+	Resume func(operationID string) error
 }

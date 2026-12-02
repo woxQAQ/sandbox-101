@@ -146,7 +146,7 @@ func (c *Captures) captureProof(ctx context.Context, tx *sql.Tx, step CaptureSte
 	if publication.OperationID != step.OperationID || publication.SourceVM != source.Candidate || publication.SourceInstance != source.State.Witness || publication.TenantID != input.Request.TenantID || publication.Dir != filepath.Join(c.store.Directory, "snapshots", publication.ID) || publication.Manifest != nil {
 		return empty, fmt.Errorf("capture destination changed")
 	}
-	sandboxRecord, err := c.ownership.ReadSandbox(ctx, tx, input.Request.SandboxID, input.Request.TenantID)
+	sandboxRecord, err := c.collaborator.ReadSandbox(ctx, tx, input.Request.SandboxID, input.Request.TenantID)
 	if err != nil {
 		return empty, err
 	}

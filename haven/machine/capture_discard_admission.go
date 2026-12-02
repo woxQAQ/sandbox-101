@@ -18,9 +18,7 @@ import (
 // AdmitCaptureDiscard keeps the source VM and its disk. The caller explicitly
 // supplies a completed stop operation; cleanup never infers that writers exited.
 func (cd *CaptureDiscard) AdmitCaptureDiscard(ctx context.Context, request CaptureDiscardRequest) (operation.State, error) {
-	if cd.
-		ownership ==
-		nil {
+	if cd.collaborator.ReadSandbox == nil {
 		return operation.State{}, fmt.Errorf("%w: required CaptureDiscard capability port unavailable",
 
 			errs.ErrManualRecovery)
@@ -30,9 +28,7 @@ func (cd *CaptureDiscard) AdmitCaptureDiscard(ctx context.Context, request Captu
 }
 
 func (cd *CaptureDiscard) AdmitForParent(ctx context.Context, request CaptureDiscardRequest, parent ResourceParent) (operation.State, error) {
-	if cd.
-		ownership ==
-		nil {
+	if cd.collaborator.ReadSandbox == nil {
 		return operation.State{}, fmt.Errorf("%w: required CaptureDiscard capability port unavailable",
 
 			errs.ErrManualRecovery)
@@ -216,13 +212,13 @@ func (cd *CaptureDiscard) verifyCaptureDiscardSource(ctx context.Context, tx *sq
 	if stopped.Hash != input.StopHash || stopped.Status != "succeeded" || stopped.Phase != "complete" || stopped.Input.SourceOperation != resource.OperationID || stopped.Input.SourceHash != resource.Hash || stopped.Input.Request.TenantID != request.TenantID || stopped.Input.Request.SandboxID != request.SandboxID || stopped.Input.Request.ExpectedInstance != request.ExpectedInstance {
 		return empty, fmt.Errorf("capture discard stop proof changed")
 	}
-	sandboxRecord, err := cd.ownership.ReadSandbox(ctx, tx, request.SandboxID, request.TenantID)
+	sandboxRecord, err := cd.collaborator.ReadSandbox(ctx, tx, request.SandboxID, request.TenantID)
 	if err != nil {
 		return empty, err
 	}
 	allowedState := sandboxRecord.State == "provisioning"
 	if input.Lifecycle != "" {
-		allowedState, err = cd.ownership.VerifyCaptureDiscardParent(ctx, tx, step, sandboxRecord)
+		allowedState, err = cd.collaborator.VerifyCaptureDiscardParent(ctx, tx, step, sandboxRecord)
 		if err != nil {
 			return empty, err
 		}

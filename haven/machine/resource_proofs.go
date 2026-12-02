@@ -20,15 +20,26 @@ import (
 // ResourceProofs verifies retained generations against their immutable birth
 // records. Current VM ownership never supplies a missing historical witness.
 type ResourceProofs struct {
-	snapshots   SnapshotProofs
-	activations ActivationProofs
+	snapshots    SnapshotProofs
+	collaborator SandboxCollaborator
 }
 
-func NewResourceProofs(snapshots SnapshotProofs, activations ActivationProofs) ResourceProofs {
+func NewResourceProofs(snapshots SnapshotProofs, collaborator SandboxCollaborator) ResourceProofs {
 	return ResourceProofs{
-		snapshots:   snapshots,
-		activations: activations,
+		snapshots:    snapshots,
+		collaborator: collaborator,
 	}
+}
+
+// Activation validates the complete frozen activation before exposing its
+// resource linkage. The borrowed DBTX is not statically read-only: the
+// collaborator func must not write, commit, dispatch work, or capture a
+// running App.
+func (proofs ResourceProofs) Activation(ctx context.Context, query store.DBTX, id string) (ActivationProof, error) {
+	if proofs.collaborator.ReadActivationProof == nil {
+		return ActivationProof{}, fmt.Errorf("%w: activation history reader is required", errs.ErrManualRecovery)
+	}
+	return proofs.collaborator.ReadActivationProof(ctx, query, id)
 }
 
 // Snapshots returns the same read-only history verifier used for generation proofs.

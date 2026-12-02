@@ -335,7 +335,7 @@ func (vr *VMReclamation) completeDiscard(step DiscardStep) error {
 		if charge.kind == source.Input.SlotBudget.Kind && source.Input.FailureSlotDestination != nil {
 			// A frozen sleep destination keeps the slot charge; only its holder
 			// moves back to the paused sandbox this discard reinstates.
-			if err = vr.handoff.ReturnSleepSlot(vr.ctx, tx, source.Input.FailureSlotDestination); err != nil {
+			if err = vr.collaborator.ReturnSleepSlot(vr.ctx, tx, source.Input.FailureSlotDestination); err != nil {
 				return err
 			}
 		}
@@ -423,7 +423,7 @@ func (vr *VMReclamation) completeDiscard(step DiscardStep) error {
 		return err
 	}
 	if source.Input.FailureSlotDestination != nil {
-		if err = vr.handoff.ReinstatePausedSandbox(vr.ctx, tx, source.Input.FailureSlotDestination); err != nil {
+		if err = vr.collaborator.ReinstatePausedSandbox(vr.ctx, tx, source.Input.FailureSlotDestination); err != nil {
 			return err
 		}
 	}

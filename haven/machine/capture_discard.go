@@ -27,16 +27,16 @@ type CaptureDiscard struct {
 	workers      *execution.Workers
 	proofs       ResourceProofs
 	inspector    InstanceInspector
-	ownership    CaptureDiscardOwnershipReader
+	collaborator SandboxCollaborator
 	faultPoint   func(string) error
 }
 
 type CaptureDiscardDependencies struct {
 	VMExecution
-	Lifetime  *execution.Lifetime
-	Proofs    ResourceProofs
-	Inspector InstanceInspector
-	Ownership CaptureDiscardOwnershipReader
+	Lifetime     *execution.Lifetime
+	Proofs       ResourceProofs
+	Inspector    InstanceInspector
+	Collaborator SandboxCollaborator
 }
 
 func NewCaptureDiscard(state *store.State, dependencies CaptureDiscardDependencies, fault func(string) error) *CaptureDiscard {
@@ -50,12 +50,12 @@ func NewCaptureDiscard(state *store.State, dependencies CaptureDiscardDependenci
 				return LoadCaptureDiscard(ctx, state.Database(), id)
 			},
 		},
-		lifetime:   dependencies.Lifetime,
-		workers:    dependencies.Workers,
-		proofs:     dependencies.Proofs,
-		inspector:  dependencies.Inspector,
-		ownership:  dependencies.Ownership,
-		faultPoint: fault,
+		lifetime:     dependencies.Lifetime,
+		workers:      dependencies.Workers,
+		proofs:       dependencies.Proofs,
+		inspector:    dependencies.Inspector,
+		collaborator: dependencies.Collaborator,
+		faultPoint:   fault,
 	}
 }
 
@@ -87,9 +87,7 @@ func (cd *CaptureDiscard) dispatch(id string) {
 }
 
 func (cd *CaptureDiscard) Resume(id string) (bool, error) {
-	if cd.
-		ownership ==
-		nil {
+	if cd.collaborator.ReadSandbox == nil {
 		return false,
 
 			fmt.Errorf("%w: required CaptureDiscard capability port unavailable",
@@ -191,7 +189,7 @@ func (cd *CaptureDiscard) captureDiscardProof(ctx context.Context, tx *sql.Tx, s
 		return err
 	}
 	if step.Input.Lifecycle != "" {
-		if err = cd.ownership.VerifyCaptureDiscardLink(ctx, tx, step); err != nil {
+		if err = cd.collaborator.VerifyCaptureDiscardLink(ctx, tx, step); err != nil {
 			return err
 		}
 	}

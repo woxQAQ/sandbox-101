@@ -77,11 +77,7 @@ func LoadDiscard(ctx context.Context, query store.DBTX, operationID string) (Dis
 // AdmitDiscard is an explicit sandbox-scoped cleanup of one fixed failed intent.
 // It never upgrades that failure to a successful generation or invents a witness.
 func (vr *VMReclamation) AdmitDiscard(ctx context.Context, request DiscardRequest) (operation.State, error) {
-	if vr.
-		ownership ==
-		nil || vr.
-		handoff ==
-		nil || vr.usage == nil {
+	if vr.capabilityMissing() {
 		return operation.State{}, fmt.Errorf("%w: required VMReclamation capability port unavailable",
 			errs.ErrManualRecovery)
 	}
@@ -90,11 +86,7 @@ func (vr *VMReclamation) AdmitDiscard(ctx context.Context, request DiscardReques
 }
 
 func (vr *VMReclamation) AdmitDiscardForParent(ctx context.Context, request DiscardRequest, parent ResourceParent) (operation.State, error) {
-	if vr.
-		ownership ==
-		nil || vr.
-		handoff ==
-		nil || vr.usage == nil {
+	if vr.capabilityMissing() {
 		return operation.State{}, fmt.Errorf("%w: required VMReclamation capability port unavailable",
 			errs.ErrManualRecovery)
 	}
@@ -127,7 +119,7 @@ func (vr *VMReclamation) AdmitDiscardForParent(ctx context.Context, request Disc
 		}
 		return existing, err
 	}
-	record, err := vr.ownership.ReadSandbox(ctx, tx, request.SandboxID, request.TenantID)
+	record, err := vr.collaborator.ReadSandbox(ctx, tx, request.SandboxID, request.TenantID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return empty, fmt.Errorf("%w: sandbox not found", errs.ErrNotFound)
 	}
@@ -238,7 +230,7 @@ func (vr *VMReclamation) AdmitDiscardForParent(ctx context.Context, request Disc
 	})); err != nil {
 		return empty, err
 	}
-	if err = vr.handoff.TerminateSandbox(ctx, tx, SandboxTermination{
+	if err = vr.collaborator.TerminateSandbox(ctx, tx, SandboxTermination{
 		Sandbox:     record,
 		OperationID: accepted.ID,
 		TenantID:    request.TenantID,
@@ -285,7 +277,7 @@ func (vr *VMReclamation) discardSource(ctx context.Context, tx *sql.Tx, input Di
 		return currentMachine, fmt.Errorf("discard failed history changed")
 	}
 	if source.Input.FailureSlotDestination != nil {
-		parent, err := vr.ownership.VerifyResumeDestination(vr.ctx, tx, source.Input.FailureSlotDestination)
+		parent, err := vr.collaborator.VerifyResumeDestination(vr.ctx, tx, source.Input.FailureSlotDestination)
 		if err != nil {
 			return currentMachine, err
 		}
@@ -363,7 +355,7 @@ func (vr *VMReclamation) discardProof(ctx context.Context, tx *sql.Tx, step Disc
 	if !current.Owned || current.Instance != input.CurrentInstance || current.Owner != step.OperationID || !currentMachine.Deleting || !reflect.DeepEqual(currentMachine.Resource, source.Input.Resource) || currentMachine.AgentReady || currentMachine.Verified && current.State != "stopped" {
 		return currentMachine, fmt.Errorf("discard lost current VM ownership")
 	}
-	record, err := vr.ownership.ReadSandbox(ctx, tx, input.Request.SandboxID, input.Request.TenantID)
+	record, err := vr.collaborator.ReadSandbox(ctx, tx, input.Request.SandboxID, input.Request.TenantID)
 	if err != nil {
 		return currentMachine, err
 	}

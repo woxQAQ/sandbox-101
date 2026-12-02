@@ -3,11 +3,9 @@ package machine
 import (
 	"context"
 	"database/sql"
-	"fmt"
 	"sync"
 
 	"github.com/woxQAQ/haven/execution"
-	"github.com/woxQAQ/haven/internal/errs"
 	"github.com/woxQAQ/haven/loom"
 	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/ownership"
@@ -15,12 +13,53 @@ import (
 	"github.com/woxQAQ/haven/store"
 )
 
-// SandboxOwnershipReader reads the current canonical binding in the caller's
-// snapshot. Consumers must also verify the original resource or capture proof.
-// Implementations perform no writes, commits or runtime effects.
-type SandboxOwnershipReader interface {
-	// ReadSandbox loads the current sandbox binding for this owner in the caller's snapshot.
-	ReadSandbox(ctx context.Context, db store.DBTX, sandboxID, tenantID string) (ownership.SandboxRecord, error)
+// SandboxCollaborator bundles the proof reads and transaction participation
+// supplied by the sandbox capability. Every func runs inside the caller's
+// snapshot or transaction: no commits, no dispatched effects and no workflow
+// locks. A nil func marks that capability unavailable for this wiring.
+type SandboxCollaborator struct {
+	// ReadSandbox loads the current sandbox binding for the owner in the caller's snapshot.
+	ReadSandbox func(ctx context.Context, db store.DBTX, sandboxID, tenantID string) (ownership.SandboxRecord, error)
+	// ReadActivationProof loads the frozen activation and verifies its resource linkage.
+	ReadActivationProof func(ctx context.Context, db store.DBTX, operationID string) (ActivationProof, error)
+	// SettingsCount counts persisted settings for the sandbox during cleanup verification.
+	SettingsCount func(ctx context.Context, db store.DBTX, sandboxID string) (int64, error)
+	// VerifyStopParent checks the original stop link and fence and returns the parent's frozen sandbox state.
+	VerifyStopParent func(ctx context.Context, db *sql.Tx, proof StopParentProof) (string, error)
+	// VerifyCaptureDiscardParent checks release authority and reports whether the sandbox remains in the frozen state.
+	VerifyCaptureDiscardParent func(ctx context.Context, db *sql.Tx, step CaptureDiscardStep, sandbox ownership.SandboxRecord) (bool, error)
+	// VerifyCaptureDiscardLink verifies the committed parent link to this failed-capture discard.
+	VerifyCaptureDiscardLink func(ctx context.Context, db *sql.Tx, step CaptureDiscardStep) error
+	// CurrentSlotBudget resolves the current slot responsibility for this provision source.
+	CurrentSlotBudget func(ctx context.Context, db *sql.Tx, sandbox ownership.SandboxRecord, source ResourceStep) (quota.SlotBudget, error)
+	// VerifyReleaseDestination checks the destination that assumes slot responsibility on release.
+	VerifyReleaseDestination func(ctx context.Context, tx *sql.Tx, source ResourceStep) error
+	// VerifyResumeDestination verifies the resume operation and owner named by the slot destination.
+	VerifyResumeDestination func(ctx context.Context, tx *sql.Tx, destination *QuotaDestination) (ResumeDestinationProof, error)
+	// VerifyProvisionIntent checks the original provision request and current ownership before advancing the step.
+	VerifyProvisionIntent func(proofs ResourceProofs, ctx context.Context, tx *sql.Tx, step ResourceStep) (VMRecord, ownership.SandboxRecord, operation.Result, error)
+	// PublishInstance records the provisioned instance on its sandbox in the resource transaction.
+	PublishInstance func(ctx context.Context, tx *sql.Tx, sandbox ownership.SandboxRecord, instance string) error
+	// FailActivation marks a pending activation blocked when provisioning fails.
+	FailActivation func(ctx context.Context, tx *sql.Tx, operationID string) error
+	// TerminateSandbox records termination under the tenant and operation predicates.
+	TerminateSandbox func(ctx context.Context, tx *sql.Tx, termination SandboxTermination) error
+	// CompleteRelease finishes the business release in the physical retirement transaction.
+	CompleteRelease func(ctx context.Context, tx *sql.Tx, source ResourceStep) error
+	// ReturnSleepSlot verifies the frozen resume destination before a failed
+	// attempt returns its slot to the reinstated paused sandbox.
+	ReturnSleepSlot func(ctx context.Context, tx *sql.Tx, destination *QuotaDestination) error
+	// ReinstatePausedSandbox restores the paused sandbox binding after an unsuccessful resume.
+	ReinstatePausedSandbox func(ctx context.Context, tx *sql.Tx, destination *QuotaDestination) error
+}
+
+// SupplyUsage supplies the allocation owner's retained usage counts. The reads
+// use the caller's snapshot and remain separate to retain failure ordering.
+type SupplyUsage struct {
+	// PoolSnapshotUsers counts warm pool entries retaining the snapshot in the caller's database scope.
+	PoolSnapshotUsers func(ctx context.Context, db store.DBTX, tenantID, snapshotID string) (int64, error)
+	// VMUsers counts supply references retaining the VM.
+	VMUsers func(ctx context.Context, db store.DBTX, vmID string) (int64, error)
 }
 
 // SupplyCleanupAuthority identifies the original collector participating in
@@ -57,44 +96,6 @@ type ActivationProof struct {
 	ExpectedInstance  string
 }
 
-// ActivationProofs validates the complete frozen activation before exposing
-// its resource linkage. The borrowed DBTX is not statically read-only: readers
-// must not write, commit, dispatch work, or capture a running App.
-type ActivationProofs interface {
-	// ReadActivationProof loads the frozen activation and verifies its resource linkage.
-	ReadActivationProof(ctx context.Context, db store.DBTX, operationID string) (ActivationProof, error)
-}
-
-func (proofs ResourceProofs) Activation(ctx context.Context, query store.DBTX, id string) (ActivationProof, error) {
-	if proofs.activations == nil {
-		return ActivationProof{}, fmt.Errorf("%w: activation history reader is required", errs.ErrManualRecovery)
-	}
-	return proofs.activations.ReadActivationProof(ctx, query, id)
-}
-
-// SnapshotUsageReader reads supply's retained holders in the same snapshot as
-// deletion proof. The two reads remain separate to retain failure ordering.
-type SnapshotUsageReader interface {
-	// PoolSnapshotUsers counts warm pool entries retaining the snapshot in the caller's database scope.
-	PoolSnapshotUsers(ctx context.Context, db store.DBTX, tenantID, snapshotID string) (int64, error)
-}
-
-// ProvisionOwnershipReader checks the retained resource and sandbox intent in
-// the caller's transaction. It never changes business or physical state.
-type ProvisionOwnershipReader interface {
-	// VerifyProvisionIntent checks the original provision request and current ownership before advancing the step.
-	VerifyProvisionIntent(proofs ResourceProofs, ctx context.Context, tx *sql.Tx, step ResourceStep) (VMRecord, ownership.SandboxRecord, operation.Result, error)
-}
-
-// ProvisionParticipant joins physical progress without committing,
-// dispatching effects, or obtaining a workflow lock.
-type ProvisionParticipant interface {
-	// PublishInstance records the provisioned instance on its sandbox in the resource transaction.
-	PublishInstance(ctx context.Context, tx *sql.Tx, sandbox ownership.SandboxRecord, instance string) error
-	// FailActivation marks a pending activation blocked when provisioning fails.
-	FailActivation(ctx context.Context, tx *sql.Tx, operationID string) error
-}
-
 type ProvisionBackend interface {
 	StopBackend
 
@@ -126,30 +127,10 @@ type StopParentProof struct {
 	Sandbox ownership.SandboxRecord
 }
 
-// StopOwnershipReader validates the original lifecycle, stop link and sandbox
-// fence before returning the expected frozen business state. It never writes.
-type StopOwnershipReader interface {
-	SandboxOwnershipReader
-	// VerifyStopParent checks the original stop link and fence and returns the parent's frozen sandbox state.
-	VerifyStopParent(ctx context.Context, db *sql.Tx, proof StopParentProof) (string, error)
-}
-
 type ResumeDestinationProof struct {
 	OperationID string
 	TenantID    string
 	SandboxID   string
-}
-
-// VMReclamationOwnershipReader checks business ownership in the caller's snapshot.
-// Its methods never write or obtain a separate workflow lock.
-type VMReclamationOwnershipReader interface {
-	SandboxOwnershipReader
-	// CurrentSlotBudget resolves the current slot responsibility for this provision source.
-	CurrentSlotBudget(ctx context.Context, db *sql.Tx, sandbox ownership.SandboxRecord, source ResourceStep) (quota.SlotBudget, error)
-	// VerifyReleaseDestination checks the destination that assumes slot responsibility on release.
-	VerifyReleaseDestination(ctx context.Context, tx *sql.Tx, source ResourceStep) error
-	// VerifyResumeDestination verifies the resume operation and owner named by the slot destination.
-	VerifyResumeDestination(ctx context.Context, tx *sql.Tx, destination *QuotaDestination) (ResumeDestinationProof, error)
 }
 
 // SandboxTermination keeps the authenticated tenant predicate separate from the
@@ -158,26 +139,6 @@ type SandboxTermination struct {
 	Sandbox     ownership.SandboxRecord
 	OperationID string
 	TenantID    string
-}
-
-// VMReclamationParticipant joins the physical deletion transaction. It never
-// commits, dispatches effects, or obtains workflow locks.
-type VMReclamationParticipant interface {
-	// TerminateSandbox records termination under the tenant and operation predicates.
-	TerminateSandbox(ctx context.Context, tx *sql.Tx, termination SandboxTermination) error
-	// CompleteRelease finishes the business release in the physical retirement transaction.
-	CompleteRelease(ctx context.Context, tx *sql.Tx, source ResourceStep) error
-	// ReturnSleepSlot verifies the frozen resume destination before a failed
-	// attempt returns its slot to the reinstated paused sandbox.
-	ReturnSleepSlot(ctx context.Context, tx *sql.Tx, destination *QuotaDestination) error
-	// ReinstatePausedSandbox restores the paused sandbox binding after an unsuccessful resume.
-	ReinstatePausedSandbox(ctx context.Context, tx *sql.Tx, destination *QuotaDestination) error
-}
-
-// VMUsageReader supplies the allocation owner's retained VM usage count.
-type VMUsageReader interface {
-	// VMUsers counts supply references retaining the VM.
-	VMUsers(ctx context.Context, db store.DBTX, vmID string) (int64, error)
 }
 
 // ReleaseParentAuthority optionally selects a frozen slot destination before
@@ -192,14 +153,4 @@ type ReleaseParentAuthority interface {
 type LifecycleParentAuthority interface {
 	// LifecycleOperation returns the original lifecycle operation that owns the child intent.
 	LifecycleOperation() string
-}
-
-// CaptureDiscardOwnershipReader verifies the original release, capture list,
-// stop link and fence in the same snapshot used by physical retirement proofs.
-type CaptureDiscardOwnershipReader interface {
-	SandboxOwnershipReader
-	// VerifyCaptureDiscardParent checks release authority and reports whether the sandbox remains in the frozen state.
-	VerifyCaptureDiscardParent(ctx context.Context, db *sql.Tx, step CaptureDiscardStep, sandbox ownership.SandboxRecord) (bool, error)
-	// VerifyCaptureDiscardLink verifies the committed parent link to this failed-capture discard.
-	VerifyCaptureDiscardLink(ctx context.Context, db *sql.Tx, step CaptureDiscardStep) error
 }

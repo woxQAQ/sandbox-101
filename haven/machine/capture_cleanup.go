@@ -27,7 +27,7 @@ type CaptureCleanup struct {
 	admissionGate execution.AdmissionGate
 	workers       *execution.Workers
 	inspector     InstanceInspector
-	ownership     SandboxOwnershipReader
+	collaborator  SandboxCollaborator
 	faultPoint    func(string) error
 }
 
@@ -35,7 +35,7 @@ type CaptureCleanupDependencies struct {
 	VMExecution
 	AdmissionGate execution.AdmissionGate
 	Inspector     InstanceInspector
-	Ownership     SandboxOwnershipReader
+	Collaborator  SandboxCollaborator
 }
 
 func NewCaptureCleanup(state *store.State, dependencies CaptureCleanupDependencies, fault func(string) error) *CaptureCleanup {
@@ -52,7 +52,7 @@ func NewCaptureCleanup(state *store.State, dependencies CaptureCleanupDependenci
 		admissionGate: dependencies.AdmissionGate,
 		workers:       dependencies.Workers,
 		inspector:     dependencies.Inspector,
-		ownership:     dependencies.Ownership,
+		collaborator:  dependencies.Collaborator,
 		faultPoint:    fault,
 	}
 }
@@ -85,7 +85,7 @@ func (cc *CaptureCleanup) dispatch(id string) {
 }
 
 func (cc *CaptureCleanup) Resume(id string) (bool, error) {
-	if cc.ownership == nil {
+	if cc.collaborator.ReadSandbox == nil {
 		return false, fmt.Errorf("%w: required CaptureCleanup capability port unavailable", errs.ErrManualRecovery)
 	}
 
@@ -156,9 +156,7 @@ func LoadCaptureCleanup(ctx context.Context, q store.DBTX, id string) (CaptureCl
 }
 
 func (cc *CaptureCleanup) Admit(ctx context.Context, request CaptureCleanupRequest, parent ResourceParent) (operation.State, error) {
-	if cc.
-		ownership ==
-		nil {
+	if cc.collaborator.ReadSandbox == nil {
 		return operation.State{},
 			fmt.Errorf(
 				"%w: required CaptureCleanup capability port unavailable",
@@ -233,7 +231,7 @@ func (cc *CaptureCleanup) Admit(ctx context.Context, request CaptureCleanupReque
 	if owner != "" || instance != source.State.Witness || currentMachine.Deleting || currentMachine.AgentReady || !currentMachine.Verified {
 		return empty, fmt.Errorf("%w: raw capture source is not stopped and unowned", errs.ErrConflict)
 	}
-	sandbox, err := cc.ownership.ReadSandbox(ctx, tx, capture.Input.Request.SandboxID, request.TenantID)
+	sandbox, err := cc.collaborator.ReadSandbox(ctx, tx, capture.Input.Request.SandboxID, request.TenantID)
 	if err != nil {
 		return empty, err
 	}

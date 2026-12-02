@@ -16,9 +16,7 @@ import (
 // AdmitStop is an internal resource boundary for an undelivered sandbox. Running
 // Activated sessions require their separate deactivation/pause workflow.
 func (s *Stops) AdmitStop(ctx context.Context, request StopRequest) (operation.State, error) {
-	if s.
-		ownership ==
-		nil {
+	if s.collaborator.ReadSandbox == nil {
 		return operation.State{},
 			fmt.Errorf(
 				"%w: required Stops capability port unavailable",
@@ -30,9 +28,7 @@ func (s *Stops) AdmitStop(ctx context.Context, request StopRequest) (operation.S
 }
 
 func (s *Stops) AdmitForParent(ctx context.Context, request StopRequest, parent ResourceParent) (operation.State, error) {
-	if s.
-		ownership ==
-		nil {
+	if s.collaborator.ReadSandbox == nil {
 		return operation.State{},
 			fmt.Errorf(
 				"%w: required Stops capability port unavailable",
@@ -71,7 +67,7 @@ func (s *Stops) AdmitForParent(ctx context.Context, request StopRequest, parent 
 		}
 		return existing, err
 	}
-	sandbox, err := s.ownership.ReadSandbox(ctx, tx, request.SandboxID, request.TenantID)
+	sandbox, err := s.collaborator.ReadSandbox(ctx, tx, request.SandboxID, request.TenantID)
 	if err != nil {
 		return empty, err
 	}
@@ -180,13 +176,13 @@ func (s *Stops) stopProof(tx *sql.Tx, step StopStep) (ResourceStep, VMRecord, er
 	if err != nil {
 		return source, currentMachine, err
 	}
-	record, err := s.ownership.ReadSandbox(s.ctx, tx, step.Input.Request.SandboxID, step.Input.Request.TenantID)
+	record, err := s.collaborator.ReadSandbox(s.ctx, tx, step.Input.Request.SandboxID, step.Input.Request.TenantID)
 	if err != nil {
 		return source, currentMachine, err
 	}
 	state := "provisioning"
 	if step.Input.Lifecycle != "" {
-		state, err = s.ownership.VerifyStopParent(s.ctx, tx, StopParentProof{
+		state, err = s.collaborator.VerifyStopParent(s.ctx, tx, StopParentProof{
 			Step:    step,
 			Source:  source,
 			Sandbox: record,

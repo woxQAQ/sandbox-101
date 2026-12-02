@@ -361,7 +361,7 @@ func (vr *VMReclamation) completeRelease(step ResourceStep) error {
 	if err = operation.NewInTx(tx).MarkSucceeded(vr.ctx, step.OperationID); err != nil {
 		return err
 	}
-	if err = vr.handoff.CompleteRelease(vr.ctx, tx, step); err != nil {
+	if err = vr.collaborator.CompleteRelease(vr.ctx, tx, step); err != nil {
 		return err
 	}
 	if err = vr.fault("release_completion_before_commit"); err != nil {

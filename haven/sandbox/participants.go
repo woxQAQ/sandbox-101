@@ -158,6 +158,34 @@ func (VMReclamationProofs) VerifyResumeDestination(ctx context.Context, tx *sql.
 // VMReclamationParticipant participates in the transaction owned by physical deletion.
 type VMReclamationParticipant struct{}
 
+// Collaborator exposes the sandbox proof reads and transaction participation
+// as machine's collaborator port. All funcs run inside the caller's snapshot
+// or transaction.
+func Collaborator() machine.SandboxCollaborator {
+	ownershipProofs := OwnershipProofs{}
+	reclamationProofs := VMReclamationProofs{}
+	reclamationParticipant := VMReclamationParticipant{}
+	provisionParticipant := ProvisionTxParticipant{}
+	return machine.SandboxCollaborator{
+		ReadSandbox:                ownershipProofs.ReadSandbox,
+		ReadActivationProof:        ActivationProofs{}.ReadActivationProof,
+		SettingsCount:              SupplyCleanupProofs{}.SettingsCount,
+		VerifyStopParent:           StopProofs{}.VerifyStopParent,
+		VerifyCaptureDiscardParent: CaptureDiscardProofs{}.VerifyCaptureDiscardParent,
+		VerifyCaptureDiscardLink:   CaptureDiscardProofs{}.VerifyCaptureDiscardLink,
+		CurrentSlotBudget:          reclamationProofs.CurrentSlotBudget,
+		VerifyReleaseDestination:   reclamationProofs.VerifyReleaseDestination,
+		VerifyResumeDestination:    reclamationProofs.VerifyResumeDestination,
+		VerifyProvisionIntent:      ProvisionProofs{}.VerifyProvisionIntent,
+		PublishInstance:            provisionParticipant.PublishInstance,
+		FailActivation:             provisionParticipant.FailActivation,
+		TerminateSandbox:           reclamationParticipant.TerminateSandbox,
+		CompleteRelease:            reclamationParticipant.CompleteRelease,
+		ReturnSleepSlot:            reclamationParticipant.ReturnSleepSlot,
+		ReinstatePausedSandbox:     reclamationParticipant.ReinstatePausedSandbox,
+	}
+}
+
 func (VMReclamationParticipant) ReturnSleepSlot(ctx context.Context, tx *sql.Tx, destination *machine.QuotaDestination) error {
 	return returnSleepSlot(ctx, tx, destination)
 }

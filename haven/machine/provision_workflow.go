@@ -20,7 +20,7 @@ func (p *Provisioning) runCold(step ResourceStep) error {
 	p.storeWriteMu.Lock()
 	tx, err := p.store.Database.BeginTx(p.ctx, nil)
 	if err == nil {
-		_, _, _, err = p.ownership.VerifyProvisionIntent(p.proofs, p.ctx, tx, step)
+		_, _, _, err = p.collaborator.VerifyProvisionIntent(p.proofs, p.ctx, tx, step)
 		err = errors.Join(err, tx.Rollback())
 	}
 	p.storeWriteMu.Unlock()
@@ -194,7 +194,7 @@ func (p *Provisioning) markPhase(step *ResourceStep, phase string) error {
 	defer func() {
 		_ = tx.Rollback()
 	}()
-	if _, _, _, err = p.ownership.VerifyProvisionIntent(p.proofs, p.ctx, tx, *step); err != nil {
+	if _, _, _, err = p.collaborator.VerifyProvisionIntent(p.proofs, p.ctx, tx, *step); err != nil {
 		return err
 	}
 	if err = transitionResource(p.ctx, tx, *step, next, "running"); err != nil {
@@ -259,7 +259,7 @@ func (p *Provisioning) failStep(step ResourceStep, cause error) error {
 		next.RestoreBlocked = true
 	}
 	next.Error = "resource effect failed; responsibility retained for inspection"
-	if err = p.handoff.FailActivation(p.ctx, tx, step.OperationID); err != nil {
+	if err = p.collaborator.FailActivation(p.ctx, tx, step.OperationID); err != nil {
 		return err
 	}
 	if err = transitionResource(p.ctx, tx, current, next, "failed"); err != nil {
@@ -311,7 +311,7 @@ func (p *Provisioning) completeCold(step ResourceStep, observation loom.Observat
 	if current.Hash != step.Hash || !reflect.DeepEqual(current.Input, step.Input) || !reflect.DeepEqual(current.State, step.State) || current.State.Phase != "agent_ready" || current.State.DiskIdentity == nil || current.State.Witness != "" {
 		return fmt.Errorf("cold completion lacks its original ready candidate")
 	}
-	currentMachine, record, result, err := p.ownership.VerifyProvisionIntent(p.proofs, p.ctx, tx, current)
+	currentMachine, record, result, err := p.collaborator.VerifyProvisionIntent(p.proofs, p.ctx, tx, current)
 	if err != nil {
 		return err
 	}
@@ -336,7 +336,7 @@ func (p *Provisioning) completeCold(step ResourceStep, observation loom.Observat
 	})); err != nil {
 		return err
 	}
-	if err = p.handoff.PublishInstance(p.ctx, tx, record, r.Instance); err != nil {
+	if err = p.collaborator.PublishInstance(p.ctx, tx, record, r.Instance); err != nil {
 		return err
 	}
 	if err = quota.AddCost(p.ctx, tx, quota.Cost{

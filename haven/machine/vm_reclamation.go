@@ -36,20 +36,20 @@ type VMReclamation struct {
 	backend          VMReclamationBackend
 	faultPoint       func(string) error
 	finalizer        *operation.Finalizer
-	ownership        VMReclamationOwnershipReader
-	handoff          VMReclamationParticipant
-	usage            VMUsageReader
+	collaborator     SandboxCollaborator
+
+	usage SupplyUsage
 }
 
 type VMReclamationDependencies struct {
 	VMExecution
-	Lifetime  *execution.Lifetime
-	Proofs    ResourceProofs
-	Backend   VMReclamationBackend
-	Finalizer *operation.Finalizer
-	Ownership VMReclamationOwnershipReader
-	Handoff   VMReclamationParticipant
-	Usage     VMUsageReader
+	Lifetime     *execution.Lifetime
+	Proofs       ResourceProofs
+	Backend      VMReclamationBackend
+	Finalizer    *operation.Finalizer
+	Collaborator SandboxCollaborator
+
+	Usage SupplyUsage
 }
 
 func NewVMReclamation(state *store.State, dependencies VMReclamationDependencies, fault func(string) error) *VMReclamation {
@@ -62,11 +62,11 @@ func NewVMReclamation(state *store.State, dependencies VMReclamationDependencies
 		workers:          dependencies.Workers,
 		proofs:           dependencies.Proofs,
 		backend:          dependencies.Backend,
-		ownership:        dependencies.Ownership,
-		handoff:          dependencies.Handoff,
-		usage:            dependencies.Usage,
-		faultPoint:       fault,
-		finalizer:        dependencies.Finalizer,
+		collaborator:     dependencies.Collaborator,
+
+		usage:      dependencies.Usage,
+		faultPoint: fault,
+		finalizer:  dependencies.Finalizer,
 	}
 }
 
@@ -100,14 +100,19 @@ func (vr *VMReclamation) dispatch(id string) {
 	})
 }
 
+// capabilityMissing reports whether any wired capability func is absent.
+func (vr *VMReclamation) capabilityMissing() bool {
+	return vr.collaborator.ReadSandbox == nil || vr.collaborator.CurrentSlotBudget == nil ||
+		vr.collaborator.VerifyReleaseDestination == nil || vr.collaborator.VerifyResumeDestination == nil ||
+		vr.collaborator.TerminateSandbox == nil || vr.collaborator.CompleteRelease == nil ||
+		vr.collaborator.ReturnSleepSlot == nil || vr.collaborator.ReinstatePausedSandbox == nil ||
+		vr.usage.VMUsers == nil
+}
+
 // ResumeDiscard and ResumeRelease preserve their separate positions in the
 // application's recovery order while sharing the original per-VM lock domain.
 func (vr *VMReclamation) ResumeDiscard(id string) (bool, error) {
-	if vr.
-		ownership ==
-		nil || vr.
-		handoff ==
-		nil || vr.usage == nil {
+	if vr.capabilityMissing() {
 		return false, fmt.Errorf("%w: required VMReclamation capability port unavailable",
 
 			errs.ErrManualRecovery)
@@ -133,11 +138,7 @@ func (vr *VMReclamation) ResumeDiscard(id string) (bool, error) {
 }
 
 func (vr *VMReclamation) ResumeRelease(id string) (bool, error) {
-	if vr.
-		ownership ==
-		nil || vr.
-		handoff ==
-		nil || vr.usage == nil {
+	if vr.capabilityMissing() {
 		return false, fmt.Errorf("%w: required VMReclamation capability port unavailable",
 
 			errs.ErrManualRecovery)

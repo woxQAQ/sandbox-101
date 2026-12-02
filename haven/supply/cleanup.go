@@ -36,7 +36,7 @@ type SupplyCleanup struct {
 	captures             *machine.CaptureDiscard
 	vmReclamation        *machine.VMReclamation
 	warmQueue            *WarmQueue
-	ownership            CleanupOwnershipReader
+	collaborator         machine.SandboxCollaborator
 	faultPoint           func(string) error
 }
 
@@ -51,7 +51,7 @@ type SupplyCleanupDependencies struct {
 	Captures             *machine.CaptureDiscard
 	VMReclamation        *machine.VMReclamation
 	WarmQueue            *WarmQueue
-	Ownership            CleanupOwnershipReader
+	Collaborator         machine.SandboxCollaborator
 }
 
 func NewSupplyCleanup(state *store.State, dependencies SupplyCleanupDependencies, fault func(string) error) *SupplyCleanup {
@@ -68,7 +68,7 @@ func NewSupplyCleanup(state *store.State, dependencies SupplyCleanupDependencies
 		captures:             dependencies.Captures,
 		vmReclamation:        dependencies.VMReclamation,
 		warmQueue:            dependencies.WarmQueue,
-		ownership:            dependencies.Ownership,
+		collaborator:         dependencies.Collaborator,
 		faultPoint:           fault,
 	}
 }
@@ -236,11 +236,11 @@ func (sc *SupplyCleanup) AdmitSupplyCleanup(ctx context.Context, principal autho
 	if source.Input.SandboxID != original.Input.SandboxID || source.Input.TenantID != original.Input.Spec.TenantID {
 		return empty, fmt.Errorf("%w: supply source ownership changed", errs.ErrManualRecovery)
 	}
-	record, err := sc.ownership.ReadSandbox(ctx, tx, source.Input.SandboxID, source.Input.TenantID)
+	record, err := sc.collaborator.ReadSandbox(ctx, tx, source.Input.SandboxID, source.Input.TenantID)
 	if err != nil {
 		return empty, err
 	}
-	settings, err := sc.ownership.SettingsCount(ctx, tx, record.ID)
+	settings, err := sc.collaborator.SettingsCount(ctx, tx, record.ID)
 	if err != nil {
 		return empty, err
 	}
@@ -426,14 +426,6 @@ func (sc *SupplyCleanup) runChildOperation(parent, role string) (machine.ChildOp
 		return childOp, fmt.Errorf("%w: retained lifecycle resource failed", errs.ErrConflict)
 	}
 	return childOp, nil
-}
-
-// CleanupOwnershipReader checks that a retained raw allocation has not acquired
-// sandbox settings. Both reads use the caller's original transaction.
-type CleanupOwnershipReader interface {
-	machine.SandboxOwnershipReader
-	// SettingsCount counts persisted settings for the sandbox during cleanup verification.
-	SettingsCount(ctx context.Context, db store.DBTX, sandboxID string) (int64, error)
 }
 
 func (sc *SupplyCleanup) runSupplyCleanup(step SupplyCleanupStep) error {

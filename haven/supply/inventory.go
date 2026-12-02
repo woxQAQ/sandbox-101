@@ -15,6 +15,15 @@ func (ResourceUsage) VMUsers(ctx context.Context, query store.DBTX, id string) (
 	return dbgen.New(query).CountWarmVM(ctx, id)
 }
 
+// Usage exposes supply's retained usage counts as machine's usage port.
+func Usage() machine.SupplyUsage {
+	usage := ResourceUsage{}
+	return machine.SupplyUsage{
+		PoolSnapshotUsers: usage.PoolSnapshotUsers,
+		VMUsers:           usage.VMUsers,
+	}
+}
+
 // WarmMembers counts ready, unclaimed warm members across the caller's scope.
 func (ResourceUsage) WarmMembers(ctx context.Context, query store.DBTX) (int64, error) {
 	return dbgen.New(query).CountWarmMembers(ctx)

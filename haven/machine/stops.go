@@ -36,16 +36,16 @@ type Stops struct {
 	workers          *execution.Workers
 	proofs           ResourceProofs
 	backend          StopBackend
-	ownership        StopOwnershipReader
+	collaborator     SandboxCollaborator
 	faultPoint       func(string) error
 }
 
 type VMStopsDependencies struct {
 	VMExecution
-	Lifetime  *execution.Lifetime
-	Proofs    ResourceProofs
-	Backend   StopBackend
-	Ownership StopOwnershipReader
+	Lifetime     *execution.Lifetime
+	Proofs       ResourceProofs
+	Backend      StopBackend
+	Collaborator SandboxCollaborator
 }
 
 func NewVMStops(state *store.State, dependencies VMStopsDependencies, fault func(string) error) *Stops {
@@ -58,7 +58,7 @@ func NewVMStops(state *store.State, dependencies VMStopsDependencies, fault func
 		workers:          dependencies.Workers,
 		proofs:           dependencies.Proofs,
 		backend:          dependencies.Backend,
-		ownership:        dependencies.Ownership,
+		collaborator:     dependencies.Collaborator,
 		faultPoint:       fault,
 	}
 }
@@ -87,9 +87,7 @@ func (s *Stops) dispatch(id string) {
 }
 
 func (s *Stops) Resume(id string) (bool, error) {
-	if s.
-		ownership ==
-		nil {
+	if s.collaborator.ReadSandbox == nil {
 		return false,
 
 			fmt.Errorf("%w: required Stops capability port unavailable",

@@ -10,7 +10,6 @@ import (
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
-	"github.com/woxQAQ/haven/machine"
 	"github.com/woxQAQ/haven/sandbox"
 )
 
@@ -42,20 +41,13 @@ func TestHavenCapabilityReadersBorrowReadOnlySnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, reader := range []machine.SandboxOwnershipReader{
-		sandbox.OwnershipProofs{},
-		sandbox.StopProofs{},
-		sandbox.CaptureDiscardProofs{},
-		sandbox.VMReclamationProofs{},
-		sandbox.SupplyCleanupProofs{},
-	} {
-		actual, err := reader.ReadSandbox(ctx, tx, expected.ID, expected.TenantID)
-		if err != nil || !reflect.DeepEqual(actual, expected) {
-			t.Fatalf("%T did not consume the supplied snapshot: %+v %v", reader, actual, err)
-		}
-		if _, err = reader.ReadSandbox(ctx, tx, expected.ID, "another-tenant"); err == nil {
-			t.Fatalf("%T accepted foreign ownership", reader)
-		}
+	readSandbox := sandbox.Collaborator().ReadSandbox
+	actual, err := readSandbox(ctx, tx, expected.ID, expected.TenantID)
+	if err != nil || !reflect.DeepEqual(actual, expected) {
+		t.Fatalf("collaborator did not consume the supplied snapshot: %+v %v", actual, err)
+	}
+	if _, err = readSandbox(ctx, tx, expected.ID, "another-tenant"); err == nil {
+		t.Fatal("collaborator accepted foreign ownership")
 	}
 	if _, err = (sandbox.ActivationProofs{}).ReadActivationProof(ctx, tx, accepted.ID); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatalf("raw generation acquired an inferred activation proof: %v", err)

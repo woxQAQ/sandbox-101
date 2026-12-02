@@ -42,16 +42,16 @@ type Captures struct {
 	lifetime     *execution.Lifetime
 	workers      *execution.Workers
 	backend      CaptureBackend
-	ownership    SandboxOwnershipReader
+	collaborator SandboxCollaborator
 	safetyBytes  int64
 	faultPoint   func(string) error
 }
 
 type CapturesDependencies struct {
 	VMExecution
-	Lifetime  *execution.Lifetime
-	Backend   CaptureBackend
-	Ownership SandboxOwnershipReader
+	Lifetime     *execution.Lifetime
+	Backend      CaptureBackend
+	Collaborator SandboxCollaborator
 }
 
 type CapturesOptions struct {
@@ -70,13 +70,13 @@ func NewCaptures(state *store.State, dependencies CapturesDependencies, options 
 				return LoadCapture(ctx, state.Database(), id)
 			},
 		},
-		captureSlot: make(chan struct{}, 1),
-		lifetime:    dependencies.Lifetime,
-		workers:     dependencies.Workers,
-		backend:     dependencies.Backend,
-		ownership:   dependencies.Ownership,
-		safetyBytes: options.SafetyBytes,
-		faultPoint:  options.Fault,
+		captureSlot:  make(chan struct{}, 1),
+		lifetime:     dependencies.Lifetime,
+		workers:      dependencies.Workers,
+		backend:      dependencies.Backend,
+		collaborator: dependencies.Collaborator,
+		safetyBytes:  options.SafetyBytes,
+		faultPoint:   options.Fault,
 	}
 }
 
@@ -108,9 +108,7 @@ func (c *Captures) dispatch(id string) {
 }
 
 func (c *Captures) Resume(id string) (bool, error) {
-	if c.
-		ownership ==
-		nil {
+	if c.collaborator.ReadSandbox == nil {
 		return false,
 
 			fmt.Errorf("%w: required Captures capability port unavailable",

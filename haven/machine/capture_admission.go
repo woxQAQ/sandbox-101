@@ -21,7 +21,7 @@ import (
 // AdmitCapture fixes the source instance, destination, authorization and peak
 // responsibility before any pause. Sandbox checkpoint/pause publication is separate.
 func (c *Captures) AdmitCapture(ctx context.Context, request CaptureRequest) (operation.State, error) {
-	if c.ownership == nil {
+	if c.collaborator.ReadSandbox == nil {
 		return operation.State{}, fmt.Errorf("%w: required Captures capability port unavailable", errs.ErrManualRecovery)
 	}
 
@@ -29,7 +29,7 @@ func (c *Captures) AdmitCapture(ctx context.Context, request CaptureRequest) (op
 }
 
 func (c *Captures) AdmitForParent(ctx context.Context, request CaptureRequest, parent ResourceParent) (operation.State, error) {
-	if c.ownership == nil {
+	if c.collaborator.ReadSandbox == nil {
 		return operation.State{}, fmt.Errorf("%w: required Captures capability port unavailable", errs.ErrManualRecovery)
 	}
 
@@ -74,7 +74,7 @@ func (c *Captures) AdmitForParent(ctx context.Context, request CaptureRequest, p
 		}
 		return existing, err
 	}
-	sandbox, err := c.ownership.ReadSandbox(ctx, tx, request.SandboxID, request.TenantID)
+	sandbox, err := c.collaborator.ReadSandbox(ctx, tx, request.SandboxID, request.TenantID)
 	if err == sql.ErrNoRows {
 		return empty, fmt.Errorf("%w: sandbox not found", errs.ErrNotFound)
 	}

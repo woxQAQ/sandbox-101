@@ -20,7 +20,7 @@ import (
 type SnapshotDeletion struct {
 	store               store.Handle
 	proofs              SnapshotProofs
-	usage               SnapshotUsageReader
+	usage               SupplyUsage
 	ctx                 context.Context
 	storeWriteMu        *sync.Mutex
 	snapshotDeleteLocks execution.KeyedLocks[string]
@@ -34,7 +34,7 @@ type SnapshotDeletionDependencies struct {
 	StoreWriteMu *sync.Mutex
 	Lifetime     *execution.Lifetime
 	Workers      *execution.Workers
-	Usage        SnapshotUsageReader
+	Usage        SupplyUsage
 }
 
 func NewSnapshotDeletion(state *store.State, dependencies SnapshotDeletionDependencies, fault func(string) error) *SnapshotDeletion {
@@ -74,7 +74,7 @@ func (sd *SnapshotDeletion) dispatch(id string) {
 }
 
 func (sd *SnapshotDeletion) Resume(id string) (bool, error) {
-	if sd.usage == nil {
+	if sd.usage.PoolSnapshotUsers == nil {
 		return false, fmt.Errorf("%w: required SnapshotDeletion capability port unavailable",
 			errs.ErrManualRecovery,
 		)

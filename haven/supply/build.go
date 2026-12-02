@@ -48,7 +48,7 @@ func (s *Supply) supplyCandidate(step SupplyStep, source machine.ResourceStep) e
 	if err != nil {
 		return err
 	}
-	destination, err := s.ownership.ReadSandbox(s.ctx, tx, step.Input.SandboxID, step.Input.Spec.TenantID)
+	destination, err := s.collaborator.ReadSandbox(s.ctx, tx, step.Input.SandboxID, step.Input.Spec.TenantID)
 	if err != nil {
 		return err
 	}

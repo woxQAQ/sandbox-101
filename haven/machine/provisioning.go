@@ -21,20 +21,20 @@ type Provisioning struct {
 	vmLifecycleLocks *execution.KeyedLocks[string]
 	proofs           ResourceProofs
 	backend          ProvisionBackend
-	ownership        ProvisionOwnershipReader
-	handoff          ProvisionParticipant
-	activate         func(vmID, operationID string) error
-	faultPoint       func(string) error
-	finalizer        *operation.Finalizer
+	collaborator     SandboxCollaborator
+
+	activate   func(vmID, operationID string) error
+	faultPoint func(string) error
+	finalizer  *operation.Finalizer
 }
 
 type ProvisioningDependencies struct {
-	Context   context.Context
-	VMGuards  VMGuards
-	Proofs    ResourceProofs
-	Backend   ProvisionBackend
-	Ownership ProvisionOwnershipReader
-	Handoff   ProvisionParticipant
+	Context      context.Context
+	VMGuards     VMGuards
+	Proofs       ResourceProofs
+	Backend      ProvisionBackend
+	Collaborator SandboxCollaborator
+
 	Activate  func(vmID, operationID string) error
 	Finalizer *operation.Finalizer
 }
@@ -47,8 +47,7 @@ func NewProvisioning(state *store.State, dependencies ProvisioningDependencies, 
 		vmLifecycleLocks: dependencies.VMGuards.LifecycleLocks,
 		proofs:           dependencies.Proofs,
 		backend:          dependencies.Backend,
-		ownership:        dependencies.Ownership,
-		handoff:          dependencies.Handoff,
+		collaborator:     dependencies.Collaborator,
 		activate:         dependencies.Activate,
 		faultPoint:       fault,
 		finalizer:        dependencies.Finalizer,
@@ -85,7 +84,7 @@ func (p *Provisioning) ResumeGeneration(vmID string, generation ownership.StepIn
 }
 
 func (p *Provisioning) available() error {
-	if p.store.ManualRecovery || p.ownership == nil || p.handoff == nil || p.activate == nil {
+	if p.store.ManualRecovery || p.collaborator.VerifyProvisionIntent == nil || p.collaborator.PublishInstance == nil || p.collaborator.FailActivation == nil || p.activate == nil {
 		return fmt.Errorf("%w: provisioning or activation unavailable", errs.ErrManualRecovery)
 	}
 	return nil
