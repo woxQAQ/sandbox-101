@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"reflect"
 
@@ -278,8 +277,8 @@ func (sd *SnapshotDeletion) runSnapshotDelete(step SnapshotDeleteStep) error {
 	if err := sd.checkSnapshotDelete(step); err != nil {
 		return err
 	}
-	if _, err := os.Lstat(snapshotRawPath(step.Input.Source)); !os.IsNotExist(err) {
-		return fmt.Errorf("snapshot raw cleanup absence unconfirmed: %v", err)
+	if err := loom.VerifyPathAbsence(snapshotRawPath(step.Input.Source)); err != nil {
+		return fmt.Errorf("snapshot raw cleanup absence unconfirmed: %w", err)
 	}
 	intent, err := sd.snapshotDeleteReceipt(&step)
 	if err != nil {
@@ -317,8 +316,8 @@ func (sd *SnapshotDeletion) runSnapshotDelete(step SnapshotDeleteStep) error {
 	if step.Phase != "files_removed" {
 		return fmt.Errorf("snapshot deletion phase unsupported")
 	}
-	if _, err = os.Lstat(step.Input.Source.Snapshot.Dir); !os.IsNotExist(err) {
-		return fmt.Errorf("snapshot deletion physical absence unconfirmed: %v", err)
+	if err = loom.VerifyDeletionAbsence(intent); err != nil {
+		return fmt.Errorf("snapshot deletion physical absence unconfirmed: %w", err)
 	}
 	return sd.completeSnapshotDelete(step)
 }
@@ -487,13 +486,8 @@ func retireDeletedSnapshot(ctx context.Context, tx *sql.Tx, source SnapshotSourc
 	if err = history.ValidateSnapshotPublication(source, publication.TenantID, capture); err != nil {
 		return err
 	}
-	for _, path := range []string{
-		publication.Dir,
-		snapshotRawPath(source),
-	} {
-		if _, err = os.Lstat(path); !os.IsNotExist(err) {
-			return fmt.Errorf("snapshot fee retirement physical absence unconfirmed: %v", err)
-		}
+	if err = loom.VerifyPathAbsence(snapshotRawPath(source)); err != nil {
+		return fmt.Errorf("snapshot fee retirement physical absence unconfirmed: %w", err)
 	}
 	intent, err := store.LoadDeletionReceiptInTx(ctx, tx, cleanup.OperationID, "snapshot_delete", publication.Dir)
 	if err != nil {
@@ -501,6 +495,9 @@ func retireDeletedSnapshot(ctx context.Context, tx *sql.Tx, source SnapshotSourc
 	}
 	if err = loom.VerifySnapshotDeletion(intent, publication.Dir, source.SnapshotDirIdentity); err != nil {
 		return err
+	}
+	if err = loom.VerifyDeletionAbsence(intent); err != nil {
+		return fmt.Errorf("snapshot fee retirement physical absence unconfirmed: %w", err)
 	}
 	if err = loom.CheckLocalReaderIdentities(intent); err != nil {
 		return err

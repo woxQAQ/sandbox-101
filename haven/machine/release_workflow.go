@@ -4,8 +4,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"reflect"
 	"slices"
 
@@ -146,8 +144,12 @@ func (vr *VMReclamation) runRelease(step ResourceStep) error {
 	if step.State.Phase != "files_removed" {
 		return fmt.Errorf("unknown release resource phase")
 	}
-	if _, err := os.Lstat(r.Dir); !os.IsNotExist(err) {
-		return fmt.Errorf("release files are not proven absent: %v", err)
+	intent, err := store.LoadDeletionReceipt(vr.ctx, vr.store.Database, step.OperationID, step.Key, r.Dir)
+	if err != nil {
+		return fmt.Errorf("release lacks its recorded deletion intent: %w", err)
+	}
+	if err = loom.VerifyDeletionAbsence(intent); err != nil {
+		return fmt.Errorf("release files are not proven absent: %w", err)
 	}
 	observation, err := vr.backend.Inspect(vr.ctx, r)
 	if err != nil {
@@ -167,42 +169,17 @@ func (vr *VMReclamation) deletionIntent(step ResourceStep) (loom.DeletionIntent,
 	intent, err := store.LoadDeletionReceipt(vr.ctx, vr.store.Database, step.OperationID, step.Key, step.Input.Resource.Dir)
 
 	if err == nil {
-		if intent.Format != 1 || intent.Path != step.Input.Resource.Dir || !intent.Dir {
-			return intent, fmt.Errorf("deletion receipt differs from frozen candidate")
-		}
 		for _, capture := range step.Input.Captures {
-			boundary := capture.State.Boundary
-			if boundary == nil {
+			if capture.State.Boundary == nil {
 				return intent, fmt.Errorf("capture deletion witness missing")
-			}
-			if node, known := intent.Nodes["capture/"+capture.OperationID]; known && node != boundary.Parent {
-				return intent, fmt.Errorf("deletion receipt differs from capture parent proof")
-			}
-		}
-		if proof := step.Input.RestoreMaterials; proof != nil {
-			version, _ := filepath.Rel(step.Input.Resource.Dir, filepath.Dir(step.Input.Resource.RestoreDir))
-			fixed := map[string]loom.FileIdentity{
-				version:              proof.Version,
-				version + "/restore": proof.Restore,
-			}
-			for _, name := range loom.RestoreFileNames() {
-				relative := version + "/restore/" + name
-				if name == "disk.raw" {
-					relative = version + "/disk.raw"
-				}
-				fixed[relative] = proof.Files[name].Identity
-			}
-			for relative, expected := range fixed {
-				if node, known := intent.Nodes[relative]; known && node != expected {
-					return intent, fmt.Errorf("deletion receipt differs from restore identity proof")
-				}
 			}
 		}
 		generations, err := vr.releaseGenerationSet(step)
 		if err != nil {
 			return intent, err
 		}
-		if err = verifyGenerationDeletion(intent, generations); err != nil {
+		members := generationDeletionMembers(generations)
+		if err = loom.VerifyVMSetDeletion(vr.store.Directory, intent, members, captureBoundaries(step)); err != nil {
 			return intent, err
 		}
 		return intent, nil

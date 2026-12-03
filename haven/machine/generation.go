@@ -94,18 +94,6 @@ func checkGenerationCounts(ctx context.Context, tx *sql.Tx, source ResourceStep,
 	return nil
 }
 
-func verifyGenerationDeletion(intent loom.DeletionIntent, generations []ResourceStep) error {
-	for _, generation := range generations {
-		for path, identity := range generationFixedNodes(generation) {
-			node, ok := intent.Nodes[path]
-			if !ok || node != identity {
-				return fmt.Errorf("deletion receipt differs from retained generation proof")
-			}
-		}
-	}
-	return nil
-}
-
 func generationDeletionMembers(generations []ResourceStep) []loom.VMDeletionMember {
 	members := make([]loom.VMDeletionMember, 0, len(generations))
 	for _, generation := range generations {

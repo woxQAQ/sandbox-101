@@ -4,7 +4,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"os"
 	"reflect"
 	"slices"
 
@@ -209,8 +208,12 @@ func (vr *VMReclamation) runDiscard(step DiscardStep) error {
 	if step.State.Phase != "files_removed" {
 		return fmt.Errorf("unknown discard phase")
 	}
-	if _, err = os.Lstat(r.Dir); !os.IsNotExist(err) {
-		return fmt.Errorf("discard candidate files not proven absent: %v", err)
+	intent, err := store.LoadDeletionReceipt(vr.ctx, vr.store.Database, step.OperationID, "discard", r.Dir)
+	if err != nil {
+		return fmt.Errorf("discard lacks its recorded deletion intent: %w", err)
+	}
+	if err = loom.VerifyDeletionAbsence(intent); err != nil {
+		return fmt.Errorf("discard candidate files not proven absent: %w", err)
 	}
 	observation, err := vr.backend.Inspect(vr.ctx, r)
 	if err != nil {
@@ -232,19 +235,11 @@ func (vr *VMReclamation) discardDeletion(step DiscardStep) (loom.DeletionIntent,
 	intent, err := store.LoadDeletionReceipt(vr.ctx, vr.store.Database, step.OperationID, "discard", r.Dir)
 
 	if err == nil {
-		if intent.Format != 1 || intent.Path != r.Dir || !intent.Dir {
-			return intent, fmt.Errorf("discard deletion receipt changed")
-		}
-		for relative, expected := range generationFixedNodes(source) {
-			if actual, known := intent.Nodes[relative]; known && actual != expected {
-				return intent, fmt.Errorf("discard receipt differs from original identity")
-			}
-		}
 		generations, err := vr.discardGenerationSet(step)
 		if err != nil {
 			return intent, err
 		}
-		if err = verifyGenerationDeletion(intent, generations); err != nil {
+		if err = loom.VerifyVMSetDeletion(vr.store.Directory, intent, generationDeletionMembers(generations), nil); err != nil {
 			return intent, err
 		}
 		return intent, nil

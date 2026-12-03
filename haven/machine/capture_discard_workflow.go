@@ -4,7 +4,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"reflect"
 
@@ -201,10 +200,8 @@ func (cd *CaptureDiscard) runCaptureDiscard(step CaptureDiscardStep) error {
 	if step.Phase != "files_removed" {
 		return fmt.Errorf("unsupported capture discard phase")
 	}
-	for _, path := range captureDiscardPaths(step) {
-		if _, err = os.Lstat(path); !os.IsNotExist(err) {
-			return fmt.Errorf("capture discard physical absence unconfirmed: %v", err)
-		}
+	if err = loom.VerifyDeletionAbsence(intents...); err != nil {
+		return fmt.Errorf("capture discard physical absence unconfirmed: %w", err)
 	}
 	if err = cd.inspectCaptureDiscardSource(step); err != nil {
 		return err

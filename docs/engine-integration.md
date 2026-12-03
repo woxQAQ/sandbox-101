@@ -74,7 +74,7 @@ Fork 接纳时冻结整批 host 上界、tenant storage 和各目标 slot。运�
 
 根包括 published image/snapshot、current VM、generation/backing、live/在途使用、未解决 step、source lease、pool 与独立 cleanup。一次 inventory 在同一 SQLite 读事务内核对这些根、引用与候选资格，包括 raw capture 的原 stop 证明。事务结束后再核验宿主兼容性、镜像和缓存文件并枚举目录。镜像产物锁覆盖读取与文件核验。规范化引用与原 step 关系必须完整。损坏/未知根保守阻断；未知目录与 cache child 只报告，不因名称、年龄、内容 hash 而接管。
 
-回收按原持久 authority 接纳，先保存删除 fence 和 inode receipt，Loom 核验无 reader/mapping、目录和所有允许 producer 文件，再 unlink/fsync；之后原子退休责任。`ArtifactTopology` 整体固定 producer 目录、文件类型和历史 inode，现场枚举只用于核验，不补造这些允许项。generation 集合是 VM 回收的唯一检查入口；没有保留单代旧规则。部分 unlink 后重启仍沿同一 receipt。替换 inode、missing history 或未知效果保持费用；初次路径缺失不能自动制造删除证明。
+回收按原持久 authority 接纳，先保存删除 fence 和 inode receipt，Loom 核验无 reader/mapping、目录和所有允许 producer 文件，再 unlink/fsync；之后原子退休责任。`ArtifactTopology` 整体固定 producer 目录、文件类型和历史 inode，现场枚举只用于核验，不补造这些允许项。VM 集合同一份拓扑声明（`InspectVMSetDeletion` / `VerifyVMSetDeletion`）同时服务初次检查与回执复核：`runs/`、`disks/`、`versions/*/restore`、`disk.raw`、`memory-ranges` 与 capture 布局只在 Loom 声明一次，Haven 只提供完整 generation 集合和冻结证明。删除后的物理缺失同样由 Loom 回答（`VerifyDeletionAbsence` 对 receipt 根、`VerifyPathAbsence` 对无自有 receipt 的冻结路径）：路径消失本身不是证据，何时核验、是否采信与退休保持 Haven 决定。generation 集合是 VM 回收的唯一检查入口；没有保留单代旧规则。部分 unlink 后重启仍沿同一 receipt。替换 inode、missing history 或未知效果保持费用；初次路径缺失不能自动制造删除证明。
 
 可回收对象包括独立 supply/import/cache cleanup、内部 sleep snapshot 和符合完整 generation 协议的资源。published images、永久 authorization/idempotency/operation 历史保持保留。删除 snapshot catalog 不自动退还 clone backing 的责任，cleanup 也不重写原公开失败结果。
 

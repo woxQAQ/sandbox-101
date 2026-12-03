@@ -310,6 +310,35 @@ func inspectDeletion(ctx context.Context, path string, files []string, directory
 	return intent, nil
 }
 
+// VerifyDeletionAbsence requires every recorded destination to be physically
+// gone. A receipt root is the only thing this reads: names disappearing never
+// proves the recorded inode exited, so absence is the terminal observation for
+// an intent whose nodes were already verified, and the caller still owns the
+// decision to retire responsibility.
+func VerifyDeletionAbsence(intents ...DeletionIntent) error {
+	for _, intent := range intents {
+		if intent.Format != 1 || !intent.Dir || intent.Path == "" {
+			return fmt.Errorf("deletion absence check lacks a bound receipt")
+		}
+		if err := VerifyPathAbsence(intent.Path); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// VerifyPathAbsence covers a path fixed by a frozen step input that has no
+// receipt of its own, such as a raw capture that another operation removed.
+func VerifyPathAbsence(path string) error {
+	if path == "" || filepath.Clean(path) != path {
+		return fmt.Errorf("deletion absence path is not frozen")
+	}
+	if _, err := os.Lstat(path); !os.IsNotExist(err) {
+		return fmt.Errorf("deletion absence unconfirmed: %s: %v", path, err)
+	}
+	return nil
+}
+
 func ResumeDeletion(ctx context.Context, stateRoot string, intent DeletionIntent) ([]string, error) {
 	if _, err := os.Lstat(intent.Path); os.IsNotExist(err) {
 		return nil, nil
