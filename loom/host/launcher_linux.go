@@ -8,9 +8,8 @@ import (
 	"strconv"
 	"strings"
 
-	loomtypes "github.com/woxQAQ/haven/loom/types"
-
 	"github.com/woxQAQ/haven/loom"
+	loomtypes "github.com/woxQAQ/haven/loom/types"
 
 	"golang.org/x/sys/unix"
 )
