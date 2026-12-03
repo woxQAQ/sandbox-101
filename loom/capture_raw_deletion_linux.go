@@ -5,12 +5,14 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+
+	loomtypes "github.com/woxQAQ/haven/loom/types"
 )
 
 // CaptureRawDeletionTarget proves only the original raw tree after independent
 // snapshot publication; the published snapshot is never part of this target.
 type CaptureRawDeletionTarget struct {
-	Resource    Resource
+	Resource    loomtypes.Resource
 	OperationID string
 	Boundary    *CaptureBoundary
 	Digests     map[string]string

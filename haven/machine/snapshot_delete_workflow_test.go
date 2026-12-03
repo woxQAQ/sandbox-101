@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	loomtypes "github.com/woxQAQ/haven/loom/types"
+
 	"github.com/woxQAQ/haven/internal/application"
 	"github.com/woxQAQ/haven/internal/errs"
 	"github.com/woxQAQ/haven/internal/testapp"
@@ -401,7 +403,7 @@ func TestHavenSnapshotDeleteRecovery(t *testing.T) {
 type snapshotDeletionFixture struct {
 	Faults  *testfixture.SnapshotFaults
 	Service *application.App
-	Backend loom.Backend
+	Backend loomtypes.Backend
 	Runtime *testfixture.ColdRuntime
 	Capture operation.State
 	Clones  []operation.State
@@ -410,7 +412,7 @@ type snapshotDeletionFixture struct {
 func snapshotDeleteFixture(t *testing.T, clones int) *snapshotDeletionFixture {
 	t.Helper()
 	faults := &testfixture.SnapshotFaults{}
-	var factory func(*testfixture.ColdRuntime) loom.Backend
+	var factory func(*testfixture.ColdRuntime) loomtypes.Backend
 	if clones > 0 {
 		factory = testfixture.RestorableBackend
 	}

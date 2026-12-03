@@ -14,9 +14,10 @@ import (
 	"testing"
 	"time"
 
+	loomtypes "github.com/woxQAQ/haven/loom/types"
+
 	"github.com/woxQAQ/haven/guest"
 	"github.com/woxQAQ/haven/internal/errs"
-	"github.com/woxQAQ/haven/loom"
 	"github.com/woxQAQ/haven/sdk"
 	"github.com/woxQAQ/haven/types"
 )
@@ -103,7 +104,7 @@ type failedPublicationGuest struct {
 	diagnostic error
 }
 
-func (guest *failedPublicationGuest) Activate(ctx context.Context, resource loom.Resource, activation guest.Activation) error {
+func (guest *failedPublicationGuest) Activate(ctx context.Context, resource loomtypes.Resource, activation guest.Activation) error {
 	if guest.fail.Load() {
 		return guest.diagnostic
 	}

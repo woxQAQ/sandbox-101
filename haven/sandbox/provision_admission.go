@@ -18,6 +18,7 @@ import (
 	"github.com/woxQAQ/haven/ownership"
 	"github.com/woxQAQ/haven/quota"
 	"github.com/woxQAQ/haven/supply"
+	"github.com/woxQAQ/haven/types"
 )
 
 // AdmitCold freezes an image digest and shape with all resource identities,
@@ -40,7 +41,7 @@ func (p *Provisioner) AdmitCold(ctx context.Context, request machine.FreshReques
 	spec := supply.ProvisionSpec{
 		TenantID: request.TenantID,
 		Image:    request.Image,
-		Shape:    loom.Shape(request.Shape),
+		Shape:    request.Shape,
 	}
 	var err error
 	if err = spec.ValidateConfig(); err != nil {
@@ -269,7 +270,7 @@ type provisionBudget struct {
 	RestoreBytes int64
 }
 
-func newProvisionBudget(shape loom.Shape, restore bool) provisionBudget {
+func newProvisionBudget(shape types.Shape, restore bool) provisionBudget {
 	budget := provisionBudget{
 		Slot:       quota.SlotBudget{Kind: "sandbox_slot", Units: 1},
 		StorageMiB: shape.DiskMiB,
@@ -368,7 +369,7 @@ func verifyProvisionIntent(proofs machine.ResourceProofs, ctx context.Context, t
 		if err != nil {
 			return machine.VMRecord{}, ownership.SandboxRecord{}, result, err
 		}
-		if frozen.TenantID != tenant || frozen.Image != step.Input.Resource.Config.Image || loom.Shape(frozen.Shape) != step.Input.Resource.Config.Shape {
+		if frozen.TenantID != tenant || frozen.Image != step.Input.Resource.Config.Image || frozen.Shape != step.Input.Resource.Config.Shape {
 			return machine.VMRecord{}, ownership.SandboxRecord{}, result, fmt.Errorf("cold request differs from frozen step")
 		}
 	default:

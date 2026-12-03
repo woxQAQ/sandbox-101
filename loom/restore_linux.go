@@ -11,13 +11,15 @@ import (
 	"reflect"
 	"slices"
 
+	loomtypes "github.com/woxQAQ/haven/loom/types"
+
 	"golang.org/x/sys/unix"
 )
 
 // RestoreMaterials records delivery bytes, not the evolving writable disk.
 // Complete is set and committed by the control plane after SyncMaterials.
 type RestoreMaterials struct {
-	Resource Resource                    `json:"resource"`
+	Resource loomtypes.Resource          `json:"resource"`
 	Version  FileIdentity                `json:"version"`
 	Restore  FileIdentity                `json:"restore"`
 	Files    map[string]RestoreFileProof `json:"files"`
@@ -42,7 +44,7 @@ func RestoreFileNames() []string {
 	return slices.Clone(restoreNames)
 }
 
-func restorePath(resource Resource, name string) string {
+func restorePath(resource loomtypes.Resource, name string) string {
 	if name == "disk.raw" {
 		return resource.Disk
 	}
@@ -121,7 +123,7 @@ func (boundary *RestoreBoundary) Close() error {
 // RestorePreparation binds an explicit version candidate to its fixed snapshot
 // inputs. Clone and existing-VM restore choose distinct directory preparation.
 type RestorePreparation struct {
-	Resource    Resource
+	Resource    loomtypes.Resource
 	OperationID string
 	Source      string
 	Digests     map[string]string
@@ -289,7 +291,7 @@ func (boundary *RestoreBoundary) SyncMaterials() error {
 
 // VerifyRestoreMaterials checks the fixed completion proof. It never rehashes
 // incomplete materials into new authority or verifies a live disk's old digest.
-func VerifyRestoreMaterials(proof *RestoreMaterials, expected Resource, digests map[string]string, disk bool) error {
+func VerifyRestoreMaterials(proof *RestoreMaterials, expected loomtypes.Resource, digests map[string]string, disk bool) error {
 	if proof == nil || !proof.Complete || !reflect.DeepEqual(proof.Resource, expected) || len(proof.Files) != len(restoreNames) {
 		return errors.New("restore completion proof missing or inconsistent; legacy handoff requires manual recovery")
 	}

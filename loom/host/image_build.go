@@ -4,6 +4,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+
+	"github.com/woxQAQ/haven/loom"
 )
 
 // LayerCacheRequest binds one preflight-validated OCI layer and its byte/entry
@@ -35,19 +37,19 @@ type LayerArtifactIdentity struct {
 
 // publishLayerCache seals one builder's completed private stage before publishing
 // its immutable directory. Both builders retain the same durability boundary.
-func publishLayerCache(state, stage string, cached layerCache) (layerCache, error) {
+func publishLayerCache(state, stage string, cached LayerCache) (LayerCache, error) {
 	var err error
-	cached.SHA256, err = digestFile(filepath.Join(stage, "layer.erofs"))
+	cached.SHA256, err = loom.DigestFile(filepath.Join(stage, "layer.erofs"))
 	if err != nil {
 		return cached, err
 	}
-	if err = writeJSON(filepath.Join(stage, "layer.json"), cached); err != nil {
+	if err = loom.WriteJSON(filepath.Join(stage, "layer.json"), cached); err != nil {
 		return cached, err
 	}
-	if err = sealTree(stage); err != nil {
+	if err = loom.SealTree(stage); err != nil {
 		return cached, err
 	}
-	if err = syncTree(stage); err != nil {
+	if err = loom.SyncTree(stage); err != nil {
 		return cached, err
 	}
 	parent := filepath.Join(state, "layer-cache", cached.Builder[7:])
@@ -63,9 +65,9 @@ func publishLayerCache(state, stage string, cached layerCache) (layerCache, erro
 		filepath.Dir(parent),
 		state,
 	} {
-		if err = syncDir(dir); err != nil {
+		if err = loom.SyncDir(dir); err != nil {
 			return cached, err
 		}
 	}
-	return loadLayerCache(state, cached.Builder, cached.DiffID)
+	return LoadLayerCache(state, cached.Builder, cached.DiffID)
 }

@@ -9,7 +9,6 @@ import (
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
-	"github.com/woxQAQ/haven/loom"
 	"github.com/woxQAQ/haven/machine"
 	"github.com/woxQAQ/haven/quota"
 	"github.com/woxQAQ/haven/sandbox"
@@ -54,7 +53,7 @@ func TestHavenSupplySlotBudgets(t *testing.T) {
 					Spec: supply.ProvisionSpec{
 						TenantID: "tenant",
 						Image:    testfixture.ColdImage,
-						Shape:    loom.Shape(testfixture.ColdShape),
+						Shape:    testfixture.ColdShape,
 					},
 					Image: imageManifest,
 				},

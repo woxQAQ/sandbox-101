@@ -320,7 +320,7 @@ func (vr *VMReclamation) discardSource(ctx context.Context, tx *sql.Tx, input Di
 		if err != nil {
 			return currentMachine, err
 		}
-		if frozen.TenantID != tenant || frozen.Image != source.Input.Resource.Config.Image || loom.Shape(frozen.Shape) != source.Input.Resource.Config.Shape {
+		if frozen.TenantID != tenant || frozen.Image != source.Input.Resource.Config.Image || frozen.Shape != source.Input.Resource.Config.Shape {
 			return currentMachine, fmt.Errorf("discard original cold request changed")
 		}
 	}

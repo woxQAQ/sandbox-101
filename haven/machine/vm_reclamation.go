@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"sync"
 
+	loomtypes "github.com/woxQAQ/haven/loom/types"
+
 	"github.com/woxQAQ/haven/execution"
 	"github.com/woxQAQ/haven/internal/errs"
 	"github.com/woxQAQ/haven/loom"
@@ -19,7 +21,7 @@ type VMReclamationBackend interface {
 	StopBackend
 
 	// Remove removes the stopped instance's runtime resources.
-	Remove(ctx context.Context, resource loom.Resource) error
+	Remove(ctx context.Context, resource loomtypes.Resource) error
 }
 
 // VMReclamation reclaims retained successful or failed generations using their

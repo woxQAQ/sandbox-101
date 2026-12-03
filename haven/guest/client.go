@@ -9,6 +9,8 @@ import (
 	"net"
 	"path/filepath"
 
+	loomtypes "github.com/woxQAQ/haven/loom/types"
+
 	"google.golang.org/protobuf/types/known/structpb"
 
 	"github.com/woxQAQ/haven/internal/errs"
@@ -29,7 +31,7 @@ func requestID(prefix string) string {
 }
 
 // Socket returns the endpoint for an already verified resource; it proves no ownership.
-func Socket(resource loom.Resource) string {
+func Socket(resource loomtypes.Resource) string {
 	return filepath.Join(resource.RunDir, "io", "vsock")
 }
 
@@ -40,7 +42,7 @@ type guestCommand struct {
 	Params map[string]any
 }
 
-func guestControl(ctx context.Context, resource loom.Resource, port int, command guestCommand) (map[string]any, error) {
+func guestControl(ctx context.Context, resource loomtypes.Resource, port int, command guestCommand) (map[string]any, error) {
 	method, params := command.Method, command.Params
 	result, err := loom.GuestControl(ctx, Socket(resource), port, loom.GuestControlRequest{
 		ID:     requestID("rpc-"),
@@ -73,7 +75,7 @@ func guestControl(ctx context.Context, resource loom.Resource, port int, command
 	return result, err
 }
 
-func (Client) Info(ctx context.Context, resource loom.Resource) error {
+func (Client) Info(ctx context.Context, resource loomtypes.Resource) error {
 	result, err := guestControl(ctx, resource, 2048, guestCommand{
 		Method: "info",
 		Params: map[string]any{},
@@ -87,7 +89,7 @@ func (Client) Info(ctx context.Context, resource loom.Resource) error {
 	return nil
 }
 
-func (Client) Activate(ctx context.Context, resource loom.Resource, activation Activation) error {
+func (Client) Activate(ctx context.Context, resource loomtypes.Resource, activation Activation) error {
 	env := map[string]any{}
 	for key, value := range activation.Env {
 		env[key] = value
@@ -106,7 +108,7 @@ func (Client) Activate(ctx context.Context, resource loom.Resource, activation A
 	return err
 }
 
-func (Client) PrepareTemplate(ctx context.Context, resource loom.Resource) error {
+func (Client) PrepareTemplate(ctx context.Context, resource loomtypes.Resource) error {
 	result, err := guestControl(ctx, resource, 2046, guestCommand{
 		Method: "prepare_template",
 		Params: map[string]any{},
@@ -120,7 +122,7 @@ func (Client) PrepareTemplate(ctx context.Context, resource loom.Resource) error
 	return nil
 }
 
-func (Client) Exec(ctx context.Context, resource loom.Resource, key, command string) error {
+func (Client) Exec(ctx context.Context, resource loomtypes.Resource, key, command string) error {
 	if key == "" {
 		return fmt.Errorf("%w: warmup requires explicit exec identity", errs.ErrInvalid)
 	}
@@ -150,11 +152,11 @@ func (Client) Exec(ctx context.Context, resource loom.Resource, key, command str
 	return nil
 }
 
-func (Client) Connect(ctx context.Context, resource loom.Resource) (net.Conn, error) {
+func (Client) Connect(ctx context.Context, resource loomtypes.Resource) (net.Conn, error) {
 	return loom.DialGuest(ctx, Socket(resource), 2048)
 }
 
-func (client Client) Forward(ctx context.Context, resource loom.Resource, port int) (net.Conn, error) {
+func (client Client) Forward(ctx context.Context, resource loomtypes.Resource, port int) (net.Conn, error) {
 	if port < 1 || port > 65535 {
 		return nil, fmt.Errorf("%w: invalid forward port", errs.ErrInvalid)
 	}

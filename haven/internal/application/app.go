@@ -10,6 +10,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	loomtypes "github.com/woxQAQ/haven/loom/types"
+
 	"github.com/woxQAQ/haven/audit"
 	"github.com/woxQAQ/haven/authorization"
 	"github.com/woxQAQ/haven/dataplane"
@@ -21,7 +23,6 @@ import (
 	"github.com/woxQAQ/haven/internal/errs"
 	"github.com/woxQAQ/haven/internal/publication"
 	"github.com/woxQAQ/haven/internal/reconcile"
-	"github.com/woxQAQ/haven/loom"
 	"github.com/woxQAQ/haven/machine"
 	"github.com/woxQAQ/haven/node"
 	"github.com/woxQAQ/haven/operation"
@@ -41,7 +42,7 @@ type Options struct {
 	// When false, Open requires an existing store.
 	Initialize bool
 	// Backend is the required runtime for host-side VM and resource operations.
-	Backend loom.Backend
+	Backend loomtypes.Backend
 	// MaxMemoryMiB caps total VM memory reservations on this node and must be positive.
 	MaxMemoryMiB int64
 	// MaxVCPUs caps total vCPU reservations on this node and must be positive.

@@ -4,17 +4,18 @@ import (
 	"context"
 	"testing"
 
+	loomtypes "github.com/woxQAQ/haven/loom/types"
+
 	"github.com/woxQAQ/haven/internal/application"
-	"github.com/woxQAQ/haven/loom"
 	"github.com/woxQAQ/haven/supply"
 )
 
-func ReopenCloneService(t *testing.T, old *application.App, backend loom.Backend) *application.App {
+func ReopenCloneService(t *testing.T, old *application.App, backend loomtypes.Backend) *application.App {
 	t.Helper()
 	return ReopenCloneServiceWithFault(t, old, backend, nil)
 }
 
-func ReopenCloneServiceWithFault(t *testing.T, old *application.App, backend loom.Backend, fault func(string) error) *application.App {
+func ReopenCloneServiceWithFault(t *testing.T, old *application.App, backend loomtypes.Backend, fault func(string) error) *application.App {
 	t.Helper()
 	if err := old.Close(context.Background()); err != nil {
 		t.Fatal(err)

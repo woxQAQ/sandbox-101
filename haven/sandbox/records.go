@@ -7,10 +7,10 @@ import (
 	"reflect"
 	"time"
 
-	"github.com/woxQAQ/haven/loom"
 	"github.com/woxQAQ/haven/ownership"
 	"github.com/woxQAQ/haven/sandbox/internal/dbgen"
 	"github.com/woxQAQ/haven/store"
+	"github.com/woxQAQ/haven/types"
 )
 
 func optionalID(id string) sql.NullString {
@@ -77,7 +77,7 @@ func LoadSandbox(ctx context.Context, query store.DBTX, id, tenant string) (owne
 			Epoch:           row.CreationEpoch,
 			CreatedAt:       createdAt,
 			ProvisionSource: row.ProvisionSource,
-			Shape: loom.Shape{
+			Shape: types.Shape{
 				VCPUs:     int(row.Vcpus),
 				MemoryMiB: row.MemoryMib,
 				DiskMiB:   row.DiskMib,

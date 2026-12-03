@@ -16,7 +16,8 @@ import (
 	"testing"
 	"time"
 
-	api "github.com/woxQAQ/haven/loom"
+	"github.com/woxQAQ/haven/loom"
+	loomtypes "github.com/woxQAQ/haven/loom/types"
 )
 
 // The veth guest substitutes for TAP frame injection, but packets traverse the
@@ -33,7 +34,7 @@ func TestHostPolicyRootlessNetwork(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 55*time.Second)
 	defer cancel()
 	dir := t.TempDir()
-	r := Resource{
+	r := loomtypes.Resource{
 		VMID:         "host-policy",
 		Instance:     "current-instance",
 		Dir:          dir,
@@ -46,7 +47,7 @@ func TestHostPolicyRootlessNetwork(t *testing.T) {
 			HostPolicy: filepath.Join(dir, "host-policy.json"),
 		},
 	}
-	if err := writeJSON(
+	if err := loom.WriteJSON(
 		b.opts.HostPolicy,
 		HostPolicy{
 			Version:       1,
@@ -157,7 +158,7 @@ func TestHostPolicyRootlessNetwork(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkDown()
-	policy := &api.NetworkPolicy{
+	policy := &loomtypes.NetworkPolicy{
 		Version: 1,
 		AllowedCIDRs: []string{
 			"1.1.1.1/32",
@@ -199,7 +200,7 @@ func TestHostPolicyRootlessNetwork(t *testing.T) {
 	}
 	checkDown()
 	probe(targets[0], false)
-	broad := &api.NetworkPolicy{
+	broad := &loomtypes.NetworkPolicy{
 		Version: 1,
 		AllowedCIDRs: []string{
 			"0.0.0.0/0",
@@ -219,7 +220,7 @@ func TestHostPolicyRootlessNetwork(t *testing.T) {
 	if err := b.SetNetworkEnabled(ctx, r, false); err != nil {
 		t.Fatal(err)
 	}
-	limited := &api.NetworkPolicy{
+	limited := &loomtypes.NetworkPolicy{
 		Version: 1,
 		AllowedCIDRs: []string{
 			"0.0.0.0/0",

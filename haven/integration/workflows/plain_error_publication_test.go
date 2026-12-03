@@ -11,12 +11,13 @@ import (
 	"testing"
 	"time"
 
+	loomtypes "github.com/woxQAQ/haven/loom/types"
+
 	"github.com/woxQAQ/haven/authorization"
 	"github.com/woxQAQ/haven/egress"
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
-	"github.com/woxQAQ/haven/loom"
 	"github.com/woxQAQ/haven/operation"
 )
 
@@ -28,7 +29,7 @@ func TestHavenPlainFailureKeepsDiagnosticOutsideFrozenResult(t *testing.T) {
 	if !errors.Is(failure, os.ErrNotExist) {
 		t.Fatal(failure)
 	}
-	guest.Before = func(name string, _ loom.Resource) error {
+	guest.Before = func(name string, _ loomtypes.Resource) error {
 		if name == "activate" {
 			return fmt.Errorf("activate private fixture: %w", failure)
 		}

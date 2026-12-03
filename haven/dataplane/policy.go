@@ -6,9 +6,10 @@ import (
 	"fmt"
 	"time"
 
+	loomtypes "github.com/woxQAQ/haven/loom/types"
+
 	"github.com/woxQAQ/haven/authorization"
 	"github.com/woxQAQ/haven/internal/errs"
-	"github.com/woxQAQ/haven/loom"
 	"github.com/woxQAQ/haven/machine"
 	operation "github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/sandbox"
@@ -35,7 +36,7 @@ func (p *Plane) verifyDirectNetwork(ctx context.Context, view types.Sandbox, set
 	if activation.Status != "succeeded" || activation.Phase != "complete" || activation.Input.ResourceHash != source.Hash || activation.Input.ExpectedInstance != view.Instance {
 		return fmt.Errorf("%w: direct admission original activation witness changed", errs.ErrManualRecovery)
 	}
-	backend, ok := p.opts.Backend.(loom.NetworkPolicyBackend)
+	backend, ok := p.opts.Backend.(loomtypes.NetworkPolicyBackend)
 	if !ok {
 		return fmt.Errorf("%w: direct policy effects unavailable", errs.ErrIncompatible)
 	}

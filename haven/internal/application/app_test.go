@@ -7,13 +7,14 @@ import (
 	"testing"
 	"time"
 
+	loomtypes "github.com/woxQAQ/haven/loom/types"
+
 	"github.com/woxQAQ/haven/authorization"
 	"github.com/woxQAQ/haven/egress"
 	"github.com/woxQAQ/haven/internal/errs"
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
-	"github.com/woxQAQ/haven/loom"
 	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/store"
 )
@@ -85,7 +86,7 @@ func TestHavenStepShutdownBackendDeadline(t *testing.T) {
 	testutil.ParallelLifecycle(t)
 	release := make(chan struct{})
 	var closer *blockingCloseRuntime
-	service, _ := testapp.ColdServiceWithBackend(t, nil, func(backend *testfixture.ColdRuntime) loom.Backend {
+	service, _ := testapp.ColdServiceWithBackend(t, nil, func(backend *testfixture.ColdRuntime) loomtypes.Backend {
 		closer = &blockingCloseRuntime{
 			ColdRuntime: backend,
 			Entered:     make(chan struct{}),

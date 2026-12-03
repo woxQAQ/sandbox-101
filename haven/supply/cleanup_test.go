@@ -8,11 +8,12 @@ import (
 	"testing"
 	"time"
 
+	loomtypes "github.com/woxQAQ/haven/loom/types"
+
 	"github.com/woxQAQ/haven/authorization"
 	"github.com/woxQAQ/haven/internal/errs"
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testutil"
-	"github.com/woxQAQ/haven/loom"
 	"github.com/woxQAQ/haven/machine"
 	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/quota"
@@ -49,7 +50,7 @@ func TestHavenRemovedTargetCleansFailedRefill(t *testing.T) {
 			if err != nil || status != "pending" || clone.Instance == "" {
 				t.Fatal("expected a committed clone witness before publication", clone, status, err)
 			}
-			guest.Before = func(name string, resource loom.Resource) error {
+			guest.Before = func(name string, resource loomtypes.Resource) error {
 				if name == "info" && resource.VMID == clone.VMID && resource.Instance == clone.Instance {
 					return errors.New("workload portal unavailable")
 				}

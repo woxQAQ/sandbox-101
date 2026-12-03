@@ -9,12 +9,13 @@ import (
 	"sync"
 	"time"
 
+	loomtypes "github.com/woxQAQ/haven/loom/types"
+
 	"github.com/woxQAQ/haven/egress"
 	"github.com/woxQAQ/haven/ephemeral"
 	"github.com/woxQAQ/haven/execution"
 	"github.com/woxQAQ/haven/guest"
 	"github.com/woxQAQ/haven/internal/errs"
-	"github.com/woxQAQ/haven/loom"
 	"github.com/woxQAQ/haven/machine"
 	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/sandbox/internal/dbgen"
@@ -23,16 +24,16 @@ import (
 
 type ActivationBackend interface {
 	// Inspect observes the identified instance and reports uncertainty as an error.
-	Inspect(ctx context.Context, resource loom.Resource) (loom.Observation, error)
+	Inspect(ctx context.Context, resource loomtypes.Resource) (loomtypes.Observation, error)
 	// SetNetworkEnabled sets the host network link state for the identified instance.
-	SetNetworkEnabled(ctx context.Context, resource loom.Resource, enabled bool) error
+	SetNetworkEnabled(ctx context.Context, resource loomtypes.Resource, enabled bool) error
 }
 
 type ActivationGuest interface {
 	// Info checks that the candidate's Workload portal answers the supported protocol.
-	Info(ctx context.Context, resource loom.Resource) error
+	Info(ctx context.Context, resource loomtypes.Resource) error
 	// Activate delivers sandbox identity, environment and network settings through the Admin portal.
-	Activate(ctx context.Context, resource loom.Resource, activation guest.Activation) error
+	Activate(ctx context.Context, resource loomtypes.Resource, activation guest.Activation) error
 }
 
 type EgressBindings interface {

@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"reflect"
 
+	loomtypes "github.com/woxQAQ/haven/loom/types"
+
 	"github.com/woxQAQ/haven/image"
 	"github.com/woxQAQ/haven/internal/errs"
 	"github.com/woxQAQ/haven/loom"
@@ -291,7 +293,7 @@ func (p *Provisioning) failStep(step ResourceStep, cause error) error {
 	return cause
 }
 
-func (p *Provisioning) completeCold(step ResourceStep, observation loom.Observation) error {
+func (p *Provisioning) completeCold(step ResourceStep, observation loomtypes.Observation) error {
 	p.storeWriteMu.Lock()
 	defer p.storeWriteMu.Unlock()
 	tx, err := p.store.Database.BeginTx(p.ctx, nil)

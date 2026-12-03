@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	loomtypes "github.com/woxQAQ/haven/loom/types"
+
 	"github.com/woxQAQ/haven/internal/application"
 	"github.com/woxQAQ/haven/internal/errs"
 	"github.com/woxQAQ/haven/internal/testapp"
@@ -197,7 +199,7 @@ func TestHavenCaptureDiscardRejectsUnprovedBoundary(t *testing.T) {
 		t.Fatal(err)
 	}
 	backend.Mu.Lock()
-	backend.Observations[pending.Input.Source.Candidate] = loom.Observation{}
+	backend.Observations[pending.Input.Source.Candidate] = loomtypes.Observation{}
 	backend.Mu.Unlock()
 	service = testapp.ReopenCloneService(t, service, backend)
 	failed := testutil.AwaitCapture(t, service, operation.ID)

@@ -7,12 +7,13 @@ import (
 	"reflect"
 	"testing"
 
+	loomtypes "github.com/woxQAQ/haven/loom/types"
+
 	"github.com/woxQAQ/haven/internal/application"
 	"github.com/woxQAQ/haven/internal/errs"
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
-	"github.com/woxQAQ/haven/loom"
 	"github.com/woxQAQ/haven/machine"
 	"github.com/woxQAQ/haven/operation"
 )
@@ -33,7 +34,7 @@ func TestHavenRestoreStoppedTargetDiscard(t *testing.T) {
 				}
 				return nil
 			})
-			backend.Before = func(name string, _ loom.Resource) error {
+			backend.Before = func(name string, _ loomtypes.Resource) error {
 				if point == "restore_resources_ready" && name == "launch" || point == "effect_launched" && name == "boot" {
 					return fmt.Errorf("fixture target restore effect failure")
 				}

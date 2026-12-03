@@ -8,9 +8,10 @@ import (
 	"path/filepath"
 	"reflect"
 
+	loomtypes "github.com/woxQAQ/haven/loom/types"
+
 	"github.com/woxQAQ/haven/credentials"
 	"github.com/woxQAQ/haven/internal/errs"
-	"github.com/woxQAQ/haven/loom"
 	"github.com/woxQAQ/haven/machine"
 	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/ownership"
@@ -106,7 +107,7 @@ func (p *Provisioner) provisionCandidate(admission ProvisionAdmission, budget pr
 			accepted.Result.SandboxID = target.NewSandboxID
 		}
 	}
-	resource := loom.Resource{
+	resource := loomtypes.Resource{
 		VMID:         accepted.Result.VMID,
 		Instance:     operation.NewID("run-"),
 		Config:       spec.Config(),

@@ -13,6 +13,10 @@ import (
 	"syscall"
 	"time"
 
+	loomtypes "github.com/woxQAQ/haven/loom/types"
+
+	"github.com/woxQAQ/haven/loom"
+
 	"golang.org/x/sys/unix"
 )
 
@@ -134,16 +138,16 @@ func bootID() string {
 	return strings.TrimSpace(string(b))
 }
 
-func (b *CloudHypervisor) scope(r Resource) string {
+func (b *CloudHypervisor) scope(r loomtypes.Resource) string {
 	return filepath.Join(b.opts.CgroupRoot, r.VMID+"-"+r.Instance)
 }
 
-func (b *CloudHypervisor) process(r Resource) (processReceipt, bool, error) {
+func (b *CloudHypervisor) process(r loomtypes.Resource) (processReceipt, bool, error) {
 	var p processReceipt
 	if r.Instance == "" {
 		return p, false, nil
 	}
-	err := readJSON(filepath.Join(r.RunDir, "process.json"), &p)
+	err := loom.ReadJSON(filepath.Join(r.RunDir, "process.json"), &p)
 	if errors.Is(err, os.ErrNotExist) {
 		procs, x := os.ReadFile(filepath.Join(b.scope(r), "cgroup.procs"))
 		if x == nil && len(strings.TrimSpace(string(procs))) > 0 {
@@ -200,31 +204,31 @@ func (b *CloudHypervisor) process(r Resource) (processReceipt, bool, error) {
 	return p, true, nil
 }
 
-func (b *CloudHypervisor) Inspect(ctx context.Context, r Resource) (Observation, error) {
+func (b *CloudHypervisor) Inspect(ctx context.Context, r loomtypes.Resource) (loomtypes.Observation, error) {
 	entries, x := os.ReadDir(b.opts.CgroupRoot)
 	if x != nil && !os.IsNotExist(x) {
-		return Observation{}, x
+		return loomtypes.Observation{}, x
 	}
 	for _, entry := range entries {
 		if strings.HasPrefix(entry.Name(), r.VMID+"-") && entry.Name() != filepath.Base(b.scope(r)) {
 			procs, x := os.ReadFile(filepath.Join(b.opts.CgroupRoot, entry.Name(), "cgroup.procs"))
 			if x != nil {
-				return Observation{}, x
+				return loomtypes.Observation{}, x
 			}
 			if strings.TrimSpace(string(procs)) != "" {
-				return Observation{}, fmt.Errorf("unrecorded live instance scope %s", entry.Name())
+				return loomtypes.Observation{}, fmt.Errorf("unrecorded live instance scope %s", entry.Name())
 			}
 		}
 	}
 	netUp, err := b.networkInspect(ctx, r)
 	if err != nil {
-		return Observation{}, err
+		return loomtypes.Observation{}, err
 	}
 	p, alive, err := b.process(r)
 	if err != nil {
-		return Observation{}, err
+		return loomtypes.Observation{}, err
 	}
-	obs := Observation{
+	obs := loomtypes.Observation{
 		Alive:   alive,
 		Network: netUp,
 	}
@@ -255,7 +259,7 @@ func (b *CloudHypervisor) Inspect(ctx context.Context, r Resource) (Observation,
 	return obs, nil
 }
 
-func (b *CloudHypervisor) setupScope(r Resource, loading bool) error {
+func (b *CloudHypervisor) setupScope(r loomtypes.Resource, loading bool) error {
 	path := b.scope(r)
 	if err := os.Mkdir(path, 0o700); err != nil && !os.IsExist(err) {
 		return err
@@ -281,7 +285,7 @@ func (b *CloudHypervisor) setupScope(r Resource, loading bool) error {
 	return nil
 }
 
-func (b *CloudHypervisor) arm(r Resource) error {
+func (b *CloudHypervisor) arm(r loomtypes.Resource) error {
 	return os.WriteFile(
 		filepath.Join(b.scope(r), "cpu.max"),
 		[]byte(fmt.Sprintf("%d 100000", r.Config.Shape.VCPUs*100000)),
@@ -289,7 +293,7 @@ func (b *CloudHypervisor) arm(r Resource) error {
 	)
 }
 
-func (b *CloudHypervisor) Launch(ctx context.Context, r Resource, restore bool) error {
+func (b *CloudHypervisor) Launch(ctx context.Context, r loomtypes.Resource, restore bool) error {
 	if _, err := os.Lstat(filepath.Join(r.RunDir, "process.json")); err == nil {
 		return errors.New("this instance previously launched and exited; submit a new intent after inspection")
 	} else if !os.IsNotExist(err) {
@@ -326,7 +330,7 @@ func (b *CloudHypervisor) Launch(ctx context.Context, r Resource, restore bool) 
 		GID:      b.opts.GID,
 	}
 	specPath := filepath.Join(r.RunDir, "launch.json")
-	if err := writeJSON(specPath, spec); err != nil {
+	if err := loom.WriteJSON(specPath, spec); err != nil {
 		return err
 	}
 	exe, err := os.Executable()
@@ -391,7 +395,7 @@ func (b *CloudHypervisor) Launch(ctx context.Context, r Resource, restore bool) 
 	}
 }
 
-func (b *CloudHypervisor) Stop(ctx context.Context, r Resource) error {
+func (b *CloudHypervisor) Stop(ctx context.Context, r loomtypes.Resource) error {
 	p, alive, err := b.process(r)
 	if err != nil {
 		return err
@@ -440,7 +444,7 @@ func (b *CloudHypervisor) Stop(ctx context.Context, r Resource) error {
 	}
 }
 
-func (b *CloudHypervisor) Remove(ctx context.Context, r Resource) error {
+func (b *CloudHypervisor) Remove(ctx context.Context, r loomtypes.Resource) error {
 	_, alive, err := b.process(r)
 	if err != nil {
 		return err

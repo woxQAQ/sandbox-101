@@ -7,10 +7,11 @@ import (
 	"sync"
 	"sync/atomic"
 
+	loomtypes "github.com/woxQAQ/haven/loom/types"
+
 	"github.com/woxQAQ/haven/authorization"
 	"github.com/woxQAQ/haven/ephemeral"
 	"github.com/woxQAQ/haven/execution"
-	"github.com/woxQAQ/haven/loom"
 	"github.com/woxQAQ/haven/machine"
 	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/store"
@@ -19,9 +20,9 @@ import (
 // SandboxBackend contains the Loom effects needed during claim and configure.
 type SandboxBackend interface {
 	// ValidateHostConfig validates the requested VM configuration against this host.
-	ValidateHostConfig(ctx context.Context, config loom.Config) error
+	ValidateHostConfig(ctx context.Context, config loomtypes.Config) error
 	// SetNetworkEnabled sets the host network link state for the identified instance.
-	SetNetworkEnabled(ctx context.Context, resource loom.Resource, enabled bool) error
+	SetNetworkEnabled(ctx context.Context, resource loomtypes.Resource, enabled bool) error
 }
 
 type SandboxDependencies struct {

@@ -7,17 +7,19 @@ import (
 	"runtime"
 	"testing"
 
+	loomtypes "github.com/woxQAQ/haven/loom/types"
+
 	"github.com/woxQAQ/haven/internal/application"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/loom"
 	"github.com/woxQAQ/haven/loom/host"
 )
 
-func ColdServiceWithOptions(t *testing.T, options application.Options, factory func(*testfixture.ColdRuntime) loom.Backend) (*application.App, *testfixture.ColdRuntime) {
+func ColdServiceWithOptions(t *testing.T, options application.Options, factory func(*testfixture.ColdRuntime) loomtypes.Backend) (*application.App, *testfixture.ColdRuntime) {
 	t.Helper()
 	fault := options.Fault
 	backend := testfixture.NewColdRuntime()
-	var configured loom.Backend = backend
+	var configured loomtypes.Backend = backend
 	if factory != nil {
 		configured = factory(backend)
 	}
@@ -87,7 +89,7 @@ func ColdService(t *testing.T, fault func(string) error) (*application.App, *tes
 }
 
 // ColdServiceWithBackend starts a private App with an optional backend wrapper.
-func ColdServiceWithBackend(t *testing.T, fault func(string) error, factory func(*testfixture.ColdRuntime) loom.Backend) (*application.App, *testfixture.ColdRuntime) {
+func ColdServiceWithBackend(t *testing.T, fault func(string) error, factory func(*testfixture.ColdRuntime) loomtypes.Backend) (*application.App, *testfixture.ColdRuntime) {
 	t.Helper()
 	return ColdServiceWithOptions(t, application.Options{
 		Fault: fault,

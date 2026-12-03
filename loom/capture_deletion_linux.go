@@ -5,12 +5,14 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+
+	loomtypes "github.com/woxQAQ/haven/loom/types"
 )
 
 // CaptureDeletionTarget keeps failed-capture and possible publication custody
 // together. A missing boundary never grants ownership of existing material.
 type CaptureDeletionTarget struct {
-	Resource    Resource
+	Resource    loomtypes.Resource
 	OperationID string
 	SnapshotID  string
 	Boundary    *CaptureBoundary

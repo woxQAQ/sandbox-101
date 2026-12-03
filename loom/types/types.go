@@ -1,21 +1,20 @@
-// Package loom performs explicit host resource operations and verifies their
-// effects. Durable intent, publication and recovery belong to the caller.
-package loom
+// Package types defines Loom's resource boundary vocabulary. It carries only
+// data shapes and interfaces so control-plane callers can depend on it without
+// importing Loom's execution effects.
+package types
 
 import (
 	"context"
 	"maps"
+
+	"github.com/woxQAQ/haven/types"
 )
 
-type Shape struct {
-	VCPUs     int   `json:"vcpus"`
-	MemoryMiB int64 `json:"memory_mib"`
-	DiskMiB   int64 `json:"disk_mib"`
-}
-
+// Config is the frozen resource configuration verified at admission and
+// restored exactly on resume. Shape is the shared Haven wire type.
 type Config struct {
 	Image  string            `json:"image"`
-	Shape  Shape             `json:"shape"`
+	Shape  types.Shape       `json:"shape"`
 	Labels map[string]string `json:"labels,omitempty"`
 }
 
@@ -49,6 +48,7 @@ type Resource struct {
 	Slot         int    `json:"slot"`
 }
 
+// Observation reports the inspected runtime state of one exact instance.
 type Observation struct {
 	Alive      bool
 	Paused     bool

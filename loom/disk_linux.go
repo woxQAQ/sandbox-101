@@ -5,12 +5,14 @@ import (
 	"os"
 	"path/filepath"
 
+	loomtypes "github.com/woxQAQ/haven/loom/types"
+
 	"golang.org/x/sys/unix"
 )
 
 // InspectWritableDisk fixes the independently writable inode after preparation.
 // This is an identity proof; the evolving disk is never hashed into a new proof.
-func InspectWritableDisk(resource Resource) (FileIdentity, error) {
+func InspectWritableDisk(resource loomtypes.Resource) (FileIdentity, error) {
 	parent, err := OpenCaptureDir(filepath.Dir(resource.Disk))
 	if err != nil {
 		return FileIdentity{}, err
@@ -40,7 +42,7 @@ func InspectWritableDisk(resource Resource) (FileIdentity, error) {
 	return IdentityOf(info), nil
 }
 
-func VerifyWritableDisk(resource Resource, expected FileIdentity) error {
+func VerifyWritableDisk(resource loomtypes.Resource, expected FileIdentity) error {
 	actual, err := InspectWritableDisk(resource)
 	if err != nil {
 		return err

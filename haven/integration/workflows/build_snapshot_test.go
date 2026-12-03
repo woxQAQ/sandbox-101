@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	loomtypes "github.com/woxQAQ/haven/loom/types"
+
 	"github.com/woxQAQ/haven/authorization"
 	"github.com/woxQAQ/haven/egress"
 	"github.com/woxQAQ/haven/internal/application"
@@ -16,7 +18,6 @@ import (
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
-	"github.com/woxQAQ/haven/loom"
 	"github.com/woxQAQ/haven/machine"
 	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/quota"
@@ -312,7 +313,7 @@ func TestHavenBuildWarmupCrashDoesNotReplay(t *testing.T) {
 		return nil
 	}, testfixture.RestorableBackend)
 	var executions atomic.Int64
-	guest.Before = func(name string, _ loom.Resource) error {
+	guest.Before = func(name string, _ loomtypes.Resource) error {
 		if name == "exec" {
 			executions.Add(1)
 		}

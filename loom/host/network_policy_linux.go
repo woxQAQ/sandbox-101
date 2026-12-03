@@ -13,18 +13,20 @@ import (
 	"reflect"
 	"strings"
 
-	api "github.com/woxQAQ/haven/loom"
+	loomtypes "github.com/woxQAQ/haven/loom/types"
+
+	"github.com/woxQAQ/haven/loom"
 )
 
 type networkPolicyReceipt struct {
-	Version   int                `json:"version"`
-	Instance  string             `json:"instance"`
-	Namespace networkReceipt     `json:"namespace"`
-	Policy    *api.NetworkPolicy `json:"policy"`
-	RulesHash string             `json:"rules_hash"`
+	Version   int                      `json:"version"`
+	Instance  string                   `json:"instance"`
+	Namespace networkReceipt           `json:"namespace"`
+	Policy    *loomtypes.NetworkPolicy `json:"policy"`
+	RulesHash string                   `json:"rules_hash"`
 }
 
-var _ NetworkPolicyBackend = (*CloudHypervisor)(nil)
+var _ loomtypes.NetworkPolicyBackend = (*CloudHypervisor)(nil)
 
 func namespaceNFT(ctx context.Context, ns, rules string) error {
 	cmd := exec.CommandContext(ctx, "ip", "netns", "exec", ns, "nft", "-f", "-")
@@ -41,7 +43,7 @@ func namespaceNFT(ctx context.Context, ns, rules string) error {
 
 // All interpolated policy values have been validated as canonical IPv4 prefixes
 // or bounded integers. No hostname, instance ID or caller text enters nft source.
-func renderNetworkPolicy(p *api.NetworkPolicy) string {
+func renderNetworkPolicy(p *loomtypes.NetworkPolicy) string {
 	var rules strings.Builder
 	rules.WriteString("table inet engine_policy {\n")
 	if p != nil {
@@ -131,7 +133,7 @@ func networkRulesHash(data []byte) (string, error) {
 	return "sha256:" + hex.EncodeToString(sum[:]), nil
 }
 
-func (b *CloudHypervisor) networkPolicyHash(ctx context.Context, r Resource) (string, error) {
+func (b *CloudHypervisor) networkPolicyHash(ctx context.Context, r loomtypes.Resource) (string, error) {
 	ns, _, _, _, _, _ := netNames(r)
 	out, err := command(ctx, "ip", "netns", "exec", ns, "nft", "-j", "-s", "list", "ruleset")
 	if err != nil {
@@ -140,7 +142,7 @@ func (b *CloudHypervisor) networkPolicyHash(ctx context.Context, r Resource) (st
 	return networkRulesHash(out)
 }
 
-func (b *CloudHypervisor) InstallNetworkPolicy(ctx context.Context, r Resource, p *api.NetworkPolicy) error {
+func (b *CloudHypervisor) InstallNetworkPolicy(ctx context.Context, r loomtypes.Resource, p *loomtypes.NetworkPolicy) error {
 	if r.Instance == "" {
 		return errors.New("direct policy requires a running instance identity")
 	}
@@ -160,7 +162,7 @@ func (b *CloudHypervisor) InstallNetworkPolicy(ctx context.Context, r Resource, 
 		return err
 	}
 	var nsReceipt networkReceipt
-	if err = readJSON(filepath.Join(r.Dir, "network.json"), &nsReceipt); err != nil {
+	if err = loom.ReadJSON(filepath.Join(r.Dir, "network.json"), &nsReceipt); err != nil {
 		return err
 	}
 	// A new key with an identical policy is a verified no-op. Stale receipts or
@@ -179,7 +181,7 @@ func (b *CloudHypervisor) InstallNetworkPolicy(ctx context.Context, r Resource, 
 	if err != nil {
 		return err
 	}
-	return writeJSON(
+	return loom.WriteJSON(
 		filepath.Join(r.Dir, "network-policy.json"),
 		networkPolicyReceipt{
 			Version:   1,
@@ -191,7 +193,7 @@ func (b *CloudHypervisor) InstallNetworkPolicy(ctx context.Context, r Resource, 
 	)
 }
 
-func (b *CloudHypervisor) VerifyNetworkPolicy(ctx context.Context, r Resource, p *api.NetworkPolicy) error {
+func (b *CloudHypervisor) VerifyNetworkPolicy(ctx context.Context, r loomtypes.Resource, p *loomtypes.NetworkPolicy) error {
 	if err := validateNetworkPolicy(p); err != nil {
 		return err
 	}
@@ -199,11 +201,11 @@ func (b *CloudHypervisor) VerifyNetworkPolicy(ctx context.Context, r Resource, p
 		return err
 	}
 	var receipt networkPolicyReceipt
-	if err := readJSON(filepath.Join(r.Dir, "network-policy.json"), &receipt); err != nil {
+	if err := loom.ReadJSON(filepath.Join(r.Dir, "network-policy.json"), &receipt); err != nil {
 		return fmt.Errorf("network policy receipt unavailable: %v", err)
 	}
 	var nsReceipt networkReceipt
-	if err := readJSON(filepath.Join(r.Dir, "network.json"), &nsReceipt); err != nil {
+	if err := loom.ReadJSON(filepath.Join(r.Dir, "network.json"), &nsReceipt); err != nil {
 		return err
 	}
 	if receipt.Version != 1 || r.Instance == "" || receipt.Instance != r.Instance || receipt.Namespace != nsReceipt ||

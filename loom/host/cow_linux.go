@@ -7,20 +7,22 @@ import (
 	"os"
 	"path/filepath"
 
+	loomtypes "github.com/woxQAQ/haven/loom/types"
+
 	"golang.org/x/sys/unix"
 
-	api "github.com/woxQAQ/haven/loom"
+	"github.com/woxQAQ/haven/loom"
 )
 
 func validateCOWTopology(dir string, memoryBytes uint64) error {
-	return api.ValidateCOWTopology(dir, memoryBytes)
+	return loom.ValidateCOWTopology(dir, memoryBytes)
 }
 
 func verifyCOWFileMappings(maps io.Reader, backing *unix.Stat_t, size uint64) error {
-	return api.VerifyCOWFileMappings(maps, backing, size)
+	return loom.VerifyCOWFileMappings(maps, backing, size)
 }
 
-func (b *CloudHypervisor) verifyCOWMappings(r Resource) error {
+func (b *CloudHypervisor) verifyCOWMappings(r loomtypes.Resource) error {
 	process, alive, err := b.process(r)
 	if err != nil {
 		return err

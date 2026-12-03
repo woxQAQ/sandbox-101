@@ -12,6 +12,10 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+
+	loomtypes "github.com/woxQAQ/haven/loom/types"
+
+	"github.com/woxQAQ/haven/loom"
 )
 
 type networkReceipt struct {
@@ -50,12 +54,12 @@ func command(ctx context.Context, name string, args ...string) ([]byte, error) {
 	return b, nil
 }
 
-func netNames(r Resource) (ns, host, peer, mapped, hostIP, peerIP string) {
+func netNames(r loomtypes.Resource) (ns, host, peer, mapped, hostIP, peerIP string) {
 	n := r.Slot * 2
 	return "sbe-" + r.NetworkToken, fmt.Sprintf("sb%05dh", r.Slot), "uplink", fmt.Sprintf("10.200.%d.%d", r.Slot/256, r.Slot%256), fmt.Sprintf("10.201.%d.%d", n/256, n%256+1), fmt.Sprintf("10.201.%d.%d", n/256, n%256)
 }
 
-func netAlias(r Resource) string {
+func netAlias(r loomtypes.Resource) string {
 	return "sandbox-engine:" + r.VMID + ":" + r.NetworkToken
 }
 
@@ -66,11 +70,11 @@ func netIP(ctx context.Context, ns string, args ...string) ([]byte, error) {
 	}, args...)...)
 }
 
-func (b *CloudHypervisor) networkPrepare(ctx context.Context, r Resource) error {
+func (b *CloudHypervisor) networkPrepare(ctx context.Context, r loomtypes.Resource) error {
 	ns, host, peer, mapped, hostIP, peerIP := netNames(r)
 	receiptPath := filepath.Join(r.Dir, "network.json")
 	var receipt networkReceipt
-	if e := readJSON(receiptPath, &receipt); e == nil {
+	if e := loom.ReadJSON(receiptPath, &receipt); e == nil {
 		_, e = b.networkInspect(ctx, r)
 		return e
 	} else if !errors.Is(e, os.ErrNotExist) {
@@ -147,13 +151,13 @@ func (b *CloudHypervisor) networkPrepare(ctx context.Context, r Resource) error 
 		Token: r.NetworkToken,
 		Inode: st.Sys().(*syscall.Stat_t).Ino,
 	}
-	return writeJSON(receiptPath, receipt)
+	return loom.WriteJSON(receiptPath, receipt)
 }
 
-func (b *CloudHypervisor) networkInspect(ctx context.Context, r Resource) (bool, error) {
+func (b *CloudHypervisor) networkInspect(ctx context.Context, r loomtypes.Resource) (bool, error) {
 	ns, host, peer, _, _, _ := netNames(r)
 	var receipt networkReceipt
-	err := readJSON(filepath.Join(r.Dir, "network.json"), &receipt)
+	err := loom.ReadJSON(filepath.Join(r.Dir, "network.json"), &receipt)
 	if errors.Is(err, os.ErrNotExist) {
 		if _, x := os.Stat("/run/netns/" + ns); os.IsNotExist(x) {
 			return false, nil
@@ -164,7 +168,7 @@ func (b *CloudHypervisor) networkInspect(ctx context.Context, r Resource) (bool,
 		return false, err
 	}
 	var removing networkReceipt
-	if x := readJSON(filepath.Join(r.Dir, "network-removing.json"), &removing); x == nil {
+	if x := loom.ReadJSON(filepath.Join(r.Dir, "network-removing.json"), &removing); x == nil {
 		if removing != receipt {
 			return false, errors.New("network cleanup receipt mismatch")
 		}
@@ -274,7 +278,7 @@ func ensureNetworkRoute(ctx context.Context, ns string, route networkRoute) erro
 	return err
 }
 
-func (b *CloudHypervisor) SetNetworkEnabled(ctx context.Context, r Resource, enable bool) (result error) {
+func (b *CloudHypervisor) SetNetworkEnabled(ctx context.Context, r loomtypes.Resource, enable bool) (result error) {
 	ns, host, peer, mapped, hostIP, peerIP := netNames(r)
 	if _, x := os.Stat(filepath.Join(r.Dir, "network-removing.json")); x == nil {
 		if enable {
@@ -305,7 +309,7 @@ func (b *CloudHypervisor) SetNetworkEnabled(ctx context.Context, r Resource, ena
 			return err
 		}
 		var installed networkPolicyReceipt
-		if err = readJSON(filepath.Join(r.Dir, "network-policy.json"), &installed); err != nil {
+		if err = loom.ReadJSON(filepath.Join(r.Dir, "network-policy.json"), &installed); err != nil {
 			return fmt.Errorf("direct policy receipt required: %v", err)
 		}
 		if installed.Policy == nil {
@@ -396,11 +400,11 @@ func (b *CloudHypervisor) SetNetworkEnabled(ctx context.Context, r Resource, ena
 	return errors.Join(errs...)
 }
 
-func (b *CloudHypervisor) networkRemove(ctx context.Context, r Resource) error {
+func (b *CloudHypervisor) networkRemove(ctx context.Context, r loomtypes.Resource) error {
 	var err error
 	ns, host, _, mapped, _, _ := netNames(r)
 	var receipt networkReceipt
-	if err := readJSON(filepath.Join(r.Dir, "network.json"), &receipt); errors.Is(err, os.ErrNotExist) {
+	if err := loom.ReadJSON(filepath.Join(r.Dir, "network.json"), &receipt); errors.Is(err, os.ErrNotExist) {
 		_, err = b.networkInspect(ctx, r)
 		return err
 	} else if err != nil {
@@ -416,12 +420,12 @@ func (b *CloudHypervisor) networkRemove(ctx context.Context, r Resource) error {
 		if err = b.SetNetworkEnabled(ctx, r, false); err != nil {
 			return err
 		}
-		if err = writeJSON(marker, receipt); err != nil {
+		if err = loom.WriteJSON(marker, receipt); err != nil {
 			return err
 		}
 	}
 	var saved networkReceipt
-	if err := readJSON(marker, &saved); err != nil {
+	if err := loom.ReadJSON(marker, &saved); err != nil {
 		return err
 	}
 	if saved != receipt {
@@ -518,5 +522,5 @@ func (b *CloudHypervisor) networkRemove(ctx context.Context, r Resource) error {
 	if err = os.Remove(filepath.Join(r.Dir, "network.json")); err != nil && !os.IsNotExist(err) {
 		return err
 	}
-	return syncDir(r.Dir)
+	return loom.SyncDir(r.Dir)
 }

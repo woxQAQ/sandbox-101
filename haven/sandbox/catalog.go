@@ -106,7 +106,7 @@ func LoadSandboxViewInTx(ctx context.Context, tx *sql.Tx, principal authorizatio
 		Instance:        record.Instance,
 		SnapshotID:      record.SnapshotID,
 		Image:           record.Birth.Image,
-		Shape:           types.Shape(record.Birth.Shape),
+		Shape:           record.Birth.Shape,
 		Deadline:        settings.Deadline,
 		PausedUntil:     settings.PausedUntil,
 		TTLSeconds:      settings.TTLSeconds,

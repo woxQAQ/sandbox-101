@@ -6,12 +6,14 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+
+	loomtypes "github.com/woxQAQ/haven/loom/types"
 )
 
 // VMDeletionMember is one frozen resource version. Unpublished permits only its
 // prepared private partial files, never execution or publication of those bytes.
 type VMDeletionMember struct {
-	Resource     Resource
+	Resource     loomtypes.Resource
 	DiskIdentity *FileIdentity
 	Materials    *RestoreMaterials
 	Unpublished  bool

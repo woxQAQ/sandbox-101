@@ -9,6 +9,8 @@ import (
 	"reflect"
 	"slices"
 
+	loomtypes "github.com/woxQAQ/haven/loom/types"
+
 	"github.com/woxQAQ/haven/internal/errs"
 	"github.com/woxQAQ/haven/loom"
 	"github.com/woxQAQ/haven/loom/host"
@@ -200,7 +202,7 @@ func ValidateResourceStep(stateDirectory string, step ResourceStep) error {
 
 type InstanceInspector interface {
 	// Inspect observes the identified instance and reports uncertainty as an error.
-	Inspect(ctx context.Context, resource loom.Resource) (loom.Observation, error)
+	Inspect(ctx context.Context, resource loomtypes.Resource) (loomtypes.Observation, error)
 }
 
 func inspectStoppedGenerations(ctx context.Context, inspector InstanceInspector, generations []ResourceStep) error {

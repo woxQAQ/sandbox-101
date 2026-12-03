@@ -8,9 +8,10 @@ import (
 	"reflect"
 	"time"
 
+	loomtypes "github.com/woxQAQ/haven/loom/types"
+
 	"github.com/woxQAQ/haven/authorization"
 	"github.com/woxQAQ/haven/internal/errs"
-	"github.com/woxQAQ/haven/loom"
 	"github.com/woxQAQ/haven/machine"
 	"github.com/woxQAQ/haven/operation"
 )
@@ -80,10 +81,10 @@ func (sb *Sandboxes) AdmitConfigure(ctx context.Context, principal authorization
 	return accepted, nil
 }
 
-func (sb *Sandboxes) admitConfiguration(ctx context.Context, principal authorization.Principal, key string, request configurationRequest) (operation.State, loom.Resource, bool, error) {
+func (sb *Sandboxes) admitConfiguration(ctx context.Context, principal authorization.Principal, key string, request configurationRequest) (operation.State, loomtypes.Resource, bool, error) {
 	command := request.Command
 	var empty operation.State
-	var noResource loom.Resource
+	var noResource loomtypes.Resource
 	sb.storeWriteMu.Lock()
 	defer sb.storeWriteMu.Unlock()
 	if err := sb.checkConfigurationOpen(); err != nil {

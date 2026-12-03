@@ -8,13 +8,14 @@ import (
 	"testing"
 	"time"
 
+	loomtypes "github.com/woxQAQ/haven/loom/types"
+
 	"github.com/woxQAQ/haven/authorization"
 	"github.com/woxQAQ/haven/internal/application"
 	"github.com/woxQAQ/haven/internal/errs"
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
-	"github.com/woxQAQ/haven/loom"
 	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/types"
 )
@@ -68,7 +69,7 @@ func TestHavenGCChecksRestoreHostAfterReadingLease(t *testing.T) {
 	var backend gcCompatibilityBackend
 	service, _ := testapp.ColdServiceWithOptions(t, application.Options{
 		Fault: faults.Check,
-	}, func(runtime *testfixture.ColdRuntime) loom.Backend {
+	}, func(runtime *testfixture.ColdRuntime) loomtypes.Backend {
 		backend.Backend = testfixture.RestorableBackend(runtime)
 		return &backend
 	})
@@ -101,7 +102,7 @@ func TestHavenGCChecksRestoreHostAfterReadingLease(t *testing.T) {
 }
 
 type gcCompatibilityBackend struct {
-	loom.Backend
+	loomtypes.Backend
 	observe          atomic.Pointer[sql.DB]
 	connectionsInUse atomic.Int64
 }

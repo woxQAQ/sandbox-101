@@ -6,17 +6,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"os"
 	"strings"
 
-	"github.com/woxQAQ/haven/loom"
-)
-
-type (
-	Resource             = loom.Resource
-	Observation          = loom.Observation
-	Backend              = loom.Backend
-	NetworkPolicyBackend = loom.NetworkPolicyBackend
+	loomtypes "github.com/woxQAQ/haven/loom/types"
 )
 
 func encode(value any) []byte {
@@ -27,21 +19,9 @@ func encode(value any) []byte {
 	return data
 }
 
-func gcID(id, prefix string) bool {
-	return loom.ValidResourceID(id, prefix)
-}
-
-func openCaptureDir(path string) (*os.File, error) {
-	return loom.OpenCaptureDir(path)
-}
-
-func delegateCapture(resource Resource, destination string, uid, gid int) error {
-	return loom.DelegateCapture(resource, destination, uid, gid)
-}
-
 // CheckConfig verifies resource syntax and the current supported shape bounds.
 // Catalog publication and admission budgets are checked by the control plane.
-func CheckConfig(config *loom.Config) error {
+func CheckConfig(config *loomtypes.Config) error {
 	if config == nil {
 		return errors.New("config required")
 	}

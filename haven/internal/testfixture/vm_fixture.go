@@ -9,27 +9,27 @@ import (
 	"reflect"
 	"sync"
 
-	"golang.org/x/sys/unix"
+	loomtypes "github.com/woxQAQ/haven/loom/types"
 
-	"github.com/woxQAQ/haven/loom"
+	"golang.org/x/sys/unix"
 )
 
 // The fixture models only host effects and writes its own private disk/socket
 // entries. All admissions, journals, witnesses and accounting use real SQLite.
 type ColdRuntime struct {
 	Mu           sync.Mutex
-	Resources    map[string]loom.Resource
-	Observations map[string]loom.Observation
+	Resources    map[string]loomtypes.Resource
+	Observations map[string]loomtypes.Observation
 	Counts       map[string]int
 	FailBoot     bool
 	InspectError error
-	Before       func(string, loom.Resource) error
+	Before       func(string, loomtypes.Resource) error
 }
 
 func NewColdRuntime() *ColdRuntime {
 	return &ColdRuntime{
-		Resources:    map[string]loom.Resource{},
-		Observations: map[string]loom.Observation{},
+		Resources:    map[string]loomtypes.Resource{},
+		Observations: map[string]loomtypes.Observation{},
 		Counts:       map[string]int{},
 	}
 }
@@ -38,11 +38,11 @@ func (backend *ColdRuntime) Compatibility() string {
 	return "explicit-cold-fixture"
 }
 
-func (backend *ColdRuntime) ValidateHostConfig(context.Context, loom.Config) error {
+func (backend *ColdRuntime) ValidateHostConfig(context.Context, loomtypes.Config) error {
 	return nil
 }
 
-func (backend *ColdRuntime) Effect(name string, resource loom.Resource) error {
+func (backend *ColdRuntime) Effect(name string, resource loomtypes.Resource) error {
 	if backend.Before != nil {
 		if err := backend.Before(name, resource); err != nil {
 			return err
@@ -54,7 +54,7 @@ func (backend *ColdRuntime) Effect(name string, resource loom.Resource) error {
 	return nil
 }
 
-func (backend *ColdRuntime) Prepare(ctx context.Context, resource loom.Resource) error {
+func (backend *ColdRuntime) Prepare(ctx context.Context, resource loomtypes.Resource) error {
 	if err := backend.Effect("prepare", resource); err != nil {
 		return err
 	}
@@ -77,19 +77,19 @@ func (backend *ColdRuntime) Prepare(ctx context.Context, resource loom.Resource)
 	return errors.Join(err, file.Close(), ctx.Err())
 }
 
-func (backend *ColdRuntime) Inspect(_ context.Context, resource loom.Resource) (loom.Observation, error) {
+func (backend *ColdRuntime) Inspect(_ context.Context, resource loomtypes.Resource) (loomtypes.Observation, error) {
 	backend.Mu.Lock()
 	defer backend.Mu.Unlock()
 	if backend.InspectError != nil {
-		return loom.Observation{}, backend.InspectError
+		return loomtypes.Observation{}, backend.InspectError
 	}
 	if known, exists := backend.Resources[resource.VMID]; exists && !reflect.DeepEqual(known, resource) {
-		return loom.Observation{}, fmt.Errorf("unknown instance or sibling")
+		return loomtypes.Observation{}, fmt.Errorf("unknown instance or sibling")
 	}
 	return backend.Observations[resource.VMID], nil
 }
 
-func (backend *ColdRuntime) Launch(_ context.Context, resource loom.Resource, _ bool) error {
+func (backend *ColdRuntime) Launch(_ context.Context, resource loomtypes.Resource, _ bool) error {
 	if err := backend.Effect("launch", resource); err != nil {
 		return err
 	}
@@ -137,7 +137,7 @@ func (backend *ColdRuntime) Launch(_ context.Context, resource loom.Resource, _ 
 		return err
 	}
 	backend.Resources[resource.VMID] = resource
-	backend.Observations[resource.VMID] = loom.Observation{
+	backend.Observations[resource.VMID] = loomtypes.Observation{
 		Alive:     true,
 		PID:       1000 + backend.Counts["launch"],
 		StartTime: uint64(backend.Counts["launch"]),
@@ -145,7 +145,7 @@ func (backend *ColdRuntime) Launch(_ context.Context, resource loom.Resource, _ 
 	return nil
 }
 
-func (backend *ColdRuntime) Boot(_ context.Context, resource loom.Resource, _ bool) error {
+func (backend *ColdRuntime) Boot(_ context.Context, resource loomtypes.Resource, _ bool) error {
 	if err := backend.Effect("boot", resource); err != nil {
 		return err
 	}
@@ -160,11 +160,11 @@ func (backend *ColdRuntime) Boot(_ context.Context, resource loom.Resource, _ bo
 	return nil
 }
 
-func (backend *ColdRuntime) Agent(_ context.Context, resource loom.Resource, _ bool) error {
+func (backend *ColdRuntime) Agent(_ context.Context, resource loomtypes.Resource, _ bool) error {
 	return backend.Effect("agent", resource)
 }
 
-func (backend *ColdRuntime) Stop(_ context.Context, resource loom.Resource) error {
+func (backend *ColdRuntime) Stop(_ context.Context, resource loomtypes.Resource) error {
 	if err := backend.Effect("stop", resource); err != nil {
 		return err
 	}
@@ -173,11 +173,11 @@ func (backend *ColdRuntime) Stop(_ context.Context, resource loom.Resource) erro
 	if known, exists := backend.Resources[resource.VMID]; exists && !reflect.DeepEqual(known, resource) {
 		return fmt.Errorf("refusing another instance")
 	}
-	backend.Observations[resource.VMID] = loom.Observation{}
+	backend.Observations[resource.VMID] = loomtypes.Observation{}
 	return nil
 }
 
-func (backend *ColdRuntime) SetNetworkEnabled(_ context.Context, resource loom.Resource, enabled bool) error {
+func (backend *ColdRuntime) SetNetworkEnabled(_ context.Context, resource loomtypes.Resource, enabled bool) error {
 	if err := backend.Effect("network", resource); err != nil {
 		return err
 	}
@@ -189,7 +189,7 @@ func (backend *ColdRuntime) SetNetworkEnabled(_ context.Context, resource loom.R
 	return nil
 }
 
-func (backend *ColdRuntime) Remove(_ context.Context, resource loom.Resource) error {
+func (backend *ColdRuntime) Remove(_ context.Context, resource loomtypes.Resource) error {
 	if err := backend.Effect("remove", resource); err != nil {
 		return err
 	}
@@ -201,7 +201,7 @@ func (backend *ColdRuntime) Remove(_ context.Context, resource loom.Resource) er
 	return nil
 }
 
-func (backend *ColdRuntime) Pause(_ context.Context, resource loom.Resource) error {
+func (backend *ColdRuntime) Pause(_ context.Context, resource loomtypes.Resource) error {
 	if err := backend.Effect("pause", resource); err != nil {
 		return err
 	}
@@ -216,7 +216,7 @@ func (backend *ColdRuntime) Pause(_ context.Context, resource loom.Resource) err
 	return nil
 }
 
-func (backend *ColdRuntime) Unpause(_ context.Context, resource loom.Resource) error {
+func (backend *ColdRuntime) Unpause(_ context.Context, resource loomtypes.Resource) error {
 	if err := backend.Effect("resume", resource); err != nil {
 		return err
 	}
@@ -231,7 +231,7 @@ func (backend *ColdRuntime) Unpause(_ context.Context, resource loom.Resource) e
 	return nil
 }
 
-func (backend *ColdRuntime) Capture(_ context.Context, resource loom.Resource, directory string) error {
+func (backend *ColdRuntime) Capture(_ context.Context, resource loomtypes.Resource, directory string) error {
 	if err := backend.Effect("capture", resource); err != nil {
 		return err
 	}

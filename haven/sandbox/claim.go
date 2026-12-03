@@ -12,7 +12,6 @@ import (
 	"github.com/woxQAQ/haven/authorization"
 	"github.com/woxQAQ/haven/image"
 	"github.com/woxQAQ/haven/internal/errs"
-	"github.com/woxQAQ/haven/loom"
 	"github.com/woxQAQ/haven/loom/host"
 	"github.com/woxQAQ/haven/machine"
 	"github.com/woxQAQ/haven/operation"
@@ -142,7 +141,7 @@ func (sb *Sandboxes) AdmitClaim(ctx context.Context, principal authorization.Pri
 		spec = supply.ProvisionSpec{
 			TenantID: principal.TenantID,
 			Image:    command.Image,
-			Shape:    loom.Shape(command.Shape),
+			Shape:    command.Shape,
 		}
 		if err = spec.ValidateConfig(); err != nil {
 			return empty, fmt.Errorf("%w: %s", errs.ErrInvalid, err)

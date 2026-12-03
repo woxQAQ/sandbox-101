@@ -6,12 +6,13 @@ import (
 	"errors"
 	"testing"
 
+	loomtypes "github.com/woxQAQ/haven/loom/types"
+
 	"github.com/woxQAQ/haven/authorization"
 	"github.com/woxQAQ/haven/internal/errs"
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
-	"github.com/woxQAQ/haven/loom"
 	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/types"
 )
@@ -142,11 +143,11 @@ func TestClaimRejectsBuildSnapshotWithChangedCapture(t *testing.T) {
 }
 
 type refillPreflightBackend struct {
-	loom.Backend
+	loomtypes.Backend
 	afterValidation func() error
 }
 
-func (b *refillPreflightBackend) ValidateHostConfig(ctx context.Context, config loom.Config) error {
+func (b *refillPreflightBackend) ValidateHostConfig(ctx context.Context, config loomtypes.Config) error {
 	if err := b.Backend.ValidateHostConfig(ctx, config); err != nil {
 		return err
 	}

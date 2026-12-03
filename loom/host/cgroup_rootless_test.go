@@ -18,9 +18,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/woxQAQ/haven/types"
+
 	"golang.org/x/sys/unix"
 
-	api "github.com/woxQAQ/haven/loom"
+	loomtypes "github.com/woxQAQ/haven/loom/types"
 )
 
 // This exercises the host setupScope/arm and the same CLONE_INTO_CGROUP
@@ -77,11 +79,11 @@ func TestHostPolicyRootlessCgroup(t *testing.T) {
 		}
 	}
 	rootlessWrite(t, filepath.Join(root, "cgroup.subtree_control"), "+cpu +memory +pids +io")
-	r := Resource{
+	r := loomtypes.Resource{
 		VMID:     "bounded",
 		Instance: "host-policy",
-		Config: api.Config{
-			Shape: api.Shape{
+		Config: loomtypes.Config{
+			Shape: types.Shape{
 				VCPUs:     1,
 				MemoryMiB: 64,
 			},
@@ -226,7 +228,7 @@ func TestHostPolicyRootlessCgroup(t *testing.T) {
 
 const rootlessIOBytes = 4 << 20
 
-func rootlessCgroupIO(t *testing.T, b *CloudHypervisor, r Resource) {
+func rootlessCgroupIO(t *testing.T, b *CloudHypervisor, r loomtypes.Resource) {
 	t.Helper()
 	scope := b.scope(r)
 	if err := b.setupScope(r, false); err != nil {

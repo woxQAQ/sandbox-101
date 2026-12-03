@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	loomtypes "github.com/woxQAQ/haven/loom/types"
+
 	"github.com/woxQAQ/haven/authorization"
 	"github.com/woxQAQ/haven/egress"
 	"github.com/woxQAQ/haven/internal/application"
@@ -18,7 +20,6 @@ import (
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
-	"github.com/woxQAQ/haven/loom"
 	"github.com/woxQAQ/haven/machine"
 	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/sandbox"
@@ -152,7 +153,7 @@ func TestHavenForkBatchCompensatesFailedBirth(t *testing.T) {
 		Mode: "none",
 	})
 	var failed atomic.Bool
-	runtime.Before = func(name string, resource loom.Resource) error {
+	runtime.Before = func(name string, resource loomtypes.Resource) error {
 		if name == "boot" && resource.VMID != source.Result.VMID && !failed.Swap(true) {
 			return fmt.Errorf("owned branch boot fault")
 		}
@@ -234,7 +235,7 @@ func TestHavenForkCompensationReopensOriginalRetirements(t *testing.T) {
 				Mode: "none",
 			})
 			var failed, interrupted atomic.Bool
-			runtime.Before = func(name string, resource loom.Resource) error {
+			runtime.Before = func(name string, resource loomtypes.Resource) error {
 				if name == "boot" && resource.VMID != source.Result.VMID && !failed.Swap(true) {
 					return errors.New("branch boot fault")
 				}
@@ -657,7 +658,7 @@ func TestHavenForkResumeRejectsCorruptProof(t *testing.T) {
 			}
 			if phase == "compensating" {
 				boundary = "fork_completion_before_commit"
-				runtime.Before = func(name string, _ loom.Resource) error {
+				runtime.Before = func(name string, _ loomtypes.Resource) error {
 					if name == "boot" {
 						return errors.New("branch boot failure")
 					}
@@ -791,7 +792,7 @@ func TestHavenForkConfirmedCaptureFailureCompensatesWithoutBranches(t *testing.T
 	}).Claim(t, "source", nil, egress.Policy{
 		Mode: "none",
 	})
-	runtime.Before = func(name string, _ loom.Resource) error {
+	runtime.Before = func(name string, _ loomtypes.Resource) error {
 		if name == "capture" {
 			return errors.New("source capture failure")
 		}

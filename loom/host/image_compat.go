@@ -15,6 +15,8 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/woxQAQ/haven/loom"
+
 	ocidigest "github.com/opencontainers/go-digest"
 	specs "github.com/opencontainers/image-spec/specs-go"
 	v1 "github.com/opencontainers/image-spec/specs-go/v1"
@@ -24,12 +26,12 @@ const (
 	// This is self-contained OCI compatibility, not the shared fsmeta layout or
 	// the historical, unversioned merged builder.
 	MergedOCIEROFSLayout = "merged-oci-erofs-v1"
-	mergedOCIProfile     = "umoci-native-merged-v3;unix-paths;raw-unpack;umask=077;host-tools;private-directory;4096;noinline_data;workers=1;uuid=manifest;mkfs-time=0;mtime=preserve;xattrs=native;boot=fsck-openroot"
+	MergedOCIProfile     = "umoci-native-merged-v3;unix-paths;raw-unpack;umask=077;host-tools;private-directory;4096;noinline_data;workers=1;uuid=manifest;mkfs-time=0;mtime=preserve;xattrs=native;boot=fsck-openroot"
 )
 
-func mergedOCIBuilder(tools map[string]string) string {
+func MergedOCIBuilder(tools map[string]string) string {
 	var profile strings.Builder
-	profile.WriteString(mergedOCIProfile)
+	profile.WriteString(MergedOCIProfile)
 	for _, tool := range []string{
 		"umoci",
 		"mkfs.erofs",
@@ -41,7 +43,7 @@ func mergedOCIBuilder(tools map[string]string) string {
 	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
-func mergedOCITools(ctx context.Context, tools map[string]string) (map[string]string, error) {
+func MergedOCITools(ctx context.Context, tools map[string]string) (map[string]string, error) {
 	if os.Geteuid() != 0 {
 		return nil, errors.New("OCI compatibility materializer requires effective UID 0 to preserve ownership")
 	}
@@ -133,12 +135,12 @@ func (m ImageManifest) validateMergedOCI() error {
 		len(m.Files) != 3 {
 		return bad()
 	}
-	if _, err := shaName(m.Digest); err != nil {
+	if _, err := SHAName(m.Digest); err != nil {
 		return bad()
 	}
-	if _, err := shaName(
+	if _, err := SHAName(
 		m.Builder,
-	); err != nil || m.Builder != mergedOCIBuilder(m.Tools) || !supportedUmoci(m.Tools["umoci"]) || !supportedEROFSVersion(m.Tools["mkfs.erofs"]) || !supportedEROFSVersion(m.Tools["fsck.erofs"]) ||
+	); err != nil || m.Builder != MergedOCIBuilder(m.Tools) || !supportedUmoci(m.Tools["umoci"]) || !supportedEROFSVersion(m.Tools["mkfs.erofs"]) || !supportedEROFSVersion(m.Tools["fsck.erofs"]) ||
 		erofsVersion.FindString(m.Tools["mkfs.erofs"]) != erofsVersion.FindString(m.Tools["fsck.erofs"]) {
 		return bad()
 	}
@@ -147,15 +149,15 @@ func (m ImageManifest) validateMergedOCI() error {
 		"initramfs",
 		"root.erofs",
 	} {
-		if _, err := shaName(m.Files[name]); err != nil {
+		if _, err := SHAName(m.Files[name]); err != nil {
 			return bad()
 		}
 	}
 	for i, diff := range m.DiffIDs {
-		if _, err := shaName(diff); err != nil {
+		if _, err := SHAName(diff); err != nil {
 			return bad()
 		}
-		if _, err := shaName(m.Layers[i]); err != nil {
+		if _, err := SHAName(m.Layers[i]); err != nil {
 			return bad()
 		}
 	}
@@ -185,10 +187,10 @@ func (m ImageManifest) verifyMergedOCI(dir, want string) error {
 			return errors.New("image directory traverses a symlink or nondirectory")
 		}
 	}
-	return m.verifyMergedOCIArtifacts(dir)
+	return m.VerifyMergedOCIArtifacts(dir)
 }
 
-func (m ImageManifest) verifyMergedOCIArtifacts(dir string) error {
+func (m ImageManifest) VerifyMergedOCIArtifacts(dir string) error {
 	if err := m.validateMergedOCI(); err != nil {
 		return err
 	}
@@ -209,15 +211,15 @@ func (m ImageManifest) verifyMergedOCIArtifacts(dir string) error {
 	return nil
 }
 
-func materializeMergedOCI(ctx context.Context, input, out, digest string) (err error) {
+func MaterializeMergedOCI(ctx context.Context, input, out, digest string) (err error) {
 	// Construct a minimal trusted index. No source index tags, URLs, annotations
 	// or runtime configuration can select a different image for unpacking.
-	if err := writeJSON(filepath.Join(input, "oci-layout"), v1.ImageLayout{
+	if err := loom.WriteJSON(filepath.Join(input, "oci-layout"), v1.ImageLayout{
 		Version: "1.0.0",
 	}); err != nil {
 		return err
 	}
-	n, _ := shaName(digest)
+	n, _ := SHAName(digest)
 	st, err := os.Stat(filepath.Join(input, "blobs", "sha256", n))
 	if err != nil {
 		return err
@@ -237,7 +239,7 @@ func materializeMergedOCI(ctx context.Context, input, out, digest string) (err e
 			},
 		},
 	}
-	if err = writeJSON(filepath.Join(input, "index.json"), index); err != nil {
+	if err = loom.WriteJSON(filepath.Join(input, "index.json"), index); err != nil {
 		return err
 	}
 	stage, err := os.MkdirTemp(out, ".unpack-")
@@ -257,11 +259,11 @@ func materializeMergedOCI(ctx context.Context, input, out, digest string) (err e
 		return err
 	}
 	// Set the child umask without changing the daemon's process-wide umask.
-	if err = runImageTool(ctx, out, "sh", "-euc", `umask 077; exec "$@"`, "image-unpack",
+	if err = RunImageTool(ctx, out, "sh", "-euc", `umask 077; exec "$@"`, "image-unpack",
 		umoci, "raw", "unpack", "--image", input+":compat", root); err != nil {
 		return err
 	}
-	if err = runImageTool(ctx, out, "mkfs.erofs", "--quiet", "--workers=1", "-b4096",
+	if err = RunImageTool(ctx, out, "mkfs.erofs", "--quiet", "--workers=1", "-b4096",
 		"-E", "noinline_data", "-T0", "--mkfs-time", "--preserve-mtime", "-U",
 		layerUUID(digest), filepath.Join(out, "root.erofs"), root); err != nil {
 		return err

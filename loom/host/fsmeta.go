@@ -13,6 +13,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+
+	"github.com/woxQAQ/haven/loom"
 )
 
 const (
@@ -20,7 +22,7 @@ const (
 	MaxImageDataDevices = 16
 	// Changing the supported tar subset, flags, root policy or block mapping
 	// requires a new profile. Exact tool versions also participate in the key.
-	layerProfile = "erofs-native-rebuild-v2;unix-paths;tar=f;aufs;4096;noinline_data;workers=1;uuid=diff_id;mkfs-time=0;mtime=preserve;root=0:0:0777:0;explicit-parents;backward-regular-hardlinks;ovlfs-strip=1"
+	LayerProfile = "erofs-native-rebuild-v2;unix-paths;tar=f;aufs;4096;noinline_data;workers=1;uuid=diff_id;mkfs-time=0;mtime=preserve;root=0:0:0777:0;explicit-parents;backward-regular-hardlinks;ovlfs-strip=1"
 )
 
 // ImageArtifact paths are relative to the engine state directory. DeviceID is
@@ -37,16 +39,16 @@ type ImageArtifact struct {
 	CacheSHA256 string `json:"cache_sha256,omitempty"`
 }
 
-func imageBuilder(tools map[string]string) string {
-	profile := layerProfile
+func ImageBuilder(tools map[string]string) string {
+	profile := LayerProfile
 	if tools["go-erofs"] != "" {
-		profile = sharedLayerProfile + "\n" + tools["go-erofs"]
+		profile = SharedLayerProfile + "\n" + tools["go-erofs"]
 	}
 	sum := sha256.Sum256([]byte(profile + "\n" + tools["mkfs.erofs"] + "\n" + tools["fsck.erofs"]))
 	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
-func layerRelativePath(builder, diff string) string {
+func LayerRelativePath(builder, diff string) string {
 	return filepath.Join("layer-cache", builder[7:], diff[7:], "layer.erofs")
 }
 
@@ -59,7 +61,7 @@ func DataArtifact(identity LayerArtifactIdentity, index int) ImageArtifact {
 	builder, diff := identity.Builder, identity.DiffID
 	return ImageArtifact{
 		Role:        "layer",
-		Path:        layerRelativePath(builder, diff),
+		Path:        LayerRelativePath(builder, diff),
 		SHA256:      identity.SHA256,
 		DiffID:      diff,
 		DeviceID:    index + 1,
@@ -79,13 +81,13 @@ func (m ImageManifest) validateLayered() error {
 		len(m.Artifacts) != len(m.DiffIDs)+1 {
 		return bad()
 	}
-	name, err := shaName(m.Digest)
+	name, err := SHAName(m.Digest)
 	if err != nil {
 		return bad()
 	}
-	if _, err = shaName(
+	if _, err = SHAName(
 		m.Builder,
-	); err != nil || m.Builder != imageBuilder(m.Tools) || m.Tools["go-erofs"] != "" && m.Tools["go-erofs"] != sharedEROFSVersion || !supportedEROFSVersion(m.Tools["mkfs.erofs"]) || !supportedEROFSVersion(m.Tools["fsck.erofs"]) ||
+	); err != nil || m.Builder != ImageBuilder(m.Tools) || m.Tools["go-erofs"] != "" && m.Tools["go-erofs"] != SharedEROFSVersion || !supportedEROFSVersion(m.Tools["mkfs.erofs"]) || !supportedEROFSVersion(m.Tools["fsck.erofs"]) ||
 		erofsVersion.FindString(m.Tools["mkfs.erofs"]) != erofsVersion.FindString(m.Tools["fsck.erofs"]) {
 		return bad()
 	}
@@ -97,7 +99,7 @@ func (m ImageManifest) validateLayered() error {
 		"initramfs",
 		"fsmeta.erofs",
 	} {
-		if _, err = shaName(m.Files[file]); err != nil {
+		if _, err = SHAName(m.Files[file]); err != nil {
 			return bad()
 		}
 	}
@@ -119,7 +121,7 @@ func (m ImageManifest) validateLayered() error {
 			a.SHA256,
 			a.CacheSHA256,
 		} {
-			if _, err = shaName(value); err != nil {
+			if _, err = SHAName(value); err != nil {
 				return bad()
 			}
 		}
@@ -158,10 +160,10 @@ func (m ImageManifest) verifyLayered(dir, want string) error {
 			return errors.New("image directory traverses a symlink or nondirectory")
 		}
 	}
-	return m.verifyLayeredArtifacts(filepath.Dir(filepath.Dir(dir)), dir)
+	return m.VerifyLayeredArtifacts(filepath.Dir(filepath.Dir(dir)), dir)
 }
 
-func (m ImageManifest) verifyLayeredArtifacts(state, imageDir string) error {
+func (m ImageManifest) VerifyLayeredArtifacts(state, imageDir string) error {
 	if err := m.validateLayered(); err != nil {
 		return err
 	}
@@ -185,18 +187,18 @@ func (m ImageManifest) verifyLayeredArtifacts(state, imageDir string) error {
 			); err != nil {
 				return err
 			}
-			cached, err := loadLayerCache(state, m.Builder, a.DiffID)
+			cached, err := LoadLayerCache(state, m.Builder, a.DiffID)
 			if err != nil {
 				return err
 			}
-			if cached.SHA256 != a.SHA256 || (cached.Profile == sharedLayerProfile) != m.sharedLayered() {
+			if cached.SHA256 != a.SHA256 || (cached.Profile == SharedLayerProfile) != m.SharedLayered() {
 				return errors.New("layer cache receipt mismatch")
 			}
 			verified[a.DiffID] = a
 		}
 		layers = append(layers, filepath.Join(state, a.Path))
 	}
-	return verifyImageDeviceTable(filepath.Join(imageDir, "fsmeta.erofs"), layers, m.DiffIDs, m.sharedLayered())
+	return verifyImageDeviceTable(filepath.Join(imageDir, "fsmeta.erofs"), layers, m.DiffIDs, m.SharedLayered())
 }
 
 // Refuse symlink components and writable artifacts, not only a final symlink.
@@ -222,7 +224,7 @@ func verifyImmutable(root, rel, want string) error {
 			return errors.New("artifact must be nonempty, regular and readonly")
 		}
 	}
-	got, err := digestFile(file)
+	got, err := loom.DigestFile(file)
 	if err == nil && got != want {
 		err = fmt.Errorf("immutable artifact checksum mismatch: %s", rel)
 	}
@@ -232,7 +234,7 @@ func verifyImmutable(root, rel, want string) error {
 // This is a bounded format reader, never an EROFS writer. Native mkfs owns all
 // inodes, xattrs and chunk indexes; native fsck checks them before publication.
 func erofsSuper(file string) ([]byte, int64, error) {
-	if err := regular(file); err != nil {
+	if err := loom.Regular(file); err != nil {
 		return nil, 0, err
 	}
 	f, err := os.Open(file)

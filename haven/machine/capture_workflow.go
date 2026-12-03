@@ -12,6 +12,8 @@ import (
 	"runtime"
 	"time"
 
+	loomtypes "github.com/woxQAQ/haven/loom/types"
+
 	"github.com/woxQAQ/haven/image"
 	"github.com/woxQAQ/haven/internal/errs"
 	"github.com/woxQAQ/haven/loom"
@@ -260,7 +262,7 @@ func (c *Captures) runCapture(step CaptureStep) (runErr error) {
 			}
 			if backend, ok := c.backend.(interface {
 				// PrepareCaptureWriter grants the VMM access to its capture directory.
-				PrepareCaptureWriter(resource loom.Resource, directory string) error
+				PrepareCaptureWriter(resource loomtypes.Resource, directory string) error
 			}); ok {
 				if err = backend.PrepareCaptureWriter(r, filepath.Join(boundary.Path, "ch")); err != nil {
 					return err

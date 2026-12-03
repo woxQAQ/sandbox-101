@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	loomtypes "github.com/woxQAQ/haven/loom/types"
+
 	"github.com/woxQAQ/haven/api"
 	"github.com/woxQAQ/haven/authorization"
 	"github.com/woxQAQ/haven/egress"
@@ -16,7 +18,6 @@ import (
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
-	"github.com/woxQAQ/haven/loom"
 	"github.com/woxQAQ/haven/machine"
 	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/quota"
@@ -36,7 +37,7 @@ func TestHavenReleaseFailedCapture(t *testing.T) {
 	}).Claim(t, "claim", nil, egress.Policy{
 		Mode: "none",
 	})
-	runtime.Before = func(name string, _ loom.Resource) error {
+	runtime.Before = func(name string, _ loomtypes.Resource) error {
 		if name == "capture" {
 			return fmt.Errorf("explicit capture failure")
 		}
@@ -85,7 +86,7 @@ func TestHavenReleasePausedAndFailedCandidates(t *testing.T) {
 		"rollback",
 	} {
 		t.Run(boundary, func(t *testing.T) {
-			var factory func(*testfixture.ColdRuntime) loom.Backend
+			var factory func(*testfixture.ColdRuntime) loomtypes.Backend
 			if boundary == "rollback" {
 				factory = testfixture.GenerationBackend
 			}
@@ -131,7 +132,7 @@ func TestHavenReleasePausedAndFailedCandidates(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				runtime.Before = func(name string, _ loom.Resource) error {
+				runtime.Before = func(name string, _ loomtypes.Resource) error {
 					if name == "boot" {
 						return fmt.Errorf("explicit failed rollback boot")
 					}
@@ -379,7 +380,7 @@ func TestHavenResumeFailurePreservesSleep(t *testing.T) {
 				runtime.FailBoot = true
 				runtime.Mu.Unlock()
 			} else {
-				guest.Before = func(name string, _ loom.Resource) error {
+				guest.Before = func(name string, _ loomtypes.Resource) error {
 					if name == "activate" {
 						return fmt.Errorf("explicit activation failure")
 					}

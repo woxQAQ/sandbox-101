@@ -15,6 +15,8 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/woxQAQ/haven/loom"
+
 	digest "github.com/opencontainers/go-digest"
 	v1 "github.com/opencontainers/image-spec/specs-go/v1"
 )
@@ -36,7 +38,7 @@ func (h *countedHash) Write(b []byte) (int, error) {
 	return n, e
 }
 
-func shaName(s string) (string, error) {
+func SHAName(s string) (string, error) {
 	d, err := digest.Parse(s)
 	if err != nil || d.Algorithm() != digest.SHA256 {
 		return "", errors.New("only canonical sha256 OCI descriptors accepted")
@@ -44,7 +46,7 @@ func shaName(s string) (string, error) {
 	return d.Encoded(), nil
 }
 
-func readBlobJSON(file, want string, v any) error {
+func ReadBlobJSON(file, want string, v any) error {
 	f, e := os.Open(file)
 	if e != nil {
 		return e
@@ -66,16 +68,16 @@ func readBlobJSON(file, want string, v any) error {
 	return json.Unmarshal(b, v)
 }
 
-func blob(root, digest string) (string, error) {
-	n, e := shaName(digest)
+func Blob(root, digest string) (string, error) {
+	n, e := SHAName(digest)
 	if e != nil {
 		return "", e
 	}
 	p := filepath.Join(root, "blobs", "sha256", n)
-	if e = regular(p); e != nil {
+	if e = loom.Regular(p); e != nil {
 		return "", e
 	}
-	hash, e := digestFile(p)
+	hash, e := loom.DigestFile(p)
 	if e != nil {
 		return "", e
 	}

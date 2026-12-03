@@ -10,15 +10,15 @@ import (
 	"reflect"
 	"time"
 
+	loomtypes "github.com/woxQAQ/haven/loom/types"
+
 	"github.com/woxQAQ/haven/authorization"
 	"github.com/woxQAQ/haven/image"
 	"github.com/woxQAQ/haven/internal/errs"
-	"github.com/woxQAQ/haven/loom"
 	"github.com/woxQAQ/haven/loom/host"
 	"github.com/woxQAQ/haven/machine"
 	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/quota"
-	"github.com/woxQAQ/haven/types"
 )
 
 // refillPoolKey identifies a (tenant, snapshot) pair in memory and in SQLite.
@@ -47,16 +47,16 @@ func (s *Supply) AdmitBuild(ctx context.Context, principal authorization.Princip
 	spec := ProvisionSpec{
 		TenantID: principal.TenantID,
 		Image:    command.Image,
-		Shape:    loom.Shape(command.Shape),
+		Shape:    command.Shape,
 		Warmup:   command.Warmup,
 	}
 	if err := spec.ValidateConfig(); err != nil {
 		return empty, fmt.Errorf("%w: %s", errs.ErrInvalid, err)
 	}
-	if err := host.CheckConfig(&loom.Config{Image: spec.Image, Shape: spec.Shape}); err != nil {
+	if err := host.CheckConfig(&loomtypes.Config{Image: spec.Image, Shape: spec.Shape}); err != nil {
 		return empty, err
 	}
-	if err := s.opts.Backend.ValidateHostConfig(ctx, loom.Config{Image: spec.Image, Shape: spec.Shape}); err != nil {
+	if err := s.opts.Backend.ValidateHostConfig(ctx, loomtypes.Config{Image: spec.Image, Shape: spec.Shape}); err != nil {
 		return empty, err
 	}
 	manifest, err := image.LoadManifest(ctx, s.store.Database, spec.Image)
@@ -97,7 +97,7 @@ func (s *Supply) AdmitBuild(ctx context.Context, principal authorization.Princip
 		TenantID: spec.TenantID,
 		Key:      parent.ID + ":cold",
 		Image:    spec.Image,
-		Shape:    types.Shape(spec.Shape),
+		Shape:    spec.Shape,
 	}
 	operationRequest := machine.NewProvisionOperationRequest(request, nil)
 	child, err := s.provisioning.AdmitBare(ctx, ProvisionRequest{

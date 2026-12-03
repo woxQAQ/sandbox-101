@@ -7,16 +7,16 @@ package ownership
 import (
 	"time"
 
-	"github.com/woxQAQ/haven/loom"
+	"github.com/woxQAQ/haven/types"
 )
 
 // SandboxBirth records how and when a logical sandbox was created.
 type SandboxBirth struct {
-	Image           string     `json:"image"`
-	Shape           loom.Shape `json:"shape"`
-	Epoch           string     `json:"creation_epoch"`
-	CreatedAt       time.Time  `json:"created_at"`
-	ProvisionSource string     `json:"provision_source"`
+	Image           string      `json:"image"`
+	Shape           types.Shape `json:"shape"`
+	Epoch           string      `json:"creation_epoch"`
+	CreatedAt       time.Time   `json:"created_at"`
+	ProvisionSource string      `json:"provision_source"`
 }
 
 const StateProvisioning = "provisioning"

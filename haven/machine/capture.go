@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"sync"
 
+	loomtypes "github.com/woxQAQ/haven/loom/types"
+
 	"github.com/woxQAQ/haven/execution"
 	"github.com/woxQAQ/haven/internal/errs"
 	"github.com/woxQAQ/haven/loom"
@@ -22,13 +24,13 @@ const captureAction = "snapshot"
 type CaptureBackend interface {
 	InstanceInspector
 
-	loom.SnapshotCompatibility
+	loomtypes.SnapshotCompatibility
 	// Pause suspends guest execution before capture.
-	Pause(ctx context.Context, resource loom.Resource) error
+	Pause(ctx context.Context, resource loomtypes.Resource) error
 	// Unpause continues guest execution after a pause.
-	Unpause(ctx context.Context, resource loom.Resource) error
+	Unpause(ctx context.Context, resource loomtypes.Resource) error
 	// Capture writes the paused VM state to the supplied directory.
-	Capture(ctx context.Context, resource loom.Resource, directory string) error
+	Capture(ctx context.Context, resource loomtypes.Resource, directory string) error
 }
 
 // Captures freezes source custody and peak responsibility before pausing, then

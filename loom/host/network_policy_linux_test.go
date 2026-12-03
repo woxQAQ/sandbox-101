@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/woxQAQ/haven/loom"
+	loomtypes "github.com/woxQAQ/haven/loom/types"
 )
 
 func TestNetworkPolicyRulesDefaultDenyAndSharedBudget(t *testing.T) {
@@ -13,7 +13,7 @@ func TestNetworkPolicyRulesDefaultDenyAndSharedBudget(t *testing.T) {
 		!strings.Contains(baseline, "hook forward priority filter; policy drop") {
 		t.Fatalf("baseline permits forwarding: %s", baseline)
 	}
-	p := &loom.NetworkPolicy{
+	p := &loomtypes.NetworkPolicy{
 		Version: 1,
 		AllowedCIDRs: []string{
 			"1.1.1.1/32",

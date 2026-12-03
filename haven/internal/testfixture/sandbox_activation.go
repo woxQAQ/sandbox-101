@@ -5,30 +5,31 @@ import (
 	"net"
 	"sync"
 
+	loomtypes "github.com/woxQAQ/haven/loom/types"
+
 	"github.com/woxQAQ/haven/egress"
 	"github.com/woxQAQ/haven/guest"
-	"github.com/woxQAQ/haven/loom"
 )
 
 type WorkloadFixture struct {
 	Mu          sync.Mutex
 	Activations []guest.Activation
-	Before      func(string, loom.Resource) error
+	Before      func(string, loomtypes.Resource) error
 	Peers       []net.Conn
 }
 
-func (guest *WorkloadFixture) effect(name string, resource loom.Resource) error {
+func (guest *WorkloadFixture) effect(name string, resource loomtypes.Resource) error {
 	if guest.Before != nil {
 		return guest.Before(name, resource)
 	}
 	return nil
 }
 
-func (guest *WorkloadFixture) Info(_ context.Context, resource loom.Resource) error {
+func (guest *WorkloadFixture) Info(_ context.Context, resource loomtypes.Resource) error {
 	return guest.effect("info", resource)
 }
 
-func (guest *WorkloadFixture) Activate(_ context.Context, resource loom.Resource, activation guest.Activation) error {
+func (guest *WorkloadFixture) Activate(_ context.Context, resource loomtypes.Resource, activation guest.Activation) error {
 	if err := guest.effect("activate", resource); err != nil {
 		return err
 	}
@@ -38,15 +39,15 @@ func (guest *WorkloadFixture) Activate(_ context.Context, resource loom.Resource
 	return nil
 }
 
-func (guest *WorkloadFixture) PrepareTemplate(_ context.Context, resource loom.Resource) error {
+func (guest *WorkloadFixture) PrepareTemplate(_ context.Context, resource loomtypes.Resource) error {
 	return guest.effect("prepare", resource)
 }
 
-func (guest *WorkloadFixture) Exec(_ context.Context, resource loom.Resource, _, _ string) error {
+func (guest *WorkloadFixture) Exec(_ context.Context, resource loomtypes.Resource, _, _ string) error {
 	return guest.effect("exec", resource)
 }
 
-func (guest *WorkloadFixture) Connect(_ context.Context, resource loom.Resource) (net.Conn, error) {
+func (guest *WorkloadFixture) Connect(_ context.Context, resource loomtypes.Resource) (net.Conn, error) {
 	if err := guest.effect("connect", resource); err != nil {
 		return nil, err
 	}
@@ -57,7 +58,7 @@ func (guest *WorkloadFixture) Connect(_ context.Context, resource loom.Resource)
 	return one, nil
 }
 
-func (guest *WorkloadFixture) Forward(ctx context.Context, resource loom.Resource, _ int) (net.Conn, error) {
+func (guest *WorkloadFixture) Forward(ctx context.Context, resource loomtypes.Resource, _ int) (net.Conn, error) {
 	return guest.Connect(ctx, resource)
 }
 

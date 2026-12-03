@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	loomtypes "github.com/woxQAQ/haven/loom/types"
+
 	"github.com/woxQAQ/haven/image"
 	"github.com/woxQAQ/haven/internal/application"
 	"github.com/woxQAQ/haven/internal/errs"
@@ -321,7 +323,7 @@ func TestHavenStepShutdownKeepsWriterUntilWorkersExit(t *testing.T) {
 	entered := make(chan struct{})
 	release := make(chan struct{})
 	var once sync.Once
-	backend.Before = func(name string, _ loom.Resource) error {
+	backend.Before = func(name string, _ loomtypes.Resource) error {
 		if name == "prepare" {
 			once.Do(func() {
 				close(entered)

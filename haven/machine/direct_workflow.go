@@ -7,8 +7,9 @@ import (
 	"fmt"
 	"reflect"
 
+	loomtypes "github.com/woxQAQ/haven/loom/types"
+
 	"github.com/woxQAQ/haven/internal/errs"
-	"github.com/woxQAQ/haven/loom"
 	"github.com/woxQAQ/haven/machine/internal/dbgen"
 	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/store"
@@ -160,7 +161,7 @@ func (dp *DirectPolicies) retireDirect(ctx context.Context, operationID string) 
 	if err = dp.backend.SetNetworkEnabled(ctx, resource, false); err != nil {
 		return err
 	}
-	backend, ok := dp.backend.(loom.NetworkPolicyBackend)
+	backend, ok := dp.backend.(loomtypes.NetworkPolicyBackend)
 	if !ok {
 		return fmt.Errorf("%w: direct policy effects unavailable", errs.ErrIncompatible)
 	}

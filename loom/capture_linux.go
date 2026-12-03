@@ -9,6 +9,8 @@ import (
 	"strings"
 	"syscall"
 
+	loomtypes "github.com/woxQAQ/haven/loom/types"
+
 	"golang.org/x/sys/unix"
 )
 
@@ -63,7 +65,7 @@ func privateCaptureDir(f *os.File, mode os.FileMode) error {
 	return f.Chmod(mode)
 }
 
-func PrepareCapture(r Resource, operation string) (*CaptureBoundary, error) {
+func PrepareCapture(r loomtypes.Resource, operation string) (*CaptureBoundary, error) {
 	if !ValidResourceID(operation, "op-") {
 		return nil, fmt.Errorf("invalid capture operation")
 	}
@@ -148,7 +150,7 @@ func (c *CaptureBoundary) Open() (*os.File, error) {
 	return f, nil
 }
 
-func DelegateCapture(r Resource, dst string, uid, gid int) error {
+func DelegateCapture(r loomtypes.Resource, dst string, uid, gid int) error {
 	rel, err := filepath.Rel(filepath.Join(r.Dir, "capture"), dst)
 	parts := strings.Split(rel, string(filepath.Separator))
 	if err != nil || len(parts) != 2 || !ValidResourceID(parts[0], "op-") || parts[1] != "ch" {

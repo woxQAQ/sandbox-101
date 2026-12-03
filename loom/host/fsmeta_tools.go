@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/woxQAQ/haven/loom"
+
 	v1 "github.com/opencontainers/image-spec/specs-go/v1"
 )
 
@@ -28,9 +30,9 @@ func supportedEROFSVersion(s string) bool {
 	return major == 1 && (minor > 9 || minor == 9 && patch >= 4)
 }
 
-func imageTools(ctx context.Context) (map[string]string, error) {
+func ImageTools(ctx context.Context) (map[string]string, error) {
 	tools := map[string]string{
-		"go-erofs": sharedEROFSVersion,
+		"go-erofs": SharedEROFSVersion,
 	}
 	for _, tool := range []string{
 		"mkfs.erofs",
@@ -54,14 +56,14 @@ func imageTools(ctx context.Context) (map[string]string, error) {
 	return tools, nil
 }
 
-func supportedLayerMedia(media string) bool {
+func SupportedLayerMedia(media string) bool {
 	return media == v1.MediaTypeImageLayer || media == v1.MediaTypeImageLayerGzip ||
 		media == "application/vnd.docker.image.rootfs.diff.tar.gzip"
 }
 
 // Tools operate directly on explicit host paths in a private work directory.
 // Executables come from the administrator's PATH, never from image contents.
-func runImageTool(ctx context.Context, work, tool string, args ...string) error {
+func RunImageTool(ctx context.Context, work, tool string, args ...string) error {
 	binary, err := exec.LookPath(tool)
 	if err != nil {
 		return err
@@ -83,7 +85,7 @@ func runImageTool(ctx context.Context, work, tool string, args ...string) error 
 	return nil
 }
 
-type layerCache struct {
+type LayerCache struct {
 	Format  int    `json:"format"`
 	Profile string `json:"profile"`
 	Builder string `json:"builder"`
@@ -93,17 +95,17 @@ type layerCache struct {
 	Entries int64  `json:"entries"`
 }
 
-func loadLayerCache(state, builder, diff string) (layerCache, error) {
-	var cached layerCache
+func LoadLayerCache(state, builder, diff string) (LayerCache, error) {
+	var cached LayerCache
 	for _, d := range []string{
 		builder,
 		diff,
 	} {
-		if _, err := shaName(d); err != nil {
+		if _, err := SHAName(d); err != nil {
 			return cached, err
 		}
 	}
-	rel := layerRelativePath(builder, diff)
+	rel := LayerRelativePath(builder, diff)
 	dir := filepath.Join(state, filepath.Dir(rel))
 	current := state
 	for part := range strings.SplitSeq(filepath.Dir(rel), string(filepath.Separator)) {
@@ -122,31 +124,31 @@ func loadLayerCache(state, builder, diff string) (layerCache, error) {
 		return fmt.Errorf("missing/corrupt layer cache receipt or artifact: %s", diff)
 	}
 	receipt := filepath.Join(dir, "layer.json")
-	if regular(receipt) != nil || readJSON(receipt, &cached) != nil || cached.Format != 1 ||
-		cached.Profile != layerProfile && cached.Profile != sharedLayerProfile ||
+	if loom.Regular(receipt) != nil || loom.ReadJSON(receipt, &cached) != nil || cached.Format != 1 ||
+		cached.Profile != LayerProfile && cached.Profile != SharedLayerProfile ||
 		cached.Builder != builder ||
 		cached.DiffID != diff ||
 		cached.Bytes < 0 ||
 		cached.Entries < 0 {
 		return cached, bad()
 	}
-	if _, err := shaName(cached.SHA256); err != nil {
+	if _, err := SHAName(cached.SHA256); err != nil {
 		return cached, bad()
 	}
 	if err := verifyImmutable(state, rel, cached.SHA256); err != nil {
 		return cached, bad()
 	}
 	// Receipt permissions and each path component must be safe too.
-	hash, err := digestFile(receipt)
+	hash, err := loom.DigestFile(receipt)
 	if err != nil || verifyImmutable(state, filepath.Join(filepath.Dir(rel), "layer.json"), hash) != nil {
 		return cached, bad()
 	}
 	return cached, nil
 }
 
-func (c layerCache) artifact(state string, index int) (ImageArtifact, error) {
-	receipt := filepath.Join(state, filepath.Dir(layerRelativePath(c.Builder, c.DiffID)), "layer.json")
-	hash, err := digestFile(receipt)
+func (c LayerCache) Artifact(state string, index int) (ImageArtifact, error) {
+	receipt := filepath.Join(state, filepath.Dir(LayerRelativePath(c.Builder, c.DiffID)), "layer.json")
+	hash, err := loom.DigestFile(receipt)
 	return DataArtifact(LayerArtifactIdentity{
 		Builder:     c.Builder,
 		DiffID:      c.DiffID,
@@ -158,9 +160,9 @@ func (c layerCache) artifact(state string, index int) (ImageArtifact, error) {
 func BuildLayerCache(ctx context.Context, state string, request LayerCacheRequest) (LayerCache, error) {
 	input, media := request.Input.Path, request.Input.MediaType
 	builder, diff := request.Builder, request.Input.DiffID
-	cached := layerCache{
+	cached := LayerCache{
 		Format:  1,
-		Profile: layerProfile,
+		Profile: LayerProfile,
 		Builder: builder,
 		DiffID:  diff,
 		Bytes:   request.Bytes,
@@ -195,10 +197,10 @@ func BuildLayerCache(ctx context.Context, state string, request LayerCacheReques
 		args = append(args, "--ungzip")
 	}
 	args = append(args, filepath.Join(stage, "layer.erofs"), input)
-	if err = runImageTool(ctx, stage, "mkfs.erofs", args...); err != nil {
+	if err = RunImageTool(ctx, stage, "mkfs.erofs", args...); err != nil {
 		return cached, err
 	}
-	if err = runImageTool(ctx, stage, "fsck.erofs", "--extract", filepath.Join(stage, "layer.erofs")); err != nil {
+	if err = RunImageTool(ctx, stage, "fsck.erofs", "--extract", filepath.Join(stage, "layer.erofs")); err != nil {
 		return cached, err
 	}
 	return publishLayerCache(state, stage, cached)
@@ -225,7 +227,7 @@ func MaterializeFsmeta(ctx context.Context, input FsmetaLayers, manifestDigest s
 		layers = append(layers, host)
 		diffs = append(diffs, a.DiffID)
 	}
-	if err := runImageTool(ctx, out, "mkfs.erofs", args...); err != nil {
+	if err := RunImageTool(ctx, out, "mkfs.erofs", args...); err != nil {
 		return err
 	}
 	if err := verifyDeviceTable(filepath.Join(out, "fsmeta.erofs"), layers, diffs); err != nil {
@@ -252,7 +254,7 @@ func extractImageBoot(ctx context.Context, out string, devices []string, image s
 		},
 		devices...)
 	args = append(args, image)
-	if err = runImageTool(ctx, check, "fsck.erofs", args...); err != nil {
+	if err = RunImageTool(ctx, check, "fsck.erofs", args...); err != nil {
 		return err
 	}
 	root, err := os.OpenRoot(filepath.Join(check, "tree"))

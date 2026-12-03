@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	loomtypes "github.com/woxQAQ/haven/loom/types"
+
 	"github.com/woxQAQ/haven/internal/application"
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
@@ -96,11 +98,11 @@ type persistentColdRuntime struct {
 }
 
 type persistedColdEffect struct {
-	Resource    loom.Resource    `json:"resource"`
-	Observation loom.Observation `json:"observation"`
+	Resource    loomtypes.Resource    `json:"resource"`
+	Observation loomtypes.Observation `json:"observation"`
 }
 
-func (backend *persistentColdRuntime) hydrate(resource loom.Resource) error {
+func (backend *persistentColdRuntime) hydrate(resource loomtypes.Resource) error {
 	var effect persistedColdEffect
 	err := loom.ReadJSON(filepath.Join(backend.Directory, resource.VMID+".json"), &effect)
 	if os.IsNotExist(err) {
@@ -119,7 +121,7 @@ func (backend *persistentColdRuntime) hydrate(resource loom.Resource) error {
 	return nil
 }
 
-func (backend *persistentColdRuntime) persist(resource loom.Resource) error {
+func (backend *persistentColdRuntime) persist(resource loomtypes.Resource) error {
 	observation, err := backend.ColdRuntime.Inspect(context.Background(), resource)
 	if err != nil {
 		return err
@@ -127,14 +129,14 @@ func (backend *persistentColdRuntime) persist(resource loom.Resource) error {
 	return loom.WriteJSON(filepath.Join(backend.Directory, resource.VMID+".json"), persistedColdEffect{resource, observation})
 }
 
-func (backend *persistentColdRuntime) Inspect(ctx context.Context, resource loom.Resource) (loom.Observation, error) {
+func (backend *persistentColdRuntime) Inspect(ctx context.Context, resource loomtypes.Resource) (loomtypes.Observation, error) {
 	if err := backend.hydrate(resource); err != nil {
-		return loom.Observation{}, err
+		return loomtypes.Observation{}, err
 	}
 	return backend.ColdRuntime.Inspect(ctx, resource)
 }
 
-func (backend *persistentColdRuntime) Launch(ctx context.Context, resource loom.Resource, restore bool) error {
+func (backend *persistentColdRuntime) Launch(ctx context.Context, resource loomtypes.Resource, restore bool) error {
 	if err := backend.hydrate(resource); err != nil {
 		return err
 	}
@@ -153,7 +155,7 @@ func (backend *persistentColdRuntime) Launch(ctx context.Context, resource loom.
 	return backend.persist(resource)
 }
 
-func (backend *persistentColdRuntime) Boot(ctx context.Context, resource loom.Resource, restore bool) error {
+func (backend *persistentColdRuntime) Boot(ctx context.Context, resource loomtypes.Resource, restore bool) error {
 	if err := backend.hydrate(resource); err != nil {
 		return err
 	}
@@ -174,7 +176,7 @@ func runAbruptExitChild(t *testing.T) {
 			os.Exit(86)
 		}
 		return nil
-	}, func(backend *testfixture.ColdRuntime) loom.Backend {
+	}, func(backend *testfixture.ColdRuntime) loomtypes.Backend {
 		return &persistentColdRuntime{
 			ColdRuntime: backend,
 			Directory:   directory,

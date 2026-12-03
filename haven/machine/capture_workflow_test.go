@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	loomtypes "github.com/woxQAQ/haven/loom/types"
+
 	"github.com/woxQAQ/haven/internal/application"
 	"github.com/woxQAQ/haven/internal/errs"
 	"github.com/woxQAQ/haven/internal/testapp"
@@ -115,7 +117,7 @@ func TestHavenSnapshotShutdownResumesSource(t *testing.T) {
 			close(release)
 		})
 	})
-	backend.Before = func(name string, _ loom.Resource) error {
+	backend.Before = func(name string, _ loomtypes.Resource) error {
 		if name == "capture" {
 			close(entered)
 			<-release

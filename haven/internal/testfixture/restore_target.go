@@ -5,45 +5,45 @@ import (
 	"fmt"
 	"sync"
 
-	"github.com/woxQAQ/haven/loom"
+	loomtypes "github.com/woxQAQ/haven/loom/types"
 )
 
 type GenerationRuntime struct {
 	*RestorableRuntime
 
 	generations    sync.Mutex
-	known          map[string]loom.Resource
-	states         map[string]loom.Observation
+	known          map[string]loomtypes.Resource
+	states         map[string]loomtypes.Observation
 	unknownSibling bool
 }
 
-func GenerationBackend(runtime *ColdRuntime) loom.Backend {
+func GenerationBackend(runtime *ColdRuntime) loomtypes.Backend {
 	return &GenerationRuntime{
 		RestorableRuntime: &RestorableRuntime{runtime},
-		known:             map[string]loom.Resource{},
-		states:            map[string]loom.Observation{},
+		known:             map[string]loomtypes.Resource{},
+		states:            map[string]loomtypes.Observation{},
 	}
 }
 
-func (backend *GenerationRuntime) Inspect(_ context.Context, r loom.Resource) (loom.Observation, error) {
+func (backend *GenerationRuntime) Inspect(_ context.Context, r loomtypes.Resource) (loomtypes.Observation, error) {
 	backend.generations.Lock()
 	defer backend.generations.Unlock()
 	if backend.unknownSibling {
-		return loom.Observation{}, fmt.Errorf("fixture unknown sibling")
+		return loomtypes.Observation{}, fmt.Errorf("fixture unknown sibling")
 	}
 	for id, resource := range backend.known {
 		if resource.VMID == r.VMID && id != r.Instance && backend.states[id].Alive {
-			return loom.Observation{}, fmt.Errorf("fixture live sibling")
+			return loomtypes.Observation{}, fmt.Errorf("fixture live sibling")
 		}
 	}
 	return backend.states[r.Instance], nil
 }
 
-func (backend *GenerationRuntime) Launch(ctx context.Context, r loom.Resource, restore bool) error {
+func (backend *GenerationRuntime) Launch(ctx context.Context, r loomtypes.Resource, restore bool) error {
 	backend.generations.Lock()
 	defer backend.generations.Unlock()
 	backend.Mu.Lock()
-	backend.Observations[r.VMID] = loom.Observation{}
+	backend.Observations[r.VMID] = loomtypes.Observation{}
 	backend.Mu.Unlock()
 	if err := backend.ColdRuntime.Launch(ctx, r, restore); err != nil {
 		return err
@@ -56,7 +56,7 @@ func (backend *GenerationRuntime) Launch(ctx context.Context, r loom.Resource, r
 	return nil
 }
 
-func (backend *GenerationRuntime) Boot(ctx context.Context, r loom.Resource, restore bool) error {
+func (backend *GenerationRuntime) Boot(ctx context.Context, r loomtypes.Resource, restore bool) error {
 	backend.generations.Lock()
 	defer backend.generations.Unlock()
 	backend.Mu.Lock()
@@ -71,20 +71,20 @@ func (backend *GenerationRuntime) Boot(ctx context.Context, r loom.Resource, res
 	return nil
 }
 
-func (backend *GenerationRuntime) Stop(_ context.Context, r loom.Resource) error {
+func (backend *GenerationRuntime) Stop(_ context.Context, r loomtypes.Resource) error {
 	if err := backend.Effect("stop", r); err != nil {
 		return err
 	}
 	backend.generations.Lock()
 	defer backend.generations.Unlock()
-	backend.states[r.Instance] = loom.Observation{}
+	backend.states[r.Instance] = loomtypes.Observation{}
 	backend.Mu.Lock()
-	backend.Observations[r.VMID] = loom.Observation{}
+	backend.Observations[r.VMID] = loomtypes.Observation{}
 	backend.Mu.Unlock()
 	return nil
 }
 
-func (backend *GenerationRuntime) SetNetworkEnabled(_ context.Context, r loom.Resource, on bool) error {
+func (backend *GenerationRuntime) SetNetworkEnabled(_ context.Context, r loomtypes.Resource, on bool) error {
 	if err := backend.Effect("network", r); err != nil {
 		return err
 	}
@@ -101,7 +101,7 @@ func (backend *GenerationRuntime) SetNetworkEnabled(_ context.Context, r loom.Re
 	return nil
 }
 
-func (backend *GenerationRuntime) Remove(_ context.Context, r loom.Resource) error {
+func (backend *GenerationRuntime) Remove(_ context.Context, r loomtypes.Resource) error {
 	if err := backend.Effect("remove", r); err != nil {
 		return err
 	}
@@ -115,7 +115,7 @@ func (backend *GenerationRuntime) Remove(_ context.Context, r loom.Resource) err
 	return nil
 }
 
-func (backend *GenerationRuntime) Pause(ctx context.Context, r loom.Resource) error {
+func (backend *GenerationRuntime) Pause(ctx context.Context, r loomtypes.Resource) error {
 	backend.generations.Lock()
 	defer backend.generations.Unlock()
 	if err := backend.ColdRuntime.Pause(ctx, r); err != nil {
@@ -127,7 +127,7 @@ func (backend *GenerationRuntime) Pause(ctx context.Context, r loom.Resource) er
 	return nil
 }
 
-func (backend *GenerationRuntime) Unpause(ctx context.Context, r loom.Resource) error {
+func (backend *GenerationRuntime) Unpause(ctx context.Context, r loomtypes.Resource) error {
 	backend.generations.Lock()
 	defer backend.generations.Unlock()
 	if err := backend.ColdRuntime.Unpause(ctx, r); err != nil {

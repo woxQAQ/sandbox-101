@@ -13,13 +13,14 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	api "github.com/woxQAQ/haven/loom"
+	"github.com/woxQAQ/haven/loom"
+	loomtypes "github.com/woxQAQ/haven/loom/types"
 )
 
 // This exact upstream tree includes CopyOnWrite restore and reflink/pagemap
 // snapshot reuse. Upgrades require a new build receipt and compatibility ID.
 const (
-	cloudHypervisorCommit = "a02b114bd42c65b73033231a27bd23f3c487fc4c"
+	CloudHypervisorCommit = "a02b114bd42c65b73033231a27bd23f3c487fc4c"
 	cloudBuildFeatures    = "kvm,io_uring,seccomp"
 )
 
@@ -55,7 +56,7 @@ type CloudHypervisor struct {
 	once    sync.Once
 }
 
-var _ Backend = (*CloudHypervisor)(nil)
+var _ loomtypes.Backend = (*CloudHypervisor)(nil)
 
 func NewCloudHypervisor(opts CloudHypervisorOptions) *CloudHypervisor {
 	if opts.Binary == "" {
@@ -89,15 +90,15 @@ func (b *CloudHypervisor) RequiresImageCatalog() bool {
 
 func (b *CloudHypervisor) Compatibility() string {
 	var r BuildReceipt
-	if readJSON(b.opts.BuildReceipt, &r) != nil {
-		return "cloud-hypervisor/" + cloudHypervisorCommit + "/unverified"
+	if loom.ReadJSON(b.opts.BuildReceipt, &r) != nil {
+		return "cloud-hypervisor/" + CloudHypervisorCommit + "/unverified"
 	}
-	return "cloud-hypervisor/" + cloudHypervisorCommit + "/" + r.SHA256 + "/" + cloudBuildFeatures + "/layout-v2"
+	return "cloud-hypervisor/" + CloudHypervisorCommit + "/" + r.SHA256 + "/" + cloudBuildFeatures + "/layout-v2"
 }
 
 func (b *CloudHypervisor) checkHostPolicy(ctx context.Context) error {
 	var p HostPolicy
-	if err := readJSON(b.opts.HostPolicy, &p); err != nil {
+	if err := loom.ReadJSON(b.opts.HostPolicy, &p); err != nil {
 		return fmt.Errorf("host policy receipt required: %v", err)
 	}
 	if p.Version != 1 || !p.StorageQuota || !p.NetworkQuotas {
@@ -118,7 +119,7 @@ func (b *CloudHypervisor) checkHostPolicy(ctx context.Context) error {
 	return nil
 }
 
-func (b *CloudHypervisor) ValidateHostConfig(ctx context.Context, c api.Config) error {
+func (b *CloudHypervisor) ValidateHostConfig(ctx context.Context, c loomtypes.Config) error {
 	if err := CheckConfig(&c); err != nil {
 		return err
 	}
@@ -136,13 +137,13 @@ func (b *CloudHypervisor) ValidateHostConfig(ctx context.Context, c api.Config) 
 		}
 	}
 	var receipt BuildReceipt
-	if err := readJSON(b.opts.BuildReceipt, &receipt); err != nil {
+	if err := loom.ReadJSON(b.opts.BuildReceipt, &receipt); err != nil {
 		return fmt.Errorf("pinned CH build receipt: %v", err)
 	}
-	if receipt.Commit != cloudHypervisorCommit || receipt.Features != cloudBuildFeatures {
+	if receipt.Commit != CloudHypervisorCommit || receipt.Features != cloudBuildFeatures {
 		return errors.New("CH revision or build configuration is not pinned baseline")
 	}
-	hash, err := digestFile(b.opts.Binary)
+	hash, err := loom.DigestFile(b.opts.Binary)
 	if err != nil || hash != receipt.SHA256 {
 		return errors.New("CH binary digest does not match trusted build receipt")
 	}

@@ -8,9 +8,10 @@ import (
 	"net/netip"
 	"time"
 
+	loomtypes "github.com/woxQAQ/haven/loom/types"
+
 	"github.com/woxQAQ/haven/egress"
 	"github.com/woxQAQ/haven/internal/errs"
-	"github.com/woxQAQ/haven/loom"
 	"github.com/woxQAQ/haven/loom/host"
 	"github.com/woxQAQ/haven/machine/internal/dbgen"
 	"github.com/woxQAQ/haven/operation"
@@ -18,10 +19,10 @@ import (
 )
 
 type DirectRetirementInput struct {
-	Source         ResourceStep        `json:"source"`
-	ActivationHash string              `json:"activation_hash"`
-	ActivationKey  string              `json:"activation_key"`
-	Policy         *loom.NetworkPolicy `json:"policy"`
+	Source         ResourceStep             `json:"source"`
+	ActivationHash string                   `json:"activation_hash"`
+	ActivationKey  string                   `json:"activation_key"`
+	Policy         *loomtypes.NetworkPolicy `json:"policy"`
 }
 
 type DirectRetirementState struct {
@@ -89,7 +90,7 @@ func transitionDirect(ctx context.Context, tx *sql.Tx, step DirectRetirementStep
 	}))
 }
 
-func DirectNetworkPolicy(policy egress.Policy) (*loom.NetworkPolicy, error) {
+func DirectNetworkPolicy(policy egress.Policy) (*loomtypes.NetworkPolicy, error) {
 	if policy.Mode != "direct" || len(policy.AllowedHosts) != 0 {
 		return nil, errs.InvalidInput("direct mode requires IPv4 CIDRs without hostname rules")
 	}
@@ -108,7 +109,7 @@ func DirectNetworkPolicy(policy egress.Policy) (*loom.NetworkPolicy, error) {
 		}
 		seen[prefix] = true
 	}
-	result := &loom.NetworkPolicy{
+	result := &loomtypes.NetworkPolicy{
 		Version:        1,
 		AllowedCIDRs:   append([]string(nil), policy.AllowedCIDRs...),
 		MaxConnections: limit,
@@ -126,7 +127,7 @@ type NetworkPolicyRecord struct {
 }
 
 // InstalledPolicyHash binds the host installation to the frozen retirement policy.
-func InstalledPolicyHash(policy *loom.NetworkPolicy) sql.NullString {
+func InstalledPolicyHash(policy *loomtypes.NetworkPolicy) sql.NullString {
 	if policy == nil {
 		return sql.NullString{}
 	}
@@ -177,8 +178,8 @@ func deletePolicyWitness(ctx context.Context, query store.DBTX, policy NetworkPo
 
 // Bind verifies physical policy installation and binds cleanup to the supplied
 // original retirement step. Sandbox validates its configuration before this call.
-func (dp *DirectPolicies) Bind(ctx context.Context, step DirectRetirementStep, expected *loom.NetworkPolicy) (func() error, error) {
-	backend, ok := dp.backend.(loom.NetworkPolicyBackend)
+func (dp *DirectPolicies) Bind(ctx context.Context, step DirectRetirementStep, expected *loomtypes.NetworkPolicy) (func() error, error) {
+	backend, ok := dp.backend.(loomtypes.NetworkPolicyBackend)
 	if !ok {
 		return nil, fmt.Errorf("%w: direct policy effects unavailable", errs.ErrIncompatible)
 	}

@@ -12,6 +12,8 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+
+	loomtypes "github.com/woxQAQ/haven/loom/types"
 )
 
 func TestCaptureIsolationWriter(t *testing.T) {
@@ -100,7 +102,7 @@ func TestCaptureIsolationWriter(t *testing.T) {
 	}
 }
 
-func isolationFixture(t *testing.T) (Resource, *CaptureBoundary) {
+func isolationFixture(t *testing.T) (loomtypes.Resource, *CaptureBoundary) {
 	t.Helper()
 	if os.Getenv("CAPTURE_ISOLATION_INSIDE") != "1" || os.Geteuid() != 0 {
 		t.Fatal("run just capture-isolation-e2e: mapped root and writer namespaces required")
@@ -123,7 +125,7 @@ func isolationFixture(t *testing.T) (Resource, *CaptureBoundary) {
 	if err = os.Chmod(dir, 0o711); err != nil {
 		t.Fatal(err)
 	}
-	r := Resource{
+	r := loomtypes.Resource{
 		Dir: dir,
 	}
 	if err = os.Mkdir(filepath.Join(dir, "capture"), 0o700); err != nil {

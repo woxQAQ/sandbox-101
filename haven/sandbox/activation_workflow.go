@@ -9,9 +9,10 @@ import (
 	"strings"
 	"time"
 
+	loomtypes "github.com/woxQAQ/haven/loom/types"
+
 	"github.com/woxQAQ/haven/guest"
 	"github.com/woxQAQ/haven/internal/errs"
-	"github.com/woxQAQ/haven/loom"
 	"github.com/woxQAQ/haven/machine"
 	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/ownership"
@@ -19,7 +20,7 @@ import (
 	"github.com/woxQAQ/haven/store"
 )
 
-func (a *Activations) inspectRuntime(resource loom.Resource) (loom.Observation, error) {
+func (a *Activations) inspectRuntime(resource loomtypes.Resource) (loomtypes.Observation, error) {
 	observation, err := a.backend.Inspect(a.ctx, resource)
 	if err != nil {
 		return observation, errors.Join(errs.ErrUnknown, err)
@@ -120,14 +121,14 @@ func (a *Activations) activate(vmID, acceptedOperation string) (runErr error) {
 		}
 	}
 	if step.Phase == "policy_intent" {
-		var policy *loom.NetworkPolicy
+		var policy *loomtypes.NetworkPolicy
 		if step.Input.Settings.Policy.Mode == "direct" {
 			policy, err = machine.DirectNetworkPolicy(step.Input.Settings.Policy)
 			if err != nil {
 				return err
 			}
 		}
-		if backend, ok := a.backend.(loom.NetworkPolicyBackend); ok {
+		if backend, ok := a.backend.(loomtypes.NetworkPolicyBackend); ok {
 			if err = backend.InstallNetworkPolicy(a.ctx, resource, policy); err != nil {
 				return err
 			}
@@ -197,7 +198,7 @@ func (a *Activations) activate(vmID, acceptedOperation string) (runErr error) {
 		if err != nil {
 			return err
 		}
-		backend, ok := a.backend.(loom.NetworkPolicyBackend)
+		backend, ok := a.backend.(loomtypes.NetworkPolicyBackend)
 		if !ok {
 			return fmt.Errorf("%w: backend lacks policy verification", errs.ErrIncompatible)
 		}
@@ -268,7 +269,7 @@ func (a *Activations) markActivation(step *ActivationStep, phase string) error {
 	return a.fault("activation_" + phase)
 }
 
-func (a *Activations) commitActivationPolicy(step ActivationStep, source machine.ResourceStep, policy *loom.NetworkPolicy) error {
+func (a *Activations) commitActivationPolicy(step ActivationStep, source machine.ResourceStep, policy *loomtypes.NetworkPolicy) error {
 	a.storeWriteMu.Lock()
 	defer a.storeWriteMu.Unlock()
 	tx, err := a.store.Database.BeginTx(a.ctx, nil)

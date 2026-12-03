@@ -22,12 +22,12 @@ import (
 )
 
 const (
-	sharedEROFSVersion = "github.com/erofs/go-erofs@v0.3.3-0.20261101155608-4c135619312a+sandbox-devtable-v1"
-	sharedLayerProfile = "erofs-shared-oci-v2;host-tools;unix-paths;payloads=all-regular-entry-versions;headers=gob-sorted-tar.Header;4096;noinline_data;workers=1;uuid=diff_id;mkfs-time=0;mtime=preserve;fsmeta=go-erofs-metadataonly;whiteouts=before-entries;hardlinks=ordered-deferred;parents=inherit;symlinks=nofollow"
+	SharedEROFSVersion = "github.com/erofs/go-erofs@v0.3.3-0.20261101155608-4c135619312a+sandbox-devtable-v1"
+	SharedLayerProfile = "erofs-shared-oci-v2;host-tools;unix-paths;payloads=all-regular-entry-versions;headers=gob-sorted-tar.Header;4096;noinline_data;workers=1;uuid=diff_id;mkfs-time=0;mtime=preserve;fsmeta=go-erofs-metadataonly;whiteouts=before-entries;hardlinks=ordered-deferred;parents=inherit;symlinks=nofollow"
 )
 
-func (m ImageManifest) sharedLayered() bool {
-	return m.Tools["go-erofs"] == sharedEROFSVersion
+func (m ImageManifest) SharedLayered() bool {
+	return m.Tools["go-erofs"] == SharedEROFSVersion
 }
 
 // The cache keeps every regular entry version, including a version replaced
@@ -37,9 +37,9 @@ func (m ImageManifest) sharedLayered() bool {
 func BuildSharedLayerCache(ctx context.Context, state string, request LayerCacheRequest) (LayerCache, error) {
 	input, media := request.Input.Path, request.Input.MediaType
 	builder, diff := request.Builder, request.Input.DiffID
-	cached := layerCache{
+	cached := LayerCache{
 		Format:  1,
-		Profile: sharedLayerProfile,
+		Profile: SharedLayerProfile,
 		Builder: builder,
 		DiffID:  diff,
 		Bytes:   request.Bytes,
@@ -75,10 +75,10 @@ func BuildSharedLayerCache(ctx context.Context, state string, request LayerCache
 		filepath.Join(stage, "layer.erofs"),
 		filepath.Join(stage, "payload.tar"),
 	}
-	if err = runImageTool(ctx, stage, "mkfs.erofs", args...); err != nil {
+	if err = RunImageTool(ctx, stage, "mkfs.erofs", args...); err != nil {
 		return cached, err
 	}
-	if err = runImageTool(ctx, stage, "fsck.erofs", "--extract", filepath.Join(stage, "layer.erofs")); err != nil {
+	if err = RunImageTool(ctx, stage, "fsck.erofs", "--extract", filepath.Join(stage, "layer.erofs")); err != nil {
 		return cached, err
 	}
 	if err = os.Remove(normalized); err != nil {
@@ -125,7 +125,7 @@ func normalizeLayerPayloads(input, media, output string) error {
 	); err != nil {
 		return err
 	}
-	var headers []cachedHeader
+	var headers []CachedHeader
 	tr := tar.NewReader(r)
 	for {
 		h, x := tr.Next()
@@ -180,21 +180,21 @@ func payloadName(i int) string {
 }
 
 type (
-	headerAttribute struct {
+	HeaderAttribute struct {
 		Name  string
 		Value string
 	}
-	cachedHeader struct {
+	CachedHeader struct {
 		Header tar.Header
-		Xattrs []headerAttribute
-		PAX    []headerAttribute
+		Xattrs []HeaderAttribute
+		PAX    []HeaderAttribute
 	}
 )
 
-func sortedHeaderAttributes(m map[string]string) []headerAttribute {
-	var attrs []headerAttribute
+func sortedHeaderAttributes(m map[string]string) []HeaderAttribute {
+	var attrs []HeaderAttribute
 	for k, v := range m {
-		attrs = append(attrs, headerAttribute{k, v})
+		attrs = append(attrs, HeaderAttribute{k, v})
 	}
 	sort.Slice(
 		attrs,
@@ -206,8 +206,8 @@ func sortedHeaderAttributes(m map[string]string) []headerAttribute {
 }
 
 //nolint:staticcheck // The persisted cache format stores both tar xattr representations.
-func cacheHeader(h tar.Header) cachedHeader {
-	r := cachedHeader{
+func cacheHeader(h tar.Header) CachedHeader {
+	r := CachedHeader{
 		Header: h,
 		Xattrs: sortedHeaderAttributes(h.Xattrs),
 		PAX:    sortedHeaderAttributes(h.PAXRecords),
@@ -216,7 +216,7 @@ func cacheHeader(h tar.Header) cachedHeader {
 	return r
 }
 
-func restoreHeaderAttributes(attrs []headerAttribute) (map[string]string, error) {
+func restoreHeaderAttributes(attrs []HeaderAttribute) (map[string]string, error) {
 	if len(attrs) == 0 {
 		return nil, nil
 	}
@@ -231,7 +231,7 @@ func restoreHeaderAttributes(attrs []headerAttribute) (map[string]string, error)
 }
 
 //nolint:staticcheck // Decode and validate the persisted cache format, including legacy tar fields.
-func sharedHeaders(img fs.FS, receipt layerCache) ([]tar.Header, error) {
+func sharedHeaders(img fs.FS, receipt LayerCache) ([]tar.Header, error) {
 	f, err := img.Open("headers.gob")
 	if err != nil {
 		return nil, err
@@ -248,7 +248,7 @@ func sharedHeaders(img fs.FS, receipt layerCache) ([]tar.Header, error) {
 		return nil, errors.New("cached OCI index exceeds authenticated bounds")
 	}
 	dec := gob.NewDecoder(io.LimitReader(f, limit))
-	var records []cachedHeader
+	var records []CachedHeader
 	if err = dec.Decode(&records); err != nil {
 		return nil, err
 	}
@@ -427,7 +427,7 @@ func MaterializeSharedFsmeta(ctx context.Context, input FsmetaLayers, builder st
 		if x != nil {
 			return x
 		}
-		receipt, x := loadLayerCache(state, builder, a.DiffID)
+		receipt, x := LoadLayerCache(state, builder, a.DiffID)
 		if x != nil {
 			return x
 		}

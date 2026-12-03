@@ -8,15 +8,19 @@ import (
 	"strconv"
 	"strings"
 
+	loomtypes "github.com/woxQAQ/haven/loom/types"
+
+	"github.com/woxQAQ/haven/loom"
+
 	"golang.org/x/sys/unix"
 )
 
 type launchSpec struct {
-	Resource Resource `json:"resource"`
-	Binary   string   `json:"binary"`
-	Root     string   `json:"root"`
-	UID      uint32   `json:"uid"`
-	GID      uint32   `json:"gid"`
+	Resource loomtypes.Resource `json:"resource"`
+	Binary   string             `json:"binary"`
+	Root     string             `json:"root"`
+	UID      uint32             `json:"uid"`
+	GID      uint32             `json:"gid"`
 }
 
 // InternalLaunch is only called by engined's internal child entry. The kernel
@@ -28,7 +32,7 @@ func InternalLaunch(specPath string) error {
 		return fmt.Errorf("internal launcher requires root")
 	}
 	var s launchSpec
-	if err := readJSON(specPath, &s); err != nil {
+	if err := loom.ReadJSON(specPath, &s); err != nil {
 		return err
 	}
 	if s.UID == 0 || s.GID == 0 {
@@ -48,7 +52,7 @@ func InternalLaunch(specPath string) error {
 	if err != nil {
 		return err
 	}
-	if err = writeJSON(
+	if err = loom.WriteJSON(
 		filepath.Join(s.Resource.RunDir, "process.json"),
 		processReceipt{
 			Instance:  s.Resource.Instance,
@@ -235,7 +239,7 @@ func InternalLaunch(specPath string) error {
 	)
 }
 
-func openTapInNamespace(r Resource) (*os.File, error) {
+func openTapInNamespace(r loomtypes.Resource) (*os.File, error) {
 	// Namespace changes are per-thread. Never return this thread to Go's pool
 	// unless the original namespace was successfully restored.
 	runtime.LockOSThread()

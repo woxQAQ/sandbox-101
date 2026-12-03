@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"reflect"
 
+	loomtypes "github.com/woxQAQ/haven/loom/types"
+
 	"github.com/woxQAQ/haven/internal/errs"
 	"github.com/woxQAQ/haven/loom"
 	"github.com/woxQAQ/haven/machine/internal/dbgen"
@@ -20,7 +22,7 @@ type Manifest struct {
 	Backend         string            `json:"backend"`
 	Architecture    string            `json:"architecture"`
 	CPU             string            `json:"cpu"`
-	Config          loom.Config       `json:"config"`
+	Config          loomtypes.Config  `json:"config"`
 	MemoryMode      string            `json:"memory_mode"`
 	PublicationMode string            `json:"publication_mode"`
 	Files           map[string]string `json:"files"`

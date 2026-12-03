@@ -8,11 +8,12 @@ import (
 	"testing"
 	"time"
 
+	loomtypes "github.com/woxQAQ/haven/loom/types"
+
 	"github.com/woxQAQ/haven/authorization"
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
-	"github.com/woxQAQ/haven/loom"
 	"github.com/woxQAQ/haven/machine"
 	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/supply"
@@ -22,7 +23,7 @@ func TestHavenSupplyCleanupRetiresFailedBuildCapture(t *testing.T) {
 	testutil.ParallelLifecycle(t)
 	service, runtime, _, _ := testapp.SandboxFixtureWithBackend(t, nil, testfixture.RestorableBackend)
 	var captures atomic.Int64
-	runtime.Before = func(name string, _ loom.Resource) error {
+	runtime.Before = func(name string, _ loomtypes.Resource) error {
 		if name == "capture" {
 			captures.Add(1)
 			return fmt.Errorf("private build capture failure")

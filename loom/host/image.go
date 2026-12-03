@@ -2,6 +2,9 @@ package host
 
 import (
 	"errors"
+
+	"github.com/woxQAQ/haven/loom"
+
 	// ImageManifest fixes the materializer identity and the complete ordered set of
 	// immutable block devices. Catalog publication remains the caller's decision.
 	"fmt"
@@ -40,5 +43,5 @@ func (m ImageManifest) Verify(dir, digest string) error {
 			return fmt.Errorf("image missing %s", name)
 		}
 	}
-	return verifyFiles(dir, m.Files)
+	return loom.VerifyFiles(dir, m.Files)
 }

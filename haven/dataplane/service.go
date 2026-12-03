@@ -14,9 +14,10 @@ import (
 	"net"
 	"sync"
 
+	loomtypes "github.com/woxQAQ/haven/loom/types"
+
 	"github.com/woxQAQ/haven/ephemeral"
 	"github.com/woxQAQ/haven/execution"
-	"github.com/woxQAQ/haven/loom"
 	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/sandbox"
 	"github.com/woxQAQ/haven/store"
@@ -24,14 +25,14 @@ import (
 
 type PlaneBackend interface {
 	// Inspect observes the identified instance and reports uncertainty as an error.
-	Inspect(ctx context.Context, resource loom.Resource) (loom.Observation, error)
+	Inspect(ctx context.Context, resource loomtypes.Resource) (loomtypes.Observation, error)
 }
 
 type PlaneGuest interface {
 	// Connect opens a raw Workload stream to the admitted instance. The caller owns the connection.
-	Connect(ctx context.Context, resource loom.Resource) (net.Conn, error)
+	Connect(ctx context.Context, resource loomtypes.Resource) (net.Conn, error)
 	// Forward negotiates a TCP forward through the Workload portal and returns the connected stream.
-	Forward(ctx context.Context, resource loom.Resource, port int) (net.Conn, error)
+	Forward(ctx context.Context, resource loomtypes.Resource, port int) (net.Conn, error)
 }
 
 type PlaneOptions struct {

@@ -9,12 +9,13 @@ import (
 	"path/filepath"
 	"testing"
 
+	loomtypes "github.com/woxQAQ/haven/loom/types"
+
 	"github.com/woxQAQ/haven/internal/application"
 	"github.com/woxQAQ/haven/internal/errs"
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
-	"github.com/woxQAQ/haven/loom"
 	"github.com/woxQAQ/haven/machine"
 	"github.com/woxQAQ/haven/operation"
 )
@@ -89,7 +90,7 @@ func TestHavenDiscardFailedCandidate(t *testing.T) {
 	} {
 		t.Run(kind, func(t *testing.T) {
 			var service *application.App
-			var backend loom.Backend
+			var backend loomtypes.Backend
 			var source machine.ResourceStep
 			if kind == "cold" {
 				var b *testfixture.ColdRuntime

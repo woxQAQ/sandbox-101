@@ -26,6 +26,8 @@ import (
 	"testing"
 	"time"
 
+	loomtypes "github.com/woxQAQ/haven/loom/types"
+
 	"golang.org/x/sys/unix"
 	"google.golang.org/protobuf/types/known/structpb"
 	_ "modernc.org/sqlite"
@@ -404,8 +406,8 @@ type transportRuntime struct {
 	mu           sync.Mutex
 	workload     string
 	next         int
-	resources    map[string]loom.Resource
-	observations map[string]loom.Observation
+	resources    map[string]loomtypes.Resource
+	observations map[string]loomtypes.Observation
 	listeners    map[string]*net.UnixListener
 }
 
@@ -413,11 +415,11 @@ func (backend *transportRuntime) Compatibility() string {
 	return "rust-transport-host-fixture"
 }
 
-func (backend *transportRuntime) ValidateHostConfig(_ context.Context, config loom.Config) error {
+func (backend *transportRuntime) ValidateHostConfig(_ context.Context, config loomtypes.Config) error {
 	return host.CheckConfig(&config)
 }
 
-func (backend *transportRuntime) Prepare(ctx context.Context, resource loom.Resource) error {
+func (backend *transportRuntime) Prepare(ctx context.Context, resource loomtypes.Resource) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -436,19 +438,19 @@ func (backend *transportRuntime) Prepare(ctx context.Context, resource loom.Reso
 	return errors.Join(file.Truncate(resource.Config.Shape.DiskMiB<<20), file.Close())
 }
 
-func (backend *transportRuntime) Inspect(ctx context.Context, resource loom.Resource) (loom.Observation, error) {
+func (backend *transportRuntime) Inspect(ctx context.Context, resource loomtypes.Resource) (loomtypes.Observation, error) {
 	if err := ctx.Err(); err != nil {
-		return loom.Observation{}, err
+		return loomtypes.Observation{}, err
 	}
 	backend.mu.Lock()
 	defer backend.mu.Unlock()
 	if original, ok := backend.resources[resource.VMID]; ok && !reflect.DeepEqual(original, resource) {
-		return loom.Observation{}, errors.New("fixture refuses another generation")
+		return loomtypes.Observation{}, errors.New("fixture refuses another generation")
 	}
 	return backend.observations[resource.VMID], nil
 }
 
-func (backend *transportRuntime) Launch(ctx context.Context, resource loom.Resource, _ bool) error {
+func (backend *transportRuntime) Launch(ctx context.Context, resource loomtypes.Resource, _ bool) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -500,7 +502,7 @@ func (backend *transportRuntime) Launch(ctx context.Context, resource loom.Resou
 	}
 	backend.next++
 	backend.resources[resource.VMID] = resource
-	backend.observations[resource.VMID] = loom.Observation{
+	backend.observations[resource.VMID] = loomtypes.Observation{
 		Alive:     true,
 		PID:       1000 + backend.next,
 		StartTime: uint64(backend.next),
@@ -545,7 +547,7 @@ func (backend *transportRuntime) accept(listener *net.UnixListener) {
 	}
 }
 
-func (backend *transportRuntime) Boot(ctx context.Context, resource loom.Resource, _ bool) error {
+func (backend *transportRuntime) Boot(ctx context.Context, resource loomtypes.Resource, _ bool) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -560,11 +562,11 @@ func (backend *transportRuntime) Boot(ctx context.Context, resource loom.Resourc
 	return nil
 }
 
-func (backend *transportRuntime) Agent(ctx context.Context, _ loom.Resource, _ bool) error {
+func (backend *transportRuntime) Agent(ctx context.Context, _ loomtypes.Resource, _ bool) error {
 	return ctx.Err()
 }
 
-func (backend *transportRuntime) SetNetworkEnabled(ctx context.Context, resource loom.Resource, enabled bool) error {
+func (backend *transportRuntime) SetNetworkEnabled(ctx context.Context, resource loomtypes.Resource, enabled bool) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -579,7 +581,7 @@ func (backend *transportRuntime) SetNetworkEnabled(ctx context.Context, resource
 	return nil
 }
 
-func (backend *transportRuntime) Stop(ctx context.Context, resource loom.Resource) error {
+func (backend *transportRuntime) Stop(ctx context.Context, resource loomtypes.Resource) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -592,11 +594,11 @@ func (backend *transportRuntime) Stop(ctx context.Context, resource loom.Resourc
 		_ = listener.Close()
 		delete(backend.listeners, resource.VMID)
 	}
-	backend.observations[resource.VMID] = loom.Observation{}
+	backend.observations[resource.VMID] = loomtypes.Observation{}
 	return nil
 }
 
-func (backend *transportRuntime) Remove(ctx context.Context, resource loom.Resource) error {
+func (backend *transportRuntime) Remove(ctx context.Context, resource loomtypes.Resource) error {
 	observation, err := backend.Inspect(ctx, resource)
 	if err != nil {
 		return err
@@ -607,15 +609,15 @@ func (backend *transportRuntime) Remove(ctx context.Context, resource loom.Resou
 	return nil
 }
 
-func (backend *transportRuntime) Pause(context.Context, loom.Resource) error {
+func (backend *transportRuntime) Pause(context.Context, loomtypes.Resource) error {
 	return errors.New("transport fixture does not implement capture")
 }
 
-func (backend *transportRuntime) Unpause(context.Context, loom.Resource) error {
+func (backend *transportRuntime) Unpause(context.Context, loomtypes.Resource) error {
 	return errors.New("transport fixture does not implement restore")
 }
 
-func (backend *transportRuntime) Capture(context.Context, loom.Resource, string) error {
+func (backend *transportRuntime) Capture(context.Context, loomtypes.Resource, string) error {
 	return errors.New("transport fixture does not implement capture")
 }
 
@@ -631,11 +633,11 @@ type transportGuest struct {
 	guest.Client
 }
 
-func (transportGuest) Activate(context.Context, loom.Resource, guest.Activation) error {
+func (transportGuest) Activate(context.Context, loomtypes.Resource, guest.Activation) error {
 	return nil
 }
 
-func (transportGuest) PrepareTemplate(context.Context, loom.Resource) error {
+func (transportGuest) PrepareTemplate(context.Context, loomtypes.Resource) error {
 	return nil
 }
 
@@ -798,8 +800,8 @@ func transportFixtureRoot(t *testing.T, longPath bool, guest guest.Agent) (*appl
 	}
 	backend := &transportRuntime{
 		workload:     filepath.Join(guestDir, "workload.sock"),
-		resources:    map[string]loom.Resource{},
-		observations: map[string]loom.Observation{},
+		resources:    map[string]loomtypes.Resource{},
+		observations: map[string]loomtypes.Observation{},
 		listeners:    map[string]*net.UnixListener{},
 	}
 	t.Cleanup(backend.close)

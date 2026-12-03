@@ -15,6 +15,10 @@ import (
 	"syscall"
 	"time"
 
+	loomtypes "github.com/woxQAQ/haven/loom/types"
+
+	"github.com/woxQAQ/haven/loom"
+
 	"golang.org/x/sys/unix"
 
 	"github.com/woxQAQ/haven/loom/unixsocket"
@@ -22,12 +26,12 @@ import (
 
 var errCHNotFound = errors.New("CH endpoint not found")
 
-func (b *CloudHypervisor) Prepare(ctx context.Context, r Resource) error {
+func (b *CloudHypervisor) Prepare(ctx context.Context, r loomtypes.Resource) error {
 	if err := b.ValidateHostConfig(ctx, r.Config); err != nil {
 		return err
 	}
 	var image ImageManifest
-	if err := readJSON(filepath.Join(r.ImageDir, "image.json"), &image); err != nil {
+	if err := loom.ReadJSON(filepath.Join(r.ImageDir, "image.json"), &image); err != nil {
 		return fmt.Errorf("image not imported: %v", err)
 	}
 	if err := image.Verify(r.ImageDir, r.Config.Image); err != nil {
@@ -57,20 +61,20 @@ func (b *CloudHypervisor) Prepare(ctx context.Context, r Resource) error {
 		if _, x = command(ctx, "mkfs.ext4", "-q", "-F", "-L", "sandbox-upper", tmp); x != nil {
 			return x
 		}
-		if x = syncTree(filepath.Dir(r.Disk)); x != nil {
+		if x = loom.SyncTree(filepath.Dir(r.Disk)); x != nil {
 			return x
 		}
 		if x = os.Rename(tmp, r.Disk); x != nil {
 			return x
 		}
-		if x = syncDir(filepath.Dir(r.Disk)); x != nil {
+		if x = loom.SyncDir(filepath.Dir(r.Disk)); x != nil {
 			return x
 		}
 	}
 	return b.networkPrepare(ctx, r)
 }
 
-func (b *CloudHypervisor) Boot(ctx context.Context, r Resource, restore bool) error {
+func (b *CloudHypervisor) Boot(ctx context.Context, r loomtypes.Resource, restore bool) error {
 	obs, err := b.Inspect(ctx, r)
 	if err != nil {
 		return err
@@ -205,7 +209,7 @@ func (b *CloudHypervisor) Boot(ctx context.Context, r Resource, restore bool) er
 // vm.create deliberately discards SCM_RIGHTS in the pinned CH API. Cold-add the
 // TAP before boot through vm.add-net, which accepts descriptors. Omitting mtu
 // avoids SIOCSIFMTU in the unprivileged VMM; the engine configured it beforehand.
-func (b *CloudHypervisor) ensureColdNetwork(ctx context.Context, r Resource, tap *os.File) error {
+func (b *CloudHypervisor) ensureColdNetwork(ctx context.Context, r loomtypes.Resource, tap *os.File) error {
 	data, err := b.api(ctx, r, vmmRequest{
 		Method:   "GET",
 		Endpoint: "vm.info",
@@ -255,9 +259,9 @@ func (b *CloudHypervisor) ensureColdNetwork(ctx context.Context, r Resource, tap
 	return err
 }
 
-func (b *CloudHypervisor) validateCOW(r Resource) error {
+func (b *CloudHypervisor) validateCOW(r loomtypes.Resource) error {
 	var cfg map[string]json.RawMessage
-	if err := readJSON(filepath.Join(r.RestoreDir, "config.json"), &cfg); err != nil {
+	if err := loom.ReadJSON(filepath.Join(r.RestoreDir, "config.json"), &cfg); err != nil {
 		return err
 	}
 	for _, k := range []string{
@@ -315,7 +319,7 @@ func (b *CloudHypervisor) validateCOW(r Resource) error {
 	return validateCOWTopology(r.RestoreDir, uint64(mem.Size))
 }
 
-func (b *CloudHypervisor) Pause(ctx context.Context, r Resource) error {
+func (b *CloudHypervisor) Pause(ctx context.Context, r loomtypes.Resource) error {
 	_, err := b.api(ctx, r, vmmRequest{
 		Method:   "PUT",
 		Endpoint: "vm.pause",
@@ -323,7 +327,7 @@ func (b *CloudHypervisor) Pause(ctx context.Context, r Resource) error {
 	return err
 }
 
-func (b *CloudHypervisor) Unpause(ctx context.Context, r Resource) error {
+func (b *CloudHypervisor) Unpause(ctx context.Context, r loomtypes.Resource) error {
 	_, err := b.api(ctx, r, vmmRequest{
 		Method:   "PUT",
 		Endpoint: "vm.resume",
@@ -332,17 +336,17 @@ func (b *CloudHypervisor) Unpause(ctx context.Context, r Resource) error {
 }
 
 // PrepareCaptureWriter delegates only the pinned CH leaf, before source pause.
-func (b *CloudHypervisor) PrepareCaptureWriter(r Resource, dst string) error {
-	return delegateCapture(r, dst, int(b.opts.UID), int(b.opts.GID))
+func (b *CloudHypervisor) PrepareCaptureWriter(r loomtypes.Resource, dst string) error {
+	return loom.DelegateCapture(r, dst, int(b.opts.UID), int(b.opts.GID))
 }
 
-func (b *CloudHypervisor) Capture(ctx context.Context, r Resource, dst string) error {
+func (b *CloudHypervisor) Capture(ctx context.Context, r loomtypes.Resource, dst string) error {
 	rel, err := filepath.Rel(filepath.Join(r.Dir, "capture"), dst)
 	parts := strings.Split(rel, string(filepath.Separator))
-	if err != nil || len(parts) != 2 || !gcID(parts[0], "op-") || parts[1] != "ch" {
+	if err != nil || len(parts) != 2 || !loom.ValidResourceID(parts[0], "op-") || parts[1] != "ch" {
 		return errors.New("capture outside prepared CH leaf")
 	}
-	leaf, err := openCaptureDir(dst)
+	leaf, err := loom.OpenCaptureDir(dst)
 	if err != nil {
 		return err
 	}
@@ -374,7 +378,7 @@ type vmmRequest struct {
 	FDs      []int
 }
 
-func (b *CloudHypervisor) api(ctx context.Context, r Resource, request vmmRequest) ([]byte, error) {
+func (b *CloudHypervisor) api(ctx context.Context, r loomtypes.Resource, request vmmRequest) ([]byte, error) {
 	method, endpoint, input, fds := request.Method, request.Endpoint, request.Payload, request.FDs
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
@@ -438,6 +442,6 @@ func (b *CloudHypervisor) api(ctx context.Context, r Resource, request vmmReques
 	return out, nil
 }
 
-func (b *CloudHypervisor) Agent(ctx context.Context, r Resource, restore bool) error {
-	return systemAgent(ctx, filepath.Join(r.RunDir, "io", "vsock"), r.Instance, restore)
+func (b *CloudHypervisor) Agent(ctx context.Context, r loomtypes.Resource, restore bool) error {
+	return loom.SystemAgent(ctx, filepath.Join(r.RunDir, "io", "vsock"), r.Instance, restore)
 }

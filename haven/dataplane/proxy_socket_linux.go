@@ -6,28 +6,29 @@ import (
 	"os"
 	"time"
 
+	loomtypes "github.com/woxQAQ/haven/loom/types"
+
 	"golang.org/x/sys/unix"
 
 	"github.com/woxQAQ/haven/authorization"
 	"github.com/woxQAQ/haven/egress"
 	"github.com/woxQAQ/haven/guest"
 	"github.com/woxQAQ/haven/internal/errs"
-	"github.com/woxQAQ/haven/loom"
 )
 
-func (ps *ProxySockets) proxyResource(ctx context.Context, binding egress.Binding) (loom.Resource, error) {
+func (ps *ProxySockets) proxyResource(ctx context.Context, binding egress.Binding) (loomtypes.Resource, error) {
 	sandbox, err := ps.catalog.Get(ctx, authorization.Principal{
 		Root: true,
 	}, binding.SandboxID)
 	if err != nil {
-		return loom.Resource{}, err
+		return loomtypes.Resource{}, err
 	}
 	if sandbox.TenantID != binding.TenantID || sandbox.VMID == "" {
-		return loom.Resource{}, fmt.Errorf("%w: proxy binding ownership changed", errs.ErrConflict)
+		return loomtypes.Resource{}, fmt.Errorf("%w: proxy binding ownership changed", errs.ErrConflict)
 	}
 	source, err := ps.catalog.ReadyInstanceForData(ctx, sandbox)
 	if err != nil {
-		return loom.Resource{}, err
+		return loomtypes.Resource{}, err
 	}
 	resource := source.Input.Resource
 	if guest.Socket(resource) != binding.VSockPath {

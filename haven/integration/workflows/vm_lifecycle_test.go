@@ -13,13 +13,14 @@ import (
 	"testing"
 	"time"
 
+	loomtypes "github.com/woxQAQ/haven/loom/types"
+
 	"github.com/woxQAQ/haven/authorization"
 	"github.com/woxQAQ/haven/internal/application"
 	"github.com/woxQAQ/haven/internal/errs"
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
-	"github.com/woxQAQ/haven/loom"
 	"github.com/woxQAQ/haven/machine"
 	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/sandbox"
@@ -178,7 +179,7 @@ func TestHavenStepAdmissionAtomicity(t *testing.T) {
 	}
 	t.Run("committed-before-effects", func(t *testing.T) {
 		service, backend := testapp.ColdService(t, nil)
-		backend.Before = func(_ string, resource loom.Resource) error {
+		backend.Before = func(_ string, resource loomtypes.Resource) error {
 			if !service.StoreWriteMu.TryLock() {
 				return fmt.Errorf("effect held the global admission lock")
 			}

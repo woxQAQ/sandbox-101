@@ -3,23 +3,24 @@ package supply
 import (
 	"fmt"
 
-	"github.com/woxQAQ/haven/loom"
+	loomtypes "github.com/woxQAQ/haven/loom/types"
+	"github.com/woxQAQ/haven/types"
 )
 
 // ProvisionSpec is the frozen provisioning identity of a supply workflow. A
 // cold spec names the image and shape; a snapshot spec names the published
 // snapshot whose manifest fixes both, and the snapshot id is then the warm key.
 type ProvisionSpec struct {
-	TenantID   string     `json:"tenant_id"`
-	Image      string     `json:"image"`
-	Shape      loom.Shape `json:"shape"`
-	SnapshotID string     `json:"snapshot_id,omitempty"`
-	Warmup     string     `json:"warmup,omitempty"`
+	TenantID   string      `json:"tenant_id"`
+	Image      string      `json:"image"`
+	Shape      types.Shape `json:"shape"`
+	SnapshotID string      `json:"snapshot_id,omitempty"`
+	Warmup     string      `json:"warmup,omitempty"`
 }
 
 // Config returns the VM configuration the spec freezes for provisioning.
-func (spec ProvisionSpec) Config() loom.Config {
-	return loom.Config{Image: spec.Image, Shape: spec.Shape}
+func (spec ProvisionSpec) Config() loomtypes.Config {
+	return loomtypes.Config{Image: spec.Image, Shape: spec.Shape}
 }
 
 // ValidateConfig reports whether the spec names a complete image and shape.

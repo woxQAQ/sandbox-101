@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	loomtypes "github.com/woxQAQ/haven/loom/types"
+
 	"github.com/woxQAQ/haven/authorization"
 	"github.com/woxQAQ/haven/dataplane"
 	"github.com/woxQAQ/haven/egress"
@@ -16,7 +18,6 @@ import (
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
-	"github.com/woxQAQ/haven/loom"
 	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/sandbox"
 	"github.com/woxQAQ/haven/store"
@@ -175,7 +176,7 @@ func TestHavenDataAdmissionRepeatsFinalGuard(t *testing.T) {
 			})
 			testutil.WaitFixtureWorker(t, service, claim.ID)
 			entered, release := make(chan struct{}), make(chan struct{})
-			guest.Before = func(name string, _ loom.Resource) error {
+			guest.Before = func(name string, _ loomtypes.Resource) error {
 				if name == "connect" {
 					close(entered)
 					<-release

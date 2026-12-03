@@ -8,13 +8,14 @@ import (
 	"testing"
 	"time"
 
+	loomtypes "github.com/woxQAQ/haven/loom/types"
+
 	"github.com/woxQAQ/haven/authorization"
 	"github.com/woxQAQ/haven/egress"
 	"github.com/woxQAQ/haven/internal/errs"
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
-	"github.com/woxQAQ/haven/loom"
 	"github.com/woxQAQ/haven/machine"
 	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/quota"
@@ -92,7 +93,7 @@ func TestWarmFallbackRequiresOriginalClaimLease(t *testing.T) {
 	if !errors.Is(err, errs.ErrInterrupted) || reader.ID == "" {
 		t.Fatalf("admit independent reader: %q, %v", reader.ID, err)
 	}
-	guest.Before = func(name string, resource loom.Resource) error {
+	guest.Before = func(name string, resource loomtypes.Resource) error {
 		if name == "activate" && resource.VMID == refill.Result.VMID {
 			return errors.New("fixture rejected selected VM")
 		}
@@ -178,7 +179,7 @@ func TestHavenWarmClaimAndFallback(t *testing.T) {
 					}
 					return nil
 				})
-				guest.Before = func(name string, resource loom.Resource) error {
+				guest.Before = func(name string, resource loomtypes.Resource) error {
 					if name == "activate" && resource.VMID == refill.Result.VMID {
 						return fmt.Errorf("explicit rejected warm instance")
 					}

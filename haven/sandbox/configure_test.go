@@ -7,12 +7,13 @@ import (
 	"testing"
 	"time"
 
+	loomtypes "github.com/woxQAQ/haven/loom/types"
+
 	"github.com/woxQAQ/haven/authorization"
 	"github.com/woxQAQ/haven/egress"
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
-	"github.com/woxQAQ/haven/loom"
 	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/types"
 )
@@ -125,14 +126,14 @@ func TestHavenConfigureFailureMatrix(t *testing.T) {
 				runtime.InspectError = fmt.Errorf("private runtime query failure")
 				runtime.Mu.Unlock()
 			case "network_off":
-				runtime.Before = func(name string, _ loom.Resource) error {
+				runtime.Before = func(name string, _ loomtypes.Resource) error {
 					if name == "network" {
 						return fmt.Errorf("private network failure")
 					}
 					return nil
 				}
 			case "info", "activate":
-				guest.Before = func(name string, _ loom.Resource) error {
+				guest.Before = func(name string, _ loomtypes.Resource) error {
 					if name == stage {
 						return fmt.Errorf("private guest failure")
 					}
@@ -247,7 +248,7 @@ func TestHavenConfigureAdmission(t *testing.T) {
 		Mode: "none",
 	})
 	entered, finish := make(chan struct{}), make(chan struct{})
-	guest.Before = func(name string, _ loom.Resource) error {
+	guest.Before = func(name string, _ loomtypes.Resource) error {
 		if name == "activate" {
 			select {
 			case <-entered:

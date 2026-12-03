@@ -8,11 +8,12 @@ import (
 	"sync"
 	"sync/atomic"
 
+	loomtypes "github.com/woxQAQ/haven/loom/types"
+
 	"github.com/woxQAQ/haven/authorization"
 	"github.com/woxQAQ/haven/execution"
 	"github.com/woxQAQ/haven/guest"
 	"github.com/woxQAQ/haven/internal/errs"
-	"github.com/woxQAQ/haven/loom"
 	"github.com/woxQAQ/haven/machine"
 	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/store"
@@ -20,23 +21,23 @@ import (
 
 type SupplyBackend interface {
 	// Inspect observes the identified instance and reports uncertainty as an error.
-	Inspect(ctx context.Context, resource loom.Resource) (loom.Observation, error)
+	Inspect(ctx context.Context, resource loomtypes.Resource) (loomtypes.Observation, error)
 	// SetNetworkEnabled sets the host network link state for the identified instance.
-	SetNetworkEnabled(ctx context.Context, resource loom.Resource, enabled bool) error
+	SetNetworkEnabled(ctx context.Context, resource loomtypes.Resource, enabled bool) error
 
 	// ValidateHostConfig validates the requested VM configuration against this host.
-	ValidateHostConfig(ctx context.Context, config loom.Config) error
+	ValidateHostConfig(ctx context.Context, config loomtypes.Config) error
 }
 
 type SupplyGuest interface {
 	// Info checks that the candidate's Workload portal answers the supported protocol.
-	Info(ctx context.Context, resource loom.Resource) error
+	Info(ctx context.Context, resource loomtypes.Resource) error
 	// Activate delivers sandbox identity, environment and network settings through the Admin portal.
-	Activate(ctx context.Context, resource loom.Resource, activation guest.Activation) error
+	Activate(ctx context.Context, resource loomtypes.Resource, activation guest.Activation) error
 	// PrepareTemplate requests guest quiescence before capturing a template.
-	PrepareTemplate(ctx context.Context, resource loom.Resource) error
+	PrepareTemplate(ctx context.Context, resource loomtypes.Resource) error
 	// Exec executes or replays the keyed warmup and reports its recorded outcome.
-	Exec(ctx context.Context, resource loom.Resource, execKey, command string) error
+	Exec(ctx context.Context, resource loomtypes.Resource, execKey, command string) error
 }
 
 type SupplyOptions struct {

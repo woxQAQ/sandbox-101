@@ -7,9 +7,10 @@ import (
 	"fmt"
 	"sync"
 
+	loomtypes "github.com/woxQAQ/haven/loom/types"
+
 	"github.com/woxQAQ/haven/execution"
 	"github.com/woxQAQ/haven/internal/errs"
-	"github.com/woxQAQ/haven/loom"
 	operation "github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/store"
 )
@@ -18,7 +19,7 @@ type DirectBackend interface {
 	InstanceInspector
 
 	// SetNetworkEnabled sets the host network link state for the identified instance.
-	SetNetworkEnabled(ctx context.Context, resource loom.Resource, enabled bool) error
+	SetNetworkEnabled(ctx context.Context, resource loomtypes.Resource, enabled bool) error
 }
 
 // DirectPolicies binds teardown to the original activation and instance. The

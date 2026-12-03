@@ -9,11 +9,12 @@ import (
 	"sync"
 	"time"
 
+	loomtypes "github.com/woxQAQ/haven/loom/types"
+
 	"github.com/woxQAQ/haven/authorization"
 	"github.com/woxQAQ/haven/ephemeral"
 	"github.com/woxQAQ/haven/execution"
 	"github.com/woxQAQ/haven/internal/errs"
-	"github.com/woxQAQ/haven/loom"
 	"github.com/woxQAQ/haven/machine"
 	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/ownership"
@@ -23,7 +24,7 @@ import (
 
 type LifecycleBackend interface {
 	// ValidateHostConfig validates the requested VM configuration against this host.
-	ValidateHostConfig(ctx context.Context, config loom.Config) error
+	ValidateHostConfig(ctx context.Context, config loomtypes.Config) error
 }
 
 type LifecycleOptions struct {

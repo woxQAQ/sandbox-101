@@ -10,7 +10,6 @@ import (
 
 	"github.com/woxQAQ/haven/authorization"
 	"github.com/woxQAQ/haven/internal/errs"
-	"github.com/woxQAQ/haven/loom"
 	"github.com/woxQAQ/haven/machine"
 	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/sandbox/internal/dbgen"
@@ -27,9 +26,9 @@ type Checkpoint struct {
 	SandboxID  string `json:"sandbox_id"`
 	SnapshotID string `json:"snapshot_id"`
 	// Image is the image digest the source sandbox was born from.
-	Image     string     `json:"image"`
-	Shape     loom.Shape `json:"shape"`
-	CreatedAt time.Time  `json:"created_at"`
+	Image     string      `json:"image"`
+	Shape     types.Shape `json:"shape"`
+	CreatedAt time.Time   `json:"created_at"`
 }
 
 func (checkpoint Checkpoint) Public() types.Checkpoint {
@@ -38,7 +37,7 @@ func (checkpoint Checkpoint) Public() types.Checkpoint {
 		TenantID:   checkpoint.TenantID,
 		SandboxID:  checkpoint.SandboxID,
 		SnapshotID: checkpoint.SnapshotID,
-		Shape:      types.Shape(checkpoint.Shape),
+		Shape:      checkpoint.Shape,
 		CreatedAt:  checkpoint.CreatedAt,
 	}
 }

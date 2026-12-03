@@ -12,12 +12,13 @@ import (
 	"testing/synctest"
 	"time"
 
+	loomtypes "github.com/woxQAQ/haven/loom/types"
+
 	"github.com/woxQAQ/haven/authorization"
 	"github.com/woxQAQ/haven/dataplane"
 	"github.com/woxQAQ/haven/internal/errs"
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
-	"github.com/woxQAQ/haven/loom"
 	"github.com/woxQAQ/haven/operation"
 )
 
@@ -99,11 +100,11 @@ func TestPreviewPreservesAdmissionErrorsDuringForward(t *testing.T) {
 			t.Fatalf("HTTP %d, want %d: %s", w.Code, want, w.Body)
 		}
 	}
-	guest.Before = func(string, loom.Resource) error {
+	guest.Before = func(string, loomtypes.Resource) error {
 		return errs.ErrUnknown
 	}
 	check(http.StatusBadGateway)
-	guest.Before = func(effect string, _ loom.Resource) error {
+	guest.Before = func(effect string, _ loomtypes.Resource) error {
 		if effect == "connect" {
 			_, err := app.CommandAdmission.Execute(t.Context(), owner, "configure-during-forward", operation.Intent{
 				Action:    "configure",

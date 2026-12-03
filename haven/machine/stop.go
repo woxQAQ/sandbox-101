@@ -8,9 +8,10 @@ import (
 	"fmt"
 	"sync"
 
+	loomtypes "github.com/woxQAQ/haven/loom/types"
+
 	"github.com/woxQAQ/haven/execution"
 	"github.com/woxQAQ/haven/internal/errs"
-	"github.com/woxQAQ/haven/loom"
 	"github.com/woxQAQ/haven/machine/internal/dbgen"
 	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/store"
@@ -20,9 +21,9 @@ type StopBackend interface {
 	InstanceInspector
 
 	// Stop stops the process identified by the resource receipt.
-	Stop(ctx context.Context, resource loom.Resource) error
+	Stop(ctx context.Context, resource loomtypes.Resource) error
 	// SetNetworkEnabled sets the host network link state for the identified instance.
-	SetNetworkEnabled(ctx context.Context, resource loom.Resource, enabled bool) error
+	SetNetworkEnabled(ctx context.Context, resource loomtypes.Resource, enabled bool) error
 }
 
 // Stops retains the original generation and funding proof while confirming

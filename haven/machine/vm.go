@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"path/filepath"
 
+	loomtypes "github.com/woxQAQ/haven/loom/types"
+
 	"github.com/woxQAQ/haven/loom"
 	"github.com/woxQAQ/haven/machine/internal/dbgen"
 	"github.com/woxQAQ/haven/operation"
@@ -16,11 +18,11 @@ import (
 // Record is the persisted candidate and its observed readiness. It supplies no
 // substitute for an independently retained instance/version ownership witness.
 type VMRecord struct {
-	Resource    loom.Resource     `json:"resource"`
-	Observation *loom.Observation `json:"observation,omitempty"`
-	Verified    bool              `json:"verified"`
-	AgentReady  bool              `json:"agent_ready"`
-	Deleting    bool              `json:"deleting"`
+	Resource    loomtypes.Resource     `json:"resource"`
+	Observation *loomtypes.Observation `json:"observation,omitempty"`
+	Verified    bool                   `json:"verified"`
+	AgentReady  bool                   `json:"agent_ready"`
+	Deleting    bool                   `json:"deleting"`
 }
 
 // VMRoot retains the catalog identity even when the serialized resource has
@@ -136,7 +138,7 @@ func LoadOwnershipInTx(ctx context.Context, query *sql.Tx, id string) (CurrentOw
 	}, nil
 }
 
-func observationHash(observation *loom.Observation) sql.NullString {
+func observationHash(observation *loomtypes.Observation) sql.NullString {
 	if observation == nil {
 		return sql.NullString{}
 	}
@@ -147,7 +149,7 @@ func observationHash(observation *loom.Observation) sql.NullString {
 }
 
 // VerifyInstance binds the original allocation and its published launch observation to their retained hashes.
-func VerifyInstance(ctx context.Context, query store.DBTX, operationID string, resource loom.Resource, observation *loom.Observation) error {
+func VerifyInstance(ctx context.Context, query store.DBTX, operationID string, resource loomtypes.Resource, observation *loomtypes.Observation) error {
 	row, err := dbgen.New(query).GetInstance(ctx, dbgen.GetInstanceParams{
 		Instance:    resource.Instance,
 		VmID:        resource.VMID,

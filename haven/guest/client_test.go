@@ -13,10 +13,11 @@ import (
 	"testing"
 	"time"
 
+	loomtypes "github.com/woxQAQ/haven/loom/types"
+
 	"google.golang.org/protobuf/types/known/structpb"
 
 	"github.com/woxQAQ/haven/internal/errs"
-	"github.com/woxQAQ/haven/loom"
 	"github.com/woxQAQ/haven/loom/unixsocket"
 	protocol "github.com/woxQAQ/sandbox-protocol/gen"
 )
@@ -47,7 +48,7 @@ func TestHavenGuestStructuredFailuresAndKeyedFence(t *testing.T) {
 		{"exec", "", errs.ErrUnknown},
 	} {
 		t.Run(scenario.method+"/"+scenario.code, func(t *testing.T) {
-			resource := loom.Resource{
+			resource := loomtypes.Resource{
 				RunDir: t.TempDir(),
 			}
 			if err := os.Mkdir(filepath.Join(resource.RunDir, "io"), 0o700); err != nil {

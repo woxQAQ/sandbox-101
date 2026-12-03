@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"net/netip"
 
-	api "github.com/woxQAQ/haven/loom"
+	loomtypes "github.com/woxQAQ/haven/loom/types"
 )
 
 var directDeniedCIDRs = []string{
@@ -29,7 +29,7 @@ var directDeniedCIDRs = []string{
 	"168.63.129.16/32",
 }
 
-func ValidateNetworkPolicy(p *api.NetworkPolicy) error {
+func ValidateNetworkPolicy(p *loomtypes.NetworkPolicy) error {
 	if p == nil {
 		return nil
 	}
@@ -62,6 +62,6 @@ func ValidateNetworkPolicy(p *api.NetworkPolicy) error {
 	return nil
 }
 
-func validateNetworkPolicy(policy *api.NetworkPolicy) error {
+func validateNetworkPolicy(policy *loomtypes.NetworkPolicy) error {
 	return ValidateNetworkPolicy(policy)
 }

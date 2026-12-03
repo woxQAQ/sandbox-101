@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"reflect"
 
+	loomtypes "github.com/woxQAQ/haven/loom/types"
+
 	"github.com/woxQAQ/haven/internal/errs"
 	"github.com/woxQAQ/haven/loom"
 	"github.com/woxQAQ/haven/loom/host"
@@ -42,7 +44,7 @@ type ResourceInput struct {
 	Restore                *SnapshotSource          `json:"restore,omitempty"`
 	Captures               []CaptureStep            `json:"captures,omitempty"`
 	DiskIdentity           *loom.FileIdentity       `json:"disk_identity,omitempty"`
-	Resource               loom.Resource            `json:"resource"`
+	Resource               loomtypes.Resource       `json:"resource"`
 	Image                  host.ImageManifest       `json:"image"`
 	TenantID               string                   `json:"tenant_id"`
 	SandboxID              string                   `json:"sandbox_id"`
@@ -54,7 +56,7 @@ type ResourceState struct {
 	BackingReady   bool                   `json:"backing_ready,omitempty"`
 	RestoreBlocked bool                   `json:"restore_blocked,omitempty"`
 	DiskIdentity   *loom.FileIdentity     `json:"disk_identity,omitempty"`
-	Observation    *loom.Observation      `json:"observation,omitempty"`
+	Observation    *loomtypes.Observation `json:"observation,omitempty"`
 	Phase          string                 `json:"phase"`
 	Witness        string                 `json:"result_instance,omitempty"`
 	Error          string                 `json:"error,omitempty"`

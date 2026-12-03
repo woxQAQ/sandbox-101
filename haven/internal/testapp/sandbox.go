@@ -3,10 +3,11 @@ package testapp
 import (
 	"testing"
 
+	loomtypes "github.com/woxQAQ/haven/loom/types"
+
 	"github.com/woxQAQ/haven/egress"
 	"github.com/woxQAQ/haven/internal/application"
 	"github.com/woxQAQ/haven/internal/testfixture"
-	"github.com/woxQAQ/haven/loom"
 )
 
 func SandboxFixture(t *testing.T) (*application.App, *testfixture.ColdRuntime, *testfixture.WorkloadFixture, *testfixture.EgressFixture) {
@@ -21,7 +22,7 @@ func SandboxFixtureWithFault(t *testing.T, fault func(string) error) (*applicati
 
 // SandboxCapacityFixture starts the sandbox fixture with explicit node capacity
 // and the configured backend, so admission tests can exhaust the host budget.
-func SandboxCapacityFixture(t *testing.T, options application.Options, factory func(*testfixture.ColdRuntime) loom.Backend) (*application.App, *testfixture.ColdRuntime, loom.Backend) {
+func SandboxCapacityFixture(t *testing.T, options application.Options, factory func(*testfixture.ColdRuntime) loomtypes.Backend) (*application.App, *testfixture.ColdRuntime, loomtypes.Backend) {
 	t.Helper()
 	guest := &testfixture.WorkloadFixture{}
 	proxy := &testfixture.EgressFixture{
@@ -35,7 +36,7 @@ func SandboxCapacityFixture(t *testing.T, options application.Options, factory f
 	return service, runtime, service.Options.Backend
 }
 
-func SandboxFixtureWithBackend(t *testing.T, fault func(string) error, factory func(*testfixture.ColdRuntime) loom.Backend) (*application.App, *testfixture.ColdRuntime, *testfixture.WorkloadFixture, *testfixture.EgressFixture) {
+func SandboxFixtureWithBackend(t *testing.T, fault func(string) error, factory func(*testfixture.ColdRuntime) loomtypes.Backend) (*application.App, *testfixture.ColdRuntime, *testfixture.WorkloadFixture, *testfixture.EgressFixture) {
 	t.Helper()
 	guest := &testfixture.WorkloadFixture{}
 	proxy := &testfixture.EgressFixture{

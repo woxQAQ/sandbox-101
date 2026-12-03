@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	loomtypes "github.com/woxQAQ/haven/loom/types"
+
 	"github.com/woxQAQ/haven/authorization"
 	"github.com/woxQAQ/haven/egress"
 	"github.com/woxQAQ/haven/internal/application"
@@ -16,7 +18,6 @@ import (
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
-	"github.com/woxQAQ/haven/loom"
 	"github.com/woxQAQ/haven/machine"
 	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/sandbox"
@@ -582,7 +583,7 @@ type directRuntime struct {
 	*testfixture.RestorableRuntime
 
 	PolicyMu    sync.Mutex
-	Policy      map[string]*loom.NetworkPolicy
+	Policy      map[string]*loomtypes.NetworkPolicy
 	Events      []string
 	RejectClear bool
 }
@@ -593,7 +594,7 @@ func (runtime *directRuntime) record(event string) {
 	runtime.PolicyMu.Unlock()
 }
 
-func (runtime *directRuntime) SetNetworkEnabled(ctx context.Context, resource loom.Resource, enabled bool) error {
+func (runtime *directRuntime) SetNetworkEnabled(ctx context.Context, resource loomtypes.Resource, enabled bool) error {
 	event := "off"
 	if enabled {
 		event = "on"
@@ -602,14 +603,14 @@ func (runtime *directRuntime) SetNetworkEnabled(ctx context.Context, resource lo
 	return runtime.ColdRuntime.SetNetworkEnabled(ctx, resource, enabled)
 }
 
-func (runtime *directRuntime) InstallNetworkPolicy(_ context.Context, resource loom.Resource, policy *loom.NetworkPolicy) error {
+func (runtime *directRuntime) InstallNetworkPolicy(_ context.Context, resource loomtypes.Resource, policy *loomtypes.NetworkPolicy) error {
 	runtime.PolicyMu.Lock()
 	defer runtime.PolicyMu.Unlock()
 	if policy == nil && runtime.RejectClear {
 		return fmt.Errorf("private policy clear failure")
 	}
 	runtime.Events = append(runtime.Events, "policy")
-	var copy *loom.NetworkPolicy
+	var copy *loomtypes.NetworkPolicy
 	if policy != nil {
 		value := *policy
 		value.AllowedCIDRs = append([]string(nil), policy.AllowedCIDRs...)
@@ -619,7 +620,7 @@ func (runtime *directRuntime) InstallNetworkPolicy(_ context.Context, resource l
 	return nil
 }
 
-func (runtime *directRuntime) VerifyNetworkPolicy(_ context.Context, resource loom.Resource, expected *loom.NetworkPolicy) error {
+func (runtime *directRuntime) VerifyNetworkPolicy(_ context.Context, resource loomtypes.Resource, expected *loomtypes.NetworkPolicy) error {
 	runtime.PolicyMu.Lock()
 	defer runtime.PolicyMu.Unlock()
 	if !reflect.DeepEqual(runtime.Policy[resource.VMID], expected) {
@@ -701,18 +702,18 @@ func directFixtureWithFault(t *testing.T, fault func(string) error) (*applicatio
 		Guest:      guest,
 		Egress:     manager,
 		AdminToken: "fixture-root-token",
-	}, func(backend *testfixture.ColdRuntime) loom.Backend {
+	}, func(backend *testfixture.ColdRuntime) loomtypes.Backend {
 		return &directRuntime{
 			RestorableRuntime: &testfixture.RestorableRuntime{
 				ColdRuntime: backend,
 			},
-			Policy: map[string]*loom.NetworkPolicy{},
+			Policy: map[string]*loomtypes.NetworkPolicy{},
 		}
 	})
 	runtime := service.Options.Backend.(*directRuntime)
 	manager.Service = service
 	t.Cleanup(guest.Close)
-	guest.Before = func(name string, _ loom.Resource) error {
+	guest.Before = func(name string, _ loomtypes.Resource) error {
 		if name == "activate" {
 			runtime.record("admin")
 		}

@@ -7,13 +7,14 @@ import (
 	"strings"
 	"testing"
 
+	loomtypes "github.com/woxQAQ/haven/loom/types"
+
 	"github.com/woxQAQ/haven/authorization"
 	"github.com/woxQAQ/haven/egress"
 	"github.com/woxQAQ/haven/internal/errs"
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
-	"github.com/woxQAQ/haven/loom"
 	"github.com/woxQAQ/haven/machine"
 	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/quota"
@@ -52,7 +53,7 @@ func TestRollbackRestoreRequiresParentSourceLease(t *testing.T) {
 					return errs.ErrInterrupted
 				}
 				return nil
-			}, func(runtime *testfixture.ColdRuntime) loom.Backend {
+			}, func(runtime *testfixture.ColdRuntime) loomtypes.Backend {
 				backend.Backend = testfixture.GenerationBackend(runtime)
 				return backend
 			})
@@ -180,11 +181,11 @@ func TestHavenRestorePeakQuotaPreservesIntegerBoundary(t *testing.T) {
 }
 
 type rollbackPreflightBackend struct {
-	loom.Backend
+	loomtypes.Backend
 	preflight func() error
 }
 
-func (b *rollbackPreflightBackend) ValidateHostConfig(ctx context.Context, config loom.Config) error {
+func (b *rollbackPreflightBackend) ValidateHostConfig(ctx context.Context, config loomtypes.Config) error {
 	if b.preflight != nil {
 		return b.preflight()
 	}

@@ -7,11 +7,12 @@ import (
 	"reflect"
 	"time"
 
+	loomtypes "github.com/woxQAQ/haven/loom/types"
+
 	"github.com/woxQAQ/haven/authorization"
 	"github.com/woxQAQ/haven/ephemeral"
 	"github.com/woxQAQ/haven/guest"
 	"github.com/woxQAQ/haven/internal/errs"
-	"github.com/woxQAQ/haven/loom"
 	"github.com/woxQAQ/haven/sandbox"
 	"github.com/woxQAQ/haven/types"
 )
@@ -34,7 +35,7 @@ func (p *Plane) AdmitData(ctx context.Context, principal authorization.Principal
 type streamAdmission struct {
 	principal authorization.Principal
 	identity  ephemeral.ConnectionIdentity
-	resource  loom.Resource
+	resource  loomtypes.Resource
 }
 
 func (p *Plane) admit(ctx context.Context, principal authorization.Principal, id string, stream *streamAdmission) (types.Sandbox, error) {

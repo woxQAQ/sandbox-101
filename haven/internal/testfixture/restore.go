@@ -7,9 +7,10 @@ import (
 	"path/filepath"
 	"testing"
 
+	loomtypes "github.com/woxQAQ/haven/loom/types"
+
 	"github.com/woxQAQ/haven/internal/application"
 	"github.com/woxQAQ/haven/internal/errs"
-	"github.com/woxQAQ/haven/loom"
 	"github.com/woxQAQ/haven/machine"
 	"github.com/woxQAQ/haven/operation"
 )
@@ -20,11 +21,11 @@ type RestorableRuntime struct {
 	*ColdRuntime
 }
 
-func RestorableBackend(runtime *ColdRuntime) loom.Backend {
+func RestorableBackend(runtime *ColdRuntime) loomtypes.Backend {
 	return &RestorableRuntime{runtime}
 }
 
-func (backend *RestorableRuntime) Capture(ctx context.Context, r loom.Resource, directory string) error {
+func (backend *RestorableRuntime) Capture(ctx context.Context, r loomtypes.Resource, directory string) error {
 	if err := backend.ColdRuntime.Capture(ctx, r, directory); err != nil {
 		return err
 	}

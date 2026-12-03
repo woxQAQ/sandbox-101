@@ -9,8 +9,9 @@ import (
 	"reflect"
 	"runtime"
 
+	loomtypes "github.com/woxQAQ/haven/loom/types"
+
 	"github.com/woxQAQ/haven/internal/errs"
-	"github.com/woxQAQ/haven/loom"
 	"github.com/woxQAQ/haven/loom/host"
 	"github.com/woxQAQ/haven/machine/internal/dbgen"
 	"github.com/woxQAQ/haven/operation"
@@ -21,10 +22,10 @@ import (
 // snapshot. Compatibility is an observation; this component performs no effects.
 type SnapshotProofs struct {
 	directory string
-	backend   loom.SnapshotCompatibility
+	backend   loomtypes.SnapshotCompatibility
 }
 
-func NewSnapshotProofs(directory string, backend loom.SnapshotCompatibility) SnapshotProofs {
+func NewSnapshotProofs(directory string, backend loomtypes.SnapshotCompatibility) SnapshotProofs {
 	return SnapshotProofs{
 		directory: directory,
 		backend:   backend,

@@ -5,8 +5,9 @@ import (
 	"database/sql"
 	"sync"
 
+	loomtypes "github.com/woxQAQ/haven/loom/types"
+
 	"github.com/woxQAQ/haven/execution"
-	"github.com/woxQAQ/haven/loom"
 	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/ownership"
 	"github.com/woxQAQ/haven/quota"
@@ -100,15 +101,15 @@ type ProvisionBackend interface {
 	StopBackend
 
 	// ValidateHostConfig validates the requested VM configuration against this host.
-	ValidateHostConfig(ctx context.Context, config loom.Config) error
+	ValidateHostConfig(ctx context.Context, config loomtypes.Config) error
 	// Prepare prepares the candidate's private execution files before launch.
-	Prepare(ctx context.Context, resource loom.Resource) error
+	Prepare(ctx context.Context, resource loomtypes.Resource) error
 	// Launch starts the VMM process for the candidate generation.
-	Launch(ctx context.Context, resource loom.Resource, restore bool) error
+	Launch(ctx context.Context, resource loomtypes.Resource, restore bool) error
 	// Boot boots the prepared VM or resumes its restored state.
-	Boot(ctx context.Context, resource loom.Resource, restore bool) error
+	Boot(ctx context.Context, resource loomtypes.Resource, restore bool) error
 	// Agent performs System portal initialization for the booted instance.
-	Agent(ctx context.Context, resource loom.Resource, restore bool) error
+	Agent(ctx context.Context, resource loomtypes.Resource, restore bool) error
 }
 
 // StopParentAuthority exposes only the frozen lifecycle identity and whether its
