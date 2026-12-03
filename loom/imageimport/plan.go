@@ -8,7 +8,7 @@ import (
 	"path/filepath"
 	"runtime"
 
-	v1 "github.com/opencontainers/image-spec/specs-go/v1"
+	specs "github.com/opencontainers/image-spec/specs-go/v1"
 
 	"github.com/woxQAQ/haven/loom"
 	"github.com/woxQAQ/haven/loom/host"
@@ -84,7 +84,7 @@ func ReadImageImportPlan(ctx context.Context, state string, options ImageImportO
 	if info.Size() > 16<<20 {
 		return plan, errors.New("OCI manifest exceeds metadata bound")
 	}
-	var manifest v1.Manifest
+	var manifest specs.Manifest
 	if err = host.ReadBlobJSON(manifestPath, options.Digest, &manifest); err != nil {
 		return plan, err
 	}
@@ -102,7 +102,7 @@ func ReadImageImportPlan(ctx context.Context, state string, options ImageImportO
 	if manifest.Config.Size < 0 || info.Size() != manifest.Config.Size || info.Size() > 16<<20 {
 		return plan, errors.New("OCI config descriptor size mismatch or metadata bound")
 	}
-	var config v1.Image
+	var config specs.Image
 	if err = host.ReadBlobJSON(configPath, manifest.Config.Digest.String(), &config); err != nil {
 		return plan, err
 	}
