@@ -6,9 +6,10 @@ import (
 	"time"
 
 	"github.com/woxQAQ/haven/internal/application"
+	"github.com/woxQAQ/haven/internal/machine"
+	"github.com/woxQAQ/haven/internal/sandbox"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
-	"github.com/woxQAQ/haven/machine"
 )
 
 func TargetSetup(t *testing.T) (*application.App, *testfixture.GenerationRuntime, machine.RestoreRequest, machine.ResourceStep) {
@@ -29,7 +30,7 @@ func TargetSetupWithFault(t *testing.T, fault func(string) error) (*application.
 	if ready.Status != "succeeded" {
 		t.Fatal(ready.State)
 	}
-	stop, err := service.Stops.AdmitStop(context.Background(), machine.StopRequest{
+	stop, err := service.Stops.AdmitStop(context.Background(), sandbox.StopRequest{
 		TenantID:         "tenant",
 		Key:              "target-stop",
 		SandboxID:        target.Result.SandboxID,

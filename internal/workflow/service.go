@@ -7,9 +7,9 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/woxQAQ/haven/authorization"
+	"github.com/woxQAQ/haven/internal/auth"
 	"github.com/woxQAQ/haven/internal/errs"
-	"github.com/woxQAQ/haven/store"
+	"github.com/woxQAQ/haven/internal/store"
 )
 
 var errFailed = fmt.Errorf("%w: operation failed", errs.ErrConflict)
@@ -50,7 +50,7 @@ func (o *Monitor) GetForTenant(ctx context.Context, tenantID, operationID string
 	return o.repository.GetScopedState(ctx, "tenant", tenantID, operationID)
 }
 
-func (o *Monitor) GetManagementOperation(ctx context.Context, principal authorization.Principal, id string) (State, error) {
+func (o *Monitor) GetManagementOperation(ctx context.Context, principal auth.Principal, id string) (State, error) {
 	if !principal.Root || principal.SandboxID != "" {
 		return State{}, fmt.Errorf("%w: not found", errs.ErrNotFound)
 	}
@@ -58,7 +58,7 @@ func (o *Monitor) GetManagementOperation(ctx context.Context, principal authoriz
 }
 
 // Get returns operation state after checking the principal's access.
-func (o *Monitor) Get(ctx context.Context, principal authorization.Principal, operationID string) (State, error) {
+func (o *Monitor) Get(ctx context.Context, principal auth.Principal, operationID string) (State, error) {
 	record, _, err := o.authorized(ctx, principal, operationID)
 	return record, err
 }
@@ -66,7 +66,7 @@ func (o *Monitor) Get(ctx context.Context, principal authorization.Principal, op
 // authorized resolves root reads to the immutable tenant scope and preserves
 // root-only command history and sandbox capability confinement. The stored
 // caller role carries the original admission identity.
-func (o *Monitor) authorized(ctx context.Context, principal authorization.Principal, id string) (State, string, error) {
+func (o *Monitor) authorized(ctx context.Context, principal auth.Principal, id string) (State, string, error) {
 	tenant := principal.TenantID
 	if principal.Root {
 		var err error
@@ -95,7 +95,7 @@ func (o *Monitor) authorized(ctx context.Context, principal authorization.Princi
 	return record, tenant, nil
 }
 
-func (o *Monitor) Wait(ctx context.Context, principal authorization.Principal, id string) (State, error) {
+func (o *Monitor) Wait(ctx context.Context, principal auth.Principal, id string) (State, error) {
 	_, tenant, err := o.authorized(ctx, principal, id)
 	if err != nil {
 		return State{}, err
@@ -116,7 +116,7 @@ func (o *Monitor) WaitAccepted(ctx context.Context, tenant, id string) (State, e
 	}, id, "")
 }
 
-func (o *Monitor) WaitManagement(ctx context.Context, principal authorization.Principal, id string) (State, error) {
+func (o *Monitor) WaitManagement(ctx context.Context, principal auth.Principal, id string) (State, error) {
 	if !principal.Root || principal.SandboxID != "" {
 		return State{}, fmt.Errorf("%w: not found", errs.ErrNotFound)
 	}

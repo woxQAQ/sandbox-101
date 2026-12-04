@@ -7,13 +7,13 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/woxQAQ/haven/gc"
-	image "github.com/woxQAQ/haven/image"
+	"github.com/woxQAQ/haven/internal/gc"
+	image "github.com/woxQAQ/haven/internal/image"
+	"github.com/woxQAQ/haven/internal/machine"
+	"github.com/woxQAQ/haven/internal/sandbox"
+	"github.com/woxQAQ/haven/internal/store"
+	"github.com/woxQAQ/haven/internal/supply"
 	"github.com/woxQAQ/haven/internal/workflow"
-	"github.com/woxQAQ/haven/machine"
-	"github.com/woxQAQ/haven/sandbox"
-	"github.com/woxQAQ/haven/store"
-	"github.com/woxQAQ/haven/supply"
 )
 
 // proofLoader validates one frozen workflow with the same loader used at
@@ -50,16 +50,16 @@ var proofLoaders = map[string]proofLoader{
 	"lifecycle":         loadStep(sandbox.LoadLifecycleStep),
 	"supply":            loadStep(supply.LoadSupply),
 	"fork_group":        loadStepTx(sandbox.LoadFork),
-	"warm_claim":        loadStepTx(sandbox.LoadWarmClaim),
+	"warm_claim":        loadStepTx(supply.LoadWarmClaim),
 	"supply_cleanup":    loadStep(supply.LoadSupplyCleanup),
 	"image_import":      image.ValidateImageImport,
 	"image_cleanup":     image.ValidateImageCleanup,
 	"direct_retirement": loadStep(machine.LoadDirectRetirement),
 	"gc":                loadStepTx(gc.Load),
-	"stop":              loadStep(machine.LoadStop),
-	"discard":           loadStep(machine.LoadDiscard),
-	"capture_discard":   validate(machine.ValidateCaptureDiscard),
-	"capture_cleanup":   validate(machine.ValidateCaptureCleanup),
+	"stop":              loadStep(sandbox.LoadStop),
+	"discard":           loadStep(sandbox.LoadDiscard),
+	"capture_discard":   validate(sandbox.ValidateCaptureDiscard),
+	"capture_cleanup":   validate(sandbox.ValidateCaptureCleanup),
 	"snapshot_delete":   validate(machine.ValidateSnapshotDelete),
 }
 

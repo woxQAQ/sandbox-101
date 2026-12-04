@@ -9,9 +9,9 @@ import (
 	"time"
 
 	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/store"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/workflow"
-	"github.com/woxQAQ/haven/store"
 )
 
 func TestWorkersNotifyTargetsSingleOperation(t *testing.T) {

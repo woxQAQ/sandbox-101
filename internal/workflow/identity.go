@@ -6,7 +6,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/woxQAQ/haven/authorization"
+	"github.com/woxQAQ/haven/internal/auth"
 	"github.com/woxQAQ/haven/internal/errs"
 	"github.com/woxQAQ/haven/internal/workflow/internal/dbgen"
 	"github.com/woxQAQ/haven/types"
@@ -24,7 +24,7 @@ type Scope struct {
 // CallerRole derives the durable caller role frozen with an admission. The
 // structured role replaces the former request MAC: root history visibility and
 // sandbox capability confinement read this field instead of a signature.
-func CallerRole(principal authorization.Principal) string {
+func CallerRole(principal auth.Principal) string {
 	switch {
 	case principal.Root:
 		return "root"
@@ -74,7 +74,7 @@ func NewRetryIdentity(repository *Repository, operations *Monitor) *RetryIdentit
 
 // Existing matches an occupied key against the raw submission. For an unused key,
 // it validates credential values before the caller can sanitize or admit the command.
-func (ci *RetryIdentity) Existing(ctx context.Context, principal authorization.Principal, key string, command Intent) (State, bool, error) {
+func (ci *RetryIdentity) Existing(ctx context.Context, principal auth.Principal, key string, command Intent) (State, bool, error) {
 	id, err := ci.repository.OperationIDByTenantKey(ctx, principal.TenantID, key)
 	if errors.Is(err, sql.ErrNoRows) {
 		return State{}, false, command.ValidateCredentialValues()
@@ -102,7 +102,7 @@ func (ci *RetryIdentity) Existing(ctx context.Context, principal authorization.P
 // that normalize the admitted command (source-policy inheritance, owner
 // completion) freeze the submitted copy alongside it, and the retry compares
 // that raw identity.
-func matchRetry(source ProjectionSource, principal authorization.Principal, command Intent) error {
+func matchRetry(source ProjectionSource, principal auth.Principal, command Intent) error {
 	frozen := source.Request.Submitted
 	if frozen == nil {
 		frozen = source.Request.Command

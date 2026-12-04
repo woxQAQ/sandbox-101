@@ -12,11 +12,11 @@ import (
 	"time"
 
 	"github.com/woxQAQ/haven/internal/application"
+	"github.com/woxQAQ/haven/internal/loom"
+	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
-	"github.com/woxQAQ/haven/loom"
-	loomtypes "github.com/woxQAQ/haven/loom/types"
 )
 
 func TestHavenStepAbruptSQLiteRecovery(t *testing.T) {

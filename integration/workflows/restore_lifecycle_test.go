@@ -10,12 +10,12 @@ import (
 
 	"github.com/woxQAQ/haven/internal/application"
 	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/machine"
+	"github.com/woxQAQ/haven/internal/store"
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
 	"github.com/woxQAQ/haven/internal/workflow"
-	"github.com/woxQAQ/haven/machine"
-	"github.com/woxQAQ/haven/quota"
 )
 
 func TestHavenRestoreReleaseRetiresOnlyClone(t *testing.T) {
@@ -224,10 +224,10 @@ func cloneLiability(t *testing.T, service *application.App, step machine.Resourc
 	// The copy peak stays on the restore step for the whole life of its
 	// generation, so a restart cannot reclaim it from a current-path guess.
 	shape := step.Input.Resource.Config.Shape
-	peak := quota.HostBound{
+	peak := store.HostBound{
 		Bytes: (shape.MemoryMiB + shape.DiskMiB + 64) << 20,
 	}
-	if count, err := quota.CountStepHostCharge(context.Background(), service.State.Database(), step.OperationID, step.Key, peak); err != nil || count != 1 {
+	if count, err := store.CountStepHostCharge(context.Background(), service.State.Database(), step.OperationID, step.Key, peak); err != nil || count != 1 {
 		t.Fatal("restore copy peak is not owned by its step", count, err)
 	}
 }

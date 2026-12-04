@@ -5,8 +5,8 @@ import (
 	"testing"
 
 	"github.com/woxQAQ/haven/internal/application"
-	loomtypes "github.com/woxQAQ/haven/loom/types"
-	"github.com/woxQAQ/haven/supply"
+	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
+	"github.com/woxQAQ/haven/internal/supply"
 )
 
 func ReopenCloneService(t *testing.T, old *application.App, backend loomtypes.Backend) *application.App {

@@ -13,9 +13,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/woxQAQ/haven/api"
-	"github.com/woxQAQ/haven/authorization"
+	"github.com/woxQAQ/haven/internal/api"
 	"github.com/woxQAQ/haven/internal/application"
+	"github.com/woxQAQ/haven/internal/auth"
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
@@ -51,7 +51,7 @@ func TestPublicClaimRetryIdentity(t *testing.T) {
 				app, _, _ = testapp.GoldenSupplyFixture(t, target)
 				command.SnapshotID = testapp.WarmSnapshot(t, app)
 				if source == "warm" {
-					refill, err := app.CommandAdmission.Execute(ctx, authorization.Principal{
+					refill, err := app.CommandAdmission.Execute(ctx, auth.Principal{
 						TenantID: "tenant",
 					}, "refill", workflow.Intent{
 						Action:     "refill",
@@ -270,7 +270,7 @@ func TestPublicForkRetryIdentity(t *testing.T) {
 func exercisePublicRetry(t *testing.T, ctx context.Context, app *application.App, path string, command types.Command, changes map[string]types.Command, invalidFirst ...types.Command) types.Result {
 	t.Helper()
 	const tenantToken = "fixture-retry-tenant"
-	_, err := app.Tenants.PutTenant(ctx, authorization.Principal{
+	_, err := app.Tenants.PutTenant(ctx, auth.Principal{
 		Root: true,
 	}, types.Tenant{
 		ID:            "tenant",
@@ -336,7 +336,7 @@ func exercisePublicRetry(t *testing.T, ctx context.Context, app *application.App
 				if original.Sandbox == nil {
 					t.Fatal("claim returned no sandbox")
 				}
-				_, err := app.CommandAdmission.Execute(ctx, authorization.Principal{
+				_, err := app.CommandAdmission.Execute(ctx, auth.Principal{
 					TenantID: "tenant",
 				}, "renew", workflow.Intent{
 					Action:     "renew",

@@ -14,8 +14,8 @@ import (
 	"github.com/opencontainers/image-spec/specs-go"
 	v1 "github.com/opencontainers/image-spec/specs-go/v1"
 
-	"github.com/woxQAQ/haven/loom/host"
-	"github.com/woxQAQ/haven/loom/imageimport"
+	"github.com/woxQAQ/haven/internal/loom/host"
+	"github.com/woxQAQ/haven/internal/loom/imageimport"
 )
 
 func PrivateOCIImport(t *testing.T) imageimport.ImageImportOptions {

@@ -11,7 +11,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	loomtypes "github.com/woxQAQ/haven/loom/types"
+	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
 )
 
 // The fixture models only host effects and writes its own private disk/socket

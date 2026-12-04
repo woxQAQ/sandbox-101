@@ -1,7 +1,7 @@
 package application
 
 import (
-	"github.com/woxQAQ/haven/authorization"
+	"github.com/woxQAQ/haven/internal/auth"
 	"github.com/woxQAQ/haven/internal/errs"
 	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/types"
@@ -14,7 +14,7 @@ type NodeControl struct {
 }
 
 // Status reports the store's recovery-review state and whether admission is draining.
-func (n *NodeControl) Status(principal authorization.Principal) (types.NodeStatus, error) {
+func (n *NodeControl) Status(principal auth.Principal) (types.NodeStatus, error) {
 	if !principal.Root || principal.SandboxID != "" {
 		return types.NodeStatus{}, errs.ErrForbidden
 	}
@@ -25,7 +25,7 @@ func (n *NodeControl) Status(principal authorization.Principal) (types.NodeStatu
 }
 
 // Drain closes admission for new workload claims, forks, and warm refills.
-func (n *NodeControl) Drain(principal authorization.Principal) error {
+func (n *NodeControl) Drain(principal auth.Principal) error {
 	if !principal.Root || principal.SandboxID != "" {
 		return errs.ErrForbidden
 	}

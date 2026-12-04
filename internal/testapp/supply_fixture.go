@@ -5,11 +5,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/woxQAQ/haven/authorization"
 	"github.com/woxQAQ/haven/internal/application"
+	"github.com/woxQAQ/haven/internal/auth"
+	"github.com/woxQAQ/haven/internal/supply"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/workflow"
-	"github.com/woxQAQ/haven/supply"
 )
 
 // GoldenSupplyFixture builds one published golden snapshot and reopens the app
@@ -23,7 +23,7 @@ func GoldenSupplyFixture(t *testing.T, target int) (*application.App, *testfixtu
 func GoldenSupplyFixtureWithFault(t *testing.T, target int, fault func(string) error) (*application.App, *testfixture.ColdRuntime, *testfixture.WorkloadFixture) {
 	t.Helper()
 	service, runtime, guest, _ := SandboxFixtureWithBackend(t, fault, testfixture.RestorableBackend)
-	principal := authorization.Principal{
+	principal := auth.Principal{
 		TenantID: "tenant",
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)

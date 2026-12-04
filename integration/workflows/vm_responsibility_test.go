@@ -11,16 +11,16 @@ import (
 	"testing"
 	"time"
 
-	"github.com/woxQAQ/haven/image"
 	"github.com/woxQAQ/haven/internal/application"
 	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/image"
+	"github.com/woxQAQ/haven/internal/loom"
+	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
+	"github.com/woxQAQ/haven/internal/machine"
+	"github.com/woxQAQ/haven/internal/store"
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
-	"github.com/woxQAQ/haven/loom"
-	loomtypes "github.com/woxQAQ/haven/loom/types"
-	"github.com/woxQAQ/haven/machine"
-	"github.com/woxQAQ/haven/store"
 )
 
 func TestHavenStepConcurrentReplayAndCancellation(t *testing.T) {

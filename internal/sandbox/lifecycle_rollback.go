@@ -1,0 +1,321 @@
+package sandbox
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"reflect"
+
+	"github.com/woxQAQ/haven/internal/auth"
+	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/machine"
+	"github.com/woxQAQ/haven/internal/store"
+	"github.com/woxQAQ/haven/internal/workflow"
+)
+
+type RollbackInput struct {
+	RawCaptures []workflow.StepInputRef `json:"raw_captures,omitempty"`
+	Checkpoint  Checkpoint              `json:"checkpoint"`
+	Source      machine.SnapshotSource  `json:"source"`
+}
+
+func (l *Lifecycle) AdmitRollback(ctx context.Context, principal auth.Principal, key string, command workflow.Intent) (workflow.State, error) {
+	var empty workflow.State
+	if command.Action != "rollback" || command.SandboxID == "" || command.CheckpointID == "" || principal.SandboxID != "" || principal.TenantID == "" || key == "" || len(key) > 256 {
+		return empty, fmt.Errorf("%w: rollback requires tenant authority, sandbox, checkpoint and key", errs.ErrInvalid)
+	}
+	releaseKey := l.tenantIdempotencyLocks.Lock(principal.TenantID, key)
+	defer releaseKey()
+	if accepted, found, err := l.resumeIfAccepted(ctx, principal, key, command); found || err != nil {
+		return accepted, err
+	}
+	unlock := l.sandboxConfigLocks.Lock(command.SandboxID)
+	defer unlock()
+	current, err := l.catalog.OwnedRecord(ctx, principal, command.SandboxID)
+	if err != nil {
+		return empty, err
+	}
+	if current.State != "running" && current.State != "paused" {
+		return empty, fmt.Errorf("%w: rollback requires running or paused sandbox", errs.ErrConflict)
+	}
+	binding, err := loadCheckpointRestoreSource(ctx, l.store.Database, l.proofs.Snapshots(), principal.TenantID, command.CheckpointID)
+	if err != nil {
+		return empty, err
+	}
+	checkpoint, snapshot := binding.Checkpoint, binding.Source
+	if checkpoint.SandboxID != current.ID || checkpoint.TenantID != current.TenantID {
+		return empty, fmt.Errorf("%w: rollback checkpoint differs from sandbox owner", errs.ErrConflict)
+	}
+	if err = machine.VerifyRestoreSourceFiles(snapshot); err != nil {
+		return empty, err
+	}
+	settings, err := LoadSettings(ctx, l.store.Database, current.ID)
+	if err != nil {
+		return empty, err
+	}
+	source, err := machine.LoadResourceStep(ctx, l.store.Database, current.SourceOperation)
+	if err != nil {
+		return empty, err
+	}
+	if !source.Input.Resource.Config.Equal(snapshot.Snapshot.Manifest.Config) {
+		return empty, fmt.Errorf("%w: rollback shape/image differs from sandbox", errs.ErrConflict)
+	}
+	if current.State == "running" && l.admissionPolicy.CredentialsMissing(current.ID, settings) {
+		return empty, fmt.Errorf("%w: host credentials must be supplied again before rollback", errs.ErrConflict)
+	}
+	rawCaptures, err := machine.PendingPublishedCaptures(ctx, l.store.Database, source)
+	if err != nil {
+		return empty, err
+	}
+	parent := workflow.State{
+		ID:     workflow.NewID("op-"),
+		Key:    key,
+		Status: "pending",
+		Result: workflow.Result{
+			SandboxID:    current.ID,
+			VMID:         current.VMID,
+			SnapshotID:   checkpoint.SnapshotID,
+			CheckpointID: checkpoint.ID,
+		},
+	}
+	input := LifecycleInput{
+		RequestTenantID: principal.TenantID,
+		OwnerTenantID:   current.TenantID,
+		Command:         workflow.SanitizedCommand(command),
+		CheckpointID:    checkpoint.ID,
+		Sandbox:         current,
+		Settings:        settings,
+		Source: workflow.StepInputRef{
+			OperationID: source.OperationID,
+			InputHash:   source.Hash,
+		},
+		SourceInstance: source.State.Witness,
+		Rollback: &RollbackInput{
+			RawCaptures: rawCaptures,
+			Checkpoint:  checkpoint,
+			Source:      snapshot,
+		},
+	}
+	if current.State == "paused" {
+		return l.admitPausedRollback(ctx, principal, parent, input)
+	}
+	admission := &LifecycleAdmission{
+		Proofs:     l.proofs.Snapshots(),
+		Parent:     parent,
+		Input:      input,
+		CallerRole: workflow.CallerRole(principal),
+		Role:       "stop",
+	}
+	child, err := l.stops.AdmitForParent(ctx, StopRequest{
+		TenantID:         current.TenantID,
+		Key:              parent.ID + ":stop",
+		SandboxID:        current.ID,
+		ExpectedInstance: current.Instance,
+	}, admission)
+	if child.ID == "" {
+		return empty, err
+	}
+	l.registry.StageSandboxSecrets(parent.ID, current.ID)
+	if err != nil {
+		return parent, err
+	}
+	l.registry.CloseSandboxConnections(current.ID)
+	if err = l.activations.RevokeEgressBinding(current.ID); err != nil {
+		return parent, err
+	}
+	l.dispatcher.Dispatch(parent.ID)
+	return parent, nil
+}
+
+func (l *Lifecycle) admitPausedRollback(ctx context.Context, principal auth.Principal, parent workflow.State, input LifecycleInput) (workflow.State, error) {
+	var empty workflow.State
+	if err := store.WithWriteTxIf(ctx, l.store.Database, l.admissionGate.Check, func(tx *sql.Tx) error {
+		current, err := LoadSandbox(ctx, tx, input.Sandbox.ID, input.OwnerTenantID)
+		if err != nil {
+			return err
+		}
+		settings, err := loadSettingsInTx(ctx, tx, current.ID)
+		if err != nil {
+			return err
+		}
+		if !reflect.DeepEqual(current, input.Sandbox) || !reflect.DeepEqual(settings, input.Settings) {
+			return fmt.Errorf("%w: paused rollback source changed", errs.ErrConflict)
+		}
+		if _, err = LifecycleFence(ctx, tx, current.ID); !errors.Is(err, sql.ErrNoRows) {
+			if err != nil {
+				return err
+			}
+			return fmt.Errorf("%w: paused rollback source is fenced", errs.ErrConflict)
+		}
+		checkpoint := input.Rollback.Checkpoint
+		if err = verifyRollbackCheckpoint(ctx, tx, l.proofs.Snapshots(), input); err != nil {
+			return err
+		}
+		next := current
+		next.SnapshotID = checkpoint.SnapshotID
+		desired := settings
+		desired.Generation = parent.ID
+		parent.Status = "succeeded"
+		frozen := workflow.CommandRequest(input.Command)
+		payload := workflow.Encode(input)
+		operations := workflow.NewInTx(tx)
+		if err = operations.RecordAdmission(ctx, workflow.Admission{
+			ID:         parent.ID,
+			ScopeKind:  "tenant",
+			ScopeID:    input.RequestTenantID,
+			Key:        parent.Key,
+			CallerRole: workflow.CallerRole(principal),
+			Request:    frozen,
+			Result:     parent.Result,
+		}); err != nil {
+			return err
+		}
+		if err = workflow.InsertPhaseStep(ctx, tx, workflow.PhaseIntent{
+			OperationID:         parent.ID,
+			StepKey:             "lifecycle",
+			Action:              "rollback",
+			Input:               payload,
+			CandidateResourceID: current.ID,
+			ExpectedInstance:    "",
+			Status:              "succeeded",
+			Phase:               "complete",
+			SnapshotID:          checkpoint.SnapshotID,
+		}); err != nil {
+			return err
+		}
+		if err = replaceSandbox(ctx, tx, current, next); err != nil {
+			return err
+		}
+		if err = replaceSettings(ctx, tx, current.ID, settings, desired); err != nil {
+			return err
+		}
+		// replaceSandbox above installs the checkpoint as the paused sandbox's sleep
+		// source, which is the snapshot's active_use holder; the previous sleep
+		// binding ends in the same guarded write.
+		if err = l.fault("paused_rollback_before_commit"); err != nil {
+			return err
+		}
+		return l.finalizer.Apply(ctx, tx, workflow.SucceedWithResult(parent.ID, parent.Result))
+	}); err != nil {
+		return empty, err
+	}
+	return parent, nil
+}
+
+func (l *Lifecycle) runRollback(step LifecycleStep) error {
+	stopped, err := l.runChildOperation(step.OperationID, "stop")
+	if err != nil {
+		return err
+	}
+	if err = l.cleanupRollbackCaptures(step, stopped.ID); err != nil {
+		return err
+	}
+	if _, _, lookup := machine.LoadChildOperation(l.ctx, l.store.Database, step.OperationID, "restore"); errors.Is(lookup, sql.ErrNoRows) {
+		admission := &LifecycleAdmission{
+			Proofs: l.proofs.Snapshots(),
+			Parent: workflow.State{
+				ID: step.OperationID,
+			},
+			Input: step.Input,
+			Role:  "restore",
+		}
+		restore := LeasedSnapshot(step.Input.Rollback.Source, step.OperationID, "lifecycle")
+		_, err = l.provisioning.admitRestore(l.ctx, machine.RestoreRequest{
+			TenantID:         step.Input.OwnerTenantID,
+			Key:              step.OperationID + ":restore",
+			SandboxID:        step.Input.Sandbox.ID,
+			SnapshotID:       step.Input.Rollback.Checkpoint.SnapshotID,
+			ExpectedInstance: step.Input.SourceInstance,
+			StopOperationID:  stopped.ID,
+		}, restore, admission)
+		if err != nil {
+			return err
+		}
+	} else if lookup != nil {
+		return lookup
+	}
+	restored, err := l.runChildOperation(step.OperationID, "restore")
+	if err != nil {
+		return err
+	}
+	child, err := machine.LoadResourceStep(l.ctx, l.store.Database, restored.ID)
+	if err != nil {
+		return err
+	}
+	if err = l.restoreActivation(step, child); err != nil {
+		return err
+	}
+	return l.activations.ActivateVM(child.Candidate, step.OperationID)
+}
+
+func (l *Lifecycle) cleanupRollbackCaptures(step LifecycleStep, stop string) error {
+	for _, ref := range step.Input.Rollback.RawCaptures {
+		role := "raw:" + ref.OperationID
+		if _, _, lookup := machine.LoadChildOperation(l.ctx, l.store.Database, step.OperationID, role); errors.Is(lookup, sql.ErrNoRows) {
+			admission := &LifecycleAdmission{
+				Proofs: l.proofs.Snapshots(),
+				Parent: workflow.State{
+					ID: step.OperationID,
+				},
+				Input: step.Input,
+				Role:  role,
+			}
+			if _, err := l.captureCleanup.Admit(l.ctx, CaptureCleanupRequest{
+				TenantID:           step.Input.OwnerTenantID,
+				Key:                step.OperationID + ":" + role,
+				CaptureOperationID: ref.OperationID,
+				StopOperationID:    stop,
+			}, admission); err != nil {
+				return err
+			}
+		} else if lookup != nil {
+			return lookup
+		}
+		if _, err := l.runChildOperation(step.OperationID, role); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (admission *LifecycleAdmission) admitRollbackLease(ctx context.Context, tx *sql.Tx) error {
+	parent, input, proofs := admission.Parent, admission.Input, admission.Proofs
+	if input.Command.Action != "rollback" || input.Rollback == nil {
+		return fmt.Errorf("%w: rollback lease requires frozen source", errs.ErrInvalid)
+	}
+	if err := verifyRollbackCheckpoint(ctx, tx, proofs, input); err != nil {
+		return err
+	}
+	if err := checkRollbackCaptures(ctx, tx, input); err != nil {
+		return err
+	}
+	return machine.PinSnapshotSource(ctx, tx, machine.SourceLease{
+		SnapshotID:  input.Rollback.Source.Snapshot.ID,
+		OperationID: parent.ID,
+		StepKey:     "lifecycle",
+	})
+}
+
+func verifyRollbackCheckpoint(ctx context.Context, tx *sql.Tx, proofs machine.SnapshotProofs, input LifecycleInput) error {
+	binding, err := loadCheckpointRestoreSourceInTx(ctx, tx, proofs, input.OwnerTenantID, input.CheckpointID)
+	if err != nil {
+		return err
+	}
+	if binding.Checkpoint.SandboxID != input.Sandbox.ID || !reflect.DeepEqual(binding.Checkpoint, input.Rollback.Checkpoint) || !reflect.DeepEqual(binding.Source, input.Rollback.Source) {
+		return fmt.Errorf("%w: rollback checkpoint binding changed before admission", errs.ErrConflict)
+	}
+	return nil
+}
+
+func retireRollbackLease(ctx context.Context, tx *sql.Tx, parent LifecycleStep) error {
+	source := parent.Input.Rollback
+	if source == nil {
+		return fmt.Errorf("%w: rollback source lease proof missing", errs.ErrManualRecovery)
+	}
+	return machine.ReleaseSnapshotSource(ctx, tx, machine.SourceLease{
+		SnapshotID:  source.Checkpoint.SnapshotID,
+		OperationID: parent.OperationID,
+		StepKey:     "lifecycle",
+	})
+}

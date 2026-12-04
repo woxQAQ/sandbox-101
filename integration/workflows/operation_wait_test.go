@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/woxQAQ/haven/authorization"
-	"github.com/woxQAQ/haven/egress"
+	"github.com/woxQAQ/haven/internal/auth"
+	"github.com/woxQAQ/haven/internal/egress"
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
@@ -35,7 +35,7 @@ func TestHavenOperationWaitRetainsWorkerCustodyAfterCommit(t *testing.T) {
 			close(release)
 		})
 	})
-	accepted, err := service.Sandboxes.AdmitClaim(context.Background(), authorization.Principal{
+	accepted, err := service.Sandboxes.AdmitClaim(context.Background(), auth.Principal{
 		TenantID: "tenant",
 	}, "wait-custody", workflow.Intent{
 		Action:     "claim",
@@ -73,7 +73,7 @@ func TestHavenOperationWaitRetainsWorkerCustodyAfterCommit(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
-	if _, err = service.OperationMonitor.Wait(ctx, authorization.Principal{
+	if _, err = service.OperationMonitor.Wait(ctx, auth.Principal{
 		TenantID: "tenant",
 	}, accepted.ID); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatal("terminal metadata escaped the worker completion barrier", err)
@@ -86,7 +86,7 @@ func TestHavenOperationWaitRetainsWorkerCustodyAfterCommit(t *testing.T) {
 	if worker.Active || !worker.Completed || !errors.Is(worker.Err, interrupted) {
 		t.Fatal("worker result was not published atomically", worker)
 	}
-	if result, err := service.OperationMonitor.Wait(context.Background(), authorization.Principal{
+	if result, err := service.OperationMonitor.Wait(context.Background(), auth.Principal{
 		TenantID: "tenant",
 	}, accepted.ID); err != nil || result.Status != "succeeded" {
 		t.Fatal("runner diagnostic rewrote committed operation success", result, err)

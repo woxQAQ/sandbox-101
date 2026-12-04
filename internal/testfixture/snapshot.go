@@ -7,9 +7,9 @@ import (
 
 	"github.com/woxQAQ/haven/internal/application"
 	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/machine"
 	"github.com/woxQAQ/haven/internal/testutil"
 	"github.com/woxQAQ/haven/internal/workflow"
-	"github.com/woxQAQ/haven/machine"
 )
 
 func CaptureReady(t *testing.T, service *application.App, key string) (workflow.State, machine.CaptureRequest) {

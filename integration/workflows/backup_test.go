@@ -8,16 +8,16 @@ import (
 	"testing"
 	"time"
 
-	"github.com/woxQAQ/haven/authorization"
-	"github.com/woxQAQ/haven/egress"
 	"github.com/woxQAQ/haven/internal/application"
+	"github.com/woxQAQ/haven/internal/auth"
+	"github.com/woxQAQ/haven/internal/egress"
 	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/sandbox"
+	"github.com/woxQAQ/haven/internal/store"
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
 	"github.com/woxQAQ/haven/internal/workflow"
-	"github.com/woxQAQ/haven/sandbox"
-	"github.com/woxQAQ/haven/store"
 	"github.com/woxQAQ/haven/types"
 )
 
@@ -25,10 +25,10 @@ func TestHavenBackupRecoveryFence(t *testing.T) {
 	testutil.ParallelLifecycle(t)
 	faults := &testfixture.SnapshotFaults{}
 	service, _, _, _ := testapp.SandboxFixtureWithFault(t, faults.Check)
-	principal := authorization.Principal{
+	principal := auth.Principal{
 		TenantID: "tenant",
 	}
-	root := authorization.Principal{
+	root := auth.Principal{
 		Root:     true,
 		TenantID: "root",
 	}

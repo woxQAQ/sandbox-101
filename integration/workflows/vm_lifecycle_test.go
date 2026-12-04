@@ -13,16 +13,16 @@ import (
 	"testing"
 	"time"
 
-	"github.com/woxQAQ/haven/authorization"
 	"github.com/woxQAQ/haven/internal/application"
+	"github.com/woxQAQ/haven/internal/auth"
 	"github.com/woxQAQ/haven/internal/errs"
+	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
+	"github.com/woxQAQ/haven/internal/machine"
+	"github.com/woxQAQ/haven/internal/sandbox"
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
 	"github.com/woxQAQ/haven/internal/workflow"
-	loomtypes "github.com/woxQAQ/haven/loom/types"
-	"github.com/woxQAQ/haven/machine"
-	"github.com/woxQAQ/haven/sandbox"
 	"github.com/woxQAQ/haven/types"
 )
 
@@ -49,7 +49,7 @@ func TestVMActivationSerializesCompetingEffects(t *testing.T) {
 			t.Cleanup(unblock)
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
-			principal := authorization.Principal{
+			principal := auth.Principal{
 				TenantID: "tenant",
 			}
 			command := workflow.Intent{
@@ -73,7 +73,7 @@ func TestVMActivationSerializesCompetingEffects(t *testing.T) {
 			}
 			var competing workflow.State
 			if action == "stop" {
-				competing, err = service.Stops.AdmitStop(ctx, machine.StopRequest{
+				competing, err = service.Stops.AdmitStop(ctx, sandbox.StopRequest{
 					TenantID:         principal.TenantID,
 					Key:              action,
 					SandboxID:        source.Input.SandboxID,

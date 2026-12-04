@@ -7,11 +7,11 @@ import (
 	"testing"
 
 	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/loom"
+	"github.com/woxQAQ/haven/internal/machine"
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
-	"github.com/woxQAQ/haven/loom"
-	"github.com/woxQAQ/haven/machine"
 )
 
 func TestHavenRestoreResponsibility(t *testing.T) {

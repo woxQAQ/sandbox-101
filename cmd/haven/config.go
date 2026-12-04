@@ -9,8 +9,8 @@ import (
 
 	"github.com/spf13/pflag"
 
-	loader "github.com/woxQAQ/haven/common/config"
-	"github.com/woxQAQ/haven/supply"
+	loader "github.com/woxQAQ/haven/internal/config"
+	"github.com/woxQAQ/haven/internal/supply"
 )
 
 // Daemon defines Haven daemon settings parsed from CLI flags, environment variables,

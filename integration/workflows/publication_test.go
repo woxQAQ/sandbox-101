@@ -8,9 +8,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/woxQAQ/haven/authorization"
-	"github.com/woxQAQ/haven/egress"
 	"github.com/woxQAQ/haven/internal/application"
+	"github.com/woxQAQ/haven/internal/auth"
+	"github.com/woxQAQ/haven/internal/egress"
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
@@ -21,7 +21,7 @@ import (
 func TestHavenPublicTerminalHistorySurvivesChangesAndReopen(t *testing.T) {
 	testutil.ParallelLifecycle(t)
 	service, backend, guest, _ := testapp.SandboxFixture(t)
-	principal := authorization.Principal{
+	principal := auth.Principal{
 		TenantID: "tenant",
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -92,7 +92,7 @@ func TestHavenPublicTerminalHistorySurvivesChangesAndReopen(t *testing.T) {
 	if view, err := service.OperationViews.Get(ctx, retired, releaseID); err != nil || view.Result.Tokens != nil {
 		t.Fatal("retired capability cannot read its release without minting new tokens", view, err)
 	}
-	if _, err = service.OperationViews.Get(ctx, authorization.Principal{
+	if _, err = service.OperationViews.Get(ctx, auth.Principal{
 		TenantID: "other",
 	}, acceptedRecord.ID); err == nil {
 		t.Fatal("foreign operation visible")
@@ -125,7 +125,7 @@ func TestHavenRenewRollsBackWithoutSandboxDelivery(t *testing.T) {
 	testutil.ParallelLifecycle(t)
 	service, _, _, _ := testapp.SandboxFixture(t)
 	ctx := t.Context()
-	principal := authorization.Principal{
+	principal := auth.Principal{
 		TenantID: "tenant",
 	}
 	claim := (testfixture.SandboxClaims{
@@ -173,7 +173,7 @@ func TestHavenRenewRollsBackWithoutSandboxDelivery(t *testing.T) {
 func TestHavenPublicPublicationFailureKeepsConfigurationFenced(t *testing.T) {
 	testutil.ParallelLifecycle(t)
 	service, _, _, proxy := testapp.SandboxFixture(t)
-	principal := authorization.Principal{
+	principal := auth.Principal{
 		TenantID: "tenant",
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

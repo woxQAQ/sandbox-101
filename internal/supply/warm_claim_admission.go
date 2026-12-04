@@ -1,0 +1,317 @@
+package supply
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"reflect"
+
+	"github.com/woxQAQ/haven/internal/credentials"
+	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/machine"
+	"github.com/woxQAQ/haven/internal/sandbox"
+	"github.com/woxQAQ/haven/internal/store"
+	"github.com/woxQAQ/haven/internal/supply/internal/dbgen"
+	"github.com/woxQAQ/haven/internal/tenant"
+	"github.com/woxQAQ/haven/internal/workflow"
+)
+
+var (
+	_ sandbox.ReleaseParentAuthority   = (*WarmClaimAdmission)(nil)
+	_ sandbox.ProvisionTargetValidator = (*WarmClaimAdmission)(nil)
+	_ machine.ResourceParent           = (*WarmClaimAdmission)(nil)
+)
+
+func (admission *WarmClaimAdmission) ReleaseDestination(_ context.Context, _ *sql.Tx, record sandbox.SandboxRecord, _ machine.ResourceStep) (*machine.QuotaDestination, bool, error) {
+	if admission == nil {
+		return nil, false, nil
+	}
+	if admission.Role != "warm_release" {
+		return nil, false, fmt.Errorf("%w: warm claim release role invalid", errs.ErrInvalid)
+	}
+	return &machine.QuotaDestination{
+		OperationID: admission.ParentID,
+		Kind:        "claim",
+		ID:          record.ID,
+		SnapshotID:  admission.Input.Pool.SnapshotID,
+	}, true, nil
+}
+
+// WarmClaimAdmission binds one resource admission to the frozen warm claim
+// step that owns the pool custody and its release or fallback role.
+type WarmClaimAdmission struct {
+	ParentID string
+	Role     string
+	Input    WarmClaimInput
+}
+
+// TryAdmit borrows the caller's tenant request guard and selects a ready warm
+// allocation atomically. A pool miss allows cloning the verified golden snapshot.
+func (wc *WarmClaims) TryAdmit(ctx context.Context, request sandbox.WarmClaimRequest) (workflow.State, bool, error) {
+	var (
+		empty     workflow.State
+		accepted  workflow.State
+		selection warmClaimSelection
+		found     bool
+	)
+	if err := store.WithWriteTxIf(ctx, wc.store.Database, wc.admissionGate.Check, func(tx *sql.Tx) error {
+		var err error
+		selection, found, err = wc.verifyReadyPool(ctx, tx, request)
+		if !found || err != nil {
+			return err
+		}
+		accepted, err = persistWarmClaim(ctx, tx, wc.store.Credentials, request, selection)
+		if err != nil {
+			return err
+		}
+		return wc.fault("warm_claim_admission_before_commit")
+	}); err != nil {
+		return empty, false, err
+	}
+	if !found {
+		return empty, false, nil
+	}
+	wc.warmQueue.Remove(selection.poolID)
+	wc.registry.SetOperationSecrets(accepted.ID, request.Admission.Secrets)
+	if err := wc.fault("warm_claim_admitted"); err != nil {
+		return accepted, true, err
+	}
+	wc.dispatcher.Dispatch(accepted.ID)
+	return accepted, true, nil
+}
+
+// warmClaimSelection carries the verified ready-pool custody that TryAdmit
+// freezes into the new claim step.
+type warmClaimSelection struct {
+	poolID   string
+	selected PoolReservation
+	source   machine.ResourceStep
+}
+
+// verifyReadyPool checks the requested spec and restore publication against
+// their current records, enforces the tenant claim quota and returns the
+// ready-pool custody still owned by its original refill source. A false found
+// result means no ready allocation exists and the caller falls back to the
+// golden snapshot clone.
+func (wc *WarmClaims) verifyReadyPool(ctx context.Context, tx *sql.Tx, request sandbox.WarmClaimRequest) (warmClaimSelection, bool, error) {
+	var selection warmClaimSelection
+	tenantID := request.Principal.TenantID
+	spec, restore := request.Spec, request.Restore
+	if spec.TenantID != tenantID || spec.SnapshotID != restore.Snapshot.ID || restore.Snapshot.Manifest == nil || !spec.Config().Equal(restore.Snapshot.Manifest.Config) {
+		return selection, false, fmt.Errorf("%w: warm claim spec differs from its source", errs.ErrConflict)
+	}
+	if err := sandbox.PublishedSnapshot(restore).Verify(ctx, tx, wc.proofs.Snapshots(), tenantID); err != nil {
+		return selection, false, err
+	}
+	for _, refillID := range wc.warmQueue.Candidates(tenantID, spec.SnapshotID) {
+		selected, source, err := VerifyReadyWarm(ctx, wc.proofs, tx, refillID)
+		if errors.Is(err, errs.ErrConflict) {
+			// The member was selected or retired after it entered the ready
+			// index; the next frozen candidate may still serve this claim.
+			continue
+		}
+		if err != nil {
+			return selection, false, err
+		}
+		if !reflect.DeepEqual(source.Input.Restore, &restore) {
+			return selection, false, fmt.Errorf("%w: warm fallback source publication changed", errs.ErrConflict)
+		}
+		limits, err := tenant.LoadLimits(ctx, tx, tenantID)
+		if err != nil {
+			return selection, false, err
+		}
+		usage, err := tenant.TenantUsage(ctx, tx, tenantID)
+		if err != nil {
+			return selection, false, err
+		}
+		if usage.Slots >= limits.MaxSandboxes || usage.StorageMiB > limits.MaxStorageMiB {
+			return selection, false, fmt.Errorf("%w: tenant claim quota exhausted", errs.ErrExhausted)
+		}
+		pooledSandbox, err := sandbox.LoadSandbox(ctx, tx, selected.SandboxID, tenantID)
+		if err != nil {
+			return selection, false, err
+		}
+		if pooledSandbox.State != sandbox.StateProvisioning || pooledSandbox.SourceOperation != source.OperationID || pooledSandbox.Instance != selected.Instance || pooledSandbox.SlotAssignment != nil {
+			return selection, false, fmt.Errorf("%w: warm allocation current sandbox identity changed", errs.ErrManualRecovery)
+		}
+		return warmClaimSelection{
+			poolID:   refillID,
+			selected: selected,
+			source:   source,
+		}, true, nil
+	}
+	return selection, false, nil
+}
+
+// persistWarmClaim freezes the accepted claim, its activation and the pool
+// custody transfer into the caller's transaction; the caller still owns the
+// commit and the post-commit secret registration and dispatch.
+func persistWarmClaim(ctx context.Context, tx *sql.Tx, credentialStore *credentials.Store, request sandbox.WarmClaimRequest, selection warmClaimSelection) (workflow.State, error) {
+	var empty workflow.State
+	tenantID, key, admission := request.Principal.TenantID, request.Key, request.Admission
+	spec, restore := request.Spec, request.Restore
+	poolID, selected, source := selection.poolID, selection.selected, selection.source
+	accepted := workflow.State{
+		ID:     workflow.NewID("op-"),
+		Key:    key,
+		Status: workflow.StatusPending,
+		Result: workflow.Result{
+			SandboxID:     selected.SandboxID,
+			VMID:          selected.VMID,
+			SnapshotID:    selected.SnapshotID,
+			ResourceReady: true,
+		},
+	}
+	settings := admission.Settings
+	settings.Generation = accepted.ID
+	input := WarmClaimInput{
+		RequestTenantID: tenantID,
+		Command:         admission.Command,
+		PoolID:          poolID,
+		Pool:            selected,
+		Source:          source,
+		Settings:        settings,
+		RestoreSource:   restore,
+	}
+	hash := workflow.Digest(workflow.Encode(input))
+	birth := sandbox.NewSandboxBirth(spec, sandbox.WarmAttempt)
+	activation := sandbox.ActivationInput{
+		Attempt:           sandbox.WarmAttempt,
+		AllowFallback:     true,
+		RequestTenantID:   tenantID,
+		TenantID:          tenantID,
+		SandboxID:         selected.SandboxID,
+		ResourceOperation: source.OperationID,
+		ResourceHash:      source.Hash,
+		ExpectedInstance:  selected.Instance,
+		Settings:          settings,
+		ResetIdentity:     true,
+	}
+	frozen := workflow.CommandRequest(admission.Command)
+	operations := workflow.NewInTx(tx)
+	var err error
+	if err = operations.RecordAdmission(ctx, workflow.Admission{
+		ID:         accepted.ID,
+		ScopeKind:  workflow.ScopeTenant,
+		ScopeID:    tenantID,
+		Key:        key,
+		CallerRole: workflow.CallerRole(request.Principal),
+		Request:    frozen,
+		Result:     accepted.Result,
+	}); err != nil {
+		return empty, err
+	}
+	// The pool custody is verified while it is still unclaimed; the anchor and
+	// slot assignment below are the handoff that ends it.
+	if err = SelectWarm(ctx, tx, poolID, selected); err != nil {
+		return empty, err
+	}
+	queries := dbgen.New(tx)
+	if err = store.RequireOne(queries.InsertWarmClaimStep(ctx, dbgen.InsertWarmClaimStepParams{
+		OperationID: accepted.ID,
+		InputHash:   hash,
+		Progress: workflow.Encode(warmClaimAnchors{
+			Refill: poolID,
+			Source: source.OperationID,
+		}),
+		CandidateResourceID: selected.SandboxID,
+		ExpectedInstance:    selected.Instance,
+		SourceOperationID:   poolID,
+	})); err != nil {
+		return empty, err
+	}
+	if err = sandbox.AssignWarmSandboxInTx(ctx, tx, sandbox.WarmSandboxAssignment{
+		SandboxID:         selected.SandboxID,
+		TenantID:          tenantID,
+		VMID:              selected.VMID,
+		Instance:          selected.Instance,
+		SourceOperationID: source.OperationID,
+		ClaimOperationID:  accepted.ID,
+		SlotInputHash:     hash,
+		Birth:             birth,
+		Settings:          settings,
+		Activation:        activation,
+	}); err != nil {
+		return empty, err
+	}
+	if err = sandbox.EnsureSandboxCredential(ctx, credentialStore, tx, tenantID, selected.SandboxID); err != nil {
+		return empty, err
+	}
+	if err = tenant.ChargeWarmSlot(ctx, tx, tenantID, selected.SandboxID, source.Input.SlotOperation); err != nil {
+		return empty, err
+	}
+	if err = machine.PinSnapshotSource(ctx, tx, machine.SourceLease{
+		SnapshotID:  selected.SnapshotID,
+		OperationID: accepted.ID,
+		StepKey:     warmClaimStepKey,
+	}); err != nil {
+		return empty, err
+	}
+	return accepted, nil
+}
+
+func (admission *WarmClaimAdmission) ValidateProvisionTarget(ctx context.Context, tx *sql.Tx, slot sandbox.ProvisionSlotClaim) (*machine.QuotaDestination, error) {
+	record, source, holder := slot.Sandbox, slot.Source, slot.Holder
+	claim, err := LoadWarmClaimInTx(ctx, tx, admission.ParentID)
+	if err != nil {
+		return nil, err
+	}
+	if claim.State.Phase != warmRetired || workflow.IsTerminal(claim.Status) || record.State != "terminated" || holder != "claim:"+admission.ParentID || record.ID != claim.Input.Pool.SandboxID || !reflect.DeepEqual(source, claim.Input.RestoreSource) {
+		return nil, fmt.Errorf("%w: fallback target differs from retired warm responsibility", errs.ErrConflict)
+	}
+	released, status, err := machine.LoadChildOperationInTx(ctx, tx, admission.ParentID, "warm_release")
+	if err != nil {
+		return nil, err
+	}
+	if status != "succeeded" {
+		return nil, fmt.Errorf("%w: fallback warm cleanup incomplete", errs.ErrConflict)
+	}
+	receipt, err := machine.LoadResourceStepInTx(ctx, tx, released.ID)
+	if err != nil {
+		return nil, err
+	}
+	if receipt.Status != "succeeded" || receipt.State.Phase != "complete" || receipt.Input.SourceOperation != claim.Input.Source.OperationID || receipt.Input.SlotDestination == nil || receipt.Input.SlotDestination.Kind != "claim" || receipt.Input.SlotDestination.OperationID != admission.ParentID {
+		return nil, fmt.Errorf("%w: fallback original warm retirement proof changed", errs.ErrManualRecovery)
+	}
+	return nil, nil
+}
+
+func (admission *WarmClaimAdmission) AdmitResource(ctx context.Context, tx *sql.Tx, request machine.ResourceAdmission) error {
+	kind, candidate := request.Kind, request.Candidate
+	step, err := LoadWarmClaimInTx(ctx, tx, admission.ParentID)
+	if err != nil {
+		return err
+	}
+	if workflow.IsTerminal(step.Status) || !reflect.DeepEqual(step.Input, admission.Input) {
+		return fmt.Errorf("%w: warm claim no longer owns resource admission", errs.ErrConflict)
+	}
+	fence, err := sandbox.LifecycleFence(ctx, tx, step.Input.Pool.SandboxID)
+	if err != nil {
+		return err
+	}
+	if fence != step.OperationID {
+		return fmt.Errorf("%w: warm claim was superseded", errs.ErrConflict)
+	}
+	switch admission.Role {
+	case "warm_release":
+		activation, err := sandbox.LoadActivation(ctx, tx, admission.ParentID)
+		if err != nil {
+			return err
+		}
+		if kind != "release" || candidate != step.Input.Pool.VMID || step.State.Phase != warmFailed || activation.Status != "failed" || activation.Input.Attempt != sandbox.WarmAttempt || activation.Input.ResourceOperation != step.Input.Source.OperationID {
+			return fmt.Errorf("%w: warm release lacks original failed attempt", errs.ErrConflict)
+		}
+	case "fallback":
+		if kind != "clone" || step.State.Phase != warmRetired {
+			return fmt.Errorf("%w: fallback has no completed warm retirement", errs.ErrConflict)
+		}
+	default:
+		return fmt.Errorf("%w: unsupported warm claim resource role", errs.ErrInvalid)
+	}
+	return machine.RegisterChildOperation(ctx, tx, machine.ChildOperationParent{
+		OperationID:      admission.ParentID,
+		Role:             admission.Role,
+		ExpectedInstance: step.Input.Pool.Instance,
+	}, request)
+}

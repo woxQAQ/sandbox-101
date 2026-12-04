@@ -6,7 +6,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/woxQAQ/haven/supply"
+	"github.com/woxQAQ/haven/internal/supply"
 )
 
 func TestDaemonWarmTargetSources(t *testing.T) {

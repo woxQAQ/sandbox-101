@@ -8,8 +8,8 @@ import (
 	"slices"
 
 	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/store"
 	"github.com/woxQAQ/haven/internal/workflow/internal/dbgen"
-	"github.com/woxQAQ/haven/store"
 	"github.com/woxQAQ/haven/types"
 )
 

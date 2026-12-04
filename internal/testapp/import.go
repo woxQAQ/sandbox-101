@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/woxQAQ/haven/authorization"
 	"github.com/woxQAQ/haven/internal/application"
+	"github.com/woxQAQ/haven/internal/auth"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
 	"github.com/woxQAQ/haven/internal/workflow"
@@ -30,14 +30,14 @@ func FailedCachedImport(t *testing.T, fault func(string) error) (*application.Ap
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	acceptedOperation, err := service.Images.AdmitImport(ctx, authorization.Principal{
+	acceptedOperation, err := service.Images.AdmitImport(ctx, auth.Principal{
 		Root:     true,
 		TenantID: "root",
 	}, "import", options)
 	if err != nil {
 		t.Fatal(err)
 	}
-	result, err := service.OperationMonitor.WaitManagement(ctx, authorization.Principal{
+	result, err := service.OperationMonitor.WaitManagement(ctx, auth.Principal{
 		Root:     true,
 		TenantID: "root",
 	}, acceptedOperation.ID)

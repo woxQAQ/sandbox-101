@@ -8,14 +8,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/woxQAQ/haven/authorization"
+	"github.com/woxQAQ/haven/internal/auth"
+	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
+	"github.com/woxQAQ/haven/internal/machine"
+	"github.com/woxQAQ/haven/internal/supply"
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
 	"github.com/woxQAQ/haven/internal/workflow"
-	loomtypes "github.com/woxQAQ/haven/loom/types"
-	"github.com/woxQAQ/haven/machine"
-	"github.com/woxQAQ/haven/supply"
 )
 
 func TestHavenSupplyCleanupRetiresFailedBuildCapture(t *testing.T) {
@@ -31,7 +31,7 @@ func TestHavenSupplyCleanupRetiresFailedBuildCapture(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	principal := authorization.Principal{
+	principal := auth.Principal{
 		TenantID: "tenant",
 	}
 	original, err := service.CommandAdmission.Execute(ctx, principal, "failed-build", workflow.Intent{
@@ -42,7 +42,7 @@ func TestHavenSupplyCleanupRetiresFailedBuildCapture(t *testing.T) {
 	if err == nil || original.Status != "failed" {
 		t.Fatal("fixture did not retain failed build", original, err)
 	}
-	root := authorization.Principal{
+	root := auth.Principal{
 		Root:     true,
 		TenantID: "root",
 	}

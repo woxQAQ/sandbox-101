@@ -6,7 +6,7 @@ import (
 	"testing"
 
 	"github.com/woxQAQ/haven/internal/recovery"
-	"github.com/woxQAQ/haven/store"
+	"github.com/woxQAQ/haven/internal/store"
 )
 
 // OpenState creates a private writer with the real startup proof validators,

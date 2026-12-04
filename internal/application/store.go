@@ -4,7 +4,7 @@ import (
 	"context"
 
 	"github.com/woxQAQ/haven/internal/recovery"
-	"github.com/woxQAQ/haven/store"
+	"github.com/woxQAQ/haven/internal/store"
 )
 
 func openStore(directory string, initialize bool) (*store.State, error) {

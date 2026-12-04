@@ -3,7 +3,7 @@ package workflow
 import (
 	"context"
 
-	"github.com/woxQAQ/haven/store"
+	"github.com/woxQAQ/haven/internal/store"
 )
 
 // Runtime bundles only the cross-cutting workflow engine primitives shared

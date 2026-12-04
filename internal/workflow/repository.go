@@ -8,8 +8,8 @@ import (
 	"time"
 
 	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/store"
 	"github.com/woxQAQ/haven/internal/workflow/internal/dbgen"
-	"github.com/woxQAQ/haven/store"
 )
 
 // Result is the internal frozen workflow result. HTTP errors and bearer tokens

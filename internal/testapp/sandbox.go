@@ -3,10 +3,10 @@ package testapp
 import (
 	"testing"
 
-	"github.com/woxQAQ/haven/egress"
 	"github.com/woxQAQ/haven/internal/application"
+	"github.com/woxQAQ/haven/internal/egress"
+	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
 	"github.com/woxQAQ/haven/internal/testfixture"
-	loomtypes "github.com/woxQAQ/haven/loom/types"
 )
 
 func SandboxFixture(t *testing.T) (*application.App, *testfixture.ColdRuntime, *testfixture.WorkloadFixture, *testfixture.EgressFixture) {

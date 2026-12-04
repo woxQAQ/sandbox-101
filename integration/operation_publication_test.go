@@ -14,9 +14,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/woxQAQ/haven/guest"
 	"github.com/woxQAQ/haven/internal/errs"
-	loomtypes "github.com/woxQAQ/haven/loom/types"
+	"github.com/woxQAQ/haven/internal/guest"
+	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
 	"github.com/woxQAQ/haven/sdk"
 	"github.com/woxQAQ/haven/types"
 )

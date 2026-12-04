@@ -9,17 +9,17 @@ import (
 	"testing"
 	"time"
 
-	"github.com/woxQAQ/haven/authorization"
-	"github.com/woxQAQ/haven/egress"
 	"github.com/woxQAQ/haven/internal/application"
+	"github.com/woxQAQ/haven/internal/auth"
+	"github.com/woxQAQ/haven/internal/egress"
 	"github.com/woxQAQ/haven/internal/errs"
+	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
+	"github.com/woxQAQ/haven/internal/machine"
+	"github.com/woxQAQ/haven/internal/sandbox"
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
 	"github.com/woxQAQ/haven/internal/workflow"
-	loomtypes "github.com/woxQAQ/haven/loom/types"
-	"github.com/woxQAQ/haven/machine"
-	"github.com/woxQAQ/haven/sandbox"
 	"github.com/woxQAQ/haven/types"
 )
 
@@ -35,7 +35,7 @@ func TestDirectClaimRetriesUnconfirmedDelivery(t *testing.T) {
 	})
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
-	principal := authorization.Principal{
+	principal := auth.Principal{
 		TenantID: "tenant",
 	}
 	command := workflow.Intent{
@@ -78,7 +78,7 @@ func TestDirectClaimRetriesUnconfirmedDelivery(t *testing.T) {
 func TestHavenDirectActivationAndExactRetirement(t *testing.T) {
 	testutil.ParallelLifecycle(t)
 	service, runtime, manager := directFixture(t)
-	principal := authorization.Principal{
+	principal := auth.Principal{
 		TenantID: "tenant",
 	}
 	direct := egress.Policy{
@@ -160,7 +160,7 @@ func TestHavenDirectActivationAndExactRetirement(t *testing.T) {
 func TestHavenDirectRetirementUnknownRetainsFence(t *testing.T) {
 	testutil.ParallelLifecycle(t)
 	service, runtime, _ := directFixture(t)
-	principal := authorization.Principal{
+	principal := auth.Principal{
 		TenantID: "tenant",
 	}
 	claim := (testfixture.SandboxClaims{
@@ -239,7 +239,7 @@ func TestHavenDirectRetirementUnknownRetainsFence(t *testing.T) {
 func TestHavenDirectDataAdmissionRevalidatesSavedPolicy(t *testing.T) {
 	testutil.ParallelLifecycle(t)
 	service, runtime, _ := directFixture(t)
-	principal := authorization.Principal{
+	principal := auth.Principal{
 		TenantID: "tenant",
 	}
 	policy := egress.Policy{
@@ -324,7 +324,7 @@ func TestHavenDirectRetirementReopensOriginalIntent(t *testing.T) {
 		}
 		return nil
 	})
-	principal := authorization.Principal{
+	principal := auth.Principal{
 		TenantID: "tenant",
 	}
 	claim := (testfixture.SandboxClaims{
@@ -424,7 +424,7 @@ func TestHavenDirectAdmissionRejectsHostnameAndHostCredentials(t *testing.T) {
 					},
 				}
 			}
-			if _, err := service.Sandboxes.AdmitClaim(context.Background(), authorization.Principal{
+			if _, err := service.Sandboxes.AdmitClaim(context.Background(), auth.Principal{
 				TenantID: "tenant",
 			}, "claim", workflow.Intent{
 				Action: "claim",
@@ -445,7 +445,7 @@ func TestHavenDirectAdmissionRejectsHostnameAndHostCredentials(t *testing.T) {
 func TestHavenDirectOldBindingCannotRevokeResumedInstance(t *testing.T) {
 	testutil.ParallelLifecycle(t)
 	service, runtime, manager := directFixture(t)
-	principal := authorization.Principal{
+	principal := auth.Principal{
 		TenantID: "tenant",
 	}
 	claim := (testfixture.SandboxClaims{
@@ -507,7 +507,7 @@ func TestHavenDirectRetirementCompletionAtomicity(t *testing.T) {
 	} {
 		t.Run(rejection, func(t *testing.T) {
 			service, runtime, _ := directFixture(t)
-			principal := authorization.Principal{
+			principal := auth.Principal{
 				TenantID: "tenant",
 			}
 			claim := (testfixture.SandboxClaims{

@@ -6,7 +6,8 @@ import (
 	"time"
 
 	"github.com/woxQAQ/haven/internal/application"
-	"github.com/woxQAQ/haven/machine"
+	"github.com/woxQAQ/haven/internal/machine"
+	"github.com/woxQAQ/haven/internal/sandbox"
 )
 
 func AwaitColdWorker(t *testing.T, service *application.App, id string) machine.ResourceStep {
@@ -49,13 +50,13 @@ func AwaitCapture(t *testing.T, service *application.App, id string) machine.Cap
 	}
 }
 
-func AwaitDiscard(t *testing.T, service *application.App, id string) machine.DiscardStep {
+func AwaitDiscard(t *testing.T, service *application.App, id string) sandbox.DiscardStep {
 	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
 	for {
 		worker := service.Workers.State(id)
 		active, seen := worker.Active, worker.Completed
-		step, err := machine.LoadDiscard(context.Background(), service.State.Database(), id)
+		step, err := sandbox.LoadDiscard(context.Background(), service.State.Database(), id)
 		if err != nil {
 			t.Fatal(err)
 		}

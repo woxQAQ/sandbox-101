@@ -11,13 +11,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/woxQAQ/haven/authorization"
-	"github.com/woxQAQ/haven/egress"
+	"github.com/woxQAQ/haven/internal/auth"
+	"github.com/woxQAQ/haven/internal/egress"
+	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
 	"github.com/woxQAQ/haven/internal/workflow"
-	loomtypes "github.com/woxQAQ/haven/loom/types"
 )
 
 func TestHavenPlainFailureKeepsDiagnosticOutsideFrozenResult(t *testing.T) {
@@ -34,7 +34,7 @@ func TestHavenPlainFailureKeepsDiagnosticOutsideFrozenResult(t *testing.T) {
 		}
 		return nil
 	}
-	principal := authorization.Principal{
+	principal := auth.Principal{
 		TenantID: "tenant",
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

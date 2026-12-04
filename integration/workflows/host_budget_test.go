@@ -10,33 +10,34 @@ import (
 	"testing"
 	"time"
 
-	"github.com/woxQAQ/haven/authorization"
-	"github.com/woxQAQ/haven/egress"
 	"github.com/woxQAQ/haven/internal/application"
+	"github.com/woxQAQ/haven/internal/auth"
+	"github.com/woxQAQ/haven/internal/egress"
 	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/sandbox"
+	"github.com/woxQAQ/haven/internal/store"
+	"github.com/woxQAQ/haven/internal/tenant"
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
 	"github.com/woxQAQ/haven/internal/workflow"
-	"github.com/woxQAQ/haven/quota"
-	"github.com/woxQAQ/haven/sandbox"
 	"github.com/woxQAQ/haven/types"
 )
 
 // hostRuntime is the logical budget one cold fixture VM freezes: its disk and
 // its admitted memory margin and vCPUs.
-func hostRuntime() quota.HostBound {
+func hostRuntime() store.HostBound {
 	shape := testfixture.ColdShape
-	return quota.HostBound{
+	return store.HostBound{
 		Bytes:     shape.DiskMiB << 20,
 		MemoryMiB: shape.MemoryMiB + 128,
 		CPUs:      int64(shape.VCPUs),
 	}
 }
 
-func hostUsage(t *testing.T, service *application.App) quota.HostBound {
+func hostUsage(t *testing.T, service *application.App) store.HostBound {
 	t.Helper()
-	usage, err := quota.HostUsage(context.Background(), service.State.Database())
+	usage, err := store.HostUsage(context.Background(), service.State.Database())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,7 +64,7 @@ func TestHavenHostBudgetSerializesConcurrentAdmission(t *testing.T) {
 	}, nil)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	principal := authorization.Principal{
+	principal := auth.Principal{
 		TenantID: "tenant",
 	}
 	command := workflow.Intent{
@@ -123,7 +124,7 @@ func TestHavenHostBudgetCountsVMSurvivingRestart(t *testing.T) {
 	}, nil)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	principal := authorization.Principal{
+	principal := auth.Principal{
 		TenantID: "tenant",
 	}
 	claim := (testfixture.SandboxClaims{
@@ -187,7 +188,7 @@ func TestRunningForkChargesCaptureOnceAtAdmission(t *testing.T) {
 		Fault: faults.Check,
 	}, testfixture.RestorableBackend)
 	ctx := t.Context()
-	principal := authorization.Principal{
+	principal := auth.Principal{
 		TenantID: "tenant",
 	}
 	source := (testfixture.SandboxClaims{
@@ -209,12 +210,12 @@ func TestRunningForkChargesCaptureOnceAtAdmission(t *testing.T) {
 		t.Fatalf("expected a committed fork and capture before dispatch: %+v, %v", batch, err)
 	}
 	forecast := forkHostForecast(branches)
-	if n, err := quota.CountStepHostCharge(ctx, app.State.Database(), batch.ID, "fork_group", forecast); err != nil || n != 1 {
+	if n, err := store.CountStepHostCharge(ctx, app.State.Database(), batch.ID, "fork_group", forecast); err != nil || n != 1 {
 		t.Fatalf("fork group does not own the branch forecast: n=%d err=%v", n, err)
 	}
 	shape := testfixture.ColdShape
 	captureBytes := (2*shape.MemoryMiB + shape.DiskMiB + 224) << 20
-	want := quota.HostBound{
+	want := store.HostBound{
 		Bytes:     before.Bytes + forecast.Bytes + captureBytes,
 		MemoryMiB: before.MemoryMiB + forecast.MemoryMiB,
 		CPUs:      before.CPUs + forecast.CPUs,
@@ -246,7 +247,7 @@ func TestHavenForkBatchPeakSurvivesPartialAllocation(t *testing.T) {
 	}, testfixture.RestorableBackend)
 	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
 	defer cancel()
-	principal := authorization.Principal{
+	principal := auth.Principal{
 		TenantID: "tenant",
 	}
 	claim := (testfixture.SandboxClaims{
@@ -263,11 +264,11 @@ func TestHavenForkBatchPeakSurvivesPartialAllocation(t *testing.T) {
 		t.Fatal(err)
 	}
 	// One source disk, one shared checkpoint (disk + RAM), and one disk per branch.
-	wantTenant := quota.Usage{
+	wantTenant := tenant.Usage{
 		Slots:      1 + branches,
 		StorageMiB: (2+branches)*shape.DiskMiB + shape.MemoryMiB,
 	}
-	if _, err = service.Tenants.PutTenant(ctx, authorization.Principal{
+	if _, err = service.Tenants.PutTenant(ctx, auth.Principal{
 		Root: true,
 	}, types.Tenant{
 		ID:            principal.TenantID,
@@ -308,13 +309,13 @@ func TestHavenForkBatchPeakSurvivesPartialAllocation(t *testing.T) {
 		t.Fatalf("allocation did not reach the last funded branch: branches=%d err=%v", funded.Load(), err)
 	}
 	forecast := forkHostForecast(branches)
-	wantHost := quota.HostBound{
+	wantHost := store.HostBound{
 		Bytes:     before.Bytes + forecast.Bytes,
 		MemoryMiB: before.MemoryMiB + forecast.MemoryMiB,
 		CPUs:      before.CPUs + forecast.CPUs,
 	}
-	parentStorage := quota.Cost{
-		CostIdentity: quota.CostIdentity{
+	parentStorage := tenant.Cost{
+		CostIdentity: tenant.CostIdentity{
 			TenantID:        principal.TenantID,
 			Kind:            "pending_storage",
 			Key:             accepted.ID + ":fork_group",
@@ -325,16 +326,16 @@ func TestHavenForkBatchPeakSurvivesPartialAllocation(t *testing.T) {
 	assertBudget := func(parentCharges int64) {
 		t.Helper()
 		db := service.State.Database()
-		if got, err := quota.TenantUsage(ctx, db, principal.TenantID); err != nil || got != wantTenant {
+		if got, err := tenant.TenantUsage(ctx, db, principal.TenantID); err != nil || got != wantTenant {
 			t.Fatal("batch tenant usage", got, wantTenant, err)
 		}
 		if got := hostUsage(t, service); got != wantHost {
 			t.Fatal("batch host usage", got, wantHost)
 		}
-		if got, err := quota.CountMatchingCost(ctx, db, parentStorage); err != nil || got != parentCharges {
+		if got, err := tenant.CountMatchingCost(ctx, db, parentStorage); err != nil || got != parentCharges {
 			t.Fatal("parent storage forecast", got, parentCharges, err)
 		}
-		if got, err := quota.CountStepHostCharge(ctx, db, accepted.ID, "fork_group", forecast); err != nil || got != parentCharges {
+		if got, err := store.CountStepHostCharge(ctx, db, accepted.ID, "fork_group", forecast); err != nil || got != parentCharges {
 			t.Fatal("parent host forecast", got, parentCharges, err)
 		}
 	}
@@ -376,7 +377,7 @@ func TestHavenForkRetiresForecastAfterAllocationFailure(t *testing.T) {
 	}, testfixture.RestorableBackend)
 	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
 	defer cancel()
-	principal := authorization.Principal{
+	principal := auth.Principal{
 		TenantID: "tenant",
 	}
 	source := (testfixture.SandboxClaims{
@@ -390,7 +391,7 @@ func TestHavenForkRetiresForecastAfterAllocationFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	hostBefore := hostUsage(t, service)
-	tenantBefore, err := quota.TenantUsage(ctx, service.State.Database(), principal.TenantID)
+	tenantBefore, err := tenant.TenantUsage(ctx, service.State.Database(), principal.TenantID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -423,8 +424,8 @@ func TestHavenForkRetiresForecastAfterAllocationFailure(t *testing.T) {
 	if err != nil || group.State.Phase != "compensating" || group.State.Batch != nil {
 		t.Fatal("expected unallocated fork in compensation", group.State, err)
 	}
-	parentStorage := quota.Cost{
-		CostIdentity: quota.CostIdentity{
+	parentStorage := tenant.Cost{
+		CostIdentity: tenant.CostIdentity{
 			TenantID:        principal.TenantID,
 			Kind:            "pending_storage",
 			Key:             accepted.ID + ":fork_group",
@@ -432,10 +433,10 @@ func TestHavenForkRetiresForecastAfterAllocationFailure(t *testing.T) {
 		},
 		StorageMiB: branches * testfixture.ColdShape.DiskMiB,
 	}
-	if count, err := quota.CountMatchingCost(ctx, service.State.Database(), parentStorage); err != nil || count != 1 {
+	if count, err := tenant.CountMatchingCost(ctx, service.State.Database(), parentStorage); err != nil || count != 1 {
 		t.Fatal("lost original storage forecast before compensation committed", count, err)
 	}
-	if count, err := quota.CountStepHostCharge(ctx, service.State.Database(), accepted.ID, "fork_group", forkHostForecast(branches)); err != nil || count != 1 {
+	if count, err := store.CountStepHostCharge(ctx, service.State.Database(), accepted.ID, "fork_group", forkHostForecast(branches)); err != nil || count != 1 {
 		t.Fatal("lost original host forecast before compensation committed", count, err)
 	}
 	assertNoForkBranches(t, service, accepted.ID)
@@ -452,16 +453,16 @@ func TestHavenForkRetiresForecastAfterAllocationFailure(t *testing.T) {
 	}
 	assertNoForkBranches(t, service, accepted.ID)
 	db := service.State.Database()
-	if count, err := quota.CountMatchingCost(ctx, db, parentStorage); err != nil || count != 0 {
+	if count, err := tenant.CountMatchingCost(ctx, db, parentStorage); err != nil || count != 0 {
 		t.Fatal("original storage forecast survived compensation", count, err)
 	}
-	if count, err := quota.CountStepHostCharge(ctx, db, accepted.ID, "fork_group", quota.HostBound{}); err != nil || count != 1 {
+	if count, err := store.CountStepHostCharge(ctx, db, accepted.ID, "fork_group", store.HostBound{}); err != nil || count != 1 {
 		t.Fatal("original fork host charge was not cleared", count, err)
 	}
 	if got := hostUsage(t, service); got != hostBefore {
 		t.Fatal("compensation changed source host usage", got, hostBefore)
 	}
-	if got, err := quota.TenantUsage(ctx, db, principal.TenantID); err != nil || got != tenantBefore {
+	if got, err := tenant.TenantUsage(ctx, db, principal.TenantID); err != nil || got != tenantBefore {
 		t.Fatal("compensation changed source tenant usage", got, tenantBefore, err)
 	}
 	for _, target := range group.Input.Targets {
@@ -483,9 +484,9 @@ func (networkCapacityError) Is(target error) bool {
 	return target == errs.ErrExhausted
 }
 
-func forkHostForecast(branches int64) quota.HostBound {
+func forkHostForecast(branches int64) store.HostBound {
 	shape, runtime := testfixture.ColdShape, hostRuntime()
-	return quota.HostBound{
+	return store.HostBound{
 		Bytes:     branches * ((2*(shape.MemoryMiB+shape.DiskMiB) + 64) << 20),
 		MemoryMiB: branches * runtime.MemoryMiB,
 		CPUs:      branches * runtime.CPUs,

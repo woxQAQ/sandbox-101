@@ -1,0 +1,275 @@
+package machine
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"reflect"
+
+	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/loom"
+	"github.com/woxQAQ/haven/internal/loom/host"
+	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
+	"github.com/woxQAQ/haven/internal/machine/internal/dbgen"
+	"github.com/woxQAQ/haven/internal/store"
+	"github.com/woxQAQ/haven/internal/tenant"
+	"github.com/woxQAQ/haven/internal/workflow"
+	"github.com/woxQAQ/haven/types"
+)
+
+// QuotaDestination freezes the parent workflow that receives a resource slot.
+type QuotaDestination struct {
+	OperationID string `json:"operation_id"`
+	Kind        string `json:"kind"`
+	ID          string `json:"id"`
+	SnapshotID  string `json:"snapshot_id"`
+}
+
+// ResourceInput is the cross-domain intent; it is not a mutable VM record.
+type ResourceInput struct {
+	SlotAssignment         *workflow.StepInputRef  `json:"slot_assignment,omitempty"`
+	SlotBudget             tenant.SlotBudget       `json:"slot_budget"`
+	FailureSlotDestination *QuotaDestination       `json:"failure_slot_destination,omitempty"`
+	SlotDestination        *QuotaDestination       `json:"slot_destination,omitempty"`
+	StopOperation          string                  `json:"stop_operation,omitempty"`
+	Ancestors              []workflow.StepInputRef `json:"ancestors,omitempty"`
+	DiskKey                string                  `json:"disk_key"`
+	SlotOperation          string                  `json:"slot_operation"`
+	RuntimeBytes           int64                   `json:"runtime_bytes"`
+	BackingHolder          string                  `json:"backing_holder,omitempty"`
+	RestoreMaterials       *loom.RestoreMaterials  `json:"restore_materials,omitempty"`
+	Restore                *SnapshotSource         `json:"restore,omitempty"`
+	Captures               []CaptureStep           `json:"captures,omitempty"`
+	DiskIdentity           *loom.FileIdentity      `json:"disk_identity,omitempty"`
+	Resource               loomtypes.Resource      `json:"resource"`
+	Image                  host.ImageManifest      `json:"image"`
+	TenantID               string                  `json:"tenant_id"`
+	SandboxID              string                  `json:"sandbox_id"`
+	SourceOperation        string                  `json:"source_operation,omitempty"`
+}
+
+type ResourceState struct {
+	Materials      *loom.RestoreMaterials `json:"restore_materials,omitempty"`
+	BackingReady   bool                   `json:"backing_ready,omitempty"`
+	RestoreBlocked bool                   `json:"restore_blocked,omitempty"`
+	DiskIdentity   *loom.FileIdentity     `json:"disk_identity,omitempty"`
+	Observation    *loomtypes.Observation `json:"observation,omitempty"`
+	Phase          string                 `json:"phase"`
+	Witness        string                 `json:"result_instance,omitempty"`
+	Error          string                 `json:"error,omitempty"`
+}
+
+type ResourceStep struct {
+	OperationID      string
+	Key              string
+	Action           string
+	Hash             string
+	Status           string
+	Candidate        string
+	ExpectedInstance string
+	Input            ResourceInput
+	State            ResourceState
+}
+
+func LoadResourceStep(ctx context.Context, query store.TransactionalDB, id string) (ResourceStep, error) {
+	return store.WithReadTx(ctx, query, func(tx *sql.Tx) (ResourceStep, error) {
+		return LoadResourceStepInTx(ctx, tx, id)
+	})
+}
+
+func LoadResourceStepInTx(ctx context.Context, tx *sql.Tx, id string) (ResourceStep, error) {
+	q := dbgen.New(tx)
+	row, err := q.GetStep(ctx, dbgen.GetStepParams{
+		OperationID: id,
+		StepKey:     "resource",
+	})
+	if err != nil {
+		return ResourceStep{}, err
+	}
+	step := ResourceStep{
+		OperationID:      row.OperationID,
+		Key:              row.StepKey,
+		Action:           row.Action,
+		Status:           row.Status,
+		Hash:             row.InputHash,
+		Candidate:        row.CandidateResourceID,
+		ExpectedInstance: row.ExpectedInstance,
+	}
+	input := row.Input
+	if workflow.Digest(input) != step.Hash {
+		return step, fmt.Errorf("%w: resource step input checksum mismatch", errs.ErrManualRecovery)
+	}
+	if err = json.Unmarshal(input, &step.Input); err != nil {
+		return step, fmt.Errorf("%w: invalid resource step input: %v", errs.ErrManualRecovery, err)
+	}
+	state, present, err := store.UnmarshalDoc[ResourceState](row.Progress)
+	if err != nil {
+		return step, fmt.Errorf("%w: resource progress unavailable for %s: %v", errs.ErrManualRecovery, id, err)
+	}
+	if !present {
+		return step, fmt.Errorf("%w: resource progress missing for %s", errs.ErrManualRecovery, id)
+	}
+	if state.Phase != row.Phase.String {
+		return step, fmt.Errorf("%w: resource step phase disagrees with its progress", errs.ErrManualRecovery)
+	}
+	step.State = state
+	if step.Input.Resource.VMID != step.Candidate || step.Input.TenantID == "" || step.Input.SandboxID == "" || step.Input.Resource.Instance == "" {
+		return step, fmt.Errorf("%w: resource step candidate proof missing", errs.ErrManualRecovery)
+	}
+	if row.ImageDigest != step.Input.Resource.Config.Image {
+		return step, fmt.Errorf("%w: resource step image identity disagrees with its frozen input", errs.ErrManualRecovery)
+	}
+	return step, nil
+}
+
+func TransitionResource(ctx context.Context, tx *sql.Tx, step ResourceStep, next ResourceState, status string) error {
+	current, err := LoadResourceStepInTx(ctx, tx, step.OperationID)
+	if err != nil {
+		return err
+	}
+	if current.Hash != step.Hash || !reflect.DeepEqual(current.State, step.State) {
+		return fmt.Errorf("resource step %s changed before transition", step.OperationID)
+	}
+	if next.Materials != nil && !reflect.DeepEqual(step.Input.Resource, next.Materials.Resource) {
+		return fmt.Errorf("restore materials belong to a different resource")
+	}
+	return store.RequireOne(dbgen.New(tx).TransitionResource(ctx, dbgen.TransitionResourceParams{
+		OperationID:    step.OperationID,
+		InputHash:      step.Hash,
+		PreviousStatus: step.Status,
+		NextStatus:     status,
+		Progress:       workflow.Encode(next),
+		PreviousPhase: sql.NullString{
+			String: step.State.Phase,
+			Valid:  true,
+		},
+		NextPhase: sql.NullString{
+			String: next.Phase,
+			Valid:  true,
+		},
+	}))
+}
+
+type FreshRequest struct {
+	TenantID string      `json:"tenant_id"`
+	Key      string      `json:"key"`
+	Image    string      `json:"image"`
+	Shape    types.Shape `json:"shape"`
+}
+
+type ReleaseRequest struct {
+	TenantID  string `json:"tenant_id"`
+	Key       string `json:"key"`
+	SandboxID string `json:"sandbox_id"`
+}
+
+type CloneRequest struct {
+	TenantID   string `json:"tenant_id"`
+	Key        string `json:"key"`
+	SnapshotID string `json:"snapshot_id"`
+}
+
+type RestoreRequest struct {
+	TenantID         string `json:"tenant_id"`
+	Key              string `json:"key"`
+	SandboxID        string `json:"sandbox_id"`
+	SnapshotID       string `json:"snapshot_id"`
+	ExpectedInstance string `json:"expected_instance"`
+	StopOperationID  string `json:"stop_operation_id"`
+}
+
+type provisionRequest interface {
+	FreshRequest | CloneRequest | RestoreRequest
+	// operationRequest fixes the resource action and parameters used for replay.
+	operationRequest() workflow.Request
+}
+
+// NewProvisionOperationRequest binds the original resource parameters and optional tenant command.
+func NewProvisionOperationRequest[T provisionRequest](request T, claim *workflow.Intent) workflow.Request {
+	r := request.operationRequest()
+	r.Command = claim
+	return r
+}
+
+func (r FreshRequest) operationRequest() workflow.Request {
+	return workflow.Request{
+		Action: "claim",
+		Resource: &workflow.ResourceRequest{
+			TenantID: r.TenantID,
+			Key:      r.Key,
+			Image:    r.Image,
+			Shape:    r.Shape,
+		},
+	}
+}
+
+func (r CloneRequest) operationRequest() workflow.Request {
+	return workflow.Request{
+		Action: "clone",
+		Resource: &workflow.ResourceRequest{
+			TenantID:   r.TenantID,
+			Key:        r.Key,
+			SnapshotID: r.SnapshotID,
+		},
+	}
+}
+
+func (r RestoreRequest) operationRequest() workflow.Request {
+	return workflow.Request{
+		Action: "restore",
+		Resource: &workflow.ResourceRequest{
+			TenantID:         r.TenantID,
+			Key:              r.Key,
+			SandboxID:        r.SandboxID,
+			SnapshotID:       r.SnapshotID,
+			ExpectedInstance: r.ExpectedInstance,
+			StopOperationID:  r.StopOperationID,
+		},
+	}
+}
+
+func (r ReleaseRequest) OperationRequest() workflow.Request {
+	return workflow.Request{
+		Action: "release",
+		Resource: &workflow.ResourceRequest{
+			TenantID:  r.TenantID,
+			Key:       r.Key,
+			SandboxID: r.SandboxID,
+		},
+	}
+}
+
+func (r SnapshotDeleteRequest) operationRequest() workflow.Request {
+	return workflow.Request{
+		Action: "snapshot_delete",
+		Resource: &workflow.ResourceRequest{
+			TenantID:   r.TenantID,
+			Key:        r.Key,
+			SnapshotID: r.SnapshotID,
+		},
+	}
+}
+
+// ResourceAdmission carries one child's frozen identity through the parent
+// transaction. Its fields are required facts, not optional execution modes.
+type ResourceAdmission struct {
+	Child     workflow.State
+	Kind      string
+	Candidate string
+	Request   workflow.Request
+}
+
+// ResourceParent joins a control workflow to a resource admission transaction.
+// Implementations verify their frozen intent; Loom never receives this port.
+type ResourceParent interface {
+	// AdmitResource records the parent handoff in the resource admission transaction.
+	AdmitResource(ctx context.Context, tx *sql.Tx, admission ResourceAdmission) error
+}
+
+func AdmitResourceParent(ctx context.Context, tx *sql.Tx, parent ResourceParent, request ResourceAdmission) error {
+	if parent == nil {
+		return nil
+	}
+	return parent.AdmitResource(ctx, tx, request)
+}

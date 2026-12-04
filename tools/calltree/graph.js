@@ -133,7 +133,7 @@ function packageLayout() {
   const labels = [...packagesByName.keys()].sort();
   const priority = [
     "github.com/woxQAQ/haven/cmd/haven",
-    "github.com/woxQAQ/haven/api",
+    "github.com/woxQAQ/haven/internal/api",
     "github.com/woxQAQ/haven/internal/application",
   ];
   const order = [

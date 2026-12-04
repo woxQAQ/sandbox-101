@@ -14,8 +14,8 @@ import tempfile
 
 
 PROJECT = Path(__file__).resolve().parent.parent
-IMAGE_PACKAGE = "github.com/woxQAQ/haven/image"
-GC_PACKAGE = "github.com/woxQAQ/haven/gc"
+IMAGE_PACKAGE = "github.com/woxQAQ/haven/internal/image"
+GC_PACKAGE = "github.com/woxQAQ/haven/internal/gc"
 LAYERED_IMPORT = "TestActualLayeredEROFSImportAndExtraction"
 REQUIRED_TESTS = (
     (IMAGE_PACKAGE, LAYERED_IMPORT),
@@ -132,7 +132,7 @@ def preflight(logs):
     test = "TestActualMergedOCIExplicitSelectionAndVerification"
     result = capture(logs, "merged-import", [
         "go", "test", "-json", "-run", f"^{test}$",
-        "-count=1", "-timeout=60s", "./image",
+        "-count=1", "-timeout=60s", "./internal/image",
     ], env={**os.environ, **REQUIRED_ENV})
     check_positive(logs, result, [(IMAGE_PACKAGE, test)])
 
@@ -157,7 +157,7 @@ def negative(logs):
         test = LAYERED_IMPORT
         result = capture(logs, "negative", [
             go, "test", "-json", "-run", f"^{test}$",
-            "-count=1", "-timeout=60s", "./image",
+            "-count=1", "-timeout=60s", "./internal/image",
         ], env={**os.environ, **REQUIRED_ENV, "PATH": str(view)})
         stream = events(result)
         require(result.returncode != 0, "missing mkfs.erofs unexpectedly succeeded")

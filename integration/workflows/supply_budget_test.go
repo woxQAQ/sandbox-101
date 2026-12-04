@@ -5,19 +5,18 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/woxQAQ/haven/image"
+	"github.com/woxQAQ/haven/internal/image"
+	"github.com/woxQAQ/haven/internal/machine"
+	"github.com/woxQAQ/haven/internal/sandbox"
+	"github.com/woxQAQ/haven/internal/tenant"
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
-	"github.com/woxQAQ/haven/machine"
-	"github.com/woxQAQ/haven/quota"
-	"github.com/woxQAQ/haven/sandbox"
-	"github.com/woxQAQ/haven/supply"
 )
 
 func TestHavenSupplySlotBudgets(t *testing.T) {
 	testutil.ParallelLifecycle(t)
-	for _, budget := range []quota.SlotBudget{
+	for _, budget := range []tenant.SlotBudget{
 		{
 			Kind:  "sandbox_slot",
 			Units: 1,
@@ -46,11 +45,11 @@ func TestHavenSupplySlotBudgets(t *testing.T) {
 			}
 			operationRequest := machine.NewProvisionOperationRequest(request, nil)
 			operation, err := service.Provisioning.Admit(ctx, sandbox.ProvisionAdmission{
-				Request: supply.ProvisionRequest{
+				Request: sandbox.ProvisionRequest{
 					TenantID:         "tenant",
 					Key:              request.Key,
 					OperationRequest: operationRequest,
-					Spec: supply.ProvisionSpec{
+					Spec: sandbox.ProvisionSpec{
 						TenantID: "tenant",
 						Image:    testfixture.ColdImage,
 						Shape:    testfixture.ColdShape,

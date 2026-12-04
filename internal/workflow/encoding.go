@@ -7,8 +7,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 
+	"github.com/woxQAQ/haven/internal/store"
 	"github.com/woxQAQ/haven/internal/workflow/internal/dbgen"
-	"github.com/woxQAQ/haven/store"
 )
 
 func NewID(prefix string) string {

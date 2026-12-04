@@ -19,14 +19,14 @@ import (
 	"github.com/spf13/pflag"
 	"golang.org/x/sys/unix"
 
-	"github.com/woxQAQ/haven/api"
-	"github.com/woxQAQ/haven/authorization"
-	"github.com/woxQAQ/haven/common/logging"
-	"github.com/woxQAQ/haven/egress"
-	"github.com/woxQAQ/haven/guest"
+	"github.com/woxQAQ/haven/internal/api"
 	"github.com/woxQAQ/haven/internal/application"
-	"github.com/woxQAQ/haven/localuds"
-	"github.com/woxQAQ/haven/loom/host"
+	"github.com/woxQAQ/haven/internal/auth"
+	"github.com/woxQAQ/haven/internal/egress"
+	"github.com/woxQAQ/haven/internal/guest"
+	"github.com/woxQAQ/haven/internal/localuds"
+	"github.com/woxQAQ/haven/internal/logging"
+	"github.com/woxQAQ/haven/internal/loom/host"
 	"github.com/woxQAQ/haven/types"
 )
 
@@ -297,7 +297,7 @@ func maintain(ctx context.Context, cfg Daemon, service *application.App) {
 			return
 		case <-ticker.C:
 		case now := <-collect:
-			_, err := service.GC.Collect(ctx, authorization.Principal{
+			_, err := service.GC.Collect(ctx, auth.Principal{
 				Root:     true,
 				TenantID: "node-admin",
 			}, "gc:"+now.UTC().Format(time.RFC3339Nano), types.GCOptions{

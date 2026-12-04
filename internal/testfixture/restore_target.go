@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"sync"
 
-	loomtypes "github.com/woxQAQ/haven/loom/types"
+	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
 )
 
 type GenerationRuntime struct {

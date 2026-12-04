@@ -9,24 +9,24 @@ import (
 	"testing"
 	"time"
 
-	"github.com/woxQAQ/haven/authorization"
-	"github.com/woxQAQ/haven/egress"
 	"github.com/woxQAQ/haven/internal/application"
+	"github.com/woxQAQ/haven/internal/auth"
+	"github.com/woxQAQ/haven/internal/egress"
 	"github.com/woxQAQ/haven/internal/errs"
+	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
+	"github.com/woxQAQ/haven/internal/machine"
+	"github.com/woxQAQ/haven/internal/supply"
+	"github.com/woxQAQ/haven/internal/tenant"
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
 	"github.com/woxQAQ/haven/internal/workflow"
-	loomtypes "github.com/woxQAQ/haven/loom/types"
-	"github.com/woxQAQ/haven/machine"
-	"github.com/woxQAQ/haven/quota"
-	"github.com/woxQAQ/haven/supply"
 )
 
 func TestHavenRefillConservesPoolOccupation(t *testing.T) {
 	testutil.ParallelLifecycle(t)
 	service, runtime, _ := testapp.GoldenSupplyFixture(t, 1)
-	principal := authorization.Principal{
+	principal := auth.Principal{
 		TenantID: "tenant",
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -39,7 +39,7 @@ func TestHavenRefillConservesPoolOccupation(t *testing.T) {
 		reason := service.Workers.State(refill.ID).Err
 		t.Fatal(refill, reason, err)
 	}
-	usage, err := quota.TenantUsage(ctx, service.State.Database(), principal.TenantID)
+	usage, err := tenant.TenantUsage(ctx, service.State.Database(), principal.TenantID)
 	if err != nil || usage.Slots != 0 || usage.StorageMiB != 256 {
 		t.Fatal("ready warm VM has unexpected tenant cost", usage, err)
 	}
@@ -87,7 +87,7 @@ func TestHavenRestartRetiresUnclaimedWarmMember(t *testing.T) {
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			service, _, _ := testapp.GoldenSupplyFixture(t, 1)
-			principal := authorization.Principal{
+			principal := auth.Principal{
 				TenantID: "tenant",
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -152,7 +152,7 @@ func TestHavenRestartWithRemovedTargetFinishesPendingRefill(t *testing.T) {
 				}
 				return nil
 			})
-			principal := authorization.Principal{
+			principal := auth.Principal{
 				TenantID: "tenant",
 			}
 			snapshot := testapp.WarmSnapshot(t, service)
@@ -197,7 +197,7 @@ func TestHavenRestartWithRemovedTargetFinishesPendingRefill(t *testing.T) {
 			if cleanup.Input.Pool == nil || *cleanup.Input.Pool != ready || cleanup.Input.Source.State.Witness != ready.Instance {
 				t.Fatal("cleanup did not retain the successful clone witness", cleanup.Input.Pool)
 			}
-			usage, err := quota.TenantUsage(ctx, service.State.Database(), principal.TenantID)
+			usage, err := tenant.TenantUsage(ctx, service.State.Database(), principal.TenantID)
 			if err != nil || usage.Slots != 1 || usage.StorageMiB != 256 {
 				t.Fatal("expected only the golden snapshot and the claimed clone to remain charged", usage, err)
 			}
@@ -210,7 +210,7 @@ func TestHavenRestartRetriesOnlyOriginalWarmIDs(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 	service, _, _ := testapp.GoldenSupplyFixture(t, 2)
-	principal := authorization.Principal{
+	principal := auth.Principal{
 		TenantID: "tenant",
 	}
 	refill := workflow.Intent{
@@ -280,7 +280,7 @@ func TestHavenFailedRefillRetainsPoolSlot(t *testing.T) {
 	runtime.Mu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	failed, err := service.CommandAdmission.Execute(ctx, authorization.Principal{
+	failed, err := service.CommandAdmission.Execute(ctx, auth.Principal{
 		TenantID: "tenant",
 	}, "refill", workflow.Intent{
 		Action:     "refill",
@@ -297,7 +297,7 @@ func TestHavenFailedRefillRetainsPoolSlot(t *testing.T) {
 	if err != nil || warm != 0 {
 		t.Fatal("failed refill published a warm VM", warm, err)
 	}
-	usage, err := quota.TenantUsage(ctx, service.State.Database(), reservation.TenantID)
+	usage, err := tenant.TenantUsage(ctx, service.State.Database(), reservation.TenantID)
 	if err != nil || usage.Slots != 0 {
 		t.Fatal("failed refill charged a sandbox slot", usage, err)
 	}
@@ -318,7 +318,7 @@ func TestHavenBuildWarmupCrashDoesNotReplay(t *testing.T) {
 		}
 		return nil
 	}
-	acceptedRecord, err := service.Supply.AdmitBuild(context.Background(), authorization.Principal{
+	acceptedRecord, err := service.Supply.AdmitBuild(context.Background(), auth.Principal{
 		TenantID: "tenant",
 	}, "build", workflow.Intent{
 		Action: "build",
@@ -344,7 +344,7 @@ func TestHavenBuildWarmupCrashDoesNotReplay(t *testing.T) {
 	service = testapp.ReopenCloneService(t, service, service.Options.Backend)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	failed, err := service.OperationMonitor.Wait(ctx, authorization.Principal{
+	failed, err := service.OperationMonitor.Wait(ctx, auth.Principal{
 		TenantID: "tenant",
 	}, acceptedRecord.ID)
 	if err == nil || failed.Status != "failed" || executions.Load() != 0 {
@@ -385,7 +385,7 @@ func TestHavenBuildPublishesSnapshotWithoutReplacingFailures(t *testing.T) {
 					return ctx.Err()
 				}
 			}, testfixture.RestorableBackend)
-			principal := authorization.Principal{
+			principal := auth.Principal{
 				TenantID: "tenant",
 			}
 			build, err := service.Supply.AdmitBuild(ctx, principal, "rolling-build", workflow.Intent{
@@ -444,7 +444,7 @@ func TestHavenBuildPublishesSnapshotWithoutReplacingFailures(t *testing.T) {
 func TestHavenBuildAndSnapshotClaim(t *testing.T) {
 	testutil.ParallelLifecycle(t)
 	service, _, _, _ := testapp.SandboxFixtureWithBackend(t, nil, testfixture.RestorableBackend)
-	principal := authorization.Principal{
+	principal := auth.Principal{
 		TenantID: "tenant",
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -489,7 +489,7 @@ func waitRestartCleanup(t *testing.T, ctx context.Context, service *application.
 	if err := service.State.Database().QueryRowContext(ctx, "SELECT id FROM operations WHERE scope_kind='node' AND idem_key=?", "warm-restart:"+refillID).Scan(&cleanupID); err != nil {
 		t.Fatal("restart did not admit cleanup", err)
 	}
-	if _, err := service.OperationMonitor.WaitManagement(ctx, authorization.Principal{
+	if _, err := service.OperationMonitor.WaitManagement(ctx, auth.Principal{
 		Root: true,
 	}, cleanupID); err != nil {
 		t.Fatal(err)

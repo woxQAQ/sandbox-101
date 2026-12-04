@@ -5,19 +5,19 @@ import (
 	"testing"
 	"time"
 
-	"github.com/woxQAQ/haven/authorization"
-	"github.com/woxQAQ/haven/egress"
+	"github.com/woxQAQ/haven/internal/auth"
+	"github.com/woxQAQ/haven/internal/egress"
+	"github.com/woxQAQ/haven/internal/sandbox"
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
 	"github.com/woxQAQ/haven/internal/workflow"
-	"github.com/woxQAQ/haven/sandbox"
 )
 
 func TestHavenSandboxOperationAuthorization(t *testing.T) {
 	testutil.ParallelLifecycle(t)
 	service, _, _, _ := testapp.SandboxFixtureWithBackend(t, nil, testfixture.RestorableBackend)
-	tenant := authorization.Principal{
+	tenant := auth.Principal{
 		TenantID: "tenant",
 	}
 	first := (testfixture.SandboxClaims{
@@ -89,7 +89,7 @@ func TestHavenSandboxOperationAuthorization(t *testing.T) {
 	if _, err = service.OperationMonitor.Get(ctx, scoped, fork.ID); err == nil {
 		t.Fatal("source sandbox credential read fork destination")
 	}
-	if _, err = service.OperationMonitor.Get(ctx, authorization.Principal{
+	if _, err = service.OperationMonitor.Get(ctx, auth.Principal{
 		TenantID: "other",
 	}, first.ID); err == nil {
 		t.Fatal("foreign tenant discovered operation")

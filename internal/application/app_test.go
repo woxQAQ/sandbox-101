@@ -7,22 +7,22 @@ import (
 	"testing"
 	"time"
 
-	"github.com/woxQAQ/haven/authorization"
-	"github.com/woxQAQ/haven/egress"
+	"github.com/woxQAQ/haven/internal/auth"
+	"github.com/woxQAQ/haven/internal/egress"
 	"github.com/woxQAQ/haven/internal/errs"
+	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
+	"github.com/woxQAQ/haven/internal/store"
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
 	"github.com/woxQAQ/haven/internal/workflow"
-	loomtypes "github.com/woxQAQ/haven/loom/types"
-	"github.com/woxQAQ/haven/store"
 )
 
 func TestHavenDrainPreservesReplayAndRunningAdmission(t *testing.T) {
 	testutil.ParallelLifecycle(t)
 	service, _, _, _ := testapp.SandboxFixture(t)
 	ctx := context.Background()
-	principal := authorization.Principal{
+	principal := auth.Principal{
 		TenantID: "tenant",
 	}
 	command := workflow.Intent{
@@ -38,11 +38,11 @@ func TestHavenDrainPreservesReplayAndRunningAdmission(t *testing.T) {
 	if err != nil || original.Status != "succeeded" {
 		t.Fatal(original, err)
 	}
-	root := authorization.Principal{
+	root := auth.Principal{
 		Root:     true,
 		TenantID: "root",
 	}
-	for _, denied := range []authorization.Principal{
+	for _, denied := range []auth.Principal{
 		principal,
 		{
 			Root:      true,

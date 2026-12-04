@@ -1,0 +1,374 @@
+package sandbox
+
+import (
+	"database/sql"
+	"errors"
+	"fmt"
+	"reflect"
+	"slices"
+
+	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/loom"
+	"github.com/woxQAQ/haven/internal/machine"
+	"github.com/woxQAQ/haven/internal/store"
+	"github.com/woxQAQ/haven/internal/tenant"
+	"github.com/woxQAQ/haven/internal/workflow"
+)
+
+func (vr *VMReclamation) markDiscard(step *DiscardStep, phase string) error {
+	next := DiscardState{
+		Phase: phase,
+	}
+	if err := store.WithWriteTx(vr.ctx, vr.store.Database, func(tx *sql.Tx) error {
+		if _, err := vr.discardProof(vr.ctx, tx, *step); err != nil {
+			return err
+		}
+		if err := workflow.AdvancePhase(vr.ctx, tx, workflow.PhaseChange{
+			OperationID:    step.OperationID,
+			StepKey:        "discard",
+			InputHash:      step.Hash,
+			PreviousStatus: step.Status,
+			PreviousPhase:  step.State.Phase,
+			NextStatus:     "running",
+			NextPhase:      next.Phase,
+		}); err != nil {
+			return err
+		}
+		if phase == "stopped" {
+			if err := machine.RecordStopped(vr.ctx, tx, step.Input.Source.Candidate, step.Input.CurrentInstance, step.OperationID); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	step.State, step.Status = next, "running"
+	return vr.fault("discard_" + phase)
+}
+
+func (vr *VMReclamation) discardGenerationSet(step DiscardStep) ([]machine.ResourceStep, error) {
+	return store.WithReadTx(vr.ctx, vr.store.Database, func(tx *sql.Tx) ([]machine.ResourceStep, error) {
+		if _, err := vr.discardProof(vr.ctx, tx, step); err != nil {
+			return nil, err
+		}
+		return vr.proofs.CleanupGenerations(vr.ctx, tx, step.Input.Source, machine.CostHolder{
+			Kind: "cleanup",
+			ID:   step.OperationID + ":discard",
+		})
+	})
+}
+
+func (vr *VMReclamation) runDiscard(step DiscardStep) error {
+	if workflow.IsTerminal(step.Status) {
+		return nil
+	}
+	generations, err := vr.discardGenerationSet(step)
+	if err != nil {
+		return err
+	}
+	if _, err = store.WithReadTx(vr.ctx, vr.store.Database, func(tx *sql.Tx) (struct{}, error) {
+		_, err := vr.discardProof(vr.ctx, tx, step)
+		return struct{}{}, err
+	}); err != nil {
+		return err
+	}
+	r := step.Input.Source.Input.Resource
+	if step.State.Phase == "admitted" {
+		if err = vr.markDiscard(&step, "stop_intent"); err != nil {
+			return err
+		}
+	}
+	if step.State.Phase == "stop_intent" {
+		// All journal-owned instances stop before inspection authorizes mutation.
+		for _, generation := range slices.Backward(generations) {
+			if err = vr.backend.Stop(vr.ctx, generation.Input.Resource); err != nil {
+				return err
+			}
+		}
+		for _, generation := range generations {
+			observation, err := vr.backend.Inspect(vr.ctx, generation.Input.Resource)
+			if err != nil {
+				return err
+			}
+			if observation.Alive {
+				return fmt.Errorf("%w: discard known instance exit unconfirmed", errs.ErrUnknown)
+			}
+		}
+		observation, err := vr.backend.Inspect(vr.ctx, r)
+		if err != nil {
+			return err
+		}
+		if observation.Alive {
+			return fmt.Errorf("%w: discard cannot prove candidate exit", errs.ErrUnknown)
+		}
+		for _, generation := range generations {
+			if err = vr.backend.SetNetworkEnabled(vr.ctx, generation.Input.Resource, false); err != nil {
+				return err
+			}
+		}
+		observation, err = vr.backend.Inspect(vr.ctx, r)
+		if err != nil {
+			return err
+		}
+		if observation.Alive || observation.Network {
+			return fmt.Errorf("%w: discard device shutdown unconfirmed", errs.ErrUnknown)
+		}
+		if err = vr.fault("discard_effect_stopped"); err != nil {
+			return err
+		}
+		if err = vr.markDiscard(&step, "stopped"); err != nil {
+			return err
+		}
+	}
+	if step.State.Phase == "stopped" {
+		if err = vr.markDiscard(&step, "remove_intent"); err != nil {
+			return err
+		}
+	}
+	if step.State.Phase == "remove_intent" {
+		for _, generation := range generations {
+			if err = vr.backend.Remove(vr.ctx, generation.Input.Resource); err != nil {
+				return err
+			}
+		}
+		observation, err := vr.backend.Inspect(vr.ctx, r)
+		if err != nil {
+			return err
+		}
+		if observation.Alive || observation.Network {
+			return fmt.Errorf("%w: discard host removal unconfirmed", errs.ErrUnknown)
+		}
+		if err = vr.fault("discard_effect_removed"); err != nil {
+			return err
+		}
+		if err = vr.markDiscard(&step, "removed"); err != nil {
+			return err
+		}
+	}
+	if step.State.Phase == "removed" {
+		if err = vr.inspectStoppedGenerations(generations); err != nil {
+			return err
+		}
+		intent, err := vr.discardDeletion(step)
+		if err != nil {
+			return err
+		}
+		paths, err := loom.ResumeDeletion(vr.ctx, vr.store.Directory, intent)
+		if err != nil {
+			return err
+		}
+		if err = loom.CheckLocalReaders(paths); err != nil {
+			return err
+		}
+		for _, path := range paths {
+			if err = loom.RemoveDeletionFile(vr.ctx, vr.store.Directory, intent, path); err != nil {
+				return err
+			}
+			if err = vr.fault("discard_unlinked"); err != nil {
+				return err
+			}
+		}
+		if err = loom.RemoveDeletionDirectories(vr.ctx, vr.store.Directory, intent); err != nil {
+			return err
+		}
+		if err = vr.fault("discard_effect_files_removed"); err != nil {
+			return err
+		}
+		if err = vr.markDiscard(&step, "files_removed"); err != nil {
+			return err
+		}
+	}
+	if step.State.Phase != "files_removed" {
+		return fmt.Errorf("unknown discard phase")
+	}
+	intent, err := store.LoadDeletionReceipt(vr.ctx, vr.store.Database, step.OperationID, "discard", r.Dir)
+	if err != nil {
+		return fmt.Errorf("discard lacks its recorded deletion intent: %w", err)
+	}
+	if err = loom.VerifyDeletionAbsence(intent); err != nil {
+		return fmt.Errorf("discard candidate files not proven absent: %w", err)
+	}
+	observation, err := vr.backend.Inspect(vr.ctx, r)
+	if err != nil {
+		return err
+	}
+	if observation.Alive || observation.Network {
+		return fmt.Errorf("%w: discard absence proof no longer matches host", errs.ErrUnknown)
+	}
+	if err = vr.inspectStoppedGenerations(generations); err != nil {
+		return err
+	}
+	return vr.completeDiscard(step)
+}
+
+func (vr *VMReclamation) discardDeletion(step DiscardStep) (loom.DeletionIntent, error) {
+	var intent loom.DeletionIntent
+	source := step.Input.Source
+	r := source.Input.Resource
+	intent, err := store.LoadDeletionReceipt(vr.ctx, vr.store.Database, step.OperationID, "discard", r.Dir)
+
+	if err == nil {
+		generations, err := vr.discardGenerationSet(step)
+		if err != nil {
+			return intent, err
+		}
+		if err = loom.VerifyVMSetDeletion(vr.store.Directory, intent, machine.GenerationDeletionMembers(generations), nil); err != nil {
+			return intent, err
+		}
+		return intent, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return intent, err
+	}
+	generations, err := vr.discardGenerationSet(step)
+	if err != nil {
+		return intent, err
+	}
+	intent, _, err = loom.InspectVMSetDeletion(vr.ctx, vr.store.Directory, machine.GenerationDeletionMembers(generations), nil)
+	if err != nil {
+		return intent, err
+	}
+	if err = store.WithWriteTx(vr.ctx, vr.store.Database, func(tx *sql.Tx) error {
+		if _, err = vr.discardProof(vr.ctx, tx, step); err != nil {
+			return err
+		}
+		return store.RecordDeletionReceipt(vr.ctx, tx, step.OperationID, "discard", intent)
+	}); err != nil {
+		return intent, err
+	}
+	return intent, vr.fault("discard_deletion_intent")
+}
+
+func (vr *VMReclamation) completeDiscard(step DiscardStep) error {
+	alreadyTerminal := false
+	if err := store.WithWriteTx(vr.ctx, vr.store.Database, func(tx *sql.Tx) error {
+		current, err := LoadDiscard(vr.ctx, tx, step.OperationID)
+		if err != nil {
+			return err
+		}
+		if workflow.IsTerminal(current.Status) {
+			alreadyTerminal = true
+			return nil
+		}
+		if current.Hash != step.Hash || !reflect.DeepEqual(current.State, step.State) || current.State.Phase != "files_removed" {
+			return fmt.Errorf("discard completion identity changed")
+		}
+		if _, err = vr.discardProof(vr.ctx, tx, step); err != nil {
+			return err
+		}
+		source, input := step.Input.Source, step.Input
+		generations, err := vr.proofs.CleanupGenerations(vr.ctx, tx, source, machine.CostHolder{
+			Kind: "cleanup",
+			ID:   step.OperationID + ":discard",
+		})
+		if err != nil {
+			return err
+		}
+		quotas := []struct {
+			kind      string
+			key       string
+			operation string
+			slots     int64
+			storage   int64
+		}{
+			{"pending_storage", source.OperationID + ":resource", source.OperationID, 0, source.Input.Resource.Config.Shape.DiskMiB},
+			{source.Input.SlotBudget.Kind, input.Request.SandboxID, source.Input.SlotOperation, source.Input.SlotBudget.Units, 0},
+		}
+		for _, generation := range generations[:len(generations)-1] {
+			quotas = append(quotas, struct {
+				kind      string
+				key       string
+				operation string
+				slots     int64
+				storage   int64
+			}{"vm_disk", generation.Input.DiskKey, generation.OperationID, 0, generation.Input.Resource.Config.Shape.DiskMiB})
+		}
+		for _, charge := range quotas {
+			if charge.kind == source.Input.SlotBudget.Kind && source.Input.FailureSlotDestination != nil {
+				// A frozen sleep destination keeps the slot charge; only its holder
+				// moves back to the paused sandbox this discard reinstates.
+				if err = returnSleepSlot(vr.ctx, tx, source.Input.FailureSlotDestination); err != nil {
+					return err
+				}
+			}
+		}
+		if err = vr.proofs.RetireVMPolicy(vr.ctx, tx, generations, step.OperationID); err != nil {
+			return err
+		}
+		for _, generation := range generations {
+			if err = machine.RetireGeneration(vr.ctx, tx, generation, vr.proofs.Snapshots()); err != nil {
+				return err
+			}
+		}
+		next := DiscardState{
+			Phase: "complete",
+		}
+		// The guarded VM row delete below retires the logical runtime charge; the
+		// retired generations already released their own peaks.
+		if err = machine.DeleteStopped(vr.ctx, tx, source.Candidate, input.CurrentInstance, step.OperationID); err != nil {
+			return err
+		}
+		operations := workflow.NewInTx(tx)
+		if err = machine.RetireDeletionReceipt(vr.ctx, tx, source.Input.Resource.Dir, step.OperationID, "discard"); err != nil {
+			return err
+		}
+		if err = machine.CompleteTransferredCleanup(vr.ctx, tx, "blocked:"+source.OperationID, source.OperationID); err != nil {
+			return err
+		}
+		if err = machine.CompletePendingCleanup(vr.ctx, tx, "discard:"+step.OperationID, step.OperationID); err != nil {
+			return err
+		}
+		// Each charge retires only after every business row that could answer for it
+		// is gone: the failed step's budget, the ancestor generations and this step's
+		// own cleanup. A frozen sleep slot is kept for the reinstated sandbox.
+		for _, charge := range quotas {
+			if charge.kind == source.Input.SlotBudget.Kind && source.Input.FailureSlotDestination != nil {
+				continue
+			}
+			cost := tenant.CostIdentity{
+				TenantID:        input.Request.TenantID,
+				Kind:            charge.kind,
+				Key:             charge.key,
+				SourceOperation: charge.operation,
+			}
+			count, err := CountCostHolders(vr.ctx, tx, cost)
+			if err != nil || count != 0 {
+				return fmt.Errorf("discard cost custody changed: %v", err)
+			}
+			if err = tenant.RetireMatchingCost(vr.ctx, tx, tenant.Cost{
+				CostIdentity: cost,
+				Slots:        charge.slots,
+				StorageMiB:   charge.storage,
+			}); err != nil {
+				return err
+			}
+		}
+		if err = workflow.AdvancePhase(vr.ctx, tx, workflow.PhaseChange{
+			OperationID:    step.OperationID,
+			StepKey:        "discard",
+			InputHash:      step.Hash,
+			PreviousStatus: "running",
+			PreviousPhase:  step.State.Phase,
+			NextStatus:     "succeeded",
+			NextPhase:      next.Phase,
+		}); err != nil {
+			return err
+		}
+		if err = operations.MarkSucceeded(vr.ctx, step.OperationID); err != nil {
+			return err
+		}
+		if source.Input.FailureSlotDestination != nil {
+			if err = reinstatePausedSandbox(vr.ctx, tx, source.Input.FailureSlotDestination); err != nil {
+				return err
+			}
+		}
+		return vr.fault("discard_completion_before_commit")
+	}); err != nil {
+		return err
+	}
+	if alreadyTerminal {
+		return nil
+	}
+	return vr.fault("discard_completed")
+}

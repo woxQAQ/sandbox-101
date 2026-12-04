@@ -7,16 +7,16 @@ import (
 	"testing"
 	"time"
 
-	"github.com/woxQAQ/haven/authorization"
-	"github.com/woxQAQ/haven/egress"
 	"github.com/woxQAQ/haven/internal/application"
+	"github.com/woxQAQ/haven/internal/auth"
+	"github.com/woxQAQ/haven/internal/egress"
 	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/machine"
+	"github.com/woxQAQ/haven/internal/sandbox"
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
 	"github.com/woxQAQ/haven/internal/workflow"
-	"github.com/woxQAQ/haven/machine"
-	"github.com/woxQAQ/haven/sandbox"
 )
 
 func TestPendingForkRetirementCanFinishWithMissingBranchLink(t *testing.T) {
@@ -25,7 +25,7 @@ func TestPendingForkRetirementCanFinishWithMissingBranchLink(t *testing.T) {
 	defer cancel()
 	faults := &testfixture.SnapshotFaults{}
 	service, runtime, manager := directFixtureWithFault(t, faults.Check)
-	principal := authorization.Principal{
+	principal := auth.Principal{
 		TenantID: "tenant",
 	}
 	source := (testfixture.SandboxClaims{
@@ -106,7 +106,7 @@ func TestPendingForkBranchesRequireTheirBatchOnRecovery(t *testing.T) {
 		}
 		return nil
 	}, testfixture.RestorableBackend)
-	principal := authorization.Principal{
+	principal := auth.Principal{
 		TenantID: "tenant",
 	}
 	source := (testfixture.SandboxClaims{

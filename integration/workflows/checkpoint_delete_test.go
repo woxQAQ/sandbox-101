@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/woxQAQ/haven/authorization"
-	"github.com/woxQAQ/haven/egress"
+	"github.com/woxQAQ/haven/internal/auth"
+	"github.com/woxQAQ/haven/internal/egress"
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
@@ -18,7 +18,7 @@ import (
 func TestHavenCheckpointDeleteRetainsForkBacking(t *testing.T) {
 	testutil.ParallelLifecycle(t)
 	service, _, _, _ := testapp.SandboxFixtureWithBackend(t, nil, testfixture.RestorableBackend)
-	principal := authorization.Principal{
+	principal := auth.Principal{
 		TenantID: "tenant",
 	}
 	claim := (testfixture.SandboxClaims{
@@ -46,7 +46,7 @@ func TestHavenCheckpointDeleteRetainsForkBacking(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = service.Lifecycle.AdmitCheckpointDelete(ctx, authorization.Principal{
+	if _, err = service.Lifecycle.AdmitCheckpointDelete(ctx, auth.Principal{
 		TenantID: "other",
 	}, "foreign", workflow.Intent{
 		Action:       "checkpoint_delete",
@@ -82,7 +82,7 @@ func TestHavenCheckpointDeleteRetainsForkBacking(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	report, err := service.GC.Collect(ctx, authorization.Principal{
+	report, err := service.GC.Collect(ctx, auth.Principal{
 		Root:     true,
 		TenantID: "root",
 	}, "gc", types.GCOptions{

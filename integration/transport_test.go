@@ -29,18 +29,18 @@ import (
 	"golang.org/x/sys/unix"
 	_ "modernc.org/sqlite"
 
-	"github.com/woxQAQ/haven/api"
-	"github.com/woxQAQ/haven/authorization"
-	"github.com/woxQAQ/haven/dataplane"
-	"github.com/woxQAQ/haven/egress"
-	"github.com/woxQAQ/haven/guest"
+	"github.com/woxQAQ/haven/internal/api"
 	"github.com/woxQAQ/haven/internal/application"
+	"github.com/woxQAQ/haven/internal/auth"
+	"github.com/woxQAQ/haven/internal/dataplane"
+	"github.com/woxQAQ/haven/internal/egress"
+	"github.com/woxQAQ/haven/internal/guest"
+	"github.com/woxQAQ/haven/internal/loom"
+	"github.com/woxQAQ/haven/internal/loom/host"
+	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/unixsock"
 	"github.com/woxQAQ/haven/internal/workflow"
-	"github.com/woxQAQ/haven/loom"
-	"github.com/woxQAQ/haven/loom/host"
-	loomtypes "github.com/woxQAQ/haven/loom/types"
 	pb "github.com/woxQAQ/haven/protocol"
 	"github.com/woxQAQ/haven/sdk"
 	"github.com/woxQAQ/haven/types"
@@ -736,7 +736,7 @@ func seedFixtureImage(t *testing.T, root string) string {
 	return manifest.Digest
 }
 
-func transportFixture(t *testing.T) (*application.App, *sdk.Client, authorization.Principal, string) {
+func transportFixture(t *testing.T) (*application.App, *sdk.Client, auth.Principal, string) {
 	return transportFixtureRoot(t, false, transportGuest{})
 }
 
@@ -750,7 +750,7 @@ var fixtureShape = types.Shape{
 	DiskMiB:   64,
 }
 
-func transportFixtureRoot(t *testing.T, longPath bool, guest guest.Agent) (*application.App, *sdk.Client, authorization.Principal, string) {
+func transportFixtureRoot(t *testing.T, longPath bool, guest guest.Agent) (*application.App, *sdk.Client, auth.Principal, string) {
 	t.Helper()
 	binary := os.Getenv("SANDBOX_AGENT_FIXTURE")
 	if binary == "" {
@@ -837,7 +837,7 @@ func transportFixtureRoot(t *testing.T, longPath bool, guest guest.Agent) (*appl
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	_, err = service.Tenants.PutTenant(ctx, authorization.Principal{
+	_, err = service.Tenants.PutTenant(ctx, auth.Principal{
 		Root: true,
 	}, types.Tenant{
 		ID:            "transport",
@@ -848,7 +848,7 @@ func transportFixtureRoot(t *testing.T, longPath bool, guest guest.Agent) (*appl
 	if err != nil {
 		t.Fatal(err)
 	}
-	principal := authorization.Principal{
+	principal := auth.Principal{
 		TenantID: "transport",
 	}
 	acceptedRecord, err := service.CommandAdmission.Execute(ctx, principal, "claim", workflow.Intent{

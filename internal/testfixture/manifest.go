@@ -4,10 +4,10 @@ import (
 	"context"
 	"testing"
 
-	"github.com/woxQAQ/haven/image"
+	"github.com/woxQAQ/haven/internal/image"
+	"github.com/woxQAQ/haven/internal/loom/host"
+	"github.com/woxQAQ/haven/internal/store"
 	"github.com/woxQAQ/haven/internal/workflow"
-	"github.com/woxQAQ/haven/loom/host"
-	"github.com/woxQAQ/haven/store"
 )
 
 // PublishManifest installs a fixture's sealed manifest using the same catalog transaction as the importer.

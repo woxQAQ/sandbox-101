@@ -5,7 +5,7 @@ import (
 
 	"github.com/spf13/pflag"
 
-	loader "github.com/woxQAQ/haven/common/config"
+	loader "github.com/woxQAQ/haven/internal/config"
 )
 
 type settings struct {

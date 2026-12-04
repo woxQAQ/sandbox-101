@@ -18,8 +18,8 @@ import (
 	"github.com/opencontainers/image-spec/specs-go"
 	v1 "github.com/opencontainers/image-spec/specs-go/v1"
 
-	"github.com/woxQAQ/haven/loom"
-	"github.com/woxQAQ/haven/loom/host"
+	"github.com/woxQAQ/haven/internal/loom"
+	"github.com/woxQAQ/haven/internal/loom/host"
 )
 
 func RequireEROFS(t *testing.T) {

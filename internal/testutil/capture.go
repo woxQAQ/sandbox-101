@@ -6,8 +6,8 @@ import (
 	"testing"
 
 	"github.com/woxQAQ/haven/internal/application"
-	"github.com/woxQAQ/haven/loom"
-	"github.com/woxQAQ/haven/machine"
+	"github.com/woxQAQ/haven/internal/loom"
+	"github.com/woxQAQ/haven/internal/machine"
 )
 
 func CapturePublished(t *testing.T, service *application.App, step machine.CaptureStep, want bool) {

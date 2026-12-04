@@ -5,9 +5,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/woxQAQ/haven/authorization"
-	"github.com/woxQAQ/haven/egress"
 	"github.com/woxQAQ/haven/internal/application"
+	"github.com/woxQAQ/haven/internal/auth"
+	"github.com/woxQAQ/haven/internal/egress"
 	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/types"
 )
@@ -52,7 +52,7 @@ func (fixture SandboxClaims) claim(t *testing.T, key string, env map[string]type
 	for _, candidate := range versions {
 		version = candidate
 	}
-	acceptedOperation, err := service.Sandboxes.AdmitClaim(context.Background(), authorization.Principal{
+	acceptedOperation, err := service.Sandboxes.AdmitClaim(context.Background(), auth.Principal{
 		TenantID: "tenant",
 	}, key, workflow.Intent{
 		Action:             "claim",
@@ -68,7 +68,7 @@ func (fixture SandboxClaims) claim(t *testing.T, key string, env map[string]type
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	acceptedOperation, err = service.OperationMonitor.Wait(ctx, authorization.Principal{
+	acceptedOperation, err = service.OperationMonitor.Wait(ctx, auth.Principal{
 		TenantID: "tenant",
 	}, acceptedOperation.ID)
 	if err != nil {

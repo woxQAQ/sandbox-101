@@ -5,9 +5,9 @@ import (
 	"net"
 	"sync"
 
-	"github.com/woxQAQ/haven/egress"
-	"github.com/woxQAQ/haven/guest"
-	loomtypes "github.com/woxQAQ/haven/loom/types"
+	"github.com/woxQAQ/haven/internal/egress"
+	"github.com/woxQAQ/haven/internal/guest"
+	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
 )
 
 type WorkloadFixture struct {

@@ -6,14 +6,14 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/woxQAQ/haven/authorization"
-	"github.com/woxQAQ/haven/image"
 	"github.com/woxQAQ/haven/internal/application"
+	"github.com/woxQAQ/haven/internal/auth"
+	"github.com/woxQAQ/haven/internal/image"
+	"github.com/woxQAQ/haven/internal/loom/host"
+	"github.com/woxQAQ/haven/internal/loom/imageimport"
+	"github.com/woxQAQ/haven/internal/store"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/workflow"
-	"github.com/woxQAQ/haven/loom/host"
-	"github.com/woxQAQ/haven/loom/imageimport"
-	"github.com/woxQAQ/haven/store"
 )
 
 // NativeImageFixture runs the durable importer in a private App.
@@ -61,7 +61,7 @@ func NativeImageFixtureAt(t *testing.T, directory string) *NativeImageFixture {
 }
 
 func (fixture *NativeImageFixture) ImportOCI(ctx context.Context, options imageimport.ImageImportOptions) (host.ImageManifest, error) {
-	root := authorization.Principal{
+	root := auth.Principal{
 		Root:     true,
 		TenantID: "root",
 	}

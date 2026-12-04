@@ -9,12 +9,13 @@ import (
 
 	"github.com/woxQAQ/haven/internal/application"
 	"github.com/woxQAQ/haven/internal/errs"
+	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
+	"github.com/woxQAQ/haven/internal/machine"
+	"github.com/woxQAQ/haven/internal/sandbox"
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
 	"github.com/woxQAQ/haven/internal/workflow"
-	loomtypes "github.com/woxQAQ/haven/loom/types"
-	"github.com/woxQAQ/haven/machine"
 )
 
 func TestHavenRestoreStoppedTargetDiscard(t *testing.T) {
@@ -57,7 +58,7 @@ func TestHavenRestoreStoppedTargetDiscard(t *testing.T) {
 				t.Fatal("failure lost old/new disk debt", cost, err)
 			}
 			faults.Set(nil)
-			discard, err := service.VMReclamation.AdmitDiscard(context.Background(), machine.DiscardRequest{
+			discard, err := service.VMReclamation.AdmitDiscard(context.Background(), sandbox.DiscardRequest{
 				TenantID:          "tenant",
 				Key:               "discard-target",
 				SandboxID:         request.SandboxID,
@@ -148,7 +149,7 @@ func TestHavenRestoreStoppedTargetRepeated(t *testing.T) {
 	if first.Status != "succeeded" {
 		t.Fatal(first.State)
 	}
-	stop, err := service.Stops.AdmitStop(context.Background(), machine.StopRequest{
+	stop, err := service.Stops.AdmitStop(context.Background(), sandbox.StopRequest{
 		TenantID:         "tenant",
 		Key:              "stop-again",
 		SandboxID:        acceptedOperation.Result.SandboxID,

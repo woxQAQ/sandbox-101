@@ -8,9 +8,9 @@ import (
 	"encoding/json"
 	"fmt"
 
+	"github.com/woxQAQ/haven/internal/sandbox"
+	"github.com/woxQAQ/haven/internal/store"
 	"github.com/woxQAQ/haven/internal/workflow"
-	"github.com/woxQAQ/haven/sandbox"
-	"github.com/woxQAQ/haven/store"
 )
 
 // Validation supplies the read-only proof checks for store entrypoints.

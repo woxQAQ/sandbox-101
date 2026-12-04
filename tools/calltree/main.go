@@ -24,7 +24,7 @@ import (
 
 const (
 	daemon = "github.com/woxQAQ/haven/cmd/haven"
-	api    = "github.com/woxQAQ/haven/api"
+	api    = "github.com/woxQAQ/haven/internal/api"
 )
 
 type report struct {

@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/woxQAQ/haven/internal/errs"
-	"github.com/woxQAQ/haven/store"
+	"github.com/woxQAQ/haven/internal/store"
 )
 
 // ResumeFunc resumes one frozen workflow operation and reports whether this

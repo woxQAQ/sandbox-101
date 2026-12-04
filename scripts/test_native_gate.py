@@ -13,8 +13,8 @@ import unittest
 
 
 PROJECT = Path(__file__).resolve().parent.parent
-PACKAGE = "github.com/woxQAQ/haven/image"
-GC_PACKAGE = "github.com/woxQAQ/haven/gc"
+PACKAGE = "github.com/woxQAQ/haven/internal/image"
+GC_PACKAGE = "github.com/woxQAQ/haven/internal/gc"
 TESTS = (
     "TestActualLayeredEROFSImportAndExtraction",
     "TestActualSharedOCIHardlinksAndMetadata",
@@ -62,7 +62,7 @@ if Path(sys.argv[0]).name == "just":
     assert sys.argv[1:] == ["test-native"]
 else:
     assert sys.argv[1:] == ["test", "-json", "-run",
-        "^TestActualLayeredEROFSImportAndExtraction$", "-count=1", "-timeout=60s", "./image"]
+        "^TestActualLayeredEROFSImportAndExtraction$", "-count=1", "-timeout=60s", "./internal/image"]
     assert os.environ["GOWORK"] == "off"
     assert os.environ["SANDBOX_REQUIRE_EROFS_TESTS"] == "1"
     assert not (Path(os.environ["PATH"]) / "mkfs.erofs").exists()

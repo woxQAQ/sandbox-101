@@ -1,0 +1,494 @@
+package sandbox
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"reflect"
+
+	"github.com/woxQAQ/haven/internal/auth"
+	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/image"
+	"github.com/woxQAQ/haven/internal/loom"
+	"github.com/woxQAQ/haven/internal/machine"
+	"github.com/woxQAQ/haven/internal/sandbox/internal/dbgen"
+	"github.com/woxQAQ/haven/internal/store"
+	"github.com/woxQAQ/haven/internal/tenant"
+	"github.com/woxQAQ/haven/internal/workflow"
+)
+
+func (f *Forks) AdmitFork(ctx context.Context, principal auth.Principal, key string, command workflow.Intent) (workflow.State, error) {
+	var empty workflow.State
+	if command.Action != "fork" {
+		return empty, errs.InvalidInput("fork requires the fork action")
+	}
+	if principal.SandboxID != "" || (!principal.Root && principal.TenantID == "") {
+		return empty, errs.InvalidInput("fork requires tenant authority")
+	}
+	if key == "" || len(key) > 256 {
+		return empty, errs.InvalidInput("fork requires a key of 1..256 bytes")
+	}
+	unlock := f.tenantIdempotencyLocks.Lock(principal.TenantID, key)
+	defer unlock()
+	if acceptedOperation, found, err := f.resumeIfAccepted(ctx, principal, key, command); found || err != nil {
+		if found && err == nil && !workflow.IsTerminal(acceptedOperation.Status) {
+			group, lookup := LoadFork(ctx, f.store.Database, acceptedOperation.ID)
+			if lookup != nil {
+				return acceptedOperation, lookup
+			}
+			f.forkSecrets(group)
+		}
+		return acceptedOperation, err
+	}
+	// Keep the submitted count and policy before applying defaults or inheritance.
+	submitted := workflow.SanitizedCommand(command)
+	if f.opts.Guest == nil {
+		return empty, errs.InvalidInput("fork requires guest effects")
+	}
+	if command.Count == 0 {
+		command.Count = 1
+	}
+	if (command.SandboxID == "") == (command.CheckpointID == "") {
+		return empty, errs.InvalidInput("fork requires exactly one sandbox or checkpoint source")
+	}
+	if command.Count < 1 || command.Count > 32 {
+		return empty, errs.InvalidInput("fork count must be 1..32")
+	}
+	if f.admissionGate.Draining() {
+		return empty, fmt.Errorf("%w: node is draining", errs.ErrExhausted)
+	}
+	input := ForkInput{
+		RequestTenantID: principal.TenantID,
+		CallerRole:      workflow.CallerRole(principal),
+	}
+	if command.CheckpointID != "" {
+		binding, err := loadCheckpointRestoreSource(ctx, f.store.Database, f.proofs, principal.TenantID, command.CheckpointID)
+		if err != nil {
+			return empty, err
+		}
+		checkpoint, source := binding.Checkpoint, binding.Source
+		input.OwnerTenantID = checkpoint.TenantID
+		input.Snapshot = &source
+		input.Checkpoint = &checkpoint
+		input.Spec = ProvisionSpec{
+			TenantID:   checkpoint.TenantID,
+			Image:      source.Snapshot.Manifest.Config.Image,
+			Shape:      source.Snapshot.Manifest.Config.Shape,
+			SnapshotID: checkpoint.SnapshotID,
+		}
+	} else {
+		sandbox, err := LoadSandbox(ctx, f.store.Database, command.SandboxID, principal.TenantID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return empty, errs.ErrNotFound
+		}
+		if err != nil {
+			return empty, err
+		}
+		if sandbox.State != "running" && sandbox.State != "paused" {
+			return empty, fmt.Errorf("%w: sandbox is not forkable", errs.ErrConflict)
+		}
+		settings, err := LoadSettings(ctx, f.store.Database, sandbox.ID)
+		if err != nil {
+			return empty, err
+		}
+		if err = f.catalog.RequireUnfenced(ctx, sandbox.ID); err != nil {
+			return empty, err
+		}
+		input.SourceSandbox = &sandbox
+		input.OwnerTenantID = sandbox.TenantID
+		if command.Policy.Mode == "" {
+			command.Policy = settings.Policy
+		}
+		if sandbox.State == "paused" {
+			source, err := f.proofs.LoadSnapshotSourceForRestore(ctx, f.store.Database, sandbox.TenantID, sandbox.SnapshotID)
+			if err != nil {
+				return empty, err
+			}
+			input.Snapshot = &source
+			input.Spec = ProvisionSpec{
+				TenantID:   sandbox.TenantID,
+				Image:      source.Snapshot.Manifest.Config.Image,
+				Shape:      source.Snapshot.Manifest.Config.Shape,
+				SnapshotID: sandbox.SnapshotID,
+			}
+		} else {
+			public, err := f.catalog.Get(ctx, principal, sandbox.ID)
+			if err != nil {
+				return empty, err
+			}
+			source, err := f.catalog.ReadyInstanceForData(ctx, public)
+			if err != nil {
+				return empty, err
+			}
+			input.Source = &source
+			input.Spec = ProvisionSpec{
+				TenantID: sandbox.TenantID,
+				Image:    source.Input.Resource.Config.Image,
+				Shape:    source.Input.Resource.Config.Shape,
+			}
+		}
+	}
+	prepared, err := f.admissionPolicy.PrepareCommand(principal, command)
+	if err != nil {
+		return empty, err
+	}
+	if input.Snapshot != nil {
+		if err = machine.VerifyRestoreSourceFiles(*input.Snapshot); err != nil {
+			return empty, err
+		}
+	}
+	if err = f.opts.Backend.ValidateHostConfig(ctx, input.Spec.Config()); err != nil {
+		return empty, err
+	}
+	manifest, err := image.LoadManifest(ctx, f.store.Database, input.Spec.Image)
+	if err != nil {
+		return empty, err
+	}
+	if err = image.VerifyFiles(manifest, filepath.Join(f.store.Directory, "images", manifest.Digest[7:])); err != nil {
+		return empty, err
+	}
+	parent := workflow.State{
+		ID:     workflow.NewID("op-"),
+		Key:    key,
+		Status: "pending",
+	}
+	prepared.Settings.Generation = parent.ID
+	input.Command = prepared.Command
+	input.Settings = prepared.Settings
+	for range command.Count {
+		target := SandboxRecord{
+			ID:          workflow.NewID("sandbox_"),
+			TenantID:    input.OwnerTenantID,
+			OperationID: parent.ID,
+			State:       "provisioning",
+			Birth:       NewSandboxBirth(input.Spec, ""),
+		}
+		input.Targets = append(input.Targets, target)
+	}
+	parent.Result.SandboxIDs = forkTargetIDs(input)
+	parent.Result.SandboxID = parent.Result.SandboxIDs[0]
+	if input.Snapshot != nil {
+		parent.Result.SnapshotID = input.Snapshot.Snapshot.ID
+	}
+	free, err := loom.FreeBytes(f.store.Directory)
+	if err != nil {
+		return empty, err
+	}
+	link := &forkAdmission{
+		admissionGate: f.admissionGate,
+		proofs:        f.proofs,
+		capacity:      f.opts.Capacity,
+		credentials:   f.store.Credentials,
+		Parent:        parent,
+		Submitted:     submitted,
+		Input:         input,
+		CallerRole:    workflow.CallerRole(principal),
+		Free:          free,
+	}
+	if input.Source != nil {
+		captures := f.captures
+		child, err := captures.AdmitForParent(ctx, machine.CaptureRequest{
+			TenantID:         input.OwnerTenantID,
+			Key:              parent.ID + ":capture",
+			SandboxID:        input.SourceSandbox.ID,
+			ExpectedInstance: input.Source.State.Witness,
+		}, link)
+		if child.ID == "" {
+			return empty, err
+		}
+		parent.Result.SnapshotID = child.Result.SnapshotID
+		if err != nil {
+			return parent, err
+		}
+	} else {
+		if err = f.admitForkSnapshot(ctx, link); err != nil {
+			return empty, err
+		}
+	}
+	f.registry.SetOperationSecrets(parent.ID, prepared.Secrets)
+	if err = f.fault("fork_admitted"); err != nil {
+		return parent, err
+	}
+	f.dispatcher.Dispatch(parent.ID)
+	return parent, nil
+}
+
+func (f *Forks) admitForkSnapshot(ctx context.Context, parent *forkAdmission) error {
+	return store.WithWriteTxIf(ctx, f.store.Database, f.admissionGate.Check, func(tx *sql.Tx) error {
+		if err := parent.admitIntent(ctx, tx); err != nil {
+			return err
+		}
+		return f.fault("fork_admission_before_commit")
+	})
+}
+
+func (admission *forkAdmission) admitIntent(ctx context.Context, tx *sql.Tx) error {
+	input := admission.Input
+	if err := admission.admissionGate.Check(); err != nil {
+		return err
+	}
+	if input.SourceSandbox != nil {
+		current, err := LoadSandbox(ctx, tx, input.SourceSandbox.ID, input.OwnerTenantID)
+		if err != nil {
+			return err
+		}
+		if !reflect.DeepEqual(current, *input.SourceSandbox) {
+			return fmt.Errorf("%w: fork source sandbox changed before admission", errs.ErrConflict)
+		}
+		_, err = LifecycleFence(ctx, tx, current.ID)
+		if err == nil {
+			return fmt.Errorf("%w: fork source is configuration fenced", errs.ErrConflict)
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+	}
+	if input.Checkpoint != nil {
+		current, err := loadCheckpointRestoreSourceInTx(ctx, tx, admission.proofs, input.OwnerTenantID, input.Checkpoint.ID)
+		if err != nil {
+			return err
+		}
+		if !reflect.DeepEqual(current.Checkpoint, *input.Checkpoint) || !reflect.DeepEqual(&current.Source, input.Snapshot) {
+			return fmt.Errorf("%w: fork source checkpoint changed before admission", errs.ErrConflict)
+		}
+	} else if input.Snapshot != nil {
+		// The paused sandbox holds this sleep source across unpublication.
+		current, err := admission.proofs.LoadSnapshotSourceForRestoreInTx(ctx, tx, input.OwnerTenantID, input.Snapshot.Snapshot.ID)
+		if err != nil {
+			return err
+		}
+		if !reflect.DeepEqual(current, *input.Snapshot) {
+			return fmt.Errorf("%w: fork source snapshot changed before admission", errs.ErrConflict)
+		}
+	}
+	// The frozen command is the admitted business view after source-policy
+	// inheritance; the submitted copy keeps the raw retry identity.
+	frozen := workflow.CommandRequest(input.Command)
+	frozen.Submitted = &admission.Submitted
+	payload := workflow.Encode(input)
+	state := ForkState{
+		Phase: "admitted",
+	}
+	if input.Snapshot != nil {
+		state.Phase = "captured"
+		state.Snapshot = input.Snapshot
+	}
+	operations := workflow.NewInTx(tx)
+	if err := operations.RecordAdmission(ctx, workflow.Admission{
+		ID:         admission.Parent.ID,
+		ScopeKind:  "tenant",
+		ScopeID:    input.RequestTenantID,
+		Key:        admission.Parent.Key,
+		CallerRole: admission.CallerRole,
+		Request:    frozen,
+		Result:     admission.Parent.Result,
+	}); err != nil {
+		return err
+	}
+	if err := workflow.InsertPhaseStep(ctx, tx, workflow.PhaseIntent{
+		OperationID:         admission.Parent.ID,
+		StepKey:             "fork_group",
+		Action:              "fork",
+		Input:               payload,
+		CandidateResourceID: admission.Parent.ID,
+		ExpectedInstance:    "",
+		Status:              "pending",
+		Phase:               state.Phase,
+		ImageDigest:         input.Spec.Image,
+		Progress:            workflow.Encode(forkProgressDoc{}),
+	}); err != nil {
+		return err
+	}
+	if err := admission.reserveTargets(ctx, tx); err != nil {
+		return err
+	}
+	if input.Snapshot != nil {
+		return machine.PinSnapshotSource(ctx, tx, machine.SourceLease{
+			SnapshotID:  input.Snapshot.Snapshot.ID,
+			OperationID: admission.Parent.ID,
+			StepKey:     "fork_group",
+		})
+	}
+	return nil
+}
+
+type forkBudget struct {
+	Branch     provisionBudget
+	Host       store.HostBound
+	StorageMiB int64
+}
+
+func forkFunding(input ForkInput) forkBudget {
+	branch := newProvisionBudget(input.Spec.Shape, true)
+	branch.ReuseSlot = true
+	count := int64(len(input.Targets))
+	return forkBudget{
+		Branch:     branch,
+		Host:       branch.hostPeak(count),
+		StorageMiB: count * branch.StorageMiB,
+	}
+}
+
+func (admission *forkAdmission) reserveTargets(ctx context.Context, tx *sql.Tx) error {
+	acceptedOperation, input := admission.Parent, admission.Input
+	free, capacity := admission.Free, admission.capacity
+	budget := forkFunding(input)
+	limits, err := tenant.LoadLimits(ctx, tx, input.OwnerTenantID)
+	if err != nil {
+		return err
+	}
+	usage, err := tenant.TenantUsage(ctx, tx, input.OwnerTenantID)
+	if err != nil {
+		return err
+	}
+	var captureStorage, captureBytes int64
+	if input.Source != nil {
+		shape := input.Spec.Shape
+		captureStorage = shape.MemoryMiB + shape.DiskMiB
+		captureBytes = (2*shape.MemoryMiB + shape.DiskMiB + 224) << 20
+	}
+	if limits.MaxSandboxes < 0 || limits.MaxStorageMiB < 0 || usage.Slots > limits.MaxSandboxes || int64(len(input.Targets)) > limits.MaxSandboxes-usage.Slots || usage.StorageMiB > limits.MaxStorageMiB || budget.StorageMiB+captureStorage > limits.MaxStorageMiB-usage.StorageMiB {
+		return fmt.Errorf("%w: fork batch exceeds tenant quota", errs.ErrExhausted)
+	}
+	reserved, err := store.HostUsage(ctx, tx)
+	if err != nil {
+		return err
+	}
+	peak := budget.Host
+	peak.Bytes += captureBytes
+	if !capacity.Fits(free, reserved, peak) {
+		return fmt.Errorf("%w: fork batch exceeds host budget", errs.ErrExhausted)
+	}
+	for _, target := range input.Targets {
+		if err := insertSandbox(ctx, tx, target); err != nil {
+			return err
+		}
+		if err := EnsureSandboxCredential(ctx, admission.credentials, tx, target.TenantID, target.ID); err != nil {
+			return err
+		}
+		if err := insertSettings(ctx, tx, target.ID, input.Settings); err != nil {
+			return err
+		}
+		if err := tenant.AddCost(ctx, tx, tenant.Cost{
+			CostIdentity: tenant.CostIdentity{
+				TenantID:        target.TenantID,
+				Kind:            "sandbox_slot",
+				Key:             target.ID,
+				SourceOperation: acceptedOperation.ID,
+			},
+			Slots: 1,
+		}); err != nil {
+			return err
+		}
+	}
+	// The group step freezes the whole batch peak; each branch then replaces its
+	// share with its own VM runtime and restore peak in the allocator transaction.
+	if err := store.SetStepHostCharge(ctx, tx, acceptedOperation.ID, "fork_group", budget.Host); err != nil {
+		return err
+	}
+	return tenant.AddCost(ctx, tx, tenant.Cost{
+		CostIdentity: tenant.CostIdentity{
+			TenantID:        input.OwnerTenantID,
+			Kind:            "pending_storage",
+			Key:             acceptedOperation.ID + ":fork_group",
+			SourceOperation: acceptedOperation.ID,
+		},
+		StorageMiB: budget.StorageMiB,
+	})
+}
+
+// consumeForkForecast debits the exact parent charge. The transaction must
+// fund every frozen target or prove the entire batch was never allocated.
+func consumeForkForecast(ctx context.Context, tx *sql.Tx, step ForkStep, budget forkBudget) error {
+	if err := store.ClearStepHostCharge(ctx, tx, step.OperationID, "fork_group", budget.Host); err != nil {
+		return err
+	}
+	forecast := tenant.CostIdentity{
+		TenantID:        step.Input.OwnerTenantID,
+		Kind:            "pending_storage",
+		Key:             step.OperationID + ":fork_group",
+		SourceOperation: step.OperationID,
+	}
+	count, err := CountCostHolders(ctx, tx, forecast)
+	if err == nil && count == 1 {
+		count, err = CountCostHolder(ctx, tx, forecast, machine.CostHolder{
+			Kind: "engine_dependency",
+			ID:   step.OperationID + ":fork_group",
+		})
+	}
+	if err != nil {
+		return err
+	}
+	if count != 1 {
+		return fmt.Errorf("%w: fork forecast custody changed", errs.ErrManualRecovery)
+	}
+	return tenant.RetireMatchingCost(ctx, tx, tenant.Cost{
+		CostIdentity: forecast,
+		StorageMiB:   budget.StorageMiB,
+	})
+}
+
+func retireUnallocatedFork(ctx context.Context, tx *sql.Tx, step ForkStep) error {
+	if step.State.Phase != "compensating" || step.State.Batch != nil {
+		return fmt.Errorf("%w: only an unallocated compensating fork can retire its forecast", errs.ErrManualRecovery)
+	}
+	links, err := dbgen.New(tx).CountForkBranchLinks(ctx, step.OperationID)
+	if err != nil {
+		return err
+	}
+	if links != 0 {
+		return fmt.Errorf("%w: unallocated fork retains a branch dependency", errs.ErrManualRecovery)
+	}
+	for index := range step.Input.Targets {
+		_, err := dbgen.New(tx).GetStep(ctx, dbgen.GetStepParams{
+			OperationID: step.OperationID,
+			StepKey:     fmt.Sprintf("link:retire:%d", index),
+		})
+		if err == nil {
+			return fmt.Errorf("%w: unallocated fork retains a retirement link", errs.ErrManualRecovery)
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+	}
+	if err := consumeForkForecast(ctx, tx, step, forkFunding(step.Input)); err != nil {
+		return err
+	}
+	for _, target := range step.Input.Targets {
+		current, err := LoadSandbox(ctx, tx, target.ID, target.TenantID)
+		if err != nil {
+			return err
+		}
+		if !reflect.DeepEqual(current, target) {
+			return fmt.Errorf("%w: unallocated fork placement changed", errs.ErrManualRecovery)
+		}
+		terminated := current
+		terminated.State = "terminated"
+		terminated.OperationID = ""
+		if err = replaceSandbox(ctx, tx, current, terminated); err != nil {
+			return err
+		}
+		slot := tenant.CostIdentity{
+			TenantID:        target.TenantID,
+			Kind:            "sandbox_slot",
+			Key:             target.ID,
+			SourceOperation: step.OperationID,
+		}
+		count, err := CountCostHolders(ctx, tx, slot)
+		if err != nil {
+			return err
+		}
+		if count != 0 {
+			return fmt.Errorf("%w: unallocated fork slot custody changed", errs.ErrManualRecovery)
+		}
+		if err = tenant.RetireMatchingCost(ctx, tx, tenant.Cost{
+			CostIdentity: slot,
+			Slots:        1,
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}

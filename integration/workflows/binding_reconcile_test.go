@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/woxQAQ/haven/authorization"
-	"github.com/woxQAQ/haven/egress"
+	"github.com/woxQAQ/haven/internal/auth"
+	"github.com/woxQAQ/haven/internal/egress"
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
@@ -29,7 +29,7 @@ func TestHavenNoneMaintenancePreservesWorkloadConnections(t *testing.T) {
 			}).Claim(t, "claim", nil, egress.Policy{
 				Mode: "none",
 			})
-			principal := authorization.Principal{
+			principal := auth.Principal{
 				TenantID: "tenant",
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -115,7 +115,7 @@ func TestHavenBindingMaintenanceRetainsDiagnosticWithoutChangingOperation(t *tes
 	if err := service.Ephemeral.BindingError(claim.Result.SandboxID); !errors.Is(err, failure) {
 		t.Fatal("successful maintenance erased the last failure", err)
 	}
-	record, err := service.OperationMonitor.Get(context.Background(), authorization.Principal{
+	record, err := service.OperationMonitor.Get(context.Background(), auth.Principal{
 		TenantID: "tenant",
 	}, claim.ID)
 	if err != nil || record.Status != "succeeded" || service.Workers.State(claim.ID).Err != nil {
@@ -126,7 +126,7 @@ func TestHavenBindingMaintenanceRetainsDiagnosticWithoutChangingOperation(t *tes
 func TestHavenRestartRebindDoesNotRenewLease(t *testing.T) {
 	testutil.ParallelLifecycle(t)
 	service, backend, _, manager := testapp.SandboxFixture(t)
-	principal := authorization.Principal{
+	principal := auth.Principal{
 		TenantID: "tenant",
 	}
 	claim := (testfixture.SandboxClaims{

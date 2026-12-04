@@ -6,10 +6,10 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/woxQAQ/haven/authorization"
+	"github.com/woxQAQ/haven/internal/auth"
 	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/sandbox"
 	"github.com/woxQAQ/haven/internal/workflow"
-	"github.com/woxQAQ/haven/sandbox"
 	"github.com/woxQAQ/haven/types"
 )
 
@@ -49,7 +49,7 @@ func Project(ctx context.Context, q *sql.Tx, id string) (types.Operation, error)
 		// workflows. Their public result is the template or checkpoint below.
 	default:
 		for _, sandboxID := range out.IDs {
-			view, err := sandbox.LoadSandboxViewInTx(ctx, q, authorization.Principal{
+			view, err := sandbox.LoadSandboxViewInTx(ctx, q, auth.Principal{
 				Root: true,
 			}, sandboxID)
 			if err == nil {

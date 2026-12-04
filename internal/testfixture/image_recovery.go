@@ -7,10 +7,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/woxQAQ/haven/internal/loom/host"
+	"github.com/woxQAQ/haven/internal/loom/imageimport"
+	"github.com/woxQAQ/haven/internal/store"
 	"github.com/woxQAQ/haven/internal/workflow"
-	"github.com/woxQAQ/haven/loom/host"
-	"github.com/woxQAQ/haven/loom/imageimport"
-	"github.com/woxQAQ/haven/store"
 )
 
 // SeedPendingImageImport freezes a private import whose source vanished before staging.

@@ -3,7 +3,7 @@ package testfixture
 import (
 	"context"
 
-	"github.com/woxQAQ/haven/store"
+	"github.com/woxQAQ/haven/internal/store"
 )
 
 // StepObservation exposes raw durable bytes for adversarial SQLite assertions;

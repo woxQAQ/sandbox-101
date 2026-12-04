@@ -9,18 +9,18 @@ import (
 	"testing"
 	"time"
 
-	"github.com/woxQAQ/haven/api"
-	"github.com/woxQAQ/haven/authorization"
-	"github.com/woxQAQ/haven/egress"
+	"github.com/woxQAQ/haven/internal/api"
+	"github.com/woxQAQ/haven/internal/auth"
+	"github.com/woxQAQ/haven/internal/egress"
 	"github.com/woxQAQ/haven/internal/errs"
+	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
+	"github.com/woxQAQ/haven/internal/machine"
+	"github.com/woxQAQ/haven/internal/sandbox"
+	"github.com/woxQAQ/haven/internal/tenant"
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
 	"github.com/woxQAQ/haven/internal/workflow"
-	loomtypes "github.com/woxQAQ/haven/loom/types"
-	"github.com/woxQAQ/haven/machine"
-	"github.com/woxQAQ/haven/quota"
-	"github.com/woxQAQ/haven/sandbox"
 	"github.com/woxQAQ/haven/sdk"
 	"github.com/woxQAQ/haven/types"
 )
@@ -28,7 +28,7 @@ import (
 func TestHavenReleaseFailedCapture(t *testing.T) {
 	testutil.ParallelLifecycle(t)
 	service, runtime, _, _ := testapp.SandboxFixture(t)
-	principal := authorization.Principal{
+	principal := auth.Principal{
 		TenantID: "tenant",
 	}
 	claim := (testfixture.SandboxClaims{
@@ -90,7 +90,7 @@ func TestHavenReleasePausedAndFailedCandidates(t *testing.T) {
 				factory = testfixture.GenerationBackend
 			}
 			service, runtime, _, _ := testapp.SandboxFixtureWithBackend(t, nil, factory)
-			principal := authorization.Principal{
+			principal := auth.Principal{
 				TenantID: "tenant",
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -158,7 +158,7 @@ func TestHavenReleasePausedAndFailedCandidates(t *testing.T) {
 				t.Fatal(sandbox, err)
 			}
 			db := service.State.Database()
-			usage, err := quota.TenantUsage(ctx, db, principal.TenantID)
+			usage, err := tenant.TenantUsage(ctx, db, principal.TenantID)
 			if err != nil || usage.Slots != 0 {
 				t.Fatal("release retained sandbox quota", usage, err)
 			}
@@ -182,7 +182,7 @@ func TestHavenRollbackKeepsLogicalSandbox(t *testing.T) {
 	} {
 		t.Run(state, func(t *testing.T) {
 			service, _, _, _ := testapp.SandboxFixtureWithBackend(t, nil, testfixture.GenerationBackend)
-			principal := authorization.Principal{
+			principal := auth.Principal{
 				TenantID: "tenant",
 			}
 			claim := (testfixture.SandboxClaims{
@@ -248,7 +248,7 @@ func TestHavenRollbackKeepsLogicalSandbox(t *testing.T) {
 func TestHavenForkUsesCheckpointOwner(t *testing.T) {
 	testutil.ParallelLifecycle(t)
 	service, _, _, _ := testapp.SandboxFixtureWithBackend(t, nil, testfixture.RestorableBackend)
-	principal := authorization.Principal{
+	principal := auth.Principal{
 		TenantID: "tenant",
 	}
 	claim := (testfixture.SandboxClaims{
@@ -301,7 +301,7 @@ func TestHavenForkUsesCheckpointOwner(t *testing.T) {
 			t.Fatal(sandbox, err)
 		}
 	}
-	if _, err = service.Forks.AdmitFork(ctx, authorization.Principal{
+	if _, err = service.Forks.AdmitFork(ctx, auth.Principal{
 		TenantID: "other",
 	}, "fork", workflow.Intent{
 		Action:       "fork",
@@ -332,7 +332,7 @@ func TestHavenForkUsesCheckpointOwner(t *testing.T) {
 			SandboxID: claim.Result.SandboxID,
 		},
 	} {
-		_, err = service.Forks.AdmitFork(ctx, authorization.Principal{
+		_, err = service.Forks.AdmitFork(ctx, auth.Principal{
 			Root:     true,
 			TenantID: "other",
 		}, "wrong-owner", source)
@@ -354,7 +354,7 @@ func TestHavenResumeFailurePreservesSleep(t *testing.T) {
 	} {
 		t.Run(boundary, func(t *testing.T) {
 			service, runtime, guest, _ := testapp.SandboxFixtureWithBackend(t, nil, testfixture.RestorableBackend)
-			principal := authorization.Principal{
+			principal := auth.Principal{
 				TenantID: "tenant",
 			}
 			claim := (testfixture.SandboxClaims{
@@ -423,7 +423,7 @@ func TestHavenResumeFailurePreservesSleep(t *testing.T) {
 func TestHavenDataResumeConverges(t *testing.T) {
 	testutil.ParallelLifecycle(t)
 	service, _, _, _ := testapp.SandboxFixtureWithBackend(t, nil, testfixture.RestorableBackend)
-	principal := authorization.Principal{
+	principal := auth.Principal{
 		TenantID: "tenant",
 	}
 	claim := (testfixture.SandboxClaims{
@@ -442,7 +442,7 @@ func TestHavenDataResumeConverges(t *testing.T) {
 	completed := make(chan error, 8)
 	for range 8 {
 		go func() {
-			sandbox, err := service.Dataplane.AdmitData(ctx, authorization.Principal{
+			sandbox, err := service.Dataplane.AdmitData(ctx, auth.Principal{
 				TenantID:  "tenant",
 				SandboxID: claim.Result.SandboxID,
 			}, claim.Result.SandboxID)
@@ -466,7 +466,7 @@ func TestHavenDataResumeConverges(t *testing.T) {
 func TestHavenResumeRetainsSandboxSlot(t *testing.T) {
 	testutil.ParallelLifecycle(t)
 	service, _, _, _ := testapp.SandboxFixtureWithBackend(t, nil, testfixture.RestorableBackend)
-	principal := authorization.Principal{
+	principal := auth.Principal{
 		TenantID: "tenant",
 	}
 	claim := (testfixture.SandboxClaims{
@@ -498,7 +498,7 @@ func TestHavenResumeRetainsSandboxSlot(t *testing.T) {
 	if err != nil || after.State != "running" || after.VMID == claim.Result.VMID || after.Instance == "" || after.SnapshotID != "" {
 		t.Fatal(after, err)
 	}
-	usage, err := quota.TenantUsage(ctx, service.State.Database(), principal.TenantID)
+	usage, err := tenant.TenantUsage(ctx, service.State.Database(), principal.TenantID)
 	if err != nil || usage.Slots != 1 {
 		t.Fatal("resume lost sandbox quota", usage, err)
 	}
@@ -522,7 +522,7 @@ func TestHavenLifecycleAdmissionAndHandoff(t *testing.T) {
 			}).Claim(t, "claim", nil, egress.Policy{
 				Mode: "none",
 			})
-			acceptedRecord, err := service.CommandAdmission.Submit(context.Background(), authorization.Principal{
+			acceptedRecord, err := service.CommandAdmission.Submit(context.Background(), auth.Principal{
 				TenantID: "tenant",
 			}, action, workflow.Intent{
 				Action:    action,
@@ -533,14 +533,14 @@ func TestHavenLifecycleAdmissionAndHandoff(t *testing.T) {
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
-			result, err := service.OperationMonitor.Wait(ctx, authorization.Principal{
+			result, err := service.OperationMonitor.Wait(ctx, auth.Principal{
 				TenantID: "tenant",
 			}, acceptedRecord.ID)
 			if err != nil {
 				reason := service.Workers.State(acceptedRecord.ID).Err
 				t.Fatal("lifecycle failed", action, result, reason, err)
 			}
-			sandbox, err := service.Catalog.Get(ctx, authorization.Principal{
+			sandbox, err := service.Catalog.Get(ctx, auth.Principal{
 				TenantID: "tenant",
 			}, claim.Result.SandboxID)
 			if err != nil {

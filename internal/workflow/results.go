@@ -7,8 +7,8 @@ import (
 	"fmt"
 
 	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/store"
 	"github.com/woxQAQ/haven/internal/workflow/internal/dbgen"
-	"github.com/woxQAQ/haven/store"
 )
 
 // decodeResult reloads the accumulated workflow result. A NULL blob is the

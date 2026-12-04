@@ -8,10 +8,10 @@ import (
 	"testing"
 
 	"github.com/woxQAQ/haven/internal/application"
+	"github.com/woxQAQ/haven/internal/loom"
+	"github.com/woxQAQ/haven/internal/loom/host"
+	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
 	"github.com/woxQAQ/haven/internal/testfixture"
-	"github.com/woxQAQ/haven/loom"
-	"github.com/woxQAQ/haven/loom/host"
-	loomtypes "github.com/woxQAQ/haven/loom/types"
 )
 
 func ColdServiceWithOptions(t *testing.T, options application.Options, factory func(*testfixture.ColdRuntime) loomtypes.Backend) (*application.App, *testfixture.ColdRuntime) {

@@ -27,12 +27,12 @@ import (
 	v1 "github.com/opencontainers/image-spec/specs-go/v1"
 	"golang.org/x/sys/unix"
 
+	"github.com/woxQAQ/haven/internal/loom"
+	"github.com/woxQAQ/haven/internal/loom/host"
+	"github.com/woxQAQ/haven/internal/loom/imageimport"
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/workflow"
-	"github.com/woxQAQ/haven/loom"
-	"github.com/woxQAQ/haven/loom/host"
-	"github.com/woxQAQ/haven/loom/imageimport"
 	"github.com/woxQAQ/haven/protocol"
 )
 

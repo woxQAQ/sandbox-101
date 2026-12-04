@@ -7,16 +7,16 @@ import (
 	"testing"
 	"time"
 
-	"github.com/woxQAQ/haven/authorization"
-	"github.com/woxQAQ/haven/egress"
 	"github.com/woxQAQ/haven/internal/application"
+	"github.com/woxQAQ/haven/internal/auth"
+	"github.com/woxQAQ/haven/internal/egress"
 	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/sandbox"
+	"github.com/woxQAQ/haven/internal/supply"
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
 	"github.com/woxQAQ/haven/internal/workflow"
-	"github.com/woxQAQ/haven/sandbox"
-	"github.com/woxQAQ/haven/supply"
 )
 
 func TestWarmMaintenanceRetiresUnpublishedMemberWithoutGC(t *testing.T) {
@@ -46,7 +46,7 @@ func TestWarmMaintenanceReducesTargetWithInflightClonesAcrossRestart(t *testing.
 	service, _, _ := testapp.GoldenSupplyFixtureWithFault(t, 2, faults.Check)
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
-	principal := authorization.Principal{
+	principal := auth.Principal{
 		TenantID: "tenant",
 	}
 	snapshot := testapp.WarmSnapshot(t, service)
@@ -110,7 +110,7 @@ func TestWarmMaintenanceIsolatesCorruptMemberFromWorkflowAndLease(t *testing.T) 
 	testutil.ParallelLifecycle(t)
 	var faults testfixture.SnapshotFaults
 	service, _, _ := testapp.GoldenSupplyFixtureWithFault(t, 2, faults.Check)
-	principal := authorization.Principal{
+	principal := auth.Principal{
 		TenantID: "tenant",
 	}
 	bad := refillWarmMember(t, service, "unreadable")
@@ -186,7 +186,7 @@ func refillWarmMember(t *testing.T, service *application.App, key string) supply
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	refill, err := service.CommandAdmission.Execute(ctx, authorization.Principal{
+	refill, err := service.CommandAdmission.Execute(ctx, auth.Principal{
 		TenantID: "tenant",
 	}, key, workflow.Intent{
 		Action:     "refill",
@@ -204,7 +204,7 @@ func refillWarmMember(t *testing.T, service *application.App, key string) supply
 
 func unpublishWarmSnapshot(t *testing.T, service *application.App, snapshotID string) {
 	t.Helper()
-	_, err := service.CommandAdmission.Execute(t.Context(), authorization.Principal{
+	_, err := service.CommandAdmission.Execute(t.Context(), auth.Principal{
 		TenantID: "tenant",
 	}, "unpublish", workflow.Intent{
 		Action:       "checkpoint_delete",

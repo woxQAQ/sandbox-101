@@ -26,8 +26,8 @@ import (
 	"golang.org/x/sys/unix"
 	_ "modernc.org/sqlite"
 
-	engine "github.com/woxQAQ/haven/loom/host"
-	"github.com/woxQAQ/haven/machine"
+	engine "github.com/woxQAQ/haven/internal/loom/host"
+	"github.com/woxQAQ/haven/internal/machine"
 	pb "github.com/woxQAQ/haven/protocol"
 	"github.com/woxQAQ/haven/sdk"
 	"github.com/woxQAQ/haven/types"
