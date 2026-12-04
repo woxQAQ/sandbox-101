@@ -120,21 +120,20 @@ where
                     frame.data.len() <= wire::CHUNK,
                     "input chunk exceeds 64 KiB"
                 );
-                ensure!(
-                    frame.params.as_ref().is_none_or(|p| p.fields.is_empty()),
-                    "continuation must not carry params"
-                );
+                ensure!(!frame.has_params(), "continuation must not carry params");
                 let sender = active.lock().await.get(&frame.id).cloned();
                 let Some(sender) = sender else {
-                    bail!("continuation for unknown request");
+                    // Ignore late continuation frames for an RPC that already finished
+                    // instead of tearing down every concurrent RPC on this connection.
+                    continue;
                 };
                 tokio::select! {
                     _ = cancel.cancelled() => break,
                     result = tokio::time::timeout(Duration::from_secs(30), sender.send(frame)) => {
-                        ensure!(
-                            matches!(result, Ok(Ok(()))),
-                            "input stalled or RPC already completed"
-                        );
+                        match result {
+                            Ok(Ok(())) | Ok(Err(_)) => {}
+                            Err(_) => bail!("input stalled"),
+                        }
                     }
                 }
                 continue;
@@ -145,7 +144,7 @@ where
                 !requests.contains_key(&frame.id),
                 "duplicate active request id"
             );
-            let slots = if portal == Portal::Workload {
+            let slots = if portal == Portal::Workload && frame.method != "info" {
                 agent.requests.clone()
             } else {
                 agent.control_requests.clone()
@@ -256,7 +255,7 @@ async fn dispatch(agent: Arc<Agent>, portal: Portal, out: &Output, input: Input)
                 "network": a.network,
                 "active": !a.sandbox_id.is_empty(),
                 "processes": agent.processes.lock().await.len(),
-                "in_flight": (128 - agent.requests.available_permits()).saturating_sub(1)
+                "in_flight": (128 - agent.requests.available_permits())
                     + agent.active_streams.load(std::sync::atomic::Ordering::SeqCst),
                 "quiesced": agent.quiesced.load(std::sync::atomic::Ordering::SeqCst),
             }))

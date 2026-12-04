@@ -13,11 +13,10 @@ import (
 	"syscall"
 	"time"
 
-	loomtypes "github.com/woxQAQ/haven/loom/types"
+	"golang.org/x/sys/unix"
 
 	"github.com/woxQAQ/haven/loom"
-
-	"golang.org/x/sys/unix"
+	loomtypes "github.com/woxQAQ/haven/loom/types"
 )
 
 type processReceipt struct {
@@ -184,12 +183,18 @@ func (b *CloudHypervisor) process(r loomtypes.Resource) (processReceipt, bool, e
 	if err != nil {
 		return p, false, err
 	}
-	actual, err := os.Stat(fmt.Sprintf("/proc/%d/exe", p.PID))
+	exeLink := fmt.Sprintf("/proc/%d/exe", p.PID)
+	actual, err := os.Stat(exeLink)
 	if err != nil {
 		return p, false, err
 	}
 	if !os.SameFile(src, actual) {
-		return p, false, errors.New("VMM executable identity mismatch or launcher did not finish")
+		// Allow surviving VMM processes whose binary was upgraded in place.
+		target, readErr := os.Readlink(exeLink)
+		expected, absErr := filepath.EvalSymlinks(b.opts.Binary)
+		if readErr != nil || absErr != nil || (target != expected && target != expected+" (deleted)") {
+			return p, false, errors.New("VMM executable identity mismatch or launcher did not finish")
+		}
 	}
 	cgroup, err := os.ReadFile(fmt.Sprintf("/proc/%d/cgroup", p.PID))
 	if err != nil {
@@ -288,7 +293,7 @@ func (b *CloudHypervisor) setupScope(r loomtypes.Resource, loading bool) error {
 func (b *CloudHypervisor) arm(r loomtypes.Resource) error {
 	return os.WriteFile(
 		filepath.Join(b.scope(r), "cpu.max"),
-		[]byte(fmt.Sprintf("%d 100000", r.Config.Shape.VCPUs*100000)),
+		fmt.Appendf(nil, "%d 100000", r.Config.Shape.VCPUs*100000),
 		0o600,
 	)
 }

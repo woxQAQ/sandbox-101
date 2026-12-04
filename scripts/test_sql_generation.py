@@ -16,14 +16,15 @@ def main():
         (root / "scripts").mkdir()
         shutil.copyfile(ROOT / "scripts/check-sql.py", root / "scripts/check-sql.py")
         (root / "tools").symlink_to(ROOT / "tools", target_is_directory=True)
-        haven = root / "haven"
-        haven.mkdir()
-        shutil.copyfile(ROOT / "haven/sqlc.yaml", haven / "sqlc.yaml")
-        for source in (ROOT / "haven").rglob("*"):
+        shutil.copyfile(ROOT / "sqlc.yaml", root / "sqlc.yaml")
+        skip_dirs = {".git", "references", "third_party", "target", "build", "bin", "tools"}
+        for source in ROOT.rglob("*"):
+            if any(part.startswith(".") or part in skip_dirs for part in source.relative_to(ROOT).parts):
+                continue
             if source.is_file() and (
                 source.suffix == ".sql" or "/internal/dbgen/" in source.as_posix()
             ):
-                destination = haven / source.relative_to(ROOT / "haven")
+                destination = root / source.relative_to(ROOT)
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(source, destination)
 
@@ -38,7 +39,7 @@ def main():
                 raise RuntimeError("negative case failed for another reason: " + result.stderr)
 
         check(True)
-        generated = haven / "operation/internal/dbgen/queries.sql.go"
+        generated = root / "operation/internal/dbgen/queries.sql.go"
         original = generated.read_bytes()
         generated.unlink()
         check(False)
@@ -50,13 +51,13 @@ def main():
         check(False)
         unexpected.unlink()
         check(True)
-        queries = haven / "supply/queries.sql"
+        queries = root / "supply/queries.sql"
         original_queries = queries.read_bytes()
-        queries.write_bytes(original_queries + b"\n-- name: MixedParameters :execrows\nUPDATE template_owners SET candidate_operation_id=sqlc.arg('candidate_operation_id') WHERE template_id=?;\n")
+        queries.write_bytes(original_queries + b"\n-- name: MixedParameters :execrows\nUPDATE operations SET status=sqlc.arg('status') WHERE id=?;\n")
         check(False, "mixed sqlc named and positional parameters")
         queries.write_bytes(original_queries)
         check(True)
-        queries.write_bytes(original_queries + b"\n-- name: UnexpandedParameter :one\nSELECT COUNT(*) FROM template_owners WHERE NOT (template_id=sqlc.arg(template_id));\n")
+        queries.write_bytes(original_queries + b"\n-- name: UnexpandedParameter :one\nSELECT COUNT(*) FROM operations WHERE NOT (id=sqlc.arg(id));\n")
         check(False, "unexpanded sqlc parameter")
         queries.write_bytes(original_queries)
         check(True)

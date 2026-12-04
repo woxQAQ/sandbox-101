@@ -1,6 +1,6 @@
 # Guest wire protocol v1
 
-`sandbox.proto` is the source of truth. Rust builds types with `prost-build` in `guest/agent/build.rs`. Go generated types and framing helpers are in `protocol/gen`, whose module/import path is `github.com/woxQAQ/sandbox-protocol/gen`. Regenerate Go using `go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.10`, then `sh protocol/generate.sh` with that executable on PATH. Generated protobuf code is checked in; no custom protobuf serializer is used.
+Go wire types and framing helpers live directly in `protocol/` (`package protocol`, import path `github.com/woxQAQ/haven/protocol`); the matching Rust codec lives in `guest/agent/src/wire.rs`. No Protobuf compiler or code generator is used. Both sides share golden wire-format tests verifying byte-for-byte framing parity.
 
 ## Transport and authorization
 
@@ -17,21 +17,21 @@ CID 2 identifies the host, not individual host applications. Host permissions on
 Every message is:
 
 ```
-[u32 big-endian protobuf payload length][serialized sandbox.v1.Frame]
+[u32 big-endian total length][u32 big-endian header length][UTF-8 JSON header][raw binary data]
 ```
 
-Length must be 1..8,388,608 inclusive, counting the protobuf payload only. A partial prefix/payload, invalid protobuf, invalid identity or continuation, duplicate active request ID, or stalled input terminates the connection. EOF between messages closes the connection and cancels its foreground RPCs. Request/response bytes use the same Frame schema:
+Total length must be 4..8,388,608 inclusive (`4 + len(header) + len(data)`). `header` is a UTF-8 JSON object containing `{id, method?, params?, eof?, error?}` and `data` carries raw unencoded binary bytes directly after the header. A partial prefix/payload, invalid length or JSON, invalid identity or continuation, duplicate active request ID, or stalled input terminates the connection. EOF between messages closes the connection and cancels its foreground RPCs. Request/response bytes use the same Frame schema:
 
 | Field | Meaning |
 |---|---|
 | `id` | Required nonempty request identifier, at most 128 UTF-8 bytes; echoed on every response. Unique among active RPCs; use a fresh identifier per call. |
 | `method` | Initial request method, at most 128 bytes. Replies echo it. Continuation requests use an empty method. |
-| `params` | `google.protobuf.Struct`, an object containing arguments or result/event fields. |
-| `data` | Raw file/process/terminal/entropy bytes, never base64. |
+| `params` | JSON object (`map[string]any` in Go, `serde_json::Map` in Rust) containing arguments or result/event fields. |
+| `data` | Raw file/process/terminal/entropy bytes appended after the JSON header, never base64. |
 | `eof` | Request: no more input for this RPC. Response: terminal completion, except raw forwarding described below. |
 | `error` | Empty on requests. A terminal response with a nonempty string is failure; no successful result is implied. |
 
-JSON-shaped examples below describe Struct contents, not a JSON wire format. Integers supplied in Struct must be nonnegative exact integers <=2^53-1. Large byte counts/offsets returned by filesystem operations are decimal **strings**. Exit codes are signed numbers, with signal exits reported as 128+signal.
+Integers supplied in `params` must be nonnegative exact integers <=2^53-1. Large byte counts/offsets returned by filesystem operations are decimal **strings**. Exit codes are signed numbers, with signal exits reported as 128+signal.
 
 Ordinary calls set request `eof=true`. Streaming input starts with `eof=false`, then sends `{id, method:"", data, eof}` chunks of at most 65,536 bytes until `eof=true`. Continuations cannot carry params. Initial data may occupy the full permitted frame. Request EOF does not close the shared transport. Responses interleave by ID, allowing 16 concurrent RPCs per connection and unlimited sequential calls. Except forwarding, the final response has `eof=true`, no data, and completion params; prior frames have `eof=false`. A failed mutation can have committed before response loss; do not automatically retry exec or non-idempotent mutations. IDs provide active-call correlation, not durable execution deduplication.
 

@@ -1,19 +1,13 @@
 package loom
 
 import (
-	"bufio"
 	"context"
 	"crypto/rand"
 	"fmt"
-	"io"
 	"net"
-	"strings"
 	"time"
 
-	"google.golang.org/protobuf/types/known/structpb"
-
-	"github.com/woxQAQ/haven/loom/unixsocket"
-	protocol "github.com/woxQAQ/sandbox-protocol/gen"
+	"github.com/woxQAQ/haven/protocol"
 )
 
 // SystemAgent verifies the System portal on the explicit vsock endpoint. On
@@ -23,31 +17,16 @@ func SystemAgent(ctx context.Context, socket, instance string, restore bool) err
 	defer cancel()
 	call := func(method string, params map[string]any, data []byte) error {
 		var conn net.Conn
-		var reader *bufio.Reader
 		var err error
 		for {
 			attempt, stop := context.WithTimeout(ctx, time.Second)
-			conn, err = unixsocket.Dial(attempt, socket)
+			// CH exposes its Unix socket before the guest has a listener. A
+			// rejected CONNECT closes that connection; retry only this setup,
+			// before sending a control request or accepting any reply.
+			conn, err = DialGuest(attempt, socket, 2047)
 			stop()
 			if err == nil {
-				deadline, _ := ctx.Deadline()
-				_ = conn.SetDeadline(deadline)
-				// CH exposes its Unix socket before the guest has a listener. A
-				// rejected CONNECT closes that connection; retry only this setup,
-				// before sending a control request or accepting any reply.
-				if _, err = io.WriteString(conn, "CONNECT 2047\n"); err == nil {
-					reader = bufio.NewReaderSize(conn, 4096)
-					var line []byte
-					line, err = reader.ReadSlice('\n')
-					if err == nil {
-						if len(line) > 128 || !strings.HasPrefix(string(line), "OK ") {
-							_ = conn.Close()
-							return fmt.Errorf("vsock handshake rejected")
-						}
-						break
-					}
-				}
-				_ = conn.Close()
+				break
 			}
 			t := time.NewTimer(50 * time.Millisecond)
 			select {
@@ -60,42 +39,39 @@ func SystemAgent(ctx context.Context, socket, instance string, restore bool) err
 		defer func() {
 			_ = conn.Close()
 		}()
-		p, err := structpb.NewStruct(params)
-		if err != nil {
-			return err
-		}
+		deadline, _ := ctx.Deadline()
+		_ = conn.SetDeadline(deadline)
 		id := instance + "/sys-" + rand.Text()
 		if err = protocol.WriteFrame(
 			conn,
 			&protocol.Frame{
-				Id:     id,
+				ID:     id,
 				Method: method,
-				Params: p,
+				Params: params,
 				Data:   data,
-				Eof:    true,
+				EOF:    true,
 			},
 		); err != nil {
 			return err
 		}
-		frame, err := protocol.ReadFrame(reader)
+		frame, err := protocol.ReadFrame(conn)
 		if err != nil {
 			return err
 		}
-		if frame.Id != id || !frame.Eof {
+		if frame.ID != id || !frame.EOF {
 			return fmt.Errorf("uncorrelated or nonterminal system agent reply")
 		}
 		if frame.Error != "" {
 			return fmt.Errorf("agent %s: %s", method, frame.Error)
 		}
 		if method == "ping" {
-			if frame.Params == nil || frame.Params.Fields["protocol"].GetNumberValue() != 1 ||
-				frame.Params.Fields["portal"].GetStringValue() != "system" {
+			if frame.Params == nil || frame.Params["protocol"] != float64(1) || frame.Params["portal"] != "system" {
 				return fmt.Errorf("incompatible system agent portal")
 			}
 		}
 		return nil
 	}
-	if err := call("ping", map[string]any{}, nil); err != nil {
+	if err := call("ping", nil, nil); err != nil {
 		return err
 	}
 	if restore {
@@ -103,15 +79,15 @@ func SystemAgent(ctx context.Context, socket, instance string, restore bool) err
 		if _, err := rand.Read(entropy); err != nil {
 			return err
 		}
-		if err := call("reseed", map[string]any{}, entropy); err != nil {
+		if err := call("reseed", nil, entropy); err != nil {
 			return err
 		}
 		now := time.Now()
 		if err := call(
 			"clock_sync",
 			map[string]any{
-				"unix_seconds": float64(now.Unix()),
-				"nanoseconds":  float64(now.Nanosecond()),
+				"unix_seconds": now.Unix(),
+				"nanoseconds":  now.Nanosecond(),
 			},
 			nil,
 		); err != nil {

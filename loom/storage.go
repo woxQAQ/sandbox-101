@@ -125,36 +125,8 @@ func CopyFile(src, dst string, mode os.FileMode) error {
 		}
 	}()
 	if e = unix.IoctlFileClone(int(out.Fd()), int(in.Fd())); e != nil {
-		if e = out.Truncate(st.Size()); e != nil {
+		if e = copySparseFD(out, in, st.Size()); e != nil {
 			return e
-		}
-		for pos := int64(0); pos < st.Size(); {
-			data, err := unix.Seek(int(in.Fd()), pos, unix.SEEK_DATA)
-			if errors.Is(err, syscall.ENXIO) {
-				break
-			}
-			if errors.Is(err, syscall.EINVAL) || errors.Is(err, syscall.ENOTSUP) {
-				data = pos
-			} else if err != nil {
-				return err
-			}
-			end, err := unix.Seek(int(in.Fd()), data, unix.SEEK_HOLE)
-			if err != nil {
-				end = st.Size()
-			}
-			if end > st.Size() {
-				end = st.Size()
-			}
-			if _, e = in.Seek(data, io.SeekStart); e != nil {
-				return e
-			}
-			if _, e = out.Seek(data, io.SeekStart); e != nil {
-				return e
-			}
-			if _, e = io.CopyN(out, in, end-data); e != nil {
-				return e
-			}
-			pos = end
 		}
 	}
 	if e = out.Chmod(mode); e != nil {
@@ -164,6 +136,41 @@ func CopyFile(src, dst string, mode os.FileMode) error {
 		return e
 	}
 	ok = true
+	return nil
+}
+
+func copySparseFD(out, in *os.File, size int64) error {
+	if e := out.Truncate(size); e != nil {
+		return e
+	}
+	for pos := int64(0); pos < size; {
+		data, err := unix.Seek(int(in.Fd()), pos, unix.SEEK_DATA)
+		if errors.Is(err, syscall.ENXIO) {
+			break
+		}
+		if errors.Is(err, syscall.EINVAL) || errors.Is(err, syscall.ENOTSUP) {
+			data = pos
+		} else if err != nil {
+			return err
+		}
+		end, err := unix.Seek(int(in.Fd()), data, unix.SEEK_HOLE)
+		if err != nil {
+			end = size
+		}
+		if end > size {
+			end = size
+		}
+		if _, e := in.Seek(data, io.SeekStart); e != nil {
+			return e
+		}
+		if _, e := out.Seek(data, io.SeekStart); e != nil {
+			return e
+		}
+		if _, e := io.CopyN(out, in, end-data); e != nil {
+			return e
+		}
+		pos = end
+	}
 	return nil
 }
 

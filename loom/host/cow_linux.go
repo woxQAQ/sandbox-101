@@ -7,11 +7,10 @@ import (
 	"os"
 	"path/filepath"
 
-	loomtypes "github.com/woxQAQ/haven/loom/types"
-
 	"golang.org/x/sys/unix"
 
 	"github.com/woxQAQ/haven/loom"
+	loomtypes "github.com/woxQAQ/haven/loom/types"
 )
 
 func validateCOWTopology(dir string, memoryBytes uint64) error {

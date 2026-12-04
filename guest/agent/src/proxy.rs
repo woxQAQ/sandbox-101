@@ -6,12 +6,22 @@ use tokio::{net::TcpListener, sync::Semaphore};
 use tokio_vsock::{VsockAddr, VsockStream};
 
 pub async fn listeners(agent: Arc<Agent>) -> Result<()> {
-    let http = TcpListener::bind("127.0.0.1:3128")
-        .await
-        .or_context(|| "bind HTTP bridge 127.0.0.1:3128".into())?;
-    let socks = TcpListener::bind("127.0.0.1:1080")
-        .await
-        .or_context(|| "bind SOCKS bridge 127.0.0.1:1080".into())?;
+    let http = match TcpListener::bind("127.0.0.1:3128").await {
+        Ok(listener) => listener,
+        Err(error) => {
+            eprintln!("sandbox-agent: HTTP proxy bridge 127.0.0.1:3128 unavailable: {error}");
+            std::future::pending::<()>().await;
+            return Ok(());
+        }
+    };
+    let socks = match TcpListener::bind("127.0.0.1:1080").await {
+        Ok(listener) => listener,
+        Err(error) => {
+            eprintln!("sandbox-agent: SOCKS proxy bridge 127.0.0.1:1080 unavailable: {error}");
+            std::future::pending::<()>().await;
+            return Ok(());
+        }
+    };
     let slots = Arc::new(Semaphore::new(64));
     loop {
         let (mut guest, port) = tokio::select! {r=http.accept()=>{let(s,_)=r?;(s,2049)},r=socks.accept()=>{let(s,_)=r?;(s,2050)}};

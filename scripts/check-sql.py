@@ -9,27 +9,38 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-HAVEN = ROOT / "haven"
+SKIP_DIRS = {".git", "references", "third_party", "target", "build", "bin", "tools"}
 SQL_QUOTED = re.compile(
     r"'(?:(?:'')|[^'])*'|\"(?:(?:\"\")|[^\"])*\"|"
     r"`(?:(?:``)|[^`])*`|\[[^\]]*\]|--[^\n]*|/\*.*?\*/", re.S
 )
 
 
+def iter_project_files(root, suffix=None):
+    for current, dirs, files in os.walk(root):
+        dirs[:] = [d for d in dirs if not d.startswith(".") and d not in SKIP_DIRS]
+        for name in files:
+            if suffix is None or name.endswith(suffix):
+                yield Path(current) / name
+
+
 def generated_files(root):
-    return {
-        path.relative_to(root): path.read_bytes()
-        for directory in root.glob("**/internal/dbgen")
-        for path in directory.rglob("*")
-        if path.is_file()
-    }
+    out = {}
+    for path in iter_project_files(root):
+        rel = path.relative_to(root)
+        parts = rel.parts
+        for i in range(len(parts) - 2):
+            if parts[i] == "internal" and parts[i + 1] == "dbgen":
+                out[rel] = path.read_bytes()
+                break
+    return out
 
 
 def check_query_source(root):
     # sqlc v1.30.0 can misnumber SQLite placeholders when a query mixes
     # sqlc.arg/narg macros with positional parameters. Check each query, ignoring
     # quoted SQL values, identifiers and comments that may contain question marks.
-    for source in root.rglob("*.sql"):
+    for source in iter_project_files(root, ".sql"):
         for query in re.split(r"(?m)^-- name:", source.read_text())[1:]:
             name, _, body = query.partition("\n")
             sql = SQL_QUOTED.sub("", body)
@@ -56,12 +67,12 @@ def check_generated_queries(files):
 
 
 def main():
-    check_query_source(HAVEN)
+    check_query_source(ROOT)
     with tempfile.TemporaryDirectory(prefix="haven-sqlc-") as temporary:
         target = Path(temporary)
-        shutil.copyfile(HAVEN / "sqlc.yaml", target / "sqlc.yaml")
-        for source in HAVEN.rglob("*.sql"):
-            destination = target / source.relative_to(HAVEN)
+        shutil.copyfile(ROOT / "sqlc.yaml", target / "sqlc.yaml")
+        for source in iter_project_files(ROOT, ".sql"):
+            destination = target / source.relative_to(ROOT)
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(source, destination)
         subprocess.run(
@@ -71,7 +82,7 @@ def main():
             check=True,
         )
         expected = generated_files(target)
-        actual = generated_files(HAVEN)
+        actual = generated_files(ROOT)
         if not expected:
             raise SystemExit("FAIL: sqlc generated no files")
         check_generated_queries(expected)

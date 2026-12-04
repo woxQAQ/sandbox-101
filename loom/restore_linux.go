@@ -11,9 +11,9 @@ import (
 	"reflect"
 	"slices"
 
-	loomtypes "github.com/woxQAQ/haven/loom/types"
-
 	"golang.org/x/sys/unix"
+
+	loomtypes "github.com/woxQAQ/haven/loom/types"
 )
 
 // RestoreMaterials records delivery bytes, not the evolving writable disk.

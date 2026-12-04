@@ -1,8 +1,7 @@
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
 root := justfile_directory()
-modules := "haven loom sdk types common tools protocol/gen"
-packages := "./haven/... ./loom/... ./sdk/... ./types/... ./common/... ./tools/... ./protocol/gen/..."
+packages := "./..."
 GUEST_TARGET := env_var_or_default("GUEST_TARGET", "x86_64-unknown-linux-musl")
 GUEST_ARTIFACT_DIR := env_var_or_default("GUEST_ARTIFACT_DIR", "")
 IMAGE_TAG := env_var_or_default("IMAGE_TAG", "sandbox-guest:local")
@@ -18,54 +17,55 @@ all: build
 
 build:
     mkdir -p bin
-    GOWORK=off go -C haven build -o '{{root}}/bin/haven' ./cmd/haven
-    GOWORK=off go -C haven build -o '{{root}}/bin/havenctl' ./cmd/havenctl
+    go build -o '{{root}}/bin/haven' ./cmd/haven
+    go build -o '{{root}}/bin/havenctl' ./cmd/havenctl
     cargo build --locked --workspace
 
 test:
-    for module in {{modules}}; do GOWORK=off go -C "$module" test ./... -p=1 -count=1 -timeout=120s; done
+    go test {{packages}} -p=1 -count=1 -timeout=120s
+    go -C tools test ./... -p=1 -count=1 -timeout=120s
     cargo test --locked --workspace --all-targets
 
 test-native:
-    @for module in {{modules}}; do SANDBOX_REQUIRE_EROFS_TESTS=1 GOWORK=off go -C "$module" test -json -race ./... -p=1 -count=1 -timeout=300s; done
+    @SANDBOX_REQUIRE_EROFS_TESTS=1 go test -json -race {{packages}} -p=1 -count=1 -timeout=300s
 
 test-race:
-    for module in {{modules}}; do GOWORK=off go -C "$module" test -race ./... -p=1 -count=1 -timeout=10m; done
+    go test -race {{packages}} -p=1 -count=1 -timeout=10m
+    go -C tools test -race ./... -p=1 -count=1 -timeout=10m
 
 check:
-    for module in {{modules}}; do GOWORK=off go -C "$module" vet ./...; done
+    go vet {{packages}}
+    go -C tools vet ./...
     cargo fmt --all -- --check
     cargo clippy --locked --workspace --all-targets -- -D warnings
 
 lint:
-    go fix {{packages}}
     golangci-lint run {{packages}}
+    (cd tools && golangci-lint run ./...)
 
 # Report Go functions with too many parameters; extra arguments are detector flags.
 check-funcparams *args:
-    GOWORK=off go -C tools tool long-funcparam-detectorgo -ignore dbgen -ignore sandbox.pb.go {{args}} ../haven ../loom ../sdk ../types ../common ../tools ../protocol/gen
+    go -C tools tool long-funcparam-detectorgo -ignore dbgen {{args}} ..
 
 # Report Go conditions exceeding the logical term limit (default 4).
 check-longconds *args:
-    go tool longcond {{args}} {{modules}}
+    go -C tools tool longcond {{args}} ..
 
 lint-fix:
     golangci-lint run --fix {{packages}}
+    (cd tools && golangci-lint run --fix ./...)
 
 fmt:
-    rg --files "$PWD/haven" "$PWD/loom" "$PWD/sdk" "$PWD/types" "$PWD/common" "$PWD/tools" "$PWD/protocol/gen" -g '*.go' -g '!sandbox.pb.go' -g '!**/internal/dbgen/**' -0 | xargs -0 go -C tools tool structfmt -split-fields -w
+    rg --files "$PWD" -g '*.go' -g '!**/internal/dbgen/**' -g '!references/**' -g '!third_party/**' -g '!target/**' -0 | xargs -0 go -C tools tool structfmt -split-fields -w
     golangci-lint fmt {{packages}}
+    (cd tools && golangci-lint fmt ./...)
     cargo fmt --all
 
 generate-sql:
-    GOWORK=off go -C tools tool sqlc generate -f '{{root}}/haven/sqlc.yaml'
+    go -C tools tool sqlc generate -f '{{root}}/sqlc.yaml'
 
 check-sql:
     python3 -I scripts/check-sql.py
-
-proto:
-    protoc --go_out=protocol/gen --go_opt=paths=source_relative -I protocol protocol/sandbox.proto
-    cargo build --locked -p sandbox-agent
 
 guest:
     if [ -n '{{GUEST_ARTIFACT_DIR}}' ]; then bash scripts/package-guest.sh '{{GUEST_ARTIFACT_DIR}}'; else bash scripts/build-guest.sh '{{GUEST_TARGET}}'; fi
@@ -77,14 +77,14 @@ image: guest
 
 integration:
     cargo build --locked -p sandbox-agent --example unix_fixture
-    SANDBOX_AGENT_FIXTURE='{{root}}/target/debug/examples/unix_fixture' GOWORK=off go -C haven test -tags=integration ./integration -count=1 -timeout=90s
+    SANDBOX_AGENT_FIXTURE='{{root}}/target/debug/examples/unix_fixture' go test -tags=integration ./integration -count=1 -timeout=90s
 
 smoke: build
     python3 -I scripts/smoke.py '{{root}}'
 
 # Exercise a sandbox lifecycle against a configured private Haven deployment.
 privileged-e2e:
-    GOWORK=off go -C haven test -tags=privileged ./integration -run TestMicroVM -count=1 -timeout=10m
+    go test -tags=privileged ./integration -run TestMicroVM -count=1 -timeout=10m
 
 # Boot both OCI layouts and check guest file metadata and snapshot COW.
 guest-image-e2e:

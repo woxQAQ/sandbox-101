@@ -12,9 +12,9 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/woxQAQ/haven/loom"
-
 	v1 "github.com/opencontainers/image-spec/specs-go/v1"
+
+	"github.com/woxQAQ/haven/loom"
 )
 
 var erofsVersion = regexp.MustCompile(`\b(\d+)\.(\d+)\.(\d+)\b`)

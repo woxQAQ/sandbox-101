@@ -209,8 +209,10 @@ func sortedHeaderAttributes(m map[string]string) []HeaderAttribute {
 func cacheHeader(h tar.Header) CachedHeader {
 	r := CachedHeader{
 		Header: h,
+		Xattrs: sortedHeaderAttributes(h.Xattrs),
 		PAX:    sortedHeaderAttributes(h.PAXRecords),
 	}
+	r.Header.Xattrs = nil
 	r.Header.PAXRecords = nil
 	return r
 }
@@ -261,7 +263,7 @@ func sharedHeaders(img fs.FS, receipt LayerCache) ([]tar.Header, error) {
 	headers := make([]tar.Header, len(records))
 	for i, r := range records {
 		h := r.Header
-		if h.PAXRecords != nil || h.Size < 0 || h.Size > receipt.Bytes {
+		if h.Xattrs != nil || h.PAXRecords != nil || h.Size < 0 || h.Size > receipt.Bytes {
 			return nil, errors.New("invalid cached OCI header")
 		}
 		if err = tarPath(h.Name); err != nil {
@@ -276,7 +278,7 @@ func sharedHeaders(img fs.FS, receipt LayerCache) ([]tar.Header, error) {
 		default:
 			return nil, errors.New("unsupported cached OCI file type")
 		}
-		if h.PAXRecords, err = restoreHeaderAttributes(r.Xattrs); err != nil {
+		if h.Xattrs, err = restoreHeaderAttributes(r.Xattrs); err != nil {
 			return nil, err
 		}
 		if h.PAXRecords, err = restoreHeaderAttributes(r.PAX); err != nil {
@@ -624,7 +626,7 @@ func sharedDirectory(w *erofs.Writer, h tar.Header) error {
 			GID:     uint32(h.Gid),
 			Mtime:   uint64(h.ModTime.Unix()),
 			MtimeNs: uint32(h.ModTime.Nanosecond()),
-			Xattrs:  h.PAXRecords,
+			Xattrs:  h.Xattrs,
 		},
 	}
 	return w.CopyFrom(metadataFS{
@@ -709,7 +711,7 @@ func applySharedEntries(w *erofs.Writer, headers []tar.Header, prefix string) er
 				if err := w.Chtimes(n, h.ModTime, h.ModTime); err != nil {
 					return err
 				}
-				for k, v := range h.PAXRecords {
+				for k, v := range h.Xattrs {
 					if err := w.Setxattr(n, k, v); err != nil {
 						return err
 					}

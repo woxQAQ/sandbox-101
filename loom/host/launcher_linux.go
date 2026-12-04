@@ -1,6 +1,7 @@
 package host
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -8,10 +9,10 @@ import (
 	"strconv"
 	"strings"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/woxQAQ/haven/loom"
 	loomtypes "github.com/woxQAQ/haven/loom/types"
-
-	"golang.org/x/sys/unix"
 )
 
 type launchSpec struct {
@@ -203,8 +204,11 @@ func InternalLaunch(specPath string) error {
 	if err = unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0); err != nil {
 		return err
 	}
-	for cap := 0; cap <= 40; cap++ {
-		if err = unix.Prctl(unix.PR_CAPBSET_DROP, uintptr(cap), 0, 0, 0); err != nil {
+	for capNum := 0; ; capNum++ {
+		if err = unix.Prctl(unix.PR_CAPBSET_DROP, uintptr(capNum), 0, 0, 0); err != nil {
+			if errors.Is(err, unix.EINVAL) {
+				break
+			}
 			return err
 		}
 	}

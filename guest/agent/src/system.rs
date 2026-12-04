@@ -136,12 +136,17 @@ pub async fn activate(agent: &Arc<Agent>, frame: &Frame) -> Result<Frame> {
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
     let mut activation = agent.activation.lock().await;
-    agent.ledger.set_identity(id, false)?;
-    // Disallow egress while committing activation, including on a partial failure.
-    activation.network = "none".into();
-    activation.generation += 1;
-    agent.policy_changed.send_replace(activation.generation);
-    if reset {
+    agent.ledger.ensure_identity_switchable(id, false)?;
+    // Validate inputs before mutating host-facing state so invalid requests do not corrupt activation.
+    let ca = p.get("ca_pem").and_then(|v| v.as_str()).unwrap_or("");
+    ensure!(ca.len() <= 128 * 1024, ResourceExhausted => "CA PEM exceeds 128 KiB");
+    if !ca.is_empty() {
+        ensure!(
+            ca.contains("-----BEGIN CERTIFICATE-----") && ca.contains("-----END CERTIFICATE-----"),
+            "invalid CA PEM envelope"
+        );
+    }
+    let hostname = if reset {
         let hostname = string(&p, "hostname")?;
         ensure!(
             !hostname.is_empty()
@@ -151,6 +156,15 @@ pub async fn activate(agent: &Arc<Agent>, frame: &Frame) -> Result<Frame> {
                     .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.'),
             "invalid hostname"
         );
+        Some(hostname)
+    } else {
+        None
+    };
+    // Disallow egress while committing activation, including on a partial failure.
+    activation.network = "none".into();
+    activation.generation += 1;
+    agent.policy_changed.send_replace(activation.generation);
+    if let Some(hostname) = hostname {
         if unsafe { libc::sethostname(hostname.as_ptr().cast(), hostname.len()) } < 0 {
             return Err(Error::from(std::io::Error::last_os_error())
                 .context("sethostname during activation"));
@@ -168,8 +182,6 @@ pub async fn activate(agent: &Arc<Agent>, frame: &Frame) -> Result<Frame> {
         )?;
     }
     let ca_file = agent.config.env_file.with_file_name("sandbox-ca.pem");
-    let ca = p.get("ca_pem").and_then(|v| v.as_str()).unwrap_or("");
-    ensure!(ca.len() <= 128 * 1024, ResourceExhausted => "CA PEM exceeds 128 KiB");
     if ca.is_empty() {
         match std::fs::remove_file(&ca_file) {
             Ok(()) => {}
@@ -181,13 +193,10 @@ pub async fn activate(agent: &Arc<Agent>, frame: &Frame) -> Result<Frame> {
             }
         }
     } else {
-        ensure!(
-            ca.contains("-----BEGIN CERTIFICATE-----") && ca.contains("-----END CERTIFICATE-----"),
-            "invalid CA PEM envelope"
-        );
         crate::fs::atomic_write(&ca_file, ca.as_bytes(), 0o644)?;
     }
     crate::fs::atomic_write(&agent.config.env_file, &serde_json::to_vec(&env)?, 0o600)?;
+    agent.ledger.set_identity(id, false)?;
     activation.sandbox_id = id.into();
     activation.network = network.into();
     agent

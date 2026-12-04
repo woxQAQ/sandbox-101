@@ -117,7 +117,7 @@ func analyze(root string) (*report, error) {
 		Dir:  root,
 		Mode: packages.NeedName | packages.NeedImports | packages.NeedDeps | packages.NeedModule,
 	}
-	deps, err := packages.Load(cfg, "./haven/cmd/haven")
+	deps, err := packages.Load(cfg, "./cmd/haven")
 	if err != nil {
 		return nil, err
 	}
@@ -154,7 +154,7 @@ func analyze(root string) (*report, error) {
 	}
 	out := &report{
 		Schema:    1,
-		Scope:     "Current Go build, workspace packages imported by haven/cmd/haven, excluding tests. External bodies, reflection, native and guest code are boundaries. Dynamic targets are VTA candidates; branches are not pruned.",
+		Scope:     "Current Go build, workspace packages imported by cmd/haven, excluding tests. External bodies, reflection, native and guest code are boundaries. Dynamic targets are VTA candidates; branches are not pruned.",
 		Main:      daemon + ".main",
 		Files:     map[string]*sourceFile{},
 		Functions: map[string]function{},

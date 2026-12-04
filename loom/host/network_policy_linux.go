@@ -13,9 +13,8 @@ import (
 	"reflect"
 	"strings"
 
-	loomtypes "github.com/woxQAQ/haven/loom/types"
-
 	"github.com/woxQAQ/haven/loom"
+	loomtypes "github.com/woxQAQ/haven/loom/types"
 )
 
 type networkPolicyReceipt struct {

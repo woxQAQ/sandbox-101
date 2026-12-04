@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"time"
 
+	"github.com/woxQAQ/haven/loom/unixsocket"
 	"github.com/woxQAQ/haven/types"
 )
 
@@ -20,9 +21,9 @@ func NewManagement(socket string) *ManagementClient {
 	client := New("http://haven.local", "")
 	client.HTTP.Transport = &http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return (&net.Dialer{
-				Timeout: 5 * time.Second,
-			}).DialContext(ctx, "unix", socket)
+			dialCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			defer cancel()
+			return unixsocket.Dial(dialCtx, socket)
 		},
 	}
 	return &ManagementClient{

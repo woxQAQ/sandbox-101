@@ -1,0 +1,264 @@
+package sandbox
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"sync"
+	"time"
+
+	"github.com/woxQAQ/haven/authorization"
+	"github.com/woxQAQ/haven/ephemeral"
+	"github.com/woxQAQ/haven/execution"
+	"github.com/woxQAQ/haven/internal/errs"
+	loomtypes "github.com/woxQAQ/haven/loom/types"
+	"github.com/woxQAQ/haven/machine"
+	"github.com/woxQAQ/haven/operation"
+	"github.com/woxQAQ/haven/ownership"
+	"github.com/woxQAQ/haven/sandbox/internal/dbgen"
+	"github.com/woxQAQ/haven/store"
+)
+
+type LifecycleBackend interface {
+	// ValidateHostConfig validates the requested VM configuration against this host.
+	ValidateHostConfig(ctx context.Context, config loomtypes.Config) error
+}
+
+type LifecycleOptions struct {
+	Backend   LifecycleBackend
+	MaxTTL    time.Duration
+	PausedTTL time.Duration
+	Fault     func(string) error
+}
+
+type LifecycleDependencies struct {
+	Shared
+
+	Proofs         machine.ResourceProofs
+	Activations    *Activations
+	WarmClaims     *WarmClaims
+	Provisioning   *Provisioner
+	Captures       *machine.Captures
+	Stops          *machine.Stops
+	VMReclamation  *machine.VMReclamation
+	CaptureDiscard *machine.CaptureDiscard
+	CaptureCleanup *machine.CaptureCleanup
+}
+
+// Lifecycle owns sandbox pause/resume, rollback, release and checkpoint custody.
+// Child effects keep their original services and guards; publication joins the
+// original parent transaction.
+type Lifecycle struct {
+	store                  store.Handle
+	ctx                    context.Context
+	storeWriteMu           *sync.Mutex
+	admissionGate          execution.AdmissionGate
+	tenantIdempotencyLocks *operation.IdempotencyLocks
+	sandboxConfigLocks     *execution.KeyedLocks[string]
+	sandboxLifecycleLocks  *execution.KeyedLocks[string]
+	workers                *execution.Workers
+	registry               *ephemeral.Registry
+	proofs                 machine.ResourceProofs
+	catalog                *Catalog
+	identity               *operation.RetryIdentity
+	admissionPolicy        *AdmissionPolicy
+	activations            *Activations
+	warmClaims             *WarmClaims
+	provisioning           *Provisioner
+	captures               *machine.Captures
+	stops                  *machine.Stops
+	vmReclamation          *machine.VMReclamation
+	captureDiscard         *machine.CaptureDiscard
+	captureCleanup         *machine.CaptureCleanup
+	directPolicies         *machine.DirectPolicies
+	childOperations        *machine.ChildOperations
+	opts                   LifecycleOptions
+	finalizer              *operation.Finalizer
+}
+
+func NewLifecycle(state *store.State, dependencies LifecycleDependencies, options LifecycleOptions) *Lifecycle {
+	rt := dependencies.Runtime
+	return &Lifecycle{
+		store:                  state.Handle(),
+		ctx:                    rt.Workers.Context(),
+		storeWriteMu:           rt.StoreWriteMu,
+		admissionGate:          rt.AdmissionGate,
+		tenantIdempotencyLocks: dependencies.TenantIdempotencyLocks,
+		sandboxConfigLocks:     rt.SandboxConfigLocks,
+		sandboxLifecycleLocks:  rt.SandboxLifecycleLocks,
+		workers:                rt.Workers,
+		registry:               dependencies.Registry,
+		proofs:                 dependencies.Proofs,
+		catalog:                NewCatalog(state.Database()),
+		identity:               dependencies.CommandIdentity,
+		admissionPolicy:        dependencies.AdmissionPolicy,
+		activations:            dependencies.Activations,
+		warmClaims:             dependencies.WarmClaims,
+		provisioning:           dependencies.Provisioning,
+		captures:               dependencies.Captures,
+		stops:                  dependencies.Stops,
+		vmReclamation:          dependencies.VMReclamation,
+		captureDiscard:         dependencies.CaptureDiscard,
+		captureCleanup:         dependencies.CaptureCleanup,
+		directPolicies:         dependencies.DirectPolicies,
+		childOperations:        dependencies.ChildOperations,
+		opts:                   options,
+		finalizer:              dependencies.Finalizer,
+	}
+}
+
+func (l *Lifecycle) fault(point string) error {
+	if l.opts.Fault != nil {
+		return l.opts.Fault(point)
+	}
+	return nil
+}
+
+// resumeIfAccepted returns the operation matching the retry and schedules
+// unfinished work for resumption when automatic recovery is enabled.
+func (l *Lifecycle) resumeIfAccepted(ctx context.Context, principal authorization.Principal, key string, command operation.Intent) (operation.State, bool, error) {
+	accepted, found, err := l.identity.Existing(ctx, principal, key, command)
+	if found && err == nil && !operation.IsTerminal(accepted.Status) {
+		l.dispatch(accepted.ID)
+	}
+	return accepted, found, err
+}
+
+func (l *Lifecycle) dispatch(id string) {
+	if l.store.ManualRecovery {
+		return
+	}
+	l.workers.Start(id, func() error {
+		if handled, err := l.directPolicies.ResumePendingRetirement(l.ctx, id); handled || err != nil {
+			return err
+		}
+		_, err := l.Resume(id)
+		return err
+	})
+}
+
+func (l *Lifecycle) Resume(id string) (bool, error) {
+	if l.store.ManualRecovery {
+		return false, fmt.Errorf("%w: manual recovery mode cannot resume lifecycle", errs.ErrManualRecovery)
+	}
+	step, err := LoadLifecycleStep(l.ctx, l.store.Database, id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	unlock := l.sandboxLifecycleLocks.Lock(step.Input.Sandbox.ID)
+	defer unlock()
+	step, err = LoadLifecycleStep(l.ctx, l.store.Database, id)
+	if err != nil {
+		return true, err
+	}
+	return true, l.runLifecycle(step)
+}
+
+func (l *Lifecycle) runChildOperation(parent, role string) (machine.ChildOperation, error) {
+	return l.childOperations.Run(parent, role, l.runResource)
+}
+
+func (l *Lifecycle) runResource(childOp machine.ChildOperation) error {
+	if handled, err := l.directPolicies.ResumePendingRetirement(l.ctx, childOp.ID); handled || err != nil {
+		return err
+	}
+	var handled bool
+	var err error
+	switch childOp.Kind {
+	case "cold_start", "clone", "restore":
+		return l.provisioning.Resume(childOp.ID)
+	case "capture":
+		handled, err = l.captures.Resume(childOp.ID)
+	case "release":
+		handled, err = l.vmReclamation.ResumeRelease(childOp.ID)
+	case "discard":
+		handled, err = l.vmReclamation.ResumeDiscard(childOp.ID)
+	case "stop":
+		handled, err = l.stops.Resume(childOp.ID)
+	case "capture_discard":
+		handled, err = l.captureDiscard.Resume(childOp.ID)
+	case "capture_cleanup":
+		handled, err = l.captureCleanup.Resume(childOp.ID)
+	default:
+		return fmt.Errorf("unsupported lifecycle resource kind %q", childOp.Kind)
+	}
+	if !handled && err == nil {
+		return fmt.Errorf("lifecycle resource step missing")
+	}
+	return err
+}
+
+type LifecycleInput struct {
+	CaptureFailures []ownership.StepInputRef `json:"capture_failures,omitempty"`
+	PauseOperation  string                   `json:"pause_operation,omitempty"`
+	PriorFence      string                   `json:"prior_fence,omitempty"`
+	Rollback        *RollbackInput           `json:"rollback,omitempty"`
+	SourceInstance  string                   `json:"source_instance"`
+	CheckpointID    string                   `json:"checkpoint_id,omitempty"`
+	RequestTenantID string                   `json:"request_tenant_id"`
+	OwnerTenantID   string                   `json:"owner_tenant_id"`
+	Command         operation.Intent         `json:"command"`
+	Sandbox         ownership.SandboxRecord  `json:"sandbox"`
+	Settings        Settings                 `json:"settings"`
+	Source          ownership.StepInputRef   `json:"source"`
+}
+
+type LifecycleState struct {
+	Phase      string `json:"phase"`
+	SnapshotID string `json:"snapshot_id,omitempty"`
+}
+
+type LifecycleStep struct {
+	OperationID string
+	Hash        string
+	Status      string
+	Input       LifecycleInput
+	State       LifecycleState
+}
+
+func transitionLifecycle(ctx context.Context, tx *sql.Tx, step LifecycleStep, next LifecycleState, status string) error {
+	return operation.AdvancePhase(ctx, tx, operation.PhaseChange{
+		OperationID:      step.OperationID,
+		StepKey:          "lifecycle",
+		InputHash:        step.Hash,
+		PreviousStatus:   step.Status,
+		PreviousPhase:    step.State.Phase,
+		PreviousSnapshot: step.State.SnapshotID,
+		NextStatus:       status,
+		NextPhase:        next.Phase,
+		NextSnapshot:     next.SnapshotID,
+	})
+}
+
+func LoadLifecycleStep(ctx context.Context, database store.DBTX, id string) (LifecycleStep, error) {
+	step := LifecycleStep{
+		OperationID: id,
+	}
+	record, err := dbgen.New(database).GetStep(ctx, dbgen.GetStepParams{
+		OperationID: id,
+		StepKey:     "lifecycle",
+	})
+	if err != nil {
+		return step, err
+	}
+	step.Hash, step.Status = record.InputHash, record.Status
+	if operation.Digest(record.Input) != step.Hash {
+		return step, fmt.Errorf("lifecycle input checksum changed")
+	}
+	if err = json.Unmarshal(record.Input, &step.Input); err != nil {
+		return step, err
+	}
+	step.State = LifecycleState{
+		Phase:      record.Phase.String,
+		SnapshotID: record.ResultSnapshotID,
+	}
+	if record.Action != step.Input.Command.Action || record.CandidateResourceID != step.Input.Sandbox.ID || record.ExpectedInstance != step.Input.Sandbox.Instance {
+		return step, fmt.Errorf("lifecycle frozen identity changed")
+	}
+	return step, nil
+}

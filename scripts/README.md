@@ -15,9 +15,9 @@ Deployment qualification applies to a particular host, including its storage bud
 
 ## Go package tests and integration scenarios
 
-`just integration` builds the Rust fixture and selects `haven/integration/` with the `integration` build tag. The fixture supplies owned host, System and Admin effects. Haven persists control intents, witnesses and accounting in SQLite. Missing `SANDBOX_AGENT_FIXTURE` fails the tagged run.
+`just integration` builds the Rust fixture and selects `integration/` with the `integration` build tag. The fixture supplies owned host, System and Admin effects. Haven persists control intents, witnesses and accounting in SQLite. Missing `SANDBOX_AGENT_FIXTURE` fails the tagged run.
 
-Package tests live beside the implementation they exercise. `haven/image` tests OCI import and materialization, and `haven/gc` tests reclamation against real artifacts. `haven/integration/workflows` covers in-process scenarios spanning multiple services and runs in the ordinary test suite. Tests under `haven/integration` select external runtime dependencies with build tags. See [Haven test ownership](../haven/README.md#测试归属).
+Package tests live beside the implementation they exercise. `image/` tests OCI import and materialization, and `gc/` tests reclamation against real artifacts. `integration/workflows` covers in-process scenarios spanning multiple services and runs in the ordinary test suite. Tests under `integration/` select external runtime dependencies with build tags.
 
 The native gate captures the Go JSON stream from `just test-native` and requires explicit pass events for its native test inventory. `just --quiet` suppresses that stream. Missing tools or runner capabilities fail a required run. The negative gate checks that deliberately removing a required tool produces the expected diagnostic. See [build and local verification](../README.md#build-and-local-verification).
 

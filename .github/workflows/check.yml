@@ -11,11 +11,7 @@ jobs:
         with:
           go-version: '1.26.5'
           cache-dependency-path: |
-            haven/go.sum
-            loom/go.sum
-            sdk/go.sum
-            common/go.sum
-            protocol/gen/go.sum
+            go.sum
             tools/go.sum
       - uses: extractions/setup-just@v3
       - uses: dtolnay/rust-toolchain@stable
@@ -24,7 +20,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: core-${{ hashFiles('Cargo.lock', '.github/workflows/check.yml') }}
-      - run: sudo apt-get update && sudo apt-get install -y protobuf-compiler ripgrep build-essential binutils file
+      - run: sudo apt-get update && sudo apt-get install -y ripgrep build-essential binutils file
       - run: python3 -I scripts/test_runner_environment.py
       - run: python3 -I scripts/test_native_gate.py
       - run: just check-sql
@@ -107,8 +103,8 @@ jobs:
         run: sudo env -i PATH="$NATIVE_PATH" GOTOOLCHAIN=local python3 -I scripts/check-native-gate.py --preflight
       - name: Import and extract the guest rootfs with both OCI layouts
         run: |
-          GOWORK=off go -C haven test -tags=guest_image -c -o "$RUNNER_TEMP/guest-rootfs.test" ./integration
-          cd haven/integration
+          go test -tags=guest_image -c -o "$RUNNER_TEMP/guest-rootfs.test" ./integration
+          cd integration
           sudo env -i PATH="$NATIVE_PATH" SANDBOX_REQUIRE_EROFS_TESTS=1 \
             "$RUNNER_TEMP/guest-rootfs.test" -test.v -test.run='^TestGuestRootfsOCI$'
       - name: Verify missing-mkfs failure
@@ -149,6 +145,6 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: static-guest-${{ hashFiles('Cargo.lock', '.github/workflows/check.yml') }}
-      - run: sudo apt-get update && sudo apt-get install -y protobuf-compiler musl-tools cpio ripgrep
+      - run: sudo apt-get update && sudo apt-get install -y musl-tools cpio ripgrep
       - uses: extractions/setup-just@v3
       - run: just guest

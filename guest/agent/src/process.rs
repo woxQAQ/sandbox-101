@@ -285,7 +285,7 @@ pub(crate) async fn execute_command(
         )
     })?;
     let id = format!("p-{pid}-{}", random_id()?);
-    let (events, _) = broadcast::channel(32);
+    let (events, _) = broadcast::channel(256);
     let process = Arc::new(Process {
         id: id.clone(),
         pid,

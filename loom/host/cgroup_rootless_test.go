@@ -18,11 +18,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/woxQAQ/haven/types"
-
 	"golang.org/x/sys/unix"
 
 	loomtypes "github.com/woxQAQ/haven/loom/types"
+	"github.com/woxQAQ/haven/types"
 )
 
 // This exercises the host setupScope/arm and the same CLONE_INTO_CGROUP

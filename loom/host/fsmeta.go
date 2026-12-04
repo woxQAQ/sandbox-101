@@ -1,7 +1,6 @@
 package host
 
 import (
-	"archive/tar"
 	"bytes"
 	"crypto/sha256"
 	"encoding/binary"
@@ -9,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -328,93 +326,6 @@ func verifyImageDeviceTable(meta string, layers, diffs []string, shared bool) er
 	if uint64(size/4096) != uint64(binary.LittleEndian.Uint32(sb[36:])) || mapped > 1<<32-1 {
 		return bad()
 	}
-	return nil
-}
-
-//nolint:staticcheck // OCI input validation includes legacy tar headers and their xattr representation.
-func validateLayerEntry(h *tar.Header, entries map[string]byte, whiteouts map[string]bool) error {
-	unsupported := func(reason string) error {
-		return fmt.Errorf("unsupported OCI layer entry %q: %s", h.Name, reason)
-	}
-	n := path.Clean(h.Name)
-	if _, exists := entries[n]; exists {
-		return unsupported("duplicate path")
-	}
-	// Rebuild currently synthesizes its root instead of importing its metadata.
-	if n == "." {
-		if h.Typeflag != tar.TypeDir || h.Mode != 0o777 || h.Uid != 0 || h.Gid != 0 || h.ModTime.Unix() != 0 ||
-			h.ModTime.Nanosecond() != 0 ||
-			len(h.Xattrs) != 0 ||
-			len(h.PAXRecords) != 0 {
-			return unsupported("root metadata must match synthetic 0:0 0777 mtime=0 root")
-		}
-	}
-	if h.Uid < 0 || uint64(h.Uid) > 1<<32-1 || h.Gid < 0 || uint64(h.Gid) > 1<<32-1 || h.Mode < 0 ||
-		h.Mode & ^int64(0o7777) != 0 ||
-		h.ModTime.Unix() < 0 {
-		return unsupported("metadata outside supported range")
-	}
-	if parent := path.Dir(n); parent != "." && entries[parent] != tar.TypeDir {
-		return unsupported("all nonroot parent directories must appear earlier in the layer")
-	}
-	if h.Typeflag != tar.TypeReg && h.Typeflag != tar.TypeRegA && h.Size != 0 {
-		return unsupported("nonregular entry has data")
-	}
-	for key := range h.PAXRecords {
-		if after, ok := strings.CutPrefix(key, "SCHILY.xattr."); ok {
-			if !supportedLayerXattr(after) {
-				return unsupported("unsupported xattr namespace")
-			}
-			continue
-		}
-		switch key {
-		case "path",
-			"linkpath",
-			"size",
-			"uid",
-			"gid",
-			"uname",
-			"gname",
-			"mtime":
-		default:
-			return unsupported("unsupported PAX attribute " + key)
-		}
-	}
-	for key := range h.Xattrs {
-		if !supportedLayerXattr(key) {
-			return unsupported("unsupported xattr namespace")
-		}
-	}
-	kind := h.Typeflag
-	if kind == tar.TypeRegA {
-		kind = tar.TypeReg
-	}
-	if kind == tar.TypeLink {
-		if entries[path.Clean(h.Linkname)] != tar.TypeReg {
-			return unsupported("cross-layer, forward or nonregular hardlink target")
-		}
-		kind = tar.TypeReg
-	}
-	if base := path.Base(n); strings.HasPrefix(base, ".wh.") {
-		victim := strings.TrimPrefix(base, ".wh.")
-		if base == ".wh..wh..opq" {
-			if path.Dir(n) == "." {
-				return unsupported("root opaque marker is not supported by native rebuild")
-			}
-		} else if victim == "" || victim == "." || victim == ".." {
-			return unsupported("invalid whiteout target")
-		} else {
-			victim = path.Join(path.Dir(n), victim)
-			if _, exists := entries[victim]; exists {
-				return unsupported("whiteout and replacement in the same layer")
-			}
-			whiteouts[victim] = true
-		}
-		kind = tar.TypeChar // internal marker; cannot be a hardlink target
-	} else if whiteouts[n] {
-		return unsupported("whiteout and replacement in the same layer")
-	}
-	entries[n] = kind
 	return nil
 }
 

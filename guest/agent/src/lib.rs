@@ -174,9 +174,7 @@ macro_rules! error_from {
         }
     };
 }
-error_from!(rusqlite::Error, Internal, "exec ledger SQLite");
 error_from!(serde_json::Error, Internal, "JSON");
-error_from!(prost::DecodeError, Invalid, "decode frame");
 error_from!(std::ffi::NulError, Invalid, "NUL in string");
 error_from!(std::str::Utf8Error, Invalid, "UTF-8");
 error_from!(std::num::ParseIntError, Invalid, "integer");

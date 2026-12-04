@@ -131,7 +131,7 @@ def preflight(logs):
     })
     test = "TestActualMergedOCIExplicitSelectionAndVerification"
     result = capture(logs, "merged-import", [
-        "go", "-C", "haven", "test", "-json", "-run", f"^{test}$",
+        "go", "test", "-json", "-run", f"^{test}$",
         "-count=1", "-timeout=60s", "./image",
     ], env={**os.environ, **REQUIRED_ENV})
     check_positive(logs, result, [(IMAGE_PACKAGE, test)])
@@ -156,7 +156,7 @@ def negative(logs):
                 "negative PATH still contains mkfs.erofs")
         test = LAYERED_IMPORT
         result = capture(logs, "negative", [
-            go, "-C", "haven", "test", "-json", "-run", f"^{test}$",
+            go, "test", "-json", "-run", f"^{test}$",
             "-count=1", "-timeout=60s", "./image",
         ], env={**os.environ, **REQUIRED_ENV, "PATH": str(view)})
         stream = events(result)

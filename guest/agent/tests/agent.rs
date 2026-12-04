@@ -235,7 +235,11 @@ async fn structured_failures_cover_files_processes_sessions_and_admission() {
         .acquire_many_owned(128)
         .await
         .unwrap();
-    let frames = rpc(&mut workload, request("capacity", "info", json!({}))).await;
+    let frames = rpc(
+        &mut workload,
+        request("capacity", "fs_stat", json!({"path":binary})),
+    )
+    .await;
     assert_eq!(
         frames.last().unwrap().params_json()["error_code"],
         "resource_exhausted"

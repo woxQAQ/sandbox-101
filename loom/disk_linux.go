@@ -5,9 +5,9 @@ import (
 	"os"
 	"path/filepath"
 
-	loomtypes "github.com/woxQAQ/haven/loom/types"
-
 	"golang.org/x/sys/unix"
+
+	loomtypes "github.com/woxQAQ/haven/loom/types"
 )
 
 // InspectWritableDisk fixes the independently writable inode after preparation.

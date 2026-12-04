@@ -13,9 +13,8 @@ import (
 	"strings"
 	"syscall"
 
-	loomtypes "github.com/woxQAQ/haven/loom/types"
-
 	"github.com/woxQAQ/haven/loom"
+	loomtypes "github.com/woxQAQ/haven/loom/types"
 )
 
 type networkReceipt struct {
@@ -70,7 +69,28 @@ func netIP(ctx context.Context, ns string, args ...string) ([]byte, error) {
 	}, args...)...)
 }
 
+func ipBatch(ctx context.Context, ns, script string) error {
+	args := []string{"-batch", "-"}
+	if ns != "" {
+		args = []string{"-n", ns, "-batch", "-"}
+	}
+	c := exec.CommandContext(ctx, "ip", args...)
+	c.Env = []string{
+		"PATH=" + hostToolPath(),
+		"LC_ALL=C",
+	}
+	c.Stdin = strings.NewReader(script)
+	b, err := c.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("ip %v: %w: %.4096s", args, err, b)
+	}
+	return nil
+}
+
 func (b *CloudHypervisor) networkPrepare(ctx context.Context, r loomtypes.Resource) error {
+	if r.Slot < 0 || r.Slot >= 32768 {
+		return fmt.Errorf("network slot %d out of supported IPv4 range", r.Slot)
+	}
 	ns, host, peer, mapped, hostIP, peerIP := netNames(r)
 	receiptPath := filepath.Join(r.Dir, "network.json")
 	var receipt networkReceipt
@@ -88,33 +108,36 @@ func (b *CloudHypervisor) networkPrepare(ctx context.Context, r loomtypes.Resour
 	}
 	// Never delete a partially prepared namespace on error. The durable VM intent
 	// and named namespace remain a recovery anchor for explicit diagnosis.
-	if _, e := command(ctx, "ip", "link", "add", host, "type", "veth", "peer", "name", peer, "netns", ns); e != nil {
+	hostBatch := fmt.Sprintf(
+		"link add %s type veth peer name %s netns %s\n"+
+			"link set %s alias %s\n"+
+			"link set %s mtu 1500\n"+
+			"addr add %s/31 dev %s\n",
+		host, peer, ns,
+		host, netAlias(r),
+		host,
+		hostIP, host,
+	)
+	if e := ipBatch(ctx, "", hostBatch); e != nil {
 		return e
 	}
-	if _, e := command(ctx, "ip", "link", "set", host, "alias", netAlias(r)); e != nil {
+	nsBatch := fmt.Sprintf(
+		"link set %s alias %s\n"+
+			"tuntap add dev tap0 mode tap user %s\n"+
+			"link set tap0 alias %s\n"+
+			"link set tap0 address 02:00:00:00:00:01 mtu 1500\n"+
+			"link set %s mtu 1500\n"+
+			"addr add 192.168.127.1/30 dev tap0\n"+
+			"addr add %s/31 dev %s\n"+
+			"link set lo up\n",
+		peer, netAlias(r),
+		strconv.Itoa(int(b.opts.UID)),
+		netAlias(r),
+		peer,
+		peerIP, peer,
+	)
+	if e := ipBatch(ctx, ns, nsBatch); e != nil {
 		return e
-	}
-	for _, args := range [][]string{
-		{"link", "set", peer, "alias", netAlias(r)},
-		{"tuntap", "add", "dev", "tap0", "mode", "tap", "user", strconv.Itoa(int(b.opts.UID))},
-		{"link", "set", "tap0", "alias", netAlias(r)},
-		{"link", "set", "tap0", "address", "02:00:00:00:00:01", "mtu", "1500"},
-		{"link", "set", peer, "mtu", "1500"},
-		{"addr", "add", "192.168.127.1/30", "dev", "tap0"},
-		{"addr", "add", peerIP + "/31", "dev", peer},
-		{"link", "set", "lo", "up"},
-	} {
-		if _, e := netIP(ctx, ns, args...); e != nil {
-			return e
-		}
-	}
-	for _, args := range [][]string{
-		{"link", "set", host, "mtu", "1500"},
-		{"addr", "add", hostIP + "/31", "dev", host},
-	} {
-		if _, e := command(ctx, "ip", args...); e != nil {
-			return e
-		}
 	}
 	if _, e := command(
 		ctx,
@@ -389,6 +412,19 @@ func (b *CloudHypervisor) SetNetworkEnabled(ctx context.Context, r loomtypes.Res
 	}
 	if _, x := command(ctx, "ip", "link", "set", host, "down"); x != nil {
 		errs = append(errs, x)
+	}
+	for _, elem := range []struct {
+		set   string
+		value string
+	}{
+		{"active_ifaces", `"` + host + `"`},
+		{"active_ips", mapped},
+	} {
+		if _, x := command(ctx, "nft", "get", "element", "inet", "sandbox_engine", elem.set, "{", elem.value, "}"); x == nil {
+			if _, x := command(ctx, "nft", "delete", "element", "inet", "sandbox_engine", elem.set, "{", elem.value, "}"); x != nil {
+				errs = append(errs, x)
+			}
+		}
 	}
 	if len(errs) == 0 {
 		if active, x := b.networkInspect(ctx, r); x != nil {

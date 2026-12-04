@@ -11,7 +11,6 @@ func TestHavenRouteReport(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("GOWORK", filepath.Join(root, "go.work"))
 	r, err := analyze(root)
 	if err != nil {
 		t.Fatal(err)

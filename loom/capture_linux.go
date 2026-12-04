@@ -9,9 +9,9 @@ import (
 	"strings"
 	"syscall"
 
-	loomtypes "github.com/woxQAQ/haven/loom/types"
-
 	"golang.org/x/sys/unix"
+
+	loomtypes "github.com/woxQAQ/haven/loom/types"
 )
 
 // CaptureBoundary pins the trusted operation parent and the private publication
@@ -268,7 +268,7 @@ func MaterializeCapture(c *CaptureBoundary, memoryMiB int64) error {
 		}
 		out := os.NewFile(uintptr(outfd), name)
 		if x = unix.IoctlFileClone(outfd, fd); x != nil {
-			_, x = io.CopyN(out, in, st.Size())
+			x = copySparseFD(out, in, st.Size())
 		}
 		// Bound even a reflink raced by a writer extending the source inode.
 		if x == nil {

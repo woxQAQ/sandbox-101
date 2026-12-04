@@ -16,15 +16,27 @@ import (
 	"strings"
 	"sync"
 
-	"google.golang.org/protobuf/types/known/structpb"
-
+	"github.com/woxQAQ/haven/protocol"
 	"github.com/woxQAQ/haven/types"
-	pb "github.com/woxQAQ/sandbox-protocol/gen"
 )
 
 type closeWriter interface {
 	// CloseWrite sends EOF to the peer while leaving the read side open.
 	CloseWrite() error
+}
+
+// APIError is a structured HTTP error returned by Haven control endpoints.
+type APIError struct {
+	StatusCode int
+	Code       string
+	Message    string
+}
+
+func (e *APIError) Error() string {
+	if e.Code != "" {
+		return fmt.Sprintf("%s: %s", e.Code, e.Message)
+	}
+	return fmt.Sprintf("haven HTTP %d", e.StatusCode)
 }
 
 type Client struct {
@@ -89,9 +101,13 @@ func call[T any](ctx context.Context, c *Client, message controlRequest) (T, err
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		var failure types.ApiError
 		if json.NewDecoder(io.LimitReader(response.Body, 1<<20)).Decode(&failure) != nil {
-			return result, fmt.Errorf("haven HTTP %d", response.StatusCode)
+			return result, &APIError{StatusCode: response.StatusCode}
 		}
-		return result, fmt.Errorf("%s: %s", failure.Code, failure.Message)
+		return result, &APIError{
+			StatusCode: response.StatusCode,
+			Code:       failure.Code,
+			Message:    failure.Message,
+		}
 	}
 	err = json.NewDecoder(response.Body).Decode(&result)
 	return result, err
@@ -127,6 +143,13 @@ func (c *Client) Status(ctx context.Context) (types.NodeStatus, error) {
 	return call[types.NodeStatus](ctx, c, controlRequest{
 		Method: "GET",
 		Path:   "/v1/status",
+	})
+}
+
+func (c *Client) Drain(ctx context.Context) (map[string]bool, error) {
+	return call[map[string]bool](ctx, c, controlRequest{
+		Method: "POST",
+		Path:   "/v1/node/drain",
 	})
 }
 
@@ -232,7 +255,7 @@ func (c *Connection) acquire(ctx context.Context) error {
 	}
 	if c.unusable {
 		c.release()
-		return errors.New("connection was closed by a canceled call")
+		return errors.New("connection was closed by a canceled or aborted call")
 	}
 	if err := ctx.Err(); err != nil {
 		c.release()
@@ -320,9 +343,13 @@ func (c *Client) Connect(ctx context.Context, id string) (*Connection, error) {
 		}()
 		var failure types.ApiError
 		if json.NewDecoder(io.LimitReader(response.Body, 1<<20)).Decode(&failure) == nil {
-			return nil, fmt.Errorf("%s: %s", failure.Code, failure.Message)
+			return nil, &APIError{
+				StatusCode: response.StatusCode,
+				Code:       failure.Code,
+				Message:    failure.Message,
+			}
 		}
-		return nil, fmt.Errorf("sandbox upgrade HTTP %d", response.StatusCode)
+		return nil, &APIError{StatusCode: response.StatusCode}
 	}
 	return &Connection{
 		Conn: &bufferedConn{
@@ -351,7 +378,7 @@ func (c *bufferedConn) CloseWrite() error {
 
 // Call serializes requests and consumes bounded frames with downstream backpressure.
 // Guest errors retain their machine category and keyed execution outcome.
-func (c *Connection) Call(ctx context.Context, method string, params map[string]any, consume func(*pb.Frame) error) (map[string]any, error) {
+func (c *Connection) Call(ctx context.Context, method string, params map[string]any, consume func(*protocol.Frame) error) (map[string]any, error) {
 	if err := c.acquire(ctx); err != nil {
 		return nil, err
 	}
@@ -369,51 +396,58 @@ func (c *Connection) Call(ctx context.Context, method string, params map[string]
 	}()
 	c.next++
 	id := fmt.Sprint(c.next)
-	parameters, err := structpb.NewStruct(params)
-	if err != nil {
-		return nil, err
-	}
-	if err = pb.WriteFrame(c, &pb.Frame{
-		Id:     id,
+	if err := protocol.WriteFrame(c, &protocol.Frame{
+		ID:     id,
 		Method: method,
-		Params: parameters,
-		Eof:    true,
+		Params: params,
+		EOF:    true,
 	}); err != nil {
+		c.unusable = true
 		return nil, err
 	}
 	for {
-		frame, err := pb.ReadFrame(c)
+		frame, err := protocol.ReadFrame(c)
 		if err != nil {
+			c.unusable = true
 			return nil, err
 		}
-		if frame.Id != id {
+		if frame.ID != id {
+			c.unusable = true
 			return nil, errors.New("unexpected RPC id")
 		}
+		values := frame.Params
+		if values == nil {
+			values = map[string]any{}
+		}
 		if frame.Error != "" {
-			values := frame.Params.AsMap()
 			return values, errors.New(frame.Error)
 		}
 		if consume != nil {
 			if err = consume(frame); err != nil {
+				c.unusable = true
 				_ = c.Close()
 				return nil, err
 			}
 		}
-		if frame.Eof {
-			return frame.Params.AsMap(), nil
+		if frame.EOF {
+			return values, nil
 		}
 	}
+}
+
+func (c *Connection) Info(ctx context.Context) (map[string]any, error) {
+	return c.Call(ctx, "info", nil, nil)
 }
 
 func (c *Connection) Exec(ctx context.Context, command string, stdout, stderr io.Writer) (int, error) {
 	params, err := c.Call(ctx, "exec", map[string]any{
 		"command": command,
-	}, func(frame *pb.Frame) error {
+	}, func(frame *protocol.Frame) error {
 		if len(frame.Data) == 0 {
 			return nil
 		}
 		output := stdout
-		if frame.Params.AsMap()["stream"] == "stderr" {
+		if frame.Params["stream"] == "stderr" {
 			output = stderr
 		}
 		if output == nil {
@@ -432,13 +466,110 @@ func (c *Connection) Exec(ctx context.Context, command string, stdout, stderr io
 	return int(code), nil
 }
 
-// Send and Receive expose frames while the caller owns the connection exclusively.
-func (c *Connection) Send(frame *pb.Frame) error {
-	return pb.WriteFrame(c, frame)
+func (c *Connection) ReadFile(ctx context.Context, path string) ([]byte, error) {
+	var buf bytes.Buffer
+	_, err := c.Call(ctx, "fs_read", map[string]any{"path": path}, func(frame *protocol.Frame) error {
+		_, werr := buf.Write(frame.Data)
+		return werr
+	})
+	return buf.Bytes(), err
 }
 
-func (c *Connection) Receive() (*pb.Frame, error) {
-	return pb.ReadFrame(c)
+func (c *Connection) WriteFile(ctx context.Context, path string, data []byte, mode uint32) error {
+	if err := c.acquire(ctx); err != nil {
+		return err
+	}
+	done := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() {
+		_ = c.Close()
+		close(done)
+	})
+	defer func() {
+		if !stop() {
+			<-done
+			c.unusable = true
+		}
+		c.release()
+	}()
+	c.next++
+	id := fmt.Sprint(c.next)
+	params := map[string]any{"path": path}
+	if mode != 0 {
+		params["mode"] = mode
+	}
+	if len(data) <= protocol.ChunkSize {
+		if err := protocol.WriteFrame(c, &protocol.Frame{
+			ID:     id,
+			Method: "fs_write",
+			Params: params,
+			Data:   data,
+			EOF:    true,
+		}); err != nil {
+			c.unusable = true
+			return err
+		}
+	} else {
+		if err := protocol.WriteFrame(c, &protocol.Frame{
+			ID:     id,
+			Method: "fs_write",
+			Params: params,
+			EOF:    false,
+		}); err != nil {
+			c.unusable = true
+			return err
+		}
+		for offset := 0; offset < len(data); {
+			end := min(offset+protocol.ChunkSize, len(data))
+			if err := protocol.WriteFrame(c, &protocol.Frame{
+				ID:   id,
+				Data: data[offset:end],
+				EOF:  end == len(data),
+			}); err != nil {
+				c.unusable = true
+				return err
+			}
+			offset = end
+		}
+	}
+	for {
+		frame, err := protocol.ReadFrame(c)
+		if err != nil {
+			c.unusable = true
+			return err
+		}
+		if frame.ID != id {
+			c.unusable = true
+			return errors.New("unexpected RPC id")
+		}
+		if frame.Error != "" {
+			return errors.New(frame.Error)
+		}
+		if frame.EOF {
+			return nil
+		}
+	}
+}
+
+func (c *Connection) Stat(ctx context.Context, path string) (map[string]any, error) {
+	return c.Call(ctx, "fs_stat", map[string]any{"path": path}, nil)
+}
+
+func (c *Connection) ListDir(ctx context.Context, path string) (map[string]any, error) {
+	return c.Call(ctx, "fs_list", map[string]any{"path": path}, nil)
+}
+
+func (c *Connection) Remove(ctx context.Context, path string, recursive bool) error {
+	_, err := c.Call(ctx, "fs_rm", map[string]any{"path": path, "recursive": recursive}, nil)
+	return err
+}
+
+// Send and Receive expose frames while the caller owns the connection exclusively.
+func (c *Connection) Send(frame *protocol.Frame) error {
+	return protocol.WriteFrame(c, frame)
+}
+
+func (c *Connection) Receive() (*protocol.Frame, error) {
+	return protocol.ReadFrame(c)
 }
 
 func (c *Connection) CloseWrite() error {

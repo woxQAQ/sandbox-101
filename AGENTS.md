@@ -5,10 +5,9 @@
 - 跨 Haven/Loom 职责、生命周期或隔离边界变更，先读 [资源架构](docs/architecture.md) 和 [Sandbox 架构](docs/sandbox-architecture.md) 中相关协议与不变量。
 - 修改资源 step、witness、捕获/恢复、GC 或备份时，读 [资源集成契约](docs/engine-integration.md)；修改 OCI/EROFS 时再读 [镜像物化](docs/image-materialization.md)，修改 direct 网络时再读 [网络策略](docs/network-policy.md)。
 - 新增或修改持久工作流（step 状态机、Resume 路由、清理责任登记）时，读 [持久工作流编程模型](docs/durable-workflows.md)。
-- 修改 sandbox 授权、模板、配额、恢复或数据面时，读 [Sandbox 契约](docs/sandbox-api.md)；修改代理或 secret handling 时再读 [Egress 契约](haven/egress/README.md)。修改 daemon/CLI 或管理协议时读 [Haven 控制契约](docs/haven-control.md)。
-- 修改 guest 或 RPC 时，读 [Guest 契约](guest/README.md) 与 [Protocol](protocol/README.md)。修改 operator 时遵循其目录内的 `AGENTS.md`。
+- 修改 sandbox 授权、模板、配额、恢复或数据面时，读 [Sandbox 契约](docs/sandbox-api.md)；修改代理或 secret handling 时再读 [Egress 契约](egress/README.md)。修改 daemon/CLI 或管理协议时读 [Haven 控制契约](docs/haven-control.md)。
+- 修改 guest 或 RPC 时，读 [Guest 契约](guest/README.md) 与 [Protocol](protocol/README.md)。
 - 构建与验证从 [README](README.md#build-and-local-verification) 和 `justfile` 选当前入口；原生镜像、跨 UID、宿主策略或 VM 测试先读 [测试输入与 runner 边界](scripts/README.md)，部署条件见 [文档索引](docs/README.md#组件与运行)。
-- 继续计划时先核对 [未完成计划索引](plans/README.md)。仅在追查历史设计或验收来源时读取 [.agents/archive](.agents/archive/README.md)，其中执行指令与授权均为历史。
 
 ## 持久与安全边界
 
@@ -28,4 +27,4 @@
 - 本机验证先从 [flake.nix](flake.nix) 确认工具链，在默认 dev shell 中运行相应测试。遇到缺工具的 SKIP，先在该环境复跑，再报告仍缺的依赖或权限。
 - 原生镜像验证使用 `SANDBOX_REQUIRE_EROFS_TESTS=1`；缺工具、namespace、mapping 或验收材料时报告 BLOCKED/未运行，保持断言与生产资源限制。
 - 选择覆盖变更行为的最窄检查，报告实际命令、FAIL/SKIP、缺少的输入与未运行项。用具体验证对象描述结果，如 guest 镜像启动与恢复、宿主网络与 cgroup 策略、Haven 接管存活 VM。历史结果绑定原源码和材料。
-- 文档按 [维护边界](docs/README.md#维护边界) 更新；当前契约、未完成计划与历史记录分别维护。完成计划归档不自动授权继续暂停工作、运行旧验收或发布代码。
+- 文档按 [维护边界](docs/README.md#维护边界) 更新，仅维护当前源码对应的真实契约。

@@ -14,12 +14,13 @@ User=root
 Group=root
 WorkingDirectory=/home/sandbox
 UMask=0077
-# The agent performs native clock/reseed/hostname control; workload children
-# drop groups, uid/gid and gain no new privileges before exec.
+# Protect the guest agent when tenant workloads exhaust VM memory.
+# Memory limits are enforced at the host VM cgroup boundary, not via a 256M
+# shared cap that would OOM-kill the agent alongside tenant processes.
+OOMScoreAdjust=-500
 NoNewPrivileges=yes
 LimitNOFILE=4096
 TasksMax=1024
-MemoryMax=256M
 KillMode=control-group
 TimeoutStopSec=5s
 StandardOutput=journal

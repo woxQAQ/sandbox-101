@@ -7,7 +7,7 @@ artifacts_dir=$(realpath -- "$artifacts_dir")
 export SANDBOX_HOST_POLICY_ARTIFACTS="$artifacts_dir"
 test_binary="$artifacts_dir/host-policy.test"
 test_pattern=${SANDBOX_HOST_POLICY_TEST_PATTERN:-'^TestHostPolicyRootless(Network|Cgroup)$'}
-GOWORK=off go -C "$project_root/loom" test -c -tags=host_policy -o "$test_binary" ./host
+go -C "$project_root" test -c -tags=host_policy -o "$test_binary" ./loom/host
 
 # DIRECT is for an already delegated test process. Missing namespaces or
 # controllers fail the test; this runner never turns missing proof into a skip.

@@ -437,7 +437,7 @@ async fn traversal_links_special_files_and_conflicting_metadata_roll_back() {
         );
         assert_eq!(
             std::fs::read_dir(tmp.path()).unwrap().count(),
-            3,
+            2,
             "staging leak after attack {i}: {error}"
         );
     }
@@ -474,7 +474,7 @@ async fn interrupted_and_truncated_transfers_never_publish_and_remove_temporary_
     .unwrap();
     assert_eq!(std::fs::read(target.join("kept")).unwrap(), b"kept");
     assert!(!target.join("added").exists());
-    assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 2);
+    assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 1);
     let mut truncated = archive(|b| {
         regular(b, "first", b"first");
         regular(b, "second", &[b'x'; 1024]);
@@ -485,7 +485,7 @@ async fn interrupted_and_truncated_transfers_never_publish_and_remove_temporary_
     let absent = tmp.path().join("absent");
     assert!(!push(&agent, &absent, &truncated).await.is_empty());
     assert!(!absent.exists());
-    assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 2);
+    assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 1);
 }
 
 #[tokio::test]
@@ -528,7 +528,7 @@ async fn expanded_data_path_depth_and_aggregate_metadata_limits_roll_back() {
     );
     assert_eq!(std::fs::read(target.join("kept")).unwrap(), b"kept");
     assert_eq!(std::fs::read_dir(&target).unwrap().count(), 1);
-    assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 2);
+    assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 1);
 }
 
 #[tokio::test]
@@ -565,9 +565,11 @@ async fn zero_permissions_hardlinks_and_zero_mode_directories_commit_without_reo
 #[tokio::test]
 async fn pulls_omit_private_ledger_and_aliases_and_reject_outside_links() {
     let (tmp, agent) = setup();
+    std::fs::create_dir_all(&agent.ledger.directory).unwrap();
+    std::fs::write(agent.ledger.directory.join("private.dat"), b"secret").unwrap();
     std::fs::write(tmp.path().join("public"), b"visible").unwrap();
     symlink(
-        agent.ledger.directory.join("exec.sqlite3"),
+        agent.ledger.directory.join("private.dat"),
         tmp.path().join("alias"),
     )
     .unwrap();
@@ -627,7 +629,7 @@ async fn restricted_directory_modes_and_equivalent_xattrs_are_applied_after_cont
         push(&agent, &target, &archive(|b| regular(b, "other", b"ok"))).await,
         ""
     );
-    assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 2);
+    assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 1);
     std::fs::set_permissions(target.join("nested"), Permissions::from_mode(0o700)).unwrap();
 }
 

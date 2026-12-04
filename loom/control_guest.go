@@ -10,10 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"google.golang.org/protobuf/types/known/structpb"
-
 	"github.com/woxQAQ/haven/loom/unixsocket"
-	protocol "github.com/woxQAQ/sandbox-protocol/gen"
+	"github.com/woxQAQ/haven/protocol"
 )
 
 // DialGuest connects an explicitly selected host portal. Authorization and portal
@@ -87,15 +85,11 @@ func GuestControl(ctx context.Context, socket string, port int, call GuestContro
 		_ = conn.Close()
 	})
 	defer stop()
-	requestParams, err := structpb.NewStruct(params)
-	if err != nil {
-		return nil, err
-	}
 	request := &protocol.Frame{
-		Id:     id,
+		ID:     id,
 		Method: method,
-		Params: requestParams,
-		Eof:    true,
+		Params: params,
+		EOF:    true,
 	}
 	if err = protocol.WriteFrame(conn, request); err != nil {
 		return nil, err
@@ -106,10 +100,13 @@ func GuestControl(ctx context.Context, socket string, port int, call GuestContro
 		if err != nil {
 			return nil, err
 		}
-		if frame.Id != id {
+		if frame.ID != id {
 			return nil, errors.New("uncorrelated guest response")
 		}
-		result := frame.Params.AsMap()
+		result := frame.Params
+		if result == nil {
+			result = map[string]any{}
+		}
 		if frame.Error != "" {
 			return result, fmt.Errorf("guest %s control request failed", method)
 		}
@@ -117,7 +114,7 @@ func GuestControl(ctx context.Context, socket string, port int, call GuestContro
 		if output > 1<<20 {
 			return nil, errors.New("guest control output exceeds limit")
 		}
-		if frame.Eof {
+		if frame.EOF {
 			return result, nil
 		}
 	}

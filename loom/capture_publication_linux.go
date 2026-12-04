@@ -55,17 +55,23 @@ func (c CaptureBoundary) Publish(final string) error {
 	if err != nil {
 		return err
 	}
-	defer parent.Close()
+	defer func() {
+		_ = parent.Close()
+	}()
 	root, err := OpenCaptureDir(filepath.Dir(dir))
 	if err != nil {
 		return err
 	}
-	defer root.Close()
+	defer func() {
+		_ = root.Close()
+	}()
 	dest, err := captureChild(root, "snapshots", 0o700)
 	if err != nil {
 		return err
 	}
-	defer dest.Close()
+	defer func() {
+		_ = dest.Close()
+	}()
 	if err := root.Sync(); err != nil {
 		return err
 	}

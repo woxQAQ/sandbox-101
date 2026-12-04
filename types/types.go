@@ -53,7 +53,7 @@ type Command struct {
 	SandboxID          string            `json:"sandbox_id,omitempty"`
 	CheckpointID       string            `json:"checkpoint_id,omitempty"`
 	Image              string            `json:"image,omitempty"`       // Cold start or build source: published OCI manifest digest.
-	Shape              Shape             `json:"shape,omitempty"`       // Cold start or build capacity; snapshots carry their own.
+	Shape              Shape             `json:"shape"`                 // Cold start or build capacity; snapshots carry their own.
 	SnapshotID         string            `json:"snapshot_id,omitempty"` // Published snapshot source for clone/restore or warm supply.
 	Warmup             string            `json:"warmup,omitempty"`      // Guest command executed while building a golden snapshot.
 	TTLSeconds         int64             `json:"ttl_seconds,omitempty"` // Zero selects the default 300-second lease.
@@ -92,10 +92,10 @@ type Sandbox struct {
 	ID              string            `json:"id"`
 	TenantID        string            `json:"tenant_id"`
 	State           string            `json:"state"`
-	VMID            string            `json:"vm_id,omitempty"`       // Logical resource identity, distinct from one execution instance.
-	SnapshotID      string            `json:"snapshot_id,omitempty"` // Retained sleep snapshot while paused.
-	Instance        string            `json:"instance,omitempty"`    // Exact VMM execution identity.
-	Image           string            `json:"image"`                 // Image digest frozen at sandbox birth.
+	VMID            string            `json:"vm_id,omitempty"`            // Logical resource identity, distinct from one execution instance.
+	SnapshotID      string            `json:"snapshot_id,omitempty"`      // Retained sleep snapshot while paused.
+	Instance        string            `json:"instance,omitempty"`         // Exact VMM execution identity.
+	Image           string            `json:"image"`                      // Image digest frozen at sandbox birth.
 	ProvisionSource string            `json:"provision_source,omitempty"` // cold, golden or warm.
 	Shape           Shape             `json:"shape"`
 	Deadline        time.Time         `json:"deadline"`     // Running lease deadline.

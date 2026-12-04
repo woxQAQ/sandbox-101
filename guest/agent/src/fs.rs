@@ -15,7 +15,7 @@ use std::{
     collections::{BTreeMap, HashMap, HashSet},
     ffi::{CString, OsStr},
     fs::{File, OpenOptions},
-    io::{Read, Write},
+    io::{Read, Seek, Write},
     os::{
         fd::{AsRawFd, FromRawFd, OwnedFd},
         unix::{
@@ -352,16 +352,26 @@ pub async fn dispatch(
     let p = out.request.params_json();
     let target = path(&p)?;
     let private = agent.ledger.directory.clone();
-    public_path(
-        &target,
-        &private,
-        matches!(
-            out.request.method.as_str(),
-            "fs_rm" | "fs_rename" | "tree_push"
-        ),
-    )?;
-    if out.request.method == "fs_rename" {
-        public_path(Path::new(string(&p, "destination")?), &private, true)?;
+    let destructive_tree = matches!(
+        out.request.method.as_str(),
+        "fs_rm" | "fs_rename" | "tree_push"
+    );
+    let rename_dest = if out.request.method == "fs_rename" {
+        Some(PathBuf::from(string(&p, "destination")?))
+    } else {
+        None
+    };
+    {
+        let target = target.clone();
+        let private = private.clone();
+        access(identity, move || {
+            public_path(&target, &private, destructive_tree)?;
+            if let Some(dest) = rename_dest {
+                public_path(&dest, &private, true)?;
+            }
+            Ok(())
+        })
+        .await?;
     }
     match out.request.method.as_str() {
         "fs_read" => {
@@ -415,14 +425,15 @@ pub async fn dispatch(
             };
             let location = target.clone();
             let temp = access(identity, move || {
-                Ok(tempfile::NamedTempFile::new_in(parent(&location)?)?)
+                let temp = tempfile::NamedTempFile::new_in(parent(&location)?)?;
+                temp.as_file()
+                    .set_permissions(std::fs::Permissions::from_mode(mode & 0o777))?;
+                Ok(temp)
             })
             .await?;
-            temp.as_file()
-                .set_permissions(std::fs::Permissions::from_mode(mode & 0o777))?;
             let size = receive(out, &mut input, temp.as_file()).await?;
-            temp.as_file().sync_all()?;
             access(identity, move || {
+                temp.as_file().sync_all()?;
                 temp.persist(&target).map_err(|e| e.error)?;
                 File::open(parent(&target)?)?.sync_all()?;
                 Ok(())
@@ -433,13 +444,13 @@ pub async fn dispatch(
         "tree_push" => {
             let location = target.clone();
             let archive = access(identity, move || {
-                Ok(tempfile::NamedTempFile::new_in(parent(&location)?)?)
+                Ok(tempfile::NamedTempFile::new_in(parent(&location)?)?.into_file())
             })
             .await?;
-            receive(out, &mut input, archive.as_file()).await?;
+            receive(out, &mut input, &archive).await?;
             let token = out.cancel.clone();
             let outcome = access(identity, move || {
-                push_tree(&target, archive.path(), &token, Some(&private))
+                push_tree(&target, &archive, &token, Some(&private))
             })
             .await?;
             let params = outcome.params();
@@ -1221,8 +1232,9 @@ impl<R: Read> Read for CancellableReader<'_, R> {
 // The crate's normal iterator buffers PAX/GNU extension entries. Inspect raw
 // headers first to bound each such allocation, including extensions hidden from
 // the normal iterator. Tar framing and all extension parsing remain crate-owned.
-fn validate_archive(path: &Path, cancel: &tokio_util::sync::CancellationToken) -> Result<()> {
-    let file = File::open(path)?;
+fn validate_archive(archive: &File, cancel: &tokio_util::sync::CancellationToken) -> Result<()> {
+    let mut file = archive.try_clone()?;
+    file.seek(std::io::SeekFrom::Start(0))?;
     ensure!(
         file.metadata()?.len() <= TRANSFER_LIMIT,
         ResourceExhausted => "archive exceeds 1 GiB"
@@ -1258,13 +1270,209 @@ struct StagedTree {
     budget: TreeBudget,
 }
 impl StagedTree {
+    /// Directly clones an existing directory tree into staging via pinned FDs,
+    /// preserving hardlinks, relative symlinks, permissions, mtimes and user xattrs
+    /// without creating an intermediate tar spool on disk.
+    fn copy_existing(
+        &mut self,
+        source_root: &File,
+        private: Option<&Path>,
+        cancel: &tokio_util::sync::CancellationToken,
+    ) -> Result<()> {
+        fn visit(
+            tree: &mut StagedTree,
+            source_root: &File,
+            file: &File,
+            path: &Path,
+            links: &mut HashMap<(u64, u64), PathBuf>,
+            private: Option<&Path>,
+            cancel: &tokio_util::sync::CancellationToken,
+        ) -> Result<()> {
+            ensure!(!cancel.is_cancelled(), Internal => "connection closed");
+            ensure!(
+                path.components().count() <= TREE_DEPTH,
+                "tree depth limit exceeded"
+            );
+            if let Some(private) = private
+                && public_descriptor(file, private, false).is_err()
+            {
+                return Ok(());
+            }
+            tree.budget.entry()?;
+            tree.budget.metadata(path.as_os_str().len() + 64)?;
+            let m = file.metadata()?;
+            ensure!(
+                m.is_file() || m.is_dir() || m.file_type().is_symlink(),
+                "tree contains unsupported special file"
+            );
+            let readable;
+            let file = if m.file_type().is_symlink() {
+                file
+            } else {
+                readable = File::open(descriptor_path(file))?;
+                &readable
+            };
+            let metadata = std::sync::Arc::new(TreeMetadata::from_file(file, &mut tree.budget)?);
+            if m.is_dir() {
+                if !path.as_os_str().is_empty() {
+                    let directory = tree_parent(&tree.root, path, true, &mut tree.budget)?;
+                    let name = CString::new(path.file_name().unwrap().as_bytes())?;
+                    if unsafe { libc::mkdirat(directory.as_raw_fd(), name.as_ptr(), 0o700) } < 0 {
+                        let error = std::io::Error::last_os_error();
+                        if error.raw_os_error() != Some(libc::EEXIST) {
+                            return Err(Error::from(error)
+                                .context(format!("create tree directory {}", path.display())));
+                        }
+                    }
+                    tree_open(&tree.root, path, libc::O_RDONLY | libc::O_DIRECTORY)?;
+                }
+                tree.metadata.insert(path.to_path_buf(), metadata);
+                for entry in std::fs::read_dir(descriptor_path(file))? {
+                    let entry = entry?;
+                    let child = open_at(file, &entry.file_name(), libc::O_PATH)?;
+                    visit(
+                        tree,
+                        source_root,
+                        &child,
+                        &path.join(entry.file_name()),
+                        links,
+                        private,
+                        cancel,
+                    )?;
+                }
+            } else if m.is_file() {
+                let directory = tree_parent(&tree.root, path, true, &mut tree.budget)?;
+                let name = path.file_name().unwrap();
+                if let Some(target) = links.get(&(m.dev(), m.ino())).cloned() {
+                    let from = tree_parent(&tree.root, &target, false, &mut tree.budget)?;
+                    let a = CString::new(target.file_name().unwrap().as_bytes())?;
+                    let b = CString::new(name.as_bytes())?;
+                    ensure!(
+                        unsafe {
+                            libc::linkat(
+                                from.as_raw_fd(),
+                                a.as_ptr(),
+                                directory.as_raw_fd(),
+                                b.as_ptr(),
+                                0,
+                            )
+                        } == 0,
+                        Internal => "copy hardlink: {}",
+                        std::io::Error::last_os_error()
+                    );
+                    let target_meta = tree.metadata.get(&target).cloned().unwrap_or(metadata);
+                    tree.metadata.insert(path.to_path_buf(), target_meta);
+                } else {
+                    tree.budget.data(m.len())?;
+                    let mut out = open_at(
+                        &directory,
+                        name,
+                        libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL,
+                    )?;
+                    let mut reader = CancellableReader {
+                        inner: file.take(m.len()),
+                        cancel,
+                    };
+                    let copied = std::io::copy(&mut reader, &mut out)?;
+                    ensure!(
+                        copied == m.len() && reader.inner.limit() == 0,
+                        Conflict => "source file changed during transfer"
+                    );
+                    links.insert((m.dev(), m.ino()), path.to_path_buf());
+                    tree.metadata.insert(path.to_path_buf(), metadata);
+                }
+            } else {
+                let mut buffer = vec![0u8; 4096];
+                let n = unsafe {
+                    libc::readlinkat(
+                        file.as_raw_fd(),
+                        c"".as_ptr(),
+                        buffer.as_mut_ptr().cast(),
+                        buffer.len(),
+                    )
+                };
+                ensure!(
+                    n > 0 && (n as usize) < buffer.len(),
+                    "read tree symlink {}",
+                    path.display()
+                );
+                let target = Path::new(OsStr::from_bytes(&buffer[..n as usize]));
+                if let Some(private) = private {
+                    let resolved = resolved_path(
+                        &std::fs::read_link(descriptor_path(source_root))?.join(path),
+                    )?;
+                    if resolved.starts_with(private) {
+                        return Ok(());
+                    }
+                }
+                safe_symlink(path, target)?;
+                confined_symlink(source_root, path)?;
+                tree.budget.metadata(target.as_os_str().len())?;
+                let directory = tree_parent(&tree.root, path, true, &mut tree.budget)?;
+                let link_c = CString::new(target.as_os_str().as_bytes())?;
+                let name_c = CString::new(path.file_name().unwrap().as_bytes())?;
+                ensure!(
+                    unsafe {
+                        libc::symlinkat(link_c.as_ptr(), directory.as_raw_fd(), name_c.as_ptr())
+                    } == 0,
+                    Internal => "create symlink: {}",
+                    std::io::Error::last_os_error()
+                );
+                let times = metadata.times();
+                ensure!(
+                    unsafe {
+                        libc::utimensat(
+                            directory.as_raw_fd(),
+                            name_c.as_ptr(),
+                            times.as_ptr(),
+                            libc::AT_SYMLINK_NOFOLLOW,
+                        )
+                    } == 0,
+                    Internal => "set symlink mtime: {}",
+                    std::io::Error::last_os_error()
+                );
+                let gid = unsafe { libc::syscall(libc::SYS_setfsgid, u32::MAX) } as u32;
+                let link_file = open_at(&directory, path.file_name().unwrap(), libc::O_PATH)?;
+                if link_file.metadata()?.gid() != gid {
+                    ensure!(
+                        unsafe {
+                            libc::fchownat(
+                                directory.as_raw_fd(),
+                                name_c.as_ptr(),
+                                u32::MAX,
+                                gid,
+                                libc::AT_SYMLINK_NOFOLLOW,
+                            )
+                        } == 0,
+                        Internal => "set symlink workload group: {}",
+                        std::io::Error::last_os_error()
+                    );
+                }
+                tree.symlinks.insert(path.to_path_buf());
+            }
+            Ok(())
+        }
+        let mut links = HashMap::new();
+        visit(
+            self,
+            source_root,
+            source_root,
+            Path::new(""),
+            &mut links,
+            private,
+            cancel,
+        )
+    }
+
     fn extract(
         &mut self,
-        archive: &Path,
+        archive: &File,
         cancel: &tokio_util::sync::CancellationToken,
     ) -> Result<()> {
         validate_archive(archive, cancel)?;
-        let mut tar = tar::Archive::new(File::open(archive)?);
+        let mut reader = archive.try_clone()?;
+        reader.seek(std::io::SeekFrom::Start(0))?;
+        let mut tar = tar::Archive::new(reader);
         let mut seen = HashSet::new();
         let mut links = BTreeMap::new();
         for entry in tar.entries()? {
@@ -1592,7 +1800,7 @@ fn remove_stage(directory: &File, name: &OsStr) -> Result<()> {
 
 fn push_tree(
     target: &Path,
-    archive: &Path,
+    archive: &File,
     cancel: &tokio_util::sync::CancellationToken,
     private: Option<&Path>,
 ) -> Result<TreePushOutcome> {
@@ -1643,9 +1851,7 @@ fn push_tree(
                     public_descriptor(&existing, private, true)?;
                 }
                 admit_tree_cleanup(&existing, cancel)?;
-                let snapshot = tempfile::NamedTempFile::new_in(descriptor_path(&directory))?;
-                archive_tree(&existing, snapshot.as_file(), private, cancel)?;
-                tree.extract(snapshot.path(), cancel)?;
+                tree.copy_existing(&existing, private, cancel)?;
                 true
             }
             Err(error) => {
@@ -1818,7 +2024,8 @@ mod tests {
         std::fs::write(target.join("old"), b"kept").unwrap();
         let archive = tmp.path().join("broken.tar");
         std::fs::write(&archive, b"bad tar").unwrap();
-        assert!(push_tree(&target, &archive, &Default::default(), None).is_err());
+        let bad = File::open(&archive).unwrap();
+        assert!(push_tree(&target, &bad, &Default::default(), None).is_err());
         assert_eq!(std::fs::read(target.join("old")).unwrap(), b"kept");
         let file = File::create(&archive).unwrap();
         let mut builder = tar::Builder::new(file);
@@ -1831,7 +2038,8 @@ mod tests {
             .unwrap();
         builder.finish().unwrap();
         drop(builder);
-        push_tree(&target, &archive, &Default::default(), None).unwrap();
+        let good = File::open(&archive).unwrap();
+        push_tree(&target, &good, &Default::default(), None).unwrap();
         assert_eq!(std::fs::read(target.join("added")).unwrap(), b"new");
         assert!(target.join("old").exists());
     }

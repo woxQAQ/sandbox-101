@@ -20,18 +20,12 @@
 | 任务 | 文档 |
 |---|---|
 | Sandbox HTTP、令牌、SDK、配额责任、Preview | [Sandbox API](sandbox-api.md) |
-| Relay、CONNECT、SOCKS、凭据与代理资源限制 | [Egress](../haven/egress/README.md) |
+| Relay、CONNECT、SOCKS、凭据与代理资源限制 | [Egress](../egress/README.md) |
 | RPC 编码、方法与权限门户 | [Protocol](../protocol/README.md) |
 | Guest 构建、根切换、exec ledger 与树传输 | [Guest](../guest/README.md) |
 | Haven 宿主部署、资源预算、密钥与恢复 | [Host](../deploy/host/README.md) |
 | 测试工具、输入材料与各 runner 范围 | [Scripts](../scripts/README.md) |
-| Kubernetes operator 集成 | [Operator](../operator/README.md) |
 | 历史测试使用的源码、材料和运行结果 | [历史验证记录](verification-history.md) |
-
-## 计划与历史
-
-- [未完成计划](../plans/README.md)：仅列待实施、暂停或受阻工作；存在计划不等于授权执行。
-- [已完成计划与证据](../.agents/archive/README.md)：历史审计、实施、复核及精确 source-bound 验收。旧授权、机器路径和成功记录不作为本次运行授权或当前树通过证明。
 
 ## 参考实现研究
 
@@ -45,5 +39,4 @@
 - `docs/` 解释当前架构与跨组件契约；源码、配置、协议 schema 和构建入口仍是字段、默认值与命令的事实来源。
 - 架构只保留职责、关键协议、理由和不变量；具体 API/格式/状态矩阵维护在对应专项契约，通过链接引用。
 - 组件 README 与部署材料就近维护操作说明；文档索引只负责导航，不复制正文。上游依赖 provenance 和参考仓库说明留在其来源旁。
-- `plans/` 保存未完成意图；完成后将计划、复核和对应证据一起归档，更新本页入口及入链。历史收据保留原 source/path/hash，Markdown 导航随移动修正。
 - 测试入口按实际行为命名，结果记录源码、输入材料、运行命令和观察值。部署验证还需写明目标宿主与资源预算。

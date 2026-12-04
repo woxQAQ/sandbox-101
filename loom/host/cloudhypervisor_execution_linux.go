@@ -15,12 +15,10 @@ import (
 	"syscall"
 	"time"
 
-	loomtypes "github.com/woxQAQ/haven/loom/types"
-
-	"github.com/woxQAQ/haven/loom"
-
 	"golang.org/x/sys/unix"
 
+	"github.com/woxQAQ/haven/loom"
+	loomtypes "github.com/woxQAQ/haven/loom/types"
 	"github.com/woxQAQ/haven/loom/unixsocket"
 )
 

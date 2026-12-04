@@ -2,30 +2,30 @@
 
 中文 · [English](README.md)
 
-单宿主 microVM 引擎与 Sandbox 服务。整体职责见[资源架构](docs/architecture.md)和 [Sandbox 架构](docs/sandbox-architecture.md)，部署与组件契约从[文档索引](docs/README.md)进入。[未完成计划](plans/README.md)与[历史证据](.agents/archive/README.md)分别维护。
+单宿主 microVM 引擎与 Sandbox 服务。整体职责见[资源架构](docs/architecture.md)和 [Sandbox 架构](docs/sandbox-architecture.md)，部署与组件契约从[文档索引](docs/README.md)进入。
 
 Haven 在唯一 SQLite store 中负责租户与资源工作流，包括模板、warm pool、租约、休眠、checkpoint、fork、镜像、VM generation、清理和费用。Loom 接收明确对象，执行 Cloud Hypervisor、Linux 与文件系统效果，没有控制数据库。`havenctl` 使用业务 HTTP；`havenctl admin` 使用同一 daemon 的私有管理 socket。Rust guest 将 System、Admin 和非特权 Workload RPC 分开；Rust PID 1 挂载 EROFS/ext4/OverlayFS 根文件系统后启动 systemd。
 
 ## Workspace
 
-根目录保留 `go.work`，组件各自拥有 Go module。Haven 的 `App` 组装 image、machine、supply、sandbox、data、collection、node 能力；各能力拥有用例与私有 SQL，HTTP/管理 adapter 直接接收所需用例。
+仓库采用单一根目录 Go module（`github.com/woxQAQ/haven`），辅以独立的 `tools/` 开发工具模块和 Rust Cargo guest workspace。Haven 的 `App` 通过共享 `execution.Runtime` 与确定性 `reconcile.Router` 组装 image、machine、supply、sandbox、dataplane、gc 与 node 能力。
 
 | 目录 | 职责 |
 |---|---|
-| `haven/` | 持久控制服务、HTTP adapters、daemon 配置、`cmd/haven` 与 `cmd/havenctl` |
-| `loom/` | 明确宿主效果 |
+| `cmd/{haven,havenctl}`、`api/`、`config/`、`store/`、`sandbox/`、`machine/`、`supply/`、`image/`、`gc/`、`dataplane/`、`egress/`、`operation/`、`quota/`、`authorization/`、`node/` | Haven 持久控制服务、HTTP adapters、SQLite store、daemon 与 CLI 入口 |
+| `loom/` | 明确宿主效果（Cloud Hypervisor / Linux / 文件系统） |
+| `guest/` | Rust guest 二进制（`agent/`、`init/`、`systemd/`）与 Go guest RPC 客户端（`package guest`） |
+| `protocol/` | 长度前缀 JSON+二进制 guest wire 帧编解码（`package protocol`） |
 | `sdk/` | 业务与管理客户端、guest RPC |
 | `types/` | 共享 wire 数据，以及经过清理的错误 payload |
 | `common/` | 共享的有界 CLI 文件读写、配置加载与日志初始化 |
 | `tools/` | 固定版本的 structfmt、sqlc 等开发工具 |
-| `protocol/gen/` | 生成的 Go guest 协议绑定 |
-| `operator/` | Kubernetes 集成 |
 
-模块用本地 `replace` 支持 `GOWORK=off` 独立检查，workspace 用于跨模块开发与 lint。CLI 配置和参数解析位于 `haven/cmd/havenctl`，daemon 配置位于 `haven/config`。`common/logging` 只初始化标准 `slog` handler，业务代码直接使用 slog。
+CLI 配置和参数解析位于 `cmd/havenctl`，daemon 配置位于 `config/`。`common/logging` 只初始化标准 `slog` handler，业务代码直接使用 slog。
 
 ## 构建与本地验证
 
-需要 Linux、匹配 module 声明的 Go、Rust/Cargo、protoc 和 just。脚本还需要 Bash、Python >=3.11、GNU coreutils 与 ripgrep；二进制检查需要 file 和 binutils，lint 与格式化需要 golangci-lint。预先准备 PATH，或使用[可选 Nix shell](nix/README.md)。普通构建不初始化、不修改 `references/` 子模块。
+需要 Linux、匹配 `go.mod` 声明的 Go、Rust/Cargo 和 `just`。脚本还需要 Bash、Python >=3.11、GNU coreutils 与 ripgrep；二进制检查需要 file 和 binutils，lint 与格式化需要 golangci-lint。预先准备 PATH，或使用[可选 Nix shell](nix/README.md)。普通构建不初始化、不修改 `references/` 子模块。
 
 ```nu
 just build
@@ -35,9 +35,9 @@ just integration
 just smoke
 ```
 
-二进制输出为 `bin/{haven,havenctl}`。test、vet 与 race 覆盖 Haven、Loom、SDK、types、common、tools 和 protocol 模块；workspace lint 另包含 operator。`just test-race` 保留每包 10 分钟超时。`just integration` 构建真实 Rust Unix fixture，验证 Haven/SQLite、HTTP 与 guest RPC。`just smoke` 在自建私有状态中启动一个真实 daemon，检查业务与本机管理命令、writer 排他、配置、重启、GC 和离线备份。这两个入口均不启动 VM。
+二进制输出为 `bin/{haven,havenctl}`。test、vet、lint 与 race 覆盖根 Go 模块、`tools/` 与 Rust guest workspace。`just test-race` 保留每包 10 分钟超时。`just integration` 构建真实 Rust Unix fixture，验证 Haven/SQLite、HTTP 与 guest RPC。`just smoke` 在自建私有状态中启动一个真实 daemon，检查业务与本机管理命令、writer 排他、配置、重启、GC 和离线备份。这两个入口均不启动 VM。
 
-Haven 在发布前使用版本 0 的单份 baseline SQL，供运行时初始化和 sqlc 使用。修改领域 SQL 后运行 `just generate-sql`、`just check-sql`；生成绑定纳入版本控制，普通构建不需要 sqlc。检查在私有临时目录生成，能识别缺失、修改和多余文件，不改写工作树。版本与事务边界见 [store migrations](haven/store/README.md)。
+Haven 在发布前使用版本 0 的单份 baseline SQL，供运行时初始化和根 `sqlc.yaml` 使用。修改领域 SQL 后运行 `just generate-sql`、`just check-sql`；生成绑定纳入版本控制，普通构建不需要 sqlc。检查在私有临时目录生成，能识别缺失、修改和多余文件，不改写工作树。版本与事务边界见 [store migrations](store/README.md)。
 
 普通测试缺少工具或 ownership 权限时可能跳过 native 项。`just test-native` 强制 EROFS 覆盖，保留 race、count=1、300s 设置，stdout 仅输出 Go test JSON。native gate 还要求 shared/merged 物化与 GC 的实际 pass 事件：
 
@@ -73,7 +73,7 @@ just GUEST_TARGET=x86_64-unknown-linux-musl guest
 just GUEST_ARTIFACT_DIR=/absolute/path/to/static-binaries guest
 ```
 
-guest 构建需要 Rust musl target、SQLite 构建依赖、readelf 与 GNU cpio。封装拒绝动态可执行文件，输出 `build/guest/{sandbox-agent,sandbox-init,initramfs}`，详见 [Guest 契约](guest/README.md)。提供 kernel 及满足[内置驱动要求](image/kernel.config)的 `build/kernel.config` 后，`just image` 构建 systemd guest 镜像。导出 OCI layout，再经 `havenctl admin import --key KEY --oci-layout PATH --digest DIGEST` 导入。
+guest 构建需要 Rust musl target、readelf 与 GNU cpio。封装拒绝动态可执行文件，输出 `build/guest/{sandbox-agent,sandbox-init,initramfs}`，详见 [Guest 契约](guest/README.md)。提供 kernel 及满足[内置驱动要求](image/kernel.config)的 `build/kernel.config` 后，`just image` 构建 systemd guest 镜像。导出 OCI layout，再经 `havenctl admin import --key KEY --oci-layout PATH --digest DIGEST` 导入。
 
 默认 `layered-erofs-v1` 共享不可变 layer payload；显式 `merged-oci-erofs-v1` 走隔离的 umoci 物化。已发布 digest/materialization 身份固定，非法数据不自动回退到另一 profile。
 
@@ -99,12 +99,12 @@ with-env {SANDBOX_RUNTIME_IO_MAX: $env.HAVEN_IO_MAX} {
 | `runtime-e2e` | 启动私有 Haven，验证 VM 供给、daemon 重启后接管存活 VM，以及 guest 经 TAP 的 TCP 通信。另需 bindfs、`/dev/fuse`、subordinate UID/GID mapping 和显式块设备 I/O 预算。 |
 | `privileged-e2e` | 通过 `SANDBOX_E2E_*` 连接已配置的私有 Haven 部署，运行 sandbox 生命周期场景。 |
 
-缺少必需输入会使对应测试失败。当前缺项见[计划 024](plans/024-haven-loom-single-control-design.md)，已运行的命令、源码和材料见[历史验证记录](docs/verification-history.md)。
+缺少必需输入会使对应测试失败。已运行的命令、源码和材料见[历史验证记录](docs/verification-history.md)。
 
 ## 持久与当前边界
 
-已接纳 operation 的请求、幂等身份与终态固定；取消等待不会取消工作。未知效果保留资源与费用，直到可信核验确认退休。capture 使用独立磁盘，clone 引用的不可变 RAM backing 会继续保留。guest keyed exec 的去重记录随快照回滚，跨 rollback 的更强保证需要外部 fence。
+已接纳 operation 的请求、幂等身份与终态固定；取消等待不会取消工作。未知效果保留资源与费用，直到可信核验确认退休。capture 使用独立磁盘，clone 引用的不可变 RAM backing 会继续保留。
 
-离线元数据备份包含 SQLite 快照、node key 及各文件的校验和。磁盘与 RAM 单独备份。restore 必须显式 review，review 不授予重放、数据面或 GC 权限。GC 通过持久 inode 删除意图与原子责任交接退休已经证明可回收的资源。
+离线元数据备份包含 SQLite 快照、可重新交付的凭据文件及各文件校验和。磁盘与 RAM 单独备份。restore 必须显式 review，review 不授予重放、数据面或 GC 权限。GC 通过持久 inode 删除意图与原子责任交接退休已经证明可回收的资源。
 
-none/proxy 网络保持 NIC off；direct 在开启前核验绑定实例的 IPv4 CIDR/flow 策略。hostname 过滤和凭据注入需 proxy，host-only secret 在重启后须显式重供。Preview 使用签名 path，没有每 sandbox 独立浏览器 origin。递归文件 watch、跨节点恢复、远端快照归档与 gossip placement 尚未实现。详细边界见[控制契约](docs/haven-control.md)与 [Sandbox 契约](docs/sandbox-api.md)。
+none/proxy 网络保持 NIC off；direct 在开启前核验绑定实例的 IPv4 CIDR/flow 策略。hostname 过滤和凭据注入需 proxy，出网凭据真值保存在节点私有凭据目录并按不可变版本 ID 引用。Preview 使用签名 path，没有每 sandbox 独立浏览器 origin。递归文件 watch、跨节点恢复、远端快照归档与 gossip placement 尚未实现。详细边界见[控制契约](docs/haven-control.md)与 [Sandbox 契约](docs/sandbox-api.md)。

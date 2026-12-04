@@ -2,13 +2,12 @@ package host
 
 import (
 	"errors"
-
-	"github.com/woxQAQ/haven/loom"
-
 	// ImageManifest fixes the materializer identity and the complete ordered set of
 	// immutable block devices. Catalog publication remains the caller's decision.
 	"fmt"
 	"runtime"
+
+	"github.com/woxQAQ/haven/loom"
 )
 
 type ImageManifest struct {

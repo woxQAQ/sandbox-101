@@ -1,13 +1,26 @@
 use crate::{Error, ErrorCode, Result, ResultContext};
-use prost::Message;
-use prost_types::{Struct, Value, value::Kind};
-use serde_json::Value as Json;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value as Json};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-
-include!(concat!(env!("OUT_DIR"), "/sandbox.v1.rs"));
 
 pub const MAX_FRAME: usize = 8 * 1024 * 1024;
 pub const CHUNK: usize = 64 * 1024;
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Frame {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub method: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub params: Option<Map<String, Json>>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub eof: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub error: String,
+    #[serde(skip)]
+    pub data: Vec<u8>,
+}
 
 pub async fn read_frame<R: AsyncRead + Unpin>(r: &mut R) -> Result<Option<Frame>> {
     let mut prefix = [0u8; 4];
@@ -21,90 +34,80 @@ pub async fn read_frame<R: AsyncRead + Unpin>(r: &mut R) -> Result<Option<Frame>
     r.read_exact(&mut prefix[1..])
         .await
         .or_context(|| "read frame length".into())?;
-    let n = u32::from_be_bytes(prefix) as usize;
-    if n == 0 || n > MAX_FRAME {
-        bail!("invalid frame length {n}");
+    let total = u32::from_be_bytes(prefix) as usize;
+    if !(6..=MAX_FRAME).contains(&total) {
+        bail!("invalid frame length {total}");
     }
-    let mut data = vec![0; n];
-    r.read_exact(&mut data)
+    let mut payload = vec![0; total];
+    r.read_exact(&mut payload)
         .await
-        .or_context(|| format!("read frame payload ({n} bytes)"))?;
-    Ok(Some(Frame::decode(data.as_slice())?))
+        .or_context(|| format!("read frame payload ({total} bytes)"))?;
+    let header_len = u32::from_be_bytes(payload[..4].try_into().unwrap()) as usize;
+    if header_len < 2 || header_len > total - 4 {
+        bail!("invalid frame header length {header_len}");
+    }
+    let mut frame: Frame = serde_json::from_slice(&payload[4..4 + header_len])
+        .map_code(ErrorCode::Invalid, || "decode frame header".into())?;
+    if total > 4 + header_len {
+        frame.data = payload[4 + header_len..].to_vec();
+    }
+    Ok(Some(frame))
 }
 
 pub async fn write_frame<W: AsyncWrite + Unpin>(w: &mut W, frame: &Frame) -> Result<()> {
-    let n = frame.encoded_len();
-    if n == 0 || n > MAX_FRAME {
-        bail!("invalid frame length {n}");
+    let header = serde_json::to_vec(frame)?;
+    let total = 4 + header.len() + frame.data.len();
+    if total > MAX_FRAME {
+        bail!("invalid frame length {total}");
     }
-    w.write_all(&(n as u32).to_be_bytes())
+    let mut prefix = [0u8; 8];
+    prefix[..4].copy_from_slice(&(total as u32).to_be_bytes());
+    prefix[4..8].copy_from_slice(&(header.len() as u32).to_be_bytes());
+    w.write_all(&prefix)
         .await
         .or_context(|| "write frame length".into())?;
-    w.write_all(&frame.encode_to_vec())
+    w.write_all(&header)
         .await
-        .or_context(|| "write frame payload".into())?;
+        .or_context(|| "write frame header".into())?;
+    if !frame.data.is_empty() {
+        w.write_all(&frame.data)
+            .await
+            .or_context(|| "write frame payload".into())?;
+    }
     Ok(())
 }
 
-fn to_value(v: &Json) -> Value {
-    Value {
-        kind: Some(match v {
-            Json::Null => Kind::NullValue(0),
-            Json::Bool(v) => Kind::BoolValue(*v),
-            Json::Number(v) => Kind::NumberValue(v.as_f64().unwrap()),
-            Json::String(v) => Kind::StringValue(v.clone()),
-            Json::Array(v) => Kind::ListValue(prost_types::ListValue {
-                values: v.iter().map(to_value).collect(),
-            }),
-            Json::Object(v) => Kind::StructValue(Struct {
-                fields: v.iter().map(|(k, v)| (k.clone(), to_value(v))).collect(),
-            }),
-        }),
-    }
-}
-fn from_value(v: &Value) -> Json {
-    match &v.kind {
-        Some(Kind::BoolValue(v)) => Json::Bool(*v),
-        Some(Kind::NumberValue(v)) => serde_json::json!(v),
-        Some(Kind::StringValue(v)) => Json::String(v.clone()),
-        Some(Kind::ListValue(v)) => Json::Array(v.values.iter().map(from_value).collect()),
-        Some(Kind::StructValue(v)) => Json::Object(
-            v.fields
-                .iter()
-                .map(|(k, v)| (k.clone(), from_value(v)))
-                .collect(),
-        ),
-        _ => Json::Null,
-    }
-}
 impl Frame {
     pub fn params_json(&self) -> Json {
-        self.params
-            .as_ref()
-            .map(|s| {
-                from_value(&Value {
-                    kind: Some(Kind::StructValue(s.clone())),
-                })
-            })
-            .unwrap_or_else(|| serde_json::json!({}))
+        match &self.params {
+            Some(map) => Json::Object(map.clone()),
+            None => Json::Object(Map::new()),
+        }
     }
+
+    pub fn has_params(&self) -> bool {
+        self.params.as_ref().is_some_and(|m| !m.is_empty())
+    }
+
     pub fn reply(&self, params: Json, data: Vec<u8>, eof: bool) -> Frame {
-        let params = match to_value(&params).kind {
-            Some(Kind::StructValue(s)) => Some(s),
+        let params = match params {
+            Json::Object(map) if !map.is_empty() => Some(map),
             _ => None,
         };
         Frame {
             id: self.id.clone(),
             method: self.method.clone(),
             params,
-            data,
             eof,
             error: String::new(),
+            data,
         }
     }
+
     pub fn failure(&self, error: Error) -> Frame {
         self.failure_with(error.code, error.params.clone(), error.to_string())
     }
+
     pub fn failure_with(&self, code: ErrorCode, mut params: Json, message: impl ToString) -> Frame {
         params["error_code"] = serde_json::json!(code.as_str());
         let mut f = self.reply(params, vec![], true);
@@ -139,6 +142,7 @@ mod tests {
             .unwrap();
         assert!(read_frame(&mut b).await.is_err());
     }
+
     #[tokio::test]
     async fn golden_wire_matches_go() {
         let frame = Frame {
@@ -150,13 +154,15 @@ mod tests {
         };
         let mut encoded = Vec::new();
         write_frame(&mut encoded, &frame).await.unwrap();
-        assert_eq!(
-            encoded,
-            vec![
-                0, 0, 0, 15, 10, 1, 97, 18, 4, 112, 105, 110, 103, 34, 2, 0, 1, 40, 1
-            ]
-        );
+        let header = br#"{"id":"a","method":"ping","eof":true}"#;
+        let mut want = Vec::new();
+        want.extend_from_slice(&((4 + header.len() + 2) as u32).to_be_bytes());
+        want.extend_from_slice(&(header.len() as u32).to_be_bytes());
+        want.extend_from_slice(header);
+        want.extend_from_slice(&[0, 1]);
+        assert_eq!(encoded, want);
     }
+
     #[tokio::test]
     async fn truncated_prefix_is_error() {
         let (mut a, mut b) = tokio::io::duplex(16);

@@ -234,7 +234,7 @@ def main():
             point = command("haven", ["--state-dir", str(state), "--mode", "backup",
                                       "--backup", str(backup)])
             assert set(point) == {"id", "format", "created_at", "files"}
-            assert set(point["files"]) == {"haven.db", "node.key"}
+            assert set(point["files"]) == {"haven.db"}
             for name, expected in point["files"].items():
                 actual = "sha256:" + hashlib.sha256((backup / name).read_bytes()).hexdigest()
                 assert actual == expected, name
@@ -242,9 +242,7 @@ def main():
                 assert database.execute("SELECT id FROM tenants").fetchall() == [("smoke",)]
                 assert database.execute("SELECT scope_kind,scope_id,status FROM operations WHERE id=?",
                                         (operation_id,)).fetchone() == ("node", "", "succeeded")
-                fingerprint, = database.execute("SELECT node_key_sha256 FROM node_key_fingerprint").fetchone()
-                assert "sha256:" + fingerprint == point["files"]["node.key"]
-            assert point["format"] == 3
+            assert point["format"] == 4
             assert not (state / "HEAD.json").exists() and not (backup / "HEAD.json").exists()
             logs.flush()
             logs.seek(0)
@@ -252,7 +250,7 @@ def main():
             assert any(row["msg"] == "Haven listening" and row["level"] == "INFO" for row in entries)
             assert all("time" in row and "level" in row and "msg" in row for row in entries)
             print("PASS: JSON logging on stderr honors environment over file configuration")
-            print("PASS: one offline backup contains business and management state and its matching node key")
+            print("PASS: one offline backup contains business and management state with verified checksums")
         except BaseException:
             logs.flush()
             logs.seek(0)
