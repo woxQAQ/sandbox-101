@@ -41,10 +41,10 @@ pending 的 cleanup 是该资源的准入闸门：任何要在同一资源上推
 
 ## 恢复调度
 
-- **唯一依据**是库中未终结的 step（`ListIDsWithUnfinishedSteps`）；资源目录、进程状态和内存都不构成恢复依据。
-- **入口**有两处：服务开放前的 `ResumePending`，以及每个维护周期的 `RunOnce`。`Dispatch` 幂等可重入：`workers.Start` 按 operation ID 去重，只拒绝并发重复，已完成的 runner 可再次 dispatch。
+- **唯一依据**是库中未终结的 step（`ListIDsWithUnfinishedSteps` / `ListDueIDsWithUnfinishedSteps`）；资源目录、进程状态和内存都不构成恢复依据。
+- **入口**有两处：服务开放前的 `ResumePending`（立即派发，跳过退避），以及每个维护周期的 `RunOnce`（按 `next_retry_at` 遵守指数退避）。`Dispatch` 通过共享 `internal/workflow.Dispatcher` 派发：`Workers.Start` 按 operation ID 去重，以单调 `seq` 防止旧完成回调误删重试中的新 worker，并为等待方提供按 operation 隔离的 `Notify(id)` 通道。失败步骤经 `RecordRetryBackoff` 递增 `attempts` 并记录退避时间；步骤状态转移时原子递增 `version` 并重置 `attempts=0` 与 `next_retry_at=''`。
 - 未完成的 fork 分支由父组核验整批后派发。启动和周期扫描按冻结的 `fork_branch` 命令与原分支链接识别这些子 operation；独立调度只可接续其已进入 pending 的 direct retirement。启动的只读校验还从未完成分支核对原父组和链接，缺失时保留现场并报告人工恢复。
-- **routes 契约**：`ResumeWorkflow = func(id string) (handled bool, err error)`。`(false, nil)` 表示"不是我的 operation"，放行下一个 route；`handled` 或 `err` 非空即终止链。route 在 `internal/application` 装配为有序列表，顺序即责任优先级（退役类 route 先于业务主流程）。
+- **Router 契约**：`reconcile.Router` 通过 `DirectRetirement`（优先清偿退役债）、`ByStepKey`（按 canonical step key 直接 O(1) 映射至 `workflow.ResumeFunc`）、`Release` 和 `Activation` 分发，并与 `internal/recovery.StepKeys()` 在单测中保持一一对齐。
 - **manual recovery store**（人工恢复/回滚过的库）拒绝一切 resume 与 dispatch。
 
 ## 错误语义
@@ -65,6 +65,6 @@ pending 的 cleanup 是该资源的准入闸门：任何要在同一资源上推
 2. 每个外部效果幂等，效果后有核验；效果代码假定语句间可崩溃。
 3. 遗留外部效果的步骤在 armed 同事务登记 cleanup，三种终态路径各有归属。
 4. 所有转移 CAS + `RequireOne`；续跑与首跑同路径。
-5. `Resume` 注册进 `internal/application` 的有序 routes，位置反映责任优先级；手写方法注释说明 `(handled, err)` 契约。
-6. 明确该资源由哪把 `KeyedLocks` 串行，写路径经 `storeWriteMu`。
+5. `Resume` 注册进 `internal/application` 的 `reconcile.Router`（并同步登记至 `internal/recovery.StepKeys()`）；手写方法注释说明 `(handled, err)` 契约。
+6. 明确该资源由哪把 `workflow.KeyedLocks` 串行，写路径统一经 `store.Database.WriteTx` / `store.WithWriteTx`（严禁裸事务绕过封装写锁）。
 7. 每个提交边界有 faultPoint；测试从每个注入点崩溃重启并断言续跑结果。

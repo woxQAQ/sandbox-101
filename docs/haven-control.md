@@ -2,7 +2,7 @@
 
 默认构建产物为 `bin/haven` 和 `bin/havenctl`。Haven 同时持有业务与资源控制事实，只有一份 `haven.db`、writer lock 和节点私有凭据目录。Loom 执行明确指定的宿主效果，不打开控制数据库。
 
-旧 Go 控制模块、daemon 与 engine UDS facade 已删除；workspace、CI、VM runner 和部署示例使用单 Haven。业务 API 与配额契约见 [Sandbox API](sandbox-api.md)，代理契约见 [Egress](../haven/egress/README.md)。既有部署没有切换，旧 state 不自动迁移。业务接口称为 Sandbox API，提供 golden snapshot 构建、环境领取、租约、分支和配额操作。宿主上的 VM 生命周期由 `runtime-e2e` 单独验证，旧双 daemon 的运行结果见[历史验证记录](verification-history.md)。
+旧 Go 控制模块、daemon 与 engine UDS facade 已删除；workspace、CI、VM runner 和部署示例使用单 Haven。业务 API 与配额契约见 [Sandbox API](sandbox-api.md)，代理契约见 [Egress](../internal/egress/README.md)。既有部署没有切换，旧 state 不自动迁移。业务接口称为 Sandbox API，提供 golden snapshot 构建、环境领取、租约、分支和配额操作。宿主上的 VM 生命周期由 `runtime-e2e` 单独验证，旧双 daemon 的运行结果见[历史验证记录](verification-history.md)。
 
 ```mermaid
 flowchart LR
@@ -18,7 +18,7 @@ flowchart LR
 
 ## 启动与配置
 
-字段和默认值以 [daemon 配置](../haven/config/daemon.go)、[daemon flags](../haven/cmd/haven/config.go)、[业务 CLI](../haven/cmd/havenctl/config.go) 和 [管理 CLI](../haven/cmd/havenctl/admin_config.go) 为准。配置文件只接受已声明的平面、连字符 key；YAML、JSON、TOML 均可。优先级为显式 flag → 对应前缀的环境变量 → 显式文件 → 默认值。没有隐式文件发现、热更新或旧品牌变量代理。未知 key、null、非整数预算、溢出及不完整 TLS 配置会拒绝启动。
+字段和默认值以 [daemon 配置与 flags](../cmd/haven/config.go)、[业务 CLI](../cmd/havenctl/config.go) 和 [管理 CLI](../cmd/havenctl/admin_config.go) 为准。配置文件只接受已声明的平面、连字符 key；YAML、JSON、TOML 均可。优先级为显式 flag → 对应前缀的环境变量 → 显式文件 → 默认值。没有隐式文件发现、热更新或旧品牌变量代理。未知 key、null、非整数预算、溢出及不完整 TLS 配置会拒绝启动。
 
 | 程序 | 环境前缀 | 文件选择 | 示例 |
 |---|---|---|---|
@@ -28,7 +28,7 @@ flowchart LR
 
 `ENGINE_`、`SANDBOXD_`、`SANDBOXCTL_` 不参与新入口的配置；`--engine-socket` 等旧 flag 明确拒绝。业务 CLI 的配置 flag 放在命令之前，`exec` 后的 guest 参数原样传递。`havenctl admin` 要求 `admin` 为第一个参数，随后解析独立的管理配置。原 `loomctl` 调用迁至 `havenctl admin`，环境变量前缀从 `LOOMCTL_` 改为 `HAVENCTL_ADMIN_`，原管理配置文件可继续用 `--config` 指定。
 
-daemon 的 `--log-level` 接受 debug/info/warn/error，`--log-format` 接受 text/json，默认 info/text。两者遵循相同配置优先级，日志写 stderr；`common/logging` 只初始化标准 slog handler。CLI flags 的注册与解析位于 `haven/cmd/havenctl`，通用文件/env/flag 解码在 `common/config`。
+daemon 的 `--log-level` 接受 debug/info/warn/error，`--log-format` 接受 text/json，默认 info/text。两者遵循相同配置优先级，日志写 stderr；`internal/logging` 只初始化标准 slog handler。CLI flags 的注册与解析位于 `cmd/havenctl`，通用文件/env/flag 解码在 `internal/config`。
 
 `warm-targets` 指定每个租户的已发布 snapshot 应保留多少台可领取的 VM。下面的配置为 `team-a` 的一个 snapshot 保留两台 VM。
 
@@ -48,7 +48,7 @@ CLI 可重复传入 `--warm-target TENANT/SNAPSHOT=COUNT`。环境变量 `HAVEN_
 haven --state-dir /private/haven-state --socket /private/haven-run/management.sock --listen 127.0.0.1:7777 --root-token-file /private/root.token --init
 ```
 
-后续启动删除 `--init`。`--root-token-file` 是业务 HTTP 管理员 bearer token 的启动输入：从私有文件读取，trim 后至少 32 字符；该 token 以 root 身份调用业务 API，并通过 `POST /v1/tenants` 创建首个租户。本机管理 socket 不使用该 token，而是按连接 peer UID 鉴权。TLS cert/key 必须成对提供。生产启动固定使用真实 `loom/host.CloudHypervisor` 和 `guest.Client`。`--internal-launch`、`--internal-device-check` 在配置解析和打开数据库之前转入原 launcher/device-check 机制。
+后续启动删除 `--init`。`--root-token-file` 是业务 HTTP 管理员 bearer token 的启动输入：从私有文件读取，trim 后至少 32 字符；该 token 以 root 身份调用业务 API，并通过 `POST /v1/tenants` 创建首个租户。本机管理 socket 不使用该 token，而是按连接 peer UID 鉴权。TLS cert/key 必须成对提供。生产启动固定使用真实 `internal/loom/ch.CloudHypervisor` 和 `internal/loom/guest.Client`。`--internal-launch`、`--internal-device-check` 在配置解析和打开数据库之前转入原 launcher/device-check 机制。
 
 默认 state 为 `/var/lib/haven`，管理 socket 为 `/run/haven/management.sock`，HTTP 为 `127.0.0.1:7777`。默认宿主 memory ceiling 为物理 RAM 的 80%，CPU ceiling 为逻辑 CPU 数，存储安全余量为 256 MiB。VMM UID/GID 必须为非零 32 位值；CH receipt、host policy、cgroup 与 I/O 限额继续由真实后端核验。新入口没有降低 VM 或宿主限制。
 
@@ -56,7 +56,7 @@ Haven 先取得 writer lock，再创建管理 listener 或执行恢复。代理 
 
 ## 业务 HTTP 与 SDK
 
-JSON 类型位于 [types](../types/types.go)，错误 payload 为 `types.ApiError`，定义位于 [types/errors.go](../types/errors.go)，只承载 `code/message` 数据，不实现 `error`、不包装 cause。SDK 将失败响应转换为普通 Go error。Go 客户端为 `github.com/woxQAQ/haven/sdk`。HTTP adapter 位于 [haven/api](../haven/api/http.go)，不拥有 catalog 或独立 operation store。
+JSON 类型位于 [types](../types/types.go)，错误 payload 为 `types.ApiError`，定义位于 [types/errors.go](../types/errors.go)，只承载 `code/message` 数据，不实现 `error`、不包装 cause。SDK 将失败响应转换为普通 Go error。Go 客户端为 `github.com/woxQAQ/haven/sdk`。HTTP adapter 位于 [internal/api](../internal/api/http.go)，不拥有 catalog 或独立 operation store。
 
 | 路由 | 用途 |
 |---|---|

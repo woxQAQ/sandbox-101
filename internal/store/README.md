@@ -4,7 +4,7 @@
 
 已有 state 继续按 immutable probe、私有 WAL probe、业务证明核验、可写连接的顺序打开。只读阶段的回调拒绝不会触发 dispatch、补写 witness 或创建原 state 的 SQLite sidecar。publication 结构校验仍会在打开可写连接后重复执行，保留原覆盖范围；验证回调必须保持纯读取。备份读取按数据库中的身份与摘要核验凭据文件；review 只允许元数据诊断，不授权新效果。`haven/internal/application/store.go` 仅为普通与离线入口组装同一验证器；App 直接持有 State，没有第二层 store adapter、key、锁或数据库。
 
-`State.Handle()` 向业务服务借出 `TransactionalDB`（查询与 `BeginTx`）、目录、恢复模式和凭据存储。业务写入在 SQLite 事务提交时完成。`State` 负责关闭数据库和释放 writer lock。
+`State.Handle()` 向业务服务借出 `*store.Database`（内部封装写事务序列化锁 `WriteTx`/`WriteTxIf`/`WithWriteTx`/`WithReadTx`）、目录、恢复模式和凭据存储。业务写入在 SQLite 写事务提交时完成，外部包不直接访问裸互斥锁。`State` 负责关闭数据库和释放 writer lock。
 
 发布前 `user_version` 固定为 **0**。预热成员共享查询视图 `unclaimed_warm_members`。表、视图、约束和索引直接维护在 `migrations/000000_baseline.up.sql`，运行时通过 embed 读取，sqlc 读取同一份 SQL。`operations` 每行保存创建时间，提交终态时在同一条更新中写入完成时间。
 
@@ -14,7 +14,7 @@
 
 `HasForeignKeyViolations` 为启动结构验证和 GC 的只读事务提供 normalized reference 检查；PRAGMA 由 store 持有，query/row/close 失败保留未知，不解释为不存在引用。
 
-出网审计由 `haven/audit` 的节点私有 JSONL writer 持有：Haven 进程用自己的锁串行追加和轮转，`inject` 在凭据头变更前完成追加与文件同步，失败时数据面返回现有 503。journal 表与本地 HMAC 链已删除；审计不进入控制面备份，另行按部署保留。
+出网审计由 `internal/audit` 的节点私有 JSONL writer 持有：Haven 进程用自己的锁串行追加和轮转，`inject` 在凭据头变更前完成追加与文件同步，失败时数据面返回现有 503。journal 表与本地 HMAC 链已删除；审计不进入控制面备份，另行按部署保留。
 
 手写维护 SQL 限于以下操作；新增操作需要审阅其事务、归属和恢复语义：
 
@@ -41,13 +41,13 @@
 
 `operations` 固定作用域、幂等键、动作、调用者角色与请求种类，意图整体冻结在 `request`，终态结果在 `result`，发布快照在 `publication`（含响应摘要，重放时与冻结准入交叉核验）。同键重试解码原请求逐字段比较，并核对冻结的 `caller_role`；含真值请求的 MAC 已删除，秘密真值经凭据版本引用进入。
 
-`deletion_claims` 合并删除回执与当前路径回收权：退休行即历史证明。清理责任跟随所属 step。阶段 030-4b 删除通用 `resource_refs`，阶段 030-4c 删除通用 quota 依赖表 `quota_refs`，阶段 030-5 删除宿主预留表 `host_capacity_reservations`：holder 与 GC root 全部由 `vms`、`vm_generations`、`snapshots`、`snapshot_source_leases`、`sandboxes`、`images`、`image_caches`、`operation_steps`（含 4a `cleanup_*` 列）、`deletion_claims`、冻结 step 输入与 child link 推导；身份集合未知时保留并延期，不当作不存在。费用 holder 同样按费用类别从具体业务行推导（slot 取 sandbox 状态与 cleanups，`vm_disk` 取原 resource step 的 VM 归属，`snapshot` 取 publication/backing/lease/sleep，`pending_storage` 取冻结该预算的 step 及其后继 cleanup），由 `machine/custody.go` 统一枚举；`quota_resources` 仍是唯一的当前分配行。宿主预算同样不再是表：`vms`、`operation_steps`、`snapshots`、`images`、`image_caches` 各自保存自己仍欠的冻结上界（`host_bytes`/`host_memory_mib`/`host_vcpus`），接纳事务在 writer lock 下求和，见 [quota 契约](../quota/README.md)。
+`deletion_claims` 合并删除回执与当前路径回收权：退休行即历史证明。清理责任跟随所属 step。阶段 030-4b 删除通用 `resource_refs`，阶段 030-4c 删除通用 quota 依赖表 `quota_refs`，阶段 030-5 删除宿主预留表 `host_capacity_reservations`：holder 与 GC root 全部由 `vms`、`vm_generations`、`snapshots`、`snapshot_source_leases`、`sandboxes`、`images`、`image_caches`、`operation_steps`（含 4a `cleanup_*` 列）、`deletion_claims`、冻结 step 输入与 child link 推导；身份集合未知时保留并延期，不当作不存在。费用 holder 按费用类别从具体业务行推导（slot 取 sandbox 状态与 cleanups，`vm_disk` 取原 resource step 的 VM 归属，`snapshot` 取 publication/backing/lease/sleep，`pending_storage` 取冻结该预算的 step 及其后继 cleanup），分别由 `internal/machine/custody.go` 与 `internal/sandbox/custody.go` 枚举；`quota_resources` 归属 `internal/tenant`。宿主预算同样不再是独立表：`vms`、`operation_steps`、`snapshots`、`images`、`image_caches` 各自保存自己仍欠的冻结上界（`host_bytes`/`host_memory_mib`/`host_vcpus`），接纳事务经 `internal/store/host_budget.go` 在写事务内求和。
 
 阶段 030-2 的合并布局：`sandboxes` 行内保存配置文档（`settings`/`settings_generation`）、当前 fence（`fence_operation_id`）和 token 摘要；link 子操作身份并入 `operation_steps` 的 `child_operation_id`/`child_kind`（`resource_link` 行），child→parent 反查走同表部分索引；`vm_generations` 每个原资源 step 一行，固定实例、出生观测、磁盘证明、可选 memory-ranges backing 与 `source_snapshot_id` 反查；`vms` 行内保存当前网络安装（安装时实例、operation、策略摘要）；`images` 以 digest 单行表达导入占用、失败待清理与已发布（manifest 同行存储），占用行由可信清理按业务键硬删。阶段 030-4a 删除 `cleanup_intents`：清理 id、资源身份、状态与 witness 并入所属 `operation_steps` 行。阶段 030-3c 删除 `pool_slots`：预热键由 refill step 的 `candidate_resource_id` 固定，未领取归属由 refill step、clone link、pool sandbox 状态与缺失的 `warm_claim` anchor 共同推导，可领取队列只在进程内。阶段 030-3b 删除 `templates`/`template_versions`：冷启动、构建和领取直接使用 image digest、shape 与已发布 snapshot。阶段 030-3a 删除 `checkpoint_bindings`：`snapshots` 证件行同时保存捕获证明（`manifest_hash`/`record_hash`，`published=0` 时仅内部使用）与租户可引用状态（`published`），公开 checkpoint 身份就是 snapshot id，删除 checkpoint 只把该行取消发布。
 
-`tenants.max_sandboxes` 和 `tenants.max_storage_mib` 是非负整数列。`authorization.Repository` 在同一条 UPSERT 中写入 token hash 和两项预算。认证 sandbox token 时以 token 摘要查找唯一 sandbox，普通认证按 `state` 排除已终止记录；摘要登记在 `sandboxes.token_digest`，token 真值保存在节点私有凭据文件。
+`tenants.max_sandboxes` 和 `tenants.max_storage_mib` 是非负整数列。`internal/tenant.Repository` 在同一条 UPSERT 中写入 token hash 和两项预算。认证由纯叶子包 `internal/auth` 通过接口读取租户与 sandbox token 摘要，普通认证按 `state` 排除已终止记录；摘要登记在 `sandboxes.token_digest`，token 真值保存在节点私有凭据文件。
 
-`operation.Repository.LiveTenantRequestAndResult` 在同一快照读取资源参数和结果，核对租户作用域及运行状态。provisioning 从原 cold、clone 或 restore 请求取得 image/shape、快照、预期实例及 stop operation，与资源步骤及历史归属共同核验。
+`internal/workflow.Repository.LiveTenantRequestAndResult` 在同一快照读取资源参数和结果，核对租户作用域及运行状态。provisioning 从原 cold、clone 或 restore 请求取得 image/shape、快照、预期实例及 stop operation，与资源步骤及历史归属共同核验。
 
 ```nu
 just generate-sql

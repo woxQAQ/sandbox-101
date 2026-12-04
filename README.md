@@ -8,20 +8,21 @@ Haven owns tenant and resource workflows in one SQLite store: golden builds, war
 
 ## Workspace
 
-The repository is a single root Go module (`github.com/woxQAQ/haven`) plus an isolated `tools/` dev-tool module and a Rust Cargo workspace for the guest binaries. Haven's `App` composes image, machine, supply, sandbox, dataplane, gc and node capabilities under one shared `execution.Runtime` and deterministic `reconcile.Router`.
+The repository is a single root Go module (`github.com/woxQAQ/haven`) plus an isolated `tools/` dev-tool module and a Rust Cargo workspace for the guest binaries. Only published public contracts and entrypoints live at the repository root; all Haven control-plane and Loom host-runtime packages live under `internal/`. Haven's `internal/application.App` composes `image`, `machine`, `sandbox`, `supply`, `dataplane`, `gc`, `auth`, and `tenant` capabilities under one shared `internal/workflow.Runtime` and deterministic `internal/reconcile.Router`.
 
 | Directory | Responsibility |
 |---|---|
-| `cmd/{haven,havenctl}`, `api/`, `config/`, `store/`, `sandbox/`, `machine/`, `supply/`, `image/`, `gc/`, `dataplane/`, `egress/`, `operation/`, `quota/`, `authorization/`, `node/` | Durable Haven control service, HTTP adapters, SQLite store, daemon/CLI entrypoints |
-| `loom/` | Explicit Cloud Hypervisor, Linux and filesystem host effects |
-| `guest/` | Rust guest binaries (`agent/`, `init/`, `systemd/`) and Go guest RPC client (`package guest`) |
+| `cmd/{haven,havenctl}` | Daemon entrypoint (including daemon flag/file configuration) and business/admin CLI |
+| `internal/{api,application,auth,tenant,workflow,store,machine,sandbox,supply,image,gc,dataplane,egress,credentials,audit,ephemeral,reconcile,recovery,publication}` | Durable Haven control plane, HTTP/UDS adapters, SQLite store, acyclic domain workflows, and recovery |
+| `internal/loom/{types,storage,erofs,guest,net,ch}` | Explicit host effects: typed Cloud Hypervisor client & cgroup v2 launcher (`ch`), native netlink/nftables networking (`net`), OCI/EROFS materialization (`erofs`), unified Admin/System/Workload vsock client (`guest`), and inode-pinned artifact storage (`storage`) |
+| `guest/` | Rust guest binaries (`agent/`, `init/`, `systemd/`) |
+| `image/` | Guest VM image build recipe (`Dockerfile`) and required Linux kernel config (`kernel.config`) |
 | `protocol/` | Length-prefixed JSON+binary guest wire frame codec (`package protocol`) |
 | `sdk/` | Business and management clients, guest RPC |
 | `types/` | Shared wire data, including sanitized error payloads |
-| `common/` | Shared CLI file I/O, configuration loading and logging initialization |
-| `tools/` | Pinned development tools, including structfmt and sqlc |
+| `tools/` | Pinned development tools, including `calltree`, `longcond`, `sqlfmt`, `structfmt`, and `sqlc` |
 
-CLI settings and flag parsing live in `cmd/havenctl`. Daemon settings live in `config/`. Logging initialization in `common/logging` selects a standard `slog` handler.
+Daemon configuration lives in `cmd/haven/config.go`; CLI settings and flag parsing live in `cmd/havenctl`. Shared CLI JSON/config/logging helpers live in `internal/{clijson,config,logging}` and initialize standard `slog` handlers.
 
 ## Build and local verification
 
@@ -39,7 +40,7 @@ Binaries go to `bin/{haven,havenctl}`. Test, vet, lint and race recipes cover th
 
 `just check-funcparams` runs the pinned Go function parameter detector from the tools module. It reports functions with at least five parameters across the repository while excluding generated sqlc code. Findings exit with status 1; scan errors exit with status 2. Extra detector flags can be passed as `just check-funcparams -min 8 -output json`.
 
-Haven's version-zero development baseline is the shared SQL input for runtime initialization and sqlc (`sqlc.yaml` at repo root). After changing domain SQL, run `just generate-sql` and `just check-sql`; generated bindings are checked in, so ordinary builds do not need sqlc. The check generates in a private temporary directory and detects missing, changed and unexpected files. See [store migrations](store/README.md) for version and transaction boundaries.
+Haven's version-zero development baseline is the shared SQL input for runtime initialization and sqlc (`sqlc.yaml` at repo root). After changing domain SQL, run `just generate-sql` and `just check-sql`; generated bindings are checked in, so ordinary builds do not need sqlc. The check generates in a private temporary directory and detects missing, changed and unexpected files. See [store migrations](internal/store/README.md) for version and transaction boundaries.
 
 Quick tests may skip native checks when tools or ownership privileges are unavailable. `just test-native` requires EROFS coverage and emits Go test JSON with the existing race/count=1/300s settings. The native gate additionally requires actual shared/merged materialization and GC pass events:
 

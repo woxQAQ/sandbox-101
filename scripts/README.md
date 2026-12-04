@@ -17,7 +17,7 @@ Deployment qualification applies to a particular host, including its storage bud
 
 `just integration` builds the Rust fixture and selects `integration/` with the `integration` build tag. The fixture supplies owned host, System and Admin effects. Haven persists control intents, witnesses and accounting in SQLite. Missing `SANDBOX_AGENT_FIXTURE` fails the tagged run.
 
-Package tests live beside the implementation they exercise. `image/` tests OCI import and materialization, and `gc/` tests reclamation against real artifacts. `integration/workflows` covers in-process scenarios spanning multiple services and runs in the ordinary test suite. Tests under `integration/` select external runtime dependencies with build tags.
+Package tests live beside the implementation they exercise. `internal/image/` tests OCI import and materialization, and `internal/gc/` tests reclamation against real artifacts. `integration/workflows` covers in-process scenarios spanning multiple services and runs in the ordinary test suite. Tests under `integration/` select external runtime dependencies with build tags.
 
 The native gate captures the Go JSON stream from `just test-native` and requires explicit pass events for its native test inventory. `just --quiet` suppresses that stream. Missing tools or runner capabilities fail a required run. The negative gate checks that deliberately removing a required tool produces the expected diagnostic. See [build and local verification](../README.md#build-and-local-verification).
 
@@ -55,7 +55,7 @@ The invoking user needs access to `/dev/kvm`, namespaces/mappings, e2fsprogs and
 
 ### Host network policy and cgroup limits
 
-`just host-policy-e2e` needs TUN, iproute2, nftables, util-linux and a user systemd manager delegating cpu/memory/io/pids. Set `HOST_POLICY_ARTIFACTS_DIR` (default `build/host-policy`) to block-backed storage so the I/O probe can observe device accounting. The runner creates and cleans up its own transient service and namespaces.
+`just host-policy-e2e` exercises both `internal/loom/net` (`TestHostPolicyRootlessNetwork`) and `internal/loom/ch` (`TestHostPolicyRootlessCgroup`) using TUN, util-linux, test fixture tools (`ip`/`nft` for test peer setup & tamper injection), and a user systemd manager delegating cpu/memory/io/pids. Set `HOST_POLICY_ARTIFACTS_DIR` (default `build/host-policy`) to block-backed storage so the I/O probe can observe device accounting. The runner creates and cleans up its own transient service and namespaces.
 
 ### Haven daemon and VM lifecycle
 

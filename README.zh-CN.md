@@ -8,20 +8,21 @@ Haven 在唯一 SQLite store 中负责租户与资源工作流，包括模板、
 
 ## Workspace
 
-仓库采用单一根目录 Go module（`github.com/woxQAQ/haven`），辅以独立的 `tools/` 开发工具模块和 Rust Cargo guest workspace。Haven 的 `App` 通过共享 `execution.Runtime` 与确定性 `reconcile.Router` 组装 image、machine、supply、sandbox、dataplane、gc 与 node 能力。
+仓库采用单一根目录 Go module（`github.com/woxQAQ/haven`），辅以独立的 `tools/` 开发工具模块和 Rust Cargo guest workspace。仓库根级只保留对外公开契约与可执行入口，所有 Haven 控制面与 Loom 宿主执行包统一收拢在 `internal/` 下。Haven 的 `internal/application.App` 在共享 `internal/workflow.Runtime` 与确定性 `internal/reconcile.Router` 之上按无环分层组装 `auth`、`tenant`、`image`、`machine`、`sandbox`、`supply`、`dataplane` 与 `gc` 能力。
 
 | 目录 | 职责 |
 |---|---|
-| `cmd/{haven,havenctl}`、`api/`、`config/`、`store/`、`sandbox/`、`machine/`、`supply/`、`image/`、`gc/`、`dataplane/`、`egress/`、`operation/`、`quota/`、`authorization/`、`node/` | Haven 持久控制服务、HTTP adapters、SQLite store、daemon 与 CLI 入口 |
-| `loom/` | 明确宿主效果（Cloud Hypervisor / Linux / 文件系统） |
-| `guest/` | Rust guest 二进制（`agent/`、`init/`、`systemd/`）与 Go guest RPC 客户端（`package guest`） |
+| `cmd/{haven,havenctl}` | daemon 入口（含配置与 flag 解析）与业务/管理 CLI |
+| `internal/{api,application,auth,tenant,workflow,store,machine,sandbox,supply,image,gc,dataplane,egress,credentials,audit,ephemeral,reconcile,recovery,publication}` | Haven 持久控制面、HTTP/UDS adapters、SQLite store、无环领域工作流与恢复调度 |
+| `internal/loom/{types,storage,erofs,guest,net,ch}` | 明确宿主效果：强类型 Cloud Hypervisor 客户端与 cgroup v2 launcher（`ch`）、原生 netlink/nftables 网络与策略（`net`）、OCI/EROFS 物化（`erofs`）、统一 Admin/System/Workload vsock 客户端（`guest`）及 inode 锚定存储（`storage`） |
+| `guest/` | Rust guest 二进制（`agent/`、`init/`、`systemd/`） |
+| `image/` | Guest VM 镜像构建文件（`Dockerfile`）与内核配置基线（`kernel.config`） |
 | `protocol/` | 长度前缀 JSON+二进制 guest wire 帧编解码（`package protocol`） |
 | `sdk/` | 业务与管理客户端、guest RPC |
 | `types/` | 共享 wire 数据，以及经过清理的错误 payload |
-| `common/` | 共享的有界 CLI 文件读写、配置加载与日志初始化 |
-| `tools/` | 固定版本的 structfmt、sqlc 等开发工具 |
+| `tools/` | 固定版本的 `calltree`、`longcond`、`sqlfmt`、`structfmt`、`sqlc` 等开发工具 |
 
-CLI 配置和参数解析位于 `cmd/havenctl`，daemon 配置位于 `config/`。`common/logging` 只初始化标准 `slog` handler，业务代码直接使用 slog。
+daemon 配置位于 `cmd/haven/config.go`，CLI 配置和参数解析位于 `cmd/havenctl`。`internal/{clijson,config,logging}` 提供共享 CLI 文件 I/O、配置加载与标准 `slog` handler 初始化。
 
 ## 构建与本地验证
 
@@ -37,7 +38,7 @@ just smoke
 
 二进制输出为 `bin/{haven,havenctl}`。test、vet、lint 与 race 覆盖根 Go 模块、`tools/` 与 Rust guest workspace。`just test-race` 保留每包 10 分钟超时。`just integration` 构建真实 Rust Unix fixture，验证 Haven/SQLite、HTTP 与 guest RPC。`just smoke` 在自建私有状态中启动一个真实 daemon，检查业务与本机管理命令、writer 排他、配置、重启、GC 和离线备份。这两个入口均不启动 VM。
 
-Haven 在发布前使用版本 0 的单份 baseline SQL，供运行时初始化和根 `sqlc.yaml` 使用。修改领域 SQL 后运行 `just generate-sql`、`just check-sql`；生成绑定纳入版本控制，普通构建不需要 sqlc。检查在私有临时目录生成，能识别缺失、修改和多余文件，不改写工作树。版本与事务边界见 [store migrations](store/README.md)。
+Haven 在发布前使用版本 0 的单份 baseline SQL，供运行时初始化和根 `sqlc.yaml` 使用。修改领域 SQL 后运行 `just generate-sql`、`just check-sql`；生成绑定纳入版本控制，普通构建不需要 sqlc。检查在私有临时目录生成，能识别缺失、修改和多余文件，不改写工作树。版本与事务边界见 [store migrations](internal/store/README.md)。
 
 普通测试缺少工具或 ownership 权限时可能跳过 native 项。`just test-native` 强制 EROFS 覆盖，保留 race、count=1、300s 设置，stdout 仅输出 Go test JSON。native gate 还要求 shared/merged 物化与 GC 的实际 pass 事件：
 
