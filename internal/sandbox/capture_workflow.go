@@ -14,8 +14,7 @@ import (
 
 	"github.com/woxQAQ/haven/internal/errs"
 	"github.com/woxQAQ/haven/internal/image"
-	"github.com/woxQAQ/haven/internal/loom"
-	"github.com/woxQAQ/haven/internal/loom/host"
+	"github.com/woxQAQ/haven/internal/loom/storage"
 	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
 	"github.com/woxQAQ/haven/internal/machine"
 	"github.com/woxQAQ/haven/internal/store"
@@ -163,14 +162,14 @@ func (c *Captures) runCapture(step machine.CaptureStep) (runErr error) {
 	if err := c.checkCapture(step); err != nil {
 		return err
 	}
-	if step.Input.Backend != c.backend.Compatibility() || step.Input.Architecture != runtime.GOARCH || step.Input.CPU != host.CPUIdentity() {
+	if step.Input.Backend != c.backend.Compatibility() || step.Input.Architecture != runtime.GOARCH || step.Input.CPU != loomtypes.CPUIdentity() {
 		return fmt.Errorf("capture host compatibility changed")
 	}
 	r := step.Input.Source.Input.Resource
 	if err := image.VerifyFiles(step.Input.Source.Input.Image, r.ImageDir); err != nil {
 		return err
 	}
-	if err := loom.VerifyWritableDisk(r, *step.Input.Source.State.DiskIdentity); err != nil {
+	if err := storage.VerifyWritableDisk(r, *step.Input.Source.State.DiskIdentity); err != nil {
 		return err
 	}
 	// Only this uninterrupted execution may turn fresh capture bytes into the
@@ -196,7 +195,7 @@ func (c *Captures) runCapture(step machine.CaptureStep) (runErr error) {
 			return c.ctx.Err()
 		}
 		if step.State.Boundary == nil {
-			boundary, err := loom.PrepareCapture(r, step.OperationID)
+			boundary, err := storage.PrepareCapture(r, step.OperationID)
 			if err != nil {
 				return err
 			}
@@ -241,7 +240,7 @@ func (c *Captures) runCapture(step machine.CaptureStep) (runErr error) {
 		if err = c.backend.Capture(c.ctx, r, filepath.Join(boundary.Path, "ch")); err != nil {
 			return c.failCapture(&step, err)
 		}
-		if err = loom.CopyFile(r.Disk, filepath.Join(boundary.Path, "publication", "disk.raw"), 0o600); err != nil {
+		if err = storage.CopyFile(r.Disk, filepath.Join(boundary.Path, "publication", "disk.raw"), 0o600); err != nil {
 			return c.failCapture(&step, err)
 		}
 		next = step.State
@@ -254,7 +253,7 @@ func (c *Captures) runCapture(step machine.CaptureStep) (runErr error) {
 	if err := c.resumeCapture(&step); err != nil {
 		return err
 	}
-	if !capturedThisAttempt && (!step.State.Materialized || !loom.CompleteCaptureFiles(step.State.Files)) {
+	if !capturedThisAttempt && (!step.State.Materialized || !storage.CompleteCaptureFiles(step.State.Files)) {
 		return c.failCapture(&step, fmt.Errorf("capture lacks pre-crash durable bytes proof"))
 	}
 	boundary := step.State.Boundary
@@ -264,7 +263,7 @@ func (c *Captures) runCapture(step machine.CaptureStep) (runErr error) {
 	final := step.Input.Snapshot.Dir
 	stage, err := boundary.PublicationDirectory(final)
 	if err != nil {
-		if errors.Is(err, loom.ErrCaptureBoundaryChanged) || errors.Is(err, os.ErrNotExist) {
+		if errors.Is(err, storage.ErrCaptureBoundaryChanged) || errors.Is(err, os.ErrNotExist) {
 			return c.failCapture(&step, err)
 		}
 		return err
@@ -273,7 +272,7 @@ func (c *Captures) runCapture(step machine.CaptureStep) (runErr error) {
 		return c.failCapture(&step, fmt.Errorf("unproved final snapshot directory"))
 	}
 	if !step.State.Materialized {
-		if err = loom.MaterializeCapture(boundary, r.Config.Shape.MemoryMiB); err != nil {
+		if err = storage.MaterializeCapture(boundary, r.Config.Shape.MemoryMiB); err != nil {
 			return c.failCapture(&step, err)
 		}
 		next := step.State
@@ -282,11 +281,11 @@ func (c *Captures) runCapture(step machine.CaptureStep) (runErr error) {
 			return err
 		}
 	}
-	files, err := loom.HashTree(stage)
+	files, err := storage.HashTree(stage)
 	if err != nil {
 		return c.failCapture(&step, err)
 	}
-	if !loom.CompleteCaptureFiles(files) {
+	if !storage.CompleteCaptureFiles(files) {
 		return c.failCapture(&step, fmt.Errorf("capture artifact set incomplete"))
 	}
 	if step.State.Materialized {
@@ -294,7 +293,7 @@ func (c *Captures) runCapture(step machine.CaptureStep) (runErr error) {
 			return c.failCapture(&step, fmt.Errorf("durable capture checksum mismatch"))
 		}
 	} else {
-		if err = loom.SyncTree(stage); err != nil {
+		if err = storage.SyncTree(stage); err != nil {
 			return err
 		}
 		next := step.State
@@ -341,7 +340,7 @@ func (c *Captures) completeCapture(step machine.CaptureStep, manifest machine.Ma
 			alreadyTerminal = true
 			return nil
 		}
-		if current.Hash != step.Hash || !reflect.DeepEqual(current.Input, step.Input) || !reflect.DeepEqual(current.State, step.State) || current.State.Phase != "publish_intent" || current.State.ResumeRequired || !current.State.Captured || !current.State.Materialized || !current.State.ArtifactsSynced || !loom.CompleteCaptureFiles(current.State.Files) || !reflect.DeepEqual(manifest.Files, current.State.Files) {
+		if current.Hash != step.Hash || !reflect.DeepEqual(current.Input, step.Input) || !reflect.DeepEqual(current.State, step.State) || current.State.Phase != "publish_intent" || current.State.ResumeRequired || !current.State.Captured || !current.State.Materialized || !current.State.ArtifactsSynced || !storage.CompleteCaptureFiles(current.State.Files) || !reflect.DeepEqual(manifest.Files, current.State.Files) {
 			return fmt.Errorf("snapshot completion lacks frozen durable proof")
 		}
 		if _, err = c.captureProof(c.ctx, tx, current); err != nil {

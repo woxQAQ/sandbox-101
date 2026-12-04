@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"reflect"
 
-	"github.com/woxQAQ/haven/internal/loom"
+	"github.com/woxQAQ/haven/internal/loom/storage"
 	"github.com/woxQAQ/haven/internal/machine"
 	"github.com/woxQAQ/haven/internal/store"
 	"github.com/woxQAQ/haven/internal/workflow"
@@ -65,8 +65,8 @@ func (cc *CaptureCleanup) checkCaptureRaw(step CaptureCleanupStep) error {
 	return err
 }
 
-func (cc *CaptureCleanup) captureRawReceipt(step *CaptureCleanupStep) (loom.DeletionIntent, error) {
-	var intent loom.DeletionIntent
+func (cc *CaptureCleanup) captureRawReceipt(step *CaptureCleanupStep) (storage.DeletionIntent, error) {
+	var intent storage.DeletionIntent
 	capture := step.Input.Capture
 	raw := capture.State.Boundary.Path
 	intent, err := store.LoadDeletionReceipt(cc.ctx, cc.store.Database, step.OperationID, "capture_cleanup", raw)
@@ -75,12 +75,12 @@ func (cc *CaptureCleanup) captureRawReceipt(step *CaptureCleanupStep) (loom.Dele
 		if step.Phase != "deleting" {
 			return intent, fmt.Errorf("raw capture receipt outside deletion phase")
 		}
-		return intent, loom.VerifyPublishedCaptureRawDeletion(intent, raw, capture.State.Boundary)
+		return intent, storage.VerifyPublishedCaptureRawDeletion(intent, raw, capture.State.Boundary)
 	}
 	if !errors.Is(err, sql.ErrNoRows) || step.Phase != "admitted" {
 		return intent, fmt.Errorf("raw capture durable receipt missing: %w", err)
 	}
-	intent, err = loom.InspectPublishedCaptureRawDeletion(cc.ctx, cc.store.Directory, loom.CaptureRawDeletionTarget{
+	intent, err = storage.InspectPublishedCaptureRawDeletion(cc.ctx, cc.store.Directory, storage.CaptureRawDeletionTarget{
 		Resource:    capture.Input.Source.Input.Resource,
 		OperationID: capture.OperationID,
 		Boundary:    capture.State.Boundary,
@@ -130,31 +130,31 @@ func (cc *CaptureCleanup) runCaptureCleanup(step CaptureCleanupStep) error {
 	if err != nil {
 		return err
 	}
-	paths, err := loom.ResumeDeletion(cc.ctx, cc.store.Directory, intent)
+	paths, err := storage.ResumeDeletion(cc.ctx, cc.store.Directory, intent)
 	if err != nil {
 		return err
 	}
-	if err = loom.CheckLocalReaders(paths); err != nil {
+	if err = storage.CheckLocalReaders(paths); err != nil {
 		return err
 	}
-	if err = loom.CheckLocalReaderIdentities(intent); err != nil {
+	if err = storage.CheckLocalReaderIdentities(intent); err != nil {
 		return err
 	}
 	if err = cc.checkCaptureRaw(step); err != nil {
 		return err
 	}
 	for _, path := range paths {
-		if err = loom.RemoveDeletionFile(cc.ctx, cc.store.Directory, intent, path); err != nil {
+		if err = storage.RemoveDeletionFile(cc.ctx, cc.store.Directory, intent, path); err != nil {
 			return err
 		}
 		if err = cc.fault("capture_cleanup_unlinked"); err != nil {
 			return err
 		}
 	}
-	if err = loom.RemoveDeletionDirectories(cc.ctx, cc.store.Directory, intent); err != nil {
+	if err = storage.RemoveDeletionDirectories(cc.ctx, cc.store.Directory, intent); err != nil {
 		return err
 	}
-	if err = loom.CheckLocalReaderIdentities(intent); err != nil {
+	if err = storage.CheckLocalReaderIdentities(intent); err != nil {
 		return err
 	}
 	if err = cc.fault("capture_cleanup_files_removed"); err != nil {
@@ -168,7 +168,7 @@ func (cc *CaptureCleanup) runCaptureCleanup(step CaptureCleanupStep) error {
 	return cc.completeCaptureRaw(step, intent)
 }
 
-func (cc *CaptureCleanup) completeCaptureRaw(step CaptureCleanupStep, intent loom.DeletionIntent) error {
+func (cc *CaptureCleanup) completeCaptureRaw(step CaptureCleanupStep, intent storage.DeletionIntent) error {
 	return store.WithWriteTx(cc.ctx, cc.store.Database, func(tx *sql.Tx) error {
 		if err := cc.captureRawProof(tx, step); err != nil {
 			return err

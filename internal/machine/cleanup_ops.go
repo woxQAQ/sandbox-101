@@ -9,7 +9,7 @@ import (
 	"reflect"
 
 	"github.com/woxQAQ/haven/internal/errs"
-	"github.com/woxQAQ/haven/internal/loom"
+	"github.com/woxQAQ/haven/internal/loom/storage"
 	"github.com/woxQAQ/haven/internal/machine/internal/dbgen"
 	"github.com/woxQAQ/haven/internal/store"
 )
@@ -197,7 +197,7 @@ func CaptureCleanupProof(ctx context.Context, tx *sql.Tx, step CaptureStep, targ
 	if err != nil {
 		return err
 	}
-	if !reflect.DeepEqual(current, step) || step.Status != "succeeded" || step.State.Phase != "complete" || step.State.ResumeRequired || !step.State.Materialized || !step.State.ArtifactsSynced || !loom.CompleteCaptureFiles(step.State.Files) || step.State.Boundary == nil || step.Input.Source.Candidate != vm || step.Input.Request.ExpectedInstance != instance {
+	if !reflect.DeepEqual(current, step) || step.Status != "succeeded" || step.State.Phase != "complete" || step.State.ResumeRequired || !step.State.Materialized || !step.State.ArtifactsSynced || !storage.CompleteCaptureFiles(step.State.Files) || step.State.Boundary == nil || step.Input.Source.Candidate != vm || step.Input.Request.ExpectedInstance != instance {
 		return fmt.Errorf("raw capture lacks frozen publication proof")
 	}
 	r := step.Input.Source.Input.Resource

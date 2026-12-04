@@ -10,33 +10,32 @@ import (
 
 	"github.com/woxQAQ/haven/internal/errs"
 	"github.com/woxQAQ/haven/internal/image/internal/dbgen"
-	"github.com/woxQAQ/haven/internal/loom/host"
-	"github.com/woxQAQ/haven/internal/loom/imageimport"
+	"github.com/woxQAQ/haven/internal/loom/erofs"
 	"github.com/woxQAQ/haven/internal/store"
 	"github.com/woxQAQ/haven/internal/workflow"
 )
 
 type imageImportInput struct {
-	RequestTenantID string                         `json:"request_tenant_id"`
-	Options         imageimport.ImageImportOptions `json:"options"`
-	Plan            *imageimport.ImageImportPlan   `json:"plan,omitempty"`
-	Existing        *host.ImageManifest            `json:"existing,omitempty"`
-	Work            string                         `json:"work"`
-	Target          string                         `json:"target"`
-	Reservation     int64                          `json:"reservation"`
+	RequestTenantID string                   `json:"request_tenant_id"`
+	Options         erofs.ImageImportOptions `json:"options"`
+	Plan            *erofs.ImageImportPlan   `json:"plan,omitempty"`
+	Existing        *erofs.ImageManifest     `json:"existing,omitempty"`
+	Work            string                   `json:"work"`
+	Target          string                   `json:"target"`
+	Reservation     int64                    `json:"reservation"`
 }
 type imageImportState struct {
-	Phase       string                           `json:"phase"`
-	FailedPhase string                           `json:"failed_phase,omitempty"`
-	Boundary    *imageimport.ImageImportBoundary `json:"boundary,omitempty"`
-	Layers      []imageimport.ImageLayerProof    `json:"layers,omitempty"`
+	Phase       string                     `json:"phase"`
+	FailedPhase string                     `json:"failed_phase,omitempty"`
+	Boundary    *erofs.ImageImportBoundary `json:"boundary,omitempty"`
+	Layers      []erofs.ImageLayerProof    `json:"layers,omitempty"`
 	// FundedBytes accumulates the layer bytes this import moved from its
 	// unlanded reservation onto cache rows of its own; layers reusing caches
 	// funded by other imports are excluded. Retired cache rows are deleted,
 	// so this is the durable deduction history verifyImportCharges rechecks.
-	FundedBytes int64                         `json:"funded_bytes,omitempty"`
-	Proof       *imageimport.ImageImportProof `json:"proof,omitempty"`
-	Error       string                        `json:"error,omitempty"`
+	FundedBytes int64                   `json:"funded_bytes,omitempty"`
+	Proof       *erofs.ImageImportProof `json:"proof,omitempty"`
+	Error       string                  `json:"error,omitempty"`
 }
 type imageImportStep struct {
 	OperationID string

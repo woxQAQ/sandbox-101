@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/woxQAQ/haven/internal/errs"
-	"github.com/woxQAQ/haven/internal/guest"
+	"github.com/woxQAQ/haven/internal/loom/guest"
 	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
 	"github.com/woxQAQ/haven/internal/machine"
 	"github.com/woxQAQ/haven/internal/sandbox/internal/dbgen"

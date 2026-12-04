@@ -14,16 +14,15 @@ import (
 	"github.com/opencontainers/image-spec/specs-go"
 	v1 "github.com/opencontainers/image-spec/specs-go/v1"
 
-	"github.com/woxQAQ/haven/internal/loom/host"
-	"github.com/woxQAQ/haven/internal/loom/imageimport"
+	"github.com/woxQAQ/haven/internal/loom/erofs"
 )
 
-func PrivateOCIImport(t *testing.T) imageimport.ImageImportOptions {
+func PrivateOCIImport(t *testing.T) erofs.ImageImportOptions {
 	t.Helper()
 	ctx := context.Background()
-	_, err := host.ImageTools(ctx)
+	_, err := erofs.ImageTools(ctx)
 	if err == nil {
-		err = host.RunImageTool(ctx, t.TempDir(), "mkfs.erofs", "--version")
+		err = erofs.RunImageTool(ctx, t.TempDir(), "mkfs.erofs", "--version")
 	}
 	if err != nil {
 		if os.Getenv("SANDBOX_REQUIRE_EROFS_TESTS") == "1" {
@@ -119,7 +118,7 @@ func PrivateOCIImport(t *testing.T) imageimport.ImageImportOptions {
 		t.Fatal(err)
 	}
 	descriptor := put(manifestBytes, v1.MediaTypeImageManifest)
-	return imageimport.ImageImportOptions{
+	return erofs.ImageImportOptions{
 		Layout:   layout,
 		Digest:   descriptor.Digest.String(),
 		MaxBytes: 1 << 20,

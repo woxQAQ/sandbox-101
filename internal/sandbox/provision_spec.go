@@ -3,7 +3,7 @@ package sandbox
 import (
 	"fmt"
 
-	"github.com/woxQAQ/haven/internal/loom/host"
+	"github.com/woxQAQ/haven/internal/loom/erofs"
 	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
 	"github.com/woxQAQ/haven/internal/machine"
 	"github.com/woxQAQ/haven/internal/tenant"
@@ -54,5 +54,5 @@ type ProvisionRequest struct {
 	Key              string
 	OperationRequest workflow.Request
 	Spec             ProvisionSpec
-	Image            host.ImageManifest
+	Image            erofs.ImageManifest
 }

@@ -11,7 +11,7 @@ import (
 	"github.com/woxQAQ/haven/internal/auth"
 	"github.com/woxQAQ/haven/internal/errs"
 	"github.com/woxQAQ/haven/internal/image"
-	"github.com/woxQAQ/haven/internal/loom"
+	"github.com/woxQAQ/haven/internal/loom/storage"
 	"github.com/woxQAQ/haven/internal/machine"
 	"github.com/woxQAQ/haven/internal/sandbox/internal/dbgen"
 	"github.com/woxQAQ/haven/internal/store"
@@ -172,7 +172,7 @@ func (f *Forks) AdmitFork(ctx context.Context, principal auth.Principal, key str
 	if input.Snapshot != nil {
 		parent.Result.SnapshotID = input.Snapshot.Snapshot.ID
 	}
-	free, err := loom.FreeBytes(f.store.Directory)
+	free, err := storage.FreeBytes(f.store.Directory)
 	if err != nil {
 		return empty, err
 	}

@@ -13,7 +13,7 @@ import (
 	"github.com/woxQAQ/haven/internal/auth"
 	"github.com/woxQAQ/haven/internal/errs"
 	"github.com/woxQAQ/haven/internal/gc"
-	"github.com/woxQAQ/haven/internal/loom/imageimport"
+	"github.com/woxQAQ/haven/internal/loom/erofs"
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
@@ -80,7 +80,7 @@ func TestGCActualLayerCacheAndCompletedImport(t *testing.T) {
 		}
 		return nil
 	})
-	if _, err := fixture.ImportOCI(ctx, imageimport.ImageImportOptions{
+	if _, err := fixture.ImportOCI(ctx, erofs.ImageImportOptions{
 		Layout:   layout,
 		Digest:   orphanImage,
 		MaxBytes: 4 << 20,
@@ -147,7 +147,7 @@ func TestGCActualLayerCacheAndCompletedImport(t *testing.T) {
 	var workers sync.WaitGroup
 	for range 2 {
 		workers.Go(func() {
-			_, err := fixture.ImportOCI(ctx, imageimport.ImageImportOptions{
+			_, err := fixture.ImportOCI(ctx, erofs.ImageImportOptions{
 				Layout:   layout,
 				Digest:   second,
 				MaxBytes: 4 << 20,

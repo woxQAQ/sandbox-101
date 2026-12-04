@@ -10,7 +10,6 @@ import (
 
 	"github.com/woxQAQ/haven/internal/egress"
 	"github.com/woxQAQ/haven/internal/errs"
-	"github.com/woxQAQ/haven/internal/loom/host"
 	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
 	"github.com/woxQAQ/haven/internal/machine/internal/dbgen"
 	"github.com/woxQAQ/haven/internal/store"
@@ -110,7 +109,7 @@ func DirectNetworkPolicy(policy egress.Policy) (*loomtypes.NetworkPolicy, error)
 		AllowedCIDRs:   append([]string(nil), policy.AllowedCIDRs...),
 		MaxConnections: limit,
 	}
-	return result, host.ValidateNetworkPolicy(result)
+	return result, loomtypes.ValidateNetworkPolicy(result)
 }
 
 // NetworkPolicyRecord retains the exact instance and activation that installed

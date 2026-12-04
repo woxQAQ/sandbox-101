@@ -10,8 +10,9 @@ import (
 
 	"github.com/woxQAQ/haven/internal/errs"
 	"github.com/woxQAQ/haven/internal/image"
-	"github.com/woxQAQ/haven/internal/loom"
-	"github.com/woxQAQ/haven/internal/loom/host"
+	"github.com/woxQAQ/haven/internal/loom/erofs"
+	"github.com/woxQAQ/haven/internal/loom/storage"
+	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
 	"github.com/woxQAQ/haven/internal/machine"
 	"github.com/woxQAQ/haven/internal/store"
 	"github.com/woxQAQ/haven/internal/tenant"
@@ -46,7 +47,7 @@ func (p *Provisioner) AdmitCold(ctx context.Context, request machine.FreshReques
 		return empty, fmt.Errorf("%w: %s", errs.ErrInvalid, err)
 	}
 	config := spec.Config()
-	if err = host.CheckConfig(&config); err != nil {
+	if err = loomtypes.CheckConfig(&config); err != nil {
 		return empty, err
 	}
 	if err = p.backend.ValidateHostConfig(ctx, config); err != nil {
@@ -74,7 +75,7 @@ func (p *Provisioner) AdmitCold(ctx context.Context, request machine.FreshReques
 // claims enter through Sandboxes.AdmitClaim and carry ClaimAdmission into the write transaction.
 func (p *Provisioner) AdmitClone(ctx context.Context, request machine.CloneRequest) (workflow.State, error) {
 	var empty workflow.State
-	if request.TenantID == "" || request.Key == "" || len(request.Key) > 256 || !loom.ValidResourceID(request.SnapshotID, "snap-") {
+	if request.TenantID == "" || request.Key == "" || len(request.Key) > 256 || !storage.ValidResourceID(request.SnapshotID, "snap-") {
 		return empty, fmt.Errorf("%w: clone requires tenant, snapshot and key", errs.ErrInvalid)
 	}
 	operationRequest := machine.NewProvisionOperationRequest(request, nil)
@@ -95,7 +96,7 @@ func (p *Provisioner) AdmitClone(ctx context.Context, request machine.CloneReque
 		return empty, err
 	}
 	config := source.Snapshot.Manifest.Config
-	if err = host.CheckConfig(&config); err != nil {
+	if err = loomtypes.CheckConfig(&config); err != nil {
 		return empty, err
 	}
 	if err = p.backend.ValidateHostConfig(ctx, config); err != nil {
@@ -105,7 +106,7 @@ func (p *Provisioner) AdmitClone(ctx context.Context, request machine.CloneReque
 	if err != nil {
 		return empty, err
 	}
-	var frozenImage host.ImageManifest
+	var frozenImage erofs.ImageManifest
 	if err = json.Unmarshal(source.Snapshot.Manifest.Image, &frozenImage); err != nil {
 		return empty, err
 	}
@@ -135,7 +136,7 @@ func (p *Provisioner) AdmitClone(ctx context.Context, request machine.CloneReque
 // Admit owns the transaction for a single provision and schedules it after acceptance.
 func (p *Provisioner) Admit(ctx context.Context, admission ProvisionAdmission) (workflow.State, error) {
 	var empty workflow.State
-	free, err := loom.FreeBytes(p.store.Directory)
+	free, err := storage.FreeBytes(p.store.Directory)
 	if err != nil {
 		return empty, err
 	}

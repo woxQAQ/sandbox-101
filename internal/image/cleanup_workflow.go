@@ -8,16 +8,16 @@ import (
 	"reflect"
 
 	"github.com/woxQAQ/haven/internal/image/internal/dbgen"
-	"github.com/woxQAQ/haven/internal/loom"
-	"github.com/woxQAQ/haven/internal/loom/imageimport"
+	"github.com/woxQAQ/haven/internal/loom/erofs"
+	"github.com/woxQAQ/haven/internal/loom/storage"
 	"github.com/woxQAQ/haven/internal/store"
 	"github.com/woxQAQ/haven/internal/workflow"
 )
 
-func (i *Images) imageCleanupIntents(step imageCleanupStep) ([]loom.DeletionIntent, error) {
+func (i *Images) imageCleanupIntents(step imageCleanupStep) ([]storage.DeletionIntent, error) {
 	if step.Input.Cache != nil {
-		intent, err := imageimport.InspectCacheDeletion(i.ctx, i.directory, step.Input.Cache.Witness)
-		return []loom.DeletionIntent{
+		intent, err := erofs.InspectCacheDeletion(i.ctx, i.directory, step.Input.Cache.Witness)
+		return []storage.DeletionIntent{
 			intent,
 		}, err
 	}
@@ -46,7 +46,7 @@ func (i *Images) imageCleanupIntents(step imageCleanupStep) ([]loom.DeletionInte
 	} else {
 		if _, err := os.Lstat(source.Input.Target); os.IsNotExist(err) {
 			info, err := os.Lstat(source.Input.Work + "/output")
-			if err != nil || loom.IdentityOf(info) != source.State.Boundary.Output {
+			if err != nil || storage.IdentityOf(info) != source.State.Boundary.Output {
 				return nil, fmt.Errorf("original import output reclamation witness missing: %v", err)
 			}
 		} else if err != nil {
@@ -54,7 +54,7 @@ func (i *Images) imageCleanupIntents(step imageCleanupStep) ([]loom.DeletionInte
 		}
 	}
 	prepared := source.preparedWork(i.directory)
-	var work loom.DeletionIntent
+	var work storage.DeletionIntent
 	var err error
 	if published {
 		work, err = prepared.InspectPublishedWorkDeletion(i.ctx)
@@ -64,7 +64,7 @@ func (i *Images) imageCleanupIntents(step imageCleanupStep) ([]loom.DeletionInte
 	if err != nil {
 		return nil, err
 	}
-	intents := []loom.DeletionIntent{
+	intents := []storage.DeletionIntent{
 		work,
 	}
 	if !published {
@@ -181,24 +181,24 @@ func (i *Images) runImageCleanup(step imageCleanupStep) error {
 	}
 	if step.State.Phase == "prepared" {
 		for _, intent := range step.State.Intents {
-			if err := loom.CheckLocalReaderIdentities(intent); err != nil {
+			if err := storage.CheckLocalReaderIdentities(intent); err != nil {
 				return err
 			}
 		}
 		for _, intent := range step.State.Intents {
-			files, err := loom.ResumeDeletion(i.ctx, i.directory, intent)
+			files, err := storage.ResumeDeletion(i.ctx, i.directory, intent)
 			if err != nil {
 				return err
 			}
 			for _, file := range files {
-				if err = loom.RemoveDeletionFile(i.ctx, i.directory, intent, file); err != nil {
+				if err = storage.RemoveDeletionFile(i.ctx, i.directory, intent, file); err != nil {
 					return err
 				}
 				if err = i.fault("image_cleanup_file_removed"); err != nil {
 					return err
 				}
 			}
-			if err = loom.RemoveDeletionDirectories(i.ctx, i.directory, intent); err != nil {
+			if err = storage.RemoveDeletionDirectories(i.ctx, i.directory, intent); err != nil {
 				return err
 			}
 		}
@@ -220,7 +220,7 @@ func (i *Images) completeImageCleanup(step imageCleanupStep) error {
 		return err
 	}
 	for _, intent := range step.State.Intents {
-		remaining, err := loom.ResumeDeletion(i.ctx, i.directory, intent)
+		remaining, err := storage.ResumeDeletion(i.ctx, i.directory, intent)
 		if err != nil || len(remaining) != 0 {
 			return fmt.Errorf("image artifact reclamation incomplete: %v", err)
 		}

@@ -9,7 +9,7 @@ import (
 	"reflect"
 
 	"github.com/woxQAQ/haven/internal/errs"
-	"github.com/woxQAQ/haven/internal/loom"
+	"github.com/woxQAQ/haven/internal/loom/storage"
 	"github.com/woxQAQ/haven/internal/machine"
 	"github.com/woxQAQ/haven/internal/store"
 	"github.com/woxQAQ/haven/internal/workflow"
@@ -23,7 +23,7 @@ func (cd *CaptureDiscard) AdmitCaptureDiscard(ctx context.Context, request Captu
 
 func (cd *CaptureDiscard) AdmitForParent(ctx context.Context, request CaptureDiscardRequest, parent machine.ResourceParent) (workflow.State, error) {
 	var empty workflow.State
-	if request.TenantID == "" || request.SandboxID == "" || request.Key == "" || len(request.Key) > 256 || !loom.ValidResourceID(request.FailedOperationID, "op-") || !loom.ValidResourceID(request.ExpectedInstance, "run-") || !loom.ValidResourceID(request.StopOperationID, "op-") {
+	if request.TenantID == "" || request.SandboxID == "" || request.Key == "" || len(request.Key) > 256 || !storage.ValidResourceID(request.FailedOperationID, "op-") || !storage.ValidResourceID(request.ExpectedInstance, "run-") || !storage.ValidResourceID(request.StopOperationID, "op-") {
 		return empty, fmt.Errorf("%w: capture discard requires tenant, sandbox, failed capture, stopped instance and key", errs.ErrInvalid)
 	}
 	frozen := request.operationRequest()

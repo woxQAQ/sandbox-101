@@ -8,7 +8,7 @@ import (
 	"reflect"
 
 	"github.com/woxQAQ/haven/internal/errs"
-	"github.com/woxQAQ/haven/internal/loom"
+	"github.com/woxQAQ/haven/internal/loom/storage"
 	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
 	"github.com/woxQAQ/haven/internal/machine/internal/dbgen"
 	"github.com/woxQAQ/haven/internal/store"
@@ -41,10 +41,10 @@ type SnapshotRecord struct {
 // SnapshotSource retains immutable provenance without importing a resource workflow.
 // The application must verify the original capture and current responsibility.
 type SnapshotSource struct {
-	Snapshot            SnapshotRecord    `json:"snapshot"`
-	CaptureOperation    string            `json:"capture_operation"`
-	CaptureHash         string            `json:"capture_hash"`
-	SnapshotDirIdentity loom.FileIdentity `json:"publication"`
+	Snapshot            SnapshotRecord       `json:"snapshot"`
+	CaptureOperation    string               `json:"capture_operation"`
+	CaptureHash         string               `json:"capture_hash"`
+	SnapshotDirIdentity storage.FileIdentity `json:"publication"`
 }
 
 // TenantPublication reads one tenant snapshot's publication state and its
@@ -228,7 +228,7 @@ func (step CaptureStep) Publication(tenantID string) (SnapshotSource, error) {
 	if step.Status != "succeeded" || state.Phase != "complete" || state.ResumeRequired {
 		return SnapshotSource{}, fmt.Errorf("%w: capture %s has not completed", errs.ErrManualRecovery, step.OperationID)
 	}
-	if !state.Captured || !state.Materialized || !state.ArtifactsSynced || !loom.CompleteCaptureFiles(state.Files) {
+	if !state.Captured || !state.Materialized || !state.ArtifactsSynced || !storage.CompleteCaptureFiles(state.Files) {
 		return SnapshotSource{}, fmt.Errorf("%w: capture %s lacks synchronized artifacts", errs.ErrManualRecovery, step.OperationID)
 	}
 	if state.Boundary == nil || state.Boundary.SnapshotDirIdentity.Inode == 0 {

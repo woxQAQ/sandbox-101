@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"reflect"
 
-	"github.com/woxQAQ/haven/internal/loom"
+	"github.com/woxQAQ/haven/internal/loom/storage"
 	"github.com/woxQAQ/haven/internal/machine"
 	"github.com/woxQAQ/haven/internal/store"
 	"github.com/woxQAQ/haven/internal/tenant"
@@ -49,9 +49,9 @@ func (cd *CaptureDiscard) inspectCaptureDiscardSource(step CaptureDiscardStep) e
 	return cd.inspectStoppedGenerations(append(history, step.Input.Source.Input.Source))
 }
 
-func (cd *CaptureDiscard) captureDiscardReceipts(step *CaptureDiscardStep) ([]loom.DeletionIntent, error) {
+func (cd *CaptureDiscard) captureDiscardReceipts(step *CaptureDiscardStep) ([]storage.DeletionIntent, error) {
 	paths := captureDiscardPaths(*step)
-	var intents []loom.DeletionIntent
+	var intents []storage.DeletionIntent
 	missing := 0
 	for _, path := range paths {
 		intent, err := store.LoadDeletionReceipt(cd.ctx, cd.store.Database, step.OperationID, "capture_discard", path)
@@ -69,13 +69,13 @@ func (cd *CaptureDiscard) captureDiscardReceipts(step *CaptureDiscardStep) ([]lo
 		if step.Phase != "deleting" && step.Phase != "files_removed" {
 			return nil, fmt.Errorf("capture discard receipts outside deletion phase")
 		}
-		return intents, loom.VerifyCaptureDeletion(intents, paths[0], paths[1], step.Input.Source.State.Boundary)
+		return intents, storage.VerifyCaptureDeletion(intents, paths[0], paths[1], step.Input.Source.State.Boundary)
 	}
 	if missing != 2 || step.Phase != "admitted" {
 		return nil, fmt.Errorf("capture discard incomplete durable receipt set")
 	}
 	source := step.Input.Source
-	intents, err := loom.InspectCaptureDeletion(cd.ctx, cd.store.Directory, loom.CaptureDeletionTarget{
+	intents, err := storage.InspectCaptureDeletion(cd.ctx, cd.store.Directory, storage.CaptureDeletionTarget{
 		Resource:    source.Input.Source.Input.Resource,
 		OperationID: source.OperationID,
 		SnapshotID:  source.Input.Snapshot.ID,
@@ -84,7 +84,7 @@ func (cd *CaptureDiscard) captureDiscardReceipts(step *CaptureDiscardStep) ([]lo
 	if err != nil {
 		return nil, err
 	}
-	if err = loom.VerifyCaptureDeletion(intents, paths[0], paths[1], source.State.Boundary); err != nil {
+	if err = storage.VerifyCaptureDeletion(intents, paths[0], paths[1], source.State.Boundary); err != nil {
 		return nil, err
 	}
 	if err = store.WithWriteTx(cd.ctx, cd.store.Database, func(tx *sql.Tx) error {
@@ -139,32 +139,32 @@ func (cd *CaptureDiscard) runCaptureDiscard(step CaptureDiscardStep) error {
 		// surviving readers still retain all accounting and immutable receipts.
 		var allPaths []string
 		for _, intent := range intents {
-			paths, err := loom.ResumeDeletion(cd.ctx, cd.store.Directory, intent)
+			paths, err := storage.ResumeDeletion(cd.ctx, cd.store.Directory, intent)
 			if err != nil {
 				return err
 			}
 			allPaths = append(allPaths, paths...)
 		}
-		if err = loom.CheckLocalReaders(allPaths); err != nil {
+		if err = storage.CheckLocalReaders(allPaths); err != nil {
 			return err
 		}
 		if err = cd.inspectCaptureDiscardSource(step); err != nil {
 			return err
 		}
 		for _, intent := range intents {
-			paths, err := loom.ResumeDeletion(cd.ctx, cd.store.Directory, intent)
+			paths, err := storage.ResumeDeletion(cd.ctx, cd.store.Directory, intent)
 			if err != nil {
 				return err
 			}
 			for _, path := range paths {
-				if err = loom.RemoveDeletionFile(cd.ctx, cd.store.Directory, intent, path); err != nil {
+				if err = storage.RemoveDeletionFile(cd.ctx, cd.store.Directory, intent, path); err != nil {
 					return err
 				}
 				if err = cd.fault("capture_discard_unlinked"); err != nil {
 					return err
 				}
 			}
-			if err = loom.RemoveDeletionDirectories(cd.ctx, cd.store.Directory, intent); err != nil {
+			if err = storage.RemoveDeletionDirectories(cd.ctx, cd.store.Directory, intent); err != nil {
 				return err
 			}
 			if err = cd.fault("capture_discard_directory_removed"); err != nil {
@@ -178,7 +178,7 @@ func (cd *CaptureDiscard) runCaptureDiscard(step CaptureDiscardStep) error {
 	if step.Phase != "files_removed" {
 		return fmt.Errorf("unsupported capture discard phase")
 	}
-	if err = loom.VerifyDeletionAbsence(intents...); err != nil {
+	if err = storage.VerifyDeletionAbsence(intents...); err != nil {
 		return fmt.Errorf("capture discard physical absence unconfirmed: %w", err)
 	}
 	if err = cd.inspectCaptureDiscardSource(step); err != nil {

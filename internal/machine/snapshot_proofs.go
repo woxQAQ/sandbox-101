@@ -10,8 +10,7 @@ import (
 	"runtime"
 
 	"github.com/woxQAQ/haven/internal/errs"
-	"github.com/woxQAQ/haven/internal/loom"
-	"github.com/woxQAQ/haven/internal/loom/host"
+	"github.com/woxQAQ/haven/internal/loom/storage"
 	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
 	"github.com/woxQAQ/haven/internal/machine/internal/dbgen"
 	"github.com/woxQAQ/haven/internal/store"
@@ -127,7 +126,7 @@ func (proofs SnapshotProofs) CheckRestoreHostCompatibility(source SnapshotSource
 	if backend := proofs.backend.Compatibility(); manifest.Backend != backend {
 		return fmt.Errorf("%w: snapshot backend %q differs from host backend %q", errs.ErrIncompatible, manifest.Backend, backend)
 	}
-	if manifest.CPU != host.CPUIdentity() {
+	if manifest.CPU != loomtypes.CPUIdentity() {
 		return fmt.Errorf("%w: snapshot CPU identity differs from host CPU identity", errs.ErrIncompatible)
 	}
 	if manifest.Architecture != runtime.GOARCH {
@@ -212,7 +211,7 @@ func VerifyRestoreSourceFiles(source SnapshotSource) error {
 	if manifest == nil {
 		return fmt.Errorf("%w: restore source manifest missing", errs.ErrManualRecovery)
 	}
-	return loom.VerifyRestoreSourceFiles(
+	return storage.VerifyRestoreSourceFiles(
 		source.Snapshot.Dir, source.SnapshotDirIdentity, manifest.Files,
 		uint64(manifest.Config.Shape.MemoryMiB)<<20,
 	)

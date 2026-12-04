@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"github.com/woxQAQ/haven/internal/application"
-	"github.com/woxQAQ/haven/internal/loom"
+	"github.com/woxQAQ/haven/internal/loom/storage"
 	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
@@ -47,7 +47,7 @@ func TestHavenStepAbruptSQLiteRecovery(t *testing.T) {
 			var controller struct {
 				Directory string
 			}
-			if err = loom.ReadJSON(filepath.Join(directory, "controller.json"), &controller); err != nil {
+			if err = storage.ReadJSON(filepath.Join(directory, "controller.json"), &controller); err != nil {
 				t.Fatal(err)
 			}
 			backend := &persistentColdRuntime{
@@ -103,7 +103,7 @@ type persistedColdEffect struct {
 
 func (backend *persistentColdRuntime) hydrate(resource loomtypes.Resource) error {
 	var effect persistedColdEffect
-	err := loom.ReadJSON(filepath.Join(backend.Directory, resource.VMID+".json"), &effect)
+	err := storage.ReadJSON(filepath.Join(backend.Directory, resource.VMID+".json"), &effect)
 	if os.IsNotExist(err) {
 		return nil
 	}
@@ -125,7 +125,7 @@ func (backend *persistentColdRuntime) persist(resource loomtypes.Resource) error
 	if err != nil {
 		return err
 	}
-	return loom.WriteJSON(filepath.Join(backend.Directory, resource.VMID+".json"), persistedColdEffect{resource, observation})
+	return storage.WriteJSON(filepath.Join(backend.Directory, resource.VMID+".json"), persistedColdEffect{resource, observation})
 }
 
 func (backend *persistentColdRuntime) Inspect(ctx context.Context, resource loomtypes.Resource) (loomtypes.Observation, error) {
@@ -181,7 +181,7 @@ func runAbruptExitChild(t *testing.T) {
 			Directory:   directory,
 		}
 	})
-	if err := loom.WriteJSON(filepath.Join(directory, "controller.json"), struct {
+	if err := storage.WriteJSON(filepath.Join(directory, "controller.json"), struct {
 		Directory string
 	}{service.State.Directory()}); err != nil {
 		t.Fatal(err)

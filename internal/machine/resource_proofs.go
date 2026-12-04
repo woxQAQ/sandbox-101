@@ -9,8 +9,7 @@ import (
 	"reflect"
 
 	"github.com/woxQAQ/haven/internal/errs"
-	"github.com/woxQAQ/haven/internal/loom"
-	"github.com/woxQAQ/haven/internal/loom/host"
+	"github.com/woxQAQ/haven/internal/loom/storage"
 	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
 	"github.com/woxQAQ/haven/internal/store"
 	"github.com/woxQAQ/haven/internal/tenant"
@@ -51,26 +50,26 @@ func VerifyGenerationBase(ctx context.Context, tx *sql.Tx, snapshots SnapshotPro
 
 func ValidateResourceStep(stateDirectory string, step ResourceStep) error {
 	r := step.Input.Resource
-	if err := host.CheckConfig(&r.Config); err != nil {
+	if err := loomtypes.CheckConfig(&r.Config); err != nil {
 		return err
 	}
 	source := step.OperationID
 	if step.Action == "release" {
 		source = step.Input.SourceOperation
 	}
-	if (step.Action != "cold_start" && step.Action != "clone" && step.Action != "restore" && step.Action != "release") || !loom.ValidResourceID(source, "op-") || !loom.ValidResourceID(r.VMID, "vm-") || !loom.ValidResourceID(r.Instance, "run-") || !loom.ValidResourceID(r.NetworkToken, "net-") || r.Slot < 1 || r.Slot >= 32768 {
+	if (step.Action != "cold_start" && step.Action != "clone" && step.Action != "restore" && step.Action != "release") || !storage.ValidResourceID(source, "op-") || !storage.ValidResourceID(r.VMID, "vm-") || !storage.ValidResourceID(r.Instance, "run-") || !storage.ValidResourceID(r.NetworkToken, "net-") || r.Slot < 1 || r.Slot >= 32768 {
 		return fmt.Errorf("unsupported or incomplete resource step identity")
 	}
 	if ((step.Action == "cold_start" || step.Action == "clone") && step.ExpectedInstance != "") || (step.Action == "release" && step.ExpectedInstance != r.Instance) || (!workflow.IsTerminal(step.Status) && step.State.Witness != "") {
 		return fmt.Errorf("step instance condition or historical witness is inconsistent")
 	}
-	if step.Action == "restore" && (step.ExpectedInstance == "" || step.ExpectedInstance == r.Instance || len(step.Input.Ancestors) == 0 || !loom.ValidResourceID(step.Input.StopOperation, "op-")) {
+	if step.Action == "restore" && (step.ExpectedInstance == "" || step.ExpectedInstance == r.Instance || len(step.Input.Ancestors) == 0 || !storage.ValidResourceID(step.Input.StopOperation, "op-")) {
 		return fmt.Errorf("restore predecessor/stop proof missing")
 	}
 	if (step.Input.SlotBudget.Kind != "sandbox_slot" && step.Input.SlotBudget.Kind != "build_slot") || step.Input.SlotBudget.Units < 0 || step.Input.SlotBudget.Units > 1 {
 		return fmt.Errorf("resource slot budget is incomplete")
 	}
-	if step.Input.DiskKey == "" || !loom.ValidResourceID(step.Input.SlotOperation, "op-") || step.Input.RuntimeBytes <= 0 {
+	if step.Input.DiskKey == "" || !storage.ValidResourceID(step.Input.SlotOperation, "op-") || step.Input.RuntimeBytes <= 0 {
 		return fmt.Errorf("resource responsibility identity missing")
 	}
 	if step.Action == "cold_start" {
@@ -171,11 +170,11 @@ func ExpectedCurrentInstance(step ResourceStep, current string) bool {
 	}
 }
 
-func CopyRestoreMaterials(proof *loom.RestoreMaterials) *loom.RestoreMaterials {
+func CopyRestoreMaterials(proof *storage.RestoreMaterials) *storage.RestoreMaterials {
 	if proof == nil {
 		return nil
 	}
-	var copy loom.RestoreMaterials
+	var copy storage.RestoreMaterials
 	if err := json.Unmarshal(workflow.Encode(proof), &copy); err != nil {
 		panic(err)
 	}

@@ -27,9 +27,10 @@ import (
 	v1 "github.com/opencontainers/image-spec/specs-go/v1"
 	"golang.org/x/sys/unix"
 
-	"github.com/woxQAQ/haven/internal/loom"
-	"github.com/woxQAQ/haven/internal/loom/host"
-	"github.com/woxQAQ/haven/internal/loom/imageimport"
+	"github.com/woxQAQ/haven/internal/loom/ch"
+	"github.com/woxQAQ/haven/internal/loom/erofs"
+	"github.com/woxQAQ/haven/internal/loom/guest"
+	"github.com/woxQAQ/haven/internal/loom/storage"
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/workflow"
@@ -60,7 +61,7 @@ func TestGuestOCIFileViewAndCOW(t *testing.T) {
 	}
 	t.Logf("persistent guest image test artifacts: %s", run)
 	version, err := exec.Command(hypervisor, "--version").CombinedOutput()
-	if err != nil || !strings.Contains(string(version), host.CloudHypervisorCommit) {
+	if err != nil || !strings.Contains(string(version), ch.CloudHypervisorCommit) {
 		t.Fatalf("wrong pinned hypervisor: %s: %v", version, err)
 	}
 	runImageTool(t, "readelf", "-l", hypervisor)
@@ -114,8 +115,8 @@ func TestGuestOCIFileViewAndCOW(t *testing.T) {
 		base,
 	}, meta...), broader)
 	for _, materialization := range []string{
-		host.LayeredEROFSLayout,
-		host.MergedOCIEROFSLayout,
+		erofs.LayeredEROFSLayout,
+		erofs.MergedOCIEROFSLayout,
 	} {
 		t.Run(materialization, func(t *testing.T) {
 			dir := filepath.Join(run, materialization)
@@ -131,7 +132,7 @@ func TestGuestOCIFileViewAndCOW(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
 			defer cancel()
 			var image string
-			if materialization == host.LayeredEROFSLayout {
+			if materialization == erofs.LayeredEROFSLayout {
 				// The shared metadata composer also resolves true forward chains,
 				// which the explicit umoci compatibility path does not accept.
 				forwardEntries := []testfixture.TarEntry{
@@ -170,7 +171,7 @@ func TestGuestOCIFileViewAndCOW(t *testing.T) {
 			}
 			manifest, err := e.ImportOCI(
 				ctx,
-				imageimport.ImageImportOptions{
+				erofs.ImageImportOptions{
 					Layout:          layout,
 					Digest:          image,
 					Materialization: materialization,
@@ -272,7 +273,7 @@ func TestGuestOCIFileViewAndCOW(t *testing.T) {
 				},
 			})
 			fileViewChecks := guestFileViewChecks
-			if materialization == host.LayeredEROFSLayout {
+			if materialization == erofs.LayeredEROFSLayout {
 				fileViewChecks += `
 [ "$(cat /fixture/forward-a)" = forward ]
 [ "$(stat -c %i /fixture/forward-a)" = "$(stat -c %i /fixture/forward-b)" ]
@@ -309,11 +310,11 @@ func TestGuestOCIFileViewAndCOW(t *testing.T) {
 func TestGuestRootfsOCI(t *testing.T) {
 	testfixture.RequireEROFS(t)
 	for _, materialization := range []string{
-		host.LayeredEROFSLayout,
-		host.MergedOCIEROFSLayout,
+		erofs.LayeredEROFSLayout,
+		erofs.MergedOCIEROFSLayout,
 	} {
 		t.Run(materialization, func(t *testing.T) {
-			if materialization == host.MergedOCIEROFSLayout {
+			if materialization == erofs.MergedOCIEROFSLayout {
 				testfixture.RequireMergedOCI(t)
 			}
 			rootfs, guest, layout := t.TempDir(), t.TempDir(), t.TempDir()
@@ -364,7 +365,7 @@ func TestGuestRootfsOCI(t *testing.T) {
 				layer,
 			})
 			e := testapp.NewNativeImageFixture(t)
-			m, err := e.ImportOCI(context.Background(), imageimport.ImageImportOptions{
+			m, err := e.ImportOCI(context.Background(), erofs.ImageImportOptions{
 				Layout:          layout,
 				Digest:          image,
 				Materialization: materialization,
@@ -1000,7 +1001,7 @@ func (vm *guestVM) api(t *testing.T, endpoint string, body any) {
 
 func (vm *guestVM) ready(t *testing.T, ctx context.Context, restored bool) {
 	t.Helper()
-	if err := loom.SystemAgent(ctx, vm.Vsock, "guest-image-fixture", restored); err != nil {
+	if err := guest.SystemAgent(ctx, vm.Vsock, "guest-image-fixture", restored); err != nil {
 		t.Fatalf("real guest readiness: %v; inspect %s", err, vm.Dir)
 	}
 }
@@ -1233,10 +1234,10 @@ func (vm *guestVM) capture(t *testing.T, upper, name string) string {
 	vm.api(t, "vm.snapshot", map[string]any{
 		"destination_url": "file://" + capture,
 	})
-	if err := loom.CopyFile(upper, filepath.Join(capture, "disk.raw"), 0o600); err != nil {
+	if err := storage.CopyFile(upper, filepath.Join(capture, "disk.raw"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := loom.ValidateCOWTopology(capture, 512<<20); err != nil {
+	if err := storage.ValidateCOWTopology(capture, 512<<20); err != nil {
 		t.Fatal(err)
 	}
 	return capture
@@ -1253,7 +1254,7 @@ func restoreGuestVM(t *testing.T, hypervisor, dir, capture string) *guestVM {
 		"config.json",
 		"state.json",
 	} {
-		if err := loom.CopyFile(filepath.Join(capture, name), filepath.Join(restore, name), 0o600); err != nil {
+		if err := storage.CopyFile(filepath.Join(capture, name), filepath.Join(restore, name), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1262,7 +1263,7 @@ func restoreGuestVM(t *testing.T, hypervisor, dir, capture string) *guestVM {
 		t.Fatal(err)
 	}
 	upper := filepath.Join(dir, "upper.raw")
-	if err := loom.CopyFile(filepath.Join(capture, "disk.raw"), upper, 0o600); err != nil {
+	if err := storage.CopyFile(filepath.Join(capture, "disk.raw"), upper, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	var config map[string]any
@@ -1314,7 +1315,7 @@ func restoreGuestVM(t *testing.T, hypervisor, dir, capture string) *guestVM {
 	if err := os.WriteFile(filepath.Join(dir, "backing.json"), identity, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := loom.VerifyCOWFileMappings(bytes.NewReader(maps), &stat, uint64(stat.Size)); err != nil {
+	if err := storage.VerifyCOWFileMappings(bytes.NewReader(maps), &stat, uint64(stat.Size)); err != nil {
 		t.Fatalf("VMM did not retain private file-backed RAM: %v", err)
 	}
 	vm.api(t, "vm.resume", nil)

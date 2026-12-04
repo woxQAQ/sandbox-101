@@ -7,20 +7,19 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/woxQAQ/haven/internal/loom/host"
-	"github.com/woxQAQ/haven/internal/loom/imageimport"
+	"github.com/woxQAQ/haven/internal/loom/erofs"
 	"github.com/woxQAQ/haven/internal/store"
 	"github.com/woxQAQ/haven/internal/workflow"
 )
 
 // SeedPendingImageImport freezes a private import whose source vanished before staging.
-func SeedPendingImageImport(t *testing.T, state *store.State) (string, imageimport.ImageImportOptions) {
+func SeedPendingImageImport(t *testing.T, state *store.State) (string, erofs.ImageImportOptions) {
 	t.Helper()
 	ctx := context.Background()
-	options := imageimport.ImageImportOptions{
+	options := erofs.ImageImportOptions{
 		Layout:          t.TempDir(),
 		Digest:          "sha256:" + strings.Repeat("b", 64),
-		Materialization: host.LayeredEROFSLayout,
+		Materialization: erofs.LayeredEROFSLayout,
 		MaxBytes:        4 << 20,
 		MaxFiles:        2048,
 	}
@@ -28,13 +27,13 @@ func SeedPendingImageImport(t *testing.T, state *store.State) (string, imageimpo
 		"mkfs.erofs": "mkfs.erofs 1.8.10",
 		"fsck.erofs": "fsck.erofs 1.8.10",
 	}
-	plan := imageimport.ImageImportPlan{
+	plan := erofs.ImageImportPlan{
 		Options:      options,
 		ConfigDigest: "sha256:" + strings.Repeat("c", 64),
 		ConfigSize:   128,
 		Tools:        tools,
-		Builder:      host.ImageBuilder(tools),
-		Layers: []imageimport.ImageImportLayer{
+		Builder:      erofs.ImageBuilder(tools),
+		Layers: []erofs.ImageImportLayer{
 			{
 				Digest:    "sha256:" + strings.Repeat("d", 64),
 				DiffID:    "sha256:" + strings.Repeat("e", 64),

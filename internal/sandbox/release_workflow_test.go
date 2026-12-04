@@ -8,7 +8,7 @@ import (
 	"testing"
 
 	"github.com/woxQAQ/haven/internal/errs"
-	"github.com/woxQAQ/haven/internal/loom"
+	"github.com/woxQAQ/haven/internal/loom/storage"
 	"github.com/woxQAQ/haven/internal/machine"
 	"github.com/woxQAQ/haven/internal/sandbox"
 	"github.com/woxQAQ/haven/internal/testapp"
@@ -66,7 +66,7 @@ func TestHavenSnapshotReleaseRetainsPublishedSnapshot(t *testing.T) {
 			if snapshot.Manifest == nil {
 				t.Fatal("VM cleanup unpublished retained snapshot")
 			}
-			if err = loom.VerifyFiles(snapshot.Dir, snapshot.Manifest.Files); err != nil {
+			if err = storage.VerifyFiles(snapshot.Dir, snapshot.Manifest.Files); err != nil {
 				t.Fatal("VM cleanup changed independent published bytes", err)
 			}
 			after, err := machine.LoadCapture(context.Background(), service.State.Database(), capture.ID)

@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 
 	"github.com/woxQAQ/haven/internal/errs"
-	"github.com/woxQAQ/haven/internal/loom"
+	"github.com/woxQAQ/haven/internal/loom/storage"
 	"github.com/woxQAQ/haven/internal/machine/internal/dbgen"
 	"github.com/woxQAQ/haven/internal/store"
 	"github.com/woxQAQ/haven/internal/workflow"
@@ -94,10 +94,10 @@ func CheckGenerationCounts(ctx context.Context, tx *sql.Tx, source ResourceStep,
 	return nil
 }
 
-func GenerationDeletionMembers(generations []ResourceStep) []loom.VMDeletionMember {
-	members := make([]loom.VMDeletionMember, 0, len(generations))
+func GenerationDeletionMembers(generations []ResourceStep) []storage.VMDeletionMember {
+	members := make([]storage.VMDeletionMember, 0, len(generations))
 	for _, generation := range generations {
-		members = append(members, loom.VMDeletionMember{
+		members = append(members, storage.VMDeletionMember{
 			Resource:     generation.Input.Resource,
 			DiskIdentity: generation.State.DiskIdentity,
 			Materials:    generation.State.Materials,

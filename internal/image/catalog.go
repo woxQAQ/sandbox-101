@@ -9,23 +9,22 @@ import (
 	"reflect"
 
 	"github.com/woxQAQ/haven/internal/image/internal/dbgen"
-	"github.com/woxQAQ/haven/internal/loom"
-	"github.com/woxQAQ/haven/internal/loom/host"
-	"github.com/woxQAQ/haven/internal/loom/imageimport"
+	"github.com/woxQAQ/haven/internal/loom/erofs"
+	"github.com/woxQAQ/haven/internal/loom/storage"
 	"github.com/woxQAQ/haven/internal/store"
 	"github.com/woxQAQ/haven/internal/workflow"
 )
 
 // LoadManifest reads the immutable publication in the caller's snapshot and
 // verifies that its embedded identity matches the requested digest.
-func LoadManifest(ctx context.Context, db store.TransactionalDB, digest string) (host.ImageManifest, error) {
-	return store.WithReadTx(ctx, db, func(tx *sql.Tx) (host.ImageManifest, error) {
+func LoadManifest(ctx context.Context, db store.TransactionalDB, digest string) (erofs.ImageManifest, error) {
+	return store.WithReadTx(ctx, db, func(tx *sql.Tx) (erofs.ImageManifest, error) {
 		return LoadManifestInTx(ctx, tx, digest)
 	})
 }
 
-func LoadManifestInTx(ctx context.Context, tx *sql.Tx, digest string) (host.ImageManifest, error) {
-	var manifest host.ImageManifest
+func LoadManifestInTx(ctx context.Context, tx *sql.Tx, digest string) (erofs.ImageManifest, error) {
+	var manifest erofs.ImageManifest
 	q := dbgen.New(tx)
 	hash, err := q.PublishedManifestHash(ctx, digest)
 	if err != nil {
@@ -40,7 +39,7 @@ func LoadManifestInTx(ctx context.Context, tx *sql.Tx, digest string) (host.Imag
 	return manifest, nil
 }
 
-func readManifest(ctx context.Context, q *dbgen.Queries, hash string, manifest *host.ImageManifest) error {
+func readManifest(ctx context.Context, q *dbgen.Queries, hash string, manifest *erofs.ImageManifest) error {
 	row, err := q.GetManifestDoc(ctx, hash)
 	if err != nil {
 		return err
@@ -61,7 +60,7 @@ type ImportIntentIdentity struct {
 // PublishManifest replaces one digest's import occupancy with the sealed
 // image's ordered devices, layers, tools and file digests in the caller's
 // transaction. The occupancy identity guards the single-row handover.
-func PublishManifest(ctx context.Context, tx *sql.Tx, m host.ImageManifest, intent ImportIntentIdentity) error {
+func PublishManifest(ctx context.Context, tx *sql.Tx, m erofs.ImageManifest, intent ImportIntentIdentity) error {
 	doc := workflow.Encode(m)
 	hash := workflow.Digest(doc)
 	if hash == "" || hash != workflow.Digest(doc) {
@@ -90,7 +89,7 @@ func PublishManifest(ctx context.Context, tx *sql.Tx, m host.ImageManifest, inte
 // It is consumed only by internal/testfixture but must live here: it writes
 // through the package's internal dbgen, which cannot be imported from outside
 // the image package tree.
-func StageFixtureOccupancy(ctx context.Context, tx *sql.Tx, m host.ImageManifest) error {
+func StageFixtureOccupancy(ctx context.Context, tx *sql.Tx, m erofs.ImageManifest) error {
 	return store.RequireOne(dbgen.New(tx).InsertImportIntent(ctx, dbgen.InsertImportIntentParams{
 		Digest: m.Digest,
 		OperationID: sql.NullString{
@@ -107,12 +106,12 @@ func PublishedDigests(ctx context.Context, query store.DBTX) ([]string, error) {
 	return dbgen.New(query).ListManifestDigests(ctx)
 }
 
-func loadManifests(ctx context.Context, query *sql.Tx) ([]host.ImageManifest, error) {
+func loadManifests(ctx context.Context, query *sql.Tx) ([]erofs.ImageManifest, error) {
 	digests, err := PublishedDigests(ctx, query)
 	if err != nil {
 		return nil, err
 	}
-	var manifests []host.ImageManifest
+	var manifests []erofs.ImageManifest
 	for _, digest := range digests {
 		manifest, err := LoadManifestInTx(ctx, query, digest)
 		if err != nil {
@@ -159,8 +158,8 @@ func fundedCaches(ctx context.Context, query store.DBTX, operationID string) ([]
 	return caches, nil
 }
 
-func decodeCacheWitness(doc []byte, hash string) (imageimport.ImageCacheWitness, error) {
-	var w imageimport.ImageCacheWitness
+func decodeCacheWitness(doc []byte, hash string) (erofs.ImageCacheWitness, error) {
+	var w erofs.ImageCacheWitness
 	if workflow.Digest(doc) != hash {
 		return w, fmt.Errorf("cache witness changed")
 	}
@@ -172,8 +171,8 @@ func decodeCacheWitness(doc []byte, hash string) (imageimport.ImageCacheWitness,
 
 // Cache preserves the returned physical witness and its original funding operation.
 type Cache struct {
-	Witness         imageimport.ImageCacheWitness `json:"witness"`
-	SourceOperation string                        `json:"source_operation"`
+	Witness         erofs.ImageCacheWitness `json:"witness"`
+	SourceOperation string                  `json:"source_operation"`
 }
 
 type CacheKey struct {
@@ -182,9 +181,9 @@ type CacheKey struct {
 }
 
 // VerifyFiles binds the immutable catalog manifest to the sealed on-disk image.
-func VerifyFiles(manifest host.ImageManifest, directory string) error {
-	var disk host.ImageManifest
-	if err := loom.ReadJSON(filepath.Join(directory, "image.json"), &disk); err != nil {
+func VerifyFiles(manifest erofs.ImageManifest, directory string) error {
+	var disk erofs.ImageManifest
+	if err := storage.ReadJSON(filepath.Join(directory, "image.json"), &disk); err != nil {
 		return err
 	}
 	if !reflect.DeepEqual(disk, manifest) {

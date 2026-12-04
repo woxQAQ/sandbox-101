@@ -12,13 +12,13 @@ import (
 	"github.com/woxQAQ/haven/internal/auth"
 	"github.com/woxQAQ/haven/internal/errs"
 	"github.com/woxQAQ/haven/internal/image/internal/dbgen"
-	"github.com/woxQAQ/haven/internal/loom"
-	"github.com/woxQAQ/haven/internal/loom/imageimport"
+	"github.com/woxQAQ/haven/internal/loom/erofs"
+	"github.com/woxQAQ/haven/internal/loom/storage"
 	"github.com/woxQAQ/haven/internal/store"
 	"github.com/woxQAQ/haven/internal/workflow"
 )
 
-func (i *Images) AdmitImport(ctx context.Context, principal auth.Principal, key string, options imageimport.ImageImportOptions) (workflow.State, error) {
+func (i *Images) AdmitImport(ctx context.Context, principal auth.Principal, key string, options erofs.ImageImportOptions) (workflow.State, error) {
 	var empty workflow.State
 	if !principal.Root || principal.TenantID == "" || principal.SandboxID != "" {
 		return empty, fmt.Errorf("%w: not found", errs.ErrNotFound)
@@ -29,7 +29,7 @@ func (i *Images) AdmitImport(ctx context.Context, principal auth.Principal, key 
 	if i.manualRecovery {
 		return empty, fmt.Errorf("%w: manual recovery mode cannot admit image effects", errs.ErrManualRecovery)
 	}
-	options, err := imageimport.NormalizeImageImportOptions(options)
+	options, err := erofs.NormalizeImageImportOptions(options)
 	if err != nil {
 		return empty, err
 	}
@@ -72,7 +72,7 @@ func (i *Images) AdmitImport(ctx context.Context, principal auth.Principal, key 
 		if _, err = os.Lstat(input.Target); !os.IsNotExist(err) {
 			return empty, fmt.Errorf("%w: image destination lacks catalog publication proof", errs.ErrManualRecovery)
 		}
-		plan, err := imageimport.ReadImageImportPlan(ctx, i.directory, options)
+		plan, err := erofs.ReadImageImportPlan(ctx, i.directory, options)
 		if err != nil {
 			return empty, err
 		}
@@ -114,7 +114,7 @@ func (i *Images) AdmitImport(ctx context.Context, principal auth.Principal, key 
 			if err != nil {
 				return err
 			}
-			available, err := loom.FreeBytes(i.directory)
+			available, err := storage.FreeBytes(i.directory)
 			if err != nil {
 				return err
 			}

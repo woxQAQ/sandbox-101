@@ -12,7 +12,8 @@ import (
 	"github.com/woxQAQ/haven/internal/auth"
 	"github.com/woxQAQ/haven/internal/errs"
 	"github.com/woxQAQ/haven/internal/image"
-	"github.com/woxQAQ/haven/internal/loom/host"
+	"github.com/woxQAQ/haven/internal/loom/erofs"
+	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
 	"github.com/woxQAQ/haven/internal/machine"
 	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/types"
@@ -86,7 +87,7 @@ func (sb *Sandboxes) AdmitClaim(ctx context.Context, principal auth.Principal, k
 			return empty, err
 		}
 		manifest := verifiedSource.Snapshot.Manifest
-		if err = host.CheckConfig(&manifest.Config); err != nil {
+		if err = loomtypes.CheckConfig(&manifest.Config); err != nil {
 			return empty, err
 		}
 		if err = sb.backend.ValidateHostConfig(ctx, manifest.Config); err != nil {
@@ -96,7 +97,7 @@ func (sb *Sandboxes) AdmitClaim(ctx context.Context, principal auth.Principal, k
 		if err != nil {
 			return empty, err
 		}
-		var frozenImage host.ImageManifest
+		var frozenImage erofs.ImageManifest
 		if err = json.Unmarshal(manifest.Image, &frozenImage); err != nil {
 			return empty, err
 		}
@@ -148,7 +149,7 @@ func (sb *Sandboxes) AdmitClaim(ctx context.Context, principal auth.Principal, k
 			return empty, fmt.Errorf("%w: %s", errs.ErrInvalid, err)
 		}
 		config := spec.Config()
-		if err = host.CheckConfig(&config); err != nil {
+		if err = loomtypes.CheckConfig(&config); err != nil {
 			return empty, err
 		}
 		if err = sb.backend.ValidateHostConfig(ctx, config); err != nil {

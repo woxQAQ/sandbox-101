@@ -6,7 +6,7 @@ import (
 	"fmt"
 
 	"github.com/woxQAQ/haven/internal/errs"
-	"github.com/woxQAQ/haven/internal/loom"
+	"github.com/woxQAQ/haven/internal/loom/storage"
 	"github.com/woxQAQ/haven/internal/machine/internal/dbgen"
 	"github.com/woxQAQ/haven/internal/store"
 	"github.com/woxQAQ/haven/internal/workflow"
@@ -20,7 +20,7 @@ func (sd *SnapshotDeletion) AdmitSnapshotDelete(ctx context.Context, request Sna
 // that fences new readers. A replay uses the already admitted deletion intent.
 func (sd *SnapshotDeletion) AdmitSnapshotDeleteIf(ctx context.Context, request SnapshotDeleteRequest, verify func(*sql.Tx, SnapshotSource) error) (workflow.State, error) {
 	var empty workflow.State
-	if request.TenantID == "" || request.Key == "" || len(request.Key) > 256 || !loom.ValidResourceID(request.SnapshotID, "snap-") {
+	if request.TenantID == "" || request.Key == "" || len(request.Key) > 256 || !storage.ValidResourceID(request.SnapshotID, "snap-") {
 		return empty, fmt.Errorf("%w: snapshot delete requires scoped snapshot and key", errs.ErrInvalid)
 	}
 	frozen := request.operationRequest()

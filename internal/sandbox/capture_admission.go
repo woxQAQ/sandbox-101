@@ -9,8 +9,8 @@ import (
 	"runtime"
 
 	"github.com/woxQAQ/haven/internal/errs"
-	"github.com/woxQAQ/haven/internal/loom"
-	"github.com/woxQAQ/haven/internal/loom/host"
+	"github.com/woxQAQ/haven/internal/loom/storage"
+	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
 	"github.com/woxQAQ/haven/internal/machine"
 	"github.com/woxQAQ/haven/internal/store"
 	"github.com/woxQAQ/haven/internal/tenant"
@@ -25,7 +25,7 @@ func (c *Captures) AdmitCapture(ctx context.Context, request machine.CaptureRequ
 
 func (c *Captures) AdmitForParent(ctx context.Context, request machine.CaptureRequest, parent machine.ResourceParent) (workflow.State, error) {
 	var empty workflow.State
-	if request.TenantID == "" || request.SandboxID == "" || request.Key == "" || len(request.Key) > 256 || !loom.ValidResourceID(request.ExpectedInstance, "run-") {
+	if request.TenantID == "" || request.SandboxID == "" || request.Key == "" || len(request.Key) > 256 || !storage.ValidResourceID(request.ExpectedInstance, "run-") {
 		return empty, fmt.Errorf("%w: capture requires tenant, sandbox, key and expected instance", errs.ErrInvalid)
 	}
 	frozen := request.OperationRequest()
@@ -38,11 +38,11 @@ func (c *Captures) AdmitForParent(ctx context.Context, request machine.CaptureRe
 		}
 		return existing, err
 	}
-	free, err := loom.FreeBytes(c.store.Directory)
+	free, err := storage.FreeBytes(c.store.Directory)
 	if err != nil {
 		return empty, err
 	}
-	compatibility, cpu := c.backend.Compatibility(), host.CPUIdentity()
+	compatibility, cpu := c.backend.Compatibility(), loomtypes.CPUIdentity()
 	var accepted, conflictState workflow.State
 	replayed := false
 	err = store.WithWriteTxIf(ctx, c.store.Database, func() error {

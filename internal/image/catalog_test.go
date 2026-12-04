@@ -10,9 +10,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/woxQAQ/haven/internal/loom"
-	"github.com/woxQAQ/haven/internal/loom/host"
-	"github.com/woxQAQ/haven/internal/loom/imageimport"
+	"github.com/woxQAQ/haven/internal/loom/erofs"
+	"github.com/woxQAQ/haven/internal/loom/storage"
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 )
@@ -21,32 +20,32 @@ func TestActualLayeredManifestVerification(t *testing.T) {
 	t.Parallel()
 	e, _, _, original := testapp.ImportFixture(t)
 	dir := filepath.Join(e.StateDir, "images", original.Digest[7:])
-	for name, mutate := range map[string]func(*host.ImageManifest){
-		"format": func(m *host.ImageManifest) {
+	for name, mutate := range map[string]func(*erofs.ImageManifest){
+		"format": func(m *erofs.ImageManifest) {
 			m.Format = 1
 		},
-		"layout": func(m *host.ImageManifest) {
+		"layout": func(m *erofs.ImageManifest) {
 			m.Layout = "merged-erofs-v1"
 		},
-		"builder": func(m *host.ImageManifest) {
+		"builder": func(m *erofs.ImageManifest) {
 			m.Builder = "sha256:" + strings.Repeat("0", 64)
 		},
-		"missing artifact": func(m *host.ImageManifest) {
+		"missing artifact": func(m *erofs.ImageManifest) {
 			m.Artifacts = m.Artifacts[:2]
 		},
-		"wrong order": func(m *host.ImageManifest) {
+		"wrong order": func(m *erofs.ImageManifest) {
 			m.Artifacts[1], m.Artifacts[2] = m.Artifacts[2], m.Artifacts[1]
 		},
-		"wrong serial": func(m *host.ImageManifest) {
+		"wrong serial": func(m *erofs.ImageManifest) {
 			m.Artifacts[1].Serial = "sandbox-data-0001"
 		},
-		"wrong hash": func(m *host.ImageManifest) {
+		"wrong hash": func(m *erofs.ImageManifest) {
 			m.Artifacts[1].SHA256 = "sha256:" + strings.Repeat("0", 64)
 		},
-		"extra file": func(m *host.ImageManifest) {
+		"extra file": func(m *erofs.ImageManifest) {
 			m.Files["ignored"] = m.Files["kernel"]
 		},
-		"wrong receipt": func(m *host.ImageManifest) {
+		"wrong receipt": func(m *erofs.ImageManifest) {
 			m.Artifacts[1].CacheSHA256 = m.Files["kernel"]
 		},
 	} {
@@ -63,7 +62,7 @@ func TestActualLayeredManifestVerification(t *testing.T) {
 	m.Layers[0], m.Layers[1] = m.Layers[1], m.Layers[0]
 	for i := range 2 {
 		a := original.Artifacts[2-i]
-		m.Artifacts[i+1] = host.DataArtifact(host.LayerArtifactIdentity{
+		m.Artifacts[i+1] = erofs.DataArtifact(erofs.LayerArtifactIdentity{
 			Builder:     m.Builder,
 			DiffID:      m.DiffIDs[i],
 			SHA256:      a.SHA256,
@@ -82,7 +81,7 @@ func TestActualLayeredManifestVerification(t *testing.T) {
 	}
 	os.Chmod(meta, 0o444)
 	m = cloneImageManifest(t, original)
-	m.Files["fsmeta.erofs"], _ = loom.DigestFile(meta)
+	m.Files["fsmeta.erofs"], _ = storage.DigestFile(meta)
 	m.Artifacts[0].SHA256 = m.Files["fsmeta.erofs"]
 	if err := m.Verify(dir, original.Digest); err == nil {
 		t.Fatal("meaningless fsmeta accepted with a matching content hash")
@@ -139,7 +138,7 @@ func TestActualMissingAndUnsafeArtifacts(t *testing.T) {
 	image := testfixture.PutOCIManifest(t, layout, "missing receipt", layers)
 	if _, err := e.ImportOCI(
 		context.Background(),
-		imageimport.ImageImportOptions{
+		erofs.ImageImportOptions{
 			Layout:   layout,
 			Digest:   image,
 			MaxBytes: 4 << 20,
@@ -154,12 +153,12 @@ func TestActualLegacyNativeLayeredCatalogStillVerifies(t *testing.T) {
 	t.Parallel()
 	testfixture.RequireEROFS(t)
 	ctx := context.Background()
-	tools, err := host.ImageTools(ctx)
+	tools, err := erofs.ImageTools(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	delete(tools, "go-erofs")
-	builder := host.ImageBuilder(tools)
+	builder := erofs.ImageBuilder(tools)
 	layout := t.TempDir()
 	layer := testfixture.PutOCILayer(t, layout, testfixture.BootLayerEntries(), false)
 	image := testfixture.PutOCIManifest(t, layout, "legacy-native", []testfixture.OCILayerFixture{
@@ -167,19 +166,19 @@ func TestActualLegacyNativeLayeredCatalogStillVerifies(t *testing.T) {
 	})
 	e := testapp.NewNativeImageFixture(t)
 	input := filepath.Join(layout, "blobs", "sha256", layer.Descriptor.Digest.Encoded())
-	n, count, err := host.ValidateLayer(host.LayerInput{
+	n, count, err := erofs.ValidateLayer(erofs.LayerInput{
 		Path:      input,
 		MediaType: layer.Descriptor.MediaType,
 		DiffID:    layer.Diff.String(),
-	}, host.LayerLimits{
+	}, erofs.LayerLimits{
 		MaxBytes: 4 << 20,
 		MaxFiles: 1000,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	cache, err := host.BuildLayerCache(ctx, e.StateDir, host.LayerCacheRequest{
-		Input: host.LayerInput{
+	cache, err := erofs.BuildLayerCache(ctx, e.StateDir, erofs.LayerCacheRequest{
+		Input: erofs.LayerInput{
 			Path:      input,
 			MediaType: layer.Descriptor.MediaType,
 			DiffID:    layer.Diff.String(),
@@ -199,29 +198,29 @@ func TestActualLegacyNativeLayeredCatalogStillVerifies(t *testing.T) {
 	if err = os.MkdirAll(out, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err = host.MaterializeFsmeta(ctx, host.FsmetaLayers{
+	if err = erofs.MaterializeFsmeta(ctx, erofs.FsmetaLayers{
 		StateRoot: e.StateDir,
 		Output:    out,
-		Artifacts: []host.ImageArtifact{
+		Artifacts: []erofs.ImageArtifact{
 			artifact,
 		},
 	}, image); err != nil {
 		t.Fatal(err)
 	}
-	hashes, err := loom.HashTree(out)
+	hashes, err := storage.HashTree(out)
 	if err != nil {
 		t.Fatal(err)
 	}
-	meta := host.ImageArtifact{
+	meta := erofs.ImageArtifact{
 		Role:      "fsmeta",
 		Path:      filepath.Join("images", image[7:], "fsmeta.erofs"),
 		SHA256:    hashes["fsmeta.erofs"],
 		GuestPath: "/sandbox/ro/fsmeta.erofs",
 		Serial:    "sandbox-root",
 	}
-	m := host.ImageManifest{
+	m := erofs.ImageManifest{
 		Format:       2,
-		Layout:       host.LayeredEROFSLayout,
+		Layout:       erofs.LayeredEROFSLayout,
 		Digest:       image,
 		Architecture: runtime.GOARCH,
 		Layers: []string{
@@ -233,22 +232,22 @@ func TestActualLegacyNativeLayeredCatalogStillVerifies(t *testing.T) {
 		Tools:   tools,
 		Files:   hashes,
 		Builder: builder,
-		Artifacts: []host.ImageArtifact{
+		Artifacts: []erofs.ImageArtifact{
 			meta,
 			artifact,
 		},
 	}
-	if err = loom.WriteJSON(filepath.Join(out, "image.json"), m); err != nil {
+	if err = storage.WriteJSON(filepath.Join(out, "image.json"), m); err != nil {
 		t.Fatal(err)
 	}
-	if err = loom.SealTree(out); err != nil {
+	if err = storage.SealTree(out); err != nil {
 		t.Fatal(err)
 	}
 	testfixture.PublishManifest(t, e.DB, m)
 	if err = m.Verify(out, image); err != nil {
 		t.Fatal(err)
 	}
-	reimported, err := e.ImportOCI(ctx, imageimport.ImageImportOptions{
+	reimported, err := e.ImportOCI(ctx, erofs.ImageImportOptions{
 		Layout: layout,
 		Digest: image,
 	})
@@ -261,13 +260,13 @@ func TestActualLegacyNativeLayeredCatalogStillVerifies(t *testing.T) {
 	}
 }
 
-func cloneImageManifest(t *testing.T, m host.ImageManifest) host.ImageManifest {
+func cloneImageManifest(t *testing.T, m erofs.ImageManifest) erofs.ImageManifest {
 	t.Helper()
 	b, err := json.Marshal(m)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var cloned host.ImageManifest
+	var cloned erofs.ImageManifest
 	if err = json.Unmarshal(b, &cloned); err != nil {
 		t.Fatal(err)
 	}

@@ -13,7 +13,6 @@ import (
 	"github.com/woxQAQ/haven/internal/auth"
 	"github.com/woxQAQ/haven/internal/errs"
 	"github.com/woxQAQ/haven/internal/image"
-	"github.com/woxQAQ/haven/internal/loom/host"
 	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
 	"github.com/woxQAQ/haven/internal/machine"
 	"github.com/woxQAQ/haven/internal/sandbox"
@@ -54,7 +53,7 @@ func (s *Supply) AdmitBuild(ctx context.Context, principal auth.Principal, key s
 	if err := spec.ValidateConfig(); err != nil {
 		return empty, fmt.Errorf("%w: %s", errs.ErrInvalid, err)
 	}
-	if err := host.CheckConfig(&loomtypes.Config{
+	if err := loomtypes.CheckConfig(&loomtypes.Config{
 		Image: spec.Image,
 		Shape: spec.Shape,
 	}); err != nil {

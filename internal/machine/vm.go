@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"path/filepath"
 
-	"github.com/woxQAQ/haven/internal/loom"
+	"github.com/woxQAQ/haven/internal/loom/storage"
 	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
 	"github.com/woxQAQ/haven/internal/machine/internal/dbgen"
 	"github.com/woxQAQ/haven/internal/store"
@@ -185,7 +185,7 @@ func VerifyVersion(ctx context.Context, query store.DBTX, step ResourceStep) err
 }
 
 // Linux dev_t and ino_t retain all 64 bits in SQLite's signed INTEGER storage.
-func diskColumns(identity *loom.FileIdentity) (device, inode, mode sql.NullInt64) {
+func diskColumns(identity *storage.FileIdentity) (device, inode, mode sql.NullInt64) {
 	if identity != nil {
 		device = sql.NullInt64{
 			Int64: int64(identity.Device),
@@ -203,7 +203,7 @@ func diskColumns(identity *loom.FileIdentity) (device, inode, mode sql.NullInt64
 	return
 }
 
-func RecordVersionDisk(ctx context.Context, tx *sql.Tx, step *ResourceStep, disk *loom.FileIdentity) error {
+func RecordVersionDisk(ctx context.Context, tx *sql.Tx, step *ResourceStep, disk *storage.FileIdentity) error {
 	if disk == nil || step.State.DiskIdentity != nil {
 		return fmt.Errorf("disk publication requires a new generation witness")
 	}

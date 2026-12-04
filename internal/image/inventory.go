@@ -8,8 +8,7 @@ import (
 	"slices"
 
 	"github.com/woxQAQ/haven/internal/image/internal/dbgen"
-	"github.com/woxQAQ/haven/internal/loom/host"
-	"github.com/woxQAQ/haven/internal/loom/imageimport"
+	"github.com/woxQAQ/haven/internal/loom/erofs"
 	"github.com/woxQAQ/haven/internal/store"
 	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/types"
@@ -59,18 +58,18 @@ func loadImageCacheInTx(ctx context.Context, q *sql.Tx, builder, diff string) (C
 	return record, nil
 }
 
-func imageCacheLiveInTx(ctx context.Context, q *sql.Tx, witness imageimport.ImageCacheWitness) (bool, error) {
+func imageCacheLiveInTx(ctx context.Context, q *sql.Tx, witness erofs.ImageCacheWitness) (bool, error) {
 	manifests, err := loadManifests(ctx, q)
 	if err != nil {
 		return false, err
 	}
 	for _, manifest := range manifests {
 		switch manifest.Layout {
-		case host.LayeredEROFSLayout:
+		case erofs.LayeredEROFSLayout:
 			if manifest.Builder == witness.Cache.Builder && slices.Contains(manifest.DiffIDs, witness.Cache.DiffID) {
 				return true, nil
 			}
-		case host.MergedOCIEROFSLayout, "merged-erofs-v1":
+		case erofs.MergedOCIEROFSLayout, "merged-erofs-v1":
 		default:
 			return false, fmt.Errorf("unknown published image root format")
 		}
@@ -85,7 +84,7 @@ func imageCacheLiveInTx(ctx context.Context, q *sql.Tx, witness imageimport.Imag
 		if err != nil {
 			return false, err
 		}
-		if original.Input.Plan == nil || original.Input.Options.Materialization != host.LayeredEROFSLayout || original.Input.Plan.Builder != witness.Cache.Builder {
+		if original.Input.Plan == nil || original.Input.Options.Materialization != erofs.LayeredEROFSLayout || original.Input.Plan.Builder != witness.Cache.Builder {
 			continue
 		}
 		rooted := !workflow.IsTerminal(original.Status)
@@ -114,7 +113,7 @@ func imageWorkCleanupEligible(source imageImportStep) error {
 	if !workflow.IsTerminal(source.Status) || source.Input.Plan == nil || source.State.Boundary == nil {
 		return fmt.Errorf("import lacks terminal prepared-work proof")
 	}
-	if source.Status == "failed" && source.State.FailedPhase == "layer_intent" && source.Input.Options.Materialization == host.LayeredEROFSLayout {
+	if source.Status == "failed" && source.State.FailedPhase == "layer_intent" && source.Input.Options.Materialization == erofs.LayeredEROFSLayout {
 		index := len(source.State.Layers)
 		if index >= len(source.Input.Plan.Layers) || source.Input.Plan.Layers[index].Cached == nil {
 			return fmt.Errorf("unwitnessed layer-cache effect retains import responsibility")
@@ -216,7 +215,7 @@ func (inventory Inventory) Verify(ctx context.Context, directory string) ([]type
 		}
 		record := cache.record
 		key := record.Witness.Cache
-		if err := imageimport.VerifyCacheWitness(ctx, directory, record.Witness); err != nil {
+		if err := erofs.VerifyCacheWitness(ctx, directory, record.Witness); err != nil {
 			blocked = true
 			deferred = append(deferred, types.GCItem{
 				Kind:   "image_cache",

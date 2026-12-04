@@ -5,13 +5,13 @@ import (
 	"testing"
 
 	"github.com/woxQAQ/haven/internal/image"
-	"github.com/woxQAQ/haven/internal/loom/host"
+	"github.com/woxQAQ/haven/internal/loom/erofs"
 	"github.com/woxQAQ/haven/internal/store"
 	"github.com/woxQAQ/haven/internal/workflow"
 )
 
 // PublishManifest installs a fixture's sealed manifest using the same catalog transaction as the importer.
-func PublishManifest(t *testing.T, db store.TransactionalDB, manifest host.ImageManifest) {
+func PublishManifest(t *testing.T, db store.TransactionalDB, manifest erofs.ImageManifest) {
 	t.Helper()
 	ctx := context.Background()
 	tx, err := db.BeginTx(ctx, nil)

@@ -5,15 +5,21 @@ artifacts_dir=${1:-"$project_root/build/host-policy"}
 mkdir -p -- "$artifacts_dir"
 artifacts_dir=$(realpath -- "$artifacts_dir")
 export SANDBOX_HOST_POLICY_ARTIFACTS="$artifacts_dir"
-test_binary="$artifacts_dir/host-policy.test"
+net_binary="$artifacts_dir/host-policy-net.test"
+ch_binary="$artifacts_dir/host-policy-ch.test"
 test_pattern=${SANDBOX_HOST_POLICY_TEST_PATTERN:-'^TestHostPolicyRootless(Network|Cgroup)$'}
-go -C "$project_root" test -c -tags=host_policy -o "$test_binary" ./internal/loom/host
+go -C "$project_root" test -c -tags=host_policy -o "$net_binary" ./internal/loom/net
+go -C "$project_root" test -c -tags=host_policy -o "$ch_binary" ./internal/loom/ch
+
+run_suite() {
+  "$net_binary" -test.run="$test_pattern" -test.v -test.count=1 -test.timeout=3m
+  "$ch_binary" -test.run="$test_pattern" -test.v -test.count=1 -test.timeout=3m
+}
 
 # DIRECT is for an already delegated test process. Missing namespaces or
 # controllers fail the test; this runner never turns missing proof into a skip.
 if [[ ${SANDBOX_HOST_POLICY_DIRECT:-0} == 1 ]]; then
-  "$test_binary" -test.run="$test_pattern" \
-    -test.v -test.count=1 -test.timeout=3m 2>&1 | tee "$artifacts_dir/test.log"
+  run_suite 2>&1 | tee "$artifacts_dir/test.log"
   exit
 fi
 
@@ -39,5 +45,5 @@ systemd-run --user --wait --pipe --collect --service-type=exec --unit="$unit" \
   --setenv="PATH=$PATH" --setenv="HOME=$HOME" \
   --setenv="SANDBOX_HOST_POLICY_ARTIFACTS=$artifacts_dir" \
   --setenv="SANDBOX_HOST_POLICY_USER_UNIT=$unit" \
-  "$test_binary" -test.run="$test_pattern" \
-    -test.v -test.count=1 -test.timeout=3m 2>&1 | tee "$artifacts_dir/test.log"
+  bash -euo pipefail -c '"$1" -test.run="$3" -test.v -test.count=1 -test.timeout=3m && "$2" -test.run="$3" -test.v -test.count=1 -test.timeout=3m' \
+  -- "$net_binary" "$ch_binary" "$test_pattern" 2>&1 | tee "$artifacts_dir/test.log"

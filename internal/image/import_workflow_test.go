@@ -23,9 +23,8 @@ import (
 	"github.com/woxQAQ/haven/internal/auth"
 	"github.com/woxQAQ/haven/internal/errs"
 	"github.com/woxQAQ/haven/internal/image"
-	"github.com/woxQAQ/haven/internal/loom"
-	"github.com/woxQAQ/haven/internal/loom/host"
-	"github.com/woxQAQ/haven/internal/loom/imageimport"
+	"github.com/woxQAQ/haven/internal/loom/erofs"
+	"github.com/woxQAQ/haven/internal/loom/storage"
 	"github.com/woxQAQ/haven/internal/store"
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
@@ -111,7 +110,7 @@ func TestActualLayerCacheReuseRebuildAndCorruption(t *testing.T) {
 	secondDigest := testfixture.PutOCIManifest(t, layout, "second", layers)
 	second, err := e.ImportOCI(
 		context.Background(),
-		imageimport.ImageImportOptions{
+		erofs.ImageImportOptions{
 			Layout:   layout,
 			Digest:   secondDigest,
 			MaxBytes: 4 << 20,
@@ -131,7 +130,7 @@ func TestActualLayerCacheReuseRebuildAndCorruption(t *testing.T) {
 	}
 	if _, err = e.ImportOCI(
 		context.Background(),
-		imageimport.ImageImportOptions{
+		erofs.ImageImportOptions{
 			Layout:   layout,
 			Digest:   testfixture.PutOCIManifest(t, layout, "bounded", layers),
 			MaxBytes: 1024,
@@ -158,7 +157,7 @@ func TestActualLayerCacheReuseRebuildAndCorruption(t *testing.T) {
 	}
 	if _, err = e.ImportOCI(
 		context.Background(),
-		imageimport.ImageImportOptions{
+		erofs.ImageImportOptions{
 			Layout:   layout,
 			Digest:   testfixture.PutOCIManifest(t, layout, "corrupt", layers),
 			MaxBytes: 4 << 20,
@@ -179,7 +178,7 @@ func TestActualLayerOrderAndBackendLimit(t *testing.T) {
 	image := testfixture.PutOCIManifest(t, layout, "reversed", reversed)
 	m, err := e.ImportOCI(
 		context.Background(),
-		imageimport.ImageImportOptions{
+		erofs.ImageImportOptions{
 			Layout:   layout,
 			Digest:   image,
 			MaxBytes: 4 << 20,
@@ -199,14 +198,14 @@ func TestActualLayerOrderAndBackendLimit(t *testing.T) {
 	if m.Artifacts[1].Path != first.Artifacts[2].Path || m.Artifacts[2].Path != first.Artifacts[1].Path {
 		t.Fatal("device_table order does not track OCI order")
 	}
-	many := make([]testfixture.OCILayerFixture, host.MaxImageDataDevices)
+	many := make([]testfixture.OCILayerFixture, erofs.MaxImageDataDevices)
 	for i := range many {
 		many[i] = layers[0]
 	}
 	image = testfixture.PutOCIManifest(t, layout, "sixteen", many)
 	m, err = e.ImportOCI(
 		context.Background(),
-		imageimport.ImageImportOptions{
+		erofs.ImageImportOptions{
 			Layout:   layout,
 			Digest:   image,
 			MaxBytes: 8 << 20,
@@ -223,7 +222,7 @@ func TestActualLayerOrderAndBackendLimit(t *testing.T) {
 	image = testfixture.PutOCIManifest(t, layout, "seventeen", append(many, layers[0]))
 	if _, err = e.ImportOCI(
 		context.Background(),
-		imageimport.ImageImportOptions{
+		erofs.ImageImportOptions{
 			Layout:   layout,
 			Digest:   image,
 			MaxBytes: 8 << 20,
@@ -245,12 +244,12 @@ func TestActualOCIUsesPrivateWorkDirectory(t *testing.T) {
 		layer,
 	})
 	for _, materialization := range []string{
-		host.LayeredEROFSLayout,
-		host.MergedOCIEROFSLayout,
+		erofs.LayeredEROFSLayout,
+		erofs.MergedOCIEROFSLayout,
 	} {
 		t.Run(materialization, func(t *testing.T) {
 			e := testapp.NativeImageFixtureAt(t, filepath.Join(t.TempDir(), "state with spaces"))
-			manifest, err := e.ImportOCI(context.Background(), imageimport.ImageImportOptions{
+			manifest, err := e.ImportOCI(context.Background(), erofs.ImageImportOptions{
 				Layout:          layout,
 				Digest:          image,
 				Materialization: materialization,
@@ -279,12 +278,12 @@ func TestActualOCIUsesPrivateWorkDirectory(t *testing.T) {
 
 func TestActualMergedOCIHardlinksAndMetadata(t *testing.T) {
 	t.Parallel()
-	checkOCIHardlinksAndMetadata(t, host.MergedOCIEROFSLayout)
+	checkOCIHardlinksAndMetadata(t, erofs.MergedOCIEROFSLayout)
 }
 
 func TestActualSharedOCIHardlinksAndMetadata(t *testing.T) {
 	t.Parallel()
-	checkOCIHardlinksAndMetadata(t, host.LayeredEROFSLayout)
+	checkOCIHardlinksAndMetadata(t, erofs.LayeredEROFSLayout)
 }
 
 func TestActualMergedOCIWhiteoutOpaqueAndReplacement(t *testing.T) {
@@ -376,10 +375,10 @@ func TestActualMergedOCIForwardHardlinkRefusal(t *testing.T) {
 	e := testapp.NewNativeImageFixture(t)
 	_, err := e.ImportOCI(
 		context.Background(),
-		imageimport.ImageImportOptions{
+		erofs.ImageImportOptions{
 			Layout:          layout,
 			Digest:          image,
-			Materialization: host.MergedOCIEROFSLayout,
+			Materialization: erofs.MergedOCIEROFSLayout,
 			MaxBytes:        4 << 20,
 			MaxFiles:        1000,
 		},
@@ -452,7 +451,7 @@ func TestActualMergedOCIExplicitSelectionAndVerification(t *testing.T) {
 	}
 	image := testfixture.PutOCIManifest(t, layout, "explicit", layers)
 	e := testapp.NewNativeImageFixture(t)
-	opts := imageimport.ImageImportOptions{
+	opts := erofs.ImageImportOptions{
 		Layout:   layout,
 		Digest:   image,
 		MaxBytes: 4 << 20,
@@ -460,48 +459,48 @@ func TestActualMergedOCIExplicitSelectionAndVerification(t *testing.T) {
 	}
 	shared := testapp.NewNativeImageFixture(t)
 	defaultManifest, err := shared.ImportOCI(context.Background(), opts)
-	if err != nil || defaultManifest.Layout != host.LayeredEROFSLayout || !defaultManifest.SharedLayered() {
+	if err != nil || defaultManifest.Layout != erofs.LayeredEROFSLayout || !defaultManifest.SharedLayered() {
 		t.Fatalf("default must preserve root metadata in shared layers: %+v %v", defaultManifest, err)
 	}
-	opts.Materialization = host.MergedOCIEROFSLayout
+	opts.Materialization = erofs.MergedOCIEROFSLayout
 	original, err := e.ImportOCI(context.Background(), opts)
 	if err != nil {
 		t.Fatal(err)
 	}
 	dir := filepath.Join(e.StateDir, "images", image[7:])
-	for name, mutate := range map[string]func(*host.ImageManifest){
-		"format": func(m *host.ImageManifest) {
+	for name, mutate := range map[string]func(*erofs.ImageManifest){
+		"format": func(m *erofs.ImageManifest) {
 			m.Format = 1
 		},
-		"legacy identity": func(m *host.ImageManifest) {
+		"legacy identity": func(m *erofs.ImageManifest) {
 			m.Layout = "merged-erofs-v1"
 		},
-		"builder": func(m *host.ImageManifest) {
-			m.Builder = host.ImageBuilder(m.Tools)
+		"builder": func(m *erofs.ImageManifest) {
+			m.Builder = erofs.ImageBuilder(m.Tools)
 		},
-		"umoci version": func(m *host.ImageManifest) {
+		"umoci version": func(m *erofs.ImageManifest) {
 			m.Tools["umoci"] = "umoci version 0.5.0"
 		},
-		"erofs version": func(m *host.ImageManifest) {
+		"erofs version": func(m *erofs.ImageManifest) {
 			m.Tools["mkfs.erofs"] = "mkfs.erofs 1.9.5"
 		},
-		"missing file": func(m *host.ImageManifest) {
+		"missing file": func(m *erofs.ImageManifest) {
 			delete(m.Files, "root.erofs")
 		},
-		"extra file": func(m *host.ImageManifest) {
+		"extra file": func(m *erofs.ImageManifest) {
 			m.Files["ignored"] = m.Files["kernel"]
 		},
-		"wrong hash": func(m *host.ImageManifest) {
+		"wrong hash": func(m *erofs.ImageManifest) {
 			m.Files["root.erofs"] = m.Files["kernel"]
 		},
-		"extra device": func(m *host.ImageManifest) {
-			m.Artifacts = []host.ImageArtifact{
+		"extra device": func(m *erofs.ImageManifest) {
+			m.Artifacts = []erofs.ImageArtifact{
 				{
 					Role: "layer",
 				},
 			}
 		},
-		"invalid diff": func(m *host.ImageManifest) {
+		"invalid diff": func(m *erofs.ImageManifest) {
 			m.DiffIDs[0] = "sha256:bad"
 		},
 	} {
@@ -541,7 +540,7 @@ func TestActualMergedOCIExplicitSelectionAndVerification(t *testing.T) {
 	}
 	os.Chmod(root, 0o444)
 	m := cloneImageManifest(t, original)
-	m.Files["root.erofs"], _ = loom.DigestFile(root)
+	m.Files["root.erofs"], _ = storage.DigestFile(root)
 	if err := m.Verify(dir, image); err == nil {
 		t.Fatal("non-EROFS bytes accepted with matching checksum")
 	}
@@ -565,7 +564,7 @@ func TestActualMergedOCIUnpublishedDestinationGuard(t *testing.T) {
 				},
 			)
 			e := testapp.NewNativeImageFixture(t)
-			opts := imageimport.ImageImportOptions{
+			opts := erofs.ImageImportOptions{
 				Layout:   layout,
 				Digest:   image,
 				MaxBytes: 4 << 20,
@@ -586,7 +585,7 @@ func TestActualMergedOCIUnpublishedDestinationGuard(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			opts.Materialization = host.MergedOCIEROFSLayout
+			opts.Materialization = erofs.MergedOCIEROFSLayout
 			if _, err := e.ImportOCI(context.Background(), opts); err == nil {
 				t.Fatal("existing unpublished destination replaced or layout changed")
 			}
@@ -643,12 +642,12 @@ func TestActualMergedOCIInvalidInputsDoNotPublish(t *testing.T) {
 				layer,
 			})
 			if kind == "config size" {
-				file, err := host.Blob(layout, image)
+				file, err := erofs.Blob(layout, image)
 				if err != nil {
 					t.Fatal(err)
 				}
 				var manifest v1.Manifest
-				if err := host.ReadBlobJSON(file, image, &manifest); err != nil {
+				if err := erofs.ReadBlobJSON(file, image, &manifest); err != nil {
 					t.Fatal(err)
 				}
 				manifest.Config.Size++
@@ -665,10 +664,10 @@ func TestActualMergedOCIInvalidInputsDoNotPublish(t *testing.T) {
 				}
 			}
 			e := testapp.NewNativeImageFixture(t)
-			opts := imageimport.ImageImportOptions{
+			opts := erofs.ImageImportOptions{
 				Layout:          layout,
 				Digest:          image,
-				Materialization: host.MergedOCIEROFSLayout,
+				Materialization: erofs.MergedOCIEROFSLayout,
 				MaxBytes:        4 << 20,
 				MaxFiles:        1000,
 			}
@@ -768,7 +767,7 @@ func TestHavenActualOCIImportRejectsReplacedOutput(t *testing.T) {
 		if entry.IsDir() {
 			t.Fatal("unexpected output directory")
 		}
-		if err = loom.CopyFile(filepath.Join(original, entry.Name()), filepath.Join(output, entry.Name()), 0o400); err != nil {
+		if err = storage.CopyFile(filepath.Join(original, entry.Name()), filepath.Join(output, entry.Name()), 0o400); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -791,11 +790,11 @@ func TestHavenActualOCIImportRejectsReplacedOutput(t *testing.T) {
 
 func TestHavenActualOCIImportPublishesSingleCatalog(t *testing.T) {
 	for _, layout := range []string{
-		host.LayeredEROFSLayout,
-		host.MergedOCIEROFSLayout,
+		erofs.LayeredEROFSLayout,
+		erofs.MergedOCIEROFSLayout,
 	} {
 		t.Run(layout, func(t *testing.T) {
-			if layout == host.MergedOCIEROFSLayout {
+			if layout == erofs.MergedOCIEROFSLayout {
 				testfixture.RequireMergedOCI(t)
 			}
 			options := testfixture.PrivateOCIImport(t)
@@ -870,10 +869,10 @@ func TestHavenActualOCIImportPublishesSingleCatalog(t *testing.T) {
 				t.Fatalf("cached import after admission commit = %+v, %v", stored, err)
 			}
 			conflict := options
-			if layout == host.LayeredEROFSLayout {
-				conflict.Materialization = host.MergedOCIEROFSLayout
+			if layout == erofs.LayeredEROFSLayout {
+				conflict.Materialization = erofs.MergedOCIEROFSLayout
 			} else {
-				conflict.Materialization = host.LayeredEROFSLayout
+				conflict.Materialization = erofs.LayeredEROFSLayout
 			}
 			if _, err = service.Images.AdmitImport(ctx, auth.Principal{
 				Root:     true,
@@ -996,12 +995,12 @@ func TestActualSharedOCIEntryOrderingAndForwardLinks(t *testing.T) {
 	}
 	// Rebuild this broader view using only authenticated caches, including
 	// the first future payload after its original target name was replaced.
-	sourceFile, err := host.Blob(layout, m.Digest)
+	sourceFile, err := erofs.Blob(layout, m.Digest)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var sourceManifest v1.Manifest
-	if err = host.ReadBlobJSON(sourceFile, m.Digest, &sourceManifest); err != nil {
+	if err = erofs.ReadBlobJSON(sourceFile, m.Digest, &sourceManifest); err != nil {
 		t.Fatal(err)
 	}
 	var layers []testfixture.OCILayerFixture
@@ -1021,7 +1020,7 @@ func TestActualSharedOCIEntryOrderingAndForwardLinks(t *testing.T) {
 	second := testfixture.PutOCIManifest(t, layout, "cache-only-shared", layers)
 	rebuilt, err := e.ImportOCI(
 		context.Background(),
-		imageimport.ImageImportOptions{
+		erofs.ImageImportOptions{
 			Layout:   layout,
 			Digest:   second,
 			MaxBytes: 8 << 20,
@@ -1086,7 +1085,7 @@ func TestActualSharedOCIRejectsUnresolvedLinksAndSymlinkParents(t *testing.T) {
 			e := testapp.NewNativeImageFixture(t)
 			if _, err := e.ImportOCI(
 				context.Background(),
-				imageimport.ImageImportOptions{
+				erofs.ImageImportOptions{
 					Layout:   layout,
 					Digest:   image,
 					MaxBytes: 4 << 20,
@@ -1131,7 +1130,7 @@ type imageImportEvidence struct {
 	Input struct {
 		Work string `json:"work"`
 	}
-	Boundary     imageimport.ImageImportBoundary
+	Boundary     erofs.ImageImportBoundary
 	ManifestHash string
 	FileHash     string
 	Synced       bool
@@ -1158,8 +1157,8 @@ func observeImageImport(ctx context.Context, database store.TransactionalDB, id 
 	}
 	b := &evidence.Boundary
 	var doc struct {
-		Boundary *imageimport.ImageImportBoundary `json:"boundary"`
-		Proof    *imageimport.ImageImportProof    `json:"proof"`
+		Boundary *erofs.ImageImportBoundary `json:"boundary"`
+		Proof    *erofs.ImageImportProof    `json:"proof"`
 	}
 	var progress []byte
 	err = database.QueryRowContext(ctx, `SELECT progress FROM operation_steps WHERE operation_id=? AND step_key='image_import'`, id).Scan(&progress)
@@ -1181,7 +1180,7 @@ func observeImageImport(ctx context.Context, database store.TransactionalDB, id 
 	return evidence, nil
 }
 
-func importMergedFixture(t *testing.T, layers ...[]testfixture.TarEntry) (*testapp.NativeImageFixture, string, host.ImageManifest) {
+func importMergedFixture(t *testing.T, layers ...[]testfixture.TarEntry) (*testapp.NativeImageFixture, string, erofs.ImageManifest) {
 	t.Helper()
 	testfixture.RequireMergedOCI(t)
 	layout := t.TempDir()
@@ -1193,10 +1192,10 @@ func importMergedFixture(t *testing.T, layers ...[]testfixture.TarEntry) (*testa
 	e := testapp.NewNativeImageFixture(t)
 	m, err := e.ImportOCI(
 		context.Background(),
-		imageimport.ImageImportOptions{
+		erofs.ImageImportOptions{
 			Layout:          layout,
 			Digest:          image,
-			Materialization: host.MergedOCIEROFSLayout,
+			Materialization: erofs.MergedOCIEROFSLayout,
 			MaxBytes:        4 << 20,
 			MaxFiles:        1000,
 		},
@@ -1207,7 +1206,7 @@ func importMergedFixture(t *testing.T, layers ...[]testfixture.TarEntry) (*testa
 	return e, layout, m
 }
 
-func dumpMergedPath(t *testing.T, e *testapp.NativeImageFixture, m host.ImageManifest, path string) string {
+func dumpMergedPath(t *testing.T, e *testapp.NativeImageFixture, m erofs.ImageManifest, path string) string {
 	t.Helper()
 	image := filepath.Join(e.StateDir, "images", m.Digest[7:], "root.erofs")
 	if len(m.Artifacts) != 0 {
@@ -1281,8 +1280,8 @@ func checkOCIHardlinksAndMetadata(t *testing.T, materialization string) {
 		testfixture.FileEntry("inherited/new", "new child"),
 	}
 	var e *testapp.NativeImageFixture
-	var m host.ImageManifest
-	if materialization == host.LayeredEROFSLayout {
+	var m erofs.ImageManifest
+	if materialization == erofs.LayeredEROFSLayout {
 		e, _, m = importSharedFixture(t, base, top)
 	} else {
 		e, _, m = importMergedFixture(t, base, top)
@@ -1343,14 +1342,14 @@ func checkOCIHardlinksAndMetadata(t *testing.T, materialization string) {
 			}
 		}
 	}
-	if materialization == host.LayeredEROFSLayout {
-		if m.Format != 2 || !m.SharedLayered() || m.Builder != host.ImageBuilder(m.Tools) {
+	if materialization == erofs.LayeredEROFSLayout {
+		if m.Format != 2 || !m.SharedLayered() || m.Builder != erofs.ImageBuilder(m.Tools) {
 			t.Fatal("shared materialization lacks its new immutable builder identity")
 		}
 		return
 	}
-	if m.Format != 3 || m.Layout != host.MergedOCIEROFSLayout || m.Builder != host.MergedOCIBuilder(m.Tools) ||
-		m.Builder == host.ImageBuilder(m.Tools) {
+	if m.Format != 3 || m.Layout != erofs.MergedOCIEROFSLayout || m.Builder != erofs.MergedOCIBuilder(m.Tools) ||
+		m.Builder == erofs.ImageBuilder(m.Tools) {
 		t.Fatal("merged compatibility lacks a distinct immutable identity")
 	}
 	bindings, err := m.ReadOnlyBindings(filepath.Join(e.StateDir, "images", m.Digest[7:]))
@@ -1363,7 +1362,7 @@ func checkOCIHardlinksAndMetadata(t *testing.T, materialization string) {
 	}
 }
 
-func importSharedFixture(t *testing.T, layers ...[]testfixture.TarEntry) (*testapp.NativeImageFixture, string, host.ImageManifest) {
+func importSharedFixture(t *testing.T, layers ...[]testfixture.TarEntry) (*testapp.NativeImageFixture, string, erofs.ImageManifest) {
 	t.Helper()
 	testfixture.RequireEROFS(t)
 	layout := t.TempDir()
@@ -1375,7 +1374,7 @@ func importSharedFixture(t *testing.T, layers ...[]testfixture.TarEntry) (*testa
 	e := testapp.NewNativeImageFixture(t)
 	m, err := e.ImportOCI(
 		context.Background(),
-		imageimport.ImageImportOptions{
+		erofs.ImageImportOptions{
 			Layout:   layout,
 			Digest:   image,
 			MaxBytes: 8 << 20,

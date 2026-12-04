@@ -18,8 +18,8 @@ import (
 	"github.com/opencontainers/image-spec/specs-go"
 	v1 "github.com/opencontainers/image-spec/specs-go/v1"
 
-	"github.com/woxQAQ/haven/internal/loom"
-	"github.com/woxQAQ/haven/internal/loom/host"
+	"github.com/woxQAQ/haven/internal/loom/erofs"
+	"github.com/woxQAQ/haven/internal/loom/storage"
 )
 
 func RequireEROFS(t *testing.T) {
@@ -31,13 +31,13 @@ func RequireEROFS(t *testing.T) {
 		}
 		t.Skipf("actual EROFS tool test unavailable: %v", err)
 	}
-	if _, err := host.ImageTools(context.Background()); err != nil {
+	if _, err := erofs.ImageTools(context.Background()); err != nil {
 		fail(err)
 	}
 	if _, err := exec.LookPath("dump.erofs"); err != nil {
 		fail(err)
 	}
-	if err := host.RunImageTool(context.Background(), t.TempDir(), "mkfs.erofs", "--version"); err != nil {
+	if err := erofs.RunImageTool(context.Background(), t.TempDir(), "mkfs.erofs", "--version"); err != nil {
 		fail(err)
 	}
 }
@@ -45,12 +45,12 @@ func RequireEROFS(t *testing.T) {
 func RequireMergedOCI(t *testing.T) {
 	t.Helper()
 	RequireEROFS(t)
-	tools, err := host.ImageTools(context.Background())
+	tools, err := erofs.ImageTools(context.Background())
 	if err == nil {
-		_, err = host.MergedOCITools(context.Background(), tools)
+		_, err = erofs.MergedOCITools(context.Background(), tools)
 	}
 	if err == nil {
-		err = host.RunImageTool(context.Background(), t.TempDir(), "umoci", "--version")
+		err = erofs.RunImageTool(context.Background(), t.TempDir(), "umoci", "--version")
 	}
 	if err == nil && os.Geteuid() != 0 {
 		err = os.ErrPermission
@@ -194,12 +194,12 @@ func PutOCIManifest(t *testing.T, layout, variant string, layers []OCILayerFixtu
 	manifest.Config = PutOCIBlob(t, layout, b, v1.MediaTypeImageConfig)
 	b, _ = json.Marshal(manifest)
 	desc := PutOCIBlob(t, layout, b, v1.MediaTypeImageManifest)
-	if err := loom.WriteJSON(filepath.Join(layout, "oci-layout"), v1.ImageLayout{
+	if err := storage.WriteJSON(filepath.Join(layout, "oci-layout"), v1.ImageLayout{
 		Version: "1.0.0",
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := loom.WriteJSON(
+	if err := storage.WriteJSON(
 		filepath.Join(layout, "index.json"),
 		v1.Index{
 			Versioned: specs.Versioned{
@@ -267,7 +267,7 @@ func LayeredOCILayout(t *testing.T) (string, []OCILayerFixture, string) {
 	return layout, layers, image
 }
 
-func ExtractManifest(t *testing.T, stateDir string, m host.ImageManifest) string {
+func ExtractManifest(t *testing.T, stateDir string, m erofs.ImageManifest) string {
 	t.Helper()
 	dir := filepath.Join(stateDir, "images", m.Digest[7:])
 	bindings, err := m.ReadOnlyBindings(dir)
@@ -287,7 +287,7 @@ func ExtractManifest(t *testing.T, stateDir string, m host.ImageManifest) string
 		}
 	}
 	args = append(args, bindings[0].HostPath)
-	if err = host.RunImageTool(context.Background(), out, "fsck.erofs", args...); err != nil {
+	if err = erofs.RunImageTool(context.Background(), out, "fsck.erofs", args...); err != nil {
 		t.Fatal(err)
 	}
 	return filepath.Join(out, "tree")

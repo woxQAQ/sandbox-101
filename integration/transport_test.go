@@ -34,9 +34,9 @@ import (
 	"github.com/woxQAQ/haven/internal/auth"
 	"github.com/woxQAQ/haven/internal/dataplane"
 	"github.com/woxQAQ/haven/internal/egress"
-	"github.com/woxQAQ/haven/internal/guest"
-	"github.com/woxQAQ/haven/internal/loom"
-	"github.com/woxQAQ/haven/internal/loom/host"
+	"github.com/woxQAQ/haven/internal/loom/erofs"
+	"github.com/woxQAQ/haven/internal/loom/guest"
+	"github.com/woxQAQ/haven/internal/loom/storage"
 	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/unixsock"
@@ -414,7 +414,7 @@ func (backend *transportRuntime) Compatibility() string {
 }
 
 func (backend *transportRuntime) ValidateHostConfig(_ context.Context, config loomtypes.Config) error {
-	return host.CheckConfig(&config)
+	return loomtypes.CheckConfig(&config)
 }
 
 func (backend *transportRuntime) Prepare(ctx context.Context, resource loomtypes.Resource) error {
@@ -695,7 +695,7 @@ func privateRoot(t *testing.T) string {
 // operation, resource, receipt, successful result or accounting row.
 func seedFixtureImage(t *testing.T, root string) string {
 	t.Helper()
-	manifest := host.ImageManifest{
+	manifest := erofs.ImageManifest{
 		Format:       1,
 		Layout:       "merged-erofs-v1",
 		Digest:       "sha256:" + strings.Repeat("a", 64),
@@ -715,13 +715,13 @@ func seedFixtureImage(t *testing.T, root string) string {
 		if err := os.WriteFile(path, []byte("transport input "+name), 0o444); err != nil {
 			t.Fatal(err)
 		}
-		hash, err := loom.DigestFile(path)
+		hash, err := storage.DigestFile(path)
 		if err != nil {
 			t.Fatal(err)
 		}
 		manifest.Files[name] = hash
 	}
-	if err := loom.WriteJSON(filepath.Join(directory, "image.json"), manifest); err != nil {
+	if err := storage.WriteJSON(filepath.Join(directory, "image.json"), manifest); err != nil {
 		t.Fatal(err)
 	}
 	database, err := sql.Open("sqlite", filepath.Join(root, "haven.db"))

@@ -7,7 +7,7 @@ import (
 	"reflect"
 
 	"github.com/woxQAQ/haven/internal/errs"
-	"github.com/woxQAQ/haven/internal/loom"
+	"github.com/woxQAQ/haven/internal/loom/storage"
 	"github.com/woxQAQ/haven/internal/machine"
 	"github.com/woxQAQ/haven/internal/store"
 	"github.com/woxQAQ/haven/internal/workflow"
@@ -15,7 +15,7 @@ import (
 
 func (cc *CaptureCleanup) Admit(ctx context.Context, request CaptureCleanupRequest, parent machine.ResourceParent) (workflow.State, error) {
 	var empty workflow.State
-	if request.TenantID == "" || request.Key == "" || len(request.Key) > 256 || !loom.ValidResourceID(request.CaptureOperationID, "op-") || !loom.ValidResourceID(request.StopOperationID, "op-") {
+	if request.TenantID == "" || request.Key == "" || len(request.Key) > 256 || !storage.ValidResourceID(request.CaptureOperationID, "op-") || !storage.ValidResourceID(request.StopOperationID, "op-") {
 		return empty, fmt.Errorf("%w: raw capture cleanup requires original capture and stop proof", errs.ErrInvalid)
 	}
 	frozen := request.operationRequest()

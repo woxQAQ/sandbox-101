@@ -9,7 +9,7 @@ import (
 	"reflect"
 
 	"github.com/woxQAQ/haven/internal/image"
-	"github.com/woxQAQ/haven/internal/loom"
+	"github.com/woxQAQ/haven/internal/loom/storage"
 	"github.com/woxQAQ/haven/internal/machine"
 	"github.com/woxQAQ/haven/internal/tenant"
 	"github.com/woxQAQ/haven/internal/workflow"
@@ -63,8 +63,8 @@ func checkTransferredCaptures(ctx context.Context, tx *sql.Tx, step machine.Reso
 	return nil
 }
 
-func captureBoundaries(step machine.ResourceStep) []loom.CaptureBoundary {
-	var boundaries []loom.CaptureBoundary
+func captureBoundaries(step machine.ResourceStep) []storage.CaptureBoundary {
+	var boundaries []storage.CaptureBoundary
 	for _, capture := range step.Input.Captures {
 		if capture.State.Boundary != nil {
 			boundaries = append(boundaries, *capture.State.Boundary)

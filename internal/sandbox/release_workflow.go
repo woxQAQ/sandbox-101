@@ -8,7 +8,7 @@ import (
 	"slices"
 
 	"github.com/woxQAQ/haven/internal/errs"
-	"github.com/woxQAQ/haven/internal/loom"
+	"github.com/woxQAQ/haven/internal/loom/storage"
 	"github.com/woxQAQ/haven/internal/machine"
 	"github.com/woxQAQ/haven/internal/store"
 	"github.com/woxQAQ/haven/internal/tenant"
@@ -109,22 +109,22 @@ func (vr *VMReclamation) runRelease(step machine.ResourceStep) error {
 		if err != nil {
 			return err
 		}
-		paths, err := loom.ResumeDeletion(vr.ctx, vr.store.Directory, intent)
+		paths, err := storage.ResumeDeletion(vr.ctx, vr.store.Directory, intent)
 		if err != nil {
 			return err
 		}
-		if err = loom.CheckLocalReaders(paths); err != nil {
+		if err = storage.CheckLocalReaders(paths); err != nil {
 			return err
 		}
 		for _, path := range paths {
-			if err = loom.RemoveDeletionFile(vr.ctx, vr.store.Directory, intent, path); err != nil {
+			if err = storage.RemoveDeletionFile(vr.ctx, vr.store.Directory, intent, path); err != nil {
 				return err
 			}
 			if err = vr.fault("release_unlinked"); err != nil {
 				return err
 			}
 		}
-		if err = loom.RemoveDeletionDirectories(vr.ctx, vr.store.Directory, intent); err != nil {
+		if err = storage.RemoveDeletionDirectories(vr.ctx, vr.store.Directory, intent); err != nil {
 			return err
 		}
 		if err = vr.fault("effect_files_removed"); err != nil {
@@ -141,7 +141,7 @@ func (vr *VMReclamation) runRelease(step machine.ResourceStep) error {
 	if err != nil {
 		return fmt.Errorf("release lacks its recorded deletion intent: %w", err)
 	}
-	if err = loom.VerifyDeletionAbsence(intent); err != nil {
+	if err = storage.VerifyDeletionAbsence(intent); err != nil {
 		return fmt.Errorf("release files are not proven absent: %w", err)
 	}
 	observation, err := vr.backend.Inspect(vr.ctx, r)
@@ -157,8 +157,8 @@ func (vr *VMReclamation) runRelease(step machine.ResourceStep) error {
 	return vr.completeRelease(step)
 }
 
-func (vr *VMReclamation) deletionIntent(step machine.ResourceStep) (loom.DeletionIntent, error) {
-	var intent loom.DeletionIntent
+func (vr *VMReclamation) deletionIntent(step machine.ResourceStep) (storage.DeletionIntent, error) {
+	var intent storage.DeletionIntent
 	intent, err := store.LoadDeletionReceipt(vr.ctx, vr.store.Database, step.OperationID, step.Key, step.Input.Resource.Dir)
 
 	if err == nil {
@@ -172,7 +172,7 @@ func (vr *VMReclamation) deletionIntent(step machine.ResourceStep) (loom.Deletio
 			return intent, err
 		}
 		members := machine.GenerationDeletionMembers(generations)
-		if err = loom.VerifyVMSetDeletion(vr.store.Directory, intent, members, captureBoundaries(step)); err != nil {
+		if err = storage.VerifyVMSetDeletion(vr.store.Directory, intent, members, captureBoundaries(step)); err != nil {
 			return intent, err
 		}
 		return intent, nil
@@ -187,7 +187,7 @@ func (vr *VMReclamation) deletionIntent(step machine.ResourceStep) (loom.Deletio
 	if err != nil {
 		return intent, err
 	}
-	intent, _, err = loom.InspectVMSetDeletion(vr.ctx, vr.store.Directory, machine.GenerationDeletionMembers(generations), captureBoundaries(step))
+	intent, _, err = storage.InspectVMSetDeletion(vr.ctx, vr.store.Directory, machine.GenerationDeletionMembers(generations), captureBoundaries(step))
 	if err != nil {
 		return intent, err
 	}

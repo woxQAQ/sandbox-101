@@ -9,7 +9,7 @@ import (
 	"reflect"
 
 	"github.com/woxQAQ/haven/internal/errs"
-	"github.com/woxQAQ/haven/internal/loom"
+	"github.com/woxQAQ/haven/internal/loom/storage"
 	"github.com/woxQAQ/haven/internal/machine/internal/dbgen"
 	"github.com/woxQAQ/haven/internal/store"
 	"github.com/woxQAQ/haven/internal/tenant"
@@ -189,8 +189,8 @@ func (sd *SnapshotDeletion) checkSnapshotDelete(step SnapshotDeleteStep) error {
 	return err
 }
 
-func (sd *SnapshotDeletion) snapshotDeleteReceipt(step *SnapshotDeleteStep) (loom.DeletionIntent, error) {
-	var intent loom.DeletionIntent
+func (sd *SnapshotDeletion) snapshotDeleteReceipt(step *SnapshotDeleteStep) (storage.DeletionIntent, error) {
+	var intent storage.DeletionIntent
 	source := step.Input.Source
 	intent, err := store.LoadDeletionReceipt(sd.ctx, sd.store.Database, step.OperationID, "snapshot_delete", source.Snapshot.Dir)
 
@@ -198,12 +198,12 @@ func (sd *SnapshotDeletion) snapshotDeleteReceipt(step *SnapshotDeleteStep) (loo
 		if step.Phase != "deleting" && step.Phase != "files_removed" {
 			return intent, fmt.Errorf("snapshot deletion receipt outside phase")
 		}
-		return intent, loom.VerifySnapshotDeletion(intent, source.Snapshot.Dir, source.SnapshotDirIdentity)
+		return intent, storage.VerifySnapshotDeletion(intent, source.Snapshot.Dir, source.SnapshotDirIdentity)
 	}
 	if !errors.Is(err, sql.ErrNoRows) || step.Phase != "admitted" {
 		return intent, fmt.Errorf("snapshot deletion receipt unavailable: %w", err)
 	}
-	intent, err = loom.InspectSnapshotDeletion(sd.ctx, sd.store.Directory, loom.SnapshotDeletionTarget{
+	intent, err = storage.InspectSnapshotDeletion(sd.ctx, sd.store.Directory, storage.SnapshotDeletionTarget{
 		ID:                  source.Snapshot.ID,
 		SnapshotDirIdentity: source.SnapshotDirIdentity,
 		Files:               source.Snapshot.Manifest.Files,
@@ -255,7 +255,7 @@ func (sd *SnapshotDeletion) runSnapshotDelete(step SnapshotDeleteStep) error {
 	if err := sd.checkSnapshotDelete(step); err != nil {
 		return err
 	}
-	if err := loom.VerifyPathAbsence(snapshotRawPath(step.Input.Source)); err != nil {
+	if err := storage.VerifyPathAbsence(snapshotRawPath(step.Input.Source)); err != nil {
 		return fmt.Errorf("snapshot raw cleanup absence unconfirmed: %w", err)
 	}
 	intent, err := sd.snapshotDeleteReceipt(&step)
@@ -263,25 +263,25 @@ func (sd *SnapshotDeletion) runSnapshotDelete(step SnapshotDeleteStep) error {
 		return err
 	}
 	if step.Phase == "deleting" {
-		paths, err := loom.ResumeDeletion(sd.ctx, sd.store.Directory, intent)
+		paths, err := storage.ResumeDeletion(sd.ctx, sd.store.Directory, intent)
 		if err != nil {
 			return err
 		}
-		if err = loom.CheckLocalReaders(paths); err != nil {
+		if err = storage.CheckLocalReaders(paths); err != nil {
 			return err
 		}
 		if err = sd.checkSnapshotDelete(step); err != nil {
 			return err
 		}
 		for _, path := range paths {
-			if err = loom.RemoveDeletionFile(sd.ctx, sd.store.Directory, intent, path); err != nil {
+			if err = storage.RemoveDeletionFile(sd.ctx, sd.store.Directory, intent, path); err != nil {
 				return err
 			}
 			if err = sd.fault("snapshot_delete_unlinked"); err != nil {
 				return err
 			}
 		}
-		if err = loom.RemoveDeletionDirectories(sd.ctx, sd.store.Directory, intent); err != nil {
+		if err = storage.RemoveDeletionDirectories(sd.ctx, sd.store.Directory, intent); err != nil {
 			return err
 		}
 		if err = sd.fault("snapshot_delete_directory_removed"); err != nil {
@@ -294,7 +294,7 @@ func (sd *SnapshotDeletion) runSnapshotDelete(step SnapshotDeleteStep) error {
 	if step.Phase != "files_removed" {
 		return fmt.Errorf("snapshot deletion phase unsupported")
 	}
-	if err = loom.VerifyDeletionAbsence(intent); err != nil {
+	if err = storage.VerifyDeletionAbsence(intent); err != nil {
 		return fmt.Errorf("snapshot deletion physical absence unconfirmed: %w", err)
 	}
 	return sd.completeSnapshotDelete(step)
@@ -444,20 +444,20 @@ func RetireDeletedSnapshot(ctx context.Context, tx *sql.Tx, source SnapshotSourc
 	if err = history.ValidateSnapshotPublication(source, publication.TenantID, capture); err != nil {
 		return err
 	}
-	if err = loom.VerifyPathAbsence(snapshotRawPath(source)); err != nil {
+	if err = storage.VerifyPathAbsence(snapshotRawPath(source)); err != nil {
 		return fmt.Errorf("snapshot fee retirement physical absence unconfirmed: %w", err)
 	}
 	intent, err := store.LoadDeletionReceiptInTx(ctx, tx, cleanup.OperationID, "snapshot_delete", publication.Dir)
 	if err != nil {
 		return err
 	}
-	if err = loom.VerifySnapshotDeletion(intent, publication.Dir, source.SnapshotDirIdentity); err != nil {
+	if err = storage.VerifySnapshotDeletion(intent, publication.Dir, source.SnapshotDirIdentity); err != nil {
 		return err
 	}
-	if err = loom.VerifyDeletionAbsence(intent); err != nil {
+	if err = storage.VerifyDeletionAbsence(intent); err != nil {
 		return fmt.Errorf("snapshot fee retirement physical absence unconfirmed: %w", err)
 	}
-	if err = loom.CheckLocalReaderIdentities(intent); err != nil {
+	if err = storage.CheckLocalReaderIdentities(intent); err != nil {
 		return err
 	}
 	count, err := dbgen.New(tx).CountSnapshotPublication(ctx, publication.ID)

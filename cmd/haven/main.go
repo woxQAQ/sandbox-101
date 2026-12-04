@@ -23,10 +23,10 @@ import (
 	"github.com/woxQAQ/haven/internal/application"
 	"github.com/woxQAQ/haven/internal/auth"
 	"github.com/woxQAQ/haven/internal/egress"
-	"github.com/woxQAQ/haven/internal/guest"
 	"github.com/woxQAQ/haven/internal/localuds"
 	"github.com/woxQAQ/haven/internal/logging"
-	"github.com/woxQAQ/haven/internal/loom/host"
+	"github.com/woxQAQ/haven/internal/loom/ch"
+	"github.com/woxQAQ/haven/internal/loom/guest"
 	"github.com/woxQAQ/haven/types"
 )
 
@@ -43,10 +43,10 @@ func output(value any) error {
 
 func run(args []string) (result error) {
 	if len(args) == 2 && args[0] == "--internal-launch" {
-		return host.InternalLaunch(args[1])
+		return ch.InternalLaunch(args[1])
 	}
 	if len(args) == 1 && args[0] == "--internal-device-check" {
-		return host.InternalDeviceCheck()
+		return ch.InternalDeviceCheck()
 	}
 	cfg, err := parseConfig(args)
 	if errors.Is(err, pflag.ErrHelp) {
@@ -121,7 +121,7 @@ func run(args []string) (result error) {
 	if cfg.MaxVCPUs == 0 {
 		cfg.MaxVCPUs = runtime.NumCPU()
 	}
-	backend := host.NewCloudHypervisor(host.CloudHypervisorOptions{
+	backend := ch.NewCloudHypervisor(ch.CloudHypervisorOptions{
 		Binary:       cfg.CloudHypervisor,
 		BuildReceipt: cfg.BuildReceipt,
 		CgroupRoot:   cfg.CgroupRoot,

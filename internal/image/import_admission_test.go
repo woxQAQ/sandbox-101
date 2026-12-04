@@ -13,8 +13,7 @@ import (
 	"github.com/woxQAQ/haven/internal/auth"
 	"github.com/woxQAQ/haven/internal/errs"
 	"github.com/woxQAQ/haven/internal/image"
-	"github.com/woxQAQ/haven/internal/loom/host"
-	"github.com/woxQAQ/haven/internal/loom/imageimport"
+	"github.com/woxQAQ/haven/internal/loom/erofs"
 	"github.com/woxQAQ/haven/internal/store"
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
@@ -24,7 +23,7 @@ import (
 func TestActualMergedOCIMaterializationConflict(t *testing.T) {
 	t.Parallel()
 	e, layout, m := importMergedFixture(t, testfixture.BootLayerEntries())
-	_, err := e.ImportOCI(context.Background(), imageimport.ImageImportOptions{
+	_, err := e.ImportOCI(context.Background(), erofs.ImageImportOptions{
 		Layout: layout,
 		Digest: m.Digest,
 	})
@@ -33,10 +32,10 @@ func TestActualMergedOCIMaterializationConflict(t *testing.T) {
 	}
 	if again, err := e.ImportOCI(
 		context.Background(),
-		imageimport.ImageImportOptions{
+		erofs.ImageImportOptions{
 			Layout:          layout,
 			Digest:          m.Digest,
-			Materialization: host.MergedOCIEROFSLayout,
+			Materialization: erofs.MergedOCIEROFSLayout,
 		},
 	); err != nil || again.Builder != m.Builder {
 		t.Fatalf("same layout reimport: %v", err)
@@ -45,7 +44,7 @@ func TestActualMergedOCIMaterializationConflict(t *testing.T) {
 	image := testfixture.PutOCIManifest(t, layout, "layered-first", []testfixture.OCILayerFixture{
 		layer,
 	})
-	opts := imageimport.ImageImportOptions{
+	opts := erofs.ImageImportOptions{
 		Layout:   layout,
 		Digest:   image,
 		MaxBytes: 4 << 20,
@@ -54,7 +53,7 @@ func TestActualMergedOCIMaterializationConflict(t *testing.T) {
 	if _, err := e.ImportOCI(context.Background(), opts); err != nil {
 		t.Fatal(err)
 	}
-	opts.Materialization = host.MergedOCIEROFSLayout
+	opts.Materialization = erofs.MergedOCIEROFSLayout
 	_, err = e.ImportOCI(context.Background(), opts)
 	if !errors.Is(err, errs.ErrConflict) {
 		t.Fatalf("layered-first materialization change must conflict: %v", err)
@@ -68,7 +67,7 @@ func TestCachedImportAdmissionRollsBackAndReplays(t *testing.T) {
 		Root:     true,
 		TenantID: "root",
 	}
-	options := imageimport.ImageImportOptions{
+	options := erofs.ImageImportOptions{
 		Layout: layout,
 		Digest: manifest.Digest,
 	}

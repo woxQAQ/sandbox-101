@@ -11,7 +11,7 @@ import (
 	"github.com/woxQAQ/haven/internal/application"
 	"github.com/woxQAQ/haven/internal/auth"
 	"github.com/woxQAQ/haven/internal/image"
-	"github.com/woxQAQ/haven/internal/loom/imageimport"
+	"github.com/woxQAQ/haven/internal/loom/erofs"
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
@@ -110,7 +110,7 @@ func TestHavenImageCleanupRetainsResponsibilityUntilAtomicCompletion(t *testing.
 // This private recovery fixture starts with a frozen plan whose source vanished
 // before staging. The real runner prepares owned directories and records failure;
 // no EROFS materialization, namespace or VM behavior is represented by this fixture.
-func pendingImageRecovery(t *testing.T) (*application.App, string, imageimport.ImageImportOptions) {
+func pendingImageRecovery(t *testing.T) (*application.App, string, erofs.ImageImportOptions) {
 	t.Helper()
 	service, _ := testapp.ColdService(t, nil)
 	id, options := testfixture.SeedPendingImageImport(t, service.State)

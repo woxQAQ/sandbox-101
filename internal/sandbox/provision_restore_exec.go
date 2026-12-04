@@ -7,7 +7,7 @@ import (
 
 	"github.com/woxQAQ/haven/internal/errs"
 	"github.com/woxQAQ/haven/internal/image"
-	"github.com/woxQAQ/haven/internal/loom"
+	"github.com/woxQAQ/haven/internal/loom/storage"
 	"github.com/woxQAQ/haven/internal/machine"
 	"github.com/woxQAQ/haven/internal/store"
 )
@@ -52,17 +52,17 @@ func (p *provisioningExec) runClone(step machine.ResourceStep) error {
 			if step.State.Phase != "restore_prepare_intent" {
 				return p.failStep(step, fmt.Errorf("unproved restore phase changed"))
 			}
-			request := loom.RestorePreparation{
+			request := storage.RestorePreparation{
 				Resource:    r,
 				OperationID: step.OperationID,
 				Source:      source.Snapshot.Dir,
 				Digests:     source.Snapshot.Manifest.Files,
 			}
-			var boundary *loom.RestoreBoundary
+			var boundary *storage.RestoreBoundary
 			if step.Action == "clone" {
-				boundary, err = loom.PrepareClone(request)
+				boundary, err = storage.PrepareClone(request)
 			} else {
-				boundary, err = loom.PrepareRestore(request)
+				boundary, err = storage.PrepareRestore(request)
 			}
 			if err != nil {
 				return p.failStep(step, err)
@@ -76,7 +76,7 @@ func (p *provisioningExec) runClone(step machine.ResourceStep) error {
 			if err = p.saveRestore(&step, next); err != nil {
 				return err
 			}
-			for _, name := range loom.RestoreFileNames() {
+			for _, name := range storage.RestoreFileNames() {
 				if err = boundary.CopyFile(name); err != nil {
 					return p.failStep(step, err)
 				}
@@ -116,13 +116,13 @@ func (p *provisioningExec) runClone(step machine.ResourceStep) error {
 				return err
 			}
 		}
-		if err = loom.VerifyRestoreMaterials(step.State.Materials, r, source.Snapshot.Manifest.Files, true); err != nil {
+		if err = storage.VerifyRestoreMaterials(step.State.Materials, r, source.Snapshot.Manifest.Files, true); err != nil {
 			return p.failStep(step, err)
 		}
 		if err = p.backend.Prepare(p.ctx, r); err != nil {
 			return p.failStep(step, err)
 		}
-		if err = loom.VerifyRestoreMaterials(step.State.Materials, r, source.Snapshot.Manifest.Files, true); err != nil {
+		if err = storage.VerifyRestoreMaterials(step.State.Materials, r, source.Snapshot.Manifest.Files, true); err != nil {
 			return p.failStep(step, err)
 		}
 		if err = p.transferRestore(&step); err != nil {
@@ -137,10 +137,10 @@ func (p *provisioningExec) runClone(step machine.ResourceStep) error {
 		return p.failStep(step, fmt.Errorf("%w: live restore candidate lacks durable launch intent", errs.ErrManualRecovery))
 	}
 	checkDisk := !observation.Alive && (step.State.Phase == "restore_resources_ready" || step.State.Phase == "launch_intent")
-	if err = loom.VerifyRestoreMaterials(step.State.Materials, r, source.Snapshot.Manifest.Files, checkDisk); err != nil {
+	if err = storage.VerifyRestoreMaterials(step.State.Materials, r, source.Snapshot.Manifest.Files, checkDisk); err != nil {
 		return p.failStep(step, err)
 	}
-	if err = loom.ValidateCOWTopology(r.RestoreDir, uint64(r.Config.Shape.MemoryMiB)<<20); err != nil {
+	if err = storage.ValidateCOWTopology(r.RestoreDir, uint64(r.Config.Shape.MemoryMiB)<<20); err != nil {
 		return p.failStep(step, err)
 	}
 	if step.State.Phase == "restore_resources_ready" {

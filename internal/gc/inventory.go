@@ -12,8 +12,8 @@ import (
 
 	"github.com/woxQAQ/haven/internal/gc/internal/dbgen"
 	"github.com/woxQAQ/haven/internal/image"
-	"github.com/woxQAQ/haven/internal/loom"
-	"github.com/woxQAQ/haven/internal/loom/host"
+	"github.com/woxQAQ/haven/internal/loom/erofs"
+	"github.com/woxQAQ/haven/internal/loom/storage"
 	"github.com/woxQAQ/haven/internal/machine"
 	"github.com/woxQAQ/haven/internal/store"
 	"github.com/woxQAQ/haven/internal/supply"
@@ -25,7 +25,7 @@ import (
 // and the raw capture candidates that follow the sorted batch.
 type inventoryMaterials struct {
 	restoreChecks []restoreHostCheck
-	manifests     []host.ImageManifest
+	manifests     []erofs.ImageManifest
 	images        image.Inventory
 	rawCandidates []types.GCItem
 	rawDeferred   []types.GCItem
@@ -85,7 +85,7 @@ func (c *Collector) readInventory(ctx context.Context, tx *sql.Tx, report *types
 		return materials, err
 	}
 	for _, digest := range digests {
-		name, err := host.SHAName(digest)
+		name, err := erofs.SHAName(digest)
 		if err != nil {
 			return materials, err
 		}
@@ -218,7 +218,7 @@ func (materials inventoryMaterials) verify(ctx context.Context, directory string
 	}
 	for _, candidate := range candidates {
 		if candidate.Kind == "image_cache" {
-			known[filepath.Join(directory, filepath.Dir(host.LayerRelativePath(candidate.CacheBuilder, candidate.CacheDiffID)))] = true
+			known[filepath.Join(directory, filepath.Dir(erofs.LayerRelativePath(candidate.CacheBuilder, candidate.CacheDiffID)))] = true
 		}
 	}
 	return inspectDirectories(directory, known, report)
@@ -248,7 +248,7 @@ func inspectDirectories(directory string, known map[string]bool, report *types.G
 			if base == "layer-cache" {
 				// Listing is diagnostic only. Unknown cache children never acquire
 				// collection authority from their names or materialized contents.
-				dir, openErr := loom.OpenCaptureDir(path)
+				dir, openErr := storage.OpenCaptureDir(path)
 				if openErr != nil {
 					report.Deferred = append(report.Deferred, types.GCItem{
 						Kind:   "unknown_artifact",

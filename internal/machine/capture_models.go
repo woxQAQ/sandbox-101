@@ -7,7 +7,7 @@ import (
 	"fmt"
 
 	"github.com/woxQAQ/haven/internal/errs"
-	"github.com/woxQAQ/haven/internal/loom"
+	"github.com/woxQAQ/haven/internal/loom/storage"
 	"github.com/woxQAQ/haven/internal/machine/internal/dbgen"
 	"github.com/woxQAQ/haven/internal/store"
 	"github.com/woxQAQ/haven/internal/workflow"
@@ -48,14 +48,14 @@ type CaptureInput struct {
 }
 
 type CaptureState struct {
-	Phase           string                `json:"phase"`
-	Boundary        *loom.CaptureBoundary `json:"boundary,omitempty"` // Recorded identities of the capture parent and publication directory.
-	ResumeRequired  bool                  `json:"resume_required"`
-	Captured        bool                  `json:"captured"`
-	Materialized    bool                  `json:"materialized"`
-	Files           map[string]string     `json:"files,omitempty"`
-	ArtifactsSynced bool                  `json:"artifacts_synced"`
-	Error           string                `json:"error,omitempty"`
+	Phase           string                   `json:"phase"`
+	Boundary        *storage.CaptureBoundary `json:"boundary,omitempty"` // Recorded identities of the capture parent and publication directory.
+	ResumeRequired  bool                     `json:"resume_required"`
+	Captured        bool                     `json:"captured"`
+	Materialized    bool                     `json:"materialized"`
+	Files           map[string]string        `json:"files,omitempty"`
+	ArtifactsSynced bool                     `json:"artifacts_synced"`
+	Error           string                   `json:"error,omitempty"`
 }
 
 type CaptureStep struct {
@@ -104,7 +104,7 @@ func LoadCaptureInTx(ctx context.Context, query *sql.Tx, operationID string) (Ca
 		return step, fmt.Errorf("%w: capture phase disagrees with its progress", errs.ErrManualRecovery)
 	}
 	step.State = state
-	if action != CaptureAction || candidate != step.Input.Snapshot.ID || instance != step.Input.Request.ExpectedInstance || !loom.ValidResourceID(candidate, "snap-") {
+	if action != CaptureAction || candidate != step.Input.Snapshot.ID || instance != step.Input.Request.ExpectedInstance || !storage.ValidResourceID(candidate, "snap-") {
 		return step, fmt.Errorf("%w: capture identity changed", errs.ErrManualRecovery)
 	}
 	if record.SourceVmID != step.Input.Source.Candidate || record.ImageDigest != step.Input.Source.Input.Resource.Config.Image {

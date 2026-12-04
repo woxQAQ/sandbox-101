@@ -8,7 +8,7 @@ import (
 
 	"github.com/woxQAQ/haven/internal/errs"
 	"github.com/woxQAQ/haven/internal/image"
-	"github.com/woxQAQ/haven/internal/loom"
+	"github.com/woxQAQ/haven/internal/loom/storage"
 	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
 	"github.com/woxQAQ/haven/internal/machine"
 	"github.com/woxQAQ/haven/internal/store"
@@ -73,7 +73,7 @@ func (p *provisioningExec) startCandidate(step machine.ResourceStep, restore boo
 	if step.State.DiskIdentity == nil {
 		return fmt.Errorf("prepared cold disk proof missing")
 	}
-	if err := loom.VerifyWritableDisk(r, *step.State.DiskIdentity); err != nil {
+	if err := storage.VerifyWritableDisk(r, *step.State.DiskIdentity); err != nil {
 		return err
 	}
 	observation, err := p.backend.Inspect(p.ctx, r)
@@ -133,11 +133,11 @@ func (p *provisioningExec) startCandidate(step machine.ResourceStep, restore boo
 		if step.Input.Restore == nil || !step.State.BackingReady {
 			return fmt.Errorf("restore start lacks backing handoff")
 		}
-		if err := loom.VerifyRestoreMaterials(step.State.Materials, r, step.Input.Restore.Snapshot.Manifest.Files, false); err != nil {
+		if err := storage.VerifyRestoreMaterials(step.State.Materials, r, step.Input.Restore.Snapshot.Manifest.Files, false); err != nil {
 			return p.failStep(step, err)
 		}
 	}
-	if err = loom.VerifyWritableDisk(r, *step.State.DiskIdentity); err != nil {
+	if err = storage.VerifyWritableDisk(r, *step.State.DiskIdentity); err != nil {
 		return err
 	}
 	return p.completeCold(step, observation)
@@ -147,7 +147,7 @@ func (p *provisioningExec) markPhase(step *machine.ResourceStep, phase string) e
 	next := step.State
 	next.Phase = phase
 	if step.Action == "cold_start" && phase == "prepared" {
-		identity, err := loom.InspectWritableDisk(step.Input.Resource)
+		identity, err := storage.InspectWritableDisk(step.Input.Resource)
 		if err != nil {
 			return err
 		}

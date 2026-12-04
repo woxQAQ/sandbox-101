@@ -9,8 +9,7 @@ import (
 	"github.com/woxQAQ/haven/internal/application"
 	"github.com/woxQAQ/haven/internal/auth"
 	"github.com/woxQAQ/haven/internal/image"
-	"github.com/woxQAQ/haven/internal/loom/host"
-	"github.com/woxQAQ/haven/internal/loom/imageimport"
+	"github.com/woxQAQ/haven/internal/loom/erofs"
 	"github.com/woxQAQ/haven/internal/store"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/workflow"
@@ -60,21 +59,21 @@ func NativeImageFixtureAt(t *testing.T, directory string) *NativeImageFixture {
 	}
 }
 
-func (fixture *NativeImageFixture) ImportOCI(ctx context.Context, options imageimport.ImageImportOptions) (host.ImageManifest, error) {
+func (fixture *NativeImageFixture) ImportOCI(ctx context.Context, options erofs.ImageImportOptions) (erofs.ImageManifest, error) {
 	root := auth.Principal{
 		Root:     true,
 		TenantID: "root",
 	}
 	accepted, err := fixture.Service.Images.AdmitImport(ctx, root, "native-"+workflow.Digest(workflow.Encode(options)), options)
 	if err != nil {
-		return host.ImageManifest{}, err
+		return erofs.ImageManifest{}, err
 	}
 	_, err = fixture.Service.OperationMonitor.WaitManagement(ctx, root, accepted.ID)
 	if err != nil {
 		if cause := fixture.Service.Workers.State(accepted.ID).Err; cause != nil {
-			return host.ImageManifest{}, cause
+			return erofs.ImageManifest{}, cause
 		}
-		return host.ImageManifest{}, err
+		return erofs.ImageManifest{}, err
 	}
 	return image.LoadManifest(ctx, fixture.DB, options.Digest)
 }
@@ -88,12 +87,12 @@ func (fixture *NativeImageFixture) ImportWork(t *testing.T, imageID string) stri
 	return filepath.Join(fixture.StateDir, "imports", id)
 }
 
-func ImportFixture(t *testing.T) (*NativeImageFixture, string, []testfixture.OCILayerFixture, host.ImageManifest) {
+func ImportFixture(t *testing.T) (*NativeImageFixture, string, []testfixture.OCILayerFixture, erofs.ImageManifest) {
 	t.Helper()
 	testfixture.RequireEROFS(t)
 	layout, layers, digest := testfixture.LayeredOCILayout(t)
 	fixture := NewNativeImageFixture(t)
-	manifest, err := fixture.ImportOCI(t.Context(), imageimport.ImageImportOptions{
+	manifest, err := fixture.ImportOCI(t.Context(), erofs.ImageImportOptions{
 		Layout:   layout,
 		Digest:   digest,
 		MaxBytes: 4 << 20,

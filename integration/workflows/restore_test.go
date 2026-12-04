@@ -7,7 +7,7 @@ import (
 	"testing"
 
 	"github.com/woxQAQ/haven/internal/errs"
-	"github.com/woxQAQ/haven/internal/loom"
+	"github.com/woxQAQ/haven/internal/loom/storage"
 	"github.com/woxQAQ/haven/internal/machine"
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
@@ -112,7 +112,7 @@ func TestHavenRestoreSourceDeletionAfterHandoff(t *testing.T) {
 	service = testapp.ReopenCloneService(t, service, backend)
 	step = testutil.AwaitColdWorker(t, service, acceptedOperation.ID)
 	cloneLiability(t, service, step, true)
-	if err = loom.VerifyRestoreMaterials(step.State.Materials, step.Input.Resource, snapshot.Manifest.Files, false); err != nil {
+	if err = storage.VerifyRestoreMaterials(step.State.Materials, step.Input.Resource, snapshot.Manifest.Files, false); err != nil {
 		t.Fatal("retained backing proof depended on deleted source", err)
 	}
 	if backend.Count("launch") != 2 {

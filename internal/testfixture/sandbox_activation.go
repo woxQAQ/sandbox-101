@@ -6,7 +6,7 @@ import (
 	"sync"
 
 	"github.com/woxQAQ/haven/internal/egress"
-	"github.com/woxQAQ/haven/internal/guest"
+	"github.com/woxQAQ/haven/internal/loom/guest"
 	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
 )
 

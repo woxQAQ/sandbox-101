@@ -9,7 +9,7 @@ import (
 
 	"github.com/woxQAQ/haven/internal/errs"
 	"github.com/woxQAQ/haven/internal/image"
-	"github.com/woxQAQ/haven/internal/loom"
+	"github.com/woxQAQ/haven/internal/loom/storage"
 	"github.com/woxQAQ/haven/internal/machine"
 	"github.com/woxQAQ/haven/internal/store"
 	"github.com/woxQAQ/haven/internal/tenant"
@@ -19,7 +19,7 @@ import (
 // AdmitRestore admits a direct resource restore of an undelivered stopped VM.
 func (p *Provisioner) AdmitRestore(ctx context.Context, request machine.RestoreRequest) (workflow.State, error) {
 	var empty workflow.State
-	if request.TenantID == "" || request.SandboxID == "" || request.Key == "" || len(request.Key) > 256 || !loom.ValidResourceID(request.SnapshotID, "snap-") || !loom.ValidResourceID(request.ExpectedInstance, "run-") || !loom.ValidResourceID(request.StopOperationID, "op-") {
+	if request.TenantID == "" || request.SandboxID == "" || request.Key == "" || len(request.Key) > 256 || !storage.ValidResourceID(request.SnapshotID, "snap-") || !storage.ValidResourceID(request.ExpectedInstance, "run-") || !storage.ValidResourceID(request.StopOperationID, "op-") {
 		return empty, fmt.Errorf("%w: restore requires scoped snapshot, stopped instance, stop proof and key", errs.ErrInvalid)
 	}
 	operationRequest := machine.NewProvisionOperationRequest(request, nil)
@@ -57,7 +57,7 @@ func (p *Provisioner) admitRestore(ctx context.Context, request machine.RestoreR
 	if err = image.VerifyFiles(manifest, filepath.Join(p.store.Directory, "images", manifest.Digest[7:])); err != nil {
 		return empty, err
 	}
-	free, err := loom.FreeBytes(p.store.Directory)
+	free, err := storage.FreeBytes(p.store.Directory)
 	if err != nil {
 		return empty, err
 	}

@@ -8,8 +8,8 @@ import (
 	"testing"
 
 	"github.com/woxQAQ/haven/internal/application"
-	"github.com/woxQAQ/haven/internal/loom"
-	"github.com/woxQAQ/haven/internal/loom/host"
+	"github.com/woxQAQ/haven/internal/loom/erofs"
+	"github.com/woxQAQ/haven/internal/loom/storage"
 	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
 	"github.com/woxQAQ/haven/internal/testfixture"
 )
@@ -45,7 +45,7 @@ func ColdServiceWithOptions(t *testing.T, options application.Options, factory f
 			t.Error(err)
 		}
 	})
-	manifest := host.ImageManifest{
+	manifest := erofs.ImageManifest{
 		Format:       1,
 		Layout:       "merged-erofs-v1",
 		Digest:       testfixture.ColdImage,
@@ -65,12 +65,12 @@ func ColdServiceWithOptions(t *testing.T, options application.Options, factory f
 		if err = os.WriteFile(path, []byte(name), 0o444); err != nil {
 			t.Fatal(err)
 		}
-		manifest.Files[name], err = loom.DigestFile(path)
+		manifest.Files[name], err = storage.DigestFile(path)
 		if err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err = loom.WriteJSON(filepath.Join(imageDir, "image.json"), manifest); err != nil {
+	if err = storage.WriteJSON(filepath.Join(imageDir, "image.json"), manifest); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = service.State.Database().Exec("INSERT INTO tenants(id,token_hash,max_sandboxes,max_storage_mib) VALUES(?,?,?,?)", "tenant", "fixture-hash", 10, 4096); err != nil {

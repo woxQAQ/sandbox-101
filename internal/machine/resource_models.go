@@ -8,8 +8,8 @@ import (
 	"reflect"
 
 	"github.com/woxQAQ/haven/internal/errs"
-	"github.com/woxQAQ/haven/internal/loom"
-	"github.com/woxQAQ/haven/internal/loom/host"
+	"github.com/woxQAQ/haven/internal/loom/erofs"
+	"github.com/woxQAQ/haven/internal/loom/storage"
 	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
 	"github.com/woxQAQ/haven/internal/machine/internal/dbgen"
 	"github.com/woxQAQ/haven/internal/store"
@@ -28,36 +28,36 @@ type QuotaDestination struct {
 
 // ResourceInput is the cross-domain intent; it is not a mutable VM record.
 type ResourceInput struct {
-	SlotAssignment         *workflow.StepInputRef  `json:"slot_assignment,omitempty"`
-	SlotBudget             tenant.SlotBudget       `json:"slot_budget"`
-	FailureSlotDestination *QuotaDestination       `json:"failure_slot_destination,omitempty"`
-	SlotDestination        *QuotaDestination       `json:"slot_destination,omitempty"`
-	StopOperation          string                  `json:"stop_operation,omitempty"`
-	Ancestors              []workflow.StepInputRef `json:"ancestors,omitempty"`
-	DiskKey                string                  `json:"disk_key"`
-	SlotOperation          string                  `json:"slot_operation"`
-	RuntimeBytes           int64                   `json:"runtime_bytes"`
-	BackingHolder          string                  `json:"backing_holder,omitempty"`
-	RestoreMaterials       *loom.RestoreMaterials  `json:"restore_materials,omitempty"`
-	Restore                *SnapshotSource         `json:"restore,omitempty"`
-	Captures               []CaptureStep           `json:"captures,omitempty"`
-	DiskIdentity           *loom.FileIdentity      `json:"disk_identity,omitempty"`
-	Resource               loomtypes.Resource      `json:"resource"`
-	Image                  host.ImageManifest      `json:"image"`
-	TenantID               string                  `json:"tenant_id"`
-	SandboxID              string                  `json:"sandbox_id"`
-	SourceOperation        string                  `json:"source_operation,omitempty"`
+	SlotAssignment         *workflow.StepInputRef    `json:"slot_assignment,omitempty"`
+	SlotBudget             tenant.SlotBudget         `json:"slot_budget"`
+	FailureSlotDestination *QuotaDestination         `json:"failure_slot_destination,omitempty"`
+	SlotDestination        *QuotaDestination         `json:"slot_destination,omitempty"`
+	StopOperation          string                    `json:"stop_operation,omitempty"`
+	Ancestors              []workflow.StepInputRef   `json:"ancestors,omitempty"`
+	DiskKey                string                    `json:"disk_key"`
+	SlotOperation          string                    `json:"slot_operation"`
+	RuntimeBytes           int64                     `json:"runtime_bytes"`
+	BackingHolder          string                    `json:"backing_holder,omitempty"`
+	RestoreMaterials       *storage.RestoreMaterials `json:"restore_materials,omitempty"`
+	Restore                *SnapshotSource           `json:"restore,omitempty"`
+	Captures               []CaptureStep             `json:"captures,omitempty"`
+	DiskIdentity           *storage.FileIdentity     `json:"disk_identity,omitempty"`
+	Resource               loomtypes.Resource        `json:"resource"`
+	Image                  erofs.ImageManifest       `json:"image"`
+	TenantID               string                    `json:"tenant_id"`
+	SandboxID              string                    `json:"sandbox_id"`
+	SourceOperation        string                    `json:"source_operation,omitempty"`
 }
 
 type ResourceState struct {
-	Materials      *loom.RestoreMaterials `json:"restore_materials,omitempty"`
-	BackingReady   bool                   `json:"backing_ready,omitempty"`
-	RestoreBlocked bool                   `json:"restore_blocked,omitempty"`
-	DiskIdentity   *loom.FileIdentity     `json:"disk_identity,omitempty"`
-	Observation    *loomtypes.Observation `json:"observation,omitempty"`
-	Phase          string                 `json:"phase"`
-	Witness        string                 `json:"result_instance,omitempty"`
-	Error          string                 `json:"error,omitempty"`
+	Materials      *storage.RestoreMaterials `json:"restore_materials,omitempty"`
+	BackingReady   bool                      `json:"backing_ready,omitempty"`
+	RestoreBlocked bool                      `json:"restore_blocked,omitempty"`
+	DiskIdentity   *storage.FileIdentity     `json:"disk_identity,omitempty"`
+	Observation    *loomtypes.Observation    `json:"observation,omitempty"`
+	Phase          string                    `json:"phase"`
+	Witness        string                    `json:"result_instance,omitempty"`
+	Error          string                    `json:"error,omitempty"`
 }
 
 type ResourceStep struct {

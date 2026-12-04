@@ -10,16 +10,15 @@ import (
 
 	"github.com/woxQAQ/haven/internal/errs"
 	"github.com/woxQAQ/haven/internal/image/internal/dbgen"
-	"github.com/woxQAQ/haven/internal/loom/host"
-	"github.com/woxQAQ/haven/internal/loom/imageimport"
+	"github.com/woxQAQ/haven/internal/loom/erofs"
 	"github.com/woxQAQ/haven/internal/store"
 	"github.com/woxQAQ/haven/internal/workflow"
 )
 
 // preparedWork is formed only after the phase has checked its frozen plan and
 // preparation receipt. The effects retain those exact values through the call.
-func (step imageImportStep) preparedWork(state string) imageimport.ImportWork {
-	return imageimport.ImportWork{
+func (step imageImportStep) preparedWork(state string) erofs.ImportWork {
+	return erofs.ImportWork{
 		StateRoot:   state,
 		OperationID: step.OperationID,
 		Plan:        *step.Input.Plan,
@@ -47,7 +46,7 @@ func (i *Images) runImageImport(step imageImportStep) (returned error) {
 			if err := i.saveImageImport(&step, "prepare_intent"); err != nil {
 				return err
 			}
-			boundary, err := imageimport.PrepareImageImport(i.directory, step.OperationID)
+			boundary, err := erofs.PrepareImageImport(i.directory, step.OperationID)
 			if err != nil {
 				return err
 			}
@@ -84,7 +83,7 @@ func (i *Images) runImageImport(step imageImportStep) (returned error) {
 				if err := i.saveImageImport(&step, "layer_intent"); err != nil {
 					return err
 				}
-				proof, err := step.preparedWork(i.directory).MaterializeLayer(i.ctx, len(step.State.Layers), host.LayerLimits{
+				proof, err := step.preparedWork(i.directory).MaterializeLayer(i.ctx, len(step.State.Layers), erofs.LayerLimits{
 					MaxBytes: step.Input.Options.MaxBytes - bytes,
 					MaxFiles: step.Input.Options.MaxFiles - files,
 				})

@@ -6,7 +6,7 @@ import (
 	"testing"
 
 	"github.com/woxQAQ/haven/internal/image"
-	"github.com/woxQAQ/haven/internal/loom/host"
+	"github.com/woxQAQ/haven/internal/loom/erofs"
 	"github.com/woxQAQ/haven/internal/testapp"
 )
 
@@ -30,7 +30,7 @@ func TestInventoryVerifiesCacheAfterTransaction(t *testing.T) {
 	if err = tx.QueryRowContext(ctx, `SELECT builder,diff_id FROM image_caches WHERE source_operation_id=?`, failed.ID).Scan(&builder, &diffID); err != nil {
 		t.Fatal(err)
 	}
-	cacheDir := filepath.Dir(filepath.Join(directory, host.LayerRelativePath(builder, diffID)))
+	cacheDir := filepath.Dir(filepath.Join(directory, erofs.LayerRelativePath(builder, diffID)))
 	if err = os.Rename(cacheDir, cacheDir+".saved"); err != nil {
 		t.Fatal(err)
 	}

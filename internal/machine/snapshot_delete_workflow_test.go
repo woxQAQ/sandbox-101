@@ -12,7 +12,7 @@ import (
 
 	"github.com/woxQAQ/haven/internal/application"
 	"github.com/woxQAQ/haven/internal/errs"
-	"github.com/woxQAQ/haven/internal/loom"
+	"github.com/woxQAQ/haven/internal/loom/storage"
 	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
 	"github.com/woxQAQ/haven/internal/machine"
 	"github.com/woxQAQ/haven/internal/sandbox"
@@ -330,7 +330,7 @@ func TestHavenSnapshotDelete(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if err = loom.VerifyRestoreMaterials(source.State.Materials, source.Input.Resource, source.Input.Restore.Snapshot.Manifest.Files, false); err != nil {
+				if err = storage.VerifyRestoreMaterials(source.State.Materials, source.Input.Resource, source.Input.Restore.Snapshot.Manifest.Files, false); err != nil {
 					t.Fatal("deletion damaged retained backing", err)
 				}
 				release, err := service.VMReclamation.AdmitRelease(context.Background(), machine.ReleaseRequest{

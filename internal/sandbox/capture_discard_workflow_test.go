@@ -12,7 +12,7 @@ import (
 
 	"github.com/woxQAQ/haven/internal/application"
 	"github.com/woxQAQ/haven/internal/errs"
-	"github.com/woxQAQ/haven/internal/loom"
+	"github.com/woxQAQ/haven/internal/loom/storage"
 	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
 	"github.com/woxQAQ/haven/internal/machine"
 	"github.com/woxQAQ/haven/internal/sandbox"
@@ -265,7 +265,7 @@ func TestHavenCaptureDiscard(t *testing.T) {
 					t.Fatal("capture directory retained", path, err)
 				}
 			}
-			if err = loom.VerifyWritableDisk(failed.Input.Source.Input.Resource, *failed.Input.Source.State.DiskIdentity); err != nil {
+			if err = storage.VerifyWritableDisk(failed.Input.Source.Input.Resource, *failed.Input.Source.State.DiskIdentity); err != nil {
 				t.Fatal("cleanup removed source disk", err)
 			}
 			current, err := machine.LoadCapture(context.Background(), service.State.Database(), failed.OperationID)

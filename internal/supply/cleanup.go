@@ -9,7 +9,7 @@ import (
 
 	"github.com/woxQAQ/haven/internal/auth"
 	"github.com/woxQAQ/haven/internal/errs"
-	"github.com/woxQAQ/haven/internal/loom"
+	"github.com/woxQAQ/haven/internal/loom/storage"
 	"github.com/woxQAQ/haven/internal/machine"
 	"github.com/woxQAQ/haven/internal/sandbox"
 	"github.com/woxQAQ/haven/internal/store"
@@ -152,7 +152,7 @@ func (sc *SupplyCleanup) RetireWarmRefill(ctx context.Context, id string) error 
 
 func (sc *SupplyCleanup) AdmitSupplyCleanup(ctx context.Context, principal auth.Principal, key string, request SupplyCleanupRequest) (workflow.State, error) {
 	var empty workflow.State
-	if !principal.Root || principal.TenantID == "" || principal.SandboxID != "" || key == "" || len(key) > 256 || !loom.ValidResourceID(request.OperationID, "op-") {
+	if !principal.Root || principal.TenantID == "" || principal.SandboxID != "" || key == "" || len(key) > 256 || !storage.ValidResourceID(request.OperationID, "op-") {
 		return empty, fmt.Errorf("%w: supply cleanup requires management authority, original operation and key", errs.ErrInvalid)
 	}
 	releaseKey := sc.nodeIdempotencyLocks.Lock(key)

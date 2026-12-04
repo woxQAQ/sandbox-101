@@ -26,7 +26,7 @@ import (
 	"golang.org/x/sys/unix"
 	_ "modernc.org/sqlite"
 
-	engine "github.com/woxQAQ/haven/internal/loom/host"
+	"github.com/woxQAQ/haven/internal/loom/ch"
 	"github.com/woxQAQ/haven/internal/machine"
 	pb "github.com/woxQAQ/haven/protocol"
 	"github.com/woxQAQ/haven/sdk"
@@ -218,8 +218,8 @@ func TestHavenRuntimeLifecycle(t *testing.T) {
 			"engine storage: bindfs over private tmpfs size=24g,nr_inodes=300000; unchanged permissions and real backing quotas\ntransient service: MemoryMax=8G,MemorySwapMax=0,TasksMax=2048\nnetwork: fresh disconnected netns, forwarding policy DROP, admission sets size=1024\nio.max="+ioMax+" (backing is tmpfs; this suite does not prove block-I/O enforcement)\n",
 		),
 	)
-	backend := engine.NewCloudHypervisor(
-		engine.CloudHypervisorOptions{
+	backend := ch.NewCloudHypervisor(
+		ch.CloudHypervisorOptions{
 			Binary:       filepath.Join(materials, "cloud-hypervisor"),
 			BuildReceipt: filepath.Join(materials, "cloud-hypervisor.json"),
 			CgroupRoot:   cgroup,
@@ -1239,7 +1239,7 @@ func (scenario runtimeScenario) probeGuestTCP(t *testing.T, ctx context.Context)
 // no SQL writes, admission, lifecycle operations or daemon control protocol.
 type vmInventory struct {
 	db           *sql.DB
-	backend      *engine.CloudHypervisor
+	backend      *ch.CloudHypervisor
 	ownedBackend bool
 }
 
@@ -1255,14 +1255,14 @@ type vmObservation struct {
 	NetworkPolicyInstance string
 }
 
-func newVMInventory(t *testing.T, state string, backends ...*engine.CloudHypervisor) *vmInventory {
+func newVMInventory(t *testing.T, state string, backends ...*ch.CloudHypervisor) *vmInventory {
 	t.Helper()
 	inventory := &vmInventory{}
 	if len(backends) == 1 {
 		inventory.backend = backends[0]
 	} else {
 		inventory.ownedBackend = true
-		inventory.backend = engine.NewCloudHypervisor(engine.CloudHypervisorOptions{
+		inventory.backend = ch.NewCloudHypervisor(ch.CloudHypervisorOptions{
 			Binary:       requireEnv(t, "SANDBOX_E2E_HYPERVISOR"),
 			BuildReceipt: requireEnv(t, "SANDBOX_E2E_BUILD_RECEIPT"),
 			CgroupRoot:   requireEnv(t, "SANDBOX_E2E_CGROUP_ROOT"),

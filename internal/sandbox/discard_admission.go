@@ -9,7 +9,7 @@ import (
 	"reflect"
 
 	"github.com/woxQAQ/haven/internal/errs"
-	"github.com/woxQAQ/haven/internal/loom"
+	"github.com/woxQAQ/haven/internal/loom/storage"
 	"github.com/woxQAQ/haven/internal/machine"
 	"github.com/woxQAQ/haven/internal/sandbox/internal/dbgen"
 	"github.com/woxQAQ/haven/internal/store"
@@ -100,7 +100,7 @@ func (vr *VMReclamation) AdmitDiscard(ctx context.Context, request DiscardReques
 
 func (vr *VMReclamation) AdmitDiscardForParent(ctx context.Context, request DiscardRequest, parent machine.ResourceParent) (workflow.State, error) {
 	var empty workflow.State
-	if request.TenantID == "" || request.SandboxID == "" || request.Key == "" || len(request.Key) > 256 || !loom.ValidResourceID(request.FailedOperationID, "op-") || !loom.ValidResourceID(request.ExpectedInstance, "run-") {
+	if request.TenantID == "" || request.SandboxID == "" || request.Key == "" || len(request.Key) > 256 || !storage.ValidResourceID(request.FailedOperationID, "op-") || !storage.ValidResourceID(request.ExpectedInstance, "run-") {
 		return empty, fmt.Errorf("%w: discard requires sandbox, failed operation, candidate instance and key", errs.ErrInvalid)
 	}
 	frozen := request.operationRequest()
