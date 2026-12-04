@@ -8,8 +8,6 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
-	"sync"
-	"sync/atomic"
 
 	"github.com/woxQAQ/haven/authorization"
 	"github.com/woxQAQ/haven/credentials"
@@ -52,7 +50,6 @@ type ForkDependencies struct {
 type Forks struct {
 	store                  store.Handle
 	ctx                    context.Context
-	storeWriteMu           *sync.Mutex
 	admissionGate          execution.AdmissionGate
 	tenantIdempotencyLocks *operation.IdempotencyLocks
 	forkBatchLocks         execution.KeyedLocks[string]
@@ -62,7 +59,6 @@ type Forks struct {
 	catalog                *Catalog
 	identity               *operation.RetryIdentity
 	admissionPolicy        *AdmissionPolicy
-	availability           *atomic.Bool
 	operationMonitor       *operation.Monitor
 	provisioning           *Provisioner
 	captures               *machine.Captures
@@ -79,7 +75,6 @@ func NewForks(state *store.State, dependencies ForkDependencies, options ForkOpt
 	return &Forks{
 		store:                  state.Handle(),
 		ctx:                    rt.Workers.Context(),
-		storeWriteMu:           rt.StoreWriteMu,
 		admissionGate:          rt.AdmissionGate,
 		tenantIdempotencyLocks: dependencies.TenantIdempotencyLocks,
 		workers:                rt.Workers,
@@ -88,7 +83,6 @@ func NewForks(state *store.State, dependencies ForkDependencies, options ForkOpt
 		catalog:                NewCatalog(state.Database()),
 		identity:               dependencies.CommandIdentity,
 		admissionPolicy:        dependencies.AdmissionPolicy,
-		availability:           dependencies.Availability,
 		operationMonitor:       dependencies.OperationMonitor,
 		provisioning:           dependencies.Provisioning,
 		captures:               dependencies.Captures,
@@ -335,7 +329,10 @@ func forkSnapshotInTx(ctx context.Context, tx *sql.Tx, step ForkStep, doc forkPr
 		return nil, forkDependencyError("capture step", err)
 	}
 	source := step.Input.Source
-	link, err := dbgen.New(tx).GetStep(ctx, dbgen.GetStepParams{OperationID: step.OperationID, StepKey: "link:capture"})
+	link, err := dbgen.New(tx).GetStep(ctx, dbgen.GetStepParams{
+		OperationID: step.OperationID,
+		StepKey:     "link:capture",
+	})
 	if err != nil {
 		return nil, forkDependencyError("capture link", err)
 	}
@@ -527,24 +524,15 @@ func writeForkTransition(ctx context.Context, tx *sql.Tx, step ForkStep, next Fo
 }
 
 func (f *Forks) saveFork(step *ForkStep, state ForkState) error {
-	f.storeWriteMu.Lock()
-	defer f.storeWriteMu.Unlock()
-	tx, err := f.store.Database.BeginTx(f.ctx, nil)
-	if err != nil {
+	if err := store.WithWriteTx(f.ctx, f.store.Database, func(tx *sql.Tx) error {
+		if err := transitionFork(f.ctx, tx, *step, state, "running"); err != nil {
+			return err
+		}
+		// The new compensation phase must already have its failed capture receipt
+		// or its original publication and branch links before the decision commits.
+		_, err := LoadForkInTx(f.ctx, tx, step.OperationID)
 		return err
-	}
-	defer func() {
-		_ = tx.Rollback()
-	}()
-	if err = transitionFork(f.ctx, tx, *step, state, "running"); err != nil {
-		return err
-	}
-	// The new compensation phase must already have its failed capture receipt
-	// or its original publication and branch links before the decision commits.
-	if _, err = LoadForkInTx(f.ctx, tx, step.OperationID); err != nil {
-		return err
-	}
-	if err = tx.Commit(); err != nil {
+	}); err != nil {
 		return err
 	}
 	step.State, step.Status = state, "running"

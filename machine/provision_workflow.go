@@ -18,14 +18,10 @@ import (
 )
 
 func (p *Provisioning) runCold(step ResourceStep) error {
-	p.storeWriteMu.Lock()
-	tx, err := p.store.Database.BeginTx(p.ctx, nil)
-	if err == nil {
-		_, _, _, err = p.collaborator.VerifyProvisionIntent(p.proofs, p.ctx, tx, step)
-		err = errors.Join(err, tx.Rollback())
-	}
-	p.storeWriteMu.Unlock()
-	if err != nil {
+	if _, err := store.WithReadTx(p.ctx, p.store.Database, func(tx *sql.Tx) (struct{}, error) {
+		_, _, _, err := p.collaborator.VerifyProvisionIntent(p.proofs, p.ctx, tx, step)
+		return struct{}{}, err
+	}); err != nil {
 		return err
 	}
 	r := step.Input.Resource
@@ -186,43 +182,36 @@ func (p *Provisioning) markPhase(step *ResourceStep, phase string) error {
 		}
 		next.DiskIdentity = &identity
 	}
-	p.storeWriteMu.Lock()
-	defer p.storeWriteMu.Unlock()
-	tx, err := p.store.Database.BeginTx(p.ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		_ = tx.Rollback()
-	}()
-	if _, _, _, err = p.collaborator.VerifyProvisionIntent(p.proofs, p.ctx, tx, *step); err != nil {
-		return err
-	}
-	if err = transitionResource(p.ctx, tx, *step, next, "running"); err != nil {
-		return err
-	}
-	if (step.Action == "cold_start" || step.Action == "clone" || step.Action == "restore") && (phase == "prepared" || phase == "launch_intent") {
-		instance := ""
-		if phase == "launch_intent" {
-			instance = step.Input.Resource.Instance
-		}
-		if err = store.RequireOne(dbgen.New(tx).RecordCreatedInstance(p.ctx, dbgen.RecordCreatedInstanceParams{
-			ID:              step.Candidate,
-			CurrentInstance: instance,
-			OperationID: sql.NullString{
-				String: step.OperationID,
-				Valid:  true,
-			},
-		})); err != nil {
+	if err := store.WithWriteTx(p.ctx, p.store.Database, func(tx *sql.Tx) error {
+		if _, _, _, err := p.collaborator.VerifyProvisionIntent(p.proofs, p.ctx, tx, *step); err != nil {
 			return err
 		}
-	}
-	if step.Action == "cold_start" && phase == "prepared" {
-		if err = recordVersionDisk(p.ctx, tx, step, next.DiskIdentity); err != nil {
+		if err := transitionResource(p.ctx, tx, *step, next, "running"); err != nil {
 			return err
 		}
-	}
-	if err = tx.Commit(); err != nil {
+		if (step.Action == "cold_start" || step.Action == "clone" || step.Action == "restore") && (phase == "prepared" || phase == "launch_intent") {
+			instance := ""
+			if phase == "launch_intent" {
+				instance = step.Input.Resource.Instance
+			}
+			if err := store.RequireOne(dbgen.New(tx).RecordCreatedInstance(p.ctx, dbgen.RecordCreatedInstanceParams{
+				ID:              step.Candidate,
+				CurrentInstance: instance,
+				OperationID: sql.NullString{
+					String: step.OperationID,
+					Valid:  true,
+				},
+			})); err != nil {
+				return err
+			}
+		}
+		if step.Action == "cold_start" && phase == "prepared" {
+			if err := recordVersionDisk(p.ctx, tx, step, next.DiskIdentity); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
 		return err
 	}
 	step.State, step.Status = next, "running"
@@ -236,170 +225,165 @@ func (p *Provisioning) failStep(step ResourceStep, cause error) error {
 	if p.ctx.Err() != nil {
 		return p.ctx.Err()
 	}
-	p.storeWriteMu.Lock()
-	defer p.storeWriteMu.Unlock()
-	tx, err := p.store.Database.BeginTx(p.ctx, nil)
-	if err != nil {
-		return errors.Join(cause, err)
-	}
-	defer func() {
-		_ = tx.Rollback()
-	}()
-	current, err := LoadResourceStepInTx(p.ctx, tx, step.OperationID)
-	if err != nil {
-		return errors.Join(cause, err)
-	}
-	if operation.IsTerminal(current.Status) {
-		return cause
-	}
-	if current.Hash != step.Hash || !reflect.DeepEqual(current.State, step.State) {
-		return fmt.Errorf("failed step ownership changed")
-	}
-	next := step.State
-	if step.Input.Restore != nil {
-		next.RestoreBlocked = true
-	}
-	next.Error = "resource effect failed; responsibility retained for inspection"
-	if err = p.collaborator.FailActivation(p.ctx, tx, step.OperationID); err != nil {
-		return err
-	}
-	if err = transitionResource(p.ctx, tx, current, next, "failed"); err != nil {
-		return errors.Join(cause, err)
-	}
-	status, result, err := operation.NewInTx(tx).StatusAndResult(p.ctx, step.OperationID)
-	if err != nil {
-		return errors.Join(cause, err)
-	}
-	if err = store.RequireOne(dbgen.New(tx).InsertBlockedCleanup(p.ctx, dbgen.InsertBlockedCleanupParams{
-		ID:           "blocked:" + step.OperationID,
-		OperationID:  step.OperationID,
-		ResourceKind: "vm",
-		ResourceID:   step.Candidate,
-		StepKey:      step.Key,
-		WitnessHash:  step.Hash,
-	})); err != nil {
-		return errors.Join(cause, err)
-	}
-	if !operation.IsTerminal(status) {
-		result.Error = next.Error
-		if err = p.finalizer.Apply(p.ctx, tx, operation.Fail(step.OperationID, result)); err != nil {
-			return errors.Join(cause, err)
+	var exactErr error
+	err := store.WithWriteTx(p.ctx, p.store.Database, func(tx *sql.Tx) error {
+		current, err := LoadResourceStepInTx(p.ctx, tx, step.OperationID)
+		if err != nil {
+			return err
 		}
+		if operation.IsTerminal(current.Status) {
+			return nil
+		}
+		if current.Hash != step.Hash || !reflect.DeepEqual(current.State, step.State) {
+			exactErr = fmt.Errorf("failed step ownership changed")
+			return exactErr
+		}
+		next := step.State
+		if step.Input.Restore != nil {
+			next.RestoreBlocked = true
+		}
+		next.Error = "resource effect failed; responsibility retained for inspection"
+		if err = p.collaborator.FailActivation(p.ctx, tx, step.OperationID); err != nil {
+			exactErr = err
+			return err
+		}
+		if err = transitionResource(p.ctx, tx, current, next, "failed"); err != nil {
+			return err
+		}
+		status, result, err := operation.NewInTx(tx).StatusAndResult(p.ctx, step.OperationID)
+		if err != nil {
+			return err
+		}
+		if err = store.RequireOne(dbgen.New(tx).InsertBlockedCleanup(p.ctx, dbgen.InsertBlockedCleanupParams{
+			ID:           "blocked:" + step.OperationID,
+			OperationID:  step.OperationID,
+			ResourceKind: "vm",
+			ResourceID:   step.Candidate,
+			StepKey:      step.Key,
+			WitnessHash:  step.Hash,
+		})); err != nil {
+			return err
+		}
+		if !operation.IsTerminal(status) {
+			result.Error = next.Error
+			if err = p.finalizer.Apply(p.ctx, tx, operation.Fail(step.OperationID, result)); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if exactErr != nil {
+		return exactErr
 	}
-	if err = tx.Commit(); err != nil {
+	if err != nil {
 		return errors.Join(cause, err)
 	}
 	return cause
 }
 
 func (p *Provisioning) completeCold(step ResourceStep, observation loomtypes.Observation) error {
-	p.storeWriteMu.Lock()
-	defer p.storeWriteMu.Unlock()
-	tx, err := p.store.Database.BeginTx(p.ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		_ = tx.Rollback()
-	}()
-	current, err := LoadResourceStepInTx(p.ctx, tx, step.OperationID)
-	if err != nil {
-		return err
-	}
-	if operation.IsTerminal(current.Status) {
-		return nil
-	}
-	if current.Hash != step.Hash || !reflect.DeepEqual(current.Input, step.Input) || !reflect.DeepEqual(current.State, step.State) || current.State.Phase != "agent_ready" || current.State.DiskIdentity == nil || current.State.Witness != "" {
-		return fmt.Errorf("cold completion lacks its original ready candidate")
-	}
-	currentMachine, record, result, err := p.collaborator.VerifyProvisionIntent(p.proofs, p.ctx, tx, current)
-	if err != nil {
-		return err
-	}
-	r := currentMachine.Resource
-	if err = store.RequireOne(dbgen.New(tx).CompleteStart(p.ctx, dbgen.CompleteStartParams{
-		ID:              r.VMID,
-		CurrentInstance: r.Instance,
-		OperationID: sql.NullString{
-			String: step.OperationID,
-			Valid:  true,
-		},
-		ObservationHash: observationHash(&observation),
-	})); err != nil {
-		return err
-	}
-	if err = store.RequireOne(dbgen.New(tx).PublishInstanceObservation(p.ctx, dbgen.PublishInstanceObservationParams{
-		Instance:        r.Instance,
-		VmID:            r.VMID,
-		OperationID:     step.OperationID,
-		ResourceHash:    operation.Digest(operation.Encode(r)),
-		ObservationHash: observationHash(&observation),
-	})); err != nil {
-		return err
-	}
-	if err = p.collaborator.PublishInstance(p.ctx, tx, record, r.Instance); err != nil {
-		return err
-	}
-	if err = quota.AddCost(p.ctx, tx, quota.Cost{
-		CostIdentity: quota.CostIdentity{
+	alreadyTerminal := false
+	if err := store.WithWriteTx(p.ctx, p.store.Database, func(tx *sql.Tx) error {
+		current, err := LoadResourceStepInTx(p.ctx, tx, step.OperationID)
+		if err != nil {
+			return err
+		}
+		if operation.IsTerminal(current.Status) {
+			alreadyTerminal = true
+			return nil
+		}
+		if current.Hash != step.Hash || !reflect.DeepEqual(current.Input, step.Input) || !reflect.DeepEqual(current.State, step.State) || current.State.Phase != "agent_ready" || current.State.DiskIdentity == nil || current.State.Witness != "" {
+			return fmt.Errorf("cold completion lacks its original ready candidate")
+		}
+		currentMachine, record, result, err := p.collaborator.VerifyProvisionIntent(p.proofs, p.ctx, tx, current)
+		if err != nil {
+			return err
+		}
+		r := currentMachine.Resource
+		if err = store.RequireOne(dbgen.New(tx).CompleteStart(p.ctx, dbgen.CompleteStartParams{
+			ID:              r.VMID,
+			CurrentInstance: r.Instance,
+			OperationID: sql.NullString{
+				String: step.OperationID,
+				Valid:  true,
+			},
+			ObservationHash: observationHash(&observation),
+		})); err != nil {
+			return err
+		}
+		if err = store.RequireOne(dbgen.New(tx).PublishInstanceObservation(p.ctx, dbgen.PublishInstanceObservationParams{
+			Instance:        r.Instance,
+			VmID:            r.VMID,
+			OperationID:     step.OperationID,
+			ResourceHash:    operation.Digest(operation.Encode(r)),
+			ObservationHash: observationHash(&observation),
+		})); err != nil {
+			return err
+		}
+		if err = p.collaborator.PublishInstance(p.ctx, tx, record, r.Instance); err != nil {
+			return err
+		}
+		if err = quota.AddCost(p.ctx, tx, quota.Cost{
+			CostIdentity: quota.CostIdentity{
+				TenantID:        record.TenantID,
+				Kind:            "vm_disk",
+				Key:             current.Input.DiskKey,
+				SourceOperation: step.OperationID,
+			},
+			StorageMiB: r.Config.Shape.DiskMiB,
+		}); err != nil {
+			return err
+		}
+		// The sandbox row published above owns the disk charge; the staging budget
+		// retires only after this step reaches its terminal state, and both proofs
+		// name the business row that answers for the charge.
+		next := current.State
+		next.Phase, next.Witness, next.Observation = "complete", r.Instance, &observation
+		if err = transitionResource(p.ctx, tx, current, next, "succeeded"); err != nil {
+			return err
+		}
+		disk := quota.CostIdentity{
 			TenantID:        record.TenantID,
 			Kind:            "vm_disk",
 			Key:             current.Input.DiskKey,
 			SourceOperation: step.OperationID,
-		},
-		StorageMiB: r.Config.Shape.DiskMiB,
+		}
+		count, err := CountCostHolder(p.ctx, tx, disk, CostHolder{
+			Kind: "active_use",
+			ID:   "sandbox:" + record.ID,
+		})
+		if err != nil || count != 1 {
+			return fmt.Errorf("started generation disk custody changed: %v", err)
+		}
+		pending := quota.CostIdentity{
+			TenantID:        record.TenantID,
+			Kind:            "pending_storage",
+			Key:             step.OperationID + ":resource",
+			SourceOperation: step.OperationID,
+		}
+		count, err = CountCostHolders(p.ctx, tx, pending)
+		if err == nil && count == 1 {
+			count, err = CountCostHolder(p.ctx, tx, pending, CostHolder{
+				Kind: "engine_dependency",
+				ID:   step.OperationID + ":resource",
+			})
+		}
+		if err != nil || count != 1 {
+			return fmt.Errorf("provision staging custody changed: %d %v", count, err)
+		}
+		if err = quota.RetireCostAtKey(p.ctx, tx, record.TenantID, "pending_storage", step.OperationID+":resource"); err != nil {
+			return err
+		}
+		result.ResourceReady = true
+		if err = operation.NewInTx(tx).MarkRunningWithResult(p.ctx, step.OperationID, result); err != nil {
+			return err
+		}
+		return p.fault("completion_before_commit")
 	}); err != nil {
 		return err
 	}
-	// The sandbox row published above owns the disk charge; the staging budget
-	// retires only after this step reaches its terminal state, and both proofs
-	// name the business row that answers for the charge.
-	next := current.State
-	next.Phase, next.Witness, next.Observation = "complete", r.Instance, &observation
-	if err = transitionResource(p.ctx, tx, current, next, "succeeded"); err != nil {
-		return err
-	}
-	disk := quota.CostIdentity{
-		TenantID:        record.TenantID,
-		Kind:            "vm_disk",
-		Key:             current.Input.DiskKey,
-		SourceOperation: step.OperationID,
-	}
-	count, err := CountCostHolder(p.ctx, tx, disk, CostHolder{
-		Kind: "active_use",
-		ID:   "sandbox:" + record.ID,
-	})
-	if err != nil || count != 1 {
-		return fmt.Errorf("started generation disk custody changed: %v", err)
-	}
-	pending := quota.CostIdentity{
-		TenantID:        record.TenantID,
-		Kind:            "pending_storage",
-		Key:             step.OperationID + ":resource",
-		SourceOperation: step.OperationID,
-	}
-	count, err = CountCostHolders(p.ctx, tx, pending)
-	if err == nil && count == 1 {
-		count, err = CountCostHolder(p.ctx, tx, pending, CostHolder{
-			Kind: "engine_dependency",
-			ID:   step.OperationID + ":resource",
-		})
-	}
-	if err != nil || count != 1 {
-		return fmt.Errorf("provision staging custody changed: %d %v", count, err)
-	}
-	if err = quota.RetireCostAtKey(p.ctx, tx, record.TenantID, "pending_storage", step.OperationID+":resource"); err != nil {
-		return err
-	}
-	result.ResourceReady = true
-	if err = operation.NewInTx(tx).MarkRunningWithResult(p.ctx, step.OperationID, result); err != nil {
-		return err
-	}
-	if err = p.fault("completion_before_commit"); err != nil {
-		return err
-	}
-	if err = tx.Commit(); err != nil {
-		return err
+	if alreadyTerminal {
+		return nil
 	}
 	return p.fault("step_completed")
 }

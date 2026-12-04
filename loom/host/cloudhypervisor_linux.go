@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 
 	"golang.org/x/sys/unix"
 
@@ -32,6 +33,9 @@ type CloudHypervisorOptions struct {
 	UID          uint32
 	GID          uint32
 	IOMax        string
+	// ConsoleMode controls the guest virtio console mode ("Null" default to prevent
+	// unbounded guest writes to console.log, or "Tty" to capture guest boot output).
+	ConsoleMode string
 }
 
 type BuildReceipt struct {
@@ -46,14 +50,26 @@ type HostPolicy struct {
 	NetworkQuotas bool `json:"network_quotas"`
 }
 
+type fileStamp struct {
+	dev   uint64
+	ino   uint64
+	size  int64
+	mtime int64
+}
+
+type hostPreflightStamp struct {
+	binary      fileStamp
+	receipt     fileStamp
+	hostPolicy  fileStamp
+	cgroupCtrl  string
+	ipForwardOK bool
+}
+
 type CloudHypervisor struct {
-	opts    CloudHypervisorOptions
-	mu      sync.Mutex
-	epoll   int
-	watched map[int]int
-	events  chan struct{}
-	done    chan struct{}
-	once    sync.Once
+	opts           CloudHypervisorOptions
+	preflightMu    sync.Mutex
+	preflightValid bool
+	preflightStamp hostPreflightStamp
 }
 
 var _ loomtypes.Backend = (*CloudHypervisor)(nil)
@@ -74,18 +90,16 @@ func NewCloudHypervisor(opts CloudHypervisorOptions) *CloudHypervisor {
 	if opts.GID == 0 {
 		opts.GID = 65534
 	}
-	b := &CloudHypervisor{
-		opts:    opts,
-		epoll:   -1,
-		watched: map[int]int{},
-		events:  make(chan struct{}, 1),
-		done:    make(chan struct{}),
+	if opts.ConsoleMode == "" {
+		opts.ConsoleMode = "Null"
 	}
-	return b
+	return &CloudHypervisor{
+		opts: opts,
+	}
 }
 
-func (b *CloudHypervisor) RequiresImageCatalog() bool {
-	return true
+func (b *CloudHypervisor) Close() error {
+	return nil
 }
 
 func (b *CloudHypervisor) Compatibility() string {
@@ -94,6 +108,50 @@ func (b *CloudHypervisor) Compatibility() string {
 		return "cloud-hypervisor/" + CloudHypervisorCommit + "/unverified"
 	}
 	return "cloud-hypervisor/" + CloudHypervisorCommit + "/" + r.SHA256 + "/" + cloudBuildFeatures + "/layout-v2"
+}
+
+func statStamp(path string) (fileStamp, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return fileStamp{}, err
+	}
+	st := info.Sys().(*syscall.Stat_t)
+	return fileStamp{
+		dev:   uint64(st.Dev),
+		ino:   st.Ino,
+		size:  info.Size(),
+		mtime: info.ModTime().UnixNano(),
+	}, nil
+}
+
+func (b *CloudHypervisor) currentPreflightStamp() (hostPreflightStamp, error) {
+	bin, err := statStamp(b.opts.Binary)
+	if err != nil {
+		return hostPreflightStamp{}, err
+	}
+	rcpt, err := statStamp(b.opts.BuildReceipt)
+	if err != nil {
+		return hostPreflightStamp{}, err
+	}
+	pol, err := statStamp(b.opts.HostPolicy)
+	if err != nil {
+		return hostPreflightStamp{}, err
+	}
+	controllers, err := os.ReadFile(filepath.Join(b.opts.CgroupRoot, "cgroup.subtree_control"))
+	if err != nil {
+		return hostPreflightStamp{}, err
+	}
+	forwarding, err := os.ReadFile("/proc/sys/net/ipv4/ip_forward")
+	if err != nil {
+		return hostPreflightStamp{}, err
+	}
+	return hostPreflightStamp{
+		binary:      bin,
+		receipt:     rcpt,
+		hostPolicy:  pol,
+		cgroupCtrl:  strings.TrimSpace(string(controllers)),
+		ipForwardOK: strings.TrimSpace(string(forwarding)) == "1",
+	}, nil
 }
 
 func (b *CloudHypervisor) checkHostPolicy(ctx context.Context) error {
@@ -123,9 +181,37 @@ func (b *CloudHypervisor) ValidateHostConfig(ctx context.Context, c loomtypes.Co
 	if err := CheckConfig(&c); err != nil {
 		return err
 	}
+	if b.opts.ConsoleMode != "" && b.opts.ConsoleMode != "Null" && b.opts.ConsoleMode != "Off" && b.opts.ConsoleMode != "Tty" {
+		return fmt.Errorf("unsupported console mode %q", b.opts.ConsoleMode)
+	}
 	if os.Geteuid() != 0 {
 		return errors.New("real backend requires root for namespace/cgroup setup")
 	}
+	// Fast path: reuse verified host qualification when binary, receipts, cgroup
+	// controllers, and IPv4 forwarding state are unchanged since last verification.
+	b.preflightMu.Lock()
+	if b.preflightValid {
+		stamp, err := b.currentPreflightStamp()
+		if err == nil && stamp == b.preflightStamp {
+			b.preflightMu.Unlock()
+			return nil
+		}
+	}
+	b.preflightMu.Unlock()
+
+	if err := b.validateHostEnvironment(ctx); err != nil {
+		return err
+	}
+	if stamp, err := b.currentPreflightStamp(); err == nil {
+		b.preflightMu.Lock()
+		b.preflightStamp = stamp
+		b.preflightValid = true
+		b.preflightMu.Unlock()
+	}
+	return nil
+}
+
+func (b *CloudHypervisor) validateHostEnvironment(ctx context.Context) error {
 	for _, tool := range []string{
 		"ip",
 		"nft",

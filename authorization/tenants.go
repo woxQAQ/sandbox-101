@@ -2,58 +2,44 @@ package authorization
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
-	"sync"
 
+	"github.com/woxQAQ/haven/execution"
 	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/store"
 	"github.com/woxQAQ/haven/types"
 )
 
-// ClosingReader exposes the admission barrier without granting shutdown control.
-type ClosingReader interface {
-	// Closing reports whether shutdown has closed admission to new work.
-	Closing() bool
-}
-
-// Tenants manages credentials and admission budgets. The admission guard is the
-// same instance used by resource transactions and final store shutdown.
+// Tenants manages credentials and admission budgets.
 type Tenants struct {
-	repository     *Repository
-	storeWriteMu   sync.Locker
-	lifetime       ClosingReader
-	manualRecovery bool
+	database      store.TransactionalDB
+	admissionGate execution.AdmissionGate
 }
 
 type TenantDependencies struct {
-	StoreWriteMu   sync.Locker
-	Lifetime       ClosingReader
-	ManualRecovery bool
+	AdmissionGate execution.AdmissionGate
 }
 
-func NewTenants(repository *Repository, dependencies TenantDependencies) *Tenants {
+func NewTenants(database store.TransactionalDB, dependencies TenantDependencies) *Tenants {
 	return &Tenants{
-		repository:     repository,
-		storeWriteMu:   dependencies.StoreWriteMu,
-		lifetime:       dependencies.Lifetime,
-		manualRecovery: dependencies.ManualRecovery,
+		database:      database,
+		admissionGate: dependencies.AdmissionGate,
 	}
 }
 
 func (t *Tenants) PutTenant(ctx context.Context, principal Principal, tenant types.Tenant) (types.Tenant, error) {
-	if !principal.Root || tenant.ID == "" || tenant.Token == "" || tenant.MaxSandboxes < 0 || tenant.MaxStorageMiB < 0 {
-		return types.Tenant{}, fmt.Errorf("%w: tenant administration requires root, token and finite budgets", errs.ErrInvalid)
+	if !principal.Root || principal.SandboxID != "" {
+		return types.Tenant{}, errs.ErrForbidden
 	}
-	t.storeWriteMu.Lock()
-	defer t.storeWriteMu.Unlock()
-	if t.manualRecovery {
-		return types.Tenant{}, fmt.Errorf("%w: manual recovery mode does not authorize new effects", errs.ErrManualRecovery)
+	if tenant.ID == "" || tenant.Token == "" || tenant.MaxSandboxes < 0 || tenant.MaxStorageMiB < 0 {
+		return types.Tenant{}, fmt.Errorf("%w: tenant administration requires token and finite budgets", errs.ErrInvalid)
 	}
-	if t.lifetime.Closing() {
-		return types.Tenant{}, fmt.Errorf("%w: Haven is closing", errs.ErrConflict)
-	}
-	if err := t.repository.PutTenant(ctx, tenant.ID, tenant.Token, Limits{
-		MaxSandboxes:  tenant.MaxSandboxes,
-		MaxStorageMiB: tenant.MaxStorageMiB,
+	if err := store.WithWriteTxIf(ctx, t.database, t.admissionGate.Check, func(tx *sql.Tx) error {
+		return New(tx).PutTenant(ctx, tenant.ID, tenant.Token, Limits{
+			MaxSandboxes:  tenant.MaxSandboxes,
+			MaxStorageMiB: tenant.MaxStorageMiB,
+		})
 	}); err != nil {
 		return types.Tenant{}, err
 	}

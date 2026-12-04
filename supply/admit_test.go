@@ -20,20 +20,38 @@ func TestRefillRetryIdentity(t *testing.T) {
 	testutil.ParallelLifecycle(t)
 	app, _, _ := testapp.GoldenSupplyFixture(t, 1)
 	ctx := t.Context()
-	tenant := authorization.Principal{TenantID: "tenant"}
+	tenant := authorization.Principal{
+		TenantID: "tenant",
+	}
 	hostOnly := false
-	descriptor := types.EnvVar{Guest: &hostOnly, Inject: &types.Injection{Header: "X-API-Key", Hosts: []string{"example.test"}}}
-	version, err := app.State.Credentials().WriteSecretVersion(tenant.TenantID, map[string]string{"API_KEY": "fixture-stored"})
+	descriptor := types.EnvVar{
+		Guest: &hostOnly,
+		Inject: &types.Injection{
+			Header: "X-API-Key",
+			Hosts: []string{
+				"example.test",
+			},
+		},
+	}
+	version, err := app.State.Credentials().WriteSecretVersion(tenant.TenantID, map[string]string{
+		"API_KEY": "fixture-stored",
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	refill := operation.Intent{
-		Action: "refill", SnapshotID: testapp.WarmSnapshot(t, app),
-		Env: map[string]types.EnvVar{"API_KEY": descriptor}, CredentialsVersion: version,
+		Action:     "refill",
+		SnapshotID: testapp.WarmSnapshot(t, app),
+		Env: map[string]types.EnvVar{
+			"API_KEY": descriptor,
+		},
+		CredentialsVersion: version,
 	}
 	inline := refill
 	descriptor.Value = "fixture-inline"
-	inline.Env = map[string]types.EnvVar{"API_KEY": descriptor}
+	inline.Env = map[string]types.EnvVar{
+		"API_KEY": descriptor,
+	}
 	if rejected, err := app.Supply.AdmitRefill(ctx, tenant, "refill", inline); !errors.Is(err, errs.ErrInvalid) || rejected.ID != "" {
 		t.Fatalf("first inline refill returned %q, %v", rejected.ID, err)
 	}
@@ -56,20 +74,30 @@ func TestRefillRechecksPublicationBeforeQuotaAdmission(t *testing.T) {
 	testutil.ParallelLifecycle(t)
 	ctx := t.Context()
 	app, runtime, _ := testapp.GoldenSupplyFixture(t, 1)
-	tenant := authorization.Principal{TenantID: "tenant"}
+	tenant := authorization.Principal{
+		TenantID: "tenant",
+	}
 	snapshotID := testapp.WarmSnapshot(t, app)
-	backend := &refillPreflightBackend{Backend: app.Options.Backend}
+	backend := &refillPreflightBackend{
+		Backend: app.Options.Backend,
+	}
 	app = testapp.ReopenCloneService(t, app, backend)
 	db := app.State.Database()
 	if _, err := db.ExecContext(ctx, "UPDATE tenants SET max_storage_mib=0 WHERE id=?", tenant.TenantID); err != nil {
 		t.Fatal(err)
 	}
 	backend.afterValidation = func() error {
-		_, err := app.Lifecycle.AdmitCheckpointDelete(ctx, tenant, "unpublish", operation.Intent{Action: "checkpoint_delete", CheckpointID: snapshotID})
+		_, err := app.Lifecycle.AdmitCheckpointDelete(ctx, tenant, "unpublish", operation.Intent{
+			Action:       "checkpoint_delete",
+			CheckpointID: snapshotID,
+		})
 		return err
 	}
 	launches := runtime.Count("launch")
-	refill, err := app.Supply.AdmitRefill(ctx, tenant, "refill", operation.Intent{Action: "refill", SnapshotID: snapshotID})
+	refill, err := app.Supply.AdmitRefill(ctx, tenant, "refill", operation.Intent{
+		Action:     "refill",
+		SnapshotID: snapshotID,
+	})
 	if !errors.Is(err, errs.ErrNotFound) || refill.ID != "" {
 		t.Fatalf("refill after unpublication = %q, %v; want no operation and not found", refill.ID, err)
 	}
@@ -85,9 +113,18 @@ func TestRootBuildPublishesForTenantAndProtectsOperation(t *testing.T) {
 	testutil.ParallelLifecycle(t)
 	service, _, _, _ := testapp.SandboxFixtureWithBackend(t, nil, testfixture.RestorableBackend)
 	ctx := t.Context()
-	tenant := authorization.Principal{TenantID: "tenant"}
-	root := authorization.Principal{Root: true, TenantID: tenant.TenantID}
-	build := operation.Intent{Action: "build", Image: testfixture.ColdImage, Shape: testfixture.ColdShape}
+	tenant := authorization.Principal{
+		TenantID: "tenant",
+	}
+	root := authorization.Principal{
+		Root:     true,
+		TenantID: tenant.TenantID,
+	}
+	build := operation.Intent{
+		Action: "build",
+		Image:  testfixture.ColdImage,
+		Shape:  testfixture.ColdShape,
+	}
 	published, err := service.CommandAdmission.Execute(ctx, root, "build", build)
 	if err != nil {
 		t.Fatal(err)
@@ -106,7 +143,10 @@ func TestRootBuildPublishesForTenantAndProtectsOperation(t *testing.T) {
 	if _, err := service.Supply.AdmitBuild(ctx, tenant, "build", build); !errors.Is(err, errs.ErrNotFound) {
 		t.Fatalf("tenant replay of root operation returned %v", err)
 	}
-	claim := operation.Intent{Action: "claim", SnapshotID: snapshotID}
+	claim := operation.Intent{
+		Action:     "claim",
+		SnapshotID: snapshotID,
+	}
 	if _, err := service.CommandAdmission.Execute(ctx, tenant, "owner-claim", claim); err != nil {
 		t.Fatalf("owner could not claim root-built snapshot: %v", err)
 	}
@@ -116,7 +156,9 @@ func TestClaimRejectsBuildSnapshotWithChangedCapture(t *testing.T) {
 	testutil.ParallelLifecycle(t)
 	service, runtime, _, _ := testapp.SandboxFixtureWithBackend(t, nil, testfixture.RestorableBackend)
 	ctx := t.Context()
-	tenant := authorization.Principal{TenantID: "tenant"}
+	tenant := authorization.Principal{
+		TenantID: "tenant",
+	}
 	build, err := service.CommandAdmission.Execute(ctx, tenant, "build", operation.Intent{
 		Action: "build",
 		Image:  testfixture.ColdImage,
@@ -131,7 +173,10 @@ func TestClaimRejectsBuildSnapshotWithChangedCapture(t *testing.T) {
 		t.Fatal(err)
 	}
 	launches := runtime.Count("launch")
-	claim := operation.Intent{Action: "claim", SnapshotID: snapshotID}
+	claim := operation.Intent{
+		Action:     "claim",
+		SnapshotID: snapshotID,
+	}
 	accepted, err := service.Sandboxes.AdmitClaim(ctx, tenant, "changed-capture", claim)
 	if !errors.Is(err, errs.ErrManualRecovery) || accepted.ID != "" {
 		t.Fatalf("claim with changed capture returned operation %q, err %v", accepted.ID, err)

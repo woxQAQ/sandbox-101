@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/woxQAQ/haven/loom/unixsocket"
+	"github.com/woxQAQ/haven/internal/unixsock"
 	"github.com/woxQAQ/haven/protocol"
 )
 
@@ -20,7 +20,7 @@ func DialGuest(ctx context.Context, socket string, port int) (net.Conn, error) {
 	if port < 1 || port > 65535 {
 		return nil, errors.New("invalid guest portal")
 	}
-	conn, err := unixsocket.Dial(ctx, socket)
+	conn, err := unixsock.Dial(ctx, socket)
 	if err != nil {
 		return nil, err
 	}

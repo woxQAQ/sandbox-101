@@ -18,8 +18,13 @@ func TestFrameRoundTripAndBounds(t *testing.T) {
 			"command": "echo hi",
 			"count":   float64(42),
 		},
-		EOF:  true,
-		Data: []byte{0, 1, 2, 0xff},
+		EOF: true,
+		Data: []byte{
+			0,
+			1,
+			2,
+			0xff,
+		},
 	}
 	second := &Frame{
 		ID:    "req-2",
@@ -57,7 +62,10 @@ func TestGoldenWireMatchesRust(t *testing.T) {
 		ID:     "a",
 		Method: "ping",
 		EOF:    true,
-		Data:   []byte{0, 1},
+		Data: []byte{
+			0,
+			1,
+		},
 	}
 	if err := WriteFrame(&wire, frame); err != nil {
 		t.Fatal(err)
@@ -69,14 +77,20 @@ func TestGoldenWireMatchesRust(t *testing.T) {
 	binary.BigEndian.PutUint32(prefix[4:8], uint32(len(header)))
 	want.Write(prefix[:])
 	want.WriteString(header)
-	want.Write([]byte{0, 1})
+	want.Write([]byte{
+		0,
+		1,
+	})
 	if !bytes.Equal(wire.Bytes(), want.Bytes()) {
 		t.Fatalf("golden wire mismatch:\ngot:  %x\nwant: %x", wire.Bytes(), want.Bytes())
 	}
 }
 
 func TestInvalidAndTruncatedFrames(t *testing.T) {
-	if _, err := ReadFrame(bytes.NewReader([]byte{0, 0})); !errors.Is(err, io.ErrUnexpectedEOF) {
+	if _, err := ReadFrame(bytes.NewReader([]byte{
+		0,
+		0,
+	})); !errors.Is(err, io.ErrUnexpectedEOF) {
 		t.Fatalf("expected unexpected EOF, got %v", err)
 	}
 	var huge [4]byte

@@ -96,7 +96,10 @@ func loadCheckpointRestoreSourceInTx(ctx context.Context, tx *sql.Tx, proofs mac
 	if err != nil {
 		return checkpointRestoreSource{}, err
 	}
-	return checkpointRestoreSource{Checkpoint: checkpoint, Source: source}, nil
+	return checkpointRestoreSource{
+		Checkpoint: checkpoint,
+		Source:     source,
+	}, nil
 }
 
 func checkpointForCapture(ctx context.Context, tx *sql.Tx, tenant, snapshotID, captureOperation string) (Checkpoint, error) {
@@ -150,83 +153,71 @@ func (l *Lifecycle) AdmitCheckpointDelete(ctx context.Context, principal authori
 	if err != nil {
 		return empty, errs.ErrNotFound
 	}
-	l.storeWriteMu.Lock()
-	defer l.storeWriteMu.Unlock()
-	if err = l.admissionGate.Check(); err != nil {
-		return empty, err
-	}
-	tx, err := l.store.Database.BeginTx(ctx, nil)
-	if err != nil {
-		return empty, err
-	}
-	defer func() {
-		_ = tx.Rollback()
-	}()
-	publication, err := l.proofs.Snapshots().LoadPublishedForDeleteInTx(ctx, tx, checkpoint.TenantID, checkpoint.SnapshotID)
-	if err != nil {
-		return empty, err
-	}
-	record := operation.State{
-		ID:     operation.NewID("op-"),
-		Key:    key,
-		Status: "succeeded",
-		Result: operation.Result{
-			CheckpointID: checkpoint.ID,
-			SnapshotID:   checkpoint.SnapshotID,
-			SandboxID:    checkpoint.SandboxID,
-		},
-	}
-	frozen := operation.CommandRequest(operation.SanitizedCommand(command))
-	input := operation.Encode(struct {
-		Checkpoint  Checkpoint
-		Publication machine.SnapshotSource
-	}{checkpoint, publication})
-	operations := operation.NewInTx(tx)
-	if err = operations.RecordAdmission(ctx, operation.Admission{
-		ID:         record.ID,
-		ScopeKind:  "tenant",
-		ScopeID:    principal.TenantID,
-		Key:        key,
-		CallerRole: operation.CallerRole(principal),
-		Request:    frozen,
-		Result:     record.Result,
+	var record operation.State
+	if err = store.WithWriteTxIf(ctx, l.store.Database, l.admissionGate.Check, func(tx *sql.Tx) error {
+		publication, err := l.proofs.Snapshots().LoadPublishedForDeleteInTx(ctx, tx, checkpoint.TenantID, checkpoint.SnapshotID)
+		if err != nil {
+			return err
+		}
+		record = operation.State{
+			ID:     operation.NewID("op-"),
+			Key:    key,
+			Status: "succeeded",
+			Result: operation.Result{
+				CheckpointID: checkpoint.ID,
+				SnapshotID:   checkpoint.SnapshotID,
+				SandboxID:    checkpoint.SandboxID,
+			},
+		}
+		frozen := operation.CommandRequest(operation.SanitizedCommand(command))
+		input := operation.Encode(struct {
+			Checkpoint  Checkpoint
+			Publication machine.SnapshotSource
+		}{checkpoint, publication})
+		operations := operation.NewInTx(tx)
+		if err = operations.RecordAdmission(ctx, operation.Admission{
+			ID:         record.ID,
+			ScopeKind:  "tenant",
+			ScopeID:    principal.TenantID,
+			Key:        key,
+			CallerRole: operation.CallerRole(principal),
+			Request:    frozen,
+			Result:     record.Result,
+		}); err != nil {
+			return err
+		}
+		if err = operation.InsertPhaseStep(ctx, tx, operation.PhaseIntent{
+			OperationID:         record.ID,
+			StepKey:             "checkpoint_delete",
+			Action:              "checkpoint_delete",
+			Input:               input,
+			CandidateResourceID: checkpoint.SnapshotID,
+			ExpectedInstance:    "",
+			Status:              "succeeded",
+			Phase:               "complete",
+		}); err != nil {
+			return err
+		}
+		if err = unpublishCheckpoint(ctx, tx, checkpoint); err != nil {
+			return err
+		}
+		// Physical deletion still follows the existing user and inode proofs;
+		// the collector owns it after the public entry retired.
+		if err = store.RequireOne(dbgen.New(tx).InsertCleanupIntent(ctx, dbgen.InsertCleanupIntentParams{
+			ID:           "checkpoint:" + record.ID,
+			OperationID:  record.ID,
+			ResourceKind: "snapshot",
+			ResourceID:   checkpoint.SnapshotID,
+			StepKey:      "checkpoint_delete",
+			WitnessHash:  operation.Digest(operation.Encode(publication)),
+		})); err != nil {
+			return err
+		}
+		if err = l.fault("checkpoint_delete_before_commit"); err != nil {
+			return err
+		}
+		return l.finalizer.Apply(ctx, tx, operation.SucceedWithResult(record.ID, record.Result))
 	}); err != nil {
-		return empty, err
-	}
-	if err = operation.InsertPhaseStep(ctx, tx, operation.PhaseIntent{
-		OperationID:         record.ID,
-		StepKey:             "checkpoint_delete",
-		Action:              "checkpoint_delete",
-		Input:               input,
-		CandidateResourceID: checkpoint.SnapshotID,
-		ExpectedInstance:    "",
-		Status:              "succeeded",
-		Phase:               "complete",
-	}); err != nil {
-		return empty, err
-	}
-	if err = unpublishCheckpoint(ctx, tx, checkpoint); err != nil {
-		return empty, err
-	}
-	// Physical deletion still follows the existing user and inode proofs;
-	// the collector owns it after the public entry retired.
-	if err = store.RequireOne(dbgen.New(tx).InsertCleanupIntent(ctx, dbgen.InsertCleanupIntentParams{
-		ID:           "checkpoint:" + record.ID,
-		OperationID:  record.ID,
-		ResourceKind: "snapshot",
-		ResourceID:   checkpoint.SnapshotID,
-		StepKey:      "checkpoint_delete",
-		WitnessHash:  operation.Digest(operation.Encode(publication)),
-	})); err != nil {
-		return empty, err
-	}
-	if err = l.fault("checkpoint_delete_before_commit"); err != nil {
-		return empty, err
-	}
-	if err = l.finalizer.Apply(ctx, tx, operation.SucceedWithResult(record.ID, record.Result)); err != nil {
-		return empty, err
-	}
-	if err = tx.Commit(); err != nil {
 		return empty, err
 	}
 	return record, nil
@@ -236,101 +227,87 @@ func (l *Lifecycle) AdmitCheckpointDelete(ctx context.Context, principal authori
 // not launch, capture or renew the source and cannot infer a missing pause receipt.
 func (l *Lifecycle) admitPausedCheckpoint(ctx context.Context, principal authorization.Principal, parent operation.State, input LifecycleInput) (operation.State, error) {
 	var empty operation.State
-	l.storeWriteMu.Lock()
-	defer l.storeWriteMu.Unlock()
-	if err := l.admissionGate.Check(); err != nil {
-		return empty, err
-	}
-	tx, err := l.store.Database.BeginTx(ctx, nil)
-	if err != nil {
-		return empty, err
-	}
-	defer func() {
-		_ = tx.Rollback()
-	}()
-
-	current, err := LoadSandbox(ctx, tx, input.Sandbox.ID, input.OwnerTenantID)
-	if err != nil {
-		return empty, err
-	}
-	settings, err := loadSettingsInTx(ctx, tx, current.ID)
-	if err != nil {
-		return empty, err
-	}
-	if !reflect.DeepEqual(current, input.Sandbox) || !reflect.DeepEqual(settings, input.Settings) || current.State != "paused" || current.VMID != "" || current.Instance != "" {
-		return empty, fmt.Errorf("%w: paused checkpoint source changed", errs.ErrConflict)
-	}
-	if _, err = LifecycleFence(ctx, tx, current.ID); err == nil {
-		return empty, fmt.Errorf("%w: paused checkpoint source is fenced", errs.ErrConflict)
-	} else if !errors.Is(err, sql.ErrNoRows) {
-		return empty, err
-	}
-	source, err := machine.LoadResourceStepInTx(ctx, tx, input.Source.OperationID)
-	if err != nil {
-		return empty, err
-	}
-	if source.Hash != input.Source.InputHash || source.State.Witness != input.SourceInstance {
-		return empty, fmt.Errorf("%w: paused checkpoint original generation changed", errs.ErrManualRecovery)
-	}
-	proof, err := pausedReceipt(ctx, tx, current, source)
-	if err != nil {
-		return empty, err
-	}
-	input.PauseOperation = proof
-	snapshot, err := l.proofs.Snapshots().LoadSnapshotSourceForRestoreInTx(ctx, tx, input.OwnerTenantID, current.SnapshotID)
-	if err != nil {
-		return empty, err
-	}
-	cp := Checkpoint{
-		ID:         current.SnapshotID,
-		TenantID:   input.OwnerTenantID,
-		SandboxID:  current.ID,
-		Shape:      snapshot.Snapshot.Manifest.Config.Shape,
-		SnapshotID: current.SnapshotID,
-		CreatedAt:  time.Now().UTC(),
-	}
-	parent.Status = "succeeded"
-	parent.Result.SnapshotID = cp.SnapshotID
-	parent.Result.CheckpointID = cp.SnapshotID
-	frozen := operation.CommandRequest(input.Command)
-	payload := operation.Encode(input)
-	operations := operation.NewInTx(tx)
-	if err = operations.RecordAdmission(ctx, operation.Admission{
-		ID:         parent.ID,
-		ScopeKind:  "tenant",
-		ScopeID:    input.RequestTenantID,
-		Key:        parent.Key,
-		CallerRole: operation.CallerRole(principal),
-		Request:    frozen,
-		Result:     parent.Result,
+	if err := store.WithWriteTxIf(ctx, l.store.Database, l.admissionGate.Check, func(tx *sql.Tx) error {
+		current, err := LoadSandbox(ctx, tx, input.Sandbox.ID, input.OwnerTenantID)
+		if err != nil {
+			return err
+		}
+		settings, err := loadSettingsInTx(ctx, tx, current.ID)
+		if err != nil {
+			return err
+		}
+		if !reflect.DeepEqual(current, input.Sandbox) || !reflect.DeepEqual(settings, input.Settings) || current.State != "paused" || current.VMID != "" || current.Instance != "" {
+			return fmt.Errorf("%w: paused checkpoint source changed", errs.ErrConflict)
+		}
+		if _, err = LifecycleFence(ctx, tx, current.ID); err == nil {
+			return fmt.Errorf("%w: paused checkpoint source is fenced", errs.ErrConflict)
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		source, err := machine.LoadResourceStepInTx(ctx, tx, input.Source.OperationID)
+		if err != nil {
+			return err
+		}
+		if source.Hash != input.Source.InputHash || source.State.Witness != input.SourceInstance {
+			return fmt.Errorf("%w: paused checkpoint original generation changed", errs.ErrManualRecovery)
+		}
+		proof, err := pausedReceipt(ctx, tx, current, source)
+		if err != nil {
+			return err
+		}
+		input.PauseOperation = proof
+		snapshot, err := l.proofs.Snapshots().LoadSnapshotSourceForRestoreInTx(ctx, tx, input.OwnerTenantID, current.SnapshotID)
+		if err != nil {
+			return err
+		}
+		cp := Checkpoint{
+			ID:         current.SnapshotID,
+			TenantID:   input.OwnerTenantID,
+			SandboxID:  current.ID,
+			Shape:      snapshot.Snapshot.Manifest.Config.Shape,
+			SnapshotID: current.SnapshotID,
+			CreatedAt:  time.Now().UTC(),
+		}
+		parent.Status = "succeeded"
+		parent.Result.SnapshotID = cp.SnapshotID
+		parent.Result.CheckpointID = cp.SnapshotID
+		frozen := operation.CommandRequest(input.Command)
+		payload := operation.Encode(input)
+		operations := operation.NewInTx(tx)
+		if err = operations.RecordAdmission(ctx, operation.Admission{
+			ID:         parent.ID,
+			ScopeKind:  "tenant",
+			ScopeID:    input.RequestTenantID,
+			Key:        parent.Key,
+			CallerRole: operation.CallerRole(principal),
+			Request:    frozen,
+			Result:     parent.Result,
+		}); err != nil {
+			return err
+		}
+		if err = operation.InsertPhaseStep(ctx, tx, operation.PhaseIntent{
+			OperationID:         parent.ID,
+			StepKey:             "lifecycle",
+			Action:              "checkpoint",
+			Input:               payload,
+			CandidateResourceID: current.ID,
+			ExpectedInstance:    "",
+			Status:              "succeeded",
+			Phase:               "complete",
+			SnapshotID:          cp.SnapshotID,
+		}); err != nil {
+			return err
+		}
+		// The sleep snapshot already carries its capture proof; publication only
+		// opens the public entry.
+		if err = publishCheckpoint(ctx, tx, cp); err != nil {
+			return err
+		}
+		if err = l.fault("paused_checkpoint_before_commit"); err != nil {
+			return err
+		}
+		return l.finalizer.Apply(ctx, tx, operation.SucceedWithResult(parent.ID, parent.Result))
 	}); err != nil {
-		return empty, err
-	}
-	if err = operation.InsertPhaseStep(ctx, tx, operation.PhaseIntent{
-		OperationID:         parent.ID,
-		StepKey:             "lifecycle",
-		Action:              "checkpoint",
-		Input:               payload,
-		CandidateResourceID: current.ID,
-		ExpectedInstance:    "",
-		Status:              "succeeded",
-		Phase:               "complete",
-		SnapshotID:          cp.SnapshotID,
-	}); err != nil {
-		return empty, err
-	}
-	// The sleep snapshot already carries its capture proof; publication only
-	// opens the public entry.
-	if err = publishCheckpoint(ctx, tx, cp); err != nil {
-		return empty, err
-	}
-	if err = l.fault("paused_checkpoint_before_commit"); err != nil {
-		return empty, err
-	}
-	if err = l.finalizer.Apply(ctx, tx, operation.SucceedWithResult(parent.ID, parent.Result)); err != nil {
-		return empty, err
-	}
-	if err = tx.Commit(); err != nil {
 		return empty, err
 	}
 	return parent, nil

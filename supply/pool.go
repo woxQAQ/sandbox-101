@@ -35,7 +35,9 @@ type PoolReservation struct {
 // generation and warm reference. The returned status distinguishes pending and
 // failed supply from a ready member and from one already selected by a claim.
 func LoadPoolReservation(ctx context.Context, db store.TransactionalDB, refillID string) (PoolReservation, string, error) {
-	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{
+		ReadOnly: true,
+	})
 	if err != nil {
 		return PoolReservation{}, "", err
 	}
@@ -75,7 +77,10 @@ func poolReservation(ctx context.Context, tx *sql.Tx, step SupplyStep) (PoolRese
 	if err != nil {
 		return member, "", err
 	}
-	member.Source = ownership.StepInputRef{OperationID: child.ID, InputHash: source.Hash}
+	member.Source = ownership.StepInputRef{
+		OperationID: child.ID,
+		InputHash:   source.Hash,
+	}
 	member.VMID = source.Candidate
 	member.Instance = source.State.Witness
 	if step.Status == "failed" {
@@ -132,8 +137,8 @@ type WarmRef struct {
 func (s *Supply) WarmRetirements(ctx context.Context) ([]string, error) {
 	// Publication commits the holder and then updates the queue under this guard.
 	// A reader between those two actions would retire a newly published member.
-	s.storeWriteMu.Lock()
-	defer s.storeWriteMu.Unlock()
+	s.warmPublishMu.Lock()
+	defer s.warmPublishMu.Unlock()
 	return store.WithReadTx(ctx, s.store.Database, func(tx *sql.Tx) ([]string, error) {
 		queries := dbgen.New(tx)
 		ids, err := queries.ListWarmHolders(ctx)
@@ -158,7 +163,9 @@ func (s *Supply) WarmRetirements(ctx context.Context) ([]string, error) {
 				}
 			}
 		}
-		ids = slices.DeleteFunc(ids, func(id string) bool { return keep[id] })
+		ids = slices.DeleteFunc(ids, func(id string) bool {
+			return keep[id]
+		})
 		for _, refill := range failed {
 			if !publishedPools[refill.PoolKey] {
 				ids = append(ids, refill.OperationID)
@@ -186,7 +193,12 @@ func listWarmMembers(ctx context.Context, tx *sql.Tx) ([]WarmRef, error) {
 		if status != "ready" {
 			return nil, fmt.Errorf("%w: warm holder %s lacks its completed refill and clone", errs.ErrManualRecovery, id)
 		}
-		members = append(members, WarmRef{Refill: id, TenantID: member.TenantID, SnapshotID: member.SnapshotID, Hash: step.Hash})
+		members = append(members, WarmRef{
+			Refill:     id,
+			TenantID:   member.TenantID,
+			SnapshotID: member.SnapshotID,
+			Hash:       step.Hash,
+		})
 	}
 	return members, nil
 }
@@ -239,7 +251,12 @@ func ObsoleteWarmCandidates(ctx context.Context, tx *sql.Tx, targets []WarmTarge
 			remaining[key]--
 			continue
 		}
-		candidates = append(candidates, types.GCItem{Kind: "supply", ID: member.Refill, TenantID: member.TenantID, Proof: member.Hash})
+		candidates = append(candidates, types.GCItem{
+			Kind:     "supply",
+			ID:       member.Refill,
+			TenantID: member.TenantID,
+			Proof:    member.Hash,
+		})
 	}
 	return candidates, nil
 }

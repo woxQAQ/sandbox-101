@@ -75,9 +75,14 @@ func TestWarmFallbackRequiresOriginalClaimLease(t *testing.T) {
 	ctx := t.Context()
 	faults := &testfixture.SnapshotFaults{}
 	service, runtime, guest := testapp.GoldenSupplyFixtureWithFault(t, 1, faults.Check)
-	tenant := authorization.Principal{TenantID: "tenant"}
+	tenant := authorization.Principal{
+		TenantID: "tenant",
+	}
 	snapshotID := testapp.WarmSnapshot(t, service)
-	refill, err := service.CommandAdmission.Execute(ctx, tenant, "refill", operation.Intent{Action: "refill", SnapshotID: snapshotID})
+	refill, err := service.CommandAdmission.Execute(ctx, tenant, "refill", operation.Intent{
+		Action:     "refill",
+		SnapshotID: snapshotID,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,7 +93,11 @@ func TestWarmFallbackRequiresOriginalClaimLease(t *testing.T) {
 		}
 		return nil
 	})
-	reader, err := service.Provisioning.AdmitClone(ctx, machine.CloneRequest{TenantID: tenant.TenantID, Key: "reader", SnapshotID: snapshotID})
+	reader, err := service.Provisioning.AdmitClone(ctx, machine.CloneRequest{
+		TenantID:   tenant.TenantID,
+		Key:        "reader",
+		SnapshotID: snapshotID,
+	})
 	if !errors.Is(err, errs.ErrInterrupted) || reader.ID == "" {
 		t.Fatalf("admit independent reader: %q, %v", reader.ID, err)
 	}
@@ -104,7 +113,10 @@ func TestWarmFallbackRequiresOriginalClaimLease(t *testing.T) {
 		}
 		return nil
 	})
-	claim, err := service.CommandAdmission.Execute(ctx, tenant, "claim", operation.Intent{Action: "claim", SnapshotID: snapshotID})
+	claim, err := service.CommandAdmission.Execute(ctx, tenant, "claim", operation.Intent{
+		Action:     "claim",
+		SnapshotID: snapshotID,
+	})
 	if !errors.Is(err, errs.ErrInterrupted) || claim.ID == "" {
 		t.Fatalf("interrupt fallback after warm retirement: %q, %v", claim.ID, err)
 	}
@@ -115,10 +127,18 @@ func TestWarmFallbackRequiresOriginalClaimLease(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback()
-	if err := machine.ReleaseSnapshotSource(ctx, tx, machine.SourceLease{OperationID: claim.ID, StepKey: "warm_claim", SnapshotID: snapshotID}); err != nil {
+	if err := machine.ReleaseSnapshotSource(ctx, tx, machine.SourceLease{
+		OperationID: claim.ID,
+		StepKey:     "warm_claim",
+		SnapshotID:  snapshotID,
+	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := machine.VerifySnapshotSourceLease(ctx, tx, machine.SourceLease{OperationID: reader.ID, StepKey: "resource", SnapshotID: snapshotID}); err != nil {
+	if err := machine.VerifySnapshotSourceLease(ctx, tx, machine.SourceLease{
+		OperationID: reader.ID,
+		StepKey:     "resource",
+		SnapshotID:  snapshotID,
+	}); err != nil {
 		t.Fatal(err)
 	}
 	if err := tx.Commit(); err != nil {
@@ -130,7 +150,11 @@ func TestWarmFallbackRequiresOriginalClaimLease(t *testing.T) {
 		if err := db.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM vms), (SELECT count(*) FROM quota_resources)`).Scan(&vms, &costs); err != nil {
 			t.Fatal(err)
 		}
-		return [3]int{vms, costs, runtime.Count("launch")}
+		return [3]int{
+			vms,
+			costs,
+			runtime.Count("launch"),
+		}
 	}
 	before := counts()
 	if handled, err := service.WarmClaims.Resume(claim.ID); !handled || !errors.Is(err, errs.ErrManualRecovery) {

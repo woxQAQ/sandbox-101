@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"sync"
 
 	"github.com/woxQAQ/haven/ephemeral"
 	"github.com/woxQAQ/haven/execution"
@@ -47,7 +46,6 @@ type Provisioner struct {
 	store          store.Handle
 	ctx            context.Context
 	lifetime       *execution.Lifetime
-	storeWriteMu   *sync.Mutex
 	admissionGate  execution.AdmissionGate
 	workers        *execution.Workers
 	registry       *ephemeral.Registry
@@ -75,7 +73,6 @@ func NewProvisioner(state *store.State, dependencies ProvisionDependencies, opti
 		store:          state.Handle(),
 		ctx:            dependencies.Lifetime.Context(),
 		lifetime:       dependencies.Lifetime,
-		storeWriteMu:   dependencies.VMGuards.StoreWriteMu,
 		proofs:         dependencies.Proofs,
 		admissionGate:  dependencies.AdmissionGate,
 		workers:        dependencies.Workers,

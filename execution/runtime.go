@@ -8,7 +8,6 @@ import (
 // Runtime bundles the process-local lock domains, worker lifecycle, and
 // admission gate shared across Haven control-plane services.
 type Runtime struct {
-	StoreWriteMu          *sync.Mutex
 	RegistrationMu        *sync.Mutex
 	ImageArtifactsMu      *sync.Mutex
 	Lifetime              *Lifetime
@@ -27,14 +26,12 @@ func NewRuntime(parent context.Context, manualRecovery bool) *Runtime {
 		parent = context.Background()
 	}
 	lifetime := NewLifetime(parent)
-	registrationMu := new(sync.Mutex)
 	return &Runtime{
-		StoreWriteMu:          new(sync.Mutex),
-		RegistrationMu:        registrationMu,
+		RegistrationMu:        new(sync.Mutex),
 		ImageArtifactsMu:      new(sync.Mutex),
 		Lifetime:              lifetime,
 		Workers:               NewWorkers(lifetime),
-		AdmissionGate:         NewAdmissionGate(registrationMu, lifetime, manualRecovery),
+		AdmissionGate:         NewAdmissionGate(lifetime, manualRecovery),
 		VMLifecycleLocks:      new(KeyedLocks[string]),
 		SandboxConfigLocks:    new(KeyedLocks[string]),
 		SandboxLifecycleLocks: new(KeyedLocks[string]),

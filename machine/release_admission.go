@@ -27,207 +27,214 @@ func (vr *VMReclamation) AdmitReleaseForParent(ctx context.Context, request Rele
 		return empty, fmt.Errorf("%w: tenant, sandbox and a key of 1..256 bytes are required", errs.ErrInvalid)
 	}
 	frozen := request.operationRequest()
-	vr.storeWriteMu.Lock()
-	defer vr.storeWriteMu.Unlock()
-	closing := vr.lifetime.Closing() || vr.store.ManualRecovery
-	if closing {
-		return empty, fmt.Errorf("%w: Haven is closing", errs.ErrConflict)
-	}
-	tx, err := vr.store.Database.BeginTx(ctx, nil)
-	if err != nil {
-		return empty, err
-	}
-	defer func() {
-		_ = tx.Rollback()
-	}()
-	operations := operation.NewInTx(tx)
-	if existing, found, err := operations.FindByIdempotencyKey(ctx, operation.Scope{
-		Kind: "tenant",
-		ID:   request.TenantID,
-	}, request.Key, frozen); found || err != nil {
-		if found && err == nil && !operation.IsTerminal(existing.Status) {
-			vr.dispatch(existing.ID)
+	var accepted, conflictState operation.State
+	replayed := false
+	err := store.WithWriteTxIf(ctx, vr.store.Database, func() error {
+		if vr.lifetime.Closing() || vr.store.ManualRecovery {
+			return fmt.Errorf("%w: Haven is closing", errs.ErrConflict)
 		}
-		return existing, err
-	}
-	record, err := vr.collaborator.ReadSandbox(ctx, tx, request.SandboxID, request.TenantID)
-	if errors.Is(err, sql.ErrNoRows) {
-		return empty, fmt.Errorf("%w: sandbox not found", errs.ErrNotFound)
-	}
-	if err != nil {
-		return empty, err
-	}
-	if err = AllocationCleanupFence(ctx, tx, record.VMID, parent); err != nil {
-		return empty, err
-	}
-	if record.State == "terminated" {
-		return empty, fmt.Errorf("%w: reuse the admitted release key", errs.ErrConflict)
-	}
-	source, err := LoadResourceStepInTx(ctx, tx, record.SourceOperation)
-	if err != nil {
-		return empty, err
-	}
-	if err = vr.validateStep(source); err != nil {
-		return empty, err
-	}
-	if !source.hasCompletedGenerationWitness() {
-		return empty, fmt.Errorf("%w: release requires the frozen successful generation witness", errs.ErrManualRecovery)
-	}
-	if source.State.Witness != source.Input.Resource.Instance || source.State.Witness != record.Instance {
-		return empty, fmt.Errorf("%w: release source witness differs from the sandbox instance", errs.ErrManualRecovery)
-	}
-	if source.Input.SandboxID != record.ID || source.Input.TenantID != record.TenantID || source.Candidate != record.VMID {
-		return empty, fmt.Errorf("%w: release source differs from sandbox ownership", errs.ErrManualRecovery)
-	}
-	currentMachine, instance, owner, err := LoadVMInTx(ctx, tx, source)
-	if err != nil {
-		return empty, err
-	}
-	if instance != source.State.Witness || owner != "" || !currentMachine.Verified || currentMachine.Deleting {
-		return empty, fmt.Errorf("%w: release current ownership differs from the historical witness", errs.ErrManualRecovery)
-	}
+		return nil
+	}, func(tx *sql.Tx) error {
+		operations := operation.NewInTx(tx)
+		if existing, found, err := operations.FindByIdempotencyKey(ctx, operation.Scope{
+			Kind: "tenant",
+			ID:   request.TenantID,
+		}, request.Key, frozen); found || err != nil {
+			if err != nil {
+				conflictState = existing
+				return err
+			}
+			accepted = existing
+			replayed = true
+			return nil
+		}
+		record, err := vr.collaborator.ReadSandbox(ctx, tx, request.SandboxID, request.TenantID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("%w: sandbox not found", errs.ErrNotFound)
+		}
+		if err != nil {
+			return err
+		}
+		if err = AllocationCleanupFence(ctx, tx, record.VMID, parent); err != nil {
+			return err
+		}
+		if record.State == "terminated" {
+			return fmt.Errorf("%w: reuse the admitted release key", errs.ErrConflict)
+		}
+		source, err := LoadResourceStepInTx(ctx, tx, record.SourceOperation)
+		if err != nil {
+			return err
+		}
+		if err = vr.validateStep(source); err != nil {
+			return err
+		}
+		if !source.hasCompletedGenerationWitness() {
+			return fmt.Errorf("%w: release requires the frozen successful generation witness", errs.ErrManualRecovery)
+		}
+		if source.State.Witness != source.Input.Resource.Instance || source.State.Witness != record.Instance {
+			return fmt.Errorf("%w: release source witness differs from the sandbox instance", errs.ErrManualRecovery)
+		}
+		if source.Input.SandboxID != record.ID || source.Input.TenantID != record.TenantID || source.Candidate != record.VMID {
+			return fmt.Errorf("%w: release source differs from sandbox ownership", errs.ErrManualRecovery)
+		}
+		currentMachine, instance, owner, err := LoadVMInTx(ctx, tx, source)
+		if err != nil {
+			return err
+		}
+		if instance != source.State.Witness || owner != "" || !currentMachine.Verified || currentMachine.Deleting {
+			return fmt.Errorf("%w: release current ownership differs from the historical witness", errs.ErrManualRecovery)
+		}
 
-	generationCount, err := RetainedGenerationCount(ctx, tx, record.VMID)
-	if err != nil {
-		return empty, err
-	}
-	owners, err := CountVMOwnerHolders(ctx, tx, record.VMID)
-	if err != nil {
-		return empty, err
-	}
-	warm, err := vr.usage.VMUsers(ctx, tx, record.VMID)
-	if err != nil {
-		return empty, err
-	}
-	captures, err := loadPendingReleaseCaptures(ctx, tx, record.VMID, source.State.Witness)
-	if err != nil {
-		return empty, err
-	}
-	generations, err := vr.proofs.CleanupGenerations(ctx, tx, source, CostHolder{
-		Kind: "active_use",
-		ID:   "sandbox:" + record.ID,
+		generationCount, err := RetainedGenerationCount(ctx, tx, record.VMID)
+		if err != nil {
+			return err
+		}
+		owners, err := CountVMOwnerHolders(ctx, tx, record.VMID)
+		if err != nil {
+			return err
+		}
+		warm, err := vr.usage.VMUsers(ctx, tx, record.VMID)
+		if err != nil {
+			return err
+		}
+		captures, err := loadPendingReleaseCaptures(ctx, tx, record.VMID, source.State.Witness)
+		if err != nil {
+			return err
+		}
+		generations, err := vr.proofs.CleanupGenerations(ctx, tx, source, CostHolder{
+			Kind: "active_use",
+			ID:   "sandbox:" + record.ID,
+		})
+		if err != nil {
+			return err
+		}
+		if err = vr.proofs.VerifyGeneration(ctx, tx, source); err != nil {
+			return err
+		}
+		if err = checkGenerationCounts(ctx, tx, source, generations); err != nil {
+			return err
+		}
+		if generationCount != int64(len(generations)) || warm != 0 || owners != 1 {
+			return fmt.Errorf("%w: cold release has additional or missing resource responsibilities (generations=%d/%d warm=%d owners=%d)", errs.ErrManualRecovery, generationCount, len(generations), warm, owners)
+		}
+		state := operation.State{
+			ID:     operation.NewID("op-"),
+			Key:    request.Key,
+			Status: "pending",
+			Result: operation.Result{
+				SandboxID: record.ID,
+				VMID:      record.VMID,
+			},
+		}
+		budget, err := vr.collaborator.CurrentSlotBudget(ctx, tx, record, source)
+		if err != nil {
+			return err
+		}
+		input := source.Input
+		input.SlotBudget = budget
+		input.SlotAssignment = record.SlotAssignment
+		input.Captures = captures
+		input.SourceOperation = source.OperationID
+		input.DiskIdentity = source.State.DiskIdentity
+		input.RestoreMaterials = copyRestoreMaterials(source.State.Materials)
+		if authority, ok := parent.(ReleaseParentAuthority); ok {
+			destination, selected, err := authority.ReleaseDestination(ctx, tx, record, source)
+			if err != nil {
+				return err
+			}
+			if selected {
+				input.SlotDestination = destination
+			}
+		}
+		if err = AdmitResourceParent(ctx, tx, parent, ResourceAdmission{
+			Child:     state,
+			Kind:      "release",
+			Candidate: record.VMID,
+			Request:   frozen,
+		}); err != nil {
+			return err
+		}
+		if err = operations.RecordAdmission(ctx, operation.Admission{
+			ID:        state.ID,
+			ScopeKind: "tenant",
+			ScopeID:   request.TenantID,
+			Key:       request.Key,
+			Request:   frozen,
+			Result:    state.Result,
+		}); err != nil {
+			return err
+		}
+		payload := operation.Encode(input)
+		if err = AdmitProvisionIntent(ctx, tx, ProvisionIntent{
+			OperationID:      state.ID,
+			Action:           "release",
+			ExpectedInstance: source.State.Witness,
+			Input:            input,
+		}); err != nil {
+			return err
+		}
+		if err = store.RequireOne(dbgen.New(tx).InsertCleanupIntent(ctx, dbgen.InsertCleanupIntentParams{
+			ID:           "cleanup:" + state.ID,
+			OperationID:  state.ID,
+			ResourceKind: "vm",
+			ResourceID:   record.VMID,
+			StepKey:      "resource",
+			WitnessHash:  operation.Digest(payload),
+		})); err != nil {
+			return err
+		}
+		if err = vr.collaborator.TerminateSandbox(ctx, tx, SandboxTermination{
+			Sandbox:     record,
+			OperationID: state.ID,
+			TenantID:    record.TenantID,
+		}); err != nil {
+			return err
+		}
+		if err = store.RequireOne(dbgen.New(tx).ClaimForDeletion(ctx, dbgen.ClaimForDeletionParams{
+			ID:       record.VMID,
+			Instance: source.State.Witness,
+			Owner: sql.NullString{
+				String: state.ID,
+				Valid:  true,
+			},
+		})); err != nil {
+			return err
+		}
+		// The release step's own cleanup registration, the sandbox tombstone and the
+		// VM claim above are the handoff: the slot and every generation disk are held
+		// by this step from here on, so no separate cost reference is transferred.
+		for _, capture := range captures {
+			if err = store.RequireOne(dbgen.New(tx).TransferPendingCleanup(ctx, dbgen.TransferPendingCleanupParams{
+				ID:          "capture:" + capture.OperationID,
+				OperationID: capture.OperationID,
+			})); err != nil {
+				return err
+			}
+		}
+		parentStatus, result, err := operations.StatusAndResult(ctx, source.OperationID)
+		if err != nil {
+			return err
+		}
+		if err = vr.fault("release_before_commit"); err != nil {
+			return err
+		}
+		if !operation.IsTerminal(parentStatus) {
+			result.Error = "released before sandbox delivery"
+			if err = vr.finalizer.Apply(ctx, tx, operation.Fail(source.OperationID, result)); err != nil {
+				return err
+			}
+		}
+		accepted = state
+		return nil
 	})
 	if err != nil {
-		return empty, err
+		return conflictState, err
 	}
-	if err = vr.proofs.VerifyGeneration(ctx, tx, source); err != nil {
-		return empty, err
-	}
-	if err = checkGenerationCounts(ctx, tx, source, generations); err != nil {
-		return empty, err
-	}
-	if generationCount != int64(len(generations)) || warm != 0 || owners != 1 {
-		return empty, fmt.Errorf("%w: cold release has additional or missing resource responsibilities (generations=%d/%d warm=%d owners=%d)", errs.ErrManualRecovery, generationCount, len(generations), warm, owners)
-	}
-	accepted := operation.State{
-		ID:     operation.NewID("op-"),
-		Key:    request.Key,
-		Status: "pending",
-		Result: operation.Result{
-			SandboxID: record.ID,
-			VMID:      record.VMID,
-		},
-	}
-	budget, err := vr.collaborator.CurrentSlotBudget(ctx, tx, record, source)
-	if err != nil {
-		return empty, err
-	}
-	input := source.Input
-	input.SlotBudget = budget
-	input.SlotAssignment = record.SlotAssignment
-	input.Captures = captures
-	input.SourceOperation = source.OperationID
-	input.DiskIdentity = source.State.DiskIdentity
-	input.RestoreMaterials = copyRestoreMaterials(source.State.Materials)
-	if authority, ok := parent.(ReleaseParentAuthority); ok {
-		destination, selected, err := authority.ReleaseDestination(ctx, tx, record, source)
-		if err != nil {
-			return empty, err
+	if replayed {
+		if !operation.IsTerminal(accepted.Status) {
+			vr.dispatch(accepted.ID)
 		}
-		if selected {
-			input.SlotDestination = destination
-		}
-	}
-	if err = AdmitResourceParent(ctx, tx, parent, ResourceAdmission{
-		Child:     accepted,
-		Kind:      "release",
-		Candidate: record.VMID,
-		Request:   frozen,
-	}); err != nil {
-		return empty, err
-	}
-	if err = operations.RecordAdmission(ctx, operation.Admission{
-		ID:        accepted.ID,
-		ScopeKind: "tenant",
-		ScopeID:   request.TenantID,
-		Key:       request.Key,
-		Request:   frozen,
-		Result:    accepted.Result,
-	}); err != nil {
-		return empty, err
-	}
-	payload := operation.Encode(input)
-	if err = AdmitProvisionIntent(ctx, tx, ProvisionIntent{
-		OperationID:      accepted.ID,
-		Action:           "release",
-		ExpectedInstance: source.State.Witness,
-		Input:            input,
-	}); err != nil {
-		return empty, err
-	}
-	if err = store.RequireOne(dbgen.New(tx).InsertCleanupIntent(ctx, dbgen.InsertCleanupIntentParams{
-		ID:           "cleanup:" + accepted.ID,
-		OperationID:  accepted.ID,
-		ResourceKind: "vm",
-		ResourceID:   record.VMID,
-		StepKey:      "resource",
-		WitnessHash:  operation.Digest(payload),
-	})); err != nil {
-		return empty, err
-	}
-	if err = vr.collaborator.TerminateSandbox(ctx, tx, SandboxTermination{
-		Sandbox:     record,
-		OperationID: accepted.ID,
-		TenantID:    record.TenantID,
-	}); err != nil {
-		return empty, err
-	}
-	if err = store.RequireOne(dbgen.New(tx).ClaimForDeletion(ctx, dbgen.ClaimForDeletionParams{
-		ID:       record.VMID,
-		Instance: source.State.Witness,
-		Owner: sql.NullString{
-			String: accepted.ID,
-			Valid:  true,
-		},
-	})); err != nil {
-		return empty, err
-	}
-	// The release step's own cleanup registration, the sandbox tombstone and the
-	// VM claim above are the handoff: the slot and every generation disk are held
-	// by this step from here on, so no separate cost reference is transferred.
-	for _, capture := range captures {
-		if err = store.RequireOne(dbgen.New(tx).TransferPendingCleanup(ctx, dbgen.TransferPendingCleanupParams{
-			ID:          "capture:" + capture.OperationID,
-			OperationID: capture.OperationID,
-		})); err != nil {
-			return empty, err
-		}
-	}
-	parentStatus, result, err := operations.StatusAndResult(ctx, source.OperationID)
-	if err != nil {
-		return empty, err
-	}
-	if err = vr.fault("release_before_commit"); err != nil {
-		return empty, err
-	}
-	if !operation.IsTerminal(parentStatus) {
-		result.Error = "released before sandbox delivery"
-		if err = vr.finalizer.Apply(ctx, tx, operation.Fail(source.OperationID, result)); err != nil {
-			return empty, err
-		}
-	}
-	if err = tx.Commit(); err != nil {
-		return empty, err
+		return accepted, nil
 	}
 	if err = vr.fault("release_admitted"); err != nil {
 		return accepted, err

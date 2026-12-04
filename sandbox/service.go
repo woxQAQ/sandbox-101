@@ -3,9 +3,6 @@ package sandbox
 
 import (
 	"context"
-	"fmt"
-	"sync"
-	"sync/atomic"
 
 	"github.com/woxQAQ/haven/authorization"
 	"github.com/woxQAQ/haven/ephemeral"
@@ -41,16 +38,14 @@ type SandboxDependencies struct {
 type Sandboxes struct {
 	store                  store.Handle
 	ctx                    context.Context
-	storeWriteMu           *sync.Mutex
 	tenantIdempotencyLocks *operation.IdempotencyLocks
 	sandboxConfigLocks     *execution.KeyedLocks[string]
 	workers                *execution.Workers
-	closing                authorization.ClosingReader
+	admissionGate          execution.AdmissionGate
 	registry               *ephemeral.Registry
 	snapshotProofs         machine.SnapshotProofs
 	identity               *operation.RetryIdentity
 	admissionPolicy        *AdmissionPolicy
-	availability           *atomic.Bool
 	operationMonitor       *operation.Monitor
 	activations            *Activations
 	warmClaims             *WarmClaims
@@ -67,16 +62,14 @@ func NewSandboxes(state *store.State, dependencies SandboxDependencies) *Sandbox
 	return &Sandboxes{
 		store:                  state.Handle(),
 		ctx:                    rt.Workers.Context(),
-		storeWriteMu:           rt.StoreWriteMu,
 		tenantIdempotencyLocks: dependencies.TenantIdempotencyLocks,
 		sandboxConfigLocks:     rt.SandboxConfigLocks,
 		workers:                rt.Workers,
-		closing:                rt.Lifetime,
+		admissionGate:          rt.AdmissionGate,
 		registry:               dependencies.Registry,
 		snapshotProofs:         dependencies.SnapshotProofs,
 		identity:               dependencies.CommandIdentity,
 		admissionPolicy:        dependencies.AdmissionPolicy,
-		availability:           dependencies.Availability,
 		operationMonitor:       dependencies.OperationMonitor,
 		activations:            dependencies.Activations,
 		warmClaims:             dependencies.WarmClaims,
@@ -122,11 +115,4 @@ func (sb *Sandboxes) dispatch(id string) {
 		}
 		return sb.provisioning.Resume(id)
 	})
-}
-
-func (sb *Sandboxes) checkConfigurationOpen() error {
-	if sb.closing.Closing() || sb.store.ManualRecovery {
-		return fmt.Errorf("haven is closing")
-	}
-	return nil
 }

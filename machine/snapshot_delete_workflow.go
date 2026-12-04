@@ -181,23 +181,17 @@ func snapshotRawPath(source SnapshotSource) string {
 }
 
 func (sd *SnapshotDeletion) checkSnapshotDelete(step SnapshotDeleteStep) error {
-	sd.storeWriteMu.Lock()
-	defer sd.storeWriteMu.Unlock()
-	tx, err := sd.store.Database.BeginTx(sd.ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		_ = tx.Rollback()
-	}()
-	current, err := LoadSnapshotDelete(sd.ctx, tx, step.OperationID)
-	if err != nil {
-		return err
-	}
-	if !reflect.DeepEqual(current, step) {
-		return fmt.Errorf("snapshot delete current intent changed")
-	}
-	_, err = sd.snapshotDeleteProof(sd.ctx, tx, step, false)
+	_, err := store.WithReadTx(sd.ctx, sd.store.Database, func(tx *sql.Tx) (struct{}, error) {
+		current, err := LoadSnapshotDelete(sd.ctx, tx, step.OperationID)
+		if err != nil {
+			return struct{}{}, err
+		}
+		if !reflect.DeepEqual(current, step) {
+			return struct{}{}, fmt.Errorf("snapshot delete current intent changed")
+		}
+		_, err = sd.snapshotDeleteProof(sd.ctx, tx, step, false)
+		return struct{}{}, err
+	})
 	return err
 }
 
@@ -223,46 +217,36 @@ func (sd *SnapshotDeletion) snapshotDeleteReceipt(step *SnapshotDeleteStep) (loo
 	if err != nil {
 		return intent, err
 	}
-	sd.storeWriteMu.Lock()
-	defer sd.storeWriteMu.Unlock()
-	tx, err := sd.store.Database.BeginTx(sd.ctx, nil)
-	if err != nil {
-		return intent, err
-	}
-	defer func() {
-		_ = tx.Rollback()
-	}()
-	current, err := LoadSnapshotDelete(sd.ctx, tx, step.OperationID)
-	if err != nil {
-		return intent, err
-	}
-	if !reflect.DeepEqual(current, *step) {
-		return intent, fmt.Errorf("snapshot deletion receipt intent changed")
-	}
-	backings, err := sd.snapshotDeleteProof(sd.ctx, tx, *step, false)
-	if err != nil {
-		return intent, err
-	}
-	for _, backing := range backings {
-		if backing.State.Materials == nil || backing.State.Materials.Files["memory-ranges"].Identity != intent.Nodes["ch/memory-ranges"] {
-			return intent, fmt.Errorf("snapshot retained memory differs from published inode")
+	if err = store.WithWriteTx(sd.ctx, sd.store.Database, func(tx *sql.Tx) error {
+		current, err := LoadSnapshotDelete(sd.ctx, tx, step.OperationID)
+		if err != nil {
+			return err
 		}
-	}
-	if err = store.RecordDeletionReceipt(sd.ctx, tx, step.OperationID, "snapshot_delete", intent); err != nil {
-		return intent, err
-	}
-	if err = operation.AdvancePhase(sd.ctx, tx, operation.PhaseChange{
-		OperationID:    step.OperationID,
-		StepKey:        "snapshot_delete",
-		InputHash:      step.Hash,
-		PreviousStatus: "pending",
-		PreviousPhase:  step.Phase,
-		NextStatus:     "running",
-		NextPhase:      "deleting",
+		if !reflect.DeepEqual(current, *step) {
+			return fmt.Errorf("snapshot deletion receipt intent changed")
+		}
+		backings, err := sd.snapshotDeleteProof(sd.ctx, tx, *step, false)
+		if err != nil {
+			return err
+		}
+		for _, backing := range backings {
+			if backing.State.Materials == nil || backing.State.Materials.Files["memory-ranges"].Identity != intent.Nodes["ch/memory-ranges"] {
+				return fmt.Errorf("snapshot retained memory differs from published inode")
+			}
+		}
+		if err = store.RecordDeletionReceipt(sd.ctx, tx, step.OperationID, "snapshot_delete", intent); err != nil {
+			return err
+		}
+		return operation.AdvancePhase(sd.ctx, tx, operation.PhaseChange{
+			OperationID:    step.OperationID,
+			StepKey:        "snapshot_delete",
+			InputHash:      step.Hash,
+			PreviousStatus: "pending",
+			PreviousPhase:  step.Phase,
+			NextStatus:     "running",
+			NextPhase:      "deleting",
+		})
 	}); err != nil {
-		return intent, err
-	}
-	if err = tx.Commit(); err != nil {
 		return intent, err
 	}
 	step.Phase = "deleting"
@@ -323,30 +307,20 @@ func (sd *SnapshotDeletion) runSnapshotDelete(step SnapshotDeleteStep) error {
 }
 
 func (sd *SnapshotDeletion) markSnapshotRemoved(step *SnapshotDeleteStep) error {
-	sd.storeWriteMu.Lock()
-	defer sd.storeWriteMu.Unlock()
-	tx, err := sd.store.Database.BeginTx(sd.ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		_ = tx.Rollback()
-	}()
-	if _, err = sd.snapshotDeleteProof(sd.ctx, tx, *step, false); err != nil {
-		return err
-	}
-	if err = operation.AdvancePhase(sd.ctx, tx, operation.PhaseChange{
-		OperationID:    step.OperationID,
-		StepKey:        "snapshot_delete",
-		InputHash:      step.Hash,
-		PreviousStatus: "running",
-		PreviousPhase:  step.Phase,
-		NextStatus:     "running",
-		NextPhase:      "files_removed",
+	if err := store.WithWriteTx(sd.ctx, sd.store.Database, func(tx *sql.Tx) error {
+		if _, err := sd.snapshotDeleteProof(sd.ctx, tx, *step, false); err != nil {
+			return err
+		}
+		return operation.AdvancePhase(sd.ctx, tx, operation.PhaseChange{
+			OperationID:    step.OperationID,
+			StepKey:        "snapshot_delete",
+			InputHash:      step.Hash,
+			PreviousStatus: "running",
+			PreviousPhase:  step.Phase,
+			NextStatus:     "running",
+			NextPhase:      "files_removed",
+		})
 	}); err != nil {
-		return err
-	}
-	if err = tx.Commit(); err != nil {
 		return err
 	}
 	step.Phase = "files_removed"
@@ -354,78 +328,68 @@ func (sd *SnapshotDeletion) markSnapshotRemoved(step *SnapshotDeleteStep) error 
 }
 
 func (sd *SnapshotDeletion) completeSnapshotDelete(step SnapshotDeleteStep) error {
-	sd.storeWriteMu.Lock()
-	defer sd.storeWriteMu.Unlock()
-	tx, err := sd.store.Database.BeginTx(sd.ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		_ = tx.Rollback()
-	}()
-	current, err := LoadSnapshotDelete(sd.ctx, tx, step.OperationID)
-	if err != nil {
-		return err
-	}
-	if !reflect.DeepEqual(current, step) || step.Phase != "files_removed" {
-		return fmt.Errorf("snapshot deletion completion changed")
-	}
-	if _, err = sd.snapshotDeleteProof(sd.ctx, tx, step, false); err != nil {
-		return err
-	}
-	publication := step.Input.Source.Snapshot
-	body := operation.Encode(publication)
+	if err := store.WithWriteTx(sd.ctx, sd.store.Database, func(tx *sql.Tx) error {
+		current, err := LoadSnapshotDelete(sd.ctx, tx, step.OperationID)
+		if err != nil {
+			return err
+		}
+		if !reflect.DeepEqual(current, step) || step.Phase != "files_removed" {
+			return fmt.Errorf("snapshot deletion completion changed")
+		}
+		if _, err = sd.snapshotDeleteProof(sd.ctx, tx, step, false); err != nil {
+			return err
+		}
+		publication := step.Input.Source.Snapshot
+		body := operation.Encode(publication)
 
-	operations := operation.NewInTx(tx)
-	publicationCount, err := dbgen.New(tx).CountSnapshotRecordProof(sd.ctx, dbgen.CountSnapshotRecordProofParams{
-		ID:                 publication.ID,
-		TenantID:           publication.TenantID,
-		CaptureOperationID: publication.OperationID,
-		RecordHash:         operation.Digest(body),
-	})
-	if err != nil || publicationCount != 1 {
-		return fmt.Errorf("snapshot publication retired before its deletion: %v", err)
-	}
-	// The guarded delete below retires the row that owns the capture peak, so no
-	// second ledger write is needed for the handoff.
-	if err = store.RequireOne(dbgen.New(tx).DeleteSnapshot(sd.ctx, dbgen.DeleteSnapshotParams{
-		ID:                 publication.ID,
-		CaptureOperationID: publication.OperationID,
-		TenantID:           publication.TenantID,
-		SourceVmID:         publication.SourceVM,
-		SourceInstance:     publication.SourceInstance,
-		Directory:          publication.Dir,
-		ManifestHash:       manifestHash(publication.Manifest),
-	})); err != nil {
-		return err
-	}
-	if err = store.RequireOne(dbgen.New(tx).RetainCleanup(sd.ctx, dbgen.RetainCleanupParams{
-		ID:          "snapshot_delete:" + step.OperationID,
-		OperationID: step.OperationID,
-	})); err != nil {
-		return err
-	}
-	if err = operation.AdvancePhase(sd.ctx, tx, operation.PhaseChange{
-		OperationID:    step.OperationID,
-		StepKey:        "snapshot_delete",
-		InputHash:      step.Hash,
-		PreviousStatus: "running",
-		PreviousPhase:  step.Phase,
-		NextStatus:     "succeeded",
-		NextPhase:      "complete",
+		operations := operation.NewInTx(tx)
+		publicationCount, err := dbgen.New(tx).CountSnapshotRecordProof(sd.ctx, dbgen.CountSnapshotRecordProofParams{
+			ID:                 publication.ID,
+			TenantID:           publication.TenantID,
+			CaptureOperationID: publication.OperationID,
+			RecordHash:         operation.Digest(body),
+		})
+		if err != nil || publicationCount != 1 {
+			return fmt.Errorf("snapshot publication retired before its deletion: %v", err)
+		}
+		// The guarded delete below retires the row that owns the capture peak, so no
+		// second ledger write is needed for the handoff.
+		if err = store.RequireOne(dbgen.New(tx).DeleteSnapshot(sd.ctx, dbgen.DeleteSnapshotParams{
+			ID:                 publication.ID,
+			CaptureOperationID: publication.OperationID,
+			TenantID:           publication.TenantID,
+			SourceVmID:         publication.SourceVM,
+			SourceInstance:     publication.SourceInstance,
+			Directory:          publication.Dir,
+			ManifestHash:       manifestHash(publication.Manifest),
+		})); err != nil {
+			return err
+		}
+		if err = store.RequireOne(dbgen.New(tx).RetainCleanup(sd.ctx, dbgen.RetainCleanupParams{
+			ID:          "snapshot_delete:" + step.OperationID,
+			OperationID: step.OperationID,
+		})); err != nil {
+			return err
+		}
+		if err = operation.AdvancePhase(sd.ctx, tx, operation.PhaseChange{
+			OperationID:    step.OperationID,
+			StepKey:        "snapshot_delete",
+			InputHash:      step.Hash,
+			PreviousStatus: "running",
+			PreviousPhase:  step.Phase,
+			NextStatus:     "succeeded",
+			NextPhase:      "complete",
+		}); err != nil {
+			return err
+		}
+		if err = operations.MarkSucceeded(sd.ctx, step.OperationID); err != nil {
+			return err
+		}
+		if err = retireDeletedSnapshot(sd.ctx, tx, step.Input.Source, sd.proofs); err != nil {
+			return err
+		}
+		return sd.fault("snapshot_delete_completion_before_commit")
 	}); err != nil {
-		return err
-	}
-	if err = operations.MarkSucceeded(sd.ctx, step.OperationID); err != nil {
-		return err
-	}
-	if err = retireDeletedSnapshot(sd.ctx, tx, step.Input.Source, sd.proofs); err != nil {
-		return err
-	}
-	if err = sd.fault("snapshot_delete_completion_before_commit"); err != nil {
-		return err
-	}
-	if err = tx.Commit(); err != nil {
 		return err
 	}
 	return sd.fault("snapshot_delete_completed")

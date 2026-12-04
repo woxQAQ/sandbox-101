@@ -131,80 +131,71 @@ func transitionImport(ctx context.Context, tx *sql.Tx, step imageImportStep, pre
 
 func (i *Images) saveImageImport(step *imageImportStep, phase string) error {
 	previousPhase := step.State.Phase
-	step.State.Phase = phase
-	i.storeWriteMu.Lock()
-	defer i.storeWriteMu.Unlock()
-	tx, err := i.database.BeginTx(i.ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		_ = tx.Rollback()
-	}()
-	operations := operation.NewInTx(tx)
-	catalog := dbgen.New(tx)
-	for _, layer := range step.State.Layers {
-		if layer.Cache == nil {
-			continue
+	next := *step
+	next.State.Phase = phase
+	if err := store.WithWriteTx(i.ctx, i.database, func(tx *sql.Tx) error {
+		operations := operation.NewInTx(tx)
+		catalog := dbgen.New(tx)
+		for _, layer := range next.State.Layers {
+			if layer.Cache == nil {
+				continue
+			}
+			cache := layer.Cache
+			key := CacheKey{
+				Builder: cache.Cache.Builder,
+				DiffID:  cache.Cache.DiffID,
+			}
+			record, err := LoadCacheRecord(i.ctx, tx, key)
+			if err == nil {
+				if !reflect.DeepEqual(record.Witness, *cache) {
+					return fmt.Errorf("%w: image cache immutable ownership changed", errs.ErrManualRecovery)
+				}
+				owned, err := countCacheHostCharge(i.ctx, tx, key, cache.PhysicalBytes)
+				if err != nil {
+					return err
+				}
+				if owned != 1 {
+					return fmt.Errorf("%w: image cache physical charge missing", errs.ErrManualRecovery)
+				}
+			} else if errors.Is(err, sql.ErrNoRows) {
+				if cache.PhysicalBytes <= 0 {
+					return fmt.Errorf("%w: image cache lacks physical charge", errs.ErrIncompatible)
+				}
+				// The landed layer moves its bytes from the import's unlanded bound
+				// to its own cache row in the same transaction.
+				if err := store.RequireOne(catalog.DeductImportHostBytes(i.ctx, dbgen.DeductImportHostBytesParams{
+					Amount: cache.PhysicalBytes,
+					Digest: next.Input.Options.Digest,
+					OperationID: sql.NullString{
+						String: next.OperationID,
+						Valid:  true,
+					},
+				})); err != nil {
+					return err
+				}
+				if err := store.RequireOne(catalog.InsertCache(i.ctx, dbgen.InsertCacheParams{
+					Builder:           key.Builder,
+					DiffID:            key.DiffID,
+					SourceOperationID: next.OperationID,
+					WitnessHash:       operation.Digest(operation.Encode(cache)),
+					Witness:           operation.Encode(cache),
+					HostBytes:         cache.PhysicalBytes,
+				})); err != nil {
+					return err
+				}
+				next.State.FundedBytes += cache.PhysicalBytes
+			} else {
+				return err
+			}
 		}
-		cache := layer.Cache
-		key := CacheKey{
-			Builder: cache.Cache.Builder,
-			DiffID:  cache.Cache.DiffID,
-		}
-		record, lookup := LoadCacheRecord(i.ctx, tx, key)
-		err = lookup
-		if err == nil {
-			if !reflect.DeepEqual(record.Witness, *cache) {
-				return fmt.Errorf("%w: image cache immutable ownership changed", errs.ErrManualRecovery)
-			}
-			owned, err := countCacheHostCharge(i.ctx, tx, key, cache.PhysicalBytes)
-			if err != nil {
-				return err
-			}
-			if owned != 1 {
-				return fmt.Errorf("%w: image cache physical charge missing", errs.ErrManualRecovery)
-			}
-		} else if errors.Is(err, sql.ErrNoRows) {
-			if cache.PhysicalBytes <= 0 {
-				return fmt.Errorf("%w: image cache lacks physical charge", errs.ErrIncompatible)
-			}
-			// The landed layer moves its bytes from the import's unlanded bound
-			// to its own cache row in the same transaction.
-			if err = store.RequireOne(catalog.DeductImportHostBytes(i.ctx, dbgen.DeductImportHostBytesParams{
-				Amount: cache.PhysicalBytes,
-				Digest: step.Input.Options.Digest,
-				OperationID: sql.NullString{
-					String: step.OperationID,
-					Valid:  true,
-				},
-			})); err != nil {
-				return err
-			}
-			if err = store.RequireOne(catalog.InsertCache(i.ctx, dbgen.InsertCacheParams{
-				Builder:           key.Builder,
-				DiffID:            key.DiffID,
-				SourceOperationID: step.OperationID,
-				WitnessHash:       operation.Digest(operation.Encode(cache)),
-				Witness:           operation.Encode(cache),
-				HostBytes:         cache.PhysicalBytes,
-			})); err != nil {
-				return err
-			}
-			step.State.FundedBytes += cache.PhysicalBytes
-		} else {
+		if err := transitionImport(i.ctx, tx, next, previousPhase, "running"); err != nil {
 			return err
 		}
-	}
-	if err = transitionImport(i.ctx, tx, *step, previousPhase, "running"); err != nil {
+		return operations.MarkRunning(i.ctx, next.OperationID)
+	}); err != nil {
 		return err
 	}
-	if err = operations.MarkRunning(i.ctx, step.OperationID); err != nil {
-		return err
-	}
-	if err = tx.Commit(); err != nil {
-		return err
-	}
+	step.State = next.State
 	step.Status = "running"
 	return nil
 }

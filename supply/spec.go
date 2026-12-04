@@ -20,7 +20,10 @@ type ProvisionSpec struct {
 
 // Config returns the VM configuration the spec freezes for provisioning.
 func (spec ProvisionSpec) Config() loomtypes.Config {
-	return loomtypes.Config{Image: spec.Image, Shape: spec.Shape}
+	return loomtypes.Config{
+		Image: spec.Image,
+		Shape: spec.Shape,
+	}
 }
 
 // ValidateConfig reports whether the spec names a complete image and shape.

@@ -257,7 +257,9 @@ func reserveProvisionResources(ctx context.Context, tx *sql.Tx, operationID stri
 	if input.Restore != nil {
 		// The step keeps its copy peak until its generation is retired; the VM
 		// row already carries the runtime budget in the same transaction.
-		if err := quota.SetStepHostCharge(ctx, tx, operationID, "resource", quota.HostBound{Bytes: budget.RestoreBytes}); err != nil {
+		if err := quota.SetStepHostCharge(ctx, tx, operationID, "resource", quota.HostBound{
+			Bytes: budget.RestoreBytes,
+		}); err != nil {
 			return err
 		}
 		if err := machine.PinSnapshotSource(ctx, tx, machine.SourceLease{

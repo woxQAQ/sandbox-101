@@ -23,13 +23,20 @@ func admissionFor(id string, request operation.Request) operation.Admission {
 }
 
 func tenantResource(id string) *operation.ResourceRequest {
-	return &operation.ResourceRequest{TenantID: "tenant", Key: id}
+	return &operation.ResourceRequest{
+		TenantID: "tenant",
+		Key:      id,
+	}
 }
 
 func TestRecordAdmissionRejectsUndeclaredRequests(t *testing.T) {
 	db := testfixture.OpenState(t).Database()
 	repository := operation.New(db)
-	claim := operation.Intent{Action: "claim", Image: "sha256:1", SnapshotID: "snap-1"}
+	claim := operation.Intent{
+		Action:     "claim",
+		Image:      "sha256:1",
+		SnapshotID: "snap-1",
+	}
 	for _, tc := range []struct {
 		name    string
 		request operation.Request
@@ -39,30 +46,53 @@ func TestRecordAdmissionRejectsUndeclaredRequests(t *testing.T) {
 			Resource: tenantResource("undeclared_resource_action"),
 		}},
 		{"resource_carries_foreign_parameter", operation.Request{
-			Action:   "clone",
-			Resource: &operation.ResourceRequest{TenantID: "tenant", Key: "resource_carries_foreign_parameter", SnapshotID: "snap-1", Image: "sha256:1"},
+			Action: "clone",
+			Resource: &operation.ResourceRequest{
+				TenantID:   "tenant",
+				Key:        "resource_carries_foreign_parameter",
+				SnapshotID: "snap-1",
+				Image:      "sha256:1",
+			},
 		}},
 		{"undeclared_public_action", operation.Request{
-			Action:  "suspend",
-			Command: &operation.Intent{Action: "suspend", SandboxID: "sbx-1"},
+			Action: "suspend",
+			Command: &operation.Intent{
+				Action:    "suspend",
+				SandboxID: "sbx-1",
+			},
 		}},
 		{"undeclared_resource_command_pair", operation.Request{
 			Action: "restore",
 			Resource: &operation.ResourceRequest{
-				TenantID: "tenant", Key: "undeclared_resource_command_pair", SandboxID: "sbx-1",
-				SnapshotID: "snap-1", ExpectedInstance: "run-1", StopOperationID: "op-1",
+				TenantID:         "tenant",
+				Key:              "undeclared_resource_command_pair",
+				SandboxID:        "sbx-1",
+				SnapshotID:       "snap-1",
+				ExpectedInstance: "run-1",
+				StopOperationID:  "op-1",
 			},
 			Command: &claim,
 		}},
 		{"claim_differs_from_command", operation.Request{
-			Action:   "claim",
-			Resource: &operation.ResourceRequest{TenantID: "tenant", Key: "claim_differs_from_command", Image: "sha256:2", Shape: types.Shape{VCPUs: 2}},
-			Command:  &claim,
+			Action: "claim",
+			Resource: &operation.ResourceRequest{
+				TenantID: "tenant",
+				Key:      "claim_differs_from_command",
+				Image:    "sha256:2",
+				Shape: types.Shape{
+					VCPUs: 2,
+				},
+			},
+			Command: &claim,
 		}},
 		{"clone_differs_from_claim", operation.Request{
-			Action:   "clone",
-			Resource: &operation.ResourceRequest{TenantID: "tenant", Key: "clone_differs_from_claim", SnapshotID: "snap-2"},
-			Command:  &claim,
+			Action: "clone",
+			Resource: &operation.ResourceRequest{
+				TenantID:   "tenant",
+				Key:        "clone_differs_from_claim",
+				SnapshotID: "snap-2",
+			},
+			Command: &claim,
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -80,9 +110,16 @@ func TestRecordAdmissionKeepsForkBranchSnapshotsApart(t *testing.T) {
 	db := testfixture.OpenState(t).Database()
 	repository := operation.New(db)
 	request := operation.Request{
-		Action:   "clone",
-		Resource: &operation.ResourceRequest{TenantID: "tenant", Key: "branch", SnapshotID: "snap-branch"},
-		Command:  &operation.Intent{Action: "fork_branch", SandboxID: "sbx-1"},
+		Action: "clone",
+		Resource: &operation.ResourceRequest{
+			TenantID:   "tenant",
+			Key:        "branch",
+			SnapshotID: "snap-branch",
+		},
+		Command: &operation.Intent{
+			Action:    "fork_branch",
+			SandboxID: "sbx-1",
+		},
 	}
 	if err := repository.RecordAdmission(t.Context(), admissionFor("branch", request)); err != nil {
 		t.Fatal(err)
@@ -102,14 +139,23 @@ func TestLoadProjectionRejectsDamagedResourceParameters(t *testing.T) {
 	db := testfixture.OpenState(t).Database()
 	repository := operation.New(db)
 	request := operation.Request{
-		Action:   "clone",
-		Resource: &operation.ResourceRequest{TenantID: "tenant", Key: "damaged", SnapshotID: "snap-1"},
+		Action: "clone",
+		Resource: &operation.ResourceRequest{
+			TenantID:   "tenant",
+			Key:        "damaged",
+			SnapshotID: "snap-1",
+		},
 	}
 	if err := repository.RecordAdmission(t.Context(), admissionFor("damaged", request)); err != nil {
 		t.Fatal(err)
 	}
 	damaged := request
-	damaged.Resource = &operation.ResourceRequest{TenantID: "tenant", Key: "damaged", SnapshotID: "snap-1", Image: "sha256:1"}
+	damaged.Resource = &operation.ResourceRequest{
+		TenantID:   "tenant",
+		Key:        "damaged",
+		SnapshotID: "snap-1",
+		Image:      "sha256:1",
+	}
 	if _, err := db.ExecContext(t.Context(), "UPDATE operations SET request=? WHERE id=?", operation.Encode(damaged), "damaged"); err != nil {
 		t.Fatal(err)
 	}
@@ -124,7 +170,10 @@ func TestLoadTerminalViewChecksTheDeliveredAction(t *testing.T) {
 	// passing as a delivery without obligations.
 	db := testfixture.OpenState(t).Database()
 	repository := operation.New(db)
-	request := operation.CommandRequest(operation.Intent{Action: "checkpoint_delete", CheckpointID: "ckpt-1"})
+	request := operation.CommandRequest(operation.Intent{
+		Action:       "checkpoint_delete",
+		CheckpointID: "ckpt-1",
+	})
 	if err := repository.RecordAdmission(t.Context(), admissionFor("deleted", request)); err != nil {
 		t.Fatal(err)
 	}
@@ -136,8 +185,12 @@ func TestLoadTerminalViewChecksTheDeliveredAction(t *testing.T) {
 		command types.Command
 		ids     []string
 	}{
-		{"undeclared_delivered_action", types.Command{Action: "suspend"}, nil},
-		{"missing_delivered_object", types.Command{Action: "claim"}, nil},
+		{"undeclared_delivered_action", types.Command{
+			Action: "suspend",
+		}, nil},
+		{"missing_delivered_object", types.Command{
+			Action: "claim",
+		}, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			view := types.Operation{
@@ -148,7 +201,10 @@ func TestLoadTerminalViewChecksTheDeliveredAction(t *testing.T) {
 				IDs:      tc.ids,
 				Status:   "succeeded",
 			}
-			doc := operation.Publication{ResponseHash: operation.Digest(operation.Encode(view)), View: view}
+			doc := operation.Publication{
+				ResponseHash: operation.Digest(operation.Encode(view)),
+				View:         view,
+			}
 			if _, err := db.ExecContext(t.Context(), "UPDATE operations SET publication=? WHERE id=?", operation.Encode(doc), "deleted"); err != nil {
 				t.Fatal(err)
 			}

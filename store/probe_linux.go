@@ -7,7 +7,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/woxQAQ/haven/loom"
+	"github.com/woxQAQ/haven/internal/fsutil"
 )
 
 // readOnlyProbe never creates or updates SQLite sidecars in the owned state.
@@ -34,7 +34,7 @@ func (state *State) readOnlyProbe() (*sql.DB, func() error, error) {
 			"-wal",
 			"-shm",
 		} {
-			if err = loom.CopyFile(path+suffix, target+suffix, 0o600); err != nil {
+			if err = fsutil.CopyFile(path+suffix, target+suffix, 0o600); err != nil {
 				return nil, nil, errors.Join(err, os.RemoveAll(temporary))
 			}
 		}

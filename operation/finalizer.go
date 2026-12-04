@@ -35,17 +35,28 @@ const (
 
 // Succeed freezes the result already accumulated by the live workflow.
 func Succeed(operationID string) Transition {
-	return Transition{operationID: operationID, kind: succeedKeepingResult}
+	return Transition{
+		operationID: operationID,
+		kind:        succeedKeepingResult,
+	}
 }
 
 // SucceedWithResult records the workflow's final result upon success.
 func SucceedWithResult(operationID string, result Result) Transition {
-	return Transition{operationID: operationID, kind: succeedWithResult, result: result}
+	return Transition{
+		operationID: operationID,
+		kind:        succeedWithResult,
+		result:      result,
+	}
 }
 
 // Fail records the partial result and diagnostic retained on failure.
 func Fail(operationID string, result Result) Transition {
-	return Transition{operationID: operationID, kind: failWithResult, result: result}
+	return Transition{
+		operationID: operationID,
+		kind:        failWithResult,
+		result:      result,
+	}
 }
 
 // Finalizer records terminal operation state and freezes eligible publication
@@ -55,7 +66,9 @@ type Finalizer struct {
 }
 
 func NewFinalizer(readView ReadPublicationView) *Finalizer {
-	return &Finalizer{readView: readView}
+	return &Finalizer{
+		readView: readView,
+	}
 }
 
 // Apply records all live-to-terminal transitions before freezing eligible views

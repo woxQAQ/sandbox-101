@@ -36,10 +36,10 @@ import (
 	"github.com/woxQAQ/haven/guest"
 	"github.com/woxQAQ/haven/internal/application"
 	"github.com/woxQAQ/haven/internal/testfixture"
+	"github.com/woxQAQ/haven/internal/unixsock"
 	"github.com/woxQAQ/haven/loom"
 	"github.com/woxQAQ/haven/loom/host"
 	loomtypes "github.com/woxQAQ/haven/loom/types"
-	"github.com/woxQAQ/haven/loom/unixsocket"
 	"github.com/woxQAQ/haven/operation"
 	pb "github.com/woxQAQ/haven/protocol"
 	"github.com/woxQAQ/haven/sdk"
@@ -494,7 +494,7 @@ func (backend *transportRuntime) Launch(ctx context.Context, resource loomtypes.
 		return err
 	}
 	socket := filepath.Join(resource.RunDir, "io", "vsock")
-	listener, err := unixsocket.Listen(socket)
+	listener, err := unixsock.Listen(socket)
 	if err != nil {
 		return err
 	}
@@ -744,7 +744,11 @@ func transportFixture(t *testing.T) (*application.App, *sdk.Client, authorizatio
 // fixtureShape is the capacity every integration claim names directly.
 var fixtureImageDigest = "sha256:" + strings.Repeat("a", 64)
 
-var fixtureShape = types.Shape{VCPUs: 1, MemoryMiB: 128, DiskMiB: 64}
+var fixtureShape = types.Shape{
+	VCPUs:     1,
+	MemoryMiB: 128,
+	DiskMiB:   64,
+}
 
 func transportFixtureRoot(t *testing.T, longPath bool, guest guest.Agent) (*application.App, *sdk.Client, authorization.Principal, string) {
 	t.Helper()

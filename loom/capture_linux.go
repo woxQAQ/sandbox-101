@@ -11,6 +11,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/woxQAQ/haven/internal/fsutil"
 	loomtypes "github.com/woxQAQ/haven/loom/types"
 )
 
@@ -25,22 +26,7 @@ type CaptureBoundary struct {
 // OpenCaptureDir resolves every component without following links, including
 // ancestors. Fds, rather than a prior pathname check, authorize later effects.
 func OpenCaptureDir(path string) (*os.File, error) {
-	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
-		return nil, fmt.Errorf("invalid capture directory")
-	}
-	fd, err := unix.Open("/", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
-	if err != nil {
-		return nil, err
-	}
-	for component := range strings.SplitSeq(strings.TrimPrefix(path, "/"), "/") {
-		next, x := unix.Openat(fd, component, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
-		_ = unix.Close(fd)
-		if x != nil {
-			return nil, x
-		}
-		fd = next
-	}
-	return os.NewFile(uintptr(fd), path), nil
+	return fsutil.OpenDir(path)
 }
 
 func captureChild(parent *os.File, name string, mode uint32) (*os.File, error) {

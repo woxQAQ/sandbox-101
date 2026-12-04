@@ -57,6 +57,41 @@ func WithReadTx[T any](ctx context.Context, db TransactionalDB, read func(*sql.T
 	return read(tx)
 }
 
+type serializedWriter interface {
+	WriteTxIf(ctx context.Context, precheck func() error, work func(*sql.Tx) error) error
+}
+
+// WithWriteTx executes work inside a serialized read-write transaction.
+// When db is a *Database, the database's single writer mutex is held for the
+// transaction lifetime; callers never manage a raw mutex directly.
+func WithWriteTx(ctx context.Context, db TransactionalDB, work func(*sql.Tx) error) error {
+	return WithWriteTxIf(ctx, db, nil, work)
+}
+
+// WithWriteTxIf runs an optional precheck under the database writer mutex before
+// opening the transaction, then executes work and commits on nil error.
+func WithWriteTxIf(ctx context.Context, db TransactionalDB, precheck func() error, work func(*sql.Tx) error) error {
+	if writer, ok := db.(serializedWriter); ok {
+		return writer.WriteTxIf(ctx, precheck, work)
+	}
+	if precheck != nil {
+		if err := precheck(); err != nil {
+			return err
+		}
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		_ = tx.Rollback()
+	}()
+	if err := work(tx); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 // Handle borrows the open store for domain services. State owns its lifetime.
 type Handle struct {
 	Database       TransactionalDB

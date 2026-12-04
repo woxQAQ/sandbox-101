@@ -55,153 +55,139 @@ func pausedReceipt(ctx context.Context, q *sql.Tx, current ownership.SandboxReco
 func (l *Lifecycle) admitPausedRelease(ctx context.Context, admission *LifecycleAdmission) (operation.State, error) {
 	parent, input, upper := admission.Parent, admission.Input, admission.Upper
 	var empty operation.State
-	l.storeWriteMu.Lock()
-	defer l.storeWriteMu.Unlock()
-	if err := l.admissionGate.Check(); err != nil {
-		return empty, err
-	}
-	tx, err := l.store.Database.BeginTx(ctx, nil)
-	if err != nil {
-		return empty, err
-	}
-	defer func() {
-		_ = tx.Rollback()
-	}()
-
-	current, err := LoadSandbox(ctx, tx, input.Sandbox.ID, input.OwnerTenantID)
-	if err != nil {
-		return empty, err
-	}
-	settings, err := loadSettingsInTx(ctx, tx, current.ID)
-	if err != nil {
-		return empty, err
-	}
-	if !reflect.DeepEqual(current, input.Sandbox) || !reflect.DeepEqual(settings, input.Settings) || current.State != "paused" || current.VMID != "" || current.Instance != "" {
-		return empty, fmt.Errorf("%w: paused release source changed", errs.ErrConflict)
-	}
-	fence, fenceErr := LifecycleFence(ctx, tx, current.ID)
-	if fenceErr != nil && !errors.Is(fenceErr, sql.ErrNoRows) {
-		return empty, fenceErr
-	}
-	if fence != input.PriorFence {
-		return empty, fmt.Errorf("%w: paused release source fence changed", errs.ErrConflict)
-	}
-	source, err := machine.LoadResourceStepInTx(ctx, tx, input.Source.OperationID)
-	if err != nil {
-		return empty, err
-	}
-	if source.Hash != input.Source.InputHash || source.State.Witness != input.SourceInstance || source.Status != "succeeded" {
-		return empty, fmt.Errorf("%w: paused release original source changed", errs.ErrManualRecovery)
-	}
-	proof, err := pausedReceipt(ctx, tx, current, source)
-	if err != nil {
-		return empty, err
-	}
-	input.PauseOperation = proof
-	snapshot, err := l.proofs.Snapshots().LoadCapturePublicationInTx(ctx, tx, input.OwnerTenantID, current.SnapshotID)
-	if err != nil {
-		return empty, err
-	}
-	desired := settings
-	desired.Generation = parent.ID
-	desired.ActiveEpoch = ""
-	desired.Instance = ""
-	desired.Deadline = time.Time{}
-	desired.PausedUntil = time.Time{}
-	next := current
-	next.State = "terminated"
-	next.OperationID = ""
-	// The release tombstone retires the sleep binding: the snapshot's remaining
-	// holder is its own publication, and the sleep cleanup registered below owns
-	// its physical retirement.
-	next.SnapshotID = ""
-	parent.Result.SnapshotID = current.SnapshotID
-	frozen := operation.CommandRequest(input.Command)
-	payload := operation.Encode(input)
-	operations := operation.NewInTx(tx)
-	if err = operations.RecordAdmission(ctx, operation.Admission{
-		ID:         parent.ID,
-		ScopeKind:  "tenant",
-		ScopeID:    input.RequestTenantID,
-		Key:        parent.Key,
-		CallerRole: admission.CallerRole,
-		Request:    frozen,
-		Result:     parent.Result,
-	}); err != nil {
-		return empty, err
-	}
-	if err = operation.InsertPhaseStep(ctx, tx, operation.PhaseIntent{
-		OperationID:         parent.ID,
-		StepKey:             "lifecycle",
-		Action:              "release",
-		Input:               payload,
-		CandidateResourceID: current.ID,
-		ExpectedInstance:    "",
-		Status:              "succeeded",
-		Phase:               "complete",
-		SnapshotID:          current.SnapshotID,
-	}); err != nil {
-		return empty, err
-	}
-	if err = replaceSandbox(ctx, tx, current, next); err != nil {
-		return empty, err
-	}
-	slot := quota.CostIdentity{
-		TenantID:        input.OwnerTenantID,
-		Kind:            "sandbox_slot",
-		Key:             current.ID,
-		SourceOperation: source.Input.SlotOperation,
-	}
-	// Retiring the paused row's slot follows the tombstone above: no sandbox row
-	// and no release step answers for the charge any more.
-	if count, err := machine.CountCostHolders(ctx, tx, slot); err != nil || count != 0 {
-		return empty, fmt.Errorf("paused release slot custody changed: %v", err)
-	}
-	if err = quota.RetireMatchingCost(ctx, tx, quota.Cost{
-		CostIdentity: slot,
-		Slots:        1,
-	}); err != nil {
-		return empty, err
-	}
-	if err = replaceSettings(ctx, tx, current.ID, settings, desired); err != nil {
-		return empty, err
-	}
-	if err = store.RequireOne(dbgen.New(tx).InsertCleanupIntent(ctx, dbgen.InsertCleanupIntentParams{
-		ID:           "sleep:" + parent.ID,
-		OperationID:  parent.ID,
-		ResourceKind: "snapshot",
-		ResourceID:   current.SnapshotID,
-		StepKey:      "lifecycle",
-		WitnessHash:  operation.Digest(operation.Encode(snapshot)),
-	})); err != nil {
-		return empty, err
-	}
-	if input.PriorFence != "" {
-		if err = deleteFence(ctx, tx, current.ID, input.PriorFence); err != nil {
-			return empty, err
+	if err := store.WithWriteTxIf(ctx, l.store.Database, l.admissionGate.Check, func(tx *sql.Tx) error {
+		current, err := LoadSandbox(ctx, tx, input.Sandbox.ID, input.OwnerTenantID)
+		if err != nil {
+			return err
 		}
-	}
-	if upper != nil {
-		if err = upper.AdmitResource(ctx, tx, machine.ResourceAdmission{
-			Child:     parent,
-			Kind:      "lifecycle",
-			Candidate: input.Sandbox.ID,
-			Request:   frozen,
+		settings, err := loadSettingsInTx(ctx, tx, current.ID)
+		if err != nil {
+			return err
+		}
+		if !reflect.DeepEqual(current, input.Sandbox) || !reflect.DeepEqual(settings, input.Settings) || current.State != "paused" || current.VMID != "" || current.Instance != "" {
+			return fmt.Errorf("%w: paused release source changed", errs.ErrConflict)
+		}
+		fence, fenceErr := LifecycleFence(ctx, tx, current.ID)
+		if fenceErr != nil && !errors.Is(fenceErr, sql.ErrNoRows) {
+			return fenceErr
+		}
+		if fence != input.PriorFence {
+			return fmt.Errorf("%w: paused release source fence changed", errs.ErrConflict)
+		}
+		source, err := machine.LoadResourceStepInTx(ctx, tx, input.Source.OperationID)
+		if err != nil {
+			return err
+		}
+		if source.Hash != input.Source.InputHash || source.State.Witness != input.SourceInstance || source.Status != "succeeded" {
+			return fmt.Errorf("%w: paused release original source changed", errs.ErrManualRecovery)
+		}
+		proof, err := pausedReceipt(ctx, tx, current, source)
+		if err != nil {
+			return err
+		}
+		input.PauseOperation = proof
+		snapshot, err := l.proofs.Snapshots().LoadCapturePublicationInTx(ctx, tx, input.OwnerTenantID, current.SnapshotID)
+		if err != nil {
+			return err
+		}
+		desired := settings
+		desired.Generation = parent.ID
+		desired.ActiveEpoch = ""
+		desired.Instance = ""
+		desired.Deadline = time.Time{}
+		desired.PausedUntil = time.Time{}
+		next := current
+		next.State = "terminated"
+		next.OperationID = ""
+		// The release tombstone retires the sleep binding: the snapshot's remaining
+		// holder is its own publication, and the sleep cleanup registered below owns
+		// its physical retirement.
+		next.SnapshotID = ""
+		parent.Result.SnapshotID = current.SnapshotID
+		frozen := operation.CommandRequest(input.Command)
+		payload := operation.Encode(input)
+		operations := operation.NewInTx(tx)
+		if err = operations.RecordAdmission(ctx, operation.Admission{
+			ID:         parent.ID,
+			ScopeKind:  "tenant",
+			ScopeID:    input.RequestTenantID,
+			Key:        parent.Key,
+			CallerRole: admission.CallerRole,
+			Request:    frozen,
+			Result:     parent.Result,
 		}); err != nil {
-			return empty, err
+			return err
 		}
-	}
-	if err = l.fault("paused_release_before_commit"); err != nil {
-		return empty, err
-	}
-	if err = l.finalizer.Apply(ctx, tx, operation.SucceedWithResult(parent.ID, parent.Result)); err != nil {
-		return empty, err
-	}
-	if err = tx.Commit(); err != nil {
+		if err = operation.InsertPhaseStep(ctx, tx, operation.PhaseIntent{
+			OperationID:         parent.ID,
+			StepKey:             "lifecycle",
+			Action:              "release",
+			Input:               payload,
+			CandidateResourceID: current.ID,
+			ExpectedInstance:    "",
+			Status:              "succeeded",
+			Phase:               "complete",
+			SnapshotID:          current.SnapshotID,
+		}); err != nil {
+			return err
+		}
+		if err = replaceSandbox(ctx, tx, current, next); err != nil {
+			return err
+		}
+		slot := quota.CostIdentity{
+			TenantID:        input.OwnerTenantID,
+			Kind:            "sandbox_slot",
+			Key:             current.ID,
+			SourceOperation: source.Input.SlotOperation,
+		}
+		// Retiring the paused row's slot follows the tombstone above: no sandbox row
+		// and no release step answers for the charge any more.
+		if count, err := machine.CountCostHolders(ctx, tx, slot); err != nil || count != 0 {
+			return fmt.Errorf("paused release slot custody changed: %v", err)
+		}
+		if err = quota.RetireMatchingCost(ctx, tx, quota.Cost{
+			CostIdentity: slot,
+			Slots:        1,
+		}); err != nil {
+			return err
+		}
+		if err = replaceSettings(ctx, tx, current.ID, settings, desired); err != nil {
+			return err
+		}
+		if err = store.RequireOne(dbgen.New(tx).InsertCleanupIntent(ctx, dbgen.InsertCleanupIntentParams{
+			ID:           "sleep:" + parent.ID,
+			OperationID:  parent.ID,
+			ResourceKind: "snapshot",
+			ResourceID:   current.SnapshotID,
+			StepKey:      "lifecycle",
+			WitnessHash:  operation.Digest(operation.Encode(snapshot)),
+		})); err != nil {
+			return err
+		}
+		if input.PriorFence != "" {
+			if err = deleteFence(ctx, tx, current.ID, input.PriorFence); err != nil {
+				return err
+			}
+		}
+		if upper != nil {
+			if err = upper.AdmitResource(ctx, tx, machine.ResourceAdmission{
+				Child:     parent,
+				Kind:      "lifecycle",
+				Candidate: input.Sandbox.ID,
+				Request:   frozen,
+			}); err != nil {
+				return err
+			}
+		}
+		if err = l.fault("paused_release_before_commit"); err != nil {
+			return err
+		}
+		return l.finalizer.Apply(ctx, tx, operation.SucceedWithResult(parent.ID, parent.Result))
+	}); err != nil {
 		return empty, err
 	}
 	parent.Status = "succeeded"
-	l.registry.DropSandboxSecrets(current.ID)
+	l.registry.DropSandboxSecrets(input.Sandbox.ID)
 	return parent, nil
 }
 
@@ -277,7 +263,9 @@ func (l *Lifecycle) retireSupersededLifecycle(tx *sql.Tx, step LifecycleStep) ([
 	}
 	if !operation.IsTerminal(status) {
 		result.Error = "sandbox operation superseded by release"
-		return []operation.Transition{operation.Fail(id, result)}, nil
+		return []operation.Transition{
+			operation.Fail(id, result),
+		}, nil
 	}
 	return nil, nil
 }

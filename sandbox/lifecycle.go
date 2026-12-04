@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"sync"
 	"time"
 
 	"github.com/woxQAQ/haven/authorization"
@@ -53,7 +52,6 @@ type LifecycleDependencies struct {
 type Lifecycle struct {
 	store                  store.Handle
 	ctx                    context.Context
-	storeWriteMu           *sync.Mutex
 	admissionGate          execution.AdmissionGate
 	tenantIdempotencyLocks *operation.IdempotencyLocks
 	sandboxConfigLocks     *execution.KeyedLocks[string]
@@ -83,7 +81,6 @@ func NewLifecycle(state *store.State, dependencies LifecycleDependencies, option
 	return &Lifecycle{
 		store:                  state.Handle(),
 		ctx:                    rt.Workers.Context(),
-		storeWriteMu:           rt.StoreWriteMu,
 		admissionGate:          rt.AdmissionGate,
 		tenantIdempotencyLocks: dependencies.TenantIdempotencyLocks,
 		sandboxConfigLocks:     rt.SandboxConfigLocks,

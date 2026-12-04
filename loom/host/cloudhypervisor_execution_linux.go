@@ -17,9 +17,9 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/woxQAQ/haven/internal/unixsock"
 	"github.com/woxQAQ/haven/loom"
 	loomtypes "github.com/woxQAQ/haven/loom/types"
-	"github.com/woxQAQ/haven/loom/unixsocket"
 )
 
 var errCHNotFound = errors.New("CH endpoint not found")
@@ -176,7 +176,7 @@ func (b *CloudHypervisor) Boot(ctx context.Context, r loomtypes.Resource, restor
 			"src": "/dev/urandom",
 		},
 		"console": map[string]any{
-			"mode": "Tty",
+			"mode": b.consoleMode(),
 		},
 		"serial": map[string]any{
 			"mode": "Null",
@@ -380,7 +380,7 @@ func (b *CloudHypervisor) api(ctx context.Context, r loomtypes.Resource, request
 	method, endpoint, input, fds := request.Method, request.Endpoint, request.Payload, request.FDs
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
-	conn, err := unixsocket.Dial(ctx, filepath.Join(r.RunDir, "io", "api.sock"))
+	conn, err := unixsock.Dial(ctx, filepath.Join(r.RunDir, "io", "api.sock"))
 	if err != nil {
 		return nil, err
 	}
@@ -438,6 +438,13 @@ func (b *CloudHypervisor) api(ctx context.Context, r loomtypes.Resource, request
 		return nil, fmt.Errorf("CH %s HTTP %d: %.4096s", endpoint, resp.StatusCode, out)
 	}
 	return out, nil
+}
+
+func (b *CloudHypervisor) consoleMode() string {
+	if b.opts.ConsoleMode == "" {
+		return "Null"
+	}
+	return b.opts.ConsoleMode
 }
 
 func (b *CloudHypervisor) Agent(ctx context.Context, r loomtypes.Resource, restore bool) error {

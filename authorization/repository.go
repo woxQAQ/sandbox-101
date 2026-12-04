@@ -5,10 +5,9 @@ package authorization
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 
 	"github.com/woxQAQ/haven/authorization/internal/dbgen"
+	"github.com/woxQAQ/haven/credentials"
 	"github.com/woxQAQ/haven/store"
 )
 
@@ -56,17 +55,12 @@ func LoadTenantLimits(ctx context.Context, db store.DBTX, tenantID string) (Limi
 func (r *Repository) PutTenant(ctx context.Context, id, token string, limits Limits) error {
 	return store.RequireOne(r.queries.PutTenant(ctx, dbgen.PutTenantParams{
 		ID:            id,
-		TokenHash:     tokenHash(token),
+		TokenHash:     credentials.TokenDigest(token),
 		MaxSandboxes:  limits.MaxSandboxes,
 		MaxStorageMib: limits.MaxStorageMiB,
 	}))
 }
 
-func tokenHash(token string) string {
-	hash := sha256.Sum256([]byte(token))
-	return hex.EncodeToString(hash[:])
-}
-
 func (r *Repository) TenantForToken(ctx context.Context, token string) (string, error) {
-	return r.queries.TenantForToken(ctx, tokenHash(token))
+	return r.queries.TenantForToken(ctx, credentials.TokenDigest(token))
 }

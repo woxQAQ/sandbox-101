@@ -12,11 +12,18 @@ import (
 	"github.com/woxQAQ/haven/authorization"
 	"github.com/woxQAQ/haven/credentials"
 	"github.com/woxQAQ/haven/dataplane"
-	"github.com/woxQAQ/haven/node"
 	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/sandbox"
 	"github.com/woxQAQ/haven/types"
 )
+
+// NodeControl exposes node status queries and admission draining.
+type NodeControl interface {
+	// Status reports recovery-review and draining state for an authorized root principal.
+	Status(principal authorization.Principal) (types.NodeStatus, error)
+	// Drain closes admission for new workload allocations on behalf of a root principal.
+	Drain(principal authorization.Principal) error
+}
 
 // Services names the business capabilities exposed by the public protocol.
 // The handler receives no application lifecycle, runtime or database authority.
@@ -28,7 +35,7 @@ type Services struct {
 	Tenants          *authorization.Tenants
 	CommandAdmission *sandbox.CommandAdmission
 	Dataplane        *dataplane.Plane
-	Node             *node.Service
+	Node             NodeControl
 	Credentials      *credentials.Store
 }
 

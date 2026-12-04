@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
-	"sync"
 
 	"github.com/woxQAQ/haven/execution"
 	"github.com/woxQAQ/haven/internal/errs"
@@ -37,7 +36,6 @@ type CaptureBackend interface {
 type Captures struct {
 	store        store.Handle
 	ctx          context.Context
-	storeWriteMu *sync.Mutex
 	steps        vmSteps[CaptureStep]
 	captureSlot  chan struct{}
 	lifetime     *execution.Lifetime
@@ -66,9 +64,8 @@ func NewCaptures(state *store.State, dependencies CapturesDependencies, options 
 		panic("haven/machine: NewCaptures requires Collaborator.ReadSandbox")
 	}
 	return &Captures{
-		store:        state.Handle(),
-		ctx:          dependencies.Workers.Context(),
-		storeWriteMu: dependencies.StoreWriteMu,
+		store: state.Handle(),
+		ctx:   dependencies.Workers.Context(),
 		steps: vmSteps[CaptureStep]{
 			vmLifecycleLocks: dependencies.LifecycleLocks,
 			load: func(ctx context.Context, id string) (CaptureStep, error) {

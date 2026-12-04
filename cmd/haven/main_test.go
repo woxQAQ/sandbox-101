@@ -28,7 +28,15 @@ func TestRunPassesWarmTargetsToApplication(t *testing.T) {
 	// Dropping the targets or the ceiling would reach the uninitialized store.
 	t.Setenv("HAVEN_CONFIG", "")
 	t.Setenv("HAVEN_WARM_TARGETS", "a/golden=1,a/golden=1")
-	args := []string{"--mode=serve", "--init=false", "--state-dir", filepath.Join(dir, "new"), "--root-token-file", token, "--max-warm=2"}
+	args := []string{
+		"--mode=serve",
+		"--init=false",
+		"--state-dir",
+		filepath.Join(dir, "new"),
+		"--root-token-file",
+		token,
+		"--max-warm=2",
+	}
 	if err := run(args); !errors.Is(err, errs.ErrInvalid) || !strings.Contains(err.Error(), "duplicate warm target for a/golden") {
 		t.Fatalf("serve with duplicate targets: %v", err)
 	}

@@ -59,16 +59,10 @@ func (cc *CaptureCleanup) captureRawProof(tx *sql.Tx, step CaptureCleanupStep) e
 }
 
 func (cc *CaptureCleanup) checkCaptureRaw(step CaptureCleanupStep) error {
-	cc.storeWriteMu.Lock()
-	defer cc.storeWriteMu.Unlock()
-	tx, err := cc.store.Database.BeginTx(cc.ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		_ = tx.Rollback()
-	}()
-	return cc.captureRawProof(tx, step)
+	_, err := store.WithReadTx(cc.ctx, cc.store.Database, func(tx *sql.Tx) (struct{}, error) {
+		return struct{}{}, cc.captureRawProof(tx, step)
+	})
+	return err
 }
 
 func (cc *CaptureCleanup) captureRawReceipt(step *CaptureCleanupStep) (loom.DeletionIntent, error) {
@@ -95,34 +89,23 @@ func (cc *CaptureCleanup) captureRawReceipt(step *CaptureCleanupStep) (loom.Dele
 	if err != nil {
 		return intent, err
 	}
-	cc.storeWriteMu.Lock()
-	defer cc.storeWriteMu.Unlock()
-	tx, err := cc.store.Database.BeginTx(cc.ctx, nil)
-	if err != nil {
-		return intent, err
-	}
-	defer func() {
-		_ = tx.Rollback()
-	}()
-	if err = cc.captureRawProof(tx, *step); err != nil {
-		return intent, err
-	}
-
-	if err = store.RecordDeletionReceipt(cc.ctx, tx, step.OperationID, "capture_cleanup", intent); err != nil {
-		return intent, err
-	}
-	if err = operation.AdvancePhase(cc.ctx, tx, operation.PhaseChange{
-		OperationID:    step.OperationID,
-		StepKey:        "capture_cleanup",
-		InputHash:      step.Hash,
-		PreviousStatus: "pending",
-		PreviousPhase:  step.Phase,
-		NextStatus:     "running",
-		NextPhase:      "deleting",
+	if err = store.WithWriteTx(cc.ctx, cc.store.Database, func(tx *sql.Tx) error {
+		if err = cc.captureRawProof(tx, *step); err != nil {
+			return err
+		}
+		if err = store.RecordDeletionReceipt(cc.ctx, tx, step.OperationID, "capture_cleanup", intent); err != nil {
+			return err
+		}
+		return operation.AdvancePhase(cc.ctx, tx, operation.PhaseChange{
+			OperationID:    step.OperationID,
+			StepKey:        "capture_cleanup",
+			InputHash:      step.Hash,
+			PreviousStatus: "pending",
+			PreviousPhase:  step.Phase,
+			NextStatus:     "running",
+			NextPhase:      "deleting",
+		})
 	}); err != nil {
-		return intent, err
-	}
-	if err = tx.Commit(); err != nil {
 		return intent, err
 	}
 	step.Phase = "deleting"
@@ -186,62 +169,52 @@ func (cc *CaptureCleanup) runCaptureCleanup(step CaptureCleanupStep) error {
 }
 
 func (cc *CaptureCleanup) completeCaptureRaw(step CaptureCleanupStep, intent loom.DeletionIntent) error {
-	cc.storeWriteMu.Lock()
-	defer cc.storeWriteMu.Unlock()
-	tx, err := cc.store.Database.BeginTx(cc.ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		_ = tx.Rollback()
-	}()
-	if err = cc.captureRawProof(tx, step); err != nil {
-		return err
-	}
-	capture := step.Input.Capture
-	source := capture.Input.Source
-	operations := operation.NewInTx(tx)
-	if err = store.RequireOne(dbgen.New(tx).CompleteTransferredCleanup(cc.ctx, dbgen.CompleteTransferredCleanupParams{
-		ID:          "capture:" + capture.OperationID,
-		OperationID: capture.OperationID,
-	})); err != nil {
-		return err
-	}
-	if err = store.RequireOne(dbgen.New(tx).CompletePendingCleanup(cc.ctx, dbgen.CompletePendingCleanupParams{
-		ID:          "raw:" + step.OperationID,
-		OperationID: step.OperationID,
-	})); err != nil {
-		return err
-	}
-	if err = store.RequireOne(dbgen.New(tx).ReleaseStoppedOwnership(cc.ctx, dbgen.ReleaseStoppedOwnershipParams{
-		ID:              source.Candidate,
-		CurrentInstance: source.State.Witness,
-		OperationID: sql.NullString{
-			String: step.OperationID,
-			Valid:  true,
-		},
-	})); err != nil {
-		return err
-	}
-	if err = store.RetireDeletionReceipt(cc.ctx, tx, step.OperationID, "capture_cleanup", intent); err != nil {
-		return err
-	}
-	if err = operation.AdvancePhase(cc.ctx, tx, operation.PhaseChange{
-		OperationID:    step.OperationID,
-		StepKey:        "capture_cleanup",
-		InputHash:      step.Hash,
-		PreviousStatus: "running",
-		PreviousPhase:  step.Phase,
-		NextStatus:     "succeeded",
-		NextPhase:      "complete",
-	}); err != nil {
-		return err
-	}
-	if err = operations.MarkSucceeded(cc.ctx, step.OperationID); err != nil {
-		return err
-	}
-	if err = cc.fault("capture_cleanup_completion_before_commit"); err != nil {
-		return err
-	}
-	return tx.Commit()
+	return store.WithWriteTx(cc.ctx, cc.store.Database, func(tx *sql.Tx) error {
+		if err := cc.captureRawProof(tx, step); err != nil {
+			return err
+		}
+		capture := step.Input.Capture
+		source := capture.Input.Source
+		operations := operation.NewInTx(tx)
+		if err := store.RequireOne(dbgen.New(tx).CompleteTransferredCleanup(cc.ctx, dbgen.CompleteTransferredCleanupParams{
+			ID:          "capture:" + capture.OperationID,
+			OperationID: capture.OperationID,
+		})); err != nil {
+			return err
+		}
+		if err := store.RequireOne(dbgen.New(tx).CompletePendingCleanup(cc.ctx, dbgen.CompletePendingCleanupParams{
+			ID:          "raw:" + step.OperationID,
+			OperationID: step.OperationID,
+		})); err != nil {
+			return err
+		}
+		if err := store.RequireOne(dbgen.New(tx).ReleaseStoppedOwnership(cc.ctx, dbgen.ReleaseStoppedOwnershipParams{
+			ID:              source.Candidate,
+			CurrentInstance: source.State.Witness,
+			OperationID: sql.NullString{
+				String: step.OperationID,
+				Valid:  true,
+			},
+		})); err != nil {
+			return err
+		}
+		if err := store.RetireDeletionReceipt(cc.ctx, tx, step.OperationID, "capture_cleanup", intent); err != nil {
+			return err
+		}
+		if err := operation.AdvancePhase(cc.ctx, tx, operation.PhaseChange{
+			OperationID:    step.OperationID,
+			StepKey:        "capture_cleanup",
+			InputHash:      step.Hash,
+			PreviousStatus: "running",
+			PreviousPhase:  step.Phase,
+			NextStatus:     "succeeded",
+			NextPhase:      "complete",
+		}); err != nil {
+			return err
+		}
+		if err := operations.MarkSucceeded(cc.ctx, step.OperationID); err != nil {
+			return err
+		}
+		return cc.fault("capture_cleanup_completion_before_commit")
+	})
 }

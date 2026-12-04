@@ -26,95 +26,6 @@ type processReceipt struct {
 	BootID    string `json:"boot_id"`
 }
 
-func (b *CloudHypervisor) Events() <-chan struct{} {
-	return b.events
-}
-
-func (b *CloudHypervisor) Close() error {
-	var err error
-	b.once.Do(func() {
-		close(b.done)
-		b.mu.Lock()
-		defer b.mu.Unlock()
-		for fd := range b.watched {
-			err = errors.Join(err, unix.Close(fd))
-		}
-		if b.epoll >= 0 {
-			err = errors.Join(err, unix.Close(b.epoll))
-			b.epoll = -1
-		}
-	})
-	return err
-}
-
-func (b *CloudHypervisor) watch(pid int) error {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	for _, p := range b.watched {
-		if p == pid {
-			return nil
-		}
-	}
-	if b.epoll < 0 {
-		fd, err := unix.EpollCreate1(unix.EPOLL_CLOEXEC)
-		if err != nil {
-			return err
-		}
-		b.epoll = fd
-		go b.watchLoop(fd)
-	}
-	fd, err := unix.PidfdOpen(pid, 0)
-	if err != nil {
-		return err
-	}
-	if err = unix.EpollCtl(
-		b.epoll,
-		unix.EPOLL_CTL_ADD,
-		fd,
-		&unix.EpollEvent{
-			Events: unix.EPOLLIN,
-			Fd:     int32(fd),
-		},
-	); err != nil {
-		_ = unix.Close(fd)
-		return err
-	}
-	b.watched[fd] = pid
-	return nil
-}
-
-func (b *CloudHypervisor) watchLoop(ep int) {
-	events := make([]unix.EpollEvent, 32)
-	for {
-		select {
-		case <-b.done:
-			return
-		default:
-		}
-		n, err := unix.EpollWait(ep, events, 1000)
-		if err == unix.EINTR {
-			continue
-		}
-		if err != nil {
-			return
-		}
-		for _, event := range events[:n] {
-			b.mu.Lock()
-			fd := int(event.Fd)
-			if _, ok := b.watched[fd]; ok {
-				_ = unix.EpollCtl(ep, unix.EPOLL_CTL_DEL, fd, nil)
-				_ = unix.Close(fd)
-				delete(b.watched, fd)
-			}
-			b.mu.Unlock()
-			select {
-			case b.events <- struct{}{}:
-			default:
-			}
-		}
-	}
-}
-
 func procStart(pid int) (uint64, byte, error) {
 	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
 	if err != nil {
@@ -202,9 +113,6 @@ func (b *CloudHypervisor) process(r loomtypes.Resource) (processReceipt, bool, e
 	}
 	if !strings.Contains(string(cgroup), "/"+filepath.Base(b.scope(r))+"\n") {
 		return p, false, errors.New("VMM cgroup identity mismatch")
-	}
-	if err = b.watch(p.PID); err != nil {
-		return p, false, err
 	}
 	return p, true, nil
 }
@@ -349,7 +257,7 @@ func (b *CloudHypervisor) Launch(ctx context.Context, r loomtypes.Resource, rest
 	defer func() {
 		_ = scope.Close()
 	}()
-	log, err := os.OpenFile(filepath.Join(r.RunDir, "console.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	log, err := os.OpenFile(filepath.Join(r.RunDir, "console.log"), os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
 	if err != nil {
 		return err
 	}
@@ -373,9 +281,11 @@ func (b *CloudHypervisor) Launch(ctx context.Context, r loomtypes.Resource, rest
 	if err = cmd.Start(); err != nil {
 		return fmt.Errorf("isolated CLONE_INTO_CGROUP launcher failed: %v", err)
 	}
-	// Wait only reaps this process. It neither forwards signals nor supervises it.
+	// Wait reaps the child and reports premature launcher exits immediately
+	// without supervising or forwarding signals to a healthy VMM.
+	exited := make(chan error, 1)
 	go func() {
-		_ = cmd.Wait()
+		exited <- cmd.Wait()
 	}()
 	deadline := time.NewTimer(15 * time.Second)
 	defer deadline.Stop()
@@ -385,6 +295,8 @@ func (b *CloudHypervisor) Launch(ctx context.Context, r loomtypes.Resource, rest
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
+		case waitErr := <-exited:
+			return fmt.Errorf("launcher exited before publishing API (preserve scope and console.log): %v", waitErr)
 		case <-deadline.C:
 			return errors.New("launcher did not publish a usable API; preserve scope and console.log")
 		case <-tick.C:

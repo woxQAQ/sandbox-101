@@ -13,8 +13,13 @@ func TestSubmittedActionAdmissionAndProjection(t *testing.T) {
 	db := testfixture.OpenState(t).Database()
 	repo := operation.New(db)
 	ctx := t.Context()
-	claim := &operation.Intent{Action: "claim", SnapshotID: "snapshot"}
-	clone := &operation.Intent{Action: "clone"}
+	claim := &operation.Intent{
+		Action:     "claim",
+		SnapshotID: "snapshot",
+	}
+	clone := &operation.Intent{
+		Action: "clone",
+	}
 	for _, tc := range []struct {
 		name      string
 		command   *operation.Intent
@@ -26,10 +31,20 @@ func TestSubmittedActionAdmissionAndProjection(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			admission := operation.Admission{
-				ID: tc.name, Key: tc.name, ScopeKind: operation.ScopeTenant, ScopeID: "tenant", CallerRole: "tenant",
+				ID:         tc.name,
+				Key:        tc.name,
+				ScopeKind:  operation.ScopeTenant,
+				ScopeID:    "tenant",
+				CallerRole: "tenant",
 				Request: operation.Request{
-					Action: "clone", Resource: &operation.ResourceRequest{TenantID: "tenant", Key: tc.name, SnapshotID: "snapshot"},
-					Command: tc.command, Submitted: tc.submitted,
+					Action: "clone",
+					Resource: &operation.ResourceRequest{
+						TenantID:   "tenant",
+						Key:        tc.name,
+						SnapshotID: "snapshot",
+					},
+					Command:   tc.command,
+					Submitted: tc.submitted,
 				},
 			}
 			damaged := operation.Encode(admission.Request)

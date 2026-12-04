@@ -17,6 +17,7 @@ import (
 	"github.com/woxQAQ/haven/ownership"
 	"github.com/woxQAQ/haven/quota"
 	"github.com/woxQAQ/haven/sandbox/internal/dbgen"
+	"github.com/woxQAQ/haven/store"
 	"github.com/woxQAQ/haven/supply"
 )
 
@@ -57,8 +58,7 @@ func (f *Forks) AdmitFork(ctx context.Context, principal authorization.Principal
 	if command.Count < 1 || command.Count > 32 {
 		return empty, errs.InvalidInput("fork count must be 1..32")
 	}
-	draining := f.availability.Load()
-	if draining {
+	if f.admissionGate.Draining() {
 		return empty, fmt.Errorf("%w: node is draining", errs.ErrExhausted)
 	}
 	input := ForkInput{
@@ -218,28 +218,12 @@ func (f *Forks) AdmitFork(ctx context.Context, principal authorization.Principal
 }
 
 func (f *Forks) admitForkSnapshot(ctx context.Context, parent *forkAdmission) error {
-	f.storeWriteMu.Lock()
-	defer f.storeWriteMu.Unlock()
-	if err := f.admissionGate.Check(); err != nil {
-		return err
-	}
-	tx, err := f.store.Database.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		_ = tx.Rollback()
-	}()
-	if err = parent.admitIntent(ctx, tx); err != nil {
-		return err
-	}
-	if err = f.fault("fork_admission_before_commit"); err != nil {
-		return err
-	}
-	if err = tx.Commit(); err != nil {
-		return err
-	}
-	return nil
+	return store.WithWriteTxIf(ctx, f.store.Database, f.admissionGate.Check, func(tx *sql.Tx) error {
+		if err := parent.admitIntent(ctx, tx); err != nil {
+			return err
+		}
+		return f.fault("fork_admission_before_commit")
+	})
 }
 
 func (admission *forkAdmission) admitIntent(ctx context.Context, tx *sql.Tx) error {

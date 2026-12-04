@@ -70,9 +70,17 @@ func netIP(ctx context.Context, ns string, args ...string) ([]byte, error) {
 }
 
 func ipBatch(ctx context.Context, ns, script string) error {
-	args := []string{"-batch", "-"}
+	args := []string{
+		"-batch",
+		"-",
+	}
 	if ns != "" {
-		args = []string{"-n", ns, "-batch", "-"}
+		args = []string{
+			"-n",
+			ns,
+			"-batch",
+			"-",
+		}
 	}
 	c := exec.CommandContext(ctx, "ip", args...)
 	c.Env = []string{

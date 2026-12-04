@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"sync"
-	"sync/atomic"
 
 	"github.com/woxQAQ/haven/authorization"
 	"github.com/woxQAQ/haven/execution"
@@ -62,7 +61,6 @@ type SupplyDependencies struct {
 	Proofs                 machine.ResourceProofs
 	Finalizer              *operation.Finalizer
 	Commands               *operation.RetryIdentity
-	Availability           *atomic.Bool
 	Provisioning           BareProvisioner
 	Collaborator           machine.SandboxCollaborator
 	Captures               *machine.Captures
@@ -76,16 +74,15 @@ type SupplyDependencies struct {
 type Supply struct {
 	store                  store.Handle
 	ctx                    context.Context
-	storeWriteMu           *sync.Mutex
 	admissionGate          execution.AdmissionGate
 	vmLifecycleLocks       *execution.KeyedLocks[string]
 	supplyLocks            *execution.KeyedLocks[string]
+	warmPublishMu          sync.Mutex
 	warmQueue              *WarmQueue
 	tenantIdempotencyLocks *operation.IdempotencyLocks
 	workers                *execution.Workers
 	proofs                 machine.ResourceProofs
 	commands               *operation.RetryIdentity
-	availability           *atomic.Bool
 	provisioning           BareProvisioner
 	collaborator           machine.SandboxCollaborator
 	captures               *machine.Captures
@@ -100,7 +97,6 @@ func NewSupply(state *store.State, dependencies SupplyDependencies, options Supp
 	return &Supply{
 		store:                  state.Handle(),
 		ctx:                    dependencies.Workers.Context(),
-		storeWriteMu:           dependencies.VMGuards.StoreWriteMu,
 		admissionGate:          dependencies.AdmissionGate,
 		vmLifecycleLocks:       dependencies.VMGuards.LifecycleLocks,
 		supplyLocks:            dependencies.SupplyLocks,
@@ -109,7 +105,6 @@ func NewSupply(state *store.State, dependencies SupplyDependencies, options Supp
 		workers:                dependencies.Workers,
 		proofs:                 dependencies.Proofs,
 		commands:               dependencies.Commands,
-		availability:           dependencies.Availability,
 		provisioning:           dependencies.Provisioning,
 		collaborator:           dependencies.Collaborator,
 		captures:               dependencies.Captures,

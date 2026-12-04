@@ -89,43 +89,33 @@ func (i *Images) imageCleanupIntents(step imageCleanupStep) ([]loom.DeletionInte
 }
 
 func (i *Images) saveImageCleanup(step *imageCleanupStep, state imageCleanupState) error {
-	i.storeWriteMu.Lock()
-	defer i.storeWriteMu.Unlock()
-	tx, err := i.database.BeginTx(i.ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		_ = tx.Rollback()
-	}()
-	if state.Phase == "prepared" {
-		if err = store.RequireOne(dbgen.New(tx).BindCleanupReceipts(i.ctx, dbgen.BindCleanupReceiptsParams{
-			OperationID: step.OperationID,
-			ReceiptsHash: sql.NullString{
-				String: operation.Digest(operation.Encode(state.Intents)),
-				Valid:  true,
-			},
-		})); err != nil {
-			return err
-		}
-		for _, intent := range state.Intents {
-			if err = store.RecordDeletionReceipt(i.ctx, tx, step.OperationID, "image_cleanup", intent); err != nil {
+	if err := store.WithWriteTx(i.ctx, i.database, func(tx *sql.Tx) error {
+		if state.Phase == "prepared" {
+			if err := store.RequireOne(dbgen.New(tx).BindCleanupReceipts(i.ctx, dbgen.BindCleanupReceiptsParams{
+				OperationID: step.OperationID,
+				ReceiptsHash: sql.NullString{
+					String: operation.Digest(operation.Encode(state.Intents)),
+					Valid:  true,
+				},
+			})); err != nil {
 				return err
 			}
+			for _, intent := range state.Intents {
+				if err := store.RecordDeletionReceipt(i.ctx, tx, step.OperationID, "image_cleanup", intent); err != nil {
+					return err
+				}
+			}
 		}
-	}
-	if err = operation.AdvancePhase(i.ctx, tx, operation.PhaseChange{
-		OperationID:    step.OperationID,
-		StepKey:        "image_cleanup",
-		InputHash:      step.Hash,
-		PreviousStatus: step.Status,
-		PreviousPhase:  step.State.Phase,
-		NextStatus:     "running",
-		NextPhase:      state.Phase,
+		return operation.AdvancePhase(i.ctx, tx, operation.PhaseChange{
+			OperationID:    step.OperationID,
+			StepKey:        "image_cleanup",
+			InputHash:      step.Hash,
+			PreviousStatus: step.Status,
+			PreviousPhase:  step.State.Phase,
+			NextStatus:     "running",
+			NextPhase:      state.Phase,
+		})
 	}); err != nil {
-		return err
-	}
-	if err = tx.Commit(); err != nil {
 		return err
 	}
 	step.State = state
@@ -238,113 +228,103 @@ func (i *Images) completeImageCleanup(step imageCleanupStep) error {
 			return fmt.Errorf("image artifact directory reclamation unconfirmed")
 		}
 	}
-	i.storeWriteMu.Lock()
-	defer i.storeWriteMu.Unlock()
-	tx, err := i.database.BeginTx(i.ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		_ = tx.Rollback()
-	}()
-	current, err := readImageCleanup(i.ctx, tx, step.OperationID)
-	if err != nil {
-		return err
-	}
-	if !reflect.DeepEqual(current, step) {
-		return fmt.Errorf("image cleanup current step changed")
-	}
-	if step.Input.Cache != nil {
-		cache := step.Input.Cache
-		record, err := loadImageCacheInTx(i.ctx, tx, cache.Witness.Cache.Builder, cache.Witness.Cache.DiffID)
+	return store.WithWriteTx(i.ctx, i.database, func(tx *sql.Tx) error {
+		current, err := readImageCleanup(i.ctx, tx, step.OperationID)
 		if err != nil {
 			return err
 		}
-		if !reflect.DeepEqual(record, *cache) {
-			return fmt.Errorf("retired cache ownership changed")
+		if !reflect.DeepEqual(current, step) {
+			return fmt.Errorf("image cleanup current step changed")
 		}
-		live, err := imageCacheLiveInTx(i.ctx, tx, cache.Witness)
-		if err != nil {
-			return err
-		}
-		if live {
-			return fmt.Errorf("retired cache gained a consumer")
-		}
-		// The guarded delete retires the cache's own physical charge.
-		if err = store.RequireOne(dbgen.New(tx).DeleteCache(i.ctx, dbgen.DeleteCacheParams{
-			Builder:           cache.Witness.Cache.Builder,
-			DiffID:            cache.Witness.Cache.DiffID,
-			SourceOperationID: cache.SourceOperation,
-		})); err != nil {
-			return err
-		}
-	} else {
-		source := step.Input.Source
-		original, err := readImageImport(i.ctx, tx, source.OperationID)
-		if err != nil {
-			return err
-		}
-		if !reflect.DeepEqual(original, *source) {
-			return fmt.Errorf("original import terminal changed")
-		}
-		if source.Status == "failed" {
-			if err = verifyImportCharges(i.ctx, tx, *source); err != nil {
+		if step.Input.Cache != nil {
+			cache := step.Input.Cache
+			record, err := loadImageCacheInTx(i.ctx, tx, cache.Witness.Cache.Builder, cache.Witness.Cache.DiffID)
+			if err != nil {
 				return err
 			}
-			// Deleting the intent row retires the unlanded remainder; each
-			// landed cache keeps its own charge until its server cleanup.
-			if err = store.RequireOne(dbgen.New(tx).DeleteImportIntent(i.ctx, dbgen.DeleteImportIntentParams{
-				Digest: source.Input.Options.Digest,
-				OperationID: sql.NullString{
-					String: source.OperationID,
-					Valid:  true,
-				},
-				InputHash: source.Hash,
-				Layout:    source.Input.Options.Materialization,
+			if !reflect.DeepEqual(record, *cache) {
+				return fmt.Errorf("retired cache ownership changed")
+			}
+			live, err := imageCacheLiveInTx(i.ctx, tx, cache.Witness)
+			if err != nil {
+				return err
+			}
+			if live {
+				return fmt.Errorf("retired cache gained a consumer")
+			}
+			// The guarded delete retires the cache's own physical charge.
+			if err := store.RequireOne(dbgen.New(tx).DeleteCache(i.ctx, dbgen.DeleteCacheParams{
+				Builder:           cache.Witness.Cache.Builder,
+				DiffID:            cache.Witness.Cache.DiffID,
+				SourceOperationID: cache.SourceOperation,
+			})); err != nil {
+				return err
+			}
+		} else {
+			source := step.Input.Source
+			original, err := readImageImport(i.ctx, tx, source.OperationID)
+			if err != nil {
+				return err
+			}
+			if !reflect.DeepEqual(original, *source) {
+				return fmt.Errorf("original import terminal changed")
+			}
+			if source.Status == "failed" {
+				if err := verifyImportCharges(i.ctx, tx, *source); err != nil {
+					return err
+				}
+				// Deleting the intent row retires the unlanded remainder; each
+				// landed cache keeps its own charge until its server cleanup.
+				if err := store.RequireOne(dbgen.New(tx).DeleteImportIntent(i.ctx, dbgen.DeleteImportIntentParams{
+					Digest: source.Input.Options.Digest,
+					OperationID: sql.NullString{
+						String: source.OperationID,
+						Valid:  true,
+					},
+					InputHash: source.Hash,
+					Layout:    source.Input.Options.Materialization,
+				})); err != nil {
+					return err
+				}
+			}
+			if err := store.RequireOne(dbgen.New(tx).CompletePendingCleanupKind(i.ctx, dbgen.CompletePendingCleanupKindParams{
+				ID:           "image_import:" + source.OperationID,
+				OperationID:  source.OperationID,
+				ResourceKind: "image_import",
 			})); err != nil {
 				return err
 			}
 		}
-		if err = store.RequireOne(dbgen.New(tx).CompletePendingCleanupKind(i.ctx, dbgen.CompletePendingCleanupKindParams{
-			ID:           "image_import:" + source.OperationID,
-			OperationID:  source.OperationID,
-			ResourceKind: "image_import",
+		for _, intent := range step.State.Intents {
+			if err := store.RetireDeletionReceipt(i.ctx, tx, step.OperationID, "image_cleanup", intent); err != nil {
+				return err
+			}
+		}
+		state := step.State
+		state.Phase = "complete"
+		operations := operation.NewInTx(tx)
+		if err := store.RequireOne(dbgen.New(tx).CompletePendingCleanupResource(i.ctx, dbgen.CompletePendingCleanupResourceParams{
+			ID:           "image_cleanup:" + step.OperationID,
+			OperationID:  step.OperationID,
+			ResourceKind: step.Input.Kind,
+			ResourceID:   step.Input.ResourceID,
 		})); err != nil {
 			return err
 		}
-	}
-	for _, intent := range step.State.Intents {
-		if err = store.RetireDeletionReceipt(i.ctx, tx, step.OperationID, "image_cleanup", intent); err != nil {
+		if err := operation.AdvancePhase(i.ctx, tx, operation.PhaseChange{
+			OperationID:    step.OperationID,
+			StepKey:        "image_cleanup",
+			InputHash:      step.Hash,
+			PreviousStatus: step.Status,
+			PreviousPhase:  step.State.Phase,
+			NextStatus:     "succeeded",
+			NextPhase:      state.Phase,
+		}); err != nil {
 			return err
 		}
-	}
-	state := step.State
-	state.Phase = "complete"
-	operations := operation.NewInTx(tx)
-	if err = store.RequireOne(dbgen.New(tx).CompletePendingCleanupResource(i.ctx, dbgen.CompletePendingCleanupResourceParams{
-		ID:           "image_cleanup:" + step.OperationID,
-		OperationID:  step.OperationID,
-		ResourceKind: step.Input.Kind,
-		ResourceID:   step.Input.ResourceID,
-	})); err != nil {
-		return err
-	}
-	if err = operation.AdvancePhase(i.ctx, tx, operation.PhaseChange{
-		OperationID:    step.OperationID,
-		StepKey:        "image_cleanup",
-		InputHash:      step.Hash,
-		PreviousStatus: step.Status,
-		PreviousPhase:  step.State.Phase,
-		NextStatus:     "succeeded",
-		NextPhase:      state.Phase,
-	}); err != nil {
-		return err
-	}
-	if err = operations.MarkSucceeded(i.ctx, step.OperationID); err != nil {
-		return err
-	}
-	if err = i.fault("image_cleanup_completion_before_commit"); err != nil {
-		return err
-	}
-	return tx.Commit()
+		if err := operations.MarkSucceeded(i.ctx, step.OperationID); err != nil {
+			return err
+		}
+		return i.fault("image_cleanup_completion_before_commit")
+	})
 }

@@ -14,8 +14,8 @@ import (
 	"time"
 
 	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/unixsock"
 	loomtypes "github.com/woxQAQ/haven/loom/types"
-	"github.com/woxQAQ/haven/loom/unixsocket"
 	"github.com/woxQAQ/haven/protocol"
 )
 
@@ -51,7 +51,7 @@ func TestHavenGuestStructuredFailuresAndKeyedFence(t *testing.T) {
 			if err := os.Mkdir(filepath.Join(resource.RunDir, "io"), 0o700); err != nil {
 				t.Fatal(err)
 			}
-			listener, err := unixsocket.Listen(Socket(resource))
+			listener, err := unixsock.Listen(Socket(resource))
 			if err != nil {
 				t.Fatal(err)
 			}

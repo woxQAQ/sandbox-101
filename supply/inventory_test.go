@@ -16,29 +16,46 @@ func TestWarmInventoryIsolatesPoolTuples(t *testing.T) {
 	testutil.ParallelLifecycle(t)
 	service, _, _, _ := testapp.SandboxFixtureWithBackend(t, nil, testfixture.RestorableBackend)
 	ctx := t.Context()
-	owner := authorization.Principal{TenantID: "tenant:team"}
-	_, err := service.Tenants.PutTenant(ctx, authorization.Principal{Root: true}, types.Tenant{
-		ID: owner.TenantID, Token: "fixture-team-token", MaxSandboxes: 10, MaxStorageMiB: 4096,
+	owner := authorization.Principal{
+		TenantID: "tenant:team",
+	}
+	_, err := service.Tenants.PutTenant(ctx, authorization.Principal{
+		Root: true,
+	}, types.Tenant{
+		ID:            owner.TenantID,
+		Token:         "fixture-team-token",
+		MaxSandboxes:  10,
+		MaxStorageMiB: 4096,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	build, err := service.CommandAdmission.Execute(ctx, owner, "build", operation.Intent{
-		Action: "build", Image: testfixture.ColdImage, Shape: testfixture.ColdShape,
+		Action: "build",
+		Image:  testfixture.ColdImage,
+		Shape:  testfixture.ColdShape,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	snapshot := build.Result.SnapshotID
 	service = testapp.ReopenWithWarmTargets(t, service, []supply.WarmTarget{
-		{TenantID: owner.TenantID, SnapshotID: snapshot, Target: 1},
+		{
+			TenantID:   owner.TenantID,
+			SnapshotID: snapshot,
+			Target:     1,
+		},
 	})
-	if _, err := service.CommandAdmission.Execute(ctx, owner, "refill", operation.Intent{Action: "refill", SnapshotID: snapshot}); err != nil {
+	if _, err := service.CommandAdmission.Execute(ctx, owner, "refill", operation.Intent{
+		Action:     "refill",
+		SnapshotID: snapshot,
+	}); err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
-		tenant, snapshot string
-		want             int64
+		tenant   string
+		snapshot string
+		want     int64
 	}{
 		{owner.TenantID, snapshot, 1},
 		{"tenant", "team:" + snapshot, 0},

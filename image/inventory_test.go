@@ -18,7 +18,9 @@ func TestInventoryVerifiesCacheAfterTransaction(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = tx.Rollback() }()
+	defer func() {
+		_ = tx.Rollback()
+	}()
 	// Only this transaction sees the failed import relinquish the layer.
 	if _, err = tx.ExecContext(ctx, `UPDATE operation_steps SET cleanup_status='done'
 		WHERE operation_id=? AND step_key='image_import' AND cleanup_status='pending'`, failed.ID); err != nil {

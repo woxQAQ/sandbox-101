@@ -8,7 +8,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/woxQAQ/haven/loom/unixsocket"
+	"github.com/woxQAQ/haven/internal/unixsock"
 )
 
 func TestOwnedStaleSocketRecoveryAndLiveSocketProtection(t *testing.T) {
@@ -22,7 +22,7 @@ func TestOwnedStaleSocketRecoveryAndLiveSocketProtection(t *testing.T) {
 		t.Fatal(err)
 	}
 	base := filepath.Join(dir, "vsock")
-	stale, err := unixsocket.Listen(base + "_2049")
+	stale, err := unixsock.Listen(base + "_2049")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -80,7 +80,7 @@ func TestOwnedStaleSocketRecoveryAndLiveSocketProtection(t *testing.T) {
 	if err := os.Remove(base + "_2049"); err != nil {
 		t.Fatal(err)
 	}
-	replacement, err := unixsocket.Listen(base + "_2049")
+	replacement, err := unixsock.Listen(base + "_2049")
 	if err != nil {
 		t.Fatal(err)
 	}

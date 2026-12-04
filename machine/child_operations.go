@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
-	"sync"
 
 	"github.com/woxQAQ/haven/internal/errs"
 	"github.com/woxQAQ/haven/machine/internal/dbgen"
@@ -25,16 +24,18 @@ type ChildOperation struct {
 // LoadChildOperation verifies the child for the given parent and role and returns
 // the status recorded by the parent step.
 func LoadChildOperation(ctx context.Context, database store.TransactionalDB, parent, role string) (ChildOperation, string, error) {
-	tx, err := database.BeginTx(ctx, &sql.TxOptions{
-		ReadOnly: true,
-	})
-	if err != nil {
-		return ChildOperation{}, "", err
+	type loaded struct {
+		childOp ChildOperation
+		status  string
 	}
-	defer func() {
-		_ = tx.Rollback()
-	}()
-	return LoadChildOperationInTx(ctx, tx, parent, role)
+	res, err := store.WithReadTx(ctx, database, func(tx *sql.Tx) (loaded, error) {
+		childOp, status, err := LoadChildOperationInTx(ctx, tx, parent, role)
+		return loaded{
+			childOp: childOp,
+			status:  status,
+		}, err
+	})
+	return res.childOp, res.status, err
 }
 
 func LoadChildOperationInTx(ctx context.Context, tx *sql.Tx, parent, role string) (ChildOperation, string, error) {
@@ -146,36 +147,24 @@ func (childOp ChildOperation) Complete(ctx context.Context, tx *sql.Tx, parent, 
 }
 
 // ChildOperations coordinates child receipts in the parent's workflow. The parent
-// supplies its domain child execution; locks and transactions are shared.
+// supplies its domain child execution; transactions are serialized through store.
 type ChildOperations struct {
-	store        store.Handle
-	ctx          context.Context
-	storeWriteMu *sync.Mutex
+	store store.Handle
+	ctx   context.Context
 }
 
-func NewChildOperations(state *store.State, storeWriteMu *sync.Mutex, ctx context.Context) *ChildOperations {
+func NewChildOperations(state *store.State, ctx context.Context) *ChildOperations {
 	return &ChildOperations{
-		store:        state.Handle(),
-		ctx:          ctx,
-		storeWriteMu: storeWriteMu,
+		store: state.Handle(),
+		ctx:   ctx,
 	}
 }
 
 func (children *ChildOperations) Complete(parent, role string, childOp ChildOperation) error {
-	children.storeWriteMu.Lock()
-	defer children.storeWriteMu.Unlock()
-	tx, err := children.store.Database.BeginTx(children.ctx, nil)
-	if err != nil {
+	return store.WithWriteTx(children.ctx, children.store.Database, func(tx *sql.Tx) error {
+		_, err := childOp.Complete(children.ctx, tx, parent, role)
 		return err
-	}
-	defer func() {
-		_ = tx.Rollback()
-	}()
-	changed, err := childOp.Complete(children.ctx, tx, parent, role)
-	if err != nil || !changed {
-		return err
-	}
-	return tx.Commit()
+	})
 }
 
 func (children *ChildOperations) Run(parent, role string, run func(ChildOperation) error) (ChildOperation, error) {

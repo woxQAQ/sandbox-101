@@ -30,25 +30,39 @@ const (
 
 // PublishedSnapshot requires the tenant's publication to still accept readers.
 func PublishedSnapshot(source machine.SnapshotSource) *snapshotAdmission {
-	return &snapshotAdmission{source: source, authority: publicSnapshot}
+	return &snapshotAdmission{
+		source:    source,
+		authority: publicSnapshot,
+	}
 }
 
 func leasedSnapshot(source machine.SnapshotSource, operationID, stepKey string) *snapshotAdmission {
 	return &snapshotAdmission{
 		source:    source,
 		authority: parentSourceLease,
-		lease:     machine.SourceLease{SnapshotID: source.Snapshot.ID, OperationID: operationID, StepKey: stepKey},
+		lease: machine.SourceLease{
+			SnapshotID:  source.Snapshot.ID,
+			OperationID: operationID,
+			StepKey:     stepKey,
+		},
 	}
 }
 
 func sleepSnapshot(source machine.SnapshotSource, sandboxID string) *snapshotAdmission {
-	return &snapshotAdmission{source: source, authority: pausedSleepHolder, sandboxID: sandboxID}
+	return &snapshotAdmission{
+		source:    source,
+		authority: pausedSleepHolder,
+		sandboxID: sandboxID,
+	}
 }
 
 // trustedResourceSnapshot is the tenant-owned capture accepted by the direct
 // machine clone and stopped-target restore entry points.
 func trustedResourceSnapshot(source machine.SnapshotSource) *snapshotAdmission {
-	return &snapshotAdmission{source: source, authority: trustedResource}
+	return &snapshotAdmission{
+		source:    source,
+		authority: trustedResource,
+	}
 }
 
 func (s snapshotAdmission) verify(ctx context.Context, tx *sql.Tx, proofs machine.SnapshotProofs, tenantID string) error {

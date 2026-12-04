@@ -853,7 +853,10 @@ func TestHavenActualOCIImportPublishesSingleCatalog(t *testing.T) {
 			if err = image.VerifyFiles(manifest, filepath.Join(service.State.Directory(), "images", options.Digest[7:])); err != nil {
 				t.Fatal("work cleanup affected publication", err)
 			}
-			root := authorization.Principal{Root: true, TenantID: "root"}
+			root := authorization.Principal{
+				Root:     true,
+				TenantID: "root",
+			}
 			replay, err := service.Images.AdmitImport(ctx, root, "import", options)
 			if err != nil || replay.ID != operation.ID {
 				t.Fatal(replay, err)

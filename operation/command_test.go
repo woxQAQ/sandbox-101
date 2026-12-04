@@ -41,11 +41,25 @@ func TestAcceptedCommandReproducesTheFrozenCommand(t *testing.T) {
 	host := false
 	submitted := fullCommand()
 	submitted.Env = map[string]types.EnvVar{
-		"PLAIN":  {Value: "visible"},
-		"HOSTED": {Value: "", Guest: &host, Inject: &types.Injection{Hosts: []string{"api.example"}, Header: "authorization"}},
+		"PLAIN": {
+			Value: "visible",
+		},
+		"HOSTED": {
+			Value: "",
+			Guest: &host,
+			Inject: &types.Injection{
+				Hosts: []string{
+					"api.example",
+				},
+				Header: "authorization",
+			},
+		},
 	}
 	frozen := operation.NewIntent(submitted)
-	published, err := operation.AcceptedCommand(operation.Request{Action: frozen.Action, Command: &frozen})
+	published, err := operation.AcceptedCommand(operation.Request{
+		Action:  frozen.Action,
+		Command: &frozen,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,26 +70,44 @@ func TestAcceptedCommandReproducesTheFrozenCommand(t *testing.T) {
 
 func fullCommand() types.Command {
 	return types.Command{
-		Action:             "claim",
-		SandboxID:          "sbx-1",
-		CheckpointID:       "ckpt-1",
-		Image:              "sha256:1",
-		Shape:              types.Shape{VCPUs: 2, MemoryMiB: 512, DiskMiB: 1024},
-		SnapshotID:         "snap-1",
-		Warmup:             "true",
-		TTLSeconds:         300,
-		OnExpire:           "pause",
-		AutoRenew:          true,
-		LeaseDeadline:      time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC),
-		Policy:             types.Policy{Mode: "proxy", AllowedHosts: []string{"api.example"}, AllowedCIDRs: []string{"10.0.0.0/8"}, MaxConnections: 8},
+		Action:       "claim",
+		SandboxID:    "sbx-1",
+		CheckpointID: "ckpt-1",
+		Image:        "sha256:1",
+		Shape: types.Shape{
+			VCPUs:     2,
+			MemoryMiB: 512,
+			DiskMiB:   1024,
+		},
+		SnapshotID:    "snap-1",
+		Warmup:        "true",
+		TTLSeconds:    300,
+		OnExpire:      "pause",
+		AutoRenew:     true,
+		LeaseDeadline: time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC),
+		Policy: types.Policy{
+			Mode: "proxy",
+			AllowedHosts: []string{
+				"api.example",
+			},
+			AllowedCIDRs: []string{
+				"10.0.0.0/8",
+			},
+			MaxConnections: 8,
+		},
 		Count:              2,
 		CredentialsVersion: "cred-1",
 	}
 }
 
 func TestAcceptedCommandPublishesTheClientCheckpointSpelling(t *testing.T) {
-	frozen := operation.Intent{Action: "checkpoint_delete", CheckpointID: "ckpt-1"}
-	published, err := operation.AcceptedCommand(operation.Request{Command: &frozen})
+	frozen := operation.Intent{
+		Action:       "checkpoint_delete",
+		CheckpointID: "ckpt-1",
+	}
+	published, err := operation.AcceptedCommand(operation.Request{
+		Command: &frozen,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

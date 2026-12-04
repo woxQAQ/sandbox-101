@@ -2,6 +2,7 @@ package supply
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -58,69 +59,66 @@ func (s *Supply) publishWarm(step SupplyStep, source machine.ResourceStep, reser
 	if err = s.opts.Guest.Info(s.ctx, source.Input.Resource); err != nil {
 		return err
 	}
-	s.storeWriteMu.Lock()
-	defer s.storeWriteMu.Unlock()
-	tx, err := s.store.Database.BeginTx(s.ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		_ = tx.Rollback()
-	}()
-	current, err := LoadSupply(s.ctx, tx, step.OperationID)
-	if err != nil {
-		return err
-	}
-	if !reflect.DeepEqual(current, step) {
-		return fmt.Errorf("refill current intent changed")
-	}
-	original, state, err := LoadPoolReservationInTx(s.ctx, tx, step.OperationID)
-	if err != nil {
-		return err
-	}
-	if state != "pending" || !reflect.DeepEqual(original, reservation) {
-		return fmt.Errorf("refill pending pool responsibility changed")
-	}
-	if err = s.proofs.VerifyGeneration(s.ctx, tx, source); err != nil {
-		return err
-	}
-	vm, instance, owner, err := machine.LoadVMInTx(s.ctx, tx, source)
-	if err != nil {
-		return err
-	}
-	if owner != "" || instance != source.State.Witness || !vm.Verified || !vm.AgentReady || vm.Deleting {
-		return fmt.Errorf("refill candidate ownership changed")
-	}
-	reservation.Instance = source.State.Witness
-	result, err := operation.NewInTx(tx).LiveResult(s.ctx, step.OperationID)
-	if err != nil {
-		return err
-	}
-	result.VMID = reservation.VMID
-	result.ResourceReady = true
-	completed := SupplyState{
-		Phase:      "complete",
-		SnapshotID: reservation.SnapshotID,
-		FinishedAt: time.Now().UTC(),
-	}
-	if err = transitionSupply(s.ctx, tx, step, completed, "succeeded"); err != nil {
-		return err
-	}
-	if _, _, err = VerifyReadyWarm(s.ctx, s.proofs, tx, step.OperationID); err != nil {
-		return err
-	}
-	target, configured := s.warmTarget(reservation.TenantID, reservation.SnapshotID)
-	published, err := machine.SnapshotPublished(s.ctx, tx, reservation.TenantID, reservation.SnapshotID)
-	if err != nil {
-		return err
-	}
-	if err = s.fault("warm_publication_before_commit"); err != nil {
-		return err
-	}
-	if err = s.finalizer.Apply(s.ctx, tx, operation.SucceedWithResult(step.OperationID, result)); err != nil {
-		return err
-	}
-	if err = tx.Commit(); err != nil {
+	// Keep publication commit and queue insertion atomic with respect to
+	// WarmRetirements so a reader cannot observe a committed holder before it
+	// enters the ready queue.
+	s.warmPublishMu.Lock()
+	defer s.warmPublishMu.Unlock()
+	var target WarmTarget
+	var configured, published bool
+	if err := store.WithWriteTx(s.ctx, s.store.Database, func(tx *sql.Tx) error {
+		current, err := LoadSupply(s.ctx, tx, step.OperationID)
+		if err != nil {
+			return err
+		}
+		if !reflect.DeepEqual(current, step) {
+			return fmt.Errorf("refill current intent changed")
+		}
+		original, state, err := LoadPoolReservationInTx(s.ctx, tx, step.OperationID)
+		if err != nil {
+			return err
+		}
+		if state != "pending" || !reflect.DeepEqual(original, reservation) {
+			return fmt.Errorf("refill pending pool responsibility changed")
+		}
+		if err := s.proofs.VerifyGeneration(s.ctx, tx, source); err != nil {
+			return err
+		}
+		vm, instance, owner, err := machine.LoadVMInTx(s.ctx, tx, source)
+		if err != nil {
+			return err
+		}
+		if owner != "" || instance != source.State.Witness || !vm.Verified || !vm.AgentReady || vm.Deleting {
+			return fmt.Errorf("refill candidate ownership changed")
+		}
+		reservation.Instance = source.State.Witness
+		result, err := operation.NewInTx(tx).LiveResult(s.ctx, step.OperationID)
+		if err != nil {
+			return err
+		}
+		result.VMID = reservation.VMID
+		result.ResourceReady = true
+		completed := SupplyState{
+			Phase:      "complete",
+			SnapshotID: reservation.SnapshotID,
+			FinishedAt: time.Now().UTC(),
+		}
+		if err := transitionSupply(s.ctx, tx, step, completed, "succeeded"); err != nil {
+			return err
+		}
+		if _, _, err := VerifyReadyWarm(s.ctx, s.proofs, tx, step.OperationID); err != nil {
+			return err
+		}
+		target, configured = s.warmTarget(reservation.TenantID, reservation.SnapshotID)
+		published, err = machine.SnapshotPublished(s.ctx, tx, reservation.TenantID, reservation.SnapshotID)
+		if err != nil {
+			return err
+		}
+		if err := s.fault("warm_publication_before_commit"); err != nil {
+			return err
+		}
+		return s.finalizer.Apply(s.ctx, tx, operation.SucceedWithResult(step.OperationID, result))
+	}); err != nil {
 		return err
 	}
 	// Even an excess clone retains its completion witness for ordinary cleanup.

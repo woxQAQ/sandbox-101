@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"sync"
 	"time"
 
 	"github.com/woxQAQ/haven/egress"
@@ -67,7 +66,6 @@ type ActivationDependencies struct {
 type Activations struct {
 	store              store.Handle
 	ctx                context.Context
-	storeWriteMu       *sync.Mutex
 	vmLifecycleLocks   *execution.KeyedLocks[string]
 	sandboxConfigLocks *execution.KeyedLocks[string]
 	proofs             machine.ResourceProofs
@@ -85,7 +83,6 @@ func NewActivations(state *store.State, dependencies ActivationDependencies, opt
 	return &Activations{
 		store:              state.Handle(),
 		ctx:                dependencies.Lifetime.Context(),
-		storeWriteMu:       dependencies.VMGuards.StoreWriteMu,
 		vmLifecycleLocks:   dependencies.VMGuards.LifecycleLocks,
 		sandboxConfigLocks: dependencies.SandboxConfigLocks,
 		proofs:             dependencies.Proofs,
@@ -211,53 +208,46 @@ func (a *Activations) blockActivationGuarded(step ActivationStep, source machine
 	if retry {
 		return errors.Join(cleanupErr, queryErr)
 	}
-	a.storeWriteMu.Lock()
-	defer a.storeWriteMu.Unlock()
-	tx, err := a.store.Database.BeginTx(ctx, nil)
-	if err != nil {
-		return errors.Join(cleanupErr, err)
-	}
-	defer func() {
-		_ = tx.Rollback()
-	}()
-	current, err := LoadActivation(ctx, tx, step.OperationID)
-	if err != nil {
-		return errors.Join(cleanupErr, err)
-	}
-	if operation.IsTerminal(current.Status) {
-		return cleanupErr
-	}
-	if err = transitionActivation(ctx, tx, current, "blocked", "failed"); err != nil {
-		return errors.Join(cleanupErr, err)
-	}
-	status, result, err := operation.NewInTx(tx).StatusAndResult(ctx, step.OperationID)
-	if err != nil {
-		return errors.Join(cleanupErr, err)
-	}
-	if queryErr == nil && fence == step.OperationID {
-		record, err := LoadSandbox(ctx, tx, step.Input.SandboxID, step.Input.TenantID)
+	if err := store.WithWriteTx(ctx, a.store.Database, func(tx *sql.Tx) error {
+		current, err := LoadActivation(ctx, tx, step.OperationID)
 		if err != nil {
-			return errors.Join(cleanupErr, err)
+			return err
 		}
-		if record.SourceOperation == step.Input.ResourceOperation && record.Instance == step.Input.ExpectedInstance {
-			if err = store.RequireOne(dbgen.New(tx).SetSandboxError(ctx, dbgen.SetSandboxErrorParams{
-				LastError:         "sandbox activation could not establish delivery",
-				Instance:          record.Instance,
-				SourceOperationID: optionalID(record.SourceOperation),
-				ID:                record.ID,
-				Tenant:            record.TenantID,
-			})); err != nil {
-				return errors.Join(cleanupErr, err)
+		if operation.IsTerminal(current.Status) {
+			return nil
+		}
+		if err = transitionActivation(ctx, tx, current, "blocked", "failed"); err != nil {
+			return err
+		}
+		status, result, err := operation.NewInTx(tx).StatusAndResult(ctx, step.OperationID)
+		if err != nil {
+			return err
+		}
+		if queryErr == nil && fence == step.OperationID {
+			record, err := LoadSandbox(ctx, tx, step.Input.SandboxID, step.Input.TenantID)
+			if err != nil {
+				return err
+			}
+			if record.SourceOperation == step.Input.ResourceOperation && record.Instance == step.Input.ExpectedInstance {
+				if err = store.RequireOne(dbgen.New(tx).SetSandboxError(ctx, dbgen.SetSandboxErrorParams{
+					LastError:         "sandbox activation could not establish delivery",
+					Instance:          record.Instance,
+					SourceOperationID: optionalID(record.SourceOperation),
+					ID:                record.ID,
+					Tenant:            record.TenantID,
+				})); err != nil {
+					return err
+				}
 			}
 		}
-	}
-	if !operation.IsTerminal(status) && !step.Input.AllowFallback {
-		result.Error = "sandbox activation could not establish delivery"
-		if err = a.finalizer.Apply(ctx, tx, operation.Fail(step.OperationID, result)); err != nil {
-			return errors.Join(cleanupErr, err)
+		if !operation.IsTerminal(status) && !step.Input.AllowFallback {
+			result.Error = "sandbox activation could not establish delivery"
+			if err = a.finalizer.Apply(ctx, tx, operation.Fail(step.OperationID, result)); err != nil {
+				return err
+			}
 		}
-	}
-	if err = tx.Commit(); err != nil {
+		return nil
+	}); err != nil {
 		return errors.Join(cleanupErr, err)
 	}
 	return cleanupErr

@@ -3,7 +3,6 @@ package machine
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"fmt"
 	"path/filepath"
 	"reflect"
@@ -20,19 +19,15 @@ func (p *Provisioning) runClone(step ResourceStep) error {
 	if step.Input.Restore == nil || step.State.RestoreBlocked {
 		return fmt.Errorf("%w: restore source missing or candidate blocked", errs.ErrManualRecovery)
 	}
-	p.storeWriteMu.Lock()
-	tx, err := p.store.Database.BeginTx(p.ctx, nil)
-	if err == nil {
-		_, _, _, err = p.collaborator.VerifyProvisionIntent(p.proofs, p.ctx, tx, step)
-		err = errors.Join(err, tx.Rollback())
-	}
-	p.storeWriteMu.Unlock()
-	if err != nil {
+	if _, err := store.WithReadTx(p.ctx, p.store.Database, func(tx *sql.Tx) (struct{}, error) {
+		_, _, _, err := p.collaborator.VerifyProvisionIntent(p.proofs, p.ctx, tx, step)
+		return struct{}{}, err
+	}); err != nil {
 		return err
 	}
 	r := step.Input.Resource
 	source := step.Input.Restore
-	if err = image.VerifyFiles(step.Input.Image, r.ImageDir); err != nil {
+	if err := image.VerifyFiles(step.Input.Image, r.ImageDir); err != nil {
 		return err
 	}
 	if !step.State.BackingReady {
@@ -300,27 +295,20 @@ func (proofs SnapshotProofs) RestoreRelationMetadataInTx(ctx context.Context, tx
 }
 
 func (p *Provisioning) saveRestore(step *ResourceStep, next ResourceState) error {
-	p.storeWriteMu.Lock()
-	defer p.storeWriteMu.Unlock()
-	tx, err := p.store.Database.BeginTx(p.ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		_ = tx.Rollback()
-	}()
-	if _, _, _, err = p.collaborator.VerifyProvisionIntent(p.proofs, p.ctx, tx, *step); err != nil {
-		return err
-	}
-	if err = transitionResource(p.ctx, tx, *step, next, "running"); err != nil {
-		return err
-	}
-	if next.DiskIdentity != nil && step.State.DiskIdentity == nil {
-		if err = recordVersionDisk(p.ctx, tx, step, next.DiskIdentity); err != nil {
+	if err := store.WithWriteTx(p.ctx, p.store.Database, func(tx *sql.Tx) error {
+		if _, _, _, err := p.collaborator.VerifyProvisionIntent(p.proofs, p.ctx, tx, *step); err != nil {
 			return err
 		}
-	}
-	if err = tx.Commit(); err != nil {
+		if err := transitionResource(p.ctx, tx, *step, next, "running"); err != nil {
+			return err
+		}
+		if next.DiskIdentity != nil && step.State.DiskIdentity == nil {
+			if err := recordVersionDisk(p.ctx, tx, step, next.DiskIdentity); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
 		return err
 	}
 	step.State, step.Status = next, "running"
@@ -328,52 +316,43 @@ func (p *Provisioning) saveRestore(step *ResourceStep, next ResourceState) error
 }
 
 func (p *Provisioning) transferRestore(step *ResourceStep) error {
-	p.storeWriteMu.Lock()
-	defer p.storeWriteMu.Unlock()
-	tx, err := p.store.Database.BeginTx(p.ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		_ = tx.Rollback()
-	}()
-	if _, _, _, err = p.collaborator.VerifyProvisionIntent(p.proofs, p.ctx, tx, *step); err != nil {
-		return err
-	}
-	if step.State.Materials == nil || !step.State.Materials.Complete || step.State.DiskIdentity == nil || step.State.BackingReady {
-		return fmt.Errorf("restore handoff lacks complete original proof")
-	}
-	source := step.Input.Restore.Snapshot
-	next := step.State
-	next.BackingReady = true
-	next.Phase = "restore_resources_ready"
+	var next ResourceState
+	if err := store.WithWriteTx(p.ctx, p.store.Database, func(tx *sql.Tx) error {
+		if _, _, _, err := p.collaborator.VerifyProvisionIntent(p.proofs, p.ctx, tx, *step); err != nil {
+			return err
+		}
+		if step.State.Materials == nil || !step.State.Materials.Complete || step.State.DiskIdentity == nil || step.State.BackingReady {
+			return fmt.Errorf("restore handoff lacks complete original proof")
+		}
+		source := step.Input.Restore.Snapshot
+		next = step.State
+		next.BackingReady = true
+		next.Phase = "restore_resources_ready"
 
-	if err = store.RequireOne(dbgen.New(tx).InsertBacking(p.ctx, dbgen.InsertBackingParams{
-		Path:             filepath.Join(step.Input.Resource.RestoreDir, "memory-ranges"),
-		FileDigest:       source.Manifest.Files["ch/memory-ranges"],
-		SourceSnapshotID: source.ID,
-		VmID:             step.Candidate,
-		OperationID:      step.OperationID,
-	})); err != nil {
-		return err
-	}
-	// The backing row written above is the long-lived dependency; deleting this
-	// step's source lease below ends the reading dependency in the same
-	// transaction.
-	if err = store.RequireOne(dbgen.New(tx).DeleteSourceLease(p.ctx, dbgen.DeleteSourceLeaseParams{
-		SnapshotID:  source.ID,
-		OperationID: step.OperationID,
-		StepKey:     step.Key,
-	})); err != nil {
-		return err
-	}
-	if err = transitionResource(p.ctx, tx, *step, next, "running"); err != nil {
-		return err
-	}
-	if err = p.fault("restore_transfer_before_commit"); err != nil {
-		return err
-	}
-	if err = tx.Commit(); err != nil {
+		if err := store.RequireOne(dbgen.New(tx).InsertBacking(p.ctx, dbgen.InsertBackingParams{
+			Path:             filepath.Join(step.Input.Resource.RestoreDir, "memory-ranges"),
+			FileDigest:       source.Manifest.Files["ch/memory-ranges"],
+			SourceSnapshotID: source.ID,
+			VmID:             step.Candidate,
+			OperationID:      step.OperationID,
+		})); err != nil {
+			return err
+		}
+		// The backing row written above is the long-lived dependency; deleting this
+		// step's source lease below ends the reading dependency in the same
+		// transaction.
+		if err := store.RequireOne(dbgen.New(tx).DeleteSourceLease(p.ctx, dbgen.DeleteSourceLeaseParams{
+			SnapshotID:  source.ID,
+			OperationID: step.OperationID,
+			StepKey:     step.Key,
+		})); err != nil {
+			return err
+		}
+		if err := transitionResource(p.ctx, tx, *step, next, "running"); err != nil {
+			return err
+		}
+		return p.fault("restore_transfer_before_commit")
+	}); err != nil {
 		return err
 	}
 	step.State = next

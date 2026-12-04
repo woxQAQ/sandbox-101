@@ -16,7 +16,9 @@ import (
 )
 
 func (s *Supply) setSupplyState(step *SupplyStep, next SupplyState) error {
-	if err := transitionSupply(s.ctx, s.store.Database, *step, next, "running"); err != nil {
+	if err := store.WithWriteTx(s.ctx, s.store.Database, func(tx *sql.Tx) error {
+		return transitionSupply(s.ctx, tx, *step, next, "running")
+	}); err != nil {
 		return err
 	}
 	step.State = next
@@ -25,37 +27,31 @@ func (s *Supply) setSupplyState(step *SupplyStep, next SupplyState) error {
 }
 
 func (s *Supply) supplyCandidate(step SupplyStep, source machine.ResourceStep) error {
-	s.storeWriteMu.Lock()
-	defer s.storeWriteMu.Unlock()
-	tx, err := s.store.Database.BeginTx(s.ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		_ = tx.Rollback()
-	}()
-	current, err := LoadSupply(s.ctx, tx, step.OperationID)
-	if err != nil {
-		return err
-	}
-	if !reflect.DeepEqual(current, step) {
-		return fmt.Errorf("supply current intent changed")
-	}
-	if err = s.proofs.VerifyGeneration(s.ctx, tx, source); err != nil {
-		return err
-	}
-	vm, instance, ownerOperation, err := machine.LoadVMInTx(s.ctx, tx, source)
-	if err != nil {
-		return err
-	}
-	destination, err := s.collaborator.ReadSandbox(s.ctx, tx, step.Input.SandboxID, step.Input.Spec.TenantID)
-	if err != nil {
-		return err
-	}
-	if instance != source.State.Witness || ownerOperation != "" || !vm.Verified || !vm.AgentReady || vm.Deleting || destination.State != "provisioning" || destination.SourceOperation != source.OperationID || destination.Instance != instance {
-		return fmt.Errorf("%w: build source instance ownership changed", errs.ErrConflict)
-	}
-	return nil
+	_, err := store.WithReadTx(s.ctx, s.store.Database, func(tx *sql.Tx) (struct{}, error) {
+		current, err := LoadSupply(s.ctx, tx, step.OperationID)
+		if err != nil {
+			return struct{}{}, err
+		}
+		if !reflect.DeepEqual(current, step) {
+			return struct{}{}, fmt.Errorf("supply current intent changed")
+		}
+		if err := s.proofs.VerifyGeneration(s.ctx, tx, source); err != nil {
+			return struct{}{}, err
+		}
+		vm, instance, ownerOperation, err := machine.LoadVMInTx(s.ctx, tx, source)
+		if err != nil {
+			return struct{}{}, err
+		}
+		destination, err := s.collaborator.ReadSandbox(s.ctx, tx, step.Input.SandboxID, step.Input.Spec.TenantID)
+		if err != nil {
+			return struct{}{}, err
+		}
+		if instance != source.State.Witness || ownerOperation != "" || !vm.Verified || !vm.AgentReady || vm.Deleting || destination.State != "provisioning" || destination.SourceOperation != source.OperationID || destination.Instance != instance {
+			return struct{}{}, fmt.Errorf("%w: build source instance ownership changed", errs.ErrConflict)
+		}
+		return struct{}{}, nil
+	})
+	return err
 }
 
 func (s *Supply) runBuild(step SupplyStep) error {
@@ -197,29 +193,16 @@ func (s *Supply) runBuild(step SupplyStep) error {
 			return err
 		}
 	}
-	s.storeWriteMu.Lock()
-	defer s.storeWriteMu.Unlock()
-	tx, err := s.store.Database.BeginTx(s.ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		_ = tx.Rollback()
-	}()
-	result, err := s.publishBuild(s.ctx, tx, step, capture.Input.Snapshot.ID)
-	if err != nil {
-		return err
-	}
-	if err = s.fault("template_publication_before_commit"); err != nil {
-		return err
-	}
-	if err = s.finalizer.Apply(s.ctx, tx, operation.SucceedWithResult(step.OperationID, result)); err != nil {
-		return err
-	}
-	if err = tx.Commit(); err != nil {
-		return err
-	}
-	return nil
+	return store.WithWriteTx(s.ctx, s.store.Database, func(tx *sql.Tx) error {
+		result, err := s.publishBuild(s.ctx, tx, step, capture.Input.Snapshot.ID)
+		if err != nil {
+			return err
+		}
+		if err := s.fault("template_publication_before_commit"); err != nil {
+			return err
+		}
+		return s.finalizer.Apply(s.ctx, tx, operation.SucceedWithResult(step.OperationID, result))
+	})
 }
 
 func (s *Supply) runSupply(step SupplyStep) (runErr error) {
@@ -241,60 +224,47 @@ func (s *Supply) runSupply(step SupplyStep) (runErr error) {
 }
 
 func (s *Supply) failSupply(step SupplyStep) error {
-	s.storeWriteMu.Lock()
-	defer s.storeWriteMu.Unlock()
-	tx, err := s.store.Database.BeginTx(s.ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		_ = tx.Rollback()
-	}()
-	current, err := LoadSupply(s.ctx, tx, step.OperationID)
-	if err != nil {
-		return err
-	}
-	if operation.IsTerminal(current.Status) {
-		return nil
-	}
-	if current.Hash != step.Hash {
-		return fmt.Errorf("supply failure input changed")
-	}
-	operations := operation.NewInTx(tx)
-	pending, err := dbgen.New(tx).CountLiveResourceLinks(s.ctx, step.OperationID)
-	if err != nil {
-		return err
-	}
-	if pending != 0 {
-		return nil
-	}
-	result, err := operations.LiveResult(s.ctx, step.OperationID)
-	if err != nil {
-		return err
-	}
-	result.Error = "supply workflow failed; owned resources retained"
-	next := current.State
-	next.Phase = "failed"
-	next.Error = result.Error
-	next.FinishedAt = time.Now().UTC()
-	if err = transitionSupply(s.ctx, tx, current, next, "failed"); err != nil {
-		return err
-	}
-	if err = store.RequireOne(dbgen.New(tx).InsertCleanupIntent(s.ctx, dbgen.InsertCleanupIntentParams{
-		ID:           "supply:" + step.OperationID,
-		OperationID:  step.OperationID,
-		ResourceKind: "supply",
-		ResourceID:   step.Input.SandboxID,
-		StepKey:      "supply",
-		WitnessHash:  step.Hash,
-	})); err != nil {
-		return err
-	}
-	if err = s.finalizer.Apply(s.ctx, tx, operation.Fail(step.OperationID, result)); err != nil {
-		return err
-	}
-	if err = tx.Commit(); err != nil {
-		return err
-	}
-	return nil
+	return store.WithWriteTx(s.ctx, s.store.Database, func(tx *sql.Tx) error {
+		current, err := LoadSupply(s.ctx, tx, step.OperationID)
+		if err != nil {
+			return err
+		}
+		if operation.IsTerminal(current.Status) {
+			return nil
+		}
+		if current.Hash != step.Hash {
+			return fmt.Errorf("supply failure input changed")
+		}
+		operations := operation.NewInTx(tx)
+		pending, err := dbgen.New(tx).CountLiveResourceLinks(s.ctx, step.OperationID)
+		if err != nil {
+			return err
+		}
+		if pending != 0 {
+			return nil
+		}
+		result, err := operations.LiveResult(s.ctx, step.OperationID)
+		if err != nil {
+			return err
+		}
+		result.Error = "supply workflow failed; owned resources retained"
+		next := current.State
+		next.Phase = "failed"
+		next.Error = result.Error
+		next.FinishedAt = time.Now().UTC()
+		if err := transitionSupply(s.ctx, tx, current, next, "failed"); err != nil {
+			return err
+		}
+		if err := store.RequireOne(dbgen.New(tx).InsertCleanupIntent(s.ctx, dbgen.InsertCleanupIntentParams{
+			ID:           "supply:" + step.OperationID,
+			OperationID:  step.OperationID,
+			ResourceKind: "supply",
+			ResourceID:   step.Input.SandboxID,
+			StepKey:      "supply",
+			WitnessHash:  step.Hash,
+		})); err != nil {
+			return err
+		}
+		return s.finalizer.Apply(s.ctx, tx, operation.Fail(step.OperationID, result))
+	})
 }

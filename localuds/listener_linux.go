@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/woxQAQ/haven/internal/unixsock"
 )
 
 type peerKey struct{}
@@ -72,7 +74,9 @@ func Open(path string) (*Listener, error) {
 		if !ok || previous.Mode()&os.ModeSocket == 0 || previous.Mode().Perm() != 0o600 || stat.Uid != uint32(os.Geteuid()) {
 			return nil, fmt.Errorf("management socket path has an unknown owner or type")
 		}
-		connection, dialErr := net.DialTimeout("unix", path, 250*time.Millisecond)
+		dialCtx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
+		connection, dialErr := unixsock.Dial(dialCtx, path)
+		cancel()
 		if dialErr == nil {
 			_ = connection.Close()
 			return nil, fmt.Errorf("management socket already serves requests")
@@ -93,14 +97,10 @@ func Open(path string) (*Listener, error) {
 	} else if !os.IsNotExist(err) {
 		return nil, err
 	}
-	socket, err := net.ListenUnix("unix", &net.UnixAddr{
-		Name: path,
-		Net:  "unix",
-	})
+	socket, err := unixsock.Listen(path)
 	if err != nil {
 		return nil, err
 	}
-	socket.SetUnlinkOnClose(false)
 	if err = os.Chmod(path, 0o600); err != nil {
 		_ = socket.Close()
 		return nil, err
@@ -115,6 +115,14 @@ func Open(path string) (*Listener, error) {
 		path:         path,
 		identity:     identity,
 	}, nil
+}
+
+// Addr returns the canonical socket path rather than the temporary O_PATH descriptor name.
+func (listener *Listener) Addr() net.Addr {
+	return &net.UnixAddr{
+		Name: listener.path,
+		Net:  "unix",
+	}
 }
 
 func (listener *Listener) Close() error {

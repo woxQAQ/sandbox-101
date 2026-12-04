@@ -3,7 +3,6 @@ package machine
 import (
 	"context"
 	"fmt"
-	"sync"
 
 	"github.com/woxQAQ/haven/execution"
 	"github.com/woxQAQ/haven/internal/errs"
@@ -17,7 +16,6 @@ import (
 type Provisioning struct {
 	store            store.Handle
 	ctx              context.Context
-	storeWriteMu     *sync.Mutex
 	vmLifecycleLocks *execution.KeyedLocks[string]
 	proofs           ResourceProofs
 	backend          ProvisionBackend
@@ -47,7 +45,6 @@ func NewProvisioning(state *store.State, dependencies ProvisioningDependencies, 
 	return &Provisioning{
 		store:            state.Handle(),
 		ctx:              dependencies.Context,
-		storeWriteMu:     dependencies.VMGuards.StoreWriteMu,
 		vmLifecycleLocks: dependencies.VMGuards.LifecycleLocks,
 		proofs:           dependencies.Proofs,
 		backend:          dependencies.Backend,
@@ -75,7 +72,10 @@ func (p *Provisioning) Resume(operationID string) error {
 	if err != nil {
 		return err
 	}
-	return p.resumeGeneration(original.Candidate, ownership.StepInputRef{OperationID: operationID, InputHash: original.Hash})
+	return p.resumeGeneration(original.Candidate, ownership.StepInputRef{
+		OperationID: operationID,
+		InputHash:   original.Hash,
+	})
 }
 
 // ResumeGeneration runs a parent-authorized generation under its original VM lock.

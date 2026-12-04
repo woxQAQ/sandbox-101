@@ -34,7 +34,10 @@ func (c *Collector) graphFence(ctx context.Context, tx *sql.Tx, materials *inven
 		if err := c.proofs.RestoreRelationMetadataInTx(ctx, tx, step); err != nil {
 			return err
 		}
-		materials.restoreChecks = append(materials.restoreChecks, restoreHostCheck{source: *step.Input.Restore, failure: failure})
+		materials.restoreChecks = append(materials.restoreChecks, restoreHostCheck{
+			source:  *step.Input.Restore,
+			failure: failure,
+		})
 		return nil
 	}
 	var deferred []types.GCItem

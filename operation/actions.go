@@ -37,22 +37,62 @@ type commandRule struct {
 // spellings of checkpoint deletion are present: clients submit and the document
 // stores checkpoint_delete, while AcceptedCommand publishes delete_checkpoint.
 var commandActions = map[string]commandRule{
-	"claim":             {Delivery: deliverSandbox, Submitted: true},
-	"configure":         {Delivery: deliverSandbox, Submitted: true},
-	"renew":             {Delivery: deliverSandbox, Submitted: true},
-	"release":           {Delivery: deliverSandbox, Submitted: true},
-	"pause":             {Delivery: deliverSandbox, Submitted: true},
-	"resume":            {Delivery: deliverSandbox, Submitted: true},
-	"rollback":          {Delivery: deliverSandbox, Submitted: true},
-	"fork":              {Delivery: deliverForkBranches, Submitted: true},
-	"checkpoint":        {Delivery: deliverCheckpoint, Submitted: true},
-	"build":             {Delivery: deliverCheckpoint, Submitted: true},
-	"refill":            {Delivery: deliverNone, Submitted: true},
-	"checkpoint_delete": {Delivery: deliverNone, Submitted: true},
-	"delete_checkpoint": {Delivery: deliverNone},
+	"claim": {
+		Delivery:  deliverSandbox,
+		Submitted: true,
+	},
+	"configure": {
+		Delivery:  deliverSandbox,
+		Submitted: true,
+	},
+	"renew": {
+		Delivery:  deliverSandbox,
+		Submitted: true,
+	},
+	"release": {
+		Delivery:  deliverSandbox,
+		Submitted: true,
+	},
+	"pause": {
+		Delivery:  deliverSandbox,
+		Submitted: true,
+	},
+	"resume": {
+		Delivery:  deliverSandbox,
+		Submitted: true,
+	},
+	"rollback": {
+		Delivery:  deliverSandbox,
+		Submitted: true,
+	},
+	"fork": {
+		Delivery:  deliverForkBranches,
+		Submitted: true,
+	},
+	"checkpoint": {
+		Delivery:  deliverCheckpoint,
+		Submitted: true,
+	},
+	"build": {
+		Delivery:  deliverCheckpoint,
+		Submitted: true,
+	},
+	"refill": {
+		Delivery:  deliverNone,
+		Submitted: true,
+	},
+	"checkpoint_delete": {
+		Delivery:  deliverNone,
+		Submitted: true,
+	},
+	"delete_checkpoint": {
+		Delivery: deliverNone,
+	},
 	// A fork branch is the clone child a fork group admits for itself. It is
 	// published as one sandbox but never submitted directly.
-	"fork_branch": {Delivery: deliverSandbox},
+	"fork_branch": {
+		Delivery: deliverSandbox,
+	},
 }
 
 // SubmittableActions returns the actions a caller may submit, sorted, so the
@@ -155,7 +195,10 @@ func (r Request) validateResourceCommand() error {
 	if r.Resource == nil || r.Command == nil {
 		return nil
 	}
-	pair, declared := resourceCommandPairs[[2]string{r.Action, r.Command.Action}]
+	pair, declared := resourceCommandPairs[[2]string{
+		r.Action,
+		r.Command.Action,
+	}]
 	if !declared {
 		return fmt.Errorf("%w: public action %q cannot be served by resource action %q", errs.ErrInvalid, r.Command.Action, r.Action)
 	}

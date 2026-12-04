@@ -224,43 +224,27 @@ func (a *Activations) activate(vmID, acceptedOperation string) (runErr error) {
 }
 
 func (a *Activations) checkActivation(step ActivationStep) error {
-	a.storeWriteMu.Lock()
-	defer a.storeWriteMu.Unlock()
-	tx, err := a.store.Database.BeginTx(a.ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		_ = tx.Rollback()
-	}()
-	current, err := LoadActivation(a.ctx, tx, step.OperationID)
-	if err != nil {
-		return err
-	}
-	if !reflect.DeepEqual(current, step) {
-		return fmt.Errorf("activation current intent changed")
-	}
-	_, _, err = verifyActivation(a.proofs, a.ctx, tx, step)
+	_, err := store.WithReadTx(a.ctx, a.store.Database, func(tx *sql.Tx) (struct{}, error) {
+		current, err := LoadActivation(a.ctx, tx, step.OperationID)
+		if err != nil {
+			return struct{}{}, err
+		}
+		if !reflect.DeepEqual(current, step) {
+			return struct{}{}, fmt.Errorf("activation current intent changed")
+		}
+		_, _, err = verifyActivation(a.proofs, a.ctx, tx, step)
+		return struct{}{}, err
+	})
 	return err
 }
 
 func (a *Activations) markActivation(step *ActivationStep, phase string) error {
-	a.storeWriteMu.Lock()
-	defer a.storeWriteMu.Unlock()
-	tx, err := a.store.Database.BeginTx(a.ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		_ = tx.Rollback()
-	}()
-	if _, _, err = verifyActivation(a.proofs, a.ctx, tx, *step); err != nil {
-		return err
-	}
-	if err = transitionActivation(a.ctx, tx, *step, phase, "running"); err != nil {
-		return err
-	}
-	if err = tx.Commit(); err != nil {
+	if err := store.WithWriteTx(a.ctx, a.store.Database, func(tx *sql.Tx) error {
+		if _, _, err := verifyActivation(a.proofs, a.ctx, tx, *step); err != nil {
+			return err
+		}
+		return transitionActivation(a.ctx, tx, *step, phase, "running")
+	}); err != nil {
 		return err
 	}
 	step.Phase = phase
@@ -269,128 +253,108 @@ func (a *Activations) markActivation(step *ActivationStep, phase string) error {
 }
 
 func (a *Activations) commitActivationPolicy(step ActivationStep, source machine.ResourceStep, policy *loomtypes.NetworkPolicy) error {
-	a.storeWriteMu.Lock()
-	defer a.storeWriteMu.Unlock()
-	tx, err := a.store.Database.BeginTx(a.ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		_ = tx.Rollback()
-	}()
-	if _, _, err = verifyActivation(a.proofs, a.ctx, tx, step); err != nil {
-		return err
-	}
-	policyRecord, lookup := machine.LoadPolicyWitness(a.ctx, tx, source.Candidate)
-	previous, instance := policyRecord.OperationID, policyRecord.Instance
-	if lookup == nil && previous != step.OperationID {
-		if instance != source.State.Witness && policyRecord.PolicyHash.Valid {
-			old, err := machine.LoadDirectRetirement(a.ctx, tx, previous)
-			if err != nil {
-				return err
-			}
-			known := false
-			for _, ancestor := range source.Input.Ancestors {
-				if ancestor.OperationID == old.Input.Source.OperationID && ancestor.InputHash == old.Input.Source.Hash && old.Input.Source.State.Witness == instance && old.Input.Source.Input.Resource.NetworkToken == source.Input.Resource.NetworkToken {
-					known = true
-					break
+	return store.WithWriteTx(a.ctx, a.store.Database, func(tx *sql.Tx) error {
+		if _, _, err := verifyActivation(a.proofs, a.ctx, tx, step); err != nil {
+			return err
+		}
+		policyRecord, lookup := machine.LoadPolicyWitness(a.ctx, tx, source.Candidate)
+		previous, instance := policyRecord.OperationID, policyRecord.Instance
+		if lookup == nil && previous != step.OperationID {
+			if instance != source.State.Witness && policyRecord.PolicyHash.Valid {
+				old, err := machine.LoadDirectRetirement(a.ctx, tx, previous)
+				if err != nil {
+					return err
+				}
+				known := false
+				for _, ancestor := range source.Input.Ancestors {
+					if ancestor.OperationID == old.Input.Source.OperationID && ancestor.InputHash == old.Input.Source.Hash && old.Input.Source.State.Witness == instance && old.Input.Source.Input.Resource.NetworkToken == source.Input.Resource.NetworkToken {
+						known = true
+						break
+					}
+				}
+				if !known {
+					return fmt.Errorf("network policy replacement lacks original stopped generation")
 				}
 			}
-			if !known {
-				return fmt.Errorf("network policy replacement lacks original stopped generation")
+			if err := machine.CompleteDirectReplacement(a.ctx, tx, machine.DirectPolicyReplacement{
+				PriorOperationID: previous,
+				OperationID:      step.OperationID,
+				VMID:             source.Candidate,
+				Instance:         instance,
+			}); err != nil {
+				return err
 			}
+		} else if lookup != nil && !errors.Is(lookup, sql.ErrNoRows) {
+			return lookup
 		}
-		if err = machine.CompleteDirectReplacement(a.ctx, tx, machine.DirectPolicyReplacement{
-			PriorOperationID: previous,
-			OperationID:      step.OperationID,
-			VMID:             source.Candidate,
-			Instance:         instance,
+		activation := step.ResourceProof()
+		if err := machine.ArmDirectRetirement(a.ctx, tx, step.OperationID, machine.DirectRetirementInput{
+			Source:         source,
+			ActivationHash: activation.Hash,
+			ActivationKey:  activation.Key,
+			Policy:         policy,
 		}); err != nil {
 			return err
 		}
-	} else if lookup != nil && !errors.Is(lookup, sql.ErrNoRows) {
-		return lookup
-	}
-	activation := step.ResourceProof()
-	if err = machine.ArmDirectRetirement(a.ctx, tx, step.OperationID, machine.DirectRetirementInput{
-		Source:         source,
-		ActivationHash: activation.Hash,
-		ActivationKey:  activation.Key,
-		Policy:         policy,
-	}); err != nil {
-		return err
-	}
-	if err = machine.RecordPolicyWitness(a.ctx, tx, machine.NetworkPolicyRecord{
-		VMID:        source.Candidate,
-		Instance:    source.State.Witness,
-		OperationID: step.OperationID,
-		PolicyHash:  machine.InstalledPolicyHash(policy),
-	}); err != nil {
-		return err
-	}
-	return tx.Commit()
+		return machine.RecordPolicyWitness(a.ctx, tx, machine.NetworkPolicyRecord{
+			VMID:        source.Candidate,
+			Instance:    source.State.Witness,
+			OperationID: step.OperationID,
+			PolicyHash:  machine.InstalledPolicyHash(policy),
+		})
+	})
 }
 
 func (a *Activations) publishRunningSandbox(step ActivationStep) error {
-	a.storeWriteMu.Lock()
-	defer a.storeWriteMu.Unlock()
-	tx, err := a.store.Database.BeginTx(a.ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		_ = tx.Rollback()
-	}()
-	current, err := LoadActivation(a.ctx, tx, step.OperationID)
-	if err != nil {
-		return err
-	}
-	if !reflect.DeepEqual(current, step) || step.Phase != "network_on" {
-		return fmt.Errorf("sandbox completion lacks original activation proof")
-	}
-	source, record, err := verifyActivation(a.proofs, a.ctx, tx, step)
-	if err != nil {
-		return err
-	}
-	settings := step.Input.Settings
-	settings.Instance = source.State.Witness
-	settings.ActiveEpoch = a.epoch
-	if settings.Deadline.IsZero() {
-		settings.Deadline = time.Now().UTC().Add(time.Duration(settings.TTLSeconds) * time.Second)
-	}
-	record.State = "running"
-	record.LastError = ""
-	record.OperationID = ""
-	if err = completeWarmClaimOnActivation(a.ctx, tx, step); err != nil {
-		return err
-	}
-	if err = completeLifecycleOnActivation(a.ctx, tx, step); err != nil {
-		return err
-	}
-	if err = store.RequireOne(dbgen.New(tx).PublishRunningSandbox(a.ctx, dbgen.PublishRunningSandboxParams{
-		Instance:          record.Instance,
-		SourceOperationID: optionalID(record.SourceOperation),
-		ID:                record.ID,
-		Tenant:            record.TenantID,
-	})); err != nil {
-		return err
-	}
-	if err = replaceSettings(a.ctx, tx, record.ID, step.Input.Settings, settings); err != nil {
-		return err
-	}
-	if err = deleteFence(a.ctx, tx, record.ID, step.OperationID); err != nil {
-		return err
-	}
-	if err = transitionActivation(a.ctx, tx, step, "complete", "succeeded"); err != nil {
-		return err
-	}
-	if err = a.fault("activation_completion_before_commit"); err != nil {
-		return err
-	}
-	if err = a.finalizer.Apply(a.ctx, tx, operation.Succeed(step.OperationID)); err != nil {
-		return err
-	}
-	if err = tx.Commit(); err != nil {
+	if err := store.WithWriteTx(a.ctx, a.store.Database, func(tx *sql.Tx) error {
+		current, err := LoadActivation(a.ctx, tx, step.OperationID)
+		if err != nil {
+			return err
+		}
+		if !reflect.DeepEqual(current, step) || step.Phase != "network_on" {
+			return fmt.Errorf("sandbox completion lacks original activation proof")
+		}
+		source, record, err := verifyActivation(a.proofs, a.ctx, tx, step)
+		if err != nil {
+			return err
+		}
+		settings := step.Input.Settings
+		settings.Instance = source.State.Witness
+		settings.ActiveEpoch = a.epoch
+		if settings.Deadline.IsZero() {
+			settings.Deadline = time.Now().UTC().Add(time.Duration(settings.TTLSeconds) * time.Second)
+		}
+		record.State = "running"
+		record.LastError = ""
+		record.OperationID = ""
+		if err = completeWarmClaimOnActivation(a.ctx, tx, step); err != nil {
+			return err
+		}
+		if err = completeLifecycleOnActivation(a.ctx, tx, step); err != nil {
+			return err
+		}
+		if err = store.RequireOne(dbgen.New(tx).PublishRunningSandbox(a.ctx, dbgen.PublishRunningSandboxParams{
+			Instance:          record.Instance,
+			SourceOperationID: optionalID(record.SourceOperation),
+			ID:                record.ID,
+			Tenant:            record.TenantID,
+		})); err != nil {
+			return err
+		}
+		if err = replaceSettings(a.ctx, tx, record.ID, step.Input.Settings, settings); err != nil {
+			return err
+		}
+		if err = deleteFence(a.ctx, tx, record.ID, step.OperationID); err != nil {
+			return err
+		}
+		if err = transitionActivation(a.ctx, tx, step, "complete", "succeeded"); err != nil {
+			return err
+		}
+		if err = a.fault("activation_completion_before_commit"); err != nil {
+			return err
+		}
+		return a.finalizer.Apply(a.ctx, tx, operation.Succeed(step.OperationID))
+	}); err != nil {
 		return err
 	}
 	a.registry.DropOperationSecrets(step.OperationID)

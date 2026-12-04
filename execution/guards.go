@@ -2,16 +2,6 @@ package execution
 
 import "sync"
 
-// Guard serializes work shared by several services.
-type Guard interface {
-	// Lock waits for exclusive access.
-	Lock()
-	// Unlock releases the held lock.
-	Unlock()
-	// TryLock acquires the lock if immediately available.
-	TryLock() bool
-}
-
 // KeyedLocks serializes work on equal keys within one domain. The zero value
 // is ready to use. Entries exist only while a holder or waiter references them.
 type KeyedLocks[K comparable] struct {

@@ -41,7 +41,8 @@ func TestHavenPlainFailureKeepsDiagnosticOutsideFrozenResult(t *testing.T) {
 	defer cancel()
 	acceptedRecord, err := service.CommandAdmission.Execute(ctx, principal, "plain-host-failure", operation.Intent{
 		Action: "claim",
-		Image:  testfixture.ColdImage, Shape: testfixture.ColdShape,
+		Image:  testfixture.ColdImage,
+		Shape:  testfixture.ColdShape,
 		Policy: egress.Policy{
 			Mode: "none",
 		},

@@ -18,6 +18,7 @@ import (
 	"github.com/woxQAQ/haven/machine"
 	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/quota"
+	"github.com/woxQAQ/haven/store"
 )
 
 // refillPoolKey identifies a (tenant, snapshot) pair in memory and in SQLite.
@@ -52,10 +53,16 @@ func (s *Supply) AdmitBuild(ctx context.Context, principal authorization.Princip
 	if err := spec.ValidateConfig(); err != nil {
 		return empty, fmt.Errorf("%w: %s", errs.ErrInvalid, err)
 	}
-	if err := host.CheckConfig(&loomtypes.Config{Image: spec.Image, Shape: spec.Shape}); err != nil {
+	if err := host.CheckConfig(&loomtypes.Config{
+		Image: spec.Image,
+		Shape: spec.Shape,
+	}); err != nil {
 		return empty, err
 	}
-	if err := s.opts.Backend.ValidateHostConfig(ctx, loomtypes.Config{Image: spec.Image, Shape: spec.Shape}); err != nil {
+	if err := s.opts.Backend.ValidateHostConfig(ctx, loomtypes.Config{
+		Image: spec.Image,
+		Shape: spec.Shape,
+	}); err != nil {
 		return empty, err
 	}
 	manifest, err := image.LoadManifest(ctx, s.store.Database, spec.Image)
@@ -136,7 +143,7 @@ func (s *Supply) AdmitRefill(ctx context.Context, principal authorization.Princi
 	if accepted, found, err := s.resumeIfAccepted(ctx, principal, key, command); found || err != nil {
 		return accepted, err
 	}
-	if s.availability.Load() {
+	if s.admissionGate.Draining() {
 		return empty, fmt.Errorf("%w: node is draining", errs.ErrExhausted)
 	}
 	target, configured := s.warmTarget(principal.TenantID, command.SnapshotID)
@@ -150,7 +157,9 @@ func (s *Supply) AdmitRefill(ctx context.Context, principal authorization.Princi
 	if err = machine.VerifyRestoreSourceFiles(source); err != nil {
 		return empty, err
 	}
-	spec := snapshotResource(ProvisionSpec{TenantID: principal.TenantID}, source)
+	spec := snapshotResource(ProvisionSpec{
+		TenantID: principal.TenantID,
+	}, source)
 	config := spec.Config()
 	if err = s.opts.Backend.ValidateHostConfig(ctx, config); err != nil {
 		return empty, err
@@ -296,53 +305,40 @@ func (s *Supply) publishBuild(ctx context.Context, tx *sql.Tx, step SupplyStep, 
 // recordRefillFailure pins one exhausted refill intent so backoff and quota
 // never depend on the current pool state.
 func (s *Supply) recordRefillFailure(ctx context.Context, principal authorization.Principal, parent operation.State, input SupplyInput) (operation.State, error) {
-	s.storeWriteMu.Lock()
-	defer s.storeWriteMu.Unlock()
-	if err := s.admissionGate.Check(); err != nil {
-		return operation.State{}, err
-	}
-	tx, err := s.store.Database.BeginTx(ctx, nil)
-	if err != nil {
-		return operation.State{}, err
-	}
-	defer func() {
-		_ = tx.Rollback()
-	}()
-	// Exhaustion rolled back the allocation transaction. This separate admission
-	// must still own the published source before it can record pool backoff.
-	source, err := s.proofs.Snapshots().LoadPublishedRestoreSourceInTx(ctx, tx, input.Spec.TenantID, input.Spec.SnapshotID)
-	if err != nil {
-		return operation.State{}, err
-	}
-	if !reflect.DeepEqual(&source, input.Source) {
-		return operation.State{}, fmt.Errorf("%w: refill source changed before recording exhaustion", errs.ErrConflict)
-	}
-	payload := operation.Encode(input)
 	parent.Status = "failed"
 	parent.Result.Error = "refill admission exhausted"
-	operations := operation.NewInTx(tx)
-	if err = operations.RecordAdmission(ctx, operation.Admission{
-		ID:         parent.ID,
-		ScopeKind:  "tenant",
-		ScopeID:    input.RequestTenantID,
-		Key:        parent.Key,
-		CallerRole: operation.CallerRole(principal),
-		Request:    operation.CommandRequest(input.Command),
-		Result:     parent.Result,
+	if err := store.WithWriteTxIf(ctx, s.store.Database, s.admissionGate.Check, func(tx *sql.Tx) error {
+		// Exhaustion rolled back the allocation transaction. This separate admission
+		// must still own the published source before it can record pool backoff.
+		source, err := s.proofs.Snapshots().LoadPublishedRestoreSourceInTx(ctx, tx, input.Spec.TenantID, input.Spec.SnapshotID)
+		if err != nil {
+			return err
+		}
+		if !reflect.DeepEqual(&source, input.Source) {
+			return fmt.Errorf("%w: refill source changed before recording exhaustion", errs.ErrConflict)
+		}
+		payload := operation.Encode(input)
+		operations := operation.NewInTx(tx)
+		if err := operations.RecordAdmission(ctx, operation.Admission{
+			ID:         parent.ID,
+			ScopeKind:  "tenant",
+			ScopeID:    input.RequestTenantID,
+			Key:        parent.Key,
+			CallerRole: operation.CallerRole(principal),
+			Request:    operation.CommandRequest(input.Command),
+			Result:     parent.Result,
+		}); err != nil {
+			return err
+		}
+		if err := insertSupply(ctx, tx, parent.ID, input.Command.Action, input.candidate(), parent.Status, payload, SupplyState{
+			Phase:      "failed",
+			FinishedAt: time.Now().UTC(),
+			Error:      parent.Result.Error,
+		}); err != nil {
+			return err
+		}
+		return s.finalizer.Apply(ctx, tx, operation.Fail(parent.ID, parent.Result))
 	}); err != nil {
-		return operation.State{}, err
-	}
-	if err = insertSupply(ctx, tx, parent.ID, input.Command.Action, input.candidate(), parent.Status, payload, SupplyState{
-		Phase:      "failed",
-		FinishedAt: time.Now().UTC(),
-		Error:      parent.Result.Error,
-	}); err != nil {
-		return operation.State{}, err
-	}
-	if err = s.finalizer.Apply(ctx, tx, operation.Fail(parent.ID, parent.Result)); err != nil {
-		return operation.State{}, err
-	}
-	if err = tx.Commit(); err != nil {
 		return operation.State{}, err
 	}
 	return parent, nil

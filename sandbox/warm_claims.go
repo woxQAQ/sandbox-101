@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
-	"sync"
 
 	"github.com/woxQAQ/haven/ephemeral"
 	"github.com/woxQAQ/haven/execution"
@@ -36,7 +35,6 @@ type WarmClaimDependencies struct {
 type WarmClaims struct {
 	store                 store.Handle
 	ctx                   context.Context
-	storeWriteMu          *sync.Mutex
 	admissionGate         execution.AdmissionGate
 	sandboxConfigLocks    *execution.KeyedLocks[string]
 	sandboxLifecycleLocks *execution.KeyedLocks[string]
@@ -58,7 +56,6 @@ func NewWarmClaims(state *store.State, dependencies WarmClaimDependencies, fault
 	return &WarmClaims{
 		store:                 state.Handle(),
 		ctx:                   rt.Workers.Context(),
-		storeWriteMu:          rt.StoreWriteMu,
 		admissionGate:         rt.AdmissionGate,
 		sandboxConfigLocks:    rt.SandboxConfigLocks,
 		sandboxLifecycleLocks: rt.SandboxLifecycleLocks,

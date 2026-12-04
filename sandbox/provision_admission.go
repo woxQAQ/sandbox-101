@@ -17,6 +17,7 @@ import (
 	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/ownership"
 	"github.com/woxQAQ/haven/quota"
+	"github.com/woxQAQ/haven/store"
 	"github.com/woxQAQ/haven/supply"
 	"github.com/woxQAQ/haven/types"
 )
@@ -141,11 +142,6 @@ func (p *Provisioner) Admit(ctx context.Context, admission ProvisionAdmission) (
 	if err != nil {
 		return empty, err
 	}
-	p.storeWriteMu.Lock()
-	defer p.storeWriteMu.Unlock()
-	if err = p.admissionGate.Check(); err != nil {
-		return empty, err
-	}
 	accepted, created, err := p.admitOrReplay(ctx, admission, free)
 	if err != nil || operation.IsTerminal(accepted.Status) {
 		return accepted, err
@@ -166,46 +162,52 @@ func (p *Provisioner) Admit(ctx context.Context, admission ProvisionAdmission) (
 
 // admitOrReplay returns created=true only after a new admission commits.
 func (p *Provisioner) admitOrReplay(ctx context.Context, admission ProvisionAdmission, freeBytes int64) (operation.State, bool, error) {
-	var empty operation.State
-	tx, err := p.store.Database.BeginTx(ctx, nil)
-	if err != nil {
-		return empty, false, err
-	}
-	defer func() {
-		_ = tx.Rollback()
-	}()
-	operations := operation.NewInTx(tx)
-	request := admission.Request
-	existing, found, err := operations.FindByIdempotencyKey(ctx, operation.Scope{
-		Kind: operation.ScopeTenant,
-		ID:   request.TenantID,
-	}, request.Key, request.OperationRequest)
-	if found && admission.Claim != nil {
-		if macErr := operations.MatchCallerRole(ctx, existing.ID, admission.Claim.CallerRole); macErr != nil {
-			return empty, false, macErr
+	var (
+		accepted operation.State
+		replayed operation.State
+		created  bool
+	)
+	if err := store.WithWriteTxIf(ctx, p.store.Database, p.admissionGate.Check, func(tx *sql.Tx) error {
+		operations := operation.NewInTx(tx)
+		request := admission.Request
+		existing, found, err := operations.FindByIdempotencyKey(ctx, operation.Scope{
+			Kind: operation.ScopeTenant,
+			ID:   request.TenantID,
+		}, request.Key, request.OperationRequest)
+		if found && admission.Claim != nil {
+			if macErr := operations.MatchCallerRole(ctx, existing.ID, admission.Claim.CallerRole); macErr != nil {
+				return macErr
+			}
 		}
+		if found || err != nil {
+			if err != nil {
+				replayed = existing
+				return err
+			}
+			accepted = existing
+			return nil
+		}
+		if err = p.verifyProvisionSources(ctx, tx, admission); err != nil {
+			return err
+		}
+		budget, err := p.checkProvisionBudget(ctx, tx, admission, freeBytes)
+		if err != nil {
+			return err
+		}
+		admitted, err := p.admitInTx(ctx, tx, admission, budget)
+		if err != nil {
+			return err
+		}
+		if err = p.fault("admission_before_commit"); err != nil {
+			return err
+		}
+		accepted = admitted
+		created = true
+		return nil
+	}); err != nil {
+		return replayed, false, err
 	}
-	if found || err != nil {
-		return existing, false, err
-	}
-	if err = p.verifyProvisionSources(ctx, tx, admission); err != nil {
-		return empty, false, err
-	}
-	budget, err := p.checkProvisionBudget(ctx, tx, admission, freeBytes)
-	if err != nil {
-		return empty, false, err
-	}
-	accepted, err := p.admitInTx(ctx, tx, admission, budget)
-	if err != nil {
-		return empty, false, err
-	}
-	if err = p.fault("admission_before_commit"); err != nil {
-		return empty, false, err
-	}
-	if err = tx.Commit(); err != nil {
-		return empty, false, err
-	}
-	return accepted, true, nil
+	return accepted, created, nil
 }
 
 func (p *Provisioner) dispatch(id string) {
@@ -272,7 +274,10 @@ type provisionBudget struct {
 
 func newProvisionBudget(shape types.Shape, restore bool) provisionBudget {
 	budget := provisionBudget{
-		Slot:       quota.SlotBudget{Kind: "sandbox_slot", Units: 1},
+		Slot: quota.SlotBudget{
+			Kind:  "sandbox_slot",
+			Units: 1,
+		},
 		StorageMiB: shape.DiskMiB,
 		Runtime: quota.HostBound{
 			Bytes:     shape.DiskMiB << 20,
@@ -434,7 +439,10 @@ func verifyProvisionIntent(proofs machine.ResourceProofs, ctx context.Context, t
 				SourceOperation: step.OperationID,
 			},
 			StorageMiB: shape.DiskMiB,
-		}, machine.CostHolder{Kind: "engine_dependency", ID: step.OperationID + ":resource"}},
+		}, machine.CostHolder{
+			Kind: "engine_dependency",
+			ID:   step.OperationID + ":resource",
+		}},
 		{quota.Cost{
 			CostIdentity: quota.CostIdentity{
 				TenantID:        tenant,
@@ -443,7 +451,10 @@ func verifyProvisionIntent(proofs machine.ResourceProofs, ctx context.Context, t
 				SourceOperation: step.Input.SlotOperation,
 			},
 			Slots: step.Input.SlotBudget.Units,
-		}, machine.CostHolder{Kind: "active_use", ID: "sandbox:" + record.ID}},
+		}, machine.CostHolder{
+			Kind: "active_use",
+			ID:   "sandbox:" + record.ID,
+		}},
 	} {
 		if count, err := quota.CountMatchingCost(ctx, tx, charge.cost); err != nil || count != 1 {
 			return currentMachine, record, result, fmt.Errorf("cold responsibility proof missing: %v", err)

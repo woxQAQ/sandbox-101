@@ -17,6 +17,7 @@ import (
 	"github.com/woxQAQ/haven/ownership"
 	"github.com/woxQAQ/haven/quota"
 	"github.com/woxQAQ/haven/sandbox/internal/dbgen"
+	"github.com/woxQAQ/haven/store"
 	"github.com/woxQAQ/haven/supply"
 )
 
@@ -138,60 +139,47 @@ func (l *Lifecycle) AdmitResume(ctx context.Context, principal authorization.Pri
 }
 
 func (l *Lifecycle) restoreActivation(step LifecycleStep, child machine.ResourceStep) error {
-	l.storeWriteMu.Lock()
-	defer l.storeWriteMu.Unlock()
-	tx, err := l.store.Database.BeginTx(l.ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		_ = tx.Rollback()
-	}()
-	if _, err = LoadActivation(l.ctx, tx, step.OperationID); err == nil {
-		return nil
-	} else if !errors.Is(err, sql.ErrNoRows) {
-		return err
-	}
-	if err = verifyLifecycleStepInTx(l.ctx, tx, step); err != nil {
-		return err
-	}
-	expectedSnapshot := step.Input.Sandbox.SnapshotID
-	if step.Input.Rollback != nil {
-		expectedSnapshot = step.Input.Rollback.Checkpoint.SnapshotID
-	}
-	current, err := machine.LoadResourceStepInTx(l.ctx, tx, child.OperationID)
-	if err != nil {
-		return err
-	}
-	if !reflect.DeepEqual(current, child) || child.Status != "succeeded" || child.State.Witness == "" || child.Input.SandboxID != step.Input.Sandbox.ID || child.Input.Restore == nil || child.Input.Restore.Snapshot.ID != expectedSnapshot {
-		return fmt.Errorf("%w: resume lacks frozen successful clone witness", errs.ErrManualRecovery)
-	}
-	settings := step.Input.Settings
-	settings.Generation = step.OperationID
-	settings.ActiveEpoch = ""
-	settings.Instance = ""
-	settings.Deadline = time.Time{}
-	settings.PausedUntil = time.Time{}
-	input := ActivationInput{
-		RequestTenantID:   step.Input.RequestTenantID,
-		TenantID:          step.Input.OwnerTenantID,
-		SandboxID:         step.Input.Sandbox.ID,
-		ResourceOperation: child.OperationID,
-		ResourceHash:      child.Hash,
-		ExpectedInstance:  child.State.Witness,
-		Settings:          settings,
-		ResetIdentity:     false,
-	}
-	if err = replaceSettings(l.ctx, tx, input.SandboxID, step.Input.Settings, settings); err != nil {
-		return err
-	}
-	if err = insertActivationStep(l.ctx, tx, step.OperationID, child.Candidate, input); err != nil {
-		return err
-	}
-	if err = tx.Commit(); err != nil {
-		return err
-	}
-	return nil
+	return store.WithWriteTx(l.ctx, l.store.Database, func(tx *sql.Tx) error {
+		if _, err := LoadActivation(l.ctx, tx, step.OperationID); err == nil {
+			return nil
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if err := verifyLifecycleStepInTx(l.ctx, tx, step); err != nil {
+			return err
+		}
+		expectedSnapshot := step.Input.Sandbox.SnapshotID
+		if step.Input.Rollback != nil {
+			expectedSnapshot = step.Input.Rollback.Checkpoint.SnapshotID
+		}
+		current, err := machine.LoadResourceStepInTx(l.ctx, tx, child.OperationID)
+		if err != nil {
+			return err
+		}
+		if !reflect.DeepEqual(current, child) || child.Status != "succeeded" || child.State.Witness == "" || child.Input.SandboxID != step.Input.Sandbox.ID || child.Input.Restore == nil || child.Input.Restore.Snapshot.ID != expectedSnapshot {
+			return fmt.Errorf("%w: resume lacks frozen successful clone witness", errs.ErrManualRecovery)
+		}
+		settings := step.Input.Settings
+		settings.Generation = step.OperationID
+		settings.ActiveEpoch = ""
+		settings.Instance = ""
+		settings.Deadline = time.Time{}
+		settings.PausedUntil = time.Time{}
+		input := ActivationInput{
+			RequestTenantID:   step.Input.RequestTenantID,
+			TenantID:          step.Input.OwnerTenantID,
+			SandboxID:         step.Input.Sandbox.ID,
+			ResourceOperation: child.OperationID,
+			ResourceHash:      child.Hash,
+			ExpectedInstance:  child.State.Witness,
+			Settings:          settings,
+			ResetIdentity:     false,
+		}
+		if err = replaceSettings(l.ctx, tx, input.SandboxID, step.Input.Settings, settings); err != nil {
+			return err
+		}
+		return insertActivationStep(l.ctx, tx, step.OperationID, child.Candidate, input)
+	})
 }
 
 func (l *Lifecycle) runResume(step LifecycleStep) error {
@@ -219,57 +207,47 @@ func (l *Lifecycle) runResume(step LifecycleStep) error {
 }
 
 func (l *Lifecycle) finishResumeFailure(step LifecycleStep) error {
-	l.storeWriteMu.Lock()
-	defer l.storeWriteMu.Unlock()
-	tx, err := l.store.Database.BeginTx(l.ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		_ = tx.Rollback()
-	}()
-	current, err := LoadLifecycleStep(l.ctx, tx, step.OperationID)
-	if err != nil {
-		return err
-	}
-	if operation.IsTerminal(current.Status) {
-		return nil
-	}
-	if current.Hash != step.Hash || !reflect.DeepEqual(current.Input, step.Input) {
-		return fmt.Errorf("resume failure intent changed")
-	}
-
-	sandboxRecord, err := LoadSandbox(l.ctx, tx, step.Input.Sandbox.ID, step.Input.OwnerTenantID)
-	if err != nil {
-		return err
-	}
-	if sandboxRecord.State != "paused" || sandboxRecord.SnapshotID != step.Input.Sandbox.SnapshotID || sandboxRecord.VMID != "" {
-		return fmt.Errorf("%w: failed resume has no trusted paused destination", errs.ErrManualRecovery)
-	}
-	if err = deleteFence(l.ctx, tx, sandboxRecord.ID, step.OperationID); err != nil {
-		return err
-	}
-	operations := operation.NewInTx(tx)
-	if err = transitionLifecycle(l.ctx, tx, current, LifecycleState{
-		Phase:      "failed",
-		SnapshotID: sandboxRecord.SnapshotID,
-	}, "failed"); err != nil {
-		return err
-	}
-	status, result, err := operations.StatusAndResult(l.ctx, step.OperationID)
-	if err != nil {
-		return err
-	}
-	if !operation.IsTerminal(status) {
-		result.Error = "resume failed; sleep snapshot retained"
-		if err = l.finalizer.Apply(l.ctx, tx, operation.Fail(step.OperationID, result)); err != nil {
+	return store.WithWriteTx(l.ctx, l.store.Database, func(tx *sql.Tx) error {
+		current, err := LoadLifecycleStep(l.ctx, tx, step.OperationID)
+		if err != nil {
 			return err
 		}
-	}
-	if err = tx.Commit(); err != nil {
-		return err
-	}
-	return nil
+		if operation.IsTerminal(current.Status) {
+			return nil
+		}
+		if current.Hash != step.Hash || !reflect.DeepEqual(current.Input, step.Input) {
+			return fmt.Errorf("resume failure intent changed")
+		}
+
+		sandboxRecord, err := LoadSandbox(l.ctx, tx, step.Input.Sandbox.ID, step.Input.OwnerTenantID)
+		if err != nil {
+			return err
+		}
+		if sandboxRecord.State != "paused" || sandboxRecord.SnapshotID != step.Input.Sandbox.SnapshotID || sandboxRecord.VMID != "" {
+			return fmt.Errorf("%w: failed resume has no trusted paused destination", errs.ErrManualRecovery)
+		}
+		if err = deleteFence(l.ctx, tx, sandboxRecord.ID, step.OperationID); err != nil {
+			return err
+		}
+		operations := operation.NewInTx(tx)
+		if err = transitionLifecycle(l.ctx, tx, current, LifecycleState{
+			Phase:      "failed",
+			SnapshotID: sandboxRecord.SnapshotID,
+		}, "failed"); err != nil {
+			return err
+		}
+		status, result, err := operations.StatusAndResult(l.ctx, step.OperationID)
+		if err != nil {
+			return err
+		}
+		if !operation.IsTerminal(status) {
+			result.Error = "resume failed; sleep snapshot retained"
+			if err = l.finalizer.Apply(l.ctx, tx, operation.Fail(step.OperationID, result)); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 func (l *Lifecycle) compensateResumeCandidate(step LifecycleStep, candidate machine.ResourceStep) error {

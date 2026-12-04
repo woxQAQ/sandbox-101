@@ -18,7 +18,11 @@ import (
 const ColdImage = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 
 // ColdShape is the fixture capacity matching the materialized image.
-var ColdShape = types.Shape{VCPUs: 1, MemoryMiB: 128, DiskMiB: 64}
+var ColdShape = types.Shape{
+	VCPUs:     1,
+	MemoryMiB: 128,
+	DiskMiB:   64,
+}
 
 // sandboxClaims borrows the App used by both claim admission and its operation
 // wait, keeping the test's execution target fixed across those steps.

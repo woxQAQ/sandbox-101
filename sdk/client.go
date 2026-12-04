@@ -101,7 +101,9 @@ func call[T any](ctx context.Context, c *Client, message controlRequest) (T, err
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		var failure types.ApiError
 		if json.NewDecoder(io.LimitReader(response.Body, 1<<20)).Decode(&failure) != nil {
-			return result, &APIError{StatusCode: response.StatusCode}
+			return result, &APIError{
+				StatusCode: response.StatusCode,
+			}
 		}
 		return result, &APIError{
 			StatusCode: response.StatusCode,
@@ -349,7 +351,9 @@ func (c *Client) Connect(ctx context.Context, id string) (*Connection, error) {
 				Message:    failure.Message,
 			}
 		}
-		return nil, &APIError{StatusCode: response.StatusCode}
+		return nil, &APIError{
+			StatusCode: response.StatusCode,
+		}
 	}
 	return &Connection{
 		Conn: &bufferedConn{
@@ -468,7 +472,9 @@ func (c *Connection) Exec(ctx context.Context, command string, stdout, stderr io
 
 func (c *Connection) ReadFile(ctx context.Context, path string) ([]byte, error) {
 	var buf bytes.Buffer
-	_, err := c.Call(ctx, "fs_read", map[string]any{"path": path}, func(frame *protocol.Frame) error {
+	_, err := c.Call(ctx, "fs_read", map[string]any{
+		"path": path,
+	}, func(frame *protocol.Frame) error {
 		_, werr := buf.Write(frame.Data)
 		return werr
 	})
@@ -493,7 +499,9 @@ func (c *Connection) WriteFile(ctx context.Context, path string, data []byte, mo
 	}()
 	c.next++
 	id := fmt.Sprint(c.next)
-	params := map[string]any{"path": path}
+	params := map[string]any{
+		"path": path,
+	}
 	if mode != 0 {
 		params["mode"] = mode
 	}
@@ -551,15 +559,22 @@ func (c *Connection) WriteFile(ctx context.Context, path string, data []byte, mo
 }
 
 func (c *Connection) Stat(ctx context.Context, path string) (map[string]any, error) {
-	return c.Call(ctx, "fs_stat", map[string]any{"path": path}, nil)
+	return c.Call(ctx, "fs_stat", map[string]any{
+		"path": path,
+	}, nil)
 }
 
 func (c *Connection) ListDir(ctx context.Context, path string) (map[string]any, error) {
-	return c.Call(ctx, "fs_list", map[string]any{"path": path}, nil)
+	return c.Call(ctx, "fs_list", map[string]any{
+		"path": path,
+	}, nil)
 }
 
 func (c *Connection) Remove(ctx context.Context, path string, recursive bool) error {
-	_, err := c.Call(ctx, "fs_rm", map[string]any{"path": path, "recursive": recursive}, nil)
+	_, err := c.Call(ctx, "fs_rm", map[string]any{
+		"path":      path,
+		"recursive": recursive,
+	}, nil)
 	return err
 }
 

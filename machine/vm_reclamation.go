@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"sync"
 
 	"github.com/woxQAQ/haven/execution"
 	"github.com/woxQAQ/haven/internal/errs"
@@ -27,7 +26,6 @@ type VMReclamationBackend interface {
 type VMReclamation struct {
 	store            store.Handle
 	ctx              context.Context
-	storeWriteMu     *sync.Mutex
 	vmLifecycleLocks *execution.KeyedLocks[string]
 	lifetime         *execution.Lifetime
 	workers          *execution.Workers
@@ -64,7 +62,6 @@ func NewVMReclamation(state *store.State, dependencies VMReclamationDependencies
 	return &VMReclamation{
 		store:            state.Handle(),
 		ctx:              dependencies.Workers.Context(),
-		storeWriteMu:     dependencies.StoreWriteMu,
 		vmLifecycleLocks: dependencies.LifecycleLocks,
 		lifetime:         dependencies.Lifetime,
 		workers:          dependencies.Workers,

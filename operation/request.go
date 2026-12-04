@@ -6,7 +6,6 @@ import (
 	"reflect"
 
 	"github.com/woxQAQ/haven/internal/errs"
-	"github.com/woxQAQ/haven/loom/imageimport"
 	"github.com/woxQAQ/haven/operation/internal/dbgen"
 	"github.com/woxQAQ/haven/store"
 	"github.com/woxQAQ/haven/types"
@@ -35,12 +34,12 @@ type ResourceRequest struct {
 // retries compare what was actually submitted. The whole value is frozen as one
 // document on the operation row.
 type Request struct {
-	Action    string                          `json:"action"`
-	Resource  *ResourceRequest                `json:"resource,omitempty"`
-	Command   *Intent                         `json:"command,omitempty"`
-	Submitted *Intent                         `json:"submitted,omitempty"`
-	Import    *imageimport.ImageImportOptions `json:"import,omitempty"`
-	GC        *types.GCOptions                `json:"gc,omitempty"`
+	Action    string             `json:"action"`
+	Resource  *ResourceRequest   `json:"resource,omitempty"`
+	Command   *Intent            `json:"command,omitempty"`
+	Submitted *Intent            `json:"submitted,omitempty"`
+	Import    *types.ImageImport `json:"import,omitempty"`
+	GC        *types.GCOptions   `json:"gc,omitempty"`
 }
 
 func (r Request) kind() (string, error) {

@@ -40,7 +40,8 @@ func TestDirectClaimRetriesUnconfirmedDelivery(t *testing.T) {
 	}
 	command := operation.Intent{
 		Action: "claim",
-		Image:  testfixture.ColdImage, Shape: testfixture.ColdShape,
+		Image:  testfixture.ColdImage,
+		Shape:  testfixture.ColdShape,
 		Policy: egress.Policy{
 			Mode: "direct",
 			AllowedCIDRs: []string{
@@ -427,7 +428,8 @@ func TestHavenDirectAdmissionRejectsHostnameAndHostCredentials(t *testing.T) {
 				TenantID: "tenant",
 			}, "claim", operation.Intent{
 				Action: "claim",
-				Image:  testfixture.ColdImage, Shape: testfixture.ColdShape,
+				Image:  testfixture.ColdImage,
+				Shape:  testfixture.ColdShape,
 				Env:    env,
 				Policy: policy,
 			}); err == nil {

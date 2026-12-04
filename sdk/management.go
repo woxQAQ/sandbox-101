@@ -7,7 +7,6 @@ import (
 	"net/url"
 	"time"
 
-	"github.com/woxQAQ/haven/loom/unixsocket"
 	"github.com/woxQAQ/haven/types"
 )
 
@@ -23,7 +22,7 @@ func NewManagement(socket string) *ManagementClient {
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			dialCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 			defer cancel()
-			return unixsocket.Dial(dialCtx, socket)
+			return dialUnix(dialCtx, socket)
 		},
 	}
 	return &ManagementClient{

@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"sync"
 
 	"github.com/woxQAQ/haven/execution"
 	"github.com/woxQAQ/haven/internal/errs"
@@ -22,7 +21,6 @@ type SnapshotDeletion struct {
 	proofs              SnapshotProofs
 	usage               SupplyUsage
 	ctx                 context.Context
-	storeWriteMu        *sync.Mutex
 	snapshotDeleteLocks execution.KeyedLocks[string]
 	lifetime            *execution.Lifetime
 	workers             *execution.Workers
@@ -30,11 +28,10 @@ type SnapshotDeletion struct {
 }
 
 type SnapshotDeletionDependencies struct {
-	Proofs       SnapshotProofs
-	StoreWriteMu *sync.Mutex
-	Lifetime     *execution.Lifetime
-	Workers      *execution.Workers
-	Usage        SupplyUsage
+	Proofs   SnapshotProofs
+	Lifetime *execution.Lifetime
+	Workers  *execution.Workers
+	Usage    SupplyUsage
 }
 
 func NewSnapshotDeletion(state *store.State, dependencies SnapshotDeletionDependencies, fault func(string) error) *SnapshotDeletion {
@@ -42,14 +39,13 @@ func NewSnapshotDeletion(state *store.State, dependencies SnapshotDeletionDepend
 		panic("haven/machine: NewSnapshotDeletion requires Usage.PoolSnapshotUsers")
 	}
 	return &SnapshotDeletion{
-		store:        state.Handle(),
-		proofs:       dependencies.Proofs,
-		usage:        dependencies.Usage,
-		ctx:          dependencies.Workers.Context(),
-		storeWriteMu: dependencies.StoreWriteMu,
-		lifetime:     dependencies.Lifetime,
-		workers:      dependencies.Workers,
-		faultPoint:   fault,
+		store:      state.Handle(),
+		proofs:     dependencies.Proofs,
+		usage:      dependencies.Usage,
+		ctx:        dependencies.Workers.Context(),
+		lifetime:   dependencies.Lifetime,
+		workers:    dependencies.Workers,
+		faultPoint: fault,
 	}
 }
 

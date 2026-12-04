@@ -3,7 +3,6 @@ package authorization_test
 import (
 	"context"
 	"errors"
-	"sync"
 	"testing"
 
 	"github.com/woxQAQ/haven/authorization"
@@ -72,6 +71,17 @@ func TestHavenTenantCredentialUpdateRejectsSQL(t *testing.T) {
 			if hash == next.Token {
 				t.Fatal("tenant metadata persisted the bearer credential")
 			}
+			if _, err = service.Tenants.PutTenant(ctx, authorization.Principal{
+				TenantID: "ordinary",
+			}, original); !errors.Is(err, errs.ErrForbidden) {
+				t.Fatalf("non-root PutTenant returned %v, want ErrForbidden", err)
+			}
+			if _, err = service.Tenants.PutTenant(ctx, authorization.Principal{
+				Root:      true,
+				SandboxID: "sb-1",
+			}, original); !errors.Is(err, errs.ErrForbidden) {
+				t.Fatalf("sandbox-scoped root PutTenant returned %v, want ErrForbidden", err)
+			}
 			if err = service.close(ctx); err != nil {
 				t.Fatal(err)
 			}
@@ -93,13 +103,10 @@ func newTenantFixture(t *testing.T) *tenantFixture {
 	t.Helper()
 	state := testfixture.OpenState(t)
 	lifetime := execution.NewLifetime(context.Background())
-	storeWriteMu := &sync.Mutex{}
 	fixture := &tenantFixture{
 		State: state,
-		Tenants: authorization.NewTenants(authorization.New(state.Database()), authorization.TenantDependencies{
-			StoreWriteMu:   storeWriteMu,
-			Lifetime:       lifetime,
-			ManualRecovery: state.ManualRecovery(),
+		Tenants: authorization.NewTenants(state.Database(), authorization.TenantDependencies{
+			AdmissionGate: execution.NewAdmissionGate(lifetime, state.ManualRecovery()),
 		}),
 		Authentication: authorization.NewAuthentication("fixture-root-token", authorization.New(state.Database()), sandbox.NewCapabilityLookup(state.Database())),
 		Lifetime:       lifetime,

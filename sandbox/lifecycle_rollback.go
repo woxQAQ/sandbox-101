@@ -12,6 +12,7 @@ import (
 	"github.com/woxQAQ/haven/machine"
 	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/ownership"
+	"github.com/woxQAQ/haven/store"
 )
 
 type RollbackInput struct {
@@ -130,88 +131,74 @@ func (l *Lifecycle) AdmitRollback(ctx context.Context, principal authorization.P
 
 func (l *Lifecycle) admitPausedRollback(ctx context.Context, principal authorization.Principal, parent operation.State, input LifecycleInput) (operation.State, error) {
 	var empty operation.State
-	l.storeWriteMu.Lock()
-	defer l.storeWriteMu.Unlock()
-	if err := l.admissionGate.Check(); err != nil {
-		return empty, err
-	}
-	tx, err := l.store.Database.BeginTx(ctx, nil)
-	if err != nil {
-		return empty, err
-	}
-	defer func() {
-		_ = tx.Rollback()
-	}()
-
-	current, err := LoadSandbox(ctx, tx, input.Sandbox.ID, input.OwnerTenantID)
-	if err != nil {
-		return empty, err
-	}
-	settings, err := loadSettingsInTx(ctx, tx, current.ID)
-	if err != nil {
-		return empty, err
-	}
-	if !reflect.DeepEqual(current, input.Sandbox) || !reflect.DeepEqual(settings, input.Settings) {
-		return empty, fmt.Errorf("%w: paused rollback source changed", errs.ErrConflict)
-	}
-	if _, err = LifecycleFence(ctx, tx, current.ID); !errors.Is(err, sql.ErrNoRows) {
+	if err := store.WithWriteTxIf(ctx, l.store.Database, l.admissionGate.Check, func(tx *sql.Tx) error {
+		current, err := LoadSandbox(ctx, tx, input.Sandbox.ID, input.OwnerTenantID)
 		if err != nil {
-			return empty, err
+			return err
 		}
-		return empty, fmt.Errorf("%w: paused rollback source is fenced", errs.ErrConflict)
-	}
-	checkpoint := input.Rollback.Checkpoint
-	if err = verifyRollbackCheckpoint(ctx, tx, l.proofs.Snapshots(), input); err != nil {
-		return empty, err
-	}
-	next := current
-	next.SnapshotID = checkpoint.SnapshotID
-	desired := settings
-	desired.Generation = parent.ID
-	parent.Status = "succeeded"
-	frozen := operation.CommandRequest(input.Command)
-	payload := operation.Encode(input)
-	operations := operation.NewInTx(tx)
-	if err = operations.RecordAdmission(ctx, operation.Admission{
-		ID:         parent.ID,
-		ScopeKind:  "tenant",
-		ScopeID:    input.RequestTenantID,
-		Key:        parent.Key,
-		CallerRole: operation.CallerRole(principal),
-		Request:    frozen,
-		Result:     parent.Result,
+		settings, err := loadSettingsInTx(ctx, tx, current.ID)
+		if err != nil {
+			return err
+		}
+		if !reflect.DeepEqual(current, input.Sandbox) || !reflect.DeepEqual(settings, input.Settings) {
+			return fmt.Errorf("%w: paused rollback source changed", errs.ErrConflict)
+		}
+		if _, err = LifecycleFence(ctx, tx, current.ID); !errors.Is(err, sql.ErrNoRows) {
+			if err != nil {
+				return err
+			}
+			return fmt.Errorf("%w: paused rollback source is fenced", errs.ErrConflict)
+		}
+		checkpoint := input.Rollback.Checkpoint
+		if err = verifyRollbackCheckpoint(ctx, tx, l.proofs.Snapshots(), input); err != nil {
+			return err
+		}
+		next := current
+		next.SnapshotID = checkpoint.SnapshotID
+		desired := settings
+		desired.Generation = parent.ID
+		parent.Status = "succeeded"
+		frozen := operation.CommandRequest(input.Command)
+		payload := operation.Encode(input)
+		operations := operation.NewInTx(tx)
+		if err = operations.RecordAdmission(ctx, operation.Admission{
+			ID:         parent.ID,
+			ScopeKind:  "tenant",
+			ScopeID:    input.RequestTenantID,
+			Key:        parent.Key,
+			CallerRole: operation.CallerRole(principal),
+			Request:    frozen,
+			Result:     parent.Result,
+		}); err != nil {
+			return err
+		}
+		if err = operation.InsertPhaseStep(ctx, tx, operation.PhaseIntent{
+			OperationID:         parent.ID,
+			StepKey:             "lifecycle",
+			Action:              "rollback",
+			Input:               payload,
+			CandidateResourceID: current.ID,
+			ExpectedInstance:    "",
+			Status:              "succeeded",
+			Phase:               "complete",
+			SnapshotID:          checkpoint.SnapshotID,
+		}); err != nil {
+			return err
+		}
+		if err = replaceSandbox(ctx, tx, current, next); err != nil {
+			return err
+		}
+		if err = replaceSettings(ctx, tx, current.ID, settings, desired); err != nil {
+			return err
+		}
+		// replaceSandbox above installs the checkpoint as the paused sandbox's sleep
+		// source, which is the snapshot's active_use holder; the previous sleep
+		// binding ends in the same guarded write.
+		if err = l.fault("paused_rollback_before_commit"); err != nil {
+			return err
+		}
+		return l.finalizer.Apply(ctx, tx, operation.SucceedWithResult(parent.ID, parent.Result))
 	}); err != nil {
-		return empty, err
-	}
-	if err = operation.InsertPhaseStep(ctx, tx, operation.PhaseIntent{
-		OperationID:         parent.ID,
-		StepKey:             "lifecycle",
-		Action:              "rollback",
-		Input:               payload,
-		CandidateResourceID: current.ID,
-		ExpectedInstance:    "",
-		Status:              "succeeded",
-		Phase:               "complete",
-		SnapshotID:          checkpoint.SnapshotID,
-	}); err != nil {
-		return empty, err
-	}
-	if err = replaceSandbox(ctx, tx, current, next); err != nil {
-		return empty, err
-	}
-	if err = replaceSettings(ctx, tx, current.ID, settings, desired); err != nil {
-		return empty, err
-	}
-	// replaceSandbox above installs the checkpoint as the paused sandbox's sleep
-	// source, which is the snapshot's active_use holder; the previous sleep
-	// binding ends in the same guarded write.
-	if err = l.fault("paused_rollback_before_commit"); err != nil {
-		return empty, err
-	}
-	if err = l.finalizer.Apply(ctx, tx, operation.SucceedWithResult(parent.ID, parent.Result)); err != nil {
-		return empty, err
-	}
-	if err = tx.Commit(); err != nil {
 		return empty, err
 	}
 	return parent, nil

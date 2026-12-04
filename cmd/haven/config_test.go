@@ -16,10 +16,21 @@ func TestDaemonWarmTargetSources(t *testing.T) {
 		t.Fatal(err)
 	}
 	fileTargets := []supply.WarmTarget{
-		{TenantID: "a", SnapshotID: "golden", Target: 1},
-		{TenantID: "b", SnapshotID: "golden", Target: 2},
+		{
+			TenantID:   "a",
+			SnapshotID: "golden",
+			Target:     1,
+		},
+		{
+			TenantID:   "b",
+			SnapshotID: "golden",
+			Target:     2,
+		},
 	}
-	for _, tc := range []struct{ name, body string }{
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
 		{"haven.yaml", "warm-targets:\n  - {tenant: a, snapshot: golden, target: 1}\n  - {tenant: b, snapshot: golden, target: 2}\n"},
 		{"haven.json", `{"warm-targets":[{"tenant":"a","snapshot":"golden","target":1},{"tenant":"b","snapshot":"golden","target":2}]}`},
 		{"haven.toml", "[[warm-targets]]\ntenant='a'\nsnapshot='golden'\ntarget=1\n[[warm-targets]]\ntenant='b'\nsnapshot='golden'\ntarget=2\n"},
@@ -29,7 +40,10 @@ func TestDaemonWarmTargetSources(t *testing.T) {
 			if err := os.WriteFile(path, []byte(tc.body), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			checkDaemonTargets(t, []string{"--config", path}, fileTargets)
+			checkDaemonTargets(t, []string{
+				"--config",
+				path,
+			}, fileTargets)
 		})
 	}
 	checkDaemonTargets(t, nil, nil)
@@ -40,21 +54,56 @@ func TestDaemonWarmTargetSources(t *testing.T) {
 	t.Setenv("HAVEN_CONFIG", path)
 	t.Setenv("HAVEN_WARM_TARGETS", "env/first=3,env/second=2")
 	checkDaemonTargets(t, nil, []supply.WarmTarget{
-		{TenantID: "env", SnapshotID: "first", Target: 3},
-		{TenantID: "env", SnapshotID: "second", Target: 2},
+		{
+			TenantID:   "env",
+			SnapshotID: "first",
+			Target:     3,
+		},
+		{
+			TenantID:   "env",
+			SnapshotID: "second",
+			Target:     2,
+		},
 	})
-	checkDaemonTargets(t, []string{"--warm-target", "cli/first=2", "--warm-target=cli/second=1"}, []supply.WarmTarget{
-		{TenantID: "cli", SnapshotID: "first", Target: 2},
-		{TenantID: "cli", SnapshotID: "second", Target: 1},
-	})
-	checkDaemonTargets(t, []string{"--warm-target="}, nil)
-	checkDaemonTargets(t, []string{"--warm-target=cli/old=3", "--warm-target="}, nil)
 	checkDaemonTargets(t, []string{
-		"--warm-target=cli/old=3", "--warm-target=",
-		"--warm-target=cli/first=2", "--warm-target=cli/second=1",
+		"--warm-target",
+		"cli/first=2",
+		"--warm-target=cli/second=1",
 	}, []supply.WarmTarget{
-		{TenantID: "cli", SnapshotID: "first", Target: 2},
-		{TenantID: "cli", SnapshotID: "second", Target: 1},
+		{
+			TenantID:   "cli",
+			SnapshotID: "first",
+			Target:     2,
+		},
+		{
+			TenantID:   "cli",
+			SnapshotID: "second",
+			Target:     1,
+		},
+	})
+	checkDaemonTargets(t, []string{
+		"--warm-target=",
+	}, nil)
+	checkDaemonTargets(t, []string{
+		"--warm-target=cli/old=3",
+		"--warm-target=",
+	}, nil)
+	checkDaemonTargets(t, []string{
+		"--warm-target=cli/old=3",
+		"--warm-target=",
+		"--warm-target=cli/first=2",
+		"--warm-target=cli/second=1",
+	}, []supply.WarmTarget{
+		{
+			TenantID:   "cli",
+			SnapshotID: "first",
+			Target:     2,
+		},
+		{
+			TenantID:   "cli",
+			SnapshotID: "second",
+			Target:     1,
+		},
 	})
 	t.Setenv("HAVEN_WARM_TARGETS", "")
 	checkDaemonTargets(t, nil, nil)
@@ -66,8 +115,18 @@ func TestDaemonRejectsMalformedWarmTargets(t *testing.T) {
 	if _, err := parseConfig(nil); err == nil {
 		t.Fatal("accepted malformed warm target from environment")
 	}
-	for _, value := range []string{"missing-count", "a/=1", "/s=1", "a/s/extra=2", "a/s=0", "a/s=1.5"} {
-		if _, err := parseConfig([]string{"--warm-target", value}); err == nil {
+	for _, value := range []string{
+		"missing-count",
+		"a/=1",
+		"/s=1",
+		"a/s/extra=2",
+		"a/s=0",
+		"a/s=1.5",
+	} {
+		if _, err := parseConfig([]string{
+			"--warm-target",
+			value,
+		}); err == nil {
 			t.Errorf("accepted --warm-target %q", value)
 		}
 	}
@@ -84,7 +143,10 @@ func TestDaemonRejectsMalformedWarmTargets(t *testing.T) {
 		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := parseConfig([]string{"--config", path}); err == nil {
+		if _, err := parseConfig([]string{
+			"--config",
+			path,
+		}); err == nil {
 			t.Errorf("accepted file containing %q", body)
 		}
 	}
@@ -114,21 +176,32 @@ func TestDaemonAuditMaxBytesSources(t *testing.T) {
 	if err := os.WriteFile(path, []byte("audit-max-bytes: 4194304"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	cfg, err = parseConfig([]string{"--config", path})
+	cfg, err = parseConfig([]string{
+		"--config",
+		path,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if cfg.AuditMaxBytes != 4194304 {
 		t.Errorf("file audit-max-bytes = %d, want 4194304", cfg.AuditMaxBytes)
 	}
-	cfg, err = parseConfig([]string{"--config", path, "--audit-max-bytes", "8388608"})
+	cfg, err = parseConfig([]string{
+		"--config",
+		path,
+		"--audit-max-bytes",
+		"8388608",
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if cfg.AuditMaxBytes != 8388608 {
 		t.Errorf("flag audit-max-bytes = %d, want 8388608", cfg.AuditMaxBytes)
 	}
-	if _, err = parseConfig([]string{"--audit-max-bytes", "-1"}); err == nil {
+	if _, err = parseConfig([]string{
+		"--audit-max-bytes",
+		"-1",
+	}); err == nil {
 		t.Error("accepted negative audit-max-bytes")
 	}
 }

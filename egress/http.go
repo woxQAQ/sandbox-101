@@ -35,8 +35,12 @@ func deniedResponse(r *http.Request, status int, message string) *http.Response 
 		ProtoMajor: 1,
 		ProtoMinor: 1,
 		Header: http.Header{
-			"Content-Type": []string{"text/plain; charset=utf-8"},
-			"Connection":   []string{"close"},
+			"Content-Type": []string{
+				"text/plain; charset=utf-8",
+			},
+			"Connection": []string{
+				"close",
+			},
 		},
 		Body:          io.NopCloser(strings.NewReader(message)),
 		ContentLength: int64(len(message)),
@@ -128,7 +132,10 @@ func (b *binding) handleConnect(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
-	b.serveTunnel(client, buf.Reader, r, tunnel{host: host, port: port})
+	b.serveTunnel(client, buf.Reader, r, tunnel{
+		host: host,
+		port: port,
+	})
 }
 
 func (b *binding) serveHTTPRequest(w http.ResponseWriter, r *http.Request) {
@@ -186,7 +193,10 @@ func (b *binding) serveHTTPRequest(w http.ResponseWriter, r *http.Request) {
 		stop()
 		cancel()
 	}()
-	requestCtx = context.WithValue(requestCtx, resolvedIPsContextKey{}, resolvedTarget{host: host, ips: ips})
+	requestCtx = context.WithValue(requestCtx, resolvedIPsContextKey{}, resolvedTarget{
+		host: host,
+		ips:  ips,
+	})
 	out := r.Clone(requestCtx)
 	out.RequestURI = ""
 	stripHopHeaders(out.Header)

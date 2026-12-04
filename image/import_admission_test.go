@@ -65,8 +65,14 @@ func TestActualMergedOCIMaterializationConflict(t *testing.T) {
 func TestCachedImportAdmissionRollsBackAndReplays(t *testing.T) {
 	fixture, layout, _, manifest := testapp.ImportFixture(t)
 	ctx := t.Context()
-	root := authorization.Principal{Root: true, TenantID: "root"}
-	options := imageimport.ImageImportOptions{Layout: layout, Digest: manifest.Digest}
+	root := authorization.Principal{
+		Root:     true,
+		TenantID: "root",
+	}
+	options := imageimport.ImageImportOptions{
+		Layout: layout,
+		Digest: manifest.Digest,
+	}
 	interruptCommit := func(point string) error {
 		if point == "image_import_admission_before_commit" {
 			return errs.ErrInterrupted
@@ -180,11 +186,10 @@ func newImageFixture(t *testing.T) *imageFixture {
 	state := testfixture.OpenState(t)
 	lifetime := execution.NewLifetime(t.Context())
 	workers := execution.NewWorkers(lifetime)
-	gate := execution.NewAdmissionGate(new(sync.Mutex), lifetime, state.ManualRecovery())
+	gate := execution.NewAdmissionGate(lifetime, state.ManualRecovery())
 	fixture := &imageFixture{
 		State: state,
 		Images: image.NewImages(state, image.ImageDependencies{
-			StoreWriteMu:         new(sync.Mutex),
 			ImageArtifactsMu:     new(sync.Mutex),
 			NodeIdempotencyLocks: new(execution.KeyedLocks[string]),
 			AdmissionGate:        gate,

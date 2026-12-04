@@ -35,14 +35,34 @@ func TestClaimSourceContract(t *testing.T) {
 		command operation.Intent
 		want    error
 	}{
-		{"snapshot with explicit shape", "tenant", operation.Intent{Action: "claim", SnapshotID: snapshotID, Shape: testfixture.ColdShape}, errs.ErrInvalid},
-		{"no source", "tenant", operation.Intent{Action: "claim"}, errs.ErrInvalid},
-		{"both sources", "tenant", operation.Intent{Action: "claim", SnapshotID: snapshotID, Image: testfixture.ColdImage, Shape: testfixture.ColdShape}, errs.ErrInvalid},
-		{"foreign snapshot", "other", operation.Intent{Action: "claim", SnapshotID: snapshotID}, errs.ErrNotFound},
-		{"unknown image", "tenant", operation.Intent{Action: "claim", Image: "sha256:" + strings.Repeat("b", 64), Shape: testfixture.ColdShape}, errs.ErrNotFound},
+		{"snapshot with explicit shape", "tenant", operation.Intent{
+			Action:     "claim",
+			SnapshotID: snapshotID,
+			Shape:      testfixture.ColdShape,
+		}, errs.ErrInvalid},
+		{"no source", "tenant", operation.Intent{
+			Action: "claim",
+		}, errs.ErrInvalid},
+		{"both sources", "tenant", operation.Intent{
+			Action:     "claim",
+			SnapshotID: snapshotID,
+			Image:      testfixture.ColdImage,
+			Shape:      testfixture.ColdShape,
+		}, errs.ErrInvalid},
+		{"foreign snapshot", "other", operation.Intent{
+			Action:     "claim",
+			SnapshotID: snapshotID,
+		}, errs.ErrNotFound},
+		{"unknown image", "tenant", operation.Intent{
+			Action: "claim",
+			Image:  "sha256:" + strings.Repeat("b", 64),
+			Shape:  testfixture.ColdShape,
+		}, errs.ErrNotFound},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := service.Sandboxes.AdmitClaim(ctx, authorization.Principal{TenantID: tc.tenant}, tc.name, tc.command)
+			_, err := service.Sandboxes.AdmitClaim(ctx, authorization.Principal{
+				TenantID: tc.tenant,
+			}, tc.name, tc.command)
 			if !errors.Is(err, tc.want) {
 				t.Fatalf("claim returned %v, want %v", err, tc.want)
 			}

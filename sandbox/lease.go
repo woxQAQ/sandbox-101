@@ -55,17 +55,12 @@ func leaseCandidatesInTx(ctx context.Context, tx *sql.Tx) ([]LeaseCandidate, err
 func RenewActivityLease(ctx context.Context, db store.TransactionalDB, id string, previous Settings) (time.Time, error) {
 	next := previous
 	next.Deadline = time.Now().UTC().Add(time.Duration(next.TTLSeconds) * time.Second)
-	tx, err := db.BeginTx(ctx, nil)
-	if err != nil {
+	if err := store.WithWriteTx(ctx, db, func(tx *sql.Tx) error {
+		return replaceSettings(ctx, tx, id, previous, next)
+	}); err != nil {
 		return time.Time{}, err
 	}
-	defer func() {
-		_ = tx.Rollback()
-	}()
-	if err = replaceSettings(ctx, tx, id, previous, next); err != nil {
-		return time.Time{}, err
-	}
-	return next.Deadline, tx.Commit()
+	return next.Deadline, nil
 }
 
 func (l *Lifecycle) AdmitRenew(ctx context.Context, principal authorization.Principal, key string, command operation.Intent) (operation.State, error) {
@@ -87,113 +82,101 @@ func (l *Lifecycle) AdmitRenew(ctx context.Context, principal authorization.Prin
 	}
 	unlock := l.sandboxConfigLocks.Lock(command.SandboxID)
 	defer unlock()
-	l.storeWriteMu.Lock()
-	defer l.storeWriteMu.Unlock()
-	if err := l.admissionGate.Check(); err != nil {
-		return empty, err
-	}
-	tx, err := l.store.Database.BeginTx(ctx, nil)
-	if err != nil {
-		return empty, err
-	}
-	defer func() {
-		_ = tx.Rollback()
-	}()
-	current, err := ownedRecord(ctx, tx, principal, command.SandboxID)
-	if err != nil {
-		return empty, err
-	}
-
-	settings, err := loadSettingsInTx(ctx, tx, current.ID)
-	if err != nil {
-		return empty, err
-	}
-	if _, err = LifecycleFence(ctx, tx, current.ID); !errors.Is(err, sql.ErrNoRows) {
+	var accepted operation.State
+	if err = store.WithWriteTxIf(ctx, l.store.Database, l.admissionGate.Check, func(tx *sql.Tx) error {
+		current, err := ownedRecord(ctx, tx, principal, command.SandboxID)
 		if err != nil {
-			return empty, err
+			return err
 		}
-		return empty, fmt.Errorf("%w: renew cannot pass an admitted configuration fence", errs.ErrConflict)
-	}
-	now := time.Now().UTC()
-	next := settings
-	switch current.State {
-	case "running":
-		if settings.Deadline.IsZero() || !now.Before(settings.Deadline) {
-			return empty, fmt.Errorf("%w: sandbox lease expired", errs.ErrConflict)
+
+		settings, err := loadSettingsInTx(ctx, tx, current.ID)
+		if err != nil {
+			return err
 		}
-		ttl := command.TTLSeconds
-		if ttl == 0 {
-			ttl = settings.TTLSeconds
+		if _, err = LifecycleFence(ctx, tx, current.ID); !errors.Is(err, sql.ErrNoRows) {
+			if err != nil {
+				return err
+			}
+			return fmt.Errorf("%w: renew cannot pass an admitted configuration fence", errs.ErrConflict)
 		}
-		if ttl < 1 || ttl > int64(l.opts.MaxTTL.Seconds()) {
-			return empty, errs.InvalidInput("renew duration exceeds host bound")
+		now := time.Now().UTC()
+		next := settings
+		switch current.State {
+		case "running":
+			if settings.Deadline.IsZero() || !now.Before(settings.Deadline) {
+				return fmt.Errorf("%w: sandbox lease expired", errs.ErrConflict)
+			}
+			ttl := command.TTLSeconds
+			if ttl == 0 {
+				ttl = settings.TTLSeconds
+			}
+			if ttl < 1 || ttl > int64(l.opts.MaxTTL.Seconds()) {
+				return errs.InvalidInput("renew duration exceeds host bound")
+			}
+			next.TTLSeconds = ttl
+			next.Deadline = now.Add(time.Duration(ttl) * time.Second)
+		case "paused":
+			if settings.PausedUntil.IsZero() || !now.Before(settings.PausedUntil) {
+				return fmt.Errorf("%w: paused sandbox lease expired", errs.ErrConflict)
+			}
+			ttl := command.TTLSeconds
+			if ttl == 0 {
+				ttl = int64(l.opts.PausedTTL.Seconds())
+			}
+			if ttl < 1 || ttl > int64(l.opts.PausedTTL.Seconds()) {
+				return errs.InvalidInput("paused renew duration exceeds host bound")
+			}
+			next.PausedUntil = now.Add(time.Duration(ttl) * time.Second)
+		default:
+			return fmt.Errorf("%w: sandbox state cannot renew", errs.ErrConflict)
 		}
-		next.TTLSeconds = ttl
-		next.Deadline = now.Add(time.Duration(ttl) * time.Second)
-	case "paused":
-		if settings.PausedUntil.IsZero() || !now.Before(settings.PausedUntil) {
-			return empty, fmt.Errorf("%w: paused sandbox lease expired", errs.ErrConflict)
+		accepted = operation.State{
+			ID:     operation.NewID("op-"),
+			Key:    key,
+			Status: "succeeded",
+			Result: operation.Result{
+				SandboxID: current.ID,
+				VMID:      current.VMID,
+			},
 		}
-		ttl := command.TTLSeconds
-		if ttl == 0 {
-			ttl = int64(l.opts.PausedTTL.Seconds())
+		frozen := operation.CommandRequest(operation.SanitizedCommand(command))
+		input := operation.Encode(struct {
+			Sandbox ownership.SandboxRecord
+			Before  Settings
+			After   Settings
+		}{current, settings, next})
+		operations := operation.NewInTx(tx)
+		if err = operations.RecordAdmission(ctx, operation.Admission{
+			ID:         accepted.ID,
+			ScopeKind:  "tenant",
+			ScopeID:    principal.TenantID,
+			Key:        key,
+			CallerRole: operation.CallerRole(principal),
+			Request:    frozen,
+			Result:     accepted.Result,
+		}); err != nil {
+			return err
 		}
-		if ttl < 1 || ttl > int64(l.opts.PausedTTL.Seconds()) {
-			return empty, errs.InvalidInput("paused renew duration exceeds host bound")
+		if err = operation.InsertPhaseStep(ctx, tx, operation.PhaseIntent{
+			OperationID:         accepted.ID,
+			StepKey:             "lease",
+			Action:              "renew",
+			Input:               input,
+			CandidateResourceID: current.ID,
+			ExpectedInstance:    current.Instance,
+			Status:              "succeeded",
+			Phase:               "complete",
+		}); err != nil {
+			return err
 		}
-		next.PausedUntil = now.Add(time.Duration(ttl) * time.Second)
-	default:
-		return empty, fmt.Errorf("%w: sandbox state cannot renew", errs.ErrConflict)
-	}
-	accepted := operation.State{
-		ID:     operation.NewID("op-"),
-		Key:    key,
-		Status: "succeeded",
-		Result: operation.Result{
-			SandboxID: current.ID,
-			VMID:      current.VMID,
-		},
-	}
-	frozen := operation.CommandRequest(operation.SanitizedCommand(command))
-	input := operation.Encode(struct {
-		Sandbox ownership.SandboxRecord
-		Before  Settings
-		After   Settings
-	}{current, settings, next})
-	operations := operation.NewInTx(tx)
-	if err = operations.RecordAdmission(ctx, operation.Admission{
-		ID:         accepted.ID,
-		ScopeKind:  "tenant",
-		ScopeID:    principal.TenantID,
-		Key:        key,
-		CallerRole: operation.CallerRole(principal),
-		Request:    frozen,
-		Result:     accepted.Result,
+		if err = replaceSettings(ctx, tx, current.ID, settings, next); err != nil {
+			return err
+		}
+		if err = l.fault("renew_before_commit"); err != nil {
+			return err
+		}
+		return l.finalizer.Apply(ctx, tx, operation.SucceedWithResult(accepted.ID, accepted.Result))
 	}); err != nil {
-		return empty, err
-	}
-	if err = operation.InsertPhaseStep(ctx, tx, operation.PhaseIntent{
-		OperationID:         accepted.ID,
-		StepKey:             "lease",
-		Action:              "renew",
-		Input:               input,
-		CandidateResourceID: current.ID,
-		ExpectedInstance:    current.Instance,
-		Status:              "succeeded",
-		Phase:               "complete",
-	}); err != nil {
-		return empty, err
-	}
-	if err = replaceSettings(ctx, tx, current.ID, settings, next); err != nil {
-		return empty, err
-	}
-	if err = l.fault("renew_before_commit"); err != nil {
-		return empty, err
-	}
-	if err = l.finalizer.Apply(ctx, tx, operation.SucceedWithResult(accepted.ID, accepted.Result)); err != nil {
-		return empty, err
-	}
-	if err = tx.Commit(); err != nil {
 		return empty, err
 	}
 	return accepted, nil

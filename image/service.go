@@ -34,13 +34,11 @@ type Images struct {
 	nodeIdempotencyLocks *execution.KeyedLocks[string]
 	importLocks          execution.KeyedLocks[string]
 	cleanupLocks         execution.KeyedLocks[string]
-	storeWriteMu         *sync.Mutex
 	admissionGate        execution.AdmissionGate
 	workers              *execution.Workers
 }
 
 type ImageDependencies struct {
-	StoreWriteMu         *sync.Mutex
 	ImageArtifactsMu     *sync.Mutex
 	NodeIdempotencyLocks *execution.KeyedLocks[string]
 	AdmissionGate        execution.AdmissionGate
@@ -58,7 +56,6 @@ func NewImages(state *store.State, dependencies ImageDependencies, options Image
 		ctx:                  dependencies.Workers.Context(),
 		imageArtifactsMu:     dependencies.ImageArtifactsMu,
 		nodeIdempotencyLocks: dependencies.NodeIdempotencyLocks,
-		storeWriteMu:         dependencies.StoreWriteMu,
 		admissionGate:        dependencies.AdmissionGate,
 		workers:              dependencies.Workers,
 	}

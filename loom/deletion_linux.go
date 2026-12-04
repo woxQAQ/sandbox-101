@@ -2,10 +2,7 @@ package loom
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -14,16 +11,13 @@ import (
 	"syscall"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/woxQAQ/haven/internal/fsutil"
 )
 
 // DeletionIntent is an exact inode receipt. Its existence does not grant
 // deletion authority; the control plane commits it after checking reachability.
-type DeletionIntent struct {
-	Format int                     `json:"format"`
-	Path   string                  `json:"path"`
-	Dir    bool                    `json:"directory"`
-	Nodes  map[string]FileIdentity `json:"nodes"`
-}
+type DeletionIntent = fsutil.DeletionIntent
 
 // validatePath rejects symlinks at every component, including the private root.
 func validatePath(ctx context.Context, stateRoot, path string, directory bool) error {
@@ -58,35 +52,8 @@ func validatePath(ctx context.Context, stateRoot, path string, directory bool) e
 	return nil
 }
 
-type contextReader struct {
-	io.Reader
-
-	ctx context.Context
-}
-
-func (reader contextReader) Read(data []byte) (int, error) {
-	if err := reader.ctx.Err(); err != nil {
-		return 0, err
-	}
-	return reader.Reader.Read(data)
-}
-
 func DigestFileContext(ctx context.Context, path string) (string, error) {
-	file, err := os.Open(path)
-	if err != nil {
-		return "", err
-	}
-	defer func() {
-		_ = file.Close()
-	}()
-	hash := sha256.New()
-	if _, err = io.Copy(hash, contextReader{
-		Reader: file,
-		ctx:    ctx,
-	}); err != nil {
-		return "", err
-	}
-	return "sha256:" + hex.EncodeToString(hash.Sum(nil)), nil
+	return fsutil.DigestFileContext(ctx, path)
 }
 
 // ownedDirectoryFiles checks only the supplied directory and exact allowlist.

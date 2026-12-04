@@ -21,154 +21,157 @@ func (cc *CaptureCleanup) Admit(ctx context.Context, request CaptureCleanupReque
 		return empty, fmt.Errorf("%w: raw capture cleanup requires original capture and stop proof", errs.ErrInvalid)
 	}
 	frozen := request.operationRequest()
-	cc.storeWriteMu.Lock()
-	defer cc.storeWriteMu.Unlock()
-	if err := cc.admissionGate.Check(); err != nil {
-		return empty, err
-	}
-	tx, err := cc.store.Database.BeginTx(ctx, nil)
-	if err != nil {
-		return empty, err
-	}
-	defer func() {
-		_ = tx.Rollback()
-	}()
-	if existing, found, err := operation.NewInTx(tx).FindByIdempotencyKey(ctx, operation.Scope{
-		Kind: "tenant",
-		ID:   request.TenantID,
-	}, request.Key, frozen); found || err != nil {
-		if found && err == nil && !operation.IsTerminal(existing.Status) {
-			cc.dispatch(existing.ID)
+	var accepted, conflictState operation.State
+	replayed := false
+	err := store.WithWriteTxIf(ctx, cc.store.Database, cc.admissionGate.Check, func(tx *sql.Tx) error {
+		if existing, found, err := operation.NewInTx(tx).FindByIdempotencyKey(ctx, operation.Scope{
+			Kind: "tenant",
+			ID:   request.TenantID,
+		}, request.Key, frozen); found || err != nil {
+			if err != nil {
+				conflictState = existing
+				return err
+			}
+			accepted = existing
+			replayed = true
+			return nil
 		}
-		return existing, err
-	}
-	capture, err := LoadCaptureInTx(ctx, tx, request.CaptureOperationID)
-	if err != nil {
-		return empty, err
-	}
-	if err = AllocationCleanupFence(ctx, tx, capture.sourceVMID(), parent); err != nil {
-		return empty, err
-	}
-	if authority, ok := parent.(CaptureCleanupParentAuthority); ok {
-		if err = authority.VerifyCaptureCleanup(ctx, tx, capture, request.StopOperationID); err != nil {
-			return empty, err
+		capture, err := LoadCaptureInTx(ctx, tx, request.CaptureOperationID)
+		if err != nil {
+			return err
 		}
-	}
-	stopped, err := LoadStop(ctx, tx, request.StopOperationID)
+		if err = AllocationCleanupFence(ctx, tx, capture.sourceVMID(), parent); err != nil {
+			return err
+		}
+		if authority, ok := parent.(CaptureCleanupParentAuthority); ok {
+			if err = authority.VerifyCaptureCleanup(ctx, tx, capture, request.StopOperationID); err != nil {
+				return err
+			}
+		}
+		stopped, err := LoadStop(ctx, tx, request.StopOperationID)
+		if err != nil {
+			return err
+		}
+		if capture.Input.Request.TenantID != request.TenantID || stopped.Status != "succeeded" || stopped.Phase != "complete" || stopped.Input.SourceOperation != capture.Input.Source.OperationID || stopped.Input.SourceHash != capture.Input.Source.Hash || stopped.Input.Request.ExpectedInstance != capture.Input.Request.ExpectedInstance || stopped.Input.Request.TenantID != request.TenantID || stopped.Input.Request.SandboxID != capture.Input.Request.SandboxID {
+			return fmt.Errorf("%w: raw capture stop proof differs from captured generation", errs.ErrConflict)
+		}
+		if err = CaptureCleanupProof(ctx, tx, capture, CaptureCleanupTarget{
+			VMID:     capture.sourceVMID(),
+			Instance: capture.Input.Request.ExpectedInstance,
+			Status:   "pending",
+		}); err != nil {
+			return err
+		}
+		source, err := LoadResourceStepInTx(ctx, tx, capture.Input.Source.OperationID)
+		if err != nil {
+			return err
+		}
+		if !reflect.DeepEqual(source, capture.Input.Source) {
+			return fmt.Errorf("%w: raw capture source history changed", errs.ErrConflict)
+		}
+		currentMachine, instance, owner, err := LoadVMInTx(ctx, tx, source)
+		if err != nil {
+			return err
+		}
+		if owner != "" || instance != source.State.Witness || currentMachine.Deleting || currentMachine.AgentReady || !currentMachine.Verified {
+			return fmt.Errorf("%w: raw capture source is not stopped and unowned", errs.ErrConflict)
+		}
+		sandbox, err := cc.collaborator.ReadSandbox(ctx, tx, capture.Input.Request.SandboxID, request.TenantID)
+		if err != nil {
+			return err
+		}
+		if sandbox.SourceOperation != source.OperationID || sandbox.Instance != source.State.Witness || sandbox.VMID != source.Candidate {
+			return fmt.Errorf("%w: raw capture source ownership changed", errs.ErrConflict)
+		}
+		operations := operation.NewInTx(tx)
+		state := operation.State{
+			ID:     operation.NewID("op-"),
+			Key:    request.Key,
+			Status: "pending",
+			Result: operation.Result{
+				SandboxID:  sandbox.ID,
+				VMID:       source.Candidate,
+				SnapshotID: capture.Input.Snapshot.ID,
+			},
+		}
+		input := captureCleanupInput{
+			Request: request,
+			Capture: capture,
+			Stop:    stopped,
+		}
+		payload := operation.Encode(input)
+		if err = AdmitResourceParent(ctx, tx, parent, ResourceAdmission{
+			Child:     state,
+			Kind:      "capture_cleanup",
+			Candidate: source.Candidate,
+			Request:   frozen,
+		}); err != nil {
+			return err
+		}
+		if err = operations.RecordAdmission(ctx, operation.Admission{
+			ID:        state.ID,
+			ScopeKind: "tenant",
+			ScopeID:   request.TenantID,
+			Key:       request.Key,
+			Request:   frozen,
+			Result:    state.Result,
+		}); err != nil {
+			return err
+		}
+		if err = operation.InsertPhaseStep(ctx, tx, operation.PhaseIntent{
+			OperationID:         state.ID,
+			StepKey:             "capture_cleanup",
+			Action:              "capture_cleanup",
+			Input:               payload,
+			CandidateResourceID: source.Candidate,
+			ExpectedInstance:    source.State.Witness,
+			Status:              "pending",
+			Phase:               "admitted",
+		}); err != nil {
+			return err
+		}
+		if err = store.RequireOne(dbgen.New(tx).TransferPendingCleanupResource(ctx, dbgen.TransferPendingCleanupResourceParams{
+			ID:           "capture:" + capture.OperationID,
+			OperationID:  capture.OperationID,
+			ResourceKind: "capture",
+			ResourceID:   source.Candidate,
+		})); err != nil {
+			return err
+		}
+		if err = store.RequireOne(dbgen.New(tx).InsertCleanupIntent(ctx, dbgen.InsertCleanupIntentParams{
+			ID:           "raw:" + state.ID,
+			OperationID:  state.ID,
+			ResourceKind: "capture_raw",
+			ResourceID:   source.Candidate,
+			StepKey:      "capture_cleanup",
+			WitnessHash:  operation.Digest(payload),
+		})); err != nil {
+			return err
+		}
+		if err = store.RequireOne(dbgen.New(tx).ClaimStopped(ctx, dbgen.ClaimStoppedParams{
+			ID:       source.Candidate,
+			Instance: source.State.Witness,
+			Owner: sql.NullString{
+				String: state.ID,
+				Valid:  true,
+			},
+		})); err != nil {
+			return err
+		}
+		if err = cc.fault("capture_cleanup_admission_before_commit"); err != nil {
+			return err
+		}
+		accepted = state
+		return nil
+	})
 	if err != nil {
-		return empty, err
+		return conflictState, err
 	}
-	if capture.Input.Request.TenantID != request.TenantID || stopped.Status != "succeeded" || stopped.Phase != "complete" || stopped.Input.SourceOperation != capture.Input.Source.OperationID || stopped.Input.SourceHash != capture.Input.Source.Hash || stopped.Input.Request.ExpectedInstance != capture.Input.Request.ExpectedInstance || stopped.Input.Request.TenantID != request.TenantID || stopped.Input.Request.SandboxID != capture.Input.Request.SandboxID {
-		return empty, fmt.Errorf("%w: raw capture stop proof differs from captured generation", errs.ErrConflict)
-	}
-	if err = CaptureCleanupProof(ctx, tx, capture, CaptureCleanupTarget{
-		VMID:     capture.sourceVMID(),
-		Instance: capture.Input.Request.ExpectedInstance,
-		Status:   "pending",
-	}); err != nil {
-		return empty, err
-	}
-	source, err := LoadResourceStepInTx(ctx, tx, capture.Input.Source.OperationID)
-	if err != nil {
-		return empty, err
-	}
-	if !reflect.DeepEqual(source, capture.Input.Source) {
-		return empty, fmt.Errorf("%w: raw capture source history changed", errs.ErrConflict)
-	}
-	currentMachine, instance, owner, err := LoadVMInTx(ctx, tx, source)
-	if err != nil {
-		return empty, err
-	}
-	if owner != "" || instance != source.State.Witness || currentMachine.Deleting || currentMachine.AgentReady || !currentMachine.Verified {
-		return empty, fmt.Errorf("%w: raw capture source is not stopped and unowned", errs.ErrConflict)
-	}
-	sandbox, err := cc.collaborator.ReadSandbox(ctx, tx, capture.Input.Request.SandboxID, request.TenantID)
-	if err != nil {
-		return empty, err
-	}
-	if sandbox.SourceOperation != source.OperationID || sandbox.Instance != source.State.Witness || sandbox.VMID != source.Candidate {
-		return empty, fmt.Errorf("%w: raw capture source ownership changed", errs.ErrConflict)
-	}
-	operations := operation.NewInTx(tx)
-	accepted := operation.State{
-		ID:     operation.NewID("op-"),
-		Key:    request.Key,
-		Status: "pending",
-		Result: operation.Result{
-			SandboxID:  sandbox.ID,
-			VMID:       source.Candidate,
-			SnapshotID: capture.Input.Snapshot.ID,
-		},
-	}
-	input := captureCleanupInput{
-		Request: request,
-		Capture: capture,
-		Stop:    stopped,
-	}
-	payload := operation.Encode(input)
-	if err = AdmitResourceParent(ctx, tx, parent, ResourceAdmission{
-		Child:     accepted,
-		Kind:      "capture_cleanup",
-		Candidate: source.Candidate,
-		Request:   frozen,
-	}); err != nil {
-		return empty, err
-	}
-	if err = operations.RecordAdmission(ctx, operation.Admission{
-		ID:        accepted.ID,
-		ScopeKind: "tenant",
-		ScopeID:   request.TenantID,
-		Key:       request.Key,
-		Request:   frozen,
-		Result:    accepted.Result,
-	}); err != nil {
-		return empty, err
-	}
-	if err = operation.InsertPhaseStep(ctx, tx, operation.PhaseIntent{
-		OperationID:         accepted.ID,
-		StepKey:             "capture_cleanup",
-		Action:              "capture_cleanup",
-		Input:               payload,
-		CandidateResourceID: source.Candidate,
-		ExpectedInstance:    source.State.Witness,
-		Status:              "pending",
-		Phase:               "admitted",
-	}); err != nil {
-		return empty, err
-	}
-	if err = store.RequireOne(dbgen.New(tx).TransferPendingCleanupResource(ctx, dbgen.TransferPendingCleanupResourceParams{
-		ID:           "capture:" + capture.OperationID,
-		OperationID:  capture.OperationID,
-		ResourceKind: "capture",
-		ResourceID:   source.Candidate,
-	})); err != nil {
-		return empty, err
-	}
-	if err = store.RequireOne(dbgen.New(tx).InsertCleanupIntent(ctx, dbgen.InsertCleanupIntentParams{
-		ID:           "raw:" + accepted.ID,
-		OperationID:  accepted.ID,
-		ResourceKind: "capture_raw",
-		ResourceID:   source.Candidate,
-		StepKey:      "capture_cleanup",
-		WitnessHash:  operation.Digest(payload),
-	})); err != nil {
-		return empty, err
-	}
-	if err = store.RequireOne(dbgen.New(tx).ClaimStopped(ctx, dbgen.ClaimStoppedParams{
-		ID:       source.Candidate,
-		Instance: source.State.Witness,
-		Owner: sql.NullString{
-			String: accepted.ID,
-			Valid:  true,
-		},
-	})); err != nil {
-		return empty, err
-	}
-	if err = cc.fault("capture_cleanup_admission_before_commit"); err != nil {
-		return empty, err
-	}
-	if err = tx.Commit(); err != nil {
-		return empty, err
+	if replayed {
+		if !operation.IsTerminal(accepted.Status) {
+			cc.dispatch(accepted.ID)
+		}
+		return accepted, nil
 	}
 	cc.dispatch(accepted.ID)
 	return accepted, nil

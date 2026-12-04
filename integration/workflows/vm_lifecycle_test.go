@@ -179,10 +179,9 @@ func TestHavenStepAdmissionAtomicity(t *testing.T) {
 	t.Run("committed-before-effects", func(t *testing.T) {
 		service, backend := testapp.ColdService(t, nil)
 		backend.Before = func(_ string, resource loomtypes.Resource) error {
-			if !service.StoreWriteMu.TryLock() {
-				return fmt.Errorf("effect held the global admission lock")
+			if !service.State.Database().WriteLockFree() {
+				return fmt.Errorf("effect held the global database writer lock")
 			}
-			service.StoreWriteMu.Unlock()
 			var count int
 			if err := service.State.Database().QueryRow("SELECT COUNT(*) FROM vms v JOIN vm_generations g ON g.vm_id=v.id WHERE v.id=? AND g.instance=?", resource.VMID, resource.Instance).Scan(&count); err != nil {
 				return err

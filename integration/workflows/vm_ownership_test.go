@@ -45,8 +45,13 @@ func TestHavenInstanceRejectsLateCompletionAfterOwnershipChange(t *testing.T) {
 					ScopeKind: "node",
 					ScopeID:   "",
 					Key:       "foreign-owner",
-					Request:   operation.Request{Action: "gc", GC: &types.GCOptions{}},
-					Result:    operation.Result{SandboxID: claim.Result.SandboxID},
+					Request: operation.Request{
+						Action: "gc",
+						GC:     &types.GCOptions{},
+					},
+					Result: operation.Result{
+						SandboxID: claim.Result.SandboxID,
+					},
 				}); err != nil {
 					t.Fatal(err)
 				}

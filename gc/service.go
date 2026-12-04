@@ -22,7 +22,6 @@ import (
 type Collector struct {
 	store                store.Handle
 	ctx                  context.Context
-	storeWriteMu         *sync.Mutex
 	admissionGate        execution.AdmissionGate
 	imageArtifactsMu     *sync.Mutex
 	nodeIdempotencyLocks *execution.KeyedLocks[string]
@@ -40,7 +39,6 @@ type Collector struct {
 }
 
 type CollectorDependencies struct {
-	StoreWriteMu         *sync.Mutex
 	ImageArtifactsMu     *sync.Mutex
 	NodeIdempotencyLocks *execution.KeyedLocks[string]
 	AdmissionGate        execution.AdmissionGate
@@ -58,7 +56,6 @@ func NewCollector(state *store.State, dependencies CollectorDependencies, fault 
 	return &Collector{
 		store:                state.Handle(),
 		ctx:                  dependencies.Workers.Context(),
-		storeWriteMu:         dependencies.StoreWriteMu,
 		admissionGate:        dependencies.AdmissionGate,
 		imageArtifactsMu:     dependencies.ImageArtifactsMu,
 		nodeIdempotencyLocks: dependencies.NodeIdempotencyLocks,

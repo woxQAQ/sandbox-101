@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
-	"sync/atomic"
 
 	"github.com/woxQAQ/haven/dataplane"
 	"github.com/woxQAQ/haven/execution"
@@ -39,7 +38,7 @@ type Router struct {
 type Dependencies struct {
 	Lifetime      *execution.Lifetime
 	Workers       *execution.Workers
-	Availability  *atomic.Bool
+	AdmissionGate execution.AdmissionGate
 	Lifecycle     *sandbox.Lifecycle
 	Supply        *supply.Supply
 	SupplyCleanup *supply.SupplyCleanup
@@ -55,7 +54,7 @@ type Coordinator struct {
 	lifetime       *execution.Lifetime
 	workers        *execution.Workers
 	router         Router
-	availability   *atomic.Bool
+	admissionGate  execution.AdmissionGate
 	lifecycle      *sandbox.Lifecycle
 	supply         *supply.Supply
 	supplyCleanup  *supply.SupplyCleanup
@@ -71,7 +70,7 @@ func New(state *store.State, dependencies Dependencies, router Router) *Coordina
 		lifetime:       dependencies.Lifetime,
 		workers:        dependencies.Workers,
 		router:         router,
-		availability:   dependencies.Availability,
+		admissionGate:  dependencies.AdmissionGate,
 		lifecycle:      dependencies.Lifecycle,
 		supply:         dependencies.Supply,
 		supplyCleanup:  dependencies.SupplyCleanup,
@@ -203,7 +202,7 @@ func (c *Coordinator) RunOnce(ctx context.Context) error {
 	if err := c.lifecycle.Reap(ctx); err != nil {
 		return err
 	}
-	if c.availability.Load() {
+	if c.admissionGate.Draining() {
 		return nil
 	}
 	return c.supply.RefillReady(ctx)

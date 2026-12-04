@@ -27,139 +27,149 @@ func (cd *CaptureDiscard) AdmitForParent(ctx context.Context, request CaptureDis
 		return empty, fmt.Errorf("%w: capture discard requires tenant, sandbox, failed capture, stopped instance and key", errs.ErrInvalid)
 	}
 	frozen := request.operationRequest()
-	cd.storeWriteMu.Lock()
-	defer cd.storeWriteMu.Unlock()
-	closing := cd.lifetime.Closing() || cd.store.ManualRecovery
-	if closing {
-		return empty, fmt.Errorf("haven is closing")
-	}
-	tx, err := cd.store.Database.BeginTx(ctx, nil)
-	if err != nil {
-		return empty, err
-	}
-	defer func() {
-		_ = tx.Rollback()
-	}()
-	if existing, found, err := operation.NewInTx(tx).FindByIdempotencyKey(ctx, operation.Scope{
-		Kind: "tenant",
-		ID:   request.TenantID,
-	}, request.Key, frozen); found || err != nil {
-		if found && err == nil && !operation.IsTerminal(existing.Status) {
-			cd.dispatch(existing.ID)
+	var accepted, conflictState operation.State
+	replayed := false
+	err := store.WithWriteTxIf(ctx, cd.store.Database, func() error {
+		if cd.store.ManualRecovery {
+			return fmt.Errorf("%w: manual recovery mode does not authorize new effects", errs.ErrManualRecovery)
 		}
-		return existing, err
-	}
-	source, err := LoadCaptureInTx(ctx, tx, request.FailedOperationID)
+		if cd.lifetime.Closing() {
+			return fmt.Errorf("%w: Haven is closing", errs.ErrConflict)
+		}
+		return nil
+	}, func(tx *sql.Tx) error {
+		if existing, found, err := operation.NewInTx(tx).FindByIdempotencyKey(ctx, operation.Scope{
+			Kind: "tenant",
+			ID:   request.TenantID,
+		}, request.Key, frozen); found || err != nil {
+			if err != nil {
+				conflictState = existing
+				return err
+			}
+			accepted = existing
+			replayed = true
+			return nil
+		}
+		source, err := LoadCaptureInTx(ctx, tx, request.FailedOperationID)
+		if err != nil {
+			return err
+		}
+		if err = AllocationCleanupFence(ctx, tx, source.Input.Source.Candidate, parent); err != nil {
+			return err
+		}
+		stop, err := LoadStop(ctx, tx, request.StopOperationID)
+		if err != nil {
+			return err
+		}
+		state := operation.State{
+			ID:     operation.NewID("op-"),
+			Key:    request.Key,
+			Status: "pending",
+			Result: operation.Result{
+				SandboxID:  request.SandboxID,
+				VMID:       source.Input.Source.Candidate,
+				SnapshotID: source.Input.Snapshot.ID,
+			},
+		}
+		input := CaptureDiscardInput{
+			Request:  request,
+			Source:   source,
+			StopHash: stop.Hash,
+		}
+		if authority, ok := parent.(LifecycleParentAuthority); ok {
+			input.Lifecycle = authority.LifecycleOperation()
+		}
+		if err = AdmitResourceParent(ctx, tx, parent, ResourceAdmission{
+			Child:     state,
+			Kind:      "capture_discard",
+			Candidate: source.Input.Snapshot.ID,
+			Request:   frozen,
+		}); err != nil {
+			return err
+		}
+		payload := operation.Encode(input)
+		step := CaptureDiscardStep{
+			OperationID: state.ID,
+			Hash:        operation.Digest(payload),
+			Input:       input,
+			Phase:       "admitted",
+			Status:      "pending",
+		}
+		if err = cd.captureDiscardAdmissionProof(ctx, tx, step); err != nil {
+			return err
+		}
+		operations := operation.NewInTx(tx)
+		if err = operations.RecordAdmission(ctx, operation.Admission{
+			ID:        state.ID,
+			ScopeKind: "tenant",
+			ScopeID:   request.TenantID,
+			Key:       request.Key,
+			Request:   frozen,
+			Result:    state.Result,
+		}); err != nil {
+			return err
+		}
+		if err = operation.InsertPhaseStep(ctx, tx, operation.PhaseIntent{
+			OperationID:         state.ID,
+			StepKey:             "capture_discard",
+			Action:              "capture_discard",
+			Input:               payload,
+			CandidateResourceID: source.Input.Snapshot.ID,
+			ExpectedInstance:    request.ExpectedInstance,
+			Status:              "pending",
+			Phase:               step.Phase,
+		}); err != nil {
+			return err
+		}
+		if err = store.RequireOne(dbgen.New(tx).MarkFailedDeleting(ctx, source.Input.Snapshot.ID)); err != nil {
+			return err
+		}
+		if err = store.RequireOne(dbgen.New(tx).ClaimStopped(ctx, dbgen.ClaimStoppedParams{
+			ID:       source.Input.Source.Candidate,
+			Instance: request.ExpectedInstance,
+			Owner: sql.NullString{
+				String: state.ID,
+				Valid:  true,
+			},
+		})); err != nil {
+			return err
+		}
+		// The capture cleanup transfer below and this step's own cleanup registration
+		// are the handoff: the failed capture's staging budget is held by this step
+		// from here on.
+		if err = store.RequireOne(dbgen.New(tx).TransferBlockedCleanup(ctx, dbgen.TransferBlockedCleanupParams{
+			ID:          "capture:" + source.OperationID,
+			OperationID: source.OperationID,
+		})); err != nil {
+			return err
+		}
+		if err = store.RequireOne(dbgen.New(tx).InsertCleanupIntent(ctx, dbgen.InsertCleanupIntentParams{
+			ID:           "capture_discard:" + state.ID,
+			OperationID:  state.ID,
+			ResourceKind: "snapshot",
+			ResourceID:   source.Input.Snapshot.ID,
+			StepKey:      "capture_discard",
+			WitnessHash:  operation.Digest(payload),
+		})); err != nil {
+			return err
+		}
+		if err = cd.captureDiscardProof(ctx, tx, step); err != nil {
+			return err
+		}
+		if err = cd.fault("capture_discard_admission_before_commit"); err != nil {
+			return err
+		}
+		accepted = state
+		return nil
+	})
 	if err != nil {
-		return empty, err
+		return conflictState, err
 	}
-	if err = AllocationCleanupFence(ctx, tx, source.Input.Source.Candidate, parent); err != nil {
-		return empty, err
-	}
-	stop, err := LoadStop(ctx, tx, request.StopOperationID)
-	if err != nil {
-		return empty, err
-	}
-	accepted := operation.State{
-		ID:     operation.NewID("op-"),
-		Key:    request.Key,
-		Status: "pending",
-		Result: operation.Result{
-			SandboxID:  request.SandboxID,
-			VMID:       source.Input.Source.Candidate,
-			SnapshotID: source.Input.Snapshot.ID,
-		},
-	}
-	input := CaptureDiscardInput{
-		Request:  request,
-		Source:   source,
-		StopHash: stop.Hash,
-	}
-	if authority, ok := parent.(LifecycleParentAuthority); ok {
-		input.Lifecycle = authority.LifecycleOperation()
-	}
-	if err = AdmitResourceParent(ctx, tx, parent, ResourceAdmission{
-		Child:     accepted,
-		Kind:      "capture_discard",
-		Candidate: source.Input.Snapshot.ID,
-		Request:   frozen,
-	}); err != nil {
-		return empty, err
-	}
-	payload := operation.Encode(input)
-	step := CaptureDiscardStep{
-		OperationID: accepted.ID,
-		Hash:        operation.Digest(payload),
-		Input:       input,
-		Phase:       "admitted",
-		Status:      "pending",
-	}
-	if err = cd.captureDiscardAdmissionProof(ctx, tx, step); err != nil {
-		return empty, err
-	}
-	operations := operation.NewInTx(tx)
-	if err = operations.RecordAdmission(ctx, operation.Admission{
-		ID:        accepted.ID,
-		ScopeKind: "tenant",
-		ScopeID:   request.TenantID,
-		Key:       request.Key,
-		Request:   frozen,
-		Result:    accepted.Result,
-	}); err != nil {
-		return empty, err
-	}
-	if err = operation.InsertPhaseStep(ctx, tx, operation.PhaseIntent{
-		OperationID:         accepted.ID,
-		StepKey:             "capture_discard",
-		Action:              "capture_discard",
-		Input:               payload,
-		CandidateResourceID: source.Input.Snapshot.ID,
-		ExpectedInstance:    request.ExpectedInstance,
-		Status:              "pending",
-		Phase:               step.Phase,
-	}); err != nil {
-		return empty, err
-	}
-	if err = store.RequireOne(dbgen.New(tx).MarkFailedDeleting(ctx, source.Input.Snapshot.ID)); err != nil {
-		return empty, err
-	}
-	if err = store.RequireOne(dbgen.New(tx).ClaimStopped(ctx, dbgen.ClaimStoppedParams{
-		ID:       source.Input.Source.Candidate,
-		Instance: request.ExpectedInstance,
-		Owner: sql.NullString{
-			String: accepted.ID,
-			Valid:  true,
-		},
-	})); err != nil {
-		return empty, err
-	}
-	// The capture cleanup transfer below and this step's own cleanup registration
-	// are the handoff: the failed capture's staging budget is held by this step
-	// from here on.
-	if err = store.RequireOne(dbgen.New(tx).TransferBlockedCleanup(ctx, dbgen.TransferBlockedCleanupParams{
-		ID:          "capture:" + source.OperationID,
-		OperationID: source.OperationID,
-	})); err != nil {
-		return empty, err
-	}
-	if err = store.RequireOne(dbgen.New(tx).InsertCleanupIntent(ctx, dbgen.InsertCleanupIntentParams{
-		ID:           "capture_discard:" + accepted.ID,
-		OperationID:  accepted.ID,
-		ResourceKind: "snapshot",
-		ResourceID:   source.Input.Snapshot.ID,
-		StepKey:      "capture_discard",
-		WitnessHash:  operation.Digest(payload),
-	})); err != nil {
-		return empty, err
-	}
-	if err = cd.captureDiscardProof(ctx, tx, step); err != nil {
-		return empty, err
-	}
-	if err = cd.fault("capture_discard_admission_before_commit"); err != nil {
-		return empty, err
-	}
-	if err = tx.Commit(); err != nil {
-		return empty, err
+	if replayed {
+		if !operation.IsTerminal(accepted.Status) {
+			cd.dispatch(accepted.ID)
+		}
+		return accepted, nil
 	}
 	if err = cd.fault("capture_discard_admitted"); err != nil {
 		return accepted, err

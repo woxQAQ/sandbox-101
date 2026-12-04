@@ -20,15 +20,25 @@ func TestHavenForkCapturedForecastRejectsPersistedBranchLink(t *testing.T) {
 	ctx := t.Context()
 	faults := &testfixture.SnapshotFaults{}
 	app, runtime, _, _ := testapp.SandboxFixtureWithBackend(t, faults.Check, testfixture.RestorableBackend)
-	principal := authorization.Principal{TenantID: "tenant"}
-	source := (testfixture.SandboxClaims{App: app}).Claim(t, "source", nil, egress.Policy{Mode: "none"})
+	principal := authorization.Principal{
+		TenantID: "tenant",
+	}
+	source := (testfixture.SandboxClaims{
+		App: app,
+	}).Claim(t, "source", nil, egress.Policy{
+		Mode: "none",
+	})
 	faults.Set(func(point string) error {
 		if point == "fork_allocation_before_commit" {
 			return errs.ErrInterrupted
 		}
 		return nil
 	})
-	parent, err := app.CommandAdmission.Execute(ctx, principal, "fork", operation.Intent{Action: "fork", SandboxID: source.Result.SandboxID, Count: 2})
+	parent, err := app.CommandAdmission.Execute(ctx, principal, "fork", operation.Intent{
+		Action:    "fork",
+		SandboxID: source.Result.SandboxID,
+		Count:     2,
+	})
 	if !errors.Is(err, errs.ErrInterrupted) {
 		t.Fatal("expected allocation rollback", err)
 	}

@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"sync"
 
 	"github.com/woxQAQ/haven/execution"
 	"github.com/woxQAQ/haven/internal/errs"
@@ -26,7 +25,6 @@ type DirectBackend interface {
 // acquires the same configuration guard as the original application runner.
 type DirectPolicies struct {
 	store              store.Handle
-	storeWriteMu       *sync.Mutex
 	sandboxConfigLocks *execution.KeyedLocks[string]
 	proofs             ResourceProofs
 	backend            DirectBackend
@@ -34,7 +32,6 @@ type DirectPolicies struct {
 }
 
 type DirectPoliciesDependencies struct {
-	StoreWriteMu       *sync.Mutex
 	SandboxConfigLocks *execution.KeyedLocks[string]
 	Proofs             ResourceProofs
 	Backend            DirectBackend
@@ -43,7 +40,6 @@ type DirectPoliciesDependencies struct {
 func NewDirectPolicies(state *store.State, dependencies DirectPoliciesDependencies, fault func(string) error) *DirectPolicies {
 	return &DirectPolicies{
 		store:              state.Handle(),
-		storeWriteMu:       dependencies.StoreWriteMu,
 		sandboxConfigLocks: dependencies.SandboxConfigLocks,
 		proofs:             dependencies.Proofs,
 		backend:            dependencies.Backend,

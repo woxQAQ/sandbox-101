@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
-	"sync"
 
 	"github.com/woxQAQ/haven/authorization"
 	"github.com/woxQAQ/haven/execution"
@@ -25,7 +24,6 @@ import (
 type SupplyCleanup struct {
 	store                store.Handle
 	ctx                  context.Context
-	storeWriteMu         *sync.Mutex
 	admissionGate        execution.AdmissionGate
 	candidateVMLocks     execution.KeyedLocks[string]
 	supplyLocks          *execution.KeyedLocks[string]
@@ -41,7 +39,6 @@ type SupplyCleanup struct {
 }
 
 type SupplyCleanupDependencies struct {
-	StoreWriteMu         *sync.Mutex
 	SupplyLocks          *execution.KeyedLocks[string]
 	NodeIdempotencyLocks *execution.KeyedLocks[string]
 	AdmissionGate        execution.AdmissionGate
@@ -58,7 +55,6 @@ func NewSupplyCleanup(state *store.State, dependencies SupplyCleanupDependencies
 	return &SupplyCleanup{
 		store:                state.Handle(),
 		ctx:                  dependencies.Workers.Context(),
-		storeWriteMu:         dependencies.StoreWriteMu,
 		admissionGate:        dependencies.AdmissionGate,
 		supplyLocks:          dependencies.SupplyLocks,
 		nodeIdempotencyLocks: dependencies.NodeIdempotencyLocks,
@@ -162,7 +158,9 @@ func (sc *SupplyCleanup) RetireWarmRefill(ctx context.Context, id string) error 
 	_, err = sc.AdmitSupplyCleanup(ctx, authorization.Principal{
 		Root:     true,
 		TenantID: step.Input.Spec.TenantID,
-	}, "warm-restart:"+id, SupplyCleanupRequest{OperationID: id})
+	}, "warm-restart:"+id, SupplyCleanupRequest{
+		OperationID: id,
+	})
 	return err
 }
 
@@ -196,159 +194,147 @@ func (sc *SupplyCleanup) AdmitSupplyCleanup(ctx context.Context, principal autho
 		return empty, fmt.Errorf("%w: supply workflow is active", errs.ErrConflict)
 	}
 	defer unlock()
-	sc.storeWriteMu.Lock()
-	defer sc.storeWriteMu.Unlock()
-	if err = sc.admissionGate.Check(); err != nil {
-		return empty, err
-	}
-	tx, err := sc.store.Database.BeginTx(ctx, nil)
-	if err != nil {
-		return empty, err
-	}
-	defer func() {
-		_ = tx.Rollback()
-	}()
-	original, err = LoadSupply(ctx, tx, request.OperationID)
-	if err != nil {
-		return empty, err
-	}
-	if original.Status != "failed" && (original.Status != "succeeded" || original.Input.Command.Action != "refill") {
-		return empty, fmt.Errorf("%w: supply cleanup requires fixed failed intent or unclaimed warm publication", errs.ErrConflict)
-	}
-	role := "clone"
-	if original.Input.Command.Action == "build" {
-		role = "cold"
-	}
-	childOp, _, err := machine.LoadChildOperationInTx(ctx, tx, original.OperationID, role)
-	if err != nil {
-		return empty, err
-	}
-	source, err := machine.LoadResourceStepInTx(ctx, tx, childOp.ID)
-	if err != nil {
-		return empty, err
-	}
-	if !operation.IsTerminal(source.Status) {
-		return empty, fmt.Errorf("%w: supply resource outcome remains unresolved", errs.ErrConflict)
-	}
-	if err = machine.AllocationCleanupFence(ctx, tx, source.Candidate, nil); err != nil {
-		return empty, err
-	}
-	if source.Input.SandboxID != original.Input.SandboxID || source.Input.TenantID != original.Input.Spec.TenantID {
-		return empty, fmt.Errorf("%w: supply source ownership changed", errs.ErrManualRecovery)
-	}
-	record, err := sc.collaborator.ReadSandbox(ctx, tx, source.Input.SandboxID, source.Input.TenantID)
-	if err != nil {
-		return empty, err
-	}
-	settings, err := sc.collaborator.SettingsCount(ctx, tx, record.ID)
-	if err != nil {
-		return empty, err
-	}
-	if settings != 0 || record.SlotAssignment != nil || record.SourceOperation != source.OperationID || record.VMID != source.Candidate {
-		return empty, fmt.Errorf("%w: raw cleanup cannot bypass sandbox ownership", errs.ErrConflict)
-	}
-	input := SupplyCleanupInput{
-		RequestTenantID: principal.TenantID,
-		Request:         request,
-		Original:        original,
-		Source:          source,
-	}
-	if released, status, lookup := machine.LoadChildOperationInTx(ctx, tx, original.OperationID, "release"); lookup == nil && status == "succeeded" {
-		receipt, err := machine.LoadResourceStepInTx(ctx, tx, released.ID)
+	var accepted operation.State
+	if err = store.WithWriteTxIf(ctx, sc.store.Database, sc.admissionGate.Check, func(tx *sql.Tx) error {
+		original, err = LoadSupply(ctx, tx, request.OperationID)
 		if err != nil {
-			return empty, err
+			return err
 		}
-		if receipt.Status != "succeeded" || receipt.State.Phase != "complete" || receipt.Input.SourceOperation != source.OperationID || receipt.Candidate != source.Candidate || record.State != "terminated" {
-			return empty, fmt.Errorf("%w: supply original retirement receipt changed", errs.ErrManualRecovery)
+		if original.Status != "failed" && (original.Status != "succeeded" || original.Input.Command.Action != "refill") {
+			return fmt.Errorf("%w: supply cleanup requires fixed failed intent or unclaimed warm publication", errs.ErrConflict)
 		}
-		input.Retired = &ownership.StepInputRef{
-			OperationID: receipt.OperationID,
-			InputHash:   receipt.Hash,
+		role := "clone"
+		if original.Input.Command.Action == "build" {
+			role = "cold"
 		}
-	} else if lookup != nil && !errors.Is(lookup, sql.ErrNoRows) {
-		return empty, lookup
-	}
-	if input.Retired == nil {
-		if record.State != "provisioning" {
-			return empty, fmt.Errorf("%w: supply current allocation changed", errs.ErrConflict)
-		}
-		currentMachine, instance, owner, err := machine.LoadVMInTx(ctx, tx, source)
+		childOp, _, err := machine.LoadChildOperationInTx(ctx, tx, original.OperationID, role)
 		if err != nil {
-			return empty, err
+			return err
 		}
-		if currentMachine.Deleting || (source.Status == "succeeded" && (owner != "" || instance != source.State.Witness || !currentMachine.Verified || !currentMachine.AgentReady)) || (source.Status == "failed" && owner != source.OperationID) {
-			return empty, fmt.Errorf("%w: supply current resource ownership changed", errs.ErrConflict)
+		source, err := machine.LoadResourceStepInTx(ctx, tx, childOp.ID)
+		if err != nil {
+			return err
 		}
-		if source.Status == "succeeded" {
-			refs, err := machine.FailedCaptureReferencesInTx(ctx, tx, source)
+		if !operation.IsTerminal(source.Status) {
+			return fmt.Errorf("%w: supply resource outcome remains unresolved", errs.ErrConflict)
+		}
+		if err := machine.AllocationCleanupFence(ctx, tx, source.Candidate, nil); err != nil {
+			return err
+		}
+		if source.Input.SandboxID != original.Input.SandboxID || source.Input.TenantID != original.Input.Spec.TenantID {
+			return fmt.Errorf("%w: supply source ownership changed", errs.ErrManualRecovery)
+		}
+		record, err := sc.collaborator.ReadSandbox(ctx, tx, source.Input.SandboxID, source.Input.TenantID)
+		if err != nil {
+			return err
+		}
+		settings, err := sc.collaborator.SettingsCount(ctx, tx, record.ID)
+		if err != nil {
+			return err
+		}
+		if settings != 0 || record.SlotAssignment != nil || record.SourceOperation != source.OperationID || record.VMID != source.Candidate {
+			return fmt.Errorf("%w: raw cleanup cannot bypass sandbox ownership", errs.ErrConflict)
+		}
+		input := SupplyCleanupInput{
+			RequestTenantID: principal.TenantID,
+			Request:         request,
+			Original:        original,
+			Source:          source,
+		}
+		if released, status, lookup := machine.LoadChildOperationInTx(ctx, tx, original.OperationID, "release"); lookup == nil && status == "succeeded" {
+			receipt, err := machine.LoadResourceStepInTx(ctx, tx, released.ID)
 			if err != nil {
-				return empty, err
+				return err
 			}
-			input.CaptureFailures = refs
+			if receipt.Status != "succeeded" || receipt.State.Phase != "complete" || receipt.Input.SourceOperation != source.OperationID || receipt.Candidate != source.Candidate || record.State != "terminated" {
+				return fmt.Errorf("%w: supply original retirement receipt changed", errs.ErrManualRecovery)
+			}
+			input.Retired = &ownership.StepInputRef{
+				OperationID: receipt.OperationID,
+				InputHash:   receipt.Hash,
+			}
+		} else if lookup != nil && !errors.Is(lookup, sql.ErrNoRows) {
+			return lookup
 		}
-	}
-	if original.Input.Command.Action == "refill" {
-		reservation, status, err := LoadPoolReservationInTx(ctx, tx, original.OperationID)
-		if err != nil {
-			return empty, err
-		}
-		if reservation.Source.OperationID != source.OperationID || reservation.Source.InputHash != source.Hash || (status != "ready" && status != "cleanup") {
-			return empty, fmt.Errorf("%w: supply pool responsibility was selected or changed", errs.ErrConflict)
-		}
-		if status == "ready" {
-			if _, _, err = VerifyReadyWarm(ctx, sc.proofs, tx, original.OperationID); err != nil {
-				return empty, err
+		if input.Retired == nil {
+			if record.State != "provisioning" {
+				return fmt.Errorf("%w: supply current allocation changed", errs.ErrConflict)
+			}
+			currentMachine, instance, owner, err := machine.LoadVMInTx(ctx, tx, source)
+			if err != nil {
+				return err
+			}
+			if currentMachine.Deleting || (source.Status == "succeeded" && (owner != "" || instance != source.State.Witness || !currentMachine.Verified || !currentMachine.AgentReady)) || (source.Status == "failed" && owner != source.OperationID) {
+				return fmt.Errorf("%w: supply current resource ownership changed", errs.ErrConflict)
+			}
+			if source.Status == "succeeded" {
+				refs, err := machine.FailedCaptureReferencesInTx(ctx, tx, source)
+				if err != nil {
+					return err
+				}
+				input.CaptureFailures = refs
 			}
 		}
-		input.Pool = &reservation
-	}
-	accepted := operation.State{
-		ID:     operation.NewID("op-"),
-		Key:    key,
-		Status: "pending",
-		Result: operation.Result{
-			SandboxID: record.ID,
-			VMID:      source.Candidate,
-		},
-	}
-	payload := operation.Encode(input)
-	operations := operation.NewInTx(tx)
-	if err = operations.RecordAdmission(ctx, operation.Admission{
-		ID:        accepted.ID,
-		ScopeKind: "node",
-		Key:       key,
-		Request:   frozen,
-		Result:    accepted.Result,
+		if original.Input.Command.Action == "refill" {
+			reservation, status, err := LoadPoolReservationInTx(ctx, tx, original.OperationID)
+			if err != nil {
+				return err
+			}
+			if reservation.Source.OperationID != source.OperationID || reservation.Source.InputHash != source.Hash || (status != "ready" && status != "cleanup") {
+				return fmt.Errorf("%w: supply pool responsibility was selected or changed", errs.ErrConflict)
+			}
+			if status == "ready" {
+				if _, _, err := VerifyReadyWarm(ctx, sc.proofs, tx, original.OperationID); err != nil {
+					return err
+				}
+			}
+			input.Pool = &reservation
+		}
+		accepted = operation.State{
+			ID:     operation.NewID("op-"),
+			Key:    key,
+			Status: "pending",
+			Result: operation.Result{
+				SandboxID: record.ID,
+				VMID:      source.Candidate,
+			},
+		}
+		payload := operation.Encode(input)
+		operations := operation.NewInTx(tx)
+		if err := operations.RecordAdmission(ctx, operation.Admission{
+			ID:        accepted.ID,
+			ScopeKind: "node",
+			Key:       key,
+			Request:   frozen,
+			Result:    accepted.Result,
+		}); err != nil {
+			return err
+		}
+		if err := operation.InsertPhaseStep(ctx, tx, operation.PhaseIntent{
+			OperationID:         accepted.ID,
+			StepKey:             "supply_cleanup",
+			Action:              "supply_cleanup",
+			Input:               payload,
+			CandidateResourceID: source.Candidate,
+			ExpectedInstance:    source.Input.Resource.Instance,
+			Status:              "pending",
+			Phase:               "admitted",
+			ImageDigest:         source.Input.Resource.Config.Image,
+		}); err != nil {
+			return err
+		}
+		if err := store.RequireOne(dbgen.New(tx).InsertCleanupIntent(ctx, dbgen.InsertCleanupIntentParams{
+			ID:           "supply_cleanup:" + accepted.ID,
+			OperationID:  accepted.ID,
+			ResourceKind: "supply_cleanup",
+			ResourceID:   source.Candidate,
+			StepKey:      "supply_cleanup",
+			WitnessHash:  operation.Digest(payload),
+		})); err != nil {
+			return err
+		}
+		return sc.fault("supply_cleanup_admission_before_commit")
 	}); err != nil {
-		return empty, err
-	}
-	if err = operation.InsertPhaseStep(ctx, tx, operation.PhaseIntent{
-		OperationID:         accepted.ID,
-		StepKey:             "supply_cleanup",
-		Action:              "supply_cleanup",
-		Input:               payload,
-		CandidateResourceID: source.Candidate,
-		ExpectedInstance:    source.Input.Resource.Instance,
-		Status:              "pending",
-		Phase:               "admitted",
-		ImageDigest:         source.Input.Resource.Config.Image,
-	}); err != nil {
-		return empty, err
-	}
-	if err = store.RequireOne(dbgen.New(tx).InsertCleanupIntent(ctx, dbgen.InsertCleanupIntentParams{
-		ID:           "supply_cleanup:" + accepted.ID,
-		OperationID:  accepted.ID,
-		ResourceKind: "supply_cleanup",
-		ResourceID:   source.Candidate,
-		StepKey:      "supply_cleanup",
-		WitnessHash:  operation.Digest(payload),
-	})); err != nil {
-		return empty, err
-	}
-	if err = sc.fault("supply_cleanup_admission_before_commit"); err != nil {
-		return empty, err
-	}
-	if err = tx.Commit(); err != nil {
 		return empty, err
 	}
 	sc.warmQueue.Remove(original.OperationID)
@@ -360,20 +346,10 @@ func (sc *SupplyCleanup) AdmitSupplyCleanup(ctx context.Context, principal autho
 }
 
 func (sc *SupplyCleanup) completeChildOperation(parent, role string, childOp machine.ChildOperation) error {
-	sc.storeWriteMu.Lock()
-	defer sc.storeWriteMu.Unlock()
-	tx, err := sc.store.Database.BeginTx(sc.ctx, nil)
-	if err != nil {
+	return store.WithWriteTx(sc.ctx, sc.store.Database, func(tx *sql.Tx) error {
+		_, err := childOp.Complete(sc.ctx, tx, parent, role)
 		return err
-	}
-	defer func() {
-		_ = tx.Rollback()
-	}()
-	changed, err := childOp.Complete(sc.ctx, tx, parent, role)
-	if err != nil || !changed {
-		return err
-	}
-	return tx.Commit()
+	})
 }
 
 func (sc *SupplyCleanup) resumeChild(childOp machine.ChildOperation) error {
@@ -515,120 +491,110 @@ func (sc *SupplyCleanup) runSupplyCleanup(step SupplyCleanupStep) error {
 }
 
 func (sc *SupplyCleanup) completeSupplyCleanup(step SupplyCleanupStep) error {
-	sc.storeWriteMu.Lock()
-	defer sc.storeWriteMu.Unlock()
-	tx, err := sc.store.Database.BeginTx(sc.ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		_ = tx.Rollback()
-	}()
-	current, err := LoadSupplyCleanup(sc.ctx, tx, step.OperationID)
-	if err != nil {
-		return err
-	}
-	if !reflect.DeepEqual(current, step) {
-		return fmt.Errorf("supply cleanup current intent changed")
-	}
-	original, err := LoadSupply(sc.ctx, tx, step.Input.Original.OperationID)
-	if err != nil {
-		return err
-	}
-	if !reflect.DeepEqual(original, step.Input.Original) {
-		return fmt.Errorf("supply cleanup original terminal changed")
-	}
-	source := step.Input.Source
-	if step.Input.Retired != nil {
-		retired, err := machine.LoadResourceStepInTx(sc.ctx, tx, step.Input.Retired.OperationID)
+	return store.WithWriteTx(sc.ctx, sc.store.Database, func(tx *sql.Tx) error {
+		current, err := LoadSupplyCleanup(sc.ctx, tx, step.OperationID)
 		if err != nil {
 			return err
 		}
-		if retired.Hash != step.Input.Retired.InputHash || retired.Status != "succeeded" || retired.State.Phase != "complete" || retired.Input.SourceOperation != source.OperationID {
-			return fmt.Errorf("supply cleanup original retirement proof changed")
+		if !reflect.DeepEqual(current, step) {
+			return fmt.Errorf("supply cleanup current intent changed")
 		}
-	} else {
-		childOp, status, err := machine.LoadChildOperationInTx(sc.ctx, tx, step.OperationID, "resource")
+		original, err := LoadSupply(sc.ctx, tx, step.Input.Original.OperationID)
 		if err != nil {
 			return err
 		}
-		if status != "succeeded" {
-			return errs.ErrInterrupted
+		if !reflect.DeepEqual(original, step.Input.Original) {
+			return fmt.Errorf("supply cleanup original terminal changed")
 		}
-		switch childOp.Kind {
-		case "release":
-			retired, err := machine.LoadResourceStepInTx(sc.ctx, tx, childOp.ID)
+		source := step.Input.Source
+		if step.Input.Retired != nil {
+			retired, err := machine.LoadResourceStepInTx(sc.ctx, tx, step.Input.Retired.OperationID)
 			if err != nil {
 				return err
 			}
-			if retired.Status != "succeeded" || retired.State.Phase != "complete" || retired.Input.SourceOperation != source.OperationID || retired.Candidate != source.Candidate {
-				return fmt.Errorf("supply cleanup release receipt changed")
+			if retired.Hash != step.Input.Retired.InputHash || retired.Status != "succeeded" || retired.State.Phase != "complete" || retired.Input.SourceOperation != source.OperationID {
+				return fmt.Errorf("supply cleanup original retirement proof changed")
 			}
-		case "discard":
-			retired, err := machine.LoadDiscard(sc.ctx, tx, childOp.ID)
+		} else {
+			childOp, status, err := machine.LoadChildOperationInTx(sc.ctx, tx, step.OperationID, "resource")
 			if err != nil {
 				return err
 			}
-			if retired.Status != "succeeded" || retired.State.Phase != "complete" || !reflect.DeepEqual(retired.Input.Source, source) {
-				return fmt.Errorf("supply cleanup failed-candidate receipt changed")
+			if status != "succeeded" {
+				return errs.ErrInterrupted
 			}
-		default:
-			return fmt.Errorf("supply cleanup resource link kind unsupported")
+			switch childOp.Kind {
+			case "release":
+				retired, err := machine.LoadResourceStepInTx(sc.ctx, tx, childOp.ID)
+				if err != nil {
+					return err
+				}
+				if retired.Status != "succeeded" || retired.State.Phase != "complete" || retired.Input.SourceOperation != source.OperationID || retired.Candidate != source.Candidate {
+					return fmt.Errorf("supply cleanup release receipt changed")
+				}
+			case "discard":
+				retired, err := machine.LoadDiscard(sc.ctx, tx, childOp.ID)
+				if err != nil {
+					return err
+				}
+				if retired.Status != "succeeded" || retired.State.Phase != "complete" || !reflect.DeepEqual(retired.Input.Source, source) {
+					return fmt.Errorf("supply cleanup failed-candidate receipt changed")
+				}
+			default:
+				return fmt.Errorf("supply cleanup resource link kind unsupported")
+			}
 		}
-	}
-	count, err := machine.CurrentVMCount(sc.ctx, tx, source.Candidate)
-	if err != nil || count != 0 {
-		return fmt.Errorf("supply cleanup VM responsibility remains: %v", err)
-	}
-	if step.Input.Pool != nil {
-		reservation, _, err := LoadPoolReservationInTx(sc.ctx, tx, original.OperationID)
-		if err != nil {
-			return err
+		count, err := machine.CurrentVMCount(sc.ctx, tx, source.Candidate)
+		if err != nil || count != 0 {
+			return fmt.Errorf("supply cleanup VM responsibility remains: %v", err)
 		}
-		if !reflect.DeepEqual(reservation, *step.Input.Pool) {
-			return fmt.Errorf("supply cleanup pool member changed")
+		if step.Input.Pool != nil {
+			reservation, _, err := LoadPoolReservationInTx(sc.ctx, tx, original.OperationID)
+			if err != nil {
+				return err
+			}
+			if !reflect.DeepEqual(reservation, *step.Input.Pool) {
+				return fmt.Errorf("supply cleanup pool member changed")
+			}
+			if err := RequireWarmRetired(sc.ctx, tx, original.OperationID); err != nil {
+				return err
+			}
 		}
-		if err = RequireWarmRetired(sc.ctx, tx, original.OperationID); err != nil {
-			return err
+		if original.Status == "failed" {
+			if err := store.RequireOne(dbgen.New(tx).CompletePendingCleanupKind(sc.ctx, dbgen.CompletePendingCleanupKindParams{
+				ID:           "supply:" + original.OperationID,
+				OperationID:  original.OperationID,
+				ResourceKind: "supply",
+				ResourceID:   original.Input.SandboxID,
+				WitnessHash:  original.Hash,
+			})); err != nil {
+				return err
+			}
 		}
-	}
-	if original.Status == "failed" {
-		if err = store.RequireOne(dbgen.New(tx).CompletePendingCleanupKind(sc.ctx, dbgen.CompletePendingCleanupKindParams{
-			ID:           "supply:" + original.OperationID,
-			OperationID:  original.OperationID,
-			ResourceKind: "supply",
-			ResourceID:   original.Input.SandboxID,
-			WitnessHash:  original.Hash,
+		operations := operation.NewInTx(tx)
+		if err := store.RequireOne(dbgen.New(tx).CompletePendingCleanupKind(sc.ctx, dbgen.CompletePendingCleanupKindParams{
+			ID:           "supply_cleanup:" + step.OperationID,
+			OperationID:  step.OperationID,
+			ResourceKind: "supply_cleanup",
+			ResourceID:   source.Candidate,
+			WitnessHash:  step.Hash,
 		})); err != nil {
 			return err
 		}
-	}
-	operations := operation.NewInTx(tx)
-	if err = store.RequireOne(dbgen.New(tx).CompletePendingCleanupKind(sc.ctx, dbgen.CompletePendingCleanupKindParams{
-		ID:           "supply_cleanup:" + step.OperationID,
-		OperationID:  step.OperationID,
-		ResourceKind: "supply_cleanup",
-		ResourceID:   source.Candidate,
-		WitnessHash:  step.Hash,
-	})); err != nil {
-		return err
-	}
-	if err = operation.AdvancePhase(sc.ctx, tx, operation.PhaseChange{
-		OperationID:    step.OperationID,
-		StepKey:        "supply_cleanup",
-		InputHash:      step.Hash,
-		PreviousStatus: step.Status,
-		PreviousPhase:  step.Phase,
-		NextStatus:     "succeeded",
-		NextPhase:      "complete",
-	}); err != nil {
-		return err
-	}
-	if err = operations.MarkSucceeded(sc.ctx, step.OperationID); err != nil {
-		return err
-	}
-	if err = sc.fault("supply_cleanup_completion_before_commit"); err != nil {
-		return err
-	}
-	return tx.Commit()
+		if err := operation.AdvancePhase(sc.ctx, tx, operation.PhaseChange{
+			OperationID:    step.OperationID,
+			StepKey:        "supply_cleanup",
+			InputHash:      step.Hash,
+			PreviousStatus: step.Status,
+			PreviousPhase:  step.Phase,
+			NextStatus:     "succeeded",
+			NextPhase:      "complete",
+		}); err != nil {
+			return err
+		}
+		if err := operations.MarkSucceeded(sc.ctx, step.OperationID); err != nil {
+			return err
+		}
+		return sc.fault("supply_cleanup_completion_before_commit")
+	})
 }

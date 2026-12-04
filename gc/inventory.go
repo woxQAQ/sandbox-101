@@ -75,7 +75,11 @@ func (c *Collector) readInventory(ctx context.Context, tx *sql.Tx, report *types
 		return materials, err
 	}
 	addRoot := func(kind, id, path string) {
-		report.Roots = append(report.Roots, types.GCRoot{Kind: kind, ID: id, Path: path})
+		report.Roots = append(report.Roots, types.GCRoot{
+			Kind: kind,
+			ID:   id,
+			Path: path,
+		})
 	}
 	digests, err := image.PublishedDigests(ctx, tx)
 	if err != nil {
@@ -188,7 +192,11 @@ func (materials inventoryMaterials) verify(ctx context.Context, directory string
 	for _, manifest := range materials.manifests {
 		if err := image.VerifyFiles(manifest, filepath.Join(directory, "images", strings.TrimPrefix(manifest.Digest, "sha256:"))); err != nil {
 			report.Blocked = true
-			report.Deferred = append(report.Deferred, types.GCItem{Kind: "image", ID: manifest.Digest, Reason: "published image root could not be verified"})
+			report.Deferred = append(report.Deferred, types.GCItem{
+				Kind:   "image",
+				ID:     manifest.Digest,
+				Reason: "published image root could not be verified",
+			})
 		}
 		for _, artifact := range manifest.Artifacts {
 			if artifact.Role == "layer" {

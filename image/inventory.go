@@ -46,7 +46,10 @@ func loadImageCacheInTx(ctx context.Context, q *sql.Tx, builder, diff string) (C
 	if !matched {
 		return record, fmt.Errorf("cache catalog lacks original returned witness")
 	}
-	count, err := countCacheHostCharge(ctx, q, CacheKey{Builder: builder, DiffID: diff}, record.Witness.PhysicalBytes)
+	count, err := countCacheHostCharge(ctx, q, CacheKey{
+		Builder: builder,
+		DiffID:  diff,
+	}, record.Witness.PhysicalBytes)
 	if err != nil {
 		return record, err
 	}
@@ -192,7 +195,10 @@ func ReadInventoryInTx(ctx context.Context, tx *sql.Tx) (Inventory, error) {
 		if err != nil {
 			return Inventory{}, err
 		}
-		inventory.caches = append(inventory.caches, inventoryCache{record: record, live: live})
+		inventory.caches = append(inventory.caches, inventoryCache{
+			record: record,
+			live:   live,
+		})
 	}
 	return inventory, nil
 }

@@ -12,15 +12,10 @@ import (
 
 	"github.com/woxQAQ/haven/loom"
 	"github.com/woxQAQ/haven/loom/host"
+	"github.com/woxQAQ/haven/types"
 )
 
-type ImageImportOptions struct {
-	Layout          string `json:"layout"`
-	Digest          string `json:"digest"`
-	Materialization string `json:"materialization"`
-	MaxBytes        int64  `json:"max_bytes"`
-	MaxFiles        int64  `json:"max_files"`
-}
+type ImageImportOptions = types.ImageImport
 type (
 	ImageImportLayer struct {
 		Digest    string           `json:"digest"`

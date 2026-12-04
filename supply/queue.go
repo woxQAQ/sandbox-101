@@ -15,7 +15,10 @@ type WarmQueue struct {
 
 // NewWarmQueue builds an empty ready index for the current process.
 func NewWarmQueue() *WarmQueue {
-	return &WarmQueue{refills: make(map[string][]string), poolByRefill: make(map[string]string)}
+	return &WarmQueue{
+		refills:      make(map[string][]string),
+		poolByRefill: make(map[string]string),
+	}
 }
 
 // Publish indexes a committed refill if the current pool still has room.

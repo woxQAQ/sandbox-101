@@ -100,61 +100,58 @@ func (dp *DirectPolicies) retireDirect(ctx context.Context, operationID string) 
 	if operation.IsTerminal(step.Status) {
 		return nil
 	}
-	dp.storeWriteMu.Lock()
-	tx, err := dp.store.Database.BeginTx(ctx, nil)
-	if err == nil {
-		current, lookup := LoadDirectRetirement(ctx, tx, operationID)
-		err = lookup
-		if err == nil && !reflect.DeepEqual(current, step) {
-			err = fmt.Errorf("%w: direct retirement changed", errs.ErrConflict)
+	var next DirectRetirementState
+	advanced := false
+	if err = store.WithWriteTx(ctx, dp.store.Database, func(tx *sql.Tx) error {
+		current, err := LoadDirectRetirement(ctx, tx, operationID)
+		if err != nil {
+			return err
+		}
+		if !reflect.DeepEqual(current, step) {
+			return fmt.Errorf("%w: direct retirement changed", errs.ErrConflict)
 		}
 		source := step.Input.Source
-		if err == nil {
-			err = dp.proofs.VerifyGeneration(ctx, tx, source)
+		if err = dp.proofs.VerifyGeneration(ctx, tx, source); err != nil {
+			return err
 		}
-		if err == nil {
-			currentMachine, instance, owner, lookup := LoadVMInTx(ctx, tx, source)
-			err = lookup
-			if err == nil && (instance != source.State.Witness || owner != "" || !currentMachine.Verified) {
-				err = fmt.Errorf("%w: direct retirement current instance is unverified or busy", errs.ErrConflict)
-			}
+		currentMachine, instance, owner, err := LoadVMInTx(ctx, tx, source)
+		if err != nil {
+			return err
 		}
-		if err == nil {
-			var policy NetworkPolicyRecord
-			policy, err = LoadPolicyWitness(ctx, tx, source.Candidate)
-			if err == nil && (policy.OperationID != operationID || policy.Instance != source.State.Witness || policy.PolicyHash != InstalledPolicyHash(step.Input.Policy)) {
-				err = fmt.Errorf("%w: direct retirement policy ownership changed", errs.ErrConflict)
-			}
+		if instance != source.State.Witness || owner != "" || !currentMachine.Verified {
+			return fmt.Errorf("%w: direct retirement current instance is unverified or busy", errs.ErrConflict)
 		}
-		if err == nil && step.State.Phase == "armed" {
-			next := DirectRetirementState{
+		policy, err := LoadPolicyWitness(ctx, tx, source.Candidate)
+		if err != nil {
+			return err
+		}
+		if policy.OperationID != operationID || policy.Instance != source.State.Witness || policy.PolicyHash != InstalledPolicyHash(step.Input.Policy) {
+			return fmt.Errorf("%w: direct retirement policy ownership changed", errs.ErrConflict)
+		}
+		if step.State.Phase == "armed" {
+			next = DirectRetirementState{
 				Phase: "pending",
 			}
-
-			err = transitionDirect(ctx, tx, step, next, "running")
-
-			if err == nil {
-				err = store.RequireOne(dbgen.New(tx).TransitionDirectCleanup(ctx, dbgen.TransitionDirectCleanupParams{
-					ID:             "direct_policy:" + operationID,
-					OperationID:    operationID,
-					PreviousStatus: "armed",
-					NextStatus:     "pending",
-				}))
+			if err = transitionDirect(ctx, tx, step, next, "running"); err != nil {
+				return err
 			}
-			if err == nil {
-				step.State = next
-				step.Status = "running"
+			if err = store.RequireOne(dbgen.New(tx).TransitionDirectCleanup(ctx, dbgen.TransitionDirectCleanupParams{
+				ID:             "direct_policy:" + operationID,
+				OperationID:    operationID,
+				PreviousStatus: "armed",
+				NextStatus:     "pending",
+			})); err != nil {
+				return err
 			}
+			advanced = true
 		}
-		if err == nil {
-			err = tx.Commit()
-		} else {
-			err = errors.Join(err, tx.Rollback())
-		}
-	}
-	dp.storeWriteMu.Unlock()
-	if err != nil {
+		return nil
+	}); err != nil {
 		return err
+	}
+	if advanced {
+		step.State = next
+		step.Status = "running"
 	}
 	resource := step.Input.Source.Input.Resource
 	if err = dp.backend.SetNetworkEnabled(ctx, resource, false); err != nil {
@@ -180,44 +177,34 @@ func (dp *DirectPolicies) retireDirect(ctx context.Context, operationID string) 
 	if err = dp.fault("direct_retirement_effect"); err != nil {
 		return err
 	}
-	dp.storeWriteMu.Lock()
-	defer dp.storeWriteMu.Unlock()
-	tx, err = dp.store.Database.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		_ = tx.Rollback()
-	}()
-	current, err := LoadDirectRetirement(ctx, tx, operationID)
-	if err != nil {
-		return err
-	}
-	if !reflect.DeepEqual(current, step) {
-		return fmt.Errorf("direct retirement completion changed")
-	}
-	if err = deletePolicyWitness(ctx, tx, NetworkPolicyRecord{
-		VMID:        resource.VMID,
-		Instance:    resource.Instance,
-		OperationID: operationID,
-		PolicyHash:  InstalledPolicyHash(step.Input.Policy),
-	}); err != nil {
-		return err
-	}
+	return store.WithWriteTx(ctx, dp.store.Database, func(tx *sql.Tx) error {
+		current, err := LoadDirectRetirement(ctx, tx, operationID)
+		if err != nil {
+			return err
+		}
+		if !reflect.DeepEqual(current, step) {
+			return fmt.Errorf("direct retirement completion changed")
+		}
+		if err = deletePolicyWitness(ctx, tx, NetworkPolicyRecord{
+			VMID:        resource.VMID,
+			Instance:    resource.Instance,
+			OperationID: operationID,
+			PolicyHash:  InstalledPolicyHash(step.Input.Policy),
+		}); err != nil {
+			return err
+		}
 
-	if err = store.RequireOne(dbgen.New(tx).CompletePendingCleanupKind(ctx, dbgen.CompletePendingCleanupKindParams{
-		ID:           "direct_policy:" + operationID,
-		OperationID:  operationID,
-		ResourceKind: "direct_policy",
-	})); err != nil {
-		return err
-	}
-	if err = transitionDirect(ctx, tx, step, DirectRetirementState{
-		Phase: "complete",
-	}, "succeeded"); err != nil {
-		return err
-	}
-	return tx.Commit()
+		if err = store.RequireOne(dbgen.New(tx).CompletePendingCleanupKind(ctx, dbgen.CompletePendingCleanupKindParams{
+			ID:           "direct_policy:" + operationID,
+			OperationID:  operationID,
+			ResourceKind: "direct_policy",
+		})); err != nil {
+			return err
+		}
+		return transitionDirect(ctx, tx, step, DirectRetirementState{
+			Phase: "complete",
+		}, "succeeded")
+	})
 }
 
 func retireDirectGenerations(ctx context.Context, tx *sql.Tx, generations []ResourceStep, retirement string) error {

@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
-	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/woxQAQ/haven/audit"
@@ -23,7 +21,6 @@ import (
 	"github.com/woxQAQ/haven/internal/reconcile"
 	loomtypes "github.com/woxQAQ/haven/loom/types"
 	"github.com/woxQAQ/haven/machine"
-	"github.com/woxQAQ/haven/node"
 	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/sandbox"
 	"github.com/woxQAQ/haven/store"
@@ -84,7 +81,6 @@ type Options struct {
 // services. Components own their use cases; App owns final shutdown order.
 type App struct {
 	Authentication   *authorization.Authentication
-	Availability     *atomic.Bool
 	Catalog          *sandbox.Catalog
 	OperationMonitor *operation.Monitor
 	OperationViews   *sandbox.OperationViews
@@ -106,7 +102,7 @@ type App struct {
 	Dataplane        *dataplane.Plane
 	Audits           *dataplane.Audits
 	ProxySockets     *dataplane.ProxySockets
-	Node             *node.Service
+	Node             *NodeControl
 	CommandAdmission *sandbox.CommandAdmission
 	Reconcile        *reconcile.Coordinator
 	WarmClaims       *sandbox.WarmClaims
@@ -121,7 +117,6 @@ type App struct {
 	State            *store.State
 	Runtime          *execution.Runtime
 	Lifetime         *execution.Lifetime
-	StoreWriteMu     *sync.Mutex
 	Workers          *execution.Workers
 
 	auditLog *audit.Writer
@@ -155,18 +150,20 @@ func Open(opts Options) (*App, error) {
 	}
 	rt := execution.NewRuntime(opts.Context, state.ManualRecovery())
 	vmGuards := machine.VMGuards{
-		StoreWriteMu:   rt.StoreWriteMu,
 		LifecycleLocks: rt.VMLifecycleLocks,
 	}
 	snapshotProofs := machine.NewSnapshotProofs(state.Directory(), opts.Backend)
 	collaborator := sandbox.Collaborator()
 	w := &wiringContext{
-		state:           state,
-		opts:            &opts,
-		rt:              rt,
-		finalizer:       operation.NewFinalizer(publication.Project),
-		vmGuards:        vmGuards,
-		vmExecution:     machine.VMExecution{VMGuards: vmGuards, Workers: rt.Workers},
+		state:     state,
+		opts:      &opts,
+		rt:        rt,
+		finalizer: operation.NewFinalizer(publication.Project),
+		vmGuards:  vmGuards,
+		vmExecution: machine.VMExecution{
+			VMGuards: vmGuards,
+			Workers:  rt.Workers,
+		},
 		tenantIdemLocks: new(operation.IdempotencyLocks),
 		snapshotProofs:  snapshotProofs,
 		resourceProofs:  machine.NewResourceProofs(snapshotProofs, collaborator),
@@ -184,7 +181,7 @@ func Open(opts Options) (*App, error) {
 	app.Reconcile = reconcile.New(state, reconcile.Dependencies{
 		Lifetime:      rt.Lifetime,
 		Workers:       rt.Workers,
-		Availability:  app.Availability,
+		AdmissionGate: rt.AdmissionGate,
 		Lifecycle:     app.Lifecycle,
 		Supply:        app.Supply,
 		SupplyCleanup: app.SupplyCleanup,
@@ -233,30 +230,28 @@ func newBaseApp(w *wiringContext) *App {
 	registry := ephemeral.New()
 	return &App{
 		Authentication:   authentication,
-		Availability:     new(atomic.Bool),
 		CommandIdentity:  operation.NewRetryIdentity(operation.New(db), operations),
 		AdmissionPolicy:  sandbox.NewAdmissionPolicy(w.opts.MaxTTL, registry, w.state.Credentials()),
 		Catalog:          sandbox.NewCatalog(db),
 		OperationMonitor: operations,
 		OperationViews:   sandbox.NewOperationViews(db, operations, authentication, w.state.Credentials()),
-		Tenants: authorization.NewTenants(authorization.New(db), authorization.TenantDependencies{
-			StoreWriteMu:   w.rt.StoreWriteMu,
-			Lifetime:       w.rt.Lifetime,
-			ManualRecovery: w.state.ManualRecovery(),
+		Tenants: authorization.NewTenants(db, authorization.TenantDependencies{
+			AdmissionGate: w.rt.AdmissionGate,
 		}),
-		Ephemeral:    registry,
-		Options:      *w.opts,
-		State:        w.state,
-		Runtime:      w.rt,
-		Lifetime:     w.rt.Lifetime,
-		StoreWriteMu: w.rt.StoreWriteMu,
-		Workers:      w.rt.Workers,
+		Node: &NodeControl{
+			admission: w.rt.AdmissionGate,
+		},
+		Ephemeral: registry,
+		Options:   *w.opts,
+		State:     w.state,
+		Runtime:   w.rt,
+		Lifetime:  w.rt.Lifetime,
+		Workers:   w.rt.Workers,
 	}
 }
 
 func wireMachineLayer(app *App, w *wiringContext) {
 	app.Images = image.NewImages(w.state, image.ImageDependencies{
-		StoreWriteMu:         w.rt.StoreWriteMu,
 		ImageArtifactsMu:     w.rt.ImageArtifactsMu,
 		NodeIdempotencyLocks: w.rt.NodeIdempotencyLocks,
 		AdmissionGate:        w.rt.AdmissionGate,
@@ -266,11 +261,10 @@ func wireMachineLayer(app *App, w *wiringContext) {
 		Fault:       w.opts.Fault,
 	})
 	app.SnapshotDeletion = machine.NewSnapshotDeletion(w.state, machine.SnapshotDeletionDependencies{
-		Proofs:       w.snapshotProofs,
-		StoreWriteMu: w.rt.StoreWriteMu,
-		Lifetime:     w.rt.Lifetime,
-		Workers:      w.rt.Workers,
-		Usage:        w.usage,
+		Proofs:   w.snapshotProofs,
+		Lifetime: w.rt.Lifetime,
+		Workers:  w.rt.Workers,
+		Usage:    w.usage,
 	}, w.opts.Fault)
 	app.CaptureCleanup = machine.NewCaptureCleanup(w.state, machine.CaptureCleanupDependencies{
 		VMExecution:   w.vmExecution,
@@ -302,7 +296,6 @@ func wireMachineLayer(app *App, w *wiringContext) {
 		Collaborator: w.collaborator,
 	}, w.opts.Fault)
 	app.DirectPolicies = machine.NewDirectPolicies(w.state, machine.DirectPoliciesDependencies{
-		StoreWriteMu:       w.rt.StoreWriteMu,
 		SandboxConfigLocks: w.rt.SandboxConfigLocks,
 		Proofs:             w.resourceProofs,
 		Backend:            w.opts.Backend,
@@ -318,7 +311,6 @@ func wireMachineLayer(app *App, w *wiringContext) {
 		Usage:        w.usage,
 	}, w.opts.Fault)
 	app.SupplyCleanup = supply.NewSupplyCleanup(w.state, supply.SupplyCleanupDependencies{
-		StoreWriteMu:         w.rt.StoreWriteMu,
 		SupplyLocks:          w.rt.SupplyLocks,
 		NodeIdempotencyLocks: w.rt.NodeIdempotencyLocks,
 		AdmissionGate:        w.rt.AdmissionGate,
@@ -331,7 +323,6 @@ func wireMachineLayer(app *App, w *wiringContext) {
 		Collaborator:         w.collaborator,
 	}, w.opts.Fault)
 	app.GC = gc.NewCollector(w.state, gc.CollectorDependencies{
-		StoreWriteMu:         w.rt.StoreWriteMu,
 		ImageArtifactsMu:     w.rt.ImageArtifactsMu,
 		NodeIdempotencyLocks: w.rt.NodeIdempotencyLocks,
 		AdmissionGate:        w.rt.AdmissionGate,
@@ -344,7 +335,7 @@ func wireMachineLayer(app *App, w *wiringContext) {
 		Raw:                  app.CaptureCleanup,
 		WarmTargets:          w.opts.WarmTargets,
 	}, w.opts.Fault)
-	app.ChildOperations = machine.NewChildOperations(w.state, w.rt.StoreWriteMu, w.rt.Lifetime.Context())
+	app.ChildOperations = machine.NewChildOperations(w.state, w.rt.Lifetime.Context())
 }
 
 func wireAuditAndEgress(app *App, w *wiringContext) error {
@@ -352,7 +343,7 @@ func wireAuditAndEgress(app *App, w *wiringContext) error {
 	if err != nil {
 		return err
 	}
-	audits := dataplane.NewAudits(auditLog, w.rt.StoreWriteMu, w.rt.Lifetime, w.state.ManualRecovery())
+	audits := dataplane.NewAudits(auditLog, w.rt.Lifetime, w.state.ManualRecovery())
 	proxySockets := dataplane.NewProxySockets(w.state, w.rt.Lifetime.Context(), w.opts.Backend)
 	app.Audits = audits
 	app.ProxySockets = proxySockets
@@ -379,7 +370,6 @@ func wireSandboxLayer(app *App, w *wiringContext) {
 		Finalizer:              w.finalizer,
 		CommandIdentity:        app.CommandIdentity,
 		AdmissionPolicy:        app.AdmissionPolicy,
-		Availability:           app.Availability,
 		OperationMonitor:       app.OperationMonitor,
 		DirectPolicies:         app.DirectPolicies,
 		ChildOperations:        app.ChildOperations,
@@ -430,7 +420,6 @@ func wireSandboxLayer(app *App, w *wiringContext) {
 		Finalizer:              w.finalizer,
 		Commands:               app.CommandIdentity,
 		Collaborator:           w.collaborator,
-		Availability:           app.Availability,
 		Provisioning: supply.BareProvisioner{
 			AdmitBare: app.Provisioning.AdmitBare,
 			Resume:    app.Provisioning.Resume,
@@ -510,7 +499,6 @@ func wireSandboxLayer(app *App, w *wiringContext) {
 		Guest:   w.opts.Guest,
 		Epoch:   app.Ephemeral.Epoch(),
 	})
-	app.Node = node.New(w.state, app.Availability)
 	app.CommandAdmission = sandbox.NewCommandAdmission(app.Sandboxes, app.Lifecycle, app.Supply, app.Forks, app.OperationMonitor)
 }
 
@@ -562,8 +550,6 @@ func (a *App) Close(ctx context.Context) error {
 		if a.Options.Egress != nil {
 			err = a.Options.Egress.Close()
 		}
-		a.StoreWriteMu.Lock()
-		defer a.StoreWriteMu.Unlock()
 		if closer, ok := a.Options.Backend.(io.Closer); ok {
 			err = errors.Join(err, closer.Close())
 		}

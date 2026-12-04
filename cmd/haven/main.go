@@ -22,7 +22,6 @@ import (
 	"github.com/woxQAQ/haven/api"
 	"github.com/woxQAQ/haven/authorization"
 	"github.com/woxQAQ/haven/common/logging"
-	"github.com/woxQAQ/haven/config"
 	"github.com/woxQAQ/haven/egress"
 	"github.com/woxQAQ/haven/guest"
 	"github.com/woxQAQ/haven/internal/application"
@@ -182,7 +181,7 @@ func run(args []string) (result error) {
 	return serve(ctx, cfg, service)
 }
 
-func serve(ctx context.Context, cfg config.Daemon, service *application.App) error {
+func serve(ctx context.Context, cfg Daemon, service *application.App) error {
 	local, err := localuds.Open(cfg.Socket)
 	if err != nil {
 		return err
@@ -255,7 +254,7 @@ func serve(ctx context.Context, cfg config.Daemon, service *application.App) err
 	case <-ctx.Done():
 	case serveErr = <-done:
 	}
-	service.Availability.Store(true)
+	service.Runtime.AdmissionGate.Drain()
 	stopWork()
 	shutdownCtx, stop := context.WithTimeout(context.Background(), 5*time.Second)
 	defer stop()
@@ -277,7 +276,7 @@ func serve(ctx context.Context, cfg config.Daemon, service *application.App) err
 	return errors.Join(serveErr, httpErr, localErr)
 }
 
-func maintain(ctx context.Context, cfg config.Daemon, service *application.App) {
+func maintain(ctx context.Context, cfg Daemon, service *application.App) {
 	ticker := time.NewTicker(cfg.MaintenanceInterval)
 	defer ticker.Stop()
 	var collect <-chan time.Time

@@ -9,8 +9,6 @@ import (
 	"github.com/woxQAQ/haven/gc"
 	"github.com/woxQAQ/haven/image"
 	"github.com/woxQAQ/haven/localuds"
-	"github.com/woxQAQ/haven/loom/imageimport"
-	"github.com/woxQAQ/haven/node"
 	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/supply"
 	"github.com/woxQAQ/haven/types"
@@ -19,7 +17,7 @@ import (
 // ManagementServices names the node capabilities exposed to the local
 // administrator socket. Authentication comes from the unix peer, not tokens.
 type ManagementServices struct {
-	Node             *node.Service
+	Node             NodeControl
 	OperationMonitor *operation.Monitor
 	Images           *image.Images
 	GC               *gc.Collector
@@ -91,7 +89,7 @@ func (s ManagementServices) manage(c *gin.Context) {
 			invalidRequest(c, "import requires only import options")
 			return
 		}
-		accepted, err = s.Images.AdmitImport(ctx, principal, request.Key, imageimport.ImageImportOptions(*request.Import))
+		accepted, err = s.Images.AdmitImport(ctx, principal, request.Key, *request.Import)
 	case types.ManagementActionGC:
 		if request.GC == nil || request.Import != nil || request.OperationID != "" || request.CacheBuilder != "" || request.CacheDiffID != "" {
 			invalidRequest(c, "gc requires only gc options")

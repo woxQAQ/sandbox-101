@@ -10,6 +10,7 @@ import (
 	"github.com/woxQAQ/haven/authorization"
 	"github.com/woxQAQ/haven/internal/errs"
 	"github.com/woxQAQ/haven/operation"
+	"github.com/woxQAQ/haven/store"
 	"github.com/woxQAQ/haven/types"
 )
 
@@ -119,42 +120,30 @@ func (c *Collector) Collect(ctx context.Context, principal authorization.Princip
 		Report:          report,
 	}
 	payload := operation.Encode(input)
-	c.storeWriteMu.Lock()
-	if err = c.admissionGate.Check(); err == nil {
-		var tx *sql.Tx
-		tx, err = c.store.Database.BeginTx(ctx, nil)
-		if err == nil {
-			operations := operation.NewInTx(tx)
-			err = operations.RecordAdmission(ctx, operation.Admission{
-				ID:        accepted.ID,
-				ScopeKind: "node",
-				Key:       key,
-				Request:   request,
-				Result:    accepted.Result,
-			})
-			if err == nil {
-				err = operation.InsertPhaseStep(ctx, tx, operation.PhaseIntent{
-					OperationID: accepted.ID,
-					StepKey:     "gc",
-					Action:      "gc",
-					Input:       payload,
-					Status:      "pending",
-					Phase:       "admitted",
-					Progress:    operation.Encode(progressDoc{}),
-				})
-			}
-			if err == nil {
-				err = c.fault("gc_admission_before_commit")
-			}
-			if err == nil {
-				err = tx.Commit()
-			} else {
-				err = errors.Join(err, tx.Rollback())
-			}
+	if err = store.WithWriteTxIf(ctx, c.store.Database, c.admissionGate.Check, func(tx *sql.Tx) error {
+		operations := operation.NewInTx(tx)
+		if err := operations.RecordAdmission(ctx, operation.Admission{
+			ID:        accepted.ID,
+			ScopeKind: "node",
+			Key:       key,
+			Request:   request,
+			Result:    accepted.Result,
+		}); err != nil {
+			return err
 		}
-	}
-	c.storeWriteMu.Unlock()
-	if err != nil {
+		if err := operation.InsertPhaseStep(ctx, tx, operation.PhaseIntent{
+			OperationID: accepted.ID,
+			StepKey:     "gc",
+			Action:      "gc",
+			Input:       payload,
+			Status:      "pending",
+			Phase:       "admitted",
+			Progress:    operation.Encode(progressDoc{}),
+		}); err != nil {
+			return err
+		}
+		return c.fault("gc_admission_before_commit")
+	}); err != nil {
 		return report, err
 	}
 	c.dispatch(accepted.ID)

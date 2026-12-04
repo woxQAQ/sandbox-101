@@ -7,18 +7,58 @@ import (
 	"sync"
 )
 
-// Database reuses fixed read statements within this writer's lifetime. The
-// bound excludes request-dependent SQL growth; transactions retain their own
-// connection and statement lifetime. SQLite re-prepares on schema changes.
+// Database reuses fixed read statements within this writer's lifetime and
+// serializes all SQLite write transactions through its private writer mutex.
+// The statement bound excludes request-dependent SQL growth; transactions retain
+// their own connection and statement lifetime.
 type Database struct {
 	*sql.DB
 
+	writeMu    sync.Mutex
 	mu         sync.Mutex
 	statements map[string]*sql.Stmt
 	closed     bool
 }
 
 const maxReadStatements = 256
+
+// WriteTx executes work inside a serialized read-write SQLite transaction.
+func (database *Database) WriteTx(ctx context.Context, work func(*sql.Tx) error) error {
+	return database.WriteTxIf(ctx, nil, work)
+}
+
+// WriteTxIf acquires the single writer mutex, runs an optional precheck before
+// opening the transaction (so closed/manual-recovery gates return domain errors
+// even after Close), then executes work in a read-write transaction and commits.
+func (database *Database) WriteTxIf(ctx context.Context, precheck func() error, work func(*sql.Tx) error) error {
+	database.writeMu.Lock()
+	defer database.writeMu.Unlock()
+	if precheck != nil {
+		if err := precheck(); err != nil {
+			return err
+		}
+	}
+	tx, err := database.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		_ = tx.Rollback()
+	}()
+	if err := work(tx); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// WriteLockFree reports whether the database's single writer mutex is currently unheld.
+func (database *Database) WriteLockFree() bool {
+	if !database.writeMu.TryLock() {
+		return false
+	}
+	database.writeMu.Unlock()
+	return true
+}
 
 func (database *Database) readStatement(ctx context.Context, query string) *sql.Stmt {
 	database.mu.Lock()
@@ -55,6 +95,8 @@ func (database *Database) QueryContext(ctx context.Context, query string, args .
 }
 
 func (database *Database) Close() error {
+	database.writeMu.Lock()
+	defer database.writeMu.Unlock()
 	database.mu.Lock()
 	database.closed = true
 	var failures []error

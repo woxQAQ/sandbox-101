@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"sync"
 
 	"github.com/woxQAQ/haven/execution"
 	"github.com/woxQAQ/haven/internal/errs"
@@ -18,7 +17,6 @@ import (
 type CaptureCleanup struct {
 	store         store.Handle
 	ctx           context.Context
-	storeWriteMu  *sync.Mutex
 	steps         vmSteps[CaptureCleanupStep]
 	admissionGate execution.AdmissionGate
 	workers       *execution.Workers
@@ -40,9 +38,8 @@ func NewCaptureCleanup(state *store.State, dependencies CaptureCleanupDependenci
 		panic("haven/machine: NewCaptureCleanup requires Collaborator.ReadSandbox")
 	}
 	return &CaptureCleanup{
-		store:        state.Handle(),
-		ctx:          dependencies.Workers.Context(),
-		storeWriteMu: dependencies.StoreWriteMu,
+		store: state.Handle(),
+		ctx:   dependencies.Workers.Context(),
 		steps: vmSteps[CaptureCleanupStep]{
 			vmLifecycleLocks: dependencies.LifecycleLocks,
 			load: func(ctx context.Context, id string) (CaptureCleanupStep, error) {

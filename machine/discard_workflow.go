@@ -16,46 +16,38 @@ import (
 )
 
 func (vr *VMReclamation) markDiscard(step *DiscardStep, phase string) error {
-	vr.storeWriteMu.Lock()
-	defer vr.storeWriteMu.Unlock()
-	tx, err := vr.store.Database.BeginTx(vr.ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		_ = tx.Rollback()
-	}()
-	_, err = vr.discardProof(vr.ctx, tx, *step)
-	if err != nil {
-		return err
-	}
 	next := DiscardState{
 		Phase: phase,
 	}
-	if err = operation.AdvancePhase(vr.ctx, tx, operation.PhaseChange{
-		OperationID:    step.OperationID,
-		StepKey:        "discard",
-		InputHash:      step.Hash,
-		PreviousStatus: step.Status,
-		PreviousPhase:  step.State.Phase,
-		NextStatus:     "running",
-		NextPhase:      next.Phase,
-	}); err != nil {
-		return err
-	}
-	if phase == "stopped" {
-		if err = store.RequireOne(dbgen.New(tx).RecordStopped(vr.ctx, dbgen.RecordStoppedParams{
-			ID:              step.Input.Source.Candidate,
-			CurrentInstance: step.Input.CurrentInstance,
-			OperationID: sql.NullString{
-				String: step.OperationID,
-				Valid:  true,
-			},
-		})); err != nil {
+	if err := store.WithWriteTx(vr.ctx, vr.store.Database, func(tx *sql.Tx) error {
+		if _, err := vr.discardProof(vr.ctx, tx, *step); err != nil {
 			return err
 		}
-	}
-	if err = tx.Commit(); err != nil {
+		if err := operation.AdvancePhase(vr.ctx, tx, operation.PhaseChange{
+			OperationID:    step.OperationID,
+			StepKey:        "discard",
+			InputHash:      step.Hash,
+			PreviousStatus: step.Status,
+			PreviousPhase:  step.State.Phase,
+			NextStatus:     "running",
+			NextPhase:      next.Phase,
+		}); err != nil {
+			return err
+		}
+		if phase == "stopped" {
+			if err := store.RequireOne(dbgen.New(tx).RecordStopped(vr.ctx, dbgen.RecordStoppedParams{
+				ID:              step.Input.Source.Candidate,
+				CurrentInstance: step.Input.CurrentInstance,
+				OperationID: sql.NullString{
+					String: step.OperationID,
+					Valid:  true,
+				},
+			})); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
 		return err
 	}
 	step.State, step.Status = next, "running"
@@ -63,21 +55,14 @@ func (vr *VMReclamation) markDiscard(step *DiscardStep, phase string) error {
 }
 
 func (vr *VMReclamation) discardGenerationSet(step DiscardStep) ([]ResourceStep, error) {
-	vr.storeWriteMu.Lock()
-	defer vr.storeWriteMu.Unlock()
-	tx, err := vr.store.Database.BeginTx(vr.ctx, nil)
-	if err != nil {
-		return nil, err
-	}
-	defer func() {
-		_ = tx.Rollback()
-	}()
-	if _, err = vr.discardProof(vr.ctx, tx, step); err != nil {
-		return nil, err
-	}
-	return vr.proofs.CleanupGenerations(vr.ctx, tx, step.Input.Source, CostHolder{
-		Kind: "cleanup",
-		ID:   step.OperationID + ":discard",
+	return store.WithReadTx(vr.ctx, vr.store.Database, func(tx *sql.Tx) ([]ResourceStep, error) {
+		if _, err := vr.discardProof(vr.ctx, tx, step); err != nil {
+			return nil, err
+		}
+		return vr.proofs.CleanupGenerations(vr.ctx, tx, step.Input.Source, CostHolder{
+			Kind: "cleanup",
+			ID:   step.OperationID + ":discard",
+		})
 	})
 }
 
@@ -89,14 +74,10 @@ func (vr *VMReclamation) runDiscard(step DiscardStep) error {
 	if err != nil {
 		return err
 	}
-	vr.storeWriteMu.Lock()
-	tx, err := vr.store.Database.BeginTx(vr.ctx, nil)
-	if err == nil {
-		_, err = vr.discardProof(vr.ctx, tx, step)
-		err = errors.Join(err, tx.Rollback())
-	}
-	vr.storeWriteMu.Unlock()
-	if err != nil {
+	if _, err = store.WithReadTx(vr.ctx, vr.store.Database, func(tx *sql.Tx) (struct{}, error) {
+		_, err := vr.discardProof(vr.ctx, tx, step)
+		return struct{}{}, err
+	}); err != nil {
 		return err
 	}
 	r := step.Input.Source.Input.Resource
@@ -255,178 +236,163 @@ func (vr *VMReclamation) discardDeletion(step DiscardStep) (loom.DeletionIntent,
 	if err != nil {
 		return intent, err
 	}
-	vr.storeWriteMu.Lock()
-	defer vr.storeWriteMu.Unlock()
-	tx, err := vr.store.Database.BeginTx(vr.ctx, nil)
-	if err != nil {
-		return intent, err
-	}
-	defer func() {
-		_ = tx.Rollback()
-	}()
-	if _, err = vr.discardProof(vr.ctx, tx, step); err != nil {
-		return intent, err
-	}
-	if err = store.RecordDeletionReceipt(vr.ctx, tx, step.OperationID, "discard", intent); err != nil {
-		return intent, err
-	}
-	if err = tx.Commit(); err != nil {
+	if err = store.WithWriteTx(vr.ctx, vr.store.Database, func(tx *sql.Tx) error {
+		if _, err = vr.discardProof(vr.ctx, tx, step); err != nil {
+			return err
+		}
+		return store.RecordDeletionReceipt(vr.ctx, tx, step.OperationID, "discard", intent)
+	}); err != nil {
 		return intent, err
 	}
 	return intent, vr.fault("discard_deletion_intent")
 }
 
 func (vr *VMReclamation) completeDiscard(step DiscardStep) error {
-	vr.storeWriteMu.Lock()
-	defer vr.storeWriteMu.Unlock()
-	tx, err := vr.store.Database.BeginTx(vr.ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		_ = tx.Rollback()
-	}()
-	current, err := LoadDiscard(vr.ctx, tx, step.OperationID)
-	if err != nil {
-		return err
-	}
-	if operation.IsTerminal(current.Status) {
-		return nil
-	}
-	if current.Hash != step.Hash || !reflect.DeepEqual(current.State, step.State) || current.State.Phase != "files_removed" {
-		return fmt.Errorf("discard completion identity changed")
-	}
-	if _, err = vr.discardProof(vr.ctx, tx, step); err != nil {
-		return err
-	}
-	source, input := step.Input.Source, step.Input
-	generations, err := vr.proofs.CleanupGenerations(vr.ctx, tx, source, CostHolder{
-		Kind: "cleanup",
-		ID:   step.OperationID + ":discard",
-	})
-	if err != nil {
-		return err
-	}
-	quotas := []struct {
-		kind      string
-		key       string
-		operation string
-		slots     int64
-		storage   int64
-	}{
-		{"pending_storage", source.OperationID + ":resource", source.OperationID, 0, source.Input.Resource.Config.Shape.DiskMiB},
-		{source.Input.SlotBudget.Kind, input.Request.SandboxID, source.Input.SlotOperation, source.Input.SlotBudget.Units, 0},
-	}
-	for _, generation := range generations[:len(generations)-1] {
-		quotas = append(quotas, struct {
+	alreadyTerminal := false
+	if err := store.WithWriteTx(vr.ctx, vr.store.Database, func(tx *sql.Tx) error {
+		current, err := LoadDiscard(vr.ctx, tx, step.OperationID)
+		if err != nil {
+			return err
+		}
+		if operation.IsTerminal(current.Status) {
+			alreadyTerminal = true
+			return nil
+		}
+		if current.Hash != step.Hash || !reflect.DeepEqual(current.State, step.State) || current.State.Phase != "files_removed" {
+			return fmt.Errorf("discard completion identity changed")
+		}
+		if _, err = vr.discardProof(vr.ctx, tx, step); err != nil {
+			return err
+		}
+		source, input := step.Input.Source, step.Input
+		generations, err := vr.proofs.CleanupGenerations(vr.ctx, tx, source, CostHolder{
+			Kind: "cleanup",
+			ID:   step.OperationID + ":discard",
+		})
+		if err != nil {
+			return err
+		}
+		quotas := []struct {
 			kind      string
 			key       string
 			operation string
 			slots     int64
 			storage   int64
-		}{"vm_disk", generation.Input.DiskKey, generation.OperationID, 0, generation.Input.Resource.Config.Shape.DiskMiB})
-	}
-	for _, charge := range quotas {
-		if charge.kind == source.Input.SlotBudget.Kind && source.Input.FailureSlotDestination != nil {
-			// A frozen sleep destination keeps the slot charge; only its holder
-			// moves back to the paused sandbox this discard reinstates.
-			if err = vr.collaborator.ReturnSleepSlot(vr.ctx, tx, source.Input.FailureSlotDestination); err != nil {
+		}{
+			{"pending_storage", source.OperationID + ":resource", source.OperationID, 0, source.Input.Resource.Config.Shape.DiskMiB},
+			{source.Input.SlotBudget.Kind, input.Request.SandboxID, source.Input.SlotOperation, source.Input.SlotBudget.Units, 0},
+		}
+		for _, generation := range generations[:len(generations)-1] {
+			quotas = append(quotas, struct {
+				kind      string
+				key       string
+				operation string
+				slots     int64
+				storage   int64
+			}{"vm_disk", generation.Input.DiskKey, generation.OperationID, 0, generation.Input.Resource.Config.Shape.DiskMiB})
+		}
+		for _, charge := range quotas {
+			if charge.kind == source.Input.SlotBudget.Kind && source.Input.FailureSlotDestination != nil {
+				// A frozen sleep destination keeps the slot charge; only its holder
+				// moves back to the paused sandbox this discard reinstates.
+				if err = vr.collaborator.ReturnSleepSlot(vr.ctx, tx, source.Input.FailureSlotDestination); err != nil {
+					return err
+				}
+			}
+		}
+		if err = vr.proofs.RetireVMPolicy(vr.ctx, tx, generations, step.OperationID); err != nil {
+			return err
+		}
+		for _, generation := range generations {
+			if err = retireGeneration(vr.ctx, tx, generation, vr.proofs.Snapshots()); err != nil {
 				return err
 			}
 		}
-	}
-	if err = vr.proofs.RetireVMPolicy(vr.ctx, tx, generations, step.OperationID); err != nil {
-		return err
-	}
-	for _, generation := range generations {
-		if err = retireGeneration(vr.ctx, tx, generation, vr.proofs.Snapshots()); err != nil {
+		next := DiscardState{
+			Phase: "complete",
+		}
+		// The guarded VM row delete below retires the logical runtime charge; the
+		// retired generations already released their own peaks.
+		if err = store.RequireOne(dbgen.New(tx).DeleteStopped(vr.ctx, dbgen.DeleteStoppedParams{
+			ID:              source.Candidate,
+			CurrentInstance: input.CurrentInstance,
+			OperationID: sql.NullString{
+				String: step.OperationID,
+				Valid:  true,
+			},
+		})); err != nil {
 			return err
 		}
-	}
-	next := DiscardState{
-		Phase: "complete",
-	}
-	// The guarded VM row delete below retires the logical runtime charge; the
-	// retired generations already released their own peaks.
-	if err = store.RequireOne(dbgen.New(tx).DeleteStopped(vr.ctx, dbgen.DeleteStoppedParams{
-		ID:              source.Candidate,
-		CurrentInstance: input.CurrentInstance,
-		OperationID: sql.NullString{
-			String: step.OperationID,
-			Valid:  true,
-		},
-	})); err != nil {
-		return err
-	}
-	operations := operation.NewInTx(tx)
-	if err = store.RequireOne(dbgen.New(tx).RetireDeletionReceipt(vr.ctx, dbgen.RetireDeletionReceiptParams{
-		Path:        source.Input.Resource.Dir,
-		OperationID: step.OperationID,
-		StepKey:     "discard",
-	})); err != nil {
-		return err
-	}
-	if err = store.RequireOne(dbgen.New(tx).CompleteTransferredCleanup(vr.ctx, dbgen.CompleteTransferredCleanupParams{
-		ID:          "blocked:" + source.OperationID,
-		OperationID: source.OperationID,
-	})); err != nil {
-		return err
-	}
-	if err = store.RequireOne(dbgen.New(tx).CompletePendingCleanup(vr.ctx, dbgen.CompletePendingCleanupParams{
-		ID:          "discard:" + step.OperationID,
-		OperationID: step.OperationID,
-	})); err != nil {
-		return err
-	}
-	// Each charge retires only after every business row that could answer for it
-	// is gone: the failed step's budget, the ancestor generations and this step's
-	// own cleanup. A frozen sleep slot is kept for the reinstated sandbox.
-	for _, charge := range quotas {
-		if charge.kind == source.Input.SlotBudget.Kind && source.Input.FailureSlotDestination != nil {
-			continue
+		operations := operation.NewInTx(tx)
+		if err = store.RequireOne(dbgen.New(tx).RetireDeletionReceipt(vr.ctx, dbgen.RetireDeletionReceiptParams{
+			Path:        source.Input.Resource.Dir,
+			OperationID: step.OperationID,
+			StepKey:     "discard",
+		})); err != nil {
+			return err
 		}
-		cost := quota.CostIdentity{
-			TenantID:        input.Request.TenantID,
-			Kind:            charge.kind,
-			Key:             charge.key,
-			SourceOperation: charge.operation,
+		if err = store.RequireOne(dbgen.New(tx).CompleteTransferredCleanup(vr.ctx, dbgen.CompleteTransferredCleanupParams{
+			ID:          "blocked:" + source.OperationID,
+			OperationID: source.OperationID,
+		})); err != nil {
+			return err
 		}
-		count, err := CountCostHolders(vr.ctx, tx, cost)
-		if err != nil || count != 0 {
-			return fmt.Errorf("discard cost custody changed: %v", err)
+		if err = store.RequireOne(dbgen.New(tx).CompletePendingCleanup(vr.ctx, dbgen.CompletePendingCleanupParams{
+			ID:          "discard:" + step.OperationID,
+			OperationID: step.OperationID,
+		})); err != nil {
+			return err
 		}
-		if err = quota.RetireMatchingCost(vr.ctx, tx, quota.Cost{
-			CostIdentity: cost,
-			Slots:        charge.slots,
-			StorageMiB:   charge.storage,
+		// Each charge retires only after every business row that could answer for it
+		// is gone: the failed step's budget, the ancestor generations and this step's
+		// own cleanup. A frozen sleep slot is kept for the reinstated sandbox.
+		for _, charge := range quotas {
+			if charge.kind == source.Input.SlotBudget.Kind && source.Input.FailureSlotDestination != nil {
+				continue
+			}
+			cost := quota.CostIdentity{
+				TenantID:        input.Request.TenantID,
+				Kind:            charge.kind,
+				Key:             charge.key,
+				SourceOperation: charge.operation,
+			}
+			count, err := CountCostHolders(vr.ctx, tx, cost)
+			if err != nil || count != 0 {
+				return fmt.Errorf("discard cost custody changed: %v", err)
+			}
+			if err = quota.RetireMatchingCost(vr.ctx, tx, quota.Cost{
+				CostIdentity: cost,
+				Slots:        charge.slots,
+				StorageMiB:   charge.storage,
+			}); err != nil {
+				return err
+			}
+		}
+		if err = operation.AdvancePhase(vr.ctx, tx, operation.PhaseChange{
+			OperationID:    step.OperationID,
+			StepKey:        "discard",
+			InputHash:      step.Hash,
+			PreviousStatus: "running",
+			PreviousPhase:  step.State.Phase,
+			NextStatus:     "succeeded",
+			NextPhase:      next.Phase,
 		}); err != nil {
 			return err
 		}
-	}
-	if err = operation.AdvancePhase(vr.ctx, tx, operation.PhaseChange{
-		OperationID:    step.OperationID,
-		StepKey:        "discard",
-		InputHash:      step.Hash,
-		PreviousStatus: "running",
-		PreviousPhase:  step.State.Phase,
-		NextStatus:     "succeeded",
-		NextPhase:      next.Phase,
+		if err = operations.MarkSucceeded(vr.ctx, step.OperationID); err != nil {
+			return err
+		}
+		if source.Input.FailureSlotDestination != nil {
+			if err = vr.collaborator.ReinstatePausedSandbox(vr.ctx, tx, source.Input.FailureSlotDestination); err != nil {
+				return err
+			}
+		}
+		return vr.fault("discard_completion_before_commit")
 	}); err != nil {
 		return err
 	}
-	if err = operations.MarkSucceeded(vr.ctx, step.OperationID); err != nil {
-		return err
-	}
-	if source.Input.FailureSlotDestination != nil {
-		if err = vr.collaborator.ReinstatePausedSandbox(vr.ctx, tx, source.Input.FailureSlotDestination); err != nil {
-			return err
-		}
-	}
-	if err = vr.fault("discard_completion_before_commit"); err != nil {
-		return err
-	}
-	if err = tx.Commit(); err != nil {
-		return err
+	if alreadyTerminal {
+		return nil
 	}
 	return vr.fault("discard_completed")
 }

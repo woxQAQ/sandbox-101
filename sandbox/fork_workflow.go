@@ -14,6 +14,7 @@ import (
 	"github.com/woxQAQ/haven/internal/errs"
 	"github.com/woxQAQ/haven/machine"
 	"github.com/woxQAQ/haven/operation"
+	"github.com/woxQAQ/haven/store"
 	"github.com/woxQAQ/haven/supply"
 )
 
@@ -144,46 +145,37 @@ func (f *Forks) captureForkSource(step *ForkStep, childOp machine.ChildOperation
 	if err = machine.VerifyRestoreSourceFiles(source); err != nil {
 		return err
 	}
-	f.storeWriteMu.Lock()
-	defer f.storeWriteMu.Unlock()
-	tx, err := f.store.Database.BeginTx(f.ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		_ = tx.Rollback()
-	}()
-	current, err := LoadForkInTx(f.ctx, tx, step.OperationID)
-	if err != nil {
-		return err
-	}
-	if current.Hash != step.Hash || !reflect.DeepEqual(current.State, step.State) {
-		return fmt.Errorf("%w: fork capture handoff changed", errs.ErrConflict)
-	}
-	currentSource, err := f.proofs.LoadSnapshotSourceForRestoreInTx(f.ctx, tx, step.Input.OwnerTenantID, source.Snapshot.ID)
-	if err != nil {
-		return err
-	}
-	if !reflect.DeepEqual(currentSource, source) {
-		return fmt.Errorf("%w: fork capture source changed before pinning", errs.ErrConflict)
-	}
-	if err = machine.PinSnapshotSource(f.ctx, tx, machine.SourceLease{
-		SnapshotID:  source.Snapshot.ID,
-		OperationID: step.OperationID,
-		StepKey:     "fork_group",
+	var state ForkState
+	if err = store.WithWriteTx(f.ctx, f.store.Database, func(tx *sql.Tx) error {
+		current, err := LoadForkInTx(f.ctx, tx, step.OperationID)
+		if err != nil {
+			return err
+		}
+		if current.Hash != step.Hash || !reflect.DeepEqual(current.State, step.State) {
+			return fmt.Errorf("%w: fork capture handoff changed", errs.ErrConflict)
+		}
+		currentSource, err := f.proofs.LoadSnapshotSourceForRestoreInTx(f.ctx, tx, step.Input.OwnerTenantID, source.Snapshot.ID)
+		if err != nil {
+			return err
+		}
+		if !reflect.DeepEqual(currentSource, source) {
+			return fmt.Errorf("%w: fork capture source changed before pinning", errs.ErrConflict)
+		}
+		if err = machine.PinSnapshotSource(f.ctx, tx, machine.SourceLease{
+			SnapshotID:  source.Snapshot.ID,
+			OperationID: step.OperationID,
+			StepKey:     "fork_group",
+		}); err != nil {
+			return err
+		}
+		state = step.State
+		state.Phase = "captured"
+		state.Snapshot = &source
+		if err = transitionFork(f.ctx, tx, *step, state, "running"); err != nil {
+			return err
+		}
+		return f.fault("fork_capture_before_commit")
 	}); err != nil {
-		return err
-	}
-	state := step.State
-	state.Phase = "captured"
-	state.Snapshot = &source
-	if err = transitionFork(f.ctx, tx, *step, state, "running"); err != nil {
-		return err
-	}
-	if err = f.fault("fork_capture_before_commit"); err != nil {
-		return err
-	}
-	if err = tx.Commit(); err != nil {
 		return err
 	}
 	step.State, step.Status = state, "running"
@@ -205,85 +197,73 @@ func (f *Forks) allocateFork(step *ForkStep) error {
 	if err = image.VerifyFiles(manifest, filepath.Join(f.store.Directory, "images", manifest.Digest[7:])); err != nil {
 		return err
 	}
-	f.storeWriteMu.Lock()
-	defer f.storeWriteMu.Unlock()
-	if err = f.admissionGate.Check(); err != nil {
-		return err
-	}
-	tx, err := f.store.Database.BeginTx(f.ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		_ = tx.Rollback()
-	}()
-	current, err := LoadForkInTx(f.ctx, tx, step.OperationID)
-	if err != nil {
-		return err
-	}
-	if current.Hash != step.Hash || !reflect.DeepEqual(current.State, step.State) || current.State.Phase != "captured" {
-		return fmt.Errorf("%w: fork allocation intent changed", errs.ErrConflict)
-	}
-	restore := leasedSnapshot(source, current.OperationID, "fork_group")
-	if err = restore.verify(f.ctx, tx, f.proofs, current.Input.OwnerTenantID); err != nil {
-		return err
-	}
-	budget := forkFunding(current.Input)
-	if err = consumeForkForecast(f.ctx, tx, current, budget); err != nil {
-		return err
-	}
-	for index, target := range current.Input.Targets {
-		parent := &forkBranchAdmission{
-			Group:  current,
-			Target: target,
-			Index:  index,
-		}
-		request, operationRequest := current.branchIntent(index)
-		admission := ProvisionAdmission{
-			Request: supply.ProvisionRequest{
-				TenantID:         request.TenantID,
-				Key:              request.Key,
-				OperationRequest: operationRequest,
-				Spec:             forkBranchSpec(step.Input.Spec, source),
-				Image:            manifest,
-			},
-			Restore:    restore,
-			CallerRole: step.Input.CallerRole,
-			Target: &ProvisionTarget{
-				Sandbox:       target,
-				SlotOperation: step.OperationID,
-				SlotHolder:    forkSlotHolder(step.OperationID, target.ID),
-				Parent:        parent,
-				Activation:    &step.Input.Settings,
-			},
-		}
-		if err := verifyProvisionMaterials(f.ctx, tx, admission); err != nil {
-			return err
-		}
-		_, err := f.provisioning.admitInTx(f.ctx, tx, admission, budget.Branch)
+	var allocated ForkStep
+	if err = store.WithWriteTxIf(f.ctx, f.store.Database, f.admissionGate.Check, func(tx *sql.Tx) error {
+		current, err := LoadForkInTx(f.ctx, tx, step.OperationID)
 		if err != nil {
-			if forkRefusal(err, errs.ErrExhausted) {
-				if rollbackErr := tx.Rollback(); rollbackErr != nil {
-					return errors.Join(err, rollbackErr)
-				}
-				return fmt.Errorf("%w: %w", errForkAllocationRefused, err)
-			}
 			return err
 		}
-	}
-	state := current.State
-	state.Phase = "allocated"
-	if err = writeForkTransition(f.ctx, tx, current, state, "running", len(current.Input.Targets)); err != nil {
-		return err
-	}
-	allocated, err := LoadForkInTx(f.ctx, tx, current.OperationID)
-	if err != nil {
-		return err
-	}
-	if err = f.fault("fork_allocation_before_commit"); err != nil {
-		return err
-	}
-	if err = tx.Commit(); err != nil {
+		if current.Hash != step.Hash || !reflect.DeepEqual(current.State, step.State) || current.State.Phase != "captured" {
+			return fmt.Errorf("%w: fork allocation intent changed", errs.ErrConflict)
+		}
+		restore := leasedSnapshot(source, current.OperationID, "fork_group")
+		if err = restore.verify(f.ctx, tx, f.proofs, current.Input.OwnerTenantID); err != nil {
+			return err
+		}
+		budget := forkFunding(current.Input)
+		if err = consumeForkForecast(f.ctx, tx, current, budget); err != nil {
+			return err
+		}
+		for index, target := range current.Input.Targets {
+			parent := &forkBranchAdmission{
+				Group:  current,
+				Target: target,
+				Index:  index,
+			}
+			request, operationRequest := current.branchIntent(index)
+			admission := ProvisionAdmission{
+				Request: supply.ProvisionRequest{
+					TenantID:         request.TenantID,
+					Key:              request.Key,
+					OperationRequest: operationRequest,
+					Spec:             forkBranchSpec(step.Input.Spec, source),
+					Image:            manifest,
+				},
+				Restore:    restore,
+				CallerRole: step.Input.CallerRole,
+				Target: &ProvisionTarget{
+					Sandbox:       target,
+					SlotOperation: step.OperationID,
+					SlotHolder:    forkSlotHolder(step.OperationID, target.ID),
+					Parent:        parent,
+					Activation:    &step.Input.Settings,
+				},
+			}
+			if err := verifyProvisionMaterials(f.ctx, tx, admission); err != nil {
+				return err
+			}
+			_, err := f.provisioning.admitInTx(f.ctx, tx, admission, budget.Branch)
+			if err != nil {
+				if forkRefusal(err, errs.ErrExhausted) {
+					if rollbackErr := tx.Rollback(); rollbackErr != nil {
+						return errors.Join(err, rollbackErr)
+					}
+					return fmt.Errorf("%w: %w", errForkAllocationRefused, err)
+				}
+				return err
+			}
+		}
+		state := current.State
+		state.Phase = "allocated"
+		if err = writeForkTransition(f.ctx, tx, current, state, "running", len(current.Input.Targets)); err != nil {
+			return err
+		}
+		allocated, err = LoadForkInTx(f.ctx, tx, current.OperationID)
+		if err != nil {
+			return err
+		}
+		return f.fault("fork_allocation_before_commit")
+	}); err != nil {
 		return err
 	}
 	*step = allocated
@@ -317,7 +297,10 @@ func (f *Forks) completeFork(step ForkStep, batch *ForkBatch) error {
 					return err
 				}
 			case "compensating":
-				cleanup := forkCleanupAdmission{Group: step, Branch: branch}
+				cleanup := forkCleanupAdmission{
+					Group:  step,
+					Branch: branch,
+				}
 				if err := cleanup.completeRetirement(f.ctx, tx); err != nil {
 					return err
 				}
@@ -347,70 +330,62 @@ func verifyForkDelivery(ctx context.Context, tx *sql.Tx, branch ForkBranch) erro
 
 // finishFork commits the custody handoff, source lease release and publication together.
 func (f *Forks) finishFork(step ForkStep, handoff func(*sql.Tx) error) error {
-	f.storeWriteMu.Lock()
-	defer f.storeWriteMu.Unlock()
-	tx, err := f.store.Database.BeginTx(f.ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		_ = tx.Rollback()
-	}()
-	current, err := LoadForkInTx(f.ctx, tx, step.OperationID)
-	if err != nil {
-		return err
-	}
-	if current.Hash != step.Hash || !reflect.DeepEqual(current.State, step.State) {
-		return fmt.Errorf("%w: fork completion changed", errs.ErrConflict)
-	}
-	if err = handoff(tx); err != nil {
-		return err
-	}
-	if step.State.Snapshot != nil {
-		if err = machine.ReleaseSnapshotSource(f.ctx, tx, machine.SourceLease{
-			SnapshotID:  step.State.Snapshot.Snapshot.ID,
-			OperationID: step.OperationID,
-			StepKey:     "fork_group",
-		}); err != nil {
+	if err := store.WithWriteTx(f.ctx, f.store.Database, func(tx *sql.Tx) error {
+		current, err := LoadForkInTx(f.ctx, tx, step.OperationID)
+		if err != nil {
 			return err
 		}
-	}
-	accepted, err := operation.NewInTx(tx).GetScopedState(f.ctx, "tenant", step.Input.RequestTenantID, step.OperationID)
-	if err != nil {
+		if current.Hash != step.Hash || !reflect.DeepEqual(current.State, step.State) {
+			return fmt.Errorf("%w: fork completion changed", errs.ErrConflict)
+		}
+		if err = handoff(tx); err != nil {
+			return err
+		}
+		if step.State.Snapshot != nil {
+			if err = machine.ReleaseSnapshotSource(f.ctx, tx, machine.SourceLease{
+				SnapshotID:  step.State.Snapshot.Snapshot.ID,
+				OperationID: step.OperationID,
+				StepKey:     "fork_group",
+			}); err != nil {
+				return err
+			}
+		}
+		accepted, err := operation.NewInTx(tx).GetScopedState(f.ctx, "tenant", step.Input.RequestTenantID, step.OperationID)
+		if err != nil {
+			return err
+		}
+		if !sameForkTargets(accepted.Result.SandboxIDs, forkTargetIDs(step.Input)) {
+			return fmt.Errorf("%w: fork result destinations changed", errs.ErrManualRecovery)
+		}
+		result := accepted.Result
+		result.Error = step.State.Error
+		state := step.State
+		var status string
+		var transition operation.Transition
+		if step.State.Phase == "compensating" {
+			status = "failed"
+			state.Phase = "failed"
+			result.ResourceReady = false
+			transition = operation.Fail(step.OperationID, result)
+		} else {
+			status = "succeeded"
+			state.Phase = "complete"
+			result.ResourceReady = true
+			transition = operation.SucceedWithResult(step.OperationID, result)
+		}
+		if err = transitionFork(f.ctx, tx, step, state, status); err != nil {
+			return err
+		}
+		if err = f.finalizer.Apply(f.ctx, tx, transition); err != nil {
+			return err
+		}
+		return f.fault("fork_completion_before_commit")
+	}); err != nil {
 		return err
 	}
-	if !sameForkTargets(accepted.Result.SandboxIDs, forkTargetIDs(step.Input)) {
-		return fmt.Errorf("%w: fork result destinations changed", errs.ErrManualRecovery)
-	}
-	result := accepted.Result
-	result.Error = step.State.Error
-	state := step.State
-	var status string
-	var transition operation.Transition
-	if step.State.Phase == "compensating" {
-		status = "failed"
-		state.Phase = "failed"
-		result.ResourceReady = false
-		transition = operation.Fail(step.OperationID, result)
-	} else {
-		status = "succeeded"
-		state.Phase = "complete"
-		result.ResourceReady = true
-		transition = operation.SucceedWithResult(step.OperationID, result)
-	}
-	if err = transitionFork(f.ctx, tx, step, state, status); err != nil {
-		return err
-	}
-	if err = f.finalizer.Apply(f.ctx, tx, transition); err != nil {
-		return err
-	}
-	if err = f.fault("fork_completion_before_commit"); err != nil {
-		return err
-	}
-	if err = tx.Commit(); err != nil {
-		return err
-	}
-	f.registry.DropOperationSecrets(append([]string{step.OperationID}, step.State.Batch.operationIDs()...)...)
+	f.registry.DropOperationSecrets(append([]string{
+		step.OperationID,
+	}, step.State.Batch.operationIDs()...)...)
 	return nil
 }
 
@@ -435,9 +410,15 @@ func (a forkCleanupAdmission) discardRequest() machine.DiscardRequest {
 
 func (a forkCleanupAdmission) releaseRequest() LifecycleRequest {
 	return LifecycleRequest{
-		Principal: authorization.Principal{Root: true, TenantID: a.Branch.Target.TenantID},
-		Key:       a.Group.OperationID + ":release:" + a.Branch.Target.ID,
-		Command:   operation.Intent{Action: "release", SandboxID: a.Branch.Target.ID},
+		Principal: authorization.Principal{
+			Root:     true,
+			TenantID: a.Branch.Target.TenantID,
+		},
+		Key: a.Group.OperationID + ":release:" + a.Branch.Target.ID,
+		Command: operation.Intent{
+			Action:    "release",
+			SandboxID: a.Branch.Target.ID,
+		},
 	}
 }
 
@@ -480,10 +461,16 @@ func (a forkCleanupAdmission) verifyRequest(source machine.ResourceStep, request
 	}
 	if source.Status == "failed" {
 		discard := a.discardRequest()
-		want := operation.Request{Action: "discard", Resource: &operation.ResourceRequest{
-			TenantID: discard.TenantID, Key: discard.Key, SandboxID: discard.SandboxID,
-			ExpectedInstance: discard.ExpectedInstance, SourceOperationID: discard.FailedOperationID,
-		}}
+		want := operation.Request{
+			Action: "discard",
+			Resource: &operation.ResourceRequest{
+				TenantID:          discard.TenantID,
+				Key:               discard.Key,
+				SandboxID:         discard.SandboxID,
+				ExpectedInstance:  discard.ExpectedInstance,
+				SourceOperationID: discard.FailedOperationID,
+			},
+		}
 		if request.Kind == "discard" && request.Candidate == branch.Child.Candidate && child.Key == discard.Key && request.Request.Equal(want) {
 			return nil
 		}
@@ -533,7 +520,10 @@ func (f *Forks) retireForkBranches(step ForkStep, batch *ForkBatch) error {
 		return fmt.Errorf("%w: fork retirement requires the allocated compensating batch", errs.ErrManualRecovery)
 	}
 	for _, branch := range batch.Branches {
-		cleanup := forkCleanupAdmission{Group: step, Branch: branch}
+		cleanup := forkCleanupAdmission{
+			Group:  step,
+			Branch: branch,
+		}
 		child, source, err := f.inspectForkRetirement(cleanup)
 		if err != nil {
 			return err
@@ -570,34 +560,34 @@ func (f *Forks) retireForkBranches(step ForkStep, batch *ForkBatch) error {
 func (f *Forks) inspectForkRetirement(a forkCleanupAdmission) (machine.ChildOperation, machine.ResourceStep, error) {
 	var child machine.ChildOperation
 	var source machine.ResourceStep
-	tx, err := f.store.Database.BeginTx(f.ctx, &sql.TxOptions{ReadOnly: true})
-	if err != nil {
-		return child, source, err
-	}
-	defer func() { _ = tx.Rollback() }()
-	source, err = a.retirementSource(f.ctx, tx)
-	if err != nil {
-		return child, source, err
-	}
-	child, status, err := machine.LoadChildOperationInTx(f.ctx, tx, a.Group.OperationID, a.role())
-	if err == nil {
-		return child, source, a.verifyRetirement(f.ctx, tx, source, child, status)
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return child, source, err
-	}
-	key := a.releaseRequest().Key
-	if source.Status == "failed" {
-		key = a.discardRequest().Key
-	}
-	_, err = operation.NewInTx(tx).OperationIDByTenantKey(f.ctx, a.Branch.Target.TenantID, key)
-	if err == nil {
-		return child, source, fmt.Errorf("%w: fork retirement lost its link to the admitted operation", errs.ErrManualRecovery)
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return child, source, err
-	}
-	return child, source, a.verifyLiveTarget(f.ctx, tx, source)
+	_, err := store.WithReadTx(f.ctx, f.store.Database, func(tx *sql.Tx) (struct{}, error) {
+		var err error
+		source, err = a.retirementSource(f.ctx, tx)
+		if err != nil {
+			return struct{}{}, err
+		}
+		var status string
+		child, status, err = machine.LoadChildOperationInTx(f.ctx, tx, a.Group.OperationID, a.role())
+		if err == nil {
+			return struct{}{}, a.verifyRetirement(f.ctx, tx, source, child, status)
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return struct{}{}, err
+		}
+		key := a.releaseRequest().Key
+		if source.Status == "failed" {
+			key = a.discardRequest().Key
+		}
+		_, err = operation.NewInTx(tx).OperationIDByTenantKey(f.ctx, a.Branch.Target.TenantID, key)
+		if err == nil {
+			return struct{}{}, fmt.Errorf("%w: fork retirement lost its link to the admitted operation", errs.ErrManualRecovery)
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return struct{}{}, err
+		}
+		return struct{}{}, a.verifyLiveTarget(f.ctx, tx, source)
+	})
+	return child, source, err
 }
 
 func (a forkCleanupAdmission) completeRetirement(ctx context.Context, tx *sql.Tx) error {
@@ -631,7 +621,11 @@ func (a forkCleanupAdmission) verifyRetirement(ctx context.Context, tx *sql.Tx, 
 		return fmt.Errorf("%w: fork retirement scope or outcome changed", errs.ErrManualRecovery)
 	}
 	if err = a.verifyRequest(source, machine.ResourceAdmission{
-		Child:     operation.State{ID: child.ID, Key: accepted.Key, Result: accepted.Result},
+		Child: operation.State{
+			ID:     child.ID,
+			Key:    accepted.Key,
+			Result: accepted.Result,
+		},
 		Kind:      child.Kind,
 		Candidate: child.Candidate,
 		Request:   accepted.Request,

@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"sync"
 
 	"github.com/woxQAQ/haven/execution"
 	"github.com/woxQAQ/haven/internal/errs"
@@ -30,7 +29,6 @@ type StopBackend interface {
 type Stops struct {
 	store            store.Handle
 	ctx              context.Context
-	storeWriteMu     *sync.Mutex
 	vmLifecycleLocks *execution.KeyedLocks[string]
 	lifetime         *execution.Lifetime
 	workers          *execution.Workers
@@ -56,7 +54,6 @@ func NewVMStops(state *store.State, dependencies VMStopsDependencies, fault func
 	return &Stops{
 		store:            state.Handle(),
 		ctx:              dependencies.Workers.Context(),
-		storeWriteMu:     dependencies.StoreWriteMu,
 		vmLifecycleLocks: dependencies.LifecycleLocks,
 		lifetime:         dependencies.Lifetime,
 		workers:          dependencies.Workers,

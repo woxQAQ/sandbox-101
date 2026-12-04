@@ -16,25 +16,18 @@ import (
 )
 
 func (vr *VMReclamation) releaseGenerationSet(step ResourceStep) ([]ResourceStep, error) {
-	vr.storeWriteMu.Lock()
-	defer vr.storeWriteMu.Unlock()
-	tx, err := vr.store.Database.BeginTx(vr.ctx, nil)
-	if err != nil {
-		return nil, err
-	}
-	defer func() {
-		_ = tx.Rollback()
-	}()
-	if _, err = vr.releaseProof(tx, step); err != nil {
-		return nil, err
-	}
-	source, err := LoadResourceStepInTx(vr.ctx, tx, step.Input.SourceOperation)
-	if err != nil {
-		return nil, err
-	}
-	return vr.proofs.CleanupGenerations(vr.ctx, tx, source, CostHolder{
-		Kind: "cleanup",
-		ID:   step.OperationID + ":resource",
+	return store.WithReadTx(vr.ctx, vr.store.Database, func(tx *sql.Tx) ([]ResourceStep, error) {
+		if _, err := vr.releaseProof(tx, step); err != nil {
+			return nil, err
+		}
+		source, err := LoadResourceStepInTx(vr.ctx, tx, step.Input.SourceOperation)
+		if err != nil {
+			return nil, err
+		}
+		return vr.proofs.CleanupGenerations(vr.ctx, tx, source, CostHolder{
+			Kind: "cleanup",
+			ID:   step.OperationID + ":resource",
+		})
 	})
 }
 
@@ -198,182 +191,65 @@ func (vr *VMReclamation) deletionIntent(step ResourceStep) (loom.DeletionIntent,
 	if err != nil {
 		return intent, err
 	}
-	vr.storeWriteMu.Lock()
-	defer vr.storeWriteMu.Unlock()
-	tx, err := vr.store.Database.BeginTx(vr.ctx, nil)
-	if err != nil {
-		return intent, err
-	}
-	defer func() {
-		_ = tx.Rollback()
-	}()
-	if _, err = vr.releaseProof(tx, step); err != nil {
-		return intent, err
-	}
-	if err = store.RecordDeletionReceipt(vr.ctx, tx, step.OperationID, step.Key, intent); err != nil {
-		return intent, err
-	}
-	if err = tx.Commit(); err != nil {
+	if err = store.WithWriteTx(vr.ctx, vr.store.Database, func(tx *sql.Tx) error {
+		if _, err = vr.releaseProof(tx, step); err != nil {
+			return err
+		}
+		return store.RecordDeletionReceipt(vr.ctx, tx, step.OperationID, step.Key, intent)
+	}); err != nil {
 		return intent, err
 	}
 	return intent, vr.fault("deletion_intent")
 }
 
 func (vr *VMReclamation) completeRelease(step ResourceStep) error {
-	vr.storeWriteMu.Lock()
-	defer vr.storeWriteMu.Unlock()
-	tx, err := vr.store.Database.BeginTx(vr.ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		_ = tx.Rollback()
-	}()
-	current, err := LoadResourceStepInTx(vr.ctx, tx, step.OperationID)
-	if err != nil {
-		return err
-	}
-	if operation.IsTerminal(current.Status) {
-		return nil
-	}
-	if current.Hash != step.Hash || !reflect.DeepEqual(current.State, step.State) || current.State.Phase != "files_removed" {
-		return fmt.Errorf("release completion intent changed")
-	}
-	if _, err = vr.releaseProof(tx, step); err != nil {
-		return err
-	}
-	input := step.Input
-	source, err := LoadResourceStepInTx(vr.ctx, tx, input.SourceOperation)
-	if err != nil {
-		return err
-	}
-	generations, err := vr.proofs.CleanupGenerations(vr.ctx, tx, source, CostHolder{
-		Kind: "cleanup",
-		ID:   step.OperationID + ":resource",
-	})
-	if err != nil {
-		return err
-	}
-	for _, capture := range step.Input.Captures {
-		if err = store.RequireOne(dbgen.New(tx).CompleteTransferredCleanup(vr.ctx, dbgen.CompleteTransferredCleanupParams{
-			ID:          "capture:" + capture.OperationID,
-			OperationID: capture.OperationID,
-		})); err != nil {
-			return err
-		}
-	}
-	if err = vr.proofs.RetireVMPolicy(vr.ctx, tx, generations, step.OperationID); err != nil {
-		return err
-	}
-	for _, generation := range generations {
-		if err = retireGeneration(vr.ctx, tx, generation, vr.proofs.Snapshots()); err != nil {
-			return err
-		}
-	}
-	// The guarded VM row delete below retires the logical runtime charge; the
-	// retired generations already released their own peaks.
-	if err = store.RequireOne(dbgen.New(tx).DeleteStopped(vr.ctx, dbgen.DeleteStoppedParams{
-		ID:              step.Candidate,
-		CurrentInstance: step.ExpectedInstance,
-		OperationID: sql.NullString{
-			String: step.OperationID,
-			Valid:  true,
-		},
-	})); err != nil {
-		return err
-	}
-	if err = store.RequireOne(dbgen.New(tx).RetireDeletionReceipt(vr.ctx, dbgen.RetireDeletionReceiptParams{
-		Path:        input.Resource.Dir,
-		OperationID: step.OperationID,
-		StepKey:     step.Key,
-	})); err != nil {
-		return err
-	}
-	if err = store.RequireOne(dbgen.New(tx).CompletePendingCleanup(vr.ctx, dbgen.CompletePendingCleanupParams{
-		ID:          "cleanup:" + step.OperationID,
-		OperationID: step.OperationID,
-	})); err != nil {
-		return err
-	}
-	// Cost retirement follows the last row that could answer for it: the slot
-	// unless a frozen sleep/claim destination continues it, and every generation
-	// disk once its generation is retired and this step no longer holds the VM.
-	charges := []quota.Cost{}
-	if input.SlotDestination == nil {
-		charges = append(charges, quota.Cost{
-			CostIdentity: quota.CostIdentity{
-				TenantID:        input.TenantID,
-				Kind:            input.SlotBudget.Kind,
-				Key:             input.SandboxID,
-				SourceOperation: input.SlotOperation,
-			},
-			Slots: input.SlotBudget.Units,
-		})
-	}
-	for _, generation := range generations {
-		charges = append(charges, quota.Cost{
-			CostIdentity: quota.CostIdentity{
-				TenantID:        input.TenantID,
-				Kind:            "vm_disk",
-				Key:             generation.Input.DiskKey,
-				SourceOperation: generation.OperationID,
-			},
-			StorageMiB: generation.Input.Resource.Config.Shape.DiskMiB,
-		})
-	}
-	for _, charge := range charges {
-		count, err := CountCostHolders(vr.ctx, tx, charge.CostIdentity)
-		if err != nil || count != 0 {
-			return fmt.Errorf("release cost custody changed: %v", err)
-		}
-		if err = quota.RetireMatchingCost(vr.ctx, tx, charge); err != nil {
-			return err
-		}
-	}
-	next := step.State
-	next.Phase = "complete"
-	if err = transitionResource(vr.ctx, tx, current, next, "succeeded"); err != nil {
-		return err
-	}
-	if err = operation.NewInTx(tx).MarkSucceeded(vr.ctx, step.OperationID); err != nil {
-		return err
-	}
-	if err = vr.collaborator.CompleteRelease(vr.ctx, tx, step); err != nil {
-		return err
-	}
-	if err = vr.fault("release_completion_before_commit"); err != nil {
-		return err
-	}
-	if err = tx.Commit(); err != nil {
-		return err
-	}
-	return vr.fault("release_completed")
-}
-
-func (vr *VMReclamation) markRelease(step *ResourceStep, phase string) error {
-	next := step.State
-	next.Phase = phase
-	vr.storeWriteMu.Lock()
-	defer vr.storeWriteMu.Unlock()
-	tx, err := vr.store.Database.BeginTx(vr.ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		_ = tx.Rollback()
-	}()
-	if _, err = vr.releaseProof(tx, *step); err != nil {
-		return err
-	}
-	if err = transitionResource(vr.ctx, tx, *step, next, "running"); err != nil {
-		return err
-	}
-	if phase == "stopped" {
-		_, _, _, err := LoadVMInTx(vr.ctx, tx, *step)
+	alreadyTerminal := false
+	if err := store.WithWriteTx(vr.ctx, vr.store.Database, func(tx *sql.Tx) error {
+		current, err := LoadResourceStepInTx(vr.ctx, tx, step.OperationID)
 		if err != nil {
 			return err
 		}
-		if err = store.RequireOne(dbgen.New(tx).RecordStopped(vr.ctx, dbgen.RecordStoppedParams{
+		if operation.IsTerminal(current.Status) {
+			alreadyTerminal = true
+			return nil
+		}
+		if current.Hash != step.Hash || !reflect.DeepEqual(current.State, step.State) || current.State.Phase != "files_removed" {
+			return fmt.Errorf("release completion intent changed")
+		}
+		if _, err = vr.releaseProof(tx, step); err != nil {
+			return err
+		}
+		input := step.Input
+		source, err := LoadResourceStepInTx(vr.ctx, tx, input.SourceOperation)
+		if err != nil {
+			return err
+		}
+		generations, err := vr.proofs.CleanupGenerations(vr.ctx, tx, source, CostHolder{
+			Kind: "cleanup",
+			ID:   step.OperationID + ":resource",
+		})
+		if err != nil {
+			return err
+		}
+		for _, capture := range step.Input.Captures {
+			if err = store.RequireOne(dbgen.New(tx).CompleteTransferredCleanup(vr.ctx, dbgen.CompleteTransferredCleanupParams{
+				ID:          "capture:" + capture.OperationID,
+				OperationID: capture.OperationID,
+			})); err != nil {
+				return err
+			}
+		}
+		if err = vr.proofs.RetireVMPolicy(vr.ctx, tx, generations, step.OperationID); err != nil {
+			return err
+		}
+		for _, generation := range generations {
+			if err = retireGeneration(vr.ctx, tx, generation, vr.proofs.Snapshots()); err != nil {
+				return err
+			}
+		}
+		// The guarded VM row delete below retires the logical runtime charge; the
+		// retired generations already released their own peaks.
+		if err = store.RequireOne(dbgen.New(tx).DeleteStopped(vr.ctx, dbgen.DeleteStoppedParams{
 			ID:              step.Candidate,
 			CurrentInstance: step.ExpectedInstance,
 			OperationID: sql.NullString{
@@ -383,8 +259,103 @@ func (vr *VMReclamation) markRelease(step *ResourceStep, phase string) error {
 		})); err != nil {
 			return err
 		}
+		if err = store.RequireOne(dbgen.New(tx).RetireDeletionReceipt(vr.ctx, dbgen.RetireDeletionReceiptParams{
+			Path:        input.Resource.Dir,
+			OperationID: step.OperationID,
+			StepKey:     step.Key,
+		})); err != nil {
+			return err
+		}
+		if err = store.RequireOne(dbgen.New(tx).CompletePendingCleanup(vr.ctx, dbgen.CompletePendingCleanupParams{
+			ID:          "cleanup:" + step.OperationID,
+			OperationID: step.OperationID,
+		})); err != nil {
+			return err
+		}
+		// Cost retirement follows the last row that could answer for it: the slot
+		// unless a frozen sleep/claim destination continues it, and every generation
+		// disk once its generation is retired and this step no longer holds the VM.
+		charges := []quota.Cost{}
+		if input.SlotDestination == nil {
+			charges = append(charges, quota.Cost{
+				CostIdentity: quota.CostIdentity{
+					TenantID:        input.TenantID,
+					Kind:            input.SlotBudget.Kind,
+					Key:             input.SandboxID,
+					SourceOperation: input.SlotOperation,
+				},
+				Slots: input.SlotBudget.Units,
+			})
+		}
+		for _, generation := range generations {
+			charges = append(charges, quota.Cost{
+				CostIdentity: quota.CostIdentity{
+					TenantID:        input.TenantID,
+					Kind:            "vm_disk",
+					Key:             generation.Input.DiskKey,
+					SourceOperation: generation.OperationID,
+				},
+				StorageMiB: generation.Input.Resource.Config.Shape.DiskMiB,
+			})
+		}
+		for _, charge := range charges {
+			count, err := CountCostHolders(vr.ctx, tx, charge.CostIdentity)
+			if err != nil || count != 0 {
+				return fmt.Errorf("release cost custody changed: %v", err)
+			}
+			if err = quota.RetireMatchingCost(vr.ctx, tx, charge); err != nil {
+				return err
+			}
+		}
+		next := step.State
+		next.Phase = "complete"
+		if err = transitionResource(vr.ctx, tx, current, next, "succeeded"); err != nil {
+			return err
+		}
+		if err = operation.NewInTx(tx).MarkSucceeded(vr.ctx, step.OperationID); err != nil {
+			return err
+		}
+		if err = vr.collaborator.CompleteRelease(vr.ctx, tx, step); err != nil {
+			return err
+		}
+		return vr.fault("release_completion_before_commit")
+	}); err != nil {
+		return err
 	}
-	if err = tx.Commit(); err != nil {
+	if alreadyTerminal {
+		return nil
+	}
+	return vr.fault("release_completed")
+}
+
+func (vr *VMReclamation) markRelease(step *ResourceStep, phase string) error {
+	next := step.State
+	next.Phase = phase
+	if err := store.WithWriteTx(vr.ctx, vr.store.Database, func(tx *sql.Tx) error {
+		if _, err := vr.releaseProof(tx, *step); err != nil {
+			return err
+		}
+		if err := transitionResource(vr.ctx, tx, *step, next, "running"); err != nil {
+			return err
+		}
+		if phase == "stopped" {
+			_, _, _, err := LoadVMInTx(vr.ctx, tx, *step)
+			if err != nil {
+				return err
+			}
+			if err = store.RequireOne(dbgen.New(tx).RecordStopped(vr.ctx, dbgen.RecordStoppedParams{
+				ID:              step.Candidate,
+				CurrentInstance: step.ExpectedInstance,
+				OperationID: sql.NullString{
+					String: step.OperationID,
+					Valid:  true,
+				},
+			})); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
 		return err
 	}
 	step.State, step.Status = next, "running"

@@ -28,7 +28,8 @@ func TestHavenImageCatalogRejectsOrphansAndChangedMaterialization(t *testing.T) 
 	if _, err = service.Provisioning.AdmitCold(ctx, machine.FreshRequest{
 		TenantID: "tenant",
 		Key:      "orphan",
-		Image:    testfixture.ColdImage, Shape: testfixture.ColdShape,
+		Image:    testfixture.ColdImage,
+		Shape:    testfixture.ColdShape,
 	}); err == nil || backend.Count("prepare") != 0 {
 		t.Fatal("filesystem-only image granted provisioning authority", err)
 	}
@@ -47,7 +48,8 @@ func TestHavenImageCatalogRejectsOrphansAndChangedMaterialization(t *testing.T) 
 	if _, err = service.Provisioning.AdmitCold(ctx, machine.FreshRequest{
 		TenantID: "tenant",
 		Key:      "changed",
-		Image:    testfixture.ColdImage, Shape: testfixture.ColdShape,
+		Image:    testfixture.ColdImage,
+		Shape:    testfixture.ColdShape,
 	}); err == nil || backend.Count("prepare") != before {
 		t.Fatal("changed file materialization granted provisioning authority", err)
 	}

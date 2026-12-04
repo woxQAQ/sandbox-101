@@ -1,8 +1,6 @@
 package sandbox
 
 import (
-	"sync/atomic"
-
 	"github.com/woxQAQ/haven/ephemeral"
 	"github.com/woxQAQ/haven/execution"
 	"github.com/woxQAQ/haven/machine"
@@ -19,7 +17,6 @@ type Shared struct {
 	Finalizer              *operation.Finalizer
 	CommandIdentity        *operation.RetryIdentity
 	AdmissionPolicy        *AdmissionPolicy
-	Availability           *atomic.Bool
 	OperationMonitor       *operation.Monitor
 	DirectPolicies         *machine.DirectPolicies
 	ChildOperations        *machine.ChildOperations

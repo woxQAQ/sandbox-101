@@ -75,16 +75,22 @@ func signLeafCert(ca tls.Certificate, host string) (*tls.Certificate, error) {
 		Subject: pkix.Name{
 			CommonName: host,
 		},
-		NotBefore:             now.Add(-time.Hour),
-		NotAfter:              now.Add(24 * time.Hour),
-		KeyUsage:              x509.KeyUsageDigitalSignature,
-		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		NotBefore: now.Add(-time.Hour),
+		NotAfter:  now.Add(24 * time.Hour),
+		KeyUsage:  x509.KeyUsageDigitalSignature,
+		ExtKeyUsage: []x509.ExtKeyUsage{
+			x509.ExtKeyUsageServerAuth,
+		},
 		BasicConstraintsValid: true,
 	}
 	if ip, err := netip.ParseAddr(host); err == nil {
-		template.IPAddresses = []net.IP{ip.Unmap().AsSlice()}
+		template.IPAddresses = []net.IP{
+			ip.Unmap().AsSlice(),
+		}
 	} else {
-		template.DNSNames = []string{host}
+		template.DNSNames = []string{
+			host,
+		}
 	}
 	der, err := x509.CreateCertificate(rand.Reader, template, ca.Leaf, &key.PublicKey, ca.PrivateKey)
 	if err != nil {
@@ -95,9 +101,12 @@ func signLeafCert(ca tls.Certificate, host string) (*tls.Certificate, error) {
 		return nil, errors.New("egress: leaf certificate parse failed")
 	}
 	return &tls.Certificate{
-		Certificate: [][]byte{der, ca.Certificate[0]},
-		PrivateKey:  key,
-		Leaf:        leaf,
+		Certificate: [][]byte{
+			der,
+			ca.Certificate[0],
+		},
+		PrivateKey: key,
+		Leaf:       leaf,
 	}, nil
 }
 

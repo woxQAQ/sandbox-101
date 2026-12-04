@@ -23,37 +23,26 @@ func captureDiscardPaths(step CaptureDiscardStep) []string {
 }
 
 func (cd *CaptureDiscard) checkCaptureDiscard(step CaptureDiscardStep) error {
-	cd.storeWriteMu.Lock()
-	defer cd.storeWriteMu.Unlock()
-	tx, err := cd.store.Database.BeginTx(cd.ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		_ = tx.Rollback()
-	}()
-	current, err := LoadCaptureDiscard(cd.ctx, tx, step.OperationID)
-	if err != nil {
-		return err
-	}
-	if !reflect.DeepEqual(current, step) {
-		return fmt.Errorf("capture discard current intent changed")
-	}
-	return cd.captureDiscardProof(cd.ctx, tx, step)
+	_, err := store.WithReadTx(cd.ctx, cd.store.Database, func(tx *sql.Tx) (struct{}, error) {
+		current, err := LoadCaptureDiscard(cd.ctx, tx, step.OperationID)
+		if err != nil {
+			return struct{}{}, err
+		}
+		if !reflect.DeepEqual(current, step) {
+			return struct{}{}, fmt.Errorf("capture discard current intent changed")
+		}
+		return struct{}{}, cd.captureDiscardProof(cd.ctx, tx, step)
+	})
+	return err
 }
 
 func (cd *CaptureDiscard) inspectCaptureDiscardSource(step CaptureDiscardStep) error {
-	cd.storeWriteMu.Lock()
-	tx, err := cd.store.Database.BeginTx(cd.ctx, nil)
-	var history []ResourceStep
-	if err == nil {
-		err = cd.captureDiscardProof(cd.ctx, tx, step)
-		if err == nil {
-			history, err = cd.proofs.GenerationHistory(cd.ctx, tx, step.Input.Source.Input.Source)
+	history, err := store.WithReadTx(cd.ctx, cd.store.Database, func(tx *sql.Tx) ([]ResourceStep, error) {
+		if err := cd.captureDiscardProof(cd.ctx, tx, step); err != nil {
+			return nil, err
 		}
-		err = errors.Join(err, tx.Rollback())
-	}
-	cd.storeWriteMu.Unlock()
+		return cd.proofs.GenerationHistory(cd.ctx, tx, step.Input.Source.Input.Source)
+	})
 	if err != nil {
 		return err
 	}
@@ -98,43 +87,32 @@ func (cd *CaptureDiscard) captureDiscardReceipts(step *CaptureDiscardStep) ([]lo
 	if err = loom.VerifyCaptureDeletion(intents, paths[0], paths[1], source.State.Boundary); err != nil {
 		return nil, err
 	}
-	cd.storeWriteMu.Lock()
-	defer cd.storeWriteMu.Unlock()
-	tx, err := cd.store.Database.BeginTx(cd.ctx, nil)
-	if err != nil {
-		return nil, err
-	}
-	defer func() {
-		_ = tx.Rollback()
-	}()
-	current, err := LoadCaptureDiscard(cd.ctx, tx, step.OperationID)
-	if err != nil {
-		return nil, err
-	}
-	if !reflect.DeepEqual(current, *step) {
-		return nil, fmt.Errorf("capture discard receipt intent changed")
-	}
-	if err = cd.captureDiscardProof(cd.ctx, tx, *step); err != nil {
-		return nil, err
-	}
-
-	for _, intent := range intents {
-		if err = store.RecordDeletionReceipt(cd.ctx, tx, step.OperationID, "capture_discard", intent); err != nil {
-			return nil, err
+	if err = store.WithWriteTx(cd.ctx, cd.store.Database, func(tx *sql.Tx) error {
+		current, err := LoadCaptureDiscard(cd.ctx, tx, step.OperationID)
+		if err != nil {
+			return err
 		}
-	}
-	if err = operation.AdvancePhase(cd.ctx, tx, operation.PhaseChange{
-		OperationID:    step.OperationID,
-		StepKey:        "capture_discard",
-		InputHash:      step.Hash,
-		PreviousStatus: "pending",
-		PreviousPhase:  step.Phase,
-		NextStatus:     "running",
-		NextPhase:      "deleting",
+		if !reflect.DeepEqual(current, *step) {
+			return fmt.Errorf("capture discard receipt intent changed")
+		}
+		if err = cd.captureDiscardProof(cd.ctx, tx, *step); err != nil {
+			return err
+		}
+		for _, intent := range intents {
+			if err = store.RecordDeletionReceipt(cd.ctx, tx, step.OperationID, "capture_discard", intent); err != nil {
+				return err
+			}
+		}
+		return operation.AdvancePhase(cd.ctx, tx, operation.PhaseChange{
+			OperationID:    step.OperationID,
+			StepKey:        "capture_discard",
+			InputHash:      step.Hash,
+			PreviousStatus: "pending",
+			PreviousPhase:  step.Phase,
+			NextStatus:     "running",
+			NextPhase:      "deleting",
+		})
 	}); err != nil {
-		return nil, err
-	}
-	if err = tx.Commit(); err != nil {
 		return nil, err
 	}
 	step.Phase = "deleting"
@@ -210,30 +188,20 @@ func (cd *CaptureDiscard) runCaptureDiscard(step CaptureDiscardStep) error {
 }
 
 func (cd *CaptureDiscard) markCaptureDiscardRemoved(step *CaptureDiscardStep) error {
-	cd.storeWriteMu.Lock()
-	defer cd.storeWriteMu.Unlock()
-	tx, err := cd.store.Database.BeginTx(cd.ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		_ = tx.Rollback()
-	}()
-	if err = cd.captureDiscardProof(cd.ctx, tx, *step); err != nil {
-		return err
-	}
-	if err = operation.AdvancePhase(cd.ctx, tx, operation.PhaseChange{
-		OperationID:    step.OperationID,
-		StepKey:        "capture_discard",
-		InputHash:      step.Hash,
-		PreviousStatus: "running",
-		PreviousPhase:  step.Phase,
-		NextStatus:     "running",
-		NextPhase:      "files_removed",
+	if err := store.WithWriteTx(cd.ctx, cd.store.Database, func(tx *sql.Tx) error {
+		if err := cd.captureDiscardProof(cd.ctx, tx, *step); err != nil {
+			return err
+		}
+		return operation.AdvancePhase(cd.ctx, tx, operation.PhaseChange{
+			OperationID:    step.OperationID,
+			StepKey:        "capture_discard",
+			InputHash:      step.Hash,
+			PreviousStatus: "running",
+			PreviousPhase:  step.Phase,
+			NextStatus:     "running",
+			NextPhase:      "files_removed",
+		})
 	}); err != nil {
-		return err
-	}
-	if err = tx.Commit(); err != nil {
 		return err
 	}
 	step.Phase = "files_removed"
@@ -241,106 +209,96 @@ func (cd *CaptureDiscard) markCaptureDiscardRemoved(step *CaptureDiscardStep) er
 }
 
 func (cd *CaptureDiscard) completeCaptureDiscard(step CaptureDiscardStep) error {
-	cd.storeWriteMu.Lock()
-	defer cd.storeWriteMu.Unlock()
-	tx, err := cd.store.Database.BeginTx(cd.ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		_ = tx.Rollback()
-	}()
-	current, err := LoadCaptureDiscard(cd.ctx, tx, step.OperationID)
-	if err != nil {
-		return err
-	}
-	if !reflect.DeepEqual(current, step) || step.Phase != "files_removed" {
-		return fmt.Errorf("capture discard completion changed")
-	}
-	if err = cd.captureDiscardProof(cd.ctx, tx, step); err != nil {
-		return err
-	}
-	source := step.Input.Source
-	publication := source.Input.Snapshot
-	resource := source.Input.Source
-	operations := operation.NewInTx(tx)
-	// The retired snapshot row is the only record of its capture peak, so the
-	// guarded delete below retires that charge in the same write.
-	if err = store.RequireOne(dbgen.New(tx).DeleteSnapshot(cd.ctx, dbgen.DeleteSnapshotParams{
-		ID:                 publication.ID,
-		CaptureOperationID: publication.OperationID,
-		TenantID:           publication.TenantID,
-		SourceVmID:         publication.SourceVM,
-		SourceInstance:     publication.SourceInstance,
-		Directory:          publication.Dir,
-	})); err != nil {
-		return err
-	}
-	if err = store.RequireOne(dbgen.New(tx).CompleteTransferredCleanup(cd.ctx, dbgen.CompleteTransferredCleanupParams{
-		ID:          "capture:" + source.OperationID,
-		OperationID: source.OperationID,
-	})); err != nil {
-		return err
-	}
-	if err = store.RequireOne(dbgen.New(tx).CompletePendingCleanup(cd.ctx, dbgen.CompletePendingCleanupParams{
-		ID:          "capture_discard:" + step.OperationID,
-		OperationID: step.OperationID,
-	})); err != nil {
-		return err
-	}
-	// The staging budget retires last: the failed capture's own cleanup is
-	// transferred, this discard step's cleanup is done, and the snapshot catalog
-	// row is gone.
-	staging := quota.CostIdentity{
-		TenantID:        publication.TenantID,
-		Kind:            "pending_storage",
-		Key:             source.OperationID + ":capture",
-		SourceOperation: source.OperationID,
-	}
-	count, err := CountCostHolders(cd.ctx, tx, staging)
-	if err != nil || count != 0 {
-		return fmt.Errorf("capture discard cost custody changed: %v", err)
-	}
-	if err = quota.RetireCost(cd.ctx, tx, staging); err != nil {
-		return err
-	}
-	if err = store.RequireOne(dbgen.New(tx).ReleaseStoppedOwnership(cd.ctx, dbgen.ReleaseStoppedOwnershipParams{
-		ID:              resource.Candidate,
-		CurrentInstance: step.Input.Request.ExpectedInstance,
-		OperationID: sql.NullString{
-			String: step.OperationID,
-			Valid:  true,
-		},
-	})); err != nil {
-		return err
-	}
-	for _, path := range captureDiscardPaths(step) {
-		if err = store.RequireOne(dbgen.New(tx).RetireDeletionReceipt(cd.ctx, dbgen.RetireDeletionReceiptParams{
-			Path:        path,
-			OperationID: step.OperationID,
-			StepKey:     "capture_discard",
+	if err := store.WithWriteTx(cd.ctx, cd.store.Database, func(tx *sql.Tx) error {
+		current, err := LoadCaptureDiscard(cd.ctx, tx, step.OperationID)
+		if err != nil {
+			return err
+		}
+		if !reflect.DeepEqual(current, step) || step.Phase != "files_removed" {
+			return fmt.Errorf("capture discard completion changed")
+		}
+		if err = cd.captureDiscardProof(cd.ctx, tx, step); err != nil {
+			return err
+		}
+		source := step.Input.Source
+		publication := source.Input.Snapshot
+		resource := source.Input.Source
+		operations := operation.NewInTx(tx)
+		// The retired snapshot row is the only record of its capture peak, so the
+		// guarded delete below retires that charge in the same write.
+		if err = store.RequireOne(dbgen.New(tx).DeleteSnapshot(cd.ctx, dbgen.DeleteSnapshotParams{
+			ID:                 publication.ID,
+			CaptureOperationID: publication.OperationID,
+			TenantID:           publication.TenantID,
+			SourceVmID:         publication.SourceVM,
+			SourceInstance:     publication.SourceInstance,
+			Directory:          publication.Dir,
 		})); err != nil {
 			return err
 		}
-	}
-	if err = operation.AdvancePhase(cd.ctx, tx, operation.PhaseChange{
-		OperationID:    step.OperationID,
-		StepKey:        "capture_discard",
-		InputHash:      step.Hash,
-		PreviousStatus: "running",
-		PreviousPhase:  step.Phase,
-		NextStatus:     "succeeded",
-		NextPhase:      "complete",
+		if err = store.RequireOne(dbgen.New(tx).CompleteTransferredCleanup(cd.ctx, dbgen.CompleteTransferredCleanupParams{
+			ID:          "capture:" + source.OperationID,
+			OperationID: source.OperationID,
+		})); err != nil {
+			return err
+		}
+		if err = store.RequireOne(dbgen.New(tx).CompletePendingCleanup(cd.ctx, dbgen.CompletePendingCleanupParams{
+			ID:          "capture_discard:" + step.OperationID,
+			OperationID: step.OperationID,
+		})); err != nil {
+			return err
+		}
+		// The staging budget retires last: the failed capture's own cleanup is
+		// transferred, this discard step's cleanup is done, and the snapshot catalog
+		// row is gone.
+		staging := quota.CostIdentity{
+			TenantID:        publication.TenantID,
+			Kind:            "pending_storage",
+			Key:             source.OperationID + ":capture",
+			SourceOperation: source.OperationID,
+		}
+		count, err := CountCostHolders(cd.ctx, tx, staging)
+		if err != nil || count != 0 {
+			return fmt.Errorf("capture discard cost custody changed: %v", err)
+		}
+		if err = quota.RetireCost(cd.ctx, tx, staging); err != nil {
+			return err
+		}
+		if err = store.RequireOne(dbgen.New(tx).ReleaseStoppedOwnership(cd.ctx, dbgen.ReleaseStoppedOwnershipParams{
+			ID:              resource.Candidate,
+			CurrentInstance: step.Input.Request.ExpectedInstance,
+			OperationID: sql.NullString{
+				String: step.OperationID,
+				Valid:  true,
+			},
+		})); err != nil {
+			return err
+		}
+		for _, path := range captureDiscardPaths(step) {
+			if err = store.RequireOne(dbgen.New(tx).RetireDeletionReceipt(cd.ctx, dbgen.RetireDeletionReceiptParams{
+				Path:        path,
+				OperationID: step.OperationID,
+				StepKey:     "capture_discard",
+			})); err != nil {
+				return err
+			}
+		}
+		if err = operation.AdvancePhase(cd.ctx, tx, operation.PhaseChange{
+			OperationID:    step.OperationID,
+			StepKey:        "capture_discard",
+			InputHash:      step.Hash,
+			PreviousStatus: "running",
+			PreviousPhase:  step.Phase,
+			NextStatus:     "succeeded",
+			NextPhase:      "complete",
+		}); err != nil {
+			return err
+		}
+		if err = operations.MarkSucceeded(cd.ctx, step.OperationID); err != nil {
+			return err
+		}
+		return cd.fault("capture_discard_completion_before_commit")
 	}); err != nil {
-		return err
-	}
-	if err = operations.MarkSucceeded(cd.ctx, step.OperationID); err != nil {
-		return err
-	}
-	if err = cd.fault("capture_discard_completion_before_commit"); err != nil {
-		return err
-	}
-	if err = tx.Commit(); err != nil {
 		return err
 	}
 	return cd.fault("capture_discard_completed")

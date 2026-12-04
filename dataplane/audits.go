@@ -3,7 +3,6 @@ package dataplane
 import (
 	"context"
 	"fmt"
-	"sync"
 
 	"github.com/woxQAQ/haven/audit"
 	"github.com/woxQAQ/haven/execution"
@@ -12,20 +11,18 @@ import (
 
 // Audits commits sanitized proxy events to the node-private JSONL audit log
 // before credential substitution. The writer owns serialization, rotation and
-// fsync; this service keeps the data-plane admission, business mutex and
-// shutdown custody.
+// fsync; Lifetime custody prevents App.Close from closing the audit writer
+// while any append is in flight.
 type Audits struct {
 	writer         *audit.Writer
-	storeWriteMu   *sync.Mutex
 	lifetime       *execution.Lifetime
 	manualRecovery bool
 }
 
 // NewAudits binds the audit log writer for one Haven process.
-func NewAudits(writer *audit.Writer, storeWriteMu *sync.Mutex, lifetime *execution.Lifetime, manualRecovery bool) *Audits {
+func NewAudits(writer *audit.Writer, lifetime *execution.Lifetime, manualRecovery bool) *Audits {
 	return &Audits{
 		writer:         writer,
-		storeWriteMu:   storeWriteMu,
 		lifetime:       lifetime,
 		manualRecovery: manualRecovery,
 	}
@@ -40,7 +37,5 @@ func (a *Audits) Audit(ctx context.Context, event any) error {
 		return fmt.Errorf("%w: sandbox data admission is closed", errs.ErrConflict)
 	}
 	defer a.lifetime.End()
-	a.storeWriteMu.Lock()
-	defer a.storeWriteMu.Unlock()
 	return a.writer.Append(event)
 }

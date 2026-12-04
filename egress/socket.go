@@ -12,7 +12,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/woxQAQ/haven/loom/unixsocket"
+	"github.com/woxQAQ/haven/internal/unixsock"
 )
 
 func (b *binding) listenUnix(path string) (net.Listener, error) {
@@ -23,7 +23,7 @@ func (b *binding) listenUnix(path string) (net.Listener, error) {
 			return nil, errors.New("egress: proxy path already exists")
 		}
 		probe, stop := context.WithTimeout(b.ctx, 100*time.Millisecond)
-		c, dialErr := unixsocket.Dial(probe, path)
+		c, dialErr := unixsock.Dial(probe, path)
 		stop()
 		if c != nil {
 			_ = c.Close()
@@ -45,7 +45,7 @@ func (b *binding) listenUnix(path string) (net.Listener, error) {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, errors.New("egress: proxy path inaccessible")
 	}
-	ln, err := unixsocket.Listen(path)
+	ln, err := unixsock.Listen(path)
 	if err != nil {
 		return nil, errors.New("egress: cannot bind proxy socket")
 	}

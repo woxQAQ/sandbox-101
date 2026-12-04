@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
-	"sync"
 
 	"github.com/woxQAQ/haven/execution"
 	"github.com/woxQAQ/haven/internal/errs"
@@ -21,7 +20,6 @@ import (
 type CaptureDiscard struct {
 	store        store.Handle
 	ctx          context.Context
-	storeWriteMu *sync.Mutex
 	steps        vmSteps[CaptureDiscardStep]
 	lifetime     *execution.Lifetime
 	workers      *execution.Workers
@@ -45,9 +43,8 @@ func NewCaptureDiscard(state *store.State, dependencies CaptureDiscardDependenci
 		panic("haven/machine: NewCaptureDiscard requires Collaborator.ReadSandbox")
 	}
 	return &CaptureDiscard{
-		store:        state.Handle(),
-		ctx:          dependencies.Workers.Context(),
-		storeWriteMu: dependencies.StoreWriteMu,
+		store: state.Handle(),
+		ctx:   dependencies.Workers.Context(),
 		steps: vmSteps[CaptureDiscardStep]{
 			vmLifecycleLocks: dependencies.LifecycleLocks,
 			load: func(ctx context.Context, id string) (CaptureDiscardStep, error) {

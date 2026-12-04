@@ -159,98 +159,86 @@ func (i *Images) AdmitCleanup(ctx context.Context, principal authorization.Princ
 		input.ResourceID = request.CacheBuilder + ":" + request.CacheDiffID
 		input.Cache = &cache
 	}
-	i.storeWriteMu.Lock()
-	defer i.storeWriteMu.Unlock()
-	if err := i.admissionGate.Check(); err != nil {
-		return empty, err
-	}
-	tx, err := i.database.BeginTx(ctx, nil)
-	if err != nil {
-		return empty, err
-	}
-	defer func() {
-		_ = tx.Rollback()
-	}()
-	if err = imageCleanupFence(ctx, tx, input.Kind, input.ResourceID); err != nil {
-		return empty, err
-	}
-	if input.Source != nil {
-		current, err := readImageImport(ctx, tx, input.Source.OperationID)
-		if err != nil {
-			return empty, err
+	var accepted operation.State
+	if err := store.WithWriteTxIf(ctx, i.database, i.admissionGate.Check, func(tx *sql.Tx) error {
+		if err := imageCleanupFence(ctx, tx, input.Kind, input.ResourceID); err != nil {
+			return err
 		}
-		if !reflect.DeepEqual(current, *input.Source) {
-			return empty, fmt.Errorf("%w: original image import changed", errs.ErrConflict)
+		if input.Source != nil {
+			current, err := readImageImport(ctx, tx, input.Source.OperationID)
+			if err != nil {
+				return err
+			}
+			if !reflect.DeepEqual(current, *input.Source) {
+				return fmt.Errorf("%w: original image import changed", errs.ErrConflict)
+			}
+			count, err := dbgen.New(tx).CountPendingOwnedCleanup(ctx, dbgen.CountPendingOwnedCleanupParams{
+				ID:           "image_import:" + current.OperationID,
+				OperationID:  current.OperationID,
+				ResourceKind: "image_import",
+			})
+			if err != nil {
+				return err
+			}
+			if count != 1 {
+				return fmt.Errorf("%w: image import lacks pending cleanup responsibility", errs.ErrConflict)
+			}
+		} else {
+			current, err := loadImageCacheInTx(ctx, tx, request.CacheBuilder, request.CacheDiffID)
+			if err != nil {
+				return err
+			}
+			if !reflect.DeepEqual(current, *input.Cache) {
+				return fmt.Errorf("%w: cache ownership changed", errs.ErrConflict)
+			}
+			live, err := imageCacheLiveInTx(ctx, tx, current.Witness)
+			if err != nil {
+				return err
+			}
+			if live {
+				return fmt.Errorf("%w: image cache has live consumers", errs.ErrConflict)
+			}
 		}
-		count, err := dbgen.New(tx).CountPendingOwnedCleanup(ctx, dbgen.CountPendingOwnedCleanupParams{
-			ID:           "image_import:" + current.OperationID,
-			OperationID:  current.OperationID,
-			ResourceKind: "image_import",
-		})
-		if err != nil {
-			return empty, err
+		accepted = operation.State{
+			ID:     operation.NewID("op-"),
+			Key:    key,
+			Status: "pending",
 		}
-		if count != 1 {
-			return empty, fmt.Errorf("%w: image import lacks pending cleanup responsibility", errs.ErrConflict)
+		payload := operation.Encode(input)
+		operations := operation.NewInTx(tx)
+		if err := operations.RecordAdmission(ctx, operation.Admission{
+			ID:        accepted.ID,
+			ScopeKind: "node",
+			Key:       key,
+			Request:   frozen,
+			Result:    accepted.Result,
+		}); err != nil {
+			return err
 		}
-	} else {
-		current, err := loadImageCacheInTx(ctx, tx, request.CacheBuilder, request.CacheDiffID)
-		if err != nil {
-			return empty, err
+		if err := operation.InsertPhaseStep(ctx, tx, operation.PhaseIntent{
+			OperationID:         accepted.ID,
+			StepKey:             "image_cleanup",
+			Action:              "image_cleanup",
+			Input:               payload,
+			CandidateResourceID: input.ResourceID,
+			ExpectedInstance:    "",
+			Status:              "pending",
+			Phase:               "admitted",
+		}); err != nil {
+			return err
 		}
-		if !reflect.DeepEqual(current, *input.Cache) {
-			return empty, fmt.Errorf("%w: cache ownership changed", errs.ErrConflict)
+		if err := store.RequireOne(dbgen.New(tx).InsertCleanupIntent(ctx, dbgen.InsertCleanupIntentParams{
+			ID:           "image_cleanup:" + accepted.ID,
+			OperationID:  accepted.ID,
+			ResourceKind: input.Kind,
+			ResourceID:   input.ResourceID,
+			StepKey:      "image_cleanup",
+			WitnessHash:  operation.Digest(payload),
+		})); err != nil {
+			return err
 		}
-		live, err := imageCacheLiveInTx(ctx, tx, current.Witness)
-		if err != nil {
-			return empty, err
-		}
-		if live {
-			return empty, fmt.Errorf("%w: image cache has live consumers", errs.ErrConflict)
-		}
-	}
-	accepted := operation.State{
-		ID:     operation.NewID("op-"),
-		Key:    key,
-		Status: "pending",
-	}
-	payload := operation.Encode(input)
-	operations := operation.NewInTx(tx)
-	if err = operations.RecordAdmission(ctx, operation.Admission{
-		ID:        accepted.ID,
-		ScopeKind: "node",
-		Key:       key,
-		Request:   frozen,
-		Result:    accepted.Result,
+		return i.fault("image_cleanup_admission_before_commit")
 	}); err != nil {
-		return empty, err
-	}
-	if err = operation.InsertPhaseStep(ctx, tx, operation.PhaseIntent{
-		OperationID:         accepted.ID,
-		StepKey:             "image_cleanup",
-		Action:              "image_cleanup",
-		Input:               payload,
-		CandidateResourceID: input.ResourceID,
-		ExpectedInstance:    "",
-		Status:              "pending",
-		Phase:               "admitted",
-	}); err != nil {
-		return empty, err
-	}
-	if err = store.RequireOne(dbgen.New(tx).InsertCleanupIntent(ctx, dbgen.InsertCleanupIntentParams{
-		ID:           "image_cleanup:" + accepted.ID,
-		OperationID:  accepted.ID,
-		ResourceKind: input.Kind,
-		ResourceID:   input.ResourceID,
-		StepKey:      "image_cleanup",
-		WitnessHash:  operation.Digest(payload),
-	})); err != nil {
-		return empty, err
-	}
-	if err = i.fault("image_cleanup_admission_before_commit"); err != nil {
-		return empty, err
-	}
-	if err = tx.Commit(); err != nil {
 		return empty, err
 	}
 	i.dispatch(accepted.ID)

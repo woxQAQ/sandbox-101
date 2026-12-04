@@ -38,8 +38,9 @@ func TestHavenOperationWaitRetainsWorkerCustodyAfterCommit(t *testing.T) {
 	accepted, err := service.Sandboxes.AdmitClaim(context.Background(), authorization.Principal{
 		TenantID: "tenant",
 	}, "wait-custody", operation.Intent{
-		Action: "claim",
-		Image:  testfixture.ColdImage, Shape: testfixture.ColdShape,
+		Action:     "claim",
+		Image:      testfixture.ColdImage,
+		Shape:      testfixture.ColdShape,
 		TTLSeconds: 60,
 		Policy: egress.Policy{
 			Mode: "none",

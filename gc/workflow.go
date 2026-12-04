@@ -136,43 +136,36 @@ func (c *Collector) run(step Step) error {
 }
 
 func (c *Collector) save(step Step, complete bool) error {
-	c.storeWriteMu.Lock()
-	defer c.storeWriteMu.Unlock()
-	tx, err := c.store.Database.BeginTx(c.ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		_ = tx.Rollback()
-	}()
-	operations := operation.NewInTx(tx)
-	queries := dbgen.New(tx)
-	status, phase, finished := "running", "collecting", ""
-	if complete {
-		status, phase, finished = "succeeded", "complete", step.State.Report.FinishedAt.Format(time.RFC3339Nano)
-	}
-	if err = store.RequireOne(queries.TransitionGC(c.ctx, dbgen.TransitionGCParams{
-		OperationID:    step.OperationID,
-		InputHash:      step.Hash,
-		PreviousStatus: step.Status,
-		NextStatus:     status,
-		CompletedAt:    finished,
-		Progress: operation.Encode(progressDoc{
-			Next:      step.State.Next,
-			Collected: step.State.Report.Collected[len(step.Input.Report.Collected):],
-			Deferred:  step.State.Report.Deferred[len(step.Input.Report.Deferred):],
-		}),
-		NextPhase: sql.NullString{
-			String: phase,
-			Valid:  true,
-		},
-	})); err != nil {
-		return err
-	}
-	if complete {
-		if err = operations.MarkSucceeded(c.ctx, step.OperationID); err != nil {
+	return store.WithWriteTx(c.ctx, c.store.Database, func(tx *sql.Tx) error {
+		operations := operation.NewInTx(tx)
+		queries := dbgen.New(tx)
+		status, phase, finished := "running", "collecting", ""
+		if complete {
+			status, phase, finished = "succeeded", "complete", step.State.Report.FinishedAt.Format(time.RFC3339Nano)
+		}
+		if err := store.RequireOne(queries.TransitionGC(c.ctx, dbgen.TransitionGCParams{
+			OperationID:    step.OperationID,
+			InputHash:      step.Hash,
+			PreviousStatus: step.Status,
+			NextStatus:     status,
+			CompletedAt:    finished,
+			Progress: operation.Encode(progressDoc{
+				Next:      step.State.Next,
+				Collected: step.State.Report.Collected[len(step.Input.Report.Collected):],
+				Deferred:  step.State.Report.Deferred[len(step.Input.Report.Deferred):],
+			}),
+			NextPhase: sql.NullString{
+				String: phase,
+				Valid:  true,
+			},
+		})); err != nil {
 			return err
 		}
-	}
-	return tx.Commit()
+		if complete {
+			if err := operations.MarkSucceeded(c.ctx, step.OperationID); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }

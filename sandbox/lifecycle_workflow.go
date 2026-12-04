@@ -14,6 +14,7 @@ import (
 	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/ownership"
 	"github.com/woxQAQ/haven/sandbox/internal/dbgen"
+	"github.com/woxQAQ/haven/store"
 )
 
 // LifecycleRequest binds the authenticated scope, stable key and command before
@@ -231,142 +232,122 @@ func verifyLifecycleStepInTx(ctx context.Context, tx *sql.Tx, step LifecycleStep
 }
 
 func (l *Lifecycle) completeCheckpoint(step LifecycleStep, capture machine.CaptureStep) error {
-	l.storeWriteMu.Lock()
-	defer l.storeWriteMu.Unlock()
-	tx, err := l.store.Database.BeginTx(l.ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		_ = tx.Rollback()
-	}()
-	if err = verifyLifecycleStepInTx(l.ctx, tx, step); err != nil {
-		return err
-	}
-	current, err := machine.LoadCaptureInTx(l.ctx, tx, capture.OperationID)
-	if err != nil {
-		return err
-	}
-	if !reflect.DeepEqual(current, capture) || capture.Status != "succeeded" || capture.State.Phase != "complete" || capture.State.ResumeRequired || !capture.State.ArtifactsSynced {
-		return fmt.Errorf("checkpoint lacks original capture publication")
-	}
-	// The published snapshot is the checkpoint: its identity is the snapshot
-	// identity and the public entry stops admitting once unpublished.
-	cp := Checkpoint{
-		ID:         capture.Input.Snapshot.ID,
-		TenantID:   step.Input.OwnerTenantID,
-		SandboxID:  step.Input.Sandbox.ID,
-		SnapshotID: capture.Input.Snapshot.ID,
-		Shape:      capture.Input.Source.Input.Resource.Config.Shape,
-		CreatedAt:  time.Now().UTC(),
-	}
+	return store.WithWriteTx(l.ctx, l.store.Database, func(tx *sql.Tx) error {
+		if err := verifyLifecycleStepInTx(l.ctx, tx, step); err != nil {
+			return err
+		}
+		current, err := machine.LoadCaptureInTx(l.ctx, tx, capture.OperationID)
+		if err != nil {
+			return err
+		}
+		if !reflect.DeepEqual(current, capture) || capture.Status != "succeeded" || capture.State.Phase != "complete" || capture.State.ResumeRequired || !capture.State.ArtifactsSynced {
+			return fmt.Errorf("checkpoint lacks original capture publication")
+		}
+		// The published snapshot is the checkpoint: its identity is the snapshot
+		// identity and the public entry stops admitting once unpublished.
+		cp := Checkpoint{
+			ID:         capture.Input.Snapshot.ID,
+			TenantID:   step.Input.OwnerTenantID,
+			SandboxID:  step.Input.Sandbox.ID,
+			SnapshotID: capture.Input.Snapshot.ID,
+			Shape:      capture.Input.Source.Input.Resource.Config.Shape,
+			CreatedAt:  time.Now().UTC(),
+		}
 
-	if err = publishCheckpoint(l.ctx, tx, cp); err != nil {
-		return err
-	}
-	if err = deleteFence(l.ctx, tx, cp.SandboxID, step.OperationID); err != nil {
-		return err
-	}
-	if err = transitionLifecycle(l.ctx, tx, step, LifecycleState{
-		Phase:      "complete",
-		SnapshotID: cp.SnapshotID,
-	}, "succeeded"); err != nil {
-		return err
-	}
-	if err = l.fault("checkpoint_completion_before_commit"); err != nil {
-		return err
-	}
-	// The published snapshot identity is the frozen checkpoint delivery.
-	live, err := operation.NewInTx(tx).LiveResult(l.ctx, step.OperationID)
-	if err != nil {
-		return err
-	}
-	live.CheckpointID = cp.SnapshotID
-	if err = l.finalizer.Apply(l.ctx, tx, operation.SucceedWithResult(step.OperationID, live)); err != nil {
-		return err
-	}
-	return tx.Commit()
+		if err = publishCheckpoint(l.ctx, tx, cp); err != nil {
+			return err
+		}
+		if err = deleteFence(l.ctx, tx, cp.SandboxID, step.OperationID); err != nil {
+			return err
+		}
+		if err = transitionLifecycle(l.ctx, tx, step, LifecycleState{
+			Phase:      "complete",
+			SnapshotID: cp.SnapshotID,
+		}, "succeeded"); err != nil {
+			return err
+		}
+		if err = l.fault("checkpoint_completion_before_commit"); err != nil {
+			return err
+		}
+		// The published snapshot identity is the frozen checkpoint delivery.
+		live, err := operation.NewInTx(tx).LiveResult(l.ctx, step.OperationID)
+		if err != nil {
+			return err
+		}
+		live.CheckpointID = cp.SnapshotID
+		return l.finalizer.Apply(l.ctx, tx, operation.SucceedWithResult(step.OperationID, live))
+	})
 }
 
 func (l *Lifecycle) completeReleaseLifecycle(step LifecycleStep) error {
-	l.storeWriteMu.Lock()
-	defer l.storeWriteMu.Unlock()
-	tx, err := l.store.Database.BeginTx(l.ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		_ = tx.Rollback()
-	}()
-	if err = verifyLifecycleStepInTx(l.ctx, tx, step); err != nil {
-		return err
-	}
-	childOp, status, err := machine.LoadChildOperationInTx(l.ctx, tx, step.OperationID, "release")
-	if err != nil {
-		return err
-	}
-	if status != "succeeded" {
-		return errs.ErrInterrupted
-	}
-	switch childOp.Kind {
-	case "release":
-		released, err := machine.LoadResourceStepInTx(l.ctx, tx, childOp.ID)
+	if err := store.WithWriteTx(l.ctx, l.store.Database, func(tx *sql.Tx) error {
+		if err := verifyLifecycleStepInTx(l.ctx, tx, step); err != nil {
+			return err
+		}
+		childOp, status, err := machine.LoadChildOperationInTx(l.ctx, tx, step.OperationID, "release")
 		if err != nil {
 			return err
 		}
-		if released.Status != "succeeded" || released.State.Phase != "complete" || released.ExpectedInstance != step.Input.Sandbox.Instance || released.Input.SourceOperation != step.Input.Source.OperationID {
-			return fmt.Errorf("lifecycle release lacks exact deletion proof")
+		if status != "succeeded" {
+			return errs.ErrInterrupted
 		}
-	case "discard":
-		discarded, err := machine.LoadDiscard(l.ctx, tx, childOp.ID)
+		switch childOp.Kind {
+		case "release":
+			released, err := machine.LoadResourceStepInTx(l.ctx, tx, childOp.ID)
+			if err != nil {
+				return err
+			}
+			if released.Status != "succeeded" || released.State.Phase != "complete" || released.ExpectedInstance != step.Input.Sandbox.Instance || released.Input.SourceOperation != step.Input.Source.OperationID {
+				return fmt.Errorf("lifecycle release lacks exact deletion proof")
+			}
+		case "discard":
+			discarded, err := machine.LoadDiscard(l.ctx, tx, childOp.ID)
+			if err != nil {
+				return err
+			}
+			if discarded.Status != "succeeded" || discarded.State.Phase != "complete" || discarded.Input.Source.OperationID != step.Input.Source.OperationID || discarded.Input.Request.SandboxID != step.Input.Sandbox.ID {
+				return fmt.Errorf("lifecycle release lacks exact failed-candidate reclamation proof")
+			}
+		default:
+			return fmt.Errorf("unsupported release child kind")
+		}
+		superseded, err := l.retireSupersededLifecycle(tx, step)
 		if err != nil {
 			return err
 		}
-		if discarded.Status != "succeeded" || discarded.State.Phase != "complete" || discarded.Input.Source.OperationID != step.Input.Source.OperationID || discarded.Input.Request.SandboxID != step.Input.Sandbox.ID {
-			return fmt.Errorf("lifecycle release lacks exact failed-candidate reclamation proof")
+		tombstone, err := LoadSandbox(l.ctx, tx, step.Input.Sandbox.ID, step.Input.OwnerTenantID)
+		if err != nil {
+			return err
 		}
-	default:
-		return fmt.Errorf("unsupported release child kind")
-	}
-	superseded, err := l.retireSupersededLifecycle(tx, step)
-	if err != nil {
-		return err
-	}
-	tombstone, err := LoadSandbox(l.ctx, tx, step.Input.Sandbox.ID, step.Input.OwnerTenantID)
-	if err != nil {
-		return err
-	}
-	if tombstone.State != "terminated" || tombstone.OperationID != childOp.ID || tombstone.SourceOperation != step.Input.Source.OperationID || tombstone.VMID != step.Input.Sandbox.VMID || tombstone.Instance != step.Input.Sandbox.Instance {
-		return fmt.Errorf("%w: release business ownership changed after reclamation", errs.ErrManualRecovery)
-	}
-	// The retired tombstone keeps its business identity but no physical
-	// binding: the sleep snapshot is no longer reachable from it.
-	retired := tombstone
-	retired.VMID, retired.Instance, retired.OperationID, retired.SnapshotID = "", "", "", ""
-	if err = replaceSandbox(l.ctx, tx, tombstone, retired); err != nil {
-		return err
-	}
-	desired := step.Input.Settings
-	desired.Generation = step.OperationID
-	desired.ActiveEpoch = ""
-	desired.Instance = ""
-	desired.Deadline = time.Time{}
-	desired.PausedUntil = time.Time{}
-	if err = replaceSettings(l.ctx, tx, step.Input.Sandbox.ID, step.Input.Settings, desired); err != nil {
-		return err
-	}
-	if err = deleteFence(l.ctx, tx, step.Input.Sandbox.ID, step.OperationID); err != nil {
-		return err
-	}
-	if err = transitionLifecycle(l.ctx, tx, step, LifecycleState{
-		Phase: "complete",
-	}, "succeeded"); err != nil {
-		return err
-	}
-	if err = l.finalizer.Apply(l.ctx, tx, append(superseded, operation.Succeed(step.OperationID))...); err != nil {
-		return err
-	}
-	if err = tx.Commit(); err != nil {
+		if tombstone.State != "terminated" || tombstone.OperationID != childOp.ID || tombstone.SourceOperation != step.Input.Source.OperationID || tombstone.VMID != step.Input.Sandbox.VMID || tombstone.Instance != step.Input.Sandbox.Instance {
+			return fmt.Errorf("%w: release business ownership changed after reclamation", errs.ErrManualRecovery)
+		}
+		// The retired tombstone keeps its business identity but no physical
+		// binding: the sleep snapshot is no longer reachable from it.
+		retired := tombstone
+		retired.VMID, retired.Instance, retired.OperationID, retired.SnapshotID = "", "", "", ""
+		if err = replaceSandbox(l.ctx, tx, tombstone, retired); err != nil {
+			return err
+		}
+		desired := step.Input.Settings
+		desired.Generation = step.OperationID
+		desired.ActiveEpoch = ""
+		desired.Instance = ""
+		desired.Deadline = time.Time{}
+		desired.PausedUntil = time.Time{}
+		if err = replaceSettings(l.ctx, tx, step.Input.Sandbox.ID, step.Input.Settings, desired); err != nil {
+			return err
+		}
+		if err = deleteFence(l.ctx, tx, step.Input.Sandbox.ID, step.OperationID); err != nil {
+			return err
+		}
+		if err = transitionLifecycle(l.ctx, tx, step, LifecycleState{
+			Phase: "complete",
+		}, "succeeded"); err != nil {
+			return err
+		}
+		return l.finalizer.Apply(l.ctx, tx, append(superseded, operation.Succeed(step.OperationID))...)
+	}); err != nil {
 		return err
 	}
 	l.registry.RetireCredentials(step.Input.Sandbox.ID, step.OperationID)
@@ -512,59 +493,52 @@ func completeLifecycleOnActivation(ctx context.Context, tx *sql.Tx, activation A
 // failLifecycle commits failure only from a durable child terminal result.
 // An effect error with a pending child retains an unresolved accepted intent.
 func (l *Lifecycle) failLifecycle(step LifecycleStep) error {
-	l.storeWriteMu.Lock()
-	defer l.storeWriteMu.Unlock()
-	tx, err := l.store.Database.BeginTx(l.ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		_ = tx.Rollback()
-	}()
-	current, err := LoadLifecycleStep(l.ctx, tx, step.OperationID)
-	if err != nil {
-		return err
-	}
-	if operation.IsTerminal(current.Status) {
-		return nil
-	}
-	if current.Hash != step.Hash {
-		return fmt.Errorf("%w: lifecycle failure input changed", errs.ErrManualRecovery)
-	}
-	operations := operation.NewInTx(tx)
-	failed, err := dbgen.New(tx).CountFailedLifecycleChildren(l.ctx, step.OperationID)
-	if err != nil {
-		return err
-	}
-	if failed == 0 {
-		return nil
-	}
-	fence, err := LifecycleFence(l.ctx, tx, step.Input.Sandbox.ID)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil
-	} else if err != nil {
-		return err
-	}
-	if fence != step.OperationID {
-		return nil
-	}
-	status, result, err := operations.StatusAndResult(l.ctx, step.OperationID)
-	if err != nil {
-		return err
-	}
-	if status == "succeeded" {
-		return fmt.Errorf("%w: successful lifecycle cannot adopt failed child", errs.ErrManualRecovery)
-	}
-	next := current.State
-	next.Phase = "failed"
-	if err = transitionLifecycle(l.ctx, tx, current, next, "failed"); err != nil {
-		return err
-	}
-	if !operation.IsTerminal(status) {
-		result.Error = "sandbox workflow failed; resource responsibility retained"
-		if err = l.finalizer.Apply(l.ctx, tx, operation.Fail(step.OperationID, result)); err != nil {
+	return store.WithWriteTx(l.ctx, l.store.Database, func(tx *sql.Tx) error {
+		current, err := LoadLifecycleStep(l.ctx, tx, step.OperationID)
+		if err != nil {
 			return err
 		}
-	}
-	return tx.Commit()
+		if operation.IsTerminal(current.Status) {
+			return nil
+		}
+		if current.Hash != step.Hash {
+			return fmt.Errorf("%w: lifecycle failure input changed", errs.ErrManualRecovery)
+		}
+		operations := operation.NewInTx(tx)
+		failed, err := dbgen.New(tx).CountFailedLifecycleChildren(l.ctx, step.OperationID)
+		if err != nil {
+			return err
+		}
+		if failed == 0 {
+			return nil
+		}
+		fence, err := LifecycleFence(l.ctx, tx, step.Input.Sandbox.ID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		if fence != step.OperationID {
+			return nil
+		}
+		status, result, err := operations.StatusAndResult(l.ctx, step.OperationID)
+		if err != nil {
+			return err
+		}
+		if status == "succeeded" {
+			return fmt.Errorf("%w: successful lifecycle cannot adopt failed child", errs.ErrManualRecovery)
+		}
+		next := current.State
+		next.Phase = "failed"
+		if err = transitionLifecycle(l.ctx, tx, current, next, "failed"); err != nil {
+			return err
+		}
+		if !operation.IsTerminal(status) {
+			result.Error = "sandbox workflow failed; resource responsibility retained"
+			if err = l.finalizer.Apply(l.ctx, tx, operation.Fail(step.OperationID, result)); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }

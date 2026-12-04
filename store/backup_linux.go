@@ -17,7 +17,7 @@ import (
 
 	"github.com/woxQAQ/haven/credentials"
 	"github.com/woxQAQ/haven/internal/errs"
-	"github.com/woxQAQ/haven/loom"
+	"github.com/woxQAQ/haven/internal/fsutil"
 	"github.com/woxQAQ/haven/store/internal/dbgen"
 )
 
@@ -95,20 +95,20 @@ func (state *State) backup(ctx context.Context, destination string) (BackupPoint
 	if err != nil {
 		return point, err
 	}
-	point.Files[databaseComponent], err = loom.DigestFileContext(ctx, database)
+	point.Files[databaseComponent], err = fsutil.DigestFileContext(ctx, database)
 	if err != nil {
 		return point, err
 	}
 	for relative, source := range files {
-		point.Files[relative], err = loom.DigestFileContext(ctx, source)
+		point.Files[relative], err = fsutil.DigestFileContext(ctx, source)
 		if err != nil {
 			return point, err
 		}
 	}
-	if err = loom.WriteJSON(filepath.Join(destination, "backup.json"), point); err != nil {
+	if err = fsutil.WriteJSON(filepath.Join(destination, "backup.json"), point); err != nil {
 		return point, err
 	}
-	return point, loom.SyncDir(filepath.Dir(destination))
+	return point, fsutil.SyncDir(filepath.Dir(destination))
 }
 
 func syncBackupFile(path string) error {
@@ -170,7 +170,7 @@ func copyCredentialMaterial(ctx context.Context, store *credentials.Store, desti
 	if len(files) == 0 {
 		return files, nil
 	}
-	return files, loom.SyncDir(filepath.Join(destination, credentialRoot))
+	return files, fsutil.SyncDir(filepath.Join(destination, credentialRoot))
 }
 
 func copyBackupComponent(ctx context.Context, source, destination string) error {
@@ -210,7 +210,7 @@ func verifyBackupMaterials(ctx context.Context, source string, point BackupPoint
 		if !credentials.PrivateFile(path) {
 			return fmt.Errorf("%w: backup component %s is not a private regular file", errs.ErrIncompatible, relative)
 		}
-		hash, err := loom.DigestFileContext(ctx, path)
+		hash, err := fsutil.DigestFileContext(ctx, path)
 		if err != nil {
 			return err
 		}
@@ -230,7 +230,7 @@ func readBackup(ctx context.Context, source string, validation Validation) (Back
 		return BackupPoint{}, err
 	}
 	var point BackupPoint
-	directory, err := loom.OpenCaptureDir(source)
+	directory, err := fsutil.OpenDir(source)
 	if err != nil {
 		return point, err
 	}
@@ -238,10 +238,10 @@ func readBackup(ctx context.Context, source string, validation Validation) (Back
 	if err = privateStoreFile(filepath.Join(source, "backup.json")); err != nil {
 		return point, err
 	}
-	if err = loom.ReadJSON(filepath.Join(source, "backup.json"), &point); err != nil {
+	if err = fsutil.ReadJSON(filepath.Join(source, "backup.json"), &point); err != nil {
 		return point, err
 	}
-	if point.Format != backupFormat || !loom.ValidResourceID(point.ID, "backup-") || len(point.Files) == 0 || point.Files[databaseComponent] == "" {
+	if point.Format != backupFormat || !fsutil.ValidResourceID(point.ID, "backup-") || len(point.Files) == 0 || point.Files[databaseComponent] == "" {
 		return point, fmt.Errorf("%w: unsupported metadata backup", errs.ErrIncompatible)
 	}
 	database, err := sql.Open("sqlite", storeDSN(filepath.Join(source, databaseComponent), "ro", true))
@@ -272,7 +272,7 @@ func RestoreBackup(ctx context.Context, destination, source string, validation V
 	if err = os.Mkdir(destination, 0o700); err != nil {
 		return point, err
 	}
-	if err = loom.WriteJSON(filepath.Join(destination, "RECOVERY_REQUIRED"), point); err != nil {
+	if err = fsutil.WriteJSON(filepath.Join(destination, "RECOVERY_REQUIRED"), point); err != nil {
 		return point, err
 	}
 	order, err := backupComponentOrder(point)
@@ -291,10 +291,10 @@ func RestoreBackup(ctx context.Context, destination, source string, validation V
 	if err = errors.Join(lock.Sync(), lock.Close()); err != nil {
 		return point, err
 	}
-	if err = loom.SyncDir(destination); err != nil {
+	if err = fsutil.SyncDir(destination); err != nil {
 		return point, err
 	}
-	return point, loom.SyncDir(filepath.Dir(destination))
+	return point, fsutil.SyncDir(filepath.Dir(destination))
 }
 
 // credentialComponent reports whether the relative path is one the backup
@@ -349,10 +349,10 @@ func AcknowledgeRecovery(ctx context.Context, directory, note string) error {
 		return err
 	}
 	var point BackupPoint
-	if err = loom.ReadJSON(filepath.Join(directory, "RECOVERY_REQUIRED"), &point); err != nil {
+	if err = fsutil.ReadJSON(filepath.Join(directory, "RECOVERY_REQUIRED"), &point); err != nil {
 		return err
 	}
-	if point.Format != backupFormat || !loom.ValidResourceID(point.ID, "backup-") || len(point.Files) == 0 {
+	if point.Format != backupFormat || !fsutil.ValidResourceID(point.ID, "backup-") || len(point.Files) == 0 {
 		return fmt.Errorf("%w: unsupported recovery review", errs.ErrIncompatible)
 	}
 	order, err := backupComponentOrder(point)
@@ -363,7 +363,7 @@ func AcknowledgeRecovery(ctx context.Context, directory, note string) error {
 		if err = privateStoreFile(filepath.Join(directory, relative)); err != nil {
 			return err
 		}
-		hash, err := loom.DigestFileContext(ctx, filepath.Join(directory, relative))
+		hash, err := fsutil.DigestFileContext(ctx, filepath.Join(directory, relative))
 		if err != nil {
 			return err
 		}
@@ -371,7 +371,7 @@ func AcknowledgeRecovery(ctx context.Context, directory, note string) error {
 			return fmt.Errorf("%w: restored metadata changed before review", errs.ErrManualRecovery)
 		}
 	}
-	if err = loom.WriteJSON(filepath.Join(directory, "RECOVERY_REVIEWED.json"), recoveryReview{
+	if err = fsutil.WriteJSON(filepath.Join(directory, "RECOVERY_REVIEWED.json"), recoveryReview{
 		Format:     1,
 		Backup:     point,
 		Note:       note,
@@ -382,5 +382,5 @@ func AcknowledgeRecovery(ctx context.Context, directory, note string) error {
 	if err = os.Remove(filepath.Join(directory, "RECOVERY_REQUIRED")); err != nil {
 		return err
 	}
-	return loom.SyncDir(directory)
+	return fsutil.SyncDir(directory)
 }

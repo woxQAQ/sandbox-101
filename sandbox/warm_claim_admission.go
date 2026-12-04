@@ -56,36 +56,32 @@ type WarmClaimAdmission struct {
 // TryAdmit borrows the caller's tenant request guard and selects a ready warm
 // allocation atomically. A pool miss allows cloning the verified golden snapshot.
 func (wc *WarmClaims) TryAdmit(ctx context.Context, request WarmClaimRequest) (operation.State, bool, error) {
-	var empty operation.State
-	wc.storeWriteMu.Lock()
-	defer wc.storeWriteMu.Unlock()
-	if err := wc.admissionGate.Check(); err != nil {
+	var (
+		empty     operation.State
+		accepted  operation.State
+		selection warmClaimSelection
+		found     bool
+	)
+	if err := store.WithWriteTxIf(ctx, wc.store.Database, wc.admissionGate.Check, func(tx *sql.Tx) error {
+		var err error
+		selection, found, err = wc.verifyReadyPool(ctx, tx, request)
+		if !found || err != nil {
+			return err
+		}
+		accepted, err = persistWarmClaim(ctx, tx, wc.store.Credentials, request, selection)
+		if err != nil {
+			return err
+		}
+		return wc.fault("warm_claim_admission_before_commit")
+	}); err != nil {
 		return empty, false, err
 	}
-	tx, err := wc.store.Database.BeginTx(ctx, nil)
-	if err != nil {
-		return empty, false, err
-	}
-	defer func() {
-		_ = tx.Rollback()
-	}()
-	selection, found, err := wc.verifyReadyPool(ctx, tx, request)
-	if !found || err != nil {
-		return empty, false, err
-	}
-	accepted, err := persistWarmClaim(ctx, tx, wc.store.Credentials, request, selection)
-	if err != nil {
-		return empty, false, err
-	}
-	if err = wc.fault("warm_claim_admission_before_commit"); err != nil {
-		return empty, false, err
-	}
-	if err = tx.Commit(); err != nil {
-		return empty, false, err
+	if !found {
+		return empty, false, nil
 	}
 	wc.warmQueue.Remove(selection.poolID)
 	wc.registry.SetOperationSecrets(accepted.ID, request.Admission.Secrets)
-	if err = wc.fault("warm_claim_admitted"); err != nil {
+	if err := wc.fault("warm_claim_admitted"); err != nil {
 		return accepted, true, err
 	}
 	wc.dispatch(accepted.ID)

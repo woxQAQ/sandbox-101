@@ -108,7 +108,9 @@ func loadForkBatch(ctx context.Context, tx *sql.Tx, step ForkStep) (*ForkBatch, 
 	if step.State.Snapshot == nil {
 		return nil, fmt.Errorf("%w: allocated fork lacks its snapshot", errs.ErrManualRecovery)
 	}
-	batch := &ForkBatch{Branches: make([]ForkBranch, 0, len(step.Input.Targets))}
+	batch := &ForkBatch{
+		Branches: make([]ForkBranch, 0, len(step.Input.Targets)),
+	}
 	candidates := make(map[string]bool, len(step.Input.Targets))
 	failed := false
 	for index := range step.Input.Targets {
@@ -131,7 +133,11 @@ func loadForkBatch(ctx context.Context, tx *sql.Tx, step ForkStep) (*ForkBatch, 
 }
 
 func loadForkBranch(ctx context.Context, tx *sql.Tx, step ForkStep, index int) (ForkBranch, string, error) {
-	branch := ForkBranch{Index: index, Role: fmt.Sprintf("branch:%d", index), Target: step.Input.Targets[index]}
+	branch := ForkBranch{
+		Index:  index,
+		Role:   fmt.Sprintf("branch:%d", index),
+		Target: step.Input.Targets[index],
+	}
 	child, linkStatus, err := machine.LoadChildOperationInTx(ctx, tx, step.OperationID, branch.Role)
 	if err != nil {
 		return branch, "", forkDependencyError(branch.Role, err)

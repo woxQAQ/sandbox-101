@@ -22,11 +22,18 @@ func (c *Collector) inventorySnapshots(ctx context.Context, tx *sql.Tx, report *
 		return err
 	}
 	for _, root := range roots {
-		report.Roots = append(report.Roots, types.GCRoot{Kind: "snapshot", ID: root.ID, Path: root.Directory})
+		report.Roots = append(report.Roots, types.GCRoot{
+			Kind: "snapshot",
+			ID:   root.ID,
+			Path: root.Directory,
+		})
 		if root.Published || root.Deleting {
 			continue
 		}
-		item := types.GCItem{Kind: "snapshot", ID: root.ID}
+		item := types.GCItem{
+			Kind: "snapshot",
+			ID:   root.ID,
+		}
 		if root.Capture == nil {
 			item.Reason = "capture has no settled publication"
 			report.Deferred = append(report.Deferred, item)

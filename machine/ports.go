@@ -3,7 +3,6 @@ package machine
 import (
 	"context"
 	"database/sql"
-	"sync"
 
 	"github.com/woxQAQ/haven/execution"
 	loomtypes "github.com/woxQAQ/haven/loom/types"
@@ -69,9 +68,8 @@ type SupplyCleanupAuthority interface {
 	SupplyCleanupOperation() (string, bool)
 }
 
-// VMGuards borrows the shared admission and per-VM lock domains.
+// VMGuards borrows the shared per-VM lock domain.
 type VMGuards struct {
-	StoreWriteMu   *sync.Mutex
 	LifecycleLocks *execution.KeyedLocks[string]
 }
 

@@ -2,7 +2,6 @@ package machine
 
 import (
 	"database/sql"
-	"errors"
 	"fmt"
 	"reflect"
 
@@ -59,14 +58,10 @@ func (s *Stops) runStop(step StopStep) error {
 	if operation.IsTerminal(step.Status) {
 		return nil
 	}
-	s.storeWriteMu.Lock()
-	tx, err := s.store.Database.BeginTx(s.ctx, nil)
-	var source ResourceStep
-	if err == nil {
-		source, _, err = s.stopProof(tx, step)
-		err = errors.Join(err, tx.Rollback())
-	}
-	s.storeWriteMu.Unlock()
+	source, err := store.WithReadTx(s.ctx, s.store.Database, func(tx *sql.Tx) (ResourceStep, error) {
+		source, _, err := s.stopProof(tx, step)
+		return source, err
+	})
 	if err != nil {
 		return err
 	}
@@ -74,18 +69,21 @@ func (s *Stops) runStop(step StopStep) error {
 		return fmt.Errorf("stop phase unsupported")
 	}
 	if step.Phase == "admitted" {
-		if err = operation.AdvancePhase(s.ctx, s.store.Database, operation.PhaseChange{
-			OperationID:    step.OperationID,
-			StepKey:        "stop",
-			InputHash:      step.Hash,
-			PreviousStatus: step.Status,
-			PreviousPhase:  step.Phase,
-			NextStatus:     "running",
-			NextPhase:      "stop_intent",
+		if err = store.WithWriteTx(s.ctx, s.store.Database, func(tx *sql.Tx) error {
+			return operation.AdvancePhase(s.ctx, tx, operation.PhaseChange{
+				OperationID:    step.OperationID,
+				StepKey:        "stop",
+				InputHash:      step.Hash,
+				PreviousStatus: step.Status,
+				PreviousPhase:  step.Phase,
+				NextStatus:     "running",
+				NextPhase:      "stop_intent",
+			})
 		}); err != nil {
 			return err
 		}
 		step.Phase = "stop_intent"
+		step.Status = "running"
 	}
 	r := source.Input.Resource
 	if err = s.backend.Stop(s.ctx, r); err != nil {
@@ -111,53 +109,43 @@ func (s *Stops) runStop(step StopStep) error {
 	if err = s.fault("stop_effect_stopped"); err != nil {
 		return err
 	}
-	s.storeWriteMu.Lock()
-	defer s.storeWriteMu.Unlock()
-	tx, err = s.store.Database.BeginTx(s.ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		_ = tx.Rollback()
-	}()
-	current, err := LoadStop(s.ctx, tx, step.OperationID)
-	if err != nil {
-		return err
-	}
-	if current.Hash != step.Hash || current.Phase != step.Phase || !reflect.DeepEqual(current.Input, step.Input) {
-		return fmt.Errorf("stop completion intent changed")
-	}
-	_, _, err = s.stopProof(tx, current)
-	if err != nil {
-		return err
-	}
-	if err = store.RequireOne(dbgen.New(tx).CompleteStop(s.ctx, dbgen.CompleteStopParams{
-		ID:              source.Candidate,
-		CurrentInstance: step.Input.Request.ExpectedInstance,
-		OperationID: sql.NullString{
-			String: step.OperationID,
-			Valid:  true,
-		},
-	})); err != nil {
-		return err
-	}
-	operations := operation.NewInTx(tx)
-	if err = operation.AdvancePhase(s.ctx, tx, operation.PhaseChange{
-		OperationID:    step.OperationID,
-		StepKey:        "stop",
-		InputHash:      step.Hash,
-		PreviousStatus: "running",
-		PreviousPhase:  step.Phase,
-		NextStatus:     "succeeded",
-		NextPhase:      "complete",
-	}); err != nil {
-		return err
-	}
-	if err = operations.MarkSucceeded(s.ctx, step.OperationID); err != nil {
-		return err
-	}
-	if err = s.fault("stop_completion_before_commit"); err != nil {
-		return err
-	}
-	return tx.Commit()
+	return store.WithWriteTx(s.ctx, s.store.Database, func(tx *sql.Tx) error {
+		current, err := LoadStop(s.ctx, tx, step.OperationID)
+		if err != nil {
+			return err
+		}
+		if current.Hash != step.Hash || current.Phase != step.Phase || !reflect.DeepEqual(current.Input, step.Input) {
+			return fmt.Errorf("stop completion intent changed")
+		}
+		_, _, err = s.stopProof(tx, current)
+		if err != nil {
+			return err
+		}
+		if err = store.RequireOne(dbgen.New(tx).CompleteStop(s.ctx, dbgen.CompleteStopParams{
+			ID:              source.Candidate,
+			CurrentInstance: step.Input.Request.ExpectedInstance,
+			OperationID: sql.NullString{
+				String: step.OperationID,
+				Valid:  true,
+			},
+		})); err != nil {
+			return err
+		}
+		operations := operation.NewInTx(tx)
+		if err = operation.AdvancePhase(s.ctx, tx, operation.PhaseChange{
+			OperationID:    step.OperationID,
+			StepKey:        "stop",
+			InputHash:      step.Hash,
+			PreviousStatus: "running",
+			PreviousPhase:  step.Phase,
+			NextStatus:     "succeeded",
+			NextPhase:      "complete",
+		}); err != nil {
+			return err
+		}
+		if err = operations.MarkSucceeded(s.ctx, step.OperationID); err != nil {
+			return err
+		}
+		return s.fault("stop_completion_before_commit")
+	})
 }

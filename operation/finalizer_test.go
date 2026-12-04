@@ -22,19 +22,41 @@ func TestFinalizerApplyProjectsAfterAllTransitions(t *testing.T) {
 	}
 	defer tx.Rollback()
 
-	initial := operation.Result{SnapshotID: "original"}
-	replaced := operation.Result{SnapshotID: "replacement"}
-	failed := operation.Result{Error: "deletion failed"}
-	for _, id := range []string{"failed", "kept", "replaced"} {
+	initial := operation.Result{
+		SnapshotID: "original",
+	}
+	replaced := operation.Result{
+		SnapshotID: "replacement",
+	}
+	failed := operation.Result{
+		Error: "deletion failed",
+	}
+	for _, id := range []string{
+		"failed",
+		"kept",
+		"replaced",
+	} {
 		recordFinalizerAdmission(t, tx, id, initial)
 		if err := operation.NewInTx(tx).MarkRunning(ctx, id); err != nil {
 			t.Fatal(err)
 		}
 	}
 	want := []operation.State{
-		{ID: "replaced", Status: "succeeded", Result: replaced},
-		{ID: "kept", Status: "succeeded", Result: initial},
-		{ID: "failed", Status: "failed", Result: failed},
+		{
+			ID:     "replaced",
+			Status: "succeeded",
+			Result: replaced,
+		},
+		{
+			ID:     "kept",
+			Status: "succeeded",
+			Result: initial,
+		},
+		{
+			ID:     "failed",
+			Status: "failed",
+			Result: failed,
+		},
 	}
 	var projected []string
 	finalizer := operation.NewFinalizer(func(ctx context.Context, readTx *sql.Tx, id string) (types.Operation, error) {
@@ -61,7 +83,11 @@ func TestFinalizerApplyProjectsAfterAllTransitions(t *testing.T) {
 	); err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(projected, []string{"replaced", "kept", "failed"}) {
+	if !slices.Equal(projected, []string{
+		"replaced",
+		"kept",
+		"failed",
+	}) {
 		t.Fatalf("projection order = %v, want [replaced kept failed]", projected)
 	}
 	if err := tx.Commit(); err != nil {
@@ -80,8 +106,13 @@ func TestFinalizerApplyProjectsAfterAllTransitions(t *testing.T) {
 
 func TestFinalizerCompletesAdmissionInSameTransaction(t *testing.T) {
 	db := testfixture.OpenState(t).Database()
-	initial := operation.Result{SnapshotID: "original"}
-	failed := operation.Result{SnapshotID: "partial", Error: "deletion failed"}
+	initial := operation.Result{
+		SnapshotID: "original",
+	}
+	failed := operation.Result{
+		SnapshotID: "partial",
+		Error:      "deletion failed",
+	}
 	for _, tc := range []struct {
 		status     string
 		transition operation.Transition
@@ -135,7 +166,10 @@ func TestFinalizerCompletesAdmissionInSameTransaction(t *testing.T) {
 			if err := retry.Rollback(); err != nil {
 				t.Fatal(err)
 			}
-			scope := operation.Scope{Kind: admission.ScopeKind, ID: admission.ScopeID}
+			scope := operation.Scope{
+				Kind: admission.ScopeKind,
+				ID:   admission.ScopeID,
+			}
 			state, found, err := operation.New(db).FindByIdempotencyKey(ctx, scope, admission.Key, admission.Request)
 			if err != nil || !found || state.ID != admission.ID || state.Status != tc.status || !reflect.DeepEqual(state.Result, tc.result) {
 				t.Fatalf("idempotent lookup returned %+v, found=%t, err=%v", state, found, err)
@@ -156,8 +190,11 @@ func recordFinalizerAdmission(t *testing.T, tx *sql.Tx, id string, result operat
 		ScopeKind:  operation.ScopeTenant,
 		ScopeID:    "tenant",
 		CallerRole: "tenant",
-		Request:    operation.CommandRequest(operation.Intent{Action: "checkpoint_delete", CheckpointID: "checkpoint"}),
-		Result:     result,
+		Request: operation.CommandRequest(operation.Intent{
+			Action:       "checkpoint_delete",
+			CheckpointID: "checkpoint",
+		}),
+		Result: result,
 	}
 	if err := operation.NewInTx(tx).RecordAdmission(t.Context(), admission); err != nil {
 		t.Fatal(err)

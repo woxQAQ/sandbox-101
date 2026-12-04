@@ -2,7 +2,6 @@ package machine_test
 
 import (
 	"context"
-	"sync"
 	"testing"
 
 	"github.com/woxQAQ/haven/execution"
@@ -16,7 +15,6 @@ func TestMissingCapabilityPortsFailFastAtConstruction(t *testing.T) {
 	lifetime := execution.NewLifetime(ctx)
 	workers := execution.NewWorkers(lifetime)
 	guards := machine.VMGuards{
-		StoreWriteMu:   new(sync.Mutex),
 		LifecycleLocks: new(execution.KeyedLocks[string]),
 	}
 	vmExecution := machine.VMExecution{
@@ -66,9 +64,8 @@ func TestMissingCapabilityPortsFailFastAtConstruction(t *testing.T) {
 		}},
 		{"snapshot_deletion", func() {
 			machine.NewSnapshotDeletion(state, machine.SnapshotDeletionDependencies{
-				StoreWriteMu: guards.StoreWriteMu,
-				Lifetime:     lifetime,
-				Workers:      workers,
+				Lifetime: lifetime,
+				Workers:  workers,
 			}, nil)
 		}},
 		{"provisioning", func() {

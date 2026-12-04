@@ -14,7 +14,7 @@ import (
 	_ "modernc.org/sqlite"
 
 	"github.com/woxQAQ/haven/credentials"
-	"github.com/woxQAQ/haven/loom"
+	"github.com/woxQAQ/haven/internal/fsutil"
 )
 
 var (
@@ -44,7 +44,7 @@ func Open(directory string, initialize bool, validation Validation) (*State, err
 		return nil, err
 	}
 	if initialize {
-		parent, err := loom.OpenCaptureDir(filepath.Dir(directory))
+		parent, err := fsutil.OpenDir(filepath.Dir(directory))
 		if err != nil {
 			return nil, err
 		}
@@ -53,7 +53,7 @@ func Open(directory string, initialize bool, validation Validation) (*State, err
 			return nil, err
 		}
 	}
-	root, err := loom.OpenCaptureDir(directory)
+	root, err := fsutil.OpenDir(directory)
 	if err != nil {
 		return nil, fmt.Errorf("%w: private state directory unavailable: %v", errStoreRecovery, err)
 	}
@@ -94,7 +94,7 @@ func Open(directory string, initialize bool, validation Validation) (*State, err
 		}
 		if err = privateStoreFile(filepath.Join(directory, "RECOVERY_REVIEWED.json")); err == nil {
 			var review recoveryReview
-			if err = loom.ReadJSON(filepath.Join(directory, "RECOVERY_REVIEWED.json"), &review); err != nil {
+			if err = fsutil.ReadJSON(filepath.Join(directory, "RECOVERY_REVIEWED.json"), &review); err != nil {
 				return nil, err
 			}
 			if review.Format != 1 || review.Backup.Format != backupFormat {
@@ -166,7 +166,7 @@ func Open(directory string, initialize bool, validation Validation) (*State, err
 		DB:         database,
 		statements: map[string]*sql.Stmt{},
 	}
-	// WAL permits concurrent read connections while StoreWriteMu serializes
+	// WAL permits concurrent read connections while Database.writeMu serializes
 	// write transactions across the control plane.
 	state.db.SetMaxOpenConns(4)
 	if initialize {

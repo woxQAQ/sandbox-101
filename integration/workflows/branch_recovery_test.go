@@ -25,8 +25,14 @@ func TestPendingForkRetirementCanFinishWithMissingBranchLink(t *testing.T) {
 	defer cancel()
 	faults := &testfixture.SnapshotFaults{}
 	service, runtime, manager := directFixtureWithFault(t, faults.Check)
-	principal := authorization.Principal{TenantID: "tenant"}
-	source := (testfixture.SandboxClaims{App: service}).Claim(t, "source", nil, egress.Policy{Mode: "none"})
+	principal := authorization.Principal{
+		TenantID: "tenant",
+	}
+	source := (testfixture.SandboxClaims{
+		App: service,
+	}).Claim(t, "source", nil, egress.Policy{
+		Mode: "none",
+	})
 	faults.Set(func(point string) error {
 		if point == "activation_network_on" {
 			return errs.ErrUnknown
@@ -34,8 +40,15 @@ func TestPendingForkRetirementCanFinishWithMissingBranchLink(t *testing.T) {
 		return nil
 	})
 	parent, err := service.CommandAdmission.Execute(ctx, principal, "direct-branch", operation.Intent{
-		Action: "fork", SandboxID: source.Result.SandboxID, Count: 1,
-		Policy: egress.Policy{Mode: "direct", AllowedCIDRs: []string{"8.8.8.8/32"}},
+		Action:    "fork",
+		SandboxID: source.Result.SandboxID,
+		Count:     1,
+		Policy: egress.Policy{
+			Mode: "direct",
+			AllowedCIDRs: []string{
+				"8.8.8.8/32",
+			},
+		},
 	})
 	if !errors.Is(err, errs.ErrUnknown) {
 		t.Fatal("expected an undelivered branch with its original policy", err)
@@ -93,10 +106,18 @@ func TestPendingForkBranchesRequireTheirBatchOnRecovery(t *testing.T) {
 		}
 		return nil
 	}, testfixture.RestorableBackend)
-	principal := authorization.Principal{TenantID: "tenant"}
-	source := (testfixture.SandboxClaims{App: service}).Claim(t, "source", nil, egress.Policy{Mode: "none"})
+	principal := authorization.Principal{
+		TenantID: "tenant",
+	}
+	source := (testfixture.SandboxClaims{
+		App: service,
+	}).Claim(t, "source", nil, egress.Policy{
+		Mode: "none",
+	})
 	parent, err := service.CommandAdmission.Execute(ctx, principal, "batch", operation.Intent{
-		Action: "fork", SandboxID: source.Result.SandboxID, Count: 2,
+		Action:    "fork",
+		SandboxID: source.Result.SandboxID,
+		Count:     2,
 	})
 	if !errors.Is(err, errs.ErrInterrupted) {
 		t.Fatal("fork did not stop at committed allocation", err)

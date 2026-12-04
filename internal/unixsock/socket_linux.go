@@ -1,6 +1,6 @@
-// Package unixsocket anchors Linux Unix socket operations at an opened parent
-// directory, so physical runtime paths do not consume sockaddr_un's path budget.
-package unixsocket
+// Package unixsock anchors Linux Unix socket operations at an opened parent
+// directory, so deep runtime paths do not consume sockaddr_un's 108-byte path budget.
+package unixsock
 
 import (
 	"context"
@@ -24,6 +24,7 @@ func anchor(path string) (*os.File, string, error) {
 	return directory, fmt.Sprintf("/proc/self/fd/%d/%s", descriptor, filepath.Base(path)), nil
 }
 
+// Dial connects to the Unix domain socket at path using an anchored parent descriptor.
 func Dial(ctx context.Context, path string) (net.Conn, error) {
 	directory, short, err := anchor(path)
 	if err != nil {
@@ -35,8 +36,8 @@ func Dial(ctx context.Context, path string) (net.Conn, error) {
 	return (&net.Dialer{}).DialContext(ctx, "unix", short)
 }
 
-// Listen never unlinks on Close: the owner must remove the canonical entry only
-// after checking its original inode. The temporary descriptor path cannot own it.
+// Listen binds a Unix domain socket at path without automatic unlink on Close.
+// The caller must remove the canonical entry only after verifying its original inode.
 func Listen(path string) (*net.UnixListener, error) {
 	directory, short, err := anchor(path)
 	if err != nil {

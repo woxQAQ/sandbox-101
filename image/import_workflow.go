@@ -2,6 +2,7 @@ package image
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -143,48 +144,38 @@ func (i *Images) runImageImport(step imageImportStep) (returned error) {
 }
 
 func (i *Images) failImageImport(step imageImportStep) error {
-	i.storeWriteMu.Lock()
-	defer i.storeWriteMu.Unlock()
-	tx, err := i.database.BeginTx(i.ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		_ = tx.Rollback()
-	}()
-	current, err := readImageImport(i.ctx, tx, step.OperationID)
-	if err != nil {
-		return err
-	}
-	if operation.IsTerminal(current.Status) {
-		return nil
-	}
-	if current.Hash != step.Hash {
-		return fmt.Errorf("failed image import identity changed")
-	}
-	current.State.FailedPhase = current.State.Phase
-	current.State.Phase = "failed"
-	current.State.Error = "image import failed; node storage responsibility retained"
-	operations := operation.NewInTx(tx)
-	if err = transitionImport(i.ctx, tx, current, current.State.FailedPhase, "failed"); err != nil {
-		return err
-	}
-	if err = operations.MarkFailedWithResult(i.ctx, step.OperationID, operation.Result{
-		Error: current.State.Error,
-	}); err != nil {
-		return err
-	}
-	if err = store.RequireOne(dbgen.New(tx).InsertCleanupIntent(i.ctx, dbgen.InsertCleanupIntentParams{
-		ID:           "image_import:" + step.OperationID,
-		OperationID:  step.OperationID,
-		ResourceKind: "image_import",
-		ResourceID:   step.Input.Options.Digest,
-		StepKey:      "image_import",
-		WitnessHash:  step.Hash,
-	})); err != nil {
-		return err
-	}
-	return tx.Commit()
+	return store.WithWriteTx(i.ctx, i.database, func(tx *sql.Tx) error {
+		current, err := readImageImport(i.ctx, tx, step.OperationID)
+		if err != nil {
+			return err
+		}
+		if operation.IsTerminal(current.Status) {
+			return nil
+		}
+		if current.Hash != step.Hash {
+			return fmt.Errorf("failed image import identity changed")
+		}
+		current.State.FailedPhase = current.State.Phase
+		current.State.Phase = "failed"
+		current.State.Error = "image import failed; node storage responsibility retained"
+		operations := operation.NewInTx(tx)
+		if err := transitionImport(i.ctx, tx, current, current.State.FailedPhase, "failed"); err != nil {
+			return err
+		}
+		if err := operations.MarkFailedWithResult(i.ctx, step.OperationID, operation.Result{
+			Error: current.State.Error,
+		}); err != nil {
+			return err
+		}
+		return store.RequireOne(dbgen.New(tx).InsertCleanupIntent(i.ctx, dbgen.InsertCleanupIntentParams{
+			ID:           "image_import:" + step.OperationID,
+			OperationID:  step.OperationID,
+			ResourceKind: "image_import",
+			ResourceID:   step.Input.Options.Digest,
+			StepKey:      "image_import",
+			WitnessHash:  step.Hash,
+		}))
+	})
 }
 
 func (i *Images) completeImageImport(step imageImportStep) error {
@@ -199,64 +190,54 @@ func (i *Images) completeImageImport(step imageImportStep) error {
 	if err := proof.Verify(i.ctx, i.directory, step.Input.Target, *step.State.Boundary); err != nil {
 		return err
 	}
-	i.storeWriteMu.Lock()
-	defer i.storeWriteMu.Unlock()
-	tx, err := i.database.BeginTx(i.ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		_ = tx.Rollback()
-	}()
-	current, err := readImageImport(i.ctx, tx, step.OperationID)
-	if err != nil {
-		return err
-	}
-	if current.Hash != step.Hash || current.State.Phase != "publish_intent" || !reflect.DeepEqual(current.State, step.State) {
-		return fmt.Errorf("image publication frozen phase changed")
-	}
-	catalog := dbgen.New(tx)
-	intent, err := catalog.GetImportIntent(i.ctx, step.Input.Options.Digest)
-	if err != nil {
-		return err
-	}
-	if intent.OperationID.String != step.OperationID || intent.Layout != step.Input.Options.Materialization || intent.InputHash != step.Hash {
-		return fmt.Errorf("image publication ownership claim changed")
-	}
-	if err = verifyImportCharges(i.ctx, tx, step); err != nil {
-		return err
-	}
-	step.State.Phase = "complete"
-	// Publishing the manifest keeps the unlanded remainder on the same row, so
-	// the image's charge never lapses between intent and publication.
-	if err = PublishManifest(i.ctx, tx, proof.Manifest, ImportIntentIdentity{
-		OperationID: step.OperationID,
-		Layout:      step.Input.Options.Materialization,
-		InputHash:   step.Hash,
-	}); err != nil {
-		return err
-	}
-	operations := operation.NewInTx(tx)
-	if err = store.RequireOne(dbgen.New(tx).InsertCleanupIntent(i.ctx, dbgen.InsertCleanupIntentParams{
-		ID:           "image_import:" + step.OperationID,
-		OperationID:  step.OperationID,
-		ResourceKind: "image_import",
-		ResourceID:   proof.Manifest.Digest,
-		StepKey:      "image_import",
-		WitnessHash:  step.Hash,
-	})); err != nil {
-		return err
-	}
-	if err = transitionImport(i.ctx, tx, step, current.State.Phase, "succeeded"); err != nil {
-		return err
-	}
-	if err = operations.MarkSucceededWithResult(i.ctx, step.OperationID, operation.Result{
-		ImageDigest: proof.Manifest.Digest,
-	}); err != nil {
-		return err
-	}
-	if err = i.fault("image_import_publication_before_commit"); err != nil {
-		return err
-	}
-	return tx.Commit()
+	return store.WithWriteTx(i.ctx, i.database, func(tx *sql.Tx) error {
+		current, err := readImageImport(i.ctx, tx, step.OperationID)
+		if err != nil {
+			return err
+		}
+		if current.Hash != step.Hash || current.State.Phase != "publish_intent" || !reflect.DeepEqual(current.State, step.State) {
+			return fmt.Errorf("image publication frozen phase changed")
+		}
+		catalog := dbgen.New(tx)
+		intent, err := catalog.GetImportIntent(i.ctx, step.Input.Options.Digest)
+		if err != nil {
+			return err
+		}
+		if intent.OperationID.String != step.OperationID || intent.Layout != step.Input.Options.Materialization || intent.InputHash != step.Hash {
+			return fmt.Errorf("image publication ownership claim changed")
+		}
+		if err := verifyImportCharges(i.ctx, tx, step); err != nil {
+			return err
+		}
+		step.State.Phase = "complete"
+		// Publishing the manifest keeps the unlanded remainder on the same row, so
+		// the image's charge never lapses between intent and publication.
+		if err := PublishManifest(i.ctx, tx, proof.Manifest, ImportIntentIdentity{
+			OperationID: step.OperationID,
+			Layout:      step.Input.Options.Materialization,
+			InputHash:   step.Hash,
+		}); err != nil {
+			return err
+		}
+		operations := operation.NewInTx(tx)
+		if err := store.RequireOne(dbgen.New(tx).InsertCleanupIntent(i.ctx, dbgen.InsertCleanupIntentParams{
+			ID:           "image_import:" + step.OperationID,
+			OperationID:  step.OperationID,
+			ResourceKind: "image_import",
+			ResourceID:   proof.Manifest.Digest,
+			StepKey:      "image_import",
+			WitnessHash:  step.Hash,
+		})); err != nil {
+			return err
+		}
+		if err := transitionImport(i.ctx, tx, step, current.State.Phase, "succeeded"); err != nil {
+			return err
+		}
+		if err := operations.MarkSucceededWithResult(i.ctx, step.OperationID, operation.Result{
+			ImageDigest: proof.Manifest.Digest,
+		}); err != nil {
+			return err
+		}
+		return i.fault("image_import_publication_before_commit")
+	})
 }

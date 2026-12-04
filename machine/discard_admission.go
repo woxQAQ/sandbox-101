@@ -86,162 +86,169 @@ func (vr *VMReclamation) AdmitDiscardForParent(ctx context.Context, request Disc
 		return empty, fmt.Errorf("%w: discard requires sandbox, failed operation, candidate instance and key", errs.ErrInvalid)
 	}
 	frozen := request.operationRequest()
-	vr.storeWriteMu.Lock()
-	defer vr.storeWriteMu.Unlock()
-	closing := vr.lifetime.Closing() || vr.store.ManualRecovery
-	if closing {
-		return empty, fmt.Errorf("%w: Haven is closing", errs.ErrConflict)
-	}
-	tx, err := vr.store.Database.BeginTx(ctx, nil)
-	if err != nil {
-		return empty, err
-	}
-	defer func() {
-		_ = tx.Rollback()
-	}()
-	operations := operation.NewInTx(tx)
-	if existing, found, err := operations.FindByIdempotencyKey(ctx, operation.Scope{
-		Kind: "tenant",
-		ID:   request.TenantID,
-	}, request.Key, frozen); found || err != nil {
-		if found && err == nil && !operation.IsTerminal(existing.Status) {
-			vr.dispatch(existing.ID)
+	var accepted, conflictState operation.State
+	replayed := false
+	err := store.WithWriteTxIf(ctx, vr.store.Database, func() error {
+		if vr.lifetime.Closing() || vr.store.ManualRecovery {
+			return fmt.Errorf("%w: Haven is closing", errs.ErrConflict)
 		}
-		return existing, err
-	}
-	record, err := vr.collaborator.ReadSandbox(ctx, tx, request.SandboxID, request.TenantID)
-	if errors.Is(err, sql.ErrNoRows) {
-		return empty, fmt.Errorf("%w: sandbox not found", errs.ErrNotFound)
-	}
+		return nil
+	}, func(tx *sql.Tx) error {
+		operations := operation.NewInTx(tx)
+		if existing, found, err := operations.FindByIdempotencyKey(ctx, operation.Scope{
+			Kind: "tenant",
+			ID:   request.TenantID,
+		}, request.Key, frozen); found || err != nil {
+			if err != nil {
+				conflictState = existing
+				return err
+			}
+			accepted = existing
+			replayed = true
+			return nil
+		}
+		record, err := vr.collaborator.ReadSandbox(ctx, tx, request.SandboxID, request.TenantID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("%w: sandbox not found", errs.ErrNotFound)
+		}
+		if err != nil {
+			return err
+		}
+		if err = AllocationCleanupFence(ctx, tx, record.VMID, parent); err != nil {
+			return err
+		}
+		if record.State == "terminated" {
+			return fmt.Errorf("%w: reuse the admitted discard key", errs.ErrConflict)
+		}
+		if record.SourceOperation != request.FailedOperationID || record.OperationID != request.FailedOperationID || record.Instance != "" {
+			return fmt.Errorf("%w: discard source differs from original undelivered sandbox", errs.ErrConflict)
+		}
+		source, err := LoadResourceStepInTx(ctx, tx, request.FailedOperationID)
+		if err != nil {
+			return err
+		}
+		currentMachine, current, owner, err := LoadVMInTx(ctx, tx, source)
+		if err != nil {
+			return err
+		}
+		if owner != source.OperationID || currentMachine.Deleting || currentMachine.Verified || currentMachine.AgentReady || source.Candidate != record.VMID || current != "" && !ExpectedCurrentInstance(source, current) {
+			return fmt.Errorf("%w: discard candidate no longer belongs to failed intent", errs.ErrManualRecovery)
+		}
+		input := DiscardInput{
+			Request:         request,
+			Source:          source,
+			CurrentInstance: current,
+		}
+		if _, err = vr.discardSource(ctx, tx, input); err != nil {
+			return err
+		}
+		if _, err = vr.proofs.GenerationHistory(ctx, tx, source); err != nil {
+			return err
+		}
+		state := operation.State{
+			ID:     operation.NewID("op-"),
+			Key:    request.Key,
+			Status: "pending",
+			Result: operation.Result{
+				SandboxID: record.ID,
+				VMID:      source.Candidate,
+			},
+		}
+		if err = AdmitResourceParent(ctx, tx, parent, ResourceAdmission{
+			Child:     state,
+			Kind:      "discard",
+			Candidate: source.Candidate,
+			Request:   frozen,
+		}); err != nil {
+			return err
+		}
+		payload := operation.Encode(input)
+		if err = operations.RecordAdmission(ctx, operation.Admission{
+			ID:        state.ID,
+			ScopeKind: "tenant",
+			ScopeID:   request.TenantID,
+			Key:       request.Key,
+			Request:   frozen,
+			Result:    state.Result,
+		}); err != nil {
+			return err
+		}
+		if err = operation.InsertPhaseStep(ctx, tx, operation.PhaseIntent{
+			OperationID:         state.ID,
+			StepKey:             "discard",
+			Action:              "discard",
+			Input:               payload,
+			CandidateResourceID: source.Candidate,
+			ExpectedInstance:    request.ExpectedInstance,
+			ImageDigest:         source.Input.Resource.Config.Image,
+			Status:              "pending",
+			Phase:               "admitted",
+		}); err != nil {
+			return err
+		}
+		if err = store.RequireOne(dbgen.New(tx).InsertCleanupIntent(ctx, dbgen.InsertCleanupIntentParams{
+			ID:           "discard:" + state.ID,
+			OperationID:  state.ID,
+			ResourceKind: "vm",
+			ResourceID:   source.Candidate,
+			StepKey:      "discard",
+			WitnessHash:  operation.Digest(payload),
+		})); err != nil {
+			return err
+		}
+		if err = store.RequireOne(dbgen.New(tx).TransferBlockedCleanupResource(ctx, dbgen.TransferBlockedCleanupResourceParams{
+			ID:           "blocked:" + source.OperationID,
+			OperationID:  source.OperationID,
+			ResourceKind: "vm",
+			ResourceID:   source.Candidate,
+		})); err != nil {
+			return err
+		}
+		if err = store.RequireOne(dbgen.New(tx).TransferOwnership(ctx, dbgen.TransferOwnershipParams{
+			ID:       source.Candidate,
+			Instance: current,
+			PreviousOwner: sql.NullString{
+				String: source.OperationID,
+				Valid:  true,
+			},
+			NextOwner: sql.NullString{
+				String: state.ID,
+				Valid:  true,
+			},
+		})); err != nil {
+			return err
+		}
+		if err = vr.collaborator.TerminateSandbox(ctx, tx, SandboxTermination{
+			Sandbox:     record,
+			OperationID: state.ID,
+			TenantID:    request.TenantID,
+		}); err != nil {
+			return err
+		}
+		// The blocked source cleanup, the sandbox tombstone and the VM claim above are
+		// the handoff: the failed step's pending budget, the slot and every ancestor
+		// disk are held by this discard step from here on.
+		step, err := LoadDiscard(ctx, tx, state.ID)
+		if err != nil {
+			return err
+		}
+		if _, err = vr.discardProof(ctx, tx, step); err != nil {
+			return fmt.Errorf("discard handoff: %w", err)
+		}
+		if err = vr.fault("discard_admission_before_commit"); err != nil {
+			return err
+		}
+		accepted = state
+		return nil
+	})
 	if err != nil {
-		return empty, err
+		return conflictState, err
 	}
-	if err = AllocationCleanupFence(ctx, tx, record.VMID, parent); err != nil {
-		return empty, err
-	}
-	if record.State == "terminated" {
-		return empty, fmt.Errorf("%w: reuse the admitted discard key", errs.ErrConflict)
-	}
-	if record.SourceOperation != request.FailedOperationID || record.OperationID != request.FailedOperationID || record.Instance != "" {
-		return empty, fmt.Errorf("%w: discard source differs from original undelivered sandbox", errs.ErrConflict)
-	}
-	source, err := LoadResourceStepInTx(ctx, tx, request.FailedOperationID)
-	if err != nil {
-		return empty, err
-	}
-	currentMachine, current, owner, err := LoadVMInTx(ctx, tx, source)
-	if err != nil {
-		return empty, err
-	}
-	if owner != source.OperationID || currentMachine.Deleting || currentMachine.Verified || currentMachine.AgentReady || source.Candidate != record.VMID || current != "" && !ExpectedCurrentInstance(source, current) {
-		return empty, fmt.Errorf("%w: discard candidate no longer belongs to failed intent", errs.ErrManualRecovery)
-	}
-	input := DiscardInput{
-		Request:         request,
-		Source:          source,
-		CurrentInstance: current,
-	}
-	if _, err = vr.discardSource(ctx, tx, input); err != nil {
-		return empty, err
-	}
-	if _, err = vr.proofs.GenerationHistory(ctx, tx, source); err != nil {
-		return empty, err
-	}
-	accepted := operation.State{
-		ID:     operation.NewID("op-"),
-		Key:    request.Key,
-		Status: "pending",
-		Result: operation.Result{
-			SandboxID: record.ID,
-			VMID:      source.Candidate,
-		},
-	}
-	if err = AdmitResourceParent(ctx, tx, parent, ResourceAdmission{
-		Child:     accepted,
-		Kind:      "discard",
-		Candidate: source.Candidate,
-		Request:   frozen,
-	}); err != nil {
-		return empty, err
-	}
-	payload := operation.Encode(input)
-	if err = operations.RecordAdmission(ctx, operation.Admission{
-		ID:        accepted.ID,
-		ScopeKind: "tenant",
-		ScopeID:   request.TenantID,
-		Key:       request.Key,
-		Request:   frozen,
-		Result:    accepted.Result,
-	}); err != nil {
-		return empty, err
-	}
-	if err = operation.InsertPhaseStep(ctx, tx, operation.PhaseIntent{
-		OperationID:         accepted.ID,
-		StepKey:             "discard",
-		Action:              "discard",
-		Input:               payload,
-		CandidateResourceID: source.Candidate,
-		ExpectedInstance:    request.ExpectedInstance,
-		ImageDigest:         source.Input.Resource.Config.Image,
-		Status:              "pending",
-		Phase:               "admitted",
-	}); err != nil {
-		return empty, err
-	}
-	if err = store.RequireOne(dbgen.New(tx).InsertCleanupIntent(ctx, dbgen.InsertCleanupIntentParams{
-		ID:           "discard:" + accepted.ID,
-		OperationID:  accepted.ID,
-		ResourceKind: "vm",
-		ResourceID:   source.Candidate,
-		StepKey:      "discard",
-		WitnessHash:  operation.Digest(payload),
-	})); err != nil {
-		return empty, err
-	}
-	if err = store.RequireOne(dbgen.New(tx).TransferBlockedCleanupResource(ctx, dbgen.TransferBlockedCleanupResourceParams{
-		ID:           "blocked:" + source.OperationID,
-		OperationID:  source.OperationID,
-		ResourceKind: "vm",
-		ResourceID:   source.Candidate,
-	})); err != nil {
-		return empty, err
-	}
-	if err = store.RequireOne(dbgen.New(tx).TransferOwnership(ctx, dbgen.TransferOwnershipParams{
-		ID:       source.Candidate,
-		Instance: current,
-		PreviousOwner: sql.NullString{
-			String: source.OperationID,
-			Valid:  true,
-		},
-		NextOwner: sql.NullString{
-			String: accepted.ID,
-			Valid:  true,
-		},
-	})); err != nil {
-		return empty, err
-	}
-	if err = vr.collaborator.TerminateSandbox(ctx, tx, SandboxTermination{
-		Sandbox:     record,
-		OperationID: accepted.ID,
-		TenantID:    request.TenantID,
-	}); err != nil {
-		return empty, err
-	}
-	// The blocked source cleanup, the sandbox tombstone and the VM claim above are
-	// the handoff: the failed step's pending budget, the slot and every ancestor
-	// disk are held by this discard step from here on.
-	step, err := LoadDiscard(ctx, tx, accepted.ID)
-	if err != nil {
-		return empty, err
-	}
-	if _, err = vr.discardProof(ctx, tx, step); err != nil {
-		return empty, fmt.Errorf("discard handoff: %w", err)
-	}
-	if err = vr.fault("discard_admission_before_commit"); err != nil {
-		return empty, err
-	}
-	if err = tx.Commit(); err != nil {
-		return empty, err
+	if replayed {
+		if !operation.IsTerminal(accepted.Status) {
+			vr.dispatch(accepted.ID)
+		}
+		return accepted, nil
 	}
 	if err = vr.fault("discard_admitted"); err != nil {
 		return accepted, err
