@@ -244,7 +244,7 @@ func (q *Queries) ListRefillAttempts(ctx context.Context, candidateResourceID st
 }
 
 const transitionSupply = `-- name: TransitionSupply :execrows
-UPDATE operation_steps SET status=CAST(?1 AS TEXT),phase=?2,completed_at=?3,result_snapshot_id=?4,step_error=?5
+UPDATE operation_steps SET status=CAST(?1 AS TEXT),phase=?2,completed_at=?3,result_snapshot_id=?4,step_error=?5,version=version+1,attempts=0,next_retry_at=''
 WHERE operation_id=?6 AND step_key='supply' AND input_hash=?7 AND status=CAST(?8 AS TEXT) AND status IN ('pending','running') AND phase=?9 AND completed_at=?10 AND result_snapshot_id=?11 AND step_error=?12
 `
 

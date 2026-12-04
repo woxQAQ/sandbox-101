@@ -7,8 +7,8 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/machine"
-	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/ownership"
 	"github.com/woxQAQ/haven/store"
 	"github.com/woxQAQ/haven/supply/internal/dbgen"
@@ -18,7 +18,7 @@ type SupplyInput struct {
 	RequesterRoot   bool                    `json:"requester_root,omitempty"`
 	CreatedAt       time.Time               `json:"created_at"`
 	RequestTenantID string                  `json:"request_tenant_id"`
-	Command         operation.Intent        `json:"command"`
+	Command         workflow.Intent         `json:"command"`
 	Spec            ProvisionSpec           `json:"spec"`
 	Source          *machine.SnapshotSource `json:"source,omitempty"`
 	SandboxID       string                  `json:"sandbox_id"`
@@ -88,7 +88,7 @@ func insertSupply(ctx context.Context, tx *sql.Tx, id, action, candidate, status
 		Action:              action,
 		CandidateResourceID: candidate,
 		Input:               input,
-		InputHash:           operation.Digest(input),
+		InputHash:           workflow.Digest(input),
 		Status:              status,
 		Phase: sql.NullString{
 			String: state.Phase,
@@ -140,7 +140,7 @@ func LoadSupply(ctx context.Context, database store.DBTX, id string) (SupplyStep
 	if err != nil {
 		return step, err
 	}
-	if operation.Digest(input) != step.Hash {
+	if workflow.Digest(input) != step.Hash {
 		return step, fmt.Errorf("supply input checksum changed")
 	}
 	if err = json.Unmarshal(input, &step.Input); err != nil {
@@ -182,7 +182,7 @@ func LoadSupplyCleanup(ctx context.Context, database store.DBTX, id string) (Sup
 	if err != nil {
 		return step, err
 	}
-	if operation.Digest(payload) != step.Hash {
+	if workflow.Digest(payload) != step.Hash {
 		return step, fmt.Errorf("supply cleanup input checksum changed")
 	}
 	if err = json.Unmarshal(payload, &step.Input); err != nil {

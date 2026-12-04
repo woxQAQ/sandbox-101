@@ -8,14 +8,14 @@ import (
 	"reflect"
 
 	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/machine"
-	"github.com/woxQAQ/haven/operation"
 )
 
 type LifecycleAdmission struct {
 	Proofs     machine.SnapshotProofs
 	Upper      machine.ResourceParent
-	Parent     operation.State
+	Parent     workflow.State
 	Input      LifecycleInput
 	CallerRole string
 	Role       string
@@ -100,7 +100,7 @@ func (admission *LifecycleAdmission) AdmitResource(ctx context.Context, tx *sql.
 		if err != nil {
 			return err
 		}
-		if string(operation.Encode(settings)) != string(operation.Encode(input.Settings)) {
+		if string(workflow.Encode(settings)) != string(workflow.Encode(input.Settings)) {
 			return fmt.Errorf("%w: sandbox configuration changed before lifecycle admission", errs.ErrConflict)
 		}
 		if input.Command.Action == "release" && len(input.CaptureFailures) > 0 {
@@ -108,8 +108,8 @@ func (admission *LifecycleAdmission) AdmitResource(ctx context.Context, tx *sql.
 				return err
 			}
 		}
-		frozen := operation.CommandRequest(input.Command)
-		payload := operation.Encode(input)
+		frozen := workflow.CommandRequest(input.Command)
+		payload := workflow.Encode(input)
 		parent.Result.SandboxID = current.ID
 		parent.Result.VMID = current.VMID
 		parent.Result.SnapshotID = child.Result.SnapshotID
@@ -120,8 +120,8 @@ func (admission *LifecycleAdmission) AdmitResource(ctx context.Context, tx *sql.
 			parent.Result.VMID = child.Result.VMID
 			parent.Result.SnapshotID = input.Sandbox.SnapshotID
 		}
-		operations := operation.NewInTx(tx)
-		if err = operations.RecordAdmission(ctx, operation.Admission{
+		operations := workflow.NewInTx(tx)
+		if err = operations.RecordAdmission(ctx, workflow.Admission{
 			ID:         parent.ID,
 			ScopeKind:  "tenant",
 			ScopeID:    input.RequestTenantID,
@@ -132,7 +132,7 @@ func (admission *LifecycleAdmission) AdmitResource(ctx context.Context, tx *sql.
 		}); err != nil {
 			return err
 		}
-		if err = operation.InsertPhaseStep(ctx, tx, operation.PhaseIntent{
+		if err = workflow.InsertPhaseStep(ctx, tx, workflow.PhaseIntent{
 			OperationID:         parent.ID,
 			StepKey:             "lifecycle",
 			Action:              input.Command.Action,
@@ -165,7 +165,7 @@ func (admission *LifecycleAdmission) AdmitResource(ctx context.Context, tx *sql.
 	} else if err != nil {
 		return err
 	} else {
-		if operation.IsTerminal(existing.Status) || !reflect.DeepEqual(existing.Input, input) {
+		if workflow.IsTerminal(existing.Status) || !reflect.DeepEqual(existing.Input, input) {
 			return fmt.Errorf("%w: lifecycle no longer owns resource admission", errs.ErrConflict)
 		}
 		fence, err := LifecycleFence(ctx, tx, input.Sandbox.ID)

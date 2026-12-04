@@ -13,8 +13,8 @@ import (
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
+	"github.com/woxQAQ/haven/internal/workflow"
 	loomtypes "github.com/woxQAQ/haven/loom/types"
-	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/store"
 )
 
@@ -25,7 +25,7 @@ func TestHavenDrainPreservesReplayAndRunningAdmission(t *testing.T) {
 	principal := authorization.Principal{
 		TenantID: "tenant",
 	}
-	command := operation.Intent{
+	command := workflow.Intent{
 		Action:     "claim",
 		Image:      testfixture.ColdImage,
 		Shape:      testfixture.ColdShape,

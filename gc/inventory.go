@@ -12,10 +12,10 @@ import (
 
 	"github.com/woxQAQ/haven/gc/internal/dbgen"
 	"github.com/woxQAQ/haven/image"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/loom"
 	"github.com/woxQAQ/haven/loom/host"
 	"github.com/woxQAQ/haven/machine"
-	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/sandbox"
 	"github.com/woxQAQ/haven/store"
 	"github.com/woxQAQ/haven/supply"
@@ -121,7 +121,7 @@ func (c *Collector) readInventory(ctx context.Context, tx *sql.Tx, report *types
 		return materials, err
 	}
 	for _, item := range controls {
-		valid := operation.Digest(item.Input) == item.InputHash
+		valid := workflow.Digest(item.Input) == item.InputHash
 		if item.Action == "resource_link" {
 			_, _, lookup := machine.LoadChildOperationInTx(ctx, tx, item.OperationID, strings.TrimPrefix(item.StepKey, "link:"))
 			valid = lookup == nil
@@ -140,7 +140,7 @@ func (c *Collector) readInventory(ctx context.Context, tx *sql.Tx, report *types
 				Reason: "immutable step checksum inconsistent",
 			})
 		}
-		if !operation.IsTerminal(item.Status) && item.Status != "blocked" {
+		if !workflow.IsTerminal(item.Status) && item.Status != "blocked" {
 			addRoot("unresolved_step", item.OperationID, "")
 		}
 	}

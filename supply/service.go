@@ -8,12 +8,11 @@ import (
 	"sync"
 
 	"github.com/woxQAQ/haven/authorization"
-	"github.com/woxQAQ/haven/execution"
 	"github.com/woxQAQ/haven/guest"
 	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/workflow"
 	loomtypes "github.com/woxQAQ/haven/loom/types"
 	"github.com/woxQAQ/haven/machine"
-	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/store"
 )
 
@@ -53,14 +52,14 @@ type SupplyOptions struct {
 // its own custody.
 type SupplyDependencies struct {
 	VMGuards               machine.VMGuards
-	SupplyLocks            *execution.KeyedLocks[string]
+	SupplyLocks            *workflow.KeyedLocks[string]
 	WarmQueue              *WarmQueue
-	TenantIdempotencyLocks *operation.IdempotencyLocks
-	AdmissionGate          execution.AdmissionGate
-	Workers                *execution.Workers
+	TenantIdempotencyLocks *workflow.IdempotencyLocks
+	AdmissionGate          workflow.AdmissionGate
+	Dispatcher             *workflow.Dispatcher
 	Proofs                 machine.ResourceProofs
-	Finalizer              *operation.Finalizer
-	Commands               *operation.RetryIdentity
+	Finalizer              *workflow.Finalizer
+	Commands               *workflow.RetryIdentity
 	Provisioning           BareProvisioner
 	Collaborator           machine.SandboxCollaborator
 	Captures               *machine.Captures
@@ -74,15 +73,15 @@ type SupplyDependencies struct {
 type Supply struct {
 	store                  store.Handle
 	ctx                    context.Context
-	admissionGate          execution.AdmissionGate
-	vmLifecycleLocks       *execution.KeyedLocks[string]
-	supplyLocks            *execution.KeyedLocks[string]
+	admissionGate          workflow.AdmissionGate
+	vmLifecycleLocks       *workflow.KeyedLocks[string]
+	supplyLocks            *workflow.KeyedLocks[string]
 	warmPublishMu          sync.Mutex
 	warmQueue              *WarmQueue
-	tenantIdempotencyLocks *operation.IdempotencyLocks
-	workers                *execution.Workers
+	tenantIdempotencyLocks *workflow.IdempotencyLocks
+	dispatcher             *workflow.Dispatcher
 	proofs                 machine.ResourceProofs
-	commands               *operation.RetryIdentity
+	commands               *workflow.RetryIdentity
 	provisioning           BareProvisioner
 	collaborator           machine.SandboxCollaborator
 	captures               *machine.Captures
@@ -90,19 +89,19 @@ type Supply struct {
 	directPolicies         *machine.DirectPolicies
 	childOperations        *machine.ChildOperations
 	opts                   SupplyOptions
-	finalizer              *operation.Finalizer
+	finalizer              *workflow.Finalizer
 }
 
 func NewSupply(state *store.State, dependencies SupplyDependencies, options SupplyOptions) *Supply {
 	return &Supply{
 		store:                  state.Handle(),
-		ctx:                    dependencies.Workers.Context(),
+		ctx:                    dependencies.Dispatcher.Context(),
 		admissionGate:          dependencies.AdmissionGate,
 		vmLifecycleLocks:       dependencies.VMGuards.LifecycleLocks,
 		supplyLocks:            dependencies.SupplyLocks,
 		warmQueue:              dependencies.WarmQueue,
 		tenantIdempotencyLocks: dependencies.TenantIdempotencyLocks,
-		workers:                dependencies.Workers,
+		dispatcher:             dependencies.Dispatcher,
 		proofs:                 dependencies.Proofs,
 		commands:               dependencies.Commands,
 		provisioning:           dependencies.Provisioning,
@@ -125,22 +124,12 @@ func (s *Supply) fault(point string) error {
 
 // resumeIfAccepted returns the operation matching the retry and schedules
 // unfinished work for resumption when automatic recovery is enabled.
-func (s *Supply) resumeIfAccepted(ctx context.Context, principal authorization.Principal, key string, command operation.Intent) (operation.State, bool, error) {
+func (s *Supply) resumeIfAccepted(ctx context.Context, principal authorization.Principal, key string, command workflow.Intent) (workflow.State, bool, error) {
 	accepted, found, err := s.commands.Existing(ctx, principal, key, command)
-	if found && err == nil && !operation.IsTerminal(accepted.Status) {
-		s.dispatch(accepted.ID)
+	if found && err == nil && !workflow.IsTerminal(accepted.Status) {
+		s.dispatcher.Dispatch(accepted.ID)
 	}
 	return accepted, found, err
-}
-
-func (s *Supply) dispatch(id string) {
-	if s.store.ManualRecovery {
-		return
-	}
-	s.workers.Start(id, func() error {
-		_, err := s.Resume(id)
-		return err
-	})
 }
 
 func (s *Supply) Resume(id string) (bool, error) {

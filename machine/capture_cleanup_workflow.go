@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"reflect"
 
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/loom"
 	"github.com/woxQAQ/haven/machine/internal/dbgen"
-	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/store"
 )
 
@@ -47,12 +47,12 @@ func (cc *CaptureCleanup) captureRawProof(tx *sql.Tx, step CaptureCleanupStep) e
 	if err != nil || count != 1 {
 		return fmt.Errorf("raw capture responsibility missing: %v", err)
 	}
-	projection, err := operation.NewInTx(tx).LoadProjectionSource(cc.ctx, step.OperationID)
+	projection, err := workflow.NewInTx(tx).LoadProjectionSource(cc.ctx, step.OperationID)
 	if err != nil {
 		return err
 	}
 	result := projection.Result
-	if operation.IsTerminal(projection.Status) || projection.ScopeKind != "tenant" || projection.ScopeID != source.Input.TenantID || !projection.Request.Equal(step.Input.Request.operationRequest()) || result.SandboxID != source.Input.SandboxID || result.VMID != source.Candidate || result.SnapshotID != capture.Input.Snapshot.ID {
+	if workflow.IsTerminal(projection.Status) || projection.ScopeKind != "tenant" || projection.ScopeID != source.Input.TenantID || !projection.Request.Equal(step.Input.Request.operationRequest()) || result.SandboxID != source.Input.SandboxID || result.VMID != source.Candidate || result.SnapshotID != capture.Input.Snapshot.ID {
 		return fmt.Errorf("raw capture operation authority changed")
 	}
 	return nil
@@ -96,7 +96,7 @@ func (cc *CaptureCleanup) captureRawReceipt(step *CaptureCleanupStep) (loom.Dele
 		if err = store.RecordDeletionReceipt(cc.ctx, tx, step.OperationID, "capture_cleanup", intent); err != nil {
 			return err
 		}
-		return operation.AdvancePhase(cc.ctx, tx, operation.PhaseChange{
+		return workflow.AdvancePhase(cc.ctx, tx, workflow.PhaseChange{
 			OperationID:    step.OperationID,
 			StepKey:        "capture_cleanup",
 			InputHash:      step.Hash,
@@ -114,7 +114,7 @@ func (cc *CaptureCleanup) captureRawReceipt(step *CaptureCleanupStep) (loom.Dele
 }
 
 func (cc *CaptureCleanup) runCaptureCleanup(step CaptureCleanupStep) error {
-	if operation.IsTerminal(step.Status) {
+	if workflow.IsTerminal(step.Status) {
 		return nil
 	}
 	if err := cc.checkCaptureRaw(step); err != nil {
@@ -175,7 +175,7 @@ func (cc *CaptureCleanup) completeCaptureRaw(step CaptureCleanupStep, intent loo
 		}
 		capture := step.Input.Capture
 		source := capture.Input.Source
-		operations := operation.NewInTx(tx)
+		operations := workflow.NewInTx(tx)
 		if err := store.RequireOne(dbgen.New(tx).CompleteTransferredCleanup(cc.ctx, dbgen.CompleteTransferredCleanupParams{
 			ID:          "capture:" + capture.OperationID,
 			OperationID: capture.OperationID,
@@ -201,7 +201,7 @@ func (cc *CaptureCleanup) completeCaptureRaw(step CaptureCleanupStep, intent loo
 		if err := store.RetireDeletionReceipt(cc.ctx, tx, step.OperationID, "capture_cleanup", intent); err != nil {
 			return err
 		}
-		if err := operation.AdvancePhase(cc.ctx, tx, operation.PhaseChange{
+		if err := workflow.AdvancePhase(cc.ctx, tx, workflow.PhaseChange{
 			OperationID:    step.OperationID,
 			StepKey:        "capture_cleanup",
 			InputHash:      step.Hash,

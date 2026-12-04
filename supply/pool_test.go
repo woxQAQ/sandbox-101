@@ -6,7 +6,7 @@ import (
 	"github.com/woxQAQ/haven/authorization"
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testutil"
-	"github.com/woxQAQ/haven/operation"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/supply"
 )
 
@@ -17,7 +17,7 @@ func TestStaleReservationCannotSelectReadySlot(t *testing.T) {
 	principal := authorization.Principal{
 		TenantID: "tenant",
 	}
-	refill, err := service.CommandAdmission.Execute(ctx, principal, "refill", operation.Intent{
+	refill, err := service.CommandAdmission.Execute(ctx, principal, "refill", workflow.Intent{
 		Action:     "refill",
 		SnapshotID: testapp.WarmSnapshot(t, service),
 	})
@@ -40,7 +40,7 @@ func TestStaleReservationCannotSelectReadySlot(t *testing.T) {
 	if err := tx.Rollback(); err != nil {
 		t.Fatal(err)
 	}
-	claimed, err := service.CommandAdmission.Execute(ctx, principal, "claim", operation.Intent{
+	claimed, err := service.CommandAdmission.Execute(ctx, principal, "claim", workflow.Intent{
 		Action:     "claim",
 		SnapshotID: testapp.WarmSnapshot(t, service),
 	})

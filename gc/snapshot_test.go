@@ -15,8 +15,8 @@ import (
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/machine"
-	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/sandbox"
 	"github.com/woxQAQ/haven/types"
 )
@@ -34,7 +34,7 @@ func TestHavenGCReclaimsInternalSleepSnapshot(t *testing.T) {
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer cancel()
-	if _, err := service.CommandAdmission.Execute(ctx, principal, "pause", operation.Intent{
+	if _, err := service.CommandAdmission.Execute(ctx, principal, "pause", workflow.Intent{
 		Action:    "pause",
 		SandboxID: claim.Result.SandboxID,
 	}); err != nil {
@@ -54,7 +54,7 @@ func TestHavenGCReclaimsInternalSleepSnapshot(t *testing.T) {
 	if err != nil || len(protected.Candidates) != 0 {
 		t.Fatal(protected, err)
 	}
-	if _, err = service.CommandAdmission.Execute(ctx, principal, "release", operation.Intent{
+	if _, err = service.CommandAdmission.Execute(ctx, principal, "release", workflow.Intent{
 		Action:    "release",
 		SandboxID: paused.ID,
 	}); err != nil {
@@ -92,7 +92,7 @@ func TestHavenGCRunningForkSnapshot(t *testing.T) {
 	other := claims.Claim(t, "other", nil, egress.Policy{
 		Mode: "none",
 	})
-	sleep, err := service.CommandAdmission.Execute(ctx, tenant, "pause", operation.Intent{
+	sleep, err := service.CommandAdmission.Execute(ctx, tenant, "pause", workflow.Intent{
 		Action:    "pause",
 		SandboxID: other.Result.SandboxID,
 	})
@@ -101,7 +101,7 @@ func TestHavenGCRunningForkSnapshot(t *testing.T) {
 	}
 	release := func(id string) {
 		t.Helper()
-		if _, err := service.CommandAdmission.Execute(ctx, tenant, "release:"+id, operation.Intent{
+		if _, err := service.CommandAdmission.Execute(ctx, tenant, "release:"+id, workflow.Intent{
 			Action:    "release",
 			SandboxID: id,
 		}); err != nil {
@@ -115,7 +115,7 @@ func TestHavenGCRunningForkSnapshot(t *testing.T) {
 		}
 		return nil
 	})
-	fork, err := service.Forks.AdmitFork(ctx, tenant, "fork", operation.Intent{
+	fork, err := service.Forks.AdmitFork(ctx, tenant, "fork", workflow.Intent{
 		Action:    "fork",
 		SandboxID: source.Result.SandboxID,
 		Count:     2,
@@ -209,7 +209,7 @@ func TestHavenGCCompensatedForkSnapshot(t *testing.T) {
 		}
 		return nil
 	})
-	fork, err := service.CommandAdmission.Execute(ctx, tenant, "fork", operation.Intent{
+	fork, err := service.CommandAdmission.Execute(ctx, tenant, "fork", workflow.Intent{
 		Action:    "fork",
 		SandboxID: source.Result.SandboxID,
 		Count:     2,
@@ -224,7 +224,7 @@ func TestHavenGCCompensatedForkSnapshot(t *testing.T) {
 	faults.Set(nil)
 	id := fork.Result.SnapshotID
 	requireDeferredSnapshot(t, collectSnapshots(t, service, "raw"), id, "raw capture cleanup not retired")
-	if _, err := service.CommandAdmission.Execute(ctx, tenant, "release", operation.Intent{
+	if _, err := service.CommandAdmission.Execute(ctx, tenant, "release", workflow.Intent{
 		Action:    "release",
 		SandboxID: source.Result.SandboxID,
 	}); err != nil {

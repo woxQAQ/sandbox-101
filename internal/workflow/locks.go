@@ -1,4 +1,4 @@
-package execution
+package workflow
 
 import "sync"
 
@@ -69,4 +69,22 @@ func (locks *KeyedLocks[K]) drop(key K, entry *lockEntry) {
 	if entry.users == 0 {
 		delete(locks.entries, key)
 	}
+}
+
+// IdempotencyLocks serialize replay lookup and admission within a request scope.
+// Tenant admissions share one instance across workflows.
+type IdempotencyLocks struct {
+	keys KeyedLocks[requestKey]
+}
+
+type requestKey struct {
+	owner string
+	key   string
+}
+
+func (locks *IdempotencyLocks) Lock(ownerID, key string) func() {
+	return locks.keys.Lock(requestKey{
+		owner: ownerID,
+		key:   key,
+	})
 }

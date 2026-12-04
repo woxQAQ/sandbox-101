@@ -5,8 +5,8 @@ import (
 	"testing"
 
 	"github.com/woxQAQ/haven/image"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/loom/host"
-	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/store"
 )
 
@@ -27,7 +27,7 @@ func PublishManifest(t *testing.T, db store.TransactionalDB, manifest host.Image
 	if err = image.PublishManifest(ctx, tx, manifest, image.ImportIntentIdentity{
 		OperationID: "fixture:" + manifest.Digest,
 		Layout:      "fixture",
-		InputHash:   operation.Digest(operation.Encode(manifest)),
+		InputHash:   workflow.Digest(workflow.Encode(manifest)),
 	}); err != nil {
 		t.Fatal(err)
 	}

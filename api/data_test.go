@@ -17,8 +17,8 @@ import (
 	"github.com/woxQAQ/haven/internal/errs"
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
+	"github.com/woxQAQ/haven/internal/workflow"
 	loomtypes "github.com/woxQAQ/haven/loom/types"
-	"github.com/woxQAQ/haven/operation"
 )
 
 func TestPreviewSigningParameters(t *testing.T) {
@@ -26,7 +26,7 @@ func TestPreviewSigningParameters(t *testing.T) {
 	owner := authorization.Principal{
 		TenantID: "tenant",
 	}
-	claim, err := app.CommandAdmission.Execute(t.Context(), owner, "preview", operation.Intent{
+	claim, err := app.CommandAdmission.Execute(t.Context(), owner, "preview", workflow.Intent{
 		Action: "claim",
 		Image:  testfixture.ColdImage,
 		Shape:  testfixture.ColdShape,
@@ -71,7 +71,7 @@ func TestPreviewPreservesAdmissionErrorsDuringForward(t *testing.T) {
 	owner := authorization.Principal{
 		TenantID: "tenant",
 	}
-	claim, err := app.CommandAdmission.Execute(t.Context(), owner, "preview-handoff", operation.Intent{
+	claim, err := app.CommandAdmission.Execute(t.Context(), owner, "preview-handoff", workflow.Intent{
 		Action: "claim",
 		Image:  testfixture.ColdImage,
 		Shape:  testfixture.ColdShape,
@@ -105,7 +105,7 @@ func TestPreviewPreservesAdmissionErrorsDuringForward(t *testing.T) {
 	check(http.StatusBadGateway)
 	guest.Before = func(effect string, _ loomtypes.Resource) error {
 		if effect == "connect" {
-			_, err := app.CommandAdmission.Execute(t.Context(), owner, "configure-during-forward", operation.Intent{
+			_, err := app.CommandAdmission.Execute(t.Context(), owner, "configure-during-forward", workflow.Intent{
 				Action:    "configure",
 				SandboxID: id,
 			})

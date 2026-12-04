@@ -9,8 +9,8 @@ import (
 
 	"github.com/woxQAQ/haven/guest"
 	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/machine"
-	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/store"
 	"github.com/woxQAQ/haven/supply/internal/dbgen"
 )
@@ -138,7 +138,7 @@ func (s *Supply) runBuild(step SupplyStep) error {
 			return fmt.Errorf("build capture outside prepared phase")
 		}
 		parent := &SupplyAdmission{
-			Parent: operation.State{
+			Parent: workflow.State{
 				ID: step.OperationID,
 			},
 			Input: step.Input,
@@ -166,7 +166,7 @@ func (s *Supply) runBuild(step SupplyStep) error {
 	}
 	if _, _, lookup := machine.LoadChildOperation(s.ctx, s.store.Database, step.OperationID, "release"); errors.Is(lookup, sql.ErrNoRows) {
 		parent := &SupplyAdmission{
-			Parent: operation.State{
+			Parent: workflow.State{
 				ID: step.OperationID,
 			},
 			Input: step.Input,
@@ -201,7 +201,7 @@ func (s *Supply) runBuild(step SupplyStep) error {
 		if err := s.fault("template_publication_before_commit"); err != nil {
 			return err
 		}
-		return s.finalizer.Apply(s.ctx, tx, operation.SucceedWithResult(step.OperationID, result))
+		return s.finalizer.Apply(s.ctx, tx, workflow.SucceedWithResult(step.OperationID, result))
 	})
 }
 
@@ -211,7 +211,7 @@ func (s *Supply) runSupply(step SupplyStep) (runErr error) {
 			runErr = errors.Join(runErr, s.failSupply(step))
 		}
 	}()
-	if operation.IsTerminal(step.Status) {
+	if workflow.IsTerminal(step.Status) {
 		return nil
 	}
 	if step.Input.Command.Action == "refill" {
@@ -229,13 +229,13 @@ func (s *Supply) failSupply(step SupplyStep) error {
 		if err != nil {
 			return err
 		}
-		if operation.IsTerminal(current.Status) {
+		if workflow.IsTerminal(current.Status) {
 			return nil
 		}
 		if current.Hash != step.Hash {
 			return fmt.Errorf("supply failure input changed")
 		}
-		operations := operation.NewInTx(tx)
+		operations := workflow.NewInTx(tx)
 		pending, err := dbgen.New(tx).CountLiveResourceLinks(s.ctx, step.OperationID)
 		if err != nil {
 			return err
@@ -265,6 +265,6 @@ func (s *Supply) failSupply(step SupplyStep) error {
 		})); err != nil {
 			return err
 		}
-		return s.finalizer.Apply(s.ctx, tx, operation.Fail(step.OperationID, result))
+		return s.finalizer.Apply(s.ctx, tx, workflow.Fail(step.OperationID, result))
 	})
 }

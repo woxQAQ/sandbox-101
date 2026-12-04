@@ -8,9 +8,9 @@ import (
 	"reflect"
 
 	"github.com/woxQAQ/haven/image/internal/dbgen"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/loom"
 	"github.com/woxQAQ/haven/loom/imageimport"
-	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/store"
 )
 
@@ -94,7 +94,7 @@ func (i *Images) saveImageCleanup(step *imageCleanupStep, state imageCleanupStat
 			if err := store.RequireOne(dbgen.New(tx).BindCleanupReceipts(i.ctx, dbgen.BindCleanupReceiptsParams{
 				OperationID: step.OperationID,
 				ReceiptsHash: sql.NullString{
-					String: operation.Digest(operation.Encode(state.Intents)),
+					String: workflow.Digest(workflow.Encode(state.Intents)),
 					Valid:  true,
 				},
 			})); err != nil {
@@ -106,7 +106,7 @@ func (i *Images) saveImageCleanup(step *imageCleanupStep, state imageCleanupStat
 				}
 			}
 		}
-		return operation.AdvancePhase(i.ctx, tx, operation.PhaseChange{
+		return workflow.AdvancePhase(i.ctx, tx, workflow.PhaseChange{
 			OperationID:    step.OperationID,
 			StepKey:        "image_cleanup",
 			InputHash:      step.Hash,
@@ -157,7 +157,7 @@ func (i *Images) verifyImageCleanupReceipts(step imageCleanupStep) error {
 }
 
 func (i *Images) runImageCleanup(step imageCleanupStep) error {
-	if operation.IsTerminal(step.Status) {
+	if workflow.IsTerminal(step.Status) {
 		return nil
 	}
 	if step.State.Phase == "admitted" {
@@ -302,7 +302,7 @@ func (i *Images) completeImageCleanup(step imageCleanupStep) error {
 		}
 		state := step.State
 		state.Phase = "complete"
-		operations := operation.NewInTx(tx)
+		operations := workflow.NewInTx(tx)
 		if err := store.RequireOne(dbgen.New(tx).CompletePendingCleanupResource(i.ctx, dbgen.CompletePendingCleanupResourceParams{
 			ID:           "image_cleanup:" + step.OperationID,
 			OperationID:  step.OperationID,
@@ -311,7 +311,7 @@ func (i *Images) completeImageCleanup(step imageCleanupStep) error {
 		})); err != nil {
 			return err
 		}
-		if err := operation.AdvancePhase(i.ctx, tx, operation.PhaseChange{
+		if err := workflow.AdvancePhase(i.ctx, tx, workflow.PhaseChange{
 			OperationID:    step.OperationID,
 			StepKey:        "image_cleanup",
 			InputHash:      step.Hash,

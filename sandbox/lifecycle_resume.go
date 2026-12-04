@@ -12,8 +12,8 @@ import (
 	"github.com/woxQAQ/haven/authorization"
 	"github.com/woxQAQ/haven/image"
 	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/machine"
-	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/ownership"
 	"github.com/woxQAQ/haven/quota"
 	"github.com/woxQAQ/haven/sandbox/internal/dbgen"
@@ -21,8 +21,8 @@ import (
 	"github.com/woxQAQ/haven/supply"
 )
 
-func (l *Lifecycle) AdmitResume(ctx context.Context, principal authorization.Principal, key string, command operation.Intent) (operation.State, error) {
-	var empty operation.State
+func (l *Lifecycle) AdmitResume(ctx context.Context, principal authorization.Principal, key string, command workflow.Intent) (workflow.State, error) {
+	var empty workflow.State
 	if command.Action != "resume" || command.SandboxID == "" || key == "" || len(key) > 256 || principal.TenantID == "" || principal.SandboxID != "" {
 		return empty, fmt.Errorf("%w: resume requires tenant authority, sandbox and key", errs.ErrInvalid)
 	}
@@ -75,7 +75,7 @@ func (l *Lifecycle) AdmitResume(ctx context.Context, principal authorization.Pri
 	input := LifecycleInput{
 		RequestTenantID: principal.TenantID,
 		OwnerTenantID:   sandboxRecord.TenantID,
-		Command:         operation.SanitizedCommand(command),
+		Command:         workflow.SanitizedCommand(command),
 		Sandbox:         sandboxRecord,
 		Settings:        settings,
 		Source: ownership.StepInputRef{
@@ -84,11 +84,11 @@ func (l *Lifecycle) AdmitResume(ctx context.Context, principal authorization.Pri
 		},
 		SourceInstance: prior.State.Witness,
 	}
-	parent := operation.State{
-		ID:     operation.NewID("op-"),
+	parent := workflow.State{
+		ID:     workflow.NewID("op-"),
 		Key:    key,
 		Status: "pending",
-		Result: operation.Result{
+		Result: workflow.Result{
 			SandboxID:  sandboxRecord.ID,
 			SnapshotID: sandboxRecord.SnapshotID,
 		},
@@ -97,7 +97,7 @@ func (l *Lifecycle) AdmitResume(ctx context.Context, principal authorization.Pri
 		Proofs:     l.proofs.Snapshots(),
 		Parent:     parent,
 		Input:      input,
-		CallerRole: operation.CallerRole(principal),
+		CallerRole: workflow.CallerRole(principal),
 		Role:       "clone",
 	}
 	request := machine.CloneRequest{
@@ -134,7 +134,7 @@ func (l *Lifecycle) AdmitResume(ctx context.Context, principal authorization.Pri
 	if err != nil {
 		return parent, err
 	}
-	l.dispatch(parent.ID)
+	l.dispatcher.Dispatch(parent.ID)
 	return parent, nil
 }
 
@@ -212,7 +212,7 @@ func (l *Lifecycle) finishResumeFailure(step LifecycleStep) error {
 		if err != nil {
 			return err
 		}
-		if operation.IsTerminal(current.Status) {
+		if workflow.IsTerminal(current.Status) {
 			return nil
 		}
 		if current.Hash != step.Hash || !reflect.DeepEqual(current.Input, step.Input) {
@@ -229,7 +229,7 @@ func (l *Lifecycle) finishResumeFailure(step LifecycleStep) error {
 		if err = deleteFence(l.ctx, tx, sandboxRecord.ID, step.OperationID); err != nil {
 			return err
 		}
-		operations := operation.NewInTx(tx)
+		operations := workflow.NewInTx(tx)
 		if err = transitionLifecycle(l.ctx, tx, current, LifecycleState{
 			Phase:      "failed",
 			SnapshotID: sandboxRecord.SnapshotID,
@@ -240,9 +240,9 @@ func (l *Lifecycle) finishResumeFailure(step LifecycleStep) error {
 		if err != nil {
 			return err
 		}
-		if !operation.IsTerminal(status) {
+		if !workflow.IsTerminal(status) {
 			result.Error = "resume failed; sleep snapshot retained"
-			if err = l.finalizer.Apply(l.ctx, tx, operation.Fail(step.OperationID, result)); err != nil {
+			if err = l.finalizer.Apply(l.ctx, tx, workflow.Fail(step.OperationID, result)); err != nil {
 				return err
 			}
 		}
@@ -260,7 +260,7 @@ func (l *Lifecycle) compensateResumeCandidate(step LifecycleStep, candidate mach
 	if errors.Is(err, sql.ErrNoRows) {
 		admission := &LifecycleAdmission{
 			Proofs: l.proofs.Snapshots(),
-			Parent: operation.State{
+			Parent: workflow.State{
 				ID: step.OperationID,
 			},
 			Input: step.Input,

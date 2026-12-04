@@ -7,8 +7,8 @@ import (
 	"time"
 
 	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/machine"
-	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/store"
 )
 
@@ -79,7 +79,7 @@ func (l *Lifecycle) runPause(step LifecycleStep) error {
 	if _, _, lookup := machine.LoadChildOperation(l.ctx, l.store.Database, step.OperationID, "release"); lookup == sql.ErrNoRows {
 		admission := &LifecycleAdmission{
 			Proofs: l.proofs.Snapshots(),
-			Parent: operation.State{
+			Parent: workflow.State{
 				ID: step.OperationID,
 			},
 			Input: step.Input,
@@ -164,6 +164,6 @@ func (l *Lifecycle) completePause(step LifecycleStep) error {
 		if err = l.fault("pause_completion_before_commit"); err != nil {
 			return err
 		}
-		return l.finalizer.Apply(l.ctx, tx, operation.Succeed(step.OperationID))
+		return l.finalizer.Apply(l.ctx, tx, workflow.Succeed(step.OperationID))
 	})
 }

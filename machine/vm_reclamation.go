@@ -6,10 +6,9 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/woxQAQ/haven/execution"
 	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/workflow"
 	loomtypes "github.com/woxQAQ/haven/loom/types"
-	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/store"
 )
 
@@ -26,13 +25,13 @@ type VMReclamationBackend interface {
 type VMReclamation struct {
 	store            store.Handle
 	ctx              context.Context
-	vmLifecycleLocks *execution.KeyedLocks[string]
-	lifetime         *execution.Lifetime
-	workers          *execution.Workers
+	vmLifecycleLocks *workflow.KeyedLocks[string]
+	lifetime         *workflow.Lifetime
+	dispatcher       *workflow.Dispatcher
 	proofs           ResourceProofs
 	backend          VMReclamationBackend
 	faultPoint       func(string) error
-	finalizer        *operation.Finalizer
+	finalizer        *workflow.Finalizer
 	collaborator     SandboxCollaborator
 
 	usage SupplyUsage
@@ -41,10 +40,10 @@ type VMReclamation struct {
 type VMReclamationDependencies struct {
 	VMExecution
 
-	Lifetime     *execution.Lifetime
+	Lifetime     *workflow.Lifetime
 	Proofs       ResourceProofs
 	Backend      VMReclamationBackend
-	Finalizer    *operation.Finalizer
+	Finalizer    *workflow.Finalizer
 	Collaborator SandboxCollaborator
 
 	Usage SupplyUsage
@@ -61,10 +60,10 @@ func NewVMReclamation(state *store.State, dependencies VMReclamationDependencies
 	}
 	return &VMReclamation{
 		store:            state.Handle(),
-		ctx:              dependencies.Workers.Context(),
+		ctx:              dependencies.Dispatcher.Context(),
 		vmLifecycleLocks: dependencies.LifecycleLocks,
 		lifetime:         dependencies.Lifetime,
-		workers:          dependencies.Workers,
+		dispatcher:       dependencies.Dispatcher,
 		proofs:           dependencies.Proofs,
 		backend:          dependencies.Backend,
 		collaborator:     c,
@@ -87,21 +86,6 @@ func (vr *VMReclamation) validateStep(step ResourceStep) error {
 
 func (vr *VMReclamation) inspectStoppedGenerations(generations []ResourceStep) error {
 	return inspectStoppedGenerations(vr.ctx, vr.backend, generations)
-}
-
-func (vr *VMReclamation) dispatch(id string) {
-	if vr.store.ManualRecovery {
-		return
-	}
-	vr.workers.Start(id, func() error {
-		if handled, err := vr.ResumeDiscard(id); handled || err != nil {
-			return err
-		}
-		if handled, err := vr.ResumeRelease(id); handled || err != nil {
-			return err
-		}
-		return fmt.Errorf("VM reclamation lacks matching immutable step")
-	})
 }
 
 // ResumeDiscard and ResumeRelease preserve their separate positions in the
@@ -145,7 +129,7 @@ func (vr *VMReclamation) ResumeRelease(id string) (bool, error) {
 	}
 	return true, vr.vmLifecycleLocks.With(step.Candidate, func() error {
 		step, err := LoadResourceStep(vr.ctx, vr.store.Database, id)
-		if err != nil || operation.IsTerminal(step.Status) {
+		if err != nil || workflow.IsTerminal(step.Status) {
 			return err
 		}
 		if err = vr.validateStep(step); err != nil {

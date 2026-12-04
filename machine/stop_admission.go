@@ -6,28 +6,28 @@ import (
 	"fmt"
 
 	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/machine/internal/dbgen"
-	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/store"
 )
 
 // AdmitStop is an internal resource boundary for an undelivered sandbox. Running
 // Activated sessions require their separate deactivation/pause workflow.
-func (s *Stops) AdmitStop(ctx context.Context, request StopRequest) (operation.State, error) {
+func (s *Stops) AdmitStop(ctx context.Context, request StopRequest) (workflow.State, error) {
 	return s.AdmitForParent(ctx, request, nil)
 }
 
-func (s *Stops) AdmitForParent(ctx context.Context, request StopRequest, parent ResourceParent) (operation.State, error) {
+func (s *Stops) AdmitForParent(ctx context.Context, request StopRequest, parent ResourceParent) (workflow.State, error) {
 	lifecycle, stopping := "", false
 	if authority, ok := parent.(StopParentAuthority); ok {
 		lifecycle, stopping = authority.StoppingOperation()
 	}
-	var empty operation.State
+	var empty workflow.State
 	if request.TenantID == "" || request.SandboxID == "" || request.ExpectedInstance == "" || request.Key == "" || len(request.Key) > 256 {
 		return empty, fmt.Errorf("stop requires scoped sandbox, instance and key")
 	}
 	frozen := request.operationRequest()
-	var accepted, conflictState operation.State
+	var accepted, conflictState workflow.State
 	replayed := false
 	err := store.WithWriteTxIf(ctx, s.store.Database, func() error {
 		if s.store.ManualRecovery {
@@ -38,7 +38,7 @@ func (s *Stops) AdmitForParent(ctx context.Context, request StopRequest, parent 
 		}
 		return nil
 	}, func(tx *sql.Tx) error {
-		if existing, found, err := operation.NewInTx(tx).FindByIdempotencyKey(ctx, operation.Scope{
+		if existing, found, err := workflow.NewInTx(tx).FindByIdempotencyKey(ctx, workflow.Scope{
 			Kind: "tenant",
 			ID:   request.TenantID,
 		}, request.Key, frozen); found || err != nil {
@@ -77,12 +77,12 @@ func (s *Stops) AdmitForParent(ctx context.Context, request StopRequest, parent 
 		if owner != "" || instance != request.ExpectedInstance || !currentMachine.Verified || !currentMachine.AgentReady || currentMachine.Deleting {
 			return fmt.Errorf("stop current ownership changed")
 		}
-		operations := operation.NewInTx(tx)
-		state := operation.State{
-			ID:     operation.NewID("op-"),
+		operations := workflow.NewInTx(tx)
+		state := workflow.State{
+			ID:     workflow.NewID("op-"),
 			Key:    request.Key,
 			Status: "pending",
-			Result: operation.Result{
+			Result: workflow.Result{
 				SandboxID: sandbox.ID,
 				VMID:      sandbox.VMID,
 			},
@@ -101,8 +101,8 @@ func (s *Stops) AdmitForParent(ctx context.Context, request StopRequest, parent 
 		}); err != nil {
 			return err
 		}
-		payload := operation.Encode(input)
-		if err = operations.RecordAdmission(ctx, operation.Admission{
+		payload := workflow.Encode(input)
+		if err = operations.RecordAdmission(ctx, workflow.Admission{
 			ID:        state.ID,
 			ScopeKind: "tenant",
 			ScopeID:   request.TenantID,
@@ -112,7 +112,7 @@ func (s *Stops) AdmitForParent(ctx context.Context, request StopRequest, parent 
 		}); err != nil {
 			return err
 		}
-		if err = operation.InsertPhaseStep(ctx, tx, operation.PhaseIntent{
+		if err = workflow.InsertPhaseStep(ctx, tx, workflow.PhaseIntent{
 			OperationID:         state.ID,
 			StepKey:             "stop",
 			Action:              "stop",
@@ -141,14 +141,14 @@ func (s *Stops) AdmitForParent(ctx context.Context, request StopRequest, parent 
 		return conflictState, err
 	}
 	if replayed {
-		if !operation.IsTerminal(accepted.Status) {
-			s.dispatch(accepted.ID)
+		if !workflow.IsTerminal(accepted.Status) {
+			s.dispatcher.Dispatch(accepted.ID)
 		}
 		return accepted, nil
 	}
 	if err = s.fault("stop_admitted"); err != nil {
 		return accepted, err
 	}
-	s.dispatch(accepted.ID)
+	s.dispatcher.Dispatch(accepted.ID)
 	return accepted, nil
 }

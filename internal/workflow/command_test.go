@@ -1,4 +1,4 @@
-package operation_test
+package workflow_test
 
 import (
 	"errors"
@@ -8,13 +8,13 @@ import (
 	"time"
 
 	"github.com/woxQAQ/haven/internal/errs"
-	"github.com/woxQAQ/haven/operation"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/types"
 )
 
 func TestIntentFreezesThePublicCommandFields(t *testing.T) {
 	command := frozenFields(types.Command{})
-	intent := frozenFields(operation.Intent{})
+	intent := frozenFields(workflow.Intent{})
 	delete(intent, "observed_generation")
 	if !reflect.DeepEqual(command, intent) {
 		t.Fatalf("Intent must freeze exactly the public command fields:\ncommand: %v\nintent:  %v", command, intent)
@@ -55,8 +55,8 @@ func TestAcceptedCommandReproducesTheFrozenCommand(t *testing.T) {
 			},
 		},
 	}
-	frozen := operation.NewIntent(submitted)
-	published, err := operation.AcceptedCommand(operation.Request{
+	frozen := workflow.NewIntent(submitted)
+	published, err := workflow.AcceptedCommand(workflow.Request{
 		Action:  frozen.Action,
 		Command: &frozen,
 	})
@@ -101,11 +101,11 @@ func fullCommand() types.Command {
 }
 
 func TestAcceptedCommandPublishesTheClientCheckpointSpelling(t *testing.T) {
-	frozen := operation.Intent{
+	frozen := workflow.Intent{
 		Action:       "checkpoint_delete",
 		CheckpointID: "ckpt-1",
 	}
-	published, err := operation.AcceptedCommand(operation.Request{
+	published, err := workflow.AcceptedCommand(workflow.Request{
 		Command: &frozen,
 	})
 	if err != nil {
@@ -114,7 +114,7 @@ func TestAcceptedCommandPublishesTheClientCheckpointSpelling(t *testing.T) {
 	if published.Action != "delete_checkpoint" || published.CheckpointID != "ckpt-1" {
 		t.Fatalf("checkpoint deletion published as %+v", published)
 	}
-	if _, err := operation.AcceptedCommand(operation.Request{}); !errors.Is(err, errs.ErrManualRecovery) {
+	if _, err := workflow.AcceptedCommand(workflow.Request{}); !errors.Is(err, errs.ErrManualRecovery) {
 		t.Fatalf("missing accepted command returned %v, want manual recovery", err)
 	}
 }

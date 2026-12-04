@@ -8,9 +8,9 @@ import (
 	"slices"
 
 	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/loom"
 	"github.com/woxQAQ/haven/machine/internal/dbgen"
-	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/quota"
 	"github.com/woxQAQ/haven/store"
 )
@@ -209,7 +209,7 @@ func (vr *VMReclamation) completeRelease(step ResourceStep) error {
 		if err != nil {
 			return err
 		}
-		if operation.IsTerminal(current.Status) {
+		if workflow.IsTerminal(current.Status) {
 			alreadyTerminal = true
 			return nil
 		}
@@ -312,7 +312,7 @@ func (vr *VMReclamation) completeRelease(step ResourceStep) error {
 		if err = transitionResource(vr.ctx, tx, current, next, "succeeded"); err != nil {
 			return err
 		}
-		if err = operation.NewInTx(tx).MarkSucceeded(vr.ctx, step.OperationID); err != nil {
+		if err = workflow.NewInTx(tx).MarkSucceeded(vr.ctx, step.OperationID); err != nil {
 			return err
 		}
 		if err = vr.collaborator.CompleteRelease(vr.ctx, tx, step); err != nil {

@@ -6,10 +6,9 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/woxQAQ/haven/execution"
 	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/workflow"
 	loomtypes "github.com/woxQAQ/haven/loom/types"
-	operation "github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/store"
 )
 
@@ -25,14 +24,14 @@ type DirectBackend interface {
 // acquires the same configuration guard as the original application runner.
 type DirectPolicies struct {
 	store              store.Handle
-	sandboxConfigLocks *execution.KeyedLocks[string]
+	sandboxConfigLocks *workflow.KeyedLocks[string]
 	proofs             ResourceProofs
 	backend            DirectBackend
 	faultPoint         func(string) error
 }
 
 type DirectPoliciesDependencies struct {
-	SandboxConfigLocks *execution.KeyedLocks[string]
+	SandboxConfigLocks *workflow.KeyedLocks[string]
 	Proofs             ResourceProofs
 	Backend            DirectBackend
 }
@@ -69,7 +68,7 @@ func (dp *DirectPolicies) pendingRetirement(ctx context.Context, operationID str
 	if err != nil {
 		return nil, err
 	}
-	if operation.IsTerminal(step.Status) || step.State.Phase != "pending" {
+	if workflow.IsTerminal(step.Status) || step.State.Phase != "pending" {
 		return nil, nil
 	}
 	return &step, nil

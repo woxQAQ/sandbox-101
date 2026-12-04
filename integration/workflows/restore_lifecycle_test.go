@@ -13,8 +13,8 @@ import (
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/machine"
-	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/quota"
 )
 
@@ -35,7 +35,7 @@ func TestHavenRestoreReleaseRetiresOnlyClone(t *testing.T) {
 			clone := testfixture.AdmitCloneFixture(t, service, source.Result.SnapshotID, "clone")
 			historical := testutil.AwaitColdWorker(t, service, clone.ID)
 			cloneLiability(t, service, historical, true)
-			frozen := operation.Encode(historical)
+			frozen := workflow.Encode(historical)
 			release, err := service.VMReclamation.AdmitRelease(context.Background(), machine.ReleaseRequest{
 				TenantID:  "tenant",
 				Key:       "release-clone",
@@ -61,7 +61,7 @@ func TestHavenRestoreReleaseRetiresOnlyClone(t *testing.T) {
 				t.Fatal("clone release retired source cost or retained clone debt", backing, held, sourceCost, err)
 			}
 			after, err := machine.LoadResourceStep(context.Background(), service.State.Database(), clone.ID)
-			if err != nil || !bytes.Equal(operation.Encode(after), frozen) {
+			if err != nil || !bytes.Equal(workflow.Encode(after), frozen) {
 				t.Fatal("cleanup rewrote original restore witness", err)
 			}
 			snapshot, err := machine.LoadOwnedSnapshot(context.Background(), service.State.Database(), "tenant", source.Result.SnapshotID)
@@ -204,7 +204,7 @@ END`); err != nil {
 	}
 }
 
-func cloneFixture(t *testing.T) (*application.App, *testfixture.RestorableRuntime, operation.State) {
+func cloneFixture(t *testing.T) (*application.App, *testfixture.RestorableRuntime, workflow.State) {
 	t.Helper()
 	return testapp.CloneFixtureWithFault(t, nil)
 }

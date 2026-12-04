@@ -11,8 +11,8 @@ import (
 
 	"github.com/woxQAQ/haven/authorization"
 	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/machine"
-	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/quota"
 	"github.com/woxQAQ/haven/store"
 	"github.com/woxQAQ/haven/supply/internal/dbgen"
@@ -92,7 +92,7 @@ func (s *Supply) publishWarm(step SupplyStep, source machine.ResourceStep, reser
 			return fmt.Errorf("refill candidate ownership changed")
 		}
 		reservation.Instance = source.State.Witness
-		result, err := operation.NewInTx(tx).LiveResult(s.ctx, step.OperationID)
+		result, err := workflow.NewInTx(tx).LiveResult(s.ctx, step.OperationID)
 		if err != nil {
 			return err
 		}
@@ -117,7 +117,7 @@ func (s *Supply) publishWarm(step SupplyStep, source machine.ResourceStep, reser
 		if err := s.fault("warm_publication_before_commit"); err != nil {
 			return err
 		}
-		return s.finalizer.Apply(s.ctx, tx, operation.SucceedWithResult(step.OperationID, result))
+		return s.finalizer.Apply(s.ctx, tx, workflow.SucceedWithResult(step.OperationID, result))
 	}); err != nil {
 		return err
 	}
@@ -197,7 +197,7 @@ func (s *Supply) RefillReady(ctx context.Context) error {
 		_, err = s.AdmitRefill(ctx, authorization.Principal{
 			Root:     true,
 			TenantID: target.TenantID,
-		}, "refill:"+operation.NewID(""), operation.Intent{
+		}, "refill:"+workflow.NewID(""), workflow.Intent{
 			Action:     "refill",
 			SnapshotID: target.SnapshotID,
 		})

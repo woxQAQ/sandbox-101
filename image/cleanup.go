@@ -10,8 +10,8 @@ import (
 	"github.com/woxQAQ/haven/authorization"
 	"github.com/woxQAQ/haven/image/internal/dbgen"
 	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/loom"
-	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/store"
 )
 
@@ -61,7 +61,7 @@ func readImageCleanup(ctx context.Context, q *sql.Tx, id string) (imageCleanupSt
 	payload := record.Input
 	action, candidate, expected := record.Action, record.CandidateResourceID, record.ExpectedInstance
 	step.Hash, step.Status = record.InputHash, record.Status
-	if operation.Digest(payload) != step.Hash {
+	if workflow.Digest(payload) != step.Hash {
 		return step, fmt.Errorf("image cleanup input changed")
 	}
 	if err = json.Unmarshal(payload, &step.Input); err != nil {
@@ -80,7 +80,7 @@ func readImageCleanup(ctx context.Context, q *sql.Tx, id string) (imageCleanupSt
 		step.State.Intents = append(step.State.Intents, intent)
 	}
 	if len(paths) > 0 || record.ReceiptsHash.Valid || step.State.Phase != "admitted" {
-		if !record.ReceiptsHash.Valid || len(paths) == 0 || operation.Digest(operation.Encode(step.State.Intents)) != record.ReceiptsHash.String {
+		if !record.ReceiptsHash.Valid || len(paths) == 0 || workflow.Digest(workflow.Encode(step.State.Intents)) != record.ReceiptsHash.String {
 			return step, fmt.Errorf("image cleanup receipt sequence changed")
 		}
 	}
@@ -104,8 +104,8 @@ func imageCleanupFence(ctx context.Context, q store.DBTX, kind, id string) error
 	return nil
 }
 
-func (i *Images) AdmitCleanup(ctx context.Context, principal authorization.Principal, key string, request ImageCleanupRequest) (operation.State, error) {
-	var empty operation.State
+func (i *Images) AdmitCleanup(ctx context.Context, principal authorization.Principal, key string, request ImageCleanupRequest) (workflow.State, error) {
+	var empty workflow.State
 	if !principal.Root || principal.TenantID == "" || principal.SandboxID != "" {
 		return empty, fmt.Errorf("%w: not found", errs.ErrNotFound)
 	}
@@ -116,19 +116,19 @@ func (i *Images) AdmitCleanup(ctx context.Context, principal authorization.Princ
 	}
 	unlock := i.nodeIdempotencyLocks.Lock(key)
 	defer unlock()
-	frozen := operation.Request{
+	frozen := workflow.Request{
 		Action: "image_cleanup",
-		Resource: &operation.ResourceRequest{
+		Resource: &workflow.ResourceRequest{
 			SourceOperationID: request.ImportOperationID,
 			CacheBuilder:      request.CacheBuilder,
 			CacheDiffID:       request.CacheDiffID,
 		},
 	}
-	if existing, found, err := operation.New(i.database).FindByIdempotencyKey(ctx, operation.Scope{
+	if existing, found, err := workflow.New(i.database).FindByIdempotencyKey(ctx, workflow.Scope{
 		Kind: "node",
 	}, key, frozen); found || err != nil {
-		if found && err == nil && !operation.IsTerminal(existing.Status) {
-			i.dispatch(existing.ID)
+		if found && err == nil && !workflow.IsTerminal(existing.Status) {
+			i.dispatcher.Dispatch(existing.ID)
 		}
 		return existing, err
 	}
@@ -159,7 +159,7 @@ func (i *Images) AdmitCleanup(ctx context.Context, principal authorization.Princ
 		input.ResourceID = request.CacheBuilder + ":" + request.CacheDiffID
 		input.Cache = &cache
 	}
-	var accepted operation.State
+	var accepted workflow.State
 	if err := store.WithWriteTxIf(ctx, i.database, i.admissionGate.Check, func(tx *sql.Tx) error {
 		if err := imageCleanupFence(ctx, tx, input.Kind, input.ResourceID); err != nil {
 			return err
@@ -199,14 +199,14 @@ func (i *Images) AdmitCleanup(ctx context.Context, principal authorization.Princ
 				return fmt.Errorf("%w: image cache has live consumers", errs.ErrConflict)
 			}
 		}
-		accepted = operation.State{
-			ID:     operation.NewID("op-"),
+		accepted = workflow.State{
+			ID:     workflow.NewID("op-"),
 			Key:    key,
 			Status: "pending",
 		}
-		payload := operation.Encode(input)
-		operations := operation.NewInTx(tx)
-		if err := operations.RecordAdmission(ctx, operation.Admission{
+		payload := workflow.Encode(input)
+		operations := workflow.NewInTx(tx)
+		if err := operations.RecordAdmission(ctx, workflow.Admission{
 			ID:        accepted.ID,
 			ScopeKind: "node",
 			Key:       key,
@@ -215,7 +215,7 @@ func (i *Images) AdmitCleanup(ctx context.Context, principal authorization.Princ
 		}); err != nil {
 			return err
 		}
-		if err := operation.InsertPhaseStep(ctx, tx, operation.PhaseIntent{
+		if err := workflow.InsertPhaseStep(ctx, tx, workflow.PhaseIntent{
 			OperationID:         accepted.ID,
 			StepKey:             "image_cleanup",
 			Action:              "image_cleanup",
@@ -233,7 +233,7 @@ func (i *Images) AdmitCleanup(ctx context.Context, principal authorization.Princ
 			ResourceKind: input.Kind,
 			ResourceID:   input.ResourceID,
 			StepKey:      "image_cleanup",
-			WitnessHash:  operation.Digest(payload),
+			WitnessHash:  workflow.Digest(payload),
 		})); err != nil {
 			return err
 		}
@@ -241,6 +241,6 @@ func (i *Images) AdmitCleanup(ctx context.Context, principal authorization.Princ
 	}); err != nil {
 		return empty, err
 	}
-	i.dispatch(accepted.ID)
+	i.dispatcher.Dispatch(accepted.ID)
 	return accepted, nil
 }

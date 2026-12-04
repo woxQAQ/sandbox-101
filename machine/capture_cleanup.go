@@ -5,10 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/woxQAQ/haven/execution"
 	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/machine/internal/dbgen"
-	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/store"
 )
 
@@ -18,8 +17,8 @@ type CaptureCleanup struct {
 	store         store.Handle
 	ctx           context.Context
 	steps         vmSteps[CaptureCleanupStep]
-	admissionGate execution.AdmissionGate
-	workers       *execution.Workers
+	admissionGate workflow.AdmissionGate
+	dispatcher    *workflow.Dispatcher
 	inspector     InstanceInspector
 	collaborator  SandboxCollaborator
 	faultPoint    func(string) error
@@ -28,7 +27,7 @@ type CaptureCleanup struct {
 type CaptureCleanupDependencies struct {
 	VMExecution
 
-	AdmissionGate execution.AdmissionGate
+	AdmissionGate workflow.AdmissionGate
 	Inspector     InstanceInspector
 	Collaborator  SandboxCollaborator
 }
@@ -39,7 +38,7 @@ func NewCaptureCleanup(state *store.State, dependencies CaptureCleanupDependenci
 	}
 	return &CaptureCleanup{
 		store: state.Handle(),
-		ctx:   dependencies.Workers.Context(),
+		ctx:   dependencies.Dispatcher.Context(),
 		steps: vmSteps[CaptureCleanupStep]{
 			vmLifecycleLocks: dependencies.LifecycleLocks,
 			load: func(ctx context.Context, id string) (CaptureCleanupStep, error) {
@@ -47,7 +46,7 @@ func NewCaptureCleanup(state *store.State, dependencies CaptureCleanupDependenci
 			},
 		},
 		admissionGate: dependencies.AdmissionGate,
-		workers:       dependencies.Workers,
+		dispatcher:    dependencies.Dispatcher,
 		inspector:     dependencies.Inspector,
 		collaborator:  dependencies.Collaborator,
 		faultPoint:    fault,
@@ -63,22 +62,6 @@ func (cc *CaptureCleanup) fault(point string) error {
 
 func (cc *CaptureCleanup) inspectStoppedGenerations(generations []ResourceStep) error {
 	return inspectStoppedGenerations(cc.ctx, cc.inspector, generations)
-}
-
-func (cc *CaptureCleanup) dispatch(id string) {
-	if cc.store.ManualRecovery {
-		return
-	}
-	cc.workers.Start(id, func() error {
-		handled, err := cc.Resume(id)
-		if err != nil {
-			return err
-		}
-		if !handled {
-			return fmt.Errorf("raw cleanup lacks matching immutable step")
-		}
-		return nil
-	})
 }
 
 func (cc *CaptureCleanup) Resume(id string) (bool, error) {
@@ -135,7 +118,7 @@ func LoadCaptureCleanup(ctx context.Context, q store.DBTX, id string) (CaptureCl
 	if err != nil {
 		return step, err
 	}
-	if operation.Digest(input) != step.Hash {
+	if workflow.Digest(input) != step.Hash {
 		return step, fmt.Errorf("raw capture cleanup checksum changed")
 	}
 	if err = json.Unmarshal(input, &step.Input); err != nil {

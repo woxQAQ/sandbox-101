@@ -7,10 +7,10 @@ import (
 	"fmt"
 	"path/filepath"
 
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/loom"
 	loomtypes "github.com/woxQAQ/haven/loom/types"
 	"github.com/woxQAQ/haven/machine/internal/dbgen"
-	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/store"
 )
 
@@ -72,7 +72,7 @@ func ClaimRestoreGeneration(ctx context.Context, query store.DBTX, claim Restore
 		},
 		GenerationOperationID: claim.OperationID,
 		Directory:             claim.VM.Resource.Dir,
-		ResourceHash:          operation.Digest(operation.Encode(claim.VM.Resource)),
+		ResourceHash:          workflow.Digest(workflow.Encode(claim.VM.Resource)),
 	}))
 }
 
@@ -103,13 +103,13 @@ func LoadOwnershipInTx(ctx context.Context, query *sql.Tx, id string) (CurrentOw
 	}
 	vm := row.Vm
 	var input ResourceInput
-	if !row.InputHash.Valid || operation.Digest(row.Input) != row.InputHash.String {
+	if !row.InputHash.Valid || workflow.Digest(row.Input) != row.InputHash.String {
 		return CurrentOwnership{}, fmt.Errorf("VM generation input missing or changed")
 	}
 	if err = json.Unmarshal(row.Input, &input); err != nil {
 		return CurrentOwnership{}, err
 	}
-	if input.Resource.VMID != id || input.Resource.Dir != vm.Directory || int64(input.Resource.Slot) != vm.Slot || operation.Digest(operation.Encode(input.Resource)) != vm.ResourceHash {
+	if input.Resource.VMID != id || input.Resource.Dir != vm.Directory || int64(input.Resource.Slot) != vm.Slot || workflow.Digest(workflow.Encode(input.Resource)) != vm.ResourceHash {
 		return CurrentOwnership{}, fmt.Errorf("VM generation allocation changed")
 	}
 	record := VMRecord{
@@ -142,7 +142,7 @@ func observationHash(observation *loomtypes.Observation) sql.NullString {
 		return sql.NullString{}
 	}
 	return sql.NullString{
-		String: operation.Digest(operation.Encode(observation)),
+		String: workflow.Digest(workflow.Encode(observation)),
 		Valid:  true,
 	}
 }
@@ -157,7 +157,7 @@ func VerifyInstance(ctx context.Context, query store.DBTX, operationID string, r
 	if err != nil {
 		return err
 	}
-	if row.ResourceHash != operation.Digest(operation.Encode(resource)) || row.ObservationHash != observationHash(observation) {
+	if row.ResourceHash != workflow.Digest(workflow.Encode(resource)) || row.ObservationHash != observationHash(observation) {
 		return fmt.Errorf("retained instance birth proof changed")
 	}
 	return nil
@@ -174,7 +174,7 @@ func VerifyVersion(ctx context.Context, query store.DBTX, step ResourceStep) err
 		return err
 	}
 	resource := step.Input.Resource
-	if row.Instance != resource.Instance || row.ResourceHash != operation.Digest(operation.Encode(resource)) {
+	if row.Instance != resource.Instance || row.ResourceHash != workflow.Digest(workflow.Encode(resource)) {
 		return fmt.Errorf("retained resource generation identity changed")
 	}
 	device, inode, mode := diskColumns(step.State.DiskIdentity)
@@ -212,7 +212,7 @@ func recordVersionDisk(ctx context.Context, tx *sql.Tx, step *ResourceStep, disk
 		VmID:         step.Candidate,
 		OperationID:  step.OperationID,
 		Instance:     step.Input.Resource.Instance,
-		ResourceHash: operation.Digest(operation.Encode(step.Input.Resource)),
+		ResourceHash: workflow.Digest(workflow.Encode(step.Input.Resource)),
 		DiskDevice:   device,
 		DiskInode:    inode,
 		DiskMode:     mode,

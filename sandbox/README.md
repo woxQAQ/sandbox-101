@@ -24,7 +24,7 @@ warm claim 从进程内队列原子选择 ready 成员、接管 slot、settings 
 
 ## 命令、secret 与投递
 
-`operation.RetryIdentity` 核验调用者权限，比较冻结的角色与提交参数。新命令在接纳前检查 host-only 与注入变量的内联值。`AdmissionPolicy` 验证 env、policy 与 TTL，按凭据版本从节点私有来源解析真值。SQLite 中的命令只记录 guest 可见值、凭据版本及注入描述。
+`workflow.RetryIdentity` 核验调用者权限，比较冻结的角色与提交参数。新命令在接纳前检查 host-only 与注入变量的内联值。`AdmissionPolicy` 验证 env、policy 与 TTL，按凭据版本从节点私有来源解析真值。SQLite 中的命令只记录 guest 可见值、凭据版本及注入描述。
 
 `OperationViews.Get` 按调用者权限读取 operation 状态与冻结结果，并在读取时派生 sandbox token。DirectBindings 核验业务设置和原 activation，再借 machine 执行物理 policy；回收闭包固定原实例与原 operation。配置失败和持久完成失败继续保留 fence，不能误撤后继实例。
 

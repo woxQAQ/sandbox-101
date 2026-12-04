@@ -11,10 +11,10 @@ import (
 	"github.com/woxQAQ/haven/internal/application"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
-	"github.com/woxQAQ/haven/operation"
+	"github.com/woxQAQ/haven/internal/workflow"
 )
 
-func FailedCachedImport(t *testing.T, fault func(string) error) (*application.App, operation.State) {
+func FailedCachedImport(t *testing.T, fault func(string) error) (*application.App, workflow.State) {
 	t.Helper()
 	options := testfixture.PrivateOCIImport(t)
 	var abort atomic.Bool

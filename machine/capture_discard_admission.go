@@ -8,26 +8,26 @@ import (
 	"reflect"
 
 	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/loom"
 	"github.com/woxQAQ/haven/machine/internal/dbgen"
-	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/ownership"
 	"github.com/woxQAQ/haven/store"
 )
 
 // AdmitCaptureDiscard keeps the source VM and its disk. The caller explicitly
 // supplies a completed stop operation; cleanup never infers that writers exited.
-func (cd *CaptureDiscard) AdmitCaptureDiscard(ctx context.Context, request CaptureDiscardRequest) (operation.State, error) {
+func (cd *CaptureDiscard) AdmitCaptureDiscard(ctx context.Context, request CaptureDiscardRequest) (workflow.State, error) {
 	return cd.AdmitForParent(ctx, request, nil)
 }
 
-func (cd *CaptureDiscard) AdmitForParent(ctx context.Context, request CaptureDiscardRequest, parent ResourceParent) (operation.State, error) {
-	var empty operation.State
+func (cd *CaptureDiscard) AdmitForParent(ctx context.Context, request CaptureDiscardRequest, parent ResourceParent) (workflow.State, error) {
+	var empty workflow.State
 	if request.TenantID == "" || request.SandboxID == "" || request.Key == "" || len(request.Key) > 256 || !loom.ValidResourceID(request.FailedOperationID, "op-") || !loom.ValidResourceID(request.ExpectedInstance, "run-") || !loom.ValidResourceID(request.StopOperationID, "op-") {
 		return empty, fmt.Errorf("%w: capture discard requires tenant, sandbox, failed capture, stopped instance and key", errs.ErrInvalid)
 	}
 	frozen := request.operationRequest()
-	var accepted, conflictState operation.State
+	var accepted, conflictState workflow.State
 	replayed := false
 	err := store.WithWriteTxIf(ctx, cd.store.Database, func() error {
 		if cd.store.ManualRecovery {
@@ -38,7 +38,7 @@ func (cd *CaptureDiscard) AdmitForParent(ctx context.Context, request CaptureDis
 		}
 		return nil
 	}, func(tx *sql.Tx) error {
-		if existing, found, err := operation.NewInTx(tx).FindByIdempotencyKey(ctx, operation.Scope{
+		if existing, found, err := workflow.NewInTx(tx).FindByIdempotencyKey(ctx, workflow.Scope{
 			Kind: "tenant",
 			ID:   request.TenantID,
 		}, request.Key, frozen); found || err != nil {
@@ -61,11 +61,11 @@ func (cd *CaptureDiscard) AdmitForParent(ctx context.Context, request CaptureDis
 		if err != nil {
 			return err
 		}
-		state := operation.State{
-			ID:     operation.NewID("op-"),
+		state := workflow.State{
+			ID:     workflow.NewID("op-"),
 			Key:    request.Key,
 			Status: "pending",
-			Result: operation.Result{
+			Result: workflow.Result{
 				SandboxID:  request.SandboxID,
 				VMID:       source.Input.Source.Candidate,
 				SnapshotID: source.Input.Snapshot.ID,
@@ -87,10 +87,10 @@ func (cd *CaptureDiscard) AdmitForParent(ctx context.Context, request CaptureDis
 		}); err != nil {
 			return err
 		}
-		payload := operation.Encode(input)
+		payload := workflow.Encode(input)
 		step := CaptureDiscardStep{
 			OperationID: state.ID,
-			Hash:        operation.Digest(payload),
+			Hash:        workflow.Digest(payload),
 			Input:       input,
 			Phase:       "admitted",
 			Status:      "pending",
@@ -98,8 +98,8 @@ func (cd *CaptureDiscard) AdmitForParent(ctx context.Context, request CaptureDis
 		if err = cd.captureDiscardAdmissionProof(ctx, tx, step); err != nil {
 			return err
 		}
-		operations := operation.NewInTx(tx)
-		if err = operations.RecordAdmission(ctx, operation.Admission{
+		operations := workflow.NewInTx(tx)
+		if err = operations.RecordAdmission(ctx, workflow.Admission{
 			ID:        state.ID,
 			ScopeKind: "tenant",
 			ScopeID:   request.TenantID,
@@ -109,7 +109,7 @@ func (cd *CaptureDiscard) AdmitForParent(ctx context.Context, request CaptureDis
 		}); err != nil {
 			return err
 		}
-		if err = operation.InsertPhaseStep(ctx, tx, operation.PhaseIntent{
+		if err = workflow.InsertPhaseStep(ctx, tx, workflow.PhaseIntent{
 			OperationID:         state.ID,
 			StepKey:             "capture_discard",
 			Action:              "capture_discard",
@@ -149,7 +149,7 @@ func (cd *CaptureDiscard) AdmitForParent(ctx context.Context, request CaptureDis
 			ResourceKind: "snapshot",
 			ResourceID:   source.Input.Snapshot.ID,
 			StepKey:      "capture_discard",
-			WitnessHash:  operation.Digest(payload),
+			WitnessHash:  workflow.Digest(payload),
 		})); err != nil {
 			return err
 		}
@@ -166,15 +166,15 @@ func (cd *CaptureDiscard) AdmitForParent(ctx context.Context, request CaptureDis
 		return conflictState, err
 	}
 	if replayed {
-		if !operation.IsTerminal(accepted.Status) {
-			cd.dispatch(accepted.ID)
+		if !workflow.IsTerminal(accepted.Status) {
+			cd.dispatcher.Dispatch(accepted.ID)
 		}
 		return accepted, nil
 	}
 	if err = cd.fault("capture_discard_admitted"); err != nil {
 		return accepted, err
 	}
-	cd.dispatch(accepted.ID)
+	cd.dispatcher.Dispatch(accepted.ID)
 	return accepted, nil
 }
 
@@ -235,7 +235,7 @@ func (cd *CaptureDiscard) verifyCaptureDiscardSource(ctx context.Context, tx *sq
 	if owner != expectedOwner || current != request.ExpectedInstance || currentOwnership.State != "stopped" || currentMachine.Deleting || !currentMachine.Verified || currentMachine.AgentReady || !reflect.DeepEqual(currentMachine.Resource, resource.Input.Resource) {
 		return empty, fmt.Errorf("capture discard current stopped instance changed")
 	}
-	projection, err := operation.NewInTx(tx).LoadProjectionSource(ctx, source.OperationID)
+	projection, err := workflow.NewInTx(tx).LoadProjectionSource(ctx, source.OperationID)
 	if err != nil {
 		return empty, err
 	}

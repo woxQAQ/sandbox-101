@@ -8,7 +8,7 @@ import (
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
-	"github.com/woxQAQ/haven/operation"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/types"
 )
 
@@ -38,18 +38,18 @@ func TestHavenInstanceRejectsLateCompletionAfterOwnershipChange(t *testing.T) {
 					t.Fatal(err)
 				}
 				defer tx.Rollback()
-				operations := operation.NewInTx(tx)
-				foreign := operation.NewID("op-")
-				if err := operations.RecordAdmission(ctx, operation.Admission{
+				operations := workflow.NewInTx(tx)
+				foreign := workflow.NewID("op-")
+				if err := operations.RecordAdmission(ctx, workflow.Admission{
 					ID:        foreign,
 					ScopeKind: "node",
 					ScopeID:   "",
 					Key:       "foreign-owner",
-					Request: operation.Request{
+					Request: workflow.Request{
 						Action: "gc",
 						GC:     &types.GCOptions{},
 					},
-					Result: operation.Result{
+					Result: workflow.Result{
 						SandboxID: claim.Result.SandboxID,
 					},
 				}); err != nil {
@@ -65,11 +65,11 @@ func TestHavenInstanceRejectsLateCompletionAfterOwnershipChange(t *testing.T) {
 					t.Fatal(err)
 				}
 			case "current-instance":
-				if _, err := service.State.Database().Exec("UPDATE vms SET current_instance=? WHERE id=?", operation.NewID("run-"), before.Candidate); err != nil {
+				if _, err := service.State.Database().Exec("UPDATE vms SET current_instance=? WHERE id=?", workflow.NewID("run-"), before.Candidate); err != nil {
 					t.Fatal(err)
 				}
 			case "resource-version":
-				if _, err := service.State.Database().Exec("UPDATE vm_generations SET instance=? WHERE vm_id=?", operation.NewID("run-"), before.Candidate); err != nil {
+				if _, err := service.State.Database().Exec("UPDATE vm_generations SET instance=? WHERE vm_id=?", workflow.NewID("run-"), before.Candidate); err != nil {
 					t.Fatal(err)
 				}
 			}

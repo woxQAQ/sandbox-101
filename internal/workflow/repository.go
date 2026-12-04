@@ -1,4 +1,4 @@
-package operation
+package workflow
 
 import (
 	"context"
@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/woxQAQ/haven/internal/errs"
-	"github.com/woxQAQ/haven/operation/internal/dbgen"
+	"github.com/woxQAQ/haven/internal/workflow/internal/dbgen"
 	"github.com/woxQAQ/haven/store"
 )
 
@@ -143,6 +143,27 @@ type StepKind struct {
 
 func (r *Repository) ListIDsWithUnfinishedSteps(ctx context.Context) ([]string, error) {
 	return r.queries.ListIDsWithUnfinishedSteps(ctx)
+}
+
+// ListDueIDsWithUnfinishedSteps lists operations with unfinished steps whose
+// retry backoff deadline has elapsed (or was never set).
+func (r *Repository) ListDueIDsWithUnfinishedSteps(ctx context.Context, now time.Time) ([]string, error) {
+	return r.queries.ListDueIDsWithUnfinishedSteps(ctx, now.UTC().Format("2006-01-02T15:04:05.000Z"))
+}
+
+// MaxUnfinishedStepAttempts returns the highest attempt count among unfinished
+// steps for operationID, or -1 if no unfinished steps remain.
+func (r *Repository) MaxUnfinishedStepAttempts(ctx context.Context, operationID string) (int64, error) {
+	return r.queries.MaxUnfinishedStepAttempts(ctx, operationID)
+}
+
+// RecordOperationBackoff increments attempts and sets next_retry_at on all
+// unfinished steps of operationID.
+func (r *Repository) RecordOperationBackoff(ctx context.Context, operationID, nextRetryAt string) error {
+	return r.queries.RecordOperationBackoff(ctx, dbgen.RecordOperationBackoffParams{
+		OperationID: operationID,
+		NextRetryAt: nextRetryAt,
+	})
 }
 
 func (r *Repository) ListUnfinishedStepKinds(ctx context.Context, operationID string) ([]StepKind, error) {

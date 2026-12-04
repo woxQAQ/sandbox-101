@@ -19,7 +19,7 @@ import (
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
-	"github.com/woxQAQ/haven/operation"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/types"
 )
 
@@ -53,7 +53,7 @@ func TestPublicClaimRetryIdentity(t *testing.T) {
 				if source == "warm" {
 					refill, err := app.CommandAdmission.Execute(ctx, authorization.Principal{
 						TenantID: "tenant",
-					}, "refill", operation.Intent{
+					}, "refill", workflow.Intent{
 						Action:     "refill",
 						SnapshotID: command.SnapshotID,
 					})
@@ -322,7 +322,7 @@ func exercisePublicRetry(t *testing.T, ctx context.Context, app *application.App
 				if failure.Code != types.CodeInvalid {
 					t.Fatalf("rejected admission returned error code %q", failure.Code)
 				}
-				if _, err := operation.New(app.State.Database()).OperationIDByTenantKey(ctx, "tenant", "retry-key"); !errors.Is(err, sql.ErrNoRows) {
+				if _, err := workflow.New(app.State.Database()).OperationIDByTenantKey(ctx, "tenant", "retry-key"); !errors.Is(err, sql.ErrNoRows) {
 					t.Fatalf("operation lookup after rejected admission returned %v, want no row", err)
 				}
 			}
@@ -338,7 +338,7 @@ func exercisePublicRetry(t *testing.T, ctx context.Context, app *application.App
 				}
 				_, err := app.CommandAdmission.Execute(ctx, authorization.Principal{
 					TenantID: "tenant",
-				}, "renew", operation.Intent{
+				}, "renew", workflow.Intent{
 					Action:     "renew",
 					SandboxID:  original.Sandbox.ID,
 					TTLSeconds: command.TTLSeconds + 30,

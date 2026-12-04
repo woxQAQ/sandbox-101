@@ -9,9 +9,9 @@ import (
 	"reflect"
 
 	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/loom"
 	"github.com/woxQAQ/haven/machine/internal/dbgen"
-	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/quota"
 	"github.com/woxQAQ/haven/store"
 )
@@ -63,10 +63,10 @@ func (sd *SnapshotDeletion) snapshotDeleteProof(ctx context.Context, tx *sql.Tx,
 	if err != nil {
 		return nil, err
 	}
-	if publishedRecordHash != operation.Digest(operation.Encode(snapshot)) {
+	if publishedRecordHash != workflow.Digest(workflow.Encode(snapshot)) {
 		return nil, fmt.Errorf("snapshot publication changed")
 	}
-	operations := operation.NewInTx(tx)
+	operations := workflow.NewInTx(tx)
 	if witnessHash, err = dbgen.New(tx).CleanupBody(ctx, dbgen.CleanupBodyParams{
 		ID:           "capture:" + capture.OperationID,
 		OperationID:  capture.OperationID,
@@ -93,7 +93,7 @@ func (sd *SnapshotDeletion) snapshotDeleteProof(ctx context.Context, tx *sql.Tx,
 		}
 		result := parent.Result
 		if !parent.Request.Equal(request.operationRequest()) ||
-			operation.IsTerminal(parent.Status) ||
+			workflow.IsTerminal(parent.Status) ||
 			parent.ScopeKind != "tenant" ||
 			parent.ScopeID != request.TenantID ||
 			result.SnapshotID != snapshot.ID {
@@ -237,7 +237,7 @@ func (sd *SnapshotDeletion) snapshotDeleteReceipt(step *SnapshotDeleteStep) (loo
 		if err = store.RecordDeletionReceipt(sd.ctx, tx, step.OperationID, "snapshot_delete", intent); err != nil {
 			return err
 		}
-		return operation.AdvancePhase(sd.ctx, tx, operation.PhaseChange{
+		return workflow.AdvancePhase(sd.ctx, tx, workflow.PhaseChange{
 			OperationID:    step.OperationID,
 			StepKey:        "snapshot_delete",
 			InputHash:      step.Hash,
@@ -255,7 +255,7 @@ func (sd *SnapshotDeletion) snapshotDeleteReceipt(step *SnapshotDeleteStep) (loo
 }
 
 func (sd *SnapshotDeletion) runSnapshotDelete(step SnapshotDeleteStep) error {
-	if operation.IsTerminal(step.Status) {
+	if workflow.IsTerminal(step.Status) {
 		return nil
 	}
 	if err := sd.checkSnapshotDelete(step); err != nil {
@@ -311,7 +311,7 @@ func (sd *SnapshotDeletion) markSnapshotRemoved(step *SnapshotDeleteStep) error 
 		if _, err := sd.snapshotDeleteProof(sd.ctx, tx, *step, false); err != nil {
 			return err
 		}
-		return operation.AdvancePhase(sd.ctx, tx, operation.PhaseChange{
+		return workflow.AdvancePhase(sd.ctx, tx, workflow.PhaseChange{
 			OperationID:    step.OperationID,
 			StepKey:        "snapshot_delete",
 			InputHash:      step.Hash,
@@ -340,14 +340,14 @@ func (sd *SnapshotDeletion) completeSnapshotDelete(step SnapshotDeleteStep) erro
 			return err
 		}
 		publication := step.Input.Source.Snapshot
-		body := operation.Encode(publication)
+		body := workflow.Encode(publication)
 
-		operations := operation.NewInTx(tx)
+		operations := workflow.NewInTx(tx)
 		publicationCount, err := dbgen.New(tx).CountSnapshotRecordProof(sd.ctx, dbgen.CountSnapshotRecordProofParams{
 			ID:                 publication.ID,
 			TenantID:           publication.TenantID,
 			CaptureOperationID: publication.OperationID,
-			RecordHash:         operation.Digest(body),
+			RecordHash:         workflow.Digest(body),
 		})
 		if err != nil || publicationCount != 1 {
 			return fmt.Errorf("snapshot publication retired before its deletion: %v", err)
@@ -371,7 +371,7 @@ func (sd *SnapshotDeletion) completeSnapshotDelete(step SnapshotDeleteStep) erro
 		})); err != nil {
 			return err
 		}
-		if err = operation.AdvancePhase(sd.ctx, tx, operation.PhaseChange{
+		if err = workflow.AdvancePhase(sd.ctx, tx, workflow.PhaseChange{
 			OperationID:    step.OperationID,
 			StepKey:        "snapshot_delete",
 			InputHash:      step.Hash,
@@ -399,7 +399,7 @@ func (sd *SnapshotDeletion) completeSnapshotDelete(step SnapshotDeleteStep) erro
 // retirement. Retained fees need an independent physical receipt, never an absent
 // catalog alone. Legacy private fixtures without that receipt remain charged.
 func retireDeletedSnapshot(ctx context.Context, tx *sql.Tx, source SnapshotSource, history SnapshotProofs) error {
-	operations := operation.NewInTx(tx)
+	operations := workflow.NewInTx(tx)
 	cleanup, err := dbgen.New(tx).GetRetainedCleanup(ctx, dbgen.GetRetainedCleanupParams{
 		ResourceKind: "snapshot",
 		ResourceID:   source.Snapshot.ID,

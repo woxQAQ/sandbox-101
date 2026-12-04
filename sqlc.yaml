@@ -2,11 +2,11 @@ version: "2"
 sql:
   - engine: sqlite
     schema: store/migrations
-    queries: operation/queries.sql
+    queries: internal/workflow/queries.sql
     gen:
       go:
         package: dbgen
-        out: operation/internal/dbgen
+        out: internal/workflow/internal/dbgen
         omit_unused_structs: true
   - engine: sqlite
     schema: store/migrations

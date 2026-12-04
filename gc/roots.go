@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"path/filepath"
 
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/machine"
-	operation "github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/sandbox"
 	"github.com/woxQAQ/haven/store"
 	"github.com/woxQAQ/haven/types"
@@ -82,7 +82,7 @@ func (c *Collector) graphFence(ctx context.Context, tx *sql.Tx, materials *inven
 		case "fork_group":
 			group, lookup := sandbox.LoadForkInTx(ctx, tx, lease.OperationID)
 			proofErr = lookup
-			if proofErr == nil && (operation.IsTerminal(group.Status) || group.State.Snapshot == nil || group.State.Snapshot.Snapshot.ID != lease.SnapshotID) {
+			if proofErr == nil && (workflow.IsTerminal(group.Status) || group.State.Snapshot == nil || group.State.Snapshot.Snapshot.ID != lease.SnapshotID) {
 				proofErr = fmt.Errorf("fork source lease mismatch")
 			}
 		case "lifecycle":

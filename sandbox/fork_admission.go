@@ -11,9 +11,9 @@ import (
 	"github.com/woxQAQ/haven/authorization"
 	"github.com/woxQAQ/haven/image"
 	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/loom"
 	"github.com/woxQAQ/haven/machine"
-	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/ownership"
 	"github.com/woxQAQ/haven/quota"
 	"github.com/woxQAQ/haven/sandbox/internal/dbgen"
@@ -21,8 +21,8 @@ import (
 	"github.com/woxQAQ/haven/supply"
 )
 
-func (f *Forks) AdmitFork(ctx context.Context, principal authorization.Principal, key string, command operation.Intent) (operation.State, error) {
-	var empty operation.State
+func (f *Forks) AdmitFork(ctx context.Context, principal authorization.Principal, key string, command workflow.Intent) (workflow.State, error) {
+	var empty workflow.State
 	if command.Action != "fork" {
 		return empty, errs.InvalidInput("fork requires the fork action")
 	}
@@ -35,7 +35,7 @@ func (f *Forks) AdmitFork(ctx context.Context, principal authorization.Principal
 	unlock := f.tenantIdempotencyLocks.Lock(principal.TenantID, key)
 	defer unlock()
 	if acceptedOperation, found, err := f.resumeIfAccepted(ctx, principal, key, command); found || err != nil {
-		if found && err == nil && !operation.IsTerminal(acceptedOperation.Status) {
+		if found && err == nil && !workflow.IsTerminal(acceptedOperation.Status) {
 			group, lookup := LoadFork(ctx, f.store.Database, acceptedOperation.ID)
 			if lookup != nil {
 				return acceptedOperation, lookup
@@ -45,7 +45,7 @@ func (f *Forks) AdmitFork(ctx context.Context, principal authorization.Principal
 		return acceptedOperation, err
 	}
 	// Keep the submitted count and policy before applying defaults or inheritance.
-	submitted := operation.SanitizedCommand(command)
+	submitted := workflow.SanitizedCommand(command)
 	if f.opts.Guest == nil {
 		return empty, errs.InvalidInput("fork requires guest effects")
 	}
@@ -63,7 +63,7 @@ func (f *Forks) AdmitFork(ctx context.Context, principal authorization.Principal
 	}
 	input := ForkInput{
 		RequestTenantID: principal.TenantID,
-		CallerRole:      operation.CallerRole(principal),
+		CallerRole:      workflow.CallerRole(principal),
 	}
 	if command.CheckpointID != "" {
 		binding, err := loadCheckpointRestoreSource(ctx, f.store.Database, f.proofs, principal.TenantID, command.CheckpointID)
@@ -151,8 +151,8 @@ func (f *Forks) AdmitFork(ctx context.Context, principal authorization.Principal
 	if err = image.VerifyFiles(manifest, filepath.Join(f.store.Directory, "images", manifest.Digest[7:])); err != nil {
 		return empty, err
 	}
-	parent := operation.State{
-		ID:     operation.NewID("op-"),
+	parent := workflow.State{
+		ID:     workflow.NewID("op-"),
 		Key:    key,
 		Status: "pending",
 	}
@@ -161,7 +161,7 @@ func (f *Forks) AdmitFork(ctx context.Context, principal authorization.Principal
 	input.Settings = prepared.Settings
 	for range command.Count {
 		target := ownership.SandboxRecord{
-			ID:          operation.NewID("sandbox_"),
+			ID:          workflow.NewID("sandbox_"),
 			TenantID:    input.OwnerTenantID,
 			OperationID: parent.ID,
 			State:       "provisioning",
@@ -186,7 +186,7 @@ func (f *Forks) AdmitFork(ctx context.Context, principal authorization.Principal
 		Parent:        parent,
 		Submitted:     submitted,
 		Input:         input,
-		CallerRole:    operation.CallerRole(principal),
+		CallerRole:    workflow.CallerRole(principal),
 		Free:          free,
 	}
 	if input.Source != nil {
@@ -213,7 +213,7 @@ func (f *Forks) AdmitFork(ctx context.Context, principal authorization.Principal
 	if err = f.fault("fork_admitted"); err != nil {
 		return parent, err
 	}
-	f.dispatch(parent.ID)
+	f.dispatcher.Dispatch(parent.ID)
 	return parent, nil
 }
 
@@ -267,9 +267,9 @@ func (admission *forkAdmission) admitIntent(ctx context.Context, tx *sql.Tx) err
 	}
 	// The frozen command is the admitted business view after source-policy
 	// inheritance; the submitted copy keeps the raw retry identity.
-	frozen := operation.CommandRequest(input.Command)
+	frozen := workflow.CommandRequest(input.Command)
 	frozen.Submitted = &admission.Submitted
-	payload := operation.Encode(input)
+	payload := workflow.Encode(input)
 	state := ForkState{
 		Phase: "admitted",
 	}
@@ -277,8 +277,8 @@ func (admission *forkAdmission) admitIntent(ctx context.Context, tx *sql.Tx) err
 		state.Phase = "captured"
 		state.Snapshot = input.Snapshot
 	}
-	operations := operation.NewInTx(tx)
-	if err := operations.RecordAdmission(ctx, operation.Admission{
+	operations := workflow.NewInTx(tx)
+	if err := operations.RecordAdmission(ctx, workflow.Admission{
 		ID:         admission.Parent.ID,
 		ScopeKind:  "tenant",
 		ScopeID:    input.RequestTenantID,
@@ -289,7 +289,7 @@ func (admission *forkAdmission) admitIntent(ctx context.Context, tx *sql.Tx) err
 	}); err != nil {
 		return err
 	}
-	if err := operation.InsertPhaseStep(ctx, tx, operation.PhaseIntent{
+	if err := workflow.InsertPhaseStep(ctx, tx, workflow.PhaseIntent{
 		OperationID:         admission.Parent.ID,
 		StepKey:             "fork_group",
 		Action:              "fork",
@@ -299,7 +299,7 @@ func (admission *forkAdmission) admitIntent(ctx context.Context, tx *sql.Tx) err
 		Status:              "pending",
 		Phase:               state.Phase,
 		ImageDigest:         input.Spec.Image,
-		Progress:            operation.Encode(forkProgressDoc{}),
+		Progress:            workflow.Encode(forkProgressDoc{}),
 	}); err != nil {
 		return err
 	}

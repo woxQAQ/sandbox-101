@@ -3,7 +3,7 @@ package sandbox
 import (
 	"time"
 
-	"github.com/woxQAQ/haven/operation"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/ownership"
 	"github.com/woxQAQ/haven/supply"
 )
@@ -14,7 +14,7 @@ func newSandboxBirth(spec supply.ProvisionSpec, source string) ownership.Sandbox
 	return ownership.SandboxBirth{
 		Image:           spec.Image,
 		Shape:           spec.Shape,
-		Epoch:           operation.NewID("epoch-"),
+		Epoch:           workflow.NewID("epoch-"),
 		CreatedAt:       time.Now().UTC(),
 		ProvisionSource: source,
 	}

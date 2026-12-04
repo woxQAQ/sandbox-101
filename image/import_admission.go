@@ -12,15 +12,15 @@ import (
 	"github.com/woxQAQ/haven/authorization"
 	"github.com/woxQAQ/haven/image/internal/dbgen"
 	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/loom"
 	"github.com/woxQAQ/haven/loom/imageimport"
-	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/quota"
 	"github.com/woxQAQ/haven/store"
 )
 
-func (i *Images) AdmitImport(ctx context.Context, principal authorization.Principal, key string, options imageimport.ImageImportOptions) (operation.State, error) {
-	var empty operation.State
+func (i *Images) AdmitImport(ctx context.Context, principal authorization.Principal, key string, options imageimport.ImageImportOptions) (workflow.State, error) {
+	var empty workflow.State
 	if !principal.Root || principal.TenantID == "" || principal.SandboxID != "" {
 		return empty, fmt.Errorf("%w: not found", errs.ErrNotFound)
 	}
@@ -36,15 +36,15 @@ func (i *Images) AdmitImport(ctx context.Context, principal authorization.Princi
 	}
 	unlock := i.nodeIdempotencyLocks.Lock(key)
 	defer unlock()
-	frozen := operation.Request{
+	frozen := workflow.Request{
 		Action: "image_import",
 		Import: &options,
 	}
-	if existing, found, err := operation.New(i.database).FindByIdempotencyKey(ctx, operation.Scope{
+	if existing, found, err := workflow.New(i.database).FindByIdempotencyKey(ctx, workflow.Scope{
 		Kind: "node",
 	}, key, frozen); found || err != nil {
-		if found && err == nil && !operation.IsTerminal(existing.Status) {
-			i.dispatch(existing.ID)
+		if found && err == nil && !workflow.IsTerminal(existing.Status) {
+			i.dispatcher.Dispatch(existing.ID)
 		}
 		return existing, err
 	}
@@ -80,10 +80,10 @@ func (i *Images) AdmitImport(ctx context.Context, principal authorization.Princi
 		input.Plan = &plan
 		input.Reservation = options.MaxBytes*4 + options.MaxFiles*8192 + 32<<20
 	}
-	var accepted operation.State
+	var accepted workflow.State
 	if err = store.WithWriteTxIf(ctx, i.database, i.admissionGate.Check, func(tx *sql.Tx) error {
-		accepted = operation.State{
-			ID:     operation.NewID("op-"),
+		accepted = workflow.State{
+			ID:     workflow.NewID("op-"),
 			Key:    key,
 			Status: "pending",
 		}
@@ -123,9 +123,9 @@ func (i *Images) AdmitImport(ctx context.Context, principal authorization.Princi
 				return fmt.Errorf("%w: insufficient image import free space", errs.ErrExhausted)
 			}
 		}
-		payload := operation.Encode(input)
-		operations := operation.NewInTx(tx)
-		if err := operations.RecordAdmission(ctx, operation.Admission{
+		payload := workflow.Encode(input)
+		operations := workflow.NewInTx(tx)
+		if err := operations.RecordAdmission(ctx, workflow.Admission{
 			ID:        accepted.ID,
 			ScopeKind: "node",
 			Key:       key,
@@ -134,7 +134,7 @@ func (i *Images) AdmitImport(ctx context.Context, principal authorization.Princi
 		}); err != nil {
 			return err
 		}
-		if err := operation.InsertPhaseStep(ctx, tx, operation.PhaseIntent{
+		if err := workflow.InsertPhaseStep(ctx, tx, workflow.PhaseIntent{
 			OperationID:         accepted.ID,
 			StepKey:             "image_import",
 			Action:              "image_import",
@@ -143,7 +143,7 @@ func (i *Images) AdmitImport(ctx context.Context, principal authorization.Princi
 			ExpectedInstance:    "",
 			Status:              accepted.Status,
 			Phase:               state.Phase,
-			Progress:            operation.Encode(state),
+			Progress:            workflow.Encode(state),
 		}); err != nil {
 			return err
 		}
@@ -168,7 +168,7 @@ func (i *Images) AdmitImport(ctx context.Context, principal authorization.Princi
 					Valid:  true,
 				},
 				Layout:    options.Materialization,
-				InputHash: operation.Digest(payload),
+				InputHash: workflow.Digest(payload),
 				HostBytes: input.Reservation,
 			})); err != nil {
 				return err
@@ -178,8 +178,8 @@ func (i *Images) AdmitImport(ctx context.Context, principal authorization.Princi
 	}); err != nil {
 		return empty, err
 	}
-	if !operation.IsTerminal(accepted.Status) {
-		i.dispatch(accepted.ID)
+	if !workflow.IsTerminal(accepted.Status) {
+		i.dispatcher.Dispatch(accepted.ID)
 	}
 	return accepted, nil
 }

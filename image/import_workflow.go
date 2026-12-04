@@ -10,9 +10,9 @@ import (
 
 	"github.com/woxQAQ/haven/image/internal/dbgen"
 	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/loom/host"
 	"github.com/woxQAQ/haven/loom/imageimport"
-	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/store"
 )
 
@@ -28,7 +28,7 @@ func (step imageImportStep) preparedWork(state string) imageimport.ImportWork {
 }
 
 func (i *Images) runImageImport(step imageImportStep) (returned error) {
-	if operation.IsTerminal(step.Status) {
+	if workflow.IsTerminal(step.Status) {
 		return nil
 	}
 	defer func() {
@@ -149,7 +149,7 @@ func (i *Images) failImageImport(step imageImportStep) error {
 		if err != nil {
 			return err
 		}
-		if operation.IsTerminal(current.Status) {
+		if workflow.IsTerminal(current.Status) {
 			return nil
 		}
 		if current.Hash != step.Hash {
@@ -158,11 +158,11 @@ func (i *Images) failImageImport(step imageImportStep) error {
 		current.State.FailedPhase = current.State.Phase
 		current.State.Phase = "failed"
 		current.State.Error = "image import failed; node storage responsibility retained"
-		operations := operation.NewInTx(tx)
+		operations := workflow.NewInTx(tx)
 		if err := transitionImport(i.ctx, tx, current, current.State.FailedPhase, "failed"); err != nil {
 			return err
 		}
-		if err := operations.MarkFailedWithResult(i.ctx, step.OperationID, operation.Result{
+		if err := operations.MarkFailedWithResult(i.ctx, step.OperationID, workflow.Result{
 			Error: current.State.Error,
 		}); err != nil {
 			return err
@@ -219,7 +219,7 @@ func (i *Images) completeImageImport(step imageImportStep) error {
 		}); err != nil {
 			return err
 		}
-		operations := operation.NewInTx(tx)
+		operations := workflow.NewInTx(tx)
 		if err := store.RequireOne(dbgen.New(tx).InsertCleanupIntent(i.ctx, dbgen.InsertCleanupIntentParams{
 			ID:           "image_import:" + step.OperationID,
 			OperationID:  step.OperationID,
@@ -233,7 +233,7 @@ func (i *Images) completeImageImport(step imageImportStep) error {
 		if err := transitionImport(i.ctx, tx, step, current.State.Phase, "succeeded"); err != nil {
 			return err
 		}
-		if err := operations.MarkSucceededWithResult(i.ctx, step.OperationID, operation.Result{
+		if err := operations.MarkSucceededWithResult(i.ctx, step.OperationID, workflow.Result{
 			ImageDigest: proof.Manifest.Digest,
 		}); err != nil {
 			return err

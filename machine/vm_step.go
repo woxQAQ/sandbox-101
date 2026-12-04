@@ -6,8 +6,8 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/woxQAQ/haven/execution"
 	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/workflow"
 )
 
 type vmStep interface {
@@ -17,7 +17,7 @@ type vmStep interface {
 
 // vmSteps associates a recovery route's frozen step loader with the shared VM domain.
 type vmSteps[S vmStep] struct {
-	vmLifecycleLocks *execution.KeyedLocks[string]
+	vmLifecycleLocks *workflow.KeyedLocks[string]
 	load             func(context.Context, string) (S, error)
 }
 

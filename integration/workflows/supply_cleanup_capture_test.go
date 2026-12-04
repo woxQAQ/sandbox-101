@@ -12,9 +12,9 @@ import (
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
+	"github.com/woxQAQ/haven/internal/workflow"
 	loomtypes "github.com/woxQAQ/haven/loom/types"
 	"github.com/woxQAQ/haven/machine"
-	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/supply"
 )
 
@@ -34,7 +34,7 @@ func TestHavenSupplyCleanupRetiresFailedBuildCapture(t *testing.T) {
 	principal := authorization.Principal{
 		TenantID: "tenant",
 	}
-	original, err := service.CommandAdmission.Execute(ctx, principal, "failed-build", operation.Intent{
+	original, err := service.CommandAdmission.Execute(ctx, principal, "failed-build", workflow.Intent{
 		Action: "build",
 		Image:  testfixture.ColdImage,
 		Shape:  testfixture.ColdShape,

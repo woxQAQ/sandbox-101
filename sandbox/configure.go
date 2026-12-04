@@ -10,21 +10,21 @@ import (
 
 	"github.com/woxQAQ/haven/authorization"
 	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/workflow"
 	loomtypes "github.com/woxQAQ/haven/loom/types"
 	"github.com/woxQAQ/haven/machine"
-	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/store"
 )
 
 // configurationRequest freezes the original command and caller role before
 // preparing its replacement settings inside the admission transaction.
 type configurationRequest struct {
-	Command    operation.Intent
+	Command    workflow.Intent
 	CallerRole string
 }
 
-func (sb *Sandboxes) AdmitConfigure(ctx context.Context, principal authorization.Principal, key string, command operation.Intent) (operation.State, error) {
-	var empty operation.State
+func (sb *Sandboxes) AdmitConfigure(ctx context.Context, principal authorization.Principal, key string, command workflow.Intent) (workflow.State, error) {
+	var empty workflow.State
 	if principal.TenantID == "" || principal.SandboxID != "" || command.Action != "configure" || command.SandboxID == "" || key == "" || len(key) > 256 {
 		return empty, fmt.Errorf("%w: configure requires tenant authority, sandbox and key", errs.ErrInvalid)
 	}
@@ -41,7 +41,7 @@ func (sb *Sandboxes) AdmitConfigure(ctx context.Context, principal authorization
 	defer unlock()
 	accepted, resource, paused, admissionErr := sb.admitConfiguration(ctx, principal, key, configurationRequest{
 		Command:    command,
-		CallerRole: operation.CallerRole(principal),
+		CallerRole: workflow.CallerRole(principal),
 	})
 	if accepted.ID == "" || resource.VMID == "" {
 		return accepted, admissionErr
@@ -77,15 +77,15 @@ func (sb *Sandboxes) AdmitConfigure(ctx context.Context, principal authorization
 	if err = sb.fault("configure_admitted"); err != nil {
 		return accepted, err
 	}
-	sb.dispatch(accepted.ID)
+	sb.dispatcher.Dispatch(accepted.ID)
 	return accepted, nil
 }
 
-func (sb *Sandboxes) admitConfiguration(ctx context.Context, principal authorization.Principal, key string, request configurationRequest) (operation.State, loomtypes.Resource, bool, error) {
+func (sb *Sandboxes) admitConfiguration(ctx context.Context, principal authorization.Principal, key string, request configurationRequest) (workflow.State, loomtypes.Resource, bool, error) {
 	command := request.Command
 	var (
-		accepted   operation.State
-		replayed   operation.State
+		accepted   workflow.State
+		replayed   workflow.State
 		resource   loomtypes.Resource
 		noResource loomtypes.Resource
 		paused     bool
@@ -101,7 +101,7 @@ func (sb *Sandboxes) admitConfiguration(ctx context.Context, principal authoriza
 
 		priorFence, fenceErr := LifecycleFence(ctx, tx, current.ID)
 		if fenceErr == nil {
-			if lifecycle, lookup := LoadLifecycleStep(ctx, tx, priorFence); lookup == nil && !operation.IsTerminal(lifecycle.Status) {
+			if lifecycle, lookup := LoadLifecycleStep(ctx, tx, priorFence); lookup == nil && !workflow.IsTerminal(lifecycle.Status) {
 				return fmt.Errorf("%w: sandbox lifecycle is in progress", errs.ErrConflict)
 			} else if lookup != nil && !errors.Is(lookup, sql.ErrNoRows) {
 				return lookup
@@ -149,14 +149,14 @@ func (sb *Sandboxes) admitConfiguration(ctx context.Context, principal authoriza
 				return fmt.Errorf("%w: configuration lacks original resource delivery witness", errs.ErrConflict)
 			}
 		}
-		frozen := operation.CommandRequest(operation.SanitizedCommand(command))
-		operations := operation.NewInTx(tx)
-		if existing, found, err := operations.FindByIdempotencyKey(ctx, operation.Scope{
+		frozen := workflow.CommandRequest(workflow.SanitizedCommand(command))
+		operations := workflow.NewInTx(tx)
+		if existing, found, err := operations.FindByIdempotencyKey(ctx, workflow.Scope{
 			Kind: "tenant",
 			ID:   principal.TenantID,
 		}, key, frozen); found || err != nil {
 			if err == nil {
-				err = operations.MatchCallerRole(ctx, existing.ID, operation.CallerRole(principal))
+				err = operations.MatchCallerRole(ctx, existing.ID, workflow.CallerRole(principal))
 			}
 			if err != nil {
 				replayed = existing
@@ -165,11 +165,11 @@ func (sb *Sandboxes) admitConfiguration(ctx context.Context, principal authoriza
 			accepted = existing
 			return nil
 		}
-		admitted := operation.State{
-			ID:     operation.NewID("op-"),
+		admitted := workflow.State{
+			ID:     workflow.NewID("op-"),
 			Key:    key,
 			Status: "pending",
-			Result: operation.Result{
+			Result: workflow.Result{
 				SandboxID:     current.ID,
 				VMID:          current.VMID,
 				ResourceReady: true,
@@ -189,7 +189,7 @@ func (sb *Sandboxes) admitConfiguration(ctx context.Context, principal authoriza
 		if current.State != "paused" {
 			input.PreviousSettings = &old
 		}
-		if err = operations.RecordAdmission(ctx, operation.Admission{
+		if err = operations.RecordAdmission(ctx, workflow.Admission{
 			ID:         admitted.ID,
 			ScopeKind:  "tenant",
 			ScopeID:    principal.TenantID,
@@ -208,8 +208,8 @@ func (sb *Sandboxes) admitConfiguration(ctx context.Context, principal authoriza
 			if err = replaceSettings(ctx, tx, current.ID, old, prepared.Settings); err != nil {
 				return err
 			}
-			payload := operation.Encode(input)
-			if err = operation.InsertPhaseStep(ctx, tx, operation.PhaseIntent{
+			payload := workflow.Encode(input)
+			if err = workflow.InsertPhaseStep(ctx, tx, workflow.PhaseIntent{
 				OperationID:         admitted.ID,
 				StepKey:             "configuration",
 				Action:              "configure_paused",
@@ -234,7 +234,7 @@ func (sb *Sandboxes) admitConfiguration(ctx context.Context, principal authoriza
 			return err
 		}
 		if isPaused {
-			if err = sb.finalizer.Apply(ctx, tx, operation.Succeed(admitted.ID)); err != nil {
+			if err = sb.finalizer.Apply(ctx, tx, workflow.Succeed(admitted.ID)); err != nil {
 				return err
 			}
 		}

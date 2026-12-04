@@ -8,7 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/woxQAQ/haven/operation"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/sandbox"
 	"github.com/woxQAQ/haven/store"
 )
@@ -25,7 +25,7 @@ func validateWorkflows(ctx context.Context, database *sql.DB, origin store.Origi
 	if err := sandbox.ValidatePendingForkLinks(ctx, database); err != nil {
 		return err
 	}
-	entries, err := operation.New(database).RecoverySteps(ctx)
+	entries, err := workflow.New(database).RecoverySteps(ctx)
 	if err != nil {
 		return err
 	}
@@ -42,5 +42,5 @@ func validateWorkflows(ctx context.Context, database *sql.DB, origin store.Origi
 }
 
 func validatePublications(ctx context.Context, database *sql.DB) error {
-	return operation.ValidateHistory(ctx, database)
+	return workflow.ValidateHistory(ctx, database)
 }

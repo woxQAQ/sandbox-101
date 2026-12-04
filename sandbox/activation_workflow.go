@@ -11,9 +11,9 @@ import (
 
 	"github.com/woxQAQ/haven/guest"
 	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/workflow"
 	loomtypes "github.com/woxQAQ/haven/loom/types"
 	"github.com/woxQAQ/haven/machine"
-	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/ownership"
 	"github.com/woxQAQ/haven/sandbox/internal/dbgen"
 	"github.com/woxQAQ/haven/store"
@@ -56,7 +56,7 @@ func (a *Activations) activate(vmID, acceptedOperation string) (runErr error) {
 	if err != nil {
 		return err
 	}
-	if operation.IsTerminal(step.Status) {
+	if workflow.IsTerminal(step.Status) {
 		return nil
 	}
 	source, err := machine.LoadResourceStep(a.ctx, a.store.Database, step.Input.ResourceOperation)
@@ -353,7 +353,7 @@ func (a *Activations) publishRunningSandbox(step ActivationStep) error {
 		if err = a.fault("activation_completion_before_commit"); err != nil {
 			return err
 		}
-		return a.finalizer.Apply(a.ctx, tx, operation.Succeed(step.OperationID))
+		return a.finalizer.Apply(a.ctx, tx, workflow.Succeed(step.OperationID))
 	}); err != nil {
 		return err
 	}
@@ -417,14 +417,14 @@ func verifyActivation(proofs machine.ResourceProofs, ctx context.Context, tx *sq
 	if !reflect.DeepEqual(settings, expectedSettings) || step.Input.Settings.Generation != step.OperationID {
 		return source, record, fmt.Errorf("activation desired settings changed")
 	}
-	identity, err := operation.NewInTx(tx).LoadProjectionSource(ctx, step.OperationID)
+	identity, err := workflow.NewInTx(tx).LoadProjectionSource(ctx, step.OperationID)
 	if err != nil {
 		return source, record, err
 	}
-	if operation.IsTerminal(identity.Status) || identity.ScopeKind != "tenant" || identity.ScopeID != step.Input.RequestTenantID {
+	if workflow.IsTerminal(identity.Status) || identity.ScopeKind != "tenant" || identity.ScopeID != step.Input.RequestTenantID {
 		return source, record, fmt.Errorf("activation parent identity changed")
 	}
-	candidate, expected, err := operation.NewInTx(tx).StepTarget(ctx, step.OperationID, step.Key, step.Hash)
+	candidate, expected, err := workflow.NewInTx(tx).StepTarget(ctx, step.OperationID, step.Key, step.Hash)
 	if err != nil {
 		return source, record, err
 	}

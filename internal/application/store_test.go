@@ -14,7 +14,7 @@ import (
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
-	"github.com/woxQAQ/haven/operation"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/store"
 )
 
@@ -94,13 +94,13 @@ func TestHavenStartupRejectsMalformedWarmStepBeforeEffects(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	if _, err := service.CommandAdmission.Execute(ctx, principal, "refill", operation.Intent{
+	if _, err := service.CommandAdmission.Execute(ctx, principal, "refill", workflow.Intent{
 		Action:     "refill",
 		SnapshotID: testapp.WarmSnapshot(t, service),
 	}); err != nil {
 		t.Fatal(err)
 	}
-	claim, err := service.Sandboxes.AdmitClaim(ctx, principal, "warm", operation.Intent{
+	claim, err := service.Sandboxes.AdmitClaim(ctx, principal, "warm", workflow.Intent{
 		Action:     "claim",
 		SnapshotID: testapp.WarmSnapshot(t, service),
 		Policy: egress.Policy{
@@ -164,7 +164,7 @@ func TestHavenStartupRejectsTruncatedForkProgress(t *testing.T) {
 	}).Claim(t, "source", nil, egress.Policy{
 		Mode: "none",
 	})
-	checkpoint, err := service.CommandAdmission.Execute(ctx, principal, "checkpoint", operation.Intent{
+	checkpoint, err := service.CommandAdmission.Execute(ctx, principal, "checkpoint", workflow.Intent{
 		Action:    "checkpoint",
 		SandboxID: source.Result.SandboxID,
 	})
@@ -177,7 +177,7 @@ func TestHavenStartupRejectsTruncatedForkProgress(t *testing.T) {
 		}
 		return nil
 	})
-	fork, err := service.Forks.AdmitFork(ctx, principal, "batch", operation.Intent{
+	fork, err := service.Forks.AdmitFork(ctx, principal, "batch", workflow.Intent{
 		Action:       "fork",
 		CheckpointID: checkpoint.Result.CheckpointID,
 		Count:        2,

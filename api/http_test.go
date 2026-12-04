@@ -16,7 +16,7 @@ import (
 	"github.com/woxQAQ/haven/internal/application"
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
-	"github.com/woxQAQ/haven/operation"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/types"
 )
 
@@ -96,7 +96,7 @@ func TestClaimReplayDuringDrain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	accepted, err := app.Sandboxes.AdmitClaim(t.Context(), principal, "original", operation.Intent{
+	accepted, err := app.Sandboxes.AdmitClaim(t.Context(), principal, "original", workflow.Intent{
 		Action:     "claim",
 		Image:      testfixture.ColdImage,
 		Shape:      testfixture.ColdShape,

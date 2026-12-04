@@ -7,10 +7,9 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/woxQAQ/haven/execution"
 	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/machine/internal/dbgen"
-	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/store"
 )
 
@@ -21,17 +20,17 @@ type SnapshotDeletion struct {
 	proofs              SnapshotProofs
 	usage               SupplyUsage
 	ctx                 context.Context
-	snapshotDeleteLocks execution.KeyedLocks[string]
-	lifetime            *execution.Lifetime
-	workers             *execution.Workers
+	snapshotDeleteLocks workflow.KeyedLocks[string]
+	lifetime            *workflow.Lifetime
+	dispatcher          *workflow.Dispatcher
 	faultPoint          func(string) error
 }
 
 type SnapshotDeletionDependencies struct {
-	Proofs   SnapshotProofs
-	Lifetime *execution.Lifetime
-	Workers  *execution.Workers
-	Usage    SupplyUsage
+	Proofs     SnapshotProofs
+	Lifetime   *workflow.Lifetime
+	Dispatcher *workflow.Dispatcher
+	Usage      SupplyUsage
 }
 
 func NewSnapshotDeletion(state *store.State, dependencies SnapshotDeletionDependencies, fault func(string) error) *SnapshotDeletion {
@@ -42,9 +41,9 @@ func NewSnapshotDeletion(state *store.State, dependencies SnapshotDeletionDepend
 		store:      state.Handle(),
 		proofs:     dependencies.Proofs,
 		usage:      dependencies.Usage,
-		ctx:        dependencies.Workers.Context(),
+		ctx:        dependencies.Dispatcher.Context(),
 		lifetime:   dependencies.Lifetime,
-		workers:    dependencies.Workers,
+		dispatcher: dependencies.Dispatcher,
 		faultPoint: fault,
 	}
 }
@@ -54,22 +53,6 @@ func (sd *SnapshotDeletion) fault(point string) error {
 		return sd.faultPoint(point)
 	}
 	return nil
-}
-
-func (sd *SnapshotDeletion) dispatch(id string) {
-	if sd.store.ManualRecovery {
-		return
-	}
-	sd.workers.Start(id, func() error {
-		handled, err := sd.Resume(id)
-		if err != nil {
-			return err
-		}
-		if !handled {
-			return fmt.Errorf("snapshot deletion lacks matching immutable step")
-		}
-		return nil
-	})
 }
 
 func (sd *SnapshotDeletion) Resume(id string) (bool, error) {
@@ -133,7 +116,7 @@ func LoadSnapshotDelete(ctx context.Context, q store.DBTX, id string) (SnapshotD
 	if err != nil {
 		return step, err
 	}
-	if operation.Digest(payload) != step.Hash {
+	if workflow.Digest(payload) != step.Hash {
 		return step, fmt.Errorf("snapshot delete input checksum changed")
 	}
 	if err = json.Unmarshal(payload, &step.Input); err != nil {

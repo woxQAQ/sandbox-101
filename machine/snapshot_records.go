@@ -8,10 +8,10 @@ import (
 	"reflect"
 
 	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/loom"
 	loomtypes "github.com/woxQAQ/haven/loom/types"
 	"github.com/woxQAQ/haven/machine/internal/dbgen"
-	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/store"
 )
 
@@ -145,7 +145,7 @@ func captureManifest(step CaptureStep) Manifest {
 		MemoryMode:      "CopyOnWrite",
 		PublicationMode: "IndependentInodes",
 		Files:           step.State.Files,
-		Image:           operation.Encode(step.Input.Source.Input.Image),
+		Image:           workflow.Encode(step.Input.Source.Input.Image),
 	}
 }
 
@@ -154,7 +154,7 @@ func manifestHash(m *Manifest) sql.NullString {
 		return sql.NullString{}
 	}
 	return sql.NullString{
-		String: operation.Digest(operation.Encode(m)),
+		String: workflow.Digest(workflow.Encode(m)),
 		Valid:  true,
 	}
 }

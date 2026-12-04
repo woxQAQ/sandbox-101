@@ -12,8 +12,8 @@ import (
 	"github.com/woxQAQ/haven/authorization"
 	"github.com/woxQAQ/haven/image"
 	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/machine"
-	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/store"
 	"github.com/woxQAQ/haven/supply"
 )
@@ -313,11 +313,11 @@ func (f *Forks) completeFork(step ForkStep, batch *ForkBatch) error {
 }
 
 func verifyForkDelivery(ctx context.Context, tx *sql.Tx, branch ForkBranch) error {
-	child, err := operation.NewInTx(tx).GetScopedState(ctx, "tenant", branch.Target.TenantID, branch.Child.ID)
+	child, err := workflow.NewInTx(tx).GetScopedState(ctx, "tenant", branch.Target.TenantID, branch.Child.ID)
 	if err != nil {
 		return err
 	}
-	view, err := operation.LoadTerminalViewInTx(ctx, tx, child.ID)
+	view, err := workflow.LoadTerminalViewInTx(ctx, tx, child.ID)
 	if err != nil {
 		return err
 	}
@@ -350,7 +350,7 @@ func (f *Forks) finishFork(step ForkStep, handoff func(*sql.Tx) error) error {
 				return err
 			}
 		}
-		accepted, err := operation.NewInTx(tx).GetScopedState(f.ctx, "tenant", step.Input.RequestTenantID, step.OperationID)
+		accepted, err := workflow.NewInTx(tx).GetScopedState(f.ctx, "tenant", step.Input.RequestTenantID, step.OperationID)
 		if err != nil {
 			return err
 		}
@@ -361,17 +361,17 @@ func (f *Forks) finishFork(step ForkStep, handoff func(*sql.Tx) error) error {
 		result.Error = step.State.Error
 		state := step.State
 		var status string
-		var transition operation.Transition
+		var transition workflow.Transition
 		if step.State.Phase == "compensating" {
 			status = "failed"
 			state.Phase = "failed"
 			result.ResourceReady = false
-			transition = operation.Fail(step.OperationID, result)
+			transition = workflow.Fail(step.OperationID, result)
 		} else {
 			status = "succeeded"
 			state.Phase = "complete"
 			result.ResourceReady = true
-			transition = operation.SucceedWithResult(step.OperationID, result)
+			transition = workflow.SucceedWithResult(step.OperationID, result)
 		}
 		if err = transitionFork(f.ctx, tx, step, state, status); err != nil {
 			return err
@@ -415,7 +415,7 @@ func (a forkCleanupAdmission) releaseRequest() LifecycleRequest {
 			TenantID: a.Branch.Target.TenantID,
 		},
 		Key: a.Group.OperationID + ":release:" + a.Branch.Target.ID,
-		Command: operation.Intent{
+		Command: workflow.Intent{
 			Action:    "release",
 			SandboxID: a.Branch.Target.ID,
 		},
@@ -461,9 +461,9 @@ func (a forkCleanupAdmission) verifyRequest(source machine.ResourceStep, request
 	}
 	if source.Status == "failed" {
 		discard := a.discardRequest()
-		want := operation.Request{
+		want := workflow.Request{
 			Action: "discard",
-			Resource: &operation.ResourceRequest{
+			Resource: &workflow.ResourceRequest{
 				TenantID:          discard.TenantID,
 				Key:               discard.Key,
 				SandboxID:         discard.SandboxID,
@@ -476,7 +476,7 @@ func (a forkCleanupAdmission) verifyRequest(source machine.ResourceStep, request
 		}
 	} else {
 		release := a.releaseRequest()
-		if request.Kind == "lifecycle" && request.Candidate == branch.Target.ID && child.Key == release.Key && request.Request.Equal(operation.CommandRequest(release.Command)) {
+		if request.Kind == "lifecycle" && request.Candidate == branch.Target.ID && child.Key == release.Key && request.Request.Equal(workflow.CommandRequest(release.Command)) {
 			return nil
 		}
 	}
@@ -578,7 +578,7 @@ func (f *Forks) inspectForkRetirement(a forkCleanupAdmission) (machine.ChildOper
 		if source.Status == "failed" {
 			key = a.discardRequest().Key
 		}
-		_, err = operation.NewInTx(tx).OperationIDByTenantKey(f.ctx, a.Branch.Target.TenantID, key)
+		_, err = workflow.NewInTx(tx).OperationIDByTenantKey(f.ctx, a.Branch.Target.TenantID, key)
 		if err == nil {
 			return struct{}{}, fmt.Errorf("%w: fork retirement lost its link to the admitted operation", errs.ErrManualRecovery)
 		}
@@ -613,15 +613,15 @@ func (a forkCleanupAdmission) completeRetirement(ctx context.Context, tx *sql.Tx
 
 func (a forkCleanupAdmission) verifyRetirement(ctx context.Context, tx *sql.Tx, source machine.ResourceStep, child machine.ChildOperation, linkStatus string) error {
 	branch := a.Branch
-	accepted, err := operation.NewInTx(tx).LoadProjectionSource(ctx, child.ID)
+	accepted, err := workflow.NewInTx(tx).LoadProjectionSource(ctx, child.ID)
 	if err != nil {
 		return forkDependencyError(a.role(), err)
 	}
-	if accepted.ScopeKind != operation.ScopeTenant || accepted.ScopeID != branch.Target.TenantID || linkStatus != "pending" && (!operation.IsTerminal(linkStatus) || linkStatus != accepted.Status) {
+	if accepted.ScopeKind != workflow.ScopeTenant || accepted.ScopeID != branch.Target.TenantID || linkStatus != "pending" && (!workflow.IsTerminal(linkStatus) || linkStatus != accepted.Status) {
 		return fmt.Errorf("%w: fork retirement scope or outcome changed", errs.ErrManualRecovery)
 	}
 	if err = a.verifyRequest(source, machine.ResourceAdmission{
-		Child: operation.State{
+		Child: workflow.State{
 			ID:     child.ID,
 			Key:    accepted.Key,
 			Result: accepted.Result,
@@ -692,7 +692,7 @@ func (a forkCleanupAdmission) loadRelease(ctx context.Context, tx *sql.Tx, id st
 		return release, forkDependencyError(a.role(), err)
 	}
 	input := release.Input
-	if input.OwnerTenantID != branch.Target.TenantID || input.RequestTenantID != branch.Target.TenantID || !operation.CommandRequest(input.Command).Equal(operation.CommandRequest(a.releaseRequest().Command)) {
+	if input.OwnerTenantID != branch.Target.TenantID || input.RequestTenantID != branch.Target.TenantID || !workflow.CommandRequest(input.Command).Equal(workflow.CommandRequest(a.releaseRequest().Command)) {
 		return release, fmt.Errorf("%w: fork release command or scope changed", errs.ErrManualRecovery)
 	}
 	frozen := input.Sandbox
@@ -707,10 +707,10 @@ func (a forkCleanupAdmission) loadRelease(ctx context.Context, tx *sql.Tx, id st
 
 // A cleanup operation stays pending while its resource step advances through running phases.
 func forkRetirementProgress(status, phase, operationStatus string) bool {
-	if operation.IsTerminal(status) {
+	if workflow.IsTerminal(status) {
 		return status == operationStatus && (status == "succeeded") == (phase == "complete")
 	}
-	return (status == "pending" || status == "running") && !operation.IsTerminal(operationStatus) && phase != "complete"
+	return (status == "pending" || status == "running") && !workflow.IsTerminal(operationStatus) && phase != "complete"
 }
 
 // Failed births have no successful generation to release. Their exact discard

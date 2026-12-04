@@ -7,11 +7,10 @@ import (
 	"fmt"
 	"sync"
 
-	"github.com/woxQAQ/haven/execution"
 	image "github.com/woxQAQ/haven/image"
 	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/machine"
-	operation "github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/store"
 	"github.com/woxQAQ/haven/supply"
 )
@@ -22,14 +21,14 @@ import (
 type Collector struct {
 	store                store.Handle
 	ctx                  context.Context
-	admissionGate        execution.AdmissionGate
+	admissionGate        workflow.AdmissionGate
 	imageArtifactsMu     *sync.Mutex
-	nodeIdempotencyLocks *execution.KeyedLocks[string]
+	nodeIdempotencyLocks *workflow.KeyedLocks[string]
 	inventoryMu          sync.Mutex
-	collectionLocks      execution.KeyedLocks[string]
-	workers              *execution.Workers
+	collectionLocks      workflow.KeyedLocks[string]
+	dispatcher           *workflow.Dispatcher
 	proofs               machine.SnapshotProofs
-	operationMonitor     *operation.Monitor
+	operationMonitor     *workflow.Monitor
 	images               *image.Images
 	supply               *supply.SupplyCleanup
 	snapshots            *machine.SnapshotDeletion
@@ -40,11 +39,11 @@ type Collector struct {
 
 type CollectorDependencies struct {
 	ImageArtifactsMu     *sync.Mutex
-	NodeIdempotencyLocks *execution.KeyedLocks[string]
-	AdmissionGate        execution.AdmissionGate
-	Workers              *execution.Workers
+	NodeIdempotencyLocks *workflow.KeyedLocks[string]
+	AdmissionGate        workflow.AdmissionGate
+	Dispatcher           *workflow.Dispatcher
 	Proofs               machine.SnapshotProofs
-	OperationMonitor     *operation.Monitor
+	OperationMonitor     *workflow.Monitor
 	Images               *image.Images
 	Supply               *supply.SupplyCleanup
 	Snapshots            *machine.SnapshotDeletion
@@ -55,11 +54,11 @@ type CollectorDependencies struct {
 func NewCollector(state *store.State, dependencies CollectorDependencies, fault func(string) error) *Collector {
 	return &Collector{
 		store:                state.Handle(),
-		ctx:                  dependencies.Workers.Context(),
+		ctx:                  dependencies.Dispatcher.Context(),
 		admissionGate:        dependencies.AdmissionGate,
 		imageArtifactsMu:     dependencies.ImageArtifactsMu,
 		nodeIdempotencyLocks: dependencies.NodeIdempotencyLocks,
-		workers:              dependencies.Workers,
+		dispatcher:           dependencies.Dispatcher,
 		proofs:               dependencies.Proofs,
 		operationMonitor:     dependencies.OperationMonitor,
 		images:               dependencies.Images,
@@ -78,16 +77,6 @@ func (c *Collector) fault(point string) error {
 	return nil
 }
 
-func (c *Collector) dispatch(id string) {
-	if c.store.ManualRecovery {
-		return
-	}
-	c.workers.Start(id, func() error {
-		_, err := c.Resume(id)
-		return err
-	})
-}
-
 func (c *Collector) Resume(id string) (bool, error) {
 	if c.store.ManualRecovery {
 		return false, fmt.Errorf("%w: manual recovery mode cannot resume collection", errs.ErrManualRecovery)
@@ -99,7 +88,7 @@ func (c *Collector) Resume(id string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if operation.IsTerminal(step.Status) {
+	if workflow.IsTerminal(step.Status) {
 		return true, nil
 	}
 	unlock := c.collectionLocks.Lock(id)

@@ -37,10 +37,10 @@ import (
 	"github.com/woxQAQ/haven/internal/application"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/unixsock"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/loom"
 	"github.com/woxQAQ/haven/loom/host"
 	loomtypes "github.com/woxQAQ/haven/loom/types"
-	"github.com/woxQAQ/haven/operation"
 	pb "github.com/woxQAQ/haven/protocol"
 	"github.com/woxQAQ/haven/sdk"
 	"github.com/woxQAQ/haven/types"
@@ -155,7 +155,7 @@ func TestRustAgentThroughSandboxRelay(t *testing.T) {
 	}, nil); err == nil {
 		t.Fatal("tenant stream exposed host administration")
 	}
-	if _, err = service.CommandAdmission.Execute(ctx, principal, "release", operation.Intent{
+	if _, err = service.CommandAdmission.Execute(ctx, principal, "release", workflow.Intent{
 		Action:    "release",
 		SandboxID: id,
 	}); err != nil {
@@ -335,7 +335,7 @@ func TestRustPreviewUsesRawForward(t *testing.T) {
 		return response.Header.Get("Fixture-Peer")
 	}
 	first := fetch(preview(id))
-	other, err := service.CommandAdmission.Execute(t.Context(), principal, "preview-auto-renew", operation.Intent{
+	other, err := service.CommandAdmission.Execute(t.Context(), principal, "preview-auto-renew", workflow.Intent{
 		Action:    "claim",
 		Image:     fixtureImageDigest,
 		Shape:     fixtureShape,
@@ -383,7 +383,7 @@ func TestRustPreviewUsesRawForward(t *testing.T) {
 	if fetch(url) != peer || renewals() != 2 || !deadline().After(renewed) {
 		t.Fatal("second request must reuse its forward and renew the lease again")
 	}
-	_, err = service.CommandAdmission.Execute(t.Context(), principal, "preview-reconfigure", operation.Intent{
+	_, err = service.CommandAdmission.Execute(t.Context(), principal, "preview-reconfigure", workflow.Intent{
 		Action:    "configure",
 		SandboxID: otherID,
 		Policy: egress.Policy{
@@ -851,7 +851,7 @@ func transportFixtureRoot(t *testing.T, longPath bool, guest guest.Agent) (*appl
 	principal := authorization.Principal{
 		TenantID: "transport",
 	}
-	acceptedRecord, err := service.CommandAdmission.Execute(ctx, principal, "claim", operation.Intent{
+	acceptedRecord, err := service.CommandAdmission.Execute(ctx, principal, "claim", workflow.Intent{
 		Action: "claim",
 		Image:  image,
 		Shape:  fixtureShape,

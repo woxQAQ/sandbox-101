@@ -16,8 +16,8 @@ import (
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
+	"github.com/woxQAQ/haven/internal/workflow"
 	loomtypes "github.com/woxQAQ/haven/loom/types"
-	"github.com/woxQAQ/haven/operation"
 )
 
 func TestHavenPlainFailureKeepsDiagnosticOutsideFrozenResult(t *testing.T) {
@@ -39,7 +39,7 @@ func TestHavenPlainFailureKeepsDiagnosticOutsideFrozenResult(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	acceptedRecord, err := service.CommandAdmission.Execute(ctx, principal, "plain-host-failure", operation.Intent{
+	acceptedRecord, err := service.CommandAdmission.Execute(ctx, principal, "plain-host-failure", workflow.Intent{
 		Action: "claim",
 		Image:  testfixture.ColdImage,
 		Shape:  testfixture.ColdShape,
@@ -55,7 +55,7 @@ func TestHavenPlainFailureKeepsDiagnosticOutsideFrozenResult(t *testing.T) {
 		t.Fatal("private diagnostic lost its original context", diagnostic)
 	}
 	view, err := service.OperationViews.Get(ctx, principal, acceptedRecord.ID)
-	if err != nil || view.Status != "failed" || view.Error != nil || strings.Contains(string(operation.Encode(view)), privatePath) {
+	if err != nil || view.Status != "failed" || view.Error != nil || strings.Contains(string(workflow.Encode(view)), privatePath) {
 		t.Fatal("private file absence became a public diagnosis", view, err)
 	}
 	if view.Result.Sandbox != nil && view.Result.Sandbox.State == "running" {

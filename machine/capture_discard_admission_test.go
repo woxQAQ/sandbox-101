@@ -7,8 +7,8 @@ import (
 	"testing"
 
 	"github.com/woxQAQ/haven/internal/testutil"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/machine"
-	"github.com/woxQAQ/haven/operation"
 )
 
 func TestHavenCaptureDiscardAdmissionAtomicity(t *testing.T) {
@@ -67,7 +67,7 @@ func TestHavenCaptureDiscardAuthorization(t *testing.T) {
 			case "tenant":
 				request.TenantID = "another-tenant"
 			case "instance":
-				request.ExpectedInstance = operation.NewID("run-")
+				request.ExpectedInstance = workflow.NewID("run-")
 			case "stop":
 				request.StopOperationID = failed.OperationID
 			case "not_capture":

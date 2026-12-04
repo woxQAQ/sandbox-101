@@ -15,9 +15,8 @@ import (
 	"sync"
 
 	"github.com/woxQAQ/haven/ephemeral"
-	"github.com/woxQAQ/haven/execution"
+	"github.com/woxQAQ/haven/internal/workflow"
 	loomtypes "github.com/woxQAQ/haven/loom/types"
-	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/sandbox"
 	"github.com/woxQAQ/haven/store"
 )
@@ -42,14 +41,14 @@ type PlaneOptions struct {
 
 type PlaneDependencies struct {
 	RegistrationMu        *sync.Mutex
-	SandboxLifecycleLocks *execution.KeyedLocks[string]
-	SandboxConfigLocks    *execution.KeyedLocks[string]
-	Lifetime              *execution.Lifetime
+	SandboxLifecycleLocks *workflow.KeyedLocks[string]
+	SandboxConfigLocks    *workflow.KeyedLocks[string]
+	Lifetime              *workflow.Lifetime
 	Registry              *ephemeral.Registry
 	AdmissionPolicy       *sandbox.AdmissionPolicy
 	Sandboxes             *sandbox.Sandboxes
 	Lifecycle             *sandbox.Lifecycle
-	OperationMonitor      *operation.Monitor
+	OperationMonitor      *workflow.Monitor
 	Activations           *sandbox.Activations
 }
 
@@ -58,10 +57,10 @@ type PlaneDependencies struct {
 type Plane struct {
 	store                 store.Handle
 	ctx                   context.Context
-	lifetime              *execution.Lifetime
-	sandboxLifecycleLocks *execution.KeyedLocks[string]
-	sandboxConfigLocks    *execution.KeyedLocks[string]
-	wakeupLocks           execution.KeyedLocks[string]
+	lifetime              *workflow.Lifetime
+	sandboxLifecycleLocks *workflow.KeyedLocks[string]
+	sandboxConfigLocks    *workflow.KeyedLocks[string]
+	wakeupLocks           workflow.KeyedLocks[string]
 	registrationMu        *sync.Mutex
 	registry              *ephemeral.Registry
 	epoch                 string
@@ -72,7 +71,7 @@ type Plane struct {
 	admissionPolicy  *sandbox.AdmissionPolicy
 	sandboxes        *sandbox.Sandboxes
 	lifecycle        *sandbox.Lifecycle
-	operationMonitor *operation.Monitor
+	operationMonitor *workflow.Monitor
 	activations      *sandbox.Activations
 	opts             PlaneOptions
 }

@@ -16,8 +16,8 @@ import (
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/loom/imageimport"
-	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/types"
 )
 
@@ -184,7 +184,7 @@ func TestHavenGCCompletionRetainsChildProgress(t *testing.T) {
 			runtime.Mu.Unlock()
 			original, err := service.CommandAdmission.Execute(ctx, authorization.Principal{
 				TenantID: "tenant",
-			}, "failed-refill", operation.Intent{
+			}, "failed-refill", workflow.Intent{
 				Action:     "refill",
 				SnapshotID: testapp.WarmSnapshot(t, service),
 			})

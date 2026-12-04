@@ -1,5 +1,5 @@
 -- name: TransitionGC :execrows
-UPDATE operation_steps SET status=CAST(sqlc.arg(next_status) AS TEXT),phase=sqlc.arg(next_phase),completed_at=sqlc.arg(completed_at),progress=sqlc.arg(progress) WHERE operation_id=sqlc.arg(operation_id) AND step_key='gc' AND input_hash=sqlc.arg(input_hash) AND status=CAST(sqlc.arg(previous_status) AS TEXT) AND status IN ('pending','running');
+UPDATE operation_steps SET status=CAST(sqlc.arg(next_status) AS TEXT),phase=sqlc.arg(next_phase),completed_at=sqlc.arg(completed_at),progress=sqlc.arg(progress),version=version+1,attempts=0,next_retry_at='' WHERE operation_id=sqlc.arg(operation_id) AND step_key='gc' AND input_hash=sqlc.arg(input_hash) AND status=CAST(sqlc.arg(previous_status) AS TEXT) AND status IN ('pending','running');
 
 -- name: GetStep :one
 SELECT operation_id,step_key,action,status,input_hash,input,candidate_resource_id,expected_instance,progress,completed_at

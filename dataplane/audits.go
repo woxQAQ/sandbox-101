@@ -5,8 +5,8 @@ import (
 	"fmt"
 
 	"github.com/woxQAQ/haven/audit"
-	"github.com/woxQAQ/haven/execution"
 	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/workflow"
 )
 
 // Audits commits sanitized proxy events to the node-private JSONL audit log
@@ -15,12 +15,12 @@ import (
 // while any append is in flight.
 type Audits struct {
 	writer         *audit.Writer
-	lifetime       *execution.Lifetime
+	lifetime       *workflow.Lifetime
 	manualRecovery bool
 }
 
 // NewAudits binds the audit log writer for one Haven process.
-func NewAudits(writer *audit.Writer, lifetime *execution.Lifetime, manualRecovery bool) *Audits {
+func NewAudits(writer *audit.Writer, lifetime *workflow.Lifetime, manualRecovery bool) *Audits {
 	return &Audits{
 		writer:         writer,
 		lifetime:       lifetime,

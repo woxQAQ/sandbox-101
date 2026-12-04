@@ -1,4 +1,4 @@
-package execution
+package workflow
 
 import (
 	"fmt"
@@ -9,8 +9,6 @@ import (
 
 // AdmissionGate centralizes the process-local control-plane admission state:
 // manual-recovery lockdown, shutdown closing, and operator draining.
-// ManualRecovery is immutable for the store's lifetime; draining and closing
-// are safe for concurrent reads and writes without holding unrelated locks.
 type AdmissionGate struct {
 	lifetime       *Lifetime
 	draining       *atomic.Bool

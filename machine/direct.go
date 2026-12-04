@@ -10,10 +10,10 @@ import (
 
 	"github.com/woxQAQ/haven/egress"
 	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/loom/host"
 	loomtypes "github.com/woxQAQ/haven/loom/types"
 	"github.com/woxQAQ/haven/machine/internal/dbgen"
-	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/store"
 )
 
@@ -49,7 +49,7 @@ func LoadDirectRetirement(ctx context.Context, query store.DBTX, id string) (Dir
 		return step, err
 	}
 	step.Hash, step.Status = record.InputHash, record.Status
-	if operation.Digest(record.Input) != step.Hash {
+	if workflow.Digest(record.Input) != step.Hash {
 		return step, fmt.Errorf("direct retirement intent changed")
 	}
 	if err = json.Unmarshal(record.Input, &step.Input); err != nil {
@@ -128,7 +128,7 @@ func InstalledPolicyHash(policy *loomtypes.NetworkPolicy) sql.NullString {
 		return sql.NullString{}
 	}
 	return sql.NullString{
-		String: operation.Digest(operation.Encode(policy)),
+		String: workflow.Digest(workflow.Encode(policy)),
 		Valid:  true,
 	}
 }

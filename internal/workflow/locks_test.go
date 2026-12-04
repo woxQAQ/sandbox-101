@@ -1,4 +1,4 @@
-package execution
+package workflow
 
 import (
 	"runtime"

@@ -7,7 +7,7 @@ import (
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
-	"github.com/woxQAQ/haven/operation"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/sandbox"
 )
 
@@ -33,13 +33,13 @@ func TestHavenSettingsSingleActiveDocument(t *testing.T) {
 	}
 	// The column pair admits exactly one active document; the guarded write
 	// must refuse a second one.
-	if err := testutil.RequireWrite(service.State.Database().ExecContext(ctx, "UPDATE sandboxes SET settings=?,settings_generation=? WHERE id=? AND settings IS NULL", operation.Encode(settings), generation, sandboxID)); err == nil {
+	if err := testutil.RequireWrite(service.State.Database().ExecContext(ctx, "UPDATE sandboxes SET settings=?,settings_generation=? WHERE id=? AND settings IS NULL", workflow.Encode(settings), generation, sandboxID)); err == nil {
 		t.Fatal("second active settings row accepted")
 	}
 	if err = testutil.RequireWrite(service.State.Database().ExecContext(ctx, "UPDATE sandboxes SET settings=NULL,settings_generation=NULL WHERE settings IS NOT NULL AND id=?", sandboxID)); err != nil {
 		t.Fatal(err)
 	}
-	if err = testutil.RequireWrite(service.State.Database().ExecContext(ctx, "UPDATE sandboxes SET settings=?,settings_generation=? WHERE id=? AND settings IS NULL", operation.Encode(settings), generation, sandboxID)); err != nil {
+	if err = testutil.RequireWrite(service.State.Database().ExecContext(ctx, "UPDATE sandboxes SET settings=?,settings_generation=? WHERE id=? AND settings IS NULL", workflow.Encode(settings), generation, sandboxID)); err != nil {
 		t.Fatal("retired settings blocked a successor", err)
 	}
 	// Column storage keeps one active document; the replaced generation stays

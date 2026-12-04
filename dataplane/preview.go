@@ -11,7 +11,7 @@ import (
 
 	"github.com/woxQAQ/haven/authorization"
 	"github.com/woxQAQ/haven/internal/errs"
-	operation "github.com/woxQAQ/haven/operation"
+	"github.com/woxQAQ/haven/internal/workflow"
 	sandboxpkg "github.com/woxQAQ/haven/sandbox"
 )
 
@@ -66,7 +66,7 @@ func (p *Plane) PreviewURL(ctx context.Context, principal authorization.Principa
 		Port:    port,
 		Expires: expires.Unix(),
 	}
-	body := base64.RawURLEncoding.EncodeToString(operation.Encode(value))
+	body := base64.RawURLEncoding.EncodeToString(workflow.Encode(value))
 	return "/preview/" + body + "." + p.previewMAC("preview-v1", body) + "/", nil
 }
 

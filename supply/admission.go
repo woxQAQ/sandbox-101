@@ -8,17 +8,17 @@ import (
 	"reflect"
 
 	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/machine"
-	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/supply/internal/dbgen"
 )
 
 type SupplyAdmission struct {
-	Parent operation.State
+	Parent workflow.State
 	Input  SupplyInput
 	// Submitted carries the caller's raw command when admission normalized
 	// Input.Command; the frozen request keeps both copies.
-	Submitted  *operation.Intent
+	Submitted  *workflow.Intent
 	CallerRole string
 	Role       string
 }
@@ -73,18 +73,18 @@ func (admission *SupplyAdmission) AdmitResource(ctx context.Context, tx *sql.Tx,
 				return fmt.Errorf("%w: warm pool occupation reached target", errs.ErrExhausted)
 			}
 		}
-		frozen := operation.CommandRequest(input.Command)
+		frozen := workflow.CommandRequest(input.Command)
 		if admission.Submitted != nil {
 			frozen.Submitted = admission.Submitted
 		}
-		payload := operation.Encode(input)
+		payload := workflow.Encode(input)
 		parent.Result.SandboxID = input.SandboxID
 		parent.Result.VMID = child.Result.VMID
 		if action == "refill" {
 			parent.Result.SnapshotID = input.Spec.SnapshotID
 		}
-		operations := operation.NewInTx(tx)
-		if err = operations.RecordAdmission(ctx, operation.Admission{
+		operations := workflow.NewInTx(tx)
+		if err = operations.RecordAdmission(ctx, workflow.Admission{
 			ID:         parent.ID,
 			ScopeKind:  "tenant",
 			ScopeID:    input.RequestTenantID,
@@ -103,7 +103,7 @@ func (admission *SupplyAdmission) AdmitResource(ctx context.Context, tx *sql.Tx,
 	} else if err != nil {
 		return err
 	} else {
-		if operation.IsTerminal(existing.Status) || !reflect.DeepEqual(existing.Input, input) {
+		if workflow.IsTerminal(existing.Status) || !reflect.DeepEqual(existing.Input, input) {
 			return fmt.Errorf("%w: supply no longer owns resource admission", errs.ErrConflict)
 		}
 	}

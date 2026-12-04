@@ -12,8 +12,8 @@ import (
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/machine"
-	"github.com/woxQAQ/haven/operation"
 )
 
 func TestHavenSnapshotDeleteAdmissionAtomicity(t *testing.T) {
@@ -175,7 +175,7 @@ func TestHavenSnapshotDeleteConflictDoesNotDispatch(t *testing.T) {
 	_, err = deletions.AdmitSnapshotDelete(context.Background(), machine.SnapshotDeleteRequest{
 		TenantID:   "tenant",
 		Key:        "delete-snapshot",
-		SnapshotID: operation.NewID("snap-"),
+		SnapshotID: workflow.NewID("snap-"),
 	})
 	worker := fixture.Service.Workers.State(accepted.ID)
 	if err == nil || worker.Active || worker.Completed {

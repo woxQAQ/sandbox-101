@@ -9,8 +9,8 @@ import (
 	"time"
 
 	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/machine"
-	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/ownership"
 	"github.com/woxQAQ/haven/quota"
 	"github.com/woxQAQ/haven/sandbox/internal/dbgen"
@@ -52,9 +52,9 @@ func pausedReceipt(ctx context.Context, q *sql.Tx, current ownership.SandboxReco
 	return "", fmt.Errorf("%w: paused sandbox lacks original successful VM deletion proof", errs.ErrManualRecovery)
 }
 
-func (l *Lifecycle) admitPausedRelease(ctx context.Context, admission *LifecycleAdmission) (operation.State, error) {
+func (l *Lifecycle) admitPausedRelease(ctx context.Context, admission *LifecycleAdmission) (workflow.State, error) {
 	parent, input, upper := admission.Parent, admission.Input, admission.Upper
-	var empty operation.State
+	var empty workflow.State
 	if err := store.WithWriteTxIf(ctx, l.store.Database, l.admissionGate.Check, func(tx *sql.Tx) error {
 		current, err := LoadSandbox(ctx, tx, input.Sandbox.ID, input.OwnerTenantID)
 		if err != nil {
@@ -104,10 +104,10 @@ func (l *Lifecycle) admitPausedRelease(ctx context.Context, admission *Lifecycle
 		// its physical retirement.
 		next.SnapshotID = ""
 		parent.Result.SnapshotID = current.SnapshotID
-		frozen := operation.CommandRequest(input.Command)
-		payload := operation.Encode(input)
-		operations := operation.NewInTx(tx)
-		if err = operations.RecordAdmission(ctx, operation.Admission{
+		frozen := workflow.CommandRequest(input.Command)
+		payload := workflow.Encode(input)
+		operations := workflow.NewInTx(tx)
+		if err = operations.RecordAdmission(ctx, workflow.Admission{
 			ID:         parent.ID,
 			ScopeKind:  "tenant",
 			ScopeID:    input.RequestTenantID,
@@ -118,7 +118,7 @@ func (l *Lifecycle) admitPausedRelease(ctx context.Context, admission *Lifecycle
 		}); err != nil {
 			return err
 		}
-		if err = operation.InsertPhaseStep(ctx, tx, operation.PhaseIntent{
+		if err = workflow.InsertPhaseStep(ctx, tx, workflow.PhaseIntent{
 			OperationID:         parent.ID,
 			StepKey:             "lifecycle",
 			Action:              "release",
@@ -160,7 +160,7 @@ func (l *Lifecycle) admitPausedRelease(ctx context.Context, admission *Lifecycle
 			ResourceKind: "snapshot",
 			ResourceID:   current.SnapshotID,
 			StepKey:      "lifecycle",
-			WitnessHash:  operation.Digest(operation.Encode(snapshot)),
+			WitnessHash:  workflow.Digest(workflow.Encode(snapshot)),
 		})); err != nil {
 			return err
 		}
@@ -182,7 +182,7 @@ func (l *Lifecycle) admitPausedRelease(ctx context.Context, admission *Lifecycle
 		if err = l.fault("paused_release_before_commit"); err != nil {
 			return err
 		}
-		return l.finalizer.Apply(ctx, tx, operation.SucceedWithResult(parent.ID, parent.Result))
+		return l.finalizer.Apply(ctx, tx, workflow.SucceedWithResult(parent.ID, parent.Result))
 	}); err != nil {
 		return empty, err
 	}
@@ -191,7 +191,7 @@ func (l *Lifecycle) admitPausedRelease(ctx context.Context, admission *Lifecycle
 	return parent, nil
 }
 
-func (l *Lifecycle) retireSupersededLifecycle(tx *sql.Tx, step LifecycleStep) ([]operation.Transition, error) {
+func (l *Lifecycle) retireSupersededLifecycle(tx *sql.Tx, step LifecycleStep) ([]workflow.Transition, error) {
 	id := step.Input.PriorFence
 	if id == "" {
 		return nil, nil
@@ -215,7 +215,7 @@ func (l *Lifecycle) retireSupersededLifecycle(tx *sql.Tx, step LifecycleStep) ([
 	} else if prior.Input.Command.Action == "pause" && prior.State.Phase == "captured" {
 		sleepSnapshot = prior.State.SnapshotID
 	}
-	operations := operation.NewInTx(tx)
+	operations := workflow.NewInTx(tx)
 	if sleepSnapshot != "" {
 		source, err := l.proofs.Snapshots().LoadCapturePublicationInTx(l.ctx, tx, step.Input.OwnerTenantID, sleepSnapshot)
 		if err != nil {
@@ -240,7 +240,7 @@ func (l *Lifecycle) retireSupersededLifecycle(tx *sql.Tx, step LifecycleStep) ([
 			ResourceKind: "snapshot",
 			ResourceID:   sleepSnapshot,
 			StepKey:      "lifecycle",
-			WitnessHash:  operation.Digest(operation.Encode(source)),
+			WitnessHash:  workflow.Digest(workflow.Encode(source)),
 		})); err != nil {
 			return nil, err
 		}
@@ -250,7 +250,7 @@ func (l *Lifecycle) retireSupersededLifecycle(tx *sql.Tx, step LifecycleStep) ([
 			return nil, err
 		}
 	}
-	if !operation.IsTerminal(prior.Status) {
+	if !workflow.IsTerminal(prior.Status) {
 		if err = transitionLifecycle(l.ctx, tx, prior, LifecycleState{
 			Phase: "superseded",
 		}, "failed"); err != nil {
@@ -261,10 +261,10 @@ func (l *Lifecycle) retireSupersededLifecycle(tx *sql.Tx, step LifecycleStep) ([
 	if err != nil {
 		return nil, err
 	}
-	if !operation.IsTerminal(status) {
+	if !workflow.IsTerminal(status) {
 		result.Error = "sandbox operation superseded by release"
-		return []operation.Transition{
-			operation.Fail(id, result),
+		return []workflow.Transition{
+			workflow.Fail(id, result),
 		}, nil
 	}
 	return nil, nil
@@ -280,7 +280,7 @@ func (l *Lifecycle) runReleaseCaptures(step LifecycleStep) error {
 		if _, _, lookup := machine.LoadChildOperation(l.ctx, l.store.Database, step.OperationID, role); errors.Is(lookup, sql.ErrNoRows) {
 			admission := &LifecycleAdmission{
 				Proofs: l.proofs.Snapshots(),
-				Parent: operation.State{
+				Parent: workflow.State{
 					ID: step.OperationID,
 				},
 				Input: step.Input,
@@ -308,7 +308,7 @@ func (l *Lifecycle) runReleaseCaptures(step LifecycleStep) error {
 	if _, _, lookup := machine.LoadChildOperation(l.ctx, l.store.Database, step.OperationID, "release"); errors.Is(lookup, sql.ErrNoRows) {
 		admission := &LifecycleAdmission{
 			Proofs: l.proofs.Snapshots(),
-			Parent: operation.State{
+			Parent: workflow.State{
 				ID: step.OperationID,
 			},
 			Input: step.Input,
@@ -376,7 +376,7 @@ func validateReleaseSlotDestination(ctx context.Context, tx *sql.Tx, resource ma
 	if err != nil {
 		return err
 	}
-	if operation.IsTerminal(parent.Status) || destination.Kind != "sleep" || destination.ID != resource.Input.SandboxID || parent.Input.Sandbox.ID != destination.ID || parent.Input.OwnerTenantID != resource.Input.TenantID {
+	if workflow.IsTerminal(parent.Status) || destination.Kind != "sleep" || destination.ID != resource.Input.SandboxID || parent.Input.Sandbox.ID != destination.ID || parent.Input.OwnerTenantID != resource.Input.TenantID {
 		return fmt.Errorf("release slot handoff owner changed")
 	}
 	role := "release"

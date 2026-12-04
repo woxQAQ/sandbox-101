@@ -1,12 +1,19 @@
-package operation
+package workflow
 
 import (
 	"context"
 	"database/sql"
 
-	"github.com/woxQAQ/haven/operation/internal/dbgen"
+	"github.com/woxQAQ/haven/internal/workflow/internal/dbgen"
 	"github.com/woxQAQ/haven/store"
 )
+
+// StepInputRef identifies the frozen input of a workflow step. The referring
+// field determines the step kind.
+type StepInputRef struct {
+	OperationID string `json:"operation_id"`
+	InputHash   string `json:"input_hash"`
+}
 
 // PhaseIntent binds frozen workflow input to its initial progress.
 type PhaseIntent struct {

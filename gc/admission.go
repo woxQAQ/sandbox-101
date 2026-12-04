@@ -9,7 +9,7 @@ import (
 
 	"github.com/woxQAQ/haven/authorization"
 	"github.com/woxQAQ/haven/internal/errs"
-	"github.com/woxQAQ/haven/operation"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/store"
 	"github.com/woxQAQ/haven/types"
 )
@@ -42,7 +42,7 @@ func (c *Collector) Collect(ctx context.Context, principal authorization.Princip
 	}
 	unlock := c.nodeIdempotencyLocks.Lock(key)
 	defer unlock()
-	request := operation.Request{
+	request := workflow.Request{
 		Action: "gc",
 		GC:     &options,
 	}
@@ -50,14 +50,14 @@ func (c *Collector) Collect(ctx context.Context, principal authorization.Princip
 		if key == "" || len(key) > 256 {
 			return empty, fmt.Errorf("%w: GC mutation requires key", errs.ErrInvalid)
 		}
-		if existing, found, err := operation.New(c.store.Database).FindByIdempotencyKey(ctx, operation.Scope{
+		if existing, found, err := workflow.New(c.store.Database).FindByIdempotencyKey(ctx, workflow.Scope{
 			Kind: "node",
 		}, key, request); found || err != nil {
 			if err != nil {
 				return empty, err
 			}
-			if !operation.IsTerminal(existing.Status) {
-				c.dispatch(existing.ID)
+			if !workflow.IsTerminal(existing.Status) {
+				c.dispatcher.Dispatch(existing.ID)
 			}
 			return c.wait(ctx, principal, existing.ID)
 		}
@@ -107,8 +107,8 @@ func (c *Collector) Collect(ctx context.Context, principal authorization.Princip
 		return report, err
 	}
 	deadline, _ := budgetCtx.Deadline()
-	accepted := operation.State{
-		ID:     operation.NewID("op-"),
+	accepted := workflow.State{
+		ID:     workflow.NewID("op-"),
 		Key:    key,
 		Status: "pending",
 	}
@@ -119,10 +119,10 @@ func (c *Collector) Collect(ctx context.Context, principal authorization.Princip
 		Deadline:        deadline,
 		Report:          report,
 	}
-	payload := operation.Encode(input)
+	payload := workflow.Encode(input)
 	if err = store.WithWriteTxIf(ctx, c.store.Database, c.admissionGate.Check, func(tx *sql.Tx) error {
-		operations := operation.NewInTx(tx)
-		if err := operations.RecordAdmission(ctx, operation.Admission{
+		operations := workflow.NewInTx(tx)
+		if err := operations.RecordAdmission(ctx, workflow.Admission{
 			ID:        accepted.ID,
 			ScopeKind: "node",
 			Key:       key,
@@ -131,14 +131,14 @@ func (c *Collector) Collect(ctx context.Context, principal authorization.Princip
 		}); err != nil {
 			return err
 		}
-		if err := operation.InsertPhaseStep(ctx, tx, operation.PhaseIntent{
+		if err := workflow.InsertPhaseStep(ctx, tx, workflow.PhaseIntent{
 			OperationID: accepted.ID,
 			StepKey:     "gc",
 			Action:      "gc",
 			Input:       payload,
 			Status:      "pending",
 			Phase:       "admitted",
-			Progress:    operation.Encode(progressDoc{}),
+			Progress:    workflow.Encode(progressDoc{}),
 		}); err != nil {
 			return err
 		}
@@ -146,7 +146,7 @@ func (c *Collector) Collect(ctx context.Context, principal authorization.Princip
 	}); err != nil {
 		return report, err
 	}
-	c.dispatch(accepted.ID)
+	c.dispatcher.Dispatch(accepted.ID)
 	return c.wait(ctx, principal, accepted.ID)
 }
 

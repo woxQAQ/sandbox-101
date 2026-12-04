@@ -13,7 +13,7 @@ import (
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
-	"github.com/woxQAQ/haven/operation"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/quota"
 	"github.com/woxQAQ/haven/supply"
 )
@@ -28,7 +28,7 @@ func TestWarmClaimUnpublishedDuringAdmission(t *testing.T) {
 	}
 	snapshotID := testapp.WarmSnapshot(t, service)
 	db := service.State.Database()
-	refill, err := service.CommandAdmission.Execute(ctx, principal, "refill", operation.Intent{
+	refill, err := service.CommandAdmission.Execute(ctx, principal, "refill", workflow.Intent{
 		Action:     "refill",
 		SnapshotID: snapshotID,
 	})
@@ -44,19 +44,19 @@ func TestWarmClaimUnpublishedDuringAdmission(t *testing.T) {
 		t.Fatal(err)
 	}
 	launches := runtime.Count("launch")
-	var deleted operation.State
+	var deleted workflow.State
 	faults.Set(func(point string) error {
 		if point != "claim_source_verified" {
 			return nil
 		}
 		var err error
-		deleted, err = service.Lifecycle.AdmitCheckpointDelete(ctx, principal, "unpublish", operation.Intent{
+		deleted, err = service.Lifecycle.AdmitCheckpointDelete(ctx, principal, "unpublish", workflow.Intent{
 			Action:       "checkpoint_delete",
 			CheckpointID: snapshotID,
 		})
 		return err
 	})
-	accepted, err := service.Sandboxes.AdmitClaim(ctx, principal, "claim", operation.Intent{
+	accepted, err := service.Sandboxes.AdmitClaim(ctx, principal, "claim", workflow.Intent{
 		Action:     "claim",
 		SnapshotID: snapshotID,
 	})
@@ -66,7 +66,7 @@ func TestWarmClaimUnpublishedDuringAdmission(t *testing.T) {
 	if !errors.Is(err, errs.ErrNotFound) || accepted.ID != "" {
 		t.Fatalf("claim after unpublish: operation %q, error %v, want no operation and not found", accepted.ID, err)
 	}
-	if id, err := operation.New(db).OperationIDByTenantKey(ctx, principal.TenantID, "claim"); !errors.Is(err, sql.ErrNoRows) {
+	if id, err := workflow.New(db).OperationIDByTenantKey(ctx, principal.TenantID, "claim"); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatalf("rejected claim has operation %q, want no row: %v", id, err)
 	}
 	if got, err := quota.TenantUsage(ctx, db, principal.TenantID); err != nil || got != usage {
@@ -90,8 +90,8 @@ func TestHavenClaimNetworkModeVocabulary(t *testing.T) {
 	principal := authorization.Principal{
 		TenantID: "tenant",
 	}
-	admit := func(key, mode string) (operation.State, error) {
-		return service.Sandboxes.AdmitClaim(context.Background(), principal, key, operation.Intent{
+	admit := func(key, mode string) (workflow.State, error) {
+		return service.Sandboxes.AdmitClaim(context.Background(), principal, key, workflow.Intent{
 			Action:     "claim",
 			Image:      testfixture.ColdImage,
 			Shape:      testfixture.ColdShape,

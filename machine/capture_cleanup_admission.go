@@ -9,22 +9,22 @@ import (
 	"reflect"
 
 	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/loom"
 	"github.com/woxQAQ/haven/machine/internal/dbgen"
-	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/store"
 )
 
-func (cc *CaptureCleanup) Admit(ctx context.Context, request CaptureCleanupRequest, parent ResourceParent) (operation.State, error) {
-	var empty operation.State
+func (cc *CaptureCleanup) Admit(ctx context.Context, request CaptureCleanupRequest, parent ResourceParent) (workflow.State, error) {
+	var empty workflow.State
 	if request.TenantID == "" || request.Key == "" || len(request.Key) > 256 || !loom.ValidResourceID(request.CaptureOperationID, "op-") || !loom.ValidResourceID(request.StopOperationID, "op-") {
 		return empty, fmt.Errorf("%w: raw capture cleanup requires original capture and stop proof", errs.ErrInvalid)
 	}
 	frozen := request.operationRequest()
-	var accepted, conflictState operation.State
+	var accepted, conflictState workflow.State
 	replayed := false
 	err := store.WithWriteTxIf(ctx, cc.store.Database, cc.admissionGate.Check, func(tx *sql.Tx) error {
-		if existing, found, err := operation.NewInTx(tx).FindByIdempotencyKey(ctx, operation.Scope{
+		if existing, found, err := workflow.NewInTx(tx).FindByIdempotencyKey(ctx, workflow.Scope{
 			Kind: "tenant",
 			ID:   request.TenantID,
 		}, request.Key, frozen); found || err != nil {
@@ -83,12 +83,12 @@ func (cc *CaptureCleanup) Admit(ctx context.Context, request CaptureCleanupReque
 		if sandbox.SourceOperation != source.OperationID || sandbox.Instance != source.State.Witness || sandbox.VMID != source.Candidate {
 			return fmt.Errorf("%w: raw capture source ownership changed", errs.ErrConflict)
 		}
-		operations := operation.NewInTx(tx)
-		state := operation.State{
-			ID:     operation.NewID("op-"),
+		operations := workflow.NewInTx(tx)
+		state := workflow.State{
+			ID:     workflow.NewID("op-"),
 			Key:    request.Key,
 			Status: "pending",
-			Result: operation.Result{
+			Result: workflow.Result{
 				SandboxID:  sandbox.ID,
 				VMID:       source.Candidate,
 				SnapshotID: capture.Input.Snapshot.ID,
@@ -99,7 +99,7 @@ func (cc *CaptureCleanup) Admit(ctx context.Context, request CaptureCleanupReque
 			Capture: capture,
 			Stop:    stopped,
 		}
-		payload := operation.Encode(input)
+		payload := workflow.Encode(input)
 		if err = AdmitResourceParent(ctx, tx, parent, ResourceAdmission{
 			Child:     state,
 			Kind:      "capture_cleanup",
@@ -108,7 +108,7 @@ func (cc *CaptureCleanup) Admit(ctx context.Context, request CaptureCleanupReque
 		}); err != nil {
 			return err
 		}
-		if err = operations.RecordAdmission(ctx, operation.Admission{
+		if err = operations.RecordAdmission(ctx, workflow.Admission{
 			ID:        state.ID,
 			ScopeKind: "tenant",
 			ScopeID:   request.TenantID,
@@ -118,7 +118,7 @@ func (cc *CaptureCleanup) Admit(ctx context.Context, request CaptureCleanupReque
 		}); err != nil {
 			return err
 		}
-		if err = operation.InsertPhaseStep(ctx, tx, operation.PhaseIntent{
+		if err = workflow.InsertPhaseStep(ctx, tx, workflow.PhaseIntent{
 			OperationID:         state.ID,
 			StepKey:             "capture_cleanup",
 			Action:              "capture_cleanup",
@@ -144,7 +144,7 @@ func (cc *CaptureCleanup) Admit(ctx context.Context, request CaptureCleanupReque
 			ResourceKind: "capture_raw",
 			ResourceID:   source.Candidate,
 			StepKey:      "capture_cleanup",
-			WitnessHash:  operation.Digest(payload),
+			WitnessHash:  workflow.Digest(payload),
 		})); err != nil {
 			return err
 		}
@@ -168,12 +168,12 @@ func (cc *CaptureCleanup) Admit(ctx context.Context, request CaptureCleanupReque
 		return conflictState, err
 	}
 	if replayed {
-		if !operation.IsTerminal(accepted.Status) {
-			cc.dispatch(accepted.ID)
+		if !workflow.IsTerminal(accepted.Status) {
+			cc.dispatcher.Dispatch(accepted.ID)
 		}
 		return accepted, nil
 	}
-	cc.dispatch(accepted.ID)
+	cc.dispatcher.Dispatch(accepted.ID)
 	return accepted, nil
 }
 

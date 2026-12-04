@@ -7,9 +7,9 @@ import (
 	"path/filepath"
 	"reflect"
 
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/loom"
 	"github.com/woxQAQ/haven/machine/internal/dbgen"
-	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/quota"
 	"github.com/woxQAQ/haven/store"
 )
@@ -103,7 +103,7 @@ func (cd *CaptureDiscard) captureDiscardReceipts(step *CaptureDiscardStep) ([]lo
 				return err
 			}
 		}
-		return operation.AdvancePhase(cd.ctx, tx, operation.PhaseChange{
+		return workflow.AdvancePhase(cd.ctx, tx, workflow.PhaseChange{
 			OperationID:    step.OperationID,
 			StepKey:        "capture_discard",
 			InputHash:      step.Hash,
@@ -121,7 +121,7 @@ func (cd *CaptureDiscard) captureDiscardReceipts(step *CaptureDiscardStep) ([]lo
 }
 
 func (cd *CaptureDiscard) runCaptureDiscard(step CaptureDiscardStep) error {
-	if operation.IsTerminal(step.Status) {
+	if workflow.IsTerminal(step.Status) {
 		return nil
 	}
 	if err := cd.checkCaptureDiscard(step); err != nil {
@@ -192,7 +192,7 @@ func (cd *CaptureDiscard) markCaptureDiscardRemoved(step *CaptureDiscardStep) er
 		if err := cd.captureDiscardProof(cd.ctx, tx, *step); err != nil {
 			return err
 		}
-		return operation.AdvancePhase(cd.ctx, tx, operation.PhaseChange{
+		return workflow.AdvancePhase(cd.ctx, tx, workflow.PhaseChange{
 			OperationID:    step.OperationID,
 			StepKey:        "capture_discard",
 			InputHash:      step.Hash,
@@ -223,7 +223,7 @@ func (cd *CaptureDiscard) completeCaptureDiscard(step CaptureDiscardStep) error 
 		source := step.Input.Source
 		publication := source.Input.Snapshot
 		resource := source.Input.Source
-		operations := operation.NewInTx(tx)
+		operations := workflow.NewInTx(tx)
 		// The retired snapshot row is the only record of its capture peak, so the
 		// guarded delete below retires that charge in the same write.
 		if err = store.RequireOne(dbgen.New(tx).DeleteSnapshot(cd.ctx, dbgen.DeleteSnapshotParams{
@@ -283,7 +283,7 @@ func (cd *CaptureDiscard) completeCaptureDiscard(step CaptureDiscardStep) error 
 				return err
 			}
 		}
-		if err = operation.AdvancePhase(cd.ctx, tx, operation.PhaseChange{
+		if err = workflow.AdvancePhase(cd.ctx, tx, workflow.PhaseChange{
 			OperationID:    step.OperationID,
 			StepKey:        "capture_discard",
 			InputHash:      step.Hash,

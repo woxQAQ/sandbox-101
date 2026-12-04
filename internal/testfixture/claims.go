@@ -8,7 +8,7 @@ import (
 	"github.com/woxQAQ/haven/authorization"
 	"github.com/woxQAQ/haven/egress"
 	"github.com/woxQAQ/haven/internal/application"
-	"github.com/woxQAQ/haven/operation"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/types"
 )
 
@@ -30,14 +30,14 @@ type SandboxClaims struct {
 	App *application.App
 }
 
-func (fixture SandboxClaims) Claim(t *testing.T, key string, env map[string]types.EnvVar, policy egress.Policy) operation.State {
+func (fixture SandboxClaims) Claim(t *testing.T, key string, env map[string]types.EnvVar, policy egress.Policy) workflow.State {
 	return fixture.claim(t, key, env, policy)
 }
 
 // VersionedClaim accepts an env whose secret entries carry only injection
 // descriptors. The truth values are stored as one credential version under
 // the tenant, matching the production credential-version flow.
-func (fixture SandboxClaims) VersionedClaim(t *testing.T, key string, env map[string]types.EnvVar, values map[string]string, policy egress.Policy) operation.State {
+func (fixture SandboxClaims) VersionedClaim(t *testing.T, key string, env map[string]types.EnvVar, values map[string]string, policy egress.Policy) workflow.State {
 	version, err := fixture.App.State.Credentials().WriteSecretVersion("tenant", values)
 	if err != nil {
 		t.Fatal(err)
@@ -45,7 +45,7 @@ func (fixture SandboxClaims) VersionedClaim(t *testing.T, key string, env map[st
 	return fixture.claim(t, key, env, policy, version)
 }
 
-func (fixture SandboxClaims) claim(t *testing.T, key string, env map[string]types.EnvVar, policy egress.Policy, versions ...string) operation.State {
+func (fixture SandboxClaims) claim(t *testing.T, key string, env map[string]types.EnvVar, policy egress.Policy, versions ...string) workflow.State {
 	service := fixture.App
 	t.Helper()
 	version := ""
@@ -54,7 +54,7 @@ func (fixture SandboxClaims) claim(t *testing.T, key string, env map[string]type
 	}
 	acceptedOperation, err := service.Sandboxes.AdmitClaim(context.Background(), authorization.Principal{
 		TenantID: "tenant",
-	}, key, operation.Intent{
+	}, key, workflow.Intent{
 		Action:             "claim",
 		Image:              ColdImage,
 		Shape:              ColdShape,

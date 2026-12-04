@@ -6,7 +6,7 @@ import (
 
 	"github.com/woxQAQ/haven/authorization"
 	"github.com/woxQAQ/haven/internal/errs"
-	"github.com/woxQAQ/haven/operation"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/sandbox"
 )
 
@@ -30,7 +30,7 @@ func (p *Plane) ensureResume(ctx context.Context, principal authorization.Princi
 		}
 		accepted, err := p.lifecycle.AdmitResume(ctx, authorization.Principal{
 			TenantID: view.TenantID,
-		}, "auto-resume:"+id+":"+view.SnapshotID+":"+settings.Generation, operation.Intent{
+		}, "auto-resume:"+id+":"+view.SnapshotID+":"+settings.Generation, workflow.Intent{
 			Action:    "resume",
 			SandboxID: id,
 		})

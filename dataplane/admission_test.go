@@ -16,8 +16,8 @@ import (
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
+	"github.com/woxQAQ/haven/internal/workflow"
 	loomtypes "github.com/woxQAQ/haven/loom/types"
-	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/sandbox"
 	"github.com/woxQAQ/haven/store"
 	"github.com/woxQAQ/haven/types"
@@ -31,7 +31,7 @@ func TestHavenDataReadinessRenewsWithoutRenewingAttachedStreams(t *testing.T) {
 	principal := authorization.Principal{
 		TenantID: "tenant",
 	}
-	accepted, err := service.CommandAdmission.Execute(ctx, principal, "auto-renew-stream", operation.Intent{
+	accepted, err := service.CommandAdmission.Execute(ctx, principal, "auto-renew-stream", workflow.Intent{
 		Action:     "claim",
 		Image:      testfixture.ColdImage,
 		Shape:      testfixture.ColdShape,
@@ -124,7 +124,7 @@ func TestHavenDownstreamHandoffRetainsOriginalConfiguration(t *testing.T) {
 	defer func() {
 		_ = upstream.Close()
 	}()
-	if _, err = service.CommandAdmission.Execute(ctx, principal, "handoff-new-configuration", operation.Intent{
+	if _, err = service.CommandAdmission.Execute(ctx, principal, "handoff-new-configuration", workflow.Intent{
 		Action:    "configure",
 		SandboxID: acceptedRecord.Result.SandboxID,
 		Policy: egress.Policy{
@@ -204,7 +204,7 @@ func TestHavenDataAdmissionRepeatsFinalGuard(t *testing.T) {
 			}
 			switch change {
 			case "configuration":
-				if _, err = service.CommandAdmission.Execute(ctx, principal, "configure", operation.Intent{
+				if _, err = service.CommandAdmission.Execute(ctx, principal, "configure", workflow.Intent{
 					Action:    "configure",
 					SandboxID: sandboxView.ID,
 					Env: map[string]types.EnvVar{
@@ -232,7 +232,7 @@ func TestHavenDataAdmissionRepeatsFinalGuard(t *testing.T) {
 					t.Fatal(loadErr)
 				}
 				settings.Deadline = time.Now().UTC().Add(-time.Second)
-				if _, err = service.State.Database().Exec("UPDATE sandboxes SET settings=? WHERE id=?", operation.Encode(settings), sandboxView.ID); err != nil {
+				if _, err = service.State.Database().Exec("UPDATE sandboxes SET settings=? WHERE id=?", workflow.Encode(settings), sandboxView.ID); err != nil {
 					t.Fatal(err)
 				}
 			case "shutdown":

@@ -10,8 +10,8 @@ import (
 
 	"github.com/woxQAQ/haven/authorization"
 	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/machine"
-	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/ownership"
 	"github.com/woxQAQ/haven/sandbox/internal/dbgen"
 	"github.com/woxQAQ/haven/store"
@@ -22,10 +22,10 @@ import (
 type LifecycleRequest struct {
 	Principal authorization.Principal
 	Key       string
-	Command   operation.Intent
+	Command   workflow.Intent
 }
 
-func (l *Lifecycle) AdmitLifecycle(ctx context.Context, principal authorization.Principal, key string, command operation.Intent) (operation.State, error) {
+func (l *Lifecycle) AdmitLifecycle(ctx context.Context, principal authorization.Principal, key string, command workflow.Intent) (workflow.State, error) {
 	return l.AdmitForParent(ctx, LifecycleRequest{
 		Principal: principal,
 		Key:       key,
@@ -33,9 +33,9 @@ func (l *Lifecycle) AdmitLifecycle(ctx context.Context, principal authorization.
 	}, nil)
 }
 
-func (l *Lifecycle) AdmitForParent(ctx context.Context, request LifecycleRequest, upper machine.ResourceParent) (operation.State, error) {
+func (l *Lifecycle) AdmitForParent(ctx context.Context, request LifecycleRequest, upper machine.ResourceParent) (workflow.State, error) {
 	principal, key, command := request.Principal, request.Key, request.Command
-	var empty operation.State
+	var empty workflow.State
 	if key == "" || len(key) > 256 || command.SandboxID == "" || principal.TenantID == "" || (principal.SandboxID != "" && (principal.SandboxID != command.SandboxID || command.Action != "release")) {
 		return empty, fmt.Errorf("%w: lifecycle request requires scoped sandbox and key", errs.ErrInvalid)
 	}
@@ -92,7 +92,7 @@ func (l *Lifecycle) AdmitForParent(ctx context.Context, request LifecycleRequest
 		SourceInstance:  source.State.Witness,
 		RequestTenantID: principal.TenantID,
 		OwnerTenantID:   sandboxRecord.TenantID,
-		Command:         operation.SanitizedCommand(command),
+		Command:         workflow.SanitizedCommand(command),
 		Sandbox:         sandboxRecord,
 		Settings:        settings,
 		Source: ownership.StepInputRef{
@@ -109,11 +109,11 @@ func (l *Lifecycle) AdmitForParent(ctx context.Context, request LifecycleRequest
 	}
 	// The checkpoint identity is the published snapshot identity, assigned
 	// when the capture or sleep publication completes.
-	parent := operation.State{
-		ID:     operation.NewID("op-"),
+	parent := workflow.State{
+		ID:     workflow.NewID("op-"),
 		Key:    key,
 		Status: "pending",
-		Result: operation.Result{
+		Result: workflow.Result{
 			SandboxID: sandboxRecord.ID,
 			VMID:      sandboxRecord.VMID,
 		},
@@ -126,13 +126,13 @@ func (l *Lifecycle) AdmitForParent(ctx context.Context, request LifecycleRequest
 		Upper:      upper,
 		Parent:     parent,
 		Input:      input,
-		CallerRole: operation.CallerRole(principal),
+		CallerRole: workflow.CallerRole(principal),
 		Role:       "capture",
 	}
 	if command.Action == "release" && sandboxRecord.State == "paused" {
 		return l.admitPausedRelease(ctx, admission)
 	}
-	var child operation.State
+	var child workflow.State
 	if command.Action == "release" {
 		admission.Role = "release"
 		if len(input.CaptureFailures) > 0 {
@@ -184,7 +184,7 @@ func (l *Lifecycle) AdmitForParent(ctx context.Context, request LifecycleRequest
 	if err != nil {
 		return parent, err
 	}
-	l.dispatch(parent.ID)
+	l.dispatcher.Dispatch(parent.ID)
 	return parent, nil
 }
 
@@ -221,11 +221,11 @@ func verifyLifecycleStepInTx(ctx context.Context, tx *sql.Tx, step LifecycleStep
 	if source.Hash != step.Input.Source.InputHash || source.Input.SandboxID != step.Input.Sandbox.ID || source.Input.TenantID != step.Input.OwnerTenantID || source.State.Witness != step.Input.SourceInstance || !sourceTerminal {
 		return fmt.Errorf("lifecycle original resource witness changed")
 	}
-	identity, err := operation.NewInTx(tx).LoadProjectionSource(ctx, step.OperationID)
+	identity, err := workflow.NewInTx(tx).LoadProjectionSource(ctx, step.OperationID)
 	if err != nil {
 		return err
 	}
-	if identity.ScopeKind != operation.ScopeTenant || identity.ScopeID != step.Input.RequestTenantID || operation.IsTerminal(identity.Status) || !identity.Request.Equal(operation.CommandRequest(step.Input.Command)) {
+	if identity.ScopeKind != workflow.ScopeTenant || identity.ScopeID != step.Input.RequestTenantID || workflow.IsTerminal(identity.Status) || !identity.Request.Equal(workflow.CommandRequest(step.Input.Command)) {
 		return fmt.Errorf("lifecycle parent identity changed")
 	}
 	return nil
@@ -270,12 +270,12 @@ func (l *Lifecycle) completeCheckpoint(step LifecycleStep, capture machine.Captu
 			return err
 		}
 		// The published snapshot identity is the frozen checkpoint delivery.
-		live, err := operation.NewInTx(tx).LiveResult(l.ctx, step.OperationID)
+		live, err := workflow.NewInTx(tx).LiveResult(l.ctx, step.OperationID)
 		if err != nil {
 			return err
 		}
 		live.CheckpointID = cp.SnapshotID
-		return l.finalizer.Apply(l.ctx, tx, operation.SucceedWithResult(step.OperationID, live))
+		return l.finalizer.Apply(l.ctx, tx, workflow.SucceedWithResult(step.OperationID, live))
 	})
 }
 
@@ -346,7 +346,7 @@ func (l *Lifecycle) completeReleaseLifecycle(step LifecycleStep) error {
 		}, "succeeded"); err != nil {
 			return err
 		}
-		return l.finalizer.Apply(l.ctx, tx, append(superseded, operation.Succeed(step.OperationID))...)
+		return l.finalizer.Apply(l.ctx, tx, append(superseded, workflow.Succeed(step.OperationID))...)
 	}); err != nil {
 		return err
 	}
@@ -360,7 +360,7 @@ func (l *Lifecycle) runLifecycle(step LifecycleStep) (runErr error) {
 			runErr = errors.Join(runErr, l.failLifecycle(step))
 		}
 	}()
-	if operation.IsTerminal(step.Status) {
+	if workflow.IsTerminal(step.Status) {
 		return nil
 	}
 	switch step.Input.Command.Action {
@@ -456,7 +456,7 @@ func completeLifecycleOnActivation(ctx context.Context, tx *sql.Tx, activation A
 	if action != "resume" && action != "rollback" {
 		return nil
 	}
-	if operation.IsTerminal(lifecycle.Status) || lifecycle.Input.Sandbox.ID != activation.Input.SandboxID || lifecycle.Input.OwnerTenantID != activation.Input.TenantID {
+	if workflow.IsTerminal(lifecycle.Status) || lifecycle.Input.Sandbox.ID != activation.Input.SandboxID || lifecycle.Input.OwnerTenantID != activation.Input.TenantID {
 		return fmt.Errorf("%w: activation no longer owns lifecycle handoff", errs.ErrConflict)
 	}
 	role := "clone"
@@ -498,13 +498,13 @@ func (l *Lifecycle) failLifecycle(step LifecycleStep) error {
 		if err != nil {
 			return err
 		}
-		if operation.IsTerminal(current.Status) {
+		if workflow.IsTerminal(current.Status) {
 			return nil
 		}
 		if current.Hash != step.Hash {
 			return fmt.Errorf("%w: lifecycle failure input changed", errs.ErrManualRecovery)
 		}
-		operations := operation.NewInTx(tx)
+		operations := workflow.NewInTx(tx)
 		failed, err := dbgen.New(tx).CountFailedLifecycleChildren(l.ctx, step.OperationID)
 		if err != nil {
 			return err
@@ -533,9 +533,9 @@ func (l *Lifecycle) failLifecycle(step LifecycleStep) error {
 		if err = transitionLifecycle(l.ctx, tx, current, next, "failed"); err != nil {
 			return err
 		}
-		if !operation.IsTerminal(status) {
+		if !workflow.IsTerminal(status) {
 			result.Error = "sandbox workflow failed; resource responsibility retained"
-			if err = l.finalizer.Apply(l.ctx, tx, operation.Fail(step.OperationID, result)); err != nil {
+			if err = l.finalizer.Apply(l.ctx, tx, workflow.Fail(step.OperationID, result)); err != nil {
 				return err
 			}
 		}

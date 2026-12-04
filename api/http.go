@@ -12,7 +12,7 @@ import (
 	"github.com/woxQAQ/haven/authorization"
 	"github.com/woxQAQ/haven/credentials"
 	"github.com/woxQAQ/haven/dataplane"
-	"github.com/woxQAQ/haven/operation"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/sandbox"
 	"github.com/woxQAQ/haven/types"
 )
@@ -30,7 +30,7 @@ type NodeControl interface {
 type Services struct {
 	Authentication   *authorization.Authentication
 	Catalog          *sandbox.Catalog
-	OperationMonitor *operation.Monitor
+	OperationMonitor *workflow.Monitor
 	OperationViews   *sandbox.OperationViews
 	Tenants          *authorization.Tenants
 	CommandAdmission *sandbox.CommandAdmission
@@ -332,7 +332,7 @@ func (h *Services) submitAndRespond(c *gin.Context, command types.Command) {
 		invalidRequest(c, "Idempotency-Key required (max 256 bytes)")
 		return
 	}
-	accepted, err := h.CommandAdmission.Submit(request.Context(), principal(c), key, operation.NewIntent(command))
+	accepted, err := h.CommandAdmission.Submit(request.Context(), principal(c), key, workflow.NewIntent(command))
 	if err != nil {
 		writeError(c, err)
 		return

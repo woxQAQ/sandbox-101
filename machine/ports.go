@@ -4,9 +4,8 @@ import (
 	"context"
 	"database/sql"
 
-	"github.com/woxQAQ/haven/execution"
+	"github.com/woxQAQ/haven/internal/workflow"
 	loomtypes "github.com/woxQAQ/haven/loom/types"
-	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/ownership"
 	"github.com/woxQAQ/haven/quota"
 	"github.com/woxQAQ/haven/store"
@@ -36,7 +35,7 @@ type SandboxCollaborator struct {
 	// VerifyResumeDestination verifies the resume operation and owner named by the slot destination.
 	VerifyResumeDestination func(ctx context.Context, tx *sql.Tx, destination *QuotaDestination) (ResumeDestinationProof, error)
 	// VerifyProvisionIntent checks the original provision request and current ownership before advancing the step.
-	VerifyProvisionIntent func(proofs ResourceProofs, ctx context.Context, tx *sql.Tx, step ResourceStep) (VMRecord, ownership.SandboxRecord, operation.Result, error)
+	VerifyProvisionIntent func(proofs ResourceProofs, ctx context.Context, tx *sql.Tx, step ResourceStep) (VMRecord, ownership.SandboxRecord, workflow.Result, error)
 	// PublishInstance records the provisioned instance on its sandbox in the resource transaction.
 	PublishInstance func(ctx context.Context, tx *sql.Tx, sandbox ownership.SandboxRecord, instance string) error
 	// FailActivation marks a pending activation blocked when provisioning fails.
@@ -70,7 +69,7 @@ type SupplyCleanupAuthority interface {
 
 // VMGuards borrows the shared per-VM lock domain.
 type VMGuards struct {
-	LifecycleLocks *execution.KeyedLocks[string]
+	LifecycleLocks *workflow.KeyedLocks[string]
 }
 
 // VMExecution borrows the shared VM guards together with the worker runtime
@@ -79,7 +78,7 @@ type VMGuards struct {
 type VMExecution struct {
 	VMGuards
 
-	Workers *execution.Workers
+	Dispatcher *workflow.Dispatcher
 }
 
 // ActivationProof carries only the original step identity and resource linkage.

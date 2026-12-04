@@ -11,8 +11,8 @@ import (
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
+	"github.com/woxQAQ/haven/internal/workflow"
 	loomtypes "github.com/woxQAQ/haven/loom/types"
-	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/types"
 )
 
@@ -39,7 +39,7 @@ func TestRefillRetryIdentity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	refill := operation.Intent{
+	refill := workflow.Intent{
 		Action:     "refill",
 		SnapshotID: testapp.WarmSnapshot(t, app),
 		Env: map[string]types.EnvVar{
@@ -55,7 +55,7 @@ func TestRefillRetryIdentity(t *testing.T) {
 	if rejected, err := app.Supply.AdmitRefill(ctx, tenant, "refill", inline); !errors.Is(err, errs.ErrInvalid) || rejected.ID != "" {
 		t.Fatalf("first inline refill returned %q, %v", rejected.ID, err)
 	}
-	if _, err := operation.New(app.State.Database()).OperationIDByTenantKey(ctx, tenant.TenantID, "refill"); !errors.Is(err, sql.ErrNoRows) {
+	if _, err := workflow.New(app.State.Database()).OperationIDByTenantKey(ctx, tenant.TenantID, "refill"); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatalf("lookup after rejection returned %v, want no row", err)
 	}
 	accepted, err := app.CommandAdmission.Execute(ctx, tenant, "refill", refill)
@@ -87,21 +87,21 @@ func TestRefillRechecksPublicationBeforeQuotaAdmission(t *testing.T) {
 		t.Fatal(err)
 	}
 	backend.afterValidation = func() error {
-		_, err := app.Lifecycle.AdmitCheckpointDelete(ctx, tenant, "unpublish", operation.Intent{
+		_, err := app.Lifecycle.AdmitCheckpointDelete(ctx, tenant, "unpublish", workflow.Intent{
 			Action:       "checkpoint_delete",
 			CheckpointID: snapshotID,
 		})
 		return err
 	}
 	launches := runtime.Count("launch")
-	refill, err := app.Supply.AdmitRefill(ctx, tenant, "refill", operation.Intent{
+	refill, err := app.Supply.AdmitRefill(ctx, tenant, "refill", workflow.Intent{
 		Action:     "refill",
 		SnapshotID: snapshotID,
 	})
 	if !errors.Is(err, errs.ErrNotFound) || refill.ID != "" {
 		t.Fatalf("refill after unpublication = %q, %v; want no operation and not found", refill.ID, err)
 	}
-	if id, err := operation.New(db).OperationIDByTenantKey(ctx, tenant.TenantID, "refill"); !errors.Is(err, sql.ErrNoRows) {
+	if id, err := workflow.New(db).OperationIDByTenantKey(ctx, tenant.TenantID, "refill"); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatalf("unexpected refill history: %q, %v", id, err)
 	}
 	if got := runtime.Count("launch"); got != launches {
@@ -120,7 +120,7 @@ func TestRootBuildPublishesForTenantAndProtectsOperation(t *testing.T) {
 		Root:     true,
 		TenantID: tenant.TenantID,
 	}
-	build := operation.Intent{
+	build := workflow.Intent{
 		Action: "build",
 		Image:  testfixture.ColdImage,
 		Shape:  testfixture.ColdShape,
@@ -143,7 +143,7 @@ func TestRootBuildPublishesForTenantAndProtectsOperation(t *testing.T) {
 	if _, err := service.Supply.AdmitBuild(ctx, tenant, "build", build); !errors.Is(err, errs.ErrNotFound) {
 		t.Fatalf("tenant replay of root operation returned %v", err)
 	}
-	claim := operation.Intent{
+	claim := workflow.Intent{
 		Action:     "claim",
 		SnapshotID: snapshotID,
 	}
@@ -159,7 +159,7 @@ func TestClaimRejectsBuildSnapshotWithChangedCapture(t *testing.T) {
 	tenant := authorization.Principal{
 		TenantID: "tenant",
 	}
-	build, err := service.CommandAdmission.Execute(ctx, tenant, "build", operation.Intent{
+	build, err := service.CommandAdmission.Execute(ctx, tenant, "build", workflow.Intent{
 		Action: "build",
 		Image:  testfixture.ColdImage,
 		Shape:  testfixture.ColdShape,
@@ -173,7 +173,7 @@ func TestClaimRejectsBuildSnapshotWithChangedCapture(t *testing.T) {
 		t.Fatal(err)
 	}
 	launches := runtime.Count("launch")
-	claim := operation.Intent{
+	claim := workflow.Intent{
 		Action:     "claim",
 		SnapshotID: snapshotID,
 	}

@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/woxQAQ/haven/gc/internal/dbgen"
-	"github.com/woxQAQ/haven/operation"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/store"
 	"github.com/woxQAQ/haven/types"
 )
@@ -65,7 +65,7 @@ func readStep(ctx context.Context, database *sql.Tx, id string) (Step, error) {
 	if err != nil {
 		return step, err
 	}
-	if operation.Digest(payload) != step.Hash {
+	if workflow.Digest(payload) != step.Hash {
 		return step, fmt.Errorf("GC input checksum changed")
 	}
 	if err = json.Unmarshal(payload, &step.Input); err != nil {
@@ -86,7 +86,7 @@ func readStep(ctx context.Context, database *sql.Tx, id string) (Step, error) {
 		}
 	}
 	outcomes := len(doc.Collected) + len(doc.Deferred)
-	if !operation.IsTerminal(step.Status) && outcomes != step.State.Next {
+	if !workflow.IsTerminal(step.Status) && outcomes != step.State.Next {
 		return step, fmt.Errorf("GC cursor differs from its durable outcomes")
 	}
 	if action != "gc" || candidate != "" || step.Input.Report.OperationID != id || expected != "" || step.State.Next < 0 || step.State.Next > len(step.Input.Report.Candidates) {

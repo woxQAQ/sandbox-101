@@ -645,7 +645,7 @@ func (q *Queries) PublishedManifestHash(ctx context.Context, digest string) (str
 }
 
 const transitionImport = `-- name: TransitionImport :execrows
-UPDATE operation_steps SET status=CAST(?1 AS TEXT),phase=?2,progress=?3 WHERE operation_id=?4 AND step_key='image_import' AND input_hash=?5 AND status=CAST(?6 AS TEXT) AND phase=?7 AND status IN ('pending','running')
+UPDATE operation_steps SET status=CAST(?1 AS TEXT),phase=?2,progress=?3,version=version+1,attempts=0,next_retry_at='' WHERE operation_id=?4 AND step_key='image_import' AND input_hash=?5 AND status=CAST(?6 AS TEXT) AND phase=?7 AND status IN ('pending','running')
 `
 
 type TransitionImportParams struct {

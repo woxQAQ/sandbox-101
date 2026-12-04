@@ -10,8 +10,8 @@ import (
 
 	"github.com/woxQAQ/haven/image"
 	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/machine"
-	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/sandbox/internal/dbgen"
 	"github.com/woxQAQ/haven/store"
 	"github.com/woxQAQ/haven/supply"
@@ -23,7 +23,7 @@ func (wc *WarmClaims) runWarmClaim(step WarmClaimStep) (runErr error) {
 			runErr = errors.Join(runErr, wc.failWarmClaim(step))
 		}
 	}()
-	if operation.IsTerminal(step.Status) {
+	if workflow.IsTerminal(step.Status) {
 		return nil
 	}
 	if step.State.Phase == warmSelected {
@@ -158,7 +158,7 @@ func completeWarmClaimOnActivation(ctx context.Context, tx *sql.Tx, activation A
 	if err != nil {
 		return err
 	}
-	if operation.IsTerminal(parent.Status) || parent.Input.Pool.SandboxID != activation.Input.SandboxID || parent.Input.Pool.TenantID != activation.Input.TenantID {
+	if workflow.IsTerminal(parent.Status) || parent.Input.Pool.SandboxID != activation.Input.SandboxID || parent.Input.Pool.TenantID != activation.Input.TenantID {
 		return fmt.Errorf("warm completion current claim changed")
 	}
 	switch activation.Input.Attempt {
@@ -214,13 +214,13 @@ func completeWarmClaimOnActivation(ctx context.Context, tx *sql.Tx, activation A
 	if err != nil {
 		return err
 	}
-	result, err := operation.NewInTx(tx).LiveResult(ctx, parent.OperationID)
+	result, err := workflow.NewInTx(tx).LiveResult(ctx, parent.OperationID)
 	if err != nil {
 		return err
 	}
 	result.VMID = resource.Candidate
 	result.ResourceReady = true
-	return operation.NewInTx(tx).ReplaceLiveResult(ctx, parent.OperationID, result)
+	return workflow.NewInTx(tx).ReplaceLiveResult(ctx, parent.OperationID, result)
 }
 
 func (wc *WarmClaims) failWarmClaim(step WarmClaimStep) error {
@@ -232,7 +232,7 @@ func (wc *WarmClaims) failWarmClaim(step WarmClaimStep) error {
 		if current.Hash != step.Hash {
 			return fmt.Errorf("warm failure intent changed")
 		}
-		if operation.IsTerminal(current.Status) {
+		if workflow.IsTerminal(current.Status) {
 			return nil
 		}
 		known := false
@@ -256,7 +256,7 @@ func (wc *WarmClaims) failWarmClaim(step WarmClaimStep) error {
 		if fence != step.OperationID {
 			return nil
 		}
-		operations := operation.NewInTx(tx)
+		operations := workflow.NewInTx(tx)
 		status, result, err := operations.StatusAndResult(wc.ctx, step.OperationID)
 		if err != nil {
 			return err
@@ -274,9 +274,9 @@ func (wc *WarmClaims) failWarmClaim(step WarmClaimStep) error {
 		})); err != nil {
 			return err
 		}
-		if !operation.IsTerminal(status) {
+		if !workflow.IsTerminal(status) {
 			result.Error = "warm claim fallback failed; resource responsibility retained"
-			if err = wc.finalizer.Apply(wc.ctx, tx, operation.Fail(step.OperationID, result)); err != nil {
+			if err = wc.finalizer.Apply(wc.ctx, tx, workflow.Fail(step.OperationID, result)); err != nil {
 				return err
 			}
 		}
@@ -286,7 +286,7 @@ func (wc *WarmClaims) failWarmClaim(step WarmClaimStep) error {
 
 // RetireSupersededIn joins warm pool/lease retirement to the release transaction.
 // The caller applies the returned transition together with the release outcome.
-func (wc *WarmClaims) RetireSupersededIn(tx *sql.Tx, release LifecycleStep) ([]operation.Transition, error) {
+func (wc *WarmClaims) RetireSupersededIn(tx *sql.Tx, release LifecycleStep) ([]workflow.Transition, error) {
 	parent, err := LoadWarmClaimInTx(wc.ctx, tx, release.Input.PriorFence)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -314,8 +314,8 @@ func (wc *WarmClaims) RetireSupersededIn(tx *sql.Tx, release LifecycleStep) ([]o
 	if err = retireWarmClaimLease(wc.ctx, tx, parent); err != nil {
 		return nil, err
 	}
-	operations := operation.NewInTx(tx)
-	if !operation.IsTerminal(parent.Status) {
+	operations := workflow.NewInTx(tx)
+	if !workflow.IsTerminal(parent.Status) {
 		if err = transitionWarmClaim(wc.ctx, tx, parent, warmSuperseded, "failed"); err != nil {
 			return nil, err
 		}
@@ -331,12 +331,12 @@ func (wc *WarmClaims) RetireSupersededIn(tx *sql.Tx, release LifecycleStep) ([]o
 	}); err != nil {
 		return nil, err
 	}
-	if operation.IsTerminal(state) {
+	if workflow.IsTerminal(state) {
 		return nil, nil
 	}
 	result.Error = "warm claim superseded by release"
-	return []operation.Transition{
-		operation.Fail(parent.OperationID, result),
+	return []workflow.Transition{
+		workflow.Fail(parent.OperationID, result),
 	}, nil
 }
 

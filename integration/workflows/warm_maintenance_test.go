@@ -14,7 +14,7 @@ import (
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
-	"github.com/woxQAQ/haven/operation"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/sandbox"
 	"github.com/woxQAQ/haven/supply"
 )
@@ -56,7 +56,7 @@ func TestWarmMaintenanceReducesTargetWithInflightClonesAcrossRestart(t *testing.
 		"first",
 		"second",
 	} {
-		refill, err := service.Supply.AdmitRefill(ctx, principal, key, operation.Intent{
+		refill, err := service.Supply.AdmitRefill(ctx, principal, key, workflow.Intent{
 			Action:     "refill",
 			SnapshotID: snapshot,
 		})
@@ -97,7 +97,7 @@ func TestWarmMaintenanceReducesTargetWithInflightClonesAcrossRestart(t *testing.
 	if err != nil || ready != 1 {
 		t.Fatalf("target reduced to 1: ready=%d err=%v", ready, err)
 	}
-	claim, err := service.CommandAdmission.Execute(ctx, principal, "claim-survivor", operation.Intent{
+	claim, err := service.CommandAdmission.Execute(ctx, principal, "claim-survivor", workflow.Intent{
 		Action:     "claim",
 		SnapshotID: snapshot,
 	})
@@ -134,11 +134,11 @@ func TestWarmMaintenanceIsolatesCorruptMemberFromWorkflowAndLease(t *testing.T) 
 	}
 	settings.Deadline = time.Now().UTC().Add(-time.Second)
 	settings.OnExpire = "kill"
-	if err = testutil.RequireWrite(db.ExecContext(ctx, "UPDATE sandboxes SET settings=? WHERE id=?", operation.Encode(settings), lease.Result.SandboxID)); err != nil {
+	if err = testutil.RequireWrite(db.ExecContext(ctx, "UPDATE sandboxes SET settings=? WHERE id=?", workflow.Encode(settings), lease.Result.SandboxID)); err != nil {
 		t.Fatal(err)
 	}
 	faults.Set(interruptCommittedAdmission)
-	cold, err := service.Sandboxes.AdmitClaim(ctx, principal, "interrupted-cold", operation.Intent{
+	cold, err := service.Sandboxes.AdmitClaim(ctx, principal, "interrupted-cold", workflow.Intent{
 		Action: "claim",
 		Image:  testfixture.ColdImage,
 		Shape:  testfixture.ColdShape,
@@ -157,7 +157,7 @@ func TestWarmMaintenanceIsolatesCorruptMemberFromWorkflowAndLease(t *testing.T) 
 		t.Fatalf("unrelated cold workflow: status=%q err=%v", result.Status, err)
 	}
 	expiryKey := "expire:" + lease.Result.SandboxID + ":" + settings.Deadline.Format(time.RFC3339Nano)
-	expiryID, err := operation.New(db).OperationIDByTenantKey(ctx, principal.TenantID, expiryKey)
+	expiryID, err := workflow.New(db).OperationIDByTenantKey(ctx, principal.TenantID, expiryKey)
 	if err != nil {
 		t.Fatalf("maintenance did not admit lease expiration: %v", err)
 	}
@@ -188,7 +188,7 @@ func refillWarmMember(t *testing.T, service *application.App, key string) supply
 	defer cancel()
 	refill, err := service.CommandAdmission.Execute(ctx, authorization.Principal{
 		TenantID: "tenant",
-	}, key, operation.Intent{
+	}, key, workflow.Intent{
 		Action:     "refill",
 		SnapshotID: testapp.WarmSnapshot(t, service),
 	})
@@ -206,7 +206,7 @@ func unpublishWarmSnapshot(t *testing.T, service *application.App, snapshotID st
 	t.Helper()
 	_, err := service.CommandAdmission.Execute(t.Context(), authorization.Principal{
 		TenantID: "tenant",
-	}, "unpublish", operation.Intent{
+	}, "unpublish", workflow.Intent{
 		Action:       "checkpoint_delete",
 		CheckpointID: snapshotID,
 	})

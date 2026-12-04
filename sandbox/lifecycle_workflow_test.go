@@ -11,8 +11,8 @@ import (
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/machine"
-	"github.com/woxQAQ/haven/operation"
 )
 
 func TestHavenLifecycleLinkRequiresWrite(t *testing.T) {
@@ -34,7 +34,7 @@ func TestHavenLifecycleLinkRequiresWrite(t *testing.T) {
 			principal := authorization.Principal{
 				TenantID: "tenant",
 			}
-			command := operation.Intent{
+			command := workflow.Intent{
 				Action:    "checkpoint",
 				SandboxID: claim.Result.SandboxID,
 			}

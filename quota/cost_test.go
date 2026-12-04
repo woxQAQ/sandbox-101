@@ -4,7 +4,7 @@ import (
 	"testing"
 
 	"github.com/woxQAQ/haven/internal/testfixture"
-	"github.com/woxQAQ/haven/operation"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/quota"
 )
 
@@ -24,14 +24,14 @@ func TestRetiredCostKeyCanBeChargedAgain(t *testing.T) {
 		"first",
 		"second",
 	} {
-		if err := operation.New(db).RecordAdmission(ctx, operation.Admission{
+		if err := workflow.New(db).RecordAdmission(ctx, workflow.Admission{
 			ID:        id,
 			ScopeKind: "tenant",
 			ScopeID:   cost.TenantID,
 			Key:       id,
-			Request: operation.Request{
+			Request: workflow.Request{
 				Action: "snapshot",
-				Resource: &operation.ResourceRequest{
+				Resource: &workflow.ResourceRequest{
 					TenantID: cost.TenantID,
 					Key:      id,
 				},

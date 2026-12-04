@@ -9,14 +9,14 @@ import (
 	"github.com/woxQAQ/haven/authorization"
 	"github.com/woxQAQ/haven/gc/internal/dbgen"
 	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/machine"
-	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/store"
 	"github.com/woxQAQ/haven/supply"
 	"github.com/woxQAQ/haven/types"
 )
 
-func (c *Collector) admitChild(ctx context.Context, parent Step, item types.GCItem) (operation.State, string, error) {
+func (c *Collector) admitChild(ctx context.Context, parent Step, item types.GCItem) (workflow.State, string, error) {
 	key := parent.OperationID + ":" + item.Kind + ":" + item.ID
 	switch item.Kind {
 	case "image_work", "image_cache":
@@ -28,10 +28,10 @@ func (c *Collector) admitChild(ctx context.Context, parent Step, item types.GCIt
 	case "supply":
 		source, err := supply.LoadSupply(ctx, c.store.Database, item.ID)
 		if err != nil {
-			return operation.State{}, "", err
+			return workflow.State{}, "", err
 		}
 		if source.Hash != item.Proof {
-			return operation.State{}, "", fmt.Errorf("%w: GC frozen supply input changed", errs.ErrManualRecovery)
+			return workflow.State{}, "", fmt.Errorf("%w: GC frozen supply input changed", errs.ErrManualRecovery)
 		}
 		result, err := c.supply.AdmitSupplyCleanup(ctx, authorization.Principal{
 			Root:     true,
@@ -46,7 +46,7 @@ func (c *Collector) admitChild(ctx context.Context, parent Step, item types.GCIt
 			Key:        key,
 			SnapshotID: item.ID,
 		}, func(tx *sql.Tx, source machine.SnapshotSource) error {
-			if operation.Digest(operation.Encode(source.Snapshot)) != item.Proof {
+			if workflow.Digest(workflow.Encode(source.Snapshot)) != item.Proof {
 				return fmt.Errorf("%w: GC frozen snapshot input changed", errs.ErrManualRecovery)
 			}
 			eligible, reason, err := snapshotCandidate(ctx, tx, source)
@@ -62,10 +62,10 @@ func (c *Collector) admitChild(ctx context.Context, parent Step, item types.GCIt
 	case "raw_capture":
 		capture, err := machine.LoadCapture(ctx, c.store.Database, item.ID)
 		if err != nil {
-			return operation.State{}, "", err
+			return workflow.State{}, "", err
 		}
 		if capture.Hash != item.Proof {
-			return operation.State{}, "", fmt.Errorf("%w: GC frozen raw capture changed", errs.ErrManualRecovery)
+			return workflow.State{}, "", fmt.Errorf("%w: GC frozen raw capture changed", errs.ErrManualRecovery)
 		}
 		result, err := c.raw.Admit(ctx, machine.CaptureCleanupRequest{
 			TenantID:           item.TenantID,
@@ -75,12 +75,12 @@ func (c *Collector) admitChild(ctx context.Context, parent Step, item types.GCIt
 		}, nil)
 		return result, item.TenantID, err
 	default:
-		return operation.State{}, "", fmt.Errorf("%w: unsupported GC candidate", errs.ErrInvalid)
+		return workflow.State{}, "", fmt.Errorf("%w: unsupported GC candidate", errs.ErrInvalid)
 	}
 }
 
 func (c *Collector) run(step Step) error {
-	if operation.IsTerminal(step.Status) {
+	if workflow.IsTerminal(step.Status) {
 		return nil
 	}
 	ctx, cancel := context.WithDeadline(c.ctx, step.Input.Deadline)
@@ -137,7 +137,7 @@ func (c *Collector) run(step Step) error {
 
 func (c *Collector) save(step Step, complete bool) error {
 	return store.WithWriteTx(c.ctx, c.store.Database, func(tx *sql.Tx) error {
-		operations := operation.NewInTx(tx)
+		operations := workflow.NewInTx(tx)
 		queries := dbgen.New(tx)
 		status, phase, finished := "running", "collecting", ""
 		if complete {
@@ -149,7 +149,7 @@ func (c *Collector) save(step Step, complete bool) error {
 			PreviousStatus: step.Status,
 			NextStatus:     status,
 			CompletedAt:    finished,
-			Progress: operation.Encode(progressDoc{
+			Progress: workflow.Encode(progressDoc{
 				Next:      step.State.Next,
 				Collected: step.State.Report.Collected[len(step.Input.Report.Collected):],
 				Deferred:  step.State.Report.Deferred[len(step.Input.Report.Deferred):],

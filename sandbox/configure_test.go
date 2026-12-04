@@ -12,8 +12,8 @@ import (
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
+	"github.com/woxQAQ/haven/internal/workflow"
 	loomtypes "github.com/woxQAQ/haven/loom/types"
-	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/types"
 )
 
@@ -29,7 +29,7 @@ func TestHavenConfigureRollsBackIncompleteRequest(t *testing.T) {
 		Mode: "none",
 	})
 	id := claim.Result.SandboxID
-	command := operation.Intent{
+	command := workflow.Intent{
 		Action:    "configure",
 		SandboxID: id,
 		Policy: egress.Policy{
@@ -167,7 +167,7 @@ func TestHavenConfigureFailureMatrix(t *testing.T) {
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			defer cancel()
-			command := operation.Intent{
+			command := workflow.Intent{
 				Action:    "configure",
 				SandboxID: before.ID,
 				Env: map[string]types.EnvVar{
@@ -260,7 +260,7 @@ func TestHavenConfigureAdmission(t *testing.T) {
 	}
 	first, err := service.Sandboxes.AdmitConfigure(context.Background(), authorization.Principal{
 		TenantID: "tenant",
-	}, "blocked-config", operation.Intent{
+	}, "blocked-config", workflow.Intent{
 		Action:    "configure",
 		SandboxID: acceptedOperation.Result.SandboxID,
 		Env: map[string]types.EnvVar{
@@ -280,7 +280,7 @@ func TestHavenConfigureAdmission(t *testing.T) {
 	}
 	newer, err := service.Sandboxes.AdmitConfigure(context.Background(), authorization.Principal{
 		TenantID: "tenant",
-	}, "new-config", operation.Intent{
+	}, "new-config", workflow.Intent{
 		Action:    "configure",
 		SandboxID: acceptedOperation.Result.SandboxID,
 		Env: map[string]types.EnvVar{
@@ -327,7 +327,7 @@ func TestHavenConfigureRejectsUnpurgedCredential(t *testing.T) {
 	})
 	// An injection descriptor with an unpurged value must never be frozen:
 	// the value is a host-side credential by contract.
-	if _, err := service.Sandboxes.AdmitConfigure(ctx, principal, "unpurged", operation.Intent{
+	if _, err := service.Sandboxes.AdmitConfigure(ctx, principal, "unpurged", workflow.Intent{
 		Action:    "configure",
 		SandboxID: claim.Result.SandboxID,
 		Env: map[string]types.EnvVar{

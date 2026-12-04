@@ -8,8 +8,8 @@ import (
 	"reflect"
 
 	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/machine/internal/dbgen"
-	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/quota"
 	"github.com/woxQAQ/haven/store"
 )
@@ -17,17 +17,17 @@ import (
 // AdmitRelease revokes the logical sandbox and gives cleanup an independent
 // intent. An immutable successful source witness is required; unresolved or
 // failed generation attempts retain their responsibility for review.
-func (vr *VMReclamation) AdmitRelease(ctx context.Context, request ReleaseRequest) (operation.State, error) {
+func (vr *VMReclamation) AdmitRelease(ctx context.Context, request ReleaseRequest) (workflow.State, error) {
 	return vr.AdmitReleaseForParent(ctx, request, nil)
 }
 
-func (vr *VMReclamation) AdmitReleaseForParent(ctx context.Context, request ReleaseRequest, parent ResourceParent) (operation.State, error) {
-	var empty operation.State
+func (vr *VMReclamation) AdmitReleaseForParent(ctx context.Context, request ReleaseRequest, parent ResourceParent) (workflow.State, error) {
+	var empty workflow.State
 	if request.Key == "" || len(request.Key) > 256 || request.TenantID == "" || request.SandboxID == "" {
 		return empty, fmt.Errorf("%w: tenant, sandbox and a key of 1..256 bytes are required", errs.ErrInvalid)
 	}
 	frozen := request.operationRequest()
-	var accepted, conflictState operation.State
+	var accepted, conflictState workflow.State
 	replayed := false
 	err := store.WithWriteTxIf(ctx, vr.store.Database, func() error {
 		if vr.lifetime.Closing() || vr.store.ManualRecovery {
@@ -35,8 +35,8 @@ func (vr *VMReclamation) AdmitReleaseForParent(ctx context.Context, request Rele
 		}
 		return nil
 	}, func(tx *sql.Tx) error {
-		operations := operation.NewInTx(tx)
-		if existing, found, err := operations.FindByIdempotencyKey(ctx, operation.Scope{
+		operations := workflow.NewInTx(tx)
+		if existing, found, err := operations.FindByIdempotencyKey(ctx, workflow.Scope{
 			Kind: "tenant",
 			ID:   request.TenantID,
 		}, request.Key, frozen); found || err != nil {
@@ -117,11 +117,11 @@ func (vr *VMReclamation) AdmitReleaseForParent(ctx context.Context, request Rele
 		if generationCount != int64(len(generations)) || warm != 0 || owners != 1 {
 			return fmt.Errorf("%w: cold release has additional or missing resource responsibilities (generations=%d/%d warm=%d owners=%d)", errs.ErrManualRecovery, generationCount, len(generations), warm, owners)
 		}
-		state := operation.State{
-			ID:     operation.NewID("op-"),
+		state := workflow.State{
+			ID:     workflow.NewID("op-"),
 			Key:    request.Key,
 			Status: "pending",
-			Result: operation.Result{
+			Result: workflow.Result{
 				SandboxID: record.ID,
 				VMID:      record.VMID,
 			},
@@ -154,7 +154,7 @@ func (vr *VMReclamation) AdmitReleaseForParent(ctx context.Context, request Rele
 		}); err != nil {
 			return err
 		}
-		if err = operations.RecordAdmission(ctx, operation.Admission{
+		if err = operations.RecordAdmission(ctx, workflow.Admission{
 			ID:        state.ID,
 			ScopeKind: "tenant",
 			ScopeID:   request.TenantID,
@@ -164,7 +164,7 @@ func (vr *VMReclamation) AdmitReleaseForParent(ctx context.Context, request Rele
 		}); err != nil {
 			return err
 		}
-		payload := operation.Encode(input)
+		payload := workflow.Encode(input)
 		if err = AdmitProvisionIntent(ctx, tx, ProvisionIntent{
 			OperationID:      state.ID,
 			Action:           "release",
@@ -179,7 +179,7 @@ func (vr *VMReclamation) AdmitReleaseForParent(ctx context.Context, request Rele
 			ResourceKind: "vm",
 			ResourceID:   record.VMID,
 			StepKey:      "resource",
-			WitnessHash:  operation.Digest(payload),
+			WitnessHash:  workflow.Digest(payload),
 		})); err != nil {
 			return err
 		}
@@ -218,9 +218,9 @@ func (vr *VMReclamation) AdmitReleaseForParent(ctx context.Context, request Rele
 		if err = vr.fault("release_before_commit"); err != nil {
 			return err
 		}
-		if !operation.IsTerminal(parentStatus) {
+		if !workflow.IsTerminal(parentStatus) {
 			result.Error = "released before sandbox delivery"
-			if err = vr.finalizer.Apply(ctx, tx, operation.Fail(source.OperationID, result)); err != nil {
+			if err = vr.finalizer.Apply(ctx, tx, workflow.Fail(source.OperationID, result)); err != nil {
 				return err
 			}
 		}
@@ -231,15 +231,15 @@ func (vr *VMReclamation) AdmitReleaseForParent(ctx context.Context, request Rele
 		return conflictState, err
 	}
 	if replayed {
-		if !operation.IsTerminal(accepted.Status) {
-			vr.dispatch(accepted.ID)
+		if !workflow.IsTerminal(accepted.Status) {
+			vr.dispatcher.Dispatch(accepted.ID)
 		}
 		return accepted, nil
 	}
 	if err = vr.fault("release_admitted"); err != nil {
 		return accepted, err
 	}
-	vr.dispatch(accepted.ID)
+	vr.dispatcher.Dispatch(accepted.ID)
 	return accepted, nil
 }
 
@@ -305,7 +305,7 @@ func (vr *VMReclamation) releaseProof(tx *sql.Tx, step ResourceStep) (VMRecord, 
 	if record.OperationID != step.OperationID || record.SourceOperation != step.Input.SourceOperation || record.State != "terminated" || record.Instance != step.ExpectedInstance || record.VMID != step.Candidate {
 		return currentMachine, fmt.Errorf("release cleanup destination changed")
 	}
-	operations := operation.NewInTx(tx)
+	operations := workflow.NewInTx(tx)
 	cleanup, err := dbgen.New(tx).GetPendingCleanupBody(vr.ctx, dbgen.GetPendingCleanupBodyParams{
 		ID:          "cleanup:" + step.OperationID,
 		OperationID: step.OperationID,
@@ -327,7 +327,7 @@ func (vr *VMReclamation) releaseProof(tx *sql.Tx, step ResourceStep) (VMRecord, 
 		Key:       projection.Key,
 		SandboxID: record.ID,
 	}
-	if !projection.Request.Equal(original.operationRequest()) || projection.ScopeKind != "tenant" || projection.ScopeID != step.Input.TenantID || operation.IsTerminal(projection.Status) || result.SandboxID != record.ID || result.VMID != step.Candidate {
+	if !projection.Request.Equal(original.operationRequest()) || projection.ScopeKind != "tenant" || projection.ScopeID != step.Input.TenantID || workflow.IsTerminal(projection.Status) || result.SandboxID != record.ID || result.VMID != step.Candidate {
 		return currentMachine, fmt.Errorf("release operation identity changed")
 	}
 	if err = vr.validateStep(source); err != nil {

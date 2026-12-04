@@ -8,9 +8,9 @@ import (
 	"slices"
 
 	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/loom"
 	"github.com/woxQAQ/haven/machine/internal/dbgen"
-	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/quota"
 	"github.com/woxQAQ/haven/store"
 )
@@ -23,7 +23,7 @@ func (vr *VMReclamation) markDiscard(step *DiscardStep, phase string) error {
 		if _, err := vr.discardProof(vr.ctx, tx, *step); err != nil {
 			return err
 		}
-		if err := operation.AdvancePhase(vr.ctx, tx, operation.PhaseChange{
+		if err := workflow.AdvancePhase(vr.ctx, tx, workflow.PhaseChange{
 			OperationID:    step.OperationID,
 			StepKey:        "discard",
 			InputHash:      step.Hash,
@@ -67,7 +67,7 @@ func (vr *VMReclamation) discardGenerationSet(step DiscardStep) ([]ResourceStep,
 }
 
 func (vr *VMReclamation) runDiscard(step DiscardStep) error {
-	if operation.IsTerminal(step.Status) {
+	if workflow.IsTerminal(step.Status) {
 		return nil
 	}
 	generations, err := vr.discardGenerationSet(step)
@@ -254,7 +254,7 @@ func (vr *VMReclamation) completeDiscard(step DiscardStep) error {
 		if err != nil {
 			return err
 		}
-		if operation.IsTerminal(current.Status) {
+		if workflow.IsTerminal(current.Status) {
 			alreadyTerminal = true
 			return nil
 		}
@@ -323,7 +323,7 @@ func (vr *VMReclamation) completeDiscard(step DiscardStep) error {
 		})); err != nil {
 			return err
 		}
-		operations := operation.NewInTx(tx)
+		operations := workflow.NewInTx(tx)
 		if err = store.RequireOne(dbgen.New(tx).RetireDeletionReceipt(vr.ctx, dbgen.RetireDeletionReceiptParams{
 			Path:        source.Input.Resource.Dir,
 			OperationID: step.OperationID,
@@ -368,7 +368,7 @@ func (vr *VMReclamation) completeDiscard(step DiscardStep) error {
 				return err
 			}
 		}
-		if err = operation.AdvancePhase(vr.ctx, tx, operation.PhaseChange{
+		if err = workflow.AdvancePhase(vr.ctx, tx, workflow.PhaseChange{
 			OperationID:    step.OperationID,
 			StepKey:        "discard",
 			InputHash:      step.Hash,

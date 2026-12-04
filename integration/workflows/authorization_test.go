@@ -10,7 +10,7 @@ import (
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
-	"github.com/woxQAQ/haven/operation"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/sandbox"
 )
 
@@ -58,7 +58,7 @@ func TestHavenSandboxOperationAuthorization(t *testing.T) {
 			t.Fatal("sandbox credential polled foreign operation", id)
 		}
 	}
-	renewal, err := service.Lifecycle.AdmitRenew(ctx, scoped, "renew", operation.Intent{
+	renewal, err := service.Lifecycle.AdmitRenew(ctx, scoped, "renew", workflow.Intent{
 		Action:     "renew",
 		SandboxID:  record.ID,
 		TTLSeconds: 60,
@@ -69,14 +69,14 @@ func TestHavenSandboxOperationAuthorization(t *testing.T) {
 	if _, err = service.OperationMonitor.Wait(ctx, scoped, renewal.ID); err != nil {
 		t.Fatal("sandbox credential cannot poll its lease operation", err)
 	}
-	checkpoint, err := service.CommandAdmission.Execute(ctx, tenant, "checkpoint", operation.Intent{
+	checkpoint, err := service.CommandAdmission.Execute(ctx, tenant, "checkpoint", workflow.Intent{
 		Action:    "checkpoint",
 		SandboxID: record.ID,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	fork, err := service.CommandAdmission.Execute(ctx, tenant, "fork", operation.Intent{
+	fork, err := service.CommandAdmission.Execute(ctx, tenant, "fork", workflow.Intent{
 		Action:       "fork",
 		CheckpointID: checkpoint.Result.CheckpointID,
 		Policy: egress.Policy{

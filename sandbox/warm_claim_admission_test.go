@@ -16,7 +16,7 @@ import (
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
-	"github.com/woxQAQ/haven/operation"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/quota"
 	"github.com/woxQAQ/haven/supply"
 )
@@ -32,28 +32,28 @@ func TestClaimSourceContract(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		tenant  string
-		command operation.Intent
+		command workflow.Intent
 		want    error
 	}{
-		{"snapshot with explicit shape", "tenant", operation.Intent{
+		{"snapshot with explicit shape", "tenant", workflow.Intent{
 			Action:     "claim",
 			SnapshotID: snapshotID,
 			Shape:      testfixture.ColdShape,
 		}, errs.ErrInvalid},
-		{"no source", "tenant", operation.Intent{
+		{"no source", "tenant", workflow.Intent{
 			Action: "claim",
 		}, errs.ErrInvalid},
-		{"both sources", "tenant", operation.Intent{
+		{"both sources", "tenant", workflow.Intent{
 			Action:     "claim",
 			SnapshotID: snapshotID,
 			Image:      testfixture.ColdImage,
 			Shape:      testfixture.ColdShape,
 		}, errs.ErrInvalid},
-		{"foreign snapshot", "other", operation.Intent{
+		{"foreign snapshot", "other", workflow.Intent{
 			Action:     "claim",
 			SnapshotID: snapshotID,
 		}, errs.ErrNotFound},
-		{"unknown image", "tenant", operation.Intent{
+		{"unknown image", "tenant", workflow.Intent{
 			Action: "claim",
 			Image:  "sha256:" + strings.Repeat("b", 64),
 			Shape:  testfixture.ColdShape,
@@ -77,7 +77,7 @@ func TestConcurrentClaimsConsumeReadySlotOnce(t *testing.T) {
 	principal := authorization.Principal{
 		TenantID: "tenant",
 	}
-	refill, err := service.CommandAdmission.Execute(ctx, principal, "refill", operation.Intent{
+	refill, err := service.CommandAdmission.Execute(ctx, principal, "refill", workflow.Intent{
 		Action:     "refill",
 		SnapshotID: testapp.WarmSnapshot(t, service),
 	})
@@ -85,7 +85,7 @@ func TestConcurrentClaimsConsumeReadySlotOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	type outcome struct {
-		claim operation.State
+		claim workflow.State
 		err   error
 	}
 	results := make(chan outcome, 2)
@@ -96,7 +96,7 @@ func TestConcurrentClaimsConsumeReadySlotOnce(t *testing.T) {
 	} {
 		go func() {
 			<-start
-			claim, err := service.CommandAdmission.Execute(ctx, principal, key, operation.Intent{
+			claim, err := service.CommandAdmission.Execute(ctx, principal, key, workflow.Intent{
 				Action:     "claim",
 				SnapshotID: testapp.WarmSnapshot(t, service),
 			})
@@ -143,7 +143,7 @@ func TestWarmClaimRollsBackBeforeCommit(t *testing.T) {
 	principal := authorization.Principal{
 		TenantID: "tenant",
 	}
-	refill, err := service.CommandAdmission.Execute(ctx, principal, "refill", operation.Intent{
+	refill, err := service.CommandAdmission.Execute(ctx, principal, "refill", workflow.Intent{
 		Action:     "refill",
 		SnapshotID: testapp.WarmSnapshot(t, service),
 	})
@@ -160,7 +160,7 @@ func TestWarmClaimRollsBackBeforeCommit(t *testing.T) {
 		t.Fatal(err)
 	}
 	launches := runtime.Count("launch")
-	command := operation.Intent{
+	command := workflow.Intent{
 		Action:     "claim",
 		SnapshotID: testapp.WarmSnapshot(t, service),
 		Policy: egress.Policy{
@@ -174,7 +174,7 @@ func TestWarmClaimRollsBackBeforeCommit(t *testing.T) {
 	if err != nil || status != "ready" || !reflect.DeepEqual(retained, original) {
 		t.Fatal("failed admission changed the original ready reservation", err)
 	}
-	if id, err := operation.New(db).OperationIDByTenantKey(ctx, principal.TenantID, "claim"); !errors.Is(err, sql.ErrNoRows) {
+	if id, err := workflow.New(db).OperationIDByTenantKey(ctx, principal.TenantID, "claim"); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatalf("operation for failed claim = %q, want no row: %v", id, err)
 	}
 	warmMembers, err := (supply.ResourceUsage{}).WarmMembers(ctx, db)

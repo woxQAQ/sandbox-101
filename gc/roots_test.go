@@ -14,8 +14,8 @@ import (
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
+	"github.com/woxQAQ/haven/internal/workflow"
 	loomtypes "github.com/woxQAQ/haven/loom/types"
-	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/types"
 )
 
@@ -29,7 +29,7 @@ func TestHavenGCUnknownNormalizedRootBlocksCollection(t *testing.T) {
 	defer cancel()
 	if acceptedRecord, err := service.CommandAdmission.Execute(ctx, authorization.Principal{
 		TenantID: "tenant",
-	}, "refill", operation.Intent{
+	}, "refill", workflow.Intent{
 		Action:     "refill",
 		SnapshotID: testapp.WarmSnapshot(t, service),
 	}); err == nil || acceptedRecord.Status != "failed" {

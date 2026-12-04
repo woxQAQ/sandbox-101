@@ -8,9 +8,9 @@ import (
 	"reflect"
 
 	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/workflow"
 	loomtypes "github.com/woxQAQ/haven/loom/types"
 	"github.com/woxQAQ/haven/machine/internal/dbgen"
-	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/store"
 )
 
@@ -19,9 +19,9 @@ func ArmDirectRetirement(ctx context.Context, tx *sql.Tx, operationID string, in
 		return nil
 	}
 	source := input.Source
-	payload := operation.Encode(input)
+	payload := workflow.Encode(input)
 	if existing, err := LoadDirectRetirement(ctx, tx, operationID); err == nil {
-		if existing.Hash != operation.Digest(payload) || existing.State.Phase != "armed" || operation.IsTerminal(existing.Status) {
+		if existing.Hash != workflow.Digest(payload) || existing.State.Phase != "armed" || workflow.IsTerminal(existing.Status) {
 			return fmt.Errorf("direct retirement original arm changed")
 		}
 		return nil
@@ -29,7 +29,7 @@ func ArmDirectRetirement(ctx context.Context, tx *sql.Tx, operationID string, in
 		return err
 	}
 
-	if err := operation.InsertPhaseStep(ctx, tx, operation.PhaseIntent{
+	if err := workflow.InsertPhaseStep(ctx, tx, workflow.PhaseIntent{
 		OperationID:         operationID,
 		StepKey:             "direct_retirement",
 		Action:              "direct_retirement",
@@ -47,7 +47,7 @@ func ArmDirectRetirement(ctx context.Context, tx *sql.Tx, operationID string, in
 		ResourceKind: "direct_policy",
 		ResourceID:   source.Candidate,
 		StepKey:      "direct_retirement",
-		WitnessHash:  operation.Digest(payload),
+		WitnessHash:  workflow.Digest(payload),
 	}))
 }
 
@@ -70,7 +70,7 @@ func CompleteDirectReplacement(ctx context.Context, tx *sql.Tx, replacement Dire
 	if err != nil {
 		return err
 	}
-	if operation.IsTerminal(old.Status) {
+	if workflow.IsTerminal(old.Status) {
 		return nil
 	}
 	if old.Input.Source.Candidate != vm || old.Input.Source.State.Witness != instance || old.State.Phase != "armed" {
@@ -97,7 +97,7 @@ func (dp *DirectPolicies) retireDirect(ctx context.Context, operationID string) 
 	if err != nil {
 		return err
 	}
-	if operation.IsTerminal(step.Status) {
+	if workflow.IsTerminal(step.Status) {
 		return nil
 	}
 	var next DirectRetirementState

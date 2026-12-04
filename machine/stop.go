@@ -7,11 +7,10 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/woxQAQ/haven/execution"
 	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/workflow"
 	loomtypes "github.com/woxQAQ/haven/loom/types"
 	"github.com/woxQAQ/haven/machine/internal/dbgen"
-	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/store"
 )
 
@@ -29,9 +28,9 @@ type StopBackend interface {
 type Stops struct {
 	store            store.Handle
 	ctx              context.Context
-	vmLifecycleLocks *execution.KeyedLocks[string]
-	lifetime         *execution.Lifetime
-	workers          *execution.Workers
+	vmLifecycleLocks *workflow.KeyedLocks[string]
+	lifetime         *workflow.Lifetime
+	dispatcher       *workflow.Dispatcher
 	proofs           ResourceProofs
 	backend          StopBackend
 	collaborator     SandboxCollaborator
@@ -41,7 +40,7 @@ type Stops struct {
 type VMStopsDependencies struct {
 	VMExecution
 
-	Lifetime     *execution.Lifetime
+	Lifetime     *workflow.Lifetime
 	Proofs       ResourceProofs
 	Backend      StopBackend
 	Collaborator SandboxCollaborator
@@ -53,10 +52,10 @@ func NewVMStops(state *store.State, dependencies VMStopsDependencies, fault func
 	}
 	return &Stops{
 		store:            state.Handle(),
-		ctx:              dependencies.Workers.Context(),
+		ctx:              dependencies.Dispatcher.Context(),
 		vmLifecycleLocks: dependencies.LifecycleLocks,
 		lifetime:         dependencies.Lifetime,
-		workers:          dependencies.Workers,
+		dispatcher:       dependencies.Dispatcher,
 		proofs:           dependencies.Proofs,
 		backend:          dependencies.Backend,
 		collaborator:     dependencies.Collaborator,
@@ -69,22 +68,6 @@ func (s *Stops) fault(point string) error {
 		return s.faultPoint(point)
 	}
 	return nil
-}
-
-func (s *Stops) dispatch(id string) {
-	if s.store.ManualRecovery {
-		return
-	}
-	s.workers.Start(id, func() error {
-		handled, err := s.Resume(id)
-		if err != nil {
-			return err
-		}
-		if !handled {
-			return fmt.Errorf("stop lacks matching immutable step")
-		}
-		return nil
-	})
 }
 
 func (s *Stops) Resume(id string) (bool, error) {
@@ -150,7 +133,7 @@ func LoadStop(ctx context.Context, database store.DBTX, id string) (StopStep, er
 	if err != nil {
 		return step, err
 	}
-	if operation.Digest(input) != step.Hash {
+	if workflow.Digest(input) != step.Hash {
 		return step, fmt.Errorf("stop input checksum changed")
 	}
 	if err = json.Unmarshal(input, &step.Input); err != nil {

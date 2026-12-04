@@ -7,11 +7,11 @@ import (
 
 	"github.com/woxQAQ/haven/internal/application"
 	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/machine"
-	"github.com/woxQAQ/haven/operation"
 )
 
-func ColdClaim(t *testing.T, service *application.App, key string) operation.State {
+func ColdClaim(t *testing.T, service *application.App, key string) workflow.State {
 	t.Helper()
 	acceptedOperation, err := service.Provisioning.AdmitCold(context.Background(), machine.FreshRequest{
 		TenantID: "tenant",

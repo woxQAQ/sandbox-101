@@ -11,14 +11,13 @@ import (
 	"time"
 
 	"github.com/woxQAQ/haven/authorization"
-	"github.com/woxQAQ/haven/execution"
 	"github.com/woxQAQ/haven/image"
 	"github.com/woxQAQ/haven/internal/errs"
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/loom/host"
 	"github.com/woxQAQ/haven/loom/imageimport"
-	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/store"
 )
 
@@ -177,31 +176,34 @@ func TestImageReplayRejectsMissingRequestDetails(t *testing.T) {
 type imageFixture struct {
 	State            *store.State
 	Images           *image.Images
-	OperationMonitor *operation.Monitor
-	Workers          *execution.Workers
+	OperationMonitor *workflow.Monitor
+	Workers          *workflow.Workers
 }
 
 func newImageFixture(t *testing.T) *imageFixture {
 	t.Helper()
 	state := testfixture.OpenState(t)
-	lifetime := execution.NewLifetime(t.Context())
-	workers := execution.NewWorkers(lifetime)
-	gate := execution.NewAdmissionGate(lifetime, state.ManualRecovery())
+	rt := workflow.NewRuntime(t.Context(), state.Database(), state.ManualRecovery(), nil)
+	images := image.NewImages(state, image.ImageDependencies{
+		ImageArtifactsMu:     new(sync.Mutex),
+		NodeIdempotencyLocks: new(workflow.KeyedLocks[string]),
+		AdmissionGate:        rt.AdmissionGate,
+		Dispatcher:           rt.Dispatcher,
+	}, image.ImageOptions{})
+	rt.Dispatcher.Bind(func(id string) error {
+		_, err := images.Resume(id)
+		return err
+	})
 	fixture := &imageFixture{
-		State: state,
-		Images: image.NewImages(state, image.ImageDependencies{
-			ImageArtifactsMu:     new(sync.Mutex),
-			NodeIdempotencyLocks: new(execution.KeyedLocks[string]),
-			AdmissionGate:        gate,
-			Workers:              workers,
-		}, image.ImageOptions{}),
-		OperationMonitor: operation.NewMonitor(state.Database(), workers),
-		Workers:          workers,
+		State:            state,
+		Images:           images,
+		OperationMonitor: rt.Monitor,
+		Workers:          rt.Workers,
 	}
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		if err := lifetime.Close(ctx, func() {}, state.Close); err != nil {
+		if err := rt.Lifetime.Close(ctx, func() {}, state.Close); err != nil {
 			t.Error(err)
 		}
 	})

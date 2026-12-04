@@ -10,9 +10,9 @@ import (
 
 	"github.com/woxQAQ/haven/image/internal/dbgen"
 	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/loom/host"
 	"github.com/woxQAQ/haven/loom/imageimport"
-	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/store"
 )
 
@@ -66,7 +66,7 @@ func readImageImport(ctx context.Context, q *sql.Tx, id string) (imageImportStep
 	payload := record.Input
 	action, candidate, expected := record.Action, record.CandidateResourceID, record.ExpectedInstance
 	step.Hash, step.Status = record.InputHash, record.Status
-	if operation.Digest(payload) != step.Hash {
+	if workflow.Digest(payload) != step.Hash {
 		return step, fmt.Errorf("image import input checksum changed")
 	}
 	if err = json.Unmarshal(payload, &step.Input); err != nil {
@@ -125,7 +125,7 @@ func transitionImport(ctx context.Context, tx *sql.Tx, step imageImportStep, pre
 			String: next.Phase,
 			Valid:  true,
 		},
-		Progress: operation.Encode(next),
+		Progress: workflow.Encode(next),
 	}))
 }
 
@@ -134,7 +134,7 @@ func (i *Images) saveImageImport(step *imageImportStep, phase string) error {
 	next := *step
 	next.State.Phase = phase
 	if err := store.WithWriteTx(i.ctx, i.database, func(tx *sql.Tx) error {
-		operations := operation.NewInTx(tx)
+		operations := workflow.NewInTx(tx)
 		catalog := dbgen.New(tx)
 		for _, layer := range next.State.Layers {
 			if layer.Cache == nil {
@@ -177,8 +177,8 @@ func (i *Images) saveImageImport(step *imageImportStep, phase string) error {
 					Builder:           key.Builder,
 					DiffID:            key.DiffID,
 					SourceOperationID: next.OperationID,
-					WitnessHash:       operation.Digest(operation.Encode(cache)),
-					Witness:           operation.Encode(cache),
+					WitnessHash:       workflow.Digest(workflow.Encode(cache)),
+					Witness:           workflow.Encode(cache),
 					HostBytes:         cache.PhysicalBytes,
 				})); err != nil {
 					return err

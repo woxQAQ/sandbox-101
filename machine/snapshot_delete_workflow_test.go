@@ -15,10 +15,10 @@ import (
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/loom"
 	loomtypes "github.com/woxQAQ/haven/loom/types"
 	"github.com/woxQAQ/haven/machine"
-	"github.com/woxQAQ/haven/operation"
 )
 
 func TestHavenSnapshotDeleteAtomicRetirement(t *testing.T) {
@@ -404,8 +404,8 @@ type snapshotDeletionFixture struct {
 	Service *application.App
 	Backend loomtypes.Backend
 	Runtime *testfixture.ColdRuntime
-	Capture operation.State
-	Clones  []operation.State
+	Capture workflow.State
+	Clones  []workflow.State
 }
 
 func snapshotDeleteFixture(t *testing.T, clones int) *snapshotDeletionFixture {
@@ -481,7 +481,7 @@ func snapshotDeleteCost(t *testing.T, fixture *snapshotDeletionFixture, want, ow
 	}
 }
 
-func admitSnapshotDeleteFixture(t *testing.T, fixture *snapshotDeletionFixture) operation.State {
+func admitSnapshotDeleteFixture(t *testing.T, fixture *snapshotDeletionFixture) workflow.State {
 	t.Helper()
 	acceptedOperation, err := fixture.Service.SnapshotDeletion.AdmitSnapshotDelete(context.Background(), machine.SnapshotDeleteRequest{
 		TenantID:   "tenant",

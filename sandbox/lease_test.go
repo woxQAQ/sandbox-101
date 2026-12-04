@@ -14,7 +14,7 @@ import (
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
-	"github.com/woxQAQ/haven/operation"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/sandbox"
 )
 
@@ -42,7 +42,7 @@ func TestHavenRenewRejectedWriteKeepsLeaseAndRequest(t *testing.T) {
 				defer cancel()
 				id := claim.Result.SandboxID
 				if state == "paused" {
-					if _, err := service.CommandAdmission.Execute(ctx, principal, "pause", operation.Intent{
+					if _, err := service.CommandAdmission.Execute(ctx, principal, "pause", workflow.Intent{
 						Action:    "pause",
 						SandboxID: id,
 					}); err != nil {
@@ -60,7 +60,7 @@ func TestHavenRenewRejectedWriteKeepsLeaseAndRequest(t *testing.T) {
 				if _, err = service.State.Database().ExecContext(ctx, fmt.Sprintf("CREATE TRIGGER reject_renew BEFORE UPDATE OF settings ON sandboxes BEGIN SELECT %s; END", raise)); err != nil {
 					t.Fatal(err)
 				}
-				command := operation.Intent{
+				command := workflow.Intent{
 					Action:     "renew",
 					SandboxID:  id,
 					TTLSeconds: 120,
@@ -119,7 +119,7 @@ func TestHavenRenewPreservesConfiguration(t *testing.T) {
 	acceptedRecord, err := service.Lifecycle.AdmitRenew(context.Background(), authorization.Principal{
 		TenantID:  "tenant",
 		SandboxID: id,
-	}, "renew", operation.Intent{
+	}, "renew", workflow.Intent{
 		Action:     "renew",
 		SandboxID:  id,
 		TTLSeconds: 120,
@@ -134,7 +134,7 @@ func TestHavenRenewPreservesConfiguration(t *testing.T) {
 	replay, err := service.Lifecycle.AdmitRenew(context.Background(), authorization.Principal{
 		TenantID:  "tenant",
 		SandboxID: id,
-	}, "renew", operation.Intent{
+	}, "renew", workflow.Intent{
 		Action:     "renew",
 		SandboxID:  id,
 		TTLSeconds: 120,
@@ -144,13 +144,13 @@ func TestHavenRenewPreservesConfiguration(t *testing.T) {
 	}
 	if _, err = service.Lifecycle.AdmitRenew(context.Background(), authorization.Principal{
 		TenantID: "other",
-	}, "renew", operation.Intent{
+	}, "renew", workflow.Intent{
 		Action:    "renew",
 		SandboxID: id,
 	}); err == nil {
 		t.Fatal("foreign renew accepted")
 	}
-	if _, err = service.Lifecycle.AdmitLifecycle(context.Background(), principal, "stale-expiration", operation.Intent{
+	if _, err = service.Lifecycle.AdmitLifecycle(context.Background(), principal, "stale-expiration", workflow.Intent{
 		Action:        "release",
 		SandboxID:     id,
 		LeaseDeadline: before.Deadline,
@@ -175,7 +175,7 @@ func TestHavenRenewReplayRequiresTerminalOperation(t *testing.T) {
 		Mode: "none",
 	})
 	id := claim.Result.SandboxID
-	command := operation.Intent{
+	command := workflow.Intent{
 		Action:     "renew",
 		SandboxID:  id,
 		TTLSeconds: 120,
@@ -186,23 +186,23 @@ func TestHavenRenewReplayRequiresTerminalOperation(t *testing.T) {
 	}
 
 	// Seed an inconsistent renewal that has an authenticated request but no completion.
-	original := operation.State{
-		ID:     operation.NewID("op-"),
+	original := workflow.State{
+		ID:     workflow.NewID("op-"),
 		Key:    "renew-pending",
 		Status: "pending",
-		Result: operation.Result{
+		Result: workflow.Result{
 			SandboxID: id,
 			VMID:      claim.Result.VMID,
 		},
 	}
-	request := operation.CommandRequest(command)
-	operations := operation.New(service.State.Database())
-	if err = operations.RecordAdmission(ctx, operation.Admission{
+	request := workflow.CommandRequest(command)
+	operations := workflow.New(service.State.Database())
+	if err = operations.RecordAdmission(ctx, workflow.Admission{
 		ID:         original.ID,
 		ScopeKind:  "tenant",
 		ScopeID:    principal.TenantID,
 		Key:        original.Key,
-		CallerRole: operation.CallerRole(principal),
+		CallerRole: workflow.CallerRole(principal),
 		Request:    request,
 		Result:     original.Result,
 	}); err != nil {
@@ -252,7 +252,7 @@ func TestHavenLeaseReaper(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
 			if state == "paused" {
-				if _, err := service.CommandAdmission.Execute(ctx, principal, "pause", operation.Intent{
+				if _, err := service.CommandAdmission.Execute(ctx, principal, "pause", workflow.Intent{
 					Action:    "pause",
 					SandboxID: id,
 				}); err != nil {
@@ -270,10 +270,10 @@ func TestHavenLeaseReaper(t *testing.T) {
 				settings.Deadline = deadline
 				settings.OnExpire = state
 			}
-			if err = testutil.RequireWrite(service.State.Database().ExecContext(ctx, "UPDATE sandboxes SET settings=? WHERE id=?", operation.Encode(settings), id)); err != nil {
+			if err = testutil.RequireWrite(service.State.Database().ExecContext(ctx, "UPDATE sandboxes SET settings=? WHERE id=?", workflow.Encode(settings), id)); err != nil {
 				t.Fatal(err)
 			}
-			if _, err = service.Lifecycle.AdmitRenew(ctx, principal, "late-renew", operation.Intent{
+			if _, err = service.Lifecycle.AdmitRenew(ctx, principal, "late-renew", workflow.Intent{
 				Action:    "renew",
 				SandboxID: id,
 			}); err == nil {

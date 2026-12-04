@@ -261,7 +261,7 @@ func (q *Queries) ListSuccessfulStops(ctx context.Context, arg ListSuccessfulSto
 }
 
 const transitionGC = `-- name: TransitionGC :execrows
-UPDATE operation_steps SET status=CAST(?1 AS TEXT),phase=?2,completed_at=?3,progress=?4 WHERE operation_id=?5 AND step_key='gc' AND input_hash=?6 AND status=CAST(?7 AS TEXT) AND status IN ('pending','running')
+UPDATE operation_steps SET status=CAST(?1 AS TEXT),phase=?2,completed_at=?3,progress=?4,version=version+1,attempts=0,next_retry_at='' WHERE operation_id=?5 AND step_key='gc' AND input_hash=?6 AND status=CAST(?7 AS TEXT) AND status IN ('pending','running')
 `
 
 type TransitionGCParams struct {

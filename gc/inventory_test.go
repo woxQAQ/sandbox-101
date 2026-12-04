@@ -17,8 +17,8 @@ import (
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/loom"
-	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/types"
 )
 
@@ -36,14 +36,14 @@ func TestHavenGCInventoryUsesOneDatabaseSnapshot(t *testing.T) {
 	claim := claims.Claim(t, "claim", nil, egress.Policy{
 		Mode: "none",
 	})
-	pause, err := service.CommandAdmission.Execute(ctx, tenant, "pause", operation.Intent{
+	pause, err := service.CommandAdmission.Execute(ctx, tenant, "pause", workflow.Intent{
 		Action:    "pause",
 		SandboxID: claim.Result.SandboxID,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := service.CommandAdmission.Execute(ctx, tenant, "release", operation.Intent{
+	if _, err := service.CommandAdmission.Execute(ctx, tenant, "release", workflow.Intent{
 		Action:    "release",
 		SandboxID: claim.Result.SandboxID,
 	}); err != nil {

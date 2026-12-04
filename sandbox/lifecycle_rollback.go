@@ -9,8 +9,8 @@ import (
 
 	"github.com/woxQAQ/haven/authorization"
 	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/machine"
-	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/ownership"
 	"github.com/woxQAQ/haven/store"
 )
@@ -21,8 +21,8 @@ type RollbackInput struct {
 	Source      machine.SnapshotSource   `json:"source"`
 }
 
-func (l *Lifecycle) AdmitRollback(ctx context.Context, principal authorization.Principal, key string, command operation.Intent) (operation.State, error) {
-	var empty operation.State
+func (l *Lifecycle) AdmitRollback(ctx context.Context, principal authorization.Principal, key string, command workflow.Intent) (workflow.State, error) {
+	var empty workflow.State
 	if command.Action != "rollback" || command.SandboxID == "" || command.CheckpointID == "" || principal.SandboxID != "" || principal.TenantID == "" || key == "" || len(key) > 256 {
 		return empty, fmt.Errorf("%w: rollback requires tenant authority, sandbox, checkpoint and key", errs.ErrInvalid)
 	}
@@ -69,11 +69,11 @@ func (l *Lifecycle) AdmitRollback(ctx context.Context, principal authorization.P
 	if err != nil {
 		return empty, err
 	}
-	parent := operation.State{
-		ID:     operation.NewID("op-"),
+	parent := workflow.State{
+		ID:     workflow.NewID("op-"),
 		Key:    key,
 		Status: "pending",
-		Result: operation.Result{
+		Result: workflow.Result{
 			SandboxID:    current.ID,
 			VMID:         current.VMID,
 			SnapshotID:   checkpoint.SnapshotID,
@@ -83,7 +83,7 @@ func (l *Lifecycle) AdmitRollback(ctx context.Context, principal authorization.P
 	input := LifecycleInput{
 		RequestTenantID: principal.TenantID,
 		OwnerTenantID:   current.TenantID,
-		Command:         operation.SanitizedCommand(command),
+		Command:         workflow.SanitizedCommand(command),
 		CheckpointID:    checkpoint.ID,
 		Sandbox:         current,
 		Settings:        settings,
@@ -105,7 +105,7 @@ func (l *Lifecycle) AdmitRollback(ctx context.Context, principal authorization.P
 		Proofs:     l.proofs.Snapshots(),
 		Parent:     parent,
 		Input:      input,
-		CallerRole: operation.CallerRole(principal),
+		CallerRole: workflow.CallerRole(principal),
 		Role:       "stop",
 	}
 	child, err := l.stops.AdmitForParent(ctx, machine.StopRequest{
@@ -125,12 +125,12 @@ func (l *Lifecycle) AdmitRollback(ctx context.Context, principal authorization.P
 	if err = l.activations.RevokeEgressBinding(current.ID); err != nil {
 		return parent, err
 	}
-	l.dispatch(parent.ID)
+	l.dispatcher.Dispatch(parent.ID)
 	return parent, nil
 }
 
-func (l *Lifecycle) admitPausedRollback(ctx context.Context, principal authorization.Principal, parent operation.State, input LifecycleInput) (operation.State, error) {
-	var empty operation.State
+func (l *Lifecycle) admitPausedRollback(ctx context.Context, principal authorization.Principal, parent workflow.State, input LifecycleInput) (workflow.State, error) {
+	var empty workflow.State
 	if err := store.WithWriteTxIf(ctx, l.store.Database, l.admissionGate.Check, func(tx *sql.Tx) error {
 		current, err := LoadSandbox(ctx, tx, input.Sandbox.ID, input.OwnerTenantID)
 		if err != nil {
@@ -158,21 +158,21 @@ func (l *Lifecycle) admitPausedRollback(ctx context.Context, principal authoriza
 		desired := settings
 		desired.Generation = parent.ID
 		parent.Status = "succeeded"
-		frozen := operation.CommandRequest(input.Command)
-		payload := operation.Encode(input)
-		operations := operation.NewInTx(tx)
-		if err = operations.RecordAdmission(ctx, operation.Admission{
+		frozen := workflow.CommandRequest(input.Command)
+		payload := workflow.Encode(input)
+		operations := workflow.NewInTx(tx)
+		if err = operations.RecordAdmission(ctx, workflow.Admission{
 			ID:         parent.ID,
 			ScopeKind:  "tenant",
 			ScopeID:    input.RequestTenantID,
 			Key:        parent.Key,
-			CallerRole: operation.CallerRole(principal),
+			CallerRole: workflow.CallerRole(principal),
 			Request:    frozen,
 			Result:     parent.Result,
 		}); err != nil {
 			return err
 		}
-		if err = operation.InsertPhaseStep(ctx, tx, operation.PhaseIntent{
+		if err = workflow.InsertPhaseStep(ctx, tx, workflow.PhaseIntent{
 			OperationID:         parent.ID,
 			StepKey:             "lifecycle",
 			Action:              "rollback",
@@ -197,7 +197,7 @@ func (l *Lifecycle) admitPausedRollback(ctx context.Context, principal authoriza
 		if err = l.fault("paused_rollback_before_commit"); err != nil {
 			return err
 		}
-		return l.finalizer.Apply(ctx, tx, operation.SucceedWithResult(parent.ID, parent.Result))
+		return l.finalizer.Apply(ctx, tx, workflow.SucceedWithResult(parent.ID, parent.Result))
 	}); err != nil {
 		return empty, err
 	}
@@ -215,7 +215,7 @@ func (l *Lifecycle) runRollback(step LifecycleStep) error {
 	if _, _, lookup := machine.LoadChildOperation(l.ctx, l.store.Database, step.OperationID, "restore"); errors.Is(lookup, sql.ErrNoRows) {
 		admission := &LifecycleAdmission{
 			Proofs: l.proofs.Snapshots(),
-			Parent: operation.State{
+			Parent: workflow.State{
 				ID: step.OperationID,
 			},
 			Input: step.Input,
@@ -256,7 +256,7 @@ func (l *Lifecycle) cleanupRollbackCaptures(step LifecycleStep, stop string) err
 		if _, _, lookup := machine.LoadChildOperation(l.ctx, l.store.Database, step.OperationID, role); errors.Is(lookup, sql.ErrNoRows) {
 			admission := &LifecycleAdmission{
 				Proofs: l.proofs.Snapshots(),
-				Parent: operation.State{
+				Parent: workflow.State{
 					ID: step.OperationID,
 				},
 				Input: step.Input,

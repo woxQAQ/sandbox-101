@@ -19,9 +19,9 @@ import (
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
+	"github.com/woxQAQ/haven/internal/workflow"
 	loomtypes "github.com/woxQAQ/haven/loom/types"
 	"github.com/woxQAQ/haven/machine"
-	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/sandbox"
 	"github.com/woxQAQ/haven/types"
 )
@@ -52,7 +52,7 @@ func TestVMActivationSerializesCompetingEffects(t *testing.T) {
 			principal := authorization.Principal{
 				TenantID: "tenant",
 			}
-			command := operation.Intent{
+			command := workflow.Intent{
 				Action:     "claim",
 				Image:      testfixture.ColdImage,
 				Shape:      testfixture.ColdShape,
@@ -71,7 +71,7 @@ func TestVMActivationSerializesCompetingEffects(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			var competing operation.State
+			var competing workflow.State
 			if action == "stop" {
 				competing, err = service.Stops.AdmitStop(ctx, machine.StopRequest{
 					TenantID:         principal.TenantID,
@@ -348,7 +348,7 @@ func TestHavenTerminalResultImmutable(t *testing.T) {
 	if err != nil || original.Status != "failed" {
 		t.Fatal("original failure not fixed", err)
 	}
-	originalBytes := operation.Encode(original)
+	originalBytes := workflow.Encode(original)
 	backend.Mu.Lock()
 	backend.FailBoot = false
 	backend.Mu.Unlock()
@@ -359,7 +359,7 @@ func TestHavenTerminalResultImmutable(t *testing.T) {
 		Image:    testfixture.ColdImage,
 		Shape:    testfixture.ColdShape,
 	})
-	if err != nil || !bytes.Equal(operation.Encode(replayed), originalBytes) || backend.Count("launch") != 1 {
+	if err != nil || !bytes.Equal(workflow.Encode(replayed), originalBytes) || backend.Count("launch") != 1 {
 		t.Fatal("failed key was re-executed or enriched", err)
 	}
 	if _, err = service.VMReclamation.AdmitRelease(context.Background(), machine.ReleaseRequest{
@@ -397,22 +397,22 @@ func TestHavenTerminalResultImmutable(t *testing.T) {
 	if err != nil || parentFailure.Status != "failed" {
 		t.Fatal("released parent was not fixed before cleanup", err)
 	}
-	parentFailureBytes := operation.Encode(parentFailure)
+	parentFailureBytes := workflow.Encode(parentFailure)
 	service = testapp.ReopenCloneService(t, service, backend)
 	deleted := testutil.AwaitColdWorker(t, service, release.ID)
 	if deleted.Status != "succeeded" {
 		t.Fatal("release did not retire its own responsibility", deleted.State)
 	}
 	parentAfterCleanup, err := service.OperationMonitor.GetForTenant(context.Background(), "tenant", current.ID)
-	if err != nil || !bytes.Equal(operation.Encode(parentAfterCleanup), parentFailureBytes) {
+	if err != nil || !bytes.Equal(workflow.Encode(parentAfterCleanup), parentFailureBytes) {
 		t.Fatal("independent cleanup rewrote its failed parent's public result", err)
 	}
 	witnessAfter, err := machine.LoadResourceStep(context.Background(), service.State.Database(), current.ID)
-	if err != nil || !bytes.Equal(operation.Encode(witnessBefore), operation.Encode(witnessAfter)) {
+	if err != nil || !bytes.Equal(workflow.Encode(witnessBefore), workflow.Encode(witnessAfter)) {
 		t.Fatal("cleanup rewrote historical generation proof", err)
 	}
 	old, err := service.OperationMonitor.GetForTenant(context.Background(), "tenant", failed.ID)
-	if err != nil || !bytes.Equal(operation.Encode(old), originalBytes) {
+	if err != nil || !bytes.Equal(workflow.Encode(old), originalBytes) {
 		t.Fatal("another generation/cleanup changed original failure", err)
 	}
 	var held int64
@@ -527,7 +527,7 @@ func TestHavenStepReleasePreservesReplacedDisk(t *testing.T) {
 	}
 }
 
-func coldResponsibility(t *testing.T, service *application.App, acceptedOperation operation.State, witness bool) {
+func coldResponsibility(t *testing.T, service *application.App, acceptedOperation workflow.State, witness bool) {
 	t.Helper()
 	var slots, storage, pending, disks int64
 	if err := service.State.Database().QueryRow("SELECT COALESCE(SUM(sandbox_slots),0),COALESCE(SUM(storage_mib),0),COALESCE(SUM(kind='pending_storage'),0),COALESCE(SUM(kind='vm_disk'),0) FROM quota_resources WHERE source_operation_id=?", acceptedOperation.ID).Scan(&slots, &storage, &pending, &disks); err != nil {

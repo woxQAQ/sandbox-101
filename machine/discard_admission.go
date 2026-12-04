@@ -9,9 +9,9 @@ import (
 	"reflect"
 
 	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/loom"
 	"github.com/woxQAQ/haven/machine/internal/dbgen"
-	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/quota"
 	"github.com/woxQAQ/haven/store"
 )
@@ -61,7 +61,7 @@ func LoadDiscard(ctx context.Context, query store.DBTX, operationID string) (Dis
 	if err != nil {
 		return step, err
 	}
-	if operation.Digest(input) != step.Hash {
+	if workflow.Digest(input) != step.Hash {
 		return step, fmt.Errorf("discard input checksum changed")
 	}
 	if err = json.Unmarshal(input, &step.Input); err != nil {
@@ -76,17 +76,17 @@ func LoadDiscard(ctx context.Context, query store.DBTX, operationID string) (Dis
 
 // AdmitDiscard is an explicit sandbox-scoped cleanup of one fixed failed intent.
 // It never upgrades that failure to a successful generation or invents a witness.
-func (vr *VMReclamation) AdmitDiscard(ctx context.Context, request DiscardRequest) (operation.State, error) {
+func (vr *VMReclamation) AdmitDiscard(ctx context.Context, request DiscardRequest) (workflow.State, error) {
 	return vr.AdmitDiscardForParent(ctx, request, nil)
 }
 
-func (vr *VMReclamation) AdmitDiscardForParent(ctx context.Context, request DiscardRequest, parent ResourceParent) (operation.State, error) {
-	var empty operation.State
+func (vr *VMReclamation) AdmitDiscardForParent(ctx context.Context, request DiscardRequest, parent ResourceParent) (workflow.State, error) {
+	var empty workflow.State
 	if request.TenantID == "" || request.SandboxID == "" || request.Key == "" || len(request.Key) > 256 || !loom.ValidResourceID(request.FailedOperationID, "op-") || !loom.ValidResourceID(request.ExpectedInstance, "run-") {
 		return empty, fmt.Errorf("%w: discard requires sandbox, failed operation, candidate instance and key", errs.ErrInvalid)
 	}
 	frozen := request.operationRequest()
-	var accepted, conflictState operation.State
+	var accepted, conflictState workflow.State
 	replayed := false
 	err := store.WithWriteTxIf(ctx, vr.store.Database, func() error {
 		if vr.lifetime.Closing() || vr.store.ManualRecovery {
@@ -94,8 +94,8 @@ func (vr *VMReclamation) AdmitDiscardForParent(ctx context.Context, request Disc
 		}
 		return nil
 	}, func(tx *sql.Tx) error {
-		operations := operation.NewInTx(tx)
-		if existing, found, err := operations.FindByIdempotencyKey(ctx, operation.Scope{
+		operations := workflow.NewInTx(tx)
+		if existing, found, err := operations.FindByIdempotencyKey(ctx, workflow.Scope{
 			Kind: "tenant",
 			ID:   request.TenantID,
 		}, request.Key, frozen); found || err != nil {
@@ -145,11 +145,11 @@ func (vr *VMReclamation) AdmitDiscardForParent(ctx context.Context, request Disc
 		if _, err = vr.proofs.GenerationHistory(ctx, tx, source); err != nil {
 			return err
 		}
-		state := operation.State{
-			ID:     operation.NewID("op-"),
+		state := workflow.State{
+			ID:     workflow.NewID("op-"),
 			Key:    request.Key,
 			Status: "pending",
-			Result: operation.Result{
+			Result: workflow.Result{
 				SandboxID: record.ID,
 				VMID:      source.Candidate,
 			},
@@ -162,8 +162,8 @@ func (vr *VMReclamation) AdmitDiscardForParent(ctx context.Context, request Disc
 		}); err != nil {
 			return err
 		}
-		payload := operation.Encode(input)
-		if err = operations.RecordAdmission(ctx, operation.Admission{
+		payload := workflow.Encode(input)
+		if err = operations.RecordAdmission(ctx, workflow.Admission{
 			ID:        state.ID,
 			ScopeKind: "tenant",
 			ScopeID:   request.TenantID,
@@ -173,7 +173,7 @@ func (vr *VMReclamation) AdmitDiscardForParent(ctx context.Context, request Disc
 		}); err != nil {
 			return err
 		}
-		if err = operation.InsertPhaseStep(ctx, tx, operation.PhaseIntent{
+		if err = workflow.InsertPhaseStep(ctx, tx, workflow.PhaseIntent{
 			OperationID:         state.ID,
 			StepKey:             "discard",
 			Action:              "discard",
@@ -192,7 +192,7 @@ func (vr *VMReclamation) AdmitDiscardForParent(ctx context.Context, request Disc
 			ResourceKind: "vm",
 			ResourceID:   source.Candidate,
 			StepKey:      "discard",
-			WitnessHash:  operation.Digest(payload),
+			WitnessHash:  workflow.Digest(payload),
 		})); err != nil {
 			return err
 		}
@@ -245,15 +245,15 @@ func (vr *VMReclamation) AdmitDiscardForParent(ctx context.Context, request Disc
 		return conflictState, err
 	}
 	if replayed {
-		if !operation.IsTerminal(accepted.Status) {
-			vr.dispatch(accepted.ID)
+		if !workflow.IsTerminal(accepted.Status) {
+			vr.dispatcher.Dispatch(accepted.ID)
 		}
 		return accepted, nil
 	}
 	if err = vr.fault("discard_admitted"); err != nil {
 		return accepted, err
 	}
-	vr.dispatch(accepted.ID)
+	vr.dispatcher.Dispatch(accepted.ID)
 	return accepted, nil
 }
 
@@ -286,7 +286,7 @@ func (vr *VMReclamation) discardSource(ctx context.Context, tx *sql.Tx, input Di
 			return currentMachine, fmt.Errorf("discard resume slot source changed")
 		}
 	}
-	projection, err := operation.NewInTx(tx).LoadProjectionSource(ctx, source.OperationID)
+	projection, err := workflow.NewInTx(tx).LoadProjectionSource(ctx, source.OperationID)
 	if err != nil {
 		return currentMachine, err
 	}
@@ -359,13 +359,13 @@ func (vr *VMReclamation) discardProof(ctx context.Context, tx *sql.Tx, step Disc
 	if record.State != "terminated" || record.OperationID != step.OperationID || record.SourceOperation != source.OperationID || record.VMID != source.Candidate || record.Instance != "" {
 		return currentMachine, fmt.Errorf("discard sandbox destination changed")
 	}
-	operations := operation.NewInTx(tx)
+	operations := workflow.NewInTx(tx)
 	projection, err := operations.LoadProjectionSource(ctx, step.OperationID)
 	if err != nil {
 		return currentMachine, err
 	}
 	result := projection.Result
-	if operation.IsTerminal(projection.Status) || projection.ScopeKind != "tenant" || projection.ScopeID != input.Request.TenantID || !projection.Request.Equal(input.Request.operationRequest()) || result.SandboxID != record.ID || result.VMID != source.Candidate {
+	if workflow.IsTerminal(projection.Status) || projection.ScopeKind != "tenant" || projection.ScopeID != input.Request.TenantID || !projection.Request.Equal(input.Request.operationRequest()) || result.SandboxID != record.ID || result.VMID != source.Candidate {
 		return currentMachine, fmt.Errorf("discard operation identity changed")
 	}
 	var witnessHash string
@@ -387,7 +387,7 @@ func (vr *VMReclamation) discardProof(ctx context.Context, tx *sql.Tx, step Disc
 		}); err != nil {
 			return currentMachine, err
 		}
-		if witnessHash != operation.Digest(operation.Encode(cleanup.input)) {
+		if witnessHash != workflow.Digest(workflow.Encode(cleanup.input)) {
 			return currentMachine, fmt.Errorf("discard cleanup responsibility changed")
 		}
 	}

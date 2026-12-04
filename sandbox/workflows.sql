@@ -2,7 +2,7 @@
 INSERT INTO operation_steps(operation_id,step_key,action,input_hash,input,candidate_resource_id,expected_instance,status,phase) VALUES(?,?,'activate',?,?,?,?,'pending','admitted');
 
 -- name: TransitionActivation :execrows
-UPDATE operation_steps SET phase=sqlc.arg(next_phase),status=CAST(sqlc.arg(next_status) AS TEXT) WHERE operation_id=sqlc.arg(operation_id) AND step_key=sqlc.arg(step_key) AND action='activate'
+UPDATE operation_steps SET phase=sqlc.arg(next_phase),status=CAST(sqlc.arg(next_status) AS TEXT),version=version+1,attempts=0,next_retry_at='' WHERE operation_id=sqlc.arg(operation_id) AND step_key=sqlc.arg(step_key) AND action='activate'
 AND input_hash=sqlc.arg(input_hash) AND phase=sqlc.arg(previous_phase) AND status=CAST(sqlc.arg(previous_status) AS TEXT) AND status IN ('pending','running');
 
 -- name: InsertWarmClaimStep :execrows
@@ -19,11 +19,11 @@ JOIN operation_steps s ON s.operation_id=a.operation_id AND s.step_key='warm_cla
 WHERE s.operation_id=? AND a.step_key='activation:warm' AND a.action='activate';
 
 -- name: TransitionWarmClaim :execrows
-UPDATE operation_steps SET phase=sqlc.arg(next_phase),status=CAST(sqlc.arg(next_status) AS TEXT)
+UPDATE operation_steps SET phase=sqlc.arg(next_phase),status=CAST(sqlc.arg(next_status) AS TEXT),version=version+1,attempts=0,next_retry_at=''
 WHERE operation_id=sqlc.arg(operation_id) AND step_key='warm_claim' AND input_hash=sqlc.arg(input_hash) AND phase=sqlc.arg(previous_phase) AND status IN ('pending','running');
 
 -- name: TransitionFork :execrows
-UPDATE operation_steps SET status=CAST(sqlc.arg(next_status) AS TEXT),phase=sqlc.arg(next_phase),progress=sqlc.arg(progress) WHERE operation_id=sqlc.arg(operation_id) AND step_key='fork_group' AND input_hash=sqlc.arg(input_hash) AND status=CAST(sqlc.arg(previous_status) AS TEXT) AND phase=sqlc.arg(previous_phase) AND status IN ('pending','running');
+UPDATE operation_steps SET status=CAST(sqlc.arg(next_status) AS TEXT),phase=sqlc.arg(next_phase),progress=sqlc.arg(progress),version=version+1,attempts=0,next_retry_at='' WHERE operation_id=sqlc.arg(operation_id) AND step_key='fork_group' AND input_hash=sqlc.arg(input_hash) AND status=CAST(sqlc.arg(previous_status) AS TEXT) AND phase=sqlc.arg(previous_phase) AND status IN ('pending','running');
 
 -- name: GetStep :one
 SELECT operation_id,step_key,action,status,input_hash,input,candidate_resource_id,expected_instance,phase,progress,result_snapshot_id,step_error,source_operation_id

@@ -14,8 +14,8 @@ import (
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/machine"
-	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/sandbox"
 )
 
@@ -39,7 +39,7 @@ func TestPendingForkRetirementCanFinishWithMissingBranchLink(t *testing.T) {
 		}
 		return nil
 	})
-	parent, err := service.CommandAdmission.Execute(ctx, principal, "direct-branch", operation.Intent{
+	parent, err := service.CommandAdmission.Execute(ctx, principal, "direct-branch", workflow.Intent{
 		Action:    "fork",
 		SandboxID: source.Result.SandboxID,
 		Count:     1,
@@ -91,7 +91,7 @@ func TestPendingForkRetirementCanFinishWithMissingBranchLink(t *testing.T) {
 		t.Fatal("independent policy retirement did not finish", retirement.Status, err)
 	}
 	state, err := service.OperationMonitor.GetForTenant(ctx, principal.TenantID, branch.Child.ID)
-	if err != nil || operation.IsTerminal(state.Status) {
+	if err != nil || workflow.IsTerminal(state.Status) {
 		t.Fatal("retirement advanced the undelivered branch", state, err)
 	}
 }
@@ -114,7 +114,7 @@ func TestPendingForkBranchesRequireTheirBatchOnRecovery(t *testing.T) {
 	}).Claim(t, "source", nil, egress.Policy{
 		Mode: "none",
 	})
-	parent, err := service.CommandAdmission.Execute(ctx, principal, "batch", operation.Intent{
+	parent, err := service.CommandAdmission.Execute(ctx, principal, "batch", workflow.Intent{
 		Action:    "fork",
 		SandboxID: source.Result.SandboxID,
 		Count:     2,

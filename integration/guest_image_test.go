@@ -29,10 +29,10 @@ import (
 
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/loom"
 	"github.com/woxQAQ/haven/loom/host"
 	"github.com/woxQAQ/haven/loom/imageimport"
-	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/protocol"
 )
 
@@ -1029,7 +1029,7 @@ func (vm *guestVM) rpc(t *testing.T, request guestRequest) (map[string]any, stri
 	if err != nil || !strings.HasPrefix(line, "OK ") {
 		t.Fatalf("vsock handshake %q: %v", line, err)
 	}
-	id := operation.NewID("fixture-")
+	id := workflow.NewID("fixture-")
 	first := min(len(data), protocol.ChunkSize)
 	if err := protocol.WriteFrame(
 		conn,

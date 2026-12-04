@@ -14,9 +14,9 @@ import (
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
+	"github.com/woxQAQ/haven/internal/workflow"
 	loomtypes "github.com/woxQAQ/haven/loom/types"
 	"github.com/woxQAQ/haven/machine"
-	"github.com/woxQAQ/haven/operation"
 )
 
 func TestHavenDiscardDoesNotMutateDevicesOnUnknownInspection(t *testing.T) {
@@ -112,7 +112,7 @@ func TestHavenDiscardFailedCandidate(t *testing.T) {
 			result := testutil.AwaitDiscard(t, service, accepted.ID)
 			discardSucceeded(t, service, result, discardExpectation{
 				Source:   source,
-				Original: operation.Encode(original),
+				Original: workflow.Encode(original),
 			})
 			service = testapp.ReopenCloneService(t, service, backend)
 			cached, err := service.VMReclamation.AdmitDiscard(context.Background(), request)
@@ -120,7 +120,7 @@ func TestHavenDiscardFailedCandidate(t *testing.T) {
 				t.Fatal("completed discard did not replay original result", err)
 			}
 			replay, err := service.OperationMonitor.GetForTenant(context.Background(), source.Input.TenantID, source.OperationID)
-			if err != nil || !bytes.Equal(operation.Encode(replay), operation.Encode(original)) {
+			if err != nil || !bytes.Equal(workflow.Encode(replay), workflow.Encode(original)) {
 				t.Fatal("reopen changed failed operation", err)
 			}
 			if source.Input.Restore != nil {
@@ -171,7 +171,7 @@ func TestHavenDiscardCrashRecovery(t *testing.T) {
 			result := testutil.AwaitDiscard(t, service, accepted.ID)
 			discardSucceeded(t, service, result, discardExpectation{
 				Source:   source,
-				Original: operation.Encode(original),
+				Original: workflow.Encode(original),
 			})
 			if backend.Count("launch") != 1 {
 				t.Fatal("discard relaunched candidate")
@@ -225,7 +225,7 @@ func TestHavenDiscardAtomicRetirement(t *testing.T) {
 				service = testapp.ReopenCloneService(t, service, backend)
 				discardSucceeded(t, service, testutil.AwaitDiscard(t, service, accepted.ID), discardExpectation{
 					Source:   source,
-					Original: operation.Encode(original),
+					Original: workflow.Encode(original),
 				})
 			})
 		}
@@ -373,11 +373,11 @@ func discardSucceeded(t *testing.T, service *application.App, discard machine.Di
 		t.Fatal("discard reported success with candidate files retained", err)
 	}
 	after, err := service.OperationMonitor.GetForTenant(context.Background(), source.Input.TenantID, source.OperationID)
-	if err != nil || !bytes.Equal(operation.Encode(after), original) {
+	if err != nil || !bytes.Equal(workflow.Encode(after), original) {
 		t.Fatal("discard rewrote original public failure", err)
 	}
 	history, err := machine.LoadResourceStep(context.Background(), service.State.Database(), source.OperationID)
-	if err != nil || !bytes.Equal(operation.Encode(history), operation.Encode(source)) {
+	if err != nil || !bytes.Equal(workflow.Encode(history), workflow.Encode(source)) {
 		t.Fatal("discard upgraded or changed failed resource witness", err)
 	}
 	for _, check := range []struct {

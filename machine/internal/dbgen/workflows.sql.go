@@ -677,7 +677,7 @@ func (q *Queries) TransferPendingCleanupResource(ctx context.Context, arg Transf
 }
 
 const transitionCapture = `-- name: TransitionCapture :execrows
-UPDATE operation_steps SET status=CAST(?1 AS TEXT),phase=?2,progress=?3 WHERE operation_id=?4 AND step_key='capture' AND input_hash=?5 AND status=CAST(?6 AS TEXT) AND phase=?7 AND status IN ('pending','running')
+UPDATE operation_steps SET status=CAST(?1 AS TEXT),phase=?2,progress=?3,version=version+1,attempts=0,next_retry_at='' WHERE operation_id=?4 AND step_key='capture' AND input_hash=?5 AND status=CAST(?6 AS TEXT) AND phase=?7 AND status IN ('pending','running')
 `
 
 type TransitionCaptureParams struct {
@@ -731,7 +731,7 @@ func (q *Queries) TransitionDirectCleanup(ctx context.Context, arg TransitionDir
 }
 
 const transitionDirectRetirement = `-- name: TransitionDirectRetirement :execrows
-UPDATE operation_steps SET status=CAST(?1 AS TEXT),phase=?2,retired_by=?3 WHERE operation_id=?4 AND step_key='direct_retirement' AND input_hash=?5 AND status=CAST(?6 AS TEXT) AND phase=?7 AND retired_by IS NULL AND status IN ('pending','running') AND (?2<>'pending' OR status='pending') AND (?2<>'replaced' OR status='pending') AND (?2<>'complete' OR status='running')
+UPDATE operation_steps SET status=CAST(?1 AS TEXT),phase=?2,retired_by=?3,version=version+1,attempts=0,next_retry_at='' WHERE operation_id=?4 AND step_key='direct_retirement' AND input_hash=?5 AND status=CAST(?6 AS TEXT) AND phase=?7 AND retired_by IS NULL AND status IN ('pending','running') AND (?2<>'pending' OR status='pending') AND (?2<>'replaced' OR status='pending') AND (?2<>'complete' OR status='running')
 `
 
 type TransitionDirectRetirementParams struct {
@@ -761,7 +761,7 @@ func (q *Queries) TransitionDirectRetirement(ctx context.Context, arg Transition
 }
 
 const transitionResource = `-- name: TransitionResource :execrows
-UPDATE operation_steps SET phase=?1,status=CAST(?2 AS TEXT),progress=?3 WHERE operation_id=?4 AND step_key='resource' AND phase=?5 AND status=CAST(?6 AS TEXT) AND input_hash=?7 AND status IN ('pending','running') AND (CAST(?2 AS TEXT)<>'succeeded' OR status='running')
+UPDATE operation_steps SET phase=?1,status=CAST(?2 AS TEXT),progress=?3,version=version+1,attempts=0,next_retry_at='' WHERE operation_id=?4 AND step_key='resource' AND phase=?5 AND status=CAST(?6 AS TEXT) AND input_hash=?7 AND status IN ('pending','running') AND (CAST(?2 AS TEXT)<>'succeeded' OR status='running')
 `
 
 type TransitionResourceParams struct {

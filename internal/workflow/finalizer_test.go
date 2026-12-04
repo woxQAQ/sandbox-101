@@ -1,4 +1,4 @@
-package operation_test
+package workflow_test
 
 import (
 	"context"
@@ -9,7 +9,7 @@ import (
 
 	"github.com/woxQAQ/haven/internal/publication"
 	"github.com/woxQAQ/haven/internal/testfixture"
-	"github.com/woxQAQ/haven/operation"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/types"
 )
 
@@ -22,13 +22,13 @@ func TestFinalizerApplyProjectsAfterAllTransitions(t *testing.T) {
 	}
 	defer tx.Rollback()
 
-	initial := operation.Result{
+	initial := workflow.Result{
 		SnapshotID: "original",
 	}
-	replaced := operation.Result{
+	replaced := workflow.Result{
 		SnapshotID: "replacement",
 	}
-	failed := operation.Result{
+	failed := workflow.Result{
 		Error: "deletion failed",
 	}
 	for _, id := range []string{
@@ -37,11 +37,11 @@ func TestFinalizerApplyProjectsAfterAllTransitions(t *testing.T) {
 		"replaced",
 	} {
 		recordFinalizerAdmission(t, tx, id, initial)
-		if err := operation.NewInTx(tx).MarkRunning(ctx, id); err != nil {
+		if err := workflow.NewInTx(tx).MarkRunning(ctx, id); err != nil {
 			t.Fatal(err)
 		}
 	}
-	want := []operation.State{
+	want := []workflow.State{
 		{
 			ID:     "replaced",
 			Status: "succeeded",
@@ -59,9 +59,9 @@ func TestFinalizerApplyProjectsAfterAllTransitions(t *testing.T) {
 		},
 	}
 	var projected []string
-	finalizer := operation.NewFinalizer(func(ctx context.Context, readTx *sql.Tx, id string) (types.Operation, error) {
+	finalizer := workflow.NewFinalizer(func(ctx context.Context, readTx *sql.Tx, id string) (types.Operation, error) {
 		if len(projected) == 0 {
-			repo := operation.NewInTx(readTx)
+			repo := workflow.NewInTx(readTx)
 			for _, state := range want {
 				status, result, err := repo.StatusAndResult(ctx, state.ID)
 				if err != nil {
@@ -73,13 +73,13 @@ func TestFinalizerApplyProjectsAfterAllTransitions(t *testing.T) {
 			}
 		}
 		projected = append(projected, id)
-		view, _, err := operation.ProjectionHeader(ctx, readTx, id)
+		view, _, err := workflow.ProjectionHeader(ctx, readTx, id)
 		return view, err
 	})
 	if err := finalizer.Apply(ctx, tx,
-		operation.SucceedWithResult("replaced", replaced),
-		operation.Succeed("kept"),
-		operation.Fail("failed", failed),
+		workflow.SucceedWithResult("replaced", replaced),
+		workflow.Succeed("kept"),
+		workflow.Fail("failed", failed),
 	); err != nil {
 		t.Fatal(err)
 	}
@@ -94,7 +94,7 @@ func TestFinalizerApplyProjectsAfterAllTransitions(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, state := range want {
-		view, err := operation.LoadTerminalView(ctx, db, state.ID)
+		view, err := workflow.LoadTerminalView(ctx, db, state.ID)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -106,20 +106,20 @@ func TestFinalizerApplyProjectsAfterAllTransitions(t *testing.T) {
 
 func TestFinalizerCompletesAdmissionInSameTransaction(t *testing.T) {
 	db := testfixture.OpenState(t).Database()
-	initial := operation.Result{
+	initial := workflow.Result{
 		SnapshotID: "original",
 	}
-	failed := operation.Result{
+	failed := workflow.Result{
 		SnapshotID: "partial",
 		Error:      "deletion failed",
 	}
 	for _, tc := range []struct {
 		status     string
-		transition operation.Transition
-		result     operation.Result
+		transition workflow.Transition
+		result     workflow.Result
 	}{
-		{"succeeded", operation.Succeed("succeeded"), initial},
-		{"failed", operation.Fail("failed", failed), failed},
+		{"succeeded", workflow.Succeed("succeeded"), initial},
+		{"failed", workflow.Fail("failed", failed), failed},
 	} {
 		t.Run(tc.status, func(t *testing.T) {
 			ctx := t.Context()
@@ -129,18 +129,18 @@ func TestFinalizerCompletesAdmissionInSameTransaction(t *testing.T) {
 			}
 			defer tx.Rollback()
 			admission := recordFinalizerAdmission(t, tx, tc.status, initial)
-			view, _, err := operation.ProjectionHeader(ctx, tx, admission.ID)
+			view, _, err := workflow.ProjectionHeader(ctx, tx, admission.ID)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if view.Status != operation.StatusPending || !view.FinishedAt.IsZero() {
+			if view.Status != workflow.StatusPending || !view.FinishedAt.IsZero() {
 				t.Fatalf("new admission has status %q, finished at %v", view.Status, view.FinishedAt)
 			}
-			finalizer := operation.NewFinalizer(publication.Project)
+			finalizer := workflow.NewFinalizer(publication.Project)
 			if err := finalizer.Apply(ctx, tx, tc.transition); err != nil {
 				t.Fatal(err)
 			}
-			frozen, err := operation.LoadTerminalViewInTx(ctx, tx, admission.ID)
+			frozen, err := workflow.LoadTerminalViewInTx(ctx, tx, admission.ID)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -156,7 +156,7 @@ func TestFinalizerCompletesAdmissionInSameTransaction(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer retry.Rollback()
-			replayed := operation.NewFinalizer(func(ctx context.Context, tx *sql.Tx, id string) (types.Operation, error) {
+			replayed := workflow.NewFinalizer(func(ctx context.Context, tx *sql.Tx, id string) (types.Operation, error) {
 				t.Errorf("terminal transition projected %s again", id)
 				return publication.Project(ctx, tx, id)
 			})
@@ -166,15 +166,15 @@ func TestFinalizerCompletesAdmissionInSameTransaction(t *testing.T) {
 			if err := retry.Rollback(); err != nil {
 				t.Fatal(err)
 			}
-			scope := operation.Scope{
+			scope := workflow.Scope{
 				Kind: admission.ScopeKind,
 				ID:   admission.ScopeID,
 			}
-			state, found, err := operation.New(db).FindByIdempotencyKey(ctx, scope, admission.Key, admission.Request)
+			state, found, err := workflow.New(db).FindByIdempotencyKey(ctx, scope, admission.Key, admission.Request)
 			if err != nil || !found || state.ID != admission.ID || state.Status != tc.status || !reflect.DeepEqual(state.Result, tc.result) {
 				t.Fatalf("idempotent lookup returned %+v, found=%t, err=%v", state, found, err)
 			}
-			delivered, err := operation.LoadTerminalView(ctx, db, state.ID)
+			delivered, err := workflow.LoadTerminalView(ctx, db, state.ID)
 			if err != nil || !reflect.DeepEqual(delivered, frozen) {
 				t.Fatalf("delivery after replay = %+v, err=%v, want %+v", delivered, err, frozen)
 			}
@@ -182,21 +182,21 @@ func TestFinalizerCompletesAdmissionInSameTransaction(t *testing.T) {
 	}
 }
 
-func recordFinalizerAdmission(t *testing.T, tx *sql.Tx, id string, result operation.Result) operation.Admission {
+func recordFinalizerAdmission(t *testing.T, tx *sql.Tx, id string, result workflow.Result) workflow.Admission {
 	t.Helper()
-	admission := operation.Admission{
+	admission := workflow.Admission{
 		ID:         id,
 		Key:        id,
-		ScopeKind:  operation.ScopeTenant,
+		ScopeKind:  workflow.ScopeTenant,
 		ScopeID:    "tenant",
 		CallerRole: "tenant",
-		Request: operation.CommandRequest(operation.Intent{
+		Request: workflow.CommandRequest(workflow.Intent{
 			Action:       "checkpoint_delete",
 			CheckpointID: "checkpoint",
 		}),
 		Result: result,
 	}
-	if err := operation.NewInTx(tx).RecordAdmission(t.Context(), admission); err != nil {
+	if err := workflow.NewInTx(tx).RecordAdmission(t.Context(), admission); err != nil {
 		t.Fatal(err)
 	}
 	return admission

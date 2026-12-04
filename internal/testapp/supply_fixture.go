@@ -8,7 +8,7 @@ import (
 	"github.com/woxQAQ/haven/authorization"
 	"github.com/woxQAQ/haven/internal/application"
 	"github.com/woxQAQ/haven/internal/testfixture"
-	"github.com/woxQAQ/haven/operation"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/supply"
 )
 
@@ -28,7 +28,7 @@ func GoldenSupplyFixtureWithFault(t *testing.T, target int, fault func(string) e
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	build, err := service.CommandAdmission.Execute(ctx, principal, "build", operation.Intent{
+	build, err := service.CommandAdmission.Execute(ctx, principal, "build", workflow.Intent{
 		Action: "build",
 		Image:  testfixture.ColdImage,
 		Shape:  testfixture.ColdShape,

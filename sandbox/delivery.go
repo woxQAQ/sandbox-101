@@ -9,7 +9,7 @@ import (
 	"github.com/woxQAQ/haven/authorization"
 	"github.com/woxQAQ/haven/credentials"
 	"github.com/woxQAQ/haven/internal/errs"
-	"github.com/woxQAQ/haven/operation"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/sandbox/internal/dbgen"
 	"github.com/woxQAQ/haven/store"
 	"github.com/woxQAQ/haven/types"
@@ -18,12 +18,12 @@ import (
 // OperationViews reads operation status and results within the caller's authority.
 type OperationViews struct {
 	database         *store.Database
-	operationMonitor *operation.Monitor
+	operationMonitor *workflow.Monitor
 	authentication   *authorization.Authentication
 	credentials      *credentials.Store
 }
 
-func NewOperationViews(database *store.Database, operations *operation.Monitor, authentication *authorization.Authentication, credentials *credentials.Store) *OperationViews {
+func NewOperationViews(database *store.Database, operations *workflow.Monitor, authentication *authorization.Authentication, credentials *credentials.Store) *OperationViews {
 	return &OperationViews{
 		database:         database,
 		operationMonitor: operations,
@@ -39,7 +39,7 @@ func (v *OperationViews) Get(ctx context.Context, principal authorization.Princi
 		return types.Operation{}, err
 	}
 	return store.WithReadTx(ctx, v.database, func(tx *sql.Tx) (types.Operation, error) {
-		status, err := operation.NewInTx(tx).PublicStatus(ctx, id)
+		status, err := workflow.NewInTx(tx).PublicStatus(ctx, id)
 		if err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return types.Operation{}, fmt.Errorf("%w: operation not found", errs.ErrNotFound)
@@ -48,9 +48,9 @@ func (v *OperationViews) Get(ctx context.Context, principal authorization.Princi
 		}
 		var out types.Operation
 		if status != "succeeded" && status != "failed" {
-			out, _, err = operation.ProjectionHeader(ctx, tx, id)
+			out, _, err = workflow.ProjectionHeader(ctx, tx, id)
 		} else {
-			out, err = operation.LoadTerminalViewInTx(ctx, tx, id)
+			out, err = workflow.LoadTerminalViewInTx(ctx, tx, id)
 			if errors.Is(err, sql.ErrNoRows) {
 				return out, fmt.Errorf("%w: public terminal result is missing", errs.ErrManualRecovery)
 			}

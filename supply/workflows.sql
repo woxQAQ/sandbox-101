@@ -2,7 +2,7 @@
 INSERT INTO operation_steps(operation_id,step_key,action,input_hash,input,candidate_resource_id,expected_instance,status,phase,completed_at,step_error,image_digest) VALUES(?,'supply',?,?,?,?,'',?,?,?,?,?);
 
 -- name: TransitionSupply :execrows
-UPDATE operation_steps SET status=CAST(sqlc.arg(next_status) AS TEXT),phase=sqlc.arg(next_phase),completed_at=sqlc.arg(completed_at),result_snapshot_id=sqlc.arg(result_snapshot_id),step_error=sqlc.arg(step_error)
+UPDATE operation_steps SET status=CAST(sqlc.arg(next_status) AS TEXT),phase=sqlc.arg(next_phase),completed_at=sqlc.arg(completed_at),result_snapshot_id=sqlc.arg(result_snapshot_id),step_error=sqlc.arg(step_error),version=version+1,attempts=0,next_retry_at=''
 WHERE operation_id=sqlc.arg(operation_id) AND step_key='supply' AND input_hash=sqlc.arg(input_hash) AND status=CAST(sqlc.arg(previous_status) AS TEXT) AND status IN ('pending','running') AND phase=sqlc.arg(previous_phase) AND completed_at=sqlc.arg(previous_completion) AND result_snapshot_id=sqlc.arg(previous_snapshot) AND step_error=sqlc.arg(previous_error);
 
 -- name: GetStep :one

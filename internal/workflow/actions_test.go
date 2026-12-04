@@ -1,4 +1,4 @@
-package operation_test
+package workflow_test
 
 import (
 	"errors"
@@ -6,24 +6,24 @@ import (
 
 	"github.com/woxQAQ/haven/internal/errs"
 	"github.com/woxQAQ/haven/internal/testfixture"
-	"github.com/woxQAQ/haven/operation"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/types"
 )
 
 // admissionFor builds a tenant admission around the request under test.
-func admissionFor(id string, request operation.Request) operation.Admission {
-	return operation.Admission{
+func admissionFor(id string, request workflow.Request) workflow.Admission {
+	return workflow.Admission{
 		ID:         id,
 		Key:        id,
-		ScopeKind:  operation.ScopeTenant,
+		ScopeKind:  workflow.ScopeTenant,
 		ScopeID:    "tenant",
 		CallerRole: "tenant",
 		Request:    request,
 	}
 }
 
-func tenantResource(id string) *operation.ResourceRequest {
-	return &operation.ResourceRequest{
+func tenantResource(id string) *workflow.ResourceRequest {
+	return &workflow.ResourceRequest{
 		TenantID: "tenant",
 		Key:      id,
 	}
@@ -31,39 +31,39 @@ func tenantResource(id string) *operation.ResourceRequest {
 
 func TestRecordAdmissionRejectsUndeclaredRequests(t *testing.T) {
 	db := testfixture.OpenState(t).Database()
-	repository := operation.New(db)
-	claim := operation.Intent{
+	repository := workflow.New(db)
+	claim := workflow.Intent{
 		Action:     "claim",
 		Image:      "sha256:1",
 		SnapshotID: "snap-1",
 	}
 	for _, tc := range []struct {
 		name    string
-		request operation.Request
+		request workflow.Request
 	}{
-		{"undeclared_resource_action", operation.Request{
+		{"undeclared_resource_action", workflow.Request{
 			Action:   "provision",
 			Resource: tenantResource("undeclared_resource_action"),
 		}},
-		{"resource_carries_foreign_parameter", operation.Request{
+		{"resource_carries_foreign_parameter", workflow.Request{
 			Action: "clone",
-			Resource: &operation.ResourceRequest{
+			Resource: &workflow.ResourceRequest{
 				TenantID:   "tenant",
 				Key:        "resource_carries_foreign_parameter",
 				SnapshotID: "snap-1",
 				Image:      "sha256:1",
 			},
 		}},
-		{"undeclared_public_action", operation.Request{
+		{"undeclared_public_action", workflow.Request{
 			Action: "suspend",
-			Command: &operation.Intent{
+			Command: &workflow.Intent{
 				Action:    "suspend",
 				SandboxID: "sbx-1",
 			},
 		}},
-		{"undeclared_resource_command_pair", operation.Request{
+		{"undeclared_resource_command_pair", workflow.Request{
 			Action: "restore",
-			Resource: &operation.ResourceRequest{
+			Resource: &workflow.ResourceRequest{
 				TenantID:         "tenant",
 				Key:              "undeclared_resource_command_pair",
 				SandboxID:        "sbx-1",
@@ -73,9 +73,9 @@ func TestRecordAdmissionRejectsUndeclaredRequests(t *testing.T) {
 			},
 			Command: &claim,
 		}},
-		{"claim_differs_from_command", operation.Request{
+		{"claim_differs_from_command", workflow.Request{
 			Action: "claim",
-			Resource: &operation.ResourceRequest{
+			Resource: &workflow.ResourceRequest{
 				TenantID: "tenant",
 				Key:      "claim_differs_from_command",
 				Image:    "sha256:2",
@@ -85,9 +85,9 @@ func TestRecordAdmissionRejectsUndeclaredRequests(t *testing.T) {
 			},
 			Command: &claim,
 		}},
-		{"clone_differs_from_claim", operation.Request{
+		{"clone_differs_from_claim", workflow.Request{
 			Action: "clone",
-			Resource: &operation.ResourceRequest{
+			Resource: &workflow.ResourceRequest{
 				TenantID:   "tenant",
 				Key:        "clone_differs_from_claim",
 				SnapshotID: "snap-2",
@@ -108,15 +108,15 @@ func TestRecordAdmissionKeepsForkBranchSnapshotsApart(t *testing.T) {
 	// A fork branch clones the capture it made while its frozen command keeps
 	// the fork request, so the two snapshot identities deliberately differ.
 	db := testfixture.OpenState(t).Database()
-	repository := operation.New(db)
-	request := operation.Request{
+	repository := workflow.New(db)
+	request := workflow.Request{
 		Action: "clone",
-		Resource: &operation.ResourceRequest{
+		Resource: &workflow.ResourceRequest{
 			TenantID:   "tenant",
 			Key:        "branch",
 			SnapshotID: "snap-branch",
 		},
-		Command: &operation.Intent{
+		Command: &workflow.Intent{
 			Action:    "fork_branch",
 			SandboxID: "sbx-1",
 		},
@@ -137,10 +137,10 @@ func TestLoadProjectionRejectsDamagedResourceParameters(t *testing.T) {
 	// The admitted row stays valid; only the frozen document gains a parameter
 	// the clone action does not own, which is corrupt durable state.
 	db := testfixture.OpenState(t).Database()
-	repository := operation.New(db)
-	request := operation.Request{
+	repository := workflow.New(db)
+	request := workflow.Request{
 		Action: "clone",
-		Resource: &operation.ResourceRequest{
+		Resource: &workflow.ResourceRequest{
 			TenantID:   "tenant",
 			Key:        "damaged",
 			SnapshotID: "snap-1",
@@ -150,13 +150,13 @@ func TestLoadProjectionRejectsDamagedResourceParameters(t *testing.T) {
 		t.Fatal(err)
 	}
 	damaged := request
-	damaged.Resource = &operation.ResourceRequest{
+	damaged.Resource = &workflow.ResourceRequest{
 		TenantID:   "tenant",
 		Key:        "damaged",
 		SnapshotID: "snap-1",
 		Image:      "sha256:1",
 	}
-	if _, err := db.ExecContext(t.Context(), "UPDATE operations SET request=? WHERE id=?", operation.Encode(damaged), "damaged"); err != nil {
+	if _, err := db.ExecContext(t.Context(), "UPDATE operations SET request=? WHERE id=?", workflow.Encode(damaged), "damaged"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := repository.LoadProjectionSource(t.Context(), "damaged"); !errors.Is(err, errs.ErrManualRecovery) {
@@ -169,15 +169,15 @@ func TestLoadTerminalViewChecksTheDeliveredAction(t *testing.T) {
 	// action outside the declared vocabulary must be refused on read instead of
 	// passing as a delivery without obligations.
 	db := testfixture.OpenState(t).Database()
-	repository := operation.New(db)
-	request := operation.CommandRequest(operation.Intent{
+	repository := workflow.New(db)
+	request := workflow.CommandRequest(workflow.Intent{
 		Action:       "checkpoint_delete",
 		CheckpointID: "ckpt-1",
 	})
 	if err := repository.RecordAdmission(t.Context(), admissionFor("deleted", request)); err != nil {
 		t.Fatal(err)
 	}
-	if err := repository.MarkSucceededWithResult(t.Context(), "deleted", operation.Result{}); err != nil {
+	if err := repository.MarkSucceededWithResult(t.Context(), "deleted", workflow.Result{}); err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
@@ -201,14 +201,14 @@ func TestLoadTerminalViewChecksTheDeliveredAction(t *testing.T) {
 				IDs:      tc.ids,
 				Status:   "succeeded",
 			}
-			doc := operation.Publication{
-				ResponseHash: operation.Digest(operation.Encode(view)),
+			doc := workflow.Publication{
+				ResponseHash: workflow.Digest(workflow.Encode(view)),
 				View:         view,
 			}
-			if _, err := db.ExecContext(t.Context(), "UPDATE operations SET publication=? WHERE id=?", operation.Encode(doc), "deleted"); err != nil {
+			if _, err := db.ExecContext(t.Context(), "UPDATE operations SET publication=? WHERE id=?", workflow.Encode(doc), "deleted"); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := operation.LoadTerminalView(t.Context(), db, "deleted"); !errors.Is(err, errs.ErrManualRecovery) {
+			if _, err := workflow.LoadTerminalView(t.Context(), db, "deleted"); !errors.Is(err, errs.ErrManualRecovery) {
 				t.Fatalf("delivery with %s read back as %v, want manual recovery", tc.name, err)
 			}
 		})

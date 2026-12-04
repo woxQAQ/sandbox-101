@@ -10,10 +10,10 @@ import (
 	"runtime"
 
 	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/loom/host"
 	loomtypes "github.com/woxQAQ/haven/loom/types"
 	"github.com/woxQAQ/haven/machine/internal/dbgen"
-	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/store"
 )
 
@@ -172,7 +172,7 @@ func (proofs SnapshotProofs) settledCapture(row dbgen.Snapshot, capture CaptureS
 	if row.Deleting != 0 || row.SourceKind != "capture" || record.Dir != filepath.Join(proofs.directory, "snapshots", row.ID) {
 		return SnapshotSource{}, fmt.Errorf("%w: snapshot catalog lacks a settled capture at its original path", errs.ErrManualRecovery)
 	}
-	if !reflect.DeepEqual(record, source.Snapshot) || manifestHash(record.Manifest) != row.ManifestHash || operation.Digest(operation.Encode(record)) != row.RecordHash {
+	if !reflect.DeepEqual(record, source.Snapshot) || manifestHash(record.Manifest) != row.ManifestHash || workflow.Digest(workflow.Encode(record)) != row.RecordHash {
 		return SnapshotSource{}, fmt.Errorf("%w: snapshot catalog differs from its settled capture", errs.ErrManualRecovery)
 	}
 	return source, nil

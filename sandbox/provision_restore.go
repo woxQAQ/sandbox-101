@@ -10,27 +10,27 @@ import (
 	"github.com/woxQAQ/haven/authorization"
 	"github.com/woxQAQ/haven/image"
 	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/loom"
 	"github.com/woxQAQ/haven/machine"
-	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/ownership"
 	"github.com/woxQAQ/haven/quota"
 	"github.com/woxQAQ/haven/store"
 )
 
 // AdmitRestore admits a direct resource restore of an undelivered stopped VM.
-func (p *Provisioner) AdmitRestore(ctx context.Context, request machine.RestoreRequest) (operation.State, error) {
-	var empty operation.State
+func (p *Provisioner) AdmitRestore(ctx context.Context, request machine.RestoreRequest) (workflow.State, error) {
+	var empty workflow.State
 	if request.TenantID == "" || request.SandboxID == "" || request.Key == "" || len(request.Key) > 256 || !loom.ValidResourceID(request.SnapshotID, "snap-") || !loom.ValidResourceID(request.ExpectedInstance, "run-") || !loom.ValidResourceID(request.StopOperationID, "op-") {
 		return empty, fmt.Errorf("%w: restore requires scoped snapshot, stopped instance, stop proof and key", errs.ErrInvalid)
 	}
 	operationRequest := machine.NewProvisionOperationRequest(request, nil)
-	if existing, found, err := operation.New(p.store.Database).FindByIdempotencyKey(ctx, operation.Scope{
+	if existing, found, err := workflow.New(p.store.Database).FindByIdempotencyKey(ctx, workflow.Scope{
 		Kind: "tenant",
 		ID:   request.TenantID,
 	}, request.Key, operationRequest); found || err != nil {
-		if found && err == nil && !operation.IsTerminal(existing.Status) {
-			p.dispatch(existing.ID)
+		if found && err == nil && !workflow.IsTerminal(existing.Status) {
+			p.dispatcher.Dispatch(existing.ID)
 		}
 		return existing, err
 	}
@@ -43,8 +43,8 @@ func (p *Provisioner) AdmitRestore(ctx context.Context, request machine.RestoreR
 
 // Rollback reaches this admission only when its frozen restore child is absent.
 // A direct restore has already checked replay before loading its trusted source.
-func (p *Provisioner) admitRestore(ctx context.Context, request machine.RestoreRequest, restore *snapshotAdmission, parent *LifecycleAdmission) (operation.State, error) {
-	var empty operation.State
+func (p *Provisioner) admitRestore(ctx context.Context, request machine.RestoreRequest, restore *snapshotAdmission, parent *LifecycleAdmission) (workflow.State, error) {
+	var empty workflow.State
 	source := restore.source
 	if source.Snapshot.ID != request.SnapshotID || source.Snapshot.TenantID != request.TenantID || source.Snapshot.Manifest == nil {
 		return empty, fmt.Errorf("%w: restore differs from its frozen source", errs.ErrManualRecovery)
@@ -64,13 +64,13 @@ func (p *Provisioner) admitRestore(ctx context.Context, request machine.RestoreR
 		return empty, err
 	}
 	var (
-		accepted operation.State
-		replayed operation.State
+		accepted workflow.State
+		replayed workflow.State
 		created  bool
 	)
 	if err = store.WithWriteTxIf(ctx, p.store.Database, p.admissionGate.Check, func(tx *sql.Tx) error {
 		operationRequest := machine.NewProvisionOperationRequest(request, nil)
-		if existing, found, err := operation.NewInTx(tx).FindByIdempotencyKey(ctx, operation.Scope{
+		if existing, found, err := workflow.NewInTx(tx).FindByIdempotencyKey(ctx, workflow.Scope{
 			Kind: "tenant",
 			ID:   request.TenantID,
 		}, request.Key, operationRequest); found || err != nil {
@@ -165,18 +165,18 @@ func (p *Provisioner) admitRestore(ctx context.Context, request machine.RestoreR
 		if !held.FitsDisk(free, p.capacity.SafetyBytes, reserve) {
 			return fmt.Errorf("restore host peak budget exhausted")
 		}
-		admitted := operation.State{
-			ID:     operation.NewID("op-"),
+		admitted := workflow.State{
+			ID:     workflow.NewID("op-"),
 			Key:    request.Key,
 			Status: "pending",
-			Result: operation.Result{
+			Result: workflow.Result{
 				SandboxID:  destination.ID,
 				VMID:       prior.Candidate,
 				SnapshotID: request.SnapshotID,
 			},
 		}
 		resource := prior.Input.Resource
-		resource.Instance = operation.NewID("run-")
+		resource.Instance = workflow.NewID("run-")
 		resource.Config = config
 		resource.RunDir = filepath.Join(resource.Dir, "runs", resource.Instance)
 		resource.RestoreDir = filepath.Join(resource.Dir, "versions", admitted.ID, "restore")
@@ -221,7 +221,7 @@ func (p *Provisioner) admitRestore(ctx context.Context, request machine.RestoreR
 		destination.OperationID = admitted.ID
 		destination.SourceOperation = admitted.ID
 		destination.Instance = ""
-		if err = operation.NewInTx(tx).RecordAdmission(ctx, operation.Admission{
+		if err = workflow.NewInTx(tx).RecordAdmission(ctx, workflow.Admission{
 			ID:        admitted.ID,
 			ScopeKind: "tenant",
 			ScopeID:   request.TenantID,
@@ -285,14 +285,14 @@ func (p *Provisioner) admitRestore(ctx context.Context, request machine.RestoreR
 		return replayed, err
 	}
 	if !created {
-		if !operation.IsTerminal(accepted.Status) {
-			p.dispatch(accepted.ID)
+		if !workflow.IsTerminal(accepted.Status) {
+			p.dispatcher.Dispatch(accepted.ID)
 		}
 		return accepted, nil
 	}
 	if err = p.fault("restore_admitted"); err != nil {
 		return accepted, err
 	}
-	p.dispatch(accepted.ID)
+	p.dispatcher.Dispatch(accepted.ID)
 	return accepted, nil
 }

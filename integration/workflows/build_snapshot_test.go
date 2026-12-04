@@ -16,9 +16,9 @@ import (
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
+	"github.com/woxQAQ/haven/internal/workflow"
 	loomtypes "github.com/woxQAQ/haven/loom/types"
 	"github.com/woxQAQ/haven/machine"
-	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/quota"
 	"github.com/woxQAQ/haven/supply"
 )
@@ -31,7 +31,7 @@ func TestHavenRefillConservesPoolOccupation(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	refill, err := service.CommandAdmission.Execute(ctx, principal, "refill", operation.Intent{
+	refill, err := service.CommandAdmission.Execute(ctx, principal, "refill", workflow.Intent{
 		Action:     "refill",
 		SnapshotID: testapp.WarmSnapshot(t, service),
 	})
@@ -54,7 +54,7 @@ func TestHavenRefillConservesPoolOccupation(t *testing.T) {
 	runtime.Mu.Lock()
 	launches := runtime.Counts["launch"]
 	runtime.Mu.Unlock()
-	exhausted, err := service.Supply.AdmitRefill(ctx, principal, "full", operation.Intent{
+	exhausted, err := service.Supply.AdmitRefill(ctx, principal, "full", workflow.Intent{
 		Action:     "refill",
 		SnapshotID: testapp.WarmSnapshot(t, service),
 	})
@@ -68,7 +68,7 @@ func TestHavenRefillConservesPoolOccupation(t *testing.T) {
 		t.Fatal("full pool launched another resource")
 	}
 	service = testapp.ReopenCloneService(t, service, service.Options.Backend)
-	if _, err = service.Supply.AdmitRefill(ctx, principal, "backoff", operation.Intent{
+	if _, err = service.Supply.AdmitRefill(ctx, principal, "backoff", workflow.Intent{
 		Action:     "refill",
 		SnapshotID: testapp.WarmSnapshot(t, service),
 	}); err == nil {
@@ -92,7 +92,7 @@ func TestHavenRestartRetiresUnclaimedWarmMember(t *testing.T) {
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 			defer cancel()
-			first, err := service.CommandAdmission.Execute(ctx, principal, "refill", operation.Intent{
+			first, err := service.CommandAdmission.Execute(ctx, principal, "refill", workflow.Intent{
 				Action:     "refill",
 				SnapshotID: testapp.WarmSnapshot(t, service),
 			})
@@ -157,7 +157,7 @@ func TestHavenRestartWithRemovedTargetFinishesPendingRefill(t *testing.T) {
 			}
 			snapshot := testapp.WarmSnapshot(t, service)
 			interrupt.Store(true)
-			refill, err := service.CommandAdmission.Execute(ctx, principal, "refill", operation.Intent{
+			refill, err := service.CommandAdmission.Execute(ctx, principal, "refill", workflow.Intent{
 				Action:     "refill",
 				SnapshotID: snapshot,
 			})
@@ -180,7 +180,7 @@ func TestHavenRestartWithRemovedTargetFinishesPendingRefill(t *testing.T) {
 			if boundary == "warm_publication_before_commit" && ready.Instance != before.Instance {
 				t.Fatal("restart replaced the committed clone witness", before.Instance, ready.Instance)
 			}
-			claim, err := service.CommandAdmission.Execute(ctx, principal, "claim", operation.Intent{
+			claim, err := service.CommandAdmission.Execute(ctx, principal, "claim", workflow.Intent{
 				Action:     "claim",
 				SnapshotID: snapshot,
 			})
@@ -213,7 +213,7 @@ func TestHavenRestartRetriesOnlyOriginalWarmIDs(t *testing.T) {
 	principal := authorization.Principal{
 		TenantID: "tenant",
 	}
-	refill := operation.Intent{
+	refill := workflow.Intent{
 		Action:     "refill",
 		SnapshotID: testapp.WarmSnapshot(t, service),
 	}
@@ -282,7 +282,7 @@ func TestHavenFailedRefillRetainsPoolSlot(t *testing.T) {
 	defer cancel()
 	failed, err := service.CommandAdmission.Execute(ctx, authorization.Principal{
 		TenantID: "tenant",
-	}, "refill", operation.Intent{
+	}, "refill", workflow.Intent{
 		Action:     "refill",
 		SnapshotID: testapp.WarmSnapshot(t, service),
 	})
@@ -320,7 +320,7 @@ func TestHavenBuildWarmupCrashDoesNotReplay(t *testing.T) {
 	}
 	acceptedRecord, err := service.Supply.AdmitBuild(context.Background(), authorization.Principal{
 		TenantID: "tenant",
-	}, "build", operation.Intent{
+	}, "build", workflow.Intent{
 		Action: "build",
 		Image:  testfixture.ColdImage,
 		Shape:  testfixture.ColdShape,
@@ -388,7 +388,7 @@ func TestHavenBuildPublishesSnapshotWithoutReplacingFailures(t *testing.T) {
 			principal := authorization.Principal{
 				TenantID: "tenant",
 			}
-			build, err := service.Supply.AdmitBuild(ctx, principal, "rolling-build", operation.Intent{
+			build, err := service.Supply.AdmitBuild(ctx, principal, "rolling-build", workflow.Intent{
 				Action: "build",
 				Image:  testfixture.ColdImage,
 				Shape:  testfixture.ColdShape,
@@ -401,7 +401,7 @@ func TestHavenBuildPublishesSnapshotWithoutReplacingFailures(t *testing.T) {
 			case <-ctx.Done():
 				t.Fatal("build did not reach warmup", ctx.Err())
 			}
-			claim := func(key, wantSource string, command operation.Intent) {
+			claim := func(key, wantSource string, command workflow.Intent) {
 				t.Helper()
 				accepted, err := service.CommandAdmission.Execute(ctx, principal, key, command)
 				if err != nil {
@@ -412,7 +412,7 @@ func TestHavenBuildPublishesSnapshotWithoutReplacingFailures(t *testing.T) {
 					t.Fatalf("%s: provision source %q, want %q: %v", key, ready.ProvisionSource, wantSource, err)
 				}
 			}
-			cold := operation.Intent{
+			cold := workflow.Intent{
 				Action: "claim",
 				Image:  testfixture.ColdImage,
 				Shape:  testfixture.ColdShape,
@@ -430,7 +430,7 @@ func TestHavenBuildPublishesSnapshotWithoutReplacingFailures(t *testing.T) {
 				claim("after-failed-build", "cold", cold)
 				return
 			}
-			claim("after-build", scenario.provisionSource, operation.Intent{
+			claim("after-build", scenario.provisionSource, workflow.Intent{
 				Action:     "claim",
 				SnapshotID: finished.Result.CheckpointID,
 				Policy: egress.Policy{
@@ -449,7 +449,7 @@ func TestHavenBuildAndSnapshotClaim(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	acceptedRecord, err := service.CommandAdmission.Execute(ctx, principal, "build", operation.Intent{
+	acceptedRecord, err := service.CommandAdmission.Execute(ctx, principal, "build", workflow.Intent{
 		Action: "build",
 		Image:  testfixture.ColdImage,
 		Shape:  testfixture.ColdShape,
@@ -467,7 +467,7 @@ func TestHavenBuildAndSnapshotClaim(t *testing.T) {
 	if err = service.State.Database().QueryRow("SELECT (SELECT COUNT(*) FROM vms),(SELECT SUM(sandbox_slots) FROM quota_resources),(SELECT SUM(storage_mib) FROM quota_resources)").Scan(&vms, &slots, &storage); err != nil || vms != 0 || slots != 0 || storage != 192 {
 		t.Fatal(vms, slots, storage, err)
 	}
-	claim, err := service.CommandAdmission.Execute(ctx, principal, "golden-claim", operation.Intent{
+	claim, err := service.CommandAdmission.Execute(ctx, principal, "golden-claim", workflow.Intent{
 		Action:     "claim",
 		SnapshotID: acceptedRecord.Result.CheckpointID,
 		Policy: egress.Policy{

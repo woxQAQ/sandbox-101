@@ -7,9 +7,9 @@ import (
 	"path/filepath"
 
 	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/loom"
 	"github.com/woxQAQ/haven/machine/internal/dbgen"
-	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/quota"
 	"github.com/woxQAQ/haven/store"
 )
@@ -46,7 +46,7 @@ func AdmitCandidate(ctx context.Context, tx *sql.Tx, owner string, record VMReco
 		},
 		GenerationOperationID: owner,
 		Directory:             record.Resource.Dir,
-		ResourceHash:          operation.Digest(operation.Encode(record.Resource)),
+		ResourceHash:          workflow.Digest(workflow.Encode(record.Resource)),
 		HostBytes:             runtime.Bytes,
 		HostMemoryMib:         runtime.MemoryMiB,
 		HostVcpus:             runtime.CPUs,
@@ -66,7 +66,7 @@ func RetainGenerationIntent(ctx context.Context, tx *sql.Tx, owner string, recor
 		VmID:         record.Resource.VMID,
 		OperationID:  owner,
 		Instance:     record.Resource.Instance,
-		ResourceHash: operation.Digest(operation.Encode(record.Resource)),
+		ResourceHash: workflow.Digest(workflow.Encode(record.Resource)),
 	}))
 }
 

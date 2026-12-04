@@ -6,25 +6,25 @@ import (
 	"fmt"
 
 	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/loom"
 	"github.com/woxQAQ/haven/machine/internal/dbgen"
-	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/store"
 )
 
-func (sd *SnapshotDeletion) AdmitSnapshotDelete(ctx context.Context, request SnapshotDeleteRequest) (operation.State, error) {
+func (sd *SnapshotDeletion) AdmitSnapshotDelete(ctx context.Context, request SnapshotDeleteRequest) (workflow.State, error) {
 	return sd.AdmitSnapshotDeleteIf(ctx, request, nil)
 }
 
 // AdmitSnapshotDeleteIf rechecks the caller's collection proof in the transaction
 // that fences new readers. A replay uses the already admitted deletion intent.
-func (sd *SnapshotDeletion) AdmitSnapshotDeleteIf(ctx context.Context, request SnapshotDeleteRequest, verify func(*sql.Tx, SnapshotSource) error) (operation.State, error) {
-	var empty operation.State
+func (sd *SnapshotDeletion) AdmitSnapshotDeleteIf(ctx context.Context, request SnapshotDeleteRequest, verify func(*sql.Tx, SnapshotSource) error) (workflow.State, error) {
+	var empty workflow.State
 	if request.TenantID == "" || request.Key == "" || len(request.Key) > 256 || !loom.ValidResourceID(request.SnapshotID, "snap-") {
 		return empty, fmt.Errorf("%w: snapshot delete requires scoped snapshot and key", errs.ErrInvalid)
 	}
 	frozen := request.operationRequest()
-	var accepted, conflictState operation.State
+	var accepted, conflictState workflow.State
 	replayed := false
 	err := store.WithWriteTxIf(ctx, sd.store.Database, func() error {
 		if sd.store.ManualRecovery {
@@ -35,7 +35,7 @@ func (sd *SnapshotDeletion) AdmitSnapshotDeleteIf(ctx context.Context, request S
 		}
 		return nil
 	}, func(tx *sql.Tx) error {
-		if existing, found, err := operation.NewInTx(tx).FindByIdempotencyKey(ctx, operation.Scope{
+		if existing, found, err := workflow.NewInTx(tx).FindByIdempotencyKey(ctx, workflow.Scope{
 			Kind: "tenant",
 			ID:   request.TenantID,
 		}, request.Key, frozen); found || err != nil {
@@ -56,11 +56,11 @@ func (sd *SnapshotDeletion) AdmitSnapshotDeleteIf(ctx context.Context, request S
 				return err
 			}
 		}
-		state := operation.State{
-			ID:     operation.NewID("op-"),
+		state := workflow.State{
+			ID:     workflow.NewID("op-"),
 			Key:    request.Key,
 			Status: "pending",
-			Result: operation.Result{
+			Result: workflow.Result{
 				SnapshotID: request.SnapshotID,
 			},
 		}
@@ -68,10 +68,10 @@ func (sd *SnapshotDeletion) AdmitSnapshotDeleteIf(ctx context.Context, request S
 			Request: request,
 			Source:  source,
 		}
-		payload := operation.Encode(input)
+		payload := workflow.Encode(input)
 		step := SnapshotDeleteStep{
 			OperationID: state.ID,
-			Hash:        operation.Digest(payload),
+			Hash:        workflow.Digest(payload),
 			Status:      "pending",
 			Phase:       "admitted",
 			Input:       input,
@@ -79,8 +79,8 @@ func (sd *SnapshotDeletion) AdmitSnapshotDeleteIf(ctx context.Context, request S
 		if _, err = sd.snapshotDeleteProof(ctx, tx, step, true); err != nil {
 			return err
 		}
-		operations := operation.NewInTx(tx)
-		if err = operations.RecordAdmission(ctx, operation.Admission{
+		operations := workflow.NewInTx(tx)
+		if err = operations.RecordAdmission(ctx, workflow.Admission{
 			ID:        state.ID,
 			ScopeKind: "tenant",
 			ScopeID:   request.TenantID,
@@ -90,7 +90,7 @@ func (sd *SnapshotDeletion) AdmitSnapshotDeleteIf(ctx context.Context, request S
 		}); err != nil {
 			return err
 		}
-		if err = operation.InsertPhaseStep(ctx, tx, operation.PhaseIntent{
+		if err = workflow.InsertPhaseStep(ctx, tx, workflow.PhaseIntent{
 			OperationID:         state.ID,
 			StepKey:             "snapshot_delete",
 			Action:              "snapshot_delete",
@@ -121,7 +121,7 @@ func (sd *SnapshotDeletion) AdmitSnapshotDeleteIf(ctx context.Context, request S
 			ResourceKind: "snapshot",
 			ResourceID:   request.SnapshotID,
 			StepKey:      "snapshot_delete",
-			WitnessHash:  operation.Digest(payload),
+			WitnessHash:  workflow.Digest(payload),
 		})); err != nil {
 			return err
 		}
@@ -138,14 +138,14 @@ func (sd *SnapshotDeletion) AdmitSnapshotDeleteIf(ctx context.Context, request S
 		return conflictState, err
 	}
 	if replayed {
-		if !operation.IsTerminal(accepted.Status) {
-			sd.dispatch(accepted.ID)
+		if !workflow.IsTerminal(accepted.Status) {
+			sd.dispatcher.Dispatch(accepted.ID)
 		}
 		return accepted, nil
 	}
 	if err = sd.fault("snapshot_delete_admitted"); err != nil {
 		return accepted, err
 	}
-	sd.dispatch(accepted.ID)
+	sd.dispatcher.Dispatch(accepted.ID)
 	return accepted, nil
 }

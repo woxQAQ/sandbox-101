@@ -1,4 +1,4 @@
-package operation
+package workflow
 
 import (
 	"context"
@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/woxQAQ/haven/authorization"
-	"github.com/woxQAQ/haven/execution"
 	"github.com/woxQAQ/haven/internal/errs"
 	"github.com/woxQAQ/haven/store"
 )
@@ -23,12 +22,12 @@ func (r State) IsTerminalFailure(waitErr error) bool {
 }
 
 // WorkerReader observes process-local completion without granting dispatch or
-// shutdown authority. Durable status remains owned by the operation repository.
+// shutdown authority. Durable status remains owned by the workflow repository.
 type WorkerReader interface {
 	// State reports process-local worker custody and the last execution error.
-	State(operationID string) execution.WorkerState
-	// Notify returns a channel closed when any worker finishes.
-	Notify() <-chan struct{}
+	State(operationID string) WorkerState
+	// Notify returns a channel closed the next time the worker for operationID finishes.
+	Notify(operationID string) <-chan struct{}
 }
 
 // Monitor authorizes scoped reads and observes accepted operations until their
@@ -132,7 +131,7 @@ func (o *Monitor) wait(ctx context.Context, scope Scope, id, sandbox string) (St
 	for {
 		// Subscribe before observing state so a worker finishing concurrently
 		// cannot be missed between the check and the select.
-		changed := o.workers.Notify()
+		changed := o.workers.Notify(id)
 		record, err := o.repository.GetScopedState(ctx, scope.Kind, scope.ID, id)
 		if err != nil {
 			return record, err
@@ -153,7 +152,7 @@ func (o *Monitor) wait(ctx context.Context, scope Scope, id, sandbox string) (St
 		if !terminal && !worker.Active && worker.Err != nil {
 			return record, worker.Err
 		}
-		timer := time.NewTimer(200 * time.Millisecond)
+		timer := time.NewTimer(2 * time.Second)
 		select {
 		case <-ctx.Done():
 			timer.Stop()

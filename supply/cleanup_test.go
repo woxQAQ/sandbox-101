@@ -12,9 +12,9 @@ import (
 	"github.com/woxQAQ/haven/internal/errs"
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testutil"
+	"github.com/woxQAQ/haven/internal/workflow"
 	loomtypes "github.com/woxQAQ/haven/loom/types"
 	"github.com/woxQAQ/haven/machine"
-	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/quota"
 	"github.com/woxQAQ/haven/supply"
 )
@@ -38,7 +38,7 @@ func TestHavenRemovedTargetCleansFailedRefill(t *testing.T) {
 			principal := authorization.Principal{
 				TenantID: "tenant",
 			}
-			refill, err := service.CommandAdmission.Execute(ctx, principal, "refill", operation.Intent{
+			refill, err := service.CommandAdmission.Execute(ctx, principal, "refill", workflow.Intent{
 				Action:     "refill",
 				SnapshotID: testapp.WarmSnapshot(t, service),
 			})
@@ -132,7 +132,7 @@ func TestHavenSupplyCleanupRetainsPoolAfterChildRetirement(t *testing.T) {
 			defer cancel()
 			original, err := service.CommandAdmission.Execute(ctx, authorization.Principal{
 				TenantID: "tenant",
-			}, "refill", operation.Intent{
+			}, "refill", workflow.Intent{
 				Action:     "refill",
 				SnapshotID: testapp.WarmSnapshot(t, service),
 			})
@@ -224,7 +224,7 @@ func TestHavenSupplyCleanupConservesResponsibility(t *testing.T) {
 			defer cancel()
 			original, err := service.CommandAdmission.Execute(ctx, authorization.Principal{
 				TenantID: "tenant",
-			}, "refill", operation.Intent{
+			}, "refill", workflow.Intent{
 				Action:     "refill",
 				SnapshotID: testapp.WarmSnapshot(t, service),
 			})
@@ -286,7 +286,7 @@ func TestHavenSupplyCleanupFenceAndRecovery(t *testing.T) {
 			defer cancel()
 			original, err := service.CommandAdmission.Execute(ctx, authorization.Principal{
 				TenantID: "tenant",
-			}, "refill", operation.Intent{
+			}, "refill", workflow.Intent{
 				Action:     "refill",
 				SnapshotID: testapp.WarmSnapshot(t, service),
 			})

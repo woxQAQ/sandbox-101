@@ -1,14 +1,13 @@
-// Package execution owns process-local admission and worker lifetime mechanics.
-package execution
+package workflow
 
 import (
 	"context"
 	"sync"
 )
 
-// Lifetime closes admission before waiting for work. Begin and Close share one
-// mutex, so no positive WaitGroup addition can race the final zero-count wait.
-// Revocation runs before draining, while persistence closes only after draining.
+// Lifetime closes admission before waiting for in-flight work. Begin and Close
+// share one mutex, so no positive WaitGroup addition can race the final wait.
+// Revocation runs before draining; persistence closes only after draining.
 type Lifetime struct {
 	mu       sync.Mutex
 	ctx      context.Context
@@ -20,6 +19,9 @@ type Lifetime struct {
 }
 
 func NewLifetime(parent context.Context) *Lifetime {
+	if parent == nil {
+		parent = context.Background()
+	}
 	ctx, cancel := context.WithCancel(parent)
 	return &Lifetime{
 		ctx:     ctx,
@@ -65,9 +67,13 @@ func (l *Lifetime) Close(ctx context.Context, revoke func(), finalize func() err
 	l.mu.Unlock()
 	if start {
 		go func() {
-			revoke()
+			if revoke != nil {
+				revoke()
+			}
 			l.workers.Wait()
-			l.closeErr = finalize()
+			if finalize != nil {
+				l.closeErr = finalize()
+			}
 			close(l.stopped)
 		}()
 	}

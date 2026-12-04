@@ -10,11 +10,10 @@ import (
 
 	"github.com/woxQAQ/haven/authorization"
 	"github.com/woxQAQ/haven/ephemeral"
-	"github.com/woxQAQ/haven/execution"
 	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/workflow"
 	loomtypes "github.com/woxQAQ/haven/loom/types"
 	"github.com/woxQAQ/haven/machine"
-	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/ownership"
 	"github.com/woxQAQ/haven/sandbox/internal/dbgen"
 	"github.com/woxQAQ/haven/store"
@@ -52,15 +51,15 @@ type LifecycleDependencies struct {
 type Lifecycle struct {
 	store                  store.Handle
 	ctx                    context.Context
-	admissionGate          execution.AdmissionGate
-	tenantIdempotencyLocks *operation.IdempotencyLocks
-	sandboxConfigLocks     *execution.KeyedLocks[string]
-	sandboxLifecycleLocks  *execution.KeyedLocks[string]
-	workers                *execution.Workers
+	admissionGate          workflow.AdmissionGate
+	tenantIdempotencyLocks *workflow.IdempotencyLocks
+	sandboxConfigLocks     *workflow.KeyedLocks[string]
+	sandboxLifecycleLocks  *workflow.KeyedLocks[string]
+	dispatcher             *workflow.Dispatcher
 	registry               *ephemeral.Registry
 	proofs                 machine.ResourceProofs
 	catalog                *Catalog
-	identity               *operation.RetryIdentity
+	identity               *workflow.RetryIdentity
 	admissionPolicy        *AdmissionPolicy
 	activations            *Activations
 	warmClaims             *WarmClaims
@@ -73,23 +72,23 @@ type Lifecycle struct {
 	directPolicies         *machine.DirectPolicies
 	childOperations        *machine.ChildOperations
 	opts                   LifecycleOptions
-	finalizer              *operation.Finalizer
+	finalizer              *workflow.Finalizer
 }
 
 func NewLifecycle(state *store.State, dependencies LifecycleDependencies, options LifecycleOptions) *Lifecycle {
 	rt := dependencies.Runtime
 	return &Lifecycle{
 		store:                  state.Handle(),
-		ctx:                    rt.Workers.Context(),
+		ctx:                    rt.Lifetime.Context(),
 		admissionGate:          rt.AdmissionGate,
 		tenantIdempotencyLocks: dependencies.TenantIdempotencyLocks,
-		sandboxConfigLocks:     rt.SandboxConfigLocks,
-		sandboxLifecycleLocks:  rt.SandboxLifecycleLocks,
-		workers:                rt.Workers,
+		sandboxConfigLocks:     dependencies.SandboxConfigLocks,
+		sandboxLifecycleLocks:  dependencies.SandboxLifecycleLocks,
+		dispatcher:             rt.Dispatcher,
 		registry:               dependencies.Registry,
 		proofs:                 dependencies.Proofs,
 		catalog:                NewCatalog(state.Database()),
-		identity:               dependencies.CommandIdentity,
+		identity:               rt.RetryIdentity,
 		admissionPolicy:        dependencies.AdmissionPolicy,
 		activations:            dependencies.Activations,
 		warmClaims:             dependencies.WarmClaims,
@@ -102,7 +101,7 @@ func NewLifecycle(state *store.State, dependencies LifecycleDependencies, option
 		directPolicies:         dependencies.DirectPolicies,
 		childOperations:        dependencies.ChildOperations,
 		opts:                   options,
-		finalizer:              dependencies.Finalizer,
+		finalizer:              rt.Finalizer,
 	}
 }
 
@@ -115,25 +114,12 @@ func (l *Lifecycle) fault(point string) error {
 
 // resumeIfAccepted returns the operation matching the retry and schedules
 // unfinished work for resumption when automatic recovery is enabled.
-func (l *Lifecycle) resumeIfAccepted(ctx context.Context, principal authorization.Principal, key string, command operation.Intent) (operation.State, bool, error) {
+func (l *Lifecycle) resumeIfAccepted(ctx context.Context, principal authorization.Principal, key string, command workflow.Intent) (workflow.State, bool, error) {
 	accepted, found, err := l.identity.Existing(ctx, principal, key, command)
-	if found && err == nil && !operation.IsTerminal(accepted.Status) {
-		l.dispatch(accepted.ID)
+	if found && err == nil && !workflow.IsTerminal(accepted.Status) {
+		l.dispatcher.Dispatch(accepted.ID)
 	}
 	return accepted, found, err
-}
-
-func (l *Lifecycle) dispatch(id string) {
-	if l.store.ManualRecovery {
-		return
-	}
-	l.workers.Start(id, func() error {
-		if handled, err := l.directPolicies.ResumePendingRetirement(l.ctx, id); handled || err != nil {
-			return err
-		}
-		_, err := l.Resume(id)
-		return err
-	})
 }
 
 func (l *Lifecycle) Resume(id string) (bool, error) {
@@ -199,7 +185,7 @@ type LifecycleInput struct {
 	CheckpointID    string                   `json:"checkpoint_id,omitempty"`
 	RequestTenantID string                   `json:"request_tenant_id"`
 	OwnerTenantID   string                   `json:"owner_tenant_id"`
-	Command         operation.Intent         `json:"command"`
+	Command         workflow.Intent          `json:"command"`
 	Sandbox         ownership.SandboxRecord  `json:"sandbox"`
 	Settings        Settings                 `json:"settings"`
 	Source          ownership.StepInputRef   `json:"source"`
@@ -219,7 +205,7 @@ type LifecycleStep struct {
 }
 
 func transitionLifecycle(ctx context.Context, tx *sql.Tx, step LifecycleStep, next LifecycleState, status string) error {
-	return operation.AdvancePhase(ctx, tx, operation.PhaseChange{
+	return workflow.AdvancePhase(ctx, tx, workflow.PhaseChange{
 		OperationID:      step.OperationID,
 		StepKey:          "lifecycle",
 		InputHash:        step.Hash,
@@ -244,7 +230,7 @@ func LoadLifecycleStep(ctx context.Context, database store.DBTX, id string) (Lif
 		return step, err
 	}
 	step.Hash, step.Status = record.InputHash, record.Status
-	if operation.Digest(record.Input) != step.Hash {
+	if workflow.Digest(record.Input) != step.Hash {
 		return step, fmt.Errorf("lifecycle input checksum changed")
 	}
 	if err = json.Unmarshal(record.Input, &step.Input); err != nil {

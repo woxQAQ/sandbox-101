@@ -8,9 +8,9 @@ import (
 	"slices"
 
 	"github.com/woxQAQ/haven/image/internal/dbgen"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/loom/host"
 	"github.com/woxQAQ/haven/loom/imageimport"
-	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/store"
 	"github.com/woxQAQ/haven/types"
 )
@@ -88,7 +88,7 @@ func imageCacheLiveInTx(ctx context.Context, q *sql.Tx, witness imageimport.Imag
 		if original.Input.Plan == nil || original.Input.Options.Materialization != host.LayeredEROFSLayout || original.Input.Plan.Builder != witness.Cache.Builder {
 			continue
 		}
-		rooted := !operation.IsTerminal(original.Status)
+		rooted := !workflow.IsTerminal(original.Status)
 		if original.Status == "failed" {
 			count, err := dbgen.New(q).CountPendingCleanupID(ctx, dbgen.CountPendingCleanupIDParams{
 				ID:           "image_import:" + id,
@@ -111,7 +111,7 @@ func imageCacheLiveInTx(ctx context.Context, q *sql.Tx, witness imageimport.Imag
 }
 
 func imageWorkCleanupEligible(source imageImportStep) error {
-	if !operation.IsTerminal(source.Status) || source.Input.Plan == nil || source.State.Boundary == nil {
+	if !workflow.IsTerminal(source.Status) || source.Input.Plan == nil || source.State.Boundary == nil {
 		return fmt.Errorf("import lacks terminal prepared-work proof")
 	}
 	if source.Status == "failed" && source.State.FailedPhase == "layer_intent" && source.Input.Options.Materialization == host.LayeredEROFSLayout {
@@ -159,7 +159,7 @@ func ReadInventoryInTx(ctx context.Context, tx *sql.Tx) (Inventory, error) {
 		if err != nil {
 			return Inventory{}, err
 		}
-		if !operation.IsTerminal(source.Status) || pending != 0 {
+		if !workflow.IsTerminal(source.Status) || pending != 0 {
 			inventory.roots = append(inventory.roots, types.GCRoot{
 				Kind: "import_work",
 				ID:   id,
@@ -235,7 +235,7 @@ func (inventory Inventory) Verify(ctx context.Context, directory string) ([]type
 			candidates = append(candidates, types.GCItem{
 				Kind:         "image_cache",
 				ID:           key.Builder[7:] + ":" + key.DiffID[7:],
-				Proof:        operation.Digest(operation.Encode(record)),
+				Proof:        workflow.Digest(workflow.Encode(record)),
 				CacheBuilder: key.Builder,
 				CacheDiffID:  key.DiffID,
 			})

@@ -12,9 +12,9 @@ import (
 	"github.com/woxQAQ/haven/authorization"
 	"github.com/woxQAQ/haven/image"
 	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/loom/host"
 	"github.com/woxQAQ/haven/machine"
-	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/supply"
 	"github.com/woxQAQ/haven/types"
 )
@@ -36,8 +36,8 @@ type ClaimAdmission struct {
 // A claim names either a published snapshot (clone/restore) or an image digest
 // and shape (cold start). Snapshot claims may be served from a configured warm
 // pool; cold claims verify the local image material before admission.
-func (sb *Sandboxes) AdmitClaim(ctx context.Context, principal authorization.Principal, key string, command operation.Intent) (operation.State, error) {
-	var empty operation.State
+func (sb *Sandboxes) AdmitClaim(ctx context.Context, principal authorization.Principal, key string, command workflow.Intent) (workflow.State, error) {
+	var empty workflow.State
 	if principal.TenantID == "" || principal.SandboxID != "" {
 		return empty, fmt.Errorf("%w: claim requires tenant authority without sandbox scope", errs.ErrInvalid)
 	}
@@ -69,7 +69,7 @@ func (sb *Sandboxes) AdmitClaim(ctx context.Context, principal authorization.Pri
 	}
 	admission := ClaimAdmission{
 		PreparedCommand: *prepared,
-		CallerRole:      operation.CallerRole(principal),
+		CallerRole:      workflow.CallerRole(principal),
 	}
 	// Drain closes admission for new claims.
 	if sb.admissionGate.Draining() {

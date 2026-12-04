@@ -8,8 +8,8 @@ import (
 	"reflect"
 
 	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/machine/internal/dbgen"
-	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/store"
 )
 
@@ -46,7 +46,7 @@ func LoadChildOperationInTx(ctx context.Context, tx *sql.Tx, parent, role string
 	if err != nil {
 		return ChildOperation{}, "", err
 	}
-	child, err := operation.NewInTx(tx).LoadProjectionSource(ctx, row.ChildOperationID.String)
+	child, err := workflow.NewInTx(tx).LoadProjectionSource(ctx, row.ChildOperationID.String)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return ChildOperation{}, row.Status, fmt.Errorf("%w: child operation missing", errs.ErrManualRecovery)
@@ -56,10 +56,10 @@ func LoadChildOperationInTx(ctx context.Context, tx *sql.Tx, parent, role string
 	childOp := ChildOperation{
 		ID:          row.ChildOperationID.String,
 		Kind:        row.ChildKind.String,
-		RequestHash: operation.Digest(operation.Encode(child.Request)),
+		RequestHash: workflow.Digest(workflow.Encode(child.Request)),
 		Candidate:   row.CandidateResourceID,
 	}
-	if operation.Digest(operation.Encode(childOp)) != row.InputHash {
+	if workflow.Digest(workflow.Encode(childOp)) != row.InputHash {
 		return childOp, row.Status, fmt.Errorf("%w: child operation checksum changed", errs.ErrManualRecovery)
 	}
 	return childOp, row.Status, nil
@@ -76,7 +76,7 @@ func RegisterChildOperation(ctx context.Context, tx *sql.Tx, target ChildOperati
 	childOp := ChildOperation{
 		ID:          request.Child.ID,
 		Kind:        request.Kind,
-		RequestHash: operation.Digest(operation.Encode(request.Request)),
+		RequestHash: workflow.Digest(workflow.Encode(request.Request)),
 		Candidate:   request.Candidate,
 	}
 	// The link step itself carries the child identity; the child-to-parent
@@ -85,7 +85,7 @@ func RegisterChildOperation(ctx context.Context, tx *sql.Tx, target ChildOperati
 	return store.RequireOne(dbgen.New(tx).InsertLinkStep(ctx, dbgen.InsertLinkStepParams{
 		OperationID:         target.OperationID,
 		StepKey:             key,
-		InputHash:           operation.Digest(operation.Encode(childOp)),
+		InputHash:           workflow.Digest(workflow.Encode(childOp)),
 		CandidateResourceID: request.Candidate,
 		ExpectedInstance:    target.ExpectedInstance,
 		ChildOperationID: sql.NullString{
@@ -109,7 +109,7 @@ func (childOp ChildOperation) Complete(ctx context.Context, tx *sql.Tx, parent, 
 	if !reflect.DeepEqual(current, childOp) {
 		return false, fmt.Errorf("child operation changed before completion")
 	}
-	if operation.IsTerminal(status) {
+	if workflow.IsTerminal(status) {
 		return false, nil
 	}
 	key := map[string]string{
@@ -128,15 +128,15 @@ func (childOp ChildOperation) Complete(ctx context.Context, tx *sql.Tx, parent, 
 	if key == "" {
 		return false, fmt.Errorf("unsupported child operation kind %q", childOp.Kind)
 	}
-	operations := operation.NewInTx(tx)
+	operations := workflow.NewInTx(tx)
 	childStatus, err := operations.StepStatus(ctx, childOp.ID, key)
 	if err != nil {
 		return false, err
 	}
-	if !operation.IsTerminal(childStatus) {
+	if !workflow.IsTerminal(childStatus) {
 		return false, errs.ErrInterrupted
 	}
-	if err = operations.CompletePendingLink(ctx, operation.LinkCompletion{
+	if err = operations.CompletePendingLink(ctx, workflow.LinkCompletion{
 		OperationID: parent,
 		StepKey:     "link:" + role,
 		Status:      childStatus,

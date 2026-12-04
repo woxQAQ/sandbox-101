@@ -13,9 +13,9 @@ import (
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
+	"github.com/woxQAQ/haven/internal/workflow"
 	loomtypes "github.com/woxQAQ/haven/loom/types"
 	"github.com/woxQAQ/haven/machine"
-	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/quota"
 	"github.com/woxQAQ/haven/store"
 	"github.com/woxQAQ/haven/types"
@@ -65,14 +65,14 @@ func TestRollbackRestoreRequiresParentSourceLease(t *testing.T) {
 				Mode: "none",
 			})
 			sandboxID := claim.Result.SandboxID
-			checkpoint, err := service.CommandAdmission.Execute(ctx, principal, "checkpoint", operation.Intent{
+			checkpoint, err := service.CommandAdmission.Execute(ctx, principal, "checkpoint", workflow.Intent{
 				Action:    "checkpoint",
 				SandboxID: sandboxID,
 			})
 			if err != nil {
 				t.Fatal(err)
 			}
-			parent, err := service.Lifecycle.AdmitRollback(ctx, principal, "rollback", operation.Intent{
+			parent, err := service.Lifecycle.AdmitRollback(ctx, principal, "rollback", workflow.Intent{
 				Action:       "rollback",
 				SandboxID:    sandboxID,
 				CheckpointID: checkpoint.Result.CheckpointID,
@@ -81,7 +81,7 @@ func TestRollbackRestoreRequiresParentSourceLease(t *testing.T) {
 				t.Fatalf("rollback admission = %q, want interrupted parent: %v", parent.ID, err)
 			}
 			if tc.unpublish {
-				if _, err := service.Lifecycle.AdmitCheckpointDelete(ctx, principal, "unpublish", operation.Intent{
+				if _, err := service.Lifecycle.AdmitCheckpointDelete(ctx, principal, "unpublish", workflow.Intent{
 					Action:       "checkpoint_delete",
 					CheckpointID: checkpoint.Result.CheckpointID,
 				}); err != nil {
@@ -116,7 +116,7 @@ func TestRollbackRestoreRequiresParentSourceLease(t *testing.T) {
 			if child, _, err := machine.LoadChildOperation(ctx, db, parent.ID, "restore"); !errors.Is(err, sql.ErrNoRows) {
 				t.Fatalf("restore child = %+v, want no link: %v", child, err)
 			}
-			if id, err := operation.New(db).OperationIDByTenantKey(ctx, principal.TenantID, parent.ID+":restore"); !errors.Is(err, sql.ErrNoRows) {
+			if id, err := workflow.New(db).OperationIDByTenantKey(ctx, principal.TenantID, parent.ID+":restore"); !errors.Is(err, sql.ErrNoRows) {
 				t.Fatalf("restore operation = %q, want no admission: %v", id, err)
 			}
 		})

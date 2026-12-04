@@ -11,7 +11,7 @@ import (
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
-	"github.com/woxQAQ/haven/operation"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/quota"
 	"github.com/woxQAQ/haven/sandbox"
 	"github.com/woxQAQ/haven/types"
@@ -29,7 +29,7 @@ func TestHavenForkRequiresExactlyOneSource(t *testing.T) {
 	}).Claim(t, "source", nil, egress.Policy{
 		Mode: "none",
 	})
-	checkpoint, err := service.CommandAdmission.Execute(ctx, principal, "checkpoint", operation.Intent{
+	checkpoint, err := service.CommandAdmission.Execute(ctx, principal, "checkpoint", workflow.Intent{
 		Action:    "checkpoint",
 		SandboxID: claim.Result.SandboxID,
 	})
@@ -51,7 +51,7 @@ func TestHavenForkRequiresExactlyOneSource(t *testing.T) {
 		return got
 	}
 	before := readTotals()
-	for _, command := range []operation.Intent{
+	for _, command := range []workflow.Intent{
 		{
 			Action: "fork",
 		},
@@ -84,7 +84,7 @@ func TestHavenForkRetainsForecastOnDamagedSnapshotProof(t *testing.T) {
 	}).Claim(t, "source", nil, egress.Policy{
 		Mode: "none",
 	})
-	checkpoint, err := service.CommandAdmission.Execute(ctx, principal, "checkpoint", operation.Intent{
+	checkpoint, err := service.CommandAdmission.Execute(ctx, principal, "checkpoint", workflow.Intent{
 		Action:    "checkpoint",
 		SandboxID: source.Result.SandboxID,
 	})
@@ -97,7 +97,7 @@ func TestHavenForkRetainsForecastOnDamagedSnapshotProof(t *testing.T) {
 		}
 		return nil
 	})
-	batch, err := service.Forks.AdmitFork(ctx, principal, "batch", operation.Intent{
+	batch, err := service.Forks.AdmitFork(ctx, principal, "batch", workflow.Intent{
 		Action:       "fork",
 		CheckpointID: checkpoint.Result.CheckpointID,
 		Count:        2,
@@ -164,7 +164,7 @@ func TestHavenForkBatchAdmissionIsAtomic(t *testing.T) {
 	if err := service.State.Database().QueryRow("SELECT COUNT(*) FROM operations").Scan(&before); err != nil {
 		t.Fatal(err)
 	}
-	acceptedOperation, err := service.Forks.AdmitFork(context.Background(), principal, "too-many", operation.Intent{
+	acceptedOperation, err := service.Forks.AdmitFork(context.Background(), principal, "too-many", workflow.Intent{
 		Action:    "fork",
 		SandboxID: source.Result.SandboxID,
 		Count:     2,

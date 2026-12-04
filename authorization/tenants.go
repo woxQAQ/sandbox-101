@@ -5,20 +5,25 @@ import (
 	"database/sql"
 	"fmt"
 
-	"github.com/woxQAQ/haven/execution"
 	"github.com/woxQAQ/haven/internal/errs"
 	"github.com/woxQAQ/haven/store"
 	"github.com/woxQAQ/haven/types"
 )
 
+// AdmissionChecker verifies that control-plane writes are currently permitted.
+type AdmissionChecker interface {
+	// Check rejects new durable effects when the daemon is closing or in manual recovery.
+	Check() error
+}
+
 // Tenants manages credentials and admission budgets.
 type Tenants struct {
 	database      store.TransactionalDB
-	admissionGate execution.AdmissionGate
+	admissionGate AdmissionChecker
 }
 
 type TenantDependencies struct {
-	AdmissionGate execution.AdmissionGate
+	AdmissionGate AdmissionChecker
 }
 
 func NewTenants(database store.TransactionalDB, dependencies TenantDependencies) *Tenants {
@@ -35,7 +40,11 @@ func (t *Tenants) PutTenant(ctx context.Context, principal Principal, tenant typ
 	if tenant.ID == "" || tenant.Token == "" || tenant.MaxSandboxes < 0 || tenant.MaxStorageMiB < 0 {
 		return types.Tenant{}, fmt.Errorf("%w: tenant administration requires token and finite budgets", errs.ErrInvalid)
 	}
-	if err := store.WithWriteTxIf(ctx, t.database, t.admissionGate.Check, func(tx *sql.Tx) error {
+	var check func() error
+	if t.admissionGate != nil {
+		check = t.admissionGate.Check
+	}
+	if err := store.WithWriteTxIf(ctx, t.database, check, func(tx *sql.Tx) error {
 		return New(tx).PutTenant(ctx, tenant.ID, tenant.Token, Limits{
 			MaxSandboxes:  tenant.MaxSandboxes,
 			MaxStorageMiB: tenant.MaxStorageMiB,

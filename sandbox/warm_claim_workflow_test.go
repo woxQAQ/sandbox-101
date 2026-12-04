@@ -14,9 +14,9 @@ import (
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
+	"github.com/woxQAQ/haven/internal/workflow"
 	loomtypes "github.com/woxQAQ/haven/loom/types"
 	"github.com/woxQAQ/haven/machine"
-	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/quota"
 	"github.com/woxQAQ/haven/supply"
 )
@@ -29,7 +29,7 @@ func TestWarmClaimResumesAfterUnknownObservation(t *testing.T) {
 	principal := authorization.Principal{
 		TenantID: "tenant",
 	}
-	refill, err := service.CommandAdmission.Execute(ctx, principal, "refill", operation.Intent{
+	refill, err := service.CommandAdmission.Execute(ctx, principal, "refill", workflow.Intent{
 		Action:     "refill",
 		SnapshotID: testapp.WarmSnapshot(t, service),
 	})
@@ -40,12 +40,12 @@ func TestWarmClaimResumesAfterUnknownObservation(t *testing.T) {
 	runtime.Mu.Lock()
 	runtime.InspectError = errors.New("fixture observation unavailable")
 	runtime.Mu.Unlock()
-	command := operation.Intent{
+	command := workflow.Intent{
 		Action:     "claim",
 		SnapshotID: testapp.WarmSnapshot(t, service),
 	}
 	pending, err := service.CommandAdmission.Execute(ctx, principal, "claim", command)
-	if !errors.Is(err, errs.ErrUnknown) || pending.ID == "" || operation.IsTerminal(pending.Status) {
+	if !errors.Is(err, errs.ErrUnknown) || pending.ID == "" || workflow.IsTerminal(pending.Status) {
 		t.Fatalf("unconfirmed warm activation returned status %q, err %v", pending.Status, err)
 	}
 	db := service.State.Database()
@@ -79,7 +79,7 @@ func TestWarmFallbackRequiresOriginalClaimLease(t *testing.T) {
 		TenantID: "tenant",
 	}
 	snapshotID := testapp.WarmSnapshot(t, service)
-	refill, err := service.CommandAdmission.Execute(ctx, tenant, "refill", operation.Intent{
+	refill, err := service.CommandAdmission.Execute(ctx, tenant, "refill", workflow.Intent{
 		Action:     "refill",
 		SnapshotID: snapshotID,
 	})
@@ -113,7 +113,7 @@ func TestWarmFallbackRequiresOriginalClaimLease(t *testing.T) {
 		}
 		return nil
 	})
-	claim, err := service.CommandAdmission.Execute(ctx, tenant, "claim", operation.Intent{
+	claim, err := service.CommandAdmission.Execute(ctx, tenant, "claim", workflow.Intent{
 		Action:     "claim",
 		SnapshotID: snapshotID,
 	})
@@ -163,7 +163,7 @@ func TestWarmFallbackRequiresOriginalClaimLease(t *testing.T) {
 	if child, _, err := machine.LoadChildOperation(ctx, db, claim.ID, "fallback"); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatalf("unexpected fallback link: %q, %v", child.ID, err)
 	}
-	if id, err := operation.New(db).OperationIDByTenantKey(ctx, tenant.TenantID, claim.ID+":fallback"); !errors.Is(err, sql.ErrNoRows) {
+	if id, err := workflow.New(db).OperationIDByTenantKey(ctx, tenant.TenantID, claim.ID+":fallback"); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatalf("unexpected fallback operation: %q, %v", id, err)
 	}
 	if after := counts(); after != before {
@@ -185,7 +185,7 @@ func TestHavenWarmClaimAndFallback(t *testing.T) {
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 			defer cancel()
-			refill, err := service.CommandAdmission.Execute(ctx, principal, "refill", operation.Intent{
+			refill, err := service.CommandAdmission.Execute(ctx, principal, "refill", workflow.Intent{
 				Action:     "refill",
 				SnapshotID: testapp.WarmSnapshot(t, service),
 			})
@@ -209,7 +209,7 @@ func TestHavenWarmClaimAndFallback(t *testing.T) {
 					return nil
 				}
 			}
-			command := operation.Intent{
+			command := workflow.Intent{
 				Action:     "claim",
 				SnapshotID: testapp.WarmSnapshot(t, service),
 				Policy: egress.Policy{
@@ -218,7 +218,7 @@ func TestHavenWarmClaimAndFallback(t *testing.T) {
 			}
 			admitted, err := service.CommandAdmission.Execute(ctx, principal, "claim", command)
 			if fallback {
-				if !errors.Is(err, errs.ErrInterrupted) || operation.IsTerminal(admitted.Status) {
+				if !errors.Is(err, errs.ErrInterrupted) || workflow.IsTerminal(admitted.Status) {
 					t.Fatalf("expected interruption after warm release, got %+v, %v", admitted, err)
 				}
 			} else if err != nil {
@@ -227,7 +227,7 @@ func TestHavenWarmClaimAndFallback(t *testing.T) {
 			if _, status, err := supply.LoadPoolReservation(ctx, service.State.Database(), refill.ID); err != nil || status == "ready" {
 				t.Fatalf("expected retired refill slot, got status %q: %v", status, err)
 			}
-			if _, err = service.CommandAdmission.Execute(ctx, principal, "unpublish-after-claim", operation.Intent{
+			if _, err = service.CommandAdmission.Execute(ctx, principal, "unpublish-after-claim", workflow.Intent{
 				Action:       "checkpoint_delete",
 				CheckpointID: command.SnapshotID,
 			}); err != nil {
@@ -278,7 +278,7 @@ func TestHavenWarmClaimAndFallback(t *testing.T) {
 			if err := tx.Commit(); err != nil {
 				t.Fatal(err)
 			}
-			released, err := service.CommandAdmission.Execute(ctx, principal, "release", operation.Intent{
+			released, err := service.CommandAdmission.Execute(ctx, principal, "release", workflow.Intent{
 				Action:    "release",
 				SandboxID: sandbox.ID,
 			})

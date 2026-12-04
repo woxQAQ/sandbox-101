@@ -10,17 +10,17 @@ import (
 
 	"github.com/woxQAQ/haven/credentials"
 	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/workflow"
 	loomtypes "github.com/woxQAQ/haven/loom/types"
 	"github.com/woxQAQ/haven/machine"
-	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/ownership"
 	"github.com/woxQAQ/haven/quota"
 )
 
 // admitInTx installs a provision after the caller verifies its sources and
 // funds it from fresh capacity or the fork forecast in this transaction.
-func (p *Provisioner) admitInTx(ctx context.Context, tx *sql.Tx, admission ProvisionAdmission, budget provisionBudget) (operation.State, error) {
-	var empty operation.State
+func (p *Provisioner) admitInTx(ctx context.Context, tx *sql.Tx, admission ProvisionAdmission, budget provisionBudget) (workflow.State, error) {
+	var empty workflow.State
 	slot, err := machine.AvailableNetworkSlot(ctx, tx)
 	if err != nil {
 		return empty, err
@@ -40,9 +40,9 @@ func (p *Provisioner) admitInTx(ctx context.Context, tx *sql.Tx, admission Provi
 	if admission.Claim != nil {
 		role = admission.Claim.CallerRole
 	}
-	if err := operation.NewInTx(tx).RecordAdmission(ctx, operation.Admission{
+	if err := workflow.NewInTx(tx).RecordAdmission(ctx, workflow.Admission{
 		ID:         accepted.ID,
-		ScopeKind:  operation.ScopeTenant,
+		ScopeKind:  workflow.ScopeTenant,
 		ScopeID:    input.TenantID,
 		Key:        accepted.Key,
 		CallerRole: role,
@@ -90,13 +90,13 @@ func (p *Provisioner) provisionCandidate(admission ProvisionAdmission, budget pr
 	if admission.Restore != nil {
 		restore = &admission.Restore.source
 	}
-	accepted := operation.State{
-		ID:     operation.NewID("op-"),
+	accepted := workflow.State{
+		ID:     workflow.NewID("op-"),
 		Key:    request.Key,
 		Status: "pending",
-		Result: operation.Result{
-			SandboxID: operation.NewID("sandbox_"),
-			VMID:      operation.NewID("vm-"),
+		Result: workflow.Result{
+			SandboxID: workflow.NewID("sandbox_"),
+			VMID:      workflow.NewID("vm-"),
 		},
 	}
 	if target != nil {
@@ -108,10 +108,10 @@ func (p *Provisioner) provisionCandidate(admission ProvisionAdmission, budget pr
 	}
 	resource := loomtypes.Resource{
 		VMID:         accepted.Result.VMID,
-		Instance:     operation.NewID("run-"),
+		Instance:     workflow.NewID("run-"),
 		Config:       spec.Config(),
 		Slot:         slot,
-		NetworkToken: operation.NewID("net-"),
+		NetworkToken: workflow.NewID("net-"),
 	}
 	resource.Dir = filepath.Join(p.store.Directory, "vms", resource.VMID)
 	resource.Disk = filepath.Join(resource.Dir, "disks", accepted.ID+".raw")
@@ -273,7 +273,7 @@ func reserveProvisionResources(ctx context.Context, tx *sql.Tx, operationID stri
 	return nil
 }
 
-func (p *Provisioner) admitProvisionActivation(ctx context.Context, tx *sql.Tx, admission ProvisionAdmission, accepted operation.State, input machine.ResourceInput) error {
+func (p *Provisioner) admitProvisionActivation(ctx context.Context, tx *sql.Tx, admission ProvisionAdmission, accepted workflow.State, input machine.ResourceInput) error {
 	claim, target := admission.Claim, admission.Target
 	var activation *Settings
 	if target != nil {

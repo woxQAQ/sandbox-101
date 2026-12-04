@@ -9,8 +9,8 @@ import (
 	"time"
 
 	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/machine"
-	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/ownership"
 	"github.com/woxQAQ/haven/quota"
 	"github.com/woxQAQ/haven/store"
@@ -65,7 +65,7 @@ func poolReservation(ctx context.Context, tx *sql.Tx, step SupplyStep) (PoolRese
 	}
 	child, childStatus, err := machine.LoadChildOperationInTx(ctx, tx, step.OperationID, "clone")
 	if errors.Is(err, sql.ErrNoRows) {
-		if operation.IsTerminal(step.Status) {
+		if workflow.IsTerminal(step.Status) {
 			return member, "failed", nil
 		}
 		return member, "pending", nil
@@ -93,7 +93,7 @@ func poolReservation(ctx context.Context, tx *sql.Tx, step SupplyStep) (PoolRese
 		}
 		return member, "cleanup", nil
 	}
-	if !operation.IsTerminal(step.Status) || childStatus != "succeeded" {
+	if !workflow.IsTerminal(step.Status) || childStatus != "succeeded" {
 		return member, "pending", nil
 	}
 	count, err := dbgen.New(tx).CountWarmHolder(ctx, step.OperationID)

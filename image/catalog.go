@@ -9,10 +9,10 @@ import (
 	"reflect"
 
 	"github.com/woxQAQ/haven/image/internal/dbgen"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/loom"
 	"github.com/woxQAQ/haven/loom/host"
 	"github.com/woxQAQ/haven/loom/imageimport"
-	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/store"
 )
 
@@ -45,7 +45,7 @@ func readManifest(ctx context.Context, q *dbgen.Queries, hash string, manifest *
 	if err != nil {
 		return err
 	}
-	if operation.Digest(row.Manifest) != hash {
+	if workflow.Digest(row.Manifest) != hash {
 		return fmt.Errorf("image manifest changed for %s", hash)
 	}
 	return json.Unmarshal(row.Manifest, manifest)
@@ -62,9 +62,9 @@ type ImportIntentIdentity struct {
 // image's ordered devices, layers, tools and file digests in the caller's
 // transaction. The occupancy identity guards the single-row handover.
 func PublishManifest(ctx context.Context, tx *sql.Tx, m host.ImageManifest, intent ImportIntentIdentity) error {
-	doc := operation.Encode(m)
-	hash := operation.Digest(doc)
-	if hash == "" || hash != operation.Digest(doc) {
+	doc := workflow.Encode(m)
+	hash := workflow.Digest(doc)
+	if hash == "" || hash != workflow.Digest(doc) {
 		return fmt.Errorf("image manifest identity changed")
 	}
 	if len(m.Layers) != len(m.DiffIDs) || (m.Layers == nil) != (m.DiffIDs == nil) || m.Files == nil {
@@ -98,7 +98,7 @@ func StageFixtureOccupancy(ctx context.Context, tx *sql.Tx, m host.ImageManifest
 			Valid:  true,
 		},
 		Layout:    "fixture",
-		InputHash: operation.Digest(operation.Encode(m)),
+		InputHash: workflow.Digest(workflow.Encode(m)),
 	}))
 }
 
@@ -161,7 +161,7 @@ func fundedCaches(ctx context.Context, query store.DBTX, operationID string) ([]
 
 func decodeCacheWitness(doc []byte, hash string) (imageimport.ImageCacheWitness, error) {
 	var w imageimport.ImageCacheWitness
-	if operation.Digest(doc) != hash {
+	if workflow.Digest(doc) != hash {
 		return w, fmt.Errorf("cache witness changed")
 	}
 	if err := json.Unmarshal(doc, &w); err != nil {

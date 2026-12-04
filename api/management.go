@@ -8,8 +8,8 @@ import (
 	"github.com/woxQAQ/haven/authorization"
 	"github.com/woxQAQ/haven/gc"
 	"github.com/woxQAQ/haven/image"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/localuds"
-	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/supply"
 	"github.com/woxQAQ/haven/types"
 )
@@ -18,7 +18,7 @@ import (
 // administrator socket. Authentication comes from the unix peer, not tokens.
 type ManagementServices struct {
 	Node             NodeControl
-	OperationMonitor *operation.Monitor
+	OperationMonitor *workflow.Monitor
 	Images           *image.Images
 	GC               *gc.Collector
 	SupplyCleanup    *supply.SupplyCleanup
@@ -81,7 +81,7 @@ func (s ManagementServices) manage(c *gin.Context) {
 	}
 	ctx := c.Request.Context()
 	principal := principal(c)
-	var accepted operation.State
+	var accepted workflow.State
 	var err error
 	switch request.Action {
 	case types.ManagementActionImport:
@@ -147,7 +147,7 @@ func (s ManagementServices) manage(c *gin.Context) {
 
 // managementView projects the durable operation state onto the local
 // administration shape; no transport error data exists on this socket.
-func managementView(value operation.State) types.ManagementOperation {
+func managementView(value workflow.State) types.ManagementOperation {
 	return types.ManagementOperation{
 		ID:     value.ID,
 		Key:    value.Key,

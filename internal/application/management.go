@@ -2,15 +2,15 @@ package application
 
 import (
 	"github.com/woxQAQ/haven/authorization"
-	"github.com/woxQAQ/haven/execution"
 	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/types"
 )
 
 // NodeControl exposes node status inspection and admission draining over the
 // shared control-plane admission gate.
 type NodeControl struct {
-	admission execution.AdmissionGate
+	admission workflow.AdmissionGate
 }
 
 // Status reports the store's recovery-review state and whether admission is draining.

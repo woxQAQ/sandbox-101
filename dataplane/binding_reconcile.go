@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/woxQAQ/haven/authorization"
-	"github.com/woxQAQ/haven/operation"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/sandbox"
 	"github.com/woxQAQ/haven/types"
 )
@@ -60,7 +60,7 @@ func (p *Plane) ReconcileBindings() error {
 	return nil
 }
 
-func (p *Plane) waitRestartBinding(ctx context.Context, view types.Sandbox, settings sandbox.Settings) (operation.State, error) {
+func (p *Plane) waitRestartBinding(ctx context.Context, view types.Sandbox, settings sandbox.Settings) (workflow.State, error) {
 	env := map[string]types.EnvVar{}
 	for name, value := range settings.Env {
 		env[name] = types.EnvVar{
@@ -78,7 +78,7 @@ func (p *Plane) waitRestartBinding(ctx context.Context, view types.Sandbox, sett
 	}
 	accepted, err := p.sandboxes.AdmitConfigure(ctx, authorization.Principal{
 		TenantID: view.TenantID,
-	}, "rebind:"+p.epoch+":"+view.ID+":"+settings.Generation, operation.Intent{
+	}, "rebind:"+p.epoch+":"+view.ID+":"+settings.Generation, workflow.Intent{
 		Action:             "configure",
 		SandboxID:          view.ID,
 		ObservedGeneration: settings.Generation,

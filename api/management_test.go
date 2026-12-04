@@ -11,11 +11,10 @@ import (
 	"testing"
 
 	"github.com/woxQAQ/haven/api"
-	"github.com/woxQAQ/haven/execution"
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/localuds"
-	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/types"
 )
 
@@ -23,7 +22,7 @@ func TestManagementWaitForFailedImport(t *testing.T) {
 	app, _ := testapp.ColdService(t, nil)
 	id, options := testfixture.SeedPendingImageImport(t, app.State)
 	input := types.ImageImport(options)
-	body := operation.Encode(types.ManagementRequest{
+	body := workflow.Encode(types.ManagementRequest{
 		Action: types.ManagementActionImport,
 		Key:    "original",
 		Import: &input,
@@ -52,7 +51,7 @@ func TestManagementWaitForFailedImport(t *testing.T) {
 	// that row, while the worker reader still reports custody.
 	ctx, cancel := context.WithCancel(peer)
 	defer cancel()
-	services.OperationMonitor = operation.NewMonitor(app.State.Database(), cancelDuringCustody{cancel})
+	services.OperationMonitor = workflow.NewMonitor(app.State.Database(), cancelDuringCustody{cancel})
 	post(ctx, 503, types.CodeUnknown, "operation wait ended")
 
 	recorder := httptest.NewRecorder()
@@ -71,14 +70,14 @@ type cancelDuringCustody struct {
 	cancel context.CancelFunc
 }
 
-func (c cancelDuringCustody) State(string) execution.WorkerState {
+func (c cancelDuringCustody) State(string) workflow.WorkerState {
 	c.cancel()
-	return execution.WorkerState{
+	return workflow.WorkerState{
 		Active: true,
 	}
 }
 
-func (cancelDuringCustody) Notify() <-chan struct{} {
+func (cancelDuringCustody) Notify(string) <-chan struct{} {
 	return nil
 }
 

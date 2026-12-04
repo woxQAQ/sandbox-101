@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/woxQAQ/haven/egress"
-	"github.com/woxQAQ/haven/operation"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/sandbox/internal/dbgen"
 	"github.com/woxQAQ/haven/store"
 )
@@ -68,7 +68,7 @@ func insertSettings(ctx context.Context, tx *sql.Tx, id string, s Settings) erro
 	return store.RequireOne(dbgen.New(tx).InsertSandboxSettings(ctx, dbgen.InsertSandboxSettingsParams{
 		ID:                 id,
 		SettingsGeneration: optionalID(s.Generation),
-		Settings:           operation.Encode(s),
+		Settings:           workflow.Encode(s),
 	}))
 }
 
@@ -77,7 +77,7 @@ func matchSettings(ctx context.Context, tx *sql.Tx, id string, expected Settings
 	if err != nil {
 		return err
 	}
-	if !bytes.Equal(operation.Encode(current), operation.Encode(expected)) {
+	if !bytes.Equal(workflow.Encode(current), workflow.Encode(expected)) {
 		return fmt.Errorf("sandbox %s settings changed", id)
 	}
 	return nil
@@ -90,7 +90,7 @@ func replaceSettings(ctx context.Context, tx *sql.Tx, id string, before, after S
 	if err := store.RequireOne(dbgen.New(tx).ReplaceSettings(ctx, dbgen.ReplaceSettingsParams{
 		ID:                   id,
 		SettingsGeneration:   optionalID(after.Generation),
-		Settings:             operation.Encode(after),
+		Settings:             workflow.Encode(after),
 		SettingsGeneration_2: optionalID(before.Generation),
 	})); err != nil {
 		return err

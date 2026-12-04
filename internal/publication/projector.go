@@ -8,7 +8,7 @@ import (
 
 	"github.com/woxQAQ/haven/authorization"
 	"github.com/woxQAQ/haven/internal/errs"
-	operation "github.com/woxQAQ/haven/operation"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/sandbox"
 	"github.com/woxQAQ/haven/types"
 )
@@ -17,11 +17,11 @@ import (
 // Terminal views are frozen before commit; later queries read that publication.
 // Diagnostics, HTTP errors and bearer tokens are outside the persisted view.
 func Project(ctx context.Context, q *sql.Tx, id string) (types.Operation, error) {
-	out, result, err := operation.ProjectionHeader(ctx, q, id)
+	out, result, err := workflow.ProjectionHeader(ctx, q, id)
 	if err != nil {
 		return out, err
 	}
-	if !operation.IsTerminal(out.Status) {
+	if !workflow.IsTerminal(out.Status) {
 		return out, nil
 	}
 	switch {
@@ -34,7 +34,7 @@ func Project(ctx context.Context, q *sql.Tx, id string) (types.Operation, error)
 			return out, fmt.Errorf("%w: successful fork lacks its completed batch", errs.ErrManualRecovery)
 		}
 		for _, branch := range group.State.Batch.Branches {
-			child, err := operation.LoadTerminalViewInTx(ctx, q, branch.Child.ID)
+			child, err := workflow.LoadTerminalViewInTx(ctx, q, branch.Child.ID)
 			if err != nil {
 				return out, err
 			}
@@ -78,5 +78,5 @@ func Project(ctx context.Context, q *sql.Tx, id string) (types.Operation, error)
 			return out, err
 		}
 	}
-	return out, operation.ValidateDelivery(out)
+	return out, workflow.ValidateDelivery(out)
 }

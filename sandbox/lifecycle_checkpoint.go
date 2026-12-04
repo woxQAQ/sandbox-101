@@ -10,8 +10,8 @@ import (
 
 	"github.com/woxQAQ/haven/authorization"
 	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/machine"
-	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/sandbox/internal/dbgen"
 	"github.com/woxQAQ/haven/store"
 	"github.com/woxQAQ/haven/types"
@@ -107,7 +107,7 @@ func checkpointForCapture(ctx context.Context, tx *sql.Tx, tenant, snapshotID, c
 	if err != nil {
 		return Checkpoint{}, err
 	}
-	created, _, err := operation.NewInTx(tx).Times(ctx, captureOperation)
+	created, _, err := workflow.NewInTx(tx).Times(ctx, captureOperation)
 	if err != nil {
 		return Checkpoint{}, err
 	}
@@ -139,8 +139,8 @@ func listPublicSnapshots(ctx context.Context, query store.TransactionalDB, tenan
 	return out, nil
 }
 
-func (l *Lifecycle) AdmitCheckpointDelete(ctx context.Context, principal authorization.Principal, key string, command operation.Intent) (operation.State, error) {
-	var empty operation.State
+func (l *Lifecycle) AdmitCheckpointDelete(ctx context.Context, principal authorization.Principal, key string, command workflow.Intent) (workflow.State, error) {
+	var empty workflow.State
 	if principal.TenantID == "" || principal.SandboxID != "" || key == "" || len(key) > 256 || command.Action != "checkpoint_delete" || command.CheckpointID == "" {
 		return empty, fmt.Errorf("%w: checkpoint deletion requires tenant authority, checkpoint and key", errs.ErrInvalid)
 	}
@@ -153,40 +153,40 @@ func (l *Lifecycle) AdmitCheckpointDelete(ctx context.Context, principal authori
 	if err != nil {
 		return empty, errs.ErrNotFound
 	}
-	var record operation.State
+	var record workflow.State
 	if err = store.WithWriteTxIf(ctx, l.store.Database, l.admissionGate.Check, func(tx *sql.Tx) error {
 		publication, err := l.proofs.Snapshots().LoadPublishedForDeleteInTx(ctx, tx, checkpoint.TenantID, checkpoint.SnapshotID)
 		if err != nil {
 			return err
 		}
-		record = operation.State{
-			ID:     operation.NewID("op-"),
+		record = workflow.State{
+			ID:     workflow.NewID("op-"),
 			Key:    key,
 			Status: "succeeded",
-			Result: operation.Result{
+			Result: workflow.Result{
 				CheckpointID: checkpoint.ID,
 				SnapshotID:   checkpoint.SnapshotID,
 				SandboxID:    checkpoint.SandboxID,
 			},
 		}
-		frozen := operation.CommandRequest(operation.SanitizedCommand(command))
-		input := operation.Encode(struct {
+		frozen := workflow.CommandRequest(workflow.SanitizedCommand(command))
+		input := workflow.Encode(struct {
 			Checkpoint  Checkpoint
 			Publication machine.SnapshotSource
 		}{checkpoint, publication})
-		operations := operation.NewInTx(tx)
-		if err = operations.RecordAdmission(ctx, operation.Admission{
+		operations := workflow.NewInTx(tx)
+		if err = operations.RecordAdmission(ctx, workflow.Admission{
 			ID:         record.ID,
 			ScopeKind:  "tenant",
 			ScopeID:    principal.TenantID,
 			Key:        key,
-			CallerRole: operation.CallerRole(principal),
+			CallerRole: workflow.CallerRole(principal),
 			Request:    frozen,
 			Result:     record.Result,
 		}); err != nil {
 			return err
 		}
-		if err = operation.InsertPhaseStep(ctx, tx, operation.PhaseIntent{
+		if err = workflow.InsertPhaseStep(ctx, tx, workflow.PhaseIntent{
 			OperationID:         record.ID,
 			StepKey:             "checkpoint_delete",
 			Action:              "checkpoint_delete",
@@ -209,14 +209,14 @@ func (l *Lifecycle) AdmitCheckpointDelete(ctx context.Context, principal authori
 			ResourceKind: "snapshot",
 			ResourceID:   checkpoint.SnapshotID,
 			StepKey:      "checkpoint_delete",
-			WitnessHash:  operation.Digest(operation.Encode(publication)),
+			WitnessHash:  workflow.Digest(workflow.Encode(publication)),
 		})); err != nil {
 			return err
 		}
 		if err = l.fault("checkpoint_delete_before_commit"); err != nil {
 			return err
 		}
-		return l.finalizer.Apply(ctx, tx, operation.SucceedWithResult(record.ID, record.Result))
+		return l.finalizer.Apply(ctx, tx, workflow.SucceedWithResult(record.ID, record.Result))
 	}); err != nil {
 		return empty, err
 	}
@@ -225,8 +225,8 @@ func (l *Lifecycle) AdmitCheckpointDelete(ctx context.Context, principal authori
 
 // A paused checkpoint adds a binding to the proven sleep publication. It does
 // not launch, capture or renew the source and cannot infer a missing pause receipt.
-func (l *Lifecycle) admitPausedCheckpoint(ctx context.Context, principal authorization.Principal, parent operation.State, input LifecycleInput) (operation.State, error) {
-	var empty operation.State
+func (l *Lifecycle) admitPausedCheckpoint(ctx context.Context, principal authorization.Principal, parent workflow.State, input LifecycleInput) (workflow.State, error) {
+	var empty workflow.State
 	if err := store.WithWriteTxIf(ctx, l.store.Database, l.admissionGate.Check, func(tx *sql.Tx) error {
 		current, err := LoadSandbox(ctx, tx, input.Sandbox.ID, input.OwnerTenantID)
 		if err != nil {
@@ -271,21 +271,21 @@ func (l *Lifecycle) admitPausedCheckpoint(ctx context.Context, principal authori
 		parent.Status = "succeeded"
 		parent.Result.SnapshotID = cp.SnapshotID
 		parent.Result.CheckpointID = cp.SnapshotID
-		frozen := operation.CommandRequest(input.Command)
-		payload := operation.Encode(input)
-		operations := operation.NewInTx(tx)
-		if err = operations.RecordAdmission(ctx, operation.Admission{
+		frozen := workflow.CommandRequest(input.Command)
+		payload := workflow.Encode(input)
+		operations := workflow.NewInTx(tx)
+		if err = operations.RecordAdmission(ctx, workflow.Admission{
 			ID:         parent.ID,
 			ScopeKind:  "tenant",
 			ScopeID:    input.RequestTenantID,
 			Key:        parent.Key,
-			CallerRole: operation.CallerRole(principal),
+			CallerRole: workflow.CallerRole(principal),
 			Request:    frozen,
 			Result:     parent.Result,
 		}); err != nil {
 			return err
 		}
-		if err = operation.InsertPhaseStep(ctx, tx, operation.PhaseIntent{
+		if err = workflow.InsertPhaseStep(ctx, tx, workflow.PhaseIntent{
 			OperationID:         parent.ID,
 			StepKey:             "lifecycle",
 			Action:              "checkpoint",
@@ -306,7 +306,7 @@ func (l *Lifecycle) admitPausedCheckpoint(ctx context.Context, principal authori
 		if err = l.fault("paused_checkpoint_before_commit"); err != nil {
 			return err
 		}
-		return l.finalizer.Apply(ctx, tx, operation.SucceedWithResult(parent.ID, parent.Result))
+		return l.finalizer.Apply(ctx, tx, workflow.SucceedWithResult(parent.ID, parent.Result))
 	}); err != nil {
 		return empty, err
 	}

@@ -9,10 +9,9 @@ import (
 	"reflect"
 
 	"github.com/woxQAQ/haven/ephemeral"
-	"github.com/woxQAQ/haven/execution"
 	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/machine"
-	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/ownership"
 	"github.com/woxQAQ/haven/quota"
 	"github.com/woxQAQ/haven/sandbox/internal/dbgen"
@@ -35,10 +34,10 @@ type WarmClaimDependencies struct {
 type WarmClaims struct {
 	store                 store.Handle
 	ctx                   context.Context
-	admissionGate         execution.AdmissionGate
-	sandboxConfigLocks    *execution.KeyedLocks[string]
-	sandboxLifecycleLocks *execution.KeyedLocks[string]
-	workers               *execution.Workers
+	admissionGate         workflow.AdmissionGate
+	sandboxConfigLocks    *workflow.KeyedLocks[string]
+	sandboxLifecycleLocks *workflow.KeyedLocks[string]
+	dispatcher            *workflow.Dispatcher
 	registry              *ephemeral.Registry
 	proofs                machine.ResourceProofs
 	activations           *Activations
@@ -48,18 +47,18 @@ type WarmClaims struct {
 	childOperations       *machine.ChildOperations
 	warmQueue             *supply.WarmQueue
 	faultPoint            func(string) error
-	finalizer             *operation.Finalizer
+	finalizer             *workflow.Finalizer
 }
 
 func NewWarmClaims(state *store.State, dependencies WarmClaimDependencies, fault func(string) error) *WarmClaims {
 	rt := dependencies.Runtime
 	return &WarmClaims{
 		store:                 state.Handle(),
-		ctx:                   rt.Workers.Context(),
+		ctx:                   rt.Lifetime.Context(),
 		admissionGate:         rt.AdmissionGate,
-		sandboxConfigLocks:    rt.SandboxConfigLocks,
-		sandboxLifecycleLocks: rt.SandboxLifecycleLocks,
-		workers:               rt.Workers,
+		sandboxConfigLocks:    dependencies.SandboxConfigLocks,
+		sandboxLifecycleLocks: dependencies.SandboxLifecycleLocks,
+		dispatcher:            rt.Dispatcher,
 		registry:              dependencies.Registry,
 		proofs:                dependencies.Proofs,
 		activations:           dependencies.Activations,
@@ -69,7 +68,7 @@ func NewWarmClaims(state *store.State, dependencies WarmClaimDependencies, fault
 		childOperations:       dependencies.ChildOperations,
 		warmQueue:             dependencies.WarmQueue,
 		faultPoint:            fault,
-		finalizer:             dependencies.Finalizer,
+		finalizer:             rt.Finalizer,
 	}
 }
 
@@ -78,26 +77,6 @@ func (wc *WarmClaims) fault(point string) error {
 		return wc.faultPoint(point)
 	}
 	return nil
-}
-
-// dispatch runs one warm claim in a deduplicated worker. A previous run of
-// this same operation may have armed a direct policy retirement and crashed
-// mid-teardown, and a pending direct_policy cleanup blocks activation
-// (VerifyActivation refuses the VM), so the retirement debt is settled first
-// and exclusively. Only an operation without pending retirement proceeds to
-// the claim state machine; the startup/periodic reconcile routes enforce the
-// same order.
-func (wc *WarmClaims) dispatch(id string) {
-	if wc.store.ManualRecovery {
-		return
-	}
-	wc.workers.Start(id, func() error {
-		if handled, err := wc.directPolicies.ResumePendingRetirement(wc.ctx, id); handled || err != nil {
-			return err
-		}
-		_, err := wc.Resume(id)
-		return err
-	})
 }
 
 func (wc *WarmClaims) Resume(id string) (bool, error) {
@@ -149,7 +128,7 @@ func (wc *WarmClaims) runResource(childOp machine.ChildOperation) error {
 
 type WarmClaimInput struct {
 	RequestTenantID string                 `json:"request_tenant_id"`
-	Command         operation.Intent       `json:"command"`
+	Command         workflow.Intent        `json:"command"`
 	PoolID          string                 `json:"pool_id"`
 	Pool            supply.PoolReservation `json:"pool"`
 	Source          machine.ResourceStep   `json:"source"`
@@ -233,14 +212,14 @@ func LoadWarmClaimInTx(ctx context.Context, query *sql.Tx, id string) (WarmClaim
 	if record.SourceOperationID != anchors.Refill {
 		return step, fmt.Errorf("%w: warm claim refill anchor changed", errs.ErrManualRecovery)
 	}
-	if operation.Digest(row.Activation) != row.ActivationHash {
+	if workflow.Digest(row.Activation) != row.ActivationHash {
 		return step, fmt.Errorf("warm claim activation or request changed")
 	}
 	var activation ActivationInput
 	if err = json.Unmarshal(row.Activation, &activation); err != nil {
 		return step, err
 	}
-	parent, err := operation.NewInTx(query).LoadProjectionSource(ctx, id)
+	parent, err := workflow.NewInTx(query).LoadProjectionSource(ctx, id)
 	if err != nil {
 		return step, err
 	}
@@ -278,7 +257,7 @@ func LoadWarmClaimInTx(ctx context.Context, query *sql.Tx, id string) (WarmClaim
 	}
 	step.Hash, step.Status = record.InputHash, record.Status
 	step.State.Phase = warmClaimPhase(record.Phase.String)
-	if operation.Digest(operation.Encode(step.Input)) != step.Hash {
+	if workflow.Digest(workflow.Encode(step.Input)) != step.Hash {
 		return step, fmt.Errorf("warm claim checksum changed")
 	}
 	switch step.State.Phase {
@@ -343,7 +322,7 @@ func validateWarmSlotDestination(ctx context.Context, tx *sql.Tx, resource machi
 	if err != nil {
 		return err
 	}
-	if operation.IsTerminal(parent.Status) || parent.State.Phase != warmFailed || destination.Kind != "claim" || destination.ID != parent.Input.Pool.SandboxID || destination.ID != resource.Input.SandboxID || parent.Input.Source.OperationID != resource.Input.SourceOperation || parent.Input.Source.State.Witness != resource.ExpectedInstance || parent.Input.Pool.TenantID != resource.Input.TenantID {
+	if workflow.IsTerminal(parent.Status) || parent.State.Phase != warmFailed || destination.Kind != "claim" || destination.ID != parent.Input.Pool.SandboxID || destination.ID != resource.Input.SandboxID || parent.Input.Source.OperationID != resource.Input.SourceOperation || parent.Input.Source.State.Witness != resource.ExpectedInstance || parent.Input.Pool.TenantID != resource.Input.TenantID {
 		return fmt.Errorf("warm pending slot destination changed")
 	}
 	childOp, _, err := machine.LoadChildOperationInTx(ctx, tx, parent.OperationID, "warm_release")

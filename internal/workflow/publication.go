@@ -1,4 +1,4 @@
-package operation
+package workflow
 
 import (
 	"bytes"
@@ -8,7 +8,7 @@ import (
 	"slices"
 
 	"github.com/woxQAQ/haven/internal/errs"
-	"github.com/woxQAQ/haven/operation/internal/dbgen"
+	"github.com/woxQAQ/haven/internal/workflow/internal/dbgen"
 	"github.com/woxQAQ/haven/store"
 	"github.com/woxQAQ/haven/types"
 )

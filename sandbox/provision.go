@@ -8,10 +8,9 @@ import (
 	"fmt"
 
 	"github.com/woxQAQ/haven/ephemeral"
-	"github.com/woxQAQ/haven/execution"
 	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/machine"
-	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/ownership"
 	"github.com/woxQAQ/haven/quota"
 	"github.com/woxQAQ/haven/sandbox/internal/dbgen"
@@ -30,14 +29,15 @@ type ProvisionOptions struct {
 // physical capabilities. Construction does not select workflow modes.
 type ProvisionDependencies struct {
 	VMGuards       machine.VMGuards
-	Lifetime       *execution.Lifetime
-	AdmissionGate  execution.AdmissionGate
-	Workers        *execution.Workers
+	Lifetime       *workflow.Lifetime
+	AdmissionGate  workflow.AdmissionGate
+	Dispatcher     *workflow.Dispatcher
+	Workers        *workflow.Workers
 	Registry       *ephemeral.Registry
 	Proofs         machine.ResourceProofs
 	Activations    *Activations
 	DirectPolicies *machine.DirectPolicies
-	Finalizer      *operation.Finalizer
+	Finalizer      *workflow.Finalizer
 }
 
 // Provisioner admits and executes cold/clone/restore intents using the shared
@@ -45,9 +45,10 @@ type ProvisionDependencies struct {
 type Provisioner struct {
 	store          store.Handle
 	ctx            context.Context
-	lifetime       *execution.Lifetime
-	admissionGate  execution.AdmissionGate
-	workers        *execution.Workers
+	lifetime       *workflow.Lifetime
+	admissionGate  workflow.AdmissionGate
+	dispatcher     *workflow.Dispatcher
+	workers        *workflow.Workers
 	registry       *ephemeral.Registry
 	directPolicies *machine.DirectPolicies
 	proofs         machine.ResourceProofs
@@ -55,7 +56,7 @@ type Provisioner struct {
 	activations    *Activations
 	capacity       ProvisionCapacity
 	faultPoint     func(string) error
-	finalizer      *operation.Finalizer
+	finalizer      *workflow.Finalizer
 	provisioning   *machine.Provisioning
 }
 
@@ -75,6 +76,7 @@ func NewProvisioner(state *store.State, dependencies ProvisionDependencies, opti
 		lifetime:       dependencies.Lifetime,
 		proofs:         dependencies.Proofs,
 		admissionGate:  dependencies.AdmissionGate,
+		dispatcher:     dependencies.Dispatcher,
 		workers:        dependencies.Workers,
 		registry:       dependencies.Registry,
 		directPolicies: dependencies.DirectPolicies,
@@ -112,7 +114,7 @@ func ValidatePendingForkLinks(ctx context.Context, db store.DBTX) error {
 // A linked operation with a changed command must never be dispatched as an independent clone.
 func pendingForkBranch(ctx context.Context, db store.DBTX, id string) (bool, error) {
 	row, err := dbgen.New(db).ForkBranchDispatch(ctx, id)
-	if err != nil || operation.IsTerminal(row.Status) {
+	if err != nil || workflow.IsTerminal(row.Status) {
 		return false, err
 	}
 	var payload struct {
@@ -260,7 +262,7 @@ func (admission *LifecycleAdmission) ValidateProvisionTarget(_ context.Context, 
 
 // AdmitBare exposes only the undelivered build/refill subset of resource admission.
 // It shares the original transaction, gate, workers and continuous VM guard.
-func (p *Provisioner) AdmitBare(ctx context.Context, request supply.ProvisionRequest, target supply.BareTarget) (operation.State, error) {
+func (p *Provisioner) AdmitBare(ctx context.Context, request supply.ProvisionRequest, target supply.BareTarget) (workflow.State, error) {
 	var restore *snapshotAdmission
 	if target.PublishedSnapshot != nil {
 		restore = PublishedSnapshot(*target.PublishedSnapshot)

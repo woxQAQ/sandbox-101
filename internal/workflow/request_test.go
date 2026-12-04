@@ -1,4 +1,4 @@
-package operation_test
+package workflow_test
 
 import (
 	"errors"
@@ -6,39 +6,39 @@ import (
 
 	"github.com/woxQAQ/haven/internal/errs"
 	"github.com/woxQAQ/haven/internal/testfixture"
-	"github.com/woxQAQ/haven/operation"
+	"github.com/woxQAQ/haven/internal/workflow"
 )
 
 func TestSubmittedActionAdmissionAndProjection(t *testing.T) {
 	db := testfixture.OpenState(t).Database()
-	repo := operation.New(db)
+	repo := workflow.New(db)
 	ctx := t.Context()
-	claim := &operation.Intent{
+	claim := &workflow.Intent{
 		Action:     "claim",
 		SnapshotID: "snapshot",
 	}
-	clone := &operation.Intent{
+	clone := &workflow.Intent{
 		Action: "clone",
 	}
 	for _, tc := range []struct {
 		name      string
-		command   *operation.Intent
-		submitted *operation.Intent
+		command   *workflow.Intent
+		submitted *workflow.Intent
 	}{
 		{"physical_action_submitted", claim, clone},
-		{"empty_submitted_action", claim, &operation.Intent{}},
+		{"empty_submitted_action", claim, &workflow.Intent{}},
 		{"missing_admitted_command", nil, claim},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			admission := operation.Admission{
+			admission := workflow.Admission{
 				ID:         tc.name,
 				Key:        tc.name,
-				ScopeKind:  operation.ScopeTenant,
+				ScopeKind:  workflow.ScopeTenant,
 				ScopeID:    "tenant",
 				CallerRole: "tenant",
-				Request: operation.Request{
+				Request: workflow.Request{
 					Action: "clone",
-					Resource: &operation.ResourceRequest{
+					Resource: &workflow.ResourceRequest{
 						TenantID:   "tenant",
 						Key:        tc.name,
 						SnapshotID: "snapshot",
@@ -47,7 +47,7 @@ func TestSubmittedActionAdmissionAndProjection(t *testing.T) {
 					Submitted: tc.submitted,
 				},
 			}
-			damaged := operation.Encode(admission.Request)
+			damaged := workflow.Encode(admission.Request)
 			if err := repo.RecordAdmission(ctx, admission); !errors.Is(err, errs.ErrInvalid) {
 				t.Fatalf("admission returned %v, want invalid", err)
 			}

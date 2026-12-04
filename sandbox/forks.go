@@ -12,11 +12,10 @@ import (
 	"github.com/woxQAQ/haven/authorization"
 	"github.com/woxQAQ/haven/credentials"
 	"github.com/woxQAQ/haven/ephemeral"
-	"github.com/woxQAQ/haven/execution"
 	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/workflow"
 	loomtypes "github.com/woxQAQ/haven/loom/types"
 	"github.com/woxQAQ/haven/machine"
-	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/ownership"
 	"github.com/woxQAQ/haven/sandbox/internal/dbgen"
 	"github.com/woxQAQ/haven/store"
@@ -50,16 +49,17 @@ type ForkDependencies struct {
 type Forks struct {
 	store                  store.Handle
 	ctx                    context.Context
-	admissionGate          execution.AdmissionGate
-	tenantIdempotencyLocks *operation.IdempotencyLocks
-	forkBatchLocks         execution.KeyedLocks[string]
-	workers                *execution.Workers
+	admissionGate          workflow.AdmissionGate
+	tenantIdempotencyLocks *workflow.IdempotencyLocks
+	forkBatchLocks         workflow.KeyedLocks[string]
+	dispatcher             *workflow.Dispatcher
+	workers                *workflow.Workers
 	registry               *ephemeral.Registry
 	proofs                 machine.SnapshotProofs
 	catalog                *Catalog
-	identity               *operation.RetryIdentity
+	identity               *workflow.RetryIdentity
 	admissionPolicy        *AdmissionPolicy
-	operationMonitor       *operation.Monitor
+	operationMonitor       *workflow.Monitor
 	provisioning           *Provisioner
 	captures               *machine.Captures
 	vmReclamation          *machine.VMReclamation
@@ -67,23 +67,24 @@ type Forks struct {
 	directPolicies         *machine.DirectPolicies
 	childOperations        *machine.ChildOperations
 	opts                   ForkOptions
-	finalizer              *operation.Finalizer
+	finalizer              *workflow.Finalizer
 }
 
 func NewForks(state *store.State, dependencies ForkDependencies, options ForkOptions) *Forks {
 	rt := dependencies.Runtime
 	return &Forks{
 		store:                  state.Handle(),
-		ctx:                    rt.Workers.Context(),
+		ctx:                    rt.Lifetime.Context(),
 		admissionGate:          rt.AdmissionGate,
 		tenantIdempotencyLocks: dependencies.TenantIdempotencyLocks,
+		dispatcher:             rt.Dispatcher,
 		workers:                rt.Workers,
 		registry:               dependencies.Registry,
 		proofs:                 dependencies.Proofs,
 		catalog:                NewCatalog(state.Database()),
-		identity:               dependencies.CommandIdentity,
+		identity:               rt.RetryIdentity,
 		admissionPolicy:        dependencies.AdmissionPolicy,
-		operationMonitor:       dependencies.OperationMonitor,
+		operationMonitor:       rt.Monitor,
 		provisioning:           dependencies.Provisioning,
 		captures:               dependencies.Captures,
 		vmReclamation:          dependencies.VMReclamation,
@@ -91,7 +92,7 @@ func NewForks(state *store.State, dependencies ForkDependencies, options ForkOpt
 		directPolicies:         dependencies.DirectPolicies,
 		childOperations:        dependencies.ChildOperations,
 		opts:                   options,
-		finalizer:              dependencies.Finalizer,
+		finalizer:              rt.Finalizer,
 	}
 }
 
@@ -104,25 +105,12 @@ func (f *Forks) fault(point string) error {
 
 // resumeIfAccepted returns the operation matching the retry and schedules
 // unfinished work for resumption when automatic recovery is enabled.
-func (f *Forks) resumeIfAccepted(ctx context.Context, principal authorization.Principal, key string, command operation.Intent) (operation.State, bool, error) {
+func (f *Forks) resumeIfAccepted(ctx context.Context, principal authorization.Principal, key string, command workflow.Intent) (workflow.State, bool, error) {
 	accepted, found, err := f.identity.Existing(ctx, principal, key, command)
-	if found && err == nil && !operation.IsTerminal(accepted.Status) {
-		f.dispatch(accepted.ID)
+	if found && err == nil && !workflow.IsTerminal(accepted.Status) {
+		f.dispatcher.Dispatch(accepted.ID)
 	}
 	return accepted, found, err
-}
-
-func (f *Forks) dispatch(id string) {
-	if f.store.ManualRecovery {
-		return
-	}
-	f.workers.Start(id, func() error {
-		if handled, err := f.directPolicies.ResumePendingRetirement(f.ctx, id); handled || err != nil {
-			return err
-		}
-		_, err := f.Resume(id)
-		return err
-	})
 }
 
 func (f *Forks) dispatchBranch(branch ForkBranch) bool {
@@ -160,7 +148,7 @@ func (f *Forks) Resume(id string) (bool, error) {
 	if err != nil {
 		return true, err
 	}
-	if operation.IsTerminal(group.Status) {
+	if workflow.IsTerminal(group.Status) {
 		return true, nil
 	}
 	return true, f.runForkGroup(group)
@@ -194,7 +182,7 @@ type ForkInput struct {
 	RequestTenantID string                    `json:"request_tenant_id"`
 	OwnerTenantID   string                    `json:"owner_tenant_id"`
 	CallerRole      string                    `json:"caller_role,omitempty"`
-	Command         operation.Intent          `json:"command"`
+	Command         workflow.Intent           `json:"command"`
 	Spec            supply.ProvisionSpec      `json:"spec"`
 	Settings        Settings                  `json:"settings"`
 	Targets         []ownership.SandboxRecord `json:"targets"`
@@ -238,7 +226,7 @@ func LoadForkInTx(ctx context.Context, query *sql.Tx, id string) (ForkStep, erro
 	payload := record.Input
 	action, candidate, expected := record.Action, record.CandidateResourceID, record.ExpectedInstance
 	step.Hash, step.Status = record.InputHash, record.Status
-	if operation.Digest(payload) != step.Hash {
+	if workflow.Digest(payload) != step.Hash {
 		return step, fmt.Errorf("%w: fork group input changed", errs.ErrManualRecovery)
 	}
 	if err = json.Unmarshal(payload, &step.Input); err != nil {
@@ -270,7 +258,7 @@ func LoadForkInTx(ctx context.Context, query *sql.Tx, id string) (ForkStep, erro
 	if err := step.validateProgress(doc.ChildCount); err != nil {
 		return step, err
 	}
-	parent, err := operation.NewInTx(query).LoadProjectionSource(ctx, id)
+	parent, err := workflow.NewInTx(query).LoadProjectionSource(ctx, id)
 	if err != nil {
 		return step, forkDependencyError("operation", err)
 	}
@@ -348,7 +336,7 @@ func forkSnapshotInTx(ctx context.Context, tx *sql.Tx, step ForkStep, doc forkPr
 	if child.Kind != "capture" || child.Candidate != capture.Input.Snapshot.ID || capture.Input.Request != request || !reflect.DeepEqual(capture.Input.Source, *source) || !reflect.DeepEqual(&capture.Input.Sandbox, step.Input.SourceSandbox) {
 		return nil, fmt.Errorf("%w: fork capture differs from the admitted source", errs.ErrManualRecovery)
 	}
-	if operation.IsTerminal(linkStatus) && linkStatus != capture.Status {
+	if workflow.IsTerminal(linkStatus) && linkStatus != capture.Status {
 		return nil, fmt.Errorf("%w: fork capture link and step disagree", errs.ErrManualRecovery)
 	}
 	beforeHandoff := step.State.Phase == "admitted"
@@ -363,7 +351,7 @@ func forkSnapshotInTx(ctx context.Context, tx *sql.Tx, step ForkStep, doc forkPr
 		if hasAnchor || linkStatus != "failed" || doc.ChildCount != 0 || (step.State.Phase != "compensating" && step.State.Phase != "failed") {
 			return nil, fmt.Errorf("%w: fork lacks its completed capture publication", errs.ErrManualRecovery)
 		}
-		childState, err := operation.NewInTx(tx).GetScopedState(ctx, "tenant", request.TenantID, child.ID)
+		childState, err := workflow.NewInTx(tx).GetScopedState(ctx, "tenant", request.TenantID, child.ID)
 		if err != nil {
 			return nil, err
 		}
@@ -379,21 +367,21 @@ func forkSnapshotInTx(ctx context.Context, tx *sql.Tx, step ForkStep, doc forkPr
 	if beforeHandoff {
 		return nil, nil // Successful capture still awaits the parent's pin transaction.
 	}
-	if linkStatus != "succeeded" || doc.CaptureOperationID != child.ID || doc.PublicationHash != operation.Digest(operation.Encode(publication)) {
+	if linkStatus != "succeeded" || doc.CaptureOperationID != child.ID || doc.PublicationHash != workflow.Digest(workflow.Encode(publication)) {
 		return nil, fmt.Errorf("%w: fork progress differs from its completed capture publication", errs.ErrManualRecovery)
 	}
 	return &publication, nil
 }
 
 type forkAdmission struct {
-	admissionGate execution.AdmissionGate
+	admissionGate workflow.AdmissionGate
 	proofs        machine.SnapshotProofs
 	capacity      ProvisionCapacity
 	credentials   *credentials.Store
-	Parent        operation.State
+	Parent        workflow.State
 	// Submitted is the caller's raw command before source-policy inheritance;
 	// the frozen request document matches idempotent retries against it.
-	Submitted  operation.Intent
+	Submitted  workflow.Intent
 	Input      ForkInput
 	CallerRole string
 	Free       int64
@@ -504,14 +492,14 @@ func writeForkTransition(ctx context.Context, tx *sql.Tx, step ForkStep, next Fo
 	}
 	if next.Snapshot != nil && step.Input.Snapshot == nil {
 		doc.CaptureOperationID = next.Snapshot.CaptureOperation
-		doc.PublicationHash = operation.Digest(operation.Encode(next.Snapshot))
+		doc.PublicationHash = workflow.Digest(workflow.Encode(next.Snapshot))
 	}
 	return store.RequireOne(dbgen.New(tx).TransitionFork(ctx, dbgen.TransitionForkParams{
 		OperationID:    step.OperationID,
 		InputHash:      step.Hash,
 		PreviousStatus: step.Status,
 		NextStatus:     status,
-		Progress:       operation.Encode(doc),
+		Progress:       workflow.Encode(doc),
 		PreviousPhase: sql.NullString{
 			String: step.State.Phase,
 			Valid:  true,

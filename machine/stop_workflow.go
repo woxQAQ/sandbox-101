@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"reflect"
 
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/machine/internal/dbgen"
-	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/store"
 )
 
@@ -43,19 +43,19 @@ func (s *Stops) stopProof(tx *sql.Tx, step StopStep) (ResourceStep, VMRecord, er
 	if owner != step.OperationID || current != step.Input.Request.ExpectedInstance || currentMachine.Deleting || record.SourceOperation != source.OperationID || record.State != state || record.Instance != current {
 		return source, currentMachine, fmt.Errorf("stop current instance or sandbox ownership changed")
 	}
-	projection, err := operation.NewInTx(tx).LoadProjectionSource(s.ctx, step.OperationID)
+	projection, err := workflow.NewInTx(tx).LoadProjectionSource(s.ctx, step.OperationID)
 	if err != nil {
 		return source, currentMachine, err
 	}
 	result := projection.Result
-	if !projection.Request.Equal(step.Input.Request.operationRequest()) || projection.ScopeKind != "tenant" || projection.ScopeID != source.Input.TenantID || operation.IsTerminal(projection.Status) || result.VMID != source.Candidate || result.SandboxID != source.Input.SandboxID {
+	if !projection.Request.Equal(step.Input.Request.operationRequest()) || projection.ScopeKind != "tenant" || projection.ScopeID != source.Input.TenantID || workflow.IsTerminal(projection.Status) || result.VMID != source.Candidate || result.SandboxID != source.Input.SandboxID {
 		return source, currentMachine, fmt.Errorf("stop parent identity changed")
 	}
 	return source, currentMachine, nil
 }
 
 func (s *Stops) runStop(step StopStep) error {
-	if operation.IsTerminal(step.Status) {
+	if workflow.IsTerminal(step.Status) {
 		return nil
 	}
 	source, err := store.WithReadTx(s.ctx, s.store.Database, func(tx *sql.Tx) (ResourceStep, error) {
@@ -70,7 +70,7 @@ func (s *Stops) runStop(step StopStep) error {
 	}
 	if step.Phase == "admitted" {
 		if err = store.WithWriteTx(s.ctx, s.store.Database, func(tx *sql.Tx) error {
-			return operation.AdvancePhase(s.ctx, tx, operation.PhaseChange{
+			return workflow.AdvancePhase(s.ctx, tx, workflow.PhaseChange{
 				OperationID:    step.OperationID,
 				StepKey:        "stop",
 				InputHash:      step.Hash,
@@ -131,8 +131,8 @@ func (s *Stops) runStop(step StopStep) error {
 		})); err != nil {
 			return err
 		}
-		operations := operation.NewInTx(tx)
-		if err = operation.AdvancePhase(s.ctx, tx, operation.PhaseChange{
+		operations := workflow.NewInTx(tx)
+		if err = workflow.AdvancePhase(s.ctx, tx, workflow.PhaseChange{
 			OperationID:    step.OperationID,
 			StepKey:        "stop",
 			InputHash:      step.Hash,

@@ -14,7 +14,7 @@ import (
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
-	"github.com/woxQAQ/haven/operation"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/types"
 )
 
@@ -42,9 +42,9 @@ func TestHavenPublicTerminalHistorySurvivesChangesAndReopen(t *testing.T) {
 	if token == "" {
 		t.Fatal("successful delivery lacks sandbox capability")
 	}
-	frozen := operation.Encode(original)
+	frozen := workflow.Encode(original)
 	var releaseID string
-	for _, command := range []operation.Intent{
+	for _, command := range []workflow.Intent{
 		{
 			Action:    "configure",
 			SandboxID: acceptedRecord.Result.SandboxID,
@@ -75,7 +75,7 @@ func TestHavenPublicTerminalHistorySurvivesChangesAndReopen(t *testing.T) {
 			releaseID = changed.ID
 		}
 		current, err := service.OperationViews.Get(ctx, principal, acceptedRecord.ID)
-		if err != nil || !bytes.Equal(frozen, operation.Encode(current)) {
+		if err != nil || !bytes.Equal(frozen, workflow.Encode(current)) {
 			t.Fatal("later workflow changed historical delivery", current, err)
 		}
 	}
@@ -116,7 +116,7 @@ func TestHavenPublicTerminalHistorySurvivesChangesAndReopen(t *testing.T) {
 		_ = reopened.Close(context.Background())
 	})
 	current, err := reopened.OperationViews.Get(ctx, principal, acceptedRecord.ID)
-	if err != nil || !bytes.Equal(frozen, operation.Encode(current)) {
+	if err != nil || !bytes.Equal(frozen, workflow.Encode(current)) {
 		t.Fatal("reopen recomputed terminal result", current, err)
 	}
 }
@@ -145,7 +145,7 @@ func TestHavenRenewRollsBackWithoutSandboxDelivery(t *testing.T) {
 		END`); err != nil {
 		t.Fatal(err)
 	}
-	command := operation.Intent{
+	command := workflow.Intent{
 		Action:     "renew",
 		SandboxID:  id,
 		TTLSeconds: 120,
@@ -186,7 +186,7 @@ func TestHavenPublicPublicationFailureKeepsConfigurationFenced(t *testing.T) {
 	if _, err := service.State.Database().Exec(`CREATE TRIGGER reject_public_delivery BEFORE UPDATE OF publication ON operations WHEN NEW.publication IS NOT NULL BEGIN SELECT RAISE(ABORT,'publication blocked'); END`); err != nil {
 		t.Fatal(err)
 	}
-	configure, err := service.Sandboxes.AdmitConfigure(ctx, principal, "configure-publication-fault", operation.Intent{
+	configure, err := service.Sandboxes.AdmitConfigure(ctx, principal, "configure-publication-fault", workflow.Intent{
 		Action:    "configure",
 		SandboxID: acceptedRecord.Result.SandboxID,
 		Policy: egress.Policy{
@@ -208,7 +208,7 @@ func TestHavenPublicPublicationFailureKeepsConfigurationFenced(t *testing.T) {
 	if bound != 0 {
 		t.Fatal("new proxy survived rejected public completion")
 	}
-	repository := operation.New(service.State.Database())
+	repository := workflow.New(service.State.Database())
 	status, _, err := repository.StatusAndResult(ctx, configure.ID)
 	if err != nil || testutil.Terminal(status) {
 		t.Fatal("terminal result committed without public delivery", status, err)
@@ -220,7 +220,7 @@ func TestHavenPublicPublicationFailureKeepsConfigurationFenced(t *testing.T) {
 	if _, err = service.State.Database().Exec("DROP TRIGGER reject_public_delivery"); err != nil {
 		t.Fatal(err)
 	}
-	repaired, err := service.CommandAdmission.Execute(ctx, principal, "configure-after-publication-fault", operation.Intent{
+	repaired, err := service.CommandAdmission.Execute(ctx, principal, "configure-after-publication-fault", workflow.Intent{
 		Action:    "configure",
 		SandboxID: acceptedRecord.Result.SandboxID,
 		Policy: egress.Policy{

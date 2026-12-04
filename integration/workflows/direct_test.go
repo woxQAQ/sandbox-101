@@ -16,9 +16,9 @@ import (
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
+	"github.com/woxQAQ/haven/internal/workflow"
 	loomtypes "github.com/woxQAQ/haven/loom/types"
 	"github.com/woxQAQ/haven/machine"
-	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/sandbox"
 	"github.com/woxQAQ/haven/types"
 )
@@ -38,7 +38,7 @@ func TestDirectClaimRetriesUnconfirmedDelivery(t *testing.T) {
 	principal := authorization.Principal{
 		TenantID: "tenant",
 	}
-	command := operation.Intent{
+	command := workflow.Intent{
 		Action: "claim",
 		Image:  testfixture.ColdImage,
 		Shape:  testfixture.ColdShape,
@@ -50,7 +50,7 @@ func TestDirectClaimRetriesUnconfirmedDelivery(t *testing.T) {
 		},
 	}
 	pending, err := service.CommandAdmission.Execute(ctx, principal, "claim", command)
-	if !errors.Is(err, errs.ErrUnknown) || pending.ID == "" || operation.IsTerminal(pending.Status) {
+	if !errors.Is(err, errs.ErrUnknown) || pending.ID == "" || workflow.IsTerminal(pending.Status) {
 		t.Fatalf("unconfirmed claim returned status %q, err %v", pending.Status, err)
 	}
 	step, err := machine.LoadResourceStep(ctx, service.State.Database(), pending.ID)
@@ -111,7 +111,7 @@ func TestHavenDirectActivationAndExactRetirement(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	if _, err := service.CommandAdmission.Execute(ctx, principal, "none", operation.Intent{
+	if _, err := service.CommandAdmission.Execute(ctx, principal, "none", workflow.Intent{
 		Action:    "configure",
 		SandboxID: claim.Result.SandboxID,
 		Policy: egress.Policy{
@@ -124,7 +124,7 @@ func TestHavenDirectActivationAndExactRetirement(t *testing.T) {
 	if err != nil || old.Status != "succeeded" {
 		t.Fatal(old, err)
 	}
-	if _, err = service.CommandAdmission.Execute(ctx, principal, "direct", operation.Intent{
+	if _, err = service.CommandAdmission.Execute(ctx, principal, "direct", workflow.Intent{
 		Action:    "configure",
 		SandboxID: claim.Result.SandboxID,
 		Policy:    direct,
@@ -177,7 +177,7 @@ func TestHavenDirectRetirementUnknownRetainsFence(t *testing.T) {
 	runtime.PolicyMu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	failed, err := service.CommandAdmission.Execute(ctx, principal, "none", operation.Intent{
+	failed, err := service.CommandAdmission.Execute(ctx, principal, "none", workflow.Intent{
 		Action:    "configure",
 		SandboxID: claim.Result.SandboxID,
 		Policy: egress.Policy{
@@ -221,7 +221,7 @@ func TestHavenDirectRetirementUnknownRetainsFence(t *testing.T) {
 	if _, err = service.Dataplane.AdmitData(ctx, principal, claim.Result.SandboxID); err == nil {
 		t.Fatal("retirement removed failed configuration fence")
 	}
-	if _, err = service.CommandAdmission.Execute(ctx, principal, "repair", operation.Intent{
+	if _, err = service.CommandAdmission.Execute(ctx, principal, "repair", workflow.Intent{
 		Action:    "configure",
 		SandboxID: claim.Result.SandboxID,
 		Policy: egress.Policy{
@@ -286,7 +286,7 @@ func TestHavenDirectDataAdmissionRevalidatesSavedPolicy(t *testing.T) {
 			"8.8.4.4/32",
 		},
 	}
-	if _, err = service.CommandAdmission.Execute(ctx, principal, "newer", operation.Intent{
+	if _, err = service.CommandAdmission.Execute(ctx, principal, "newer", workflow.Intent{
 		Action:    "configure",
 		SandboxID: before.ID,
 		Policy:    newerPolicy,
@@ -296,7 +296,7 @@ func TestHavenDirectDataAdmissionRevalidatesSavedPolicy(t *testing.T) {
 	runtime.PolicyMu.Lock()
 	count := len(runtime.Events)
 	runtime.PolicyMu.Unlock()
-	if _, err = service.Sandboxes.AdmitConfigure(ctx, principal, "stale-observer", operation.Intent{
+	if _, err = service.Sandboxes.AdmitConfigure(ctx, principal, "stale-observer", workflow.Intent{
 		Action:             "configure",
 		SandboxID:          before.ID,
 		ObservedGeneration: settings.Generation,
@@ -338,7 +338,7 @@ func TestHavenDirectRetirementReopensOriginalIntent(t *testing.T) {
 	testutil.WaitFixtureWorker(t, service, claim.ID)
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	if _, err := service.CommandAdmission.Execute(ctx, principal, "none", operation.Intent{
+	if _, err := service.CommandAdmission.Execute(ctx, principal, "none", workflow.Intent{
 		Action:    "configure",
 		SandboxID: claim.Result.SandboxID,
 		Policy: egress.Policy{
@@ -374,7 +374,7 @@ func TestHavenDirectRetirementReopensOriginalIntent(t *testing.T) {
 		}
 		time.Sleep(time.Millisecond)
 	}
-	if _, err = service.CommandAdmission.Execute(ctx, principal, "repair", operation.Intent{
+	if _, err = service.CommandAdmission.Execute(ctx, principal, "repair", workflow.Intent{
 		Action:    "configure",
 		SandboxID: claim.Result.SandboxID,
 		Policy: egress.Policy{
@@ -426,7 +426,7 @@ func TestHavenDirectAdmissionRejectsHostnameAndHostCredentials(t *testing.T) {
 			}
 			if _, err := service.Sandboxes.AdmitClaim(context.Background(), authorization.Principal{
 				TenantID: "tenant",
-			}, "claim", operation.Intent{
+			}, "claim", workflow.Intent{
 				Action: "claim",
 				Image:  testfixture.ColdImage,
 				Shape:  testfixture.ColdShape,
@@ -466,13 +466,13 @@ func TestHavenDirectOldBindingCannotRevokeResumedInstance(t *testing.T) {
 	manager.CleanupMu.Lock()
 	oldCleanup := manager.Cleanups[before.ID]
 	manager.CleanupMu.Unlock()
-	if _, err = service.CommandAdmission.Execute(ctx, principal, "pause", operation.Intent{
+	if _, err = service.CommandAdmission.Execute(ctx, principal, "pause", workflow.Intent{
 		Action:    "pause",
 		SandboxID: before.ID,
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = service.CommandAdmission.Execute(ctx, principal, "resume", operation.Intent{
+	if _, err = service.CommandAdmission.Execute(ctx, principal, "resume", workflow.Intent{
 		Action:    "resume",
 		SandboxID: before.ID,
 	}); err != nil {
@@ -524,7 +524,7 @@ func TestHavenDirectRetirementCompletionAtomicity(t *testing.T) {
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			defer cancel()
-			if _, err := service.CommandAdmission.Execute(ctx, principal, "none", operation.Intent{
+			if _, err := service.CommandAdmission.Execute(ctx, principal, "none", workflow.Intent{
 				Action:    "configure",
 				SandboxID: claim.Result.SandboxID,
 				Policy: egress.Policy{
@@ -563,7 +563,7 @@ func TestHavenDirectRetirementCompletionAtomicity(t *testing.T) {
 			if err != nil || done.Status != "succeeded" || done.Hash != retirement.Hash || !reflect.DeepEqual(done.Input, retirement.Input) {
 				t.Fatal("retirement recovery changed original proof", done, err)
 			}
-			if _, err = service.CommandAdmission.Execute(ctx, principal, "repair", operation.Intent{
+			if _, err = service.CommandAdmission.Execute(ctx, principal, "repair", workflow.Intent{
 				Action:    "configure",
 				SandboxID: claim.Result.SandboxID,
 				Policy: egress.Policy{

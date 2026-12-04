@@ -13,10 +13,10 @@ import (
 	"github.com/woxQAQ/haven/authorization"
 	"github.com/woxQAQ/haven/image"
 	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/loom/host"
 	loomtypes "github.com/woxQAQ/haven/loom/types"
 	"github.com/woxQAQ/haven/machine"
-	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/quota"
 	"github.com/woxQAQ/haven/store"
 )
@@ -31,8 +31,8 @@ func refillPoolKey(tenant, snapshot string) string {
 // AdmitBuild accepts one golden-snapshot build. The scratch sandbox, capture
 // and release steps are owned by the same supply workflow, and completion
 // publishes the captured snapshot as a tenant-referenceable entry.
-func (s *Supply) AdmitBuild(ctx context.Context, principal authorization.Principal, key string, command operation.Intent) (operation.State, error) {
-	var empty operation.State
+func (s *Supply) AdmitBuild(ctx context.Context, principal authorization.Principal, key string, command workflow.Intent) (workflow.State, error) {
+	var empty workflow.State
 	if principal.TenantID == "" || principal.SandboxID != "" || key == "" || len(key) > 256 || command.Action != "build" {
 		return empty, fmt.Errorf("%w: build requires tenant authority and a key of 1..256 bytes", errs.ErrInvalid)
 	}
@@ -75,13 +75,13 @@ func (s *Supply) AdmitBuild(ctx context.Context, principal authorization.Princip
 	if err = image.VerifyFiles(manifest, filepath.Join(s.store.Directory, "images", manifest.Digest[7:])); err != nil {
 		return empty, err
 	}
-	submitted := operation.SanitizedCommand(command)
-	parent := operation.State{
-		ID:     operation.NewID("op-"),
+	submitted := workflow.SanitizedCommand(command)
+	parent := workflow.State{
+		ID:     workflow.NewID("op-"),
 		Key:    key,
 		Status: "pending",
-		Result: operation.Result{
-			SandboxID: operation.NewID("sandbox_"),
+		Result: workflow.Result{
+			SandboxID: workflow.NewID("sandbox_"),
 		},
 	}
 	input := SupplyInput{
@@ -96,7 +96,7 @@ func (s *Supply) AdmitBuild(ctx context.Context, principal authorization.Princip
 		Parent:     parent,
 		Input:      input,
 		Submitted:  &submitted,
-		CallerRole: operation.CallerRole(principal),
+		CallerRole: workflow.CallerRole(principal),
 		Role:       "cold",
 	}
 	request := machine.FreshRequest{
@@ -127,14 +127,14 @@ func (s *Supply) AdmitBuild(ctx context.Context, principal authorization.Princip
 	if err != nil {
 		return parent, err
 	}
-	s.dispatch(parent.ID)
+	s.dispatcher.Dispatch(parent.ID)
 	return parent, nil
 }
 
 // AdmitRefill admits one unclaimed warm instance for a node-configured target.
 // The published snapshot is the pool key; no template registry is consulted.
-func (s *Supply) AdmitRefill(ctx context.Context, principal authorization.Principal, key string, command operation.Intent) (operation.State, error) {
-	var empty operation.State
+func (s *Supply) AdmitRefill(ctx context.Context, principal authorization.Principal, key string, command workflow.Intent) (workflow.State, error) {
+	var empty workflow.State
 	if principal.TenantID == "" || principal.SandboxID != "" || key == "" || len(key) > 256 || command.Action != "refill" || command.SnapshotID == "" {
 		return empty, fmt.Errorf("%w: refill requires tenant authority, snapshot and key", errs.ErrInvalid)
 	}
@@ -179,19 +179,19 @@ func (s *Supply) AdmitRefill(ctx context.Context, principal authorization.Princi
 	if blocked {
 		return empty, fmt.Errorf("%w: warm refill backoff is active", errs.ErrExhausted)
 	}
-	parent := operation.State{
-		ID:     operation.NewID("op-"),
+	parent := workflow.State{
+		ID:     workflow.NewID("op-"),
 		Key:    key,
 		Status: "pending",
-		Result: operation.Result{
-			SandboxID:  operation.NewID("sandbox_"),
+		Result: workflow.Result{
+			SandboxID:  workflow.NewID("sandbox_"),
 			SnapshotID: spec.SnapshotID,
 		},
 	}
 	input := SupplyInput{
 		CreatedAt:       now,
 		RequestTenantID: principal.TenantID,
-		Command:         operation.SanitizedCommand(command),
+		Command:         workflow.SanitizedCommand(command),
 		Spec:            spec,
 		Source:          &source,
 		SandboxID:       parent.Result.SandboxID,
@@ -200,7 +200,7 @@ func (s *Supply) AdmitRefill(ctx context.Context, principal authorization.Princi
 	admission := &SupplyAdmission{
 		Parent:     parent,
 		Input:      input,
-		CallerRole: operation.CallerRole(principal),
+		CallerRole: workflow.CallerRole(principal),
 		Role:       "clone",
 	}
 	request := machine.CloneRequest{
@@ -234,59 +234,59 @@ func (s *Supply) AdmitRefill(ctx context.Context, principal authorization.Princi
 	if err != nil {
 		return parent, err
 	}
-	s.dispatch(parent.ID)
+	s.dispatcher.Dispatch(parent.ID)
 	return parent, nil
 }
 
 // publishBuild freezes the captured snapshot's public state. The capture step
 // already registered snapshot custody; publication only opens tenant access.
-func (s *Supply) publishBuild(ctx context.Context, tx *sql.Tx, step SupplyStep, snapshot string) (operation.Result, error) {
+func (s *Supply) publishBuild(ctx context.Context, tx *sql.Tx, step SupplyStep, snapshot string) (workflow.Result, error) {
 	current, err := LoadSupply(ctx, tx, step.OperationID)
 	if err != nil {
-		return operation.Result{}, err
+		return workflow.Result{}, err
 	}
-	if current.Hash != step.Hash || string(operation.Encode(current.Input)) != string(operation.Encode(step.Input)) || current.State.Phase != step.State.Phase || operation.IsTerminal(current.Status) {
-		return operation.Result{}, fmt.Errorf("build publication intent changed")
+	if current.Hash != step.Hash || string(workflow.Encode(current.Input)) != string(workflow.Encode(step.Input)) || current.State.Phase != step.State.Phase || workflow.IsTerminal(current.Status) {
+		return workflow.Result{}, fmt.Errorf("build publication intent changed")
 	}
 	input := step.Input
 	source, err := s.proofs.Snapshots().LoadCapturePublicationInTx(ctx, tx, input.Spec.TenantID, snapshot)
 	if err != nil {
-		return operation.Result{}, err
+		return workflow.Result{}, err
 	}
 	if !source.Snapshot.Manifest.Config.Equal(input.Spec.Config()) {
-		return operation.Result{}, fmt.Errorf("build snapshot configuration changed")
+		return workflow.Result{}, fmt.Errorf("build snapshot configuration changed")
 	}
 	captured, status, err := machine.LoadChildOperationInTx(ctx, tx, step.OperationID, "capture")
 	if err != nil {
-		return operation.Result{}, err
+		return workflow.Result{}, err
 	}
 	if status != "succeeded" || captured.ID != source.CaptureOperation {
-		return operation.Result{}, fmt.Errorf("build snapshot lacks original capture completion")
+		return workflow.Result{}, fmt.Errorf("build snapshot lacks original capture completion")
 	}
 	released, status, err := machine.LoadChildOperationInTx(ctx, tx, step.OperationID, "release")
 	if err != nil {
-		return operation.Result{}, err
+		return workflow.Result{}, err
 	}
 	if status != "succeeded" {
-		return operation.Result{}, fmt.Errorf("build scratch retirement incomplete")
+		return workflow.Result{}, fmt.Errorf("build scratch retirement incomplete")
 	}
 	resource, err := machine.LoadResourceStepInTx(ctx, tx, released.ID)
 	if err != nil {
-		return operation.Result{}, err
+		return workflow.Result{}, err
 	}
 	if resource.Status != "succeeded" || resource.State.Phase != "complete" || resource.Input.SandboxID != input.SandboxID {
-		return operation.Result{}, fmt.Errorf("build scratch deletion proof changed")
+		return workflow.Result{}, fmt.Errorf("build scratch deletion proof changed")
 	}
 	if err = machine.PublishSnapshot(ctx, tx, input.Spec.TenantID, snapshot); err != nil {
-		return operation.Result{}, err
+		return workflow.Result{}, err
 	}
-	operations := operation.NewInTx(tx)
+	operations := workflow.NewInTx(tx)
 	parent, err := operations.LoadProjectionSource(ctx, step.OperationID)
 	if err != nil {
-		return operation.Result{}, err
+		return workflow.Result{}, err
 	}
-	if operation.IsTerminal(parent.Status) || parent.ScopeKind != "tenant" || parent.ScopeID != input.RequestTenantID {
-		return operation.Result{}, fmt.Errorf("build result authority changed")
+	if workflow.IsTerminal(parent.Status) || parent.ScopeKind != "tenant" || parent.ScopeID != input.RequestTenantID {
+		return workflow.Result{}, fmt.Errorf("build result authority changed")
 	}
 	result := parent.Result
 	result.CheckpointID = snapshot
@@ -297,14 +297,14 @@ func (s *Supply) publishBuild(ctx context.Context, tx *sql.Tx, step SupplyStep, 
 		SnapshotID: snapshot,
 	}
 	if err = transitionSupply(ctx, tx, step, completed, "succeeded"); err != nil {
-		return operation.Result{}, err
+		return workflow.Result{}, err
 	}
 	return result, nil
 }
 
 // recordRefillFailure pins one exhausted refill intent so backoff and quota
 // never depend on the current pool state.
-func (s *Supply) recordRefillFailure(ctx context.Context, principal authorization.Principal, parent operation.State, input SupplyInput) (operation.State, error) {
+func (s *Supply) recordRefillFailure(ctx context.Context, principal authorization.Principal, parent workflow.State, input SupplyInput) (workflow.State, error) {
 	parent.Status = "failed"
 	parent.Result.Error = "refill admission exhausted"
 	if err := store.WithWriteTxIf(ctx, s.store.Database, s.admissionGate.Check, func(tx *sql.Tx) error {
@@ -317,15 +317,15 @@ func (s *Supply) recordRefillFailure(ctx context.Context, principal authorizatio
 		if !reflect.DeepEqual(&source, input.Source) {
 			return fmt.Errorf("%w: refill source changed before recording exhaustion", errs.ErrConflict)
 		}
-		payload := operation.Encode(input)
-		operations := operation.NewInTx(tx)
-		if err := operations.RecordAdmission(ctx, operation.Admission{
+		payload := workflow.Encode(input)
+		operations := workflow.NewInTx(tx)
+		if err := operations.RecordAdmission(ctx, workflow.Admission{
 			ID:         parent.ID,
 			ScopeKind:  "tenant",
 			ScopeID:    input.RequestTenantID,
 			Key:        parent.Key,
-			CallerRole: operation.CallerRole(principal),
-			Request:    operation.CommandRequest(input.Command),
+			CallerRole: workflow.CallerRole(principal),
+			Request:    workflow.CommandRequest(input.Command),
 			Result:     parent.Result,
 		}); err != nil {
 			return err
@@ -337,9 +337,9 @@ func (s *Supply) recordRefillFailure(ctx context.Context, principal authorizatio
 		}); err != nil {
 			return err
 		}
-		return s.finalizer.Apply(ctx, tx, operation.Fail(parent.ID, parent.Result))
+		return s.finalizer.Apply(ctx, tx, workflow.Fail(parent.ID, parent.Result))
 	}); err != nil {
-		return operation.State{}, err
+		return workflow.State{}, err
 	}
 	return parent, nil
 }

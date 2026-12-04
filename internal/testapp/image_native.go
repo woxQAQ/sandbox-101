@@ -10,9 +10,9 @@ import (
 	"github.com/woxQAQ/haven/image"
 	"github.com/woxQAQ/haven/internal/application"
 	"github.com/woxQAQ/haven/internal/testfixture"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/loom/host"
 	"github.com/woxQAQ/haven/loom/imageimport"
-	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/store"
 )
 
@@ -65,7 +65,7 @@ func (fixture *NativeImageFixture) ImportOCI(ctx context.Context, options imagei
 		Root:     true,
 		TenantID: "root",
 	}
-	accepted, err := fixture.Service.Images.AdmitImport(ctx, root, "native-"+operation.Digest(operation.Encode(options)), options)
+	accepted, err := fixture.Service.Images.AdmitImport(ctx, root, "native-"+workflow.Digest(workflow.Encode(options)), options)
 	if err != nil {
 		return host.ImageManifest{}, err
 	}

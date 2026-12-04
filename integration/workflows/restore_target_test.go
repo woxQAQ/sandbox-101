@@ -12,9 +12,9 @@ import (
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
+	"github.com/woxQAQ/haven/internal/workflow"
 	loomtypes "github.com/woxQAQ/haven/loom/types"
 	"github.com/woxQAQ/haven/machine"
-	"github.com/woxQAQ/haven/operation"
 )
 
 func TestHavenRestoreStoppedTargetDiscard(t *testing.T) {
@@ -323,7 +323,7 @@ func TestHavenRestoreStoppedTarget(t *testing.T) {
 	}
 }
 
-func targetFixture(t *testing.T) (*application.App, *testfixture.GenerationRuntime, operation.State, machine.ResourceStep) {
+func targetFixture(t *testing.T) (*application.App, *testfixture.GenerationRuntime, workflow.State, machine.ResourceStep) {
 	t.Helper()
 	service, backend, request, _ := testapp.TargetSetup(t)
 	restored, err := service.Provisioning.AdmitRestore(context.Background(), request)

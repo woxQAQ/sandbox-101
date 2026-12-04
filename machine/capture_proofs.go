@@ -8,9 +8,9 @@ import (
 	"reflect"
 
 	"github.com/woxQAQ/haven/image"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/loom"
 	"github.com/woxQAQ/haven/machine/internal/dbgen"
-	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/quota"
 )
 
@@ -114,12 +114,12 @@ func (c *Captures) captureProof(ctx context.Context, tx *sql.Tx, step CaptureSte
 	if !current.Owned || current.Instance != source.State.Witness || current.Owner != step.OperationID || current.State != "running" || currentMachine.Deleting || !currentMachine.Verified || !currentMachine.AgentReady || !reflect.DeepEqual(currentMachine.Resource, source.Input.Resource) {
 		return currentMachine, fmt.Errorf("capture current instance ownership changed")
 	}
-	projection, err := operation.NewInTx(tx).LoadProjectionSource(ctx, step.OperationID)
+	projection, err := workflow.NewInTx(tx).LoadProjectionSource(ctx, step.OperationID)
 	if err != nil {
 		return currentMachine, err
 	}
 	result := projection.Result
-	if !projection.Request.Equal(input.Request.operationRequest()) || projection.ScopeKind != "tenant" || projection.ScopeID != input.Request.TenantID || operation.IsTerminal(projection.Status) || result.SnapshotID != publication.ID || result.VMID != source.Candidate || result.SandboxID != sandboxRecord.ID {
+	if !projection.Request.Equal(input.Request.operationRequest()) || projection.ScopeKind != "tenant" || projection.ScopeID != input.Request.TenantID || workflow.IsTerminal(projection.Status) || result.SnapshotID != publication.ID || result.VMID != source.Candidate || result.SandboxID != sandboxRecord.ID {
 		return currentMachine, fmt.Errorf("capture parent identity changed")
 	}
 	var record SnapshotRecord

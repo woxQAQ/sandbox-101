@@ -11,7 +11,7 @@ import (
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
-	"github.com/woxQAQ/haven/operation"
+	"github.com/woxQAQ/haven/internal/workflow"
 )
 
 func TestHavenCheckpointResponsibilityRejectsSQL(t *testing.T) {
@@ -37,14 +37,14 @@ func TestHavenCheckpointResponsibilityRejectsSQL(t *testing.T) {
 				})
 				ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 				defer cancel()
-				command := operation.Intent{
+				command := workflow.Intent{
 					Action:    "checkpoint",
 					SandboxID: claim.Result.SandboxID,
 				}
-				var original operation.State
+				var original workflow.State
 				publishedID := ""
 				if mode == "paused" {
-					if _, err := service.CommandAdmission.Execute(ctx, principal, "pause", operation.Intent{
+					if _, err := service.CommandAdmission.Execute(ctx, principal, "pause", workflow.Intent{
 						Action:    "pause",
 						SandboxID: claim.Result.SandboxID,
 					}); err != nil {
@@ -61,7 +61,7 @@ func TestHavenCheckpointResponsibilityRejectsSQL(t *testing.T) {
 					if publishedID == "" {
 						publishedID = original.Result.SnapshotID
 					}
-					command = operation.Intent{
+					command = workflow.Intent{
 						Action:       "checkpoint_delete",
 						CheckpointID: publishedID,
 					}

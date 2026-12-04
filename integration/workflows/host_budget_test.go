@@ -17,7 +17,7 @@ import (
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
-	"github.com/woxQAQ/haven/operation"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/quota"
 	"github.com/woxQAQ/haven/sandbox"
 	"github.com/woxQAQ/haven/types"
@@ -66,14 +66,14 @@ func TestHavenHostBudgetSerializesConcurrentAdmission(t *testing.T) {
 	principal := authorization.Principal{
 		TenantID: "tenant",
 	}
-	command := operation.Intent{
+	command := workflow.Intent{
 		Action:     "claim",
 		Image:      testfixture.ColdImage,
 		Shape:      shape,
 		TTLSeconds: 60,
 	}
 	type outcome struct {
-		accepted operation.State
+		accepted workflow.State
 		err      error
 	}
 	results := make([]outcome, 2)
@@ -137,7 +137,7 @@ func TestHavenHostBudgetCountsVMSurvivingRestart(t *testing.T) {
 	if after := hostUsage(t, service); after != before {
 		t.Fatal("restart lost a surviving VM's budget", before, after)
 	}
-	if _, err := service.Sandboxes.AdmitClaim(ctx, principal, "second", operation.Intent{
+	if _, err := service.Sandboxes.AdmitClaim(ctx, principal, "second", workflow.Intent{
 		Action:     "claim",
 		Image:      testfixture.ColdImage,
 		Shape:      shape,
@@ -200,7 +200,7 @@ func TestRunningForkChargesCaptureOnceAtAdmission(t *testing.T) {
 		}
 		return nil
 	})
-	batch, err := app.Forks.AdmitFork(ctx, principal, "batch", operation.Intent{
+	batch, err := app.Forks.AdmitFork(ctx, principal, "batch", workflow.Intent{
 		Action:    "fork",
 		SandboxID: source.Result.SandboxID,
 		Count:     branches,
@@ -222,7 +222,7 @@ func TestRunningForkChargesCaptureOnceAtAdmission(t *testing.T) {
 	if got := hostUsage(t, app); got != want {
 		t.Fatalf("host budget at capture admission = %+v, want %+v", got, want)
 	}
-	if rebound, err := app.Sandboxes.AdmitConfigure(ctx, principal, "during-capture", operation.Intent{
+	if rebound, err := app.Sandboxes.AdmitConfigure(ctx, principal, "during-capture", workflow.Intent{
 		Action:    "configure",
 		SandboxID: source.Result.SandboxID,
 	}); !errors.Is(err, errs.ErrConflict) || rebound.ID != "" {
@@ -252,7 +252,7 @@ func TestHavenForkBatchPeakSurvivesPartialAllocation(t *testing.T) {
 	claim := (testfixture.SandboxClaims{
 		App: service,
 	}).Claim(t, "fork-source", nil, testfixtureNoEgress(t))
-	checkpoint, err := service.CommandAdmission.Execute(ctx, principal, "checkpoint", operation.Intent{
+	checkpoint, err := service.CommandAdmission.Execute(ctx, principal, "checkpoint", workflow.Intent{
 		Action:    "checkpoint",
 		SandboxID: claim.Result.SandboxID,
 	})
@@ -278,7 +278,7 @@ func TestHavenForkBatchPeakSurvivesPartialAllocation(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := hostUsage(t, service)
-	batch := operation.Intent{
+	batch := workflow.Intent{
 		Action:       "fork",
 		CheckpointID: checkpoint.Result.CheckpointID,
 		Count:        branches,
@@ -382,7 +382,7 @@ func TestHavenForkRetiresForecastAfterAllocationFailure(t *testing.T) {
 	source := (testfixture.SandboxClaims{
 		App: service,
 	}).Claim(t, "source", nil, testfixtureNoEgress(t))
-	checkpoint, err := service.CommandAdmission.Execute(ctx, principal, "checkpoint", operation.Intent{
+	checkpoint, err := service.CommandAdmission.Execute(ctx, principal, "checkpoint", workflow.Intent{
 		Action:    "checkpoint",
 		SandboxID: source.Result.SandboxID,
 	})
@@ -407,7 +407,7 @@ func TestHavenForkRetiresForecastAfterAllocationFailure(t *testing.T) {
 		}
 		return nil
 	})
-	batch := operation.Intent{
+	batch := workflow.Intent{
 		Action:       "fork",
 		CheckpointID: checkpoint.Result.CheckpointID,
 		Count:        branches,

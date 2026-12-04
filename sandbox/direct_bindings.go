@@ -8,8 +8,8 @@ import (
 	"github.com/woxQAQ/haven/egress"
 	"github.com/woxQAQ/haven/guest"
 	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/machine"
-	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/store"
 )
 
@@ -49,7 +49,7 @@ func (db *DirectBindings) BindVerifiedDirect(ctx context.Context, binding egress
 		return nil, err
 	}
 	source := step.Input.Source
-	if operation.IsTerminal(step.Status) || step.State.Phase != "armed" || record.SourceOperation != source.OperationID || record.Instance != instance || instance != source.State.Witness || binding.VSockPath != guest.Socket(source.Input.Resource) || policyRecord.PolicyHash != machine.InstalledPolicyHash(expected) || !reflect.DeepEqual(expected, step.Input.Policy) {
+	if workflow.IsTerminal(step.Status) || step.State.Phase != "armed" || record.SourceOperation != source.OperationID || record.Instance != instance || instance != source.State.Witness || binding.VSockPath != guest.Socket(source.Input.Resource) || policyRecord.PolicyHash != machine.InstalledPolicyHash(expected) || !reflect.DeepEqual(expected, step.Input.Policy) {
 		return nil, fmt.Errorf("%w: direct binding differs from original activation instance", errs.ErrConflict)
 	}
 	settings, err := LoadSettings(ctx, db.database, record.ID)

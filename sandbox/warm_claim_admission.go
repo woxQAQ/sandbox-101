@@ -11,8 +11,8 @@ import (
 	"github.com/woxQAQ/haven/authorization"
 	"github.com/woxQAQ/haven/credentials"
 	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/machine"
-	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/ownership"
 	"github.com/woxQAQ/haven/quota"
 	"github.com/woxQAQ/haven/sandbox/internal/dbgen"
@@ -55,10 +55,10 @@ type WarmClaimAdmission struct {
 
 // TryAdmit borrows the caller's tenant request guard and selects a ready warm
 // allocation atomically. A pool miss allows cloning the verified golden snapshot.
-func (wc *WarmClaims) TryAdmit(ctx context.Context, request WarmClaimRequest) (operation.State, bool, error) {
+func (wc *WarmClaims) TryAdmit(ctx context.Context, request WarmClaimRequest) (workflow.State, bool, error) {
 	var (
-		empty     operation.State
-		accepted  operation.State
+		empty     workflow.State
+		accepted  workflow.State
 		selection warmClaimSelection
 		found     bool
 	)
@@ -84,7 +84,7 @@ func (wc *WarmClaims) TryAdmit(ctx context.Context, request WarmClaimRequest) (o
 	if err := wc.fault("warm_claim_admitted"); err != nil {
 		return accepted, true, err
 	}
-	wc.dispatch(accepted.ID)
+	wc.dispatcher.Dispatch(accepted.ID)
 	return accepted, true, nil
 }
 
@@ -154,16 +154,16 @@ func (wc *WarmClaims) verifyReadyPool(ctx context.Context, tx *sql.Tx, request W
 // persistWarmClaim freezes the accepted claim, its activation and the pool
 // custody transfer into the caller's transaction; the caller still owns the
 // commit and the post-commit secret registration and dispatch.
-func persistWarmClaim(ctx context.Context, tx *sql.Tx, credentialStore *credentials.Store, request WarmClaimRequest, selection warmClaimSelection) (operation.State, error) {
-	var empty operation.State
+func persistWarmClaim(ctx context.Context, tx *sql.Tx, credentialStore *credentials.Store, request WarmClaimRequest, selection warmClaimSelection) (workflow.State, error) {
+	var empty workflow.State
 	tenantID, key, admission := request.Principal.TenantID, request.Key, request.Admission
 	spec, restore := request.Spec, request.Restore
 	poolID, selected, source := selection.poolID, selection.selected, selection.source
-	accepted := operation.State{
-		ID:     operation.NewID("op-"),
+	accepted := workflow.State{
+		ID:     workflow.NewID("op-"),
 		Key:    key,
-		Status: operation.StatusPending,
-		Result: operation.Result{
+		Status: workflow.StatusPending,
+		Result: workflow.Result{
 			SandboxID:     selected.SandboxID,
 			VMID:          selected.VMID,
 			SnapshotID:    selected.SnapshotID,
@@ -181,7 +181,7 @@ func persistWarmClaim(ctx context.Context, tx *sql.Tx, credentialStore *credenti
 		Settings:        settings,
 		RestoreSource:   restore,
 	}
-	hash := operation.Digest(operation.Encode(input))
+	hash := workflow.Digest(workflow.Encode(input))
 	birth := newSandboxBirth(spec, warmAttempt)
 	activation := ActivationInput{
 		Attempt:           warmAttempt,
@@ -195,15 +195,15 @@ func persistWarmClaim(ctx context.Context, tx *sql.Tx, credentialStore *credenti
 		Settings:          settings,
 		ResetIdentity:     true,
 	}
-	frozen := operation.CommandRequest(admission.Command)
-	operations := operation.NewInTx(tx)
+	frozen := workflow.CommandRequest(admission.Command)
+	operations := workflow.NewInTx(tx)
 	var err error
-	if err = operations.RecordAdmission(ctx, operation.Admission{
+	if err = operations.RecordAdmission(ctx, workflow.Admission{
 		ID:         accepted.ID,
-		ScopeKind:  operation.ScopeTenant,
+		ScopeKind:  workflow.ScopeTenant,
 		ScopeID:    tenantID,
 		Key:        key,
-		CallerRole: operation.CallerRole(request.Principal),
+		CallerRole: workflow.CallerRole(request.Principal),
 		Request:    frozen,
 		Result:     accepted.Result,
 	}); err != nil {
@@ -218,7 +218,7 @@ func persistWarmClaim(ctx context.Context, tx *sql.Tx, credentialStore *credenti
 	if err = store.RequireOne(queries.InsertWarmClaimStep(ctx, dbgen.InsertWarmClaimStepParams{
 		OperationID: accepted.ID,
 		InputHash:   hash,
-		Progress: operation.Encode(warmClaimAnchors{
+		Progress: workflow.Encode(warmClaimAnchors{
 			Refill: poolID,
 			Source: source.OperationID,
 		}),
@@ -277,7 +277,7 @@ func (admission *WarmClaimAdmission) ValidateProvisionTarget(ctx context.Context
 	if err != nil {
 		return nil, err
 	}
-	if claim.State.Phase != warmRetired || operation.IsTerminal(claim.Status) || record.State != "terminated" || holder != "claim:"+admission.ParentID || record.ID != claim.Input.Pool.SandboxID || !reflect.DeepEqual(source, claim.Input.RestoreSource) {
+	if claim.State.Phase != warmRetired || workflow.IsTerminal(claim.Status) || record.State != "terminated" || holder != "claim:"+admission.ParentID || record.ID != claim.Input.Pool.SandboxID || !reflect.DeepEqual(source, claim.Input.RestoreSource) {
 		return nil, fmt.Errorf("%w: fallback target differs from retired warm responsibility", errs.ErrConflict)
 	}
 	released, status, err := machine.LoadChildOperationInTx(ctx, tx, admission.ParentID, "warm_release")
@@ -303,7 +303,7 @@ func (admission *WarmClaimAdmission) AdmitResource(ctx context.Context, tx *sql.
 	if err != nil {
 		return err
 	}
-	if operation.IsTerminal(step.Status) || !reflect.DeepEqual(step.Input, admission.Input) {
+	if workflow.IsTerminal(step.Status) || !reflect.DeepEqual(step.Input, admission.Input) {
 		return fmt.Errorf("%w: warm claim no longer owns resource admission", errs.ErrConflict)
 	}
 	fence, err := LifecycleFence(ctx, tx, step.Input.Pool.SandboxID)

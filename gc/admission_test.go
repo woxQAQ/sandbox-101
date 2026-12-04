@@ -11,7 +11,7 @@ import (
 	"github.com/woxQAQ/haven/authorization"
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testutil"
-	"github.com/woxQAQ/haven/operation"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/supply"
 	"github.com/woxQAQ/haven/types"
 )
@@ -26,7 +26,7 @@ func TestHavenGCDryRunAndSupplyCollection(t *testing.T) {
 	defer cancel()
 	failed, err := service.CommandAdmission.Execute(ctx, authorization.Principal{
 		TenantID: "tenant",
-	}, "refill", operation.Intent{
+	}, "refill", workflow.Intent{
 		Action:     "refill",
 		SnapshotID: testapp.WarmSnapshot(t, service),
 	})
@@ -91,7 +91,7 @@ func TestHavenGCBatchAndCancellation(t *testing.T) {
 		"one",
 		"two",
 	} {
-		failed, err := service.CommandAdmission.Execute(ctx, tenant, key, operation.Intent{
+		failed, err := service.CommandAdmission.Execute(ctx, tenant, key, workflow.Intent{
 			Action:     "refill",
 			SnapshotID: testapp.WarmSnapshot(t, service),
 		})

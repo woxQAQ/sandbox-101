@@ -7,6 +7,7 @@ package ownership
 import (
 	"time"
 
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/types"
 )
 
@@ -37,7 +38,4 @@ type SandboxRecord struct {
 }
 
 // StepInputRef identifies the frozen input of a step. The referring field determines the step kind.
-type StepInputRef struct {
-	OperationID string `json:"operation_id"`
-	InputHash   string `json:"input_hash"`
-}
+type StepInputRef = workflow.StepInputRef

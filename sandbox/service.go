@@ -6,10 +6,9 @@ import (
 
 	"github.com/woxQAQ/haven/authorization"
 	"github.com/woxQAQ/haven/ephemeral"
-	"github.com/woxQAQ/haven/execution"
+	"github.com/woxQAQ/haven/internal/workflow"
 	loomtypes "github.com/woxQAQ/haven/loom/types"
 	"github.com/woxQAQ/haven/machine"
-	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/store"
 )
 
@@ -38,47 +37,45 @@ type SandboxDependencies struct {
 type Sandboxes struct {
 	store                  store.Handle
 	ctx                    context.Context
-	tenantIdempotencyLocks *operation.IdempotencyLocks
-	sandboxConfigLocks     *execution.KeyedLocks[string]
-	workers                *execution.Workers
-	admissionGate          execution.AdmissionGate
+	tenantIdempotencyLocks *workflow.IdempotencyLocks
+	sandboxConfigLocks     *workflow.KeyedLocks[string]
+	dispatcher             *workflow.Dispatcher
+	admissionGate          workflow.AdmissionGate
 	registry               *ephemeral.Registry
 	snapshotProofs         machine.SnapshotProofs
-	identity               *operation.RetryIdentity
+	identity               *workflow.RetryIdentity
 	admissionPolicy        *AdmissionPolicy
-	operationMonitor       *operation.Monitor
+	operationMonitor       *workflow.Monitor
 	activations            *Activations
 	warmClaims             *WarmClaims
 	provisioning           *Provisioner
-	directPolicies         *machine.DirectPolicies
 	backend                SandboxBackend
 	guest                  ActivationGuest
 	injectFault            func(string) error
-	finalizer              *operation.Finalizer
+	finalizer              *workflow.Finalizer
 }
 
 func NewSandboxes(state *store.State, dependencies SandboxDependencies) *Sandboxes {
 	rt := dependencies.Runtime
 	return &Sandboxes{
 		store:                  state.Handle(),
-		ctx:                    rt.Workers.Context(),
+		ctx:                    rt.Lifetime.Context(),
 		tenantIdempotencyLocks: dependencies.TenantIdempotencyLocks,
-		sandboxConfigLocks:     rt.SandboxConfigLocks,
-		workers:                rt.Workers,
+		sandboxConfigLocks:     dependencies.SandboxConfigLocks,
+		dispatcher:             rt.Dispatcher,
 		admissionGate:          rt.AdmissionGate,
 		registry:               dependencies.Registry,
 		snapshotProofs:         dependencies.SnapshotProofs,
-		identity:               dependencies.CommandIdentity,
+		identity:               rt.RetryIdentity,
 		admissionPolicy:        dependencies.AdmissionPolicy,
-		operationMonitor:       dependencies.OperationMonitor,
+		operationMonitor:       rt.Monitor,
 		activations:            dependencies.Activations,
 		warmClaims:             dependencies.WarmClaims,
 		provisioning:           dependencies.Provisioning,
-		directPolicies:         dependencies.DirectPolicies,
 		backend:                dependencies.Backend,
 		guest:                  dependencies.Guest,
 		injectFault:            dependencies.Fault,
-		finalizer:              dependencies.Finalizer,
+		finalizer:              rt.Finalizer,
 	}
 }
 
@@ -91,28 +88,10 @@ func (sb *Sandboxes) fault(point string) error {
 
 // resumeIfAccepted returns the operation matching the retry and schedules
 // unfinished work for resumption when automatic recovery is enabled.
-func (sb *Sandboxes) resumeIfAccepted(ctx context.Context, principal authorization.Principal, key string, command operation.Intent) (operation.State, bool, error) {
+func (sb *Sandboxes) resumeIfAccepted(ctx context.Context, principal authorization.Principal, key string, command workflow.Intent) (workflow.State, bool, error) {
 	accepted, found, err := sb.identity.Existing(ctx, principal, key, command)
-	if found && err == nil && !operation.IsTerminal(accepted.Status) {
-		sb.dispatch(accepted.ID)
+	if found && err == nil && !workflow.IsTerminal(accepted.Status) {
+		sb.dispatcher.Dispatch(accepted.ID)
 	}
 	return accepted, found, err
-}
-
-func (sb *Sandboxes) dispatch(id string) {
-	if sb.store.ManualRecovery {
-		return
-	}
-	sb.workers.Start(id, func() error {
-		if handled, err := sb.directPolicies.ResumePendingRetirement(sb.ctx, id); handled || err != nil {
-			return err
-		}
-		if handled, err := sb.warmClaims.Resume(id); handled || err != nil {
-			return err
-		}
-		if handled, err := sb.activations.Resume(id); handled || err != nil {
-			return err
-		}
-		return sb.provisioning.Resume(id)
-	})
 }

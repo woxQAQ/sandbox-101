@@ -10,12 +10,11 @@ import (
 
 	"github.com/woxQAQ/haven/egress"
 	"github.com/woxQAQ/haven/ephemeral"
-	"github.com/woxQAQ/haven/execution"
 	"github.com/woxQAQ/haven/guest"
 	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/workflow"
 	loomtypes "github.com/woxQAQ/haven/loom/types"
 	"github.com/woxQAQ/haven/machine"
-	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/sandbox/internal/dbgen"
 	"github.com/woxQAQ/haven/store"
 )
@@ -54,11 +53,11 @@ type ActivationOptions struct {
 // authority borrowed while activating a sandbox.
 type ActivationDependencies struct {
 	VMGuards           machine.VMGuards
-	SandboxConfigLocks *execution.KeyedLocks[string]
-	Lifetime           *execution.Lifetime
+	SandboxConfigLocks *workflow.KeyedLocks[string]
+	Lifetime           *workflow.Lifetime
 	Registry           *ephemeral.Registry
 	Proofs             machine.ResourceProofs
-	Finalizer          *operation.Finalizer
+	Finalizer          *workflow.Finalizer
 }
 
 // Activations establishes guest delivery under a frozen configuration. The
@@ -66,8 +65,8 @@ type ActivationDependencies struct {
 type Activations struct {
 	store              store.Handle
 	ctx                context.Context
-	vmLifecycleLocks   *execution.KeyedLocks[string]
-	sandboxConfigLocks *execution.KeyedLocks[string]
+	vmLifecycleLocks   *workflow.KeyedLocks[string]
+	sandboxConfigLocks *workflow.KeyedLocks[string]
 	proofs             machine.ResourceProofs
 	backend            ActivationBackend
 	guest              ActivationGuest
@@ -76,7 +75,7 @@ type Activations struct {
 	epoch              string
 	registry           *ephemeral.Registry
 	faultPoint         func(string) error
-	finalizer          *operation.Finalizer
+	finalizer          *workflow.Finalizer
 }
 
 func NewActivations(state *store.State, dependencies ActivationDependencies, options ActivationOptions) *Activations {
@@ -106,14 +105,14 @@ func (a *Activations) fault(point string) error {
 
 // admitInTx joins the initial activation and configuration fence to the caller's
 // resource transaction. Secret registration and dispatch follow its commit.
-func (a *Activations) admitInTx(tx *sql.Tx, record operation.State, resource machine.ResourceInput, settings Settings) error {
+func (a *Activations) admitInTx(tx *sql.Tx, record workflow.State, resource machine.ResourceInput, settings Settings) error {
 	settings.Generation = record.ID
 	input := ActivationInput{
 		RequestTenantID:   resource.TenantID,
 		TenantID:          resource.TenantID,
 		SandboxID:         resource.SandboxID,
 		ResourceOperation: record.ID,
-		ResourceHash:      operation.Digest(operation.Encode(resource)),
+		ResourceHash:      workflow.Digest(workflow.Encode(resource)),
 		ExpectedInstance:  resource.Resource.Instance,
 		Settings:          settings,
 		ResetIdentity:     true,
@@ -135,11 +134,14 @@ const (
 )
 
 func insertActivationStep(ctx context.Context, tx *sql.Tx, operationID, vmID string, input ActivationInput) error {
-	payload := operation.Encode(input)
+	if err := workflow.NewInTx(tx).MarkPublishable(ctx, operationID); err != nil {
+		return err
+	}
+	payload := workflow.Encode(input)
 	return store.RequireOne(dbgen.New(tx).InsertActivation(ctx, dbgen.InsertActivationParams{
 		OperationID:         operationID,
 		StepKey:             ActivationKey(input.Attempt),
-		InputHash:           operation.Digest(payload),
+		InputHash:           workflow.Digest(payload),
 		Input:               payload,
 		CandidateResourceID: vmID,
 		ExpectedInstance:    input.ExpectedInstance,
@@ -189,7 +191,7 @@ func (a *Activations) blockActivationGuarded(step ActivationStep, source machine
 	defer cancel()
 	if current, err := LoadActivation(ctx, a.store.Database, step.OperationID); err != nil {
 		return err
-	} else if current.Key != step.Key || current.Hash != step.Hash || operation.IsTerminal(current.Status) {
+	} else if current.Key != step.Key || current.Hash != step.Hash || workflow.IsTerminal(current.Status) {
 		return nil
 	}
 	// Reconfiguration failures require explicit repair. An uncertain delivery
@@ -213,13 +215,13 @@ func (a *Activations) blockActivationGuarded(step ActivationStep, source machine
 		if err != nil {
 			return err
 		}
-		if operation.IsTerminal(current.Status) {
+		if workflow.IsTerminal(current.Status) {
 			return nil
 		}
 		if err = transitionActivation(ctx, tx, current, "blocked", "failed"); err != nil {
 			return err
 		}
-		status, result, err := operation.NewInTx(tx).StatusAndResult(ctx, step.OperationID)
+		status, result, err := workflow.NewInTx(tx).StatusAndResult(ctx, step.OperationID)
 		if err != nil {
 			return err
 		}
@@ -240,9 +242,9 @@ func (a *Activations) blockActivationGuarded(step ActivationStep, source machine
 				}
 			}
 		}
-		if !operation.IsTerminal(status) && !step.Input.AllowFallback {
+		if !workflow.IsTerminal(status) && !step.Input.AllowFallback {
 			result.Error = "sandbox activation could not establish delivery"
-			if err = a.finalizer.Apply(ctx, tx, operation.Fail(step.OperationID, result)); err != nil {
+			if err = a.finalizer.Apply(ctx, tx, workflow.Fail(step.OperationID, result)); err != nil {
 				return err
 			}
 		}
@@ -359,7 +361,7 @@ func LoadActivation(ctx context.Context, query store.DBTX, id string) (Activatio
 	if err != nil {
 		return step, err
 	}
-	if operation.Digest(record.Input) != step.Hash {
+	if workflow.Digest(record.Input) != step.Hash {
 		return step, fmt.Errorf("%w: activation input checksum changed", errs.ErrManualRecovery)
 	}
 	if err = json.Unmarshal(record.Input, &step.Input); err != nil {

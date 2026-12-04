@@ -8,9 +8,9 @@ import (
 
 	"github.com/woxQAQ/haven/authorization"
 	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/workflow"
 	loomtypes "github.com/woxQAQ/haven/loom/types"
 	"github.com/woxQAQ/haven/machine"
-	operation "github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/sandbox"
 	"github.com/woxQAQ/haven/types"
 )
@@ -67,7 +67,7 @@ func (p *Plane) repairDataNetwork(view types.Sandbox, settings sandbox.Settings)
 	defer cancel()
 	accepted, err := p.sandboxes.AdmitConfigure(ctx, authorization.Principal{
 		TenantID: view.TenantID,
-	}, "network-revalidate:"+p.epoch+":"+view.ID+":"+settings.Generation, operation.Intent{
+	}, "network-revalidate:"+p.epoch+":"+view.ID+":"+settings.Generation, workflow.Intent{
 		Action:             "configure",
 		SandboxID:          view.ID,
 		ObservedGeneration: settings.Generation,

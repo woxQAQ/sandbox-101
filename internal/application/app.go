@@ -6,22 +6,22 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/woxQAQ/haven/audit"
 	"github.com/woxQAQ/haven/authorization"
 	"github.com/woxQAQ/haven/dataplane"
 	"github.com/woxQAQ/haven/ephemeral"
-	"github.com/woxQAQ/haven/execution"
 	"github.com/woxQAQ/haven/gc"
 	"github.com/woxQAQ/haven/guest"
 	"github.com/woxQAQ/haven/image"
 	"github.com/woxQAQ/haven/internal/errs"
 	"github.com/woxQAQ/haven/internal/publication"
 	"github.com/woxQAQ/haven/internal/reconcile"
+	"github.com/woxQAQ/haven/internal/workflow"
 	loomtypes "github.com/woxQAQ/haven/loom/types"
 	"github.com/woxQAQ/haven/machine"
-	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/sandbox"
 	"github.com/woxQAQ/haven/store"
 	"github.com/woxQAQ/haven/supply"
@@ -82,7 +82,7 @@ type Options struct {
 type App struct {
 	Authentication   *authorization.Authentication
 	Catalog          *sandbox.Catalog
-	OperationMonitor *operation.Monitor
+	OperationMonitor *workflow.Monitor
 	OperationViews   *sandbox.OperationViews
 	Tenants          *authorization.Tenants
 	SnapshotDeletion *machine.SnapshotDeletion
@@ -107,7 +107,7 @@ type App struct {
 	Reconcile        *reconcile.Coordinator
 	WarmClaims       *sandbox.WarmClaims
 	ChildOperations  *machine.ChildOperations
-	CommandIdentity  *operation.RetryIdentity
+	CommandIdentity  *workflow.RetryIdentity
 	AdmissionPolicy  *sandbox.AdmissionPolicy
 	Activations      *sandbox.Activations
 	Images           *image.Images
@@ -115,26 +115,32 @@ type App struct {
 	Ephemeral        *ephemeral.Registry
 	Options          Options
 	State            *store.State
-	Runtime          *execution.Runtime
-	Lifetime         *execution.Lifetime
-	Workers          *execution.Workers
+	Runtime          *workflow.Runtime
+	Lifetime         *workflow.Lifetime
+	Workers          *workflow.Workers
 
-	auditLog *audit.Writer
+	registrationMu *sync.Mutex
+	auditLog       *audit.Writer
 }
 
 type wiringContext struct {
-	state           *store.State
-	opts            *Options
-	rt              *execution.Runtime
-	finalizer       *operation.Finalizer
-	vmGuards        machine.VMGuards
-	vmExecution     machine.VMExecution
-	tenantIdemLocks *operation.IdempotencyLocks
-	snapshotProofs  machine.SnapshotProofs
-	resourceProofs  machine.ResourceProofs
-	collaborator    machine.SandboxCollaborator
-	usage           machine.SupplyUsage
-	warmQueue       *supply.WarmQueue
+	state                 *store.State
+	opts                  *Options
+	rt                    *workflow.Runtime
+	vmGuards              machine.VMGuards
+	vmExecution           machine.VMExecution
+	sandboxLifecycleLocks *workflow.KeyedLocks[string]
+	sandboxConfigLocks    *workflow.KeyedLocks[string]
+	supplyLocks           *workflow.KeyedLocks[string]
+	nodeIdemLocks         *workflow.KeyedLocks[string]
+	imageArtifactsMu      *sync.Mutex
+	registrationMu        *sync.Mutex
+	tenantIdemLocks       *workflow.IdempotencyLocks
+	snapshotProofs        machine.SnapshotProofs
+	resourceProofs        machine.ResourceProofs
+	collaborator          machine.SandboxCollaborator
+	usage                 machine.SupplyUsage
+	warmQueue             *supply.WarmQueue
 }
 
 // Open opens the store at opts.StateDir and runs startup reconciliation, which
@@ -148,28 +154,33 @@ func Open(opts Options) (*App, error) {
 	if err != nil {
 		return nil, err
 	}
-	rt := execution.NewRuntime(opts.Context, state.ManualRecovery())
+	rt := workflow.NewRuntime(opts.Context, state.Database(), state.ManualRecovery(), publication.Project)
 	vmGuards := machine.VMGuards{
-		LifecycleLocks: rt.VMLifecycleLocks,
+		LifecycleLocks: new(workflow.KeyedLocks[string]),
 	}
 	snapshotProofs := machine.NewSnapshotProofs(state.Directory(), opts.Backend)
 	collaborator := sandbox.Collaborator()
 	w := &wiringContext{
-		state:     state,
-		opts:      &opts,
-		rt:        rt,
-		finalizer: operation.NewFinalizer(publication.Project),
-		vmGuards:  vmGuards,
+		state:    state,
+		opts:     &opts,
+		rt:       rt,
+		vmGuards: vmGuards,
 		vmExecution: machine.VMExecution{
-			VMGuards: vmGuards,
-			Workers:  rt.Workers,
+			VMGuards:   vmGuards,
+			Dispatcher: rt.Dispatcher,
 		},
-		tenantIdemLocks: new(operation.IdempotencyLocks),
-		snapshotProofs:  snapshotProofs,
-		resourceProofs:  machine.NewResourceProofs(snapshotProofs, collaborator),
-		collaborator:    collaborator,
-		usage:           supply.Usage(),
-		warmQueue:       supply.NewWarmQueue(),
+		sandboxLifecycleLocks: new(workflow.KeyedLocks[string]),
+		sandboxConfigLocks:    new(workflow.KeyedLocks[string]),
+		supplyLocks:           new(workflow.KeyedLocks[string]),
+		nodeIdemLocks:         new(workflow.KeyedLocks[string]),
+		imageArtifactsMu:      new(sync.Mutex),
+		registrationMu:        new(sync.Mutex),
+		tenantIdemLocks:       new(workflow.IdempotencyLocks),
+		snapshotProofs:        snapshotProofs,
+		resourceProofs:        machine.NewResourceProofs(snapshotProofs, collaborator),
+		collaborator:          collaborator,
+		usage:                 supply.Usage(),
+		warmQueue:             supply.NewWarmQueue(),
 	}
 
 	app := newBaseApp(w)
@@ -180,7 +191,7 @@ func Open(opts Options) (*App, error) {
 	wireSandboxLayer(app, w)
 	app.Reconcile = reconcile.New(state, reconcile.Dependencies{
 		Lifetime:      rt.Lifetime,
-		Workers:       rt.Workers,
+		Dispatcher:    rt.Dispatcher,
 		AdmissionGate: rt.AdmissionGate,
 		Lifecycle:     app.Lifecycle,
 		Supply:        app.Supply,
@@ -188,6 +199,7 @@ func Open(opts Options) (*App, error) {
 		Dataplane:     app.Dataplane,
 		Provisioning:  app.Provisioning,
 	}, buildReconcileRouter(app, rt.Lifetime.Context()))
+	rt.Dispatcher.Bind(app.Reconcile.Route)
 
 	if err := app.Reconcile.ResumePending(); err != nil {
 		return nil, closeOnInitError(app, err)
@@ -226,45 +238,45 @@ func normalizeOptions(opts *Options) error {
 func newBaseApp(w *wiringContext) *App {
 	db := w.state.Database()
 	authentication := authorization.NewAuthentication(w.opts.AdminToken, authorization.New(db), sandbox.NewCapabilityLookup(db))
-	operations := operation.NewMonitor(db, w.rt.Workers)
 	registry := ephemeral.New()
 	return &App{
 		Authentication:   authentication,
-		CommandIdentity:  operation.NewRetryIdentity(operation.New(db), operations),
+		CommandIdentity:  w.rt.RetryIdentity,
 		AdmissionPolicy:  sandbox.NewAdmissionPolicy(w.opts.MaxTTL, registry, w.state.Credentials()),
 		Catalog:          sandbox.NewCatalog(db),
-		OperationMonitor: operations,
-		OperationViews:   sandbox.NewOperationViews(db, operations, authentication, w.state.Credentials()),
+		OperationMonitor: w.rt.Monitor,
+		OperationViews:   sandbox.NewOperationViews(db, w.rt.Monitor, authentication, w.state.Credentials()),
 		Tenants: authorization.NewTenants(db, authorization.TenantDependencies{
 			AdmissionGate: w.rt.AdmissionGate,
 		}),
 		Node: &NodeControl{
 			admission: w.rt.AdmissionGate,
 		},
-		Ephemeral: registry,
-		Options:   *w.opts,
-		State:     w.state,
-		Runtime:   w.rt,
-		Lifetime:  w.rt.Lifetime,
-		Workers:   w.rt.Workers,
+		Ephemeral:      registry,
+		Options:        *w.opts,
+		State:          w.state,
+		Runtime:        w.rt,
+		Lifetime:       w.rt.Lifetime,
+		Workers:        w.rt.Workers,
+		registrationMu: w.registrationMu,
 	}
 }
 
 func wireMachineLayer(app *App, w *wiringContext) {
 	app.Images = image.NewImages(w.state, image.ImageDependencies{
-		ImageArtifactsMu:     w.rt.ImageArtifactsMu,
-		NodeIdempotencyLocks: w.rt.NodeIdempotencyLocks,
+		ImageArtifactsMu:     w.imageArtifactsMu,
+		NodeIdempotencyLocks: w.nodeIdemLocks,
 		AdmissionGate:        w.rt.AdmissionGate,
-		Workers:              w.rt.Workers,
+		Dispatcher:           w.rt.Dispatcher,
 	}, image.ImageOptions{
 		SafetyBytes: w.opts.SafetyBytes,
 		Fault:       w.opts.Fault,
 	})
 	app.SnapshotDeletion = machine.NewSnapshotDeletion(w.state, machine.SnapshotDeletionDependencies{
-		Proofs:   w.snapshotProofs,
-		Lifetime: w.rt.Lifetime,
-		Workers:  w.rt.Workers,
-		Usage:    w.usage,
+		Proofs:     w.snapshotProofs,
+		Lifetime:   w.rt.Lifetime,
+		Dispatcher: w.rt.Dispatcher,
+		Usage:      w.usage,
 	}, w.opts.Fault)
 	app.CaptureCleanup = machine.NewCaptureCleanup(w.state, machine.CaptureCleanupDependencies{
 		VMExecution:   w.vmExecution,
@@ -296,7 +308,7 @@ func wireMachineLayer(app *App, w *wiringContext) {
 		Collaborator: w.collaborator,
 	}, w.opts.Fault)
 	app.DirectPolicies = machine.NewDirectPolicies(w.state, machine.DirectPoliciesDependencies{
-		SandboxConfigLocks: w.rt.SandboxConfigLocks,
+		SandboxConfigLocks: w.sandboxConfigLocks,
 		Proofs:             w.resourceProofs,
 		Backend:            w.opts.Backend,
 	}, w.opts.Fault)
@@ -306,15 +318,15 @@ func wireMachineLayer(app *App, w *wiringContext) {
 		Lifetime:     w.rt.Lifetime,
 		Proofs:       w.resourceProofs,
 		Backend:      w.opts.Backend,
-		Finalizer:    w.finalizer,
+		Finalizer:    w.rt.Finalizer,
 		Collaborator: w.collaborator,
 		Usage:        w.usage,
 	}, w.opts.Fault)
 	app.SupplyCleanup = supply.NewSupplyCleanup(w.state, supply.SupplyCleanupDependencies{
-		SupplyLocks:          w.rt.SupplyLocks,
-		NodeIdempotencyLocks: w.rt.NodeIdempotencyLocks,
+		SupplyLocks:          w.supplyLocks,
+		NodeIdempotencyLocks: w.nodeIdemLocks,
 		AdmissionGate:        w.rt.AdmissionGate,
-		Workers:              w.rt.Workers,
+		Dispatcher:           w.rt.Dispatcher,
 		Proofs:               w.resourceProofs,
 		Stops:                app.Stops,
 		Captures:             app.CaptureDiscard,
@@ -323,10 +335,10 @@ func wireMachineLayer(app *App, w *wiringContext) {
 		Collaborator:         w.collaborator,
 	}, w.opts.Fault)
 	app.GC = gc.NewCollector(w.state, gc.CollectorDependencies{
-		ImageArtifactsMu:     w.rt.ImageArtifactsMu,
-		NodeIdempotencyLocks: w.rt.NodeIdempotencyLocks,
+		ImageArtifactsMu:     w.imageArtifactsMu,
+		NodeIdempotencyLocks: w.nodeIdemLocks,
 		AdmissionGate:        w.rt.AdmissionGate,
-		Workers:              w.rt.Workers,
+		Dispatcher:           w.rt.Dispatcher,
 		Proofs:               w.snapshotProofs,
 		OperationMonitor:     app.OperationMonitor,
 		Images:               app.Images,
@@ -365,12 +377,11 @@ func wireAuditAndEgress(app *App, w *wiringContext) error {
 func wireSandboxLayer(app *App, w *wiringContext) {
 	shared := sandbox.Shared{
 		Runtime:                w.rt,
+		SandboxLifecycleLocks:  w.sandboxLifecycleLocks,
+		SandboxConfigLocks:     w.sandboxConfigLocks,
 		TenantIdempotencyLocks: w.tenantIdemLocks,
 		Registry:               app.Ephemeral,
-		Finalizer:              w.finalizer,
-		CommandIdentity:        app.CommandIdentity,
 		AdmissionPolicy:        app.AdmissionPolicy,
-		OperationMonitor:       app.OperationMonitor,
 		DirectPolicies:         app.DirectPolicies,
 		ChildOperations:        app.ChildOperations,
 	}
@@ -381,11 +392,11 @@ func wireSandboxLayer(app *App, w *wiringContext) {
 	}
 	app.Activations = sandbox.NewActivations(w.state, sandbox.ActivationDependencies{
 		VMGuards:           w.vmGuards,
-		SandboxConfigLocks: w.rt.SandboxConfigLocks,
+		SandboxConfigLocks: w.sandboxConfigLocks,
 		Lifetime:           w.rt.Lifetime,
 		Registry:           app.Ephemeral,
 		Proofs:             w.resourceProofs,
-		Finalizer:          w.finalizer,
+		Finalizer:          w.rt.Finalizer,
 	}, sandbox.ActivationOptions{
 		Backend: w.opts.Backend,
 		Guest:   w.opts.Guest,
@@ -398,12 +409,13 @@ func wireSandboxLayer(app *App, w *wiringContext) {
 		VMGuards:       w.vmGuards,
 		Lifetime:       w.rt.Lifetime,
 		AdmissionGate:  w.rt.AdmissionGate,
+		Dispatcher:     w.rt.Dispatcher,
 		Workers:        w.rt.Workers,
 		Registry:       app.Ephemeral,
 		Proofs:         w.resourceProofs,
 		Activations:    app.Activations,
 		DirectPolicies: app.DirectPolicies,
-		Finalizer:      w.finalizer,
+		Finalizer:      w.rt.Finalizer,
 	}, sandbox.ProvisionOptions{
 		Backend:  w.opts.Backend,
 		Capacity: capacity,
@@ -411,13 +423,13 @@ func wireSandboxLayer(app *App, w *wiringContext) {
 	})
 	app.Supply = supply.NewSupply(w.state, supply.SupplyDependencies{
 		VMGuards:               w.vmGuards,
-		SupplyLocks:            w.rt.SupplyLocks,
+		SupplyLocks:            w.supplyLocks,
 		WarmQueue:              w.warmQueue,
 		TenantIdempotencyLocks: w.tenantIdemLocks,
 		AdmissionGate:          w.rt.AdmissionGate,
-		Workers:                w.rt.Workers,
+		Dispatcher:             w.rt.Dispatcher,
 		Proofs:                 w.resourceProofs,
-		Finalizer:              w.finalizer,
+		Finalizer:              w.rt.Finalizer,
 		Commands:               app.CommandIdentity,
 		Collaborator:           w.collaborator,
 		Provisioning: supply.BareProvisioner{
@@ -484,9 +496,9 @@ func wireSandboxLayer(app *App, w *wiringContext) {
 		Fault:    w.opts.Fault,
 	})
 	app.Dataplane = dataplane.NewPlane(w.state, dataplane.PlaneDependencies{
-		RegistrationMu:        w.rt.RegistrationMu,
-		SandboxLifecycleLocks: w.rt.SandboxLifecycleLocks,
-		SandboxConfigLocks:    w.rt.SandboxConfigLocks,
+		RegistrationMu:        w.registrationMu,
+		SandboxLifecycleLocks: w.sandboxLifecycleLocks,
+		SandboxConfigLocks:    w.sandboxConfigLocks,
 		Lifetime:              w.rt.Lifetime,
 		Registry:              app.Ephemeral,
 		AdmissionPolicy:       app.AdmissionPolicy,
@@ -508,7 +520,7 @@ func buildReconcileRouter(app *App, ctx context.Context) reconcile.Router {
 		DirectRetirement: func(id string) (bool, error) {
 			return directPolicies.ResumePendingRetirement(ctx, id)
 		},
-		ByStepKey: map[string]reconcile.ResumeWorkflow{
+		ByStepKey: map[string]workflow.ResumeFunc{
 			"image_import":    app.Images.Resume,
 			"image_cleanup":   app.Images.Resume,
 			"gc":              app.GC.Resume,
@@ -539,9 +551,9 @@ func (a *App) Close(ctx context.Context) error {
 	return a.Lifetime.Close(ctx, func() {
 		// Registration and the closing check share this guard. Once admission
 		// closes, the snapshot includes every socket accepted before the barrier.
-		a.Runtime.RegistrationMu.Lock()
+		a.registrationMu.Lock()
 		dataConnections := a.Ephemeral.AllConnections()
-		a.Runtime.RegistrationMu.Unlock()
+		a.registrationMu.Unlock()
 		for _, connection := range dataConnections {
 			_ = connection.Close()
 		}

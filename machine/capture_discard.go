@@ -7,10 +7,9 @@ import (
 	"fmt"
 	"reflect"
 
-	"github.com/woxQAQ/haven/execution"
 	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/machine/internal/dbgen"
-	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/quota"
 	"github.com/woxQAQ/haven/store"
 )
@@ -21,8 +20,8 @@ type CaptureDiscard struct {
 	store        store.Handle
 	ctx          context.Context
 	steps        vmSteps[CaptureDiscardStep]
-	lifetime     *execution.Lifetime
-	workers      *execution.Workers
+	lifetime     *workflow.Lifetime
+	dispatcher   *workflow.Dispatcher
 	proofs       ResourceProofs
 	inspector    InstanceInspector
 	collaborator SandboxCollaborator
@@ -32,7 +31,7 @@ type CaptureDiscard struct {
 type CaptureDiscardDependencies struct {
 	VMExecution
 
-	Lifetime     *execution.Lifetime
+	Lifetime     *workflow.Lifetime
 	Proofs       ResourceProofs
 	Inspector    InstanceInspector
 	Collaborator SandboxCollaborator
@@ -44,7 +43,7 @@ func NewCaptureDiscard(state *store.State, dependencies CaptureDiscardDependenci
 	}
 	return &CaptureDiscard{
 		store: state.Handle(),
-		ctx:   dependencies.Workers.Context(),
+		ctx:   dependencies.Dispatcher.Context(),
 		steps: vmSteps[CaptureDiscardStep]{
 			vmLifecycleLocks: dependencies.LifecycleLocks,
 			load: func(ctx context.Context, id string) (CaptureDiscardStep, error) {
@@ -52,7 +51,7 @@ func NewCaptureDiscard(state *store.State, dependencies CaptureDiscardDependenci
 			},
 		},
 		lifetime:     dependencies.Lifetime,
-		workers:      dependencies.Workers,
+		dispatcher:   dependencies.Dispatcher,
 		proofs:       dependencies.Proofs,
 		inspector:    dependencies.Inspector,
 		collaborator: dependencies.Collaborator,
@@ -69,22 +68,6 @@ func (cd *CaptureDiscard) fault(point string) error {
 
 func (cd *CaptureDiscard) inspectStoppedGenerations(generations []ResourceStep) error {
 	return inspectStoppedGenerations(cd.ctx, cd.inspector, generations)
-}
-
-func (cd *CaptureDiscard) dispatch(id string) {
-	if cd.store.ManualRecovery {
-		return
-	}
-	cd.workers.Start(id, func() error {
-		handled, err := cd.Resume(id)
-		if err != nil {
-			return err
-		}
-		if !handled {
-			return fmt.Errorf("capture discard lacks matching immutable step")
-		}
-		return nil
-	})
 }
 
 func (cd *CaptureDiscard) Resume(id string) (bool, error) {
@@ -145,7 +128,7 @@ func LoadCaptureDiscard(ctx context.Context, q store.DBTX, id string) (CaptureDi
 	if err != nil {
 		return step, err
 	}
-	if operation.Digest(input) != step.Hash {
+	if workflow.Digest(input) != step.Hash {
 		return step, fmt.Errorf("capture discard input checksum changed")
 	}
 	if err = json.Unmarshal(input, &step.Input); err != nil {
@@ -205,19 +188,19 @@ func (cd *CaptureDiscard) captureDiscardProof(ctx context.Context, tx *sql.Tx, s
 		ResourceKind: "snapshot",
 		ResourceID:   snapshot.ID,
 		Status:       "pending",
-		WitnessHash:  operation.Digest(operation.Encode(input)),
+		WitnessHash:  workflow.Digest(workflow.Encode(input)),
 	})
 	if err != nil || count != 1 {
 		return fmt.Errorf("capture discard responsibility changed: %v", err)
 	}
 	// Decode the discard result independently; missing fields cannot inherit
 	// identity from the original failed capture result.
-	projection, err := operation.NewInTx(tx).LoadProjectionSource(ctx, step.OperationID)
+	projection, err := workflow.NewInTx(tx).LoadProjectionSource(ctx, step.OperationID)
 	if err != nil {
 		return err
 	}
 	result := projection.Result
-	if !projection.Request.Equal(request.operationRequest()) || operation.IsTerminal(projection.Status) || projection.ScopeKind != "tenant" || projection.ScopeID != request.TenantID || result.SnapshotID != snapshot.ID || result.VMID != resource.Candidate || result.SandboxID != record.ID {
+	if !projection.Request.Equal(request.operationRequest()) || workflow.IsTerminal(projection.Status) || projection.ScopeKind != "tenant" || projection.ScopeID != request.TenantID || result.SnapshotID != snapshot.ID || result.VMID != resource.Candidate || result.SandboxID != record.ID {
 		return fmt.Errorf("capture discard parent identity changed")
 	}
 	return nil

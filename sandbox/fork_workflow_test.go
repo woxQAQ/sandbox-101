@@ -18,9 +18,9 @@ import (
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
+	"github.com/woxQAQ/haven/internal/workflow"
 	loomtypes "github.com/woxQAQ/haven/loom/types"
 	"github.com/woxQAQ/haven/machine"
-	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/sandbox"
 	"github.com/woxQAQ/haven/store"
 	"github.com/woxQAQ/haven/types"
@@ -51,13 +51,13 @@ func TestHavenForkBatchSourcesAndDelivery(t *testing.T) {
 		t.Run(kind, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			defer cancel()
-			command := operation.Intent{
+			command := workflow.Intent{
 				Action:    "fork",
 				SandboxID: source.Result.SandboxID,
 				Count:     3,
 			}
 			if kind == "paused" {
-				if _, err := service.CommandAdmission.Execute(ctx, principal, "pause-source", operation.Intent{
+				if _, err := service.CommandAdmission.Execute(ctx, principal, "pause-source", workflow.Intent{
 					Action:    "pause",
 					SandboxID: source.Result.SandboxID,
 				}); err != nil {
@@ -66,7 +66,7 @@ func TestHavenForkBatchSourcesAndDelivery(t *testing.T) {
 			}
 			if kind == "checkpoint" {
 				captures, launches := runtime.Count("capture"), runtime.Count("launch")
-				checkpoint, err := service.CommandAdmission.Execute(ctx, principal, "checkpoint-source", operation.Intent{
+				checkpoint, err := service.CommandAdmission.Execute(ctx, principal, "checkpoint-source", workflow.Intent{
 					Action:    "checkpoint",
 					SandboxID: source.Result.SandboxID,
 				})
@@ -123,7 +123,7 @@ func TestHavenForkBatchSourcesAndDelivery(t *testing.T) {
 				t.Fatal(slots, err)
 			}
 			for _, id := range acceptedOperation.Result.SandboxIDs {
-				if _, err = service.CommandAdmission.Execute(ctx, principal, "retire:"+id, operation.Intent{
+				if _, err = service.CommandAdmission.Execute(ctx, principal, "retire:"+id, workflow.Intent{
 					Action:    "release",
 					SandboxID: id,
 				}); err != nil {
@@ -164,7 +164,7 @@ func TestHavenForkBatchCompensatesFailedBirth(t *testing.T) {
 		}
 		return nil
 	})
-	batch := operation.Intent{
+	batch := workflow.Intent{
 		Action:    "fork",
 		SandboxID: source.Result.SandboxID,
 		Count:     2,
@@ -247,7 +247,7 @@ func TestHavenForkCompensationReopensOriginalRetirements(t *testing.T) {
 				}
 				return nil
 			})
-			parent, err := service.CommandAdmission.Execute(ctx, principal, "partial", operation.Intent{
+			parent, err := service.CommandAdmission.Execute(ctx, principal, "partial", workflow.Intent{
 				Action:    "fork",
 				SandboxID: source.Result.SandboxID,
 				Count:     2,
@@ -298,7 +298,7 @@ func TestHavenForkBatchReopensFrozenTargets(t *testing.T) {
 	}).Claim(t, "source", nil, egress.Policy{
 		Mode: "none",
 	})
-	checkpoint, err := service.CommandAdmission.Execute(context.Background(), principal, "checkpoint", operation.Intent{
+	checkpoint, err := service.CommandAdmission.Execute(context.Background(), principal, "checkpoint", workflow.Intent{
 		Action:    "checkpoint",
 		SandboxID: source.Result.SandboxID,
 	})
@@ -329,7 +329,7 @@ func TestHavenForkBatchReopensFrozenTargets(t *testing.T) {
 				}
 				return nil
 			})
-			command := operation.Intent{
+			command := workflow.Intent{
 				Action:       "fork",
 				CheckpointID: checkpoint.Result.CheckpointID,
 				Count:        2,
@@ -377,12 +377,12 @@ func TestHavenForkBatchReopensFrozenTargets(t *testing.T) {
 				}
 			}
 			if boundary == "fork_completion_before_commit" {
-				child, err := operation.LoadTerminalView(ctx, service.State.Database(), committed[0].Child.ID)
+				child, err := workflow.LoadTerminalView(ctx, service.State.Database(), committed[0].Child.ID)
 				if err != nil || child.Result.Sandbox == nil {
 					t.Fatal(child, err)
 				}
 				originalDeadline = child.Result.Sandbox.Deadline
-				if _, err = service.CommandAdmission.Execute(ctx, principal, "renew-before-group-completion", operation.Intent{
+				if _, err = service.CommandAdmission.Execute(ctx, principal, "renew-before-group-completion", workflow.Intent{
 					Action:     "renew",
 					SandboxID:  expected[0],
 					TTLSeconds: 120,
@@ -416,7 +416,7 @@ func TestHavenForkBatchReopensFrozenTargets(t *testing.T) {
 				t.Fatal("parent recomputed a historical branch from the renewed lease")
 			}
 			for _, id := range expected {
-				if _, err = service.CommandAdmission.Execute(ctx, principal, "retire:"+id, operation.Intent{
+				if _, err = service.CommandAdmission.Execute(ctx, principal, "retire:"+id, workflow.Intent{
 					Action:    "release",
 					SandboxID: id,
 				}); err != nil {
@@ -441,7 +441,7 @@ func TestHavenForkAllocationRequiresParentSourceLease(t *testing.T) {
 	}).Claim(t, "source", nil, egress.Policy{
 		Mode: "none",
 	})
-	checkpoint, err := service.CommandAdmission.Execute(ctx, principal, "checkpoint", operation.Intent{
+	checkpoint, err := service.CommandAdmission.Execute(ctx, principal, "checkpoint", workflow.Intent{
 		Action:    "checkpoint",
 		SandboxID: source.Result.SandboxID,
 	})
@@ -454,7 +454,7 @@ func TestHavenForkAllocationRequiresParentSourceLease(t *testing.T) {
 		}
 		return nil
 	})
-	command := operation.Intent{
+	command := workflow.Intent{
 		Action:       "fork",
 		CheckpointID: checkpoint.Result.CheckpointID,
 		Count:        2,
@@ -510,7 +510,7 @@ func TestHavenForkRejectsMisboundBranchesBeforeDispatch(t *testing.T) {
 			}).Claim(t, "source", nil, egress.Policy{
 				Mode: "none",
 			})
-			checkpoint, err := service.CommandAdmission.Execute(ctx, principal, "checkpoint", operation.Intent{
+			checkpoint, err := service.CommandAdmission.Execute(ctx, principal, "checkpoint", workflow.Intent{
 				Action:    "checkpoint",
 				SandboxID: source.Result.SandboxID,
 			})
@@ -525,7 +525,7 @@ func TestHavenForkRejectsMisboundBranchesBeforeDispatch(t *testing.T) {
 			})
 			allocate := func(key string) sandbox.ForkStep {
 				t.Helper()
-				parent, err := service.CommandAdmission.Execute(ctx, principal, key, operation.Intent{
+				parent, err := service.CommandAdmission.Execute(ctx, principal, key, workflow.Intent{
 					Action:       "fork",
 					CheckpointID: checkpoint.Result.CheckpointID,
 					Count:        2,
@@ -563,7 +563,7 @@ func TestHavenForkRejectsMisboundBranchesBeforeDispatch(t *testing.T) {
 			// Keep each link checksum valid so only its binding to this branch can reject it.
 			for index, child := range links {
 				result, err := db.ExecContext(ctx, `UPDATE operation_steps SET child_operation_id=?, candidate_resource_id=?, input_hash=?
-					WHERE operation_id=? AND step_key=?`, child.ID, child.Candidate, operation.Digest(operation.Encode(child)), group.OperationID, "link:"+branches[index].Role)
+					WHERE operation_id=? AND step_key=?`, child.ID, child.Candidate, workflow.Digest(workflow.Encode(child)), group.OperationID, "link:"+branches[index].Role)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -634,7 +634,7 @@ func TestHavenForkResumeRejectsCorruptProof(t *testing.T) {
 			if handled, err := service.Forks.Resume(source.ID); handled || err != nil {
 				t.Fatalf("fork route for source claim: handled=%v, err=%v", handled, err)
 			}
-			command := operation.Intent{
+			command := workflow.Intent{
 				Action:    "fork",
 				SandboxID: source.Result.SandboxID,
 				Count:     1,
@@ -720,7 +720,7 @@ func TestHavenForkResumeRejectsCorruptProof(t *testing.T) {
 			}
 			check("truncated_publication", `UPDATE operation_steps SET progress=json_remove(progress,'$.files."ch/memory-ranges"') WHERE operation_id=? AND step_key='capture'`, captureID)
 			check("foreign_publication", `UPDATE operation_steps SET progress=json_set(progress,'$.capture_operation_id',?,'$.publication_hash',?) WHERE operation_id=? AND step_key='fork_group'`,
-				other.State.Snapshot.CaptureOperation, operation.Digest(operation.Encode(other.State.Snapshot)), parent.ID)
+				other.State.Snapshot.CaptureOperation, workflow.Digest(workflow.Encode(other.State.Snapshot)), parent.ID)
 			t.Run("foreign_capture_link_and_publication", func(t *testing.T) {
 				tx, err := db.BeginTx(ctx, nil)
 				if err != nil {
@@ -737,7 +737,7 @@ func TestHavenForkResumeRejectsCorruptProof(t *testing.T) {
 					t.Fatal(err)
 				}
 				if _, err = tx.ExecContext(ctx, `UPDATE operation_steps SET progress=json_set(progress,'$.capture_operation_id',?,'$.publication_hash',?)
-					WHERE operation_id=? AND step_key='fork_group'`, other.State.Snapshot.CaptureOperation, operation.Digest(operation.Encode(other.State.Snapshot)), parent.ID); err != nil {
+					WHERE operation_id=? AND step_key='fork_group'`, other.State.Snapshot.CaptureOperation, workflow.Digest(workflow.Encode(other.State.Snapshot)), parent.ID); err != nil {
 					t.Fatal(err)
 				}
 				if _, err = sandbox.LoadForkInTx(ctx, tx, parent.ID); !errors.Is(err, errs.ErrManualRecovery) {
@@ -803,7 +803,7 @@ func TestHavenForkConfirmedCaptureFailureCompensatesWithoutBranches(t *testing.T
 		}
 		return nil
 	})
-	parent, err := service.CommandAdmission.Execute(ctx, principal, "fork", operation.Intent{
+	parent, err := service.CommandAdmission.Execute(ctx, principal, "fork", workflow.Intent{
 		Action:    "fork",
 		SandboxID: source.Result.SandboxID,
 		Count:     2,
@@ -877,12 +877,12 @@ func TestHavenForkCaptureLinkCompletionRefusalRetainsAdmission(t *testing.T) {
 		WHEN OLD.step_key='link:capture' AND NEW.status='succeeded' BEGIN SELECT RAISE(IGNORE); END`); err != nil {
 		t.Fatal(err)
 	}
-	parent, err := service.CommandAdmission.Execute(ctx, principal, "fork", operation.Intent{
+	parent, err := service.CommandAdmission.Execute(ctx, principal, "fork", workflow.Intent{
 		Action:    "fork",
 		SandboxID: source.Result.SandboxID,
 		Count:     1,
 	})
-	if err == nil || ctx.Err() != nil || parent.ID == "" || operation.IsTerminal(parent.Status) {
+	if err == nil || ctx.Err() != nil || parent.ID == "" || workflow.IsTerminal(parent.Status) {
 		t.Fatal("refused capture link completion did not stop an unfinished parent", parent, err)
 	}
 	group, err := sandbox.LoadFork(ctx, db, parent.ID)
@@ -927,7 +927,7 @@ func TestHavenForkCompletionRejectsSQL(t *testing.T) {
 			})
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
-			checkpoint, err := service.CommandAdmission.Execute(ctx, principal, "checkpoint", operation.Intent{
+			checkpoint, err := service.CommandAdmission.Execute(ctx, principal, "checkpoint", workflow.Intent{
 				Action:    "checkpoint",
 				SandboxID: source.Result.SandboxID,
 			})
@@ -941,7 +941,7 @@ func TestHavenForkCompletionRejectsSQL(t *testing.T) {
 			if _, err = service.State.Database().ExecContext(ctx, fmt.Sprintf("CREATE TRIGGER reject_fork_completion BEFORE UPDATE OF status ON operation_steps WHEN OLD.step_key='fork_group' AND NEW.status='succeeded' BEGIN SELECT %s; END", raise)); err != nil {
 				t.Fatal(err)
 			}
-			command := operation.Intent{
+			command := workflow.Intent{
 				Action:       "fork",
 				CheckpointID: checkpoint.Result.CheckpointID,
 				Count:        2,
@@ -964,7 +964,7 @@ func TestHavenForkCompletionRejectsSQL(t *testing.T) {
 			if err = service.State.Database().QueryRowContext(ctx, "SELECT (SELECT COUNT(*) FROM snapshot_source_leases WHERE operation_id=? AND step_key='fork_group'),(SELECT COUNT(*) FROM operations WHERE id=? AND publication IS NOT NULL)", accepted.ID, accepted.ID).Scan(&leases, &publications); err != nil || leases != 1 || publications != 0 {
 				t.Fatal("failed completion retired parent custody or published a result", leases, publications, err)
 			}
-			before, err := operation.LoadTerminalView(ctx, service.State.Database(), group.State.Batch.Branches[0].Child.ID)
+			before, err := workflow.LoadTerminalView(ctx, service.State.Database(), group.State.Batch.Branches[0].Child.ID)
 			if err != nil || before.Status != "succeeded" || before.Result.Sandbox == nil {
 				t.Fatal("child publication was not retained", before, err)
 			}
@@ -979,7 +979,7 @@ func TestHavenForkCompletionRejectsSQL(t *testing.T) {
 			if runtime.Count("launch") != launches || runtime.Count("capture") != captures {
 				t.Fatal("group replay repeated resource effects")
 			}
-			after, err := operation.LoadTerminalView(ctx, service.State.Database(), group.State.Batch.Branches[0].Child.ID)
+			after, err := workflow.LoadTerminalView(ctx, service.State.Database(), group.State.Batch.Branches[0].Child.ID)
 			if err != nil || !reflect.DeepEqual(before, after) {
 				t.Fatal("group replay changed original branch delivery", after, err)
 			}

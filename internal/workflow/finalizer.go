@@ -1,4 +1,4 @@
-package operation
+package workflow
 
 import (
 	"context"
@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/woxQAQ/haven/internal/errs"
-	"github.com/woxQAQ/haven/operation/internal/dbgen"
+	"github.com/woxQAQ/haven/internal/workflow/internal/dbgen"
 	"github.com/woxQAQ/haven/store"
 	"github.com/woxQAQ/haven/types"
 )
@@ -114,17 +114,19 @@ func (f *Finalizer) freeze(ctx context.Context, tx *sql.Tx, operationID string) 
 	return publish(ctx, tx, operationID, view)
 }
 
-// Admission fixes an operation's scoped request identity, caller role and
-// initial result. The role is the structured record of who admitted the
-// command; publication eligibility and root history visibility read it.
+// Admission fixes an operation's scoped request identity, caller role,
+// publication eligibility, and initial result. The role is the structured
+// record of who admitted the command; publication eligibility and root history
+// visibility read these fields.
 type Admission struct {
-	ID         string
-	ScopeKind  string
-	ScopeID    string
-	Key        string
-	CallerRole string
-	Request    Request
-	Result     Result
+	ID          string
+	ScopeKind   string
+	ScopeID     string
+	Key         string
+	CallerRole  string
+	Publishable bool
+	Request     Request
+	Result      Result
 }
 
 // RecordAdmission creates a pending operation with the scoped request and initial result.
@@ -150,6 +152,10 @@ func (r *Repository) RecordAdmission(ctx context.Context, admission Admission) e
 	if admission.Request.Command != nil {
 		commandAction = admission.Request.Command.Action
 	}
+	var publishable int64
+	if admission.Publishable || role != "" {
+		publishable = 1
+	}
 	return store.RequireOne(r.queries.InsertOperation(ctx, dbgen.InsertOperationParams{
 		ID:            admission.ID,
 		ScopeKind:     admission.ScopeKind,
@@ -159,25 +165,31 @@ func (r *Repository) RecordAdmission(ctx context.Context, admission Admission) e
 		CommandAction: commandAction,
 		RequestKind:   kind,
 		CallerRole:    role,
+		Publishable:   publishable,
 		Request:       request,
 		Result:        Encode(admission.Result),
 		CreatedAt:     clockNow(),
 	}))
 }
 
+// MarkPublishable marks a live operation as requiring a frozen publication view
+// upon reaching a terminal state.
+func (r *Repository) MarkPublishable(ctx context.Context, operationID string) error {
+	return store.RequireOne(r.queries.MarkOperationPublishable(ctx, operationID))
+}
+
 // PublicationEligible reports whether a terminal operation freezes a business
-// view: tenant-admitted operations carry their caller role, and activation
-// operations carry their activate step. Other operations stay internal.
+// view based on the operation's explicit publishable marker or caller role.
 func (r *Repository) PublicationEligible(ctx context.Context, operationID string) (bool, error) {
-	source, err := r.LoadProjectionSource(ctx, operationID)
+	publishable, err := r.queries.IsOperationPublishable(ctx, operationID)
 	if err != nil {
 		return false, err
 	}
-	if source.CallerRole != "" {
+	if publishable != 0 {
 		return true, nil
 	}
-	activate, err := r.queries.HasActivateStep(ctx, operationID)
-	return activate != 0, err
+	role, err := r.queries.GetCallerRole(ctx, operationID)
+	return role != "", err
 }
 
 func (r *Repository) MarkSucceededWithResult(ctx context.Context, operationID string, result Result) error {

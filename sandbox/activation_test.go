@@ -13,7 +13,7 @@ import (
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
-	"github.com/woxQAQ/haven/operation"
+	"github.com/woxQAQ/haven/internal/workflow"
 	sandboxpkg "github.com/woxQAQ/haven/sandbox"
 	"github.com/woxQAQ/haven/types"
 )
@@ -36,7 +36,7 @@ func TestHavenResumeActivationHandoffRejectsSQL(t *testing.T) {
 			}).Claim(t, "claim", nil, egress.Policy{
 				Mode: "none",
 			})
-			paused, err := service.CommandAdmission.Execute(ctx, principal, "pause", operation.Intent{
+			paused, err := service.CommandAdmission.Execute(ctx, principal, "pause", workflow.Intent{
 				Action:    "pause",
 				SandboxID: claim.Result.SandboxID,
 			})
@@ -64,7 +64,7 @@ func TestHavenResumeActivationHandoffRejectsSQL(t *testing.T) {
 			if _, err = service.State.Database().Exec("CREATE TRIGGER reject_activation_completion BEFORE UPDATE OF status ON operation_steps WHEN OLD.action='activate' AND NEW.status='succeeded' BEGIN SELECT RAISE(" + rejection + "); END"); err != nil {
 				t.Fatal(err)
 			}
-			command := operation.Intent{
+			command := workflow.Intent{
 				Action:    "resume",
 				SandboxID: before.ID,
 			}
@@ -92,7 +92,7 @@ func TestHavenResumeActivationHandoffRejectsSQL(t *testing.T) {
 			if _, err = service.Dataplane.AdmitData(ctx, principal, before.ID); err != nil {
 				t.Fatal("successful activation did not publish data readiness", err)
 			}
-			for _, original := range []operation.State{
+			for _, original := range []workflow.State{
 				paused,
 				failed,
 			} {
@@ -185,7 +185,7 @@ func TestHavenSecretRestart(t *testing.T) {
 	// A retry under the same key and version resumes the original configure.
 	configured, err := restarted.Sandboxes.AdmitConfigure(context.Background(), authorization.Principal{
 		TenantID: "tenant",
-	}, "resupply", operation.Intent{
+	}, "resupply", workflow.Intent{
 		Action:             "configure",
 		SandboxID:          acceptedOperation.Result.SandboxID,
 		Env:                env,
@@ -219,7 +219,7 @@ func TestHavenSecretRestart(t *testing.T) {
 	changed["TOKEN"] = env["TOKEN"]
 	configuredAgain, err := restarted.Sandboxes.AdmitConfigure(context.Background(), authorization.Principal{
 		TenantID: "tenant",
-	}, "resupply-2", operation.Intent{
+	}, "resupply-2", workflow.Intent{
 		Action:             "configure",
 		SandboxID:          acceptedOperation.Result.SandboxID,
 		Env:                changed,

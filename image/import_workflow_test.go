@@ -26,10 +26,10 @@ import (
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/loom"
 	"github.com/woxQAQ/haven/loom/host"
 	"github.com/woxQAQ/haven/loom/imageimport"
-	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/store"
 	"github.com/woxQAQ/haven/types"
 )
@@ -1174,7 +1174,7 @@ func observeImageImport(ctx context.Context, database store.TransactionalDB, id 
 	}
 	*b = *doc.Boundary
 	if doc.Proof != nil {
-		evidence.ManifestHash = operation.Digest(operation.Encode(doc.Proof.Manifest))
+		evidence.ManifestHash = workflow.Digest(workflow.Encode(doc.Proof.Manifest))
 		evidence.FileHash = doc.Proof.ManifestSHA256
 		evidence.Synced = doc.Proof.Synced
 	}

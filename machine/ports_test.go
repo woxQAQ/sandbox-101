@@ -4,22 +4,23 @@ import (
 	"context"
 	"testing"
 
-	"github.com/woxQAQ/haven/execution"
 	"github.com/woxQAQ/haven/internal/testfixture"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/machine"
 )
 
 func TestMissingCapabilityPortsFailFastAtConstruction(t *testing.T) {
 	ctx := context.Background()
 	state := testfixture.OpenState(t)
-	lifetime := execution.NewLifetime(ctx)
-	workers := execution.NewWorkers(lifetime)
+	lifetime := workflow.NewLifetime(ctx)
+	workers := workflow.NewWorkers(lifetime)
+	dispatcher := workflow.NewDispatcher(workers, false, nil)
 	guards := machine.VMGuards{
-		LifecycleLocks: new(execution.KeyedLocks[string]),
+		LifecycleLocks: new(workflow.KeyedLocks[string]),
 	}
 	vmExecution := machine.VMExecution{
-		VMGuards: guards,
-		Workers:  workers,
+		VMGuards:   guards,
+		Dispatcher: dispatcher,
 	}
 	defer func() {
 		if err := lifetime.Close(ctx, func() {}, func() error {
@@ -64,8 +65,8 @@ func TestMissingCapabilityPortsFailFastAtConstruction(t *testing.T) {
 		}},
 		{"snapshot_deletion", func() {
 			machine.NewSnapshotDeletion(state, machine.SnapshotDeletionDependencies{
-				Lifetime: lifetime,
-				Workers:  workers,
+				Lifetime:   lifetime,
+				Dispatcher: dispatcher,
 			}, nil)
 		}},
 		{"provisioning", func() {

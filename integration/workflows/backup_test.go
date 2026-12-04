@@ -15,7 +15,7 @@ import (
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
-	"github.com/woxQAQ/haven/operation"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/sandbox"
 	"github.com/woxQAQ/haven/store"
 	"github.com/woxQAQ/haven/types"
@@ -55,7 +55,7 @@ func TestHavenBackupRecoveryFence(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	pending, err := service.Sandboxes.AdmitClaim(ctx, principal, "pending", operation.Intent{
+	pending, err := service.Sandboxes.AdmitClaim(ctx, principal, "pending", workflow.Intent{
 		Action:     "claim",
 		Image:      testfixture.ColdImage,
 		Shape:      testfixture.ColdShape,
@@ -105,7 +105,7 @@ func TestHavenBackupRecoveryFence(t *testing.T) {
 	t.Cleanup(func() {
 		_ = reviewed.Close(context.Background())
 	})
-	for _, acceptedOperation := range []operation.State{
+	for _, acceptedOperation := range []workflow.State{
 		running,
 		pending,
 	} {
@@ -132,7 +132,7 @@ func TestHavenBackupRecoveryFence(t *testing.T) {
 	if err = reviewed.State.Database().QueryRow("SELECT COUNT(*) FROM vms WHERE host_bytes>0").Scan(&count); err != nil || count != 2 {
 		t.Fatal("resource responsibility missing from unified backup", count, err)
 	}
-	if _, err = reviewed.Sandboxes.AdmitClaim(ctx, principal, "new", operation.Intent{
+	if _, err = reviewed.Sandboxes.AdmitClaim(ctx, principal, "new", workflow.Intent{
 		Action:     "claim",
 		Image:      testfixture.ColdImage,
 		Shape:      testfixture.ColdShape,

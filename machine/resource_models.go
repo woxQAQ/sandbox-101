@@ -8,11 +8,11 @@ import (
 	"reflect"
 
 	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/loom"
 	"github.com/woxQAQ/haven/loom/host"
 	loomtypes "github.com/woxQAQ/haven/loom/types"
 	"github.com/woxQAQ/haven/machine/internal/dbgen"
-	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/ownership"
 	"github.com/woxQAQ/haven/quota"
 	"github.com/woxQAQ/haven/store"
@@ -98,7 +98,7 @@ func LoadResourceStepInTx(ctx context.Context, tx *sql.Tx, id string) (ResourceS
 		ExpectedInstance: row.ExpectedInstance,
 	}
 	input := row.Input
-	if operation.Digest(input) != step.Hash {
+	if workflow.Digest(input) != step.Hash {
 		return step, fmt.Errorf("%w: resource step input checksum mismatch", errs.ErrManualRecovery)
 	}
 	if err = json.Unmarshal(input, &step.Input); err != nil {
@@ -140,7 +140,7 @@ func transitionResource(ctx context.Context, tx *sql.Tx, step ResourceStep, next
 		InputHash:      step.Hash,
 		PreviousStatus: step.Status,
 		NextStatus:     status,
-		Progress:       operation.Encode(next),
+		Progress:       workflow.Encode(next),
 		PreviousPhase: sql.NullString{
 			String: step.State.Phase,
 			Valid:  true,
@@ -183,20 +183,20 @@ type RestoreRequest struct {
 type provisionRequest interface {
 	FreshRequest | CloneRequest | RestoreRequest
 	// operationRequest fixes the resource action and parameters used for replay.
-	operationRequest() operation.Request
+	operationRequest() workflow.Request
 }
 
 // NewProvisionOperationRequest binds the original resource parameters and optional tenant command.
-func NewProvisionOperationRequest[T provisionRequest](request T, claim *operation.Intent) operation.Request {
+func NewProvisionOperationRequest[T provisionRequest](request T, claim *workflow.Intent) workflow.Request {
 	r := request.operationRequest()
 	r.Command = claim
 	return r
 }
 
-func (r FreshRequest) operationRequest() operation.Request {
-	return operation.Request{
+func (r FreshRequest) operationRequest() workflow.Request {
+	return workflow.Request{
 		Action: "claim",
-		Resource: &operation.ResourceRequest{
+		Resource: &workflow.ResourceRequest{
 			TenantID: r.TenantID,
 			Key:      r.Key,
 			Image:    r.Image,
@@ -205,10 +205,10 @@ func (r FreshRequest) operationRequest() operation.Request {
 	}
 }
 
-func (r CloneRequest) operationRequest() operation.Request {
-	return operation.Request{
+func (r CloneRequest) operationRequest() workflow.Request {
+	return workflow.Request{
 		Action: "clone",
-		Resource: &operation.ResourceRequest{
+		Resource: &workflow.ResourceRequest{
 			TenantID:   r.TenantID,
 			Key:        r.Key,
 			SnapshotID: r.SnapshotID,
@@ -216,10 +216,10 @@ func (r CloneRequest) operationRequest() operation.Request {
 	}
 }
 
-func (r RestoreRequest) operationRequest() operation.Request {
-	return operation.Request{
+func (r RestoreRequest) operationRequest() workflow.Request {
+	return workflow.Request{
 		Action: "restore",
-		Resource: &operation.ResourceRequest{
+		Resource: &workflow.ResourceRequest{
 			TenantID:         r.TenantID,
 			Key:              r.Key,
 			SandboxID:        r.SandboxID,
@@ -230,10 +230,10 @@ func (r RestoreRequest) operationRequest() operation.Request {
 	}
 }
 
-func (r ReleaseRequest) operationRequest() operation.Request {
-	return operation.Request{
+func (r ReleaseRequest) operationRequest() workflow.Request {
+	return workflow.Request{
 		Action: "release",
-		Resource: &operation.ResourceRequest{
+		Resource: &workflow.ResourceRequest{
 			TenantID:  r.TenantID,
 			Key:       r.Key,
 			SandboxID: r.SandboxID,
@@ -241,10 +241,10 @@ func (r ReleaseRequest) operationRequest() operation.Request {
 	}
 }
 
-func (r StopRequest) operationRequest() operation.Request {
-	return operation.Request{
+func (r StopRequest) operationRequest() workflow.Request {
+	return workflow.Request{
 		Action: "stop",
-		Resource: &operation.ResourceRequest{
+		Resource: &workflow.ResourceRequest{
 			TenantID:         r.TenantID,
 			Key:              r.Key,
 			SandboxID:        r.SandboxID,
@@ -253,10 +253,10 @@ func (r StopRequest) operationRequest() operation.Request {
 	}
 }
 
-func (r CaptureRequest) operationRequest() operation.Request {
-	return operation.Request{
+func (r CaptureRequest) operationRequest() workflow.Request {
+	return workflow.Request{
 		Action: captureAction,
-		Resource: &operation.ResourceRequest{
+		Resource: &workflow.ResourceRequest{
 			TenantID:         r.TenantID,
 			Key:              r.Key,
 			SandboxID:        r.SandboxID,
@@ -265,10 +265,10 @@ func (r CaptureRequest) operationRequest() operation.Request {
 	}
 }
 
-func (r CaptureCleanupRequest) operationRequest() operation.Request {
-	return operation.Request{
+func (r CaptureCleanupRequest) operationRequest() workflow.Request {
+	return workflow.Request{
 		Action: "capture_cleanup",
-		Resource: &operation.ResourceRequest{
+		Resource: &workflow.ResourceRequest{
 			TenantID:          r.TenantID,
 			Key:               r.Key,
 			SourceOperationID: r.CaptureOperationID,
@@ -277,10 +277,10 @@ func (r CaptureCleanupRequest) operationRequest() operation.Request {
 	}
 }
 
-func (r CaptureDiscardRequest) operationRequest() operation.Request {
-	return operation.Request{
+func (r CaptureDiscardRequest) operationRequest() workflow.Request {
+	return workflow.Request{
 		Action: "capture_discard",
-		Resource: &operation.ResourceRequest{
+		Resource: &workflow.ResourceRequest{
 			TenantID:          r.TenantID,
 			Key:               r.Key,
 			SandboxID:         r.SandboxID,
@@ -291,10 +291,10 @@ func (r CaptureDiscardRequest) operationRequest() operation.Request {
 	}
 }
 
-func (r DiscardRequest) operationRequest() operation.Request {
-	return operation.Request{
+func (r DiscardRequest) operationRequest() workflow.Request {
+	return workflow.Request{
 		Action: "discard",
-		Resource: &operation.ResourceRequest{
+		Resource: &workflow.ResourceRequest{
 			TenantID:          r.TenantID,
 			Key:               r.Key,
 			SandboxID:         r.SandboxID,
@@ -304,10 +304,10 @@ func (r DiscardRequest) operationRequest() operation.Request {
 	}
 }
 
-func (r SnapshotDeleteRequest) operationRequest() operation.Request {
-	return operation.Request{
+func (r SnapshotDeleteRequest) operationRequest() workflow.Request {
+	return workflow.Request{
 		Action: "snapshot_delete",
-		Resource: &operation.ResourceRequest{
+		Resource: &workflow.ResourceRequest{
 			TenantID:   r.TenantID,
 			Key:        r.Key,
 			SnapshotID: r.SnapshotID,
@@ -318,10 +318,10 @@ func (r SnapshotDeleteRequest) operationRequest() operation.Request {
 // ResourceAdmission carries one child's frozen identity through the parent
 // transaction. Its fields are required facts, not optional execution modes.
 type ResourceAdmission struct {
-	Child     operation.State
+	Child     workflow.State
 	Kind      string
 	Candidate string
-	Request   operation.Request
+	Request   workflow.Request
 }
 
 // ResourceParent joins a control workflow to a resource admission transaction.

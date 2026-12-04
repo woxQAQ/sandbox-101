@@ -11,10 +11,10 @@ import (
 	"github.com/woxQAQ/haven/authorization"
 	"github.com/woxQAQ/haven/image"
 	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/loom"
 	"github.com/woxQAQ/haven/loom/host"
 	"github.com/woxQAQ/haven/machine"
-	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/ownership"
 	"github.com/woxQAQ/haven/quota"
 	"github.com/woxQAQ/haven/store"
@@ -24,18 +24,18 @@ import (
 
 // AdmitCold freezes an image digest and shape with all resource identities,
 // the slot, disk budget and source reference. Delivery remains separately fenced.
-func (p *Provisioner) AdmitCold(ctx context.Context, request machine.FreshRequest) (operation.State, error) {
-	var empty operation.State
+func (p *Provisioner) AdmitCold(ctx context.Context, request machine.FreshRequest) (workflow.State, error) {
+	var empty workflow.State
 	if request.Key == "" || len(request.Key) > 256 || request.TenantID == "" || request.Image == "" {
 		return empty, fmt.Errorf("%w: tenant, image and a key of 1..256 bytes are required", errs.ErrInvalid)
 	}
 	operationRequest := machine.NewProvisionOperationRequest(request, nil)
-	if existing, found, err := operation.New(p.store.Database).FindByIdempotencyKey(ctx, operation.Scope{
+	if existing, found, err := workflow.New(p.store.Database).FindByIdempotencyKey(ctx, workflow.Scope{
 		Kind: "tenant",
 		ID:   request.TenantID,
 	}, request.Key, operationRequest); found || err != nil {
-		if found && err == nil && !operation.IsTerminal(existing.Status) {
-			p.dispatch(existing.ID)
+		if found && err == nil && !workflow.IsTerminal(existing.Status) {
+			p.dispatcher.Dispatch(existing.ID)
 		}
 		return existing, err
 	}
@@ -75,18 +75,18 @@ func (p *Provisioner) AdmitCold(ctx context.Context, request machine.FreshReques
 
 // AdmitClone admits a trusted resource clone in the tenant's scope. Public snapshot
 // claims enter through Sandboxes.AdmitClaim and carry ClaimAdmission into the write transaction.
-func (p *Provisioner) AdmitClone(ctx context.Context, request machine.CloneRequest) (operation.State, error) {
-	var empty operation.State
+func (p *Provisioner) AdmitClone(ctx context.Context, request machine.CloneRequest) (workflow.State, error) {
+	var empty workflow.State
 	if request.TenantID == "" || request.Key == "" || len(request.Key) > 256 || !loom.ValidResourceID(request.SnapshotID, "snap-") {
 		return empty, fmt.Errorf("%w: clone requires tenant, snapshot and key", errs.ErrInvalid)
 	}
 	operationRequest := machine.NewProvisionOperationRequest(request, nil)
-	if existing, found, err := operation.New(p.store.Database).FindByIdempotencyKey(ctx, operation.Scope{
+	if existing, found, err := workflow.New(p.store.Database).FindByIdempotencyKey(ctx, workflow.Scope{
 		Kind: "tenant",
 		ID:   request.TenantID,
 	}, request.Key, operationRequest); found || err != nil {
-		if found && err == nil && !operation.IsTerminal(existing.Status) {
-			p.dispatch(existing.ID)
+		if found && err == nil && !workflow.IsTerminal(existing.Status) {
+			p.dispatcher.Dispatch(existing.ID)
 		}
 		return existing, err
 	}
@@ -136,14 +136,14 @@ func (p *Provisioner) AdmitClone(ctx context.Context, request machine.CloneReque
 }
 
 // Admit owns the transaction for a single provision and schedules it after acceptance.
-func (p *Provisioner) Admit(ctx context.Context, admission ProvisionAdmission) (operation.State, error) {
-	var empty operation.State
+func (p *Provisioner) Admit(ctx context.Context, admission ProvisionAdmission) (workflow.State, error) {
+	var empty workflow.State
 	free, err := loom.FreeBytes(p.store.Directory)
 	if err != nil {
 		return empty, err
 	}
 	accepted, created, err := p.admitOrReplay(ctx, admission, free)
-	if err != nil || operation.IsTerminal(accepted.Status) {
+	if err != nil || workflow.IsTerminal(accepted.Status) {
 		return accepted, err
 	}
 	if claim := admission.Claim; claim != nil {
@@ -156,22 +156,22 @@ func (p *Provisioner) Admit(ctx context.Context, admission ProvisionAdmission) (
 			return accepted, err
 		}
 	}
-	p.dispatch(accepted.ID)
+	p.dispatcher.Dispatch(accepted.ID)
 	return accepted, nil
 }
 
 // admitOrReplay returns created=true only after a new admission commits.
-func (p *Provisioner) admitOrReplay(ctx context.Context, admission ProvisionAdmission, freeBytes int64) (operation.State, bool, error) {
+func (p *Provisioner) admitOrReplay(ctx context.Context, admission ProvisionAdmission, freeBytes int64) (workflow.State, bool, error) {
 	var (
-		accepted operation.State
-		replayed operation.State
+		accepted workflow.State
+		replayed workflow.State
 		created  bool
 	)
 	if err := store.WithWriteTxIf(ctx, p.store.Database, p.admissionGate.Check, func(tx *sql.Tx) error {
-		operations := operation.NewInTx(tx)
+		operations := workflow.NewInTx(tx)
 		request := admission.Request
-		existing, found, err := operations.FindByIdempotencyKey(ctx, operation.Scope{
-			Kind: operation.ScopeTenant,
+		existing, found, err := operations.FindByIdempotencyKey(ctx, workflow.Scope{
+			Kind: workflow.ScopeTenant,
 			ID:   request.TenantID,
 		}, request.Key, request.OperationRequest)
 		if found && admission.Claim != nil {
@@ -208,18 +208,6 @@ func (p *Provisioner) admitOrReplay(ctx context.Context, admission ProvisionAdmi
 		return replayed, false, err
 	}
 	return accepted, created, nil
-}
-
-func (p *Provisioner) dispatch(id string) {
-	if p.store.ManualRecovery {
-		return
-	}
-	p.workers.Start(id, func() error {
-		if handled, err := p.directPolicies.ResumePendingRetirement(p.ctx, id); handled || err != nil {
-			return err
-		}
-		return p.Resume(id)
-	})
 }
 
 // verifyProvisionSources rechecks preflight facts inside the allocation
@@ -339,9 +327,9 @@ func (p *Provisioner) checkProvisionBudget(ctx context.Context, tx *sql.Tx, admi
 	return budget, nil
 }
 
-func verifyProvisionIntent(proofs machine.ResourceProofs, ctx context.Context, tx *sql.Tx, step machine.ResourceStep) (machine.VMRecord, ownership.SandboxRecord, operation.Result, error) {
+func verifyProvisionIntent(proofs machine.ResourceProofs, ctx context.Context, tx *sql.Tx, step machine.ResourceStep) (machine.VMRecord, ownership.SandboxRecord, workflow.Result, error) {
 	tenant := step.Input.TenantID
-	request, result, err := operation.NewInTx(tx).LiveTenantRequestAndResult(ctx, step.OperationID, tenant)
+	request, result, err := workflow.NewInTx(tx).LiveTenantRequestAndResult(ctx, step.OperationID, tenant)
 	if err != nil {
 		return machine.VMRecord{}, ownership.SandboxRecord{}, result, err
 	}

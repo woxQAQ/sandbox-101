@@ -11,7 +11,7 @@ import (
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
-	"github.com/woxQAQ/haven/operation"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/types"
 )
 
@@ -28,14 +28,14 @@ func TestHavenCheckpointDeleteRetainsForkBacking(t *testing.T) {
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	checkpoint, err := service.CommandAdmission.Execute(ctx, principal, "checkpoint", operation.Intent{
+	checkpoint, err := service.CommandAdmission.Execute(ctx, principal, "checkpoint", workflow.Intent{
 		Action:    "checkpoint",
 		SandboxID: claim.Result.SandboxID,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	fork, err := service.CommandAdmission.Execute(ctx, principal, "fork", operation.Intent{
+	fork, err := service.CommandAdmission.Execute(ctx, principal, "fork", workflow.Intent{
 		Action:       "fork",
 		CheckpointID: checkpoint.Result.CheckpointID,
 		TTLSeconds:   60,
@@ -48,20 +48,20 @@ func TestHavenCheckpointDeleteRetainsForkBacking(t *testing.T) {
 	}
 	if _, err = service.Lifecycle.AdmitCheckpointDelete(ctx, authorization.Principal{
 		TenantID: "other",
-	}, "foreign", operation.Intent{
+	}, "foreign", workflow.Intent{
 		Action:       "checkpoint_delete",
 		CheckpointID: checkpoint.Result.CheckpointID,
 	}); err == nil {
 		t.Fatal("foreign checkpoint deletion accepted")
 	}
-	deleted, err := service.CommandAdmission.Execute(ctx, principal, "delete", operation.Intent{
+	deleted, err := service.CommandAdmission.Execute(ctx, principal, "delete", workflow.Intent{
 		Action:       "checkpoint_delete",
 		CheckpointID: checkpoint.Result.CheckpointID,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	replay, err := service.CommandAdmission.Execute(ctx, principal, "delete", operation.Intent{
+	replay, err := service.CommandAdmission.Execute(ctx, principal, "delete", workflow.Intent{
 		Action:       "checkpoint_delete",
 		CheckpointID: checkpoint.Result.CheckpointID,
 	})
@@ -76,7 +76,7 @@ func TestHavenCheckpointDeleteRetainsForkBacking(t *testing.T) {
 		WHERE id=? AND tenant_id=?`, checkpoint.Result.SnapshotID, principal.TenantID).Scan(&published); err != nil || published != 0 {
 		t.Fatalf("retired checkpoint publication: published=%d err=%v", published, err)
 	}
-	if _, err = service.CommandAdmission.Execute(ctx, principal, "source-release", operation.Intent{
+	if _, err = service.CommandAdmission.Execute(ctx, principal, "source-release", workflow.Intent{
 		Action:    "release",
 		SandboxID: claim.Result.SandboxID,
 	}); err != nil {
@@ -98,7 +98,7 @@ func TestHavenCheckpointDeleteRetainsForkBacking(t *testing.T) {
 	if _, err = service.Dataplane.AdmitData(ctx, principal, fork.Result.SandboxID); err != nil {
 		t.Fatal("checkpoint deletion invalidated independent fork", err)
 	}
-	if _, err = service.CommandAdmission.Execute(ctx, principal, "fork-release", operation.Intent{
+	if _, err = service.CommandAdmission.Execute(ctx, principal, "fork-release", workflow.Intent{
 		Action:    "release",
 		SandboxID: fork.Result.SandboxID,
 	}); err != nil {

@@ -8,9 +8,8 @@ import (
 	"sync"
 
 	"github.com/woxQAQ/haven/authorization"
-	"github.com/woxQAQ/haven/execution"
 	"github.com/woxQAQ/haven/internal/errs"
-	"github.com/woxQAQ/haven/operation"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/store"
 	"github.com/woxQAQ/haven/types"
 )
@@ -31,18 +30,18 @@ type Images struct {
 	faultPoint           func(string) error
 	ctx                  context.Context
 	imageArtifactsMu     *sync.Mutex
-	nodeIdempotencyLocks *execution.KeyedLocks[string]
-	importLocks          execution.KeyedLocks[string]
-	cleanupLocks         execution.KeyedLocks[string]
-	admissionGate        execution.AdmissionGate
-	workers              *execution.Workers
+	nodeIdempotencyLocks *workflow.KeyedLocks[string]
+	importLocks          workflow.KeyedLocks[string]
+	cleanupLocks         workflow.KeyedLocks[string]
+	admissionGate        workflow.AdmissionGate
+	dispatcher           *workflow.Dispatcher
 }
 
 type ImageDependencies struct {
 	ImageArtifactsMu     *sync.Mutex
-	NodeIdempotencyLocks *execution.KeyedLocks[string]
-	AdmissionGate        execution.AdmissionGate
-	Workers              *execution.Workers
+	NodeIdempotencyLocks *workflow.KeyedLocks[string]
+	AdmissionGate        workflow.AdmissionGate
+	Dispatcher           *workflow.Dispatcher
 }
 
 func NewImages(state *store.State, dependencies ImageDependencies, options ImageOptions) *Images {
@@ -53,11 +52,11 @@ func NewImages(state *store.State, dependencies ImageDependencies, options Image
 		safetyBytes:    options.SafetyBytes,
 
 		faultPoint:           options.Fault,
-		ctx:                  dependencies.Workers.Context(),
+		ctx:                  dependencies.Dispatcher.Context(),
 		imageArtifactsMu:     dependencies.ImageArtifactsMu,
 		nodeIdempotencyLocks: dependencies.NodeIdempotencyLocks,
 		admissionGate:        dependencies.AdmissionGate,
-		workers:              dependencies.Workers,
+		dispatcher:           dependencies.Dispatcher,
 	}
 }
 
@@ -66,22 +65,6 @@ func (i *Images) fault(point string) error {
 		return i.faultPoint(point)
 	}
 	return nil
-}
-
-func (i *Images) dispatch(id string) {
-	if i.manualRecovery {
-		return
-	}
-	i.workers.Start(id, func() error {
-		handled, err := i.Resume(id)
-		if err != nil {
-			return err
-		}
-		if !handled {
-			return fmt.Errorf("image operation lacks matching immutable step")
-		}
-		return nil
-	})
 }
 
 // Resume selects existing frozen steps, preserving cleanup-before-import order.
@@ -98,7 +81,7 @@ func (i *Images) Resume(id string) (bool, error) {
 		if err != nil {
 			return true, err
 		}
-		if operation.IsTerminal(cleanup.Status) {
+		if workflow.IsTerminal(cleanup.Status) {
 			return true, nil
 		}
 		i.imageArtifactsMu.Lock()
@@ -121,7 +104,7 @@ func (i *Images) Resume(id string) (bool, error) {
 	if err != nil {
 		return true, err
 	}
-	if operation.IsTerminal(step.Status) {
+	if workflow.IsTerminal(step.Status) {
 		return true, nil
 	}
 	i.imageArtifactsMu.Lock()
@@ -141,9 +124,9 @@ func ValidateImageCleanup(ctx context.Context, database store.TransactionalDB, i
 
 // CollectCandidate rechecks the artifact proof frozen by the GC parent before
 // admitting a separately owned collector. Admission repeats current custody checks.
-func (i *Images) CollectCandidate(ctx context.Context, principal authorization.Principal, key string, item types.GCItem) (operation.State, error) {
+func (i *Images) CollectCandidate(ctx context.Context, principal authorization.Principal, key string, item types.GCItem) (workflow.State, error) {
 	if !principal.Root || principal.TenantID == "" || principal.SandboxID != "" {
-		return operation.State{}, fmt.Errorf("%w: not found", errs.ErrNotFound)
+		return workflow.State{}, fmt.Errorf("%w: not found", errs.ErrNotFound)
 	}
 	request := ImageCleanupRequest{
 		ImportOperationID: item.ID,
@@ -152,10 +135,10 @@ func (i *Images) CollectCandidate(ctx context.Context, principal authorization.P
 	case "image_cache":
 		record, err := loadImageCache(ctx, i.database, item.CacheBuilder, item.CacheDiffID)
 		if err != nil {
-			return operation.State{}, err
+			return workflow.State{}, err
 		}
-		if operation.Digest(operation.Encode(record)) != item.Proof {
-			return operation.State{}, fmt.Errorf("%w: GC frozen cache ownership changed", errs.ErrManualRecovery)
+		if workflow.Digest(workflow.Encode(record)) != item.Proof {
+			return workflow.State{}, fmt.Errorf("%w: GC frozen cache ownership changed", errs.ErrManualRecovery)
 		}
 		request = ImageCleanupRequest{
 			CacheBuilder: item.CacheBuilder,
@@ -164,13 +147,13 @@ func (i *Images) CollectCandidate(ctx context.Context, principal authorization.P
 	case "image_work":
 		source, err := loadImageImport(ctx, i.database, item.ID)
 		if err != nil {
-			return operation.State{}, err
+			return workflow.State{}, err
 		}
 		if source.Hash != item.Proof {
-			return operation.State{}, fmt.Errorf("%w: GC frozen import ownership changed", errs.ErrManualRecovery)
+			return workflow.State{}, fmt.Errorf("%w: GC frozen import ownership changed", errs.ErrManualRecovery)
 		}
 	default:
-		return operation.State{}, fmt.Errorf("%w: unknown image collection kind", errs.ErrInvalid)
+		return workflow.State{}, fmt.Errorf("%w: unknown image collection kind", errs.ErrInvalid)
 	}
 	return i.AdmitCleanup(ctx, principal, key, request)
 }

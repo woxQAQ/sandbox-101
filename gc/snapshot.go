@@ -9,8 +9,8 @@ import (
 
 	"github.com/woxQAQ/haven/gc/internal/dbgen"
 	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/machine"
-	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/sandbox"
 	"github.com/woxQAQ/haven/supply"
 	"github.com/woxQAQ/haven/types"
@@ -114,7 +114,7 @@ func snapshotCandidate(ctx context.Context, tx *sql.Tx, source machine.SnapshotS
 }
 
 func snapshotOwnerHold(ctx context.Context, tx *sql.Tx, parentID string, source machine.SnapshotSource) (string, error) {
-	parent, err := operation.NewInTx(tx).LoadProjectionSource(ctx, parentID)
+	parent, err := workflow.NewInTx(tx).LoadProjectionSource(ctx, parentID)
 	if err != nil {
 		return "", err
 	}
@@ -134,7 +134,7 @@ func snapshotOwnerHold(ctx context.Context, tx *sql.Tx, parentID string, source 
 		if group.State.Phase != "admitted" && !reflect.DeepEqual(group.State.Snapshot, &source) {
 			return "", fmt.Errorf("%w: fork publication differs from capture catalog", errs.ErrManualRecovery)
 		}
-		if !operation.IsTerminal(group.Status) {
+		if !workflow.IsTerminal(group.Status) {
 			return unresolved, nil
 		}
 		complete := group.Status == "succeeded" && group.State.Phase == "complete"
@@ -157,7 +157,7 @@ func snapshotOwnerHold(ctx context.Context, tx *sql.Tx, parentID string, source 
 		if lifecycle.Input.OwnerTenantID != source.Snapshot.TenantID || lifecycle.Input.Command.Action != parent.Request.Action {
 			return "", fmt.Errorf("snapshot lifecycle publication scope changed")
 		}
-		if !operation.IsTerminal(lifecycle.Status) {
+		if !workflow.IsTerminal(lifecycle.Status) {
 			return unresolved, nil
 		}
 	case "build":
@@ -168,7 +168,7 @@ func snapshotOwnerHold(ctx context.Context, tx *sql.Tx, parentID string, source 
 		if build.Input.Command.Action != parent.Request.Action || build.Input.Spec.TenantID != source.Snapshot.TenantID {
 			return "", fmt.Errorf("snapshot supply publication scope changed")
 		}
-		if !operation.IsTerminal(build.Status) {
+		if !workflow.IsTerminal(build.Status) {
 			return unresolved, nil
 		}
 	default:

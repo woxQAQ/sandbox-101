@@ -10,7 +10,7 @@ import (
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
-	"github.com/woxQAQ/haven/operation"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/quota"
 	"github.com/woxQAQ/haven/sandbox"
 )
@@ -34,7 +34,7 @@ func TestHavenForkCapturedForecastRejectsPersistedBranchLink(t *testing.T) {
 		}
 		return nil
 	})
-	parent, err := app.CommandAdmission.Execute(ctx, principal, "fork", operation.Intent{
+	parent, err := app.CommandAdmission.Execute(ctx, principal, "fork", workflow.Intent{
 		Action:    "fork",
 		SandboxID: source.Result.SandboxID,
 		Count:     2,

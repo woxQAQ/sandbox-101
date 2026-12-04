@@ -3,9 +3,9 @@ package supply
 import (
 	"context"
 
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/loom/host"
 	"github.com/woxQAQ/haven/machine"
-	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/quota"
 )
 
@@ -23,7 +23,7 @@ type BareTarget struct {
 type ProvisionRequest struct {
 	TenantID         string
 	Key              string
-	OperationRequest operation.Request
+	OperationRequest workflow.Request
 	Spec             ProvisionSpec
 	Image            host.ImageManifest
 }
@@ -32,7 +32,7 @@ type ProvisionRequest struct {
 // Supply owns its frozen spec; the resource coordinator owns child execution.
 type BareProvisioner struct {
 	// AdmitBare admits the provision request for the parent's supply target.
-	AdmitBare func(ctx context.Context, request ProvisionRequest, target BareTarget) (operation.State, error)
+	AdmitBare func(ctx context.Context, request ProvisionRequest, target BareTarget) (workflow.State, error)
 	// Resume advances an already admitted provision operation.
 	Resume func(operationID string) error
 }

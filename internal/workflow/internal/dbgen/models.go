@@ -14,6 +14,7 @@ type Operation struct {
 	RequestKind   string
 	Status        string
 	CallerRole    string
+	Publishable   int64
 	Request       []byte
 	Result        []byte
 	Publication   []byte

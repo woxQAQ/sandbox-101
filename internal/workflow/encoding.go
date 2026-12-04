@@ -1,4 +1,4 @@
-package operation
+package workflow
 
 import (
 	"context"
@@ -7,7 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 
-	"github.com/woxQAQ/haven/operation/internal/dbgen"
+	"github.com/woxQAQ/haven/internal/workflow/internal/dbgen"
 	"github.com/woxQAQ/haven/store"
 )
 

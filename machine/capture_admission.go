@@ -10,32 +10,32 @@ import (
 
 	"github.com/woxQAQ/haven/authorization"
 	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/loom"
 	"github.com/woxQAQ/haven/loom/host"
 	"github.com/woxQAQ/haven/machine/internal/dbgen"
-	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/quota"
 	"github.com/woxQAQ/haven/store"
 )
 
 // AdmitCapture fixes the source instance, destination, authorization and peak
 // responsibility before any pause. Sandbox checkpoint/pause publication is separate.
-func (c *Captures) AdmitCapture(ctx context.Context, request CaptureRequest) (operation.State, error) {
+func (c *Captures) AdmitCapture(ctx context.Context, request CaptureRequest) (workflow.State, error) {
 	return c.AdmitForParent(ctx, request, nil)
 }
 
-func (c *Captures) AdmitForParent(ctx context.Context, request CaptureRequest, parent ResourceParent) (operation.State, error) {
-	var empty operation.State
+func (c *Captures) AdmitForParent(ctx context.Context, request CaptureRequest, parent ResourceParent) (workflow.State, error) {
+	var empty workflow.State
 	if request.TenantID == "" || request.SandboxID == "" || request.Key == "" || len(request.Key) > 256 || !loom.ValidResourceID(request.ExpectedInstance, "run-") {
 		return empty, fmt.Errorf("%w: capture requires tenant, sandbox, key and expected instance", errs.ErrInvalid)
 	}
 	frozen := request.operationRequest()
-	if existing, found, err := operation.New(c.store.Database).FindByIdempotencyKey(ctx, operation.Scope{
+	if existing, found, err := workflow.New(c.store.Database).FindByIdempotencyKey(ctx, workflow.Scope{
 		Kind: "tenant",
 		ID:   request.TenantID,
 	}, request.Key, frozen); found || err != nil {
-		if found && err == nil && !operation.IsTerminal(existing.Status) {
-			c.dispatch(existing.ID)
+		if found && err == nil && !workflow.IsTerminal(existing.Status) {
+			c.dispatcher.Dispatch(existing.ID)
 		}
 		return existing, err
 	}
@@ -44,7 +44,7 @@ func (c *Captures) AdmitForParent(ctx context.Context, request CaptureRequest, p
 		return empty, err
 	}
 	compatibility, cpu := c.backend.Compatibility(), host.CPUIdentity()
-	var accepted, conflictState operation.State
+	var accepted, conflictState workflow.State
 	replayed := false
 	err = store.WithWriteTxIf(ctx, c.store.Database, func() error {
 		if c.lifetime.Closing() || c.store.ManualRecovery {
@@ -52,7 +52,7 @@ func (c *Captures) AdmitForParent(ctx context.Context, request CaptureRequest, p
 		}
 		return nil
 	}, func(tx *sql.Tx) error {
-		if existing, found, err := operation.NewInTx(tx).FindByIdempotencyKey(ctx, operation.Scope{
+		if existing, found, err := workflow.NewInTx(tx).FindByIdempotencyKey(ctx, workflow.Scope{
 			Kind: "tenant",
 			ID:   request.TenantID,
 		}, request.Key, frozen); found || err != nil {
@@ -115,14 +115,14 @@ func (c *Captures) AdmitForParent(ctx context.Context, request CaptureRequest, p
 		if !held.FitsDisk(free, c.safetyBytes, reserve) {
 			return fmt.Errorf("%w: capture host peak reservation exhausted", errs.ErrExhausted)
 		}
-		state := operation.State{
-			ID:     operation.NewID("op-"),
+		state := workflow.State{
+			ID:     workflow.NewID("op-"),
 			Key:    request.Key,
 			Status: "pending",
-			Result: operation.Result{
+			Result: workflow.Result{
 				SandboxID:  sandbox.ID,
 				VMID:       sandbox.VMID,
-				SnapshotID: operation.NewID("snap-"),
+				SnapshotID: workflow.NewID("snap-"),
 			},
 		}
 		publication := SnapshotRecord{
@@ -142,7 +142,7 @@ func (c *Captures) AdmitForParent(ctx context.Context, request CaptureRequest, p
 			Architecture: runtime.GOARCH,
 			CPU:          cpu,
 		}
-		payload := operation.Encode(input)
+		payload := workflow.Encode(input)
 		if err = AdmitResourceParent(ctx, tx, parent, ResourceAdmission{
 			Child:     state,
 			Kind:      "capture",
@@ -151,8 +151,8 @@ func (c *Captures) AdmitForParent(ctx context.Context, request CaptureRequest, p
 		}); err != nil {
 			return err
 		}
-		operations := operation.NewInTx(tx)
-		if err = operations.RecordAdmission(ctx, operation.Admission{
+		operations := workflow.NewInTx(tx)
+		if err = operations.RecordAdmission(ctx, workflow.Admission{
 			ID:        state.ID,
 			ScopeKind: "tenant",
 			ScopeID:   request.TenantID,
@@ -162,7 +162,7 @@ func (c *Captures) AdmitForParent(ctx context.Context, request CaptureRequest, p
 		}); err != nil {
 			return err
 		}
-		if err = operation.InsertPhaseStep(ctx, tx, operation.PhaseIntent{
+		if err = workflow.InsertPhaseStep(ctx, tx, workflow.PhaseIntent{
 			OperationID:         state.ID,
 			StepKey:             "capture",
 			Action:              captureAction,
@@ -173,7 +173,7 @@ func (c *Captures) AdmitForParent(ctx context.Context, request CaptureRequest, p
 			Phase:               "admitted",
 			ImageDigest:         source.Input.Resource.Config.Image,
 			SourceVMID:          sandbox.VMID,
-			Progress: operation.Encode(CaptureState{
+			Progress: workflow.Encode(CaptureState{
 				Phase: "admitted",
 			}),
 		}); err != nil {
@@ -220,14 +220,14 @@ func (c *Captures) AdmitForParent(ctx context.Context, request CaptureRequest, p
 		return conflictState, err
 	}
 	if replayed {
-		if !operation.IsTerminal(accepted.Status) {
-			c.dispatch(accepted.ID)
+		if !workflow.IsTerminal(accepted.Status) {
+			c.dispatcher.Dispatch(accepted.ID)
 		}
 		return accepted, nil
 	}
 	if err = c.fault("capture_admitted"); err != nil {
 		return accepted, err
 	}
-	c.dispatch(accepted.ID)
+	c.dispatcher.Dispatch(accepted.ID)
 	return accepted, nil
 }

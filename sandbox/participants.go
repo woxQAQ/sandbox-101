@@ -6,8 +6,8 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/machine"
-	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/ownership"
 	"github.com/woxQAQ/haven/sandbox/internal/dbgen"
 	"github.com/woxQAQ/haven/store"
@@ -78,7 +78,7 @@ func verifyStopParent(ctx context.Context, query *sql.Tx, proof machine.StopPare
 	if err != nil {
 		return "", err
 	}
-	if (parent.Input.Command.Action != "rollback" && parent.Input.Command.Action != "release") || operation.IsTerminal(parent.Status) || parent.Input.OwnerTenantID != source.Input.TenantID || parent.Input.Source.OperationID != source.OperationID || parent.Input.Source.InputHash != source.Hash || parent.Input.SourceInstance != step.Input.Request.ExpectedInstance || childOp.ID != step.OperationID || fence != parent.OperationID {
+	if (parent.Input.Command.Action != "rollback" && parent.Input.Command.Action != "release") || workflow.IsTerminal(parent.Status) || parent.Input.OwnerTenantID != source.Input.TenantID || parent.Input.Source.OperationID != source.OperationID || parent.Input.Source.InputHash != source.Hash || parent.Input.SourceInstance != step.Input.Request.ExpectedInstance || childOp.ID != step.OperationID || fence != parent.OperationID {
 		return "", fmt.Errorf("rollback stop no longer owns original instance")
 	}
 	return parent.Input.Sandbox.State, nil
@@ -106,7 +106,7 @@ func verifyCaptureDiscardParent(ctx context.Context, query *sql.Tx, step machine
 	if err != nil {
 		return false, err
 	}
-	if !found || operation.IsTerminal(parent.Status) || parent.Input.Command.Action != "release" || parent.Input.OwnerTenantID != request.TenantID || parent.Input.Sandbox.ID != request.SandboxID || parent.Input.Source.OperationID != resource.OperationID || parent.Input.SourceInstance != request.ExpectedInstance || stopOp.ID != request.StopOperationID || fence != parent.OperationID {
+	if !found || workflow.IsTerminal(parent.Status) || parent.Input.Command.Action != "release" || parent.Input.OwnerTenantID != request.TenantID || parent.Input.Sandbox.ID != request.SandboxID || parent.Input.Source.OperationID != resource.OperationID || parent.Input.SourceInstance != request.ExpectedInstance || stopOp.ID != request.StopOperationID || fence != parent.OperationID {
 		return false, fmt.Errorf("capture discard release authority changed")
 	}
 	return record.State == parent.Input.Sandbox.State, nil
@@ -182,7 +182,7 @@ func failActivation(ctx context.Context, tx *sql.Tx, id string) error {
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
-	if err != nil || operation.IsTerminal(activation.Status) {
+	if err != nil || workflow.IsTerminal(activation.Status) {
 		return err
 	}
 	return transitionActivation(ctx, tx, activation, "blocked", "failed")

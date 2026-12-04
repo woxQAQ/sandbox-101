@@ -16,9 +16,9 @@ import (
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
+	"github.com/woxQAQ/haven/internal/workflow"
 	loomtypes "github.com/woxQAQ/haven/loom/types"
 	"github.com/woxQAQ/haven/machine"
-	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/quota"
 	"github.com/woxQAQ/haven/sandbox"
 	"github.com/woxQAQ/haven/sdk"
@@ -44,7 +44,7 @@ func TestHavenReleaseFailedCapture(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	failed, err := service.CommandAdmission.Execute(ctx, principal, "checkpoint", operation.Intent{
+	failed, err := service.CommandAdmission.Execute(ctx, principal, "checkpoint", workflow.Intent{
 		Action:    "checkpoint",
 		SandboxID: claim.Result.SandboxID,
 	})
@@ -59,7 +59,7 @@ func TestHavenReleaseFailedCapture(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	released, err := service.CommandAdmission.Execute(ctx, principal, "release", operation.Intent{
+	released, err := service.CommandAdmission.Execute(ctx, principal, "release", workflow.Intent{
 		Action:    "release",
 		SandboxID: claim.Result.SandboxID,
 	})
@@ -100,7 +100,7 @@ func TestHavenReleasePausedAndFailedCandidates(t *testing.T) {
 				runtime.FailBoot = true
 				runtime.Mu.Unlock()
 			}
-			claim, err := service.Sandboxes.AdmitClaim(ctx, principal, "claim", operation.Intent{
+			claim, err := service.Sandboxes.AdmitClaim(ctx, principal, "claim", workflow.Intent{
 				Action: "claim",
 				Image:  testfixture.ColdImage,
 				Shape:  testfixture.ColdShape,
@@ -116,7 +116,7 @@ func TestHavenReleasePausedAndFailedCandidates(t *testing.T) {
 				t.Fatal(claimErr)
 			}
 			if boundary == "paused" {
-				if _, err = service.CommandAdmission.Execute(ctx, principal, "pause", operation.Intent{
+				if _, err = service.CommandAdmission.Execute(ctx, principal, "pause", workflow.Intent{
 					Action:    "pause",
 					SandboxID: claim.Result.SandboxID,
 				}); err != nil {
@@ -124,7 +124,7 @@ func TestHavenReleasePausedAndFailedCandidates(t *testing.T) {
 				}
 			}
 			if boundary == "rollback" {
-				checkpoint, err := service.CommandAdmission.Execute(ctx, principal, "checkpoint", operation.Intent{
+				checkpoint, err := service.CommandAdmission.Execute(ctx, principal, "checkpoint", workflow.Intent{
 					Action:    "checkpoint",
 					SandboxID: claim.Result.SandboxID,
 				})
@@ -137,7 +137,7 @@ func TestHavenReleasePausedAndFailedCandidates(t *testing.T) {
 					}
 					return nil
 				}
-				if _, err = service.CommandAdmission.Execute(ctx, principal, "rollback", operation.Intent{
+				if _, err = service.CommandAdmission.Execute(ctx, principal, "rollback", workflow.Intent{
 					Action:       "rollback",
 					SandboxID:    claim.Result.SandboxID,
 					CheckpointID: checkpoint.Result.CheckpointID,
@@ -145,7 +145,7 @@ func TestHavenReleasePausedAndFailedCandidates(t *testing.T) {
 					t.Fatal("rollback unexpectedly succeeded")
 				}
 			}
-			released, err := service.CommandAdmission.Execute(ctx, principal, "release", operation.Intent{
+			released, err := service.CommandAdmission.Execute(ctx, principal, "release", workflow.Intent{
 				Action:    "release",
 				SandboxID: claim.Result.SandboxID,
 			})
@@ -192,7 +192,7 @@ func TestHavenRollbackKeepsLogicalSandbox(t *testing.T) {
 			})
 			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			defer cancel()
-			checkpoint, err := service.CommandAdmission.Execute(ctx, principal, "checkpoint", operation.Intent{
+			checkpoint, err := service.CommandAdmission.Execute(ctx, principal, "checkpoint", workflow.Intent{
 				Action:    "checkpoint",
 				SandboxID: claim.Result.SandboxID,
 			})
@@ -200,7 +200,7 @@ func TestHavenRollbackKeepsLogicalSandbox(t *testing.T) {
 				t.Fatal(err)
 			}
 			if state == "paused" {
-				if _, err = service.CommandAdmission.Execute(ctx, principal, "pause", operation.Intent{
+				if _, err = service.CommandAdmission.Execute(ctx, principal, "pause", workflow.Intent{
 					Action:    "pause",
 					SandboxID: claim.Result.SandboxID,
 				}); err != nil {
@@ -211,7 +211,7 @@ func TestHavenRollbackKeepsLogicalSandbox(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			rollback, err := service.CommandAdmission.Execute(ctx, principal, "rollback", operation.Intent{
+			rollback, err := service.CommandAdmission.Execute(ctx, principal, "rollback", workflow.Intent{
 				Action:       "rollback",
 				SandboxID:    before.ID,
 				CheckpointID: checkpoint.Result.CheckpointID,
@@ -258,14 +258,14 @@ func TestHavenForkUsesCheckpointOwner(t *testing.T) {
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	checkpoint, err := service.CommandAdmission.Execute(ctx, principal, "checkpoint", operation.Intent{
+	checkpoint, err := service.CommandAdmission.Execute(ctx, principal, "checkpoint", workflow.Intent{
 		Action:    "checkpoint",
 		SandboxID: claim.Result.SandboxID,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	fork, err := service.CommandAdmission.Execute(ctx, principal, "tenant-fork", operation.Intent{
+	fork, err := service.CommandAdmission.Execute(ctx, principal, "tenant-fork", workflow.Intent{
 		Action:       "fork",
 		CheckpointID: checkpoint.Result.CheckpointID,
 		Policy: egress.Policy{
@@ -303,7 +303,7 @@ func TestHavenForkUsesCheckpointOwner(t *testing.T) {
 	}
 	if _, err = service.Forks.AdmitFork(ctx, authorization.Principal{
 		TenantID: "other",
-	}, "fork", operation.Intent{
+	}, "fork", workflow.Intent{
 		Action:       "fork",
 		CheckpointID: checkpoint.Result.CheckpointID,
 		Policy: egress.Policy{
@@ -322,7 +322,7 @@ func TestHavenForkUsesCheckpointOwner(t *testing.T) {
 	if _, err = db.Exec(`UPDATE snapshots SET directory='missing' WHERE id=?`, checkpoint.Result.CheckpointID); err != nil {
 		t.Fatal(err)
 	}
-	for _, source := range []operation.Intent{
+	for _, source := range []workflow.Intent{
 		{
 			Action:       "fork",
 			CheckpointID: checkpoint.Result.CheckpointID,
@@ -364,7 +364,7 @@ func TestHavenResumeFailurePreservesSleep(t *testing.T) {
 			})
 			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			defer cancel()
-			if _, err := service.CommandAdmission.Execute(ctx, principal, "pause", operation.Intent{
+			if _, err := service.CommandAdmission.Execute(ctx, principal, "pause", workflow.Intent{
 				Action:    "pause",
 				SandboxID: claim.Result.SandboxID,
 			}); err != nil {
@@ -386,7 +386,7 @@ func TestHavenResumeFailurePreservesSleep(t *testing.T) {
 					return nil
 				}
 			}
-			failed, err := service.CommandAdmission.Execute(ctx, principal, "resume", operation.Intent{
+			failed, err := service.CommandAdmission.Execute(ctx, principal, "resume", workflow.Intent{
 				Action:    "resume",
 				SandboxID: before.ID,
 			})
@@ -433,7 +433,7 @@ func TestHavenDataResumeConverges(t *testing.T) {
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	if _, err := service.CommandAdmission.Execute(ctx, principal, "pause", operation.Intent{
+	if _, err := service.CommandAdmission.Execute(ctx, principal, "pause", workflow.Intent{
 		Action:    "pause",
 		SandboxID: claim.Result.SandboxID,
 	}); err != nil {
@@ -476,7 +476,7 @@ func TestHavenResumeRetainsSandboxSlot(t *testing.T) {
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	if _, err := service.CommandAdmission.Execute(ctx, principal, "pause", operation.Intent{
+	if _, err := service.CommandAdmission.Execute(ctx, principal, "pause", workflow.Intent{
 		Action:    "pause",
 		SandboxID: claim.Result.SandboxID,
 	}); err != nil {
@@ -486,7 +486,7 @@ func TestHavenResumeRetainsSandboxSlot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	resumed, err := service.CommandAdmission.Execute(ctx, principal, "resume", operation.Intent{
+	resumed, err := service.CommandAdmission.Execute(ctx, principal, "resume", workflow.Intent{
 		Action:    "resume",
 		SandboxID: before.ID,
 	})
@@ -524,7 +524,7 @@ func TestHavenLifecycleAdmissionAndHandoff(t *testing.T) {
 			})
 			acceptedRecord, err := service.CommandAdmission.Submit(context.Background(), authorization.Principal{
 				TenantID: "tenant",
-			}, action, operation.Intent{
+			}, action, workflow.Intent{
 				Action:    action,
 				SandboxID: claim.Result.SandboxID,
 			})

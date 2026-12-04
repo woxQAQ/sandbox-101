@@ -14,11 +14,11 @@ import (
 
 	"github.com/woxQAQ/haven/image"
 	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/loom"
 	"github.com/woxQAQ/haven/loom/host"
 	loomtypes "github.com/woxQAQ/haven/loom/types"
 	"github.com/woxQAQ/haven/machine/internal/dbgen"
-	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/ownership"
 	"github.com/woxQAQ/haven/quota"
 	"github.com/woxQAQ/haven/store"
@@ -56,7 +56,7 @@ func transitionCapture(ctx context.Context, tx *sql.Tx, step CaptureStep, next C
 		InputHash:      step.Hash,
 		PreviousStatus: step.Status,
 		NextStatus:     status,
-		Progress:       operation.Encode(next),
+		Progress:       workflow.Encode(next),
 		PreviousPhase: sql.NullString{
 			String: step.State.Phase,
 			Valid:  true,
@@ -143,7 +143,7 @@ func (c *Captures) failCapture(step *CaptureStep, cause error) error {
 		}
 		next := step.State
 		next.Error = "capture could not establish durable publication"
-		operations := operation.NewInTx(tx)
+		operations := workflow.NewInTx(tx)
 		if err := store.RequireOne(dbgen.New(tx).InsertBlockedCleanup(c.ctx, dbgen.InsertBlockedCleanupParams{
 			ID:           "capture:" + step.OperationID,
 			OperationID:  step.OperationID,
@@ -157,7 +157,7 @@ func (c *Captures) failCapture(step *CaptureStep, cause error) error {
 		if err := transitionCapture(c.ctx, tx, *step, next, "failed"); err != nil {
 			return err
 		}
-		result := operation.Result{
+		result := workflow.Result{
 			SandboxID:  step.Input.Request.SandboxID,
 			VMID:       step.Input.Source.Candidate,
 			SnapshotID: step.Input.Snapshot.ID,
@@ -186,7 +186,7 @@ func (c *Captures) runCapture(step CaptureStep) (runErr error) {
 			runErr = errors.Join(runErr, c.resumeCapture(&step))
 		}
 	}()
-	if operation.IsTerminal(step.Status) {
+	if workflow.IsTerminal(step.Status) {
 		return nil
 	}
 	if err := c.checkCapture(step); err != nil {
@@ -366,7 +366,7 @@ func (c *Captures) completeCapture(step CaptureStep, manifest Manifest) error {
 		if err != nil {
 			return err
 		}
-		if operation.IsTerminal(current.Status) {
+		if workflow.IsTerminal(current.Status) {
 			alreadyTerminal = true
 			return nil
 		}
@@ -381,9 +381,9 @@ func (c *Captures) completeCapture(step CaptureStep, manifest Manifest) error {
 		cost := manifest.Config.Shape.MemoryMiB + manifest.Config.Shape.DiskMiB
 		next := step.State
 		next.Phase = "complete"
-		body := operation.Encode(publication)
+		body := workflow.Encode(publication)
 
-		operations := operation.NewInTx(tx)
+		operations := workflow.NewInTx(tx)
 		// Capture records its durable publication proof; the snapshot becomes
 		// tenant-referenceable only through an explicit checkpoint publication.
 		if err = store.RequireOne(dbgen.New(tx).RecordCapturePublication(c.ctx, dbgen.RecordCapturePublicationParams{
@@ -394,7 +394,7 @@ func (c *Captures) completeCapture(step CaptureStep, manifest Manifest) error {
 			Directory:          publication.Dir,
 			SourceInstance:     publication.SourceInstance,
 			ManifestHash:       manifestHash(publication.Manifest),
-			RecordHash:         operation.Digest(body),
+			RecordHash:         workflow.Digest(body),
 		})); err != nil {
 			return err
 		}
@@ -484,7 +484,7 @@ func FailedCaptureReferencesInTx(ctx context.Context, database *sql.Tx, source R
 		if err != nil {
 			return nil, err
 		}
-		if !operation.IsTerminal(capture.Status) || capture.Input.Source.OperationID != source.OperationID || capture.Input.Source.Hash != source.Hash || capture.Input.Request.ExpectedInstance != source.State.Witness {
+		if !workflow.IsTerminal(capture.Status) || capture.Input.Source.OperationID != source.OperationID || capture.Input.Source.Hash != source.Hash || capture.Input.Request.ExpectedInstance != source.State.Witness {
 			return nil, fmt.Errorf("release capture user lacks original terminal generation proof")
 		}
 		if capture.Status == "failed" {

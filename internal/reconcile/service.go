@@ -8,37 +8,34 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"time"
 
 	"github.com/woxQAQ/haven/dataplane"
-	"github.com/woxQAQ/haven/execution"
 	"github.com/woxQAQ/haven/internal/errs"
-	"github.com/woxQAQ/haven/operation"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/sandbox"
 	"github.com/woxQAQ/haven/store"
 	"github.com/woxQAQ/haven/supply"
 )
 
-// ResumeWorkflow selects a frozen workflow and resumes it under its own guards.
-type ResumeWorkflow func(string) (bool, error)
-
 // Router dispatches an operation directly from its unfinished step kinds
 // instead of probing every workflow service linearly.
 type Router struct {
 	// DirectRetirement runs first whenever a pending direct_retirement step exists.
-	DirectRetirement ResumeWorkflow
+	DirectRetirement workflow.ResumeFunc
 	// ByStepKey maps canonical primary step keys to their owning workflow runner.
-	ByStepKey map[string]ResumeWorkflow
+	ByStepKey map[string]workflow.ResumeFunc
 	// Release resumes resource steps whose frozen action is "release".
-	Release ResumeWorkflow
+	Release workflow.ResumeFunc
 	// Activation resumes standalone activation steps that do not share an
 	// operation ID with their resource generation.
-	Activation ResumeWorkflow
+	Activation workflow.ResumeFunc
 }
 
 type Dependencies struct {
-	Lifetime      *execution.Lifetime
-	Workers       *execution.Workers
-	AdmissionGate execution.AdmissionGate
+	Lifetime      *workflow.Lifetime
+	Dispatcher    *workflow.Dispatcher
+	AdmissionGate workflow.AdmissionGate
 	Lifecycle     *sandbox.Lifecycle
 	Supply        *supply.Supply
 	SupplyCleanup *supply.SupplyCleanup
@@ -49,12 +46,12 @@ type Dependencies struct {
 // Coordinator resumes unfinished workflows and runs periodic recovery, lease
 // and warm-pool rounds. It shares worker custody and never owns resource effects.
 type Coordinator struct {
-	operations     *operation.Repository
+	operations     *workflow.Repository
 	manualRecovery bool
-	lifetime       *execution.Lifetime
-	workers        *execution.Workers
+	lifetime       *workflow.Lifetime
+	dispatcher     *workflow.Dispatcher
 	router         Router
-	admissionGate  execution.AdmissionGate
+	admissionGate  workflow.AdmissionGate
 	lifecycle      *sandbox.Lifecycle
 	supply         *supply.Supply
 	supplyCleanup  *supply.SupplyCleanup
@@ -65,10 +62,10 @@ type Coordinator struct {
 func New(state *store.State, dependencies Dependencies, router Router) *Coordinator {
 	router.ByStepKey = maps.Clone(router.ByStepKey)
 	return &Coordinator{
-		operations:     operation.New(state.Database()),
+		operations:     workflow.New(state.Database()),
 		manualRecovery: state.ManualRecovery(),
 		lifetime:       dependencies.Lifetime,
-		workers:        dependencies.Workers,
+		dispatcher:     dependencies.Dispatcher,
 		router:         router,
 		admissionGate:  dependencies.AdmissionGate,
 		lifecycle:      dependencies.Lifecycle,
@@ -88,14 +85,14 @@ func (c *Coordinator) Dispatch(operationID string) error {
 	if branch, err := c.provisioning.DispatchForkBranchRetirement(operationID); branch || err != nil {
 		return err
 	}
-	c.workers.Start(operationID, func() error {
-		return c.routeOperation(operationID)
-	})
+	c.dispatcher.Dispatch(operationID)
 	return nil
 }
 
-func (c *Coordinator) routeOperation(operationID string) error {
-	steps, err := c.operations.ListUnfinishedStepKinds(c.workers.Context(), operationID)
+// Route executes one step routing cycle for operationID directly from its
+// unfinished step kinds. It is bound into the shared workflow.Dispatcher.
+func (c *Coordinator) Route(operationID string) error {
+	steps, err := c.operations.ListUnfinishedStepKinds(c.dispatcher.Context(), operationID)
 	if err != nil {
 		return err
 	}
@@ -146,18 +143,29 @@ func (c *Coordinator) routeOperation(operationID string) error {
 	return c.provisioning.Resume(operationID)
 }
 
-// ResumePending resumes every durably unfinished operation and verifies
-// dataplane bindings. It runs once at startup before serving, and again inside
-// each periodic round. It reads only retained steps; resource directories never
-// establish ownership and another operation service cannot supply missing receipts.
+// ResumePending resumes every durably unfinished operation immediately and
+// verifies dataplane bindings. It runs once at startup before serving and on
+// explicit operator recovery, bypassing retry backoff deadlines.
 func (c *Coordinator) ResumePending() error {
+	return c.resumeUnfinished(false, time.Time{})
+}
+
+func (c *Coordinator) resumeUnfinished(respectBackoff bool, now time.Time) error {
 	if c.manualRecovery {
 		return nil
 	}
 	if err := c.recoverWarm(); err != nil {
 		return err
 	}
-	pending, err := c.operations.ListIDsWithUnfinishedSteps(c.workers.Context())
+	var (
+		pending []string
+		err     error
+	)
+	if respectBackoff {
+		pending, err = c.operations.ListDueIDsWithUnfinishedSteps(c.dispatcher.Context(), now)
+	} else {
+		pending, err = c.operations.ListIDsWithUnfinishedSteps(c.dispatcher.Context())
+	}
 	if err != nil {
 		return err
 	}
@@ -172,7 +180,7 @@ func (c *Coordinator) ResumePending() error {
 // recoverWarm admits cleanup for each obsolete refill independently. Its
 // durable holder or failed-supply intent remains discoverable until handoff.
 func (c *Coordinator) recoverWarm() error {
-	ctx := c.workers.Context()
+	ctx := c.dispatcher.Context()
 	ids, err := c.supply.WarmRetirements(ctx)
 	if err != nil {
 		return err
@@ -185,9 +193,10 @@ func (c *Coordinator) recoverWarm() error {
 	return nil
 }
 
-// RunOnce executes one periodic round: resume pending work, reap expired
-// leases, and refill the warm pool while admission allows. It applies only to
-// the live serving loop, never to a store in manual recovery mode.
+// RunOnce executes one periodic round: resume due pending work (honoring
+// exponential retry backoff), reap expired leases, and refill the warm pool
+// while admission allows. It applies only to the live serving loop, never to a
+// store in manual recovery mode.
 func (c *Coordinator) RunOnce(ctx context.Context) error {
 	if c.manualRecovery {
 		return nil
@@ -196,7 +205,7 @@ func (c *Coordinator) RunOnce(ctx context.Context) error {
 		return fmt.Errorf("%w: sandbox data admission is closed", errs.ErrConflict)
 	}
 	defer c.lifetime.End()
-	if err := c.ResumePending(); err != nil {
+	if err := c.resumeUnfinished(true, time.Now().UTC()); err != nil {
 		return err
 	}
 	if err := c.lifecycle.Reap(ctx); err != nil {

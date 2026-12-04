@@ -6,9 +6,9 @@ import (
 	"testing"
 
 	"github.com/woxQAQ/haven/authorization"
-	"github.com/woxQAQ/haven/execution"
 	"github.com/woxQAQ/haven/internal/errs"
 	"github.com/woxQAQ/haven/internal/testfixture"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/sandbox"
 	"github.com/woxQAQ/haven/store"
 	"github.com/woxQAQ/haven/types"
@@ -96,17 +96,17 @@ type tenantFixture struct {
 	State          *store.State
 	Tenants        *authorization.Tenants
 	Authentication *authorization.Authentication
-	Lifetime       *execution.Lifetime
+	Lifetime       *workflow.Lifetime
 }
 
 func newTenantFixture(t *testing.T) *tenantFixture {
 	t.Helper()
 	state := testfixture.OpenState(t)
-	lifetime := execution.NewLifetime(context.Background())
+	lifetime := workflow.NewLifetime(context.Background())
 	fixture := &tenantFixture{
 		State: state,
 		Tenants: authorization.NewTenants(state.Database(), authorization.TenantDependencies{
-			AdmissionGate: execution.NewAdmissionGate(lifetime, state.ManualRecovery()),
+			AdmissionGate: workflow.NewAdmissionGate(lifetime, state.ManualRecovery()),
 		}),
 		Authentication: authorization.NewAuthentication("fixture-root-token", authorization.New(state.Database()), sandbox.NewCapabilityLookup(state.Database())),
 		Lifetime:       lifetime,

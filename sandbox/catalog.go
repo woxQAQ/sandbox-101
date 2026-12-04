@@ -8,8 +8,8 @@ import (
 
 	"github.com/woxQAQ/haven/authorization"
 	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/machine"
-	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/ownership"
 	"github.com/woxQAQ/haven/sandbox/internal/dbgen"
 	"github.com/woxQAQ/haven/store"
@@ -78,7 +78,7 @@ func LoadSandboxViewInTx(ctx context.Context, tx *sql.Tx, principal authorizatio
 	if fenceErr == nil {
 		// Configure also holds this fence. Only a live lifecycle step changes the displayed state.
 		lifecycle, err := LoadLifecycleStep(ctx, tx, fence)
-		if err == nil && !operation.IsTerminal(lifecycle.Status) && lifecycle.Input.OwnerTenantID == record.TenantID && lifecycle.Input.Sandbox.ID == id {
+		if err == nil && !workflow.IsTerminal(lifecycle.Status) && lifecycle.Input.OwnerTenantID == record.TenantID && lifecycle.Input.Sandbox.ID == id {
 			switch lifecycle.Input.Command.Action {
 			case "rollback":
 				state = "rolling_back"

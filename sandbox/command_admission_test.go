@@ -4,7 +4,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/woxQAQ/haven/operation"
+	"github.com/woxQAQ/haven/internal/workflow"
 )
 
 func TestCommandAdmissionDispatchesEverySubmittableAction(t *testing.T) {
@@ -16,8 +16,8 @@ func TestCommandAdmissionDispatchesEverySubmittableAction(t *testing.T) {
 		dispatched = append(dispatched, action)
 	}
 	slices.Sort(dispatched)
-	declared := operation.SubmittableActions()
+	declared := workflow.SubmittableActions()
 	if !slices.Equal(dispatched, declared) {
-		t.Fatalf("admission dispatches %v, but operation declares submittable actions %v", dispatched, declared)
+		t.Fatalf("admission dispatches %v, but workflow declares submittable actions %v", dispatched, declared)
 	}
 }

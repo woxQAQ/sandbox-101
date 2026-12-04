@@ -7,9 +7,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/loom/host"
 	"github.com/woxQAQ/haven/loom/imageimport"
-	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/store"
 )
 
@@ -43,13 +43,13 @@ func SeedPendingImageImport(t *testing.T, state *store.State) (string, imageimpo
 			},
 		},
 	}
-	id := operation.NewID("op-")
-	request := operation.Request{
+	id := workflow.NewID("op-")
+	request := workflow.Request{
 		Action: "image_import",
 		Import: &options,
 	}
 	// Intent retirement compares the original bytes, including field order.
-	input := fmt.Appendf(nil, `{"request_tenant_id":"root","options":%s,"plan":%s,"work":%s,"target":%s,"reservation":%d}`, operation.Encode(options), operation.Encode(plan), operation.Encode(filepath.Join(state.Directory(), "imports", id)), operation.Encode(filepath.Join(state.Directory(), "images", options.Digest[7:])), int64(64<<20))
+	input := fmt.Appendf(nil, `{"request_tenant_id":"root","options":%s,"plan":%s,"work":%s,"target":%s,"reservation":%d}`, workflow.Encode(options), workflow.Encode(plan), workflow.Encode(filepath.Join(state.Directory(), "imports", id)), workflow.Encode(filepath.Join(state.Directory(), "images", options.Digest[7:])), int64(64<<20))
 	tx, err := state.Database().BeginTx(ctx, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -57,8 +57,8 @@ func SeedPendingImageImport(t *testing.T, state *store.State) (string, imageimpo
 	defer func() {
 		_ = tx.Rollback()
 	}()
-	operations := operation.NewInTx(tx)
-	if err = operations.RecordAdmission(ctx, operation.Admission{
+	operations := workflow.NewInTx(tx)
+	if err = operations.RecordAdmission(ctx, workflow.Admission{
 		ID:        id,
 		ScopeKind: "node",
 		Key:       "original",
@@ -66,7 +66,7 @@ func SeedPendingImageImport(t *testing.T, state *store.State) (string, imageimpo
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err = operation.InsertPhaseStep(ctx, tx, operation.PhaseIntent{
+	if err = workflow.InsertPhaseStep(ctx, tx, workflow.PhaseIntent{
 		OperationID:         id,
 		StepKey:             "image_import",
 		Action:              "image_import",
@@ -78,7 +78,7 @@ func SeedPendingImageImport(t *testing.T, state *store.State) (string, imageimpo
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = tx.ExecContext(ctx, `INSERT INTO images(digest,operation_id,layout,input_hash,host_bytes) VALUES(?,?,?,?,?)`, options.Digest, id, options.Materialization, operation.Digest(input), 64<<20); err != nil {
+	if _, err = tx.ExecContext(ctx, `INSERT INTO images(digest,operation_id,layout,input_hash,host_bytes) VALUES(?,?,?,?,?)`, options.Digest, id, options.Materialization, workflow.Digest(input), 64<<20); err != nil {
 		t.Fatal(err)
 	}
 	if err = tx.Commit(); err != nil {

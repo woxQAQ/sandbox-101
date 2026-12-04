@@ -6,12 +6,11 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/woxQAQ/haven/execution"
 	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/loom"
 	loomtypes "github.com/woxQAQ/haven/loom/types"
 	"github.com/woxQAQ/haven/machine/internal/dbgen"
-	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/ownership"
 	"github.com/woxQAQ/haven/store"
 )
@@ -38,8 +37,8 @@ type Captures struct {
 	ctx          context.Context
 	steps        vmSteps[CaptureStep]
 	captureSlot  chan struct{}
-	lifetime     *execution.Lifetime
-	workers      *execution.Workers
+	lifetime     *workflow.Lifetime
+	dispatcher   *workflow.Dispatcher
 	backend      CaptureBackend
 	collaborator SandboxCollaborator
 	safetyBytes  int64
@@ -49,7 +48,7 @@ type Captures struct {
 type CapturesDependencies struct {
 	VMExecution
 
-	Lifetime     *execution.Lifetime
+	Lifetime     *workflow.Lifetime
 	Backend      CaptureBackend
 	Collaborator SandboxCollaborator
 }
@@ -65,7 +64,7 @@ func NewCaptures(state *store.State, dependencies CapturesDependencies, options 
 	}
 	return &Captures{
 		store: state.Handle(),
-		ctx:   dependencies.Workers.Context(),
+		ctx:   dependencies.Dispatcher.Context(),
 		steps: vmSteps[CaptureStep]{
 			vmLifecycleLocks: dependencies.LifecycleLocks,
 			load: func(ctx context.Context, id string) (CaptureStep, error) {
@@ -74,7 +73,7 @@ func NewCaptures(state *store.State, dependencies CapturesDependencies, options 
 		},
 		captureSlot:  make(chan struct{}, 1),
 		lifetime:     dependencies.Lifetime,
-		workers:      dependencies.Workers,
+		dispatcher:   dependencies.Dispatcher,
 		backend:      dependencies.Backend,
 		collaborator: dependencies.Collaborator,
 		safetyBytes:  options.SafetyBytes,
@@ -91,22 +90,6 @@ func (c *Captures) fault(point string) error {
 
 func (c *Captures) validateStep(step ResourceStep) error {
 	return ValidateResourceStep(c.store.Directory, step)
-}
-
-func (c *Captures) dispatch(id string) {
-	if c.store.ManualRecovery {
-		return
-	}
-	c.workers.Start(id, func() error {
-		handled, err := c.Resume(id)
-		if err != nil {
-			return err
-		}
-		if !handled {
-			return fmt.Errorf("capture lacks matching immutable step")
-		}
-		return nil
-	})
 }
 
 func (c *Captures) Resume(id string) (bool, error) {
@@ -176,7 +159,7 @@ func LoadCaptureInTx(ctx context.Context, query *sql.Tx, operationID string) (Ca
 	input := record.Input
 	action, candidate, instance := record.Action, record.CandidateResourceID, record.ExpectedInstance
 	step.Hash, step.Status = record.InputHash, record.Status
-	if operation.Digest(input) != step.Hash {
+	if workflow.Digest(input) != step.Hash {
 		return step, fmt.Errorf("%w: capture input checksum changed", errs.ErrManualRecovery)
 	}
 	if err = json.Unmarshal(input, &step.Input); err != nil {

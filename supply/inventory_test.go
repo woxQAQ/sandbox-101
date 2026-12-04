@@ -7,7 +7,7 @@ import (
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
-	"github.com/woxQAQ/haven/operation"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/supply"
 	"github.com/woxQAQ/haven/types"
 )
@@ -30,7 +30,7 @@ func TestWarmInventoryIsolatesPoolTuples(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	build, err := service.CommandAdmission.Execute(ctx, owner, "build", operation.Intent{
+	build, err := service.CommandAdmission.Execute(ctx, owner, "build", workflow.Intent{
 		Action: "build",
 		Image:  testfixture.ColdImage,
 		Shape:  testfixture.ColdShape,
@@ -46,7 +46,7 @@ func TestWarmInventoryIsolatesPoolTuples(t *testing.T) {
 			Target:     1,
 		},
 	})
-	if _, err := service.CommandAdmission.Execute(ctx, owner, "refill", operation.Intent{
+	if _, err := service.CommandAdmission.Execute(ctx, owner, "refill", workflow.Intent{
 		Action:     "refill",
 		SnapshotID: snapshot,
 	}); err != nil {

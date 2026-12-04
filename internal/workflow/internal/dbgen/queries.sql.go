@@ -11,7 +11,12 @@ import (
 )
 
 const advancePhase = `-- name: AdvancePhase :execrows
-UPDATE operation_steps SET status=?1,phase=?2,result_snapshot_id=?3 WHERE operation_id=?4 AND step_key=?5 AND input_hash=?6 AND status=?7 AND phase=?8 AND result_snapshot_id=?9 AND status IN ('pending','running')
+UPDATE operation_steps
+SET status=?1,phase=?2,result_snapshot_id=?3,
+    version=version+1,attempts=0,next_retry_at=''
+WHERE operation_id=?4 AND step_key=?5 AND input_hash=?6
+  AND status=?7 AND phase=?8
+  AND result_snapshot_id=?9 AND status IN ('pending','running')
 `
 
 type AdvancePhaseParams struct {
@@ -45,7 +50,7 @@ func (q *Queries) AdvancePhase(ctx context.Context, arg AdvancePhaseParams) (int
 }
 
 const completePendingLink = `-- name: CompletePendingLink :execrows
-UPDATE operation_steps SET status=? WHERE operation_id=? AND step_key=? AND action='resource_link' AND status='pending'
+UPDATE operation_steps SET status=?,version=version+1,attempts=0,next_retry_at='' WHERE operation_id=? AND step_key=? AND action='resource_link' AND status='pending'
 `
 
 type CompletePendingLinkParams struct {
@@ -65,8 +70,7 @@ func (q *Queries) CompletePendingLink(ctx context.Context, arg CompletePendingLi
 const countMissingPublications = `-- name: CountMissingPublications :one
 SELECT COUNT(*) FROM operations o
 WHERE o.status IN ('succeeded','failed') AND o.publication IS NULL
-AND (o.caller_role<>''
-  OR EXISTS(SELECT 1 FROM operation_steps s WHERE s.operation_id=o.id AND s.action='activate'))
+  AND (o.publishable=1 OR o.caller_role<>'')
 `
 
 func (q *Queries) CountMissingPublications(ctx context.Context) (int64, error) {
@@ -121,7 +125,7 @@ func (q *Queries) GetOperationIDByTenantKey(ctx context.Context, arg GetOperatio
 }
 
 const getOperationProjection = `-- name: GetOperationProjection :one
-SELECT id, scope_kind, scope_id, idem_key, "action", command_action, request_kind, status, caller_role, request, result, publication, created_at, finished_at FROM operations WHERE id=?
+SELECT id, scope_kind, scope_id, idem_key, "action", command_action, request_kind, status, caller_role, publishable, request, result, publication, created_at, finished_at FROM operations WHERE id=?
 `
 
 func (q *Queries) GetOperationProjection(ctx context.Context, id string) (Operation, error) {
@@ -137,6 +141,7 @@ func (q *Queries) GetOperationProjection(ctx context.Context, id string) (Operat
 		&i.RequestKind,
 		&i.Status,
 		&i.CallerRole,
+		&i.Publishable,
 		&i.Request,
 		&i.Result,
 		&i.Publication,
@@ -185,7 +190,7 @@ func (q *Queries) GetPublication(ctx context.Context, id string) ([]byte, error)
 }
 
 const getScopedOperation = `-- name: GetScopedOperation :one
-SELECT id, scope_kind, scope_id, idem_key, "action", command_action, request_kind, status, caller_role, request, result, publication, created_at, finished_at FROM operations WHERE id=? AND scope_kind=? AND scope_id=?
+SELECT id, scope_kind, scope_id, idem_key, "action", command_action, request_kind, status, caller_role, publishable, request, result, publication, created_at, finished_at FROM operations WHERE id=? AND scope_kind=? AND scope_id=?
 `
 
 type GetScopedOperationParams struct {
@@ -207,6 +212,7 @@ func (q *Queries) GetScopedOperation(ctx context.Context, arg GetScopedOperation
 		&i.RequestKind,
 		&i.Status,
 		&i.CallerRole,
+		&i.Publishable,
 		&i.Request,
 		&i.Result,
 		&i.Publication,
@@ -217,7 +223,7 @@ func (q *Queries) GetScopedOperation(ctx context.Context, arg GetScopedOperation
 }
 
 const getScopedRequest = `-- name: GetScopedRequest :one
-SELECT id, scope_kind, scope_id, idem_key, "action", command_action, request_kind, status, caller_role, request, result, publication, created_at, finished_at FROM operations WHERE scope_kind=? AND scope_id=? AND idem_key=?
+SELECT id, scope_kind, scope_id, idem_key, "action", command_action, request_kind, status, caller_role, publishable, request, result, publication, created_at, finished_at FROM operations WHERE scope_kind=? AND scope_id=? AND idem_key=?
 `
 
 type GetScopedRequestParams struct {
@@ -239,6 +245,7 @@ func (q *Queries) GetScopedRequest(ctx context.Context, arg GetScopedRequestPara
 		&i.RequestKind,
 		&i.Status,
 		&i.CallerRole,
+		&i.Publishable,
 		&i.Request,
 		&i.Result,
 		&i.Publication,
@@ -297,19 +304,8 @@ func (q *Queries) GetTenantScope(ctx context.Context, id string) (string, error)
 	return scope_id, err
 }
 
-const hasActivateStep = `-- name: HasActivateStep :one
-SELECT EXISTS(SELECT 1 FROM operation_steps WHERE operation_id=? AND action='activate') AS has_activate
-`
-
-func (q *Queries) HasActivateStep(ctx context.Context, operationID string) (int64, error) {
-	row := q.db.QueryRowContext(ctx, hasActivateStep, operationID)
-	var has_activate int64
-	err := row.Scan(&has_activate)
-	return has_activate, err
-}
-
 const insertOperation = `-- name: InsertOperation :execrows
-INSERT INTO operations(id,scope_kind,scope_id,idem_key,action,command_action,request_kind,status,caller_role,request,result,created_at,finished_at) VALUES(?,?,?,?,?,?,?,'pending',?,?,?,?,'')
+INSERT INTO operations(id,scope_kind,scope_id,idem_key,action,command_action,request_kind,status,caller_role,publishable,request,result,created_at,finished_at) VALUES(?,?,?,?,?,?,?,'pending',?,?,?,?,?,'')
 `
 
 type InsertOperationParams struct {
@@ -321,6 +317,7 @@ type InsertOperationParams struct {
 	CommandAction string
 	RequestKind   string
 	CallerRole    string
+	Publishable   int64
 	Request       []byte
 	Result        []byte
 	CreatedAt     string
@@ -336,6 +333,7 @@ func (q *Queries) InsertOperation(ctx context.Context, arg InsertOperationParams
 		arg.CommandAction,
 		arg.RequestKind,
 		arg.CallerRole,
+		arg.Publishable,
 		arg.Request,
 		arg.Result,
 		arg.CreatedAt,
@@ -386,6 +384,46 @@ func (q *Queries) InsertPhaseStep(ctx context.Context, arg InsertPhaseStepParams
 		return 0, err
 	}
 	return result.RowsAffected()
+}
+
+const isOperationPublishable = `-- name: IsOperationPublishable :one
+SELECT publishable FROM operations WHERE id=?
+`
+
+func (q *Queries) IsOperationPublishable(ctx context.Context, id string) (int64, error) {
+	row := q.db.QueryRowContext(ctx, isOperationPublishable, id)
+	var publishable int64
+	err := row.Scan(&publishable)
+	return publishable, err
+}
+
+const listDueIDsWithUnfinishedSteps = `-- name: ListDueIDsWithUnfinishedSteps :many
+SELECT DISTINCT operation_id FROM operation_steps
+WHERE status IN ('pending','running') AND (next_retry_at='' OR next_retry_at<=?1)
+ORDER BY operation_id
+`
+
+func (q *Queries) ListDueIDsWithUnfinishedSteps(ctx context.Context, now string) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listDueIDsWithUnfinishedSteps, now)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var operation_id string
+		if err := rows.Scan(&operation_id); err != nil {
+			return nil, err
+		}
+		items = append(items, operation_id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listIDsWithUnfinishedSteps = `-- name: ListIDsWithUnfinishedSteps :many
@@ -525,7 +563,7 @@ func (q *Queries) ListUnfinishedStepKinds(ctx context.Context, operationID strin
 }
 
 const listUnpublishedOperations = `-- name: ListUnpublishedOperations :many
-SELECT id, scope_kind, scope_id, idem_key, "action", command_action, request_kind, status, caller_role, request, result, publication, created_at, finished_at FROM operations WHERE publication IS NULL ORDER BY id
+SELECT id, scope_kind, scope_id, idem_key, "action", command_action, request_kind, status, caller_role, publishable, request, result, publication, created_at, finished_at FROM operations WHERE publication IS NULL ORDER BY id
 `
 
 func (q *Queries) ListUnpublishedOperations(ctx context.Context) ([]Operation, error) {
@@ -547,6 +585,7 @@ func (q *Queries) ListUnpublishedOperations(ctx context.Context) ([]Operation, e
 			&i.RequestKind,
 			&i.Status,
 			&i.CallerRole,
+			&i.Publishable,
 			&i.Request,
 			&i.Result,
 			&i.Publication,
@@ -593,6 +632,46 @@ func (q *Queries) MarkLiveOperationSucceeded(ctx context.Context, arg MarkLiveOp
 		return 0, err
 	}
 	return result.RowsAffected()
+}
+
+const markOperationPublishable = `-- name: MarkOperationPublishable :execrows
+UPDATE operations SET publishable=1 WHERE id=? AND status IN ('pending','running')
+`
+
+func (q *Queries) MarkOperationPublishable(ctx context.Context, id string) (int64, error) {
+	result, err := q.db.ExecContext(ctx, markOperationPublishable, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const maxUnfinishedStepAttempts = `-- name: MaxUnfinishedStepAttempts :one
+SELECT CAST(COALESCE(MAX(attempts),-1) AS INTEGER) AS attempts
+FROM operation_steps WHERE operation_id=? AND status IN ('pending','running')
+`
+
+func (q *Queries) MaxUnfinishedStepAttempts(ctx context.Context, operationID string) (int64, error) {
+	row := q.db.QueryRowContext(ctx, maxUnfinishedStepAttempts, operationID)
+	var attempts int64
+	err := row.Scan(&attempts)
+	return attempts, err
+}
+
+const recordOperationBackoff = `-- name: RecordOperationBackoff :exec
+UPDATE operation_steps
+SET attempts=attempts+1,next_retry_at=?1
+WHERE operation_id=?2 AND status IN ('pending','running')
+`
+
+type RecordOperationBackoffParams struct {
+	NextRetryAt string
+	OperationID string
+}
+
+func (q *Queries) RecordOperationBackoff(ctx context.Context, arg RecordOperationBackoffParams) error {
+	_, err := q.db.ExecContext(ctx, recordOperationBackoff, arg.NextRetryAt, arg.OperationID)
+	return err
 }
 
 const updateLiveResult = `-- name: UpdateLiveResult :execrows

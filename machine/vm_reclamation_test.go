@@ -10,8 +10,8 @@ import (
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/machine"
-	"github.com/woxQAQ/haven/operation"
 )
 
 func TestHavenVMReclamationConflictDoesNotDispatch(t *testing.T) {
@@ -43,11 +43,11 @@ func TestHavenVMReclamationConflictDoesNotDispatch(t *testing.T) {
 			backend.Mu.Lock()
 			backend.FailBoot = false
 			backend.Mu.Unlock()
-			admit := func(conflict bool) (operation.State, error) {
+			admit := func(conflict bool) (workflow.State, error) {
 				if action == "discard" {
 					request := discardRequest(source)
 					if conflict {
-						request.ExpectedInstance = operation.NewID("run-")
+						request.ExpectedInstance = workflow.NewID("run-")
 					}
 					return service.VMReclamation.AdmitDiscard(ctx, request)
 				}
@@ -57,7 +57,7 @@ func TestHavenVMReclamationConflictDoesNotDispatch(t *testing.T) {
 					SandboxID: source.Input.SandboxID,
 				}
 				if conflict {
-					request.SandboxID = operation.NewID("sandbox-")
+					request.SandboxID = workflow.NewID("sandbox-")
 				}
 				return service.VMReclamation.AdmitRelease(ctx, request)
 			}
@@ -102,7 +102,7 @@ func TestHavenVMReclamationConflictDoesNotDispatch(t *testing.T) {
 				t.Fatal("matching replay did not complete frozen cleanup proof", done, service.Workers.State(accepted.ID).Err, err)
 			}
 			history, err := machine.LoadResourceStep(ctx, service.State.Database(), source.OperationID)
-			if err != nil || !bytes.Equal(operation.Encode(history), operation.Encode(source)) {
+			if err != nil || !bytes.Equal(workflow.Encode(history), workflow.Encode(source)) {
 				t.Fatal("cleanup rewrote original generation history", history, err)
 			}
 		})

@@ -9,9 +9,9 @@ import (
 
 	"github.com/woxQAQ/haven/internal/application"
 	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/workflow"
 	loomtypes "github.com/woxQAQ/haven/loom/types"
 	"github.com/woxQAQ/haven/machine"
-	"github.com/woxQAQ/haven/operation"
 )
 
 // The runtime fixture supplies a complete static RAM topology and sparse file.
@@ -54,12 +54,12 @@ func (backend *RestorableRuntime) Capture(ctx context.Context, r loomtypes.Resou
 		"snapshots": map[string]any{
 			"memory-manager": map[string]any{
 				"snapshot_data": map[string]any{
-					"state": string(operation.Encode(manager)),
+					"state": string(workflow.Encode(manager)),
 				},
 			},
 		},
 	}
-	if err := os.WriteFile(filepath.Join(directory, "state.json"), operation.Encode(state), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(directory, "state.json"), workflow.Encode(state), 0o600); err != nil {
 		return err
 	}
 	file, err := os.OpenFile(filepath.Join(directory, "memory-ranges"), os.O_RDWR, 0)
@@ -70,7 +70,7 @@ func (backend *RestorableRuntime) Capture(ctx context.Context, r loomtypes.Resou
 	return errors.Join(truncateErr, file.Close())
 }
 
-func AdmitCloneFixture(t *testing.T, service *application.App, snapshot, key string) operation.State {
+func AdmitCloneFixture(t *testing.T, service *application.App, snapshot, key string) workflow.State {
 	t.Helper()
 	acceptedOperation, err := service.Provisioning.AdmitClone(context.Background(), machine.CloneRequest{
 		TenantID:   "tenant",

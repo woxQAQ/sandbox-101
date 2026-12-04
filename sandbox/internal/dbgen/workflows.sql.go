@@ -341,7 +341,7 @@ func (q *Queries) ListSuccessfulPauses(ctx context.Context, candidateResourceID 
 }
 
 const transitionActivation = `-- name: TransitionActivation :execrows
-UPDATE operation_steps SET phase=?1,status=CAST(?2 AS TEXT) WHERE operation_id=?3 AND step_key=?4 AND action='activate'
+UPDATE operation_steps SET phase=?1,status=CAST(?2 AS TEXT),version=version+1,attempts=0,next_retry_at='' WHERE operation_id=?3 AND step_key=?4 AND action='activate'
 AND input_hash=?5 AND phase=?6 AND status=CAST(?7 AS TEXT) AND status IN ('pending','running')
 `
 
@@ -372,7 +372,7 @@ func (q *Queries) TransitionActivation(ctx context.Context, arg TransitionActiva
 }
 
 const transitionFork = `-- name: TransitionFork :execrows
-UPDATE operation_steps SET status=CAST(?1 AS TEXT),phase=?2,progress=?3 WHERE operation_id=?4 AND step_key='fork_group' AND input_hash=?5 AND status=CAST(?6 AS TEXT) AND phase=?7 AND status IN ('pending','running')
+UPDATE operation_steps SET status=CAST(?1 AS TEXT),phase=?2,progress=?3,version=version+1,attempts=0,next_retry_at='' WHERE operation_id=?4 AND step_key='fork_group' AND input_hash=?5 AND status=CAST(?6 AS TEXT) AND phase=?7 AND status IN ('pending','running')
 `
 
 type TransitionForkParams struct {
@@ -402,7 +402,7 @@ func (q *Queries) TransitionFork(ctx context.Context, arg TransitionForkParams) 
 }
 
 const transitionWarmClaim = `-- name: TransitionWarmClaim :execrows
-UPDATE operation_steps SET phase=?1,status=CAST(?2 AS TEXT)
+UPDATE operation_steps SET phase=?1,status=CAST(?2 AS TEXT),version=version+1,attempts=0,next_retry_at=''
 WHERE operation_id=?3 AND step_key='warm_claim' AND input_hash=?4 AND phase=?5 AND status IN ('pending','running')
 `
 

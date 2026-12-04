@@ -4,9 +4,8 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/woxQAQ/haven/execution"
 	"github.com/woxQAQ/haven/internal/errs"
-	"github.com/woxQAQ/haven/operation"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/ownership"
 	"github.com/woxQAQ/haven/store"
 )
@@ -16,14 +15,14 @@ import (
 type Provisioning struct {
 	store            store.Handle
 	ctx              context.Context
-	vmLifecycleLocks *execution.KeyedLocks[string]
+	vmLifecycleLocks *workflow.KeyedLocks[string]
 	proofs           ResourceProofs
 	backend          ProvisionBackend
 	collaborator     SandboxCollaborator
 
 	activate   func(vmID, operationID string) error
 	faultPoint func(string) error
-	finalizer  *operation.Finalizer
+	finalizer  *workflow.Finalizer
 }
 
 type ProvisioningDependencies struct {
@@ -34,7 +33,7 @@ type ProvisioningDependencies struct {
 	Collaborator SandboxCollaborator
 
 	Activate  func(vmID, operationID string) error
-	Finalizer *operation.Finalizer
+	Finalizer *workflow.Finalizer
 }
 
 func NewProvisioning(state *store.State, dependencies ProvisioningDependencies, fault func(string) error) *Provisioning {

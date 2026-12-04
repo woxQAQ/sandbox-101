@@ -9,7 +9,7 @@ import (
 
 	"github.com/woxQAQ/haven/authorization"
 	"github.com/woxQAQ/haven/internal/errs"
-	"github.com/woxQAQ/haven/operation"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/ownership"
 	"github.com/woxQAQ/haven/sandbox/internal/dbgen"
 	"github.com/woxQAQ/haven/store"
@@ -63,8 +63,8 @@ func RenewActivityLease(ctx context.Context, db store.TransactionalDB, id string
 	return next.Deadline, nil
 }
 
-func (l *Lifecycle) AdmitRenew(ctx context.Context, principal authorization.Principal, key string, command operation.Intent) (operation.State, error) {
-	var empty operation.State
+func (l *Lifecycle) AdmitRenew(ctx context.Context, principal authorization.Principal, key string, command workflow.Intent) (workflow.State, error) {
+	var empty workflow.State
 	if command.Action != "renew" || command.SandboxID == "" || principal.TenantID == "" || key == "" || len(key) > 256 || (principal.SandboxID != "" && principal.SandboxID != command.SandboxID) {
 		return empty, fmt.Errorf("%w: renew requires scoped sandbox and key", errs.ErrInvalid)
 	}
@@ -75,14 +75,14 @@ func (l *Lifecycle) AdmitRenew(ctx context.Context, principal authorization.Prin
 		return previous, err
 	}
 	if found {
-		if !operation.IsTerminal(previous.Status) {
+		if !workflow.IsTerminal(previous.Status) {
 			return previous, fmt.Errorf("%w: renewal operation %s has non-terminal status %q", errs.ErrManualRecovery, previous.ID, previous.Status)
 		}
 		return previous, nil
 	}
 	unlock := l.sandboxConfigLocks.Lock(command.SandboxID)
 	defer unlock()
-	var accepted operation.State
+	var accepted workflow.State
 	if err = store.WithWriteTxIf(ctx, l.store.Database, l.admissionGate.Check, func(tx *sql.Tx) error {
 		current, err := ownedRecord(ctx, tx, principal, command.SandboxID)
 		if err != nil {
@@ -130,34 +130,34 @@ func (l *Lifecycle) AdmitRenew(ctx context.Context, principal authorization.Prin
 		default:
 			return fmt.Errorf("%w: sandbox state cannot renew", errs.ErrConflict)
 		}
-		accepted = operation.State{
-			ID:     operation.NewID("op-"),
+		accepted = workflow.State{
+			ID:     workflow.NewID("op-"),
 			Key:    key,
 			Status: "succeeded",
-			Result: operation.Result{
+			Result: workflow.Result{
 				SandboxID: current.ID,
 				VMID:      current.VMID,
 			},
 		}
-		frozen := operation.CommandRequest(operation.SanitizedCommand(command))
-		input := operation.Encode(struct {
+		frozen := workflow.CommandRequest(workflow.SanitizedCommand(command))
+		input := workflow.Encode(struct {
 			Sandbox ownership.SandboxRecord
 			Before  Settings
 			After   Settings
 		}{current, settings, next})
-		operations := operation.NewInTx(tx)
-		if err = operations.RecordAdmission(ctx, operation.Admission{
+		operations := workflow.NewInTx(tx)
+		if err = operations.RecordAdmission(ctx, workflow.Admission{
 			ID:         accepted.ID,
 			ScopeKind:  "tenant",
 			ScopeID:    principal.TenantID,
 			Key:        key,
-			CallerRole: operation.CallerRole(principal),
+			CallerRole: workflow.CallerRole(principal),
 			Request:    frozen,
 			Result:     accepted.Result,
 		}); err != nil {
 			return err
 		}
-		if err = operation.InsertPhaseStep(ctx, tx, operation.PhaseIntent{
+		if err = workflow.InsertPhaseStep(ctx, tx, workflow.PhaseIntent{
 			OperationID:         accepted.ID,
 			StepKey:             "lease",
 			Action:              "renew",
@@ -175,7 +175,7 @@ func (l *Lifecycle) AdmitRenew(ctx context.Context, principal authorization.Prin
 		if err = l.fault("renew_before_commit"); err != nil {
 			return err
 		}
-		return l.finalizer.Apply(ctx, tx, operation.SucceedWithResult(accepted.ID, accepted.Result))
+		return l.finalizer.Apply(ctx, tx, workflow.SucceedWithResult(accepted.ID, accepted.Result))
 	}); err != nil {
 		return empty, err
 	}
@@ -213,7 +213,7 @@ func (l *Lifecycle) Reap(ctx context.Context) error {
 	for _, item := range pending {
 		_, err := l.AdmitLifecycle(ctx, authorization.Principal{
 			TenantID: item.tenant,
-		}, "expire:"+item.id+":"+item.deadline.Format(time.RFC3339Nano), operation.Intent{
+		}, "expire:"+item.id+":"+item.deadline.Format(time.RFC3339Nano), workflow.Intent{
 			Action:        item.action,
 			SandboxID:     item.id,
 			LeaseDeadline: item.deadline,

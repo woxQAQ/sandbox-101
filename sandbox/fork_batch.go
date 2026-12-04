@@ -7,8 +7,8 @@ import (
 	"reflect"
 
 	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/machine"
-	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/ownership"
 )
 
@@ -48,16 +48,16 @@ func (batch *ForkBatch) operationIDs() []string {
 	return ids
 }
 
-func (step ForkStep) verifyAdmission(parent operation.ProjectionSource) error {
+func (step ForkStep) verifyAdmission(parent workflow.ProjectionSource) error {
 	request := parent.Request
 	request.Submitted = nil // The step freezes the admitted command after normalization.
-	if !request.Equal(operation.CommandRequest(step.Input.Command)) || parent.CallerRole != step.Input.CallerRole || parent.ScopeKind != operation.ScopeTenant || parent.ScopeID != step.Input.RequestTenantID {
+	if !request.Equal(workflow.CommandRequest(step.Input.Command)) || parent.CallerRole != step.Input.CallerRole || parent.ScopeKind != workflow.ScopeTenant || parent.ScopeID != step.Input.RequestTenantID {
 		return fmt.Errorf("%w: fork group differs from its original admission", errs.ErrManualRecovery)
 	}
 	if !sameForkTargets(parent.Result.SandboxIDs, forkTargetIDs(step.Input)) || parent.Result.SandboxID != step.Input.Targets[0].ID {
 		return fmt.Errorf("%w: fork targets differ from the original operation", errs.ErrManualRecovery)
 	}
-	if step.Status != parent.Status && (operation.IsTerminal(step.Status) || operation.IsTerminal(parent.Status)) {
+	if step.Status != parent.Status && (workflow.IsTerminal(step.Status) || workflow.IsTerminal(parent.Status)) {
 		return fmt.Errorf("%w: fork operation and step disagree on completion", errs.ErrManualRecovery)
 	}
 	return nil
@@ -93,7 +93,7 @@ func (step ForkStep) validateProgress(count int) error {
 	return nil
 }
 
-func (step ForkStep) branchIntent(index int) (machine.CloneRequest, operation.Request) {
+func (step ForkStep) branchIntent(index int) (machine.CloneRequest, workflow.Request) {
 	request := machine.CloneRequest{
 		TenantID:   step.Input.OwnerTenantID,
 		Key:        fmt.Sprintf("%s:branch:%d", step.OperationID, index),
@@ -143,11 +143,11 @@ func loadForkBranch(ctx context.Context, tx *sql.Tx, step ForkStep, index int) (
 		return branch, "", forkDependencyError(branch.Role, err)
 	}
 	request, intent := step.branchIntent(index)
-	accepted, err := operation.NewInTx(tx).LoadProjectionSource(ctx, child.ID)
+	accepted, err := workflow.NewInTx(tx).LoadProjectionSource(ctx, child.ID)
 	if err != nil {
 		return branch, "", forkDependencyError(branch.Role, err)
 	}
-	if child.Kind != "clone" || !accepted.Request.Equal(intent) || accepted.Key != request.Key || accepted.ScopeKind != operation.ScopeTenant || accepted.ScopeID != request.TenantID || accepted.CallerRole != step.Input.CallerRole {
+	if child.Kind != "clone" || !accepted.Request.Equal(intent) || accepted.Key != request.Key || accepted.ScopeKind != workflow.ScopeTenant || accepted.ScopeID != request.TenantID || accepted.CallerRole != step.Input.CallerRole {
 		return branch, "", fmt.Errorf("%w: fork %s differs from its admitted clone request", errs.ErrManualRecovery, branch.Role)
 	}
 	resource, err := machine.LoadResourceStepInTx(ctx, tx, child.ID)
@@ -185,7 +185,7 @@ func loadForkBranch(ctx context.Context, tx *sql.Tx, step ForkStep, index int) (
 	}
 	// Until delivery, the original placement is still fenced for this clone.
 	// Completed branches can already have been renewed, paused or released.
-	if !operation.IsTerminal(accepted.Status) {
+	if !workflow.IsTerminal(accepted.Status) {
 		placement, err := LoadSandbox(ctx, tx, branch.Target.ID, branch.Target.TenantID)
 		if err != nil {
 			return branch, "", forkDependencyError(branch.Role, err)
@@ -196,10 +196,10 @@ func loadForkBranch(ctx context.Context, tx *sql.Tx, step ForkStep, index int) (
 	}
 	// The resource link can still be pending after the child commits. Its
 	// terminal status records resource completion, including when activation failed.
-	if linkStatus != "pending" && (linkStatus != resource.Status || !operation.IsTerminal(linkStatus) || !operation.IsTerminal(accepted.Status)) {
+	if linkStatus != "pending" && (linkStatus != resource.Status || !workflow.IsTerminal(linkStatus) || !workflow.IsTerminal(accepted.Status)) {
 		return branch, "", fmt.Errorf("%w: fork %s resource link outcome changed", errs.ErrManualRecovery, branch.Role)
 	}
-	if step.State.Phase != "allocated" && (!operation.IsTerminal(linkStatus) || !operation.IsTerminal(accepted.Status)) {
+	if step.State.Phase != "allocated" && (!workflow.IsTerminal(linkStatus) || !workflow.IsTerminal(accepted.Status)) {
 		return branch, "", fmt.Errorf("%w: fork decision lacks %s completion", errs.ErrManualRecovery, branch.Role)
 	}
 	branch.Child, branch.Request = child, request
@@ -216,8 +216,8 @@ func verifyForkBranchOutcome(resource machine.ResourceStep, activation Activatio
 	}
 	// Activation and its public outcome finish in one transaction. The clone
 	// may already have succeeded when an interrupted activation is still pending.
-	if operation.IsTerminal(status) || operation.IsTerminal(activation.Status) {
-		if !operation.IsTerminal(resource.Status) || status != activation.Status {
+	if workflow.IsTerminal(status) || workflow.IsTerminal(activation.Status) {
+		if !workflow.IsTerminal(resource.Status) || status != activation.Status {
 			return fmt.Errorf("%w: fork operation disagrees with its activation", errs.ErrManualRecovery)
 		}
 	}

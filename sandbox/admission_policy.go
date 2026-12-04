@@ -10,8 +10,8 @@ import (
 	"github.com/woxQAQ/haven/egress"
 	"github.com/woxQAQ/haven/ephemeral"
 	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/machine"
-	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/types"
 )
 
@@ -27,7 +27,7 @@ type AdmissionPolicy struct {
 // resolved host-only secret values. Only Command and Settings may be persisted;
 // secret values live in the credential store and the process registry.
 type PreparedCommand struct {
-	Command  operation.Intent
+	Command  workflow.Intent
 	Settings Settings
 	Secrets  map[string]egress.Secret
 }
@@ -43,7 +43,7 @@ func NewAdmissionPolicy(maxTTL time.Duration, registry *ephemeral.Registry, cred
 // PrepareCommand validates the command's settings, applies defaults and
 // resolves host secret values from the frozen credential version. Requests
 // never carry credential truth: a secret entry with a value is rejected.
-func (sc *AdmissionPolicy) PrepareCommand(principal authorization.Principal, command operation.Intent) (*PreparedCommand, error) {
+func (sc *AdmissionPolicy) PrepareCommand(principal authorization.Principal, command workflow.Intent) (*PreparedCommand, error) {
 	env, descriptors, err := splitEnv(command.Env)
 	if err != nil {
 		return nil, err
@@ -82,7 +82,7 @@ func (sc *AdmissionPolicy) PrepareCommand(principal authorization.Principal, com
 		return nil, errs.InvalidInput("on_expire must be kill or pause")
 	}
 	return &PreparedCommand{
-		Command: operation.SanitizedCommand(command),
+		Command: workflow.SanitizedCommand(command),
 		Settings: Settings{
 			Env:                env,
 			Policy:             policy,
@@ -100,7 +100,7 @@ func (sc *AdmissionPolicy) PrepareCommand(principal authorization.Principal, com
 // its referenced credential version. A version owned by another tenant, an
 // unreadable version or a name without a matching env descriptor is rejected;
 // callers keep their responsibility and retry.
-func (sc *AdmissionPolicy) ResolveSecrets(principal authorization.Principal, command operation.Intent) (map[string]egress.Secret, error) {
+func (sc *AdmissionPolicy) ResolveSecrets(principal authorization.Principal, command workflow.Intent) (map[string]egress.Secret, error) {
 	secrets := map[string]egress.Secret{}
 	var descriptorsPresent bool
 	for _, value := range command.Env {

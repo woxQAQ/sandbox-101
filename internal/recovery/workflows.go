@@ -4,12 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/woxQAQ/haven/gc"
 	image "github.com/woxQAQ/haven/image"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/machine"
-	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/sandbox"
 	"github.com/woxQAQ/haven/store"
 	"github.com/woxQAQ/haven/supply"
@@ -62,9 +63,20 @@ var proofLoaders = map[string]proofLoader{
 	"snapshot_delete":   validate(machine.ValidateSnapshotDelete),
 }
 
+// StepKeys returns the sorted list of canonical step keys validated by recovery.
+// Application tests assert this matches the reconcile router table.
+func StepKeys() []string {
+	keys := make([]string, 0, len(proofLoaders))
+	for k := range proofLoaders {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	return keys
+}
+
 // validateWorkflowProof decodes each frozen workflow using the same loaders as
 // execution. Startup receives a read-only probe, never a partial Service.
-func validateWorkflowProof(ctx context.Context, database store.TransactionalDB, origin store.Origin, item operation.Step) error {
+func validateWorkflowProof(ctx context.Context, database store.TransactionalDB, origin store.Origin, item workflow.Step) error {
 	switch {
 	case item.Key == "resource":
 		step, err := machine.LoadResourceStep(ctx, database, item.OperationID)

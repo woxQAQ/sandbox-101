@@ -12,8 +12,8 @@ import (
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/machine"
-	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/quota"
 	"github.com/woxQAQ/haven/sandbox"
 	"github.com/woxQAQ/haven/supply"
@@ -32,7 +32,7 @@ func TestCloneClaimUnpublishedAfterWarmMiss(t *testing.T) {
 		Key:        "clone",
 		SnapshotID: testapp.WarmSnapshot(t, service),
 	}
-	prepared, err := service.AdmissionPolicy.PrepareCommand(principal, operation.Intent{
+	prepared, err := service.AdmissionPolicy.PrepareCommand(principal, workflow.Intent{
 		Action:     "claim",
 		SnapshotID: request.SnapshotID,
 	})
@@ -51,7 +51,7 @@ func TestCloneClaimUnpublishedAfterWarmMiss(t *testing.T) {
 	}
 	claim := sandbox.ClaimAdmission{
 		PreparedCommand: *prepared,
-		CallerRole:      operation.CallerRole(principal),
+		CallerRole:      workflow.CallerRole(principal),
 	}
 	spec := supply.ProvisionSpec{
 		TenantID:   principal.TenantID,
@@ -68,7 +68,7 @@ func TestCloneClaimUnpublishedAfterWarmMiss(t *testing.T) {
 	}); err != nil || found {
 		t.Fatalf("warm selection before unpublish: found %v, want pool miss: %v", found, err)
 	}
-	if _, err := service.Lifecycle.AdmitCheckpointDelete(ctx, principal, "unpublish", operation.Intent{
+	if _, err := service.Lifecycle.AdmitCheckpointDelete(ctx, principal, "unpublish", workflow.Intent{
 		Action:       "checkpoint_delete",
 		CheckpointID: request.SnapshotID,
 	}); err != nil {
@@ -98,7 +98,7 @@ func TestCloneClaimUnpublishedAfterWarmMiss(t *testing.T) {
 	if !errors.Is(err, errs.ErrNotFound) || accepted.ID != "" {
 		t.Fatalf("clone after unpublish: operation %q, error %v, want no operation and not found", accepted.ID, err)
 	}
-	if id, err := operation.New(db).OperationIDByTenantKey(ctx, principal.TenantID, request.Key); !errors.Is(err, sql.ErrNoRows) {
+	if id, err := workflow.New(db).OperationIDByTenantKey(ctx, principal.TenantID, request.Key); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatalf("rejected clone has operation %q, want no row: %v", id, err)
 	}
 	if got, err := quota.TenantUsage(ctx, db, principal.TenantID); err != nil || got != usage {

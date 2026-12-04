@@ -9,10 +9,10 @@ import (
 
 	"github.com/woxQAQ/haven/image"
 	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/loom"
 	loomtypes "github.com/woxQAQ/haven/loom/types"
 	"github.com/woxQAQ/haven/machine/internal/dbgen"
-	"github.com/woxQAQ/haven/operation"
 	"github.com/woxQAQ/haven/quota"
 	"github.com/woxQAQ/haven/store"
 )
@@ -156,16 +156,16 @@ type ProvisionIntent struct {
 // AdmitProvisionIntent freezes the physical intent before the coordinator's
 // sandbox and quota writes. It borrows the existing admission transaction.
 func AdmitProvisionIntent(ctx context.Context, tx *sql.Tx, intent ProvisionIntent) error {
-	payload := operation.Encode(intent.Input)
+	payload := workflow.Encode(intent.Input)
 	state := ResourceState{
 		Phase: "admitted",
 	}
 	return store.RequireOne(dbgen.New(tx).InsertResourceStep(ctx, dbgen.InsertResourceStepParams{
 		OperationID:         intent.OperationID,
 		Action:              intent.Action,
-		InputHash:           operation.Digest(payload),
+		InputHash:           workflow.Digest(payload),
 		Input:               payload,
-		Progress:            operation.Encode(state),
+		Progress:            workflow.Encode(state),
 		CandidateResourceID: intent.Input.Resource.VMID,
 		ExpectedInstance:    intent.ExpectedInstance,
 		ImageDigest:         intent.Input.Resource.Config.Image,
@@ -231,7 +231,7 @@ func (p *Provisioning) failStep(step ResourceStep, cause error) error {
 		if err != nil {
 			return err
 		}
-		if operation.IsTerminal(current.Status) {
+		if workflow.IsTerminal(current.Status) {
 			return nil
 		}
 		if current.Hash != step.Hash || !reflect.DeepEqual(current.State, step.State) {
@@ -250,7 +250,7 @@ func (p *Provisioning) failStep(step ResourceStep, cause error) error {
 		if err = transitionResource(p.ctx, tx, current, next, "failed"); err != nil {
 			return err
 		}
-		status, result, err := operation.NewInTx(tx).StatusAndResult(p.ctx, step.OperationID)
+		status, result, err := workflow.NewInTx(tx).StatusAndResult(p.ctx, step.OperationID)
 		if err != nil {
 			return err
 		}
@@ -264,9 +264,9 @@ func (p *Provisioning) failStep(step ResourceStep, cause error) error {
 		})); err != nil {
 			return err
 		}
-		if !operation.IsTerminal(status) {
+		if !workflow.IsTerminal(status) {
 			result.Error = next.Error
-			if err = p.finalizer.Apply(p.ctx, tx, operation.Fail(step.OperationID, result)); err != nil {
+			if err = p.finalizer.Apply(p.ctx, tx, workflow.Fail(step.OperationID, result)); err != nil {
 				return err
 			}
 		}
@@ -288,7 +288,7 @@ func (p *Provisioning) completeCold(step ResourceStep, observation loomtypes.Obs
 		if err != nil {
 			return err
 		}
-		if operation.IsTerminal(current.Status) {
+		if workflow.IsTerminal(current.Status) {
 			alreadyTerminal = true
 			return nil
 		}
@@ -315,7 +315,7 @@ func (p *Provisioning) completeCold(step ResourceStep, observation loomtypes.Obs
 			Instance:        r.Instance,
 			VmID:            r.VMID,
 			OperationID:     step.OperationID,
-			ResourceHash:    operation.Digest(operation.Encode(r)),
+			ResourceHash:    workflow.Digest(workflow.Encode(r)),
 			ObservationHash: observationHash(&observation),
 		})); err != nil {
 			return err
@@ -375,7 +375,7 @@ func (p *Provisioning) completeCold(step ResourceStep, observation loomtypes.Obs
 			return err
 		}
 		result.ResourceReady = true
-		if err = operation.NewInTx(tx).MarkRunningWithResult(p.ctx, step.OperationID, result); err != nil {
+		if err = workflow.NewInTx(tx).MarkRunningWithResult(p.ctx, step.OperationID, result); err != nil {
 			return err
 		}
 		return p.fault("completion_before_commit")
