@@ -1,14 +1,14 @@
 # Haven Sandbox API 与生命周期
 
-当前实现为 `haven/` 下的 `github.com/woxQAQ/haven` module。入口与配置见 [Haven control](haven-control.md)，宿主部署见 [Host](../deploy/host/README.md)。公开 DTO 在 `types/`，SDK 在 `sdk/`，HTTP adapter 在 `haven/api/`；业务和资源工作流共享 `haven` 的唯一 store。包内职责与事务边界见 [Sandbox 业务责任](../haven/sandbox/README.md)。
+当前实现为根目录的 `github.com/woxQAQ/haven` module。入口与配置见 [Haven control](haven-control.md)，宿主部署见 [Host](../deploy/host/README.md)。公开 DTO 在 `types/`，SDK 在 `sdk/`，HTTP adapter 在 `internal/api/`；业务和资源工作流共享 `internal/store` 的唯一 store。包内职责与事务边界见 [Sandbox 业务责任](../internal/sandbox/README.md)。
 
 ## Tokens、幂等和错误
 
 HTTP 使用 `Authorization: Bearer TOKEN`。root 管理 tenant/node status；tenant 管理自身 sandbox/checkpoint/build；sandbox token 仅访问自身。root 以 owner-scoped 方式构建或 fork 时，使用 `X-Tenant-ID` 明确选择 owner。外来与缺失对象均返回同一 404。
 
-产生 operation 的 mutation 使用 1–256 字节稳定 `Idempotency-Key`。同键同参数返回原 operation/冻结 result，包括失败；异参冲突。首次提交命令时，host-only 环境变量或带 `inject` 的环境变量携带非空 `value` 会返回 400，key 仍可使用。已接纳后，同键重试加入这样的值会返回 409。认证 role/scope 以结构化调用者角色冻结；幂等匹配比较冻结的业务参数、调用者角色与凭据版本，不再使用请求 MAC。取消 HTTP 只结束等待。`Prefer: respond-async` 返回 202、operation 与 Location，由同一 authority 查询。sandbox token 只能查询自己的 renew/release operation；终止后仅能读取对应历史，不能进入资源/数据路由。
+产生 operation 的 mutation 使用 1–256 字节稳定 `Idempotency-Key`。同键同参数返回原 operation/冻结 result，包括失败；异参冲突。`Command.Env` 仅接受纯字符串 `map[string]string`（guest 可见变量），不再支持内联 secret 注入对象；若 `env` 键名与所引用 `credentials_version` 中的凭据名冲突，首次提交返回 400 且 key 仍可使用，已接纳后同键异参返回 409。`renew`/`build`/`refill` 不接受 `credentials_version`。认证 role/scope 以结构化调用者角色冻结；幂等匹配比较冻结的业务参数、调用者角色与凭据版本，不再使用请求 MAC。取消 HTTP 只结束等待。`Prefer: respond-async` 返回 202、operation 与 Location，由同一 authority 查询。sandbox token 只能查询自己的 renew/release operation；终止后仅能读取对应历史，不能进入资源/数据路由。
 
-凭据版本创建（`POST /v1/credentials`）不经过 operation 与幂等键：每次成功都冻结一个新的不可变版本并返回其随机标识。调用方在响应丢失后不能靠重试取回原版本，只能接受可能多出一个未被引用的版本。
+凭据版本创建（`POST /v1/credentials`）经 `sandbox.Credentials` 用例层执行，受 `AdmissionGate`/drain 与 `Lifetime` 守卫，并强制每租户版本数上限（超限返回 429）。每次成功冻结一组不可变 `{value, hosts, header, placeholder}` 到节点私有存储（不进入 SQLite 和离线备份），并返回随机标识；无引用版本在宽限期后由 GC 回收。该端点不经过 operation 与幂等键。
 
 终态 result 和时间在原工作流事务中冻结。成功操作缺少应交付的 sandbox、分支、checkpoint 或已发布 snapshot 时，事务回滚。启动核验同样检查原 publication 的必需对象。后来 renew/configure/release 不修改原 delivery。result 可能含 sandbox token，应私密保存；每个 Sandbox 使用独立随机 token，数据库只保存摘要，真值保存在节点私有凭据文件。
 
@@ -128,7 +128,7 @@ D=64、M=128 时，cold=64，checkpoint/resume peak=256，running 单 branch for
 
 ## Egress、配置与 Preview
 
-proxy 规则、DNS/TLS/HTTP、secret 注入和审计详见 [Egress](../haven/egress/README.md)。secret 真值保存在独立凭据来源（节点私有凭据版本），claim/configure 请求引用凭据版本而非携带真值；guest 只收 harmless placeholders，注入前需 durable sanitized JSONL audit；重启后激活从冻结版本重新解析真值。none/proxy NIC off。direct 为 canonical IPv4 CIDR/flow（默认 256），拒绝 hostname 与 host-only secret；空 CIDRs deny all，`0.0.0.0/0` 仍受 reserved deny。宿主 bandwidth/conntrack 限额由部署承担。
+proxy 规则、DNS/TLS/HTTP、secret 注入和审计详见 [Egress](../internal/egress/README.md)。secret 真值与其授权 `hosts`/`header`/`placeholder` 作为唯一事实来源冻结在节点私有凭据版本中，claim/configure 仅传 `credentials_version`，服务端自动派生非敏感注入描述符（冻结进 SQLite `settings.secrets`）与 guest placeholder；注入前需经 `dataplane.AuditLog` 写 durable sanitized JSONL audit；重启后激活从冻结版本重新解析真值。none/proxy NIC off。direct 为 canonical IPv4 CIDR/flow（默认 256），拒绝 hostname 与 `credentials_version`；空 CIDRs deny all，`0.0.0.0/0` 仍受 reserved deny。宿主 bandwidth/conntrack 限额由部署承担。
 
 configure admission 持久 fence 并撤销旧数据/proxy，之后才保存新 settings。runtime/guest/bind/SQL 失败保留阻断；自动 rebind/reconcile 不清 fence。最终 running/result/settings/fence retirement 原子提交，失败撤销新 binding。迟到 worker 或旧 direct callback 不影响后继实例。
 

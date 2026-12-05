@@ -18,4 +18,4 @@ refill 在提交 clone 的实例证明后，按当前 `(tenant, snapshot)` 的�
 
 启动和普通维护都会核对持久归属与当前队列。上一个进程留下的 ready 成员、超过目标的 clone、来源已取消发布的成员都按 `warm-restart:<refill ID>` 接纳清理。refill 在 clone 后失败时，原 supply step 上的 cleanup 记录固定 sandbox 与 input hash。目标移除或来源下架后，即使再次重启，维护也能从这条记录找到原 clone。每个成员独立核验，证明损坏的成员保留 VM 和费用，其他成员、工作流与租约继续推进。关闭后台 GC 时也执行这些维护。
 
-supply/supply_cleanup 的 payload、推进、cleanup 与 backoff 查询均来自本包私有 SQL；StepKey 和 cleanup ID namespace 区分持久记录的归属。最终验证与环境缺项见 [计划](../../plans/027-haven-capability-boundaries.md)。
+supply/supply_cleanup 的 payload、推进、cleanup 与 backoff 查询均来自本包私有 SQL；StepKey 和 cleanup ID namespace 区分持久记录的归属。

@@ -8,12 +8,12 @@ Haven 在唯一 SQLite store 中负责租户与资源工作流，包括模板、
 
 ## Workspace
 
-仓库采用单一根目录 Go module（`github.com/woxQAQ/haven`），辅以独立的 `tools/` 开发工具模块和 Rust Cargo guest workspace。仓库根级只保留对外公开契约与可执行入口，所有 Haven 控制面与 Loom 宿主执行包统一收拢在 `internal/` 下。Haven 的 `internal/application.App` 在共享 `internal/workflow.Runtime` 与确定性 `internal/reconcile.Router` 之上按无环分层组装 `auth`、`tenant`、`image`、`machine`、`sandbox`、`supply`、`dataplane` 与 `gc` 能力。
+仓库采用单一根目录 Go module（`github.com/woxQAQ/haven`），辅以独立的 `tools/` 开发工具模块和 Rust Cargo guest workspace。仓库根级只保留对外公开契约与可执行入口，所有 Haven 控制面与 Loom 宿主执行包统一收拢在 `internal/` 下。Haven 的 `internal/application.App` 在共享 `internal/workflow.Runtime` 与统一声明式 step registry（`StoreValidation` + `Reconciler`）之上按无环分层组装 `auth`、`tenant`、`image`、`machine`、`sandbox`（`sandbox.System`）、`supply`、`dataplane` 与 `gc` 能力。
 
 | 目录 | 职责 |
 |---|---|
-| `cmd/{haven,havenctl}` | daemon 入口（含配置与 flag 解析）与业务/管理 CLI |
-| `internal/{api,application,auth,tenant,workflow,store,machine,sandbox,supply,image,gc,dataplane,egress,credentials,audit,ephemeral,reconcile,recovery,publication}` | Haven 持久控制面、HTTP/UDS adapters、SQLite store、无环领域工作流与恢复调度 |
+| `cmd/{haven,havenctl}` | daemon 入口（含配置、flag 与 `slog` 初始化）与业务/管理 CLI（含严格 JSON 文件读写） |
+| `internal/{api,application,auth,tenant,workflow,store,machine,sandbox,supply,image,gc,dataplane,egress,config,errs,fsutil,unixsock}` | Haven 持久控制面、HTTP/UDS adapters、SQLite 与凭据存储、无环领域工作流、统一 step registry 与恢复调度 |
 | `internal/loom/{types,storage,erofs,guest,net,ch}` | 明确宿主效果：强类型 Cloud Hypervisor 客户端与 cgroup v2 launcher（`ch`）、原生 netlink/nftables 网络与策略（`net`）、OCI/EROFS 物化（`erofs`）、统一 Admin/System/Workload vsock 客户端（`guest`）及 inode 锚定存储（`storage`） |
 | `guest/` | Rust guest 二进制（`agent/`、`init/`、`systemd/`） |
 | `image/` | Guest VM 镜像构建文件（`Dockerfile`）与内核配置基线（`kernel.config`） |
@@ -22,7 +22,7 @@ Haven 在唯一 SQLite store 中负责租户与资源工作流，包括模板、
 | `types/` | 共享 wire 数据，以及经过清理的错误 payload |
 | `tools/` | 固定版本的 `calltree`、`longcond`、`sqlfmt`、`structfmt`、`sqlc` 等开发工具 |
 
-daemon 配置位于 `cmd/haven/config.go`，CLI 配置和参数解析位于 `cmd/havenctl`。`internal/{clijson,config,logging}` 提供共享 CLI 文件 I/O、配置加载与标准 `slog` handler 初始化。
+daemon 配置与 `slog` 初始化位于 `cmd/haven/{config,logging}.go`，CLI 配置、参数解析与严格 JSON I/O 位于 `cmd/havenctl/`，`internal/config` 提供共享文件/env/flag 解码。
 
 ## 构建与本地验证
 

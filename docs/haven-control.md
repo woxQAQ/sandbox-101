@@ -28,7 +28,7 @@ flowchart LR
 
 `ENGINE_`、`SANDBOXD_`、`SANDBOXCTL_` 不参与新入口的配置；`--engine-socket` 等旧 flag 明确拒绝。业务 CLI 的配置 flag 放在命令之前，`exec` 后的 guest 参数原样传递。`havenctl admin` 要求 `admin` 为第一个参数，随后解析独立的管理配置。原 `loomctl` 调用迁至 `havenctl admin`，环境变量前缀从 `LOOMCTL_` 改为 `HAVENCTL_ADMIN_`，原管理配置文件可继续用 `--config` 指定。
 
-daemon 的 `--log-level` 接受 debug/info/warn/error，`--log-format` 接受 text/json，默认 info/text。两者遵循相同配置优先级，日志写 stderr；`internal/logging` 只初始化标准 slog handler。CLI flags 的注册与解析位于 `cmd/havenctl`，通用文件/env/flag 解码在 `internal/config`。
+daemon 的 `--log-level` 接受 debug/info/warn/error，`--log-format` 接受 text/json，默认 info/text。两者遵循相同配置优先级，日志写 stderr；标准 `slog` handler 初始化位于 `cmd/haven/logging.go`。CLI flags 与严格 JSON 文件 I/O 位于 `cmd/havenctl`，通用文件/env/flag 解码在 `internal/config`。
 
 `warm-targets` 指定每个租户的已发布 snapshot 应保留多少台可领取的 VM。下面的配置为 `team-a` 的一个 snapshot 保留两台 VM。
 
@@ -97,7 +97,7 @@ havenctl --endpoint http://127.0.0.1:7777 --token-file /private/sandbox.token ex
 
 管理 socket 所在目录必须由 daemon UID 控制且不可被 group/other 写入，socket 为 `0600`。HTTP header 不能构造管理身份；server 的 `ConnContext` 使用 Linux `SO_PEERCRED`，只接纳同 daemon UID 或 root。已有 listener 可达或身份不明时拒绝替换；死 socket 的恢复和 Close 都检查原 inode，保留被替换的路径。
 
-[管理 adapter](../haven/api/management.go) 只提供 `GET /v1/status`、`POST /v1/manage`、`GET /v1/operations/:id`。请求类型见 [management DTO](../types/management.go)；节点操作按当前数据库内的幂等键去重；租户操作按租户和幂等键去重。业务和管理端点均返回恢复审查和 drain 状态。
+[管理 adapter](../internal/api/management.go) 只提供 `GET /v1/status`、`POST /v1/manage`、`GET /v1/operations/:id`。请求类型见 [management DTO](../types/management.go)；节点操作按当前数据库内的幂等键去重；租户操作按租户和幂等键去重。业务和管理端点均返回恢复审查和 drain 状态。
 
 `havenctl admin` 只依赖配置、DTO 和 UDS HTTP 客户端，不能依赖 Haven 控制实现、Loom 或 SQLite。支持 `status`、`operation ID`、`import`、`gc`、`supply-cleanup`、`image-cleanup`、`request`。除只读 GC 外必须显式提供稳定 key；`request` 使用 `--request-file FILE` 显式读取一个管理 intent，不读取 stdin。业务 `tenant`、`claim`、`build`、`change ID`、`fork-checkpoint ID` 也使用此 flag；文件必须是普通文件，严格 JSON 上限 1 MiB，拒绝未知字段和多个值。
 
@@ -109,11 +109,11 @@ havenctl admin import --socket /private/haven-run/management.sock --key import-0
 havenctl admin supply-cleanup --socket /private/haven-run/management.sock --key cleanup-001 --source-operation original_operation_id
 ```
 
-GC dry-run 仅读取库存。import/cleanup/GC 的持久意图、冻结材料、删除证明和费用均仍由 Haven 工作流处理。`loom/unixsocket` 使用已打开父目录上的 descriptor path 执行 bind/dial，支持长物理 runtime 路径；绑定身份和 teardown 仍使用原 canonical path/inode，不将临时 descriptor path 当作持久归属。
+GC dry-run 仅读取库存。import/cleanup/GC 的持久意图、冻结材料、删除证明和费用均仍由 Haven 工作流处理。`internal/unixsock` 使用已打开父目录上的 descriptor path 执行 bind/dial（同时提供 `ListenOwned`/`ListenPrivate`），支持长物理 runtime 路径；绑定身份和 teardown 仍使用原 canonical path/inode，不将临时 descriptor path 当作持久归属。
 
 ## 统一离线备份与恢复
 
-备份使用正常 writer lock，运行中的 Haven 会拒绝第二个 writer。备份目录包含一个 SQLite snapshot、可重新交付的 sandbox 凭据文件（credentials/）与 checksum receipt；备份前按数据库中的 token 摘要核验每个凭据文件，恢复到新目录时复核同一对记录。出网审计另行归档，不进入控制面备份；镜像数据、VM 磁盘或 RAM 也不在备份内。
+备份使用正常 writer lock，运行中的 Haven 会拒绝第二个 writer。备份目录包含一个 SQLite snapshot、可重新交付的 sandbox token 文件（`credentials/sandboxes/`）与 checksum receipt；备份前按数据库中的 token 摘要核验每个凭据文件，恢复到新目录时复核同一对记录。节点私有第三方凭据版本（`credentials/secrets/`）与出网审计均显式排除在控制面离线备份之外；镜像数据、VM 磁盘或 RAM 也不在备份内。
 
 ```nu
 haven --state-dir /private/haven-state --mode backup --backup /private/new-metadata-backup
@@ -124,10 +124,10 @@ haven --state-dir /private/new-recovery-state --mode doctor
 
 restore 只写新目录，先建立 `RECOVERY_REQUIRED`。review 验证备份组件未变并记录人工说明；它只解除 metadata 打开 gate，不授予重放、接管、数据面或 GC 权限。`doctor` 在独占锁下核验 metadata，不创建 runtime 或启动工作流；它没有承诺只读文件系统打开或有界恢复扫描。017/020/021 仍暂停。
 
-Haven 发布前的 `user_version` 固定为 **0**，表结构直接维护在同一份 baseline SQL 中。空库在 writer lock 下原子写入 schema、application ID、user_version 和 Goose 的零号记录；打开已有库时，只读核验版本和实际 schema，布局不符的库保留供人工恢复。详见 [store 契约](../haven/store/README.md)。
+Haven 发布前的 `user_version` 固定为 **0**，表结构直接维护在同一份 baseline SQL 中。空库在 writer lock 下原子写入 schema、application ID、user_version 和 Goose 的零号记录；打开已有库时，只读核验版本和实际 schema，布局不符的库保留供人工恢复。详见 [store 契约](../internal/store/README.md)。
 
 ## 验证范围
 
 `just integration` 显式使用 `integration` build tag 和刚构建的 Rust Unix fixture；缺少 fixture 环境是 FAIL。fixture 仅替代 VM/System/Admin 效果，并离线预置私有不可变输入镜像；不插入操作、成功结果、witness 或费用记录。所有接纳、终态、权限与资源责任使用真实 Haven/SQLite，Workload RPC 使用真实 Rust dispatcher。原四项 transport 断言保留，另测 HTTP 契约和长 runtime 路径。
 
-`just smoke` 只启动一个真实 Haven，验证业务与本机管理命令、配置优先级/更名拒绝、writer 排他、重启幂等、GC dry-run 和同一份离线 backup。它不启动 VM。当前源码的命令、结果与未运行项见 [计划 024](../plans/024-haven-loom-single-control-design.md)；[阶段 E 证据](../plans/evidence/024-stage-e-entrypoints.md) 只绑定 E 完成树。
+`just smoke` 只启动一个真实 Haven，验证业务与本机管理命令、配置优先级/更名拒绝、writer 排他、重启幂等、GC dry-run 和同一份离线 backup。它不启动 VM。历史验证记录见 [历史验证记录](verification-history.md)。

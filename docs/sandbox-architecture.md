@@ -75,7 +75,7 @@ supply、import/cache、snapshot/capture、direct policy 与 source lifecycle �
 
 configure admission 原子记录持久 fence，并在保存新 settings 前撤销旧 proxy/数据连接。runtime、guest、bind 或 SQL/COMMIT 失败保留 fence；自动 rebind/reconcile 不清除它。只有匹配的显式 configure 完成最终交付才原子清 fence，迟到 worker 不能清新 fence。
 
-数据接纳先查权限/state/lease/secret/fence，执行必要 resume/rebind；外部 Connect/Forward 后在短 configuration guard 中重核原实例、generation 与 policy，登记连接。最终核验整体接收原 `ephemeral.ConnectionIdentity`，不从当前 settings 更新既有连接的授权。readiness 通过最终核验后才在同一个 guard 下执行 auto-renew；下游挂接与连接的周期性核验不续租，也没有 `renew` 模式参数。HTTP downstream attach 同样 pin 原 admitted upstream，并受 guard 与 revocation registry 保护直到 Hijack。configure/expiry/shutdown 先发生时，迟到连接不能交付。正在 setup 与两个 handoff endpoint 都参与 shutdown custody，writer lock 最后释放。
+数据接纳先查权限/state/lease/fence，执行必要 resume/rebind；外部 Connect/Forward 后在短 configuration guard 中重核原实例、generation 与 policy，登记连接。最终核验整体接收原 `dataplane.ConnectionIdentity`，不从当前 settings 更新既有连接的授权。readiness 通过最终核验后才在同一个 guard 下执行 auto-renew；下游挂接与连接的周期性核验不续租，也没有 `renew` 模式参数。HTTP downstream attach 同样 pin 原 admitted upstream，并受 guard 与 `dataplane.Connections` 保护直到 Hijack。configure/expiry/shutdown 先发生时，迟到连接不能交付。正在 setup 与两个 handoff endpoint 都参与 shutdown custody，writer lock 最后释放。
 
 ## RPC、出网与 Preview
 
@@ -89,6 +89,6 @@ configure admission 原子记录持久 fence，并在保存新 settings 前撤�
 
 none/proxy NIC off；direct 必须 off → policy → Admin/Workload → on → final admission。direct 只支持 canonical IPv4 CIDR/flow，拒绝 hostname 与 host-only secret；实例更换不继承授权，旧 callback 只能退休原实例。网络机制见 [网络策略](network-policy.md)。
 
-proxy 在宿主解析核验全部地址，数字地址拨号，HTTPS 校验 CONNECT authority/SNI/inner Host/证书；secret 真值仅内存，guest 只得到 harmless placeholder，注入前写 durable sanitized audit。重启需要显式重供 secret，不靠 snapshot/DB 恢复。代理细节见 [Egress](../haven/egress/README.md)。
+proxy 在宿主解析核验全部地址，数字地址拨号，HTTPS 校验 CONNECT authority/SNI/inner Host/证书；secret 真值连同授权 `hosts`/`header`/`placeholder` 冻结在节点私有 `credentials/secrets/`（不入 SQLite、不进离线备份，无引用版本由 GC 在宽限期后物理删除），激活与重启重绑从冻结版本解析进 egress 内存，guest 只得到由冻结版本派生的 harmless placeholder，注入前经 `dataplane.AuditLog` 写 durable sanitized JSONL audit。代理细节见 [Egress](../internal/egress/README.md)。
 
 Preview HMAC 绑定 tenant/sandbox/creation epoch/port/expiry，且不超过 lease；转发移除 Authorization/Cookie，强制 no-referrer。当前为 service origin 上 signed path，不提供每 sandbox 浏览器 origin 或 absolute asset URL 重写。

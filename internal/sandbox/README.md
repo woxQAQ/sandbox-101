@@ -1,14 +1,14 @@
 # Sandbox 业务责任
 
-业务 HTTP、令牌、SDK 与配额责任见 [Sandbox API 契约](../docs/sandbox-api.md)。
+业务 HTTP、令牌、SDK 与配额责任见 [Sandbox API 契约](../../docs/sandbox-api.md)。
 
-sandbox 拥有 claim/configuration、activation、生命周期、公开 checkpoint 入口、warm claim、fork、业务投递与 provisioning coordinator。物理 generation、capture、stop 和删除由 machine 执行，golden 构建与 pool 由 supply 持有。`CommandAdmission` 在分派前校验 sandbox token 的目标与动作，HTTP 和进程内提交共用这项检查。build 和 refill 的接纳由 `supply.Supply` 执行。
+sandbox 通过 `sandbox.System`（`NewSystem` + `AttachSupply`）统一装配 claim/configuration、credentials、activation、生命周期、公开 checkpoint 入口、fork、业务投递（`OperationViews` / `ProjectOperation`）与 provisioning coordinator。底层物理 VM/快照原语位于 `internal/machine`，golden 构建与 warm pool/warm claim 位于 `internal/supply`。`CommandAdmission` 在分派前校验 sandbox token 的目标与动作，HTTP 和进程内提交共用这项检查。build 和 refill 的接纳由 `supply.Supply` 执行。
 
 ## 证明与原子交接
 
 LifecycleAdmission 在资源调用者事务中核验当前 sandbox/settings/fence 与冻结父意图，写入 parent、credential、step、fence、source lease、上层责任和 child link。它不提交、不派发效果，也不另取 workflow lock。release/stop/capture-discard 的 history reader 仍检查原 lifecycle、hash、source、child link 和 fence；当前状态不能替代缺失历史。
 
-`sandbox.Collaborator()` 将无状态的证明读取与事务写参与函数直接暴露给 `machine`，使用调用方原事务更新 sandbox body、activation 或 slot。Provisioner 把 activation 交给 `machine.Provisioning.Resume`，由同一个 VM 生命周期覆盖资源步骤重读、物理推进和激活。独立激活由 Activations 进入来源 VM 的生命周期，并核对当前激活的来源与所持 VM 一致。admission、commit、secret 登记、fault 与 dispatch 仍按原次序发生。
+`Provisioner` 与 `provisioningExec` 位于本包内，直接协同 `Activations` 在同一 VM 生命周期护栏下完成资源步骤重读、物理推进与激活；独立激活由 `Activations.Resume` 进入来源 VM 生命周期并核对当前激活与所持 VM 一致。进程内 egress 绑定指纹由 `Activations` 独占维护，数据面连接撤权经窄接口 `ConnectionRevoker` 委托给 `dataplane.Connections`。
 
 ## 生命周期
 
@@ -24,9 +24,9 @@ warm claim 从进程内队列原子选择 ready 成员、接管 slot、settings 
 
 ## 命令、secret 与投递
 
-`workflow.RetryIdentity` 核验调用者权限，比较冻结的角色与提交参数。新命令在接纳前检查 host-only 与注入变量的内联值。`AdmissionPolicy` 验证 env、policy 与 TTL，按凭据版本从节点私有来源解析真值。SQLite 中的命令只记录 guest 可见值、凭据版本及注入描述。
+`workflow.RetryIdentity` 核验调用者权限，比较冻结的角色与提交参数。`Credentials` 用例受 `AdmissionGate` 与 `Lifetime` 保护并强制每租户版本数上限，将 `{Value, Hosts, Header, Placeholder}` 整体冻结进 `store.CredentialStore`。`AdmissionPolicy` 验证纯字符串 `Env`、policy 与 TTL，从引用的 `CredentialsVersion` 派生非敏感注入描述符（拒绝与 `Env` 键冲突）；SQLite 中的命令与 settings 只记录 guest 可见值、凭据版本标识与派生描述符，激活与重绑时再从节点私有凭据存储解析真值。
 
-`OperationViews.Get` 按调用者权限读取 operation 状态与冻结结果，并在读取时派生 sandbox token。DirectBindings 核验业务设置和原 activation，再借 machine 执行物理 policy；回收闭包固定原实例与原 operation。配置失败和持久完成失败继续保留 fence，不能误撤后继实例。
+`ProjectOperation` 在工作流提交事务内冻结终态交付视图；`OperationViews.Get` 按调用者权限在一个快照中读取 operation 状态与冻结结果，并在读取时从只读凭据存储取回 sandbox token。DirectBindings 核验业务设置和原 activation，再借 machine 执行物理 policy；回收闭包固定原实例与原 operation。配置失败和持久完成失败继续保留 fence，不能误撤后继实例。
 
 ## 持久访问
 

@@ -8,12 +8,12 @@ Haven owns tenant and resource workflows in one SQLite store: golden builds, war
 
 ## Workspace
 
-The repository is a single root Go module (`github.com/woxQAQ/haven`) plus an isolated `tools/` dev-tool module and a Rust Cargo workspace for the guest binaries. Only published public contracts and entrypoints live at the repository root; all Haven control-plane and Loom host-runtime packages live under `internal/`. Haven's `internal/application.App` composes `image`, `machine`, `sandbox`, `supply`, `dataplane`, `gc`, `auth`, and `tenant` capabilities under one shared `internal/workflow.Runtime` and deterministic `internal/reconcile.Router`.
+The repository is a single root Go module (`github.com/woxQAQ/haven`) plus an isolated `tools/` dev-tool module and a Rust Cargo workspace for the guest binaries. Only published public contracts and entrypoints live at the repository root; all Haven control-plane and Loom host-runtime packages live under `internal/`. Haven's `internal/application.App` composes `image`, `machine`, `sandbox` (via `sandbox.System`), `supply`, `dataplane`, `gc`, `auth`, and `tenant` capabilities under one shared `internal/workflow.Runtime` and a single declarative step registry (`StoreValidation` + `Reconciler`).
 
 | Directory | Responsibility |
 |---|---|
-| `cmd/{haven,havenctl}` | Daemon entrypoint (including daemon flag/file configuration) and business/admin CLI |
-| `internal/{api,application,auth,tenant,workflow,store,machine,sandbox,supply,image,gc,dataplane,egress,credentials,audit,ephemeral,reconcile,recovery,publication}` | Durable Haven control plane, HTTP/UDS adapters, SQLite store, acyclic domain workflows, and recovery |
+| `cmd/{haven,havenctl}` | Daemon entrypoint (config, flags, `slog` setup) and business/admin CLI (flags, JSON file I/O) |
+| `internal/{api,application,auth,tenant,workflow,store,machine,sandbox,supply,image,gc,dataplane,egress,config,errs,fsutil,unixsock}` | Durable Haven control plane, HTTP/UDS adapters, SQLite + credential store, acyclic domain workflows, unified step registry & recovery |
 | `internal/loom/{types,storage,erofs,guest,net,ch}` | Explicit host effects: typed Cloud Hypervisor client & cgroup v2 launcher (`ch`), native netlink/nftables networking (`net`), OCI/EROFS materialization (`erofs`), unified Admin/System/Workload vsock client (`guest`), and inode-pinned artifact storage (`storage`) |
 | `guest/` | Rust guest binaries (`agent/`, `init/`, `systemd/`) |
 | `image/` | Guest VM image build recipe (`Dockerfile`) and required Linux kernel config (`kernel.config`) |
@@ -22,7 +22,7 @@ The repository is a single root Go module (`github.com/woxQAQ/haven`) plus an is
 | `types/` | Shared wire data, including sanitized error payloads |
 | `tools/` | Pinned development tools, including `calltree`, `longcond`, `sqlfmt`, `structfmt`, and `sqlc` |
 
-Daemon configuration lives in `cmd/haven/config.go`; CLI settings and flag parsing live in `cmd/havenctl`. Shared CLI JSON/config/logging helpers live in `internal/{clijson,config,logging}` and initialize standard `slog` handlers.
+Daemon configuration and `slog` initialization live in `cmd/haven/{config,logging}.go`; CLI settings, flag parsing, and strict JSON I/O live in `cmd/havenctl/`. Shared file/env/flag decoding lives in `internal/config`.
 
 ## Build and local verification
 

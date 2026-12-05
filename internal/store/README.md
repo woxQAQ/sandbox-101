@@ -1,8 +1,8 @@
 # Store lifecycle、migrations 与 sqlc
 
-`State` 是 writer lock、共享数据库和关闭顺序的唯一所有者。节点私有凭据（sandbox token 与 egress secret 版本）由 `credentials.Store` 保存在 state 目录的 `credentials/` 子目录。普通打开、备份及恢复都使用显式 `Validation`；publication 与 workflow 两个回调缺一时，在访问 state 目录之前拒绝。业务规则由 `internal/recovery` 组合，只接收数据库和不可变的 `Origin`（目录与 review 状态），不持有运行中的总 Service 或 runtime。
+`State` 是 writer lock、共享数据库和关闭顺序的唯一所有者。节点私有凭据（sandbox token 与 egress secret 版本）由 `store.CredentialStore` 保存在 state 目录的 `credentials/` 子目录。普通打开、备份及恢复都使用显式 `Validation`；publication 与 workflow 两个回调缺一时，在访问 state 目录之前拒绝。业务证明规则由 `internal/application.StoreValidation()` 经统一 step registry 提供，只接收数据库和不可变的 `Origin`（目录与 review 状态），不持有运行中的 `App` 或 runtime。
 
-已有 state 继续按 immutable probe、私有 WAL probe、业务证明核验、可写连接的顺序打开。只读阶段的回调拒绝不会触发 dispatch、补写 witness 或创建原 state 的 SQLite sidecar。publication 结构校验仍会在打开可写连接后重复执行，保留原覆盖范围；验证回调必须保持纯读取。备份读取按数据库中的身份与摘要核验凭据文件；review 只允许元数据诊断，不授权新效果。`haven/internal/application/store.go` 仅为普通与离线入口组装同一验证器；App 直接持有 State，没有第二层 store adapter、key、锁或数据库。
+已有 state 继续按 immutable probe、私有 WAL probe、业务证明核验、可写连接的顺序打开。只读阶段的回调拒绝不会触发 dispatch、补写 witness 或创建原 state 的 SQLite sidecar。publication 结构校验仍会在打开可写连接后重复执行，保留原覆盖范围；验证回调必须保持纯读取。备份只包含 `haven.db` 与可重新交付的 `credentials/sandboxes/` token 文件（按数据库中的身份与摘要核验），显式排除节点私有 `credentials/secrets/`；review 只允许元数据诊断，不授权新效果。`internal/application/store.go` 为普通与离线入口组装同一验证器；App 直接持有 State，没有第二层 store adapter、key、锁或数据库。
 
 `State.Handle()` 向业务服务借出 `*store.Database`（内部封装写事务序列化锁 `WriteTx`/`WriteTxIf`/`WithWriteTx`/`WithReadTx`）、目录、恢复模式和凭据存储。业务写入在 SQLite 写事务提交时完成，外部包不直接访问裸互斥锁。`State` 负责关闭数据库和释放 writer lock。
 
@@ -14,7 +14,7 @@
 
 `HasForeignKeyViolations` 为启动结构验证和 GC 的只读事务提供 normalized reference 检查；PRAGMA 由 store 持有，query/row/close 失败保留未知，不解释为不存在引用。
 
-出网审计由 `internal/audit` 的节点私有 JSONL writer 持有：Haven 进程用自己的锁串行追加和轮转，`inject` 在凭据头变更前完成追加与文件同步，失败时数据面返回现有 503。journal 表与本地 HMAC 链已删除；审计不进入控制面备份，另行按部署保留。
+出网审计由 `internal/dataplane.AuditLog` 持有（节点私有同步 JSONL writer）：Haven 进程用自己的锁串行追加和轮转，`inject` 在凭据头变更前完成追加与文件同步，失败时数据面返回现有 503。journal 表与本地 HMAC 链已删除；审计不进入控制面备份，另行按部署保留。
 
 手写维护 SQL 限于以下操作；新增操作需要审阅其事务、归属和恢复语义：
 
@@ -29,9 +29,9 @@
 
 其余静态 SQL 必须经所属包的 queries.sql/dbgen；用例、controllers 和能力非生成代码不能通过 raw Query/Exec/Scan 绕过私有 sqlc。
 
-领域 SQL 由 `haven/sqlc.yaml` 生成到所属包的 `internal/dbgen/`。相同业务键和归属条件下，多个调用方可以从同一份查询结果读取所需字段。按 tenant 查询、按 witness 比对、核验影响行数等契约分别保留。生成结构留在领域内，事务内操作绑定原 `*sql.Tx`。
+领域 SQL 由根目录 `sqlc.yaml` 生成到所属包的 `internal/dbgen/`。相同业务键和归属条件下，多个调用方可以从同一份查询结果读取所需字段。按 tenant 查询、按 witness 比对、核验影响行数等契约分别保留。生成结构留在领域内，事务内操作绑定原 `*sql.Tx`。
 
-数据库无节点签名密钥：sandbox token 与 preview 凭据按对象分别取自节点私有凭据目录和进程内临时密钥。离线备份清单的 `format` 为 4，记录 `haven.db` 与全部可重新交付的凭据文件的校验和；备份前按数据库中的身份与摘要核验每个凭据文件，恢复时复核同一对记录。VM、checkpoint、配额、镜像缓存和其他可退休记录退休即物理删除：`DELETE` 同时匹配原业务键与原归属条件，`RequireOne` 验证影响一行。退休后仍需核验的历史证明由 operation 终态、冻结 step 输入与 `deletion_claims` 回执承担，不保留退休资源行。
+数据库无节点签名密钥：sandbox token 与 preview 凭据按对象分别取自节点私有凭据目录和进程内临时密钥。离线备份清单的 `format` 为 4，仅记录 `haven.db` 与可重新交付的 `credentials/sandboxes/` token 文件校验和（显式排除 `credentials/secrets/`）；备份前按数据库中的身份与摘要核验每个 token 文件，恢复时复核同一对记录。VM、checkpoint、配额、镜像缓存和其他可退休记录退休即物理删除：`DELETE` 同时匹配原业务键与原归属条件，`RequireOne` 验证影响一行。退休后仍需核验的历史证明由 operation 终态、冻结 step 输入与 `deletion_claims` 回执承担，不保留退休资源行。
 
 持久化分两类形状。**当前态目录行**（sandboxes、vms、snapshots、quota 等）保留为列：这些列是真实的筛选条件或 CAS 守卫，每次转移由带全部见证字段的守卫写入 + `RequireOne` 保护。**工作流状态与聚合**（请求、结果、发布、步骤进度、manifest、cache witness、settings、供给 spec）是不可变意图或整体替换的文档，存为 blob 列，读回时按内容 hash 或身份断言重验。列只为真实 SQL 筛选或守卫存在；文档内不复制列字段。
 

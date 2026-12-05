@@ -19,14 +19,15 @@ flowchart LR
 
 ```mermaid
 flowchart TD
-    App[internal/application.App] --> API[internal/api HTTP/UDS]
-    App --> Comp[publication / recovery / reconcile]
-    API --> Data[internal/dataplane]
-    API --> GC[internal/gc]
+    App["internal/application.App (step registry & Reconciler)"] --> API[internal/api HTTP/UDS]
+    App --> Data[internal/dataplane]
+    App --> GC[internal/gc]
+    API --> Data
+    API --> GC
     API --> Tenant[internal/tenant]
     API --> Auth[internal/auth]
     GC --> Supply[internal/supply]
-    Supply --> Sandbox[internal/sandbox]
+    Supply --> Sandbox["internal/sandbox (System)"]
     Data --> Sandbox
     Sandbox --> Machine[internal/machine]
     Machine --> Image[internal/image]
@@ -34,27 +35,24 @@ flowchart TD
     Supply --> Tenant
     Machine --> Workflow[internal/workflow]
     Workflow --> Auth
-    Workflow --> Store[internal/store.Database]
-    Comp --> GC
-    Comp --> Supply
-    Comp --> Sandbox
-    Comp --> Machine
-    Comp --> Image
+    Workflow --> Store[internal/store.State]
 ```
 
 各核心内部包边界：
-- `internal/auth`：纯无 SQL 认证叶子包（`Principal`、`Authentication`），通过接口读取租户与 sandbox token 摘要。
+- `internal/auth`：纯无 SQL 认证叶子包（`Principal`、`Authentication`、`TokenDigest`），通过接口读取租户与 sandbox token 摘要。
 - `internal/tenant`：拥有 `tenants` 与 `quota_resources` 读写及成本记账；节点级物理宿主容量预算（`HostBound`/`HostUsage`）收归 `internal/store/host_budget.go`。
 - `internal/workflow`：统一持久 `operations`/`operation_steps` 仓储、幂等重试身份、按 operation 独立唤醒通道的 `Workers`（含单调 `seq` 防驱逐、持久指数退避 `next_retry_at`）、`Lifetime`、`AdmissionGate`、`KeyedLocks` 与共享 `Dispatcher`；不再持有业务领域锁。
 - `internal/machine`：纯粹的底层物理资源包，仅拥有 `vms`/`vm_generations`/`snapshots`/`network_policies`/child link 与 `SnapshotDeletion`/`DirectPolicies`；不查询 `sandboxes` 表，不再依赖 `SandboxCollaborator` 或 `ownership` 包。
-- `internal/sandbox`：拥有逻辑 sandbox 状态机、provisioning 执行、capture/stop/discard/release 协调、`Activations`、`Lifecycle`、`Forks` 与 `CommandAdmission`；对 `supply` 仅依赖窄接口（`WarmPoolCustody`、`WarmClaimer`、`SupplyAdmitter`）。
+- `internal/sandbox`：通过 `sandbox.System`（`NewSystem` + `AttachSupply`）封装逻辑 sandbox 状态机、provisioning 执行、capture/stop/discard/release 协调、`Activations`（含进程内 egress binding 表）、`Lifecycle`、`Forks`、`Credentials` 用例、`OperationViews`、`ProjectOperation` 与 `CommandAdmission`；对 `supply` 仅依赖窄接口（`WarmPoolCustody`、`WarmClaimer`、`SupplyAdmitter`），对连接撤权仅依赖 `ConnectionRevoker`。
 - `internal/supply`：位于 `sandbox` 之上，拥有 golden snapshot 构建、warm refill、warm claim（`WarmClaims` + 无状态 `PoolCustody`）与 `SupplyCleanup`。
-- `internal/gc`：组合各 owner 的 GC 事实执行受控回收；节点 drain/status 统一由 `internal/workflow.AdmissionGate` 与 `internal/application.NodeControl` 承接。
-- `internal/reconcile` 按 `Router`（与 `internal/recovery.StepKeys()` 单测强一致）以 O(1) 路由未终结步骤；`internal/recovery` 在只读打开阶段校验冻结记录；`internal/publication` 在调用方事务内冻结终态视图。
+- `internal/dataplane`：拥有实时数据面准入（`Plane`）、进程内连接追踪与关闭屏障（`Connections`）、同步 JSONL 出网审计（`AuditLog`）以及 proxy socket 归属校验（`ProxySockets`）。
+- `internal/gc`：组合各 owner 的 GC 事实执行受控回收（含无引用节点私有凭据版本的宽限期清理）；节点 drain/status 统一由 `internal/workflow.AdmissionGate` 与 `internal/application.NodeControl` 承接。
+- `internal/application`：组装并嵌入 `*sandbox.System`，生成进程 `Epoch`，并以单一声明式 step registry（`canonicalStepSpecs`）统一驱动只读打开校验（`StoreValidation`）与运行时恢复路由（`Reconciler`）；未知或未处理的未终结步骤显式返回 `ErrManualRecovery`。
+- `internal/fsutil` 与 `internal/unixsock`：分别统一文件身份/删除回执（`FileIdentity`/`DeletionIntent`）、目录同步与受控私密 UDS 监听（`ListenOwned`/`ListenPrivate`）。
 
 私有 sqlc 位于 `internal/{workflow,tenant,image,machine,sandbox,supply,gc,store}`，生成代码在各自 `internal/dbgen/`。生成行不越过 owner；semantic loader 保留 JSON 解码与历史证明。`internal/store.Database` 内部封装写事务序列化锁（`WriteTx`/`WithWriteTx`/`WithReadTx`），外部包不再接触裸写锁；见 [machine 契约](../internal/machine/README.md) 和 [store 契约](../internal/store/README.md)。
 
-`store.State` 独占数据库、writer lock 和节点私有凭据目录；sandbox token 按对象签发并仅持久化摘要，preview 凭据使用进程内临时签名密钥。各能力构造函数显式接收必需协作者，运行配置由独立 options 或故障注入参数传入；构造过程按拓扑序装配，无延迟 setter 或隐式全局容器。`internal/ephemeral.Registry` 唯一持有内存凭据、binding、连接和 daemon epoch。egress factory 只接收绑定到 `dataplane.Audits`、`dataplane.ProxySockets`、`sandbox.DirectBindings` 的四项 `EgressCallbacks`。统一宿主 Guest 门户客户端位于 `internal/loom/guest`。
+`store.State` 独占数据库、writer lock 和节点私有凭据存储（`store.CredentialStore`）；sandbox token 按对象签发并仅持久化摘要，egress secret 版本以 `{Value, Hosts, Header, Placeholder}` 冻结在本地 `credentials/secrets/` 且绝不进入离线备份，preview 凭据使用进程内临时签名密钥。各能力构造函数显式接收必需协作者，运行配置由独立 options 或故障注入参数传入；构造过程按拓扑序装配，无延迟 setter 或隐式全局容器。egress factory 只接收绑定到 `dataplane.AuditLog.Record`、`dataplane.ProxySockets`、`sandbox.DirectBindings` 的四项 `EgressCallbacks`。统一宿主 Guest 门户客户端位于 `internal/loom/guest`。
 
 controller 不得绕过用例或回指 App，业务层不得手写 SQL、跨领域导入 dbgen 或恢复兼容 facade。SQLite 维护操作的范围见 [store 契约](../internal/store/README.md)。
 
@@ -121,12 +119,12 @@ restore/clone 固定 source manifest、读取 lease、候选和复制预留。�
 
 新实例默认 NIC off，不继承 snapshot 网络授权。Haven 持久保存 desired policy、实例绑定和退休责任；Loom 实装/核验 netns、TAP/veth/nft 与 receipt。direct 顺序为 off → policy → Admin/Workload ready → on → final admission。旧 callback 只能退休原 activation/policy/instance，不得撤销后继实例。
 
-System ready 只证明资源协作；业务 running 还要求 Admin 激活、Workload、lease、settings/fence 与代理接纳。`configure` 的持久 fence 在新 settings 保存前撤权；任何失败保持阻断。secret 真值仅内存，重启后需显式重供。数据 setup 和最终 HTTP Hijack 同属服务关闭与配置撤权的连接 registry。详细协议见 [Sandbox 架构](sandbox-architecture.md)、[网络策略](network-policy.md) 和 [Egress](../internal/egress/README.md)。
+System ready 只证明资源协作；业务 running 还要求 Admin 激活、Workload、lease、settings/fence 与代理接纳。`configure` 的持久 fence 在新 settings 保存前撤权；任何失败保持阻断。secret 真值与注入规则冻结在节点私有 `store.CredentialStore`（不进 SQLite，也不进离线备份），激活与重启重绑均从冻结版本重新解析并仅注入到内存态 egress 管理器；无引用版本在宽限期后由 `internal/gc` 回收。数据 setup 和最终 HTTP Hijack 同属服务关闭与配置撤权的 `dataplane.Connections`。详细协议见 [Sandbox 架构](sandbox-architecture.md)、[网络策略](network-policy.md) 和 [Egress](../internal/egress/README.md)。
 
 ## 回收、备份和证据
 
 Haven 构造可信根、可达性、回收候选和持久删除责任；Loom 只处理明确候选。未知引用、损坏根、inspection 失败、开放 FD/mapping 和替换 inode 均保留责任。dry-run 只读检查 fence 和清理状态。未知文件枚举仅用于诊断，不能从名称或当前内容产生回收资格。
 
-离线备份取得同一 writer lock，一起保存 SQLite 快照和可重新交付的凭据文件；审计另行归档。旧 schema、缺证明或待审查的恢复目录在 writable startup/effects 前拒绝。review 只授权元数据诊断，不重放 pending、不恢复数据授权、不补 GC witness。
+离线备份取得同一 writer lock，保存 SQLite 快照和可重新交付的 `credentials/sandboxes/` token 文件（显式排除 `credentials/secrets/` 与出网审计）。旧 schema、缺证明或待审查的恢复目录在 writable startup/effects 前拒绝。review 只授权元数据诊断，不重放 pending、不恢复数据授权、不补 GC witness。
 
 组件 Service/SQLite、Rust transport、原生 OCI、跨 UID capture、宿主网络与 cgroup 策略、guest 镜像与快照恢复、Haven 生命周期分别提供证据。包的行为测试与实现同目录。`integration/workflows` 使用真实 App/SQLite 和注入的宿主效果验证跨服务场景，带 `guest_image` 标签的 guest 启动与恢复测试位于 `integration/`。Go 包使用 `-p=1` 串行调度且生命周期场景仍限四个。生产包不得导入任一 fixture 包；HTTP/管理 controller 也不得反向依赖 `internal/application`。host fixture 不证明 guest boot 或 Linux 隔离；历史通过不挪用到新树。
