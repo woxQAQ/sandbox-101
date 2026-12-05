@@ -33,3 +33,9 @@ SELECT CAST(COALESCE(cleanup_status,'') AS TEXT) AS status FROM operation_steps 
 -- sleepers, reading source leases and an admitted deletion step.
 SELECT COUNT(*) FROM snapshot_holders
 WHERE snapshot_id=sqlc.arg(snapshot_id) AND role IN ('sleep','lease','deletion');
+
+-- name: ListActiveSandboxSettings :many
+SELECT settings FROM sandboxes WHERE state<>'terminated' AND settings IS NOT NULL ORDER BY id;
+
+-- name: ListUnfinishedOperationRequests :many
+SELECT request FROM operations WHERE status NOT IN ('succeeded','failed') ORDER BY rowid;

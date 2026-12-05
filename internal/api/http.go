@@ -10,7 +10,6 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/woxQAQ/haven/internal/auth"
-	"github.com/woxQAQ/haven/internal/credentials"
 	"github.com/woxQAQ/haven/internal/dataplane"
 	"github.com/woxQAQ/haven/internal/sandbox"
 	"github.com/woxQAQ/haven/internal/tenant"
@@ -37,7 +36,7 @@ type Services struct {
 	CommandAdmission *sandbox.CommandAdmission
 	Dataplane        *dataplane.Plane
 	Node             NodeControl
-	Credentials      *credentials.Store
+	Credentials      *sandbox.Credentials
 }
 
 func New(h Services) http.Handler {

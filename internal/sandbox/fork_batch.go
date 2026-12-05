@@ -36,17 +36,6 @@ func (batch *ForkBatch) count() int {
 	return len(batch.Branches)
 }
 
-func (batch *ForkBatch) operationIDs() []string {
-	if batch == nil {
-		return nil
-	}
-	ids := make([]string, len(batch.Branches))
-	for i, branch := range batch.Branches {
-		ids[i] = branch.Child.ID
-	}
-	return ids
-}
-
 func (step ForkStep) verifyAdmission(parent workflow.ProjectionSource) error {
 	request := parent.Request
 	request.Submitted = nil // The step freezes the admitted command after normalization.

@@ -105,7 +105,7 @@ func (f *Forks) runForkGroup(step ForkStep) error {
 }
 
 func (f *Forks) runAllocatedFork(parent string, batch *ForkBatch) (bool, error) {
-	f.registry.CopyOperationSecrets(parent, batch.operationIDs()...)
+	_ = parent
 	for _, branch := range batch.Branches {
 		// A worker owned by direct retirement can finish with the branch still pending.
 		if !f.dispatchBranch(branch) {
@@ -382,9 +382,6 @@ func (f *Forks) finishFork(step ForkStep, handoff func(*sql.Tx) error) error {
 	}); err != nil {
 		return err
 	}
-	f.registry.DropOperationSecrets(append([]string{
-		step.OperationID,
-	}, step.State.Batch.operationIDs()...)...)
 	return nil
 }
 

@@ -2,13 +2,17 @@ package application_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/woxQAQ/haven/internal/application"
-	"github.com/woxQAQ/haven/internal/audit"
+	"github.com/woxQAQ/haven/internal/dataplane"
+	"github.com/woxQAQ/haven/internal/egress"
 	"github.com/woxQAQ/haven/internal/errs"
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testutil"
@@ -23,26 +27,31 @@ func TestHavenEgressFactoryUsesOwnedCallbacks(t *testing.T) {
 			if host.Audit == nil || host.PrepareProxySocket == nil || host.RecoverStaleSocket == nil || host.BindVerifiedDirect == nil {
 				return nil, "", fmt.Errorf("egress host callback missing")
 			}
-			return nil, "", host.Audit(context.Background(), map[string]string{
-				"action": "fixture-factory",
+			return nil, "", host.Audit(egress.AuditEvent{
+				Action: "fixture-factory",
 			})
 		},
 	}, nil)
 	ctx := context.Background()
-	records, err := audit.Read(filepath.Join(service.State.Directory(), "audit"), audit.Filter{})
-	if err != nil || len(records) != 1 {
-		t.Fatal("factory callback did not commit its audit before startup", records, err)
+	raw, err := os.ReadFile(filepath.Join(service.State.Directory(), "audit", dataplane.AuditActiveName))
+	if err != nil {
+		t.Fatal(err)
 	}
-	if err := host.Audit(ctx, map[string]string{
-		"action": "fixture-bound",
+	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	var first egress.AuditEvent
+	if len(lines) != 1 || json.Unmarshal([]byte(lines[0]), &first) != nil || first.Action != "fixture-factory" {
+		t.Fatalf("factory callback did not commit its audit before startup: %q", string(raw))
+	}
+	if err := host.Audit(egress.AuditEvent{
+		Action: "fixture-bound",
 	}); err != nil {
 		t.Fatal(err)
 	}
 	if err := service.Close(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := host.Audit(ctx, map[string]string{
-		"action": "fixture-closed",
+	if err := host.Audit(egress.AuditEvent{
+		Action: "fixture-closed",
 	}); !errors.Is(err, errs.ErrConflict) {
 		t.Fatal("retained callback bypassed the shared closing barrier", err)
 	}

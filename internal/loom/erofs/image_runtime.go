@@ -5,13 +5,13 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/woxQAQ/haven/internal/loom/storage"
+	"github.com/woxQAQ/haven/internal/fsutil"
 	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
 )
 
 func RuntimeImage(r loomtypes.Resource) (ImageManifest, []ImageBinding, error) {
 	var manifest ImageManifest
-	if err := storage.ReadJSON(filepath.Join(r.ImageDir, "image.json"), &manifest); err != nil {
+	if err := fsutil.ReadJSON(filepath.Join(r.ImageDir, "image.json"), &manifest); err != nil {
 		return manifest, nil, err
 	}
 	if manifest.Digest != r.Config.Image {

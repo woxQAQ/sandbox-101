@@ -71,10 +71,8 @@ func TestMicroVMLifecycle(t *testing.T) {
 			Policy: types.Policy{
 				Mode: "none",
 			},
-			Env: map[string]types.EnvVar{
-				"CLAIM_ENV": {
-					Value: "source",
-				},
+			Env: map[string]string{
+				"CLAIM_ENV": "source",
 			},
 		},
 	)
@@ -149,10 +147,8 @@ func TestMicroVMLifecycle(t *testing.T) {
 		types.Command{
 			Action: "fork",
 			Count:  2,
-			Env: map[string]types.EnvVar{
-				"CLAIM_ENV": {
-					Value: "branch",
-				},
+			Env: map[string]string{
+				"CLAIM_ENV": "branch",
 			},
 		},
 	)

@@ -112,7 +112,6 @@ func LoadSandboxViewInTx(ctx context.Context, tx *sql.Tx, principal auth.Princip
 		OnExpire:        settings.OnExpire,
 		AutoRenew:       settings.AutoRenew,
 		Policy:          settings.Policy,
-		RequiresSecrets: len(settings.Secrets) > 0,
 		OperationID:     operationID,
 	}, nil
 }

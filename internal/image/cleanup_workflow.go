@@ -7,6 +7,7 @@ import (
 	"os"
 	"reflect"
 
+	"github.com/woxQAQ/haven/internal/fsutil"
 	"github.com/woxQAQ/haven/internal/image/internal/dbgen"
 	"github.com/woxQAQ/haven/internal/loom/erofs"
 	"github.com/woxQAQ/haven/internal/loom/storage"
@@ -14,10 +15,10 @@ import (
 	"github.com/woxQAQ/haven/internal/workflow"
 )
 
-func (i *Images) imageCleanupIntents(step imageCleanupStep) ([]storage.DeletionIntent, error) {
+func (i *Images) imageCleanupIntents(step imageCleanupStep) ([]fsutil.DeletionIntent, error) {
 	if step.Input.Cache != nil {
 		intent, err := erofs.InspectCacheDeletion(i.ctx, i.directory, step.Input.Cache.Witness)
-		return []storage.DeletionIntent{
+		return []fsutil.DeletionIntent{
 			intent,
 		}, err
 	}
@@ -46,7 +47,7 @@ func (i *Images) imageCleanupIntents(step imageCleanupStep) ([]storage.DeletionI
 	} else {
 		if _, err := os.Lstat(source.Input.Target); os.IsNotExist(err) {
 			info, err := os.Lstat(source.Input.Work + "/output")
-			if err != nil || storage.IdentityOf(info) != source.State.Boundary.Output {
+			if err != nil || fsutil.IdentityOf(info) != source.State.Boundary.Output {
 				return nil, fmt.Errorf("original import output reclamation witness missing: %v", err)
 			}
 		} else if err != nil {
@@ -54,7 +55,7 @@ func (i *Images) imageCleanupIntents(step imageCleanupStep) ([]storage.DeletionI
 		}
 	}
 	prepared := source.preparedWork(i.directory)
-	var work storage.DeletionIntent
+	var work fsutil.DeletionIntent
 	var err error
 	if published {
 		work, err = prepared.InspectPublishedWorkDeletion(i.ctx)
@@ -64,7 +65,7 @@ func (i *Images) imageCleanupIntents(step imageCleanupStep) ([]storage.DeletionI
 	if err != nil {
 		return nil, err
 	}
-	intents := []storage.DeletionIntent{
+	intents := []fsutil.DeletionIntent{
 		work,
 	}
 	if !published {

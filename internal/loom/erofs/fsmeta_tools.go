@@ -14,7 +14,7 @@ import (
 
 	v1 "github.com/opencontainers/image-spec/specs-go/v1"
 
-	"github.com/woxQAQ/haven/internal/loom/storage"
+	"github.com/woxQAQ/haven/internal/fsutil"
 )
 
 var erofsVersion = regexp.MustCompile(`\b(\d+)\.(\d+)\.(\d+)\b`)
@@ -148,7 +148,7 @@ func LoadLayerCache(state, builder, diff string) (LayerCache, error) {
 		return fmt.Errorf("missing/corrupt layer cache receipt or artifact: %s", diff)
 	}
 	receipt := filepath.Join(dir, "layer.json")
-	if storage.Regular(receipt) != nil || storage.ReadJSON(receipt, &cached) != nil || cached.Format != 1 ||
+	if fsutil.Regular(receipt) != nil || fsutil.ReadJSON(receipt, &cached) != nil || cached.Format != 1 ||
 		cached.Profile != LayerProfile && cached.Profile != SharedLayerProfile ||
 		cached.Builder != builder ||
 		cached.DiffID != diff ||
@@ -163,7 +163,7 @@ func LoadLayerCache(state, builder, diff string) (LayerCache, error) {
 		return cached, bad()
 	}
 	// Receipt permissions and each path component must be safe too.
-	hash, err := storage.DigestFile(receipt)
+	hash, err := fsutil.DigestFile(receipt)
 	if err != nil || verifyImmutable(state, filepath.Join(filepath.Dir(rel), "layer.json"), hash) != nil {
 		return cached, bad()
 	}
@@ -172,7 +172,7 @@ func LoadLayerCache(state, builder, diff string) (LayerCache, error) {
 
 func (c LayerCache) Artifact(state string, index int) (ImageArtifact, error) {
 	receipt := filepath.Join(state, filepath.Dir(LayerRelativePath(c.Builder, c.DiffID)), "layer.json")
-	hash, err := storage.DigestFile(receipt)
+	hash, err := fsutil.DigestFile(receipt)
 	return DataArtifact(LayerArtifactIdentity{
 		Builder:     c.Builder,
 		DiffID:      c.DiffID,

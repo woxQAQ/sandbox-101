@@ -41,6 +41,9 @@ func (s *Supply) AdmitBuild(ctx context.Context, principal auth.Principal, key s
 	if accepted, found, err := s.resumeIfAccepted(ctx, principal, key, command); found || err != nil {
 		return accepted, err
 	}
+	if command.CredentialsVersion != "" {
+		return empty, errs.InvalidInput("build does not accept credentials_version")
+	}
 	if s.opts.Guest == nil {
 		return empty, fmt.Errorf("%w: build requires guest effects", errs.ErrInvalid)
 	}
@@ -75,7 +78,7 @@ func (s *Supply) AdmitBuild(ctx context.Context, principal auth.Principal, key s
 	if err = image.VerifyFiles(manifest, filepath.Join(s.store.Directory, "images", manifest.Digest[7:])); err != nil {
 		return empty, err
 	}
-	submitted := workflow.SanitizedCommand(command)
+	submitted := command
 	parent := workflow.State{
 		ID:     workflow.NewID("op-"),
 		Key:    key,
@@ -143,6 +146,9 @@ func (s *Supply) AdmitRefill(ctx context.Context, principal auth.Principal, key 
 	if accepted, found, err := s.resumeIfAccepted(ctx, principal, key, command); found || err != nil {
 		return accepted, err
 	}
+	if command.CredentialsVersion != "" {
+		return empty, errs.InvalidInput("refill does not accept credentials_version")
+	}
 	if s.admissionGate.Draining() {
 		return empty, fmt.Errorf("%w: node is draining", errs.ErrExhausted)
 	}
@@ -191,7 +197,7 @@ func (s *Supply) AdmitRefill(ctx context.Context, principal auth.Principal, key 
 	input := SupplyInput{
 		CreatedAt:       now,
 		RequestTenantID: principal.TenantID,
-		Command:         workflow.SanitizedCommand(command),
+		Command:         command,
 		Spec:            spec,
 		Source:          &source,
 		SandboxID:       parent.Result.SandboxID,

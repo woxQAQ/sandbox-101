@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/woxQAQ/haven/internal/fsutil"
 )
 
 func TestWritableCloneIsIndependent(t *testing.T) {
@@ -13,7 +15,7 @@ func TestWritableCloneIsIndependent(t *testing.T) {
 	if err := os.WriteFile(src, []byte("original"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := CopyFile(src, dst, 0o600); err != nil {
+	if err := fsutil.CopyFile(src, dst, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(src, []byte("modified"), 0o600); err != nil {

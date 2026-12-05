@@ -5,7 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
-	"reflect"
+	"maps"
 	"time"
 
 	"github.com/woxQAQ/haven/internal/egress"
@@ -29,14 +29,17 @@ type Settings struct {
 	ActiveEpoch        string                      `json:"active_epoch,omitempty"`
 }
 
-func (s Settings) hasCredentials(secrets map[string]egress.Secret) bool {
+// GuestEnv returns the guest-visible environment variables: plain settings.Env
+// combined with harmless secret placeholders derived from settings.Secrets.
+func (s Settings) GuestEnv() map[string]string {
+	out := make(map[string]string, len(s.Env)+len(s.Secrets))
+	maps.Copy(out, s.Env)
 	for name, descriptor := range s.Secrets {
-		secret := secrets[name]
-		if secret.Value == "" || secret.Header != descriptor.Header || secret.Placeholder != descriptor.Placeholder || !reflect.DeepEqual(secret.Hosts, descriptor.Hosts) {
-			return false
+		if descriptor.Placeholder != "" {
+			out[name] = descriptor.Placeholder
 		}
 	}
-	return true
+	return out
 }
 
 func sandboxOwner(ctx context.Context, query store.DBTX, id string) (string, error) {

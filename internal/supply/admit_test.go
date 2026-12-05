@@ -9,11 +9,11 @@ import (
 	"github.com/woxQAQ/haven/internal/auth"
 	"github.com/woxQAQ/haven/internal/errs"
 	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
+	"github.com/woxQAQ/haven/internal/store"
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
 	"github.com/woxQAQ/haven/internal/workflow"
-	"github.com/woxQAQ/haven/types"
 )
 
 func TestRefillRetryIdentity(t *testing.T) {
@@ -23,18 +23,14 @@ func TestRefillRetryIdentity(t *testing.T) {
 	tenant := auth.Principal{
 		TenantID: "tenant",
 	}
-	hostOnly := false
-	descriptor := types.EnvVar{
-		Guest: &hostOnly,
-		Inject: &types.Injection{
+	version, err := app.State.Credentials().WriteSecretVersion(tenant.TenantID, map[string]store.SecretEntry{
+		"API_KEY": {
+			Value:  "fixture-stored",
 			Header: "X-API-Key",
 			Hosts: []string{
 				"example.test",
 			},
 		},
-	}
-	version, err := app.State.Credentials().WriteSecretVersion(tenant.TenantID, map[string]string{
-		"API_KEY": "fixture-stored",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -42,18 +38,11 @@ func TestRefillRetryIdentity(t *testing.T) {
 	refill := workflow.Intent{
 		Action:     "refill",
 		SnapshotID: testapp.WarmSnapshot(t, app),
-		Env: map[string]types.EnvVar{
-			"API_KEY": descriptor,
-		},
-		CredentialsVersion: version,
 	}
-	inline := refill
-	descriptor.Value = "fixture-inline"
-	inline.Env = map[string]types.EnvVar{
-		"API_KEY": descriptor,
-	}
-	if rejected, err := app.Supply.AdmitRefill(ctx, tenant, "refill", inline); !errors.Is(err, errs.ErrInvalid) || rejected.ID != "" {
-		t.Fatalf("first inline refill returned %q, %v", rejected.ID, err)
+	withCreds := refill
+	withCreds.CredentialsVersion = version
+	if rejected, err := app.Supply.AdmitRefill(ctx, tenant, "refill", withCreds); !errors.Is(err, errs.ErrInvalid) || rejected.ID != "" {
+		t.Fatalf("first invalid refill returned %q, %v", rejected.ID, err)
 	}
 	if _, err := workflow.New(app.State.Database()).OperationIDByTenantKey(ctx, tenant.TenantID, "refill"); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatalf("lookup after rejection returned %v, want no row", err)
@@ -65,7 +54,7 @@ func TestRefillRetryIdentity(t *testing.T) {
 	if replay, err := app.Supply.AdmitRefill(ctx, tenant, "refill", refill); err != nil || replay.ID != accepted.ID || replay.Result.VMID != accepted.Result.VMID {
 		t.Fatalf("refill replay returned operation %q, VM %q, err %v", replay.ID, replay.Result.VMID, err)
 	}
-	if _, err := app.Supply.AdmitRefill(ctx, tenant, "refill", inline); !errors.Is(err, errs.ErrConflict) {
+	if _, err := app.Supply.AdmitRefill(ctx, tenant, "refill", withCreds); !errors.Is(err, errs.ErrConflict) {
 		t.Fatalf("changed refill returned %v, want conflict", err)
 	}
 }

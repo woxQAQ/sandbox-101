@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"reflect"
 
-	"github.com/woxQAQ/haven/internal/credentials"
 	"github.com/woxQAQ/haven/internal/errs"
 	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
 	"github.com/woxQAQ/haven/internal/machine"
@@ -184,7 +183,7 @@ func inheritProvisionSlot(ctx context.Context, tx *sql.Tx, target *ProvisionTarg
 	return nil
 }
 
-func assignProvisionSandbox(ctx context.Context, tx *sql.Tx, credentialStore *credentials.Store, admission ProvisionAdmission, operationID string, input machine.ResourceInput) error {
+func assignProvisionSandbox(ctx context.Context, tx *sql.Tx, credentialStore *store.CredentialStore, admission ProvisionAdmission, operationID string, input machine.ResourceInput) error {
 	target := admission.Target
 	reuseSlot := target != nil && target.Sandbox.ID != ""
 	provisionSource := "cold"

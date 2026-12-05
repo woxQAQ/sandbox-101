@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/woxQAQ/haven/internal/credentials"
 	"github.com/woxQAQ/haven/internal/errs"
 )
 
@@ -61,7 +60,7 @@ func (a *Authentication) authenticate(ctx context.Context, token string, include
 			Root:     true,
 		}, nil
 	}
-	digest := credentials.TokenDigest(token)
+	digest := TokenDigest(token)
 	tenant, err := a.tenants.TenantForTokenDigest(ctx, digest)
 	if err == nil {
 		return Principal{

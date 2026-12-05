@@ -72,12 +72,11 @@ func NewRetryIdentity(repository *Repository, operations *Monitor) *RetryIdentit
 	}
 }
 
-// Existing matches an occupied key against the raw submission. For an unused key,
-// it validates credential values before the caller can sanitize or admit the command.
+// Existing matches an occupied key against the raw submission.
 func (ci *RetryIdentity) Existing(ctx context.Context, principal auth.Principal, key string, command Intent) (State, bool, error) {
 	id, err := ci.repository.OperationIDByTenantKey(ctx, principal.TenantID, key)
 	if errors.Is(err, sql.ErrNoRows) {
-		return State{}, false, command.ValidateCredentialValues()
+		return State{}, false, nil
 	}
 	if err != nil {
 		return State{}, false, err

@@ -9,6 +9,7 @@ import (
 	"runtime"
 
 	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/fsutil"
 	"github.com/woxQAQ/haven/internal/loom/storage"
 	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
 	"github.com/woxQAQ/haven/internal/machine"
@@ -38,7 +39,7 @@ func (c *Captures) AdmitForParent(ctx context.Context, request machine.CaptureRe
 		}
 		return existing, err
 	}
-	free, err := storage.FreeBytes(c.store.Directory)
+	free, err := fsutil.FreeBytes(c.store.Directory)
 	if err != nil {
 		return empty, err
 	}

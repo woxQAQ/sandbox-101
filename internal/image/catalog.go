@@ -8,9 +8,9 @@ import (
 	"path/filepath"
 	"reflect"
 
+	"github.com/woxQAQ/haven/internal/fsutil"
 	"github.com/woxQAQ/haven/internal/image/internal/dbgen"
 	"github.com/woxQAQ/haven/internal/loom/erofs"
-	"github.com/woxQAQ/haven/internal/loom/storage"
 	"github.com/woxQAQ/haven/internal/store"
 	"github.com/woxQAQ/haven/internal/workflow"
 )
@@ -183,7 +183,7 @@ type CacheKey struct {
 // VerifyFiles binds the immutable catalog manifest to the sealed on-disk image.
 func VerifyFiles(manifest erofs.ImageManifest, directory string) error {
 	var disk erofs.ImageManifest
-	if err := storage.ReadJSON(filepath.Join(directory, "image.json"), &disk); err != nil {
+	if err := fsutil.ReadJSON(filepath.Join(directory, "image.json"), &disk); err != nil {
 		return err
 	}
 	if !reflect.DeepEqual(disk, manifest) {

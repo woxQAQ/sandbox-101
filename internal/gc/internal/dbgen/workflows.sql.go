@@ -99,6 +99,33 @@ func (q *Queries) GetStep(ctx context.Context, arg GetStepParams) (GetStepRow, e
 	return i, err
 }
 
+const listActiveSandboxSettings = `-- name: ListActiveSandboxSettings :many
+SELECT settings FROM sandboxes WHERE state<>'terminated' AND settings IS NOT NULL ORDER BY id
+`
+
+func (q *Queries) ListActiveSandboxSettings(ctx context.Context) ([][]byte, error) {
+	rows, err := q.db.QueryContext(ctx, listActiveSandboxSettings)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items [][]byte
+	for rows.Next() {
+		var settings []byte
+		if err := rows.Scan(&settings); err != nil {
+			return nil, err
+		}
+		items = append(items, settings)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listCaptureLinks = `-- name: ListCaptureLinks :many
 SELECT operation_id AS parent_operation_id FROM operation_steps WHERE action='resource_link' AND child_operation_id=? AND step_key='link:capture'
 `
@@ -250,6 +277,33 @@ func (q *Queries) ListSuccessfulStops(ctx context.Context, arg ListSuccessfulSto
 			return nil, err
 		}
 		items = append(items, operation_id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listUnfinishedOperationRequests = `-- name: ListUnfinishedOperationRequests :many
+SELECT request FROM operations WHERE status NOT IN ('succeeded','failed') ORDER BY rowid
+`
+
+func (q *Queries) ListUnfinishedOperationRequests(ctx context.Context) ([][]byte, error) {
+	rows, err := q.db.QueryContext(ctx, listUnfinishedOperationRequests)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items [][]byte
+	for rows.Next() {
+		var request []byte
+		if err := rows.Scan(&request); err != nil {
+			return nil, err
+		}
+		items = append(items, request)
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err

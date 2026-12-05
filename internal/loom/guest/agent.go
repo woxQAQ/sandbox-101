@@ -7,7 +7,8 @@ import (
 	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
 )
 
-// Activation contains only guest-visible values. Host credentials stay in ephemeral.
+// Activation contains only guest-visible values. Host credentials remain in
+// node-private host storage and egress manager memory.
 type Activation struct {
 	SandboxID     string
 	Hostname      string

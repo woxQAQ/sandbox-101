@@ -23,7 +23,6 @@ import (
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
 	"github.com/woxQAQ/haven/internal/workflow"
-	"github.com/woxQAQ/haven/types"
 )
 
 func TestHavenForkBatchSourcesAndDelivery(t *testing.T) {
@@ -34,10 +33,8 @@ func TestHavenForkBatchSourcesAndDelivery(t *testing.T) {
 	}
 	source := (testfixture.SandboxClaims{
 		App: service,
-	}).Claim(t, "source", map[string]types.EnvVar{
-		"SOURCE_ONLY": {
-			Value: "not-inherited",
-		},
+	}).Claim(t, "source", map[string]string{
+		"SOURCE_ONLY": "not-inherited",
 	}, egress.Policy{
 		Mode: "none",
 	})

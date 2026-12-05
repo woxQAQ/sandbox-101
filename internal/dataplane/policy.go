@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"time"
 
 	"github.com/woxQAQ/haven/internal/auth"
@@ -45,24 +46,6 @@ func (p *Plane) verifyDirectNetwork(ctx context.Context, view types.Sandbox, set
 // repairDataNetwork submits the saved configuration with an observed generation.
 // A stale verification cannot revoke or overwrite a newer admitted policy.
 func (p *Plane) repairDataNetwork(view types.Sandbox, settings sandbox.Settings) error {
-	env := map[string]types.EnvVar{}
-	for name, value := range settings.Env {
-		env[name] = types.EnvVar{
-			Value: value,
-		}
-	}
-	if len(settings.Secrets) > 0 && settings.CredentialsVersion == "" {
-		return fmt.Errorf("%w: host credentials require explicit resupply", errs.ErrConflict)
-	}
-	for name, descriptor := range settings.Secrets {
-		guest := false
-		injection := descriptor
-		injection.Hosts = append([]string(nil), descriptor.Hosts...)
-		env[name] = types.EnvVar{
-			Guest:  &guest,
-			Inject: &injection,
-		}
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	accepted, err := p.sandboxes.AdmitConfigure(ctx, auth.Principal{
@@ -71,7 +54,7 @@ func (p *Plane) repairDataNetwork(view types.Sandbox, settings sandbox.Settings)
 		Action:             "configure",
 		SandboxID:          view.ID,
 		ObservedGeneration: settings.Generation,
-		Env:                env,
+		Env:                maps.Clone(settings.Env),
 		Policy:             settings.Policy,
 		CredentialsVersion: settings.CredentialsVersion,
 	})

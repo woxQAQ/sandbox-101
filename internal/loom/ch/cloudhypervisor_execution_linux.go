@@ -13,6 +13,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/woxQAQ/haven/internal/fsutil"
 	"github.com/woxQAQ/haven/internal/loom/erofs"
 	"github.com/woxQAQ/haven/internal/loom/guest"
 	loomnet "github.com/woxQAQ/haven/internal/loom/net"
@@ -49,7 +50,7 @@ func (b *CloudHypervisor) Prepare(ctx context.Context, r loomtypes.Resource) err
 		return err
 	}
 	var image erofs.ImageManifest
-	if err := storage.ReadJSON(filepath.Join(r.ImageDir, "image.json"), &image); err != nil {
+	if err := fsutil.ReadJSON(filepath.Join(r.ImageDir, "image.json"), &image); err != nil {
 		return fmt.Errorf("image not imported: %v", err)
 	}
 	if err := image.Verify(r.ImageDir, r.Config.Image); err != nil {
@@ -85,7 +86,7 @@ func (b *CloudHypervisor) Prepare(ctx context.Context, r loomtypes.Resource) err
 		if x = os.Rename(tmp, r.Disk); x != nil {
 			return x
 		}
-		if x = storage.SyncDir(filepath.Dir(r.Disk)); x != nil {
+		if x = fsutil.SyncDir(filepath.Dir(r.Disk)); x != nil {
 			return x
 		}
 	}
@@ -242,7 +243,7 @@ func (b *CloudHypervisor) ensureColdNetwork(ctx context.Context, client Client, 
 
 func (b *CloudHypervisor) validateCOW(r loomtypes.Resource) error {
 	var cfg map[string]json.RawMessage
-	if err := storage.ReadJSON(filepath.Join(r.RestoreDir, "config.json"), &cfg); err != nil {
+	if err := fsutil.ReadJSON(filepath.Join(r.RestoreDir, "config.json"), &cfg); err != nil {
 		return err
 	}
 	for _, k := range []string{

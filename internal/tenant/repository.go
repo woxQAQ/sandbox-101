@@ -6,7 +6,7 @@ package tenant
 import (
 	"context"
 
-	"github.com/woxQAQ/haven/internal/credentials"
+	"github.com/woxQAQ/haven/internal/auth"
 	"github.com/woxQAQ/haven/internal/store"
 	"github.com/woxQAQ/haven/internal/tenant/internal/dbgen"
 )
@@ -40,7 +40,7 @@ func LoadLimits(ctx context.Context, db store.DBTX, tenantID string) (Limits, er
 func (r *Repository) PutTenant(ctx context.Context, id, token string, limits Limits) error {
 	return store.RequireOne(r.queries.PutTenant(ctx, dbgen.PutTenantParams{
 		ID:            id,
-		TokenHash:     credentials.TokenDigest(token),
+		TokenHash:     auth.TokenDigest(token),
 		MaxSandboxes:  limits.MaxSandboxes,
 		MaxStorageMib: limits.MaxStorageMiB,
 	}))

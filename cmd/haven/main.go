@@ -23,10 +23,9 @@ import (
 	"github.com/woxQAQ/haven/internal/application"
 	"github.com/woxQAQ/haven/internal/auth"
 	"github.com/woxQAQ/haven/internal/egress"
-	"github.com/woxQAQ/haven/internal/localuds"
-	"github.com/woxQAQ/haven/internal/logging"
 	"github.com/woxQAQ/haven/internal/loom/ch"
 	"github.com/woxQAQ/haven/internal/loom/guest"
+	"github.com/woxQAQ/haven/internal/unixsock"
 	"github.com/woxQAQ/haven/types"
 )
 
@@ -55,7 +54,7 @@ func run(args []string) (result error) {
 	if err != nil {
 		return err
 	}
-	logger, err := logging.New(os.Stderr, cfg.LogLevel, cfg.LogFormat)
+	logger, err := newLogger(os.Stderr, cfg.LogLevel, cfg.LogFormat)
 	if err != nil {
 		return err
 	}
@@ -158,11 +157,7 @@ func run(args []string) (result error) {
 				},
 				BindVerifiedDirect: callbacks.BindVerifiedDirect,
 				RecoverStaleSocket: callbacks.RecoverStaleSocket,
-				AuditRecord: func(event egress.AuditEvent) error {
-					auditCtx, stop := context.WithTimeout(ctx, 3*time.Second)
-					defer stop()
-					return callbacks.Audit(auditCtx, event)
-				},
+				AuditRecord:        callbacks.Audit,
 			})
 			if err != nil {
 				return nil, "", err
@@ -182,7 +177,7 @@ func run(args []string) (result error) {
 }
 
 func serve(ctx context.Context, cfg Daemon, service *application.App) error {
-	local, err := localuds.Open(cfg.Socket)
+	local, err := unixsock.ListenPrivate(cfg.Socket)
 	if err != nil {
 		return err
 	}
@@ -206,7 +201,7 @@ func serve(ctx context.Context, cfg Daemon, service *application.App) error {
 			Dataplane:        service.Dataplane,
 			Node:             service.Node,
 			OperationViews:   service.OperationViews,
-			Credentials:      service.State.Credentials(),
+			Credentials:      service.Credentials,
 		}),
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       90 * time.Second,
@@ -226,7 +221,7 @@ func serve(ctx context.Context, cfg Daemon, service *application.App) error {
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       90 * time.Second,
 		MaxHeaderBytes:    32 << 10,
-		ConnContext:       localuds.PeerContext,
+		ConnContext:       api.LocalPeerContext,
 		BaseContext: func(net.Listener) context.Context {
 			return ctx
 		},

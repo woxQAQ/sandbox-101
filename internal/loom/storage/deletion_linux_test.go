@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/woxQAQ/haven/internal/fsutil"
 )
 
 func TestCheckLocalReaderIdentitiesUnlinkedReader(t *testing.T) {
@@ -57,11 +59,11 @@ func TestCheckLocalReaderIdentitiesRecycledInode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	intent := DeletionIntent{
+	intent := fsutil.DeletionIntent{
 		Format: 1,
 		Path:   filepath.Join(t.TempDir(), "retired"),
-		Nodes: map[string]FileIdentity{
-			"ch/memory-ranges": IdentityOf(info),
+		Nodes: map[string]fsutil.FileIdentity{
+			"ch/memory-ranges": fsutil.IdentityOf(info),
 		},
 	}
 	if err = CheckLocalReaderIdentities(intent); err != nil {
@@ -100,7 +102,7 @@ func TestCheckLocalReaderIdentitiesMappedReader(t *testing.T) {
 		t.Fatal("mapped reader escaped the receipt check", err)
 	}
 	intent.Path = filepath.Join(recycled, "retired")
-	intent.Nodes = map[string]FileIdentity{
+	intent.Nodes = map[string]fsutil.FileIdentity{
 		"memory-ranges": intent.Nodes["memory-ranges"],
 	}
 	if err = CheckLocalReaderIdentities(intent); err != nil {

@@ -61,9 +61,6 @@ func (l *Lifecycle) AdmitRollback(ctx context.Context, principal auth.Principal,
 	if !source.Input.Resource.Config.Equal(snapshot.Snapshot.Manifest.Config) {
 		return empty, fmt.Errorf("%w: rollback shape/image differs from sandbox", errs.ErrConflict)
 	}
-	if current.State == "running" && l.admissionPolicy.CredentialsMissing(current.ID, settings) {
-		return empty, fmt.Errorf("%w: host credentials must be supplied again before rollback", errs.ErrConflict)
-	}
 	rawCaptures, err := machine.PendingPublishedCaptures(ctx, l.store.Database, source)
 	if err != nil {
 		return empty, err
@@ -82,7 +79,7 @@ func (l *Lifecycle) AdmitRollback(ctx context.Context, principal auth.Principal,
 	input := LifecycleInput{
 		RequestTenantID: principal.TenantID,
 		OwnerTenantID:   current.TenantID,
-		Command:         workflow.SanitizedCommand(command),
+		Command:         command,
 		CheckpointID:    checkpoint.ID,
 		Sandbox:         current,
 		Settings:        settings,
@@ -116,11 +113,10 @@ func (l *Lifecycle) AdmitRollback(ctx context.Context, principal auth.Principal,
 	if child.ID == "" {
 		return empty, err
 	}
-	l.registry.StageSandboxSecrets(parent.ID, current.ID)
 	if err != nil {
 		return parent, err
 	}
-	l.registry.CloseSandboxConnections(current.ID)
+	l.connections.CloseSandboxConnections(current.ID)
 	if err = l.activations.RevokeEgressBinding(current.ID); err != nil {
 		return parent, err
 	}

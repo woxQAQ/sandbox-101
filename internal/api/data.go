@@ -233,10 +233,8 @@ func (h *Services) preview(c *gin.Context, transport *http.Transport) {
 	proxy.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), previewTargetKey{}, target)))
 }
 
-// postCredentials freezes one immutable host-only credential version. The
-// truth values move into the node-private credential source; claim and
-// configure requests reference the returned version instead of carrying
-// secret values.
+// postCredentials freezes one immutable host-only credential version through
+// the credentials use case (admission/lifetime gated and per-tenant capped).
 func (h *Services) postCredentials(c *gin.Context) {
 	owner := principal(c)
 	if owner.TenantID == "" || owner.SandboxID != "" {
@@ -251,30 +249,14 @@ func (h *Services) postCredentials(c *gin.Context) {
 		writeError(c, err)
 		return
 	}
-	if len(request.Credentials) == 0 || len(request.Credentials) > 64 {
-		invalidRequest(c, "credentials require 1..64 entries")
+	if h.Credentials == nil {
+		internalFailure(c)
 		return
 	}
-	values := make(map[string]string, len(request.Credentials))
-	totalBytes := 0
-	for name, input := range request.Credentials {
-		if name == "" || len(name) > 256 || len(input.Value) == 0 || len(input.Value) > 1<<16 || input.Header == "" || len(input.Hosts) == 0 {
-			invalidRequest(c, "credential entry requires a name, value, header and authorized hosts")
-			return
-		}
-		totalBytes += len(name) + len(input.Value)
-		if totalBytes > 512<<10 {
-			invalidRequest(c, "credentials payload exceeds maximum size")
-			return
-		}
-		values[name] = input.Value
-	}
-	version, err := h.Credentials.WriteSecretVersion(owner.TenantID, values)
+	version, err := h.Credentials.Create(c.Request.Context(), owner, request)
 	if err != nil {
 		writeError(c, err)
 		return
 	}
-	c.JSON(http.StatusCreated, types.CredentialsVersion{
-		Version: version,
-	})
+	c.JSON(http.StatusCreated, version)
 }

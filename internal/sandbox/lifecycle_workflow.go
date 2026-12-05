@@ -91,7 +91,7 @@ func (l *Lifecycle) AdmitForParent(ctx context.Context, request LifecycleRequest
 		SourceInstance:  source.State.Witness,
 		RequestTenantID: principal.TenantID,
 		OwnerTenantID:   sandboxRecord.TenantID,
-		Command:         workflow.SanitizedCommand(command),
+		Command:         command,
 		Sandbox:         sandboxRecord,
 		Settings:        settings,
 		Source: workflow.StepInputRef{
@@ -175,7 +175,7 @@ func (l *Lifecycle) AdmitForParent(ctx context.Context, request LifecycleRequest
 	}
 	parent.Result.SnapshotID = child.Result.SnapshotID
 	if command.Action == "release" {
-		l.registry.CloseSandboxConnections(sandboxRecord.ID)
+		l.connections.CloseSandboxConnections(sandboxRecord.ID)
 		if revokeErr := l.activations.RevokeEgressBinding(sandboxRecord.ID); revokeErr != nil {
 			return parent, revokeErr
 		}
@@ -349,7 +349,6 @@ func (l *Lifecycle) completeReleaseLifecycle(step LifecycleStep) error {
 	}); err != nil {
 		return err
 	}
-	l.registry.RetireCredentials(step.Input.Sandbox.ID, step.OperationID)
 	return nil
 }
 
@@ -364,7 +363,7 @@ func (l *Lifecycle) runLifecycle(step LifecycleStep) (runErr error) {
 	}
 	switch step.Input.Command.Action {
 	case "release":
-		l.registry.CloseSandboxConnections(step.Input.Sandbox.ID)
+		l.connections.CloseSandboxConnections(step.Input.Sandbox.ID)
 		if err := l.activations.RevokeEgressBinding(step.Input.Sandbox.ID); err != nil {
 			return err
 		}

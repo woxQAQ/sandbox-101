@@ -13,6 +13,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/woxQAQ/haven/internal/fsutil"
 	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
 )
 
@@ -20,17 +21,17 @@ import (
 // Complete is set and committed by the control plane after SyncMaterials.
 type RestoreMaterials struct {
 	Resource loomtypes.Resource          `json:"resource"`
-	Version  FileIdentity                `json:"version"`
-	Restore  FileIdentity                `json:"restore"`
+	Version  fsutil.FileIdentity         `json:"version"`
+	Restore  fsutil.FileIdentity         `json:"restore"`
 	Files    map[string]RestoreFileProof `json:"files"`
 	Complete bool                        `json:"complete"`
 }
 
 type RestoreFileProof struct {
-	Source    string       `json:"source"`
-	Candidate string       `json:"candidate"`
-	Size      int64        `json:"size"`
-	Identity  FileIdentity `json:"identity"`
+	Source    string              `json:"source"`
+	Candidate string              `json:"candidate"`
+	Size      int64               `json:"size"`
+	Identity  fsutil.FileIdentity `json:"identity"`
 }
 
 var restoreNames = []string{
@@ -99,7 +100,7 @@ func inspectRestoreFile(path, want string, size int64, synchronize bool) (Restor
 		Source:    want,
 		Candidate: got,
 		Size:      info.Size(),
-		Identity:  IdentityOf(info),
+		Identity:  fsutil.IdentityOf(info),
 	}, nil
 }
 
@@ -221,12 +222,12 @@ func (request RestorePreparation) prepare(root *os.File) (*RestoreBoundary, erro
 	if err != nil {
 		return nil, err
 	}
-	boundary.Materials.Version = IdentityOf(versionInfo)
-	boundary.Materials.Restore = IdentityOf(restoreInfo)
+	boundary.Materials.Version = fsutil.IdentityOf(versionInfo)
+	boundary.Materials.Restore = fsutil.IdentityOf(restoreInfo)
 	if err = boundary.syncDirectories(); err != nil {
 		return nil, err
 	}
-	if err = SyncDir(filepath.Dir(resource.Dir)); err != nil {
+	if err = fsutil.SyncDir(filepath.Dir(resource.Dir)); err != nil {
 		return nil, err
 	}
 	complete = true
@@ -257,7 +258,7 @@ func (boundary *RestoreBoundary) CopyFile(name string) error {
 	if name == "disk.raw" {
 		mode = 0o600
 	}
-	return CopyFile(source, destination+".pending", mode)
+	return fsutil.CopyFile(source, destination+".pending", mode)
 }
 
 func (boundary *RestoreBoundary) PublishFile(name string) error {
@@ -295,7 +296,7 @@ func VerifyRestoreMaterials(proof *RestoreMaterials, expected loomtypes.Resource
 	if proof == nil || !proof.Complete || !reflect.DeepEqual(proof.Resource, expected) || len(proof.Files) != len(restoreNames) {
 		return errors.New("restore completion proof missing or inconsistent; legacy handoff requires manual recovery")
 	}
-	for path, identity := range map[string]FileIdentity{
+	for path, identity := range map[string]fsutil.FileIdentity{
 		filepath.Dir(expected.RestoreDir): proof.Version,
 		expected.RestoreDir:               proof.Restore,
 	} {
@@ -308,7 +309,7 @@ func VerifyRestoreMaterials(proof *RestoreMaterials, expected loomtypes.Resource
 		if err != nil {
 			return err
 		}
-		if IdentityOf(info) != identity {
+		if fsutil.IdentityOf(info) != identity {
 			return errors.New("restore directory identity changed")
 		}
 	}

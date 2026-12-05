@@ -16,7 +16,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/woxQAQ/haven/internal/loom/storage"
+	"github.com/woxQAQ/haven/internal/fsutil"
 	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
 )
 
@@ -58,7 +58,7 @@ func (b *CloudHypervisor) process(r loomtypes.Resource) (processReceipt, bool, e
 	if r.Instance == "" {
 		return p, false, nil
 	}
-	err := storage.ReadJSON(filepath.Join(r.RunDir, "process.json"), &p)
+	err := fsutil.ReadJSON(filepath.Join(r.RunDir, "process.json"), &p)
 	if errors.Is(err, os.ErrNotExist) {
 		procs, x := os.ReadFile(filepath.Join(b.scope(r), "cgroup.procs"))
 		if x == nil && len(strings.TrimSpace(string(procs))) > 0 {
@@ -232,7 +232,7 @@ func (b *CloudHypervisor) Launch(ctx context.Context, r loomtypes.Resource, rest
 		GID:      b.opts.GID,
 	}
 	specPath := filepath.Join(r.RunDir, "launch.json")
-	if err := storage.WriteJSON(specPath, spec); err != nil {
+	if err := fsutil.WriteJSON(specPath, spec); err != nil {
 		return err
 	}
 	exe, err := os.Executable()

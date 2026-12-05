@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/woxQAQ/haven/internal/auth"
-	"github.com/woxQAQ/haven/internal/ephemeral"
 	"github.com/woxQAQ/haven/internal/errs"
 	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
 	"github.com/woxQAQ/haven/internal/machine"
@@ -55,7 +54,7 @@ type Lifecycle struct {
 	sandboxConfigLocks     *workflow.KeyedLocks[string]
 	sandboxLifecycleLocks  *workflow.KeyedLocks[string]
 	dispatcher             *workflow.Dispatcher
-	registry               *ephemeral.Registry
+	connections            ConnectionRevoker
 	proofs                 ResourceProofs
 	catalog                *Catalog
 	identity               *workflow.RetryIdentity
@@ -88,7 +87,7 @@ func NewLifecycle(state *store.State, dependencies LifecycleDependencies, option
 		sandboxConfigLocks:     dependencies.SandboxConfigLocks,
 		sandboxLifecycleLocks:  dependencies.SandboxLifecycleLocks,
 		dispatcher:             rt.Dispatcher,
-		registry:               dependencies.Registry,
+		connections:            dependencies.Connections,
 		proofs:                 dependencies.Proofs,
 		catalog:                NewCatalog(state.Database()),
 		identity:               rt.RetryIdentity,

@@ -174,7 +174,7 @@ func (l *Lifecycle) AdmitCheckpointDelete(ctx context.Context, principal auth.Pr
 				SandboxID:    checkpoint.SandboxID,
 			},
 		}
-		frozen := workflow.CommandRequest(workflow.SanitizedCommand(command))
+		frozen := workflow.CommandRequest(command)
 		input := workflow.Encode(struct {
 			Checkpoint  Checkpoint
 			Publication machine.SnapshotSource

@@ -7,7 +7,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/woxQAQ/haven/internal/publication"
+	"github.com/woxQAQ/haven/internal/sandbox"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/types"
@@ -136,7 +136,7 @@ func TestFinalizerCompletesAdmissionInSameTransaction(t *testing.T) {
 			if view.Status != workflow.StatusPending || !view.FinishedAt.IsZero() {
 				t.Fatalf("new admission has status %q, finished at %v", view.Status, view.FinishedAt)
 			}
-			finalizer := workflow.NewFinalizer(publication.Project)
+			finalizer := workflow.NewFinalizer(sandbox.ProjectOperation)
 			if err := finalizer.Apply(ctx, tx, tc.transition); err != nil {
 				t.Fatal(err)
 			}
@@ -158,7 +158,7 @@ func TestFinalizerCompletesAdmissionInSameTransaction(t *testing.T) {
 			defer retry.Rollback()
 			replayed := workflow.NewFinalizer(func(ctx context.Context, tx *sql.Tx, id string) (types.Operation, error) {
 				t.Errorf("terminal transition projected %s again", id)
-				return publication.Project(ctx, tx, id)
+				return sandbox.ProjectOperation(ctx, tx, id)
 			})
 			if err := replayed.Apply(ctx, retry, tc.transition); err == nil {
 				t.Fatal("terminal transition accepted a replay")

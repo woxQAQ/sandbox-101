@@ -10,11 +10,11 @@ import (
 	"github.com/woxQAQ/haven/internal/auth"
 	"github.com/woxQAQ/haven/internal/egress"
 	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
+	"github.com/woxQAQ/haven/internal/store"
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
 	"github.com/woxQAQ/haven/internal/workflow"
-	"github.com/woxQAQ/haven/types"
 )
 
 func TestHavenConfigureRollsBackIncompleteRequest(t *testing.T) {
@@ -101,10 +101,8 @@ func TestHavenConfigureFailureMatrix(t *testing.T) {
 			}
 			claim := (testfixture.SandboxClaims{
 				App: service,
-			}).Claim(t, "claim", map[string]types.EnvVar{
-				"REVISION": {
-					Value: "old",
-				},
+			}).Claim(t, "claim", map[string]string{
+				"REVISION": "old",
 			}, wide)
 			before, err := service.Catalog.Get(context.Background(), principal, claim.Result.SandboxID)
 			if err != nil {
@@ -170,10 +168,8 @@ func TestHavenConfigureFailureMatrix(t *testing.T) {
 			command := workflow.Intent{
 				Action:    "configure",
 				SandboxID: before.ID,
-				Env: map[string]types.EnvVar{
-					"REVISION": {
-						Value: "new",
-					},
+				Env: map[string]string{
+					"REVISION": "new",
 				},
 				Policy: egress.Policy{
 					Mode: "proxy",
@@ -263,10 +259,8 @@ func TestHavenConfigureAdmission(t *testing.T) {
 	}, "blocked-config", workflow.Intent{
 		Action:    "configure",
 		SandboxID: acceptedOperation.Result.SandboxID,
-		Env: map[string]types.EnvVar{
-			"VALUE": {
-				Value: "old",
-			},
+		Env: map[string]string{
+			"VALUE": "old",
 		},
 	})
 	if err != nil {
@@ -283,10 +277,8 @@ func TestHavenConfigureAdmission(t *testing.T) {
 	}, "new-config", workflow.Intent{
 		Action:    "configure",
 		SandboxID: acceptedOperation.Result.SandboxID,
-		Env: map[string]types.EnvVar{
-			"VALUE": {
-				Value: "new",
-			},
+		Env: map[string]string{
+			"VALUE": "new",
 		},
 	})
 	if err != nil {
@@ -313,7 +305,7 @@ func TestHavenConfigureAdmission(t *testing.T) {
 	}
 }
 
-func TestHavenConfigureRejectsUnpurgedCredential(t *testing.T) {
+func TestHavenConfigureRejectsConflictingCredentialEnv(t *testing.T) {
 	testutil.ParallelLifecycle(t)
 	service, _, _, _ := testapp.SandboxFixture(t)
 	ctx := t.Context()
@@ -325,27 +317,35 @@ func TestHavenConfigureRejectsUnpurgedCredential(t *testing.T) {
 	}).Claim(t, "claim", nil, egress.Policy{
 		Mode: "none",
 	})
-	// An injection descriptor with an unpurged value must never be frozen:
-	// the value is a host-side credential by contract.
-	if _, err := service.Sandboxes.AdmitConfigure(ctx, principal, "unpurged", workflow.Intent{
-		Action:    "configure",
-		SandboxID: claim.Result.SandboxID,
-		Env: map[string]types.EnvVar{
-			"TOKEN": {
-				Value: "fixture-marker-not-a-real-credential",
-				Inject: &types.Injection{
-					Hosts: []string{
-						"api.example.com",
-					},
-					Header: "Authorization",
-				},
+	version, err := service.State.Credentials().WriteSecretVersion("tenant", map[string]store.SecretEntry{
+		"TOKEN": {
+			Value: "fixture-marker-not-a-real-credential",
+			Hosts: []string{
+				"api.example.com",
 			},
+			Header: "Authorization",
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A plain guest env variable cannot shadow a credential key from the
+	// referenced version, and rejected admission must retain no key.
+	if _, err := service.Sandboxes.AdmitConfigure(ctx, principal, "colliding", workflow.Intent{
+		Action:             "configure",
+		SandboxID:          claim.Result.SandboxID,
+		CredentialsVersion: version,
+		Env: map[string]string{
+			"TOKEN": "guest-override",
+		},
+		Policy: egress.Policy{
+			Mode: "proxy",
 		},
 	}); err == nil {
-		t.Fatal("admitted an unpurged credential")
+		t.Fatal("admitted a credential env key collision")
 	}
 	var count int
-	if err := service.State.Database().QueryRowContext(ctx, `SELECT COUNT(*) FROM operations WHERE idem_key='unpurged'`).Scan(&count); err != nil || count != 0 {
+	if err := service.State.Database().QueryRowContext(ctx, `SELECT COUNT(*) FROM operations WHERE idem_key='colliding'`).Scan(&count); err != nil || count != 0 {
 		t.Fatal("rejected admission retained its key", count, err)
 	}
 }

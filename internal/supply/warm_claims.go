@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/woxQAQ/haven/internal/ephemeral"
 	"github.com/woxQAQ/haven/internal/errs"
 	"github.com/woxQAQ/haven/internal/machine"
 	"github.com/woxQAQ/haven/internal/sandbox"
@@ -37,7 +36,6 @@ type WarmClaims struct {
 	sandboxConfigLocks    *workflow.KeyedLocks[string]
 	sandboxLifecycleLocks *workflow.KeyedLocks[string]
 	dispatcher            *workflow.Dispatcher
-	registry              *ephemeral.Registry
 	proofs                sandbox.ResourceProofs
 	activations           *sandbox.Activations
 	provisioning          *sandbox.Provisioner
@@ -58,7 +56,6 @@ func NewWarmClaims(state *store.State, dependencies WarmClaimDependencies, fault
 		sandboxConfigLocks:    dependencies.SandboxConfigLocks,
 		sandboxLifecycleLocks: dependencies.SandboxLifecycleLocks,
 		dispatcher:            rt.Dispatcher,
-		registry:              dependencies.Registry,
 		proofs:                dependencies.Proofs,
 		activations:           dependencies.Activations,
 		provisioning:          dependencies.Provisioning,

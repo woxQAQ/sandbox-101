@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/woxQAQ/haven/internal/fsutil"
 	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
 )
 
@@ -21,7 +22,7 @@ type CaptureDeletionTarget struct {
 // InspectCaptureDeletion inventories only the frozen failed capture boundary and
 // its possible publication destination. Existing material without a preparation
 // identity remains unowned; content checksums never create deletion authority.
-func InspectCaptureDeletion(ctx context.Context, stateRoot string, target CaptureDeletionTarget) ([]DeletionIntent, error) {
+func InspectCaptureDeletion(ctx context.Context, stateRoot string, target CaptureDeletionTarget) ([]fsutil.DeletionIntent, error) {
 	r, operation, snapshot, boundary := target.Resource, target.OperationID, target.SnapshotID, target.Boundary
 	if !ValidResourceID(r.VMID, "vm-") || r.Dir != filepath.Join(stateRoot, "vms", r.VMID) || !ValidResourceID(operation, "op-") || !ValidResourceID(snapshot, "snap-") {
 		return nil, fmt.Errorf("invalid capture deletion resource")
@@ -31,7 +32,7 @@ func InspectCaptureDeletion(ctx context.Context, stateRoot string, target Captur
 	if boundary != nil && (boundary.Path != raw || boundary.Parent.Inode == 0 || boundary.SnapshotDirIdentity.Inode == 0) {
 		return nil, fmt.Errorf("capture preparation identity changed")
 	}
-	var intents []DeletionIntent
+	var intents []fsutil.DeletionIntent
 	for _, path := range []string{
 		raw,
 		final,
@@ -41,7 +42,7 @@ func InspectCaptureDeletion(ctx context.Context, stateRoot string, target Captur
 			"ch": true,
 		}
 		files := map[string]os.FileMode{}
-		fixed := map[string]FileIdentity{}
+		fixed := map[string]fsutil.FileIdentity{}
 		for _, name := range []string{
 			"config.json",
 			"state.json",
@@ -92,7 +93,7 @@ func InspectCaptureDeletion(ctx context.Context, stateRoot string, target Captur
 
 // VerifyCaptureDeletion binds a persisted receipt to the original preparation
 // identities, including recovery after some or all names have been removed.
-func VerifyCaptureDeletion(intents []DeletionIntent, raw, final string, boundary *CaptureBoundary) error {
+func VerifyCaptureDeletion(intents []fsutil.DeletionIntent, raw, final string, boundary *CaptureBoundary) error {
 	if len(intents) != 2 {
 		return fmt.Errorf("capture deletion requires both destinations")
 	}

@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"reflect"
 
-	"github.com/woxQAQ/haven/internal/credentials"
 	"github.com/woxQAQ/haven/internal/errs"
 	"github.com/woxQAQ/haven/internal/machine"
 	"github.com/woxQAQ/haven/internal/sandbox"
@@ -73,7 +72,6 @@ func (wc *WarmClaims) TryAdmit(ctx context.Context, request sandbox.WarmClaimReq
 		return empty, false, nil
 	}
 	wc.warmQueue.Remove(selection.poolID)
-	wc.registry.SetOperationSecrets(accepted.ID, request.Admission.Secrets)
 	if err := wc.fault("warm_claim_admitted"); err != nil {
 		return accepted, true, err
 	}
@@ -147,7 +145,7 @@ func (wc *WarmClaims) verifyReadyPool(ctx context.Context, tx *sql.Tx, request s
 // persistWarmClaim freezes the accepted claim, its activation and the pool
 // custody transfer into the caller's transaction; the caller still owns the
 // commit and the post-commit secret registration and dispatch.
-func persistWarmClaim(ctx context.Context, tx *sql.Tx, credentialStore *credentials.Store, request sandbox.WarmClaimRequest, selection warmClaimSelection) (workflow.State, error) {
+func persistWarmClaim(ctx context.Context, tx *sql.Tx, credentialStore *store.CredentialStore, request sandbox.WarmClaimRequest, selection warmClaimSelection) (workflow.State, error) {
 	var empty workflow.State
 	tenantID, key, admission := request.Principal.TenantID, request.Key, request.Admission
 	spec, restore := request.Spec, request.Restore

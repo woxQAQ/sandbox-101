@@ -104,29 +104,38 @@ func (c *Collector) run(step Step) error {
 				step.State.Next = len(step.Input.Report.Candidates)
 				break
 			}
-			child, scope, err := c.admitChild(ctx, step, item)
-			if child.ID != "" {
-				item.OperationID = child.ID
-				if err == nil {
-					if scope == "" {
-						_, err = c.operationMonitor.WaitManagement(ctx, auth.Principal{
-							Root: true,
-						}, child.ID)
-					} else {
-						_, err = c.operationMonitor.Wait(ctx, auth.Principal{
-							TenantID: scope,
-						}, child.ID)
+			if item.Kind == "credential_secret" {
+				if err := c.collectCredentialSecret(ctx, item); err == nil {
+					step.State.Report.Collected = append(step.State.Report.Collected, item)
+				} else {
+					item.Reason = "credential version retained; still referenced or deletion unconfirmed"
+					step.State.Report.Deferred = append(step.State.Report.Deferred, item)
+				}
+			} else {
+				child, scope, err := c.admitChild(ctx, step, item)
+				if child.ID != "" {
+					item.OperationID = child.ID
+					if err == nil {
+						if scope == "" {
+							_, err = c.operationMonitor.WaitManagement(ctx, auth.Principal{
+								Root: true,
+							}, child.ID)
+						} else {
+							_, err = c.operationMonitor.Wait(ctx, auth.Principal{
+								TenantID: scope,
+							}, child.ID)
+						}
 					}
 				}
-			}
-			if err == nil && child.ID != "" {
-				step.State.Report.Collected = append(step.State.Report.Collected, item)
-			} else {
-				item.Reason = "candidate retained; child admission or completion unconfirmed"
-				step.State.Report.Deferred = append(step.State.Report.Deferred, item)
+				if err == nil && child.ID != "" {
+					step.State.Report.Collected = append(step.State.Report.Collected, item)
+				} else {
+					item.Reason = "candidate retained; child admission or completion unconfirmed"
+					step.State.Report.Deferred = append(step.State.Report.Deferred, item)
+				}
 			}
 			step.State.Next++
-			if err = c.save(step, false); err != nil {
+			if err := c.save(step, false); err != nil {
 				return err
 			}
 			step.Status = "running"

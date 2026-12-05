@@ -15,7 +15,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/woxQAQ/haven/internal/credentials"
+	"github.com/woxQAQ/haven/internal/auth"
 	"github.com/woxQAQ/haven/internal/errs"
 	"github.com/woxQAQ/haven/internal/fsutil"
 	"github.com/woxQAQ/haven/internal/store/internal/dbgen"
@@ -124,7 +124,7 @@ func syncBackupFile(path string) error {
 
 // verifyCredentialPairs checks every committed sandbox token digest against
 // its private credential file. A mismatch is manual recovery, never a repair.
-func verifyCredentialPairs(ctx context.Context, database *sql.DB, store *credentials.Store) error {
+func verifyCredentialPairs(ctx context.Context, database *sql.DB, store *CredentialStore) error {
 	rows, err := dbgen.New(database).ListSandboxTokenDigests(ctx)
 	if err != nil {
 		return err
@@ -134,41 +134,38 @@ func verifyCredentialPairs(ctx context.Context, database *sql.DB, store *credent
 		if err != nil {
 			return err
 		}
-		if credentials.TokenDigest(token) != row.TokenDigest {
+		if auth.TokenDigest(token) != row.TokenDigest {
 			return fmt.Errorf("%w: sandbox %s credential file disagrees with its committed digest", errs.ErrManualRecovery, row.ID)
 		}
 	}
 	return nil
 }
 
-// copyCredentialMaterial copies the private credential tree into destination
-// and returns the copied relative paths keyed to their sources.
-func copyCredentialMaterial(ctx context.Context, store *credentials.Store, destination string) (map[string]string, error) {
+// copyCredentialMaterial copies only re-deliverable sandbox bearer tokens into
+// destination. Third-party egress secret versions stay local to the running
+// host and are never exported into offline metadata backups.
+func copyCredentialMaterial(ctx context.Context, store *CredentialStore, destination string) (map[string]string, error) {
 	files := map[string]string{}
 	sandboxIDs, err := store.SandboxTokenIDs()
 	if err != nil {
 		return nil, err
 	}
 	for _, id := range sandboxIDs {
+		if !validSandboxTokenID(id) {
+			return nil, fmt.Errorf("%w: invalid sandbox credential identity %q", errs.ErrManualRecovery, id)
+		}
 		relative := credentialRoot + "/sandboxes/" + id
-		if err = copyBackupComponent(ctx, filepath.Join(store.Directory(), "sandboxes", id), filepath.Join(destination, relative)); err != nil {
+		source := filepath.Join(store.Directory(), "sandboxes", id)
+		if err = copyBackupComponent(ctx, source, filepath.Join(destination, relative)); err != nil {
 			return nil, err
 		}
-		files[relative] = filepath.Join(store.Directory(), "sandboxes", id)
-	}
-	versionIDs, err := store.SecretVersionIDs()
-	if err != nil {
-		return nil, err
-	}
-	for _, version := range versionIDs {
-		relative := credentialRoot + "/secrets/" + version
-		if err = copyBackupComponent(ctx, filepath.Join(store.Directory(), "secrets", version), filepath.Join(destination, relative)); err != nil {
-			return nil, err
-		}
-		files[relative] = filepath.Join(store.Directory(), "secrets", version)
+		files[relative] = source
 	}
 	if len(files) == 0 {
 		return files, nil
+	}
+	if err = fsutil.SyncDir(filepath.Join(destination, credentialRoot, "sandboxes")); err != nil {
+		return nil, err
 	}
 	return files, fsutil.SyncDir(filepath.Join(destination, credentialRoot))
 }
@@ -207,7 +204,7 @@ func verifyBackupMaterials(ctx context.Context, source string, point BackupPoint
 			return fmt.Errorf("%w: unsupported backup component %s", errs.ErrIncompatible, relative)
 		}
 		path := filepath.Join(source, relative)
-		if !credentials.PrivateFile(path) {
+		if err := privateStoreFile(path); err != nil {
 			return fmt.Errorf("%w: backup component %s is not a private regular file", errs.ErrIncompatible, relative)
 		}
 		hash, err := fsutil.DigestFileContext(ctx, path)
@@ -218,7 +215,7 @@ func verifyBackupMaterials(ctx context.Context, source string, point BackupPoint
 			return fmt.Errorf("%w: backup component checksum mismatch", errs.ErrIncompatible)
 		}
 	}
-	restored := credentials.NewStore(source)
+	restored := NewCredentialStore(source)
 	if err := verifyCredentialPairs(ctx, database, restored); err != nil {
 		return err
 	}
@@ -241,7 +238,7 @@ func readBackup(ctx context.Context, source string, validation Validation) (Back
 	if err = fsutil.ReadJSON(filepath.Join(source, "backup.json"), &point); err != nil {
 		return point, err
 	}
-	if point.Format != backupFormat || !fsutil.ValidResourceID(point.ID, "backup-") || len(point.Files) == 0 || point.Files[databaseComponent] == "" {
+	if point.Format != backupFormat || !validBackupID(point.ID) || len(point.Files) == 0 || point.Files[databaseComponent] == "" {
 		return point, fmt.Errorf("%w: unsupported metadata backup", errs.ErrIncompatible)
 	}
 	database, err := sql.Open("sqlite", storeDSN(filepath.Join(source, databaseComponent), "ro", true))
@@ -249,7 +246,7 @@ func readBackup(ctx context.Context, source string, validation Validation) (Back
 		return point, err
 	}
 	database.SetMaxOpenConns(1)
-	restored := credentials.NewStore(source)
+	restored := NewCredentialStore(source)
 	state := &State{
 		validation:  validation,
 		directory:   source,
@@ -279,8 +276,20 @@ func RestoreBackup(ctx context.Context, destination, source string, validation V
 	if err != nil {
 		return point, err
 	}
+	hasSandboxes := false
 	for _, relative := range order {
 		if err = copyBackupComponent(ctx, filepath.Join(source, relative), filepath.Join(destination, relative)); err != nil {
+			return point, err
+		}
+		if strings.HasPrefix(relative, credentialRoot+"/sandboxes/") {
+			hasSandboxes = true
+		}
+	}
+	if hasSandboxes {
+		if err = fsutil.SyncDir(filepath.Join(destination, credentialRoot, "sandboxes")); err != nil {
+			return point, err
+		}
+		if err = fsutil.SyncDir(filepath.Join(destination, credentialRoot)); err != nil {
 			return point, err
 		}
 	}
@@ -297,14 +306,22 @@ func RestoreBackup(ctx context.Context, destination, source string, validation V
 	return point, fsutil.SyncDir(filepath.Dir(destination))
 }
 
-// credentialComponent reports whether the relative path is one the backup
-// itself writes. Unknown entries fail closed instead of being copied.
-func credentialComponent(relative string) bool {
-	if !strings.HasPrefix(relative, credentialRoot+"/") {
+func validBackupID(id string) bool {
+	if !strings.HasPrefix(id, "backup-") || len(id) != len("backup-")+32 {
 		return false
 	}
-	rest := strings.TrimPrefix(relative, credentialRoot+"/")
-	return rest == filepath.Clean(rest) && rest != "" && !strings.Contains(rest, "..")
+	_, err := hex.DecodeString(id[len("backup-"):])
+	return err == nil
+}
+
+// credentialComponent reports whether the relative path is a re-deliverable
+// sandbox credential written by backup. Secret versions and unknown paths fail closed.
+func credentialComponent(relative string) bool {
+	prefix := credentialRoot + "/sandboxes/"
+	if !strings.HasPrefix(relative, prefix) {
+		return false
+	}
+	return validSandboxTokenID(strings.TrimPrefix(relative, prefix))
 }
 
 // backupComponentOrder keeps the database first, then credential paths in a
@@ -352,7 +369,7 @@ func AcknowledgeRecovery(ctx context.Context, directory, note string) error {
 	if err = fsutil.ReadJSON(filepath.Join(directory, "RECOVERY_REQUIRED"), &point); err != nil {
 		return err
 	}
-	if point.Format != backupFormat || !fsutil.ValidResourceID(point.ID, "backup-") || len(point.Files) == 0 {
+	if point.Format != backupFormat || !validBackupID(point.ID) || len(point.Files) == 0 {
 		return fmt.Errorf("%w: unsupported recovery review", errs.ErrIncompatible)
 	}
 	order, err := backupComponentOrder(point)

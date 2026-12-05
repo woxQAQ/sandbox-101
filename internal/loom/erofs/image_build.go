@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/woxQAQ/haven/internal/fsutil"
 	"github.com/woxQAQ/haven/internal/loom/storage"
 )
 
@@ -39,11 +40,11 @@ type LayerArtifactIdentity struct {
 // its immutable directory. Both builders retain the same durability boundary.
 func publishLayerCache(state, stage string, cached LayerCache) (LayerCache, error) {
 	var err error
-	cached.SHA256, err = storage.DigestFile(filepath.Join(stage, "layer.erofs"))
+	cached.SHA256, err = fsutil.DigestFile(filepath.Join(stage, "layer.erofs"))
 	if err != nil {
 		return cached, err
 	}
-	if err = storage.WriteJSON(filepath.Join(stage, "layer.json"), cached); err != nil {
+	if err = fsutil.WriteJSON(filepath.Join(stage, "layer.json"), cached); err != nil {
 		return cached, err
 	}
 	if err = storage.SealTree(stage); err != nil {
@@ -65,7 +66,7 @@ func publishLayerCache(state, stage string, cached LayerCache) (LayerCache, erro
 		filepath.Dir(parent),
 		state,
 	} {
-		if err = storage.SyncDir(dir); err != nil {
+		if err = fsutil.SyncDir(dir); err != nil {
 			return cached, err
 		}
 	}

@@ -10,8 +10,6 @@ import (
 	"slices"
 
 	"github.com/woxQAQ/haven/internal/auth"
-	"github.com/woxQAQ/haven/internal/credentials"
-	"github.com/woxQAQ/haven/internal/ephemeral"
 	"github.com/woxQAQ/haven/internal/errs"
 	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
 	"github.com/woxQAQ/haven/internal/machine"
@@ -52,7 +50,6 @@ type Forks struct {
 	forkBatchLocks         workflow.KeyedLocks[string]
 	dispatcher             *workflow.Dispatcher
 	workers                *workflow.Workers
-	registry               *ephemeral.Registry
 	proofs                 machine.SnapshotProofs
 	catalog                *Catalog
 	identity               *workflow.RetryIdentity
@@ -77,7 +74,6 @@ func NewForks(state *store.State, dependencies ForkDependencies, options ForkOpt
 		tenantIdempotencyLocks: dependencies.TenantIdempotencyLocks,
 		dispatcher:             rt.Dispatcher,
 		workers:                rt.Workers,
-		registry:               dependencies.Registry,
 		proofs:                 dependencies.Proofs,
 		catalog:                NewCatalog(state.Database()),
 		identity:               rt.RetryIdentity,
@@ -379,7 +375,7 @@ type forkAdmission struct {
 	admissionGate workflow.AdmissionGate
 	proofs        machine.SnapshotProofs
 	capacity      ProvisionCapacity
-	credentials   *credentials.Store
+	credentials   *store.CredentialStore
 	Parent        workflow.State
 	// Submitted is the caller's raw command before source-policy inheritance;
 	// the frozen request document matches idempotent retries against it.
@@ -527,10 +523,6 @@ func (f *Forks) saveFork(step *ForkStep, state ForkState) error {
 	}
 	step.State, step.Status = state, "running"
 	return nil
-}
-
-func (f *Forks) forkSecrets(group ForkStep) {
-	f.registry.CopyOperationSecrets(group.OperationID, group.State.Batch.operationIDs()...)
 }
 
 func sameForkTargets(first, second []string) bool {

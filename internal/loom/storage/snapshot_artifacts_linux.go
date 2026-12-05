@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"path/filepath"
 	"syscall"
+
+	"github.com/woxQAQ/haven/internal/fsutil"
 )
 
 // CompleteCaptureFiles reports whether every capture payload has a frozen digest.
@@ -21,7 +23,7 @@ func CompleteCaptureFiles(files map[string]string) bool {
 	return true
 }
 
-func verifySnapshotDirectory(path string, identity FileIdentity) error {
+func verifySnapshotDirectory(path string, identity fsutil.FileIdentity) error {
 	dir, err := OpenCaptureDir(path)
 	if errors.Is(err, syscall.ENOTDIR) || errors.Is(err, syscall.ELOOP) {
 		return fmt.Errorf("%w: %s: %w", ErrCaptureBoundaryChanged, path, err)
@@ -33,7 +35,7 @@ func verifySnapshotDirectory(path string, identity FileIdentity) error {
 	if err = errors.Join(err, dir.Close()); err != nil {
 		return err
 	}
-	if IdentityOf(info) != identity {
+	if fsutil.IdentityOf(info) != identity {
 		return fmt.Errorf("%w: snapshot directory %s", ErrCaptureBoundaryChanged, path)
 	}
 	return nil
@@ -41,7 +43,7 @@ func verifySnapshotDirectory(path string, identity FileIdentity) error {
 
 // VerifyRestoreSourceFiles checks the published directory, its payload digests
 // and the saved RAM topology against the frozen restore inputs.
-func VerifyRestoreSourceFiles(path string, identity FileIdentity, files map[string]string, memoryBytes uint64) error {
+func VerifyRestoreSourceFiles(path string, identity fsutil.FileIdentity, files map[string]string, memoryBytes uint64) error {
 	if !CompleteCaptureFiles(files) {
 		return errors.New("restore source payload digest set incomplete")
 	}

@@ -19,7 +19,7 @@ import (
 	specs "github.com/opencontainers/image-spec/specs-go"
 	v1 "github.com/opencontainers/image-spec/specs-go/v1"
 
-	"github.com/woxQAQ/haven/internal/loom/storage"
+	"github.com/woxQAQ/haven/internal/fsutil"
 )
 
 const (
@@ -214,7 +214,7 @@ func (m ImageManifest) VerifyMergedOCIArtifacts(dir string) error {
 func MaterializeMergedOCI(ctx context.Context, input, out, digest string) (err error) {
 	// Construct a minimal trusted index. No source index tags, URLs, annotations
 	// or runtime configuration can select a different image for unpacking.
-	if err := storage.WriteJSON(filepath.Join(input, "oci-layout"), v1.ImageLayout{
+	if err := fsutil.WriteJSON(filepath.Join(input, "oci-layout"), v1.ImageLayout{
 		Version: "1.0.0",
 	}); err != nil {
 		return err
@@ -239,7 +239,7 @@ func MaterializeMergedOCI(ctx context.Context, input, out, digest string) (err e
 			},
 		},
 	}
-	if err = storage.WriteJSON(filepath.Join(input, "index.json"), index); err != nil {
+	if err = fsutil.WriteJSON(filepath.Join(input, "index.json"), index); err != nil {
 		return err
 	}
 	stage, err := os.MkdirTemp(out, ".unpack-")

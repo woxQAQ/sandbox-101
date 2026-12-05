@@ -20,7 +20,7 @@ type Egress interface {
 // EgressCallbacks supplies only the host capabilities required by portal setup.
 // Each callback is bound to its owning service before startup reconciliation.
 type EgressCallbacks struct {
-	Audit              func(context.Context, any) error
+	Audit              func(egress.AuditEvent) error
 	PrepareProxySocket func(context.Context, egress.Binding, string, os.FileInfo) error
 	RecoverStaleSocket func(egress.Binding, string, os.FileInfo) bool
 	BindVerifiedDirect func(context.Context, egress.Binding, egress.Policy) (func() error, error)

@@ -33,10 +33,6 @@ func (sb *Sandboxes) AdmitConfigure(ctx context.Context, principal auth.Principa
 	if accepted, found, err := sb.resumeIfAccepted(ctx, principal, key, command); found || err != nil {
 		return accepted, err
 	}
-	secrets, err := sb.admissionPolicy.ResolveSecrets(principal, command)
-	if err != nil {
-		return empty, err
-	}
 	unlock := sb.sandboxConfigLocks.Lock(command.SandboxID)
 	defer unlock()
 	accepted, resource, paused, admissionErr := sb.admitConfiguration(ctx, principal, key, configurationRequest{
@@ -47,15 +43,14 @@ func (sb *Sandboxes) AdmitConfigure(ctx context.Context, principal auth.Principa
 		return accepted, admissionErr
 	}
 	if paused {
-		sb.registry.SetSandboxSecrets(command.SandboxID, secrets)
 		return accepted, admissionErr
 	}
-	sb.registry.CloseSandboxConnections(command.SandboxID)
+	sb.connections.CloseSandboxConnections(command.SandboxID)
 	// Durable revocation precedes any external call. Safety teardown has its own
 	// bounded context, independent of the submitting connection's cancellation.
 	cleanupCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	err = errors.Join(admissionErr, sb.backend.SetNetworkEnabled(cleanupCtx, resource, false), sb.activations.RevokeEgressBinding(command.SandboxID))
+	err := errors.Join(admissionErr, sb.backend.SetNetworkEnabled(cleanupCtx, resource, false), sb.activations.RevokeEgressBinding(command.SandboxID))
 	if err != nil {
 		step, lookup := LoadActivation(cleanupCtx, sb.store.Database, accepted.ID)
 		if lookup == nil {
@@ -73,7 +68,6 @@ func (sb *Sandboxes) AdmitConfigure(ctx context.Context, principal auth.Principa
 		}
 		return accepted, err
 	}
-	sb.registry.SetOperationSecrets(accepted.ID, secrets)
 	if err = sb.fault("configure_admitted"); err != nil {
 		return accepted, err
 	}
@@ -149,7 +143,7 @@ func (sb *Sandboxes) admitConfiguration(ctx context.Context, principal auth.Prin
 				return fmt.Errorf("%w: configuration lacks original resource delivery witness", errs.ErrConflict)
 			}
 		}
-		frozen := workflow.CommandRequest(workflow.SanitizedCommand(command))
+		frozen := workflow.CommandRequest(command)
 		operations := workflow.NewInTx(tx)
 		if existing, found, err := operations.FindByIdempotencyKey(ctx, workflow.Scope{
 			Kind: "tenant",

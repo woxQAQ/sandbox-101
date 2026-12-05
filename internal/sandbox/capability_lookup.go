@@ -6,7 +6,6 @@ import (
 	"fmt"
 
 	"github.com/woxQAQ/haven/internal/auth"
-	"github.com/woxQAQ/haven/internal/credentials"
 	"github.com/woxQAQ/haven/internal/errs"
 	"github.com/woxQAQ/haven/internal/sandbox/internal/dbgen"
 	"github.com/woxQAQ/haven/internal/store"
@@ -46,7 +45,7 @@ func (r *CapabilityLookup) FindSandboxPrincipal(ctx context.Context, includeReti
 // credential directory, creating it exclusively before first delivery, and
 // registers its digest in the caller's frozen delivery transaction. A file
 // that disagrees with a committed digest stops delivery instead of repairing.
-func EnsureSandboxCredential(ctx context.Context, credentialStore *credentials.Store, tx *sql.Tx, tenantID, sandboxID string) error {
+func EnsureSandboxCredential(ctx context.Context, credentialStore *store.CredentialStore, tx *sql.Tx, tenantID, sandboxID string) error {
 	queries := dbgen.New(tx)
 	committed, err := queries.GetSandboxTokenDigest(ctx, dbgen.GetSandboxTokenDigestParams{
 		ID:     sandboxID,
@@ -64,7 +63,7 @@ func EnsureSandboxCredential(ctx context.Context, credentialStore *credentials.S
 		return err
 	}
 	return store.RequireOne(queries.SetSandboxTokenDigest(ctx, dbgen.SetSandboxTokenDigestParams{
-		TokenDigest: credentials.TokenDigest(token),
+		TokenDigest: auth.TokenDigest(token),
 		ID:          sandboxID,
 		Tenant:      tenantID,
 	}))

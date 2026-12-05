@@ -5,8 +5,8 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/woxQAQ/haven/internal/fsutil"
 	"github.com/woxQAQ/haven/internal/image"
-	"github.com/woxQAQ/haven/internal/loom/storage"
 	"github.com/woxQAQ/haven/internal/machine"
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
@@ -42,7 +42,7 @@ func TestHavenImageCatalogRejectsOrphansAndChangedMaterialization(t *testing.T) 
 	before := backend.Count("prepare")
 	changed := imageManifest
 	changed.Layout = "different-layout"
-	if err = storage.WriteJSON(filepath.Join(directory, "image.json"), changed); err != nil {
+	if err = fsutil.WriteJSON(filepath.Join(directory, "image.json"), changed); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = service.Provisioning.AdmitCold(ctx, machine.FreshRequest{
@@ -53,7 +53,7 @@ func TestHavenImageCatalogRejectsOrphansAndChangedMaterialization(t *testing.T) 
 	}); err == nil || backend.Count("prepare") != before {
 		t.Fatal("changed file materialization granted provisioning authority", err)
 	}
-	if err = storage.WriteJSON(filepath.Join(directory, "image.json"), imageManifest); err != nil {
+	if err = fsutil.WriteJSON(filepath.Join(directory, "image.json"), imageManifest); err != nil {
 		t.Fatal(err)
 	}
 	if err = image.VerifyFiles(changed, directory); err == nil {

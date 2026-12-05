@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	"github.com/woxQAQ/haven/internal/auth"
-	"github.com/woxQAQ/haven/internal/egress"
 	"github.com/woxQAQ/haven/internal/errs"
 	"github.com/woxQAQ/haven/internal/image"
 	"github.com/woxQAQ/haven/internal/machine"
@@ -127,8 +126,8 @@ func TestClaimReplayRequiresFrozenCallerIdentity(t *testing.T) {
 	if !errors.Is(err, errs.ErrInterrupted) || bare.ID == "" {
 		t.Fatalf("expected a committed bare provision, got %v, %v", bare, err)
 	}
-	// Even an exact match on the frozen resource request cannot establish
-	// the credential identity needed to attach secrets to a claim.
+	// Even an exact match on the frozen resource request cannot replay a bare
+	// provision under a different caller role or claim wrapper.
 	replayed, err := service.Provisioning.Admit(ctx, sandbox.ProvisionAdmission{
 		Request: sandbox.ProvisionRequest{
 			TenantID:         request.TenantID,
@@ -137,17 +136,10 @@ func TestClaimReplayRequiresFrozenCallerIdentity(t *testing.T) {
 		},
 		Claim: &sandbox.ClaimAdmission{
 			CallerRole: "root",
-			PreparedCommand: sandbox.PreparedCommand{
-				Secrets: map[string]egress.Secret{
-					"TOKEN": {
-						Value: "fixture-value",
-					},
-				},
-			},
 		},
 	})
-	if err == nil || replayed.ID != "" || len(service.Ephemeral.OperationSecrets(bare.ID)) != 0 {
-		t.Fatalf("claim replay accepted credentials with a changed caller identity: id=%q, err=%v", replayed.ID, err)
+	if err == nil || replayed.ID != "" {
+		t.Fatalf("claim replay accepted a changed caller identity: id=%q, err=%v", replayed.ID, err)
 	}
 	replayed, err = service.Provisioning.AdmitCold(ctx, request)
 	if err != nil || replayed.ID != bare.ID {

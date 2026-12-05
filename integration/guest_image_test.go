@@ -27,6 +27,7 @@ import (
 	v1 "github.com/opencontainers/image-spec/specs-go/v1"
 	"golang.org/x/sys/unix"
 
+	"github.com/woxQAQ/haven/internal/fsutil"
 	"github.com/woxQAQ/haven/internal/loom/ch"
 	"github.com/woxQAQ/haven/internal/loom/erofs"
 	"github.com/woxQAQ/haven/internal/loom/guest"
@@ -1234,7 +1235,7 @@ func (vm *guestVM) capture(t *testing.T, upper, name string) string {
 	vm.api(t, "vm.snapshot", map[string]any{
 		"destination_url": "file://" + capture,
 	})
-	if err := storage.CopyFile(upper, filepath.Join(capture, "disk.raw"), 0o600); err != nil {
+	if err := fsutil.CopyFile(upper, filepath.Join(capture, "disk.raw"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := storage.ValidateCOWTopology(capture, 512<<20); err != nil {
@@ -1254,7 +1255,7 @@ func restoreGuestVM(t *testing.T, hypervisor, dir, capture string) *guestVM {
 		"config.json",
 		"state.json",
 	} {
-		if err := storage.CopyFile(filepath.Join(capture, name), filepath.Join(restore, name), 0o600); err != nil {
+		if err := fsutil.CopyFile(filepath.Join(capture, name), filepath.Join(restore, name), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1263,7 +1264,7 @@ func restoreGuestVM(t *testing.T, hypervisor, dir, capture string) *guestVM {
 		t.Fatal(err)
 	}
 	upper := filepath.Join(dir, "upper.raw")
-	if err := storage.CopyFile(filepath.Join(capture, "disk.raw"), upper, 0o600); err != nil {
+	if err := fsutil.CopyFile(filepath.Join(capture, "disk.raw"), upper, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	var config map[string]any

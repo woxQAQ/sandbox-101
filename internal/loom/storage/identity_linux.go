@@ -1,18 +1,15 @@
 package storage
 
 import (
-	"os"
-
-	"github.com/woxQAQ/haven/internal/fsutil"
+	"encoding/hex"
+	"strings"
 )
 
-// FileIdentity pins an observed inode and mode.
-type FileIdentity = fsutil.FileIdentity
-
-func IdentityOf(info os.FileInfo) FileIdentity {
-	return fsutil.IdentityOf(info)
-}
-
+// ValidResourceID checks the canonical "<prefix><32-hex>" identifier syntax.
 func ValidResourceID(id, prefix string) bool {
-	return fsutil.ValidResourceID(id, prefix)
+	if !strings.HasPrefix(id, prefix) || len(id) != len(prefix)+32 {
+		return false
+	}
+	_, err := hex.DecodeString(id[len(prefix):])
+	return err == nil
 }

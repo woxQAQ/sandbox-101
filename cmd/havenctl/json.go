@@ -1,5 +1,4 @@
-// Package clijson reads JSON request files and writes JSON output for command-line clients.
-package clijson
+package main
 
 import (
 	"bytes"
@@ -7,18 +6,20 @@ import (
 	"errors"
 	"io"
 	"os"
-	"syscall"
+
+	"golang.org/x/sys/unix"
 )
 
-// ReadFile reads one bounded JSON value from a regular file.
-func ReadFile(path string, value any) error {
+// readRequestFile reads one bounded JSON value from a regular file without blocking on FIFOs.
+func readRequestFile(path string, value any) error {
 	if path == "" || path == "-" {
 		return errors.New("--request-file requires a JSON file path")
 	}
-	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return err
 	}
+	file := os.NewFile(uintptr(fd), path)
 	defer func() {
 		_ = file.Close()
 	}()
@@ -48,8 +49,8 @@ func ReadFile(path string, value any) error {
 	return nil
 }
 
-// Write encodes value as indented JSON followed by a newline.
-func Write(writer io.Writer, value any) error {
+// writeJSON encodes value as indented JSON followed by a newline.
+func writeJSON(writer io.Writer, value any) error {
 	encoder := json.NewEncoder(writer)
 	encoder.SetIndent("", "  ")
 	return encoder.Encode(value)

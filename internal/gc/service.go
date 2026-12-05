@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"time"
 
 	"github.com/woxQAQ/haven/internal/errs"
 	image "github.com/woxQAQ/haven/internal/image"
@@ -20,54 +21,57 @@ import (
 // proved child collectors within the original frozen batch and deadline.
 // Unknown roots or child outcomes retain their existing responsibility.
 type Collector struct {
-	store                store.Handle
-	ctx                  context.Context
-	admissionGate        workflow.AdmissionGate
-	imageArtifactsMu     *sync.Mutex
-	nodeIdempotencyLocks *workflow.KeyedLocks[string]
-	inventoryMu          sync.Mutex
-	collectionLocks      workflow.KeyedLocks[string]
-	dispatcher           *workflow.Dispatcher
-	proofs               machine.SnapshotProofs
-	operationMonitor     *workflow.Monitor
-	images               *image.Images
-	supply               *supply.SupplyCleanup
-	snapshots            *machine.SnapshotDeletion
-	raw                  *sandbox.CaptureCleanup
-	warmTargets          []supply.WarmTarget
-	faultPoint           func(string) error
+	store                 store.Handle
+	ctx                   context.Context
+	admissionGate         workflow.AdmissionGate
+	imageArtifactsMu      *sync.Mutex
+	nodeIdempotencyLocks  *workflow.KeyedLocks[string]
+	inventoryMu           sync.Mutex
+	collectionLocks       workflow.KeyedLocks[string]
+	dispatcher            *workflow.Dispatcher
+	proofs                machine.SnapshotProofs
+	operationMonitor      *workflow.Monitor
+	images                *image.Images
+	supply                *supply.SupplyCleanup
+	snapshots             *machine.SnapshotDeletion
+	raw                   *sandbox.CaptureCleanup
+	warmTargets           []supply.WarmTarget
+	credentialGracePeriod time.Duration
+	faultPoint            func(string) error
 }
 
 type CollectorDependencies struct {
-	ImageArtifactsMu     *sync.Mutex
-	NodeIdempotencyLocks *workflow.KeyedLocks[string]
-	AdmissionGate        workflow.AdmissionGate
-	Dispatcher           *workflow.Dispatcher
-	Proofs               machine.SnapshotProofs
-	OperationMonitor     *workflow.Monitor
-	Images               *image.Images
-	Supply               *supply.SupplyCleanup
-	Snapshots            *machine.SnapshotDeletion
-	Raw                  *sandbox.CaptureCleanup
-	WarmTargets          []supply.WarmTarget
+	ImageArtifactsMu      *sync.Mutex
+	NodeIdempotencyLocks  *workflow.KeyedLocks[string]
+	AdmissionGate         workflow.AdmissionGate
+	Dispatcher            *workflow.Dispatcher
+	Proofs                machine.SnapshotProofs
+	OperationMonitor      *workflow.Monitor
+	Images                *image.Images
+	Supply                *supply.SupplyCleanup
+	Snapshots             *machine.SnapshotDeletion
+	Raw                   *sandbox.CaptureCleanup
+	WarmTargets           []supply.WarmTarget
+	CredentialGracePeriod time.Duration
 }
 
 func NewCollector(state *store.State, dependencies CollectorDependencies, fault func(string) error) *Collector {
 	return &Collector{
-		store:                state.Handle(),
-		ctx:                  dependencies.Dispatcher.Context(),
-		admissionGate:        dependencies.AdmissionGate,
-		imageArtifactsMu:     dependencies.ImageArtifactsMu,
-		nodeIdempotencyLocks: dependencies.NodeIdempotencyLocks,
-		dispatcher:           dependencies.Dispatcher,
-		proofs:               dependencies.Proofs,
-		operationMonitor:     dependencies.OperationMonitor,
-		images:               dependencies.Images,
-		supply:               dependencies.Supply,
-		snapshots:            dependencies.Snapshots,
-		raw:                  dependencies.Raw,
-		warmTargets:          dependencies.WarmTargets,
-		faultPoint:           fault,
+		store:                 state.Handle(),
+		ctx:                   dependencies.Dispatcher.Context(),
+		admissionGate:         dependencies.AdmissionGate,
+		imageArtifactsMu:      dependencies.ImageArtifactsMu,
+		nodeIdempotencyLocks:  dependencies.NodeIdempotencyLocks,
+		dispatcher:            dependencies.Dispatcher,
+		proofs:                dependencies.Proofs,
+		operationMonitor:      dependencies.OperationMonitor,
+		images:                dependencies.Images,
+		supply:                dependencies.Supply,
+		snapshots:             dependencies.Snapshots,
+		raw:                   dependencies.Raw,
+		warmTargets:           dependencies.WarmTargets,
+		credentialGracePeriod: dependencies.CredentialGracePeriod,
+		faultPoint:            fault,
 	}
 }
 

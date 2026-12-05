@@ -17,7 +17,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/woxQAQ/haven/internal/loom/storage"
+	"github.com/woxQAQ/haven/internal/fsutil"
 	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
 )
 
@@ -66,7 +66,7 @@ func TestHostPolicyRootlessNetwork(t *testing.T) {
 		UID:            0,
 		HostPolicyPath: filepath.Join(dir, "host-policy.json"),
 	}
-	if err := storage.WriteJSON(
+	if err := fsutil.WriteJSON(
 		m.HostPolicyPath,
 		HostPolicy{
 			Version:       1,

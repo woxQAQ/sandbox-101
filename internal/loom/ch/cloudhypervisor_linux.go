@@ -21,8 +21,8 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/woxQAQ/haven/internal/fsutil"
 	loomnet "github.com/woxQAQ/haven/internal/loom/net"
-	"github.com/woxQAQ/haven/internal/loom/storage"
 	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
 )
 
@@ -159,7 +159,7 @@ func (b *CloudHypervisor) Close() error {
 
 func (b *CloudHypervisor) Compatibility() string {
 	var r BuildReceipt
-	if storage.ReadJSON(b.opts.BuildReceipt, &r) != nil {
+	if fsutil.ReadJSON(b.opts.BuildReceipt, &r) != nil {
 		return "cloud-hypervisor/" + CloudHypervisorCommit + "/unverified"
 	}
 	return "cloud-hypervisor/" + CloudHypervisorCommit + "/" + r.SHA256 + "/" + cloudBuildFeatures + "/layout-v2"
@@ -283,13 +283,13 @@ func (b *CloudHypervisor) validateHostEnvironment(ctx context.Context) error {
 		return errors.New("required host tool missing: mkfs.ext4")
 	}
 	var receipt BuildReceipt
-	if err := storage.ReadJSON(b.opts.BuildReceipt, &receipt); err != nil {
+	if err := fsutil.ReadJSON(b.opts.BuildReceipt, &receipt); err != nil {
 		return fmt.Errorf("pinned CH build receipt: %v", err)
 	}
 	if receipt.Commit != CloudHypervisorCommit || receipt.Features != cloudBuildFeatures {
 		return errors.New("CH revision or build configuration is not pinned baseline")
 	}
-	hash, err := storage.DigestFile(b.opts.Binary)
+	hash, err := fsutil.DigestFile(b.opts.Binary)
 	if err != nil || hash != receipt.SHA256 {
 		return errors.New("CH binary digest does not match trusted build receipt")
 	}

@@ -12,7 +12,6 @@ import (
 
 	"github.com/spf13/pflag"
 
-	"github.com/woxQAQ/haven/internal/clijson"
 	"github.com/woxQAQ/haven/sdk"
 	"github.com/woxQAQ/haven/types"
 )
@@ -74,7 +73,7 @@ func run(arguments []string) error {
 			return fmt.Errorf("%s expects %d positional arguments", args[0], wantArgs-1)
 		}
 		var command types.Command
-		if err := clijson.ReadFile(cfg.RequestFile, &command); err != nil {
+		if err := readRequestFile(cfg.RequestFile, &command); err != nil {
 			return err
 		}
 		var result types.Result
@@ -86,7 +85,7 @@ func run(arguments []string) error {
 		if err != nil {
 			return err
 		}
-		return clijson.Write(os.Stdout, result)
+		return writeJSON(os.Stdout, result)
 	}
 	var value any
 	switch args[0] {
@@ -117,7 +116,7 @@ func run(arguments []string) error {
 			return errors.New("credentials requires --request-file FILE and takes no arguments")
 		}
 		var req types.CredentialsRequest
-		if err = clijson.ReadFile(cfg.RequestFile, &req); err != nil {
+		if err = readRequestFile(cfg.RequestFile, &req); err != nil {
 			return err
 		}
 		value, err = client.CreateCredentials(ctx, req)
@@ -135,7 +134,7 @@ func run(arguments []string) error {
 			return errors.New("tenant requires --request-file FILE and takes no arguments")
 		}
 		var tenant types.Tenant
-		if err = clijson.ReadFile(cfg.RequestFile, &tenant); err != nil {
+		if err = readRequestFile(cfg.RequestFile, &tenant); err != nil {
 			return err
 		}
 		value, err = client.PutTenant(ctx, tenant)
@@ -172,5 +171,5 @@ func run(arguments []string) error {
 	if err != nil {
 		return err
 	}
-	return clijson.Write(os.Stdout, value)
+	return writeJSON(os.Stdout, value)
 }

@@ -102,10 +102,7 @@ func (r Request) validateCommands() error {
 	if r.Submitted != nil && (r.Command == nil || r.Submitted.Action != r.Command.Action) {
 		return fmt.Errorf("%w: submitted command must match the admitted public action", errs.ErrInvalid)
 	}
-	if err := r.Command.ValidateCredentialValues(); err != nil {
-		return err
-	}
-	return r.Submitted.ValidateCredentialValues()
+	return nil
 }
 
 // encodeRequest freezes the admitted intent as one document. The scope check

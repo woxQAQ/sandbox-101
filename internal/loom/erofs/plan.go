@@ -10,6 +10,7 @@ import (
 
 	specs "github.com/opencontainers/image-spec/specs-go/v1"
 
+	"github.com/woxQAQ/haven/internal/fsutil"
 	"github.com/woxQAQ/haven/internal/loom/storage"
 	"github.com/woxQAQ/haven/types"
 )
@@ -159,18 +160,18 @@ func ReadImageImportPlan(ctx context.Context, state string, options ImageImportO
 
 type (
 	ImageImportBoundary struct {
-		Path   string               `json:"path"`
-		Work   storage.FileIdentity `json:"work"`
-		Output storage.FileIdentity `json:"output"`
+		Path   string              `json:"path"`
+		Work   fsutil.FileIdentity `json:"work"`
+		Output fsutil.FileIdentity `json:"output"`
 	}
 	ImageCacheWitness struct {
-		PhysicalBytes int64                `json:"physical_bytes"`
-		Path          string               `json:"path"`
-		Directory     storage.FileIdentity `json:"directory"`
-		Data          storage.FileIdentity `json:"data"`
-		Receipt       storage.FileIdentity `json:"receipt"`
-		Cache         LayerCache           `json:"cache"`
-		ReceiptSHA256 string               `json:"receipt_sha256"`
+		PhysicalBytes int64               `json:"physical_bytes"`
+		Path          string              `json:"path"`
+		Directory     fsutil.FileIdentity `json:"directory"`
+		Data          fsutil.FileIdentity `json:"data"`
+		Receipt       fsutil.FileIdentity `json:"receipt"`
+		Cache         LayerCache          `json:"cache"`
+		ReceiptSHA256 string              `json:"receipt_sha256"`
 	}
 )
 
@@ -197,7 +198,7 @@ func PrepareImageImport(state, operation string) (ImageImportBoundary, error) {
 	if err != nil {
 		return boundary, err
 	}
-	boundary.Work = storage.IdentityOf(info)
+	boundary.Work = fsutil.IdentityOf(info)
 	for _, relative := range []string{
 		"input",
 		"input/blobs",
@@ -212,25 +213,25 @@ func PrepareImageImport(state, operation string) (ImageImportBoundary, error) {
 	if err != nil {
 		return boundary, err
 	}
-	boundary.Output = storage.IdentityOf(info)
-	if err = storage.SyncDir(work); err != nil {
+	boundary.Output = fsutil.IdentityOf(info)
+	if err = fsutil.SyncDir(work); err != nil {
 		return boundary, err
 	}
-	return boundary, storage.SyncDir(parent)
+	return boundary, fsutil.SyncDir(parent)
 }
 
 func verifyImageImportBoundary(state, operation string, boundary ImageImportBoundary, output bool) error {
 	if boundary.Path != filepath.Join(state, "imports", operation) || !storage.ValidResourceID(operation, "op-") {
 		return errors.New("import boundary path changed")
 	}
-	for path, want := range map[string]storage.FileIdentity{
+	for path, want := range map[string]fsutil.FileIdentity{
 		boundary.Path: boundary.Work,
 	} {
 		info, err := os.Lstat(path)
 		if err != nil {
 			return err
 		}
-		if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || storage.IdentityOf(info) != want {
+		if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || fsutil.IdentityOf(info) != want {
 			return fmt.Errorf("import work identity changed")
 		}
 	}
@@ -239,7 +240,7 @@ func verifyImageImportBoundary(state, operation string, boundary ImageImportBoun
 		if err != nil {
 			return err
 		}
-		if !info.IsDir() || storage.IdentityOf(info) != boundary.Output {
+		if !info.IsDir() || fsutil.IdentityOf(info) != boundary.Output {
 			return fmt.Errorf("import output identity changed")
 		}
 	}

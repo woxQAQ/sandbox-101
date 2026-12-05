@@ -5,21 +5,23 @@ import (
 	"fmt"
 	"maps"
 	"path/filepath"
+
+	"github.com/woxQAQ/haven/internal/fsutil"
 )
 
 // SnapshotDeletionTarget binds the published snapshot identity to its frozen
 // directory inode and exact artifact digests.
 type SnapshotDeletionTarget struct {
 	ID                  string
-	SnapshotDirIdentity FileIdentity
+	SnapshotDirIdentity fsutil.FileIdentity
 	Files               map[string]string
 }
 
 // InspectSnapshotDeletion requires the original published directory and fixed
 // artifact digests before recording the first precise deletion receipt.
-func InspectSnapshotDeletion(ctx context.Context, stateRoot string, target SnapshotDeletionTarget) (DeletionIntent, error) {
+func InspectSnapshotDeletion(ctx context.Context, stateRoot string, target SnapshotDeletionTarget) (fsutil.DeletionIntent, error) {
 	id, dirIdentity, files := target.ID, target.SnapshotDirIdentity, target.Files
-	var empty DeletionIntent
+	var empty fsutil.DeletionIntent
 	if !ValidResourceID(id, "snap-") || dirIdentity.Inode == 0 || !CompleteCaptureFiles(files) {
 		return empty, fmt.Errorf("snapshot deletion target proof missing")
 	}
@@ -43,7 +45,7 @@ func InspectSnapshotDeletion(ctx context.Context, stateRoot string, target Snaps
 	return intent, VerifySnapshotDeletion(intent, path, dirIdentity)
 }
 
-func VerifySnapshotDeletion(intent DeletionIntent, path string, dirIdentity FileIdentity) error {
+func VerifySnapshotDeletion(intent fsutil.DeletionIntent, path string, dirIdentity fsutil.FileIdentity) error {
 	if dirIdentity.Inode == 0 || intent.Nodes["."] != dirIdentity {
 		return fmt.Errorf("snapshot deletion receipt differs from snapshot directory identity")
 	}

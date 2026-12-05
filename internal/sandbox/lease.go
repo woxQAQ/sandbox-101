@@ -79,6 +79,9 @@ func (l *Lifecycle) AdmitRenew(ctx context.Context, principal auth.Principal, ke
 		}
 		return previous, nil
 	}
+	if command.CredentialsVersion != "" {
+		return empty, errs.InvalidInput("renew does not accept credentials_version")
+	}
 	unlock := l.sandboxConfigLocks.Lock(command.SandboxID)
 	defer unlock()
 	var accepted workflow.State
@@ -138,7 +141,7 @@ func (l *Lifecycle) AdmitRenew(ctx context.Context, principal auth.Principal, ke
 				VMID:      current.VMID,
 			},
 		}
-		frozen := workflow.CommandRequest(workflow.SanitizedCommand(command))
+		frozen := workflow.CommandRequest(command)
 		input := workflow.Encode(struct {
 			Sandbox SandboxRecord
 			Before  Settings

@@ -9,6 +9,7 @@ import (
 	"reflect"
 
 	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/fsutil"
 	"github.com/woxQAQ/haven/internal/image"
 	"github.com/woxQAQ/haven/internal/loom/erofs"
 	"github.com/woxQAQ/haven/internal/loom/storage"
@@ -136,18 +137,13 @@ func (p *Provisioner) AdmitClone(ctx context.Context, request machine.CloneReque
 // Admit owns the transaction for a single provision and schedules it after acceptance.
 func (p *Provisioner) Admit(ctx context.Context, admission ProvisionAdmission) (workflow.State, error) {
 	var empty workflow.State
-	free, err := storage.FreeBytes(p.store.Directory)
+	free, err := fsutil.FreeBytes(p.store.Directory)
 	if err != nil {
 		return empty, err
 	}
 	accepted, created, err := p.admitOrReplay(ctx, admission, free)
 	if err != nil || workflow.IsTerminal(accepted.Status) {
 		return accepted, err
-	}
-	if claim := admission.Claim; claim != nil {
-		// Activation reads host secrets from process memory. A matching retry
-		// supplies them again if the daemon restarted after admission.
-		p.registry.SetOperationSecrets(accepted.ID, claim.Secrets)
 	}
 	if created {
 		if err = p.fault("admission_committed"); err != nil {

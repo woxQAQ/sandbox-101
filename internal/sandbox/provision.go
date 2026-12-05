@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/woxQAQ/haven/internal/ephemeral"
 	"github.com/woxQAQ/haven/internal/errs"
 	"github.com/woxQAQ/haven/internal/machine"
 	"github.com/woxQAQ/haven/internal/sandbox/internal/dbgen"
@@ -31,7 +30,6 @@ type ProvisionDependencies struct {
 	AdmissionGate  workflow.AdmissionGate
 	Dispatcher     *workflow.Dispatcher
 	Workers        *workflow.Workers
-	Registry       *ephemeral.Registry
 	Proofs         ResourceProofs
 	Activations    *Activations
 	DirectPolicies *machine.DirectPolicies
@@ -48,7 +46,6 @@ type Provisioner struct {
 	admissionGate  workflow.AdmissionGate
 	dispatcher     *workflow.Dispatcher
 	workers        *workflow.Workers
-	registry       *ephemeral.Registry
 	directPolicies *machine.DirectPolicies
 	proofs         ResourceProofs
 	backend        machine.ProvisionBackend
@@ -81,7 +78,6 @@ func NewProvisioner(state *store.State, dependencies ProvisionDependencies, opti
 		admissionGate:  dependencies.AdmissionGate,
 		dispatcher:     dependencies.Dispatcher,
 		workers:        dependencies.Workers,
-		registry:       dependencies.Registry,
 		directPolicies: dependencies.DirectPolicies,
 		backend:        options.Backend,
 		activations:    dependencies.Activations,

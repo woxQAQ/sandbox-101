@@ -13,8 +13,8 @@ import (
 	"github.com/woxQAQ/haven/internal/auth"
 	"github.com/woxQAQ/haven/internal/egress"
 	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/fsutil"
 	"github.com/woxQAQ/haven/internal/image"
-	"github.com/woxQAQ/haven/internal/loom/storage"
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
@@ -190,7 +190,7 @@ func TestHavenActualOCICacheReaderAndReplacementFence(t *testing.T) {
 				if err = os.Rename(path, original); err != nil {
 					t.Fatal(err)
 				}
-				if err = storage.CopyFile(original, path, 0o444); err != nil {
+				if err = fsutil.CopyFile(original, path, 0o444); err != nil {
 					t.Fatal(err)
 				}
 				if err = os.Chmod(cache.Witness.Path, 0o555); err != nil {

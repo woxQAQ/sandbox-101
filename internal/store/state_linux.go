@@ -13,7 +13,6 @@ import (
 	"golang.org/x/sys/unix"
 	_ "modernc.org/sqlite"
 
-	"github.com/woxQAQ/haven/internal/credentials"
 	"github.com/woxQAQ/haven/internal/fsutil"
 )
 
@@ -30,7 +29,7 @@ type State struct {
 	db             *Database
 	lock           *os.File
 	directory      string
-	credentials    *credentials.Store
+	credentials    *CredentialStore
 }
 
 // Open owns one writer lock and one database. It performs no dispatch,
@@ -68,7 +67,7 @@ func Open(directory string, initialize bool, validation Validation) (*State, err
 	state := &State{
 		validation:  validation,
 		directory:   directory,
-		credentials: credentials.NewStore(directory),
+		credentials: NewCredentialStore(directory),
 	}
 	if initialize {
 		entries, err := os.ReadDir(directory)
@@ -180,14 +179,7 @@ func Open(directory string, initialize bool, validation Validation) (*State, err
 }
 
 func privateStoreFile(path string) error {
-	info, err := os.Lstat(path)
-	if err != nil {
-		return err
-	}
-	if !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 || info.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) {
-		return fmt.Errorf("private regular file required: %s", path)
-	}
-	return nil
+	return fsutil.VerifyPrivateRegularFile(path)
 }
 
 func storeDSN(path, mode string, immutable bool) string {

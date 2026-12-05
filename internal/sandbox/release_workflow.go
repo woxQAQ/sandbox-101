@@ -8,6 +8,7 @@ import (
 	"slices"
 
 	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/fsutil"
 	"github.com/woxQAQ/haven/internal/loom/storage"
 	"github.com/woxQAQ/haven/internal/machine"
 	"github.com/woxQAQ/haven/internal/store"
@@ -157,8 +158,8 @@ func (vr *VMReclamation) runRelease(step machine.ResourceStep) error {
 	return vr.completeRelease(step)
 }
 
-func (vr *VMReclamation) deletionIntent(step machine.ResourceStep) (storage.DeletionIntent, error) {
-	var intent storage.DeletionIntent
+func (vr *VMReclamation) deletionIntent(step machine.ResourceStep) (fsutil.DeletionIntent, error) {
+	var intent fsutil.DeletionIntent
 	intent, err := store.LoadDeletionReceipt(vr.ctx, vr.store.Database, step.OperationID, step.Key, step.Input.Resource.Dir)
 
 	if err == nil {

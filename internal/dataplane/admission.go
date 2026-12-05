@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/woxQAQ/haven/internal/auth"
-	"github.com/woxQAQ/haven/internal/ephemeral"
 	"github.com/woxQAQ/haven/internal/errs"
 	"github.com/woxQAQ/haven/internal/loom/guest"
 	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
@@ -33,7 +32,7 @@ func (p *Plane) AdmitData(ctx context.Context, principal auth.Principal, id stri
 // streamAdmission pins the resource and configuration checked before dialing.
 type streamAdmission struct {
 	principal auth.Principal
-	identity  ephemeral.ConnectionIdentity
+	identity  ConnectionIdentity
 	resource  loomtypes.Resource
 }
 
@@ -62,13 +61,7 @@ func (p *Plane) admit(ctx context.Context, principal auth.Principal, id string, 
 	if err != nil {
 		return view, err
 	}
-	if p.admissionPolicy.CredentialsMissing(id, settings) {
-		return view, fmt.Errorf("%w: host credentials must be supplied again after restart", errs.ErrConflict)
-	}
 	if settings.ActiveEpoch != p.epoch {
-		if len(settings.Secrets) > 0 && settings.CredentialsVersion == "" {
-			return view, fmt.Errorf("%w: host credentials require explicit configuration after restart", errs.ErrConflict)
-		}
 		if _, err = p.waitRestartBinding(ctx, view, settings); err != nil {
 			return view, err
 		}
@@ -110,7 +103,7 @@ func (p *Plane) admit(ctx context.Context, principal auth.Principal, id string, 
 	}
 	unlock := p.sandboxConfigLocks.Lock(id)
 	defer unlock()
-	identity := ephemeral.ConnectionIdentity{
+	identity := ConnectionIdentity{
 		SandboxID:  id,
 		Instance:   view.Instance,
 		Generation: settings.Generation,
@@ -119,7 +112,7 @@ func (p *Plane) admit(ctx context.Context, principal auth.Principal, id string, 
 	if err != nil {
 		return view, err
 	}
-	view.Env = settings.Env
+	view.Env = settings.GuestEnv()
 	view, err = p.renewLease(ctx, id, view, settings)
 	if err == nil && stream != nil {
 		*stream = streamAdmission{
@@ -134,7 +127,7 @@ func (p *Plane) admit(ctx context.Context, principal auth.Principal, id string, 
 // finalAdmission verifies the original connection identity under the
 // configuration guard. Verification never renews a lease during socket handoff
 // or periodic connection enforcement.
-func (p *Plane) finalAdmission(ctx context.Context, principal auth.Principal, identity ephemeral.ConnectionIdentity) (types.Sandbox, sandbox.Settings, error) {
+func (p *Plane) finalAdmission(ctx context.Context, principal auth.Principal, identity ConnectionIdentity) (types.Sandbox, sandbox.Settings, error) {
 	id, instance, generation := identity.SandboxID, identity.Instance, identity.Generation
 	closed := p.lifetime.Closing() || p.store.ManualRecovery
 	if closed {
@@ -152,11 +145,9 @@ func (p *Plane) finalAdmission(ctx context.Context, principal auth.Principal, id
 	if err != nil {
 		return view, sandbox.Settings{}, err
 	}
-	p.registrationMu.Lock()
-	closing := p.lifetime.Closing() || p.store.ManualRecovery
-	bound := p.registry.Binding(id)
-	p.registrationMu.Unlock()
-	if closing || view.State != "running" || view.Instance != instance || settings.Generation != generation || settings.ActiveEpoch != p.epoch || !time.Now().Before(settings.Deadline) || p.admissionPolicy.CredentialsMissing(id, settings) {
+	closing := p.connections.Closing()
+	bound := p.activations.Binding(id)
+	if closing || view.State != "running" || view.Instance != instance || settings.Generation != generation || settings.ActiveEpoch != p.epoch || !time.Now().Before(settings.Deadline) {
 		return view, sandbox.Settings{}, fmt.Errorf("%w: sandbox data admission changed", errs.ErrConflict)
 	}
 	source, err := p.catalog.ReadyInstanceForData(ctx, view)
@@ -226,16 +217,11 @@ func (p *Plane) open(ctx context.Context, admission streamAdmission, port int) (
 		_ = conn.Close()
 		return nil, AdmissionError{err}
 	}
-	p.registrationMu.Lock()
-	if p.store.ManualRecovery || !p.lifetime.Begin() {
-		p.registrationMu.Unlock()
-		unlock()
-		_ = conn.Close()
-		return nil, AdmissionError{fmt.Errorf("%w: haven is closing", errs.ErrConflict)}
-	}
-	tracked := p.registry.Track(conn, identity)
-	p.registrationMu.Unlock()
+	tracked, err := p.connections.Track(conn, identity)
 	unlock()
+	if err != nil {
+		return nil, AdmissionError{err}
+	}
 	go func() {
 		defer p.lifetime.End()
 		p.enforceLease(tracked, principal, view.Deadline)
@@ -260,8 +246,8 @@ func (p *Plane) Attach(ctx context.Context, principal auth.Principal, request Ha
 		return nil, err
 	}
 	defer p.lifetime.End()
-	up, ok := upstream.(*ephemeral.Connection)
-	if !ok || !up.BelongsTo(p.registry) || up.Identity().SandboxID != id {
+	up, ok := upstream.(*Connection)
+	if !ok || !up.BelongsTo(p.connections) || up.Identity().SandboxID != id {
 		return nil, fmt.Errorf("%w: connection belongs to another admission", errs.ErrInvalid)
 	}
 	unlock := p.sandboxConfigLocks.Lock(id)
@@ -280,14 +266,10 @@ func (p *Plane) Attach(ctx context.Context, principal auth.Principal, request Ha
 	if err != nil {
 		return nil, err
 	}
-	p.registrationMu.Lock()
-	if p.store.ManualRecovery || !p.lifetime.Begin() {
-		p.registrationMu.Unlock()
-		_ = conn.Close()
-		return nil, fmt.Errorf("%w: Haven is closing", errs.ErrConflict)
+	tracked, err := p.connections.Track(conn, identity)
+	if err != nil {
+		return nil, err
 	}
-	tracked := p.registry.Track(conn, identity)
-	p.registrationMu.Unlock()
 	go func() {
 		defer p.lifetime.End()
 		p.enforceLease(tracked, principal, view.Deadline)
@@ -305,8 +287,8 @@ func (p *Plane) Connect(ctx context.Context, principal auth.Principal, id string
 
 // enforceLease sleeps until the sandbox's lease deadline (capped at 5s for
 // periodic revalidation) instead of polling SQLite every 100ms per connection.
-// Immediate revocation on configure/pause/release/shutdown is pushed via Registry.
-func (p *Plane) enforceLease(conn *ephemeral.Connection, principal auth.Principal, deadline time.Time) {
+// Immediate revocation on configure/pause/release/shutdown is pushed via Connections.
+func (p *Plane) enforceLease(conn *Connection, principal auth.Principal, deadline time.Time) {
 	identity := conn.Identity()
 	const maxCheckInterval = 5 * time.Second
 	for {

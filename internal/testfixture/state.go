@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/woxQAQ/haven/internal/recovery"
+	"github.com/woxQAQ/haven/internal/application"
 	"github.com/woxQAQ/haven/internal/store"
 )
 
@@ -17,7 +17,7 @@ func OpenState(t *testing.T) *store.State {
 	if err := os.Mkdir(directory, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	state, err := store.Open(directory, true, recovery.Validation())
+	state, err := application.OpenStore(directory, true)
 	if err != nil {
 		t.Fatal(err)
 	}

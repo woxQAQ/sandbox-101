@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"reflect"
 
+	"github.com/woxQAQ/haven/internal/fsutil"
 	"github.com/woxQAQ/haven/internal/loom/storage"
 )
 
@@ -35,7 +36,7 @@ func (work ImportWork) inputDeletionTopology() (storage.ArtifactTopology, error)
 			"input/blobs/sha256": true,
 		},
 		Files: map[string]os.FileMode{},
-		Fixed: map[string]storage.FileIdentity{
+		Fixed: map[string]fsutil.FileIdentity{
 			".": boundary.Work,
 		},
 	}
@@ -59,18 +60,18 @@ func (work ImportWork) inputDeletionTopology() (storage.ArtifactTopology, error)
 	return topology, nil
 }
 
-func (work ImportWork) InspectPublishedWorkDeletion(ctx context.Context) (storage.DeletionIntent, error) {
+func (work ImportWork) InspectPublishedWorkDeletion(ctx context.Context) (fsutil.DeletionIntent, error) {
 	topology, err := work.inputDeletionTopology()
 	if err != nil {
-		return storage.DeletionIntent{}, err
+		return fsutil.DeletionIntent{}, err
 	}
 	return storage.InspectOwnedArtifactTopology(ctx, work.StateRoot, work.Boundary.Path, topology)
 }
 
-func (work ImportWork) InspectUnpublishedWorkDeletion(ctx context.Context) (storage.DeletionIntent, error) {
+func (work ImportWork) InspectUnpublishedWorkDeletion(ctx context.Context) (fsutil.DeletionIntent, error) {
 	topology, err := work.inputDeletionTopology()
 	if err != nil {
-		return storage.DeletionIntent{}, err
+		return fsutil.DeletionIntent{}, err
 	}
 	topology.Directories["output"] = true
 	topology.Fixed["output"] = work.Boundary.Output
@@ -95,8 +96,8 @@ func (work ImportWork) InspectUnpublishedWorkDeletion(ctx context.Context) (stor
 	return storage.InspectOwnedArtifactTopology(ctx, work.StateRoot, work.Boundary.Path, topology)
 }
 
-func (proof ImageImportProof) InspectUnpublishedDeletion(ctx context.Context, state, path string, boundary ImageImportBoundary) (storage.DeletionIntent, error) {
-	var empty storage.DeletionIntent
+func (proof ImageImportProof) InspectUnpublishedDeletion(ctx context.Context, state, path string, boundary ImageImportBoundary) (fsutil.DeletionIntent, error) {
+	var empty fsutil.DeletionIntent
 	if path != filepath.Join(state, "images", proof.Manifest.Digest[7:]) {
 		return empty, fmt.Errorf("unpublished image deletion path changed")
 	}
@@ -114,7 +115,7 @@ func (proof ImageImportProof) InspectUnpublishedDeletion(ctx context.Context, st
 			".": true,
 		},
 		Files: files,
-		Fixed: map[string]storage.FileIdentity{
+		Fixed: map[string]fsutil.FileIdentity{
 			".": boundary.Output,
 		},
 	})
@@ -133,7 +134,7 @@ func VerifyCacheWitness(ctx context.Context, state string, witness ImageCacheWit
 		return fmt.Errorf("cache ownership path or charge changed")
 	}
 	var bytes int64
-	for path, identity := range map[string]storage.FileIdentity{
+	for path, identity := range map[string]fsutil.FileIdentity{
 		expected:                               witness.Directory,
 		filepath.Join(expected, "layer.erofs"): witness.Data,
 		filepath.Join(expected, "layer.json"):  witness.Receipt,
@@ -142,7 +143,7 @@ func VerifyCacheWitness(ctx context.Context, state string, witness ImageCacheWit
 		if err != nil {
 			return err
 		}
-		if storage.IdentityOf(info) != identity {
+		if fsutil.IdentityOf(info) != identity {
 			return fmt.Errorf("cache ownership inode changed")
 		}
 		if info.Mode().IsRegular() {
@@ -152,7 +153,7 @@ func VerifyCacheWitness(ctx context.Context, state string, witness ImageCacheWit
 	if bytes != witness.PhysicalBytes {
 		return fmt.Errorf("cache physical size changed")
 	}
-	hash, err := storage.DigestFileContext(ctx, filepath.Join(expected, "layer.json"))
+	hash, err := fsutil.DigestFileContext(ctx, filepath.Join(expected, "layer.json"))
 	if err != nil {
 		return err
 	}
@@ -162,8 +163,8 @@ func VerifyCacheWitness(ctx context.Context, state string, witness ImageCacheWit
 	return nil
 }
 
-func InspectCacheDeletion(ctx context.Context, state string, witness ImageCacheWitness) (storage.DeletionIntent, error) {
-	var empty storage.DeletionIntent
+func InspectCacheDeletion(ctx context.Context, state string, witness ImageCacheWitness) (fsutil.DeletionIntent, error) {
+	var empty fsutil.DeletionIntent
 	if err := VerifyCacheWitness(ctx, state, witness); err != nil {
 		return empty, err
 	}
@@ -175,7 +176,7 @@ func InspectCacheDeletion(ctx context.Context, state string, witness ImageCacheW
 			"layer.erofs": 0,
 			"layer.json":  0,
 		},
-		Fixed: map[string]storage.FileIdentity{
+		Fixed: map[string]fsutil.FileIdentity{
 			".":           witness.Directory,
 			"layer.erofs": witness.Data,
 			"layer.json":  witness.Receipt,

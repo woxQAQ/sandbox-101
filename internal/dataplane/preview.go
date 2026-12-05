@@ -3,7 +3,9 @@ package dataplane
 import (
 	"context"
 	"crypto/hmac"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -11,7 +13,6 @@ import (
 
 	"github.com/woxQAQ/haven/internal/auth"
 	"github.com/woxQAQ/haven/internal/errs"
-	sandboxpkg "github.com/woxQAQ/haven/internal/sandbox"
 	"github.com/woxQAQ/haven/internal/workflow"
 )
 
@@ -97,10 +98,17 @@ func (p *Plane) AdmitPreview(ctx context.Context, body, signature string) (Previ
 		return PreviewTarget{}, denied
 	}
 	return PreviewTarget{
-		PoolHost: sandboxpkg.PreviewPoolKey(view.TenantID, view.ID, view.Epoch, stream.identity.Instance, stream.identity.Generation),
+		PoolHost: previewPoolKey(view.TenantID, view.ID, view.Epoch, stream.identity.Instance, stream.identity.Generation),
 		Port:     value.Port,
 		Forward: func(ctx context.Context) (net.Conn, error) {
 			return p.open(ctx, stream, value.Port)
 		},
 	}, nil
+}
+
+// previewPoolKey is the deterministic in-process lookup key for reusable preview
+// connections of one tenant, sandbox birth, instance and configuration.
+func previewPoolKey(tenant, sandbox, epoch, instance, generation string) string {
+	sum := sha256.Sum256([]byte("preview-pool-v1\x00" + tenant + "\x00" + sandbox + "\x00" + epoch + "\x00" + instance + "\x00" + generation))
+	return hex.EncodeToString(sum[:])
 }

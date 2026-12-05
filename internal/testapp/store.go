@@ -1,10 +1,10 @@
 package testapp
 
 import (
-	"github.com/woxQAQ/haven/internal/recovery"
+	"github.com/woxQAQ/haven/internal/application"
 	"github.com/woxQAQ/haven/internal/store"
 )
 
 func OpenStore(directory string, initialize bool) (*store.State, error) {
-	return store.Open(directory, initialize, recovery.Validation())
+	return application.OpenStore(directory, initialize)
 }

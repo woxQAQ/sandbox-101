@@ -15,75 +15,62 @@ import (
 
 func TestHavenNoneMaintenancePreservesWorkloadConnections(t *testing.T) {
 	testutil.ParallelLifecycle(t)
-	for _, tracked := range []bool{
-		false,
-		true,
-	} {
-		t.Run(map[bool]string{
-			false: "untracked",
-			true:  "tracked",
-		}[tracked], func(t *testing.T) {
-			service, _, guest, manager := testapp.SandboxFixture(t)
-			claim := (testfixture.SandboxClaims{
-				App: service,
-			}).Claim(t, "claim", nil, egress.Policy{
-				Mode: "none",
-			})
-			principal := auth.Principal{
-				TenantID: "tenant",
-			}
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			defer cancel()
-			connection, err := service.Dataplane.Connect(ctx, principal, claim.Result.SandboxID)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer func() {
-				_ = connection.Close()
-			}()
-			guest.Mu.Lock()
-			peer := guest.Peers[len(guest.Peers)-1]
-			before := len(guest.Activations)
-			guest.Mu.Unlock()
-			manager.Mu.Lock()
-			manager.Binds[claim.Result.SandboxID] = nil
-			manager.Mu.Unlock()
-			if tracked {
-				service.Ephemeral.SetBinding(claim.Result.SandboxID, "private-residual")
-			}
-			for range 2 {
-				if err = service.Reconcile.ResumePending(); err != nil {
-					t.Fatal(err)
-				}
-				manager.Mu.Lock()
-				_, bound := manager.Binds[claim.Result.SandboxID]
-				manager.Mu.Unlock()
-				if bound {
-					t.Fatal("none maintenance retained proxy")
-				}
-				exchange := make(chan error, 1)
-				go func() {
-					_, err := peer.Write([]byte("x"))
-					exchange <- err
-				}()
-				if err = connection.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
-					t.Fatal(err)
-				}
-				var buffer [1]byte
-				if _, err = connection.Read(buffer[:]); err != nil || buffer[0] != 'x' {
-					t.Fatal("none maintenance closed healthy workload", err)
-				}
-				if err = <-exchange; err != nil {
-					t.Fatal(err)
-				}
-			}
-			guest.Mu.Lock()
-			after := len(guest.Activations)
-			guest.Mu.Unlock()
-			if before != after {
-				t.Fatal("healthy none maintenance replayed Admin activation")
-			}
-		})
+	service, _, guest, manager := testapp.SandboxFixture(t)
+	claim := (testfixture.SandboxClaims{
+		App: service,
+	}).Claim(t, "claim", nil, egress.Policy{
+		Mode: "none",
+	})
+	principal := auth.Principal{
+		TenantID: "tenant",
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	connection, err := service.Dataplane.Connect(ctx, principal, claim.Result.SandboxID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_ = connection.Close()
+	}()
+	guest.Mu.Lock()
+	peer := guest.Peers[len(guest.Peers)-1]
+	before := len(guest.Activations)
+	guest.Mu.Unlock()
+	manager.Mu.Lock()
+	manager.Binds[claim.Result.SandboxID] = nil
+	manager.Mu.Unlock()
+	for range 2 {
+		if err = service.Reconcile.ResumePending(); err != nil {
+			t.Fatal(err)
+		}
+		manager.Mu.Lock()
+		_, bound := manager.Binds[claim.Result.SandboxID]
+		manager.Mu.Unlock()
+		if bound {
+			t.Fatal("none maintenance retained proxy")
+		}
+		exchange := make(chan error, 1)
+		go func() {
+			_, err := peer.Write([]byte("x"))
+			exchange <- err
+		}()
+		if err = connection.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		var buffer [1]byte
+		if _, err = connection.Read(buffer[:]); err != nil || buffer[0] != 'x' {
+			t.Fatal("none maintenance closed healthy workload", err)
+		}
+		if err = <-exchange; err != nil {
+			t.Fatal(err)
+		}
+	}
+	guest.Mu.Lock()
+	after := len(guest.Activations)
+	guest.Mu.Unlock()
+	if before != after {
+		t.Fatal("healthy none maintenance replayed Admin activation")
 	}
 }
 
@@ -105,14 +92,14 @@ func TestHavenBindingMaintenanceRetainsDiagnosticWithoutChangingOperation(t *tes
 	if err := service.Reconcile.ResumePending(); err != nil {
 		t.Fatal(err)
 	}
-	if err := service.Ephemeral.BindingError(claim.Result.SandboxID); !errors.Is(err, failure) {
+	if err := service.Dataplane.BindingError(claim.Result.SandboxID); !errors.Is(err, failure) {
 		t.Fatal("binding maintenance lost its diagnostic", err)
 	}
 	manager.Before = nil
 	if err := service.Reconcile.ResumePending(); err != nil {
 		t.Fatal(err)
 	}
-	if err := service.Ephemeral.BindingError(claim.Result.SandboxID); !errors.Is(err, failure) {
+	if err := service.Dataplane.BindingError(claim.Result.SandboxID); !errors.Is(err, failure) {
 		t.Fatal("successful maintenance erased the last failure", err)
 	}
 	record, err := service.OperationMonitor.Get(context.Background(), auth.Principal{

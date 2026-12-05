@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/woxQAQ/haven/internal/fsutil"
 	"github.com/woxQAQ/haven/internal/loom/erofs"
 	"github.com/woxQAQ/haven/internal/loom/storage"
 	"github.com/woxQAQ/haven/internal/testapp"
@@ -81,7 +82,7 @@ func TestActualLayeredManifestVerification(t *testing.T) {
 	}
 	os.Chmod(meta, 0o444)
 	m = cloneImageManifest(t, original)
-	m.Files["fsmeta.erofs"], _ = storage.DigestFile(meta)
+	m.Files["fsmeta.erofs"], _ = fsutil.DigestFile(meta)
 	m.Artifacts[0].SHA256 = m.Files["fsmeta.erofs"]
 	if err := m.Verify(dir, original.Digest); err == nil {
 		t.Fatal("meaningless fsmeta accepted with a matching content hash")
@@ -237,7 +238,7 @@ func TestActualLegacyNativeLayeredCatalogStillVerifies(t *testing.T) {
 			artifact,
 		},
 	}
-	if err = storage.WriteJSON(filepath.Join(out, "image.json"), m); err != nil {
+	if err = fsutil.WriteJSON(filepath.Join(out, "image.json"), m); err != nil {
 		t.Fatal(err)
 	}
 	if err = storage.SealTree(out); err != nil {

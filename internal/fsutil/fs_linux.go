@@ -12,7 +12,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"syscall"
 
@@ -35,15 +34,6 @@ func IdentityOf(info os.FileInfo) FileIdentity {
 		Inode:  stat.Ino,
 		Mode:   uint32(info.Mode()),
 	}
-}
-
-// ValidResourceID checks the canonical "<prefix><32-hex>" identifier syntax.
-func ValidResourceID(id, prefix string) bool {
-	if !strings.HasPrefix(id, prefix) || len(id) != len(prefix)+32 {
-		return false
-	}
-	_, err := hex.DecodeString(id[len(prefix):])
-	return err == nil
 }
 
 // DeletionIntent is an exact inode receipt for a file or directory tree.
@@ -80,13 +70,34 @@ func OpenDir(path string) (*os.File, error) {
 	return os.NewFile(uintptr(fd), path), nil
 }
 
-// SyncDir fsyncs a directory so renames and unlinks inside it are durable.
+// SyncDir fsyncs a directory descriptor so renames and unlinks inside it are durable.
 func SyncDir(path string) error {
-	f, err := os.Open(path)
+	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return err
 	}
-	return errors.Join(f.Sync(), f.Close())
+	file := os.NewFile(uintptr(fd), path)
+	return errors.Join(file.Sync(), file.Close())
+}
+
+// VerifyPrivateRegularFile opens path without following symlinks and verifies
+// on the descriptor that it is a mode-0600 regular file owned by the current euid.
+func VerifyPrivateRegularFile(path string) error {
+	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		_ = unix.Close(fd)
+	}()
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil {
+		return err
+	}
+	if st.Mode&unix.S_IFMT != unix.S_IFREG || st.Mode&0o7777 != 0o600 || st.Uid != uint32(os.Geteuid()) {
+		return fmt.Errorf("private regular file required: %s", path)
+	}
+	return nil
 }
 
 // WriteJSON atomically writes indented JSON with mode 0600 and fsyncs both the
@@ -275,102 +286,6 @@ func CopySparseFD(out, in *os.File, size int64) error {
 			return err
 		}
 		pos = end
-	}
-	return nil
-}
-
-// SyncTree fsyncs every regular file and directory below root bottom-up.
-func SyncTree(root string) error {
-	var dirs []string
-	err := filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if d.IsDir() {
-			dirs = append(dirs, p)
-			return nil
-		}
-		if !d.Type().IsRegular() {
-			return fmt.Errorf("nonregular artifact %s", p)
-		}
-		f, err := os.Open(p)
-		if err != nil {
-			return err
-		}
-		err = f.Sync()
-		return errors.Join(err, f.Close())
-	})
-	if err != nil {
-		return err
-	}
-	for _, dir := range slices.Backward(dirs) {
-		if err = SyncDir(dir); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// SealTree locks directory modes to 0700 and regular files to 0444 (root-owned when euid==0).
-func SealTree(root string) error {
-	return filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if d.IsDir() {
-			return os.Chmod(p, 0o700)
-		}
-		if err = os.Chown(p, 0, 0); err != nil && os.Geteuid() == 0 {
-			return err
-		}
-		return os.Chmod(p, 0o444)
-	})
-}
-
-// HashTree hashes all regular files under root except manifest.json.
-func HashTree(root string) (map[string]string, error) {
-	m := map[string]string{}
-	err := filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if d.IsDir() {
-			return nil
-		}
-		if !d.Type().IsRegular() {
-			return fmt.Errorf("nonregular snapshot artifact")
-		}
-		rel, _ := filepath.Rel(root, p)
-		if rel == "manifest.json" {
-			return nil
-		}
-		h, err := DigestFile(p)
-		if err == nil {
-			m[rel] = h
-		}
-		return err
-	})
-	return m, err
-}
-
-// VerifyFiles checks that every relative regular file under root matches its expected sha256 digest.
-func VerifyFiles(root string, files map[string]string) error {
-	for rel, want := range files {
-		if filepath.IsAbs(rel) || rel == "." || strings.Contains(rel, "\\") || filepath.Clean(rel) != rel ||
-			strings.HasPrefix(rel, "../") {
-			return fmt.Errorf("invalid artifact path")
-		}
-		path := filepath.Join(root, rel)
-		if err := Regular(path); err != nil {
-			return err
-		}
-		got, err := DigestFile(path)
-		if err != nil {
-			return err
-		}
-		if got != want {
-			return fmt.Errorf("checksum mismatch: %s", rel)
-		}
 	}
 	return nil
 }

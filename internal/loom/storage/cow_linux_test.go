@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/woxQAQ/haven/internal/fsutil"
 )
 
 func TestCOWSavedTopologyRejectsEagerFallback(t *testing.T) {
@@ -104,7 +106,7 @@ func TestCOWSavedTopologyRejectsEagerFallback(t *testing.T) {
 					"snapshots": map[string]any{},
 				}
 			}
-			if err = WriteJSON(filepath.Join(dir, "state.json"), snapshot); err != nil {
+			if err = fsutil.WriteJSON(filepath.Join(dir, "state.json"), snapshot); err != nil {
 				t.Fatal(err)
 			}
 			file, err := os.Create(filepath.Join(dir, "memory-ranges"))

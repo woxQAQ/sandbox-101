@@ -26,18 +26,6 @@ type Injection struct {
 	Placeholder string   `json:"placeholder,omitempty"` // Harmless replacement exposed to the guest.
 }
 
-// EnvVar separates guest-visible environment values from host-only secrets.
-type EnvVar struct {
-	Value  string     `json:"value"`
-	Guest  *bool      `json:"guest,omitempty"` // Nil or true exposes Value to the guest; false keeps it on the host.
-	Inject *Injection `json:"inject,omitempty"`
-}
-
-// IsSecret reports whether the value is reserved for host-side injection.
-func (value EnvVar) IsSecret() bool {
-	return value.Guest != nil && !*value.Guest
-}
-
 // Tenant defines the admission quotas and bearer credential for one owner.
 type Tenant struct {
 	ID            string `json:"id"`
@@ -60,7 +48,7 @@ type Command struct {
 	OnExpire           string            `json:"on_expire,omitempty"`   // pause or kill.
 	AutoRenew          bool              `json:"auto_renew,omitempty"`  // Renew on connection admission, not continuously on an open stream.
 	LeaseDeadline      time.Time         `json:"lease_deadline"`        // Frozen expected deadline for expiry intents.
-	Env                map[string]EnvVar `json:"env,omitempty"`         // Secret values are never persisted in operation views.
+	Env                map[string]string `json:"env,omitempty"`         // Guest-visible environment variables; host secrets come exclusively from CredentialsVersion.
 	Policy             Policy            `json:"policy"`
 	Count              int               `json:"count,omitempty"`               // Fork branches: 1–32; zero selects one.
 	CredentialsVersion string            `json:"credentials_version,omitempty"` // Immutable host-side credential reference; values stay outside requests.
@@ -105,7 +93,6 @@ type Sandbox struct {
 	AutoRenew       bool              `json:"auto_renew"`
 	Env             map[string]string `json:"-"` // Never included in public JSON.
 	Policy          Policy            `json:"policy"`
-	RequiresSecrets bool              `json:"requires_secrets"` // Explicit configure must restore host-only values after restart.
 	ResumeAttempt   uint64            `json:"resume_attempt,omitempty"`
 	Epoch           string            `json:"creation_epoch"` // Birth identity used by capabilities; stable across resume.
 	OperationID     string            `json:"operation_id,omitempty"`

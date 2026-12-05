@@ -16,6 +16,7 @@ import (
 	"github.com/woxQAQ/haven/internal/api"
 	"github.com/woxQAQ/haven/internal/application"
 	"github.com/woxQAQ/haven/internal/auth"
+	"github.com/woxQAQ/haven/internal/store"
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
@@ -64,27 +65,19 @@ func TestPublicClaimRetryIdentity(t *testing.T) {
 					warmVM = refill.Result.VMID
 				}
 			}
-			hostOnly := false
-			command.Env = map[string]types.EnvVar{
-				"API_KEY": {
-					Guest: &hostOnly,
-					Inject: &types.Injection{
+			command.Env = map[string]string{
+				"VISIBLE": "initial",
+			}
+			version := func(value string) string {
+				t.Helper()
+				id, err := app.State.Credentials().WriteSecretVersion("tenant", map[string]store.SecretEntry{
+					"API_KEY": {
+						Value: value,
 						Hosts: []string{
 							"example.test",
 						},
 						Header: "X-API-Key",
 					},
-				},
-				"VISIBLE": {
-					Inject: &types.Injection{
-						Hosts: []string{},
-					},
-				},
-			}
-			version := func(value string) string {
-				t.Helper()
-				id, err := app.State.Credentials().WriteSecretVersion("tenant", map[string]string{
-					"API_KEY": value,
 				})
 				if err != nil {
 					t.Fatal(err)
@@ -101,12 +94,10 @@ func TestPublicClaimRetryIdentity(t *testing.T) {
 				"lease":       changedTTL,
 				"credentials": changedVersion,
 			}
-			inlineCredential := command
-			descriptor := command.Env["API_KEY"]
-			descriptor.Value = "fixture-inline-value"
-			inlineCredential.Env = maps.Clone(command.Env)
-			inlineCredential.Env["API_KEY"] = descriptor
-			changes["inline_credential"] = inlineCredential
+			collidingEnv := command
+			collidingEnv.Env = maps.Clone(command.Env)
+			collidingEnv.Env["API_KEY"] = "fixture-inline-value"
+			changes["colliding_credential_env"] = collidingEnv
 			missingSource := command
 			missingSource.Image, missingSource.SnapshotID = "", ""
 			changes["missing_source"] = missingSource
@@ -123,17 +114,11 @@ func TestPublicClaimRetryIdentity(t *testing.T) {
 				otherSnapshot.SnapshotID = "snap-00000000000000000000000000000000"
 				changes["snapshot_id"] = otherSnapshot
 			}
-			changedHosts := command
-			changedHosts.Env = maps.Clone(command.Env)
-			changedHosts.Env["VISIBLE"] = types.EnvVar{
-				Inject: &types.Injection{
-					Hosts: []string{
-						"example.test",
-					},
-				},
-			}
-			changes["injection_hosts"] = changedHosts
-			result := exercisePublicRetry(t, ctx, app, "/v1/sandboxes", command, changes, inlineCredential)
+			changedEnv := command
+			changedEnv.Env = maps.Clone(command.Env)
+			changedEnv.Env["VISIBLE"] = "changed"
+			changes["visible_env"] = changedEnv
+			result := exercisePublicRetry(t, ctx, app, "/v1/sandboxes", command, changes, collidingEnv)
 			if result.Sandbox == nil || result.Sandbox.ProvisionSource != source {
 				t.Fatalf("claim did not deliver a %s sandbox", source)
 			}
@@ -152,43 +137,30 @@ func TestPublicRenewRetryIdentity(t *testing.T) {
 	}).Claim(t, "source", nil, types.Policy{
 		Mode: "none",
 	})
-	hostOnly := false
-	descriptor := types.EnvVar{
-		Guest: &hostOnly,
-		Inject: &types.Injection{
+	version, err := app.State.Credentials().WriteSecretVersion("tenant", map[string]store.SecretEntry{
+		"API_KEY": {
+			Value:  "fixture-stored",
 			Header: "X-API-Key",
 			Hosts: []string{
 				"example.test",
 			},
 		},
-	}
-	version, err := app.State.Credentials().WriteSecretVersion("tenant", map[string]string{
-		"API_KEY": "fixture-stored",
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	renew := types.Command{
-		Action:             "renew",
-		TTLSeconds:         120,
-		CredentialsVersion: version,
-		Env: map[string]types.EnvVar{
-			"API_KEY": descriptor,
-			"LABEL": {
-				Value: "visible",
-			},
-		},
+		Action:     "renew",
+		TTLSeconds: 120,
 	}
-	inline := renew
-	inline.Env = maps.Clone(renew.Env)
-	descriptor.Value = "fixture-inline"
-	inline.Env["API_KEY"] = descriptor
+	withCreds := renew
+	withCreds.CredentialsVersion = version
 	changed := renew
 	changed.TTLSeconds++
 	result := exercisePublicRetry(t, t.Context(), app, "/v1/sandboxes/"+claim.Result.SandboxID+"/renew", renew, map[string]types.Command{
-		"inline_credential": inline,
-		"duration":          changed,
-	}, inline)
+		"credentials_version": withCreds,
+		"duration":            changed,
+	}, withCreds)
 	if result.Sandbox == nil || result.Sandbox.TTLSeconds != renew.TTLSeconds {
 		t.Fatal("renew did not deliver the requested lease")
 	}
@@ -198,39 +170,28 @@ func TestPublicBuildRetryIdentity(t *testing.T) {
 	testutil.ParallelLifecycle(t)
 	ctx := t.Context()
 	app, _, _, _ := testapp.SandboxFixtureWithBackend(t, nil, testfixture.RestorableBackend)
-	version, err := app.State.Credentials().WriteSecretVersion("tenant", map[string]string{
-		"API_KEY": "fixture-stored",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	hostOnly := false
-	descriptor := types.EnvVar{
-		Guest: &hostOnly,
-		Inject: &types.Injection{
+	version, err := app.State.Credentials().WriteSecretVersion("tenant", map[string]store.SecretEntry{
+		"API_KEY": {
+			Value: "fixture-stored",
 			Hosts: []string{
 				"example.test",
 			},
 			Header: "X-API-Key",
 		},
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 	build := types.Command{
 		Action: "build",
 		Image:  testfixture.ColdImage,
 		Shape:  testfixture.ColdShape,
-		Env: map[string]types.EnvVar{
-			"API_KEY": descriptor,
-		},
-		CredentialsVersion: version,
 	}
-	inline := build
-	descriptor.Value = "fixture-inline"
-	inline.Env = map[string]types.EnvVar{
-		"API_KEY": descriptor,
-	}
+	withCreds := build
+	withCreds.CredentialsVersion = version
 	result := exercisePublicRetry(t, ctx, app, "/v1/builds", build, map[string]types.Command{
-		"inline_credential": inline,
-	}, inline)
+		"credentials_version": withCreds,
+	}, withCreds)
 	if result.Checkpoint == nil || result.Checkpoint.ID == "" {
 		t.Fatal("build returned no published snapshot")
 	}

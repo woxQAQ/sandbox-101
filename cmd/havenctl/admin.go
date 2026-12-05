@@ -10,7 +10,6 @@ import (
 
 	"github.com/spf13/pflag"
 
-	"github.com/woxQAQ/haven/internal/clijson"
 	"github.com/woxQAQ/haven/sdk"
 	"github.com/woxQAQ/haven/types"
 )
@@ -77,7 +76,7 @@ func runAdmin(arguments []string) error {
 			request.CacheBuilder = cfg.CacheBuilder
 			request.CacheDiffID = cfg.CacheDiffID
 		case "request":
-			if err := clijson.ReadFile(cfg.RequestFile, &request); err != nil {
+			if err := readRequestFile(cfg.RequestFile, &request); err != nil {
 				return err
 			}
 			if cfg.Key != "" {
@@ -97,5 +96,5 @@ func runAdmin(arguments []string) error {
 	if err != nil {
 		return err
 	}
-	return clijson.Write(os.Stdout, value)
+	return writeJSON(os.Stdout, value)
 }

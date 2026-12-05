@@ -3,6 +3,19 @@
 // schema, workflow state, or tenant administration.
 package auth
 
+import (
+	"crypto/sha256"
+	"encoding/hex"
+)
+
+// TokenDigest is the stable SHA-256 hex digest formula for bearer tokens.
+// Persistent authorization rows store only this digest; token truth stays in
+// node-private credential files or caller possession.
+func TokenDigest(token string) string {
+	sum := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(sum[:])
+}
+
 // Principal identifies the authority established by authentication. Root grants
 // node-wide scope. A tenant principal is scoped to TenantID, and a nonempty
 // SandboxID further restricts that scope to a single sandbox.

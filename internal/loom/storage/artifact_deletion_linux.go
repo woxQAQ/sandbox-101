@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+
+	"github.com/woxQAQ/haven/internal/fsutil"
 )
 
 // ArtifactTopology fixes producer-owned names, file kinds and historical inode
@@ -12,14 +14,14 @@ import (
 type ArtifactTopology struct {
 	Directories map[string]bool
 	Files       map[string]os.FileMode
-	Fixed       map[string]FileIdentity
+	Fixed       map[string]fsutil.FileIdentity
 }
 
 // InspectOwnedArtifactTopology freezes only an explicitly prepared directory and
 // its declared producer topology. Absence cannot establish initial ownership.
-func InspectOwnedArtifactTopology(ctx context.Context, stateRoot, path string, topology ArtifactTopology) (DeletionIntent, error) {
+func InspectOwnedArtifactTopology(ctx context.Context, stateRoot, path string, topology ArtifactTopology) (fsutil.DeletionIntent, error) {
 	directories, fixed := topology.Directories, topology.Fixed
-	var empty DeletionIntent
+	var empty fsutil.DeletionIntent
 	if !directories["."] || fixed["."].Inode == 0 {
 		return empty, fmt.Errorf("artifact deletion lacks original root identity")
 	}
@@ -27,19 +29,19 @@ func InspectOwnedArtifactTopology(ctx context.Context, stateRoot, path string, t
 	if err != nil {
 		return empty, err
 	}
-	if !info.IsDir() || IdentityOf(info) != fixed["."] {
+	if !info.IsDir() || fsutil.IdentityOf(info) != fixed["."] {
 		return empty, fmt.Errorf("artifact root identity changed")
 	}
 	intent, _, err := inspectArtifactTopology(ctx, stateRoot, path, topology)
 	return intent, err
 }
 
-func inspectArtifactTopology(ctx context.Context, stateRoot, root string, topology ArtifactTopology) (DeletionIntent, []string, error) {
-	intent := DeletionIntent{
+func inspectArtifactTopology(ctx context.Context, stateRoot, root string, topology ArtifactTopology) (fsutil.DeletionIntent, []string, error) {
+	intent := fsutil.DeletionIntent{
 		Format: 1,
 		Path:   root,
 		Dir:    true,
-		Nodes:  map[string]FileIdentity{},
+		Nodes:  map[string]fsutil.FileIdentity{},
 	}
 	if _, err := os.Lstat(root); os.IsNotExist(err) {
 		return intent, nil, nil
@@ -60,7 +62,7 @@ func inspectArtifactTopology(ctx context.Context, stateRoot, root string, topolo
 		if err != nil {
 			return err
 		}
-		if expected, known := topology.Fixed[relative]; known && IdentityOf(info) != expected {
+		if expected, known := topology.Fixed[relative]; known && fsutil.IdentityOf(info) != expected {
 			return fmt.Errorf("historical deletion inode changed: %s", path)
 		}
 		if entry.IsDir() {
@@ -74,7 +76,7 @@ func inspectArtifactTopology(ctx context.Context, stateRoot, root string, topolo
 			}
 			paths = append(paths, path)
 		}
-		intent.Nodes[relative] = IdentityOf(info)
+		intent.Nodes[relative] = fsutil.IdentityOf(info)
 		return nil
 	})
 	if err != nil {

@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/woxQAQ/haven/internal/fsutil"
 	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
 )
 
@@ -20,9 +21,9 @@ type CaptureRawDeletionTarget struct {
 
 // InspectPublishedCaptureRawDeletion owns only the original raw boundary. The
 // independently published snapshot is outside this deletion topology.
-func InspectPublishedCaptureRawDeletion(ctx context.Context, stateRoot string, target CaptureRawDeletionTarget) (DeletionIntent, error) {
+func InspectPublishedCaptureRawDeletion(ctx context.Context, stateRoot string, target CaptureRawDeletionTarget) (fsutil.DeletionIntent, error) {
 	r, operation, boundary, digests := target.Resource, target.OperationID, target.Boundary, target.Digests
-	var empty DeletionIntent
+	var empty fsutil.DeletionIntent
 	raw := filepath.Join(r.Dir, "capture", operation)
 	if !ValidResourceID(r.VMID, "vm-") || r.Dir != filepath.Join(stateRoot, "vms", r.VMID) || !ValidResourceID(operation, "op-") || boundary == nil || boundary.Path != raw || boundary.Parent.Inode == 0 {
 		return empty, fmt.Errorf("published capture raw boundary lacks original identity")
@@ -45,7 +46,7 @@ func InspectPublishedCaptureRawDeletion(ctx context.Context, stateRoot string, t
 			"ch": true,
 		},
 		Files: files,
-		Fixed: map[string]FileIdentity{
+		Fixed: map[string]fsutil.FileIdentity{
 			".": boundary.Parent,
 		},
 	})
@@ -53,7 +54,7 @@ func InspectPublishedCaptureRawDeletion(ctx context.Context, stateRoot string, t
 		return empty, err
 	}
 	for relative := range files {
-		actual, err := DigestFileContext(ctx, filepath.Join(raw, relative))
+		actual, err := fsutil.DigestFileContext(ctx, filepath.Join(raw, relative))
 		if err != nil {
 			return empty, err
 		}
@@ -64,7 +65,7 @@ func InspectPublishedCaptureRawDeletion(ctx context.Context, stateRoot string, t
 	return intent, VerifyPublishedCaptureRawDeletion(intent, raw, boundary)
 }
 
-func VerifyPublishedCaptureRawDeletion(intent DeletionIntent, raw string, boundary *CaptureBoundary) error {
+func VerifyPublishedCaptureRawDeletion(intent fsutil.DeletionIntent, raw string, boundary *CaptureBoundary) error {
 	if intent.Format != 1 || !intent.Dir || intent.Path != raw || boundary == nil || boundary.Path != raw || intent.Nodes["."] != boundary.Parent || len(intent.Nodes) != 5 {
 		return fmt.Errorf("published raw capture receipt changed")
 	}

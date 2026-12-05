@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"reflect"
 
+	"github.com/woxQAQ/haven/internal/fsutil"
 	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
 )
 
@@ -14,7 +15,7 @@ import (
 // prepared private partial files, never execution or publication of those bytes.
 type VMDeletionMember struct {
 	Resource     loomtypes.Resource
-	DiskIdentity *FileIdentity
+	DiskIdentity *fsutil.FileIdentity
 	Materials    *RestoreMaterials
 	Unpublished  bool
 	OperationID  string
@@ -27,7 +28,7 @@ type vmSetTopology struct {
 	path        string
 	directories map[string]bool
 	files       map[string]os.FileMode
-	fixed       map[string]FileIdentity
+	fixed       map[string]fsutil.FileIdentity
 	// required marks the fixed identities whose inode must exist. A partial
 	// restore records the RAM identity at preparation, before the hardlink is
 	// published, so only a copied candidate makes that node mandatory.
@@ -36,8 +37,8 @@ type vmSetTopology struct {
 
 // InspectVMSetDeletion combines only the explicitly supplied version/run plans.
 // The control plane proves this is the complete owned set before calling it.
-func InspectVMSetDeletion(ctx context.Context, stateRoot string, members []VMDeletionMember, captures []CaptureBoundary) (DeletionIntent, []string, error) {
-	var empty DeletionIntent
+func InspectVMSetDeletion(ctx context.Context, stateRoot string, members []VMDeletionMember, captures []CaptureBoundary) (fsutil.DeletionIntent, []string, error) {
+	var empty fsutil.DeletionIntent
 	topology, err := planVMDeletion(stateRoot, members, captures)
 	if err != nil {
 		return empty, nil, err
@@ -59,7 +60,7 @@ func InspectVMSetDeletion(ctx context.Context, stateRoot string, members []VMDel
 // VerifyVMSetDeletion binds a persisted receipt to the same explicit member set
 // that inspection used. An empty receipt stays acceptable because the set was
 // already absent when it was recorded; physical absence is a separate check.
-func VerifyVMSetDeletion(stateRoot string, intent DeletionIntent, members []VMDeletionMember, captures []CaptureBoundary) error {
+func VerifyVMSetDeletion(stateRoot string, intent fsutil.DeletionIntent, members []VMDeletionMember, captures []CaptureBoundary) error {
 	topology, err := planVMDeletion(stateRoot, members, captures)
 	if err != nil {
 		return err
@@ -67,7 +68,7 @@ func VerifyVMSetDeletion(stateRoot string, intent DeletionIntent, members []VMDe
 	return verifyVMSetDeletion(topology, intent)
 }
 
-func verifyVMSetDeletion(topology vmSetTopology, intent DeletionIntent) error {
+func verifyVMSetDeletion(topology vmSetTopology, intent fsutil.DeletionIntent) error {
 	if intent.Format != 1 || !intent.Dir || intent.Path != topology.path {
 		return fmt.Errorf("VM set deletion receipt destination changed")
 	}
@@ -116,10 +117,10 @@ func planVMDeletion(stateRoot string, members []VMDeletionMember, captures []Cap
 			"network-policy.json":   0,
 			"network-removing.json": 0,
 		},
-		fixed:    map[string]FileIdentity{},
+		fixed:    map[string]fsutil.FileIdentity{},
 		required: map[string]bool{},
 	}
-	addFixed := func(path string, identity FileIdentity, present bool) error {
+	addFixed := func(path string, identity fsutil.FileIdentity, present bool) error {
 		if old, ok := topology.fixed[path]; ok && old != identity {
 			return fmt.Errorf("conflicting deletion identities")
 		}

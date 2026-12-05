@@ -13,7 +13,7 @@ import (
 
 	"github.com/woxQAQ/haven/internal/application"
 	"github.com/woxQAQ/haven/internal/errs"
-	"github.com/woxQAQ/haven/internal/loom/storage"
+	"github.com/woxQAQ/haven/internal/fsutil"
 	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
 	"github.com/woxQAQ/haven/internal/machine"
 	"github.com/woxQAQ/haven/internal/testapp"
@@ -330,7 +330,7 @@ func TestHavenSnapshotReopensAfterDirectoryRename(t *testing.T) {
 			after := testutil.AwaitCapture(t, service, accepted.ID)
 			testutil.CapturePublished(t, service, after, point == "artifacts_synced")
 			info, err := os.Lstat(final)
-			if err != nil || storage.IdentityOf(info) != step.State.Boundary.SnapshotDirIdentity || backend.Count("capture") != 1 {
+			if err != nil || fsutil.IdentityOf(info) != step.State.Boundary.SnapshotDirIdentity || backend.Count("capture") != 1 {
 				t.Fatal("capture recovery lost the original directory or repeated capture", err)
 			}
 		})

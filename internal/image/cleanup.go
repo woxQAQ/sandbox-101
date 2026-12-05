@@ -9,8 +9,8 @@ import (
 
 	"github.com/woxQAQ/haven/internal/auth"
 	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/fsutil"
 	"github.com/woxQAQ/haven/internal/image/internal/dbgen"
-	"github.com/woxQAQ/haven/internal/loom/storage"
 	"github.com/woxQAQ/haven/internal/store"
 	"github.com/woxQAQ/haven/internal/workflow"
 )
@@ -29,8 +29,8 @@ type (
 		Cache           *Cache           `json:"cache,omitempty"`
 	}
 	imageCleanupState struct {
-		Phase   string                   `json:"phase"`
-		Intents []storage.DeletionIntent `json:"intents,omitempty"`
+		Phase   string                  `json:"phase"`
+		Intents []fsutil.DeletionIntent `json:"intents,omitempty"`
 	}
 	imageCleanupStep struct {
 		OperationID string

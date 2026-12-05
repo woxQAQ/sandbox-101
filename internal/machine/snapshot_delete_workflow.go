@@ -9,6 +9,7 @@ import (
 	"reflect"
 
 	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/fsutil"
 	"github.com/woxQAQ/haven/internal/loom/storage"
 	"github.com/woxQAQ/haven/internal/machine/internal/dbgen"
 	"github.com/woxQAQ/haven/internal/store"
@@ -189,8 +190,8 @@ func (sd *SnapshotDeletion) checkSnapshotDelete(step SnapshotDeleteStep) error {
 	return err
 }
 
-func (sd *SnapshotDeletion) snapshotDeleteReceipt(step *SnapshotDeleteStep) (storage.DeletionIntent, error) {
-	var intent storage.DeletionIntent
+func (sd *SnapshotDeletion) snapshotDeleteReceipt(step *SnapshotDeleteStep) (fsutil.DeletionIntent, error) {
+	var intent fsutil.DeletionIntent
 	source := step.Input.Source
 	intent, err := store.LoadDeletionReceipt(sd.ctx, sd.store.Database, step.OperationID, "snapshot_delete", source.Snapshot.Dir)
 

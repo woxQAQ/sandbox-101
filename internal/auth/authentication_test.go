@@ -9,8 +9,8 @@ import (
 	"testing"
 
 	"github.com/woxQAQ/haven/internal/auth"
-	"github.com/woxQAQ/haven/internal/credentials"
 	"github.com/woxQAQ/haven/internal/sandbox"
+	"github.com/woxQAQ/haven/internal/store"
 	"github.com/woxQAQ/haven/internal/tenant"
 	"github.com/woxQAQ/haven/internal/testfixture"
 )
@@ -24,12 +24,12 @@ func TestSandboxTokenAuthenticatesByDigest(t *testing.T) {
 	if _, err := db.Exec(`INSERT INTO sandboxes(id,tenant,state,image,vcpus,memory_mib,disk_mib,creation_epoch,created_at,provision_source,last_error,vm_id,instance,snapshot_id) VALUES(?,?,'running','sha256:fixture',1,128,64,'epoch','2026-01-01T00:00:00Z','cold','','vm','instance','')`, id, tenantID); err != nil {
 		t.Fatal(err)
 	}
-	credStore := credentials.NewStore(state.Directory())
+	credStore := store.NewCredentialStore(state.Directory())
 	token, err := credStore.EnsureSandboxToken(id, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = db.Exec("UPDATE sandboxes SET token_digest=? WHERE id=?", credentials.TokenDigest(token), id); err != nil {
+	if _, err = db.Exec("UPDATE sandboxes SET token_digest=? WHERE id=?", auth.TokenDigest(token), id); err != nil {
 		t.Fatal(err)
 	}
 	principal, err := authenticator.Authenticate(context.Background(), token)
@@ -54,7 +54,7 @@ func TestSandboxTokenAuthenticatesByDigest(t *testing.T) {
 	if err = os.Remove(filepath.Join(state.Directory(), "credentials", "sandboxes", id)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = credStore.EnsureSandboxToken(id, credentials.TokenDigest(token)); err == nil {
+	if _, err = credStore.EnsureSandboxToken(id, auth.TokenDigest(token)); err == nil {
 		t.Fatal("missing committed token invented a replacement")
 	}
 	if recreated, err := credStore.EnsureSandboxToken(id, ""); err != nil || recreated == "" {

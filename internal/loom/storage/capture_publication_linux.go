@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/woxQAQ/haven/internal/fsutil"
 )
 
 // ErrCaptureBoundaryChanged means the retained directory proof no longer matches.
@@ -35,7 +37,7 @@ func (c CaptureBoundary) SealPublication(directory string, manifest []byte) erro
 	if err := verifySnapshotDirectory(directory, c.SnapshotDirIdentity); err != nil {
 		return err
 	}
-	if err := atomicWrite(filepath.Join(directory, "manifest.json"), manifest, 0o600); err != nil {
+	if err := fsutil.AtomicWrite(filepath.Join(directory, "manifest.json"), manifest, 0o600); err != nil {
 		return err
 	}
 	if err := SealTree(directory); err != nil {

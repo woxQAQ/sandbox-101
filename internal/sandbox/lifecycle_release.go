@@ -186,7 +186,6 @@ func (l *Lifecycle) admitPausedRelease(ctx context.Context, admission *Lifecycle
 		return empty, err
 	}
 	parent.Status = "succeeded"
-	l.registry.DropSandboxSecrets(input.Sandbox.ID)
 	return parent, nil
 }
 

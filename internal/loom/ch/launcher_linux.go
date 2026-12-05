@@ -13,9 +13,9 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/woxQAQ/haven/internal/fsutil"
 	"github.com/woxQAQ/haven/internal/loom/erofs"
 	loomnet "github.com/woxQAQ/haven/internal/loom/net"
-	"github.com/woxQAQ/haven/internal/loom/storage"
 	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
 )
 
@@ -36,7 +36,7 @@ func InternalLaunch(specPath string) error {
 		return fmt.Errorf("internal launcher requires root")
 	}
 	var s launchSpec
-	if err := storage.ReadJSON(specPath, &s); err != nil {
+	if err := fsutil.ReadJSON(specPath, &s); err != nil {
 		return err
 	}
 	if s.UID == 0 || s.GID == 0 {
@@ -56,7 +56,7 @@ func InternalLaunch(specPath string) error {
 	if err != nil {
 		return err
 	}
-	if err = storage.WriteJSON(
+	if err = fsutil.WriteJSON(
 		filepath.Join(s.Resource.RunDir, "process.json"),
 		processReceipt{
 			Instance:  s.Resource.Instance,

@@ -46,9 +46,6 @@ func (l *Lifecycle) AdmitResume(ctx context.Context, principal auth.Principal, k
 	if !settings.PausedUntil.IsZero() && !time.Now().Before(settings.PausedUntil) {
 		return empty, fmt.Errorf("%w: paused sandbox expired", errs.ErrConflict)
 	}
-	if l.admissionPolicy.CredentialsMissing(sandboxRecord.ID, settings) {
-		return empty, fmt.Errorf("%w: host credentials must be supplied again before resume", errs.ErrConflict)
-	}
 	source, err := l.proofs.Snapshots().LoadSnapshotSourceForRestore(ctx, l.store.Database, sandboxRecord.TenantID, sandboxRecord.SnapshotID)
 	if err != nil {
 		return empty, err
@@ -73,7 +70,7 @@ func (l *Lifecycle) AdmitResume(ctx context.Context, principal auth.Principal, k
 	input := LifecycleInput{
 		RequestTenantID: principal.TenantID,
 		OwnerTenantID:   sandboxRecord.TenantID,
-		Command:         workflow.SanitizedCommand(command),
+		Command:         command,
 		Sandbox:         sandboxRecord,
 		Settings:        settings,
 		Source: workflow.StepInputRef{

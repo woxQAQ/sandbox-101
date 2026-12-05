@@ -11,9 +11,9 @@ import (
 	"testing"
 
 	"github.com/woxQAQ/haven/internal/api"
-	"github.com/woxQAQ/haven/internal/localuds"
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
+	"github.com/woxQAQ/haven/internal/unixsock"
 	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/types"
 )
@@ -83,7 +83,7 @@ func (cancelDuringCustody) Notify(string) <-chan struct{} {
 
 func adminPeer(t *testing.T) context.Context {
 	t.Helper()
-	listener, err := localuds.Open(filepath.Join(t.TempDir(), "manage.sock"))
+	listener, err := unixsock.ListenPrivate(filepath.Join(t.TempDir(), "manage.sock"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,5 +98,5 @@ func adminPeer(t *testing.T) context.Context {
 		t.Fatal(err)
 	}
 	defer conn.Close()
-	return localuds.PeerContext(t.Context(), conn)
+	return api.LocalPeerContext(t.Context(), conn)
 }

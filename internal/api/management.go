@@ -8,7 +8,6 @@ import (
 	"github.com/woxQAQ/haven/internal/auth"
 	"github.com/woxQAQ/haven/internal/gc"
 	"github.com/woxQAQ/haven/internal/image"
-	"github.com/woxQAQ/haven/internal/localuds"
 	"github.com/woxQAQ/haven/internal/supply"
 	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/types"
@@ -34,7 +33,7 @@ func NewManagement(services ManagementServices) http.Handler {
 	router.UseRawPath = true
 	_ = router.SetTrustedProxies(nil)
 	router.Use(noStore, func(c *gin.Context) {
-		if !localuds.Authorized(c.Request.Context()) {
+		if !authorizedLocalPeer(c.Request.Context()) {
 			c.AbortWithStatusJSON(http.StatusForbidden, types.ApiError{
 				Code:    types.CodeForbidden,
 				Message: "local administrator peer required",

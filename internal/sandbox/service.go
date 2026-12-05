@@ -5,7 +5,6 @@ import (
 	"context"
 
 	"github.com/woxQAQ/haven/internal/auth"
-	"github.com/woxQAQ/haven/internal/ephemeral"
 	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
 	"github.com/woxQAQ/haven/internal/machine"
 	"github.com/woxQAQ/haven/internal/store"
@@ -41,7 +40,7 @@ type Sandboxes struct {
 	sandboxConfigLocks     *workflow.KeyedLocks[string]
 	dispatcher             *workflow.Dispatcher
 	admissionGate          workflow.AdmissionGate
-	registry               *ephemeral.Registry
+	connections            ConnectionRevoker
 	snapshotProofs         machine.SnapshotProofs
 	identity               *workflow.RetryIdentity
 	admissionPolicy        *AdmissionPolicy
@@ -64,7 +63,7 @@ func NewSandboxes(state *store.State, dependencies SandboxDependencies) *Sandbox
 		sandboxConfigLocks:     dependencies.SandboxConfigLocks,
 		dispatcher:             rt.Dispatcher,
 		admissionGate:          rt.AdmissionGate,
-		registry:               dependencies.Registry,
+		connections:            dependencies.Connections,
 		snapshotProofs:         dependencies.SnapshotProofs,
 		identity:               rt.RetryIdentity,
 		admissionPolicy:        dependencies.AdmissionPolicy,

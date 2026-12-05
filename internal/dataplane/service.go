@@ -14,7 +14,6 @@ import (
 	"net"
 	"sync"
 
-	"github.com/woxQAQ/haven/internal/ephemeral"
 	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
 	"github.com/woxQAQ/haven/internal/sandbox"
 	"github.com/woxQAQ/haven/internal/store"
@@ -40,12 +39,10 @@ type PlaneOptions struct {
 }
 
 type PlaneDependencies struct {
-	RegistrationMu        *sync.Mutex
 	SandboxLifecycleLocks *workflow.KeyedLocks[string]
 	SandboxConfigLocks    *workflow.KeyedLocks[string]
 	Lifetime              *workflow.Lifetime
-	Registry              *ephemeral.Registry
-	AdmissionPolicy       *sandbox.AdmissionPolicy
+	Connections           *Connections
 	Sandboxes             *sandbox.Sandboxes
 	Lifecycle             *sandbox.Lifecycle
 	OperationMonitor      *workflow.Monitor
@@ -61,14 +58,14 @@ type Plane struct {
 	sandboxLifecycleLocks *workflow.KeyedLocks[string]
 	sandboxConfigLocks    *workflow.KeyedLocks[string]
 	wakeupLocks           workflow.KeyedLocks[string]
-	registrationMu        *sync.Mutex
-	registry              *ephemeral.Registry
+	connections           *Connections
+	bindingErrorsMu       sync.Mutex
+	bindingErrors         map[string]error
 	epoch                 string
 	// previewKey signs preview capability URLs for this process only. Restart
 	// invalidates every issued link until re-issuance.
 	previewKey       []byte
 	catalog          *sandbox.Catalog
-	admissionPolicy  *sandbox.AdmissionPolicy
 	sandboxes        *sandbox.Sandboxes
 	lifecycle        *sandbox.Lifecycle
 	operationMonitor *workflow.Monitor
@@ -83,12 +80,11 @@ func NewPlane(state *store.State, dependencies PlaneDependencies, options PlaneO
 		lifetime:              dependencies.Lifetime,
 		sandboxLifecycleLocks: dependencies.SandboxLifecycleLocks,
 		sandboxConfigLocks:    dependencies.SandboxConfigLocks,
-		registrationMu:        dependencies.RegistrationMu,
-		registry:              dependencies.Registry,
+		connections:           dependencies.Connections,
+		bindingErrors:         make(map[string]error),
 		epoch:                 options.Epoch,
 		previewKey:            newProcessKey(),
 		catalog:               sandbox.NewCatalog(state.Database()),
-		admissionPolicy:       dependencies.AdmissionPolicy,
 		sandboxes:             dependencies.Sandboxes,
 		lifecycle:             dependencies.Lifecycle,
 		operationMonitor:      dependencies.OperationMonitor,

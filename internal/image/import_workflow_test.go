@@ -22,9 +22,9 @@ import (
 
 	"github.com/woxQAQ/haven/internal/auth"
 	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/fsutil"
 	"github.com/woxQAQ/haven/internal/image"
 	"github.com/woxQAQ/haven/internal/loom/erofs"
-	"github.com/woxQAQ/haven/internal/loom/storage"
 	"github.com/woxQAQ/haven/internal/store"
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
@@ -540,7 +540,7 @@ func TestActualMergedOCIExplicitSelectionAndVerification(t *testing.T) {
 	}
 	os.Chmod(root, 0o444)
 	m := cloneImageManifest(t, original)
-	m.Files["root.erofs"], _ = storage.DigestFile(root)
+	m.Files["root.erofs"], _ = fsutil.DigestFile(root)
 	if err := m.Verify(dir, image); err == nil {
 		t.Fatal("non-EROFS bytes accepted with matching checksum")
 	}
@@ -767,7 +767,7 @@ func TestHavenActualOCIImportRejectsReplacedOutput(t *testing.T) {
 		if entry.IsDir() {
 			t.Fatal("unexpected output directory")
 		}
-		if err = storage.CopyFile(filepath.Join(original, entry.Name()), filepath.Join(output, entry.Name()), 0o400); err != nil {
+		if err = fsutil.CopyFile(filepath.Join(original, entry.Name()), filepath.Join(output, entry.Name()), 0o400); err != nil {
 			t.Fatal(err)
 		}
 	}

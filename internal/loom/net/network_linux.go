@@ -20,7 +20,7 @@ import (
 	"github.com/vishvananda/netns"
 	"golang.org/x/sys/unix"
 
-	"github.com/woxQAQ/haven/internal/loom/storage"
+	"github.com/woxQAQ/haven/internal/fsutil"
 	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
 )
 
@@ -58,7 +58,7 @@ var tapMAC = net.HardwareAddr{0x02, 0x00, 0x00, 0x00, 0x00, 0x01}
 // and presence of the host nftables admission sets over netlink.
 func (m Manager) CheckHostPolicy(_ context.Context) error {
 	var p HostPolicy
-	if err := storage.ReadJSON(m.HostPolicyPath, &p); err != nil {
+	if err := fsutil.ReadJSON(m.HostPolicyPath, &p); err != nil {
 		return fmt.Errorf("host policy receipt required: %v", err)
 	}
 	if p.Version != 1 || !p.StorageQuota || !p.NetworkQuotas {
@@ -83,7 +83,7 @@ func (m Manager) Prepare(ctx context.Context, r loomtypes.Resource) error {
 	ns, host, peer, mapped, hostIP, peerIP := Names(r)
 	receiptPath := filepath.Join(r.Dir, "network.json")
 	var receipt networkReceipt
-	if err := storage.ReadJSON(receiptPath, &receipt); err == nil {
+	if err := fsutil.ReadJSON(receiptPath, &receipt); err == nil {
 		_, err = m.Inspect(ctx, r)
 		return err
 	} else if !errors.Is(err, os.ErrNotExist) {
@@ -222,7 +222,7 @@ func (m Manager) Prepare(ctx context.Context, r loomtypes.Resource) error {
 		Token: r.NetworkToken,
 		Inode: st.Sys().(*syscall.Stat_t).Ino,
 	}
-	return storage.WriteJSON(receiptPath, receipt)
+	return fsutil.WriteJSON(receiptPath, receipt)
 }
 
 func linkIsUp(link netlink.Link) bool {
@@ -234,7 +234,7 @@ func linkIsUp(link netlink.Link) bool {
 func (m Manager) Inspect(_ context.Context, r loomtypes.Resource) (bool, error) {
 	ns, host, peer, _, _, _ := Names(r)
 	var receipt networkReceipt
-	err := storage.ReadJSON(filepath.Join(r.Dir, "network.json"), &receipt)
+	err := fsutil.ReadJSON(filepath.Join(r.Dir, "network.json"), &receipt)
 	if errors.Is(err, os.ErrNotExist) {
 		if _, x := os.Stat(netnsPath(ns)); os.IsNotExist(x) {
 			return false, nil
@@ -245,7 +245,7 @@ func (m Manager) Inspect(_ context.Context, r loomtypes.Resource) (bool, error) 
 		return false, err
 	}
 	var removing networkReceipt
-	if x := storage.ReadJSON(filepath.Join(r.Dir, "network-removing.json"), &removing); x == nil {
+	if x := fsutil.ReadJSON(filepath.Join(r.Dir, "network-removing.json"), &removing); x == nil {
 		if removing != receipt {
 			return false, errors.New("network cleanup receipt mismatch")
 		}
@@ -430,7 +430,7 @@ func (m Manager) SetEnabled(ctx context.Context, r loomtypes.Resource, enable bo
 			return err
 		}
 		var installed networkPolicyReceipt
-		if err := storage.ReadJSON(filepath.Join(r.Dir, "network-policy.json"), &installed); err != nil {
+		if err := fsutil.ReadJSON(filepath.Join(r.Dir, "network-policy.json"), &installed); err != nil {
 			return fmt.Errorf("direct policy receipt required: %v", err)
 		}
 		if installed.Policy == nil {
@@ -516,7 +516,7 @@ func (m Manager) SetEnabled(ctx context.Context, r loomtypes.Resource, enable bo
 func (m Manager) Remove(ctx context.Context, r loomtypes.Resource) error {
 	ns, host, _, mapped, _, _ := Names(r)
 	var receipt networkReceipt
-	if err := storage.ReadJSON(filepath.Join(r.Dir, "network.json"), &receipt); errors.Is(err, os.ErrNotExist) {
+	if err := fsutil.ReadJSON(filepath.Join(r.Dir, "network.json"), &receipt); errors.Is(err, os.ErrNotExist) {
 		_, err = m.Inspect(ctx, r)
 		return err
 	} else if err != nil {
@@ -532,12 +532,12 @@ func (m Manager) Remove(ctx context.Context, r loomtypes.Resource) error {
 		if err = m.SetEnabled(ctx, r, false); err != nil {
 			return err
 		}
-		if err = storage.WriteJSON(marker, receipt); err != nil {
+		if err = fsutil.WriteJSON(marker, receipt); err != nil {
 			return err
 		}
 	}
 	var saved networkReceipt
-	if err := storage.ReadJSON(marker, &saved); err != nil {
+	if err := fsutil.ReadJSON(marker, &saved); err != nil {
 		return err
 	}
 	if saved != receipt {
@@ -616,7 +616,7 @@ func (m Manager) Remove(ctx context.Context, r loomtypes.Resource) error {
 	if err := os.Remove(filepath.Join(r.Dir, "network.json")); err != nil && !os.IsNotExist(err) {
 		return err
 	}
-	return storage.SyncDir(r.Dir)
+	return fsutil.SyncDir(r.Dir)
 }
 
 func namespacePolicyHash(r loomtypes.Resource) (string, error) {
@@ -654,7 +654,7 @@ func (m Manager) InstallPolicy(ctx context.Context, r loomtypes.Resource, p *loo
 		return err
 	}
 	var nsReceipt networkReceipt
-	if err = storage.ReadJSON(filepath.Join(r.Dir, "network.json"), &nsReceipt); err != nil {
+	if err = fsutil.ReadJSON(filepath.Join(r.Dir, "network.json"), &nsReceipt); err != nil {
 		return err
 	}
 	// A new key with an identical policy is a verified no-op. Stale receipts or
@@ -677,7 +677,7 @@ func (m Manager) InstallPolicy(ctx context.Context, r loomtypes.Resource, p *loo
 	if err != nil {
 		return err
 	}
-	return storage.WriteJSON(
+	return fsutil.WriteJSON(
 		filepath.Join(r.Dir, "network-policy.json"),
 		networkPolicyReceipt{
 			Version:   1,
@@ -699,11 +699,11 @@ func (m Manager) VerifyPolicy(ctx context.Context, r loomtypes.Resource, p *loom
 		return err
 	}
 	var receipt networkPolicyReceipt
-	if err := storage.ReadJSON(filepath.Join(r.Dir, "network-policy.json"), &receipt); err != nil {
+	if err := fsutil.ReadJSON(filepath.Join(r.Dir, "network-policy.json"), &receipt); err != nil {
 		return fmt.Errorf("network policy receipt unavailable: %v", err)
 	}
 	var nsReceipt networkReceipt
-	if err := storage.ReadJSON(filepath.Join(r.Dir, "network.json"), &nsReceipt); err != nil {
+	if err := fsutil.ReadJSON(filepath.Join(r.Dir, "network.json"), &nsReceipt); err != nil {
 		return err
 	}
 	if receipt.Version != 1 || r.Instance == "" || receipt.Instance != r.Instance || receipt.Namespace != nsReceipt ||

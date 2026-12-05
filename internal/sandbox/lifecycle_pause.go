@@ -72,7 +72,7 @@ func (l *Lifecycle) runPause(step LifecycleStep) error {
 	if step.State.Phase != "captured" {
 		return fmt.Errorf("unsupported pause phase")
 	}
-	l.registry.CloseSandboxConnections(step.Input.Sandbox.ID)
+	l.connections.CloseSandboxConnections(step.Input.Sandbox.ID)
 	if err = l.activations.RevokeEgressBinding(step.Input.Sandbox.ID); err != nil {
 		return err
 	}

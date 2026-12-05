@@ -3,8 +3,10 @@ package workflows_test
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -37,6 +39,18 @@ func TestHavenBackupRecoveryFence(t *testing.T) {
 	}).Claim(t, "running", nil, egress.Policy{
 		Mode: "none",
 	})
+	secretVersion, err := service.State.Credentials().WriteSecretVersion("tenant", map[string]store.SecretEntry{
+		"API_KEY": {
+			Value: "fixture-node-private-secret",
+			Hosts: []string{
+				"api.example.test",
+			},
+			Header: "X-API-Key",
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	faults.Set(func(point string) error {
 		if point == "admission_committed" {
 			return errs.ErrInterrupted
@@ -49,8 +63,11 @@ func TestHavenBackupRecoveryFence(t *testing.T) {
 		"fixture proxy authorized",
 		"fixture credential substituted",
 	} {
-		if err := service.Audits.Audit(ctx, map[string]string{
-			"event": event,
+		if err := service.Audit.Record(egress.AuditEvent{
+			TenantID:  "tenant",
+			SandboxID: running.Result.SandboxID,
+			Action:    "inject",
+			Reason:    event,
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -78,10 +95,21 @@ func TestHavenBackupRecoveryFence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	for name := range point.Files {
+		if strings.Contains(name, "secrets") || strings.Contains(name, secretVersion) {
+			t.Fatalf("offline backup exported node-private credential secret %q", name)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(destination, "credentials", "secrets", secretVersion)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("offline backup copied secret file to %s: %v", destination, err)
+	}
 	restore := filepath.Join(t.TempDir(), "restored")
 	restored, err := application.RestoreBackup(ctx, restore, destination)
 	if err != nil || !reflect.DeepEqual(point, restored) {
 		t.Fatal(point, restored, err)
+	}
+	if _, err := os.Stat(filepath.Join(restore, "credentials", "secrets", secretVersion)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("restore materialized secret file in %s: %v", restore, err)
 	}
 	runtime := testfixture.NewColdRuntime()
 	options := service.Options

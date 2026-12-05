@@ -10,8 +10,8 @@ import (
 
 	"github.com/woxQAQ/haven/internal/auth"
 	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/fsutil"
 	"github.com/woxQAQ/haven/internal/image"
-	"github.com/woxQAQ/haven/internal/loom/storage"
 	"github.com/woxQAQ/haven/internal/machine"
 	"github.com/woxQAQ/haven/internal/sandbox/internal/dbgen"
 	"github.com/woxQAQ/haven/internal/store"
@@ -33,17 +33,10 @@ func (f *Forks) AdmitFork(ctx context.Context, principal auth.Principal, key str
 	unlock := f.tenantIdempotencyLocks.Lock(principal.TenantID, key)
 	defer unlock()
 	if acceptedOperation, found, err := f.resumeIfAccepted(ctx, principal, key, command); found || err != nil {
-		if found && err == nil && !workflow.IsTerminal(acceptedOperation.Status) {
-			group, lookup := LoadFork(ctx, f.store.Database, acceptedOperation.ID)
-			if lookup != nil {
-				return acceptedOperation, lookup
-			}
-			f.forkSecrets(group)
-		}
 		return acceptedOperation, err
 	}
 	// Keep the submitted count and policy before applying defaults or inheritance.
-	submitted := workflow.SanitizedCommand(command)
+	submitted := command
 	if f.opts.Guest == nil {
 		return empty, errs.InvalidInput("fork requires guest effects")
 	}
@@ -172,7 +165,7 @@ func (f *Forks) AdmitFork(ctx context.Context, principal auth.Principal, key str
 	if input.Snapshot != nil {
 		parent.Result.SnapshotID = input.Snapshot.Snapshot.ID
 	}
-	free, err := storage.FreeBytes(f.store.Directory)
+	free, err := fsutil.FreeBytes(f.store.Directory)
 	if err != nil {
 		return empty, err
 	}
@@ -207,7 +200,6 @@ func (f *Forks) AdmitFork(ctx context.Context, principal auth.Principal, key str
 			return empty, err
 		}
 	}
-	f.registry.SetOperationSecrets(parent.ID, prepared.Secrets)
 	if err = f.fault("fork_admitted"); err != nil {
 		return parent, err
 	}

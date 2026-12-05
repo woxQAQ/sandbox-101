@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"reflect"
 
+	"github.com/woxQAQ/haven/internal/fsutil"
 	"github.com/woxQAQ/haven/internal/loom/storage"
 	"github.com/woxQAQ/haven/internal/machine"
 	"github.com/woxQAQ/haven/internal/store"
@@ -49,9 +50,9 @@ func (cd *CaptureDiscard) inspectCaptureDiscardSource(step CaptureDiscardStep) e
 	return cd.inspectStoppedGenerations(append(history, step.Input.Source.Input.Source))
 }
 
-func (cd *CaptureDiscard) captureDiscardReceipts(step *CaptureDiscardStep) ([]storage.DeletionIntent, error) {
+func (cd *CaptureDiscard) captureDiscardReceipts(step *CaptureDiscardStep) ([]fsutil.DeletionIntent, error) {
 	paths := captureDiscardPaths(*step)
-	var intents []storage.DeletionIntent
+	var intents []fsutil.DeletionIntent
 	missing := 0
 	for _, path := range paths {
 		intent, err := store.LoadDeletionReceipt(cd.ctx, cd.store.Database, step.OperationID, "capture_discard", path)

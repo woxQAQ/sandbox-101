@@ -11,9 +11,9 @@ import (
 
 	"github.com/woxQAQ/haven/internal/auth"
 	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/fsutil"
 	"github.com/woxQAQ/haven/internal/image/internal/dbgen"
 	"github.com/woxQAQ/haven/internal/loom/erofs"
-	"github.com/woxQAQ/haven/internal/loom/storage"
 	"github.com/woxQAQ/haven/internal/store"
 	"github.com/woxQAQ/haven/internal/workflow"
 )
@@ -114,7 +114,7 @@ func (i *Images) AdmitImport(ctx context.Context, principal auth.Principal, key 
 			if err != nil {
 				return err
 			}
-			available, err := storage.FreeBytes(i.directory)
+			available, err := fsutil.FreeBytes(i.directory)
 			if err != nil {
 				return err
 			}

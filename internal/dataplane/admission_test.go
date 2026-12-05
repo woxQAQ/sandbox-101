@@ -11,7 +11,6 @@ import (
 	"github.com/woxQAQ/haven/internal/auth"
 	"github.com/woxQAQ/haven/internal/dataplane"
 	"github.com/woxQAQ/haven/internal/egress"
-	"github.com/woxQAQ/haven/internal/ephemeral"
 	"github.com/woxQAQ/haven/internal/errs"
 	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
 	"github.com/woxQAQ/haven/internal/sandbox"
@@ -20,7 +19,6 @@ import (
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
 	"github.com/woxQAQ/haven/internal/workflow"
-	"github.com/woxQAQ/haven/types"
 )
 
 func TestHavenDataReadinessRenewsWithoutRenewingAttachedStreams(t *testing.T) {
@@ -90,9 +88,9 @@ func TestHavenDataReadinessRenewsWithoutRenewingAttachedStreams(t *testing.T) {
 	}
 	// Keep both endpoints registered across multiple enforcement intervals.
 	select {
-	case <-upstream.(*ephemeral.Connection).Done():
+	case <-upstream.(*dataplane.Connection).Done():
 		t.Fatal("valid upstream was revoked during lease enforcement")
-	case <-downstream.(*ephemeral.Connection).Done():
+	case <-downstream.(*dataplane.Connection).Done():
 		t.Fatal("valid downstream was revoked during lease enforcement")
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
@@ -130,10 +128,8 @@ func TestHavenDownstreamHandoffRetainsOriginalConfiguration(t *testing.T) {
 		Policy: egress.Policy{
 			Mode: "none",
 		},
-		Env: map[string]types.EnvVar{
-			"VERSION": {
-				Value: "next",
-			},
+		Env: map[string]string{
+			"VERSION": "next",
 		},
 	}); err != nil {
 		t.Fatal(err)
@@ -207,10 +203,8 @@ func TestHavenDataAdmissionRepeatsFinalGuard(t *testing.T) {
 				if _, err = service.CommandAdmission.Execute(ctx, principal, "configure", workflow.Intent{
 					Action:    "configure",
 					SandboxID: sandboxView.ID,
-					Env: map[string]types.EnvVar{
-						"REVISION": {
-							Value: "new",
-						},
+					Env: map[string]string{
+						"REVISION": "new",
 					},
 					Policy: egress.Policy{
 						Mode: "none",

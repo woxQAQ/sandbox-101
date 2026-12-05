@@ -10,7 +10,6 @@ import (
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
-	"github.com/woxQAQ/haven/types"
 )
 
 func TestHavenClaimDelivery(t *testing.T) {
@@ -18,10 +17,8 @@ func TestHavenClaimDelivery(t *testing.T) {
 	service, runtime, guest, _ := testapp.SandboxFixture(t)
 	acceptedOperation := (testfixture.SandboxClaims{
 		App: service,
-	}).Claim(t, "claim", map[string]types.EnvVar{
-		"VISIBLE": {
-			Value: "guest-value",
-		},
+	}).Claim(t, "claim", map[string]string{
+		"VISIBLE": "guest-value",
 	}, egress.Policy{
 		Mode: "none",
 	})

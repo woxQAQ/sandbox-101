@@ -18,8 +18,8 @@ import (
 	"github.com/opencontainers/image-spec/specs-go"
 	v1 "github.com/opencontainers/image-spec/specs-go/v1"
 
+	"github.com/woxQAQ/haven/internal/fsutil"
 	"github.com/woxQAQ/haven/internal/loom/erofs"
-	"github.com/woxQAQ/haven/internal/loom/storage"
 )
 
 func RequireEROFS(t *testing.T) {
@@ -194,12 +194,12 @@ func PutOCIManifest(t *testing.T, layout, variant string, layers []OCILayerFixtu
 	manifest.Config = PutOCIBlob(t, layout, b, v1.MediaTypeImageConfig)
 	b, _ = json.Marshal(manifest)
 	desc := PutOCIBlob(t, layout, b, v1.MediaTypeImageManifest)
-	if err := storage.WriteJSON(filepath.Join(layout, "oci-layout"), v1.ImageLayout{
+	if err := fsutil.WriteJSON(filepath.Join(layout, "oci-layout"), v1.ImageLayout{
 		Version: "1.0.0",
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := storage.WriteJSON(
+	if err := fsutil.WriteJSON(
 		filepath.Join(layout, "index.json"),
 		v1.Index{
 			Versioned: specs.Versioned{

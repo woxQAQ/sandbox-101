@@ -11,11 +11,11 @@ import (
 	"github.com/woxQAQ/haven/internal/auth"
 	"github.com/woxQAQ/haven/internal/egress"
 	sandboxpkg "github.com/woxQAQ/haven/internal/sandbox"
+	"github.com/woxQAQ/haven/internal/store"
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
 	"github.com/woxQAQ/haven/internal/workflow"
-	"github.com/woxQAQ/haven/types"
 )
 
 func TestHavenResumeActivationHandoffRejectsSQL(t *testing.T) {
@@ -108,33 +108,28 @@ func TestHavenResumeActivationHandoffRejectsSQL(t *testing.T) {
 func TestHavenSecretRestart(t *testing.T) {
 	testutil.ParallelLifecycle(t)
 	service, runtime, guest, manager := testapp.SandboxFixture(t)
-	secretFlag := false
 	const secret = "fixture-host-value-never-a-real-credential"
-	env := map[string]types.EnvVar{
+	env := map[string]string{
+		"VISIBLE": "guest-ok",
+	}
+	entries := map[string]store.SecretEntry{
 		"TOKEN": {
-			Guest: &secretFlag,
-			Inject: &egress.Injection{
-				Hosts: []string{
-					"api.example.com",
-				},
-				Header:      "Authorization",
-				Placeholder: "placeholder",
+			Value: secret,
+			Hosts: []string{
+				"api.example.com",
 			},
+			Header:      "Authorization",
+			Placeholder: "placeholder",
 		},
 	}
 	acceptedOperation := (testfixture.SandboxClaims{
 		App: service,
-	}).VersionedClaim(t, "secret-claim", env, map[string]string{
-		"TOKEN": secret,
-	}, egress.Policy{
+	}).VersionedClaim(t, "secret-claim", env, entries, egress.Policy{
 		Mode: "proxy",
 	})
-	var dbgGen, dbgDel string
-	var dbgSec int
-	_ = service.State.Database().QueryRow("SELECT settings_generation, json_array_length(json_extract(CAST(settings AS TEXT),'$.secrets')) FROM sandboxes WHERE id=?", acceptedOperation.Result.SandboxID).Scan(&dbgGen, &dbgSec)
-	t.Logf("claim settings row gen=%s del=%q secrets=%v", dbgGen, dbgDel, dbgSec)
-	claimSettings, _ := sandboxpkg.LoadSettings(context.Background(), service.State.Database(), acceptedOperation.Result.SandboxID)
-	t.Logf("claim settings env=%v secrets=%v version=%q", claimSettings.Env, len(claimSettings.Secrets), claimSettings.CredentialsVersion)
+	if len(guest.Activations) != 1 || guest.Activations[0].Env["TOKEN"] != "placeholder" || guest.Activations[0].Env["VISIBLE"] != "guest-ok" {
+		t.Fatalf("guest activation did not receive derived placeholder and visible env: %+v", guest.Activations)
+	}
 	for _, activation := range guest.Activations {
 		for _, value := range activation.Env {
 			if strings.Contains(value, secret) {
@@ -209,20 +204,25 @@ func TestHavenSecretRestart(t *testing.T) {
 	}
 	// Switching to another credential version is a different request: the
 	// new configuration takes a fresh idempotency identity.
-	replacementVersion, err := restarted.State.Credentials().WriteSecretVersion("tenant", map[string]string{
-		"TOKEN": "different-useless-value",
+	replacementVersion, err := restarted.State.Credentials().WriteSecretVersion("tenant", map[string]store.SecretEntry{
+		"TOKEN": {
+			Value: "different-useless-value",
+			Hosts: []string{
+				"api.example.com",
+			},
+			Header:      "Authorization",
+			Placeholder: "placeholder",
+		},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	changed := env
-	changed["TOKEN"] = env["TOKEN"]
 	configuredAgain, err := restarted.Sandboxes.AdmitConfigure(context.Background(), auth.Principal{
 		TenantID: "tenant",
 	}, "resupply-2", workflow.Intent{
 		Action:             "configure",
 		SandboxID:          acceptedOperation.Result.SandboxID,
-		Env:                changed,
+		Env:                env,
 		CredentialsVersion: replacementVersion,
 		Policy: egress.Policy{
 			Mode: "proxy",
@@ -252,6 +252,5 @@ func claimCredentialsVersion(t *testing.T, service *application.App, sandboxID s
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Logf("debug settings env=%v secrets=%v version=%q", settings.Env, len(settings.Secrets), settings.CredentialsVersion)
 	return settings.CredentialsVersion
 }

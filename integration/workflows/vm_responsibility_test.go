@@ -13,8 +13,8 @@ import (
 
 	"github.com/woxQAQ/haven/internal/application"
 	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/fsutil"
 	"github.com/woxQAQ/haven/internal/image"
-	"github.com/woxQAQ/haven/internal/loom/storage"
 	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
 	"github.com/woxQAQ/haven/internal/machine"
 	"github.com/woxQAQ/haven/internal/store"
@@ -154,7 +154,7 @@ func TestHavenStepMissingSourceAndQuotaRetainState(t *testing.T) {
 				manifest.Tools = map[string]string{
 					"unexpected": "fixture",
 				}
-				if err = storage.WriteJSON(filepath.Join(service.State.Directory(), "images", manifest.Digest[7:], "image.json"), manifest); err != nil {
+				if err = fsutil.WriteJSON(filepath.Join(service.State.Directory(), "images", manifest.Digest[7:], "image.json"), manifest); err != nil {
 					t.Fatal(err)
 				}
 			}

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/fsutil"
 	"github.com/woxQAQ/haven/internal/image"
 	"github.com/woxQAQ/haven/internal/loom/storage"
 	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
@@ -240,7 +241,7 @@ func (c *Captures) runCapture(step machine.CaptureStep) (runErr error) {
 		if err = c.backend.Capture(c.ctx, r, filepath.Join(boundary.Path, "ch")); err != nil {
 			return c.failCapture(&step, err)
 		}
-		if err = storage.CopyFile(r.Disk, filepath.Join(boundary.Path, "publication", "disk.raw"), 0o600); err != nil {
+		if err = fsutil.CopyFile(r.Disk, filepath.Join(boundary.Path, "publication", "disk.raw"), 0o600); err != nil {
 			return c.failCapture(&step, err)
 		}
 		next = step.State

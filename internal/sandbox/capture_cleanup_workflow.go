@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"reflect"
 
+	"github.com/woxQAQ/haven/internal/fsutil"
 	"github.com/woxQAQ/haven/internal/loom/storage"
 	"github.com/woxQAQ/haven/internal/machine"
 	"github.com/woxQAQ/haven/internal/store"
@@ -65,8 +66,8 @@ func (cc *CaptureCleanup) checkCaptureRaw(step CaptureCleanupStep) error {
 	return err
 }
 
-func (cc *CaptureCleanup) captureRawReceipt(step *CaptureCleanupStep) (storage.DeletionIntent, error) {
-	var intent storage.DeletionIntent
+func (cc *CaptureCleanup) captureRawReceipt(step *CaptureCleanupStep) (fsutil.DeletionIntent, error) {
+	var intent fsutil.DeletionIntent
 	capture := step.Input.Capture
 	raw := capture.State.Boundary.Path
 	intent, err := store.LoadDeletionReceipt(cc.ctx, cc.store.Database, step.OperationID, "capture_cleanup", raw)
@@ -168,7 +169,7 @@ func (cc *CaptureCleanup) runCaptureCleanup(step CaptureCleanupStep) error {
 	return cc.completeCaptureRaw(step, intent)
 }
 
-func (cc *CaptureCleanup) completeCaptureRaw(step CaptureCleanupStep, intent storage.DeletionIntent) error {
+func (cc *CaptureCleanup) completeCaptureRaw(step CaptureCleanupStep, intent fsutil.DeletionIntent) error {
 	return store.WithWriteTx(cc.ctx, cc.store.Database, func(tx *sql.Tx) error {
 		if err := cc.captureRawProof(tx, step); err != nil {
 			return err

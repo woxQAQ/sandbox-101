@@ -3,11 +3,11 @@ package workflow
 import (
 	"context"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"time"
 
-	"github.com/woxQAQ/haven/internal/errs"
 	"github.com/woxQAQ/haven/types"
 )
 
@@ -15,22 +15,22 @@ import (
 // Its JSON encoding is frozen as the durable request document; equal retries
 // must produce equal encodings.
 type Intent struct {
-	ObservedGeneration string                  `json:"observed_generation,omitempty"`
-	Action             string                  `json:"action"`
-	SandboxID          string                  `json:"sandbox_id,omitempty"`
-	CheckpointID       string                  `json:"checkpoint_id,omitempty"`
-	Image              string                  `json:"image,omitempty"`
-	Shape              types.Shape             `json:"shape"`
-	SnapshotID         string                  `json:"snapshot_id,omitempty"`
-	Warmup             string                  `json:"warmup,omitempty"`
-	TTLSeconds         int64                   `json:"ttl_seconds,omitempty"`
-	OnExpire           string                  `json:"on_expire,omitempty"`
-	AutoRenew          bool                    `json:"auto_renew,omitempty"`
-	LeaseDeadline      time.Time               `json:"lease_deadline"`
-	Env                map[string]types.EnvVar `json:"env,omitempty"`
-	Policy             types.Policy            `json:"policy"`
-	Count              int                     `json:"count,omitempty"`
-	CredentialsVersion string                  `json:"credentials_version,omitempty"`
+	ObservedGeneration string            `json:"observed_generation,omitempty"`
+	Action             string            `json:"action"`
+	SandboxID          string            `json:"sandbox_id,omitempty"`
+	CheckpointID       string            `json:"checkpoint_id,omitempty"`
+	Image              string            `json:"image,omitempty"`
+	Shape              types.Shape       `json:"shape"`
+	SnapshotID         string            `json:"snapshot_id,omitempty"`
+	Warmup             string            `json:"warmup,omitempty"`
+	TTLSeconds         int64             `json:"ttl_seconds,omitempty"`
+	OnExpire           string            `json:"on_expire,omitempty"`
+	AutoRenew          bool              `json:"auto_renew,omitempty"`
+	LeaseDeadline      time.Time         `json:"lease_deadline"`
+	Env                map[string]string `json:"env,omitempty"`
+	Policy             types.Policy      `json:"policy"`
+	Count              int               `json:"count,omitempty"`
+	CredentialsVersion string            `json:"credentials_version,omitempty"`
 }
 
 // NewIntent copies the public fields into the stable representation used for replay.
@@ -47,33 +47,20 @@ func NewIntent(command types.Command) Intent {
 		OnExpire:           command.OnExpire,
 		AutoRenew:          command.AutoRenew,
 		LeaseDeadline:      command.LeaseDeadline,
-		Env:                command.Env,
+		Env:                cloneEnv(command.Env),
 		Policy:             command.Policy,
 		Count:              command.Count,
 		CredentialsVersion: command.CredentialsVersion,
 	}
 }
 
-// CommandRequest records the sanitized business intent accepted for replay.
+// CommandRequest records the business intent accepted for replay.
 func CommandRequest(command Intent) Request {
+	command.Env = cloneEnv(command.Env)
 	return Request{
 		Action:  command.Action,
 		Command: &command,
 	}
-}
-
-// ValidateCredentialValues checks that a command can be frozen without storing
-// a host-only or injected value. An absent command carries no credentials.
-func (command *Intent) ValidateCredentialValues() error {
-	if command == nil {
-		return nil
-	}
-	for name, value := range command.Env {
-		if value.Value != "" && (value.IsSecret() || value.Inject != nil) {
-			return fmt.Errorf("%w: environment %s carries an unpurged credential", errs.ErrInvalid, name)
-		}
-	}
-	return nil
 }
 
 func (c Intent) equal(other Intent) bool {
@@ -85,38 +72,16 @@ func (c Intent) equal(other Intent) bool {
 	other.Policy.AllowedHosts = nil
 	c.Policy.AllowedCIDRs = nil
 	other.Policy.AllowedCIDRs = nil
-	c.Env = canonicalEnv(c.Env)
-	other.Env = canonicalEnv(other.Env)
+	c.Env = cloneEnv(c.Env)
+	other.Env = cloneEnv(other.Env)
 	return reflect.DeepEqual(c, other)
 }
 
-// canonicalEnv copies the submitted values and descriptors using the frozen
-// representation of empty host lists. Credential values still participate in equality.
-func canonicalEnv(env map[string]types.EnvVar) map[string]types.EnvVar {
+func cloneEnv(env map[string]string) map[string]string {
 	if len(env) == 0 {
 		return nil
 	}
-	result := make(map[string]types.EnvVar, len(env))
-	for key, value := range env {
-		if value.Inject != nil {
-			inject := *value.Inject
-			inject.Hosts = append([]string(nil), inject.Hosts...)
-			value.Inject = &inject
-		}
-		result[key] = value
-	}
-	return result
-}
-
-func SanitizedCommand(command Intent) Intent {
-	command.Env = canonicalEnv(command.Env)
-	for key, value := range command.Env {
-		if value.IsSecret() {
-			value.Value = ""
-			command.Env[key] = value
-		}
-	}
-	return command
+	return maps.Clone(env)
 }
 
 // LiveTenantRequestAndResult returns the admitted parameters and result in one snapshot.

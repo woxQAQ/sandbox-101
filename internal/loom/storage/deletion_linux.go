@@ -15,10 +15,6 @@ import (
 	"github.com/woxQAQ/haven/internal/fsutil"
 )
 
-// DeletionIntent is an exact inode receipt. Its existence does not grant
-// deletion authority; the control plane commits it after checking reachability.
-type DeletionIntent = fsutil.DeletionIntent
-
 // validatePath rejects symlinks at every component, including the private root.
 func validatePath(ctx context.Context, stateRoot, path string, directory bool) error {
 	relative, err := filepath.Rel(stateRoot, path)
@@ -50,10 +46,6 @@ func validatePath(ctx context.Context, stateRoot, path string, directory bool) e
 		}
 	}
 	return nil
-}
-
-func DigestFileContext(ctx context.Context, path string) (string, error) {
-	return fsutil.DigestFileContext(ctx, path)
 }
 
 // ownedDirectoryFiles checks only the supplied directory and exact allowlist.
@@ -96,7 +88,7 @@ func ownedDirectoryFiles(ctx context.Context, stateRoot, path string, allowed ma
 			return fmt.Errorf("unknown artifact retained: %s", current)
 		}
 		if want != "" {
-			got, err := DigestFileContext(ctx, current)
+			got, err := fsutil.DigestFileContext(ctx, current)
 			if err != nil || got != want {
 				return fmt.Errorf("artifact identity unconfirmed: %s: %v", current, err)
 			}
@@ -227,7 +219,7 @@ func scanLocalReaders(readers map[string]string, paths map[string]bool) error {
 // the filesystem is free to recycle it for an unrelated file. A descriptor or
 // mapping therefore only counts as a reader while its current path still
 // matches the receipt.
-func CheckLocalReaderIdentities(intent DeletionIntent) error {
+func CheckLocalReaderIdentities(intent fsutil.DeletionIntent) error {
 	readers := map[string]string{}
 	paths := map[string]bool{}
 	for relative, identity := range intent.Nodes {
@@ -242,12 +234,12 @@ func CheckLocalReaderIdentities(intent DeletionIntent) error {
 	return scanLocalReaders(readers, paths)
 }
 
-func inspectDeletion(ctx context.Context, path string, files []string, directory bool) (DeletionIntent, error) {
-	intent := DeletionIntent{
+func inspectDeletion(ctx context.Context, path string, files []string, directory bool) (fsutil.DeletionIntent, error) {
+	intent := fsutil.DeletionIntent{
 		Format: 1,
 		Path:   path,
 		Dir:    directory,
-		Nodes:  map[string]FileIdentity{},
+		Nodes:  map[string]fsutil.FileIdentity{},
 	}
 	if directory {
 		err := filepath.WalkDir(path, func(current string, entry os.DirEntry, err error) error {
@@ -262,7 +254,7 @@ func inspectDeletion(ctx context.Context, path string, files []string, directory
 				return err
 			}
 			relative, _ := filepath.Rel(path, current)
-			intent.Nodes[relative] = IdentityOf(info)
+			intent.Nodes[relative] = fsutil.IdentityOf(info)
 			return nil
 		})
 		return intent, err
@@ -272,7 +264,7 @@ func inspectDeletion(ctx context.Context, path string, files []string, directory
 		if err != nil {
 			return intent, err
 		}
-		intent.Nodes["."] = IdentityOf(info)
+		intent.Nodes["."] = fsutil.IdentityOf(info)
 	}
 	return intent, nil
 }
@@ -282,7 +274,7 @@ func inspectDeletion(ctx context.Context, path string, files []string, directory
 // proves the recorded inode exited, so absence is the terminal observation for
 // an intent whose nodes were already verified, and the caller still owns the
 // decision to retire responsibility.
-func VerifyDeletionAbsence(intents ...DeletionIntent) error {
+func VerifyDeletionAbsence(intents ...fsutil.DeletionIntent) error {
 	for _, intent := range intents {
 		if intent.Format != 1 || !intent.Dir || intent.Path == "" {
 			return fmt.Errorf("deletion absence check lacks a bound receipt")
@@ -306,7 +298,7 @@ func VerifyPathAbsence(path string) error {
 	return nil
 }
 
-func ResumeDeletion(ctx context.Context, stateRoot string, intent DeletionIntent) ([]string, error) {
+func ResumeDeletion(ctx context.Context, stateRoot string, intent fsutil.DeletionIntent) ([]string, error) {
 	if _, err := os.Lstat(intent.Path); os.IsNotExist(err) {
 		return nil, nil
 	}
@@ -337,7 +329,7 @@ func ResumeDeletion(ctx context.Context, stateRoot string, intent DeletionIntent
 	return paths, err
 }
 
-func verifyDeletionNode(intent DeletionIntent, path string) error {
+func verifyDeletionNode(intent fsutil.DeletionIntent, path string) error {
 	relative, err := filepath.Rel(intent.Path, path)
 	if err != nil {
 		return err
@@ -353,7 +345,7 @@ func verifyDeletionNode(intent DeletionIntent, path string) error {
 	if err != nil {
 		return err
 	}
-	if IdentityOf(info) != want {
+	if fsutil.IdentityOf(info) != want {
 		return fmt.Errorf("GC deletion inode replaced or unknown: %s", path)
 	}
 	return nil
@@ -361,7 +353,7 @@ func verifyDeletionNode(intent DeletionIntent, path string) error {
 
 // RemoveDeletionFile repeats the exact inode check immediately before unlink.
 // The caller already holds the durable intent and keeps responsibility on error.
-func RemoveDeletionFile(ctx context.Context, stateRoot string, intent DeletionIntent, path string) error {
+func RemoveDeletionFile(ctx context.Context, stateRoot string, intent fsutil.DeletionIntent, path string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -387,10 +379,10 @@ func RemoveDeletionFile(ctx context.Context, stateRoot string, intent DeletionIn
 	if err = root.Remove(relative); err != nil && !os.IsNotExist(err) {
 		return err
 	}
-	return SyncDir(filepath.Dir(path))
+	return fsutil.SyncDir(filepath.Dir(path))
 }
 
-func RemoveDeletionDirectories(ctx context.Context, stateRoot string, intent DeletionIntent) error {
+func RemoveDeletionDirectories(ctx context.Context, stateRoot string, intent fsutil.DeletionIntent) error {
 	if intent.Dir {
 		var directories []string
 		if err := filepath.WalkDir(intent.Path, func(path string, entry os.DirEntry, err error) error {
@@ -429,7 +421,7 @@ func RemoveDeletionDirectories(ctx context.Context, stateRoot string, intent Del
 			if err = root.Remove(relative); err != nil && !os.IsNotExist(err) {
 				return err
 			}
-			if err = SyncDir(filepath.Dir(directory)); err != nil {
+			if err = fsutil.SyncDir(filepath.Dir(directory)); err != nil {
 				return err
 			}
 		}
@@ -443,6 +435,6 @@ func RemoveDeletionDirectories(ctx context.Context, stateRoot string, intent Del
 			}
 			return err
 		}
-		return SyncDir(parent)
+		return fsutil.SyncDir(parent)
 	}
 }

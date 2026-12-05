@@ -16,11 +16,11 @@ import (
 	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
 	"github.com/woxQAQ/haven/internal/machine"
 	"github.com/woxQAQ/haven/internal/sandbox"
+	"github.com/woxQAQ/haven/internal/store"
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
 	"github.com/woxQAQ/haven/internal/workflow"
-	"github.com/woxQAQ/haven/types"
 )
 
 func TestDirectClaimRetriesUnconfirmedDelivery(t *testing.T) {
@@ -264,7 +264,7 @@ func TestHavenDirectDataAdmissionRevalidatesSavedPolicy(t *testing.T) {
 	if _, err = service.Dataplane.AdmitData(ctx, principal, before.ID); err == nil {
 		t.Fatal("data admission accepted missing host policy")
 	}
-	key := "network-revalidate:" + service.Ephemeral.Epoch() + ":" + before.ID + ":" + claim.ID
+	key := "network-revalidate:" + service.Epoch + ":" + before.ID + ":" + claim.ID
 	var acceptedRecord string
 	if err = service.State.Database().QueryRow("SELECT id FROM operations WHERE scope_kind='tenant' AND scope_id='tenant' AND idem_key=?", key).Scan(&acceptedRecord); err != nil {
 		t.Fatal("network rejection lacks durable revalidation", err)
@@ -403,35 +403,35 @@ func TestHavenDirectAdmissionRejectsHostnameAndHostCredentials(t *testing.T) {
 					"8.8.8.8/32",
 				},
 			}
-			var env map[string]types.EnvVar
+			var version string
 			if kind == "hostname" {
 				policy.AllowedHosts = []string{
 					"unused.invalid",
 				}
 			} else {
-				guest := false
-				env = map[string]types.EnvVar{
+				var err error
+				version, err = service.State.Credentials().WriteSecretVersion("tenant", map[string]store.SecretEntry{
 					"PRIVATE": {
 						Value: "unused-fixture-value",
-						Guest: &guest,
-						Inject: &egress.Injection{
-							Hosts: []string{
-								"unused.invalid",
-							},
-							Header:      "Authorization",
-							Placeholder: "unused-placeholder",
+						Hosts: []string{
+							"unused.invalid",
 						},
+						Header:      "Authorization",
+						Placeholder: "unused-placeholder",
 					},
+				})
+				if err != nil {
+					t.Fatal(err)
 				}
 			}
 			if _, err := service.Sandboxes.AdmitClaim(context.Background(), auth.Principal{
 				TenantID: "tenant",
 			}, "claim", workflow.Intent{
-				Action: "claim",
-				Image:  testfixture.ColdImage,
-				Shape:  testfixture.ColdShape,
-				Env:    env,
-				Policy: policy,
+				Action:             "claim",
+				Image:              testfixture.ColdImage,
+				Shape:              testfixture.ColdShape,
+				CredentialsVersion: version,
+				Policy:             policy,
 			}); err == nil {
 				t.Fatal("unsafe direct input admitted")
 			}

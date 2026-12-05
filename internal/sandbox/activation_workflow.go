@@ -159,7 +159,7 @@ func (a *Activations) activate(vmID, acceptedOperation string) (runErr error) {
 			SandboxID:     step.Input.SandboxID,
 			Hostname:      strings.ReplaceAll(step.Input.SandboxID, "_", "-"),
 			ResetIdentity: step.Input.ResetIdentity,
-			Env:           step.Input.Settings.Env,
+			Env:           step.Input.Settings.GuestEnv(),
 			Network:       step.Input.Settings.Policy.Mode,
 			CAPEM:         a.caPEM,
 		}
@@ -359,7 +359,6 @@ func (a *Activations) publishRunningSandbox(step ActivationStep) error {
 	}); err != nil {
 		return err
 	}
-	a.registry.DropOperationSecrets(step.OperationID)
 	return a.fault("activation_completed")
 }
 

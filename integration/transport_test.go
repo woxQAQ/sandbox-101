@@ -34,9 +34,9 @@ import (
 	"github.com/woxQAQ/haven/internal/auth"
 	"github.com/woxQAQ/haven/internal/dataplane"
 	"github.com/woxQAQ/haven/internal/egress"
+	"github.com/woxQAQ/haven/internal/fsutil"
 	"github.com/woxQAQ/haven/internal/loom/erofs"
 	"github.com/woxQAQ/haven/internal/loom/guest"
-	"github.com/woxQAQ/haven/internal/loom/storage"
 	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/unixsock"
@@ -715,13 +715,13 @@ func seedFixtureImage(t *testing.T, root string) string {
 		if err := os.WriteFile(path, []byte("transport input "+name), 0o444); err != nil {
 			t.Fatal(err)
 		}
-		hash, err := storage.DigestFile(path)
+		hash, err := fsutil.DigestFile(path)
 		if err != nil {
 			t.Fatal(err)
 		}
 		manifest.Files[name] = hash
 	}
-	if err := storage.WriteJSON(filepath.Join(directory, "image.json"), manifest); err != nil {
+	if err := fsutil.WriteJSON(filepath.Join(directory, "image.json"), manifest); err != nil {
 		t.Fatal(err)
 	}
 	database, err := sql.Open("sqlite", filepath.Join(root, "haven.db"))

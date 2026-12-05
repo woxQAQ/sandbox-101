@@ -178,6 +178,9 @@ func (c *Collector) readInventory(ctx context.Context, tx *sql.Tx, report *types
 	if err := c.inventorySnapshots(ctx, tx, report); err != nil {
 		return materials, err
 	}
+	if err := c.inventoryCredentials(ctx, tx, report.StartedAt, report); err != nil {
+		return materials, err
+	}
 	materials.images, err = image.ReadInventoryInTx(ctx, tx)
 	if err != nil {
 		return materials, err

@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"runtime"
 
+	"github.com/woxQAQ/haven/internal/fsutil"
 	"github.com/woxQAQ/haven/internal/loom/storage"
 )
 
@@ -51,13 +52,13 @@ func (work ImportWork) Stage(ctx context.Context) error {
 		}
 		target := filepath.Join(boundary.Path, "input", "blobs", "sha256", name)
 		if _, err = os.Lstat(target); os.IsNotExist(err) {
-			if err = storage.CopyFile(source, target, 0o400); err != nil {
+			if err = fsutil.CopyFile(source, target, 0o400); err != nil {
 				return err
 			}
 		} else if err != nil {
 			return err
 		}
-		actual, err := storage.DigestFileContext(ctx, target)
+		actual, err := fsutil.DigestFileContext(ctx, target)
 		if err != nil {
 			return err
 		}
@@ -162,22 +163,22 @@ func (work ImportWork) MaterializeLayer(ctx context.Context, index int, limits L
 	}
 	witness := ImageCacheWitness{
 		Path:      directory,
-		Directory: storage.IdentityOf(info),
+		Directory: fsutil.IdentityOf(info),
 		Cache:     cache,
 	}
 	info, err = os.Lstat(filepath.Join(directory, "layer.erofs"))
 	if err != nil {
 		return proof, err
 	}
-	witness.Data = storage.IdentityOf(info)
+	witness.Data = fsutil.IdentityOf(info)
 	witness.PhysicalBytes = info.Size()
 	info, err = os.Lstat(filepath.Join(directory, "layer.json"))
 	if err != nil {
 		return proof, err
 	}
-	witness.Receipt = storage.IdentityOf(info)
+	witness.Receipt = fsutil.IdentityOf(info)
 	witness.PhysicalBytes += info.Size()
-	witness.ReceiptSHA256, err = storage.DigestFileContext(ctx, filepath.Join(directory, "layer.json"))
+	witness.ReceiptSHA256, err = fsutil.DigestFileContext(ctx, filepath.Join(directory, "layer.json"))
 	if err != nil {
 		return proof, err
 	}
@@ -253,7 +254,7 @@ func (work ImportWork) BuildOutput(ctx context.Context, layers []ImageLayerProof
 		manifest.Layout = MergedOCIEROFSLayout
 		manifest.Artifacts = nil
 	}
-	if err = storage.WriteJSON(filepath.Join(output, "image.json"), manifest); err != nil {
+	if err = fsutil.WriteJSON(filepath.Join(output, "image.json"), manifest); err != nil {
 		return proof, err
 	}
 	if err = storage.SealTree(output); err != nil {
@@ -270,7 +271,7 @@ func (work ImportWork) BuildOutput(ctx context.Context, layers []ImageLayerProof
 	if err = storage.SyncTree(output); err != nil {
 		return proof, err
 	}
-	hash, err := storage.DigestFileContext(ctx, filepath.Join(output, "image.json"))
+	hash, err := fsutil.DigestFileContext(ctx, filepath.Join(output, "image.json"))
 	if err != nil {
 		return proof, err
 	}
@@ -294,10 +295,10 @@ func (proof ImageImportProof) Verify(ctx context.Context, state, path string, bo
 	if err != nil {
 		return err
 	}
-	if storage.IdentityOf(info) != boundary.Output {
+	if fsutil.IdentityOf(info) != boundary.Output {
 		return errors.New("image publication directory replaced")
 	}
-	hash, err := storage.DigestFileContext(ctx, filepath.Join(path, "image.json"))
+	hash, err := fsutil.DigestFileContext(ctx, filepath.Join(path, "image.json"))
 	if err != nil {
 		return err
 	}
@@ -332,7 +333,7 @@ func (proof ImageImportProof) Publish(ctx context.Context, state, operation stri
 		if err = proof.Verify(ctx, state, target, boundary); err != nil {
 			return err
 		}
-		return errors.Join(storage.SyncDir(parent), storage.SyncDir(boundary.Path), ctx.Err())
+		return errors.Join(fsutil.SyncDir(parent), fsutil.SyncDir(boundary.Path), ctx.Err())
 	} else if !os.IsNotExist(err) {
 		return err
 	}
@@ -343,5 +344,5 @@ func (proof ImageImportProof) Publish(ctx context.Context, state, operation stri
 	if err = os.Rename(output, target); err != nil {
 		return err
 	}
-	return errors.Join(storage.SyncDir(parent), storage.SyncDir(boundary.Path), ctx.Err())
+	return errors.Join(fsutil.SyncDir(parent), fsutil.SyncDir(boundary.Path), ctx.Err())
 }

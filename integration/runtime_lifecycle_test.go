@@ -551,10 +551,8 @@ func (scenario runtimeScenario) verifyProvisioningTiers(t *testing.T, ctx contex
 			Policy: types.Policy{
 				Mode: "none",
 			},
-			Env: map[string]types.EnvVar{
-				"PROVISIONING_TIER": {
-					Value: "golden",
-				},
+			Env: map[string]string{
+				"PROVISIONING_TIER": "golden",
 			},
 		},
 	)
@@ -631,10 +629,8 @@ LIMIT 1`, client.Tenant+":"+snapshotID).Scan(&warmID)
 			Policy: types.Policy{
 				Mode: "none",
 			},
-			Env: map[string]types.EnvVar{
-				"PROVISIONING_TIER": {
-					Value: "warm",
-				},
+			Env: map[string]string{
+				"PROVISIONING_TIER": "warm",
 			},
 		},
 	)

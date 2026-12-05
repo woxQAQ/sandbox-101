@@ -18,9 +18,9 @@ import (
 // CaptureBoundary pins the trusted operation parent and the private publication
 // directory. Only its ch child is ever delegated to the VMM identity.
 type CaptureBoundary struct {
-	Path                string       `json:"path"`
-	Parent              FileIdentity `json:"parent"`
-	SnapshotDirIdentity FileIdentity `json:"publication"`
+	Path                string              `json:"path"`
+	Parent              fsutil.FileIdentity `json:"parent"`
+	SnapshotDirIdentity fsutil.FileIdentity `json:"publication"`
 }
 
 // OpenCaptureDir resolves every component without following links, including
@@ -112,8 +112,8 @@ func PrepareCapture(r loomtypes.Resource, operation string) (*CaptureBoundary, e
 	}
 	return &CaptureBoundary{
 		filepath.Join(r.Dir, "capture", operation),
-		IdentityOf(p),
-		IdentityOf(s),
+		fsutil.IdentityOf(p),
+		fsutil.IdentityOf(s),
 	}, nil
 }
 
@@ -123,7 +123,7 @@ func (c *CaptureBoundary) Open() (*os.File, error) {
 		return nil, err
 	}
 	st, err := f.Stat()
-	if err == nil && IdentityOf(st) != c.Parent {
+	if err == nil && fsutil.IdentityOf(st) != c.Parent {
 		err = fmt.Errorf("%w: capture parent", ErrCaptureBoundaryChanged)
 	}
 	if err == nil {
@@ -189,7 +189,7 @@ func MaterializeCapture(c *CaptureBoundary, memoryMiB int64) error {
 	if err != nil {
 		return err
 	}
-	if IdentityOf(st) != c.SnapshotDirIdentity {
+	if fsutil.IdentityOf(st) != c.SnapshotDirIdentity {
 		return fmt.Errorf("publication identity changed")
 	}
 	source, err := captureChild(parent, "ch", 0o700)
@@ -254,7 +254,7 @@ func MaterializeCapture(c *CaptureBoundary, memoryMiB int64) error {
 		}
 		out := os.NewFile(uintptr(outfd), name)
 		if x = unix.IoctlFileClone(outfd, fd); x != nil {
-			x = copySparseFD(out, in, st.Size())
+			x = fsutil.CopySparseFD(out, in, st.Size())
 		}
 		// Bound even a reflink raced by a writer extending the source inode.
 		if x == nil {

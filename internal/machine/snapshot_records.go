@@ -8,6 +8,7 @@ import (
 	"reflect"
 
 	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/fsutil"
 	"github.com/woxQAQ/haven/internal/loom/storage"
 	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
 	"github.com/woxQAQ/haven/internal/machine/internal/dbgen"
@@ -41,10 +42,10 @@ type SnapshotRecord struct {
 // SnapshotSource retains immutable provenance without importing a resource workflow.
 // The application must verify the original capture and current responsibility.
 type SnapshotSource struct {
-	Snapshot            SnapshotRecord       `json:"snapshot"`
-	CaptureOperation    string               `json:"capture_operation"`
-	CaptureHash         string               `json:"capture_hash"`
-	SnapshotDirIdentity storage.FileIdentity `json:"publication"`
+	Snapshot            SnapshotRecord      `json:"snapshot"`
+	CaptureOperation    string              `json:"capture_operation"`
+	CaptureHash         string              `json:"capture_hash"`
+	SnapshotDirIdentity fsutil.FileIdentity `json:"publication"`
 }
 
 // TenantPublication reads one tenant snapshot's publication state and its

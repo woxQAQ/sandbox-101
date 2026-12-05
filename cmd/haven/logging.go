@@ -1,5 +1,4 @@
-// Package logging initializes a standard slog handler for application startup.
-package logging
+package main
 
 import (
 	"fmt"
@@ -7,8 +6,7 @@ import (
 	"log/slog"
 )
 
-// New keeps logging policy at startup while callers use slog directly.
-func New(output io.Writer, level, format string) (*slog.Logger, error) {
+func newLogger(output io.Writer, level, format string) (*slog.Logger, error) {
 	var severity slog.Level
 	switch level {
 	case "debug":

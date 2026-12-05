@@ -15,7 +15,6 @@ import (
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
 	"github.com/woxQAQ/haven/internal/workflow"
-	"github.com/woxQAQ/haven/types"
 )
 
 func TestHavenPublicTerminalHistorySurvivesChangesAndReopen(t *testing.T) {
@@ -48,10 +47,8 @@ func TestHavenPublicTerminalHistorySurvivesChangesAndReopen(t *testing.T) {
 		{
 			Action:    "configure",
 			SandboxID: acceptedRecord.Result.SandboxID,
-			Env: map[string]types.EnvVar{
-				"VISIBLE": {
-					Value: "new-policy",
-				},
+			Env: map[string]string{
+				"VISIBLE": "new-policy",
 			},
 			Policy: egress.Policy{
 				Mode: "none",

@@ -6,10 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/woxQAQ/haven/internal/egress"
-	"github.com/woxQAQ/haven/internal/ephemeral"
 	"github.com/woxQAQ/haven/internal/errs"
 	"github.com/woxQAQ/haven/internal/loom/guest"
 	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
@@ -55,7 +55,6 @@ type ActivationDependencies struct {
 	VMGuards           machine.VMGuards
 	SandboxConfigLocks *workflow.KeyedLocks[string]
 	Lifetime           *workflow.Lifetime
-	Registry           *ephemeral.Registry
 	Proofs             ResourceProofs
 	Finalizer          *workflow.Finalizer
 	WarmCustody        WarmPoolCustody
@@ -74,7 +73,8 @@ type Activations struct {
 	egress             EgressBindings
 	caPEM              string
 	epoch              string
-	registry           *ephemeral.Registry
+	bindingsMu         sync.Mutex
+	bindings           map[string]string
 	faultPoint         func(string) error
 	finalizer          *workflow.Finalizer
 	warmCustody        WarmPoolCustody
@@ -92,11 +92,31 @@ func NewActivations(state *store.State, dependencies ActivationDependencies, opt
 		egress:             options.Egress,
 		caPEM:              options.CAPEM,
 		epoch:              options.Epoch,
-		registry:           dependencies.Registry,
+		bindings:           make(map[string]string),
 		faultPoint:         options.Fault,
 		finalizer:          dependencies.Finalizer,
 		warmCustody:        dependencies.WarmCustody,
 	}
+}
+
+// Binding returns the process-local egress binding fingerprint currently
+// installed for sandboxID, or the empty string if unbound.
+func (a *Activations) Binding(sandboxID string) string {
+	a.bindingsMu.Lock()
+	defer a.bindingsMu.Unlock()
+	return a.bindings[sandboxID]
+}
+
+func (a *Activations) setBinding(sandboxID, fingerprint string) {
+	a.bindingsMu.Lock()
+	defer a.bindingsMu.Unlock()
+	a.bindings[sandboxID] = fingerprint
+}
+
+func (a *Activations) forgetBinding(sandboxID string) {
+	a.bindingsMu.Lock()
+	defer a.bindingsMu.Unlock()
+	delete(a.bindings, sandboxID)
 }
 
 func (a *Activations) fault(point string) error {
@@ -259,21 +279,10 @@ func (a *Activations) blockActivationGuarded(step ActivationStep, source machine
 }
 
 func (a *Activations) activationSecrets(step ActivationStep) (map[string]egress.Secret, error) {
-	secrets := a.registry.OperationSecrets(step.OperationID)
-	if len(secrets) == 0 && len(step.Input.Settings.Secrets) != 0 {
-		// The frozen credential version resolves values from the node-private
-		// source, so a restart does not require re-delivering secret truth.
-		resolved, err := resolveCredentialsVersion(a.store.Credentials, step.Input.Settings.CredentialsVersion, step.Input.TenantID, step.Input.Settings.Secrets)
-		if err != nil {
-			return nil, err
-		}
-		a.registry.SetOperationSecrets(step.OperationID, resolved)
-		secrets = resolved
+	if len(step.Input.Settings.Secrets) == 0 {
+		return nil, nil
 	}
-	if !step.Input.Settings.hasCredentials(secrets) {
-		return nil, fmt.Errorf("%w: host credentials are unavailable for this activation", errs.ErrConflict)
-	}
-	return secrets, nil
+	return resolveCredentialsVersion(a.store.Credentials, step.Input.Settings.CredentialsVersion, step.Input.TenantID, step.Input.Settings.Secrets)
 }
 
 func (a *Activations) bindActivation(step ActivationStep, source machine.ResourceStep) error {
@@ -293,11 +302,10 @@ func (a *Activations) bindActivation(step ActivationStep, source machine.Resourc
 		return fmt.Errorf("%w: egress effects required for this network mode", errs.ErrIncompatible)
 	}
 	// Binding fingerprints are deterministic in-process keys recomputed from
-	// the frozen identities. Secret values stay in the shared ephemeral
-	// registry and never enter the unified metadata.
+	// the frozen identities. Secret truth stays in node-private storage and is
+	// handed only to the egress manager in memory.
 	fingerprint := BindingFingerprint(step.OperationID, guest.Socket(source.Input.Resource))
-	bound := a.registry.Binding(step.Input.SandboxID)
-	if bound == fingerprint {
+	if a.Binding(step.Input.SandboxID) == fingerprint {
 		return nil
 	}
 	if err = a.RevokeEgressBinding(step.Input.SandboxID); err != nil {
@@ -310,7 +318,7 @@ func (a *Activations) bindActivation(step ActivationStep, source machine.Resourc
 	}, step.Input.Settings.Policy, secrets); err != nil {
 		return err
 	}
-	a.registry.Bind(step.Input.SandboxID, fingerprint, secrets)
+	a.setBinding(step.Input.SandboxID, fingerprint)
 	return nil
 }
 
@@ -321,7 +329,7 @@ func (a *Activations) RevokeEgressBinding(id string) error {
 			return err
 		}
 	}
-	a.registry.ForgetBinding(id)
+	a.forgetBinding(id)
 	return nil
 }
 

@@ -38,22 +38,9 @@ func frozenFields(value any) map[string]reflect.Type {
 }
 
 func TestAcceptedCommandReproducesTheFrozenCommand(t *testing.T) {
-	host := false
 	submitted := fullCommand()
-	submitted.Env = map[string]types.EnvVar{
-		"PLAIN": {
-			Value: "visible",
-		},
-		"HOSTED": {
-			Value: "",
-			Guest: &host,
-			Inject: &types.Injection{
-				Hosts: []string{
-					"api.example",
-				},
-				Header: "authorization",
-			},
-		},
+	submitted.Env = map[string]string{
+		"PLAIN": "visible",
 	}
 	frozen := workflow.NewIntent(submitted)
 	published, err := workflow.AcceptedCommand(workflow.Request{

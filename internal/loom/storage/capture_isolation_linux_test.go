@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/woxQAQ/haven/internal/fsutil"
 	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
 )
 
@@ -151,7 +152,7 @@ func writerCommand(t *testing.T, c *CaptureBoundary, action string) *exec.Cmd {
 	// by UID 1. A private fixture copy provides an executable visible to it.
 	binary := filepath.Join(filepath.Dir(filepath.Dir(c.Path)), "writer.test")
 	if _, err = os.Stat(binary); os.IsNotExist(err) {
-		if err = CopyFile(exe, binary, 0o755); err != nil {
+		if err = fsutil.CopyFile(exe, binary, 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -210,7 +211,7 @@ func TestCaptureIsolationRejectsEntryReplacement(t *testing.T) {
 		t.Fatal("followed replacement symlink")
 	}
 	after, _ := os.Stat(sentinel)
-	if IdentityOf(before) != IdentityOf(after) || after.Sys().(*syscall.Stat_t).Uid != 0 {
+	if fsutil.IdentityOf(before) != fsutil.IdentityOf(after) || after.Sys().(*syscall.Stat_t).Uid != 0 {
 		t.Fatal("sentinel metadata changed")
 	}
 	data, err := os.ReadFile(sentinelData)
@@ -276,7 +277,7 @@ func TestCaptureIsolationPublishedFilesAreIndependent(t *testing.T) {
 	dst := filepath.Join(c.Path, "publication", "ch", "memory-ranges")
 	a, _ := os.Stat(src)
 	b, _ := os.Stat(dst)
-	t.Logf("source=%+v publication=%+v", IdentityOf(a), IdentityOf(b))
+	t.Logf("source=%+v publication=%+v", fsutil.IdentityOf(a), fsutil.IdentityOf(b))
 	if os.SameFile(a, b) || b.Sys().(*syscall.Stat_t).Uid != 0 {
 		t.Fatal("publication did not create root-owned independent inode")
 	}

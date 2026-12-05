@@ -8,6 +8,7 @@ import (
 	"reflect"
 
 	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/fsutil"
 	"github.com/woxQAQ/haven/internal/image"
 	"github.com/woxQAQ/haven/internal/loom/storage"
 	"github.com/woxQAQ/haven/internal/machine"
@@ -57,7 +58,7 @@ func (p *Provisioner) admitRestore(ctx context.Context, request machine.RestoreR
 	if err = image.VerifyFiles(manifest, filepath.Join(p.store.Directory, "images", manifest.Digest[7:])); err != nil {
 		return empty, err
 	}
-	free, err := storage.FreeBytes(p.store.Directory)
+	free, err := fsutil.FreeBytes(p.store.Directory)
 	if err != nil {
 		return empty, err
 	}
