@@ -6,11 +6,11 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/woxQAQ/haven/internal/application"
-	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
-	"github.com/woxQAQ/haven/internal/store"
-	"github.com/woxQAQ/haven/test/harness"
-	"github.com/woxQAQ/haven/types"
+	"github.com/woxQAQ/silo/internal/application"
+	hosttypes "github.com/woxQAQ/silo/internal/host/types"
+	"github.com/woxQAQ/silo/internal/store"
+	"github.com/woxQAQ/silo/test/harness"
+	"github.com/woxQAQ/silo/types"
 )
 
 func TestColdLaunchFaultReclaimsHostBudget(t *testing.T) {
@@ -95,7 +95,7 @@ func TestForkSnapshotPinProtectsEphemeralSnapshotFromConcurrentGC(t *testing.T) 
 	// while the ephemeral unpublished fork snapshot exists with published=0 and zero
 	// paused-sandbox references. SnapshotPins must prevent GC from deleting it.
 	var gcRan atomic.Bool
-	cp.Backend.Before = func(op string, _ loomtypes.Resource) error {
+	cp.Backend.Before = func(op string, _ hosttypes.Resource) error {
 		if op == "prepare" && !gcRan.Swap(true) {
 			if _, err := cp.App.GC.Collect(ctx, cp.Root, types.GCOptions{Batch: 64}); err != nil {
 				return err

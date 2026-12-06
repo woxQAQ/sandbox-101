@@ -12,12 +12,12 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/woxQAQ/haven/internal/api"
-	"github.com/woxQAQ/haven/internal/dataplane"
-	"github.com/woxQAQ/haven/internal/errs"
-	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
-	"github.com/woxQAQ/haven/test/harness"
-	"github.com/woxQAQ/haven/types"
+	"github.com/woxQAQ/silo/internal/api"
+	"github.com/woxQAQ/silo/internal/dataplane"
+	"github.com/woxQAQ/silo/internal/errs"
+	hosttypes "github.com/woxQAQ/silo/internal/host/types"
+	"github.com/woxQAQ/silo/test/harness"
+	"github.com/woxQAQ/silo/types"
 )
 
 func TestPreviewSigningParameters(t *testing.T) {
@@ -103,11 +103,11 @@ func TestPreviewPreservesAdmissionErrorsDuringForward(t *testing.T) {
 			t.Fatalf("HTTP %d, want %d: %s", w.Code, want, w.Body)
 		}
 	}
-	cp.Guest.Before = func(string, loomtypes.Resource) error {
+	cp.Guest.Before = func(string, hosttypes.Resource) error {
 		return errs.ErrUnknown
 	}
 	check(http.StatusBadGateway)
-	cp.Guest.Before = func(effect string, _ loomtypes.Resource) error {
+	cp.Guest.Before = func(effect string, _ hosttypes.Resource) error {
 		if effect == "connect" {
 			_, err := cp.App.Sandbox.Configure(t.Context(), cp.Tenant, "", types.Command{
 				SandboxID: id,
@@ -143,7 +143,7 @@ func TestPreviewBoundsForwardAndResponseHeaders(t *testing.T) {
 				handler := api.New(api.Services{
 					Dataplane: cp.App.Dataplane,
 				})
-				cp.Guest.OnForward = func(ctx context.Context, _ loomtypes.Resource, _ int) (net.Conn, error) {
+				cp.Guest.OnForward = func(ctx context.Context, _ hosttypes.Resource, _ int) (net.Conn, error) {
 					if stage == "forward" {
 						<-ctx.Done()
 						return nil, ctx.Err()

@@ -7,13 +7,13 @@ import (
 	"fmt"
 	"log/slog"
 
-	"github.com/woxQAQ/haven/internal/auth"
-	"github.com/woxQAQ/haven/internal/errs"
-	"github.com/woxQAQ/haven/internal/image"
-	"github.com/woxQAQ/haven/internal/loom/guest"
-	"github.com/woxQAQ/haven/internal/store"
-	"github.com/woxQAQ/haven/internal/tenant"
-	"github.com/woxQAQ/haven/types"
+	"github.com/woxQAQ/silo/internal/auth"
+	"github.com/woxQAQ/silo/internal/errs"
+	"github.com/woxQAQ/silo/internal/host/guest"
+	"github.com/woxQAQ/silo/internal/image"
+	"github.com/woxQAQ/silo/internal/store"
+	"github.com/woxQAQ/silo/internal/tenant"
+	"github.com/woxQAQ/silo/types"
 )
 
 // Build synchronously boots a temporary build VM from a published OCI image,
@@ -78,7 +78,7 @@ func (s *Service) Build(ctx context.Context, principal auth.Principal, key strin
 		defer func() {
 			bg := context.Background()
 			if cleanErr := s.markVMDeletingAndCleanup(bg, vm); cleanErr != nil {
-				slog.Warn("haven deferred build VM cleanup", "vm", vm.ID, "error", cleanErr)
+				slog.Warn("silo deferred build VM cleanup", "vm", vm.ID, "error", cleanErr)
 			}
 		}()
 

@@ -11,11 +11,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/woxQAQ/haven/internal/dataplane"
-	"github.com/woxQAQ/haven/internal/egress"
-	"github.com/woxQAQ/haven/internal/errs"
-	"github.com/woxQAQ/haven/internal/store"
-	"github.com/woxQAQ/haven/internal/syncutil"
+	"github.com/woxQAQ/silo/internal/dataplane"
+	"github.com/woxQAQ/silo/internal/egress"
+	"github.com/woxQAQ/silo/internal/errs"
+	"github.com/woxQAQ/silo/internal/store"
+	"github.com/woxQAQ/silo/internal/syncutil"
 )
 
 func TestAuditLogAppendsDurablyAndRotates(t *testing.T) {

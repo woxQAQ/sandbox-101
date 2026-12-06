@@ -8,10 +8,10 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/woxQAQ/haven/internal/loom/erofs"
-	"github.com/woxQAQ/haven/test/harness"
-	"github.com/woxQAQ/haven/test/harness/guestimage"
-	"github.com/woxQAQ/haven/test/oci"
+	"github.com/woxQAQ/silo/internal/host/erofs"
+	"github.com/woxQAQ/silo/test/harness"
+	"github.com/woxQAQ/silo/test/harness/guestimage"
+	"github.com/woxQAQ/silo/test/oci"
 )
 
 // TestGuestRootfsOCI exercises OCI materialization and extraction of a guest

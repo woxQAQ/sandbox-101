@@ -1,10 +1,10 @@
-# Haven 资源集成契约
+# Silo 资源集成契约
 
-`github.com/woxQAQ/haven` 是单宿主控制面与执行引擎的统一仓库。Haven 独占 `haven.db`、`writer.lock` 与 `credentials/`；`internal/loom` 是同进程显式效果库，不接触控制数据库。
+`github.com/woxQAQ/silo` 是单宿主控制面与执行引擎的统一仓库。Silo 独占 `silo.db`、`writer.lock` 与 `credentials/`；`internal/host` 是同进程显式效果库，不接触控制数据库。
 
 ## 错误边界
 
-Loom 与 Haven 使用普通 Go error（固定条件使用 `internal/errs` 中的 sentinel 并经 `errors.Is` 分支，不按错误文本判断语义）。HTTP 错误载荷 `types.APIError` 仅在 `internal/api` 边界构造，不进入持久化存储。
+控制面与 `internal/host` 统一使用普通 Go error（固定条件使用 `internal/errs` 中的 sentinel 并经 `errors.Is` 分支，不按错误文本判断语义）。HTTP 错误载荷 `types.APIError` 仅在 `internal/api` 边界构造，不进入持久化存储。
 
 ## 快照捕获、恢复与删除
 
@@ -14,7 +14,7 @@ Loom 与 Haven 使用普通 Go error（固定条件使用 `internal/errs` 中的
    - 在暂停窗口外完成产物 hash、私有 publication 目录拷贝、fsync、写 `manifest.json` 并原子 rename 到最终快照目录，更新 `snapshots(state='ready', manifest=...)`。
 2. **恢复与克隆（Restore / Clone）**：
    - 从 `snapshots` 读取 manifest 并获取进程内 `SnapshotPins`；
-   - Loom 按 manifest digest 校验源文件，拷贝独立可写盘与私有 config/state，对不可变 RAM 建立 hardlink；
+   - `internal/host/storage` 按 manifest digest 校验源文件，拷贝独立可写盘与私有 config/state，对不可变 RAM 建立 hardlink；
    - 启动及重启接管均校验真实 `/proc/PID/maps` 的 writable-private COW 映射，拒绝 shared mapping 或 eager fallback；
    - 启动成功后记录 `vms.backing_snapshot_id` 与 `memory_path`，随后释放内存 `SnapshotPins`。
 3. **安全删除（Tombstone + 幂等清理）**：
@@ -33,6 +33,6 @@ Loom 与 Haven 使用普通 Go error（固定条件使用 `internal/errs` 中的
 
 ## 离线备份与恢复
 
-停服后执行 `haven --mode backup --backup DIR`，持有同一 `writer.lock`，通过 `VACUUM INTO` 导出 `haven.db` 并复制可重交付的 `credentials/sandboxes/`（排除 `credentials/secrets/` 与审计日志），写出带文件 SHA-256 的 `backup.json`。
+停服后执行 `silo --mode backup --backup DIR`，持有同一 `writer.lock`，通过 `VACUUM INTO` 导出 `silo.db` 并复制可重交付的 `credentials/sandboxes/`（排除 `credentials/secrets/` 与审计日志），写出带文件 SHA-256 的 `backup.json`。
 
-`haven --mode restore-backup --backup DIR` 校验 `backup.json` 摘要后将数据库与凭据恢复到新的私有目录，恢复完成后即可正常启动与运行 `doctor` 诊断。
+`silo --mode restore-backup --backup DIR` 校验 `backup.json` 摘要后将数据库与凭据恢复到新的私有目录，恢复完成后即可正常启动与运行 `doctor` 诊断。

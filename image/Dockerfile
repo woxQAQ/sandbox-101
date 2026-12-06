@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 # Build the guest boot carrier first with `just boot-image`, then build this
 # systemd guest OCI image with `just image`.
-ARG GUEST_BOOT=haven-guest-boot:local
+ARG GUEST_BOOT=silo-guest-boot:local
 ARG BASE_IMAGE=debian:bookworm-slim
 
 FROM ${GUEST_BOOT} AS boot
@@ -27,4 +27,4 @@ COPY --from=boot /usr/local/libexec/sandbox-agent /usr/local/libexec/sandbox-age
 COPY --from=boot /etc/systemd/system/sandbox-agent.service /etc/systemd/system/sandbox-agent.service
 RUN ln -s ../sandbox-agent.service /etc/systemd/system/sysinit.target.wants/sandbox-agent.service
 WORKDIR /workspace
-# Haven boots systemd through sandbox-init; OCI CMD and ENTRYPOINT are ignored.
+# Silo boots systemd through sandbox-init; OCI CMD and ENTRYPOINT are ignored.

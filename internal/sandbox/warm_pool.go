@@ -7,10 +7,10 @@ import (
 	"fmt"
 	"log/slog"
 
-	"github.com/woxQAQ/haven/internal/errs"
-	"github.com/woxQAQ/haven/internal/sandbox/internal/dbgen"
-	"github.com/woxQAQ/haven/internal/store"
-	"github.com/woxQAQ/haven/types"
+	"github.com/woxQAQ/silo/internal/errs"
+	"github.com/woxQAQ/silo/internal/sandbox/internal/dbgen"
+	"github.com/woxQAQ/silo/internal/store"
+	"github.com/woxQAQ/silo/types"
 )
 
 // ValidateWarmTargets validates configured warm-pool targets before startup.
@@ -128,7 +128,7 @@ func (s *Service) MaintainWarmPool(ctx context.Context) error {
 			continue
 		}
 		if err := s.markVMDeletingAndCleanup(ctx, vm); err != nil {
-			slog.Warn("haven deferred excess warm VM cleanup", "vm", vm.ID, "error", err)
+			slog.Warn("silo deferred excess warm VM cleanup", "vm", vm.ID, "error", err)
 		}
 	}
 

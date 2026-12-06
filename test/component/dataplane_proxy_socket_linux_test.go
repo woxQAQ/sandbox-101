@@ -9,16 +9,16 @@ import (
 	"testing"
 	"time"
 
-	"github.com/woxQAQ/haven/internal/application"
-	"github.com/woxQAQ/haven/internal/auth"
-	"github.com/woxQAQ/haven/internal/dataplane"
-	"github.com/woxQAQ/haven/internal/egress"
-	"github.com/woxQAQ/haven/internal/errs"
-	"github.com/woxQAQ/haven/internal/loom/guest"
-	"github.com/woxQAQ/haven/internal/store"
-	"github.com/woxQAQ/haven/internal/unixsock"
-	"github.com/woxQAQ/haven/test/harness"
-	"github.com/woxQAQ/haven/types"
+	"github.com/woxQAQ/silo/internal/application"
+	"github.com/woxQAQ/silo/internal/auth"
+	"github.com/woxQAQ/silo/internal/dataplane"
+	"github.com/woxQAQ/silo/internal/egress"
+	"github.com/woxQAQ/silo/internal/errs"
+	"github.com/woxQAQ/silo/internal/host/guest"
+	"github.com/woxQAQ/silo/internal/store"
+	"github.com/woxQAQ/silo/internal/unixsock"
+	"github.com/woxQAQ/silo/test/harness"
+	"github.com/woxQAQ/silo/types"
 )
 
 func TestProxySocketsHandoffAcrossClaimPauseResumeAndConfigure(t *testing.T) {

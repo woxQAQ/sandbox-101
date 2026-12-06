@@ -1,4 +1,4 @@
-// Package fake provides deterministic in-process doubles for Haven's external
+// Package fake provides deterministic in-process doubles for Silo's external
 // physical boundaries (hypervisor VMMs, guest vsock agents, and host egress).
 package fake
 
@@ -14,7 +14,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
+	hosttypes "github.com/woxQAQ/silo/internal/host/types"
 )
 
 // Backend simulates host-side VMM lifecycle, static-RAM COW snapshot capture,
@@ -22,24 +22,24 @@ import (
 // All control-plane state, budgets, and reconciliation run on real SQLite.
 type Backend struct {
 	Mu              sync.Mutex
-	Resources       map[string]loomtypes.Resource
-	Observations    map[string]loomtypes.Observation
+	Resources       map[string]hosttypes.Resource
+	Observations    map[string]hosttypes.Observation
 	Counts          map[string]int
 	FailBoot        bool
 	InspectError    error
-	Before          func(op string, resource loomtypes.Resource) error
+	Before          func(op string, resource hosttypes.Resource) error
 	PolicyMu        sync.Mutex
-	InstalledPolicy map[string]*loomtypes.NetworkPolicy
+	InstalledPolicy map[string]*hosttypes.NetworkPolicy
 	VerifyPolicyErr error
 }
 
 // NewBackend creates a fresh in-memory VMM backend double.
 func NewBackend() *Backend {
 	return &Backend{
-		Resources:       map[string]loomtypes.Resource{},
-		Observations:    map[string]loomtypes.Observation{},
+		Resources:       map[string]hosttypes.Resource{},
+		Observations:    map[string]hosttypes.Observation{},
 		Counts:          map[string]int{},
-		InstalledPolicy: map[string]*loomtypes.NetworkPolicy{},
+		InstalledPolicy: map[string]*hosttypes.NetworkPolicy{},
 	}
 }
 
@@ -47,12 +47,12 @@ func (b *Backend) Compatibility() string {
 	return "fake-vmm-backend"
 }
 
-func (b *Backend) ValidateHostConfig(context.Context, loomtypes.Config) error {
+func (b *Backend) ValidateHostConfig(context.Context, hosttypes.Config) error {
 	return nil
 }
 
 // Effect runs b.Before (if configured) and increments the call counter for name.
-func (b *Backend) Effect(name string, resource loomtypes.Resource) error {
+func (b *Backend) Effect(name string, resource hosttypes.Resource) error {
 	if b.Before != nil {
 		if err := b.Before(name, resource); err != nil {
 			return err
@@ -71,7 +71,7 @@ func (b *Backend) Count(name string) int {
 	return b.Counts[name]
 }
 
-func (b *Backend) Prepare(ctx context.Context, resource loomtypes.Resource) error {
+func (b *Backend) Prepare(ctx context.Context, resource hosttypes.Resource) error {
 	if err := b.Effect("prepare", resource); err != nil {
 		return err
 	}
@@ -94,24 +94,24 @@ func (b *Backend) Prepare(ctx context.Context, resource loomtypes.Resource) erro
 	return errors.Join(err, file.Close(), ctx.Err())
 }
 
-func (b *Backend) Inspect(_ context.Context, resource loomtypes.Resource) (loomtypes.Observation, error) {
+func (b *Backend) Inspect(_ context.Context, resource hosttypes.Resource) (hosttypes.Observation, error) {
 	if b.Before != nil {
 		if err := b.Before("inspect", resource); err != nil {
-			return loomtypes.Observation{}, err
+			return hosttypes.Observation{}, err
 		}
 	}
 	b.Mu.Lock()
 	defer b.Mu.Unlock()
 	if b.InspectError != nil {
-		return loomtypes.Observation{}, b.InspectError
+		return hosttypes.Observation{}, b.InspectError
 	}
 	if known, exists := b.Resources[resource.VMID]; exists && !reflect.DeepEqual(known, resource) {
-		return loomtypes.Observation{}, fmt.Errorf("unknown instance or sibling")
+		return hosttypes.Observation{}, fmt.Errorf("unknown instance or sibling")
 	}
 	return b.Observations[resource.VMID], nil
 }
 
-func (b *Backend) Launch(_ context.Context, resource loomtypes.Resource, _ bool) error {
+func (b *Backend) Launch(_ context.Context, resource hosttypes.Resource, _ bool) error {
 	if err := b.Effect("launch", resource); err != nil {
 		return err
 	}
@@ -154,7 +154,7 @@ func (b *Backend) Launch(_ context.Context, resource loomtypes.Resource, _ bool)
 		}
 	}
 	b.Resources[resource.VMID] = resource
-	b.Observations[resource.VMID] = loomtypes.Observation{
+	b.Observations[resource.VMID] = hosttypes.Observation{
 		Alive:     true,
 		PID:       1000 + b.Counts["launch"],
 		StartTime: uint64(b.Counts["launch"]),
@@ -162,7 +162,7 @@ func (b *Backend) Launch(_ context.Context, resource loomtypes.Resource, _ bool)
 	return nil
 }
 
-func (b *Backend) Boot(_ context.Context, resource loomtypes.Resource, _ bool) error {
+func (b *Backend) Boot(_ context.Context, resource hosttypes.Resource, _ bool) error {
 	if err := b.Effect("boot", resource); err != nil {
 		return err
 	}
@@ -177,11 +177,11 @@ func (b *Backend) Boot(_ context.Context, resource loomtypes.Resource, _ bool) e
 	return nil
 }
 
-func (b *Backend) Agent(_ context.Context, resource loomtypes.Resource, _ bool) error {
+func (b *Backend) Agent(_ context.Context, resource hosttypes.Resource, _ bool) error {
 	return b.Effect("agent", resource)
 }
 
-func (b *Backend) Stop(_ context.Context, resource loomtypes.Resource) error {
+func (b *Backend) Stop(_ context.Context, resource hosttypes.Resource) error {
 	if err := b.Effect("stop", resource); err != nil {
 		return err
 	}
@@ -190,11 +190,11 @@ func (b *Backend) Stop(_ context.Context, resource loomtypes.Resource) error {
 	if known, exists := b.Resources[resource.VMID]; exists && !reflect.DeepEqual(known, resource) {
 		return fmt.Errorf("refusing another instance")
 	}
-	b.Observations[resource.VMID] = loomtypes.Observation{}
+	b.Observations[resource.VMID] = hosttypes.Observation{}
 	return nil
 }
 
-func (b *Backend) SetNetworkEnabled(_ context.Context, resource loomtypes.Resource, enabled bool) error {
+func (b *Backend) SetNetworkEnabled(_ context.Context, resource hosttypes.Resource, enabled bool) error {
 	if err := b.Effect("network", resource); err != nil {
 		return err
 	}
@@ -206,7 +206,7 @@ func (b *Backend) SetNetworkEnabled(_ context.Context, resource loomtypes.Resour
 	return nil
 }
 
-func (b *Backend) Remove(_ context.Context, resource loomtypes.Resource) error {
+func (b *Backend) Remove(_ context.Context, resource hosttypes.Resource) error {
 	if err := b.Effect("remove", resource); err != nil {
 		return err
 	}
@@ -218,7 +218,7 @@ func (b *Backend) Remove(_ context.Context, resource loomtypes.Resource) error {
 	return nil
 }
 
-func (b *Backend) Pause(_ context.Context, resource loomtypes.Resource) error {
+func (b *Backend) Pause(_ context.Context, resource hosttypes.Resource) error {
 	if err := b.Effect("pause", resource); err != nil {
 		return err
 	}
@@ -233,7 +233,7 @@ func (b *Backend) Pause(_ context.Context, resource loomtypes.Resource) error {
 	return nil
 }
 
-func (b *Backend) Unpause(_ context.Context, resource loomtypes.Resource) error {
+func (b *Backend) Unpause(_ context.Context, resource hosttypes.Resource) error {
 	if err := b.Effect("resume", resource); err != nil {
 		return err
 	}
@@ -248,7 +248,7 @@ func (b *Backend) Unpause(_ context.Context, resource loomtypes.Resource) error 
 	return nil
 }
 
-func (b *Backend) Capture(_ context.Context, resource loomtypes.Resource, directory string) error {
+func (b *Backend) Capture(_ context.Context, resource hosttypes.Resource, directory string) error {
 	if err := b.Effect("capture", resource); err != nil {
 		return err
 	}
@@ -307,20 +307,20 @@ func (b *Backend) Capture(_ context.Context, resource loomtypes.Resource, direct
 	return errors.Join(file.Truncate(size), file.Close())
 }
 
-func (b *Backend) InstallNetworkPolicy(_ context.Context, r loomtypes.Resource, p *loomtypes.NetworkPolicy) error {
+func (b *Backend) InstallNetworkPolicy(_ context.Context, r hosttypes.Resource, p *hosttypes.NetworkPolicy) error {
 	b.Mu.Lock()
 	netActive := b.Observations[r.VMID].Network
 	b.Mu.Unlock()
 	if netActive {
 		return errors.New("all owned interfaces must be down before policy replacement")
 	}
-	if err := loomtypes.ValidateNetworkPolicy(p); err != nil {
+	if err := hosttypes.ValidateNetworkPolicy(p); err != nil {
 		return err
 	}
 	b.PolicyMu.Lock()
 	defer b.PolicyMu.Unlock()
 	if b.InstalledPolicy == nil {
-		b.InstalledPolicy = map[string]*loomtypes.NetworkPolicy{}
+		b.InstalledPolicy = map[string]*hosttypes.NetworkPolicy{}
 	}
 	if p == nil {
 		delete(b.InstalledPolicy, r.VMID)
@@ -332,7 +332,7 @@ func (b *Backend) InstallNetworkPolicy(_ context.Context, r loomtypes.Resource, 
 	return nil
 }
 
-func (b *Backend) VerifyNetworkPolicy(_ context.Context, r loomtypes.Resource, p *loomtypes.NetworkPolicy) error {
+func (b *Backend) VerifyNetworkPolicy(_ context.Context, r hosttypes.Resource, p *hosttypes.NetworkPolicy) error {
 	b.PolicyMu.Lock()
 	defer b.PolicyMu.Unlock()
 	if b.VerifyPolicyErr != nil {

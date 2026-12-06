@@ -3,8 +3,8 @@ package dataplane
 import (
 	"context"
 
-	"github.com/woxQAQ/haven/internal/sandbox"
-	"github.com/woxQAQ/haven/internal/store"
+	"github.com/woxQAQ/silo/internal/sandbox"
+	"github.com/woxQAQ/silo/internal/store"
 )
 
 // ProxySockets verifies the live sandbox authority behind egress socket handoffs.

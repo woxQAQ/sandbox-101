@@ -10,11 +10,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/woxQAQ/haven/internal/application"
-	"github.com/woxQAQ/haven/internal/sandbox"
-	"github.com/woxQAQ/haven/internal/store"
-	"github.com/woxQAQ/haven/test/harness"
-	"github.com/woxQAQ/haven/types"
+	"github.com/woxQAQ/silo/internal/application"
+	"github.com/woxQAQ/silo/internal/sandbox"
+	"github.com/woxQAQ/silo/internal/store"
+	"github.com/woxQAQ/silo/test/harness"
+	"github.com/woxQAQ/silo/types"
 )
 
 const claimShapeJSON = `"shape":{"vcpus":1,"memory_mib":128,"disk_mib":64}`

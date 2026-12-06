@@ -12,10 +12,10 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/woxQAQ/haven/internal/auth"
-	"github.com/woxQAQ/haven/internal/errs"
-	"github.com/woxQAQ/haven/internal/store"
-	"github.com/woxQAQ/haven/types"
+	"github.com/woxQAQ/silo/internal/auth"
+	"github.com/woxQAQ/silo/internal/errs"
+	"github.com/woxQAQ/silo/internal/store"
+	"github.com/woxQAQ/silo/types"
 )
 
 type previewCapability struct {

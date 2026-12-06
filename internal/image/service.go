@@ -17,14 +17,14 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/woxQAQ/haven/internal/auth"
-	"github.com/woxQAQ/haven/internal/errs"
-	"github.com/woxQAQ/haven/internal/image/internal/dbgen"
-	"github.com/woxQAQ/haven/internal/loom/erofs"
-	"github.com/woxQAQ/haven/internal/loom/storage"
-	"github.com/woxQAQ/haven/internal/store"
-	"github.com/woxQAQ/haven/internal/syncutil"
-	"github.com/woxQAQ/haven/types"
+	"github.com/woxQAQ/silo/internal/auth"
+	"github.com/woxQAQ/silo/internal/errs"
+	"github.com/woxQAQ/silo/internal/host/erofs"
+	"github.com/woxQAQ/silo/internal/host/storage"
+	"github.com/woxQAQ/silo/internal/image/internal/dbgen"
+	"github.com/woxQAQ/silo/internal/store"
+	"github.com/woxQAQ/silo/internal/syncutil"
+	"github.com/woxQAQ/silo/types"
 )
 
 type Dependencies struct {
@@ -57,7 +57,7 @@ func NewService(state store.Handle, dependencies Dependencies, options Options) 
 	}
 }
 
-// Import synchronously materializes an OCI image layout into Haven's sealed
+// Import synchronously materializes an OCI image layout into Silo's sealed
 // image catalog. Re-importing an already ready digest with the same layout
 // verifies its files and succeeds idempotently.
 func (s *Service) Import(ctx context.Context, principal auth.Principal, req types.ImageImport) (types.ImageInfo, error) {
@@ -69,7 +69,7 @@ func (s *Service) Import(ctx context.Context, principal auth.Principal, req type
 		return empty, err
 	}
 	if !s.lifetime.Begin() {
-		return empty, fmt.Errorf("%w: Haven is closing", errs.ErrConflict)
+		return empty, fmt.Errorf("%w: Silo is closing", errs.ErrConflict)
 	}
 	defer s.lifetime.End()
 

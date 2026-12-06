@@ -1,6 +1,6 @@
 package types
 
-// APIError is the sanitized HTTP failure payload returned by Haven endpoints.
+// APIError is the sanitized HTTP failure payload returned by Silo endpoints.
 // It carries wire data only; dependency causes remain at the host boundary.
 type APIError struct {
 	Code    string `json:"code"`

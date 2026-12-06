@@ -4,9 +4,9 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/woxQAQ/haven/internal/errs"
-	"github.com/woxQAQ/haven/internal/store"
-	"github.com/woxQAQ/haven/internal/tenant/internal/dbgen"
+	"github.com/woxQAQ/silo/internal/errs"
+	"github.com/woxQAQ/silo/internal/store"
+	"github.com/woxQAQ/silo/internal/tenant/internal/dbgen"
 )
 
 // Usage is the current slot and storage usage derived directly from active

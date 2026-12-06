@@ -8,12 +8,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/woxQAQ/haven/internal/auth"
-	"github.com/woxQAQ/haven/internal/egress"
-	"github.com/woxQAQ/haven/internal/errs"
-	"github.com/woxQAQ/haven/internal/sandbox/internal/dbgen"
-	"github.com/woxQAQ/haven/internal/store"
-	"github.com/woxQAQ/haven/types"
+	"github.com/woxQAQ/silo/internal/auth"
+	"github.com/woxQAQ/silo/internal/egress"
+	"github.com/woxQAQ/silo/internal/errs"
+	"github.com/woxQAQ/silo/internal/sandbox/internal/dbgen"
+	"github.com/woxQAQ/silo/internal/store"
+	"github.com/woxQAQ/silo/types"
 )
 
 // Settings holds the sandbox's desired runtime configuration, lease parameters,

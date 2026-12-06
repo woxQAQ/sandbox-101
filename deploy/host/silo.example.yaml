@@ -1,0 +1,30 @@
+# silo --config /etc/silo/config.yaml
+# Explicit flags > SILO_* environment > this file > defaults.
+# First-time initialization uses an explicit one-shot `silo --config ... --init`.
+state-dir: /var/lib/silo
+socket: /run/silo/management.sock
+listen: 127.0.0.1:7777
+root-token-file: /etc/silo/root-token
+mode: serve
+log-level: info
+log-format: json
+cloud-hypervisor: /usr/local/libexec/silo/cloud-hypervisor
+build-receipt: /usr/local/libexec/silo/cloud-hypervisor.json
+cgroup-root: /sys/fs/cgroup/silo
+# Set the actual backing-device major:minor budget here or via SILO_IO_MAX in silo.env.
+io-max: ""
+# Replace with the dedicated non-root silo-vmm user/group granted /dev/kvm and /dev/net/tun access.
+vmm-uid: 65534
+vmm-gid: 65534
+max-memory-mib: 0
+max-vcpus: 0
+storage-margin-bytes: 268435456
+maintenance-interval: 1s
+gc-interval: 1m
+gc-batch: 16
+max-ttl: 1h
+paused-ttl: 24h
+max-warm: 32
+# Example warm-pool entry for a published snapshot:
+#   - {tenant: team-a, snapshot: snap-0123456789abcdef0123456789abcdef, target: 2}
+warm-targets: []

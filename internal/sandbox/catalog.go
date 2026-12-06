@@ -7,13 +7,13 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/woxQAQ/haven/internal/auth"
-	"github.com/woxQAQ/haven/internal/errs"
-	"github.com/woxQAQ/haven/internal/loom/guest"
-	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
-	"github.com/woxQAQ/haven/internal/sandbox/internal/dbgen"
-	"github.com/woxQAQ/haven/internal/store"
-	"github.com/woxQAQ/haven/types"
+	"github.com/woxQAQ/silo/internal/auth"
+	"github.com/woxQAQ/silo/internal/errs"
+	"github.com/woxQAQ/silo/internal/host/guest"
+	hosttypes "github.com/woxQAQ/silo/internal/host/types"
+	"github.com/woxQAQ/silo/internal/sandbox/internal/dbgen"
+	"github.com/woxQAQ/silo/internal/store"
+	"github.com/woxQAQ/silo/types"
 )
 
 // Subject identifies one running sandbox for background binding reconciliation.
@@ -138,21 +138,21 @@ func (c *Catalog) RequireUnfenced(ctx context.Context, sandboxID string) error {
 	return nil
 }
 
-// ReadyVMForData loads the running VM record and Loom Resource for dataplane admission.
-func (c *Catalog) ReadyVMForData(ctx context.Context, view types.Sandbox) (VMRecord, loomtypes.Resource, error) {
+// ReadyVMForData loads the running VM record and host Resource for dataplane admission.
+func (c *Catalog) ReadyVMForData(ctx context.Context, view types.Sandbox) (VMRecord, hosttypes.Resource, error) {
 	if view.VMID == "" {
-		return VMRecord{}, loomtypes.Resource{}, fmt.Errorf("%w: sandbox has no bound VM", errs.ErrConflict)
+		return VMRecord{}, hosttypes.Resource{}, fmt.Errorf("%w: sandbox has no bound VM", errs.ErrConflict)
 	}
 	row, err := dbgen.New(c.db).GetVM(ctx, view.VMID)
 	if err != nil {
-		return VMRecord{}, loomtypes.Resource{}, err
+		return VMRecord{}, hosttypes.Resource{}, err
 	}
 	vm, err := decodeVMRow(row)
 	if err != nil {
-		return VMRecord{}, loomtypes.Resource{}, err
+		return VMRecord{}, hosttypes.Resource{}, err
 	}
 	if vm.State != "running" || vm.SandboxID != view.ID {
-		return VMRecord{}, loomtypes.Resource{}, fmt.Errorf("%w: vm %s is not running for sandbox %s", errs.ErrConflict, vm.ID, view.ID)
+		return VMRecord{}, hosttypes.Resource{}, fmt.Errorf("%w: vm %s is not running for sandbox %s", errs.ErrConflict, vm.ID, view.ID)
 	}
 	return vm, vm.Resource(c.stateDir), nil
 }
@@ -161,41 +161,41 @@ func (c *Catalog) ReadyVMForData(ctx context.Context, view types.Sandbox) (VMRec
 // proxy socket handoff and returns the matching active VM Resource. During
 // initial claim/fork/resume activation, the target VM is already booted in
 // state='creating' before its sandbox transitions to state='running'.
-func (c *Catalog) VMForProxyBinding(ctx context.Context, sandboxID, tenantID, vsockPath string) (loomtypes.Resource, error) {
+func (c *Catalog) VMForProxyBinding(ctx context.Context, sandboxID, tenantID, vsockPath string) (hosttypes.Resource, error) {
 	q := dbgen.New(c.db)
 	row, err := q.GetSandbox(ctx, sandboxID)
 	if errors.Is(err, sql.ErrNoRows) {
-		return loomtypes.Resource{}, fmt.Errorf("%w: sandbox %s", errs.ErrNotFound, sandboxID)
+		return hosttypes.Resource{}, fmt.Errorf("%w: sandbox %s", errs.ErrNotFound, sandboxID)
 	}
 	if err != nil {
-		return loomtypes.Resource{}, err
+		return hosttypes.Resource{}, err
 	}
 	if row.TenantID != tenantID {
-		return loomtypes.Resource{}, fmt.Errorf("%w: proxy binding ownership changed", errs.ErrConflict)
+		return hosttypes.Resource{}, fmt.Errorf("%w: proxy binding ownership changed", errs.ErrConflict)
 	}
 	switch row.State {
 	case types.StateRunning:
 		if row.VmID == "" {
-			return loomtypes.Resource{}, fmt.Errorf("%w: running sandbox has no bound VM", errs.ErrConflict)
+			return hosttypes.Resource{}, fmt.Errorf("%w: running sandbox has no bound VM", errs.ErrConflict)
 		}
 		vmRow, err := q.GetVM(ctx, row.VmID)
 		if err != nil {
-			return loomtypes.Resource{}, err
+			return hosttypes.Resource{}, err
 		}
 		vm, err := decodeVMRow(vmRow)
 		if err != nil {
-			return loomtypes.Resource{}, err
+			return hosttypes.Resource{}, err
 		}
 		resource := vm.Resource(c.stateDir)
 		if vm.State != "running" || vm.SandboxID != sandboxID || vm.TenantID != tenantID || guest.Socket(resource) != vsockPath {
-			return loomtypes.Resource{}, fmt.Errorf("%w: proxy runtime path changed", errs.ErrConflict)
+			return hosttypes.Resource{}, fmt.Errorf("%w: proxy runtime path changed", errs.ErrConflict)
 		}
 		return resource, nil
 
 	case types.StateProvisioning, types.StatePaused:
 		vmRows, err := q.ListVMsBySandbox(ctx, sandboxID)
 		if err != nil {
-			return loomtypes.Resource{}, err
+			return hosttypes.Resource{}, err
 		}
 		for _, vmRow := range vmRows {
 			if row.VmID != "" && vmRow.ID != row.VmID {
@@ -203,7 +203,7 @@ func (c *Catalog) VMForProxyBinding(ctx context.Context, sandboxID, tenantID, vs
 			}
 			vm, err := decodeVMRow(vmRow)
 			if err != nil {
-				return loomtypes.Resource{}, err
+				return hosttypes.Resource{}, err
 			}
 			if vm.TenantID != tenantID || vm.SandboxID != sandboxID {
 				continue
@@ -213,10 +213,10 @@ func (c *Catalog) VMForProxyBinding(ctx context.Context, sandboxID, tenantID, vs
 				return resource, nil
 			}
 		}
-		return loomtypes.Resource{}, fmt.Errorf("%w: no matching active VM for proxy binding", errs.ErrConflict)
+		return hosttypes.Resource{}, fmt.Errorf("%w: no matching active VM for proxy binding", errs.ErrConflict)
 
 	default:
-		return loomtypes.Resource{}, fmt.Errorf("%w: sandbox %s is %s", errs.ErrConflict, sandboxID, row.State)
+		return hosttypes.Resource{}, fmt.Errorf("%w: sandbox %s is %s", errs.ErrConflict, sandboxID, row.State)
 	}
 }
 

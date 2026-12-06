@@ -9,16 +9,16 @@ import (
 	"slices"
 	"time"
 
-	"github.com/woxQAQ/haven/internal/auth"
-	"github.com/woxQAQ/haven/internal/errs"
-	"github.com/woxQAQ/haven/internal/image"
-	"github.com/woxQAQ/haven/internal/loom/guest"
-	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
-	"github.com/woxQAQ/haven/internal/sandbox/internal/dbgen"
-	"github.com/woxQAQ/haven/internal/store"
-	"github.com/woxQAQ/haven/internal/syncutil"
-	"github.com/woxQAQ/haven/internal/tenant"
-	"github.com/woxQAQ/haven/types"
+	"github.com/woxQAQ/silo/internal/auth"
+	"github.com/woxQAQ/silo/internal/errs"
+	"github.com/woxQAQ/silo/internal/host/guest"
+	hosttypes "github.com/woxQAQ/silo/internal/host/types"
+	"github.com/woxQAQ/silo/internal/image"
+	"github.com/woxQAQ/silo/internal/sandbox/internal/dbgen"
+	"github.com/woxQAQ/silo/internal/store"
+	"github.com/woxQAQ/silo/internal/syncutil"
+	"github.com/woxQAQ/silo/internal/tenant"
+	"github.com/woxQAQ/silo/types"
 )
 
 // ProvisionCapacity fixes node-wide VM memory, vCPU, and free-disk safety bounds.
@@ -30,7 +30,7 @@ type ProvisionCapacity struct {
 
 // Dependencies wires the host-effect backends and coordination primitives into Service.
 type Dependencies struct {
-	Backend        loomtypes.Backend
+	Backend        hosttypes.Backend
 	Guest          guest.Agent
 	Egress         Egress
 	Activations    *Activations
@@ -55,14 +55,14 @@ type Options struct {
 	Fault       func(string) error
 }
 
-// Service owns Haven's synchronous sandbox lifecycle, provisioning, builds,
+// Service owns Silo's synchronous sandbox lifecycle, provisioning, builds,
 // forks, warm pool maintenance, startup adoption, and tombstone collection.
 type Service struct {
 	database       store.TransactionalDB
 	stateDir       string
 	credentials    *store.CredentialStore
 	catalog        *Catalog
-	backend        loomtypes.Backend
+	backend        hosttypes.Backend
 	guest          guest.Agent
 	egress         Egress
 	activations    *Activations
@@ -144,7 +144,7 @@ func (s *Service) beginMutation(checkDrain bool) (func(), error) {
 		return nil, fmt.Errorf("%w: node is draining", errs.ErrExhausted)
 	}
 	if !s.lifetime.Begin() {
-		return nil, fmt.Errorf("%w: Haven is closing", errs.ErrConflict)
+		return nil, fmt.Errorf("%w: Silo is closing", errs.ErrConflict)
 	}
 	return s.lifetime.End, nil
 }

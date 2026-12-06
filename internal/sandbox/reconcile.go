@@ -7,10 +7,10 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/woxQAQ/haven/internal/errs"
-	"github.com/woxQAQ/haven/internal/sandbox/internal/dbgen"
-	"github.com/woxQAQ/haven/internal/store"
-	"github.com/woxQAQ/haven/types"
+	"github.com/woxQAQ/silo/internal/errs"
+	"github.com/woxQAQ/silo/internal/sandbox/internal/dbgen"
+	"github.com/woxQAQ/silo/internal/store"
+	"github.com/woxQAQ/silo/types"
 )
 
 // ActiveReferences summarizes images and credential versions currently referenced
@@ -115,7 +115,7 @@ func (s *Service) ReconcileStartup(ctx context.Context) error {
 				reason = "paused sandbox has no sleep snapshot"
 			}
 			if reason != "" {
-				slog.Warn("haven quarantined corrupted sandbox at startup", "sandbox", sb.ID, "vm", sb.VmID, "reason", reason)
+				slog.Warn("silo quarantined corrupted sandbox at startup", "sandbox", sb.ID, "vm", sb.VmID, "reason", reason)
 				quarantineObject(sb.VmID, sb.ID, reason)
 			}
 		}
@@ -129,18 +129,18 @@ func (s *Service) ReconcileStartup(ctx context.Context) error {
 		vm, err := decodeVMRow(row)
 		if err != nil {
 			reason := "corrupted vm row: " + err.Error()
-			slog.Warn("haven quarantined unreadable vm row during startup", "vm", row.ID, "sandbox", row.SandboxID, "error", err)
+			slog.Warn("silo quarantined unreadable vm row during startup", "vm", row.ID, "sandbox", row.SandboxID, "error", err)
 			quarantineObject(row.ID, row.SandboxID, reason)
 			continue
 		}
 		obs, err := s.backend.Inspect(ctx, vm.Resource(s.stateDir))
 		if err != nil {
 			if errors.Is(err, errs.ErrUnknown) {
-				slog.Warn("haven preserved VM with uncertain runtime state at startup", "vm", vm.ID, "error", err)
+				slog.Warn("silo preserved VM with uncertain runtime state at startup", "vm", vm.ID, "error", err)
 				continue
 			}
 			reason := "startup vm inspection failed: " + err.Error()
-			slog.Warn("haven quarantined uninspectable vm at startup", "vm", vm.ID, "sandbox", vm.SandboxID, "error", err)
+			slog.Warn("silo quarantined uninspectable vm at startup", "vm", vm.ID, "sandbox", vm.SandboxID, "error", err)
 			quarantineObject(vm.ID, vm.SandboxID, reason)
 			continue
 		}

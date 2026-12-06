@@ -1,9 +1,9 @@
-// Package types defines Haven's wire data without host execution dependencies.
+// Package types defines Silo's wire data without host execution dependencies.
 package types
 
 import "time"
 
-// Command actions identify the public business intents accepted by Haven.
+// Command actions identify the public business intents accepted by Silo.
 const (
 	ActionClaim            = "claim"
 	ActionConfigure        = "configure"

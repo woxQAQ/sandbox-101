@@ -7,14 +7,14 @@ import (
 	"reflect"
 	"time"
 
-	"github.com/woxQAQ/haven/internal/auth"
-	"github.com/woxQAQ/haven/internal/errs"
-	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
-	"github.com/woxQAQ/haven/internal/sandbox"
-	"github.com/woxQAQ/haven/types"
+	"github.com/woxQAQ/silo/internal/auth"
+	"github.com/woxQAQ/silo/internal/errs"
+	hosttypes "github.com/woxQAQ/silo/internal/host/types"
+	"github.com/woxQAQ/silo/internal/sandbox"
+	"github.com/woxQAQ/silo/types"
 )
 
-func (p *Plane) verifyDirectNetwork(ctx context.Context, vm sandbox.VMRecord, resource loomtypes.Resource, settings sandbox.Settings) error {
+func (p *Plane) verifyDirectNetwork(ctx context.Context, vm sandbox.VMRecord, resource hosttypes.Resource, settings sandbox.Settings) error {
 	expected, err := sandbox.DirectNetworkPolicy(settings.Policy)
 	if err != nil {
 		return err
@@ -22,7 +22,7 @@ func (p *Plane) verifyDirectNetwork(ctx context.Context, vm sandbox.VMRecord, re
 	if vm.NetworkMode != types.PolicyModeDirect || !reflect.DeepEqual(vm.NetworkPolicy, expected) {
 		return fmt.Errorf("%w: direct admission lacks matching installed policy record", errs.ErrConflict)
 	}
-	backend, ok := p.backend.(loomtypes.NetworkPolicyBackend)
+	backend, ok := p.backend.(hosttypes.NetworkPolicyBackend)
 	if !ok {
 		return fmt.Errorf("%w: direct policy effects unavailable", errs.ErrIncompatible)
 	}

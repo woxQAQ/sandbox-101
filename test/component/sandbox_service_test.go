@@ -9,12 +9,12 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/woxQAQ/haven/internal/application"
-	"github.com/woxQAQ/haven/internal/errs"
-	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
-	"github.com/woxQAQ/haven/internal/sandbox"
-	"github.com/woxQAQ/haven/test/harness"
-	"github.com/woxQAQ/haven/types"
+	"github.com/woxQAQ/silo/internal/application"
+	"github.com/woxQAQ/silo/internal/errs"
+	hosttypes "github.com/woxQAQ/silo/internal/host/types"
+	"github.com/woxQAQ/silo/internal/sandbox"
+	"github.com/woxQAQ/silo/test/harness"
+	"github.com/woxQAQ/silo/types"
 )
 
 func TestBuildGoldenAndWarmPoolSupplyTiers(t *testing.T) {
@@ -112,7 +112,7 @@ func TestConfigureFenceAndDirectNetworkPolicy(t *testing.T) {
 	}
 
 	// Configure failure leaves sandbox fenced=true and blocks dataplane admission.
-	cp.Guest.Before = func(name string, _ loomtypes.Resource) error {
+	cp.Guest.Before = func(name string, _ hosttypes.Resource) error {
 		if name == "activate" {
 			return errors.New("injected guest activate failure")
 		}
@@ -209,8 +209,8 @@ func TestHostOnlySecretsNeverEnterSQLiteOrOfflineBackup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, hasDB := point.Files["haven.db"]; !hasDB {
-		t.Fatalf("backup missing haven.db: %+v", point)
+	if _, hasDB := point.Files["silo.db"]; !hasDB {
+		t.Fatalf("backup missing silo.db: %+v", point)
 	}
 	if err := filepath.WalkDir(backupDir, func(path string, d os.DirEntry, walkErr error) error {
 		if walkErr != nil || d.IsDir() {

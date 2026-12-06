@@ -6,7 +6,7 @@ import (
 	"os"
 	"time"
 
-	"github.com/woxQAQ/haven/internal/unixsock"
+	"github.com/woxQAQ/silo/internal/unixsock"
 )
 
 func (b *binding) listenUnix(path string) (net.Listener, error) {

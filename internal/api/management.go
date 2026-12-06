@@ -5,10 +5,10 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"github.com/woxQAQ/haven/internal/auth"
-	"github.com/woxQAQ/haven/internal/gc"
-	"github.com/woxQAQ/haven/internal/image"
-	"github.com/woxQAQ/haven/types"
+	"github.com/woxQAQ/silo/internal/auth"
+	"github.com/woxQAQ/silo/internal/gc"
+	"github.com/woxQAQ/silo/internal/image"
+	"github.com/woxQAQ/silo/types"
 )
 
 // ManagementServices names the node capabilities exposed to the local
@@ -19,7 +19,7 @@ type ManagementServices struct {
 	GC     *gc.Collector
 }
 
-// NewManagement adapts authenticated local administration to Haven. The unix
+// NewManagement adapts authenticated local administration to Silo. The unix
 // peer check gates every path, routed or not; passed requests run as the
 // synthetic node administrator.
 func NewManagement(services ManagementServices) http.Handler {

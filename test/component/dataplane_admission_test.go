@@ -8,17 +8,17 @@ import (
 	"testing"
 	"time"
 
-	"github.com/woxQAQ/haven/internal/application"
-	"github.com/woxQAQ/haven/internal/auth"
-	"github.com/woxQAQ/haven/internal/dataplane"
-	"github.com/woxQAQ/haven/internal/errs"
-	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
-	"github.com/woxQAQ/haven/internal/store"
-	"github.com/woxQAQ/haven/test/harness"
-	"github.com/woxQAQ/haven/types"
+	"github.com/woxQAQ/silo/internal/application"
+	"github.com/woxQAQ/silo/internal/auth"
+	"github.com/woxQAQ/silo/internal/dataplane"
+	"github.com/woxQAQ/silo/internal/errs"
+	hosttypes "github.com/woxQAQ/silo/internal/host/types"
+	"github.com/woxQAQ/silo/internal/store"
+	"github.com/woxQAQ/silo/test/harness"
+	"github.com/woxQAQ/silo/types"
 )
 
-func TestHavenDataReadinessRenewsWithoutRenewingAttachedStreams(t *testing.T) {
+func TestSiloDataReadinessRenewsWithoutRenewingAttachedStreams(t *testing.T) {
 	t.Parallel()
 	cp := harness.OpenControlPlane(t, nil)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -115,7 +115,7 @@ func TestHavenDataReadinessRenewsWithoutRenewingAttachedStreams(t *testing.T) {
 	}
 }
 
-func TestHavenDownstreamHandoffRejectsSupersededConfiguration(t *testing.T) {
+func TestSiloDownstreamHandoffRejectsSupersededConfiguration(t *testing.T) {
 	t.Parallel()
 	cp := harness.OpenControlPlane(t, nil)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -163,7 +163,7 @@ func TestHavenDownstreamHandoffRejectsSupersededConfiguration(t *testing.T) {
 	}
 }
 
-func TestHavenDataAdmissionRepeatsFinalGuard(t *testing.T) {
+func TestSiloDataAdmissionRepeatsFinalGuard(t *testing.T) {
 	t.Parallel()
 	for _, change := range []string{"configuration", "release", "shutdown"} {
 		t.Run(change, func(t *testing.T) {
@@ -183,7 +183,7 @@ func TestHavenDataAdmissionRepeatsFinalGuard(t *testing.T) {
 			id := delivery.Sandbox.ID
 
 			entered, release := make(chan struct{}), make(chan struct{})
-			cp.Guest.Before = func(name string, _ loomtypes.Resource) error {
+			cp.Guest.Before = func(name string, _ hosttypes.Resource) error {
 				if name == "connect" {
 					close(entered)
 					<-release

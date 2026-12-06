@@ -13,12 +13,12 @@ import (
 	"golang.org/x/sys/unix"
 	_ "modernc.org/sqlite"
 
-	"github.com/woxQAQ/haven/internal/fsutil"
+	"github.com/woxQAQ/silo/internal/fsutil"
 )
 
 var (
-	ErrRecovery = errors.New("haven store requires recovery")
-	ErrConflict = errors.New("haven store already owned or initialized")
+	ErrRecovery = errors.New("silo store requires recovery")
+	ErrConflict = errors.New("silo store already owned or initialized")
 )
 
 // State owns the writer lock, database, and private credentials directory.
@@ -30,7 +30,7 @@ type State struct {
 }
 
 // Open owns one writer lock and one SQLite database. When initialize is true,
-// directory must be absent or empty; otherwise an existing Haven database is
+// directory must be absent or empty; otherwise an existing Silo database is
 // verified by application_id and user_version.
 func Open(directory string, initialize bool) (*State, error) {
 	directory, err := filepath.Abs(directory)
@@ -73,7 +73,7 @@ func Open(directory string, initialize bool) (*State, error) {
 		}
 	} else {
 		for _, name := range []string{
-			"haven.db",
+			"silo.db",
 			"writer.lock",
 		} {
 			if err = privateStoreFile(filepath.Join(directory, name)); err != nil {
@@ -97,7 +97,7 @@ func Open(directory string, initialize bool) (*State, error) {
 	fail := func(err error) (*State, error) {
 		return nil, errors.Join(err, state.Close())
 	}
-	path := filepath.Join(directory, "haven.db")
+	path := filepath.Join(directory, "silo.db")
 	if initialize {
 		file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600)
 		if err != nil {

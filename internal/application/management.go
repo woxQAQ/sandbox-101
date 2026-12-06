@@ -1,10 +1,10 @@
 package application
 
 import (
-	"github.com/woxQAQ/haven/internal/auth"
-	"github.com/woxQAQ/haven/internal/errs"
-	"github.com/woxQAQ/haven/internal/syncutil"
-	"github.com/woxQAQ/haven/types"
+	"github.com/woxQAQ/silo/internal/auth"
+	"github.com/woxQAQ/silo/internal/errs"
+	"github.com/woxQAQ/silo/internal/syncutil"
+	"github.com/woxQAQ/silo/types"
 )
 
 // NodeControl exposes node status inspection and admission draining over the

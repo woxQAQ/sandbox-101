@@ -3,7 +3,7 @@ package store
 import (
 	"context"
 
-	"github.com/woxQAQ/haven/internal/store/internal/dbgen"
+	"github.com/woxQAQ/silo/internal/store/internal/dbgen"
 )
 
 // HostBound represents host disk bytes, memory MiB, and vCPUs.

@@ -1,0 +1,15 @@
+[Unit]
+Description=Provision persistent cgroup v2 root for Silo microVMs
+DefaultDependencies=no
+After=local-fs.target
+Before=silo.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# Keep VM cgroups outside silo.service so daemon restarts do not signal or
+# remove live Cloud Hypervisor processes.
+ExecStart=/bin/sh -eu -c 'mkdir -p /sys/fs/cgroup/silo && for ctrl in cpu memory io pids; do printf "+%s" "$ctrl" > /sys/fs/cgroup/cgroup.subtree_control 2>/dev/null || true; printf "+%s" "$ctrl" > /sys/fs/cgroup/silo/cgroup.subtree_control; done'
+
+[Install]
+WantedBy=multi-user.target

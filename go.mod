@@ -1,4 +1,4 @@
-module github.com/woxQAQ/haven
+module github.com/woxQAQ/silo
 
 go 1.26.5
 

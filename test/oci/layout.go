@@ -1,5 +1,5 @@
 // Package oci constructs synthetic OCI image layouts, EROFS extraction trees,
-// and pre-sealed image records for Haven's test suites.
+// and pre-sealed image records for Silo's test suites.
 package oci
 
 import (
@@ -19,8 +19,8 @@ import (
 	"github.com/opencontainers/image-spec/specs-go"
 	v1 "github.com/opencontainers/image-spec/specs-go/v1"
 
-	"github.com/woxQAQ/haven/internal/fsutil"
-	"github.com/woxQAQ/haven/internal/loom/erofs"
+	"github.com/woxQAQ/silo/internal/fsutil"
+	"github.com/woxQAQ/silo/internal/host/erofs"
 )
 
 // TarEntry describes one entry written into a synthetic OCI layer tar stream.
@@ -182,7 +182,7 @@ func PutManifest(t *testing.T, layout, variant string, layers []Layer) string {
 }
 
 // BootLayerEntries returns the minimal boot, systemd, and sandbox-agent files
-// required by Haven's image importer.
+// required by Silo's image importer.
 func BootLayerEntries() []TarEntry {
 	return []TarEntry{
 		DirEntry("boot"),

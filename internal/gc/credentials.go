@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/woxQAQ/haven/types"
+	"github.com/woxQAQ/silo/types"
 )
 
 // DefaultCredentialGracePeriod retains newly created secret versions long enough

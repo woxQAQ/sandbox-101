@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	pb "github.com/woxQAQ/haven/protocol"
-	"github.com/woxQAQ/haven/sdk"
-	"github.com/woxQAQ/haven/types"
+	pb "github.com/woxQAQ/silo/protocol"
+	"github.com/woxQAQ/silo/sdk"
+	"github.com/woxQAQ/silo/types"
 )
 
 // TenantScope is a Fresh Tenant Fixture with Creation Methods that register
@@ -121,7 +121,7 @@ type SandboxHandle struct {
 func (h *SandboxHandle) ID() string   { return h.Sandbox.ID }
 func (h *SandboxHandle) VMID() string { return h.Sandbox.VMID }
 
-// Refresh reloads the sandbox view from Haven and updates h.Sandbox.
+// Refresh reloads the sandbox view from Silo and updates h.Sandbox.
 func (h *SandboxHandle) Refresh(t *testing.T, ctx context.Context) types.Sandbox {
 	t.Helper()
 	sb, err := h.scope.Client.Get(ctx, h.Sandbox.ID)

@@ -7,8 +7,8 @@ import (
 	"syscall"
 	"testing"
 
-	rtharness "github.com/woxQAQ/haven/test/harness/runtime"
-	"github.com/woxQAQ/haven/types"
+	rtharness "github.com/woxQAQ/silo/test/harness/runtime"
+	"github.com/woxQAQ/silo/types"
 )
 
 func runLiveDaemonAdoption(t *testing.T, ctx context.Context, dep *rtharness.Deployment) {
@@ -30,12 +30,12 @@ func runLiveDaemonAdoption(t *testing.T, ctx context.Context, dep *rtharness.Dep
 	sessionID := sess.ID
 	sess.Close()
 
-	// Exercise: SIGKILL Haven and restart it against the same state directory.
+	// Exercise: SIGKILL Silo and restart it against the same state directory.
 	dep.KillAndRestart(t, ctx)
 
 	// Verify: exact VMM process survived and was adopted with unchanged guest identity and shell state.
 	if err := syscall.Kill(before.PID, 0); err != nil {
-		t.Fatalf("VMM PID %d died with Haven: %v", before.PID, err)
+		t.Fatalf("VMM PID %d died with Silo: %v", before.PID, err)
 	}
 	after := dep.Inventory.AssertVerified(t, ctx, before.ID)
 	if after.PID != before.PID || after.StartTime != before.StartTime || after.Instance != before.Instance {
@@ -50,7 +50,7 @@ func runLiveDaemonAdoption(t *testing.T, ctx context.Context, dep *rtharness.Dep
 		t.Fatalf("daemon adoption lost live guest shell state: got %q, want %q", got, "alive")
 	}
 	t.Logf(
-		"SIGKILLed Haven; adopted PID=%d start=%d instance=%s with unchanged machine-id and live shell state",
+		"SIGKILLed Silo; adopted PID=%d start=%d instance=%s with unchanged machine-id and live shell state",
 		after.PID, after.StartTime, after.Instance,
 	)
 }

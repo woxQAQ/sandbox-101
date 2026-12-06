@@ -5,11 +5,11 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/woxQAQ/haven/internal/auth"
-	"github.com/woxQAQ/haven/internal/errs"
-	"github.com/woxQAQ/haven/internal/store"
-	"github.com/woxQAQ/haven/internal/syncutil"
-	"github.com/woxQAQ/haven/types"
+	"github.com/woxQAQ/silo/internal/auth"
+	"github.com/woxQAQ/silo/internal/errs"
+	"github.com/woxQAQ/silo/internal/store"
+	"github.com/woxQAQ/silo/internal/syncutil"
+	"github.com/woxQAQ/silo/types"
 )
 
 // DefaultMaxTenantCredentialVersions bounds uncollected secret versions per tenant.
@@ -49,7 +49,7 @@ func (c *Credentials) Create(_ context.Context, principal auth.Principal, req ty
 		return types.CredentialsVersion{}, fmt.Errorf("%w: node is draining", errs.ErrExhausted)
 	}
 	if !c.lifetime.Begin() {
-		return types.CredentialsVersion{}, fmt.Errorf("%w: Haven is closing", errs.ErrConflict)
+		return types.CredentialsVersion{}, fmt.Errorf("%w: Silo is closing", errs.ErrConflict)
 	}
 	defer c.lifetime.End()
 	if len(req.Credentials) == 0 || len(req.Credentials) > 64 {

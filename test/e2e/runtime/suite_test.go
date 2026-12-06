@@ -7,13 +7,13 @@ import (
 	"testing"
 	"time"
 
-	rtharness "github.com/woxQAQ/haven/test/harness/runtime"
+	rtharness "github.com/woxQAQ/silo/test/harness/runtime"
 )
 
-// TestHavenRuntimeSuite bootstraps one isolated Haven deployment inside fresh
+// TestSiloRuntimeSuite bootstraps one isolated Silo deployment inside fresh
 // user/net/mount/PID namespaces (via scripts/run-runtime.sh) and executes each
 // runtime E2E scenario in its own freshly provisioned tenant.
-func TestHavenRuntimeSuite(t *testing.T) {
+func TestSiloRuntimeSuite(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 17*time.Minute)
 	defer cancel()
 
@@ -37,7 +37,7 @@ func TestHavenRuntimeSuite(t *testing.T) {
 }
 
 // TestExternalMicroVMLifecycle runs the black-box microVM lifecycle suite
-// against a caller-provisioned Haven deployment configured via SANDBOX_E2E_*.
+// against a caller-provisioned Silo deployment configured via SANDBOX_E2E_*.
 func TestExternalMicroVMLifecycle(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()

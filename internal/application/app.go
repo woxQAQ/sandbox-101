@@ -10,21 +10,21 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/woxQAQ/haven/internal/auth"
-	"github.com/woxQAQ/haven/internal/dataplane"
-	"github.com/woxQAQ/haven/internal/errs"
-	"github.com/woxQAQ/haven/internal/gc"
-	"github.com/woxQAQ/haven/internal/image"
-	"github.com/woxQAQ/haven/internal/loom/guest"
-	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
-	"github.com/woxQAQ/haven/internal/sandbox"
-	"github.com/woxQAQ/haven/internal/store"
-	"github.com/woxQAQ/haven/internal/syncutil"
-	"github.com/woxQAQ/haven/internal/tenant"
+	"github.com/woxQAQ/silo/internal/auth"
+	"github.com/woxQAQ/silo/internal/dataplane"
+	"github.com/woxQAQ/silo/internal/errs"
+	"github.com/woxQAQ/silo/internal/gc"
+	"github.com/woxQAQ/silo/internal/host/guest"
+	hosttypes "github.com/woxQAQ/silo/internal/host/types"
+	"github.com/woxQAQ/silo/internal/image"
+	"github.com/woxQAQ/silo/internal/sandbox"
+	"github.com/woxQAQ/silo/internal/store"
+	"github.com/woxQAQ/silo/internal/syncutil"
+	"github.com/woxQAQ/silo/internal/tenant"
 )
 
 // Options requires an explicit host-effects implementation. The daemon
-// command supplies loom/ch; fixtures inject their own owned runtime state.
+// command supplies host/ch; fixtures inject their own owned runtime state.
 type Options struct {
 	// Context is the parent context for application workers. Nil uses context.Background().
 	Context context.Context
@@ -34,7 +34,7 @@ type Options struct {
 	// When false, Open requires an existing store.
 	Initialize bool
 	// Backend is the required runtime for host-side VM and resource operations.
-	Backend loomtypes.Backend
+	Backend hosttypes.Backend
 	// MaxMemoryMiB caps total VM memory reservations on this node and must be positive.
 	MaxMemoryMiB int64
 	// MaxVCPUs caps total vCPU reservations on this node and must be positive.

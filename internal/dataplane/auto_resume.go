@@ -3,8 +3,8 @@ package dataplane
 import (
 	"context"
 
-	"github.com/woxQAQ/haven/internal/auth"
-	"github.com/woxQAQ/haven/types"
+	"github.com/woxQAQ/silo/internal/auth"
+	"github.com/woxQAQ/silo/types"
 )
 
 // ensureResume serializes transparent auto-resume of a paused sandbox without

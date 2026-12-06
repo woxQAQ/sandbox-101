@@ -1,6 +1,6 @@
 # Guest wire protocol v1
 
-Go wire types and framing helpers live directly in `protocol/` (`package protocol`, import path `github.com/woxQAQ/haven/protocol`); the matching Rust codec lives in `guest/agent/src/wire.rs`. No Protobuf compiler or code generator is used. Both sides share golden wire-format tests verifying byte-for-byte framing parity.
+Go wire types and framing helpers live directly in `protocol/` (`package protocol`, import path `github.com/woxQAQ/silo/protocol`); the matching Rust codec lives in `guest/agent/src/wire.rs`. No Protobuf compiler or code generator is used. Both sides share golden wire-format tests verifying byte-for-byte framing parity.
 
 ## Transport and authorization
 
@@ -8,10 +8,10 @@ Management listeners use AF_VSOCK exclusively, reject peers other than host CID 
 
 | Guest port | Caller | Allowed methods |
 |---|---|---|
-| 2046 | Haven / Loom host control, never exposed through tenant relay | `ping`, `reseed`, `clock_sync`, `activate`, `quiesce`, `prepare_template` |
-| 2048 | Authenticated Haven tenant byte relay | Workload methods below; rejects all control methods |
+| 2046 | Silo host control (`internal/host/guest`), never exposed through tenant relay | `ping`, `reseed`, `clock_sync`, `activate`, `quiesce`, `prepare_template` |
+| 2048 | Authenticated Silo tenant byte relay | Workload methods below; rejects all control methods |
 
-CID 2 identifies the host, not individual host applications. Host permissions on the per-VM UDS are authoritative. Haven must relay tenant traffic only to 2048 and must not permit a user-selected vsock port. Workload commands run with UID/GID 1000 by default, cleared supplementary groups and `PR_SET_NO_NEW_PRIVS`; the production binary refuses workload UID or GID zero. Workload filesystem path resolution and mutations run with the workload's filesystem credentials. These restrictions protect privileged agent configuration inside the guest; the VM and host relay remain the tenant isolation boundary.
+CID 2 identifies the host, not individual host applications. Host permissions on the per-VM UDS are authoritative. Silo must relay tenant traffic only to 2048 and must not permit a user-selected vsock port. Workload commands run with UID/GID 1000 by default, cleared supplementary groups and `PR_SET_NO_NEW_PRIVS`; the production binary refuses workload UID or GID zero. Workload filesystem path resolution and mutations run with the workload's filesystem credentials. These restrictions protect privileged agent configuration inside the guest; the VM and host relay remain the tenant isolation boundary.
 
 Every message is:
 

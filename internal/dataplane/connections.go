@@ -5,8 +5,8 @@ import (
 	"net"
 	"sync"
 
-	"github.com/woxQAQ/haven/internal/errs"
-	"github.com/woxQAQ/haven/internal/syncutil"
+	"github.com/woxQAQ/silo/internal/errs"
+	"github.com/woxQAQ/silo/internal/syncutil"
 )
 
 type closeWriter interface {
@@ -93,7 +93,7 @@ func (c *Connections) track(conn net.Conn, identity connectionIdentity) (*tracke
 	if !c.lifetime.Begin() {
 		c.mu.Unlock()
 		_ = conn.Close()
-		return nil, fmt.Errorf("%w: Haven is closing", errs.ErrConflict)
+		return nil, fmt.Errorf("%w: Silo is closing", errs.ErrConflict)
 	}
 	tracked := &trackedConnection{
 		Conn:     conn,

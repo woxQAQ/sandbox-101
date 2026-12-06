@@ -8,15 +8,15 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/woxQAQ/haven/internal/egress"
-	"github.com/woxQAQ/haven/internal/errs"
-	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
+	"github.com/woxQAQ/silo/internal/egress"
+	"github.com/woxQAQ/silo/internal/errs"
+	hosttypes "github.com/woxQAQ/silo/internal/host/types"
 )
 
-func (ps *ProxySockets) proxyResource(ctx context.Context, binding egress.Binding) (loomtypes.Resource, error) {
+func (ps *ProxySockets) proxyResource(ctx context.Context, binding egress.Binding) (hosttypes.Resource, error) {
 	resource, err := ps.catalog.VMForProxyBinding(ctx, binding.SandboxID, binding.TenantID, binding.VSockPath)
 	if err != nil {
-		return loomtypes.Resource{}, err
+		return hosttypes.Resource{}, err
 	}
 	observation, err := ps.backend.Inspect(ctx, resource)
 	if err != nil {

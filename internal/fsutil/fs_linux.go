@@ -1,5 +1,5 @@
 // Package fsutil provides symlink-safe, atomic filesystem helpers and inode
-// identity primitives shared across Haven persistence and host execution.
+// identity primitives shared across Silo persistence and host execution.
 package fsutil
 
 import (

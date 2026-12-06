@@ -1,15 +1,15 @@
-# Haven / Loom 资源架构
+# Silo 资源架构
 
-Haven 是单宿主唯一持久控制面。`cmd/haven` 同时提供同步业务 HTTP 与本地私有管理 UDS；`internal/` 独占一份 SQLite 数据库和节点私有凭据目录，围绕资源表（`sandboxes`、`vms`、`snapshots`、`images`、`tenants`）直接管理生命周期、配额、恢复与 GC。`internal/loom/{types,storage,erofs,guest,net,ch}` 执行明确指定的宿主效果并返回现场观测，不打开控制数据库，也没有自主重试或恢复循环。
+Silo 是单宿主唯一持久控制面。`cmd/silo` 同时提供同步业务 HTTP 与本地私有管理 UDS；`internal/` 独占一份 SQLite 数据库和节点私有凭据目录，围绕资源表（`sandboxes`、`vms`、`snapshots`、`images`、`tenants`）直接管理生命周期、配额、恢复与 GC。`internal/host/{types,storage,erofs,guest,net,ch}` 执行明确指定的宿主效果并返回现场观测，不打开控制数据库，也没有自主重试或恢复循环。
 
 ```mermaid
 flowchart LR
-    C[havenctl / SDK] --> B[业务 HTTP]
-    M[havenctl admin] --> U[私有管理 UDS]
-    B --> H[Haven 资源控制面 & Reconciler]
+    C[siloctl / SDK] --> B[业务 HTTP]
+    M[siloctl admin] --> U[私有管理 UDS]
+    B --> H[Silo 资源控制面 & Reconciler]
     U --> H
     H --> D[(唯一 SQLite / 凭据目录)]
-    H --> L[internal/loom 显式宿主效果]
+    H --> L[internal/host 显式宿主效果]
     L --> V[Cloud Hypervisor / netlink+nftables / EROFS]
     H --> A[Control 与 Workload 接纳]
     L --> C2[Control 协作]
@@ -41,7 +41,7 @@ flowchart TD
 各核心内部包边界：
 - `internal/auth`：无 SQL 认证叶子包（`Principal`、`Authenticator`、`TokenDigest`），通过接口查询租户与 sandbox token 摘要。
 - `internal/syncutil`：轻量键锁（`KeyedLocks`）与关闭生命周期屏障（`Lifetime`）。
-- `internal/store`：独占 `haven.db`、`writer.lock` 与 `credentials/` 目录；提供 `Database.WriteTx` 写序列化锁、节点宿主容量聚合（`HostUsage`）与基于 `VACUUM INTO` 的离线备份恢复。
+- `internal/store`：独占 `silo.db`、`writer.lock` 与 `credentials/` 目录；提供 `Database.WriteTx` 写序列化锁、节点宿主容量聚合（`HostUsage`）与基于 `VACUUM INTO` 的离线备份恢复。
 - `internal/tenant`：拥有 `tenants` 表读写，并直接从活跃 `sandboxes` 与 `snapshots` 聚合租户用量（`CurrentUsage`）。
 - `internal/image`：拥有 `images` 与 `image_caches`，同步执行 OCI/EROFS 物化导入、目录查询与安全清理。
 - `internal/sandbox`：核心控制面，直接拥有 `sandboxes`、`vms`、`snapshots`、`idempotency_keys` 持久化与业务编排（cold/golden/warm 供给、pause/resume、checkpoint/rollback、fork、build、configure+fence、renew/reap、release、进程内 `SnapshotPins` 与资源级清理/对账原语）。
@@ -55,8 +55,8 @@ flowchart TD
 
 | 组件 | 权威与职责 |
 |---|---|
-| Haven | 资源状态与归属、租户与宿主容量、生命周期编排、启动对账与 GC、数据面准入 |
-| Loom | 明确对象上的 prepare/launch/inspect/stop、capture/copy/hash/fsync/seal、restore COW 验证、network/nft、安全目录删除 |
+| Silo | 资源状态与归属、租户与宿主容量、生命周期编排、启动对账与 GC、数据面准入 |
+| `internal/host` | 明确对象上的 prepare/launch/inspect/stop、capture/copy/hash/fsync/seal、restore COW 验证、network/nft、安全目录删除 |
 | Cloud Hypervisor | guest 执行、虚拟设备、pause/drain、机器状态保存与加载 |
 | sandbox-init | initramfs 内挂载 EROFS/ext4/OverlayFS，将 PID 1 交给 systemd |
 | sandbox-agent | Control(2046) / Workload(2048) 双门户 RPC；guest 回复不证明可信 |
@@ -64,7 +64,7 @@ flowchart TD
 
 ## 持久化、崩溃恢复与安全边界
 
-Haven 信任受自身 `flock` 与 `0700/0600` 权限保护的私有 SQLite 数据库，不在库内维护无密钥防篡改 hash 或通用 DAG 引擎，所有 fail-closed 保护集中在**控制面 DB ↔ 外部物理世界**边界：
+Silo 信任受自身 `flock` 与 `0700/0600` 权限保护的私有 SQLite 数据库，不在库内维护无密钥防篡改 hash 或通用 DAG 引擎，所有 fail-closed 保护集中在**控制面 DB ↔ 外部物理世界**边界：
 
 1. **资源即状态**：`sandboxes`、`vms`、`snapshots`、`images` 各自携带显式状态（如 `creating`/`running`/`paused`/`deleting`/`terminated`/`quarantined`）与单调 `generation` / `config_revision`。
 2. **先落状态、后做外部效果**：创建前先插入 `creating`/`capturing`/`importing` 行并扣除容量；删除前先标记 `deleting`（Tombstone）；进程崩溃后重启时，统一 `Reconciler` 扫描中间态并按真实宿主观测收敛。

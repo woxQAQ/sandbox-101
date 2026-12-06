@@ -1,6 +1,6 @@
 //go:build linux
 
-// Package runtime provides the private and external Haven deployment harness,
+// Package runtime provides the private and external Silo deployment harness,
 // Fresh Tenant fixtures, sandbox drivers, and real Cloud Hypervisor inventory
 // assertions used by full-stack KVM E2E suites.
 package runtime
@@ -32,10 +32,10 @@ import (
 	"golang.org/x/sys/unix"
 	_ "modernc.org/sqlite"
 
-	"github.com/woxQAQ/haven/internal/loom/ch"
-	"github.com/woxQAQ/haven/sdk"
-	"github.com/woxQAQ/haven/test/harness"
-	"github.com/woxQAQ/haven/types"
+	"github.com/woxQAQ/silo/internal/host/ch"
+	"github.com/woxQAQ/silo/sdk"
+	"github.com/woxQAQ/silo/test/harness"
+	"github.com/woxQAQ/silo/types"
 )
 
 // Loopback-only public IPv4 test targets assigned inside the isolated netns
@@ -45,7 +45,7 @@ const (
 	ProxyDeniedIP  = "93.184.216.37"
 )
 
-// Deployment encapsulates either a test-owned private Haven process or a
+// Deployment encapsulates either a test-owned private Silo process or a
 // caller-provisioned external deployment so all E2E specs share one contract.
 type Deployment struct {
 	RootClient      *sdk.Client
@@ -59,15 +59,15 @@ type Deployment struct {
 	CanRestart      bool
 	UpstreamTLSCert tls.Certificate
 
-	ownerT    *testing.T
-	process   *harness.Process
-	havenArgs []string
-	havenEnv  map[string]string
-	restarts  int
+	ownerT   *testing.T
+	process  *harness.Process
+	siloArgs []string
+	siloEnv  map[string]string
+	restarts int
 }
 
-// KillAndRestart SIGKILLs the owned Haven process (proving live VMMs survive
-// daemon crashes) and starts a fresh Haven process with optional extra flags.
+// KillAndRestart SIGKILLs the owned Silo process (proving live VMMs survive
+// daemon crashes) and starts a fresh Silo process with optional extra flags.
 // The restarted daemon is bound to the suite's ownerT lifetime so subtest
 // cleanups never kill the shared daemon out from under sibling scenarios.
 func (d *Deployment) KillAndRestart(t *testing.T, ctx context.Context, extraArgs ...string) {
@@ -78,10 +78,10 @@ func (d *Deployment) KillAndRestart(t *testing.T, ctx context.Context, extraArgs
 	d.process.Kill(t)
 	d.restarts++
 	d.process = harness.StartProcess(d.ownerT, harness.ProcessSpec{
-		Name:   fmt.Sprintf("haven-restart-%d", d.restarts),
-		Binary: "/run/p/bin/haven",
-		Args:   append(append([]string{}, d.havenArgs...), extraArgs...),
-		Env:    d.havenEnv,
+		Name:   fmt.Sprintf("silo-restart-%d", d.restarts),
+		Binary: "/run/p/bin/silo",
+		Args:   append(append([]string{}, d.siloArgs...), extraArgs...),
+		Env:    d.siloEnv,
 		LogDir: d.Artifacts,
 	})
 	d.process.AwaitReady(t, ctx, 20*time.Second, func(attempt context.Context) error {
@@ -127,7 +127,7 @@ func (d *Deployment) WriteArtifact(t *testing.T, name string, data []byte) {
 	writeArtifact(t, d.Artifacts, name, data)
 }
 
-// StartPrivate bootstraps an isolated Haven deployment inside the fresh
+// StartPrivate bootstraps an isolated Silo deployment inside the fresh
 // user/net/mount/PID namespaces prepared by scripts/run-runtime.sh.
 func StartPrivate(t *testing.T, ctx context.Context) *Deployment {
 	t.Helper()
@@ -160,7 +160,7 @@ func StartPrivate(t *testing.T, ctx context.Context) *Deployment {
 			t.Fatal(err)
 		}
 	}
-	harness.CopyFile(t, filepath.Join(artifacts, "haven"), "/run/p/bin/haven", 0o755)
+	harness.CopyFile(t, filepath.Join(artifacts, "silo"), "/run/p/bin/silo", 0o755)
 
 	if err := unix.Mount("tmpfs", "/run/p/backing", "tmpfs", unix.MS_NOSUID|unix.MS_NODEV, "mode=0700,size=24g,nr_inodes=300000"); err != nil {
 		t.Fatalf("bounded private engine storage: %v", err)
@@ -208,13 +208,13 @@ func StartPrivate(t *testing.T, ctx context.Context) *Deployment {
 		writeArtifact(t, artifacts, "harness-"+name+".txt", data)
 	}
 
-	deviceCheck := exec.CommandContext(ctx, "/run/p/bin/haven", "--internal-device-check")
+	deviceCheck := exec.CommandContext(ctx, "/run/p/bin/silo", "--internal-device-check")
 	deviceCheck.SysProcAttr = &syscall.SysProcAttr{
 		Credential: &syscall.Credential{Uid: 65534, Gid: 65534, Groups: []uint32{}},
 	}
 	deviceOut, deviceErr := deviceCheck.CombinedOutput()
 	writeArtifact(t, artifacts, "device-check.txt", []byte(fmt.Sprintf(
-		"Haven --internal-device-check after UID/GID65534 and empty supplementary groups: %v\n%s",
+		"Silo --internal-device-check after UID/GID65534 and empty supplementary groups: %v\n%s",
 		deviceErr, deviceOut,
 	)))
 	if deviceErr != nil {
@@ -255,7 +255,7 @@ func StartPrivate(t *testing.T, ctx context.Context) *Deployment {
 
 	port := harness.FreePort(t)
 	address := fmt.Sprintf("127.0.0.1:%d", port)
-	havenArgs := []string{
+	siloArgs := []string{
 		"--state-dir=/run/p/e",
 		"--socket=/run/p/manage/control.sock",
 		"--listen=" + address,
@@ -269,14 +269,14 @@ func StartPrivate(t *testing.T, ctx context.Context) *Deployment {
 		"--max-memory-mib=4096",
 		"--max-vcpus=8",
 	}
-	havenEnv := map[string]string{"SSL_CERT_FILE": caPEMPath}
+	siloEnv := map[string]string{"SSL_CERT_FILE": caPEMPath}
 
 	retainConsoles(t, artifacts, cgroup)
 	proc := harness.StartProcess(t, harness.ProcessSpec{
-		Name:   "haven-1",
-		Binary: "/run/p/bin/haven",
-		Args:   append(append([]string{}, havenArgs...), "--init"),
-		Env:    havenEnv,
+		Name:   "silo-1",
+		Binary: "/run/p/bin/silo",
+		Args:   append(append([]string{}, siloArgs...), "--init"),
+		Env:    siloEnv,
 		LogDir: artifacts,
 	})
 	rootClient := sdk.New("http://"+address, rootToken)
@@ -296,7 +296,7 @@ func StartPrivate(t *testing.T, ctx context.Context) *Deployment {
 		},
 	})
 	if err != nil || imported.Image == nil || imported.Image.Digest != imageDigest {
-		t.Fatalf("OCI import through Haven: %+v: %v", imported, err)
+		t.Fatalf("OCI import through Silo: %+v: %v", imported, err)
 	}
 	bizStatus, err := rootClient.Status(ctx)
 	if err != nil {
@@ -337,12 +337,12 @@ func StartPrivate(t *testing.T, ctx context.Context) *Deployment {
 		UpstreamTLSCert: upstreamCert,
 		ownerT:          t,
 		process:         proc,
-		havenArgs:       havenArgs,
-		havenEnv:        havenEnv,
+		siloArgs:        siloArgs,
+		siloEnv:         siloEnv,
 	}
 }
 
-// ConnectExternal attaches to a caller-provisioned Haven deployment described
+// ConnectExternal attaches to a caller-provisioned Silo deployment described
 // by SANDBOX_E2E_* environment variables.
 func ConnectExternal(t *testing.T) *Deployment {
 	t.Helper()
@@ -389,7 +389,7 @@ func generateUpstreamTLSFixture(t *testing.T, caOutPath string, ip net.IP) tls.C
 	}
 	caTmpl := &x509.Certificate{
 		SerialNumber:          big.NewInt(1),
-		Subject:               pkix.Name{CommonName: "haven-e2e-upstream-ca"},
+		Subject:               pkix.Name{CommonName: "silo-e2e-upstream-ca"},
 		NotBefore:             time.Now().Add(-time.Hour),
 		NotAfter:              time.Now().Add(24 * time.Hour),
 		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,

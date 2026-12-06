@@ -1,4 +1,4 @@
-// Package api adapts Haven's synchronous REST business protocol and local
+// Package api adapts Silo's synchronous REST business protocol and local
 // management socket onto domain services.
 package api
 
@@ -10,11 +10,11 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"github.com/woxQAQ/haven/internal/auth"
-	"github.com/woxQAQ/haven/internal/dataplane"
-	"github.com/woxQAQ/haven/internal/sandbox"
-	"github.com/woxQAQ/haven/internal/tenant"
-	"github.com/woxQAQ/haven/types"
+	"github.com/woxQAQ/silo/internal/auth"
+	"github.com/woxQAQ/silo/internal/dataplane"
+	"github.com/woxQAQ/silo/internal/sandbox"
+	"github.com/woxQAQ/silo/internal/tenant"
+	"github.com/woxQAQ/silo/types"
 )
 
 // NodeControl exposes node status queries and admission draining.

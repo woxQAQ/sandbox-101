@@ -1,5 +1,5 @@
 // Package harness provides black-box subprocess, CLI, and filesystem fixture
-// utilities shared across Haven's cross-process integration and real-KVM E2E suites.
+// utilities shared across Silo's cross-process integration and real-KVM E2E suites.
 package harness
 
 import (
@@ -288,14 +288,14 @@ func ProbeHealthz(ctx context.Context, endpoint string) error {
 	return nil
 }
 
-// Binaries holds paths to compiled haven and havenctl executables.
+// Binaries holds paths to compiled silo and siloctl executables.
 type Binaries struct {
-	Haven    string
-	Havenctl string
+	Silo    string
+	Siloctl string
 }
 
-// ResolveBinaries locates SANDBOX_HAVEN_BIN / SANDBOX_HAVENCTL_BIN, falls back to
-// <repoRoot>/bin/{haven,havenctl} if present, or compiles them into a test temp dir.
+// ResolveBinaries locates SANDBOX_SILO_BIN / SANDBOX_SILOCTL_BIN, falls back to
+// <repoRoot>/bin/{silo,siloctl} if present, or compiles them into a test temp dir.
 func ResolveBinaries(t *testing.T, repoRoot string) Binaries {
 	t.Helper()
 	resolve := func(envKey, name, pkg string) string {
@@ -315,8 +315,8 @@ func ResolveBinaries(t *testing.T, repoRoot string) Binaries {
 		return out
 	}
 	return Binaries{
-		Haven:    resolve("SANDBOX_HAVEN_BIN", "haven", "./cmd/haven"),
-		Havenctl: resolve("SANDBOX_HAVENCTL_BIN", "havenctl", "./cmd/havenctl"),
+		Silo:    resolve("SANDBOX_SILO_BIN", "silo", "./cmd/silo"),
+		Siloctl: resolve("SANDBOX_SILOCTL_BIN", "siloctl", "./cmd/siloctl"),
 	}
 }
 

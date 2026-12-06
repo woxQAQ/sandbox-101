@@ -6,12 +6,12 @@ import (
 	"net"
 	"time"
 
-	"github.com/woxQAQ/haven/internal/auth"
-	"github.com/woxQAQ/haven/internal/errs"
-	"github.com/woxQAQ/haven/internal/loom/guest"
-	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
-	"github.com/woxQAQ/haven/internal/sandbox"
-	"github.com/woxQAQ/haven/types"
+	"github.com/woxQAQ/silo/internal/auth"
+	"github.com/woxQAQ/silo/internal/errs"
+	"github.com/woxQAQ/silo/internal/host/guest"
+	hosttypes "github.com/woxQAQ/silo/internal/host/types"
+	"github.com/woxQAQ/silo/internal/sandbox"
+	"github.com/woxQAQ/silo/types"
 )
 
 func (p *Plane) beginCall() error {
@@ -32,7 +32,7 @@ func (p *Plane) AdmitData(ctx context.Context, principal auth.Principal, id stri
 type streamAdmission struct {
 	principal auth.Principal
 	identity  connectionIdentity
-	resource  loomtypes.Resource
+	resource  hosttypes.Resource
 }
 
 func (p *Plane) admit(ctx context.Context, principal auth.Principal, id string, stream *streamAdmission) (types.Sandbox, error) {

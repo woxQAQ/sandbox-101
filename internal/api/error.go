@@ -10,8 +10,8 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"github.com/woxQAQ/haven/internal/errs"
-	"github.com/woxQAQ/haven/types"
+	"github.com/woxQAQ/silo/internal/errs"
+	"github.com/woxQAQ/silo/types"
 )
 
 // errInvalidJSON and errExtraJSON mark request bodies that fail strict decode.
@@ -88,7 +88,7 @@ func translateError(err error) (int, types.APIError) {
 func writeError(c *gin.Context, err error) {
 	status, payload := translateError(err)
 	if status >= http.StatusInternalServerError {
-		slog.Error("haven internal error",
+		slog.Error("silo internal error",
 			"method", c.Request.Method,
 			"path", c.Request.URL.Path,
 			"status", status,

@@ -16,8 +16,8 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"github.com/woxQAQ/haven/internal/dataplane"
-	"github.com/woxQAQ/haven/types"
+	"github.com/woxQAQ/silo/internal/dataplane"
+	"github.com/woxQAQ/silo/types"
 )
 
 type closeWriter interface {

@@ -9,16 +9,16 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/woxQAQ/haven/internal/api"
-	"github.com/woxQAQ/haven/internal/application"
-	"github.com/woxQAQ/haven/internal/auth"
-	"github.com/woxQAQ/haven/internal/image"
-	"github.com/woxQAQ/haven/internal/loom/erofs"
-	"github.com/woxQAQ/haven/internal/sandbox"
-	"github.com/woxQAQ/haven/internal/store"
-	"github.com/woxQAQ/haven/test/fake"
-	"github.com/woxQAQ/haven/test/oci"
-	"github.com/woxQAQ/haven/types"
+	"github.com/woxQAQ/silo/internal/api"
+	"github.com/woxQAQ/silo/internal/application"
+	"github.com/woxQAQ/silo/internal/auth"
+	"github.com/woxQAQ/silo/internal/host/erofs"
+	"github.com/woxQAQ/silo/internal/image"
+	"github.com/woxQAQ/silo/internal/sandbox"
+	"github.com/woxQAQ/silo/internal/store"
+	"github.com/woxQAQ/silo/test/fake"
+	"github.com/woxQAQ/silo/test/oci"
+	"github.com/woxQAQ/silo/types"
 )
 
 const (
@@ -38,7 +38,7 @@ var (
 	}
 )
 
-// ControlPlane drives an in-process Haven application over real SQLite with
+// ControlPlane drives an in-process Silo application over real SQLite with
 // deterministic physical-boundary fakes (VMM, Guest, Egress).
 type ControlPlane struct {
 	App      *application.App
@@ -51,7 +51,7 @@ type ControlPlane struct {
 	StateDir string
 }
 
-// OpenControlPlane boots a fresh in-process Haven control plane with a seeded
+// OpenControlPlane boots a fresh in-process Silo control plane with a seeded
 // default "tenant" account and one pre-sealed DefaultImage.
 func OpenControlPlane(t *testing.T, customize func(*application.Options)) *ControlPlane {
 	t.Helper()
@@ -69,7 +69,7 @@ func OpenControlPlane(t *testing.T, customize func(*application.Options)) *Contr
 	return cp
 }
 
-// OpenBareControlPlane boots an unseeded in-process Haven control plane at
+// OpenBareControlPlane boots an unseeded in-process Silo control plane at
 // stateDir (or a fresh temp directory when stateDir is empty), ready for
 // real OCI/EROFS imports without pre-seeded tenants or images.
 func OpenBareControlPlane(t *testing.T, stateDir string) *ControlPlane {
@@ -157,7 +157,7 @@ func (cp *ControlPlane) ReopenWithWarmTargets(t *testing.T, targets []sandbox.Wa
 	})
 }
 
-// HTTPHandler builds the Haven public REST http.Handler wired to cp.App.
+// HTTPHandler builds the Silo public REST http.Handler wired to cp.App.
 func (cp *ControlPlane) HTTPHandler() http.Handler {
 	return api.New(api.Services{
 		Authentication: cp.App.Authentication,
@@ -178,7 +178,7 @@ func (cp *ControlPlane) HTTPServer(t *testing.T) *httptest.Server {
 	return srv
 }
 
-// ImportOCI imports an OCI layout through Haven's image service and loads the
+// ImportOCI imports an OCI layout through Silo's image service and loads the
 // resulting persisted manifest from SQLite.
 func (cp *ControlPlane) ImportOCI(ctx context.Context, options erofs.ImageImportOptions) (erofs.ImageManifest, error) {
 	if _, err := cp.App.Images.Import(ctx, cp.Root, types.ImageImport(options)); err != nil {

@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"sync/atomic"
 
-	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/silo/internal/errs"
 )
 
 // AdmissionGate tracks process shutdown and operator drain state.
@@ -26,7 +26,7 @@ func (gate *AdmissionGate) Check() error {
 		return nil
 	}
 	if gate.lifetime != nil && gate.lifetime.Closing() {
-		return fmt.Errorf("%w: Haven is closing", errs.ErrConflict)
+		return fmt.Errorf("%w: Silo is closing", errs.ErrConflict)
 	}
 	return nil
 }

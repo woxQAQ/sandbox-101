@@ -40,15 +40,15 @@ let
       || pkgs.lib.hasPrefix "guest/" rel;
   };
 
-  haven = pkgs.buildGoModule {
-    pname = "haven";
+  silo = pkgs.buildGoModule {
+    pname = "silo";
     version = "0.1.0";
     src = goSrc;
     vendorHash = "sha256-RcEzCEP20eiSkwgSQXeF8inD6auw8b3eZh1tElX3Eoo=";
     env.CGO_ENABLED = 0;
     subPackages = [
-      "cmd/haven"
-      "cmd/havenctl"
+      "cmd/silo"
+      "cmd/siloctl"
     ];
     ldflags = [
       "-s"
@@ -84,7 +84,7 @@ let
     doCheck = false;
   };
 
-  guest-initramfs = pkgs.runCommand "haven-guest-initramfs" {
+  guest-initramfs = pkgs.runCommand "silo-guest-initramfs" {
     nativeBuildInputs = [ pkgs.cpio ];
   } ''
     mkdir -p "$out" stage
@@ -97,7 +97,7 @@ let
   '';
 
   runtime-tools = pkgs.symlinkJoin {
-    name = "haven-runtime-tools";
+    name = "silo-runtime-tools";
     paths = with pkgs; [
       erofs-utils
       e2fsprogs
@@ -110,17 +110,17 @@ let
   };
 
   runtime-env = pkgs.symlinkJoin {
-    name = "haven-runtime-env";
+    name = "silo-runtime-env";
     paths = [
-      haven
+      silo
       runtime-tools
     ];
   };
 in
 {
-  default = haven;
+  default = silo;
   inherit
-    haven
+    silo
     guest-static
     guest-initramfs
     runtime-tools

@@ -123,7 +123,7 @@ func newCA() (tls.Certificate, []byte, error) {
 	template := &x509.Certificate{
 		SerialNumber: serial,
 		Subject: pkix.Name{
-			CommonName: "haven egress ephemeral CA",
+			CommonName: "silo egress ephemeral CA",
 		},
 		NotBefore:             now.Add(-time.Hour),
 		NotAfter:              now.AddDate(1, 0, 0),

@@ -7,11 +7,11 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/woxQAQ/haven/internal/image"
-	"github.com/woxQAQ/haven/internal/store"
-	"github.com/woxQAQ/haven/test/harness"
-	"github.com/woxQAQ/haven/test/oci"
-	"github.com/woxQAQ/haven/types"
+	"github.com/woxQAQ/silo/internal/image"
+	"github.com/woxQAQ/silo/internal/store"
+	"github.com/woxQAQ/silo/test/harness"
+	"github.com/woxQAQ/silo/test/oci"
+	"github.com/woxQAQ/silo/types"
 )
 
 func TestImageLifecycleGCProtectsActiveReferencesAndCollectsOrphanCaches(t *testing.T) {

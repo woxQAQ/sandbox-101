@@ -1,6 +1,6 @@
 # Host egress portals
 
-`github.com/woxQAQ/haven/internal/egress` implements [sandbox egress architecture](../../docs/sandbox-architecture.md#配置数据接纳与出网). It uses Go standard-library `net/http` + `crypto/tls` + `crypto/x509` (with a bounded per-host leaf certificate cache) for HTTP proxy and TLS MITM interception, and `github.com/things-go/go-socks5` for SOCKS5. DNS is resolved and validated once per request with validated IPs pinned into the dial context; `Accept-Encoding: identity` is only forced when secrets are bound. No Loom interfaces or host network devices are changed by this package.
+`github.com/woxQAQ/silo/internal/egress` implements [sandbox egress architecture](../../docs/sandbox-architecture.md#配置数据接纳与出网). It uses Go standard-library `net/http` + `crypto/tls` + `crypto/x509` (with a bounded per-host leaf certificate cache) for HTTP proxy and TLS MITM interception, and `github.com/things-go/go-socks5` for SOCKS5. DNS is resolved and validated once per request with validated IPs pinned into the dial context; `Accept-Encoding: identity` is only forced when secrets are bound. No `internal/host` interfaces or host network devices are changed by this package.
 
 ```go
 manager, err := egress.New(egress.Options{
@@ -56,7 +56,7 @@ Modes are explicit and fail closed:
 
 - `none` creates no egress listeners and accepts no secrets.
 - `proxy` creates HTTP/CONNECT and SOCKS5 listeners and keeps the VM NIC disabled.
-- `direct` requires `Options.BindVerifiedDirect`. Activation installs the host policy with the VM NIC disabled and records retirement responsibility before binding. The callback verifies the effective policy for the original activation and instance, then returns teardown scoped to that same policy and instance. A verification error blocks binding. Haven enables the NIC after guest activation and policy verification, and disables it before retiring the rules. Direct mode rejects secrets because raw NIC traffic bypasses the credential-injecting proxy.
+- `direct` requires `Options.BindVerifiedDirect`. Activation installs the host policy with the VM NIC disabled and records retirement responsibility before binding. The callback verifies the effective policy for the original activation and instance, then returns teardown scoped to that same policy and instance. A verification error blocks binding. Silo enables the NIC after guest activation and policy verification, and disables it before retiring the rules. Direct mode rejects secrets because raw NIC traffic bypasses the credential-injecting proxy.
 
 By default, existing files and sockets cause binding to fail. Restart reconciliation can set `Options.RecoverStaleSocket func(Binding, string, os.FileInfo) bool`, but must first prove exclusive ownership of that VM runtime directory and that the previous binding is dead. Even with that proof the package refuses regular files, reachable sockets, permission failures and changed inodes; only an unchanged socket with `ECONNREFUSED`/`ENOENT` can be removed. Normal teardown also checks file identity before unlinking, so it preserves replacement sockets. The exclusive-directory requirement is essential to preventing pathname replacement races.
 

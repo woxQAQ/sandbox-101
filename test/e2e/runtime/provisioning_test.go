@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	rtharness "github.com/woxQAQ/haven/test/harness/runtime"
-	"github.com/woxQAQ/haven/types"
+	rtharness "github.com/woxQAQ/silo/test/harness/runtime"
+	"github.com/woxQAQ/silo/types"
 )
 
 func runProvisioningTiers(t *testing.T, ctx context.Context, dep *rtharness.Deployment) {
@@ -34,7 +34,7 @@ func runProvisioningTiers(t *testing.T, ctx context.Context, dep *rtharness.Depl
 	goldenID := golden.MustMachineID(t)
 	golden.Release(t, ctx, "tier-release-golden")
 
-	// Exercise & Verify 2: Restart Haven with --warm-target=<tenant>/<snapshot>=1,
+	// Exercise & Verify 2: Restart Silo with --warm-target=<tenant>/<snapshot>=1,
 	// wait for a ready network-blocked warm VM, and verify warm claim reuses the exact live VMM.
 	t.Cleanup(func() {
 		// Drop the warm target after this scenario finishes so no unclaimed warm VM lingers.

@@ -8,8 +8,8 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/woxQAQ/haven/internal/unixsock"
-	"github.com/woxQAQ/haven/types"
+	"github.com/woxQAQ/silo/internal/unixsock"
+	"github.com/woxQAQ/silo/types"
 )
 
 func TestOwnedStaleSocketRecoveryAndLiveSocketProtection(t *testing.T) {

@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	rtharness "github.com/woxQAQ/haven/test/harness/runtime"
-	"github.com/woxQAQ/haven/types"
+	rtharness "github.com/woxQAQ/silo/test/harness/runtime"
+	"github.com/woxQAQ/silo/types"
 )
 
 func runMicroVMLifecycle(t *testing.T, ctx context.Context, dep *rtharness.Deployment) {

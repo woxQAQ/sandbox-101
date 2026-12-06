@@ -1,5 +1,5 @@
-# Thin NixOS adapter mapping the standard Linux Haven deployment contract
-# (deploy/host/) onto NixOS declarative options. Haven itself does not depend
+# Thin NixOS adapter mapping the standard Linux Silo deployment contract
+# (deploy/host/) onto NixOS declarative options. Silo itself does not depend
 # on NixOS.
 self:
 {
@@ -9,7 +9,7 @@ self:
   ...
 }:
 let
-  cfg = config.virtualisation.haven;
+  cfg = config.virtualisation.silo;
   yamlFormat = pkgs.formats.yaml { };
   defaultPackages = self.packages.${pkgs.stdenv.hostPlatform.system};
 
@@ -39,16 +39,16 @@ let
   }
   // cfg.extraConfig;
 
-  configFile = yamlFormat.generate "haven.yaml" baseConfig;
+  configFile = yamlFormat.generate "silo.yaml" baseConfig;
 in
 {
-  options.virtualisation.haven = {
-    enable = lib.mkEnableOption "Haven single-host microVM sandbox daemon";
+  options.virtualisation.silo = {
+    enable = lib.mkEnableOption "Silo single-host microVM sandbox daemon";
 
     package = lib.mkOption {
       type = lib.types.package;
-      default = defaultPackages.haven;
-      description = "Package providing bin/haven and bin/havenctl.";
+      default = defaultPackages.silo;
+      description = "Package providing bin/silo and bin/siloctl.";
     };
 
     runtimeTools = lib.mkOption {
@@ -59,13 +59,13 @@ in
 
     stateDir = lib.mkOption {
       type = lib.types.str;
-      default = "/var/lib/haven";
+      default = "/var/lib/silo";
       description = "Private 0700 state directory holding SQLite, artifacts, and secrets.";
     };
 
     socket = lib.mkOption {
       type = lib.types.str;
-      default = "/run/haven/management.sock";
+      default = "/run/silo/management.sock";
       description = "Local SO_PEERCRED-authenticated management Unix socket.";
     };
 
@@ -77,13 +77,13 @@ in
 
     rootTokenFile = lib.mkOption {
       type = lib.types.str;
-      default = "/etc/haven/root-token";
+      default = "/etc/silo/root-token";
       description = "Path to a private 0600 file containing the >=32-char root bearer token.";
     };
 
     cloudHypervisor = lib.mkOption {
       type = lib.types.str;
-      default = "/usr/local/libexec/haven/cloud-hypervisor";
+      default = "/usr/local/libexec/silo/cloud-hypervisor";
       description = "Path to the pinned static Cloud Hypervisor binary.";
     };
 
@@ -95,8 +95,8 @@ in
 
     cgroupRoot = lib.mkOption {
       type = lib.types.str;
-      default = "/sys/fs/cgroup/haven";
-      description = "Persistent cgroup v2 root provisioned outside haven.service.";
+      default = "/sys/fs/cgroup/silo";
+      description = "Persistent cgroup v2 root provisioned outside silo.service.";
     };
 
     ioMax = lib.mkOption {
@@ -107,7 +107,7 @@ in
 
     vmmUser = lib.mkOption {
       type = lib.types.str;
-      default = "haven-vmm";
+      default = "silo-vmm";
       description = "Dedicated unprivileged system user running Cloud Hypervisor processes.";
     };
 
@@ -120,14 +120,14 @@ in
     vmmUid = lib.mkOption {
       type = lib.types.int;
       default = 987;
-      description = "Fixed numeric UID for vmmUser (passed to haven config as vmm-uid).";
+      description = "Fixed numeric UID for vmmUser (passed to silo config as vmm-uid).";
     };
 
     vmmGid = lib.mkOption {
       type = lib.types.int;
       default = config.ids.gids.kvm;
       defaultText = lib.literalExpression "config.ids.gids.kvm";
-      description = "Primary numeric GID passed to haven config as vmm-gid (defaults to kvm GID).";
+      description = "Primary numeric GID passed to silo config as vmm-gid (defaults to kvm GID).";
     };
 
     logLevel = lib.mkOption {
@@ -153,7 +153,7 @@ in
     environmentFile = lib.mkOption {
       type = lib.types.nullOr lib.types.str;
       default = null;
-      description = "Optional EnvironmentFile for runtime overrides such as HAVEN_IO_MAX.";
+      description = "Optional EnvironmentFile for runtime overrides such as SILO_IO_MAX.";
     };
 
     configureNftables = lib.mkOption {
@@ -171,7 +171,7 @@ in
     extraConfig = lib.mkOption {
       type = lib.types.attrsOf lib.types.anything;
       default = { };
-      description = "Additional flat hyphenated keys merged into /etc/haven/config.yaml.";
+      description = "Additional flat hyphenated keys merged into /etc/silo/config.yaml.";
     };
   };
 
@@ -185,7 +185,7 @@ in
       isSystemUser = true;
       uid = cfg.vmmUid;
       group = cfg.vmmGroup;
-      description = "Unprivileged Cloud Hypervisor worker identity for Haven";
+      description = "Unprivileged Cloud Hypervisor worker identity for Silo";
     };
 
     boot.kernel.sysctl = lib.mkIf cfg.configureSysctl {
@@ -200,12 +200,12 @@ in
       };
     };
 
-    environment.etc."haven/config.yaml".source = configFile;
+    environment.etc."silo/config.yaml".source = configFile;
 
-    systemd.services.haven-cgroup = {
-      description = "Provision persistent cgroup v2 root for Haven microVMs";
+    systemd.services.silo-cgroup = {
+      description = "Provision persistent cgroup v2 root for Silo microVMs";
       wantedBy = [ "multi-user.target" ];
-      before = [ "haven.service" ];
+      before = [ "silo.service" ];
       after = [ "local-fs.target" ];
       unitConfig.DefaultDependencies = false;
       serviceConfig = {
@@ -215,26 +215,26 @@ in
       };
     };
 
-    systemd.services.haven = {
-      description = "Haven single-host sandbox control and workload relay";
+    systemd.services.silo = {
+      description = "Silo single-host sandbox control and workload relay";
       wantedBy = [ "multi-user.target" ];
       wants = [
         "network-online.target"
-        "haven-cgroup.service"
+        "silo-cgroup.service"
       ];
       after = [
         "network-online.target"
         "nftables.service"
-        "haven-cgroup.service"
+        "silo-cgroup.service"
       ];
       unitConfig.RequiresMountsFor = cfg.stateDir;
       path = [ cfg.runtimeTools ];
       serviceConfig = {
         Type = "simple";
-        ExecStart = "${cfg.package}/bin/haven --config=/etc/haven/config.yaml";
-        StateDirectory = "haven";
+        ExecStart = "${cfg.package}/bin/silo --config=/etc/silo/config.yaml";
+        StateDirectory = "silo";
         StateDirectoryMode = "0700";
-        RuntimeDirectory = "haven";
+        RuntimeDirectory = "silo";
         RuntimeDirectoryMode = "0700";
         UMask = "0077";
         Restart = "on-failure";

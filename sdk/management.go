@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/woxQAQ/haven/types"
+	"github.com/woxQAQ/silo/types"
 )
 
 // ManagementClient speaks only the local protocol. Socket possession and kernel
@@ -16,7 +16,7 @@ type ManagementClient struct {
 }
 
 func NewManagement(socket string) *ManagementClient {
-	client := New("http://haven.local", "")
+	client := New("http://silo.local", "")
 	client.HTTP.Transport = &http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			dialCtx, cancel := context.WithTimeout(ctx, 5*time.Second)

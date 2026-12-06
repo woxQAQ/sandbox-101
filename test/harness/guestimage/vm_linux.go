@@ -20,10 +20,10 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/woxQAQ/haven/internal/fsutil"
-	"github.com/woxQAQ/haven/internal/loom/guest"
-	"github.com/woxQAQ/haven/internal/loom/storage"
-	"github.com/woxQAQ/haven/protocol"
+	"github.com/woxQAQ/silo/internal/fsutil"
+	"github.com/woxQAQ/silo/internal/host/guest"
+	"github.com/woxQAQ/silo/internal/host/storage"
+	"github.com/woxQAQ/silo/protocol"
 )
 
 // GuestVM drives one standalone Cloud Hypervisor VMM process directly over its

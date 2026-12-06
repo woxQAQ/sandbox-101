@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 
-	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/silo/internal/errs"
 )
 
 // Reconciler drives startup convergence and periodic maintenance rounds:
@@ -49,7 +49,7 @@ func (r *Reconciler) RunOnce(ctx context.Context) error {
 		result = errors.Join(result, err)
 	}
 	if err := r.app.GC.RunBackground(ctx); err != nil {
-		slog.Warn("haven background gc error", "error", err)
+		slog.Warn("silo background gc error", "error", err)
 		result = errors.Join(result, err)
 	}
 	if !r.app.AdmissionGate.Draining() {

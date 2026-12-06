@@ -6,9 +6,9 @@ package tenant
 import (
 	"context"
 
-	"github.com/woxQAQ/haven/internal/auth"
-	"github.com/woxQAQ/haven/internal/store"
-	"github.com/woxQAQ/haven/internal/tenant/internal/dbgen"
+	"github.com/woxQAQ/silo/internal/auth"
+	"github.com/woxQAQ/silo/internal/store"
+	"github.com/woxQAQ/silo/internal/tenant/internal/dbgen"
 )
 
 // Repository reads and writes tenant token digests and admission limits through

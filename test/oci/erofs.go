@@ -12,9 +12,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/woxQAQ/haven/internal/fsutil"
-	"github.com/woxQAQ/haven/internal/loom/erofs"
-	"github.com/woxQAQ/haven/internal/store"
+	"github.com/woxQAQ/silo/internal/fsutil"
+	"github.com/woxQAQ/silo/internal/host/erofs"
+	"github.com/woxQAQ/silo/internal/store"
 )
 
 // RequireEROFS verifies mkfs.erofs, fsck.erofs, and dump.erofs are available,

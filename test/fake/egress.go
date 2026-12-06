@@ -4,8 +4,8 @@ import (
 	"context"
 	"sync"
 
-	"github.com/woxQAQ/haven/internal/egress"
-	"github.com/woxQAQ/haven/types"
+	"github.com/woxQAQ/silo/internal/egress"
+	"github.com/woxQAQ/silo/types"
 )
 
 // Egress captures active sandbox egress bindings and host-only secret maps in memory.

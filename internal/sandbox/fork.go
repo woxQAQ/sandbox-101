@@ -8,12 +8,12 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/woxQAQ/haven/internal/auth"
-	"github.com/woxQAQ/haven/internal/errs"
-	"github.com/woxQAQ/haven/internal/sandbox/internal/dbgen"
-	"github.com/woxQAQ/haven/internal/store"
-	"github.com/woxQAQ/haven/internal/tenant"
-	"github.com/woxQAQ/haven/types"
+	"github.com/woxQAQ/silo/internal/auth"
+	"github.com/woxQAQ/silo/internal/errs"
+	"github.com/woxQAQ/silo/internal/sandbox/internal/dbgen"
+	"github.com/woxQAQ/silo/internal/store"
+	"github.com/woxQAQ/silo/internal/tenant"
+	"github.com/woxQAQ/silo/types"
 )
 
 const maxForkBranches = 32
@@ -93,7 +93,7 @@ func (s *Service) Fork(ctx context.Context, principal auth.Principal, key string
 					return markErr
 				})
 				if _, cleanErr := s.cleanupSnapshot(bg, snap); cleanErr != nil {
-					slog.Warn("haven deferred fork source snapshot cleanup", "snapshot", snap.ID, "error", cleanErr)
+					slog.Warn("silo deferred fork source snapshot cleanup", "snapshot", snap.ID, "error", cleanErr)
 				}
 			}
 		}()
@@ -206,7 +206,7 @@ func (s *Service) Fork(ctx context.Context, principal auth.Principal, key string
 					return nil
 				})
 				if cleanErr := s.cleanupVM(bg, b.vm); cleanErr != nil {
-					slog.Warn("haven deferred failed fork branch VM cleanup", "sandbox", b.sandboxID, "vm", b.vm.ID, "error", cleanErr)
+					slog.Warn("silo deferred failed fork branch VM cleanup", "sandbox", b.sandboxID, "vm", b.vm.ID, "error", cleanErr)
 				}
 			}
 			return types.ForkDelivery{}, cause

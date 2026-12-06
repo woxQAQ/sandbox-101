@@ -7,7 +7,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/silo/internal/errs"
 )
 
 // TenantTokenReader resolves a tenant ID from the digest of its bearer token.

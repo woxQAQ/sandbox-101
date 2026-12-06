@@ -80,13 +80,13 @@ func TestStoreRejectsForeignDatabaseAndBackupRoundTrip(t *testing.T) {
 	if err := os.Mkdir(foreignDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	db, err := sql.Open("sqlite", filepath.Join(foreignDir, "haven.db"))
+	db, err := sql.Open("sqlite", filepath.Join(foreignDir, "silo.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	_, _ = db.Exec("CREATE TABLE other(id INTEGER PRIMARY KEY)")
 	_ = db.Close()
-	_ = os.Chmod(filepath.Join(foreignDir, "haven.db"), 0o600)
+	_ = os.Chmod(filepath.Join(foreignDir, "silo.db"), 0o600)
 	_ = os.WriteFile(filepath.Join(foreignDir, "writer.lock"), nil, 0o600)
 	if opened, err := Open(foreignDir, false); !errors.Is(err, ErrRecovery) {
 		if opened != nil {

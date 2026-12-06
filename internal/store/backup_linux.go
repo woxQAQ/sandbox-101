@@ -13,15 +13,15 @@ import (
 	"strings"
 	"time"
 
-	"github.com/woxQAQ/haven/internal/auth"
-	"github.com/woxQAQ/haven/internal/errs"
-	"github.com/woxQAQ/haven/internal/fsutil"
-	"github.com/woxQAQ/haven/internal/store/internal/dbgen"
+	"github.com/woxQAQ/silo/internal/auth"
+	"github.com/woxQAQ/silo/internal/errs"
+	"github.com/woxQAQ/silo/internal/fsutil"
+	"github.com/woxQAQ/silo/internal/store/internal/dbgen"
 )
 
 const (
 	backupFormat      = 5
-	databaseComponent = "haven.db"
+	databaseComponent = "silo.db"
 	credentialRoot    = "credentials"
 )
 

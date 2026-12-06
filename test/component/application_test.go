@@ -12,18 +12,18 @@ import (
 	"testing"
 	"time"
 
-	"github.com/woxQAQ/haven/internal/application"
-	"github.com/woxQAQ/haven/internal/auth"
-	"github.com/woxQAQ/haven/internal/dataplane"
-	"github.com/woxQAQ/haven/internal/egress"
-	"github.com/woxQAQ/haven/internal/errs"
-	"github.com/woxQAQ/haven/internal/store"
-	"github.com/woxQAQ/haven/test/fake"
-	"github.com/woxQAQ/haven/test/harness"
-	"github.com/woxQAQ/haven/types"
+	"github.com/woxQAQ/silo/internal/application"
+	"github.com/woxQAQ/silo/internal/auth"
+	"github.com/woxQAQ/silo/internal/dataplane"
+	"github.com/woxQAQ/silo/internal/egress"
+	"github.com/woxQAQ/silo/internal/errs"
+	"github.com/woxQAQ/silo/internal/store"
+	"github.com/woxQAQ/silo/test/fake"
+	"github.com/woxQAQ/silo/test/harness"
+	"github.com/woxQAQ/silo/types"
 )
 
-func TestHavenDrainPreservesReplayAndRunningAdmission(t *testing.T) {
+func TestSiloDrainPreservesReplayAndRunningAdmission(t *testing.T) {
 	t.Parallel()
 	cp := harness.OpenControlPlane(t, nil)
 	ctx := context.Background()
@@ -75,7 +75,7 @@ func TestHavenDrainPreservesReplayAndRunningAdmission(t *testing.T) {
 	}
 }
 
-func TestHavenShutdownBackendDeadlineRetainsWriterLock(t *testing.T) {
+func TestSiloShutdownBackendDeadlineRetainsWriterLock(t *testing.T) {
 	t.Parallel()
 	release := make(chan struct{})
 	var closer *blockingCloseBackend
@@ -134,7 +134,7 @@ func TestHavenShutdownBackendDeadlineRetainsWriterLock(t *testing.T) {
 	}
 }
 
-func TestHavenEgressFactoryUsesOwnedCallbacks(t *testing.T) {
+func TestSiloEgressFactoryUsesOwnedCallbacks(t *testing.T) {
 	t.Parallel()
 	var host application.EgressCallbacks
 	cp := harness.OpenControlPlane(t, func(opts *application.Options) {

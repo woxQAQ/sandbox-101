@@ -9,13 +9,13 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/woxQAQ/haven/internal/errs"
-	"github.com/woxQAQ/haven/internal/fsutil"
-	"github.com/woxQAQ/haven/internal/loom/storage"
-	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
-	"github.com/woxQAQ/haven/internal/sandbox/internal/dbgen"
-	"github.com/woxQAQ/haven/internal/store"
-	"github.com/woxQAQ/haven/internal/tenant"
+	"github.com/woxQAQ/silo/internal/errs"
+	"github.com/woxQAQ/silo/internal/fsutil"
+	"github.com/woxQAQ/silo/internal/host/storage"
+	hosttypes "github.com/woxQAQ/silo/internal/host/types"
+	"github.com/woxQAQ/silo/internal/sandbox/internal/dbgen"
+	"github.com/woxQAQ/silo/internal/store"
+	"github.com/woxQAQ/silo/internal/tenant"
 )
 
 type captureParams struct {
@@ -33,7 +33,7 @@ type captureResult struct {
 	ReleasePin func()
 }
 
-// captureVM pauses vm, captures VMM state and writable disk inside Loom's
+// captureVM pauses vm, captures VMM state and writable disk inside the host
 // isolated CaptureBoundary, seals and atomically publishes the snapshot under
 // <stateDir>/snapshots/<snapID>, and commits its ready DB record.
 //
@@ -120,7 +120,7 @@ func (s *Service) captureVM(ctx context.Context, params captureParams) (result c
 	}
 	captureLeaf := filepath.Join(boundary.Path, "ch")
 	type captureWriterPreparer interface {
-		PrepareCaptureWriter(resource loomtypes.Resource, dst string) error
+		PrepareCaptureWriter(resource hosttypes.Resource, dst string) error
 	}
 	if preparer, ok := s.backend.(captureWriterPreparer); ok {
 		if err = preparer.PrepareCaptureWriter(resource, captureLeaf); err != nil {

@@ -4,8 +4,8 @@ import (
 	"context"
 	"os"
 
-	"github.com/woxQAQ/haven/internal/egress"
-	"github.com/woxQAQ/haven/types"
+	"github.com/woxQAQ/silo/internal/egress"
+	"github.com/woxQAQ/silo/types"
 )
 
 // Egress is the portal lifecycle supplied by application construction.

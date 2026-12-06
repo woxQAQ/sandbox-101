@@ -10,11 +10,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/woxQAQ/haven/internal/fsutil"
-	"github.com/woxQAQ/haven/internal/loom/erofs"
-	"github.com/woxQAQ/haven/internal/loom/storage"
-	"github.com/woxQAQ/haven/test/harness"
-	"github.com/woxQAQ/haven/test/oci"
+	"github.com/woxQAQ/silo/internal/fsutil"
+	"github.com/woxQAQ/silo/internal/host/erofs"
+	"github.com/woxQAQ/silo/internal/host/storage"
+	"github.com/woxQAQ/silo/test/harness"
+	"github.com/woxQAQ/silo/test/oci"
 )
 
 func TestActualLayeredManifestVerification(t *testing.T) {

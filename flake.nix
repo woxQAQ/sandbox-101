@@ -32,22 +32,22 @@
       apps = eachSystem (
         system:
         let
-          pkg = self.packages.${system}.haven;
+          pkg = self.packages.${system}.silo;
         in
         {
-          haven = {
+          silo = {
             type = "app";
-            program = "${pkg}/bin/haven";
-            meta.description = "Haven single-host microVM sandbox daemon";
+            program = "${pkg}/bin/silo";
+            meta.description = "Silo single-host microVM sandbox daemon";
           };
-          havenctl = {
+          siloctl = {
             type = "app";
-            program = "${pkg}/bin/havenctl";
-            meta.description = "Haven business and local administration CLI";
+            program = "${pkg}/bin/siloctl";
+            meta.description = "Silo business and local administration CLI";
           };
         }
       );
 
-      nixosModules.haven = import ./nix/module.nix self;
+      nixosModules.silo = import ./nix/module.nix self;
     };
 }

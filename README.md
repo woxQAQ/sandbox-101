@@ -1,7 +1,7 @@
 <!-- prettier-ignore -->
 <div align="center">
 
-# Haven / Loom
+# Silo
 
 *Single-host microVM engine and sandbox service built on Cloud Hypervisor, SQLite, EROFS, and a static Rust guest*
 
@@ -14,7 +14,7 @@
 
 </div>
 
-**Haven** is a single-host control plane that manages tenant sandboxes, golden builds, warm pools, leases, hibernation, checkpoints, forks, OCI/EROFS images, quotas, and garbage collection in one SQLite database. **Loom** is its stateless in-process host-effects library driving Cloud Hypervisor, cgroup v2, Linux netlink/nftables, EROFS materialization, and `AF_VSOCK`. `havenctl` speaks to Haven's synchronous business HTTP API, while `havenctl admin` talks to the same daemon's peer-authenticated (`SO_PEERCRED`) management Unix socket.
+**Silo** is a single-host control plane that manages tenant sandboxes, golden builds, warm pools, leases, hibernation, checkpoints, forks, OCI/EROFS images, quotas, and garbage collection in one SQLite database. Its stateless in-process host-effects library (`internal/host/`) drives Cloud Hypervisor, cgroup v2, Linux netlink/nftables, EROFS materialization, and `AF_VSOCK`. `siloctl` speaks to Silo's synchronous business HTTP API, while `siloctl admin` talks to the same daemon's peer-authenticated (`SO_PEERCRED`) management Unix socket.
 
 ## Features
 
@@ -29,24 +29,24 @@
 
 ```mermaid
 flowchart LR
-    C[havenctl / SDK] --> B[Business HTTP]
-    M[havenctl admin] --> U[Management UDS]
-    B --> H[Haven Control Plane & Reconciler]
+    C[siloctl / SDK] --> B[Business HTTP]
+    M[siloctl admin] --> U[Management UDS]
+    B --> H[Silo Control Plane & Reconciler]
     U --> H
     H --> D[(SQLite + Private Credentials)]
-    H --> L[internal/loom Host Effects]
+    H --> L[internal/host Host Effects]
     L --> V[Cloud Hypervisor / netlink+nftables / EROFS]
     H -->|Workload 2048| G[Rust sandbox-agent]
     L -->|Control 2046| G
 ```
 
-The repository contains one root Go module (`github.com/woxQAQ/haven`), an isolated `tools/go.mod` dev-tool manifest, and a Rust Cargo workspace for the guest binaries.
+The repository contains one root Go module (`github.com/woxQAQ/silo`), an isolated `tools/go.mod` dev-tool manifest, and a Rust Cargo workspace for the guest binaries.
 
 | Path | Responsibility |
 | --- | --- |
-| `cmd/{haven,havenctl}` | Daemon entrypoint (config, `slog`, `doctor`, offline backup/restore) and business/admin CLI |
-| `internal/` | Haven control plane: HTTP/UDS API, auth, tenants, SQLite store, lifecycle & `Reconciler`, images, GC, dataplane, egress proxy |
-| `internal/loom/` | Explicit host effects: Cloud Hypervisor & cgroup v2 (`ch`), netlink/nftables (`net`), OCI/EROFS (`erofs`), vsock (`guest`), storage (`storage`) |
+| `cmd/{silo,siloctl}` | Daemon entrypoint (config, `slog`, `doctor`, offline backup/restore) and business/admin CLI |
+| `internal/` | Silo control plane: HTTP/UDS API, auth, tenants, SQLite store, lifecycle & `Reconciler`, images, GC, dataplane, egress proxy |
+| `internal/host/` | Explicit host effects: Cloud Hypervisor & cgroup v2 (`ch`), netlink/nftables (`net`), OCI/EROFS (`erofs`), vsock (`guest`), storage (`storage`) |
 | `guest/` | Rust guest workspace: `sandbox-agent`, `sandbox-init`, and `systemd` unit |
 | `image/` | Guest boot carrier (`boot/`), systemd OCI image (`Dockerfile`), and kernel baseline (`kernel.config`) |
 | `protocol/`, `sdk/`, `types/` | Guest wire codec, Go HTTP/UDS/RPC clients, and shared wire DTOs/errors |
@@ -60,7 +60,7 @@ Requires Linux with Go `1.26.5` (matching `go.mod`), Rust/Cargo, `just`, Bash, P
 
 ```bash
 # Build & core test suites (no VM required)
-just build                 # Build bin/{haven,havenctl} and Rust guest workspace
+just build                 # Build bin/{silo,siloctl} and Rust guest workspace
 just test check test-race  # Go unit/component tests, Rust tests, go vet, rustfmt, clippy, race
 just lint                  # Run golangci-lint across the root module
 just integration           # Cross-process Go relay <-> Rust unix_fixture + black-box daemon/CLI tests
@@ -79,17 +79,17 @@ just test-native           # SANDBOX_REQUIRE_EROFS_TESTS=1 go test -race ./...
 
 ## Usage
 
-Config files passed via `--config FILE` accept flat, hyphenated YAML, JSON, or TOML keys with strict validation (precedence: CLI flags > `HAVEN_`/`HAVENCTL_`/`HAVENCTL_ADMIN_` env vars > config file > defaults). Logs write to `stderr` (`--log-level`, `--log-format`). See [docs/haven-control.md](docs/haven-control.md) for the full configuration and control contract.
+Config files passed via `--config FILE` accept flat, hyphenated YAML, JSON, or TOML keys with strict validation (precedence: CLI flags > `SILO_`/`SILOCTL_`/`SILOCTL_ADMIN_` env vars > config file > defaults). Logs write to `stderr` (`--log-level`, `--log-format`). See [docs/silo-control.md](docs/silo-control.md) for the full configuration and control contract.
 
 ```bash
 # Host preflight check (KVM, TUN, cgroup v2, nftables, image tools, COW storage, state)
-haven --config /etc/haven/config.yaml --mode doctor
+silo --config /etc/silo/config.yaml --mode doctor
 
 # First-time initialization of a new empty 0700 state directory (run once only)
-haven --config /private/haven.yaml --init
+silo --config /private/silo.yaml --init
 
 # Normal startup (with optional env overrides)
-HAVEN_LISTEN="127.0.0.1:8888" HAVEN_LOG_FORMAT="json" haven --config /private/haven.yaml
+SILO_LISTEN="127.0.0.1:8888" SILO_LOG_FORMAT="json" silo --config /private/silo.yaml
 ```
 
 > [!IMPORTANT]
@@ -97,15 +97,15 @@ HAVEN_LISTEN="127.0.0.1:8888" HAVEN_LOG_FORMAT="json" haven --config /private/ha
 
 ```bash
 # Business HTTP API
-havenctl --config /private/havenctl.yaml --key claim-001 --request-file /private/claim.json claim
+siloctl --config /private/siloctl.yaml --key claim-001 --request-file /private/claim.json claim
 
 # Management Unix socket
-havenctl admin status --config /private/havenctl-admin.yaml
-havenctl admin import --config /private/havenctl-admin.yaml --oci-layout /private/oci --digest 'sha256:<manifest-hex>'
-havenctl admin gc --config /private/havenctl-admin.yaml --dry-run
+siloctl admin status --config /private/siloctl-admin.yaml
+siloctl admin import --config /private/siloctl-admin.yaml --oci-layout /private/oci --digest 'sha256:<manifest-hex>'
+siloctl admin gc --config /private/siloctl-admin.yaml --dry-run
 ```
 
-`havenctl` reads structured payloads strictly from `--request-file FILE` (single JSON value, `<= 1 MiB`, unknown fields rejected) and never reads `stdin`. Run `havenctl --help` or `havenctl admin --help` for all commands and flags.
+`siloctl` reads structured payloads strictly from `--request-file FILE` (single JSON value, `<= 1 MiB`, unknown fields rejected) and never reads `stdin`. Run `siloctl --help` or `siloctl admin --help` for all commands and flags.
 
 ## Static guest and image
 
@@ -116,7 +116,7 @@ just guest                                         # Standalone static musl gues
 just package-guest /absolute/path/to/binaries      # Package prebuilt static guest binaries -> build/guest/
 ```
 
-`image/boot/Dockerfile` builds the pinned guest kernel (`image/boot/kernel-version`, `image/boot/kernel-sha256`, `image/kernel.config`), static musl `sandbox-init` (`initramfs`), and `sandbox-agent` into a `scratch` carrier image (`guest-boot`), which `image/Dockerfile` consumes via `COPY --from=boot`. Export the resulting OCI layout and import it via `havenctl admin import`. See [guest/README.md](guest/README.md) and [docs/image-materialization.md](docs/image-materialization.md).
+`image/boot/Dockerfile` builds the pinned guest kernel (`image/boot/kernel-version`, `image/boot/kernel-sha256`, `image/kernel.config`), static musl `sandbox-init` (`initramfs`), and `sandbox-agent` into a `scratch` carrier image (`guest-boot`), which `image/Dockerfile` consumes via `COPY --from=boot`. Export the resulting OCI layout and import it via `siloctl admin import`. See [guest/README.md](guest/README.md) and [docs/image-materialization.md](docs/image-materialization.md).
 
 ## Runtime integration checks
 
@@ -127,14 +127,14 @@ Read [scripts/README.md](scripts/README.md) before running kernel-boundary or VM
 | `just kernel-capture-isolation` | L2 Kernel | Cross-UID snapshot capture isolation in fresh user/mount/PID namespaces |
 | `just kernel-host-policy` | L2 Kernel | Netlink/nftables SNAT & flow limits plus cgroup v2 hard limits in delegated user units |
 | `just e2e-guest-image <materials> <rootfs>` | L4 KVM E2E | Both OCI layouts in Cloud Hypervisor: metadata, xattrs/ACLs/caps, guest RPC, snapshot COW restore |
-| `just e2e-runtime <materials> <oci> [dir]` | L4 KVM E2E | Private Haven daemon: `SIGKILL` live adoption, full lifecycle, warm pools, direct TAP TCP, HTTPS proxy secret injection (`SANDBOX_RUNTIME_IO_MAX` supported) |
+| `just e2e-runtime <materials> <oci> [dir]` | L4 KVM E2E | Private Silo daemon: `SIGKILL` live adoption, full lifecycle, warm pools, direct TAP TCP, HTTPS proxy secret injection (`SANDBOX_RUNTIME_IO_MAX` supported) |
 | `just e2e-external` | L4 KVM E2E | Sandbox lifecycle against a caller-provisioned deployment (`SANDBOX_E2E_*`) |
 
 VM suites require `/dev/kvm`, the pinned static Cloud Hypervisor binary and receipt, matching kernel, complete guest systemd rootfs, packaged guest binaries, and storage where `stat(2)` and `/proc/PID/maps` report identical device/inode identity. Missing inputs fail the run rather than skipping.
 
 ## Scope and boundaries
 
-- **Offline backup & GC** — `haven --mode backup` takes the exclusive writer lock, snapshots `haven.db` via `VACUUM INTO`, and writes a SHA-256 manifest (excluding third-party secrets; disks and RAM backings are backed up separately). GC reclaims tombstoned (`deleting`) and unreferenced artifacts after confirming no active process/reference and verifying controlled-root path confinement without symlink escape.
+- **Offline backup & GC** — `silo --mode backup` takes the exclusive writer lock, snapshots `silo.db` via `VACUUM INTO`, and writes a SHA-256 manifest (excluding third-party secrets; disks and RAM backings are backed up separately). GC reclaims tombstoned (`deleting`) and unreferenced artifacts after confirming no active process/reference and verifying controlled-root path confinement without symlink escape.
 - **Current scope** — Single-host only. Preview uses signed URL paths without per-sandbox browser origins. File watch, cross-node recovery, remote snapshot archives, and gossip placement are outside the current scope.
 
 ## Documentation
@@ -147,7 +147,7 @@ Start with [docs/README.md](docs/README.md) for the full documentation index:
 | Sandbox lifecycle, pools, quotas & dataplane | [docs/sandbox-architecture.md](docs/sandbox-architecture.md) |
 | Persistence, snapshots, reconciler, GC & backup | [docs/engine-integration.md](docs/engine-integration.md) |
 | Business HTTP API, auth, SDK & Preview | [docs/sandbox-api.md](docs/sandbox-api.md) |
-| Daemon startup, config, management UDS & `doctor` | [docs/haven-control.md](docs/haven-control.md) |
+| Daemon startup, config, management UDS & `doctor` | [docs/silo-control.md](docs/silo-control.md) |
 | OCI/EROFS materialization & native validation | [docs/image-materialization.md](docs/image-materialization.md) |
 | Direct IPv4 CIDR/flow policy contract | [docs/network-policy.md](docs/network-policy.md) |
 | Host egress proxy & secret injection | [internal/egress/README.md](internal/egress/README.md) |

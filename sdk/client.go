@@ -1,4 +1,4 @@
-// Package sdk provides Haven control and end-to-end guest RPC clients.
+// Package sdk provides Silo control and end-to-end guest RPC clients.
 package sdk
 
 import (
@@ -17,8 +17,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/woxQAQ/haven/protocol"
-	"github.com/woxQAQ/haven/types"
+	"github.com/woxQAQ/silo/protocol"
+	"github.com/woxQAQ/silo/types"
 )
 
 type closeWriter interface {
@@ -26,7 +26,7 @@ type closeWriter interface {
 	CloseWrite() error
 }
 
-// APIError is a structured HTTP error returned by Haven control endpoints.
+// APIError is a structured HTTP error returned by Silo control endpoints.
 type APIError struct {
 	StatusCode int
 	Code       string
@@ -37,7 +37,7 @@ func (e *APIError) Error() string {
 	if e.Code != "" {
 		return fmt.Sprintf("%s: %s", e.Code, e.Message)
 	}
-	return fmt.Sprintf("haven HTTP %d", e.StatusCode)
+	return fmt.Sprintf("silo HTTP %d", e.StatusCode)
 }
 
 type Client struct {
@@ -330,7 +330,7 @@ func (c *Client) Checkpoints(ctx context.Context) ([]types.Checkpoint, error) {
 	})
 }
 
-// Connection speaks the length-delimited Haven guest RPC protocol over an
+// Connection speaks the length-delimited Silo guest RPC protocol over an
 // upgraded sandbox stream. Use Forward or RawConn to switch to a raw byte
 // stream after negotiating port forwarding.
 type Connection struct {

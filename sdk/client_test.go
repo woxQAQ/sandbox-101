@@ -7,11 +7,11 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/woxQAQ/haven/sdk"
-	"github.com/woxQAQ/haven/types"
+	"github.com/woxQAQ/silo/sdk"
+	"github.com/woxQAQ/silo/types"
 )
 
-func TestHTTPFailuresEndAtHavenContract(t *testing.T) {
+func TestHTTPFailuresEndAtSiloContract(t *testing.T) {
 	t.Run("structured_json_error", func(t *testing.T) {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(http.StatusForbidden)
@@ -32,7 +32,7 @@ func TestHTTPFailuresEndAtHavenContract(t *testing.T) {
 			var apiErr *sdk.APIError
 			if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusForbidden ||
 				apiErr.Code != types.CodeForbidden || apiErr.Message != "root access required" {
-				t.Fatalf("HTTP error did not retain the Haven wire contract: %#v", err)
+				t.Fatalf("HTTP error did not retain the Silo wire contract: %#v", err)
 			}
 		}
 	})

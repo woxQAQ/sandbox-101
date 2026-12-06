@@ -1,0 +1,25 @@
+[Unit]
+Description=Silo single-host sandbox control and workload relay
+Wants=network-online.target silo-cgroup.service
+After=network-online.target nftables.service silo-cgroup.service
+RequiresMountsFor=/var/lib/silo
+
+[Service]
+Type=simple
+EnvironmentFile=-/etc/silo/silo.env
+ExecStart=/usr/local/bin/silo --config=/etc/silo/config.yaml
+StateDirectory=silo
+StateDirectoryMode=0700
+RuntimeDirectory=silo
+RuntimeDirectoryMode=0700
+UMask=0077
+Restart=on-failure
+RestartSec=2
+# VMMs run in /sys/fs/cgroup/silo and survive daemon restarts.
+KillMode=process
+SendSIGKILL=no
+TimeoutStopSec=60
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

@@ -1,4 +1,4 @@
-// Package dataplane owns the live side of Haven: readiness admission,
+// Package dataplane owns the live side of Silo: readiness admission,
 // tracked connection handoff, lease enforcement, audits, and preview
 // capabilities. Control-plane lifecycle mutations live in internal/sandbox.
 package dataplane
@@ -13,24 +13,24 @@ import (
 	"net"
 	"sync"
 
-	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
-	"github.com/woxQAQ/haven/internal/sandbox"
-	"github.com/woxQAQ/haven/internal/store"
-	"github.com/woxQAQ/haven/internal/syncutil"
+	hosttypes "github.com/woxQAQ/silo/internal/host/types"
+	"github.com/woxQAQ/silo/internal/sandbox"
+	"github.com/woxQAQ/silo/internal/store"
+	"github.com/woxQAQ/silo/internal/syncutil"
 )
 
 // InstanceInspector observes live VMM runtime state for a resource.
 type InstanceInspector interface {
 	// Inspect observes the identified VM instance and reports uncertainty as an error.
-	Inspect(ctx context.Context, resource loomtypes.Resource) (loomtypes.Observation, error)
+	Inspect(ctx context.Context, resource hosttypes.Resource) (hosttypes.Observation, error)
 }
 
 // PlaneGuest opens raw Workload portal streams to an admitted guest instance.
 type PlaneGuest interface {
 	// Connect opens a raw Workload stream to the admitted instance. The caller owns the connection.
-	Connect(ctx context.Context, resource loomtypes.Resource) (net.Conn, error)
+	Connect(ctx context.Context, resource hosttypes.Resource) (net.Conn, error)
 	// Forward negotiates a TCP forward through the Workload portal and returns the connected stream.
-	Forward(ctx context.Context, resource loomtypes.Resource, port int) (net.Conn, error)
+	Forward(ctx context.Context, resource hosttypes.Resource, port int) (net.Conn, error)
 }
 
 type PlaneOptions struct {

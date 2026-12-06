@@ -8,13 +8,13 @@ import (
 	"sync"
 	"time"
 
-	"github.com/woxQAQ/haven/internal/auth"
-	"github.com/woxQAQ/haven/internal/errs"
-	"github.com/woxQAQ/haven/internal/image"
-	"github.com/woxQAQ/haven/internal/sandbox"
-	"github.com/woxQAQ/haven/internal/store"
-	"github.com/woxQAQ/haven/internal/syncutil"
-	"github.com/woxQAQ/haven/types"
+	"github.com/woxQAQ/silo/internal/auth"
+	"github.com/woxQAQ/silo/internal/errs"
+	"github.com/woxQAQ/silo/internal/image"
+	"github.com/woxQAQ/silo/internal/sandbox"
+	"github.com/woxQAQ/silo/internal/store"
+	"github.com/woxQAQ/silo/internal/syncutil"
+	"github.com/woxQAQ/silo/types"
 )
 
 const (
@@ -69,7 +69,7 @@ func (c *Collector) Collect(ctx context.Context, principal auth.Principal, opts 
 		return types.GCReport{}, err
 	}
 	if !c.lifetime.Begin() {
-		return types.GCReport{}, fmt.Errorf("%w: Haven is closing", errs.ErrConflict)
+		return types.GCReport{}, fmt.Errorf("%w: Silo is closing", errs.ErrConflict)
 	}
 	defer c.lifetime.End()
 

@@ -12,7 +12,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/woxQAQ/haven/types"
+	"github.com/woxQAQ/silo/types"
 )
 
 func TestHTTPSSecretInjectionAndNonLeak(t *testing.T) {

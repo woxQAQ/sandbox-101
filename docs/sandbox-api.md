@@ -1,4 +1,4 @@
-# Haven Sandbox API 与生命周期
+# Silo Sandbox API 与生命周期
 
 公开 DTO 在 `types/`，Go SDK 在 `sdk/`，HTTP 适配在 `internal/api/`。
 

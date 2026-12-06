@@ -8,10 +8,10 @@ import (
 	"path/filepath"
 	"reflect"
 
-	"github.com/woxQAQ/haven/internal/fsutil"
-	"github.com/woxQAQ/haven/internal/image/internal/dbgen"
-	"github.com/woxQAQ/haven/internal/loom/erofs"
-	"github.com/woxQAQ/haven/internal/store"
+	"github.com/woxQAQ/silo/internal/fsutil"
+	"github.com/woxQAQ/silo/internal/host/erofs"
+	"github.com/woxQAQ/silo/internal/image/internal/dbgen"
+	"github.com/woxQAQ/silo/internal/store"
 )
 
 // Directory resolves the canonical on-disk directory under stateDir for a sha256 image digest.

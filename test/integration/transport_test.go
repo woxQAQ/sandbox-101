@@ -14,10 +14,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/woxQAQ/haven/internal/dataplane"
-	pb "github.com/woxQAQ/haven/protocol"
-	"github.com/woxQAQ/haven/test/harness/transport"
-	"github.com/woxQAQ/haven/types"
+	"github.com/woxQAQ/silo/internal/dataplane"
+	pb "github.com/woxQAQ/silo/protocol"
+	"github.com/woxQAQ/silo/test/harness/transport"
+	"github.com/woxQAQ/silo/types"
 )
 
 func TestRustAgentThroughSandboxRelay(t *testing.T) {
@@ -60,7 +60,7 @@ func TestRustAgentThroughSandboxRelay(t *testing.T) {
 	if err != nil || code != 0 || stdout.String() != "streamed-out" || stderr.String() != "streamed-err" {
 		t.Fatalf("exec: %d %v %q %q", code, err, stdout.String(), stderr.String())
 	}
-	// Frames pass unchanged through Haven; only Rust interprets file operations.
+	// Frames pass unchanged through Silo; only Rust interprets file operations.
 	path := filepath.Join(t.TempDir(), "binary-file")
 	payload := bytes.Repeat([]byte{0, 1, 2, 0xff}, 50000)
 	first := transport.RequestFrame("upload", "fs_write", map[string]any{"path": path})

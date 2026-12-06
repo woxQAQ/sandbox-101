@@ -1,4 +1,4 @@
-// Package sandbox owns Haven's resource-centric control plane for sandboxes,
+// Package sandbox owns Silo's resource-centric control plane for sandboxes,
 // VMs, snapshots, warm pool targets, builds, forks, and reconciliation.
 package sandbox
 
@@ -13,11 +13,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/woxQAQ/haven/internal/errs"
-	"github.com/woxQAQ/haven/internal/fsutil"
-	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
-	"github.com/woxQAQ/haven/internal/sandbox/internal/dbgen"
-	"github.com/woxQAQ/haven/types"
+	"github.com/woxQAQ/silo/internal/errs"
+	"github.com/woxQAQ/silo/internal/fsutil"
+	hosttypes "github.com/woxQAQ/silo/internal/host/types"
+	"github.com/woxQAQ/silo/internal/sandbox/internal/dbgen"
+	"github.com/woxQAQ/silo/types"
 )
 
 // WarmTarget configures desired ready warm VM count for one (tenant, snapshot) pair.
@@ -62,13 +62,13 @@ type VMRecord struct {
 	MemoryPath        string
 	MemoryDigest      string
 	NetworkMode       string
-	NetworkPolicy     *loomtypes.NetworkPolicy
+	NetworkPolicy     *hosttypes.NetworkPolicy
 	QuarantineReason  string
 	CreatedAt         time.Time
 }
 
-// Resource builds Loom's explicit execution resource for vm under stateDir.
-func (vm VMRecord) Resource(stateDir string) loomtypes.Resource {
+// Resource builds the explicit host execution resource for vm under stateDir.
+func (vm VMRecord) Resource(stateDir string) hosttypes.Resource {
 	imageDir := filepath.Join(stateDir, "images", strings.TrimPrefix(vm.ImageDigest, "sha256:"))
 	disk := filepath.Join(vm.Directory, "disks", "upper.raw")
 	restoreDir := ""
@@ -76,7 +76,7 @@ func (vm VMRecord) Resource(stateDir string) loomtypes.Resource {
 		restoreDir = filepath.Dir(vm.MemoryPath)
 		disk = filepath.Join(filepath.Dir(restoreDir), "disk.raw")
 	}
-	return loomtypes.Resource{
+	return hosttypes.Resource{
 		VMID:         vm.ID,
 		Instance:     vm.Instance,
 		Dir:          vm.Directory,
@@ -86,16 +86,16 @@ func (vm VMRecord) Resource(stateDir string) loomtypes.Resource {
 		ImageDir:     imageDir,
 		NetworkToken: "net-" + strings.TrimPrefix(vm.ID, "vm-"),
 		Slot:         vm.Slot,
-		Config: loomtypes.Config{
+		Config: hosttypes.Config{
 			Image: vm.ImageDigest,
 			Shape: vm.Shape,
 		},
 	}
 }
 
-// DirectNetworkPolicy validates and converts a public direct Policy into Loom's
-// canonical IPv4 network policy.
-func DirectNetworkPolicy(policy types.Policy) (*loomtypes.NetworkPolicy, error) {
+// DirectNetworkPolicy validates and converts a public direct Policy into the
+// host canonical IPv4 network policy.
+func DirectNetworkPolicy(policy types.Policy) (*hosttypes.NetworkPolicy, error) {
 	if policy.Mode != types.PolicyModeDirect || len(policy.AllowedHosts) != 0 {
 		return nil, errs.InvalidInput("direct mode requires IPv4 CIDRs without hostname rules")
 	}
@@ -114,19 +114,19 @@ func DirectNetworkPolicy(policy types.Policy) (*loomtypes.NetworkPolicy, error) 
 		}
 		seen[prefix] = true
 	}
-	result := &loomtypes.NetworkPolicy{
+	result := &hosttypes.NetworkPolicy{
 		Version:        1,
 		AllowedCIDRs:   append([]string(nil), policy.AllowedCIDRs...),
 		MaxConnections: limit,
 	}
-	return result, loomtypes.ValidateNetworkPolicy(result)
+	return result, hosttypes.ValidateNetworkPolicy(result)
 }
 
 func decodeVMRow(row dbgen.Vm) (VMRecord, error) {
 	createdAt, _ := time.Parse(time.RFC3339Nano, row.CreatedAt)
-	var netPolicy *loomtypes.NetworkPolicy
+	var netPolicy *hosttypes.NetworkPolicy
 	if len(row.NetworkPolicy) > 0 {
-		var p loomtypes.NetworkPolicy
+		var p hosttypes.NetworkPolicy
 		if err := json.Unmarshal(row.NetworkPolicy, &p); err != nil {
 			return VMRecord{}, fmt.Errorf("decode vm %s network policy: %w", row.ID, err)
 		}

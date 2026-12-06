@@ -14,15 +14,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/woxQAQ/haven/internal/loom/ch"
-	"github.com/woxQAQ/haven/internal/loom/erofs"
-	"github.com/woxQAQ/haven/test/harness"
-	"github.com/woxQAQ/haven/test/harness/guestimage"
-	"github.com/woxQAQ/haven/test/oci"
+	"github.com/woxQAQ/silo/internal/host/ch"
+	"github.com/woxQAQ/silo/internal/host/erofs"
+	"github.com/woxQAQ/silo/test/harness"
+	"github.com/woxQAQ/silo/test/harness/guestimage"
+	"github.com/woxQAQ/silo/test/oci"
 )
 
 // TestGuestOCIFileViewAndCOW runs the pinned Cloud Hypervisor VMM and guest
-// independently of Loom's privileged launcher and Haven daemon. It proves guest
+// independently of the privileged host launcher and Silo daemon. It proves guest
 // file views (xattr/ACL/caps/hardlinks), RPC, binary file roundtrip, and COW restore.
 //
 //nolint:staticcheck // Binary OCI xattrs intentionally use archive/tar's retained encoding.

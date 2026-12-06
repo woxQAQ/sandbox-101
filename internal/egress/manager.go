@@ -17,7 +17,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/woxQAQ/haven/types"
+	"github.com/woxQAQ/silo/types"
 )
 
 type closeWriter interface {

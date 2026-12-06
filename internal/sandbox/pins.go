@@ -3,7 +3,7 @@ package sandbox
 import "sync"
 
 // SnapshotPins protects snapshots from deletion while an in-process clone or
-// restore is actively reading their files. Because Haven is a single-process
+// restore is actively reading their files. Because Silo is a single-process
 // writer, an in-flight pin vanishes automatically on process crash.
 type SnapshotPins struct {
 	mu     sync.Mutex

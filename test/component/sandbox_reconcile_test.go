@@ -6,12 +6,12 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/woxQAQ/haven/internal/auth"
-	"github.com/woxQAQ/haven/internal/errs"
-	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
-	"github.com/woxQAQ/haven/internal/store"
-	"github.com/woxQAQ/haven/test/harness"
-	"github.com/woxQAQ/haven/types"
+	"github.com/woxQAQ/silo/internal/auth"
+	"github.com/woxQAQ/silo/internal/errs"
+	hosttypes "github.com/woxQAQ/silo/internal/host/types"
+	"github.com/woxQAQ/silo/internal/store"
+	"github.com/woxQAQ/silo/test/harness"
+	"github.com/woxQAQ/silo/types"
 )
 
 func TestStartupQuarantineIsolatesCorruptedObjectsWithoutBlockingOtherTenants(t *testing.T) {
@@ -23,7 +23,7 @@ func TestStartupQuarantineIsolatesCorruptedObjectsWithoutBlockingOtherTenants(t 
 		{
 			name: "hard-inspect-error",
 			corrupt: func(_ *testing.T, cp *harness.ControlPlane, sb types.Sandbox) {
-				cp.Backend.Before = func(op string, r loomtypes.Resource) error {
+				cp.Backend.Before = func(op string, r hosttypes.Resource) error {
 					if op == "inspect" && r.VMID == sb.VMID {
 						return errors.New("corrupted runtime state")
 					}

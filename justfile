@@ -5,11 +5,11 @@ go_roots := "cmd internal protocol sdk test types"
 
 default: build
 
-# Build haven, havenctl, and the Rust guest workspace.
+# Build silo, siloctl, and the Rust guest workspace.
 build:
     mkdir -p bin
-    go build -o '{{root}}/bin/haven' ./cmd/haven
-    go build -o '{{root}}/bin/havenctl' ./cmd/havenctl
+    go build -o '{{root}}/bin/silo' ./cmd/silo
+    go build -o '{{root}}/bin/siloctl' ./cmd/siloctl
     cargo build --locked --workspace
 
 # Remove local build binaries, Rust target outputs, test/packaging artifacts, and profile files.
@@ -62,12 +62,12 @@ generate-sql:
 check-sql:
     python3 -I scripts/check-sql.py
 
-# Build haven/havenctl + Rust unix fixture and run unprivileged cross-process integration tests.
+# Build silo/siloctl + Rust unix fixture and run unprivileged cross-process integration tests.
 integration: build
     cargo build --locked -p sandbox-agent --example unix_fixture
     SANDBOX_AGENT_FIXTURE='{{root}}/target/debug/examples/unix_fixture' \
-      SANDBOX_HAVEN_BIN='{{root}}/bin/haven' \
-      SANDBOX_HAVENCTL_BIN='{{root}}/bin/havenctl' \
+      SANDBOX_SILO_BIN='{{root}}/bin/silo' \
+      SANDBOX_SILOCTL_BIN='{{root}}/bin/siloctl' \
       go test -tags=integration ./test/integration -count=1 -timeout=2m
 
 # Build static musl guest binaries and package initramfs into build/guest.
@@ -81,14 +81,14 @@ package-guest artifact_dir:
     bash scripts/package-guest.sh '{{artifact_dir}}'
 
 # Build the guest boot carrier image (pinned Linux kernel + static sandbox-init/agent).
-boot-image tag="haven-guest-boot:local":
+boot-image tag="silo-guest-boot:local":
     docker build -f image/boot/Dockerfile -t '{{tag}}' .
 
 # Build the systemd guest OCI image on top of the guest boot carrier.
-image tag="haven-guest:local" boot_image="haven-guest-boot:local":
+image tag="silo-guest:local" boot_image="silo-guest-boot:local":
     docker build -f image/Dockerfile --build-arg GUEST_BOOT='{{boot_image}}' -t '{{tag}}' .
 
-# L2 · Kernel/namespace boundary tests (no Haven daemon, no VM).
+# L2 · Kernel/namespace boundary tests (no Silo daemon, no VM).
 
 # Exercise cross-UID snapshot capture isolation in fresh namespaces.
 kernel-capture-isolation:
@@ -104,10 +104,10 @@ kernel-host-policy artifacts_dir=(root / "build/host-policy"):
 e2e-guest-image materials_dir rootfs_dir guest_dir=(root / "build/guest") artifacts_dir=(root / "build/guest-image"):
     GUEST_ROOTFS_DIR='{{rootfs_dir}}' bash scripts/run-guest-image.sh '{{materials_dir}}' '{{guest_dir}}' '{{artifacts_dir}}'
 
-# Start a private Haven daemon and exercise adoption, lifecycle, warm pool, direct TCP, and proxy/secret egress.
+# Start a private Silo daemon and exercise adoption, lifecycle, warm pool, direct TCP, and proxy/secret egress.
 e2e-runtime materials_dir oci_layout artifacts_dir=(root / "build/runtime"):
     bash scripts/run-runtime.sh '{{materials_dir}}' '{{oci_layout}}' '{{artifacts_dir}}'
 
-# Exercise sandbox lifecycle against a caller-provisioned private Haven deployment (SANDBOX_E2E_*).
+# Exercise sandbox lifecycle against a caller-provisioned private Silo deployment (SANDBOX_E2E_*).
 e2e-external:
     go test -tags=privileged ./test/e2e/runtime -run '^TestExternalMicroVMLifecycle$' -count=1 -timeout=10m

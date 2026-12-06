@@ -7,7 +7,7 @@ import (
 )
 
 // QuickCheck runs SQLite's quick_check integrity check and foreign_key_check
-// for explicit offline diagnostics (`haven --mode doctor`).
+// for explicit offline diagnostics (`silo --mode doctor`).
 func (state *State) QuickCheck(ctx context.Context) error {
 	var integrity string
 	if err := state.db.db.QueryRowContext(ctx, "PRAGMA quick_check").Scan(&integrity); err != nil || integrity != "ok" {

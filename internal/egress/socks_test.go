@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/woxQAQ/haven/types"
+	"github.com/woxQAQ/silo/types"
 )
 
 func TestSOCKS5TCPAndGuards(t *testing.T) {

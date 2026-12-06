@@ -8,8 +8,8 @@ export SANDBOX_HOST_POLICY_ARTIFACTS="$artifacts_dir"
 net_binary="$artifacts_dir/host-policy-net.test"
 ch_binary="$artifacts_dir/host-policy-ch.test"
 test_pattern=${SANDBOX_HOST_POLICY_TEST_PATTERN:-'^TestHostPolicyRootless(Network|Cgroup)$'}
-go -C "$project_root" test -c -tags=host_policy -o "$net_binary" ./internal/loom/net
-go -C "$project_root" test -c -tags=host_policy -o "$ch_binary" ./internal/loom/ch
+go -C "$project_root" test -c -tags=host_policy -o "$net_binary" ./internal/host/net
+go -C "$project_root" test -c -tags=host_policy -o "$ch_binary" ./internal/host/ch
 
 run_suite() {
   "$net_binary" -test.run="$test_pattern" -test.v -test.count=1 -test.timeout=3m

@@ -22,8 +22,8 @@ import (
 	v1 "github.com/opencontainers/image-spec/specs-go/v1"
 	"golang.org/x/sys/unix"
 
-	"github.com/woxQAQ/haven/test/harness"
-	"github.com/woxQAQ/haven/test/oci"
+	"github.com/woxQAQ/silo/test/harness"
+	"github.com/woxQAQ/silo/test/oci"
 )
 
 // RawWriteChecks verifies inside the guest (as UID 0 before agent start) that

@@ -7,11 +7,11 @@ import (
 	"sync"
 	"time"
 
-	"github.com/woxQAQ/haven/internal/egress"
-	"github.com/woxQAQ/haven/internal/errs"
-	"github.com/woxQAQ/haven/internal/loom/guest"
-	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
-	"github.com/woxQAQ/haven/types"
+	"github.com/woxQAQ/silo/internal/egress"
+	"github.com/woxQAQ/silo/internal/errs"
+	"github.com/woxQAQ/silo/internal/host/guest"
+	hosttypes "github.com/woxQAQ/silo/internal/host/types"
+	"github.com/woxQAQ/silo/types"
 )
 
 // Egress is the host-side egress portal manager consumed by sandbox activation.
@@ -29,21 +29,21 @@ type ConnectionCloser interface {
 }
 
 type pendingDirectTarget struct {
-	resource loomtypes.Resource
-	policy   *loomtypes.NetworkPolicy
+	resource hosttypes.Resource
+	policy   *hosttypes.NetworkPolicy
 }
 
 // Activations coordinates in-process egress bindings and direct-mode host
 // verification/teardown callbacks for active sandboxes.
 type Activations struct {
 	mu            sync.Mutex
-	backend       loomtypes.Backend
+	backend       hosttypes.Backend
 	egress        Egress
 	bindings      map[string]string
 	pendingDirect map[string]pendingDirectTarget
 }
 
-func NewActivations(backend loomtypes.Backend, egressManager Egress) *Activations {
+func NewActivations(backend hosttypes.Backend, egressManager Egress) *Activations {
 	return &Activations{
 		backend:       backend,
 		egress:        egressManager,
@@ -126,7 +126,7 @@ func (a *Activations) BindVerifiedDirect(ctx context.Context, binding egress.Bin
 	if guest.Socket(target.resource) != binding.VSockPath || !reflect.DeepEqual(target.policy, expected) {
 		return nil, fmt.Errorf("%w: direct binding target mismatch", errs.ErrConflict)
 	}
-	netBackend, ok := a.backend.(loomtypes.NetworkPolicyBackend)
+	netBackend, ok := a.backend.(hosttypes.NetworkPolicyBackend)
 	if !ok {
 		return nil, fmt.Errorf("%w: direct network policy backend unavailable", errs.ErrIncompatible)
 	}
@@ -163,7 +163,7 @@ type activationParams struct {
 
 // activateVM enforces strict network-off -> policy -> guest -> egress -> network-on
 // ordering before returning the installed direct policy (nil outside direct mode).
-func (s *Service) activateVM(ctx context.Context, params activationParams) (*loomtypes.NetworkPolicy, error) {
+func (s *Service) activateVM(ctx context.Context, params activationParams) (*hosttypes.NetworkPolicy, error) {
 	if s.guest == nil {
 		return nil, fmt.Errorf("%w: guest agent unavailable", errs.ErrIncompatible)
 	}
@@ -176,7 +176,7 @@ func (s *Service) activateVM(ctx context.Context, params activationParams) (*loo
 	}
 
 	// Step 2: install or revoke direct kernel network policy while links are down.
-	var directPolicy *loomtypes.NetworkPolicy
+	var directPolicy *hosttypes.NetworkPolicy
 	switch policy.Mode {
 	case types.PolicyModeDirect:
 		var err error
@@ -184,7 +184,7 @@ func (s *Service) activateVM(ctx context.Context, params activationParams) (*loo
 		if err != nil {
 			return nil, err
 		}
-		netBackend, ok := s.backend.(loomtypes.NetworkPolicyBackend)
+		netBackend, ok := s.backend.(hosttypes.NetworkPolicyBackend)
 		if !ok {
 			return nil, fmt.Errorf("%w: direct network policy backend unavailable", errs.ErrIncompatible)
 		}
@@ -196,7 +196,7 @@ func (s *Service) activateVM(ctx context.Context, params activationParams) (*loo
 		}
 	default:
 		if params.VM.NetworkMode == types.PolicyModeDirect {
-			if netBackend, ok := s.backend.(loomtypes.NetworkPolicyBackend); ok {
+			if netBackend, ok := s.backend.(hosttypes.NetworkPolicyBackend); ok {
 				if err := netBackend.InstallNetworkPolicy(ctx, resource, nil); err != nil {
 					return nil, err
 				}

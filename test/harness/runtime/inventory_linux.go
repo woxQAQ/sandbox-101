@@ -16,10 +16,10 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/woxQAQ/haven/internal/loom/ch"
-	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
-	"github.com/woxQAQ/haven/internal/sandbox"
-	"github.com/woxQAQ/haven/types"
+	"github.com/woxQAQ/silo/internal/host/ch"
+	hosttypes "github.com/woxQAQ/silo/internal/host/types"
+	"github.com/woxQAQ/silo/internal/sandbox"
+	"github.com/woxQAQ/silo/types"
 )
 
 // VMInventory observes persisted VM rows read-only and verifies live VMM state
@@ -46,7 +46,7 @@ type VMObservation struct {
 // NewVMInventory opens a read-only SQLite observer over stateDir paired with backend.
 func NewVMInventory(t *testing.T, stateDir string, backend *ch.CloudHypervisor) *VMInventory {
 	t.Helper()
-	db, err := sql.Open("sqlite", "file:"+filepath.Join(stateDir, "haven.db")+"?mode=ro&_pragma=busy_timeout(1000)")
+	db, err := sql.Open("sqlite", "file:"+filepath.Join(stateDir, "silo.db")+"?mode=ro&_pragma=busy_timeout(1000)")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,7 +105,7 @@ func (inv *VMInventory) InspectVM(ctx context.Context, id string) (VMObservation
 		NetworkActual: obs.Network,
 	}
 	if netMode == types.PolicyModeDirect && len(netPolicyBytes) > 0 {
-		var policy loomtypes.NetworkPolicy
+		var policy hosttypes.NetworkPolicy
 		if err := json.Unmarshal(netPolicyBytes, &policy); err != nil {
 			return vm, err
 		}

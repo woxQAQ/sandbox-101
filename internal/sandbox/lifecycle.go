@@ -8,11 +8,11 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/woxQAQ/haven/internal/auth"
-	"github.com/woxQAQ/haven/internal/errs"
-	"github.com/woxQAQ/haven/internal/sandbox/internal/dbgen"
-	"github.com/woxQAQ/haven/internal/store"
-	"github.com/woxQAQ/haven/types"
+	"github.com/woxQAQ/silo/internal/auth"
+	"github.com/woxQAQ/silo/internal/errs"
+	"github.com/woxQAQ/silo/internal/sandbox/internal/dbgen"
+	"github.com/woxQAQ/silo/internal/store"
+	"github.com/woxQAQ/silo/types"
 )
 
 // Pause captures a sleep snapshot of a running sandbox, transitions it to paused,
@@ -105,7 +105,7 @@ func (s *Service) pauseLocked(ctx context.Context, principal auth.Principal, san
 
 	// Best-effort immediate teardown; any failure leaves the VM deleting for GC.
 	if err := s.cleanupVM(context.WithoutCancel(ctx), vm); err != nil {
-		slog.Warn("haven deferred paused VM cleanup", "sandbox", sandboxID, "vm", vm.ID, "error", err)
+		slog.Warn("silo deferred paused VM cleanup", "sandbox", sandboxID, "vm", vm.ID, "error", err)
 	}
 
 	return s.catalog.Get(ctx, principal, sandboxID)
@@ -241,7 +241,7 @@ func (s *Service) resumeLocked(ctx context.Context, principal auth.Principal, sa
 
 	if snap.Published == 0 {
 		if _, err := s.cleanupSnapshot(context.WithoutCancel(ctx), snap); err != nil {
-			slog.Warn("haven deferred sleep snapshot cleanup", "sandbox", sandboxID, "snapshot", snap.ID, "error", err)
+			slog.Warn("silo deferred sleep snapshot cleanup", "sandbox", sandboxID, "snapshot", snap.ID, "error", err)
 		}
 	}
 
@@ -376,7 +376,7 @@ func (s *Service) DeleteCheckpoint(ctx context.Context, principal auth.Principal
 		}
 		if canDeleteNow {
 			if _, err := s.cleanupSnapshot(context.WithoutCancel(ctx), snap); err != nil {
-				slog.Warn("haven deferred checkpoint cleanup", "checkpoint", checkpointID, "error", err)
+				slog.Warn("silo deferred checkpoint cleanup", "checkpoint", checkpointID, "error", err)
 			}
 		}
 		return struct{}{}, nil
@@ -535,12 +535,12 @@ func (s *Service) Rollback(ctx context.Context, principal auth.Principal, key st
 
 		if oldVM != nil {
 			if err := s.cleanupVM(context.WithoutCancel(ctx), *oldVM); err != nil {
-				slog.Warn("haven deferred rollback old VM cleanup", "sandbox", row.ID, "vm", oldVM.ID, "error", err)
+				slog.Warn("silo deferred rollback old VM cleanup", "sandbox", row.ID, "vm", oldVM.ID, "error", err)
 			}
 		}
 		if oldSleepSnap != nil {
 			if _, err := s.cleanupSnapshot(context.WithoutCancel(ctx), *oldSleepSnap); err != nil {
-				slog.Warn("haven deferred rollback sleep snapshot cleanup", "sandbox", row.ID, "snapshot", oldSleepSnap.ID, "error", err)
+				slog.Warn("silo deferred rollback sleep snapshot cleanup", "sandbox", row.ID, "snapshot", oldSleepSnap.ID, "error", err)
 			}
 		}
 
@@ -640,12 +640,12 @@ func (s *Service) releaseLocked(ctx context.Context, principal auth.Principal, s
 
 	if vm != nil {
 		if err := s.cleanupVM(context.WithoutCancel(ctx), *vm); err != nil {
-			slog.Warn("haven deferred released VM cleanup", "sandbox", sandboxID, "vm", vm.ID, "error", err)
+			slog.Warn("silo deferred released VM cleanup", "sandbox", sandboxID, "vm", vm.ID, "error", err)
 		}
 	}
 	if sleepSnap != nil {
 		if _, err := s.cleanupSnapshot(context.WithoutCancel(ctx), *sleepSnap); err != nil {
-			slog.Warn("haven deferred released sleep snapshot cleanup", "sandbox", sandboxID, "snapshot", sleepSnap.ID, "error", err)
+			slog.Warn("silo deferred released sleep snapshot cleanup", "sandbox", sandboxID, "snapshot", sleepSnap.ID, "error", err)
 		}
 	}
 

@@ -7,12 +7,12 @@ Choose a `just` entrypoint by the behavior it exercises. KVM is the Linux virtua
 | `just check-sql` | `scripts/check-sql.py` | Verifies checked-in `*/internal/dbgen` matches `sqlc.yaml` and rejects `REPLACE INTO` or mixed sqlc placeholders |
 | `just test` | `./...`, `guest/` | Self-contained Go unit tests plus in-process control-plane component specs (`test/component/` with `test/fake`, `test/oci`, `test/harness`) and Rust guest workspace tests |
 | `just test-native` | `go test -race ./...` with `SANDBOX_REQUIRE_EROFS_TESTS=1` | Native EROFS/umoci materialization and GC (`test/component/image_*_test.go`, fails if native tools are missing) |
-| `just integration` | `test/integration/` (`-tags=integration`) | Real Rust Unix fixture (`unix_fixture`) through Haven HTTP/relay, plus black-box `haven` + `havenctl` protocols, writer exclusion, restart, GC, `doctor`, and offline backup/restore |
-| `just kernel-capture-isolation` | `scripts/run-capture-isolation.sh` | Cross-UID snapshot capture isolation (`internal/loom/storage`) in fresh user/mount/PID namespaces |
-| `just kernel-host-policy [artifacts_dir]` | `scripts/run-host-policy.sh` | Linux network policy (`internal/loom/net`) and cgroup v2 limits (`internal/loom/ch`) in a transient delegated user systemd unit |
+| `just integration` | `test/integration/` (`-tags=integration`) | Real Rust Unix fixture (`unix_fixture`) through Silo HTTP/relay, plus black-box `silo` + `siloctl` protocols, writer exclusion, restart, GC, `doctor`, and offline backup/restore |
+| `just kernel-capture-isolation` | `scripts/run-capture-isolation.sh` | Cross-UID snapshot capture isolation (`internal/host/storage`) in fresh user/mount/PID namespaces |
+| `just kernel-host-policy [artifacts_dir]` | `scripts/run-host-policy.sh` | Linux network policy (`internal/host/net`) and cgroup v2 limits (`internal/host/ch`) in a transient delegated user systemd unit |
 | `just e2e-guest-image <materials> <rootfs> [guest_dir] [artifacts_dir]` | `scripts/run-guest-image.sh` | Standalone Cloud Hypervisor VM (`test/e2e/guestimage/`) booted with both OCI layouts, guest metadata, RPC, and snapshot COW restore |
-| `just e2e-runtime <materials> <oci_layout> [artifacts_dir]` | `scripts/run-runtime.sh` | Private Haven daemon (`test/e2e/runtime/`) exercising live VM adoption, lifecycle, warm pool, direct TCP over TAP, and HTTPS proxy/secret injection |
-| `just e2e-external` | `test/e2e/runtime/` (`-tags=privileged`) | Sandbox lifecycle against a caller-provisioned private Haven deployment (`SANDBOX_E2E_*`) |
+| `just e2e-runtime <materials> <oci_layout> [artifacts_dir]` | `scripts/run-runtime.sh` | Private Silo daemon (`test/e2e/runtime/`) exercising live VM adoption, lifecycle, warm pool, direct TCP over TAP, and HTTPS proxy/secret injection |
+| `just e2e-external` | `test/e2e/runtime/` (`-tags=privileged`) | Sandbox lifecycle against a caller-provisioned private Silo deployment (`SANDBOX_E2E_*`) |
 
 Deployment qualification applies to a particular host, including its storage budget, firewall, and delegated controllers. See [host deployment](../deploy/host/README.md) and [historical test results](../docs/verification-history.md).
 
@@ -41,7 +41,7 @@ The optional [fixture Dockerfile](fixtures/guest-rootfs.Dockerfile) builds this 
 ```nu
 docker buildx build --output type=local,dest=build/guest-rootfs -f scripts/fixtures/guest-rootfs.Dockerfile .
 just guest
-just e2e-guest-image /absolute/path/to/materials build/guest-rootfs build/guest /dev/shm/haven-guest-image
+just e2e-guest-image /absolute/path/to/materials build/guest-rootfs build/guest /dev/shm/silo-guest-image
 ```
 
 The caller needs `/dev/kvm`, namespaces/mappings, `e2fsprogs`, and native EROFS/umoci tools on `PATH`. Artifact storage must report identical device identity through `stat` and `/proc/PID/maps`. To exercise OCI rootfs import and extraction without booting a VM (requires native image tools and UID 0 for full ownership/xattr verification):
@@ -54,11 +54,11 @@ with-env {SANDBOX_REQUIRE_EROFS_TESTS: "1"} {
 
 ### Host network policy and cgroup limits
 
-`just kernel-host-policy` exercises `internal/loom/net` (`TestHostPolicyRootlessNetwork`) and `internal/loom/ch` (`TestHostPolicyRootlessCgroup`) using TUN, `util-linux`, `ip`/`nft`, and a user systemd manager delegating `cpu memory io pids`. Point `artifacts_dir` (default `build/host-policy`) to block-backed storage so the I/O probe can observe block-device accounting.
+`just kernel-host-policy` exercises `internal/host/net` (`TestHostPolicyRootlessNetwork`) and `internal/host/ch` (`TestHostPolicyRootlessCgroup`) using TUN, `util-linux`, `ip`/`nft`, and a user systemd manager delegating `cpu memory io pids`. Point `artifacts_dir` (default `build/host-policy`) to block-backed storage so the I/O probe can observe block-device accounting.
 
-### Haven daemon and VM lifecycle
+### Silo daemon and VM lifecycle
 
-`just e2e-runtime` requires `SANDBOX_RUNTIME_IO_MAX` (explicit block-device `io.max` budget), KVM/TUN, network tools, `bindfs`, `/dev/fuse`, subordinate UID/GID mappings, delegated cgroup controllers, `procps`, `tar`, and `gzip`. It resolves `PATH` before masking `/run`, starts Haven, imports the OCI layout over the management UDS, kills and restarts the daemon, and verifies live VMM adoption, lifecycle, warm pool, direct guest TCP, and HTTPS proxy secret injection.
+`just e2e-runtime` requires `SANDBOX_RUNTIME_IO_MAX` (explicit block-device `io.max` budget), KVM/TUN, network tools, `bindfs`, `/dev/fuse`, subordinate UID/GID mappings, delegated cgroup controllers, `procps`, `tar`, and `gzip`. It resolves `PATH` before masking `/run`, starts Silo, imports the OCI layout over the management UDS, kills and restarts the daemon, and verifies live VMM adoption, lifecycle, warm pool, direct guest TCP, and HTTPS proxy secret injection.
 
 ### Caller-provisioned private deployment
 

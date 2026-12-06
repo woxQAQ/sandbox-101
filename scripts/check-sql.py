@@ -68,7 +68,7 @@ def check_generated_queries(files):
 
 def main():
     check_query_source(ROOT)
-    with tempfile.TemporaryDirectory(prefix="haven-sqlc-") as temporary:
+    with tempfile.TemporaryDirectory(prefix="silo-sqlc-") as temporary:
         target = Path(temporary)
         shutil.copyfile(ROOT / "sqlc.yaml", target / "sqlc.yaml")
         for source in iter_project_files(ROOT, ".sql"):

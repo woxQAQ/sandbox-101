@@ -17,22 +17,22 @@ import (
 	"testing"
 	"time"
 
-	"github.com/woxQAQ/haven/internal/dataplane"
-	"github.com/woxQAQ/haven/internal/egress"
-	rtharness "github.com/woxQAQ/haven/test/harness/runtime"
-	"github.com/woxQAQ/haven/types"
+	"github.com/woxQAQ/silo/internal/dataplane"
+	"github.com/woxQAQ/silo/internal/egress"
+	rtharness "github.com/woxQAQ/silo/test/harness/runtime"
+	"github.com/woxQAQ/silo/types"
 )
 
 // runGuestProxyAndSecrets exercises the full real-KVM proxy egress chain:
 // guest curl -> sandbox-agent 127.0.0.1:3128 -> virtio-vsock 2049 -> CH ->
-// ProxySockets-owned <vsock>_2049 -> Haven MITM egress -> local HTTPS upstream.
+// ProxySockets-owned <vsock>_2049 -> Silo MITM egress -> local HTTPS upstream.
 // It verifies placeholder-only guest env, authorized secret injection, response
 // redaction, disallowed host & placeholder-leak rejection, audit.jsonl records,
 // and immediate revocation when live Configure switches proxy -> none.
 func runGuestProxyAndSecrets(t *testing.T, ctx context.Context, dep *rtharness.Deployment) {
 	const (
 		realSecretValue   = "e2e-host-only-secret-value-99421"
-		customPlaceholder = "haven-placeholder-e2e-token"
+		customPlaceholder = "silo-placeholder-e2e-token"
 	)
 
 	for _, addr := range []string{rtharness.ProxyAllowedIP, rtharness.ProxyDeniedIP} {
@@ -62,7 +62,7 @@ func runGuestProxyAndSecrets(t *testing.T, ctx context.Context, dep *rtharness.D
 			seenHeaders = append(seenHeaders, r.Header.Get("X-API-Key"))
 			mu.Unlock()
 			w.Header().Set("Content-Type", "text/plain")
-			// Intentionally echo the injected secret to prove Haven scrubs response bodies.
+			// Intentionally echo the injected secret to prove Silo scrubs response bodies.
 			_, _ = fmt.Fprintf(w, "upstream-ok leaked=%s", r.Header.Get("X-API-Key"))
 		}),
 	}
@@ -127,7 +127,7 @@ func runGuestProxyAndSecrets(t *testing.T, ctx context.Context, dep *rtharness.D
 		t.Fatal("real host-only secret leaked into guest environment")
 	}
 
-	// Exercise & Verify 1: Allowed HTTPS request through Haven MITM injects real secret
+	// Exercise & Verify 1: Allowed HTTPS request through Silo MITM injects real secret
 	// to upstream and redacts any reflected secret from the response returned to guest.
 	body := sb.MustExec(t, ctx, fmt.Sprintf(
 		`curl -fsS --max-time 10 -H "X-API-Key: $API_KEY" "https://%s:%d/secret"`,

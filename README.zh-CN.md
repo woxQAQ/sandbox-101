@@ -1,7 +1,7 @@
 <!-- prettier-ignore -->
 <div align="center">
 
-# Haven / Loom
+# Silo
 
 *基于 Cloud Hypervisor、SQLite、EROFS 与静态 Rust Guest 的单宿主 microVM 引擎与 Sandbox 服务*
 
@@ -14,7 +14,7 @@
 
 </div>
 
-**Haven** 是单宿主控制面，在唯一 SQLite 数据库中以资源状态机和后台 Reconciler 管理租户 Sandbox、golden 构建、warm pool、租约、休眠、checkpoint、fork、OCI/EROFS 镜像、配额聚合与垃圾回收。**Loom** 是同进程无状态宿主效果库，负责驱动 Cloud Hypervisor、cgroup v2、Linux netlink/nftables、EROFS 镜像物化与 `AF_VSOCK`。`havenctl` 访问 Haven 的同步业务 HTTP API，`havenctl admin` 访问同一 daemon 基于 `SO_PEERCRED` 鉴权的私有管理 Unix Socket。
+**Silo** 是单宿主控制面，在唯一 SQLite 数据库中以资源状态机和后台 Reconciler 管理租户 Sandbox、golden 构建、warm pool、租约、休眠、checkpoint、fork、OCI/EROFS 镜像、配额聚合与垃圾回收；其内部的同进程无状态宿主效果库（`internal/host/`）负责驱动 Cloud Hypervisor、cgroup v2、Linux netlink/nftables、EROFS 镜像物化与 `AF_VSOCK`。`siloctl` 访问 Silo 的同步业务 HTTP API，`siloctl admin` 访问同一 daemon 基于 `SO_PEERCRED` 鉴权的私有管理 Unix Socket。
 
 ## 核心特性
 
@@ -29,24 +29,24 @@
 
 ```mermaid
 flowchart LR
-    C[havenctl / SDK] --> B[业务 HTTP]
-    M[havenctl admin] --> U[私有管理 UDS]
-    B --> H[Haven 控制面 & Reconciler]
+    C[siloctl / SDK] --> B[业务 HTTP]
+    M[siloctl admin] --> U[私有管理 UDS]
+    B --> H[Silo 控制面 & Reconciler]
     U --> H
     H --> D[(SQLite + 私有凭据目录)]
-    H --> L[internal/loom 显式宿主效果]
+    H --> L[internal/host 显式宿主效果]
     L --> V[Cloud Hypervisor / netlink+nftables / EROFS]
     H -->|Workload 2048| G[Rust sandbox-agent]
     L -->|Control 2046| G
 ```
 
-仓库包含单一根目录 Go module（`github.com/woxQAQ/haven`）、独立的 `tools/go.mod` 开发工具清单，以及用于 guest 二进制的 Rust Cargo workspace。
+仓库包含单一根目录 Go module（`github.com/woxQAQ/silo`）、独立的 `tools/go.mod` 开发工具清单，以及用于 guest 二进制的 Rust Cargo workspace。
 
 | 路径 | 职责 |
 | --- | --- |
-| `cmd/{haven,havenctl}` | daemon 入口（配置、`slog`、`doctor`、离线备份/恢复）与业务/管理 CLI |
-| `internal/` | Haven 控制面：HTTP/UDS API、鉴权、租户、SQLite 存储、生命周期与 `Reconciler`、镜像、GC、数据面、egress 代理 |
-| `internal/loom/` | 显式宿主效果：Cloud Hypervisor 与 cgroup v2（`ch`）、netlink/nftables（`net`）、OCI/EROFS（`erofs`）、vsock（`guest`）、产物存储（`storage`） |
+| `cmd/{silo,siloctl}` | daemon 入口（配置、`slog`、`doctor`、离线备份/恢复）与业务/管理 CLI |
+| `internal/` | Silo 控制面：HTTP/UDS API、鉴权、租户、SQLite 存储、生命周期与 `Reconciler`、镜像、GC、数据面、egress 代理 |
+| `internal/host/` | 显式宿主效果：Cloud Hypervisor 与 cgroup v2（`ch`）、netlink/nftables（`net`）、OCI/EROFS（`erofs`）、vsock（`guest`）、产物存储（`storage`） |
 | `guest/` | Rust guest workspace：`sandbox-agent`、`sandbox-init` 与 `systemd` unit |
 | `image/` | Guest 启动载体（`boot/`）、systemd OCI 镜像（`Dockerfile`）与内核配置基线（`kernel.config`） |
 | `protocol/`、`sdk/`、`types/` | Guest wire 编解码、Go HTTP/UDS/RPC 客户端及共享 DTO/错误载荷 |
@@ -60,7 +60,7 @@ flowchart LR
 
 ```bash
 # 构建与核心测试套件（不启动 VM）
-just build                 # 构建 bin/{haven,havenctl} 与 Rust guest workspace
+just build                 # 构建 bin/{silo,siloctl} 与 Rust guest workspace
 just test check test-race  # Go 单测/组件测试、Rust 测试、go vet、rustfmt、clippy、race 检测
 just lint                  # 对根 Go 模块运行 golangci-lint
 just integration           # 跨进程 Go relay <-> Rust unix_fixture 及黑盒 daemon/CLI 集成测试
@@ -79,17 +79,17 @@ just test-native           # SANDBOX_REQUIRE_EROFS_TESTS=1 go test -race ./...
 
 ## 使用与配置
 
-通过 `--config FILE` 指定的配置文件支持平面连字符 YAML/JSON/TOML key 并严格校验（优先级：命令行 flag > `HAVEN_`/`HAVENCTL_`/`HAVENCTL_ADMIN_` 环境变量 > 配置文件 > 默认值）。daemon 日志输出至 `stderr`（`--log-level`、`--log-format`）。完整配置与控制契约见 [docs/haven-control.md](docs/haven-control.md)。
+通过 `--config FILE` 指定的配置文件支持平面连字符 YAML/JSON/TOML key 并严格校验（优先级：命令行 flag > `SILO_`/`SILOCTL_`/`SILOCTL_ADMIN_` 环境变量 > 配置文件 > 默认值）。daemon 日志输出至 `stderr`（`--log-level`、`--log-format`）。完整配置与控制契约见 [docs/silo-control.md](docs/silo-control.md)。
 
 ```bash
 # 宿主预检（KVM、TUN、cgroup v2、nftables、镜像工具、COW 存储、状态目录）
-haven --config /etc/haven/config.yaml --mode doctor
+silo --config /etc/silo/config.yaml --mode doctor
 
 # 首次初始化新的空 0700 私有状态目录（仅执行一次）
-haven --config /private/haven.yaml --init
+silo --config /private/silo.yaml --init
 
 # 常规启动（可叠加环境变量覆盖）
-HAVEN_LISTEN="127.0.0.1:8888" HAVEN_LOG_FORMAT="json" haven --config /private/haven.yaml
+SILO_LISTEN="127.0.0.1:8888" SILO_LOG_FORMAT="json" silo --config /private/silo.yaml
 ```
 
 > [!IMPORTANT]
@@ -97,15 +97,15 @@ HAVEN_LISTEN="127.0.0.1:8888" HAVEN_LOG_FORMAT="json" haven --config /private/ha
 
 ```bash
 # 业务 HTTP API
-havenctl --config /private/havenctl.yaml --key claim-001 --request-file /private/claim.json claim
+siloctl --config /private/siloctl.yaml --key claim-001 --request-file /private/claim.json claim
 
 # 私有管理 Unix Socket
-havenctl admin status --config /private/havenctl-admin.yaml
-havenctl admin import --config /private/havenctl-admin.yaml --oci-layout /private/oci --digest 'sha256:<manifest-hex>'
-havenctl admin gc --config /private/havenctl-admin.yaml --dry-run
+siloctl admin status --config /private/siloctl-admin.yaml
+siloctl admin import --config /private/siloctl-admin.yaml --oci-layout /private/oci --digest 'sha256:<manifest-hex>'
+siloctl admin gc --config /private/siloctl-admin.yaml --dry-run
 ```
 
-`havenctl` 仅通过 `--request-file FILE` 读取结构化请求（单个 JSON 值、`<= 1 MiB`、拒绝未知字段），永不读取 `stdin`。完整命令与参数见 `havenctl --help` / `havenctl admin --help`。
+`siloctl` 仅通过 `--request-file FILE` 读取结构化请求（单个 JSON 值、`<= 1 MiB`、拒绝未知字段），永不读取 `stdin`。完整命令与参数见 `siloctl --help` / `siloctl admin --help`。
 
 ## 静态 Guest 与镜像
 
@@ -116,7 +116,7 @@ just guest                                         # 独立构建静态 musl gue
 just package-guest /absolute/path/to/binaries      # 封装预构建静态 guest 二进制 -> build/guest/
 ```
 
-`image/boot/Dockerfile` 按固定版本与校验和（`image/boot/kernel-version`、`image/boot/kernel-sha256`、`image/kernel.config`）构建 guest 内核、静态 musl `sandbox-init`（`initramfs`）和 `sandbox-agent` 为 `scratch` 载体镜像（`guest-boot`），`image/Dockerfile` 通过 `COPY --from=boot` 消费。导出 OCI layout 后经 `havenctl admin import` 导入。详见 [guest/README.md](guest/README.md) 与 [docs/image-materialization.md](docs/image-materialization.md)。
+`image/boot/Dockerfile` 按固定版本与校验和（`image/boot/kernel-version`、`image/boot/kernel-sha256`、`image/kernel.config`）构建 guest 内核、静态 musl `sandbox-init`（`initramfs`）和 `sandbox-agent` 为 `scratch` 载体镜像（`guest-boot`），`image/Dockerfile` 通过 `COPY --from=boot` 消费。导出 OCI layout 后经 `siloctl admin import` 导入。详见 [guest/README.md](guest/README.md) 与 [docs/image-materialization.md](docs/image-materialization.md)。
 
 ## 运行时验证入口
 
@@ -127,14 +127,14 @@ just package-guest /absolute/path/to/binaries      # 封装预构建静态 guest
 | `just kernel-capture-isolation` | L2 内核边界 | 独立 user/mount/PID namespace 内验证跨 UID 快照捕获隔离 |
 | `just kernel-host-policy` | L2 内核边界 | 委派 user systemd cgroup 与独立 netns 内验证 netlink/nftables SNAT、流限与资源硬限 |
 | `just e2e-guest-image <materials> <rootfs>` | L4 真实 KVM E2E | Cloud Hypervisor 启动两种 OCI 布局：文件元数据、xattr/ACL/cap、guest RPC 与快照 COW 恢复 |
-| `just e2e-runtime <materials> <oci> [dir]` | L4 真实 KVM E2E | 私有 Haven daemon：`SIGKILL` 存活接管、完整生命周期、warm pool 复用、direct TAP TCP 与 HTTPS proxy 凭据注入（支持 `SANDBOX_RUNTIME_IO_MAX`） |
-| `just e2e-external` | L4 真实 KVM E2E | 通过 `SANDBOX_E2E_*` 针对调用方预部署的私有 Haven 运行完整生命周期套件 |
+| `just e2e-runtime <materials> <oci> [dir]` | L4 真实 KVM E2E | 私有 Silo daemon：`SIGKILL` 存活接管、完整生命周期、warm pool 复用、direct TAP TCP 与 HTTPS proxy 凭据注入（支持 `SANDBOX_RUNTIME_IO_MAX`） |
+| `just e2e-external` | L4 真实 KVM E2E | 通过 `SANDBOX_E2E_*` 针对调用方预部署的私有 Silo 运行完整生命周期套件 |
 
 VM 套件需要 `/dev/kvm`、固定版本的静态 Cloud Hypervisor 二进制与构建收据、配套内核、完整 guest systemd rootfs、封装后的 guest 二进制，以及 `stat(2)` 与 `/proc/PID/maps` 报告一致 device/inode 身份的存储。缺少必需输入会直接失败而非跳过。
 
 ## 范围与边界
 
-- **离线备份与 GC** — `haven --mode backup` 持有独占 writer lock，经 `VACUUM INTO` 导出 `haven.db` 并写入 SHA-256 摘要清单（排除第三方 secret；磁盘与 RAM 单独备份）。GC 在核验无活跃进程/引用、路径位于受控根目录且无 symlink 逃逸后幂等回收 `deleting` 与无引用产物。
+- **离线备份与 GC** — `silo --mode backup` 持有独占 writer lock，经 `VACUUM INTO` 导出 `silo.db` 并写入 SHA-256 摘要清单（排除第三方 secret；磁盘与 RAM 单独备份）。GC 在核验无活跃进程/引用、路径位于受控根目录且无 symlink 逃逸后幂等回收 `deleting` 与无引用产物。
 - **当前范围** — 仅面向单宿主部署。Preview 使用签名路径，不提供每 sandbox 独立浏览器 origin。文件 watch、跨节点恢复、远端快照归档与 gossip placement 不在当前实现范围内。
 
 ## 文档导航
@@ -147,7 +147,7 @@ VM 套件需要 `/dev/kvm`、固定版本的静态 Cloud Hypervisor 二进制与
 | Sandbox 生命周期、池、配额与数据面 | [docs/sandbox-architecture.md](docs/sandbox-architecture.md) |
 | 持久化、快照、Reconciler、GC 与备份 | [docs/engine-integration.md](docs/engine-integration.md) |
 | 业务 HTTP API、鉴权、SDK 与 Preview | [docs/sandbox-api.md](docs/sandbox-api.md) |
-| Daemon 启动、配置、管理 UDS 与 `doctor` | [docs/haven-control.md](docs/haven-control.md) |
+| Daemon 启动、配置、管理 UDS 与 `doctor` | [docs/silo-control.md](docs/silo-control.md) |
 | OCI/EROFS 镜像物化与原生验证 | [docs/image-materialization.md](docs/image-materialization.md) |
 | Direct IPv4 CIDR/flow 网络策略契约 | [docs/network-policy.md](docs/network-policy.md) |
 | 宿主 egress 代理与凭据注入 | [internal/egress/README.md](internal/egress/README.md) |

@@ -12,14 +12,14 @@ import (
 const (
 	// schemaVersion stays zero while schema changes are folded into the baseline.
 	schemaVersion = 0
-	applicationID = 0x4841564e
+	applicationID = 0x53494c4f
 )
 
 //go:embed migrations/000000_baseline.up.sql
 var baselineSQL string
 
 // installBaseline initializes an empty database with the baseline schema and
-// Haven's application_id/user_version identity pragmas in one transaction.
+// Silo's application_id/user_version identity pragmas in one transaction.
 func installBaseline(ctx context.Context, db *sql.DB) error {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
@@ -57,7 +57,7 @@ func installBaseline(ctx context.Context, db *sql.DB) error {
 	return tx.Commit()
 }
 
-// verifyIdentity confirms an existing database belongs to Haven and matches the
+// verifyIdentity confirms an existing database belongs to Silo and matches the
 // expected schema version without scanning business rows.
 func verifyIdentity(ctx context.Context, db *sql.DB) error {
 	var application, version int

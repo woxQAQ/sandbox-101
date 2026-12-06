@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/woxQAQ/haven/types"
+	"github.com/woxQAQ/silo/types"
 )
 
 func TestGuardRejectsSpecialAndMixedAnswers(t *testing.T) {

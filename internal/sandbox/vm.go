@@ -10,14 +10,14 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/woxQAQ/haven/internal/errs"
-	"github.com/woxQAQ/haven/internal/fsutil"
-	"github.com/woxQAQ/haven/internal/image"
-	"github.com/woxQAQ/haven/internal/loom/storage"
-	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
-	"github.com/woxQAQ/haven/internal/sandbox/internal/dbgen"
-	"github.com/woxQAQ/haven/internal/store"
-	"github.com/woxQAQ/haven/types"
+	"github.com/woxQAQ/silo/internal/errs"
+	"github.com/woxQAQ/silo/internal/fsutil"
+	"github.com/woxQAQ/silo/internal/host/storage"
+	hosttypes "github.com/woxQAQ/silo/internal/host/types"
+	"github.com/woxQAQ/silo/internal/image"
+	"github.com/woxQAQ/silo/internal/sandbox/internal/dbgen"
+	"github.com/woxQAQ/silo/internal/store"
+	"github.com/woxQAQ/silo/types"
 )
 
 const maxVMSlots = 32767
@@ -161,7 +161,7 @@ func allocateSlotInTx(ctx context.Context, tx *sql.Tx) (int, error) {
 }
 
 // startColdVM verifies the published image, validates host config, and starts a
-// fresh VM from cold disk through Loom's Prepare -> Launch -> Boot -> Agent pipeline.
+// fresh VM from cold disk through the host Prepare -> Launch -> Boot -> Agent pipeline.
 func (s *Service) startColdVM(ctx context.Context, vm VMRecord) error {
 	if _, err := image.LoadVerifiedManifest(ctx, s.database, s.stateDir, vm.ImageDigest); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -266,7 +266,7 @@ func (s *Service) startClonedVM(ctx context.Context, vm VMRecord, snap dbgen.Sna
 	return s.backend.SetNetworkEnabled(ctx, resource, false)
 }
 
-func (s *Service) persistVMRunning(ctx context.Context, vm VMRecord, networkMode string, directPolicy *loomtypes.NetworkPolicy) error {
+func (s *Service) persistVMRunning(ctx context.Context, vm VMRecord, networkMode string, directPolicy *hosttypes.NetworkPolicy) error {
 	var policyBlob []byte
 	if directPolicy != nil {
 		var err error
@@ -286,7 +286,7 @@ func (s *Service) persistVMRunning(ctx context.Context, vm VMRecord, networkMode
 	})
 }
 
-func (s *Service) persistVMNetwork(ctx context.Context, vmID, networkMode string, directPolicy *loomtypes.NetworkPolicy) error {
+func (s *Service) persistVMNetwork(ctx context.Context, vmID, networkMode string, directPolicy *hosttypes.NetworkPolicy) error {
 	var policyBlob []byte
 	if directPolicy != nil {
 		var err error
@@ -332,7 +332,7 @@ func (s *Service) cleanupVM(ctx context.Context, vm VMRecord) error {
 	if obs.Alive {
 		_ = s.backend.SetNetworkEnabled(ctx, resource, false)
 		if vm.NetworkMode == types.PolicyModeDirect {
-			if netBackend, ok := s.backend.(loomtypes.NetworkPolicyBackend); ok {
+			if netBackend, ok := s.backend.(hosttypes.NetworkPolicyBackend); ok {
 				_ = netBackend.InstallNetworkPolicy(ctx, resource, nil)
 			}
 		}

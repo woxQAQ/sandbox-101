@@ -8,10 +8,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/woxQAQ/haven/internal/errs"
-	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
-	"github.com/woxQAQ/haven/test/harness"
-	"github.com/woxQAQ/haven/types"
+	"github.com/woxQAQ/silo/internal/errs"
+	hosttypes "github.com/woxQAQ/silo/internal/host/types"
+	"github.com/woxQAQ/silo/test/harness"
+	"github.com/woxQAQ/silo/types"
 )
 
 func TestPauseCheckpointWithoutLaunchAndResumeCleansSleepSnapshot(t *testing.T) {
@@ -137,7 +137,7 @@ func TestForkPartialFailureCleansUpLaunchedBranches(t *testing.T) {
 	}
 
 	cloneLaunches := 0
-	cp.Backend.Before = func(name string, _ loomtypes.Resource) error {
+	cp.Backend.Before = func(name string, _ hosttypes.Resource) error {
 		if name == "launch" {
 			cloneLaunches++
 			if cloneLaunches == 2 {
@@ -229,7 +229,7 @@ func TestStartupReconciliationAdoptsLiveFailsDeadAndPreservesUnknown(t *testing.
 
 	// Simulate deadSB's VMM exiting while daemon was down.
 	cp.Backend.Mu.Lock()
-	cp.Backend.Observations[deadSB.VMID] = loomtypes.Observation{}
+	cp.Backend.Observations[deadSB.VMID] = hosttypes.Observation{}
 	cp.Backend.Mu.Unlock()
 
 	cp.Reopen(t, nil)

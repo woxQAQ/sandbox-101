@@ -6,8 +6,8 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/woxQAQ/haven/internal/auth"
-	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/silo/internal/auth"
+	"github.com/woxQAQ/silo/internal/errs"
 )
 
 func TestAuthenticatorResolvesRootTenantAndSandboxCapabilities(t *testing.T) {
