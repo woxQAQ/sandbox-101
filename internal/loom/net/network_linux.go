@@ -24,19 +24,10 @@ import (
 	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
 )
 
-// HostPolicy is the operator-signed host qualification receipt asserting
-// storage and network quotas are deployed.
-type HostPolicy struct {
-	Version       int  `json:"version"`
-	StorageQuota  bool `json:"storage_quota"`
-	NetworkQuotas bool `json:"network_quotas"`
-}
-
 // Manager executes explicit Linux networking and firewall operations for
 // Cloud Hypervisor instances.
 type Manager struct {
-	HostPolicyPath string
-	UID            uint32
+	UID uint32
 }
 
 type networkReceipt struct {
@@ -54,16 +45,9 @@ type networkPolicyReceipt struct {
 
 var tapMAC = net.HardwareAddr{0x02, 0x00, 0x00, 0x00, 0x00, 0x01}
 
-// CheckHostPolicy verifies the host qualification receipt, IPv4 forwarding,
-// and presence of the host nftables admission sets over netlink.
+// CheckHostPolicy verifies host IPv4 forwarding and presence of the host
+// nftables admission sets over netlink.
 func (m Manager) CheckHostPolicy(_ context.Context) error {
-	var p HostPolicy
-	if err := fsutil.ReadJSON(m.HostPolicyPath, &p); err != nil {
-		return fmt.Errorf("host policy receipt required: %v", err)
-	}
-	if p.Version != 1 || !p.StorageQuota || !p.NetworkQuotas {
-		return errors.New("storage and network quota deployment acknowledgement missing")
-	}
 	if err := checkHostAdmissionSets(); err != nil {
 		return err
 	}

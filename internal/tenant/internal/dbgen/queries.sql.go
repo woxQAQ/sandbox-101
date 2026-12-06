@@ -9,181 +9,8 @@ import (
 	"context"
 )
 
-const chargeWarmSlot = `-- name: ChargeWarmSlot :execrows
-UPDATE quota_resources SET sandbox_slots=1 WHERE tenant_id=? AND kind='sandbox_slot' AND resource_key=? AND sandbox_slots=0 AND storage_mib=0 AND source_operation_id=?
-`
-
-type ChargeWarmSlotParams struct {
-	TenantID          string
-	ResourceKey       string
-	SourceOperationID string
-}
-
-func (q *Queries) ChargeWarmSlot(ctx context.Context, arg ChargeWarmSlotParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, chargeWarmSlot, arg.TenantID, arg.ResourceKey, arg.SourceOperationID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
-const countCost = `-- name: CountCost :one
-SELECT COUNT(*) FROM quota_resources WHERE kind=? AND resource_key=?
-`
-
-type CountCostParams struct {
-	Kind        string
-	ResourceKey string
-}
-
-func (q *Queries) CountCost(ctx context.Context, arg CountCostParams) (int64, error) {
-	row := q.db.QueryRowContext(ctx, countCost, arg.Kind, arg.ResourceKey)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
-const countMatchingCost = `-- name: CountMatchingCost :one
-SELECT COUNT(*) FROM quota_resources WHERE tenant_id=? AND kind=? AND resource_key=?
-AND storage_mib=? AND sandbox_slots=? AND source_operation_id=?
-`
-
-type CountMatchingCostParams struct {
-	TenantID          string
-	Kind              string
-	ResourceKey       string
-	StorageMib        int64
-	SandboxSlots      int64
-	SourceOperationID string
-}
-
-func (q *Queries) CountMatchingCost(ctx context.Context, arg CountMatchingCostParams) (int64, error) {
-	row := q.db.QueryRowContext(ctx, countMatchingCost,
-		arg.TenantID,
-		arg.Kind,
-		arg.ResourceKey,
-		arg.StorageMib,
-		arg.SandboxSlots,
-		arg.SourceOperationID,
-	)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
-const countStorageCost = `-- name: CountStorageCost :one
-SELECT COUNT(*) FROM quota_resources WHERE tenant_id=? AND kind=? AND resource_key=? AND storage_mib=? AND source_operation_id=?
-`
-
-type CountStorageCostParams struct {
-	TenantID          string
-	Kind              string
-	ResourceKey       string
-	StorageMib        int64
-	SourceOperationID string
-}
-
-func (q *Queries) CountStorageCost(ctx context.Context, arg CountStorageCostParams) (int64, error) {
-	row := q.db.QueryRowContext(ctx, countStorageCost,
-		arg.TenantID,
-		arg.Kind,
-		arg.ResourceKey,
-		arg.StorageMib,
-		arg.SourceOperationID,
-	)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
-const deleteCost = `-- name: DeleteCost :execrows
-DELETE FROM quota_resources WHERE tenant_id=? AND kind=? AND resource_key=? AND source_operation_id=?
-`
-
-type DeleteCostParams struct {
-	TenantID          string
-	Kind              string
-	ResourceKey       string
-	SourceOperationID string
-}
-
-func (q *Queries) DeleteCost(ctx context.Context, arg DeleteCostParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, deleteCost,
-		arg.TenantID,
-		arg.Kind,
-		arg.ResourceKey,
-		arg.SourceOperationID,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
-const deleteCostAtKey = `-- name: DeleteCostAtKey :execrows
-DELETE FROM quota_resources WHERE tenant_id=? AND kind=? AND resource_key=?
-`
-
-type DeleteCostAtKeyParams struct {
-	TenantID    string
-	Kind        string
-	ResourceKey string
-}
-
-func (q *Queries) DeleteCostAtKey(ctx context.Context, arg DeleteCostAtKeyParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, deleteCostAtKey, arg.TenantID, arg.Kind, arg.ResourceKey)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
-const deleteMatchingCost = `-- name: DeleteMatchingCost :execrows
-DELETE FROM quota_resources WHERE tenant_id=? AND kind=? AND resource_key=? AND sandbox_slots=? AND storage_mib=? AND source_operation_id=?
-`
-
-type DeleteMatchingCostParams struct {
-	TenantID          string
-	Kind              string
-	ResourceKey       string
-	SandboxSlots      int64
-	StorageMib        int64
-	SourceOperationID string
-}
-
-func (q *Queries) DeleteMatchingCost(ctx context.Context, arg DeleteMatchingCostParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, deleteMatchingCost,
-		arg.TenantID,
-		arg.Kind,
-		arg.ResourceKey,
-		arg.SandboxSlots,
-		arg.StorageMib,
-		arg.SourceOperationID,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
-const getFundedUsage = `-- name: GetFundedUsage :one
-SELECT CAST(SUM(storage_mib) AS INTEGER) AS storage_mib,CAST(SUM(sandbox_slots) AS INTEGER) AS sandbox_slots FROM quota_resources WHERE tenant_id=?
-`
-
-type GetFundedUsageRow struct {
-	StorageMib   int64
-	SandboxSlots int64
-}
-
-func (q *Queries) GetFundedUsage(ctx context.Context, tenantID string) (GetFundedUsageRow, error) {
-	row := q.db.QueryRowContext(ctx, getFundedUsage, tenantID)
-	var i GetFundedUsageRow
-	err := row.Scan(&i.StorageMib, &i.SandboxSlots)
-	return i, err
-}
-
 const getTenantLimits = `-- name: GetTenantLimits :one
-SELECT max_sandboxes,max_storage_mib FROM tenants WHERE id=?
+SELECT max_sandboxes, max_storage_mib FROM tenants WHERE id=?
 `
 
 type GetTenantLimitsRow struct {
@@ -199,9 +26,16 @@ func (q *Queries) GetTenantLimits(ctx context.Context, id string) (GetTenantLimi
 }
 
 const getUsage = `-- name: GetUsage :one
-SELECT CAST(COALESCE(SUM(sandbox_slots),0) AS INTEGER) AS slots,
-CAST(COALESCE(SUM(storage_mib),0) AS INTEGER) AS storage_mib
-FROM quota_resources WHERE tenant_id=?
+SELECT
+  CAST(
+    (SELECT COUNT(*) FROM sandboxes s WHERE s.tenant_id=?1 AND s.state<>'terminated') +
+    (SELECT COUNT(*) FROM vms v WHERE v.tenant_id=?1 AND v.purpose='build' AND v.state<>'deleting')
+  AS INTEGER) AS slots,
+  CAST(
+    COALESCE((SELECT SUM(s.disk_mib) FROM sandboxes s WHERE s.tenant_id=?1 AND s.state<>'terminated'), 0) +
+    COALESCE((SELECT SUM(v.disk_mib) FROM vms v WHERE v.tenant_id=?1 AND v.purpose='build' AND v.state<>'deleting'), 0) +
+    COALESCE((SELECT SUM(sn.storage_mib) FROM snapshots sn WHERE sn.tenant_id=?1 AND sn.state<>'deleting'), 0)
+  AS INTEGER) AS storage_mib
 `
 
 type GetUsageRow struct {
@@ -216,37 +50,12 @@ func (q *Queries) GetUsage(ctx context.Context, tenantID string) (GetUsageRow, e
 	return i, err
 }
 
-const insertCost = `-- name: InsertCost :execrows
-INSERT INTO quota_resources(tenant_id,kind,resource_key,sandbox_slots,storage_mib,source_operation_id) VALUES(?,?,?,?,?,?)
-`
-
-type InsertCostParams struct {
-	TenantID          string
-	Kind              string
-	ResourceKey       string
-	SandboxSlots      int64
-	StorageMib        int64
-	SourceOperationID string
-}
-
-func (q *Queries) InsertCost(ctx context.Context, arg InsertCostParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, insertCost,
-		arg.TenantID,
-		arg.Kind,
-		arg.ResourceKey,
-		arg.SandboxSlots,
-		arg.StorageMib,
-		arg.SourceOperationID,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
 const putTenant = `-- name: PutTenant :execrows
-INSERT INTO tenants (id,token_hash,max_sandboxes,max_storage_mib) VALUES(?,?,?,?)
-ON CONFLICT(id) DO UPDATE SET token_hash=excluded.token_hash,max_sandboxes=excluded.max_sandboxes,max_storage_mib=excluded.max_storage_mib
+INSERT INTO tenants(id, token_hash, max_sandboxes, max_storage_mib) VALUES(?, ?, ?, ?)
+ON CONFLICT(id) DO UPDATE SET
+  token_hash=excluded.token_hash,
+  max_sandboxes=excluded.max_sandboxes,
+  max_storage_mib=excluded.max_storage_mib
 `
 
 type PutTenantParams struct {

@@ -9,87 +9,20 @@ import (
 	"context"
 )
 
-const clearStepHostCharge = `-- name: ClearStepHostCharge :execrows
-UPDATE operation_steps SET host_bytes=0,host_memory_mib=0,host_vcpus=0
-WHERE operation_id=?1 AND step_key=?2
-  AND host_bytes=?3 AND host_memory_mib=?4 AND host_vcpus=?5
-`
-
-type ClearStepHostChargeParams struct {
-	OperationID   string
-	StepKey       string
-	HostBytes     int64
-	HostMemoryMib int64
-	HostVcpus     int64
-}
-
-// Responsibility handed over to the successor rows in the same transaction
-// retires the exact frozen peak; a changed amount refuses the handoff.
-func (q *Queries) ClearStepHostCharge(ctx context.Context, arg ClearStepHostChargeParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, clearStepHostCharge,
-		arg.OperationID,
-		arg.StepKey,
-		arg.HostBytes,
-		arg.HostMemoryMib,
-		arg.HostVcpus,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
-const countStepHostCharge = `-- name: CountStepHostCharge :one
-SELECT COUNT(*) FROM operation_steps
-WHERE operation_id=?1 AND step_key=?2
-  AND host_bytes=?3 AND host_memory_mib=?4 AND host_vcpus=?5
-`
-
-type CountStepHostChargeParams struct {
-	OperationID   string
-	StepKey       string
-	HostBytes     int64
-	HostMemoryMib int64
-	HostVcpus     int64
-}
-
-func (q *Queries) CountStepHostCharge(ctx context.Context, arg CountStepHostChargeParams) (int64, error) {
-	row := q.db.QueryRowContext(ctx, countStepHostCharge,
-		arg.OperationID,
-		arg.StepKey,
-		arg.HostBytes,
-		arg.HostMemoryMib,
-		arg.HostVcpus,
-	)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
 const hostUsage = `-- name: HostUsage :one
-
 SELECT
   CAST(COALESCE(SUM(bytes),0) AS INTEGER) AS bytes,
   CAST(COALESCE(SUM(memory_mib),0) AS INTEGER) AS memory_mib,
   CAST(COALESCE(SUM(vcpus),0) AS INTEGER) AS vcpus
 FROM (
-  SELECT host_bytes AS bytes,host_memory_mib AS memory_mib,host_vcpus AS vcpus
+  SELECT host_bytes AS bytes, host_memory_mib AS memory_mib, host_vcpus AS vcpus
   FROM vms
   UNION ALL
-  SELECT s.host_bytes,s.host_memory_mib,s.host_vcpus
-  FROM operation_steps s
-  WHERE (s.host_bytes>0 OR s.host_memory_mib>0 OR s.host_vcpus>0)
-    AND (s.status IN ('pending','running')
-      OR EXISTS (SELECT 1 FROM vm_generations g
-        WHERE g.operation_id=s.operation_id AND g.step_key=s.step_key)
-      OR (s.status='failed' AND EXISTS (SELECT 1 FROM vms v
-        WHERE v.id=s.candidate_resource_id)))
+  SELECT host_bytes, 0, 0 FROM snapshots
   UNION ALL
-  SELECT host_bytes,0,0 FROM snapshots
+  SELECT host_bytes, 0, 0 FROM images
   UNION ALL
-  SELECT host_bytes,0,0 FROM images
-  UNION ALL
-  SELECT host_bytes,0,0 FROM image_caches
+  SELECT host_bytes, 0, 0 FROM image_caches
 )
 `
 
@@ -99,14 +32,6 @@ type HostUsageRow struct {
 	Vcpus     int64
 }
 
-// Node host budget. Every bound below belongs to a durable business row; the
-// retired capacity ledger is not replaced by another registry.
-// Admission reads one consistent snapshot of every row that still owes host
-// space. A row stops contributing when its own lifetime ends: a live VM covers
-// its runtime once across generations, a step keeps its unlanded peak while it
-// is unfinished, while a generation it created is retained, or while a failed
-// attempt still owns a live candidate, and publications, image rows and landed
-// caches carry their own bytes.
 func (q *Queries) HostUsage(ctx context.Context) (HostUsageRow, error) {
 	row := q.db.QueryRowContext(ctx, hostUsage)
 	var i HostUsageRow
@@ -144,124 +69,4 @@ func (q *Queries) ListSandboxTokenDigests(ctx context.Context) ([]ListSandboxTok
 		return nil, err
 	}
 	return items, nil
-}
-
-const liveDeletionHash = `-- name: LiveDeletionHash :one
-SELECT receipt_hash FROM deletion_claims WHERE claimed=1 AND path=? AND operation_id=? AND step_key=?
-`
-
-type LiveDeletionHashParams struct {
-	Path        string
-	OperationID string
-	StepKey     string
-}
-
-func (q *Queries) LiveDeletionHash(ctx context.Context, arg LiveDeletionHashParams) (string, error) {
-	row := q.db.QueryRowContext(ctx, liveDeletionHash, arg.Path, arg.OperationID, arg.StepKey)
-	var receipt_hash string
-	err := row.Scan(&receipt_hash)
-	return receipt_hash, err
-}
-
-const readDeletionReceipt = `-- name: ReadDeletionReceipt :one
-SELECT receipt_hash,receipt FROM deletion_claims WHERE path=? AND operation_id=? AND step_key=?
-`
-
-type ReadDeletionReceiptParams struct {
-	Path        string
-	OperationID string
-	StepKey     string
-}
-
-type ReadDeletionReceiptRow struct {
-	ReceiptHash string
-	Receipt     []byte
-}
-
-func (q *Queries) ReadDeletionReceipt(ctx context.Context, arg ReadDeletionReceiptParams) (ReadDeletionReceiptRow, error) {
-	row := q.db.QueryRowContext(ctx, readDeletionReceipt, arg.Path, arg.OperationID, arg.StepKey)
-	var i ReadDeletionReceiptRow
-	err := row.Scan(&i.ReceiptHash, &i.Receipt)
-	return i, err
-}
-
-const recordDeletionClaim = `-- name: RecordDeletionClaim :execrows
-INSERT INTO deletion_claims(path,operation_id,step_key,receipt_hash,receipt,ordinal)
-VALUES(?1,?2,?3,?4,?5,
- (SELECT COUNT(*) FROM deletion_claims WHERE operation_id=?2 AND step_key=?3))
-`
-
-type RecordDeletionClaimParams struct {
-	Path        string
-	OperationID string
-	StepKey     string
-	ReceiptHash string
-	Receipt     []byte
-}
-
-func (q *Queries) RecordDeletionClaim(ctx context.Context, arg RecordDeletionClaimParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, recordDeletionClaim,
-		arg.Path,
-		arg.OperationID,
-		arg.StepKey,
-		arg.ReceiptHash,
-		arg.Receipt,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
-const setStepHostCharge = `-- name: SetStepHostCharge :execrows
-UPDATE operation_steps SET host_bytes=?1,host_memory_mib=?2,host_vcpus=?3
-WHERE operation_id=?4 AND step_key=?5 AND host_bytes=0 AND host_memory_mib=0 AND host_vcpus=0
-`
-
-type SetStepHostChargeParams struct {
-	HostBytes     int64
-	HostMemoryMib int64
-	HostVcpus     int64
-	OperationID   string
-	StepKey       string
-}
-
-// The owning step freezes its own unlanded peak. Only an uncharged step is
-// accepted, so a resumed admission cannot replace a bound already recorded.
-func (q *Queries) SetStepHostCharge(ctx context.Context, arg SetStepHostChargeParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, setStepHostCharge,
-		arg.HostBytes,
-		arg.HostMemoryMib,
-		arg.HostVcpus,
-		arg.OperationID,
-		arg.StepKey,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
-const settleMatchingReceipt = `-- name: SettleMatchingReceipt :execrows
-UPDATE deletion_claims SET claimed=0 WHERE claimed=1 AND path=? AND operation_id=? AND step_key=? AND receipt_hash=?
-`
-
-type SettleMatchingReceiptParams struct {
-	Path        string
-	OperationID string
-	StepKey     string
-	ReceiptHash string
-}
-
-func (q *Queries) SettleMatchingReceipt(ctx context.Context, arg SettleMatchingReceiptParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, settleMatchingReceipt,
-		arg.Path,
-		arg.OperationID,
-		arg.StepKey,
-		arg.ReceiptHash,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
 }

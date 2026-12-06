@@ -2,16 +2,13 @@ package dataplane
 
 import (
 	"context"
-	"fmt"
 
 	"github.com/woxQAQ/haven/internal/auth"
-	"github.com/woxQAQ/haven/internal/errs"
-	"github.com/woxQAQ/haven/internal/sandbox"
-	"github.com/woxQAQ/haven/internal/workflow"
+	"github.com/woxQAQ/haven/types"
 )
 
-// ensureResume serializes only selection of a durable attempt. It does not
-// hold the sandbox lifecycle lock while a worker must acquire that same lock.
+// ensureResume serializes transparent auto-resume of a paused sandbox without
+// holding the sandbox lifecycle lock across Resume.
 func (p *Plane) ensureResume(ctx context.Context, principal auth.Principal, id string) error {
 	unlock := p.wakeupLocks.Lock(id)
 	defer unlock()
@@ -19,41 +16,14 @@ func (p *Plane) ensureResume(ctx context.Context, principal auth.Principal, id s
 	if err != nil {
 		return err
 	}
-	switch view.State {
-	case "paused":
-		if err = p.catalog.RequireUnfenced(ctx, id); err != nil {
-			return err
-		}
-		settings, err := sandbox.LoadSettings(ctx, p.store.Database, id)
-		if err != nil {
-			return err
-		}
-		accepted, err := p.lifecycle.AdmitResume(ctx, auth.Principal{
-			TenantID: view.TenantID,
-		}, "auto-resume:"+id+":"+view.SnapshotID+":"+settings.Generation, workflow.Intent{
-			Action:    "resume",
-			SandboxID: id,
-		})
-		if err != nil {
-			return err
-		}
-		_, err = p.operationMonitor.Wait(ctx, auth.Principal{
-			TenantID: view.TenantID,
-		}, accepted.ID)
-		return err
-	case "resuming":
-		lifecycle, err := sandbox.LoadLifecycleStep(ctx, p.store.Database, view.OperationID)
-		if err != nil {
-			return err
-		}
-		if lifecycle.Input.OwnerTenantID != view.TenantID || lifecycle.Input.Sandbox.ID != id || lifecycle.Input.Command.Action != "resume" {
-			return fmt.Errorf("%w: automatic resume ownership changed", errs.ErrConflict)
-		}
-		_, err = p.operationMonitor.Wait(ctx, auth.Principal{
-			TenantID: lifecycle.Input.RequestTenantID,
-		}, lifecycle.OperationID)
-		return err
-	default:
+	if view.State != types.StatePaused {
 		return nil
 	}
+	if err = p.catalog.RequireUnfenced(ctx, id); err != nil {
+		return err
+	}
+	_, err = p.sandbox.Resume(ctx, auth.Principal{
+		TenantID: view.TenantID,
+	}, "", id)
+	return err
 }

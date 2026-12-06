@@ -1,0 +1,360 @@
+package sandbox
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/fsutil"
+	"github.com/woxQAQ/haven/internal/image"
+	"github.com/woxQAQ/haven/internal/loom/storage"
+	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
+	"github.com/woxQAQ/haven/internal/sandbox/internal/dbgen"
+	"github.com/woxQAQ/haven/internal/store"
+	"github.com/woxQAQ/haven/types"
+)
+
+const maxVMSlots = 32767
+
+type vmAllocParams struct {
+	TenantID          string
+	SandboxID         string
+	PoolSnapshotID    string
+	Purpose           string
+	Generation        int64
+	ImageDigest       string
+	Shape             types.Shape
+	BackingSnapshotID string
+	MemoryPath        string
+	MemoryDigest      string
+	HostBytes         int64
+}
+
+// allocateVMInTx checks host memory/vCPU/disk capacity, picks the lowest free
+// slot in 1..32767, and inserts a durable vms row in state='creating'.
+func (s *Service) allocateVMInTx(ctx context.Context, tx *sql.Tx, params vmAllocParams) (VMRecord, error) {
+	if err := s.checkHostBudgetInTx(ctx, tx, store.HostBound{
+		Bytes:     params.HostBytes,
+		MemoryMiB: runtimeHostMemoryMiB(params.Shape),
+		CPUs:      int64(params.Shape.VCPUs),
+	}); err != nil {
+		return VMRecord{}, err
+	}
+	slot, err := allocateSlotInTx(ctx, tx)
+	if err != nil {
+		return VMRecord{}, err
+	}
+	vmID := newID("vm-")
+	instance := newID("run-")
+	dir := filepath.Join(s.stateDir, "vms", vmID)
+	memPath := params.MemoryPath
+	if params.BackingSnapshotID != "" && memPath == "" {
+		opID := newID("op-")
+		memPath = filepath.Join(dir, "versions", opID, "restore", "memory-ranges")
+	}
+	now := time.Now().UTC()
+	generation := params.Generation
+	if generation <= 0 {
+		generation = 1
+	}
+	if err := store.RequireOne(dbgen.New(tx).InsertVM(ctx, dbgen.InsertVMParams{
+		ID:                vmID,
+		Slot:              int64(slot),
+		TenantID:          params.TenantID,
+		SandboxID:         params.SandboxID,
+		PoolSnapshotID:    params.PoolSnapshotID,
+		Purpose:           params.Purpose,
+		State:             "creating",
+		Generation:        generation,
+		Instance:          instance,
+		Directory:         dir,
+		ImageDigest:       params.ImageDigest,
+		Vcpus:             int64(params.Shape.VCPUs),
+		MemoryMib:         params.Shape.MemoryMiB,
+		DiskMib:           params.Shape.DiskMiB,
+		HostBytes:         params.HostBytes,
+		HostMemoryMib:     runtimeHostMemoryMiB(params.Shape),
+		HostVcpus:         int64(params.Shape.VCPUs),
+		BackingSnapshotID: params.BackingSnapshotID,
+		MemoryPath:        memPath,
+		MemoryDigest:      params.MemoryDigest,
+		NetworkMode:       types.PolicyModeNone,
+		NetworkPolicy:     nil,
+		QuarantineReason:  "",
+		CreatedAt:         now.Format(time.RFC3339Nano),
+	})); err != nil {
+		return VMRecord{}, err
+	}
+	return VMRecord{
+		ID:                vmID,
+		Slot:              slot,
+		TenantID:          params.TenantID,
+		SandboxID:         params.SandboxID,
+		PoolSnapshotID:    params.PoolSnapshotID,
+		Purpose:           params.Purpose,
+		State:             "creating",
+		Generation:        generation,
+		Instance:          instance,
+		Directory:         dir,
+		ImageDigest:       params.ImageDigest,
+		Shape:             params.Shape,
+		HostBytes:         params.HostBytes,
+		HostMemoryMiB:     runtimeHostMemoryMiB(params.Shape),
+		HostVCPUs:         int64(params.Shape.VCPUs),
+		BackingSnapshotID: params.BackingSnapshotID,
+		MemoryPath:        memPath,
+		MemoryDigest:      params.MemoryDigest,
+		NetworkMode:       types.PolicyModeNone,
+		CreatedAt:         now,
+	}, nil
+}
+
+func (s *Service) checkHostBudgetInTx(ctx context.Context, tx *sql.Tx, need store.HostBound) error {
+	held, err := store.HostUsage(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if held.MemoryMiB+need.MemoryMiB > s.capacity.MaxMemoryMiB {
+		return fmt.Errorf("%w: host memory budget exceeded", errs.ErrExhausted)
+	}
+	if held.CPUs+need.CPUs > int64(s.capacity.MaxVCPUs) {
+		return fmt.Errorf("%w: host vCPU budget exceeded", errs.ErrExhausted)
+	}
+	if need.Bytes > 0 {
+		freeBytes, err := fsutil.FreeBytes(s.stateDir)
+		if err != nil {
+			return err
+		}
+		if !held.FitsDisk(freeBytes, s.capacity.SafetyBytes, need.Bytes) {
+			return fmt.Errorf("%w: insufficient host disk space", errs.ErrExhausted)
+		}
+	}
+	return nil
+}
+
+func allocateSlotInTx(ctx context.Context, tx *sql.Tx) (int, error) {
+	used, err := dbgen.New(tx).ListUsedSlots(ctx)
+	if err != nil {
+		return 0, err
+	}
+	candidate := 1
+	for _, slot := range used {
+		if int(slot) < candidate {
+			continue
+		}
+		if int(slot) == candidate {
+			candidate++
+			continue
+		}
+		break
+	}
+	if candidate > maxVMSlots {
+		return 0, fmt.Errorf("%w: no free VM network slots", errs.ErrExhausted)
+	}
+	return candidate, nil
+}
+
+// startColdVM verifies the published image, validates host config, and starts a
+// fresh VM from cold disk through Loom's Prepare -> Launch -> Boot -> Agent pipeline.
+func (s *Service) startColdVM(ctx context.Context, vm VMRecord) error {
+	if _, err := image.LoadVerifiedManifest(ctx, s.database, s.stateDir, vm.ImageDigest); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("%w: image %s not published", errs.ErrNotFound, vm.ImageDigest)
+		}
+		return fmt.Errorf("%w: image %s unavailable: %v", errs.ErrIncompatible, vm.ImageDigest, err)
+	}
+	resource := vm.Resource(s.stateDir)
+	if err := s.backend.ValidateHostConfig(ctx, resource.Config); err != nil {
+		return fmt.Errorf("%w: %v", errs.ErrIncompatible, err)
+	}
+	if err := s.fault("vm.prepare"); err != nil {
+		return err
+	}
+	if err := s.backend.Prepare(ctx, resource); err != nil {
+		return err
+	}
+	if err := s.fault("vm.launch"); err != nil {
+		return err
+	}
+	if err := s.backend.Launch(ctx, resource, false); err != nil {
+		return err
+	}
+	if err := s.fault("vm.boot"); err != nil {
+		return err
+	}
+	if err := s.backend.Boot(ctx, resource, false); err != nil {
+		return err
+	}
+	if err := s.backend.Agent(ctx, resource, false); err != nil {
+		return err
+	}
+	return s.backend.SetNetworkEnabled(ctx, resource, false)
+}
+
+// startClonedVM pins snapshotID, verifies its manifest and sealed on-disk files,
+// materializes COW clone inputs into vm.Directory/versions/<op>, and boots the restored VM.
+func (s *Service) startClonedVM(ctx context.Context, vm VMRecord, snap dbgen.Snapshot, manifest SnapshotManifest) error {
+	releasePin := s.pins.Acquire(snap.ID)
+	defer releasePin()
+
+	if manifest.Compatibility != s.backend.Compatibility() {
+		return fmt.Errorf("%w: snapshot %s compatibility %q differs from host %q", errs.ErrIncompatible, snap.ID, manifest.Compatibility, s.backend.Compatibility())
+	}
+	if _, err := image.LoadVerifiedManifest(ctx, s.database, s.stateDir, manifest.Image); err != nil {
+		return fmt.Errorf("%w: snapshot image %s unavailable: %v", errs.ErrIncompatible, manifest.Image, err)
+	}
+	resource := vm.Resource(s.stateDir)
+	if err := s.backend.ValidateHostConfig(ctx, resource.Config); err != nil {
+		return fmt.Errorf("%w: %v", errs.ErrIncompatible, err)
+	}
+	if err := storage.VerifyRestoreSourceFiles(snap.Directory, manifest.Directory, manifest.Files, uint64(manifest.Shape.MemoryMiB)<<20); err != nil {
+		return fmt.Errorf("%w: snapshot %s verification failed: %v", errs.ErrIncompatible, snap.ID, err)
+	}
+	if err := os.MkdirAll(filepath.Join(s.stateDir, "vms"), 0o700); err != nil {
+		return err
+	}
+	opID := filepath.Base(filepath.Dir(resource.RestoreDir))
+	boundary, err := storage.PrepareClone(storage.RestorePreparation{
+		Resource:    resource,
+		OperationID: opID,
+		Source:      snap.Directory,
+		Digests:     manifest.Files,
+	})
+	if err != nil {
+		return err
+	}
+	defer func() {
+		_ = boundary.Close()
+	}()
+	for _, name := range storage.RestoreFileNames() {
+		if err := boundary.CopyFile(name); err != nil {
+			return err
+		}
+		if name != "memory-ranges" {
+			if err := boundary.PublishFile(name); err != nil {
+				return err
+			}
+		}
+	}
+	if err := boundary.SyncMaterials(); err != nil {
+		return err
+	}
+	if err := s.fault("vm.clone.prepare"); err != nil {
+		return err
+	}
+	if err := s.backend.Prepare(ctx, resource); err != nil {
+		return err
+	}
+	if err := s.fault("vm.clone.launch"); err != nil {
+		return err
+	}
+	if err := s.backend.Launch(ctx, resource, true); err != nil {
+		return err
+	}
+	if err := s.backend.Boot(ctx, resource, true); err != nil {
+		return err
+	}
+	if err := s.backend.Agent(ctx, resource, true); err != nil {
+		return err
+	}
+	return s.backend.SetNetworkEnabled(ctx, resource, false)
+}
+
+func (s *Service) persistVMRunning(ctx context.Context, vm VMRecord, networkMode string, directPolicy *loomtypes.NetworkPolicy) error {
+	var policyBlob []byte
+	if directPolicy != nil {
+		var err error
+		policyBlob, err = json.Marshal(directPolicy)
+		if err != nil {
+			return err
+		}
+	}
+	return store.WithWriteTx(ctx, s.database, func(tx *sql.Tx) error {
+		return store.RequireOne(dbgen.New(tx).UpdateVMRunning(ctx, dbgen.UpdateVMRunningParams{
+			MemoryPath:    vm.MemoryPath,
+			MemoryDigest:  vm.MemoryDigest,
+			NetworkMode:   networkMode,
+			NetworkPolicy: policyBlob,
+			ID:            vm.ID,
+		}))
+	})
+}
+
+func (s *Service) persistVMNetwork(ctx context.Context, vmID, networkMode string, directPolicy *loomtypes.NetworkPolicy) error {
+	var policyBlob []byte
+	if directPolicy != nil {
+		var err error
+		policyBlob, err = json.Marshal(directPolicy)
+		if err != nil {
+			return err
+		}
+	}
+	return store.WithWriteTx(ctx, s.database, func(tx *sql.Tx) error {
+		return store.RequireOne(dbgen.New(tx).UpdateVMNetwork(ctx, dbgen.UpdateVMNetworkParams{
+			NetworkMode:   networkMode,
+			NetworkPolicy: policyBlob,
+			ID:            vmID,
+		}))
+	})
+}
+
+// markVMDeletingAndCleanup transitions vm to state='deleting' and attempts
+// immediate physical teardown + row deletion. If teardown fails (e.g., ErrUnknown
+// from host inspection), the tombstone remains for GC to retry safely.
+func (s *Service) markVMDeletingAndCleanup(ctx context.Context, vm VMRecord) error {
+	if err := store.WithWriteTx(ctx, s.database, func(tx *sql.Tx) error {
+		_, err := dbgen.New(tx).MarkVMDeleting(ctx, vm.ID)
+		return err
+	}); err != nil {
+		return err
+	}
+	return s.cleanupVM(ctx, vm)
+}
+
+// cleanupVM inspects, stops, tears down network/runtime resources, removes the
+// VM directory safely, and deletes the DB tombstone. Uncertain host observations
+// (ErrUnknown) stop cleanup immediately without deleting files or DB state.
+func (s *Service) cleanupVM(ctx context.Context, vm VMRecord) error {
+	unlock := s.vmLocks.Lock(vm.ID)
+	defer unlock()
+
+	resource := vm.Resource(s.stateDir)
+	obs, err := s.backend.Inspect(ctx, resource)
+	if err != nil {
+		return err
+	}
+	if obs.Alive {
+		_ = s.backend.SetNetworkEnabled(ctx, resource, false)
+		if vm.NetworkMode == types.PolicyModeDirect {
+			if netBackend, ok := s.backend.(loomtypes.NetworkPolicyBackend); ok {
+				_ = netBackend.InstallNetworkPolicy(ctx, resource, nil)
+			}
+		}
+		if err := s.backend.Stop(ctx, resource); err != nil {
+			return err
+		}
+		after, err := s.backend.Inspect(ctx, resource)
+		if err != nil {
+			return err
+		}
+		if after.Alive {
+			return fmt.Errorf("%w: vm %s still alive after stop", errs.ErrUnknown, vm.ID)
+		}
+	}
+	if err := s.backend.Remove(ctx, resource); err != nil {
+		return err
+	}
+	if err := storage.SafeRemoveTree(ctx, filepath.Join(s.stateDir, "vms"), vm.Directory); err != nil {
+		return err
+	}
+	return store.WithWriteTx(ctx, s.database, func(tx *sql.Tx) error {
+		_, err := dbgen.New(tx).DeleteVM(ctx, vm.ID)
+		return err
+	})
+}

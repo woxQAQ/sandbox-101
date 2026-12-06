@@ -36,16 +36,6 @@ func IdentityOf(info os.FileInfo) FileIdentity {
 	}
 }
 
-// DeletionIntent is an exact inode receipt for a file or directory tree.
-// Its existence does not grant deletion authority; the control plane commits
-// it after checking reachability.
-type DeletionIntent struct {
-	Format int                     `json:"format"`
-	Path   string                  `json:"path"`
-	Dir    bool                    `json:"directory"`
-	Nodes  map[string]FileIdentity `json:"nodes"`
-}
-
 // OpenDir resolves every path component without following symlinks, including
 // ancestors. Returned file descriptors authorize subsequent openat/stat checks.
 func OpenDir(path string) (*os.File, error) {

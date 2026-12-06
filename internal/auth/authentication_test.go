@@ -2,49 +2,126 @@ package auth_test
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"testing"
 
 	"github.com/woxQAQ/haven/internal/auth"
 	"github.com/woxQAQ/haven/internal/errs"
-	"github.com/woxQAQ/haven/internal/sandbox"
-	"github.com/woxQAQ/haven/internal/store"
-	"github.com/woxQAQ/haven/internal/tenant"
-	"github.com/woxQAQ/haven/internal/testfixture"
 )
 
-func TestSandboxTokenAuthenticatesByDigest(t *testing.T) {
-	state := testfixture.OpenState(t)
-	db := state.Database()
-	authenticator := auth.NewAuthenticator("", tenant.NewRepository(db), sandbox.NewCapabilityLookup(db))
-	const tenantID = "tenant"
-	const id = "sandbox"
-	if _, err := db.Exec(`INSERT INTO sandboxes(id,tenant,state,image,vcpus,memory_mib,disk_mib,creation_epoch,created_at,provision_source,last_error,vm_id,instance,snapshot_id) VALUES(?,?,'running','sha256:fixture',1,128,64,'epoch','2026-01-01T00:00:00Z','cold','','vm','instance','')`, id, tenantID); err != nil {
-		t.Fatal(err)
+func TestAuthenticatorResolvesRootTenantAndSandboxCapabilities(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	tenantToken := "tenant-secret-token"
+	sandboxToken := "sandbox-secret-token"
+	authenticator := auth.NewAuthenticator(
+		"root-secret-token",
+		tenantReaderStub{
+			byDigest: map[string]string{
+				auth.TokenDigest(tenantToken): "tenant-a",
+			},
+		},
+		capabilityReaderStub{
+			byDigest: map[string]auth.Principal{
+				auth.TokenDigest(sandboxToken): {
+					TenantID:  "tenant-a",
+					SandboxID: "sb-1",
+				},
+			},
+		},
+	)
+
+	root, err := authenticator.Authenticate(ctx, "root-secret-token")
+	if err != nil || !root.Root || root.TenantID != "root" || root.SandboxID != "" {
+		t.Fatalf("root auth = %+v, %v", root, err)
 	}
-	credStore := store.NewCredentialStore(state.Directory())
-	token, err := credStore.EnsureSandboxToken(id, "")
-	if err != nil {
-		t.Fatal(err)
+
+	tenantPrincipal, err := authenticator.Authenticate(ctx, tenantToken)
+	if err != nil || tenantPrincipal != (auth.Principal{TenantID: "tenant-a"}) {
+		t.Fatalf("tenant auth = %+v, %v", tenantPrincipal, err)
 	}
-	if _, err = db.Exec("UPDATE sandboxes SET token_digest=? WHERE id=?", auth.TokenDigest(token), id); err != nil {
-		t.Fatal(err)
+
+	sandboxPrincipal, err := authenticator.Authenticate(ctx, sandboxToken)
+	if err != nil || sandboxPrincipal != (auth.Principal{TenantID: "tenant-a", SandboxID: "sb-1"}) {
+		t.Fatalf("sandbox auth = %+v, %v", sandboxPrincipal, err)
 	}
-	principal, err := authenticator.Authenticate(context.Background(), token)
-	if err != nil || principal != (auth.Principal{
-		TenantID:  tenantID,
-		SandboxID: id,
-	}) {
-		t.Fatalf("sandbox identity lookup returned %+v, %v", principal, err)
+
+	for _, invalid := range []string{"", "unknown-token"} {
+		if _, err := authenticator.Authenticate(ctx, invalid); !errors.Is(err, errs.ErrNotFound) {
+			t.Fatalf("token %q returned %v, want ErrNotFound", invalid, err)
+		}
 	}
-	// A terminated sandbox only answers retired history lookups.
-	if _, err = db.Exec("UPDATE sandboxes SET state='terminated' WHERE id=?", id); err != nil {
-		t.Fatal(err)
+}
+
+func TestAuthenticatorPropagatesBackendErrorsWithoutFallback(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	sentinel := errors.New("db unavailable")
+
+	t.Run("tenant-lookup-error-short-circuits-sandbox-lookup", func(t *testing.T) {
+		t.Parallel()
+		sandboxCalled := false
+		authenticator := auth.NewAuthenticator(
+			"",
+			tenantReaderStub{err: sentinel},
+			capabilityReaderStub{
+				onLookup: func() {
+					sandboxCalled = true
+				},
+			},
+		)
+		if _, err := authenticator.Authenticate(ctx, "any-token"); !errors.Is(err, sentinel) {
+			t.Fatalf("Authenticate returned %v, want %v", err, sentinel)
+		}
+		if sandboxCalled {
+			t.Fatal("sandbox capability lookup ran despite non-ErrNoRows tenant error")
+		}
+	})
+
+	t.Run("sandbox-lookup-error-propagates", func(t *testing.T) {
+		t.Parallel()
+		authenticator := auth.NewAuthenticator(
+			"",
+			tenantReaderStub{},
+			capabilityReaderStub{err: sentinel},
+		)
+		if _, err := authenticator.Authenticate(ctx, "any-token"); !errors.Is(err, sentinel) {
+			t.Fatalf("Authenticate returned %v, want %v", err, sentinel)
+		}
+	})
+}
+
+type tenantReaderStub struct {
+	byDigest map[string]string
+	err      error
+}
+
+func (s tenantReaderStub) TenantForTokenDigest(_ context.Context, tokenDigest string) (string, error) {
+	if s.err != nil {
+		return "", s.err
 	}
-	if _, err = authenticator.Authenticate(context.Background(), token); !errors.Is(err, errs.ErrNotFound) {
-		t.Fatalf("ordinary authentication for retired capability returned %v, want ErrNotFound", err)
+	if id, ok := s.byDigest[tokenDigest]; ok {
+		return id, nil
 	}
-	if principal, err = authenticator.AuthenticateOperation(context.Background(), token); err != nil || principal.SandboxID != id {
-		t.Fatalf("retired lookup rejected history access: %+v, %v", principal, err)
+	return "", sql.ErrNoRows
+}
+
+type capabilityReaderStub struct {
+	byDigest map[string]auth.Principal
+	err      error
+	onLookup func()
+}
+
+func (s capabilityReaderStub) FindSandboxPrincipal(_ context.Context, tokenDigest string) (auth.Principal, error) {
+	if s.onLookup != nil {
+		s.onLookup()
 	}
+	if s.err != nil {
+		return auth.Principal{}, s.err
+	}
+	if principal, ok := s.byDigest[tokenDigest]; ok {
+		return principal, nil
+	}
+	return auth.Principal{}, sql.ErrNoRows
 }

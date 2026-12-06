@@ -6,7 +6,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/woxQAQ/haven/internal/supply"
+	"github.com/woxQAQ/haven/internal/sandbox"
 )
 
 func TestDaemonWarmTargetSources(t *testing.T) {
@@ -15,7 +15,7 @@ func TestDaemonWarmTargetSources(t *testing.T) {
 	if err := os.Unsetenv("HAVEN_WARM_TARGETS"); err != nil {
 		t.Fatal(err)
 	}
-	fileTargets := []supply.WarmTarget{
+	fileTargets := []sandbox.WarmTarget{
 		{
 			TenantID:   "a",
 			SnapshotID: "golden",
@@ -53,7 +53,7 @@ func TestDaemonWarmTargetSources(t *testing.T) {
 	}
 	t.Setenv("HAVEN_CONFIG", path)
 	t.Setenv("HAVEN_WARM_TARGETS", "env/first=3,env/second=2")
-	checkDaemonTargets(t, nil, []supply.WarmTarget{
+	checkDaemonTargets(t, nil, []sandbox.WarmTarget{
 		{
 			TenantID:   "env",
 			SnapshotID: "first",
@@ -69,7 +69,7 @@ func TestDaemonWarmTargetSources(t *testing.T) {
 		"--warm-target",
 		"cli/first=2",
 		"--warm-target=cli/second=1",
-	}, []supply.WarmTarget{
+	}, []sandbox.WarmTarget{
 		{
 			TenantID:   "cli",
 			SnapshotID: "first",
@@ -93,7 +93,7 @@ func TestDaemonWarmTargetSources(t *testing.T) {
 		"--warm-target=",
 		"--warm-target=cli/first=2",
 		"--warm-target=cli/second=1",
-	}, []supply.WarmTarget{
+	}, []sandbox.WarmTarget{
 		{
 			TenantID:   "cli",
 			SnapshotID: "first",
@@ -210,7 +210,7 @@ func TestDaemonAuditMaxBytesSources(t *testing.T) {
 	}
 }
 
-func checkDaemonTargets(t *testing.T, args []string, want []supply.WarmTarget) {
+func checkDaemonTargets(t *testing.T, args []string, want []sandbox.WarmTarget) {
 	t.Helper()
 	cfg, err := parseConfig(args)
 	if err != nil {

@@ -1,4 +1,5 @@
-// Package api adapts the public business protocol to Haven workflows.
+// Package api adapts Haven's synchronous REST business protocol and local
+// management socket onto domain services.
 package api
 
 import (
@@ -13,30 +14,26 @@ import (
 	"github.com/woxQAQ/haven/internal/dataplane"
 	"github.com/woxQAQ/haven/internal/sandbox"
 	"github.com/woxQAQ/haven/internal/tenant"
-	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/types"
 )
 
 // NodeControl exposes node status queries and admission draining.
 type NodeControl interface {
-	// Status reports recovery-review and draining state for an authorized root principal.
+	// Status reports current draining state for an authorized root principal.
 	Status(principal auth.Principal) (types.NodeStatus, error)
 	// Drain closes admission for new workload allocations on behalf of a root principal.
 	Drain(principal auth.Principal) error
 }
 
-// Services names the business capabilities exposed by the public protocol.
-// The handler receives no application lifecycle, runtime or database authority.
+// Services names the business capabilities exposed by the public HTTP API.
 type Services struct {
-	Authentication   *auth.Authenticator
-	Catalog          *sandbox.Catalog
-	OperationMonitor *workflow.Monitor
-	OperationViews   *sandbox.OperationViews
-	Tenants          *tenant.Service
-	CommandAdmission *sandbox.CommandAdmission
-	Dataplane        *dataplane.Plane
-	Node             NodeControl
-	Credentials      *sandbox.Credentials
+	Authentication *auth.Authenticator
+	Catalog        *sandbox.Catalog
+	Sandbox        *sandbox.Service
+	Tenants        *tenant.Service
+	Dataplane      *dataplane.Plane
+	Node           NodeControl
+	Credentials    *sandbox.Credentials
 }
 
 func New(services Services) http.Handler {
@@ -84,33 +81,25 @@ func New(services Services) http.Handler {
 		v1.POST("/credentials", h.postCredentials)
 		v1.GET("/status", h.status)
 		v1.POST("/node/drain", h.drainNode)
+
 		v1.GET("/sandboxes", h.listSandboxes)
 		v1.GET("/sandboxes/:id", h.getSandbox)
 		v1.POST("/sandboxes", h.claimSandbox)
-		v1.DELETE("/sandboxes/:id", h.sandboxAction("release"))
-		// Lifecycle actions on an admitted sandbox. Each gets an explicit route so the
-		// URL decides command and target; the request body only supplies parameters.
-		sandboxActions := []string{
-			"configure",
-			"renew",
-			"checkpoint",
-			"pause",
-			"resume",
-			"rollback",
-			"fork",
-		}
-		for _, action := range sandboxActions {
-			v1.POST("/sandboxes/:id/"+action, h.sandboxAction(action))
-		}
+		v1.DELETE("/sandboxes/:id", h.releaseSandbox)
+		v1.POST("/sandboxes/:id/configure", h.configureSandbox)
+		v1.POST("/sandboxes/:id/renew", h.renewSandbox)
+		v1.POST("/sandboxes/:id/pause", h.pauseSandbox)
+		v1.POST("/sandboxes/:id/resume", h.resumeSandbox)
+		v1.POST("/sandboxes/:id/checkpoint", h.checkpointSandbox)
+		v1.POST("/sandboxes/:id/rollback", h.rollbackSandbox)
+		v1.POST("/sandboxes/:id/fork", h.forkSandbox)
 
-		v1.GET("/operations/:id", h.getOperation)
 		v1.POST("/builds", h.buildSnapshot)
-
 		v1.GET("/checkpoints", h.listCheckpoints)
 		v1.DELETE("/checkpoints/:id", h.deleteCheckpoint)
 		v1.POST("/checkpoints/:id/fork", h.forkCheckpoint)
 	}
-	// see data.go
+
 	previewTransport := newPreviewTransport()
 	router.Any("/preview/*path", func(c *gin.Context) {
 		h.preview(c, previewTransport)
@@ -132,9 +121,6 @@ func (h *Services) authenticate(c *gin.Context) {
 	}
 	token := strings.TrimPrefix(header, "Bearer ")
 	value, err := h.Authentication.Authenticate(c.Request.Context(), token)
-	if err != nil && c.Request.Method == http.MethodGet && c.FullPath() == "/v1/operations/:id" {
-		value, err = h.Authentication.AuthenticateOperation(c.Request.Context(), token)
-	}
 	if err != nil {
 		writeError(c, err)
 		return
@@ -145,7 +131,15 @@ func (h *Services) authenticate(c *gin.Context) {
 	c.Set("principal", value)
 }
 
-// handlers
+func optionalIdemKey(c *gin.Context) (string, bool) {
+	key := c.GetHeader("Idempotency-Key")
+	if len(key) > 256 {
+		invalidRequest(c, "Idempotency-Key exceeds 256 bytes")
+		return "", false
+	}
+	return key, true
+}
+
 func (h *Services) putTenant(c *gin.Context) {
 	owner := principal(c)
 	if !owner.Root {
@@ -172,8 +166,7 @@ func (h *Services) putTenant(c *gin.Context) {
 		}
 		value.Token = "tenant_" + hex.EncodeToString(entropy[:])
 	}
-	_, err := h.Tenants.PutTenant(c.Request.Context(), owner, value)
-	if err != nil {
+	if _, err := h.Tenants.PutTenant(c.Request.Context(), owner, value); err != nil {
 		writeError(c, err)
 		return
 	}
@@ -218,46 +211,211 @@ func (h *Services) getSandbox(c *gin.Context) {
 }
 
 func (h *Services) claimSandbox(c *gin.Context) {
-	command, ok := decode(c, "claim", "", "")
+	key, ok := optionalIdemKey(c)
 	if !ok {
 		return
 	}
-	h.submitAndRespond(c, command)
-}
-
-// sandboxAction registers one lifecycle command explicitly. The route fixes
-// action and sandbox; the body only carries parameters.
-func (h *Services) sandboxAction(action string) gin.HandlerFunc {
-	return func(c *gin.Context) {
-		command, ok := decode(c, action, c.Param("id"), "")
-		if !ok {
-			return
-		}
-		if action == "fork" && command.CheckpointID != "" {
-			invalidRequest(c, "sandbox fork source is the route sandbox")
-			return
-		}
-		h.submitAndRespond(c, command)
+	cmd, ok := decode(c, routeTarget{
+		Action: types.ActionClaim,
+	})
+	if !ok {
+		return
 	}
-}
-
-func (h *Services) getOperation(c *gin.Context) {
-	view, err := h.OperationViews.Get(c.Request.Context(), principal(c), c.Param("id"))
+	delivery, err := h.Sandbox.Claim(c.Request.Context(), principal(c), key, cmd)
 	if err != nil {
 		writeError(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, redactOperationError(view))
+	c.JSON(http.StatusCreated, delivery)
 }
 
-// buildSnapshot admits one golden-snapshot build. The completed operation
-// delivers the published snapshot as its checkpoint.
-func (h *Services) buildSnapshot(c *gin.Context) {
-	command, ok := decode(c, "build", "", "")
+func (h *Services) configureSandbox(c *gin.Context) {
+	key, ok := optionalIdemKey(c)
 	if !ok {
 		return
 	}
-	h.submitAndRespond(c, command)
+	cmd, ok := decode(c, routeTarget{
+		Action:    types.ActionConfigure,
+		SandboxID: c.Param("id"),
+	})
+	if !ok {
+		return
+	}
+	sb, err := h.Sandbox.Configure(c.Request.Context(), principal(c), key, cmd)
+	if err != nil {
+		writeError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, sb)
+}
+
+func (h *Services) renewSandbox(c *gin.Context) {
+	key, ok := optionalIdemKey(c)
+	if !ok {
+		return
+	}
+	cmd, ok := decode(c, routeTarget{
+		Action:     types.ActionRenew,
+		SandboxID:  c.Param("id"),
+		AllowEmpty: true,
+	})
+	if !ok {
+		return
+	}
+	sb, err := h.Sandbox.Renew(c.Request.Context(), principal(c), key, cmd)
+	if err != nil {
+		writeError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, sb)
+}
+
+func (h *Services) pauseSandbox(c *gin.Context) {
+	key, ok := optionalIdemKey(c)
+	if !ok {
+		return
+	}
+	cmd, ok := decode(c, routeTarget{
+		Action:     types.ActionPause,
+		SandboxID:  c.Param("id"),
+		AllowEmpty: true,
+	})
+	if !ok {
+		return
+	}
+	sb, err := h.Sandbox.Pause(c.Request.Context(), principal(c), key, cmd.SandboxID)
+	if err != nil {
+		writeError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, sb)
+}
+
+func (h *Services) resumeSandbox(c *gin.Context) {
+	key, ok := optionalIdemKey(c)
+	if !ok {
+		return
+	}
+	cmd, ok := decode(c, routeTarget{
+		Action:     types.ActionResume,
+		SandboxID:  c.Param("id"),
+		AllowEmpty: true,
+	})
+	if !ok {
+		return
+	}
+	sb, err := h.Sandbox.Resume(c.Request.Context(), principal(c), key, cmd.SandboxID)
+	if err != nil {
+		writeError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, sb)
+}
+
+func (h *Services) checkpointSandbox(c *gin.Context) {
+	key, ok := optionalIdemKey(c)
+	if !ok {
+		return
+	}
+	cmd, ok := decode(c, routeTarget{
+		Action:     types.ActionCheckpoint,
+		SandboxID:  c.Param("id"),
+		AllowEmpty: true,
+	})
+	if !ok {
+		return
+	}
+	cp, err := h.Sandbox.Checkpoint(c.Request.Context(), principal(c), key, cmd.SandboxID)
+	if err != nil {
+		writeError(c, err)
+		return
+	}
+	c.JSON(http.StatusCreated, cp)
+}
+
+func (h *Services) rollbackSandbox(c *gin.Context) {
+	key, ok := optionalIdemKey(c)
+	if !ok {
+		return
+	}
+	cmd, ok := decode(c, routeTarget{
+		Action:    types.ActionRollback,
+		SandboxID: c.Param("id"),
+	})
+	if !ok {
+		return
+	}
+	sb, err := h.Sandbox.Rollback(c.Request.Context(), principal(c), key, cmd)
+	if err != nil {
+		writeError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, sb)
+}
+
+func (h *Services) forkSandbox(c *gin.Context) {
+	key, ok := optionalIdemKey(c)
+	if !ok {
+		return
+	}
+	cmd, ok := decode(c, routeTarget{
+		Action:     types.ActionFork,
+		SandboxID:  c.Param("id"),
+		AllowEmpty: true,
+	})
+	if !ok {
+		return
+	}
+	if cmd.CheckpointID != "" {
+		invalidRequest(c, "sandbox fork source is the route sandbox")
+		return
+	}
+	delivery, err := h.Sandbox.Fork(c.Request.Context(), principal(c), key, cmd)
+	if err != nil {
+		writeError(c, err)
+		return
+	}
+	c.JSON(http.StatusCreated, delivery)
+}
+
+func (h *Services) releaseSandbox(c *gin.Context) {
+	key, ok := optionalIdemKey(c)
+	if !ok {
+		return
+	}
+	cmd, ok := decode(c, routeTarget{
+		Action:     types.ActionRelease,
+		SandboxID:  c.Param("id"),
+		AllowEmpty: true,
+	})
+	if !ok {
+		return
+	}
+	sb, err := h.Sandbox.Release(c.Request.Context(), principal(c), key, cmd)
+	if err != nil {
+		writeError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, sb)
+}
+
+func (h *Services) buildSnapshot(c *gin.Context) {
+	key, ok := optionalIdemKey(c)
+	if !ok {
+		return
+	}
+	cmd, ok := decode(c, routeTarget{
+		Action: types.ActionBuild,
+	})
+	if !ok {
+		return
+	}
+	cp, err := h.Sandbox.Build(c.Request.Context(), principal(c), key, cmd)
+	if err != nil {
+		writeError(c, err)
+		return
+	}
+	c.JSON(http.StatusCreated, cp)
 }
 
 func (h *Services) listCheckpoints(c *gin.Context) {
@@ -270,153 +428,77 @@ func (h *Services) listCheckpoints(c *gin.Context) {
 }
 
 func (h *Services) deleteCheckpoint(c *gin.Context) {
-	h.submitAndRespond(c, types.Command{
-		// Clients use the public "delete_checkpoint" spelling; the stored
-		// action is "checkpoint_delete". The reverse translation lives in
-		// operation decode.
-		Action:       "checkpoint_delete",
-		CheckpointID: c.Param("id"),
-	})
-}
-
-func (h *Services) forkCheckpoint(c *gin.Context) {
-	command, ok := decode(c, "fork", "", c.Param("id"))
+	key, ok := optionalIdemKey(c)
 	if !ok {
 		return
 	}
-	if command.SandboxID != "" {
+	if err := h.Sandbox.DeleteCheckpoint(c.Request.Context(), principal(c), key, c.Param("id")); err != nil {
+		writeError(c, err)
+		return
+	}
+	c.Status(http.StatusNoContent)
+}
+
+func (h *Services) forkCheckpoint(c *gin.Context) {
+	key, ok := optionalIdemKey(c)
+	if !ok {
+		return
+	}
+	cmd, ok := decode(c, routeTarget{
+		Action:       types.ActionFork,
+		CheckpointID: c.Param("id"),
+		AllowEmpty:   true,
+	})
+	if !ok {
+		return
+	}
+	if cmd.SandboxID != "" {
 		invalidRequest(c, "checkpoint fork source is the route checkpoint")
 		return
 	}
-	h.submitAndRespond(c, command)
+	delivery, err := h.Sandbox.Fork(c.Request.Context(), principal(c), key, cmd)
+	if err != nil {
+		writeError(c, err)
+		return
+	}
+	c.JSON(http.StatusCreated, delivery)
+}
+
+type routeTarget struct {
+	Action       string
+	SandboxID    string
+	CheckpointID string
+	AllowEmpty   bool
 }
 
 // decode strictly reads one public command. The path decides action and target;
 // repeated action or ID values in the body must agree with it.
-func decode(c *gin.Context, action, sandboxID, checkpointID string) (types.Command, bool) {
+func decode(c *gin.Context, target routeTarget) (types.Command, bool) {
 	var command types.Command
-	if action != "release" || c.Request.ContentLength != 0 {
+	if !target.AllowEmpty || c.Request.ContentLength != 0 {
 		if err := decodeJSON(c, &command); err != nil {
 			writeError(c, err)
 			return command, false
 		}
 	}
-	if command.Action != "" && command.Action != action {
+	if command.Action != "" && command.Action != target.Action {
 		invalidRequest(c, "request action disagrees with the route")
 		return command, false
 	}
-	if sandboxID != "" && command.SandboxID != "" && command.SandboxID != sandboxID {
+	if target.SandboxID != "" && command.SandboxID != "" && command.SandboxID != target.SandboxID {
 		invalidRequest(c, "request sandbox id disagrees with the route")
 		return command, false
 	}
-	if checkpointID != "" && command.CheckpointID != "" && command.CheckpointID != checkpointID {
+	if target.CheckpointID != "" && command.CheckpointID != "" && command.CheckpointID != target.CheckpointID {
 		invalidRequest(c, "request checkpoint id disagrees with the route")
 		return command, false
 	}
-	command.Action = action
-	if sandboxID != "" {
-		command.SandboxID = sandboxID
+	command.Action = target.Action
+	if target.SandboxID != "" {
+		command.SandboxID = target.SandboxID
 	}
-	if checkpointID != "" {
-		command.CheckpointID = checkpointID
+	if target.CheckpointID != "" {
+		command.CheckpointID = target.CheckpointID
 	}
 	return command, true
-}
-
-// submitAndRespond accepts one business command and delivers the accepted operation
-// synchronously or as an asynchronous pointer. All routes share this single
-// submit, wait and response behavior.
-func (h *Services) submitAndRespond(c *gin.Context, command types.Command) {
-	request := c.Request
-	key := request.Header.Get("Idempotency-Key")
-	if len(key) < 1 || len(key) > 256 {
-		invalidRequest(c, "Idempotency-Key required (max 256 bytes)")
-		return
-	}
-	accepted, err := h.CommandAdmission.Submit(request.Context(), principal(c), key, workflow.NewIntent(command))
-	if err != nil {
-		writeError(c, err)
-		return
-	}
-	if prefersAsync(request.Header.Values("Prefer")) {
-		view, err := h.OperationViews.Get(request.Context(), principal(c), accepted.ID)
-		if err != nil {
-			writeError(c, err)
-			return
-		}
-		c.Header("Location", "/v1/operations/"+accepted.ID)
-		c.JSON(http.StatusAccepted, redactOperationError(view))
-		return
-	}
-	accepted, err = h.OperationMonitor.Wait(request.Context(), principal(c), accepted.ID)
-	// A confirmed failure has a frozen result. Read it under the caller's authority
-	// before returning HTTP 500. Other wait errors go through writeError immediately.
-	if err != nil && !accepted.IsTerminalFailure(err) {
-		writeError(c, err)
-		return
-	}
-	view, err := h.OperationViews.Get(request.Context(), principal(c), accepted.ID)
-	if err != nil {
-		writeError(c, err)
-		return
-	}
-	if view.Status == "failed" {
-		internalFailure(c)
-		return
-	}
-	c.JSON(http.StatusOK, view.Result)
-}
-
-// redactOperationError adds transport error data to a copy of the frozen business
-// view. Internal diagnostics never determine HTTP categories or enter this
-// view. Both asynchronous answers and operation GET use this representation.
-func redactOperationError(view types.Operation) types.Operation {
-	view.Error = nil
-	if view.Status == "failed" {
-		view.Error = &types.APIError{
-			Code:    types.CodeInternal,
-			Message: "internal service error",
-		}
-	}
-	return view
-}
-
-// prefersAsync checks the first respond-async preference across all Prefer fields.
-// RFC 7240 defines it without a value and treats an empty value as absent.
-func prefersAsync(fields []string) bool {
-	const token = "respond-async"
-	for _, field := range fields {
-		for field != "" {
-			var preference string
-			preference, field = cutPreference(field)
-			head, _, _ := strings.Cut(preference, ";")
-			name, value, _ := strings.Cut(head, "=")
-			name = strings.Trim(name, " \t")
-			if len(name) == len(token) && strings.EqualFold(name, token) {
-				value = strings.Trim(value, " \t")
-				return value == "" || value == `""`
-			}
-		}
-	}
-	return false
-}
-
-// cutPreference splits at the first comma outside an HTTP quoted-string.
-func cutPreference(field string) (preference, rest string) {
-	quoted := false
-	for i := 0; i < len(field); i++ {
-		switch field[i] {
-		case '"':
-			quoted = !quoted
-		case '\\':
-			if quoted {
-				i++ // Skip the escaped byte inside a quoted-string.
-			}
-		case ',':
-			if !quoted {
-				return field[:i], field[i+1:]
-			}
-		}
-	}
-	return field, ""
 }

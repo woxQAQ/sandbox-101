@@ -5,9 +5,9 @@ import (
 	"fmt"
 )
 
-// marshalDoc encodes a durable document for a BLOB column. Documents contain
+// MarshalDoc encodes a durable document for a BLOB column. Documents contain
 // only marshalable fields, so an encoding failure is a programmer error.
-func marshalDoc(value any) []byte {
+func MarshalDoc(value any) []byte {
 	body, err := json.Marshal(value)
 	if err != nil {
 		panic(err)
@@ -16,8 +16,7 @@ func marshalDoc(value any) []byte {
 }
 
 // UnmarshalDoc decodes one durable document read from a BLOB column. A NULL or
-// empty blob reports present=false; a present but undecodable blob is corrupt
-// durable state and returns an error rather than a defaulted document.
+// empty blob reports present=false; a present but undecodable blob returns an error.
 func UnmarshalDoc[T any](body []byte) (doc T, present bool, err error) {
 	if len(body) == 0 {
 		return doc, false, nil

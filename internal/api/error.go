@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
@@ -59,11 +60,6 @@ func translateError(err error) (int, types.APIError) {
 			Code:    types.CodeUnknown,
 			Message: "effect outcome unknown",
 		}
-	case errors.Is(err, errs.ErrManualRecovery):
-		return http.StatusServiceUnavailable, types.APIError{
-			Code:    types.CodeManualRecovery,
-			Message: "manual recovery required",
-		}
 	case errors.Is(err, errInvalidJSON):
 		return http.StatusBadRequest, types.APIError{
 			Code:    types.CodeInvalid,
@@ -74,15 +70,10 @@ func translateError(err error) (int, types.APIError) {
 			Code:    types.CodeInvalid,
 			Message: errExtraJSON.Error(),
 		}
-	case errors.Is(err, errs.ErrInterrupted):
-		return http.StatusServiceUnavailable, types.APIError{
-			Code:    types.CodeUnknown,
-			Message: "accepted operation retained for recovery",
-		}
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		return http.StatusServiceUnavailable, types.APIError{
 			Code:    types.CodeUnknown,
-			Message: "operation wait ended",
+			Message: "request canceled or timed out",
 		}
 	default:
 		return http.StatusInternalServerError, types.APIError{
@@ -96,6 +87,15 @@ func translateError(err error) (int, types.APIError) {
 // the handler chain; nothing after a service error may still write.
 func writeError(c *gin.Context, err error) {
 	status, payload := translateError(err)
+	if status >= http.StatusInternalServerError {
+		slog.Error("haven internal error",
+			"method", c.Request.Method,
+			"path", c.Request.URL.Path,
+			"status", status,
+			"code", payload.Code,
+			"error", err,
+		)
+	}
 	c.AbortWithStatusJSON(status, payload)
 }
 
@@ -115,7 +115,7 @@ func notFound(c *gin.Context) {
 	})
 }
 
-// internalFailure reports a terminal operation failure without diagnostics.
+// internalFailure reports an internal failure without diagnostics.
 func internalFailure(c *gin.Context) {
 	c.AbortWithStatusJSON(http.StatusInternalServerError, types.APIError{
 		Code:    types.CodeInternal,
@@ -124,8 +124,7 @@ func internalFailure(c *gin.Context) {
 }
 
 // decodeJSON reads exactly one bounded JSON value: 1 MiB at most, no unknown
-// fields, no trailing values. Callers report the returned error with
-// writeError; the body stays unread after a failure.
+// fields, no trailing values. Callers report the returned error with writeError.
 func decodeJSON(c *gin.Context, value any) error {
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 1<<20)
 	decoder := json.NewDecoder(c.Request.Body)

@@ -9,8 +9,6 @@ import (
 
 // Database reuses fixed read statements within this writer's lifetime and
 // serializes all SQLite write transactions through its private writer mutex.
-// The statement bound excludes request-dependent SQL growth; transactions retain
-// their own connection and statement lifetime.
 type Database struct {
 	db *sql.DB
 
@@ -28,8 +26,7 @@ func (database *Database) WriteTx(ctx context.Context, work func(*sql.Tx) error)
 }
 
 // WriteTxIf acquires the single writer mutex, runs an optional precheck before
-// opening the transaction (so closed/manual-recovery gates return domain errors
-// even after Close), then executes work in a read-write transaction and commits.
+// opening the transaction, then executes work in a read-write transaction and commits.
 func (database *Database) WriteTxIf(ctx context.Context, precheck func() error, work func(*sql.Tx) error) error {
 	database.writeMu.Lock()
 	defer database.writeMu.Unlock()
@@ -80,8 +77,8 @@ func (database *Database) readStatement(ctx context.Context, query string) *sql.
 	return statement
 }
 
-// BeginTx opens a SQLite transaction. Production writes should prefer WriteTx
-// or WriteTxIf so they serialize through Database's single writer mutex.
+// BeginTx opens a SQLite transaction. Writes should prefer WriteTx or WriteTxIf
+// so they serialize through Database's single writer mutex.
 func (database *Database) BeginTx(ctx context.Context, opts *sql.TxOptions) (*sql.Tx, error) {
 	return database.db.BeginTx(ctx, opts)
 }
@@ -92,18 +89,6 @@ func (database *Database) PrepareContext(ctx context.Context, query string) (*sq
 
 func (database *Database) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
 	return database.db.ExecContext(ctx, query, args...)
-}
-
-func (database *Database) Exec(query string, args ...any) (sql.Result, error) {
-	return database.db.Exec(query, args...)
-}
-
-func (database *Database) QueryRow(query string, args ...any) *sql.Row {
-	return database.QueryRowContext(context.Background(), query, args...)
-}
-
-func (database *Database) Query(query string, args ...any) (*sql.Rows, error) {
-	return database.QueryContext(context.Background(), query, args...)
 }
 
 // Stats returns a snapshot of the underlying database pool statistics.

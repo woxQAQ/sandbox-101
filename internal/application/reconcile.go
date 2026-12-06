@@ -5,119 +5,57 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"time"
 
 	"github.com/woxQAQ/haven/internal/errs"
-	"github.com/woxQAQ/haven/internal/workflow"
 )
 
-// Reconciler resumes unfinished workflows through the unified step registry and
-// runs periodic recovery, lease, and warm-pool maintenance rounds.
+// Reconciler drives startup convergence and periodic maintenance rounds:
+// lease reaping, egress binding reconciliation, tombstone GC, and warm pool refill.
 type Reconciler struct {
-	app        *App
-	operations *workflow.Repository
+	app *App
 }
 
 func newReconciler(app *App) *Reconciler {
 	return &Reconciler{
-		app:        app,
-		operations: workflow.NewRepository(app.State.Database()),
+		app: app,
 	}
 }
 
-// Dispatch resumes one retained operation. It applies after admission or
-// whenever a caller learns an operation lost its worker, and is safe to repeat.
-func (r *Reconciler) Dispatch(operationID string) error {
-	if r.app.State.ManualRecovery() {
-		return nil
-	}
-	if branch, err := r.app.Provisioning.DispatchForkBranchRetirement(operationID); branch || err != nil {
+// Startup converges crash-interrupted resources, adopts surviving live VMs,
+// and rebinds live dataplane egress portals before serving traffic.
+func (r *Reconciler) Startup(ctx context.Context) error {
+	if err := r.app.Images.ReconcileStartup(ctx); err != nil {
 		return err
 	}
-	r.app.Runtime.Dispatcher.Dispatch(operationID)
-	return nil
-}
-
-// route executes one step routing cycle for operationID directly from its
-// unfinished step kinds. It is bound into the shared workflow.Dispatcher.
-func (r *Reconciler) route(operationID string) error {
-	steps, err := r.operations.ListUnfinishedStepKinds(r.app.Runtime.Dispatcher.Context(), operationID)
-	if err != nil {
+	if err := r.app.Sandbox.ReconcileStartup(ctx); err != nil {
 		return err
 	}
-	return routeUnfinishedSteps(r.app, operationID, steps)
+	return r.app.Dataplane.ReconcileBindings()
 }
 
-// ResumePending resumes every durably unfinished operation immediately and
-// verifies dataplane bindings. It runs once at startup before serving and on
-// explicit operator recovery, bypassing retry backoff deadlines.
-func (r *Reconciler) ResumePending() error {
-	return r.resumeUnfinished(false, time.Time{})
-}
-
-func (r *Reconciler) resumeUnfinished(respectBackoff bool, now time.Time) error {
-	if r.app.State.ManualRecovery() {
-		return nil
-	}
-	if err := r.recoverWarm(); err != nil {
-		return err
-	}
-	var (
-		pending []string
-		err     error
-	)
-	if respectBackoff {
-		pending, err = r.operations.ListDueIDsWithUnfinishedSteps(r.app.Runtime.Dispatcher.Context(), now)
-	} else {
-		pending, err = r.operations.ListIDsWithUnfinishedSteps(r.app.Runtime.Dispatcher.Context())
-	}
-	if err != nil {
-		return err
-	}
-	for _, operationID := range pending {
-		if dispatchErr := r.Dispatch(operationID); dispatchErr != nil {
-			err = errors.Join(err, dispatchErr)
-		}
-	}
-	return errors.Join(err, r.app.Dataplane.ReconcileBindings())
-}
-
-// recoverWarm admits cleanup for each obsolete refill independently. Its
-// durable holder or failed-supply intent remains discoverable until handoff.
-func (r *Reconciler) recoverWarm() error {
-	ctx := r.app.Runtime.Dispatcher.Context()
-	ids, err := r.app.Supply.WarmRetirements(ctx)
-	if err != nil {
-		return err
-	}
-	for _, id := range ids {
-		if err := r.app.SupplyCleanup.RetireWarmRefill(ctx, id); err != nil {
-			slog.Warn("Haven deferred warm cleanup", "refill", id, "error", err)
-		}
-	}
-	return nil
-}
-
-// RunOnce executes one periodic round: resume due pending work (honoring
-// exponential retry backoff), reap expired leases, and refill the warm pool
-// while admission allows. It applies only to the live serving loop, never to a
-// store in manual recovery mode.
+// RunOnce executes one periodic maintenance pass: lease expiry reaping,
+// binding reconciliation, tombstone GC, and warm pool refill when not draining.
 func (r *Reconciler) RunOnce(ctx context.Context) error {
-	if r.app.State.ManualRecovery() {
-		return nil
-	}
 	if !r.app.Lifetime.Begin() {
 		return fmt.Errorf("%w: sandbox data admission is closed", errs.ErrConflict)
 	}
 	defer r.app.Lifetime.End()
-	if err := r.resumeUnfinished(true, time.Now().UTC()); err != nil {
-		return err
+
+	var result error
+	if err := r.app.Sandbox.ReapExpired(ctx); err != nil {
+		result = errors.Join(result, err)
 	}
-	if err := r.app.Lifecycle.Reap(ctx); err != nil {
-		return err
+	if err := r.app.Dataplane.ReconcileBindings(); err != nil {
+		result = errors.Join(result, err)
 	}
-	if r.app.Runtime.AdmissionGate.Draining() {
-		return nil
+	if err := r.app.GC.RunBackground(ctx); err != nil {
+		slog.Warn("haven background gc error", "error", err)
+		result = errors.Join(result, err)
 	}
-	return r.app.Supply.RefillReady(ctx)
+	if !r.app.AdmissionGate.Draining() {
+		if err := r.app.Sandbox.MaintainWarmPool(ctx); err != nil {
+			result = errors.Join(result, err)
+		}
+	}
+	return result
 }

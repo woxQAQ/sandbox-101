@@ -4,69 +4,41 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
+	"reflect"
 	"time"
 
 	"github.com/woxQAQ/haven/internal/auth"
 	"github.com/woxQAQ/haven/internal/errs"
 	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
-	"github.com/woxQAQ/haven/internal/machine"
 	"github.com/woxQAQ/haven/internal/sandbox"
-	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/types"
 )
 
-func (p *Plane) verifyDirectNetwork(ctx context.Context, view types.Sandbox, settings sandbox.Settings, source machine.ResourceStep) error {
-	expected, err := machine.DirectNetworkPolicy(settings.Policy)
+func (p *Plane) verifyDirectNetwork(ctx context.Context, vm sandbox.VMRecord, resource loomtypes.Resource, settings sandbox.Settings) error {
+	expected, err := sandbox.DirectNetworkPolicy(settings.Policy)
 	if err != nil {
 		return err
 	}
-	policyRecord, err := machine.LoadPolicyWitness(ctx, p.store.Database, view.VMID)
-	if err != nil {
-		return err
-	}
-	instance, operationID := policyRecord.Instance, policyRecord.OperationID
-	if instance != view.Instance || operationID != settings.Generation || policyRecord.PolicyHash != machine.InstalledPolicyHash(expected) {
-		return fmt.Errorf("%w: direct admission lacks exact configuration policy witness", errs.ErrManualRecovery)
-	}
-	activation, err := sandbox.LoadActivation(ctx, p.store.Database, operationID)
-	if err != nil {
-		return err
-	}
-	if activation.Status != "succeeded" || activation.Phase != "complete" || activation.Input.ResourceHash != source.Hash || activation.Input.ExpectedInstance != view.Instance {
-		return fmt.Errorf("%w: direct admission original activation witness changed", errs.ErrManualRecovery)
+	if vm.NetworkMode != types.PolicyModeDirect || !reflect.DeepEqual(vm.NetworkPolicy, expected) {
+		return fmt.Errorf("%w: direct admission lacks matching installed policy record", errs.ErrConflict)
 	}
 	backend, ok := p.backend.(loomtypes.NetworkPolicyBackend)
 	if !ok {
 		return fmt.Errorf("%w: direct policy effects unavailable", errs.ErrIncompatible)
 	}
-	return backend.VerifyNetworkPolicy(ctx, source.Input.Resource, expected)
+	return backend.VerifyNetworkPolicy(ctx, resource, expected)
 }
 
-// repairDataNetwork submits the saved configuration with an observed generation.
-// A stale verification cannot revoke or overwrite a newer admitted policy.
-func (p *Plane) repairDataNetwork(view types.Sandbox, settings sandbox.Settings) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	accepted, err := p.sandboxes.AdmitConfigure(ctx, auth.Principal{
-		TenantID: view.TenantID,
-	}, "network-revalidate:"+p.epoch+":"+view.ID+":"+settings.Generation, workflow.Intent{
-		Action:             "configure",
-		SandboxID:          view.ID,
-		ObservedGeneration: settings.Generation,
-		Env:                maps.Clone(settings.Env),
-		Policy:             settings.Policy,
-		CredentialsVersion: settings.CredentialsVersion,
-	})
-	if err != nil {
-		return err
-	}
-	if accepted.ID == "" {
-		return fmt.Errorf("network revalidation lacks accepted intent")
-	}
-	return nil
-}
-
-func (p *Plane) rejectNetwork(view types.Sandbox, settings sandbox.Settings, cause error) error {
-	return errors.Join(cause, p.repairDataNetwork(view, settings))
+func (p *Plane) rejectNetwork(view types.Sandbox, configRev int64, cause error) error {
+	// Schedule background rebind without holding the caller's lifecycle lock.
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if _, err := p.sandbox.Rebind(ctx, auth.Principal{
+			TenantID: view.TenantID,
+		}, view.ID, configRev); err != nil {
+			p.recordBindingError(view.ID, errors.Join(cause, err))
+		}
+	}()
+	return cause
 }

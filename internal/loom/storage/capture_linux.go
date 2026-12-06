@@ -211,14 +211,18 @@ func (c *CaptureBoundary) Materialize(memoryMiB int64) error {
 		"state.json":    64 << 20,
 		"memory-ranges": memoryMiB << 20,
 	}
-	dest, err := captureChild(stage, "ch", 0o700)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		_ = dest.Close()
-	}()
 	remaining := (memoryMiB << 20) + (80 << 20)
+	type openedArtifact struct {
+		name string
+		file *os.File
+		size int64
+	}
+	opened := make([]openedArtifact, 0, len(names))
+	defer func() {
+		for _, item := range opened {
+			_ = item.file.Close()
+		}
+	}()
 	for _, name := range names {
 		limit, ok := limits[name]
 		if !ok {
@@ -237,32 +241,39 @@ func (c *CaptureBoundary) Materialize(memoryMiB int64) error {
 			_ = in.Close()
 			return x
 		}
+		remaining -= st.Size()
+		opened = append(opened, openedArtifact{name: name, file: in, size: st.Size()})
+	}
+	dest, err := captureChild(stage, "ch", 0o700)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		_ = dest.Close()
+	}()
+	for _, item := range opened {
 		// A replay may replace only our private, unpublished destination entries.
-		if x = unix.Unlinkat(int(dest.Fd()), name, 0); x != nil && !errors.Is(x, unix.ENOENT) {
-			_ = in.Close()
+		if x := unix.Unlinkat(int(dest.Fd()), item.name, 0); x != nil && !errors.Is(x, unix.ENOENT) {
 			return x
 		}
 		outfd, x := unix.Openat(
 			int(dest.Fd()),
-			name,
+			item.name,
 			unix.O_CREAT|unix.O_EXCL|unix.O_RDWR|unix.O_NOFOLLOW|unix.O_CLOEXEC,
 			0o600,
 		)
 		if x != nil {
-			_ = in.Close()
 			return x
 		}
-		out := os.NewFile(uintptr(outfd), name)
-		if x = unix.IoctlFileClone(outfd, fd); x != nil {
-			x = fsutil.CopySparseFD(out, in, st.Size())
+		out := os.NewFile(uintptr(outfd), item.name)
+		if x = unix.IoctlFileClone(outfd, int(item.file.Fd())); x != nil {
+			x = fsutil.CopySparseFD(out, item.file, item.size)
 		}
 		// Bound even a reflink raced by a writer extending the source inode.
 		if x == nil {
-			x = out.Truncate(st.Size())
+			x = out.Truncate(item.size)
 		}
-		remaining -= st.Size()
-		x = errors.Join(x, out.Close(), in.Close())
-		if x != nil {
+		if x = errors.Join(x, out.Close()); x != nil {
 			return x
 		}
 	}

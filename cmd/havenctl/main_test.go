@@ -25,8 +25,10 @@ func TestBuildSnapshot(t *testing.T) {
 		if err := json.NewDecoder(r.Body).Decode(&command); err != nil || command.Image != "fixture-image" || command.Shape.VCPUs != 1 {
 			t.Errorf("unexpected build intent %+v, %v", command, err)
 		}
-		_ = json.NewEncoder(w).Encode(types.Result{
-			OperationID: "accepted",
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(types.Checkpoint{
+			ID:         "snap-built",
+			SnapshotID: "snap-built",
 		})
 	}))
 	defer server.Close()
@@ -55,8 +57,8 @@ func TestBuildSnapshot(t *testing.T) {
 	if hits.Load() != 1 {
 		t.Fatalf("server received %d requests, want 1", hits.Load())
 	}
-	var got types.Result
-	if err := json.Unmarshal(out.Bytes(), &got); err != nil || got.OperationID != "accepted" {
+	var got types.Checkpoint
+	if err := json.Unmarshal(out.Bytes(), &got); err != nil || got.ID != "snap-built" {
 		t.Fatalf("unexpected CLI JSON output %q (%v)", out.String(), err)
 	}
 }
@@ -68,7 +70,6 @@ func TestRequestFileRejectedForUnsupportedCommands(t *testing.T) {
 		"list",
 		"checkpoints",
 		"get",
-		"operation",
 		"exec",
 		"unknown",
 	} {
@@ -99,8 +100,16 @@ func TestForkCheckpoint(t *testing.T) {
 		if err := json.NewDecoder(r.Body).Decode(&command); err != nil || command.Count != 2 {
 			t.Errorf("unexpected fork intent %+v, %v", command, err)
 		}
-		_ = json.NewEncoder(w).Encode(types.Result{
-			OperationID: "accepted",
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(types.ForkDelivery{
+			Sandboxes: []types.Sandbox{
+				{
+					ID: "sb-1",
+				},
+				{
+					ID: "sb-2",
+				},
+			},
 		})
 	}))
 	defer server.Close()
@@ -133,8 +142,8 @@ func TestForkCheckpoint(t *testing.T) {
 	if hits.Load() != 1 {
 		t.Fatalf("server received %d requests, want 1", hits.Load())
 	}
-	var got types.Result
-	if err := json.Unmarshal(out.Bytes(), &got); err != nil || got.OperationID != "accepted" {
+	var got types.ForkDelivery
+	if err := json.Unmarshal(out.Bytes(), &got); err != nil || len(got.Sandboxes) != 2 {
 		t.Fatalf("unexpected CLI JSON output %q (%v)", out.String(), err)
 	}
 }

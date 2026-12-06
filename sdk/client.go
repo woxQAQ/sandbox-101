@@ -144,12 +144,15 @@ func call[T any](ctx context.Context, c *Client, message controlRequest) (T, err
 			Message:    failure.Message,
 		}
 	}
+	if response.StatusCode == http.StatusNoContent {
+		return result, nil
+	}
 	err = json.NewDecoder(response.Body).Decode(&result)
 	return result, err
 }
 
-func (c *Client) Claim(ctx context.Context, key string, command types.Command) (types.Result, error) {
-	return call[types.Result](ctx, c, controlRequest{
+func (c *Client) Claim(ctx context.Context, key string, command types.Command) (types.SandboxDelivery, error) {
+	return call[types.SandboxDelivery](ctx, c, controlRequest{
 		Method: "POST",
 		Path:   "/v1/sandboxes",
 		Key:    key,
@@ -157,67 +160,90 @@ func (c *Client) Claim(ctx context.Context, key string, command types.Command) (
 	})
 }
 
-func (c *Client) Change(ctx context.Context, id, key string, command types.Command) (types.Result, error) {
-	if command.Action == types.ActionRelease {
-		return call[types.Result](ctx, c, controlRequest{
-			Method: "DELETE",
-			Path:   "/v1/sandboxes/" + url.PathEscape(id),
-			Key:    key,
-			Body:   command,
-		})
-	}
-	return call[types.Result](ctx, c, controlRequest{
+func (c *Client) Configure(ctx context.Context, id, key string, command types.Command) (types.Sandbox, error) {
+	command.Action = types.ActionConfigure
+	return call[types.Sandbox](ctx, c, controlRequest{
 		Method: "POST",
-		Path:   "/v1/sandboxes/" + url.PathEscape(id) + "/" + url.PathEscape(command.Action),
+		Path:   "/v1/sandboxes/" + url.PathEscape(id) + "/configure",
 		Key:    key,
 		Body:   command,
 	})
 }
 
-func (c *Client) Configure(ctx context.Context, id, key string, command types.Command) (types.Result, error) {
-	command.Action = types.ActionConfigure
-	return c.Change(ctx, id, key, command)
-}
-
-func (c *Client) Renew(ctx context.Context, id, key string, command types.Command) (types.Result, error) {
+func (c *Client) Renew(ctx context.Context, id, key string, command types.Command) (types.Sandbox, error) {
 	command.Action = types.ActionRenew
-	return c.Change(ctx, id, key, command)
-}
-
-func (c *Client) Checkpoint(ctx context.Context, id, key string) (types.Result, error) {
-	return c.Change(ctx, id, key, types.Command{
-		Action: types.ActionCheckpoint,
+	return call[types.Sandbox](ctx, c, controlRequest{
+		Method: "POST",
+		Path:   "/v1/sandboxes/" + url.PathEscape(id) + "/renew",
+		Key:    key,
+		Body:   command,
 	})
 }
 
-func (c *Client) Pause(ctx context.Context, id, key string) (types.Result, error) {
-	return c.Change(ctx, id, key, types.Command{
-		Action: types.ActionPause,
+func (c *Client) Checkpoint(ctx context.Context, id, key string) (types.Checkpoint, error) {
+	return call[types.Checkpoint](ctx, c, controlRequest{
+		Method: "POST",
+		Path:   "/v1/sandboxes/" + url.PathEscape(id) + "/checkpoint",
+		Key:    key,
+		Body: types.Command{
+			Action: types.ActionCheckpoint,
+		},
 	})
 }
 
-func (c *Client) Resume(ctx context.Context, id, key string) (types.Result, error) {
-	return c.Change(ctx, id, key, types.Command{
-		Action: types.ActionResume,
+func (c *Client) Pause(ctx context.Context, id, key string) (types.Sandbox, error) {
+	return call[types.Sandbox](ctx, c, controlRequest{
+		Method: "POST",
+		Path:   "/v1/sandboxes/" + url.PathEscape(id) + "/pause",
+		Key:    key,
+		Body: types.Command{
+			Action: types.ActionPause,
+		},
 	})
 }
 
-func (c *Client) Rollback(ctx context.Context, id, key, checkpointID string) (types.Result, error) {
-	return c.Change(ctx, id, key, types.Command{
-		Action:       types.ActionRollback,
-		CheckpointID: checkpointID,
+func (c *Client) Resume(ctx context.Context, id, key string) (types.Sandbox, error) {
+	return call[types.Sandbox](ctx, c, controlRequest{
+		Method: "POST",
+		Path:   "/v1/sandboxes/" + url.PathEscape(id) + "/resume",
+		Key:    key,
+		Body: types.Command{
+			Action: types.ActionResume,
+		},
 	})
 }
 
-func (c *Client) Release(ctx context.Context, id, key string) (types.Result, error) {
-	return c.Change(ctx, id, key, types.Command{
-		Action: types.ActionRelease,
+func (c *Client) Rollback(ctx context.Context, id, key, checkpointID string) (types.Sandbox, error) {
+	return call[types.Sandbox](ctx, c, controlRequest{
+		Method: "POST",
+		Path:   "/v1/sandboxes/" + url.PathEscape(id) + "/rollback",
+		Key:    key,
+		Body: types.Command{
+			Action:       types.ActionRollback,
+			CheckpointID: checkpointID,
+		},
 	})
 }
 
-func (c *Client) Fork(ctx context.Context, id, key string, command types.Command) (types.Result, error) {
+func (c *Client) Release(ctx context.Context, id, key string) (types.Sandbox, error) {
+	return call[types.Sandbox](ctx, c, controlRequest{
+		Method: "DELETE",
+		Path:   "/v1/sandboxes/" + url.PathEscape(id),
+		Key:    key,
+		Body: types.Command{
+			Action: types.ActionRelease,
+		},
+	})
+}
+
+func (c *Client) Fork(ctx context.Context, id, key string, command types.Command) (types.ForkDelivery, error) {
 	command.Action = types.ActionFork
-	return c.Change(ctx, id, key, command)
+	return call[types.ForkDelivery](ctx, c, controlRequest{
+		Method: "POST",
+		Path:   "/v1/sandboxes/" + url.PathEscape(id) + "/fork",
+		Key:    key,
+		Body:   command,
+	})
 }
 
 func (c *Client) Status(ctx context.Context) (types.NodeStatus, error) {
@@ -248,15 +274,9 @@ func (c *Client) Get(ctx context.Context, id string) (types.Sandbox, error) {
 	})
 }
 
-func (c *Client) Operation(ctx context.Context, id string) (types.Operation, error) {
-	return call[types.Operation](ctx, c, controlRequest{
-		Method: "GET",
-		Path:   "/v1/operations/" + url.PathEscape(id),
-	})
-}
-
-func (c *Client) ForkCheckpoint(ctx context.Context, id, key string, command types.Command) (types.Result, error) {
-	return call[types.Result](ctx, c, controlRequest{
+func (c *Client) ForkCheckpoint(ctx context.Context, id, key string, command types.Command) (types.ForkDelivery, error) {
+	command.Action = types.ActionFork
+	return call[types.ForkDelivery](ctx, c, controlRequest{
 		Method: "POST",
 		Path:   "/v1/checkpoints/" + url.PathEscape(id) + "/fork",
 		Key:    key,
@@ -264,19 +284,19 @@ func (c *Client) ForkCheckpoint(ctx context.Context, id, key string, command typ
 	})
 }
 
-func (c *Client) DeleteCheckpoint(ctx context.Context, id, key string) (types.Result, error) {
-	return call[types.Result](ctx, c, controlRequest{
+func (c *Client) DeleteCheckpoint(ctx context.Context, id, key string) error {
+	_, err := call[struct{}](ctx, c, controlRequest{
 		Method: "DELETE",
 		Path:   "/v1/checkpoints/" + url.PathEscape(id),
 		Key:    key,
 	})
+	return err
 }
 
-// Build admits a golden-snapshot build from an image digest and shape. The
-// completed operation delivers the published snapshot as its checkpoint.
-func (c *Client) Build(ctx context.Context, key string, command types.Command) (types.Result, error) {
-	command.Action = "build"
-	return call[types.Result](ctx, c, controlRequest{
+// Build synchronously builds and publishes a golden snapshot from an image digest and shape.
+func (c *Client) Build(ctx context.Context, key string, command types.Command) (types.Checkpoint, error) {
+	command.Action = types.ActionBuild
+	return call[types.Checkpoint](ctx, c, controlRequest{
 		Method: "POST",
 		Path:   "/v1/builds",
 		Key:    key,

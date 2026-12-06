@@ -59,7 +59,7 @@ func guestControl(ctx context.Context, resource loomtypes.Resource, port int, co
 	case "resource_exhausted", "exec_ledger_capacity_exhausted":
 		reason = errs.ErrExhausted
 	case "not_found":
-		reason = errs.ErrManualRecovery
+		reason = errs.ErrIncompatible
 	case "invalid":
 		if method == "exec" {
 			reason = errs.ErrInvalid
@@ -130,7 +130,7 @@ func (Client) Exec(ctx context.Context, resource loomtypes.Resource, key, comman
 		},
 	})
 	if err != nil {
-		if errors.Is(err, errs.ErrUnknown) || errors.Is(err, errs.ErrConflict) || errors.Is(err, errs.ErrExhausted) || errors.Is(err, errs.ErrManualRecovery) || errors.Is(err, errs.ErrInvalid) {
+		if errors.Is(err, errs.ErrUnknown) || errors.Is(err, errs.ErrConflict) || errors.Is(err, errs.ErrExhausted) || errors.Is(err, errs.ErrIncompatible) || errors.Is(err, errs.ErrInvalid) {
 			return err
 		}
 		return fmt.Errorf("%w: guest keyed execution completion unconfirmed", errs.ErrUnknown)

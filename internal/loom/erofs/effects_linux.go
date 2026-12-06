@@ -3,6 +3,7 @@ package erofs
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -11,6 +12,15 @@ import (
 	"github.com/woxQAQ/haven/internal/fsutil"
 	"github.com/woxQAQ/haven/internal/loom/storage"
 )
+
+// ImportWork carries one import plan and its prepared directory identities
+// through explicit staging and materialization effects.
+type ImportWork struct {
+	StateRoot   string
+	OperationID string
+	Plan        ImageImportPlan
+	Boundary    ImageImportBoundary
+}
 
 type (
 	ImageLayerProof struct {
@@ -345,4 +355,48 @@ func (proof ImageImportProof) Publish(ctx context.Context, state, operation stri
 		return err
 	}
 	return errors.Join(fsutil.SyncDir(parent), fsutil.SyncDir(boundary.Path), ctx.Err())
+}
+
+// VerifyCacheWitness checks that the landed cache directory and receipt files
+// on disk still match the recorded witness metadata.
+func VerifyCacheWitness(ctx context.Context, state string, witness ImageCacheWitness) error {
+	cache, err := loadLayerCache(state, witness.Cache.Builder, witness.Cache.DiffID)
+	if err != nil {
+		return err
+	}
+	if !reflect.DeepEqual(cache, witness.Cache) {
+		return fmt.Errorf("cache receipt changed")
+	}
+	expected := filepath.Join(state, "layer-cache", cache.Builder[7:], cache.DiffID[7:])
+	if witness.Path != expected || witness.PhysicalBytes <= 0 {
+		return fmt.Errorf("cache ownership path or charge changed")
+	}
+	var bytes int64
+	for path, identity := range map[string]fsutil.FileIdentity{
+		expected:                               witness.Directory,
+		filepath.Join(expected, "layer.erofs"): witness.Data,
+		filepath.Join(expected, "layer.json"):  witness.Receipt,
+	} {
+		info, err := os.Lstat(path)
+		if err != nil {
+			return err
+		}
+		if fsutil.IdentityOf(info) != identity {
+			return fmt.Errorf("cache ownership inode changed")
+		}
+		if info.Mode().IsRegular() {
+			bytes += info.Size()
+		}
+	}
+	if bytes != witness.PhysicalBytes {
+		return fmt.Errorf("cache physical size changed")
+	}
+	hash, err := fsutil.DigestFileContext(ctx, filepath.Join(expected, "layer.json"))
+	if err != nil {
+		return err
+	}
+	if hash != witness.ReceiptSHA256 {
+		return fmt.Errorf("cache receipt bytes changed")
+	}
+	return nil
 }

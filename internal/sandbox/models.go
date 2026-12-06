@@ -1,0 +1,206 @@
+// Package sandbox owns Haven's resource-centric control plane for sandboxes,
+// VMs, snapshots, warm pool targets, builds, forks, and reconciliation.
+package sandbox
+
+import (
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"net/netip"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/fsutil"
+	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
+	"github.com/woxQAQ/haven/internal/sandbox/internal/dbgen"
+	"github.com/woxQAQ/haven/types"
+)
+
+// WarmTarget configures desired ready warm VM count for one (tenant, snapshot) pair.
+type WarmTarget struct {
+	TenantID   string `json:"tenant" yaml:"tenant" mapstructure:"tenant"`
+	SnapshotID string `json:"snapshot" yaml:"snapshot" mapstructure:"snapshot"`
+	Target     int    `json:"target" yaml:"target" mapstructure:"target"`
+}
+
+// SnapshotManifest records the immutable disk/RAM files, shape, image digest,
+// and host compatibility of a published or sleep snapshot.
+type SnapshotManifest struct {
+	Format        int                 `json:"format"`
+	ID            string              `json:"id"`
+	TenantID      string              `json:"tenant_id"`
+	Image         string              `json:"image"`
+	Shape         types.Shape         `json:"shape"`
+	Compatibility string              `json:"compatibility"`
+	Directory     fsutil.FileIdentity `json:"directory"`
+	Files         map[string]string   `json:"files"`
+	CreatedAt     time.Time           `json:"created_at"`
+}
+
+// VMRecord is the decoded database representation of one physical VM.
+type VMRecord struct {
+	ID                string
+	Slot              int
+	TenantID          string
+	SandboxID         string
+	PoolSnapshotID    string
+	Purpose           string
+	State             string
+	Generation        int64
+	Instance          string
+	Directory         string
+	ImageDigest       string
+	Shape             types.Shape
+	HostBytes         int64
+	HostMemoryMiB     int64
+	HostVCPUs         int64
+	BackingSnapshotID string
+	MemoryPath        string
+	MemoryDigest      string
+	NetworkMode       string
+	NetworkPolicy     *loomtypes.NetworkPolicy
+	QuarantineReason  string
+	CreatedAt         time.Time
+}
+
+// Resource builds Loom's explicit execution resource for vm under stateDir.
+func (vm VMRecord) Resource(stateDir string) loomtypes.Resource {
+	imageDir := filepath.Join(stateDir, "images", strings.TrimPrefix(vm.ImageDigest, "sha256:"))
+	disk := filepath.Join(vm.Directory, "disks", "upper.raw")
+	restoreDir := ""
+	if vm.MemoryPath != "" {
+		restoreDir = filepath.Dir(vm.MemoryPath)
+		disk = filepath.Join(filepath.Dir(restoreDir), "disk.raw")
+	}
+	return loomtypes.Resource{
+		VMID:         vm.ID,
+		Instance:     vm.Instance,
+		Dir:          vm.Directory,
+		Disk:         disk,
+		RunDir:       filepath.Join(vm.Directory, "runs", vm.Instance),
+		RestoreDir:   restoreDir,
+		ImageDir:     imageDir,
+		NetworkToken: "net-" + strings.TrimPrefix(vm.ID, "vm-"),
+		Slot:         vm.Slot,
+		Config: loomtypes.Config{
+			Image: vm.ImageDigest,
+			Shape: vm.Shape,
+		},
+	}
+}
+
+// DirectNetworkPolicy validates and converts a public direct Policy into Loom's
+// canonical IPv4 network policy.
+func DirectNetworkPolicy(policy types.Policy) (*loomtypes.NetworkPolicy, error) {
+	if policy.Mode != types.PolicyModeDirect || len(policy.AllowedHosts) != 0 {
+		return nil, errs.InvalidInput("direct mode requires IPv4 CIDRs without hostname rules")
+	}
+	limit := policy.MaxConnections
+	if limit == 0 {
+		limit = 256
+	}
+	if limit < 1 || limit > 65535 || len(policy.AllowedCIDRs) > 256 {
+		return nil, errs.InvalidInput("invalid direct connection budget")
+	}
+	seen := map[netip.Prefix]bool{}
+	for _, raw := range policy.AllowedCIDRs {
+		prefix, err := netip.ParsePrefix(raw)
+		if err != nil || !prefix.Addr().Is4() || prefix != prefix.Masked() || prefix.String() != raw || seen[prefix] {
+			return nil, errs.InvalidInput("direct mode requires unique canonical IPv4 CIDRs")
+		}
+		seen[prefix] = true
+	}
+	result := &loomtypes.NetworkPolicy{
+		Version:        1,
+		AllowedCIDRs:   append([]string(nil), policy.AllowedCIDRs...),
+		MaxConnections: limit,
+	}
+	return result, loomtypes.ValidateNetworkPolicy(result)
+}
+
+func decodeVMRow(row dbgen.Vm) (VMRecord, error) {
+	createdAt, _ := time.Parse(time.RFC3339Nano, row.CreatedAt)
+	var netPolicy *loomtypes.NetworkPolicy
+	if len(row.NetworkPolicy) > 0 {
+		var p loomtypes.NetworkPolicy
+		if err := json.Unmarshal(row.NetworkPolicy, &p); err != nil {
+			return VMRecord{}, fmt.Errorf("decode vm %s network policy: %w", row.ID, err)
+		}
+		netPolicy = &p
+	}
+	return VMRecord{
+		ID:             row.ID,
+		Slot:           int(row.Slot),
+		TenantID:       row.TenantID,
+		SandboxID:      row.SandboxID,
+		PoolSnapshotID: row.PoolSnapshotID,
+		Purpose:        row.Purpose,
+		State:          row.State,
+		Generation:     row.Generation,
+		Instance:       row.Instance,
+		Directory:      row.Directory,
+		ImageDigest:    row.ImageDigest,
+		Shape: types.Shape{
+			VCPUs:     int(row.Vcpus),
+			MemoryMiB: row.MemoryMib,
+			DiskMiB:   row.DiskMib,
+		},
+		HostBytes:         row.HostBytes,
+		HostMemoryMiB:     row.HostMemoryMib,
+		HostVCPUs:         row.HostVcpus,
+		BackingSnapshotID: row.BackingSnapshotID,
+		MemoryPath:        row.MemoryPath,
+		MemoryDigest:      row.MemoryDigest,
+		NetworkMode:       row.NetworkMode,
+		NetworkPolicy:     netPolicy,
+		QuarantineReason:  row.QuarantineReason,
+		CreatedAt:         createdAt,
+	}, nil
+}
+
+func decodeSnapshotManifest(blob []byte) (SnapshotManifest, error) {
+	var m SnapshotManifest
+	if len(blob) == 0 {
+		return m, fmt.Errorf("snapshot manifest absent")
+	}
+	if err := json.Unmarshal(blob, &m); err != nil {
+		return m, fmt.Errorf("decode snapshot manifest: %w", err)
+	}
+	return m, nil
+}
+
+func newID(prefix string) string {
+	var raw [16]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		panic(err)
+	}
+	return prefix + hex.EncodeToString(raw[:])
+}
+
+func hashBytes(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
+func validateShape(shape types.Shape) error {
+	if shape.VCPUs < 1 || shape.VCPUs > 64 || shape.MemoryMiB < 64 || shape.MemoryMiB > 262144 || shape.DiskMiB < 16 || shape.DiskMiB > 1048576 {
+		return errs.InvalidInput("shape dimensions out of bounds")
+	}
+	return nil
+}
+
+func runtimeHostBytes(shape types.Shape) int64 {
+	return (shape.DiskMiB << 20) + (64 << 20)
+}
+
+func runtimeHostMemoryMiB(shape types.Shape) int64 {
+	return shape.MemoryMiB + 64
+}
+
+func snapshotStorageMiB(shape types.Shape) int64 {
+	return shape.DiskMiB + shape.MemoryMiB
+}

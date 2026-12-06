@@ -8,30 +8,15 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/woxQAQ/haven/internal/auth"
 	"github.com/woxQAQ/haven/internal/egress"
 	"github.com/woxQAQ/haven/internal/errs"
-	"github.com/woxQAQ/haven/internal/loom/guest"
 	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
 )
 
 func (ps *ProxySockets) proxyResource(ctx context.Context, binding egress.Binding) (loomtypes.Resource, error) {
-	sandbox, err := ps.catalog.Get(ctx, auth.Principal{
-		Root: true,
-	}, binding.SandboxID)
+	resource, err := ps.catalog.VMForProxyBinding(ctx, binding.SandboxID, binding.TenantID, binding.VSockPath)
 	if err != nil {
 		return loomtypes.Resource{}, err
-	}
-	if sandbox.TenantID != binding.TenantID || sandbox.VMID == "" {
-		return loomtypes.Resource{}, fmt.Errorf("%w: proxy binding ownership changed", errs.ErrConflict)
-	}
-	source, err := ps.catalog.ReadyInstanceForData(ctx, sandbox)
-	if err != nil {
-		return loomtypes.Resource{}, err
-	}
-	resource := source.Input.Resource
-	if guest.Socket(resource) != binding.VSockPath {
-		return resource, fmt.Errorf("%w: proxy runtime path changed", errs.ErrConflict)
 	}
 	observation, err := ps.backend.Inspect(ctx, resource)
 	if err != nil {

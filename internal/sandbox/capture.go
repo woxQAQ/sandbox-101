@@ -2,86 +2,307 @@ package sandbox
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
+	"time"
 
 	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/fsutil"
+	"github.com/woxQAQ/haven/internal/loom/storage"
 	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
-	"github.com/woxQAQ/haven/internal/machine"
+	"github.com/woxQAQ/haven/internal/sandbox/internal/dbgen"
 	"github.com/woxQAQ/haven/internal/store"
-	"github.com/woxQAQ/haven/internal/workflow"
+	"github.com/woxQAQ/haven/internal/tenant"
 )
 
-type captureBackend interface {
-	machine.InstanceInspector
-
-	loomtypes.SnapshotCompatibility
-	// Pause suspends guest execution before capture.
-	Pause(ctx context.Context, resource loomtypes.Resource) error
-	// Unpause continues guest execution after a pause.
-	Unpause(ctx context.Context, resource loomtypes.Resource) error
-	// Capture writes the paused VM state to the supplied directory.
-	Capture(ctx context.Context, resource loomtypes.Resource, directory string) error
+type captureParams struct {
+	VM              VMRecord
+	TenantID        string
+	SourceSandboxID string
+	Published       bool
+	CheckQuota      bool
+	ResumeAfter     bool
 }
 
-// Captures freezes source custody and peak responsibility before pausing, then
-// resumes the source before completing durable snapshot publication.
-type Captures struct {
-	store       store.Handle
-	ctx         context.Context
-	steps       machine.VMSteps[machine.CaptureStep]
-	captureSlot chan struct{}
-	lifetime    *workflow.Lifetime
-	dispatcher  *workflow.Dispatcher
-	backend     captureBackend
-	safetyBytes int64
-	faultPoint  func(string) error
+type captureResult struct {
+	Snapshot   dbgen.Snapshot
+	Manifest   SnapshotManifest
+	ReleasePin func()
 }
 
-type capturesDependencies struct {
-	machine.VMExecution
-
-	Lifetime *workflow.Lifetime
-	Backend  captureBackend
-}
-
-type capturesOptions struct {
-	SafetyBytes int64
-	Fault       func(string) error
-}
-
-func newCaptures(state *store.State, dependencies capturesDependencies, options capturesOptions) *Captures {
-	return &Captures{
-		store: state.Handle(),
-		ctx:   dependencies.Dispatcher.Context(),
-		steps: machine.VMSteps[machine.CaptureStep]{
-			VMLifecycleLocks: dependencies.LifecycleLocks,
-			Load: func(ctx context.Context, id string) (machine.CaptureStep, error) {
-				return machine.LoadCapture(ctx, state.Database(), id)
-			},
-		},
-		captureSlot: make(chan struct{}, 1),
-		lifetime:    dependencies.Lifetime,
-		dispatcher:  dependencies.Dispatcher,
-		backend:     dependencies.Backend,
-		safetyBytes: options.SafetyBytes,
-		faultPoint:  options.Fault,
+// captureVM pauses vm, captures VMM state and writable disk inside Loom's
+// isolated CaptureBoundary, seals and atomically publishes the snapshot under
+// <stateDir>/snapshots/<snapID>, and commits its ready DB record.
+//
+// The returned snapshot stays pinned in s.pins until the caller invokes
+// result.ReleasePin, preventing background GC from collecting an unpublished
+// snapshot before Pause or Fork finishes adopting it.
+func (s *Service) captureVM(ctx context.Context, params captureParams) (result captureResult, err error) {
+	vm := params.VM
+	snapID := newID("snap-")
+	opID := newID("op-")
+	snapDir := filepath.Join(s.stateDir, "snapshots", snapID)
+	rawDir := filepath.Join(vm.Directory, "capture", opID)
+	storageMiB := snapshotStorageMiB(vm.Shape)
+	estHostBytes := (storageMiB << 20) + (64 << 20)
+	now := time.Now().UTC()
+	publishedInt := int64(0)
+	if params.Published {
+		publishedInt = 1
 	}
-}
 
-func (c *Captures) fault(point string) error {
-	if c.faultPoint != nil {
-		return c.faultPoint(point)
+	releasePin := s.pins.Acquire(snapID)
+	transferPin := false
+	defer func() {
+		if !transferPin {
+			releasePin()
+		}
+	}()
+
+	if err = store.WithWriteTxIf(ctx, s.database, s.admissionGate.Check, func(tx *sql.Tx) error {
+		if params.CheckQuota {
+			if err := tenant.CheckBudget(ctx, tx, params.TenantID, tenant.Usage{
+				StorageMiB: storageMiB,
+			}); err != nil {
+				return err
+			}
+		}
+		if err := s.checkHostBudgetInTx(ctx, tx, store.HostBound{
+			Bytes: estHostBytes,
+		}); err != nil {
+			return err
+		}
+		return store.RequireOne(dbgen.New(tx).InsertSnapshot(ctx, dbgen.InsertSnapshotParams{
+			ID:              snapID,
+			TenantID:        params.TenantID,
+			SourceSandboxID: params.SourceSandboxID,
+			State:           "capturing",
+			Published:       publishedInt,
+			Directory:       snapDir,
+			RawDir:          rawDir,
+			Manifest:        nil,
+			StorageMib:      storageMiB,
+			HostBytes:       estHostBytes,
+			CreatedAt:       now.Format(time.RFC3339Nano),
+		}))
+	}); err != nil {
+		return captureResult{}, err
 	}
-	return nil
-}
 
-func (c *Captures) validateStep(step machine.ResourceStep) error {
-	return machine.ValidateResourceStep(c.store.Directory, step)
-}
-
-func (c *Captures) Resume(id string) (bool, error) {
-	if c.store.ManualRecovery {
-		return false, fmt.Errorf("%w: manual recovery mode cannot resume capture", errs.ErrManualRecovery)
+	cleanupFailed := func() {
+		bg := context.Background()
+		_ = store.WithWriteTx(bg, s.database, func(tx *sql.Tx) error {
+			_, markErr := dbgen.New(tx).MarkSnapshotDeleting(bg, snapID)
+			return markErr
+		})
+		errRaw := storage.SafeRemoveTree(bg, filepath.Join(s.stateDir, "vms"), rawDir)
+		errFinal := storage.SafeRemoveTree(bg, filepath.Join(s.stateDir, "snapshots"), snapDir)
+		if errRaw == nil && errFinal == nil {
+			_ = store.WithWriteTx(bg, s.database, func(tx *sql.Tx) error {
+				_, delErr := dbgen.New(tx).DeleteSnapshot(bg, snapID)
+				return delErr
+			})
+		}
 	}
-	return c.steps.Resume(c.ctx, id, c.runCapture)
+
+	resource := vm.Resource(s.stateDir)
+	if err = os.MkdirAll(filepath.Join(resource.Dir, "capture"), 0o711); err != nil {
+		cleanupFailed()
+		return captureResult{}, err
+	}
+	boundary, err := storage.PrepareCapture(resource, opID)
+	if err != nil {
+		cleanupFailed()
+		return captureResult{}, err
+	}
+	captureLeaf := filepath.Join(boundary.Path, "ch")
+	type captureWriterPreparer interface {
+		PrepareCaptureWriter(resource loomtypes.Resource, dst string) error
+	}
+	if preparer, ok := s.backend.(captureWriterPreparer); ok {
+		if err = preparer.PrepareCaptureWriter(resource, captureLeaf); err != nil {
+			cleanupFailed()
+			return captureResult{}, err
+		}
+	}
+
+	if err = s.fault("capture.pause"); err != nil {
+		cleanupFailed()
+		return captureResult{}, err
+	}
+	if err = s.backend.Pause(ctx, resource); err != nil {
+		cleanupFailed()
+		return captureResult{}, err
+	}
+	paused := true
+	unpause := func() error {
+		if !paused {
+			return nil
+		}
+		paused = false
+		return s.backend.Unpause(context.WithoutCancel(ctx), resource)
+	}
+	defer func() {
+		if paused && (params.ResumeAfter || err != nil) {
+			_ = unpause()
+		}
+	}()
+
+	if err = s.fault("capture.vm"); err != nil {
+		cleanupFailed()
+		return captureResult{}, err
+	}
+	if err = s.backend.Capture(ctx, resource, captureLeaf); err != nil {
+		cleanupFailed()
+		return captureResult{}, err
+	}
+	diskDest := filepath.Join(boundary.Path, "publication", "disk.raw")
+	if err = fsutil.CopyFile(resource.Disk, diskDest, 0o600); err != nil {
+		cleanupFailed()
+		return captureResult{}, err
+	}
+	if params.ResumeAfter {
+		if err = unpause(); err != nil {
+			cleanupFailed()
+			return captureResult{}, err
+		}
+	}
+
+	if err = boundary.Materialize(vm.Shape.MemoryMiB); err != nil {
+		cleanupFailed()
+		return captureResult{}, err
+	}
+	pubDir := filepath.Join(boundary.Path, "publication")
+	if err = storage.ValidateCOWTopology(filepath.Join(pubDir, "ch"), uint64(vm.Shape.MemoryMiB)<<20); err != nil {
+		cleanupFailed()
+		return captureResult{}, fmt.Errorf("%w: %v", errs.ErrIncompatible, err)
+	}
+	files, err := storage.HashTree(pubDir)
+	if err != nil {
+		cleanupFailed()
+		return captureResult{}, err
+	}
+	if !storage.CompleteCaptureFiles(files) {
+		cleanupFailed()
+		return captureResult{}, fmt.Errorf("%w: incomplete capture artifact set", errs.ErrIncompatible)
+	}
+
+	manifest := SnapshotManifest{
+		Format:        1,
+		ID:            snapID,
+		TenantID:      params.TenantID,
+		Image:         vm.ImageDigest,
+		Shape:         vm.Shape,
+		Compatibility: s.backend.Compatibility(),
+		Directory:     boundary.SnapshotDirIdentity,
+		Files:         files,
+		CreatedAt:     now,
+	}
+	manifestBytes := store.MarshalDoc(manifest)
+	if err = boundary.SealPublication(pubDir, manifestBytes); err != nil {
+		cleanupFailed()
+		return captureResult{}, fmt.Errorf("seal snapshot %s: %w", snapID, err)
+	}
+	if err = os.MkdirAll(filepath.Join(s.stateDir, "snapshots"), 0o700); err != nil {
+		cleanupFailed()
+		return captureResult{}, fmt.Errorf("ensure snapshots dir: %w", err)
+	}
+	if err = boundary.Publish(snapDir); err != nil {
+		cleanupFailed()
+		return captureResult{}, fmt.Errorf("publish snapshot %s: %w", snapID, err)
+	}
+	actualBytes := snapshotDirBytes(snapDir)
+	if err = store.WithWriteTx(ctx, s.database, func(tx *sql.Tx) error {
+		return store.RequireOne(dbgen.New(tx).MarkSnapshotReady(ctx, dbgen.MarkSnapshotReadyParams{
+			Published: publishedInt,
+			Manifest:  manifestBytes,
+			HostBytes: actualBytes,
+			ID:        snapID,
+		}))
+	}); err != nil {
+		cleanupFailed()
+		return captureResult{}, err
+	}
+
+	// Best-effort removal of raw capture directory once snapshot is published.
+	_ = storage.SafeRemoveTree(ctx, filepath.Join(s.stateDir, "vms"), rawDir)
+
+	row, err := dbgen.New(s.database).GetSnapshot(ctx, snapID)
+	if err != nil {
+		return captureResult{}, err
+	}
+	transferPin = true
+	return captureResult{
+		Snapshot:   row,
+		Manifest:   manifest,
+		ReleasePin: releasePin,
+	}, nil
+}
+
+// cleanupSnapshot removes an unreferenced deleting/unpublished snapshot from
+// disk and SQLite. It refuses deletion while in-process clone pins or
+// non-terminated paused sandboxes still reference the snapshot. Running VMs
+// retain their own POSIX hardlink to memory-ranges and stay independent.
+func (s *Service) cleanupSnapshot(ctx context.Context, snap dbgen.Snapshot) (bool, error) {
+	if s.pins.Pinned(snap.ID) {
+		return false, nil
+	}
+	inUse, err := store.WithReadTx(ctx, s.database, func(tx *sql.Tx) (bool, error) {
+		sbCount, err := dbgen.New(tx).CountSandboxesUsingSnapshot(ctx, snap.ID)
+		if err != nil {
+			return false, err
+		}
+		return sbCount > 0, nil
+	})
+	if err != nil {
+		return false, err
+	}
+	if inUse {
+		return false, nil
+	}
+	if snap.RawDir != "" {
+		if err := storage.SafeRemoveTree(ctx, filepath.Join(s.stateDir, "vms"), snap.RawDir); err != nil {
+			return false, err
+		}
+	}
+	if snap.Directory != "" {
+		if err := storage.SafeRemoveTree(ctx, filepath.Join(s.stateDir, "snapshots"), snap.Directory); err != nil {
+			return false, err
+		}
+	}
+	if err := store.WithWriteTx(ctx, s.database, func(tx *sql.Tx) error {
+		q := dbgen.New(tx)
+		sbCount, err := q.CountSandboxesUsingSnapshot(ctx, snap.ID)
+		if err != nil {
+			return err
+		}
+		if sbCount > 0 || s.pins.Pinned(snap.ID) {
+			return errs.ErrConflict
+		}
+		_, err = q.DeleteSnapshot(ctx, snap.ID)
+		return err
+	}); err != nil {
+		if errors.Is(err, errs.ErrConflict) {
+			return false, nil
+		}
+		return false, err
+	}
+	return true, nil
+}
+
+func snapshotDirBytes(root string) int64 {
+	var total int64
+	_ = filepath.WalkDir(root, func(_ string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
+		}
+		if info, statErr := d.Info(); statErr == nil && info.Mode().IsRegular() {
+			total += info.Size()
+		}
+		return nil
+	})
+	return total
 }

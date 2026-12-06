@@ -41,13 +41,13 @@ func TestEnsureSandboxTokenCreatesOnceVerifiesDigestAndRejectsTraversal(t *testi
 	if _, err = creds.EnsureSandboxToken("sandbox_1", auth.TokenDigest(first)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = creds.EnsureSandboxToken("sandbox_1", auth.TokenDigest("foreign")); !errors.Is(err, errs.ErrManualRecovery) {
+	if _, err = creds.EnsureSandboxToken("sandbox_1", auth.TokenDigest("foreign")); !errors.Is(err, store.ErrRecovery) {
 		t.Fatalf("replaced credential file accepted: %v", err)
 	}
 	if err = os.Remove(filepath.Join(creds.Directory(), "sandboxes", "sandbox_1")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = creds.EnsureSandboxToken("sandbox_1", auth.TokenDigest(first)); !errors.Is(err, errs.ErrManualRecovery) {
+	if _, err = creds.EnsureSandboxToken("sandbox_1", auth.TokenDigest(first)); !errors.Is(err, store.ErrRecovery) {
 		t.Fatalf("missing committed token reissued: %v", err)
 	}
 	if _, err = creds.EnsureSandboxToken("sandbox_2", ""); err != nil {
@@ -103,7 +103,7 @@ func TestSecretVersionsFreezeDescriptorsCapPerTenantAndDeleteSafely(t *testing.T
 	if _, err = creds.ReadSecretVersion(version); err == nil {
 		t.Fatal("public credential file accepted")
 	}
-	if err = creds.DeleteSecretVersion(version); !errors.Is(err, errs.ErrManualRecovery) {
+	if err = creds.DeleteSecretVersion(version); !errors.Is(err, store.ErrRecovery) {
 		t.Fatalf("delete accepted non-private file: %v", err)
 	}
 	if err = os.Chmod(path, 0o600); err != nil {

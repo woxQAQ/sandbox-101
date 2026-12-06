@@ -11,13 +11,11 @@ import (
 	"net"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/woxQAQ/haven/internal/fsutil"
 	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
 )
 
@@ -41,18 +39,7 @@ func TestHostPolicyRootlessNetwork(t *testing.T) {
 		Slot:         2,
 	}
 	m := Manager{
-		UID:            0,
-		HostPolicyPath: filepath.Join(dir, "host-policy.json"),
-	}
-	if err := fsutil.WriteJSON(
-		m.HostPolicyPath,
-		HostPolicy{
-			Version:       1,
-			StorageQuota:  true,
-			NetworkQuotas: true,
-		},
-	); err != nil {
-		t.Fatal(err)
+		UID: 0,
 	}
 	rootlessWrite(t, "/proc/sys/net/ipv4/ip_forward", "1")
 	rootlessNFT(t, "", `table inet sandbox_engine {

@@ -6,7 +6,7 @@ import (
 	"sync"
 
 	"github.com/woxQAQ/haven/internal/errs"
-	"github.com/woxQAQ/haven/internal/workflow"
+	"github.com/woxQAQ/haven/internal/syncutil"
 )
 
 type closeWriter interface {
@@ -14,12 +14,13 @@ type closeWriter interface {
 	CloseWrite() error
 }
 
-// connectionIdentity pins the configuration that authorized a socket. Later
-// settings or instances cannot upgrade this socket's original admission.
+// connectionIdentity pins the VM instance and activation revision that
+// authorized a socket. Later configurations or instances cannot upgrade this
+// socket's original admission, while lease renewals keep ActiveRevision intact.
 type connectionIdentity struct {
-	SandboxID  string
-	Instance   string
-	Generation string
+	SandboxID      string
+	Instance       string
+	ActiveRevision int64
 }
 
 // trackedConnection wraps a tracked data-plane stream owned by one Connections tracker.
@@ -64,18 +65,16 @@ func (c *trackedConnection) CloseWrite() error {
 // registration with daemon shutdown so CloseAll snapshots every socket admitted
 // before the lifetime barrier.
 type Connections struct {
-	mu             sync.Mutex
-	lifetime       *workflow.Lifetime
-	manualRecovery bool
-	bySandbox      map[string]map[*trackedConnection]struct{}
+	mu        sync.Mutex
+	lifetime  *syncutil.Lifetime
+	bySandbox map[string]map[*trackedConnection]struct{}
 }
 
 // NewConnections creates a process-local connection tracker bound to lifetime.
-func NewConnections(lifetime *workflow.Lifetime, manualRecovery bool) *Connections {
+func NewConnections(lifetime *syncutil.Lifetime) *Connections {
 	return &Connections{
-		lifetime:       lifetime,
-		manualRecovery: manualRecovery,
-		bySandbox:      make(map[string]map[*trackedConnection]struct{}),
+		lifetime:  lifetime,
+		bySandbox: make(map[string]map[*trackedConnection]struct{}),
 	}
 }
 
@@ -83,7 +82,7 @@ func NewConnections(lifetime *workflow.Lifetime, manualRecovery bool) *Connectio
 func (c *Connections) Closing() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.lifetime.Closing() || c.manualRecovery
+	return c.lifetime.Closing()
 }
 
 // track atomically verifies the lifetime barrier, acquires one lifetime hold
@@ -91,7 +90,7 @@ func (c *Connections) Closing() bool {
 // identity. On failure conn is closed before returning.
 func (c *Connections) track(conn net.Conn, identity connectionIdentity) (*trackedConnection, error) {
 	c.mu.Lock()
-	if c.manualRecovery || !c.lifetime.Begin() {
+	if !c.lifetime.Begin() {
 		c.mu.Unlock()
 		_ = conn.Close()
 		return nil, fmt.Errorf("%w: Haven is closing", errs.ErrConflict)

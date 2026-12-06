@@ -10,7 +10,7 @@ import (
 	"github.com/spf13/pflag"
 
 	loader "github.com/woxQAQ/haven/internal/config"
-	"github.com/woxQAQ/haven/internal/supply"
+	"github.com/woxQAQ/haven/internal/sandbox"
 )
 
 // Daemon defines Haven daemon settings parsed from CLI flags, environment variables,
@@ -26,13 +26,11 @@ type Daemon struct {
 	TLSCert             string        `mapstructure:"tls-cert"`
 	TLSKey              string        `mapstructure:"tls-key"`
 	Backup              string        `mapstructure:"backup"`
-	RecoveryNote        string        `mapstructure:"recovery-note"`
 	LogLevel            string        `mapstructure:"log-level"`
 	LogFormat           string        `mapstructure:"log-format"`
 	CloudHypervisor     string        `mapstructure:"cloud-hypervisor"`
 	BuildReceipt        string        `mapstructure:"build-receipt"`
 	CgroupRoot          string        `mapstructure:"cgroup-root"`
-	HostPolicy          string        `mapstructure:"host-policy"`
 	IOMax               string        `mapstructure:"io-max"`
 	VMMUID              uint          `mapstructure:"vmm-uid"`
 	VMMGID              uint          `mapstructure:"vmm-gid"`
@@ -47,7 +45,7 @@ type Daemon struct {
 	GCInterval          time.Duration `mapstructure:"gc-interval"`
 	GCBatch             int           `mapstructure:"gc-batch"`
 
-	WarmTargets []supply.WarmTarget `mapstructure:"warm-targets"`
+	WarmTargets []sandbox.WarmTarget `mapstructure:"warm-targets"`
 }
 
 func parseConfig(args []string) (Daemon, error) {
@@ -65,18 +63,16 @@ func parseConfig(args []string) (Daemon, error) {
 	flags.String("socket", "/run/haven/management.sock", "local administration socket")
 	flags.String("listen", "127.0.0.1:7777", "business HTTP address")
 	flags.Bool("init", false, "explicitly initialize an empty state directory")
-	flags.String("mode", "serve", "serve, backup, restore-backup, recover, or doctor")
+	flags.String("mode", "serve", "serve, backup, restore-backup, or doctor")
 	flags.String("root-token-file", "", "business HTTP administrator bearer token file; this token creates the first tenant, while the local management socket authenticates by peer UID")
 	flags.String("tls-cert", "", "HTTP TLS certificate")
 	flags.String("tls-key", "", "HTTP TLS private key")
 	flags.String("backup", "", "offline backup input or output directory")
-	flags.String("recovery-note", "", "explicit metadata recovery review note")
 	flags.String("log-level", "info", "debug, info, warn, or error")
 	flags.String("log-format", "text", "text or json logs on stderr")
-	flags.String("cloud-hypervisor", "/usr/local/libexec/sandbox/cloud-hypervisor", "pinned Cloud Hypervisor binary")
+	flags.String("cloud-hypervisor", "/usr/local/libexec/haven/cloud-hypervisor", "pinned Cloud Hypervisor binary")
 	flags.String("build-receipt", "", "trusted CH build receipt (defaults to binary.json)")
 	flags.String("cgroup-root", "/sys/fs/cgroup/haven", "delegated cgroup v2 root")
-	flags.String("host-policy", "/etc/haven/host-policy.json", "host resource policy receipt")
 	flags.String("io-max", "", "explicit cgroup v2 io.max budget")
 	flags.Uint("vmm-uid", 65534, "unprivileged VMM UID")
 	flags.Uint("vmm-gid", 65534, "unprivileged VMM GID")
@@ -87,7 +83,7 @@ func parseConfig(args []string) (Daemon, error) {
 	flags.Duration("paused-ttl", 24*time.Hour, "maximum paused sandbox lease")
 	flags.Int("max-warm", 32, "per-snapshot warm pool ceiling")
 	warmTargets := flags.StringSlice("warm-targets", nil, "warm pool targets as TENANT/SNAPSHOT=COUNT (repeat --warm-target to append, --warm-target= to clear)")
-	flags.Duration("maintenance-interval", time.Second, "workflow, binding, lease and pool maintenance interval")
+	flags.Duration("maintenance-interval", time.Second, "binding, lease, gc and pool maintenance interval")
 	flags.Duration("gc-interval", time.Minute, "background collection interval (0 disables)")
 	flags.Int("gc-batch", 16, "maximum artifacts per collection pass")
 	flags.Int64("audit-max-bytes", 0, "egress audit segment rotation bound in bytes (0 selects 16 MiB)")
@@ -106,7 +102,7 @@ func parseConfig(args []string) (Daemon, error) {
 	if err := loader.Load(flags, "HAVEN", &result, decodeWarmTargets); err != nil {
 		return result, err
 	}
-	if result.Mode != "serve" && result.Mode != "backup" && result.Mode != "restore-backup" && result.Mode != "recover" && result.Mode != "doctor" {
+	if result.Mode != "serve" && result.Mode != "backup" && result.Mode != "restore-backup" && result.Mode != "doctor" {
 		return result, fmt.Errorf("unsupported --mode %s", result.Mode)
 	}
 	if result.MaxMemoryMiB < 0 || result.MaxVCPUs < 0 || result.StorageMarginBytes < 0 || result.MaxTTL < time.Second || result.PausedTTL < time.Second || result.MaxWarm < 1 || result.MaintenanceInterval <= 0 || result.GCInterval < 0 || result.GCBatch < 1 || result.GCBatch > 1024 || result.AuditMaxBytes < 0 {
@@ -129,12 +125,12 @@ func decodeWarmTargets(_, to reflect.Type, data any) (any, error) {
 		return data, nil
 	}
 	switch to {
-	case reflect.TypeFor[[]supply.WarmTarget]():
+	case reflect.TypeFor[[]sandbox.WarmTarget]():
 		if value == "" {
 			return []string{}, nil
 		}
 		return strings.Split(value, ","), nil
-	case reflect.TypeFor[supply.WarmTarget]():
+	case reflect.TypeFor[sandbox.WarmTarget]():
 		key, count, ok := strings.Cut(value, "=")
 		tenant, snapshot, split := strings.Cut(key, "/")
 		if !ok || !split || tenant == "" || snapshot == "" || strings.Contains(snapshot, "/") {
@@ -144,7 +140,7 @@ func decodeWarmTargets(_, to reflect.Type, data any) (any, error) {
 		if err != nil || n < 1 {
 			return nil, fmt.Errorf("warm target %q requires a positive count", value)
 		}
-		return supply.WarmTarget{
+		return sandbox.WarmTarget{
 			TenantID:   tenant,
 			SnapshotID: snapshot,
 			Target:     n,

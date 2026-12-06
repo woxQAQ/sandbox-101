@@ -7,19 +7,15 @@ package ch
 
 import (
 	"context"
-	"debug/elf"
 	"errors"
 	"fmt"
 	"net/netip"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
-
-	"golang.org/x/sys/unix"
 
 	"github.com/woxQAQ/haven/internal/fsutil"
 	loomnet "github.com/woxQAQ/haven/internal/loom/net"
@@ -62,7 +58,6 @@ type CloudHypervisorOptions struct {
 	Binary       string
 	BuildReceipt string
 	CgroupRoot   string
-	HostPolicy   string
 	UID          uint32
 	GID          uint32
 	IOMax        string
@@ -96,7 +91,6 @@ type fileStamp struct {
 type hostPreflightStamp struct {
 	binary      fileStamp
 	receipt     fileStamp
-	hostPolicy  fileStamp
 	cgroupCtrl  string
 	ipForwardOK bool
 }
@@ -116,13 +110,13 @@ var (
 
 func NewCloudHypervisor(opts CloudHypervisorOptions) *CloudHypervisor {
 	if opts.Binary == "" {
-		opts.Binary = "/usr/local/libexec/sandbox/cloud-hypervisor"
+		opts.Binary = "/usr/local/libexec/haven/cloud-hypervisor"
 	}
 	if opts.BuildReceipt == "" {
 		opts.BuildReceipt = opts.Binary + ".json"
 	}
 	if opts.CgroupRoot == "" {
-		opts.CgroupRoot = "/sys/fs/cgroup/sandbox-engine"
+		opts.CgroupRoot = "/sys/fs/cgroup/haven"
 	}
 	if opts.UID == 0 {
 		opts.UID = 65534
@@ -143,8 +137,7 @@ func NewCloudHypervisor(opts CloudHypervisorOptions) *CloudHypervisor {
 	return &CloudHypervisor{
 		opts: opts,
 		net: loomnet.Manager{
-			HostPolicyPath: opts.HostPolicy,
-			UID:            opts.UID,
+			UID: opts.UID,
 		},
 	}
 }
@@ -169,12 +162,6 @@ func (b *CloudHypervisor) client(r loomtypes.Resource) chClient {
 }
 
 func (b *CloudHypervisor) netManager() loomnet.Manager {
-	if b.net.HostPolicyPath == "" && b.opts.HostPolicy != "" {
-		return loomnet.Manager{
-			HostPolicyPath: b.opts.HostPolicy,
-			UID:            b.opts.UID,
-		}
-	}
 	return b.net
 }
 
@@ -213,10 +200,6 @@ func (b *CloudHypervisor) currentPreflightStamp() (hostPreflightStamp, error) {
 	if err != nil {
 		return hostPreflightStamp{}, err
 	}
-	pol, err := statStamp(b.opts.HostPolicy)
-	if err != nil {
-		return hostPreflightStamp{}, err
-	}
 	controllers, err := os.ReadFile(filepath.Join(b.opts.CgroupRoot, "cgroup.subtree_control"))
 	if err != nil {
 		return hostPreflightStamp{}, err
@@ -228,7 +211,6 @@ func (b *CloudHypervisor) currentPreflightStamp() (hostPreflightStamp, error) {
 	return hostPreflightStamp{
 		binary:      bin,
 		receipt:     rcpt,
-		hostPolicy:  pol,
 		cgroupCtrl:  strings.TrimSpace(string(controllers)),
 		ipForwardOK: strings.TrimSpace(string(forwarding)) == "1",
 	}, nil
@@ -250,7 +232,7 @@ func (b *CloudHypervisor) ValidateHostConfig(ctx context.Context, c loomtypes.Co
 	if os.Geteuid() != 0 {
 		return errors.New("real backend requires root for namespace/cgroup setup")
 	}
-	// Fast path: reuse verified host qualification when binary, receipts, cgroup
+	// Fast path: reuse verified host qualification when binary, receipt, cgroup
 	// controllers, and IPv4 forwarding state are unchanged since last verification.
 	b.preflightMu.Lock()
 	if b.preflightValid {
@@ -275,77 +257,17 @@ func (b *CloudHypervisor) ValidateHostConfig(ctx context.Context, c loomtypes.Co
 }
 
 func (b *CloudHypervisor) validateHostEnvironment(ctx context.Context) error {
-	if _, err := exec.LookPath("mkfs.ext4"); err != nil {
-		return errors.New("required host tool missing: mkfs.ext4")
-	}
-	var receipt buildReceipt
-	if err := fsutil.ReadJSON(b.opts.BuildReceipt, &receipt); err != nil {
-		return fmt.Errorf("pinned CH build receipt: %v", err)
-	}
-	if receipt.Commit != CloudHypervisorCommit || receipt.Features != cloudBuildFeatures {
-		return errors.New("CH revision or build configuration is not pinned baseline")
-	}
-	hash, err := fsutil.DigestFile(b.opts.Binary)
-	if err != nil || hash != receipt.SHA256 {
-		return errors.New("CH binary digest does not match trusted build receipt")
-	}
-	f, err := elf.Open(b.opts.Binary)
-	if err != nil {
+	if _, err := b.checkMkfsExt4(); err != nil {
 		return err
 	}
-	libs, err := f.ImportedLibraries()
-	err = errors.Join(err, f.Close())
-	if err != nil || len(libs) != 0 {
-		return errors.New("CH must be statically linked for the restricted root")
-	}
-	for _, dev := range []string{
-		"/dev/kvm",
-		"/dev/net/tun",
-	} {
-		fd, x := unix.Open(dev, unix.O_RDWR|unix.O_CLOEXEC, 0)
-		if x != nil {
-			return fmt.Errorf("required device %s: %v", dev, x)
-		}
-		if dev == "/dev/kvm" {
-			version, x := unix.IoctlRetInt(
-				fd,
-				0xae00, /* KVM_GET_API_VERSION, linux/kvm.h */
-			)
-			if x != nil || version != 12 {
-				_ = unix.Close(fd)
-				return errors.New("KVM API unavailable")
-			}
-		}
-		if err := unix.Close(fd); err != nil {
-			return err
-		}
-	}
-	if err := b.checkDeviceIdentity(ctx); err != nil {
+	if _, err := b.checkHypervisor(); err != nil {
 		return err
 	}
-	fd, err := unix.PidfdOpen(os.Getpid(), 0)
-	if err != nil {
-		return fmt.Errorf("pidfd unavailable: %v", err)
-	}
-	if err = unix.Close(fd); err != nil {
+	if _, err := b.checkDevices(ctx); err != nil {
 		return err
 	}
-	controllers, err := os.ReadFile(filepath.Join(b.opts.CgroupRoot, "cgroup.subtree_control"))
-	if err != nil {
-		return fmt.Errorf("delegated cgroup v2 root required: %v", err)
-	}
-	for _, need := range []string{
-		"cpu",
-		"memory",
-		"io",
-		"pids",
-	} {
-		if !strings.Contains(string(controllers), need) {
-			return fmt.Errorf("cgroup controller %s not enabled", need)
-		}
-	}
-	if b.opts.IOMax == "" || strings.ContainsAny(b.opts.IOMax, "\n\r") {
-		return errors.New("an explicit cgroup io.max device budget is required")
+	if _, err := b.checkCgroup(); err != nil {
+		return err
 	}
 	return b.netManager().CheckHostPolicy(ctx)
 }

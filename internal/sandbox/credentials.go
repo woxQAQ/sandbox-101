@@ -8,7 +8,7 @@ import (
 	"github.com/woxQAQ/haven/internal/auth"
 	"github.com/woxQAQ/haven/internal/errs"
 	"github.com/woxQAQ/haven/internal/store"
-	"github.com/woxQAQ/haven/internal/workflow"
+	"github.com/woxQAQ/haven/internal/syncutil"
 	"github.com/woxQAQ/haven/types"
 )
 
@@ -19,12 +19,12 @@ const DefaultMaxTenantCredentialVersions = 64
 // lifetime gates with per-tenant version caps.
 type Credentials struct {
 	store         *store.CredentialStore
-	admissionGate *workflow.AdmissionGate
-	lifetime      *workflow.Lifetime
+	admissionGate *syncutil.AdmissionGate
+	lifetime      *syncutil.Lifetime
 	maxPerTenant  int
 }
 
-func newCredentials(credentialStore *store.CredentialStore, admissionGate *workflow.AdmissionGate, lifetime *workflow.Lifetime, maxPerTenant int) *Credentials {
+func NewCredentials(credentialStore *store.CredentialStore, admissionGate *syncutil.AdmissionGate, lifetime *syncutil.Lifetime, maxPerTenant int) *Credentials {
 	if maxPerTenant <= 0 {
 		maxPerTenant = DefaultMaxTenantCredentialVersions
 	}
@@ -37,8 +37,7 @@ func newCredentials(credentialStore *store.CredentialStore, admissionGate *workf
 }
 
 // Create freezes one immutable set of host-only credentials and their authorized
-// egress injection descriptors for the calling tenant. It rejects creation in
-// manual-recovery, draining, or shutting-down states and enforces a per-tenant cap.
+// egress injection descriptors for the calling tenant.
 func (c *Credentials) Create(_ context.Context, principal auth.Principal, req types.CredentialsRequest) (types.CredentialsVersion, error) {
 	if principal.TenantID == "" || principal.SandboxID != "" {
 		return types.CredentialsVersion{}, errs.ErrForbidden

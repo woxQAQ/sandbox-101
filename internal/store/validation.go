@@ -2,40 +2,28 @@ package store
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 )
 
-var (
-	ErrRecovery = errStoreRecovery
-	ErrConflict = errStoreConflict
-)
-
-// Origin supplies immutable startup context without granting access to the
-// writer, node key, runtime effects, or application services.
-type Origin struct {
-	Directory      string
-	ManualRecovery bool
-}
-
-// Validation supplies application-owned proof checks. Both callbacks are
-// required even for offline entrypoints; a missing validator cannot silently
-// turn an ordinary open into metadata-only acceptance.
-type Validation struct {
-	Publications func(context.Context, *sql.DB) error
-	Workflows    func(context.Context, *sql.DB, Origin) error
-}
-
-func (v Validation) check() error {
-	if v.Publications == nil || v.Workflows == nil {
-		return fmt.Errorf("%w: publication and workflow validators are required", ErrRecovery)
+// QuickCheck runs SQLite's quick_check integrity check and foreign_key_check
+// for explicit offline diagnostics (`haven --mode doctor`).
+func (state *State) QuickCheck(ctx context.Context) error {
+	var integrity string
+	if err := state.db.db.QueryRowContext(ctx, "PRAGMA quick_check").Scan(&integrity); err != nil || integrity != "ok" {
+		return fmt.Errorf("integrity check failed: %v (%s)", err, integrity)
+	}
+	invalid, err := HasForeignKeyViolations(ctx, state.db.db)
+	if err != nil {
+		return err
+	}
+	if invalid {
+		return errors.New("foreign key violations found")
 	}
 	return nil
 }
 
-// HasForeignKeyViolations checks normalized references without changing store
-// state. A query or row error remains unknown and must block collection.
+// HasForeignKeyViolations checks normalized references without modifying state.
 func HasForeignKeyViolations(ctx context.Context, database DBTX) (bool, error) {
 	rows, err := database.QueryContext(ctx, "PRAGMA foreign_key_check")
 	if err != nil {
@@ -56,10 +44,4 @@ func (state *State) Directory() string {
 // Credentials exposes the private credential store rooted in this state.
 func (state *State) Credentials() *CredentialStore {
 	return state.credentials
-}
-
-// ManualRecovery reports whether the store was opened in the operator
-// acknowledged backup-rollback mode that blocks all new effects.
-func (state *State) ManualRecovery() bool {
-	return state.manualRecovery
 }

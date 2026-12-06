@@ -28,6 +28,15 @@ func run(arguments []string) error {
 	return runWithOutput(arguments, os.Stdout)
 }
 
+func acceptsRequestFile(cmd string) bool {
+	switch cmd {
+	case "tenant", "credentials", "claim", "build", "configure", "renew", "rollback", "fork", "fork-checkpoint":
+		return true
+	default:
+		return false
+	}
+}
+
 func runWithOutput(arguments []string, stdout io.Writer) error {
 	if len(arguments) > 0 && arguments[0] == "admin" {
 		return runAdmin(arguments[1:])
@@ -42,98 +51,46 @@ func runWithOutput(arguments []string, stdout io.Writer) error {
 	if len(args) == 0 || cfg.TokenFile == "" {
 		return errors.New(businessUsage)
 	}
-	client := sdk.New(cfg.Endpoint, "")
-	var submit func(context.Context, string, types.Command) (types.Result, error)
-	var submitForID func(context.Context, string, string, types.Command) (types.Result, error)
-	switch args[0] {
-	case "claim":
-		submit = client.Claim
-	case "build":
-		submit = client.Build
-	case "change":
-		submitForID = client.Change
-	case "fork-checkpoint":
-		submitForID = client.ForkCheckpoint
-	}
-	if cfg.RequestFile != "" && args[0] != "tenant" && args[0] != "credentials" && submit == nil && submitForID == nil {
+	if cfg.RequestFile != "" && !acceptsRequestFile(args[0]) {
 		return fmt.Errorf("%s does not accept --request-file", args[0])
 	}
 	token, err := os.ReadFile(cfg.TokenFile)
 	if err != nil {
 		return err
 	}
-	client.Token = strings.TrimSpace(string(token))
+	client := sdk.New(cfg.Endpoint, strings.TrimSpace(string(token)))
 	client.Tenant = cfg.Tenant
+
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
-	if submit != nil || submitForID != nil {
-		if cfg.Key == "" {
-			return errors.New("--key is required; reuse it when retrying this intent")
-		}
-		wantArgs := 1
-		if submitForID != nil {
-			wantArgs++
-		}
-		if len(args) != wantArgs {
-			return fmt.Errorf("%s expects %d positional arguments", args[0], wantArgs-1)
-		}
-		var command types.Command
-		if err := readRequestFile(cfg.RequestFile, &command); err != nil {
-			return err
-		}
-		var result types.Result
-		if submitForID != nil {
-			result, err = submitForID(ctx, args[1], cfg.Key, command)
-		} else {
-			result, err = submit(ctx, cfg.Key, command)
-		}
-		if err != nil {
-			return err
-		}
-		return writeJSON(stdout, result)
-	}
+
 	var value any
 	switch args[0] {
-	case "status", "list", "checkpoints", "drain":
+	case "status":
 		if len(args) != 1 {
-			return fmt.Errorf("%s takes no arguments", args[0])
+			return errors.New("status takes no arguments")
 		}
-		switch args[0] {
-		case "status":
-			value, err = client.Status(ctx)
-		case "list":
-			value, err = client.List(ctx)
-		case "checkpoints":
-			value, err = client.Checkpoints(ctx)
-		case "drain":
-			value, err = client.Drain(ctx)
-		}
-	case "delete-checkpoint":
-		if len(args) != 2 {
-			return errors.New("delete-checkpoint requires a checkpoint id")
-		}
-		if cfg.Key == "" {
-			return errors.New("--key is required; reuse it when retrying this intent")
-		}
-		value, err = client.DeleteCheckpoint(ctx, args[1], cfg.Key)
-	case "credentials":
+		value, err = client.Status(ctx)
+	case "drain":
 		if len(args) != 1 {
-			return errors.New("credentials requires --request-file FILE and takes no arguments")
+			return errors.New("drain takes no arguments")
 		}
-		var req types.CredentialsRequest
-		if err = readRequestFile(cfg.RequestFile, &req); err != nil {
-			return err
+		value, err = client.Drain(ctx)
+	case "list":
+		if len(args) != 1 {
+			return errors.New("list takes no arguments")
 		}
-		value, err = client.CreateCredentials(ctx, req)
-	case "get", "operation":
+		value, err = client.List(ctx)
+	case "checkpoints":
+		if len(args) != 1 {
+			return errors.New("checkpoints takes no arguments")
+		}
+		value, err = client.Checkpoints(ctx)
+	case "get":
 		if len(args) != 2 {
-			return fmt.Errorf("%s requires an id", args[0])
+			return errors.New("get requires a sandbox id")
 		}
-		if args[0] == "get" {
-			value, err = client.Get(ctx, args[1])
-		} else {
-			value, err = client.Operation(ctx, args[1])
-		}
+		value, err = client.Get(ctx, args[1])
 	case "tenant":
 		if len(args) != 1 {
 			return errors.New("tenant requires --request-file FILE and takes no arguments")
@@ -143,6 +100,114 @@ func runWithOutput(arguments []string, stdout io.Writer) error {
 			return err
 		}
 		value, err = client.PutTenant(ctx, tenant)
+	case "credentials":
+		if len(args) != 1 {
+			return errors.New("credentials requires --request-file FILE and takes no arguments")
+		}
+		var req types.CredentialsRequest
+		if err = readRequestFile(cfg.RequestFile, &req); err != nil {
+			return err
+		}
+		value, err = client.CreateCredentials(ctx, req)
+	case "claim":
+		if len(args) != 1 {
+			return errors.New("claim expects no positional arguments")
+		}
+		var command types.Command
+		if err = readRequestFile(cfg.RequestFile, &command); err != nil {
+			return err
+		}
+		value, err = client.Claim(ctx, cfg.Key, command)
+	case "build":
+		if len(args) != 1 {
+			return errors.New("build expects no positional arguments")
+		}
+		var command types.Command
+		if err = readRequestFile(cfg.RequestFile, &command); err != nil {
+			return err
+		}
+		value, err = client.Build(ctx, cfg.Key, command)
+	case "configure":
+		if len(args) != 2 {
+			return errors.New("configure requires a sandbox id")
+		}
+		var command types.Command
+		if err = readRequestFile(cfg.RequestFile, &command); err != nil {
+			return err
+		}
+		value, err = client.Configure(ctx, args[1], cfg.Key, command)
+	case "renew":
+		if len(args) != 2 {
+			return errors.New("renew requires a sandbox id")
+		}
+		var command types.Command
+		if cfg.RequestFile != "" {
+			if err = readRequestFile(cfg.RequestFile, &command); err != nil {
+				return err
+			}
+		}
+		value, err = client.Renew(ctx, args[1], cfg.Key, command)
+	case "pause":
+		if len(args) != 2 {
+			return errors.New("pause requires a sandbox id")
+		}
+		value, err = client.Pause(ctx, args[1], cfg.Key)
+	case "resume":
+		if len(args) != 2 {
+			return errors.New("resume requires a sandbox id")
+		}
+		value, err = client.Resume(ctx, args[1], cfg.Key)
+	case "checkpoint":
+		if len(args) != 2 {
+			return errors.New("checkpoint requires a sandbox id")
+		}
+		value, err = client.Checkpoint(ctx, args[1], cfg.Key)
+	case "rollback":
+		if len(args) != 2 {
+			return errors.New("rollback requires a sandbox id")
+		}
+		var command types.Command
+		if err = readRequestFile(cfg.RequestFile, &command); err != nil {
+			return err
+		}
+		value, err = client.Rollback(ctx, args[1], cfg.Key, command.CheckpointID)
+	case "release":
+		if len(args) != 2 {
+			return errors.New("release requires a sandbox id")
+		}
+		value, err = client.Release(ctx, args[1], cfg.Key)
+	case "fork":
+		if len(args) != 2 {
+			return errors.New("fork requires a sandbox id")
+		}
+		var command types.Command
+		if cfg.RequestFile != "" {
+			if err = readRequestFile(cfg.RequestFile, &command); err != nil {
+				return err
+			}
+		}
+		value, err = client.Fork(ctx, args[1], cfg.Key, command)
+	case "fork-checkpoint":
+		if len(args) != 2 {
+			return errors.New("fork-checkpoint requires a checkpoint id")
+		}
+		var command types.Command
+		if cfg.RequestFile != "" {
+			if err = readRequestFile(cfg.RequestFile, &command); err != nil {
+				return err
+			}
+		}
+		value, err = client.ForkCheckpoint(ctx, args[1], cfg.Key, command)
+	case "delete-checkpoint":
+		if len(args) != 2 {
+			return errors.New("delete-checkpoint requires a checkpoint id")
+		}
+		if err = client.DeleteCheckpoint(ctx, args[1], cfg.Key); err != nil {
+			return err
+		}
+		return writeJSON(stdout, map[string]bool{
+			"deleted": true,
+		})
 	case "exec":
 		if len(args) < 3 {
 			return errors.New("exec requires sandbox id and command")

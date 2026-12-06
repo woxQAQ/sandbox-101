@@ -14,12 +14,13 @@ import (
 	"github.com/woxQAQ/haven/internal/dataplane"
 	"github.com/woxQAQ/haven/internal/egress"
 	"github.com/woxQAQ/haven/internal/errs"
-	"github.com/woxQAQ/haven/internal/workflow"
+	"github.com/woxQAQ/haven/internal/store"
+	"github.com/woxQAQ/haven/internal/syncutil"
 )
 
 func TestAuditLogAppendsDurablyAndRotates(t *testing.T) {
 	dir := t.TempDir()
-	log, err := dataplane.OpenAuditLog(dir, 256, nil, false)
+	log, err := dataplane.OpenAuditLog(dir, 256, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,7 +82,7 @@ func TestAuditLogRepairsUnfinishedTailAndRejectsAnomalies(t *testing.T) {
 	if err := os.WriteFile(active, []byte(`{"tenant_id":"tenant","action":"inject"}`+"\n"+`{"tenant_id":"ten`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	log, err := dataplane.OpenAuditLog(dir, 1<<20, nil, false)
+	log, err := dataplane.OpenAuditLog(dir, 1<<20, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,11 +108,11 @@ func TestAuditLogRepairsUnfinishedTailAndRejectsAnomalies(t *testing.T) {
 	if err = os.WriteFile(filepath.Join(corrupt, dataplane.AuditActiveName), []byte("not json\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = dataplane.OpenAuditLog(corrupt, 1<<20, nil, false); !errors.Is(err, errs.ErrManualRecovery) {
+	if _, err = dataplane.OpenAuditLog(corrupt, 1<<20, nil); !errors.Is(err, store.ErrRecovery) {
 		t.Fatalf("corrupt complete record accepted: %v", err)
 	}
 
-	// Malformed archive counter suffix fails closed instead of matching prefix digits.
+	// Malformed archive counter suffix fails closed.
 	badArchive := filepath.Join(t.TempDir(), "audit")
 	if err = os.MkdirAll(badArchive, 0o700); err != nil {
 		t.Fatal(err)
@@ -119,11 +120,11 @@ func TestAuditLogRepairsUnfinishedTailAndRejectsAnomalies(t *testing.T) {
 	if err = os.WriteFile(filepath.Join(badArchive, "audit-0000000000000001junk.jsonl"), []byte{}, 0o400); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = dataplane.OpenAuditLog(badArchive, 1<<20, nil, false); !errors.Is(err, errs.ErrManualRecovery) {
+	if _, err = dataplane.OpenAuditLog(badArchive, 1<<20, nil); !errors.Is(err, store.ErrRecovery) {
 		t.Fatalf("malformed archive name accepted: %v", err)
 	}
 
-	// Oversized line fails closed without unbounded memory consumption.
+	// Oversized line fails closed.
 	oversized := filepath.Join(t.TempDir(), "audit")
 	if err = os.MkdirAll(oversized, 0o700); err != nil {
 		t.Fatal(err)
@@ -131,11 +132,11 @@ func TestAuditLogRepairsUnfinishedTailAndRejectsAnomalies(t *testing.T) {
 	if err = os.WriteFile(filepath.Join(oversized, dataplane.AuditActiveName), append([]byte(`"`), append([]byte(strings.Repeat("a", (1<<20)+64)), '"', '\n')...), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = dataplane.OpenAuditLog(oversized, 2<<20, nil, false); !errors.Is(err, errs.ErrManualRecovery) {
+	if _, err = dataplane.OpenAuditLog(oversized, 2<<20, nil); !errors.Is(err, store.ErrRecovery) {
 		t.Fatalf("oversized audit record accepted: %v", err)
 	}
 
-	// Symlink at active segment fails closed without following or truncating target.
+	// Symlink at active segment fails closed without modifying target.
 	symDir := filepath.Join(t.TempDir(), "audit")
 	if err = os.MkdirAll(symDir, 0o700); err != nil {
 		t.Fatal(err)
@@ -147,7 +148,7 @@ func TestAuditLogRepairsUnfinishedTailAndRejectsAnomalies(t *testing.T) {
 	if err = os.Symlink(victim, filepath.Join(symDir, dataplane.AuditActiveName)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = dataplane.OpenAuditLog(symDir, 1<<20, nil, false); err == nil {
+	if _, err = dataplane.OpenAuditLog(symDir, 1<<20, nil); err == nil {
 		t.Fatal("symlink active segment accepted")
 	}
 	if body, err := os.ReadFile(victim); err != nil || string(body) != "keep-me" {
@@ -157,8 +158,8 @@ func TestAuditLogRepairsUnfinishedTailAndRejectsAnomalies(t *testing.T) {
 
 func TestAuditLogLifetimeCloseAndRestartContinuity(t *testing.T) {
 	dir := t.TempDir()
-	lifetime := workflow.NewLifetime(t.Context())
-	log, err := dataplane.OpenAuditLog(dir, 1, lifetime, false)
+	lifetime := syncutil.NewLifetime(t.Context())
+	log, err := dataplane.OpenAuditLog(dir, 1, lifetime)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -175,8 +176,7 @@ func TestAuditLogLifetimeCloseAndRestartContinuity(t *testing.T) {
 	}); !errors.Is(err, errs.ErrConflict) {
 		t.Fatalf("closed audit log accepted an append: %v", err)
 	}
-	// A restart with an existing archive must never reuse its name.
-	next, err := dataplane.OpenAuditLog(dir, 1, lifetime, false)
+	next, err := dataplane.OpenAuditLog(dir, 1, lifetime)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -191,19 +191,6 @@ func TestAuditLogLifetimeCloseAndRestartContinuity(t *testing.T) {
 	records := readAuditEvents(t, dir)
 	if len(records) != 2 || records[0].Action != "first" || records[1].Action != "after-restart" {
 		t.Fatalf("restart lost or reordered records: %+v", records)
-	}
-	// Manual recovery blocks appends even when open.
-	recoveryLog, err := dataplane.OpenAuditLog(dir, 1<<20, lifetime, true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() {
-		_ = recoveryLog.Close()
-	}()
-	if err = recoveryLog.Record(egress.AuditEvent{
-		Action: "blocked",
-	}); !errors.Is(err, errs.ErrConflict) {
-		t.Fatalf("manual recovery audit log accepted append: %v", err)
 	}
 }
 

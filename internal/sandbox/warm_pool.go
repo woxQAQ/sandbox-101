@@ -3,74 +3,195 @@ package sandbox
 import (
 	"context"
 	"database/sql"
+	"errors"
+	"fmt"
+	"log/slog"
 
-	"github.com/woxQAQ/haven/internal/auth"
-	"github.com/woxQAQ/haven/internal/machine"
+	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/sandbox/internal/dbgen"
 	"github.com/woxQAQ/haven/internal/store"
-	"github.com/woxQAQ/haven/internal/tenant"
-	"github.com/woxQAQ/haven/internal/workflow"
+	"github.com/woxQAQ/haven/types"
 )
 
-// WarmClaimRequest carries the prepared claim credentials and verified golden
-// snapshot used to try admitting a sandbox from the warm pool.
-type WarmClaimRequest struct {
-	Principal auth.Principal
-	Key       string
-	Admission ClaimAdmission
-	Spec      ProvisionSpec
-	Restore   machine.SnapshotSource
+// ValidateWarmTargets validates configured warm-pool targets before startup.
+func ValidateWarmTargets(targets []WarmTarget, maxWarm int) error {
+	seen := map[string]bool{}
+	for _, t := range targets {
+		if t.TenantID == "" || t.SnapshotID == "" {
+			return errors.New("warm target requires tenant and snapshot")
+		}
+		if t.Target < 0 || t.Target > maxWarm {
+			return fmt.Errorf("warm target %d exceeds bound %d", t.Target, maxWarm)
+		}
+		key := t.TenantID + "\x00" + t.SnapshotID
+		if seen[key] {
+			return fmt.Errorf("duplicate warm target for tenant %s snapshot %s", t.TenantID, t.SnapshotID)
+		}
+		seen[key] = true
+	}
+	return nil
 }
 
-// WarmSandboxAssignment carries the fields committed atomically when a warm
-// pool member is assigned to an incoming tenant claim.
-type WarmSandboxAssignment struct {
-	SandboxID         string
-	TenantID          string
-	VMID              string
-	Instance          string
-	SourceOperationID string
-	ClaimOperationID  string
-	SlotInputHash     string
-	Birth             SandboxBirth
-	Settings          Settings
-	Activation        ActivationInput
+type warmClaimParams struct {
+	TenantID   string
+	SnapshotID string
+	SandboxID  string
 }
 
-// WarmPoolCustody provides stateless transactional warm-pool proof and custody
-// operations executed inside the caller's SQLite transaction.
-type WarmPoolCustody interface {
-	// CompleteActivationInTx transfers warm-pool custody when a warm or fallback activation succeeds.
-	CompleteActivationInTx(ctx context.Context, tx *sql.Tx, activation ActivationStep) error
-	// RetireSupersededInTx retires a warm claim superseded by a sandbox release.
-	RetireSupersededInTx(ctx context.Context, tx *sql.Tx, release LifecycleStep) ([]workflow.Transition, error)
-	// SlotBudgetInTx resolves the tenant slot budget for a sandbox carrying a warm slot assignment.
-	SlotBudgetInTx(ctx context.Context, tx *sql.Tx, record SandboxRecord, source machine.ResourceStep) (tenant.SlotBudget, error)
-	// VerifyClaimDestinationInTx verifies a claim-kind slot destination during warm release.
-	VerifyClaimDestinationInTx(ctx context.Context, tx *sql.Tx, source machine.ResourceStep) error
-	// RetireSelectedPoolInTx finalizes pool retirement inside a warm-release completion transaction.
-	RetireSelectedPoolInTx(ctx context.Context, tx *sql.Tx, source machine.ResourceStep) error
-	// VMUsers counts unclaimed warm-pool entries still referencing vmID.
-	VMUsers(ctx context.Context, db store.DBTX, vmID string) (int64, error)
+// tryClaimWarmVMInTx claims the oldest ready warm VM matching (TenantID, SnapshotID)
+// inside the caller's write transaction.
+func (s *Service) tryClaimWarmVMInTx(ctx context.Context, tx *sql.Tx, params warmClaimParams) (VMRecord, bool, error) {
+	q := dbgen.New(tx)
+	rows, err := q.ListWarmVMsForTarget(ctx, dbgen.ListWarmVMsForTargetParams{
+		TenantID:       params.TenantID,
+		PoolSnapshotID: params.SnapshotID,
+	})
+	if err != nil {
+		return VMRecord{}, false, err
+	}
+	for _, row := range rows {
+		if row.State != "running" || row.SandboxID != "" {
+			continue
+		}
+		affected, err := q.ClaimWarmVM(ctx, dbgen.ClaimWarmVMParams{
+			SandboxID: params.SandboxID,
+			ID:        row.ID,
+		})
+		if err != nil {
+			return VMRecord{}, false, err
+		}
+		if affected != 1 {
+			continue
+		}
+		vm, err := decodeVMRow(row)
+		if err != nil {
+			return VMRecord{}, false, err
+		}
+		vm.Purpose = "sandbox"
+		vm.SandboxID = params.SandboxID
+		vm.PoolSnapshotID = ""
+		return vm, true, nil
+	}
+	return VMRecord{}, false, nil
 }
 
-// WarmClaimer admits incoming golden-snapshot claims from the warm pool.
-type WarmClaimer interface {
-	// TryAdmit attempts to serve a golden-snapshot claim from an unclaimed warm member.
-	TryAdmit(ctx context.Context, request WarmClaimRequest) (workflow.State, bool, error)
+// MaintainWarmPool reconciles active warm VMs against configured WarmTargets:
+// excess or obsolete warm VMs are retired, and missing warm VMs are cloned with
+// network disabled and zero tenant credentials.
+func (s *Service) MaintainWarmPool(ctx context.Context) error {
+	if s.admissionGate.Draining() {
+		return nil
+	}
+	if err := s.admissionGate.Check(); err != nil {
+		return err
+	}
+
+	desired := make(map[string]WarmTarget, len(s.warmTargets))
+	for _, t := range s.warmTargets {
+		if t.Target > 0 {
+			desired[t.TenantID+"\x00"+t.SnapshotID] = t
+		}
+	}
+
+	existing, err := dbgen.New(s.database).ListAllWarmVMs(ctx)
+	if err != nil {
+		return err
+	}
+
+	byTarget := map[string][]dbgen.Vm{}
+	var retire []dbgen.Vm
+	for _, row := range existing {
+		key := row.TenantID + "\x00" + row.PoolSnapshotID
+		target, configured := desired[key]
+		if !configured {
+			retire = append(retire, row)
+			continue
+		}
+		// Retire if snapshot was unpublished or deleted.
+		snap, snapErr := dbgen.New(s.database).GetSnapshot(ctx, row.PoolSnapshotID)
+		if snapErr != nil || snap.State != "ready" || snap.Published != 1 || snap.TenantID != row.TenantID {
+			retire = append(retire, row)
+			continue
+		}
+		if len(byTarget[key]) >= target.Target {
+			retire = append(retire, row)
+			continue
+		}
+		byTarget[key] = append(byTarget[key], row)
+	}
+
+	var result error
+	for _, row := range retire {
+		vm, err := decodeVMRow(row)
+		if err != nil {
+			result = errors.Join(result, err)
+			continue
+		}
+		if err := s.markVMDeletingAndCleanup(ctx, vm); err != nil {
+			slog.Warn("haven deferred excess warm VM cleanup", "vm", vm.ID, "error", err)
+		}
+	}
+
+	for _, target := range s.warmTargets {
+		if target.Target <= 0 {
+			continue
+		}
+		key := target.TenantID + "\x00" + target.SnapshotID
+		have := len(byTarget[key])
+		if have >= target.Target {
+			continue
+		}
+		snap, err := dbgen.New(s.database).GetSnapshot(ctx, target.SnapshotID)
+		if err != nil || snap.State != "ready" || snap.Published != 1 || snap.TenantID != target.TenantID {
+			continue
+		}
+		manifest, err := decodeSnapshotManifest(snap.Manifest)
+		if err != nil {
+			continue
+		}
+		for i := have; i < target.Target; i++ {
+			if ctx.Err() != nil || s.admissionGate.Draining() {
+				return result
+			}
+			if err := s.refillOneWarmVM(ctx, target, snap, manifest); err != nil {
+				if errors.Is(err, errs.ErrExhausted) {
+					break
+				}
+				result = errors.Join(result, err)
+				break
+			}
+		}
+	}
+	return result
 }
 
-// SupplyAdmitter exposes golden build and warm refill command admission to
-// CommandAdmission without importing supply from sandbox.
-type SupplyAdmitter interface {
-	// AdmitBuild admits a golden snapshot build command.
-	AdmitBuild(ctx context.Context, principal auth.Principal, key string, command workflow.Intent) (workflow.State, error)
-	// AdmitRefill admits a warm pool refill command.
-	AdmitRefill(ctx context.Context, principal auth.Principal, key string, command workflow.Intent) (workflow.State, error)
-}
+func (s *Service) refillOneWarmVM(ctx context.Context, target WarmTarget, snap dbgen.Snapshot, manifest SnapshotManifest) error {
+	var vm VMRecord
+	if err := store.WithWriteTxIf(ctx, s.database, s.admissionGate.Check, func(tx *sql.Tx) error {
+		var allocErr error
+		vm, allocErr = s.allocateVMInTx(ctx, tx, vmAllocParams{
+			TenantID:          target.TenantID,
+			PoolSnapshotID:    target.SnapshotID,
+			Purpose:           "warm",
+			Generation:        1,
+			ImageDigest:       manifest.Image,
+			Shape:             manifest.Shape,
+			BackingSnapshotID: snap.ID,
+			MemoryDigest:      manifest.Files["ch/memory-ranges"],
+			HostBytes:         runtimeHostBytes(manifest.Shape),
+		})
+		return allocErr
+	}); err != nil {
+		return err
+	}
 
-// ReleaseParentAuthority optionally selects a frozen slot destination before
-// admission. The boolean distinguishes selection from leaving the source intact.
-type ReleaseParentAuthority interface {
-	// ReleaseDestination selects the slot handoff authorized by the parent and reports whether one was selected.
-	ReleaseDestination(ctx context.Context, tx *sql.Tx, sandbox SandboxRecord, source machine.ResourceStep) (*machine.QuotaDestination, bool, error)
+	if err := s.startClonedVM(ctx, vm, snap, manifest); err != nil {
+		_ = s.markVMDeletingAndCleanup(context.Background(), vm)
+		return err
+	}
+	if err := s.persistVMRunning(ctx, vm, types.PolicyModeNone, nil); err != nil {
+		_ = s.markVMDeletingAndCleanup(context.Background(), vm)
+		return err
+	}
+	return nil
 }

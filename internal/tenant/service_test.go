@@ -2,124 +2,123 @@ package tenant_test
 
 import (
 	"context"
+	"database/sql"
 	"errors"
+	"path/filepath"
 	"testing"
 
 	"github.com/woxQAQ/haven/internal/auth"
 	"github.com/woxQAQ/haven/internal/errs"
-	"github.com/woxQAQ/haven/internal/sandbox"
 	"github.com/woxQAQ/haven/internal/store"
+	"github.com/woxQAQ/haven/internal/syncutil"
 	"github.com/woxQAQ/haven/internal/tenant"
-	"github.com/woxQAQ/haven/internal/testfixture"
-	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/types"
 )
 
-func TestHavenTenantCredentialUpdateRejectsSQL(t *testing.T) {
-	for _, rejection := range []string{
-		"IGNORE",
-		"ABORT,'fixture rejected update'",
-	} {
-		t.Run(rejection, func(t *testing.T) {
-			service := newTenantFixture(t)
-			ctx := context.Background()
-			root := auth.Principal{
-				Root: true,
-			}
-			original := types.Tenant{
-				ID:            "private-tenant",
-				Token:         "fixture-old-credential",
-				MaxSandboxes:  2,
-				MaxStorageMiB: 128,
-			}
-			if result, err := service.Tenants.PutTenant(ctx, root, original); err != nil || result.Token != "" {
-				t.Fatal("initial tenant write failed or returned its credential", err)
-			}
-			if _, err := service.State.Database().Exec("CREATE TRIGGER reject_tenant_update BEFORE UPDATE ON tenants BEGIN SELECT RAISE(" + rejection + "); END"); err != nil {
-				t.Fatal(err)
-			}
-			next := original
-			next.Token, next.MaxSandboxes = "fixture-new-credential", 4
-			if _, err := service.Tenants.PutTenant(ctx, root, next); err == nil {
-				t.Fatal("rejected or zero-row tenant update was acknowledged")
-			}
-			if principal, err := service.Authentication.Authenticate(ctx, original.Token); err != nil || principal.TenantID != original.ID {
-				t.Fatal("rejected update retired the existing credential", err)
-			}
-			if _, err := service.Authentication.Authenticate(ctx, next.Token); err == nil {
-				t.Fatal("rejected update activated a replacement credential")
-			}
-			limits, err := tenant.LoadLimits(ctx, service.State.Database(), original.ID)
-			if err != nil || limits.MaxSandboxes != original.MaxSandboxes || limits.MaxStorageMiB != original.MaxStorageMiB {
-				t.Fatal("rejected update changed the budget", limits, err)
-			}
-			if _, err = service.State.Database().Exec("DROP TRIGGER reject_tenant_update"); err != nil {
-				t.Fatal(err)
-			}
-			if result, err := service.Tenants.PutTenant(ctx, root, next); err != nil || result.Token != "" {
-				t.Fatal("replacement failed or returned its credential", err)
-			}
-			if _, err = service.Authentication.Authenticate(ctx, original.Token); err == nil {
-				t.Fatal("replacement retained the obsolete credential")
-			}
-			if principal, err := service.Authentication.Authenticate(ctx, next.Token); err != nil || principal.TenantID != original.ID {
-				t.Fatal("replacement credential did not authorize its tenant", err)
-			}
-			var hash string
-			if err = service.State.Database().QueryRow("SELECT token_hash FROM tenants WHERE id=?", original.ID).Scan(&hash); err != nil {
-				t.Fatal(err)
-			}
-			if hash == next.Token {
-				t.Fatal("tenant metadata persisted the bearer credential")
-			}
-			if _, err = service.Tenants.PutTenant(ctx, auth.Principal{
-				TenantID: "ordinary",
-			}, original); !errors.Is(err, errs.ErrForbidden) {
-				t.Fatalf("non-root PutTenant returned %v, want ErrForbidden", err)
-			}
-			if _, err = service.Tenants.PutTenant(ctx, auth.Principal{
-				Root:      true,
-				SandboxID: "sb-1",
-			}, original); !errors.Is(err, errs.ErrForbidden) {
-				t.Fatalf("sandbox-scoped root PutTenant returned %v, want ErrForbidden", err)
-			}
-			if err = service.close(ctx); err != nil {
-				t.Fatal(err)
-			}
-			if _, err = service.Tenants.PutTenant(ctx, root, original); !errors.Is(err, errs.ErrConflict) {
-				t.Fatal("closed admission reached tenant persistence", err)
-			}
-		})
+func TestPutTenantPersistsDigestAndLimitsAndRotatesToken(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	svc, db, _ := openTenantService(t)
+	root := auth.Principal{Root: true, TenantID: "root"}
+
+	created, err := svc.PutTenant(ctx, root, types.Tenant{
+		ID:            "acme",
+		Token:         "token-v1",
+		MaxSandboxes:  3,
+		MaxStorageMiB: 512,
+	})
+	if err != nil || created.ID != "acme" || created.Token != "" {
+		t.Fatalf("PutTenant v1 = %+v, %v", created, err)
+	}
+
+	repo := tenant.NewRepository(db)
+	gotID, err := repo.TenantForTokenDigest(ctx, auth.TokenDigest("token-v1"))
+	if err != nil || gotID != "acme" {
+		t.Fatalf("TenantForTokenDigest v1 = %q, %v", gotID, err)
+	}
+	limits, err := tenant.LoadLimits(ctx, db, "acme")
+	if err != nil || limits != (tenant.Limits{MaxSandboxes: 3, MaxStorageMiB: 512}) {
+		t.Fatalf("LoadLimits v1 = %+v, %v", limits, err)
+	}
+
+	// Updating an existing tenant rotates its token digest and replaces limits.
+	if _, err := svc.PutTenant(ctx, root, types.Tenant{
+		ID:            "acme",
+		Token:         "token-v2",
+		MaxSandboxes:  5,
+		MaxStorageMiB: 1024,
+	}); err != nil {
+		t.Fatalf("PutTenant v2: %v", err)
+	}
+	if _, err := repo.TenantForTokenDigest(ctx, auth.TokenDigest("token-v1")); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("old token digest still resolved: %v", err)
+	}
+	gotID, err = repo.TenantForTokenDigest(ctx, auth.TokenDigest("token-v2"))
+	if err != nil || gotID != "acme" {
+		t.Fatalf("TenantForTokenDigest v2 = %q, %v", gotID, err)
+	}
+	limits, err = tenant.LoadLimits(ctx, db, "acme")
+	if err != nil || limits != (tenant.Limits{MaxSandboxes: 5, MaxStorageMiB: 1024}) {
+		t.Fatalf("LoadLimits v2 = %+v, %v", limits, err)
 	}
 }
 
-type tenantFixture struct {
-	State          *store.State
-	Tenants        *tenant.Service
-	Authentication *auth.Authenticator
-	Lifetime       *workflow.Lifetime
+func TestPutTenantAuthorizationValidationAndShutdownGate(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	svc, _, lifetime := openTenantService(t)
+	root := auth.Principal{Root: true, TenantID: "root"}
+
+	for _, denied := range []auth.Principal{
+		{TenantID: "acme"},
+		{Root: true, TenantID: "root", SandboxID: "sb-1"},
+	} {
+		if _, err := svc.PutTenant(ctx, denied, types.Tenant{
+			ID:            "other",
+			Token:         "secret",
+			MaxSandboxes:  1,
+			MaxStorageMiB: 128,
+		}); !errors.Is(err, errs.ErrForbidden) {
+			t.Fatalf("principal %+v PutTenant returned %v, want ErrForbidden", denied, err)
+		}
+	}
+
+	for _, invalid := range []types.Tenant{
+		{ID: "", Token: "secret", MaxSandboxes: 1, MaxStorageMiB: 128},
+		{ID: "acme", Token: "", MaxSandboxes: 1, MaxStorageMiB: 128},
+		{ID: "acme", Token: "secret", MaxSandboxes: -1, MaxStorageMiB: 128},
+		{ID: "acme", Token: "secret", MaxSandboxes: 1, MaxStorageMiB: -1},
+	} {
+		if _, err := svc.PutTenant(ctx, root, invalid); !errors.Is(err, errs.ErrInvalid) {
+			t.Fatalf("invalid tenant %+v returned %v, want ErrInvalid", invalid, err)
+		}
+	}
+
+	if err := lifetime.Close(ctx, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.PutTenant(ctx, root, types.Tenant{
+		ID:            "after-close",
+		Token:         "secret",
+		MaxSandboxes:  1,
+		MaxStorageMiB: 128,
+	}); err == nil {
+		t.Fatal("PutTenant succeeded after lifetime shutdown")
+	}
 }
 
-func newTenantFixture(t *testing.T) *tenantFixture {
+func openTenantService(t *testing.T) (*tenant.Service, *store.Database, *syncutil.Lifetime) {
 	t.Helper()
-	state := testfixture.OpenState(t)
-	lifetime := workflow.NewLifetime(context.Background())
-	fixture := &tenantFixture{
-		State: state,
-		Tenants: tenant.NewService(state.Database(), tenant.Dependencies{
-			AdmissionGate: workflow.NewAdmissionGate(lifetime, state.ManualRecovery()),
-		}),
-		Authentication: auth.NewAuthenticator("", tenant.NewRepository(state.Database()), sandbox.NewCapabilityLookup(state.Database())),
-		Lifetime:       lifetime,
+	state, err := store.Open(filepath.Join(t.TempDir(), "state"), true)
+	if err != nil {
+		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		if err := fixture.close(context.Background()); err != nil {
+		if err := state.Close(); err != nil {
 			t.Error(err)
 		}
 	})
-	return fixture
-}
-
-func (f *tenantFixture) close(ctx context.Context) error {
-	return f.Lifetime.Close(ctx, func() {}, f.State.Close)
+	lifetime := syncutil.NewLifetime(t.Context())
+	gate := syncutil.NewAdmissionGate(lifetime)
+	return tenant.NewService(state.Database(), tenant.Dependencies{AdmissionGate: gate}), state.Database(), lifetime
 }

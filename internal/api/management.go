@@ -8,19 +8,15 @@ import (
 	"github.com/woxQAQ/haven/internal/auth"
 	"github.com/woxQAQ/haven/internal/gc"
 	"github.com/woxQAQ/haven/internal/image"
-	"github.com/woxQAQ/haven/internal/supply"
-	"github.com/woxQAQ/haven/internal/workflow"
 	"github.com/woxQAQ/haven/types"
 )
 
 // ManagementServices names the node capabilities exposed to the local
 // administrator socket. Authentication comes from the unix peer, not tokens.
 type ManagementServices struct {
-	Node             NodeControl
-	OperationMonitor *workflow.Monitor
-	Images           *image.Images
-	GC               *gc.Collector
-	SupplyCleanup    *supply.Cleanup
+	Node   NodeControl
+	Images *image.Service
+	GC     *gc.Collector
 }
 
 // NewManagement adapts authenticated local administration to Haven. The unix
@@ -50,7 +46,6 @@ func NewManagement(services ManagementServices) http.Handler {
 	})
 	router.GET("/v1/status", services.status)
 	router.POST("/v1/manage", services.manage)
-	router.GET("/v1/operations/:id", services.getOperation)
 	return router
 }
 
@@ -63,15 +58,6 @@ func (s ManagementServices) status(c *gin.Context) {
 	c.JSON(http.StatusOK, value)
 }
 
-func (s ManagementServices) getOperation(c *gin.Context) {
-	value, err := s.OperationMonitor.GetManagementOperation(c.Request.Context(), principal(c), c.Param("id"))
-	if err != nil {
-		writeError(c, err)
-		return
-	}
-	c.JSON(http.StatusOK, managementView(value))
-}
-
 func (s ManagementServices) manage(c *gin.Context) {
 	var request types.ManagementRequest
 	if err := decodeJSON(c, &request); err != nil {
@@ -79,22 +65,27 @@ func (s ManagementServices) manage(c *gin.Context) {
 		return
 	}
 	ctx := c.Request.Context()
-	principal := principal(c)
-	var accepted workflow.State
-	var err error
+	owner := principal(c)
 	switch request.Action {
 	case types.ManagementActionImport:
-		if request.Import == nil || request.GC != nil || request.OperationID != "" || request.CacheBuilder != "" || request.CacheDiffID != "" {
+		if request.Import == nil || request.GC != nil {
 			invalidRequest(c, "import requires only import options")
 			return
 		}
-		accepted, err = s.Images.AdmitImport(ctx, principal, request.Key, *request.Import)
+		info, err := s.Images.Import(ctx, owner, *request.Import)
+		if err != nil {
+			writeError(c, err)
+			return
+		}
+		c.JSON(http.StatusOK, types.ManagementResponse{
+			Image: &info,
+		})
 	case types.ManagementActionGC:
-		if request.GC == nil || request.Import != nil || request.OperationID != "" || request.CacheBuilder != "" || request.CacheDiffID != "" {
+		if request.GC == nil || request.Import != nil {
 			invalidRequest(c, "gc requires only gc options")
 			return
 		}
-		report, err := s.GC.Collect(ctx, principal, request.Key, *request.GC)
+		report, err := s.GC.Collect(ctx, owner, *request.GC)
 		if err != nil {
 			writeError(c, err)
 			return
@@ -102,55 +93,7 @@ func (s ManagementServices) manage(c *gin.Context) {
 		c.JSON(http.StatusOK, types.ManagementResponse{
 			GC: &report,
 		})
-		return
-	case types.ManagementActionSupplyCleanup:
-		if request.Import != nil || request.GC != nil || request.OperationID == "" || request.CacheBuilder != "" || request.CacheDiffID != "" {
-			invalidRequest(c, "supply cleanup requires only original operation id")
-			return
-		}
-		accepted, err = s.SupplyCleanup.Admit(ctx, principal, request.Key, supply.CleanupRequest{
-			OperationID: request.OperationID,
-		})
-	case types.ManagementActionImageCleanup:
-		if request.Import != nil || request.GC != nil {
-			invalidRequest(c, "image cleanup accepts only original import or cache identity")
-			return
-		}
-		accepted, err = s.Images.AdmitCleanup(ctx, principal, request.Key, image.CleanupRequest{
-			ImportOperationID: request.OperationID,
-			CacheBuilder:      request.CacheBuilder,
-			CacheDiffID:       request.CacheDiffID,
-		})
 	default:
 		invalidRequest(c, "unsupported management action")
-		return
-	}
-	if err != nil {
-		writeError(c, err)
-		return
-	}
-	result, err := s.OperationMonitor.WaitManagement(ctx, principal, accepted.ID)
-	if result.IsTerminalFailure(err) {
-		internalFailure(c)
-		return
-	}
-	view := managementView(result)
-	if err != nil {
-		writeError(c, err)
-		return
-	}
-	c.JSON(http.StatusOK, types.ManagementResponse{
-		Operation: &view,
-	})
-}
-
-// managementView projects the durable operation state onto the local
-// administration shape; no transport error data exists on this socket.
-func managementView(value workflow.State) types.ManagementOperation {
-	return types.ManagementOperation{
-		ID:     value.ID,
-		Key:    value.Key,
-		Status: value.Status,
-		Result: types.ManagementResult(value.Result),
 	}
 }

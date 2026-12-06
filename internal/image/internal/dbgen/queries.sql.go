@@ -7,450 +7,77 @@ package dbgen
 
 import (
 	"context"
-	"database/sql"
 )
 
-const bindCleanupReceipts = `-- name: BindCleanupReceipts :execrows
-UPDATE operation_steps SET receipts_hash=? WHERE operation_id=? AND step_key='image_cleanup' AND receipts_hash IS NULL
-`
-
-type BindCleanupReceiptsParams struct {
-	ReceiptsHash sql.NullString
-	OperationID  string
-}
-
-func (q *Queries) BindCleanupReceipts(ctx context.Context, arg BindCleanupReceiptsParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, bindCleanupReceipts, arg.ReceiptsHash, arg.OperationID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
-const cleanupHistoryPaths = `-- name: CleanupHistoryPaths :many
-SELECT path FROM deletion_claims WHERE operation_id=? AND step_key='image_cleanup' ORDER BY ordinal
-`
-
-func (q *Queries) CleanupHistoryPaths(ctx context.Context, operationID string) ([]string, error) {
-	rows, err := q.db.QueryContext(ctx, cleanupHistoryPaths, operationID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []string
-	for rows.Next() {
-		var path string
-		if err := rows.Scan(&path); err != nil {
-			return nil, err
-		}
-		items = append(items, path)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const completePendingCleanupKind = `-- name: CompletePendingCleanupKind :execrows
-UPDATE operation_steps SET cleanup_status='done' WHERE cleanup_id=?1 AND operation_id=?2 AND cleanup_resource_kind=?3 AND cleanup_status='pending'
-`
-
-type CompletePendingCleanupKindParams struct {
-	ID           string
-	OperationID  string
-	ResourceKind string
-}
-
-func (q *Queries) CompletePendingCleanupKind(ctx context.Context, arg CompletePendingCleanupKindParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, completePendingCleanupKind, arg.ID, arg.OperationID, arg.ResourceKind)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
-const completePendingCleanupResource = `-- name: CompletePendingCleanupResource :execrows
-UPDATE operation_steps SET cleanup_status='done' WHERE cleanup_id=?1 AND operation_id=?2 AND cleanup_resource_kind=?3 AND cleanup_resource_id=?4 AND cleanup_status='pending'
-`
-
-type CompletePendingCleanupResourceParams struct {
-	ID           string
-	OperationID  string
-	ResourceKind string
-	ResourceID   string
-}
-
-func (q *Queries) CompletePendingCleanupResource(ctx context.Context, arg CompletePendingCleanupResourceParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, completePendingCleanupResource,
-		arg.ID,
-		arg.OperationID,
-		arg.ResourceKind,
-		arg.ResourceID,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
-const countCacheHostCharge = `-- name: CountCacheHostCharge :one
-SELECT COUNT(*) FROM image_caches WHERE builder=?1 AND diff_id=?2 AND host_bytes=?3
-`
-
-type CountCacheHostChargeParams struct {
-	Builder   string
-	DiffID    string
-	HostBytes int64
-}
-
-func (q *Queries) CountCacheHostCharge(ctx context.Context, arg CountCacheHostChargeParams) (int64, error) {
-	row := q.db.QueryRowContext(ctx, countCacheHostCharge, arg.Builder, arg.DiffID, arg.HostBytes)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
-const countImportHostCharge = `-- name: CountImportHostCharge :one
-SELECT COUNT(*) FROM images WHERE digest=?1 AND operation_id=?2 AND manifest IS NULL AND host_bytes=?3
-`
-
-type CountImportHostChargeParams struct {
-	Digest      string
-	OperationID sql.NullString
-	HostBytes   int64
-}
-
-func (q *Queries) CountImportHostCharge(ctx context.Context, arg CountImportHostChargeParams) (int64, error) {
-	row := q.db.QueryRowContext(ctx, countImportHostCharge, arg.Digest, arg.OperationID, arg.HostBytes)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
-const countImportIntent = `-- name: CountImportIntent :one
-SELECT COUNT(*) FROM images WHERE digest=? AND manifest IS NULL AND operation_id IS NOT NULL
-`
-
-func (q *Queries) CountImportIntent(ctx context.Context, digest string) (int64, error) {
-	row := q.db.QueryRowContext(ctx, countImportIntent, digest)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
-const countManifest = `-- name: CountManifest :one
-SELECT COUNT(*) FROM images WHERE digest=? AND manifest IS NOT NULL
-`
-
-func (q *Queries) CountManifest(ctx context.Context, digest string) (int64, error) {
-	row := q.db.QueryRowContext(ctx, countManifest, digest)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
-const countPendingCleanupID = `-- name: CountPendingCleanupID :one
-SELECT COUNT(*) FROM operation_steps WHERE cleanup_id=?1 AND cleanup_resource_kind=?2 AND cleanup_status='pending'
-`
-
-type CountPendingCleanupIDParams struct {
-	ID           string
-	ResourceKind string
-}
-
-func (q *Queries) CountPendingCleanupID(ctx context.Context, arg CountPendingCleanupIDParams) (int64, error) {
-	row := q.db.QueryRowContext(ctx, countPendingCleanupID, arg.ID, arg.ResourceKind)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
-const countPendingCleanupResource = `-- name: CountPendingCleanupResource :one
-SELECT COUNT(*) FROM operation_steps WHERE cleanup_resource_kind=?1 AND cleanup_resource_id=?2 AND cleanup_status='pending'
-`
-
-type CountPendingCleanupResourceParams struct {
-	ResourceKind string
-	ResourceID   string
-}
-
-func (q *Queries) CountPendingCleanupResource(ctx context.Context, arg CountPendingCleanupResourceParams) (int64, error) {
-	row := q.db.QueryRowContext(ctx, countPendingCleanupResource, arg.ResourceKind, arg.ResourceID)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
-const countPendingOwnedCleanup = `-- name: CountPendingOwnedCleanup :one
-SELECT COUNT(*) FROM operation_steps WHERE cleanup_id=?1 AND operation_id=?2 AND cleanup_resource_kind=?3 AND cleanup_status='pending'
-`
-
-type CountPendingOwnedCleanupParams struct {
-	ID           string
-	OperationID  string
-	ResourceKind string
-}
-
-func (q *Queries) CountPendingOwnedCleanup(ctx context.Context, arg CountPendingOwnedCleanupParams) (int64, error) {
-	row := q.db.QueryRowContext(ctx, countPendingOwnedCleanup, arg.ID, arg.OperationID, arg.ResourceKind)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
-const deductImportHostBytes = `-- name: DeductImportHostBytes :execrows
-UPDATE images SET host_bytes=host_bytes-?1
-WHERE digest=?2 AND operation_id=?3 AND manifest IS NULL AND host_bytes>=?1
-`
-
-type DeductImportHostBytesParams struct {
-	Amount      int64
-	Digest      string
-	OperationID sql.NullString
-}
-
-// A landed layer replaces that part of the unlanded import upper bound: the
-// cache row inserted below carries the physical bytes from here on.
-func (q *Queries) DeductImportHostBytes(ctx context.Context, arg DeductImportHostBytesParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, deductImportHostBytes, arg.Amount, arg.Digest, arg.OperationID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
 const deleteCache = `-- name: DeleteCache :execrows
-DELETE FROM image_caches WHERE builder=? AND diff_id=? AND source_operation_id=?
+DELETE FROM image_caches WHERE builder=? AND diff_id=?
 `
 
 type DeleteCacheParams struct {
-	Builder           string
-	DiffID            string
-	SourceOperationID string
+	Builder string
+	DiffID  string
 }
 
 func (q *Queries) DeleteCache(ctx context.Context, arg DeleteCacheParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, deleteCache, arg.Builder, arg.DiffID, arg.SourceOperationID)
+	result, err := q.db.ExecContext(ctx, deleteCache, arg.Builder, arg.DiffID)
 	if err != nil {
 		return 0, err
 	}
 	return result.RowsAffected()
 }
 
-const deleteImportIntent = `-- name: DeleteImportIntent :execrows
-DELETE FROM images WHERE digest=? AND operation_id=? AND input_hash=? AND layout=? AND manifest IS NULL
+const deleteImage = `-- name: DeleteImage :execrows
+DELETE FROM images WHERE digest=? AND state='deleting'
 `
 
-type DeleteImportIntentParams struct {
-	Digest      string
-	OperationID sql.NullString
-	InputHash   string
-	Layout      string
-}
-
-func (q *Queries) DeleteImportIntent(ctx context.Context, arg DeleteImportIntentParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, deleteImportIntent,
-		arg.Digest,
-		arg.OperationID,
-		arg.InputHash,
-		arg.Layout,
-	)
+func (q *Queries) DeleteImage(ctx context.Context, digest string) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteImage, digest)
 	if err != nil {
 		return 0, err
 	}
 	return result.RowsAffected()
 }
 
-const getCache = `-- name: GetCache :one
-SELECT source_operation_id,witness,witness_hash FROM image_caches WHERE builder=? AND diff_id=?
+const getImage = `-- name: GetImage :one
+SELECT digest, layout, state, manifest, work_dir, host_bytes, created_at
+FROM images WHERE digest=?
 `
 
-type GetCacheParams struct {
-	Builder string
-	DiffID  string
-}
-
-type GetCacheRow struct {
-	SourceOperationID string
-	Witness           []byte
-	WitnessHash       string
-}
-
-func (q *Queries) GetCache(ctx context.Context, arg GetCacheParams) (GetCacheRow, error) {
-	row := q.db.QueryRowContext(ctx, getCache, arg.Builder, arg.DiffID)
-	var i GetCacheRow
-	err := row.Scan(&i.SourceOperationID, &i.Witness, &i.WitnessHash)
-	return i, err
-}
-
-const getImportHostCharge = `-- name: GetImportHostCharge :one
-SELECT host_bytes FROM images WHERE digest=? AND operation_id IS NOT NULL AND manifest IS NULL
-`
-
-func (q *Queries) GetImportHostCharge(ctx context.Context, digest string) (int64, error) {
-	row := q.db.QueryRowContext(ctx, getImportHostCharge, digest)
-	var host_bytes int64
-	err := row.Scan(&host_bytes)
-	return host_bytes, err
-}
-
-const getImportIntent = `-- name: GetImportIntent :one
-SELECT operation_id,layout,input_hash FROM images WHERE digest=? AND manifest IS NULL AND operation_id IS NOT NULL
-`
-
-type GetImportIntentRow struct {
-	OperationID sql.NullString
-	Layout      string
-	InputHash   string
-}
-
-func (q *Queries) GetImportIntent(ctx context.Context, digest string) (GetImportIntentRow, error) {
-	row := q.db.QueryRowContext(ctx, getImportIntent, digest)
-	var i GetImportIntentRow
-	err := row.Scan(&i.OperationID, &i.Layout, &i.InputHash)
-	return i, err
-}
-
-const getManifestDoc = `-- name: GetManifestDoc :one
-SELECT digest,manifest FROM images WHERE manifest_hash=? AND manifest IS NOT NULL
-`
-
-type GetManifestDocRow struct {
-	Digest   string
-	Manifest []byte
-}
-
-func (q *Queries) GetManifestDoc(ctx context.Context, manifestHash string) (GetManifestDocRow, error) {
-	row := q.db.QueryRowContext(ctx, getManifestDoc, manifestHash)
-	var i GetManifestDocRow
-	err := row.Scan(&i.Digest, &i.Manifest)
-	return i, err
-}
-
-const getStep = `-- name: GetStep :one
-SELECT operation_id,step_key,action,status,input_hash,input,candidate_resource_id,expected_instance,phase,progress,step_error,receipts_hash
-FROM operation_steps WHERE operation_id=? AND step_key=?
-`
-
-type GetStepParams struct {
-	OperationID string
-	StepKey     string
-}
-
-type GetStepRow struct {
-	OperationID         string
-	StepKey             string
-	Action              string
-	Status              string
-	InputHash           string
-	Input               []byte
-	CandidateResourceID string
-	ExpectedInstance    string
-	Phase               sql.NullString
-	Progress            []byte
-	StepError           string
-	ReceiptsHash        sql.NullString
-}
-
-func (q *Queries) GetStep(ctx context.Context, arg GetStepParams) (GetStepRow, error) {
-	row := q.db.QueryRowContext(ctx, getStep, arg.OperationID, arg.StepKey)
-	var i GetStepRow
+func (q *Queries) GetImage(ctx context.Context, digest string) (Image, error) {
+	row := q.db.QueryRowContext(ctx, getImage, digest)
+	var i Image
 	err := row.Scan(
-		&i.OperationID,
-		&i.StepKey,
-		&i.Action,
-		&i.Status,
-		&i.InputHash,
-		&i.Input,
-		&i.CandidateResourceID,
-		&i.ExpectedInstance,
-		&i.Phase,
-		&i.Progress,
-		&i.StepError,
-		&i.ReceiptsHash,
+		&i.Digest,
+		&i.Layout,
+		&i.State,
+		&i.Manifest,
+		&i.WorkDir,
+		&i.HostBytes,
+		&i.CreatedAt,
 	)
 	return i, err
 }
 
-const insertCache = `-- name: InsertCache :execrows
-INSERT INTO image_caches(builder,diff_id,witness_hash,witness,source_operation_id,host_bytes) VALUES(?,?,?,?,?,?)
+const insertImportingImage = `-- name: InsertImportingImage :execrows
+INSERT INTO images(digest, layout, state, work_dir, host_bytes, created_at)
+VALUES(?, ?, 'importing', ?, ?, ?)
 `
 
-type InsertCacheParams struct {
-	Builder           string
-	DiffID            string
-	WitnessHash       string
-	Witness           []byte
-	SourceOperationID string
-	HostBytes         int64
+type InsertImportingImageParams struct {
+	Digest    string
+	Layout    string
+	WorkDir   string
+	HostBytes int64
+	CreatedAt string
 }
 
-func (q *Queries) InsertCache(ctx context.Context, arg InsertCacheParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, insertCache,
-		arg.Builder,
-		arg.DiffID,
-		arg.WitnessHash,
-		arg.Witness,
-		arg.SourceOperationID,
-		arg.HostBytes,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
-const insertCleanupIntent = `-- name: InsertCleanupIntent :execrows
-UPDATE operation_steps SET cleanup_id=?1,cleanup_resource_kind=?2,cleanup_resource_id=?3,cleanup_status='pending',cleanup_witness_hash=?4
-WHERE operation_id=?5 AND step_key=?6 AND cleanup_id=''
-`
-
-type InsertCleanupIntentParams struct {
-	ID           string
-	ResourceKind string
-	ResourceID   string
-	WitnessHash  string
-	OperationID  string
-	StepKey      string
-}
-
-func (q *Queries) InsertCleanupIntent(ctx context.Context, arg InsertCleanupIntentParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, insertCleanupIntent,
-		arg.ID,
-		arg.ResourceKind,
-		arg.ResourceID,
-		arg.WitnessHash,
-		arg.OperationID,
-		arg.StepKey,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
-const insertImportIntent = `-- name: InsertImportIntent :execrows
-INSERT INTO images(digest,operation_id,layout,input_hash,host_bytes) VALUES(?,?,?,?,?)
-`
-
-type InsertImportIntentParams struct {
-	Digest      string
-	OperationID sql.NullString
-	Layout      string
-	InputHash   string
-	HostBytes   int64
-}
-
-func (q *Queries) InsertImportIntent(ctx context.Context, arg InsertImportIntentParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, insertImportIntent,
+func (q *Queries) InsertImportingImage(ctx context.Context, arg InsertImportingImageParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, insertImportingImage,
 		arg.Digest,
-		arg.OperationID,
 		arg.Layout,
-		arg.InputHash,
+		arg.WorkDir,
 		arg.HostBytes,
+		arg.CreatedAt,
 	)
 	if err != nil {
 		return 0, err
@@ -458,25 +85,26 @@ func (q *Queries) InsertImportIntent(ctx context.Context, arg InsertImportIntent
 	return result.RowsAffected()
 }
 
-const listCacheKeys = `-- name: ListCacheKeys :many
-SELECT builder,diff_id FROM image_caches ORDER BY builder,diff_id
+const listCaches = `-- name: ListCaches :many
+SELECT builder, diff_id, witness, host_bytes
+FROM image_caches ORDER BY builder, diff_id
 `
 
-type ListCacheKeysRow struct {
-	Builder string
-	DiffID  string
-}
-
-func (q *Queries) ListCacheKeys(ctx context.Context) ([]ListCacheKeysRow, error) {
-	rows, err := q.db.QueryContext(ctx, listCacheKeys)
+func (q *Queries) ListCaches(ctx context.Context) ([]ImageCach, error) {
+	rows, err := q.db.QueryContext(ctx, listCaches)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []ListCacheKeysRow
+	var items []ImageCach
 	for rows.Next() {
-		var i ListCacheKeysRow
-		if err := rows.Scan(&i.Builder, &i.DiffID); err != nil {
+		var i ImageCach
+		if err := rows.Scan(
+			&i.Builder,
+			&i.DiffID,
+			&i.Witness,
+			&i.HostBytes,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -490,26 +118,37 @@ func (q *Queries) ListCacheKeys(ctx context.Context) ([]ListCacheKeysRow, error)
 	return items, nil
 }
 
-const listFundedCaches = `-- name: ListFundedCaches :many
-SELECT source_operation_id,witness,witness_hash FROM image_caches WHERE source_operation_id=? ORDER BY builder,diff_id
+const listImagesByState = `-- name: ListImagesByState :many
+SELECT digest, layout, state, work_dir, host_bytes, created_at
+FROM images WHERE state=? ORDER BY digest
 `
 
-type ListFundedCachesRow struct {
-	SourceOperationID string
-	Witness           []byte
-	WitnessHash       string
+type ListImagesByStateRow struct {
+	Digest    string
+	Layout    string
+	State     string
+	WorkDir   string
+	HostBytes int64
+	CreatedAt string
 }
 
-func (q *Queries) ListFundedCaches(ctx context.Context, sourceOperationID string) ([]ListFundedCachesRow, error) {
-	rows, err := q.db.QueryContext(ctx, listFundedCaches, sourceOperationID)
+func (q *Queries) ListImagesByState(ctx context.Context, state string) ([]ListImagesByStateRow, error) {
+	rows, err := q.db.QueryContext(ctx, listImagesByState, state)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []ListFundedCachesRow
+	var items []ListImagesByStateRow
 	for rows.Next() {
-		var i ListFundedCachesRow
-		if err := rows.Scan(&i.SourceOperationID, &i.Witness, &i.WitnessHash); err != nil {
+		var i ListImagesByStateRow
+		if err := rows.Scan(
+			&i.Digest,
+			&i.Layout,
+			&i.State,
+			&i.WorkDir,
+			&i.HostBytes,
+			&i.CreatedAt,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -523,23 +162,38 @@ func (q *Queries) ListFundedCaches(ctx context.Context, sourceOperationID string
 	return items, nil
 }
 
-const listManifestDigests = `-- name: ListManifestDigests :many
-SELECT digest FROM images WHERE manifest IS NOT NULL ORDER BY digest
+const listReadyImages = `-- name: ListReadyImages :many
+SELECT digest, layout, manifest, host_bytes, created_at
+FROM images WHERE state='ready' ORDER BY digest
 `
 
-func (q *Queries) ListManifestDigests(ctx context.Context) ([]string, error) {
-	rows, err := q.db.QueryContext(ctx, listManifestDigests)
+type ListReadyImagesRow struct {
+	Digest    string
+	Layout    string
+	Manifest  []byte
+	HostBytes int64
+	CreatedAt string
+}
+
+func (q *Queries) ListReadyImages(ctx context.Context) ([]ListReadyImagesRow, error) {
+	rows, err := q.db.QueryContext(ctx, listReadyImages)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []string
+	var items []ListReadyImagesRow
 	for rows.Next() {
-		var digest string
-		if err := rows.Scan(&digest); err != nil {
+		var i ListReadyImagesRow
+		if err := rows.Scan(
+			&i.Digest,
+			&i.Layout,
+			&i.Manifest,
+			&i.HostBytes,
+			&i.CreatedAt,
+		); err != nil {
 			return nil, err
 		}
-		items = append(items, digest)
+		items = append(items, i)
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err
@@ -550,123 +204,70 @@ func (q *Queries) ListManifestDigests(ctx context.Context) ([]string, error) {
 	return items, nil
 }
 
-const listStepAdmissions = `-- name: ListStepAdmissions :many
-SELECT operation_id FROM operation_steps WHERE step_key=? ORDER BY rowid
+const markImageDeleting = `-- name: MarkImageDeleting :execrows
+UPDATE images SET state='deleting', manifest=NULL WHERE digest=? AND state<>'deleting'
 `
 
-func (q *Queries) ListStepAdmissions(ctx context.Context, stepKey string) ([]string, error) {
-	rows, err := q.db.QueryContext(ctx, listStepAdmissions, stepKey)
+func (q *Queries) MarkImageDeleting(ctx context.Context, digest string) (int64, error) {
+	result, err := q.db.ExecContext(ctx, markImageDeleting, digest)
 	if err != nil {
-		return nil, err
+		return 0, err
 	}
-	defer rows.Close()
-	var items []string
-	for rows.Next() {
-		var operation_id string
-		if err := rows.Scan(&operation_id); err != nil {
-			return nil, err
-		}
-		items = append(items, operation_id)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
+	return result.RowsAffected()
 }
 
-const listStepOperations = `-- name: ListStepOperations :many
-SELECT operation_id FROM operation_steps WHERE step_key=?
+const markImportingImagesDeleting = `-- name: MarkImportingImagesDeleting :execrows
+UPDATE images SET state='deleting' WHERE state='importing'
 `
 
-func (q *Queries) ListStepOperations(ctx context.Context, stepKey string) ([]string, error) {
-	rows, err := q.db.QueryContext(ctx, listStepOperations, stepKey)
+func (q *Queries) MarkImportingImagesDeleting(ctx context.Context) (int64, error) {
+	result, err := q.db.ExecContext(ctx, markImportingImagesDeleting)
 	if err != nil {
-		return nil, err
+		return 0, err
 	}
-	defer rows.Close()
-	var items []string
-	for rows.Next() {
-		var operation_id string
-		if err := rows.Scan(&operation_id); err != nil {
-			return nil, err
-		}
-		items = append(items, operation_id)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
+	return result.RowsAffected()
 }
 
 const publishImage = `-- name: PublishImage :execrows
-UPDATE images SET manifest_hash=?1,manifest=?2,operation_id=NULL,layout='',input_hash=''
-WHERE digest=?3 AND operation_id=?4 AND input_hash=?5 AND layout=?6 AND manifest IS NULL
+UPDATE images SET state='ready', manifest=?, work_dir='', host_bytes=?
+WHERE digest=? AND state='importing'
 `
 
 type PublishImageParams struct {
-	ManifestHash string
-	Manifest     []byte
-	Digest       string
-	OperationID  sql.NullString
-	InputHash    string
-	Layout       string
+	Manifest  []byte
+	HostBytes int64
+	Digest    string
 }
 
 func (q *Queries) PublishImage(ctx context.Context, arg PublishImageParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, publishImage,
-		arg.ManifestHash,
-		arg.Manifest,
-		arg.Digest,
-		arg.OperationID,
-		arg.InputHash,
-		arg.Layout,
-	)
+	result, err := q.db.ExecContext(ctx, publishImage, arg.Manifest, arg.HostBytes, arg.Digest)
 	if err != nil {
 		return 0, err
 	}
 	return result.RowsAffected()
 }
 
-const publishedManifestHash = `-- name: PublishedManifestHash :one
-SELECT manifest_hash FROM images WHERE digest=? AND manifest IS NOT NULL
+const upsertCache = `-- name: UpsertCache :execrows
+INSERT INTO image_caches(builder, diff_id, witness, host_bytes)
+VALUES(?, ?, ?, ?)
+ON CONFLICT(builder, diff_id) DO UPDATE SET
+  witness=excluded.witness,
+  host_bytes=excluded.host_bytes
 `
 
-func (q *Queries) PublishedManifestHash(ctx context.Context, digest string) (string, error) {
-	row := q.db.QueryRowContext(ctx, publishedManifestHash, digest)
-	var manifest_hash string
-	err := row.Scan(&manifest_hash)
-	return manifest_hash, err
+type UpsertCacheParams struct {
+	Builder   string
+	DiffID    string
+	Witness   []byte
+	HostBytes int64
 }
 
-const transitionImport = `-- name: TransitionImport :execrows
-UPDATE operation_steps SET status=CAST(?1 AS TEXT),phase=?2,progress=?3,version=version+1,attempts=0,next_retry_at='' WHERE operation_id=?4 AND step_key='image_import' AND input_hash=?5 AND status=CAST(?6 AS TEXT) AND phase=?7 AND status IN ('pending','running')
-`
-
-type TransitionImportParams struct {
-	NextStatus     string
-	NextPhase      sql.NullString
-	Progress       []byte
-	OperationID    string
-	InputHash      string
-	PreviousStatus string
-	PreviousPhase  sql.NullString
-}
-
-func (q *Queries) TransitionImport(ctx context.Context, arg TransitionImportParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, transitionImport,
-		arg.NextStatus,
-		arg.NextPhase,
-		arg.Progress,
-		arg.OperationID,
-		arg.InputHash,
-		arg.PreviousStatus,
-		arg.PreviousPhase,
+func (q *Queries) UpsertCache(ctx context.Context, arg UpsertCacheParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, upsertCache,
+		arg.Builder,
+		arg.DiffID,
+		arg.Witness,
+		arg.HostBytes,
 	)
 	if err != nil {
 		return 0, err

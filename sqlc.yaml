@@ -2,11 +2,11 @@ version: "2"
 sql:
   - engine: sqlite
     schema: internal/store/migrations
-    queries: internal/workflow/queries.sql
+    queries: internal/store/queries.sql
     gen:
       go:
         package: dbgen
-        out: internal/workflow/internal/dbgen
+        out: internal/store/internal/dbgen
         omit_unused_structs: true
   - engine: sqlite
     schema: internal/store/migrations
@@ -18,30 +18,6 @@ sql:
         omit_unused_structs: true
   - engine: sqlite
     schema: internal/store/migrations
-    queries: [internal/sandbox/queries.sql, internal/sandbox/workflows.sql]
-    gen:
-      go:
-        package: dbgen
-        out: internal/sandbox/internal/dbgen
-        omit_unused_structs: true
-  - engine: sqlite
-    schema: internal/store/migrations
-    queries: [internal/supply/queries.sql, internal/supply/workflows.sql]
-    gen:
-      go:
-        package: dbgen
-        out: internal/supply/internal/dbgen
-        omit_unused_structs: true
-  - engine: sqlite
-    schema: internal/store/migrations
-    queries: [internal/machine/queries.sql, internal/machine/workflows.sql]
-    gen:
-      go:
-        package: dbgen
-        out: internal/machine/internal/dbgen
-        omit_unused_structs: true
-  - engine: sqlite
-    schema: internal/store/migrations
     queries: internal/image/queries.sql
     gen:
       go:
@@ -50,17 +26,9 @@ sql:
         omit_unused_structs: true
   - engine: sqlite
     schema: internal/store/migrations
-    queries: internal/gc/workflows.sql
+    queries: internal/sandbox/queries.sql
     gen:
       go:
         package: dbgen
-        out: internal/gc/internal/dbgen
-        omit_unused_structs: true
-  - engine: sqlite
-    schema: internal/store/migrations
-    queries: internal/store/queries.sql
-    gen:
-      go:
-        package: dbgen
-        out: internal/store/internal/dbgen
+        out: internal/sandbox/internal/dbgen
         omit_unused_structs: true

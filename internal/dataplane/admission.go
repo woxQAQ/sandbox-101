@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"net"
-	"reflect"
 	"time"
 
 	"github.com/woxQAQ/haven/internal/auth"
@@ -16,15 +15,15 @@ import (
 )
 
 func (p *Plane) beginCall() error {
-	if p.store.ManualRecovery || !p.lifetime.Begin() {
+	if !p.lifetime.Begin() {
 		return fmt.Errorf("%w: sandbox data admission is closed", errs.ErrConflict)
 	}
 	return nil
 }
 
-// AdmitData verifies actual resource collaboration outside the short publication
-// guard, then repeats lease/fence/generation checks before local admission. It
-// may resume a paused sandbox, rebind after restart and renew the lease.
+// AdmitData verifies live runtime readiness outside the short configuration
+// guard, then repeats lease/fence/revision checks before local admission. It
+// may resume a paused sandbox, rebind after restart, and renew the lease.
 func (p *Plane) AdmitData(ctx context.Context, principal auth.Principal, id string) (types.Sandbox, error) {
 	return p.admit(ctx, principal, id, nil)
 }
@@ -44,6 +43,11 @@ func (p *Plane) admit(ctx context.Context, principal auth.Principal, id string, 
 	if err := p.ensureResume(ctx, principal, id); err != nil {
 		return types.Sandbox{}, err
 	}
+	// Rebind outside sandboxLifecycleLocks because Rebind acquires that lock.
+	if err := p.ensureEpochBound(ctx, principal, id); err != nil {
+		return types.Sandbox{}, err
+	}
+
 	releaseLifecycle := p.sandboxLifecycleLocks.Lock(id)
 	defer releaseLifecycle()
 	view, err := p.catalog.Get(ctx, principal, id)
@@ -53,50 +57,37 @@ func (p *Plane) admit(ctx context.Context, principal auth.Principal, id string, 
 	if err = p.catalog.RequireUnfenced(ctx, id); err != nil {
 		return view, err
 	}
-	if view.State != "running" || !time.Now().Before(view.Deadline) {
+	if view.State != types.StateRunning || !time.Now().Before(view.Deadline) {
 		return view, fmt.Errorf("%w: sandbox lease is not active", errs.ErrConflict)
 	}
 
-	settings, err := sandbox.LoadSettings(ctx, p.store.Database, id)
+	settings, configRev, err := sandbox.LoadSettings(ctx, p.store.Database, id)
 	if err != nil {
 		return view, err
 	}
-	if settings.ActiveEpoch != p.epoch {
-		if _, err = p.waitRestartBinding(ctx, view, settings); err != nil {
-			return view, err
-		}
-		view, err = p.catalog.Get(ctx, principal, id)
-		if err != nil {
-			return view, err
-		}
-		settings, err = sandbox.LoadSettings(ctx, p.store.Database, id)
-		if err != nil {
-			return view, err
-		}
-	}
-	source, err := p.catalog.ReadyInstanceForData(ctx, view)
+	vm, resource, err := p.catalog.ReadyVMForData(ctx, view)
 	if err != nil {
-		return view, p.rejectNetwork(view, settings, err)
+		return view, err
 	}
-	observation, err := p.backend.Inspect(ctx, source.Input.Resource)
+	observation, err := p.backend.Inspect(ctx, resource)
 	if err != nil {
-		return view, p.rejectNetwork(view, settings, err)
+		return view, err
 	}
 	if !observation.Alive || observation.Paused || !observation.Booted {
-		return view, p.rejectNetwork(view, settings, fmt.Errorf("%w: sandbox runtime readiness unconfirmed", errs.ErrUnknown))
+		return view, fmt.Errorf("%w: sandbox runtime readiness unconfirmed", errs.ErrUnknown)
 	}
 	switch {
-	case settings.Policy.Mode != "direct" && observation.Network:
-		return view, p.rejectNetwork(view, settings, fmt.Errorf("%w: sandbox NIC enabled outside direct mode", errs.ErrUnknown))
-	case settings.Policy.Mode == "direct":
+	case settings.Policy.Mode != types.PolicyModeDirect && observation.Network:
+		return view, fmt.Errorf("%w: sandbox NIC enabled outside direct mode", errs.ErrUnknown)
+	case settings.Policy.Mode == types.PolicyModeDirect:
 		if !observation.Network {
-			return view, p.rejectNetwork(view, settings, fmt.Errorf("%w: direct sandbox NIC is not enabled", errs.ErrUnknown))
+			return view, fmt.Errorf("%w: direct sandbox NIC is not enabled", errs.ErrUnknown)
 		}
-		if err = p.verifyDirectNetwork(ctx, view, settings, source); err != nil {
-			return view, p.rejectNetwork(view, settings, err)
+		if err = p.verifyDirectNetwork(ctx, vm, resource, settings); err != nil {
+			return view, p.rejectNetwork(view, configRev, err)
 		}
 	}
-	if view.Policy.Mode == "none" {
+	if view.Policy.Mode == types.PolicyModeNone {
 		if err = p.activations.RevokeEgressBinding(id); err != nil {
 			return view, err
 		}
@@ -104,79 +95,92 @@ func (p *Plane) admit(ctx context.Context, principal auth.Principal, id string, 
 	unlock := p.sandboxConfigLocks.Lock(id)
 	defer unlock()
 	identity := connectionIdentity{
-		SandboxID:  id,
-		Instance:   view.Instance,
-		Generation: settings.Generation,
+		SandboxID:      id,
+		Instance:       view.Instance,
+		ActiveRevision: settings.ActiveRevision,
 	}
-	view, settings, err = p.finalAdmission(ctx, principal, identity)
+	view, settings, configRev, err = p.finalAdmission(ctx, principal, identity)
 	if err != nil {
 		return view, err
 	}
 	view.Env = settings.GuestEnv()
-	view, err = p.renewLease(ctx, id, view, settings)
+	view, err = p.renewLease(ctx, view, configRev, settings)
 	if err == nil && stream != nil {
 		*stream = streamAdmission{
 			principal: principal,
 			identity:  identity,
-			resource:  source.Input.Resource,
+			resource:  resource,
 		}
 	}
 	return view, err
 }
 
+func (p *Plane) ensureEpochBound(ctx context.Context, principal auth.Principal, id string) error {
+	view, err := p.catalog.Get(ctx, principal, id)
+	if err != nil {
+		return err
+	}
+	if view.State != types.StateRunning {
+		return nil
+	}
+	settings, configRev, err := sandbox.LoadSettings(ctx, p.store.Database, id)
+	if err != nil {
+		return err
+	}
+	if settings.ActiveEpoch == p.epoch {
+		return nil
+	}
+	_, err = p.sandbox.Rebind(ctx, auth.Principal{
+		TenantID: view.TenantID,
+	}, id, configRev)
+	return err
+}
+
 // finalAdmission verifies the original connection identity under the
 // configuration guard. Verification never renews a lease during socket handoff
 // or periodic connection enforcement.
-func (p *Plane) finalAdmission(ctx context.Context, principal auth.Principal, identity connectionIdentity) (types.Sandbox, sandbox.Settings, error) {
-	id, instance, generation := identity.SandboxID, identity.Instance, identity.Generation
-	closed := p.lifetime.Closing() || p.store.ManualRecovery
-	if closed {
-		return types.Sandbox{}, sandbox.Settings{}, fmt.Errorf("%w: sandbox data admission is closed", errs.ErrConflict)
+func (p *Plane) finalAdmission(ctx context.Context, principal auth.Principal, identity connectionIdentity) (types.Sandbox, sandbox.Settings, int64, error) {
+	id, instance, activeRev := identity.SandboxID, identity.Instance, identity.ActiveRevision
+	if p.lifetime.Closing() {
+		return types.Sandbox{}, sandbox.Settings{}, 0, fmt.Errorf("%w: sandbox data admission is closed", errs.ErrConflict)
 	}
 	if err := p.catalog.RequireUnfenced(ctx, id); err != nil {
-		return types.Sandbox{}, sandbox.Settings{}, err
+		return types.Sandbox{}, sandbox.Settings{}, 0, err
 	}
 	view, err := p.catalog.Get(ctx, principal, id)
 	if err != nil {
-		return view, sandbox.Settings{}, err
+		return view, sandbox.Settings{}, 0, err
 	}
-
-	settings, err := sandbox.LoadSettings(ctx, p.store.Database, id)
+	settings, configRev, err := sandbox.LoadSettings(ctx, p.store.Database, id)
 	if err != nil {
-		return view, sandbox.Settings{}, err
+		return view, sandbox.Settings{}, 0, err
 	}
 	closing := p.connections.Closing()
 	bound := p.activations.Binding(id)
-	if closing || view.State != "running" || view.Instance != instance || settings.Generation != generation || settings.ActiveEpoch != p.epoch || !time.Now().Before(settings.Deadline) {
-		return view, sandbox.Settings{}, fmt.Errorf("%w: sandbox data admission changed", errs.ErrConflict)
+	if closing || view.State != types.StateRunning || view.Instance != instance || settings.ActiveRevision != activeRev || settings.ActiveEpoch != p.epoch || !time.Now().Before(settings.Deadline) {
+		return view, sandbox.Settings{}, 0, fmt.Errorf("%w: sandbox data admission changed", errs.ErrConflict)
 	}
-	source, err := p.catalog.ReadyInstanceForData(ctx, view)
+	_, resource, err := p.catalog.ReadyVMForData(ctx, view)
 	if err != nil {
-		return view, sandbox.Settings{}, err
+		return view, sandbox.Settings{}, 0, err
 	}
-	activation, err := sandbox.LoadActivation(ctx, p.store.Database, settings.Generation)
-	if err != nil {
-		return view, sandbox.Settings{}, err
+	expectedBinding := sandbox.BindingFingerprint(settings.ActiveRevision, guest.Socket(resource))
+	if settings.Policy.Mode != types.PolicyModeNone && bound != expectedBinding {
+		return view, sandbox.Settings{}, 0, fmt.Errorf("%w: sandbox proxy binding is not ready", errs.ErrConflict)
 	}
-	if activation.Status != "succeeded" || activation.Phase != "complete" || activation.Input.ResourceOperation != source.OperationID || activation.Input.ResourceHash != source.Hash || activation.Input.ExpectedInstance != view.Instance || !reflect.DeepEqual(activation.Input.Settings.Env, settings.Env) || !reflect.DeepEqual(activation.Input.Settings.Policy, settings.Policy) || !reflect.DeepEqual(activation.Input.Settings.Secrets, settings.Secrets) {
-		return view, sandbox.Settings{}, fmt.Errorf("%w: data configuration differs from original activation witness", errs.ErrManualRecovery)
-	}
-	expectedBinding := sandbox.BindingFingerprint(settings.Generation, guest.Socket(source.Input.Resource))
-	if settings.Policy.Mode != "none" && bound != expectedBinding {
-		return view, sandbox.Settings{}, fmt.Errorf("%w: sandbox proxy binding is not ready", errs.ErrConflict)
-	}
-	return view, settings, nil
+	return view, settings, configRev, nil
 }
 
 // renewLease runs only for a fresh readiness admission while the same
-// configuration guard still protects the verified generation and lease.
-func (p *Plane) renewLease(ctx context.Context, id string, view types.Sandbox, settings sandbox.Settings) (types.Sandbox, error) {
+// configuration guard still protects the verified revision and lease.
+func (p *Plane) renewLease(ctx context.Context, view types.Sandbox, configRev int64, settings sandbox.Settings) (types.Sandbox, error) {
 	if settings.AutoRenew {
-		deadline, err := sandbox.RenewActivityLease(ctx, p.store.Database, id, settings)
+		deadline, err := p.sandbox.RenewActivityLease(ctx, view.ID, configRev, settings)
 		if err != nil {
 			return view, err
 		}
 		view.Deadline = deadline
+		view.ConfigRevision = configRev + 1
 	}
 	return view, nil
 }
@@ -211,7 +215,7 @@ func (p *Plane) open(ctx context.Context, admission streamAdmission, port int) (
 		return nil, err
 	}
 	unlock := p.sandboxConfigLocks.Lock(identity.SandboxID)
-	view, _, err := p.finalAdmission(ctx, principal, identity)
+	view, _, _, err := p.finalAdmission(ctx, principal, identity)
 	if err != nil {
 		unlock()
 		_ = conn.Close()
@@ -258,7 +262,7 @@ func (p *Plane) Attach(ctx context.Context, principal auth.Principal, request Ha
 	default:
 	}
 	identity := up.Identity()
-	view, _, err := p.finalAdmission(ctx, principal, identity)
+	view, _, _, err := p.finalAdmission(ctx, principal, identity)
 	if err != nil {
 		return nil, err
 	}
@@ -309,7 +313,7 @@ func (p *Plane) enforceLease(conn *trackedConnection, principal auth.Principal, 
 			return
 		case <-timer.C:
 			unlock := p.sandboxConfigLocks.Lock(identity.SandboxID)
-			view, _, err := p.finalAdmission(p.ctx, principal, identity)
+			view, _, _, err := p.finalAdmission(p.ctx, principal, identity)
 			unlock()
 			if err != nil {
 				_ = conn.Close()

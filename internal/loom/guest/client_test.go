@@ -28,7 +28,7 @@ func TestHavenGuestStructuredFailuresAndKeyedFence(t *testing.T) {
 		want   error
 	}{
 		{"activate", "invalid", nil},
-		{"info", "not_found", errs.ErrManualRecovery},
+		{"info", "not_found", errs.ErrIncompatible},
 		{"prepare_template", "conflict", errs.ErrConflict},
 		{"prepare_template", "quiesced", errs.ErrConflict},
 		{"activate", "resource_exhausted", errs.ErrExhausted},
@@ -126,7 +126,7 @@ func TestHavenGuestStructuredFailuresAndKeyedFence(t *testing.T) {
 				for _, unexpected := range []error{
 					errs.ErrConflict,
 					errs.ErrUnknown,
-					errs.ErrManualRecovery,
+					errs.ErrIncompatible,
 					errs.ErrExhausted,
 					errs.ErrInvalid,
 				} {

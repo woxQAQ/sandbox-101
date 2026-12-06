@@ -3,3 +3,20 @@
 //   sqlc v1.30.0
 
 package dbgen
+
+type Image struct {
+	Digest    string
+	Layout    string
+	State     string
+	Manifest  []byte
+	WorkDir   string
+	HostBytes int64
+	CreatedAt string
+}
+
+type ImageCach struct {
+	Builder   string
+	DiffID    string
+	Witness   []byte
+	HostBytes int64
+}

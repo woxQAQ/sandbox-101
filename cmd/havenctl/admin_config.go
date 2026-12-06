@@ -11,7 +11,6 @@ import (
 type adminSettings struct {
 	Config          string        `mapstructure:"config"`
 	Socket          string        `mapstructure:"socket"`
-	Key             string        `mapstructure:"key"`
 	RequestFile     string        `mapstructure:"request-file"`
 	OCILayout       string        `mapstructure:"oci-layout"`
 	Digest          string        `mapstructure:"digest"`
@@ -21,12 +20,9 @@ type adminSettings struct {
 	DryRun          bool          `mapstructure:"dry-run"`
 	GCBatch         int           `mapstructure:"gc-batch"`
 	GCBudget        time.Duration `mapstructure:"gc-budget"`
-	SourceOperation string        `mapstructure:"source-operation"`
-	CacheBuilder    string        `mapstructure:"cache-builder"`
-	CacheDiffID     string        `mapstructure:"cache-diff-id"`
 }
 
-const adminUsage = "usage: havenctl admin {status|operation ID|import|gc|supply-cleanup|image-cleanup|request} [options]"
+const adminUsage = "usage: havenctl admin {status|import|gc|request} [options]"
 
 func adminFlagSet() *pflag.FlagSet {
 	flags := commandFlags("havenctl admin", adminUsage)
@@ -40,9 +36,6 @@ func adminFlagSet() *pflag.FlagSet {
 	flags.Bool("dry-run", false, "read-only GC inventory")
 	flags.Int("gc-batch", 16, "maximum artifacts per collection pass")
 	flags.Duration("gc-budget", 2*time.Second, "collection time budget")
-	flags.String("source-operation", "", "original supply or import operation")
-	flags.String("cache-builder", "", "original image-cache builder identity")
-	flags.String("cache-diff-id", "", "original image-cache diff identity")
 	return flags
 }
 

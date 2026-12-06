@@ -17,27 +17,22 @@ import (
 )
 
 var (
-	errStoreRecovery = errors.New("haven store requires manual recovery")
-	errStoreConflict = errors.New("haven store already owned or initialized")
+	ErrRecovery = errors.New("haven store requires recovery")
+	ErrConflict = errors.New("haven store already owned or initialized")
 )
 
-// State owns the writer lock and database. Credential material lives in the
-// private credentials subdirectory owned by the credentials store.
+// State owns the writer lock, database, and private credentials directory.
 type State struct {
-	validation     Validation
-	manualRecovery bool
-	db             *Database
-	lock           *os.File
-	directory      string
-	credentials    *CredentialStore
+	db          *Database
+	lock        *os.File
+	directory   string
+	credentials *CredentialStore
 }
 
-// Open owns one writer lock and one database. It performs no dispatch,
-// reconciliation, resource discovery, metadata migration or recovery replay.
-func Open(directory string, initialize bool, validation Validation) (*State, error) {
-	if err := validation.check(); err != nil {
-		return nil, err
-	}
+// Open owns one writer lock and one SQLite database. When initialize is true,
+// directory must be absent or empty; otherwise an existing Haven database is
+// verified by application_id and user_version.
+func Open(directory string, initialize bool) (*State, error) {
 	directory, err := filepath.Abs(directory)
 	if err != nil {
 		return nil, err
@@ -54,7 +49,7 @@ func Open(directory string, initialize bool, validation Validation) (*State, err
 	}
 	root, err := fsutil.OpenDir(directory)
 	if err != nil {
-		return nil, fmt.Errorf("%w: private state directory unavailable: %v", errStoreRecovery, err)
+		return nil, fmt.Errorf("%w: private state directory unavailable: %v", ErrRecovery, err)
 	}
 	info, err := root.Stat()
 	_ = root.Close()
@@ -62,10 +57,9 @@ func Open(directory string, initialize bool, validation Validation) (*State, err
 		return nil, err
 	}
 	if info.Mode().Perm() != 0o700 || info.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) {
-		return nil, fmt.Errorf("%w: state directory must be owned by this writer and mode 0700", errStoreRecovery)
+		return nil, fmt.Errorf("%w: state directory must be owned by this writer and mode 0700", ErrRecovery)
 	}
 	state := &State{
-		validation:  validation,
 		directory:   directory,
 		credentials: NewCredentialStore(directory),
 	}
@@ -75,33 +69,16 @@ func Open(directory string, initialize bool, validation Validation) (*State, err
 			return nil, err
 		}
 		if len(entries) != 0 {
-			return nil, fmt.Errorf("%w: initialization requires an empty private directory", errStoreRecovery)
+			return nil, fmt.Errorf("%w: initialization requires an empty private directory", ErrRecovery)
 		}
 	} else {
-		if _, err := os.Lstat(filepath.Join(directory, "RECOVERY_REQUIRED")); err == nil {
-			return nil, fmt.Errorf("%w: explicit recovery review is required", errStoreRecovery)
-		} else if !os.IsNotExist(err) {
-			return nil, err
-		}
 		for _, name := range []string{
 			"haven.db",
 			"writer.lock",
 		} {
 			if err = privateStoreFile(filepath.Join(directory, name)); err != nil {
-				return nil, fmt.Errorf("%w: incomplete store: %v", errStoreRecovery, err)
+				return nil, fmt.Errorf("%w: incomplete store: %v", ErrRecovery, err)
 			}
-		}
-		if err = privateStoreFile(filepath.Join(directory, "RECOVERY_REVIEWED.json")); err == nil {
-			var review recoveryReview
-			if err = fsutil.ReadJSON(filepath.Join(directory, "RECOVERY_REVIEWED.json"), &review); err != nil {
-				return nil, err
-			}
-			if review.Format != 1 || review.Backup.Format != backupFormat {
-				return nil, fmt.Errorf("%w: recovery review identity inconsistent", errStoreRecovery)
-			}
-			state.manualRecovery = true
-		} else if !os.IsNotExist(err) {
-			return nil, err
 		}
 	}
 	flags := unix.O_RDWR | unix.O_NOFOLLOW | unix.O_CLOEXEC
@@ -115,7 +92,7 @@ func Open(directory string, initialize bool, validation Validation) (*State, err
 	state.lock = os.NewFile(uintptr(fd), "writer.lock")
 	if err = unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB); err != nil {
 		_ = state.lock.Close()
-		return nil, fmt.Errorf("%w: another writer holds this store", errStoreConflict)
+		return nil, fmt.Errorf("%w: another writer holds this store", ErrConflict)
 	}
 	fail := func(err error) (*State, error) {
 		return nil, errors.Join(err, state.Close())
@@ -130,31 +107,16 @@ func Open(directory string, initialize bool, validation Validation) (*State, err
 			return fail(err)
 		}
 	} else {
-		// Probe the checkpointed schema without creating WAL or SHM files.
+		// Verify database identity read-only before opening a writable connection.
 		probe, err := sql.Open("sqlite", storeDSN(path, "ro", true))
 		if err != nil {
 			return fail(err)
 		}
 		probe.SetMaxOpenConns(1)
-		err = state.validate(probe)
+		err = verifyIdentity(context.Background(), probe)
 		err = errors.Join(err, probe.Close())
 		if err != nil {
-			return fail(fmt.Errorf("%w: unsupported or corrupt metadata: %v", errStoreRecovery, err))
-		}
-		reader, closeProbe, err := state.readOnlyProbe()
-		if err != nil {
-			return fail(err)
-		}
-		err = state.validate(reader)
-		if err == nil {
-			err = state.validation.Workflows(context.Background(), reader, Origin{
-				Directory:      state.directory,
-				ManualRecovery: state.manualRecovery,
-			})
-		}
-		err = errors.Join(err, closeProbe())
-		if err != nil {
-			return fail(fmt.Errorf("%w: existing store validation failed: %v", errStoreRecovery, err))
+			return fail(fmt.Errorf("%w: unsupported or foreign database: %v", ErrRecovery, err))
 		}
 	}
 	database, err := sql.Open("sqlite", storeDSN(path, "rw", false))
@@ -172,8 +134,8 @@ func Open(directory string, initialize bool, validation Validation) (*State, err
 		if err = state.initialize(); err != nil {
 			return fail(err)
 		}
-	} else if err = state.validate(state.db.db); err != nil {
-		return fail(fmt.Errorf("%w: metadata integrity failed: %v", errStoreRecovery, err))
+	} else if err = verifyIdentity(context.Background(), state.db.db); err != nil {
+		return fail(fmt.Errorf("%w: database identity check failed: %v", ErrRecovery, err))
 	}
 	return state, nil
 }
@@ -206,46 +168,15 @@ func storeDSN(path, mode string, immutable bool) string {
 }
 
 func (state *State) initialize() error {
-	if err := migrate(context.Background(), state.db.db, nil); err != nil {
+	if err := installBaseline(context.Background(), state.db.db); err != nil {
 		return err
 	}
 	var busy, frames, checkpointed int
-	if err := state.db.QueryRow("PRAGMA wal_checkpoint(FULL)").Scan(&busy, &frames, &checkpointed); err != nil {
+	if err := state.db.db.QueryRow("PRAGMA wal_checkpoint(FULL)").Scan(&busy, &frames, &checkpointed); err != nil {
 		return err
 	}
 	if busy != 0 || frames != checkpointed {
 		return fmt.Errorf("initial schema checkpoint incomplete")
-	}
-	return nil
-}
-
-func (state *State) validate(database *sql.DB) error {
-	var integrity string
-	if err := database.QueryRow("PRAGMA quick_check").Scan(&integrity); err != nil || integrity != "ok" {
-		return fmt.Errorf("integrity check failed: %v %s", err, integrity)
-	}
-	var application, version int
-	if err := database.QueryRow("PRAGMA application_id").Scan(&application); err != nil {
-		return err
-	}
-	if err := database.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
-		return err
-	}
-	if application != applicationID || version != schemaVersion {
-		return fmt.Errorf("foreign application identity or schema version")
-	}
-	if err := validateBaseline(context.Background(), database); err != nil {
-		return err
-	}
-	invalid, err := HasForeignKeyViolations(context.Background(), database)
-	if err != nil {
-		return err
-	}
-	if invalid {
-		return fmt.Errorf("dangling resource or operation reference")
-	}
-	if err := state.validation.Publications(context.Background(), database); err != nil {
-		return err
 	}
 	return nil
 }
@@ -256,9 +187,8 @@ func (state *State) Close() error {
 		result = state.db.Close()
 	}
 	if state.lock != nil {
-		// Close alone can leave the open-file-description lock held by a
-		// concurrent fork until that child execs, even with CLOEXEC. The
-		// database and workers are already closed before releasing ownership.
+		// Release the flock explicitly so an inherited fd from a concurrent fork
+		// cannot retain writer ownership past Close.
 		unlockErr := unix.Flock(int(state.lock.Fd()), unix.LOCK_UN)
 		result = errors.Join(result, unlockErr, state.lock.Close())
 		state.lock = nil

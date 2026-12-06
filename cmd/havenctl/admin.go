@@ -38,18 +38,11 @@ func runAdmin(arguments []string) error {
 			return errors.New("status takes no arguments")
 		}
 		value, err = client.Status(ctx)
-	case "operation":
-		if len(args) != 2 {
-			return errors.New("operation requires an id")
-		}
-		value, err = client.Operation(ctx, args[1])
-	case "import", "gc", "supply-cleanup", "image-cleanup", "request":
+	case "import", "gc", "request":
 		if len(args) != 1 {
 			return fmt.Errorf("%s takes no positional arguments", args[0])
 		}
-		request := types.ManagementRequest{
-			Key: cfg.Key,
-		}
+		var request types.ManagementRequest
 		switch args[0] {
 		case "import":
 			request.Action = types.ManagementActionImport
@@ -67,27 +60,10 @@ func runAdmin(arguments []string) error {
 				Batch:  cfg.GCBatch,
 				Budget: cfg.GCBudget,
 			}
-		case "supply-cleanup":
-			request.Action = types.ManagementActionSupplyCleanup
-			request.OperationID = cfg.SourceOperation
-		case "image-cleanup":
-			request.Action = types.ManagementActionImageCleanup
-			request.OperationID = cfg.SourceOperation
-			request.CacheBuilder = cfg.CacheBuilder
-			request.CacheDiffID = cfg.CacheDiffID
 		case "request":
 			if err := readRequestFile(cfg.RequestFile, &request); err != nil {
 				return err
 			}
-			if cfg.Key != "" {
-				if request.Key != "" && request.Key != cfg.Key {
-					return errors.New("request file key differs from --key")
-				}
-				request.Key = cfg.Key
-			}
-		}
-		if request.Key == "" && (request.Action != types.ManagementActionGC || request.GC == nil || !request.GC.DryRun) {
-			return errors.New("--key is required; reuse it when retrying this intent")
 		}
 		value, err = client.Manage(ctx, request)
 	default:

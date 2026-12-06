@@ -54,12 +54,13 @@ func TestHavenRouteReport(t *testing.T) {
 		t.Fatalf("missing pause route: %+v", pause)
 	}
 	terminal := pause.Handlers[len(pause.Handlers)-1]
-	if terminal.Bindings["action"] != "pause" {
-		t.Fatalf("lost the route action binding: %+v", pause)
+	const wantHandler = "(*github.com/woxQAQ/haven/internal/api.Services).pauseSandbox"
+	if terminal.Function != wantHandler {
+		t.Fatalf("pause handler = %s, want %s", terminal.Function, wantHandler)
 	}
-	const admission = "(*github.com/woxQAQ/haven/internal/sandbox.CommandAdmission).Submit"
-	if !reaches(r.Functions, terminal.Function, admission) {
-		t.Fatalf("pause handler %s cannot reach %s in analyzed call graph", terminal.Function, admission)
+	const pauseMethod = "(*github.com/woxQAQ/haven/internal/sandbox.Service).Pause"
+	if !reaches(r.Functions, terminal.Function, pauseMethod) {
+		t.Fatalf("pause handler %s cannot reach %s in analyzed call graph", terminal.Function, pauseMethod)
 	}
 	for caller, fn := range r.Functions {
 		for _, call := range fn.Calls {

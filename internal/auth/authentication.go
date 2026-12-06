@@ -16,16 +16,13 @@ type TenantTokenReader interface {
 	TenantForTokenDigest(ctx context.Context, tokenDigest string) (string, error)
 }
 
-// CapabilityReader resolves a sandbox-scoped principal using the caller's
-// token digest. includeRetired extends the search to terminated sandboxes,
-// whose tokens remain valid only for history lookup.
+// CapabilityReader resolves an active sandbox-scoped principal using the caller's token digest.
 type CapabilityReader interface {
-	// FindSandboxPrincipal returns the sandbox whose committed token digest matches.
-	FindSandboxPrincipal(ctx context.Context, includeRetired bool, tokenDigest string) (Principal, error)
+	// FindSandboxPrincipal returns the non-terminated sandbox whose committed token digest matches.
+	FindSandboxPrincipal(ctx context.Context, tokenDigest string) (Principal, error)
 }
 
-// Authenticator resolves an administrator, tenant or sandbox capability. It has
-// no workflow runner, runtime effects, transaction ownership or secret registry.
+// Authenticator resolves an administrator, tenant, or sandbox capability.
 type Authenticator struct {
 	adminToken string
 	tenants    TenantTokenReader
@@ -41,16 +38,6 @@ func NewAuthenticator(adminToken string, tenants TenantTokenReader, sandboxes Ca
 }
 
 func (a *Authenticator) Authenticate(ctx context.Context, token string) (Principal, error) {
-	return a.authenticate(ctx, token, false)
-}
-
-// AuthenticateOperation permits retired capabilities only for history lookup;
-// the operation use case must additionally enforce the original operation scope.
-func (a *Authenticator) AuthenticateOperation(ctx context.Context, token string) (Principal, error) {
-	return a.authenticate(ctx, token, true)
-}
-
-func (a *Authenticator) authenticate(ctx context.Context, token string, includeRetired bool) (Principal, error) {
 	if token == "" {
 		return Principal{}, fmt.Errorf("%w: not found", errs.ErrNotFound)
 	}
@@ -70,9 +57,7 @@ func (a *Authenticator) authenticate(ctx context.Context, token string, includeR
 	if !errors.Is(err, sql.ErrNoRows) {
 		return Principal{}, err
 	}
-	// Sandbox tokens are random per-sandbox values; only their digest is
-	// persisted, so authentication looks the sandbox up by that digest.
-	principal, err := a.sandboxes.FindSandboxPrincipal(ctx, includeRetired, digest)
+	principal, err := a.sandboxes.FindSandboxPrincipal(ctx, digest)
 	if err == nil {
 		return principal, nil
 	}

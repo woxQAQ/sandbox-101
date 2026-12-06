@@ -1,111 +1,151 @@
+// Package gc coordinates synchronous and background tombstone garbage collection
+// across VMs, snapshots, images, layer caches, and host-only credential versions.
 package gc
 
 import (
 	"context"
-	"database/sql"
-	"errors"
 	"fmt"
 	"sync"
 	"time"
 
+	"github.com/woxQAQ/haven/internal/auth"
 	"github.com/woxQAQ/haven/internal/errs"
-	image "github.com/woxQAQ/haven/internal/image"
-	"github.com/woxQAQ/haven/internal/machine"
+	"github.com/woxQAQ/haven/internal/image"
 	"github.com/woxQAQ/haven/internal/sandbox"
 	"github.com/woxQAQ/haven/internal/store"
-	"github.com/woxQAQ/haven/internal/supply"
-	"github.com/woxQAQ/haven/internal/workflow"
+	"github.com/woxQAQ/haven/internal/syncutil"
+	"github.com/woxQAQ/haven/types"
 )
 
-// Collector inventories retained roots and coordinates independently
-// proved child collectors within the original frozen batch and deadline.
-// Unknown roots or child outcomes retain their existing responsibility.
-type Collector struct {
-	store                 store.Handle
-	ctx                   context.Context
-	admissionGate         *workflow.AdmissionGate
-	imageArtifactsMu      *sync.Mutex
-	nodeIdempotencyLocks  *workflow.KeyedLocks[string]
-	inventoryMu           sync.Mutex
-	collectionLocks       workflow.KeyedLocks[string]
-	dispatcher            *workflow.Dispatcher
-	proofs                machine.SnapshotProofs
-	operationMonitor      *workflow.Monitor
-	images                *image.Images
-	supply                *supply.Cleanup
-	snapshots             *machine.SnapshotDeletion
-	raw                   *sandbox.CaptureCleanup
-	warmTargets           []supply.WarmTarget
-	credentialGracePeriod time.Duration
-	faultPoint            func(string) error
-}
+const (
+	defaultBatchSize = 64
+	maxBatchSize     = 1024
+)
 
+// CollectorDependencies wires domain collectors and lifetime gates into Collector.
 type CollectorDependencies struct {
-	ImageArtifactsMu     *sync.Mutex
-	NodeIdempotencyLocks *workflow.KeyedLocks[string]
-	AdmissionGate        *workflow.AdmissionGate
-	Dispatcher           *workflow.Dispatcher
-	Proofs               machine.SnapshotProofs
-	OperationMonitor     *workflow.Monitor
-	Images               *image.Images
-	Supply               *supply.Cleanup
-	Snapshots            *machine.SnapshotDeletion
-	Raw                  *sandbox.CaptureCleanup
+	AdmissionGate *syncutil.AdmissionGate
+	Lifetime      *syncutil.Lifetime
+	Sandbox       *sandbox.Service
+	Images        *image.Service
 }
 
-// CollectorOptions configures GC candidate retention policies and optional fault injection.
+// CollectorOptions configures grace periods for host-only credentials.
 type CollectorOptions struct {
-	WarmTargets           []supply.WarmTarget
 	CredentialGracePeriod time.Duration
-	Fault                 func(string) error
+}
+
+// Collector performs synchronous dry-run or mutating garbage collection passes.
+type Collector struct {
+	mu                    sync.Mutex
+	store                 store.Handle
+	admissionGate         *syncutil.AdmissionGate
+	lifetime              *syncutil.Lifetime
+	sandbox               *sandbox.Service
+	images                *image.Service
+	credentialGracePeriod time.Duration
 }
 
 func NewCollector(state *store.State, dependencies CollectorDependencies, options CollectorOptions) *Collector {
 	return &Collector{
 		store:                 state.Handle(),
-		ctx:                   dependencies.Dispatcher.Context(),
 		admissionGate:         dependencies.AdmissionGate,
-		imageArtifactsMu:      dependencies.ImageArtifactsMu,
-		nodeIdempotencyLocks:  dependencies.NodeIdempotencyLocks,
-		dispatcher:            dependencies.Dispatcher,
-		proofs:                dependencies.Proofs,
-		operationMonitor:      dependencies.OperationMonitor,
+		lifetime:              dependencies.Lifetime,
+		sandbox:               dependencies.Sandbox,
 		images:                dependencies.Images,
-		supply:                dependencies.Supply,
-		snapshots:             dependencies.Snapshots,
-		raw:                   dependencies.Raw,
-		warmTargets:           options.WarmTargets,
 		credentialGracePeriod: options.CredentialGracePeriod,
-		faultPoint:            options.Fault,
 	}
 }
 
-func (c *Collector) fault(point string) error {
-	if c.faultPoint != nil {
-		return c.faultPoint(point)
+// Collect runs one garbage-collection sweep across deleting VMs, deleting or
+// unreferenced snapshots, deleting images, unreferenced layer caches, and
+// expired/unreferenced host-only credential versions. DryRun inspects state
+// without mutating SQLite or deleting any files.
+func (c *Collector) Collect(ctx context.Context, principal auth.Principal, opts types.GCOptions) (types.GCReport, error) {
+	if !principal.Root || principal.SandboxID != "" {
+		return types.GCReport{}, errs.ErrForbidden
 	}
-	return nil
+	if err := c.admissionGate.Check(); err != nil {
+		return types.GCReport{}, err
+	}
+	if !c.lifetime.Begin() {
+		return types.GCReport{}, fmt.Errorf("%w: Haven is closing", errs.ErrConflict)
+	}
+	defer c.lifetime.End()
+
+	if opts.Batch < 0 || opts.Batch > maxBatchSize || opts.Budget < 0 {
+		return types.GCReport{}, errs.InvalidInput("gc batch must be 0..1024 and budget nonnegative")
+	}
+	batch := opts.Batch
+	if batch == 0 {
+		batch = defaultBatchSize
+	}
+	if opts.Budget > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, opts.Budget)
+		defer cancel()
+	}
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	now := time.Now().UTC()
+	report := types.GCReport{
+		DryRun:     opts.DryRun,
+		StartedAt:  now,
+		Roots:      []types.GCRoot{},
+		Candidates: []types.GCItem{},
+		Collected:  []types.GCItem{},
+		Deferred:   []types.GCItem{},
+	}
+
+	sbResult, err := c.sandbox.Collect(ctx, opts.DryRun, batch)
+	if err != nil {
+		return report, err
+	}
+	report.Candidates = append(report.Candidates, sbResult.Candidates...)
+	report.Collected = append(report.Collected, sbResult.Collected...)
+	report.Deferred = append(report.Deferred, sbResult.Deferred...)
+
+	refs, err := c.sandbox.ActiveReferences(ctx)
+	if err != nil {
+		return report, err
+	}
+	for digest := range refs.ImageDigests {
+		report.Roots = append(report.Roots, types.GCRoot{
+			Kind: "image",
+			ID:   digest,
+		})
+	}
+
+	imgResult, err := c.images.Collect(ctx, opts.DryRun, refs.ImageDigests)
+	if err != nil {
+		return report, err
+	}
+	report.Candidates = append(report.Candidates, imgResult.Candidates...)
+	report.Collected = append(report.Collected, imgResult.Collected...)
+	report.Deferred = append(report.Deferred, imgResult.Deferred...)
+
+	if err := c.collectCredentials(ctx, credCollectParams{
+		DryRun:     opts.DryRun,
+		Now:        now,
+		Referenced: refs.CredentialVersions,
+	}, &report); err != nil {
+		return report, err
+	}
+
+	report.FinishedAt = time.Now().UTC()
+	return report, nil
 }
 
-func (c *Collector) Resume(id string) (bool, error) {
-	if c.store.ManualRecovery {
-		return false, fmt.Errorf("%w: manual recovery mode cannot resume collection", errs.ErrManualRecovery)
-	}
-	step, err := Load(c.ctx, c.store.Database, id)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	if workflow.IsTerminal(step.Status) {
-		return true, nil
-	}
-	unlock := c.collectionLocks.Lock(id)
-	defer unlock()
-	step, err = Load(c.ctx, c.store.Database, id)
-	if err != nil {
-		return true, err
-	}
-	return true, c.run(step)
+// RunBackground executes one bounded non-dry-run sweep for periodic maintenance.
+func (c *Collector) RunBackground(ctx context.Context) error {
+	_, err := c.Collect(ctx, auth.Principal{
+		Root: true,
+	}, types.GCOptions{
+		DryRun: false,
+		Batch:  32,
+		Budget: 15 * time.Second,
+	})
+	return err
 }

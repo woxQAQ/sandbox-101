@@ -1,0 +1,272 @@
+package sandbox
+
+import (
+	"context"
+	"fmt"
+	"reflect"
+	"sync"
+	"time"
+
+	"github.com/woxQAQ/haven/internal/egress"
+	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/loom/guest"
+	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
+	"github.com/woxQAQ/haven/types"
+)
+
+// Egress is the host-side egress portal manager consumed by sandbox activation.
+type Egress interface {
+	// Bind activates the egress policy and in-memory secrets for target.
+	Bind(ctx context.Context, target egress.BindingTarget, policy types.Policy, secrets map[string]egress.Secret) error
+	// Revoke tears down any active egress binding for sandboxID.
+	Revoke(sandboxID string) error
+}
+
+// ConnectionCloser revokes active data-plane sockets for one sandbox.
+type ConnectionCloser interface {
+	// CloseSandboxConnections closes every tracked data-plane stream owned by sandboxID.
+	CloseSandboxConnections(sandboxID string)
+}
+
+type pendingDirectTarget struct {
+	resource loomtypes.Resource
+	policy   *loomtypes.NetworkPolicy
+}
+
+// Activations coordinates in-process egress bindings and direct-mode host
+// verification/teardown callbacks for active sandboxes.
+type Activations struct {
+	mu            sync.Mutex
+	backend       loomtypes.Backend
+	egress        Egress
+	bindings      map[string]string
+	pendingDirect map[string]pendingDirectTarget
+}
+
+func NewActivations(backend loomtypes.Backend, egressManager Egress) *Activations {
+	return &Activations{
+		backend:       backend,
+		egress:        egressManager,
+		bindings:      make(map[string]string),
+		pendingDirect: make(map[string]pendingDirectTarget),
+	}
+}
+
+// AttachEgress wires the egress manager after EgressFactory finishes creating it.
+func (a *Activations) AttachEgress(egressManager Egress) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.egress = egressManager
+}
+
+// BindingFingerprint identifies one activation revision bound to one guest vsock endpoint.
+func BindingFingerprint(activeRevision int64, vsockPath string) string {
+	return fmt.Sprintf("%d:%s", activeRevision, vsockPath)
+}
+
+// Binding returns the last committed binding fingerprint for sandboxID.
+func (a *Activations) Binding(sandboxID string) string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.bindings[sandboxID]
+}
+
+func (a *Activations) setBinding(sandboxID, fingerprint string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.bindings[sandboxID] = fingerprint
+}
+
+func (a *Activations) clearBinding(sandboxID string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	delete(a.bindings, sandboxID)
+}
+
+// RevokeEgressBinding tears down any active host egress binding for sandboxID
+// and clears its in-process fingerprint once teardown succeeds.
+func (a *Activations) RevokeEgressBinding(sandboxID string) error {
+	a.mu.Lock()
+	eg := a.egress
+	a.mu.Unlock()
+	if eg != nil {
+		if err := eg.Revoke(sandboxID); err != nil {
+			return err
+		}
+	}
+	a.clearBinding(sandboxID)
+	return nil
+}
+
+func (a *Activations) setPendingDirect(sandboxID string, target pendingDirectTarget) func() {
+	a.mu.Lock()
+	a.pendingDirect[sandboxID] = target
+	a.mu.Unlock()
+	return func() {
+		a.mu.Lock()
+		delete(a.pendingDirect, sandboxID)
+		a.mu.Unlock()
+	}
+}
+
+// BindVerifiedDirect implements egress.Options.BindVerifiedDirect. It verifies
+// that the direct nftables policy was installed on the exact candidate VM and
+// returns a teardown callback that brings the NIC down and revokes direct rules.
+func (a *Activations) BindVerifiedDirect(ctx context.Context, binding egress.Binding, policy types.Policy) (func() error, error) {
+	expected, err := DirectNetworkPolicy(policy)
+	if err != nil {
+		return nil, err
+	}
+	a.mu.Lock()
+	target, ok := a.pendingDirect[binding.SandboxID]
+	a.mu.Unlock()
+	if !ok {
+		return nil, fmt.Errorf("%w: no pending direct activation for sandbox %s", errs.ErrConflict, binding.SandboxID)
+	}
+	if guest.Socket(target.resource) != binding.VSockPath || !reflect.DeepEqual(target.policy, expected) {
+		return nil, fmt.Errorf("%w: direct binding target mismatch", errs.ErrConflict)
+	}
+	netBackend, ok := a.backend.(loomtypes.NetworkPolicyBackend)
+	if !ok {
+		return nil, fmt.Errorf("%w: direct network policy backend unavailable", errs.ErrIncompatible)
+	}
+	if err := netBackend.VerifyNetworkPolicy(ctx, target.resource, expected); err != nil {
+		return nil, err
+	}
+	resource := target.resource
+	backend := a.backend
+	return func() error {
+		teardownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		obs, inspectErr := backend.Inspect(teardownCtx, resource)
+		if inspectErr != nil {
+			return inspectErr
+		}
+		if !obs.Alive {
+			return nil
+		}
+		if err := backend.SetNetworkEnabled(teardownCtx, resource, false); err != nil {
+			return err
+		}
+		return netBackend.InstallNetworkPolicy(teardownCtx, resource, nil)
+	}, nil
+}
+
+type activationParams struct {
+	VM             VMRecord
+	SandboxID      string
+	TenantID       string
+	Settings       Settings
+	ActiveRevision int64
+	ResetIdentity  bool
+}
+
+// activateVM enforces strict network-off -> policy -> guest -> egress -> network-on
+// ordering before returning the installed direct policy (nil outside direct mode).
+func (s *Service) activateVM(ctx context.Context, params activationParams) (*loomtypes.NetworkPolicy, error) {
+	if s.guest == nil {
+		return nil, fmt.Errorf("%w: guest agent unavailable", errs.ErrIncompatible)
+	}
+	resource := params.VM.Resource(s.stateDir)
+	policy := params.Settings.Policy
+
+	// Step 1: always keep NIC down before changing network policy or identity.
+	if err := s.backend.SetNetworkEnabled(ctx, resource, false); err != nil {
+		return nil, err
+	}
+
+	// Step 2: install or revoke direct kernel network policy while links are down.
+	var directPolicy *loomtypes.NetworkPolicy
+	switch policy.Mode {
+	case types.PolicyModeDirect:
+		var err error
+		directPolicy, err = DirectNetworkPolicy(policy)
+		if err != nil {
+			return nil, err
+		}
+		netBackend, ok := s.backend.(loomtypes.NetworkPolicyBackend)
+		if !ok {
+			return nil, fmt.Errorf("%w: direct network policy backend unavailable", errs.ErrIncompatible)
+		}
+		if err := netBackend.InstallNetworkPolicy(ctx, resource, directPolicy); err != nil {
+			return nil, err
+		}
+		if err := netBackend.VerifyNetworkPolicy(ctx, resource, directPolicy); err != nil {
+			return nil, err
+		}
+	default:
+		if params.VM.NetworkMode == types.PolicyModeDirect {
+			if netBackend, ok := s.backend.(loomtypes.NetworkPolicyBackend); ok {
+				if err := netBackend.InstallNetworkPolicy(ctx, resource, nil); err != nil {
+					return nil, err
+				}
+			}
+		}
+	}
+
+	// Step 3: activate guest identity, env (placeholders only), and network mode.
+	caPEM := ""
+	if policy.Mode == types.PolicyModeProxy {
+		caPEM = s.caPEM
+	}
+	if err := s.guest.Activate(ctx, resource, guest.Activation{
+		SandboxID:     params.SandboxID,
+		Hostname:      params.SandboxID,
+		ResetIdentity: params.ResetIdentity,
+		Env:           params.Settings.GuestEnv(),
+		Network:       policy.Mode,
+		CAPEM:         caPEM,
+	}); err != nil {
+		return nil, err
+	}
+	if err := s.guest.Info(ctx, resource); err != nil {
+		return nil, err
+	}
+
+	// Step 4: bind or revoke host egress portal and record binding fingerprint.
+	if err := s.activations.RevokeEgressBinding(params.SandboxID); err != nil {
+		return nil, err
+	}
+	vsockPath := guest.Socket(resource)
+	if policy.Mode == types.PolicyModeProxy || policy.Mode == types.PolicyModeDirect {
+		if s.egress != nil {
+			var secrets map[string]egress.Secret
+			if policy.Mode == types.PolicyModeProxy {
+				var err error
+				secrets, err = resolveCredentialsVersion(s.credentials, params.Settings.CredentialsVersion, params.TenantID, params.Settings.Secrets)
+				if err != nil {
+					return nil, err
+				}
+			}
+			var clearPending func()
+			if policy.Mode == types.PolicyModeDirect {
+				clearPending = s.activations.setPendingDirect(params.SandboxID, pendingDirectTarget{
+					resource: resource,
+					policy:   directPolicy,
+				})
+			}
+			err := s.egress.Bind(ctx, egress.BindingTarget{
+				SandboxID: params.SandboxID,
+				TenantID:  params.TenantID,
+				VSockPath: vsockPath,
+			}, policy, secrets)
+			if clearPending != nil {
+				clearPending()
+			}
+			if err != nil {
+				return nil, err
+			}
+		}
+		s.activations.setBinding(params.SandboxID, BindingFingerprint(params.ActiveRevision, vsockPath))
+	}
+
+	// Step 5: enable direct NIC only after policy verification, guest activation, and egress bind succeed.
+	if policy.Mode == types.PolicyModeDirect {
+		if err := s.backend.SetNetworkEnabled(ctx, resource, true); err != nil {
+			_ = s.activations.RevokeEgressBinding(params.SandboxID)
+			return nil, err
+		}
+	}
+
+	return directPolicy, nil
+}

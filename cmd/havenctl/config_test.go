@@ -43,8 +43,6 @@ func TestHavenctlConfigBindsFlagsEnvAndFiles(t *testing.T) {
 	adminCfg, adminRest, err := parseAdminConfig([]string{
 		"--config",
 		adminFile,
-		"--key",
-		"admin-key",
 		"--oci-layout",
 		"/tmp/oci",
 		"--digest",
@@ -55,22 +53,15 @@ func TestHavenctlConfigBindsFlagsEnvAndFiles(t *testing.T) {
 		"1024",
 		"--max-files",
 		"64",
-		"--source-operation",
-		"op-1",
-		"--cache-builder",
-		"builder-1",
-		"--cache-diff-id",
-		"diff-1",
 		"import",
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if adminCfg.Config != adminFile || adminCfg.Socket != "/tmp/env.sock" || adminCfg.Key != "admin-key" ||
+	if adminCfg.Config != adminFile || adminCfg.Socket != "/tmp/env.sock" ||
 		adminCfg.OCILayout != "/tmp/oci" || adminCfg.Digest != "sha256:fixture" || adminCfg.Materialization != "layered-erofs-v1" ||
 		adminCfg.MaxBytes != 1024 || adminCfg.MaxFiles != 64 || !adminCfg.DryRun ||
-		adminCfg.GCBatch != 32 || adminCfg.GCBudget != 5*time.Second ||
-		adminCfg.SourceOperation != "op-1" || adminCfg.CacheBuilder != "builder-1" || adminCfg.CacheDiffID != "diff-1" {
+		adminCfg.GCBatch != 32 || adminCfg.GCBudget != 5*time.Second {
 		t.Fatalf("unexpected admin settings: %+v", adminCfg)
 	}
 	if len(adminRest) != 1 || adminRest[0] != "import" {

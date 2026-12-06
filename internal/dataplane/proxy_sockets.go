@@ -3,7 +3,6 @@ package dataplane
 import (
 	"context"
 
-	"github.com/woxQAQ/haven/internal/machine"
 	"github.com/woxQAQ/haven/internal/sandbox"
 	"github.com/woxQAQ/haven/internal/store"
 )
@@ -13,13 +12,13 @@ import (
 type ProxySockets struct {
 	ctx     context.Context
 	catalog *sandbox.Catalog
-	backend machine.InstanceInspector
+	backend InstanceInspector
 }
 
-func NewProxySockets(ctx context.Context, state *store.State, backend machine.InstanceInspector) *ProxySockets {
+func NewProxySockets(ctx context.Context, state *store.State, backend InstanceInspector) *ProxySockets {
 	return &ProxySockets{
 		ctx:     ctx,
-		catalog: sandbox.NewCatalog(state.Database()),
+		catalog: sandbox.NewCatalog(state.Database(), state.Directory()),
 		backend: backend,
 	}
 }

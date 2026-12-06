@@ -1,7 +1,7 @@
 package egress
 
 import (
-	"errors"
+	"fmt"
 	"net"
 	"os"
 	"time"
@@ -25,7 +25,7 @@ func (b *binding) listenUnix(path string) (net.Listener, error) {
 	}
 	ln, err := unixsock.ListenOwned(b.ctx, path, opts)
 	if err != nil {
-		return nil, errors.New("egress: cannot bind proxy socket")
+		return nil, fmt.Errorf("egress: cannot bind proxy socket: %w", err)
 	}
 	return ln, nil
 }

@@ -1,7 +1,6 @@
 // Package dataplane owns the live side of Haven: readiness admission,
-// tracked connection handoff, lease enforcement, audits and preview
-// capabilities. Durable operation workflows live in the capability
-// packages; this package only guards what is live right now.
+// tracked connection handoff, lease enforcement, audits, and preview
+// capabilities. Control-plane lifecycle mutations live in internal/sandbox.
 package dataplane
 
 import (
@@ -15,11 +14,16 @@ import (
 	"sync"
 
 	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
-	"github.com/woxQAQ/haven/internal/machine"
 	"github.com/woxQAQ/haven/internal/sandbox"
 	"github.com/woxQAQ/haven/internal/store"
-	"github.com/woxQAQ/haven/internal/workflow"
+	"github.com/woxQAQ/haven/internal/syncutil"
 )
+
+// InstanceInspector observes live VMM runtime state for a resource.
+type InstanceInspector interface {
+	// Inspect observes the identified VM instance and reports uncertainty as an error.
+	Inspect(ctx context.Context, resource loomtypes.Resource) (loomtypes.Observation, error)
+}
 
 // PlaneGuest opens raw Workload portal streams to an admitted guest instance.
 type PlaneGuest interface {
@@ -34,46 +38,43 @@ type PlaneOptions struct {
 }
 
 type PlaneDependencies struct {
-	Backend               machine.InstanceInspector
+	Backend               InstanceInspector
 	Guest                 PlaneGuest
-	SandboxLifecycleLocks *workflow.KeyedLocks[string]
-	SandboxConfigLocks    *workflow.KeyedLocks[string]
-	Lifetime              *workflow.Lifetime
+	SandboxLifecycleLocks *syncutil.KeyedLocks[string]
+	SandboxConfigLocks    *syncutil.KeyedLocks[string]
+	Lifetime              *syncutil.Lifetime
 	Connections           *Connections
-	Sandboxes             *sandbox.Sandboxes
-	Lifecycle             *sandbox.Lifecycle
-	OperationMonitor      *workflow.Monitor
+	Sandbox               *sandbox.Service
 	Activations           *sandbox.Activations
 }
 
-// Plane owns live admission, tracked socket handoff, lease enforcement and preview
+// Plane owns live admission, tracked socket handoff, lease enforcement, and preview
 // capabilities. All setup and connections borrow the application's one Lifetime.
 type Plane struct {
 	store                 store.Handle
 	ctx                   context.Context
-	lifetime              *workflow.Lifetime
-	sandboxLifecycleLocks *workflow.KeyedLocks[string]
-	sandboxConfigLocks    *workflow.KeyedLocks[string]
-	wakeupLocks           workflow.KeyedLocks[string]
+	lifetime              *syncutil.Lifetime
+	sandboxLifecycleLocks *syncutil.KeyedLocks[string]
+	sandboxConfigLocks    *syncutil.KeyedLocks[string]
+	wakeupLocks           syncutil.KeyedLocks[string]
 	connections           *Connections
 	bindingErrorsMu       sync.Mutex
 	bindingErrors         map[string]error
 	epoch                 string
 	// previewKey signs preview capability URLs for this process only. Restart
 	// invalidates every issued link until re-issuance.
-	previewKey       []byte
-	catalog          *sandbox.Catalog
-	sandboxes        *sandbox.Sandboxes
-	lifecycle        *sandbox.Lifecycle
-	operationMonitor *workflow.Monitor
-	activations      *sandbox.Activations
-	backend          machine.InstanceInspector
-	guest            PlaneGuest
+	previewKey  []byte
+	catalog     *sandbox.Catalog
+	sandbox     *sandbox.Service
+	activations *sandbox.Activations
+	backend     InstanceInspector
+	guest       PlaneGuest
 }
 
 func NewPlane(state *store.State, dependencies PlaneDependencies, options PlaneOptions) *Plane {
+	handle := state.Handle()
 	return &Plane{
-		store:                 state.Handle(),
+		store:                 handle,
 		ctx:                   dependencies.Lifetime.Context(),
 		lifetime:              dependencies.Lifetime,
 		sandboxLifecycleLocks: dependencies.SandboxLifecycleLocks,
@@ -82,10 +83,8 @@ func NewPlane(state *store.State, dependencies PlaneDependencies, options PlaneO
 		bindingErrors:         make(map[string]error),
 		epoch:                 options.Epoch,
 		previewKey:            newProcessKey(),
-		catalog:               sandbox.NewCatalog(state.Database()),
-		sandboxes:             dependencies.Sandboxes,
-		lifecycle:             dependencies.Lifecycle,
-		operationMonitor:      dependencies.OperationMonitor,
+		catalog:               sandbox.NewCatalog(handle.Database, handle.Directory),
+		sandbox:               dependencies.Sandbox,
 		activations:           dependencies.Activations,
 		backend:               dependencies.Backend,
 		guest:                 dependencies.Guest,

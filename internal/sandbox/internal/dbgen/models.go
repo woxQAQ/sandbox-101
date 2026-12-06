@@ -4,31 +4,74 @@
 
 package dbgen
 
-import (
-	"database/sql"
-)
+type IdempotencyKey struct {
+	ScopeID     string
+	IdemKey     string
+	Action      string
+	RequestHash string
+	Status      string
+	Response    []byte
+	CreatedAt   string
+}
 
 type Sandbox struct {
-	ID                 string
-	Tenant             string
-	State              string
-	Image              string
-	Vcpus              int64
-	MemoryMib          int64
-	DiskMib            int64
-	CreationEpoch      string
-	CreatedAt          string
-	ProvisionSource    string
-	LastError          string
-	OperationID        sql.NullString
-	VmID               string
-	Instance           string
-	SnapshotID         string
-	SourceOperationID  sql.NullString
-	SlotOperationID    sql.NullString
-	SlotInputHash      sql.NullString
-	TokenDigest        string
-	Settings           []byte
-	SettingsGeneration sql.NullString
-	FenceOperationID   sql.NullString
+	ID               string
+	TenantID         string
+	State            string
+	VmID             string
+	SnapshotID       string
+	ImageDigest      string
+	Vcpus            int64
+	MemoryMib        int64
+	DiskMib          int64
+	ProvisionSource  string
+	CreationEpoch    string
+	TokenDigest      string
+	Settings         []byte
+	ConfigRevision   int64
+	Fenced           int64
+	QuarantineReason string
+	LastError        string
+	CreatedAt        string
+}
+
+type Snapshot struct {
+	ID              string
+	TenantID        string
+	SourceSandboxID string
+	State           string
+	Published       int64
+	Directory       string
+	RawDir          string
+	Manifest        []byte
+	StorageMib      int64
+	HostBytes       int64
+	CreatedAt       string
+}
+
+type Vm struct {
+	ID                string
+	Slot              int64
+	TenantID          string
+	SandboxID         string
+	PoolSnapshotID    string
+	Purpose           string
+	State             string
+	Generation        int64
+	Instance          string
+	Directory         string
+	ImageDigest       string
+	Vcpus             int64
+	MemoryMib         int64
+	DiskMib           int64
+	HostBytes         int64
+	HostMemoryMib     int64
+	HostVcpus         int64
+	BackingSnapshotID string
+	MemoryPath        string
+	MemoryDigest      string
+	NetworkMode       string
+	NetworkPolicy     []byte
+	QuarantineReason  string
+	CreatedAt         string
 }

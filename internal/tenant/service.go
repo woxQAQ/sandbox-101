@@ -8,18 +8,18 @@ import (
 	"github.com/woxQAQ/haven/internal/auth"
 	"github.com/woxQAQ/haven/internal/errs"
 	"github.com/woxQAQ/haven/internal/store"
-	"github.com/woxQAQ/haven/internal/workflow"
+	"github.com/woxQAQ/haven/internal/syncutil"
 	"github.com/woxQAQ/haven/types"
 )
 
 // Service manages tenant credentials and admission budgets.
 type Service struct {
 	database      store.TransactionalDB
-	admissionGate *workflow.AdmissionGate
+	admissionGate *syncutil.AdmissionGate
 }
 
 type Dependencies struct {
-	AdmissionGate *workflow.AdmissionGate
+	AdmissionGate *syncutil.AdmissionGate
 }
 
 func NewService(database store.TransactionalDB, dependencies Dependencies) *Service {
@@ -29,21 +29,21 @@ func NewService(database store.TransactionalDB, dependencies Dependencies) *Serv
 	}
 }
 
-func (s *Service) PutTenant(ctx context.Context, principal auth.Principal, tenant types.Tenant) (types.Tenant, error) {
+func (s *Service) PutTenant(ctx context.Context, principal auth.Principal, value types.Tenant) (types.Tenant, error) {
 	if !principal.Root || principal.SandboxID != "" {
 		return types.Tenant{}, errs.ErrForbidden
 	}
-	if tenant.ID == "" || tenant.Token == "" || tenant.MaxSandboxes < 0 || tenant.MaxStorageMiB < 0 {
+	if value.ID == "" || value.Token == "" || value.MaxSandboxes < 0 || value.MaxStorageMiB < 0 {
 		return types.Tenant{}, fmt.Errorf("%w: tenant administration requires token and finite budgets", errs.ErrInvalid)
 	}
 	if err := store.WithWriteTxIf(ctx, s.database, s.admissionGate.Check, func(tx *sql.Tx) error {
-		return NewRepository(tx).PutTenant(ctx, tenant.ID, tenant.Token, Limits{
-			MaxSandboxes:  tenant.MaxSandboxes,
-			MaxStorageMiB: tenant.MaxStorageMiB,
+		return NewRepository(tx).PutTenant(ctx, value.ID, value.Token, Limits{
+			MaxSandboxes:  value.MaxSandboxes,
+			MaxStorageMiB: value.MaxStorageMiB,
 		})
 	}); err != nil {
 		return types.Tenant{}, err
 	}
-	tenant.Token = ""
-	return tenant, nil
+	value.Token = ""
+	return value, nil
 }

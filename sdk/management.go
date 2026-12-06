@@ -4,7 +4,6 @@ import (
 	"context"
 	"net"
 	"net/http"
-	"net/url"
 	"time"
 
 	"github.com/woxQAQ/haven/types"
@@ -42,12 +41,5 @@ func (m *ManagementClient) Manage(ctx context.Context, request types.ManagementR
 		Method: "POST",
 		Path:   "/v1/manage",
 		Body:   request,
-	})
-}
-
-func (m *ManagementClient) Operation(ctx context.Context, id string) (types.ManagementOperation, error) {
-	return call[types.ManagementOperation](ctx, m.client, controlRequest{
-		Method: "GET",
-		Path:   "/v1/operations/" + url.PathEscape(id),
 	})
 }

@@ -81,19 +81,15 @@ func run(args []string) (result error) {
 			return err
 		}
 		return output(point)
-	case "recover":
-		if err := application.AcknowledgeRecovery(ctx, cfg.StateDir, cfg.RecoveryNote); err != nil {
-			return err
-		}
-		return output(map[string]bool{
-			"reviewed": true,
-		})
 	case "doctor":
-		status, err := application.InspectState(cfg.StateDir)
-		if err != nil {
+		report := runDoctor(ctx, cfg)
+		if err := output(report); err != nil {
 			return err
 		}
-		return output(status)
+		if !report.OK {
+			return errors.New("doctor checks failed")
+		}
+		return nil
 	}
 	if cfg.AdminTokenFile == "" {
 		return fmt.Errorf("--root-token-file required")
@@ -124,7 +120,6 @@ func run(args []string) (result error) {
 		Binary:       cfg.CloudHypervisor,
 		BuildReceipt: cfg.BuildReceipt,
 		CgroupRoot:   cfg.CgroupRoot,
-		HostPolicy:   cfg.HostPolicy,
 		UID:          uint32(cfg.VMMUID),
 		GID:          uint32(cfg.VMMGID),
 		IOMax:        cfg.IOMax,
@@ -193,15 +188,13 @@ func serve(ctx context.Context, cfg Daemon, service *application.App) error {
 	}()
 	httpServer := &http.Server{
 		Handler: api.New(api.Services{
-			Authentication:   service.Authentication,
-			Catalog:          service.Catalog,
-			OperationMonitor: service.OperationMonitor,
-			Tenants:          service.Tenants,
-			CommandAdmission: service.CommandAdmission,
-			Dataplane:        service.Dataplane,
-			Node:             service.Node,
-			OperationViews:   service.OperationViews,
-			Credentials:      service.Credentials,
+			Authentication: service.Authentication,
+			Catalog:        service.Catalog,
+			Sandbox:        service.Sandbox,
+			Tenants:        service.Tenants,
+			Dataplane:      service.Dataplane,
+			Node:           service.Node,
+			Credentials:    service.Credentials,
 		}),
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       90 * time.Second,
@@ -212,11 +205,9 @@ func serve(ctx context.Context, cfg Daemon, service *application.App) error {
 	}
 	localServer := &http.Server{
 		Handler: api.NewManagement(api.ManagementServices{
-			Node:             service.Node,
-			Images:           service.Images,
-			GC:               service.GC,
-			SupplyCleanup:    service.SupplyCleanup,
-			OperationMonitor: service.OperationMonitor,
+			Node:   service.Node,
+			Images: service.Images,
+			GC:     service.GC,
 		}),
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       90 * time.Second,
@@ -249,7 +240,7 @@ func serve(ctx context.Context, cfg Daemon, service *application.App) error {
 	case <-ctx.Done():
 	case serveErr = <-done:
 	}
-	service.Runtime.AdmissionGate.Drain()
+	service.AdmissionGate.Drain()
 	stopWork()
 	shutdownCtx, stop := context.WithTimeout(context.Background(), 5*time.Second)
 	defer stop()
@@ -291,11 +282,11 @@ func maintain(ctx context.Context, cfg Daemon, service *application.App) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-		case now := <-collect:
+		case <-collect:
 			_, err := service.GC.Collect(ctx, auth.Principal{
 				Root:     true,
 				TenantID: "node-admin",
-			}, "gc:"+now.UTC().Format(time.RFC3339Nano), types.GCOptions{
+			}, types.GCOptions{
 				Batch: cfg.GCBatch,
 			})
 			if err != nil && ctx.Err() == nil {

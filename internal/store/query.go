@@ -6,8 +6,7 @@ import (
 	"fmt"
 )
 
-// DBTX is the connection used by domain queries. A workflow passes its existing
-// transaction to every participant; repositories never open another transaction.
+// DBTX is the connection used by domain queries.
 type DBTX interface {
 	// PrepareContext prepares a SQL statement on the current connection or transaction.
 	PrepareContext(ctx context.Context, query string) (*sql.Stmt, error)
@@ -19,14 +18,13 @@ type DBTX interface {
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 
-// RequireOne preserves conditional responsibility writes, including triggers
-// that ignore a write without returning an SQL error.
+// RequireOne enforces conditional writes that expect exactly one row affected.
 func RequireOne(count int64, err error) error {
 	if err != nil {
 		return err
 	}
 	if count != 1 {
-		return fmt.Errorf("required responsibility write affected %d rows", count)
+		return fmt.Errorf("expected 1 row affected, got %d", count)
 	}
 	return nil
 }
@@ -39,8 +37,7 @@ type TransactionalDB interface {
 	BeginTx(ctx context.Context, options *sql.TxOptions) (*sql.Tx, error)
 }
 
-// WithReadTx requests a new transaction with ReadOnly set and returns the result of read.
-// The callback leaves the transaction open for WithReadTx to roll back.
+// WithReadTx executes read inside a read-only transaction and rolls it back.
 func WithReadTx[T any](ctx context.Context, db TransactionalDB, read func(*sql.Tx) (T, error)) (T, error) {
 	tx, err := db.BeginTx(ctx, &sql.TxOptions{
 		ReadOnly: true,
@@ -60,8 +57,6 @@ type serializedWriter interface {
 }
 
 // WithWriteTx executes work inside a serialized read-write transaction.
-// When db is a *Database, the database's single writer mutex is held for the
-// transaction lifetime; callers never manage a raw mutex directly.
 func WithWriteTx(ctx context.Context, db TransactionalDB, work func(*sql.Tx) error) error {
 	return WithWriteTxIf(ctx, db, nil, work)
 }
@@ -92,17 +87,15 @@ func WithWriteTxIf(ctx context.Context, db TransactionalDB, precheck func() erro
 
 // Handle borrows the open store for domain services. State owns its lifetime.
 type Handle struct {
-	Database       TransactionalDB
-	Directory      string
-	ManualRecovery bool
-	Credentials    *CredentialStore
+	Database    TransactionalDB
+	Directory   string
+	Credentials *CredentialStore
 }
 
 func (state *State) Handle() Handle {
 	return Handle{
-		Database:       state.Database(),
-		Directory:      state.Directory(),
-		ManualRecovery: state.ManualRecovery(),
-		Credentials:    state.credentials,
+		Database:    state.Database(),
+		Directory:   state.Directory(),
+		Credentials: state.credentials,
 	}
 }

@@ -3,28 +3,27 @@ package application
 import (
 	"github.com/woxQAQ/haven/internal/auth"
 	"github.com/woxQAQ/haven/internal/errs"
-	"github.com/woxQAQ/haven/internal/workflow"
+	"github.com/woxQAQ/haven/internal/syncutil"
 	"github.com/woxQAQ/haven/types"
 )
 
 // NodeControl exposes node status inspection and admission draining over the
 // shared control-plane admission gate.
 type NodeControl struct {
-	admission *workflow.AdmissionGate
+	admission *syncutil.AdmissionGate
 }
 
-// Status reports the store's recovery-review state and whether admission is draining.
+// Status reports whether node admission is draining.
 func (n *NodeControl) Status(principal auth.Principal) (types.NodeStatus, error) {
 	if !principal.Root || principal.SandboxID != "" {
 		return types.NodeStatus{}, errs.ErrForbidden
 	}
 	return types.NodeStatus{
-		RecoveryReviewed: n.admission.ManualRecovery(),
-		Draining:         n.admission.Draining(),
+		Draining: n.admission.Draining(),
 	}, nil
 }
 
-// Drain closes admission for new workload claims, forks, and warm refills.
+// Drain closes admission for new workload claims, forks, builds, and warm refills.
 func (n *NodeControl) Drain(principal auth.Principal) error {
 	if !principal.Root || principal.SandboxID != "" {
 		return errs.ErrForbidden
@@ -33,14 +32,11 @@ func (n *NodeControl) Drain(principal auth.Principal) error {
 	return nil
 }
 
-// InspectState validates offline metadata under the normal exclusive writer lock.
-// It never constructs a runtime or dispatches retained workflows.
+// InspectState verifies offline SQLite integrity under the exclusive writer lock.
 func InspectState(directory string) (types.NodeStatus, error) {
 	state, err := OpenStore(directory, false)
 	if err != nil {
 		return types.NodeStatus{}, err
 	}
-	return types.NodeStatus{
-		RecoveryReviewed: state.ManualRecovery(),
-	}, state.Close()
+	return types.NodeStatus{}, state.Close()
 }

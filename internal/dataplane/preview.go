@@ -9,11 +9,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"strconv"
 	"time"
 
 	"github.com/woxQAQ/haven/internal/auth"
 	"github.com/woxQAQ/haven/internal/errs"
-	"github.com/woxQAQ/haven/internal/workflow"
+	"github.com/woxQAQ/haven/internal/store"
+	"github.com/woxQAQ/haven/types"
 )
 
 type previewCapability struct {
@@ -25,8 +27,8 @@ type previewCapability struct {
 }
 
 // PreviewTarget binds a guest forward to the identity admitted for this request.
-// PoolHost identifies reusable sockets for this tenant, sandbox birth, instance
-// and configuration. The transport keys connections by PoolHost and Port.
+// PoolHost identifies reusable sockets for this tenant, sandbox birth, instance,
+// and activation revision. The transport keys connections by PoolHost and Port.
 type PreviewTarget struct {
 	PoolHost string
 	Port     int
@@ -43,31 +45,31 @@ type PreviewRequest struct {
 
 func (p *Plane) PreviewURL(ctx context.Context, principal auth.Principal, request PreviewRequest) (string, error) {
 	id, port, ttl := request.SandboxID, request.Port, request.TTL
-	sandbox, err := p.catalog.Get(ctx, principal, id)
+	sb, err := p.catalog.Get(ctx, principal, id)
 	if err != nil {
 		return "", err
 	}
-	if sandbox.State != "running" && sandbox.State != "paused" {
+	if sb.State != types.StateRunning && sb.State != types.StatePaused {
 		return "", fmt.Errorf("%w: sandbox not available", errs.ErrConflict)
 	}
 	if port < 1 || port > 65535 || ttl <= 0 {
 		return "", errs.InvalidInput("valid port and positive duration required")
 	}
 	expires := time.Now().Add(ttl)
-	if expires.After(sandbox.Deadline) {
-		expires = sandbox.Deadline
+	if expires.After(sb.Deadline) {
+		expires = sb.Deadline
 	}
 	if !expires.After(time.Now()) {
 		return "", fmt.Errorf("%w: lease expired", errs.ErrConflict)
 	}
 	value := previewCapability{
-		Sandbox: sandbox.ID,
-		Tenant:  sandbox.TenantID,
-		Epoch:   sandbox.Epoch,
+		Sandbox: sb.ID,
+		Tenant:  sb.TenantID,
+		Epoch:   sb.Epoch,
 		Port:    port,
 		Expires: expires.Unix(),
 	}
-	body := base64.RawURLEncoding.EncodeToString(workflow.Encode(value))
+	body := base64.RawURLEncoding.EncodeToString(store.MarshalDoc(value))
 	return "/preview/" + body + "." + p.previewMAC("preview-v1", body) + "/", nil
 }
 
@@ -85,8 +87,8 @@ func (p *Plane) AdmitPreview(ctx context.Context, body, signature string) (Previ
 		TenantID:  value.Tenant,
 		SandboxID: value.Sandbox,
 	}
-	sandbox, err := p.catalog.Get(ctx, principal, value.Sandbox)
-	if err != nil || sandbox.Epoch != value.Epoch || sandbox.State == "terminated" || value.Expires > sandbox.Deadline.Unix() {
+	sb, err := p.catalog.Get(ctx, principal, value.Sandbox)
+	if err != nil || sb.Epoch != value.Epoch || sb.State == types.StateTerminated || value.Expires > sb.Deadline.Unix() {
 		return PreviewTarget{}, denied
 	}
 	var stream streamAdmission
@@ -98,7 +100,7 @@ func (p *Plane) AdmitPreview(ctx context.Context, body, signature string) (Previ
 		return PreviewTarget{}, denied
 	}
 	return PreviewTarget{
-		PoolHost: previewPoolKey(view.TenantID, view.ID, view.Epoch, stream.identity.Instance, stream.identity.Generation),
+		PoolHost: previewPoolKey(view, stream.identity),
 		Port:     value.Port,
 		Forward: func(ctx context.Context) (net.Conn, error) {
 			return p.open(ctx, stream, value.Port)
@@ -107,8 +109,8 @@ func (p *Plane) AdmitPreview(ctx context.Context, body, signature string) (Previ
 }
 
 // previewPoolKey is the deterministic in-process lookup key for reusable preview
-// connections of one tenant, sandbox birth, instance and configuration.
-func previewPoolKey(tenant, sandbox, epoch, instance, generation string) string {
-	sum := sha256.Sum256([]byte("preview-pool-v1\x00" + tenant + "\x00" + sandbox + "\x00" + epoch + "\x00" + instance + "\x00" + generation))
+// connections of one tenant, sandbox birth, instance, and activation revision.
+func previewPoolKey(view types.Sandbox, identity connectionIdentity) string {
+	sum := sha256.Sum256([]byte("preview-pool-v1\x00" + view.TenantID + "\x00" + view.ID + "\x00" + view.Epoch + "\x00" + identity.Instance + "\x00" + strconv.FormatInt(identity.ActiveRevision, 10)))
 	return hex.EncodeToString(sum[:])
 }

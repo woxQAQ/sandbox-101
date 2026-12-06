@@ -18,7 +18,8 @@ import (
 	"github.com/woxQAQ/haven/internal/egress"
 	"github.com/woxQAQ/haven/internal/errs"
 	"github.com/woxQAQ/haven/internal/fsutil"
-	"github.com/woxQAQ/haven/internal/workflow"
+	"github.com/woxQAQ/haven/internal/store"
+	"github.com/woxQAQ/haven/internal/syncutil"
 )
 
 const (
@@ -39,21 +40,20 @@ const (
 // rotation, fsync, startup tail repair, and Lifetime custody so App.Close never
 // closes the file while an append is in flight.
 type AuditLog struct {
-	mu             sync.Mutex
-	dir            string
-	maxBytes       int64
-	file           *os.File
-	size           int64
-	counter        int
-	closed         bool
-	lifetime       *workflow.Lifetime
-	manualRecovery bool
+	mu       sync.Mutex
+	dir      string
+	maxBytes int64
+	file     *os.File
+	size     int64
+	counter  int
+	closed   bool
+	lifetime *syncutil.Lifetime
 }
 
 // OpenAuditLog repairs any interrupted trailing bytes in the active segment and
 // opens the egress audit log. Corrupt complete records or unexpected entries in
-// the audit directory fail closed with ErrManualRecovery.
-func OpenAuditLog(dir string, maxBytes int64, lifetime *workflow.Lifetime, manualRecovery bool) (*AuditLog, error) {
+// the audit directory fail closed with store.ErrRecovery.
+func OpenAuditLog(dir string, maxBytes int64, lifetime *syncutil.Lifetime) (*AuditLog, error) {
 	if maxBytes <= 0 {
 		return nil, fmt.Errorf("%w: audit rotation bound must be positive", errs.ErrInvalid)
 	}
@@ -72,13 +72,12 @@ func OpenAuditLog(dir string, maxBytes int64, lifetime *workflow.Lifetime, manua
 		return nil, err
 	}
 	return &AuditLog{
-		dir:            dir,
-		maxBytes:       maxBytes,
-		file:           file,
-		size:           size,
-		counter:        maxCounter,
-		lifetime:       lifetime,
-		manualRecovery: manualRecovery,
+		dir:      dir,
+		maxBytes: maxBytes,
+		file:     file,
+		size:     size,
+		counter:  maxCounter,
+		lifetime: lifetime,
 	}, nil
 }
 
@@ -96,7 +95,7 @@ func openActiveAuditFile(dir string) (*os.File, int64, error) {
 	}
 	if st.Mode&unix.S_IFMT != unix.S_IFREG || st.Mode&0o7777 != 0o600 || st.Uid != uint32(os.Geteuid()) {
 		_ = file.Close()
-		return nil, 0, fmt.Errorf("%w: active audit segment is not a private regular file", errs.ErrManualRecovery)
+		return nil, 0, fmt.Errorf("%w: active audit segment is not a private regular file", store.ErrRecovery)
 	}
 	return file, st.Size, nil
 }
@@ -105,9 +104,6 @@ func openActiveAuditFile(dir string) (*os.File, int64, error) {
 // line and returns only after fsync succeeds. Callers treat any failure as a fixed
 // denial before mutating credential headers.
 func (w *AuditLog) Record(event egress.AuditEvent) error {
-	if w.manualRecovery {
-		return fmt.Errorf("%w: sandbox data admission is closed", errs.ErrConflict)
-	}
 	if w.lifetime != nil {
 		if !w.lifetime.Begin() {
 			return fmt.Errorf("%w: sandbox data admission is closed", errs.ErrConflict)
@@ -219,7 +215,7 @@ func repairAuditTail(path string) error {
 		return err
 	}
 	if st.Mode&unix.S_IFMT != unix.S_IFREG || st.Mode&0o7777 != 0o600 || st.Uid != uint32(os.Geteuid()) {
-		return fmt.Errorf("%w: active audit segment is not a private regular file", errs.ErrManualRecovery)
+		return fmt.Errorf("%w: active audit segment is not a private regular file", store.ErrRecovery)
 	}
 	reader := bufio.NewReaderSize(file, 64<<10)
 	var offset int64
@@ -229,22 +225,21 @@ func repairAuditTail(path string) error {
 		chunk, err := reader.ReadSlice('\n')
 		offset += int64(len(chunk))
 		if len(lineBuf)+len(chunk) > maxAuditRecordBytes+1 {
-			return fmt.Errorf("%w: audit record exceeds the bounded size", errs.ErrManualRecovery)
+			return fmt.Errorf("%w: audit record exceeds the bounded size", store.ErrRecovery)
 		}
 		lineBuf = append(lineBuf, chunk...)
 		if errors.Is(err, bufio.ErrBufferFull) {
 			continue
 		}
 		if err == nil {
-			// Complete line terminated by '\n'; exclude trailing newline from size and JSON check.
 			payload := bytes.TrimSuffix(lineBuf, []byte{
 				'\n',
 			})
 			if len(payload) > maxAuditRecordBytes {
-				return fmt.Errorf("%w: audit record exceeds the bounded size", errs.ErrManualRecovery)
+				return fmt.Errorf("%w: audit record exceeds the bounded size", store.ErrRecovery)
 			}
 			if !json.Valid(payload) {
-				return fmt.Errorf("%w: audit log contains a corrupt complete record", errs.ErrManualRecovery)
+				return fmt.Errorf("%w: audit log contains a corrupt complete record", store.ErrRecovery)
 			}
 			lastComplete = offset
 			lineBuf = lineBuf[:0]
@@ -256,8 +251,6 @@ func repairAuditTail(path string) error {
 		return err
 	}
 	if offset > lastComplete {
-		// Trailing bytes after the last complete line are an interrupted append;
-		// truncate on the anchored descriptor and sync both file and parent dir.
 		if err = file.Truncate(lastComplete); err != nil {
 			return err
 		}
@@ -286,12 +279,12 @@ func maxAuditArchiveCounter(dir string) (int, error) {
 			continue
 		}
 		if !strings.HasPrefix(name, auditArchivePrefix) || !strings.HasSuffix(name, auditArchiveSuffix) {
-			return 0, fmt.Errorf("%w: unexpected entry %s in audit directory", errs.ErrManualRecovery, name)
+			return 0, fmt.Errorf("%w: unexpected entry %s in audit directory", store.ErrRecovery, name)
 		}
 		body := strings.TrimSuffix(strings.TrimPrefix(name, auditArchivePrefix), auditArchiveSuffix)
 		counter, ok := parseArchiveCounter(body)
 		if !ok {
-			return 0, fmt.Errorf("%w: unreadable audit archive name %s", errs.ErrManualRecovery, name)
+			return 0, fmt.Errorf("%w: unreadable audit archive name %s", store.ErrRecovery, name)
 		}
 		if counter > maxCounter {
 			maxCounter = counter

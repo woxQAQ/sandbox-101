@@ -81,8 +81,8 @@ func (c *CaptureBoundary) Publish(final string) error {
 		if err := verifySnapshotDirectory(filepath.Join(c.Path, "publication"), c.SnapshotDirIdentity); err != nil {
 			return err
 		}
-		if err := unix.Renameat2(int(parent.Fd()), "publication", int(dest.Fd()), name, unix.RENAME_NOREPLACE); err != nil {
-			return err
+		if err := renameNoReplace(int(parent.Fd()), "publication", int(dest.Fd()), name); err != nil {
+			return fmt.Errorf("publish snapshot directory %s: %w", name, err)
 		}
 		if err := verifySnapshotDirectory(final, c.SnapshotDirIdentity); err != nil {
 			return err
@@ -91,4 +91,22 @@ func (c *CaptureBoundary) Publish(final string) error {
 		return err
 	}
 	return errors.Join(parent.Sync(), dest.Sync())
+}
+
+// renameNoReplace moves oldPath to newPath without replacing an existing entry.
+// When the filesystem does not implement renameat2 flags (for example FUSE
+// filesystems such as bindfs that return EINVAL/ENOSYS/EOPNOTSUPP), we check
+// absence on the pinned destination directory descriptor before calling renameat.
+func renameNoReplace(oldDirFD int, oldPath string, newDirFD int, newPath string) error {
+	err := unix.Renameat2(oldDirFD, oldPath, newDirFD, newPath, unix.RENAME_NOREPLACE)
+	if !errors.Is(err, unix.EINVAL) && !errors.Is(err, unix.ENOSYS) && !errors.Is(err, unix.EOPNOTSUPP) {
+		return err
+	}
+	var st unix.Stat_t
+	if statErr := unix.Fstatat(newDirFD, newPath, &st, unix.AT_SYMLINK_NOFOLLOW); statErr == nil {
+		return unix.EEXIST
+	} else if !errors.Is(statErr, unix.ENOENT) {
+		return statErr
+	}
+	return unix.Renameat(oldDirFD, oldPath, newDirFD, newPath)
 }

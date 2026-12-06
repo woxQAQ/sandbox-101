@@ -166,13 +166,13 @@ func (s *CredentialStore) ReadSecretVersion(version string) (SecretVersion, erro
 		return out, err
 	}
 	if err = json.Unmarshal(body, &out); err != nil {
-		return out, fmt.Errorf("%w: credential version %s content", errs.ErrManualRecovery, version)
+		return out, fmt.Errorf("%w: credential version %s content", ErrRecovery, version)
 	}
 	if out.Tenant == "" || len(out.Entries) == 0 {
-		return out, fmt.Errorf("%w: credential version %s is incomplete", errs.ErrManualRecovery, version)
+		return out, fmt.Errorf("%w: credential version %s is incomplete", ErrRecovery, version)
 	}
 	if _, err = validateSecretEntries(out.Entries); err != nil {
-		return out, fmt.Errorf("%w: credential version %s entries invalid", errs.ErrManualRecovery, version)
+		return out, fmt.Errorf("%w: credential version %s entries invalid", ErrRecovery, version)
 	}
 	return out, nil
 }
@@ -204,7 +204,7 @@ func (s *CredentialStore) DeleteSecretVersion(version string) error {
 		return err
 	}
 	if st.Mode&unix.S_IFMT != unix.S_IFREG || st.Mode&0o7777 != 0o600 || st.Uid != uint32(os.Geteuid()) {
-		return fmt.Errorf("%w: secret version %s is not a private regular file", errs.ErrManualRecovery, version)
+		return fmt.Errorf("%w: secret version %s is not a private regular file", ErrRecovery, version)
 	}
 	if err = unix.Unlinkat(int(dir.Fd()), version, 0); err != nil && !errors.Is(err, unix.ENOENT) {
 		return err
@@ -214,12 +214,11 @@ func (s *CredentialStore) DeleteSecretVersion(version string) error {
 
 // EnsureSandboxToken returns the stored token for one sandbox, exclusively
 // creating a high-entropy token when none exists and committedDigest is empty.
-// A missing or mismatching file under a committed digest fails closed with ErrManualRecovery.
 func (s *CredentialStore) EnsureSandboxToken(sandboxID, committedDigest string) (string, error) {
 	token, err := s.ReadSandboxToken(sandboxID)
 	if err == nil {
 		if committedDigest != "" && auth.TokenDigest(token) != committedDigest {
-			return "", fmt.Errorf("%w: sandbox %s credential file disagrees with its committed digest", errs.ErrManualRecovery, sandboxID)
+			return "", fmt.Errorf("%w: sandbox %s credential file disagrees with its committed digest", ErrRecovery, sandboxID)
 		}
 		return token, nil
 	}
@@ -227,7 +226,7 @@ func (s *CredentialStore) EnsureSandboxToken(sandboxID, committedDigest string) 
 		return "", err
 	}
 	if committedDigest != "" {
-		return "", fmt.Errorf("%w: committed token for sandbox %s is missing; refusing a different value", errs.ErrManualRecovery, sandboxID)
+		return "", fmt.Errorf("%w: committed token for sandbox %s is missing; refusing a different value", ErrRecovery, sandboxID)
 	}
 	var entropy [32]byte
 	if _, err = rand.Read(entropy[:]); err != nil {
@@ -254,7 +253,7 @@ func (s *CredentialStore) ReadSandboxToken(sandboxID string) (string, error) {
 	}
 	token := strings.TrimRight(string(body), "\n")
 	if token == "" {
-		return "", fmt.Errorf("%w: sandbox %s token file is empty", errs.ErrManualRecovery, sandboxID)
+		return "", fmt.Errorf("%w: sandbox %s token file is empty", ErrRecovery, sandboxID)
 	}
 	return token, nil
 }
@@ -284,7 +283,7 @@ func (s *CredentialStore) listRegularEntries(sub string) ([]string, error) {
 			return nil, err
 		}
 		if !info.Mode().IsRegular() {
-			return nil, fmt.Errorf("%w: unexpected entry %s in credential directory", errs.ErrManualRecovery, entry.Name())
+			return nil, fmt.Errorf("%w: unexpected entry %s in credential directory", ErrRecovery, entry.Name())
 		}
 		out = append(out, entry.Name())
 	}
@@ -322,14 +321,14 @@ func (s *CredentialStore) readPrivate(relative string) ([]byte, error) {
 		return nil, err
 	}
 	if st.Mode&unix.S_IFMT != unix.S_IFREG || st.Mode&0o7777 != 0o600 || st.Uid != uint32(os.Geteuid()) {
-		return nil, fmt.Errorf("%w: private regular file required: %s", errs.ErrManualRecovery, target)
+		return nil, fmt.Errorf("%w: private regular file required: %s", ErrRecovery, target)
 	}
 	body, err := io.ReadAll(io.LimitReader(file, 1<<20+1))
 	if err != nil {
 		return nil, err
 	}
 	if len(body) > 1<<20 {
-		return nil, fmt.Errorf("%w: credential file %s exceeds the bounded size", errs.ErrManualRecovery, target)
+		return nil, fmt.Errorf("%w: credential file %s exceeds the bounded size", ErrRecovery, target)
 	}
 	return body, nil
 }

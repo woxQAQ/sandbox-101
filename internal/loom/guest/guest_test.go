@@ -41,7 +41,7 @@ func TestSystemAgentWaitsForGuestVsockListener(t *testing.T) {
 				conn.Close()
 				continue
 			}
-			if _, err := io.WriteString(conn, "OK 2047\n"); err != nil {
+			if _, err := io.WriteString(conn, "OK 1073741824\n"); err != nil {
 				conn.Close()
 				done <- err
 				return

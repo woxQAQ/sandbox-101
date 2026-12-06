@@ -49,8 +49,15 @@ func dial(ctx context.Context, socket string, port int) (net.Conn, error) {
 			break
 		}
 	}
+	// Cloud Hypervisor's vsock Unix muxer replies "OK <host_local_port>\n"
+	// where <host_local_port> is a u32 ephemeral local port (e.g. >= 1<<30),
+	// not the requested guest port.
 	fields := strings.Fields(string(line))
-	if len(line) == 0 || line[len(line)-1] != '\n' || len(fields) != 2 || fields[0] != "OK" || fields[1] != strconv.Itoa(port) {
+	if len(line) == 0 || line[len(line)-1] != '\n' || len(fields) != 2 || fields[0] != "OK" {
+		_ = conn.Close()
+		return nil, errors.New("guest portal handshake rejected")
+	}
+	if _, err = strconv.ParseUint(fields[1], 10, 32); err != nil {
 		_ = conn.Close()
 		return nil, errors.New("guest portal handshake rejected")
 	}
