@@ -90,6 +90,29 @@ func run(args []string) (result error) {
 			return errors.New("doctor checks failed")
 		}
 		return nil
+	case "export-egress-ca":
+		pemBytes, err := application.ExportEgressRootCA(cfg.StateDir, application.EgressPKIOptions{
+			RootCertPath:         cfg.EgressRootCA,
+			IntermediateCertPath: cfg.EgressIntermediateCert,
+			IntermediateKeyPath:  cfg.EgressIntermediateKey,
+		})
+		if err != nil {
+			return err
+		}
+		_, err = os.Stdout.Write(pemBytes)
+		return err
+	case "rotate-egress-ca":
+		if cfg.EgressRootCA != "" {
+			return fmt.Errorf("rotate-egress-ca applies only to managed credentials/pki; replace external intermediate files directly")
+		}
+		notAfter, err := application.RotateEgressIntermediateCA(cfg.StateDir)
+		if err != nil {
+			return err
+		}
+		return output(map[string]any{
+			"rotated":                true,
+			"intermediate_not_after": notAfter.UTC().Format(time.RFC3339),
+		})
 	}
 	if cfg.AdminTokenFile == "" {
 		return fmt.Errorf("--root-token-file required")
@@ -143,8 +166,14 @@ func run(args []string) (result error) {
 		WarmTargets:   cfg.WarmTargets,
 		AuditMaxBytes: cfg.AuditMaxBytes,
 		Interval:      cfg.MaintenanceInterval,
+		EgressPKI: application.EgressPKIOptions{
+			RootCertPath:         cfg.EgressRootCA,
+			IntermediateCertPath: cfg.EgressIntermediateCert,
+			IntermediateKeyPath:  cfg.EgressIntermediateKey,
+		},
 		EgressFactory: func(callbacks application.EgressCallbacks) (application.Egress, string, error) {
 			manager, err := egress.New(egress.Options{
+				Authority: callbacks.Authority,
 				PrepareSocket: func(binding egress.Binding, path string, info os.FileInfo) error {
 					prepareCtx, stop := context.WithTimeout(ctx, 3*time.Second)
 					defer stop()

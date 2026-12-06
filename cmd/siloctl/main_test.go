@@ -65,14 +65,7 @@ func TestBuildSnapshot(t *testing.T) {
 
 func TestRequestFileRejectedForUnsupportedCommands(t *testing.T) {
 	dir := t.TempDir()
-	for _, command := range []string{
-		"status",
-		"list",
-		"checkpoints",
-		"get",
-		"exec",
-		"unknown",
-	} {
+	for _, command := range []string{"status", "list", "checkpoints", "get", "exec", "unknown"} {
 		t.Run(command, func(t *testing.T) {
 			var out bytes.Buffer
 			err := runWithOutput([]string{

@@ -232,9 +232,7 @@ func repairAuditTail(path string) error {
 			continue
 		}
 		if err == nil {
-			payload := bytes.TrimSuffix(lineBuf, []byte{
-				'\n',
-			})
+			payload := bytes.TrimSuffix(lineBuf, []byte{'\n'})
 			if len(payload) > maxAuditRecordBytes {
 				return fmt.Errorf("%w: audit record exceeds the bounded size", store.ErrRecovery)
 			}

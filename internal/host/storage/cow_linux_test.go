@@ -131,12 +131,7 @@ func TestCOWSavedTopologyRejectsEagerFallback(t *testing.T) {
 }
 
 func TestCOWActualMappingsRequireCompletePrivateBacking(t *testing.T) {
-	for _, name := range []string{
-		"private",
-		"shared",
-		"partial",
-		"eager-copy",
-	} {
+	for _, name := range []string{"private", "shared", "partial", "eager-copy"} {
 		t.Run(name, func(t *testing.T) {
 			// memfd provides a native file identity even when the test's temporary
 			// directory is overlayfs, whose mmap device can differ from stat.

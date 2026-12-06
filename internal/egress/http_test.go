@@ -80,18 +80,14 @@ func TestHTTPSAuditFailureBlocksDialAndRecoveryAllowsNextRequest(t *testing.T) {
 		Mode: "proxy",
 	}, map[string]Secret{
 		"explicit": {
-			Value: "Bearer host-explicit-secret",
-			Hosts: []string{
-				"example.com",
-			},
+			Value:       "Bearer host-explicit-secret",
+			Hosts:       []string{"example.com"},
 			Header:      "Authorization",
 			Placeholder: "Bearer phantom",
 		},
 		"implicit": {
-			Value: "host-implicit-secret",
-			Hosts: []string{
-				"example.com",
-			},
+			Value:  "host-implicit-secret",
+			Hosts:  []string{"example.com"},
 			Header: "X-API-Key",
 		},
 	})
@@ -145,10 +141,8 @@ func TestHTTPProxyAndHostValidation(t *testing.T) {
 			DialContext: targetDialer(up.Listener.Addr().String(), &dials),
 		},
 		types.Policy{
-			Mode: "proxy",
-			AllowedHosts: []string{
-				"example.com",
-			},
+			Mode:         "proxy",
+			AllowedHosts: []string{"example.com"},
 		},
 		nil,
 	)
@@ -205,10 +199,7 @@ func TestCONNECTRejectsPlaintextSNIAndInnerHostMismatch(t *testing.T) {
 	}
 	pool := x509.NewCertPool()
 	pool.AppendCertsFromPEM(m.CACertPEM())
-	for _, serverName := range []string{
-		"attacker.example.com",
-		"93.184.216.34",
-	} {
+	for _, serverName := range []string{"attacker.example.com", "93.184.216.34"} {
 		t.Run("sni_"+serverName, func(t *testing.T) {
 			// Numeric ServerName omits SNI. A remote alert proves that the proxy
 			// rejected the ClientHello before client certificate verification.

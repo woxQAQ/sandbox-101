@@ -4,10 +4,12 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"log/slog"
 	"time"
 
 	"github.com/woxQAQ/silo/internal/errs"
+	"github.com/woxQAQ/silo/internal/host/storage"
 	"github.com/woxQAQ/silo/internal/sandbox/internal/dbgen"
 	"github.com/woxQAQ/silo/internal/store"
 	"github.com/woxQAQ/silo/types"
@@ -311,4 +313,41 @@ func (s *Service) ActiveReferences(ctx context.Context) (ActiveReferences, error
 	}
 
 	return refs, nil
+}
+
+// VerifyReadySnapshots performs full offline SHA-256, inode stat, and COW
+// topology verification for every ready snapshot recorded in db.
+func VerifyReadySnapshots(ctx context.Context, db store.DBTX) (int, error) {
+	snaps, err := dbgen.New(db).ListAllSnapshots(ctx)
+	if err != nil {
+		return 0, err
+	}
+	verified := 0
+	for _, snap := range snaps {
+		if snap.State != "ready" {
+			continue
+		}
+		if err := ctx.Err(); err != nil {
+			return verified, err
+		}
+		manifest, err := decodeSnapshotManifest(snap.Manifest)
+		if err != nil {
+			return verified, fmt.Errorf("snapshot %s manifest invalid: %w", snap.ID, err)
+		}
+		memoryBytes := uint64(manifest.Shape.MemoryMiB) << 20
+		if err := storage.VerifyRestoreSourceIdentity(storage.SnapshotSource{
+			Path:        snap.Directory,
+			Directory:   manifest.Directory,
+			Files:       manifest.Files,
+			FileStats:   manifest.FileStats,
+			MemoryBytes: memoryBytes,
+		}); err != nil {
+			return verified, fmt.Errorf("snapshot %s identity verification failed: %w", snap.ID, err)
+		}
+		if err := storage.VerifyRestoreSourceFiles(snap.Directory, manifest.Directory, manifest.Files, memoryBytes); err != nil {
+			return verified, fmt.Errorf("snapshot %s checksum verification failed: %w", snap.ID, err)
+		}
+		verified++
+	}
+	return verified, nil
 }

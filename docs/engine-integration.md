@@ -11,10 +11,10 @@
 1. **捕获（Capture）**：
    - 先插入 `snapshots(state='capturing')` 并准备 root-owned `0711` 父目录与 VMM-owned `ch` 子目录；
    - pause CH、执行状态捕获与独立 writable disk 拷贝，随即 unpause 源 VM；
-   - 在暂停窗口外完成产物 hash、私有 publication 目录拷贝、fsync、写 `manifest.json` 并原子 rename 到最终快照目录，更新 `snapshots(state='ready', manifest=...)`。
+   - 在暂停窗口外完成产物全量 SHA-256 hash、`SealTree` 封存（`0444` 只读）并记录各产物 `(dev, ino, mode, size, mtime)` 到 `file_stats`，写 `manifest.json`、fsync 并原子 rename 到最终快照目录，更新 `snapshots(state='ready', manifest=...)`。
 2. **恢复与克隆（Restore / Clone）**：
    - 从 `snapshots` 读取 manifest 并获取进程内 `SnapshotPins`；
-   - `internal/host/storage` 按 manifest digest 校验源文件，拷贝独立可写盘与私有 config/state，对不可变 RAM 建立 hardlink；
+   - 克隆热路径经 `internal/host/storage` 校验快照目录与封存产物的 `(dev, ino, mode, size, mtime)` 身份，拷贝独立可写盘与私有 config/state（fsync 后原子发布），对不可变 RAM 建立 hardlink 并复核精确 inode 身份，不在热路径重复全量 SHA-256 扫描；全量 SHA-256 校验保留在快照封存发布与离线 `silo --mode doctor`；
    - 启动及重启接管均校验真实 `/proc/PID/maps` 的 writable-private COW 映射，拒绝 shared mapping 或 eager fallback；
    - 启动成功后记录 `vms.backing_snapshot_id` 与 `memory_path`，随后释放内存 `SnapshotPins`。
 3. **安全删除（Tombstone + 幂等清理）**：
@@ -33,6 +33,6 @@
 
 ## 离线备份与恢复
 
-停服后执行 `silo --mode backup --backup DIR`，持有同一 `writer.lock`，通过 `VACUUM INTO` 导出 `silo.db` 并复制可重交付的 `credentials/sandboxes/`（排除 `credentials/secrets/` 与审计日志），写出带文件 SHA-256 的 `backup.json`。
+停服后执行 `silo --mode backup --backup DIR`，持有同一 `writer.lock`，通过 `VACUUM INTO` 导出 `silo.db` 并复制可重交付的 `credentials/sandboxes/`（排除 `credentials/secrets/`、`credentials/pki/` 与审计日志），写出带文件 SHA-256 的 `backup.json`。
 
 `silo --mode restore-backup --backup DIR` 校验 `backup.json` 摘要后将数据库与凭据恢复到新的私有目录，恢复完成后即可正常启动与运行 `doctor` 诊断。

@@ -193,9 +193,7 @@ func (b *binding) resolve(ctx context.Context, host string) ([]netip.Addr, error
 	}
 	var ips []netip.Addr
 	if ip, err := netip.ParseAddr(host); err == nil {
-		ips = []netip.Addr{
-			ip,
-		}
+		ips = []netip.Addr{ip}
 	} else {
 		var err error
 		ips, err = b.manager.opts.Resolver.LookupNetIP(ctx, "ip", host)

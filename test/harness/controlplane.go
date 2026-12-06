@@ -65,7 +65,9 @@ func OpenControlPlane(t *testing.T, customize func(*application.Options)) *Contr
 		t.Fatal(err)
 	}
 	oci.SeedReadyImage(t, cp.DB, cp.StateDir, DefaultImage)
-	cp.Tenant = auth.Principal{TenantID: "tenant"}
+	cp.Tenant = auth.Principal{
+		TenantID: "tenant",
+	}
 	return cp
 }
 
@@ -116,11 +118,14 @@ func openControlPlane(t *testing.T, stateDir string, customize func(*application
 		}
 	})
 	return &ControlPlane{
-		App:      app,
-		Backend:  backend,
-		Guest:    guest,
-		Egress:   eg,
-		Root:     auth.Principal{Root: true, TenantID: "root"},
+		App:     app,
+		Backend: backend,
+		Guest:   guest,
+		Egress:  eg,
+		Root: auth.Principal{
+			Root:     true,
+			TenantID: "root",
+		},
 		DB:       app.State.Database(),
 		StateDir: app.State.Directory(),
 	}

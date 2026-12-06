@@ -30,15 +30,16 @@ type WarmTarget struct {
 // SnapshotManifest records the immutable disk/RAM files, shape, image digest,
 // and host compatibility of a published or sleep snapshot.
 type SnapshotManifest struct {
-	Format        int                 `json:"format"`
-	ID            string              `json:"id"`
-	TenantID      string              `json:"tenant_id"`
-	Image         string              `json:"image"`
-	Shape         types.Shape         `json:"shape"`
-	Compatibility string              `json:"compatibility"`
-	Directory     fsutil.FileIdentity `json:"directory"`
-	Files         map[string]string   `json:"files"`
-	CreatedAt     time.Time           `json:"created_at"`
+	Format        int                        `json:"format"`
+	ID            string                     `json:"id"`
+	TenantID      string                     `json:"tenant_id"`
+	Image         string                     `json:"image"`
+	Shape         types.Shape                `json:"shape"`
+	Compatibility string                     `json:"compatibility"`
+	Directory     fsutil.FileIdentity        `json:"directory"`
+	Files         map[string]string          `json:"files"`
+	FileStats     map[string]fsutil.FileStat `json:"file_stats"`
+	CreatedAt     time.Time                  `json:"created_at"`
 }
 
 // VMRecord is the decoded database representation of one physical VM.

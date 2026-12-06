@@ -92,12 +92,7 @@ func PrepareCapture(r hosttypes.Resource, operation string) (*CaptureBoundary, e
 	if err = privateCaptureDir(stage, 0o700); err != nil {
 		return nil, err
 	}
-	for _, f := range []*os.File{
-		ch,
-		stage,
-		parent,
-		root,
-	} {
+	for _, f := range []*os.File{ch, stage, parent, root} {
 		if err = f.Sync(); err != nil {
 			return nil, err
 		}
@@ -242,7 +237,11 @@ func (c *CaptureBoundary) Materialize(memoryMiB int64) error {
 			return x
 		}
 		remaining -= st.Size()
-		opened = append(opened, openedArtifact{name: name, file: in, size: st.Size()})
+		opened = append(opened, openedArtifact{
+			name: name,
+			file: in,
+			size: st.Size(),
+		})
 	}
 	dest, err := captureChild(stage, "ch", 0o700)
 	if err != nil {

@@ -18,13 +18,8 @@ func TestFrameRoundTrip(t *testing.T) {
 			"command": "echo hi",
 			"count":   float64(42),
 		},
-		EOF: true,
-		Data: []byte{
-			0,
-			1,
-			2,
-			0xff,
-		},
+		EOF:  true,
+		Data: []byte{0, 1, 2, 0xff},
 	}
 	second := &Frame{
 		ID:    "req-2",
@@ -62,10 +57,7 @@ func TestGoldenWireMatchesRust(t *testing.T) {
 		ID:     "a",
 		Method: "ping",
 		EOF:    true,
-		Data: []byte{
-			0,
-			1,
-		},
+		Data:   []byte{0, 1},
 	}
 	if err := WriteFrame(&wire, frame); err != nil {
 		t.Fatal(err)
@@ -89,10 +81,7 @@ func TestInvalidAndBoundedFrames(t *testing.T) {
 		t.Fatal("WriteFrame accepted frame exceeding MaxFrameSize")
 	}
 
-	if _, err := ReadFrame(bytes.NewReader([]byte{
-		0,
-		0,
-	})); !errors.Is(err, io.ErrUnexpectedEOF) {
+	if _, err := ReadFrame(bytes.NewReader([]byte{0, 0})); !errors.Is(err, io.ErrUnexpectedEOF) {
 		t.Fatalf("truncated length prefix returned %v, want io.ErrUnexpectedEOF", err)
 	}
 

@@ -200,7 +200,9 @@ func runGuestProxyAndSecrets(t *testing.T, ctx context.Context, dep *rtharness.D
 		Action:     types.ActionConfigure,
 		SandboxID:  sb.ID(),
 		TTLSeconds: 600,
-		Policy:     types.Policy{Mode: types.PolicyModeNone},
+		Policy: types.Policy{
+			Mode: types.PolicyModeNone,
+		},
 	}); err != nil {
 		t.Fatalf("configure proxy -> none: %v", err)
 	}

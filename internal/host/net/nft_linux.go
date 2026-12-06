@@ -91,10 +91,7 @@ func checkHostAdmissionSets() error {
 		Family: nftables.TableFamilyINet,
 		Name:   hostAdmissionTable,
 	}
-	for _, setName := range []string{
-		hostIfacesSet,
-		hostIPsSet,
-	} {
+	for _, setName := range []string{hostIfacesSet, hostIPsSet} {
 		set, err := conn.GetSetByName(table, setName)
 		if err != nil || set == nil {
 			return fmt.Errorf("host admission set %s missing: %v", setName, err)
@@ -263,12 +260,7 @@ func ipv4IntervalElements(cidrs []string) ([]nftables.SetElement, error) {
 	if len(cidrs) == 0 {
 		return []nftables.SetElement{
 			{
-				Key: []byte{
-					0,
-					0,
-					0,
-					0,
-				},
+				Key:         []byte{0, 0, 0, 0},
 				IntervalEnd: true,
 			},
 		}, nil
@@ -315,12 +307,7 @@ func ipv4IntervalElements(cidrs []string) ([]nftables.SetElement, error) {
 	elems := make([]nftables.SetElement, 0, len(merged)*2+1)
 	if merged[0].start > 0 {
 		elems = append(elems, nftables.SetElement{
-			Key: []byte{
-				0,
-				0,
-				0,
-				0,
-			},
+			Key:         []byte{0, 0, 0, 0},
 			IntervalEnd: true,
 		})
 	}
@@ -370,9 +357,7 @@ func marshalCTOriginalIP(key, destReg uint32) ([]byte, error) {
 		},
 		{
 			Type: unix.NFTA_CT_DIRECTION,
-			Data: []byte{
-				ipCTDirOriginal,
-			},
+			Data: []byte{ipCTDirOriginal},
 		},
 	})
 	if err != nil {
@@ -690,19 +675,13 @@ func buildPolicyBatch(p *hosttypes.NetworkPolicy) ([]mdnetlink.Message, error) {
 		b.addSet(vmPolicyTable, "denied", 2, 7 /* ipv4_addr */, 4, unix.NFT_SET_INTERVAL, deniedElems)
 		b.addSet(vmPolicyTable, "allowed_protos", 3, 12 /* inet_proto */, 1, unix.NFT_SET_CONSTANT, []nftables.SetElement{
 			{
-				Key: []byte{
-					unix.IPPROTO_ICMP,
-				},
+				Key: []byte{unix.IPPROTO_ICMP},
 			},
 			{
-				Key: []byte{
-					unix.IPPROTO_TCP,
-				},
+				Key: []byte{unix.IPPROTO_TCP},
 			},
 			{
-				Key: []byte{
-					unix.IPPROTO_UDP,
-				},
+				Key: []byte{unix.IPPROTO_UDP},
 			},
 		})
 		b.addRegularChain(vmPolicyTable, "egress")
@@ -733,9 +712,7 @@ func buildPolicyBatch(p *hosttypes.NetworkPolicy) ([]mdnetlink.Message, error) {
 			&expr.Cmp{
 				Op:       expr.CmpOpEq,
 				Register: 1,
-				Data: []byte{
-					unix.NFPROTO_IPV4,
-				},
+				Data:     []byte{unix.NFPROTO_IPV4},
 			},
 			&expr.Payload{
 				DestRegister: 1,
@@ -763,9 +740,7 @@ func buildPolicyBatch(p *hosttypes.NetworkPolicy) ([]mdnetlink.Message, error) {
 			&expr.Cmp{
 				Op:       expr.CmpOpEq,
 				Register: 1,
-				Data: []byte{
-					unix.NFPROTO_IPV4,
-				},
+				Data:     []byte{unix.NFPROTO_IPV4},
 			},
 			&expr.Payload{
 				DestRegister: 1,
@@ -865,9 +840,7 @@ func buildPolicyBatch(p *hosttypes.NetworkPolicy) ([]mdnetlink.Message, error) {
 			&expr.Cmp{
 				Op:       expr.CmpOpNeq,
 				Register: 1,
-				Data: []byte{
-					unix.NFPROTO_IPV4,
-				},
+				Data:     []byte{unix.NFPROTO_IPV4},
 			},
 			&expr.Verdict{
 				Kind: expr.VerdictDrop,
@@ -927,9 +900,7 @@ func buildPolicyBatch(p *hosttypes.NetworkPolicy) ([]mdnetlink.Message, error) {
 			&expr.Cmp{
 				Op:       expr.CmpOpEq,
 				Register: 1,
-				Data: []byte{
-					unix.NFPROTO_IPV4,
-				},
+				Data:     []byte{unix.NFPROTO_IPV4},
 			},
 			&expr.Payload{
 				DestRegister: 1,
@@ -989,9 +960,7 @@ func buildPolicyBatch(p *hosttypes.NetworkPolicy) ([]mdnetlink.Message, error) {
 			&expr.Cmp{
 				Op:       expr.CmpOpEq,
 				Register: 1,
-				Data: []byte{
-					unix.NFPROTO_IPV4,
-				},
+				Data:     []byte{unix.NFPROTO_IPV4},
 			},
 			&expr.Payload{
 				DestRegister: 1,
@@ -1011,9 +980,7 @@ func buildPolicyBatch(p *hosttypes.NetworkPolicy) ([]mdnetlink.Message, error) {
 			&expr.Cmp{
 				Op:       expr.CmpOpEq,
 				Register: 1,
-				Data: []byte{
-					ipCTDirReply,
-				},
+				Data:     []byte{ipCTDirReply},
 			},
 			&expr.Ct{
 				Key:      expr.CtKeySTATE,
@@ -1079,9 +1046,7 @@ func buildPolicyBatch(p *hosttypes.NetworkPolicy) ([]mdnetlink.Message, error) {
 			&expr.Cmp{
 				Op:       expr.CmpOpEq,
 				Register: 1,
-				Data: []byte{
-					unix.NFPROTO_IPV4,
-				},
+				Data:     []byte{unix.NFPROTO_IPV4},
 			},
 			&expr.Payload{
 				DestRegister: 1,
@@ -1101,9 +1066,7 @@ func buildPolicyBatch(p *hosttypes.NetworkPolicy) ([]mdnetlink.Message, error) {
 			&expr.Cmp{
 				Op:       expr.CmpOpEq,
 				Register: 1,
-				Data: []byte{
-					ipCTDirReply,
-				},
+				Data:     []byte{ipCTDirReply},
 			},
 			&expr.Ct{
 				Key:      expr.CtKeySTATE,
@@ -1486,9 +1449,7 @@ func hashRulesetSnapshot(snap rawRulesetSnapshot) (string, error) {
 			if err != nil {
 				return nil, err
 			}
-			rec := append([]byte{
-				m.Data[0],
-			}, encodeCanonicalAttrs(attrs)...)
+			rec := append([]byte{m.Data[0]}, encodeCanonicalAttrs(attrs)...)
 			out = append(out, rec)
 		}
 		return out, nil

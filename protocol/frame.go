@@ -76,11 +76,7 @@ func WriteFrame(w io.Writer, f *Frame) error {
 	var prefix [8]byte
 	binary.BigEndian.PutUint32(prefix[0:4], uint32(total))
 	binary.BigEndian.PutUint32(prefix[4:8], uint32(len(header)))
-	for _, part := range [][]byte{
-		prefix[:],
-		header,
-		f.Data,
-	} {
+	for _, part := range [][]byte{prefix[:], header, f.Data} {
 		for len(part) > 0 {
 			n, err := w.Write(part)
 			if err != nil {

@@ -19,7 +19,10 @@ func TestPutTenantPersistsDigestAndLimitsAndRotatesToken(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	svc, db, _ := openTenantService(t)
-	root := auth.Principal{Root: true, TenantID: "root"}
+	root := auth.Principal{
+		Root:     true,
+		TenantID: "root",
+	}
 
 	created, err := svc.PutTenant(ctx, root, types.Tenant{
 		ID:            "acme",
@@ -37,7 +40,10 @@ func TestPutTenantPersistsDigestAndLimitsAndRotatesToken(t *testing.T) {
 		t.Fatalf("TenantForTokenDigest v1 = %q, %v", gotID, err)
 	}
 	limits, err := tenant.LoadLimits(ctx, db, "acme")
-	if err != nil || limits != (tenant.Limits{MaxSandboxes: 3, MaxStorageMiB: 512}) {
+	if err != nil || limits != (tenant.Limits{
+		MaxSandboxes:  3,
+		MaxStorageMiB: 512,
+	}) {
 		t.Fatalf("LoadLimits v1 = %+v, %v", limits, err)
 	}
 
@@ -58,7 +64,10 @@ func TestPutTenantPersistsDigestAndLimitsAndRotatesToken(t *testing.T) {
 		t.Fatalf("TenantForTokenDigest v2 = %q, %v", gotID, err)
 	}
 	limits, err = tenant.LoadLimits(ctx, db, "acme")
-	if err != nil || limits != (tenant.Limits{MaxSandboxes: 5, MaxStorageMiB: 1024}) {
+	if err != nil || limits != (tenant.Limits{
+		MaxSandboxes:  5,
+		MaxStorageMiB: 1024,
+	}) {
 		t.Fatalf("LoadLimits v2 = %+v, %v", limits, err)
 	}
 }
@@ -67,11 +76,20 @@ func TestPutTenantAuthorizationValidationAndShutdownGate(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	svc, _, lifetime := openTenantService(t)
-	root := auth.Principal{Root: true, TenantID: "root"}
+	root := auth.Principal{
+		Root:     true,
+		TenantID: "root",
+	}
 
 	for _, denied := range []auth.Principal{
-		{TenantID: "acme"},
-		{Root: true, TenantID: "root", SandboxID: "sb-1"},
+		{
+			TenantID: "acme",
+		},
+		{
+			Root:      true,
+			TenantID:  "root",
+			SandboxID: "sb-1",
+		},
 	} {
 		if _, err := svc.PutTenant(ctx, denied, types.Tenant{
 			ID:            "other",
@@ -84,10 +102,30 @@ func TestPutTenantAuthorizationValidationAndShutdownGate(t *testing.T) {
 	}
 
 	for _, invalid := range []types.Tenant{
-		{ID: "", Token: "secret", MaxSandboxes: 1, MaxStorageMiB: 128},
-		{ID: "acme", Token: "", MaxSandboxes: 1, MaxStorageMiB: 128},
-		{ID: "acme", Token: "secret", MaxSandboxes: -1, MaxStorageMiB: 128},
-		{ID: "acme", Token: "secret", MaxSandboxes: 1, MaxStorageMiB: -1},
+		{
+			ID:            "",
+			Token:         "secret",
+			MaxSandboxes:  1,
+			MaxStorageMiB: 128,
+		},
+		{
+			ID:            "acme",
+			Token:         "",
+			MaxSandboxes:  1,
+			MaxStorageMiB: 128,
+		},
+		{
+			ID:            "acme",
+			Token:         "secret",
+			MaxSandboxes:  -1,
+			MaxStorageMiB: 128,
+		},
+		{
+			ID:            "acme",
+			Token:         "secret",
+			MaxSandboxes:  1,
+			MaxStorageMiB: -1,
+		},
 	} {
 		if _, err := svc.PutTenant(ctx, root, invalid); !errors.Is(err, errs.ErrInvalid) {
 			t.Fatalf("invalid tenant %+v returned %v, want ErrInvalid", invalid, err)
@@ -120,5 +158,7 @@ func openTenantService(t *testing.T) (*tenant.Service, *store.Database, *syncuti
 	})
 	lifetime := syncutil.NewLifetime(t.Context())
 	gate := syncutil.NewAdmissionGate(lifetime)
-	return tenant.NewService(state.Database(), tenant.Dependencies{AdmissionGate: gate}), state.Database(), lifetime
+	return tenant.NewService(state.Database(), tenant.Dependencies{
+		AdmissionGate: gate,
+	}), state.Database(), lifetime
 }

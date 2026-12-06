@@ -65,10 +65,7 @@ func TestConnectionBudgetAndRevoke(t *testing.T) {
 	if n, err := conn.Read(one[:]); n != 0 || err == nil {
 		t.Fatal("active SOCKS connection survived revoke")
 	}
-	for _, path := range []string{
-		b.HTTPPath,
-		b.SOCKSPath,
-	} {
+	for _, path := range []string{b.HTTPPath, b.SOCKSPath} {
 		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("socket survived revoke: %s %v", path, err)
 		}
@@ -87,11 +84,7 @@ func TestModesActivationAndExistingPaths(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer m.Close()
-	for _, mode := range []string{
-		"",
-		"unknown",
-		"direct",
-	} {
+	for _, mode := range []string{"", "unknown", "direct"} {
 		if err := m.Bind(context.Background(), BindingTarget{
 			SandboxID: mode + "id",
 			TenantID:  "t",
@@ -193,10 +186,8 @@ func TestPolicyIsCopiedAndBindContextIsInstallationOnly(t *testing.T) {
 	}
 	defer os.RemoveAll(dir)
 	p := types.Policy{
-		Mode: "proxy",
-		AllowedHosts: []string{
-			"example.com",
-		},
+		Mode:         "proxy",
+		AllowedHosts: []string{"example.com"},
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	if err := m.Bind(ctx, BindingTarget{
@@ -241,9 +232,7 @@ func (f resolverFunc) LookupNetIP(c context.Context, n, h string) ([]netip.Addr,
 func publicResolver() Resolver {
 	return resolverFunc(
 		func(context.Context, string, string) ([]netip.Addr, error) {
-			return []netip.Addr{
-				netip.MustParseAddr("93.184.216.34"),
-			}, nil
+			return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
 		},
 	)
 }
@@ -384,28 +373,15 @@ func socksConnect(t *testing.T, path, host string, command byte) (net.Conn, byte
 		t.Fatal(err)
 	}
 	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
-	_, _ = conn.Write([]byte{
-		5,
-		1,
-		0,
-	})
+	_, _ = conn.Write([]byte{5, 1, 0})
 	var auth [2]byte
 	if _, err := io.ReadFull(conn, auth[:]); err != nil {
 		t.Fatal(err)
 	}
-	if auth != [2]byte{
-		5,
-		0,
-	} {
+	if auth != [2]byte{5, 0} {
 		t.Fatalf("unexpected auth: %v", auth)
 	}
-	req := append([]byte{
-		5,
-		command,
-		0,
-		3,
-		byte(len(host)),
-	}, []byte(host)...)
+	req := append([]byte{5, command, 0, 3, byte(len(host))}, []byte(host)...)
 	req = append(req, 0, 80)
 	_, _ = conn.Write(req)
 	var reply [4]byte

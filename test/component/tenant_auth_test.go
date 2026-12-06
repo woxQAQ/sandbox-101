@@ -18,16 +18,21 @@ func TestSandboxCapabilityIssuedOnClaimAndRevokedOnRelease(t *testing.T) {
 	ctx := context.Background()
 
 	delivery, err := cp.App.Sandbox.Claim(ctx, cp.Tenant, "", types.Command{
-		Image:  harness.DefaultImage,
-		Shape:  harness.DefaultShape,
-		Policy: types.Policy{Mode: types.PolicyModeNone},
+		Image: harness.DefaultImage,
+		Shape: harness.DefaultShape,
+		Policy: types.Policy{
+			Mode: types.PolicyModeNone,
+		},
 	})
 	if err != nil || delivery.Token == "" {
 		t.Fatalf("claim sandbox: %+v, %v", delivery, err)
 	}
 
 	got, err := cp.App.Authentication.Authenticate(ctx, delivery.Token)
-	if err != nil || got != (auth.Principal{TenantID: "tenant", SandboxID: delivery.Sandbox.ID}) {
+	if err != nil || got != (auth.Principal{
+		TenantID:  "tenant",
+		SandboxID: delivery.Sandbox.ID,
+	}) {
 		t.Fatalf("Authenticate(sandbox token) = %+v, %v", got, err)
 	}
 
@@ -56,13 +61,17 @@ func TestTenantQuotasAggregateAndReclaimAcrossSandboxLifecycle(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	tight := auth.Principal{TenantID: "tight"}
+	tight := auth.Principal{
+		TenantID: "tight",
+	}
 
 	// Claim 1 sandbox -> consumes 1 slot and 64 MiB storage.
 	first, err := cp.App.Sandbox.Claim(ctx, tight, "", types.Command{
-		Image:  harness.DefaultImage,
-		Shape:  harness.DefaultShape,
-		Policy: types.Policy{Mode: types.PolicyModeNone},
+		Image: harness.DefaultImage,
+		Shape: harness.DefaultShape,
+		Policy: types.Policy{
+			Mode: types.PolicyModeNone,
+		},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -74,9 +83,11 @@ func TestTenantQuotasAggregateAndReclaimAcrossSandboxLifecycle(t *testing.T) {
 
 	// Second claim hits tenant slot limit.
 	if _, err := cp.App.Sandbox.Claim(ctx, tight, "", types.Command{
-		Image:  harness.DefaultImage,
-		Shape:  harness.DefaultShape,
-		Policy: types.Policy{Mode: types.PolicyModeNone},
+		Image: harness.DefaultImage,
+		Shape: harness.DefaultShape,
+		Policy: types.Policy{
+			Mode: types.PolicyModeNone,
+		},
 	}); !errors.Is(err, errs.ErrExhausted) {
 		t.Fatalf("second claim returned %v, want ErrExhausted", err)
 	}
@@ -110,9 +121,11 @@ func TestTenantQuotasAggregateAndReclaimAcrossSandboxLifecycle(t *testing.T) {
 		t.Fatalf("usage after release & delete = %+v, %v", usage, err)
 	}
 	if _, err := cp.App.Sandbox.Claim(ctx, tight, "", types.Command{
-		Image:  harness.DefaultImage,
-		Shape:  harness.DefaultShape,
-		Policy: types.Policy{Mode: types.PolicyModeNone},
+		Image: harness.DefaultImage,
+		Shape: harness.DefaultShape,
+		Policy: types.Policy{
+			Mode: types.PolicyModeNone,
+		},
 	}); err != nil {
 		t.Fatalf("claim after quota reclamation failed: %v", err)
 	}

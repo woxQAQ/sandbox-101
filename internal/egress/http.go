@@ -35,12 +35,8 @@ func deniedResponse(r *http.Request, status int, message string) *http.Response 
 		ProtoMajor: 1,
 		ProtoMinor: 1,
 		Header: http.Header{
-			"Content-Type": []string{
-				"text/plain; charset=utf-8",
-			},
-			"Connection": []string{
-				"close",
-			},
+			"Content-Type": []string{"text/plain; charset=utf-8"},
+			"Connection":   []string{"close"},
 		},
 		Body:          io.NopCloser(strings.NewReader(message)),
 		ContentLength: int64(len(message)),

@@ -166,11 +166,7 @@ func InternalLaunch(specPath string) error {
 		}
 	}
 	if s.Resource.RestoreDir != "" {
-		for _, name := range []string{
-			"config.json",
-			"state.json",
-			"memory-ranges",
-		} {
+		for _, name := range []string{"config.json", "state.json", "memory-ranges"} {
 			if err = bind(filepath.Join(s.Resource.RestoreDir, name), "restore/"+name, true); err != nil {
 				return err
 			}
@@ -232,16 +228,7 @@ func InternalLaunch(specPath string) error {
 	}
 	return unix.Exec(
 		"/bin/cloud-hypervisor",
-		[]string{
-			"cloud-hypervisor",
-			"--api-socket",
-			"/run/api.sock",
-			"--seccomp",
-			"true",
-		},
-		[]string{
-			"PATH=/bin",
-			"RUST_BACKTRACE=1",
-		},
+		[]string{"cloud-hypervisor", "--api-socket", "/run/api.sock", "--seccomp", "true"},
+		[]string{"PATH=/bin", "RUST_BACKTRACE=1"},
 	)
 }

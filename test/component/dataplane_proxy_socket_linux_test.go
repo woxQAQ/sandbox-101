@@ -2,8 +2,16 @@ package component_test
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"database/sql"
 	"errors"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"net/url"
 	"os"
 	"path/filepath"
 	"testing"
@@ -183,7 +191,9 @@ func TestProxySocketsForkInheritsPolicyAndQuarantinedSandboxRejected(t *testing.
 	if len(forked.Sandboxes) != 1 || forked.Sandboxes[0].Policy.Mode != types.PolicyModeProxy {
 		t.Fatalf("fork did not inherit proxy policy: %+v", forked.Sandboxes)
 	}
-	if _, err := cp.App.Catalog.Get(ctx, auth.Principal{Root: true}, forked.Sandboxes[0].ID); err != nil {
+	if _, err := cp.App.Catalog.Get(ctx, auth.Principal{
+		Root: true,
+	}, forked.Sandboxes[0].ID); err != nil {
 		t.Fatalf("unscoped root catalog get failed: %v", err)
 	}
 
@@ -204,6 +214,196 @@ func TestProxySocketsForkInheritsPolicyAndQuarantinedSandboxRejected(t *testing.
 	}
 }
 
+func TestProxyMITMPersistentPKISurvivesRestartAndIntermediateRotation(t *testing.T) {
+	requireNonRootEUID(t)
+	ctx := context.Background()
+
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, "upstream-ok")
+	}))
+	defer upstream.Close()
+	upPool := x509.NewCertPool()
+	upPool.AddCert(upstream.Certificate())
+
+	egressOpt := func(opts *application.Options) {
+		opts.Egress = nil
+		opts.EgressFactory = func(callbacks application.EgressCallbacks) (application.Egress, string, error) {
+			manager, err := egress.New(egress.Options{
+				Authority: callbacks.Authority,
+				Resolver:  staticResolver("93.184.216.34"),
+				DialContext: func(dialCtx context.Context, network, _ string) (net.Conn, error) {
+					return (&net.Dialer{}).DialContext(dialCtx, network, upstream.Listener.Addr().String())
+				},
+				RootCAs: upPool,
+				PrepareSocket: func(binding egress.Binding, path string, info os.FileInfo) error {
+					prepareCtx, stop := context.WithTimeout(ctx, 3*time.Second)
+					defer stop()
+					return callbacks.PrepareProxySocket(prepareCtx, binding, path, info)
+				},
+				BindVerifiedDirect: callbacks.BindVerifiedDirect,
+				RecoverStaleSocket: callbacks.RecoverStaleSocket,
+				AuditRecord:        callbacks.Audit,
+			})
+			if err != nil {
+				return nil, "", err
+			}
+			return manager, string(manager.CACertPEM()), nil
+		}
+	}
+
+	cp := harness.OpenControlPlane(t, egressOpt)
+	claimed, err := cp.App.Sandbox.Claim(ctx, cp.Tenant, "pki-restart-claim", types.Command{
+		Action:     types.ActionClaim,
+		Image:      harness.DefaultImage,
+		Shape:      harness.DefaultShape,
+		TTLSeconds: 300,
+		Policy: types.Policy{
+			Mode:         types.PolicyModeProxy,
+			AllowedHosts: []string{"example.com"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("proxy claim failed: %v", err)
+	}
+	originalRootCA := cp.App.Options.CAPEM
+	if originalRootCA == "" {
+		t.Fatal("expected non-empty Root CA PEM")
+	}
+	vsock := guest.Socket(cp.Backend.Resources[claimed.Sandbox.VMID])
+
+	// Build a single client trusting ONLY the original Root CA (simulating a
+	// long-lived guest process or a base image with pre-baked Root CA).
+	guestPool := x509.NewCertPool()
+	if !guestPool.AppendCertsFromPEM([]byte(originalRootCA)) {
+		t.Fatal("failed to parse initial Root CA PEM")
+	}
+	proxyURL, _ := url.Parse("http://proxy.invalid")
+	guestClient := &http.Client{
+		Transport: &http.Transport{
+			Proxy: http.ProxyURL(proxyURL),
+			DialContext: func(dialCtx context.Context, _, _ string) (net.Conn, error) {
+				return unixsock.Dial(dialCtx, vsock+"_2049")
+			},
+			TLSClientConfig: &tls.Config{
+				RootCAs:    guestPool,
+				MinVersion: tls.VersionTLS12,
+			},
+			DisableKeepAlives: true,
+		},
+		Timeout: 5 * time.Second,
+	}
+
+	doRequest := func(label string) {
+		t.Helper()
+		resp, err := guestClient.Get("https://example.com/" + label)
+		if err != nil {
+			t.Fatalf("%s HTTPS through MITM proxy failed: %v", label, err)
+		}
+		defer resp.Body.Close()
+		body, err := io.ReadAll(resp.Body)
+		if err != nil || resp.StatusCode != http.StatusOK || string(body) != "upstream-ok" {
+			t.Fatalf("%s unexpected response: status=%d body=%q err=%v", label, resp.StatusCode, string(body), err)
+		}
+	}
+
+	doRequest("before-restart")
+
+	// Stop daemon (keeping VM alive), rotate the node Intermediate CA under the
+	// same persisted Root CA, and restart daemon to adopt and rebind the VM.
+	if err := cp.App.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+	exported, err := application.ExportEgressRootCA(cp.StateDir, application.EgressPKIOptions{})
+	if err != nil || string(exported) != originalRootCA {
+		t.Fatalf("ExportEgressRootCA mismatch: err=%v", err)
+	}
+	if _, err := application.RotateEgressIntermediateCA(cp.StateDir); err != nil {
+		t.Fatalf("RotateEgressIntermediateCA failed: %v", err)
+	}
+
+	cp.Reopen(t, egressOpt)
+	if cp.App.Options.CAPEM != originalRootCA {
+		t.Fatal("Root CA changed across daemon restart and intermediate rotation")
+	}
+	doRequest("after-restart-and-intermediate-rotation")
+}
+
+func TestOfflineRootCAExternalPKIOptions(t *testing.T) {
+	requireNonRootEUID(t)
+	ctx := context.Background()
+	now := time.Now()
+
+	rootCert, rootKey, err := egress.GenerateRootCA(now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	interCert, interKey, err := egress.IssueIntermediateCA(rootCert, rootKey, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pkiDir := t.TempDir()
+	rootPath := filepath.Join(pkiDir, "root.crt")
+	interCertPath := filepath.Join(pkiDir, "intermediate.crt")
+	interKeyPath := filepath.Join(pkiDir, "intermediate.key")
+	if err := os.WriteFile(rootPath, rootCert, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(interCertPath, interCert, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(interKeyPath, interKey, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// rootKey is never written to disk (offline Root CA).
+	pkiOpts := application.EgressPKIOptions{
+		RootCertPath:         rootPath,
+		IntermediateCertPath: interCertPath,
+		IntermediateKeyPath:  interKeyPath,
+	}
+
+	cp := harness.OpenControlPlane(t, func(opts *application.Options) {
+		opts.Egress = nil
+		opts.EgressPKI = pkiOpts
+		opts.EgressFactory = func(callbacks application.EgressCallbacks) (application.Egress, string, error) {
+			manager, err := egress.New(egress.Options{
+				Authority: callbacks.Authority,
+				PrepareSocket: func(binding egress.Binding, path string, info os.FileInfo) error {
+					prepareCtx, stop := context.WithTimeout(ctx, 3*time.Second)
+					defer stop()
+					return callbacks.PrepareProxySocket(prepareCtx, binding, path, info)
+				},
+				BindVerifiedDirect: callbacks.BindVerifiedDirect,
+				RecoverStaleSocket: callbacks.RecoverStaleSocket,
+				AuditRecord:        callbacks.Audit,
+			})
+			if err != nil {
+				return nil, "", err
+			}
+			return manager, string(manager.CACertPEM()), nil
+		}
+	})
+	if cp.App.Options.CAPEM != string(rootCert) {
+		t.Fatal("external offline Root CA was not loaded")
+	}
+	// Managed credentials/pki must remain untouched when external PKI is configured.
+	if _, err := os.Stat(filepath.Join(cp.StateDir, "credentials", "pki")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("external PKI unexpectedly created credentials/pki: %v", err)
+	}
+	// Permissive intermediate key must fail closed.
+	if err := os.Chmod(interKeyPath, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := application.ExportEgressRootCA(cp.StateDir, pkiOpts); err == nil {
+		t.Fatal("accepted mode 0644 external intermediate private key")
+	}
+}
+
+type staticResolver string
+
+func (r staticResolver) LookupNetIP(context.Context, string, string) ([]netip.Addr, error) {
+	return []netip.Addr{netip.MustParseAddr(string(r))}, nil
+}
+
 func requireNonRootEUID(t *testing.T) {
 	t.Helper()
 	if os.Geteuid() == 0 {
@@ -217,6 +417,7 @@ func openControlPlaneWithRealEgress(t *testing.T, ctx context.Context) *harness.
 		opts.Egress = nil
 		opts.EgressFactory = func(callbacks application.EgressCallbacks) (application.Egress, string, error) {
 			manager, err := egress.New(egress.Options{
+				Authority: callbacks.Authority,
 				PrepareSocket: func(binding egress.Binding, path string, info os.FileInfo) error {
 					prepareCtx, stop := context.WithTimeout(ctx, 3*time.Second)
 					defer stop()

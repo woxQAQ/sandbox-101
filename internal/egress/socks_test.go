@@ -29,10 +29,8 @@ func TestSOCKS5TCPAndGuards(t *testing.T) {
 			DialContext: targetDialer(up.Listener.Addr().String(), &dials),
 		},
 		types.Policy{
-			Mode: "proxy",
-			AllowedHosts: []string{
-				"example.com",
-			},
+			Mode:         "proxy",
+			AllowedHosts: []string{"example.com"},
 		},
 		nil,
 	)
@@ -72,10 +70,8 @@ func TestSOCKS5TCPAndGuards(t *testing.T) {
 		},
 		map[string]Secret{
 			"key": {
-				Value: "host-secret",
-				Hosts: []string{
-					"example.com",
-				},
+				Value:  "host-secret",
+				Hosts:  []string{"example.com"},
 				Header: "Authorization",
 			},
 		},

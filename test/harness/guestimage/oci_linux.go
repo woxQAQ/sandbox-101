@@ -284,9 +284,18 @@ func RuntimeLayer(t *testing.T, layout string, materials Materials) oci.Layer {
 		}, nil)
 	}
 	for _, name := range []string{
-		"dev", "proc", "sys", "run", "tmp", "var/lib", "var/log",
-		"etc/systemd/system", "home/sandbox", "workspace",
-		"usr/lib/systemd", "usr/local/libexec",
+		"dev",
+		"proc",
+		"sys",
+		"run",
+		"tmp",
+		"var/lib",
+		"var/log",
+		"etc/systemd/system",
+		"home/sandbox",
+		"workspace",
+		"usr/lib/systemd",
+		"usr/local/libexec",
 	} {
 		directory(name)
 	}
@@ -402,7 +411,9 @@ func MetadataLayers(t *testing.T, layout string) []oci.Layer {
 		return e
 	}
 	regular := entry("fixture/regular", "contents")
-	regular.Header.Xattrs = map[string]string{"user.fixture": "retained"}
+	regular.Header.Xattrs = map[string]string{
+		"user.fixture": "retained",
+	}
 	setid := entry("fixture/setid", "setid")
 	setid.Header.Mode = 0o6755
 	capability := entry("fixture/capability", "capability")
@@ -412,10 +423,9 @@ func MetadataLayers(t *testing.T, layout string) []oci.Layer {
 	acl := entry("fixture/acl", "acl")
 	acl.Header.Xattrs = map[string]string{
 		"system.posix_acl_access": string([]byte{
-			2, 0, 0, 0, 1, 0, 6, 0, 255, 255, 255, 255,
-			2, 0, 4, 0, 232, 3, 0, 0, 4, 0, 4, 0,
-			255, 255, 255, 255, 16, 0, 4, 0, 255, 255, 255, 255,
-			32, 0, 4, 0, 255, 255, 255, 255,
+			2, 0, 0, 0, 1, 0, 6, 0, 255, 255, 255, 255, 2, 0, 4, 0, 232, 3, 0, 0, 4, 0,
+			4, 0, 255, 255, 255, 255, 16, 0, 4, 0, 255, 255, 255, 255, 32, 0, 4, 0,
+			255, 255, 255, 255,
 		}),
 	}
 	link := entry("fixture/symbolic", "")

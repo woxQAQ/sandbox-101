@@ -3,10 +3,14 @@ package component_test
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/woxQAQ/silo/internal/application"
+	"github.com/woxQAQ/silo/internal/errs"
 	hosttypes "github.com/woxQAQ/silo/internal/host/types"
 	"github.com/woxQAQ/silo/internal/store"
 	"github.com/woxQAQ/silo/test/harness"
@@ -32,7 +36,9 @@ func TestColdLaunchFaultReclaimsHostBudget(t *testing.T) {
 		Image:      harness.DefaultImage,
 		Shape:      harness.DefaultShape,
 		TTLSeconds: 120,
-		Policy:     types.Policy{Mode: types.PolicyModeNone},
+		Policy: types.Policy{
+			Mode: types.PolicyModeNone,
+		},
 	}); !errors.Is(err, injectedErr) {
 		t.Fatalf("vm.launch fault = %v, want injected error", err)
 	}
@@ -97,7 +103,9 @@ func TestForkSnapshotPinProtectsEphemeralSnapshotFromConcurrentGC(t *testing.T) 
 	var gcRan atomic.Bool
 	cp.Backend.Before = func(op string, _ hosttypes.Resource) error {
 		if op == "prepare" && !gcRan.Swap(true) {
-			if _, err := cp.App.GC.Collect(ctx, cp.Root, types.GCOptions{Batch: 64}); err != nil {
+			if _, err := cp.App.GC.Collect(ctx, cp.Root, types.GCOptions{
+				Batch: 64,
+			}); err != nil {
 				return err
 			}
 		}
@@ -119,7 +127,10 @@ func TestForkSnapshotPinProtectsEphemeralSnapshotFromConcurrentGC(t *testing.T) 
 		t.Fatalf("fork count = %d, want 2", len(forked.Sandboxes))
 	}
 
-	report, err := cp.App.GC.Collect(ctx, cp.Root, types.GCOptions{DryRun: true, Batch: 64})
+	report, err := cp.App.GC.Collect(ctx, cp.Root, types.GCOptions{
+		DryRun: true,
+		Batch:  64,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -127,5 +138,91 @@ func TestForkSnapshotPinProtectsEphemeralSnapshotFromConcurrentGC(t *testing.T) 
 		if item.Kind == "snapshot" {
 			t.Fatalf("orphan ephemeral fork snapshot remained after fork completion: %+v", item)
 		}
+	}
+}
+
+func TestCloneHotPathChecksInodeStatsAndDoctorVerifiesSnapshotSHA256(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	cp := harness.OpenControlPlane(t, nil)
+
+	source := claimNoneSandbox(t, cp, cp.Tenant, "snap-verify-source")
+	checkpoint, err := cp.App.Sandbox.Checkpoint(ctx, cp.Tenant, "snap-verify-cp", source.ID)
+	if err != nil {
+		t.Fatalf("checkpoint failed: %v", err)
+	}
+	snapDir := filepath.Join(cp.StateDir, "snapshots", checkpoint.ID)
+	diskPath := filepath.Join(snapDir, "disk.raw")
+	origInfo, err := os.Stat(diskPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	origModTime := origInfo.ModTime()
+
+	// Forking from the sealed checkpoint succeeds via fast inode identity verification.
+	forked, err := cp.App.Sandbox.Fork(ctx, cp.Tenant, "snap-verify-fork-1", types.Command{
+		Action:       types.ActionFork,
+		CheckpointID: checkpoint.ID,
+		Count:        1,
+	})
+	if err != nil || len(forked.Sandboxes) != 1 {
+		t.Fatalf("fork from sealed checkpoint failed: %+v, %v", forked, err)
+	}
+
+	// Mutating mtime on the sealed snapshot must cause the clone hot path to fail closed.
+	shifted := origModTime.Add(5 * time.Second)
+	if err := os.Chtimes(diskPath, shifted, shifted); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cp.App.Sandbox.Fork(ctx, cp.Tenant, "snap-verify-fork-bad-mtime", types.Command{
+		Action:       types.ActionFork,
+		CheckpointID: checkpoint.ID,
+		Count:        1,
+	}); !errors.Is(err, errs.ErrIncompatible) {
+		t.Fatalf("fork with altered mtime = %v, want ErrIncompatible", err)
+	}
+	if err := os.Chtimes(diskPath, origModTime, origModTime); err != nil {
+		t.Fatal(err)
+	}
+
+	// Offline doctor inspection verifies full SHA-256 of ready snapshots.
+	if err := cp.App.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+	count, err := application.InspectStateReport(ctx, cp.StateDir)
+	if err != nil || count != 1 {
+		t.Fatalf("InspectStateReport on intact snapshot = (%d, %v), want (1, nil)", count, err)
+	}
+
+	// Simulate silent in-place bit-rot preserving inode, size, mode, and mtime:
+	// offline doctor full SHA-256 verification must catch it.
+	if err := os.Chmod(diskPath, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.OpenFile(diskPath, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var one [1]byte
+	if _, err := f.ReadAt(one[:], 0); err != nil {
+		_ = f.Close()
+		t.Fatal(err)
+	}
+	one[0] ^= 0xff
+	if _, err := f.WriteAt(one[:], 0); err != nil {
+		_ = f.Close()
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(diskPath, 0o444); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(diskPath, origModTime, origModTime); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := application.InspectStateReport(ctx, cp.StateDir); err == nil {
+		t.Fatal("InspectStateReport accepted bit-rotted snapshot payload")
 	}
 }

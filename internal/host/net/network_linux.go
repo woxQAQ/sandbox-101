@@ -464,10 +464,7 @@ func (m Manager) SetEnabled(ctx context.Context, r hosttypes.Resource, enable bo
 	}
 
 	var errs []error
-	for _, name := range []string{
-		"tap0",
-		peer,
-	} {
+	for _, name := range []string{"tap0", peer} {
 		link, err := nsNetlink.LinkByName(name)
 		if err != nil {
 			errs = append(errs, err)

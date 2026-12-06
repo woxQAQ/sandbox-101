@@ -40,10 +40,7 @@ func TestDaemonWarmTargetSources(t *testing.T) {
 			if err := os.WriteFile(path, []byte(tc.body), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			checkDaemonTargets(t, []string{
-				"--config",
-				path,
-			}, fileTargets)
+			checkDaemonTargets(t, []string{"--config", path}, fileTargets)
 		})
 	}
 	checkDaemonTargets(t, nil, nil)
@@ -65,11 +62,7 @@ func TestDaemonWarmTargetSources(t *testing.T) {
 			Target:     2,
 		},
 	})
-	checkDaemonTargets(t, []string{
-		"--warm-target",
-		"cli/first=2",
-		"--warm-target=cli/second=1",
-	}, []sandbox.WarmTarget{
+	checkDaemonTargets(t, []string{"--warm-target", "cli/first=2", "--warm-target=cli/second=1"}, []sandbox.WarmTarget{
 		{
 			TenantID:   "cli",
 			SnapshotID: "first",
@@ -81,13 +74,8 @@ func TestDaemonWarmTargetSources(t *testing.T) {
 			Target:     1,
 		},
 	})
-	checkDaemonTargets(t, []string{
-		"--warm-target=",
-	}, nil)
-	checkDaemonTargets(t, []string{
-		"--warm-target=cli/old=3",
-		"--warm-target=",
-	}, nil)
+	checkDaemonTargets(t, []string{"--warm-target="}, nil)
+	checkDaemonTargets(t, []string{"--warm-target=cli/old=3", "--warm-target="}, nil)
 	checkDaemonTargets(t, []string{
 		"--warm-target=cli/old=3",
 		"--warm-target=",
@@ -118,18 +106,8 @@ func TestDaemonRejectsMalformedWarmTargets(t *testing.T) {
 	if err := os.Unsetenv("SILO_WARM_TARGETS"); err != nil {
 		t.Fatal(err)
 	}
-	for _, value := range []string{
-		"missing-count",
-		"a/=1",
-		"/s=1",
-		"a/s/extra=2",
-		"a/s=0",
-		"a/s=1.5",
-	} {
-		if _, err := parseConfig([]string{
-			"--warm-target",
-			value,
-		}); err == nil {
+	for _, value := range []string{"missing-count", "a/=1", "/s=1", "a/s/extra=2", "a/s=0", "a/s=1.5"} {
+		if _, err := parseConfig([]string{"--warm-target", value}); err == nil {
 			t.Errorf("accepted --warm-target %q", value)
 		}
 	}
@@ -143,10 +121,7 @@ func TestDaemonRejectsMalformedWarmTargets(t *testing.T) {
 		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := parseConfig([]string{
-			"--config",
-			path,
-		}); err == nil {
+		if _, err := parseConfig([]string{"--config", path}); err == nil {
 			t.Errorf("accepted file containing %q", body)
 		}
 	}
@@ -180,33 +155,54 @@ func TestDaemonAuditMaxBytesSources(t *testing.T) {
 	if err := os.WriteFile(path, []byte("audit-max-bytes: 4194304"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	cfg, err = parseConfig([]string{
-		"--config",
-		path,
-	})
+	cfg, err = parseConfig([]string{"--config", path})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if cfg.AuditMaxBytes != 4194304 {
 		t.Errorf("file audit-max-bytes = %d, want 4194304", cfg.AuditMaxBytes)
 	}
-	cfg, err = parseConfig([]string{
-		"--config",
-		path,
-		"--audit-max-bytes",
-		"8388608",
-	})
+	cfg, err = parseConfig([]string{"--config", path, "--audit-max-bytes", "8388608"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if cfg.AuditMaxBytes != 8388608 {
 		t.Errorf("flag audit-max-bytes = %d, want 8388608", cfg.AuditMaxBytes)
 	}
-	if _, err = parseConfig([]string{
-		"--audit-max-bytes",
-		"-1",
-	}); err == nil {
+	if _, err = parseConfig([]string{"--audit-max-bytes", "-1"}); err == nil {
 		t.Error("accepted negative audit-max-bytes")
+	}
+}
+
+func TestDaemonEgressPKIAndModes(t *testing.T) {
+	t.Setenv("SILO_CONFIG", "")
+	for _, partial := range [][]string{
+		{"--egress-root-ca", "/tmp/root.crt"},
+		{"--egress-root-ca", "/tmp/root.crt", "--egress-intermediate-cert", "/tmp/inter.crt"},
+		{"--egress-intermediate-key", "/tmp/inter.key"},
+	} {
+		if _, err := parseConfig(partial); err == nil {
+			t.Errorf("accepted partial egress PKI flags: %v", partial)
+		}
+	}
+	cfg, err := parseConfig([]string{
+		"--egress-root-ca",
+		"/tmp/root.crt",
+		"--egress-intermediate-cert",
+		"/tmp/inter.crt",
+		"--egress-intermediate-key",
+		"/tmp/inter.key",
+		"--mode",
+		"export-egress-ca",
+	})
+	if err != nil {
+		t.Fatalf("parseConfig valid egress PKI: %v", err)
+	}
+	if cfg.EgressRootCA != "/tmp/root.crt" || cfg.EgressIntermediateCert != "/tmp/inter.crt" || cfg.EgressIntermediateKey != "/tmp/inter.key" || cfg.Mode != "export-egress-ca" {
+		t.Fatalf("unexpected parsed egress PKI config: %+v", cfg)
+	}
+	if _, err := parseConfig([]string{"--mode", "rotate-egress-ca"}); err != nil {
+		t.Fatalf("parseConfig rotate-egress-ca: %v", err)
 	}
 }
 

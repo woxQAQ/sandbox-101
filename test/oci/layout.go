@@ -229,10 +229,7 @@ func LayeredLayout(t *testing.T) (string, []Layer, string) {
 		FileEntry("opaque/.wh..wh..opq", ""),
 		FileEntry("opaque/new", "new child"),
 	}
-	layers := []Layer{
-		PutLayer(t, layout, base, true),
-		PutLayer(t, layout, top, false),
-	}
+	layers := []Layer{PutLayer(t, layout, base, true), PutLayer(t, layout, top, false)}
 	digest := PutManifest(t, layout, "first", layers)
 	return layout, layers, digest
 }

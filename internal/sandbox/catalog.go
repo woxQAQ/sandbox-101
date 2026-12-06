@@ -42,9 +42,7 @@ func (c *Catalog) List(ctx context.Context, principal auth.Principal) ([]types.S
 		if err != nil {
 			return nil, err
 		}
-		return []types.Sandbox{
-			sb,
-		}, nil
+		return []types.Sandbox{sb}, nil
 	}
 	q := dbgen.New(c.db)
 	var rows []dbgen.Sandbox

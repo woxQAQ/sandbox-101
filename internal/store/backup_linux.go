@@ -273,9 +273,7 @@ func credentialComponent(relative string) bool {
 }
 
 func backupComponentOrder(point BackupPoint) ([]string, error) {
-	order := []string{
-		databaseComponent,
-	}
+	order := []string{databaseComponent}
 	for relative := range point.Files {
 		if relative == databaseComponent {
 			continue

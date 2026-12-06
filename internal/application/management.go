@@ -1,8 +1,12 @@
 package application
 
 import (
+	"context"
+	"errors"
+
 	"github.com/woxQAQ/silo/internal/auth"
 	"github.com/woxQAQ/silo/internal/errs"
+	"github.com/woxQAQ/silo/internal/sandbox"
 	"github.com/woxQAQ/silo/internal/syncutil"
 	"github.com/woxQAQ/silo/types"
 )
@@ -32,11 +36,23 @@ func (n *NodeControl) Drain(principal auth.Principal) error {
 	return nil
 }
 
-// InspectState verifies offline SQLite integrity under the exclusive writer lock.
+// InspectState verifies offline SQLite integrity and ready snapshot SHA-256
+// checksums under the exclusive writer lock.
 func InspectState(directory string) (types.NodeStatus, error) {
+	_, err := InspectStateReport(context.Background(), directory)
+	return types.NodeStatus{}, err
+}
+
+// InspectStateReport runs offline SQLite quick_check, foreign_key_check, and
+// full SHA-256 verification of all ready snapshots under the exclusive writer lock.
+func InspectStateReport(ctx context.Context, directory string) (int, error) {
 	state, err := OpenStore(directory, false)
 	if err != nil {
-		return types.NodeStatus{}, err
+		return 0, err
 	}
-	return types.NodeStatus{}, state.Close()
+	var verified int
+	if err = state.QuickCheck(ctx); err == nil {
+		verified, err = sandbox.VerifyReadySnapshots(ctx, state.Database())
+	}
+	return verified, errors.Join(err, state.Close())
 }

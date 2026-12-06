@@ -104,8 +104,12 @@ func TestForkBatchCreatesIndependentBranchesAndCleansEphemeralSnapshot(t *testin
 		SandboxID:  source.ID,
 		Count:      3,
 		TTLSeconds: 60,
-		Policy:     types.Policy{Mode: types.PolicyModeNone},
-		Env:        map[string]string{"BRANCH": "yes"},
+		Policy: types.Policy{
+			Mode: types.PolicyModeNone,
+		},
+		Env: map[string]string{
+			"BRANCH": "yes",
+		},
 	})
 	if err != nil || len(forked.Sandboxes) != 3 || len(forked.Tokens) != 3 {
 		t.Fatalf("fork 3 = %+v, %v", forked, err)
@@ -150,7 +154,9 @@ func TestForkPartialFailureCleansUpLaunchedBranches(t *testing.T) {
 		CheckpointID: shot.ID,
 		Count:        3,
 		TTLSeconds:   60,
-		Policy:       types.Policy{Mode: types.PolicyModeNone},
+		Policy: types.Policy{
+			Mode: types.PolicyModeNone,
+		},
 	}); err == nil {
 		t.Fatal("expected partial fork failure")
 	}
@@ -181,7 +187,9 @@ func TestLeaseReaperAppliesOnExpirePoliciesAndGuardsDeadline(t *testing.T) {
 		Shape:      harness.DefaultShape,
 		TTLSeconds: 1,
 		OnExpire:   types.OnExpireKill,
-		Policy:     types.Policy{Mode: types.PolicyModeNone},
+		Policy: types.Policy{
+			Mode: types.PolicyModeNone,
+		},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -191,7 +199,9 @@ func TestLeaseReaperAppliesOnExpirePoliciesAndGuardsDeadline(t *testing.T) {
 		Shape:      harness.DefaultShape,
 		TTLSeconds: 1,
 		OnExpire:   types.OnExpirePause,
-		Policy:     types.Policy{Mode: types.PolicyModeNone},
+		Policy: types.Policy{
+			Mode: types.PolicyModeNone,
+		},
 	})
 	if err != nil {
 		t.Fatal(err)

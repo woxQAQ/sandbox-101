@@ -22,8 +22,12 @@ func runProvisioningTiers(t *testing.T, ctx context.Context, dep *rtharness.Depl
 	golden := tenant.Claim(t, ctx, "tier-golden", types.Command{
 		SnapshotID: snapshotID,
 		TTLSeconds: 600,
-		Policy:     types.Policy{Mode: types.PolicyModeNone},
-		Env:        map[string]string{"PROVISIONING_TIER": "golden"},
+		Policy: types.Policy{
+			Mode: types.PolicyModeNone,
+		},
+		Env: map[string]string{
+			"PROVISIONING_TIER": "golden",
+		},
 	})
 	if golden.Sandbox.ProvisionSource != "golden" {
 		t.Fatalf("expected golden clone claim, got %q", golden.Sandbox.ProvisionSource)
@@ -51,8 +55,12 @@ func runProvisioningTiers(t *testing.T, ctx context.Context, dep *rtharness.Depl
 	warm := tenant.Claim(t, ctx, "tier-warm", types.Command{
 		SnapshotID: snapshotID,
 		TTLSeconds: 600,
-		Policy:     types.Policy{Mode: types.PolicyModeNone},
-		Env:        map[string]string{"PROVISIONING_TIER": "warm"},
+		Policy: types.Policy{
+			Mode: types.PolicyModeNone,
+		},
+		Env: map[string]string{
+			"PROVISIONING_TIER": "warm",
+		},
 	})
 	after := dep.Inventory.AssertVerified(t, ctx, warm.VMID())
 	if warm.Sandbox.ProvisionSource != "warm" || warm.VMID() != warmID ||

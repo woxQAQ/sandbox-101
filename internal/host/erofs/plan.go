@@ -199,12 +199,7 @@ func PrepareImageImport(state, operation string) (ImageImportBoundary, error) {
 		return boundary, err
 	}
 	boundary.Work = fsutil.IdentityOf(info)
-	for _, relative := range []string{
-		"input",
-		"input/blobs",
-		"input/blobs/sha256",
-		"output",
-	} {
+	for _, relative := range []string{"input", "input/blobs", "input/blobs/sha256", "output"} {
 		if err = os.Mkdir(filepath.Join(work, relative), 0o700); err != nil {
 			return boundary, err
 		}

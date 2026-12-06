@@ -75,10 +75,7 @@ func (b *Backend) Prepare(ctx context.Context, resource hosttypes.Resource) erro
 	if err := b.Effect("prepare", resource); err != nil {
 		return err
 	}
-	for _, directory := range []string{
-		filepath.Dir(resource.Disk),
-		filepath.Join(resource.Dir, "capture"),
-	} {
+	for _, directory := range []string{filepath.Dir(resource.Disk), filepath.Join(resource.Dir, "capture")} {
 		if err := os.MkdirAll(directory, 0o700); err != nil {
 			return err
 		}
@@ -120,10 +117,7 @@ func (b *Backend) Launch(_ context.Context, resource hosttypes.Resource, _ bool)
 	if b.Observations[resource.VMID].Alive {
 		return fmt.Errorf("duplicate live launch")
 	}
-	for _, directory := range []string{
-		filepath.Join(resource.RunDir, "io"),
-		filepath.Join(resource.RunDir, "root"),
-	} {
+	for _, directory := range []string{filepath.Join(resource.RunDir, "io"), filepath.Join(resource.RunDir, "root")} {
 		if err := os.MkdirAll(directory, 0o700); err != nil {
 			return err
 		}
@@ -274,7 +268,10 @@ func (b *Backend) Capture(_ context.Context, resource hosttypes.Resource, direct
 		},
 		"memory_ranges": map[string]any{
 			"data": []any{
-				map[string]any{"gpa": 0, "length": size},
+				map[string]any{
+					"gpa":    0,
+					"length": size,
+				},
 			},
 		},
 	})

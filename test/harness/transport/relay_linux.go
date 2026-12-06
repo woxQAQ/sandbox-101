@@ -42,7 +42,11 @@ import (
 // ImageDigest and Shape are the default fixture image/shape registered by OpenRelay.
 var (
 	ImageDigest = "sha256:" + strings.Repeat("a", 64)
-	Shape       = types.Shape{VCPUs: 1, MemoryMiB: 128, DiskMiB: 64}
+	Shape       = types.Shape{
+		VCPUs:     1,
+		MemoryMiB: 128,
+		DiskMiB:   64,
+	}
 )
 
 // Relay bundles a live Silo App wired over HTTP to a running Rust unix_fixture.
@@ -141,7 +145,9 @@ func OpenRelay(t *testing.T, opts RelayOptions) *Relay {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	if _, err := app.Tenants.PutTenant(ctx, auth.Principal{Root: true}, types.Tenant{
+	if _, err := app.Tenants.PutTenant(ctx, auth.Principal{
+		Root: true,
+	}, types.Tenant{
 		ID:            "transport",
 		Token:         "transport-token",
 		MaxSandboxes:  10,
@@ -149,11 +155,15 @@ func OpenRelay(t *testing.T, opts RelayOptions) *Relay {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	principal := auth.Principal{TenantID: "transport"}
+	principal := auth.Principal{
+		TenantID: "transport",
+	}
 	delivery, err := app.Sandbox.Claim(ctx, principal, "claim", types.Command{
-		Image:  ImageDigest,
-		Shape:  Shape,
-		Policy: types.Policy{Mode: types.PolicyModeNone},
+		Image: ImageDigest,
+		Shape: Shape,
+		Policy: types.Policy{
+			Mode: types.PolicyModeNone,
+		},
 	})
 	if err != nil {
 		t.Fatal(err)

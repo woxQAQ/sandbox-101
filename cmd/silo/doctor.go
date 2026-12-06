@@ -46,7 +46,7 @@ func runDoctor(ctx context.Context, cfg Daemon) doctorReport {
 			return checkStorage(cfg.StateDir)
 		}),
 		checkDoctorItem("state", func() (string, error) {
-			return checkState(cfg.StateDir)
+			return checkState(ctx, cfg.StateDir)
 		}),
 	)
 	allOK := true
@@ -162,7 +162,7 @@ func probeCOWMapping(dir string) error {
 	return storage.VerifyCOWFileMappings(maps, &st, uint64(pageSize))
 }
 
-func checkState(stateDir string) (string, error) {
+func checkState(ctx context.Context, stateDir string) (string, error) {
 	entries, err := os.ReadDir(stateDir)
 	if errors.Is(err, os.ErrNotExist) || (err == nil && len(entries) == 0) {
 		return "uninitialized (run with --init before first serve)", nil
@@ -170,8 +170,9 @@ func checkState(stateDir string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if _, err := application.InspectState(stateDir); err != nil {
+	snapshots, err := application.InspectStateReport(ctx, stateDir)
+	if err != nil {
 		return "", err
 	}
-	return "initialized SQLite store verified", nil
+	return fmt.Sprintf("initialized SQLite store verified (snapshots=%d)", snapshots), nil
 }

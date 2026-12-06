@@ -50,6 +50,9 @@ type Options struct {
 	// EgressFactory receives host callbacks and returns the egress manager and
 	// its PEM-encoded CA certificate before startup reconciliation.
 	EgressFactory func(EgressCallbacks) (Egress, string, error)
+	// EgressPKI optionally supplies an external offline Root CA + node Intermediate CA.
+	// When empty, Silo persists a managed Root + Intermediate CA in <StateDir>/credentials/pki/.
+	EgressPKI EgressPKIOptions
 	// AdminToken is the bearer token for root API access. An empty value disables this authentication path.
 	AdminToken string
 	// CAPEM is the egress CA certificate sent to guests during activation.
@@ -159,11 +162,16 @@ func Open(opts Options) (*App, error) {
 
 	proxySockets := dataplane.NewProxySockets(lifetime.Context(), state, opts.Backend)
 	if opts.EgressFactory != nil {
+		authority, err := ensureEgressAuthority(state.Credentials(), opts.EgressPKI, time.Now())
+		if err != nil {
+			return nil, closeOnInitError(app, err)
+		}
 		app.Options.Egress, app.Options.CAPEM, err = opts.EgressFactory(EgressCallbacks{
 			Audit:              auditLog.Record,
 			PrepareProxySocket: proxySockets.PrepareProxySocket,
 			RecoverStaleSocket: proxySockets.RecoverStaleSocket,
 			BindVerifiedDirect: activations.BindVerifiedDirect,
+			Authority:          authority,
 		})
 		if err != nil {
 			return nil, closeOnInitError(app, err)
@@ -252,6 +260,9 @@ func normalizeOptions(opts *Options) error {
 	}
 	if opts.Egress != nil && opts.EgressFactory != nil {
 		return fmt.Errorf("%w: egress and egress factory are mutually exclusive", errs.ErrInvalid)
+	}
+	if err := opts.EgressPKI.validate(); err != nil {
+		return err
 	}
 	return nil
 }

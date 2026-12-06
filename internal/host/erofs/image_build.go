@@ -61,11 +61,7 @@ func publishLayerCache(state, stage string, cached LayerCache) (LayerCache, erro
 	if err = os.Rename(stage, dest); err != nil {
 		return cached, err
 	}
-	for _, dir := range []string{
-		parent,
-		filepath.Dir(parent),
-		state,
-	} {
+	for _, dir := range []string{parent, filepath.Dir(parent), state} {
 		if err = fsutil.SyncDir(dir); err != nil {
 			return cached, err
 		}

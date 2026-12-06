@@ -1,6 +1,8 @@
 package store_test
 
 import (
+	"bytes"
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -14,12 +16,7 @@ import (
 
 func TestEnsureSandboxTokenCreatesOnceVerifiesDigestAndRejectsTraversal(t *testing.T) {
 	creds := store.NewCredentialStore(t.TempDir())
-	for _, bad := range []string{
-		"",
-		"../escape",
-		"a/b",
-		".",
-	} {
+	for _, bad := range []string{"", "../escape", "a/b", "."} {
 		if _, err := creds.ReadSandboxToken(bad); !errors.Is(err, errs.ErrInvalid) {
 			t.Fatalf("ReadSandboxToken(%q) = %v, want ErrInvalid", bad, err)
 		}
@@ -63,10 +60,8 @@ func TestSecretVersionsFreezeDescriptorsCapPerTenantAndDeleteSafely(t *testing.T
 	creds := store.NewCredentialStore(t.TempDir())
 	entry := map[string]store.SecretEntry{
 		"TOKEN": {
-			Value: "fixture-value-never-a-real-credential",
-			Hosts: []string{
-				"api.example.com",
-			},
+			Value:       "fixture-value-never-a-real-credential",
+			Hosts:       []string{"api.example.com"},
 			Header:      "Authorization",
 			Placeholder: "placeholder",
 		},
@@ -114,5 +109,106 @@ func TestSecretVersionsFreezeDescriptorsCapPerTenantAndDeleteSafely(t *testing.T
 	}
 	if _, err = creds.ReadSecretVersion(version); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("deleted secret version still readable: %v", err)
+	}
+}
+
+func TestPKIPersistencePermissionsAndBackupExclusion(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "state")
+	state, err := store.Open(dir, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	creds := state.Credentials()
+
+	empty, err := creds.ReadPKI()
+	if err != nil {
+		t.Fatalf("ReadPKI on empty dir failed: %v", err)
+	}
+	if len(empty.RootCert) != 0 || len(empty.RootKey) != 0 || len(empty.IntermediateCert) != 0 || len(empty.IntermediateKey) != 0 {
+		t.Fatalf("expected empty PKIMaterial, got %+v", empty)
+	}
+
+	initial := store.PKIMaterial{
+		RootCert:         []byte("fixture-root-cert"),
+		RootKey:          []byte("fixture-root-key"),
+		IntermediateCert: []byte("fixture-inter-cert-1"),
+		IntermediateKey:  []byte("fixture-inter-key-1"),
+	}
+	if err := creds.WritePKI(initial); err != nil {
+		t.Fatalf("WritePKI failed: %v", err)
+	}
+	got, err := creds.ReadPKI()
+	if err != nil {
+		t.Fatalf("ReadPKI failed: %v", err)
+	}
+	if !bytes.Equal(got.RootCert, initial.RootCert) ||
+		!bytes.Equal(got.RootKey, initial.RootKey) ||
+		!bytes.Equal(got.IntermediateCert, initial.IntermediateCert) ||
+		!bytes.Equal(got.IntermediateKey, initial.IntermediateKey) {
+		t.Fatalf("ReadPKI mismatch: got %+v", got)
+	}
+	pkiDir := filepath.Join(creds.Directory(), "pki")
+	if info, err := os.Stat(pkiDir); err != nil || info.Mode().Perm() != 0o700 {
+		t.Fatalf("pki dir mode = %v, %v; want 0700", info, err)
+	}
+	for _, name := range []string{"root.crt", "root.key", "intermediate.crt", "intermediate.key"} {
+		info, err := os.Stat(filepath.Join(pkiDir, name))
+		if err != nil || info.Mode().Perm() != 0o600 {
+			t.Fatalf("pki file %s mode = %v, %v; want 0600", name, info, err)
+		}
+	}
+
+	// Partial write rotates only intermediate files while preserving root CA files.
+	if err := creds.WritePKI(store.PKIMaterial{
+		IntermediateCert: []byte("fixture-inter-cert-2"),
+		IntermediateKey:  []byte("fixture-inter-key-2"),
+	}); err != nil {
+		t.Fatalf("partial WritePKI failed: %v", err)
+	}
+	rotated, err := creds.ReadPKI()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(rotated.RootCert, initial.RootCert) ||
+		!bytes.Equal(rotated.RootKey, initial.RootKey) ||
+		!bytes.Equal(rotated.IntermediateCert, []byte("fixture-inter-cert-2")) ||
+		!bytes.Equal(rotated.IntermediateKey, []byte("fixture-inter-key-2")) {
+		t.Fatalf("rotated PKI mismatch: %+v", rotated)
+	}
+
+	// Offline backups must never export node-private PKI keys or certs.
+	if err := state.Close(); err != nil {
+		t.Fatal(err)
+	}
+	backupDir := filepath.Join(t.TempDir(), "backup")
+	point, err := store.BackupState(context.Background(), dir, backupDir)
+	if err != nil {
+		t.Fatalf("BackupState failed: %v", err)
+	}
+	for rel := range point.Files {
+		if strings.Contains(rel, "pki") {
+			t.Fatalf("offline backup exported private PKI file: %s", rel)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(backupDir, "credentials", "pki")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("offline backup created credentials/pki directory: %v", err)
+	}
+
+	// Overly permissive PKI key file or directory must fail closed.
+	interKeyPath := filepath.Join(pkiDir, "intermediate.key")
+	if err := os.Chmod(interKeyPath, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := creds.ReadPKI(); !errors.Is(err, store.ErrRecovery) {
+		t.Fatalf("ReadPKI accepted mode 0644 file: %v", err)
+	}
+	if err := os.Chmod(interKeyPath, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(pkiDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := creds.ReadPKI(); !errors.Is(err, store.ErrRecovery) {
+		t.Fatalf("ReadPKI accepted mode 0755 directory: %v", err)
 	}
 }

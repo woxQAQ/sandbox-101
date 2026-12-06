@@ -50,7 +50,9 @@ func TestManagementPeerAuthAndSynchronousActions(t *testing.T) {
 
 	gcBody := store.MarshalDoc(types.ManagementRequest{
 		Action: types.ManagementActionGC,
-		GC:     &types.GCOptions{DryRun: true},
+		GC: &types.GCOptions{
+			DryRun: true,
+		},
 	})
 	gcReq := httptest.NewRequestWithContext(peer, http.MethodPost, "/v1/manage", bytes.NewReader(gcBody))
 	gcW := httptest.NewRecorder()

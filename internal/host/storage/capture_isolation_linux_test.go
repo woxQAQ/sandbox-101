@@ -108,11 +108,7 @@ func TestCaptureIsolationParentOwnership(t *testing.T) {
 	if out, err := writerCommand(t, c, "parents").CombinedOutput(); err != nil {
 		t.Fatalf("writer: %v %s", err, out)
 	}
-	for _, path := range []string{
-		filepath.Join(r.Dir, "capture"),
-		c.Path,
-		filepath.Join(c.Path, "publication"),
-	} {
+	for _, path := range []string{filepath.Join(r.Dir, "capture"), c.Path, filepath.Join(c.Path, "publication")} {
 		st, err := os.Stat(path)
 		if err != nil {
 			t.Fatal(err)
@@ -232,13 +228,7 @@ func TestCaptureIsolationPublishedFilesAreIndependent(t *testing.T) {
 }
 
 func TestCaptureIsolationRejectsNonregularArtifacts(t *testing.T) {
-	for _, kind := range []string{
-		"fifo",
-		"symlink",
-		"directory",
-		"unknown",
-		"oversized",
-	} {
+	for _, kind := range []string{"fifo", "symlink", "directory", "unknown", "oversized"} {
 		t.Run(kind, func(t *testing.T) {
 			_, c := isolationFixture(t)
 			writeCaptureFixture(t, c)
@@ -324,11 +314,7 @@ func writerCommand(t *testing.T, c *CaptureBoundary, action string) *exec.Cmd {
 
 func writeCaptureFixture(t *testing.T, c *CaptureBoundary) {
 	t.Helper()
-	for _, name := range []string{
-		"config.json",
-		"state.json",
-		"memory-ranges",
-	} {
+	for _, name := range []string{"config.json", "state.json", "memory-ranges"} {
 		path := filepath.Join(c.Path, "ch", name)
 		if err := os.WriteFile(path, []byte("original"), 0o600); err != nil {
 			t.Fatal(err)

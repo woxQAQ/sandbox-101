@@ -19,10 +19,7 @@ import (
 // booting a VM or consulting a package database.
 func TestGuestRootfsOCI(t *testing.T) {
 	oci.RequireEROFS(t)
-	for _, materialization := range []string{
-		erofs.LayeredEROFSLayout,
-		erofs.MergedOCIEROFSLayout,
-	} {
+	for _, materialization := range []string{erofs.LayeredEROFSLayout, erofs.MergedOCIEROFSLayout} {
 		t.Run(materialization, func(t *testing.T) {
 			if materialization == erofs.MergedOCIEROFSLayout {
 				oci.RequireMergedOCI(t)
@@ -57,11 +54,7 @@ func TestGuestRootfsOCI(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			for _, name := range []string{
-				"kernel",
-				"initramfs",
-				"sandbox-agent",
-			} {
+			for _, name := range []string{"kernel", "initramfs", "sandbox-agent"} {
 				if err := os.WriteFile(filepath.Join(guestDir, name), []byte("fixture-"+name), 0o755); err != nil {
 					t.Fatal(err)
 				}
@@ -71,9 +64,7 @@ func TestGuestRootfsOCI(t *testing.T) {
 				GuestDirectory: guestDir,
 				RootFS:         rootfs,
 			})
-			image := oci.PutManifest(t, layout, "provider-independent-runtime", []oci.Layer{
-				layer,
-			})
+			image := oci.PutManifest(t, layout, "provider-independent-runtime", []oci.Layer{layer})
 			cp := harness.OpenBareControlPlane(t, "")
 			m, err := cp.ImportOCI(context.Background(), erofs.ImageImportOptions{
 				Layout:          layout,

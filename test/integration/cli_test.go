@@ -36,9 +36,15 @@ func TestSiloConfigRejectsMalformedInputs(t *testing.T) {
 		payload map[string]any
 		want    string
 	}{
-		{"unknown-key", map[string]any{"unknown-key": "unused"}, "unknown key"},
-		{"fractional-budget", map[string]any{"max-vcpus": 1.5}, "decode config"},
-		{"null-socket", map[string]any{"socket": nil}, "must not be null"},
+		{"unknown-key", map[string]any{
+			"unknown-key": "unused",
+		}, "unknown key"},
+		{"fractional-budget", map[string]any{
+			"max-vcpus": 1.5,
+		}, "decode config"},
+		{"null-socket", map[string]any{
+			"socket": nil,
+		}, "must not be null"},
 	}
 	for _, tc := range configCases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -142,12 +148,16 @@ func TestSiloDaemonCLIProtocolsBackupAndRestore(t *testing.T) {
 		business := harness.MustRunJSON[map[string]any](t, ctx, harness.CommandSpec{
 			Binary: bins.Siloctl,
 			Args:   append(append([]string{}, siloArgs...), "status"),
-			Env:    map[string]string{"SILOCTL_ENDPOINT": "http://127.0.0.1:2"},
+			Env: map[string]string{
+				"SILOCTL_ENDPOINT": "http://127.0.0.1:2",
+			},
 		})
 		local := harness.MustRunJSON[map[string]any](t, ctx, harness.CommandSpec{
 			Binary: bins.Siloctl,
 			Args:   append(append([]string{}, adminArgs...), "status"),
-			Env:    map[string]string{"SILOCTL_ADMIN_SOCKET": filepath.Join(work, "wrong.sock")},
+			Env: map[string]string{
+				"SILOCTL_ADMIN_SOCKET": filepath.Join(work, "wrong.sock"),
+			},
 		})
 		if !reflect.DeepEqual(business, local) || len(local) != 1 {
 			t.Fatalf("status mismatch: business=%v local=%v", business, local)
@@ -164,7 +174,10 @@ func TestSiloDaemonCLIProtocolsBackupAndRestore(t *testing.T) {
 		}
 
 		// Both TCP and UDS management return the exact same 400 error on trailing JSON tokens.
-		wantErr := types.APIError{Code: types.CodeInvalid, Message: "request must contain one JSON value"}
+		wantErr := types.APIError{
+			Code:    types.CodeInvalid,
+			Message: "request must contain one JSON value",
+		}
 		assertTrailingJSONRejected(t, endpoint+"/v1/tenants", token, nil, wantErr)
 		assertTrailingJSONRejected(t, "http://unix/v1/manage", "", unixHTTPClient(mgmtSock), wantErr)
 	})
@@ -226,12 +239,26 @@ func TestSiloDaemonCLIProtocolsBackupAndRestore(t *testing.T) {
 	t.Run("writer-exclusion", func(t *testing.T) {
 		harness.MustFail(t, ctx, harness.CommandSpec{
 			Binary: bins.Silo,
-			Args:   []string{"--config", siloCfg, "--listen", "127.0.0.1:0", "--socket", filepath.Join(work, "second.sock")},
+			Args: []string{
+				"--config",
+				siloCfg,
+				"--listen",
+				"127.0.0.1:0",
+				"--socket",
+				filepath.Join(work, "second.sock"),
+			},
 		}, "another writer")
 		blockedBackup := filepath.Join(work, "blocked-backup")
 		harness.MustFail(t, ctx, harness.CommandSpec{
 			Binary: bins.Silo,
-			Args:   []string{"--state-dir", stateDir, "--mode", "backup", "--backup", blockedBackup},
+			Args: []string{
+				"--state-dir",
+				stateDir,
+				"--mode",
+				"backup",
+				"--backup",
+				blockedBackup,
+			},
 		}, "another writer")
 		if _, err := os.Stat(blockedBackup); !os.IsNotExist(err) {
 			t.Fatalf("blocked backup unexpectedly created %s", blockedBackup)
@@ -251,7 +278,9 @@ func TestSiloDaemonCLIProtocolsBackupAndRestore(t *testing.T) {
 		reqFile := filepath.Join(work, "gc.json")
 		harness.WriteJSONFile(t, reqFile, map[string]any{
 			"action": "gc",
-			"gc":     map[string]any{"dry_run": true},
+			"gc": map[string]any{
+				"dry_run": true,
+			},
 		}, 0o600)
 		fromFile := harness.MustRunJSON[struct {
 			GC types.GCReport `json:"gc"`
@@ -284,7 +313,9 @@ func TestSiloDaemonCLIProtocolsBackupAndRestore(t *testing.T) {
 		status := harness.MustRunJSON[map[string]any](t, ctx, harness.CommandSpec{
 			Binary: bins.Siloctl,
 			Args:   []string{"--config", clientCfg, "status"},
-			Env:    map[string]string{"SILOCTL_ENDPOINT": endpoint},
+			Env: map[string]string{
+				"SILOCTL_ENDPOINT": endpoint,
+			},
 		})
 		adminStatus := harness.MustRunJSON[map[string]any](t, ctx, harness.CommandSpec{
 			Binary: bins.Siloctl,
@@ -342,7 +373,15 @@ func TestSiloDaemonCLIProtocolsBackupAndRestore(t *testing.T) {
 		for _, item := range report.Checks {
 			got[item.Name] = item.OK
 		}
-		wantNames := []string{"hypervisor", "devices", "cgroup", "network", "image-tools", "storage", "state"}
+		wantNames := []string{
+			"hypervisor",
+			"devices",
+			"cgroup",
+			"network",
+			"image-tools",
+			"storage",
+			"state",
+		}
 		if len(got) != len(wantNames) {
 			t.Fatalf("doctor checks = %v, want keys %v", got, wantNames)
 		}
@@ -365,7 +404,14 @@ func TestSiloDaemonCLIProtocolsBackupAndRestore(t *testing.T) {
 			Files     map[string]string `json:"files"`
 		}](t, ctx, harness.CommandSpec{
 			Binary: bins.Silo,
-			Args:   []string{"--state-dir", stateDir, "--mode", "backup", "--backup", backupDir},
+			Args: []string{
+				"--state-dir",
+				stateDir,
+				"--mode",
+				"backup",
+				"--backup",
+				backupDir,
+			},
 		})
 		if point.Format != 5 || len(point.Files) != 1 || point.Files["silo.db"] == "" {
 			t.Fatalf("unexpected backup manifest: %+v", point)
@@ -386,12 +432,26 @@ func TestSiloDaemonCLIProtocolsBackupAndRestore(t *testing.T) {
 		restoredState := filepath.Join(work, "restored-state")
 		harness.MustRunJSON[map[string]any](t, ctx, harness.CommandSpec{
 			Binary: bins.Silo,
-			Args:   []string{"--state-dir", restoredState, "--mode", "restore-backup", "--backup", backupDir},
+			Args: []string{
+				"--state-dir",
+				restoredState,
+				"--mode",
+				"restore-backup",
+				"--backup",
+				backupDir,
+			},
 		})
 
 		doctorRes := harness.RunCommand(ctx, harness.CommandSpec{
 			Binary: bins.Silo,
-			Args:   []string{"--config", siloCfg, "--state-dir", restoredState, "--mode", "doctor"},
+			Args: []string{
+				"--config",
+				siloCfg,
+				"--state-dir",
+				restoredState,
+				"--mode",
+				"doctor",
+			},
 		})
 		var doctorReport struct {
 			Checks []struct {
@@ -446,7 +506,9 @@ func unixHTTPClient(sockPath string) *http.Client {
 func assertTrailingJSONRejected(t *testing.T, url, bearer string, client *http.Client, want types.APIError) {
 	t.Helper()
 	if client == nil {
-		client = &http.Client{Timeout: 5 * time.Second}
+		client = &http.Client{
+			Timeout: 5 * time.Second,
+		}
 	}
 	req, err := http.NewRequest(http.MethodPost, url, strings.NewReader(`{} {}`))
 	if err != nil {
@@ -483,7 +545,9 @@ func assertEmptySandboxList(t *testing.T, endpoint, bearer string) {
 		t.Fatal(err)
 	}
 	req.Header.Set("Authorization", "Bearer "+bearer)
-	resp, err := (&http.Client{Timeout: 5 * time.Second}).Do(req)
+	resp, err := (&http.Client{
+		Timeout: 5 * time.Second,
+	}).Do(req)
 	if err != nil {
 		t.Fatalf("GET /v1/sandboxes: %v", err)
 	}

@@ -120,12 +120,16 @@ func runGuestDirectTCP(t *testing.T, ctx context.Context, dep *rtharness.Deploym
 	probe(direct, "denied-cidr", denied, false)
 
 	none := tenant.Claim(t, ctx, "tcp-none", types.Command{
-		Policy: types.Policy{Mode: types.PolicyModeNone},
+		Policy: types.Policy{
+			Mode: types.PolicyModeNone,
+		},
 	})
 	probe(none, "none-policy", allowed, false)
 	none.Release(t, ctx, "tcp-release-none")
 
-	branches := tenant.Fork(t, ctx, "tcp-fork", direct.ID(), types.Command{Count: 1})
+	branches := tenant.Fork(t, ctx, "tcp-fork", direct.ID(), types.Command{
+		Count: 1,
+	})
 	probe(branches[0], "fork", allowed, true)
 	probe(branches[0], "fork-denied", denied, false)
 

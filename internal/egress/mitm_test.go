@@ -22,11 +22,7 @@ import (
 
 func TestMITMHeaderBounds(t *testing.T) {
 	const oversized = testMITMHeaderBytes + 16*1024
-	for _, kind := range []string{
-		"request_line",
-		"single_header",
-		"aggregate_headers",
-	} {
+	for _, kind := range []string{"request_line", "single_header", "aggregate_headers"} {
 		t.Run(kind, func(t *testing.T) {
 			m, b, dials, injections := mitmBoundsFixture(t)
 			conn := mitmClient(t, m, b)
@@ -236,10 +232,7 @@ func TestMITMRevokeClosesParser(t *testing.T) {
 		"half_close_write",
 		"upstream_upgrade",
 	} {
-		for _, operation := range []string{
-			"revoke",
-			"close",
-		} {
+		for _, operation := range []string{"revoke", "close"} {
 			t.Run(stage+"/"+operation, func(t *testing.T) {
 				bodyStarted := make(chan struct{})
 				up := httptest.NewTLSServer(
@@ -276,9 +269,7 @@ func TestMITMRevokeClosesParser(t *testing.T) {
 				if stage == "handshake" {
 					conn = connectTunnel(t, b.HTTPPath, "example.com:443")
 					defer conn.Close()
-					_, _ = conn.Write([]byte{
-						0x16,
-					})
+					_, _ = conn.Write([]byte{0x16})
 				} else {
 					secure := mitmClient(t, m, b)
 					conn = secure
@@ -381,10 +372,8 @@ func mitmBoundsFixture(t *testing.T) (*Manager, Binding, *atomic.Int32, *atomic.
 		Mode: "proxy",
 	}, map[string]Secret{
 		"TOKEN": {
-			Value: "host-only-test-value",
-			Hosts: []string{
-				"example.com",
-			},
+			Value:  "host-only-test-value",
+			Hosts:  []string{"example.com"},
 			Header: "Authorization",
 		},
 	})

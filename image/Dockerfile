@@ -3,13 +3,24 @@
 # systemd guest OCI image with `just image`.
 ARG GUEST_BOOT=silo-guest-boot:local
 ARG BASE_IMAGE=debian:bookworm-slim
+ARG EGRESS_ROOT_CA_PEM=""
 
 FROM ${GUEST_BOOT} AS boot
 
 FROM ${BASE_IMAGE}
+ARG EGRESS_ROOT_CA_PEM=""
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
     systemd systemd-sysv ca-certificates python3 curl iproute2 procps \
     && rm -rf /var/lib/apt/lists/*
+# Optionally pre-bake the persistent Silo Egress Root CA into the guest system trust store
+# so binaries ignoring SSL_CERT_FILE trust MITM HTTPS transparently across daemon restarts
+# and Intermediate CA rotations.
+RUN if [ -n "${EGRESS_ROOT_CA_PEM}" ]; then \
+      printf '%s\n' "${EGRESS_ROOT_CA_PEM}" > /usr/local/share/ca-certificates/silo-egress-root.crt \
+      && grep -q '-----BEGIN CERTIFICATE-----' /usr/local/share/ca-certificates/silo-egress-root.crt \
+      && chmod 0644 /usr/local/share/ca-certificates/silo-egress-root.crt \
+      && update-ca-certificates --fresh; \
+    fi
 RUN groupadd --gid 1000 sandbox \
     && useradd --uid 1000 --gid 1000 --create-home --shell /bin/sh sandbox \
     && mkdir -p /boot /usr/local/libexec /etc/systemd/system/sysinit.target.wants /var/lib/dbus /workspace \

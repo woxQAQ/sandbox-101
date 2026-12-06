@@ -36,6 +36,28 @@ func IdentityOf(info os.FileInfo) FileIdentity {
 	}
 }
 
+// FileStat pins an immutable regular file's device, inode, mode, size, and
+// modification timestamp (nanosecond precision) without reading its bytes.
+type FileStat struct {
+	Device          uint64 `json:"device"`
+	Inode           uint64 `json:"inode"`
+	Mode            uint32 `json:"mode"`
+	Size            int64  `json:"size"`
+	ModTimeUnixNano int64  `json:"mtime_ns"`
+}
+
+// StatOf captures the device, inode, mode, size, and mtime from an os.FileInfo.
+func StatOf(info os.FileInfo) FileStat {
+	stat := info.Sys().(*syscall.Stat_t)
+	return FileStat{
+		Device:          uint64(stat.Dev),
+		Inode:           stat.Ino,
+		Mode:            uint32(info.Mode()),
+		Size:            info.Size(),
+		ModTimeUnixNano: stat.Mtim.Nano(),
+	}
+}
+
 // OpenDir resolves every path component without following symlinks, including
 // ancestors. Returned file descriptors authorize subsequent openat/stat checks.
 func OpenDir(path string) (*os.File, error) {

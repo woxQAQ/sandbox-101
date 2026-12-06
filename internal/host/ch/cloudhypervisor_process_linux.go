@@ -254,10 +254,7 @@ func (b *CloudHypervisor) Launch(ctx context.Context, r hosttypes.Resource, rest
 		_ = log.Close()
 	}()
 	cmd := exec.Command(exe, "--internal-launch", specPath)
-	cmd.Env = []string{
-		"PATH=/usr/sbin:/usr/bin:/sbin:/bin",
-		"GOMAXPROCS=1",
-	}
+	cmd.Env = []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "GOMAXPROCS=1"}
 	cmd.Stdout = log
 	cmd.Stderr = log
 	cmd.SysProcAttr = &syscall.SysProcAttr{

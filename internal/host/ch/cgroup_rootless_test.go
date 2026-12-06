@@ -63,12 +63,7 @@ func TestHostPolicyRootlessCgroup(t *testing.T) {
 	)
 	rootlessArtifact(t, "cgroup-delegation.txt", []byte(diagnostic))
 	t.Log(diagnostic)
-	for _, need := range []string{
-		"cpu",
-		"memory",
-		"pids",
-		"io",
-	} {
+	for _, need := range []string{"cpu", "memory", "pids", "io"} {
 		found := false
 		for _, available := range controllers {
 			found = found || available == need

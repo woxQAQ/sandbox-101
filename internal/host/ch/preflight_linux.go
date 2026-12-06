@@ -99,10 +99,7 @@ func (b *CloudHypervisor) checkHypervisor() (string, error) {
 }
 
 func (b *CloudHypervisor) checkDevices(ctx context.Context) (string, error) {
-	for _, dev := range []string{
-		"/dev/kvm",
-		"/dev/net/tun",
-	} {
+	for _, dev := range []string{"/dev/kvm", "/dev/net/tun"} {
 		fd, x := unix.Open(dev, unix.O_RDWR|unix.O_CLOEXEC, 0)
 		if x != nil {
 			return "", fmt.Errorf("required device %s: %v", dev, x)
@@ -140,12 +137,7 @@ func (b *CloudHypervisor) checkCgroup() (string, error) {
 		return "", fmt.Errorf("delegated cgroup v2 root required: %v", err)
 	}
 	active := strings.TrimSpace(string(controllers))
-	for _, need := range []string{
-		"cpu",
-		"memory",
-		"io",
-		"pids",
-	} {
+	for _, need := range []string{"cpu", "memory", "io", "pids"} {
 		if !strings.Contains(active, need) {
 			return "", fmt.Errorf("cgroup controller %s not enabled", need)
 		}

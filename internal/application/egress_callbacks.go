@@ -25,4 +25,5 @@ type EgressCallbacks struct {
 	PrepareProxySocket func(context.Context, egress.Binding, string, os.FileInfo) error
 	RecoverStaleSocket func(egress.Binding, string, os.FileInfo) bool
 	BindVerifiedDirect func(context.Context, egress.Binding, types.Policy) (func() error, error)
+	Authority          *egress.SigningAuthority
 }

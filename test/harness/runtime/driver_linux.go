@@ -118,8 +118,13 @@ type SandboxHandle struct {
 	released bool
 }
 
-func (h *SandboxHandle) ID() string   { return h.Sandbox.ID }
-func (h *SandboxHandle) VMID() string { return h.Sandbox.VMID }
+func (h *SandboxHandle) ID() string {
+	return h.Sandbox.ID
+}
+
+func (h *SandboxHandle) VMID() string {
+	return h.Sandbox.VMID
+}
 
 // Refresh reloads the sandbox view from Silo and updates h.Sandbox.
 func (h *SandboxHandle) Refresh(t *testing.T, ctx context.Context) types.Sandbox {
@@ -185,7 +190,10 @@ func (h *SandboxHandle) OpenSession(t *testing.T, ctx context.Context) *GuestSes
 		_ = conn.Close()
 		t.Fatalf("empty session_id on %s: %+v", h.Sandbox.ID, reply)
 	}
-	return &GuestSession{conn: conn, ID: id}
+	return &GuestSession{
+		conn: conn,
+		ID:   id,
+	}
 }
 
 // ExecInSession connects fresh to h and runs command inside an existing sessionID.

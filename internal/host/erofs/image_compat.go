@@ -32,11 +32,7 @@ const (
 func MergedOCIBuilder(tools map[string]string) string {
 	var profile strings.Builder
 	profile.WriteString(mergedOCIProfile)
-	for _, tool := range []string{
-		"umoci",
-		"mkfs.erofs",
-		"fsck.erofs",
-	} {
+	for _, tool := range []string{"umoci", "mkfs.erofs", "fsck.erofs"} {
 		profile.WriteString("\n" + tool + "=" + tools[tool])
 	}
 	sum := sha256.Sum256([]byte(profile.String()))
@@ -47,9 +43,7 @@ func MergedOCITools(ctx context.Context, tools map[string]string) (map[string]st
 	if os.Geteuid() != 0 {
 		return nil, errors.New("OCI compatibility materializer requires effective UID 0 to preserve ownership")
 	}
-	for _, tool := range []string{
-		"umoci",
-	} {
+	for _, tool := range []string{"umoci"} {
 		if _, err := exec.LookPath(tool); err != nil {
 			return nil, fmt.Errorf("required OCI compatibility tool missing: %s", tool)
 		}
@@ -144,11 +138,7 @@ func (m ImageManifest) validateMergedOCI() error {
 		erofsVersion.FindString(m.Tools["mkfs.erofs"]) != erofsVersion.FindString(m.Tools["fsck.erofs"]) {
 		return bad()
 	}
-	for _, name := range []string{
-		"kernel",
-		"initramfs",
-		"root.erofs",
-	} {
+	for _, name := range []string{"kernel", "initramfs", "root.erofs"} {
 		if _, err := SHAName(m.Files[name]); err != nil {
 			return bad()
 		}
@@ -175,10 +165,7 @@ func (m ImageManifest) verifyMergedOCI(dir, want string) error {
 		filepath.Base(filepath.Dir(dir)) != "images" {
 		return errors.New("image directory does not match manifest")
 	}
-	for _, parent := range []string{
-		filepath.Dir(dir),
-		dir,
-	} {
+	for _, parent := range []string{filepath.Dir(dir), dir} {
 		st, err := os.Lstat(parent)
 		if err != nil {
 			return err

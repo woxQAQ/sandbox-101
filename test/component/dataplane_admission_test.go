@@ -29,7 +29,9 @@ func TestSiloDataReadinessRenewsWithoutRenewingAttachedStreams(t *testing.T) {
 		Shape:      harness.DefaultShape,
 		TTLSeconds: 1,
 		AutoRenew:  true,
-		Policy:     types.Policy{Mode: types.PolicyModeNone},
+		Policy: types.Policy{
+			Mode: types.PolicyModeNone,
+		},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -110,7 +112,9 @@ func TestSiloDataReadinessRenewsWithoutRenewingAttachedStreams(t *testing.T) {
 		t.Fatalf("attached stream mutated lease during enforcement: want=%+v got=%+v err=%v", renewed, observed, err)
 	}
 
-	if _, err = cp.App.Dataplane.Connect(ctx, auth.Principal{TenantID: "other"}, id); !errors.Is(err, errs.ErrNotVisible) {
+	if _, err = cp.App.Dataplane.Connect(ctx, auth.Principal{
+		TenantID: "other",
+	}, id); !errors.Is(err, errs.ErrNotVisible) {
 		t.Fatalf("foreign tenant Connect returned %v, want ErrNotVisible", err)
 	}
 }
@@ -122,9 +126,11 @@ func TestSiloDownstreamHandoffRejectsSupersededConfiguration(t *testing.T) {
 	defer cancel()
 
 	delivery, err := cp.App.Sandbox.Claim(ctx, cp.Tenant, "", types.Command{
-		Image:  harness.DefaultImage,
-		Shape:  harness.DefaultShape,
-		Policy: types.Policy{Mode: types.PolicyModeNone},
+		Image: harness.DefaultImage,
+		Shape: harness.DefaultShape,
+		Policy: types.Policy{
+			Mode: types.PolicyModeNone,
+		},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -141,8 +147,12 @@ func TestSiloDownstreamHandoffRejectsSupersededConfiguration(t *testing.T) {
 
 	if _, err = cp.App.Sandbox.Configure(ctx, cp.Tenant, "", types.Command{
 		SandboxID: id,
-		Policy:    types.Policy{Mode: types.PolicyModeNone},
-		Env:       map[string]string{"VERSION": "next"},
+		Policy: types.Policy{
+			Mode: types.PolicyModeNone,
+		},
+		Env: map[string]string{
+			"VERSION": "next",
+		},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -173,9 +183,11 @@ func TestSiloDataAdmissionRepeatsFinalGuard(t *testing.T) {
 			defer cancel()
 
 			delivery, err := cp.App.Sandbox.Claim(ctx, cp.Tenant, "", types.Command{
-				Image:  harness.DefaultImage,
-				Shape:  harness.DefaultShape,
-				Policy: types.Policy{Mode: types.PolicyModeNone},
+				Image: harness.DefaultImage,
+				Shape: harness.DefaultShape,
+				Policy: types.Policy{
+					Mode: types.PolicyModeNone,
+				},
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -209,8 +221,12 @@ func TestSiloDataAdmissionRepeatsFinalGuard(t *testing.T) {
 			case "configuration":
 				if _, err := cp.App.Sandbox.Configure(ctx, cp.Tenant, "", types.Command{
 					SandboxID: id,
-					Env:       map[string]string{"REVISION": "new"},
-					Policy:    types.Policy{Mode: types.PolicyModeNone},
+					Env: map[string]string{
+						"REVISION": "new",
+					},
+					Policy: types.Policy{
+						Mode: types.PolicyModeNone,
+					},
 				}); err != nil {
 					t.Fatal(err)
 				}
@@ -258,7 +274,9 @@ func TestDataplaneAutoResumeAndRestartRebind(t *testing.T) {
 		Image:      harness.DefaultImage,
 		Shape:      harness.DefaultShape,
 		TTLSeconds: 60,
-		Policy:     types.Policy{Mode: types.PolicyModeProxy},
+		Policy: types.Policy{
+			Mode: types.PolicyModeProxy,
+		},
 	})
 	if err != nil {
 		t.Fatal(err)

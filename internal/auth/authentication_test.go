@@ -38,12 +38,17 @@ func TestAuthenticatorResolvesRootTenantAndSandboxCapabilities(t *testing.T) {
 	}
 
 	tenantPrincipal, err := authenticator.Authenticate(ctx, tenantToken)
-	if err != nil || tenantPrincipal != (auth.Principal{TenantID: "tenant-a"}) {
+	if err != nil || tenantPrincipal != (auth.Principal{
+		TenantID: "tenant-a",
+	}) {
 		t.Fatalf("tenant auth = %+v, %v", tenantPrincipal, err)
 	}
 
 	sandboxPrincipal, err := authenticator.Authenticate(ctx, sandboxToken)
-	if err != nil || sandboxPrincipal != (auth.Principal{TenantID: "tenant-a", SandboxID: "sb-1"}) {
+	if err != nil || sandboxPrincipal != (auth.Principal{
+		TenantID:  "tenant-a",
+		SandboxID: "sb-1",
+	}) {
 		t.Fatalf("sandbox auth = %+v, %v", sandboxPrincipal, err)
 	}
 
@@ -64,7 +69,9 @@ func TestAuthenticatorPropagatesBackendErrorsWithoutFallback(t *testing.T) {
 		sandboxCalled := false
 		authenticator := auth.NewAuthenticator(
 			"",
-			tenantReaderStub{err: sentinel},
+			tenantReaderStub{
+				err: sentinel,
+			},
 			capabilityReaderStub{
 				onLookup: func() {
 					sandboxCalled = true
@@ -84,7 +91,9 @@ func TestAuthenticatorPropagatesBackendErrorsWithoutFallback(t *testing.T) {
 		authenticator := auth.NewAuthenticator(
 			"",
 			tenantReaderStub{},
-			capabilityReaderStub{err: sentinel},
+			capabilityReaderStub{
+				err: sentinel,
+			},
 		)
 		if _, err := authenticator.Authenticate(ctx, "any-token"); !errors.Is(err, sentinel) {
 			t.Fatalf("Authenticate returned %v, want %v", err, sentinel)

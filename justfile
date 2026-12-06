@@ -85,8 +85,13 @@ boot-image tag="silo-guest-boot:local":
     docker build -f image/boot/Dockerfile -t '{{tag}}' .
 
 # Build the systemd guest OCI image on top of the guest boot carrier.
-image tag="silo-guest:local" boot_image="silo-guest-boot:local":
-    docker build -f image/Dockerfile --build-arg GUEST_BOOT='{{boot_image}}' -t '{{tag}}' .
+# Optionally pass egress_root_ca=/path/to/root.crt to pre-bake the Egress Root CA into the system trust store.
+image tag="silo-guest:local" boot_image="silo-guest-boot:local" egress_root_ca="":
+    if [ -n '{{egress_root_ca}}' ]; then \
+      docker build -f image/Dockerfile --build-arg GUEST_BOOT='{{boot_image}}' --build-arg EGRESS_ROOT_CA_PEM="$(cat '{{egress_root_ca}}')" -t '{{tag}}' .; \
+    else \
+      docker build -f image/Dockerfile --build-arg GUEST_BOOT='{{boot_image}}' -t '{{tag}}' .; \
+    fi
 
 # L2 · Kernel/namespace boundary tests (no Silo daemon, no VM).
 

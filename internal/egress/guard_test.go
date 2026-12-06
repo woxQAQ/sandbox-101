@@ -48,9 +48,7 @@ func TestGuardRejectsSpecialAndMixedAnswers(t *testing.T) {
 		"ff02::1",
 	}
 	var resolved atomic.Value
-	resolved.Store([]netip.Addr{
-		netip.MustParseAddr("127.0.0.1"),
-	})
+	resolved.Store([]netip.Addr{netip.MustParseAddr("127.0.0.1")})
 	var dials atomic.Int32
 	m, b := newTestManager(
 		t,
@@ -72,33 +70,22 @@ func TestGuardRejectsSpecialAndMixedAnswers(t *testing.T) {
 	)
 	client := proxyClient(t, m, b)
 	for _, raw := range blocked {
-		resolved.Store([]netip.Addr{
-			netip.MustParseAddr(raw),
-		})
+		resolved.Store([]netip.Addr{netip.MustParseAddr(raw)})
 		before := dials.Load()
 		resp, _ := get(t, client, "http://example.com/")
 		if resp.StatusCode != http.StatusForbidden || dials.Load() != before {
 			t.Errorf("accepted special/reserved %s: status=%d dials=%d", raw, resp.StatusCode, dials.Load()-before)
 		}
 	}
-	for _, raw := range []string{
-		"8.8.8.8",
-		"::ffff:8.8.8.8",
-		"2606:4700:4700::1111",
-	} {
-		resolved.Store([]netip.Addr{
-			netip.MustParseAddr(raw),
-		})
+	for _, raw := range []string{"8.8.8.8", "::ffff:8.8.8.8", "2606:4700:4700::1111"} {
+		resolved.Store([]netip.Addr{netip.MustParseAddr(raw)})
 		before := dials.Load()
 		resp, _ := get(t, client, "http://example.com/")
 		if resp.StatusCode == http.StatusForbidden || dials.Load() != before+1 {
 			t.Errorf("blocked public address %s: status=%d dials=%d", raw, resp.StatusCode, dials.Load()-before)
 		}
 	}
-	resolved.Store([]netip.Addr{
-		netip.MustParseAddr("8.8.8.8"),
-		netip.MustParseAddr("127.0.0.1"),
-	})
+	resolved.Store([]netip.Addr{netip.MustParseAddr("8.8.8.8"), netip.MustParseAddr("127.0.0.1")})
 	beforeMixed := dials.Load()
 	resp, _ := get(t, client, "http://example.com/")
 	if resp.StatusCode != http.StatusForbidden || dials.Load() != beforeMixed {
@@ -115,13 +102,9 @@ func TestDNSRebindingAndUpstreamTLSVerification(t *testing.T) {
 			Resolver: resolverFunc(
 				func(context.Context, string, string) ([]netip.Addr, error) {
 					if lookups.Add(1) == 1 {
-						return []netip.Addr{
-							netip.MustParseAddr("8.8.8.8"),
-						}, nil
+						return []netip.Addr{netip.MustParseAddr("8.8.8.8")}, nil
 					}
-					return []netip.Addr{
-						netip.MustParseAddr("127.0.0.1"),
-					}, nil
+					return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
 				},
 			),
 			DialContext: func(_ context.Context, _, addr string) (net.Conn, error) {
@@ -160,10 +143,8 @@ func TestDNSRebindingAndUpstreamTLSVerification(t *testing.T) {
 		},
 		map[string]Secret{
 			"key": {
-				Value: "host-secret",
-				Hosts: []string{
-					"example.com",
-				},
+				Value:  "host-secret",
+				Hosts:  []string{"example.com"},
 				Header: "X-Key",
 			},
 		},
@@ -176,22 +157,13 @@ func TestDNSRebindingAndUpstreamTLSVerification(t *testing.T) {
 
 func TestPrivateCIDROptInRequiresExplicitAllowance(t *testing.T) {
 	policy := types.Policy{
-		Mode: "proxy",
-		AllowedCIDRs: []string{
-			"10.2.0.0/16",
-			"169.254.0.0/16",
-			"64:ff9b::/96",
-		},
+		Mode:         "proxy",
+		AllowedCIDRs: []string{"10.2.0.0/16", "169.254.0.0/16", "64:ff9b::/96"},
 	}
 	resolve := func(_ context.Context, _, host string) ([]netip.Addr, error) {
-		return []netip.Addr{
-			netip.MustParseAddr(host),
-		}, nil
+		return []netip.Addr{netip.MustParseAddr(host)}, nil
 	}
-	for _, enabled := range []bool{
-		false,
-		true,
-	} {
+	for _, enabled := range []bool{false, true} {
 		var dials atomic.Int32
 		m, b := newTestManager(
 			t,

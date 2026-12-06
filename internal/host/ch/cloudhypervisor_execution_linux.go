@@ -34,10 +34,7 @@ func hostToolPath() string {
 
 func runHostCommand(ctx context.Context, name string, args ...string) ([]byte, error) {
 	c := exec.CommandContext(ctx, name, args...)
-	c.Env = []string{
-		"PATH=" + hostToolPath(),
-		"LC_ALL=C",
-	}
+	c.Env = []string{"PATH=" + hostToolPath(), "LC_ALL=C"}
 	b, e := c.CombinedOutput()
 	if e != nil {
 		return nil, fmt.Errorf("%s %v: %w: %.4096s", name, args, e, b)
@@ -56,11 +53,7 @@ func (b *CloudHypervisor) Prepare(ctx context.Context, r hosttypes.Resource) err
 	if err := image.Verify(r.ImageDir, r.Config.Image); err != nil {
 		return err
 	}
-	for _, dir := range []string{
-		r.Dir,
-		filepath.Dir(r.Disk),
-		filepath.Join(r.Dir, "capture"),
-	} {
+	for _, dir := range []string{r.Dir, filepath.Dir(r.Disk), filepath.Join(r.Dir, "capture")} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return err
 		}
@@ -136,9 +129,7 @@ func (b *CloudHypervisor) Boot(ctx context.Context, r hosttypes.Resource, restor
 				{
 					ID:     "net0",
 					NumFDs: 1,
-					FDs: []int{
-						int(tap.Fd()),
-					},
+					FDs:    []int{int(tap.Fd())},
 				},
 			},
 		}, int(tap.Fd())); err != nil {

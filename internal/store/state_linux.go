@@ -72,10 +72,7 @@ func Open(directory string, initialize bool) (*State, error) {
 			return nil, fmt.Errorf("%w: initialization requires an empty private directory", ErrRecovery)
 		}
 	} else {
-		for _, name := range []string{
-			"silo.db",
-			"writer.lock",
-		} {
+		for _, name := range []string{"silo.db", "writer.lock"} {
 			if err = privateStoreFile(filepath.Join(directory, name)); err != nil {
 				return nil, fmt.Errorf("%w: incomplete store: %v", ErrRecovery, err)
 			}

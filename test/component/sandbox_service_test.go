@@ -38,7 +38,9 @@ func TestBuildGoldenAndWarmPoolSupplyTiers(t *testing.T) {
 	golden, err := cp.App.Sandbox.Claim(ctx, cp.Tenant, "", types.Command{
 		SnapshotID: built.SnapshotID,
 		TTLSeconds: 60,
-		Policy:     types.Policy{Mode: types.PolicyModeNone},
+		Policy: types.Policy{
+			Mode: types.PolicyModeNone,
+		},
 	})
 	if err != nil || golden.Sandbox.ProvisionSource != "golden" {
 		t.Fatalf("golden claim = %+v, %v", golden, err)
@@ -46,7 +48,11 @@ func TestBuildGoldenAndWarmPoolSupplyTiers(t *testing.T) {
 
 	// Reopen with WarmTargets=2 and reconcile warm pool -> 2 warm VMs launch.
 	cp.ReopenWithWarmTargets(t, []sandbox.WarmTarget{
-		{TenantID: "tenant", SnapshotID: built.SnapshotID, Target: 2},
+		{
+			TenantID:   "tenant",
+			SnapshotID: built.SnapshotID,
+			Target:     2,
+		},
 	})
 	launchesBefore := cp.Backend.Count("launch")
 	if err := cp.App.Sandbox.MaintainWarmPool(ctx); err != nil {
@@ -61,8 +67,12 @@ func TestBuildGoldenAndWarmPoolSupplyTiers(t *testing.T) {
 	warm, err := cp.App.Sandbox.Claim(ctx, cp.Tenant, "", types.Command{
 		SnapshotID: built.SnapshotID,
 		TTLSeconds: 60,
-		Policy:     types.Policy{Mode: types.PolicyModeNone},
-		Env:        map[string]string{"TIER": "warm"},
+		Policy: types.Policy{
+			Mode: types.PolicyModeNone,
+		},
+		Env: map[string]string{
+			"TIER": "warm",
+		},
 	})
 	if err != nil || warm.Sandbox.ProvisionSource != "warm" {
 		t.Fatalf("warm claim = %+v, %v", warm, err)
@@ -120,7 +130,9 @@ func TestConfigureFenceAndDirectNetworkPolicy(t *testing.T) {
 	}
 	if _, err := cp.App.Sandbox.Configure(ctx, cp.Tenant, "", types.Command{
 		SandboxID: sb.ID,
-		Policy:    types.Policy{Mode: types.PolicyModeNone},
+		Policy: types.Policy{
+			Mode: types.PolicyModeNone,
+		},
 	}); err == nil {
 		t.Fatal("expected configure to fail under injected guest error")
 	}
@@ -136,8 +148,12 @@ func TestConfigureFenceAndDirectNetworkPolicy(t *testing.T) {
 	cp.Guest.Before = nil
 	repaired, err := cp.App.Sandbox.Configure(ctx, cp.Tenant, "", types.Command{
 		SandboxID: sb.ID,
-		Env:       map[string]string{"REPAIRED": "yes"},
-		Policy:    types.Policy{Mode: types.PolicyModeNone},
+		Env: map[string]string{
+			"REPAIRED": "yes",
+		},
+		Policy: types.Policy{
+			Mode: types.PolicyModeNone,
+		},
 	})
 	if err != nil || repaired.Fenced || repaired.Policy.Mode != types.PolicyModeNone {
 		t.Fatalf("repair configure = %+v, %v", repaired, err)
@@ -184,7 +200,9 @@ func TestHostOnlySecretsNeverEnterSQLiteOrOfflineBackup(t *testing.T) {
 		Shape:              harness.DefaultShape,
 		TTLSeconds:         60,
 		CredentialsVersion: credVer.Version,
-		Policy:             types.Policy{Mode: types.PolicyModeProxy},
+		Policy: types.Policy{
+			Mode: types.PolicyModeProxy,
+		},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -249,9 +267,11 @@ func TestHostCapacityLimitsRejectOverAllocation(t *testing.T) {
 
 	first := claimNoneSandbox(t, cp, cp.Tenant, "")
 	if _, err := cp.App.Sandbox.Claim(ctx, cp.Tenant, "", types.Command{
-		Image:  harness.DefaultImage,
-		Shape:  harness.DefaultShape,
-		Policy: types.Policy{Mode: types.PolicyModeNone},
+		Image: harness.DefaultImage,
+		Shape: harness.DefaultShape,
+		Policy: types.Policy{
+			Mode: types.PolicyModeNone,
+		},
 	}); !errors.Is(err, errs.ErrExhausted) {
 		t.Fatalf("over-capacity claim returned %v, want ErrExhausted", err)
 	}

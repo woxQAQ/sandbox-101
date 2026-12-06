@@ -19,10 +19,16 @@ func TestGCDryRunReportsCandidatesWithoutMutatingState(t *testing.T) {
 	cp := harness.OpenControlPlane(t, nil)
 	ctx := context.Background()
 
-	orphanCred := createTestCredential(t, cp, testCredential{key: "DROP", val: "drop-val", host: "drop.test"})
+	orphanCred := createTestCredential(t, cp, testCredential{
+		key:  "DROP",
+		val:  "drop-val",
+		host: "drop.test",
+	})
 	doomedVMDir := createDeferredDeletingVM(t, cp)
 
-	dry, err := cp.App.GC.Collect(ctx, cp.Root, types.GCOptions{DryRun: true})
+	dry, err := cp.App.GC.Collect(ctx, cp.Root, types.GCOptions{
+		DryRun: true,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -42,21 +48,33 @@ func TestGCCollectsTombstoneVMsAndOrphanCredentialsWhileKeepingActive(t *testing
 	cp := harness.OpenControlPlane(t, nil)
 	ctx := context.Background()
 
-	refCred := createTestCredential(t, cp, testCredential{key: "KEEP", val: "keep-val", host: "keep.test"})
-	orphanCred := createTestCredential(t, cp, testCredential{key: "DROP", val: "drop-val", host: "drop.test"})
+	refCred := createTestCredential(t, cp, testCredential{
+		key:  "KEEP",
+		val:  "keep-val",
+		host: "keep.test",
+	})
+	orphanCred := createTestCredential(t, cp, testCredential{
+		key:  "DROP",
+		val:  "drop-val",
+		host: "drop.test",
+	})
 	claimed, err := cp.App.Sandbox.Claim(ctx, cp.Tenant, "", types.Command{
 		Image:              harness.DefaultImage,
 		Shape:              harness.DefaultShape,
 		TTLSeconds:         60,
 		CredentialsVersion: refCred,
-		Policy:             types.Policy{Mode: types.PolicyModeProxy},
+		Policy: types.Policy{
+			Mode: types.PolicyModeProxy,
+		},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	doomedVMDir := createDeferredDeletingVM(t, cp)
 
-	run, err := cp.App.GC.Collect(ctx, cp.Root, types.GCOptions{DryRun: false})
+	run, err := cp.App.GC.Collect(ctx, cp.Root, types.GCOptions{
+		DryRun: false,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -84,8 +102,14 @@ func TestGCCredentialGracePeriodDefersFreshUnreferencedSecrets(t *testing.T) {
 	})
 	ctx := context.Background()
 
-	fresh := createTestCredential(t, cp, testCredential{key: "FRESH", val: "fresh-val", host: "fresh.test"})
-	report, err := cp.App.GC.Collect(ctx, cp.Root, types.GCOptions{DryRun: false})
+	fresh := createTestCredential(t, cp, testCredential{
+		key:  "FRESH",
+		val:  "fresh-val",
+		host: "fresh.test",
+	})
+	report, err := cp.App.GC.Collect(ctx, cp.Root, types.GCOptions{
+		DryRun: false,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -127,7 +151,9 @@ func createDeferredDeletingVM(t *testing.T, cp *harness.ControlPlane) string {
 		Image:      harness.DefaultImage,
 		Shape:      harness.DefaultShape,
 		TTLSeconds: 60,
-		Policy:     types.Policy{Mode: types.PolicyModeNone},
+		Policy: types.Policy{
+			Mode: types.PolicyModeNone,
+		},
 	})
 	if err != nil {
 		t.Fatal(err)

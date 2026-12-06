@@ -22,15 +22,33 @@ func TestActualLayeredManifestVerification(t *testing.T) {
 	cp, _, _, original := harness.ImportLayeredOCI(t)
 	dir := filepath.Join(cp.StateDir, "images", original.Digest[7:])
 	for name, mutate := range map[string]func(*erofs.ImageManifest){
-		"format":           func(m *erofs.ImageManifest) { m.Format = 1 },
-		"layout":           func(m *erofs.ImageManifest) { m.Layout = "merged-erofs-v1" },
-		"builder":          func(m *erofs.ImageManifest) { m.Builder = "sha256:" + strings.Repeat("0", 64) },
-		"missing artifact": func(m *erofs.ImageManifest) { m.Artifacts = m.Artifacts[:2] },
-		"wrong order":      func(m *erofs.ImageManifest) { m.Artifacts[1], m.Artifacts[2] = m.Artifacts[2], m.Artifacts[1] },
-		"wrong serial":     func(m *erofs.ImageManifest) { m.Artifacts[1].Serial = "sandbox-data-0001" },
-		"wrong hash":       func(m *erofs.ImageManifest) { m.Artifacts[1].SHA256 = "sha256:" + strings.Repeat("0", 64) },
-		"extra file":       func(m *erofs.ImageManifest) { m.Files["ignored"] = m.Files["kernel"] },
-		"wrong receipt":    func(m *erofs.ImageManifest) { m.Artifacts[1].CacheSHA256 = m.Files["kernel"] },
+		"format": func(m *erofs.ImageManifest) {
+			m.Format = 1
+		},
+		"layout": func(m *erofs.ImageManifest) {
+			m.Layout = "merged-erofs-v1"
+		},
+		"builder": func(m *erofs.ImageManifest) {
+			m.Builder = "sha256:" + strings.Repeat("0", 64)
+		},
+		"missing artifact": func(m *erofs.ImageManifest) {
+			m.Artifacts = m.Artifacts[:2]
+		},
+		"wrong order": func(m *erofs.ImageManifest) {
+			m.Artifacts[1], m.Artifacts[2] = m.Artifacts[2], m.Artifacts[1]
+		},
+		"wrong serial": func(m *erofs.ImageManifest) {
+			m.Artifacts[1].Serial = "sandbox-data-0001"
+		},
+		"wrong hash": func(m *erofs.ImageManifest) {
+			m.Artifacts[1].SHA256 = "sha256:" + strings.Repeat("0", 64)
+		},
+		"extra file": func(m *erofs.ImageManifest) {
+			m.Files["ignored"] = m.Files["kernel"]
+		},
+		"wrong receipt": func(m *erofs.ImageManifest) {
+			m.Artifacts[1].CacheSHA256 = m.Files["kernel"]
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			m := cloneImageManifest(t, original)

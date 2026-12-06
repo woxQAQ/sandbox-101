@@ -32,10 +32,7 @@ func hostToolPath() string {
 
 func command(ctx context.Context, name string, args ...string) ([]byte, error) {
 	c := exec.CommandContext(ctx, name, args...)
-	c.Env = []string{
-		"PATH=" + hostToolPath(),
-		"LC_ALL=C",
-	}
+	c.Env = []string{"PATH=" + hostToolPath(), "LC_ALL=C"}
 	b, e := c.CombinedOutput()
 	if e != nil {
 		return nil, fmt.Errorf("%s %v: %w: %.4096s", name, args, e, b)
@@ -58,10 +55,7 @@ func ImageTools(ctx context.Context) (map[string]string, error) {
 	tools := map[string]string{
 		"go-erofs": sharedEROFSVersion,
 	}
-	for _, tool := range []string{
-		"mkfs.erofs",
-		"fsck.erofs",
-	} {
+	for _, tool := range []string{"mkfs.erofs", "fsck.erofs"} {
 		if _, err := exec.LookPath(tool); err != nil {
 			return nil, fmt.Errorf("required OCI tool missing: %s", tool)
 		}
@@ -98,10 +92,7 @@ func RunImageTool(ctx context.Context, work, tool string, args ...string) error 
 	}
 	cmd := exec.CommandContext(ctx, binary, args...)
 	cmd.Dir = work
-	cmd.Env = []string{
-		"PATH=" + hostToolPath(),
-		"LC_ALL=C",
-	}
+	cmd.Env = []string{"PATH=" + hostToolPath(), "LC_ALL=C"}
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("%s: %w: %.4096s", tool, err, strings.TrimSpace(string(output)))
@@ -121,10 +112,7 @@ type LayerCache struct {
 
 func loadLayerCache(state, builder, diff string) (LayerCache, error) {
 	var cached LayerCache
-	for _, d := range []string{
-		builder,
-		diff,
-	} {
+	for _, d := range []string{builder, diff} {
 		if _, err := SHAName(d); err != nil {
 			return cached, err
 		}

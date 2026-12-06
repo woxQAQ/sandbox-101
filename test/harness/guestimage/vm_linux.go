@@ -207,7 +207,9 @@ func (vm *GuestVM) Exec(t *testing.T, command string) {
 	params, out := vm.RPC(t, Request{
 		Port:   2048,
 		Method: "exec",
-		Params: map[string]any{"command": command},
+		Params: map[string]any{
+			"command": command,
+		},
 	})
 	if exit, ok := params["exit_code"].(float64); !ok || exit != 0 {
 		t.Fatalf("guest command failed: %v output %q command:\n%s", params, out, command)
@@ -223,13 +225,18 @@ func (vm *GuestVM) FileRoundtrip(t *testing.T) {
 	vm.RPC(t, Request{
 		Port:   2048,
 		Method: "fs_write",
-		Params: map[string]any{"path": "/workspace/binary-roundtrip", "mode": 0o640},
-		Data:   content,
+		Params: map[string]any{
+			"path": "/workspace/binary-roundtrip",
+			"mode": 0o640,
+		},
+		Data: content,
 	})
 	_, got := vm.RPC(t, Request{
 		Port:   2048,
 		Method: "fs_read",
-		Params: map[string]any{"path": "/workspace/binary-roundtrip"},
+		Params: map[string]any{
+			"path": "/workspace/binary-roundtrip",
+		},
 	})
 	if !bytes.Equal([]byte(got), content) {
 		t.Fatal("binary file changed during guest fs_write/fs_read roundtrip")
@@ -246,7 +253,9 @@ func (vm *GuestVM) Capture(t *testing.T, upper, name string) string {
 	}
 	vm.API(t, "vm.pause", nil)
 	defer vm.API(t, "vm.resume", nil)
-	vm.API(t, "vm.snapshot", map[string]any{"destination_url": "file://" + capture})
+	vm.API(t, "vm.snapshot", map[string]any{
+		"destination_url": "file://" + capture,
+	})
 	if err := fsutil.CopyFile(upper, filepath.Join(capture, "disk.raw"), 0o600); err != nil {
 		t.Fatal(err)
 	}

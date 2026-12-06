@@ -43,12 +43,22 @@ func TestRustAgentThroughSandboxRelay(t *testing.T) {
 		params map[string]any
 		code   string
 	}{
-		{"fs_read", map[string]any{"path": missing}, "not_found"},
-		{"fs_stat", map[string]any{"path": "relative"}, "invalid"},
-		{"proc_kill", map[string]any{"process_id": "absent"}, "not_found"},
-		{"session_rm", map[string]any{"session_id": "absent"}, "not_found"},
+		{"fs_read", map[string]any{
+			"path": missing,
+		}, "not_found"},
+		{"fs_stat", map[string]any{
+			"path": "relative",
+		}, "invalid"},
+		{"proc_kill", map[string]any{
+			"process_id": "absent",
+		}, "not_found"},
+		{"session_rm", map[string]any{
+			"session_id": "absent",
+		}, "not_found"},
 		{"ping", map[string]any{}, "unauthorized"},
-		{"activate", map[string]any{"sandbox_id": "attack"}, "unauthorized"},
+		{"activate", map[string]any{
+			"sandbox_id": "attack",
+		}, "unauthorized"},
 	} {
 		params, err := conn.Call(ctx, tc.method, tc.params, nil)
 		if err == nil || params["error_code"] != tc.code || !strings.Contains(err.Error(), "guest "+tc.method) {
@@ -63,7 +73,9 @@ func TestRustAgentThroughSandboxRelay(t *testing.T) {
 	// Frames pass unchanged through Silo; only Rust interprets file operations.
 	path := filepath.Join(t.TempDir(), "binary-file")
 	payload := bytes.Repeat([]byte{0, 1, 2, 0xff}, 50000)
-	first := transport.RequestFrame("upload", "fs_write", map[string]any{"path": path})
+	first := transport.RequestFrame("upload", "fs_write", map[string]any{
+		"path": path,
+	})
 	first.EOF = false
 	if err = conn.Send(first); err != nil {
 		t.Fatal(err)
@@ -92,7 +104,9 @@ func TestRustAgentThroughSandboxRelay(t *testing.T) {
 		}
 	}
 	var downloaded bytes.Buffer
-	if _, err = conn.Call(ctx, "fs_read", map[string]any{"path": path}, func(frame *pb.Frame) error {
+	if _, err = conn.Call(ctx, "fs_read", map[string]any{
+		"path": path,
+	}, func(frame *pb.Frame) error {
 		_, err := downloaded.Write(frame.Data)
 		return err
 	}); err != nil {
@@ -164,7 +178,9 @@ func TestRustRawForwardHalfClose(t *testing.T) {
 }
 
 func TestRustTransportWithLongRuntimePath(t *testing.T) {
-	relay := transport.OpenRelay(t, transport.RelayOptions{LongRuntimePath: true})
+	relay := transport.OpenRelay(t, transport.RelayOptions{
+		LongRuntimePath: true,
+	})
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	connection, err := relay.Client.Connect(ctx, relay.SandboxID)
@@ -236,7 +252,9 @@ func TestRustPreviewUsesRawForward(t *testing.T) {
 		Image:     transport.ImageDigest,
 		Shape:     transport.Shape,
 		AutoRenew: true,
-		Policy:    types.Policy{Mode: types.PolicyModeNone},
+		Policy: types.Policy{
+			Mode: types.PolicyModeNone,
+		},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -264,7 +282,9 @@ func TestRustPreviewUsesRawForward(t *testing.T) {
 	}
 	_, err = relay.App.Sandbox.Configure(t.Context(), relay.Principal, "preview-reconfigure", types.Command{
 		SandboxID: otherID,
-		Policy:    types.Policy{Mode: types.PolicyModeNone},
+		Policy: types.Policy{
+			Mode: types.PolicyModeNone,
+		},
 	})
 	if err != nil {
 		t.Fatal(err)

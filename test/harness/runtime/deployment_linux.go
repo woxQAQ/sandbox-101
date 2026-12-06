@@ -210,7 +210,11 @@ func StartPrivate(t *testing.T, ctx context.Context) *Deployment {
 
 	deviceCheck := exec.CommandContext(ctx, "/run/p/bin/silo", "--internal-device-check")
 	deviceCheck.SysProcAttr = &syscall.SysProcAttr{
-		Credential: &syscall.Credential{Uid: 65534, Gid: 65534, Groups: []uint32{}},
+		Credential: &syscall.Credential{
+			Uid:    65534,
+			Gid:    65534,
+			Groups: []uint32{},
+		},
 	}
 	deviceOut, deviceErr := deviceCheck.CombinedOutput()
 	writeArtifact(t, artifacts, "device-check.txt", []byte(fmt.Sprintf(
@@ -269,7 +273,9 @@ func StartPrivate(t *testing.T, ctx context.Context) *Deployment {
 		"--max-memory-mib=4096",
 		"--max-vcpus=8",
 	}
-	siloEnv := map[string]string{"SSL_CERT_FILE": caPEMPath}
+	siloEnv := map[string]string{
+		"SSL_CERT_FILE": caPEMPath,
+	}
 
 	retainConsoles(t, artifacts, cgroup)
 	proc := harness.StartProcess(t, harness.ProcessSpec{
@@ -388,8 +394,10 @@ func generateUpstreamTLSFixture(t *testing.T, caOutPath string, ip net.IP) tls.C
 		t.Fatal(err)
 	}
 	caTmpl := &x509.Certificate{
-		SerialNumber:          big.NewInt(1),
-		Subject:               pkix.Name{CommonName: "silo-e2e-upstream-ca"},
+		SerialNumber: big.NewInt(1),
+		Subject: pkix.Name{
+			CommonName: "silo-e2e-upstream-ca",
+		},
 		NotBefore:             time.Now().Add(-time.Hour),
 		NotAfter:              time.Now().Add(24 * time.Hour),
 		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
@@ -404,7 +412,10 @@ func generateUpstreamTLSFixture(t *testing.T, caOutPath string, ip net.IP) tls.C
 	if err != nil {
 		t.Fatal(err)
 	}
-	caPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caDER})
+	caPEM := pem.EncodeToMemory(&pem.Block{
+		Type:  "CERTIFICATE",
+		Bytes: caDER,
+	})
 	if err := os.WriteFile(caOutPath, caPEM, 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -415,12 +426,14 @@ func generateUpstreamTLSFixture(t *testing.T, caOutPath string, ip net.IP) tls.C
 	}
 	leafTmpl := &x509.Certificate{
 		SerialNumber: big.NewInt(2),
-		Subject:      pkix.Name{CommonName: ip.String()},
-		NotBefore:    time.Now().Add(-time.Hour),
-		NotAfter:     time.Now().Add(24 * time.Hour),
-		KeyUsage:     x509.KeyUsageDigitalSignature,
-		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-		IPAddresses:  []net.IP{ip},
+		Subject: pkix.Name{
+			CommonName: ip.String(),
+		},
+		NotBefore:   time.Now().Add(-time.Hour),
+		NotAfter:    time.Now().Add(24 * time.Hour),
+		KeyUsage:    x509.KeyUsageDigitalSignature,
+		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		IPAddresses: []net.IP{ip},
 	}
 	leafDER, err := x509.CreateCertificate(rand.Reader, leafTmpl, caCert, &leafKey.PublicKey, caKey)
 	if err != nil {
@@ -560,7 +573,12 @@ func retainScopeMemory(artifacts, scope string, stop <-chan struct{}) <-chan str
 				return
 			default:
 			}
-			poll := []unix.PollFd{{Fd: int32(events.Fd()), Events: unix.POLLPRI | unix.POLLERR}}
+			poll := []unix.PollFd{
+				{
+					Fd:     int32(events.Fd()),
+					Events: unix.POLLPRI | unix.POLLERR,
+				},
+			}
 			if _, err := unix.Poll(poll, 100); err != nil && err != unix.EINTR {
 				return
 			}

@@ -52,18 +52,14 @@ func TestHTTPSSecretInjectionAndNonLeak(t *testing.T) {
 		},
 		map[string]Secret{
 			"API_TOKEN": {
-				Value: real,
-				Hosts: []string{
-					"example.com",
-				},
+				Value:       real,
+				Hosts:       []string{"example.com"},
 				Header:      "Authorization",
 				Placeholder: "Bearer phantom",
 			},
 			"API_KEY": {
-				Value: "second-host-only-secret",
-				Hosts: []string{
-					"example.com",
-				},
+				Value:  "second-host-only-secret",
+				Hosts:  []string{"example.com"},
 				Header: "X-API-Key",
 			},
 		},
@@ -134,10 +130,8 @@ func TestRedactionSurvivesFragmentedUpstreamBody(t *testing.T) {
 		},
 		map[string]Secret{
 			"API_TOKEN": {
-				Value: real,
-				Hosts: []string{
-					"example.com",
-				},
+				Value:  real,
+				Hosts:  []string{"example.com"},
 				Header: "Authorization",
 			},
 		},
@@ -157,10 +151,8 @@ func TestCredentialsRequireAuditAndEncodedPlaceholdersAreDenied(t *testing.T) {
 	defer m.Close()
 	secrets := map[string]Secret{
 		"key": {
-			Value: "host-secret",
-			Hosts: []string{
-				"example.com",
-			},
+			Value:       "host-secret",
+			Hosts:       []string{"example.com"},
 			Header:      "Authorization",
 			Placeholder: "Bearer phantom",
 		},

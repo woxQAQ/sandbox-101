@@ -31,7 +31,9 @@ func TestSiloDrainPreservesReplayAndRunningAdmission(t *testing.T) {
 		Image:      harness.DefaultImage,
 		Shape:      harness.DefaultShape,
 		TTLSeconds: 60,
-		Policy:     types.Policy{Mode: types.PolicyModeNone},
+		Policy: types.Policy{
+			Mode: types.PolicyModeNone,
+		},
 	}
 
 	original, err := cp.App.Sandbox.Claim(ctx, cp.Tenant, "before-drain", cmd)
@@ -41,7 +43,10 @@ func TestSiloDrainPreservesReplayAndRunningAdmission(t *testing.T) {
 
 	for _, denied := range []auth.Principal{
 		cp.Tenant,
-		{Root: true, SandboxID: original.Sandbox.ID},
+		{
+			Root:      true,
+			SandboxID: original.Sandbox.ID,
+		},
 	} {
 		if err := cp.App.Node.Drain(denied); !errors.Is(err, errs.ErrForbidden) {
 			t.Fatalf("unauthorized drain returned %v, want ErrForbidden", err)
@@ -144,7 +149,9 @@ func TestSiloEgressFactoryUsesOwnedCallbacks(t *testing.T) {
 			if host.Audit == nil || host.PrepareProxySocket == nil || host.RecoverStaleSocket == nil || host.BindVerifiedDirect == nil {
 				return nil, "", fmt.Errorf("egress host callback missing")
 			}
-			return nil, "", host.Audit(egress.AuditEvent{Action: "factory-init"})
+			return nil, "", host.Audit(egress.AuditEvent{
+				Action: "factory-init",
+			})
 		}
 	})
 	ctx := context.Background()
@@ -157,13 +164,17 @@ func TestSiloEgressFactoryUsesOwnedCallbacks(t *testing.T) {
 	if len(lines) != 1 || json.Unmarshal([]byte(lines[0]), &first) != nil || first.Action != "factory-init" {
 		t.Fatalf("factory callback did not commit its audit before startup: %q", string(raw))
 	}
-	if err := host.Audit(egress.AuditEvent{Action: "factory-bound"}); err != nil {
+	if err := host.Audit(egress.AuditEvent{
+		Action: "factory-bound",
+	}); err != nil {
 		t.Fatal(err)
 	}
 	if err := cp.App.Close(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := host.Audit(egress.AuditEvent{Action: "factory-closed"}); !errors.Is(err, errs.ErrConflict) {
+	if err := host.Audit(egress.AuditEvent{
+		Action: "factory-closed",
+	}); !errors.Is(err, errs.ErrConflict) {
 		t.Fatalf("retained callback bypassed closing barrier: %v", err)
 	}
 	if _, err := application.InspectState(cp.StateDir); err != nil {

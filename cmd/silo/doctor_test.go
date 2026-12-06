@@ -29,10 +29,14 @@ func TestRunDoctorChecksStorageAndState(t *testing.T) {
 	stateDir := filepath.Join(baseDir, "silo-state")
 
 	cfg, err := parseConfig([]string{
-		"--mode", "doctor",
-		"--state-dir", stateDir,
-		"--cloud-hypervisor", filepath.Join(baseDir, "missing-ch"),
-		"--cgroup-root", filepath.Join(baseDir, "missing-cgroup"),
+		"--mode",
+		"doctor",
+		"--state-dir",
+		stateDir,
+		"--cloud-hypervisor",
+		filepath.Join(baseDir, "missing-ch"),
+		"--cgroup-root",
+		filepath.Join(baseDir, "missing-cgroup"),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -43,7 +47,15 @@ func TestRunDoctorChecksStorageAndState(t *testing.T) {
 		t.Fatalf("expected overall failure with missing CH/cgroup, got %+v", report)
 	}
 	byName := indexDoctorChecks(t, report.Checks)
-	for _, name := range []string{"hypervisor", "devices", "cgroup", "network", "image-tools", "storage", "state"} {
+	for _, name := range []string{
+		"hypervisor",
+		"devices",
+		"cgroup",
+		"network",
+		"image-tools",
+		"storage",
+		"state",
+	} {
 		if _, ok := byName[name]; !ok {
 			t.Fatalf("missing doctor check %q in %+v", name, report.Checks)
 		}

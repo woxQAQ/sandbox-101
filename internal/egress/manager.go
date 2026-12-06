@@ -3,7 +3,6 @@ package egress
 
 import (
 	"context"
-	"crypto/tls"
 	"crypto/x509"
 	"errors"
 	"io"
@@ -101,16 +100,18 @@ type Options struct {
 	// It must preserve the supplied inode and never follow replacement symlinks.
 	// Nil keeps ownership with the process creating the manager.
 	PrepareSocket func(Binding, string, os.FileInfo) error
-	DialTimeout   time.Duration
-	IdleTimeout   time.Duration
+	// Authority supplies a persistent Root + Intermediate CA for TLS MITM.
+	// When nil, New generates an ephemeral in-memory Root + Intermediate CA.
+	Authority   *SigningAuthority
+	DialTimeout time.Duration
+	IdleTimeout time.Duration
 }
 
 type Manager struct {
 	mu                sync.Mutex
 	opts              Options
 	readHeaderTimeout time.Duration
-	ca                tls.Certificate
-	caPEM             []byte
+	authority         *SigningAuthority
 	certs             *leafCertCache
 	bindings          map[string]*binding
 	closed            bool
@@ -160,23 +161,52 @@ func New(opts Options) (*Manager, error) {
 	if opts.RootCAs != nil {
 		opts.RootCAs = opts.RootCAs.Clone()
 	}
-	ca, pem, err := newCA()
-	if err != nil {
-		return nil, err
+	authority := opts.Authority
+	if authority == nil {
+		var err error
+		authority, err = newEphemeralAuthority()
+		if err != nil {
+			return nil, err
+		}
+	} else if authority.rootCert == nil || authority.intermediate.Leaf == nil || authority.intermediate.PrivateKey == nil {
+		return nil, errors.New("egress: invalid signing authority")
 	}
 	return &Manager{
-		opts:     opts,
-		ca:       ca,
-		caPEM:    pem,
-		certs:    newLeafCertCache(ca),
-		bindings: make(map[string]*binding),
+		opts:      opts,
+		authority: authority,
+		certs:     newLeafCertCache(authority.intermediate),
+		bindings:  make(map[string]*binding),
 	}, nil
 }
 
-// CACertPEM returns only the public CA certificate. Install it in the guest
-// trust store before exposing the proxy. Its private key never leaves Manager.
+// CACertPEM returns only the public Root CA certificate. Install it in the guest
+// trust store (or pre-bake it into the base image) before exposing the proxy.
+// Private keys never leave Manager.
 func (m *Manager) CACertPEM() []byte {
-	return append([]byte(nil), m.caPEM...)
+	m.mu.Lock()
+	authority := m.authority
+	m.mu.Unlock()
+	return authority.RootCertPEM()
+}
+
+// RotateAuthority replaces the active node Intermediate CA without changing the
+// trusted Root CA. Subsequent TLS handshakes mint leaf certificates under the new
+// Intermediate CA while live VMs and existing snapshots continue trusting Root CA.
+func (m *Manager) RotateAuthority(next *SigningAuthority) error {
+	if next == nil || next.rootCert == nil || next.intermediate.Leaf == nil || next.intermediate.PrivateKey == nil {
+		return errors.New("egress: invalid signing authority")
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return errClosed
+	}
+	if !m.authority.SameRoot(next) {
+		return errors.New("egress: intermediate CA rotation requires matching root CA")
+	}
+	m.authority = next
+	m.certs.setCA(next.intermediate)
+	return nil
 }
 
 // BindingTarget identifies the sandbox, tenant and verified vsock endpoint to
@@ -245,10 +275,7 @@ func (m *Manager) Bind(ctx context.Context, target BindingTarget, policy types.P
 			return errors.New("egress: absolute clean vsock path required")
 		}
 		b.info.HTTPPath, b.info.SOCKSPath = vsockPath+"_2049", vsockPath+"_2050"
-		for _, path := range []string{
-			b.info.HTTPPath,
-			b.info.SOCKSPath,
-		} {
+		for _, path := range []string{b.info.HTTPPath, b.info.SOCKSPath} {
 			ln, err := b.listenUnix(path)
 			if err != nil {
 				_ = b.close()

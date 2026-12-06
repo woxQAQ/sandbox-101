@@ -70,12 +70,7 @@ func TestHostPolicyRootlessNetwork(t *testing.T) {
 	} {
 		rootlessCommand(t, "ip", args...)
 	}
-	targets := []string{
-		"1.1.1.1",
-		"8.8.8.8",
-		"10.42.0.9",
-		"169.254.169.254",
-	}
+	targets := []string{"1.1.1.1", "8.8.8.8", "10.42.0.9", "169.254.169.254"}
 	for _, ip := range targets {
 		rootlessCommand(t, "ip", "addr", "add", ip+"/32", "dev", "lo")
 	}
@@ -144,10 +139,8 @@ func TestHostPolicyRootlessNetwork(t *testing.T) {
 	}
 	checkDown()
 	policy := &hosttypes.NetworkPolicy{
-		Version: 1,
-		AllowedCIDRs: []string{
-			"1.1.1.1/32",
-		},
+		Version:        1,
+		AllowedCIDRs:   []string{"1.1.1.1/32"},
 		MaxConnections: 64,
 	}
 	if err := m.InstallPolicy(ctx, r, policy); err != nil {
@@ -185,10 +178,8 @@ func TestHostPolicyRootlessNetwork(t *testing.T) {
 	checkDown()
 	probe(targets[0], false)
 	broad := &hosttypes.NetworkPolicy{
-		Version: 1,
-		AllowedCIDRs: []string{
-			"0.0.0.0/0",
-		},
+		Version:        1,
+		AllowedCIDRs:   []string{"0.0.0.0/0"},
 		MaxConnections: 64,
 	}
 	if err := m.InstallPolicy(ctx, r, broad); err != nil {
@@ -205,10 +196,8 @@ func TestHostPolicyRootlessNetwork(t *testing.T) {
 		t.Fatal(err)
 	}
 	limited := &hosttypes.NetworkPolicy{
-		Version: 1,
-		AllowedCIDRs: []string{
-			"0.0.0.0/0",
-		},
+		Version:        1,
+		AllowedCIDRs:   []string{"0.0.0.0/0"},
 		MaxConnections: 2,
 	}
 	if err := m.InstallPolicy(ctx, r, limited); err != nil {
@@ -368,10 +357,7 @@ func rootlessNFT(t *testing.T, ns, rules string) {
 	} else {
 		cmd = exec.CommandContext(ctx, "nft", "-f", "-")
 	}
-	cmd.Env = []string{
-		"PATH=" + hostToolPath(),
-		"LC_ALL=C",
-	}
+	cmd.Env = []string{"PATH=" + hostToolPath(), "LC_ALL=C"}
 	cmd.Stdin = strings.NewReader(rules)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("private nft fixture: %v: %s", err, out)

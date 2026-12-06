@@ -213,7 +213,13 @@ func (s *Service) startClonedVM(ctx context.Context, vm VMRecord, snap dbgen.Sna
 	if err := s.backend.ValidateHostConfig(ctx, resource.Config); err != nil {
 		return fmt.Errorf("%w: %v", errs.ErrIncompatible, err)
 	}
-	if err := storage.VerifyRestoreSourceFiles(snap.Directory, manifest.Directory, manifest.Files, uint64(manifest.Shape.MemoryMiB)<<20); err != nil {
+	if err := storage.VerifyRestoreSourceIdentity(storage.SnapshotSource{
+		Path:        snap.Directory,
+		Directory:   manifest.Directory,
+		Files:       manifest.Files,
+		FileStats:   manifest.FileStats,
+		MemoryBytes: uint64(manifest.Shape.MemoryMiB) << 20,
+	}); err != nil {
 		return fmt.Errorf("%w: snapshot %s verification failed: %v", errs.ErrIncompatible, snap.ID, err)
 	}
 	if err := os.MkdirAll(filepath.Join(s.stateDir, "vms"), 0o700); err != nil {
@@ -225,6 +231,7 @@ func (s *Service) startClonedVM(ctx context.Context, vm VMRecord, snap dbgen.Sna
 		OperationID: opID,
 		Source:      snap.Directory,
 		Digests:     manifest.Files,
+		FileStats:   manifest.FileStats,
 	})
 	if err != nil {
 		return err

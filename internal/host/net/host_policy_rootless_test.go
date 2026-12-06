@@ -30,10 +30,7 @@ func hostToolPath() string {
 
 func command(ctx context.Context, name string, args ...string) ([]byte, error) {
 	c := exec.CommandContext(ctx, name, args...)
-	c.Env = []string{
-		"PATH=" + hostToolPath(),
-		"LC_ALL=C",
-	}
+	c.Env = []string{"PATH=" + hostToolPath(), "LC_ALL=C"}
 	b, e := c.CombinedOutput()
 	if e != nil {
 		return nil, fmt.Errorf("%s %v: %w: %.4096s", name, args, e, b)
@@ -61,11 +58,7 @@ func rootlessRun(t *testing.T, mode string) bool {
 		t.Fatal(err)
 	}
 	env := os.Environ()
-	for _, ns := range []string{
-		"user",
-		"net",
-		"mnt",
-	} {
+	for _, ns := range []string{"user", "net", "mnt"} {
 		id, err := os.Readlink("/proc/self/ns/" + ns)
 		if err != nil {
 			t.Fatal(err)
@@ -104,11 +97,7 @@ func rootlessRun(t *testing.T, mode string) bool {
 
 func rootlessRequireNamespaces(t *testing.T) {
 	t.Helper()
-	for _, ns := range []string{
-		"user",
-		"net",
-		"mnt",
-	} {
+	for _, ns := range []string{"user", "net", "mnt"} {
 		parent := os.Getenv("SANDBOX_HOST_POLICY_PARENT_" + strings.ToUpper(ns))
 		current, err := os.Readlink("/proc/self/ns/" + ns)
 		if err != nil || parent == "" || current == parent {

@@ -66,10 +66,7 @@ func New(services Services) http.Handler {
 			Message: "method not allowed",
 		})
 	})
-	router.Match([]string{
-		http.MethodGet,
-		http.MethodHead,
-	}, "/healthz", func(c *gin.Context) {
+	router.Match([]string{http.MethodGet, http.MethodHead}, "/healthz", func(c *gin.Context) {
 		c.JSON(http.StatusOK, map[string]string{
 			"status": "ok",
 		})

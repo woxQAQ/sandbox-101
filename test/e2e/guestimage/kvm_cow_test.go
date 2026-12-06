@@ -94,10 +94,7 @@ func TestGuestOCIFileViewAndCOW(t *testing.T) {
 	broader := oci.PutLayer(t, layout, broaderEntries, false)
 	layers := append(append([]oci.Layer{base}, meta...), broader)
 
-	for _, materialization := range []string{
-		erofs.LayeredEROFSLayout,
-		erofs.MergedOCIEROFSLayout,
-	} {
+	for _, materialization := range []string{erofs.LayeredEROFSLayout, erofs.MergedOCIEROFSLayout} {
 		t.Run(materialization, func(t *testing.T) {
 			if materialization == erofs.MergedOCIEROFSLayout {
 				oci.RequireMergedOCI(t)
@@ -219,7 +216,9 @@ func TestGuestOCIFileViewAndCOW(t *testing.T) {
 					"cid":    3,
 					"socket": vm.Vsock,
 				},
-				"console": map[string]any{"mode": "Null"},
+				"console": map[string]any{
+					"mode": "Null",
+				},
 				"serial": map[string]any{
 					"mode": "File",
 					"file": filepath.Join(vm.Dir, "serial.log"),

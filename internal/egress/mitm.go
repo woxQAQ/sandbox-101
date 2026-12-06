@@ -117,13 +117,9 @@ func (b *binding) tunnelTLSConfig(t tunnel) (*tls.Config, error) {
 		return nil, errDenied
 	}
 	return &tls.Config{
-		MinVersion: tls.VersionTLS12,
-		NextProtos: []string{
-			"http/1.1",
-		},
-		Certificates: []tls.Certificate{
-			*cert,
-		},
+		MinVersion:   tls.VersionTLS12,
+		NextProtos:   []string{"http/1.1"},
+		Certificates: []tls.Certificate{*cert},
 		GetConfigForClient: func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
 			sni, err := canonicalHost(hello.ServerName)
 			_, ipErr := netip.ParseAddr(t.host)

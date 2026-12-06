@@ -50,7 +50,9 @@ func TestStartupQuarantineIsolatesCorruptedObjectsWithoutBlockingOtherTenants(t 
 			ctx := context.Background()
 			cp := harness.OpenControlPlane(t, nil)
 
-			tenantB := auth.Principal{TenantID: "tenant-b"}
+			tenantB := auth.Principal{
+				TenantID: "tenant-b",
+			}
 			seedSecondTenant(t, cp, tenantB.TenantID, "test-tenant-b-token-0123456789abcdef")
 
 			bad := claimNoneSandbox(t, cp, cp.Tenant, "bad")
@@ -81,7 +83,9 @@ func TestStartupQuarantineIsolatesCorruptedObjectsWithoutBlockingOtherTenants(t 
 				Action:     types.ActionConfigure,
 				SandboxID:  bad.ID,
 				TTLSeconds: 60,
-				Policy:     types.Policy{Mode: types.PolicyModeNone},
+				Policy: types.Policy{
+					Mode: types.PolicyModeNone,
+				},
 			}); !errors.Is(err, errs.ErrConflict) {
 				t.Fatalf("Configure on quarantined = %v, want ErrConflict", err)
 			}
@@ -127,7 +131,9 @@ func claimNoneSandbox(t *testing.T, cp *harness.ControlPlane, principal auth.Pri
 		Image:      harness.DefaultImage,
 		Shape:      harness.DefaultShape,
 		TTLSeconds: 300,
-		Policy:     types.Policy{Mode: types.PolicyModeNone},
+		Policy: types.Policy{
+			Mode: types.PolicyModeNone,
+		},
 	})
 	if err != nil {
 		t.Fatalf("claim %s: %v", key, err)

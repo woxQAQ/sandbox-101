@@ -32,14 +32,10 @@ type RestoreFileProof struct {
 	Candidate string              `json:"candidate"`
 	Size      int64               `json:"size"`
 	Identity  fsutil.FileIdentity `json:"identity"`
+	Stat      fsutil.FileStat     `json:"stat"`
 }
 
-var restoreNames = []string{
-	"config.json",
-	"state.json",
-	"disk.raw",
-	"memory-ranges",
-}
+var restoreNames = []string{"config.json", "state.json", "disk.raw", "memory-ranges"}
 
 func RestoreFileNames() []string {
 	return slices.Clone(restoreNames)
@@ -57,6 +53,44 @@ func captureFilePath(name string) string {
 		return name
 	}
 	return filepath.Join("ch", name)
+}
+
+// statRestoreFile verifies a regular file's descriptor identity and size
+// without reading or hashing its bytes. When expected is non-nil, the file's
+// (dev, ino, mode, size, mtime) must match exactly.
+func statRestoreFile(path string, expected *fsutil.FileStat, size int64, synchronize bool) (fsutil.FileStat, error) {
+	parent, err := OpenCaptureDir(filepath.Dir(path))
+	if err != nil {
+		return fsutil.FileStat{}, err
+	}
+	defer func() {
+		_ = parent.Close()
+	}()
+	fd, err := unix.Openat(int(parent.Fd()), filepath.Base(path), unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return fsutil.FileStat{}, err
+	}
+	file := os.NewFile(uintptr(fd), path)
+	defer func() {
+		_ = file.Close()
+	}()
+	info, err := file.Stat()
+	if err != nil {
+		return fsutil.FileStat{}, err
+	}
+	if !info.Mode().IsRegular() || info.Size() <= 0 || size >= 0 && info.Size() != size {
+		return fsutil.FileStat{}, fmt.Errorf("candidate regular-file/size mismatch: %s", path)
+	}
+	got := fsutil.StatOf(info)
+	if expected != nil && got != *expected {
+		return fsutil.FileStat{}, fmt.Errorf("restore file stat mismatch: %s", path)
+	}
+	if synchronize {
+		if err = file.Sync(); err != nil {
+			return fsutil.FileStat{}, err
+		}
+	}
+	return got, nil
 }
 
 // All checks and syncing refer to the same no-follow descriptor.
@@ -101,6 +135,7 @@ func inspectRestoreFile(path, want string, size int64, synchronize bool) (Restor
 		Candidate: got,
 		Size:      info.Size(),
 		Identity:  fsutil.IdentityOf(info),
+		Stat:      fsutil.StatOf(info),
 	}, nil
 }
 
@@ -128,6 +163,7 @@ type RestorePreparation struct {
 	OperationID string
 	Source      string
 	Digests     map[string]string
+	FileStats   map[string]fsutil.FileStat
 }
 
 func (request RestorePreparation) validate() error {
@@ -168,10 +204,16 @@ func PrepareRestore(request RestorePreparation) (*RestoreBoundary, error) {
 	return request.prepare(root)
 }
 
-// prepare returns the observed candidate identities and fixed source checksums.
-// The caller commits this proof before invoking any CopyFile operation below.
+// prepare verifies sealed source inode identities (dev, ino, mode, size, mtime)
+// and creates the candidate version directories without hashing file contents.
 func (request RestorePreparation) prepare(root *os.File) (*RestoreBoundary, error) {
-	resource, operation, source, digests := request.Resource, request.OperationID, request.Source, request.Digests
+	resource, operation, source, digests, stats := request.Resource, request.OperationID, request.Source, request.Digests, request.FileStats
+	if !CompleteCaptureFiles(digests) {
+		return nil, errors.New("restore source payload digest set incomplete")
+	}
+	if !CompleteCaptureFileStats(stats) {
+		return nil, errors.New("restore source payload stat set incomplete")
+	}
 	versionPath := filepath.Join(resource.Dir, "versions", operation)
 	boundary := &RestoreBoundary{
 		source: source,
@@ -207,12 +249,21 @@ func (request RestorePreparation) prepare(root *os.File) (*RestoreBoundary, erro
 	boundary.directories = append(boundary.directories, restore)
 	for _, name := range restoreNames {
 		key := captureFilePath(name)
-		proof, err := inspectRestoreFile(filepath.Join(source, key), digests[key], -1, false)
+		want := stats[key]
+		got, err := statRestoreFile(filepath.Join(source, key), &want, want.Size, false)
 		if err != nil {
 			return nil, err
 		}
-		proof.Candidate = ""
-		boundary.Materials.Files[name] = proof
+		boundary.Materials.Files[name] = RestoreFileProof{
+			Source: digests[key],
+			Size:   got.Size,
+			Identity: fsutil.FileIdentity{
+				Device: got.Device,
+				Inode:  got.Inode,
+				Mode:   got.Mode,
+			},
+			Stat: got,
+		}
 	}
 	versionInfo, err := version.Stat()
 	if err != nil {
@@ -267,25 +318,41 @@ func (boundary *RestoreBoundary) PublishFile(name string) error {
 		return errors.New("unknown or immutable restore file")
 	}
 	destination := restorePath(boundary.Materials.Resource, name)
-	if _, err := inspectRestoreFile(destination+".pending", proof.Source, proof.Size, true); err != nil {
+	if _, err := statRestoreFile(destination+".pending", nil, proof.Size, true); err != nil {
 		return err
 	}
 	return os.Rename(destination+".pending", destination)
 }
 
-// SyncMaterials verifies every delivered inode and syncs the retained directory
-// descriptors. It does not set Complete or publish the candidate to a catalog.
+// SyncMaterials verifies every delivered inode without hashing file contents and
+// syncs the retained directory descriptors. For memory-ranges it proves the
+// hardlink still points to the exact sealed source inode (dev, ino, mode, size, mtime).
 func (boundary *RestoreBoundary) SyncMaterials() error {
 	for _, name := range restoreNames {
 		proof := boundary.Materials.Files[name]
-		file, err := inspectRestoreFile(restorePath(boundary.Materials.Resource, name), proof.Source, proof.Size, true)
+		var expected *fsutil.FileStat
+		if name == "memory-ranges" {
+			expected = &proof.Stat
+		}
+		got, err := statRestoreFile(restorePath(boundary.Materials.Resource, name), expected, proof.Size, false)
 		if err != nil {
 			return err
 		}
-		if name == "memory-ranges" && file.Identity != proof.Identity {
+		id := fsutil.FileIdentity{
+			Device: got.Device,
+			Inode:  got.Inode,
+			Mode:   got.Mode,
+		}
+		if name == "memory-ranges" && id != proof.Identity {
 			return errors.New("candidate backing inode mismatch")
 		}
-		boundary.Materials.Files[name] = file
+		boundary.Materials.Files[name] = RestoreFileProof{
+			Source:    proof.Source,
+			Candidate: proof.Source,
+			Size:      got.Size,
+			Identity:  id,
+			Stat:      got,
+		}
 	}
 	return boundary.syncDirectories()
 }

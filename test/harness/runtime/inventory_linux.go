@@ -86,7 +86,11 @@ func (inv *VMInventory) InspectVM(ctx context.Context, id string) (VMObservation
 		Instance:    instance,
 		Directory:   dir,
 		ImageDigest: imgDigest,
-		Shape:       types.Shape{VCPUs: vcpus, MemoryMiB: memMiB, DiskMiB: diskMiB},
+		Shape: types.Shape{
+			VCPUs:     vcpus,
+			MemoryMiB: memMiB,
+			DiskMiB:   diskMiB,
+		},
 		MemoryPath:  memPath,
 		NetworkMode: netMode,
 	}

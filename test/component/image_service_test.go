@@ -43,7 +43,9 @@ func TestImageLifecycleGCProtectsActiveReferencesAndCollectsOrphanCaches(t *test
 		Image:      digest,
 		Shape:      harness.DefaultShape,
 		TTLSeconds: 120,
-		Policy:     types.Policy{Mode: types.PolicyModeNone},
+		Policy: types.Policy{
+			Mode: types.PolicyModeNone,
+		},
 	})
 	if err != nil {
 		t.Fatalf("claim imported image: %v", err)
@@ -67,7 +69,9 @@ func TestImageLifecycleGCProtectsActiveReferencesAndCollectsOrphanCaches(t *test
 		t.Fatal(err)
 	}
 
-	report, err := cp.App.GC.Collect(ctx, cp.Root, types.GCOptions{Batch: 64})
+	report, err := cp.App.GC.Collect(ctx, cp.Root, types.GCOptions{
+		Batch: 64,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -95,7 +99,9 @@ func TestImageLifecycleGCProtectsActiveReferencesAndCollectsOrphanCaches(t *test
 	}); err != nil {
 		t.Fatal(err)
 	}
-	report, err = cp.App.GC.Collect(ctx, cp.Root, types.GCOptions{Batch: 64})
+	report, err = cp.App.GC.Collect(ctx, cp.Root, types.GCOptions{
+		Batch: 64,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

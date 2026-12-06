@@ -92,11 +92,7 @@ func (m ImageManifest) validateLayered() error {
 	if len(m.Files) != 3 {
 		return bad()
 	}
-	for _, file := range []string{
-		"kernel",
-		"initramfs",
-		"fsmeta.erofs",
-	} {
+	for _, file := range []string{"kernel", "initramfs", "fsmeta.erofs"} {
 		if _, err = SHAName(m.Files[file]); err != nil {
 			return bad()
 		}
@@ -113,12 +109,7 @@ func (m ImageManifest) validateLayered() error {
 	}
 	for i, diff := range m.DiffIDs {
 		a := m.Artifacts[i+1]
-		for _, value := range []string{
-			diff,
-			m.Layers[i],
-			a.SHA256,
-			a.CacheSHA256,
-		} {
+		for _, value := range []string{diff, m.Layers[i], a.SHA256, a.CacheSHA256} {
 			if _, err = SHAName(value); err != nil {
 				return bad()
 			}
@@ -146,10 +137,7 @@ func (m ImageManifest) verifyLayered(dir, want string) error {
 		filepath.Base(filepath.Dir(dir)) != "images" {
 		return errors.New("image directory does not match manifest")
 	}
-	for _, p := range []string{
-		filepath.Dir(dir),
-		dir,
-	} {
+	for _, p := range []string{filepath.Dir(dir), dir} {
 		st, err := os.Lstat(p)
 		if err != nil {
 			return err

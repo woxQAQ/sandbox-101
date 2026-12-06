@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -40,6 +41,16 @@ type SecretVersion struct {
 	Tenant    string                 `json:"tenant"`
 	CreatedAt time.Time              `json:"created_at"`
 	Entries   map[string]SecretEntry `json:"entries"`
+}
+
+// PKIMaterial holds node-private egress MITM Root and Intermediate CA PEM files
+// stored under <stateDir>/credentials/pki/. Private keys stay local to the node
+// and are never stored in SQLite, offline backups, or guests.
+type PKIMaterial struct {
+	RootCert         []byte
+	RootKey          []byte
+	IntermediateCert []byte
+	IntermediateKey  []byte
 }
 
 // CredentialStore owns the node-private credentials/ subdirectory below a State
@@ -266,6 +277,92 @@ func (s *CredentialStore) SandboxTokenIDs() ([]string, error) {
 // SecretVersionIDs lists stored secret version identities for GC and tenant caps.
 func (s *CredentialStore) SecretVersionIDs() ([]string, error) {
 	return s.listRegularEntries("secrets")
+}
+
+// ReadPKI loads any persisted node-private egress MITM Root and Intermediate CA
+// PEM files from credentials/pki/. Missing files return nil slices; unexpected
+// directory or file permissions, ownership, or symlinks fail closed.
+func (s *CredentialStore) ReadPKI() (PKIMaterial, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	pkiDir := filepath.Join(s.root, "pki")
+	dir, err := fsutil.OpenDir(pkiDir)
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, unix.ENOENT) {
+		return PKIMaterial{}, nil
+	}
+	if err != nil {
+		return PKIMaterial{}, fmt.Errorf("%w: pki directory unavailable: %v", ErrRecovery, err)
+	}
+	info, err := dir.Stat()
+	err = errors.Join(err, dir.Close())
+	if err != nil {
+		return PKIMaterial{}, err
+	}
+	if info.Mode().Perm() != 0o700 || info.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) {
+		return PKIMaterial{}, fmt.Errorf("%w: pki directory must be owned by this writer and mode 0700", ErrRecovery)
+	}
+	readOptional := func(name string) ([]byte, error) {
+		body, err := s.readPrivate(filepath.Join("pki", name))
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, unix.ENOENT) {
+			return nil, nil
+		}
+		return body, err
+	}
+	var out PKIMaterial
+	if out.RootCert, err = readOptional("root.crt"); err != nil {
+		return PKIMaterial{}, err
+	}
+	if out.RootKey, err = readOptional("root.key"); err != nil {
+		return PKIMaterial{}, err
+	}
+	if out.IntermediateCert, err = readOptional("intermediate.crt"); err != nil {
+		return PKIMaterial{}, err
+	}
+	if out.IntermediateKey, err = readOptional("intermediate.key"); err != nil {
+		return PKIMaterial{}, err
+	}
+	return out, nil
+}
+
+// WritePKI atomically writes and fsyncs every non-empty field of material into
+// credentials/pki/ with mode 0600 under a verified mode-0700 directory.
+func (s *CredentialStore) WritePKI(material PKIMaterial) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	pkiDir := filepath.Join(s.root, "pki")
+	if err := os.MkdirAll(pkiDir, 0o700); err != nil {
+		return err
+	}
+	dir, err := fsutil.OpenDir(pkiDir)
+	if err != nil {
+		return fmt.Errorf("%w: pki directory unavailable: %v", ErrRecovery, err)
+	}
+	info, err := dir.Stat()
+	err = errors.Join(err, dir.Close())
+	if err != nil {
+		return err
+	}
+	if info.Mode().Perm() != 0o700 || info.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) {
+		return fmt.Errorf("%w: pki directory must be owned by this writer and mode 0700", ErrRecovery)
+	}
+	files := []struct {
+		name string
+		data []byte
+	}{
+		{"root.crt", material.RootCert},
+		{"root.key", material.RootKey},
+		{"intermediate.crt", material.IntermediateCert},
+		{"intermediate.key", material.IntermediateKey},
+	}
+	for _, f := range files {
+		if len(f.data) == 0 {
+			continue
+		}
+		if err := fsutil.AtomicWrite(filepath.Join(pkiDir, f.name), f.data, 0o600); err != nil {
+			return err
+		}
+	}
+	return fsutil.SyncDir(s.root)
 }
 
 func (s *CredentialStore) listRegularEntries(sub string) ([]string, error) {

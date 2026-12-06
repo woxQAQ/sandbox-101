@@ -189,6 +189,15 @@ func (s *Service) captureVM(ctx context.Context, params captureParams) (result c
 		cleanupFailed()
 		return captureResult{}, fmt.Errorf("%w: incomplete capture artifact set", errs.ErrIncompatible)
 	}
+	if err = storage.SealTree(pubDir); err != nil {
+		cleanupFailed()
+		return captureResult{}, fmt.Errorf("seal snapshot payloads %s: %w", snapID, err)
+	}
+	fileStats, err := storage.StatCaptureFiles(pubDir)
+	if err != nil {
+		cleanupFailed()
+		return captureResult{}, fmt.Errorf("stat snapshot payloads %s: %w", snapID, err)
+	}
 
 	manifest := SnapshotManifest{
 		Format:        1,
@@ -199,6 +208,7 @@ func (s *Service) captureVM(ctx context.Context, params captureParams) (result c
 		Compatibility: s.backend.Compatibility(),
 		Directory:     boundary.SnapshotDirIdentity,
 		Files:         files,
+		FileStats:     fileStats,
 		CreatedAt:     now,
 	}
 	manifestBytes := store.MarshalDoc(manifest)

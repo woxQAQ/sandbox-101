@@ -240,12 +240,22 @@ func TestCrossTenantIsolationAcrossResources(t *testing.T) {
 	sbB := mustClaimHTTP(t, router, tenantBToken, claimBody)
 
 	var cpB types.Checkpoint
-	w := callAPI(router, apiRequest{token: tenantBToken, method: http.MethodPost, path: "/v1/sandboxes/" + sbB.Sandbox.ID + "/checkpoint", body: `{}`})
+	w := callAPI(router, apiRequest{
+		token:  tenantBToken,
+		method: http.MethodPost,
+		path:   "/v1/sandboxes/" + sbB.Sandbox.ID + "/checkpoint",
+		body:   `{}`,
+	})
 	if w.Code != http.StatusCreated || json.Unmarshal(w.Body.Bytes(), &cpB) != nil {
 		t.Fatalf("checkpoint tenant B: %d %s", w.Code, w.Body.String())
 	}
 	var credB types.CredentialsVersion
-	w = callAPI(router, apiRequest{token: tenantBToken, method: http.MethodPost, path: "/v1/credentials", body: `{"credentials":{"KEY":{"value":"secret-b","hosts":["b.test"],"header":"Authorization"}}}`})
+	w = callAPI(router, apiRequest{
+		token:  tenantBToken,
+		method: http.MethodPost,
+		path:   "/v1/credentials",
+		body:   `{"credentials":{"KEY":{"value":"secret-b","hosts":["b.test"],"header":"Authorization"}}}`,
+	})
 	if w.Code != http.StatusCreated || json.Unmarshal(w.Body.Bytes(), &credB) != nil || credB.Version == "" {
 		t.Fatalf("credentials tenant B: %d %s", w.Code, w.Body.String())
 	}
@@ -272,19 +282,32 @@ func TestCrossTenantIsolationAcrossResources(t *testing.T) {
 		{"tenant-node-drain", http.MethodPost, "/v1/node/drain", ""},
 	}
 	for _, tc := range denied {
-		resp := callAPI(router, apiRequest{token: harness.TenantToken, method: tc.method, path: tc.path, body: tc.body})
+		resp := callAPI(router, apiRequest{
+			token:  harness.TenantToken,
+			method: tc.method,
+			path:   tc.path,
+			body:   tc.body,
+		})
 		if resp.Code != http.StatusNotFound && resp.Code != http.StatusForbidden {
 			t.Errorf("%s: got status %d (%s), want 403 or 404", tc.name, resp.Code, resp.Body.String())
 		}
 	}
 
 	var listA []types.Sandbox
-	w = callAPI(router, apiRequest{token: harness.TenantToken, method: http.MethodGet, path: "/v1/sandboxes"})
+	w = callAPI(router, apiRequest{
+		token:  harness.TenantToken,
+		method: http.MethodGet,
+		path:   "/v1/sandboxes",
+	})
 	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &listA) != nil || len(listA) != 1 || listA[0].ID != sbA.Sandbox.ID {
 		t.Fatalf("tenant A list leaked foreign sandboxes: %d %s", w.Code, w.Body.String())
 	}
 	var cpsA []types.Checkpoint
-	w = callAPI(router, apiRequest{token: harness.TenantToken, method: http.MethodGet, path: "/v1/checkpoints"})
+	w = callAPI(router, apiRequest{
+		token:  harness.TenantToken,
+		method: http.MethodGet,
+		path:   "/v1/checkpoints",
+	})
 	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &cpsA) != nil || len(cpsA) != 0 {
 		t.Fatalf("tenant A checkpoints leaked foreign checkpoint: %d %s", w.Code, w.Body.String())
 	}
@@ -301,10 +324,19 @@ func TestSandboxTokenCapabilityBoundaries(t *testing.T) {
 	sbA := mustClaimHTTP(t, router, harness.TenantToken, claimBody)
 	sbB := mustClaimHTTP(t, router, tenantBToken, claimBody)
 
-	if w := callAPI(router, apiRequest{token: sbA.Token, method: http.MethodGet, path: "/v1/sandboxes/" + sbA.Sandbox.ID}); w.Code != http.StatusOK {
+	if w := callAPI(router, apiRequest{
+		token:  sbA.Token,
+		method: http.MethodGet,
+		path:   "/v1/sandboxes/" + sbA.Sandbox.ID,
+	}); w.Code != http.StatusOK {
 		t.Fatalf("sandbox token self GET = %d (%s), want 200", w.Code, w.Body.String())
 	}
-	if w := callAPI(router, apiRequest{token: sbA.Token, method: http.MethodPost, path: "/v1/sandboxes/" + sbA.Sandbox.ID + "/renew", body: `{"ttl_seconds":120}`}); w.Code != http.StatusOK {
+	if w := callAPI(router, apiRequest{
+		token:  sbA.Token,
+		method: http.MethodPost,
+		path:   "/v1/sandboxes/" + sbA.Sandbox.ID + "/renew",
+		body:   `{"ttl_seconds":120}`,
+	}); w.Code != http.StatusOK {
 		t.Fatalf("sandbox token self renew = %d (%s), want 200", w.Code, w.Body.String())
 	}
 
@@ -323,7 +355,12 @@ func TestSandboxTokenCapabilityBoundaries(t *testing.T) {
 		{"sandbox-token-status", http.MethodGet, "/v1/status", ""},
 	}
 	for _, tc := range denied {
-		resp := callAPI(router, apiRequest{token: sbA.Token, method: tc.method, path: tc.path, body: tc.body})
+		resp := callAPI(router, apiRequest{
+			token:  sbA.Token,
+			method: tc.method,
+			path:   tc.path,
+			body:   tc.body,
+		})
 		if resp.Code != http.StatusNotFound && resp.Code != http.StatusForbidden {
 			t.Errorf("%s: got status %d (%s), want 403 or 404", tc.name, resp.Code, resp.Body.String())
 		}
@@ -342,11 +379,21 @@ func TestRootXTenantIDScoping(t *testing.T) {
 	sbB := mustClaimHTTP(t, router, tenantBToken, claimBody)
 
 	var scoped []types.Sandbox
-	w := callAPI(router, apiRequest{token: harness.RootToken, tenantHeader: "tenant-b", method: http.MethodGet, path: "/v1/sandboxes"})
+	w := callAPI(router, apiRequest{
+		token:        harness.RootToken,
+		tenantHeader: "tenant-b",
+		method:       http.MethodGet,
+		path:         "/v1/sandboxes",
+	})
 	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &scoped) != nil || len(scoped) != 1 || scoped[0].ID != sbB.Sandbox.ID {
 		t.Fatalf("root X-Tenant-ID=tenant-b list = %d %s", w.Code, w.Body.String())
 	}
-	if w := callAPI(router, apiRequest{token: harness.RootToken, tenantHeader: "tenant-b", method: http.MethodGet, path: "/v1/sandboxes/" + sbA.Sandbox.ID}); w.Code != http.StatusNotFound {
+	if w := callAPI(router, apiRequest{
+		token:        harness.RootToken,
+		tenantHeader: "tenant-b",
+		method:       http.MethodGet,
+		path:         "/v1/sandboxes/" + sbA.Sandbox.ID,
+	}); w.Code != http.StatusNotFound {
 		t.Fatalf("root X-Tenant-ID=tenant-b reading tenant A = %d (%s), want 404", w.Code, w.Body.String())
 	}
 }
@@ -412,7 +459,12 @@ func seedSecondTenant(t *testing.T, cp *harness.ControlPlane, id, token string) 
 func mustClaimHTTP(t *testing.T, router http.Handler, token, body string) types.SandboxDelivery {
 	t.Helper()
 	var out types.SandboxDelivery
-	w := callAPI(router, apiRequest{token: token, method: http.MethodPost, path: "/v1/sandboxes", body: body})
+	w := callAPI(router, apiRequest{
+		token:  token,
+		method: http.MethodPost,
+		path:   "/v1/sandboxes",
+		body:   body,
+	})
 	if w.Code != http.StatusCreated || json.Unmarshal(w.Body.Bytes(), &out) != nil {
 		t.Fatalf("POST /v1/sandboxes: %d %s", w.Code, w.Body.String())
 	}

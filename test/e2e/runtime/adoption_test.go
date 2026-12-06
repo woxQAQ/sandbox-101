@@ -18,7 +18,9 @@ func runLiveDaemonAdoption(t *testing.T, ctx context.Context, dep *rtharness.Dep
 	sb := tenant.Claim(t, ctx, "adoption-claim", types.Command{
 		SnapshotID: cp.SnapshotID,
 		TTLSeconds: 900,
-		Policy:     types.Policy{Mode: types.PolicyModeNone},
+		Policy: types.Policy{
+			Mode: types.PolicyModeNone,
+		},
 	})
 
 	before := dep.Inventory.AssertVerified(t, ctx, sb.VMID())

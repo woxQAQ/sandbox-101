@@ -23,8 +23,12 @@ func runMicroVMLifecycle(t *testing.T, ctx context.Context, dep *rtharness.Deplo
 
 	source := tenant.Claim(t, ctx, prefix+"-claim", types.Command{
 		TTLSeconds: 600,
-		Policy:     types.Policy{Mode: types.PolicyModeNone},
-		Env:        map[string]string{"CLAIM_ENV": "source"},
+		Policy: types.Policy{
+			Mode: types.PolicyModeNone,
+		},
+		Env: map[string]string{
+			"CLAIM_ENV": "source",
+		},
 	})
 	originalID := source.MustMachineID(t)
 	if got := source.MustExec(t, ctx, `printf '%s' "$CLAIM_ENV"`); got != "source" {
@@ -52,12 +56,16 @@ func runMicroVMLifecycle(t *testing.T, ctx context.Context, dep *rtharness.Deplo
 	// Exercise & Verify 2: 2-way Fork with distinct guest identities and replaced env.
 	branches := tenant.Fork(t, ctx, prefix+"-fork", source.ID(), types.Command{
 		Count: 2,
-		Env:   map[string]string{"CLAIM_ENV": "branch"},
+		Env: map[string]string{
+			"CLAIM_ENV": "branch",
+		},
 	})
 	if len(branches) != 2 {
 		t.Fatalf("fork returned %d branches, want 2", len(branches))
 	}
-	seenIDs := map[string]bool{originalID: true}
+	seenIDs := map[string]bool{
+		originalID: true,
+	}
 	for _, branch := range branches {
 		id := branch.MustMachineID(t)
 		if seenIDs[id] {
