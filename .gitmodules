@@ -28,6 +28,7 @@
 [submodule "references/cocoonstack/cloud-hypervisor"]
 	path = references/cocoonstack/cloud-hypervisor
 	url = https://github.com/cocoonstack/cloud-hypervisor
+	branch = dev
 [submodule "references/cocoonstack/cocoon-macos"]
 	path = references/cocoonstack/cocoon-macos
 	url = https://github.com/cocoonstack/cocoon-macos

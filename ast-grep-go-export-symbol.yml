@@ -1,0 +1,57 @@
+id: go-exported-symbols
+language: go
+ignores:
+  - "**/*_test.go"
+  - "**/third_party/**"
+  - "**/testdata/**"
+  - "references/**"
+rule:
+  all:
+    - regex: "^[A-Z]"
+    - any:
+        # 1. 导出函数: func Foo()
+        - kind: identifier
+          inside:
+            kind: function_declaration
+            field: name
+
+        # 2. 导出方法: func (r *T) Bar()
+        - kind: field_identifier
+          inside:
+            kind: method_declaration
+            field: name
+
+        # 3. 导出类型与类型别名: type Baz struct / type Alias = ...
+        - kind: type_identifier
+          inside:
+            field: name
+            any:
+              - kind: type_spec
+              - kind: type_alias
+            inside:
+              kind: type_declaration
+              inside:
+                kind: source_file
+
+        # 4. 导出包级变量: var X = 1 或 var ( X, Y = 1, 2 )
+        - kind: identifier
+          inside:
+            kind: var_spec
+            field: name
+            inside:
+              kind: var_declaration
+              stopBy:
+                not:
+                  kind: var_spec_list
+              inside:
+                kind: source_file
+
+        # 5. 导出包级常量: const C = 1 或 const ( C = 1 )
+        - kind: identifier
+          inside:
+            kind: const_spec
+            field: name
+            inside:
+              kind: const_declaration
+              inside:
+                kind: source_file
