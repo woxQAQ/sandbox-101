@@ -14,7 +14,7 @@ import (
 	"github.com/woxQAQ/haven/protocol"
 )
 
-// Client uses the unchanged Admin/Workload portals on the exact candidate's
+// Client uses the Control and Workload portals on the exact candidate's
 // vsock socket. It does not infer readiness or publish sandbox state.
 type Client struct{}
 
@@ -31,8 +31,6 @@ func Socket(resource loomtypes.Resource) string {
 	return filepath.Join(resource.RunDir, "io", "vsock")
 }
 
-// guestCommand leaves frame correlation with this client, independently of the
-// durable exec key carried by a workload command's parameters.
 type guestCommand struct {
 	Method string
 	Params map[string]any
@@ -52,11 +50,9 @@ func guestControl(ctx context.Context, resource loomtypes.Resource, port int, co
 	// for admission; no Loom error hierarchy crosses this boundary.
 	var reason error
 	switch result["error_code"] {
-	case "result_unknown":
-		reason = errs.ErrUnknown
-	case "exec_in_progress", "exec_key_conflict", "conflict", "quiesced":
+	case "conflict", "quiesced":
 		reason = errs.ErrConflict
-	case "resource_exhausted", "exec_ledger_capacity_exhausted":
+	case "resource_exhausted":
 		reason = errs.ErrExhausted
 	case "not_found":
 		reason = errs.ErrIncompatible
@@ -90,7 +86,7 @@ func (Client) Activate(ctx context.Context, resource loomtypes.Resource, activat
 	for key, value := range activation.Env {
 		env[key] = value
 	}
-	_, err := guestControl(ctx, resource, portAdmin, guestCommand{
+	_, err := guestControl(ctx, resource, portControl, guestCommand{
 		Method: "activate",
 		Params: map[string]any{
 			"sandbox_id":     activation.SandboxID,
@@ -105,7 +101,7 @@ func (Client) Activate(ctx context.Context, resource loomtypes.Resource, activat
 }
 
 func (Client) PrepareTemplate(ctx context.Context, resource loomtypes.Resource) error {
-	result, err := guestControl(ctx, resource, portAdmin, guestCommand{
+	result, err := guestControl(ctx, resource, portControl, guestCommand{
 		Method: "prepare_template",
 		Params: map[string]any{},
 	})
@@ -118,29 +114,22 @@ func (Client) PrepareTemplate(ctx context.Context, resource loomtypes.Resource) 
 	return nil
 }
 
-func (Client) Exec(ctx context.Context, resource loomtypes.Resource, key, command string) error {
-	if key == "" {
-		return fmt.Errorf("%w: warmup requires explicit exec identity", errs.ErrInvalid)
-	}
+func (Client) Exec(ctx context.Context, resource loomtypes.Resource, command string) error {
 	result, err := guestControl(ctx, resource, portWorkload, guestCommand{
 		Method: "exec",
 		Params: map[string]any{
-			"exec_key": key,
-			"command":  command,
+			"command": command,
 		},
 	})
 	if err != nil {
-		if errors.Is(err, errs.ErrUnknown) || errors.Is(err, errs.ErrConflict) || errors.Is(err, errs.ErrExhausted) || errors.Is(err, errs.ErrIncompatible) || errors.Is(err, errs.ErrInvalid) {
+		if errors.Is(err, errs.ErrConflict) || errors.Is(err, errs.ErrExhausted) || errors.Is(err, errs.ErrIncompatible) || errors.Is(err, errs.ErrInvalid) {
 			return err
 		}
-		return fmt.Errorf("%w: guest keyed execution completion unconfirmed", errs.ErrUnknown)
-	}
-	if result["result_state"] != "completed" {
-		return fmt.Errorf("%w: guest keyed execution omitted durable completion", errs.ErrUnknown)
+		return fmt.Errorf("%w: guest execution completion unconfirmed", errs.ErrUnknown)
 	}
 	code, ok := result["exit_code"].(float64)
 	if !ok {
-		return fmt.Errorf("%w: guest keyed execution omitted exit status", errs.ErrUnknown)
+		return fmt.Errorf("%w: guest execution omitted exit status", errs.ErrUnknown)
 	}
 	if code != 0 {
 		return errors.New("guest warmup failed")

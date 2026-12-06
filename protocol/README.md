@@ -4,15 +4,14 @@ Go wire types and framing helpers live directly in `protocol/` (`package protoco
 
 ## Transport and authorization
 
-Management listeners use AF_VSOCK exclusively, reject peers other than host CID 2, and do not require a guest NIC. Host Cloud Hypervisor UDS clients issue `CONNECT <port>\n` and consume its `OK <port>\n` before speaking this protocol.
+Management listeners use AF_VSOCK exclusively, reject peers other than host CID 2, and do not require a guest NIC. Host Cloud Hypervisor UDS clients issue `CONNECT <port>\n` and consume its `OK <host_local_port>\n` before speaking this protocol.
 
 | Guest port | Caller | Allowed methods |
 |---|---|---|
-| 2046 | sandboxd administration, never exposed through tenant relay | `activate`, `quiesce`, `prepare_template` |
-| 2047 | engine | `ping`, `reseed`, `clock_sync` |
-| 2048 | authenticated sandboxd tenant byte relay | Workload methods below; rejects all system/admin methods |
+| 2046 | Haven / Loom host control, never exposed through tenant relay | `ping`, `reseed`, `clock_sync`, `activate`, `quiesce`, `prepare_template` |
+| 2048 | Authenticated Haven tenant byte relay | Workload methods below; rejects all control methods |
 
-CID 2 identifies the host, not individual host applications. Host permissions on the per-VM UDS are authoritative. sandboxd must relay tenant traffic only to 2048 and must not permit a user-selected vsock port. Workload commands run with UID/GID 1000 by default, cleared supplementary groups and `PR_SET_NO_NEW_PRIVS`; the production binary refuses workload UID or GID zero. Workload filesystem path resolution and mutations run with the workload's filesystem credentials. These restrictions protect privileged agent configuration inside the guest; the VM and host relay remain the tenant isolation boundary.
+CID 2 identifies the host, not individual host applications. Host permissions on the per-VM UDS are authoritative. Haven must relay tenant traffic only to 2048 and must not permit a user-selected vsock port. Workload commands run with UID/GID 1000 by default, cleared supplementary groups and `PR_SET_NO_NEW_PRIVS`; the production binary refuses workload UID or GID zero. Workload filesystem path resolution and mutations run with the workload's filesystem credentials. These restrictions protect privileged agent configuration inside the guest; the VM and host relay remain the tenant isolation boundary.
 
 Every message is:
 
@@ -20,7 +19,7 @@ Every message is:
 [u32 big-endian total length][u32 big-endian header length][UTF-8 JSON header][raw binary data]
 ```
 
-Total length must be 4..8,388,608 inclusive (`4 + len(header) + len(data)`). `header` is a UTF-8 JSON object containing `{id, method?, params?, eof?, error?}` and `data` carries raw unencoded binary bytes directly after the header. A partial prefix/payload, invalid length or JSON, invalid identity or continuation, duplicate active request ID, or stalled input terminates the connection. EOF between messages closes the connection and cancels its foreground RPCs. Request/response bytes use the same Frame schema:
+Total length must be 6..8,388,608 inclusive (`4 + len(header) + len(data)`). `header` is a UTF-8 JSON object containing `{id, method?, params?, eof?, error?}` and `data` carries raw unencoded binary bytes directly after the header. A partial prefix/payload, invalid length or JSON, invalid identity or continuation, duplicate active request ID, or stalled input terminates the connection. EOF between messages closes the connection and cancels its foreground RPCs. Request/response bytes use the same Frame schema:
 
 | Field | Meaning |
 |---|---|
@@ -35,14 +34,11 @@ Integers supplied in `params` must be nonnegative exact integers <=2^53-1. Large
 
 Ordinary calls set request `eof=true`. Streaming input starts with `eof=false`, then sends `{id, method:"", data, eof}` chunks of at most 65,536 bytes until `eof=true`. Continuations cannot carry params. Initial data may occupy the full permitted frame. Request EOF does not close the shared transport. Responses interleave by ID, allowing 16 concurrent RPCs per connection and unlimited sequential calls. Except forwarding, the final response has `eof=true`, no data, and completion params; prior frames have `eof=false`. A failed mutation can have committed before response loss; do not automatically retry exec or non-idempotent mutations. IDs provide active-call correlation, not durable execution deduplication.
 
-Limits: 64 workload connections, 8 system and 8 admin connections with separate admission budgets; 128 workload RPCs and 32 control RPCs globally; 8 queued response frames per connection and 8 input chunks per RPC; 30-second output-stall timeout; 60-second streaming-input idle timeout. Slow readers backpressure foreground output; a stalled or disconnected reader cancels its connection and kills foreground process groups. System capacity is separate from tenant capacity. No arbitrary command output is logged by the agent itself.
+Limits: 64 workload connections and 16 control connections with separate admission budgets; 128 workload RPCs and 32 control RPCs globally; 8 queued response frames per connection and 8 input chunks per RPC; 30-second output-stall timeout; 60-second streaming-input idle timeout. Slow readers backpressure foreground output; a stalled or disconnected reader cancels its connection and kills foreground process groups. Control capacity is separate from tenant capacity. No arbitrary command output is logged by the agent itself.
 
 ### Structured failures
 
-Every failed RPC terminal frame retains a nonempty `error` and carries
-`params.error_code`, on all three portals and on raw-forward setup failures.
-Malformed transport/continuation frames can instead close the connection without
-a reply. The protobuf schema and field numbers are unchanged.
+Every failed RPC terminal frame retains a nonempty `error` and carries `params.error_code`, on both portals and on raw-forward setup failures. Malformed transport/continuation frames can instead close the connection without a reply.
 
 | `error_code` | Caller action |
 |---|---|
@@ -51,38 +47,26 @@ a reply. The protobuf schema and field numbers are unchanged.
 | `conflict` | Resolve incompatible current state, such as an exited process or cross-filesystem rename |
 | `resource_exhausted` | Reduce usage or transfer size before retrying admission |
 | `quiesced` | Drain existing work or await host-authorized activation before retrying |
-| `unauthorized` | Use the correct portal/authority; private agent state is never exposed by filesystem RPC |
+| `unauthorized` | Use the correct portal/authority |
 | `internal` | Unclassified I/O, syscall or internal failure; inspect diagnostics rather than assuming no side effects |
-| `exec_in_progress`, `exec_key_conflict`, `exec_ledger_capacity_exhausted`, `result_unknown` | Preserve the keyed-exec rules in the [guest contract](../guest/README.md#durable-keyed-exec) |
 
-`error` is a human diagnostic containing operation/target context and
-`file:line:column` locations, not a machine-parsing contract. Diagnostic context
-does not dump command text, environment values or exec keys. The SDK returns a
-plain Go error and retains `error_code` and `result_state` in the returned params;
-there is no separate Go RPC error hierarchy. Terminal result params are returned even on failure:
-in particular, `tree_push` postcommit failures retain all commit/durability and
-cleanup fields alongside `error_code`. Neither classification nor an internal
-error authorizes automatic replay of an uncertain mutation.
+`error` is a human diagnostic containing operation/target context and `file:line:column` locations, not a machine-parsing contract. Diagnostic context does not dump command text or environment values. The SDK returns a plain Go error and retains `error_code` in the returned params; there is no separate Go RPC error hierarchy.
 
-The Go host control client returns ordinary Go errors. Haven interprets explicit
-control-result params where admission needs to distinguish conflict, capacity or
-manual recovery; these are standard `errors.New` sentinels wrapped by
-`fmt.Errorf`, not Loom error types. Missing management resources never become
-tenant-resource 404s. Private guest diagnostics are excluded from host control
-errors. Missing, unknown or internal keyed-exec failures retain the original
-identity and remain unconfirmed; they never authorize a replacement key.
+The Go host control client returns ordinary Go errors and maps structured codes (`conflict`/`quiesced`, `resource_exhausted`, `not_found`, `invalid` on `exec`) onto `internal/errs` sentinels. Missing management resources never become tenant-resource 404s. Private guest diagnostics are excluded from host control errors.
 
-## System methods (2047)
+## Control methods (2046)
+
+### System lifecycle
 
 | Method | Request | Terminal params |
 |---|---|---|
-| `ping` | `{}` | `{protocol:1, service:"sandbox-agent", portal:"system"}` |
+| `ping` | `{}` | `{protocol:1, service:"sandbox-agent", portal:"control"}` |
 | `reseed` | `{}`, `data`: 32..4096 bytes of fresh host entropy | `{entropy_bytes:number, reseed_ioctl:bool}` |
 | `clock_sync` | `{unix_seconds:number, nanoseconds:number}`; nanos <1e9 | `{}` |
 
 Reseed uses `RNDADDENTROPY` on `/dev/urandom` and `RNDRESEEDCRNG`. Only ENOTTY from the latter is treated as an older kernel without that ioctl and explicitly returns `reseed_ioctl:false`; other errors fail. It never changes machine-id or user-space RNG state. Clock sync calls `clock_settime(CLOCK_REALTIME)`. Missing device access/capabilities fail; these methods never shell out and never synthesize success.
 
-## Administration methods (2046)
+### Sandbox administration
 
 `activate` params: `{sandbox_id:string, hostname?:string, reset_identity?:bool, env?:object<string,string>, network:"none"|"proxy"|"direct", ca_pem?:string}`. Returns `{sandbox_id, network, identity_reset}`.
 
@@ -128,37 +112,26 @@ PTY input uses the same continuation frames. Input EOF writes terminal VEOF (Ctr
 
 `exec {session_id,command,cwd?,env?}` serializes commands into that existing shell, preserving shell variables, functions and cwd. It streams stdout/stderr and returns `{exit_code,process_id:"session:<session_id>",session_id}`. It does not accept argv, detach, or stdin data. Completion travels over reserved shell fd 3, independently of command stdout/stderr. Commands that close/repurpose fd 3, replace/exit the shell, or corrupt its parser can terminate the session; disconnect/error/timeout kills the shell group and removes the session. Claim env is refreshed on each command; session_create env supplies persistent defaults, and per-exec env overrides apply for that command. Managed exports omitted by a later command are unset. Shell-assigned variables outside those managed keys persist. Output from background jobs may appear in later commands; use detached exec for independent tracked jobs. Continuous output after completion is capped by the five-minute command timeout.
 
-### Files and directory trees
+### Files
 
-Paths must be absolute. Workload filesystem permissions apply, including symlink traversal permissions. `fs_stat` reports symlink metadata without following the final symlink. `fs_write`/replace overwrite the final directory entry by rename rather than following a final symlink. No operation grants root filesystem authority to a tenant. Completion after rename may still fail on directory fsync; a lost/error response is not evidence that nothing changed.
+Paths must be absolute and contain no `..` parent traversal. Workload filesystem permissions apply, including symlink traversal permissions. `fs_stat` reports symlink metadata without following the final symlink. `fs_write` overwrites the final directory entry by rename rather than following a final symlink. No operation grants root filesystem authority to a tenant. Completion after rename may still fail on directory fsync; a lost/error response is not evidence that nothing changed.
 
 | Method | Request params/data | Events / terminal params |
 |---|---|---|
 | `fs_read` | `{path,offset?:number,length?:number}` | 64 KiB data chunks `{offset:decimal_string}`, final `{bytes:decimal_string}` |
 | `fs_write` | `{path,mode?:number}`, input data stream, <=1 GiB total; default mode 0600 | Same-directory temp file, full EOF then fsync+rename+directory fsync; final `{bytes:decimal_string}`; interrupted uploads discard staging |
 | `fs_stat` | `{path}` | `{path,size:decimal_string,mode,uid,gid,mtime_seconds,directory,symlink}` |
-| `fs_list` | `{path}` | `{entries:[stat_result]}`; max 10,000 entries /4 MiB JSON-shaped metadata, otherwise explicit error/use find |
+| `fs_list` | `{path}` | `{entries:[stat_result]}`; max 10,000 entries / 4 MiB JSON-shaped metadata |
 | `fs_mkdir` | `{path}` | Recursive mkdir, `{}` |
 | `fs_rm` | `{path}` | Recursive directory removal or unlink for other entries, `{}` |
 | `fs_rename` | `{path,destination:absolute_string}` | Native rename and both parent directory syncs, `{}`; cross-filesystem failure propagates |
-| `fs_find` | `{path,name?:string}` | Incremental stat events whose basename contains literal name; does not follow directory symlinks, max 100,000 visited entries; final `{}` |
-| `fs_replace` | `{path,find:nonempty_string,replace:string}` | Literal all-occurrence replacement, regular UTF-8 files/input/output <=8 MiB; atomic replacement preserves permission bits excluding special bits; final `{replacements:number}` |
-| `fs_watch` | `{path}` | Installs native nonrecursive inotify watch before `{ready:true}`, then `{mask:number,cookie:number,name:string}` events. Queue overflow returns terminal error requiring rescan. Watch removal emits final `{removed:true}`. Close connection to cancel. |
-| `tree_pull` | `{path}` directory | Uncompressed tar data chunks then `{}`; spools to disk, bounded at 1 GiB archive /100,000 entries |
-| `tree_push` | `{path}` directory destination, tar input stream | Copies existing tree to same-filesystem staging, extracts archive there, syncs staged files/directories, then atomically swaps destination via renameat2(RENAME_EXCHANGE), or renames a new tree; terminal params independently report commit, publication durability and cleanup as below |
-
-After rename, `tree_push` terminal params contain `committed:true`, `publication_durable:bool`, `cleanup_complete:bool`, and `cleanup_required:bool` (the inverse of `cleanup_complete`). Ordinary success has all of the first three fields true and `cleanup_required:false`. If publication-directory fsync succeeds but cleanup fails, the frame still succeeds with `publication_durable:true`, `cleanup_complete:false`, `cleanup_required:true`, `cleanup_name:string`, and `cleanup_reason:"old_tree_cleanup_failed"`. `cleanup_name` is only a basename within this destination's pinned parent; it identifies remaining old-tree data, which may already be partly removed.
-
-If publication-directory fsync fails after rename, the terminal frame has a nonempty `error` **and** these result params: `committed:true`, `publication_durable:false`. The error remains a failure for existing clients; the params describe the mutation that already happened, not a successful durable publication. An exchanged old tree is retained without attempting cleanup, with `cleanup_complete:false`, `cleanup_required:true`, `cleanup_name`, and `cleanup_reason:"publication_sync_failed_cleanup_not_attempted"`. A newly created destination has no old tree, so its cleanup is complete even if publication sync fails. No automatic rollback/exchange or archive retry occurs. Before rename, failures retain the ordinary error frame and leave the destination unchanged. Pending cleanup requires caller-authorized inspection/removal of only the reported old-tree basename in the verified parent, with writers isolated; the agent does not escalate to root or run background garbage collection. `cleanup_complete` reports observed removal, not crash durability of that removal.
-
-Tree push merges archive entries into a staged copy of the old tree; unmentioned paths are retained. Existing/new tree support regular files and directories, not symlinks, hardlinks or special entries. Absolute/parent-traversing archive names and privileged mode bits are rejected. Archive bytes and staged expanded bytes are each bounded at 1 GiB, entries at 100,000 (including existing-tree entries). Extraction uses the maintained tar crate's containment checks. Failure/disconnect before the commit leaves the destination unchanged; a post-commit fsync failure is reported with the new tree possibly visible. Concurrent external filesystem writers are not transactionally merged; callers must serialize modifications to a destination tree. Filesystems lacking atomic rename exchange explicitly fail an existing-tree update. File/tree spools consume guest disk, and disk-full errors propagate. No protocol implementation claims quota enforcement beyond these transfer limits.
 
 ### Raw port forwarding
 
-`port_forward {port:number}` requires a **fresh exclusive workload connection**, valid loopback port 1..65535, and empty request data. The agent connects to `127.0.0.1:<port>`, replies with one Frame `{id,method:"port_forward",params:{ready:true},eof:false}`, then switches the whole connection to **raw bytes** in both directions. No additional protobuf frames, including final frames, occur after ready. Client and server TCP/vsock FINs independently half-close each direction; the reverse direction remains open until its own EOF. Setup failure is a normal terminal error Frame followed by connection close. Request `eof` has no raw-stream half-close meaning; use the transport's write shutdown after ready. Regular multiplexed connections reject a subsequent port_forward request. This works in none/proxy/direct network modes and does not depend on NIC access.
+`port_forward {port:number}` requires a **fresh exclusive workload connection**, valid loopback port 1..65535, and empty request data. The agent connects to `127.0.0.1:<port>`, replies with one Frame `{id,method:"port_forward",params:{ready:true},eof:false}`, then switches the whole connection to **raw bytes** in both directions. No additional frames, including final frames, occur after ready. Client and server TCP/vsock FINs independently half-close each direction; the reverse direction remains open until its own EOF. Setup failure is a normal terminal error Frame followed by connection close. Request `eof` has no raw-stream half-close meaning; use the transport's write shutdown after ready. Regular multiplexed connections reject a subsequent port_forward request. This works in none/proxy/direct network modes and does not depend on NIC access.
 
-## Verification and remaining integration work
+## Verification
 
-`cargo test --manifest-path guest/agent/Cargo.toml` exercises protobuf bounds/golden bytes, UnixStream multiplexing/portal rejection, env replacement, output streaming, disconnection cleanup, bounded detached logs, real shell state, actual PTYs/resize, file rollback/watch and raw half-close forwarding. `cargo test --manifest-path guest/init/Cargo.toml` checks serial-role discovery and unprivileged PID-1 refusal. `go test ./protocol/...` checks generated types/framing, short writers, invalid/truncated sizes and the same Rust/Go golden bytes.
+`cargo test --locked --workspace` exercises framing bounds/golden bytes, UnixStream multiplexing/portal rejection, env replacement, output streaming, disconnection cleanup, bounded detached logs, real shell state, actual PTYs/resize, atomic file rollback, FIFO nonblocking rejection, raw half-close forwarding, and `sandbox-init` serial-role discovery. `go test ./protocol/...` checks Go framing, short writers, invalid/truncated sizes, and the same Rust/Go golden bytes.
 
-Real AF_VSOCK peer-CID enforcement, privileged entropy/clock/hostname changes, complete initramfs mounting/switch_root, actual EROFS multi-device mapping, systemd boot and snapshot/resume require a Linux VM test environment. Unit tests do not fake these successes. See `guest/README.md` for boot/image/build requirements and concrete limitations.
+Real AF_VSOCK peer-CID enforcement, privileged entropy/clock/hostname changes, complete initramfs mounting/switch_root, actual EROFS multi-device mapping, systemd boot and snapshot/resume require a Linux VM test environment. See `guest/README.md` for boot/image/build requirements and concrete limitations.

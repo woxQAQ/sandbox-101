@@ -45,7 +45,7 @@ func (g *Guest) PrepareTemplate(_ context.Context, resource loomtypes.Resource) 
 	return g.effect("prepare", resource)
 }
 
-func (g *Guest) Exec(_ context.Context, resource loomtypes.Resource, _, command string) error {
+func (g *Guest) Exec(_ context.Context, resource loomtypes.Resource, command string) error {
 	if err := g.effect("exec", resource); err != nil {
 		return err
 	}

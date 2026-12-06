@@ -49,6 +49,6 @@
 
 ## 原始协议、SDK 与配额
 
-- **Workload 协议**：`Connection: Upgrade` / `Upgrade: sandbox-v1`，四字节大端长度前缀 protobuf，最大帧 8 MiB、chunk 64 KiB，支持 keyed exec、PTY、文件树与 port forward；详见 [Protocol](../protocol/README.md) 与 [Guest](../guest/README.md)。
+- **Workload 协议**：`Connection: Upgrade` / `Upgrade: sandbox-v1`，长度前缀 JSON + 二进制帧，最大帧 8 MiB、chunk 64 KiB，支持 exec、持久 shell session、PTY、基础文件操作与 port forward；详见 [Protocol](../protocol/README.md) 与 [Guest](../guest/README.md)。
 - **配额计算**：租户已用 slot 为活跃 `sandboxes` 数量，已用存储为活跃 `sandboxes.disk_mib` 之和加上活跃 `snapshots.storage_mib` 之和。
 - **Egress 与 Preview**：详见 [Egress](../internal/egress/README.md)。每次 Preview 请求通过 `auto_renew` 至多续租一次（可由 `Sandbox.ConfigRevision` 精确观测）。

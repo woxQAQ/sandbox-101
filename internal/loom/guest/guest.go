@@ -10,14 +10,13 @@ import (
 	"github.com/woxQAQ/haven/protocol"
 )
 
-// Guest vsock portal ports matching guest/agent/src/server.rs.
+// Guest vsock portal ports matching guest/agent/src/main.rs.
 const (
-	portAdmin    = 2046
-	portSystem   = 2047
+	portControl  = 2046
 	portWorkload = 2048
 )
 
-// SystemAgent verifies the System portal on the explicit vsock endpoint. On
+// SystemAgent verifies the Control portal on the explicit vsock endpoint. On
 // restore it also reseeds the kernel and synchronizes time before returning.
 func SystemAgent(ctx context.Context, socket, instance string, restore bool) error {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
@@ -30,7 +29,7 @@ func SystemAgent(ctx context.Context, socket, instance string, restore bool) err
 			// CH exposes its Unix socket before the guest has a listener. A
 			// rejected CONNECT closes that connection; retry only this setup,
 			// before sending a control request or accepting any reply.
-			conn, err = dial(attempt, socket, portSystem)
+			conn, err = dial(attempt, socket, portControl)
 			stop()
 			if err == nil {
 				break
@@ -72,8 +71,8 @@ func SystemAgent(ctx context.Context, socket, instance string, restore bool) err
 			return fmt.Errorf("agent %s: %s", method, frame.Error)
 		}
 		if method == "ping" {
-			if frame.Params == nil || frame.Params["protocol"] != float64(1) || frame.Params["portal"] != "system" {
-				return fmt.Errorf("incompatible system agent portal")
+			if frame.Params == nil || frame.Params["protocol"] != float64(1) || frame.Params["portal"] != "control" {
+				return fmt.Errorf("incompatible control agent portal")
 			}
 		}
 		return nil

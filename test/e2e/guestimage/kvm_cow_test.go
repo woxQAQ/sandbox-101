@@ -23,13 +23,11 @@ import (
 
 // TestGuestOCIFileViewAndCOW runs the pinned Cloud Hypervisor VMM and guest
 // independently of Loom's privileged launcher and Haven daemon. It proves guest
-// file views (xattr/ACL/caps/hardlinks), RPC, tree roundtrip, and COW restore.
+// file views (xattr/ACL/caps/hardlinks), RPC, binary file roundtrip, and COW restore.
 //
 //nolint:staticcheck // Binary OCI xattrs intentionally use archive/tar's retained encoding.
 func TestGuestOCIFileViewAndCOW(t *testing.T) {
-	if os.Getuid() == 0 {
-		t.Fatal("run this standalone guest image test as an unprivileged device-authorized user")
-	}
+	oci.RequireEROFS(t)
 	hypervisor := guestimage.RequiredInput(t, "SANDBOX_GUEST_HYPERVISOR")
 	kernel := guestimage.RequiredInput(t, "SANDBOX_GUEST_KERNEL")
 	guestDir := guestimage.RequiredInput(t, "SANDBOX_GUEST_DIR")
@@ -101,6 +99,9 @@ func TestGuestOCIFileViewAndCOW(t *testing.T) {
 		erofs.MergedOCIEROFSLayout,
 	} {
 		t.Run(materialization, func(t *testing.T) {
+			if materialization == erofs.MergedOCIEROFSLayout {
+				oci.RequireMergedOCI(t)
+			}
 			dir := filepath.Join(run, materialization)
 			if err := os.Mkdir(dir, 0o700); err != nil {
 				t.Fatal(err)
@@ -246,7 +247,7 @@ func TestGuestOCIFileViewAndCOW(t *testing.T) {
 `
 			}
 			vm.Exec(t, fileViewChecks)
-			vm.TreeRoundtrip(t)
+			vm.FileRoundtrip(t)
 			vm.Exec(t, "printf 'original' > /workspace/branch; sync")
 			capture := vm.Capture(t, upper, "first")
 			clone := guestimage.RestoreVM(t, hypervisor, filepath.Join(dir, "clone"), capture)

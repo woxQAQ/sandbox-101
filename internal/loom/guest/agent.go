@@ -29,19 +29,17 @@ type Agent interface {
 	// traffic and must not be activated.
 	Info(ctx context.Context, resource loomtypes.Resource) error
 	// Activate delivers sandbox identity, hostname, environment, network mode
-	// and egress CA to the Admin portal. ResetIdentity asks the guest to
+	// and egress CA to the Control portal. ResetIdentity asks the guest to
 	// regenerate machine identity for a forked branch.
 	Activate(ctx context.Context, resource loomtypes.Resource, activation Activation) error
-	// PrepareTemplate asks the Admin portal to quiesce for template capture.
+	// PrepareTemplate asks the Control portal to quiesce for template capture.
 	// The guest must explicitly confirm both prepared and quiescent state;
 	// without that confirmation the capture must not proceed.
 	PrepareTemplate(ctx context.Context, resource loomtypes.Resource) error
-	// Exec runs one keyed warmup command on the Workload portal. While the
-	// command runs, a duplicate receives exec_in_progress (conflict). Retry
-	// with the same execKey and command to read its recorded exit status.
-	// Exit status zero confirms success. A recorded nonzero status fails the
-	// warmup. Missing completion evidence or exit status yields ErrUnknown.
-	Exec(ctx context.Context, resource loomtypes.Resource, execKey, command string) error
+	// Exec runs one warmup command on the Workload portal. Exit status zero
+	// confirms success; a nonzero exit fails the warmup, and a missing exit
+	// status yields ErrUnknown.
+	Exec(ctx context.Context, resource loomtypes.Resource, command string) error
 	// Connect opens a raw stream to the Workload portal of the candidate
 	// resource. On success the caller owns the connection and must close it.
 	Connect(ctx context.Context, resource loomtypes.Resource) (net.Conn, error)

@@ -80,7 +80,7 @@ type Backend interface {
 	Launch(ctx context.Context, resource Resource, restore bool) error
 	// Boot boots the prepared VM or resumes its restored state.
 	Boot(ctx context.Context, resource Resource, restore bool) error
-	// Agent performs System portal initialization for the booted instance.
+	// Agent performs Control portal initialization for the booted instance.
 	Agent(ctx context.Context, resource Resource, restore bool) error
 	// Stop proves this exact process before signaling; sibling inventory is
 	// verified separately by Inspect before resource removal.

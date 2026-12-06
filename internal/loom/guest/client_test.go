@@ -19,9 +19,9 @@ import (
 	"github.com/woxQAQ/haven/protocol"
 )
 
-// Keep the control client's structured failure/keyed execution matrix at the
-// actual CH handshake and protobuf boundary, using only an owned Unix peer.
-func TestHavenGuestStructuredFailuresAndKeyedFence(t *testing.T) {
+// Keep the control client's structured failure matrix at the actual CH
+// handshake and wire frame boundary, using only an owned Unix peer.
+func TestHavenGuestStructuredFailures(t *testing.T) {
 	for _, scenario := range []struct {
 		method string
 		code   string
@@ -37,10 +37,9 @@ func TestHavenGuestStructuredFailuresAndKeyedFence(t *testing.T) {
 		{"info", "future_code", nil},
 		{"info", "", nil},
 		{"exec", "invalid", errs.ErrInvalid},
-		{"exec", "result_unknown", errs.ErrUnknown},
-		{"exec", "exec_in_progress", errs.ErrConflict},
-		{"exec", "exec_key_conflict", errs.ErrConflict},
-		{"exec", "exec_ledger_capacity_exhausted", errs.ErrExhausted},
+		{"exec", "conflict", errs.ErrConflict},
+		{"exec", "quiesced", errs.ErrConflict},
+		{"exec", "resource_exhausted", errs.ErrExhausted},
 		{"exec", "internal", errs.ErrUnknown},
 		{"exec", "future_code", errs.ErrUnknown},
 		{"exec", "", errs.ErrUnknown},
@@ -90,8 +89,8 @@ func TestHavenGuestStructuredFailuresAndKeyedFence(t *testing.T) {
 					if request.Method != scenario.method || request.ID == "" || !request.EOF {
 						return fmt.Errorf("invalid correlated control request")
 					}
-					if scenario.method == "exec" && (request.Params["exec_key"] != "same-key" || request.Params["command"] != "true") {
-						return fmt.Errorf("keyed execution identity changed")
+					if scenario.method == "exec" && request.Params["command"] != "true" {
+						return fmt.Errorf("unexpected exec command")
 					}
 					return protocol.WriteFrame(conn, &protocol.Frame{
 						ID:     request.ID,
@@ -113,7 +112,7 @@ func TestHavenGuestStructuredFailuresAndKeyedFence(t *testing.T) {
 			case "prepare_template":
 				err = client.PrepareTemplate(ctx, resource)
 			case "exec":
-				err = client.Exec(ctx, resource, "same-key", "true")
+				err = client.Exec(ctx, resource, "true")
 			}
 			if err == nil || strings.Contains(err.Error(), "system.rs") {
 				t.Fatalf("structured failure: %#v", err)

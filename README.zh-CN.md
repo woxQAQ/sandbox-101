@@ -4,7 +4,7 @@
 
 单宿主 microVM 引擎与 Sandbox 服务。整体职责见[资源架构](docs/architecture.md)和 [Sandbox 架构](docs/sandbox-architecture.md)，部署与组件契约从[文档索引](docs/README.md)进入。
 
-Haven 在唯一 SQLite 数据库中以资源状态机与后台 Reconciler 管理租户和资源生命周期，包括 golden 构建、warm pool、租约、休眠、checkpoint、fork、镜像、清理与实时配额聚合。Loom 接收明确对象，执行 Cloud Hypervisor、Linux 与文件系统效果，不维护控制数据库。`havenctl` 使用业务 HTTP；`havenctl admin` 使用同一 daemon 的私有管理 socket。Rust guest 将 System、Admin 和非特权 Workload RPC 分开；Rust PID 1 挂载 EROFS/ext4/OverlayFS 根文件系统后启动 systemd。
+Haven 在唯一 SQLite 数据库中以资源状态机与后台 Reconciler 管理租户和资源生命周期，包括 golden 构建、warm pool、租约、休眠、checkpoint、fork、镜像、清理与实时配额聚合。Loom 接收明确对象，执行 Cloud Hypervisor、Linux 与文件系统效果，不维护控制数据库。`havenctl` 使用业务 HTTP；`havenctl admin` 使用同一 daemon 的私有管理 socket。Rust guest 将 Control（2046）和非特权 Workload（2048）RPC 分开；Rust PID 1 挂载 EROFS/ext4/OverlayFS 根文件系统后启动 systemd。
 
 ## Workspace
 
@@ -14,7 +14,7 @@ Haven 在唯一 SQLite 数据库中以资源状态机与后台 Reconciler 管理
 |---|---|
 | `cmd/{haven,havenctl}` | daemon 入口（含配置、flag 与 `slog` 初始化）与业务/管理 CLI（含严格 JSON 文件读写） |
 | `internal/{api,application,auth,tenant,store,sandbox,image,gc,dataplane,egress,config,errs,fsutil,syncutil,unixsock}` | Haven 控制面：HTTP/UDS adapters、SQLite 与凭据存储、资源生命周期与 Reconciler、GC、egress 代理 |
-| `internal/loom/{types,storage,erofs,guest,net,ch}` | 明确宿主效果：强类型 Cloud Hypervisor 客户端与 cgroup v2 launcher（`ch`）、原生 netlink/nftables 网络与策略（`net`）、OCI/EROFS 物化（`erofs`）、统一 Admin/System/Workload vsock 客户端（`guest`）及产物存储（`storage`） |
+| `internal/loom/{types,storage,erofs,guest,net,ch}` | 明确宿主效果：强类型 Cloud Hypervisor 客户端与 cgroup v2 launcher（`ch`）、原生 netlink/nftables 网络与策略（`net`）、OCI/EROFS 物化（`erofs`）、统一 Control/Workload vsock 客户端（`guest`）及产物存储（`storage`） |
 | `guest/` | Rust guest 二进制（`agent/`、`init/`、`systemd/`） |
 | `image/` | Guest VM 镜像构建文件（`Dockerfile`）与内核配置基线（`kernel.config`） |
 | `protocol/` | 长度前缀 JSON+二进制 guest wire 帧编解码（`package protocol`） |
@@ -84,7 +84,6 @@ native、跨 UID 或 VM 验证前，先阅读[测试输入与 runner 边界](scr
 ```nu
 # L2 · 内核/权限边界测试（不启动 Haven daemon，不启动 VM）
 just kernel-capture-isolation
-just kernel-guest-fs
 just kernel-host-policy
 
 # L4 · 真实 KVM / Cloud Hypervisor E2E 套件
@@ -97,7 +96,6 @@ with-env {SANDBOX_RUNTIME_IO_MAX: $env.HAVEN_IO_MAX} {
 | 入口 | 层次 | 实际运行的场景 |
 |---|---|---|
 | `kernel-capture-isolation` | L2 内核边界 | 在独立 user/mount/PID namespace 内验证跨 UID 快照捕获隔离 |
-| `kernel-guest-fs` | L2 内核边界 | 在独立 user/mount/PID namespace 内验证 guest agent 跨 UID 文件系统隔离 |
 | `kernel-host-policy` | L2 内核边界 | 在委派的 user systemd cgroup 与独立 netns 内验证网络策略与资源硬限 |
 | `e2e-guest-image` | L4 真实 KVM E2E | `test/e2e/guestimage/`：用 Cloud Hypervisor 启动两种 OCI 布局，检查 guest 文件视图、元数据和快照恢复 COW |
 | `e2e-runtime` | L4 真实 KVM E2E | `test/e2e/runtime/`：启动私有 Haven，验证 SIGKILL 存活接管、完整生命周期、warm pool 复用、direct TAP TCP 与 HTTPS proxy 凭据注入 |
@@ -111,4 +109,4 @@ with-env {SANDBOX_RUNTIME_IO_MAX: $env.HAVEN_IO_MAX} {
 
 离线元数据备份经独占 writer lock 生成 SQLite 快照（`haven.db`）和带 SHA-256 校验和的清单；磁盘与 RAM 单独备份。GC 对标记为 `deleting` 或无引用的产物在核验无活跃进程、路径位于受控根目录内且无 symlink 逃逸后幂等清理。
 
-`none`/`proxy` 网络保持 NIC off；`direct` 在开启前核验绑定实例的 IPv4 CIDR/flow 策略。hostname 过滤和凭据注入需 `proxy`，出网凭据真值仅存节点私有 `credentials/secrets/` 目录（绝不入 SQLite、备份或 guest），按不可变版本 ID 引用。Preview 使用签名 path，没有每 sandbox 独立浏览器 origin。递归文件 watch、跨节点恢复、远端快照归档与 gossip placement 尚未实现。详细边界见[控制契约](docs/haven-control.md)与 [Sandbox 契约](docs/sandbox-api.md)。
+`none`/`proxy` 网络保持 NIC off；`direct` 在开启前核验绑定实例的 IPv4 CIDR/flow 策略。hostname 过滤和凭据注入需 `proxy`，出网凭据真值仅存节点私有 `credentials/secrets/` 目录（绝不入 SQLite、备份或 guest），按不可变版本 ID 引用。Preview 使用签名 path，没有每 sandbox 独立浏览器 origin。文件 watch、跨节点恢复、远端快照归档与 gossip placement 尚未实现。详细边界见[控制契约](docs/haven-control.md)与 [Sandbox 契约](docs/sandbox-api.md)。

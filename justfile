@@ -12,6 +12,11 @@ build:
     go build -o '{{root}}/bin/havenctl' ./cmd/havenctl
     cargo build --locked --workspace
 
+# Remove local build binaries, Rust target outputs, test/packaging artifacts, and profile files.
+clean:
+    rm -rf -- '{{root}}/bin' '{{root}}/build' '{{root}}/target'
+    (rg --files --no-ignore -g '*.prof' -g '!references/**' -g '!third_party/**' -0 . || [ $? -eq 1 ]) | xargs -0 -r rm -f --
+
 # Run Go, tools, and Rust unit/component tests.
 test:
     go test ./... -count=1 -timeout=2m
@@ -98,10 +103,6 @@ image tag="haven-guest:local" boot_image="haven-guest-boot:local":
 # Exercise cross-UID snapshot capture isolation in fresh namespaces.
 kernel-capture-isolation:
     bash scripts/run-capture-isolation.sh
-
-# Exercise cross-UID guest agent filesystem isolation in fresh namespaces.
-kernel-guest-fs:
-    bash scripts/run-guest-fs-isolation.sh
 
 # Exercise Linux network policy and cgroup limits in delegated namespaces.
 kernel-host-policy artifacts_dir=(root / "build/host-policy"):

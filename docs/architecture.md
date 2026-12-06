@@ -11,8 +11,8 @@ flowchart LR
     H --> D[(唯一 SQLite / 凭据目录)]
     H --> L[internal/loom 显式宿主效果]
     L --> V[Cloud Hypervisor / netlink+nftables / EROFS]
-    H --> A[Admin 与 Workload 接纳]
-    L --> S[System 协作]
+    H --> A[Control 与 Workload 接纳]
+    L --> C2[Control 协作]
 ```
 
 内部职责按无环 DAG 组织，`internal/application.App` 装配组件、启动对账并管理优雅关停顺序：
@@ -59,7 +59,7 @@ flowchart TD
 | Loom | 明确对象上的 prepare/launch/inspect/stop、capture/copy/hash/fsync/seal、restore COW 验证、network/nft、安全目录删除 |
 | Cloud Hypervisor | guest 执行、虚拟设备、pause/drain、机器状态保存与加载 |
 | sandbox-init | initramfs 内挂载 EROFS/ext4/OverlayFS，将 PID 1 交给 systemd |
-| sandbox-agent | System(2047) / Admin(2046) / Workload(2048) 三门户 RPC；guest 回复不证明可信 |
+| sandbox-agent | Control(2046) / Workload(2048) 双门户 RPC；guest 回复不证明可信 |
 | 宿主部署 | KVM 权限、存储/网络硬限额、cgroup parent、可信工具与宿主验收 |
 
 ## 持久化、崩溃恢复与安全边界
@@ -71,7 +71,7 @@ Haven 信任受自身 `flock` 与 `0700/0600` 权限保护的私有 SQLite 数�
 3. **外部进程与产物核验**：接管或终止 VMM 必须核对 PID + start_time + cgroup；`Inspect` 返回不确定错误（`ErrUnknown`）时不把活 VM 当死 VM 回收。镜像与快照落地经过 digest 校验、fsync 与原子 rename；restore/clone 启动及接管验证 `/proc/PID/maps` 的 writable-private COW 映射。
 4. **单对象隔离（Quarantine）**：若某台 VM 或 sandbox 在破坏性阶段留下不一致现场，仅将该对象标为 `quarantined` 阻止启动或接管，绝不阻断 daemon 启动或其他健康对象。
 5. **安全删除**：删除遵循「标记 `deleting` → 确认 VMM 已停且无活跃引用（含内存 `SnapshotPins`）→ 校验路径严格位于受控根目录且无 symlink 逃逸 → 幂等 `RemoveAll` → 删除 DB 行」。路径已不存在即视为删除完成。
-6. **网络与凭据边界**：新实例默认 NIC off；direct 模式严格遵循 off → install policy → Admin/Workload ready → on → final admission。第三方 secret 真值冻结在节点私有 `credentials/secrets/`，不入 SQLite、不进离线备份、不进 guest；configure 期间保持 `fenced=1` 阻断数据面，并撤销旧代理与活跃连接。
+6. **网络与凭据边界**：新实例默认 NIC off；direct 模式严格遵循 off → install policy → Control/Workload ready → on → final admission。第三方 secret 真值冻结在节点私有 `credentials/secrets/`，不入 SQLite、不进离线备份、不进 guest；configure 期间保持 `fenced=1` 阻断数据面，并撤销旧代理与活跃连接。
 
 ## 锁与生命周期
 

@@ -7,7 +7,7 @@ pub fn dispatch(frame: &Frame) -> Result<Frame> {
     let p = frame.params_json();
     match frame.method.as_str() {
         "ping" => Ok(frame.reply(
-            json!({"protocol":1,"service":"sandbox-agent","portal":"system"}),
+            json!({"protocol":1,"service":"sandbox-agent","portal":"control"}),
             vec![],
             true,
         )),
@@ -69,7 +69,7 @@ pub fn dispatch(frame: &Frame) -> Result<Frame> {
             }
             Ok(frame.reply(json!({}), vec![], true))
         }
-        _ => bail!(Unauthorized => "method is not authorized on system portal"),
+        _ => bail!(Unauthorized => "method is not authorized on control portal"),
     }
 }
 
@@ -90,7 +90,6 @@ pub async fn prepare_template(agent: &Arc<Agent>, frame: &Frame) -> Result<Frame
         Quiesced => "remove persistent sessions before preparing a template"
     );
     let mut activation = agent.activation.lock().await;
-    agent.ledger.set_identity("", true)?;
     activation.network = "none".into();
     activation.sandbox_id.clear();
     activation.generation += 1;
@@ -136,7 +135,6 @@ pub async fn activate(agent: &Arc<Agent>, frame: &Frame) -> Result<Frame> {
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
     let mut activation = agent.activation.lock().await;
-    agent.ledger.ensure_identity_switchable(id, false)?;
     // Validate inputs before mutating host-facing state so invalid requests do not corrupt activation.
     let ca = p.get("ca_pem").and_then(|v| v.as_str()).unwrap_or("");
     ensure!(ca.len() <= 128 * 1024, ResourceExhausted => "CA PEM exceeds 128 KiB");
@@ -196,7 +194,6 @@ pub async fn activate(agent: &Arc<Agent>, frame: &Frame) -> Result<Frame> {
         crate::fs::atomic_write(&ca_file, ca.as_bytes(), 0o644)?;
     }
     crate::fs::atomic_write(&agent.config.env_file, &serde_json::to_vec(&env)?, 0o600)?;
-    agent.ledger.set_identity(id, false)?;
     activation.sandbox_id = id.into();
     activation.network = network.into();
     agent

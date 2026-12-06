@@ -22,7 +22,7 @@
 | Haven 启动、配置、管理 UDS 与备份 | [Haven control](haven-control.md) |
 | Relay、CONNECT、SOCKS、凭据与代理资源限制 | [Egress](../internal/egress/README.md) |
 | RPC 编码、方法与权限门户 | [Protocol](../protocol/README.md) |
-| Guest 构建、根切换、exec ledger 与树传输 | [Guest](../guest/README.md) |
+| Guest 构建、根切换与 agent 契约 | [Guest](../guest/README.md) |
 | Haven 宿主部署、资源预算、密钥与恢复 | [Host](../deploy/host/README.md) |
 | 测试工具、输入材料与各 runner 范围 | [Scripts](../scripts/README.md) |
 | 历史测试使用的源码、材料和运行结果 | [历史验证记录](verification-history.md) |

@@ -4,7 +4,7 @@
 
 A single-host microVM engine and sandbox service implementing the [resource architecture](docs/architecture.md) and [sandbox architecture](docs/sandbox-architecture.md). Start with the [documentation index](docs/README.md) for contracts and deployment.
 
-Haven manages tenant and resource state in one SQLite database using a resource-centric state machine and background reconciler: golden builds, warm pools, leases, hibernation, checkpoints, fork, images, cleanup, and quota aggregation. Loom performs explicit Cloud Hypervisor, Linux, and filesystem effects without a control database. `havenctl` uses the business HTTP API; `havenctl admin` uses the same daemon's private management socket. The Rust guest separates System, Admin, and unprivileged Workload RPC; a small Rust PID 1 mounts the EROFS/ext4/OverlayFS root and execs systemd.
+Haven manages tenant and resource state in one SQLite database using a resource-centric state machine and background reconciler: golden builds, warm pools, leases, hibernation, checkpoints, fork, images, cleanup, and quota aggregation. Loom performs explicit Cloud Hypervisor, Linux, and filesystem effects without a control database. `havenctl` uses the business HTTP API; `havenctl admin` uses the same daemon's private management socket. The Rust guest separates Control (2046) and unprivileged Workload (2048) RPC; a small Rust PID 1 mounts the EROFS/ext4/OverlayFS root and execs systemd.
 
 ## Workspace
 
@@ -14,7 +14,7 @@ The repository is a single root Go module (`github.com/woxQAQ/haven`) plus an is
 |---|---|
 | `cmd/{haven,havenctl}` | Daemon entrypoint (config, flags, `slog` setup) and business/admin CLI (flags, strict JSON file I/O) |
 | `internal/{api,application,auth,tenant,store,sandbox,image,gc,dataplane,egress,config,errs,fsutil,syncutil,unixsock}` | Haven control plane: HTTP/UDS adapters, SQLite + credential store, resource lifecycle & reconciler, GC, egress proxy |
-| `internal/loom/{types,storage,erofs,guest,net,ch}` | Explicit host effects: typed Cloud Hypervisor client & cgroup v2 launcher (`ch`), native netlink/nftables networking (`net`), OCI/EROFS materialization (`erofs`), unified Admin/System/Workload vsock client (`guest`), and artifact storage (`storage`) |
+| `internal/loom/{types,storage,erofs,guest,net,ch}` | Explicit host effects: typed Cloud Hypervisor client & cgroup v2 launcher (`ch`), native netlink/nftables networking (`net`), OCI/EROFS materialization (`erofs`), unified Control/Workload vsock client (`guest`), and artifact storage (`storage`) |
 | `guest/` | Rust guest binaries (`agent/`, `init/`, `systemd/`) |
 | `image/` | Guest VM image build recipe (`Dockerfile`) and required Linux kernel config (`kernel.config`) |
 | `protocol/` | Length-prefixed JSON+binary guest wire frame codec (`package protocol`) |
@@ -84,7 +84,6 @@ Read [runner inputs and boundaries](scripts/README.md) before native, cross-UID,
 ```nu
 # L2 · Kernel / namespace boundary tests (no Haven daemon, no VM)
 just kernel-capture-isolation
-just kernel-guest-fs
 just kernel-host-policy
 
 # L4 · Real-KVM / Cloud Hypervisor E2E suites
@@ -94,7 +93,7 @@ with-env {SANDBOX_RUNTIME_IO_MAX: $env.HAVEN_IO_MAX} {
 }
 ```
 
-`kernel-capture-isolation`, `kernel-guest-fs`, and `kernel-host-policy` verify kernel-level isolation primitives (cross-UID capture, cross-UID guest agent filesystem, nftables/SNAT, and cgroup v2 hard limits) in fresh namespaces/delegated units without starting a VM. `e2e-guest-image` (`test/e2e/guestimage/`) boots both OCI layouts in Cloud Hypervisor and checks guest file metadata and snapshot COW recovery. `e2e-runtime` (`test/e2e/runtime/`) starts a private Haven daemon and exercises live restart adoption, full sandbox lifecycle, warm-pool reuse, direct virtio/TAP TCP, and HTTPS proxy + host-only secret injection. `just e2e-external` runs the sandbox lifecycle suite against a caller-provisioned deployment selected via `SANDBOX_E2E_*`. Missing required inputs fail the run. See [historical test results](docs/verification-history.md).
+`kernel-capture-isolation` and `kernel-host-policy` verify kernel-level isolation primitives (cross-UID capture, nftables/SNAT, and cgroup v2 hard limits) in fresh namespaces/delegated units without starting a VM. `e2e-guest-image` (`test/e2e/guestimage/`) boots both OCI layouts in Cloud Hypervisor and checks guest file metadata and snapshot COW recovery. `e2e-runtime` (`test/e2e/runtime/`) starts a private Haven daemon and exercises live restart adoption, full sandbox lifecycle, warm-pool reuse, direct virtio/TAP TCP, and HTTPS proxy + host-only secret injection. `just e2e-external` runs the sandbox lifecycle suite against a caller-provisioned deployment selected via `SANDBOX_E2E_*`. Missing required inputs fail the run. See [historical test results](docs/verification-history.md).
 
 ## Persistence and current boundaries
 
@@ -102,4 +101,4 @@ Mutating HTTP endpoints execute synchronously and return the resulting resource 
 
 Offline metadata backup takes an exclusive writer lock, snapshots SQLite (`haven.db`), and writes a manifest with SHA-256 digests. Resource disks and RAM are backed up separately. GC reclaims tombstoned (`deleting`) and unreferenced artifacts after verifying no live process or reference holds them and confirming controlled-root path confinement without symlink escape.
 
-Network `none`/`proxy` leaves the NIC off. `direct` mode verifies instance-bound IPv4 CIDR/flow rules before enabling the NIC; hostname filtering and credential injection require `proxy`. Secret values live only in the node-private `credentials/secrets/` directory (never in SQLite, backups, or the guest) and are referenced by immutable version ID. Preview uses signed paths without per-sandbox browser origins. Recursive file watch, cross-node recovery, remote snapshot archives, and gossip placement remain outside the implemented scope. See the [control contract](docs/haven-control.md) and [Sandbox contract](docs/sandbox-api.md).
+Network `none`/`proxy` leaves the NIC off. `direct` mode verifies instance-bound IPv4 CIDR/flow rules before enabling the NIC; hostname filtering and credential injection require `proxy`. Secret values live only in the node-private `credentials/secrets/` directory (never in SQLite, backups, or the guest) and are referenced by immutable version ID. Preview uses signed paths without per-sandbox browser origins. File watch, cross-node recovery, remote snapshot archives, and gossip placement remain outside the implemented scope. See the [control contract](docs/haven-control.md) and [Sandbox contract](docs/sandbox-api.md).

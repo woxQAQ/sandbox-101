@@ -3,11 +3,9 @@
 package guestimage
 
 import (
-	"archive/tar"
 	"bufio"
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -217,109 +215,24 @@ func (vm *GuestVM) Exec(t *testing.T, command string) {
 	t.Log(strings.TrimSpace(out))
 }
 
-// TreeRoundtrip pushes a rich PAX archive (hardlink, setid, symlinks, binary xattr)
-// into the guest, pulls it back, re-pushes it, and asserts bit-exact preservation.
-func (vm *GuestVM) TreeRoundtrip(t *testing.T) {
+// FileRoundtrip writes a multi-chunk binary file via fs_write and verifies
+// bit-exact preservation via fs_read.
+func (vm *GuestVM) FileRoundtrip(t *testing.T) {
 	t.Helper()
 	content := bytes.Repeat([]byte("binary\x00data\n"), 16384)
-	xattr := []byte("binary\x00attribute\n\xff")
-	mtime := time.Unix(1700000000, 123456789)
-	var archive bytes.Buffer
-	writer := tar.NewWriter(&archive)
-	for _, header := range []*tar.Header{
-		{Name: ".", Typeflag: tar.TypeDir, Mode: 0o750},
-		{Name: "alias", Typeflag: tar.TypeLink, Linkname: "file", Mode: 0o6751},
-		{
-			Name:     "file",
-			Typeflag: tar.TypeReg,
-			Size:     int64(len(content)),
-			Mode:     0o6751,
-			PAXRecords: map[string]string{
-				"LIBARCHIVE.xattr.user.fixture": base64.RawStdEncoding.EncodeToString(xattr),
-			},
-		},
-		{Name: "link", Typeflag: tar.TypeSymlink, Linkname: "file", Mode: 0o777},
-		{Name: "dangling", Typeflag: tar.TypeSymlink, Linkname: "missing", Mode: 0o777},
-	} {
-		header.Uid, header.Gid, header.ModTime, header.Format = 123, 456, mtime, tar.FormatPAX
-		if err := writer.WriteHeader(header); err != nil {
-			t.Fatal(err)
-		}
-		if header.Typeflag == tar.TypeReg {
-			if _, err := writer.Write(content); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
-	if err := writer.Close(); err != nil {
-		t.Fatal(err)
-	}
 	vm.RPC(t, Request{
 		Port:   2048,
-		Method: "tree_push",
-		Params: map[string]any{"path": "/workspace/tree-original"},
-		Data:   archive.Bytes(),
+		Method: "fs_write",
+		Params: map[string]any{"path": "/workspace/binary-roundtrip", "mode": 0o640},
+		Data:   content,
 	})
-	_, pulled := vm.RPC(t, Request{
-		Port:   2048,
-		Method: "tree_pull",
-		Params: map[string]any{"path": "/workspace/tree-original"},
-	})
-	reader := tar.NewReader(strings.NewReader(pulled))
-	found := false
-	for {
-		header, err := reader.Next()
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
-		if header.Typeflag == tar.TypeReg {
-			got, err := io.ReadAll(reader)
-			if err != nil || !bytes.Equal(got, content) || header.Uid != 1000 || header.Gid != 1000 ||
-				header.Mode != 0o6751 || !header.ModTime.Equal(mtime) {
-				t.Fatalf("actual guest tree metadata/content mismatch: %+v: %v", header, err)
-			}
-			found = true
-		}
-	}
-	if !found {
-		t.Fatal("actual guest pull omitted regular file")
-	}
-	vm.RPC(t, Request{
-		Port:   2048,
-		Method: "tree_push",
-		Params: map[string]any{"path": "/workspace/tree-copy"},
-		Data:   []byte(pulled),
-	})
-	vm.Exec(t, `set -eu
-export PATH=/bin
-for tree in /workspace/tree-original /workspace/tree-copy; do
-  [ "$(stat -c '%u:%g:%a' "$tree")" = '1000:1000:750' ]
-  [ "$(stat -c '%u:%g:%a' "$tree/file")" = '1000:1000:6751' ]
-  [ "$(stat -c %i "$tree/file")" = "$(stat -c %i "$tree/alias")" ]
-  [ "$(readlink "$tree/link")" = file ]
-  [ "$(readlink "$tree/dangling")" = missing ]
-  getfattr --only-values -n user.fixture "$tree/file" 2>/dev/null >"$tree/xattr-value"
-done
-printf 'guest-tree-roundtrip-ok\n'
-`)
-	_, copied := vm.RPC(t, Request{
+	_, got := vm.RPC(t, Request{
 		Port:   2048,
 		Method: "fs_read",
-		Params: map[string]any{"path": "/workspace/tree-copy/file"},
+		Params: map[string]any{"path": "/workspace/binary-roundtrip"},
 	})
-	if !bytes.Equal([]byte(copied), content) {
-		t.Fatal("binary file changed during guest tree roundtrip")
-	}
-	_, raw := vm.RPC(t, Request{
-		Port:   2048,
-		Method: "fs_read",
-		Params: map[string]any{"path": "/workspace/tree-copy/xattr-value"},
-	})
-	if !bytes.Equal([]byte(raw), xattr) {
-		t.Fatal("binary user xattr changed during guest tree roundtrip")
+	if !bytes.Equal([]byte(got), content) {
+		t.Fatal("binary file changed during guest fs_write/fs_read roundtrip")
 	}
 }
 

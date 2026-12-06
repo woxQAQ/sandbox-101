@@ -21,11 +21,9 @@ async fn main() -> Result<()> {
     let agent = Agent::new(Config {
         env_file: dir.join("sandbox.env"),
         machine_id: dir.join("machine-id"),
-        ledger_dir: dir.join("ledger"),
-        ledger_max_entries: sandbox_agent::ledger::MAX_ENTRIES,
         uid: unsafe { libc::geteuid() },
         gid: unsafe { libc::getegid() },
-    })?;
+    });
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     let mut reap = tokio::time::interval(Duration::from_secs(30));
     println!("ready {}", dir.join("workload.sock").display());

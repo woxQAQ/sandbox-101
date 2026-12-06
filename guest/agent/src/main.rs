@@ -32,20 +32,17 @@ async fn main() -> Result<()> {
         config.uid != 0 && config.gid != 0,
         "workloads must use an unprivileged uid and gid"
     );
-    let agent = Agent::new(config)?;
-    let admin = VsockListener::bind(VsockAddr::new(VMADDR_CID_ANY, 2046))?;
-    let system = VsockListener::bind(VsockAddr::new(VMADDR_CID_ANY, 2047))?;
+    let agent = Agent::new(config);
+    let control = VsockListener::bind(VsockAddr::new(VMADDR_CID_ANY, 2046))?;
     let workload = VsockListener::bind(VsockAddr::new(VMADDR_CID_ANY, 2048))?;
     let proxy_agent = agent.clone();
     let mut proxy = tokio::spawn(async move { sandbox_agent::proxy::listeners(proxy_agent).await });
     let connections = Arc::new(Semaphore::new(64));
-    let system_connections = Arc::new(Semaphore::new(8));
-    let admin_connections = Arc::new(Semaphore::new(8));
+    let control_connections = Arc::new(Semaphore::new(16));
     let mut reap = tokio::time::interval(Duration::from_secs(30));
     loop {
         let (stream, address, portal) = tokio::select! {
-            r=admin.accept()=>{let(s,a)=r?;(s,a,Portal::Admin)},
-            r=system.accept()=>{let(s,a)=r?;(s,a,Portal::System)},
+            r=control.accept()=>{let(s,a)=r?;(s,a,Portal::Control)},
             r=workload.accept()=>{let(s,a)=r?;(s,a,Portal::Workload)},
             _=reap.tick()=>{agent.reap().await;continue;},
             r=&mut proxy=>{r??;anyhow::bail!("proxy listeners stopped");},
@@ -55,8 +52,7 @@ async fn main() -> Result<()> {
             continue;
         }
         let budget = match portal {
-            Portal::System => &system_connections,
-            Portal::Admin => &admin_connections,
+            Portal::Control => &control_connections,
             Portal::Workload => &connections,
         };
         let Ok(permit) = budget.clone().try_acquire_owned() else {

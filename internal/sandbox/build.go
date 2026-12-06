@@ -17,7 +17,7 @@ import (
 )
 
 // Build synchronously boots a temporary build VM from a published OCI image,
-// optionally runs a keyed warmup command, quiesces the guest via PrepareTemplate,
+// optionally runs a warmup command, quiesces the guest via PrepareTemplate,
 // captures and publishes a golden snapshot, and tears down the build VM.
 func (s *Service) Build(ctx context.Context, principal auth.Principal, key string, cmd types.Command) (types.Checkpoint, error) {
 	if principal.SandboxID != "" || principal.TenantID == "" {
@@ -103,7 +103,7 @@ func (s *Service) Build(ctx context.Context, principal auth.Principal, key strin
 			return types.Checkpoint{}, err
 		}
 		if cmd.Warmup != "" {
-			if err := s.guest.Exec(ctx, resource, "build-"+vm.ID, cmd.Warmup); err != nil {
+			if err := s.guest.Exec(ctx, resource, cmd.Warmup); err != nil {
 				return types.Checkpoint{}, err
 			}
 		}

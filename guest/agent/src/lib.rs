@@ -15,8 +15,6 @@ macro_rules! ensure {
 }
 
 pub mod fs;
-pub mod keyed;
-pub mod ledger;
 pub mod process;
 pub mod proxy;
 pub mod server;
@@ -29,7 +27,7 @@ use tokio::sync::{Mutex, Semaphore};
 
 pub type Result<T> = std::result::Result<T, Error>;
 
-/// Flat recovery categories; keyed execution retains its more precise fence codes.
+/// Flat recovery categories reported in failed RPC terminal frames.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ErrorCode {
     Invalid,
@@ -38,10 +36,6 @@ pub enum ErrorCode {
     ResourceExhausted,
     Quiesced,
     Unauthorized,
-    ExecInProgress,
-    ExecKeyConflict,
-    ExecLedgerCapacityExhausted,
-    ResultUnknown,
     Internal,
 }
 impl ErrorCode {
@@ -53,10 +47,6 @@ impl ErrorCode {
             Self::ResourceExhausted => "resource_exhausted",
             Self::Quiesced => "quiesced",
             Self::Unauthorized => "unauthorized",
-            Self::ExecInProgress => "exec_in_progress",
-            Self::ExecKeyConflict => "exec_key_conflict",
-            Self::ExecLedgerCapacityExhausted => "exec_ledger_capacity_exhausted",
-            Self::ResultUnknown => "result_unknown",
             Self::Internal => "internal",
         }
     }
@@ -179,22 +169,13 @@ error_from!(std::ffi::NulError, Invalid, "NUL in string");
 error_from!(std::str::Utf8Error, Invalid, "UTF-8");
 error_from!(std::num::ParseIntError, Invalid, "integer");
 error_from!(std::num::TryFromIntError, Invalid, "integer range");
-error_from!(base64::DecodeError, Invalid, "base64");
 error_from!(tokio::task::JoinError, Internal, "join task");
 error_from!(tokio::time::error::Elapsed, Internal, "deadline");
-error_from!(
-    tokio::sync::oneshot::error::RecvError,
-    Internal,
-    "fixture observer"
-);
-error_from!(walkdir::Error, Internal, "walk filesystem");
 
 #[derive(Clone)]
 pub struct Config {
     pub env_file: PathBuf,
     pub machine_id: PathBuf,
-    pub ledger_dir: PathBuf,
-    pub ledger_max_entries: u32,
     pub uid: u32,
     pub gid: u32,
 }
@@ -203,8 +184,6 @@ impl Default for Config {
         Self {
             env_file: "/run/sandbox.env".into(),
             machine_id: "/etc/machine-id".into(),
-            ledger_dir: "/var/lib/sandbox-agent".into(),
-            ledger_max_entries: ledger::MAX_ENTRIES,
             uid: 1000,
             gid: 1000,
         }
@@ -218,7 +197,6 @@ pub struct Activation {
 }
 pub struct Agent {
     pub config: Config,
-    pub ledger: ledger::Ledger,
     pub activation: Mutex<Activation>,
     pub processes: Mutex<BTreeMap<String, Arc<process::Process>>>,
     pub sessions: Mutex<BTreeMap<String, Arc<Mutex<session::Session>>>>,
@@ -229,15 +207,11 @@ pub struct Agent {
     pub active_streams: std::sync::atomic::AtomicUsize,
 }
 impl Agent {
-    pub fn new(config: Config) -> Result<Arc<Self>> {
-        let ledger = ledger::Ledger::open(&config.ledger_dir, config.ledger_max_entries)
-            .or_context(|| format!("open exec ledger {}", config.ledger_dir.display()))?;
-        let sandbox_id = ledger.identity()?;
-        Ok(Arc::new(Self {
+    pub fn new(config: Config) -> Arc<Self> {
+        Arc::new(Self {
             config,
-            ledger,
             activation: Mutex::new(Activation {
-                sandbox_id,
+                sandbox_id: String::new(),
                 network: "none".into(),
                 ..Default::default()
             }),
@@ -248,7 +222,7 @@ impl Agent {
             policy_changed: tokio::sync::watch::channel(0).0,
             quiesced: std::sync::atomic::AtomicBool::new(false),
             active_streams: std::sync::atomic::AtomicUsize::new(0),
-        }))
+        })
     }
     pub async fn environment(&self) -> Result<BTreeMap<String, String>> {
         let activation = self.activation.lock().await;

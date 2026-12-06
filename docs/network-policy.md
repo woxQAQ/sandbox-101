@@ -26,8 +26,8 @@ Haven activates a sandbox in the following order in `internal/sandbox/activation
 
 1. Verify the original resource/instance and ensure every effective interface is off.
 2. Install and verify the frozen policy through Loom while off, recording its exact instance and durable activation/retirement relationship.
-3. Configure through Admin 2046, confirm Workload 2048, and establish the binding for that exact settings generation.
-4. Verify policy, receipt, current ownership and live/System-ready instance before enabling links.
+3. Configure through Control 2046, confirm Workload 2048, and establish the binding for that exact settings generation.
+4. Verify policy, receipt, current ownership and live/Control-ready instance before enabling links.
 5. Under the final configuration guard, recheck lease/fence/instance/settings and atomically publish delivery.
 
 `BindVerifiedDirect` verifies the policy already installed by that activation and returns teardown bound to its original step, policy and instance. Even partial/unknown installation retains explicit retirement responsibility. The callback never chooses a current successor by VM ID alone.

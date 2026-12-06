@@ -3,20 +3,12 @@ name = "sandbox-agent"
 version = "0.1.0"
 edition = "2024"
 
-[features]
-filesystem-fixtures = []
-
 [dependencies]
 anyhow = "1"
-base64 = "0.22"
-blake3 = "1"
 libc = "0.2"
-percent-encoding = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tar = "0.4"
 tempfile = "3"
 tokio = { version = "1", features = ["full"] }
 tokio-util = { version = "0.7", features = ["rt"] }
 tokio-vsock = "0.7"
-walkdir = "2"

@@ -9,7 +9,6 @@ Choose a `just` entrypoint by the behavior it exercises. KVM is the Linux virtua
 | `just test-native` | `go test -race ./...` with `SANDBOX_REQUIRE_EROFS_TESTS=1` | Native EROFS/umoci materialization and GC (`test/component/image_*_test.go`, fails if native tools are missing) |
 | `just integration` | `test/integration/` (`-tags=integration`) | Real Rust Unix fixture (`unix_fixture`) through Haven HTTP/relay, plus black-box `haven` + `havenctl` protocols, writer exclusion, restart, GC, `doctor`, and offline backup/restore |
 | `just kernel-capture-isolation` | `scripts/run-capture-isolation.sh` | Cross-UID snapshot capture isolation (`internal/loom/storage`) in fresh user/mount/PID namespaces |
-| `just kernel-guest-fs` | `scripts/run-guest-fs-isolation.sh` | Cross-UID guest agent filesystem isolation (`guest/agent/tests/fs_identity.rs`) in fresh namespaces |
 | `just kernel-host-policy [artifacts_dir]` | `scripts/run-host-policy.sh` | Linux network policy (`internal/loom/net`) and cgroup v2 limits (`internal/loom/ch`) in a transient delegated user systemd unit |
 | `just e2e-guest-image <materials> <rootfs> [guest_dir] [artifacts_dir]` | `scripts/run-guest-image.sh` | Standalone Cloud Hypervisor VM (`test/e2e/guestimage/`) booted with both OCI layouts, guest metadata, RPC, and snapshot COW restore |
 | `just e2e-runtime <materials> <oci_layout> [artifacts_dir]` | `scripts/run-runtime.sh` | Private Haven daemon (`test/e2e/runtime/`) exercising live VM adoption, lifecycle, warm pool, direct TCP over TAP, and HTTPS proxy/secret injection |

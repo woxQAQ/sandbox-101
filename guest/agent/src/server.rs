@@ -13,9 +13,8 @@ use tokio_util::sync::CancellationToken;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Portal {
-    System,
+    Control,
     Workload,
-    Admin,
 }
 #[derive(Clone)]
 pub struct Output {
@@ -199,12 +198,10 @@ where
 
 async fn dispatch(agent: Arc<Agent>, portal: Portal, out: &Output, input: Input) -> Result<()> {
     let f = &out.request;
-    if portal == Portal::System {
-        return out.send(crate::system::dispatch(f)?).await;
-    }
     let p = f.params_json();
-    if portal == Portal::Admin {
+    if portal == Portal::Control {
         return match f.method.as_str() {
+            "ping" | "reseed" | "clock_sync" => out.send(crate::system::dispatch(f)?).await,
             "activate" => out.send(crate::system::activate(&agent, f).await?).await,
             "prepare_template" => {
                 out.send(crate::system::prepare_template(&agent, f).await?)
@@ -234,16 +231,12 @@ async fn dispatch(agent: Arc<Agent>, portal: Portal, out: &Output, input: Input)
                 }))
                 .await
             }
-            _ => bail!(Unauthorized => "method is not authorized on admin portal"),
+            _ => bail!(Unauthorized => "method is not authorized on control portal"),
         };
     }
     ensure!(
         !agent.quiesced.load(std::sync::atomic::Ordering::SeqCst) || f.method == "info",
         Quiesced => "agent is quiesced"
-    );
-    ensure!(
-        p.get("exec_key").is_none() || matches!(f.method.as_str(), "exec" | "pty_open"),
-        "exec_key is unsupported for this method"
     );
     match f.method.as_str() {
         "info" => {
@@ -261,14 +254,8 @@ async fn dispatch(agent: Arc<Agent>, portal: Portal, out: &Output, input: Input)
             }))
             .await
         }
-        "activate" | "quiesce" | "prepare_template" => {
+        "ping" | "reseed" | "clock_sync" | "activate" | "quiesce" | "prepare_template" => {
             bail!(Unauthorized => "method is not authorized on workload portal")
-        }
-        "ping" | "reseed" | "clock_sync" => {
-            bail!(Unauthorized => "system method is not authorized on workload portal")
-        }
-        "exec" | "pty_open" if p.get("exec_key").is_some() => {
-            crate::keyed::execute(&agent, out, input).await
         }
         "exec" if p.get("session_id").is_some() => crate::session::execute(&agent, out).await,
         "exec" | "pty_open" => crate::process::execute(&agent, out, input).await,
@@ -278,8 +265,7 @@ async fn dispatch(agent: Arc<Agent>, portal: Portal, out: &Output, input: Input)
         "session_create" | "session_list" | "session_rm" => {
             crate::session::dispatch(&agent, out).await
         }
-        "fs_read" | "fs_write" | "fs_stat" | "fs_list" | "fs_mkdir" | "fs_rm" | "fs_rename"
-        | "fs_find" | "fs_replace" | "fs_watch" | "tree_push" | "tree_pull" => {
+        "fs_read" | "fs_write" | "fs_stat" | "fs_list" | "fs_mkdir" | "fs_rm" | "fs_rename" => {
             crate::fs::dispatch(&agent, out, input).await
         }
         "port_forward" => bail!("port_forward requires a fresh exclusive connection"),
@@ -310,7 +296,7 @@ pub async fn next_input(input: &mut Input, out: &Output) -> Result<Frame> {
     }
 }
 
-// Do not format all params: commands, environment values and exec keys are private.
+// Do not format all params: commands and environment values are private.
 pub(crate) fn request_context(frame: &Frame) -> String {
     let params = frame.params_json();
     let targets: Vec<_> = ["path", "destination", "process_id", "session_id", "port"]

@@ -23,5 +23,17 @@ export SANDBOX_GUEST_DIR="$guest_dir"
 export SANDBOX_GUEST_IMAGE_ARTIFACTS="$artifacts_dir"
 export SANDBOX_REQUIRE_EROFS_TESTS=1
 bash "$project_root/scripts/check-kernel.sh" "$materials_dir/kernel.config"
-go -C "$project_root" test -tags=guest_image ./test/e2e/guestimage \
-  -run '^TestGuestOCIFileViewAndCOW$' -count=1 -v -timeout=25m
+
+if [[ $(id -u) -eq 0 ]]; then
+  exec go -C "$project_root" test -tags=guest_image ./test/e2e/guestimage \
+    -run '^TestGuestOCIFileViewAndCOW$' -count=1 -v -timeout=25m
+fi
+
+# merged-oci-erofs-v1 invokes native umoci and requires effective UID 0 with
+# subordinate UID/GID mappings to preserve ownership and xattrs without host root.
+mkdir -p -- "$project_root/build"
+test_bin=$(mktemp "$project_root/build/.guestimage.test.XXXXXXXX")
+trap 'rm -f -- "$test_bin"' EXIT
+go -C "$project_root" test -tags=guest_image -c -o "$test_bin" ./test/e2e/guestimage
+unshare --user --map-auto --map-root-user -- \
+  "$test_bin" -test.run='^TestGuestOCIFileViewAndCOW$' -test.count=1 -test.v -test.timeout=25m

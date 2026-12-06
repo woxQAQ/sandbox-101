@@ -78,7 +78,7 @@ type controlRequest struct {
 
 // control performs one bounded, correlated control exchange. Diagnostics
 // contain no guest-provided text or request values. An error cannot prove that a
-// mutation did not happen, and keyed exec callers retain their original identity.
+// mutation did not happen.
 func control(ctx context.Context, socket string, port int, call controlRequest) (map[string]any, error) {
 	id, method, params := call.ID, call.Method, call.Params
 	conn, err := dial(ctx, socket, port)

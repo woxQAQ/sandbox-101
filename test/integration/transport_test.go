@@ -9,7 +9,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -48,6 +47,7 @@ func TestRustAgentThroughSandboxRelay(t *testing.T) {
 		{"fs_stat", map[string]any{"path": "relative"}, "invalid"},
 		{"proc_kill", map[string]any{"process_id": "absent"}, "not_found"},
 		{"session_rm", map[string]any{"session_id": "absent"}, "not_found"},
+		{"ping", map[string]any{}, "unauthorized"},
 		{"activate", map[string]any{"sandbox_id": "attack"}, "unauthorized"},
 	} {
 		params, err := conn.Call(ctx, tc.method, tc.params, nil)
@@ -109,55 +109,6 @@ func TestRustAgentThroughSandboxRelay(t *testing.T) {
 	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
 	if _, err = conn.Receive(); err == nil {
 		t.Fatal("released sandbox kept a live data connection")
-	}
-}
-
-func TestRustKeyedExecReplayThroughSandboxRelay(t *testing.T) {
-	relay := transport.OpenRelay(t, transport.RelayOptions{})
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	path := filepath.Join(t.TempDir(), "side-effect")
-	command := "printf 'once\\n' >> '" + path + "'; printf 'saved-out'; printf 'saved-err' >&2"
-	params := map[string]any{
-		"exec_key": "durable-work-step",
-		"command":  command,
-	}
-	for attempt := range 2 {
-		conn, err := relay.Client.Connect(ctx, relay.SandboxID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var stdout, stderr bytes.Buffer
-		result, err := conn.Call(ctx, "exec", params, func(frame *pb.Frame) error {
-			output := &stdout
-			if frame.Params["stream"] == "stderr" {
-				output = &stderr
-			}
-			_, err := output.Write(frame.Data)
-			return err
-		})
-		if err != nil || result["result_state"] != "completed" || result["exit_code"] != float64(0) || result["replayed"] != (attempt > 0) || stdout.String() != "saved-out" || stderr.String() != "saved-err" {
-			_ = conn.Close()
-			t.Fatalf("attempt %d: %v %v %q %q", attempt, result, err, stdout.String(), stderr.String())
-		}
-		if attempt == 1 {
-			conflict, err := conn.Call(ctx, "exec", map[string]any{
-				"exec_key": "durable-work-step",
-				"command":  "printf changed-input",
-			}, nil)
-			if err == nil || conflict["error_code"] != "exec_key_conflict" || conflict["result_state"] != "conflict" {
-				_ = conn.Close()
-				t.Fatalf("structured conflict lost: %v %#v", conflict, err)
-			}
-			if info, err := conn.Call(ctx, "info", nil, nil); err != nil || info["portal"] != "workload" {
-				_ = conn.Close()
-				t.Fatal("connection after terminal guest error", info, err)
-			}
-		}
-		_ = conn.Close()
-	}
-	if data, err := os.ReadFile(path); err != nil || string(data) != "once\n" {
-		t.Fatalf("keyed replay repeated side effect: %q %v", data, err)
 	}
 }
 

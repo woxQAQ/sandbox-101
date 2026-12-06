@@ -479,7 +479,7 @@ func (c *bufferedConn) CloseWrite() error {
 }
 
 // Call serializes requests and consumes bounded frames with downstream backpressure.
-// Guest errors retain their machine category and keyed execution outcome.
+// Guest errors retain their structured error_code in the returned params.
 func (c *Connection) Call(ctx context.Context, method string, params map[string]any, consume func(*protocol.Frame) error) (map[string]any, error) {
 	if err := c.acquire(ctx); err != nil {
 		return nil, err

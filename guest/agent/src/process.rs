@@ -109,14 +109,7 @@ pub fn restrict(command: &mut Command, uid: u32, gid: u32, session: bool) {
 }
 
 pub async fn command(agent: &Arc<Agent>, p: &serde_json::Value) -> Result<Command> {
-    command_with_environment(agent, p, agent.environment().await?)
-}
-
-pub(crate) fn command_with_environment(
-    agent: &Arc<Agent>,
-    p: &serde_json::Value,
-    environment: std::collections::BTreeMap<String, String>,
-) -> Result<Command> {
+    let environment = agent.environment().await?;
     let command = string(p, "command")?;
     ensure!(!command.is_empty(), "empty command");
     let mut cmd =
@@ -187,21 +180,11 @@ async fn pump<R: AsyncRead + Unpin>(
     }
 }
 
-pub async fn execute(agent: &Arc<Agent>, out: &Output, input: Input) -> Result<()> {
-    let cmd = command(agent, &out.request.params_json()).await?;
-    execute_command(agent, out, input, cmd).await
-}
-
-pub(crate) async fn execute_command(
-    agent: &Arc<Agent>,
-    out: &Output,
-    mut input: Input,
-    mut cmd: Command,
-) -> Result<()> {
+pub async fn execute(agent: &Arc<Agent>, out: &Output, mut input: Input) -> Result<()> {
+    let mut cmd = command(agent, &out.request.params_json()).await?;
     agent.reap().await;
     let p = out.request.params_json();
     let pty = out.request.method == "pty_open";
-    let keyed = p.get("exec_key").is_some();
     let detach = p.get("detach").and_then(|v| v.as_bool()).unwrap_or(false);
     ensure!(
         !(pty && detach),
@@ -417,14 +400,7 @@ pub(crate) async fn execute_command(
         if let Some(task) = input_task {
             task.abort();
         }
-        let mut error = if keyed && (status.is_err() || local.is_cancelled()) {
-            Some(Error::new(
-                ErrorCode::ResultUnknown,
-                "keyed execution completion unconfirmed",
-            ))
-        } else {
-            None
-        };
+        let mut error = None;
         for task in pumps {
             match task.await {
                 Ok(Ok(())) => {}

@@ -32,7 +32,7 @@ func TestSystemAgentWaitsForGuestVsockListener(t *testing.T) {
 			_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
 			reader := bufio.NewReader(conn)
 			line, err := reader.ReadString('\n')
-			if err != nil || line != "CONNECT 2047\n" {
+			if err != nil || line != "CONNECT 2046\n" {
 				conn.Close()
 				done <- io.ErrUnexpectedEOF
 				return
@@ -52,7 +52,7 @@ func TestSystemAgentWaitsForGuestVsockListener(t *testing.T) {
 					ID: frame.ID,
 					Params: map[string]any{
 						"protocol": 1,
-						"portal":   "system",
+						"portal":   "control",
 					},
 					EOF: true,
 				})
