@@ -6,7 +6,7 @@ sandbox 通过 `sandbox.System`（`NewSystem` + `AttachSupply`）统一装配 cl
 
 ## 证明与原子交接
 
-LifecycleAdmission 在资源调用者事务中核验当前 sandbox/settings/fence 与冻结父意图，写入 parent、credential、step、fence、source lease、上层责任和 child link。它不提交、不派发效果，也不另取 workflow lock。release/stop/capture-discard 的 history reader 仍检查原 lifecycle、hash、source、child link 和 fence；当前状态不能替代缺失历史。
+`lifecycleAdmission` 在资源调用者事务中核验当前 sandbox/settings/fence 与冻结父意图，写入 parent、credential、step、fence、source lease、上层责任和 child link。它不提交、不派发效果，也不另取 workflow lock。release/stop/capture-discard 的 history reader 仍检查原 lifecycle、hash、source、child link 和 fence；当前状态不能替代缺失历史。
 
 `Provisioner` 与 `provisioningExec` 位于本包内，直接协同 `Activations` 在同一 VM 生命周期护栏下完成资源步骤重读、物理推进与激活；独立激活由 `Activations.Resume` 进入来源 VM 生命周期并核对当前激活与所持 VM 一致。进程内 egress 绑定指纹由 `Activations` 独占维护，数据面连接撤权经窄接口 `ConnectionRevoker` 委托给 `dataplane.Connections`。
 

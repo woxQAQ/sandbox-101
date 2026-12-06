@@ -12,7 +12,7 @@ HTTP 使用 `Authorization: Bearer TOKEN`。root 管理 tenant/node status；ten
 
 终态 result 和时间在原工作流事务中冻结。成功操作缺少应交付的 sandbox、分支、checkpoint 或已发布 snapshot 时，事务回滚。启动核验同样检查原 publication 的必需对象。后来 renew/configure/release 不修改原 delivery。result 可能含 sandbox token，应私密保存；每个 Sandbox 使用独立随机 token，数据库只保存摘要，真值保存在节点私有凭据文件。
 
-HTTP 错误及 `Operation.Error` 使用 `types.ApiError` 数据，JSON 为 `{"code":"...","message":"..."}`。该 DTO 不实现 Go error，也不携带 Cause；SDK 将失败响应转换为普通 Go error。wire payload 不作为 Loom absence proof。需要 operator 诊断的资源丢失不变成 tenant 404。
+HTTP 错误及 `Operation.Error` 使用 `types.APIError` 数据，JSON 为 `{"code":"...","message":"..."}`。该 DTO 不实现 Go error，也不携带 Cause；SDK 将失败响应转换为普通 Go error。wire payload 不作为 Loom absence proof。需要 operator 诊断的资源丢失不变成 tenant 404。
 
 | Code | HTTP | 调用方处理 |
 |---|---:|---|

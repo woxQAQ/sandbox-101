@@ -56,7 +56,7 @@ Haven 先取得 writer lock，再创建管理 listener 或执行恢复。代理 
 
 ## 业务 HTTP 与 SDK
 
-JSON 类型位于 [types](../types/types.go)，错误 payload 为 `types.ApiError`，定义位于 [types/errors.go](../types/errors.go)，只承载 `code/message` 数据，不实现 `error`、不包装 cause。SDK 将失败响应转换为普通 Go error。Go 客户端为 `github.com/woxQAQ/haven/sdk`。HTTP adapter 位于 [internal/api](../internal/api/http.go)，不拥有 catalog 或独立 operation store。
+JSON 类型位于 [types](../types/types.go)，错误 payload 为 `types.APIError`，定义位于 [types/errors.go](../types/errors.go)，只承载 `code/message` 数据，不实现 `error`、不包装 cause。SDK 将失败响应转换为普通 Go error。Go 客户端为 `github.com/woxQAQ/haven/sdk`。HTTP adapter 位于 [internal/api](../internal/api/http.go)，不拥有 catalog 或独立 operation store。
 
 | 路由 | 用途 |
 |---|---|

@@ -19,7 +19,7 @@ just smoke
 
 ## 错误边界
 
-Loom 与 Haven 使用普通 Go error：固定消息用 `errors.New`，上下文用 `fmt.Errorf`。没有通用错误结构体、错误码类型或 `Fail` 工厂。确实需要分支的固定条件用标准 sentinel 和 `errors.Is`，错误文本不授权重放、absence 或回收。`types.ApiError` 仅由 HTTP adapter 生成，进入响应或公开 operation 的 HTTP JSON；冻结记录不保存该 DTO。未分类宿主诊断不会自动变成 tenant 404。guest `error_code` / `result_state` 继续作为协议 params 传递，SDK 不包装成单独的 Go 错误类型。
+Loom 与 Haven 使用普通 Go error：固定消息用 `errors.New`，上下文用 `fmt.Errorf`。没有通用错误结构体、错误码类型或 `Fail` 工厂。确实需要分支的固定条件用标准 sentinel 和 `errors.Is`，错误文本不授权重放、absence 或回收。`types.APIError` 仅由 HTTP adapter 生成，进入响应或公开 operation 的 HTTP JSON；冻结记录不保存该 DTO。未分类宿主诊断不会自动变成 tenant 404。guest `error_code` / `result_state` 继续作为协议 params 传递，SDK 不包装成单独的 Go 错误类型。
 
 ## Allocation results and mixed versions
 
@@ -31,7 +31,7 @@ operation、subordinate step、候选资源、预算和依赖在同一 SQLite ad
 
 ## 操作结果交付
 
-`haven/publication.go` 只负责冻结记录的写入、读取和基础核验；完成工作流的同一事务调用它提交终态和结果。`operation_projection.go` 在该事务中构造业务视图，`operation_query.go` 负责权限核验、同一读 snapshot 内查询与按需 token 交付，`catalog_view.go` 负责业务 DTO 转换。查询终态不重新读取当前资源拼历史结果，fork 父结果使用各分支冻结的交付。错误诊断仍留在内部；失败状态由 HTTP adapter 转为固定 ApiError，不解析错误文本，也不从当前状态补造缺失交付。
+`haven/publication.go` 只负责冻结记录的写入、读取和基础核验；完成工作流的同一事务调用它提交终态和结果。`operation_projection.go` 在该事务中构造业务视图，`operation_query.go` 负责权限核验、同一读 snapshot 内查询与按需 token 交付，`catalog_view.go` 负责业务 DTO 转换。查询终态不重新读取当前资源拼历史结果，fork 父结果使用各分支冻结的交付。错误诊断仍留在内部；失败状态由 HTTP adapter 转为固定 APIError，不解析错误文本，也不从当前状态补造缺失交付。
 
 ## Snapshot and restore persistence
 

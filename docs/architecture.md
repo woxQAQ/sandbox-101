@@ -39,15 +39,15 @@ flowchart TD
 ```
 
 各核心内部包边界：
-- `internal/auth`：纯无 SQL 认证叶子包（`Principal`、`Authentication`、`TokenDigest`），通过接口读取租户与 sandbox token 摘要。
+- `internal/auth`：纯无 SQL 认证叶子包（`Principal`、`Authenticator`、`TokenDigest`），通过接口读取租户与 sandbox token 摘要。
 - `internal/tenant`：拥有 `tenants` 与 `quota_resources` 读写及成本记账；节点级物理宿主容量预算（`HostBound`/`HostUsage`）收归 `internal/store/host_budget.go`。
 - `internal/workflow`：统一持久 `operations`/`operation_steps` 仓储、幂等重试身份、按 operation 独立唤醒通道的 `Workers`（含单调 `seq` 防驱逐、持久指数退避 `next_retry_at`）、`Lifetime`、`AdmissionGate`、`KeyedLocks` 与共享 `Dispatcher`；不再持有业务领域锁。
 - `internal/machine`：纯粹的底层物理资源包，仅拥有 `vms`/`vm_generations`/`snapshots`/`network_policies`/child link 与 `SnapshotDeletion`/`DirectPolicies`；不查询 `sandboxes` 表，不再依赖 `SandboxCollaborator` 或 `ownership` 包。
 - `internal/sandbox`：通过 `sandbox.System`（`NewSystem` + `AttachSupply`）封装逻辑 sandbox 状态机、provisioning 执行、capture/stop/discard/release 协调、`Activations`（含进程内 egress binding 表）、`Lifecycle`、`Forks`、`Credentials` 用例、`OperationViews`、`ProjectOperation` 与 `CommandAdmission`；对 `supply` 仅依赖窄接口（`WarmPoolCustody`、`WarmClaimer`、`SupplyAdmitter`），对连接撤权仅依赖 `ConnectionRevoker`。
-- `internal/supply`：位于 `sandbox` 之上，拥有 golden snapshot 构建、warm refill、warm claim（`WarmClaims` + 无状态 `PoolCustody`）与 `SupplyCleanup`。
+- `internal/supply`：位于 `sandbox` 之上，拥有 golden snapshot 构建、warm refill、warm claim（`WarmClaims` + 无状态 `PoolCustody`）与 `Cleanup`。
 - `internal/dataplane`：拥有实时数据面准入（`Plane`）、进程内连接追踪与关闭屏障（`Connections`）、同步 JSONL 出网审计（`AuditLog`）以及 proxy socket 归属校验（`ProxySockets`）。
 - `internal/gc`：组合各 owner 的 GC 事实执行受控回收（含无引用节点私有凭据版本的宽限期清理）；节点 drain/status 统一由 `internal/workflow.AdmissionGate` 与 `internal/application.NodeControl` 承接。
-- `internal/application`：组装并嵌入 `*sandbox.System`，生成进程 `Epoch`，并以单一声明式 step registry（`canonicalStepSpecs`）统一驱动只读打开校验（`StoreValidation`）与运行时恢复路由（`Reconciler`）；未知或未处理的未终结步骤显式返回 `ErrManualRecovery`。
+- `internal/application`：组装并嵌入 `*sandbox.System`，生成进程 `Epoch`，并以单一声明式 step registry（`canonicalStepSpecs`）统一驱动只读打开校验（`storeValidation`）与运行时恢复路由（`Reconciler`）；未知或未处理的未终结步骤显式返回 `ErrManualRecovery`。
 - `internal/fsutil` 与 `internal/unixsock`：分别统一文件身份/删除回执（`FileIdentity`/`DeletionIntent`）、目录同步与受控私密 UDS 监听（`ListenOwned`/`ListenPrivate`）。
 
 私有 sqlc 位于 `internal/{workflow,tenant,image,machine,sandbox,supply,gc,store}`，生成代码在各自 `internal/dbgen/`。生成行不越过 owner；semantic loader 保留 JSON 解码与历史证明。`internal/store.Database` 内部封装写事务序列化锁（`WriteTx`/`WithWriteTx`/`WithReadTx`），外部包不再接触裸写锁；见 [machine 契约](../internal/machine/README.md) 和 [store 契约](../internal/store/README.md)。

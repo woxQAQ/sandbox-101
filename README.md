@@ -8,7 +8,7 @@ Haven owns tenant and resource workflows in one SQLite store: golden builds, war
 
 ## Workspace
 
-The repository is a single root Go module (`github.com/woxQAQ/haven`) plus an isolated `tools/` dev-tool module and a Rust Cargo workspace for the guest binaries. Only published public contracts and entrypoints live at the repository root; all Haven control-plane and Loom host-runtime packages live under `internal/`. Haven's `internal/application.App` composes `image`, `machine`, `sandbox` (via `sandbox.System`), `supply`, `dataplane`, `gc`, `auth`, and `tenant` capabilities under one shared `internal/workflow.Runtime` and a single declarative step registry (`StoreValidation` + `Reconciler`).
+The repository is a single root Go module (`github.com/woxQAQ/haven`) plus an isolated `tools/` dev-tool module and a Rust Cargo workspace for the guest binaries. Only published public contracts and entrypoints live at the repository root; all Haven control-plane and Loom host-runtime packages live under `internal/`. Haven's `internal/application.App` composes `image`, `machine`, `sandbox` (via `sandbox.System`), `supply`, `dataplane`, `gc`, `auth`, and `tenant` capabilities under one shared `internal/workflow.Runtime` and a single declarative step registry (`storeValidation` + `Reconciler`).
 
 | Directory | Responsibility |
 |---|---|

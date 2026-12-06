@@ -1,6 +1,6 @@
 # Store lifecycle、migrations 与 sqlc
 
-`State` 是 writer lock、共享数据库和关闭顺序的唯一所有者。节点私有凭据（sandbox token 与 egress secret 版本）由 `store.CredentialStore` 保存在 state 目录的 `credentials/` 子目录。普通打开、备份及恢复都使用显式 `Validation`；publication 与 workflow 两个回调缺一时，在访问 state 目录之前拒绝。业务证明规则由 `internal/application.StoreValidation()` 经统一 step registry 提供，只接收数据库和不可变的 `Origin`（目录与 review 状态），不持有运行中的 `App` 或 runtime。
+`State` 是 writer lock、共享数据库和关闭顺序的唯一所有者。节点私有凭据（sandbox token 与 egress secret 版本）由 `store.CredentialStore` 保存在 state 目录的 `credentials/` 子目录。普通打开、备份及恢复都使用显式 `Validation`；publication 与 workflow 两个回调缺一时，在访问 state 目录之前拒绝。业务证明规则由 `internal/application` 经统一 step registry 提供，只接收数据库和不可变的 `Origin`（目录与 review 状态），不持有运行中的 `App` 或 runtime。
 
 已有 state 继续按 immutable probe、私有 WAL probe、业务证明核验、可写连接的顺序打开。只读阶段的回调拒绝不会触发 dispatch、补写 witness 或创建原 state 的 SQLite sidecar。publication 结构校验仍会在打开可写连接后重复执行，保留原覆盖范围；验证回调必须保持纯读取。备份只包含 `haven.db` 与可重新交付的 `credentials/sandboxes/` token 文件（按数据库中的身份与摘要核验），显式排除节点私有 `credentials/secrets/`；review 只允许元数据诊断，不授权新效果。`internal/application/store.go` 为普通与离线入口组装同一验证器；App 直接持有 State，没有第二层 store adapter、key、锁或数据库。
 

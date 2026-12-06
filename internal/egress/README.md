@@ -19,7 +19,7 @@ err = manager.Bind(ctx, egress.BindingTarget{
     TenantID: tenantID,
     VSockPath: vmVsockPath,
 },
-    egress.Policy{
+    types.Policy{
         Mode: "proxy",
         AllowedHosts: []string{"api.example.com"},
         MaxConnections: 256,
