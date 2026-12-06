@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
@@ -51,6 +52,24 @@ func TestHTTPSAuditFailureBlocksDialAndRecoveryAllowsNextRequest(t *testing.T) {
 				return nil
 			}
 			injections.Add(1)
+			if event.Host != "example.com" || event.Method != "POST" ||
+				event.TenantID == "" || event.SandboxID == "" || event.Time.IsZero() {
+				t.Errorf("incomplete injection audit metadata: %+v", event)
+			}
+			data, err := json.Marshal(event)
+			if err != nil {
+				t.Error(err)
+			}
+			for _, private := range []string{
+				"host-explicit-secret",
+				"host-implicit-secret",
+				"private-path",
+				"private=query",
+			} {
+				if strings.Contains(string(data), private) {
+					t.Errorf("audit contained private request material %q", private)
+				}
+			}
 			if !available.Load() {
 				return errors.New("journal unavailable: host-explicit-secret")
 			}
@@ -78,7 +97,7 @@ func TestHTTPSAuditFailureBlocksDialAndRecoveryAllowsNextRequest(t *testing.T) {
 	})
 	client := proxyClient(t, m, b)
 	send := func() (*http.Response, string) {
-		r, err := http.NewRequest("POST", "https://example.com/", nil)
+		r, err := http.NewRequest("POST", "https://example.com/private-path?private=query", nil)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -692,61 +692,62 @@ func TestHavenForkResumeRejectsCorruptProof(t *testing.T) {
 				})
 			}
 			const changeRoot = `UPDATE operation_steps SET phase=?, status=? WHERE operation_id=? AND step_key='fork_group'`
-			check("active_phase_with_terminal_status", changeRoot, phase, "succeeded", parent.ID)
-			check("complete_phase_with_running_status", changeRoot, "complete", "running", parent.ID)
-			check("failed_phase_with_running_status", changeRoot, "failed", "running", parent.ID)
-			check("interrupted_phase", changeRoot, "interrupted", "running", parent.ID)
 			const changeLinkStatus = `UPDATE operation_steps SET status=? WHERE operation_id=? AND step_key='link:branch:0'`
-			check("running_branch_link", changeLinkStatus, "running", parent.ID)
+			const removeStep = `DELETE FROM operation_steps WHERE operation_id=? AND step_key=?`
+			check("active_phase_with_terminal_status", changeRoot, phase, "succeeded", parent.ID)
 			if phase == "allocated" {
 				check("premature_branch_receipt", changeLinkStatus, "succeeded", parent.ID)
+				// Phase-independent proof checks run once under the allocated phase.
+				check("complete_phase_with_running_status", changeRoot, "complete", "running", parent.ID)
+				check("failed_phase_with_running_status", changeRoot, "failed", "running", parent.ID)
+				check("interrupted_phase", changeRoot, "interrupted", "running", parent.ID)
+				check("running_branch_link", changeLinkStatus, "running", parent.ID)
+				check("missing_capture_link", removeStep, parent.ID, "link:capture")
+				check("missing_capture_witness", `UPDATE operation_steps SET expected_instance='' WHERE operation_id=? AND step_key='link:capture'`, parent.ID)
+				check("missing_branch_link", removeStep, parent.ID, "link:branch:0")
+				check("missing_capture_step", removeStep, captureID, "capture")
+				check("missing_publication", `UPDATE operation_steps SET progress=json_remove(progress,'$.capture_operation_id','$.publication_hash') WHERE operation_id=? AND step_key='fork_group'`, parent.ID)
+				for _, field := range []string{
+					"capture_operation_id",
+					"publication_hash",
+				} {
+					check("missing_"+field, `UPDATE operation_steps SET progress=json_remove(progress,?) WHERE operation_id=? AND step_key='fork_group'`, "$."+field, parent.ID)
+				}
+				check("truncated_publication", `UPDATE operation_steps SET progress=json_remove(progress,'$.files."ch/memory-ranges"') WHERE operation_id=? AND step_key='capture'`, captureID)
+				check("foreign_publication", `UPDATE operation_steps SET progress=json_set(progress,'$.capture_operation_id',?,'$.publication_hash',?) WHERE operation_id=? AND step_key='fork_group'`,
+					other.State.Snapshot.CaptureOperation, workflow.Digest(workflow.Encode(other.State.Snapshot)), parent.ID)
+				t.Run("foreign_capture_link_and_publication", func(t *testing.T) {
+					tx, err := db.BeginTx(ctx, nil)
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer func() {
+						_ = tx.Rollback()
+					}()
+					// The replacement link and publication agree with each other, but
+					// belong to another fork of the very same source generation.
+					if _, err = tx.ExecContext(ctx, `UPDATE operation_steps SET (input_hash, candidate_resource_id, child_operation_id) =
+						(SELECT input_hash, candidate_resource_id, child_operation_id FROM operation_steps WHERE operation_id=? AND step_key='link:capture')
+						WHERE operation_id=? AND step_key='link:capture'`, foreign.ID, parent.ID); err != nil {
+						t.Fatal(err)
+					}
+					if _, err = tx.ExecContext(ctx, `UPDATE operation_steps SET progress=json_set(progress,'$.capture_operation_id',?,'$.publication_hash',?)
+						WHERE operation_id=? AND step_key='fork_group'`, other.State.Snapshot.CaptureOperation, workflow.Digest(workflow.Encode(other.State.Snapshot)), parent.ID); err != nil {
+						t.Fatal(err)
+					}
+					if _, err = sandbox.LoadForkInTx(ctx, tx, parent.ID); !errors.Is(err, errs.ErrManualRecovery) {
+						t.Fatal("fork accepted another parent's completed capture", err)
+					}
+				})
+				for _, flag := range []string{
+					"captured",
+					"materialized",
+					"artifacts_synced",
+				} {
+					check("missing_"+flag, `UPDATE operation_steps SET progress=json_remove(progress,?) WHERE operation_id=? AND step_key='capture'`, "$."+flag, captureID)
+				}
 			} else {
 				check("missing_branch_receipt", changeLinkStatus, "pending", parent.ID)
-			}
-			const removeStep = `DELETE FROM operation_steps WHERE operation_id=? AND step_key=?`
-			check("missing_capture_link", removeStep, parent.ID, "link:capture")
-			check("missing_capture_witness", `UPDATE operation_steps SET expected_instance='' WHERE operation_id=? AND step_key='link:capture'`, parent.ID)
-			check("missing_branch_link", removeStep, parent.ID, "link:branch:0")
-			check("missing_capture_step", removeStep, captureID, "capture")
-			check("missing_publication", `UPDATE operation_steps SET progress=json_remove(progress,'$.capture_operation_id','$.publication_hash') WHERE operation_id=? AND step_key='fork_group'`, parent.ID)
-			for _, field := range []string{
-				"capture_operation_id",
-				"publication_hash",
-			} {
-				check("missing_"+field, `UPDATE operation_steps SET progress=json_remove(progress,?) WHERE operation_id=? AND step_key='fork_group'`, "$."+field, parent.ID)
-			}
-			check("truncated_publication", `UPDATE operation_steps SET progress=json_remove(progress,'$.files."ch/memory-ranges"') WHERE operation_id=? AND step_key='capture'`, captureID)
-			check("foreign_publication", `UPDATE operation_steps SET progress=json_set(progress,'$.capture_operation_id',?,'$.publication_hash',?) WHERE operation_id=? AND step_key='fork_group'`,
-				other.State.Snapshot.CaptureOperation, workflow.Digest(workflow.Encode(other.State.Snapshot)), parent.ID)
-			t.Run("foreign_capture_link_and_publication", func(t *testing.T) {
-				tx, err := db.BeginTx(ctx, nil)
-				if err != nil {
-					t.Fatal(err)
-				}
-				defer func() {
-					_ = tx.Rollback()
-				}()
-				// The replacement link and publication agree with each other, but
-				// belong to another fork of the very same source generation.
-				if _, err = tx.ExecContext(ctx, `UPDATE operation_steps SET (input_hash, candidate_resource_id, child_operation_id) =
-					(SELECT input_hash, candidate_resource_id, child_operation_id FROM operation_steps WHERE operation_id=? AND step_key='link:capture')
-					WHERE operation_id=? AND step_key='link:capture'`, foreign.ID, parent.ID); err != nil {
-					t.Fatal(err)
-				}
-				if _, err = tx.ExecContext(ctx, `UPDATE operation_steps SET progress=json_set(progress,'$.capture_operation_id',?,'$.publication_hash',?)
-					WHERE operation_id=? AND step_key='fork_group'`, other.State.Snapshot.CaptureOperation, workflow.Digest(workflow.Encode(other.State.Snapshot)), parent.ID); err != nil {
-					t.Fatal(err)
-				}
-				if _, err = sandbox.LoadForkInTx(ctx, tx, parent.ID); !errors.Is(err, errs.ErrManualRecovery) {
-					t.Fatal("fork accepted another parent's completed capture", err)
-				}
-			})
-			for _, flag := range []string{
-				"captured",
-				"materialized",
-				"artifacts_synced",
-			} {
-				check("missing_"+flag, `UPDATE operation_steps SET progress=json_remove(progress,?) WHERE operation_id=? AND step_key='capture'`, "$."+flag, captureID)
 			}
 
 			// Commit one missing dependency so Resume must distinguish it from a missing fork_group.

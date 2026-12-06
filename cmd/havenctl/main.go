@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"strings"
@@ -24,6 +25,10 @@ func main() {
 }
 
 func run(arguments []string) error {
+	return runWithOutput(arguments, os.Stdout)
+}
+
+func runWithOutput(arguments []string, stdout io.Writer) error {
 	if len(arguments) > 0 && arguments[0] == "admin" {
 		return runAdmin(arguments[1:])
 	}
@@ -85,7 +90,7 @@ func run(arguments []string) error {
 		if err != nil {
 			return err
 		}
-		return writeJSON(os.Stdout, result)
+		return writeJSON(stdout, result)
 	}
 	var value any
 	switch args[0] {
@@ -171,5 +176,5 @@ func run(arguments []string) error {
 	if err != nil {
 		return err
 	}
-	return writeJSON(os.Stdout, value)
+	return writeJSON(stdout, value)
 }

@@ -87,6 +87,7 @@ func TestHavenStepConcurrentReplayAndCancellation(t *testing.T) {
 }
 
 func TestHavenProvisionRejectsChangedTemplateRequest(t *testing.T) {
+	testutil.ParallelLifecycle(t)
 	service, backend := testapp.ColdService(t, func(point string) error {
 		if point == "admission_committed" {
 			return errs.ErrInterrupted
@@ -162,13 +163,17 @@ func TestHavenStepMissingSourceAndQuotaRetainState(t *testing.T) {
 			if err := service.State.Database().QueryRow("SELECT COUNT(*) FROM operation_steps").Scan(&before); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := service.Provisioning.AdmitCold(context.Background(), machine.FreshRequest{
+			_, err := service.Provisioning.AdmitCold(context.Background(), machine.FreshRequest{
 				TenantID: "tenant",
 				Key:      "denied",
 				Image:    testfixture.ColdImage,
 				Shape:    testfixture.ColdShape,
-			}); err == nil {
+			})
+			if err == nil {
 				t.Fatal("unproved admission accepted")
+			}
+			if scenario == "quota-boundary" && !errors.Is(err, errs.ErrExhausted) {
+				t.Fatalf("quota boundary returned %v, want ErrExhausted", err)
 			}
 			var count int
 			if err := service.State.Database().QueryRow("SELECT COUNT(*) FROM operation_steps").Scan(&count); err != nil || count != before {
@@ -219,23 +224,24 @@ func TestHavenInstanceRejectsReplacedPreparedDisk(t *testing.T) {
 func TestHavenStepReleaseAtomicRetirement(t *testing.T) {
 	testutil.ParallelLifecycle(t)
 	for _, write := range []struct {
+		name      string
 		event     string
 		table     string
 		condition string
 	}{
-		{"DELETE", "quota_resources", "OLD.kind='vm_disk'"},
-		{"DELETE", "vm_generations", "1"},
-		{"DELETE", "vms", "1"},
-		{"UPDATE OF claimed", "deletion_claims", "1"},
-		{"UPDATE", "operation_steps", "NEW.cleanup_status='done'"},
-		{"UPDATE", "operation_steps", "NEW.action='release' AND NEW.status='succeeded'"},
-		{"UPDATE", "operations", "NEW.status='succeeded'"},
+		{"quota_vm_disk", "DELETE", "quota_resources", "OLD.kind='vm_disk'"},
+		{"vm_generations", "DELETE", "vm_generations", "1"},
+		{"vms", "DELETE", "vms", "1"},
+		{"deletion_claims", "UPDATE OF claimed", "deletion_claims", "1"},
+		{"cleanup_done", "UPDATE", "operation_steps", "NEW.cleanup_status='done'"},
+		{"release_succeeded", "UPDATE", "operation_steps", "NEW.action='release' AND NEW.status='succeeded'"},
+		{"operation_succeeded", "UPDATE", "operations", "NEW.status='succeeded'"},
 	} {
 		for _, mode := range []string{
 			"ABORT,'fixture retirement rejection'",
 			"IGNORE",
 		} {
-			t.Run(write.table+"/"+strings.Split(mode, ",")[0], func(t *testing.T) {
+			t.Run(write.name+"/"+strings.Split(mode, ",")[0], func(t *testing.T) {
 				service, backend := testapp.ColdService(t, nil)
 				claim := testfixture.ColdClaim(t, service, "claim")
 				if step := testutil.AwaitColdWorker(t, service, claim.ID); step.Status != "succeeded" {

@@ -42,22 +42,24 @@ func TestHavenRouteReport(t *testing.T) {
 		"GET",
 		"/v1/status",
 	}]
-	if len(business.Handlers) != 3 || len(management.Handlers) != 3 || business.Handlers[1].Function == management.Handlers[1].Function {
-		t.Fatal("expected distinct authentication chains for the two status routes")
+	if len(business.Handlers) < 2 || len(management.Handlers) < 2 || slices.Equal(handlerNames(business), handlerNames(management)) {
+		t.Fatalf("expected distinct handler/auth chains for business vs management /v1/status: %v vs %v", handlerNames(business), handlerNames(management))
 	}
 	pause := routes[[3]string{
 		"business",
 		"POST",
 		"/v1/sandboxes/:id/pause",
 	}]
-	if len(pause.Handlers) != 3 || pause.Handlers[2].Bindings["action"] != "pause" {
-		t.Fatalf("lost the route action: %+v", pause)
+	if len(pause.Handlers) == 0 {
+		t.Fatalf("missing pause route: %+v", pause)
 	}
-	closure := pause.Handlers[2].Function
-	submit := "(*" + api + ".Services).submitAndRespond"
-	admission := "(*github.com/woxQAQ/haven/internal/sandbox.CommandAdmission).Submit"
-	if !slices.Contains(r.Functions[submit].Callers, closure) || !slices.Contains(r.Functions[admission].Callers, submit) {
-		t.Fatal("missing call chain from the pause closure through the HTTP adapter to command admission")
+	terminal := pause.Handlers[len(pause.Handlers)-1]
+	if terminal.Bindings["action"] != "pause" {
+		t.Fatalf("lost the route action binding: %+v", pause)
+	}
+	const admission = "(*github.com/woxQAQ/haven/internal/sandbox.CommandAdmission).Submit"
+	if !reaches(r.Functions, terminal.Function, admission) {
+		t.Fatalf("pause handler %s cannot reach %s in analyzed call graph", terminal.Function, admission)
 	}
 	for caller, fn := range r.Functions {
 		for _, call := range fn.Calls {
@@ -68,4 +70,41 @@ func TestHavenRouteReport(t *testing.T) {
 			}
 		}
 	}
+}
+
+func handlerNames(entry route) []string {
+	out := make([]string, len(entry.Handlers))
+	for i, h := range entry.Handlers {
+		out[i] = h.Function
+	}
+	return out
+}
+
+func reaches(functions map[string]function, start, target string) bool {
+	seen := map[string]bool{
+		start: true,
+	}
+	queue := []string{
+		start,
+	}
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		if cur == target {
+			return true
+		}
+		fn, ok := functions[cur]
+		if !ok {
+			continue
+		}
+		for _, call := range fn.Calls {
+			for _, next := range call.Targets {
+				if !seen[next] {
+					seen[next] = true
+					queue = append(queue, next)
+				}
+			}
+		}
+	}
+	return false
 }

@@ -116,6 +116,11 @@ func TestHavenDataReadinessRenewsWithoutRenewingAttachedStreams(t *testing.T) {
 	if err != nil || !observed.Deadline.Equal(renewed.Deadline) {
 		t.Fatal("an attached stream renewed its lease during enforcement", observed.Deadline, renewed.Deadline, err)
 	}
+	if _, err = service.Dataplane.Connect(ctx, auth.Principal{
+		TenantID: "other",
+	}, id); !errors.Is(err, errs.ErrNotVisible) {
+		t.Fatalf("foreign tenant Connect returned %v, want ErrNotVisible", err)
+	}
 }
 
 func TestHavenDownstreamHandoffRetainsOriginalConfiguration(t *testing.T) {
@@ -168,13 +173,17 @@ func TestHavenDownstreamHandoffRetainsOriginalConfiguration(t *testing.T) {
 
 func TestHavenDataAdmissionRepeatsFinalGuard(t *testing.T) {
 	testutil.ParallelLifecycle(t)
-	for _, change := range []string{
-		"configuration",
-		"configuration_provenance",
-		"unverified_instance",
-		"deadline",
-		"shutdown",
+	for _, tc := range []struct {
+		change  string
+		wantErr error
+	}{
+		{"configuration", errs.ErrConflict},
+		{"configuration_provenance", errs.ErrManualRecovery},
+		{"unverified_instance", errs.ErrConflict},
+		{"deadline", errs.ErrConflict},
+		{"shutdown", errs.ErrConflict},
 	} {
+		change := tc.change
 		t.Run(change, func(t *testing.T) {
 			service, _, guest, _ := testapp.SandboxFixture(t)
 			principal := auth.Principal{
@@ -263,8 +272,8 @@ func TestHavenDataAdmissionRepeatsFinalGuard(t *testing.T) {
 					_ = result.connection.Close()
 					t.Fatal("late connection escaped final admission guard")
 				}
-				if result.err == nil {
-					t.Fatal("late connection lacked rejection")
+				if !errors.Is(result.err, tc.wantErr) {
+					t.Fatalf("%s returned %v, want %v", change, result.err, tc.wantErr)
 				}
 			case <-ctx.Done():
 				t.Fatal(fmt.Errorf("data admission did not finish: %w", ctx.Err()))

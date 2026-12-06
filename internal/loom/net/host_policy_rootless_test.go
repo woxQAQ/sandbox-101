@@ -41,11 +41,10 @@ func command(ctx context.Context, name string, args ...string) ([]byte, error) {
 	return b, nil
 }
 
-// Shared harness for TestHostPolicyRootlessNetwork and
-// TestHostPolicyRootlessCgroup: real nft/NAT/TCP policy enforcement and
-// cgroup v2 PID/CPU/memory/I/O limits, without a VM or the privileged launcher.
-// These kernel integration tests require unprivileged namespaces and cgroup v2
-// delegation. They fail, rather than skip, when either prerequisite is missing.
+// Harness for TestHostPolicyRootlessNetwork: real nft/NAT/TCP policy
+// enforcement without a VM or the privileged launcher.
+// These kernel integration tests require unprivileged namespaces. They fail,
+// rather than skip, when prerequisites are missing.
 // Every kernel allocation happens after exec into new user/net/mount/PID
 // namespaces. A PID namespace also reaps any owned descendant on abnormal exit.
 func rootlessRun(t *testing.T, mode string) bool {
@@ -171,15 +170,6 @@ func rootlessWrite(t *testing.T, path, value string) {
 	if writeErr != nil || closeErr != nil {
 		t.Fatalf("write %s: %v; close: %v", path, writeErr, closeErr)
 	}
-}
-
-func rootlessRead(t *testing.T, path string) string {
-	t.Helper()
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return strings.TrimSpace(string(data))
 }
 
 func rootlessArtifact(t *testing.T, name string, data []byte) {

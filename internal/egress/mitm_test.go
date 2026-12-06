@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"crypto/sha256"
+	"crypto/tls"
 	"crypto/x509"
 	"errors"
 	"fmt"
@@ -60,9 +61,10 @@ func TestMITMHeaderBounds(t *testing.T) {
 
 func TestMITMHeaderCompletionDeadline(t *testing.T) {
 	m, b, dials, injections := mitmBoundsFixture(t)
+	m.readHeaderTimeout = 400 * time.Millisecond
 	conn := mitmClient(t, m, b)
 	started := time.Now()
-	_ = conn.SetDeadline(started.Add(14 * time.Second))
+	_ = conn.SetDeadline(started.Add(3 * time.Second))
 	if _, err := io.WriteString(conn, "GET / HTTP/1.1\r\nHost: example.com\r\nX-Slow: "); err != nil {
 		t.Fatal(err)
 	}
@@ -74,9 +76,9 @@ func TestMITMHeaderCompletionDeadline(t *testing.T) {
 		}
 		readDone <- err
 	}()
-	ticker := time.NewTicker(100 * time.Millisecond)
+	ticker := time.NewTicker(40 * time.Millisecond)
 	defer ticker.Stop()
-	limit := time.NewTimer(12 * time.Second)
+	limit := time.NewTimer(2 * time.Second)
 	defer limit.Stop()
 	defer func() {
 		if dials.Load() != 0 || injections.Load() != 0 {
@@ -86,7 +88,7 @@ func TestMITMHeaderCompletionDeadline(t *testing.T) {
 	for {
 		select {
 		case err := <-readDone:
-			if time.Since(started) < 9*time.Second {
+			if time.Since(started) < 300*time.Millisecond {
 				t.Error("active header input was closed before the configured completion deadline")
 			}
 			var timeout net.Error
@@ -97,7 +99,7 @@ func TestMITMHeaderCompletionDeadline(t *testing.T) {
 		case <-ticker.C:
 			_, _ = io.WriteString(conn, "x")
 		case <-limit.C:
-			t.Error("continuous header input extended the 10s completion deadline")
+			t.Error("continuous header input extended the header completion deadline")
 			_ = conn.Close()
 			<-readDone
 			return
@@ -106,7 +108,7 @@ func TestMITMHeaderCompletionDeadline(t *testing.T) {
 }
 
 func TestMITMStreamingBodyAndReuse(t *testing.T) {
-	const chunks = 48
+	const chunks = 24
 	chunk := strings.Repeat("b", 32*1024)
 	bodySize := chunks * len(chunk)
 	wantHash := sha256.Sum256([]byte(strings.Repeat(chunk, chunks)))
@@ -145,8 +147,9 @@ func TestMITMStreamingBodyAndReuse(t *testing.T) {
 		Mode:           "proxy",
 		MaxConnections: 1,
 	}, nil)
+	m.readHeaderTimeout = 400 * time.Millisecond
 	conn := mitmClient(t, m, b)
-	_ = conn.SetDeadline(time.Now().Add(20 * time.Second))
+	_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
 	if _, err := fmt.Fprintf(
 		conn,
 		"POST /upload HTTP/1.1\r\nHost: example.com\r\nContent-Length: %d\r\n\r\n%s",
@@ -161,8 +164,8 @@ func TestMITMStreamingBodyAndReuse(t *testing.T) {
 		t.Fatal("proxy buffered the body instead of streaming it upstream")
 	}
 	// Body I/O stays active below the idle timeout, but takes longer than the
-	// header deadline. The first upstream chunk arrives before we send the rest.
-	ticker := time.NewTicker(250 * time.Millisecond)
+	// header deadline (23 * 30ms = 690ms > 400ms).
+	ticker := time.NewTicker(30 * time.Millisecond)
 	defer ticker.Stop()
 	for i := 1; i < chunks; i++ {
 		<-ticker.C
@@ -197,10 +200,10 @@ func TestMITMStreamingBodyAndReuse(t *testing.T) {
 	if requests.Load() != 2 || dials.Load() != 2 {
 		t.Errorf("reuse or per-request header boundary failed: requests=%d dials=%d", requests.Load(), dials.Load())
 	}
-	// The same boundary also applies to the second request in a fresh tunnel.
+	// The same boundary also applies to the second request in a fresh tunnel
+	// once the single MaxConnections slot is released.
 	_ = conn.Close()
-	waitMITMInboundClosed(t, m.bindings[b.SandboxID])
-	second := mitmClient(t, m, b)
+	second := awaitMITMClient(t, m, b)
 	if _, err := io.WriteString(second, "GET /first HTTP/1.1\r\nHost: example.com\r\n\r\n"); err != nil {
 		t.Fatal(err)
 	}
@@ -269,7 +272,6 @@ func TestMITMRevokeClosesParser(t *testing.T) {
 					Mode:           "proxy",
 					MaxConnections: 1,
 				}, nil)
-				active := m.bindings[b.SandboxID]
 				var conn net.Conn
 				if stage == "handshake" {
 					conn = connectTunnel(t, b.HTTPPath, "example.com:443")
@@ -288,7 +290,7 @@ func TestMITMRevokeClosesParser(t *testing.T) {
 							if err := raw.CloseWrite(); err != nil {
 								t.Fatal(err)
 							}
-							waitMITMInboundClosed(t, active)
+							waitMITMSlotReleased(t, m, b)
 						}
 					case "body":
 						_, _ = io.WriteString(
@@ -316,7 +318,7 @@ func TestMITMRevokeClosesParser(t *testing.T) {
 							t.Fatal(err)
 						}
 						_, _ = io.WriteString(conn, "GET / HTTP/1.1\r\nHost: example.com\r\n\r\n")
-						waitMITMInboundClosed(t, active)
+						waitMITMSlotReleased(t, m, b)
 					}
 				}
 				done := make(chan error, 1)
@@ -343,11 +345,9 @@ func TestMITMRevokeClosesParser(t *testing.T) {
 						t.Fatal("parser connection survived teardown")
 					}
 				}
-				active.mu.Lock()
-				remaining := len(active.conns)
-				active.mu.Unlock()
-				if remaining != 0 {
-					t.Fatal("tracked connections survived teardown")
+				if probe, err := net.Dial("unix", b.HTTPPath); err == nil {
+					_ = probe.Close()
+					t.Fatal("proxy socket remained open after teardown")
 				}
 			})
 		}
@@ -407,25 +407,47 @@ func expectMITMHeaderRejection(t *testing.T, r *bufio.Reader) {
 	}
 }
 
-// Wait on the binding's connection accounting, rather than timing goroutine
-// counts. Revoke subsequently waits for the registered tunnel worker as well.
-func waitMITMInboundClosed(t *testing.T, b *binding) {
+// Observe release of the single MaxConnections slot from the external tunnel
+// boundary instead of inspecting internal binding counters.
+func waitMITMSlotReleased(t *testing.T, m *Manager, b Binding) {
 	t.Helper()
-	ticker := time.NewTicker(10 * time.Millisecond)
-	defer ticker.Stop()
-	limit := time.NewTimer(2 * time.Second)
-	defer limit.Stop()
+	conn := awaitMITMClient(t, m, b)
+	_ = conn.Close()
+}
+
+func awaitMITMClient(t *testing.T, m *Manager, b Binding) *tls.Conn {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
 	for {
-		b.mu.Lock()
-		inbound := b.inbound
-		b.mu.Unlock()
-		if inbound == 0 {
-			return
+		raw, err := net.Dial("unix", b.HTTPPath)
+		if err == nil {
+			_ = raw.SetDeadline(time.Now().Add(2 * time.Second))
+			if _, err = io.WriteString(raw, "CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n"); err == nil {
+				resp, rerr := http.ReadResponse(bufio.NewReader(raw), &http.Request{
+					Method: http.MethodConnect,
+				})
+				if rerr == nil && resp.StatusCode == http.StatusOK {
+					_ = raw.SetDeadline(time.Time{})
+					pool := x509.NewCertPool()
+					pool.AppendCertsFromPEM(m.CACertPEM())
+					secure := tls.Client(raw, &tls.Config{
+						ServerName: "example.com",
+						RootCAs:    pool,
+					})
+					if herr := secure.Handshake(); herr == nil {
+						t.Cleanup(func() {
+							_ = secure.Close()
+						})
+						return secure
+					}
+					_ = secure.Close()
+				}
+			}
+			_ = raw.Close()
 		}
-		select {
-		case <-ticker.C:
-		case <-limit.C:
-			t.Fatal("inner connection remained tracked after peer shutdown")
+		if time.Now().After(deadline) {
+			t.Fatal("previous tunnel did not release its MaxConnections slot")
 		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }

@@ -30,7 +30,6 @@ func TestHavenSnapshotDeleteAtomicRetirement(t *testing.T) {
 		condition string
 	}{
 		{"DELETE", "snapshots", "1"},
-		{"DELETE", "snapshots", "1"},
 		{"DELETE", "quota_resources", "OLD.kind='snapshot'"},
 		{"UPDATE OF claimed", "deletion_claims", "1"},
 		{"UPDATE", "operation_steps", "NEW.cleanup_status='done'"},
@@ -456,21 +455,23 @@ func snapshotDeleteFixture(t *testing.T, clones int) *snapshotDeletionFixture {
 
 func awaitSnapshotDelete(t *testing.T, service *application.App, id string) machine.SnapshotDeleteStep {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
 	for {
+		done := service.Workers.Notify(id)
 		worker := service.Workers.State(id)
-		active, seen := worker.Active, worker.Completed
-		step, err := machine.LoadSnapshotDelete(context.Background(), service.State.Database(), id)
+		step, err := machine.LoadSnapshotDelete(ctx, service.State.Database(), id)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !active && (seen || workflow.IsTerminal(step.Status)) {
+		if !worker.Active && (worker.Completed || workflow.IsTerminal(step.Status)) {
 			return step
 		}
-		if time.Now().After(deadline) {
+		select {
+		case <-done:
+		case <-ctx.Done():
 			t.Fatal("snapshot deletion worker timed out", step.Phase)
 		}
-		time.Sleep(time.Millisecond)
 	}
 }
 

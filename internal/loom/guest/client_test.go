@@ -36,6 +36,7 @@ func TestHavenGuestStructuredFailuresAndKeyedFence(t *testing.T) {
 		{"info", "internal", nil},
 		{"info", "future_code", nil},
 		{"info", "", nil},
+		{"exec", "invalid", errs.ErrInvalid},
 		{"exec", "result_unknown", errs.ErrUnknown},
 		{"exec", "exec_in_progress", errs.ErrConflict},
 		{"exec", "exec_key_conflict", errs.ErrConflict},
@@ -114,8 +115,25 @@ func TestHavenGuestStructuredFailuresAndKeyedFence(t *testing.T) {
 			case "exec":
 				err = client.Exec(ctx, resource, "same-key", "true")
 			}
-			if err == nil || (scenario.want != nil && !errors.Is(err, scenario.want)) || strings.Contains(err.Error(), "system.rs") {
+			if err == nil || strings.Contains(err.Error(), "system.rs") {
 				t.Fatalf("structured failure: %#v", err)
+			}
+			if scenario.want != nil {
+				if !errors.Is(err, scenario.want) {
+					t.Fatalf("structured failure = %v, want %v", err, scenario.want)
+				}
+			} else {
+				for _, unexpected := range []error{
+					errs.ErrConflict,
+					errs.ErrUnknown,
+					errs.ErrManualRecovery,
+					errs.ErrExhausted,
+					errs.ErrInvalid,
+				} {
+					if errors.Is(err, unexpected) {
+						t.Fatalf("untyped failure %s/%s unexpectedly matched %v: %v", scenario.method, scenario.code, unexpected, err)
+					}
+				}
 			}
 			if err := <-done; err != nil && !errors.Is(err, net.ErrClosed) {
 				t.Fatal(err)

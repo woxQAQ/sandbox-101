@@ -22,9 +22,6 @@ import (
 	"github.com/woxQAQ/haven/types"
 )
 
-// claimShape is the fixture capacity that matches testfixture.ColdImage.
-const claimShape = `"shape":{"vcpus":1,"memory_mib":128,"disk_mib":64}`
-
 func TestClaimResponsePreference(t *testing.T) {
 	app, _, _, _ := testapp.SandboxFixture(t)
 	handler := api.New(api.Services{
@@ -250,3 +247,6 @@ func postClaim(t *testing.T, handler http.Handler, key, body string, status int)
 	}
 	return w.Body.Bytes()
 }
+
+// claimShape is the fixture capacity that matches testfixture.ColdImage.
+const claimShape = `"shape":{"vcpus":1,"memory_mib":128,"disk_mib":64}`

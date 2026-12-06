@@ -15,6 +15,7 @@ type WorkloadFixture struct {
 	Mu          sync.Mutex
 	Activations []guest.Activation
 	Before      func(string, loomtypes.Resource) error
+	OnForward   func(context.Context, loomtypes.Resource, int) (net.Conn, error)
 	Peers       []net.Conn
 }
 
@@ -58,7 +59,10 @@ func (guest *WorkloadFixture) Connect(_ context.Context, resource loomtypes.Reso
 	return one, nil
 }
 
-func (guest *WorkloadFixture) Forward(ctx context.Context, resource loomtypes.Resource, _ int) (net.Conn, error) {
+func (guest *WorkloadFixture) Forward(ctx context.Context, resource loomtypes.Resource, port int) (net.Conn, error) {
+	if guest.OnForward != nil {
+		return guest.OnForward(ctx, resource, port)
+	}
 	return guest.Connect(ctx, resource)
 }
 

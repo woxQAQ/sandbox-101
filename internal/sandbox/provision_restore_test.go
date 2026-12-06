@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"strings"
 	"testing"
 
 	"github.com/woxQAQ/haven/internal/auth"
@@ -158,7 +157,7 @@ func TestHavenRestorePeakQuotaPreservesIntegerBoundary(t *testing.T) {
 		t.Fatal(err)
 	}
 	accepted, err := service.Provisioning.AdmitRestore(ctx, request)
-	if err == nil || !strings.Contains(err.Error(), "restore tenant peak quota exhausted") || accepted.ID != "" {
+	if !errors.Is(err, errs.ErrExhausted) || accepted.ID != "" {
 		t.Fatal("restore rounded away retained storage", accepted, err)
 	}
 	var operations, generations int

@@ -45,11 +45,6 @@ import (
 	"github.com/woxQAQ/haven/types"
 )
 
-type closeWriter interface {
-	// CloseWrite sends EOF to the peer while leaving the read side open.
-	CloseWrite() error
-}
-
 func TestRustAgentThroughSandboxRelay(t *testing.T) {
 	service, client, principal, id := transportFixture(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -90,7 +85,7 @@ func TestRustAgentThroughSandboxRelay(t *testing.T) {
 		}, "unauthorized"},
 	} {
 		params, err := conn.Call(ctx, test.method, test.params, nil)
-		if err == nil || params["error_code"] != test.code || !strings.Contains(err.Error(), "guest "+test.method) || !strings.Contains(err.Error(), "guest/agent/src/") {
+		if err == nil || params["error_code"] != test.code || !strings.Contains(err.Error(), "guest "+test.method) {
 			t.Fatalf("%s structured failure: %v %#v", test.method, params, err)
 		}
 	}
@@ -148,11 +143,6 @@ func TestRustAgentThroughSandboxRelay(t *testing.T) {
 	}
 	if !bytes.Equal(payload, downloaded.Bytes()) {
 		t.Fatal("streaming file round trip corrupted bytes")
-	}
-	if _, err = conn.Call(ctx, "activate", map[string]any{
-		"sandbox_id": "attack",
-	}, nil); err == nil {
-		t.Fatal("tenant stream exposed host administration")
 	}
 	if _, err = service.CommandAdmission.Execute(ctx, principal, "release", workflow.Intent{
 		Action:    "release",
@@ -888,4 +878,9 @@ func requestFrame(t *testing.T, id, method string, params map[string]any) *pb.Fr
 		Params: params,
 		EOF:    true,
 	}
+}
+
+type closeWriter interface {
+	// CloseWrite sends EOF to the peer while leaving the read side open.
+	CloseWrite() error
 }

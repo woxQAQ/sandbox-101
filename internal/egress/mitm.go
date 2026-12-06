@@ -73,8 +73,12 @@ func (b *binding) serveTunnel(client net.Conn, initialReader *bufio.Reader, conn
 		conn: secure,
 		done: make(chan struct{}),
 	}
+	readHeaderTimeout := b.manager.readHeaderTimeout
+	if readHeaderTimeout <= 0 {
+		readHeaderTimeout = mitmReadHeaderTimeout
+	}
 	server := &http.Server{
-		ReadHeaderTimeout: mitmReadHeaderTimeout,
+		ReadHeaderTimeout: readHeaderTimeout,
 		MaxHeaderBytes:    mitmMaxHeaderBytes,
 		IdleTimeout:       b.manager.opts.IdleTimeout,
 		ErrorLog:          discardLogger,

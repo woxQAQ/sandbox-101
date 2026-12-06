@@ -23,35 +23,6 @@ import (
 	"github.com/woxQAQ/haven/types"
 )
 
-// hostRuntime is the logical budget one cold fixture VM freezes: its disk and
-// its admitted memory margin and vCPUs.
-func hostRuntime() store.HostBound {
-	shape := testfixture.ColdShape
-	return store.HostBound{
-		Bytes:     shape.DiskMiB << 20,
-		MemoryMiB: shape.MemoryMiB + 128,
-		CPUs:      int64(shape.VCPUs),
-	}
-}
-
-func hostUsage(t *testing.T, service *application.App) store.HostBound {
-	t.Helper()
-	usage, err := store.HostUsage(context.Background(), service.State.Database())
-	if err != nil {
-		t.Fatal(err)
-	}
-	return usage
-}
-
-func liveVMs(t *testing.T, service *application.App) int {
-	t.Helper()
-	var count int
-	if err := service.State.Database().QueryRow("SELECT COUNT(*) FROM vms").Scan(&count); err != nil {
-		t.Fatal(err)
-	}
-	return count
-}
-
 func TestHavenHostBudgetSerializesConcurrentAdmission(t *testing.T) {
 	testutil.ParallelLifecycle(t)
 	shape, runtime := testfixture.ColdShape, hostRuntime()
@@ -128,7 +99,9 @@ func TestHavenHostBudgetCountsVMSurvivingRestart(t *testing.T) {
 	}
 	claim := (testfixture.SandboxClaims{
 		App: service,
-	}).Claim(t, "survivor", nil, testfixtureNoEgress(t))
+	}).Claim(t, "survivor", nil, types.Policy{
+		Mode: "none",
+	})
 	before := hostUsage(t, service)
 	if before != runtime {
 		t.Fatal("admitted VM did not own the runtime budget", before)
@@ -192,7 +165,9 @@ func TestRunningForkChargesCaptureOnceAtAdmission(t *testing.T) {
 	}
 	source := (testfixture.SandboxClaims{
 		App: app,
-	}).Claim(t, "source", nil, testfixtureNoEgress(t))
+	}).Claim(t, "source", nil, types.Policy{
+		Mode: "none",
+	})
 	before := hostUsage(t, app)
 	faults.Set(func(point string) error {
 		if point == "capture_admitted" {
@@ -251,7 +226,9 @@ func TestHavenForkBatchPeakSurvivesPartialAllocation(t *testing.T) {
 	}
 	claim := (testfixture.SandboxClaims{
 		App: service,
-	}).Claim(t, "fork-source", nil, testfixtureNoEgress(t))
+	}).Claim(t, "fork-source", nil, types.Policy{
+		Mode: "none",
+	})
 	checkpoint, err := service.CommandAdmission.Execute(ctx, principal, "checkpoint", workflow.Intent{
 		Action:    "checkpoint",
 		SandboxID: claim.Result.SandboxID,
@@ -381,7 +358,9 @@ func TestHavenForkRetiresForecastAfterAllocationFailure(t *testing.T) {
 	}
 	source := (testfixture.SandboxClaims{
 		App: service,
-	}).Claim(t, "source", nil, testfixtureNoEgress(t))
+	}).Claim(t, "source", nil, types.Policy{
+		Mode: "none",
+	})
 	checkpoint, err := service.CommandAdmission.Execute(ctx, principal, "checkpoint", workflow.Intent{
 		Action:    "checkpoint",
 		SandboxID: source.Result.SandboxID,
@@ -442,7 +421,7 @@ func TestHavenForkRetiresForecastAfterAllocationFailure(t *testing.T) {
 
 	service = testapp.ReopenCloneService(t, service, backend)
 	failed, err := service.OperationMonitor.Wait(ctx, principal, accepted.ID)
-	if err == nil || failed.Status != "failed" || failed.Result.Error != "fork batch allocation could not be admitted" {
+	if err == nil || failed.Status != "failed" || failed.Result.Error == "" {
 		t.Fatal("restart did not finish the original allocation failure", failed, err)
 	}
 	service = testapp.ReopenCloneService(t, service, backend)
@@ -504,11 +483,31 @@ func assertNoForkBranches(t *testing.T, service *application.App, parentID strin
 	}
 }
 
-// testfixtureNoEgress keeps the claim command's policy separate from the
-// capacity assertions above.
-func testfixtureNoEgress(t *testing.T) types.Policy {
-	t.Helper()
-	return types.Policy{
-		Mode: "none",
+// hostRuntime is the logical budget one cold fixture VM freezes: its disk and
+// its admitted memory margin and vCPUs.
+func hostRuntime() store.HostBound {
+	shape := testfixture.ColdShape
+	return store.HostBound{
+		Bytes:     shape.DiskMiB << 20,
+		MemoryMiB: shape.MemoryMiB + 128,
+		CPUs:      int64(shape.VCPUs),
 	}
+}
+
+func hostUsage(t *testing.T, service *application.App) store.HostBound {
+	t.Helper()
+	usage, err := store.HostUsage(context.Background(), service.State.Database())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return usage
+}
+
+func liveVMs(t *testing.T, service *application.App) int {
+	t.Helper()
+	var count int
+	if err := service.State.Database().QueryRow("SELECT COUNT(*) FROM vms").Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	return count
 }

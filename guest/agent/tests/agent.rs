@@ -79,7 +79,6 @@ async fn rpc(s: &mut UnixStream, f: Frame) -> Vec<Frame> {
         if !f.error.is_empty() {
             assert!(f.eof);
             assert!(f.params_json()["error_code"].is_string(), "{f:?}");
-            assert!(f.error.contains("guest/agent/src/"), "{f:?}");
         }
         frames.push(f);
         if done {
@@ -164,69 +163,55 @@ async fn structured_failures_cover_files_processes_sessions_and_admission() {
     let missing = tmp.path().join("missing");
     let binary = tmp.path().join("binary");
     std::fs::write(&binary, [0xff]).unwrap();
-    for (method, params, code, target, origin) in [
+    for (method, params, code, target) in [
         (
             "fs_read",
             json!({"path":missing}),
             "not_found",
             missing.to_str().unwrap(),
-            "fs.rs:",
         ),
         (
             "fs_stat",
             json!({"path":binary.join("child")}),
             "conflict",
             "child",
-            "fs.rs:",
         ),
-        (
-            "fs_read",
-            json!({"path":"relative"}),
-            "invalid",
-            "relative",
-            "fs.rs:",
-        ),
+        ("fs_read", json!({"path":"relative"}), "invalid", "relative"),
         (
             "fs_replace",
             json!({"path":binary,"find":"x","replace":"y"}),
             "invalid",
             "binary",
-            "fs.rs:",
         ),
         (
             "proc_kill",
             json!({"process_id":"absent-process"}),
             "not_found",
             "absent-process",
-            "process.rs:",
         ),
         (
             "session_rm",
             json!({"session_id":"absent-session"}),
             "not_found",
             "absent-session",
-            "session.rs:",
         ),
         (
             "fs_read",
             json!({"path":agent.ledger.directory.join("exec.sqlite3")}),
             "unauthorized",
             "exec.sqlite3",
-            "fs.rs:",
         ),
         (
             "exec",
             json!({"command":"","env":{"PRIVATE_VALUE":"not-for-diagnostics"}}),
             "invalid",
             "guest exec",
-            "process.rs:",
         ),
     ] {
         let frames = rpc(&mut workload, request("failure", method, params)).await;
         let terminal = frames.last().unwrap();
         assert_eq!(terminal.params_json()["error_code"], code, "{terminal:?}");
         assert!(terminal.error.contains(target), "{terminal:?}");
-        assert!(terminal.error.contains(origin), "{terminal:?}");
         assert!(!terminal.error.contains("not-for-diagnostics"));
     }
     let permit = agent
@@ -270,7 +255,6 @@ async fn structured_failures_cover_files_processes_sessions_and_admission() {
         frames.last().unwrap().params_json()["error_code"],
         "invalid"
     );
-    assert!(frames.last().unwrap().error.contains("system.rs:"));
 }
 
 #[tokio::test]
@@ -389,23 +373,47 @@ async fn detached_ring_and_persistent_shell() {
 
 #[tokio::test]
 async fn files_rollback_and_watch_ready() {
+    use std::os::unix::fs::PermissionsExt;
+
     let (tmp, agent) = setup();
     let target = tmp.path().join("data");
     std::fs::write(&target, b"original").unwrap();
-    let mut stream = connection(agent.clone(), Portal::Workload);
+    let (mut stream, server) = connection_joinable(agent.clone(), Portal::Workload);
     let mut first = request("write", "fs_write", json!({"path":target}));
     first.data = b"partial".to_vec();
     first.eof = false;
     write_frame(&mut stream, &first).await.unwrap();
-    tokio::time::sleep(Duration::from_millis(20)).await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while agent.requests.available_permits() == 128 {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "server did not admit streaming fs_write"
+        );
+        tokio::task::yield_now().await;
+    }
     drop(stream);
-    tokio::time::sleep(Duration::from_millis(20)).await;
+    server.await.unwrap();
+    while agent.requests.available_permits() != 128 {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "aborted fs_write did not release request permit"
+        );
+        tokio::task::yield_now().await;
+    }
     assert_eq!(std::fs::read(&target).unwrap(), b"original");
     let mut stream = connection(agent.clone(), Portal::Workload);
     first.eof = true;
     first.id = "full".into();
     success(&rpc(&mut stream, first).await);
     assert_eq!(std::fs::read(&target).unwrap(), b"partial");
+    let created = tmp.path().join("default-mode");
+    let mut create_req = request("create", "fs_write", json!({"path":created}));
+    create_req.data = b"secret-mode".to_vec();
+    success(&rpc(&mut stream, create_req).await);
+    assert_eq!(
+        std::fs::metadata(&created).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
     let frames = rpc(
         &mut stream,
         request("read", "fs_read", json!({"path":target})),
@@ -715,22 +723,28 @@ async fn raw_port_forward_supports_half_close() {
 async fn pty_is_real_terminal_and_resize() {
     let (_tmp, agent) = setup();
     let mut s = connection(agent, Portal::Workload);
-    write_frame(
-        &mut s,
-        &request(
-            "pty",
-            "pty_open",
-            json!({"command":"test -t 0 && printf terminal; sleep 0.1","rows":24,"cols":80}),
-        ),
-    )
-    .await
-    .unwrap();
+    let mut open = request(
+        "pty",
+        "pty_open",
+        json!({"command":"test -t 0 && printf 'ready\\n'; IFS= read -r _; stty size","rows":24,"cols":80}),
+    );
+    open.eof = false;
+    write_frame(&mut s, &open).await.unwrap();
     let first = next(&mut s).await;
     assert!(first.error.is_empty(), "{}", first.error);
     let id = first.params_json()["process_id"]
         .as_str()
         .unwrap()
         .to_owned();
+    let mut terminal = Vec::new();
+    while !String::from_utf8_lossy(&terminal).contains("ready") {
+        let f = next(&mut s).await;
+        assert!(f.error.is_empty(), "{}", f.error);
+        if f.id == "pty" {
+            terminal.extend(f.data);
+        }
+        assert!(!f.eof, "pty exited before signaling ready");
+    }
     write_frame(
         &mut s,
         &request(
@@ -741,17 +755,45 @@ async fn pty_is_real_terminal_and_resize() {
     )
     .await
     .unwrap();
-    let mut terminal = Vec::new();
-    let mut complete = std::collections::BTreeSet::new();
-    while complete.len() < 2 {
+    let mut resized = false;
+    let mut pty_done = false;
+    while !resized {
+        let f = next(&mut s).await;
+        assert!(f.error.is_empty(), "{}", f.error);
+        if f.id == "resize" && f.eof {
+            resized = true;
+        } else if f.id == "pty" {
+            terminal.extend(f.data);
+            if f.eof {
+                pty_done = true;
+            }
+        }
+    }
+    write_frame(
+        &mut s,
+        &Frame {
+            id: "pty".into(),
+            data: b"\n".to_vec(),
+            eof: true,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    while !pty_done {
         let f = next(&mut s).await;
         assert!(f.error.is_empty(), "{}", f.error);
         if f.id == "pty" {
             terminal.extend(f.data);
-        }
-        if f.eof {
-            complete.insert(f.id);
+            if f.eof {
+                pty_done = true;
+            }
         }
     }
-    assert!(String::from_utf8(terminal).unwrap().contains("terminal"));
+    let out = String::from_utf8(terminal).unwrap();
+    assert!(out.contains("ready"), "missing ready marker: {out:?}");
+    assert!(
+        out.contains("30 100"),
+        "pty resize did not take effect: {out:?}"
+    );
 }

@@ -506,7 +506,6 @@ mod tests {
         ] {
             let error = Boot::parse(cmdline).unwrap_err().to_string();
             assert!(error.contains(target), "{error}");
-            assert!(error.contains("guest/init/src/lib.rs:"), "{error}");
         }
         let tmp = tempfile::tempdir().unwrap();
         for (name, serial) in [
@@ -529,7 +528,6 @@ mod tests {
         fs::write(tmp.path().join("vda/serial"), "bad").unwrap();
         let error = discover(tmp.path(), &boot).unwrap_err().to_string();
         assert!(error.contains("unexpected block serial bad"), "{error}");
-        assert!(error.contains("guest/init/src/lib.rs:"), "{error}");
         std::fs::remove_file(tmp.path().join("vda/serial")).unwrap();
         std::fs::remove_file(tmp.path().join("vdb/ro")).unwrap();
         let error = discover(tmp.path(), &boot).unwrap_err().to_string();
@@ -537,12 +535,5 @@ mod tests {
             error.contains("sandbox-root") && error.contains("vdb"),
             "{error}"
         );
-        assert!(error.contains("guest/init/src/lib.rs:"), "{error}");
-    }
-    #[test]
-    fn requires_pid_one() {
-        let error = boot().unwrap_err().to_string();
-        assert!(error.contains("PID 1"), "{error}");
-        assert!(error.contains("guest/init/src/lib.rs:"), "{error}");
     }
 }

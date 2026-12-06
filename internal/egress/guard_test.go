@@ -47,41 +47,22 @@ func TestGuardRejectsSpecialAndMixedAnswers(t *testing.T) {
 		"fe80::1",
 		"ff02::1",
 	}
-	p, err := compilePolicy(types.Policy{
-		Mode: "proxy",
-	}, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, raw := range blocked {
-		if p.checkIP(netip.MustParseAddr(raw)) == nil {
-			t.Errorf("accepted %s", raw)
-		}
-	}
-	for _, raw := range []string{
-		"8.8.8.8",
-		"::ffff:8.8.8.8",
-		"2606:4700:4700::1111",
-	} {
-		if p.checkIP(netip.MustParseAddr(raw)) != nil {
-			t.Errorf("blocked public address %s", raw)
-		}
-	}
+	var resolved atomic.Value
+	resolved.Store([]netip.Addr{
+		netip.MustParseAddr("127.0.0.1"),
+	})
 	var dials atomic.Int32
 	m, b := newTestManager(
 		t,
 		Options{
 			Resolver: resolverFunc(
 				func(context.Context, string, string) ([]netip.Addr, error) {
-					return []netip.Addr{
-						netip.MustParseAddr("8.8.8.8"),
-						netip.MustParseAddr("127.0.0.1"),
-					}, nil
+					return resolved.Load().([]netip.Addr), nil
 				},
 			),
 			DialContext: func(context.Context, string, string) (net.Conn, error) {
 				dials.Add(1)
-				return nil, errors.New("unexpected")
+				return nil, errors.New("fixture dial blocked")
 			},
 		},
 		types.Policy{
@@ -89,8 +70,38 @@ func TestGuardRejectsSpecialAndMixedAnswers(t *testing.T) {
 		},
 		nil,
 	)
-	resp, _ := get(t, proxyClient(t, m, b), "http://example.com/")
-	if resp.StatusCode != 403 || dials.Load() != 0 {
+	client := proxyClient(t, m, b)
+	for _, raw := range blocked {
+		resolved.Store([]netip.Addr{
+			netip.MustParseAddr(raw),
+		})
+		before := dials.Load()
+		resp, _ := get(t, client, "http://example.com/")
+		if resp.StatusCode != http.StatusForbidden || dials.Load() != before {
+			t.Errorf("accepted special/reserved %s: status=%d dials=%d", raw, resp.StatusCode, dials.Load()-before)
+		}
+	}
+	for _, raw := range []string{
+		"8.8.8.8",
+		"::ffff:8.8.8.8",
+		"2606:4700:4700::1111",
+	} {
+		resolved.Store([]netip.Addr{
+			netip.MustParseAddr(raw),
+		})
+		before := dials.Load()
+		resp, _ := get(t, client, "http://example.com/")
+		if resp.StatusCode == http.StatusForbidden || dials.Load() != before+1 {
+			t.Errorf("blocked public address %s: status=%d dials=%d", raw, resp.StatusCode, dials.Load()-before)
+		}
+	}
+	resolved.Store([]netip.Addr{
+		netip.MustParseAddr("8.8.8.8"),
+		netip.MustParseAddr("127.0.0.1"),
+	})
+	beforeMixed := dials.Load()
+	resp, _ := get(t, client, "http://example.com/")
+	if resp.StatusCode != http.StatusForbidden || dials.Load() != beforeMixed {
 		t.Fatal("mixed DNS answer allowed a dial")
 	}
 }

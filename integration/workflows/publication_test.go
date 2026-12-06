@@ -4,16 +4,30 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/woxQAQ/haven/internal/api"
 	"github.com/woxQAQ/haven/internal/application"
 	"github.com/woxQAQ/haven/internal/auth"
+	"github.com/woxQAQ/haven/internal/errs"
+	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
+	"github.com/woxQAQ/haven/internal/sandbox"
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
 	"github.com/woxQAQ/haven/internal/workflow"
+	"github.com/woxQAQ/haven/sdk"
 	"github.com/woxQAQ/haven/types"
 )
 
@@ -240,5 +254,291 @@ func TestHavenPublicPublicationFailureKeepsConfigurationFenced(t *testing.T) {
 	old, err := service.OperationViews.Get(ctx, principal, configure.ID)
 	if err != nil || old.Status != "failed" || old.Step != "failed" || old.Error != nil || !old.CreatedAt.Equal(createdAt) || old.FinishedAt.IsZero() {
 		t.Fatal("superseded failure was not frozen", old, err)
+	}
+}
+
+func TestHavenPlainFailureKeepsDiagnosticOutsideFrozenResultAndHTTP(t *testing.T) {
+	testutil.ParallelLifecycle(t)
+	service, _, guest, _ := testapp.SandboxFixture(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	const tenantToken = "plain-failure-token"
+	if _, err := service.Tenants.PutTenant(ctx, auth.Principal{
+		Root:     true,
+		TenantID: "root",
+	}, types.Tenant{
+		ID:            "tenant",
+		Token:         tenantToken,
+		MaxSandboxes:  2,
+		MaxStorageMiB: 256,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	privatePath := filepath.Join(t.TempDir(), "private-host-input")
+	_, missing := os.ReadFile(privatePath)
+	if !errors.Is(missing, os.ErrNotExist) {
+		t.Fatal(missing)
+	}
+	guest.Before = func(name string, _ loomtypes.Resource) error {
+		if name == "activate" {
+			return fmt.Errorf("%s: %w", errs.ErrExhausted.Error(), missing)
+		}
+		return nil
+	}
+	server := httptest.NewServer(api.New(api.Services{
+		Authentication:   service.Authentication,
+		Catalog:          service.Catalog,
+		OperationMonitor: service.OperationMonitor,
+		OperationViews:   service.OperationViews,
+		CommandAdmission: service.CommandAdmission,
+	}))
+	defer server.Close()
+	principal := auth.Principal{
+		TenantID: "tenant",
+	}
+	command := []byte(fmt.Sprintf(`{"image":%q,"shape":{"vcpus":1,"memory_mib":128,"disk_mib":64},"policy":{"mode":"none"}}`, testfixture.ColdImage))
+	payload := controlHTTP(t, server.URL, contractRequest{
+		Method: "POST",
+		Path:   "/v1/sandboxes",
+		Token:  tenantToken,
+		Key:    "plain-host-failure",
+		Body:   command,
+		Prefer: "respond-async",
+	}, http.StatusAccepted)
+	var accepted types.Operation
+	if err := json.Unmarshal(payload, &accepted); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.OperationMonitor.Wait(ctx, principal, accepted.ID); err == nil {
+		t.Fatal("host failure unexpectedly succeeded")
+	}
+	testutil.WaitFixtureWorker(t, service, accepted.ID)
+	diagnostic := service.Workers.State(accepted.ID).Err
+	if !errors.Is(diagnostic, os.ErrNotExist) || !strings.Contains(diagnostic.Error(), privatePath) {
+		t.Fatal("private diagnostic lost its original context", diagnostic)
+	}
+	client := sdk.New(server.URL, tenantToken)
+	httpView, err := client.Operation(ctx, accepted.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if httpView.Status != "failed" || httpView.Error == nil || httpView.Error.Code != types.CodeInternal {
+		t.Fatal("HTTP failure was not formatted at the boundary", httpView)
+	}
+	internal, err := service.OperationViews.Get(ctx, principal, accepted.ID)
+	if err != nil || internal.Status != "failed" || internal.Error != nil || strings.Contains(string(workflow.Encode(internal)), privatePath) {
+		t.Fatal("business publication retained an HTTP error or leaked private diagnostic", internal, err)
+	}
+	if internal.Result.Sandbox == nil || internal.Result.Sandbox.State != "provisioning" {
+		t.Fatal("failed activation published unexpected sandbox state", internal.Result.Sandbox)
+	}
+	var persisted []byte
+	for attempt := range 2 {
+		retryPayload := controlHTTP(t, server.URL, contractRequest{
+			Method: "POST",
+			Path:   "/v1/sandboxes",
+			Token:  tenantToken,
+			Key:    "plain-host-failure",
+			Body:   command,
+		}, http.StatusInternalServerError)
+		var failure types.APIError
+		if err = json.Unmarshal(retryPayload, &failure); err != nil || !reflect.DeepEqual(&failure, httpView.Error) {
+			t.Fatal("synchronous retry changed the failure", failure, err)
+		}
+		opPayload := controlHTTP(t, server.URL, contractRequest{
+			Method: "GET",
+			Path:   "/v1/operations/" + accepted.ID,
+			Token:  tenantToken,
+		}, http.StatusOK)
+		if bytes.Contains(opPayload, []byte(privatePath)) || bytes.Contains(opPayload, []byte("private-host-input")) {
+			t.Fatal("HTTP operation leaked a private diagnostic")
+		}
+		if attempt == 0 {
+			persisted = opPayload
+		} else if !bytes.Equal(persisted, opPayload) {
+			t.Fatal("retry changed the completed operation response")
+		}
+	}
+	var retainedSlots, retainedVMs int
+	if err = service.State.Database().QueryRowContext(
+		ctx,
+		"SELECT (SELECT COALESCE(SUM(sandbox_slots),0) FROM quota_resources WHERE tenant_id='tenant'),(SELECT COUNT(*) FROM vms)",
+	).Scan(&retainedSlots, &retainedVMs); err != nil || retainedSlots != 1 || retainedVMs != 1 {
+		t.Fatal("failed activation lost retained sandbox responsibility before release", retainedSlots, retainedVMs, err)
+	}
+	reopened := testapp.ReopenCloneService(t, service, service.Options.Backend)
+	replayed, err := reopened.OperationViews.Get(ctx, principal, accepted.ID)
+	if err != nil || !reflect.DeepEqual(replayed, internal) {
+		t.Fatal("restart changed the frozen public failure", replayed, err)
+	}
+}
+
+func TestHavenSandboxOperationAuthorization(t *testing.T) {
+	testutil.ParallelLifecycle(t)
+	service, _, _, _ := testapp.SandboxFixtureWithBackend(t, nil, testfixture.RestorableBackend)
+	tenant := auth.Principal{
+		TenantID: "tenant",
+	}
+	first := (testfixture.SandboxClaims{
+		App: service,
+	}).Claim(t, "one", nil, types.Policy{
+		Mode: "none",
+	})
+	second := (testfixture.SandboxClaims{
+		App: service,
+	}).Claim(t, "two", nil, types.Policy{
+		Mode: "none",
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	record, err := sandbox.NewCatalog(service.State.Database()).OwnedRecord(ctx, tenant, first.Result.SandboxID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := sandbox.DeliverSandboxToken(ctx, service.State.Database(), service.State.Credentials(), record.TenantID, record.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scoped, err := service.Authentication.Authenticate(ctx, token)
+	if err != nil || scoped.SandboxID != record.ID {
+		t.Fatal(scoped, err)
+	}
+	ownOp, err := service.OperationMonitor.Get(ctx, scoped, first.ID)
+	if err != nil || ownOp.ID != first.ID || ownOp.Status != "succeeded" {
+		t.Fatalf("scoped Get(own) returned %+v, %v", ownOp, err)
+	}
+	for _, id := range []string{
+		second.ID,
+		"missing-operation",
+	} {
+		if _, err = service.OperationMonitor.Get(ctx, scoped, id); !errors.Is(err, errs.ErrNotFound) && !errors.Is(err, errs.ErrNotVisible) {
+			t.Fatalf("sandbox credential Get(%q) returned %v, want ErrNotFound/ErrNotVisible", id, err)
+		}
+		if _, err = service.OperationMonitor.Wait(ctx, scoped, id); !errors.Is(err, errs.ErrNotFound) && !errors.Is(err, errs.ErrNotVisible) {
+			t.Fatalf("sandbox credential Wait(%q) returned %v, want ErrNotFound/ErrNotVisible", id, err)
+		}
+	}
+	renewal, err := service.Lifecycle.AdmitRenew(ctx, scoped, "renew", workflow.Intent{
+		Action:     "renew",
+		SandboxID:  record.ID,
+		TTLSeconds: 60,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	renewedOp, err := service.OperationMonitor.Wait(ctx, scoped, renewal.ID)
+	if err != nil || renewedOp.ID != renewal.ID || renewedOp.Status != "succeeded" {
+		t.Fatalf("sandbox credential cannot poll its lease operation: %+v, %v", renewedOp, err)
+	}
+	checkpoint, err := service.CommandAdmission.Execute(ctx, tenant, "checkpoint", workflow.Intent{
+		Action:    "checkpoint",
+		SandboxID: record.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fork, err := service.CommandAdmission.Execute(ctx, tenant, "fork", workflow.Intent{
+		Action:       "fork",
+		CheckpointID: checkpoint.Result.CheckpointID,
+		Policy: types.Policy{
+			Mode: "none",
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = service.OperationMonitor.Get(ctx, scoped, fork.ID); !errors.Is(err, errs.ErrNotFound) && !errors.Is(err, errs.ErrNotVisible) {
+		t.Fatalf("source sandbox credential read fork destination: %v, want ErrNotFound/ErrNotVisible", err)
+	}
+	if _, err = service.OperationMonitor.Get(ctx, auth.Principal{
+		TenantID: "other",
+	}, first.ID); !errors.Is(err, errs.ErrNotFound) && !errors.Is(err, errs.ErrNotVisible) {
+		t.Fatalf("foreign tenant discovered operation: %v, want ErrNotFound/ErrNotVisible", err)
+	}
+}
+
+func TestHavenOperationWaitRetainsWorkerCustodyAfterCommit(t *testing.T) {
+	testutil.ParallelLifecycle(t)
+	entered, release := make(chan struct{}), make(chan struct{})
+	var enteredOnce, releasedOnce sync.Once
+	interrupted := errors.New("fixture interrupted after durable completion")
+	service, backend, _, _ := testapp.SandboxFixtureWithFault(t, func(point string) error {
+		if point != "activation_completed" {
+			return nil
+		}
+		enteredOnce.Do(func() {
+			close(entered)
+		})
+		<-release
+		return interrupted
+	})
+	t.Cleanup(func() {
+		releasedOnce.Do(func() {
+			close(release)
+		})
+	})
+	accepted, err := service.Sandboxes.AdmitClaim(context.Background(), auth.Principal{
+		TenantID: "tenant",
+	}, "wait-custody", workflow.Intent{
+		Action:     "claim",
+		Image:      testfixture.ColdImage,
+		Shape:      testfixture.ColdShape,
+		TTLSeconds: 60,
+		Policy: types.Policy{
+			Mode: "none",
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("worker did not reach durable completion")
+	}
+	current, err := service.OperationMonitor.GetForTenant(context.Background(), "tenant", accepted.ID)
+	if err != nil || current.Status != "succeeded" {
+		t.Fatal("fixture did not publish terminal metadata before blocking", current, err)
+	}
+	var callers sync.WaitGroup
+	for range 16 {
+		callers.Go(func() {
+			if err := service.Reconcile.Dispatch(accepted.ID); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	callers.Wait()
+	worker := service.Workers.State(accepted.ID)
+	if !worker.Active || worker.Completed || worker.Err != nil {
+		t.Fatal("active worker was replaced or prematurely completed", worker)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	if _, err = service.OperationMonitor.Wait(ctx, auth.Principal{
+		TenantID: "tenant",
+	}, accepted.ID); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatal("terminal metadata escaped the worker completion barrier", err)
+	}
+	releasedOnce.Do(func() {
+		close(release)
+	})
+	testutil.AwaitColdWorker(t, service, accepted.ID)
+	worker = service.Workers.State(accepted.ID)
+	if worker.Active || !worker.Completed || !errors.Is(worker.Err, interrupted) {
+		t.Fatal("worker result was not published atomically", worker)
+	}
+	if result, err := service.OperationMonitor.Wait(context.Background(), auth.Principal{
+		TenantID: "tenant",
+	}, accepted.ID); err != nil || result.Status != "succeeded" {
+		t.Fatal("runner diagnostic rewrote committed operation success", result, err)
+	}
+	if err := service.Reconcile.Dispatch(accepted.ID); err != nil {
+		t.Fatal(err)
+	}
+	testutil.AwaitColdWorker(t, service, accepted.ID)
+	worker = service.Workers.State(accepted.ID)
+	if worker.Active || !worker.Completed || worker.Err != nil || backend.Count("launch") != 1 {
+		t.Fatal("completed replay retained stale diagnostics or duplicated effects", worker)
 	}
 }

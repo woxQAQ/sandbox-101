@@ -3,7 +3,6 @@ package workflows_test
 import (
 	"context"
 	"errors"
-	"strings"
 	"testing"
 	"time"
 
@@ -12,6 +11,7 @@ import (
 	"github.com/woxQAQ/haven/internal/errs"
 	"github.com/woxQAQ/haven/internal/machine"
 	"github.com/woxQAQ/haven/internal/sandbox"
+	"github.com/woxQAQ/haven/internal/store"
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
@@ -197,8 +197,8 @@ func TestPendingForkBranchesRequireTheirBatchOnRecovery(t *testing.T) {
 		_ = reopened.Close(ctx)
 		t.Fatal("startup accepted branches without their group")
 	}
-	if err == nil || !strings.Contains(err.Error(), "lacks its allocated parent link") {
-		t.Fatal("startup did not diagnose the orphaned fork", err)
+	if !errors.Is(err, store.ErrRecovery) {
+		t.Fatalf("startup returned %v, want store.ErrRecovery for orphaned fork", err)
 	}
 	if calls := runtime.Count("clone"); calls != 0 {
 		t.Fatalf("recovery dispatched %d clone effects", calls)

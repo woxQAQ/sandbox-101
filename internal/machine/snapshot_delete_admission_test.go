@@ -2,6 +2,7 @@ package machine_test
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"os"
@@ -64,8 +65,8 @@ func TestHavenSnapshotDeleteFence(t *testing.T) {
 		TenantID:   "foreign",
 		Key:        "foreign-delete",
 		SnapshotID: fixture.Capture.Result.SnapshotID,
-	}, nil); err == nil {
-		t.Fatal("foreign snapshot deletion accepted")
+	}, nil); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("foreign snapshot deletion returned %v, want sql.ErrNoRows", err)
 	}
 	fixture.Faults.Set(func(point string) error {
 		if point == "snapshot_delete_admitted" {
@@ -78,15 +79,19 @@ func TestHavenSnapshotDeleteFence(t *testing.T) {
 		TenantID:   "tenant",
 		Key:        "clone-tombstone",
 		SnapshotID: fixture.Capture.Result.SnapshotID,
-	}); err == nil {
-		t.Fatal("new reader crossed deleting fence")
+	}); !errors.Is(err, errs.ErrConflict) && !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("new reader crossed deleting fence: %v", err)
 	}
 	if _, err := service.SnapshotDeletion.Admit(context.Background(), machine.SnapshotDeleteRequest{
 		TenantID:   "tenant",
 		Key:        "second-delete",
 		SnapshotID: fixture.Capture.Result.SnapshotID,
-	}, nil); err == nil {
-		t.Fatal("second collector crossed deleting fence")
+	}, nil); !errors.Is(err, errs.ErrManualRecovery) {
+		t.Fatalf("second collector crossed deleting fence: %v, want ErrManualRecovery", err)
+	}
+	var leaked int
+	if err := service.State.Database().QueryRow("SELECT COUNT(*) FROM operations WHERE idem_key IN ('foreign-delete','clone-tombstone','second-delete')").Scan(&leaked); err != nil || leaked != 0 {
+		t.Fatalf("rejected fence requests leaked operations: %d, %v", leaked, err)
 	}
 	fixture.Service = testapp.ReopenCloneService(t, service, fixture.Backend)
 	if done := awaitSnapshotDelete(t, fixture.Service, operation.ID); done.Status != "succeeded" {
@@ -152,6 +157,13 @@ func TestHavenSnapshotDeleteLeaseFence(t *testing.T) {
 		SnapshotID: fixture.Capture.Result.SnapshotID,
 	}, nil); err == nil {
 		t.Fatal("snapshot deleted with unresolved source lease")
+	}
+	var deleting, leakedOps int
+	if err := service.State.Database().QueryRow(
+		"SELECT (SELECT deleting FROM snapshots WHERE id=?),(SELECT COUNT(*) FROM operations WHERE idem_key='delete-leased')",
+		fixture.Capture.Result.SnapshotID,
+	).Scan(&deleting, &leakedOps); err != nil || deleting != 0 || leakedOps != 0 {
+		t.Fatalf("lease-blocked deletion mutated snapshot or leaked operation: deleting=%d leakedOps=%d err=%v", deleting, leakedOps, err)
 	}
 	snapshotDeleteCost(t, fixture, 192, 1)
 }

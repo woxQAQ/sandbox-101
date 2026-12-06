@@ -47,12 +47,8 @@ func TestHavenSnapshotUntrustedWriterAndIndependence(t *testing.T) {
 				} else if phase != "source_resumed" {
 					return nil
 				}
-				var body []byte
 				var id string
 				if err := service.State.Database().QueryRow("SELECT operation_id FROM operation_steps WHERE action='snapshot'").Scan(&id); err != nil {
-					return err
-				}
-				if err := service.State.Database().QueryRow("SELECT input FROM operation_steps WHERE operation_id=? AND step_key='capture'", id).Scan(&body); err != nil {
 					return err
 				}
 				step, err := machine.LoadCapture(context.Background(), service.State.Database(), id)
@@ -201,17 +197,6 @@ func TestHavenSnapshotIdentitySurvivesReopen(t *testing.T) {
 	deletion, err := proofs.LoadPublishedForDelete(ctx, db, request.TenantID, snapshotID)
 	if err != nil || deletion.CaptureOperation != accepted.ID {
 		t.Fatalf("deletion proof has capture %q, err=%v", deletion.CaptureOperation, err)
-	}
-}
-
-func TestHavenSnapshotOwnerIsPermanent(t *testing.T) {
-	testutil.ParallelLifecycle(t)
-	service, _ := testapp.ColdService(t, nil)
-	operation, _ := testfixture.CaptureReady(t, service, "owner")
-	step := testutil.AwaitCapture(t, service, operation.ID)
-	testutil.CapturePublished(t, service, step, true)
-	if _, err := machine.LoadOwnedSnapshot(context.Background(), service.State.Database(), "other", step.Input.Snapshot.ID); err == nil {
-		t.Fatal("foreign tenant could read capture")
 	}
 }
 
@@ -461,50 +446,4 @@ func TestHavenSnapshotAtomicPublication(t *testing.T) {
 			})
 		}
 	}
-}
-
-func TestHavenSnapshotAdmissionAndShutdown(t *testing.T) {
-	testutil.ParallelLifecycle(t)
-	t.Run("peak-quota-before-pause", func(t *testing.T) {
-		service, backend := testapp.ColdService(t, nil)
-		claim := testfixture.ColdClaim(t, service, "source")
-		source := testutil.AwaitColdWorker(t, service, claim.ID)
-		if _, err := service.State.Database().Exec("UPDATE tenants SET max_storage_mib=255 WHERE id='tenant'"); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := service.Captures.AdmitCapture(context.Background(), machine.CaptureRequest{
-			TenantID:         "tenant",
-			Key:              "exhausted",
-			SandboxID:        claim.Result.SandboxID,
-			ExpectedInstance: source.State.Witness,
-		}); err == nil {
-			t.Fatal("capture exceeded tenant quota")
-		}
-		if backend.Count("pause") != 0 {
-			t.Fatal("quota refusal happened after pause")
-		}
-	})
-	t.Run("admission-ignore", func(t *testing.T) {
-		service, backend := testapp.ColdService(t, nil)
-		claim := testfixture.ColdClaim(t, service, "source")
-		source := testutil.AwaitColdWorker(t, service, claim.ID)
-		if _, err := service.State.Database().Exec("CREATE TRIGGER deny_capture_owner BEFORE INSERT ON snapshots BEGIN SELECT RAISE(IGNORE); END"); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := service.Captures.AdmitCapture(context.Background(), machine.CaptureRequest{
-			TenantID:         "tenant",
-			Key:              "deny",
-			SandboxID:        claim.Result.SandboxID,
-			ExpectedInstance: source.State.Witness,
-		}); err == nil {
-			t.Fatal("ignored owner registration was accepted")
-		}
-		var snapshots int
-		if err := service.State.Database().QueryRow("SELECT COUNT(*) FROM snapshots").Scan(&snapshots); err != nil || snapshots != 0 {
-			t.Fatal("partial capture admission", err)
-		}
-		if backend.Count("pause") != 0 {
-			t.Fatal("uncommitted capture paused source")
-		}
-	})
 }

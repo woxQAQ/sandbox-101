@@ -10,25 +10,6 @@ import (
 	"github.com/woxQAQ/haven/types"
 )
 
-// admissionFor builds a tenant admission around the request under test.
-func admissionFor(id string, request workflow.Request) workflow.Admission {
-	return workflow.Admission{
-		ID:         id,
-		Key:        id,
-		ScopeKind:  workflow.ScopeTenant,
-		ScopeID:    "tenant",
-		CallerRole: "tenant",
-		Request:    request,
-	}
-}
-
-func tenantResource(id string) *workflow.ResourceRequest {
-	return &workflow.ResourceRequest{
-		TenantID: "tenant",
-		Key:      id,
-	}
-}
-
 func TestRecordAdmissionRejectsUndeclaredRequests(t *testing.T) {
 	db := testfixture.OpenState(t).Database()
 	repository := workflow.NewRepository(db)
@@ -212,5 +193,24 @@ func TestLoadTerminalViewChecksTheDeliveredAction(t *testing.T) {
 				t.Fatalf("delivery with %s read back as %v, want manual recovery", tc.name, err)
 			}
 		})
+	}
+}
+
+// admissionFor builds a tenant admission around the request under test.
+func admissionFor(id string, request workflow.Request) workflow.Admission {
+	return workflow.Admission{
+		ID:         id,
+		Key:        id,
+		ScopeKind:  workflow.ScopeTenant,
+		ScopeID:    "tenant",
+		CallerRole: "tenant",
+		Request:    request,
+	}
+}
+
+func tenantResource(id string) *workflow.ResourceRequest {
+	return &workflow.ResourceRequest{
+		TenantID: "tenant",
+		Key:      id,
 	}
 }

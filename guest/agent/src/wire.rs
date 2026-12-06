@@ -140,7 +140,8 @@ mod tests {
         a.write_all(&((MAX_FRAME + 1) as u32).to_be_bytes())
             .await
             .unwrap();
-        assert!(read_frame(&mut b).await.is_err());
+        let err = read_frame(&mut b).await.unwrap_err();
+        assert_eq!(err.code, ErrorCode::Invalid);
     }
 
     #[tokio::test]
@@ -154,13 +155,15 @@ mod tests {
         };
         let mut encoded = Vec::new();
         write_frame(&mut encoded, &frame).await.unwrap();
-        let header = br#"{"id":"a","method":"ping","eof":true}"#;
-        let mut want = Vec::new();
-        want.extend_from_slice(&((4 + header.len() + 2) as u32).to_be_bytes());
-        want.extend_from_slice(&(header.len() as u32).to_be_bytes());
-        want.extend_from_slice(header);
-        want.extend_from_slice(&[0, 1]);
-        assert_eq!(encoded, want);
+        // Fixed golden wire vector: total=43 (0x2b), header_len=37 (0x25), JSON header, [0x00, 0x01].
+        const WANT: &[u8] = concat!(
+            "\x00\x00\x00\x2b",
+            "\x00\x00\x00\x25",
+            r#"{"id":"a","method":"ping","eof":true}"#,
+            "\x00\x01",
+        )
+        .as_bytes();
+        assert_eq!(encoded, WANT);
     }
 
     #[tokio::test]
@@ -168,6 +171,7 @@ mod tests {
         let (mut a, mut b) = tokio::io::duplex(16);
         a.write_all(&[0, 0]).await.unwrap();
         drop(a);
-        assert!(read_frame(&mut b).await.is_err());
+        let err = read_frame(&mut b).await.unwrap_err();
+        assert_eq!(err.code, ErrorCode::Internal);
     }
 }

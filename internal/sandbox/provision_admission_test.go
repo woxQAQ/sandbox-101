@@ -1,8 +1,10 @@
 package sandbox_test
 
 import (
+	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/woxQAQ/haven/internal/auth"
@@ -138,8 +140,11 @@ func TestClaimReplayRequiresFrozenCallerIdentity(t *testing.T) {
 			CallerRole: "root",
 		},
 	})
-	if err == nil || replayed.ID != "" {
-		t.Fatalf("claim replay accepted a changed caller identity: id=%q, err=%v", replayed.ID, err)
+	if !errors.Is(err, errs.ErrConflict) || replayed.ID != "" {
+		t.Fatalf("claim replay accepted a changed caller identity: id=%q, err=%v, want ErrConflict", replayed.ID, err)
+	}
+	if worker := service.Workers.State(bare.ID); worker.Active || worker.Completed {
+		t.Fatalf("conflicting replay dispatched bare provision worker: %+v", worker)
 	}
 	replayed, err = service.Provisioning.AdmitCold(ctx, request)
 	if err != nil || replayed.ID != bare.ID {
@@ -147,5 +152,85 @@ func TestClaimReplayRequiresFrozenCallerIdentity(t *testing.T) {
 	}
 	if step := testutil.AwaitColdWorker(t, service, bare.ID); step.Status != "succeeded" || runtime.Count("launch") != 1 {
 		t.Fatalf("bare replay ended in %s with %d launches", step.Status, runtime.Count("launch"))
+	}
+}
+
+func TestHavenSupplySlotBudgets(t *testing.T) {
+	testutil.ParallelLifecycle(t)
+	for _, budget := range []tenant.SlotBudget{
+		{
+			Kind:  "sandbox_slot",
+			Units: 1,
+		},
+		{
+			Kind:  "build_slot",
+			Units: 1,
+		},
+		{
+			Kind:  "sandbox_slot",
+			Units: 0,
+		},
+	} {
+		t.Run(fmt.Sprintf("%s-%d", budget.Kind, budget.Units), func(t *testing.T) {
+			service, _ := testapp.ColdService(t, nil)
+			ctx := context.Background()
+			imageManifest, err := image.LoadManifest(ctx, service.State.Database(), testfixture.ColdImage)
+			if err != nil {
+				t.Fatal(err)
+			}
+			request := machine.FreshRequest{
+				TenantID: "tenant",
+				Key:      "supply",
+				Image:    testfixture.ColdImage,
+				Shape:    testfixture.ColdShape,
+			}
+			operationRequest := machine.NewProvisionOperationRequest(request, nil)
+			operation, err := service.Provisioning.Admit(ctx, sandbox.ProvisionAdmission{
+				Request: sandbox.ProvisionRequest{
+					TenantID:         "tenant",
+					Key:              request.Key,
+					OperationRequest: operationRequest,
+					Spec: sandbox.ProvisionSpec{
+						TenantID: "tenant",
+						Image:    testfixture.ColdImage,
+						Shape:    testfixture.ColdShape,
+					},
+					Image: imageManifest,
+				},
+				Target: &sandbox.ProvisionTarget{
+					Budget: &budget,
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			source := testutil.AwaitColdWorker(t, service, operation.ID)
+			if source.Status != "succeeded" || source.Input.SlotBudget != budget {
+				t.Fatal(source)
+			}
+			var kindSlots, totalSlots, diskStorage int64
+			if err = service.State.Database().QueryRow(
+				"SELECT COALESCE(SUM(CASE WHEN kind=? THEN sandbox_slots ELSE 0 END),0), COALESCE(SUM(sandbox_slots),0), COALESCE(SUM(CASE WHEN kind='vm_disk' THEN storage_mib ELSE 0 END),0) FROM quota_resources WHERE tenant_id='tenant'",
+				budget.Kind,
+			).Scan(&kindSlots, &totalSlots, &diskStorage); err != nil || kindSlots != budget.Units || totalSlots != budget.Units || diskStorage != testfixture.ColdShape.DiskMiB {
+				t.Fatalf("quota accounting diverged: kindSlots=%d totalSlots=%d diskStorage=%d err=%v", kindSlots, totalSlots, diskStorage, err)
+			}
+			release, err := service.VMReclamation.AdmitRelease(ctx, machine.ReleaseRequest{
+				TenantID:  "tenant",
+				Key:       "release",
+				SandboxID: operation.Result.SandboxID,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			released := testutil.AwaitColdWorker(t, service, release.ID)
+			if released.Status != "succeeded" {
+				t.Fatal(released)
+			}
+			var remaining int
+			if err = service.State.Database().QueryRow("SELECT COUNT(*) FROM quota_resources WHERE tenant_id='tenant'").Scan(&remaining); err != nil || remaining != 0 {
+				t.Fatal(remaining, err)
+			}
+		})
 	}
 }

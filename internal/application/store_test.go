@@ -218,3 +218,48 @@ func TestHavenStartupRejectsTruncatedForkProgress(t *testing.T) {
 		t.Fatal("rejected step started runtime effects")
 	}
 }
+
+func TestHavenStartupRejectsUnrecognizedStepKey(t *testing.T) {
+	testutil.ParallelLifecycle(t)
+	service, runtime, _, _ := testapp.SandboxFixture(t)
+	ctx := t.Context()
+	claim := (testfixture.SandboxClaims{
+		App: service,
+	}).Claim(t, "unknown-step", nil, types.Policy{
+		Mode: "none",
+	})
+	if _, err := service.State.Database().ExecContext(
+		ctx,
+		`UPDATE operations SET status='running', finished_at='' WHERE id=?`,
+		claim.ID,
+	); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.State.Database().ExecContext(
+		ctx,
+		`UPDATE operation_steps SET step_key='unrecognized_step', status='running' WHERE operation_id=? AND step_key='activate'`,
+		claim.ID,
+	); err != nil {
+		t.Fatal(err)
+	}
+	options := service.Options
+	options.Initialize = false
+	if err := service.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+	before := testutil.StoreSnapshot(t, options.StateDir)
+	launches := runtime.Count("launch")
+	opened, err := application.Open(options)
+	if opened != nil {
+		_ = opened.Close(ctx)
+	}
+	if !errors.Is(err, store.ErrRecovery) {
+		t.Fatalf("unrecognized step key passed startup: %v", err)
+	}
+	if after := testutil.StoreSnapshot(t, options.StateDir); !reflect.DeepEqual(before, after) {
+		t.Fatal("rejected startup changed private durable state")
+	}
+	if runtime.Count("launch") != launches {
+		t.Fatal("rejected step started runtime effects")
+	}
+}

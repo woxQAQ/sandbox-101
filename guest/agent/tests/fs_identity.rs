@@ -31,8 +31,9 @@ fn isolated(name: &str, scenario: impl FnOnce()) {
         return;
     }
     if std::env::var("FS_IDENTITY_REQUIRED").as_deref() != Ok("1") {
-        eprintln!("SKIP {name}: requires make guest-fs-isolation-e2e");
-        return;
+        panic!(
+            "fs_identity test {name} requires `just guest-fs-isolation-e2e` (FS_IDENTITY_REQUIRED=1)"
+        );
     }
     let mut command = Command::new(std::env::current_exe().unwrap());
     command

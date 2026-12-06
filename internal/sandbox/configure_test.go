@@ -2,12 +2,14 @@ package sandbox_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"reflect"
 	"testing"
 	"time"
 
 	"github.com/woxQAQ/haven/internal/auth"
+	"github.com/woxQAQ/haven/internal/errs"
 	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
 	"github.com/woxQAQ/haven/internal/store"
 	"github.com/woxQAQ/haven/internal/testapp"
@@ -18,6 +20,7 @@ import (
 )
 
 func TestHavenConfigureRollsBackIncompleteRequest(t *testing.T) {
+	testutil.ParallelLifecycle(t)
 	service, _, _, _ := testapp.SandboxFixture(t)
 	ctx := t.Context()
 	principal := auth.Principal{
@@ -67,8 +70,8 @@ func TestHavenConfigureRollsBackIncompleteRequest(t *testing.T) {
 	if _, err = db.ExecContext(ctx, "UPDATE operations SET request=replace(request,'second.invalid','changed.invalid') WHERE id=?", done.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = service.OperationViews.Get(ctx, principal, done.ID); err == nil {
-		t.Fatal("accepted a tampered request as the original command")
+	if _, err = service.OperationViews.Get(ctx, principal, done.ID); !errors.Is(err, errs.ErrManualRecovery) {
+		t.Fatalf("tampered request returned %v, want ErrManualRecovery", err)
 	}
 }
 
@@ -341,8 +344,8 @@ func TestHavenConfigureRejectsConflictingCredentialEnv(t *testing.T) {
 		Policy: types.Policy{
 			Mode: "proxy",
 		},
-	}); err == nil {
-		t.Fatal("admitted a credential env key collision")
+	}); !errors.Is(err, errs.ErrInvalid) {
+		t.Fatalf("credential env key collision returned %v, want ErrInvalid", err)
 	}
 	var count int
 	if err := service.State.Database().QueryRowContext(ctx, `SELECT COUNT(*) FROM operations WHERE idem_key='colliding'`).Scan(&count); err != nil || count != 0 {

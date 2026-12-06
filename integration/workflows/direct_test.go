@@ -209,19 +209,10 @@ func TestHavenDirectRetirementUnknownRetainsFence(t *testing.T) {
 	if err = service.Reconcile.ResumePending(); err != nil {
 		t.Fatal(err)
 	}
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		retirement, err = machine.LoadDirectRetirement(ctx, service.State.Database(), claim.ID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if retirement.Status == "succeeded" {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("direct retirement did not resume", retirement)
-		}
-		time.Sleep(time.Millisecond)
+	testutil.WaitFixtureWorker(t, service, claim.ID)
+	retirement, err = machine.LoadDirectRetirement(ctx, service.State.Database(), claim.ID)
+	if err != nil || retirement.Status != "succeeded" {
+		t.Fatal("direct retirement did not resume", retirement, err)
 	}
 	if _, err = service.Dataplane.AdmitData(ctx, principal, claim.Result.SandboxID); err == nil {
 		t.Fatal("retirement removed failed configuration fence")
@@ -362,22 +353,13 @@ func TestHavenDirectRetirementReopensOriginalIntent(t *testing.T) {
 	manager.CleanupMu.Unlock()
 	service = testapp.ReopenCloneService(t, service, runtime)
 	manager.Service = service
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		step, err := machine.LoadDirectRetirement(ctx, service.State.Database(), claim.ID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if step.Status == "succeeded" {
-			if step.Hash != before.Hash || !reflect.DeepEqual(step.Input, before.Input) {
-				t.Fatal("recovery replaced original policy authority")
-			}
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("original policy retirement did not recover", step)
-		}
-		time.Sleep(time.Millisecond)
+	testutil.WaitFixtureWorker(t, service, claim.ID)
+	step, err := machine.LoadDirectRetirement(ctx, service.State.Database(), claim.ID)
+	if err != nil || step.Status != "succeeded" {
+		t.Fatal("original policy retirement did not recover", step, err)
+	}
+	if step.Hash != before.Hash || !reflect.DeepEqual(step.Input, before.Input) {
+		t.Fatal("recovery replaced original policy authority")
 	}
 	if _, err = service.CommandAdmission.Execute(ctx, principal, "repair", workflow.Intent{
 		Action:    "configure",
@@ -437,8 +419,12 @@ func TestHavenDirectAdmissionRejectsHostnameAndHostCredentials(t *testing.T) {
 				Shape:              testfixture.ColdShape,
 				CredentialsVersion: version,
 				Policy:             policy,
-			}); err == nil {
-				t.Fatal("unsafe direct input admitted")
+			}); !errors.Is(err, errs.ErrInvalid) {
+				t.Fatalf("unsafe direct input returned %v, want ErrInvalid", err)
+			}
+			var ops int
+			if err := service.State.Database().QueryRow("SELECT COUNT(*) FROM operations WHERE idem_key='claim'").Scan(&ops); err != nil || ops != 0 {
+				t.Fatal("rejected direct input retained operation", ops, err)
 			}
 			if runtime.Count("launch") != 0 {
 				t.Fatal("rejected direct input launched resource")

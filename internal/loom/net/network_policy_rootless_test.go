@@ -21,28 +21,6 @@ import (
 	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
 )
 
-type rootlessOwnedProcess struct {
-	cmd    *exec.Cmd
-	input  io.WriteCloser
-	output *bufio.Reader
-	cancel context.CancelFunc
-}
-
-func (p *rootlessOwnedProcess) release(t *testing.T) {
-	t.Helper()
-	if _, err := io.WriteString(p.input, "run\n"); err != nil {
-		t.Fatal(err)
-	}
-	_ = p.input.Close()
-}
-
-func (p *rootlessOwnedProcess) wait() ([]byte, error) {
-	out, readErr := io.ReadAll(p.output)
-	err := p.cmd.Wait()
-	p.cancel()
-	return out, errors.Join(err, readErr)
-}
-
 // The veth guest substitutes for TAP frame injection, but packets traverse the
 // real forwarding/conntrack/nft hooks with the host interface names and
 // addresses. Prepare/Inspect/InstallPolicy/VerifyPolicy/SetEnabled/Remove are
@@ -324,6 +302,67 @@ func TestHostPolicyRootlessNetwork(t *testing.T) {
 	)
 }
 
+func TestHostPolicyRootlessFlowHolder(t *testing.T) {
+	if os.Getenv(rootlessChildEnv) != "flow-holder" {
+		t.Skip("bounded TCP subprocess only")
+	}
+	rootlessRequireNamespaces(t)
+	for _, target := range strings.Split(os.Getenv("SANDBOX_HOST_POLICY_FLOW_TARGETS"), ",") {
+		conn, err := net.DialTimeout("tcp4", target, 1500*time.Millisecond)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		_ = conn.SetDeadline(time.Now().Add(450 * time.Millisecond))
+		if _, err := conn.Write([]byte("nft!")); err != nil {
+			t.Fatal(err)
+		}
+		var echo [4]byte
+		if _, err := io.ReadFull(conn, echo[:]); err != nil || string(echo[:]) != "nft!" {
+			t.Fatalf("held flow echo=%q error=%v", echo, err)
+		}
+		_ = conn.SetDeadline(time.Time{})
+	}
+	fmt.Println("ready")
+	if _, err := bufio.NewReader(os.Stdin).ReadString('\n'); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestHostPolicyRootlessProbe(t *testing.T) {
+	if os.Getenv(rootlessChildEnv) != "probe" {
+		t.Skip("private network subprocess only")
+	}
+	rootlessRequireNamespaces(t)
+	allow := os.Getenv("SANDBOX_HOST_POLICY_PROBE_ALLOW") == "true"
+	dialTimeout := 450 * time.Millisecond
+	if allow {
+		// A new route after link activation may require ARP and a TCP SYN
+		// retransmission. Allow one retransmit while keeping every probe bounded.
+		dialTimeout = 1500 * time.Millisecond
+	}
+	conn, err := net.DialTimeout("tcp4", os.Getenv("SANDBOX_HOST_POLICY_PROBE_TARGET"), dialTimeout)
+	if !allow {
+		if err == nil {
+			_ = conn.Close()
+			t.Fatal("forbidden TCP connection succeeded")
+		}
+		return
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(450 * time.Millisecond))
+	if _, err := conn.Write([]byte("nft!")); err != nil {
+		t.Fatal(err)
+	}
+	var echo [4]byte
+	if _, err := io.ReadFull(conn, echo[:]); err != nil || string(echo[:]) != "nft!" {
+		t.Fatalf("echo=%q error=%v", echo, err)
+	}
+}
+
 func rootlessWantError(t *testing.T, err error, label, message string) {
 	t.Helper()
 	if err == nil || !strings.Contains(err.Error(), message) {
@@ -451,63 +490,24 @@ func rootlessNetworkFlows(t *testing.T, ns string, targets []string) *rootlessOw
 	return owned
 }
 
-func TestHostPolicyRootlessFlowHolder(t *testing.T) {
-	if os.Getenv(rootlessChildEnv) != "flow-holder" {
-		t.Skip("bounded TCP subprocess only")
-	}
-	rootlessRequireNamespaces(t)
-	for _, target := range strings.Split(os.Getenv("SANDBOX_HOST_POLICY_FLOW_TARGETS"), ",") {
-		conn, err := net.DialTimeout("tcp4", target, 1500*time.Millisecond)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer conn.Close()
-		_ = conn.SetDeadline(time.Now().Add(450 * time.Millisecond))
-		if _, err := conn.Write([]byte("nft!")); err != nil {
-			t.Fatal(err)
-		}
-		var echo [4]byte
-		if _, err := io.ReadFull(conn, echo[:]); err != nil || string(echo[:]) != "nft!" {
-			t.Fatalf("held flow echo=%q error=%v", echo, err)
-		}
-		_ = conn.SetDeadline(time.Time{})
-	}
-	fmt.Println("ready")
-	if _, err := bufio.NewReader(os.Stdin).ReadString('\n'); err != nil {
-		t.Fatal(err)
-	}
+type rootlessOwnedProcess struct {
+	cmd    *exec.Cmd
+	input  io.WriteCloser
+	output *bufio.Reader
+	cancel context.CancelFunc
 }
 
-func TestHostPolicyRootlessProbe(t *testing.T) {
-	if os.Getenv(rootlessChildEnv) != "probe" {
-		t.Skip("private network subprocess only")
-	}
-	rootlessRequireNamespaces(t)
-	allow := os.Getenv("SANDBOX_HOST_POLICY_PROBE_ALLOW") == "true"
-	dialTimeout := 450 * time.Millisecond
-	if allow {
-		// A new route after link activation may require ARP and a TCP SYN
-		// retransmission. Allow one retransmit while keeping every probe bounded.
-		dialTimeout = 1500 * time.Millisecond
-	}
-	conn, err := net.DialTimeout("tcp4", os.Getenv("SANDBOX_HOST_POLICY_PROBE_TARGET"), dialTimeout)
-	if !allow {
-		if err == nil {
-			_ = conn.Close()
-			t.Fatal("forbidden TCP connection succeeded")
-		}
-		return
-	}
-	if err != nil {
+func (p *rootlessOwnedProcess) release(t *testing.T) {
+	t.Helper()
+	if _, err := io.WriteString(p.input, "run\n"); err != nil {
 		t.Fatal(err)
 	}
-	defer conn.Close()
-	_ = conn.SetDeadline(time.Now().Add(450 * time.Millisecond))
-	if _, err := conn.Write([]byte("nft!")); err != nil {
-		t.Fatal(err)
-	}
-	var echo [4]byte
-	if _, err := io.ReadFull(conn, echo[:]); err != nil || string(echo[:]) != "nft!" {
-		t.Fatalf("echo=%q error=%v", echo, err)
-	}
+	_ = p.input.Close()
+}
+
+func (p *rootlessOwnedProcess) wait() ([]byte, error) {
+	out, readErr := io.ReadAll(p.output)
+	err := p.cmd.Wait()
+	p.cancel()
+	return out, errors.Join(err, readErr)
 }

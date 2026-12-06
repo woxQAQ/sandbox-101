@@ -106,13 +106,14 @@ type Options struct {
 }
 
 type Manager struct {
-	mu       sync.Mutex
-	opts     Options
-	ca       tls.Certificate
-	caPEM    []byte
-	certs    *leafCertCache
-	bindings map[string]*binding
-	closed   bool
+	mu                sync.Mutex
+	opts              Options
+	readHeaderTimeout time.Duration
+	ca                tls.Certificate
+	caPEM             []byte
+	certs             *leafCertCache
+	bindings          map[string]*binding
+	closed            bool
 }
 
 type binding struct {

@@ -1,19 +1,23 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/woxQAQ/haven/types"
 )
 
 func TestBuildSnapshot(t *testing.T) {
+	var hits atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
 		var command types.Command
 		if r.URL.Path != "/v1/builds" || r.Method != http.MethodPost || r.Header.Get("Idempotency-Key") != "build-key" {
 			t.Errorf("unexpected build request %s %s", r.Method, r.URL)
@@ -34,7 +38,8 @@ func TestBuildSnapshot(t *testing.T) {
 	if err := os.WriteFile(intent, []byte(`{"image":"fixture-image","shape":{"vcpus":1}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := run([]string{
+	var out bytes.Buffer
+	if err := runWithOutput([]string{
 		"--endpoint",
 		server.URL,
 		"--token-file",
@@ -44,8 +49,15 @@ func TestBuildSnapshot(t *testing.T) {
 		"--request-file",
 		intent,
 		"build",
-	}); err != nil {
+	}, &out); err != nil {
 		t.Fatal(err)
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("server received %d requests, want 1", hits.Load())
+	}
+	var got types.Result
+	if err := json.Unmarshal(out.Bytes(), &got); err != nil || got.OperationID != "accepted" {
+		t.Fatalf("unexpected CLI JSON output %q (%v)", out.String(), err)
 	}
 }
 
@@ -61,13 +73,14 @@ func TestRequestFileRejectedForUnsupportedCommands(t *testing.T) {
 		"unknown",
 	} {
 		t.Run(command, func(t *testing.T) {
-			err := run([]string{
+			var out bytes.Buffer
+			err := runWithOutput([]string{
 				"--token-file",
 				filepath.Join(dir, "missing-token"),
 				"--request-file",
 				filepath.Join(dir, "intent.json"),
 				command,
-			})
+			}, &out)
 			if err == nil || !strings.Contains(err.Error(), "--request-file") {
 				t.Fatalf("expected --request-file rejection before reading credentials, got %v", err)
 			}
@@ -76,7 +89,9 @@ func TestRequestFileRejectedForUnsupportedCommands(t *testing.T) {
 }
 
 func TestForkCheckpoint(t *testing.T) {
+	var hits atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
 		if r.Method != http.MethodPost || r.URL.Path != "/v1/checkpoints/source/fork" || r.Header.Get("Idempotency-Key") != "fork-key" || r.Header.Get("X-Tenant-ID") != "tenant" {
 			t.Errorf("unexpected checkpoint request %s %s", r.Method, r.URL)
 		}
@@ -98,7 +113,8 @@ func TestForkCheckpoint(t *testing.T) {
 	if err := os.WriteFile(intent, []byte(`{"count":2}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := run([]string{
+	var out bytes.Buffer
+	if err := runWithOutput([]string{
 		"--endpoint",
 		server.URL,
 		"--token-file",
@@ -111,7 +127,14 @@ func TestForkCheckpoint(t *testing.T) {
 		intent,
 		"fork-checkpoint",
 		"source",
-	}); err != nil {
+	}, &out); err != nil {
 		t.Fatal(err)
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("server received %d requests, want 1", hits.Load())
+	}
+	var got types.Result
+	if err := json.Unmarshal(out.Bytes(), &got); err != nil || got.OperationID != "accepted" {
+		t.Fatalf("unexpected CLI JSON output %q (%v)", out.String(), err)
 	}
 }

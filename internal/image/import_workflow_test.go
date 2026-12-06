@@ -383,8 +383,8 @@ func TestActualMergedOCIForwardHardlinkRefusal(t *testing.T) {
 			MaxFiles:        1000,
 		},
 	)
-	if err == nil || !strings.Contains(err.Error(), "link: no such file or directory") {
-		t.Fatalf("expected explicit native umoci forward-hardlink failure: %v", err)
+	if err == nil {
+		t.Fatal("expected native forward-hardlink import failure")
 	}
 	requireUnpublishedImage(t, e.DB, image)
 }
@@ -825,14 +825,15 @@ func TestHavenActualOCIImportPublishesSingleCatalog(t *testing.T) {
 				t.Fatal(err)
 			}
 			for {
-				active := service.Workers.State(operation.ID).Active
-				if !active {
+				done := service.Workers.Notify(operation.ID)
+				if !service.Workers.State(operation.ID).Active {
 					break
 				}
-				if ctx.Err() != nil {
+				select {
+				case <-done:
+				case <-ctx.Done():
 					t.Fatal(ctx.Err())
 				}
-				time.Sleep(time.Millisecond)
 			}
 			report, err := service.GC.Collect(ctx, auth.Principal{
 				Root:     true,

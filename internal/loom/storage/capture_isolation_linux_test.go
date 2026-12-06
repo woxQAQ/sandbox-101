@@ -20,7 +20,7 @@ import (
 func TestCaptureIsolationWriter(t *testing.T) {
 	action := os.Getenv("CAPTURE_WRITER_ACTION")
 	if action == "" {
-		return
+		t.Skip("capture isolation writer subprocess only")
 	}
 	if os.Getuid() != 1 || os.Getgid() != 1 {
 		t.Fatal("writer must run with distinct mapped UID/GID 1")
@@ -103,71 +103,6 @@ func TestCaptureIsolationWriter(t *testing.T) {
 	}
 }
 
-func isolationFixture(t *testing.T) (loomtypes.Resource, *CaptureBoundary) {
-	t.Helper()
-	if os.Getenv("CAPTURE_ISOLATION_INSIDE") != "1" || os.Geteuid() != 0 {
-		t.Fatal("run just capture-isolation-e2e: mapped root and writer namespaces required")
-	}
-	mapping, err := os.ReadFile("/proc/self/uid_map")
-	if err != nil || len(strings.Fields(string(mapping))) < 6 {
-		t.Fatalf("two UID ranges required: %s %v", mapping, err)
-	}
-	mapping, err = os.ReadFile("/proc/self/gid_map")
-	if err != nil || len(strings.Fields(string(mapping))) < 6 {
-		t.Fatalf("two GID ranges required: %s %v", mapping, err)
-	}
-	dir, err := os.MkdirTemp("", "capture-isolation-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		os.RemoveAll(dir)
-	})
-	if err = os.Chmod(dir, 0o711); err != nil {
-		t.Fatal(err)
-	}
-	r := loomtypes.Resource{
-		Dir: dir,
-	}
-	if err = os.Mkdir(filepath.Join(dir, "capture"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	c, err := PrepareCapture(r, "op-0123456789abcdef0123456789abcdef")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = DelegateCapture(r, filepath.Join(c.Path, "ch"), 1, 1); err != nil {
-		t.Fatal(err)
-	}
-	return r, c
-}
-
-func writerCommand(t *testing.T, c *CaptureBoundary, action string) *exec.Cmd {
-	t.Helper()
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	// The test binary's host-created enclosing directory need not be traversable
-	// by UID 1. A private fixture copy provides an executable visible to it.
-	binary := filepath.Join(filepath.Dir(filepath.Dir(c.Path)), "writer.test")
-	if _, err = os.Stat(binary); os.IsNotExist(err) {
-		if err = fsutil.CopyFile(exe, binary, 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
-	cmd := exec.Command(binary, "-test.run=^TestCaptureIsolationWriter$", "-test.v")
-	cmd.Env = append(os.Environ(), "CAPTURE_WRITER_ACTION="+action, "CAPTURE_WRITER_PATH="+c.Path)
-	cmd.SysProcAttr = &syscall.SysProcAttr{
-		Credential: &syscall.Credential{
-			Uid:         1,
-			Gid:         1,
-			NoSetGroups: true,
-		},
-	}
-	return cmd
-}
-
 func TestCaptureIsolationParentOwnership(t *testing.T) {
 	r, c := isolationFixture(t)
 	if out, err := writerCommand(t, c, "parents").CombinedOutput(); err != nil {
@@ -220,23 +155,6 @@ func TestCaptureIsolationRejectsEntryReplacement(t *testing.T) {
 	}
 	if err := DelegateCapture(r, sentinel, 1, 1); err == nil {
 		t.Fatal("accepted destination outside capture")
-	}
-}
-
-func writeCaptureFixture(t *testing.T, c *CaptureBoundary) {
-	t.Helper()
-	for _, name := range []string{
-		"config.json",
-		"state.json",
-		"memory-ranges",
-	} {
-		path := filepath.Join(c.Path, "ch", name)
-		if err := os.WriteFile(path, []byte("original"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Chown(path, 1, 1); err != nil {
-			t.Fatal(err)
-		}
 	}
 }
 
@@ -332,6 +250,91 @@ func TestCaptureIsolationRejectsNonregularArtifacts(t *testing.T) {
 			if err := c.Materialize(128); err == nil {
 				t.Fatal("accepted invalid artifact")
 			}
+			if entries, err := os.ReadDir(filepath.Join(c.Path, "publication", "ch")); err == nil && len(entries) != 0 {
+				t.Fatalf("failed materialization populated publication/ch: %v", entries)
+			}
 		})
+	}
+}
+
+func isolationFixture(t *testing.T) (loomtypes.Resource, *CaptureBoundary) {
+	t.Helper()
+	if os.Getenv("CAPTURE_ISOLATION_INSIDE") != "1" || os.Geteuid() != 0 {
+		t.Fatal("run just capture-isolation-e2e: mapped root and writer namespaces required")
+	}
+	mapping, err := os.ReadFile("/proc/self/uid_map")
+	if err != nil || len(strings.Fields(string(mapping))) < 6 {
+		t.Fatalf("two UID ranges required: %s %v", mapping, err)
+	}
+	mapping, err = os.ReadFile("/proc/self/gid_map")
+	if err != nil || len(strings.Fields(string(mapping))) < 6 {
+		t.Fatalf("two GID ranges required: %s %v", mapping, err)
+	}
+	dir, err := os.MkdirTemp("", "capture-isolation-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		os.RemoveAll(dir)
+	})
+	if err = os.Chmod(dir, 0o711); err != nil {
+		t.Fatal(err)
+	}
+	r := loomtypes.Resource{
+		Dir: dir,
+	}
+	if err = os.Mkdir(filepath.Join(dir, "capture"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	c, err := PrepareCapture(r, "op-0123456789abcdef0123456789abcdef")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = DelegateCapture(r, filepath.Join(c.Path, "ch"), 1, 1); err != nil {
+		t.Fatal(err)
+	}
+	return r, c
+}
+
+func writerCommand(t *testing.T, c *CaptureBoundary, action string) *exec.Cmd {
+	t.Helper()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The test binary's host-created enclosing directory need not be traversable
+	// by UID 1. A private fixture copy provides an executable visible to it.
+	binary := filepath.Join(filepath.Dir(filepath.Dir(c.Path)), "writer.test")
+	if _, err = os.Stat(binary); os.IsNotExist(err) {
+		if err = fsutil.CopyFile(exe, binary, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cmd := exec.Command(binary, "-test.run=^TestCaptureIsolationWriter$", "-test.v")
+	cmd.Env = append(os.Environ(), "CAPTURE_WRITER_ACTION="+action, "CAPTURE_WRITER_PATH="+c.Path)
+	cmd.SysProcAttr = &syscall.SysProcAttr{
+		Credential: &syscall.Credential{
+			Uid:         1,
+			Gid:         1,
+			NoSetGroups: true,
+		},
+	}
+	return cmd
+}
+
+func writeCaptureFixture(t *testing.T, c *CaptureBoundary) {
+	t.Helper()
+	for _, name := range []string{
+		"config.json",
+		"state.json",
+		"memory-ranges",
+	} {
+		path := filepath.Join(c.Path, "ch", name)
+		if err := os.WriteFile(path, []byte("original"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chown(path, 1, 1); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

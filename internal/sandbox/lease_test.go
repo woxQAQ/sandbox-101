@@ -147,15 +147,15 @@ func TestHavenRenewPreservesConfiguration(t *testing.T) {
 	}, "renew", workflow.Intent{
 		Action:    "renew",
 		SandboxID: id,
-	}); err == nil {
-		t.Fatal("foreign renew accepted")
+	}); !errors.Is(err, errs.ErrNotFound) && !errors.Is(err, errs.ErrNotVisible) {
+		t.Fatalf("foreign renew returned %v, want ErrNotFound/ErrNotVisible", err)
 	}
 	if _, err = service.Lifecycle.AdmitLifecycle(context.Background(), principal, "stale-expiration", workflow.Intent{
 		Action:        "release",
 		SandboxID:     id,
 		LeaseDeadline: before.Deadline,
-	}); err == nil {
-		t.Fatal("stale deadline revoked renewed lease")
+	}); !errors.Is(err, errs.ErrConflict) {
+		t.Fatalf("stale deadline release returned %v, want ErrConflict", err)
 	}
 	if _, err = service.Dataplane.AdmitData(context.Background(), principal, id); err != nil {
 		t.Fatal(err)
@@ -276,8 +276,8 @@ func TestHavenLeaseReaper(t *testing.T) {
 			if _, err = service.Lifecycle.AdmitRenew(ctx, principal, "late-renew", workflow.Intent{
 				Action:    "renew",
 				SandboxID: id,
-			}); err == nil {
-				t.Fatal("expired lease revived")
+			}); !errors.Is(err, errs.ErrConflict) {
+				t.Fatalf("expired lease renew returned %v, want ErrConflict", err)
 			}
 			if err = service.Lifecycle.Reap(ctx); err != nil {
 				t.Fatal(err)

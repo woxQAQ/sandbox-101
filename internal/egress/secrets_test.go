@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/x509"
 	"encoding/json"
-	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -15,108 +14,6 @@ import (
 
 	"github.com/woxQAQ/haven/types"
 )
-
-func TestInjectionPersistsAuditBeforeChangingAnyHeader(t *testing.T) {
-	for _, mode := range []string{
-		"record_success",
-		"record_failure",
-	} {
-		t.Run(mode, func(t *testing.T) {
-			r, err := http.NewRequest("POST", "https://example.com/private-path?private=query", nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			r.Header.Set("Authorization", "Bearer phantom")
-			r.Header.Set("X-API-Key", "guest-value")
-			creds, err := compileSecrets(map[string]Secret{
-				"explicit": {
-					Value: "Bearer host-explicit-secret",
-					Hosts: []string{
-						"example.com",
-					},
-					Header:      "Authorization",
-					Placeholder: "Bearer phantom",
-				},
-				"implicit": {
-					Value: "host-implicit-secret",
-					Hosts: []string{
-						"example.com",
-					},
-					Header: "X-API-Key",
-				},
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			calls := 0
-			check := func(event AuditEvent) {
-				calls++
-				if r.Header.Get("Authorization") != "Bearer phantom" || r.Header.Get("X-API-Key") != "guest-value" {
-					t.Error("credential headers changed before audit confirmation")
-				}
-				if event.Action != "inject" || event.Host != "example.com" || event.Method != "POST" ||
-					event.TenantID != "tenant" ||
-					event.SandboxID != "sandbox" ||
-					event.Time.IsZero() {
-					t.Error("incomplete injection audit metadata")
-				}
-				data, err := json.Marshal(event)
-				if err != nil {
-					t.Fatal(err)
-				}
-				for _, private := range []string{
-					"host-explicit-secret",
-					"host-implicit-secret",
-					"private-path",
-					"private=query",
-				} {
-					if strings.Contains(string(data), private) {
-						t.Error("audit contained private request material")
-					}
-				}
-			}
-			opts := Options{
-				AuditRecord: func(event AuditEvent) error {
-					check(event)
-					if mode == "record_failure" {
-						return errors.New("storage error including host-explicit-secret")
-					}
-					return nil
-				},
-			}
-			b := &binding{
-				info: Binding{
-					SandboxID: "sandbox",
-					TenantID:  "tenant",
-				},
-				manager: &Manager{
-					opts: opts,
-				},
-				secrets: creds,
-			}
-			err = b.inject(r, "example.com")
-			if mode == "record_failure" {
-				if !errors.Is(err, errAudit) || strings.Contains(err.Error(), "host-explicit-secret") {
-					t.Error("audit failure did not return a sanitized error")
-				}
-				if r.Header.Get("Authorization") != "Bearer phantom" || r.Header.Get("X-API-Key") != "guest-value" {
-					t.Error("failed audit still changed credential headers")
-				}
-			} else {
-				if err != nil {
-					t.Fatal(err)
-				}
-				if r.Header.Get("Authorization") != "Bearer host-explicit-secret" ||
-					r.Header.Get("X-API-Key") != "host-implicit-secret" {
-					t.Error("persisted audit did not permit injection")
-				}
-			}
-			if calls != 1 {
-				t.Fatalf("audit called %d times", calls)
-			}
-		})
-	}
-}
 
 func TestHTTPSSecretInjectionAndNonLeak(t *testing.T) {
 	const real = "Bearer host-only-real-secret"

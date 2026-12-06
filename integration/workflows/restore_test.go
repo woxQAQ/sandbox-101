@@ -161,20 +161,20 @@ func TestHavenRestoreKeepsRunningWrites(t *testing.T) {
 func TestHavenRestoreHandoffRejectsSQL(t *testing.T) {
 	testutil.ParallelLifecycle(t)
 	for _, write := range []struct {
+		name      string
 		event     string
 		table     string
 		condition string
 	}{
-		{"UPDATE OF memory_path", "vm_generations", "NEW.memory_path<>''"},
-		{"DELETE", "snapshot_source_leases", "1"},
-		{"UPDATE OF memory_path", "vm_generations", "NEW.memory_path<>'' AND NEW.state<>'deleted'"},
-		{"UPDATE OF progress", "operation_steps", "CAST(NEW.progress AS TEXT) LIKE '%backing_ready%'"},
+		{"memory_path", "UPDATE OF memory_path", "vm_generations", "NEW.memory_path<>''"},
+		{"source_lease", "DELETE", "snapshot_source_leases", "1"},
+		{"backing_ready", "UPDATE OF progress", "operation_steps", "json_extract(NEW.progress,'$.backing_ready')=1"},
 	} {
 		for _, mode := range []string{
 			"ABORT,'fixture handoff rejection'",
 			"IGNORE",
 		} {
-			t.Run(write.table+"/"+mode, func(t *testing.T) {
+			t.Run(write.name+"/"+mode, func(t *testing.T) {
 				service, backend, source := cloneFixture(t)
 				sql := fmt.Sprintf("CREATE TRIGGER deny_restore_handoff BEFORE %s ON %s WHEN %s BEGIN SELECT RAISE(%s); END", write.event, write.table, write.condition, mode)
 				if _, err := service.State.Database().Exec(sql); err != nil {

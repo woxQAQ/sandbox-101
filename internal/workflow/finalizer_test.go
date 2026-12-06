@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/woxQAQ/haven/internal/sandbox"
 	"github.com/woxQAQ/haven/internal/testfixture"
@@ -179,6 +180,120 @@ func TestFinalizerCompletesAdmissionInSameTransaction(t *testing.T) {
 				t.Fatalf("delivery after replay = %+v, err=%v, want %+v", delivered, err, frozen)
 			}
 		})
+	}
+}
+
+func TestFinalizerProjectsFrozenCommandAndCheckpointDeleteSpelling(t *testing.T) {
+	ctx := t.Context()
+	db := testfixture.OpenState(t).Database()
+	submitted := types.Command{
+		Action:       "claim",
+		SandboxID:    "sbx-1",
+		CheckpointID: "ckpt-1",
+		Image:        "sha256:1",
+		Shape: types.Shape{
+			VCPUs:     2,
+			MemoryMiB: 512,
+			DiskMiB:   1024,
+		},
+		SnapshotID:    "snap-1",
+		Warmup:        "true",
+		TTLSeconds:    300,
+		OnExpire:      "pause",
+		AutoRenew:     true,
+		LeaseDeadline: time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC),
+		Env: map[string]string{
+			"PLAIN": "visible",
+		},
+		Policy: types.Policy{
+			Mode: "proxy",
+			AllowedHosts: []string{
+				"api.example",
+			},
+			AllowedCIDRs: []string{
+				"10.0.0.0/8",
+			},
+			MaxConnections: 8,
+		},
+		Count:              2,
+		CredentialsVersion: "cred-1",
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	repo := workflow.NewRepositoryInTx(tx)
+	for _, tc := range []struct {
+		id     string
+		intent workflow.Intent
+		result workflow.Result
+	}{
+		{
+			id:     "op-full",
+			intent: workflow.NewIntent(submitted),
+			result: workflow.Result{
+				SandboxID: "sbx-1",
+			},
+		},
+		{
+			id: "op-ckpt-del",
+			intent: workflow.Intent{
+				Action:       "checkpoint_delete",
+				CheckpointID: "ckpt-1",
+			},
+			result: workflow.Result{
+				CheckpointID: "ckpt-1",
+			},
+		},
+	} {
+		if err := repo.RecordAdmission(ctx, workflow.Admission{
+			ID:         tc.id,
+			Key:        tc.id,
+			ScopeKind:  workflow.ScopeTenant,
+			ScopeID:    "tenant",
+			CallerRole: "tenant",
+			Request:    workflow.CommandRequest(tc.intent),
+			Result:     tc.result,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := repo.MarkRunning(ctx, tc.id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	finalizer := workflow.NewFinalizer(func(ctx context.Context, readTx *sql.Tx, id string) (types.Operation, error) {
+		view, _, err := workflow.ProjectionHeader(ctx, readTx, id)
+		if err != nil {
+			return view, err
+		}
+		if id == "op-full" {
+			view.Result.Sandbox = &types.Sandbox{
+				ID:    "sbx-1",
+				State: "running",
+			}
+		}
+		return view, nil
+	})
+	if err := finalizer.Apply(ctx, tx, workflow.Succeed("op-full"), workflow.Succeed("op-ckpt-del")); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	fullView, err := workflow.LoadTerminalView(ctx, db, "op-full")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(fullView.Command, submitted) {
+		t.Fatalf("projected command %+v differs from submitted %+v", fullView.Command, submitted)
+	}
+	delView, err := workflow.LoadTerminalView(ctx, db, "op-ckpt-del")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if delView.Command.Action != "delete_checkpoint" || delView.Command.CheckpointID != "ckpt-1" {
+		t.Fatalf("checkpoint deletion projected as %+v", delView.Command)
 	}
 }
 

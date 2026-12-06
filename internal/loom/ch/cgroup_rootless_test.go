@@ -225,6 +225,87 @@ func TestHostPolicyRootlessCgroup(t *testing.T) {
 	}
 }
 
+func TestHostPolicyRootlessCgroupWorker(t *testing.T) {
+	if os.Getenv(rootlessChildEnv) != "cgroup-worker" {
+		t.Skip("bounded cgroup subprocess only")
+	}
+	rootlessRequireNamespaces(t)
+	fmt.Println("ready", rootlessRead(t, "/proc/self/cgroup"))
+	if _, err := bufio.NewReader(os.Stdin).ReadString('\n'); err != nil {
+		t.Fatal(err)
+	}
+	switch mode := os.Getenv("SANDBOX_HOST_POLICY_CGROUP_WORK"); mode {
+	case "hold":
+		return
+	case "cpu":
+		var start, now unix.Timespec
+		if err := unix.ClockGettime(unix.CLOCK_PROCESS_CPUTIME_ID, &start); err != nil {
+			t.Fatal(err)
+		}
+		deadline := time.Now().Add(2 * time.Second)
+		var sum uint64
+		for {
+			for i := uint64(0); i < 4096; i++ {
+				sum += i * (sum | 1)
+			}
+			if err := unix.ClockGettime(unix.CLOCK_PROCESS_CPUTIME_ID, &now); err != nil {
+				t.Fatal(err)
+			}
+			if now.Nano()-start.Nano() >= int64(25*time.Millisecond) {
+				fmt.Println("bounded cpu work", sum)
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("bounded CPU worker did not finish within 2s")
+			}
+		}
+	case "io":
+		path := os.Getenv("SANDBOX_HOST_POLICY_IO_FILE")
+		if !filepath.IsAbs(path) {
+			t.Fatal("bounded I/O fixture requires an absolute private file path")
+		}
+		fd, err := unix.Open(
+			path,
+			unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC|unix.O_DIRECT|unix.O_WRONLY,
+			0o600,
+		)
+		if err != nil {
+			t.Fatalf("open actual O_DIRECT fixture: %v", err)
+		}
+		defer unix.Close(fd)
+		pages, err := unix.Mmap(-1, 0, 1<<20, unix.PROT_READ|unix.PROT_WRITE, unix.MAP_PRIVATE|unix.MAP_ANONYMOUS)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer unix.Munmap(pages)
+		for i := range pages {
+			pages[i] = byte(i%251 + 1)
+		}
+		for written := 0; written < rootlessIOBytes; written += len(pages) {
+			n, err := unix.Write(fd, pages)
+			if err != nil || n != len(pages) {
+				t.Fatalf("bounded direct write: bytes=%d error=%v", n, err)
+			}
+		}
+		if err := unix.Fdatasync(fd); err != nil {
+			t.Fatalf("sync actual block writes: %v", err)
+		}
+		fmt.Println("bounded direct I/O bytes", rootlessIOBytes)
+	case "memory":
+		pages, err := unix.Mmap(-1, 0, 48<<20, unix.PROT_READ|unix.PROT_WRITE, unix.MAP_PRIVATE|unix.MAP_ANONYMOUS)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer unix.Munmap(pages)
+		for i := 0; i < len(pages); i += os.Getpagesize() {
+			pages[i] = 1
+		}
+		t.Fatal("bounded allocation exceeded memory.max without an OOM kill")
+	default:
+		t.Fatalf("unknown cgroup work: %q", mode)
+	}
+}
+
 const rootlessIOBytes = 4 << 20
 
 func rootlessCgroupIO(t *testing.T, b *CloudHypervisor, r loomtypes.Resource) {
@@ -470,85 +551,4 @@ func (p *rootlessOwnedProcess) wait() ([]byte, error) {
 	err := p.cmd.Wait()
 	p.cancel()
 	return out, errors.Join(err, readErr)
-}
-
-func TestHostPolicyRootlessCgroupWorker(t *testing.T) {
-	if os.Getenv(rootlessChildEnv) != "cgroup-worker" {
-		t.Skip("bounded cgroup subprocess only")
-	}
-	rootlessRequireNamespaces(t)
-	fmt.Println("ready", rootlessRead(t, "/proc/self/cgroup"))
-	if _, err := bufio.NewReader(os.Stdin).ReadString('\n'); err != nil {
-		t.Fatal(err)
-	}
-	switch mode := os.Getenv("SANDBOX_HOST_POLICY_CGROUP_WORK"); mode {
-	case "hold":
-		return
-	case "cpu":
-		var start, now unix.Timespec
-		if err := unix.ClockGettime(unix.CLOCK_PROCESS_CPUTIME_ID, &start); err != nil {
-			t.Fatal(err)
-		}
-		deadline := time.Now().Add(2 * time.Second)
-		var sum uint64
-		for {
-			for i := uint64(0); i < 4096; i++ {
-				sum += i * (sum | 1)
-			}
-			if err := unix.ClockGettime(unix.CLOCK_PROCESS_CPUTIME_ID, &now); err != nil {
-				t.Fatal(err)
-			}
-			if now.Nano()-start.Nano() >= int64(25*time.Millisecond) {
-				fmt.Println("bounded cpu work", sum)
-				return
-			}
-			if time.Now().After(deadline) {
-				t.Fatal("bounded CPU worker did not finish within 2s")
-			}
-		}
-	case "io":
-		path := os.Getenv("SANDBOX_HOST_POLICY_IO_FILE")
-		if !filepath.IsAbs(path) {
-			t.Fatal("bounded I/O fixture requires an absolute private file path")
-		}
-		fd, err := unix.Open(
-			path,
-			unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC|unix.O_DIRECT|unix.O_WRONLY,
-			0o600,
-		)
-		if err != nil {
-			t.Fatalf("open actual O_DIRECT fixture: %v", err)
-		}
-		defer unix.Close(fd)
-		pages, err := unix.Mmap(-1, 0, 1<<20, unix.PROT_READ|unix.PROT_WRITE, unix.MAP_PRIVATE|unix.MAP_ANONYMOUS)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer unix.Munmap(pages)
-		for i := range pages {
-			pages[i] = byte(i%251 + 1)
-		}
-		for written := 0; written < rootlessIOBytes; written += len(pages) {
-			n, err := unix.Write(fd, pages)
-			if err != nil || n != len(pages) {
-				t.Fatalf("bounded direct write: bytes=%d error=%v", n, err)
-			}
-		}
-		if err := unix.Fdatasync(fd); err != nil {
-			t.Fatalf("sync actual block writes: %v", err)
-		}
-		fmt.Println("bounded direct I/O bytes", rootlessIOBytes)
-	case "memory":
-		pages, err := unix.Mmap(-1, 0, 48<<20, unix.PROT_READ|unix.PROT_WRITE, unix.MAP_PRIVATE|unix.MAP_ANONYMOUS)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer unix.Munmap(pages)
-		for i := 0; i < len(pages); i += os.Getpagesize() {
-			pages[i] = 1
-		}
-		t.Fatal("bounded allocation exceeded memory.max without an OOM kill")
-	default:
-		t.Fatalf("unknown cgroup work: %q", mode)
-	}
 }

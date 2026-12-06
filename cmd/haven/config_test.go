@@ -115,6 +115,9 @@ func TestDaemonRejectsMalformedWarmTargets(t *testing.T) {
 	if _, err := parseConfig(nil); err == nil {
 		t.Fatal("accepted malformed warm target from environment")
 	}
+	if err := os.Unsetenv("HAVEN_WARM_TARGETS"); err != nil {
+		t.Fatal(err)
+	}
 	for _, value := range []string{
 		"missing-count",
 		"a/=1",
@@ -129,9 +132,6 @@ func TestDaemonRejectsMalformedWarmTargets(t *testing.T) {
 		}); err == nil {
 			t.Errorf("accepted --warm-target %q", value)
 		}
-	}
-	if err := os.Unsetenv("HAVEN_WARM_TARGETS"); err != nil {
-		t.Fatal(err)
 	}
 	for _, body := range []string{
 		"warm-target: []",
@@ -154,6 +154,10 @@ func TestDaemonRejectsMalformedWarmTargets(t *testing.T) {
 
 func TestDaemonAuditMaxBytesSources(t *testing.T) {
 	t.Setenv("HAVEN_CONFIG", "")
+	t.Setenv("HAVEN_AUDIT_MAX_BYTES", "")
+	if err := os.Unsetenv("HAVEN_AUDIT_MAX_BYTES"); err != nil {
+		t.Fatal(err)
+	}
 	cfg, err := parseConfig(nil)
 	if err != nil {
 		t.Fatal(err)

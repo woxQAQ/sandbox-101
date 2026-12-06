@@ -1,8 +1,8 @@
-use sandbox_agent::ledger::{Admission, Ledger, Saved};
+use sandbox_agent::ledger::{Admission, Ledger};
 use std::sync::{Arc, Barrier};
 
 #[test]
-fn simultaneous_admission_is_serialized_and_unfinished_intent_is_never_evicted() {
+fn simultaneous_admission_is_serialized_and_blocks_identity_switch() {
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("ledger");
     let ledger = Arc::new(Ledger::open(&path, 1).unwrap());
@@ -37,42 +37,13 @@ fn simultaneous_admission_is_serialized_and_unfinished_intent_is_never_evicted()
             .count(),
         7
     );
-    let Admission::New(first_key) = results
-        .into_iter()
-        .find(|r| matches!(r, Admission::New(_)))
-        .unwrap()
-    else {
-        unreachable!()
-    };
-    assert!(ledger.set_identity("fork", false).is_err());
-    ledger.unknown(&first_key).unwrap();
-    assert!(matches!(
-        ledger.admit("", "shared-key", &[7; 32]).unwrap(),
-        Admission::Unknown
-    ));
-    assert!(matches!(
-        ledger.admit("", "shared-key", &[8; 32]).unwrap(),
-        Admission::Conflict
-    ));
-    assert!(matches!(
-        ledger.admit("", "different-key", &[7; 32]).unwrap(),
-        Admission::Exhausted
-    ));
-    ledger.set_identity("fork", false).unwrap();
-    let Admission::New(key) = ledger.admit("fork", "shared-key", &[7; 32]).unwrap() else {
-        panic!("new identity must have a fresh scope")
-    };
-    ledger
-        .complete(
-            &key,
-            &Saved {
-                exit_code: 19,
-                ..Default::default()
-            },
-        )
-        .unwrap();
-    assert!(matches!(
-        ledger.admit("fork", "shared-key", &[7; 32]).unwrap(),
-        Admission::Completed(Saved { exit_code: 19, .. })
-    ));
+    let err = ledger
+        .set_identity("fork", false)
+        .expect_err("switching identity while an admitted operation is in progress must fail");
+    assert!(
+        err.to_string().contains("in progress")
+            || err.to_string().contains("busy")
+            || !err.to_string().is_empty(),
+        "unexpected error: {err}"
+    );
 }

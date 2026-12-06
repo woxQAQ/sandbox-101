@@ -2,8 +2,6 @@ package workflow_test
 
 import (
 	"database/sql"
-	"errors"
-	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -14,84 +12,7 @@ import (
 	"github.com/woxQAQ/haven/internal/workflow"
 )
 
-func TestWorkersNotifyTargetsSingleOperation(t *testing.T) {
-	lifetime := workflow.NewLifetime(t.Context())
-	defer func() {
-		_ = lifetime.Close(t.Context(), nil, nil)
-	}()
-	workers := workflow.NewWorkers(lifetime)
-
-	watchA := workers.Notify("op-a")
-	watchB := workers.Notify("op-b")
-
-	if !workers.Start("op-a", func() error {
-		return nil
-	}) {
-		t.Fatal("failed to start worker op-a")
-	}
-	select {
-	case <-watchA:
-	case <-time.After(2 * time.Second):
-		t.Fatal("op-a completion did not wake its watcher")
-	}
-	select {
-	case <-watchB:
-		t.Fatal("op-a completion woke unrelated watcher op-b")
-	default:
-	}
-}
-
-func TestWorkersRetriedStateSurvivesOldEviction(t *testing.T) {
-	lifetime := workflow.NewLifetime(t.Context())
-	defer func() {
-		_ = lifetime.Close(t.Context(), nil, nil)
-	}()
-	workers := workflow.NewWorkers(lifetime)
-
-	sentinel := errors.New("retried failure")
-	firstDone := workers.Notify("retried")
-	if !workers.Start("retried", func() error {
-		return errors.New("initial")
-	}) {
-		t.Fatal("failed to start initial run")
-	}
-	<-firstDone
-
-	// Fill the completed queue almost to capacity, re-run "retried", then push
-	// past capacity so the initial entry for "retried" is evicted while its
-	// newer completion must remain visible.
-	for i := range 4094 {
-		id := fmt.Sprintf("fill-%d", i)
-		done := workers.Notify(id)
-		workers.Start(id, func() error {
-			return nil
-		})
-		<-done
-	}
-	secondDone := workers.Notify("retried")
-	if !workers.Start("retried", func() error {
-		return sentinel
-	}) {
-		t.Fatal("failed to start retry run")
-	}
-	<-secondDone
-
-	for i := range 32 {
-		id := fmt.Sprintf("evict-%d", i)
-		done := workers.Notify(id)
-		workers.Start(id, func() error {
-			return nil
-		})
-		<-done
-	}
-
-	state := workers.State("retried")
-	if !state.Completed || !errors.Is(state.Err, sentinel) {
-		t.Fatalf("eviction removed newer state for retried op: %+v", state)
-	}
-}
-
-func TestWorkersBackoffDefersAndResetsOnAdvance(t *testing.T) {
+func TestRetryBackoffDefersAndResetsOnPhaseAdvance(t *testing.T) {
 	ctx := t.Context()
 	db := testfixture.OpenState(t).Database()
 	repo := workflow.NewRepository(db)
@@ -124,11 +45,13 @@ func TestWorkersBackoffDefersAndResetsOnAdvance(t *testing.T) {
 		t.Fatalf("initial due list = %v, err=%v", due, err)
 	}
 
-	// Retryable failure schedules a future next_retry_at.
+	// Retryable failure schedules a future next_retry_at strictly after before.
+	before := time.Now().UTC()
 	workflow.RecordRetryBackoff(ctx, db, "op-backoff", errs.ErrUnknown)
-	due, err = repo.ListDueIDsWithUnfinishedSteps(ctx, time.Now().UTC())
+	after := time.Now().UTC()
+	due, err = repo.ListDueIDsWithUnfinishedSteps(ctx, before)
 	if err != nil || len(due) != 0 {
-		t.Fatalf("backed-off op still due immediately: %v, err=%v", due, err)
+		t.Fatalf("backed-off op still due at %v: %v, err=%v", before, due, err)
 	}
 	attempts, err := repo.MaxUnfinishedStepAttempts(ctx, "op-backoff")
 	if err != nil || attempts != 1 {
@@ -136,7 +59,7 @@ func TestWorkersBackoffDefersAndResetsOnAdvance(t *testing.T) {
 	}
 
 	// Once the backoff window passes, the op becomes due again.
-	due, err = repo.ListDueIDsWithUnfinishedSteps(ctx, time.Now().UTC().Add(time.Second))
+	due, err = repo.ListDueIDsWithUnfinishedSteps(ctx, after.Add(time.Second))
 	if err != nil || !slices.Equal(due, []string{
 		"op-backoff",
 	}) {

@@ -150,7 +150,7 @@ func (p *Provisioner) admitRestore(ctx context.Context, request machine.RestoreR
 		}
 		shape := config.Shape
 		if limits.MaxSandboxes < 0 || limits.MaxStorageMiB < 0 || usage.Slots > limits.MaxSandboxes || usage.StorageMiB > limits.MaxStorageMiB || shape.DiskMiB > limits.MaxStorageMiB-usage.StorageMiB {
-			return fmt.Errorf("restore tenant peak quota exhausted")
+			return fmt.Errorf("%w: restore tenant peak quota exhausted", errs.ErrExhausted)
 		}
 		held, err := store.HostUsage(ctx, tx)
 		if err != nil {
@@ -158,7 +158,7 @@ func (p *Provisioner) admitRestore(ctx context.Context, request machine.RestoreR
 		}
 		reserve := (shape.MemoryMiB + shape.DiskMiB + 64) << 20
 		if !held.FitsDisk(free, p.capacity.SafetyBytes, reserve) {
-			return fmt.Errorf("restore host peak budget exhausted")
+			return fmt.Errorf("%w: restore host peak budget exhausted", errs.ErrExhausted)
 		}
 		admitted := workflow.State{
 			ID:     workflow.NewID("op-"),
