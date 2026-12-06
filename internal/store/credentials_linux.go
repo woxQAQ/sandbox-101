@@ -1,0 +1,334 @@
+package store
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"golang.org/x/sys/unix"
+
+	"github.com/woxQAQ/haven/internal/auth"
+	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/fsutil"
+)
+
+var secretVersionPattern = regexp.MustCompile(`^cred-[0-9a-f]{24}$`)
+
+// SecretEntry freezes one host-only credential truth value together with its
+// authorized egress injection descriptor.
+type SecretEntry struct {
+	Value       string   `json:"value"`
+	Hosts       []string `json:"hosts"`
+	Header      string   `json:"header"`
+	Placeholder string   `json:"placeholder,omitempty"`
+}
+
+// SecretVersion freezes one immutable set of host-only egress credentials owned
+// by a single tenant. It is local to the running node's state directory and is
+// never exported into offline metadata backups.
+type SecretVersion struct {
+	Tenant    string                 `json:"tenant"`
+	CreatedAt time.Time              `json:"created_at"`
+	Entries   map[string]SecretEntry `json:"entries"`
+}
+
+// CredentialStore owns the node-private credentials/ subdirectory below a State
+// root. All reads fail closed on unexpected file identity, permissions or owner.
+type CredentialStore struct {
+	mu   sync.Mutex
+	root string
+}
+
+// NewCredentialStore binds a credential directory below stateDirectory.
+func NewCredentialStore(stateDirectory string) *CredentialStore {
+	return &CredentialStore{
+		root: filepath.Join(stateDirectory, "credentials"),
+	}
+}
+
+// Directory exposes the credential root path.
+func (s *CredentialStore) Directory() string {
+	return s.root
+}
+
+func validSandboxTokenID(id string) bool {
+	if id == "" || len(id) > 128 {
+		return false
+	}
+	for i := range len(id) {
+		c := id[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func validateSecretEntries(entries map[string]SecretEntry) (map[string]SecretEntry, error) {
+	if len(entries) == 0 {
+		return nil, fmt.Errorf("%w: secret version requires entries", errs.ErrInvalid)
+	}
+	cloned := make(map[string]SecretEntry, len(entries))
+	for name, entry := range entries {
+		if name == "" || len(name) > 256 || strings.ContainsAny(name, "=\x00\n") {
+			return nil, fmt.Errorf("%w: invalid credential name %q", errs.ErrInvalid, name)
+		}
+		if entry.Value == "" || entry.Header == "" || len(entry.Hosts) == 0 ||
+			strings.ContainsRune(entry.Value, 0) || strings.ContainsAny(entry.Header, "\r\n\x00") ||
+			strings.ContainsRune(entry.Placeholder, 0) {
+			return nil, fmt.Errorf("%w: credential entry %s requires value, header and hosts", errs.ErrInvalid, name)
+		}
+		for _, host := range entry.Hosts {
+			if host == "" || strings.ContainsRune(host, 0) {
+				return nil, fmt.Errorf("%w: credential entry %s contains empty host", errs.ErrInvalid, name)
+			}
+		}
+		entry.Hosts = slices.Clone(entry.Hosts)
+		cloned[name] = entry
+	}
+	return cloned, nil
+}
+
+// WriteSecretVersion exclusively creates one immutable secret version owned by tenant.
+func (s *CredentialStore) WriteSecretVersion(tenant string, entries map[string]SecretEntry) (string, error) {
+	return s.CreateTenantSecretVersion(tenant, entries, 0)
+}
+
+// CreateTenantSecretVersion enforces an optional per-tenant version ceiling under
+// the store mutex before exclusively creating a new secret version file.
+func (s *CredentialStore) CreateTenantSecretVersion(tenant string, entries map[string]SecretEntry, maxPerTenant int) (string, error) {
+	if tenant == "" {
+		return "", fmt.Errorf("%w: secret version requires tenant", errs.ErrInvalid)
+	}
+	cloned, err := validateSecretEntries(entries)
+	if err != nil {
+		return "", err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if maxPerTenant > 0 {
+		ids, err := s.SecretVersionIDs()
+		if err != nil {
+			return "", err
+		}
+		owned := 0
+		for _, id := range ids {
+			ver, err := s.ReadSecretVersion(id)
+			if err != nil {
+				return "", err
+			}
+			if ver.Tenant == tenant {
+				owned++
+				if owned >= maxPerTenant {
+					return "", fmt.Errorf("%w: tenant credential version limit reached", errs.ErrExhausted)
+				}
+			}
+		}
+	}
+	var entropy [12]byte
+	if _, err := rand.Read(entropy[:]); err != nil {
+		return "", err
+	}
+	id := "cred-" + hex.EncodeToString(entropy[:])
+	payload, err := json.Marshal(SecretVersion{
+		Tenant:    tenant,
+		CreatedAt: time.Now().UTC(),
+		Entries:   cloned,
+	})
+	if err != nil {
+		return "", err
+	}
+	if err := s.writePrivate(filepath.Join("secrets", id), payload); err != nil {
+		return "", err
+	}
+	return id, nil
+}
+
+// ReadSecretVersion resolves one version's frozen entries and truth values.
+func (s *CredentialStore) ReadSecretVersion(version string) (SecretVersion, error) {
+	var out SecretVersion
+	if !secretVersionPattern.MatchString(version) {
+		return out, fmt.Errorf("%w: credential version identity %q", errs.ErrInvalid, version)
+	}
+	body, err := s.readPrivate(filepath.Join("secrets", version))
+	if err != nil {
+		return out, err
+	}
+	if err = json.Unmarshal(body, &out); err != nil {
+		return out, fmt.Errorf("%w: credential version %s content", ErrRecovery, version)
+	}
+	if out.Tenant == "" || len(out.Entries) == 0 {
+		return out, fmt.Errorf("%w: credential version %s is incomplete", ErrRecovery, version)
+	}
+	if _, err = validateSecretEntries(out.Entries); err != nil {
+		return out, fmt.Errorf("%w: credential version %s entries invalid", ErrRecovery, version)
+	}
+	return out, nil
+}
+
+// DeleteSecretVersion removes one unreferenced secret version file after verifying
+// its private regular-file identity on an anchored directory descriptor.
+func (s *CredentialStore) DeleteSecretVersion(version string) error {
+	if !secretVersionPattern.MatchString(version) {
+		return fmt.Errorf("%w: credential version identity %q", errs.ErrInvalid, version)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	secretsDir := filepath.Join(s.root, "secrets")
+	dir, err := fsutil.OpenDir(secretsDir)
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, unix.ENOENT) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer func() {
+		_ = dir.Close()
+	}()
+	var st unix.Stat_t
+	if err = unix.Fstatat(int(dir.Fd()), version, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+		if errors.Is(err, unix.ENOENT) {
+			return nil
+		}
+		return err
+	}
+	if st.Mode&unix.S_IFMT != unix.S_IFREG || st.Mode&0o7777 != 0o600 || st.Uid != uint32(os.Geteuid()) {
+		return fmt.Errorf("%w: secret version %s is not a private regular file", ErrRecovery, version)
+	}
+	if err = unix.Unlinkat(int(dir.Fd()), version, 0); err != nil && !errors.Is(err, unix.ENOENT) {
+		return err
+	}
+	return dir.Sync()
+}
+
+// EnsureSandboxToken returns the stored token for one sandbox, exclusively
+// creating a high-entropy token when none exists and committedDigest is empty.
+func (s *CredentialStore) EnsureSandboxToken(sandboxID, committedDigest string) (string, error) {
+	token, err := s.ReadSandboxToken(sandboxID)
+	if err == nil {
+		if committedDigest != "" && auth.TokenDigest(token) != committedDigest {
+			return "", fmt.Errorf("%w: sandbox %s credential file disagrees with its committed digest", ErrRecovery, sandboxID)
+		}
+		return token, nil
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	if committedDigest != "" {
+		return "", fmt.Errorf("%w: committed token for sandbox %s is missing; refusing a different value", ErrRecovery, sandboxID)
+	}
+	var entropy [32]byte
+	if _, err = rand.Read(entropy[:]); err != nil {
+		return "", err
+	}
+	token = hex.EncodeToString(entropy[:])
+	if err = s.writePrivate(filepath.Join("sandboxes", sandboxID), []byte(token)); err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return s.ReadSandboxToken(sandboxID)
+		}
+		return "", err
+	}
+	return token, nil
+}
+
+// ReadSandboxToken verifies the stored file identity before returning the token truth.
+func (s *CredentialStore) ReadSandboxToken(sandboxID string) (string, error) {
+	if !validSandboxTokenID(sandboxID) {
+		return "", fmt.Errorf("%w: invalid sandbox credential identity", errs.ErrInvalid)
+	}
+	body, err := s.readPrivate(filepath.Join("sandboxes", sandboxID))
+	if err != nil {
+		return "", err
+	}
+	token := strings.TrimRight(string(body), "\n")
+	if token == "" {
+		return "", fmt.Errorf("%w: sandbox %s token file is empty", ErrRecovery, sandboxID)
+	}
+	return token, nil
+}
+
+// SandboxTokenIDs lists stored sandbox token identities for backup inventory.
+func (s *CredentialStore) SandboxTokenIDs() ([]string, error) {
+	return s.listRegularEntries("sandboxes")
+}
+
+// SecretVersionIDs lists stored secret version identities for GC and tenant caps.
+func (s *CredentialStore) SecretVersionIDs() ([]string, error) {
+	return s.listRegularEntries("secrets")
+}
+
+func (s *CredentialStore) listRegularEntries(sub string) ([]string, error) {
+	entries, err := os.ReadDir(filepath.Join(s.root, sub))
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, entry := range entries {
+		info, err := entry.Info()
+		if err != nil {
+			return nil, err
+		}
+		if !info.Mode().IsRegular() {
+			return nil, fmt.Errorf("%w: unexpected entry %s in credential directory", ErrRecovery, entry.Name())
+		}
+		out = append(out, entry.Name())
+	}
+	return out, nil
+}
+
+func (s *CredentialStore) writePrivate(relative string, body []byte) error {
+	target := filepath.Join(s.root, relative)
+	parent := filepath.Dir(target)
+	if err := os.MkdirAll(parent, 0o700); err != nil {
+		return err
+	}
+	fd, err := unix.Open(target, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
+	if err != nil {
+		return err
+	}
+	file := os.NewFile(uintptr(fd), target)
+	_, err = file.Write(body)
+	err = errors.Join(err, file.Sync(), file.Close())
+	return errors.Join(err, fsutil.SyncDir(parent))
+}
+
+func (s *CredentialStore) readPrivate(relative string) ([]byte, error) {
+	target := filepath.Join(s.root, relative)
+	fd, err := unix.Open(target, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, err
+	}
+	file := os.NewFile(uintptr(fd), target)
+	defer func() {
+		_ = file.Close()
+	}()
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil {
+		return nil, err
+	}
+	if st.Mode&unix.S_IFMT != unix.S_IFREG || st.Mode&0o7777 != 0o600 || st.Uid != uint32(os.Geteuid()) {
+		return nil, fmt.Errorf("%w: private regular file required: %s", ErrRecovery, target)
+	}
+	body, err := io.ReadAll(io.LimitReader(file, 1<<20+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(body) > 1<<20 {
+		return nil, fmt.Errorf("%w: credential file %s exceeds the bounded size", ErrRecovery, target)
+	}
+	return body, nil
+}

@@ -1,0 +1,6 @@
+**
+!Cargo.toml
+!Cargo.lock
+!guest/**
+!image/**
+!scripts/package-guest.sh

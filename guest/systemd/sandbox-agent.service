@@ -1,0 +1,30 @@
+[Unit]
+Description=Sandbox guest system, admin and workload agent
+DefaultDependencies=no
+After=local-fs.target systemd-tmpfiles-setup.service
+Before=sysinit.target
+Conflicts=shutdown.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/libexec/sandbox-agent --uid 1000 --gid 1000
+Restart=on-failure
+RestartSec=250ms
+User=root
+Group=root
+WorkingDirectory=/home/sandbox
+UMask=0077
+# Protect the guest agent when tenant workloads exhaust VM memory.
+# Memory limits are enforced at the host VM cgroup boundary, not via a 256M
+# shared cap that would OOM-kill the agent alongside tenant processes.
+OOMScoreAdjust=-500
+NoNewPrivileges=yes
+LimitNOFILE=4096
+TasksMax=1024
+KillMode=control-group
+TimeoutStopSec=5s
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=sysinit.target

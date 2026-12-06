@@ -1,0 +1,34 @@
+version: "2"
+sql:
+  - engine: sqlite
+    schema: internal/store/migrations
+    queries: internal/store/queries.sql
+    gen:
+      go:
+        package: dbgen
+        out: internal/store/internal/dbgen
+        omit_unused_structs: true
+  - engine: sqlite
+    schema: internal/store/migrations
+    queries: internal/tenant/queries.sql
+    gen:
+      go:
+        package: dbgen
+        out: internal/tenant/internal/dbgen
+        omit_unused_structs: true
+  - engine: sqlite
+    schema: internal/store/migrations
+    queries: internal/image/queries.sql
+    gen:
+      go:
+        package: dbgen
+        out: internal/image/internal/dbgen
+        omit_unused_structs: true
+  - engine: sqlite
+    schema: internal/store/migrations
+    queries: internal/sandbox/queries.sql
+    gen:
+      go:
+        package: dbgen
+        out: internal/sandbox/internal/dbgen
+        omit_unused_structs: true

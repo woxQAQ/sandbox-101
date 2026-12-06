@@ -1,0 +1,64 @@
+package dataplane
+
+import (
+	"context"
+	"time"
+
+	"github.com/woxQAQ/haven/internal/auth"
+	"github.com/woxQAQ/haven/internal/sandbox"
+	"github.com/woxQAQ/haven/types"
+)
+
+// ReconcileBindings keeps an already published none policy free of residual
+// proxies and rebinds running sandboxes after a daemon restart without renewing
+// their saved lease deadlines.
+func (p *Plane) ReconcileBindings() error {
+	subjects, err := sandbox.RunningSubjects(p.ctx, p.store.Database)
+	if err != nil {
+		return err
+	}
+	for _, subject := range subjects {
+		id, tenant := subject.ID, subject.TenantID
+		unlock := p.sandboxConfigLocks.TryLock(id)
+		if unlock == nil {
+			continue
+		}
+		settings, configRev, lookup := sandbox.LoadSettings(p.ctx, p.store.Database, id)
+		if lookup == nil {
+			if fenceErr := p.catalog.RequireUnfenced(p.ctx, id); fenceErr != nil {
+				unlock()
+				continue
+			}
+		}
+		if lookup == nil && (settings.Policy.Mode == types.PolicyModeNone || (len(settings.Secrets) > 0 && settings.ActiveEpoch != p.epoch) || !time.Now().Before(settings.Deadline)) {
+			lookup = p.activations.RevokeEgressBinding(id)
+		}
+		rebind := lookup == nil && settings.ActiveEpoch != p.epoch && time.Now().Before(settings.Deadline) && p.guest != nil
+		unlock()
+		if rebind {
+			bindingCtx, cancel := context.WithTimeout(p.ctx, 10*time.Second)
+			_, lookup = p.sandbox.Rebind(bindingCtx, auth.Principal{
+				TenantID: tenant,
+			}, id, configRev)
+			cancel()
+		}
+		if lookup != nil {
+			p.recordBindingError(id, lookup)
+		}
+	}
+	return nil
+}
+
+// BindingError reports the last retained background binding-maintenance error
+// observed for sandboxID. Successful maintenance passes do not erase it.
+func (p *Plane) BindingError(sandboxID string) error {
+	p.bindingErrorsMu.Lock()
+	defer p.bindingErrorsMu.Unlock()
+	return p.bindingErrors[sandboxID]
+}
+
+func (p *Plane) recordBindingError(sandboxID string, err error) {
+	p.bindingErrorsMu.Lock()
+	defer p.bindingErrorsMu.Unlock()
+	p.bindingErrors[sandboxID] = err
+}

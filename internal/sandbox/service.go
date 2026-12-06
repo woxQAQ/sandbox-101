@@ -1,0 +1,788 @@
+package sandbox
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+	"time"
+
+	"github.com/woxQAQ/haven/internal/auth"
+	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/image"
+	"github.com/woxQAQ/haven/internal/loom/guest"
+	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
+	"github.com/woxQAQ/haven/internal/sandbox/internal/dbgen"
+	"github.com/woxQAQ/haven/internal/store"
+	"github.com/woxQAQ/haven/internal/syncutil"
+	"github.com/woxQAQ/haven/internal/tenant"
+	"github.com/woxQAQ/haven/types"
+)
+
+// ProvisionCapacity fixes node-wide VM memory, vCPU, and free-disk safety bounds.
+type ProvisionCapacity struct {
+	MaxMemoryMiB int64
+	MaxVCPUs     int
+	SafetyBytes  int64
+}
+
+// Dependencies wires the host-effect backends and coordination primitives into Service.
+type Dependencies struct {
+	Backend        loomtypes.Backend
+	Guest          guest.Agent
+	Egress         Egress
+	Activations    *Activations
+	Connections    ConnectionCloser
+	AdmissionGate  *syncutil.AdmissionGate
+	Lifetime       *syncutil.Lifetime
+	LifecycleLocks *syncutil.KeyedLocks[string]
+	ConfigLocks    *syncutil.KeyedLocks[string]
+	VMLocks        *syncutil.KeyedLocks[string]
+	IdemLocks      *syncutil.ScopedLocks
+}
+
+// Options configures policy bounds, warm targets, and optional test fault injection.
+type Options struct {
+	CAPEM       string
+	Epoch       string
+	Capacity    ProvisionCapacity
+	MaxTTL      time.Duration
+	PausedTTL   time.Duration
+	MaxWarm     int
+	WarmTargets []WarmTarget
+	Fault       func(string) error
+}
+
+// Service owns Haven's synchronous sandbox lifecycle, provisioning, builds,
+// forks, warm pool maintenance, startup adoption, and tombstone collection.
+type Service struct {
+	database       store.TransactionalDB
+	stateDir       string
+	credentials    *store.CredentialStore
+	catalog        *Catalog
+	backend        loomtypes.Backend
+	guest          guest.Agent
+	egress         Egress
+	activations    *Activations
+	connections    ConnectionCloser
+	admissionGate  *syncutil.AdmissionGate
+	lifetime       *syncutil.Lifetime
+	lifecycleLocks *syncutil.KeyedLocks[string]
+	configLocks    *syncutil.KeyedLocks[string]
+	vmLocks        *syncutil.KeyedLocks[string]
+	idemLocks      *syncutil.ScopedLocks
+	pins           *SnapshotPins
+	caPEM          string
+	epoch          string
+	capacity       ProvisionCapacity
+	maxTTL         time.Duration
+	pausedTTL      time.Duration
+	maxWarm        int
+	warmTargets    []WarmTarget
+	faultHook      func(string) error
+}
+
+func NewService(state store.Handle, dependencies Dependencies, options Options) *Service {
+	maxTTL := options.MaxTTL
+	if maxTTL <= 0 {
+		maxTTL = time.Hour
+	}
+	pausedTTL := options.PausedTTL
+	if pausedTTL <= 0 {
+		pausedTTL = 24 * time.Hour
+	}
+	maxWarm := options.MaxWarm
+	if maxWarm <= 0 {
+		maxWarm = 32
+	}
+	return &Service{
+		database:       state.Database,
+		stateDir:       state.Directory,
+		credentials:    state.Credentials,
+		catalog:        NewCatalog(state.Database, state.Directory),
+		backend:        dependencies.Backend,
+		guest:          dependencies.Guest,
+		egress:         dependencies.Egress,
+		activations:    dependencies.Activations,
+		connections:    dependencies.Connections,
+		admissionGate:  dependencies.AdmissionGate,
+		lifetime:       dependencies.Lifetime,
+		lifecycleLocks: dependencies.LifecycleLocks,
+		configLocks:    dependencies.ConfigLocks,
+		vmLocks:        dependencies.VMLocks,
+		idemLocks:      dependencies.IdemLocks,
+		pins:           &SnapshotPins{},
+		caPEM:          options.CAPEM,
+		epoch:          options.Epoch,
+		capacity:       options.Capacity,
+		maxTTL:         maxTTL,
+		pausedTTL:      pausedTTL,
+		maxWarm:        maxWarm,
+		warmTargets:    slices.Clone(options.WarmTargets),
+		faultHook:      options.Fault,
+	}
+}
+
+func (s *Service) Catalog() *Catalog {
+	return s.catalog
+}
+
+func (s *Service) fault(point string) error {
+	if s.faultHook == nil {
+		return nil
+	}
+	return s.faultHook(point)
+}
+
+func (s *Service) beginMutation(checkDrain bool) (func(), error) {
+	if err := s.admissionGate.Check(); err != nil {
+		return nil, err
+	}
+	if checkDrain && s.admissionGate.Draining() {
+		return nil, fmt.Errorf("%w: node is draining", errs.ErrExhausted)
+	}
+	if !s.lifetime.Begin() {
+		return nil, fmt.Errorf("%w: Haven is closing", errs.ErrConflict)
+	}
+	return s.lifetime.End, nil
+}
+
+// Claim synchronously provisions a sandbox from either a published OCI image
+// (cold start) or a published snapshot (warm pool first, then golden COW clone).
+func (s *Service) Claim(ctx context.Context, principal auth.Principal, key string, cmd types.Command) (types.SandboxDelivery, error) {
+	if principal.SandboxID != "" || principal.TenantID == "" {
+		return types.SandboxDelivery{}, errs.ErrForbidden
+	}
+	end, err := s.beginMutation(false)
+	if err != nil {
+		return types.SandboxDelivery{}, err
+	}
+	defer end()
+
+	if (cmd.Image == "") == (cmd.SnapshotID == "") {
+		return types.SandboxDelivery{}, errs.InvalidInput("claim requires exactly one of image or snapshot_id")
+	}
+
+	return runIdempotent(ctx, s, idemSpec{
+		ScopeID:        principal.TenantID,
+		Key:            key,
+		Action:         types.ActionClaim,
+		RejectDraining: true,
+		Request:        cmd,
+	}, func() (types.SandboxDelivery, error) {
+		settings, err := s.prepareSettings(principal, cmd)
+		if err != nil {
+			return types.SandboxDelivery{}, err
+		}
+		if cmd.SnapshotID != "" {
+			return s.claimFromSnapshot(ctx, principal, cmd, settings)
+		}
+		return s.claimCold(ctx, principal, cmd, settings)
+	})
+}
+
+func (s *Service) claimCold(ctx context.Context, principal auth.Principal, cmd types.Command, settings Settings) (types.SandboxDelivery, error) {
+	if err := validateShape(cmd.Shape); err != nil {
+		return types.SandboxDelivery{}, err
+	}
+	if _, err := image.LoadVerifiedManifest(ctx, s.database, s.stateDir, cmd.Image); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return types.SandboxDelivery{}, fmt.Errorf("%w: image %s not found", errs.ErrNotFound, cmd.Image)
+		}
+		return types.SandboxDelivery{}, fmt.Errorf("%w: image %s invalid: %v", errs.ErrIncompatible, cmd.Image, err)
+	}
+
+	sbID := newID("sb-")
+	token, tokenDigest, err := s.issueSandboxToken(sbID)
+	if err != nil {
+		return types.SandboxDelivery{}, err
+	}
+
+	now := time.Now().UTC()
+	settings.Deadline = now.Add(time.Duration(settings.TTLSeconds) * time.Second)
+	settings.ActiveEpoch = s.epoch
+	settings.ActiveRevision = 1
+
+	var vm VMRecord
+	if err := store.WithWriteTxIf(ctx, s.database, s.admissionGate.Check, func(tx *sql.Tx) error {
+		if err := tenant.CheckBudget(ctx, tx, principal.TenantID, tenant.Usage{
+			Slots:      1,
+			StorageMiB: cmd.Shape.DiskMiB,
+		}); err != nil {
+			return err
+		}
+		var allocErr error
+		vm, allocErr = s.allocateVMInTx(ctx, tx, vmAllocParams{
+			TenantID:    principal.TenantID,
+			SandboxID:   sbID,
+			Purpose:     "sandbox",
+			Generation:  1,
+			ImageDigest: cmd.Image,
+			Shape:       cmd.Shape,
+			HostBytes:   runtimeHostBytes(cmd.Shape),
+		})
+		if allocErr != nil {
+			return allocErr
+		}
+		return store.RequireOne(dbgen.New(tx).InsertSandbox(ctx, dbgen.InsertSandboxParams{
+			ID:              sbID,
+			TenantID:        principal.TenantID,
+			State:           types.StateProvisioning,
+			VmID:            vm.ID,
+			SnapshotID:      "",
+			ImageDigest:     cmd.Image,
+			Vcpus:           int64(cmd.Shape.VCPUs),
+			MemoryMib:       cmd.Shape.MemoryMiB,
+			DiskMib:         cmd.Shape.DiskMiB,
+			ProvisionSource: "cold",
+			CreationEpoch:   s.epoch,
+			TokenDigest:     tokenDigest,
+			Settings:        store.MarshalDoc(settings),
+			ConfigRevision:  1,
+			Fenced:          0,
+			LastError:       "",
+			CreatedAt:       now.Format(time.RFC3339Nano),
+		}))
+	}); err != nil {
+		return types.SandboxDelivery{}, err
+	}
+
+	failProvision := func(cause error) (types.SandboxDelivery, error) {
+		bg := context.Background()
+		_ = s.activations.RevokeEgressBinding(sbID)
+		_ = store.WithWriteTx(bg, s.database, func(tx *sql.Tx) error {
+			_, _ = dbgen.New(tx).MarkSandboxTerminated(bg, dbgen.MarkSandboxTerminatedParams{
+				LastError: cause.Error(),
+				ID:        sbID,
+			})
+			_, _ = dbgen.New(tx).MarkVMDeleting(bg, vm.ID)
+			return nil
+		})
+		_ = s.cleanupVM(bg, vm)
+		return types.SandboxDelivery{}, cause
+	}
+
+	if err := s.startColdVM(ctx, vm); err != nil {
+		return failProvision(err)
+	}
+	directPolicy, err := s.activateVM(ctx, activationParams{
+		VM:             vm,
+		SandboxID:      sbID,
+		TenantID:       principal.TenantID,
+		Settings:       settings,
+		ActiveRevision: settings.ActiveRevision,
+		ResetIdentity:  false,
+	})
+	if err != nil {
+		return failProvision(err)
+	}
+	if err := s.persistVMRunning(ctx, vm, settings.Policy.Mode, directPolicy); err != nil {
+		return failProvision(err)
+	}
+	settings.Deadline = time.Now().UTC().Add(time.Duration(settings.TTLSeconds) * time.Second)
+	if err := store.WithWriteTx(ctx, s.database, func(tx *sql.Tx) error {
+		return store.RequireOne(dbgen.New(tx).UpdateSandboxRunning(ctx, dbgen.UpdateSandboxRunningParams{
+			VmID:     vm.ID,
+			Settings: store.MarshalDoc(settings),
+			ID:       sbID,
+		}))
+	}); err != nil {
+		return failProvision(err)
+	}
+	view, err := s.catalog.Get(ctx, principal, sbID)
+	if err != nil {
+		return types.SandboxDelivery{}, err
+	}
+	return types.SandboxDelivery{
+		Sandbox: view,
+		Token:   token,
+	}, nil
+}
+
+func (s *Service) claimFromSnapshot(ctx context.Context, principal auth.Principal, cmd types.Command, settings Settings) (types.SandboxDelivery, error) {
+	snap, manifest, err := s.loadPublishedSnapshot(ctx, principal, cmd.SnapshotID)
+	if err != nil {
+		return types.SandboxDelivery{}, err
+	}
+	zeroShape := types.Shape{}
+	if cmd.Shape != zeroShape && cmd.Shape != manifest.Shape {
+		return types.SandboxDelivery{}, errs.InvalidInput("snapshot claim cannot override snapshot shape")
+	}
+
+	sbID := newID("sb-")
+	token, tokenDigest, err := s.issueSandboxToken(sbID)
+	if err != nil {
+		return types.SandboxDelivery{}, err
+	}
+
+	now := time.Now().UTC()
+	settings.Deadline = now.Add(time.Duration(settings.TTLSeconds) * time.Second)
+	settings.ActiveEpoch = s.epoch
+	settings.ActiveRevision = 1
+
+	var (
+		vm              VMRecord
+		fromWarm        bool
+		provisionSource = "golden"
+	)
+
+	if err := store.WithWriteTxIf(ctx, s.database, s.admissionGate.Check, func(tx *sql.Tx) error {
+		if err := tenant.CheckBudget(ctx, tx, principal.TenantID, tenant.Usage{
+			Slots:      1,
+			StorageMiB: manifest.Shape.DiskMiB,
+		}); err != nil {
+			return err
+		}
+		if warmVM, ok, warmErr := s.tryClaimWarmVMInTx(ctx, tx, warmClaimParams{
+			TenantID:   principal.TenantID,
+			SnapshotID: snap.ID,
+			SandboxID:  sbID,
+		}); warmErr != nil {
+			return warmErr
+		} else if ok {
+			vm = warmVM
+			fromWarm = true
+			provisionSource = "warm"
+		} else {
+			var allocErr error
+			vm, allocErr = s.allocateVMInTx(ctx, tx, vmAllocParams{
+				TenantID:          principal.TenantID,
+				SandboxID:         sbID,
+				Purpose:           "sandbox",
+				Generation:        1,
+				ImageDigest:       manifest.Image,
+				Shape:             manifest.Shape,
+				BackingSnapshotID: snap.ID,
+				MemoryDigest:      manifest.Files["ch/memory-ranges"],
+				HostBytes:         runtimeHostBytes(manifest.Shape),
+			})
+			if allocErr != nil {
+				return allocErr
+			}
+		}
+		return store.RequireOne(dbgen.New(tx).InsertSandbox(ctx, dbgen.InsertSandboxParams{
+			ID:              sbID,
+			TenantID:        principal.TenantID,
+			State:           types.StateProvisioning,
+			VmID:            vm.ID,
+			SnapshotID:      "",
+			ImageDigest:     manifest.Image,
+			Vcpus:           int64(manifest.Shape.VCPUs),
+			MemoryMib:       manifest.Shape.MemoryMiB,
+			DiskMib:         manifest.Shape.DiskMiB,
+			ProvisionSource: provisionSource,
+			CreationEpoch:   s.epoch,
+			TokenDigest:     tokenDigest,
+			Settings:        store.MarshalDoc(settings),
+			ConfigRevision:  1,
+			Fenced:          0,
+			LastError:       "",
+			CreatedAt:       now.Format(time.RFC3339Nano),
+		}))
+	}); err != nil {
+		return types.SandboxDelivery{}, err
+	}
+
+	failProvision := func(cause error) (types.SandboxDelivery, error) {
+		bg := context.Background()
+		_ = s.activations.RevokeEgressBinding(sbID)
+		_ = store.WithWriteTx(bg, s.database, func(tx *sql.Tx) error {
+			_, _ = dbgen.New(tx).MarkSandboxTerminated(bg, dbgen.MarkSandboxTerminatedParams{
+				LastError: cause.Error(),
+				ID:        sbID,
+			})
+			_, _ = dbgen.New(tx).MarkVMDeleting(bg, vm.ID)
+			return nil
+		})
+		_ = s.cleanupVM(bg, vm)
+		return types.SandboxDelivery{}, cause
+	}
+
+	if !fromWarm {
+		if err := s.startClonedVM(ctx, vm, snap, manifest); err != nil {
+			return failProvision(err)
+		}
+	}
+	directPolicy, err := s.activateVM(ctx, activationParams{
+		VM:             vm,
+		SandboxID:      sbID,
+		TenantID:       principal.TenantID,
+		Settings:       settings,
+		ActiveRevision: settings.ActiveRevision,
+		ResetIdentity:  true,
+	})
+	if err != nil {
+		return failProvision(err)
+	}
+	if err := s.persistVMRunning(ctx, vm, settings.Policy.Mode, directPolicy); err != nil {
+		return failProvision(err)
+	}
+	settings.Deadline = time.Now().UTC().Add(time.Duration(settings.TTLSeconds) * time.Second)
+	if err := store.WithWriteTx(ctx, s.database, func(tx *sql.Tx) error {
+		return store.RequireOne(dbgen.New(tx).UpdateSandboxRunning(ctx, dbgen.UpdateSandboxRunningParams{
+			VmID:     vm.ID,
+			Settings: store.MarshalDoc(settings),
+			ID:       sbID,
+		}))
+	}); err != nil {
+		return failProvision(err)
+	}
+	view, err := s.catalog.Get(ctx, principal, sbID)
+	if err != nil {
+		return types.SandboxDelivery{}, err
+	}
+	return types.SandboxDelivery{
+		Sandbox: view,
+		Token:   token,
+	}, nil
+}
+
+// Configure updates env, policy, and credentials_version for a running sandbox.
+// It sets fenced=1 before revoking old connections/egress and clears fenced=0
+// only after activation succeeds; failures keep the sandbox fenced.
+func (s *Service) Configure(ctx context.Context, principal auth.Principal, key string, cmd types.Command) (types.Sandbox, error) {
+	if principal.SandboxID != "" || principal.TenantID == "" {
+		return types.Sandbox{}, errs.ErrForbidden
+	}
+	if cmd.SandboxID == "" {
+		return types.Sandbox{}, errs.InvalidInput("configure requires sandbox_id")
+	}
+	end, err := s.beginMutation(false)
+	if err != nil {
+		return types.Sandbox{}, err
+	}
+	defer end()
+
+	prepared, err := s.prepareSettings(principal, cmd)
+	if err != nil {
+		return types.Sandbox{}, err
+	}
+
+	return runIdempotent(ctx, s, idemSpec{
+		ScopeID: principal.TenantID,
+		Key:     key,
+		Action:  types.ActionConfigure,
+		Request: cmd,
+	}, func() (types.Sandbox, error) {
+		unlockLife := s.lifecycleLocks.Lock(cmd.SandboxID)
+		defer unlockLife()
+		unlockCfg := s.configLocks.Lock(cmd.SandboxID)
+		defer unlockCfg()
+
+		row, oldSettings, err := s.loadAuthorizedSandbox(ctx, principal, cmd.SandboxID)
+		if err != nil {
+			return types.Sandbox{}, err
+		}
+		if row.State != types.StateRunning || row.VmID == "" {
+			return types.Sandbox{}, fmt.Errorf("%w: sandbox %s is not running", errs.ErrConflict, cmd.SandboxID)
+		}
+		if !time.Now().UTC().Before(oldSettings.Deadline) {
+			return types.Sandbox{}, fmt.Errorf("%w: sandbox %s lease expired", errs.ErrConflict, cmd.SandboxID)
+		}
+		vm, err := s.loadVM(ctx, row.VmID)
+		if err != nil {
+			return types.Sandbox{}, err
+		}
+
+		// Fence before mutating live egress/network state.
+		if err := store.WithWriteTx(ctx, s.database, func(tx *sql.Tx) error {
+			return store.RequireOne(dbgen.New(tx).SetSandboxFence(ctx, dbgen.SetSandboxFenceParams{
+				Fenced: 1,
+				ID:     row.ID,
+			}))
+		}); err != nil {
+			return types.Sandbox{}, err
+		}
+		if s.connections != nil {
+			s.connections.CloseSandboxConnections(row.ID)
+		}
+		if err := s.activations.RevokeEgressBinding(row.ID); err != nil {
+			return types.Sandbox{}, err
+		}
+
+		nextSettings := oldSettings
+		nextSettings.Env = maps.Clone(prepared.Env)
+		nextSettings.Policy = prepared.Policy
+		nextSettings.Secrets = maps.Clone(prepared.Secrets)
+		nextSettings.CredentialsVersion = prepared.CredentialsVersion
+		nextSettings.ActiveEpoch = s.epoch
+		nextSettings.ActiveRevision = oldSettings.ActiveRevision + 1
+
+		directPolicy, err := s.activateVM(ctx, activationParams{
+			VM:             vm,
+			SandboxID:      row.ID,
+			TenantID:       row.TenantID,
+			Settings:       nextSettings,
+			ActiveRevision: nextSettings.ActiveRevision,
+			ResetIdentity:  false,
+		})
+		if err != nil {
+			return types.Sandbox{}, err
+		}
+		if err := s.persistVMNetwork(ctx, vm.ID, nextSettings.Policy.Mode, directPolicy); err != nil {
+			return types.Sandbox{}, err
+		}
+		if err := store.WithWriteTx(ctx, s.database, func(tx *sql.Tx) error {
+			return store.RequireOne(dbgen.New(tx).UpdateSandboxSettings(ctx, dbgen.UpdateSandboxSettingsParams{
+				Settings:       store.MarshalDoc(nextSettings),
+				Fenced:         0,
+				ID:             row.ID,
+				ConfigRevision: row.ConfigRevision,
+			}))
+		}); err != nil {
+			return types.Sandbox{}, err
+		}
+		return s.catalog.Get(ctx, principal, row.ID)
+	})
+}
+
+// Rebind re-applies a running sandbox's saved settings under the current daemon
+// epoch without extending its lease deadline. Used after daemon restart or when
+// direct network verification detects drift.
+func (s *Service) Rebind(ctx context.Context, principal auth.Principal, sandboxID string, expectedRevision int64) (types.Sandbox, error) {
+	end, err := s.beginMutation(false)
+	if err != nil {
+		return types.Sandbox{}, err
+	}
+	defer end()
+
+	unlockLife := s.lifecycleLocks.Lock(sandboxID)
+	defer unlockLife()
+	unlockCfg := s.configLocks.Lock(sandboxID)
+	defer unlockCfg()
+
+	row, oldSettings, err := s.loadAuthorizedSandbox(ctx, principal, sandboxID)
+	if err != nil {
+		return types.Sandbox{}, err
+	}
+	if row.State != types.StateRunning || row.VmID == "" || row.Fenced != 0 {
+		return types.Sandbox{}, fmt.Errorf("%w: sandbox %s cannot be rebound in current state", errs.ErrConflict, sandboxID)
+	}
+	if expectedRevision > 0 && row.ConfigRevision != expectedRevision {
+		return types.Sandbox{}, fmt.Errorf("%w: sandbox %s config revision changed", errs.ErrConflict, sandboxID)
+	}
+	if !time.Now().UTC().Before(oldSettings.Deadline) {
+		return types.Sandbox{}, fmt.Errorf("%w: sandbox %s lease expired", errs.ErrConflict, sandboxID)
+	}
+	vm, err := s.loadVM(ctx, row.VmID)
+	if err != nil {
+		return types.Sandbox{}, err
+	}
+
+	if err := store.WithWriteTx(ctx, s.database, func(tx *sql.Tx) error {
+		return store.RequireOne(dbgen.New(tx).SetSandboxFence(ctx, dbgen.SetSandboxFenceParams{
+			Fenced: 1,
+			ID:     row.ID,
+		}))
+	}); err != nil {
+		return types.Sandbox{}, err
+	}
+	if s.connections != nil {
+		s.connections.CloseSandboxConnections(row.ID)
+	}
+	if err := s.activations.RevokeEgressBinding(row.ID); err != nil {
+		return types.Sandbox{}, err
+	}
+
+	nextSettings := oldSettings
+	nextSettings.ActiveEpoch = s.epoch
+	nextSettings.ActiveRevision = oldSettings.ActiveRevision + 1
+
+	directPolicy, err := s.activateVM(ctx, activationParams{
+		VM:             vm,
+		SandboxID:      row.ID,
+		TenantID:       row.TenantID,
+		Settings:       nextSettings,
+		ActiveRevision: nextSettings.ActiveRevision,
+		ResetIdentity:  false,
+	})
+	if err != nil {
+		return types.Sandbox{}, err
+	}
+	if err := s.persistVMNetwork(ctx, vm.ID, nextSettings.Policy.Mode, directPolicy); err != nil {
+		return types.Sandbox{}, err
+	}
+	if err := store.WithWriteTx(ctx, s.database, func(tx *sql.Tx) error {
+		return store.RequireOne(dbgen.New(tx).UpdateSandboxSettings(ctx, dbgen.UpdateSandboxSettingsParams{
+			Settings:       store.MarshalDoc(nextSettings),
+			Fenced:         0,
+			ID:             row.ID,
+			ConfigRevision: row.ConfigRevision,
+		}))
+	}); err != nil {
+		return types.Sandbox{}, err
+	}
+	return s.catalog.Get(ctx, principal, row.ID)
+}
+
+// Renew extends a running or paused sandbox lease and increments config_revision
+// without disturbing active data-plane connections or egress bindings.
+func (s *Service) Renew(ctx context.Context, principal auth.Principal, key string, cmd types.Command) (types.Sandbox, error) {
+	if cmd.SandboxID == "" {
+		return types.Sandbox{}, errs.InvalidInput("renew requires sandbox_id")
+	}
+	end, err := s.beginMutation(false)
+	if err != nil {
+		return types.Sandbox{}, err
+	}
+	defer end()
+
+	scopeID := principal.TenantID
+	if principal.SandboxID != "" {
+		scopeID = principal.SandboxID
+	}
+
+	return runIdempotent(ctx, s, idemSpec{
+		ScopeID: scopeID,
+		Key:     key,
+		Action:  types.ActionRenew,
+		Request: cmd,
+	}, func() (types.Sandbox, error) {
+		unlockCfg := s.configLocks.Lock(cmd.SandboxID)
+		defer unlockCfg()
+
+		row, settings, err := s.loadAuthorizedSandbox(ctx, principal, cmd.SandboxID)
+		if err != nil {
+			return types.Sandbox{}, err
+		}
+		if row.Fenced != 0 {
+			return types.Sandbox{}, fmt.Errorf("%w: sandbox %s is fenced", errs.ErrConflict, row.ID)
+		}
+		now := time.Now().UTC()
+		switch row.State {
+		case types.StateRunning:
+			if !now.Before(settings.Deadline) {
+				return types.Sandbox{}, fmt.Errorf("%w: sandbox %s lease expired", errs.ErrConflict, row.ID)
+			}
+			ttl := cmd.TTLSeconds
+			if ttl == 0 {
+				ttl = settings.TTLSeconds
+			}
+			if ttl < 1 || ttl > int64(s.maxTTL.Seconds()) {
+				return types.Sandbox{}, errs.InvalidInput("lease duration exceeds host bound")
+			}
+			settings.TTLSeconds = ttl
+			if next := now.Add(time.Duration(ttl) * time.Second); next.After(settings.Deadline) {
+				settings.Deadline = next
+			}
+		case types.StatePaused:
+			if !now.Before(settings.PausedUntil) {
+				return types.Sandbox{}, fmt.Errorf("%w: paused sandbox %s expired", errs.ErrConflict, row.ID)
+			}
+			ttl := cmd.TTLSeconds
+			if ttl == 0 {
+				ttl = int64(s.pausedTTL.Seconds())
+			}
+			if ttl < 1 || ttl > int64(s.pausedTTL.Seconds()) {
+				return types.Sandbox{}, errs.InvalidInput("paused lease duration exceeds host bound")
+			}
+			if next := now.Add(time.Duration(ttl) * time.Second); next.After(settings.PausedUntil) {
+				settings.PausedUntil = next
+			}
+		default:
+			return types.Sandbox{}, fmt.Errorf("%w: sandbox %s cannot be renewed in state %s", errs.ErrConflict, row.ID, row.State)
+		}
+
+		if err := store.WithWriteTx(ctx, s.database, func(tx *sql.Tx) error {
+			return store.RequireOne(dbgen.New(tx).UpdateSandboxSettings(ctx, dbgen.UpdateSandboxSettingsParams{
+				Settings:       store.MarshalDoc(settings),
+				Fenced:         0,
+				ID:             row.ID,
+				ConfigRevision: row.ConfigRevision,
+			}))
+		}); err != nil {
+			return types.Sandbox{}, err
+		}
+		return s.catalog.Get(ctx, principal, row.ID)
+	})
+}
+
+// RenewActivityLease advances a running sandbox's deadline on data-plane admission
+// when auto_renew is enabled, incrementing config_revision while preserving ActiveRevision.
+// Caller must hold ConfigLocks.Lock(sandboxID).
+func (s *Service) RenewActivityLease(ctx context.Context, sandboxID string, expectedRevision int64, settings Settings) (time.Time, error) {
+	if !settings.AutoRenew {
+		return settings.Deadline, nil
+	}
+	next := time.Now().UTC().Add(time.Duration(settings.TTLSeconds) * time.Second)
+	if next.After(settings.Deadline) {
+		settings.Deadline = next
+	}
+	if err := store.WithWriteTx(ctx, s.database, func(tx *sql.Tx) error {
+		return store.RequireOne(dbgen.New(tx).UpdateSandboxSettings(ctx, dbgen.UpdateSandboxSettingsParams{
+			Settings:       store.MarshalDoc(settings),
+			Fenced:         0,
+			ID:             sandboxID,
+			ConfigRevision: expectedRevision,
+		}))
+	}); err != nil {
+		return time.Time{}, err
+	}
+	return settings.Deadline, nil
+}
+
+func (s *Service) issueSandboxToken(sandboxID string) (string, string, error) {
+	if s.credentials == nil {
+		return "", "", fmt.Errorf("%w: credential store unavailable", errs.ErrIncompatible)
+	}
+	token, err := s.credentials.EnsureSandboxToken(sandboxID, "")
+	if err != nil {
+		return "", "", err
+	}
+	return token, auth.TokenDigest(token), nil
+}
+
+func (s *Service) loadAuthorizedSandbox(ctx context.Context, principal auth.Principal, id string) (dbgen.Sandbox, Settings, error) {
+	row, err := dbgen.New(s.database).GetSandbox(ctx, id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return dbgen.Sandbox{}, Settings{}, fmt.Errorf("%w: sandbox %s", errs.ErrNotFound, id)
+	}
+	if err != nil {
+		return dbgen.Sandbox{}, Settings{}, err
+	}
+	if err := authorizeSandbox(principal, row.ID, row.TenantID); err != nil {
+		return dbgen.Sandbox{}, Settings{}, err
+	}
+	settings, present, err := store.UnmarshalDoc[Settings](row.Settings)
+	if err != nil || !present {
+		if row.State == types.StateQuarantined || (row.State == types.StateTerminated && row.QuarantineReason != "") {
+			return row, Settings{}, nil
+		}
+		if err != nil {
+			return dbgen.Sandbox{}, Settings{}, err
+		}
+		return dbgen.Sandbox{}, Settings{}, fmt.Errorf("sandbox %s has empty settings", id)
+	}
+	return row, settings, nil
+}
+
+func (s *Service) loadVM(ctx context.Context, vmID string) (VMRecord, error) {
+	row, err := dbgen.New(s.database).GetVM(ctx, vmID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return VMRecord{}, fmt.Errorf("%w: vm %s", errs.ErrNotFound, vmID)
+	}
+	if err != nil {
+		return VMRecord{}, err
+	}
+	return decodeVMRow(row)
+}
+
+func (s *Service) loadPublishedSnapshot(ctx context.Context, principal auth.Principal, snapID string) (dbgen.Snapshot, SnapshotManifest, error) {
+	row, err := dbgen.New(s.database).GetSnapshot(ctx, snapID)
+	if errors.Is(err, sql.ErrNoRows) || row.State != "ready" || row.Published != 1 {
+		return dbgen.Snapshot{}, SnapshotManifest{}, fmt.Errorf("%w: snapshot %s", errs.ErrNotFound, snapID)
+	}
+	if err != nil {
+		return dbgen.Snapshot{}, SnapshotManifest{}, err
+	}
+	if !principal.Root && row.TenantID != principal.TenantID {
+		return dbgen.Snapshot{}, SnapshotManifest{}, fmt.Errorf("%w: snapshot %s", errs.ErrNotVisible, snapID)
+	}
+	manifest, err := decodeSnapshotManifest(row.Manifest)
+	if err != nil {
+		return dbgen.Snapshot{}, SnapshotManifest{}, err
+	}
+	return row, manifest, nil
+}

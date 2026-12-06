@@ -1,0 +1,197 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
+	"syscall"
+
+	"golang.org/x/sys/unix"
+	_ "modernc.org/sqlite"
+
+	"github.com/woxQAQ/haven/internal/fsutil"
+)
+
+var (
+	ErrRecovery = errors.New("haven store requires recovery")
+	ErrConflict = errors.New("haven store already owned or initialized")
+)
+
+// State owns the writer lock, database, and private credentials directory.
+type State struct {
+	db          *Database
+	lock        *os.File
+	directory   string
+	credentials *CredentialStore
+}
+
+// Open owns one writer lock and one SQLite database. When initialize is true,
+// directory must be absent or empty; otherwise an existing Haven database is
+// verified by application_id and user_version.
+func Open(directory string, initialize bool) (*State, error) {
+	directory, err := filepath.Abs(directory)
+	if err != nil {
+		return nil, err
+	}
+	if initialize {
+		parent, err := fsutil.OpenDir(filepath.Dir(directory))
+		if err != nil {
+			return nil, err
+		}
+		_ = parent.Close()
+		if err = os.Mkdir(directory, 0o700); err != nil && !os.IsExist(err) {
+			return nil, err
+		}
+	}
+	root, err := fsutil.OpenDir(directory)
+	if err != nil {
+		return nil, fmt.Errorf("%w: private state directory unavailable: %v", ErrRecovery, err)
+	}
+	info, err := root.Stat()
+	_ = root.Close()
+	if err != nil {
+		return nil, err
+	}
+	if info.Mode().Perm() != 0o700 || info.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) {
+		return nil, fmt.Errorf("%w: state directory must be owned by this writer and mode 0700", ErrRecovery)
+	}
+	state := &State{
+		directory:   directory,
+		credentials: NewCredentialStore(directory),
+	}
+	if initialize {
+		entries, err := os.ReadDir(directory)
+		if err != nil {
+			return nil, err
+		}
+		if len(entries) != 0 {
+			return nil, fmt.Errorf("%w: initialization requires an empty private directory", ErrRecovery)
+		}
+	} else {
+		for _, name := range []string{
+			"haven.db",
+			"writer.lock",
+		} {
+			if err = privateStoreFile(filepath.Join(directory, name)); err != nil {
+				return nil, fmt.Errorf("%w: incomplete store: %v", ErrRecovery, err)
+			}
+		}
+	}
+	flags := unix.O_RDWR | unix.O_NOFOLLOW | unix.O_CLOEXEC
+	if initialize {
+		flags |= unix.O_CREAT | unix.O_EXCL
+	}
+	fd, err := unix.Open(filepath.Join(directory, "writer.lock"), flags, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	state.lock = os.NewFile(uintptr(fd), "writer.lock")
+	if err = unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		_ = state.lock.Close()
+		return nil, fmt.Errorf("%w: another writer holds this store", ErrConflict)
+	}
+	fail := func(err error) (*State, error) {
+		return nil, errors.Join(err, state.Close())
+	}
+	path := filepath.Join(directory, "haven.db")
+	if initialize {
+		file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600)
+		if err != nil {
+			return fail(err)
+		}
+		if err = file.Close(); err != nil {
+			return fail(err)
+		}
+	} else {
+		// Verify database identity read-only before opening a writable connection.
+		probe, err := sql.Open("sqlite", storeDSN(path, "ro", true))
+		if err != nil {
+			return fail(err)
+		}
+		probe.SetMaxOpenConns(1)
+		err = verifyIdentity(context.Background(), probe)
+		err = errors.Join(err, probe.Close())
+		if err != nil {
+			return fail(fmt.Errorf("%w: unsupported or foreign database: %v", ErrRecovery, err))
+		}
+	}
+	database, err := sql.Open("sqlite", storeDSN(path, "rw", false))
+	if err != nil {
+		return fail(err)
+	}
+	state.db = &Database{
+		db:         database,
+		statements: map[string]*sql.Stmt{},
+	}
+	// WAL permits concurrent read connections while Database.writeMu serializes
+	// write transactions across the control plane.
+	state.db.db.SetMaxOpenConns(4)
+	if initialize {
+		if err = state.initialize(); err != nil {
+			return fail(err)
+		}
+	} else if err = verifyIdentity(context.Background(), state.db.db); err != nil {
+		return fail(fmt.Errorf("%w: database identity check failed: %v", ErrRecovery, err))
+	}
+	return state, nil
+}
+
+func privateStoreFile(path string) error {
+	return fsutil.VerifyPrivateRegularFile(path)
+}
+
+func storeDSN(path, mode string, immutable bool) string {
+	uri := url.URL{
+		Scheme: "file",
+		Path:   path,
+	}
+	query := uri.Query()
+	query.Set("mode", mode)
+	if immutable {
+		query.Set("immutable", "1")
+	} else if mode == "rw" {
+		for _, pragma := range []string{
+			"busy_timeout(5000)",
+			"journal_mode(WAL)",
+			"synchronous(FULL)",
+			"foreign_keys(ON)",
+		} {
+			query.Add("_pragma", pragma)
+		}
+	}
+	uri.RawQuery = query.Encode()
+	return uri.String()
+}
+
+func (state *State) initialize() error {
+	if err := installBaseline(context.Background(), state.db.db); err != nil {
+		return err
+	}
+	var busy, frames, checkpointed int
+	if err := state.db.db.QueryRow("PRAGMA wal_checkpoint(FULL)").Scan(&busy, &frames, &checkpointed); err != nil {
+		return err
+	}
+	if busy != 0 || frames != checkpointed {
+		return fmt.Errorf("initial schema checkpoint incomplete")
+	}
+	return nil
+}
+
+func (state *State) Close() error {
+	var result error
+	if state.db != nil {
+		result = state.db.Close()
+	}
+	if state.lock != nil {
+		// Release the flock explicitly so an inherited fd from a concurrent fork
+		// cannot retain writer ownership past Close.
+		unlockErr := unix.Flock(int(state.lock.Fd()), unix.LOCK_UN)
+		result = errors.Join(result, unlockErr, state.lock.Close())
+		state.lock = nil
+	}
+	return result
+}

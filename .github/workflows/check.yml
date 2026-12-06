@@ -1,0 +1,115 @@
+name: check
+on:
+  push:
+  pull_request:
+jobs:
+  core:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.5'
+          cache-dependency-path: |
+            go.sum
+            tools/go.sum
+      - uses: extractions/setup-just@v3
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: core-${{ hashFiles('Cargo.lock', '.github/workflows/check.yml') }}
+      - run: just check-sql
+      - run: just test check test-race integration
+
+  native-image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.5'
+          cache: false
+      - uses: extractions/setup-just@v3
+      - name: Install lint toolchain
+        uses: golangci/golangci-lint-action@v9.3.0
+        with:
+          version: v2.14.0
+          install-only: true
+          skip-cache: true
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: native-ubuntu24-go1.26.5-v1-${{ hashFiles('.github/workflows/check.yml', '**/go.sum', 'Cargo.lock') }}
+      - name: Prepare native EROFS and umoci toolchain
+        shell: bash
+        env:
+          GOTOOLCHAIN: local
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y coreutils util-linux build-essential \
+            autoconf automake libtool pkg-config curl ca-certificates xz-utils \
+            jq uuid-dev liblz4-dev liblzma-dev libzstd-dev libdeflate-dev libxxhash-dev zlib1g-dev
+          prefix=/usr/local/native-image-tools
+          mkdir -p "$RUNNER_TEMP/native-image-sources"
+          sudo install -d -o "$(id -u)" -g "$(id -g)" "$prefix" "$prefix/bin"
+          cd "$RUNNER_TEMP/native-image-sources"
+          download() {
+            curl --fail --location --retry 3 --proto '=https' --tlsv1.2 "$1" -o "$2"
+            printf '%s  %s\n' "$3" "$2" | sha256sum --check --strict
+          }
+          download https://git.kernel.org/pub/scm/linux/kernel/git/xiang/erofs-utils.git/snapshot/erofs-utils-1.9.4.tar.gz \
+            erofs.tar.gz 7d135aa2550326a5acf20f53c518aea5a8900015ce50700044e40f818c31dd80
+          tar -xf erofs.tar.gz
+          (
+            cd erofs-utils-1.9.4
+            autoreconf -fi
+            ./configure --prefix="$prefix" --enable-multithreading --disable-fuse --without-selinux MAX_BLOCK_SIZE=4096
+            make -j2
+            make install
+          )
+          umoci_source=$(go mod download -json github.com/opencontainers/umoci@v0.6.0 | jq -er .Dir)
+          cp -a "$umoci_source" umoci-0.6.0
+          chmod -R u+w umoci-0.6.0
+          (
+            cd umoci-0.6.0
+            go build -mod=mod -o "$prefix/bin/umoci" ./cmd/umoci
+          )
+          echo "NATIVE_PATH=$prefix/bin:$(dirname "$(command -v golangci-lint)"):$(dirname "$(command -v go)"):$(dirname "$(command -v just)"):/usr/bin:/bin" >> "$GITHUB_ENV"
+      - name: Run native EROFS and GC race tests
+        run: |
+          mkdir -p "$RUNNER_TEMP/root-home" "$RUNNER_TEMP/root-gocache"
+          sudo env -i PATH="$NATIVE_PATH" HOME="$RUNNER_TEMP/root-home" \
+            GOPATH="$(go env GOPATH)" GOCACHE="$RUNNER_TEMP/root-gocache" \
+            GOTOOLCHAIN=local just test-native
+      - name: Import and extract the guest rootfs with both OCI layouts
+        run: |
+          go test -tags=guest_image -c -o "$RUNNER_TEMP/guest-rootfs.test" ./test/e2e/guestimage
+          cd test/e2e/guestimage
+          sudo env -i PATH="$NATIVE_PATH" HOME="$RUNNER_TEMP/root-home" SANDBOX_REQUIRE_EROFS_TESTS=1 \
+            "$RUNNER_TEMP/guest-rootfs.test" -test.v -test.run='^TestGuestRootfsOCI$'
+      - name: Lint
+        run: PATH="$NATIVE_PATH" GOTOOLCHAIN=local just lint
+
+  static-guest:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: static-guest-${{ hashFiles('Cargo.lock', '.github/workflows/check.yml') }}
+      - run: sudo apt-get update && sudo apt-get install -y musl-tools cpio ripgrep
+      - uses: extractions/setup-just@v3
+      - run: just guest

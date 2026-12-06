@@ -1,0 +1,182 @@
+package sandbox
+
+import (
+	"context"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/woxQAQ/haven/internal/auth"
+	"github.com/woxQAQ/haven/internal/egress"
+	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/sandbox/internal/dbgen"
+	"github.com/woxQAQ/haven/internal/store"
+	"github.com/woxQAQ/haven/types"
+)
+
+// Settings holds the sandbox's desired runtime configuration, lease parameters,
+// and non-sensitive secret injection descriptors. Secret truth values stay
+// exclusively in the node-private CredentialStore.
+type Settings struct {
+	Env                map[string]string          `json:"env"`
+	Policy             types.Policy               `json:"policy"`
+	Secrets            map[string]types.Injection `json:"secrets,omitempty"`
+	CredentialsVersion string                     `json:"credentials_version,omitempty"`
+	TTLSeconds         int64                      `json:"ttl_seconds"`
+	OnExpire           string                     `json:"on_expire"`
+	AutoRenew          bool                       `json:"auto_renew"`
+	Deadline           time.Time                  `json:"deadline"`
+	PausedUntil        time.Time                  `json:"paused_until"`
+	ActiveEpoch        string                     `json:"active_epoch,omitempty"`
+	ActiveRevision     int64                      `json:"active_revision,omitempty"`
+}
+
+// GuestEnv returns the guest-visible environment variables: plain Env combined
+// with harmless placeholders derived from Secrets.
+func (s Settings) GuestEnv() map[string]string {
+	out := make(map[string]string, len(s.Env)+len(s.Secrets))
+	maps.Copy(out, s.Env)
+	for name, descriptor := range s.Secrets {
+		if descriptor.Placeholder != "" {
+			out[name] = descriptor.Placeholder
+		}
+	}
+	return out
+}
+
+// LoadSettings decodes the persisted settings for sandboxID.
+func LoadSettings(ctx context.Context, db store.DBTX, sandboxID string) (Settings, int64, error) {
+	row, err := dbgen.New(db).GetSandbox(ctx, sandboxID)
+	if err != nil {
+		return Settings{}, 0, err
+	}
+	s, present, err := store.UnmarshalDoc[Settings](row.Settings)
+	if err != nil {
+		return Settings{}, 0, err
+	}
+	if !present {
+		return Settings{}, 0, fmt.Errorf("sandbox %s has empty settings", sandboxID)
+	}
+	return s, row.ConfigRevision, nil
+}
+
+// prepareSettings validates env, policy, credentials_version, ttl and on_expire.
+func (s *Service) prepareSettings(principal auth.Principal, command types.Command) (Settings, error) {
+	visible, err := validatePlainEnv(command.Env)
+	if err != nil {
+		return Settings{}, err
+	}
+	var descriptors map[string]types.Injection
+	if command.CredentialsVersion != "" {
+		descriptors, err = s.resolveDescriptors(principal, command.CredentialsVersion, visible)
+		if err != nil {
+			return Settings{}, err
+		}
+	}
+	policy := command.Policy
+	if policy.Mode == "" {
+		policy.Mode = types.PolicyModeProxy
+	}
+	if policy.Mode != types.PolicyModeNone && policy.Mode != types.PolicyModeProxy && policy.Mode != types.PolicyModeDirect {
+		return Settings{}, errs.InvalidInput("invalid network mode")
+	}
+	if len(descriptors) > 0 && policy.Mode != types.PolicyModeProxy {
+		return Settings{}, errs.InvalidInput("host credentials require proxy mode")
+	}
+	if policy.Mode == types.PolicyModeDirect {
+		if _, err = DirectNetworkPolicy(policy); err != nil {
+			return Settings{}, err
+		}
+	}
+	ttl := command.TTLSeconds
+	if ttl == 0 {
+		ttl = 300
+	}
+	if ttl < 1 || ttl > int64(s.maxTTL.Seconds()) {
+		return Settings{}, errs.InvalidInput("lease duration exceeds host bound")
+	}
+	onExpire := command.OnExpire
+	if onExpire == "" {
+		onExpire = types.OnExpireKill
+	}
+	if onExpire != types.OnExpireKill && onExpire != types.OnExpirePause {
+		return Settings{}, errs.InvalidInput("on_expire must be kill or pause")
+	}
+	return Settings{
+		Env:                visible,
+		Policy:             policy,
+		Secrets:            descriptors,
+		CredentialsVersion: command.CredentialsVersion,
+		TTLSeconds:         ttl,
+		OnExpire:           onExpire,
+		AutoRenew:          command.AutoRenew,
+	}, nil
+}
+
+func (s *Service) resolveDescriptors(principal auth.Principal, versionID string, plainEnv map[string]string) (map[string]types.Injection, error) {
+	if s.credentials == nil {
+		return nil, fmt.Errorf("%w: credential source unavailable", errs.ErrIncompatible)
+	}
+	version, err := s.credentials.ReadSecretVersion(versionID)
+	if err != nil {
+		return nil, err
+	}
+	if version.Tenant != principal.TenantID {
+		return nil, fmt.Errorf("%w: credential version belongs to another tenant", errs.ErrNotFound)
+	}
+	descriptors := make(map[string]types.Injection, len(version.Entries))
+	for name, entry := range version.Entries {
+		if _, collision := plainEnv[name]; collision {
+			return nil, errs.InvalidInput("credential name conflicts with environment variable")
+		}
+		descriptors[name] = types.Injection{
+			Hosts:       slices.Clone(entry.Hosts),
+			Header:      entry.Header,
+			Placeholder: entry.Placeholder,
+		}
+	}
+	return descriptors, nil
+}
+
+func resolveCredentialsVersion(credentialStore *store.CredentialStore, version, tenantID string, descriptors map[string]types.Injection) (map[string]egress.Secret, error) {
+	if len(descriptors) == 0 {
+		return nil, nil
+	}
+	if credentialStore == nil {
+		return nil, fmt.Errorf("%w: credential source unavailable", errs.ErrIncompatible)
+	}
+	frozen, err := credentialStore.ReadSecretVersion(version)
+	if err != nil {
+		return nil, err
+	}
+	if frozen.Tenant != tenantID {
+		return nil, fmt.Errorf("%w: credential version belongs to another tenant", errs.ErrNotFound)
+	}
+	out := make(map[string]egress.Secret, len(descriptors))
+	for name := range descriptors {
+		entry, ok := frozen.Entries[name]
+		if !ok || entry.Value == "" {
+			return nil, fmt.Errorf("%w: credential version lacks %s", errs.ErrNotFound, name)
+		}
+		out[name] = egress.Secret{
+			Value:       entry.Value,
+			Hosts:       slices.Clone(entry.Hosts),
+			Header:      entry.Header,
+			Placeholder: entry.Placeholder,
+		}
+	}
+	return out, nil
+}
+
+func validatePlainEnv(env map[string]string) (map[string]string, error) {
+	visible := make(map[string]string, len(env))
+	for key, value := range env {
+		if key == "" || len(key) > 256 || strings.ContainsAny(key, "=\x00\n") || strings.ContainsRune(value, 0) {
+			return nil, errs.InvalidInput("invalid environment variable")
+		}
+		visible[key] = value
+	}
+	return visible, nil
+}

@@ -1,0 +1,54 @@
+
+version: "2"
+
+run:
+  timeout: 5m
+  modules-download-mode: readonly
+  concurrency: 4
+
+linters:
+  default: standard
+  enable:
+    - misspell
+    - forbidigo
+    - embeddedstructfieldcheck
+  settings:
+    misspell:
+      locale: US
+  exclusions:
+    paths:
+      - '^references/'
+      - '^third_party/'
+    presets:
+      - common-false-positives
+      - legacy
+    rules:
+      - path: '_test\.go'
+        linters:
+          - errcheck
+      - linters:
+          - forbidigo
+        path: main.go
+
+formatters:
+  exclusions:
+    paths:
+      - '^references/'
+      - '^third_party/'
+  enable:
+    - gofumpt
+    - goimports
+    - gci
+  settings:
+    gci:
+      sections:
+        - standard
+        - default
+        - prefix(github.com/woxQAQ)
+      custom-order: true
+    gofumpt:
+      extra:
+        group-params: true
+    goimports:
+      local-prefixes:
+        - github.com/woxQAQ

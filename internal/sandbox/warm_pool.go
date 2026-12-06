@@ -1,0 +1,197 @@
+package sandbox
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"log/slog"
+
+	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/sandbox/internal/dbgen"
+	"github.com/woxQAQ/haven/internal/store"
+	"github.com/woxQAQ/haven/types"
+)
+
+// ValidateWarmTargets validates configured warm-pool targets before startup.
+func ValidateWarmTargets(targets []WarmTarget, maxWarm int) error {
+	seen := map[string]bool{}
+	for _, t := range targets {
+		if t.TenantID == "" || t.SnapshotID == "" {
+			return errors.New("warm target requires tenant and snapshot")
+		}
+		if t.Target < 0 || t.Target > maxWarm {
+			return fmt.Errorf("warm target %d exceeds bound %d", t.Target, maxWarm)
+		}
+		key := t.TenantID + "\x00" + t.SnapshotID
+		if seen[key] {
+			return fmt.Errorf("duplicate warm target for tenant %s snapshot %s", t.TenantID, t.SnapshotID)
+		}
+		seen[key] = true
+	}
+	return nil
+}
+
+type warmClaimParams struct {
+	TenantID   string
+	SnapshotID string
+	SandboxID  string
+}
+
+// tryClaimWarmVMInTx claims the oldest ready warm VM matching (TenantID, SnapshotID)
+// inside the caller's write transaction.
+func (s *Service) tryClaimWarmVMInTx(ctx context.Context, tx *sql.Tx, params warmClaimParams) (VMRecord, bool, error) {
+	q := dbgen.New(tx)
+	rows, err := q.ListWarmVMsForTarget(ctx, dbgen.ListWarmVMsForTargetParams{
+		TenantID:       params.TenantID,
+		PoolSnapshotID: params.SnapshotID,
+	})
+	if err != nil {
+		return VMRecord{}, false, err
+	}
+	for _, row := range rows {
+		if row.State != "running" || row.SandboxID != "" {
+			continue
+		}
+		affected, err := q.ClaimWarmVM(ctx, dbgen.ClaimWarmVMParams{
+			SandboxID: params.SandboxID,
+			ID:        row.ID,
+		})
+		if err != nil {
+			return VMRecord{}, false, err
+		}
+		if affected != 1 {
+			continue
+		}
+		vm, err := decodeVMRow(row)
+		if err != nil {
+			return VMRecord{}, false, err
+		}
+		vm.Purpose = "sandbox"
+		vm.SandboxID = params.SandboxID
+		vm.PoolSnapshotID = ""
+		return vm, true, nil
+	}
+	return VMRecord{}, false, nil
+}
+
+// MaintainWarmPool reconciles active warm VMs against configured WarmTargets:
+// excess or obsolete warm VMs are retired, and missing warm VMs are cloned with
+// network disabled and zero tenant credentials.
+func (s *Service) MaintainWarmPool(ctx context.Context) error {
+	if s.admissionGate.Draining() {
+		return nil
+	}
+	if err := s.admissionGate.Check(); err != nil {
+		return err
+	}
+
+	desired := make(map[string]WarmTarget, len(s.warmTargets))
+	for _, t := range s.warmTargets {
+		if t.Target > 0 {
+			desired[t.TenantID+"\x00"+t.SnapshotID] = t
+		}
+	}
+
+	existing, err := dbgen.New(s.database).ListAllWarmVMs(ctx)
+	if err != nil {
+		return err
+	}
+
+	byTarget := map[string][]dbgen.Vm{}
+	var retire []dbgen.Vm
+	for _, row := range existing {
+		key := row.TenantID + "\x00" + row.PoolSnapshotID
+		target, configured := desired[key]
+		if !configured {
+			retire = append(retire, row)
+			continue
+		}
+		// Retire if snapshot was unpublished or deleted.
+		snap, snapErr := dbgen.New(s.database).GetSnapshot(ctx, row.PoolSnapshotID)
+		if snapErr != nil || snap.State != "ready" || snap.Published != 1 || snap.TenantID != row.TenantID {
+			retire = append(retire, row)
+			continue
+		}
+		if len(byTarget[key]) >= target.Target {
+			retire = append(retire, row)
+			continue
+		}
+		byTarget[key] = append(byTarget[key], row)
+	}
+
+	var result error
+	for _, row := range retire {
+		vm, err := decodeVMRow(row)
+		if err != nil {
+			result = errors.Join(result, err)
+			continue
+		}
+		if err := s.markVMDeletingAndCleanup(ctx, vm); err != nil {
+			slog.Warn("haven deferred excess warm VM cleanup", "vm", vm.ID, "error", err)
+		}
+	}
+
+	for _, target := range s.warmTargets {
+		if target.Target <= 0 {
+			continue
+		}
+		key := target.TenantID + "\x00" + target.SnapshotID
+		have := len(byTarget[key])
+		if have >= target.Target {
+			continue
+		}
+		snap, err := dbgen.New(s.database).GetSnapshot(ctx, target.SnapshotID)
+		if err != nil || snap.State != "ready" || snap.Published != 1 || snap.TenantID != target.TenantID {
+			continue
+		}
+		manifest, err := decodeSnapshotManifest(snap.Manifest)
+		if err != nil {
+			continue
+		}
+		for i := have; i < target.Target; i++ {
+			if ctx.Err() != nil || s.admissionGate.Draining() {
+				return result
+			}
+			if err := s.refillOneWarmVM(ctx, target, snap, manifest); err != nil {
+				if errors.Is(err, errs.ErrExhausted) {
+					break
+				}
+				result = errors.Join(result, err)
+				break
+			}
+		}
+	}
+	return result
+}
+
+func (s *Service) refillOneWarmVM(ctx context.Context, target WarmTarget, snap dbgen.Snapshot, manifest SnapshotManifest) error {
+	var vm VMRecord
+	if err := store.WithWriteTxIf(ctx, s.database, s.admissionGate.Check, func(tx *sql.Tx) error {
+		var allocErr error
+		vm, allocErr = s.allocateVMInTx(ctx, tx, vmAllocParams{
+			TenantID:          target.TenantID,
+			PoolSnapshotID:    target.SnapshotID,
+			Purpose:           "warm",
+			Generation:        1,
+			ImageDigest:       manifest.Image,
+			Shape:             manifest.Shape,
+			BackingSnapshotID: snap.ID,
+			MemoryDigest:      manifest.Files["ch/memory-ranges"],
+			HostBytes:         runtimeHostBytes(manifest.Shape),
+		})
+		return allocErr
+	}); err != nil {
+		return err
+	}
+
+	if err := s.startClonedVM(ctx, vm, snap, manifest); err != nil {
+		_ = s.markVMDeletingAndCleanup(context.Background(), vm)
+		return err
+	}
+	if err := s.persistVMRunning(ctx, vm, types.PolicyModeNone, nil); err != nil {
+		_ = s.markVMDeletingAndCleanup(context.Background(), vm)
+		return err
+	}
+	return nil
+}

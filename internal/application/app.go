@@ -1,0 +1,289 @@
+package application
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"path/filepath"
+	"time"
+
+	"github.com/woxQAQ/haven/internal/auth"
+	"github.com/woxQAQ/haven/internal/dataplane"
+	"github.com/woxQAQ/haven/internal/errs"
+	"github.com/woxQAQ/haven/internal/gc"
+	"github.com/woxQAQ/haven/internal/image"
+	"github.com/woxQAQ/haven/internal/loom/guest"
+	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
+	"github.com/woxQAQ/haven/internal/sandbox"
+	"github.com/woxQAQ/haven/internal/store"
+	"github.com/woxQAQ/haven/internal/syncutil"
+	"github.com/woxQAQ/haven/internal/tenant"
+)
+
+// Options requires an explicit host-effects implementation. The daemon
+// command supplies loom/ch; fixtures inject their own owned runtime state.
+type Options struct {
+	// Context is the parent context for application workers. Nil uses context.Background().
+	Context context.Context
+	// StateDir is the private directory holding the database and managed resources.
+	StateDir string
+	// Initialize creates a new store in a missing or empty StateDir.
+	// When false, Open requires an existing store.
+	Initialize bool
+	// Backend is the required runtime for host-side VM and resource operations.
+	Backend loomtypes.Backend
+	// MaxMemoryMiB caps total VM memory reservations on this node and must be positive.
+	MaxMemoryMiB int64
+	// MaxVCPUs caps total vCPU reservations on this node and must be positive.
+	MaxVCPUs int
+	// SafetyBytes is the minimum free disk space to preserve when admitting
+	// storage reservations. It must be nonnegative.
+	SafetyBytes int64
+	// Guest provides the guest-agent RPCs for activation, template preparation, and workload access.
+	Guest guest.Agent
+	// Egress supplies an existing egress manager that App.Close will close.
+	// Set at most one of Egress and EgressFactory.
+	Egress Egress
+	// EgressFactory receives host callbacks and returns the egress manager and
+	// its PEM-encoded CA certificate before startup reconciliation.
+	EgressFactory func(EgressCallbacks) (Egress, string, error)
+	// AdminToken is the bearer token for root API access. An empty value disables this authentication path.
+	AdminToken string
+	// CAPEM is the egress CA certificate sent to guests during activation.
+	// EgressFactory supplies this value when configured.
+	CAPEM string
+	// MaxTTL caps a running sandbox lease. Nonpositive values default to one hour.
+	MaxTTL time.Duration
+	// PausedTTL sets the initial paused lease and caps each renewal. Nonpositive values default to 24 hours.
+	PausedTTL time.Duration
+	// Interval records the configured maintenance cadence. Open defaults it to one second when nonpositive.
+	Interval time.Duration
+	// MaxWarm caps each configured warm-pool target. Nonpositive values default to 32.
+	MaxWarm int
+	// WarmTargets is the deployment's desired unclaimed warm supply, keyed by
+	// tenant and published snapshot.
+	WarmTargets []sandbox.WarmTarget
+	// AuditMaxBytes caps one egress audit segment before rotation. Nonpositive
+	// values default to 16 MiB.
+	AuditMaxBytes int64
+	// CredentialGracePeriod protects newly created secret versions from GC before
+	// they are referenced by a claim or configure. Zero defaults to 10 minutes;
+	// negative values disable the grace period (intended for tests).
+	CredentialGracePeriod time.Duration
+	// Fault is an optional test hook that returns an injected error at a named point.
+	Fault func(string) error
+}
+
+// App assembles the single SQLite store, shared coordination primitives,
+// domain services, dataplane, GC collector, and startup/periodic reconciler.
+type App struct {
+	Authentication *auth.Authenticator
+	Tenants        *tenant.Service
+	Images         *image.Service
+	Sandbox        *sandbox.Service
+	Catalog        *sandbox.Catalog
+	Credentials    *sandbox.Credentials
+	Activations    *sandbox.Activations
+	GC             *gc.Collector
+	Dataplane      *dataplane.Plane
+	Connections    *dataplane.Connections
+	Audit          *dataplane.AuditLog
+	Node           *NodeControl
+	Reconcile      *Reconciler
+	Epoch          string
+	Options        Options
+	State          *store.State
+	Lifetime       *syncutil.Lifetime
+	AdmissionGate  *syncutil.AdmissionGate
+}
+
+// Open opens the store at opts.StateDir, wires all domain services, and runs
+// single-pass startup reconciliation before returning. The caller must close
+// the returned App to drain connections and release the store writer lock.
+func Open(opts Options) (*App, error) {
+	if err := normalizeOptions(&opts); err != nil {
+		return nil, err
+	}
+	state, err := OpenStore(opts.StateDir, opts.Initialize)
+	if err != nil {
+		return nil, err
+	}
+
+	lifetime := syncutil.NewLifetime(opts.Context)
+	admissionGate := syncutil.NewAdmissionGate(lifetime)
+	lifecycleLocks := new(syncutil.KeyedLocks[string])
+	configLocks := new(syncutil.KeyedLocks[string])
+	vmLocks := new(syncutil.KeyedLocks[string])
+	idemLocks := new(syncutil.ScopedLocks)
+
+	handle := state.Handle()
+	db := state.Database()
+	epoch := newDaemonEpoch()
+
+	activations := sandbox.NewActivations(opts.Backend, opts.Egress)
+	connections := dataplane.NewConnections(lifetime)
+	authentication := auth.NewAuthenticator(opts.AdminToken, tenant.NewRepository(db), sandbox.NewCapabilityLookup(db))
+
+	app := &App{
+		Authentication: authentication,
+		Tenants: tenant.NewService(db, tenant.Dependencies{
+			AdmissionGate: admissionGate,
+		}),
+		Images: image.NewService(handle, image.Dependencies{
+			Lifetime:      lifetime,
+			AdmissionGate: admissionGate,
+		}, image.Options{
+			SafetyBytes: opts.SafetyBytes,
+		}),
+		Credentials: sandbox.NewCredentials(handle.Credentials, admissionGate, lifetime, sandbox.DefaultMaxTenantCredentialVersions),
+		Activations: activations,
+		Connections: connections,
+		Node: &NodeControl{
+			admission: admissionGate,
+		},
+		Epoch:         epoch,
+		Options:       opts,
+		State:         state,
+		Lifetime:      lifetime,
+		AdmissionGate: admissionGate,
+	}
+
+	auditLog, err := dataplane.OpenAuditLog(filepath.Join(state.Directory(), "audit"), opts.AuditMaxBytes, lifetime)
+	if err != nil {
+		return nil, closeOnInitError(app, err)
+	}
+	app.Audit = auditLog
+
+	proxySockets := dataplane.NewProxySockets(lifetime.Context(), state, opts.Backend)
+	if opts.EgressFactory != nil {
+		app.Options.Egress, app.Options.CAPEM, err = opts.EgressFactory(EgressCallbacks{
+			Audit:              auditLog.Record,
+			PrepareProxySocket: proxySockets.PrepareProxySocket,
+			RecoverStaleSocket: proxySockets.RecoverStaleSocket,
+			BindVerifiedDirect: activations.BindVerifiedDirect,
+		})
+		if err != nil {
+			return nil, closeOnInitError(app, err)
+		}
+		activations.AttachEgress(app.Options.Egress)
+	}
+
+	app.Sandbox = sandbox.NewService(handle, sandbox.Dependencies{
+		Backend:        opts.Backend,
+		Guest:          opts.Guest,
+		Egress:         app.Options.Egress,
+		Activations:    activations,
+		Connections:    connections,
+		AdmissionGate:  admissionGate,
+		Lifetime:       lifetime,
+		LifecycleLocks: lifecycleLocks,
+		ConfigLocks:    configLocks,
+		VMLocks:        vmLocks,
+		IdemLocks:      idemLocks,
+	}, sandbox.Options{
+		CAPEM: app.Options.CAPEM,
+		Epoch: epoch,
+		Capacity: sandbox.ProvisionCapacity{
+			MaxMemoryMiB: opts.MaxMemoryMiB,
+			MaxVCPUs:     opts.MaxVCPUs,
+			SafetyBytes:  opts.SafetyBytes,
+		},
+		MaxTTL:      opts.MaxTTL,
+		PausedTTL:   opts.PausedTTL,
+		MaxWarm:     opts.MaxWarm,
+		WarmTargets: opts.WarmTargets,
+		Fault:       opts.Fault,
+	})
+	app.Catalog = app.Sandbox.Catalog()
+
+	app.GC = gc.NewCollector(state, gc.CollectorDependencies{
+		AdmissionGate: admissionGate,
+		Lifetime:      lifetime,
+		Sandbox:       app.Sandbox,
+		Images:        app.Images,
+	}, gc.CollectorOptions{
+		CredentialGracePeriod: opts.CredentialGracePeriod,
+	})
+
+	app.Dataplane = dataplane.NewPlane(state, dataplane.PlaneDependencies{
+		Backend:               opts.Backend,
+		Guest:                 opts.Guest,
+		SandboxLifecycleLocks: lifecycleLocks,
+		SandboxConfigLocks:    configLocks,
+		Lifetime:              lifetime,
+		Connections:           connections,
+		Sandbox:               app.Sandbox,
+		Activations:           activations,
+	}, dataplane.PlaneOptions{
+		Epoch: epoch,
+	})
+
+	app.Reconcile = newReconciler(app)
+	if err := app.Reconcile.Startup(lifetime.Context()); err != nil {
+		return nil, closeOnInitError(app, err)
+	}
+	return app, nil
+}
+
+func normalizeOptions(opts *Options) error {
+	if opts.Backend == nil || opts.MaxMemoryMiB <= 0 || opts.MaxVCPUs <= 0 || opts.SafetyBytes < 0 {
+		return fmt.Errorf("%w: runtime and positive host budgets are required", errs.ErrInvalid)
+	}
+	if opts.MaxTTL <= 0 {
+		opts.MaxTTL = time.Hour
+	}
+	if opts.PausedTTL <= 0 {
+		opts.PausedTTL = 24 * time.Hour
+	}
+	if opts.Interval <= 0 {
+		opts.Interval = time.Second
+	}
+	if opts.MaxWarm <= 0 {
+		opts.MaxWarm = 32
+	}
+	if opts.AuditMaxBytes <= 0 {
+		opts.AuditMaxBytes = 16 << 20
+	}
+	if err := sandbox.ValidateWarmTargets(opts.WarmTargets, opts.MaxWarm); err != nil {
+		return fmt.Errorf("%w: %s", errs.ErrInvalid, err)
+	}
+	if opts.Egress != nil && opts.EgressFactory != nil {
+		return fmt.Errorf("%w: egress and egress factory are mutually exclusive", errs.ErrInvalid)
+	}
+	return nil
+}
+
+func newDaemonEpoch() string {
+	var entropy [16]byte
+	if _, err := rand.Read(entropy[:]); err != nil {
+		panic(err)
+	}
+	return "daemon-" + hex.EncodeToString(entropy[:])
+}
+
+func closeOnInitError(app *App, err error) error {
+	closeCtx, stop := context.WithTimeout(context.Background(), 10*time.Second)
+	defer stop()
+	return errors.Join(err, app.Close(closeCtx))
+}
+
+func (a *App) Close(ctx context.Context) error {
+	return a.Lifetime.Close(ctx, func() {
+		a.Connections.CloseAll()
+	}, func() error {
+		var err error
+		if a.Options.Egress != nil {
+			err = a.Options.Egress.Close()
+		}
+		if closer, ok := a.Options.Backend.(io.Closer); ok {
+			err = errors.Join(err, closer.Close())
+		}
+		if a.Audit != nil {
+			err = errors.Join(err, a.Audit.Close())
+		}
+		return errors.Join(err, a.State.Close())
+	})
+}
