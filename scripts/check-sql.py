@@ -78,7 +78,6 @@ def main():
         subprocess.run(
             ["go", "-C", str(ROOT / "tools"), "tool", "sqlc", "generate",
              "-f", str(target / "sqlc.yaml")],
-            env={**os.environ, "GOWORK": "off"},
             check=True,
         )
         expected = generated_files(target)

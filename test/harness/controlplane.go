@@ -1,0 +1,207 @@
+package harness
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/woxQAQ/haven/internal/api"
+	"github.com/woxQAQ/haven/internal/application"
+	"github.com/woxQAQ/haven/internal/auth"
+	"github.com/woxQAQ/haven/internal/image"
+	"github.com/woxQAQ/haven/internal/loom/erofs"
+	"github.com/woxQAQ/haven/internal/sandbox"
+	"github.com/woxQAQ/haven/internal/store"
+	"github.com/woxQAQ/haven/test/fake"
+	"github.com/woxQAQ/haven/test/oci"
+	"github.com/woxQAQ/haven/types"
+)
+
+const (
+	// RootToken is the administrator bearer token wired by OpenControlPlane.
+	RootToken = "test-root-token-0123456789abcdef"
+	// TenantToken is the bearer token for the seeded default "tenant" account.
+	TenantToken = "test-tenant-token-0123456789abcdef"
+)
+
+// DefaultImage and DefaultShape are standard inputs seeded by OpenControlPlane.
+var (
+	DefaultImage = "sha256:" + strings.Repeat("a", 64)
+	DefaultShape = types.Shape{
+		VCPUs:     1,
+		MemoryMiB: 128,
+		DiskMiB:   64,
+	}
+)
+
+// ControlPlane drives an in-process Haven application over real SQLite with
+// deterministic physical-boundary fakes (VMM, Guest, Egress).
+type ControlPlane struct {
+	App      *application.App
+	Backend  *fake.Backend
+	Guest    *fake.Guest
+	Egress   *fake.Egress
+	Root     auth.Principal
+	Tenant   auth.Principal
+	DB       *store.Database
+	StateDir string
+}
+
+// OpenControlPlane boots a fresh in-process Haven control plane with a seeded
+// default "tenant" account and one pre-sealed DefaultImage.
+func OpenControlPlane(t *testing.T, customize func(*application.Options)) *ControlPlane {
+	t.Helper()
+	cp := openControlPlane(t, filepath.Join(t.TempDir(), "state"), customize)
+	if _, err := cp.App.Tenants.PutTenant(context.Background(), cp.Root, types.Tenant{
+		ID:            "tenant",
+		Token:         TenantToken,
+		MaxSandboxes:  16,
+		MaxStorageMiB: 8192,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	oci.SeedReadyImage(t, cp.DB, cp.StateDir, DefaultImage)
+	cp.Tenant = auth.Principal{TenantID: "tenant"}
+	return cp
+}
+
+// OpenBareControlPlane boots an unseeded in-process Haven control plane at
+// stateDir (or a fresh temp directory when stateDir is empty), ready for
+// real OCI/EROFS imports without pre-seeded tenants or images.
+func OpenBareControlPlane(t *testing.T, stateDir string) *ControlPlane {
+	t.Helper()
+	if stateDir == "" {
+		stateDir = filepath.Join(t.TempDir(), "state")
+	}
+	cp := openControlPlane(t, stateDir, nil)
+	if err := os.MkdirAll(filepath.Join(cp.StateDir, "images"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return cp
+}
+
+func openControlPlane(t *testing.T, stateDir string, customize func(*application.Options)) *ControlPlane {
+	t.Helper()
+	backend := fake.NewBackend()
+	guest := &fake.Guest{}
+	eg := fake.NewEgress()
+	t.Cleanup(guest.Close)
+
+	opts := application.Options{
+		StateDir:              stateDir,
+		Initialize:            true,
+		Backend:               backend,
+		Guest:                 guest,
+		Egress:                eg,
+		AdminToken:            RootToken,
+		MaxMemoryMiB:          8192,
+		MaxVCPUs:              64,
+		SafetyBytes:           1,
+		CredentialGracePeriod: -1,
+	}
+	if customize != nil {
+		customize(&opts)
+	}
+	app, err := application.Open(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := app.Close(context.Background()); err != nil {
+			t.Error(err)
+		}
+	})
+	return &ControlPlane{
+		App:      app,
+		Backend:  backend,
+		Guest:    guest,
+		Egress:   eg,
+		Root:     auth.Principal{Root: true, TenantID: "root"},
+		DB:       app.State.Database(),
+		StateDir: app.State.Directory(),
+	}
+}
+
+// Reopen closes the current App and reopens the same StateDir with optional overrides.
+func (cp *ControlPlane) Reopen(t *testing.T, customize func(*application.Options)) *application.App {
+	t.Helper()
+	if err := cp.App.Close(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	opts := cp.App.Options
+	opts.Initialize = false
+	if customize != nil {
+		customize(&opts)
+	}
+	app, err := application.Open(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = app.Close(context.Background())
+	})
+	cp.App = app
+	cp.DB = app.State.Database()
+	return app
+}
+
+// ReopenWithWarmTargets reopens cp.App with a new WarmTargets list.
+func (cp *ControlPlane) ReopenWithWarmTargets(t *testing.T, targets []sandbox.WarmTarget) *application.App {
+	t.Helper()
+	return cp.Reopen(t, func(opts *application.Options) {
+		opts.WarmTargets = targets
+	})
+}
+
+// HTTPHandler builds the Haven public REST http.Handler wired to cp.App.
+func (cp *ControlPlane) HTTPHandler() http.Handler {
+	return api.New(api.Services{
+		Authentication: cp.App.Authentication,
+		Catalog:        cp.App.Catalog,
+		Sandbox:        cp.App.Sandbox,
+		Tenants:        cp.App.Tenants,
+		Dataplane:      cp.App.Dataplane,
+		Node:           cp.App.Node,
+		Credentials:    cp.App.Credentials,
+	})
+}
+
+// HTTPServer exposes cp.App over a live httptest.Server wired through api.New.
+func (cp *ControlPlane) HTTPServer(t *testing.T) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(cp.HTTPHandler())
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// ImportOCI imports an OCI layout through Haven's image service and loads the
+// resulting persisted manifest from SQLite.
+func (cp *ControlPlane) ImportOCI(ctx context.Context, options erofs.ImageImportOptions) (erofs.ImageManifest, error) {
+	if _, err := cp.App.Images.Import(ctx, cp.Root, types.ImageImport(options)); err != nil {
+		return erofs.ImageManifest{}, err
+	}
+	return image.LoadManifest(ctx, cp.DB, options.Digest)
+}
+
+// ImportLayeredOCI opens a bare ControlPlane and imports a standard two-layer
+// OCI image exercising overrides, whiteouts, opaque dirs, hardlinks, and xattrs.
+func ImportLayeredOCI(t *testing.T) (*ControlPlane, string, []oci.Layer, erofs.ImageManifest) {
+	t.Helper()
+	oci.RequireEROFS(t)
+	layout, layers, digest := oci.LayeredLayout(t)
+	cp := OpenBareControlPlane(t, "")
+	manifest, err := cp.ImportOCI(t.Context(), erofs.ImageImportOptions{
+		Layout:   layout,
+		Digest:   digest,
+		MaxBytes: 4 << 20,
+		MaxFiles: 1000,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cp, layout, layers, manifest
+}

@@ -49,7 +49,7 @@ table inet sandbox_engine {
   chain forward { type filter hook forward priority -100; policy drop; }
 }
 NFT
-  exec "$1" -test.run='^TestHavenRuntimeLifecycle$' -test.v -test.count=1 -test.timeout=20m
+  exec "$1" -test.run='^TestHavenRuntimeSuite$' -test.v -test.count=1 -test.timeout=20m
 fi
 
 materials_dir=${1:?usage: run-runtime.sh MATERIALS_DIR OCI_LAYOUT [ARTIFACTS_DIR]}
@@ -87,7 +87,7 @@ done
 export PATH="$resolved_path"
 export CGO_ENABLED=0
 go -C "$project_root" build -o "$run_dir/haven" ./cmd/haven 2>&1 | tee "$run_dir/build.log"
-go -C "$project_root" test -c -tags=privileged -o "$run_dir/runtime.test" ./integration 2>&1 | tee -a "$run_dir/build.log"
+go -C "$project_root" test -c -tags=privileged -o "$run_dir/runtime.test" ./test/e2e/runtime 2>&1 | tee -a "$run_dir/build.log"
 bash "$project_root/scripts/check-kernel.sh" "$materials_dir/kernel.config"
 
 unit="sandbox-runtime-$(date +%s)-$$.service"

@@ -1,0 +1,82 @@
+package fake
+
+import (
+	"context"
+	"net"
+	"sync"
+
+	"github.com/woxQAQ/haven/internal/loom/guest"
+	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
+)
+
+// Guest simulates the in-guest sandbox-agent over in-memory pipes and records
+// activations and exec calls for behavioral assertions.
+type Guest struct {
+	Mu          sync.Mutex
+	Activations []guest.Activation
+	Execs       []string
+	Before      func(op string, resource loomtypes.Resource) error
+	OnForward   func(ctx context.Context, resource loomtypes.Resource, port int) (net.Conn, error)
+	Peers       []net.Conn
+}
+
+func (g *Guest) effect(name string, resource loomtypes.Resource) error {
+	if g.Before != nil {
+		return g.Before(name, resource)
+	}
+	return nil
+}
+
+func (g *Guest) Info(_ context.Context, resource loomtypes.Resource) error {
+	return g.effect("info", resource)
+}
+
+func (g *Guest) Activate(_ context.Context, resource loomtypes.Resource, activation guest.Activation) error {
+	if err := g.effect("activate", resource); err != nil {
+		return err
+	}
+	g.Mu.Lock()
+	g.Activations = append(g.Activations, activation)
+	g.Mu.Unlock()
+	return nil
+}
+
+func (g *Guest) PrepareTemplate(_ context.Context, resource loomtypes.Resource) error {
+	return g.effect("prepare", resource)
+}
+
+func (g *Guest) Exec(_ context.Context, resource loomtypes.Resource, _, command string) error {
+	if err := g.effect("exec", resource); err != nil {
+		return err
+	}
+	g.Mu.Lock()
+	g.Execs = append(g.Execs, command)
+	g.Mu.Unlock()
+	return nil
+}
+
+func (g *Guest) Connect(_ context.Context, resource loomtypes.Resource) (net.Conn, error) {
+	if err := g.effect("connect", resource); err != nil {
+		return nil, err
+	}
+	one, two := net.Pipe()
+	g.Mu.Lock()
+	g.Peers = append(g.Peers, two)
+	g.Mu.Unlock()
+	return one, nil
+}
+
+func (g *Guest) Forward(ctx context.Context, resource loomtypes.Resource, port int) (net.Conn, error) {
+	if g.OnForward != nil {
+		return g.OnForward(ctx, resource, port)
+	}
+	return g.Connect(ctx, resource)
+}
+
+func (g *Guest) Close() {
+	g.Mu.Lock()
+	defer g.Mu.Unlock()
+	for _, conn := range g.Peers {
+		_ = conn.Close()
+	}
+}

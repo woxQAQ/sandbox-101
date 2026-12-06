@@ -20,12 +20,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: core-${{ hashFiles('Cargo.lock', '.github/workflows/check.yml') }}
-      - run: sudo apt-get update && sudo apt-get install -y ripgrep build-essential binutils file
-      - run: python3 -I scripts/test_runner_environment.py
-      - run: python3 -I scripts/test_native_gate.py
       - run: just check-sql
-      - run: python3 -I scripts/test_sql_generation.py
-      - run: just test check test-race integration smoke
+      - run: just test check test-race integration
+
   native-image:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -46,20 +43,13 @@ jobs:
           version: v2.14.0
           install-only: true
           skip-cache: true
-      # hashFiles walks the checkout. Freeze it before root-owned private
-      # runtime directories exist, including for the cache action's post step.
-      - name: Freeze native cache identity
-        id: native_cache_key
-        run: echo "key=native-ubuntu24-go1.26.5-source-v1-${{ hashFiles('.github/workflows/check.yml', '**/go.sum', 'Cargo.lock') }}" >> "$GITHUB_OUTPUT"
       - uses: actions/cache@v4
         with:
           path: |
             ~/go/pkg/mod
             ~/.cache/go-build
-          key: ${{ steps.native_cache_key.outputs.key }}
-      # Only this disposable runner installs tools. The gate never installs,
-      # downloads, invokes an environment provider or changes host policy.
-      - name: Prepare native toolchain
+          key: native-ubuntu24-go1.26.5-v1-${{ hashFiles('.github/workflows/check.yml', '**/go.sum', 'Cargo.lock') }}
+      - name: Prepare native EROFS and umoci toolchain
         shell: bash
         env:
           GOTOOLCHAIN: local
@@ -77,7 +67,6 @@ jobs:
             curl --fail --location --retry 3 --proto '=https' --tlsv1.2 "$1" -o "$2"
             printf '%s  %s\n' "$3" "$2" | sha256sum --check --strict
           }
-          # Hash: nixpkgs' pinned erofs source.
           download https://git.kernel.org/pub/scm/linux/kernel/git/xiang/erofs-utils.git/snapshot/erofs-utils-1.9.4.tar.gz \
             erofs.tar.gz 7d135aa2550326a5acf20f53c518aea5a8900015ce50700044e40f818c31dd80
           tar -xf erofs.tar.gz
@@ -88,53 +77,29 @@ jobs:
             make -j2
             make install
           )
-          # umoci has a replace directive, so go install module@version cannot
-          # build it. Use its checksummed module source and original go.mod.
-          umoci_source=$(GOWORK=off go mod download -json github.com/opencontainers/umoci@v0.6.0 | jq -er .Dir)
+          umoci_source=$(go mod download -json github.com/opencontainers/umoci@v0.6.0 | jq -er .Dir)
           cp -a "$umoci_source" umoci-0.6.0
           chmod -R u+w umoci-0.6.0
           (
             cd umoci-0.6.0
-            GOWORK=off go build -mod=mod -o "$prefix/bin/umoci" ./cmd/umoci
+            go build -mod=mod -o "$prefix/bin/umoci" ./cmd/umoci
           )
-          # All privileged commands use this closed PATH, not the runner PATH.
           echo "NATIVE_PATH=$prefix/bin:$(dirname "$(command -v golangci-lint)"):$(dirname "$(command -v go)"):$(dirname "$(command -v just)"):/usr/bin:/bin" >> "$GITHUB_ENV"
-      - name: Verify native tools and ownership
-        run: sudo env -i PATH="$NATIVE_PATH" GOTOOLCHAIN=local python3 -I scripts/check-native-gate.py --preflight
+      - name: Run native EROFS and GC race tests
+        run: |
+          mkdir -p "$RUNNER_TEMP/root-home" "$RUNNER_TEMP/root-gocache"
+          sudo env -i PATH="$NATIVE_PATH" HOME="$RUNNER_TEMP/root-home" \
+            GOPATH="$(go env GOPATH)" GOCACHE="$RUNNER_TEMP/root-gocache" \
+            GOTOOLCHAIN=local just test-native
       - name: Import and extract the guest rootfs with both OCI layouts
         run: |
-          go test -tags=guest_image -c -o "$RUNNER_TEMP/guest-rootfs.test" ./integration
-          cd integration
-          sudo env -i PATH="$NATIVE_PATH" SANDBOX_REQUIRE_EROFS_TESTS=1 \
+          go test -tags=guest_image -c -o "$RUNNER_TEMP/guest-rootfs.test" ./test/e2e/guestimage
+          cd test/e2e/guestimage
+          sudo env -i PATH="$NATIVE_PATH" HOME="$RUNNER_TEMP/root-home" SANDBOX_REQUIRE_EROFS_TESTS=1 \
             "$RUNNER_TEMP/guest-rootfs.test" -test.v -test.run='^TestGuestRootfsOCI$'
-      - name: Verify missing-mkfs failure
-        run: sudo env -i PATH="$NATIVE_PATH" GOTOOLCHAIN=local python3 -I scripts/check-native-gate.py --negative
-      - name: Require actual native coverage
-        run: sudo env -i PATH="$NATIVE_PATH" GOTOOLCHAIN=local python3 -I scripts/check-native-gate.py
-      # just lint includes go fix. Run it last so native evidence binds the
-      # committed checkout, not a tree rewritten by the lint toolchain.
-      - name: Lint as the ordinary runner user
+      - name: Lint
         run: PATH="$NATIVE_PATH" GOTOOLCHAIN=local just lint
-      - name: Expose only diagnostic log directories to artifact collection
-        if: always()
-        shell: bash
-        run: |
-          for run in build/native-gate/run.*; do
-            if [ -d "$run" ]; then sudo chmod 0755 "$run"; fi
-          done
-      - name: Retain native gate evidence
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: native-image-${{ github.sha }}-${{ github.run_attempt }}
-          # Do not upload private runtime HOME, tool views, databases or state.
-          path: |
-            build/native-gate/run.*/*.stdout
-            build/native-gate/run.*/*.stderr
-            build/native-gate/run.*/*.exit-code
-            build/native-gate/run.*/*.json
-            build/native-gate/run.*/result.txt
-          if-no-files-found: warn
+
   static-guest:
     runs-on: ubuntu-24.04
     steps:

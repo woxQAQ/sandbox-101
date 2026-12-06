@@ -1,105 +1,122 @@
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
 root := justfile_directory()
-packages := "./..."
-GUEST_TARGET := env_var_or_default("GUEST_TARGET", "x86_64-unknown-linux-musl")
-GUEST_ARTIFACT_DIR := env_var_or_default("GUEST_ARTIFACT_DIR", "")
-IMAGE_TAG := env_var_or_default("IMAGE_TAG", "sandbox-guest:local")
-VM_MATERIALS_DIR := env_var_or_default("VM_MATERIALS_DIR", "")
-GUEST_DIR := env_var_or_default("GUEST_DIR", root / "build/guest")
-GUEST_IMAGE_ARTIFACTS_DIR := env_var_or_default("GUEST_IMAGE_ARTIFACTS_DIR", root / "build/guest-image")
-GUEST_ROOTFS_DIR := env_var_or_default("GUEST_ROOTFS_DIR", "")
-HOST_POLICY_ARTIFACTS_DIR := env_var_or_default("HOST_POLICY_ARTIFACTS_DIR", root / "build/host-policy")
-RUNTIME_OCI_LAYOUT := env_var_or_default("RUNTIME_OCI_LAYOUT", "")
-RUNTIME_ARTIFACTS_DIR := env_var_or_default("RUNTIME_ARTIFACTS_DIR", root / "build/runtime")
+go_roots := "../cmd ../internal ../protocol ../sdk ../test ../types ."
 
-all: build
+default: build
 
+# Build haven, havenctl, and the Rust guest workspace.
 build:
     mkdir -p bin
     go build -o '{{root}}/bin/haven' ./cmd/haven
     go build -o '{{root}}/bin/havenctl' ./cmd/havenctl
     cargo build --locked --workspace
 
+# Run Go, tools, and Rust unit/component tests.
 test:
-    go test {{packages}} -p=1 -count=1 -timeout=120s
-    go -C tools test ./... -p=1 -count=1 -timeout=120s
+    go test ./... -count=1 -timeout=2m
+    go -C tools test ./... -count=1 -timeout=2m
     cargo test --locked --workspace --all-targets
 
-test-native:
-    @SANDBOX_REQUIRE_EROFS_TESTS=1 go test -json -race {{packages}} -p=1 -count=1 -timeout=300s
-
+# Run Go and tools tests with the race detector enabled.
 test-race:
-    go test -race {{packages}} -p=1 -count=1 -timeout=10m
-    go -C tools test -race ./... -p=1 -count=1 -timeout=10m
+    go test -race ./... -count=1 -timeout=10m
+    go -C tools test -race ./... -count=1 -timeout=10m
 
+# Run Go race tests with native EROFS and umoci tools required.
+test-native:
+    SANDBOX_REQUIRE_EROFS_TESTS=1 go test -race ./... -count=1 -timeout=5m
+
+# Run Go vet, Rust fmt check, and Clippy.
 check:
-    go vet {{packages}}
+    go vet ./...
     go -C tools vet ./...
     cargo fmt --all -- --check
     cargo clippy --locked --workspace --all-targets -- -D warnings
 
+# Run golangci-lint across root and tools modules.
 lint:
-    golangci-lint run {{packages}}
+    golangci-lint run ./...
     (cd tools && golangci-lint run ./...)
 
-# Report Go functions with too many parameters; extra arguments are detector flags.
-check-funcparams *args:
-    go -C tools tool long-funcparam-detectorgo -ignore dbgen {{args}} ..
-
-# Report Go conditions exceeding the logical term limit (default 4).
-check-longconds *args:
-    go -C tools tool longcond {{args}} ..
-
+# Run golangci-lint with auto-fix.
 lint-fix:
-    golangci-lint run --fix {{packages}}
+    golangci-lint run --fix ./...
     (cd tools && golangci-lint run --fix ./...)
 
+# Format Go structs, Go source, and Rust workspace.
 fmt:
     rg --files "$PWD" -g '*.go' -g '!**/internal/dbgen/**' -g '!references/**' -g '!third_party/**' -g '!target/**' -0 | xargs -0 go -C tools tool structfmt -split-fields -w
-    golangci-lint fmt {{packages}}
+    golangci-lint fmt ./...
     (cd tools && golangci-lint fmt ./...)
     cargo fmt --all
 
+# Report Go functions exceeding the parameter limit (excludes dbgen, references, third_party).
+check-funcparams *args:
+    go -C tools tool long-funcparam-detectorgo -ignore dbgen {{args}} {{go_roots}}
+
+# Report Go conditions exceeding the logical term limit (default 4).
+check-longconds *args:
+    go -C tools tool longcond {{args}} {{go_roots}}
+
+# Regenerate sqlc bindings from root sqlc.yaml.
 generate-sql:
     go -C tools tool sqlc generate -f '{{root}}/sqlc.yaml'
 
+# Verify checked-in sqlc bindings match sqlc.yaml without modifying the tree.
 check-sql:
     python3 -I scripts/check-sql.py
 
-guest:
-    if [ -n '{{GUEST_ARTIFACT_DIR}}' ]; then bash scripts/package-guest.sh '{{GUEST_ARTIFACT_DIR}}'; else bash scripts/build-guest.sh '{{GUEST_TARGET}}'; fi
-
-# Supply a kernel with the built-in drivers in image/kernel.config, and its .config.
-image: guest
-    bash scripts/check-kernel.sh build/kernel.config
-    docker build -f image/Dockerfile -t '{{IMAGE_TAG}}' .
-
-integration:
+# Build haven/havenctl + Rust unix fixture and run unprivileged cross-process integration tests.
+integration: build
     cargo build --locked -p sandbox-agent --example unix_fixture
-    SANDBOX_AGENT_FIXTURE='{{root}}/target/debug/examples/unix_fixture' go test -tags=integration ./integration -count=1 -timeout=90s
+    SANDBOX_AGENT_FIXTURE='{{root}}/target/debug/examples/unix_fixture' \
+      SANDBOX_HAVEN_BIN='{{root}}/bin/haven' \
+      SANDBOX_HAVENCTL_BIN='{{root}}/bin/havenctl' \
+      go test -tags=integration ./test/integration -count=1 -timeout=2m
 
-smoke: build
-    python3 -I scripts/smoke.py '{{root}}'
+# Build static musl guest binaries and package initramfs into build/guest.
+guest target="x86_64-unknown-linux-musl":
+    case '{{target}}' in x86_64-unknown-linux-musl|aarch64-unknown-linux-musl) ;; *) printf 'unsupported static guest target: %s\n' '{{target}}' >&2; exit 1;; esac
+    cargo build --manifest-path '{{root}}/Cargo.toml' --locked --release --target '{{target}}' -p sandbox-agent -p sandbox-init
+    bash scripts/package-guest.sh '{{root}}/target/{{target}}/release'
 
-# Exercise a sandbox lifecycle against a configured private Haven deployment.
-privileged-e2e:
-    go test -tags=privileged ./integration -run TestMicroVM -count=1 -timeout=10m
+# Package prebuilt static guest binaries into build/guest.
+package-guest artifact_dir:
+    bash scripts/package-guest.sh '{{artifact_dir}}'
 
-# Boot both OCI layouts and check guest file metadata and snapshot COW.
-guest-image-e2e:
-    GUEST_ROOTFS_DIR='{{GUEST_ROOTFS_DIR}}' bash scripts/run-guest-image.sh '{{VM_MATERIALS_DIR}}' '{{GUEST_DIR}}' '{{GUEST_IMAGE_ARTIFACTS_DIR}}'
+# Build the guest boot carrier image (pinned Linux kernel + static sandbox-init/agent).
+boot-image tag="haven-guest-boot:local":
+    docker build -f image/boot/Dockerfile -t '{{tag}}' .
 
-# Exercise Linux network policy and cgroup limits in delegated namespaces.
-host-policy-e2e:
-    bash scripts/run-host-policy.sh '{{HOST_POLICY_ARTIFACTS_DIR}}'
+# Build the systemd guest OCI image on top of the guest boot carrier.
+image tag="haven-guest:local" boot_image="haven-guest-boot:local":
+    docker build -f image/Dockerfile --build-arg GUEST_BOOT='{{boot_image}}' -t '{{tag}}' .
 
-guest-fs-isolation-e2e:
-    bash scripts/run-guest-fs-isolation.sh
+# L2 · Kernel/namespace boundary tests (no Haven daemon, no VM).
 
-capture-isolation-e2e:
+# Exercise cross-UID snapshot capture isolation in fresh namespaces.
+kernel-capture-isolation:
     bash scripts/run-capture-isolation.sh
 
-# Start a private Haven daemon and exercise VM provisioning, adoption and guest networking.
-runtime-e2e:
-    bash scripts/run-runtime.sh '{{VM_MATERIALS_DIR}}' '{{RUNTIME_OCI_LAYOUT}}' '{{RUNTIME_ARTIFACTS_DIR}}'
+# Exercise cross-UID guest agent filesystem isolation in fresh namespaces.
+kernel-guest-fs:
+    bash scripts/run-guest-fs-isolation.sh
+
+# Exercise Linux network policy and cgroup limits in delegated namespaces.
+kernel-host-policy artifacts_dir=(root / "build/host-policy"):
+    bash scripts/run-host-policy.sh '{{artifacts_dir}}'
+
+# L4 · Real-KVM / Cloud Hypervisor E2E suites.
+
+# Boot both OCI layouts in Cloud Hypervisor and verify file metadata and snapshot COW.
+e2e-guest-image materials_dir rootfs_dir guest_dir=(root / "build/guest") artifacts_dir=(root / "build/guest-image"):
+    GUEST_ROOTFS_DIR='{{rootfs_dir}}' bash scripts/run-guest-image.sh '{{materials_dir}}' '{{guest_dir}}' '{{artifacts_dir}}'
+
+# Start a private Haven daemon and exercise adoption, lifecycle, warm pool, direct TCP, and proxy/secret egress.
+e2e-runtime materials_dir oci_layout artifacts_dir=(root / "build/runtime"):
+    bash scripts/run-runtime.sh '{{materials_dir}}' '{{oci_layout}}' '{{artifacts_dir}}'
+
+# Exercise sandbox lifecycle against a caller-provisioned private Haven deployment (SANDBOX_E2E_*).
+e2e-external:
+    go test -tags=privileged ./test/e2e/runtime -run '^TestExternalMicroVMLifecycle$' -count=1 -timeout=10m

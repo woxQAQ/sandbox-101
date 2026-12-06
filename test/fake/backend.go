@@ -1,0 +1,349 @@
+// Package fake provides deterministic in-process doubles for Haven's external
+// physical boundaries (hypervisor VMMs, guest vsock agents, and host egress).
+package fake
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
+	"sync"
+
+	"golang.org/x/sys/unix"
+
+	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
+)
+
+// Backend simulates host-side VMM lifecycle, static-RAM COW snapshot capture,
+// and direct network policy enforcement against private disk/socket files.
+// All control-plane state, budgets, and reconciliation run on real SQLite.
+type Backend struct {
+	Mu              sync.Mutex
+	Resources       map[string]loomtypes.Resource
+	Observations    map[string]loomtypes.Observation
+	Counts          map[string]int
+	FailBoot        bool
+	InspectError    error
+	Before          func(op string, resource loomtypes.Resource) error
+	PolicyMu        sync.Mutex
+	InstalledPolicy map[string]*loomtypes.NetworkPolicy
+	VerifyPolicyErr error
+}
+
+// NewBackend creates a fresh in-memory VMM backend double.
+func NewBackend() *Backend {
+	return &Backend{
+		Resources:       map[string]loomtypes.Resource{},
+		Observations:    map[string]loomtypes.Observation{},
+		Counts:          map[string]int{},
+		InstalledPolicy: map[string]*loomtypes.NetworkPolicy{},
+	}
+}
+
+func (b *Backend) Compatibility() string {
+	return "fake-vmm-backend"
+}
+
+func (b *Backend) ValidateHostConfig(context.Context, loomtypes.Config) error {
+	return nil
+}
+
+// Effect runs b.Before (if configured) and increments the call counter for name.
+func (b *Backend) Effect(name string, resource loomtypes.Resource) error {
+	if b.Before != nil {
+		if err := b.Before(name, resource); err != nil {
+			return err
+		}
+	}
+	b.Mu.Lock()
+	defer b.Mu.Unlock()
+	b.Counts[name]++
+	return nil
+}
+
+// Count returns how many times the named VMM effect was invoked.
+func (b *Backend) Count(name string) int {
+	b.Mu.Lock()
+	defer b.Mu.Unlock()
+	return b.Counts[name]
+}
+
+func (b *Backend) Prepare(ctx context.Context, resource loomtypes.Resource) error {
+	if err := b.Effect("prepare", resource); err != nil {
+		return err
+	}
+	for _, directory := range []string{
+		filepath.Dir(resource.Disk),
+		filepath.Join(resource.Dir, "capture"),
+	} {
+		if err := os.MkdirAll(directory, 0o700); err != nil {
+			return err
+		}
+	}
+	file, err := os.OpenFile(resource.Disk, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600)
+	if os.IsExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	err = file.Truncate(resource.Config.Shape.DiskMiB << 20)
+	return errors.Join(err, file.Close(), ctx.Err())
+}
+
+func (b *Backend) Inspect(_ context.Context, resource loomtypes.Resource) (loomtypes.Observation, error) {
+	if b.Before != nil {
+		if err := b.Before("inspect", resource); err != nil {
+			return loomtypes.Observation{}, err
+		}
+	}
+	b.Mu.Lock()
+	defer b.Mu.Unlock()
+	if b.InspectError != nil {
+		return loomtypes.Observation{}, b.InspectError
+	}
+	if known, exists := b.Resources[resource.VMID]; exists && !reflect.DeepEqual(known, resource) {
+		return loomtypes.Observation{}, fmt.Errorf("unknown instance or sibling")
+	}
+	return b.Observations[resource.VMID], nil
+}
+
+func (b *Backend) Launch(_ context.Context, resource loomtypes.Resource, _ bool) error {
+	if err := b.Effect("launch", resource); err != nil {
+		return err
+	}
+	b.Mu.Lock()
+	defer b.Mu.Unlock()
+	if b.Observations[resource.VMID].Alive {
+		return fmt.Errorf("duplicate live launch")
+	}
+	for _, directory := range []string{
+		filepath.Join(resource.RunDir, "io"),
+		filepath.Join(resource.RunDir, "root"),
+	} {
+		if err := os.MkdirAll(directory, 0o700); err != nil {
+			return err
+		}
+	}
+	for _, name := range []string{"launch.json", "process.json", "console.log"} {
+		if err := os.WriteFile(filepath.Join(resource.RunDir, name), []byte("fake vmm run"), 0o600); err != nil {
+			return err
+		}
+	}
+	directory, err := unix.Open(filepath.Join(resource.RunDir, "io"), unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		_ = unix.Close(directory)
+	}()
+	for _, sockName := range []string{"api.sock", "vsock"} {
+		socket, err := unix.Socket(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
+		if err != nil {
+			return err
+		}
+		bindErr := unix.Bind(socket, &unix.SockaddrUnix{
+			Name: fmt.Sprintf("/proc/self/fd/%d/%s", directory, sockName),
+		})
+		_ = unix.Close(socket)
+		if bindErr != nil {
+			return bindErr
+		}
+	}
+	b.Resources[resource.VMID] = resource
+	b.Observations[resource.VMID] = loomtypes.Observation{
+		Alive:     true,
+		PID:       1000 + b.Counts["launch"],
+		StartTime: uint64(b.Counts["launch"]),
+	}
+	return nil
+}
+
+func (b *Backend) Boot(_ context.Context, resource loomtypes.Resource, _ bool) error {
+	if err := b.Effect("boot", resource); err != nil {
+		return err
+	}
+	b.Mu.Lock()
+	defer b.Mu.Unlock()
+	if b.FailBoot {
+		return fmt.Errorf("fake boot failure")
+	}
+	observation := b.Observations[resource.VMID]
+	observation.Booted, observation.Configured = true, true
+	b.Observations[resource.VMID] = observation
+	return nil
+}
+
+func (b *Backend) Agent(_ context.Context, resource loomtypes.Resource, _ bool) error {
+	return b.Effect("agent", resource)
+}
+
+func (b *Backend) Stop(_ context.Context, resource loomtypes.Resource) error {
+	if err := b.Effect("stop", resource); err != nil {
+		return err
+	}
+	b.Mu.Lock()
+	defer b.Mu.Unlock()
+	if known, exists := b.Resources[resource.VMID]; exists && !reflect.DeepEqual(known, resource) {
+		return fmt.Errorf("refusing another instance")
+	}
+	b.Observations[resource.VMID] = loomtypes.Observation{}
+	return nil
+}
+
+func (b *Backend) SetNetworkEnabled(_ context.Context, resource loomtypes.Resource, enabled bool) error {
+	if err := b.Effect("network", resource); err != nil {
+		return err
+	}
+	b.Mu.Lock()
+	defer b.Mu.Unlock()
+	observation := b.Observations[resource.VMID]
+	observation.Network = enabled
+	b.Observations[resource.VMID] = observation
+	return nil
+}
+
+func (b *Backend) Remove(_ context.Context, resource loomtypes.Resource) error {
+	if err := b.Effect("remove", resource); err != nil {
+		return err
+	}
+	b.Mu.Lock()
+	defer b.Mu.Unlock()
+	if b.Observations[resource.VMID].Alive {
+		return fmt.Errorf("refusing live removal")
+	}
+	return nil
+}
+
+func (b *Backend) Pause(_ context.Context, resource loomtypes.Resource) error {
+	if err := b.Effect("pause", resource); err != nil {
+		return err
+	}
+	b.Mu.Lock()
+	defer b.Mu.Unlock()
+	observation := b.Observations[resource.VMID]
+	if !observation.Alive {
+		return fmt.Errorf("fake source is not alive")
+	}
+	observation.Paused = true
+	b.Observations[resource.VMID] = observation
+	return nil
+}
+
+func (b *Backend) Unpause(_ context.Context, resource loomtypes.Resource) error {
+	if err := b.Effect("resume", resource); err != nil {
+		return err
+	}
+	b.Mu.Lock()
+	defer b.Mu.Unlock()
+	observation := b.Observations[resource.VMID]
+	if !observation.Alive {
+		return fmt.Errorf("fake source is not alive")
+	}
+	observation.Paused = false
+	b.Observations[resource.VMID] = observation
+	return nil
+}
+
+func (b *Backend) Capture(_ context.Context, resource loomtypes.Resource, directory string) error {
+	if err := b.Effect("capture", resource); err != nil {
+		return err
+	}
+	observation, err := b.Inspect(context.Background(), resource)
+	if err != nil {
+		return err
+	}
+	if !observation.Alive || !observation.Paused {
+		return fmt.Errorf("fake capture requires paused source")
+	}
+	size := resource.Config.Shape.MemoryMiB << 20
+	managerBytes, err := json.Marshal(map[string]any{
+		"boot_ram":    size,
+		"current_ram": size,
+		"guest_ram_mappings": []any{
+			map[string]any{
+				"gpa":         0,
+				"size":        size,
+				"zone_id":     "mem0",
+				"virtio_mem":  false,
+				"file_offset": 0,
+			},
+		},
+		"memory_ranges": map[string]any{
+			"data": []any{
+				map[string]any{"gpa": 0, "length": size},
+			},
+		},
+	})
+	if err != nil {
+		return err
+	}
+	stateBytes, err := json.Marshal(map[string]any{
+		"snapshots": map[string]any{
+			"memory-manager": map[string]any{
+				"snapshot_data": map[string]any{
+					"state": string(managerBytes),
+				},
+			},
+		},
+	})
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(directory, "config.json"), []byte("{}"), 0o600); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(directory, "state.json"), stateBytes, 0o600); err != nil {
+		return err
+	}
+	memPath := filepath.Join(directory, "memory-ranges")
+	file, err := os.OpenFile(memPath, os.O_CREATE|os.O_TRUNC|os.O_RDWR, 0o600)
+	if err != nil {
+		return err
+	}
+	return errors.Join(file.Truncate(size), file.Close())
+}
+
+func (b *Backend) InstallNetworkPolicy(_ context.Context, r loomtypes.Resource, p *loomtypes.NetworkPolicy) error {
+	b.Mu.Lock()
+	netActive := b.Observations[r.VMID].Network
+	b.Mu.Unlock()
+	if netActive {
+		return errors.New("all owned interfaces must be down before policy replacement")
+	}
+	if err := loomtypes.ValidateNetworkPolicy(p); err != nil {
+		return err
+	}
+	b.PolicyMu.Lock()
+	defer b.PolicyMu.Unlock()
+	if b.InstalledPolicy == nil {
+		b.InstalledPolicy = map[string]*loomtypes.NetworkPolicy{}
+	}
+	if p == nil {
+		delete(b.InstalledPolicy, r.VMID)
+		return nil
+	}
+	copied := *p
+	copied.AllowedCIDRs = append([]string(nil), p.AllowedCIDRs...)
+	b.InstalledPolicy[r.VMID] = &copied
+	return nil
+}
+
+func (b *Backend) VerifyNetworkPolicy(_ context.Context, r loomtypes.Resource, p *loomtypes.NetworkPolicy) error {
+	b.PolicyMu.Lock()
+	defer b.PolicyMu.Unlock()
+	if b.VerifyPolicyErr != nil {
+		return b.VerifyPolicyErr
+	}
+	installed, ok := b.InstalledPolicy[r.VMID]
+	if !ok {
+		return errors.New("direct policy not installed")
+	}
+	if !reflect.DeepEqual(installed, p) {
+		return errors.New("installed direct policy differs from expected")
+	}
+	return nil
+}

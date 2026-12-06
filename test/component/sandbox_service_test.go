@@ -1,0 +1,265 @@
+package component_test
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/woxQAQ/haven/internal/application"
+	"github.com/woxQAQ/haven/internal/errs"
+	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
+	"github.com/woxQAQ/haven/internal/sandbox"
+	"github.com/woxQAQ/haven/test/harness"
+	"github.com/woxQAQ/haven/types"
+)
+
+func TestBuildGoldenAndWarmPoolSupplyTiers(t *testing.T) {
+	t.Parallel()
+	cp := harness.OpenControlPlane(t, nil)
+	ctx := context.Background()
+
+	built, err := cp.App.Sandbox.Build(ctx, cp.Tenant, "build-1", types.Command{
+		Image:  harness.DefaultImage,
+		Shape:  harness.DefaultShape,
+		Warmup: "echo warmup-ready",
+	})
+	if err != nil || built.ID == "" || built.Shape != harness.DefaultShape {
+		t.Fatalf("build = %+v, %v", built, err)
+	}
+	if len(cp.Guest.Execs) != 1 || cp.Guest.Execs[0] != "echo warmup-ready" {
+		t.Fatalf("warmup execs = %v, want [echo warmup-ready]", cp.Guest.Execs)
+	}
+
+	// Without warm targets, claiming from snapshot uses golden clone path.
+	golden, err := cp.App.Sandbox.Claim(ctx, cp.Tenant, "", types.Command{
+		SnapshotID: built.SnapshotID,
+		TTLSeconds: 60,
+		Policy:     types.Policy{Mode: types.PolicyModeNone},
+	})
+	if err != nil || golden.Sandbox.ProvisionSource != "golden" {
+		t.Fatalf("golden claim = %+v, %v", golden, err)
+	}
+
+	// Reopen with WarmTargets=2 and reconcile warm pool -> 2 warm VMs launch.
+	cp.ReopenWithWarmTargets(t, []sandbox.WarmTarget{
+		{TenantID: "tenant", SnapshotID: built.SnapshotID, Target: 2},
+	})
+	launchesBefore := cp.Backend.Count("launch")
+	if err := cp.App.Sandbox.MaintainWarmPool(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := cp.Backend.Count("launch") - launchesBefore; got != 2 {
+		t.Fatalf("MaintainWarmPool launched %d VMs, want 2", got)
+	}
+
+	// Claiming from snapshot now reuses a warm VM without launching a new one.
+	launchesBeforeClaim := cp.Backend.Count("launch")
+	warm, err := cp.App.Sandbox.Claim(ctx, cp.Tenant, "", types.Command{
+		SnapshotID: built.SnapshotID,
+		TTLSeconds: 60,
+		Policy:     types.Policy{Mode: types.PolicyModeNone},
+		Env:        map[string]string{"TIER": "warm"},
+	})
+	if err != nil || warm.Sandbox.ProvisionSource != "warm" {
+		t.Fatalf("warm claim = %+v, %v", warm, err)
+	}
+	if cp.Backend.Count("launch") != launchesBeforeClaim {
+		t.Fatal("warm claim unexpectedly launched a fresh VM")
+	}
+
+	// Dropping WarmTargets retires remaining unclaimed warm VMs cleanly.
+	cp.ReopenWithWarmTargets(t, nil)
+	stopsBefore := cp.Backend.Count("stop")
+	if err := cp.App.Sandbox.MaintainWarmPool(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if cp.Backend.Count("stop") <= stopsBefore {
+		t.Fatal("clearing warm targets did not retire unclaimed warm VM")
+	}
+}
+
+func TestConfigureFenceAndDirectNetworkPolicy(t *testing.T) {
+	t.Parallel()
+	cp := harness.OpenControlPlane(t, nil)
+	ctx := context.Background()
+
+	delivery, err := cp.App.Sandbox.Claim(ctx, cp.Tenant, "", types.Command{
+		Image:      harness.DefaultImage,
+		Shape:      harness.DefaultShape,
+		TTLSeconds: 60,
+		Policy: types.Policy{
+			Mode:           types.PolicyModeDirect,
+			AllowedCIDRs:   []string{"1.1.1.0/24"},
+			MaxConnections: 64,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sb := delivery.Sandbox
+	cp.Backend.Mu.Lock()
+	obs := cp.Backend.Observations[sb.VMID]
+	cp.Backend.Mu.Unlock()
+	if !obs.Network {
+		t.Fatal("direct mode claim did not enable NIC")
+	}
+	if _, err := cp.App.Dataplane.AdmitData(ctx, cp.Tenant, sb.ID); err != nil {
+		t.Fatalf("direct mode AdmitData failed: %v", err)
+	}
+
+	// Configure failure leaves sandbox fenced=true and blocks dataplane admission.
+	cp.Guest.Before = func(name string, _ loomtypes.Resource) error {
+		if name == "activate" {
+			return errors.New("injected guest activate failure")
+		}
+		return nil
+	}
+	if _, err := cp.App.Sandbox.Configure(ctx, cp.Tenant, "", types.Command{
+		SandboxID: sb.ID,
+		Policy:    types.Policy{Mode: types.PolicyModeNone},
+	}); err == nil {
+		t.Fatal("expected configure to fail under injected guest error")
+	}
+	fencedView, err := cp.App.Catalog.Get(ctx, cp.Tenant, sb.ID)
+	if err != nil || !fencedView.Fenced {
+		t.Fatalf("failed configure did not retain fence: %+v, %v", fencedView, err)
+	}
+	if _, err := cp.App.Dataplane.AdmitData(ctx, cp.Tenant, sb.ID); !errors.Is(err, errs.ErrConflict) {
+		t.Fatalf("fenced sandbox admitted dataplane traffic: %v", err)
+	}
+
+	// Repair with a succeeding Configure -> clears fence, disables NIC, revokes direct policy.
+	cp.Guest.Before = nil
+	repaired, err := cp.App.Sandbox.Configure(ctx, cp.Tenant, "", types.Command{
+		SandboxID: sb.ID,
+		Env:       map[string]string{"REPAIRED": "yes"},
+		Policy:    types.Policy{Mode: types.PolicyModeNone},
+	})
+	if err != nil || repaired.Fenced || repaired.Policy.Mode != types.PolicyModeNone {
+		t.Fatalf("repair configure = %+v, %v", repaired, err)
+	}
+	cp.Backend.Mu.Lock()
+	obsAfter := cp.Backend.Observations[sb.VMID]
+	cp.Backend.Mu.Unlock()
+	if obsAfter.Network {
+		t.Fatal("switching direct -> none left NIC enabled")
+	}
+	cp.Backend.PolicyMu.Lock()
+	_, stillInstalled := cp.Backend.InstalledPolicy[sb.VMID]
+	cp.Backend.PolicyMu.Unlock()
+	if stillInstalled {
+		t.Fatal("switching direct -> none left direct policy installed")
+	}
+	if _, err := cp.App.Dataplane.AdmitData(ctx, cp.Tenant, sb.ID); err != nil {
+		t.Fatalf("dataplane admission failed after fence repair: %v", err)
+	}
+}
+
+func TestHostOnlySecretsNeverEnterSQLiteOrOfflineBackup(t *testing.T) {
+	t.Parallel()
+	cp := harness.OpenControlPlane(t, nil)
+	ctx := context.Background()
+
+	const rawSecret = "sk-super-secret-value-never-persist-in-db"
+	credVer, err := cp.App.Credentials.Create(ctx, cp.Tenant, types.CredentialsRequest{
+		Credentials: map[string]types.CredentialInput{
+			"OPENAI_KEY": {
+				Value:       rawSecret,
+				Hosts:       []string{"api.openai.test"},
+				Header:      "Authorization",
+				Placeholder: "ph-openai",
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	delivery, err := cp.App.Sandbox.Claim(ctx, cp.Tenant, "", types.Command{
+		Image:              harness.DefaultImage,
+		Shape:              harness.DefaultShape,
+		TTLSeconds:         60,
+		CredentialsVersion: credVer.Version,
+		Policy:             types.Policy{Mode: types.PolicyModeProxy},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	lastAct := cp.Guest.Activations[len(cp.Guest.Activations)-1]
+	if lastAct.Env["OPENAI_KEY"] != "ph-openai" {
+		t.Fatalf("guest env = %+v, want placeholder", lastAct.Env)
+	}
+	cp.Egress.Mu.Lock()
+	bound := cp.Egress.Binds[delivery.Sandbox.ID]["OPENAI_KEY"]
+	cp.Egress.Mu.Unlock()
+	if bound.Value != rawSecret || !reflect.DeepEqual(bound.Hosts, []string{"api.openai.test"}) {
+		t.Fatalf("egress secret binding = %+v", bound)
+	}
+
+	if err := cp.App.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+	backupDir := filepath.Join(t.TempDir(), "backup")
+	point, err := application.BackupState(ctx, cp.StateDir, backupDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, hasDB := point.Files["haven.db"]; !hasDB {
+		t.Fatalf("backup missing haven.db: %+v", point)
+	}
+	if err := filepath.WalkDir(backupDir, func(path string, d os.DirEntry, walkErr error) error {
+		if walkErr != nil || d.IsDir() {
+			return walkErr
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		if strings.Contains(string(data), rawSecret) {
+			t.Fatalf("secret truth value leaked into backup file %s", path)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	restoredDir := filepath.Join(t.TempDir(), "restored")
+	if _, err := application.RestoreBackup(ctx, restoredDir, backupDir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := application.InspectState(restoredDir); err != nil {
+		t.Fatalf("restored state failed InspectState: %v", err)
+	}
+}
+
+func TestHostCapacityLimitsRejectOverAllocation(t *testing.T) {
+	t.Parallel()
+	// Runtime host memory charges shape.MemoryMiB + 64 = 192 MiB, vCPUs = 1.
+	// Set MaxMemoryMiB = 300 so 1 sandbox fits (192 <= 300) and a 2nd exceeds (384 > 300).
+	cp := harness.OpenControlPlane(t, func(opts *application.Options) {
+		opts.MaxMemoryMiB = 300
+		opts.MaxVCPUs = 4
+	})
+	ctx := context.Background()
+
+	first := claimNoneSandbox(t, cp, cp.Tenant, "")
+	if _, err := cp.App.Sandbox.Claim(ctx, cp.Tenant, "", types.Command{
+		Image:  harness.DefaultImage,
+		Shape:  harness.DefaultShape,
+		Policy: types.Policy{Mode: types.PolicyModeNone},
+	}); !errors.Is(err, errs.ErrExhausted) {
+		t.Fatalf("over-capacity claim returned %v, want ErrExhausted", err)
+	}
+
+	if _, err := cp.App.Sandbox.Release(ctx, cp.Tenant, "", types.Command{
+		SandboxID: first.ID,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	claimNoneSandbox(t, cp, cp.Tenant, "")
+}
