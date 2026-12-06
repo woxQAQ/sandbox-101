@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"reflect"
 
 	"github.com/woxQAQ/haven/internal/auth"
@@ -139,7 +138,7 @@ func (f *Forks) AdmitFork(ctx context.Context, principal auth.Principal, key str
 	if err != nil {
 		return empty, err
 	}
-	if err = image.VerifyFiles(manifest, filepath.Join(f.store.Directory, "images", manifest.Digest[7:])); err != nil {
+	if err = image.VerifyManifestFiles(manifest, f.store.Directory); err != nil {
 		return empty, err
 	}
 	parent := workflow.State{
@@ -267,7 +266,7 @@ func (admission *forkAdmission) admitIntent(ctx context.Context, tx *sql.Tx) err
 		state.Phase = "captured"
 		state.Snapshot = input.Snapshot
 	}
-	operations := workflow.NewInTx(tx)
+	operations := workflow.NewRepositoryInTx(tx)
 	if err := operations.RecordAdmission(ctx, workflow.Admission{
 		ID:         admission.Parent.ID,
 		ScopeKind:  "tenant",
@@ -331,7 +330,7 @@ func (admission *forkAdmission) reserveTargets(ctx context.Context, tx *sql.Tx) 
 	if err != nil {
 		return err
 	}
-	usage, err := tenant.TenantUsage(ctx, tx, input.OwnerTenantID)
+	usage, err := tenant.CurrentUsage(ctx, tx, input.OwnerTenantID)
 	if err != nil {
 		return err
 	}
@@ -403,7 +402,7 @@ func consumeForkForecast(ctx context.Context, tx *sql.Tx, step ForkStep, budget 
 		Key:             step.OperationID + ":fork_group",
 		SourceOperation: step.OperationID,
 	}
-	count, err := CountCostHolders(ctx, tx, forecast)
+	count, err := countCostHolders(ctx, tx, forecast)
 	if err == nil && count == 1 {
 		count, err = CountCostHolder(ctx, tx, forecast, machine.CostHolder{
 			Kind: "engine_dependency",
@@ -468,7 +467,7 @@ func retireUnallocatedFork(ctx context.Context, tx *sql.Tx, step ForkStep) error
 			Key:             target.ID,
 			SourceOperation: step.OperationID,
 		}
-		count, err := CountCostHolders(ctx, tx, slot)
+		count, err := countCostHolders(ctx, tx, slot)
 		if err != nil {
 			return err
 		}

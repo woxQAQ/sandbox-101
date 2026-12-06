@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"reflect"
 	"time"
 
@@ -64,7 +63,7 @@ func (l *Lifecycle) AdmitResume(ctx context.Context, principal auth.Principal, k
 	if err != nil {
 		return empty, err
 	}
-	if err = image.VerifyFiles(manifest, filepath.Join(l.store.Directory, "images", manifest.Digest[7:])); err != nil {
+	if err = image.VerifyManifestFiles(manifest, l.store.Directory); err != nil {
 		return empty, err
 	}
 	input := LifecycleInput{
@@ -88,7 +87,7 @@ func (l *Lifecycle) AdmitResume(ctx context.Context, principal auth.Principal, k
 			SnapshotID: sandboxRecord.SnapshotID,
 		},
 	}
-	admission := &LifecycleAdmission{
+	admission := &lifecycleAdmission{
 		Proofs:     l.proofs.Snapshots(),
 		Parent:     parent,
 		Input:      input,
@@ -147,7 +146,7 @@ func (l *Lifecycle) restoreActivation(step LifecycleStep, child machine.Resource
 		if step.Input.Rollback != nil {
 			expectedSnapshot = step.Input.Rollback.Checkpoint.SnapshotID
 		}
-		current, err := machine.LoadResourceStepInTx(l.ctx, tx, child.OperationID)
+		current, err := machine.LoadResourceStep(l.ctx, tx, child.OperationID)
 		if err != nil {
 			return err
 		}
@@ -224,7 +223,7 @@ func (l *Lifecycle) finishResumeFailure(step LifecycleStep) error {
 		if err = deleteFence(l.ctx, tx, sandboxRecord.ID, step.OperationID); err != nil {
 			return err
 		}
-		operations := workflow.NewInTx(tx)
+		operations := workflow.NewRepositoryInTx(tx)
 		if err = transitionLifecycle(l.ctx, tx, current, LifecycleState{
 			Phase:      "failed",
 			SnapshotID: sandboxRecord.SnapshotID,
@@ -253,7 +252,7 @@ func (l *Lifecycle) compensateResumeCandidate(step LifecycleStep, candidate mach
 	}
 	_, _, err := machine.LoadChildOperation(l.ctx, l.store.Database, step.OperationID, role)
 	if errors.Is(err, sql.ErrNoRows) {
-		admission := &LifecycleAdmission{
+		admission := &lifecycleAdmission{
 			Proofs: l.proofs.Snapshots(),
 			Parent: workflow.State{
 				ID: step.OperationID,
@@ -341,7 +340,7 @@ func reinstatePausedSandbox(ctx context.Context, tx *sql.Tx, destination *machin
 	if err != nil {
 		return err
 	}
-	candidate, err := machine.LoadResourceStepInTx(ctx, tx, childOp.ID)
+	candidate, err := machine.LoadResourceStep(ctx, tx, childOp.ID)
 	if err != nil {
 		return err
 	}

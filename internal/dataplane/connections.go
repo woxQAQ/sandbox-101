@@ -14,37 +14,37 @@ type closeWriter interface {
 	CloseWrite() error
 }
 
-// ConnectionIdentity pins the configuration that authorized a socket. Later
+// connectionIdentity pins the configuration that authorized a socket. Later
 // settings or instances cannot upgrade this socket's original admission.
-type ConnectionIdentity struct {
+type connectionIdentity struct {
 	SandboxID  string
 	Instance   string
 	Generation string
 }
 
-// Connection wraps a tracked data-plane stream owned by one Connections tracker.
-type Connection struct {
+// trackedConnection wraps a tracked data-plane stream owned by one Connections tracker.
+type trackedConnection struct {
 	net.Conn
 
 	owner    *Connections
-	identity ConnectionIdentity
+	identity connectionIdentity
 	done     chan struct{}
 	once     sync.Once
 }
 
-func (c *Connection) Identity() ConnectionIdentity {
+func (c *trackedConnection) Identity() connectionIdentity {
 	return c.identity
 }
 
-func (c *Connection) Done() <-chan struct{} {
+func (c *trackedConnection) Done() <-chan struct{} {
 	return c.done
 }
 
-func (c *Connection) BelongsTo(owner *Connections) bool {
+func (c *trackedConnection) BelongsTo(owner *Connections) bool {
 	return c.owner == owner
 }
 
-func (c *Connection) Close() error {
+func (c *trackedConnection) Close() error {
 	err := c.Conn.Close()
 	c.once.Do(func() {
 		close(c.done)
@@ -53,7 +53,7 @@ func (c *Connection) Close() error {
 	return err
 }
 
-func (c *Connection) CloseWrite() error {
+func (c *trackedConnection) CloseWrite() error {
 	if half, ok := c.Conn.(closeWriter); ok {
 		return half.CloseWrite()
 	}
@@ -67,7 +67,7 @@ type Connections struct {
 	mu             sync.Mutex
 	lifetime       *workflow.Lifetime
 	manualRecovery bool
-	bySandbox      map[string]map[*Connection]struct{}
+	bySandbox      map[string]map[*trackedConnection]struct{}
 }
 
 // NewConnections creates a process-local connection tracker bound to lifetime.
@@ -75,7 +75,7 @@ func NewConnections(lifetime *workflow.Lifetime, manualRecovery bool) *Connectio
 	return &Connections{
 		lifetime:       lifetime,
 		manualRecovery: manualRecovery,
-		bySandbox:      make(map[string]map[*Connection]struct{}),
+		bySandbox:      make(map[string]map[*trackedConnection]struct{}),
 	}
 }
 
@@ -86,31 +86,31 @@ func (c *Connections) Closing() bool {
 	return c.lifetime.Closing() || c.manualRecovery
 }
 
-// Track atomically verifies the lifetime barrier, acquires one lifetime hold
+// track atomically verifies the lifetime barrier, acquires one lifetime hold
 // for the connection's lease-enforcement goroutine, and registers conn under
 // identity. On failure conn is closed before returning.
-func (c *Connections) Track(conn net.Conn, identity ConnectionIdentity) (*Connection, error) {
+func (c *Connections) track(conn net.Conn, identity connectionIdentity) (*trackedConnection, error) {
 	c.mu.Lock()
 	if c.manualRecovery || !c.lifetime.Begin() {
 		c.mu.Unlock()
 		_ = conn.Close()
 		return nil, fmt.Errorf("%w: Haven is closing", errs.ErrConflict)
 	}
-	tracked := &Connection{
+	tracked := &trackedConnection{
 		Conn:     conn,
 		owner:    c,
 		identity: identity,
 		done:     make(chan struct{}),
 	}
 	if c.bySandbox[identity.SandboxID] == nil {
-		c.bySandbox[identity.SandboxID] = make(map[*Connection]struct{})
+		c.bySandbox[identity.SandboxID] = make(map[*trackedConnection]struct{})
 	}
 	c.bySandbox[identity.SandboxID][tracked] = struct{}{}
 	c.mu.Unlock()
 	return tracked, nil
 }
 
-func (c *Connections) remove(conn *Connection) {
+func (c *Connections) remove(conn *trackedConnection) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	set := c.bySandbox[conn.identity.SandboxID]
@@ -124,7 +124,7 @@ func (c *Connections) remove(conn *Connection) {
 // for sandboxID so revocation unregisters each socket without holding the lock.
 func (c *Connections) CloseSandboxConnections(sandboxID string) {
 	c.mu.Lock()
-	var snapshot []*Connection
+	var snapshot []*trackedConnection
 	for conn := range c.bySandbox[sandboxID] {
 		snapshot = append(snapshot, conn)
 	}
@@ -139,7 +139,7 @@ func (c *Connections) CloseSandboxConnections(sandboxID string) {
 // registered before the barrier.
 func (c *Connections) CloseAll() {
 	c.mu.Lock()
-	var snapshot []*Connection
+	var snapshot []*trackedConnection
 	for _, set := range c.bySandbox {
 		for conn := range set {
 			snapshot = append(snapshot, conn)

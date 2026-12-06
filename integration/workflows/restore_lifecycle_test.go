@@ -84,11 +84,11 @@ func TestHavenRestoreLeaseAndIncompleteProof(t *testing.T) {
 			return nil
 		})
 		clone := testfixture.AdmitCloneFixture(t, service, source.Result.SnapshotID, "clone")
-		if _, err := service.SnapshotDeletion.AdmitSnapshotDelete(context.Background(), machine.SnapshotDeleteRequest{
+		if _, err := service.SnapshotDeletion.Admit(context.Background(), machine.SnapshotDeleteRequest{
 			TenantID:   "tenant",
 			Key:        "delete-leased",
 			SnapshotID: source.Result.SnapshotID,
-		}); err == nil {
+		}, nil); err == nil {
 			t.Fatal("leased source snapshot admitted deletion")
 		}
 		if backend.Count("launch") != 1 {

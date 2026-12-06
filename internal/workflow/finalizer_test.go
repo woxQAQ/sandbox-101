@@ -37,7 +37,7 @@ func TestFinalizerApplyProjectsAfterAllTransitions(t *testing.T) {
 		"replaced",
 	} {
 		recordFinalizerAdmission(t, tx, id, initial)
-		if err := workflow.NewInTx(tx).MarkRunning(ctx, id); err != nil {
+		if err := workflow.NewRepositoryInTx(tx).MarkRunning(ctx, id); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -61,7 +61,7 @@ func TestFinalizerApplyProjectsAfterAllTransitions(t *testing.T) {
 	var projected []string
 	finalizer := workflow.NewFinalizer(func(ctx context.Context, readTx *sql.Tx, id string) (types.Operation, error) {
 		if len(projected) == 0 {
-			repo := workflow.NewInTx(readTx)
+			repo := workflow.NewRepositoryInTx(readTx)
 			for _, state := range want {
 				status, result, err := repo.StatusAndResult(ctx, state.ID)
 				if err != nil {
@@ -170,7 +170,7 @@ func TestFinalizerCompletesAdmissionInSameTransaction(t *testing.T) {
 				Kind: admission.ScopeKind,
 				ID:   admission.ScopeID,
 			}
-			state, found, err := workflow.New(db).FindByIdempotencyKey(ctx, scope, admission.Key, admission.Request)
+			state, found, err := workflow.NewRepository(db).FindByIdempotencyKey(ctx, scope, admission.Key, admission.Request)
 			if err != nil || !found || state.ID != admission.ID || state.Status != tc.status || !reflect.DeepEqual(state.Result, tc.result) {
 				t.Fatalf("idempotent lookup returned %+v, found=%t, err=%v", state, found, err)
 			}
@@ -196,7 +196,7 @@ func recordFinalizerAdmission(t *testing.T, tx *sql.Tx, id string, result workfl
 		}),
 		Result: result,
 	}
-	if err := workflow.NewInTx(tx).RecordAdmission(t.Context(), admission); err != nil {
+	if err := workflow.NewRepositoryInTx(tx).RecordAdmission(t.Context(), admission); err != nil {
 		t.Fatal(err)
 	}
 	return admission

@@ -12,12 +12,12 @@ import (
 	"time"
 
 	"github.com/woxQAQ/haven/internal/auth"
-	"github.com/woxQAQ/haven/internal/egress"
 	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
 	"github.com/woxQAQ/haven/internal/workflow"
+	"github.com/woxQAQ/haven/types"
 )
 
 func TestHavenPlainFailureKeepsDiagnosticOutsideFrozenResult(t *testing.T) {
@@ -43,7 +43,7 @@ func TestHavenPlainFailureKeepsDiagnosticOutsideFrozenResult(t *testing.T) {
 		Action: "claim",
 		Image:  testfixture.ColdImage,
 		Shape:  testfixture.ColdShape,
-		Policy: egress.Policy{
+		Policy: types.Policy{
 			Mode: "none",
 		},
 	})

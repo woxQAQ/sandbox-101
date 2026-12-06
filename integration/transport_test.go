@@ -33,7 +33,6 @@ import (
 	"github.com/woxQAQ/haven/internal/application"
 	"github.com/woxQAQ/haven/internal/auth"
 	"github.com/woxQAQ/haven/internal/dataplane"
-	"github.com/woxQAQ/haven/internal/egress"
 	"github.com/woxQAQ/haven/internal/fsutil"
 	"github.com/woxQAQ/haven/internal/loom/erofs"
 	"github.com/woxQAQ/haven/internal/loom/guest"
@@ -254,13 +253,14 @@ func TestRustRawForwardHalfClose(t *testing.T) {
 	if err != nil || ready.Error != "" || ready.EOF || ready.Params["ready"] != true {
 		t.Fatal("forward readiness", ready, err)
 	}
-	if _, err = conn.Write([]byte("opaque-stream")); err != nil {
+	raw := conn.RawConn()
+	if _, err = raw.Write([]byte("opaque-stream")); err != nil {
 		t.Fatal(err)
 	}
 	if err = conn.CloseWrite(); err != nil {
 		t.Fatal(err)
 	}
-	body, err := io.ReadAll(conn)
+	body, err := io.ReadAll(raw)
 	if err != nil || string(body) != "OPAQUE-STREAM-after-eof" {
 		t.Fatalf("half-close discarded reverse stream: %q %v", body, err)
 	}
@@ -340,7 +340,7 @@ func TestRustPreviewUsesRawForward(t *testing.T) {
 		Image:     fixtureImageDigest,
 		Shape:     fixtureShape,
 		AutoRenew: true,
-		Policy: egress.Policy{
+		Policy: types.Policy{
 			Mode: "none",
 		},
 	})
@@ -386,7 +386,7 @@ func TestRustPreviewUsesRawForward(t *testing.T) {
 	_, err = service.CommandAdmission.Execute(t.Context(), principal, "preview-reconfigure", workflow.Intent{
 		Action:    "configure",
 		SandboxID: otherID,
-		Policy: egress.Policy{
+		Policy: types.Policy{
 			Mode: "none",
 		},
 	})
@@ -855,7 +855,7 @@ func transportFixtureRoot(t *testing.T, longPath bool, guest guest.Agent) (*appl
 		Action: "claim",
 		Image:  image,
 		Shape:  fixtureShape,
-		Policy: egress.Policy{
+		Policy: types.Policy{
 			Mode: "none",
 		},
 	})

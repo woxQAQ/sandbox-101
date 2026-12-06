@@ -224,7 +224,7 @@ func (cd *CaptureDiscard) completeCaptureDiscard(step CaptureDiscardStep) error 
 		source := step.Input.Source
 		publication := source.Input.Snapshot
 		resource := source.Input.Source
-		operations := workflow.NewInTx(tx)
+		operations := workflow.NewRepositoryInTx(tx)
 		// The retired snapshot row is the only record of its capture peak, so the
 		// guarded delete below retires that charge in the same write.
 		if err = machine.DeleteSnapshotRecord(cd.ctx, tx, publication); err != nil {
@@ -245,7 +245,7 @@ func (cd *CaptureDiscard) completeCaptureDiscard(step CaptureDiscardStep) error 
 			Key:             source.OperationID + ":capture",
 			SourceOperation: source.OperationID,
 		}
-		count, err := CountCostHolders(cd.ctx, tx, staging)
+		count, err := countCostHolders(cd.ctx, tx, staging)
 		if err != nil || count != 0 {
 			return fmt.Errorf("capture discard cost custody changed: %v", err)
 		}
@@ -256,7 +256,7 @@ func (cd *CaptureDiscard) completeCaptureDiscard(step CaptureDiscardStep) error 
 			return err
 		}
 		for _, path := range captureDiscardPaths(step) {
-			if err = machine.RetireDeletionReceipt(cd.ctx, tx, path, step.OperationID, "capture_discard"); err != nil {
+			if err = machine.ClearDeletionClaim(cd.ctx, tx, step.OperationID, "capture_discard", path); err != nil {
 				return err
 			}
 		}

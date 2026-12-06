@@ -278,12 +278,12 @@ func exercisePublicRetry(t *testing.T, ctx context.Context, app *application.App
 		}
 		if phase == "before_restart" {
 			for _, invalid := range invalidFirst {
-				var failure types.ApiError
+				var failure types.APIError
 				post(t, tenantToken, invalid, http.StatusBadRequest, &failure)
 				if failure.Code != types.CodeInvalid {
 					t.Fatalf("rejected admission returned error code %q", failure.Code)
 				}
-				if _, err := workflow.New(app.State.Database()).OperationIDByTenantKey(ctx, "tenant", "retry-key"); !errors.Is(err, sql.ErrNoRows) {
+				if _, err := workflow.NewRepository(app.State.Database()).OperationIDByTenantKey(ctx, "tenant", "retry-key"); !errors.Is(err, sql.ErrNoRows) {
 					t.Fatalf("operation lookup after rejected admission returned %v, want no row", err)
 				}
 			}
@@ -312,7 +312,7 @@ func exercisePublicRetry(t *testing.T, ctx context.Context, app *application.App
 		t.Run(phase, func(t *testing.T) {
 			assertConflict := func(t *testing.T, token string, body types.Command) {
 				t.Helper()
-				var failure types.ApiError
+				var failure types.APIError
 				post(t, token, body, http.StatusConflict, &failure)
 				if failure.Code != types.CodeConflict {
 					t.Fatalf("public error code = %q, want %q", failure.Code, types.CodeConflict)

@@ -125,7 +125,7 @@ func (sb *Sandboxes) admitConfiguration(ctx context.Context, principal auth.Prin
 		prepared.Settings.PausedUntil = old.PausedUntil
 		var source machine.ResourceStep
 		if current.State == "paused" {
-			source, err = machine.LoadResourceStepInTx(ctx, tx, current.SourceOperation)
+			source, err = machine.LoadResourceStep(ctx, tx, current.SourceOperation)
 		} else {
 			// A capture can own a running VM across daemon restart. Rebinding must
 			// wait for that original owner before installing a configuration fence.
@@ -144,7 +144,7 @@ func (sb *Sandboxes) admitConfiguration(ctx context.Context, principal auth.Prin
 			}
 		}
 		frozen := workflow.CommandRequest(command)
-		operations := workflow.NewInTx(tx)
+		operations := workflow.NewRepositoryInTx(tx)
 		if existing, found, err := operations.FindByIdempotencyKey(ctx, workflow.Scope{
 			Kind: "tenant",
 			ID:   principal.TenantID,

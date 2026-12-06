@@ -67,7 +67,7 @@ func TestHavenGCDryRunAndSupplyCollection(t *testing.T) {
 	if _, err = os.Stat(unknown); err != nil {
 		t.Fatal("collector removed unknown entry", err)
 	}
-	if members, err := (supply.ResourceUsage{}).WarmMembers(ctx, service.State.Database()); err != nil || members != 0 {
+	if members, err := supply.WarmMembers(ctx, service.State.Database()); err != nil || members != 0 {
 		t.Fatal(members, err)
 	}
 }

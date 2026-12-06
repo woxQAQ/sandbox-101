@@ -39,7 +39,7 @@ func pausedReceipt(ctx context.Context, q *sql.Tx, current SandboxRecord, source
 		if status != "succeeded" {
 			return "", fmt.Errorf("%w: paused release link has no successful deletion", errs.ErrManualRecovery)
 		}
-		released, err := machine.LoadResourceStepInTx(ctx, q, childOp.ID)
+		released, err := machine.LoadResourceStep(ctx, q, childOp.ID)
 		if err != nil {
 			return "", err
 		}
@@ -51,7 +51,7 @@ func pausedReceipt(ctx context.Context, q *sql.Tx, current SandboxRecord, source
 	return "", fmt.Errorf("%w: paused sandbox lacks original successful VM deletion proof", errs.ErrManualRecovery)
 }
 
-func (l *Lifecycle) admitPausedRelease(ctx context.Context, admission *LifecycleAdmission) (workflow.State, error) {
+func (l *Lifecycle) admitPausedRelease(ctx context.Context, admission *lifecycleAdmission) (workflow.State, error) {
 	parent, input, upper := admission.Parent, admission.Input, admission.Upper
 	var empty workflow.State
 	if err := store.WithWriteTxIf(ctx, l.store.Database, l.admissionGate.Check, func(tx *sql.Tx) error {
@@ -73,7 +73,7 @@ func (l *Lifecycle) admitPausedRelease(ctx context.Context, admission *Lifecycle
 		if fence != input.PriorFence {
 			return fmt.Errorf("%w: paused release source fence changed", errs.ErrConflict)
 		}
-		source, err := machine.LoadResourceStepInTx(ctx, tx, input.Source.OperationID)
+		source, err := machine.LoadResourceStep(ctx, tx, input.Source.OperationID)
 		if err != nil {
 			return err
 		}
@@ -105,7 +105,7 @@ func (l *Lifecycle) admitPausedRelease(ctx context.Context, admission *Lifecycle
 		parent.Result.SnapshotID = current.SnapshotID
 		frozen := workflow.CommandRequest(input.Command)
 		payload := workflow.Encode(input)
-		operations := workflow.NewInTx(tx)
+		operations := workflow.NewRepositoryInTx(tx)
 		if err = operations.RecordAdmission(ctx, workflow.Admission{
 			ID:         parent.ID,
 			ScopeKind:  "tenant",
@@ -141,7 +141,7 @@ func (l *Lifecycle) admitPausedRelease(ctx context.Context, admission *Lifecycle
 		}
 		// Retiring the paused row's slot follows the tombstone above: no sandbox row
 		// and no release step answers for the charge any more.
-		if count, err := CountCostHolders(ctx, tx, slot); err != nil || count != 0 {
+		if count, err := countCostHolders(ctx, tx, slot); err != nil || count != 0 {
 			return fmt.Errorf("paused release slot custody changed: %v", err)
 		}
 		if err = tenant.RetireMatchingCost(ctx, tx, tenant.Cost{
@@ -216,7 +216,7 @@ func (l *Lifecycle) retireSupersededLifecycle(tx *sql.Tx, step LifecycleStep) ([
 	} else if prior.Input.Command.Action == "pause" && prior.State.Phase == "captured" {
 		sleepSnapshot = prior.State.SnapshotID
 	}
-	operations := workflow.NewInTx(tx)
+	operations := workflow.NewRepositoryInTx(tx)
 	if sleepSnapshot != "" {
 		source, err := l.proofs.Snapshots().LoadCapturePublicationInTx(l.ctx, tx, step.Input.OwnerTenantID, sleepSnapshot)
 		if err != nil {
@@ -279,7 +279,7 @@ func (l *Lifecycle) runReleaseCaptures(step LifecycleStep) error {
 	for _, ref := range step.Input.CaptureFailures {
 		role := "failed-capture:" + ref.OperationID
 		if _, _, lookup := machine.LoadChildOperation(l.ctx, l.store.Database, step.OperationID, role); errors.Is(lookup, sql.ErrNoRows) {
-			admission := &LifecycleAdmission{
+			admission := &lifecycleAdmission{
 				Proofs: l.proofs.Snapshots(),
 				Parent: workflow.State{
 					ID: step.OperationID,
@@ -307,7 +307,7 @@ func (l *Lifecycle) runReleaseCaptures(step LifecycleStep) error {
 		}
 	}
 	if _, _, lookup := machine.LoadChildOperation(l.ctx, l.store.Database, step.OperationID, "release"); errors.Is(lookup, sql.ErrNoRows) {
-		admission := &LifecycleAdmission{
+		admission := &lifecycleAdmission{
 			Proofs: l.proofs.Snapshots(),
 			Parent: workflow.State{
 				ID: step.OperationID,
@@ -328,7 +328,7 @@ func (l *Lifecycle) runReleaseCaptures(step LifecycleStep) error {
 	return nil
 }
 
-func (admission *LifecycleAdmission) ReleaseDestination(ctx context.Context, tx *sql.Tx, record SandboxRecord, source machine.ResourceStep) (*machine.QuotaDestination, bool, error) {
+func (admission *lifecycleAdmission) ReleaseDestination(ctx context.Context, tx *sql.Tx, record SandboxRecord, source machine.ResourceStep) (*machine.QuotaDestination, bool, error) {
 	if admission == nil {
 		return nil, false, nil
 	}

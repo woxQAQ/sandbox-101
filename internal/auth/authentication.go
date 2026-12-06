@@ -24,33 +24,33 @@ type CapabilityReader interface {
 	FindSandboxPrincipal(ctx context.Context, includeRetired bool, tokenDigest string) (Principal, error)
 }
 
-// Authentication resolves an administrator, tenant or sandbox capability. It has
+// Authenticator resolves an administrator, tenant or sandbox capability. It has
 // no workflow runner, runtime effects, transaction ownership or secret registry.
-type Authentication struct {
+type Authenticator struct {
 	adminToken string
 	tenants    TenantTokenReader
 	sandboxes  CapabilityReader
 }
 
-func NewAuthentication(adminToken string, tenants TenantTokenReader, sandboxes CapabilityReader) *Authentication {
-	return &Authentication{
+func NewAuthenticator(adminToken string, tenants TenantTokenReader, sandboxes CapabilityReader) *Authenticator {
+	return &Authenticator{
 		adminToken: adminToken,
 		tenants:    tenants,
 		sandboxes:  sandboxes,
 	}
 }
 
-func (a *Authentication) Authenticate(ctx context.Context, token string) (Principal, error) {
+func (a *Authenticator) Authenticate(ctx context.Context, token string) (Principal, error) {
 	return a.authenticate(ctx, token, false)
 }
 
 // AuthenticateOperation permits retired capabilities only for history lookup;
 // the operation use case must additionally enforce the original operation scope.
-func (a *Authentication) AuthenticateOperation(ctx context.Context, token string) (Principal, error) {
+func (a *Authenticator) AuthenticateOperation(ctx context.Context, token string) (Principal, error) {
 	return a.authenticate(ctx, token, true)
 }
 
-func (a *Authentication) authenticate(ctx context.Context, token string, includeRetired bool) (Principal, error) {
+func (a *Authenticator) authenticate(ctx context.Context, token string, includeRetired bool) (Principal, error) {
 	if token == "" {
 		return Principal{}, fmt.Errorf("%w: not found", errs.ErrNotFound)
 	}

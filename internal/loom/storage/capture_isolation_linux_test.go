@@ -270,7 +270,7 @@ func TestCaptureIsolationPublishedFilesAreIndependent(t *testing.T) {
 	if !ready {
 		t.Fatal("writer did not retain fd")
 	}
-	if err = MaterializeCapture(c, 128); err != nil {
+	if err = c.Materialize(128); err != nil {
 		t.Fatal(err)
 	}
 	src := filepath.Join(c.Path, "ch", "memory-ranges")
@@ -329,7 +329,7 @@ func TestCaptureIsolationRejectsNonregularArtifacts(t *testing.T) {
 			if out, err := cmd.CombinedOutput(); err != nil {
 				t.Fatalf("writer failed: %v %s", err, out)
 			}
-			if err := MaterializeCapture(c, 128); err == nil {
+			if err := c.Materialize(128); err == nil {
 				t.Fatal("accepted invalid artifact")
 			}
 		})

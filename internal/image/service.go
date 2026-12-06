@@ -14,7 +14,7 @@ import (
 	"github.com/woxQAQ/haven/types"
 )
 
-type ImageOptions struct {
+type Options struct {
 	SafetyBytes int64
 	Fault       func(string) error
 }
@@ -33,18 +33,18 @@ type Images struct {
 	nodeIdempotencyLocks *workflow.KeyedLocks[string]
 	importLocks          workflow.KeyedLocks[string]
 	cleanupLocks         workflow.KeyedLocks[string]
-	admissionGate        workflow.AdmissionGate
+	admissionGate        *workflow.AdmissionGate
 	dispatcher           *workflow.Dispatcher
 }
 
-type ImageDependencies struct {
+type Dependencies struct {
 	ImageArtifactsMu     *sync.Mutex
 	NodeIdempotencyLocks *workflow.KeyedLocks[string]
-	AdmissionGate        workflow.AdmissionGate
+	AdmissionGate        *workflow.AdmissionGate
 	Dispatcher           *workflow.Dispatcher
 }
 
-func NewImages(state *store.State, dependencies ImageDependencies, options ImageOptions) *Images {
+func NewImages(state *store.State, dependencies Dependencies, options Options) *Images {
 	return &Images{
 		database:       state.Database(),
 		directory:      state.Directory(),
@@ -112,12 +112,12 @@ func (i *Images) Resume(id string) (bool, error) {
 	return true, i.runImageImport(step)
 }
 
-func ValidateImageImport(ctx context.Context, database store.TransactionalDB, id string) error {
+func ValidateImport(ctx context.Context, database store.TransactionalDB, id string) error {
 	_, err := loadImageImport(ctx, database, id)
 	return err
 }
 
-func ValidateImageCleanup(ctx context.Context, database store.TransactionalDB, id string) error {
+func ValidateCleanup(ctx context.Context, database store.TransactionalDB, id string) error {
 	_, err := loadImageCleanup(ctx, database, id)
 	return err
 }
@@ -128,7 +128,7 @@ func (i *Images) CollectCandidate(ctx context.Context, principal auth.Principal,
 	if !principal.Root || principal.TenantID == "" || principal.SandboxID != "" {
 		return workflow.State{}, fmt.Errorf("%w: not found", errs.ErrNotFound)
 	}
-	request := ImageCleanupRequest{
+	request := CleanupRequest{
 		ImportOperationID: item.ID,
 	}
 	switch item.Kind {
@@ -140,7 +140,7 @@ func (i *Images) CollectCandidate(ctx context.Context, principal auth.Principal,
 		if workflow.Digest(workflow.Encode(record)) != item.Proof {
 			return workflow.State{}, fmt.Errorf("%w: GC frozen cache ownership changed", errs.ErrManualRecovery)
 		}
-		request = ImageCleanupRequest{
+		request = CleanupRequest{
 			CacheBuilder: item.CacheBuilder,
 			CacheDiffID:  item.CacheDiffID,
 		}

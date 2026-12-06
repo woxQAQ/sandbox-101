@@ -60,7 +60,7 @@ func TestWarmInventoryIsolatesPoolTuples(t *testing.T) {
 		{owner.TenantID, snapshot, 1},
 		{"tenant", "team:" + snapshot, 0},
 	} {
-		got, err := (supply.ResourceUsage{}).PoolSnapshotUsers(ctx, service.State.Database(), tc.tenant, tc.snapshot)
+		got, err := supply.PoolSnapshotUsers(ctx, service.State.Database(), tc.tenant, tc.snapshot)
 		if err != nil || got != tc.want {
 			t.Errorf("PoolSnapshotUsers(%q, %q) = %d, %v, want %d", tc.tenant, tc.snapshot, got, err, tc.want)
 		}

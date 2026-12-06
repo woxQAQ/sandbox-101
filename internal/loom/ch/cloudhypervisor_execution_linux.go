@@ -127,12 +127,12 @@ func (b *CloudHypervisor) Boot(ctx context.Context, r loomtypes.Resource, restor
 		if err = b.validateCOW(r); err != nil {
 			return err
 		}
-		if err = client.VMRestore(ctx, RestoreConfig{
+		if err = client.vmRestore(ctx, restoreConfig{
 			SourceURL:         "file:///restore",
 			Prefault:          false,
 			MemoryRestoreMode: "CopyOnWrite",
 			Resume:            false,
-			NetFDs: []RestoreNetFDs{
+			NetFDs: []restoreNetFDs{
 				{
 					ID:     "net0",
 					NumFDs: 1,
@@ -168,35 +168,35 @@ func (b *CloudHypervisor) Boot(ctx context.Context, r loomtypes.Resource, restor
 		cmdline += " " + dataParameter
 	}
 	if !obs.Configured {
-		if err = client.VMCreate(ctx, VMConfig{
-			CPUs: CPUsConfig{
+		if err = client.vmCreate(ctx, vmConfig{
+			CPUs: cpusConfig{
 				BootVCPUs: r.Config.Shape.VCPUs,
 				MaxVCPUs:  r.Config.Shape.VCPUs,
 			},
-			Memory: MemoryConfig{
+			Memory: memoryConfig{
 				Size:      r.Config.Shape.MemoryMiB << 20,
 				Shared:    false,
 				Hugepages: false,
 				Mergeable: false,
 			},
-			Payload: PayloadConfig{
+			Payload: payloadConfig{
 				Kernel:    "/boot/kernel",
 				Initramfs: "/boot/initramfs",
 				Cmdline:   cmdline,
 			},
 			Disks: cloudDisks(bindings, b.opts.DiskRateLimiter),
-			Vsock: VsockConfig{
+			Vsock: vsockConfig{
 				ID:     "vsock0",
 				CID:    3,
 				Socket: "/run/vsock",
 			},
-			Rng: RngConfig{
+			Rng: rngConfig{
 				Src: "/dev/urandom",
 			},
-			Console: ConsoleConfig{
+			Console: consoleConfig{
 				Mode: b.consoleMode(),
 			},
-			Serial: ConsoleConfig{
+			Serial: consoleConfig{
 				Mode: "Null",
 			},
 		}); err != nil {
@@ -209,14 +209,14 @@ func (b *CloudHypervisor) Boot(ctx context.Context, r loomtypes.Resource, restor
 	if err = b.arm(r); err != nil {
 		return err
 	}
-	return client.VMBoot(ctx)
+	return client.vmBoot(ctx)
 }
 
 // vm.create deliberately discards SCM_RIGHTS in the pinned CH API. Cold-add the
 // TAP before boot through vm.add-net, which accepts descriptors. Omitting mtu
 // avoids SIOCSIFMTU in the unprivileged VMM; the engine configured it beforehand.
-func (b *CloudHypervisor) ensureColdNetwork(ctx context.Context, client Client, tap *os.File) error {
-	info, err := client.VMInfo(ctx)
+func (b *CloudHypervisor) ensureColdNetwork(ctx context.Context, client chClient, tap *os.File) error {
+	info, err := client.vmInfo(ctx)
 	if err != nil {
 		return err
 	}
@@ -230,7 +230,7 @@ func (b *CloudHypervisor) ensureColdNetwork(ctx context.Context, client Client, 
 		}
 		return nil
 	}
-	return client.VMAddNet(ctx, NetConfig{
+	return client.vmAddNet(ctx, netConfig{
 		ID:          "net0",
 		MAC:         "02:00:00:00:00:02",
 		NumQueues:   2,
@@ -280,7 +280,7 @@ func (b *CloudHypervisor) validateCOW(r loomtypes.Resource) error {
 	}
 	// Only snapshots of this exact engine layout are accepted. Configuration
 	// checks supplement the published manifest's checksums and compatibility ID.
-	var disks []DiskConfig
+	var disks []diskConfig
 	if err := json.Unmarshal(cfg["disks"], &disks); err != nil {
 		return err
 	}
@@ -302,11 +302,11 @@ func (b *CloudHypervisor) validateCOW(r loomtypes.Resource) error {
 }
 
 func (b *CloudHypervisor) Pause(ctx context.Context, r loomtypes.Resource) error {
-	return b.client(r).VMPause(ctx)
+	return b.client(r).vmPause(ctx)
 }
 
 func (b *CloudHypervisor) Unpause(ctx context.Context, r loomtypes.Resource) error {
-	return b.client(r).VMResume(ctx)
+	return b.client(r).vmResume(ctx)
 }
 
 // PrepareCaptureWriter delegates only the pinned CH leaf, before source pause.
@@ -333,7 +333,7 @@ func (b *CloudHypervisor) Capture(ctx context.Context, r loomtypes.Resource, dst
 	if owner.Uid != b.opts.UID || owner.Gid != b.opts.GID || st.Mode().Perm() != 0o700 {
 		return errors.New("capture writer leaf was not prepared")
 	}
-	return b.client(r).VMSnapshot(ctx, SnapshotConfig{
+	return b.client(r).vmSnapshot(ctx, snapshotConfig{
 		DestinationURL: "file:///capture/" + filepath.ToSlash(rel),
 	})
 }

@@ -32,7 +32,7 @@ func (p *Plane) AdmitData(ctx context.Context, principal auth.Principal, id stri
 // streamAdmission pins the resource and configuration checked before dialing.
 type streamAdmission struct {
 	principal auth.Principal
-	identity  ConnectionIdentity
+	identity  connectionIdentity
 	resource  loomtypes.Resource
 }
 
@@ -78,7 +78,7 @@ func (p *Plane) admit(ctx context.Context, principal auth.Principal, id string, 
 	if err != nil {
 		return view, p.rejectNetwork(view, settings, err)
 	}
-	observation, err := p.opts.Backend.Inspect(ctx, source.Input.Resource)
+	observation, err := p.backend.Inspect(ctx, source.Input.Resource)
 	if err != nil {
 		return view, p.rejectNetwork(view, settings, err)
 	}
@@ -103,7 +103,7 @@ func (p *Plane) admit(ctx context.Context, principal auth.Principal, id string, 
 	}
 	unlock := p.sandboxConfigLocks.Lock(id)
 	defer unlock()
-	identity := ConnectionIdentity{
+	identity := connectionIdentity{
 		SandboxID:  id,
 		Instance:   view.Instance,
 		Generation: settings.Generation,
@@ -127,7 +127,7 @@ func (p *Plane) admit(ctx context.Context, principal auth.Principal, id string, 
 // finalAdmission verifies the original connection identity under the
 // configuration guard. Verification never renews a lease during socket handoff
 // or periodic connection enforcement.
-func (p *Plane) finalAdmission(ctx context.Context, principal auth.Principal, identity ConnectionIdentity) (types.Sandbox, sandbox.Settings, error) {
+func (p *Plane) finalAdmission(ctx context.Context, principal auth.Principal, identity connectionIdentity) (types.Sandbox, sandbox.Settings, error) {
 	id, instance, generation := identity.SandboxID, identity.Instance, identity.Generation
 	closed := p.lifetime.Closing() || p.store.ManualRecovery
 	if closed {
@@ -196,16 +196,16 @@ func (p *Plane) open(ctx context.Context, admission streamAdmission, port int) (
 		return nil, AdmissionError{err}
 	}
 	defer p.lifetime.End()
-	if p.opts.Guest == nil {
+	if p.guest == nil {
 		return nil, AdmissionError{fmt.Errorf("%w: guest workload effects unavailable", errs.ErrIncompatible)}
 	}
 	identity, principal := admission.identity, admission.principal
 	var conn net.Conn
 	var err error
 	if port == 0 {
-		conn, err = p.opts.Guest.Connect(ctx, admission.resource)
+		conn, err = p.guest.Connect(ctx, admission.resource)
 	} else {
-		conn, err = p.opts.Guest.Forward(ctx, admission.resource, port)
+		conn, err = p.guest.Forward(ctx, admission.resource, port)
 	}
 	if err != nil {
 		return nil, err
@@ -217,7 +217,7 @@ func (p *Plane) open(ctx context.Context, admission streamAdmission, port int) (
 		_ = conn.Close()
 		return nil, AdmissionError{err}
 	}
-	tracked, err := p.connections.Track(conn, identity)
+	tracked, err := p.connections.track(conn, identity)
 	unlock()
 	if err != nil {
 		return nil, AdmissionError{err}
@@ -246,7 +246,7 @@ func (p *Plane) Attach(ctx context.Context, principal auth.Principal, request Ha
 		return nil, err
 	}
 	defer p.lifetime.End()
-	up, ok := upstream.(*Connection)
+	up, ok := upstream.(*trackedConnection)
 	if !ok || !up.BelongsTo(p.connections) || up.Identity().SandboxID != id {
 		return nil, fmt.Errorf("%w: connection belongs to another admission", errs.ErrInvalid)
 	}
@@ -266,7 +266,7 @@ func (p *Plane) Attach(ctx context.Context, principal auth.Principal, request Ha
 	if err != nil {
 		return nil, err
 	}
-	tracked, err := p.connections.Track(conn, identity)
+	tracked, err := p.connections.track(conn, identity)
 	if err != nil {
 		return nil, err
 	}
@@ -288,7 +288,7 @@ func (p *Plane) Connect(ctx context.Context, principal auth.Principal, id string
 // enforceLease sleeps until the sandbox's lease deadline (capped at 5s for
 // periodic revalidation) instead of polling SQLite every 100ms per connection.
 // Immediate revocation on configure/pause/release/shutdown is pushed via Connections.
-func (p *Plane) enforceLease(conn *Connection, principal auth.Principal, deadline time.Time) {
+func (p *Plane) enforceLease(conn *trackedConnection, principal auth.Principal, deadline time.Time) {
 	identity := conn.Identity()
 	const maxCheckInterval = 5 * time.Second
 	for {

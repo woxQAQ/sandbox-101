@@ -68,8 +68,9 @@ func TestIPv4IntervalElementsCanonicalMerging(t *testing.T) {
 		t.Fatalf("unexpected /0 interval elements: %+v", allElems)
 	}
 
-	deniedElems, err := ipv4IntervalElements(loomtypes.DirectDeniedCIDRs)
-	if err != nil || len(deniedElems) < len(loomtypes.DirectDeniedCIDRs) {
+	deniedCIDRs := loomtypes.DirectDeniedCIDRs()
+	deniedElems, err := ipv4IntervalElements(deniedCIDRs)
+	if err != nil || len(deniedElems) < len(deniedCIDRs) {
 		t.Fatalf("unexpected denied interval encoding: len=%d err=%v", len(deniedElems), err)
 	}
 }

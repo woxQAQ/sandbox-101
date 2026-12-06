@@ -28,7 +28,7 @@ type CaptureDiscard struct {
 	faultPoint func(string) error
 }
 
-type CaptureDiscardDependencies struct {
+type captureDiscardDependencies struct {
 	machine.VMExecution
 
 	Lifetime  *workflow.Lifetime
@@ -36,7 +36,7 @@ type CaptureDiscardDependencies struct {
 	Inspector machine.InstanceInspector
 }
 
-func NewCaptureDiscard(state *store.State, dependencies CaptureDiscardDependencies, fault func(string) error) *CaptureDiscard {
+func newCaptureDiscard(state *store.State, dependencies captureDiscardDependencies, fault func(string) error) *CaptureDiscard {
 	return &CaptureDiscard{
 		store: state.Handle(),
 		ctx:   dependencies.Dispatcher.Context(),
@@ -195,13 +195,20 @@ func (cd *CaptureDiscard) captureDiscardProof(ctx context.Context, tx *sql.Tx, s
 	input, request := step.Input, step.Input.Request
 	snapshot := input.Source.Input.Snapshot
 	resource := input.Source.Input.Source
-	count, err := machine.MatchingCleanupCount(ctx, tx, "capture_discard:"+step.OperationID, step.OperationID, "snapshot", snapshot.ID, "pending", workflow.Digest(workflow.Encode(input)))
+	count, err := machine.MatchingCleanupCount(ctx, tx, machine.CleanupQuery{
+		ID:           "capture_discard:" + step.OperationID,
+		OperationID:  step.OperationID,
+		ResourceKind: "snapshot",
+		ResourceID:   snapshot.ID,
+		Status:       "pending",
+		WitnessHash:  workflow.Digest(workflow.Encode(input)),
+	})
 	if err != nil || count != 1 {
 		return fmt.Errorf("capture discard responsibility changed: %v", err)
 	}
 	// Decode the discard result independently; missing fields cannot inherit
 	// identity from the original failed capture result.
-	projection, err := workflow.NewInTx(tx).LoadProjectionSource(ctx, step.OperationID)
+	projection, err := workflow.NewRepositoryInTx(tx).LoadProjectionSource(ctx, step.OperationID)
 	if err != nil {
 		return err
 	}
@@ -233,7 +240,13 @@ func verifyCaptureDiscardCustody(ctx context.Context, tx *sql.Tx, step CaptureDi
 	if published || deleting != expected.Deleting || !reflect.DeepEqual(record, snapshot) {
 		return fmt.Errorf("capture discard unpublished catalog changed")
 	}
-	body, err := machine.CleanupBody(ctx, tx, "capture:"+source.OperationID, source.OperationID, "snapshot", snapshot.ID, expected.CleanupStatus)
+	body, err := machine.CleanupBody(ctx, tx, machine.CleanupQuery{
+		ID:           "capture:" + source.OperationID,
+		OperationID:  source.OperationID,
+		ResourceKind: "snapshot",
+		ResourceID:   snapshot.ID,
+		Status:       expected.CleanupStatus,
+	})
 	if err != nil {
 		return err
 	}
@@ -260,7 +273,7 @@ func verifyCaptureDiscardCustody(ctx context.Context, tx *sql.Tx, step CaptureDi
 			})
 		}, 1},
 		{func() (int64, error) {
-			return CountCostHolders(ctx, tx, tenant.CostIdentity{
+			return countCostHolders(ctx, tx, tenant.CostIdentity{
 				TenantID:        request.TenantID,
 				Kind:            "pending_storage",
 				Key:             source.OperationID + ":capture",

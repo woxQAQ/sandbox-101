@@ -66,7 +66,7 @@ var canonicalStepSpecs = map[string]stepSpec{
 	},
 	"capture": {
 		priority: 1,
-		validate: loadStepTx(machine.LoadCapture),
+		validate: loadStep(machine.LoadCapture),
 		resume: func(app *App, id string) (bool, error) {
 			return app.Captures.Resume(id)
 		},
@@ -94,35 +94,35 @@ var canonicalStepSpecs = map[string]stepSpec{
 	},
 	"warm_claim": {
 		priority: 1,
-		validate: loadStepTx(supply.LoadWarmClaim),
+		validate: supply.ValidateWarmClaim,
 		resume: func(app *App, id string) (bool, error) {
 			return app.WarmClaims.Resume(id)
 		},
 	},
 	"supply_cleanup": {
 		priority: 1,
-		validate: loadStep(supply.LoadSupplyCleanup),
+		validate: loadStep(supply.LoadCleanup),
 		resume: func(app *App, id string) (bool, error) {
 			return app.SupplyCleanup.Resume(id)
 		},
 	},
 	"image_import": {
 		priority: 1,
-		validate: image.ValidateImageImport,
+		validate: image.ValidateImport,
 		resume: func(app *App, id string) (bool, error) {
 			return app.Images.Resume(id)
 		},
 	},
 	"image_cleanup": {
 		priority: 1,
-		validate: image.ValidateImageCleanup,
+		validate: image.ValidateCleanup,
 		resume: func(app *App, id string) (bool, error) {
 			return app.Images.Resume(id)
 		},
 	},
 	"gc": {
 		priority: 1,
-		validate: loadStepTx(gc.Load),
+		validate: gc.Validate,
 		resume: func(app *App, id string) (bool, error) {
 			return app.GC.Resume(id)
 		},
@@ -164,8 +164,8 @@ var canonicalStepSpecs = map[string]stepSpec{
 	},
 }
 
-// StoreValidation supplies the read-only proof checks for store entrypoints.
-func StoreValidation() store.Validation {
+// storeValidation supplies the read-only proof checks for store entrypoints.
+func storeValidation() store.Validation {
 	return store.Validation{
 		Publications: func(ctx context.Context, database *sql.DB) error {
 			return workflow.ValidateHistory(ctx, database)
@@ -178,7 +178,7 @@ func validateWorkflows(ctx context.Context, database *sql.DB, origin store.Origi
 	if err := sandbox.ValidatePendingForkLinks(ctx, database); err != nil {
 		return err
 	}
-	entries, err := workflow.New(database).RecoverySteps(ctx)
+	entries, err := workflow.NewRepository(database).RecoverySteps(ctx)
 	if err != nil {
 		return err
 	}

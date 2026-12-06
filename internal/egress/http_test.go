@@ -14,11 +14,13 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/woxQAQ/haven/types"
 )
 
 func TestHTTPSAuditFailureBlocksDialAndRecoveryAllowsNextRequest(t *testing.T) {
 	var available, persisted atomic.Bool
-	var dials, requests, injections, legacyCalls atomic.Int32
+	var dials, requests, injections atomic.Int32
 	up := httptest.NewTLSServer(
 		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			requests.Add(1)
@@ -44,9 +46,6 @@ func TestHTTPSAuditFailureBlocksDialAndRecoveryAllowsNextRequest(t *testing.T) {
 			}
 			return dial(ctx, network, address)
 		},
-		Audit: func(AuditEvent) {
-			legacyCalls.Add(1)
-		},
 		AuditRecord: func(event AuditEvent) error {
 			if event.Action != "inject" {
 				return nil
@@ -58,7 +57,7 @@ func TestHTTPSAuditFailureBlocksDialAndRecoveryAllowsNextRequest(t *testing.T) {
 			persisted.Store(true)
 			return nil
 		},
-	}, Policy{
+	}, types.Policy{
 		Mode: "proxy",
 	}, map[string]Secret{
 		"explicit": {
@@ -108,9 +107,6 @@ func TestHTTPSAuditFailureBlocksDialAndRecoveryAllowsNextRequest(t *testing.T) {
 			injections.Load(),
 		)
 	}
-	if legacyCalls.Load() != 0 {
-		t.Fatal("AuditRecord unexpectedly fell back to Audit")
-	}
 }
 
 func TestHTTPProxyAndHostValidation(t *testing.T) {
@@ -129,7 +125,7 @@ func TestHTTPProxyAndHostValidation(t *testing.T) {
 		Options{
 			DialContext: targetDialer(up.Listener.Addr().String(), &dials),
 		},
-		Policy{
+		types.Policy{
 			Mode: "proxy",
 			AllowedHosts: []string{
 				"example.com",
@@ -172,7 +168,7 @@ func TestCONNECTRejectsPlaintextSNIAndInnerHostMismatch(t *testing.T) {
 				return nil, errors.New("should not dial")
 			},
 		},
-		Policy{
+		types.Policy{
 			Mode: "proxy",
 		},
 		nil,
@@ -255,7 +251,7 @@ func TestCONNECTRejectsPlaintextSNIAndInnerHostMismatch(t *testing.T) {
 }
 
 func TestRevokeClosesHijackedCONNECT(t *testing.T) {
-	m, b := newTestManager(t, Options{}, Policy{
+	m, b := newTestManager(t, Options{}, types.Policy{
 		Mode: "proxy",
 	}, nil)
 	conn := connectTunnel(t, b.HTTPPath, "example.com:443")

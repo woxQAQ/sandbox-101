@@ -40,7 +40,7 @@ type guestCommand struct {
 
 func guestControl(ctx context.Context, resource loomtypes.Resource, port int, command guestCommand) (map[string]any, error) {
 	method, params := command.Method, command.Params
-	result, err := Control(ctx, Socket(resource), port, ControlRequest{
+	result, err := control(ctx, Socket(resource), port, controlRequest{
 		ID:     requestID("rpc-"),
 		Method: method,
 		Params: params,
@@ -72,7 +72,7 @@ func guestControl(ctx context.Context, resource loomtypes.Resource, port int, co
 }
 
 func (Client) Info(ctx context.Context, resource loomtypes.Resource) error {
-	result, err := guestControl(ctx, resource, PortWorkload, guestCommand{
+	result, err := guestControl(ctx, resource, portWorkload, guestCommand{
 		Method: "info",
 		Params: map[string]any{},
 	})
@@ -90,7 +90,7 @@ func (Client) Activate(ctx context.Context, resource loomtypes.Resource, activat
 	for key, value := range activation.Env {
 		env[key] = value
 	}
-	_, err := guestControl(ctx, resource, PortAdmin, guestCommand{
+	_, err := guestControl(ctx, resource, portAdmin, guestCommand{
 		Method: "activate",
 		Params: map[string]any{
 			"sandbox_id":     activation.SandboxID,
@@ -105,7 +105,7 @@ func (Client) Activate(ctx context.Context, resource loomtypes.Resource, activat
 }
 
 func (Client) PrepareTemplate(ctx context.Context, resource loomtypes.Resource) error {
-	result, err := guestControl(ctx, resource, PortAdmin, guestCommand{
+	result, err := guestControl(ctx, resource, portAdmin, guestCommand{
 		Method: "prepare_template",
 		Params: map[string]any{},
 	})
@@ -122,7 +122,7 @@ func (Client) Exec(ctx context.Context, resource loomtypes.Resource, key, comman
 	if key == "" {
 		return fmt.Errorf("%w: warmup requires explicit exec identity", errs.ErrInvalid)
 	}
-	result, err := guestControl(ctx, resource, PortWorkload, guestCommand{
+	result, err := guestControl(ctx, resource, portWorkload, guestCommand{
 		Method: "exec",
 		Params: map[string]any{
 			"exec_key": key,
@@ -149,7 +149,7 @@ func (Client) Exec(ctx context.Context, resource loomtypes.Resource, key, comman
 }
 
 func (Client) Connect(ctx context.Context, resource loomtypes.Resource) (net.Conn, error) {
-	return Dial(ctx, Socket(resource), PortWorkload)
+	return dial(ctx, Socket(resource), portWorkload)
 }
 
 func (client Client) Forward(ctx context.Context, resource loomtypes.Resource, port int) (net.Conn, error) {

@@ -14,19 +14,19 @@ import (
 )
 
 const (
-	// Version stays zero while changes are folded into the unpublished baseline.
-	Version        = 0
-	ApplicationID  = 0x4841564e
+	// schemaVersion stays zero while changes are folded into the unpublished baseline.
+	schemaVersion  = 0
+	applicationID  = 0x4841564e
 	migrationTable = "goose_db_version"
 )
 
 //go:embed migrations/000000_baseline.up.sql
 var baselineSQL string
 
-// Migrate installs the development baseline under the caller's writer lock.
+// migrate installs the development baseline under the caller's writer lock.
 // The application ID distinguishes initialized stores from empty SQLite files,
 // both of which have user_version zero.
-func Migrate(ctx context.Context, db *sql.DB, initialize func(*sql.Tx) error) error {
+func migrate(ctx context.Context, db *sql.DB, initialize func(*sql.Tx) error) error {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -44,7 +44,7 @@ func Migrate(ctx context.Context, db *sql.DB, initialize func(*sql.Tx) error) er
 	switch {
 	case application == 0 && current == 0:
 		// An empty database enters initialization below.
-	case application == ApplicationID && current == Version:
+	case application == applicationID && current == schemaVersion:
 		return validateBaseline(ctx, tx)
 	default:
 		return fmt.Errorf("unsupported store migration origin: application=%d version=%d", application, current)
@@ -71,10 +71,10 @@ func installBaseline(ctx context.Context, db DBTX) error {
 	if _, err := db.ExecContext(ctx, baselineSQL); err != nil {
 		return err
 	}
-	if _, err := db.ExecContext(ctx, fmt.Sprintf("PRAGMA application_id=%d", ApplicationID)); err != nil {
+	if _, err := db.ExecContext(ctx, fmt.Sprintf("PRAGMA application_id=%d", applicationID)); err != nil {
 		return err
 	}
-	if _, err := db.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version=%d", Version)); err != nil {
+	if _, err := db.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version=%d", schemaVersion)); err != nil {
 		return err
 	}
 	journal, err := database.NewStore(database.DialectSQLite3, migrationTable)
@@ -85,7 +85,7 @@ func installBaseline(ctx context.Context, db DBTX) error {
 		return err
 	}
 	if err := journal.Insert(ctx, db, database.InsertRequest{
-		Version: Version,
+		Version: schemaVersion,
 	}); err != nil {
 		return err
 	}
@@ -149,7 +149,7 @@ func validateBaseline(ctx context.Context, query DBTX) error {
 	if err != nil {
 		return fmt.Errorf("read goose migration history: %w", err)
 	}
-	if len(history) != 1 || history[0].Version != Version || !history[0].IsApplied {
+	if len(history) != 1 || history[0].Version != schemaVersion || !history[0].IsApplied {
 		return errors.New("expected one applied Goose baseline migration")
 	}
 	return nil

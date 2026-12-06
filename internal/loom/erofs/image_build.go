@@ -70,5 +70,5 @@ func publishLayerCache(state, stage string, cached LayerCache) (LayerCache, erro
 			return cached, err
 		}
 	}
-	return LoadLayerCache(state, cached.Builder, cached.DiffID)
+	return loadLayerCache(state, cached.Builder, cached.DiffID)
 }

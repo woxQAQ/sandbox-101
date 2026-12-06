@@ -110,7 +110,7 @@ func (b *binding) serveTunnel(client net.Conn, initialReader *bufio.Reader, conn
 func (b *binding) tunnelTLSConfig(t tunnel) (*tls.Config, error) {
 	cert, err := b.manager.certs.get(t.host)
 	if err != nil {
-		return nil, ErrDenied
+		return nil, errDenied
 	}
 	return &tls.Config{
 		MinVersion: tls.VersionTLS12,
@@ -127,7 +127,7 @@ func (b *binding) tunnelTLSConfig(t tunnel) (*tls.Config, error) {
 				sni, err = t.host, nil
 			}
 			if err != nil || sni != t.host || b.ctx.Err() != nil {
-				return nil, ErrDenied
+				return nil, errDenied
 			}
 			return nil, nil
 		},

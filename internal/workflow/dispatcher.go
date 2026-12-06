@@ -4,17 +4,12 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"fmt"
 	"sync"
 	"time"
 
 	"github.com/woxQAQ/haven/internal/errs"
 	"github.com/woxQAQ/haven/internal/store"
 )
-
-// ResumeFunc resumes one frozen workflow operation and reports whether this
-// handler recognized and handled the operation.
-type ResumeFunc func(operationID string) (handled bool, err error)
 
 // Dispatcher routes operation IDs onto the shared Workers pool using one bound
 // router function. Services inject a Dispatcher instead of duplicating local
@@ -34,21 +29,6 @@ func NewDispatcher(workers *Workers, manualRecovery bool, route func(operationID
 		manualRecovery: manualRecovery,
 		route:          route,
 	}
-}
-
-// NewResumeDispatcher adapts a single ResumeFunc into a standalone Dispatcher
-// for package-scoped fixtures and single-service tests.
-func NewResumeDispatcher(workers *Workers, manualRecovery bool, label string, resume ResumeFunc) *Dispatcher {
-	return NewDispatcher(workers, manualRecovery, func(id string) error {
-		handled, err := resume(id)
-		if err != nil {
-			return err
-		}
-		if !handled {
-			return fmt.Errorf("%s operation lacks matching immutable step", label)
-		}
-		return nil
-	})
 }
 
 // Bind installs the application's workflow router before startup reconciliation.
@@ -89,8 +69,8 @@ const (
 	retryMaxBackoff  = 30 * time.Second
 )
 
-// BackoffDelay computes bounded exponential backoff for the 1-indexed failure attempt.
-func BackoffDelay(attempts int64) time.Duration {
+// backoffDelay computes bounded exponential backoff for the 1-indexed failure attempt.
+func backoffDelay(attempts int64) time.Duration {
 	if attempts <= 1 {
 		return retryBaseBackoff
 	}
@@ -111,12 +91,12 @@ func RecordRetryBackoff(ctx context.Context, db store.TransactionalDB, operation
 		return
 	}
 	_ = store.WithWriteTx(ctx, db, func(tx *sql.Tx) error {
-		repo := NewInTx(tx)
+		repo := NewRepositoryInTx(tx)
 		attempts, err := repo.MaxUnfinishedStepAttempts(ctx, operationID)
 		if err != nil || attempts < 0 {
 			return nil
 		}
-		next := time.Now().UTC().Add(BackoffDelay(attempts + 1)).Format("2006-01-02T15:04:05.000Z")
+		next := time.Now().UTC().Add(backoffDelay(attempts + 1)).Format("2006-01-02T15:04:05.000Z")
 		return repo.RecordOperationBackoff(ctx, operationID, next)
 	})
 }

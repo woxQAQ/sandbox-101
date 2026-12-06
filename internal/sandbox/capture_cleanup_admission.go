@@ -22,7 +22,7 @@ func (cc *CaptureCleanup) Admit(ctx context.Context, request CaptureCleanupReque
 	var accepted, conflictState workflow.State
 	replayed := false
 	err := store.WithWriteTxIf(ctx, cc.store.Database, cc.admissionGate.Check, func(tx *sql.Tx) error {
-		if existing, found, err := workflow.NewInTx(tx).FindByIdempotencyKey(ctx, workflow.Scope{
+		if existing, found, err := workflow.NewRepositoryInTx(tx).FindByIdempotencyKey(ctx, workflow.Scope{
 			Kind: "tenant",
 			ID:   request.TenantID,
 		}, request.Key, frozen); found || err != nil {
@@ -34,14 +34,14 @@ func (cc *CaptureCleanup) Admit(ctx context.Context, request CaptureCleanupReque
 			replayed = true
 			return nil
 		}
-		capture, err := machine.LoadCaptureInTx(ctx, tx, request.CaptureOperationID)
+		capture, err := machine.LoadCapture(ctx, tx, request.CaptureOperationID)
 		if err != nil {
 			return err
 		}
 		if err = machine.AllocationCleanupFence(ctx, tx, capture.SourceVMID(), parent); err != nil {
 			return err
 		}
-		if authority, ok := parent.(CaptureCleanupParentAuthority); ok {
+		if authority, ok := parent.(captureCleanupParentAuthority); ok {
 			if err = authority.VerifyCaptureCleanup(ctx, tx, capture, request.StopOperationID); err != nil {
 				return err
 			}
@@ -60,17 +60,18 @@ func (cc *CaptureCleanup) Admit(ctx context.Context, request CaptureCleanupReque
 		}); err != nil {
 			return err
 		}
-		source, err := machine.LoadResourceStepInTx(ctx, tx, capture.Input.Source.OperationID)
+		source, err := machine.LoadResourceStep(ctx, tx, capture.Input.Source.OperationID)
 		if err != nil {
 			return err
 		}
 		if !reflect.DeepEqual(source, capture.Input.Source) {
 			return fmt.Errorf("%w: raw capture source history changed", errs.ErrConflict)
 		}
-		currentMachine, instance, owner, err := machine.LoadVMInTx(ctx, tx, source)
+		currentVM, err := machine.LoadVM(ctx, tx, source)
 		if err != nil {
 			return err
 		}
+		currentMachine, instance, owner := currentVM.Record, currentVM.Instance, currentVM.Owner
 		if owner != "" || instance != source.State.Witness || currentMachine.Deleting || currentMachine.AgentReady || !currentMachine.Verified {
 			return fmt.Errorf("%w: raw capture source is not stopped and unowned", errs.ErrConflict)
 		}
@@ -81,7 +82,7 @@ func (cc *CaptureCleanup) Admit(ctx context.Context, request CaptureCleanupReque
 		if sandboxRecord.SourceOperation != source.OperationID || sandboxRecord.Instance != source.State.Witness || sandboxRecord.VMID != source.Candidate {
 			return fmt.Errorf("%w: raw capture source ownership changed", errs.ErrConflict)
 		}
-		operations := workflow.NewInTx(tx)
+		operations := workflow.NewRepositoryInTx(tx)
 		state := workflow.State{
 			ID:     workflow.NewID("op-"),
 			Key:    request.Key,
@@ -92,7 +93,7 @@ func (cc *CaptureCleanup) Admit(ctx context.Context, request CaptureCleanupReque
 				SnapshotID: capture.Input.Snapshot.ID,
 			},
 		}
-		input := captureCleanupInput{
+		input := CaptureCleanupInput{
 			Request: request,
 			Capture: capture,
 			Stop:    stopped,
@@ -131,7 +132,14 @@ func (cc *CaptureCleanup) Admit(ctx context.Context, request CaptureCleanupReque
 		if err = machine.TransferPendingCleanupResource(ctx, tx, "capture:"+capture.OperationID, capture.OperationID, "capture", source.Candidate); err != nil {
 			return err
 		}
-		if err = machine.InsertCleanupIntent(ctx, tx, "raw:"+state.ID, "capture_raw", source.Candidate, workflow.Digest(payload), state.ID, "capture_cleanup"); err != nil {
+		if err = machine.InsertCleanupIntent(ctx, tx, machine.CleanupIntent{
+			ID:           "raw:" + state.ID,
+			ResourceKind: "capture_raw",
+			ResourceID:   source.Candidate,
+			WitnessHash:  workflow.Digest(payload),
+			OperationID:  state.ID,
+			StepKey:      "capture_cleanup",
+		}); err != nil {
 			return err
 		}
 		if err = machine.ClaimStopped(ctx, tx, source.Candidate, source.State.Witness, state.ID); err != nil {
@@ -156,9 +164,9 @@ func (cc *CaptureCleanup) Admit(ctx context.Context, request CaptureCleanupReque
 	return accepted, nil
 }
 
-// CaptureCleanupParentAuthority verifies a frozen rollback's raw capture and
+// captureCleanupParentAuthority verifies a frozen rollback's raw capture and
 // original stop child before resource cleanup admission. It performs no effects.
-type CaptureCleanupParentAuthority interface {
+type captureCleanupParentAuthority interface {
 	// VerifyCaptureCleanup checks the parent's authority over this capture and stop in the caller's transaction.
 	VerifyCaptureCleanup(ctx context.Context, tx *sql.Tx, capture machine.CaptureStep, stopOperationID string) error
 }

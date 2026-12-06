@@ -42,15 +42,15 @@ type Repository struct {
 	queries  *dbgen.Queries
 }
 
-func New(db store.TransactionalDB) *Repository {
+func NewRepository(db store.TransactionalDB) *Repository {
 	return &Repository{
 		database: db,
 		queries:  dbgen.New(db),
 	}
 }
 
-// NewInTx binds operations to the transaction owned by the caller.
-func NewInTx(tx *sql.Tx) *Repository {
+// NewRepositoryInTx binds operations to the transaction owned by the caller.
+func NewRepositoryInTx(tx *sql.Tx) *Repository {
 	return &Repository{
 		queries: dbgen.New(tx),
 	}

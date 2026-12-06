@@ -3,6 +3,53 @@ package types
 
 import "time"
 
+// Command actions identify the public business intents accepted by Haven.
+const (
+	ActionClaim            = "claim"
+	ActionConfigure        = "configure"
+	ActionRenew            = "renew"
+	ActionCheckpoint       = "checkpoint"
+	ActionCheckpointDelete = "checkpoint_delete"
+	ActionDeleteCheckpoint = "delete_checkpoint"
+	ActionPause            = "pause"
+	ActionResume           = "resume"
+	ActionRollback         = "rollback"
+	ActionRelease          = "release"
+	ActionFork             = "fork"
+	ActionBuild            = "build"
+	ActionRefill           = "refill"
+)
+
+// Policy modes select the sandbox outbound network model.
+const (
+	PolicyModeNone   = "none"
+	PolicyModeProxy  = "proxy"
+	PolicyModeDirect = "direct"
+)
+
+// Lease expiration actions choose what happens when a running sandbox lease expires.
+const (
+	OnExpirePause = "pause"
+	OnExpireKill  = "kill"
+)
+
+// Sandbox states describe the tenant-visible lifecycle of a logical sandbox.
+const (
+	StateProvisioning = "provisioning"
+	StateRunning      = "running"
+	StatePaused       = "paused"
+	StateReleased     = "released"
+	StateFailed       = "failed"
+)
+
+// Operation statuses describe the durable lifecycle of an admitted operation.
+const (
+	StatusPending   = "pending"
+	StatusRunning   = "running"
+	StatusSucceeded = "succeeded"
+	StatusFailed    = "failed"
+)
+
 // Shape fixes the CPU, RAM and writable-disk capacity of a template or sandbox.
 // Memory and disk sizes use MiB (1 << 20 bytes).
 type Shape struct {
@@ -132,11 +179,8 @@ type Operation struct {
 	Status         string    `json:"status"` // pending, running, succeeded or failed.
 	Step           string    `json:"step"`   // Public progress label, not a resource cleanup proof.
 	SnapshotID     string    `json:"snapshot_id,omitempty"`
-	OwnedSnapshot  bool      `json:"owned_snapshot,omitempty"`
-	ReservedMiB    int64     `json:"reserved_mib,omitempty"`
-	SourceInstance string    `json:"source_instance,omitempty"`
 	Result         Result    `json:"result"`
-	Error          *ApiError `json:"error,omitempty"` // Added by the HTTP adapter; never stored in a publication.
+	Error          *APIError `json:"error,omitempty"` // Added by the HTTP adapter; never stored in a publication.
 	CreatedAt      time.Time `json:"created_at"`
 	FinishedAt     time.Time `json:"finished_at"` // Zero until a terminal state commits.
 }

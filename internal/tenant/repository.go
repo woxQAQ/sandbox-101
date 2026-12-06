@@ -12,12 +12,12 @@ import (
 )
 
 // Repository reads and writes tenant token digests and admission limits through
-// the database or transaction supplied to New.
+// the database or transaction supplied to NewRepository.
 type Repository struct {
 	queries *dbgen.Queries
 }
 
-func New(db store.DBTX) *Repository {
+func NewRepository(db store.DBTX) *Repository {
 	return &Repository{
 		queries: dbgen.New(db),
 	}

@@ -10,12 +10,9 @@ import (
 	"github.com/woxQAQ/haven/internal/workflow"
 )
 
-// SystemConfig freezes runtime backends, limits, and process-local identities
-// used across the sandbox domain.
+// SystemConfig freezes limits and process-local identities used across the
+// sandbox domain.
 type SystemConfig struct {
-	Backend   loomtypes.Backend
-	Guest     ActivationGuest
-	Egress    EgressBindings
 	CAPEM     string
 	Epoch     string
 	Capacity  ProvisionCapacity
@@ -24,16 +21,19 @@ type SystemConfig struct {
 	Fault     func(string) error
 }
 
-// SystemDependencies supplies the shared runtime primitives and cross-domain
-// collaborators required to assemble the sandbox subsystem.
+// SystemDependencies supplies the runtime backends, shared execution primitives,
+// and cross-domain collaborators required to assemble the sandbox subsystem.
 type SystemDependencies struct {
+	Backend                loomtypes.Backend
+	Guest                  ActivationGuest
+	Egress                 EgressBindings
 	Runtime                *workflow.Runtime
 	VMExecution            machine.VMExecution
 	SandboxLifecycleLocks  *workflow.KeyedLocks[string]
 	SandboxConfigLocks     *workflow.KeyedLocks[string]
 	TenantIdempotencyLocks *workflow.IdempotencyLocks
 	Connections            ConnectionRevoker
-	Authentication         *auth.Authentication
+	Authentication         *auth.Authenticator
 	SnapshotProofs         machine.SnapshotProofs
 	DirectPolicies         *machine.DirectPolicies
 	DirectBindings         *DirectBindings
@@ -63,6 +63,8 @@ type System struct {
 	CommandAdmission *CommandAdmission
 
 	state          *store.State
+	backend        loomtypes.Backend
+	guest          ActivationGuest
 	shared         Shared
 	snapshotProofs machine.SnapshotProofs
 	resourceProofs ResourceProofs
@@ -74,8 +76,8 @@ type System struct {
 func NewSystem(state *store.State, deps SystemDependencies, cfg SystemConfig) *System {
 	rt := deps.Runtime
 	db := state.Database()
-	resourceProofs := NewResourceProofs(deps.SnapshotProofs)
-	admissionPolicy := NewAdmissionPolicy(cfg.MaxTTL, state.Credentials())
+	resourceProofs := newResourceProofs(deps.SnapshotProofs)
+	admissionPolicy := newAdmissionPolicy(cfg.MaxTTL, state.Credentials())
 	directBindings := deps.DirectBindings
 	if directBindings == nil {
 		directBindings = NewDirectBindings(db, deps.DirectPolicies)
@@ -90,55 +92,55 @@ func NewSystem(state *store.State, deps SystemDependencies, cfg SystemConfig) *S
 		DirectPolicies:         deps.DirectPolicies,
 		ChildOperations:        deps.ChildOperations,
 	}
-	captureCleanup := NewCaptureCleanup(state, CaptureCleanupDependencies{
+	captureCleanup := newCaptureCleanup(state, captureCleanupDependencies{
 		VMExecution:   deps.VMExecution,
 		AdmissionGate: rt.AdmissionGate,
-		Inspector:     cfg.Backend,
+		Inspector:     deps.Backend,
 	}, cfg.Fault)
-	captureDiscard := NewCaptureDiscard(state, CaptureDiscardDependencies{
+	captureDiscard := newCaptureDiscard(state, captureDiscardDependencies{
 		VMExecution: deps.VMExecution,
 		Lifetime:    rt.Lifetime,
 		Proofs:      resourceProofs,
-		Inspector:   cfg.Backend,
+		Inspector:   deps.Backend,
 	}, cfg.Fault)
-	captures := NewCaptures(state, CapturesDependencies{
+	captures := newCaptures(state, capturesDependencies{
 		VMExecution: deps.VMExecution,
 		Lifetime:    rt.Lifetime,
-		Backend:     cfg.Backend,
-	}, CapturesOptions{
+		Backend:     deps.Backend,
+	}, capturesOptions{
 		SafetyBytes: cfg.Capacity.SafetyBytes,
 		Fault:       cfg.Fault,
 	})
-	stops := NewVMStops(state, VMStopsDependencies{
+	stops := newVMStops(state, vmStopsDependencies{
 		VMExecution: deps.VMExecution,
 		Lifetime:    rt.Lifetime,
 		Proofs:      resourceProofs,
-		Backend:     cfg.Backend,
+		Backend:     deps.Backend,
 	}, cfg.Fault)
-	vmReclamation := NewVMReclamation(state, VMReclamationDependencies{
+	vmReclamation := newVMReclamation(state, vmReclamationDependencies{
 		VMExecution: deps.VMExecution,
 		Lifetime:    rt.Lifetime,
 		Proofs:      resourceProofs,
-		Backend:     cfg.Backend,
+		Backend:     deps.Backend,
 		Finalizer:   rt.Finalizer,
 		WarmCustody: deps.WarmCustody,
 	}, cfg.Fault)
-	activations := NewActivations(state, ActivationDependencies{
+	activations := newActivations(state, activationDependencies{
 		VMGuards:           deps.VMExecution.VMGuards,
 		SandboxConfigLocks: deps.SandboxConfigLocks,
 		Lifetime:           rt.Lifetime,
 		Proofs:             resourceProofs,
 		Finalizer:          rt.Finalizer,
 		WarmCustody:        deps.WarmCustody,
-	}, ActivationOptions{
-		Backend: cfg.Backend,
-		Guest:   cfg.Guest,
-		Egress:  cfg.Egress,
+	}, activationOptions{
+		Backend: deps.Backend,
+		Guest:   deps.Guest,
+		Egress:  deps.Egress,
 		CAPEM:   cfg.CAPEM,
 		Epoch:   cfg.Epoch,
 		Fault:   cfg.Fault,
 	})
-	provisioning := NewProvisioner(state, ProvisionDependencies{
+	provisioning := newProvisioner(state, provisionDependencies{
 		VMGuards:       deps.VMExecution.VMGuards,
 		Lifetime:       rt.Lifetime,
 		AdmissionGate:  rt.AdmissionGate,
@@ -149,12 +151,12 @@ func NewSystem(state *store.State, deps SystemDependencies, cfg SystemConfig) *S
 		DirectPolicies: deps.DirectPolicies,
 		Finalizer:      rt.Finalizer,
 		WarmCustody:    deps.WarmCustody,
-	}, ProvisionOptions{
-		Backend:  cfg.Backend,
+	}, provisionOptions{
+		Backend:  deps.Backend,
 		Capacity: cfg.Capacity,
 		Fault:    cfg.Fault,
 	})
-	lifecycle := NewLifecycle(state, LifecycleDependencies{
+	lifecycle := newLifecycle(state, lifecycleDependencies{
 		Shared:         shared,
 		Proofs:         resourceProofs,
 		Activations:    activations,
@@ -165,30 +167,30 @@ func NewSystem(state *store.State, deps SystemDependencies, cfg SystemConfig) *S
 		VMReclamation:  vmReclamation,
 		CaptureDiscard: captureDiscard,
 		CaptureCleanup: captureCleanup,
-	}, LifecycleOptions{
-		Backend:   cfg.Backend,
+	}, lifecycleOptions{
+		Backend:   deps.Backend,
 		MaxTTL:    cfg.MaxTTL,
 		PausedTTL: cfg.PausedTTL,
 		Fault:     cfg.Fault,
 	})
-	forks := NewForks(state, ForkDependencies{
+	forks := newForks(state, forkDependencies{
 		Shared:        shared,
 		Proofs:        deps.SnapshotProofs,
 		Provisioning:  provisioning,
 		Captures:      captures,
 		VMReclamation: vmReclamation,
 		Lifecycle:     lifecycle,
-	}, ForkOptions{
-		Backend:  cfg.Backend,
-		Guest:    cfg.Guest,
+	}, forkOptions{
+		Backend:  deps.Backend,
+		Guest:    deps.Guest,
 		Capacity: cfg.Capacity,
 		Fault:    cfg.Fault,
 	})
 	return &System{
 		Catalog:         NewCatalog(db),
 		AdmissionPolicy: admissionPolicy,
-		Credentials:     NewCredentials(state.Credentials(), rt.AdmissionGate, rt.Lifetime, DefaultMaxTenantCredentialVersions),
-		OperationViews:  NewOperationViews(db, rt.Monitor, deps.Authentication, state.Credentials()),
+		Credentials:     newCredentials(state.Credentials(), rt.AdmissionGate, rt.Lifetime, DefaultMaxTenantCredentialVersions),
+		OperationViews:  newOperationViews(db, rt.Monitor, deps.Authentication, state.Credentials()),
 		DirectBindings:  directBindings,
 		CaptureCleanup:  captureCleanup,
 		CaptureDiscard:  captureDiscard,
@@ -200,6 +202,8 @@ func NewSystem(state *store.State, deps SystemDependencies, cfg SystemConfig) *S
 		Lifecycle:       lifecycle,
 		Forks:           forks,
 		state:           state,
+		backend:         deps.Backend,
+		guest:           deps.Guest,
 		shared:          shared,
 		snapshotProofs:  deps.SnapshotProofs,
 		resourceProofs:  resourceProofs,
@@ -210,17 +214,17 @@ func NewSystem(state *store.State, deps SystemDependencies, cfg SystemConfig) *S
 // AttachSupply completes Sandboxes and CommandAdmission once the supply layer
 // has been constructed on top of this System.
 func (s *System) AttachSupply(warmClaims WarmClaimer, supply SupplyAdmitter) {
-	s.Sandboxes = NewSandboxes(s.state, SandboxDependencies{
+	s.Sandboxes = newSandboxes(s.state, sandboxDependencies{
 		Shared:         s.shared,
-		Backend:        s.cfg.Backend,
-		Guest:          s.cfg.Guest,
+		Backend:        s.backend,
+		Guest:          s.guest,
 		Fault:          s.cfg.Fault,
 		SnapshotProofs: s.snapshotProofs,
 		Activations:    s.Activations,
 		WarmClaims:     warmClaims,
 		Provisioning:   s.Provisioning,
 	})
-	s.CommandAdmission = NewCommandAdmission(s.Sandboxes, s.Lifecycle, supply, s.Forks, s.shared.Runtime.Monitor)
+	s.CommandAdmission = newCommandAdmission(s.Sandboxes, s.Lifecycle, supply, s.Forks, s.shared.Runtime.Monitor)
 }
 
 // Shared exposes the shared guards and collaborators constructed for this System.

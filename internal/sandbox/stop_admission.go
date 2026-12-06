@@ -19,7 +19,7 @@ func (s *Stops) AdmitStop(ctx context.Context, request StopRequest) (workflow.St
 
 func (s *Stops) AdmitForParent(ctx context.Context, request StopRequest, parent machine.ResourceParent) (workflow.State, error) {
 	lifecycle, stopping := "", false
-	if authority, ok := parent.(machine.StopParentAuthority); ok {
+	if authority, ok := parent.(stopParentAuthority); ok {
 		lifecycle, stopping = authority.StoppingOperation()
 	}
 	var empty workflow.State
@@ -38,7 +38,7 @@ func (s *Stops) AdmitForParent(ctx context.Context, request StopRequest, parent 
 		}
 		return nil
 	}, func(tx *sql.Tx) error {
-		if existing, found, err := workflow.NewInTx(tx).FindByIdempotencyKey(ctx, workflow.Scope{
+		if existing, found, err := workflow.NewRepositoryInTx(tx).FindByIdempotencyKey(ctx, workflow.Scope{
 			Kind: "tenant",
 			ID:   request.TenantID,
 		}, request.Key, frozen); found || err != nil {
@@ -60,7 +60,7 @@ func (s *Stops) AdmitForParent(ctx context.Context, request StopRequest, parent 
 		if (sandboxRecord.State != "provisioning" && (!stopping || sandboxRecord.State != "running")) || sandboxRecord.Instance != request.ExpectedInstance {
 			return fmt.Errorf("stop requires undelivered current sandbox instance")
 		}
-		source, err := machine.LoadResourceStepInTx(ctx, tx, sandboxRecord.SourceOperation)
+		source, err := machine.LoadResourceStep(ctx, tx, sandboxRecord.SourceOperation)
 		if err != nil {
 			return err
 		}
@@ -70,14 +70,15 @@ func (s *Stops) AdmitForParent(ctx context.Context, request StopRequest, parent 
 		if _, err = s.proofs.GenerationHistory(ctx, tx, source); err != nil {
 			return err
 		}
-		currentMachine, instance, owner, err := machine.LoadVMInTx(ctx, tx, source)
+		currentVM, err := machine.LoadVM(ctx, tx, source)
 		if err != nil {
 			return err
 		}
+		currentMachine, instance, owner := currentVM.Record, currentVM.Instance, currentVM.Owner
 		if owner != "" || instance != request.ExpectedInstance || !currentMachine.Verified || !currentMachine.AgentReady || currentMachine.Deleting {
 			return fmt.Errorf("stop current ownership changed")
 		}
-		operations := workflow.NewInTx(tx)
+		operations := workflow.NewRepositoryInTx(tx)
 		state := workflow.State{
 			ID:     workflow.NewID("op-"),
 			Key:    request.Key,

@@ -19,7 +19,7 @@ func rawCandidates(ctx context.Context, tx *sql.Tx) ([]types.GCItem, []types.GCI
 	}
 	var candidates, deferred []types.GCItem
 	for _, id := range ids {
-		capture, err := machine.LoadCaptureInTx(ctx, tx, id)
+		capture, err := machine.LoadCapture(ctx, tx, id)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -27,7 +27,7 @@ func rawCandidates(ctx context.Context, tx *sql.Tx) ([]types.GCItem, []types.GCI
 			continue
 		}
 		source := capture.Input.Source
-		current, err := machine.LoadOwnershipInTx(ctx, tx, source.Candidate)
+		current, err := machine.LoadOwnership(ctx, tx, source.Candidate)
 		if errors.Is(err, sql.ErrNoRows) {
 			deferred = append(deferred, types.GCItem{
 				Kind:   "raw_capture",

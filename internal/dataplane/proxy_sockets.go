@@ -16,7 +16,7 @@ type ProxySockets struct {
 	backend machine.InstanceInspector
 }
 
-func NewProxySockets(state *store.State, ctx context.Context, backend machine.InstanceInspector) *ProxySockets {
+func NewProxySockets(ctx context.Context, state *store.State, backend machine.InstanceInspector) *ProxySockets {
 	return &ProxySockets{
 		ctx:     ctx,
 		catalog: sandbox.NewCatalog(state.Database()),

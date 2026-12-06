@@ -15,16 +15,13 @@ import (
 	"sync"
 
 	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
+	"github.com/woxQAQ/haven/internal/machine"
 	"github.com/woxQAQ/haven/internal/sandbox"
 	"github.com/woxQAQ/haven/internal/store"
 	"github.com/woxQAQ/haven/internal/workflow"
 )
 
-type PlaneBackend interface {
-	// Inspect observes the identified instance and reports uncertainty as an error.
-	Inspect(ctx context.Context, resource loomtypes.Resource) (loomtypes.Observation, error)
-}
-
+// PlaneGuest opens raw Workload portal streams to an admitted guest instance.
 type PlaneGuest interface {
 	// Connect opens a raw Workload stream to the admitted instance. The caller owns the connection.
 	Connect(ctx context.Context, resource loomtypes.Resource) (net.Conn, error)
@@ -33,12 +30,12 @@ type PlaneGuest interface {
 }
 
 type PlaneOptions struct {
-	Backend PlaneBackend
-	Guest   PlaneGuest
-	Epoch   string
+	Epoch string
 }
 
 type PlaneDependencies struct {
+	Backend               machine.InstanceInspector
+	Guest                 PlaneGuest
 	SandboxLifecycleLocks *workflow.KeyedLocks[string]
 	SandboxConfigLocks    *workflow.KeyedLocks[string]
 	Lifetime              *workflow.Lifetime
@@ -70,7 +67,8 @@ type Plane struct {
 	lifecycle        *sandbox.Lifecycle
 	operationMonitor *workflow.Monitor
 	activations      *sandbox.Activations
-	opts             PlaneOptions
+	backend          machine.InstanceInspector
+	guest            PlaneGuest
 }
 
 func NewPlane(state *store.State, dependencies PlaneDependencies, options PlaneOptions) *Plane {
@@ -89,7 +87,8 @@ func NewPlane(state *store.State, dependencies PlaneDependencies, options PlaneO
 		lifecycle:             dependencies.Lifecycle,
 		operationMonitor:      dependencies.OperationMonitor,
 		activations:           dependencies.Activations,
-		opts:                  options,
+		backend:               dependencies.Backend,
+		guest:                 dependencies.Guest,
 	}
 }
 

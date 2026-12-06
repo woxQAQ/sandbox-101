@@ -5,7 +5,6 @@ import (
 	"testing"
 
 	"github.com/woxQAQ/haven/internal/auth"
-	"github.com/woxQAQ/haven/internal/egress"
 	"github.com/woxQAQ/haven/internal/errs"
 	"github.com/woxQAQ/haven/internal/sandbox"
 	"github.com/woxQAQ/haven/internal/store"
@@ -13,6 +12,7 @@ import (
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
 	"github.com/woxQAQ/haven/internal/workflow"
+	"github.com/woxQAQ/haven/types"
 )
 
 func TestHavenForkCapturedForecastRejectsPersistedBranchLink(t *testing.T) {
@@ -25,7 +25,7 @@ func TestHavenForkCapturedForecastRejectsPersistedBranchLink(t *testing.T) {
 	}
 	source := (testfixture.SandboxClaims{
 		App: app,
-	}).Claim(t, "source", nil, egress.Policy{
+	}).Claim(t, "source", nil, types.Policy{
 		Mode: "none",
 	})
 	faults.Set(func(point string) error {

@@ -44,7 +44,7 @@ func TestRefillRetryIdentity(t *testing.T) {
 	if rejected, err := app.Supply.AdmitRefill(ctx, tenant, "refill", withCreds); !errors.Is(err, errs.ErrInvalid) || rejected.ID != "" {
 		t.Fatalf("first invalid refill returned %q, %v", rejected.ID, err)
 	}
-	if _, err := workflow.New(app.State.Database()).OperationIDByTenantKey(ctx, tenant.TenantID, "refill"); !errors.Is(err, sql.ErrNoRows) {
+	if _, err := workflow.NewRepository(app.State.Database()).OperationIDByTenantKey(ctx, tenant.TenantID, "refill"); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatalf("lookup after rejection returned %v, want no row", err)
 	}
 	accepted, err := app.CommandAdmission.Execute(ctx, tenant, "refill", refill)
@@ -90,7 +90,7 @@ func TestRefillRechecksPublicationBeforeQuotaAdmission(t *testing.T) {
 	if !errors.Is(err, errs.ErrNotFound) || refill.ID != "" {
 		t.Fatalf("refill after unpublication = %q, %v; want no operation and not found", refill.ID, err)
 	}
-	if id, err := workflow.New(db).OperationIDByTenantKey(ctx, tenant.TenantID, "refill"); !errors.Is(err, sql.ErrNoRows) {
+	if id, err := workflow.NewRepository(db).OperationIDByTenantKey(ctx, tenant.TenantID, "refill"); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatalf("unexpected refill history: %q, %v", id, err)
 	}
 	if got := runtime.Count("launch"); got != launches {

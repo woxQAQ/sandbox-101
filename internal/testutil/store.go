@@ -9,16 +9,18 @@ import (
 	"testing"
 )
 
-type storeFileSnapshot struct {
+// StoreFileSnapshot records the mode, inode, content digest, and symlink target
+// of one entry under a store directory for before/after equality checks.
+type StoreFileSnapshot struct {
 	Mode  fs.FileMode
 	Inode uint64
 	Hash  [32]byte
 	Link  string
 }
 
-func StoreSnapshot(t *testing.T, directory string) map[string]storeFileSnapshot {
+func StoreSnapshot(t *testing.T, directory string) map[string]StoreFileSnapshot {
 	t.Helper()
-	files := map[string]storeFileSnapshot{}
+	files := map[string]StoreFileSnapshot{}
 	if err := filepath.WalkDir(directory, func(path string, entry os.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -27,7 +29,7 @@ func StoreSnapshot(t *testing.T, directory string) map[string]storeFileSnapshot 
 		if err != nil {
 			return err
 		}
-		value := storeFileSnapshot{
+		value := StoreFileSnapshot{
 			Mode:  info.Mode(),
 			Inode: info.Sys().(*syscall.Stat_t).Ino,
 		}

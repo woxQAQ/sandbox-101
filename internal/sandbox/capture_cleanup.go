@@ -18,20 +18,20 @@ type CaptureCleanup struct {
 	store         store.Handle
 	ctx           context.Context
 	steps         machine.VMSteps[CaptureCleanupStep]
-	admissionGate workflow.AdmissionGate
+	admissionGate *workflow.AdmissionGate
 	dispatcher    *workflow.Dispatcher
 	inspector     machine.InstanceInspector
 	faultPoint    func(string) error
 }
 
-type CaptureCleanupDependencies struct {
+type captureCleanupDependencies struct {
 	machine.VMExecution
 
-	AdmissionGate workflow.AdmissionGate
+	AdmissionGate *workflow.AdmissionGate
 	Inspector     machine.InstanceInspector
 }
 
-func NewCaptureCleanup(state *store.State, dependencies CaptureCleanupDependencies, fault func(string) error) *CaptureCleanup {
+func newCaptureCleanup(state *store.State, dependencies captureCleanupDependencies, fault func(string) error) *CaptureCleanup {
 	return &CaptureCleanup{
 		store: state.Handle(),
 		ctx:   dependencies.Dispatcher.Context(),
@@ -78,7 +78,7 @@ type (
 		CaptureOperationID string `json:"capture_operation_id"`
 		StopOperationID    string `json:"stop_operation_id"`
 	}
-	captureCleanupInput struct {
+	CaptureCleanupInput struct {
 		Request CaptureCleanupRequest
 		Capture machine.CaptureStep
 		Stop    StopStep
@@ -88,7 +88,7 @@ type (
 		Hash        string
 		Status      string
 		Phase       string
-		Input       captureCleanupInput
+		Input       CaptureCleanupInput
 	}
 )
 

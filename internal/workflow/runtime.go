@@ -12,7 +12,7 @@ import (
 type Runtime struct {
 	Lifetime      *Lifetime
 	Workers       *Workers
-	AdmissionGate AdmissionGate
+	AdmissionGate *AdmissionGate
 	Dispatcher    *Dispatcher
 	Monitor       *Monitor
 	Finalizer     *Finalizer
@@ -38,6 +38,6 @@ func NewRuntime(parent context.Context, db *store.Database, manualRecovery bool,
 		Dispatcher:    dispatcher,
 		Monitor:       monitor,
 		Finalizer:     NewFinalizer(readView),
-		RetryIdentity: NewRetryIdentity(New(db), monitor),
+		RetryIdentity: newRetryIdentity(NewRepository(db), monitor),
 	}
 }

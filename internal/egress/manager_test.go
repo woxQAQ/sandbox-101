@@ -18,6 +18,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/woxQAQ/haven/types"
 )
 
 func TestConnectionBudgetAndRevoke(t *testing.T) {
@@ -34,7 +36,7 @@ func TestConnectionBudgetAndRevoke(t *testing.T) {
 		Options{
 			DialContext: targetDialer(up.Listener.Addr().String(), nil),
 		},
-		Policy{
+		types.Policy{
 			Mode:           "proxy",
 			MaxConnections: 1,
 		},
@@ -94,7 +96,7 @@ func TestModesActivationAndExistingPaths(t *testing.T) {
 			SandboxID: mode + "id",
 			TenantID:  "t",
 			VSockPath: "/tmp/not-used",
-		}, Policy{
+		}, types.Policy{
 			Mode: mode,
 		}, nil); err == nil {
 			t.Errorf("accepted mode %q", mode)
@@ -106,7 +108,7 @@ func TestModesActivationAndExistingPaths(t *testing.T) {
 		SandboxID: "none",
 		TenantID:  "t",
 		VSockPath: base,
-	}, Policy{
+	}, types.Policy{
 		Mode: "none",
 	}, nil); err != nil {
 		t.Fatal(err)
@@ -121,7 +123,7 @@ func TestModesActivationAndExistingPaths(t *testing.T) {
 		SandboxID: "relay",
 		TenantID:  "t",
 		VSockPath: base,
-	}, Policy{
+	}, types.Policy{
 		Mode: "proxy",
 	}, nil); err == nil {
 		t.Fatal("overwrote existing path")
@@ -136,7 +138,7 @@ func TestModesActivationAndExistingPaths(t *testing.T) {
 	var verified, removed atomic.Bool
 	direct, err := New(
 		Options{
-			BindVerifiedDirect: func(context.Context, Binding, Policy) (func() error, error) {
+			BindVerifiedDirect: func(context.Context, Binding, types.Policy) (func() error, error) {
 				verified.Store(true)
 				return func() error {
 					removed.Store(true)
@@ -153,7 +155,7 @@ func TestModesActivationAndExistingPaths(t *testing.T) {
 		SandboxID: "direct",
 		TenantID:  "t",
 		VSockPath: base,
-	}, Policy{
+	}, types.Policy{
 		Mode: "direct",
 	}, nil); err != nil {
 		t.Fatal(err)
@@ -190,7 +192,7 @@ func TestPolicyIsCopiedAndBindContextIsInstallationOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer os.RemoveAll(dir)
-	p := Policy{
+	p := types.Policy{
 		Mode: "proxy",
 		AllowedHosts: []string{
 			"example.com",
@@ -225,7 +227,7 @@ func TestPolicyIsCopiedAndBindContextIsInstallationOnly(t *testing.T) {
 		SandboxID: "s2",
 		TenantID:  "t",
 		VSockPath: filepath.Join(dir, "vsock"),
-	}, p, nil); !errors.Is(err, ErrClosed) {
+	}, p, nil); !errors.Is(err, errClosed) {
 		t.Fatalf("closed manager accepted binding: %v", err)
 	}
 }
@@ -259,7 +261,7 @@ func targetDialer(target string, count *atomic.Int32) func(context.Context, stri
 	}
 }
 
-func newTestManager(t *testing.T, opts Options, p Policy, secrets map[string]Secret) (*Manager, Binding) {
+func newTestManager(t *testing.T, opts Options, p types.Policy, secrets map[string]Secret) (*Manager, Binding) {
 	t.Helper()
 	dir, err := os.MkdirTemp("", "egress-")
 	if err != nil {
@@ -271,8 +273,10 @@ func newTestManager(t *testing.T, opts Options, p Policy, secrets map[string]Sec
 	if opts.Resolver == nil {
 		opts.Resolver = publicResolver()
 	}
-	if len(secrets) != 0 && opts.Audit == nil && opts.AuditRecord == nil {
-		opts.Audit = func(AuditEvent) {}
+	if len(secrets) != 0 && opts.AuditRecord == nil {
+		opts.AuditRecord = func(AuditEvent) error {
+			return nil
+		}
 	}
 	m, err := New(opts)
 	if err != nil {

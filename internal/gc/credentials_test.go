@@ -11,7 +11,6 @@ import (
 
 	"github.com/woxQAQ/haven/internal/application"
 	"github.com/woxQAQ/haven/internal/auth"
-	"github.com/woxQAQ/haven/internal/egress"
 	"github.com/woxQAQ/haven/internal/errs"
 	"github.com/woxQAQ/haven/internal/sandbox"
 	"github.com/woxQAQ/haven/internal/store"
@@ -50,7 +49,7 @@ func TestGCCredentialSecretsLifecycle(t *testing.T) {
 	// 1. Active sandbox referencing a credential version.
 	activeClaim := (testfixture.SandboxClaims{
 		App: service,
-	}).VersionedClaim(t, "active-claim", nil, entry("fixture-active"), egress.Policy{
+	}).VersionedClaim(t, "active-claim", nil, entry("fixture-active"), types.Policy{
 		Mode: "proxy",
 	})
 	activeSettings, err := sandbox.LoadSettings(ctx, service.State.Database(), activeClaim.Result.SandboxID)
@@ -76,7 +75,7 @@ func TestGCCredentialSecretsLifecycle(t *testing.T) {
 		Shape:              testfixture.ColdShape,
 		TTLSeconds:         60,
 		CredentialsVersion: pendingVer,
-		Policy: egress.Policy{
+		Policy: types.Policy{
 			Mode: "proxy",
 		},
 	}); !errors.Is(err, errs.ErrInterrupted) || pendingOp.ID == "" {

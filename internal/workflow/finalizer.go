@@ -74,7 +74,7 @@ func NewFinalizer(readView ReadPublicationView) *Finalizer {
 // Apply records all live-to-terminal transitions before freezing eligible views
 // in the supplied order. The caller must roll back tx on any error.
 func (f *Finalizer) Apply(ctx context.Context, tx *sql.Tx, transitions ...Transition) error {
-	repository := NewInTx(tx)
+	repository := NewRepositoryInTx(tx)
 	for _, change := range transitions {
 		var err error
 		switch change.kind {
@@ -103,7 +103,7 @@ func (f *Finalizer) freeze(ctx context.Context, tx *sql.Tx, operationID string) 
 	if f == nil || f.readView == nil {
 		return errors.New("publication view reader is required")
 	}
-	eligible, err := NewInTx(tx).PublicationEligible(ctx, operationID)
+	eligible, err := NewRepositoryInTx(tx).PublicationEligible(ctx, operationID)
 	if err != nil || !eligible {
 		return err
 	}

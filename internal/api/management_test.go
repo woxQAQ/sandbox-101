@@ -37,7 +37,7 @@ func TestManagementWaitForFailedImport(t *testing.T) {
 		req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/manage", bytes.NewReader(body))
 		recorder := httptest.NewRecorder()
 		api.NewManagement(services).ServeHTTP(recorder, req)
-		var failure types.ApiError
+		var failure types.APIError
 		if err := json.Unmarshal(recorder.Body.Bytes(), &failure); err != nil {
 			t.Fatal(err)
 		}

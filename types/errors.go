@@ -1,8 +1,8 @@
 package types
 
-// ApiError is the sanitized HTTP failure payload used by responses and operation views.
+// APIError is the sanitized HTTP failure payload used by responses and operation views.
 // It carries wire data only; dependency causes remain at the host boundary.
-type ApiError struct {
+type APIError struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
 }

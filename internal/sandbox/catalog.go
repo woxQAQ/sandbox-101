@@ -51,11 +51,11 @@ func ownedRecord(ctx context.Context, query store.DBTX, principal auth.Principal
 
 func (c *Catalog) Get(ctx context.Context, principal auth.Principal, id string) (types.Sandbox, error) {
 	return store.WithReadTx(ctx, c.database, func(tx *sql.Tx) (types.Sandbox, error) {
-		return LoadSandboxViewInTx(ctx, tx, principal, id)
+		return loadSandboxViewInTx(ctx, tx, principal, id)
 	})
 }
 
-func LoadSandboxViewInTx(ctx context.Context, tx *sql.Tx, principal auth.Principal, id string) (types.Sandbox, error) {
+func loadSandboxViewInTx(ctx context.Context, tx *sql.Tx, principal auth.Principal, id string) (types.Sandbox, error) {
 	record, err := ownedRecord(ctx, tx, principal, id)
 	if err != nil {
 		return types.Sandbox{}, err

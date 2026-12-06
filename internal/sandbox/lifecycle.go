@@ -17,19 +17,19 @@ import (
 	"github.com/woxQAQ/haven/internal/workflow"
 )
 
-type LifecycleBackend interface {
+type lifecycleBackend interface {
 	// ValidateHostConfig validates the requested VM configuration against this host.
 	ValidateHostConfig(ctx context.Context, config loomtypes.Config) error
 }
 
-type LifecycleOptions struct {
-	Backend   LifecycleBackend
+type lifecycleOptions struct {
+	Backend   lifecycleBackend
 	MaxTTL    time.Duration
 	PausedTTL time.Duration
 	Fault     func(string) error
 }
 
-type LifecycleDependencies struct {
+type lifecycleDependencies struct {
 	Shared
 
 	Proofs         ResourceProofs
@@ -49,7 +49,7 @@ type LifecycleDependencies struct {
 type Lifecycle struct {
 	store                  store.Handle
 	ctx                    context.Context
-	admissionGate          workflow.AdmissionGate
+	admissionGate          *workflow.AdmissionGate
 	tenantIdempotencyLocks *workflow.IdempotencyLocks
 	sandboxConfigLocks     *workflow.KeyedLocks[string]
 	sandboxLifecycleLocks  *workflow.KeyedLocks[string]
@@ -69,11 +69,11 @@ type Lifecycle struct {
 	captureCleanup         *CaptureCleanup
 	directPolicies         *machine.DirectPolicies
 	childOperations        *machine.ChildOperations
-	opts                   LifecycleOptions
+	opts                   lifecycleOptions
 	finalizer              *workflow.Finalizer
 }
 
-func NewLifecycle(state *store.State, dependencies LifecycleDependencies, options LifecycleOptions) *Lifecycle {
+func newLifecycle(state *store.State, dependencies lifecycleDependencies, options lifecycleOptions) *Lifecycle {
 	rt := dependencies.Runtime
 	warmCustody := dependencies.WarmCustody
 	if warmCustody == nil && dependencies.Activations != nil {

@@ -70,13 +70,7 @@ func (step CaptureStep) SourceVMID() string {
 	return step.Input.Source.Candidate
 }
 
-func LoadCapture(ctx context.Context, query store.TransactionalDB, operationID string) (CaptureStep, error) {
-	return store.WithReadTx(ctx, query, func(tx *sql.Tx) (CaptureStep, error) {
-		return LoadCaptureInTx(ctx, tx, operationID)
-	})
-}
-
-func LoadCaptureInTx(ctx context.Context, query *sql.Tx, operationID string) (CaptureStep, error) {
+func LoadCapture(ctx context.Context, query store.DBTX, operationID string) (CaptureStep, error) {
 	step := CaptureStep{
 		OperationID: operationID,
 	}
@@ -144,7 +138,7 @@ func FailedCaptureReferencesInTx(ctx context.Context, database *sql.Tx, source R
 	}
 	var refs []workflow.StepInputRef
 	for _, id := range ids {
-		capture, err := LoadCaptureInTx(ctx, database, id)
+		capture, err := LoadCapture(ctx, database, id)
 		if err != nil {
 			return nil, err
 		}
@@ -177,7 +171,7 @@ func PendingPublishedCapturesInTx(ctx context.Context, database *sql.Tx, source 
 	}
 	var refs []workflow.StepInputRef
 	for _, id := range ids {
-		capture, err := LoadCaptureInTx(ctx, database, id)
+		capture, err := LoadCapture(ctx, database, id)
 		if err != nil {
 			return nil, err
 		}

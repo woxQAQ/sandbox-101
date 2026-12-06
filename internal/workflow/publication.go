@@ -49,7 +49,7 @@ func publish(ctx context.Context, tx *sql.Tx, id string, view types.Operation) e
 func ProjectionHeader(ctx context.Context, query *sql.Tx, id string) (types.Operation, Result, error) {
 	var out types.Operation
 	var result Result
-	repository := NewInTx(query)
+	repository := NewRepositoryInTx(query)
 	source, err := repository.LoadProjectionSource(ctx, id)
 	if err != nil {
 		return out, result, err

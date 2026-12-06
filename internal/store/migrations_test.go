@@ -1,4 +1,4 @@
-package store_test
+package store
 
 import (
 	"context"
@@ -8,8 +8,6 @@ import (
 	"testing"
 
 	_ "modernc.org/sqlite"
-
-	"github.com/woxQAQ/haven/internal/store"
 )
 
 // The empty-store transaction includes both the baseline and its identity.
@@ -26,7 +24,7 @@ func TestSQLiteMigrationTransaction(t *testing.T) {
 		false,
 		true,
 	} {
-		err = store.Migrate(ctx, db, func(tx *sql.Tx) error {
+		err = migrate(ctx, db, func(tx *sql.Tx) error {
 			if _, err := tx.Exec("INSERT INTO tenants VALUES('owner','token-hash',0,0)"); err != nil {
 				return err
 			}
@@ -51,7 +49,7 @@ func TestSQLiteMigrationTransaction(t *testing.T) {
 		if !commit && (version != 0 || application != 0 || tables != 0) {
 			t.Fatalf("rolled-back initialization survived: version=%d application=%d tables=%d", version, application, tables)
 		}
-		if commit && (version != int(store.Version) || application != store.ApplicationID || tables != 3) {
+		if commit && (version != int(schemaVersion) || application != applicationID || tables != 3) {
 			t.Fatalf("committed initialization incomplete: version=%d application=%d tables=%d", version, application, tables)
 		}
 	}
@@ -71,7 +69,7 @@ func TestSQLiteMigrationTransaction(t *testing.T) {
 			}
 		}
 	}
-	if err = store.Migrate(ctx, db, func(*sql.Tx) error {
+	if err = migrate(ctx, db, func(*sql.Tx) error {
 		t.Fatal("repeated migration ran initialization")
 		return nil
 	}); err != nil {
@@ -81,7 +79,7 @@ func TestSQLiteMigrationTransaction(t *testing.T) {
 	if err = db.QueryRow("SELECT COUNT(*) FROM tenants WHERE id='owner'").Scan(&count); err != nil || count != 1 {
 		t.Fatalf("repeated migration changed existing facts: count=%d err=%v", count, err)
 	}
-	if err = db.QueryRow("SELECT COUNT(*) FROM goose_db_version WHERE version_id=? AND is_applied", store.Version).Scan(&count); err != nil || count != 1 {
+	if err = db.QueryRow("SELECT COUNT(*) FROM goose_db_version WHERE version_id=? AND is_applied", schemaVersion).Scan(&count); err != nil || count != 1 {
 		t.Fatalf("baseline was not recorded exactly once: count=%d err=%v", count, err)
 	}
 }
@@ -107,7 +105,7 @@ func TestSQLiteMigrationRejectsUnsupportedOrigins(t *testing.T) {
 			if _, err = db.Exec(seed); err != nil {
 				t.Fatal(err)
 			}
-			if err = store.Migrate(context.Background(), db, nil); err == nil {
+			if err = migrate(context.Background(), db, nil); err == nil {
 				t.Fatal("unsupported migration origin accepted")
 			}
 			var tables int
@@ -128,7 +126,7 @@ func TestSQLiteBaselineTableInventory(t *testing.T) {
 	}
 	defer db.Close()
 	db.SetMaxOpenConns(1)
-	if err = store.Migrate(context.Background(), db, nil); err != nil {
+	if err = migrate(context.Background(), db, nil); err != nil {
 		t.Fatal(err)
 	}
 	want := []string{

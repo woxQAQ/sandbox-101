@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/woxQAQ/haven/internal/auth"
-	"github.com/woxQAQ/haven/internal/egress"
 	"github.com/woxQAQ/haven/internal/errs"
 	"github.com/woxQAQ/haven/internal/supply"
 	"github.com/woxQAQ/haven/internal/tenant"
@@ -16,6 +15,7 @@ import (
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
 	"github.com/woxQAQ/haven/internal/workflow"
+	"github.com/woxQAQ/haven/types"
 )
 
 func TestWarmClaimUnpublishedDuringAdmission(t *testing.T) {
@@ -39,7 +39,7 @@ func TestWarmClaimUnpublishedDuringAdmission(t *testing.T) {
 	if err != nil || status != "ready" {
 		t.Fatalf("before claim: refill %s status = %q, want ready: %v", refill.ID, status, err)
 	}
-	usage, err := tenant.TenantUsage(ctx, db, principal.TenantID)
+	usage, err := tenant.CurrentUsage(ctx, db, principal.TenantID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,10 +66,10 @@ func TestWarmClaimUnpublishedDuringAdmission(t *testing.T) {
 	if !errors.Is(err, errs.ErrNotFound) || accepted.ID != "" {
 		t.Fatalf("claim after unpublish: operation %q, error %v, want no operation and not found", accepted.ID, err)
 	}
-	if id, err := workflow.New(db).OperationIDByTenantKey(ctx, principal.TenantID, "claim"); !errors.Is(err, sql.ErrNoRows) {
+	if id, err := workflow.NewRepository(db).OperationIDByTenantKey(ctx, principal.TenantID, "claim"); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatalf("rejected claim has operation %q, want no row: %v", id, err)
 	}
-	if got, err := tenant.TenantUsage(ctx, db, principal.TenantID); err != nil || got != usage {
+	if got, err := tenant.CurrentUsage(ctx, db, principal.TenantID); err != nil || got != usage {
 		t.Fatalf("tenant usage after rejection = %+v, want %+v: %v", got, usage, err)
 	}
 	if got := runtime.Count("launch"); got != launches {
@@ -96,7 +96,7 @@ func TestHavenClaimNetworkModeVocabulary(t *testing.T) {
 			Image:      testfixture.ColdImage,
 			Shape:      testfixture.ColdShape,
 			TTLSeconds: 60,
-			Policy: egress.Policy{
+			Policy: types.Policy{
 				Mode: mode,
 			},
 		})

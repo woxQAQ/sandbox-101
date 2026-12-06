@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/woxQAQ/haven/protocol"
 	"github.com/woxQAQ/haven/types"
@@ -68,6 +69,38 @@ type controlRequest struct {
 	Body   any
 }
 
+func (c *Client) httpClient() *http.Client {
+	base := c.HTTP
+	if base == nil {
+		base = &http.Client{
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		}
+	}
+	if c.TLS == nil {
+		return base
+	}
+	if transport, ok := base.Transport.(*http.Transport); ok && transport != nil {
+		if transport.TLSClientConfig != nil {
+			return base
+		}
+		cloned := transport.Clone()
+		cloned.TLSClientConfig = c.TLS.Clone()
+		out := *base
+		out.Transport = cloned
+		return &out
+	}
+	if base.Transport != nil {
+		return base
+	}
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.TLSClientConfig = c.TLS.Clone()
+	out := *base
+	out.Transport = transport
+	return &out
+}
+
 func call[T any](ctx context.Context, c *Client, message controlRequest) (T, error) {
 	method, path, key, body := message.Method, message.Path, message.Key, message.Body
 	var result T
@@ -91,7 +124,7 @@ func call[T any](ctx context.Context, c *Client, message controlRequest) (T, err
 	if key != "" {
 		request.Header.Set("Idempotency-Key", key)
 	}
-	response, err := c.HTTP.Do(request)
+	response, err := c.httpClient().Do(request)
 	if err != nil {
 		return result, err
 	}
@@ -99,7 +132,7 @@ func call[T any](ctx context.Context, c *Client, message controlRequest) (T, err
 		_ = response.Body.Close()
 	}()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		var failure types.ApiError
+		var failure types.APIError
 		if json.NewDecoder(io.LimitReader(response.Body, 1<<20)).Decode(&failure) != nil {
 			return result, &APIError{
 				StatusCode: response.StatusCode,
@@ -125,7 +158,7 @@ func (c *Client) Claim(ctx context.Context, key string, command types.Command) (
 }
 
 func (c *Client) Change(ctx context.Context, id, key string, command types.Command) (types.Result, error) {
-	if command.Action == "release" {
+	if command.Action == types.ActionRelease {
 		return call[types.Result](ctx, c, controlRequest{
 			Method: "DELETE",
 			Path:   "/v1/sandboxes/" + url.PathEscape(id),
@@ -141,6 +174,52 @@ func (c *Client) Change(ctx context.Context, id, key string, command types.Comma
 	})
 }
 
+func (c *Client) Configure(ctx context.Context, id, key string, command types.Command) (types.Result, error) {
+	command.Action = types.ActionConfigure
+	return c.Change(ctx, id, key, command)
+}
+
+func (c *Client) Renew(ctx context.Context, id, key string, command types.Command) (types.Result, error) {
+	command.Action = types.ActionRenew
+	return c.Change(ctx, id, key, command)
+}
+
+func (c *Client) Checkpoint(ctx context.Context, id, key string) (types.Result, error) {
+	return c.Change(ctx, id, key, types.Command{
+		Action: types.ActionCheckpoint,
+	})
+}
+
+func (c *Client) Pause(ctx context.Context, id, key string) (types.Result, error) {
+	return c.Change(ctx, id, key, types.Command{
+		Action: types.ActionPause,
+	})
+}
+
+func (c *Client) Resume(ctx context.Context, id, key string) (types.Result, error) {
+	return c.Change(ctx, id, key, types.Command{
+		Action: types.ActionResume,
+	})
+}
+
+func (c *Client) Rollback(ctx context.Context, id, key, checkpointID string) (types.Result, error) {
+	return c.Change(ctx, id, key, types.Command{
+		Action:       types.ActionRollback,
+		CheckpointID: checkpointID,
+	})
+}
+
+func (c *Client) Release(ctx context.Context, id, key string) (types.Result, error) {
+	return c.Change(ctx, id, key, types.Command{
+		Action: types.ActionRelease,
+	})
+}
+
+func (c *Client) Fork(ctx context.Context, id, key string, command types.Command) (types.Result, error) {
+	command.Action = types.ActionFork
+	return c.Change(ctx, id, key, command)
+}
+
 func (c *Client) Status(ctx context.Context) (types.NodeStatus, error) {
 	return call[types.NodeStatus](ctx, c, controlRequest{
 		Method: "GET",
@@ -148,8 +227,8 @@ func (c *Client) Status(ctx context.Context) (types.NodeStatus, error) {
 	})
 }
 
-func (c *Client) Drain(ctx context.Context) (map[string]bool, error) {
-	return call[map[string]bool](ctx, c, controlRequest{
+func (c *Client) Drain(ctx context.Context) (types.DrainResult, error) {
+	return call[types.DrainResult](ctx, c, controlRequest{
 		Method: "POST",
 		Path:   "/v1/node/drain",
 	})
@@ -231,8 +310,11 @@ func (c *Client) Checkpoints(ctx context.Context) ([]types.Checkpoint, error) {
 	})
 }
 
+// Connection speaks the length-delimited Haven guest RPC protocol over an
+// upgraded sandbox stream. Use Forward or RawConn to switch to a raw byte
+// stream after negotiating port forwarding.
 type Connection struct {
-	net.Conn
+	conn net.Conn
 
 	// The token owns the stream and RPC counter, including cancellation cleanup.
 	once     sync.Once
@@ -240,10 +322,6 @@ type Connection struct {
 	next     uint64
 	unusable bool
 }
-
-// Call serializes admission: use it for RPC. The promoted net.Conn methods and
-// Send/Receive bypass that discipline and are the raw duplex channel; mixing
-// them with concurrent Call use interleaves frames and is unsupported.
 
 func (c *Connection) acquire(ctx context.Context) error {
 	c.once.Do(func() {
@@ -343,7 +421,7 @@ func (c *Client) Connect(ctx context.Context, id string) (*Connection, error) {
 		defer func() {
 			_ = conn.Close()
 		}()
-		var failure types.ApiError
+		var failure types.APIError
 		if json.NewDecoder(io.LimitReader(response.Body, 1<<20)).Decode(&failure) == nil {
 			return nil, &APIError{
 				StatusCode: response.StatusCode,
@@ -356,7 +434,7 @@ func (c *Client) Connect(ctx context.Context, id string) (*Connection, error) {
 		}
 	}
 	return &Connection{
-		Conn: &bufferedConn{
+		conn: &bufferedConn{
 			Conn:   conn,
 			reader: reader,
 		},
@@ -400,7 +478,7 @@ func (c *Connection) Call(ctx context.Context, method string, params map[string]
 	}()
 	c.next++
 	id := fmt.Sprint(c.next)
-	if err := protocol.WriteFrame(c, &protocol.Frame{
+	if err := protocol.WriteFrame(c.conn, &protocol.Frame{
 		ID:     id,
 		Method: method,
 		Params: params,
@@ -410,7 +488,7 @@ func (c *Connection) Call(ctx context.Context, method string, params map[string]
 		return nil, err
 	}
 	for {
-		frame, err := protocol.ReadFrame(c)
+		frame, err := protocol.ReadFrame(c.conn)
 		if err != nil {
 			c.unusable = true
 			return nil, err
@@ -506,7 +584,7 @@ func (c *Connection) WriteFile(ctx context.Context, path string, data []byte, mo
 		params["mode"] = mode
 	}
 	if len(data) <= protocol.ChunkSize {
-		if err := protocol.WriteFrame(c, &protocol.Frame{
+		if err := protocol.WriteFrame(c.conn, &protocol.Frame{
 			ID:     id,
 			Method: "fs_write",
 			Params: params,
@@ -517,7 +595,7 @@ func (c *Connection) WriteFile(ctx context.Context, path string, data []byte, mo
 			return err
 		}
 	} else {
-		if err := protocol.WriteFrame(c, &protocol.Frame{
+		if err := protocol.WriteFrame(c.conn, &protocol.Frame{
 			ID:     id,
 			Method: "fs_write",
 			Params: params,
@@ -528,7 +606,7 @@ func (c *Connection) WriteFile(ctx context.Context, path string, data []byte, mo
 		}
 		for offset := 0; offset < len(data); {
 			end := min(offset+protocol.ChunkSize, len(data))
-			if err := protocol.WriteFrame(c, &protocol.Frame{
+			if err := protocol.WriteFrame(c.conn, &protocol.Frame{
 				ID:   id,
 				Data: data[offset:end],
 				EOF:  end == len(data),
@@ -540,7 +618,7 @@ func (c *Connection) WriteFile(ctx context.Context, path string, data []byte, mo
 		}
 	}
 	for {
-		frame, err := protocol.ReadFrame(c)
+		frame, err := protocol.ReadFrame(c.conn)
 		if err != nil {
 			c.unusable = true
 			return err
@@ -578,17 +656,93 @@ func (c *Connection) Remove(ctx context.Context, path string, recursive bool) er
 	return err
 }
 
+// Forward negotiates a guest TCP port forward and switches this connection
+// into raw stream mode. Subsequent RPC calls on this Connection fail; the
+// caller owns the returned net.Conn.
+func (c *Connection) Forward(ctx context.Context, port int) (net.Conn, error) {
+	if err := c.acquire(ctx); err != nil {
+		return nil, err
+	}
+	done := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() {
+		_ = c.Close()
+		close(done)
+	})
+	defer func() {
+		if !stop() {
+			<-done
+		}
+		c.unusable = true
+		c.release()
+	}()
+	c.next++
+	id := fmt.Sprint(c.next)
+	if err := protocol.WriteFrame(c.conn, &protocol.Frame{
+		ID:     id,
+		Method: "port_forward",
+		Params: map[string]any{
+			"port": port,
+		},
+		EOF: true,
+	}); err != nil {
+		return nil, err
+	}
+	ready, err := protocol.ReadFrame(c.conn)
+	if err != nil {
+		return nil, err
+	}
+	if ready.ID != id {
+		return nil, errors.New("unexpected RPC id")
+	}
+	if ready.Error != "" {
+		return nil, errors.New(ready.Error)
+	}
+	if ready.EOF || ready.Params["ready"] != true {
+		return nil, errors.New("guest rejected port forward")
+	}
+	return c.conn, nil
+}
+
+// RawConn detaches the underlying byte stream for callers that negotiated raw
+// mode manually via Send/Receive. Further RPC Call attempts on c are rejected.
+func (c *Connection) RawConn() net.Conn {
+	c.once.Do(func() {
+		c.admit = make(chan struct{}, 1)
+		c.admit <- struct{}{}
+	})
+	<-c.admit
+	c.unusable = true
+	c.admit <- struct{}{}
+	return c.conn
+}
+
 // Send and Receive expose frames while the caller owns the connection exclusively.
 func (c *Connection) Send(frame *protocol.Frame) error {
-	return protocol.WriteFrame(c, frame)
+	return protocol.WriteFrame(c.conn, frame)
 }
 
 func (c *Connection) Receive() (*protocol.Frame, error) {
-	return protocol.ReadFrame(c)
+	return protocol.ReadFrame(c.conn)
+}
+
+func (c *Connection) Close() error {
+	return c.conn.Close()
+}
+
+func (c *Connection) SetDeadline(t time.Time) error {
+	return c.conn.SetDeadline(t)
+}
+
+func (c *Connection) SetReadDeadline(t time.Time) error {
+	return c.conn.SetReadDeadline(t)
+}
+
+func (c *Connection) SetWriteDeadline(t time.Time) error {
+	return c.conn.SetWriteDeadline(t)
 }
 
 func (c *Connection) CloseWrite() error {
-	if half, ok := c.Conn.(closeWriter); ok {
+	if half, ok := c.conn.(closeWriter); ok {
 		return half.CloseWrite()
 	}
 	return errors.New("connection does not support half-close")

@@ -13,6 +13,7 @@ import (
 	"github.com/woxQAQ/haven/internal/machine"
 	"github.com/woxQAQ/haven/internal/store"
 	"github.com/woxQAQ/haven/internal/workflow"
+	"github.com/woxQAQ/haven/types"
 )
 
 // AdmissionPolicy validates lease, network, and environment settings and derives
@@ -30,7 +31,7 @@ type PreparedCommand struct {
 	Settings Settings
 }
 
-func NewAdmissionPolicy(maxTTL time.Duration, credentialStore *store.CredentialStore) *AdmissionPolicy {
+func newAdmissionPolicy(maxTTL time.Duration, credentialStore *store.CredentialStore) *AdmissionPolicy {
 	return &AdmissionPolicy{
 		credentials: credentialStore,
 		maxTTL:      maxTTL,
@@ -44,7 +45,7 @@ func (sc *AdmissionPolicy) PrepareCommand(principal auth.Principal, command work
 	if err != nil {
 		return nil, err
 	}
-	var descriptors map[string]egress.Injection
+	var descriptors map[string]types.Injection
 	if command.CredentialsVersion != "" {
 		descriptors, err = sc.resolveDescriptors(principal, command.CredentialsVersion, visible)
 		if err != nil {
@@ -96,7 +97,7 @@ func (sc *AdmissionPolicy) PrepareCommand(principal auth.Principal, command work
 
 // resolveDescriptors loads the immutable credential version owned by principal
 // and derives the non-sensitive injection descriptors to freeze into SQLite.
-func (sc *AdmissionPolicy) resolveDescriptors(principal auth.Principal, versionID string, plainEnv map[string]string) (map[string]egress.Injection, error) {
+func (sc *AdmissionPolicy) resolveDescriptors(principal auth.Principal, versionID string, plainEnv map[string]string) (map[string]types.Injection, error) {
 	if sc.credentials == nil {
 		return nil, fmt.Errorf("%w: credential source unavailable", errs.ErrIncompatible)
 	}
@@ -107,12 +108,12 @@ func (sc *AdmissionPolicy) resolveDescriptors(principal auth.Principal, versionI
 	if version.Tenant != principal.TenantID {
 		return nil, fmt.Errorf("%w: credential version belongs to another tenant", errs.ErrNotFound)
 	}
-	descriptors := make(map[string]egress.Injection, len(version.Entries))
+	descriptors := make(map[string]types.Injection, len(version.Entries))
 	for name, entry := range version.Entries {
 		if _, collision := plainEnv[name]; collision {
 			return nil, errs.InvalidInput("credential name conflicts with environment variable")
 		}
-		descriptors[name] = egress.Injection{
+		descriptors[name] = types.Injection{
 			Hosts:       slices.Clone(entry.Hosts),
 			Header:      entry.Header,
 			Placeholder: entry.Placeholder,
@@ -124,7 +125,7 @@ func (sc *AdmissionPolicy) resolveDescriptors(principal auth.Principal, versionI
 // resolveCredentialsVersion reads one frozen credential version for its owning
 // tenant, verifies that every frozen descriptor matches the immutable version,
 // and returns the host-only egress secrets for binding.
-func resolveCredentialsVersion(credentialStore *store.CredentialStore, version, tenantID string, descriptors map[string]egress.Injection) (map[string]egress.Secret, error) {
+func resolveCredentialsVersion(credentialStore *store.CredentialStore, version, tenantID string, descriptors map[string]types.Injection) (map[string]egress.Secret, error) {
 	if credentialStore == nil {
 		return nil, fmt.Errorf("%w: credential source unavailable", errs.ErrIncompatible)
 	}

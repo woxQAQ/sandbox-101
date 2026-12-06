@@ -6,10 +6,10 @@ import (
 	"time"
 
 	"github.com/woxQAQ/haven/internal/auth"
-	"github.com/woxQAQ/haven/internal/egress"
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
+	"github.com/woxQAQ/haven/types"
 )
 
 func TestHavenClaimDelivery(t *testing.T) {
@@ -19,7 +19,7 @@ func TestHavenClaimDelivery(t *testing.T) {
 		App: service,
 	}).Claim(t, "claim", map[string]string{
 		"VISIBLE": "guest-value",
-	}, egress.Policy{
+	}, types.Policy{
 		Mode: "none",
 	})
 	sandboxView, err := service.Catalog.Get(context.Background(), auth.Principal{

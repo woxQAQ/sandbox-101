@@ -7,12 +7,12 @@ import (
 	"time"
 
 	"github.com/woxQAQ/haven/internal/auth"
-	"github.com/woxQAQ/haven/internal/egress"
 	"github.com/woxQAQ/haven/internal/machine"
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
 	"github.com/woxQAQ/haven/internal/workflow"
+	"github.com/woxQAQ/haven/types"
 )
 
 func TestHavenLifecycleLinkRequiresWrite(t *testing.T) {
@@ -25,7 +25,7 @@ func TestHavenLifecycleLinkRequiresWrite(t *testing.T) {
 			service, backend, _, _ := testapp.SandboxFixture(t)
 			claim := (testfixture.SandboxClaims{
 				App: service,
-			}).Claim(t, "claim", nil, egress.Policy{
+			}).Claim(t, "claim", nil, types.Policy{
 				Mode: "none",
 			})
 			if _, err := service.State.Database().Exec(fmt.Sprintf("CREATE TRIGGER deny_link_completion BEFORE UPDATE OF status ON operation_steps WHEN OLD.action='resource_link' AND NEW.status='succeeded' BEGIN SELECT RAISE(%s); END", mode)); err != nil {

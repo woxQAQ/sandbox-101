@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"reflect"
 	"time"
 
@@ -193,7 +192,7 @@ func (f *Forks) allocateFork(step *ForkStep) error {
 	if err != nil {
 		return err
 	}
-	if err = image.VerifyFiles(manifest, filepath.Join(f.store.Directory, "images", manifest.Digest[7:])); err != nil {
+	if err = image.VerifyManifestFiles(manifest, f.store.Directory); err != nil {
 		return err
 	}
 	var allocated ForkStep
@@ -312,7 +311,7 @@ func (f *Forks) completeFork(step ForkStep, batch *ForkBatch) error {
 }
 
 func verifyForkDelivery(ctx context.Context, tx *sql.Tx, branch ForkBranch) error {
-	child, err := workflow.NewInTx(tx).GetScopedState(ctx, "tenant", branch.Target.TenantID, branch.Child.ID)
+	child, err := workflow.NewRepositoryInTx(tx).GetScopedState(ctx, "tenant", branch.Target.TenantID, branch.Child.ID)
 	if err != nil {
 		return err
 	}
@@ -349,7 +348,7 @@ func (f *Forks) finishFork(step ForkStep, handoff func(*sql.Tx) error) error {
 				return err
 			}
 		}
-		accepted, err := workflow.NewInTx(tx).GetScopedState(f.ctx, "tenant", step.Input.RequestTenantID, step.OperationID)
+		accepted, err := workflow.NewRepositoryInTx(tx).GetScopedState(f.ctx, "tenant", step.Input.RequestTenantID, step.OperationID)
 		if err != nil {
 			return err
 		}
@@ -404,8 +403,8 @@ func (a forkCleanupAdmission) discardRequest() DiscardRequest {
 	}
 }
 
-func (a forkCleanupAdmission) releaseRequest() LifecycleRequest {
-	return LifecycleRequest{
+func (a forkCleanupAdmission) releaseRequest() lifecycleRequest {
+	return lifecycleRequest{
 		Principal: auth.Principal{
 			Root:     true,
 			TenantID: a.Branch.Target.TenantID,
@@ -422,7 +421,7 @@ func (a forkCleanupAdmission) releaseRequest() LifecycleRequest {
 // can still own a successfully created generation with a release witness.
 func (a forkCleanupAdmission) retirementSource(ctx context.Context, tx *sql.Tx) (machine.ResourceStep, error) {
 	branch := a.Branch
-	source, err := machine.LoadResourceStepInTx(ctx, tx, branch.Child.ID)
+	source, err := machine.LoadResourceStep(ctx, tx, branch.Child.ID)
 	if err != nil {
 		return source, forkDependencyError(branch.Role, err)
 	}
@@ -528,7 +527,7 @@ func (f *Forks) retireForkBranches(step ForkStep, batch *ForkBatch) error {
 			if source.Status == "failed" {
 				_, err = f.vmReclamation.AdmitDiscardForParent(f.ctx, cleanup.discardRequest(), &cleanup)
 			} else {
-				_, err = f.lifecycle.AdmitForParent(f.ctx, cleanup.releaseRequest(), &cleanup)
+				_, err = f.lifecycle.admitForParent(f.ctx, cleanup.releaseRequest(), &cleanup)
 			}
 			if err != nil {
 				return err
@@ -574,7 +573,7 @@ func (f *Forks) inspectForkRetirement(a forkCleanupAdmission) (machine.ChildOper
 		if source.Status == "failed" {
 			key = a.discardRequest().Key
 		}
-		_, err = workflow.NewInTx(tx).OperationIDByTenantKey(f.ctx, a.Branch.Target.TenantID, key)
+		_, err = workflow.NewRepositoryInTx(tx).OperationIDByTenantKey(f.ctx, a.Branch.Target.TenantID, key)
 		if err == nil {
 			return struct{}{}, fmt.Errorf("%w: fork retirement lost its link to the admitted operation", errs.ErrManualRecovery)
 		}
@@ -609,7 +608,7 @@ func (a forkCleanupAdmission) completeRetirement(ctx context.Context, tx *sql.Tx
 
 func (a forkCleanupAdmission) verifyRetirement(ctx context.Context, tx *sql.Tx, source machine.ResourceStep, child machine.ChildOperation, linkStatus string) error {
 	branch := a.Branch
-	accepted, err := workflow.NewInTx(tx).LoadProjectionSource(ctx, child.ID)
+	accepted, err := workflow.NewRepositoryInTx(tx).LoadProjectionSource(ctx, child.ID)
 	if err != nil {
 		return forkDependencyError(a.role(), err)
 	}

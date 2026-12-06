@@ -25,7 +25,7 @@ type PoolCustody struct{}
 // CompleteActivationInTx transfers the selected pool responsibility in the
 // caller's activation transaction. A later publication failure rolls back the handoff.
 func (PoolCustody) CompleteActivationInTx(ctx context.Context, tx *sql.Tx, activation sandbox.ActivationStep) error {
-	parent, err := LoadWarmClaimInTx(ctx, tx, activation.OperationID)
+	parent, err := loadWarmClaimInTx(ctx, tx, activation.OperationID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -65,7 +65,7 @@ func (PoolCustody) CompleteActivationInTx(ctx context.Context, tx *sql.Tx, activ
 		if status != "succeeded" {
 			return fmt.Errorf("fallback completion lacks warm retirement")
 		}
-		retired, err := machine.LoadResourceStepInTx(ctx, tx, released.ID)
+		retired, err := machine.LoadResourceStep(ctx, tx, released.ID)
 		if err != nil {
 			return err
 		}
@@ -84,23 +84,23 @@ func (PoolCustody) CompleteActivationInTx(ctx context.Context, tx *sql.Tx, activ
 	if err = transitionWarmClaim(ctx, tx, parent, warmComplete, "succeeded"); err != nil {
 		return err
 	}
-	resource, err := machine.LoadResourceStepInTx(ctx, tx, activation.Input.ResourceOperation)
+	resource, err := machine.LoadResourceStep(ctx, tx, activation.Input.ResourceOperation)
 	if err != nil {
 		return err
 	}
-	result, err := workflow.NewInTx(tx).LiveResult(ctx, parent.OperationID)
+	result, err := workflow.NewRepositoryInTx(tx).LiveResult(ctx, parent.OperationID)
 	if err != nil {
 		return err
 	}
 	result.VMID = resource.Candidate
 	result.ResourceReady = true
-	return workflow.NewInTx(tx).ReplaceLiveResult(ctx, parent.OperationID, result)
+	return workflow.NewRepositoryInTx(tx).ReplaceLiveResult(ctx, parent.OperationID, result)
 }
 
 // RetireSupersededInTx joins warm pool and lease retirement to the release
 // transaction. The caller applies the returned transition with the release outcome.
 func (PoolCustody) RetireSupersededInTx(ctx context.Context, tx *sql.Tx, release sandbox.LifecycleStep) ([]workflow.Transition, error) {
-	parent, err := LoadWarmClaimInTx(ctx, tx, release.Input.PriorFence)
+	parent, err := loadWarmClaimInTx(ctx, tx, release.Input.PriorFence)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -127,7 +127,7 @@ func (PoolCustody) RetireSupersededInTx(ctx context.Context, tx *sql.Tx, release
 	if err = retireWarmClaimLease(ctx, tx, parent); err != nil {
 		return nil, err
 	}
-	operations := workflow.NewInTx(tx)
+	operations := workflow.NewRepositoryInTx(tx)
 	if !workflow.IsTerminal(parent.Status) {
 		if err = transitionWarmClaim(ctx, tx, parent, warmSuperseded, "failed"); err != nil {
 			return nil, err
@@ -163,7 +163,7 @@ func (PoolCustody) SlotBudgetInTx(ctx context.Context, tx *sql.Tx, record sandbo
 		return source.Input.SlotBudget, nil
 	}
 	assignment := record.SlotAssignment
-	claim, err := LoadWarmClaimInTx(ctx, tx, assignment.OperationID)
+	claim, err := loadWarmClaimInTx(ctx, tx, assignment.OperationID)
 	if err != nil {
 		return tenant.SlotBudget{}, err
 	}
@@ -187,7 +187,7 @@ func (PoolCustody) SlotBudgetInTx(ctx context.Context, tx *sql.Tx, record sandbo
 	if frozen := source.Input.SlotAssignment; frozen != nil && *frozen != *assignment {
 		return tenant.SlotBudget{}, fmt.Errorf("%w: frozen slot assignment differs from current assignment", errs.ErrManualRecovery)
 	}
-	historical, err := machine.LoadResourceStepInTx(ctx, tx, original.OperationID)
+	historical, err := machine.LoadResourceStep(ctx, tx, original.OperationID)
 	if err != nil {
 		return tenant.SlotBudget{}, err
 	}
@@ -206,7 +206,7 @@ func (PoolCustody) VerifyClaimDestinationInTx(ctx context.Context, tx *sql.Tx, s
 	if destination == nil {
 		return fmt.Errorf("warm pending slot destination missing")
 	}
-	parent, err := LoadWarmClaimInTx(ctx, tx, destination.OperationID)
+	parent, err := loadWarmClaimInTx(ctx, tx, destination.OperationID)
 	if err != nil {
 		return err
 	}
@@ -235,7 +235,7 @@ func (PoolCustody) RetireSelectedPoolInTx(ctx context.Context, tx *sql.Tx, sourc
 	if source.Input.SlotDestination == nil {
 		return fmt.Errorf("retired warm pool destination missing")
 	}
-	parent, err := LoadWarmClaimInTx(ctx, tx, source.Input.SlotDestination.OperationID)
+	parent, err := loadWarmClaimInTx(ctx, tx, source.Input.SlotDestination.OperationID)
 	if err != nil {
 		return err
 	}

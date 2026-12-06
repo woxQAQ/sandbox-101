@@ -12,6 +12,7 @@ import (
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
+	"github.com/woxQAQ/haven/internal/workflow"
 )
 
 func TestHavenRestoreResponsibility(t *testing.T) {
@@ -93,11 +94,11 @@ func TestHavenRestoreSourceDeletionAfterHandoff(t *testing.T) {
 	if released := testutil.AwaitColdWorker(t, service, release.ID); released.Status != "succeeded" {
 		t.Fatal("source release failed", released.State)
 	}
-	deletion, err := service.SnapshotDeletion.AdmitSnapshotDelete(ctx, machine.SnapshotDeleteRequest{
+	deletion, err := service.SnapshotDeletion.Admit(ctx, machine.SnapshotDeleteRequest{
 		TenantID:   snapshot.TenantID,
 		Key:        "delete-source",
 		SnapshotID: snapshot.ID,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -181,7 +182,7 @@ func TestHavenRestoreHandoffRejectsSQL(t *testing.T) {
 				}
 				acceptedOperation := testfixture.AdmitCloneFixture(t, service, source.Result.SnapshotID, "clone")
 				step := testutil.AwaitColdWorker(t, service, acceptedOperation.ID)
-				if step.State.BackingReady || testutil.Terminal(step.Status) || step.State.Phase != "restore_materials_complete" {
+				if step.State.BackingReady || workflow.IsTerminal(step.Status) || step.State.Phase != "restore_materials_complete" {
 					t.Fatal("rejected handoff became visible", step.State)
 				}
 				cloneLiability(t, service, step, false)

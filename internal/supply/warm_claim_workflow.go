@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"reflect"
 
 	"github.com/woxQAQ/haven/internal/errs"
@@ -17,7 +16,7 @@ import (
 	"github.com/woxQAQ/haven/internal/workflow"
 )
 
-func (wc *WarmClaims) runWarmClaim(step WarmClaimStep) (runErr error) {
+func (wc *WarmClaims) runWarmClaim(step warmClaimStep) (runErr error) {
 	defer func() {
 		if runErr != nil && !errors.Is(runErr, errs.ErrInterrupted) && wc.ctx.Err() == nil {
 			runErr = errors.Join(runErr, wc.failWarmClaim(step))
@@ -44,7 +43,7 @@ func (wc *WarmClaims) runWarmClaim(step WarmClaimStep) (runErr error) {
 	}
 	if step.State.Phase == warmFailed {
 		if _, _, loadErr := machine.LoadChildOperation(wc.ctx, wc.store.Database, step.OperationID, "warm_release"); errors.Is(loadErr, sql.ErrNoRows) {
-			parent := &WarmClaimAdmission{
+			parent := &warmClaimAdmission{
 				ParentID: step.OperationID,
 				Input:    step.Input,
 				Role:     "warm_release",
@@ -80,7 +79,7 @@ func (wc *WarmClaims) runWarmClaim(step WarmClaimStep) (runErr error) {
 		if err != nil {
 			return err
 		}
-		if err = image.VerifyFiles(manifest, filepath.Join(wc.store.Directory, "images", manifest.Digest[7:])); err != nil {
+		if err = image.VerifyManifestFiles(manifest, wc.store.Directory); err != nil {
 			return err
 		}
 		restoreSource := step.Input.RestoreSource
@@ -97,7 +96,7 @@ func (wc *WarmClaims) runWarmClaim(step WarmClaimStep) (runErr error) {
 			SnapshotID: spec.SnapshotID,
 		}
 		operationRequest := machine.NewProvisionOperationRequest(request, nil)
-		parent := &WarmClaimAdmission{
+		parent := &warmClaimAdmission{
 			ParentID: step.OperationID,
 			Input:    step.Input,
 			Role:     "fallback",
@@ -140,7 +139,7 @@ func (wc *WarmClaims) runWarmClaim(step WarmClaimStep) (runErr error) {
 	return wc.activations.ActivateVM(source.Candidate, step.OperationID)
 }
 
-func retireWarmClaimLease(ctx context.Context, tx *sql.Tx, parent WarmClaimStep) error {
+func retireWarmClaimLease(ctx context.Context, tx *sql.Tx, parent warmClaimStep) error {
 	return machine.ReleaseSnapshotSource(ctx, tx, machine.SourceLease{
 		SnapshotID:  parent.Input.RestoreSource.Snapshot.ID,
 		OperationID: parent.OperationID,
@@ -148,9 +147,9 @@ func retireWarmClaimLease(ctx context.Context, tx *sql.Tx, parent WarmClaimStep)
 	})
 }
 
-func (wc *WarmClaims) failWarmClaim(step WarmClaimStep) error {
+func (wc *WarmClaims) failWarmClaim(step warmClaimStep) error {
 	return store.WithWriteTx(wc.ctx, wc.store.Database, func(tx *sql.Tx) error {
-		current, err := LoadWarmClaimInTx(wc.ctx, tx, step.OperationID)
+		current, err := loadWarmClaimInTx(wc.ctx, tx, step.OperationID)
 		if err != nil {
 			return err
 		}
@@ -181,7 +180,7 @@ func (wc *WarmClaims) failWarmClaim(step WarmClaimStep) error {
 		if fence != step.OperationID {
 			return nil
 		}
-		operations := workflow.NewInTx(tx)
+		operations := workflow.NewRepositoryInTx(tx)
 		status, result, err := operations.StatusAndResult(wc.ctx, step.OperationID)
 		if err != nil {
 			return err
@@ -209,7 +208,7 @@ func (wc *WarmClaims) failWarmClaim(step WarmClaimStep) error {
 	})
 }
 
-func (wc *WarmClaims) setWarmClaimPhase(step *WarmClaimStep, phase warmClaimPhase) error {
+func (wc *WarmClaims) setWarmClaimPhase(step *warmClaimStep, phase warmClaimPhase) error {
 	if err := store.WithWriteTx(wc.ctx, wc.store.Database, func(tx *sql.Tx) error {
 		return transitionWarmClaim(wc.ctx, tx, *step, phase, "running")
 	}); err != nil {
@@ -227,7 +226,7 @@ func optionalID(id string) sql.NullString {
 	}
 }
 
-func transitionWarmClaim(ctx context.Context, query store.DBTX, step WarmClaimStep, phase warmClaimPhase, status string) error {
+func transitionWarmClaim(ctx context.Context, query store.DBTX, step warmClaimStep, phase warmClaimPhase, status string) error {
 	return store.RequireOne(dbgen.New(query).TransitionWarmClaim(ctx, dbgen.TransitionWarmClaimParams{
 		OperationID:   step.OperationID,
 		InputHash:     step.Hash,
@@ -237,7 +236,7 @@ func transitionWarmClaim(ctx context.Context, query store.DBTX, step WarmClaimSt
 	}))
 }
 
-func (wc *WarmClaims) seedFallbackActivation(step WarmClaimStep, source machine.ResourceStep) error {
+func (wc *WarmClaims) seedFallbackActivation(step warmClaimStep, source machine.ResourceStep) error {
 	unlock := wc.sandboxConfigLocks.Lock(step.Input.Pool.SandboxID)
 	defer unlock()
 	return store.WithWriteTx(wc.ctx, wc.store.Database, func(tx *sql.Tx) error {
@@ -248,7 +247,7 @@ func (wc *WarmClaims) seedFallbackActivation(step WarmClaimStep, source machine.
 		if latest.Input.Attempt == sandbox.GoldenAttempt {
 			return nil
 		}
-		current, err := LoadWarmClaimInTx(wc.ctx, tx, step.OperationID)
+		current, err := loadWarmClaimInTx(wc.ctx, tx, step.OperationID)
 		if err != nil {
 			return err
 		}

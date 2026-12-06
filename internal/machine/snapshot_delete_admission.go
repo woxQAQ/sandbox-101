@@ -12,13 +12,10 @@ import (
 	"github.com/woxQAQ/haven/internal/workflow"
 )
 
-func (sd *SnapshotDeletion) AdmitSnapshotDelete(ctx context.Context, request SnapshotDeleteRequest) (workflow.State, error) {
-	return sd.AdmitSnapshotDeleteIf(ctx, request, nil)
-}
-
-// AdmitSnapshotDeleteIf rechecks the caller's collection proof in the transaction
-// that fences new readers. A replay uses the already admitted deletion intent.
-func (sd *SnapshotDeletion) AdmitSnapshotDeleteIf(ctx context.Context, request SnapshotDeleteRequest, verify func(*sql.Tx, SnapshotSource) error) (workflow.State, error) {
+// Admit records an immutable snapshot deletion intent and fences new readers.
+// Optional verify rechecks the caller's collection proof in the admission transaction.
+// A matching replay returns the already admitted deletion intent.
+func (sd *SnapshotDeletion) Admit(ctx context.Context, request SnapshotDeleteRequest, verify func(*sql.Tx, SnapshotSource) error) (workflow.State, error) {
 	var empty workflow.State
 	if request.TenantID == "" || request.Key == "" || len(request.Key) > 256 || !storage.ValidResourceID(request.SnapshotID, "snap-") {
 		return empty, fmt.Errorf("%w: snapshot delete requires scoped snapshot and key", errs.ErrInvalid)
@@ -35,7 +32,7 @@ func (sd *SnapshotDeletion) AdmitSnapshotDeleteIf(ctx context.Context, request S
 		}
 		return nil
 	}, func(tx *sql.Tx) error {
-		if existing, found, err := workflow.NewInTx(tx).FindByIdempotencyKey(ctx, workflow.Scope{
+		if existing, found, err := workflow.NewRepositoryInTx(tx).FindByIdempotencyKey(ctx, workflow.Scope{
 			Kind: "tenant",
 			ID:   request.TenantID,
 		}, request.Key, frozen); found || err != nil {
@@ -64,7 +61,7 @@ func (sd *SnapshotDeletion) AdmitSnapshotDeleteIf(ctx context.Context, request S
 				SnapshotID: request.SnapshotID,
 			},
 		}
-		input := snapshotDeleteInput{
+		input := SnapshotDeleteInput{
 			Request: request,
 			Source:  source,
 		}
@@ -79,7 +76,7 @@ func (sd *SnapshotDeletion) AdmitSnapshotDeleteIf(ctx context.Context, request S
 		if _, err = sd.snapshotDeleteProof(ctx, tx, step, true); err != nil {
 			return err
 		}
-		operations := workflow.NewInTx(tx)
+		operations := workflow.NewRepositoryInTx(tx)
 		if err = operations.RecordAdmission(ctx, workflow.Admission{
 			ID:        state.ID,
 			ScopeKind: "tenant",
@@ -109,7 +106,7 @@ func (sd *SnapshotDeletion) AdmitSnapshotDeleteIf(ctx context.Context, request S
 			SourceVmID:         source.Snapshot.SourceVM,
 			SourceInstance:     source.Snapshot.SourceInstance,
 			Directory:          source.Snapshot.Dir,
-			ManifestHash:       ManifestHash(source.Snapshot.Manifest),
+			ManifestHash:       manifestHash(source.Snapshot.Manifest),
 		})); err != nil {
 			return err
 		}

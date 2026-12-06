@@ -96,13 +96,13 @@ func TestClientTypedRequestsAndSCMRights(t *testing.T) {
 		}
 	}()
 
-	client := Client{
+	client := chClient{
 		SocketPath: socket,
 		Timeout:    5 * time.Second,
 	}
 	ctx := context.Background()
 
-	if err := client.Ping(ctx); err != nil {
+	if err := client.ping(ctx); err != nil {
 		t.Fatal(err)
 	}
 	req := <-received
@@ -110,38 +110,38 @@ func TestClientTypedRequestsAndSCMRights(t *testing.T) {
 		t.Fatalf("unexpected ping request: %+v", req)
 	}
 
-	if err := client.VMCreate(ctx, VMConfig{
-		CPUs: CPUsConfig{
+	if err := client.vmCreate(ctx, vmConfig{
+		CPUs: cpusConfig{
 			BootVCPUs: 2,
 			MaxVCPUs:  2,
 		},
-		Memory: MemoryConfig{
+		Memory: memoryConfig{
 			Size: 256 << 20,
 		},
-		Payload: PayloadConfig{
+		Payload: payloadConfig{
 			Kernel:    "/boot/kernel",
 			Initramfs: "/boot/initramfs",
 			Cmdline:   "console=hvc0",
 		},
-		Vsock: VsockConfig{
+		Vsock: vsockConfig{
 			ID:     "vsock0",
 			CID:    3,
 			Socket: "/run/vsock",
 		},
-		Rng: RngConfig{
+		Rng: rngConfig{
 			Src: "/dev/urandom",
 		},
-		Console: ConsoleConfig{
+		Console: consoleConfig{
 			Mode: "Null",
 		},
-		Serial: ConsoleConfig{
+		Serial: consoleConfig{
 			Mode: "Null",
 		},
 	}); err != nil {
 		t.Fatal(err)
 	}
 	req = <-received
-	var decoded VMConfig
+	var decoded vmConfig
 	if err := json.Unmarshal(req.body, &decoded); err != nil || decoded.CPUs.BootVCPUs != 2 || decoded.Console.Mode != "Null" {
 		t.Fatalf("unexpected vm.create body: %s err=%v", req.body, err)
 	}
@@ -152,7 +152,7 @@ func TestClientTypedRequestsAndSCMRights(t *testing.T) {
 	}
 	defer rPipe.Close()
 	defer wPipe.Close()
-	if err := client.VMAddNet(ctx, NetConfig{
+	if err := client.vmAddNet(ctx, netConfig{
 		ID:        "net0",
 		MAC:       "02:00:00:00:00:02",
 		NumQueues: 2,
@@ -165,18 +165,18 @@ func TestClientTypedRequestsAndSCMRights(t *testing.T) {
 		t.Fatalf("expected 1 SCM_RIGHTS fd on vm.add-net, got %+v", req)
 	}
 
-	info, err := client.VMInfo(ctx)
+	info, err := client.vmInfo(ctx)
 	if err != nil || info.State != "Running" || len(info.Config.Net) != 1 || info.Config.Net[0].ID != "net0" {
 		t.Fatalf("unexpected vm.info result: %+v err=%v", info, err)
 	}
 	<-received
 
-	if err := client.VMPause(ctx); !errors.Is(err, errCHNotFound) {
+	if err := client.vmPause(ctx); !errors.Is(err, errCHNotFound) {
 		t.Fatalf("expected errCHNotFound on 404, got %v", err)
 	}
 	<-received
 
-	if err := client.VMShutdown(ctx); err != nil {
+	if err := client.vmShutdown(ctx); err != nil {
 		t.Fatal(err)
 	}
 	req = <-received

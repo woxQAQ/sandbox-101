@@ -17,13 +17,13 @@ import (
 	"github.com/woxQAQ/haven/internal/workflow"
 )
 
-// SupplyCleanup owns an independent collector for failed supply work or an
+// Cleanup owns an independent collector for failed supply work or an
 // unclaimed warm publication. Child services retain their original resource
 // proofs; the collector retires its own pool and image custody only afterward.
-type SupplyCleanup struct {
+type Cleanup struct {
 	store                store.Handle
 	ctx                  context.Context
-	admissionGate        workflow.AdmissionGate
+	admissionGate        *workflow.AdmissionGate
 	candidateVMLocks     workflow.KeyedLocks[string]
 	supplyLocks          *workflow.KeyedLocks[string]
 	nodeIdempotencyLocks *workflow.KeyedLocks[string]
@@ -36,10 +36,10 @@ type SupplyCleanup struct {
 	faultPoint           func(string) error
 }
 
-type SupplyCleanupDependencies struct {
+type CleanupDependencies struct {
 	SupplyLocks          *workflow.KeyedLocks[string]
 	NodeIdempotencyLocks *workflow.KeyedLocks[string]
-	AdmissionGate        workflow.AdmissionGate
+	AdmissionGate        *workflow.AdmissionGate
 	Dispatcher           *workflow.Dispatcher
 	Proofs               sandbox.ResourceProofs
 	Stops                *sandbox.Stops
@@ -48,8 +48,13 @@ type SupplyCleanupDependencies struct {
 	WarmQueue            *WarmQueue
 }
 
-func NewSupplyCleanup(state *store.State, dependencies SupplyCleanupDependencies, fault func(string) error) *SupplyCleanup {
-	return &SupplyCleanup{
+// CleanupOptions configures optional test fault injection for Cleanup.
+type CleanupOptions struct {
+	Fault func(string) error
+}
+
+func NewCleanup(state *store.State, dependencies CleanupDependencies, options CleanupOptions) *Cleanup {
+	return &Cleanup{
 		store:                state.Handle(),
 		ctx:                  dependencies.Dispatcher.Context(),
 		admissionGate:        dependencies.AdmissionGate,
@@ -61,22 +66,22 @@ func NewSupplyCleanup(state *store.State, dependencies SupplyCleanupDependencies
 		captures:             dependencies.Captures,
 		vmReclamation:        dependencies.VMReclamation,
 		warmQueue:            dependencies.WarmQueue,
-		faultPoint:           fault,
+		faultPoint:           options.Fault,
 	}
 }
 
-func (sc *SupplyCleanup) fault(point string) error {
+func (sc *Cleanup) fault(point string) error {
 	if sc.faultPoint != nil {
 		return sc.faultPoint(point)
 	}
 	return nil
 }
 
-func (sc *SupplyCleanup) Resume(id string) (bool, error) {
+func (sc *Cleanup) Resume(id string) (bool, error) {
 	if sc.store.ManualRecovery {
 		return false, fmt.Errorf("%w: manual recovery mode cannot resume supply cleanup", errs.ErrManualRecovery)
 	}
-	step, err := LoadSupplyCleanup(sc.ctx, sc.store.Database, id)
+	step, err := LoadCleanup(sc.ctx, sc.store.Database, id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -85,27 +90,27 @@ func (sc *SupplyCleanup) Resume(id string) (bool, error) {
 	}
 	unlock := sc.candidateVMLocks.Lock(step.Input.Source.Candidate)
 	defer unlock()
-	step, err = LoadSupplyCleanup(sc.ctx, sc.store.Database, id)
+	step, err = LoadCleanup(sc.ctx, sc.store.Database, id)
 	if err != nil {
 		return true, err
 	}
 	return true, sc.runSupplyCleanup(step)
 }
 
-type SupplyCleanupAdmission struct {
-	Parent SupplyCleanupStep
+type cleanupAdmission struct {
+	Parent CleanupStep
 	Role   string
 }
 
-func (admission *SupplyCleanupAdmission) SupplyCleanupOperation() (string, bool) {
+func (admission *cleanupAdmission) SupplyCleanupOperation() (string, bool) {
 	if admission == nil {
 		return "", false
 	}
 	return admission.Parent.OperationID, true
 }
 
-func (admission *SupplyCleanupAdmission) AdmitResource(ctx context.Context, tx *sql.Tx, request machine.ResourceAdmission) error {
-	current, err := LoadSupplyCleanup(ctx, tx, admission.Parent.OperationID)
+func (admission *cleanupAdmission) AdmitResource(ctx context.Context, tx *sql.Tx, request machine.ResourceAdmission) error {
+	current, err := LoadCleanup(ctx, tx, admission.Parent.OperationID)
 	if err != nil {
 		return err
 	}
@@ -133,7 +138,7 @@ func failedSupplyCleanupStatus(ctx context.Context, db store.DBTX, step SupplySt
 
 // RetireWarmRefill admits cleanup under a stable key for a completed refill
 // which maintenance found outside the published pool.
-func (sc *SupplyCleanup) RetireWarmRefill(ctx context.Context, id string) error {
+func (sc *Cleanup) RetireWarmRefill(ctx context.Context, id string) error {
 	step, err := LoadSupply(ctx, sc.store.Database, id)
 	if err != nil {
 		return err
@@ -141,16 +146,16 @@ func (sc *SupplyCleanup) RetireWarmRefill(ctx context.Context, id string) error 
 	if step.Input.Command.Action != "refill" || !workflow.IsTerminal(step.Status) {
 		return fmt.Errorf("%w: warm retirement requires a terminal refill", errs.ErrConflict)
 	}
-	_, err = sc.AdmitSupplyCleanup(ctx, auth.Principal{
+	_, err = sc.Admit(ctx, auth.Principal{
 		Root:     true,
 		TenantID: step.Input.Spec.TenantID,
-	}, "warm-restart:"+id, SupplyCleanupRequest{
+	}, "warm-restart:"+id, CleanupRequest{
 		OperationID: id,
 	})
 	return err
 }
 
-func (sc *SupplyCleanup) AdmitSupplyCleanup(ctx context.Context, principal auth.Principal, key string, request SupplyCleanupRequest) (workflow.State, error) {
+func (sc *Cleanup) Admit(ctx context.Context, principal auth.Principal, key string, request CleanupRequest) (workflow.State, error) {
 	var empty workflow.State
 	if !principal.Root || principal.TenantID == "" || principal.SandboxID != "" || key == "" || len(key) > 256 || !storage.ValidResourceID(request.OperationID, "op-") {
 		return empty, fmt.Errorf("%w: supply cleanup requires management authority, original operation and key", errs.ErrInvalid)
@@ -163,7 +168,7 @@ func (sc *SupplyCleanup) AdmitSupplyCleanup(ctx context.Context, principal auth.
 			SourceOperationID: request.OperationID,
 		},
 	}
-	if existing, found, err := workflow.New(sc.store.Database).FindByIdempotencyKey(ctx, workflow.Scope{
+	if existing, found, err := workflow.NewRepository(sc.store.Database).FindByIdempotencyKey(ctx, workflow.Scope{
 		Kind: "node",
 	}, key, frozen); found || err != nil {
 		if found && err == nil && !workflow.IsTerminal(existing.Status) {
@@ -197,7 +202,7 @@ func (sc *SupplyCleanup) AdmitSupplyCleanup(ctx context.Context, principal auth.
 		if err != nil {
 			return err
 		}
-		source, err := machine.LoadResourceStepInTx(ctx, tx, childOp.ID)
+		source, err := machine.LoadResourceStep(ctx, tx, childOp.ID)
 		if err != nil {
 			return err
 		}
@@ -221,14 +226,14 @@ func (sc *SupplyCleanup) AdmitSupplyCleanup(ctx context.Context, principal auth.
 		if settings != 0 || record.SlotAssignment != nil || record.SourceOperation != source.OperationID || record.VMID != source.Candidate {
 			return fmt.Errorf("%w: raw cleanup cannot bypass sandbox ownership", errs.ErrConflict)
 		}
-		input := SupplyCleanupInput{
+		input := CleanupInput{
 			RequestTenantID: principal.TenantID,
 			Request:         request,
 			Original:        original,
 			Source:          source,
 		}
 		if released, status, lookup := machine.LoadChildOperationInTx(ctx, tx, original.OperationID, "release"); lookup == nil && status == "succeeded" {
-			receipt, err := machine.LoadResourceStepInTx(ctx, tx, released.ID)
+			receipt, err := machine.LoadResourceStep(ctx, tx, released.ID)
 			if err != nil {
 				return err
 			}
@@ -246,10 +251,11 @@ func (sc *SupplyCleanup) AdmitSupplyCleanup(ctx context.Context, principal auth.
 			if record.State != "provisioning" {
 				return fmt.Errorf("%w: supply current allocation changed", errs.ErrConflict)
 			}
-			currentMachine, instance, owner, err := machine.LoadVMInTx(ctx, tx, source)
+			currentVM, err := machine.LoadVM(ctx, tx, source)
 			if err != nil {
 				return err
 			}
+			currentMachine, instance, owner := currentVM.Record, currentVM.Instance, currentVM.Owner
 			if currentMachine.Deleting || (source.Status == "succeeded" && (owner != "" || instance != source.State.Witness || !currentMachine.Verified || !currentMachine.AgentReady)) || (source.Status == "failed" && owner != source.OperationID) {
 				return fmt.Errorf("%w: supply current resource ownership changed", errs.ErrConflict)
 			}
@@ -270,7 +276,7 @@ func (sc *SupplyCleanup) AdmitSupplyCleanup(ctx context.Context, principal auth.
 				return fmt.Errorf("%w: supply pool responsibility was selected or changed", errs.ErrConflict)
 			}
 			if status == "ready" {
-				if _, _, err := VerifyReadyWarm(ctx, sc.proofs, tx, original.OperationID); err != nil {
+				if _, _, err := verifyReadyWarm(ctx, sc.proofs, tx, original.OperationID); err != nil {
 					return err
 				}
 			}
@@ -286,7 +292,7 @@ func (sc *SupplyCleanup) AdmitSupplyCleanup(ctx context.Context, principal auth.
 			},
 		}
 		payload := workflow.Encode(input)
-		operations := workflow.NewInTx(tx)
+		operations := workflow.NewRepositoryInTx(tx)
 		if err := operations.RecordAdmission(ctx, workflow.Admission{
 			ID:        accepted.ID,
 			ScopeKind: "node",
@@ -323,7 +329,7 @@ func (sc *SupplyCleanup) AdmitSupplyCleanup(ctx context.Context, principal auth.
 	}); err != nil {
 		return empty, err
 	}
-	sc.warmQueue.Remove(original.OperationID)
+	sc.warmQueue.remove(original.OperationID)
 	if err = sc.fault("supply_cleanup_admitted"); err != nil {
 		return accepted, err
 	}
@@ -331,14 +337,14 @@ func (sc *SupplyCleanup) AdmitSupplyCleanup(ctx context.Context, principal auth.
 	return accepted, nil
 }
 
-func (sc *SupplyCleanup) completeChildOperation(parent, role string, childOp machine.ChildOperation) error {
+func (sc *Cleanup) completeChildOperation(parent, role string, childOp machine.ChildOperation) error {
 	return store.WithWriteTx(sc.ctx, sc.store.Database, func(tx *sql.Tx) error {
 		_, err := childOp.Complete(sc.ctx, tx, parent, role)
 		return err
 	})
 }
 
-func (sc *SupplyCleanup) resumeChild(childOp machine.ChildOperation) error {
+func (sc *Cleanup) resumeChild(childOp machine.ChildOperation) error {
 	var handled bool
 	var err error
 	switch childOp.Kind {
@@ -362,7 +368,7 @@ func (sc *SupplyCleanup) resumeChild(childOp machine.ChildOperation) error {
 	return nil
 }
 
-func (sc *SupplyCleanup) runChildOperation(parent, role string) (machine.ChildOperation, error) {
+func (sc *Cleanup) runChildOperation(parent, role string) (machine.ChildOperation, error) {
 	childOp, status, err := machine.LoadChildOperation(sc.ctx, sc.store.Database, parent, role)
 	if err != nil {
 		return childOp, err
@@ -390,7 +396,7 @@ func (sc *SupplyCleanup) runChildOperation(parent, role string) (machine.ChildOp
 	return childOp, nil
 }
 
-func (sc *SupplyCleanup) runSupplyCleanup(step SupplyCleanupStep) error {
+func (sc *Cleanup) runSupplyCleanup(step CleanupStep) error {
 	if workflow.IsTerminal(step.Status) {
 		return nil
 	}
@@ -398,7 +404,7 @@ func (sc *SupplyCleanup) runSupplyCleanup(step SupplyCleanupStep) error {
 		source := step.Input.Source
 		if len(step.Input.CaptureFailures) > 0 {
 			if _, _, lookup := machine.LoadChildOperation(sc.ctx, sc.store.Database, step.OperationID, "stop"); errors.Is(lookup, sql.ErrNoRows) {
-				parent := &SupplyCleanupAdmission{
+				parent := &cleanupAdmission{
 					Parent: step,
 					Role:   "stop",
 				}
@@ -420,7 +426,7 @@ func (sc *SupplyCleanup) runSupplyCleanup(step SupplyCleanupStep) error {
 			for _, reference := range step.Input.CaptureFailures {
 				role := "capture:" + reference.OperationID
 				if _, _, lookup := machine.LoadChildOperation(sc.ctx, sc.store.Database, step.OperationID, role); errors.Is(lookup, sql.ErrNoRows) {
-					parent := &SupplyCleanupAdmission{
+					parent := &cleanupAdmission{
 						Parent: step,
 						Role:   role,
 					}
@@ -443,7 +449,7 @@ func (sc *SupplyCleanup) runSupplyCleanup(step SupplyCleanupStep) error {
 			}
 		}
 		if _, _, lookup := machine.LoadChildOperation(sc.ctx, sc.store.Database, step.OperationID, "resource"); errors.Is(lookup, sql.ErrNoRows) {
-			parent := &SupplyCleanupAdmission{
+			parent := &cleanupAdmission{
 				Parent: step,
 				Role:   "resource",
 			}
@@ -476,9 +482,9 @@ func (sc *SupplyCleanup) runSupplyCleanup(step SupplyCleanupStep) error {
 	return sc.completeSupplyCleanup(step)
 }
 
-func (sc *SupplyCleanup) completeSupplyCleanup(step SupplyCleanupStep) error {
+func (sc *Cleanup) completeSupplyCleanup(step CleanupStep) error {
 	return store.WithWriteTx(sc.ctx, sc.store.Database, func(tx *sql.Tx) error {
-		current, err := LoadSupplyCleanup(sc.ctx, tx, step.OperationID)
+		current, err := LoadCleanup(sc.ctx, tx, step.OperationID)
 		if err != nil {
 			return err
 		}
@@ -494,7 +500,7 @@ func (sc *SupplyCleanup) completeSupplyCleanup(step SupplyCleanupStep) error {
 		}
 		source := step.Input.Source
 		if step.Input.Retired != nil {
-			retired, err := machine.LoadResourceStepInTx(sc.ctx, tx, step.Input.Retired.OperationID)
+			retired, err := machine.LoadResourceStep(sc.ctx, tx, step.Input.Retired.OperationID)
 			if err != nil {
 				return err
 			}
@@ -511,7 +517,7 @@ func (sc *SupplyCleanup) completeSupplyCleanup(step SupplyCleanupStep) error {
 			}
 			switch childOp.Kind {
 			case "release":
-				retired, err := machine.LoadResourceStepInTx(sc.ctx, tx, childOp.ID)
+				retired, err := machine.LoadResourceStep(sc.ctx, tx, childOp.ID)
 				if err != nil {
 					return err
 				}
@@ -557,7 +563,7 @@ func (sc *SupplyCleanup) completeSupplyCleanup(step SupplyCleanupStep) error {
 				return err
 			}
 		}
-		operations := workflow.NewInTx(tx)
+		operations := workflow.NewRepositoryInTx(tx)
 		if err := store.RequireOne(dbgen.New(tx).CompletePendingCleanupKind(sc.ctx, dbgen.CompletePendingCleanupKindParams{
 			ID:           "supply_cleanup:" + step.OperationID,
 			OperationID:  step.OperationID,

@@ -26,12 +26,12 @@ const (
 	// This is self-contained OCI compatibility, not the shared fsmeta layout or
 	// the historical, unversioned merged builder.
 	MergedOCIEROFSLayout = "merged-oci-erofs-v1"
-	MergedOCIProfile     = "umoci-native-merged-v3;unix-paths;raw-unpack;umask=077;host-tools;private-directory;4096;noinline_data;workers=1;uuid=manifest;mkfs-time=0;mtime=preserve;xattrs=native;boot=fsck-openroot"
+	mergedOCIProfile     = "umoci-native-merged-v3;unix-paths;raw-unpack;umask=077;host-tools;private-directory;4096;noinline_data;workers=1;uuid=manifest;mkfs-time=0;mtime=preserve;xattrs=native;boot=fsck-openroot"
 )
 
 func MergedOCIBuilder(tools map[string]string) string {
 	var profile strings.Builder
-	profile.WriteString(MergedOCIProfile)
+	profile.WriteString(mergedOCIProfile)
 	for _, tool := range []string{
 		"umoci",
 		"mkfs.erofs",
@@ -211,7 +211,7 @@ func (m ImageManifest) VerifyMergedOCIArtifacts(dir string) error {
 	return nil
 }
 
-func MaterializeMergedOCI(ctx context.Context, input, out, digest string) (err error) {
+func materializeMergedOCI(ctx context.Context, input, out, digest string) (err error) {
 	// Construct a minimal trusted index. No source index tags, URLs, annotations
 	// or runtime configuration can select a different image for unpacking.
 	if err := fsutil.WriteJSON(filepath.Join(input, "oci-layout"), v1.ImageLayout{

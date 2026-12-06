@@ -16,23 +16,23 @@ import (
 	"github.com/woxQAQ/haven/internal/workflow"
 )
 
-// LifecycleRequest binds the authenticated scope, stable key and command before
+// lifecycleRequest binds the authenticated scope, stable key and command before
 // selecting any parent transaction participant.
-type LifecycleRequest struct {
+type lifecycleRequest struct {
 	Principal auth.Principal
 	Key       string
 	Command   workflow.Intent
 }
 
 func (l *Lifecycle) AdmitLifecycle(ctx context.Context, principal auth.Principal, key string, command workflow.Intent) (workflow.State, error) {
-	return l.AdmitForParent(ctx, LifecycleRequest{
+	return l.admitForParent(ctx, lifecycleRequest{
 		Principal: principal,
 		Key:       key,
 		Command:   command,
 	}, nil)
 }
 
-func (l *Lifecycle) AdmitForParent(ctx context.Context, request LifecycleRequest, upper machine.ResourceParent) (workflow.State, error) {
+func (l *Lifecycle) admitForParent(ctx context.Context, request lifecycleRequest, upper machine.ResourceParent) (workflow.State, error) {
 	principal, key, command := request.Principal, request.Key, request.Command
 	var empty workflow.State
 	if key == "" || len(key) > 256 || command.SandboxID == "" || principal.TenantID == "" || (principal.SandboxID != "" && (principal.SandboxID != command.SandboxID || command.Action != "release")) {
@@ -120,7 +120,7 @@ func (l *Lifecycle) AdmitForParent(ctx context.Context, request LifecycleRequest
 	if command.Action == "checkpoint" && sandboxRecord.State == "paused" {
 		return l.admitPausedCheckpoint(ctx, principal, parent, input)
 	}
-	admission := &LifecycleAdmission{
+	admission := &lifecycleAdmission{
 		Proofs:     l.proofs.Snapshots(),
 		Upper:      upper,
 		Parent:     parent,
@@ -209,7 +209,7 @@ func verifyLifecycleStepInTx(ctx context.Context, tx *sql.Tx, step LifecycleStep
 	if !reflect.DeepEqual(settings, step.Input.Settings) {
 		return fmt.Errorf("%w: lifecycle source settings changed", errs.ErrConflict)
 	}
-	source, err := machine.LoadResourceStepInTx(ctx, tx, step.Input.Source.OperationID)
+	source, err := machine.LoadResourceStep(ctx, tx, step.Input.Source.OperationID)
 	if err != nil {
 		return err
 	}
@@ -220,7 +220,7 @@ func verifyLifecycleStepInTx(ctx context.Context, tx *sql.Tx, step LifecycleStep
 	if source.Hash != step.Input.Source.InputHash || source.Input.SandboxID != step.Input.Sandbox.ID || source.Input.TenantID != step.Input.OwnerTenantID || source.State.Witness != step.Input.SourceInstance || !sourceTerminal {
 		return fmt.Errorf("lifecycle original resource witness changed")
 	}
-	identity, err := workflow.NewInTx(tx).LoadProjectionSource(ctx, step.OperationID)
+	identity, err := workflow.NewRepositoryInTx(tx).LoadProjectionSource(ctx, step.OperationID)
 	if err != nil {
 		return err
 	}
@@ -235,7 +235,7 @@ func (l *Lifecycle) completeCheckpoint(step LifecycleStep, capture machine.Captu
 		if err := verifyLifecycleStepInTx(l.ctx, tx, step); err != nil {
 			return err
 		}
-		current, err := machine.LoadCaptureInTx(l.ctx, tx, capture.OperationID)
+		current, err := machine.LoadCapture(l.ctx, tx, capture.OperationID)
 		if err != nil {
 			return err
 		}
@@ -269,7 +269,7 @@ func (l *Lifecycle) completeCheckpoint(step LifecycleStep, capture machine.Captu
 			return err
 		}
 		// The published snapshot identity is the frozen checkpoint delivery.
-		live, err := workflow.NewInTx(tx).LiveResult(l.ctx, step.OperationID)
+		live, err := workflow.NewRepositoryInTx(tx).LiveResult(l.ctx, step.OperationID)
 		if err != nil {
 			return err
 		}
@@ -292,7 +292,7 @@ func (l *Lifecycle) completeReleaseLifecycle(step LifecycleStep) error {
 		}
 		switch childOp.Kind {
 		case "release":
-			released, err := machine.LoadResourceStepInTx(l.ctx, tx, childOp.ID)
+			released, err := machine.LoadResourceStep(l.ctx, tx, childOp.ID)
 			if err != nil {
 				return err
 			}
@@ -398,7 +398,7 @@ func (l *Lifecycle) runLifecycle(step LifecycleStep) (runErr error) {
 }
 
 func checkReleaseCaptures(ctx context.Context, tx *sql.Tx, input LifecycleInput) error {
-	source, err := machine.LoadResourceStepInTx(ctx, tx, input.Source.OperationID)
+	source, err := machine.LoadResourceStep(ctx, tx, input.Source.OperationID)
 	if err != nil {
 		return err
 	}
@@ -413,7 +413,7 @@ func checkReleaseCaptures(ctx context.Context, tx *sql.Tx, input LifecycleInput)
 }
 
 func checkRollbackCaptures(ctx context.Context, tx *sql.Tx, input LifecycleInput) error {
-	source, err := machine.LoadResourceStepInTx(ctx, tx, input.Source.OperationID)
+	source, err := machine.LoadResourceStep(ctx, tx, input.Source.OperationID)
 	if err != nil {
 		return err
 	}
@@ -425,7 +425,7 @@ func checkRollbackCaptures(ctx context.Context, tx *sql.Tx, input LifecycleInput
 		return fmt.Errorf("rollback original capture responsibilities changed")
 	}
 	for _, ref := range refs {
-		capture, err := machine.LoadCaptureInTx(ctx, tx, ref.OperationID)
+		capture, err := machine.LoadCapture(ctx, tx, ref.OperationID)
 		if err != nil {
 			return err
 		}
@@ -502,7 +502,7 @@ func (l *Lifecycle) failLifecycle(step LifecycleStep) error {
 		if current.Hash != step.Hash {
 			return fmt.Errorf("%w: lifecycle failure input changed", errs.ErrManualRecovery)
 		}
-		operations := workflow.NewInTx(tx)
+		operations := workflow.NewRepositoryInTx(tx)
 		failed, err := dbgen.New(tx).CountFailedLifecycleChildren(l.ctx, step.OperationID)
 		if err != nil {
 			return err

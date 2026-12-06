@@ -23,19 +23,19 @@ type Stops struct {
 	lifetime         *workflow.Lifetime
 	dispatcher       *workflow.Dispatcher
 	proofs           ResourceProofs
-	backend          machine.StopBackend
+	backend          stopBackend
 	faultPoint       func(string) error
 }
 
-type VMStopsDependencies struct {
+type vmStopsDependencies struct {
 	machine.VMExecution
 
 	Lifetime *workflow.Lifetime
 	Proofs   ResourceProofs
-	Backend  machine.StopBackend
+	Backend  stopBackend
 }
 
-func NewVMStops(state *store.State, dependencies VMStopsDependencies, fault func(string) error) *Stops {
+func newVMStops(state *store.State, dependencies vmStopsDependencies, fault func(string) error) *Stops {
 	return &Stops{
 		store:            state.Handle(),
 		ctx:              dependencies.Dispatcher.Context(),

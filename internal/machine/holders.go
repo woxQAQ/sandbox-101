@@ -30,9 +30,9 @@ func CountVMImageHolder(ctx context.Context, db store.DBTX, vmID, imageDigest st
 	})
 }
 
-// CountSnapshotImageHolder verifies a completed snapshot keeps its capture's
+// countSnapshotImageHolder verifies a completed snapshot keeps its capture's
 // image alive.
-func CountSnapshotImageHolder(ctx context.Context, db store.DBTX, snapshotID, imageDigest string) (int64, error) {
+func countSnapshotImageHolder(ctx context.Context, db store.DBTX, snapshotID, imageDigest string) (int64, error) {
 	return dbgen.New(db).CountSnapshotImageHolder(ctx, dbgen.CountSnapshotImageHolderParams{
 		SnapshotID:  snapshotID,
 		ImageDigest: imageDigest,
@@ -45,10 +45,10 @@ func VMCaptureSteps(ctx context.Context, db store.DBTX, vmID string) ([]string, 
 	return dbgen.New(db).ListVMCaptureSteps(ctx, vmID)
 }
 
-// CountSnapshotHolders counts every durable holder of one snapshot identity:
+// countSnapshotHolders counts every durable holder of one snapshot identity:
 // publication (or deletion takeover), memory backings, source leases and
 // paused sleepers.
-func CountSnapshotHolders(ctx context.Context, db store.DBTX, snapshotID string) (int64, error) {
+func countSnapshotHolders(ctx context.Context, db store.DBTX, snapshotID string) (int64, error) {
 	return dbgen.New(db).CountSnapshotHolders(ctx, snapshotID)
 }
 
@@ -58,15 +58,15 @@ func SnapshotBackingHolders(ctx context.Context, db store.DBTX, snapshotID strin
 	return dbgen.New(db).ListSnapshotBackingHolders(ctx, snapshotID)
 }
 
-// CountSnapshotPublicationHolder counts the snapshot row that still retains its
+// countSnapshotPublicationHolder counts the snapshot row that still retains its
 // own publication, which the deletion handoff replaces.
-func CountSnapshotPublicationHolder(ctx context.Context, db store.DBTX, snapshotID string) (int64, error) {
+func countSnapshotPublicationHolder(ctx context.Context, db store.DBTX, snapshotID string) (int64, error) {
 	return dbgen.New(db).CountSnapshotPublicationHolder(ctx, snapshotID)
 }
 
-// CountSnapshotDeletionHolder counts the admitted deletion step that took over
+// countSnapshotDeletionHolder counts the admitted deletion step that took over
 // the snapshot publication.
-func CountSnapshotDeletionHolder(ctx context.Context, db store.DBTX, snapshotID string) (int64, error) {
+func countSnapshotDeletionHolder(ctx context.Context, db store.DBTX, snapshotID string) (int64, error) {
 	return dbgen.New(db).CountSnapshotDeletionHolder(ctx, snapshotID)
 }
 
@@ -79,9 +79,9 @@ func CountVMSourceCaptureStep(ctx context.Context, db store.DBTX, vmID, operatio
 	})
 }
 
-// CountSnapshotBackingHolder verifies one generation's memory backing still
+// countSnapshotBackingHolder verifies one generation's memory backing still
 // reads from the snapshot.
-func CountSnapshotBackingHolder(ctx context.Context, db store.DBTX, snapshotID, operationID string) (int64, error) {
+func countSnapshotBackingHolder(ctx context.Context, db store.DBTX, snapshotID, operationID string) (int64, error) {
 	return dbgen.New(db).CountSnapshotBackingHolder(ctx, dbgen.CountSnapshotBackingHolderParams{
 		SnapshotID:  snapshotID,
 		OperationID: operationID,

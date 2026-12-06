@@ -303,7 +303,7 @@ func (i *Images) completeImageCleanup(step imageCleanupStep) error {
 		}
 		state := step.State
 		state.Phase = "complete"
-		operations := workflow.NewInTx(tx)
+		operations := workflow.NewRepositoryInTx(tx)
 		if err := store.RequireOne(dbgen.New(tx).CompletePendingCleanupResource(i.ctx, dbgen.CompletePendingCleanupResourceParams{
 			ID:           "image_cleanup:" + step.OperationID,
 			OperationID:  step.OperationID,

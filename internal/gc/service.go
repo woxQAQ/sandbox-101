@@ -23,7 +23,7 @@ import (
 type Collector struct {
 	store                 store.Handle
 	ctx                   context.Context
-	admissionGate         workflow.AdmissionGate
+	admissionGate         *workflow.AdmissionGate
 	imageArtifactsMu      *sync.Mutex
 	nodeIdempotencyLocks  *workflow.KeyedLocks[string]
 	inventoryMu           sync.Mutex
@@ -32,7 +32,7 @@ type Collector struct {
 	proofs                machine.SnapshotProofs
 	operationMonitor      *workflow.Monitor
 	images                *image.Images
-	supply                *supply.SupplyCleanup
+	supply                *supply.Cleanup
 	snapshots             *machine.SnapshotDeletion
 	raw                   *sandbox.CaptureCleanup
 	warmTargets           []supply.WarmTarget
@@ -41,21 +41,26 @@ type Collector struct {
 }
 
 type CollectorDependencies struct {
-	ImageArtifactsMu      *sync.Mutex
-	NodeIdempotencyLocks  *workflow.KeyedLocks[string]
-	AdmissionGate         workflow.AdmissionGate
-	Dispatcher            *workflow.Dispatcher
-	Proofs                machine.SnapshotProofs
-	OperationMonitor      *workflow.Monitor
-	Images                *image.Images
-	Supply                *supply.SupplyCleanup
-	Snapshots             *machine.SnapshotDeletion
-	Raw                   *sandbox.CaptureCleanup
-	WarmTargets           []supply.WarmTarget
-	CredentialGracePeriod time.Duration
+	ImageArtifactsMu     *sync.Mutex
+	NodeIdempotencyLocks *workflow.KeyedLocks[string]
+	AdmissionGate        *workflow.AdmissionGate
+	Dispatcher           *workflow.Dispatcher
+	Proofs               machine.SnapshotProofs
+	OperationMonitor     *workflow.Monitor
+	Images               *image.Images
+	Supply               *supply.Cleanup
+	Snapshots            *machine.SnapshotDeletion
+	Raw                  *sandbox.CaptureCleanup
 }
 
-func NewCollector(state *store.State, dependencies CollectorDependencies, fault func(string) error) *Collector {
+// CollectorOptions configures GC candidate retention policies and optional fault injection.
+type CollectorOptions struct {
+	WarmTargets           []supply.WarmTarget
+	CredentialGracePeriod time.Duration
+	Fault                 func(string) error
+}
+
+func NewCollector(state *store.State, dependencies CollectorDependencies, options CollectorOptions) *Collector {
 	return &Collector{
 		store:                 state.Handle(),
 		ctx:                   dependencies.Dispatcher.Context(),
@@ -69,9 +74,9 @@ func NewCollector(state *store.State, dependencies CollectorDependencies, fault 
 		supply:                dependencies.Supply,
 		snapshots:             dependencies.Snapshots,
 		raw:                   dependencies.Raw,
-		warmTargets:           dependencies.WarmTargets,
-		credentialGracePeriod: dependencies.CredentialGracePeriod,
-		faultPoint:            fault,
+		warmTargets:           options.WarmTargets,
+		credentialGracePeriod: options.CredentialGracePeriod,
+		faultPoint:            options.Fault,
 	}
 }
 

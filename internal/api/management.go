@@ -20,7 +20,7 @@ type ManagementServices struct {
 	OperationMonitor *workflow.Monitor
 	Images           *image.Images
 	GC               *gc.Collector
-	SupplyCleanup    *supply.SupplyCleanup
+	SupplyCleanup    *supply.Cleanup
 }
 
 // NewManagement adapts authenticated local administration to Haven. The unix
@@ -34,7 +34,7 @@ func NewManagement(services ManagementServices) http.Handler {
 	_ = router.SetTrustedProxies(nil)
 	router.Use(noStore, func(c *gin.Context) {
 		if !authorizedLocalPeer(c.Request.Context()) {
-			c.AbortWithStatusJSON(http.StatusForbidden, types.ApiError{
+			c.AbortWithStatusJSON(http.StatusForbidden, types.APIError{
 				Code:    types.CodeForbidden,
 				Message: "local administrator peer required",
 			})
@@ -108,7 +108,7 @@ func (s ManagementServices) manage(c *gin.Context) {
 			invalidRequest(c, "supply cleanup requires only original operation id")
 			return
 		}
-		accepted, err = s.SupplyCleanup.AdmitSupplyCleanup(ctx, principal, request.Key, supply.SupplyCleanupRequest{
+		accepted, err = s.SupplyCleanup.Admit(ctx, principal, request.Key, supply.CleanupRequest{
 			OperationID: request.OperationID,
 		})
 	case types.ManagementActionImageCleanup:
@@ -116,7 +116,7 @@ func (s ManagementServices) manage(c *gin.Context) {
 			invalidRequest(c, "image cleanup accepts only original import or cache identity")
 			return
 		}
-		accepted, err = s.Images.AdmitCleanup(ctx, principal, request.Key, image.ImageCleanupRequest{
+		accepted, err = s.Images.AdmitCleanup(ctx, principal, request.Key, image.CleanupRequest{
 			ImportOperationID: request.OperationID,
 			CacheBuilder:      request.CacheBuilder,
 			CacheDiffID:       request.CacheDiffID,

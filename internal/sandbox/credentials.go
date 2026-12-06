@@ -19,12 +19,12 @@ const DefaultMaxTenantCredentialVersions = 64
 // lifetime gates with per-tenant version caps.
 type Credentials struct {
 	store         *store.CredentialStore
-	admissionGate workflow.AdmissionGate
+	admissionGate *workflow.AdmissionGate
 	lifetime      *workflow.Lifetime
 	maxPerTenant  int
 }
 
-func NewCredentials(credentialStore *store.CredentialStore, admissionGate workflow.AdmissionGate, lifetime *workflow.Lifetime, maxPerTenant int) *Credentials {
+func newCredentials(credentialStore *store.CredentialStore, admissionGate *workflow.AdmissionGate, lifetime *workflow.Lifetime, maxPerTenant int) *Credentials {
 	if maxPerTenant <= 0 {
 		maxPerTenant = DefaultMaxTenantCredentialVersions
 	}

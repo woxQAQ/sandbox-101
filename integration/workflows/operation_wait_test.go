@@ -8,11 +8,11 @@ import (
 	"time"
 
 	"github.com/woxQAQ/haven/internal/auth"
-	"github.com/woxQAQ/haven/internal/egress"
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
 	"github.com/woxQAQ/haven/internal/workflow"
+	"github.com/woxQAQ/haven/types"
 )
 
 func TestHavenOperationWaitRetainsWorkerCustodyAfterCommit(t *testing.T) {
@@ -42,7 +42,7 @@ func TestHavenOperationWaitRetainsWorkerCustodyAfterCommit(t *testing.T) {
 		Image:      testfixture.ColdImage,
 		Shape:      testfixture.ColdShape,
 		TTLSeconds: 60,
-		Policy: egress.Policy{
+		Policy: types.Policy{
 			Mode: "none",
 		},
 	})

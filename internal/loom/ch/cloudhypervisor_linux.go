@@ -33,10 +33,6 @@ const (
 	cloudBuildFeatures    = "kvm,io_uring,seccomp"
 )
 
-// HostPolicy aliases loomnet.HostPolicy so callers assembling the CH backend do
-// not need an extra import just for the qualification receipt structure.
-type HostPolicy = loomnet.HostPolicy
-
 // CgroupLimitsOptions configures per-VM cgroup v2 resource ceilings.
 // Nonpositive values fall back to production defaults.
 type CgroupLimitsOptions struct {
@@ -84,7 +80,7 @@ type CloudHypervisorOptions struct {
 	DiskRateLimiter DiskRateLimiterOptions
 }
 
-type BuildReceipt struct {
+type buildReceipt struct {
 	Commit   string `json:"commit"`
 	SHA256   string `json:"sha256"`
 	Features string `json:"features"`
@@ -158,15 +154,15 @@ func (b *CloudHypervisor) Close() error {
 }
 
 func (b *CloudHypervisor) Compatibility() string {
-	var r BuildReceipt
+	var r buildReceipt
 	if fsutil.ReadJSON(b.opts.BuildReceipt, &r) != nil {
 		return "cloud-hypervisor/" + CloudHypervisorCommit + "/unverified"
 	}
 	return "cloud-hypervisor/" + CloudHypervisorCommit + "/" + r.SHA256 + "/" + cloudBuildFeatures + "/layout-v2"
 }
 
-func (b *CloudHypervisor) client(r loomtypes.Resource) Client {
-	return Client{
+func (b *CloudHypervisor) client(r loomtypes.Resource) chClient {
+	return chClient{
 		SocketPath: filepath.Join(r.RunDir, "io", "api.sock"),
 		Timeout:    2 * time.Minute,
 	}
@@ -282,7 +278,7 @@ func (b *CloudHypervisor) validateHostEnvironment(ctx context.Context) error {
 	if _, err := exec.LookPath("mkfs.ext4"); err != nil {
 		return errors.New("required host tool missing: mkfs.ext4")
 	}
-	var receipt BuildReceipt
+	var receipt buildReceipt
 	if err := fsutil.ReadJSON(b.opts.BuildReceipt, &receipt); err != nil {
 		return fmt.Errorf("pinned CH build receipt: %v", err)
 	}

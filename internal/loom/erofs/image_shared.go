@@ -22,24 +22,24 @@ import (
 )
 
 const (
-	SharedEROFSVersion = "github.com/erofs/go-erofs@v0.3.3-0.20261101155608-4c135619312a+sandbox-devtable-v1"
-	SharedLayerProfile = "erofs-shared-oci-v2;host-tools;unix-paths;payloads=all-regular-entry-versions;headers=gob-sorted-tar.Header;4096;noinline_data;workers=1;uuid=diff_id;mkfs-time=0;mtime=preserve;fsmeta=go-erofs-metadataonly;whiteouts=before-entries;hardlinks=ordered-deferred;parents=inherit;symlinks=nofollow"
+	sharedEROFSVersion = "github.com/erofs/go-erofs@v0.3.3-0.20261101155608-4c135619312a+sandbox-devtable-v1"
+	sharedLayerProfile = "erofs-shared-oci-v2;host-tools;unix-paths;payloads=all-regular-entry-versions;headers=gob-sorted-tar.Header;4096;noinline_data;workers=1;uuid=diff_id;mkfs-time=0;mtime=preserve;fsmeta=go-erofs-metadataonly;whiteouts=before-entries;hardlinks=ordered-deferred;parents=inherit;symlinks=nofollow"
 )
 
 func (m ImageManifest) SharedLayered() bool {
-	return m.Tools["go-erofs"] == SharedEROFSVersion
+	return m.Tools["go-erofs"] == sharedEROFSVersion
 }
 
 // The cache keeps every regular entry version, including a version replaced
 // later in the same tar. Headers retain OCI operations separately from payload
 // names, so a cache never has to resolve a lower-layer or forward hardlink.
 // Native mkfs owns payload extents; the library owns final inode/chunk encoding.
-func BuildSharedLayerCache(ctx context.Context, state string, request LayerCacheRequest) (LayerCache, error) {
+func buildSharedLayerCache(ctx context.Context, state string, request LayerCacheRequest) (LayerCache, error) {
 	input, media := request.Input.Path, request.Input.MediaType
 	builder, diff := request.Builder, request.Input.DiffID
 	cached := LayerCache{
 		Format:  1,
-		Profile: SharedLayerProfile,
+		Profile: sharedLayerProfile,
 		Builder: builder,
 		DiffID:  diff,
 		Bytes:   request.Bytes,
@@ -125,7 +125,7 @@ func normalizeLayerPayloads(input, media, output string) error {
 	); err != nil {
 		return err
 	}
-	var headers []CachedHeader
+	var headers []cachedHeader
 	tr := tar.NewReader(r)
 	for {
 		h, x := tr.Next()
@@ -180,21 +180,21 @@ func payloadName(i int) string {
 }
 
 type (
-	HeaderAttribute struct {
+	headerAttribute struct {
 		Name  string
 		Value string
 	}
-	CachedHeader struct {
+	cachedHeader struct {
 		Header tar.Header
-		Xattrs []HeaderAttribute
-		PAX    []HeaderAttribute
+		Xattrs []headerAttribute
+		PAX    []headerAttribute
 	}
 )
 
-func sortedHeaderAttributes(m map[string]string) []HeaderAttribute {
-	var attrs []HeaderAttribute
+func sortedheaderAttributes(m map[string]string) []headerAttribute {
+	var attrs []headerAttribute
 	for k, v := range m {
-		attrs = append(attrs, HeaderAttribute{k, v})
+		attrs = append(attrs, headerAttribute{k, v})
 	}
 	sort.Slice(
 		attrs,
@@ -206,18 +206,18 @@ func sortedHeaderAttributes(m map[string]string) []HeaderAttribute {
 }
 
 //nolint:staticcheck // The persisted cache format stores both tar xattr representations.
-func cacheHeader(h tar.Header) CachedHeader {
-	r := CachedHeader{
+func cacheHeader(h tar.Header) cachedHeader {
+	r := cachedHeader{
 		Header: h,
-		Xattrs: sortedHeaderAttributes(h.Xattrs),
-		PAX:    sortedHeaderAttributes(h.PAXRecords),
+		Xattrs: sortedheaderAttributes(h.Xattrs),
+		PAX:    sortedheaderAttributes(h.PAXRecords),
 	}
 	r.Header.Xattrs = nil
 	r.Header.PAXRecords = nil
 	return r
 }
 
-func restoreHeaderAttributes(attrs []HeaderAttribute) (map[string]string, error) {
+func restoreheaderAttributes(attrs []headerAttribute) (map[string]string, error) {
 	if len(attrs) == 0 {
 		return nil, nil
 	}
@@ -249,7 +249,7 @@ func sharedHeaders(img fs.FS, receipt LayerCache) ([]tar.Header, error) {
 		return nil, errors.New("cached OCI index exceeds authenticated bounds")
 	}
 	dec := gob.NewDecoder(io.LimitReader(f, limit))
-	var records []CachedHeader
+	var records []cachedHeader
 	if err = dec.Decode(&records); err != nil {
 		return nil, err
 	}
@@ -278,10 +278,10 @@ func sharedHeaders(img fs.FS, receipt LayerCache) ([]tar.Header, error) {
 		default:
 			return nil, errors.New("unsupported cached OCI file type")
 		}
-		if h.Xattrs, err = restoreHeaderAttributes(r.Xattrs); err != nil {
+		if h.Xattrs, err = restoreheaderAttributes(r.Xattrs); err != nil {
 			return nil, err
 		}
-		if h.PAXRecords, err = restoreHeaderAttributes(r.PAX); err != nil {
+		if h.PAXRecords, err = restoreheaderAttributes(r.PAX); err != nil {
 			return nil, err
 		}
 		if err = validateMergedOCIEntry(&h); err != nil {
@@ -401,7 +401,7 @@ func currentMetadata(w *erofs.Writer, n string) (fs.FileInfo, error) {
 }
 
 //nolint:staticcheck // Cached tar headers retain legacy regular-file types.
-func MaterializeSharedFsmeta(ctx context.Context, input FsmetaLayers, builder string) error {
+func materializeSharedFsmeta(ctx context.Context, input FsmetaLayers, builder string) error {
 	state, out, artifacts := input.StateRoot, input.Output, input.Artifacts
 	f, err := os.OpenFile(filepath.Join(out, "fsmeta.erofs"), os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600)
 	if err != nil {
@@ -428,7 +428,7 @@ func MaterializeSharedFsmeta(ctx context.Context, input FsmetaLayers, builder st
 		if x != nil {
 			return x
 		}
-		receipt, x := LoadLayerCache(state, builder, a.DiffID)
+		receipt, x := loadLayerCache(state, builder, a.DiffID)
 		if x != nil {
 			return x
 		}

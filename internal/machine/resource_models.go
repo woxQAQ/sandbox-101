@@ -73,14 +73,8 @@ type ResourceStep struct {
 	State            ResourceState
 }
 
-func LoadResourceStep(ctx context.Context, query store.TransactionalDB, id string) (ResourceStep, error) {
-	return store.WithReadTx(ctx, query, func(tx *sql.Tx) (ResourceStep, error) {
-		return LoadResourceStepInTx(ctx, tx, id)
-	})
-}
-
-func LoadResourceStepInTx(ctx context.Context, tx *sql.Tx, id string) (ResourceStep, error) {
-	q := dbgen.New(tx)
+func LoadResourceStep(ctx context.Context, query store.DBTX, id string) (ResourceStep, error) {
+	q := dbgen.New(query)
 	row, err := q.GetStep(ctx, dbgen.GetStepParams{
 		OperationID: id,
 		StepKey:     "resource",
@@ -125,7 +119,7 @@ func LoadResourceStepInTx(ctx context.Context, tx *sql.Tx, id string) (ResourceS
 }
 
 func TransitionResource(ctx context.Context, tx *sql.Tx, step ResourceStep, next ResourceState, status string) error {
-	current, err := LoadResourceStepInTx(ctx, tx, step.OperationID)
+	current, err := LoadResourceStep(ctx, tx, step.OperationID)
 	if err != nil {
 		return err
 	}
@@ -180,14 +174,15 @@ type RestoreRequest struct {
 	StopOperationID  string `json:"stop_operation_id"`
 }
 
-type provisionRequest interface {
+// ProvisionRequest constrains the typed provisioning requests accepted by NewProvisionOperationRequest.
+type ProvisionRequest interface {
 	FreshRequest | CloneRequest | RestoreRequest
 	// operationRequest fixes the resource action and parameters used for replay.
 	operationRequest() workflow.Request
 }
 
 // NewProvisionOperationRequest binds the original resource parameters and optional tenant command.
-func NewProvisionOperationRequest[T provisionRequest](request T, claim *workflow.Intent) workflow.Request {
+func NewProvisionOperationRequest[T ProvisionRequest](request T, claim *workflow.Intent) workflow.Request {
 	r := request.operationRequest()
 	r.Command = claim
 	return r

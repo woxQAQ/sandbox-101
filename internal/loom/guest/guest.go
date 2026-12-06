@@ -12,9 +12,9 @@ import (
 
 // Guest vsock portal ports matching guest/agent/src/server.rs.
 const (
-	PortAdmin    = 2046
-	PortSystem   = 2047
-	PortWorkload = 2048
+	portAdmin    = 2046
+	portSystem   = 2047
+	portWorkload = 2048
 )
 
 // SystemAgent verifies the System portal on the explicit vsock endpoint. On
@@ -30,7 +30,7 @@ func SystemAgent(ctx context.Context, socket, instance string, restore bool) err
 			// CH exposes its Unix socket before the guest has a listener. A
 			// rejected CONNECT closes that connection; retry only this setup,
 			// before sending a control request or accepting any reply.
-			conn, err = Dial(attempt, socket, PortSystem)
+			conn, err = dial(attempt, socket, portSystem)
 			stop()
 			if err == nil {
 				break

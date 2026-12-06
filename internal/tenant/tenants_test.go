@@ -96,7 +96,7 @@ func TestHavenTenantCredentialUpdateRejectsSQL(t *testing.T) {
 type tenantFixture struct {
 	State          *store.State
 	Tenants        *tenant.Service
-	Authentication *auth.Authentication
+	Authentication *auth.Authenticator
 	Lifetime       *workflow.Lifetime
 }
 
@@ -109,7 +109,7 @@ func newTenantFixture(t *testing.T) *tenantFixture {
 		Tenants: tenant.NewService(state.Database(), tenant.Dependencies{
 			AdmissionGate: workflow.NewAdmissionGate(lifetime, state.ManualRecovery()),
 		}),
-		Authentication: auth.NewAuthentication("", tenant.New(state.Database()), sandbox.NewCapabilityLookup(state.Database())),
+		Authentication: auth.NewAuthenticator("", tenant.NewRepository(state.Database()), sandbox.NewCapabilityLookup(state.Database())),
 		Lifetime:       lifetime,
 	}
 	t.Cleanup(func() {

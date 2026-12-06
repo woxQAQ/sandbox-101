@@ -42,12 +42,12 @@ func (b *binding) startSOCKS() {
 				}
 				host, err := canonicalHost(host)
 				if err != nil {
-					return nil, ErrDenied
+					return nil, errDenied
 				}
 				c, err := b.dial(b.ctx, network, net.JoinHostPort(host, strconv.Itoa(req.RawDestAddr.Port)))
 				if err != nil {
 					_ = b.audit("", "SOCKS5", "deny", "destination")
-					return nil, ErrDenied
+					return nil, errDenied
 				}
 				_ = b.audit(host, "SOCKS5", "allow", "")
 				return c, nil

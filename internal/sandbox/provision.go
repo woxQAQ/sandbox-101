@@ -15,19 +15,19 @@ import (
 	"github.com/woxQAQ/haven/internal/workflow"
 )
 
-// ProvisionOptions freezes the runtime effects and node capacity at construction.
-type ProvisionOptions struct {
-	Backend  machine.ProvisionBackend
+// provisionOptions freezes the runtime effects and node capacity at construction.
+type provisionOptions struct {
+	Backend  provisionBackend
 	Capacity ProvisionCapacity
 	Fault    func(string) error
 }
 
-// ProvisionDependencies supplies the coordinator's shared execution owners and
+// provisionDependencies supplies the coordinator's shared execution owners and
 // physical capabilities. Construction does not select workflow modes.
-type ProvisionDependencies struct {
+type provisionDependencies struct {
 	VMGuards       machine.VMGuards
 	Lifetime       *workflow.Lifetime
-	AdmissionGate  workflow.AdmissionGate
+	AdmissionGate  *workflow.AdmissionGate
 	Dispatcher     *workflow.Dispatcher
 	Workers        *workflow.Workers
 	Proofs         ResourceProofs
@@ -43,12 +43,12 @@ type Provisioner struct {
 	store          store.Handle
 	ctx            context.Context
 	lifetime       *workflow.Lifetime
-	admissionGate  workflow.AdmissionGate
+	admissionGate  *workflow.AdmissionGate
 	dispatcher     *workflow.Dispatcher
 	workers        *workflow.Workers
 	directPolicies *machine.DirectPolicies
 	proofs         ResourceProofs
-	backend        machine.ProvisionBackend
+	backend        provisionBackend
 	activations    *Activations
 	capacity       ProvisionCapacity
 	faultPoint     func(string) error
@@ -57,7 +57,7 @@ type Provisioner struct {
 	provisioning   *provisioningExec
 }
 
-func NewProvisioner(state *store.State, dependencies ProvisionDependencies, options ProvisionOptions) *Provisioner {
+func newProvisioner(state *store.State, dependencies provisionDependencies, options provisionOptions) *Provisioner {
 	provisioning := newProvisioningExec(state, provisioningExecDependencies{
 		Context:   dependencies.Lifetime.Context(),
 		VMGuards:  dependencies.VMGuards,
@@ -188,7 +188,7 @@ func (p *Provisioner) resumeForkBranch(branch ForkBranch) error {
 // on an existing sandbox.
 type ProvisionAdmission struct {
 	Request ProvisionRequest
-	Restore *snapshotAdmission
+	Restore *SnapshotAdmission
 	Claim   *ClaimAdmission
 	// CallerRole freezes the tenant command role for provisioned child
 	// operations that are not tenant claims themselves (fork branches).
@@ -242,12 +242,14 @@ type ProvisionSlotClaim struct {
 	Holder  string
 }
 
+// ProvisionTargetValidator verifies a provision slot claim inside the admission
+// transaction and returns the authorized quota destination.
 type ProvisionTargetValidator interface {
 	// ValidateProvisionTarget verifies the slot claim and resolves its authorized destination in the admission transaction.
 	ValidateProvisionTarget(ctx context.Context, tx *sql.Tx, claim ProvisionSlotClaim) (*machine.QuotaDestination, error)
 }
 
-func (admission *LifecycleAdmission) ValidateProvisionTarget(_ context.Context, _ *sql.Tx, claim ProvisionSlotClaim) (*machine.QuotaDestination, error) {
+func (admission *lifecycleAdmission) ValidateProvisionTarget(_ context.Context, _ *sql.Tx, claim ProvisionSlotClaim) (*machine.QuotaDestination, error) {
 	record, source, holder := claim.Sandbox, claim.Source, claim.Holder
 	if admission == nil || admission.Input.Command.Action != "resume" || record.State != "paused" || record.VMID != "" || record.Instance != "" || record.SnapshotID != source.Snapshot.ID || holder != "sleep:"+record.ID {
 		return nil, fmt.Errorf("%w: resume target differs from frozen sleep responsibility", errs.ErrConflict)
@@ -263,7 +265,7 @@ func (admission *LifecycleAdmission) ValidateProvisionTarget(_ context.Context, 
 // AdmitBare exposes only the undelivered build/refill subset of resource admission.
 // It shares the original transaction, gate, workers and continuous VM guard.
 func (p *Provisioner) AdmitBare(ctx context.Context, request ProvisionRequest, target BareTarget) (workflow.State, error) {
-	var restore *snapshotAdmission
+	var restore *SnapshotAdmission
 	if target.PublishedSnapshot != nil {
 		restore = PublishedSnapshot(*target.PublishedSnapshot)
 	}

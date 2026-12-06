@@ -13,14 +13,16 @@ import (
 	"github.com/woxQAQ/haven/types"
 )
 
-type input struct {
+// StepInput freezes the admitted GC pass options, deadline, and initial inventory report.
+type StepInput struct {
 	RequestTenantID string          `json:"request_tenant_id"`
 	Options         types.GCOptions `json:"options"`
 	Deadline        time.Time       `json:"deadline"`
 	Report          types.GCReport  `json:"report"`
 }
 
-type progress struct {
+// StepProgress tracks the durable candidate cursor and accumulated outcomes of a GC pass.
+type StepProgress struct {
 	Next   int            `json:"next"`
 	Report types.GCReport `json:"report"`
 }
@@ -38,8 +40,14 @@ type Step struct {
 	OperationID string
 	Hash        string
 	Status      string
-	Input       input
-	State       progress
+	Input       StepInput
+	State       StepProgress
+}
+
+// Validate verifies the frozen input checksum, progress document, and cursor invariants of a GC step.
+func Validate(ctx context.Context, database store.TransactionalDB, id string) error {
+	_, err := Load(ctx, database, id)
+	return err
 }
 
 func Load(ctx context.Context, database store.TransactionalDB, id string) (Step, error) {

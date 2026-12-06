@@ -104,11 +104,11 @@ func loadCheckpointRestoreSourceInTx(ctx context.Context, tx *sql.Tx, proofs mac
 }
 
 func checkpointForCapture(ctx context.Context, tx *sql.Tx, tenant, snapshotID, captureOperation string) (Checkpoint, error) {
-	capture, err := machine.LoadCaptureInTx(ctx, tx, captureOperation)
+	capture, err := machine.LoadCapture(ctx, tx, captureOperation)
 	if err != nil {
 		return Checkpoint{}, err
 	}
-	created, _, err := workflow.NewInTx(tx).Times(ctx, captureOperation)
+	created, _, err := workflow.NewRepositoryInTx(tx).Times(ctx, captureOperation)
 	if err != nil {
 		return Checkpoint{}, err
 	}
@@ -179,7 +179,7 @@ func (l *Lifecycle) AdmitCheckpointDelete(ctx context.Context, principal auth.Pr
 			Checkpoint  Checkpoint
 			Publication machine.SnapshotSource
 		}{checkpoint, publication})
-		operations := workflow.NewInTx(tx)
+		operations := workflow.NewRepositoryInTx(tx)
 		if err = operations.RecordAdmission(ctx, workflow.Admission{
 			ID:         record.ID,
 			ScopeKind:  "tenant",
@@ -249,7 +249,7 @@ func (l *Lifecycle) admitPausedCheckpoint(ctx context.Context, principal auth.Pr
 		} else if !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
-		source, err := machine.LoadResourceStepInTx(ctx, tx, input.Source.OperationID)
+		source, err := machine.LoadResourceStep(ctx, tx, input.Source.OperationID)
 		if err != nil {
 			return err
 		}
@@ -278,7 +278,7 @@ func (l *Lifecycle) admitPausedCheckpoint(ctx context.Context, principal auth.Pr
 		parent.Result.CheckpointID = cp.SnapshotID
 		frozen := workflow.CommandRequest(input.Command)
 		payload := workflow.Encode(input)
-		operations := workflow.NewInTx(tx)
+		operations := workflow.NewRepositoryInTx(tx)
 		if err = operations.RecordAdmission(ctx, workflow.Admission{
 			ID:         parent.ID,
 			ScopeKind:  "tenant",
@@ -318,10 +318,10 @@ func (l *Lifecycle) admitPausedCheckpoint(ctx context.Context, principal auth.Pr
 	return parent, nil
 }
 
-// LoadPublishedCheckpointForOperation projects one checkpoint operation's
+// loadPublishedCheckpointForOperation projects one checkpoint operation's
 // public snapshot view. A lifecycle checkpoint resolves its tenant from the
 // frozen lifecycle step; forks reference the same published snapshot by id.
-func LoadPublishedCheckpointForOperation(ctx context.Context, tx *sql.Tx, operationID, snapshotID string) (Checkpoint, error) {
+func loadPublishedCheckpointForOperation(ctx context.Context, tx *sql.Tx, operationID, snapshotID string) (Checkpoint, error) {
 	step, err := LoadLifecycleStep(ctx, tx, operationID)
 	if err == nil && step.Input.OwnerTenantID != "" {
 		id := step.State.SnapshotID

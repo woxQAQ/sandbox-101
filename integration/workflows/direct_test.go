@@ -21,6 +21,7 @@ import (
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
 	"github.com/woxQAQ/haven/internal/workflow"
+	"github.com/woxQAQ/haven/types"
 )
 
 func TestDirectClaimRetriesUnconfirmedDelivery(t *testing.T) {
@@ -42,7 +43,7 @@ func TestDirectClaimRetriesUnconfirmedDelivery(t *testing.T) {
 		Action: "claim",
 		Image:  testfixture.ColdImage,
 		Shape:  testfixture.ColdShape,
-		Policy: egress.Policy{
+		Policy: types.Policy{
 			Mode: "direct",
 			AllowedCIDRs: []string{
 				"8.8.8.8/32",
@@ -81,7 +82,7 @@ func TestHavenDirectActivationAndExactRetirement(t *testing.T) {
 	principal := auth.Principal{
 		TenantID: "tenant",
 	}
-	direct := egress.Policy{
+	direct := types.Policy{
 		Mode: "direct",
 		AllowedCIDRs: []string{
 			"8.8.8.8/32",
@@ -100,8 +101,12 @@ func TestHavenDirectActivationAndExactRetirement(t *testing.T) {
 			indexes[event] = index
 		}
 	}
-	if indexes["off"] >= indexes["policy"] || indexes["policy"] >= indexes["admin"] || indexes["admin"] >= indexes["on"] {
-		t.Fatal("direct activation order changed", events)
+	offIdx, hasOff := indexes["off"]
+	policyIdx, hasPolicy := indexes["policy"]
+	adminIdx, hasAdmin := indexes["admin"]
+	onIdx, hasOn := indexes["on"]
+	if !hasOff || !hasPolicy || !hasAdmin || !hasOn || offIdx >= policyIdx || policyIdx >= adminIdx || adminIdx >= onIdx {
+		t.Fatal("direct activation order changed or missing events", events)
 	}
 	manager.CleanupMu.Lock()
 	oldCleanup := manager.Cleanups[claim.Result.SandboxID]
@@ -114,7 +119,7 @@ func TestHavenDirectActivationAndExactRetirement(t *testing.T) {
 	if _, err := service.CommandAdmission.Execute(ctx, principal, "none", workflow.Intent{
 		Action:    "configure",
 		SandboxID: claim.Result.SandboxID,
-		Policy: egress.Policy{
+		Policy: types.Policy{
 			Mode: "none",
 		},
 	}); err != nil {
@@ -165,7 +170,7 @@ func TestHavenDirectRetirementUnknownRetainsFence(t *testing.T) {
 	}
 	claim := (testfixture.SandboxClaims{
 		App: service,
-	}).Claim(t, "claim", nil, egress.Policy{
+	}).Claim(t, "claim", nil, types.Policy{
 		Mode: "direct",
 		AllowedCIDRs: []string{
 			"8.8.8.8/32",
@@ -180,7 +185,7 @@ func TestHavenDirectRetirementUnknownRetainsFence(t *testing.T) {
 	failed, err := service.CommandAdmission.Execute(ctx, principal, "none", workflow.Intent{
 		Action:    "configure",
 		SandboxID: claim.Result.SandboxID,
-		Policy: egress.Policy{
+		Policy: types.Policy{
 			Mode: "none",
 		},
 	})
@@ -224,7 +229,7 @@ func TestHavenDirectRetirementUnknownRetainsFence(t *testing.T) {
 	if _, err = service.CommandAdmission.Execute(ctx, principal, "repair", workflow.Intent{
 		Action:    "configure",
 		SandboxID: claim.Result.SandboxID,
-		Policy: egress.Policy{
+		Policy: types.Policy{
 			Mode: "none",
 		},
 	}); err != nil {
@@ -242,7 +247,7 @@ func TestHavenDirectDataAdmissionRevalidatesSavedPolicy(t *testing.T) {
 	principal := auth.Principal{
 		TenantID: "tenant",
 	}
-	policy := egress.Policy{
+	policy := types.Policy{
 		Mode: "direct",
 		AllowedCIDRs: []string{
 			"8.8.8.8/32",
@@ -280,7 +285,7 @@ func TestHavenDirectDataAdmissionRevalidatesSavedPolicy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	newerPolicy := egress.Policy{
+	newerPolicy := types.Policy{
 		Mode: "direct",
 		AllowedCIDRs: []string{
 			"8.8.4.4/32",
@@ -329,7 +334,7 @@ func TestHavenDirectRetirementReopensOriginalIntent(t *testing.T) {
 	}
 	claim := (testfixture.SandboxClaims{
 		App: service,
-	}).Claim(t, "claim", nil, egress.Policy{
+	}).Claim(t, "claim", nil, types.Policy{
 		Mode: "direct",
 		AllowedCIDRs: []string{
 			"8.8.8.8/32",
@@ -341,7 +346,7 @@ func TestHavenDirectRetirementReopensOriginalIntent(t *testing.T) {
 	if _, err := service.CommandAdmission.Execute(ctx, principal, "none", workflow.Intent{
 		Action:    "configure",
 		SandboxID: claim.Result.SandboxID,
-		Policy: egress.Policy{
+		Policy: types.Policy{
 			Mode: "none",
 		},
 	}); err == nil {
@@ -377,7 +382,7 @@ func TestHavenDirectRetirementReopensOriginalIntent(t *testing.T) {
 	if _, err = service.CommandAdmission.Execute(ctx, principal, "repair", workflow.Intent{
 		Action:    "configure",
 		SandboxID: claim.Result.SandboxID,
-		Policy: egress.Policy{
+		Policy: types.Policy{
 			Mode: "none",
 		},
 	}); err != nil {
@@ -397,7 +402,7 @@ func TestHavenDirectAdmissionRejectsHostnameAndHostCredentials(t *testing.T) {
 	} {
 		t.Run(kind, func(t *testing.T) {
 			service, runtime, _ := directFixture(t)
-			policy := egress.Policy{
+			policy := types.Policy{
 				Mode: "direct",
 				AllowedCIDRs: []string{
 					"8.8.8.8/32",
@@ -450,7 +455,7 @@ func TestHavenDirectOldBindingCannotRevokeResumedInstance(t *testing.T) {
 	}
 	claim := (testfixture.SandboxClaims{
 		App: service,
-	}).Claim(t, "claim", nil, egress.Policy{
+	}).Claim(t, "claim", nil, types.Policy{
 		Mode: "direct",
 		AllowedCIDRs: []string{
 			"8.8.8.8/32",
@@ -512,7 +517,7 @@ func TestHavenDirectRetirementCompletionAtomicity(t *testing.T) {
 			}
 			claim := (testfixture.SandboxClaims{
 				App: service,
-			}).Claim(t, "claim", nil, egress.Policy{
+			}).Claim(t, "claim", nil, types.Policy{
 				Mode: "direct",
 				AllowedCIDRs: []string{
 					"8.8.8.8/32",
@@ -527,7 +532,7 @@ func TestHavenDirectRetirementCompletionAtomicity(t *testing.T) {
 			if _, err := service.CommandAdmission.Execute(ctx, principal, "none", workflow.Intent{
 				Action:    "configure",
 				SandboxID: claim.Result.SandboxID,
-				Policy: egress.Policy{
+				Policy: types.Policy{
 					Mode: "none",
 				},
 			}); err == nil {
@@ -566,7 +571,7 @@ func TestHavenDirectRetirementCompletionAtomicity(t *testing.T) {
 			if _, err = service.CommandAdmission.Execute(ctx, principal, "repair", workflow.Intent{
 				Action:    "configure",
 				SandboxID: claim.Result.SandboxID,
-				Policy: egress.Policy{
+				Policy: types.Policy{
 					Mode: "none",
 				},
 			}); err != nil {
@@ -638,7 +643,7 @@ type directEgress struct {
 	Cleanups  map[string]func() error
 }
 
-func (manager *directEgress) Bind(ctx context.Context, target egress.BindingTarget, policy egress.Policy, secrets map[string]egress.Secret) error {
+func (manager *directEgress) Bind(ctx context.Context, target egress.BindingTarget, policy types.Policy, secrets map[string]egress.Secret) error {
 	id, tenant, path := target.SandboxID, target.TenantID, target.VSockPath
 	if policy.Mode == "direct" {
 		cleanup, err := manager.Service.DirectBindings.BindVerifiedDirect(ctx, egress.Binding{

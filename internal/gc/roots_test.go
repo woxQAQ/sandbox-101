@@ -2,7 +2,6 @@ package gc_test
 
 import (
 	"context"
-	"database/sql"
 	"slices"
 	"sync/atomic"
 	"testing"
@@ -12,6 +11,7 @@ import (
 	"github.com/woxQAQ/haven/internal/auth"
 	"github.com/woxQAQ/haven/internal/errs"
 	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
+	"github.com/woxQAQ/haven/internal/store"
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
@@ -85,7 +85,7 @@ func TestHavenGCChecksRestoreHostAfterReadingLease(t *testing.T) {
 	// The store has one connection. A host check while GC owns it would observe
 	// InUse > 0. The changed host must still fence collection after that read.
 	backend.connectionsInUse.Store(-1)
-	backend.observe.Store(service.State.Database().DB)
+	backend.observe.Store(service.State.Database())
 	report, err := service.GC.Collect(t.Context(), auth.Principal{
 		Root:     true,
 		TenantID: "root",
@@ -103,7 +103,7 @@ func TestHavenGCChecksRestoreHostAfterReadingLease(t *testing.T) {
 type gcCompatibilityBackend struct {
 	loomtypes.Backend
 
-	observe          atomic.Pointer[sql.DB]
+	observe          atomic.Pointer[store.Database]
 	connectionsInUse atomic.Int64
 }
 

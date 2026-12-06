@@ -25,7 +25,7 @@ func (sd *SnapshotDeletion) snapshotDeleteProof(ctx context.Context, tx *sql.Tx,
 	if request.TenantID != snapshot.TenantID || request.SnapshotID != snapshot.ID {
 		return nil, fmt.Errorf("snapshot delete owner changed")
 	}
-	capture, err := LoadCaptureInTx(ctx, tx, source.CaptureOperation)
+	capture, err := LoadCapture(ctx, tx, source.CaptureOperation)
 	if err != nil {
 		return nil, err
 	}
@@ -67,7 +67,7 @@ func (sd *SnapshotDeletion) snapshotDeleteProof(ctx context.Context, tx *sql.Tx,
 	if publishedRecordHash != workflow.Digest(workflow.Encode(snapshot)) {
 		return nil, fmt.Errorf("snapshot publication changed")
 	}
-	operations := workflow.NewInTx(tx)
+	operations := workflow.NewRepositoryInTx(tx)
 	if witnessHash, err = dbgen.New(tx).CleanupBody(ctx, dbgen.CleanupBodyParams{
 		ID:           "capture:" + capture.OperationID,
 		OperationID:  capture.OperationID,
@@ -126,21 +126,21 @@ func (sd *SnapshotDeletion) snapshotDeleteProof(ctx context.Context, tx *sql.Tx,
 	}
 	// The publication row retains the snapshot until admission moves that
 	// responsibility to the deletion step; exactly one of them answers here.
-	publicationHolder, err := CountSnapshotPublicationHolder(ctx, tx, snapshot.ID)
+	publicationHolder, err := countSnapshotPublicationHolder(ctx, tx, snapshot.ID)
 	if err != nil {
 		return nil, err
 	}
-	deletionHolder, err := CountSnapshotDeletionHolder(ctx, tx, snapshot.ID)
+	deletionHolder, err := countSnapshotDeletionHolder(ctx, tx, snapshot.ID)
 	if err != nil {
 		return nil, err
 	}
 	if publicationHolder+deletionHolder != 1 {
 		return nil, fmt.Errorf("snapshot deletion responsibility changed: %d publication and %d deletion holders", publicationHolder, deletionHolder)
 	}
-	if count, err := CountSnapshotHolders(ctx, tx, snapshot.ID); err != nil || count != int64(len(backings)+1) {
+	if count, err := countSnapshotHolders(ctx, tx, snapshot.ID); err != nil || count != int64(len(backings)+1) {
 		return nil, fmt.Errorf("snapshot deletion responsibility changed: %v", err)
 	}
-	if count, err := CountSnapshotImageHolder(ctx, tx, snapshot.ID, snapshot.Manifest.Config.Image); err != nil || count != 1 {
+	if count, err := countSnapshotImageHolder(ctx, tx, snapshot.ID, snapshot.Manifest.Config.Image); err != nil || count != 1 {
 		return nil, fmt.Errorf("snapshot deletion responsibility changed: %v", err)
 	}
 	if !admitting {
@@ -337,7 +337,7 @@ func (sd *SnapshotDeletion) completeSnapshotDelete(step SnapshotDeleteStep) erro
 		publication := step.Input.Source.Snapshot
 		body := workflow.Encode(publication)
 
-		operations := workflow.NewInTx(tx)
+		operations := workflow.NewRepositoryInTx(tx)
 		publicationCount, err := dbgen.New(tx).CountSnapshotRecordProof(sd.ctx, dbgen.CountSnapshotRecordProofParams{
 			ID:                 publication.ID,
 			TenantID:           publication.TenantID,
@@ -356,7 +356,7 @@ func (sd *SnapshotDeletion) completeSnapshotDelete(step SnapshotDeleteStep) erro
 			SourceVmID:         publication.SourceVM,
 			SourceInstance:     publication.SourceInstance,
 			Directory:          publication.Dir,
-			ManifestHash:       ManifestHash(publication.Manifest),
+			ManifestHash:       manifestHash(publication.Manifest),
 		})); err != nil {
 			return err
 		}
@@ -380,7 +380,7 @@ func (sd *SnapshotDeletion) completeSnapshotDelete(step SnapshotDeleteStep) erro
 		if err = operations.MarkSucceeded(sd.ctx, step.OperationID); err != nil {
 			return err
 		}
-		if err = RetireDeletedSnapshot(sd.ctx, tx, step.Input.Source, sd.proofs); err != nil {
+		if err = retireDeletedSnapshot(sd.ctx, tx, step.Input.Source, sd.proofs); err != nil {
 			return err
 		}
 		return sd.fault("snapshot_delete_completion_before_commit")
@@ -390,11 +390,11 @@ func (sd *SnapshotDeletion) completeSnapshotDelete(step SnapshotDeleteStep) erro
 	return sd.fault("snapshot_delete_completed")
 }
 
-// RetireDeletedSnapshot runs only after a durable catalog deletion or a backing
+// retireDeletedSnapshot runs only after a durable catalog deletion or a backing
 // retirement. Retained fees need an independent physical receipt, never an absent
 // catalog alone. Legacy private fixtures without that receipt remain charged.
-func RetireDeletedSnapshot(ctx context.Context, tx *sql.Tx, source SnapshotSource, history SnapshotProofs) error {
-	operations := workflow.NewInTx(tx)
+func retireDeletedSnapshot(ctx context.Context, tx *sql.Tx, source SnapshotSource, history SnapshotProofs) error {
+	operations := workflow.NewRepositoryInTx(tx)
 	cleanup, err := dbgen.New(tx).GetRetainedCleanup(ctx, dbgen.GetRetainedCleanupParams{
 		ResourceKind: "snapshot",
 		ResourceID:   source.Snapshot.ID,
@@ -421,7 +421,7 @@ func RetireDeletedSnapshot(ctx context.Context, tx *sql.Tx, source SnapshotSourc
 	if !parent.Request.Equal(step.Input.Request.operationRequest()) || parent.Status != "succeeded" || parent.ScopeKind != "tenant" || parent.ScopeID != publication.TenantID || result.SnapshotID != publication.ID {
 		return fmt.Errorf("snapshot retained deletion parent changed")
 	}
-	refs, err := CountSnapshotHolders(ctx, tx, publication.ID)
+	refs, err := countSnapshotHolders(ctx, tx, publication.ID)
 	if err != nil {
 		return err
 	}
@@ -438,7 +438,7 @@ func RetireDeletedSnapshot(ctx context.Context, tx *sql.Tx, source SnapshotSourc
 	if refs != 0 || fees != 0 {
 		return nil
 	}
-	capture, err := LoadCaptureInTx(ctx, tx, source.CaptureOperation)
+	capture, err := LoadCapture(ctx, tx, source.CaptureOperation)
 	if err != nil {
 		return err
 	}

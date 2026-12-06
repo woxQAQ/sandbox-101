@@ -125,10 +125,10 @@ func (c *Collector) readInventory(ctx context.Context, tx *sql.Tx, report *types
 			_, _, lookup := machine.LoadChildOperationInTx(ctx, tx, item.OperationID, strings.TrimPrefix(item.StepKey, "link:"))
 			valid = lookup == nil
 		} else if item.StepKey == "resource" {
-			_, lookup := machine.LoadResourceStepInTx(ctx, tx, item.OperationID)
+			_, lookup := machine.LoadResourceStep(ctx, tx, item.OperationID)
 			valid = lookup == nil
 		} else if item.StepKey == "warm_claim" {
-			_, lookup := supply.LoadWarmClaimInTx(ctx, tx, item.OperationID)
+			lookup := supply.ValidateWarmClaimInTx(ctx, tx, item.OperationID)
 			valid = lookup == nil
 		}
 		if !valid {
@@ -206,20 +206,20 @@ func (materials inventoryMaterials) verify(ctx context.Context, directory string
 			}
 		}
 	}
-	roots, candidates, deferred, blocked, err := materials.images.Verify(ctx, directory)
+	imageReport, err := materials.images.Verify(ctx, directory)
 	if err != nil {
 		return err
 	}
-	report.Roots = append(report.Roots, roots...)
-	report.Candidates = append(report.Candidates, candidates...)
-	report.Deferred = append(report.Deferred, deferred...)
-	report.Blocked = report.Blocked || blocked
+	report.Roots = append(report.Roots, imageReport.Roots...)
+	report.Candidates = append(report.Candidates, imageReport.Candidates...)
+	report.Deferred = append(report.Deferred, imageReport.Deferred...)
+	report.Blocked = report.Blocked || imageReport.Blocked
 	for _, root := range report.Roots {
 		if root.Path != "" {
 			known[filepath.Clean(root.Path)] = true
 		}
 	}
-	for _, candidate := range candidates {
+	for _, candidate := range imageReport.Candidates {
 		if candidate.Kind == "image_cache" {
 			known[filepath.Join(directory, filepath.Dir(erofs.LayerRelativePath(candidate.CacheBuilder, candidate.CacheDiffID)))] = true
 		}

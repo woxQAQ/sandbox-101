@@ -65,7 +65,7 @@ func (c *Collector) graphFence(ctx context.Context, tx *sql.Tx, materials *inven
 		var proofErr error
 		switch lease.StepKey {
 		case "resource":
-			source, lookup := machine.LoadResourceStepInTx(ctx, tx, lease.OperationID)
+			source, lookup := machine.LoadResourceStep(ctx, tx, lease.OperationID)
 			proofErr = lookup
 			if proofErr == nil {
 				if source.Input.Restore == nil || source.Input.Restore.Snapshot.ID != lease.SnapshotID || source.State.BackingReady {
@@ -75,11 +75,7 @@ func (c *Collector) graphFence(ctx context.Context, tx *sql.Tx, materials *inven
 				}
 			}
 		case "warm_claim":
-			source, lookup := supply.LoadWarmClaimInTx(ctx, tx, lease.OperationID)
-			proofErr = lookup
-			if proofErr == nil && source.Input.RestoreSource.Snapshot.ID != lease.SnapshotID {
-				proofErr = fmt.Errorf("warm source lease mismatch")
-			}
+			proofErr = supply.VerifyWarmClaimLeaseInTx(ctx, tx, lease.OperationID, lease.SnapshotID)
 		case "fork_group":
 			group, lookup := sandbox.LoadForkInTx(ctx, tx, lease.OperationID)
 			proofErr = lookup
@@ -105,7 +101,7 @@ func (c *Collector) graphFence(ctx context.Context, tx *sql.Tx, materials *inven
 	}
 	knownBackings := map[string]bool{}
 	for _, id := range versions {
-		source, lookup := machine.LoadResourceStepInTx(ctx, tx, id)
+		source, lookup := machine.LoadResourceStep(ctx, tx, id)
 		if lookup != nil {
 			deferred = append(deferred, types.GCItem{
 				Kind:   "version",

@@ -202,22 +202,31 @@ func ReadInventoryInTx(ctx context.Context, tx *sql.Tx) (Inventory, error) {
 	return inventory, nil
 }
 
+// InventoryReport summarizes verified image roots, collectible candidates, and deferred items.
+type InventoryReport struct {
+	Roots      []types.GCRoot
+	Candidates []types.GCItem
+	Deferred   []types.GCItem
+	Blocked    bool
+}
+
 // Verify checks cache files after the read transaction ends. The caller holds
 // the shared image artifacts lock across the read and verification.
-func (inventory Inventory) Verify(ctx context.Context, directory string) ([]types.GCRoot, []types.GCItem, []types.GCItem, bool, error) {
-	roots := slices.Clone(inventory.roots)
-	candidates := slices.Clone(inventory.candidates)
-	deferred := slices.Clone(inventory.deferred)
-	blocked := false
+func (inventory Inventory) Verify(ctx context.Context, directory string) (InventoryReport, error) {
+	out := InventoryReport{
+		Roots:      slices.Clone(inventory.roots),
+		Candidates: slices.Clone(inventory.candidates),
+		Deferred:   slices.Clone(inventory.deferred),
+	}
 	for _, cache := range inventory.caches {
 		if err := ctx.Err(); err != nil {
-			return nil, nil, nil, false, err
+			return InventoryReport{}, err
 		}
 		record := cache.record
 		key := record.Witness.Cache
 		if err := erofs.VerifyCacheWitness(ctx, directory, record.Witness); err != nil {
-			blocked = true
-			deferred = append(deferred, types.GCItem{
+			out.Blocked = true
+			out.Deferred = append(out.Deferred, types.GCItem{
 				Kind:   "image_cache",
 				ID:     key.Builder + ":" + key.DiffID,
 				Reason: "cache historical ownership verification failed",
@@ -225,13 +234,13 @@ func (inventory Inventory) Verify(ctx context.Context, directory string) ([]type
 			continue
 		}
 		if cache.live {
-			roots = append(roots, types.GCRoot{
+			out.Roots = append(out.Roots, types.GCRoot{
 				Kind: "image_cache",
 				ID:   key.Builder + ":" + key.DiffID,
 				Path: record.Witness.Path,
 			})
 		} else {
-			candidates = append(candidates, types.GCItem{
+			out.Candidates = append(out.Candidates, types.GCItem{
 				Kind:         "image_cache",
 				ID:           key.Builder[7:] + ":" + key.DiffID[7:],
 				Proof:        workflow.Digest(workflow.Encode(record)),
@@ -240,5 +249,5 @@ func (inventory Inventory) Verify(ctx context.Context, directory string) ([]type
 			})
 		}
 	}
-	return roots, candidates, deferred, blocked, ctx.Err()
+	return out, ctx.Err()
 }

@@ -131,14 +131,14 @@ func loadForkBranch(ctx context.Context, tx *sql.Tx, step ForkStep, index int) (
 		return branch, "", forkDependencyError(branch.Role, err)
 	}
 	request, intent := step.branchIntent(index)
-	accepted, err := workflow.NewInTx(tx).LoadProjectionSource(ctx, child.ID)
+	accepted, err := workflow.NewRepositoryInTx(tx).LoadProjectionSource(ctx, child.ID)
 	if err != nil {
 		return branch, "", forkDependencyError(branch.Role, err)
 	}
 	if child.Kind != "clone" || !accepted.Request.Equal(intent) || accepted.Key != request.Key || accepted.ScopeKind != workflow.ScopeTenant || accepted.ScopeID != request.TenantID || accepted.CallerRole != step.Input.CallerRole {
 		return branch, "", fmt.Errorf("%w: fork %s differs from its admitted clone request", errs.ErrManualRecovery, branch.Role)
 	}
-	resource, err := machine.LoadResourceStepInTx(ctx, tx, child.ID)
+	resource, err := machine.LoadResourceStep(ctx, tx, child.ID)
 	if err != nil {
 		return branch, "", forkDependencyError(branch.Role, err)
 	}

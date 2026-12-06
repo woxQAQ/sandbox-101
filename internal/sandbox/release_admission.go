@@ -36,7 +36,7 @@ func (vr *VMReclamation) AdmitReleaseForParent(ctx context.Context, request mach
 		}
 		return nil
 	}, func(tx *sql.Tx) error {
-		operations := workflow.NewInTx(tx)
+		operations := workflow.NewRepositoryInTx(tx)
 		if existing, found, err := operations.FindByIdempotencyKey(ctx, workflow.Scope{
 			Kind: "tenant",
 			ID:   request.TenantID,
@@ -62,7 +62,7 @@ func (vr *VMReclamation) AdmitReleaseForParent(ctx context.Context, request mach
 		if record.State == "terminated" {
 			return fmt.Errorf("%w: reuse the admitted release key", errs.ErrConflict)
 		}
-		source, err := machine.LoadResourceStepInTx(ctx, tx, record.SourceOperation)
+		source, err := machine.LoadResourceStep(ctx, tx, record.SourceOperation)
 		if err != nil {
 			return err
 		}
@@ -78,10 +78,11 @@ func (vr *VMReclamation) AdmitReleaseForParent(ctx context.Context, request mach
 		if source.Input.SandboxID != record.ID || source.Input.TenantID != record.TenantID || source.Candidate != record.VMID {
 			return fmt.Errorf("%w: release source differs from sandbox ownership", errs.ErrManualRecovery)
 		}
-		currentMachine, instance, owner, err := machine.LoadVMInTx(ctx, tx, source)
+		currentVM, err := machine.LoadVM(ctx, tx, source)
 		if err != nil {
 			return err
 		}
+		currentMachine, instance, owner := currentVM.Record, currentVM.Instance, currentVM.Owner
 		if instance != source.State.Witness || owner != "" || !currentMachine.Verified || currentMachine.Deleting {
 			return fmt.Errorf("%w: release current ownership differs from the historical witness", errs.ErrManualRecovery)
 		}
@@ -166,7 +167,7 @@ func (vr *VMReclamation) AdmitReleaseForParent(ctx context.Context, request mach
 			return err
 		}
 		payload := workflow.Encode(input)
-		if err = AdmitProvisionIntent(ctx, tx, ProvisionIntent{
+		if err = admitProvisionIntent(ctx, tx, provisionIntent{
 			OperationID:      state.ID,
 			Action:           "release",
 			ExpectedInstance: source.State.Witness,
@@ -174,7 +175,14 @@ func (vr *VMReclamation) AdmitReleaseForParent(ctx context.Context, request mach
 		}); err != nil {
 			return err
 		}
-		if err = machine.InsertCleanupIntent(ctx, tx, "cleanup:"+state.ID, "vm", record.VMID, workflow.Digest(payload), state.ID, "resource"); err != nil {
+		if err = machine.InsertCleanupIntent(ctx, tx, machine.CleanupIntent{
+			ID:           "cleanup:" + state.ID,
+			ResourceKind: "vm",
+			ResourceID:   record.VMID,
+			WitnessHash:  workflow.Digest(payload),
+			OperationID:  state.ID,
+			StepKey:      "resource",
+		}); err != nil {
 			return err
 		}
 		if err = terminateSandbox(ctx, tx, record, state.ID, record.TenantID); err != nil {
@@ -305,7 +313,7 @@ func hasCompletedGenerationWitness(source machine.ResourceStep) bool {
 }
 
 func (vr *VMReclamation) releaseProof(tx *sql.Tx, step machine.ResourceStep) (machine.VMRecord, error) {
-	source, err := machine.LoadResourceStepInTx(vr.ctx, tx, step.Input.SourceOperation)
+	source, err := machine.LoadResourceStep(vr.ctx, tx, step.Input.SourceOperation)
 	if err != nil {
 		return machine.VMRecord{}, err
 	}
@@ -332,10 +340,11 @@ func (vr *VMReclamation) releaseProof(tx *sql.Tx, step machine.ResourceStep) (ma
 	if !reflect.DeepEqual(expected, step.Input) {
 		return machine.VMRecord{}, fmt.Errorf("release input differs from its frozen source")
 	}
-	currentMachine, instance, owner, err := machine.LoadVMInTx(vr.ctx, tx, step)
+	currentVM, err := machine.LoadVM(vr.ctx, tx, step)
 	if err != nil {
-		return currentMachine, err
+		return currentVM.Record, err
 	}
+	currentMachine, instance, owner := currentVM.Record, currentVM.Instance, currentVM.Owner
 	if !currentMachine.Deleting || owner != step.OperationID || instance != step.ExpectedInstance {
 		return currentMachine, fmt.Errorf("release lost current instance ownership")
 	}
@@ -353,7 +362,7 @@ func (vr *VMReclamation) releaseProof(tx *sql.Tx, step machine.ResourceStep) (ma
 	if record.OperationID != step.OperationID || record.SourceOperation != step.Input.SourceOperation || record.State != "terminated" || record.Instance != step.ExpectedInstance || record.VMID != step.Candidate {
 		return currentMachine, fmt.Errorf("release cleanup destination changed")
 	}
-	operations := workflow.NewInTx(tx)
+	operations := workflow.NewRepositoryInTx(tx)
 	cleanup, err := machine.GetPendingCleanupBody(vr.ctx, tx, "cleanup:"+step.OperationID, step.OperationID)
 	if err != nil {
 		return currentMachine, err
@@ -517,7 +526,7 @@ func (vr *VMReclamation) releaseProof(tx *sql.Tx, step machine.ResourceStep) (ma
 				name: charge.Kind + " cost holders",
 				want: 1,
 				fn: func() (int64, error) {
-					return CountCostHolders(vr.ctx, tx, charge)
+					return countCostHolders(vr.ctx, tx, charge)
 				},
 			},
 			namedCheck{

@@ -28,7 +28,7 @@ type NodeControl interface {
 // Services names the business capabilities exposed by the public protocol.
 // The handler receives no application lifecycle, runtime or database authority.
 type Services struct {
-	Authentication   *auth.Authentication
+	Authentication   *auth.Authenticator
 	Catalog          *sandbox.Catalog
 	OperationMonitor *workflow.Monitor
 	OperationViews   *sandbox.OperationViews
@@ -39,7 +39,8 @@ type Services struct {
 	Credentials      *sandbox.Credentials
 }
 
-func New(h Services) http.Handler {
+func New(services Services) http.Handler {
+	h := services
 	router := gin.New()
 	router.RedirectTrailingSlash = false
 	router.RedirectFixedPath = false
@@ -63,7 +64,7 @@ func New(h Services) http.Handler {
 				return
 			}
 		}
-		c.AbortWithStatusJSON(http.StatusMethodNotAllowed, types.ApiError{
+		c.AbortWithStatusJSON(http.StatusMethodNotAllowed, types.APIError{
 			Code:    types.CodeInvalid,
 			Message: "method not allowed",
 		})
@@ -148,7 +149,7 @@ func (h *Services) authenticate(c *gin.Context) {
 func (h *Services) putTenant(c *gin.Context) {
 	owner := principal(c)
 	if !owner.Root {
-		c.AbortWithStatusJSON(http.StatusForbidden, types.ApiError{
+		c.AbortWithStatusJSON(http.StatusForbidden, types.APIError{
 			Code:    types.CodeForbidden,
 			Message: "root access required",
 		})
@@ -193,8 +194,8 @@ func (h *Services) drainNode(c *gin.Context) {
 		writeError(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, map[string]bool{
-		"draining": true,
+	c.JSON(http.StatusOK, types.DrainResult{
+		Draining: true,
 	})
 }
 
@@ -372,7 +373,7 @@ func (h *Services) submitAndRespond(c *gin.Context, command types.Command) {
 func redactOperationError(view types.Operation) types.Operation {
 	view.Error = nil
 	if view.Status == "failed" {
-		view.Error = &types.ApiError{
+		view.Error = &types.APIError{
 			Code:    types.CodeInternal,
 			Message: "internal service error",
 		}

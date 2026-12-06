@@ -15,6 +15,38 @@ import (
 	"github.com/woxQAQ/haven/internal/workflow"
 )
 
+// Directory resolves the canonical on-disk directory under stateDir for a sha256 image digest.
+func Directory(stateDir, digest string) (string, error) {
+	name, err := erofs.SHAName(digest)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(stateDir, "images", name), nil
+}
+
+// VerifyManifestFiles resolves manifest's sealed image directory under stateDir
+// and verifies every manifest file digest on disk.
+func VerifyManifestFiles(manifest erofs.ImageManifest, stateDir string) error {
+	dir, err := Directory(stateDir, manifest.Digest)
+	if err != nil {
+		return err
+	}
+	return VerifyFiles(manifest, dir)
+}
+
+// LoadVerifiedManifest reads the immutable published manifest for digest and verifies
+// its sealed on-disk files under stateDir before returning it.
+func LoadVerifiedManifest(ctx context.Context, db store.TransactionalDB, stateDir, digest string) (erofs.ImageManifest, error) {
+	manifest, err := LoadManifest(ctx, db, digest)
+	if err != nil {
+		return erofs.ImageManifest{}, err
+	}
+	if err = VerifyManifestFiles(manifest, stateDir); err != nil {
+		return erofs.ImageManifest{}, err
+	}
+	return manifest, nil
+}
+
 // LoadManifest reads the immutable publication in the caller's snapshot and
 // verifies that its embedded identity matches the requested digest.
 func LoadManifest(ctx context.Context, db store.TransactionalDB, digest string) (erofs.ImageManifest, error) {

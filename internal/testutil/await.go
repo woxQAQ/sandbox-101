@@ -8,6 +8,7 @@ import (
 	"github.com/woxQAQ/haven/internal/application"
 	"github.com/woxQAQ/haven/internal/machine"
 	"github.com/woxQAQ/haven/internal/sandbox"
+	"github.com/woxQAQ/haven/internal/workflow"
 )
 
 func AwaitColdWorker(t *testing.T, service *application.App, id string) machine.ResourceStep {
@@ -20,7 +21,7 @@ func AwaitColdWorker(t *testing.T, service *application.App, id string) machine.
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !active && (seen || Terminal(step.Status)) {
+		if !active && (seen || workflow.IsTerminal(step.Status)) {
 			return step
 		}
 		if time.Now().After(deadline) {
@@ -40,7 +41,7 @@ func AwaitCapture(t *testing.T, service *application.App, id string) machine.Cap
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !active && (seen || Terminal(step.Status)) {
+		if !active && (seen || workflow.IsTerminal(step.Status)) {
 			return step
 		}
 		if time.Now().After(deadline) {
@@ -60,7 +61,7 @@ func AwaitDiscard(t *testing.T, service *application.App, id string) sandbox.Dis
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !active && (seen || Terminal(step.Status)) {
+		if !active && (seen || workflow.IsTerminal(step.Status)) {
 			return step
 		}
 		if time.Now().After(deadline) {

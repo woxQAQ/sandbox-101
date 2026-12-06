@@ -46,7 +46,7 @@ func TestHavenSupplyCleanupRetiresFailedBuildCapture(t *testing.T) {
 		Root:     true,
 		TenantID: "root",
 	}
-	accepted, err := service.SupplyCleanup.AdmitSupplyCleanup(ctx, root, "cleanup", supply.SupplyCleanupRequest{
+	accepted, err := service.SupplyCleanup.Admit(ctx, root, "cleanup", supply.CleanupRequest{
 		OperationID: original.ID,
 	})
 	if err != nil {
@@ -55,7 +55,7 @@ func TestHavenSupplyCleanupRetiresFailedBuildCapture(t *testing.T) {
 	if _, err = service.OperationMonitor.WaitManagement(ctx, root, accepted.ID); err != nil {
 		t.Fatal("collector did not complete dependent stop/capture/release", err)
 	}
-	step, err := supply.LoadSupplyCleanup(ctx, service.State.Database(), accepted.ID)
+	step, err := supply.LoadCleanup(ctx, service.State.Database(), accepted.ID)
 	if err != nil || step.Status != "succeeded" || step.Phase != "complete" || len(step.Input.CaptureFailures) != 1 {
 		t.Fatal("collector lost failed capture provenance", step, err)
 	}

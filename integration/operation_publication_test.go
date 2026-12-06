@@ -76,7 +76,7 @@ func TestHavenHTTPFormatsFrozenOperationFailure(t *testing.T) {
 			Key:    "failed-delivery",
 			Body:   command,
 		}, 500)
-		var failure types.ApiError
+		var failure types.APIError
 		if err = json.Unmarshal(payload, &failure); err != nil || !reflect.DeepEqual(&failure, view.Error) {
 			t.Fatal("synchronous retry changed the failure", failure, err)
 		}

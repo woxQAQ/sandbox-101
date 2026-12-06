@@ -80,7 +80,8 @@ func (m Manager) Prepare(ctx context.Context, r loomtypes.Resource) error {
 	if r.Slot < 0 || r.Slot >= 32768 {
 		return fmt.Errorf("network slot %d out of supported IPv4 range", r.Slot)
 	}
-	ns, host, peer, mapped, hostIP, peerIP := Names(r)
+	ep := Names(r)
+	ns, host, peer, mapped, hostIP, peerIP := ep.Namespace, ep.Host, ep.Peer, ep.Mapped, ep.HostIP, ep.PeerIP
 	receiptPath := filepath.Join(r.Dir, "network.json")
 	var receipt networkReceipt
 	if err := fsutil.ReadJSON(receiptPath, &receipt); err == nil {
@@ -127,7 +128,7 @@ func (m Manager) Prepare(ctx context.Context, r loomtypes.Resource) error {
 	}
 	defer nsNetlink.Close()
 
-	alias := Alias(r)
+	linkAlias := alias(r)
 	veth := &netlink.Veth{
 		LinkAttrs: netlink.LinkAttrs{
 			Name: host,
@@ -144,7 +145,7 @@ func (m Manager) Prepare(ctx context.Context, r loomtypes.Resource) error {
 	if err != nil {
 		return fmt.Errorf("lookup host veth %s: %w", host, err)
 	}
-	if err := hostHandle.LinkSetAlias(hostLink, alias); err != nil {
+	if err := hostHandle.LinkSetAlias(hostLink, linkAlias); err != nil {
 		return fmt.Errorf("set host veth alias: %w", err)
 	}
 	if err := hostHandle.LinkSetMTU(hostLink, 1500); err != nil {
@@ -162,7 +163,7 @@ func (m Manager) Prepare(ctx context.Context, r loomtypes.Resource) error {
 	if err != nil {
 		return fmt.Errorf("lookup namespace peer %s: %w", peer, err)
 	}
-	if err := nsNetlink.LinkSetAlias(peerLink, alias); err != nil {
+	if err := nsNetlink.LinkSetAlias(peerLink, linkAlias); err != nil {
 		return fmt.Errorf("set peer alias: %w", err)
 	}
 	if err := nsNetlink.LinkSetMTU(peerLink, 1500); err != nil {
@@ -180,7 +181,7 @@ func (m Manager) Prepare(ctx context.Context, r loomtypes.Resource) error {
 	if err != nil {
 		return fmt.Errorf("lookup namespace tap0: %w", err)
 	}
-	if err := nsNetlink.LinkSetAlias(tapLink, alias); err != nil {
+	if err := nsNetlink.LinkSetAlias(tapLink, linkAlias); err != nil {
 		return fmt.Errorf("set tap0 alias: %w", err)
 	}
 	if err := nsNetlink.LinkSetHardwareAddr(tapLink, tapMAC); err != nil {
@@ -232,7 +233,8 @@ func linkIsUp(link netlink.Link) bool {
 // Inspect verifies namespace/veth/TAP ownership receipts and reports whether
 // any owned interface is currently UP.
 func (m Manager) Inspect(_ context.Context, r loomtypes.Resource) (bool, error) {
-	ns, host, peer, _, _, _ := Names(r)
+	ep := Names(r)
+	ns, host, peer := ep.Namespace, ep.Host, ep.Peer
 	var receipt networkReceipt
 	err := fsutil.ReadJSON(filepath.Join(r.Dir, "network.json"), &receipt)
 	if errors.Is(err, os.ErrNotExist) {
@@ -271,7 +273,7 @@ func (m Manager) Inspect(_ context.Context, r loomtypes.Resource) (bool, error) 
 		return false, errors.New("network namespace identity mismatch")
 	}
 
-	alias := Alias(r)
+	linkAlias := alias(r)
 	hostHandle, err := netlink.NewHandle()
 	if err != nil {
 		return false, err
@@ -281,7 +283,7 @@ func (m Manager) Inspect(_ context.Context, r loomtypes.Resource) (bool, error) 
 	if err != nil {
 		return false, err
 	}
-	if hostLink.Attrs().Alias != alias {
+	if hostLink.Attrs().Alias != linkAlias {
 		return false, errors.New("host veth ownership mismatch")
 	}
 
@@ -301,8 +303,8 @@ func (m Manager) Inspect(_ context.Context, r loomtypes.Resource) (bool, error) 
 	tapLink, tapErr := nsNetlink.LinkByName("tap0")
 	upLink, upErr := nsNetlink.LinkByName(peer)
 	if tapErr != nil || upErr != nil ||
-		tapLink.Attrs().Alias != alias ||
-		upLink.Attrs().Alias != alias ||
+		tapLink.Attrs().Alias != linkAlias ||
+		upLink.Attrs().Alias != linkAlias ||
 		hostLink.Attrs().ParentIndex != upLink.Attrs().Index ||
 		upLink.Attrs().ParentIndex != hostLink.Attrs().Index {
 		return false, errors.New("TAP/veth identity or pairing mismatch")
@@ -377,7 +379,8 @@ func bytesEqual(a, b []byte) bool {
 // SetEnabled enables or disables the VM's forwarding path and host firewall
 // admission entries atomically with fail-closed rollback on activation failure.
 func (m Manager) SetEnabled(ctx context.Context, r loomtypes.Resource, enable bool) (result error) {
-	ns, host, peer, mapped, hostIP, peerIP := Names(r)
+	ep := Names(r)
+	ns, host, peer, mapped, hostIP, peerIP := ep.Namespace, ep.Host, ep.Peer, ep.Mapped, ep.HostIP, ep.PeerIP
 	if _, x := os.Stat(filepath.Join(r.Dir, "network-removing.json")); x == nil {
 		if enable {
 			return errors.New("network cleanup in progress")
@@ -514,7 +517,8 @@ func (m Manager) SetEnabled(ctx context.Context, r loomtypes.Resource, enable bo
 // Remove verifies ownership, records the cleanup marker, tears down host
 // admission sets, routes, veth, and named namespace, then deletes network.json.
 func (m Manager) Remove(ctx context.Context, r loomtypes.Resource) error {
-	ns, host, _, mapped, _, _ := Names(r)
+	ep := Names(r)
+	ns, host, mapped := ep.Namespace, ep.Host, ep.Mapped
 	var receipt networkReceipt
 	if err := fsutil.ReadJSON(filepath.Join(r.Dir, "network.json"), &receipt); errors.Is(err, os.ErrNotExist) {
 		_, err = m.Inspect(ctx, r)
@@ -555,13 +559,13 @@ func (m Manager) Remove(ctx context.Context, r loomtypes.Resource) error {
 	}
 	defer hostHandle.Close()
 
-	alias := Alias(r)
+	linkAlias := alias(r)
 	links, err := hostHandle.LinkList()
 	if err != nil {
 		return err
 	}
 	for _, link := range links {
-		if link.Attrs().Name == host && link.Attrs().Alias != alias {
+		if link.Attrs().Name == host && link.Attrs().Alias != linkAlias {
 			return errors.New("reused veth name during cleanup")
 		}
 	}
@@ -583,7 +587,7 @@ func (m Manager) Remove(ctx context.Context, r loomtypes.Resource) error {
 	}
 	hostLink, lookupErr := hostHandle.LinkByName(host)
 	if lookupErr == nil {
-		if hostLink.Attrs().Alias != alias {
+		if hostLink.Attrs().Alias != linkAlias {
 			return errors.New("reused veth name during cleanup")
 		}
 		routes, err := hostHandle.RouteListFiltered(netlink.FAMILY_V4, &netlink.Route{
@@ -620,7 +624,7 @@ func (m Manager) Remove(ctx context.Context, r loomtypes.Resource) error {
 }
 
 func namespacePolicyHash(r loomtypes.Resource) (string, error) {
-	ns, _, _, _, _, _ := Names(r)
+	ns := Names(r).Namespace
 	nsHandle, err := netns.GetFromPath(netnsPath(ns))
 	if err != nil {
 		return "", err
@@ -662,7 +666,7 @@ func (m Manager) InstallPolicy(ctx context.Context, r loomtypes.Resource, p *loo
 	if m.VerifyPolicy(ctx, r, p) == nil {
 		return nil
 	}
-	ns, _, _, _, _, _ := Names(r)
+	ns := Names(r).Namespace
 	nsHandle, err := netns.GetFromPath(netnsPath(ns))
 	if err != nil {
 		return err

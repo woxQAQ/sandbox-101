@@ -162,17 +162,17 @@ func Open(directory string, initialize bool, validation Validation) (*State, err
 		return fail(err)
 	}
 	state.db = &Database{
-		DB:         database,
+		db:         database,
 		statements: map[string]*sql.Stmt{},
 	}
 	// WAL permits concurrent read connections while Database.writeMu serializes
 	// write transactions across the control plane.
-	state.db.SetMaxOpenConns(4)
+	state.db.db.SetMaxOpenConns(4)
 	if initialize {
 		if err = state.initialize(); err != nil {
 			return fail(err)
 		}
-	} else if err = state.validate(state.db.DB); err != nil {
+	} else if err = state.validate(state.db.db); err != nil {
 		return fail(fmt.Errorf("%w: metadata integrity failed: %v", errStoreRecovery, err))
 	}
 	return state, nil
@@ -206,7 +206,7 @@ func storeDSN(path, mode string, immutable bool) string {
 }
 
 func (state *State) initialize() error {
-	if err := Migrate(context.Background(), state.db.DB, nil); err != nil {
+	if err := migrate(context.Background(), state.db.db, nil); err != nil {
 		return err
 	}
 	var busy, frames, checkpointed int
@@ -231,7 +231,7 @@ func (state *State) validate(database *sql.DB) error {
 	if err := database.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 		return err
 	}
-	if application != ApplicationID || version != Version {
+	if application != applicationID || version != schemaVersion {
 		return fmt.Errorf("foreign application identity or schema version")
 	}
 	if err := validateBaseline(context.Background(), database); err != nil {

@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/woxQAQ/haven/internal/auth"
-	"github.com/woxQAQ/haven/internal/egress"
 	"github.com/woxQAQ/haven/internal/errs"
 	"github.com/woxQAQ/haven/internal/fsutil"
 	"github.com/woxQAQ/haven/internal/image"
@@ -33,7 +32,7 @@ func TestHavenGCInventoryUsesOneDatabaseSnapshot(t *testing.T) {
 	claims := testfixture.SandboxClaims{
 		App: service,
 	}
-	claim := claims.Claim(t, "claim", nil, egress.Policy{
+	claim := claims.Claim(t, "claim", nil, types.Policy{
 		Mode: "none",
 	})
 	pause, err := service.CommandAdmission.Execute(ctx, tenant, "pause", workflow.Intent{

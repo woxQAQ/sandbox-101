@@ -34,15 +34,15 @@ func (c *Collector) admitChild(ctx context.Context, parent Step, item types.GCIt
 		if source.Hash != item.Proof {
 			return workflow.State{}, "", fmt.Errorf("%w: GC frozen supply input changed", errs.ErrManualRecovery)
 		}
-		result, err := c.supply.AdmitSupplyCleanup(ctx, auth.Principal{
+		result, err := c.supply.Admit(ctx, auth.Principal{
 			Root:     true,
 			TenantID: parent.Input.RequestTenantID,
-		}, key, supply.SupplyCleanupRequest{
+		}, key, supply.CleanupRequest{
 			OperationID: item.ID,
 		})
 		return result, "", err
 	case "snapshot":
-		result, err := c.snapshots.AdmitSnapshotDeleteIf(ctx, machine.SnapshotDeleteRequest{
+		result, err := c.snapshots.Admit(ctx, machine.SnapshotDeleteRequest{
 			TenantID:   item.TenantID,
 			Key:        key,
 			SnapshotID: item.ID,
@@ -147,7 +147,7 @@ func (c *Collector) run(step Step) error {
 
 func (c *Collector) save(step Step, complete bool) error {
 	return store.WithWriteTx(c.ctx, c.store.Database, func(tx *sql.Tx) error {
-		operations := workflow.NewInTx(tx)
+		operations := workflow.NewRepositoryInTx(tx)
 		queries := dbgen.New(tx)
 		status, phase, finished := "running", "collecting", ""
 		if complete {

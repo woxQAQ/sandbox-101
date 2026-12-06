@@ -223,9 +223,12 @@ func TestHavenRestoreStoppedTargetAdmissionAtomicity(t *testing.T) {
 				if _, err := service.Provisioning.AdmitRestore(context.Background(), request); err == nil {
 					t.Fatal("admission denial ignored")
 				}
-				var versions, instances, operations int
-				if err := service.State.Database().QueryRow("SELECT (SELECT COUNT(*) FROM vm_generations WHERE vm_id=?),(SELECT COUNT(*) FROM vm_generations WHERE vm_id=?),(SELECT COUNT(*) FROM operations WHERE idem_key=?)", prior.Candidate, prior.Candidate, request.Key).Scan(&versions, &instances, &operations); err != nil || versions != 1 || instances != 1 || operations != 0 {
-					t.Fatal("admission partly committed", versions, instances, operations, err)
+				var generations, unlockedVMs, pendingStorage, leases, operations int
+				if err := service.State.Database().QueryRow(
+					"SELECT (SELECT COUNT(*) FROM vm_generations WHERE vm_id=?),(SELECT COUNT(*) FROM vms WHERE id=? AND operation_id IS NULL),(SELECT COUNT(*) FROM quota_resources WHERE kind='pending_storage'),(SELECT COUNT(*) FROM snapshot_source_leases WHERE step_key='resource'),(SELECT COUNT(*) FROM operations WHERE idem_key=?)",
+					prior.Candidate, prior.Candidate, request.Key,
+				).Scan(&generations, &unlockedVMs, &pendingStorage, &leases, &operations); err != nil || generations != 1 || unlockedVMs != 1 || pendingStorage != 0 || leases != 0 || operations != 0 {
+					t.Fatal("admission partly committed", generations, unlockedVMs, pendingStorage, leases, operations, err)
 				}
 			})
 		}
@@ -257,12 +260,15 @@ func TestHavenRestoreStoppedTargetRetirementAtomicity(t *testing.T) {
 				t.Fatal(err)
 			}
 			pending := testutil.AwaitColdWorker(t, service, release.ID)
-			if testutil.Terminal(pending.Status) {
+			if workflow.IsTerminal(pending.Status) {
 				t.Fatal("retirement denial committed", pending.State)
 			}
-			var instances, versions, cost int
-			if err = service.State.Database().QueryRow("SELECT (SELECT COUNT(*) FROM vm_generations WHERE vm_id=?),(SELECT COUNT(*) FROM vm_generations WHERE vm_id=?),(SELECT SUM(storage_mib) FROM quota_resources WHERE source_operation_id IN (?,?))", step.Candidate, step.Candidate, ancestor, acceptedOperation.ID).Scan(&instances, &versions, &cost); err != nil || instances != 2 || versions != 2 || cost != 128 {
-				t.Fatal("retirement denial partially removed history/debt", instances, versions, cost, err)
+			var generations, vms, cost int
+			if err = service.State.Database().QueryRow(
+				"SELECT (SELECT COUNT(*) FROM vm_generations WHERE vm_id=?),(SELECT COUNT(*) FROM vms WHERE id=?),(SELECT SUM(storage_mib) FROM quota_resources WHERE source_operation_id IN (?,?))",
+				step.Candidate, step.Candidate, ancestor, acceptedOperation.ID,
+			).Scan(&generations, &vms, &cost); err != nil || generations != 2 || vms != 1 || cost != 128 {
+				t.Fatal("retirement denial partially removed history/debt", generations, vms, cost, err)
 			}
 			if _, err = service.State.Database().Exec("DROP TRIGGER deny_old_generation_retirement"); err != nil {
 				t.Fatal(err)
@@ -296,9 +302,12 @@ func TestHavenRestoreStoppedTargetRelease(t *testing.T) {
 		reason := service.Workers.State(release.ID).Err
 		t.Fatal("multi-version release failed", deleted.State, reason)
 	}
-	var versions, instances int
-	if err = service.State.Database().QueryRow("SELECT (SELECT COUNT(*) FROM vm_generations WHERE vm_id=?),(SELECT COUNT(*) FROM vm_generations WHERE vm_id=?)", step.Candidate, step.Candidate).Scan(&versions, &instances); err != nil || versions != 0 || instances != 0 {
-		t.Fatal("historical versions were not retired", versions, instances, err)
+	var generations, vms, remainingCost int
+	if err = service.State.Database().QueryRow(
+		"SELECT (SELECT COUNT(*) FROM vm_generations WHERE vm_id=?),(SELECT COUNT(*) FROM vms WHERE id=?),(SELECT COUNT(*) FROM quota_resources WHERE source_operation_id IN (?,?))",
+		step.Candidate, step.Candidate, step.Input.Ancestors[0].OperationID, acceptedOperation.ID,
+	).Scan(&generations, &vms, &remainingCost); err != nil || generations != 0 || vms != 0 || remainingCost != 0 {
+		t.Fatal("historical versions, VM row, or disk charges were not retired", generations, vms, remainingCost, err)
 	}
 	if backend.Count("launch") != 3 {
 		t.Fatal("cleanup launched an old instance")

@@ -682,7 +682,7 @@ func buildPolicyBatch(p *loomtypes.NetworkPolicy) ([]mdnetlink.Message, error) {
 		if err != nil {
 			return nil, err
 		}
-		deniedElems, err := ipv4IntervalElements(loomtypes.DirectDeniedCIDRs)
+		deniedElems, err := ipv4IntervalElements(loomtypes.DirectDeniedCIDRs())
 		if err != nil {
 			return nil, err
 		}

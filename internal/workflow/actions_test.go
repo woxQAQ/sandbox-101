@@ -31,7 +31,7 @@ func tenantResource(id string) *workflow.ResourceRequest {
 
 func TestRecordAdmissionRejectsUndeclaredRequests(t *testing.T) {
 	db := testfixture.OpenState(t).Database()
-	repository := workflow.New(db)
+	repository := workflow.NewRepository(db)
 	claim := workflow.Intent{
 		Action:     "claim",
 		Image:      "sha256:1",
@@ -108,7 +108,7 @@ func TestRecordAdmissionKeepsForkBranchSnapshotsApart(t *testing.T) {
 	// A fork branch clones the capture it made while its frozen command keeps
 	// the fork request, so the two snapshot identities deliberately differ.
 	db := testfixture.OpenState(t).Database()
-	repository := workflow.New(db)
+	repository := workflow.NewRepository(db)
 	request := workflow.Request{
 		Action: "clone",
 		Resource: &workflow.ResourceRequest{
@@ -137,7 +137,7 @@ func TestLoadProjectionRejectsDamagedResourceParameters(t *testing.T) {
 	// The admitted row stays valid; only the frozen document gains a parameter
 	// the clone action does not own, which is corrupt durable state.
 	db := testfixture.OpenState(t).Database()
-	repository := workflow.New(db)
+	repository := workflow.NewRepository(db)
 	request := workflow.Request{
 		Action: "clone",
 		Resource: &workflow.ResourceRequest{
@@ -169,7 +169,7 @@ func TestLoadTerminalViewChecksTheDeliveredAction(t *testing.T) {
 	// action outside the declared vocabulary must be refused on read instead of
 	// passing as a delivery without obligations.
 	db := testfixture.OpenState(t).Database()
-	repository := workflow.New(db)
+	repository := workflow.NewRepository(db)
 	request := workflow.CommandRequest(workflow.Intent{
 		Action:       "checkpoint_delete",
 		CheckpointID: "ckpt-1",

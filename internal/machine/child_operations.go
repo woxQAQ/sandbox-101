@@ -46,7 +46,7 @@ func LoadChildOperationInTx(ctx context.Context, tx *sql.Tx, parent, role string
 	if err != nil {
 		return ChildOperation{}, "", err
 	}
-	child, err := workflow.NewInTx(tx).LoadProjectionSource(ctx, row.ChildOperationID.String)
+	child, err := workflow.NewRepositoryInTx(tx).LoadProjectionSource(ctx, row.ChildOperationID.String)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return ChildOperation{}, row.Status, fmt.Errorf("%w: child operation missing", errs.ErrManualRecovery)
@@ -128,7 +128,7 @@ func (childOp ChildOperation) Complete(ctx context.Context, tx *sql.Tx, parent, 
 	if key == "" {
 		return false, fmt.Errorf("unsupported child operation kind %q", childOp.Kind)
 	}
-	operations := workflow.NewInTx(tx)
+	operations := workflow.NewRepositoryInTx(tx)
 	childStatus, err := operations.StepStatus(ctx, childOp.ID, key)
 	if err != nil {
 		return false, err
@@ -153,7 +153,7 @@ type ChildOperations struct {
 	ctx   context.Context
 }
 
-func NewChildOperations(state *store.State, ctx context.Context) *ChildOperations {
+func NewChildOperations(ctx context.Context, state *store.State) *ChildOperations {
 	return &ChildOperations{
 		store: state.Handle(),
 		ctx:   ctx,

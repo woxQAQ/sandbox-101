@@ -9,6 +9,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/woxQAQ/haven/types"
 )
 
 func TestSOCKS5TCPAndGuards(t *testing.T) {
@@ -26,7 +28,7 @@ func TestSOCKS5TCPAndGuards(t *testing.T) {
 		Options{
 			DialContext: targetDialer(up.Listener.Addr().String(), &dials),
 		},
-		Policy{
+		types.Policy{
 			Mode: "proxy",
 			AllowedHosts: []string{
 				"example.com",
@@ -65,7 +67,7 @@ func TestSOCKS5TCPAndGuards(t *testing.T) {
 	_, b2 := newTestManager(
 		t,
 		Options{},
-		Policy{
+		types.Policy{
 			Mode: "proxy",
 		},
 		map[string]Secret{
@@ -107,7 +109,7 @@ func TestSOCKS5HalfClose(t *testing.T) {
 	}()
 	_, b := newTestManager(t, Options{
 		DialContext: targetDialer(up.Addr().String(), nil),
-	}, Policy{
+	}, types.Policy{
 		Mode: "proxy",
 	}, nil)
 	conn, status := socksConnect(t, b.SOCKSPath, "example.com", 1)

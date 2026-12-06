@@ -39,11 +39,11 @@ func TestHavenSnapshotDeleteAdmissionAtomicity(t *testing.T) {
 				if _, err := service.State.Database().Exec(statement); err != nil {
 					t.Fatal(err)
 				}
-				if _, err := service.SnapshotDeletion.AdmitSnapshotDelete(context.Background(), machine.SnapshotDeleteRequest{
+				if _, err := service.SnapshotDeletion.Admit(context.Background(), machine.SnapshotDeleteRequest{
 					TenantID:   "tenant",
 					Key:        "delete-denied",
 					SnapshotID: fixture.Capture.Result.SnapshotID,
-				}); err == nil {
+				}, nil); err == nil {
 					t.Fatal("snapshot admission denial ignored")
 				}
 				var operations, deleting int
@@ -60,11 +60,11 @@ func TestHavenSnapshotDeleteFence(t *testing.T) {
 	testutil.ParallelLifecycle(t)
 	fixture := snapshotDeleteFixture(t, 0)
 	service := fixture.Service
-	if _, err := service.SnapshotDeletion.AdmitSnapshotDelete(context.Background(), machine.SnapshotDeleteRequest{
+	if _, err := service.SnapshotDeletion.Admit(context.Background(), machine.SnapshotDeleteRequest{
 		TenantID:   "foreign",
 		Key:        "foreign-delete",
 		SnapshotID: fixture.Capture.Result.SnapshotID,
-	}); err == nil {
+	}, nil); err == nil {
 		t.Fatal("foreign snapshot deletion accepted")
 	}
 	fixture.Faults.Set(func(point string) error {
@@ -81,11 +81,11 @@ func TestHavenSnapshotDeleteFence(t *testing.T) {
 	}); err == nil {
 		t.Fatal("new reader crossed deleting fence")
 	}
-	if _, err := service.SnapshotDeletion.AdmitSnapshotDelete(context.Background(), machine.SnapshotDeleteRequest{
+	if _, err := service.SnapshotDeletion.Admit(context.Background(), machine.SnapshotDeleteRequest{
 		TenantID:   "tenant",
 		Key:        "second-delete",
 		SnapshotID: fixture.Capture.Result.SnapshotID,
-	}); err == nil {
+	}, nil); err == nil {
 		t.Fatal("second collector crossed deleting fence")
 	}
 	fixture.Service = testapp.ReopenCloneService(t, service, fixture.Backend)
@@ -109,13 +109,13 @@ func TestRepublishedSnapshotRefusesPendingDelete(t *testing.T) {
 		Key:        "collect",
 		SnapshotID: id,
 	}
-	if _, err := fixture.Service.SnapshotDeletion.AdmitSnapshotDelete(ctx, request); !errors.Is(err, errs.ErrConflict) {
+	if _, err := fixture.Service.SnapshotDeletion.Admit(ctx, request, nil); !errors.Is(err, errs.ErrConflict) {
 		t.Fatalf("published capture deletion returned %v", err)
 	}
 	if err := machine.UnpublishSnapshot(ctx, db, "tenant", id); err != nil {
 		t.Fatal(err)
 	}
-	accepted, err := fixture.Service.SnapshotDeletion.AdmitSnapshotDelete(ctx, request)
+	accepted, err := fixture.Service.SnapshotDeletion.Admit(ctx, request, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -146,11 +146,11 @@ func TestHavenSnapshotDeleteLeaseFence(t *testing.T) {
 	}) {
 		t.Fatal("fixture did not retain source lease", leases, err)
 	}
-	if _, err := service.SnapshotDeletion.AdmitSnapshotDelete(context.Background(), machine.SnapshotDeleteRequest{
+	if _, err := service.SnapshotDeletion.Admit(context.Background(), machine.SnapshotDeleteRequest{
 		TenantID:   "tenant",
 		Key:        "delete-leased",
 		SnapshotID: fixture.Capture.Result.SnapshotID,
-	}); err == nil {
+	}, nil); err == nil {
 		t.Fatal("snapshot deleted with unresolved source lease")
 	}
 	snapshotDeleteCost(t, fixture, 192, 1)
@@ -172,11 +172,11 @@ func TestHavenSnapshotDeleteConflictDoesNotDispatch(t *testing.T) {
 	}
 	fixture.Faults.Set(nil)
 	deletions := fixture.Service.SnapshotDeletion
-	_, err = deletions.AdmitSnapshotDelete(context.Background(), machine.SnapshotDeleteRequest{
+	_, err = deletions.Admit(context.Background(), machine.SnapshotDeleteRequest{
 		TenantID:   "tenant",
 		Key:        "delete-snapshot",
 		SnapshotID: workflow.NewID("snap-"),
-	})
+	}, nil)
 	worker := fixture.Service.Workers.State(accepted.ID)
 	if err == nil || worker.Active || worker.Completed {
 		t.Fatal("conflicting request dispatched retained deletion", err, worker)

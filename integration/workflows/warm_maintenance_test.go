@@ -9,7 +9,6 @@ import (
 
 	"github.com/woxQAQ/haven/internal/application"
 	"github.com/woxQAQ/haven/internal/auth"
-	"github.com/woxQAQ/haven/internal/egress"
 	"github.com/woxQAQ/haven/internal/errs"
 	"github.com/woxQAQ/haven/internal/sandbox"
 	"github.com/woxQAQ/haven/internal/supply"
@@ -17,6 +16,7 @@ import (
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
 	"github.com/woxQAQ/haven/internal/workflow"
+	"github.com/woxQAQ/haven/types"
 )
 
 func TestWarmMaintenanceRetiresUnpublishedMemberWithoutGC(t *testing.T) {
@@ -93,7 +93,7 @@ func TestWarmMaintenanceReducesTargetWithInflightClonesAcrossRestart(t *testing.
 			survivor = member.VMID
 		}
 	}
-	ready, err := (supply.ResourceUsage{}).PoolSnapshotUsers(ctx, service.State.Database(), principal.TenantID, snapshot)
+	ready, err := supply.PoolSnapshotUsers(ctx, service.State.Database(), principal.TenantID, snapshot)
 	if err != nil || ready != 1 {
 		t.Fatalf("target reduced to 1: ready=%d err=%v", ready, err)
 	}
@@ -117,7 +117,7 @@ func TestWarmMaintenanceIsolatesCorruptMemberFromWorkflowAndLease(t *testing.T) 
 	good := refillWarmMember(t, service, "healthy")
 	lease := (testfixture.SandboxClaims{
 		App: service,
-	}).Claim(t, "lease", nil, egress.Policy{
+	}).Claim(t, "lease", nil, types.Policy{
 		Mode: "none",
 	})
 	unpublishWarmSnapshot(t, service, bad.SnapshotID)
@@ -142,7 +142,7 @@ func TestWarmMaintenanceIsolatesCorruptMemberFromWorkflowAndLease(t *testing.T) 
 		Action: "claim",
 		Image:  testfixture.ColdImage,
 		Shape:  testfixture.ColdShape,
-		Policy: egress.Policy{
+		Policy: types.Policy{
 			Mode: "none",
 		},
 	})
@@ -157,7 +157,7 @@ func TestWarmMaintenanceIsolatesCorruptMemberFromWorkflowAndLease(t *testing.T) 
 		t.Fatalf("unrelated cold workflow: status=%q err=%v", result.Status, err)
 	}
 	expiryKey := "expire:" + lease.Result.SandboxID + ":" + settings.Deadline.Format(time.RFC3339Nano)
-	expiryID, err := workflow.New(db).OperationIDByTenantKey(ctx, principal.TenantID, expiryKey)
+	expiryID, err := workflow.NewRepository(db).OperationIDByTenantKey(ctx, principal.TenantID, expiryKey)
 	if err != nil {
 		t.Fatalf("maintenance did not admit lease expiration: %v", err)
 	}

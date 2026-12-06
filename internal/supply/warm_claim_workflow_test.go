@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/woxQAQ/haven/internal/auth"
-	"github.com/woxQAQ/haven/internal/egress"
 	"github.com/woxQAQ/haven/internal/errs"
 	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
 	"github.com/woxQAQ/haven/internal/machine"
@@ -19,6 +18,7 @@ import (
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
 	"github.com/woxQAQ/haven/internal/workflow"
+	"github.com/woxQAQ/haven/types"
 )
 
 func TestWarmClaimResumesAfterUnknownObservation(t *testing.T) {
@@ -163,7 +163,7 @@ func TestWarmFallbackRequiresOriginalClaimLease(t *testing.T) {
 	if child, _, err := machine.LoadChildOperation(ctx, db, claim.ID, "fallback"); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatalf("unexpected fallback link: %q, %v", child.ID, err)
 	}
-	if id, err := workflow.New(db).OperationIDByTenantKey(ctx, principal.TenantID, claim.ID+":fallback"); !errors.Is(err, sql.ErrNoRows) {
+	if id, err := workflow.NewRepository(db).OperationIDByTenantKey(ctx, principal.TenantID, claim.ID+":fallback"); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatalf("unexpected fallback operation: %q, %v", id, err)
 	}
 	if after := counts(); after != before {
@@ -212,7 +212,7 @@ func TestHavenWarmClaimAndFallback(t *testing.T) {
 			command := workflow.Intent{
 				Action:     "claim",
 				SnapshotID: testapp.WarmSnapshot(t, service),
-				Policy: egress.Policy{
+				Policy: types.Policy{
 					Mode: "none",
 				},
 			}
@@ -260,14 +260,14 @@ func TestHavenWarmClaimAndFallback(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer tx.Rollback()
-			usage, err := tenant.TenantUsage(ctx, tx, principal.TenantID)
+			usage, err := tenant.CurrentUsage(ctx, tx, principal.TenantID)
 			if err != nil || usage.Slots != 1 || usage.StorageMiB != 256 {
 				t.Fatal("claimed sandbox has unexpected quota usage", usage, err)
 			}
 			if err := supply.RequireWarmRetired(ctx, tx, refill.ID); err != nil {
 				t.Fatal(err)
 			}
-			warm, err := (supply.ResourceUsage{}).VMUsers(ctx, tx, refill.Result.VMID)
+			warm, err := (supply.PoolCustody{}).VMUsers(ctx, tx, refill.Result.VMID)
 			if err != nil || warm != 0 {
 				t.Fatal("refilled VM still available after claim", warm, err)
 			}
@@ -286,7 +286,7 @@ func TestHavenWarmClaimAndFallback(t *testing.T) {
 				reason := service.Workers.State(released.ID).Err
 				t.Fatal(released, reason, err)
 			}
-			if usage, err = tenant.TenantUsage(ctx, db, principal.TenantID); err != nil || usage.Slots != 0 {
+			if usage, err = tenant.CurrentUsage(ctx, db, principal.TenantID); err != nil || usage.Slots != 0 {
 				t.Fatal("released sandbox retained a slot", usage, err)
 			}
 		})

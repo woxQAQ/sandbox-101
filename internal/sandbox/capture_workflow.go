@@ -35,7 +35,7 @@ func transitionCapture(ctx context.Context, tx *sql.Tx, step machine.CaptureStep
 	if status == "succeeded" && step.Status != "running" {
 		return fmt.Errorf("capture completion requires running step")
 	}
-	current, err := machine.LoadCaptureInTx(ctx, tx, step.OperationID)
+	current, err := machine.LoadCapture(ctx, tx, step.OperationID)
 	if err != nil {
 		return err
 	}
@@ -128,8 +128,15 @@ func (c *Captures) failCapture(step *machine.CaptureStep, cause error) error {
 		}
 		next := step.State
 		next.Error = "capture could not establish durable publication"
-		operations := workflow.NewInTx(tx)
-		if err := machine.InsertBlockedCleanup(c.ctx, tx, "capture:"+step.OperationID, "snapshot", step.Input.Snapshot.ID, step.Hash, step.OperationID, "capture"); err != nil {
+		operations := workflow.NewRepositoryInTx(tx)
+		if err := machine.InsertBlockedCleanup(c.ctx, tx, machine.CleanupIntent{
+			ID:           "capture:" + step.OperationID,
+			ResourceKind: "snapshot",
+			ResourceID:   step.Input.Snapshot.ID,
+			WitnessHash:  step.Hash,
+			OperationID:  step.OperationID,
+			StepKey:      "capture",
+		}); err != nil {
 			return err
 		}
 		if err := transitionCapture(c.ctx, tx, *step, next, "failed"); err != nil {
@@ -273,7 +280,7 @@ func (c *Captures) runCapture(step machine.CaptureStep) (runErr error) {
 		return c.failCapture(&step, fmt.Errorf("unproved final snapshot directory"))
 	}
 	if !step.State.Materialized {
-		if err = storage.MaterializeCapture(boundary, r.Config.Shape.MemoryMiB); err != nil {
+		if err = boundary.Materialize(r.Config.Shape.MemoryMiB); err != nil {
 			return c.failCapture(&step, err)
 		}
 		next := step.State
@@ -333,7 +340,7 @@ func (c *Captures) runCapture(step machine.CaptureStep) (runErr error) {
 func (c *Captures) completeCapture(step machine.CaptureStep, manifest machine.Manifest) error {
 	alreadyTerminal := false
 	if err := store.WithWriteTx(c.ctx, c.store.Database, func(tx *sql.Tx) error {
-		current, err := machine.LoadCaptureInTx(c.ctx, tx, step.OperationID)
+		current, err := machine.LoadCapture(c.ctx, tx, step.OperationID)
 		if err != nil {
 			return err
 		}
@@ -353,7 +360,7 @@ func (c *Captures) completeCapture(step machine.CaptureStep, manifest machine.Ma
 		next := step.State
 		next.Phase = "complete"
 
-		operations := workflow.NewInTx(tx)
+		operations := workflow.NewRepositoryInTx(tx)
 		// Capture records its durable publication proof; the snapshot becomes
 		// tenant-referenceable only through an explicit checkpoint publication.
 		if err = machine.RecordCapturePublication(c.ctx, tx, publication); err != nil {
@@ -373,7 +380,14 @@ func (c *Captures) completeCapture(step machine.CaptureStep, manifest machine.Ma
 		// The capture publication above is the snapshot's first holder; the staging
 		// budget below retires only once this step reaches its terminal state.
 		// Raw VMM output and its capture boundary retain their own cleanup obligation.
-		if err = machine.InsertCleanupIntent(c.ctx, tx, "capture:"+step.OperationID, "capture", publication.SourceVM, step.Hash, step.OperationID, "capture"); err != nil {
+		if err = machine.InsertCleanupIntent(c.ctx, tx, machine.CleanupIntent{
+			ID:           "capture:" + step.OperationID,
+			ResourceKind: "capture",
+			ResourceID:   publication.SourceVM,
+			WitnessHash:  step.Hash,
+			OperationID:  step.OperationID,
+			StepKey:      "capture",
+		}); err != nil {
 			return err
 		}
 		if err = machine.ReleaseOwnership(c.ctx, tx, publication.SourceVM, publication.SourceInstance, step.OperationID); err != nil {
@@ -388,7 +402,7 @@ func (c *Captures) completeCapture(step machine.CaptureStep, manifest machine.Ma
 			Key:             step.OperationID + ":capture",
 			SourceOperation: step.OperationID,
 		}
-		count, err := CountCostHolders(c.ctx, tx, pending)
+		count, err := countCostHolders(c.ctx, tx, pending)
 		if err == nil && count == 1 {
 			count, err = CountCostHolder(c.ctx, tx, pending, machine.CostHolder{
 				Kind: "engine_dependency",

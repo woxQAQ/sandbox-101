@@ -44,7 +44,7 @@ func TestHavenStoreExclusiveOwner(t *testing.T) {
 	if err := first.Database().QueryRow("PRAGMA foreign_keys").Scan(&foreignKeys); err != nil || foreignKeys != 1 {
 		t.Fatalf("foreign_keys=%d: %v", foreignKeys, err)
 	}
-	transaction, err := first.Database().Begin()
+	transaction, err := first.Database().BeginTx(t.Context(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

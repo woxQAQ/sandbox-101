@@ -21,7 +21,7 @@ func (vr *VMReclamation) releaseGenerationSet(step machine.ResourceStep) ([]mach
 		if _, err := vr.releaseProof(tx, step); err != nil {
 			return nil, err
 		}
-		source, err := machine.LoadResourceStepInTx(vr.ctx, tx, step.Input.SourceOperation)
+		source, err := machine.LoadResourceStep(vr.ctx, tx, step.Input.SourceOperation)
 		if err != nil {
 			return nil, err
 		}
@@ -206,7 +206,7 @@ func (vr *VMReclamation) deletionIntent(step machine.ResourceStep) (fsutil.Delet
 func (vr *VMReclamation) completeRelease(step machine.ResourceStep) error {
 	alreadyTerminal := false
 	if err := store.WithWriteTx(vr.ctx, vr.store.Database, func(tx *sql.Tx) error {
-		current, err := machine.LoadResourceStepInTx(vr.ctx, tx, step.OperationID)
+		current, err := machine.LoadResourceStep(vr.ctx, tx, step.OperationID)
 		if err != nil {
 			return err
 		}
@@ -221,7 +221,7 @@ func (vr *VMReclamation) completeRelease(step machine.ResourceStep) error {
 			return err
 		}
 		input := step.Input
-		source, err := machine.LoadResourceStepInTx(vr.ctx, tx, input.SourceOperation)
+		source, err := machine.LoadResourceStep(vr.ctx, tx, input.SourceOperation)
 		if err != nil {
 			return err
 		}
@@ -250,7 +250,7 @@ func (vr *VMReclamation) completeRelease(step machine.ResourceStep) error {
 		if err = machine.DeleteStopped(vr.ctx, tx, step.Candidate, step.ExpectedInstance, step.OperationID); err != nil {
 			return err
 		}
-		if err = machine.RetireDeletionReceipt(vr.ctx, tx, input.Resource.Dir, step.OperationID, step.Key); err != nil {
+		if err = machine.ClearDeletionClaim(vr.ctx, tx, step.OperationID, step.Key, input.Resource.Dir); err != nil {
 			return err
 		}
 		if err = machine.CompletePendingCleanup(vr.ctx, tx, "cleanup:"+step.OperationID, step.OperationID); err != nil {
@@ -283,7 +283,7 @@ func (vr *VMReclamation) completeRelease(step machine.ResourceStep) error {
 			})
 		}
 		for _, charge := range charges {
-			count, err := CountCostHolders(vr.ctx, tx, charge.CostIdentity)
+			count, err := countCostHolders(vr.ctx, tx, charge.CostIdentity)
 			if err != nil || count != 0 {
 				return fmt.Errorf("release cost custody changed: %v", err)
 			}
@@ -296,7 +296,7 @@ func (vr *VMReclamation) completeRelease(step machine.ResourceStep) error {
 		if err = machine.TransitionResource(vr.ctx, tx, current, next, "succeeded"); err != nil {
 			return err
 		}
-		if err = workflow.NewInTx(tx).MarkSucceeded(vr.ctx, step.OperationID); err != nil {
+		if err = workflow.NewRepositoryInTx(tx).MarkSucceeded(vr.ctx, step.OperationID); err != nil {
 			return err
 		}
 		if input.SlotDestination != nil && input.SlotDestination.Kind == "sleep" {
@@ -336,7 +336,7 @@ func (vr *VMReclamation) markRelease(step *machine.ResourceStep, phase string) e
 			return err
 		}
 		if phase == "stopped" {
-			_, _, _, err := machine.LoadVMInTx(vr.ctx, tx, *step)
+			_, err := machine.LoadVM(vr.ctx, tx, *step)
 			if err != nil {
 				return err
 			}

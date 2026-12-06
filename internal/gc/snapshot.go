@@ -114,7 +114,7 @@ func snapshotCandidate(ctx context.Context, tx *sql.Tx, source machine.SnapshotS
 }
 
 func snapshotOwnerHold(ctx context.Context, tx *sql.Tx, parentID string, source machine.SnapshotSource) (string, error) {
-	parent, err := workflow.NewInTx(tx).LoadProjectionSource(ctx, parentID)
+	parent, err := workflow.NewRepositoryInTx(tx).LoadProjectionSource(ctx, parentID)
 	if err != nil {
 		return "", err
 	}

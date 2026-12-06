@@ -22,7 +22,7 @@ func loadPendingReleaseCaptures(ctx context.Context, tx *sql.Tx, vm, instance st
 	}
 	var captures []machine.CaptureStep
 	for _, id := range ids {
-		step, err := machine.LoadCaptureInTx(ctx, tx, id)
+		step, err := machine.LoadCapture(ctx, tx, id)
 		if err != nil {
 			return nil, err
 		}
@@ -83,7 +83,7 @@ func (c *Captures) captureProof(ctx context.Context, tx *sql.Tx, step machine.Ca
 	if (source.Action != "cold_start" && source.Action != "clone") || source.Status != "succeeded" || source.State.Witness == "" || source.State.Witness != input.Request.ExpectedInstance || source.State.Witness != source.Input.Resource.Instance || source.State.Observation == nil || source.State.DiskIdentity == nil || source.Input.TenantID != input.Request.TenantID || source.Input.SandboxID != input.Request.SandboxID {
 		return empty, fmt.Errorf("capture frozen source witness missing")
 	}
-	historical, err := machine.LoadResourceStepInTx(ctx, tx, source.OperationID)
+	historical, err := machine.LoadResourceStep(ctx, tx, source.OperationID)
 	if err != nil {
 		return empty, err
 	}
@@ -106,7 +106,7 @@ func (c *Captures) captureProof(ctx context.Context, tx *sql.Tx, step machine.Ca
 		return empty, fmt.Errorf("capture sandbox ownership changed")
 	}
 	var currentMachine machine.VMRecord
-	current, err := machine.LoadOwnershipInTx(ctx, tx, source.Candidate)
+	current, err := machine.LoadOwnership(ctx, tx, source.Candidate)
 	if err != nil {
 		return currentMachine, err
 	}
@@ -114,7 +114,7 @@ func (c *Captures) captureProof(ctx context.Context, tx *sql.Tx, step machine.Ca
 	if !current.Owned || current.Instance != source.State.Witness || current.Owner != step.OperationID || current.State != "running" || currentMachine.Deleting || !currentMachine.Verified || !currentMachine.AgentReady || !reflect.DeepEqual(currentMachine.Resource, source.Input.Resource) {
 		return currentMachine, fmt.Errorf("capture current instance ownership changed")
 	}
-	projection, err := workflow.NewInTx(tx).LoadProjectionSource(ctx, step.OperationID)
+	projection, err := workflow.NewRepositoryInTx(tx).LoadProjectionSource(ctx, step.OperationID)
 	if err != nil {
 		return currentMachine, err
 	}

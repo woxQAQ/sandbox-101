@@ -124,7 +124,7 @@ func TestHavenImageReplayDoesNotRunConflictingRequest(t *testing.T) {
 				changed.MaxBytes++
 				_, err = service.Images.AdmitImport(ctx, root, "original", changed)
 			} else {
-				_, err = service.Images.AdmitCleanup(ctx, root, "original", image.ImageCleanupRequest{
+				_, err = service.Images.AdmitCleanup(ctx, root, "original", image.CleanupRequest{
 					ImportOperationID: id,
 				})
 			}
@@ -183,12 +183,12 @@ func newImageFixture(t *testing.T) *imageFixture {
 	t.Helper()
 	state := testfixture.OpenState(t)
 	rt := workflow.NewRuntime(t.Context(), state.Database(), state.ManualRecovery(), nil)
-	images := image.NewImages(state, image.ImageDependencies{
+	images := image.NewImages(state, image.Dependencies{
 		ImageArtifactsMu:     new(sync.Mutex),
 		NodeIdempotencyLocks: new(workflow.KeyedLocks[string]),
 		AdmissionGate:        rt.AdmissionGate,
 		Dispatcher:           rt.Dispatcher,
-	}, image.ImageOptions{})
+	}, image.Options{})
 	rt.Dispatcher.Bind(func(id string) error {
 		_, err := images.Resume(id)
 		return err

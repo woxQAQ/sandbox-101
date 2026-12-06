@@ -32,7 +32,7 @@ type WarmClaimDependencies struct {
 type WarmClaims struct {
 	store                 store.Handle
 	ctx                   context.Context
-	admissionGate         workflow.AdmissionGate
+	admissionGate         *workflow.AdmissionGate
 	sandboxConfigLocks    *workflow.KeyedLocks[string]
 	sandboxLifecycleLocks *workflow.KeyedLocks[string]
 	dispatcher            *workflow.Dispatcher
@@ -47,7 +47,12 @@ type WarmClaims struct {
 	finalizer             *workflow.Finalizer
 }
 
-func NewWarmClaims(state *store.State, dependencies WarmClaimDependencies, fault func(string) error) *WarmClaims {
+// WarmClaimOptions configures optional test fault injection for WarmClaims.
+type WarmClaimOptions struct {
+	Fault func(string) error
+}
+
+func NewWarmClaims(state *store.State, dependencies WarmClaimDependencies, options WarmClaimOptions) *WarmClaims {
 	rt := dependencies.Runtime
 	return &WarmClaims{
 		store:                 state.Handle(),
@@ -63,7 +68,7 @@ func NewWarmClaims(state *store.State, dependencies WarmClaimDependencies, fault
 		directPolicies:        dependencies.DirectPolicies,
 		childOperations:       dependencies.ChildOperations,
 		warmQueue:             dependencies.WarmQueue,
-		faultPoint:            fault,
+		faultPoint:            options.Fault,
 		finalizer:             rt.Finalizer,
 	}
 }
@@ -88,7 +93,7 @@ func (wc *WarmClaims) Resume(id string) (bool, error) {
 	}
 	unlock := wc.sandboxLifecycleLocks.Lock(sandboxID)
 	defer unlock()
-	step, err := LoadWarmClaim(wc.ctx, wc.store.Database, id)
+	step, err := loadWarmClaim(wc.ctx, wc.store.Database, id)
 	if err != nil {
 		return true, err
 	}
@@ -122,7 +127,7 @@ func (wc *WarmClaims) runResource(childOp machine.ChildOperation) error {
 	}
 }
 
-type WarmClaimInput struct {
+type warmClaimInput struct {
 	RequestTenantID string                 `json:"request_tenant_id"`
 	Command         workflow.Intent        `json:"command"`
 	PoolID          string                 `json:"pool_id"`
@@ -164,7 +169,7 @@ const (
 	warmSuperseded warmClaimPhase = "superseded"
 )
 
-type WarmClaimState struct {
+type warmClaimState struct {
 	Phase warmClaimPhase `json:"phase"`
 }
 
@@ -175,22 +180,46 @@ type warmClaimAnchors struct {
 	Source string `json:"source_operation_id"`
 }
 
-type WarmClaimStep struct {
+type warmClaimStep struct {
 	OperationID string
 	Hash        string
 	Status      string
-	Input       WarmClaimInput
-	State       WarmClaimState
+	Input       warmClaimInput
+	State       warmClaimState
 }
 
-func LoadWarmClaim(ctx context.Context, query store.TransactionalDB, id string) (WarmClaimStep, error) {
-	return store.WithReadTx(ctx, query, func(tx *sql.Tx) (WarmClaimStep, error) {
-		return LoadWarmClaimInTx(ctx, tx, id)
+// ValidateWarmClaim verifies the frozen input checksum and phase invariants of a warm-claim step.
+func ValidateWarmClaim(ctx context.Context, query store.TransactionalDB, id string) error {
+	_, err := loadWarmClaim(ctx, query, id)
+	return err
+}
+
+// ValidateWarmClaimInTx verifies a warm-claim step in the caller's transaction.
+func ValidateWarmClaimInTx(ctx context.Context, query *sql.Tx, id string) error {
+	_, err := loadWarmClaimInTx(ctx, query, id)
+	return err
+}
+
+// VerifyWarmClaimLeaseInTx verifies that a warm-claim step's frozen restore source matches snapshotID.
+func VerifyWarmClaimLeaseInTx(ctx context.Context, tx *sql.Tx, operationID, snapshotID string) error {
+	source, err := loadWarmClaimInTx(ctx, tx, operationID)
+	if err != nil {
+		return err
+	}
+	if source.Input.RestoreSource.Snapshot.ID != snapshotID {
+		return fmt.Errorf("warm source lease mismatch")
+	}
+	return nil
+}
+
+func loadWarmClaim(ctx context.Context, query store.TransactionalDB, id string) (warmClaimStep, error) {
+	return store.WithReadTx(ctx, query, func(tx *sql.Tx) (warmClaimStep, error) {
+		return loadWarmClaimInTx(ctx, tx, id)
 	})
 }
 
-func LoadWarmClaimInTx(ctx context.Context, query *sql.Tx, id string) (WarmClaimStep, error) {
-	step := WarmClaimStep{
+func loadWarmClaimInTx(ctx context.Context, query *sql.Tx, id string) (warmClaimStep, error) {
+	step := warmClaimStep{
 		OperationID: id,
 	}
 	record, err := dbgen.New(query).GetStep(ctx, dbgen.GetStepParams{
@@ -218,7 +247,7 @@ func LoadWarmClaimInTx(ctx context.Context, query *sql.Tx, id string) (WarmClaim
 	if err = json.Unmarshal(row.Activation, &activation); err != nil {
 		return step, err
 	}
-	parent, err := workflow.NewInTx(query).LoadProjectionSource(ctx, id)
+	parent, err := workflow.NewRepositoryInTx(query).LoadProjectionSource(ctx, id)
 	if err != nil {
 		return step, err
 	}
@@ -230,11 +259,11 @@ func LoadWarmClaimInTx(ctx context.Context, query *sql.Tx, id string) (WarmClaim
 	if err != nil {
 		return step, fmt.Errorf("%w: missing warm refill history: %v", errs.ErrManualRecovery, err)
 	}
-	source, err := machine.LoadResourceStepInTx(ctx, query, anchors.Source)
+	source, err := machine.LoadResourceStep(ctx, query, anchors.Source)
 	if err != nil || source.Input.Restore == nil {
 		return step, fmt.Errorf("%w: missing warm resource history: %v", errs.ErrManualRecovery, err)
 	}
-	step.Input = WarmClaimInput{
+	step.Input = warmClaimInput{
 		RequestTenantID: row.ScopeID,
 		Command:         *command,
 		PoolID:          refill.OperationID,

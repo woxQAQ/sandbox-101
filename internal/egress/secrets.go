@@ -95,7 +95,7 @@ func validHeader(s string) bool {
 func (b *binding) validatePlaceholders(r *http.Request, host string) error {
 	query, err := url.QueryUnescape(r.URL.RawQuery)
 	if err != nil {
-		return ErrDenied
+		return errDenied
 	}
 	for _, s := range b.secrets {
 		_, allowed := s.hosts[host]
@@ -105,13 +105,13 @@ func (b *binding) validatePlaceholders(r *http.Request, host string) error {
 		if strings.Contains(r.URL.String(), s.placeholder) || strings.Contains(r.URL.Path, s.placeholder) ||
 			strings.Contains(query, s.placeholder) ||
 			strings.Contains(r.Host, s.placeholder) {
-			return ErrDenied
+			return errDenied
 		}
 		for k, vs := range r.Header {
 			for _, v := range vs {
 				if strings.Contains(v, s.placeholder) &&
 					(!allowed || r.URL.Scheme != "https" || !strings.EqualFold(k, s.header)) {
-					return ErrDenied
+					return errDenied
 				}
 			}
 		}

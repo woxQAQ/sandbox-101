@@ -8,7 +8,6 @@ import (
 	"testing"
 
 	"github.com/woxQAQ/haven/internal/auth"
-	"github.com/woxQAQ/haven/internal/egress"
 	"github.com/woxQAQ/haven/internal/errs"
 	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
 	"github.com/woxQAQ/haven/internal/machine"
@@ -61,7 +60,7 @@ func TestRollbackRestoreRequiresParentSourceLease(t *testing.T) {
 			}
 			claim := (testfixture.SandboxClaims{
 				App: service,
-			}).Claim(t, "claim", nil, egress.Policy{
+			}).Claim(t, "claim", nil, types.Policy{
 				Mode: "none",
 			})
 			sandboxID := claim.Result.SandboxID
@@ -116,7 +115,7 @@ func TestRollbackRestoreRequiresParentSourceLease(t *testing.T) {
 			if child, _, err := machine.LoadChildOperation(ctx, db, parent.ID, "restore"); !errors.Is(err, sql.ErrNoRows) {
 				t.Fatalf("restore child = %+v, want no link: %v", child, err)
 			}
-			if id, err := workflow.New(db).OperationIDByTenantKey(ctx, principal.TenantID, parent.ID+":restore"); !errors.Is(err, sql.ErrNoRows) {
+			if id, err := workflow.NewRepository(db).OperationIDByTenantKey(ctx, principal.TenantID, parent.ID+":restore"); !errors.Is(err, sql.ErrNoRows) {
 				t.Fatalf("restore operation = %q, want no admission: %v", id, err)
 			}
 		})

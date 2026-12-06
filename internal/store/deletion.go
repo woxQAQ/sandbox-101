@@ -52,7 +52,7 @@ func LoadDeletionReceiptInTx(ctx context.Context, tx *sql.Tx, operationID, stepK
 	if err != nil {
 		return intent, err
 	}
-	intent, err = ReadDeletionHistory(ctx, tx, operationID, stepKey, path)
+	intent, err = LoadDeletionHistoryInTx(ctx, tx, operationID, stepKey, path)
 	if err != nil {
 		return intent, err
 	}
@@ -66,9 +66,9 @@ func LoadDeletionReceiptInTx(ctx context.Context, tx *sql.Tx, operationID, stepK
 	return intent, nil
 }
 
-// ReadDeletionHistory reconstructs the original observation independently of the current path claim.
-func ReadDeletionHistory(ctx context.Context, query *sql.Tx, operationID, stepKey, path string) (fsutil.DeletionIntent, error) {
-	row, err := dbgen.New(query).ReadDeletionReceipt(ctx, dbgen.ReadDeletionReceiptParams{
+// LoadDeletionHistoryInTx reconstructs the original observation independently of the current path claim.
+func LoadDeletionHistoryInTx(ctx context.Context, tx *sql.Tx, operationID, stepKey, path string) (fsutil.DeletionIntent, error) {
+	row, err := dbgen.New(tx).ReadDeletionReceipt(ctx, dbgen.ReadDeletionReceiptParams{
 		Path:        path,
 		OperationID: operationID,
 		StepKey:     stepKey,

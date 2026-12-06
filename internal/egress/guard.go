@@ -7,6 +7,8 @@ import (
 	"net/netip"
 	"strconv"
 	"strings"
+
+	"github.com/woxQAQ/haven/types"
 )
 
 type compiledPolicy struct {
@@ -17,7 +19,7 @@ type compiledPolicy struct {
 	private bool
 }
 
-func compilePolicy(p Policy, allowPrivate bool) (compiledPolicy, error) {
+func compilePolicy(p types.Policy, allowPrivate bool) (compiledPolicy, error) {
 	c := compiledPolicy{
 		mode:    p.Mode,
 		max:     p.MaxConnections,
@@ -54,26 +56,26 @@ func compilePolicy(p Policy, allowPrivate bool) (compiledPolicy, error) {
 // ambiguous numeric spellings. IDNs must be supplied as ASCII A-labels.
 func canonicalHost(host string) (string, error) {
 	if host == "" || strings.ContainsAny(host, "%/@\\\x00\r\n\t ") {
-		return "", ErrDenied
+		return "", errDenied
 	}
 	host = strings.ToLower(strings.TrimSuffix(host, "."))
 	if addr, err := netip.ParseAddr(host); err == nil {
 		if addr.Zone() != "" {
-			return "", ErrDenied
+			return "", errDenied
 		}
 		return addr.Unmap().String(), nil
 	}
 	if len(host) > 253 {
-		return "", ErrDenied
+		return "", errDenied
 	}
 	numeric := true
 	for part := range strings.SplitSeq(host, ".") {
 		if len(part) == 0 || len(part) > 63 || part[0] == '-' || part[len(part)-1] == '-' {
-			return "", ErrDenied
+			return "", errDenied
 		}
 		for _, ch := range part {
 			if (ch < 'a' || ch > 'z') && (ch < '0' || ch > '9') && ch != '-' {
-				return "", ErrDenied
+				return "", errDenied
 			}
 			if ch < '0' || ch > '9' {
 				numeric = false
@@ -81,7 +83,7 @@ func canonicalHost(host string) (string, error) {
 		}
 	}
 	if numeric {
-		return "", ErrDenied
+		return "", errDenied
 	}
 	return host, nil
 }
@@ -90,7 +92,7 @@ func authority(raw, defaultPort string) (string, string, error) {
 	host, port, err := net.SplitHostPort(raw)
 	if err != nil {
 		if defaultPort == "" {
-			return "", "", ErrDenied
+			return "", "", errDenied
 		}
 		host, port = raw, defaultPort
 		if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
@@ -99,11 +101,11 @@ func authority(raw, defaultPort string) (string, string, error) {
 	}
 	host, err = canonicalHost(host)
 	if err != nil {
-		return "", "", ErrDenied
+		return "", "", errDenied
 	}
 	p, err := strconv.Atoi(port)
 	if err != nil || p < 1 || p > 65535 {
-		return "", "", ErrDenied
+		return "", "", errDenied
 	}
 	return host, strconv.Itoa(p), nil
 }
@@ -161,24 +163,24 @@ var (
 
 func (p compiledPolicy) checkIP(ip netip.Addr) error {
 	if !ip.IsValid() || ip.Zone() != "" {
-		return ErrDenied
+		return errDenied
 	}
 	ip = ip.Unmap()
 	if !ip.IsGlobalUnicast() || contains(forbidden, ip) {
-		return ErrDenied
+		return errDenied
 	}
 	inCIDRs := contains(p.cidrs, ip)
 	if len(p.cidrs) > 0 && !inCIDRs {
-		return ErrDenied
+		return errDenied
 	}
 	if contains(internal, ip) {
 		if p.private && inCIDRs {
 			return nil
 		}
-		return ErrDenied
+		return errDenied
 	}
 	if ip.Is6() && !globalV6.Contains(ip) {
-		return ErrDenied
+		return errDenied
 	}
 	return nil
 }
@@ -186,7 +188,7 @@ func (p compiledPolicy) checkIP(ip netip.Addr) error {
 func (b *binding) resolve(ctx context.Context, host string) ([]netip.Addr, error) {
 	if len(b.policy.hosts) != 0 {
 		if _, ok := b.policy.hosts[host]; !ok {
-			return nil, ErrDenied
+			return nil, errDenied
 		}
 	}
 	var ips []netip.Addr
@@ -198,11 +200,11 @@ func (b *binding) resolve(ctx context.Context, host string) ([]netip.Addr, error
 		var err error
 		ips, err = b.manager.opts.Resolver.LookupNetIP(ctx, "ip", host)
 		if err != nil {
-			return nil, ErrDenied
+			return nil, errDenied
 		}
 	}
 	if len(ips) == 0 || len(ips) > 64 {
-		return nil, ErrDenied
+		return nil, errDenied
 	}
 	// Validate the ENTIRE answer before dialing even its first address.
 	for _, ip := range ips {
@@ -215,18 +217,18 @@ func (b *binding) resolve(ctx context.Context, host string) ([]netip.Addr, error
 
 func (b *binding) dial(ctx context.Context, network, address string) (net.Conn, error) {
 	if network != "tcp" && network != "tcp4" && network != "tcp6" {
-		return nil, ErrDenied
+		return nil, errDenied
 	}
 	host, port, err := authority(address, "")
 	if err != nil {
-		return nil, ErrDenied
+		return nil, errDenied
 	}
 	ctx, cancel := context.WithTimeout(ctx, b.manager.opts.DialTimeout)
 	defer cancel()
 	stop := context.AfterFunc(b.ctx, cancel)
 	defer stop()
 	if b.ctx.Err() != nil {
-		return nil, ErrRevoked
+		return nil, errRevoked
 	}
 	var ips []netip.Addr
 	if pinned, ok := ctx.Value(resolvedIPsContextKey{}).(resolvedTarget); ok && pinned.host == host && len(pinned.ips) > 0 {
@@ -234,7 +236,7 @@ func (b *binding) dial(ctx context.Context, network, address string) (net.Conn, 
 	} else {
 		ips, err = b.resolve(ctx, host)
 		if err != nil {
-			return nil, ErrDenied
+			return nil, errDenied
 		}
 	}
 	for _, ip := range ips {
@@ -263,7 +265,7 @@ func (b *binding) resolveChecked(parent context.Context, host string) ([]netip.A
 	stop := context.AfterFunc(b.ctx, cancel)
 	defer stop()
 	if b.ctx.Err() != nil {
-		return nil, ErrRevoked
+		return nil, errRevoked
 	}
 	return b.resolve(ctx, host)
 }

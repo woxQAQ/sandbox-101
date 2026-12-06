@@ -6,12 +6,12 @@ import (
 	"time"
 
 	"github.com/woxQAQ/haven/internal/auth"
-	"github.com/woxQAQ/haven/internal/egress"
 	"github.com/woxQAQ/haven/internal/sandbox"
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
 	"github.com/woxQAQ/haven/internal/workflow"
+	"github.com/woxQAQ/haven/types"
 )
 
 func TestHavenSandboxOperationAuthorization(t *testing.T) {
@@ -22,12 +22,12 @@ func TestHavenSandboxOperationAuthorization(t *testing.T) {
 	}
 	first := (testfixture.SandboxClaims{
 		App: service,
-	}).Claim(t, "one", nil, egress.Policy{
+	}).Claim(t, "one", nil, types.Policy{
 		Mode: "none",
 	})
 	second := (testfixture.SandboxClaims{
 		App: service,
-	}).Claim(t, "two", nil, egress.Policy{
+	}).Claim(t, "two", nil, types.Policy{
 		Mode: "none",
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -79,7 +79,7 @@ func TestHavenSandboxOperationAuthorization(t *testing.T) {
 	fork, err := service.CommandAdmission.Execute(ctx, tenant, "fork", workflow.Intent{
 		Action:       "fork",
 		CheckpointID: checkpoint.Result.CheckpointID,
-		Policy: egress.Policy{
+		Policy: types.Policy{
 			Mode: "none",
 		},
 	})

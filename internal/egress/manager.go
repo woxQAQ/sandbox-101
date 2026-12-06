@@ -26,15 +26,11 @@ type closeWriter interface {
 }
 
 var (
-	ErrDenied  = errors.New("egress: destination denied")
-	ErrRevoked = errors.New("egress: binding revoked")
-	ErrClosed  = errors.New("egress: manager closed")
-	ErrAudit   = errors.New("egress: audit persistence failed")
+	errDenied  = errors.New("egress: destination denied")
+	errRevoked = errors.New("egress: binding revoked")
+	errClosed  = errors.New("egress: manager closed")
+	errAudit   = errors.New("egress: audit persistence failed")
 )
-
-type Policy = types.Policy
-
-type Injection = types.Injection
 
 // Secret values are never serialized. Hosts are exact names, without wildcards.
 // Value is the complete replacement, e.g. "Bearer sk-real".
@@ -73,6 +69,7 @@ type AuditEvent struct {
 	Reason    string    `json:"reason,omitempty"`
 }
 
+// Resolver resolves hostnames before egress IP/CIDR filtering.
 type Resolver interface {
 	// LookupNetIP resolves a hostname for the specified address family before address filtering.
 	LookupNetIP(ctx context.Context, network, host string) ([]netip.Addr, error)
@@ -84,10 +81,7 @@ type Options struct {
 	// Events contain no URLs, request headers, secret names, values or errors.
 	// Callbacks must be concurrency-safe, prompt, and must not reenter Manager.
 	AuditRecord func(AuditEvent) error
-	// Audit is the legacy sink, used only when AuditRecord is nil. Returning
-	// normally confirms persistence; use AuditRecord if writes can fail.
-	Audit    func(AuditEvent)
-	Resolver Resolver
+	Resolver    Resolver
 	// DialContext is a trusted host integration hook. It only receives numeric
 	// addresses that have passed the guard, and must honor cancellation.
 	DialContext func(context.Context, string, string) (net.Conn, error)
@@ -97,7 +91,7 @@ type Options struct {
 	AllowPrivateCIDRs bool
 	// BindVerifiedDirect verifies the policy already installed by activation.
 	// Success returns teardown bound to that activation and VM instance.
-	BindVerifiedDirect func(context.Context, Binding, Policy) (func() error, error)
+	BindVerifiedDirect func(context.Context, Binding, types.Policy) (func() error, error)
 	// RecoverStaleSocket must prove exclusive ownership of the VM runtime
 	// directory and that the previous binding is dead. Only refused, unchanged
 	// Unix sockets can be recovered; active sockets and regular files cannot.
@@ -195,7 +189,7 @@ type BindingTarget struct {
 // Bind opens both relay sockets for proxy mode or verifies the active policy and
 // retains its teardown for direct mode. ctx covers binding setup. Call Revoke
 // before changing the policy of an existing binding.
-func (m *Manager) Bind(ctx context.Context, target BindingTarget, policy Policy, secrets map[string]Secret) error {
+func (m *Manager) Bind(ctx context.Context, target BindingTarget, policy types.Policy, secrets map[string]Secret) error {
 	sandboxID, tenantID, vsockPath := target.SandboxID, target.TenantID, target.VSockPath
 	if sandboxID == "" || tenantID == "" {
 		return errors.New("egress: missing identity")
@@ -211,7 +205,7 @@ func (m *Manager) Bind(ctx context.Context, target BindingTarget, policy Policy,
 	if p.mode != "proxy" && len(creds) != 0 {
 		return errors.New("egress: credentials require proxy mode")
 	}
-	if len(creds) != 0 && m.opts.Audit == nil && m.opts.AuditRecord == nil {
+	if len(creds) != 0 && m.opts.AuditRecord == nil {
 		return errors.New("egress: credentials require a host audit sink")
 	}
 	if p.mode == "direct" && m.opts.BindVerifiedDirect == nil {
@@ -223,7 +217,7 @@ func (m *Manager) Bind(ctx context.Context, target BindingTarget, policy Policy,
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.closed {
-		return ErrClosed
+		return errClosed
 	}
 	if _, exists := m.bindings[sandboxID]; exists {
 		return errors.New("egress: sandbox already bound")
@@ -282,7 +276,7 @@ func (m *Manager) Bind(ctx context.Context, target BindingTarget, policy Policy,
 	return nil
 }
 
-func copyPolicy(p Policy) Policy {
+func copyPolicy(p types.Policy) types.Policy {
 	p.AllowedHosts = append([]string(nil), p.AllowedHosts...)
 	p.AllowedCIDRs = append([]string(nil), p.AllowedCIDRs...)
 	return p
@@ -376,7 +370,7 @@ func (b *binding) close() error {
 
 func (b *binding) audit(host, method, action, reason string) error {
 	opts := b.manager.opts
-	if opts.AuditRecord == nil && opts.Audit == nil {
+	if opts.AuditRecord == nil {
 		return nil
 	}
 	scrub := func(s string) string {
@@ -394,12 +388,8 @@ func (b *binding) audit(host, method, action, reason string) error {
 		Action:    action,
 		Reason:    reason,
 	}
-	if opts.AuditRecord != nil {
-		if err := opts.AuditRecord(event); err != nil {
-			return ErrAudit
-		}
-	} else {
-		opts.Audit(event)
+	if err := opts.AuditRecord(event); err != nil {
+		return errAudit
 	}
 	return nil
 }
@@ -438,7 +428,7 @@ func (b *binding) track(c net.Conn, inbound bool) (*trackedConn, error) {
 	defer b.mu.Unlock()
 	if b.closed {
 		_ = c.Close()
-		return nil, ErrRevoked
+		return nil, errRevoked
 	}
 	if inbound && b.inbound >= b.policy.max {
 		_ = c.Close()
@@ -537,7 +527,7 @@ func (l guardedListener) Accept() (net.Conn, error) {
 		if err == nil {
 			return t, nil
 		}
-		if errors.Is(err, ErrRevoked) {
+		if errors.Is(err, errRevoked) {
 			return nil, net.ErrClosed
 		}
 	}

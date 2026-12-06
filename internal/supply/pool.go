@@ -35,16 +35,18 @@ type PoolReservation struct {
 // generation and warm reference. The returned status distinguishes pending and
 // failed supply from a ready member and from one already selected by a claim.
 func LoadPoolReservation(ctx context.Context, db store.TransactionalDB, refillID string) (PoolReservation, string, error) {
-	tx, err := db.BeginTx(ctx, &sql.TxOptions{
-		ReadOnly: true,
-	})
-	if err != nil {
-		return PoolReservation{}, "", err
+	type result struct {
+		reservation PoolReservation
+		status      string
 	}
-	defer func() {
-		_ = tx.Rollback()
-	}()
-	return LoadPoolReservationInTx(ctx, tx, refillID)
+	loaded, err := store.WithReadTx(ctx, db, func(tx *sql.Tx) (result, error) {
+		reservation, status, err := LoadPoolReservationInTx(ctx, tx, refillID)
+		return result{
+			reservation: reservation,
+			status:      status,
+		}, err
+	})
+	return loaded.reservation, loaded.status, err
 }
 
 // LoadPoolReservationInTx reads the member and its handoff from the caller's snapshot.
@@ -73,7 +75,7 @@ func poolReservation(ctx context.Context, tx *sql.Tx, step SupplyStep) (PoolRese
 	if err != nil {
 		return member, "", err
 	}
-	source, err := machine.LoadResourceStepInTx(ctx, tx, child.ID)
+	source, err := machine.LoadResourceStep(ctx, tx, child.ID)
 	if err != nil {
 		return member, "", err
 	}
@@ -123,8 +125,8 @@ func poolReservation(ctx context.Context, tx *sql.Tx, step SupplyStep) (PoolRese
 	return member, "", sql.ErrNoRows
 }
 
-// WarmRef identifies a completed refill and the snapshot supplying its pool.
-type WarmRef struct {
+// warmRef identifies a completed refill and the snapshot supplying its pool.
+type warmRef struct {
 	Refill     string
 	TenantID   string
 	SnapshotID string
@@ -158,7 +160,7 @@ func (s *Supply) WarmRetirements(ctx context.Context) ([]string, error) {
 			}
 			if published {
 				publishedPools[refillPoolKey(target.TenantID, target.SnapshotID)] = true
-				for _, id := range s.warmQueue.Candidates(target.TenantID, target.SnapshotID) {
+				for _, id := range s.warmQueue.candidates(target.TenantID, target.SnapshotID) {
 					keep[id] = true
 				}
 			}
@@ -175,12 +177,12 @@ func (s *Supply) WarmRetirements(ctx context.Context) ([]string, error) {
 	})
 }
 
-func listWarmMembers(ctx context.Context, tx *sql.Tx) ([]WarmRef, error) {
+func listWarmMembers(ctx context.Context, tx *sql.Tx) ([]warmRef, error) {
 	ids, err := dbgen.New(tx).ListWarmHolders(ctx)
 	if err != nil {
 		return nil, err
 	}
-	members := make([]WarmRef, 0, len(ids))
+	members := make([]warmRef, 0, len(ids))
 	for _, id := range ids {
 		step, err := LoadSupply(ctx, tx, id)
 		if err != nil {
@@ -193,7 +195,7 @@ func listWarmMembers(ctx context.Context, tx *sql.Tx) ([]WarmRef, error) {
 		if status != "ready" {
 			return nil, fmt.Errorf("%w: warm holder %s lacks its completed refill and clone", errs.ErrManualRecovery, id)
 		}
-		members = append(members, WarmRef{
+		members = append(members, warmRef{
 			Refill:     id,
 			TenantID:   member.TenantID,
 			SnapshotID: member.SnapshotID,
@@ -263,7 +265,7 @@ func ObsoleteWarmCandidates(ctx context.Context, tx *sql.Tx, targets []WarmTarge
 
 // VerifyReadyWarm verifies the original refill publication, generation, warm
 // reference and zero-slot funding before a claim or collector can transfer it.
-func VerifyReadyWarm(ctx context.Context, proofs sandbox.ResourceProofs, tx *sql.Tx, id string) (PoolReservation, machine.ResourceStep, error) {
+func verifyReadyWarm(ctx context.Context, proofs sandbox.ResourceProofs, tx *sql.Tx, id string) (PoolReservation, machine.ResourceStep, error) {
 	queries := dbgen.New(tx)
 	reservation, status, err := LoadPoolReservationInTx(ctx, tx, id)
 	if err != nil {
@@ -279,7 +281,7 @@ func VerifyReadyWarm(ctx context.Context, proofs sandbox.ResourceProofs, tx *sql
 	if parent.Status != "succeeded" || parent.State.Phase != "complete" || parent.Input.Command.Action != "refill" || parent.Input.Spec.SnapshotID != reservation.SnapshotID || parent.Input.Spec.TenantID != reservation.TenantID || parent.Input.SandboxID != reservation.SandboxID {
 		return reservation, machine.ResourceStep{}, fmt.Errorf("warm refill publication changed")
 	}
-	source, err := machine.LoadResourceStepInTx(ctx, tx, reservation.Source.OperationID)
+	source, err := machine.LoadResourceStep(ctx, tx, reservation.Source.OperationID)
 	if err != nil {
 		return reservation, source, err
 	}
@@ -316,10 +318,11 @@ func VerifyReadyWarm(ctx context.Context, proofs sandbox.ResourceProofs, tx *sql
 	if err = proofs.VerifyGeneration(ctx, tx, source); err != nil {
 		return reservation, source, err
 	}
-	currentMachine, instance, owner, err := machine.LoadVMInTx(ctx, tx, source)
+	currentVM, err := machine.LoadVM(ctx, tx, source)
 	if err != nil {
 		return reservation, source, err
 	}
+	currentMachine, instance, owner := currentVM.Record, currentVM.Instance, currentVM.Owner
 	if owner != "" || instance != reservation.Instance || !currentMachine.Verified || !currentMachine.AgentReady || currentMachine.Deleting {
 		return reservation, source, fmt.Errorf("warm current resource ownership changed")
 	}

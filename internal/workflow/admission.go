@@ -11,22 +11,24 @@ import (
 // manual-recovery lockdown, shutdown closing, and operator draining.
 type AdmissionGate struct {
 	lifetime       *Lifetime
-	draining       *atomic.Bool
+	draining       atomic.Bool
 	manualRecovery bool
 }
 
 // NewAdmissionGate constructs a shared admission gate bound to lifetime.
-func NewAdmissionGate(lifetime *Lifetime, manualRecovery bool) AdmissionGate {
-	return AdmissionGate{
+func NewAdmissionGate(lifetime *Lifetime, manualRecovery bool) *AdmissionGate {
+	return &AdmissionGate{
 		lifetime:       lifetime,
-		draining:       new(atomic.Bool),
 		manualRecovery: manualRecovery,
 	}
 }
 
 // Check rejects new durable effects when the store is in manual recovery mode
 // or the daemon has started closing.
-func (gate AdmissionGate) Check() error {
+func (gate *AdmissionGate) Check() error {
+	if gate == nil {
+		return nil
+	}
 	if gate.manualRecovery {
 		return fmt.Errorf("%w: manual recovery mode does not authorize new effects", errs.ErrManualRecovery)
 	}
@@ -38,18 +40,18 @@ func (gate AdmissionGate) Check() error {
 
 // ManualRecovery reports whether the store was opened in operator-acknowledged
 // manual recovery mode.
-func (gate AdmissionGate) ManualRecovery() bool {
-	return gate.manualRecovery
+func (gate *AdmissionGate) ManualRecovery() bool {
+	return gate != nil && gate.manualRecovery
 }
 
 // Draining reports whether operator drain or shutdown has closed new workload admission.
-func (gate AdmissionGate) Draining() bool {
-	return gate.draining != nil && gate.draining.Load()
+func (gate *AdmissionGate) Draining() bool {
+	return gate != nil && gate.draining.Load()
 }
 
 // Drain marks the node as draining so new workload claims, forks, and refills are rejected.
-func (gate AdmissionGate) Drain() {
-	if gate.draining != nil {
+func (gate *AdmissionGate) Drain() {
+	if gate != nil {
 		gate.draining.Store(true)
 	}
 }

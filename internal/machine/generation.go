@@ -131,7 +131,7 @@ func RetireGeneration(ctx context.Context, tx *sql.Tx, generation ResourceStep, 
 		}
 		// The generation row itself carries the restore peak: retiring it below
 		// ends the charge, and an unfinished step keeps it either way.
-		if err := RetireDeletedSnapshot(ctx, tx, *generation.Input.Restore, history); err != nil {
+		if err := retireDeletedSnapshot(ctx, tx, *generation.Input.Restore, history); err != nil {
 			return err
 		}
 	}

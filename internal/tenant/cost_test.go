@@ -24,7 +24,7 @@ func TestRetiredCostKeyCanBeChargedAgain(t *testing.T) {
 		"first",
 		"second",
 	} {
-		if err := workflow.New(db).RecordAdmission(ctx, workflow.Admission{
+		if err := workflow.NewRepository(db).RecordAdmission(ctx, workflow.Admission{
 			ID:        id,
 			ScopeKind: "tenant",
 			ScopeID:   cost.TenantID,
@@ -48,7 +48,7 @@ func TestRetiredCostKeyCanBeChargedAgain(t *testing.T) {
 		if err := tenant.AddCost(ctx, db, cost); err == nil {
 			t.Fatal("charged the same current cost twice")
 		}
-		usage, err := tenant.TenantUsage(ctx, db, cost.TenantID)
+		usage, err := tenant.CurrentUsage(ctx, db, cost.TenantID)
 		if err != nil || usage.StorageMiB != cost.StorageMiB {
 			t.Fatalf("charged usage for %s: %+v, %v", id, usage, err)
 		}
@@ -58,7 +58,7 @@ func TestRetiredCostKeyCanBeChargedAgain(t *testing.T) {
 		if err := tenant.RetireMatchingCost(ctx, db, cost); err == nil {
 			t.Fatal("retired the same charge twice")
 		}
-		usage, err = tenant.TenantUsage(ctx, db, cost.TenantID)
+		usage, err = tenant.CurrentUsage(ctx, db, cost.TenantID)
 		if err != nil || usage.StorageMiB != 0 {
 			t.Fatalf("retired usage for %s: %+v, %v", id, usage, err)
 		}

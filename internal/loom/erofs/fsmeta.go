@@ -20,7 +20,7 @@ const (
 	MaxImageDataDevices = 16
 	// Changing the supported tar subset, flags, root policy or block mapping
 	// requires a new profile. Exact tool versions also participate in the key.
-	LayerProfile = "erofs-native-rebuild-v2;unix-paths;tar=f;aufs;4096;noinline_data;workers=1;uuid=diff_id;mkfs-time=0;mtime=preserve;root=0:0:0777:0;explicit-parents;backward-regular-hardlinks;ovlfs-strip=1"
+	layerProfile = "erofs-native-rebuild-v2;unix-paths;tar=f;aufs;4096;noinline_data;workers=1;uuid=diff_id;mkfs-time=0;mtime=preserve;root=0:0:0777:0;explicit-parents;backward-regular-hardlinks;ovlfs-strip=1"
 )
 
 // ImageArtifact paths are relative to the engine state directory. DeviceID is
@@ -38,9 +38,9 @@ type ImageArtifact struct {
 }
 
 func ImageBuilder(tools map[string]string) string {
-	profile := LayerProfile
+	profile := layerProfile
 	if tools["go-erofs"] != "" {
-		profile = SharedLayerProfile + "\n" + tools["go-erofs"]
+		profile = sharedLayerProfile + "\n" + tools["go-erofs"]
 	}
 	sum := sha256.Sum256([]byte(profile + "\n" + tools["mkfs.erofs"] + "\n" + tools["fsck.erofs"]))
 	return "sha256:" + hex.EncodeToString(sum[:])
@@ -85,7 +85,7 @@ func (m ImageManifest) validateLayered() error {
 	}
 	if _, err = SHAName(
 		m.Builder,
-	); err != nil || m.Builder != ImageBuilder(m.Tools) || m.Tools["go-erofs"] != "" && m.Tools["go-erofs"] != SharedEROFSVersion || !supportedEROFSVersion(m.Tools["mkfs.erofs"]) || !supportedEROFSVersion(m.Tools["fsck.erofs"]) ||
+	); err != nil || m.Builder != ImageBuilder(m.Tools) || m.Tools["go-erofs"] != "" && m.Tools["go-erofs"] != sharedEROFSVersion || !supportedEROFSVersion(m.Tools["mkfs.erofs"]) || !supportedEROFSVersion(m.Tools["fsck.erofs"]) ||
 		erofsVersion.FindString(m.Tools["mkfs.erofs"]) != erofsVersion.FindString(m.Tools["fsck.erofs"]) {
 		return bad()
 	}
@@ -185,11 +185,11 @@ func (m ImageManifest) VerifyLayeredArtifacts(state, imageDir string) error {
 			); err != nil {
 				return err
 			}
-			cached, err := LoadLayerCache(state, m.Builder, a.DiffID)
+			cached, err := loadLayerCache(state, m.Builder, a.DiffID)
 			if err != nil {
 				return err
 			}
-			if cached.SHA256 != a.SHA256 || (cached.Profile == SharedLayerProfile) != m.SharedLayered() {
+			if cached.SHA256 != a.SHA256 || (cached.Profile == sharedLayerProfile) != m.SharedLayered() {
 				return errors.New("layer cache receipt mismatch")
 			}
 			verified[a.DiffID] = a

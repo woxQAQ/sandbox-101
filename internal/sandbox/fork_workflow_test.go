@@ -13,7 +13,6 @@ import (
 
 	"github.com/woxQAQ/haven/internal/application"
 	"github.com/woxQAQ/haven/internal/auth"
-	"github.com/woxQAQ/haven/internal/egress"
 	"github.com/woxQAQ/haven/internal/errs"
 	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
 	"github.com/woxQAQ/haven/internal/machine"
@@ -23,6 +22,7 @@ import (
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
 	"github.com/woxQAQ/haven/internal/workflow"
+	"github.com/woxQAQ/haven/types"
 )
 
 func TestHavenForkBatchSourcesAndDelivery(t *testing.T) {
@@ -35,7 +35,7 @@ func TestHavenForkBatchSourcesAndDelivery(t *testing.T) {
 		App: service,
 	}).Claim(t, "source", map[string]string{
 		"SOURCE_ONLY": "not-inherited",
-	}, egress.Policy{
+	}, types.Policy{
 		Mode: "none",
 	})
 	// One owned source transitions running -> paused -> checkpoint. Each case
@@ -75,7 +75,7 @@ func TestHavenForkBatchSourcesAndDelivery(t *testing.T) {
 				}
 				command.SandboxID = ""
 				command.CheckpointID = checkpoint.Result.CheckpointID
-				command.Policy = egress.Policy{
+				command.Policy = types.Policy{
 					Mode: "none",
 				}
 			}
@@ -145,7 +145,7 @@ func TestHavenForkBatchCompensatesFailedBirth(t *testing.T) {
 	defer cancel()
 	source := (testfixture.SandboxClaims{
 		App: service,
-	}).Claim(t, "source", nil, egress.Policy{
+	}).Claim(t, "source", nil, types.Policy{
 		Mode: "none",
 	})
 	var failed atomic.Bool
@@ -165,7 +165,7 @@ func TestHavenForkBatchCompensatesFailedBirth(t *testing.T) {
 		Action:    "fork",
 		SandboxID: source.Result.SandboxID,
 		Count:     2,
-		Policy: egress.Policy{
+		Policy: types.Policy{
 			Mode: "none",
 		},
 	}
@@ -227,7 +227,7 @@ func TestHavenForkCompensationReopensOriginalRetirements(t *testing.T) {
 			}
 			source := (testfixture.SandboxClaims{
 				App: service,
-			}).Claim(t, "source", nil, egress.Policy{
+			}).Claim(t, "source", nil, types.Policy{
 				Mode: "none",
 			})
 			var failed, interrupted atomic.Bool
@@ -292,7 +292,7 @@ func TestHavenForkBatchReopensFrozenTargets(t *testing.T) {
 	}
 	source := (testfixture.SandboxClaims{
 		App: service,
-	}).Claim(t, "source", nil, egress.Policy{
+	}).Claim(t, "source", nil, types.Policy{
 		Mode: "none",
 	})
 	checkpoint, err := service.CommandAdmission.Execute(context.Background(), principal, "checkpoint", workflow.Intent{
@@ -330,7 +330,7 @@ func TestHavenForkBatchReopensFrozenTargets(t *testing.T) {
 				Action:       "fork",
 				CheckpointID: checkpoint.Result.CheckpointID,
 				Count:        2,
-				Policy: egress.Policy{
+				Policy: types.Policy{
 					Mode: "none",
 				},
 			}
@@ -435,7 +435,7 @@ func TestHavenForkAllocationRequiresParentSourceLease(t *testing.T) {
 	}
 	source := (testfixture.SandboxClaims{
 		App: service,
-	}).Claim(t, "source", nil, egress.Policy{
+	}).Claim(t, "source", nil, types.Policy{
 		Mode: "none",
 	})
 	checkpoint, err := service.CommandAdmission.Execute(ctx, principal, "checkpoint", workflow.Intent{
@@ -504,7 +504,7 @@ func TestHavenForkRejectsMisboundBranchesBeforeDispatch(t *testing.T) {
 			}
 			source := (testfixture.SandboxClaims{
 				App: service,
-			}).Claim(t, "source", nil, egress.Policy{
+			}).Claim(t, "source", nil, types.Policy{
 				Mode: "none",
 			})
 			checkpoint, err := service.CommandAdmission.Execute(ctx, principal, "checkpoint", workflow.Intent{
@@ -625,7 +625,7 @@ func TestHavenForkResumeRejectsCorruptProof(t *testing.T) {
 			}
 			source := (testfixture.SandboxClaims{
 				App: service,
-			}).Claim(t, "source", nil, egress.Policy{
+			}).Claim(t, "source", nil, types.Policy{
 				Mode: "none",
 			})
 			if handled, err := service.Forks.Resume(source.ID); handled || err != nil {
@@ -785,7 +785,7 @@ func TestHavenForkConfirmedCaptureFailureCompensatesWithoutBranches(t *testing.T
 	}
 	source := (testfixture.SandboxClaims{
 		App: service,
-	}).Claim(t, "source", nil, egress.Policy{
+	}).Claim(t, "source", nil, types.Policy{
 		Mode: "none",
 	})
 	runtime.Before = func(name string, _ loomtypes.Resource) error {
@@ -867,7 +867,7 @@ func TestHavenForkCaptureLinkCompletionRefusalRetainsAdmission(t *testing.T) {
 	}
 	source := (testfixture.SandboxClaims{
 		App: service,
-	}).Claim(t, "source", nil, egress.Policy{
+	}).Claim(t, "source", nil, types.Policy{
 		Mode: "none",
 	})
 	if _, err := db.ExecContext(ctx, `CREATE TRIGGER reject_capture_link BEFORE UPDATE OF status ON operation_steps
@@ -919,7 +919,7 @@ func TestHavenForkCompletionRejectsSQL(t *testing.T) {
 			}
 			source := (testfixture.SandboxClaims{
 				App: service,
-			}).Claim(t, "source", nil, egress.Policy{
+			}).Claim(t, "source", nil, types.Policy{
 				Mode: "none",
 			})
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -942,7 +942,7 @@ func TestHavenForkCompletionRejectsSQL(t *testing.T) {
 				Action:       "fork",
 				CheckpointID: checkpoint.Result.CheckpointID,
 				Count:        2,
-				Policy: egress.Policy{
+				Policy: types.Policy{
 					Mode: "none",
 				},
 			}
@@ -954,7 +954,7 @@ func TestHavenForkCompletionRejectsSQL(t *testing.T) {
 				t.Fatal("rejected group completion reported success")
 			}
 			group, err := sandbox.LoadFork(ctx, service.State.Database(), accepted.ID)
-			if err != nil || testutil.Terminal(group.Status) || group.State.Phase != "allocated" || group.State.Batch == nil || len(group.State.Batch.Branches) != 2 {
+			if err != nil || workflow.IsTerminal(group.Status) || group.State.Phase != "allocated" || group.State.Batch == nil || len(group.State.Batch.Branches) != 2 {
 				t.Fatal("failed completion lost committed branch progress", group, err)
 			}
 			var leases, publications int

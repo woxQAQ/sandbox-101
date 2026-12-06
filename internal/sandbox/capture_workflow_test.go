@@ -19,6 +19,7 @@ import (
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
+	"github.com/woxQAQ/haven/internal/workflow"
 )
 
 func TestHavenSnapshotUntrustedWriterAndIndependence(t *testing.T) {
@@ -440,7 +441,7 @@ func TestHavenSnapshotAtomicPublication(t *testing.T) {
 					t.Fatal(err)
 				}
 				step := testutil.AwaitCapture(t, service, acceptedOperation.ID)
-				if step.State.Phase != "publish_intent" || testutil.Terminal(step.Status) {
+				if step.State.Phase != "publish_intent" || workflow.IsTerminal(step.Status) {
 					t.Fatal("rejected publication fixed a terminal result", step.State)
 				}
 				testutil.CapturePublished(t, service, step, false)

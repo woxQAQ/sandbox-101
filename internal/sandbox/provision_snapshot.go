@@ -10,9 +10,9 @@ import (
 	"github.com/woxQAQ/haven/internal/machine"
 )
 
-// snapshotAdmission binds preflight material to the proof required to admit a
+// SnapshotAdmission binds preflight material to the proof required to admit a
 // new reader. The resource step persists the verified source and its own lease.
-type snapshotAdmission struct {
+type SnapshotAdmission struct {
 	source    machine.SnapshotSource
 	authority snapshotAuthority
 	lease     machine.SourceLease
@@ -29,16 +29,16 @@ const (
 )
 
 // PublishedSnapshot requires the tenant's publication to still accept readers.
-func PublishedSnapshot(source machine.SnapshotSource) *snapshotAdmission {
-	return &snapshotAdmission{
+func PublishedSnapshot(source machine.SnapshotSource) *SnapshotAdmission {
+	return &SnapshotAdmission{
 		source:    source,
 		authority: publicSnapshot,
 	}
 }
 
 // LeasedSnapshot requires a parent-held snapshot source lease to remain valid.
-func LeasedSnapshot(source machine.SnapshotSource, operationID, stepKey string) *snapshotAdmission {
-	return &snapshotAdmission{
+func LeasedSnapshot(source machine.SnapshotSource, operationID, stepKey string) *SnapshotAdmission {
+	return &SnapshotAdmission{
 		source:    source,
 		authority: parentSourceLease,
 		lease: machine.SourceLease{
@@ -49,8 +49,8 @@ func LeasedSnapshot(source machine.SnapshotSource, operationID, stepKey string) 
 	}
 }
 
-func sleepSnapshot(source machine.SnapshotSource, sandboxID string) *snapshotAdmission {
-	return &snapshotAdmission{
+func sleepSnapshot(source machine.SnapshotSource, sandboxID string) *SnapshotAdmission {
+	return &SnapshotAdmission{
 		source:    source,
 		authority: pausedSleepHolder,
 		sandboxID: sandboxID,
@@ -59,15 +59,15 @@ func sleepSnapshot(source machine.SnapshotSource, sandboxID string) *snapshotAdm
 
 // trustedResourceSnapshot is the tenant-owned capture accepted by the direct
 // machine clone and stopped-target restore entry points.
-func trustedResourceSnapshot(source machine.SnapshotSource) *snapshotAdmission {
-	return &snapshotAdmission{
+func trustedResourceSnapshot(source machine.SnapshotSource) *SnapshotAdmission {
+	return &SnapshotAdmission{
 		source:    source,
 		authority: trustedResource,
 	}
 }
 
 // Verify rechecks the snapshot's authorization and immutable manifest inside tx.
-func (s snapshotAdmission) Verify(ctx context.Context, tx *sql.Tx, proofs machine.SnapshotProofs, tenantID string) error {
+func (s SnapshotAdmission) Verify(ctx context.Context, tx *sql.Tx, proofs machine.SnapshotProofs, tenantID string) error {
 	id := s.source.Snapshot.ID
 	load := proofs.LoadSnapshotSourceForRestoreInTx
 	switch s.authority {

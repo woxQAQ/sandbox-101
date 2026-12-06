@@ -97,7 +97,7 @@ func (l *Lifecycle) AdmitRollback(ctx context.Context, principal auth.Principal,
 	if current.State == "paused" {
 		return l.admitPausedRollback(ctx, principal, parent, input)
 	}
-	admission := &LifecycleAdmission{
+	admission := &lifecycleAdmission{
 		Proofs:     l.proofs.Snapshots(),
 		Parent:     parent,
 		Input:      input,
@@ -155,7 +155,7 @@ func (l *Lifecycle) admitPausedRollback(ctx context.Context, principal auth.Prin
 		parent.Status = "succeeded"
 		frozen := workflow.CommandRequest(input.Command)
 		payload := workflow.Encode(input)
-		operations := workflow.NewInTx(tx)
+		operations := workflow.NewRepositoryInTx(tx)
 		if err = operations.RecordAdmission(ctx, workflow.Admission{
 			ID:         parent.ID,
 			ScopeKind:  "tenant",
@@ -208,7 +208,7 @@ func (l *Lifecycle) runRollback(step LifecycleStep) error {
 		return err
 	}
 	if _, _, lookup := machine.LoadChildOperation(l.ctx, l.store.Database, step.OperationID, "restore"); errors.Is(lookup, sql.ErrNoRows) {
-		admission := &LifecycleAdmission{
+		admission := &lifecycleAdmission{
 			Proofs: l.proofs.Snapshots(),
 			Parent: workflow.State{
 				ID: step.OperationID,
@@ -249,7 +249,7 @@ func (l *Lifecycle) cleanupRollbackCaptures(step LifecycleStep, stop string) err
 	for _, ref := range step.Input.Rollback.RawCaptures {
 		role := "raw:" + ref.OperationID
 		if _, _, lookup := machine.LoadChildOperation(l.ctx, l.store.Database, step.OperationID, role); errors.Is(lookup, sql.ErrNoRows) {
-			admission := &LifecycleAdmission{
+			admission := &lifecycleAdmission{
 				Proofs: l.proofs.Snapshots(),
 				Parent: workflow.State{
 					ID: step.OperationID,
@@ -275,7 +275,7 @@ func (l *Lifecycle) cleanupRollbackCaptures(step LifecycleStep, stop string) err
 	return nil
 }
 
-func (admission *LifecycleAdmission) admitRollbackLease(ctx context.Context, tx *sql.Tx) error {
+func (admission *lifecycleAdmission) admitRollbackLease(ctx context.Context, tx *sql.Tx) error {
 	parent, input, proofs := admission.Parent, admission.Input, admission.Proofs
 	if input.Command.Action != "rollback" || input.Rollback == nil {
 		return fmt.Errorf("%w: rollback lease requires frozen source", errs.ErrInvalid)

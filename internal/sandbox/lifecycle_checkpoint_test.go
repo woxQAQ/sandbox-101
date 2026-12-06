@@ -7,11 +7,11 @@ import (
 	"time"
 
 	"github.com/woxQAQ/haven/internal/auth"
-	"github.com/woxQAQ/haven/internal/egress"
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
 	"github.com/woxQAQ/haven/internal/workflow"
+	"github.com/woxQAQ/haven/types"
 )
 
 func TestHavenCheckpointResponsibilityRejectsSQL(t *testing.T) {
@@ -32,7 +32,7 @@ func TestHavenCheckpointResponsibilityRejectsSQL(t *testing.T) {
 				}
 				claim := (testfixture.SandboxClaims{
 					App: service,
-				}).Claim(t, "claim", nil, egress.Policy{
+				}).Claim(t, "claim", nil, types.Policy{
 					Mode: "none",
 				})
 				ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)

@@ -37,7 +37,12 @@ type SnapshotDeletionDependencies struct {
 	ExternalUsers SnapshotUserCounter
 }
 
-func NewSnapshotDeletion(state *store.State, dependencies SnapshotDeletionDependencies, fault func(string) error) *SnapshotDeletion {
+// SnapshotDeletionOptions configures optional test fault injection for SnapshotDeletion.
+type SnapshotDeletionOptions struct {
+	Fault func(string) error
+}
+
+func NewSnapshotDeletion(state *store.State, dependencies SnapshotDeletionDependencies, options SnapshotDeletionOptions) *SnapshotDeletion {
 	if dependencies.ExternalUsers == nil {
 		panic("haven/machine: NewSnapshotDeletion requires ExternalUsers")
 	}
@@ -48,7 +53,7 @@ func NewSnapshotDeletion(state *store.State, dependencies SnapshotDeletionDepend
 		ctx:           dependencies.Dispatcher.Context(),
 		lifetime:      dependencies.Lifetime,
 		dispatcher:    dependencies.Dispatcher,
-		faultPoint:    fault,
+		faultPoint:    options.Fault,
 	}
 }
 
@@ -89,19 +94,20 @@ type SnapshotDeleteRequest struct {
 	Key        string `json:"key"`
 	SnapshotID string `json:"snapshot_id"`
 }
-type (
-	snapshotDeleteInput struct {
-		Request SnapshotDeleteRequest
-		Source  SnapshotSource
-	}
-	SnapshotDeleteStep struct {
-		OperationID string
-		Hash        string
-		Status      string
-		Phase       string
-		Input       snapshotDeleteInput
-	}
-)
+
+// SnapshotDeleteInput freezes the admitted deletion request and verified snapshot provenance.
+type SnapshotDeleteInput struct {
+	Request SnapshotDeleteRequest
+	Source  SnapshotSource
+}
+
+type SnapshotDeleteStep struct {
+	OperationID string
+	Hash        string
+	Status      string
+	Phase       string
+	Input       SnapshotDeleteInput
+}
 
 func LoadSnapshotDelete(ctx context.Context, q store.DBTX, id string) (SnapshotDeleteStep, error) {
 	step := SnapshotDeleteStep{

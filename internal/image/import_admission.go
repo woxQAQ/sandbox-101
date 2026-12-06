@@ -39,7 +39,7 @@ func (i *Images) AdmitImport(ctx context.Context, principal auth.Principal, key 
 		Action: "image_import",
 		Import: &options,
 	}
-	if existing, found, err := workflow.New(i.database).FindByIdempotencyKey(ctx, workflow.Scope{
+	if existing, found, err := workflow.NewRepository(i.database).FindByIdempotencyKey(ctx, workflow.Scope{
 		Kind: "node",
 	}, key, frozen); found || err != nil {
 		if found && err == nil && !workflow.IsTerminal(existing.Status) {
@@ -123,7 +123,7 @@ func (i *Images) AdmitImport(ctx context.Context, principal auth.Principal, key 
 			}
 		}
 		payload := workflow.Encode(input)
-		operations := workflow.NewInTx(tx)
+		operations := workflow.NewRepositoryInTx(tx)
 		if err := operations.RecordAdmission(ctx, workflow.Admission{
 			ID:        accepted.ID,
 			ScopeKind: "node",

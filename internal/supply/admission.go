@@ -14,7 +14,7 @@ import (
 	"github.com/woxQAQ/haven/internal/workflow"
 )
 
-type SupplyAdmission struct {
+type supplyAdmission struct {
 	Parent workflow.State
 	Input  SupplyInput
 	// Submitted carries the caller's raw command when admission normalized
@@ -26,14 +26,14 @@ type SupplyAdmission struct {
 
 // ProvisioningSpec returns the parent-authorized spec when provisioning
 // precedes supply publication.
-func (admission *SupplyAdmission) ProvisioningSpec() (sandbox.ProvisionSpec, bool) {
+func (admission *supplyAdmission) ProvisioningSpec() (sandbox.ProvisionSpec, bool) {
 	if admission == nil || admission.Input.Command.Action != "build" {
 		return sandbox.ProvisionSpec{}, false
 	}
 	return admission.Input.Spec, true
 }
 
-func (admission *SupplyAdmission) AdmitResource(ctx context.Context, tx *sql.Tx, request machine.ResourceAdmission) error {
+func (admission *supplyAdmission) AdmitResource(ctx context.Context, tx *sql.Tx, request machine.ResourceAdmission) error {
 	if admission == nil {
 		return nil
 	}
@@ -84,7 +84,7 @@ func (admission *SupplyAdmission) AdmitResource(ctx context.Context, tx *sql.Tx,
 		if action == "refill" {
 			parent.Result.SnapshotID = input.Spec.SnapshotID
 		}
-		operations := workflow.NewInTx(tx)
+		operations := workflow.NewRepositoryInTx(tx)
 		if err = operations.RecordAdmission(ctx, workflow.Admission{
 			ID:         parent.ID,
 			ScopeKind:  "tenant",

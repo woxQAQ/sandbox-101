@@ -36,7 +36,7 @@ func TestHavenBackupRecoveryFence(t *testing.T) {
 	}
 	running := (testfixture.SandboxClaims{
 		App: service,
-	}).Claim(t, "running", nil, egress.Policy{
+	}).Claim(t, "running", nil, types.Policy{
 		Mode: "none",
 	})
 	secretVersion, err := service.State.Credentials().WriteSecretVersion("tenant", map[string]store.SecretEntry{
@@ -77,7 +77,7 @@ func TestHavenBackupRecoveryFence(t *testing.T) {
 		Image:      testfixture.ColdImage,
 		Shape:      testfixture.ColdShape,
 		TTLSeconds: 60,
-		Policy: egress.Policy{
+		Policy: types.Policy{
 			Mode: "none",
 		},
 	})
@@ -165,7 +165,7 @@ func TestHavenBackupRecoveryFence(t *testing.T) {
 		Image:      testfixture.ColdImage,
 		Shape:      testfixture.ColdShape,
 		TTLSeconds: 60,
-		Policy: egress.Policy{
+		Policy: types.Policy{
 			Mode: "none",
 		},
 	}); err == nil {

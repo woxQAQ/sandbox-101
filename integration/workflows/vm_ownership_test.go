@@ -38,7 +38,7 @@ func TestHavenInstanceRejectsLateCompletionAfterOwnershipChange(t *testing.T) {
 					t.Fatal(err)
 				}
 				defer tx.Rollback()
-				operations := workflow.NewInTx(tx)
+				operations := workflow.NewRepositoryInTx(tx)
 				foreign := workflow.NewID("op-")
 				if err := operations.RecordAdmission(ctx, workflow.Admission{
 					ID:        foreign,

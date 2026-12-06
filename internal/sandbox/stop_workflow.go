@@ -11,7 +11,7 @@ import (
 )
 
 func (s *Stops) stopProof(tx *sql.Tx, step StopStep) (machine.ResourceStep, machine.VMRecord, error) {
-	source, err := machine.LoadResourceStepInTx(s.ctx, tx, step.Input.SourceOperation)
+	source, err := machine.LoadResourceStep(s.ctx, tx, step.Input.SourceOperation)
 	if err != nil {
 		return source, machine.VMRecord{}, err
 	}
@@ -21,10 +21,11 @@ func (s *Stops) stopProof(tx *sql.Tx, step StopStep) (machine.ResourceStep, mach
 	if err = s.proofs.VerifyGeneration(s.ctx, tx, source); err != nil {
 		return source, machine.VMRecord{}, err
 	}
-	currentMachine, current, owner, err := machine.LoadVMInTx(s.ctx, tx, source)
+	currentVM, err := machine.LoadVM(s.ctx, tx, source)
 	if err != nil {
-		return source, currentMachine, err
+		return source, currentVM.Record, err
 	}
+	currentMachine, current, owner := currentVM.Record, currentVM.Instance, currentVM.Owner
 	record, err := LoadSandbox(s.ctx, tx, step.Input.Request.SandboxID, step.Input.Request.TenantID)
 	if err != nil {
 		return source, currentMachine, err
@@ -51,7 +52,7 @@ func (s *Stops) stopProof(tx *sql.Tx, step StopStep) (machine.ResourceStep, mach
 	if owner != step.OperationID || current != step.Input.Request.ExpectedInstance || currentMachine.Deleting || record.SourceOperation != source.OperationID || record.State != state || record.Instance != current {
 		return source, currentMachine, fmt.Errorf("stop current instance or sandbox ownership changed")
 	}
-	projection, err := workflow.NewInTx(tx).LoadProjectionSource(s.ctx, step.OperationID)
+	projection, err := workflow.NewRepositoryInTx(tx).LoadProjectionSource(s.ctx, step.OperationID)
 	if err != nil {
 		return source, currentMachine, err
 	}
@@ -132,7 +133,7 @@ func (s *Stops) runStop(step StopStep) error {
 		if err = machine.CompleteStop(s.ctx, tx, source.Candidate, step.Input.Request.ExpectedInstance, step.OperationID); err != nil {
 			return err
 		}
-		operations := workflow.NewInTx(tx)
+		operations := workflow.NewRepositoryInTx(tx)
 		if err = workflow.AdvancePhase(s.ctx, tx, workflow.PhaseChange{
 			OperationID:    step.OperationID,
 			StepKey:        "stop",

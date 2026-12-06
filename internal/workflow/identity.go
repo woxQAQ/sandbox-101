@@ -65,7 +65,7 @@ type RetryIdentity struct {
 	operationMonitor *Monitor
 }
 
-func NewRetryIdentity(repository *Repository, operations *Monitor) *RetryIdentity {
+func newRetryIdentity(repository *Repository, operations *Monitor) *RetryIdentity {
 	return &RetryIdentity{
 		repository:       repository,
 		operationMonitor: operations,

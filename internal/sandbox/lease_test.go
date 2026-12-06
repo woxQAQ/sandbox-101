@@ -9,13 +9,13 @@ import (
 	"time"
 
 	"github.com/woxQAQ/haven/internal/auth"
-	"github.com/woxQAQ/haven/internal/egress"
 	"github.com/woxQAQ/haven/internal/errs"
 	"github.com/woxQAQ/haven/internal/sandbox"
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
 	"github.com/woxQAQ/haven/internal/workflow"
+	"github.com/woxQAQ/haven/types"
 )
 
 func TestHavenRenewRejectedWriteKeepsLeaseAndRequest(t *testing.T) {
@@ -35,7 +35,7 @@ func TestHavenRenewRejectedWriteKeepsLeaseAndRequest(t *testing.T) {
 				}
 				claim := (testfixture.SandboxClaims{
 					App: service,
-				}).Claim(t, "claim", nil, egress.Policy{
+				}).Claim(t, "claim", nil, types.Policy{
 					Mode: "none",
 				})
 				ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -108,7 +108,7 @@ func TestHavenRenewPreservesConfiguration(t *testing.T) {
 	}
 	claim := (testfixture.SandboxClaims{
 		App: service,
-	}).Claim(t, "claim", nil, egress.Policy{
+	}).Claim(t, "claim", nil, types.Policy{
 		Mode: "none",
 	})
 	id := claim.Result.SandboxID
@@ -171,7 +171,7 @@ func TestHavenRenewReplayRequiresTerminalOperation(t *testing.T) {
 	}
 	claim := (testfixture.SandboxClaims{
 		App: service,
-	}).Claim(t, "claim", nil, egress.Policy{
+	}).Claim(t, "claim", nil, types.Policy{
 		Mode: "none",
 	})
 	id := claim.Result.SandboxID
@@ -196,7 +196,7 @@ func TestHavenRenewReplayRequiresTerminalOperation(t *testing.T) {
 		},
 	}
 	request := workflow.CommandRequest(command)
-	operations := workflow.New(service.State.Database())
+	operations := workflow.NewRepository(service.State.Database())
 	if err = operations.RecordAdmission(ctx, workflow.Admission{
 		ID:         original.ID,
 		ScopeKind:  "tenant",
@@ -245,7 +245,7 @@ func TestHavenLeaseReaper(t *testing.T) {
 			}
 			claim := (testfixture.SandboxClaims{
 				App: service,
-			}).Claim(t, "claim", nil, egress.Policy{
+			}).Claim(t, "claim", nil, types.Policy{
 				Mode: "none",
 			})
 			id := claim.Result.SandboxID

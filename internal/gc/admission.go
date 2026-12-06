@@ -50,7 +50,7 @@ func (c *Collector) Collect(ctx context.Context, principal auth.Principal, key s
 		if key == "" || len(key) > 256 {
 			return empty, fmt.Errorf("%w: GC mutation requires key", errs.ErrInvalid)
 		}
-		if existing, found, err := workflow.New(c.store.Database).FindByIdempotencyKey(ctx, workflow.Scope{
+		if existing, found, err := workflow.NewRepository(c.store.Database).FindByIdempotencyKey(ctx, workflow.Scope{
 			Kind: "node",
 		}, key, request); found || err != nil {
 			if err != nil {
@@ -113,15 +113,15 @@ func (c *Collector) Collect(ctx context.Context, principal auth.Principal, key s
 		Status: "pending",
 	}
 	report.OperationID = accepted.ID
-	input := input{
+	stepInput := StepInput{
 		RequestTenantID: principal.TenantID,
 		Options:         options,
 		Deadline:        deadline,
 		Report:          report,
 	}
-	payload := workflow.Encode(input)
+	payload := workflow.Encode(stepInput)
 	if err = store.WithWriteTxIf(ctx, c.store.Database, c.admissionGate.Check, func(tx *sql.Tx) error {
-		operations := workflow.NewInTx(tx)
+		operations := workflow.NewRepositoryInTx(tx)
 		if err := operations.RecordAdmission(ctx, workflow.Admission{
 			ID:        accepted.ID,
 			ScopeKind: "node",

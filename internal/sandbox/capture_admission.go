@@ -30,7 +30,7 @@ func (c *Captures) AdmitForParent(ctx context.Context, request machine.CaptureRe
 		return empty, fmt.Errorf("%w: capture requires tenant, sandbox, key and expected instance", errs.ErrInvalid)
 	}
 	frozen := request.OperationRequest()
-	if existing, found, err := workflow.New(c.store.Database).FindByIdempotencyKey(ctx, workflow.Scope{
+	if existing, found, err := workflow.NewRepository(c.store.Database).FindByIdempotencyKey(ctx, workflow.Scope{
 		Kind: "tenant",
 		ID:   request.TenantID,
 	}, request.Key, frozen); found || err != nil {
@@ -52,7 +52,7 @@ func (c *Captures) AdmitForParent(ctx context.Context, request machine.CaptureRe
 		}
 		return nil
 	}, func(tx *sql.Tx) error {
-		if existing, found, err := workflow.NewInTx(tx).FindByIdempotencyKey(ctx, workflow.Scope{
+		if existing, found, err := workflow.NewRepositoryInTx(tx).FindByIdempotencyKey(ctx, workflow.Scope{
 			Kind: "tenant",
 			ID:   request.TenantID,
 		}, request.Key, frozen); found || err != nil {
@@ -77,7 +77,7 @@ func (c *Captures) AdmitForParent(ctx context.Context, request machine.CaptureRe
 		if sandboxRecord.Instance != request.ExpectedInstance || (sandboxRecord.State != "provisioning" && sandboxRecord.State != "running") {
 			return fmt.Errorf("%w: capture source instance or state changed", errs.ErrConflict)
 		}
-		source, err := machine.LoadResourceStepInTx(ctx, tx, sandboxRecord.SourceOperation)
+		source, err := machine.LoadResourceStep(ctx, tx, sandboxRecord.SourceOperation)
 		if err != nil {
 			return err
 		}
@@ -87,10 +87,11 @@ func (c *Captures) AdmitForParent(ctx context.Context, request machine.CaptureRe
 		if (source.Action != "cold_start" && source.Action != "clone") || source.Status != "succeeded" || source.State.Witness != request.ExpectedInstance || source.State.Observation == nil || source.State.DiskIdentity == nil || source.Input.TenantID != request.TenantID || source.Input.SandboxID != sandboxRecord.ID || source.Candidate != sandboxRecord.VMID {
 			return fmt.Errorf("%w: capture requires original successful resource witness", errs.ErrManualRecovery)
 		}
-		currentMachine, instance, owner, err := machine.LoadVMInTx(ctx, tx, source)
+		currentVM, err := machine.LoadVM(ctx, tx, source)
 		if err != nil {
 			return err
 		}
+		currentMachine, instance, owner := currentVM.Record, currentVM.Instance, currentVM.Owner
 		if owner != "" || instance != request.ExpectedInstance || currentMachine.Deleting || !currentMachine.Verified || !currentMachine.AgentReady || !reflect.DeepEqual(currentMachine.Resource, source.Input.Resource) {
 			return fmt.Errorf("%w: capture source is busy or unverified", errs.ErrConflict)
 		}
@@ -100,7 +101,7 @@ func (c *Captures) AdmitForParent(ctx context.Context, request machine.CaptureRe
 		}
 		shape := currentMachine.Resource.Config.Shape
 		cost := shape.MemoryMiB + shape.DiskMiB
-		usage, err := tenant.TenantUsage(ctx, tx, request.TenantID)
+		usage, err := tenant.CurrentUsage(ctx, tx, request.TenantID)
 		if err != nil {
 			return err
 		}
@@ -151,7 +152,7 @@ func (c *Captures) AdmitForParent(ctx context.Context, request machine.CaptureRe
 		}); err != nil {
 			return err
 		}
-		operations := workflow.NewInTx(tx)
+		operations := workflow.NewRepositoryInTx(tx)
 		if err = operations.RecordAdmission(ctx, workflow.Admission{
 			ID:        state.ID,
 			ScopeKind: "tenant",
@@ -196,7 +197,7 @@ func (c *Captures) AdmitForParent(ctx context.Context, request machine.CaptureRe
 		if err = machine.ClaimRunning(ctx, tx, sandboxRecord.VMID, request.ExpectedInstance, state.ID); err != nil {
 			return err
 		}
-		admitted, err := machine.LoadCaptureInTx(ctx, tx, state.ID)
+		admitted, err := machine.LoadCapture(ctx, tx, state.ID)
 		if err != nil {
 			return err
 		}

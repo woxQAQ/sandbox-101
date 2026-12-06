@@ -67,7 +67,7 @@ func InternalLaunch(specPath string) error {
 	); err != nil {
 		return err
 	}
-	ns, _, _, _, _, _ := loomnet.Names(s.Resource)
+	ns := loomnet.Names(s.Resource).Namespace
 	netfd, err := unix.Open("/run/netns/"+ns, unix.O_RDONLY|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return err

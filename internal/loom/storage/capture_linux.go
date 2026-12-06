@@ -168,9 +168,9 @@ func DelegateCapture(r loomtypes.Resource, dst string, uid, gid int) error {
 	return ch.Sync()
 }
 
-// MaterializeCapture reads only the fixed CH topology and bounded regular file
+// Materialize reads only the fixed CH topology and bounded regular file
 // descriptors. Each destination is a fresh inode; an old writer fd cannot reach it.
-func MaterializeCapture(c *CaptureBoundary, memoryMiB int64) error {
+func (c *CaptureBoundary) Materialize(memoryMiB int64) error {
 	parent, err := c.Open()
 	if err != nil {
 		return err

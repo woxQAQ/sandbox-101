@@ -39,7 +39,7 @@ func (p *Provisioner) admitInTx(ctx context.Context, tx *sql.Tx, admission Provi
 	if admission.Claim != nil {
 		role = admission.Claim.CallerRole
 	}
-	if err := workflow.NewInTx(tx).RecordAdmission(ctx, workflow.Admission{
+	if err := workflow.NewRepositoryInTx(tx).RecordAdmission(ctx, workflow.Admission{
 		ID:         accepted.ID,
 		ScopeKind:  workflow.ScopeTenant,
 		ScopeID:    input.TenantID,
@@ -50,7 +50,7 @@ func (p *Provisioner) admitInTx(ctx context.Context, tx *sql.Tx, admission Provi
 	}); err != nil {
 		return empty, err
 	}
-	if err := AdmitProvisionIntent(ctx, tx, ProvisionIntent{
+	if err := admitProvisionIntent(ctx, tx, provisionIntent{
 		OperationID: accepted.ID,
 		Action:      child.Kind,
 		Input:       input,

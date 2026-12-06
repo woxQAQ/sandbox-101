@@ -18,7 +18,7 @@ func (l *Lifecycle) markPauseCaptured(step *LifecycleStep, capture machine.Captu
 		if err := verifyLifecycleStepInTx(l.ctx, tx, *step); err != nil {
 			return err
 		}
-		current, err := machine.LoadCaptureInTx(l.ctx, tx, capture.OperationID)
+		current, err := machine.LoadCapture(l.ctx, tx, capture.OperationID)
 		if err != nil {
 			return err
 		}
@@ -77,7 +77,7 @@ func (l *Lifecycle) runPause(step LifecycleStep) error {
 		return err
 	}
 	if _, _, lookup := machine.LoadChildOperation(l.ctx, l.store.Database, step.OperationID, "release"); lookup == sql.ErrNoRows {
-		admission := &LifecycleAdmission{
+		admission := &lifecycleAdmission{
 			Proofs: l.proofs.Snapshots(),
 			Parent: workflow.State{
 				ID: step.OperationID,
@@ -113,7 +113,7 @@ func (l *Lifecycle) completePause(step LifecycleStep) error {
 		if status != "succeeded" {
 			return errs.ErrInterrupted
 		}
-		released, err := machine.LoadResourceStepInTx(l.ctx, tx, childOp.ID)
+		released, err := machine.LoadResourceStep(l.ctx, tx, childOp.ID)
 		if err != nil {
 			return err
 		}

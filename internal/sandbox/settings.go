@@ -8,25 +8,25 @@ import (
 	"maps"
 	"time"
 
-	"github.com/woxQAQ/haven/internal/egress"
 	"github.com/woxQAQ/haven/internal/sandbox/internal/dbgen"
 	"github.com/woxQAQ/haven/internal/store"
 	"github.com/woxQAQ/haven/internal/workflow"
+	"github.com/woxQAQ/haven/types"
 )
 
 type Settings struct {
-	Env                map[string]string           `json:"env"`
-	Policy             egress.Policy               `json:"policy"`
-	Secrets            map[string]egress.Injection `json:"secrets,omitempty"`
-	CredentialsVersion string                      `json:"credentials_version,omitempty"` // Frozen credential reference; values stay in the credential store.
-	TTLSeconds         int64                       `json:"ttl_seconds"`
-	OnExpire           string                      `json:"on_expire"`
-	AutoRenew          bool                        `json:"auto_renew"`
-	Deadline           time.Time                   `json:"deadline"`
-	PausedUntil        time.Time                   `json:"paused_until"`
-	Generation         string                      `json:"generation"`
-	Instance           string                      `json:"instance"`
-	ActiveEpoch        string                      `json:"active_epoch,omitempty"`
+	Env                map[string]string          `json:"env"`
+	Policy             types.Policy               `json:"policy"`
+	Secrets            map[string]types.Injection `json:"secrets,omitempty"`
+	CredentialsVersion string                     `json:"credentials_version,omitempty"` // Frozen credential reference; values stay in the credential store.
+	TTLSeconds         int64                      `json:"ttl_seconds"`
+	OnExpire           string                     `json:"on_expire"`
+	AutoRenew          bool                       `json:"auto_renew"`
+	Deadline           time.Time                  `json:"deadline"`
+	PausedUntil        time.Time                  `json:"paused_until"`
+	Generation         string                     `json:"generation"`
+	Instance           string                     `json:"instance"`
+	ActiveEpoch        string                     `json:"active_epoch,omitempty"`
 }
 
 // GuestEnv returns the guest-visible environment variables: plain settings.Env

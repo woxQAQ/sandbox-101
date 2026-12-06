@@ -37,7 +37,7 @@ func TestPublicFailureResponse(t *testing.T) {
 			response := httptest.NewRecorder()
 			c, _ := gin.CreateTestContext(response)
 			writeError(c, fmt.Errorf("%w: private fixture detail", tc.cause))
-			var failure types.ApiError
+			var failure types.APIError
 			if err := json.Unmarshal(response.Body.Bytes(), &failure); err != nil {
 				t.Fatal(err)
 			}

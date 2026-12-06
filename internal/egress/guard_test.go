@@ -10,6 +10,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/woxQAQ/haven/types"
 )
 
 func TestGuardRejectsSpecialAndMixedAnswers(t *testing.T) {
@@ -45,7 +47,7 @@ func TestGuardRejectsSpecialAndMixedAnswers(t *testing.T) {
 		"fe80::1",
 		"ff02::1",
 	}
-	p, err := compilePolicy(Policy{
+	p, err := compilePolicy(types.Policy{
 		Mode: "proxy",
 	}, false)
 	if err != nil {
@@ -82,7 +84,7 @@ func TestGuardRejectsSpecialAndMixedAnswers(t *testing.T) {
 				return nil, errors.New("unexpected")
 			},
 		},
-		Policy{
+		types.Policy{
 			Mode: "proxy",
 		},
 		nil,
@@ -117,7 +119,7 @@ func TestDNSRebindingAndUpstreamTLSVerification(t *testing.T) {
 				return nil, errors.New("unreachable")
 			},
 		},
-		Policy{
+		types.Policy{
 			Mode: "proxy",
 		},
 		nil,
@@ -142,7 +144,7 @@ func TestDNSRebindingAndUpstreamTLSVerification(t *testing.T) {
 		Options{
 			DialContext: targetDialer(up.Listener.Addr().String(), nil),
 		},
-		Policy{
+		types.Policy{
 			Mode: "proxy",
 		},
 		map[string]Secret{
@@ -162,7 +164,7 @@ func TestDNSRebindingAndUpstreamTLSVerification(t *testing.T) {
 }
 
 func TestPrivateCIDROptInRequiresExplicitAllowance(t *testing.T) {
-	policy := Policy{
+	policy := types.Policy{
 		Mode: "proxy",
 		AllowedCIDRs: []string{
 			"10.2.0.0/16",
@@ -224,7 +226,7 @@ func TestRevokeCancelsInFlightNumericDial(t *testing.T) {
 				return nil, ctx.Err()
 			},
 		},
-		Policy{
+		types.Policy{
 			Mode: "proxy",
 		},
 		nil,

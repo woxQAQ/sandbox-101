@@ -2,13 +2,11 @@ package auth_test
 
 import (
 	"context"
-	"database/sql"
 	"errors"
-	"os"
-	"path/filepath"
 	"testing"
 
 	"github.com/woxQAQ/haven/internal/auth"
+	"github.com/woxQAQ/haven/internal/errs"
 	"github.com/woxQAQ/haven/internal/sandbox"
 	"github.com/woxQAQ/haven/internal/store"
 	"github.com/woxQAQ/haven/internal/tenant"
@@ -18,7 +16,7 @@ import (
 func TestSandboxTokenAuthenticatesByDigest(t *testing.T) {
 	state := testfixture.OpenState(t)
 	db := state.Database()
-	authenticator := auth.NewAuthentication("", tenant.New(db), sandbox.NewCapabilityLookup(db))
+	authenticator := auth.NewAuthenticator("", tenant.NewRepository(db), sandbox.NewCapabilityLookup(db))
 	const tenantID = "tenant"
 	const id = "sandbox"
 	if _, err := db.Exec(`INSERT INTO sandboxes(id,tenant,state,image,vcpus,memory_mib,disk_mib,creation_epoch,created_at,provision_source,last_error,vm_id,instance,snapshot_id) VALUES(?,?,'running','sha256:fixture',1,128,64,'epoch','2026-01-01T00:00:00Z','cold','','vm','instance','')`, id, tenantID); err != nil {
@@ -43,21 +41,10 @@ func TestSandboxTokenAuthenticatesByDigest(t *testing.T) {
 	if _, err = db.Exec("UPDATE sandboxes SET state='terminated' WHERE id=?", id); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = authenticator.Authenticate(context.Background(), token); !errors.Is(err, sql.ErrNoRows) && err == nil {
-		t.Fatal("ordinary authentication accepted a retired capability", err)
+	if _, err = authenticator.Authenticate(context.Background(), token); !errors.Is(err, errs.ErrNotFound) {
+		t.Fatalf("ordinary authentication for retired capability returned %v, want ErrNotFound", err)
 	}
 	if principal, err = authenticator.AuthenticateOperation(context.Background(), token); err != nil || principal.SandboxID != id {
 		t.Fatalf("retired lookup rejected history access: %+v, %v", principal, err)
-	}
-	// A replaced credential file is manual recovery for delivery, never a
-	// silently accepted value.
-	if err = os.Remove(filepath.Join(state.Directory(), "credentials", "sandboxes", id)); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = credStore.EnsureSandboxToken(id, auth.TokenDigest(token)); err == nil {
-		t.Fatal("missing committed token invented a replacement")
-	}
-	if recreated, err := credStore.EnsureSandboxToken(id, ""); err != nil || recreated == "" {
-		t.Fatalf("uncommitted credential file regeneration failed: %q, %v", recreated, err)
 	}
 }

@@ -37,10 +37,11 @@ func (cc *CaptureCleanup) captureRawProof(tx *sql.Tx, step CaptureCleanupStep) e
 	if !reflect.DeepEqual(stopped, step.Input.Stop) {
 		return fmt.Errorf("raw capture original stop proof changed")
 	}
-	vm, instance, owner, err := machine.LoadVMInTx(cc.ctx, tx, source)
+	currentVM, err := machine.LoadVM(cc.ctx, tx, source)
 	if err != nil {
 		return err
 	}
+	vm, instance, owner := currentVM.Record, currentVM.Instance, currentVM.Owner
 	if owner != step.OperationID || instance != source.State.Witness || vm.Deleting || vm.AgentReady {
 		return fmt.Errorf("raw capture current stopped ownership changed")
 	}
@@ -48,7 +49,7 @@ func (cc *CaptureCleanup) captureRawProof(tx *sql.Tx, step CaptureCleanupStep) e
 	if err != nil || count != 1 {
 		return fmt.Errorf("raw capture responsibility missing: %v", err)
 	}
-	projection, err := workflow.NewInTx(tx).LoadProjectionSource(cc.ctx, step.OperationID)
+	projection, err := workflow.NewRepositoryInTx(tx).LoadProjectionSource(cc.ctx, step.OperationID)
 	if err != nil {
 		return err
 	}
@@ -176,7 +177,7 @@ func (cc *CaptureCleanup) completeCaptureRaw(step CaptureCleanupStep, intent fsu
 		}
 		capture := step.Input.Capture
 		source := capture.Input.Source
-		operations := workflow.NewInTx(tx)
+		operations := workflow.NewRepositoryInTx(tx)
 		if err := machine.CompleteTransferredCleanup(cc.ctx, tx, "capture:"+capture.OperationID, capture.OperationID); err != nil {
 			return err
 		}

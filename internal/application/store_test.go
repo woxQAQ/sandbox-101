@@ -9,13 +9,13 @@ import (
 
 	"github.com/woxQAQ/haven/internal/application"
 	"github.com/woxQAQ/haven/internal/auth"
-	"github.com/woxQAQ/haven/internal/egress"
 	"github.com/woxQAQ/haven/internal/errs"
 	"github.com/woxQAQ/haven/internal/store"
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
 	"github.com/woxQAQ/haven/internal/workflow"
+	"github.com/woxQAQ/haven/types"
 )
 
 func TestHavenStartupRejectsChangedOperationHistoryBeforeEffects(t *testing.T) {
@@ -32,7 +32,7 @@ func TestHavenStartupRejectsChangedOperationHistoryBeforeEffects(t *testing.T) {
 			service, runtime, _, _ := testapp.SandboxFixture(t)
 			claim := (testfixture.SandboxClaims{
 				App: service,
-			}).Claim(t, "public-corruption", nil, egress.Policy{
+			}).Claim(t, "public-corruption", nil, types.Policy{
 				Mode: "none",
 			})
 			id := claim.ID
@@ -103,7 +103,7 @@ func TestHavenStartupRejectsMalformedWarmStepBeforeEffects(t *testing.T) {
 	claim, err := service.Sandboxes.AdmitClaim(ctx, principal, "warm", workflow.Intent{
 		Action:     "claim",
 		SnapshotID: testapp.WarmSnapshot(t, service),
-		Policy: egress.Policy{
+		Policy: types.Policy{
 			Mode: "none",
 		},
 	})
@@ -161,7 +161,7 @@ func TestHavenStartupRejectsTruncatedForkProgress(t *testing.T) {
 	defer cancel()
 	source := (testfixture.SandboxClaims{
 		App: service,
-	}).Claim(t, "source", nil, egress.Policy{
+	}).Claim(t, "source", nil, types.Policy{
 		Mode: "none",
 	})
 	checkpoint, err := service.CommandAdmission.Execute(ctx, principal, "checkpoint", workflow.Intent{
@@ -181,7 +181,7 @@ func TestHavenStartupRejectsTruncatedForkProgress(t *testing.T) {
 		Action:       "fork",
 		CheckpointID: checkpoint.Result.CheckpointID,
 		Count:        2,
-		Policy: egress.Policy{
+		Policy: types.Policy{
 			Mode: "none",
 		},
 	})

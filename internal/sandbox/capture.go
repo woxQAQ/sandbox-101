@@ -11,7 +11,7 @@ import (
 	"github.com/woxQAQ/haven/internal/workflow"
 )
 
-type CaptureBackend interface {
+type captureBackend interface {
 	machine.InstanceInspector
 
 	loomtypes.SnapshotCompatibility
@@ -32,24 +32,24 @@ type Captures struct {
 	captureSlot chan struct{}
 	lifetime    *workflow.Lifetime
 	dispatcher  *workflow.Dispatcher
-	backend     CaptureBackend
+	backend     captureBackend
 	safetyBytes int64
 	faultPoint  func(string) error
 }
 
-type CapturesDependencies struct {
+type capturesDependencies struct {
 	machine.VMExecution
 
 	Lifetime *workflow.Lifetime
-	Backend  CaptureBackend
+	Backend  captureBackend
 }
 
-type CapturesOptions struct {
+type capturesOptions struct {
 	SafetyBytes int64
 	Fault       func(string) error
 }
 
-func NewCaptures(state *store.State, dependencies CapturesDependencies, options CapturesOptions) *Captures {
+func newCaptures(state *store.State, dependencies capturesDependencies, options capturesOptions) *Captures {
 	return &Captures{
 		store: state.Handle(),
 		ctx:   dependencies.Dispatcher.Context(),

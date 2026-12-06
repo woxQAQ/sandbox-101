@@ -112,7 +112,7 @@ func (vr *VMReclamation) AdmitDiscardForParent(ctx context.Context, request Disc
 		}
 		return nil
 	}, func(tx *sql.Tx) error {
-		operations := workflow.NewInTx(tx)
+		operations := workflow.NewRepositoryInTx(tx)
 		if existing, found, err := operations.FindByIdempotencyKey(ctx, workflow.Scope{
 			Kind: "tenant",
 			ID:   request.TenantID,
@@ -141,14 +141,15 @@ func (vr *VMReclamation) AdmitDiscardForParent(ctx context.Context, request Disc
 		if record.SourceOperation != request.FailedOperationID || record.OperationID != request.FailedOperationID || record.Instance != "" {
 			return fmt.Errorf("%w: discard source differs from original undelivered sandbox", errs.ErrConflict)
 		}
-		source, err := machine.LoadResourceStepInTx(ctx, tx, request.FailedOperationID)
+		source, err := machine.LoadResourceStep(ctx, tx, request.FailedOperationID)
 		if err != nil {
 			return err
 		}
-		currentMachine, current, owner, err := machine.LoadVMInTx(ctx, tx, source)
+		currentVM, err := machine.LoadVM(ctx, tx, source)
 		if err != nil {
 			return err
 		}
+		currentMachine, current, owner := currentVM.Record, currentVM.Instance, currentVM.Owner
 		if owner != source.OperationID || currentMachine.Deleting || currentMachine.Verified || currentMachine.AgentReady || source.Candidate != record.VMID || current != "" && !machine.ExpectedCurrentInstance(source, current) {
 			return fmt.Errorf("%w: discard candidate no longer belongs to failed intent", errs.ErrManualRecovery)
 		}
@@ -204,7 +205,14 @@ func (vr *VMReclamation) AdmitDiscardForParent(ctx context.Context, request Disc
 		}); err != nil {
 			return err
 		}
-		if err = machine.InsertCleanupIntent(ctx, tx, "discard:"+state.ID, "vm", source.Candidate, workflow.Digest(payload), state.ID, "discard"); err != nil {
+		if err = machine.InsertCleanupIntent(ctx, tx, machine.CleanupIntent{
+			ID:           "discard:" + state.ID,
+			ResourceKind: "vm",
+			ResourceID:   source.Candidate,
+			WitnessHash:  workflow.Digest(payload),
+			OperationID:  state.ID,
+			StepKey:      "discard",
+		}); err != nil {
 			return err
 		}
 		if err = machine.TransferBlockedCleanupResource(ctx, tx, "blocked:"+source.OperationID, source.OperationID, "vm", source.Candidate); err != nil {
@@ -257,7 +265,7 @@ func (vr *VMReclamation) discardSource(ctx context.Context, tx *sql.Tx, input Di
 	if (source.Action != "cold_start" && source.Action != "clone" && source.Action != "restore") || source.Status != "failed" || source.State.Witness != "" || (source.Input.Restore != nil && !source.State.RestoreBlocked) || source.OperationID != request.FailedOperationID || source.Input.SandboxID != request.SandboxID || source.Input.TenantID != request.TenantID || source.Input.Resource.Instance != request.ExpectedInstance || (input.CurrentInstance != "" && !machine.ExpectedCurrentInstance(source, input.CurrentInstance)) {
 		return currentMachine, fmt.Errorf("discard requires frozen failed generation intent")
 	}
-	historical, err := machine.LoadResourceStepInTx(ctx, tx, source.OperationID)
+	historical, err := machine.LoadResourceStep(ctx, tx, source.OperationID)
 	if err != nil {
 		return currentMachine, err
 	}
@@ -277,7 +285,7 @@ func (vr *VMReclamation) discardSource(ctx context.Context, tx *sql.Tx, input Di
 			return currentMachine, fmt.Errorf("discard resume slot source changed")
 		}
 	}
-	projection, err := workflow.NewInTx(tx).LoadProjectionSource(ctx, source.OperationID)
+	projection, err := workflow.NewRepositoryInTx(tx).LoadProjectionSource(ctx, source.OperationID)
 	if err != nil {
 		return currentMachine, err
 	}
@@ -335,7 +343,7 @@ func (vr *VMReclamation) discardProof(ctx context.Context, tx *sql.Tx, step Disc
 		return currentMachine, err
 	}
 	input, source := step.Input, step.Input.Source
-	current, err := machine.LoadOwnershipInTx(ctx, tx, source.Candidate)
+	current, err := machine.LoadOwnership(ctx, tx, source.Candidate)
 	if err != nil {
 		return currentMachine, err
 	}
@@ -350,7 +358,7 @@ func (vr *VMReclamation) discardProof(ctx context.Context, tx *sql.Tx, step Disc
 	if record.State != "terminated" || record.OperationID != step.OperationID || record.SourceOperation != source.OperationID || record.VMID != source.Candidate || record.Instance != "" {
 		return currentMachine, fmt.Errorf("discard sandbox destination changed")
 	}
-	operations := workflow.NewInTx(tx)
+	operations := workflow.NewRepositoryInTx(tx)
 	projection, err := operations.LoadProjectionSource(ctx, step.OperationID)
 	if err != nil {
 		return currentMachine, err
@@ -369,7 +377,13 @@ func (vr *VMReclamation) discardProof(ctx context.Context, tx *sql.Tx, step Disc
 		{"blocked:" + source.OperationID, source.OperationID, "transferred", source.Input},
 		{"discard:" + step.OperationID, step.OperationID, "pending", input},
 	} {
-		if witnessHash, err = machine.CleanupBody(ctx, tx, cleanup.id, cleanup.operation, "vm", source.Candidate, cleanup.status); err != nil {
+		if witnessHash, err = machine.CleanupBody(ctx, tx, machine.CleanupQuery{
+			ID:           cleanup.id,
+			OperationID:  cleanup.operation,
+			ResourceKind: "vm",
+			ResourceID:   source.Candidate,
+			Status:       cleanup.status,
+		}); err != nil {
 			return currentMachine, err
 		}
 		if witnessHash != workflow.Digest(workflow.Encode(cleanup.input)) {
@@ -441,7 +455,7 @@ func (vr *VMReclamation) discardProof(ctx context.Context, tx *sql.Tx, step Disc
 				return tenant.CountMatchingCost(ctx, tx, cost)
 			}, 1},
 			countCheck{func() (int64, error) {
-				return CountCostHolders(ctx, tx, cost.CostIdentity)
+				return countCostHolders(ctx, tx, cost.CostIdentity)
 			}, 1},
 			countCheck{func() (int64, error) {
 				return CountCostHolder(ctx, tx, cost.CostIdentity, machine.CostHolder{

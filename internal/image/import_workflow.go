@@ -157,7 +157,7 @@ func (i *Images) failImageImport(step imageImportStep) error {
 		current.State.FailedPhase = current.State.Phase
 		current.State.Phase = "failed"
 		current.State.Error = "image import failed; node storage responsibility retained"
-		operations := workflow.NewInTx(tx)
+		operations := workflow.NewRepositoryInTx(tx)
 		if err := transitionImport(i.ctx, tx, current, current.State.FailedPhase, "failed"); err != nil {
 			return err
 		}
@@ -218,7 +218,7 @@ func (i *Images) completeImageImport(step imageImportStep) error {
 		}); err != nil {
 			return err
 		}
-		operations := workflow.NewInTx(tx)
+		operations := workflow.NewRepositoryInTx(tx)
 		if err := store.RequireOne(dbgen.New(tx).InsertCleanupIntent(i.ctx, dbgen.InsertCleanupIntentParams{
 			ID:           "image_import:" + step.OperationID,
 			OperationID:  step.OperationID,

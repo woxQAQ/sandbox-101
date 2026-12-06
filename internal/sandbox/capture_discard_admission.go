@@ -38,7 +38,7 @@ func (cd *CaptureDiscard) AdmitForParent(ctx context.Context, request CaptureDis
 		}
 		return nil
 	}, func(tx *sql.Tx) error {
-		if existing, found, err := workflow.NewInTx(tx).FindByIdempotencyKey(ctx, workflow.Scope{
+		if existing, found, err := workflow.NewRepositoryInTx(tx).FindByIdempotencyKey(ctx, workflow.Scope{
 			Kind: "tenant",
 			ID:   request.TenantID,
 		}, request.Key, frozen); found || err != nil {
@@ -50,7 +50,7 @@ func (cd *CaptureDiscard) AdmitForParent(ctx context.Context, request CaptureDis
 			replayed = true
 			return nil
 		}
-		source, err := machine.LoadCaptureInTx(ctx, tx, request.FailedOperationID)
+		source, err := machine.LoadCapture(ctx, tx, request.FailedOperationID)
 		if err != nil {
 			return err
 		}
@@ -76,7 +76,7 @@ func (cd *CaptureDiscard) AdmitForParent(ctx context.Context, request CaptureDis
 			Source:   source,
 			StopHash: stop.Hash,
 		}
-		if authority, ok := parent.(machine.LifecycleParentAuthority); ok {
+		if authority, ok := parent.(lifecycleParentAuthority); ok {
 			input.Lifecycle = authority.LifecycleOperation()
 		}
 		if err = machine.AdmitResourceParent(ctx, tx, parent, machine.ResourceAdmission{
@@ -98,7 +98,7 @@ func (cd *CaptureDiscard) AdmitForParent(ctx context.Context, request CaptureDis
 		if err = cd.captureDiscardAdmissionProof(ctx, tx, step); err != nil {
 			return err
 		}
-		operations := workflow.NewInTx(tx)
+		operations := workflow.NewRepositoryInTx(tx)
 		if err = operations.RecordAdmission(ctx, workflow.Admission{
 			ID:        state.ID,
 			ScopeKind: "tenant",
@@ -133,7 +133,14 @@ func (cd *CaptureDiscard) AdmitForParent(ctx context.Context, request CaptureDis
 		if err = machine.TransferBlockedCleanup(ctx, tx, "capture:"+source.OperationID, source.OperationID); err != nil {
 			return err
 		}
-		if err = machine.InsertCleanupIntent(ctx, tx, "capture_discard:"+state.ID, "snapshot", source.Input.Snapshot.ID, workflow.Digest(payload), state.ID, "capture_discard"); err != nil {
+		if err = machine.InsertCleanupIntent(ctx, tx, machine.CleanupIntent{
+			ID:           "capture_discard:" + state.ID,
+			ResourceKind: "snapshot",
+			ResourceID:   source.Input.Snapshot.ID,
+			WitnessHash:  workflow.Digest(payload),
+			OperationID:  state.ID,
+			StepKey:      "capture_discard",
+		}); err != nil {
 			return err
 		}
 		if err = cd.captureDiscardProof(ctx, tx, step); err != nil {
@@ -169,7 +176,7 @@ func (cd *CaptureDiscard) verifyCaptureDiscardSource(ctx context.Context, tx *sq
 	input, request := step.Input, step.Input.Request
 	source := input.Source
 	resource := source.Input.Source
-	historical, err := machine.LoadCaptureInTx(ctx, tx, request.FailedOperationID)
+	historical, err := machine.LoadCapture(ctx, tx, request.FailedOperationID)
 	if err != nil {
 		return empty, err
 	}
@@ -229,18 +236,15 @@ func (cd *CaptureDiscard) verifyCaptureDiscardSource(ctx context.Context, tx *sq
 	if !reflect.DeepEqual(sandboxRecord, frozenSandbox) || sandboxRecord.SourceOperation != resource.OperationID || sandboxRecord.Instance != request.ExpectedInstance || !allowedState {
 		return empty, fmt.Errorf("capture discard current sandbox ownership changed")
 	}
-	currentMachine, current, owner, err := machine.LoadVMInTx(ctx, tx, resource)
+	currentOwnership, err := machine.LoadVM(ctx, tx, resource)
 	if err != nil {
 		return empty, err
 	}
-	currentOwnership, err := machine.LoadOwnershipInTx(ctx, tx, resource.Candidate)
-	if err != nil {
-		return empty, err
-	}
+	currentMachine, current, owner := currentOwnership.Record, currentOwnership.Instance, currentOwnership.Owner
 	if owner != expectedOwner || current != request.ExpectedInstance || currentOwnership.State != "stopped" || currentMachine.Deleting || !currentMachine.Verified || currentMachine.AgentReady || !reflect.DeepEqual(currentMachine.Resource, resource.Input.Resource) {
 		return empty, fmt.Errorf("capture discard current stopped instance changed")
 	}
-	projection, err := workflow.NewInTx(tx).LoadProjectionSource(ctx, source.OperationID)
+	projection, err := workflow.NewRepositoryInTx(tx).LoadProjectionSource(ctx, source.OperationID)
 	if err != nil {
 		return empty, err
 	}

@@ -50,7 +50,7 @@ func TestHavenImageCleanupRetainsResponsibilityUntilAtomicCompletion(t *testing.
 			if err != nil {
 				t.Fatal(err)
 			}
-			collector, err := service.Images.AdmitCleanup(ctx, root, "cleanup", image.ImageCleanupRequest{
+			collector, err := service.Images.AdmitCleanup(ctx, root, "cleanup", image.CleanupRequest{
 				ImportOperationID: id,
 			})
 			if err != nil {

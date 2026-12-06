@@ -11,7 +11,6 @@ import (
 
 	"github.com/woxQAQ/haven/internal/application"
 	"github.com/woxQAQ/haven/internal/auth"
-	"github.com/woxQAQ/haven/internal/egress"
 	"github.com/woxQAQ/haven/internal/errs"
 	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
 	"github.com/woxQAQ/haven/internal/machine"
@@ -21,6 +20,7 @@ import (
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
 	"github.com/woxQAQ/haven/internal/workflow"
+	"github.com/woxQAQ/haven/types"
 )
 
 func TestHavenRefillConservesPoolOccupation(t *testing.T) {
@@ -39,7 +39,7 @@ func TestHavenRefillConservesPoolOccupation(t *testing.T) {
 		reason := service.Workers.State(refill.ID).Err
 		t.Fatal(refill, reason, err)
 	}
-	usage, err := tenant.TenantUsage(ctx, service.State.Database(), principal.TenantID)
+	usage, err := tenant.CurrentUsage(ctx, service.State.Database(), principal.TenantID)
 	if err != nil || usage.Slots != 0 || usage.StorageMiB != 256 {
 		t.Fatal("ready warm VM has unexpected tenant cost", usage, err)
 	}
@@ -47,7 +47,7 @@ func TestHavenRefillConservesPoolOccupation(t *testing.T) {
 	if err != nil || status != "ready" || reservation.VMID != refill.Result.VMID {
 		t.Fatal("refill did not publish its reserved VM", reservation.VMID, status, err)
 	}
-	warm, err := (supply.ResourceUsage{}).PoolSnapshotUsers(ctx, service.State.Database(), reservation.TenantID, reservation.SnapshotID)
+	warm, err := supply.PoolSnapshotUsers(ctx, service.State.Database(), reservation.TenantID, reservation.SnapshotID)
 	if err != nil || warm != 1 {
 		t.Fatal("unexpected number of warm VMs for the golden snapshot", warm, err)
 	}
@@ -119,7 +119,7 @@ func TestHavenRestartRetiresUnclaimedWarmMember(t *testing.T) {
 				if err = service.Reconcile.RunOnce(ctx); err != nil {
 					t.Fatal(err)
 				}
-				warm, err := (supply.ResourceUsage{}).PoolSnapshotUsers(ctx, service.State.Database(), "tenant", testapp.WarmSnapshot(t, service))
+				warm, err := supply.PoolSnapshotUsers(ctx, service.State.Database(), "tenant", testapp.WarmSnapshot(t, service))
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -197,7 +197,7 @@ func TestHavenRestartWithRemovedTargetFinishesPendingRefill(t *testing.T) {
 			if cleanup.Input.Pool == nil || *cleanup.Input.Pool != ready || cleanup.Input.Source.State.Witness != ready.Instance {
 				t.Fatal("cleanup did not retain the successful clone witness", cleanup.Input.Pool)
 			}
-			usage, err := tenant.TenantUsage(ctx, service.State.Database(), principal.TenantID)
+			usage, err := tenant.CurrentUsage(ctx, service.State.Database(), principal.TenantID)
 			if err != nil || usage.Slots != 1 || usage.StorageMiB != 256 {
 				t.Fatal("expected only the golden snapshot and the claimed clone to remain charged", usage, err)
 			}
@@ -293,11 +293,11 @@ func TestHavenFailedRefillRetainsPoolSlot(t *testing.T) {
 	if err != nil || status != "cleanup" {
 		t.Fatal("failed refill lost its cleanup reservation", status, err)
 	}
-	warm, err := (supply.ResourceUsage{}).PoolSnapshotUsers(ctx, service.State.Database(), reservation.TenantID, reservation.SnapshotID)
+	warm, err := supply.PoolSnapshotUsers(ctx, service.State.Database(), reservation.TenantID, reservation.SnapshotID)
 	if err != nil || warm != 0 {
 		t.Fatal("failed refill published a warm VM", warm, err)
 	}
-	usage, err := tenant.TenantUsage(ctx, service.State.Database(), reservation.TenantID)
+	usage, err := tenant.CurrentUsage(ctx, service.State.Database(), reservation.TenantID)
 	if err != nil || usage.Slots != 0 {
 		t.Fatal("failed refill charged a sandbox slot", usage, err)
 	}
@@ -416,7 +416,7 @@ func TestHavenBuildPublishesSnapshotWithoutReplacingFailures(t *testing.T) {
 				Action: "claim",
 				Image:  testfixture.ColdImage,
 				Shape:  testfixture.ColdShape,
-				Policy: egress.Policy{
+				Policy: types.Policy{
 					Mode: "none",
 				},
 			}
@@ -433,7 +433,7 @@ func TestHavenBuildPublishesSnapshotWithoutReplacingFailures(t *testing.T) {
 			claim("after-build", scenario.provisionSource, workflow.Intent{
 				Action:     "claim",
 				SnapshotID: finished.Result.CheckpointID,
-				Policy: egress.Policy{
+				Policy: types.Policy{
 					Mode: "none",
 				},
 			})
@@ -470,7 +470,7 @@ func TestHavenBuildAndSnapshotClaim(t *testing.T) {
 	claim, err := service.CommandAdmission.Execute(ctx, principal, "golden-claim", workflow.Intent{
 		Action:     "claim",
 		SnapshotID: acceptedRecord.Result.CheckpointID,
-		Policy: egress.Policy{
+		Policy: types.Policy{
 			Mode: "none",
 		},
 	})
@@ -483,7 +483,7 @@ func TestHavenBuildAndSnapshotClaim(t *testing.T) {
 	}
 }
 
-func waitRestartCleanup(t *testing.T, ctx context.Context, service *application.App, refillID string) supply.SupplyCleanupStep {
+func waitRestartCleanup(t *testing.T, ctx context.Context, service *application.App, refillID string) supply.CleanupStep {
 	t.Helper()
 	var cleanupID string
 	if err := service.State.Database().QueryRowContext(ctx, "SELECT id FROM operations WHERE scope_kind='node' AND idem_key=?", "warm-restart:"+refillID).Scan(&cleanupID); err != nil {
@@ -494,7 +494,7 @@ func waitRestartCleanup(t *testing.T, ctx context.Context, service *application.
 	}, cleanupID); err != nil {
 		t.Fatal(err)
 	}
-	step, err := supply.LoadSupplyCleanup(ctx, service.State.Database(), cleanupID)
+	step, err := supply.LoadCleanup(ctx, service.State.Database(), cleanupID)
 	if err != nil || step.Input.Original.OperationID != refillID || step.Phase != "complete" {
 		t.Fatal("restart cleanup did not retire the original refill", step.Phase, err)
 	}

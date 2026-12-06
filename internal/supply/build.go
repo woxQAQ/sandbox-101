@@ -39,10 +39,11 @@ func (s *Supply) supplyCandidate(step SupplyStep, source machine.ResourceStep) e
 		if err := s.proofs.VerifyGeneration(s.ctx, tx, source); err != nil {
 			return struct{}{}, err
 		}
-		vm, instance, ownerOperation, err := machine.LoadVMInTx(s.ctx, tx, source)
+		currentVM, err := machine.LoadVM(s.ctx, tx, source)
 		if err != nil {
 			return struct{}{}, err
 		}
+		vm, instance, ownerOperation := currentVM.Record, currentVM.Instance, currentVM.Owner
 		destination, err := sandbox.LoadSandbox(s.ctx, tx, step.Input.SandboxID, step.Input.Spec.TenantID)
 		if err != nil {
 			return struct{}{}, err
@@ -71,10 +72,10 @@ func (s *Supply) runBuild(step SupplyStep) error {
 		if err = s.supplyCandidate(step, source); err != nil {
 			return err
 		}
-		if s.opts.Guest == nil {
+		if s.guest == nil {
 			return fmt.Errorf("%w: guest effects unavailable", errs.ErrInvalid)
 		}
-		if err = s.opts.Guest.Info(s.ctx, source.Input.Resource); err != nil {
+		if err = s.guest.Info(s.ctx, source.Input.Resource); err != nil {
 			return err
 		}
 		if step.Input.Spec.Warmup != "" {
@@ -86,7 +87,7 @@ func (s *Supply) runBuild(step SupplyStep) error {
 			if err = s.fault("build_warmup_intent"); err != nil {
 				return err
 			}
-			if err = s.opts.Guest.Exec(s.ctx, source.Input.Resource, "haven-op:"+step.OperationID+":template-warmup", step.Input.Spec.Warmup); err != nil {
+			if err = s.guest.Exec(s.ctx, source.Input.Resource, "haven-op:"+step.OperationID+":template-warmup", step.Input.Spec.Warmup); err != nil {
 				return err
 			}
 		}
@@ -103,17 +104,17 @@ func (s *Supply) runBuild(step SupplyStep) error {
 		if err = s.supplyCandidate(step, source); err != nil {
 			return err
 		}
-		if err = s.opts.Backend.SetNetworkEnabled(s.ctx, source.Input.Resource, false); err != nil {
+		if err = s.backend.SetNetworkEnabled(s.ctx, source.Input.Resource, false); err != nil {
 			return err
 		}
-		observed, err := s.opts.Backend.Inspect(s.ctx, source.Input.Resource)
+		observed, err := s.backend.Inspect(s.ctx, source.Input.Resource)
 		if err != nil {
 			return err
 		}
 		if !observed.Alive || !observed.Booted || observed.Network {
 			return fmt.Errorf("%w: build source network/readiness verification failed", errs.ErrConflict)
 		}
-		if err = s.opts.Guest.Activate(s.ctx, source.Input.Resource, guest.Activation{
+		if err = s.guest.Activate(s.ctx, source.Input.Resource, guest.Activation{
 			SandboxID:     "build-" + step.Input.SandboxID,
 			Hostname:      "sandbox-build",
 			ResetIdentity: true,
@@ -122,7 +123,7 @@ func (s *Supply) runBuild(step SupplyStep) error {
 		}); err != nil {
 			return err
 		}
-		if err = s.opts.Guest.PrepareTemplate(s.ctx, source.Input.Resource); err != nil {
+		if err = s.guest.PrepareTemplate(s.ctx, source.Input.Resource); err != nil {
 			return err
 		}
 		if err = s.setSupplyState(&step, SupplyState{
@@ -138,7 +139,7 @@ func (s *Supply) runBuild(step SupplyStep) error {
 		if step.State.Phase != "prepared" {
 			return fmt.Errorf("build capture outside prepared phase")
 		}
-		parent := &SupplyAdmission{
+		parent := &supplyAdmission{
 			Parent: workflow.State{
 				ID: step.OperationID,
 			},
@@ -166,7 +167,7 @@ func (s *Supply) runBuild(step SupplyStep) error {
 		return err
 	}
 	if _, _, lookup := machine.LoadChildOperation(s.ctx, s.store.Database, step.OperationID, "release"); errors.Is(lookup, sql.ErrNoRows) {
-		parent := &SupplyAdmission{
+		parent := &supplyAdmission{
 			Parent: workflow.State{
 				ID: step.OperationID,
 			},
@@ -236,7 +237,7 @@ func (s *Supply) failSupply(step SupplyStep) error {
 		if current.Hash != step.Hash {
 			return fmt.Errorf("supply failure input changed")
 		}
-		operations := workflow.NewInTx(tx)
+		operations := workflow.NewRepositoryInTx(tx)
 		pending, err := dbgen.New(tx).CountLiveResourceLinks(s.ctx, step.OperationID)
 		if err != nil {
 			return err

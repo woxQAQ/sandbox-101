@@ -85,7 +85,8 @@ func TestHostPolicyRootlessNetwork(t *testing.T) {
 	if err := m.Prepare(ctx, r); err != nil {
 		t.Fatal(err)
 	}
-	ns, host, _, mapped, hostIP, peerIP := Names(r)
+	ep := Names(r)
+	ns, host, mapped, hostIP, peerIP := ep.Namespace, ep.Host, ep.Mapped, ep.HostIP, ep.PeerIP
 	guest := "host-policy-guest"
 	rootlessCommand(t, "ip", "netns", "add", guest)
 	// Keep the host-created namespace, uplink, NAT and ownership receipt;
@@ -93,7 +94,7 @@ func TestHostPolicyRootlessNetwork(t *testing.T) {
 	rootlessCommand(t, "ip", "-n", ns, "link", "del", "tap0")
 	rootlessCommand(t, "ip", "-n", ns, "link", "add", "tap0", "type", "veth", "peer", "name", "eth0", "netns", guest)
 	for _, args := range [][]string{
-		{"-n", ns, "link", "set", "tap0", "alias", Alias(r)},
+		{"-n", ns, "link", "set", "tap0", "alias", alias(r)},
 		{"-n", ns, "link", "set", "tap0", "address", "02:00:00:00:00:01"},
 		{"-n", ns, "addr", "add", "192.168.127.1/30", "dev", "tap0"},
 		{"-n", guest, "addr", "add", "192.168.127.2/30", "dev", "eth0"},

@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
-	"path/filepath"
 	"reflect"
 
 	"github.com/woxQAQ/haven/internal/errs"
@@ -29,7 +28,7 @@ func (p *Provisioner) AdmitCold(ctx context.Context, request machine.FreshReques
 		return empty, fmt.Errorf("%w: tenant, image and a key of 1..256 bytes are required", errs.ErrInvalid)
 	}
 	operationRequest := machine.NewProvisionOperationRequest(request, nil)
-	if existing, found, err := workflow.New(p.store.Database).FindByIdempotencyKey(ctx, workflow.Scope{
+	if existing, found, err := workflow.NewRepository(p.store.Database).FindByIdempotencyKey(ctx, workflow.Scope{
 		Kind: "tenant",
 		ID:   request.TenantID,
 	}, request.Key, operationRequest); found || err != nil {
@@ -58,7 +57,7 @@ func (p *Provisioner) AdmitCold(ctx context.Context, request machine.FreshReques
 	if err != nil {
 		return empty, err
 	}
-	if err = image.VerifyFiles(manifest, filepath.Join(p.store.Directory, "images", manifest.Digest[7:])); err != nil {
+	if err = image.VerifyManifestFiles(manifest, p.store.Directory); err != nil {
 		return empty, err
 	}
 	return p.Admit(ctx, ProvisionAdmission{
@@ -80,7 +79,7 @@ func (p *Provisioner) AdmitClone(ctx context.Context, request machine.CloneReque
 		return empty, fmt.Errorf("%w: clone requires tenant, snapshot and key", errs.ErrInvalid)
 	}
 	operationRequest := machine.NewProvisionOperationRequest(request, nil)
-	if existing, found, err := workflow.New(p.store.Database).FindByIdempotencyKey(ctx, workflow.Scope{
+	if existing, found, err := workflow.NewRepository(p.store.Database).FindByIdempotencyKey(ctx, workflow.Scope{
 		Kind: "tenant",
 		ID:   request.TenantID,
 	}, request.Key, operationRequest); found || err != nil {
@@ -114,7 +113,7 @@ func (p *Provisioner) AdmitClone(ctx context.Context, request machine.CloneReque
 	if !reflect.DeepEqual(manifest, frozenImage) {
 		return empty, fmt.Errorf("clone image publication changed")
 	}
-	if err = image.VerifyFiles(manifest, filepath.Join(p.store.Directory, "images", manifest.Digest[7:])); err != nil {
+	if err = image.VerifyManifestFiles(manifest, p.store.Directory); err != nil {
 		return empty, err
 	}
 	return p.Admit(ctx, ProvisionAdmission{
@@ -162,7 +161,7 @@ func (p *Provisioner) admitOrReplay(ctx context.Context, admission ProvisionAdmi
 		created  bool
 	)
 	if err := store.WithWriteTxIf(ctx, p.store.Database, p.admissionGate.Check, func(tx *sql.Tx) error {
-		operations := workflow.NewInTx(tx)
+		operations := workflow.NewRepositoryInTx(tx)
 		request := admission.Request
 		existing, found, err := operations.FindByIdempotencyKey(ctx, workflow.Scope{
 			Kind: workflow.ScopeTenant,
@@ -289,7 +288,7 @@ func (p *Provisioner) checkProvisionBudget(ctx context.Context, tx *sql.Tx, admi
 	if err != nil {
 		return empty, err
 	}
-	usage, err := tenant.TenantUsage(ctx, tx, request.TenantID)
+	usage, err := tenant.CurrentUsage(ctx, tx, request.TenantID)
 	if err != nil {
 		return empty, err
 	}
@@ -323,7 +322,7 @@ func (p *Provisioner) checkProvisionBudget(ctx context.Context, tx *sql.Tx, admi
 
 func verifyProvisionIntent(proofs ResourceProofs, ctx context.Context, tx *sql.Tx, step machine.ResourceStep) (machine.VMRecord, SandboxRecord, workflow.Result, error) {
 	tenantID := step.Input.TenantID
-	request, result, err := workflow.NewInTx(tx).LiveTenantRequestAndResult(ctx, step.OperationID, tenantID)
+	request, result, err := workflow.NewRepositoryInTx(tx).LiveTenantRequestAndResult(ctx, step.OperationID, tenantID)
 	if err != nil {
 		return machine.VMRecord{}, SandboxRecord{}, result, err
 	}
@@ -372,10 +371,11 @@ func verifyProvisionIntent(proofs ResourceProofs, ctx context.Context, tx *sql.T
 	if record.OperationID != step.OperationID || record.SourceOperation != step.OperationID || record.VMID != step.Candidate || record.State != StateProvisioning {
 		return machine.VMRecord{}, record, result, fmt.Errorf("cold sandbox destination changed")
 	}
-	currentMachine, instance, owner, err := machine.LoadVMInTx(ctx, tx, step)
+	currentVM, err := machine.LoadVM(ctx, tx, step)
 	if err != nil {
-		return currentMachine, record, result, err
+		return currentVM.Record, record, result, err
 	}
+	currentMachine, instance, owner := currentVM.Record, currentVM.Instance, currentVM.Owner
 	if owner != step.OperationID || currentMachine.Deleting || instance != "" && !machine.ExpectedCurrentInstance(step, instance) {
 		return currentMachine, record, result, fmt.Errorf("cold VM ownership changed")
 	}

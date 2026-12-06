@@ -18,11 +18,11 @@ import (
 type OperationViews struct {
 	database         *store.Database
 	operationMonitor *workflow.Monitor
-	authentication   *auth.Authentication
+	authentication   *auth.Authenticator
 	credentials      *store.CredentialStore
 }
 
-func NewOperationViews(database *store.Database, operations *workflow.Monitor, authentication *auth.Authentication, credentials *store.CredentialStore) *OperationViews {
+func newOperationViews(database *store.Database, operations *workflow.Monitor, authentication *auth.Authenticator, credentials *store.CredentialStore) *OperationViews {
 	return &OperationViews{
 		database:         database,
 		operationMonitor: operations,
@@ -38,7 +38,7 @@ func (v *OperationViews) Get(ctx context.Context, principal auth.Principal, id s
 		return types.Operation{}, err
 	}
 	return store.WithReadTx(ctx, v.database, func(tx *sql.Tx) (types.Operation, error) {
-		status, err := workflow.NewInTx(tx).PublicStatus(ctx, id)
+		status, err := workflow.NewRepositoryInTx(tx).PublicStatus(ctx, id)
 		if err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return types.Operation{}, fmt.Errorf("%w: operation not found", errs.ErrNotFound)
@@ -154,7 +154,7 @@ func ProjectOperation(ctx context.Context, q *sql.Tx, id string) (types.Operatio
 		// workflows. Their public result is the template or checkpoint below.
 	default:
 		for _, sandboxID := range out.IDs {
-			view, err := LoadSandboxViewInTx(ctx, q, auth.Principal{
+			view, err := loadSandboxViewInTx(ctx, q, auth.Principal{
 				Root: true,
 			}, sandboxID)
 			if err == nil {
@@ -173,7 +173,7 @@ func ProjectOperation(ctx context.Context, q *sql.Tx, id string) (types.Operatio
 	if result.CheckpointID != "" && out.Command.Action != "delete_checkpoint" {
 		// The published snapshot is the checkpoint view; an unpublished entry
 		// has no public projection.
-		value, lookup := LoadPublishedCheckpointForOperation(ctx, q, id, result.CheckpointID)
+		value, lookup := loadPublishedCheckpointForOperation(ctx, q, id, result.CheckpointID)
 		err = lookup
 		if err == nil {
 			view := value.Public()

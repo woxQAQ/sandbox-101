@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/woxQAQ/haven/internal/auth"
-	"github.com/woxQAQ/haven/internal/egress"
 	"github.com/woxQAQ/haven/internal/errs"
 	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
 	"github.com/woxQAQ/haven/internal/store"
@@ -16,6 +15,7 @@ import (
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
 	"github.com/woxQAQ/haven/internal/workflow"
+	"github.com/woxQAQ/haven/types"
 )
 
 func TestHavenDrainPreservesReplayAndRunningAdmission(t *testing.T) {
@@ -30,7 +30,7 @@ func TestHavenDrainPreservesReplayAndRunningAdmission(t *testing.T) {
 		Image:      testfixture.ColdImage,
 		Shape:      testfixture.ColdShape,
 		TTLSeconds: 60,
-		Policy: egress.Policy{
+		Policy: types.Policy{
 			Mode: "none",
 		},
 	}

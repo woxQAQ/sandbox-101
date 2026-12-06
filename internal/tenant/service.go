@@ -15,11 +15,11 @@ import (
 // Service manages tenant credentials and admission budgets.
 type Service struct {
 	database      store.TransactionalDB
-	admissionGate workflow.AdmissionGate
+	admissionGate *workflow.AdmissionGate
 }
 
 type Dependencies struct {
-	AdmissionGate workflow.AdmissionGate
+	AdmissionGate *workflow.AdmissionGate
 }
 
 func NewService(database store.TransactionalDB, dependencies Dependencies) *Service {
@@ -37,7 +37,7 @@ func (s *Service) PutTenant(ctx context.Context, principal auth.Principal, tenan
 		return types.Tenant{}, fmt.Errorf("%w: tenant administration requires token and finite budgets", errs.ErrInvalid)
 	}
 	if err := store.WithWriteTxIf(ctx, s.database, s.admissionGate.Check, func(tx *sql.Tx) error {
-		return New(tx).PutTenant(ctx, tenant.ID, tenant.Token, Limits{
+		return NewRepository(tx).PutTenant(ctx, tenant.ID, tenant.Token, Limits{
 			MaxSandboxes:  tenant.MaxSandboxes,
 			MaxStorageMiB: tenant.MaxStorageMiB,
 		})

@@ -11,34 +11,32 @@ import (
 	"github.com/woxQAQ/haven/internal/workflow"
 )
 
-// ProvisionIntent fixes the generation candidate and predecessor before any
+// provisionIntent fixes the generation candidate and predecessor before any
 // ownership or cost transfer. ExpectedInstance is empty for a new logical VM.
-type ProvisionIntent struct {
+type provisionIntent struct {
 	OperationID      string
 	Action           string
 	ExpectedInstance string
 	Input            machine.ResourceInput
 }
 
-// AdmitProvisionIntent freezes the physical intent before the coordinator's
+// admitProvisionIntent freezes the physical intent before the coordinator's
 // sandbox and quota writes. It borrows the existing admission transaction.
-func AdmitProvisionIntent(ctx context.Context, tx *sql.Tx, intent ProvisionIntent) error {
+func admitProvisionIntent(ctx context.Context, tx *sql.Tx, intent provisionIntent) error {
 	payload := workflow.Encode(intent.Input)
 	state := machine.ResourceState{
 		Phase: "admitted",
 	}
-	return machine.InsertResourceStep(
-		ctx,
-		tx,
-		intent.OperationID,
-		intent.Action,
-		workflow.Digest(payload),
-		payload,
-		workflow.Encode(state),
-		intent.Input.Resource.VMID,
-		intent.ExpectedInstance,
-		intent.Input.Resource.Config.Image,
-	)
+	return machine.InsertResourceStep(ctx, tx, machine.ResourceStepIntent{
+		OperationID:      intent.OperationID,
+		Action:           intent.Action,
+		InputHash:        workflow.Digest(payload),
+		Input:            payload,
+		Progress:         workflow.Encode(state),
+		CandidateVMID:    intent.Input.Resource.VMID,
+		ExpectedInstance: intent.ExpectedInstance,
+		ImageDigest:      intent.Input.Resource.Config.Image,
+	})
 }
 
 // provisioningExec advances physical generations and completes their sandbox
@@ -48,7 +46,7 @@ type provisioningExec struct {
 	ctx              context.Context
 	vmLifecycleLocks *workflow.KeyedLocks[string]
 	proofs           ResourceProofs
-	backend          machine.ProvisionBackend
+	backend          provisionBackend
 
 	activate   func(vmID, operationID string) error
 	faultPoint func(string) error
@@ -59,7 +57,7 @@ type provisioningExecDependencies struct {
 	Context   context.Context
 	VMGuards  machine.VMGuards
 	Proofs    ResourceProofs
-	Backend   machine.ProvisionBackend
+	Backend   provisionBackend
 	Finalizer *workflow.Finalizer
 	Activate  func(vmID, operationID string) error
 }
@@ -92,8 +90,8 @@ func (p *provisioningExec) fault(point string) error {
 }
 
 // Admit freezes the physical intent inside the caller's admission transaction.
-func (p *provisioningExec) Admit(ctx context.Context, tx *sql.Tx, intent ProvisionIntent) error {
-	return AdmitProvisionIntent(ctx, tx, intent)
+func (p *provisioningExec) Admit(ctx context.Context, tx *sql.Tx, intent provisionIntent) error {
+	return admitProvisionIntent(ctx, tx, intent)
 }
 
 // Resume reloads the frozen operation inside its VM scope. Successful new
@@ -156,10 +154,11 @@ func (p *provisioningExec) resumeGeneration(vmID string, generation workflow.Ste
 }
 
 func (p *provisioningExec) advance(step machine.ResourceStep) error {
-	currentMachine, instance, owner, err := machine.LoadVM(p.ctx, p.store.Database, step)
+	currentVM, err := machine.LoadVM(p.ctx, p.store.Database, step)
 	if err != nil {
 		return err
 	}
+	currentMachine, instance, owner := currentVM.Record, currentVM.Instance, currentVM.Owner
 	if owner != step.OperationID || currentMachine.Deleting || instance != "" && !machine.ExpectedCurrentInstance(step, instance) {
 		return fmt.Errorf("resource step lost current VM ownership")
 	}

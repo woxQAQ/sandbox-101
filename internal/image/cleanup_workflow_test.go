@@ -32,7 +32,7 @@ func TestHavenActualOCIWorkCleanupRecovery(t *testing.T) {
 			collector, err := service.Images.AdmitCleanup(ctx, auth.Principal{
 				Root:     true,
 				TenantID: "root",
-			}, "cleanup", image.ImageCleanupRequest{
+			}, "cleanup", image.CleanupRequest{
 				ImportOperationID: original.ID,
 			})
 			if err != nil {

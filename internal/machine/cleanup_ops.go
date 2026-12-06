@@ -14,25 +14,45 @@ import (
 	"github.com/woxQAQ/haven/internal/store"
 )
 
-func InsertCleanupIntent(ctx context.Context, tx *sql.Tx, cleanupID, resourceKind, resourceID, witnessHash, operationID, stepKey string) error {
+// CleanupIntent identifies a durable cleanup responsibility record bound to one resource and step.
+type CleanupIntent struct {
+	ID           string
+	ResourceKind string
+	ResourceID   string
+	WitnessHash  string
+	OperationID  string
+	StepKey      string
+}
+
+// CleanupQuery selects an existing cleanup responsibility row by resource, operation, and status.
+type CleanupQuery struct {
+	ID           string
+	OperationID  string
+	ResourceKind string
+	ResourceID   string
+	Status       string
+	WitnessHash  string
+}
+
+func InsertCleanupIntent(ctx context.Context, tx *sql.Tx, intent CleanupIntent) error {
 	return store.RequireOne(dbgen.New(tx).InsertCleanupIntent(ctx, dbgen.InsertCleanupIntentParams{
-		ID:           cleanupID,
-		ResourceKind: resourceKind,
-		ResourceID:   resourceID,
-		WitnessHash:  witnessHash,
-		OperationID:  operationID,
-		StepKey:      stepKey,
+		ID:           intent.ID,
+		ResourceKind: intent.ResourceKind,
+		ResourceID:   intent.ResourceID,
+		WitnessHash:  intent.WitnessHash,
+		OperationID:  intent.OperationID,
+		StepKey:      intent.StepKey,
 	}))
 }
 
-func InsertBlockedCleanup(ctx context.Context, tx *sql.Tx, cleanupID, resourceKind, resourceID, witnessHash, operationID, stepKey string) error {
+func InsertBlockedCleanup(ctx context.Context, tx *sql.Tx, intent CleanupIntent) error {
 	return store.RequireOne(dbgen.New(tx).InsertBlockedCleanup(ctx, dbgen.InsertBlockedCleanupParams{
-		ID:           cleanupID,
-		ResourceKind: resourceKind,
-		ResourceID:   resourceID,
-		WitnessHash:  witnessHash,
-		OperationID:  operationID,
-		StepKey:      stepKey,
+		ID:           intent.ID,
+		ResourceKind: intent.ResourceKind,
+		ResourceID:   intent.ResourceID,
+		WitnessHash:  intent.WitnessHash,
+		OperationID:  intent.OperationID,
+		StepKey:      intent.StepKey,
 	}))
 }
 
@@ -89,24 +109,24 @@ func GetPendingCleanupBody(ctx context.Context, db store.DBTX, cleanupID, operat
 	})
 }
 
-func CleanupBody(ctx context.Context, db store.DBTX, cleanupID, operationID, resourceKind, resourceID, status string) (string, error) {
+func CleanupBody(ctx context.Context, db store.DBTX, query CleanupQuery) (string, error) {
 	return dbgen.New(db).CleanupBody(ctx, dbgen.CleanupBodyParams{
-		ID:           cleanupID,
-		OperationID:  operationID,
-		ResourceKind: resourceKind,
-		ResourceID:   resourceID,
-		Status:       status,
+		ID:           query.ID,
+		OperationID:  query.OperationID,
+		ResourceKind: query.ResourceKind,
+		ResourceID:   query.ResourceID,
+		Status:       query.Status,
 	})
 }
 
-func MatchingCleanupCount(ctx context.Context, db store.DBTX, cleanupID, operationID, resourceKind, resourceID, status, witnessHash string) (int64, error) {
+func MatchingCleanupCount(ctx context.Context, db store.DBTX, query CleanupQuery) (int64, error) {
 	return dbgen.New(db).MatchingCleanupCount(ctx, dbgen.MatchingCleanupCountParams{
-		ID:           cleanupID,
-		OperationID:  operationID,
-		ResourceKind: resourceKind,
-		ResourceID:   resourceID,
-		Status:       status,
-		WitnessHash:  witnessHash,
+		ID:           query.ID,
+		OperationID:  query.OperationID,
+		ResourceKind: query.ResourceKind,
+		ResourceID:   query.ResourceID,
+		Status:       query.Status,
+		WitnessHash:  query.WitnessHash,
 	})
 }
 
@@ -118,13 +138,6 @@ func CleanupResourceCount(ctx context.Context, db store.DBTX, resourceKind, reso
 	})
 }
 
-func CountPendingCleanupResource(ctx context.Context, db store.DBTX, resourceKind, resourceID string) (int64, error) {
-	return dbgen.New(db).CountPendingCleanupResource(ctx, dbgen.CountPendingCleanupResourceParams{
-		ResourceKind: resourceKind,
-		ResourceID:   resourceID,
-	})
-}
-
 func CountUnfinishedCleanupResource(ctx context.Context, db store.DBTX, resourceKind, resourceID string) (int64, error) {
 	return dbgen.New(db).CountUnfinishedCleanupResource(ctx, dbgen.CountUnfinishedCleanupResourceParams{
 		ResourceKind: resourceKind,
@@ -132,14 +145,9 @@ func CountUnfinishedCleanupResource(ctx context.Context, db store.DBTX, resource
 	})
 }
 
-func PendingCleanupResourceOwner(ctx context.Context, db store.DBTX, resourceKind, resourceID string) (string, error) {
-	return dbgen.New(db).PendingCleanupResourceOwner(ctx, dbgen.PendingCleanupResourceOwnerParams{
-		ResourceKind: resourceKind,
-		ResourceID:   resourceID,
-	})
-}
-
-func RetireDeletionReceipt(ctx context.Context, tx *sql.Tx, path, operationID, stepKey string) error {
+// ClearDeletionClaim releases the deletion claim row for (operationID, stepKey, path)
+// after the caller has independently verified deletion absence on disk.
+func ClearDeletionClaim(ctx context.Context, tx *sql.Tx, operationID, stepKey, path string) error {
 	return store.RequireOne(dbgen.New(tx).RetireDeletionReceipt(ctx, dbgen.RetireDeletionReceiptParams{
 		Path:        path,
 		OperationID: operationID,
@@ -193,7 +201,7 @@ type CaptureCleanupTarget struct {
 // cleanup destination. Publication never by itself retires raw VMM output.
 func CaptureCleanupProof(ctx context.Context, tx *sql.Tx, step CaptureStep, target CaptureCleanupTarget) error {
 	vm, instance, status := target.VMID, target.Instance, target.Status
-	current, err := LoadCaptureInTx(ctx, tx, step.OperationID)
+	current, err := LoadCapture(ctx, tx, step.OperationID)
 	if err != nil {
 		return err
 	}

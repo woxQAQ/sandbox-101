@@ -366,7 +366,7 @@ func (a *Activations) publishRunningSandbox(step ActivationStep) error {
 // fence in the caller's transaction before any activation progress is published.
 func verifyActivation(proofs ResourceProofs, ctx context.Context, tx *sql.Tx, step ActivationStep) (machine.ResourceStep, SandboxRecord, error) {
 	var record SandboxRecord
-	source, err := machine.LoadResourceStepInTx(ctx, tx, step.Input.ResourceOperation)
+	source, err := machine.LoadResourceStep(ctx, tx, step.Input.ResourceOperation)
 	if err != nil {
 		return source, record, err
 	}
@@ -393,10 +393,11 @@ func verifyActivation(proofs ResourceProofs, ctx context.Context, tx *sql.Tx, st
 	if record.SourceOperation != source.OperationID || record.VMID != source.Candidate || record.Instance != source.State.Witness || (record.State != StateProvisioning && record.State != "running") {
 		return source, record, fmt.Errorf("activation sandbox ownership changed")
 	}
-	resource, current, owner, err := machine.LoadVMInTx(ctx, tx, source)
+	currentVM, err := machine.LoadVM(ctx, tx, source)
 	if err != nil {
 		return source, record, err
 	}
+	resource, current, owner := currentVM.Record, currentVM.Instance, currentVM.Owner
 	if owner != "" || current != source.State.Witness || resource.Deleting || !resource.Verified || !resource.AgentReady {
 		return source, record, fmt.Errorf("activation current VM is not ready")
 	}
@@ -418,14 +419,14 @@ func verifyActivation(proofs ResourceProofs, ctx context.Context, tx *sql.Tx, st
 	if !reflect.DeepEqual(settings, expectedSettings) || step.Input.Settings.Generation != step.OperationID {
 		return source, record, fmt.Errorf("activation desired settings changed")
 	}
-	identity, err := workflow.NewInTx(tx).LoadProjectionSource(ctx, step.OperationID)
+	identity, err := workflow.NewRepositoryInTx(tx).LoadProjectionSource(ctx, step.OperationID)
 	if err != nil {
 		return source, record, err
 	}
 	if workflow.IsTerminal(identity.Status) || identity.ScopeKind != "tenant" || identity.ScopeID != step.Input.RequestTenantID {
 		return source, record, fmt.Errorf("activation parent identity changed")
 	}
-	candidate, expected, err := workflow.NewInTx(tx).StepTarget(ctx, step.OperationID, step.Key, step.Hash)
+	candidate, expected, err := workflow.NewRepositoryInTx(tx).StepTarget(ctx, step.OperationID, step.Key, step.Hash)
 	if err != nil {
 		return source, record, err
 	}

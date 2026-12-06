@@ -91,7 +91,7 @@ func (proofs SnapshotProofs) loadRestoreSourceMetadataInTx(ctx context.Context, 
 	}
 	// Restore material access is tenant-gated here; the public reference gate
 	// (claim, fork by checkpoint, warm supply) checks the published entry.
-	capture, err := LoadCaptureInTx(ctx, tx, catalog.CaptureOperationID)
+	capture, err := LoadCapture(ctx, tx, catalog.CaptureOperationID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return source, fmt.Errorf("%w: published snapshot lacks its capture step", errs.ErrManualRecovery)
 	}
@@ -155,7 +155,7 @@ func (proofs SnapshotProofs) LoadCapturePublicationInTx(ctx context.Context, que
 	if err != nil {
 		return source, err
 	}
-	capture, err := LoadCaptureInTx(ctx, query, ownedSnapshot.CaptureOperationID)
+	capture, err := LoadCapture(ctx, query, ownedSnapshot.CaptureOperationID)
 	if err != nil {
 		return source, err
 	}
@@ -173,7 +173,7 @@ func (proofs SnapshotProofs) settledCapture(row dbgen.Snapshot, capture CaptureS
 	if row.Deleting != 0 || row.SourceKind != "capture" || record.Dir != filepath.Join(proofs.directory, "snapshots", row.ID) {
 		return SnapshotSource{}, fmt.Errorf("%w: snapshot catalog lacks a settled capture at its original path", errs.ErrManualRecovery)
 	}
-	if !reflect.DeepEqual(record, source.Snapshot) || ManifestHash(record.Manifest) != row.ManifestHash || workflow.Digest(workflow.Encode(record)) != row.RecordHash {
+	if !reflect.DeepEqual(record, source.Snapshot) || manifestHash(record.Manifest) != row.ManifestHash || workflow.Digest(workflow.Encode(record)) != row.RecordHash {
 		return SnapshotSource{}, fmt.Errorf("%w: snapshot catalog differs from its settled capture", errs.ErrManualRecovery)
 	}
 	return source, nil
@@ -191,7 +191,7 @@ func (proofs SnapshotProofs) LoadPublishedForDeleteInTx(ctx context.Context, que
 	if ownedSnapshot.Published != 1 {
 		return source, fmt.Errorf("checkpoint delete requires a published capture")
 	}
-	capture, err := LoadCaptureInTx(ctx, query, ownedSnapshot.CaptureOperationID)
+	capture, err := LoadCapture(ctx, query, ownedSnapshot.CaptureOperationID)
 	if err != nil {
 		return source, err
 	}
@@ -233,7 +233,7 @@ func (proofs SnapshotProofs) RestoreRelationMetadataInTx(ctx context.Context, tx
 	if source == nil {
 		return fmt.Errorf("restore source missing")
 	}
-	historical, err := LoadCaptureInTx(ctx, tx, source.CaptureOperation)
+	historical, err := LoadCapture(ctx, tx, source.CaptureOperation)
 	if err != nil {
 		return err
 	}
@@ -288,7 +288,7 @@ func (proofs SnapshotProofs) RestoreRelationMetadataInTx(ctx context.Context, tx
 		if err != nil || count != 1 {
 			return fmt.Errorf("restore dependency responsibility changed: %v", err)
 		}
-		count, err = CountSnapshotBackingHolder(ctx, tx, source.Snapshot.ID, step.OperationID)
+		count, err = countSnapshotBackingHolder(ctx, tx, source.Snapshot.ID, step.OperationID)
 		if err != nil || count != 1 {
 			return fmt.Errorf("restore dependency responsibility changed: %v", err)
 		}

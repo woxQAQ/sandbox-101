@@ -131,50 +131,27 @@ func InsertBacking(ctx context.Context, tx *sql.Tx, vmID, operationID, memoryPat
 	}))
 }
 
-func CountBacking(ctx context.Context, db store.DBTX, memoryPath string) (int64, error) {
-	return dbgen.New(db).CountBacking(ctx, memoryPath)
+// ResourceStepIntent fixes the initial durable payload and identity of one resource step.
+type ResourceStepIntent struct {
+	OperationID      string
+	Action           string
+	InputHash        string
+	Input            []byte
+	Progress         []byte
+	CandidateVMID    string
+	ExpectedInstance string
+	ImageDigest      string
 }
 
-func CountMatchingBacking(ctx context.Context, db store.DBTX, memoryPath, vmID, digest string) (int64, error) {
-	return dbgen.New(db).CountMatchingBacking(ctx, dbgen.CountMatchingBackingParams{
-		MemoryPath:   memoryPath,
-		VmID:         vmID,
-		MemoryDigest: digest,
-	})
-}
-
-func CountStepLease(ctx context.Context, db store.DBTX, operationID, stepKey string) (int64, error) {
-	return dbgen.New(db).CountStepLease(ctx, dbgen.CountStepLeaseParams{
-		OperationID: operationID,
-		StepKey:     stepKey,
-	})
-}
-
-func CountSourceLease(ctx context.Context, db store.DBTX, snapshotID, operationID, stepKey string) (int64, error) {
-	return dbgen.New(db).CountSourceLease(ctx, dbgen.CountSourceLeaseParams{
-		SnapshotID:  snapshotID,
-		OperationID: operationID,
-		StepKey:     stepKey,
-	})
-}
-
-func DeleteSourceLease(ctx context.Context, tx *sql.Tx, snapshotID, operationID, stepKey string) error {
-	return store.RequireOne(dbgen.New(tx).DeleteSourceLease(ctx, dbgen.DeleteSourceLeaseParams{
-		SnapshotID:  snapshotID,
-		OperationID: operationID,
-		StepKey:     stepKey,
-	}))
-}
-
-func InsertResourceStep(ctx context.Context, tx *sql.Tx, operationID, action, inputHash string, input, progress []byte, candidateVMID, expectedInstance, imageDigest string) error {
+func InsertResourceStep(ctx context.Context, tx *sql.Tx, intent ResourceStepIntent) error {
 	return store.RequireOne(dbgen.New(tx).InsertResourceStep(ctx, dbgen.InsertResourceStepParams{
-		OperationID:         operationID,
-		Action:              action,
-		InputHash:           inputHash,
-		Input:               input,
-		Progress:            progress,
-		CandidateResourceID: candidateVMID,
-		ExpectedInstance:    expectedInstance,
-		ImageDigest:         imageDigest,
+		OperationID:         intent.OperationID,
+		Action:              intent.Action,
+		InputHash:           intent.InputHash,
+		Input:               intent.Input,
+		Progress:            intent.Progress,
+		CandidateResourceID: intent.CandidateVMID,
+		ExpectedInstance:    intent.ExpectedInstance,
+		ImageDigest:         intent.ImageDigest,
 	}))
 }

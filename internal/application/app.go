@@ -86,14 +86,14 @@ type Options struct {
 type App struct {
 	*sandbox.System
 
-	Authentication   *auth.Authentication
+	Authentication   *auth.Authenticator
 	Tenants          *tenant.Service
 	Images           *image.Images
 	SnapshotDeletion *machine.SnapshotDeletion
 	DirectPolicies   *machine.DirectPolicies
 	ChildOperations  *machine.ChildOperations
 	Supply           *supply.Supply
-	SupplyCleanup    *supply.SupplyCleanup
+	SupplyCleanup    *supply.Cleanup
 	WarmClaims       *supply.WarmClaims
 	GC               *gc.Collector
 	Dataplane        *dataplane.Plane
@@ -170,7 +170,7 @@ func Open(opts Options) (*App, error) {
 	}
 	wireSandboxAndSupplyLayer(app, w)
 	app.Reconcile = newReconciler(app)
-	rt.Dispatcher.Bind(app.Reconcile.Route)
+	rt.Dispatcher.Bind(app.Reconcile.route)
 
 	if err := app.Reconcile.ResumePending(); err != nil {
 		return nil, closeOnInitError(app, err)
@@ -216,7 +216,7 @@ func newDaemonEpoch() string {
 
 func newBaseApp(w *wiringContext) *App {
 	db := w.state.Database()
-	authentication := auth.NewAuthentication(w.opts.AdminToken, tenant.New(db), sandbox.NewCapabilityLookup(db))
+	authentication := auth.NewAuthenticator(w.opts.AdminToken, tenant.NewRepository(db), sandbox.NewCapabilityLookup(db))
 	return &App{
 		Authentication:   authentication,
 		OperationMonitor: w.rt.Monitor,
@@ -237,12 +237,12 @@ func newBaseApp(w *wiringContext) *App {
 }
 
 func wireMachineLayer(app *App, w *wiringContext) {
-	app.Images = image.NewImages(w.state, image.ImageDependencies{
+	app.Images = image.NewImages(w.state, image.Dependencies{
 		ImageArtifactsMu:     w.imageArtifactsMu,
 		NodeIdempotencyLocks: w.nodeIdemLocks,
 		AdmissionGate:        w.rt.AdmissionGate,
 		Dispatcher:           w.rt.Dispatcher,
-	}, image.ImageOptions{
+	}, image.Options{
 		SafetyBytes: w.opts.SafetyBytes,
 		Fault:       w.opts.Fault,
 	})
@@ -251,14 +251,18 @@ func wireMachineLayer(app *App, w *wiringContext) {
 		Lifetime:      w.rt.Lifetime,
 		Dispatcher:    w.rt.Dispatcher,
 		ExternalUsers: supply.PoolSnapshotUsers,
-	}, w.opts.Fault)
+	}, machine.SnapshotDeletionOptions{
+		Fault: w.opts.Fault,
+	})
 	app.DirectPolicies = machine.NewDirectPolicies(w.state, machine.DirectPoliciesDependencies{
 		SandboxConfigLocks: w.sandboxConfigLocks,
 		Snapshots:          w.snapshotProofs,
 		Backend:            w.opts.Backend,
-	}, w.opts.Fault)
+	}, machine.DirectPoliciesOptions{
+		Fault: w.opts.Fault,
+	})
 	w.directBindings = sandbox.NewDirectBindings(w.state.Database(), app.DirectPolicies)
-	app.ChildOperations = machine.NewChildOperations(w.state, w.rt.Lifetime.Context())
+	app.ChildOperations = machine.NewChildOperations(w.rt.Lifetime.Context(), w.state)
 }
 
 func wireAuditAndEgress(app *App, w *wiringContext) error {
@@ -266,7 +270,7 @@ func wireAuditAndEgress(app *App, w *wiringContext) error {
 	if err != nil {
 		return err
 	}
-	proxySockets := dataplane.NewProxySockets(w.state, w.rt.Lifetime.Context(), w.opts.Backend)
+	proxySockets := dataplane.NewProxySockets(w.rt.Lifetime.Context(), w.state, w.opts.Backend)
 	app.Audit = auditLog
 	if w.opts.EgressFactory != nil {
 		app.Options.Egress, app.Options.CAPEM, err = w.opts.EgressFactory(EgressCallbacks{
@@ -284,6 +288,9 @@ func wireAuditAndEgress(app *App, w *wiringContext) error {
 
 func wireSandboxAndSupplyLayer(app *App, w *wiringContext) {
 	sys := sandbox.NewSystem(w.state, sandbox.SystemDependencies{
+		Backend:                w.opts.Backend,
+		Guest:                  w.opts.Guest,
+		Egress:                 app.Options.Egress,
 		Runtime:                w.rt,
 		VMExecution:            w.vmExecution,
 		SandboxLifecycleLocks:  w.sandboxLifecycleLocks,
@@ -297,11 +304,8 @@ func wireSandboxAndSupplyLayer(app *App, w *wiringContext) {
 		ChildOperations:        app.ChildOperations,
 		WarmCustody:            w.poolCustody,
 	}, sandbox.SystemConfig{
-		Backend: w.opts.Backend,
-		Guest:   w.opts.Guest,
-		Egress:  app.Options.Egress,
-		CAPEM:   app.Options.CAPEM,
-		Epoch:   app.Epoch,
+		CAPEM: app.Options.CAPEM,
+		Epoch: app.Epoch,
 		Capacity: sandbox.ProvisionCapacity{
 			MaxMemoryMiB: w.opts.MaxMemoryMiB,
 			MaxVCPUs:     w.opts.MaxVCPUs,
@@ -313,7 +317,9 @@ func wireSandboxAndSupplyLayer(app *App, w *wiringContext) {
 	})
 	app.System = sys
 	resourceProofs := sys.ResourceProofs()
-	app.Supply = supply.NewSupply(w.state, supply.SupplyDependencies{
+	app.Supply = supply.NewSupply(w.state, supply.Dependencies{
+		Backend:                w.opts.Backend,
+		Guest:                  w.opts.Guest,
 		VMGuards:               w.vmGuards,
 		SupplyLocks:            w.supplyLocks,
 		WarmQueue:              w.warmQueue,
@@ -328,14 +334,11 @@ func wireSandboxAndSupplyLayer(app *App, w *wiringContext) {
 		VMReclamation:          app.VMReclamation,
 		DirectPolicies:         app.DirectPolicies,
 		ChildOperations:        app.ChildOperations,
-	}, supply.SupplyOptions{
-		Backend:     w.opts.Backend,
-		Guest:       w.opts.Guest,
-		MaxWarm:     w.opts.MaxWarm,
+	}, supply.Options{
 		WarmTargets: w.opts.WarmTargets,
 		Fault:       w.opts.Fault,
 	})
-	app.SupplyCleanup = supply.NewSupplyCleanup(w.state, supply.SupplyCleanupDependencies{
+	app.SupplyCleanup = supply.NewCleanup(w.state, supply.CleanupDependencies{
 		SupplyLocks:          w.supplyLocks,
 		NodeIdempotencyLocks: w.nodeIdemLocks,
 		AdmissionGate:        w.rt.AdmissionGate,
@@ -345,7 +348,9 @@ func wireSandboxAndSupplyLayer(app *App, w *wiringContext) {
 		Captures:             app.CaptureDiscard,
 		VMReclamation:        app.VMReclamation,
 		WarmQueue:            w.warmQueue,
-	}, w.opts.Fault)
+	}, supply.CleanupOptions{
+		Fault: w.opts.Fault,
+	})
 	app.WarmClaims = supply.NewWarmClaims(w.state, supply.WarmClaimDependencies{
 		Shared:        sys.Shared(),
 		Proofs:        resourceProofs,
@@ -353,23 +358,29 @@ func wireSandboxAndSupplyLayer(app *App, w *wiringContext) {
 		Provisioning:  app.Provisioning,
 		VMReclamation: app.VMReclamation,
 		WarmQueue:     w.warmQueue,
-	}, w.opts.Fault)
+	}, supply.WarmClaimOptions{
+		Fault: w.opts.Fault,
+	})
 	sys.AttachSupply(app.WarmClaims, app.Supply)
 	app.GC = gc.NewCollector(w.state, gc.CollectorDependencies{
-		ImageArtifactsMu:      w.imageArtifactsMu,
-		NodeIdempotencyLocks:  w.nodeIdemLocks,
-		AdmissionGate:         w.rt.AdmissionGate,
-		Dispatcher:            w.rt.Dispatcher,
-		Proofs:                w.snapshotProofs,
-		OperationMonitor:      app.OperationMonitor,
-		Images:                app.Images,
-		Supply:                app.SupplyCleanup,
-		Snapshots:             app.SnapshotDeletion,
-		Raw:                   app.CaptureCleanup,
+		ImageArtifactsMu:     w.imageArtifactsMu,
+		NodeIdempotencyLocks: w.nodeIdemLocks,
+		AdmissionGate:        w.rt.AdmissionGate,
+		Dispatcher:           w.rt.Dispatcher,
+		Proofs:               w.snapshotProofs,
+		OperationMonitor:     app.OperationMonitor,
+		Images:               app.Images,
+		Supply:               app.SupplyCleanup,
+		Snapshots:            app.SnapshotDeletion,
+		Raw:                  app.CaptureCleanup,
+	}, gc.CollectorOptions{
 		WarmTargets:           w.opts.WarmTargets,
 		CredentialGracePeriod: w.opts.CredentialGracePeriod,
-	}, w.opts.Fault)
+		Fault:                 w.opts.Fault,
+	})
 	app.Dataplane = dataplane.NewPlane(w.state, dataplane.PlaneDependencies{
+		Backend:               w.opts.Backend,
+		Guest:                 w.opts.Guest,
 		SandboxLifecycleLocks: w.sandboxLifecycleLocks,
 		SandboxConfigLocks:    w.sandboxConfigLocks,
 		Lifetime:              w.rt.Lifetime,
@@ -379,9 +390,7 @@ func wireSandboxAndSupplyLayer(app *App, w *wiringContext) {
 		OperationMonitor:      app.OperationMonitor,
 		Activations:           app.Activations,
 	}, dataplane.PlaneOptions{
-		Backend: w.opts.Backend,
-		Guest:   w.opts.Guest,
-		Epoch:   app.Epoch,
+		Epoch: app.Epoch,
 	})
 }
 

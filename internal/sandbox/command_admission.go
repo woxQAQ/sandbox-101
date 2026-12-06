@@ -18,7 +18,7 @@ type CommandAdmission struct {
 	operationMonitor *workflow.Monitor
 }
 
-func NewCommandAdmission(sandboxes *Sandboxes, lifecycle *Lifecycle, supply SupplyAdmitter, forks *Forks, operations *workflow.Monitor) *CommandAdmission {
+func newCommandAdmission(sandboxes *Sandboxes, lifecycle *Lifecycle, supply SupplyAdmitter, forks *Forks, operations *workflow.Monitor) *CommandAdmission {
 	return &CommandAdmission{
 		sandboxes:        sandboxes,
 		lifecycle:        lifecycle,

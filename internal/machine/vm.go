@@ -14,7 +14,7 @@ import (
 	"github.com/woxQAQ/haven/internal/workflow"
 )
 
-// Record is the persisted candidate and its observed readiness. It supplies no
+// VMRecord is the persisted candidate and its observed readiness. It supplies no
 // substitute for an independently retained instance/version ownership witness.
 type VMRecord struct {
 	Resource    loomtypes.Resource     `json:"resource"`
@@ -87,16 +87,8 @@ type CurrentOwnership struct {
 	Record   VMRecord
 }
 
-// Repository reads current ownership and retained generation facts through the
-// caller's database or transaction. Generated SQL types stay inside this package.
-
-func LoadOwnership(ctx context.Context, query store.TransactionalDB, id string) (CurrentOwnership, error) {
-	return store.WithReadTx(ctx, query, func(tx *sql.Tx) (CurrentOwnership, error) {
-		return LoadOwnershipInTx(ctx, tx, id)
-	})
-}
-
-func LoadOwnershipInTx(ctx context.Context, query *sql.Tx, id string) (CurrentOwnership, error) {
+// LoadOwnership reads current VM ownership and verified generation allocation facts.
+func LoadOwnership(ctx context.Context, query store.DBTX, id string) (CurrentOwnership, error) {
 	row, err := dbgen.New(query).GetCurrent(ctx, id)
 	if err != nil {
 		return CurrentOwnership{}, err

@@ -15,6 +15,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/woxQAQ/haven/types"
 )
 
 func TestMITMHeaderBounds(t *testing.T) {
@@ -139,7 +141,7 @@ func TestMITMStreamingBodyAndReuse(t *testing.T) {
 		RootCAs:     pool,
 		IdleTimeout: 30 * time.Second,
 		DialContext: targetDialer(up.Listener.Addr().String(), &dials),
-	}, Policy{
+	}, types.Policy{
 		Mode:           "proxy",
 		MaxConnections: 1,
 	}, nil)
@@ -263,7 +265,7 @@ func TestMITMRevokeClosesParser(t *testing.T) {
 				m, b := newTestManager(t, Options{
 					RootCAs:     pool,
 					DialContext: targetDialer(up.Listener.Addr().String(), nil),
-				}, Policy{
+				}, types.Policy{
 					Mode:           "proxy",
 					MaxConnections: 1,
 				}, nil)
@@ -369,12 +371,13 @@ func mitmBoundsFixture(t *testing.T) (*Manager, Binding, *atomic.Int32, *atomic.
 		RootCAs:     pool,
 		IdleTimeout: 2 * time.Second,
 		DialContext: targetDialer(up.Listener.Addr().String(), &dials),
-		Audit: func(e AuditEvent) {
+		AuditRecord: func(e AuditEvent) error {
 			if e.Action == "inject" {
 				injections.Add(1)
 			}
+			return nil
 		},
-	}, Policy{
+	}, types.Policy{
 		Mode: "proxy",
 	}, map[string]Secret{
 		"TOKEN": {

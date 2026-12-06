@@ -12,7 +12,7 @@ import (
 	"github.com/woxQAQ/haven/internal/workflow"
 )
 
-type LifecycleAdmission struct {
+type lifecycleAdmission struct {
 	Proofs     machine.SnapshotProofs
 	Upper      machine.ResourceParent
 	Parent     workflow.State
@@ -21,7 +21,7 @@ type LifecycleAdmission struct {
 	Role       string
 }
 
-func (admission *LifecycleAdmission) LifecycleOperation() string {
+func (admission *lifecycleAdmission) LifecycleOperation() string {
 	if admission == nil {
 		return ""
 	}
@@ -30,7 +30,7 @@ func (admission *LifecycleAdmission) LifecycleOperation() string {
 
 // StoppingOperation identifies the parent lifecycle and whether its action
 // stops the sandbox (rollback or release).
-func (admission *LifecycleAdmission) StoppingOperation() (string, bool) {
+func (admission *lifecycleAdmission) StoppingOperation() (string, bool) {
 	if admission == nil {
 		return "", false
 	}
@@ -40,7 +40,7 @@ func (admission *LifecycleAdmission) StoppingOperation() (string, bool) {
 
 // VerifyCaptureCleanup checks only the frozen rollback relationship. Child
 // admission remains in AdmitResource and the caller owns the transaction.
-func (admission *LifecycleAdmission) VerifyCaptureCleanup(ctx context.Context, tx *sql.Tx, capture machine.CaptureStep, stopOperationID string) error {
+func (admission *lifecycleAdmission) VerifyCaptureCleanup(ctx context.Context, tx *sql.Tx, capture machine.CaptureStep, stopOperationID string) error {
 	if admission == nil {
 		return nil
 	}
@@ -69,7 +69,7 @@ func (admission *LifecycleAdmission) VerifyCaptureCleanup(ctx context.Context, t
 // AdmitResource commits the parent intent and its resource dependency in the
 // resource admission transaction. It never polls another service or infers a
 // missing resource receipt from a current query.
-func (admission *LifecycleAdmission) AdmitResource(ctx context.Context, tx *sql.Tx, request machine.ResourceAdmission) error {
+func (admission *lifecycleAdmission) AdmitResource(ctx context.Context, tx *sql.Tx, request machine.ResourceAdmission) error {
 	if admission == nil {
 		return nil
 	}
@@ -120,7 +120,7 @@ func (admission *LifecycleAdmission) AdmitResource(ctx context.Context, tx *sql.
 			parent.Result.VMID = child.Result.VMID
 			parent.Result.SnapshotID = input.Sandbox.SnapshotID
 		}
-		operations := workflow.NewInTx(tx)
+		operations := workflow.NewRepositoryInTx(tx)
 		if err = operations.RecordAdmission(ctx, workflow.Admission{
 			ID:         parent.ID,
 			ScopeKind:  "tenant",

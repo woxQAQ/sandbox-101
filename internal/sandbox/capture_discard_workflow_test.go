@@ -19,6 +19,7 @@ import (
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
+	"github.com/woxQAQ/haven/internal/workflow"
 )
 
 func TestHavenCaptureDiscardRetainsUncertainObjects(t *testing.T) {
@@ -79,7 +80,7 @@ func TestHavenCaptureDiscardRetainsUncertainObjects(t *testing.T) {
 				t.Fatal(err)
 			}
 			pending := awaitCaptureDiscard(t, service, operation.ID)
-			if testutil.Terminal(pending.Status) {
+			if workflow.IsTerminal(pending.Status) {
 				t.Fatal("uncertain material retired", pending.Phase)
 			}
 			captureDiscardLiability(t, service, failed, 192)
@@ -124,7 +125,7 @@ func TestHavenCaptureDiscardReceiptReplacement(t *testing.T) {
 	}
 	service = testapp.ReopenCloneService(t, service, backend)
 	pending = awaitCaptureDiscard(t, service, operation.ID)
-	if testutil.Terminal(pending.Status) {
+	if workflow.IsTerminal(pending.Status) {
 		t.Fatal("replaced publication retired")
 	}
 	captureDiscardLiability(t, service, failed, 192)
@@ -229,7 +230,7 @@ func TestHavenCaptureDiscardRejectsUnprovedBoundary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if proof := awaitCaptureDiscard(t, service, discard.ID); testutil.Terminal(proof.Status) {
+	if proof := awaitCaptureDiscard(t, service, discard.ID); workflow.IsTerminal(proof.Status) {
 		t.Fatal("unproved boundary retired", proof)
 	}
 	captureDiscardLiability(t, service, failed, 192)
@@ -372,7 +373,7 @@ func TestHavenCaptureDiscardRetirementAtomicity(t *testing.T) {
 					t.Fatal(err)
 				}
 				pending := awaitCaptureDiscard(t, service, operation.ID)
-				if testutil.Terminal(pending.Status) || pending.Phase != "files_removed" {
+				if workflow.IsTerminal(pending.Status) || pending.Phase != "files_removed" {
 					t.Fatal("retirement denial committed", pending)
 				}
 				captureDiscardLiability(t, service, failed, 192)
@@ -472,7 +473,7 @@ func TestHavenCaptureDiscardRejectsCustodyFromAnotherStage(t *testing.T) {
 						t.Fatal("execution accepted original capture custody", handled, err)
 					}
 					step, err := sandbox.LoadCaptureDiscard(ctx, service.State.Database(), discardID)
-					if err != nil || step.Phase != "admitted" || testutil.Terminal(step.Status) {
+					if err != nil || step.Phase != "admitted" || workflow.IsTerminal(step.Status) {
 						t.Fatal("rejected execution advanced the child", step, err)
 					}
 					var receipts int
@@ -525,7 +526,7 @@ func TestHavenCaptureDiscardRequiresOwnPendingResult(t *testing.T) {
 				t.Fatal("discard inherited missing identity from the failed capture", handled, err)
 			}
 			step, err := sandbox.LoadCaptureDiscard(ctx, service.State.Database(), accepted.ID)
-			if err != nil || step.Phase != "admitted" || testutil.Terminal(step.Status) {
+			if err != nil || step.Phase != "admitted" || workflow.IsTerminal(step.Status) {
 				t.Fatal("incomplete result advanced the discard", step, err)
 			}
 			var receipts int
@@ -555,7 +556,7 @@ func awaitCaptureDiscard(t *testing.T, service *application.App, id string) sand
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !active && (seen || testutil.Terminal(step.Status)) {
+		if !active && (seen || workflow.IsTerminal(step.Status)) {
 			return step
 		}
 		if time.Now().After(deadline) {

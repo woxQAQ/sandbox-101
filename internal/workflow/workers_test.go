@@ -94,10 +94,10 @@ func TestWorkersRetriedStateSurvivesOldEviction(t *testing.T) {
 func TestWorkersBackoffDefersAndResetsOnAdvance(t *testing.T) {
 	ctx := t.Context()
 	db := testfixture.OpenState(t).Database()
-	repo := workflow.New(db)
+	repo := workflow.NewRepository(db)
 
 	if err := store.WithWriteTx(ctx, db, func(tx *sql.Tx) error {
-		if err := workflow.NewInTx(tx).RecordAdmission(ctx, admissionFor("op-backoff", workflow.CommandRequest(workflow.Intent{
+		if err := workflow.NewRepositoryInTx(tx).RecordAdmission(ctx, admissionFor("op-backoff", workflow.CommandRequest(workflow.Intent{
 			Action:       "checkpoint_delete",
 			CheckpointID: "ckpt-1",
 		}))); err != nil {

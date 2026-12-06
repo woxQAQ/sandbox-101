@@ -9,7 +9,6 @@ import (
 
 	"github.com/woxQAQ/haven/internal/application"
 	"github.com/woxQAQ/haven/internal/auth"
-	"github.com/woxQAQ/haven/internal/egress"
 	"github.com/woxQAQ/haven/internal/errs"
 	"github.com/woxQAQ/haven/internal/machine"
 	"github.com/woxQAQ/haven/internal/sandbox"
@@ -17,6 +16,7 @@ import (
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
 	"github.com/woxQAQ/haven/internal/workflow"
+	"github.com/woxQAQ/haven/types"
 )
 
 func TestPendingForkRetirementCanFinishWithMissingBranchLink(t *testing.T) {
@@ -30,7 +30,7 @@ func TestPendingForkRetirementCanFinishWithMissingBranchLink(t *testing.T) {
 	}
 	source := (testfixture.SandboxClaims{
 		App: service,
-	}).Claim(t, "source", nil, egress.Policy{
+	}).Claim(t, "source", nil, types.Policy{
 		Mode: "none",
 	})
 	faults.Set(func(point string) error {
@@ -43,7 +43,7 @@ func TestPendingForkRetirementCanFinishWithMissingBranchLink(t *testing.T) {
 		Action:    "fork",
 		SandboxID: source.Result.SandboxID,
 		Count:     1,
-		Policy: egress.Policy{
+		Policy: types.Policy{
 			Mode: "direct",
 			AllowedCIDRs: []string{
 				"8.8.8.8/32",
@@ -111,7 +111,7 @@ func TestPendingForkBranchesRequireTheirBatchOnRecovery(t *testing.T) {
 	}
 	source := (testfixture.SandboxClaims{
 		App: service,
-	}).Claim(t, "source", nil, egress.Policy{
+	}).Claim(t, "source", nil, types.Policy{
 		Mode: "none",
 	})
 	parent, err := service.CommandAdmission.Execute(ctx, principal, "batch", workflow.Intent{

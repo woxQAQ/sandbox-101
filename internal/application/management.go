@@ -10,7 +10,7 @@ import (
 // NodeControl exposes node status inspection and admission draining over the
 // shared control-plane admission gate.
 type NodeControl struct {
-	admission workflow.AdmissionGate
+	admission *workflow.AdmissionGate
 }
 
 // Status reports the store's recovery-review state and whether admission is draining.

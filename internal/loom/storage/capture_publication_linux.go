@@ -16,7 +16,7 @@ var ErrCaptureBoundaryChanged = errors.New("capture directory identity changed")
 
 // PublicationDirectory locates the original publication inode before or after
 // rename. The caller checks its durable sync proof before accepting a final path.
-func (c CaptureBoundary) PublicationDirectory(final string) (string, error) {
+func (c *CaptureBoundary) PublicationDirectory(final string) (string, error) {
 	parent, err := c.Open()
 	if err != nil {
 		return "", err
@@ -33,7 +33,7 @@ func (c CaptureBoundary) PublicationDirectory(final string) (string, error) {
 
 // SealPublication writes the supplied manifest into the original publication
 // directory and syncs its sealed contents before the caller records completion.
-func (c CaptureBoundary) SealPublication(directory string, manifest []byte) error {
+func (c *CaptureBoundary) SealPublication(directory string, manifest []byte) error {
 	if err := verifySnapshotDirectory(directory, c.SnapshotDirIdentity); err != nil {
 		return err
 	}
@@ -48,7 +48,7 @@ func (c CaptureBoundary) SealPublication(directory string, manifest []byte) erro
 
 // Publish moves the sealed directory to its frozen snapshot destination. A
 // retry after rename verifies the same inode and repeats both directory syncs.
-func (c CaptureBoundary) Publish(final string) error {
+func (c *CaptureBoundary) Publish(final string) error {
 	dir, name := filepath.Dir(final), filepath.Base(final)
 	if !filepath.IsAbs(final) || filepath.Clean(final) != final || filepath.Base(dir) != "snapshots" || !ValidResourceID(name, "snap-") {
 		return fmt.Errorf("invalid snapshot destination %q", final)

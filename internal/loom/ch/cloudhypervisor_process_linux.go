@@ -151,7 +151,7 @@ func (b *CloudHypervisor) Inspect(ctx context.Context, r loomtypes.Resource) (lo
 	}
 	obs.PID = p.PID
 	obs.StartTime = p.StartTime
-	info, err := b.client(r).VMInfo(ctx)
+	info, err := b.client(r).vmInfo(ctx)
 	if err != nil {
 		if errors.Is(err, errCHNotFound) {
 			return obs, nil
@@ -291,7 +291,7 @@ func (b *CloudHypervisor) Launch(ctx context.Context, r loomtypes.Resource, rest
 			return errors.New("launcher did not publish a usable API; preserve scope and console.log")
 		case <-tick.C:
 			if _, alive, x := b.process(r); x == nil && alive {
-				if x = client.Ping(ctx); x == nil {
+				if x = client.ping(ctx); x == nil {
 					return nil
 				}
 			}
@@ -367,10 +367,10 @@ func (b *CloudHypervisor) Stop(ctx context.Context, r loomtypes.Resource) error 
 	// or timeout so termination remains deterministic and free of PID-reuse races.
 	if b.opts.GracefulShutdownTimeout > 0 {
 		shutCtx, cancel := context.WithTimeout(ctx, b.opts.GracefulShutdownTimeout)
-		shutErr := Client{
+		shutErr := chClient{
 			SocketPath: filepath.Join(r.RunDir, "io", "api.sock"),
 			Timeout:    b.opts.GracefulShutdownTimeout,
-		}.VMShutdown(shutCtx)
+		}.vmShutdown(shutCtx)
 		cancel()
 		if shutErr == nil {
 			if exited, pollErr := pollPidfdExit(ctx, fd, b.opts.GracefulShutdownTimeout); pollErr != nil {

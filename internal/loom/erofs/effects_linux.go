@@ -114,7 +114,7 @@ func (work ImportWork) MaterializeLayer(ctx context.Context, index int, limits L
 	}
 	var cache LayerCache
 	if layer.Cached != nil {
-		current, err := LoadLayerCache(state, plan.Builder, layer.DiffID)
+		current, err := loadLayerCache(state, plan.Builder, layer.DiffID)
 		if err != nil {
 			return proof, err
 		}
@@ -135,7 +135,7 @@ func (work ImportWork) MaterializeLayer(ctx context.Context, index int, limits L
 		if err != nil {
 			return proof, err
 		}
-		cache, err = BuildSharedLayerCache(ctx, state, LayerCacheRequest{
+		cache, err = buildSharedLayerCache(ctx, state, LayerCacheRequest{
 			Input: LayerInput{
 				Path:      file,
 				MediaType: layer.MediaType,
@@ -208,9 +208,9 @@ func (work ImportWork) BuildOutput(ctx context.Context, layers []ImageLayerProof
 	}
 	var err error
 	if plan.Options.Materialization == MergedOCIEROFSLayout {
-		err = MaterializeMergedOCI(ctx, filepath.Join(boundary.Path, "input"), output, plan.Options.Digest)
+		err = materializeMergedOCI(ctx, filepath.Join(boundary.Path, "input"), output, plan.Options.Digest)
 	} else {
-		err = MaterializeSharedFsmeta(ctx, FsmetaLayers{
+		err = materializeSharedFsmeta(ctx, FsmetaLayers{
 			StateRoot: state,
 			Output:    output,
 			Artifacts: artifacts,

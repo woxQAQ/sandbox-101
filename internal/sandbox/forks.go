@@ -18,19 +18,19 @@ import (
 	"github.com/woxQAQ/haven/internal/workflow"
 )
 
-type ForkBackend interface {
+type forkBackend interface {
 	// ValidateHostConfig validates the requested VM configuration against this host.
 	ValidateHostConfig(ctx context.Context, config loomtypes.Config) error
 }
 
-type ForkOptions struct {
-	Backend  ForkBackend
+type forkOptions struct {
+	Backend  forkBackend
 	Guest    ActivationGuest
 	Capacity ProvisionCapacity
 	Fault    func(string) error
 }
 
-type ForkDependencies struct {
+type forkDependencies struct {
 	Shared
 
 	Proofs        machine.SnapshotProofs
@@ -45,7 +45,7 @@ type ForkDependencies struct {
 type Forks struct {
 	store                  store.Handle
 	ctx                    context.Context
-	admissionGate          workflow.AdmissionGate
+	admissionGate          *workflow.AdmissionGate
 	tenantIdempotencyLocks *workflow.IdempotencyLocks
 	forkBatchLocks         workflow.KeyedLocks[string]
 	dispatcher             *workflow.Dispatcher
@@ -61,11 +61,11 @@ type Forks struct {
 	lifecycle              *Lifecycle
 	directPolicies         *machine.DirectPolicies
 	childOperations        *machine.ChildOperations
-	opts                   ForkOptions
+	opts                   forkOptions
 	finalizer              *workflow.Finalizer
 }
 
-func NewForks(state *store.State, dependencies ForkDependencies, options ForkOptions) *Forks {
+func newForks(state *store.State, dependencies forkDependencies, options forkOptions) *Forks {
 	rt := dependencies.Runtime
 	return &Forks{
 		store:                  state.Handle(),
@@ -252,7 +252,7 @@ func LoadForkInTx(ctx context.Context, query *sql.Tx, id string) (ForkStep, erro
 	if err := step.validateProgress(doc.ChildCount); err != nil {
 		return step, err
 	}
-	parent, err := workflow.NewInTx(query).LoadProjectionSource(ctx, id)
+	parent, err := workflow.NewRepositoryInTx(query).LoadProjectionSource(ctx, id)
 	if err != nil {
 		return step, forkDependencyError("operation", err)
 	}
@@ -288,7 +288,7 @@ func forkSnapshotInTx(ctx context.Context, tx *sql.Tx, step ForkStep, doc forkPr
 		if doc.CaptureOperationID != "" || doc.PublicationHash != "" || step.State.Phase == "admitted" {
 			return nil, fmt.Errorf("%w: snapshot fork has conflicting capture progress", errs.ErrManualRecovery)
 		}
-		capture, err := machine.LoadCaptureInTx(ctx, tx, frozen.CaptureOperation)
+		capture, err := machine.LoadCapture(ctx, tx, frozen.CaptureOperation)
 		if err != nil {
 			return nil, forkDependencyError("snapshot capture", err)
 		}
@@ -306,7 +306,7 @@ func forkSnapshotInTx(ctx context.Context, tx *sql.Tx, step ForkStep, doc forkPr
 	if err != nil {
 		return nil, forkDependencyError("capture link", err)
 	}
-	capture, err := machine.LoadCaptureInTx(ctx, tx, child.ID)
+	capture, err := machine.LoadCapture(ctx, tx, child.ID)
 	if err != nil {
 		return nil, forkDependencyError("capture step", err)
 	}
@@ -349,7 +349,7 @@ func forkSnapshotInTx(ctx context.Context, tx *sql.Tx, step ForkStep, doc forkPr
 		if hasAnchor || linkStatus != "failed" || doc.ChildCount != 0 || (step.State.Phase != "compensating" && step.State.Phase != "failed") {
 			return nil, fmt.Errorf("%w: fork lacks its completed capture publication", errs.ErrManualRecovery)
 		}
-		childState, err := workflow.NewInTx(tx).GetScopedState(ctx, "tenant", request.TenantID, child.ID)
+		childState, err := workflow.NewRepositoryInTx(tx).GetScopedState(ctx, "tenant", request.TenantID, child.ID)
 		if err != nil {
 			return nil, err
 		}
@@ -372,7 +372,7 @@ func forkSnapshotInTx(ctx context.Context, tx *sql.Tx, step ForkStep, doc forkPr
 }
 
 type forkAdmission struct {
-	admissionGate workflow.AdmissionGate
+	admissionGate *workflow.AdmissionGate
 	proofs        machine.SnapshotProofs
 	capacity      ProvisionCapacity
 	credentials   *store.CredentialStore
@@ -396,7 +396,7 @@ func (admission *forkAdmission) AdmitResource(ctx context.Context, tx *sql.Tx, r
 	if admission.Input.Source == nil || kind != "capture" {
 		return fmt.Errorf("%w: fork capture dependency changed", errs.ErrConflict)
 	}
-	source, err := machine.LoadResourceStepInTx(ctx, tx, admission.Input.Source.OperationID)
+	source, err := machine.LoadResourceStep(ctx, tx, admission.Input.Source.OperationID)
 	if err != nil {
 		return err
 	}

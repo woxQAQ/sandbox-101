@@ -49,13 +49,13 @@ type SupplyStep struct {
 	State       SupplyState
 }
 
-type SupplyCleanupRequest struct {
+type CleanupRequest struct {
 	OperationID string `json:"operation_id"`
 }
 
-type SupplyCleanupInput struct {
+type CleanupInput struct {
 	RequestTenantID string                  `json:"request_tenant_id"`
-	Request         SupplyCleanupRequest    `json:"request"`
+	Request         CleanupRequest          `json:"request"`
 	Original        SupplyStep              `json:"original"`
 	Source          machine.ResourceStep    `json:"source"`
 	Pool            *PoolReservation        `json:"pool,omitempty"`
@@ -63,12 +63,12 @@ type SupplyCleanupInput struct {
 	CaptureFailures []workflow.StepInputRef `json:"capture_failures,omitempty"`
 }
 
-type SupplyCleanupStep struct {
+type CleanupStep struct {
 	OperationID string
 	Hash        string
 	Status      string
 	Phase       string
-	Input       SupplyCleanupInput
+	Input       CleanupInput
 }
 
 func supplyTime(t time.Time) string {
@@ -165,8 +165,8 @@ func LoadSupply(ctx context.Context, database store.DBTX, id string) (SupplyStep
 	return step, nil
 }
 
-func LoadSupplyCleanup(ctx context.Context, database store.DBTX, id string) (SupplyCleanupStep, error) {
-	step := SupplyCleanupStep{
+func LoadCleanup(ctx context.Context, database store.DBTX, id string) (CleanupStep, error) {
+	step := CleanupStep{
 		OperationID: id,
 	}
 	record, err := dbgen.New(database).GetStep(ctx, dbgen.GetStepParams{

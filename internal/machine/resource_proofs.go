@@ -99,6 +99,7 @@ func ValidateResourceStep(stateDirectory string, step ResourceStep) error {
 	return nil
 }
 
+// InstanceInspector observes the live host runtime state of an exact VM instance.
 type InstanceInspector interface {
 	// Inspect observes the identified instance and reports uncertainty as an error.
 	Inspect(ctx context.Context, resource loomtypes.Resource) (loomtypes.Observation, error)
@@ -119,40 +120,31 @@ func InspectStoppedGenerations(ctx context.Context, inspector InstanceInspector,
 
 // LoadReadyInstance verifies the provision witness and current VM ownership for data admission.
 func LoadReadyInstance(ctx context.Context, db *sql.Tx, sourceOperation, instance string) (ResourceStep, error) {
-	source, err := LoadResourceStepInTx(ctx, db, sourceOperation)
+	source, err := LoadResourceStep(ctx, db, sourceOperation)
 	if err != nil {
 		return source, err
 	}
-	vm, current, owner, err := LoadVMInTx(ctx, db, source)
+	current, err := LoadVM(ctx, db, source)
 	if err != nil {
 		return source, err
 	}
-	if instance == "" || source.Status != "succeeded" || source.State.Witness != instance || current != instance || owner != "" || !vm.Verified || !vm.AgentReady || vm.Deleting {
+	vm := current.Record
+	if instance == "" || source.Status != "succeeded" || source.State.Witness != instance || current.Instance != instance || current.Owner != "" || !vm.Verified || !vm.AgentReady || vm.Deleting {
 		return source, fmt.Errorf("%w: sandbox instance is not verified ready", errs.ErrConflict)
 	}
 	return source, nil
 }
 
-func LoadVM(ctx context.Context, db store.TransactionalDB, step ResourceStep) (VMRecord, string, string, error) {
+// LoadVM reads current VM ownership and verifies its candidate resource still matches step.
+func LoadVM(ctx context.Context, db store.DBTX, step ResourceStep) (CurrentOwnership, error) {
 	current, err := LoadOwnership(ctx, db, step.Candidate)
-	return verifyVM(step, current, err)
-}
-
-func LoadVMInTx(ctx context.Context, tx *sql.Tx, step ResourceStep) (VMRecord, string, string, error) {
-	current, err := LoadOwnershipInTx(ctx, tx, step.Candidate)
-	return verifyVM(step, current, err)
-}
-
-func verifyVM(step ResourceStep, current CurrentOwnership, err error) (VMRecord, string, string, error) {
-	var record VMRecord
 	if err != nil {
-		return record, "", "", err
+		return CurrentOwnership{}, err
 	}
-	record = current.Record
-	if !reflect.DeepEqual(record.Resource, step.Input.Resource) {
-		return record, "", "", fmt.Errorf("VM candidate resource changed")
+	if !reflect.DeepEqual(current.Record.Resource, step.Input.Resource) {
+		return CurrentOwnership{}, fmt.Errorf("VM candidate resource changed")
 	}
-	return record, current.Instance, current.Owner, nil
+	return current, nil
 }
 
 func ExpectedCurrentInstance(step ResourceStep, current string) bool {

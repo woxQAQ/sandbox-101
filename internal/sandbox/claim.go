@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"reflect"
 
 	"github.com/woxQAQ/haven/internal/auth"
@@ -77,7 +76,7 @@ func (sb *Sandboxes) AdmitClaim(ctx context.Context, principal auth.Principal, k
 	}
 	var spec ProvisionSpec
 	var request ProvisionRequest
-	var restore *snapshotAdmission
+	var restore *SnapshotAdmission
 	if snapshotClaim {
 		verifiedSource, err := sb.snapshotProofs.LoadPublishedRestoreSource(ctx, sb.store.Database, principal.TenantID, command.SnapshotID)
 		if err != nil {
@@ -104,7 +103,7 @@ func (sb *Sandboxes) AdmitClaim(ctx context.Context, principal auth.Principal, k
 		if !reflect.DeepEqual(currentImage, frozenImage) {
 			return empty, fmt.Errorf("%w: clone image publication changed", errs.ErrConflict)
 		}
-		if err = image.VerifyFiles(currentImage, filepath.Join(sb.store.Directory, "images", currentImage.Digest[7:])); err != nil {
+		if err = image.VerifyManifestFiles(currentImage, sb.store.Directory); err != nil {
 			return empty, err
 		}
 		spec = ProvisionSpec{
@@ -162,7 +161,7 @@ func (sb *Sandboxes) AdmitClaim(ctx context.Context, principal auth.Principal, k
 		if err != nil {
 			return empty, err
 		}
-		if err = image.VerifyFiles(manifest, filepath.Join(sb.store.Directory, "images", manifest.Digest[7:])); err != nil {
+		if err = image.VerifyManifestFiles(manifest, sb.store.Directory); err != nil {
 			return empty, err
 		}
 		request = ProvisionRequest{

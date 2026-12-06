@@ -7,10 +7,10 @@ import (
 	"time"
 
 	"github.com/woxQAQ/haven/internal/auth"
-	"github.com/woxQAQ/haven/internal/egress"
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
+	"github.com/woxQAQ/haven/types"
 )
 
 func TestHavenNoneMaintenancePreservesWorkloadConnections(t *testing.T) {
@@ -18,7 +18,7 @@ func TestHavenNoneMaintenancePreservesWorkloadConnections(t *testing.T) {
 	service, _, guest, manager := testapp.SandboxFixture(t)
 	claim := (testfixture.SandboxClaims{
 		App: service,
-	}).Claim(t, "claim", nil, egress.Policy{
+	}).Claim(t, "claim", nil, types.Policy{
 		Mode: "none",
 	})
 	principal := auth.Principal{
@@ -79,7 +79,7 @@ func TestHavenBindingMaintenanceRetainsDiagnosticWithoutChangingOperation(t *tes
 	service, _, _, manager := testapp.SandboxFixture(t)
 	claim := (testfixture.SandboxClaims{
 		App: service,
-	}).Claim(t, "binding-diagnostic", nil, egress.Policy{
+	}).Claim(t, "binding-diagnostic", nil, types.Policy{
 		Mode: "none",
 	})
 	failure := errors.New("fixture cannot revoke residual binding")
@@ -118,7 +118,7 @@ func TestHavenRestartRebindDoesNotRenewLease(t *testing.T) {
 	}
 	claim := (testfixture.SandboxClaims{
 		App: service,
-	}).Claim(t, "claim", nil, egress.Policy{
+	}).Claim(t, "claim", nil, types.Policy{
 		Mode: "proxy",
 		AllowedHosts: []string{
 			"unused.invalid",

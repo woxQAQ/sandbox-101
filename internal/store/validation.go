@@ -53,13 +53,13 @@ func (state *State) Directory() string {
 	return state.directory
 }
 
-// ManualRecovery reports whether the store was opened in the operator
-// acknowledged backup-rollback mode that blocks all new effects.
 // Credentials exposes the private credential store rooted in this state.
 func (state *State) Credentials() *CredentialStore {
 	return state.credentials
 }
 
+// ManualRecovery reports whether the store was opened in the operator
+// acknowledged backup-rollback mode that blocks all new effects.
 func (state *State) ManualRecovery() bool {
 	return state.manualRecovery
 }

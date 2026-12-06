@@ -21,7 +21,7 @@ type Reconciler struct {
 func newReconciler(app *App) *Reconciler {
 	return &Reconciler{
 		app:        app,
-		operations: workflow.New(app.State.Database()),
+		operations: workflow.NewRepository(app.State.Database()),
 	}
 }
 
@@ -38,9 +38,9 @@ func (r *Reconciler) Dispatch(operationID string) error {
 	return nil
 }
 
-// Route executes one step routing cycle for operationID directly from its
+// route executes one step routing cycle for operationID directly from its
 // unfinished step kinds. It is bound into the shared workflow.Dispatcher.
-func (r *Reconciler) Route(operationID string) error {
+func (r *Reconciler) route(operationID string) error {
 	steps, err := r.operations.ListUnfinishedStepKinds(r.app.Runtime.Dispatcher.Context(), operationID)
 	if err != nil {
 		return err

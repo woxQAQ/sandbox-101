@@ -223,7 +223,7 @@ func TestHavenHTTPContractAndIdempotency(t *testing.T) {
 
 func requireFailure(t *testing.T, payload []byte, code, message string) {
 	t.Helper()
-	var failure types.ApiError
+	var failure types.APIError
 	if err := json.Unmarshal(payload, &failure); err != nil {
 		t.Fatal(err)
 	}

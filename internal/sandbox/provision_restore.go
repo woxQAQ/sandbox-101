@@ -24,7 +24,7 @@ func (p *Provisioner) AdmitRestore(ctx context.Context, request machine.RestoreR
 		return empty, fmt.Errorf("%w: restore requires scoped snapshot, stopped instance, stop proof and key", errs.ErrInvalid)
 	}
 	operationRequest := machine.NewProvisionOperationRequest(request, nil)
-	if existing, found, err := workflow.New(p.store.Database).FindByIdempotencyKey(ctx, workflow.Scope{
+	if existing, found, err := workflow.NewRepository(p.store.Database).FindByIdempotencyKey(ctx, workflow.Scope{
 		Kind: "tenant",
 		ID:   request.TenantID,
 	}, request.Key, operationRequest); found || err != nil {
@@ -42,7 +42,7 @@ func (p *Provisioner) AdmitRestore(ctx context.Context, request machine.RestoreR
 
 // Rollback reaches this admission only when its frozen restore child is absent.
 // A direct restore has already checked replay before loading its trusted source.
-func (p *Provisioner) admitRestore(ctx context.Context, request machine.RestoreRequest, restore *snapshotAdmission, parent *LifecycleAdmission) (workflow.State, error) {
+func (p *Provisioner) admitRestore(ctx context.Context, request machine.RestoreRequest, restore *SnapshotAdmission, parent *lifecycleAdmission) (workflow.State, error) {
 	var empty workflow.State
 	source := restore.source
 	if source.Snapshot.ID != request.SnapshotID || source.Snapshot.TenantID != request.TenantID || source.Snapshot.Manifest == nil {
@@ -55,7 +55,7 @@ func (p *Provisioner) admitRestore(ctx context.Context, request machine.RestoreR
 	if err != nil {
 		return empty, err
 	}
-	if err = image.VerifyFiles(manifest, filepath.Join(p.store.Directory, "images", manifest.Digest[7:])); err != nil {
+	if err = image.VerifyManifestFiles(manifest, p.store.Directory); err != nil {
 		return empty, err
 	}
 	free, err := fsutil.FreeBytes(p.store.Directory)
@@ -69,7 +69,7 @@ func (p *Provisioner) admitRestore(ctx context.Context, request machine.RestoreR
 	)
 	if err = store.WithWriteTxIf(ctx, p.store.Database, p.admissionGate.Check, func(tx *sql.Tx) error {
 		operationRequest := machine.NewProvisionOperationRequest(request, nil)
-		if existing, found, err := workflow.NewInTx(tx).FindByIdempotencyKey(ctx, workflow.Scope{
+		if existing, found, err := workflow.NewRepositoryInTx(tx).FindByIdempotencyKey(ctx, workflow.Scope{
 			Kind: "tenant",
 			ID:   request.TenantID,
 		}, request.Key, operationRequest); found || err != nil {
@@ -100,7 +100,7 @@ func (p *Provisioner) admitRestore(ctx context.Context, request machine.RestoreR
 		if (destination.State != "provisioning" && (parent == nil || parent.Input.Command.Action != "rollback" || destination.State != "running")) || destination.Instance != request.ExpectedInstance {
 			return fmt.Errorf("restore requires original undelivered stopped sandbox")
 		}
-		prior, err := machine.LoadResourceStepInTx(ctx, tx, destination.SourceOperation)
+		prior, err := machine.LoadResourceStep(ctx, tx, destination.SourceOperation)
 		if err != nil {
 			return err
 		}
@@ -117,15 +117,11 @@ func (p *Provisioner) admitRestore(ctx context.Context, request machine.RestoreR
 		if stopped.Status != "succeeded" || stopped.Phase != "complete" || stopped.Input.SourceOperation != prior.OperationID || stopped.Input.SourceHash != prior.Hash || stopped.Input.Request.ExpectedInstance != request.ExpectedInstance || stopped.Input.Request.TenantID != request.TenantID || stopped.Input.Request.SandboxID != destination.ID {
 			return fmt.Errorf("restore stop proof differs from current generation")
 		}
-		currentMachine, current, owner, err := machine.LoadVMInTx(ctx, tx, prior)
+		currentOwnership, err := machine.LoadVM(ctx, tx, prior)
 		if err != nil {
 			return err
 		}
-
-		currentOwnership, err := machine.LoadOwnershipInTx(ctx, tx, prior.Candidate)
-		if err != nil {
-			return err
-		}
+		currentMachine, current, owner := currentOwnership.Record, currentOwnership.Instance, currentOwnership.Owner
 		if owner != "" || currentOwnership.State != "stopped" || current != request.ExpectedInstance || current != prior.State.Witness || !currentMachine.Verified || currentMachine.AgentReady || currentMachine.Deleting {
 			return fmt.Errorf("restore current stopped ownership changed")
 		}
@@ -220,7 +216,7 @@ func (p *Provisioner) admitRestore(ctx context.Context, request machine.RestoreR
 		destination.OperationID = admitted.ID
 		destination.SourceOperation = admitted.ID
 		destination.Instance = ""
-		if err = workflow.NewInTx(tx).RecordAdmission(ctx, workflow.Admission{
+		if err = workflow.NewRepositoryInTx(tx).RecordAdmission(ctx, workflow.Admission{
 			ID:        admitted.ID,
 			ScopeKind: "tenant",
 			ScopeID:   request.TenantID,
@@ -230,7 +226,7 @@ func (p *Provisioner) admitRestore(ctx context.Context, request machine.RestoreR
 		}); err != nil {
 			return err
 		}
-		if err = AdmitProvisionIntent(ctx, tx, ProvisionIntent{
+		if err = admitProvisionIntent(ctx, tx, provisionIntent{
 			OperationID:      admitted.ID,
 			Action:           "restore",
 			ExpectedInstance: request.ExpectedInstance,

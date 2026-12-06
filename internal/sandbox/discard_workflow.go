@@ -310,8 +310,8 @@ func (vr *VMReclamation) completeDiscard(step DiscardStep) error {
 		if err = machine.DeleteStopped(vr.ctx, tx, source.Candidate, input.CurrentInstance, step.OperationID); err != nil {
 			return err
 		}
-		operations := workflow.NewInTx(tx)
-		if err = machine.RetireDeletionReceipt(vr.ctx, tx, source.Input.Resource.Dir, step.OperationID, "discard"); err != nil {
+		operations := workflow.NewRepositoryInTx(tx)
+		if err = machine.ClearDeletionClaim(vr.ctx, tx, step.OperationID, "discard", source.Input.Resource.Dir); err != nil {
 			return err
 		}
 		if err = machine.CompleteTransferredCleanup(vr.ctx, tx, "blocked:"+source.OperationID, source.OperationID); err != nil {
@@ -333,7 +333,7 @@ func (vr *VMReclamation) completeDiscard(step DiscardStep) error {
 				Key:             charge.key,
 				SourceOperation: charge.operation,
 			}
-			count, err := CountCostHolders(vr.ctx, tx, cost)
+			count, err := countCostHolders(vr.ctx, tx, cost)
 			if err != nil || count != 0 {
 				return fmt.Errorf("discard cost custody changed: %v", err)
 			}

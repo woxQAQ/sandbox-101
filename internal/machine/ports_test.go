@@ -26,5 +26,5 @@ func TestSnapshotDeletionRequiresExternalUsers(t *testing.T) {
 	machine.NewSnapshotDeletion(state, machine.SnapshotDeletionDependencies{
 		Lifetime:   lifetime,
 		Dispatcher: dispatcher,
-	}, nil)
+	}, machine.SnapshotDeletionOptions{})
 }

@@ -12,11 +12,18 @@ import (
 	"github.com/woxQAQ/haven/internal/workflow"
 )
 
+// DirectBackend provides instance inspection and host network link control for direct egress policy retirement.
+// Implementations that support direct mode also satisfy loomtypes.NetworkPolicyBackend.
 type DirectBackend interface {
 	InstanceInspector
 
 	// SetNetworkEnabled sets the host network link state for the identified instance.
 	SetNetworkEnabled(ctx context.Context, resource loomtypes.Resource, enabled bool) error
+}
+
+// DirectPoliciesOptions configures optional test fault injection for DirectPolicies.
+type DirectPoliciesOptions struct {
+	Fault func(string) error
 }
 
 // DirectPolicies binds teardown to the original activation and instance. The
@@ -36,13 +43,13 @@ type DirectPoliciesDependencies struct {
 	Backend            DirectBackend
 }
 
-func NewDirectPolicies(state *store.State, dependencies DirectPoliciesDependencies, fault func(string) error) *DirectPolicies {
+func NewDirectPolicies(state *store.State, dependencies DirectPoliciesDependencies, options DirectPoliciesOptions) *DirectPolicies {
 	return &DirectPolicies{
 		store:              state.Handle(),
 		sandboxConfigLocks: dependencies.SandboxConfigLocks,
 		snapshots:          dependencies.Snapshots,
 		backend:            dependencies.Backend,
-		faultPoint:         fault,
+		faultPoint:         options.Fault,
 	}
 }
 

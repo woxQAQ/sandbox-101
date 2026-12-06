@@ -88,7 +88,7 @@ func (state *State) backup(ctx context.Context, destination string) (BackupPoint
 	}
 	// Committed token identities must pair with their credential files before
 	// the backup can claim re-deliverable sandbox credentials.
-	if err = verifyCredentialPairs(ctx, state.db.DB, state.credentials); err != nil {
+	if err = verifyCredentialPairs(ctx, state.db.db, state.credentials); err != nil {
 		return point, err
 	}
 	files, err := copyCredentialMaterial(ctx, state.credentials, destination)

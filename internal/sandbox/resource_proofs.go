@@ -18,7 +18,7 @@ type ResourceProofs struct {
 	snapshots machine.SnapshotProofs
 }
 
-func NewResourceProofs(snapshots machine.SnapshotProofs) ResourceProofs {
+func newResourceProofs(snapshots machine.SnapshotProofs) ResourceProofs {
 	return ResourceProofs{
 		snapshots: snapshots,
 	}
@@ -46,7 +46,7 @@ func (proofs ResourceProofs) GenerationHistoryAt(ctx context.Context, tx *sql.Tx
 			return nil, fmt.Errorf("cyclic or duplicate generation history")
 		}
 		seen[reference.OperationID] = true
-		prior, err := machine.LoadResourceStepInTx(ctx, tx, reference.OperationID)
+		prior, err := machine.LoadResourceStep(ctx, tx, reference.OperationID)
 		if err != nil {
 			return nil, err
 		}
@@ -122,13 +122,14 @@ func (proofs ResourceProofs) RetireVMPolicy(ctx context.Context, tx *sql.Tx, gen
 		return err
 	}
 	vmID := generations[0].Candidate
-	instance, operationID, err := machine.PolicyOwner(ctx, tx, vmID)
+	witness, err := machine.LoadPolicyWitness(ctx, tx, vmID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
+	instance, operationID := witness.Instance, witness.OperationID
 	activation, err := LoadActivation(ctx, tx, operationID)
 	if err != nil {
 		return err

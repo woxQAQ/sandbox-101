@@ -17,6 +17,7 @@ import (
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
+	"github.com/woxQAQ/haven/internal/workflow"
 )
 
 func TestHavenPublishedRawCleanupRequiresTransfer(t *testing.T) {
@@ -141,10 +142,8 @@ func TestHavenPublishedRawCleanupRecovery(t *testing.T) {
 			if err = service.Reconcile.ResumePending(); err != nil {
 				t.Fatal(err)
 			}
-			awaitRawCleanup(t, service, operation.ID)
-			if _, err = os.Lstat(capture.State.Boundary.Path); !os.IsNotExist(err) {
-				t.Fatal(err)
-			}
+			step := awaitRawCleanup(t, service, operation.ID)
+			requireRetiredRawCleanup(t, service, capture, step)
 		})
 	}
 }
@@ -175,7 +174,26 @@ func TestHavenPublishedRawCleanupRejectsUnknown(t *testing.T) {
 	if err = service.Reconcile.ResumePending(); err != nil {
 		t.Fatal(err)
 	}
-	awaitRawCleanup(t, service, operation.ID)
+	step := awaitRawCleanup(t, service, operation.ID)
+	requireRetiredRawCleanup(t, service, capture, step)
+}
+
+func requireRetiredRawCleanup(t *testing.T, service *application.App, capture machine.CaptureStep, step sandbox.CaptureCleanupStep) {
+	t.Helper()
+	if step.Status != "succeeded" {
+		t.Fatal("raw cleanup did not succeed", step)
+	}
+	if _, err := os.Lstat(capture.State.Boundary.Path); !os.IsNotExist(err) {
+		t.Fatal("raw output retained", err)
+	}
+	var status string
+	if err := service.State.Database().QueryRow("SELECT cleanup_status FROM operation_steps WHERE cleanup_id=?", "capture:"+capture.OperationID).Scan(&status); err != nil || status != "done" {
+		t.Fatal("raw cleanup responsibility was not retired", status, err)
+	}
+	var slots, storage, vms, raw int
+	if err := service.State.Database().QueryRow("SELECT (SELECT SUM(sandbox_slots) FROM quota_resources),(SELECT SUM(storage_mib) FROM quota_resources),(SELECT COUNT(*) FROM vms),(SELECT COUNT(*) FROM operation_steps WHERE step_key='capture' AND source_vm_id<>'' AND cleanup_status<>'done')+(SELECT COUNT(*) FROM operation_steps WHERE step_key='capture' AND image_digest<>'' AND cleanup_status<>'done')").Scan(&slots, &storage, &vms, &raw); err != nil || slots != 1 || storage != 256 || vms != 1 || raw != 0 {
+		t.Fatal("post-cleanup custody or quota diverged", slots, storage, vms, raw, err)
+	}
 }
 
 func rawCleanupFixture(t *testing.T, fault func(string) error) (*application.App, *testfixture.ColdRuntime, machine.CaptureStep, sandbox.CaptureCleanupRequest) {
@@ -213,7 +231,7 @@ func awaitRawCleanup(t *testing.T, service *application.App, id string) sandbox.
 		if err != nil {
 			t.Fatal(err)
 		}
-		if testutil.Terminal(step.Status) {
+		if workflow.IsTerminal(step.Status) {
 			return step
 		}
 		reason := service.Workers.State(id).Err

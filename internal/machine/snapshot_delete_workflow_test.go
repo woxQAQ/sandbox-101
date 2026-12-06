@@ -50,7 +50,7 @@ func TestHavenSnapshotDeleteAtomicRetirement(t *testing.T) {
 				}
 				operation := admitSnapshotDeleteFixture(t, fixture)
 				step := awaitSnapshotDelete(t, service, operation.ID)
-				if testutil.Terminal(step.Status) || step.Phase != "files_removed" {
+				if workflow.IsTerminal(step.Status) || step.Phase != "files_removed" {
 					t.Fatal("snapshot retirement denial committed", step.Phase)
 				}
 				snapshotDeleteCost(t, fixture, 192, 1)
@@ -97,7 +97,7 @@ func TestHavenSnapshotDeleteBackingRetirement(t *testing.T) {
 				t.Fatal(err)
 			}
 			step := testutil.AwaitColdWorker(t, service, release.ID)
-			if testutil.Terminal(step.Status) || step.State.Phase != "files_removed" {
+			if workflow.IsTerminal(step.Status) || step.State.Phase != "files_removed" {
 				t.Fatal("backing fee denial partially retired VM", step.State)
 			}
 			snapshotDeleteCost(t, fixture, 192, 0)
@@ -186,7 +186,7 @@ func TestHavenSnapshotDeleteRetainsUncertainObjects(t *testing.T) {
 				}
 			}
 			operation := admitSnapshotDeleteFixture(t, fixture)
-			if step := awaitSnapshotDelete(t, service, operation.ID); testutil.Terminal(step.Status) {
+			if step := awaitSnapshotDelete(t, service, operation.ID); workflow.IsTerminal(step.Status) {
 				t.Fatal("uncertain snapshot retired", step.Phase)
 			}
 			snapshotDeleteCost(t, fixture, 192, 1)
@@ -272,7 +272,7 @@ func TestHavenSnapshotDeleteUnlinkedReader(t *testing.T) {
 		t.Fatal(err)
 	}
 	fixture.Service = testapp.ReopenCloneService(t, service, fixture.Backend)
-	if pending := awaitSnapshotDelete(t, fixture.Service, operation.ID); testutil.Terminal(pending.Status) {
+	if pending := awaitSnapshotDelete(t, fixture.Service, operation.ID); workflow.IsTerminal(pending.Status) {
 		t.Fatal("unlinked reader was treated as reclaimed")
 	}
 	snapshotDeleteCost(t, fixture, 192, 1)
@@ -355,11 +355,11 @@ func TestHavenSnapshotDelete(t *testing.T) {
 			if err != nil || !reflect.DeepEqual(after, original) {
 				t.Fatal("snapshot delete changed original capture result", err)
 			}
-			replay, err := service.SnapshotDeletion.AdmitSnapshotDelete(context.Background(), machine.SnapshotDeleteRequest{
+			replay, err := service.SnapshotDeletion.Admit(context.Background(), machine.SnapshotDeleteRequest{
 				TenantID:   "tenant",
 				Key:        "delete-snapshot",
 				SnapshotID: fixture.Capture.Result.SnapshotID,
-			})
+			}, nil)
 			if err != nil || replay.ID != acceptedOperation.ID || replay.Status != "succeeded" {
 				t.Fatal("snapshot delete same-key replay changed", replay, err)
 			}
@@ -464,7 +464,7 @@ func awaitSnapshotDelete(t *testing.T, service *application.App, id string) mach
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !active && (seen || testutil.Terminal(step.Status)) {
+		if !active && (seen || workflow.IsTerminal(step.Status)) {
 			return step
 		}
 		if time.Now().After(deadline) {
@@ -484,11 +484,11 @@ func snapshotDeleteCost(t *testing.T, fixture *snapshotDeletionFixture, want, ow
 
 func admitSnapshotDeleteFixture(t *testing.T, fixture *snapshotDeletionFixture) workflow.State {
 	t.Helper()
-	acceptedOperation, err := fixture.Service.SnapshotDeletion.AdmitSnapshotDelete(context.Background(), machine.SnapshotDeleteRequest{
+	acceptedOperation, err := fixture.Service.SnapshotDeletion.Admit(context.Background(), machine.SnapshotDeleteRequest{
 		TenantID:   "tenant",
 		Key:        "delete-snapshot",
 		SnapshotID: fixture.Capture.Result.SnapshotID,
-	})
+	}, nil)
 	if err != nil && !errors.Is(err, errs.ErrInterrupted) {
 		t.Fatal(err)
 	}

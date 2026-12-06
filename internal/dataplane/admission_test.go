@@ -10,7 +10,6 @@ import (
 
 	"github.com/woxQAQ/haven/internal/auth"
 	"github.com/woxQAQ/haven/internal/dataplane"
-	"github.com/woxQAQ/haven/internal/egress"
 	"github.com/woxQAQ/haven/internal/errs"
 	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
 	"github.com/woxQAQ/haven/internal/sandbox"
@@ -19,6 +18,7 @@ import (
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
 	"github.com/woxQAQ/haven/internal/workflow"
+	"github.com/woxQAQ/haven/types"
 )
 
 func TestHavenDataReadinessRenewsWithoutRenewingAttachedStreams(t *testing.T) {
@@ -33,9 +33,9 @@ func TestHavenDataReadinessRenewsWithoutRenewingAttachedStreams(t *testing.T) {
 		Action:     "claim",
 		Image:      testfixture.ColdImage,
 		Shape:      testfixture.ColdShape,
-		TTLSeconds: 60,
+		TTLSeconds: 1,
 		AutoRenew:  true,
-		Policy: egress.Policy{
+		Policy: types.Policy{
 			Mode: "none",
 		},
 	})
@@ -86,19 +86,35 @@ func TestHavenDataReadinessRenewsWithoutRenewingAttachedStreams(t *testing.T) {
 	if err != nil || !attached.Deadline.Equal(connected.Deadline) {
 		t.Fatal("downstream handoff renewed the original upstream lease", attached.Deadline, err)
 	}
-	// Keep both endpoints registered across multiple enforcement intervals.
+	// Extend the lease in SQLite without disturbing the enforcement timer that
+	// was armed from connected.Deadline (~1s). Waiting past connected.Deadline
+	// guarantees enforceLease actually wakes, runs finalAdmission, keeps both
+	// valid endpoints open, and does not renew the lease itself.
+	if _, err = service.CommandAdmission.Execute(ctx, principal, "renew-for-enforcement", workflow.Intent{
+		Action:     "renew",
+		SandboxID:  id,
+		TTLSeconds: 60,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	renewed, err := service.Catalog.Get(ctx, principal, id)
+	if err != nil || !renewed.Deadline.After(connected.Deadline) {
+		t.Fatal("explicit renew did not advance lease deadline", renewed.Deadline, connected.Deadline, err)
+	}
+	waitPastFirstCheck := max(time.Until(connected.Deadline)+150*time.Millisecond, 150*time.Millisecond)
+	type doneSignal interface{ Done() <-chan struct{} }
 	select {
-	case <-upstream.(*dataplane.Connection).Done():
+	case <-upstream.(doneSignal).Done():
 		t.Fatal("valid upstream was revoked during lease enforcement")
-	case <-downstream.(*dataplane.Connection).Done():
+	case <-downstream.(doneSignal).Done():
 		t.Fatal("valid downstream was revoked during lease enforcement")
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
-	case <-time.After(350 * time.Millisecond):
+	case <-time.After(waitPastFirstCheck):
 	}
 	observed, err := service.Catalog.Get(ctx, principal, id)
-	if err != nil || !observed.Deadline.Equal(connected.Deadline) {
-		t.Fatal("an attached stream renewed its lease during enforcement", observed.Deadline, err)
+	if err != nil || !observed.Deadline.Equal(renewed.Deadline) {
+		t.Fatal("an attached stream renewed its lease during enforcement", observed.Deadline, renewed.Deadline, err)
 	}
 }
 
@@ -110,7 +126,7 @@ func TestHavenDownstreamHandoffRetainsOriginalConfiguration(t *testing.T) {
 	}
 	acceptedRecord := (testfixture.SandboxClaims{
 		App: service,
-	}).Claim(t, "handoff", nil, egress.Policy{
+	}).Claim(t, "handoff", nil, types.Policy{
 		Mode: "none",
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -125,7 +141,7 @@ func TestHavenDownstreamHandoffRetainsOriginalConfiguration(t *testing.T) {
 	if _, err = service.CommandAdmission.Execute(ctx, principal, "handoff-new-configuration", workflow.Intent{
 		Action:    "configure",
 		SandboxID: acceptedRecord.Result.SandboxID,
-		Policy: egress.Policy{
+		Policy: types.Policy{
 			Mode: "none",
 		},
 		Env: map[string]string{
@@ -166,7 +182,7 @@ func TestHavenDataAdmissionRepeatsFinalGuard(t *testing.T) {
 			}
 			claim := (testfixture.SandboxClaims{
 				App: service,
-			}).Claim(t, "claim", nil, egress.Policy{
+			}).Claim(t, "claim", nil, types.Policy{
 				Mode: "none",
 			})
 			testutil.WaitFixtureWorker(t, service, claim.ID)
@@ -206,7 +222,7 @@ func TestHavenDataAdmissionRepeatsFinalGuard(t *testing.T) {
 					Env: map[string]string{
 						"REVISION": "new",
 					},
-					Policy: egress.Policy{
+					Policy: types.Policy{
 						Mode: "none",
 					},
 				}); err != nil {

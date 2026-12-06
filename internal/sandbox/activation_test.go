@@ -2,6 +2,7 @@ package sandbox_test
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
@@ -9,13 +10,14 @@ import (
 
 	"github.com/woxQAQ/haven/internal/application"
 	"github.com/woxQAQ/haven/internal/auth"
-	"github.com/woxQAQ/haven/internal/egress"
+	"github.com/woxQAQ/haven/internal/errs"
 	sandboxpkg "github.com/woxQAQ/haven/internal/sandbox"
 	"github.com/woxQAQ/haven/internal/store"
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
 	"github.com/woxQAQ/haven/internal/workflow"
+	"github.com/woxQAQ/haven/types"
 )
 
 func TestHavenResumeActivationHandoffRejectsSQL(t *testing.T) {
@@ -33,7 +35,7 @@ func TestHavenResumeActivationHandoffRejectsSQL(t *testing.T) {
 			}
 			claim := (testfixture.SandboxClaims{
 				App: service,
-			}).Claim(t, "claim", nil, egress.Policy{
+			}).Claim(t, "claim", nil, types.Policy{
 				Mode: "none",
 			})
 			paused, err := service.CommandAdmission.Execute(ctx, principal, "pause", workflow.Intent{
@@ -124,7 +126,7 @@ func TestHavenSecretRestart(t *testing.T) {
 	}
 	acceptedOperation := (testfixture.SandboxClaims{
 		App: service,
-	}).VersionedClaim(t, "secret-claim", env, entries, egress.Policy{
+	}).VersionedClaim(t, "secret-claim", env, entries, types.Policy{
 		Mode: "proxy",
 	})
 	if len(guest.Activations) != 1 || guest.Activations[0].Env["TOKEN"] != "placeholder" || guest.Activations[0].Env["VISIBLE"] != "guest-ok" {
@@ -177,18 +179,22 @@ func TestHavenSecretRestart(t *testing.T) {
 	}, acceptedOperation.Result.SandboxID); err != nil {
 		t.Fatal("restart lost resolvable host credentials", err)
 	}
-	// A retry under the same key and version resumes the original configure.
-	configured, err := restarted.Sandboxes.AdmitConfigure(context.Background(), auth.Principal{
-		TenantID: "tenant",
-	}, "resupply", workflow.Intent{
+	if bound := manager.Binds[acceptedOperation.Result.SandboxID]["TOKEN"]; bound.Value != secret {
+		t.Fatalf("restart did not rebind original host secret: %+v", bound)
+	}
+	originalVersion := claimCredentialsVersion(t, restarted, acceptedOperation.Result.SandboxID)
+	resupplyIntent := workflow.Intent{
 		Action:             "configure",
 		SandboxID:          acceptedOperation.Result.SandboxID,
 		Env:                env,
-		CredentialsVersion: claimCredentialsVersion(t, restarted, acceptedOperation.Result.SandboxID),
-		Policy: egress.Policy{
+		CredentialsVersion: originalVersion,
+		Policy: types.Policy{
 			Mode: "proxy",
 		},
-	})
+	}
+	configured, err := restarted.Sandboxes.AdmitConfigure(context.Background(), auth.Principal{
+		TenantID: "tenant",
+	}, "resupply", resupplyIntent)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -197,16 +203,24 @@ func TestHavenSecretRestart(t *testing.T) {
 	}, configured.ID); err != nil {
 		t.Fatal(err)
 	}
+	// A retry under the same key and version replays the original configure.
+	replayed, err := restarted.Sandboxes.AdmitConfigure(context.Background(), auth.Principal{
+		TenantID: "tenant",
+	}, "resupply", resupplyIntent)
+	if err != nil || replayed.ID != configured.ID {
+		t.Fatalf("same-key configure retry returned %+v, %v; want replay of %q", replayed, err, configured.ID)
+	}
 	if _, err = restarted.Dataplane.AdmitData(ctx, auth.Principal{
 		TenantID: "tenant",
 	}, acceptedOperation.Result.SandboxID); err != nil {
 		t.Fatal(err)
 	}
-	// Switching to another credential version is a different request: the
-	// new configuration takes a fresh idempotency identity.
+	// Switching to another credential version is a different request: reusing
+	// the original key must conflict, and a fresh key binds the new secret.
+	const replacementSecret = "different-useless-value"
 	replacementVersion, err := restarted.State.Credentials().WriteSecretVersion("tenant", map[string]store.SecretEntry{
 		"TOKEN": {
-			Value: "different-useless-value",
+			Value: replacementSecret,
 			Hosts: []string{
 				"api.example.com",
 			},
@@ -217,17 +231,23 @@ func TestHavenSecretRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	configuredAgain, err := restarted.Sandboxes.AdmitConfigure(context.Background(), auth.Principal{
-		TenantID: "tenant",
-	}, "resupply-2", workflow.Intent{
+	replacementIntent := workflow.Intent{
 		Action:             "configure",
 		SandboxID:          acceptedOperation.Result.SandboxID,
 		Env:                env,
 		CredentialsVersion: replacementVersion,
-		Policy: egress.Policy{
+		Policy: types.Policy{
 			Mode: "proxy",
 		},
-	})
+	}
+	if _, err = restarted.Sandboxes.AdmitConfigure(context.Background(), auth.Principal{
+		TenantID: "tenant",
+	}, "resupply", replacementIntent); !errors.Is(err, errs.ErrConflict) {
+		t.Fatalf("different credential version under existing key returned %v, want ErrConflict", err)
+	}
+	configuredAgain, err := restarted.Sandboxes.AdmitConfigure(context.Background(), auth.Principal{
+		TenantID: "tenant",
+	}, "resupply-2", replacementIntent)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -236,8 +256,8 @@ func TestHavenSecretRestart(t *testing.T) {
 	}, configuredAgain.ID); err != nil {
 		t.Fatal(err)
 	}
-	if configuredAgain.ID == configured.ID {
-		t.Fatal("a different credential version reused the original configure identity")
+	if bound := manager.Binds[acceptedOperation.Result.SandboxID]["TOKEN"]; bound.Value != replacementSecret {
+		t.Fatalf("configure with replacement version did not bind new secret: %+v", bound)
 	}
 	if configured.Result.SandboxID != acceptedOperation.Result.SandboxID || configuredAgain.Result.SandboxID != acceptedOperation.Result.SandboxID {
 		t.Fatal("configuration changed sandbox identity")

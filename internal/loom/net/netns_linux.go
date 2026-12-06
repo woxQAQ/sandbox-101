@@ -16,20 +16,33 @@ import (
 
 const netnsRunDir = "/run/netns"
 
-// Names derives the deterministic namespace, host/peer veth names, and IPv4
-// addresses for a VM resource slot.
-func Names(r loomtypes.Resource) (ns, host, peer, mapped, hostIP, peerIP string) {
-	n := r.Slot * 2
-	return "sbe-" + r.NetworkToken,
-		fmt.Sprintf("sb%05dh", r.Slot),
-		"uplink",
-		fmt.Sprintf("10.200.%d.%d", r.Slot/256, r.Slot%256),
-		fmt.Sprintf("10.201.%d.%d", n/256, n%256+1),
-		fmt.Sprintf("10.201.%d.%d", n/256, n%256)
+// Endpoints holds the deterministic network namespace, link names, and IPv4
+// addresses derived for a VM resource slot.
+type Endpoints struct {
+	Namespace string
+	Host      string
+	Peer      string
+	Mapped    string
+	HostIP    string
+	PeerIP    string
 }
 
-// Alias returns the kernel link alias tying host/namespace interfaces to r.
-func Alias(r loomtypes.Resource) string {
+// Names derives the deterministic namespace, host/peer veth names, and IPv4
+// addresses for a VM resource slot.
+func Names(r loomtypes.Resource) Endpoints {
+	n := r.Slot * 2
+	return Endpoints{
+		Namespace: "sbe-" + r.NetworkToken,
+		Host:      fmt.Sprintf("sb%05dh", r.Slot),
+		Peer:      "uplink",
+		Mapped:    fmt.Sprintf("10.200.%d.%d", r.Slot/256, r.Slot%256),
+		HostIP:    fmt.Sprintf("10.201.%d.%d", n/256, n%256+1),
+		PeerIP:    fmt.Sprintf("10.201.%d.%d", n/256, n%256),
+	}
+}
+
+// alias returns the kernel link alias tying host/namespace interfaces to r.
+func alias(r loomtypes.Resource) string {
 	return "sandbox-engine:" + r.VMID + ":" + r.NetworkToken
 }
 
@@ -199,7 +212,7 @@ func createPersistentTap(name string, ownerUID uint32) error {
 // opens /dev/net/tun bound to tap0, and restores the original namespace before
 // returning the file descriptor for SCM_RIGHTS handoff to Cloud Hypervisor.
 func OpenTapInNamespace(r loomtypes.Resource) (*os.File, error) {
-	ns, _, _, _, _, _ := Names(r)
+	ns := Names(r).Namespace
 	var fd int
 	err := runInNetNS(netnsPath(ns), func() error {
 		var openErr error

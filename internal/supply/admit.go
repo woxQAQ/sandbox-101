@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
-	"path/filepath"
 	"reflect"
 	"time"
 
@@ -44,7 +43,7 @@ func (s *Supply) AdmitBuild(ctx context.Context, principal auth.Principal, key s
 	if command.CredentialsVersion != "" {
 		return empty, errs.InvalidInput("build does not accept credentials_version")
 	}
-	if s.opts.Guest == nil {
+	if s.guest == nil {
 		return empty, fmt.Errorf("%w: build requires guest effects", errs.ErrInvalid)
 	}
 	spec := sandbox.ProvisionSpec{
@@ -62,7 +61,7 @@ func (s *Supply) AdmitBuild(ctx context.Context, principal auth.Principal, key s
 	}); err != nil {
 		return empty, err
 	}
-	if err := s.opts.Backend.ValidateHostConfig(ctx, loomtypes.Config{
+	if err := s.backend.ValidateHostConfig(ctx, loomtypes.Config{
 		Image: spec.Image,
 		Shape: spec.Shape,
 	}); err != nil {
@@ -75,7 +74,7 @@ func (s *Supply) AdmitBuild(ctx context.Context, principal auth.Principal, key s
 	if err != nil {
 		return empty, err
 	}
-	if err = image.VerifyFiles(manifest, filepath.Join(s.store.Directory, "images", manifest.Digest[7:])); err != nil {
+	if err = image.VerifyManifestFiles(manifest, s.store.Directory); err != nil {
 		return empty, err
 	}
 	submitted := command
@@ -95,7 +94,7 @@ func (s *Supply) AdmitBuild(ctx context.Context, principal auth.Principal, key s
 		Spec:            spec,
 		SandboxID:       parent.Result.SandboxID,
 	}
-	link := &SupplyAdmission{
+	link := &supplyAdmission{
 		Parent:     parent,
 		Input:      input,
 		Submitted:  &submitted,
@@ -167,14 +166,14 @@ func (s *Supply) AdmitRefill(ctx context.Context, principal auth.Principal, key 
 		TenantID: principal.TenantID,
 	}, source)
 	config := spec.Config()
-	if err = s.opts.Backend.ValidateHostConfig(ctx, config); err != nil {
+	if err = s.backend.ValidateHostConfig(ctx, config); err != nil {
 		return empty, err
 	}
 	manifest, err := image.LoadManifest(ctx, s.store.Database, config.Image)
 	if err != nil {
 		return empty, err
 	}
-	if err = image.VerifyFiles(manifest, filepath.Join(s.store.Directory, "images", manifest.Digest[7:])); err != nil {
+	if err = image.VerifyManifestFiles(manifest, s.store.Directory); err != nil {
 		return empty, err
 	}
 	now := time.Now().UTC()
@@ -203,7 +202,7 @@ func (s *Supply) AdmitRefill(ctx context.Context, principal auth.Principal, key 
 		SandboxID:       parent.Result.SandboxID,
 		WarmTarget:      target.Target,
 	}
-	admission := &SupplyAdmission{
+	admission := &supplyAdmission{
 		Parent:     parent,
 		Input:      input,
 		CallerRole: workflow.CallerRole(principal),
@@ -276,7 +275,7 @@ func (s *Supply) publishBuild(ctx context.Context, tx *sql.Tx, step SupplyStep, 
 	if status != "succeeded" {
 		return workflow.Result{}, fmt.Errorf("build scratch retirement incomplete")
 	}
-	resource, err := machine.LoadResourceStepInTx(ctx, tx, released.ID)
+	resource, err := machine.LoadResourceStep(ctx, tx, released.ID)
 	if err != nil {
 		return workflow.Result{}, err
 	}
@@ -286,7 +285,7 @@ func (s *Supply) publishBuild(ctx context.Context, tx *sql.Tx, step SupplyStep, 
 	if err = machine.PublishSnapshot(ctx, tx, input.Spec.TenantID, snapshot); err != nil {
 		return workflow.Result{}, err
 	}
-	operations := workflow.NewInTx(tx)
+	operations := workflow.NewRepositoryInTx(tx)
 	parent, err := operations.LoadProjectionSource(ctx, step.OperationID)
 	if err != nil {
 		return workflow.Result{}, err
@@ -324,7 +323,7 @@ func (s *Supply) recordRefillFailure(ctx context.Context, principal auth.Princip
 			return fmt.Errorf("%w: refill source changed before recording exhaustion", errs.ErrConflict)
 		}
 		payload := workflow.Encode(input)
-		operations := workflow.NewInTx(tx)
+		operations := workflow.NewRepositoryInTx(tx)
 		if err := operations.RecordAdmission(ctx, workflow.Admission{
 			ID:         parent.ID,
 			ScopeKind:  "tenant",

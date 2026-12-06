@@ -11,6 +11,7 @@ import (
 	"github.com/woxQAQ/haven/internal/machine"
 	"github.com/woxQAQ/haven/internal/store"
 	"github.com/woxQAQ/haven/internal/workflow"
+	"github.com/woxQAQ/haven/types"
 )
 
 // DirectBindings checks sandbox configuration and frozen activation authority
@@ -29,7 +30,7 @@ func NewDirectBindings(database store.TransactionalDB, directPolicies *machine.D
 
 // BindVerifiedDirect verifies the policy already installed by the activation step.
 // The returned cleanup retains that exact step and instance across retries.
-func (db *DirectBindings) BindVerifiedDirect(ctx context.Context, binding egress.Binding, policy egress.Policy) (func() error, error) {
+func (db *DirectBindings) BindVerifiedDirect(ctx context.Context, binding egress.Binding, policy types.Policy) (func() error, error) {
 	expected, err := machine.DirectNetworkPolicy(policy)
 	if err != nil {
 		return nil, err

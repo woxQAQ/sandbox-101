@@ -11,18 +11,18 @@ import (
 	"github.com/woxQAQ/haven/internal/workflow"
 )
 
-// SandboxBackend contains the Loom effects needed during claim and configure.
-type SandboxBackend interface {
+// sandboxBackend contains the Loom effects needed during claim and configure.
+type sandboxBackend interface {
 	// ValidateHostConfig validates the requested VM configuration against this host.
 	ValidateHostConfig(ctx context.Context, config loomtypes.Config) error
 	// SetNetworkEnabled sets the host network link state for the identified instance.
 	SetNetworkEnabled(ctx context.Context, resource loomtypes.Resource, enabled bool) error
 }
 
-type SandboxDependencies struct {
+type sandboxDependencies struct {
 	Shared
 
-	Backend        SandboxBackend
+	Backend        sandboxBackend
 	Guest          ActivationGuest
 	Fault          func(string) error
 	SnapshotProofs machine.SnapshotProofs
@@ -39,7 +39,7 @@ type Sandboxes struct {
 	tenantIdempotencyLocks *workflow.IdempotencyLocks
 	sandboxConfigLocks     *workflow.KeyedLocks[string]
 	dispatcher             *workflow.Dispatcher
-	admissionGate          workflow.AdmissionGate
+	admissionGate          *workflow.AdmissionGate
 	connections            ConnectionRevoker
 	snapshotProofs         machine.SnapshotProofs
 	identity               *workflow.RetryIdentity
@@ -48,13 +48,13 @@ type Sandboxes struct {
 	activations            *Activations
 	warmClaims             WarmClaimer
 	provisioning           *Provisioner
-	backend                SandboxBackend
+	backend                sandboxBackend
 	guest                  ActivationGuest
 	injectFault            func(string) error
 	finalizer              *workflow.Finalizer
 }
 
-func NewSandboxes(state *store.State, dependencies SandboxDependencies) *Sandboxes {
+func newSandboxes(state *store.State, dependencies sandboxDependencies) *Sandboxes {
 	rt := dependencies.Runtime
 	return &Sandboxes{
 		store:                  state.Handle(),

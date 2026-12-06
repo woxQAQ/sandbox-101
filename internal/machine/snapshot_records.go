@@ -127,7 +127,7 @@ func AdmitCapturePublication(ctx context.Context, tx *sql.Tx, record SnapshotRec
 
 func RecordCapturePublication(ctx context.Context, tx *sql.Tx, record SnapshotRecord) error {
 	return store.RequireOne(dbgen.New(tx).RecordCapturePublication(ctx, dbgen.RecordCapturePublicationParams{
-		ManifestHash:       ManifestHash(record.Manifest),
+		ManifestHash:       manifestHash(record.Manifest),
 		RecordHash:         workflow.Digest(workflow.Encode(record)),
 		ID:                 record.ID,
 		SourceVmID:         record.SourceVM,
@@ -150,7 +150,7 @@ func DeleteSnapshotRecord(ctx context.Context, tx *sql.Tx, record SnapshotRecord
 		SourceVmID:         record.SourceVM,
 		SourceInstance:     record.SourceInstance,
 		Directory:          record.Dir,
-		ManifestHash:       ManifestHash(record.Manifest),
+		ManifestHash:       manifestHash(record.Manifest),
 	}))
 }
 
@@ -177,7 +177,7 @@ func CountSnapshotPublication(ctx context.Context, db store.DBTX, snapshotID str
 // retirement, so the durable ownership proof is the capture step's immutable
 // input rather than a retained catalog row.
 func CountCaptureOwnerInTx(ctx context.Context, tx *sql.Tx, snapshotID, tenantID, captureOperationID string) (int64, error) {
-	capture, err := LoadCaptureInTx(ctx, tx, captureOperationID)
+	capture, err := LoadCapture(ctx, tx, captureOperationID)
 	if err != nil {
 		return 0, err
 	}
@@ -212,7 +212,7 @@ func CaptureManifest(step CaptureStep) Manifest {
 	}
 }
 
-func ManifestHash(m *Manifest) sql.NullString {
+func manifestHash(m *Manifest) sql.NullString {
 	if m == nil {
 		return sql.NullString{}
 	}
@@ -266,7 +266,7 @@ func catalogSnapshotRecord(catalog dbgen.Snapshot) SnapshotRecord {
 func snapshotRecord(ctx context.Context, q *sql.Tx, row dbgen.Snapshot) (SnapshotRecord, error) {
 	record := catalogSnapshotRecord(row)
 	if row.ManifestHash.Valid {
-		step, err := LoadCaptureInTx(ctx, q, row.CaptureOperationID)
+		step, err := LoadCapture(ctx, q, row.CaptureOperationID)
 		if err != nil {
 			return record, err
 		}
@@ -275,7 +275,7 @@ func snapshotRecord(ctx context.Context, q *sql.Tx, row dbgen.Snapshot) (Snapsho
 			return record, err
 		}
 		record.Manifest = source.Snapshot.Manifest
-		if !reflect.DeepEqual(record, source.Snapshot) || ManifestHash(record.Manifest) != row.ManifestHash {
+		if !reflect.DeepEqual(record, source.Snapshot) || manifestHash(record.Manifest) != row.ManifestHash {
 			return record, fmt.Errorf("snapshot manifest differs from its capture")
 		}
 	}
@@ -323,7 +323,7 @@ func (proofs SnapshotProofs) SnapshotRootsInTx(ctx context.Context, tx *sql.Tx) 
 				return nil, err
 			}
 		} else {
-			capture, err := LoadCaptureInTx(ctx, tx, row.CaptureOperationID)
+			capture, err := LoadCapture(ctx, tx, row.CaptureOperationID)
 			if err != nil {
 				return nil, err
 			}
@@ -360,7 +360,7 @@ func (proofs SnapshotProofs) Backings(ctx context.Context, tx *sql.Tx, source Sn
 		return result, nil
 	}
 	for _, holder := range holders {
-		step, err := LoadResourceStepInTx(ctx, tx, holder)
+		step, err := LoadResourceStep(ctx, tx, holder)
 		if err != nil {
 			return nil, err
 		}

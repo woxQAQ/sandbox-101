@@ -17,15 +17,18 @@ import (
 	"github.com/woxQAQ/haven/internal/sandbox/internal/dbgen"
 	"github.com/woxQAQ/haven/internal/store"
 	"github.com/woxQAQ/haven/internal/workflow"
+	"github.com/woxQAQ/haven/types"
 )
 
-type ActivationBackend interface {
+type activationBackend interface {
 	// Inspect observes the identified instance and reports uncertainty as an error.
 	Inspect(ctx context.Context, resource loomtypes.Resource) (loomtypes.Observation, error)
 	// SetNetworkEnabled sets the host network link state for the identified instance.
 	SetNetworkEnabled(ctx context.Context, resource loomtypes.Resource, enabled bool) error
 }
 
+// ActivationGuest provides the guest-agent RPCs used to verify readiness and
+// deliver sandbox identity, environment, and network settings on activation.
 type ActivationGuest interface {
 	// Info checks that the candidate's Workload portal answers the supported protocol.
 	Info(ctx context.Context, resource loomtypes.Resource) error
@@ -33,15 +36,17 @@ type ActivationGuest interface {
 	Activate(ctx context.Context, resource loomtypes.Resource, activation guest.Activation) error
 }
 
+// EgressBindings manages host-side egress policy bindings and secret injection
+// for active sandboxes.
 type EgressBindings interface {
 	// Bind activates the egress policy and in-memory credentials for the given target.
-	Bind(ctx context.Context, target egress.BindingTarget, policy egress.Policy, secrets map[string]egress.Secret) error
+	Bind(ctx context.Context, target egress.BindingTarget, policy types.Policy, secrets map[string]egress.Secret) error
 	// Revoke retires the sandbox's active egress binding.
 	Revoke(sandboxID string) error
 }
 
-type ActivationOptions struct {
-	Backend ActivationBackend
+type activationOptions struct {
+	Backend activationBackend
 	Guest   ActivationGuest
 	Egress  EgressBindings
 	CAPEM   string
@@ -49,9 +54,9 @@ type ActivationOptions struct {
 	Fault   func(string) error
 }
 
-// ActivationDependencies names the shared guards, lifetime and publication
+// activationDependencies names the shared guards, lifetime and publication
 // authority borrowed while activating a sandbox.
-type ActivationDependencies struct {
+type activationDependencies struct {
 	VMGuards           machine.VMGuards
 	SandboxConfigLocks *workflow.KeyedLocks[string]
 	Lifetime           *workflow.Lifetime
@@ -68,7 +73,7 @@ type Activations struct {
 	vmLifecycleLocks   *workflow.KeyedLocks[string]
 	sandboxConfigLocks *workflow.KeyedLocks[string]
 	proofs             ResourceProofs
-	backend            ActivationBackend
+	backend            activationBackend
 	guest              ActivationGuest
 	egress             EgressBindings
 	caPEM              string
@@ -80,7 +85,7 @@ type Activations struct {
 	warmCustody        WarmPoolCustody
 }
 
-func NewActivations(state *store.State, dependencies ActivationDependencies, options ActivationOptions) *Activations {
+func newActivations(state *store.State, dependencies activationDependencies, options activationOptions) *Activations {
 	return &Activations{
 		store:              state.Handle(),
 		ctx:                dependencies.Lifetime.Context(),
@@ -157,7 +162,7 @@ const (
 )
 
 func InsertActivationStep(ctx context.Context, tx *sql.Tx, operationID, vmID string, input ActivationInput) error {
-	if err := workflow.NewInTx(tx).MarkPublishable(ctx, operationID); err != nil {
+	if err := workflow.NewRepositoryInTx(tx).MarkPublishable(ctx, operationID); err != nil {
 		return err
 	}
 	payload := workflow.Encode(input)
@@ -244,7 +249,7 @@ func (a *Activations) blockActivationGuarded(step ActivationStep, source machine
 		if err = transitionActivation(ctx, tx, current, "blocked", "failed"); err != nil {
 			return err
 		}
-		status, result, err := workflow.NewInTx(tx).StatusAndResult(ctx, step.OperationID)
+		status, result, err := workflow.NewRepositoryInTx(tx).StatusAndResult(ctx, step.OperationID)
 		if err != nil {
 			return err
 		}

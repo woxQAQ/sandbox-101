@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/woxQAQ/haven/internal/auth"
-	"github.com/woxQAQ/haven/internal/egress"
 	"github.com/woxQAQ/haven/internal/errs"
 	"github.com/woxQAQ/haven/internal/supply"
 	"github.com/woxQAQ/haven/internal/tenant"
@@ -19,6 +18,7 @@ import (
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
 	"github.com/woxQAQ/haven/internal/workflow"
+	"github.com/woxQAQ/haven/types"
 )
 
 // A claim names exactly one source: a published snapshot fixes its own shape,
@@ -155,7 +155,7 @@ func TestWarmClaimRollsBackBeforeCommit(t *testing.T) {
 	if err != nil || status != "ready" {
 		t.Fatalf("refill reservation status = %q, want ready: %v", status, err)
 	}
-	usageBefore, err := tenant.TenantUsage(ctx, db, principal.TenantID)
+	usageBefore, err := tenant.CurrentUsage(ctx, db, principal.TenantID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -163,7 +163,7 @@ func TestWarmClaimRollsBackBeforeCommit(t *testing.T) {
 	command := workflow.Intent{
 		Action:     "claim",
 		SnapshotID: testapp.WarmSnapshot(t, service),
-		Policy: egress.Policy{
+		Policy: types.Policy{
 			Mode: "none",
 		},
 	}
@@ -174,14 +174,14 @@ func TestWarmClaimRollsBackBeforeCommit(t *testing.T) {
 	if err != nil || status != "ready" || !reflect.DeepEqual(retained, original) {
 		t.Fatal("failed admission changed the original ready reservation", err)
 	}
-	if id, err := workflow.New(db).OperationIDByTenantKey(ctx, principal.TenantID, "claim"); !errors.Is(err, sql.ErrNoRows) {
+	if id, err := workflow.NewRepository(db).OperationIDByTenantKey(ctx, principal.TenantID, "claim"); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatalf("operation for failed claim = %q, want no row: %v", id, err)
 	}
-	warmMembers, err := (supply.ResourceUsage{}).WarmMembers(ctx, db)
+	warmMembers, err := supply.WarmMembers(ctx, db)
 	if err != nil || warmMembers != 1 {
 		t.Fatalf("failed claim left %d unclaimed warm members for refill %s, want 1: %v", warmMembers, refill.ID, err)
 	}
-	usageAfter, err := tenant.TenantUsage(ctx, db, principal.TenantID)
+	usageAfter, err := tenant.CurrentUsage(ctx, db, principal.TenantID)
 	if err != nil || usageAfter != usageBefore {
 		t.Fatalf("tenant usage after failed claim = %+v, want %+v: %v", usageAfter, usageBefore, err)
 	}

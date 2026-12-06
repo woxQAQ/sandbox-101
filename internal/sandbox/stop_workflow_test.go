@@ -3,6 +3,7 @@ package sandbox_test
 import (
 	"bytes"
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/woxQAQ/haven/internal/machine"
@@ -95,25 +96,23 @@ func TestHavenStopRequiresOriginalDiskFunding(t *testing.T) {
 				t.Fatal(err)
 			}
 			var query string
-			var changed, original any
+			var changed, original, key any
 			switch damage {
 			case "source":
 				query = "UPDATE quota_resources SET source_operation_id=? WHERE tenant_id='tenant' AND kind='vm_disk' AND resource_key=?"
-				changed, original = other.ID, claim.ID
+				changed, original, key = other.ID, claim.ID, history.Input.DiskKey
 			case "amount":
 				query = "UPDATE quota_resources SET storage_mib=? WHERE tenant_id='tenant' AND kind='vm_disk' AND resource_key=?"
-				changed, original = history.Input.Resource.Config.Shape.DiskMiB+1, history.Input.Resource.Config.Shape.DiskMiB
+				changed, original, key = history.Input.Resource.Config.Shape.DiskMiB+1, history.Input.Resource.Config.Shape.DiskMiB, history.Input.DiskKey
 			case "holder":
-				// The disk holder is derived from the owning sandbox row: a row
-				// that no longer runs holds nothing.
-				var state string
-				if err := service.State.Database().QueryRow("SELECT state FROM sandboxes WHERE vm_id=?", claim.Result.VMID).Scan(&state); err != nil {
-					t.Fatal(err)
-				}
-				query = "UPDATE sandboxes SET state=? WHERE vm_id=?"
-				changed, original = "terminated", state
+				// Keep the sandbox provisioning and on the expected instance so
+				// admission reaches VerifyGeneration -> CountCostHolder, where
+				// breaking the sandbox->VM ownership link invalidates the
+				// derived disk holder.
+				query = "UPDATE sandboxes SET vm_id=? WHERE id=?"
+				changed, original, key = other.Result.VMID, claim.Result.VMID, claim.Result.SandboxID
 			}
-			if err := testutil.RequireWrite(service.State.Database().Exec(query, changed, history.Input.DiskKey)); err != nil {
+			if err := testutil.RequireWrite(service.State.Database().Exec(query, changed, key)); err != nil {
 				t.Fatal(err)
 			}
 			var charged int64
@@ -130,6 +129,9 @@ func TestHavenStopRequiresOriginalDiskFunding(t *testing.T) {
 			if err == nil || accepted.ID != "" || backend.Count("stop") != 0 {
 				t.Fatal("unproved disk funding authorized stop", accepted, err)
 			}
+			if damage == "holder" && !strings.Contains(err.Error(), "disk custody") {
+				t.Fatalf("holder damage rejected before disk custody check: %v", err)
+			}
 			var after []byte
 			if err = service.State.Database().QueryRow(readCurrent, claim.Result.VMID).Scan(&after); err != nil || !bytes.Equal(before, after) {
 				t.Fatal("rejected stop changed current custody", err)
@@ -142,7 +144,7 @@ func TestHavenStopRequiresOriginalDiskFunding(t *testing.T) {
 			if err != nil || !bytes.Equal(workflow.Encode(frozen), workflow.Encode(history)) {
 				t.Fatal("rejected stop rewrote original witness", err)
 			}
-			if err = testutil.RequireWrite(service.State.Database().Exec(query, original, history.Input.DiskKey)); err != nil {
+			if err = testutil.RequireWrite(service.State.Database().Exec(query, original, key)); err != nil {
 				t.Fatal(err)
 			}
 			accepted, err = service.Stops.AdmitStop(context.Background(), request)

@@ -60,7 +60,7 @@ func TestHavenRemovedTargetCleansFailedRefill(t *testing.T) {
 			if err == nil || failed.Status != "failed" {
 				t.Fatal("expected Guest.Info failure on the resumed clone", failed, err)
 			}
-			if usage, err := tenant.TenantUsage(ctx, service.State.Database(), principal.TenantID); err != nil || usage.StorageMiB != 256 {
+			if usage, err := tenant.CurrentUsage(ctx, service.State.Database(), principal.TenantID); err != nil || usage.StorageMiB != 256 {
 				t.Fatal("failed refill lost its disk charge before cleanup", usage, err)
 			}
 			if boundary == "mismatched cleanup witness" {
@@ -97,7 +97,7 @@ func TestHavenRemovedTargetCleansFailedRefill(t *testing.T) {
 			}, collectorID); err != nil {
 				t.Fatal(err)
 			}
-			collector, err := supply.LoadSupplyCleanup(ctx, service.State.Database(), collectorID)
+			collector, err := supply.LoadCleanup(ctx, service.State.Database(), collectorID)
 			if err != nil || collector.Phase != "complete" || collector.Input.Original.OperationID != refill.ID {
 				t.Fatal("collector did not finish the failed refill", collector, err)
 			}
@@ -110,7 +110,7 @@ func TestHavenRemovedTargetCleansFailedRefill(t *testing.T) {
 			if count, err := machine.CurrentVMCount(ctx, service.State.Database(), clone.VMID); err != nil || count != 0 {
 				t.Fatal("clone still occupies a VM", count, err)
 			}
-			if usage, err := tenant.TenantUsage(ctx, service.State.Database(), principal.TenantID); err != nil || usage.Slots != 0 || usage.StorageMiB != 192 {
+			if usage, err := tenant.CurrentUsage(ctx, service.State.Database(), principal.TenantID); err != nil || usage.Slots != 0 || usage.StorageMiB != 192 {
 				t.Fatal("expected only the published snapshot charge after cleanup", usage, err)
 			}
 			if unchanged, err := service.OperationMonitor.GetForTenant(ctx, principal.TenantID, refill.ID); err != nil || !reflect.DeepEqual(unchanged, failed) {
@@ -146,17 +146,17 @@ func TestHavenSupplyCleanupRetainsPoolAfterChildRetirement(t *testing.T) {
 				Root:     true,
 				TenantID: "root",
 			}
-			request := supply.SupplyCleanupRequest{
+			request := supply.CleanupRequest{
 				OperationID: original.ID,
 			}
-			accepted, err := service.SupplyCleanup.AdmitSupplyCleanup(ctx, principal, "collector", request)
+			accepted, err := service.SupplyCleanup.Admit(ctx, principal, "collector", request)
 			if err != nil {
 				t.Fatal(err)
 			}
 			if _, err = service.OperationMonitor.WaitManagement(ctx, principal, accepted.ID); err == nil || errors.Is(err, context.DeadlineExceeded) {
 				t.Fatal("collector did not expose rejected completion", err)
 			}
-			step, err := supply.LoadSupplyCleanup(ctx, service.State.Database(), accepted.ID)
+			step, err := supply.LoadCleanup(ctx, service.State.Database(), accepted.ID)
 			if err != nil || step.Status != "pending" || step.Phase != "admitted" || step.Input.Pool == nil {
 				t.Fatal("failed collector completion changed durable intent", step, err)
 			}
@@ -182,14 +182,14 @@ func TestHavenSupplyCleanupRetainsPoolAfterChildRetirement(t *testing.T) {
 			if _, err = service.State.Database().Exec("DROP TRIGGER reject_collector_completion"); err != nil {
 				t.Fatal(err)
 			}
-			replay, err := service.SupplyCleanup.AdmitSupplyCleanup(ctx, principal, "collector", request)
+			replay, err := service.SupplyCleanup.Admit(ctx, principal, "collector", request)
 			if err != nil || replay.ID != accepted.ID {
 				t.Fatal("collector replay changed original operation", replay, err)
 			}
 			if _, err = service.OperationMonitor.WaitManagement(ctx, principal, accepted.ID); err != nil {
 				t.Fatal(err)
 			}
-			done, err := supply.LoadSupplyCleanup(ctx, service.State.Database(), accepted.ID)
+			done, err := supply.LoadCleanup(ctx, service.State.Database(), accepted.ID)
 			if err != nil || done.Status != "succeeded" || done.Phase != "complete" || done.Hash != step.Hash || !reflect.DeepEqual(done.Input, step.Input) {
 				t.Fatal("collector replay changed frozen responsibility", done, err)
 			}
@@ -234,10 +234,10 @@ func TestHavenSupplyCleanupConservesResponsibility(t *testing.T) {
 			if failed && (err == nil || original.Status != "failed") {
 				t.Fatal(original, err)
 			}
-			collector, err := service.SupplyCleanup.AdmitSupplyCleanup(ctx, auth.Principal{
+			collector, err := service.SupplyCleanup.Admit(ctx, auth.Principal{
 				Root:     true,
 				TenantID: "tenant",
-			}, "refill", supply.SupplyCleanupRequest{
+			}, "refill", supply.CleanupRequest{
 				OperationID: original.ID,
 			})
 			if err != nil {
@@ -253,7 +253,7 @@ func TestHavenSupplyCleanupConservesResponsibility(t *testing.T) {
 			if _, err = service.OperationMonitor.GetForTenant(ctx, "tenant", collector.ID); err == nil {
 				t.Fatal("node maintenance appeared in tenant operation scope")
 			}
-			pool, err := (supply.ResourceUsage{}).WarmMembers(ctx, service.State.Database())
+			pool, err := supply.WarmMembers(ctx, service.State.Database())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -293,10 +293,10 @@ func TestHavenSupplyCleanupFenceAndRecovery(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			collector, err := service.SupplyCleanup.AdmitSupplyCleanup(ctx, auth.Principal{
+			collector, err := service.SupplyCleanup.Admit(ctx, auth.Principal{
 				Root:     true,
 				TenantID: "root",
-			}, "cleanup", supply.SupplyCleanupRequest{
+			}, "cleanup", supply.CleanupRequest{
 				OperationID: original.ID,
 			})
 			if collector.ID == "" {
@@ -338,7 +338,7 @@ func TestHavenSupplyCleanupFenceAndRecovery(t *testing.T) {
 			}, collector.ID); err != nil {
 				t.Fatal(err)
 			}
-			members, err := (supply.ResourceUsage{}).WarmMembers(ctx, service.State.Database())
+			members, err := supply.WarmMembers(ctx, service.State.Database())
 			if err != nil || members != 0 {
 				t.Fatal(members, err)
 			}

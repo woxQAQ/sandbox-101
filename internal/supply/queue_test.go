@@ -1,39 +1,37 @@
-package supply_test
+package supply
 
 import (
 	"slices"
 	"testing"
-
-	"github.com/woxQAQ/haven/internal/supply"
 )
 
 func TestWarmQueueIsolatesPoolTuples(t *testing.T) {
-	q := supply.NewWarmQueue()
-	firstPool := supply.WarmTarget{
+	q := NewWarmQueue()
+	firstPool := WarmTarget{
 		TenantID:   "a:b",
 		SnapshotID: "c",
 		Target:     2,
 	}
-	q.Publish("first", firstPool)
-	q.Publish("second", supply.WarmTarget{
+	q.publish("first", firstPool)
+	q.publish("second", WarmTarget{
 		TenantID:   "a",
 		SnapshotID: "b:c",
 		Target:     1,
 	})
-	q.Publish("third", supply.WarmTarget{
+	q.publish("third", WarmTarget{
 		TenantID:   "a",
 		SnapshotID: "b%3Ac",
 		Target:     1,
 	})
-	q.Publish("fourth", firstPool)
-	q.Publish("excess", firstPool)
-	if got := q.Candidates(firstPool.TenantID, firstPool.SnapshotID); !slices.Equal(got, []string{
+	q.publish("fourth", firstPool)
+	q.publish("excess", firstPool)
+	if got := q.candidates(firstPool.TenantID, firstPool.SnapshotID); !slices.Equal(got, []string{
 		"first",
 		"fourth",
 	}) {
 		t.Fatalf("full pool exposed %q before retirement, want the first two publications", got)
 	}
-	q.Remove("first")
+	q.remove("first")
 
 	for _, tc := range []struct {
 		tenant   string
@@ -44,10 +42,10 @@ func TestWarmQueueIsolatesPoolTuples(t *testing.T) {
 		{"a", "b:c", "second"},
 		{"a", "b%3Ac", "third"},
 	} {
-		if got := q.Candidates(tc.tenant, tc.snapshot); !slices.Equal(got, []string{
+		if got := q.candidates(tc.tenant, tc.snapshot); !slices.Equal(got, []string{
 			tc.refill,
 		}) {
-			t.Errorf("Candidates(%q, %q) = %q, want [%q]", tc.tenant, tc.snapshot, got, tc.refill)
+			t.Errorf("candidates(%q, %q) = %q, want [%q]", tc.tenant, tc.snapshot, got, tc.refill)
 		}
 	}
 }

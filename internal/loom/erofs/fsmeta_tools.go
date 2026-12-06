@@ -56,7 +56,7 @@ func supportedEROFSVersion(s string) bool {
 
 func ImageTools(ctx context.Context) (map[string]string, error) {
 	tools := map[string]string{
-		"go-erofs": SharedEROFSVersion,
+		"go-erofs": sharedEROFSVersion,
 	}
 	for _, tool := range []string{
 		"mkfs.erofs",
@@ -80,7 +80,7 @@ func ImageTools(ctx context.Context) (map[string]string, error) {
 	return tools, nil
 }
 
-func SupportedLayerMedia(media string) bool {
+func supportedLayerMedia(media string) bool {
 	return media == v1.MediaTypeImageLayer || media == v1.MediaTypeImageLayerGzip ||
 		media == "application/vnd.docker.image.rootfs.diff.tar.gzip"
 }
@@ -119,7 +119,7 @@ type LayerCache struct {
 	Entries int64  `json:"entries"`
 }
 
-func LoadLayerCache(state, builder, diff string) (LayerCache, error) {
+func loadLayerCache(state, builder, diff string) (LayerCache, error) {
 	var cached LayerCache
 	for _, d := range []string{
 		builder,
@@ -149,7 +149,7 @@ func LoadLayerCache(state, builder, diff string) (LayerCache, error) {
 	}
 	receipt := filepath.Join(dir, "layer.json")
 	if fsutil.Regular(receipt) != nil || fsutil.ReadJSON(receipt, &cached) != nil || cached.Format != 1 ||
-		cached.Profile != LayerProfile && cached.Profile != SharedLayerProfile ||
+		cached.Profile != layerProfile && cached.Profile != sharedLayerProfile ||
 		cached.Builder != builder ||
 		cached.DiffID != diff ||
 		cached.Bytes < 0 ||
@@ -186,7 +186,7 @@ func BuildLayerCache(ctx context.Context, state string, request LayerCacheReques
 	builder, diff := request.Builder, request.Input.DiffID
 	cached := LayerCache{
 		Format:  1,
-		Profile: LayerProfile,
+		Profile: layerProfile,
 		Builder: builder,
 		DiffID:  diff,
 		Bytes:   request.Bytes,

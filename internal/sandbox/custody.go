@@ -16,10 +16,10 @@ func CountVMOwnerHolders(ctx context.Context, db store.DBTX, vmID string) (int64
 	return dbgen.New(db).CountVMOwnerHolders(ctx, vmID)
 }
 
-// CountCostHolders counts every derived holder of one tenant cost row. A cost
+// countCostHolders counts every derived holder of one tenant cost row. A cost
 // row may only be retired when this count shows the exact set the caller
 // proved; an unsupported kind is an error, never "no holder".
-func CountCostHolders(ctx context.Context, db store.DBTX, cost tenant.CostIdentity) (int64, error) {
+func countCostHolders(ctx context.Context, db store.DBTX, cost tenant.CostIdentity) (int64, error) {
 	queries := dbgen.New(db)
 	switch cost.Kind {
 	case "sandbox_slot", "build_slot":

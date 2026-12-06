@@ -191,7 +191,7 @@ func (p *provisioningExec) failStep(step machine.ResourceStep, cause error) erro
 	}
 	var exactErr error
 	err := store.WithWriteTx(p.ctx, p.store.Database, func(tx *sql.Tx) error {
-		current, err := machine.LoadResourceStepInTx(p.ctx, tx, step.OperationID)
+		current, err := machine.LoadResourceStep(p.ctx, tx, step.OperationID)
 		if err != nil {
 			return err
 		}
@@ -214,11 +214,18 @@ func (p *provisioningExec) failStep(step machine.ResourceStep, cause error) erro
 		if err = machine.TransitionResource(p.ctx, tx, current, next, "failed"); err != nil {
 			return err
 		}
-		status, result, err := workflow.NewInTx(tx).StatusAndResult(p.ctx, step.OperationID)
+		status, result, err := workflow.NewRepositoryInTx(tx).StatusAndResult(p.ctx, step.OperationID)
 		if err != nil {
 			return err
 		}
-		if err = machine.InsertBlockedCleanup(p.ctx, tx, "blocked:"+step.OperationID, "vm", step.Candidate, step.Hash, step.OperationID, step.Key); err != nil {
+		if err = machine.InsertBlockedCleanup(p.ctx, tx, machine.CleanupIntent{
+			ID:           "blocked:" + step.OperationID,
+			ResourceKind: "vm",
+			ResourceID:   step.Candidate,
+			WitnessHash:  step.Hash,
+			OperationID:  step.OperationID,
+			StepKey:      step.Key,
+		}); err != nil {
 			return err
 		}
 		if !workflow.IsTerminal(status) {
@@ -241,7 +248,7 @@ func (p *provisioningExec) failStep(step machine.ResourceStep, cause error) erro
 func (p *provisioningExec) completeCold(step machine.ResourceStep, observation loomtypes.Observation) error {
 	alreadyTerminal := false
 	if err := store.WithWriteTx(p.ctx, p.store.Database, func(tx *sql.Tx) error {
-		current, err := machine.LoadResourceStepInTx(p.ctx, tx, step.OperationID)
+		current, err := machine.LoadResourceStep(p.ctx, tx, step.OperationID)
 		if err != nil {
 			return err
 		}
@@ -304,7 +311,7 @@ func (p *provisioningExec) completeCold(step machine.ResourceStep, observation l
 			Key:             step.OperationID + ":resource",
 			SourceOperation: step.OperationID,
 		}
-		count, err = CountCostHolders(p.ctx, tx, pending)
+		count, err = countCostHolders(p.ctx, tx, pending)
 		if err == nil && count == 1 {
 			count, err = CountCostHolder(p.ctx, tx, pending, machine.CostHolder{
 				Kind: "engine_dependency",
@@ -318,7 +325,7 @@ func (p *provisioningExec) completeCold(step machine.ResourceStep, observation l
 			return err
 		}
 		result.ResourceReady = true
-		if err = workflow.NewInTx(tx).MarkRunningWithResult(p.ctx, step.OperationID, result); err != nil {
+		if err = workflow.NewRepositoryInTx(tx).MarkRunningWithResult(p.ctx, step.OperationID, result); err != nil {
 			return err
 		}
 		return p.fault("completion_before_commit")

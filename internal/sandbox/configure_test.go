@@ -8,13 +8,13 @@ import (
 	"time"
 
 	"github.com/woxQAQ/haven/internal/auth"
-	"github.com/woxQAQ/haven/internal/egress"
 	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
 	"github.com/woxQAQ/haven/internal/store"
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
 	"github.com/woxQAQ/haven/internal/workflow"
+	"github.com/woxQAQ/haven/types"
 )
 
 func TestHavenConfigureRollsBackIncompleteRequest(t *testing.T) {
@@ -25,14 +25,14 @@ func TestHavenConfigureRollsBackIncompleteRequest(t *testing.T) {
 	}
 	claim := (testfixture.SandboxClaims{
 		App: service,
-	}).Claim(t, "claim", nil, egress.Policy{
+	}).Claim(t, "claim", nil, types.Policy{
 		Mode: "none",
 	})
 	id := claim.Result.SandboxID
 	command := workflow.Intent{
 		Action:    "configure",
 		SandboxID: id,
-		Policy: egress.Policy{
+		Policy: types.Policy{
 			Mode: "proxy",
 			AllowedHosts: []string{
 				"first.invalid",
@@ -93,7 +93,7 @@ func TestHavenConfigureFailureMatrix(t *testing.T) {
 			principal := auth.Principal{
 				TenantID: "tenant",
 			}
-			wide := egress.Policy{
+			wide := types.Policy{
 				Mode: "proxy",
 				AllowedHosts: []string{
 					"old.invalid",
@@ -171,7 +171,7 @@ func TestHavenConfigureFailureMatrix(t *testing.T) {
 				Env: map[string]string{
 					"REVISION": "new",
 				},
-				Policy: egress.Policy{
+				Policy: types.Policy{
 					Mode: "proxy",
 					AllowedHosts: []string{
 						"new.invalid",
@@ -239,7 +239,7 @@ func TestHavenConfigureAdmission(t *testing.T) {
 	service, _, guest, _ := testapp.SandboxFixture(t)
 	acceptedOperation := (testfixture.SandboxClaims{
 		App: service,
-	}).Claim(t, "claim", nil, egress.Policy{
+	}).Claim(t, "claim", nil, types.Policy{
 		Mode: "none",
 	})
 	entered, finish := make(chan struct{}), make(chan struct{})
@@ -314,7 +314,7 @@ func TestHavenConfigureRejectsConflictingCredentialEnv(t *testing.T) {
 	}
 	claim := (testfixture.SandboxClaims{
 		App: service,
-	}).Claim(t, "claim", nil, egress.Policy{
+	}).Claim(t, "claim", nil, types.Policy{
 		Mode: "none",
 	})
 	version, err := service.State.Credentials().WriteSecretVersion("tenant", map[string]store.SecretEntry{
@@ -338,7 +338,7 @@ func TestHavenConfigureRejectsConflictingCredentialEnv(t *testing.T) {
 		Env: map[string]string{
 			"TOKEN": "guest-override",
 		},
-		Policy: egress.Policy{
+		Policy: types.Policy{
 			Mode: "proxy",
 		},
 	}); err == nil {

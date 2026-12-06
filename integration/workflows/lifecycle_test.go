@@ -11,7 +11,6 @@ import (
 
 	"github.com/woxQAQ/haven/internal/api"
 	"github.com/woxQAQ/haven/internal/auth"
-	"github.com/woxQAQ/haven/internal/egress"
 	"github.com/woxQAQ/haven/internal/errs"
 	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
 	"github.com/woxQAQ/haven/internal/machine"
@@ -33,7 +32,7 @@ func TestHavenReleaseFailedCapture(t *testing.T) {
 	}
 	claim := (testfixture.SandboxClaims{
 		App: service,
-	}).Claim(t, "claim", nil, egress.Policy{
+	}).Claim(t, "claim", nil, types.Policy{
 		Mode: "none",
 	})
 	runtime.Before = func(name string, _ loomtypes.Resource) error {
@@ -104,7 +103,7 @@ func TestHavenReleasePausedAndFailedCandidates(t *testing.T) {
 				Action: "claim",
 				Image:  testfixture.ColdImage,
 				Shape:  testfixture.ColdShape,
-				Policy: egress.Policy{
+				Policy: types.Policy{
 					Mode: "none",
 				},
 			})
@@ -112,7 +111,11 @@ func TestHavenReleasePausedAndFailedCandidates(t *testing.T) {
 				t.Fatal(err)
 			}
 			claim, claimErr := service.OperationMonitor.Wait(ctx, principal, claim.ID)
-			if boundary != "boot" && claimErr != nil {
+			if boundary == "boot" {
+				if claimErr == nil || claim.Status != "failed" {
+					t.Fatalf("boot failure boundary did not fail claim: status=%q err=%v", claim.Status, claimErr)
+				}
+			} else if claimErr != nil {
 				t.Fatal(claimErr)
 			}
 			if boundary == "paused" {
@@ -158,7 +161,7 @@ func TestHavenReleasePausedAndFailedCandidates(t *testing.T) {
 				t.Fatal(sandbox, err)
 			}
 			db := service.State.Database()
-			usage, err := tenant.TenantUsage(ctx, db, principal.TenantID)
+			usage, err := tenant.CurrentUsage(ctx, db, principal.TenantID)
 			if err != nil || usage.Slots != 0 {
 				t.Fatal("release retained sandbox quota", usage, err)
 			}
@@ -187,7 +190,7 @@ func TestHavenRollbackKeepsLogicalSandbox(t *testing.T) {
 			}
 			claim := (testfixture.SandboxClaims{
 				App: service,
-			}).Claim(t, "claim", nil, egress.Policy{
+			}).Claim(t, "claim", nil, types.Policy{
 				Mode: "none",
 			})
 			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -253,7 +256,7 @@ func TestHavenForkUsesCheckpointOwner(t *testing.T) {
 	}
 	claim := (testfixture.SandboxClaims{
 		App: service,
-	}).Claim(t, "claim", nil, egress.Policy{
+	}).Claim(t, "claim", nil, types.Policy{
 		Mode: "none",
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -268,7 +271,7 @@ func TestHavenForkUsesCheckpointOwner(t *testing.T) {
 	fork, err := service.CommandAdmission.Execute(ctx, principal, "tenant-fork", workflow.Intent{
 		Action:       "fork",
 		CheckpointID: checkpoint.Result.CheckpointID,
-		Policy: egress.Policy{
+		Policy: types.Policy{
 			Mode: "none",
 		},
 	})
@@ -306,7 +309,7 @@ func TestHavenForkUsesCheckpointOwner(t *testing.T) {
 	}, "fork", workflow.Intent{
 		Action:       "fork",
 		CheckpointID: checkpoint.Result.CheckpointID,
-		Policy: egress.Policy{
+		Policy: types.Policy{
 			Mode: "none",
 		},
 	}); !errors.Is(err, errs.ErrNotFound) {
@@ -359,7 +362,7 @@ func TestHavenResumeFailurePreservesSleep(t *testing.T) {
 			}
 			claim := (testfixture.SandboxClaims{
 				App: service,
-			}).Claim(t, "claim", nil, egress.Policy{
+			}).Claim(t, "claim", nil, types.Policy{
 				Mode: "none",
 			})
 			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -428,7 +431,7 @@ func TestHavenDataResumeConverges(t *testing.T) {
 	}
 	claim := (testfixture.SandboxClaims{
 		App: service,
-	}).Claim(t, "claim", nil, egress.Policy{
+	}).Claim(t, "claim", nil, types.Policy{
 		Mode: "none",
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -471,7 +474,7 @@ func TestHavenResumeRetainsSandboxSlot(t *testing.T) {
 	}
 	claim := (testfixture.SandboxClaims{
 		App: service,
-	}).Claim(t, "claim", nil, egress.Policy{
+	}).Claim(t, "claim", nil, types.Policy{
 		Mode: "none",
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -498,7 +501,7 @@ func TestHavenResumeRetainsSandboxSlot(t *testing.T) {
 	if err != nil || after.State != "running" || after.VMID == claim.Result.VMID || after.Instance == "" || after.SnapshotID != "" {
 		t.Fatal(after, err)
 	}
-	usage, err := tenant.TenantUsage(ctx, service.State.Database(), principal.TenantID)
+	usage, err := tenant.CurrentUsage(ctx, service.State.Database(), principal.TenantID)
 	if err != nil || usage.Slots != 1 {
 		t.Fatal("resume lost sandbox quota", usage, err)
 	}
@@ -519,7 +522,7 @@ func TestHavenLifecycleAdmissionAndHandoff(t *testing.T) {
 			service, _, _, _ := testapp.SandboxFixture(t)
 			claim := (testfixture.SandboxClaims{
 				App: service,
-			}).Claim(t, "claim", nil, egress.Policy{
+			}).Claim(t, "claim", nil, types.Policy{
 				Mode: "none",
 			})
 			acceptedRecord, err := service.CommandAdmission.Submit(context.Background(), auth.Principal{

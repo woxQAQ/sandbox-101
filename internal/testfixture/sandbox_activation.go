@@ -8,6 +8,7 @@ import (
 	"github.com/woxQAQ/haven/internal/egress"
 	"github.com/woxQAQ/haven/internal/loom/guest"
 	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
+	"github.com/woxQAQ/haven/types"
 )
 
 type WorkloadFixture struct {
@@ -75,7 +76,7 @@ type EgressFixture struct {
 	Before func(string) error
 }
 
-func (manager *EgressFixture) Bind(_ context.Context, target egress.BindingTarget, _ egress.Policy, secrets map[string]egress.Secret) error {
+func (manager *EgressFixture) Bind(_ context.Context, target egress.BindingTarget, _ types.Policy, secrets map[string]egress.Secret) error {
 	if manager.Before != nil {
 		if err := manager.Before("bind"); err != nil {
 			return err

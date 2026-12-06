@@ -1145,7 +1145,7 @@ func requireUnpublishedImage(t *testing.T, database store.TransactionalDB, diges
 
 func observeImageImport(ctx context.Context, database store.TransactionalDB, id string) (imageImportEvidence, error) {
 	var evidence imageImportEvidence
-	if err := image.ValidateImageImport(ctx, database, id); err != nil {
+	if err := image.ValidateImport(ctx, database, id); err != nil {
 		return evidence, err
 	}
 	step, err := testfixture.ObserveStep(ctx, database, id, "image_import")

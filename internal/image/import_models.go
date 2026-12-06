@@ -133,7 +133,7 @@ func (i *Images) saveImageImport(step *imageImportStep, phase string) error {
 	next := *step
 	next.State.Phase = phase
 	if err := store.WithWriteTx(i.ctx, i.database, func(tx *sql.Tx) error {
-		operations := workflow.NewInTx(tx)
+		operations := workflow.NewRepositoryInTx(tx)
 		catalog := dbgen.New(tx)
 		for _, layer := range next.State.Layers {
 			if layer.Cache == nil {

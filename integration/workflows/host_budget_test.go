@@ -12,7 +12,6 @@ import (
 
 	"github.com/woxQAQ/haven/internal/application"
 	"github.com/woxQAQ/haven/internal/auth"
-	"github.com/woxQAQ/haven/internal/egress"
 	"github.com/woxQAQ/haven/internal/errs"
 	"github.com/woxQAQ/haven/internal/sandbox"
 	"github.com/woxQAQ/haven/internal/store"
@@ -326,7 +325,7 @@ func TestHavenForkBatchPeakSurvivesPartialAllocation(t *testing.T) {
 	assertBudget := func(parentCharges int64) {
 		t.Helper()
 		db := service.State.Database()
-		if got, err := tenant.TenantUsage(ctx, db, principal.TenantID); err != nil || got != wantTenant {
+		if got, err := tenant.CurrentUsage(ctx, db, principal.TenantID); err != nil || got != wantTenant {
 			t.Fatal("batch tenant usage", got, wantTenant, err)
 		}
 		if got := hostUsage(t, service); got != wantHost {
@@ -391,7 +390,7 @@ func TestHavenForkRetiresForecastAfterAllocationFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	hostBefore := hostUsage(t, service)
-	tenantBefore, err := tenant.TenantUsage(ctx, service.State.Database(), principal.TenantID)
+	tenantBefore, err := tenant.CurrentUsage(ctx, service.State.Database(), principal.TenantID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -462,7 +461,7 @@ func TestHavenForkRetiresForecastAfterAllocationFailure(t *testing.T) {
 	if got := hostUsage(t, service); got != hostBefore {
 		t.Fatal("compensation changed source host usage", got, hostBefore)
 	}
-	if got, err := tenant.TenantUsage(ctx, db, principal.TenantID); err != nil || got != tenantBefore {
+	if got, err := tenant.CurrentUsage(ctx, db, principal.TenantID); err != nil || got != tenantBefore {
 		t.Fatal("compensation changed source tenant usage", got, tenantBefore, err)
 	}
 	for _, target := range group.Input.Targets {
@@ -507,9 +506,9 @@ func assertNoForkBranches(t *testing.T, service *application.App, parentID strin
 
 // testfixtureNoEgress keeps the claim command's policy separate from the
 // capacity assertions above.
-func testfixtureNoEgress(t *testing.T) egress.Policy {
+func testfixtureNoEgress(t *testing.T) types.Policy {
 	t.Helper()
-	return egress.Policy{
+	return types.Policy{
 		Mode: "none",
 	}
 }

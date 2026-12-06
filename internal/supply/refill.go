@@ -43,20 +43,20 @@ func (s *Supply) runRefill(step SupplyStep) error {
 }
 
 func (s *Supply) publishWarm(step SupplyStep, source machine.ResourceStep, reservation PoolReservation) error {
-	if err := s.opts.Backend.SetNetworkEnabled(s.ctx, source.Input.Resource, false); err != nil {
+	if err := s.backend.SetNetworkEnabled(s.ctx, source.Input.Resource, false); err != nil {
 		return err
 	}
-	observed, err := s.opts.Backend.Inspect(s.ctx, source.Input.Resource)
+	observed, err := s.backend.Inspect(s.ctx, source.Input.Resource)
 	if err != nil {
 		return err
 	}
 	if !observed.Alive || !observed.Booted || observed.Network {
 		return fmt.Errorf("%w: warm source readiness/network verification failed", errs.ErrConflict)
 	}
-	if s.opts.Guest == nil {
+	if s.guest == nil {
 		return fmt.Errorf("%w: guest effects unavailable", errs.ErrInvalid)
 	}
-	if err = s.opts.Guest.Info(s.ctx, source.Input.Resource); err != nil {
+	if err = s.guest.Info(s.ctx, source.Input.Resource); err != nil {
 		return err
 	}
 	// Keep publication commit and queue insertion atomic with respect to
@@ -84,15 +84,16 @@ func (s *Supply) publishWarm(step SupplyStep, source machine.ResourceStep, reser
 		if err := s.proofs.VerifyGeneration(s.ctx, tx, source); err != nil {
 			return err
 		}
-		vm, instance, owner, err := machine.LoadVMInTx(s.ctx, tx, source)
+		currentVM, err := machine.LoadVM(s.ctx, tx, source)
 		if err != nil {
 			return err
 		}
+		vm, instance, owner := currentVM.Record, currentVM.Instance, currentVM.Owner
 		if owner != "" || instance != source.State.Witness || !vm.Verified || !vm.AgentReady || vm.Deleting {
 			return fmt.Errorf("refill candidate ownership changed")
 		}
 		reservation.Instance = source.State.Witness
-		result, err := workflow.NewInTx(tx).LiveResult(s.ctx, step.OperationID)
+		result, err := workflow.NewRepositoryInTx(tx).LiveResult(s.ctx, step.OperationID)
 		if err != nil {
 			return err
 		}
@@ -106,7 +107,7 @@ func (s *Supply) publishWarm(step SupplyStep, source machine.ResourceStep, reser
 		if err := transitionSupply(s.ctx, tx, step, completed, "succeeded"); err != nil {
 			return err
 		}
-		if _, _, err := VerifyReadyWarm(s.ctx, s.proofs, tx, step.OperationID); err != nil {
+		if _, _, err := verifyReadyWarm(s.ctx, s.proofs, tx, step.OperationID); err != nil {
 			return err
 		}
 		target, configured = s.warmTarget(reservation.TenantID, reservation.SnapshotID)
@@ -123,7 +124,7 @@ func (s *Supply) publishWarm(step SupplyStep, source machine.ResourceStep, reser
 	}
 	// Even an excess clone retains its completion witness for ordinary cleanup.
 	if configured && published {
-		s.warmQueue.Publish(step.OperationID, target)
+		s.warmQueue.publish(step.OperationID, target)
 	}
 	return nil
 }

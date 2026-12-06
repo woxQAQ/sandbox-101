@@ -14,29 +14,29 @@ import (
 	"github.com/woxQAQ/haven/internal/workflow"
 )
 
-// LeaseCandidate is a running or paused sandbox with its persisted lease policy.
+// leaseCandidate is a running or paused sandbox with its persisted lease policy.
 // Expiration must still pass the original deadline and configuration fence.
-type LeaseCandidate struct {
+type leaseCandidate struct {
 	ID       string
 	TenantID string
 	State    string
 	Settings Settings
 }
 
-func leaseCandidates(ctx context.Context, query store.TransactionalDB) ([]LeaseCandidate, error) {
-	return store.WithReadTx(ctx, query, func(tx *sql.Tx) ([]LeaseCandidate, error) {
+func leaseCandidates(ctx context.Context, query store.TransactionalDB) ([]leaseCandidate, error) {
+	return store.WithReadTx(ctx, query, func(tx *sql.Tx) ([]leaseCandidate, error) {
 		return leaseCandidatesInTx(ctx, tx)
 	})
 }
 
-func leaseCandidatesInTx(ctx context.Context, tx *sql.Tx) ([]LeaseCandidate, error) {
+func leaseCandidatesInTx(ctx context.Context, tx *sql.Tx) ([]leaseCandidate, error) {
 	rows, err := dbgen.New(tx).ListLeaseCandidates(ctx)
 	if err != nil {
 		return nil, err
 	}
-	var candidates []LeaseCandidate
+	var candidates []leaseCandidate
 	for _, row := range rows {
-		candidate := LeaseCandidate{
+		candidate := leaseCandidate{
 			ID:       row.ID,
 			TenantID: row.Tenant,
 			State:    row.State,
@@ -147,7 +147,7 @@ func (l *Lifecycle) AdmitRenew(ctx context.Context, principal auth.Principal, ke
 			Before  Settings
 			After   Settings
 		}{current, settings, next})
-		operations := workflow.NewInTx(tx)
+		operations := workflow.NewRepositoryInTx(tx)
 		if err = operations.RecordAdmission(ctx, workflow.Admission{
 			ID:         accepted.ID,
 			ScopeKind:  "tenant",

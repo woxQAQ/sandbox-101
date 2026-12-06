@@ -10,7 +10,6 @@ import (
 
 	"github.com/woxQAQ/haven/internal/application"
 	"github.com/woxQAQ/haven/internal/auth"
-	"github.com/woxQAQ/haven/internal/egress"
 	"github.com/woxQAQ/haven/internal/errs"
 	"github.com/woxQAQ/haven/internal/machine"
 	"github.com/woxQAQ/haven/internal/sandbox"
@@ -29,7 +28,7 @@ func TestHavenGCReclaimsInternalSleepSnapshot(t *testing.T) {
 	}
 	claim := (testfixture.SandboxClaims{
 		App: service,
-	}).Claim(t, "claim", nil, egress.Policy{
+	}).Claim(t, "claim", nil, types.Policy{
 		Mode: "none",
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
@@ -86,10 +85,10 @@ func TestHavenGCRunningForkSnapshot(t *testing.T) {
 	claims := testfixture.SandboxClaims{
 		App: service,
 	}
-	source := claims.Claim(t, "source", nil, egress.Policy{
+	source := claims.Claim(t, "source", nil, types.Policy{
 		Mode: "none",
 	})
-	other := claims.Claim(t, "other", nil, egress.Policy{
+	other := claims.Claim(t, "other", nil, types.Policy{
 		Mode: "none",
 	})
 	sleep, err := service.CommandAdmission.Execute(ctx, tenant, "pause", workflow.Intent{
@@ -200,7 +199,7 @@ func TestHavenGCCompensatedForkSnapshot(t *testing.T) {
 	}
 	source := (testfixture.SandboxClaims{
 		App: service,
-	}).Claim(t, "source", nil, egress.Policy{
+	}).Claim(t, "source", nil, types.Policy{
 		Mode: "none",
 	})
 	faults.Set(func(point string) error {

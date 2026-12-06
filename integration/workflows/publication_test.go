@@ -10,11 +10,11 @@ import (
 
 	"github.com/woxQAQ/haven/internal/application"
 	"github.com/woxQAQ/haven/internal/auth"
-	"github.com/woxQAQ/haven/internal/egress"
 	"github.com/woxQAQ/haven/internal/testapp"
 	"github.com/woxQAQ/haven/internal/testfixture"
 	"github.com/woxQAQ/haven/internal/testutil"
 	"github.com/woxQAQ/haven/internal/workflow"
+	"github.com/woxQAQ/haven/types"
 )
 
 func TestHavenPublicTerminalHistorySurvivesChangesAndReopen(t *testing.T) {
@@ -27,7 +27,7 @@ func TestHavenPublicTerminalHistorySurvivesChangesAndReopen(t *testing.T) {
 	defer cancel()
 	acceptedRecord := (testfixture.SandboxClaims{
 		App: service,
-	}).Claim(t, "public-claim", nil, egress.Policy{
+	}).Claim(t, "public-claim", nil, types.Policy{
 		Mode: "none",
 	})
 	original, err := service.OperationViews.Get(ctx, principal, acceptedRecord.ID)
@@ -50,7 +50,7 @@ func TestHavenPublicTerminalHistorySurvivesChangesAndReopen(t *testing.T) {
 			Env: map[string]string{
 				"VISIBLE": "new-policy",
 			},
-			Policy: egress.Policy{
+			Policy: types.Policy{
 				Mode: "none",
 			},
 		},
@@ -127,7 +127,7 @@ func TestHavenRenewRollsBackWithoutSandboxDelivery(t *testing.T) {
 	}
 	claim := (testfixture.SandboxClaims{
 		App: service,
-	}).Claim(t, "claim", nil, egress.Policy{
+	}).Claim(t, "claim", nil, types.Policy{
 		Mode: "none",
 	})
 	id := claim.Result.SandboxID
@@ -177,7 +177,7 @@ func TestHavenPublicPublicationFailureKeepsConfigurationFenced(t *testing.T) {
 	defer cancel()
 	acceptedRecord := (testfixture.SandboxClaims{
 		App: service,
-	}).Claim(t, "claim-before-publication-fault", nil, egress.Policy{
+	}).Claim(t, "claim-before-publication-fault", nil, types.Policy{
 		Mode: "proxy",
 	})
 	if _, err := service.State.Database().Exec(`CREATE TRIGGER reject_public_delivery BEFORE UPDATE OF publication ON operations WHEN NEW.publication IS NOT NULL BEGIN SELECT RAISE(ABORT,'publication blocked'); END`); err != nil {
@@ -186,7 +186,7 @@ func TestHavenPublicPublicationFailureKeepsConfigurationFenced(t *testing.T) {
 	configure, err := service.Sandboxes.AdmitConfigure(ctx, principal, "configure-publication-fault", workflow.Intent{
 		Action:    "configure",
 		SandboxID: acceptedRecord.Result.SandboxID,
-		Policy: egress.Policy{
+		Policy: types.Policy{
 			Mode: "proxy",
 		},
 	})
@@ -205,9 +205,9 @@ func TestHavenPublicPublicationFailureKeepsConfigurationFenced(t *testing.T) {
 	if bound != 0 {
 		t.Fatal("new proxy survived rejected public completion")
 	}
-	repository := workflow.New(service.State.Database())
+	repository := workflow.NewRepository(service.State.Database())
 	status, _, err := repository.StatusAndResult(ctx, configure.ID)
-	if err != nil || testutil.Terminal(status) {
+	if err != nil || workflow.IsTerminal(status) {
 		t.Fatal("terminal result committed without public delivery", status, err)
 	}
 	createdAt, finishedAt, err := repository.Times(ctx, configure.ID)
@@ -220,7 +220,7 @@ func TestHavenPublicPublicationFailureKeepsConfigurationFenced(t *testing.T) {
 	repaired, err := service.CommandAdmission.Execute(ctx, principal, "configure-after-publication-fault", workflow.Intent{
 		Action:    "configure",
 		SandboxID: acceptedRecord.Result.SandboxID,
-		Policy: egress.Policy{
+		Policy: types.Policy{
 			Mode: "proxy",
 		},
 	})

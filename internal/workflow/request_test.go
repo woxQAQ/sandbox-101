@@ -11,7 +11,7 @@ import (
 
 func TestSubmittedActionAdmissionAndProjection(t *testing.T) {
 	db := testfixture.OpenState(t).Database()
-	repo := workflow.New(db)
+	repo := workflow.NewRepository(db)
 	ctx := t.Context()
 	claim := &workflow.Intent{
 		Action:     "claim",

@@ -8,6 +8,11 @@ type NodeStatus struct {
 	Draining         bool `json:"draining"`
 }
 
+// DrainResult reports the node's draining state after an operator drain request.
+type DrainResult struct {
+	Draining bool `json:"draining"`
+}
+
 // ImageImport selects a local OCI manifest and bounded materialization profile.
 // Zero MaxBytes/MaxFiles selects importer defaults.
 type ImageImport struct {

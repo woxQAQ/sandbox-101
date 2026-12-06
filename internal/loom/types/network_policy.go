@@ -4,12 +4,13 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"slices"
 )
 
-// DirectDeniedCIDRs lists private, reserved, and link-local/metadata IPv4 ranges
+// directDeniedCIDRs lists private, reserved, and link-local/metadata IPv4 ranges
 // always denied by direct network policies even when an allowlist includes /0.
 // No host-policy exemption mechanism is implemented.
-var DirectDeniedCIDRs = []string{
+var directDeniedCIDRs = []string{
 	"0.0.0.0/8",
 	"10.0.0.0/8",
 	"100.64.0.0/10",
@@ -26,6 +27,11 @@ var DirectDeniedCIDRs = []string{
 	"224.0.0.0/4",
 	"240.0.0.0/4",
 	"168.63.129.16/32",
+}
+
+// DirectDeniedCIDRs returns a copy of the IPv4 ranges always denied by direct network policies.
+func DirectDeniedCIDRs() []string {
+	return slices.Clone(directDeniedCIDRs)
 }
 
 // ValidateNetworkPolicy checks version, connection budget, and canonical IPv4 CIDR rules.
@@ -52,7 +58,7 @@ func ValidateNetworkPolicy(p *NetworkPolicy) error {
 			return fmt.Errorf("duplicate direct CIDR: %s", raw)
 		}
 		seen[prefix] = true
-		for _, denied := range DirectDeniedCIDRs {
+		for _, denied := range directDeniedCIDRs {
 			d := netip.MustParsePrefix(denied)
 			if prefix.Bits() >= d.Bits() && d.Contains(prefix.Addr()) {
 				return fmt.Errorf("direct CIDR is private, reserved or metadata: %s", raw)

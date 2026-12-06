@@ -200,7 +200,11 @@ func (p *provisioningExec) transferRestore(step *machine.ResourceStep) error {
 		// The backing row written above is the long-lived dependency; deleting this
 		// step's source lease below ends the reading dependency in the same
 		// transaction.
-		if err := machine.DeleteSourceLease(p.ctx, tx, source.ID, step.OperationID, step.Key); err != nil {
+		if err := machine.ReleaseSnapshotSource(p.ctx, tx, machine.SourceLease{
+			SnapshotID:  source.ID,
+			OperationID: step.OperationID,
+			StepKey:     step.Key,
+		}); err != nil {
 			return err
 		}
 		if err := machine.TransitionResource(p.ctx, tx, *step, next, "running"); err != nil {

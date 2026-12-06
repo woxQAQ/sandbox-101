@@ -13,8 +13,8 @@ import (
 	"github.com/woxQAQ/haven/internal/workflow"
 )
 
-type VMReclamationBackend interface {
-	machine.StopBackend
+type vmReclamationBackend interface {
+	stopBackend
 
 	// Remove removes the stopped instance's runtime resources.
 	Remove(ctx context.Context, resource loomtypes.Resource) error
@@ -30,25 +30,25 @@ type VMReclamation struct {
 	lifetime         *workflow.Lifetime
 	dispatcher       *workflow.Dispatcher
 	proofs           ResourceProofs
-	backend          VMReclamationBackend
+	backend          vmReclamationBackend
 	faultPoint       func(string) error
 	finalizer        *workflow.Finalizer
 	warmCustody      WarmPoolCustody
 }
 
-type VMReclamationDependencies struct {
+type vmReclamationDependencies struct {
 	machine.VMExecution
 
 	Lifetime    *workflow.Lifetime
 	Proofs      ResourceProofs
-	Backend     VMReclamationBackend
+	Backend     vmReclamationBackend
 	Finalizer   *workflow.Finalizer
 	WarmCustody WarmPoolCustody
 }
 
-func NewVMReclamation(state *store.State, dependencies VMReclamationDependencies, fault func(string) error) *VMReclamation {
+func newVMReclamation(state *store.State, dependencies vmReclamationDependencies, fault func(string) error) *VMReclamation {
 	if dependencies.WarmCustody == nil {
-		panic("haven/sandbox: NewVMReclamation requires WarmCustody")
+		panic("haven/sandbox: newVMReclamation requires WarmCustody")
 	}
 	return &VMReclamation{
 		store:            state.Handle(),
@@ -126,10 +126,11 @@ func (vr *VMReclamation) ResumeRelease(id string) (bool, error) {
 		if err = vr.validateStep(step); err != nil {
 			return err
 		}
-		currentMachine, instance, owner, err := machine.LoadVM(vr.ctx, vr.store.Database, step)
+		currentVM, err := machine.LoadVM(vr.ctx, vr.store.Database, step)
 		if err != nil {
 			return err
 		}
+		currentMachine, instance, owner := currentVM.Record, currentVM.Instance, currentVM.Owner
 		if owner != step.OperationID || !currentMachine.Deleting || instance != "" && !machine.ExpectedCurrentInstance(step, instance) {
 			return fmt.Errorf("resource step lost current VM ownership")
 		}

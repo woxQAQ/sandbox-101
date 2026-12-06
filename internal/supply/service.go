@@ -19,7 +19,8 @@ import (
 
 var _ sandbox.SupplyAdmitter = (*Supply)(nil)
 
-type SupplyBackend interface {
+// Backend provides host inspection, network control, and config validation for golden builds and warm refills.
+type Backend interface {
 	// Inspect observes the identified instance and reports uncertainty as an error.
 	Inspect(ctx context.Context, resource loomtypes.Resource) (loomtypes.Observation, error)
 	// SetNetworkEnabled sets the host network link state for the identified instance.
@@ -29,7 +30,8 @@ type SupplyBackend interface {
 	ValidateHostConfig(ctx context.Context, config loomtypes.Config) error
 }
 
-type SupplyGuest interface {
+// Guest provides guest-agent cooperation needed during golden template builds and warm refills.
+type Guest interface {
 	// Info checks that the candidate's Workload portal answers the supported protocol.
 	Info(ctx context.Context, resource loomtypes.Resource) error
 	// Activate delivers sandbox identity, environment and network settings through the Admin portal.
@@ -40,25 +42,24 @@ type SupplyGuest interface {
 	Exec(ctx context.Context, resource loomtypes.Resource, execKey, command string) error
 }
 
-type SupplyOptions struct {
-	Backend SupplyBackend
-	Guest   SupplyGuest
-	MaxWarm int
+type Options struct {
 	// WarmTargets is the deployment's desired unclaimed warm supply, keyed by
 	// tenant and published snapshot. Reconcile and admission read the same list.
 	WarmTargets []WarmTarget
 	Fault       func(string) error
 }
 
-// SupplyDependencies names the shared execution mechanisms and capabilities
+// Dependencies names the shared execution mechanisms and capabilities
 // needed for template publication and warm pool production. Each service retains
 // its own custody.
-type SupplyDependencies struct {
+type Dependencies struct {
+	Backend                Backend
+	Guest                  Guest
 	VMGuards               machine.VMGuards
 	SupplyLocks            *workflow.KeyedLocks[string]
 	WarmQueue              *WarmQueue
 	TenantIdempotencyLocks *workflow.IdempotencyLocks
-	AdmissionGate          workflow.AdmissionGate
+	AdmissionGate          *workflow.AdmissionGate
 	Dispatcher             *workflow.Dispatcher
 	Proofs                 sandbox.ResourceProofs
 	Finalizer              *workflow.Finalizer
@@ -75,7 +76,9 @@ type SupplyDependencies struct {
 type Supply struct {
 	store                  store.Handle
 	ctx                    context.Context
-	admissionGate          workflow.AdmissionGate
+	backend                Backend
+	guest                  Guest
+	admissionGate          *workflow.AdmissionGate
 	vmLifecycleLocks       *workflow.KeyedLocks[string]
 	supplyLocks            *workflow.KeyedLocks[string]
 	warmPublishMu          sync.Mutex
@@ -89,14 +92,16 @@ type Supply struct {
 	vmReclamation          *sandbox.VMReclamation
 	directPolicies         *machine.DirectPolicies
 	childOperations        *machine.ChildOperations
-	opts                   SupplyOptions
+	opts                   Options
 	finalizer              *workflow.Finalizer
 }
 
-func NewSupply(state *store.State, dependencies SupplyDependencies, options SupplyOptions) *Supply {
+func NewSupply(state *store.State, dependencies Dependencies, options Options) *Supply {
 	return &Supply{
 		store:                  state.Handle(),
 		ctx:                    dependencies.Dispatcher.Context(),
+		backend:                dependencies.Backend,
+		guest:                  dependencies.Guest,
 		admissionGate:          dependencies.AdmissionGate,
 		vmLifecycleLocks:       dependencies.VMGuards.LifecycleLocks,
 		supplyLocks:            dependencies.SupplyLocks,

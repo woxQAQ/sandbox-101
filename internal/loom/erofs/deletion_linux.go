@@ -122,7 +122,7 @@ func (proof ImageImportProof) InspectUnpublishedDeletion(ctx context.Context, st
 }
 
 func VerifyCacheWitness(ctx context.Context, state string, witness ImageCacheWitness) error {
-	cache, err := LoadLayerCache(state, witness.Cache.Builder, witness.Cache.DiffID)
+	cache, err := loadLayerCache(state, witness.Cache.Builder, witness.Cache.DiffID)
 	if err != nil {
 		return err
 	}

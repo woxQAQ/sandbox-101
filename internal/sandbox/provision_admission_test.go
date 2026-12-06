@@ -77,7 +77,7 @@ func TestCloneClaimUnpublishedAfterWarmMiss(t *testing.T) {
 	if _, err := db.ExecContext(ctx, "UPDATE tenants SET max_sandboxes=0 WHERE id=?", principal.TenantID); err != nil {
 		t.Fatal(err)
 	}
-	usage, err := tenant.TenantUsage(ctx, db, principal.TenantID)
+	usage, err := tenant.CurrentUsage(ctx, db, principal.TenantID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,10 +96,10 @@ func TestCloneClaimUnpublishedAfterWarmMiss(t *testing.T) {
 	if !errors.Is(err, errs.ErrNotFound) || accepted.ID != "" {
 		t.Fatalf("clone after unpublish: operation %q, error %v, want no operation and not found", accepted.ID, err)
 	}
-	if id, err := workflow.New(db).OperationIDByTenantKey(ctx, principal.TenantID, request.Key); !errors.Is(err, sql.ErrNoRows) {
+	if id, err := workflow.NewRepository(db).OperationIDByTenantKey(ctx, principal.TenantID, request.Key); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatalf("rejected clone has operation %q, want no row: %v", id, err)
 	}
-	if got, err := tenant.TenantUsage(ctx, db, principal.TenantID); err != nil || got != usage {
+	if got, err := tenant.CurrentUsage(ctx, db, principal.TenantID); err != nil || got != usage {
 		t.Fatalf("tenant usage after rejected clone = %+v, want %+v: %v", got, usage, err)
 	}
 	if got := runtime.Count("launch"); got != launches {

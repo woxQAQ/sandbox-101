@@ -8,12 +8,12 @@ import (
 	"net/netip"
 	"time"
 
-	"github.com/woxQAQ/haven/internal/egress"
 	"github.com/woxQAQ/haven/internal/errs"
 	loomtypes "github.com/woxQAQ/haven/internal/loom/types"
 	"github.com/woxQAQ/haven/internal/machine/internal/dbgen"
 	"github.com/woxQAQ/haven/internal/store"
 	"github.com/woxQAQ/haven/internal/workflow"
+	"github.com/woxQAQ/haven/types"
 )
 
 type DirectRetirementInput struct {
@@ -85,7 +85,7 @@ func transitionDirect(ctx context.Context, tx *sql.Tx, step DirectRetirementStep
 	}))
 }
 
-func DirectNetworkPolicy(policy egress.Policy) (*loomtypes.NetworkPolicy, error) {
+func DirectNetworkPolicy(policy types.Policy) (*loomtypes.NetworkPolicy, error) {
 	if policy.Mode != "direct" || len(policy.AllowedHosts) != 0 {
 		return nil, errs.InvalidInput("direct mode requires IPv4 CIDRs without hostname rules")
 	}
@@ -130,11 +130,6 @@ func InstalledPolicyHash(policy *loomtypes.NetworkPolicy) sql.NullString {
 		String: workflow.Digest(workflow.Encode(policy)),
 		Valid:  true,
 	}
-}
-
-func PolicyOwner(ctx context.Context, query store.DBTX, id string) (instance, operationID string, err error) {
-	row, err := dbgen.New(query).GetNetworkPolicy(ctx, id)
-	return row.Instance, row.OperationID.String, err
 }
 
 func LoadPolicyWitness(ctx context.Context, query store.DBTX, id string) (NetworkPolicyRecord, error) {

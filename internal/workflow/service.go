@@ -39,7 +39,7 @@ type Monitor struct {
 
 func NewMonitor(database *store.Database, workers WorkerReader) *Monitor {
 	return &Monitor{
-		repository: New(database),
+		repository: NewRepository(database),
 		workers:    workers,
 	}
 }

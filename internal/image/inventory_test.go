@@ -41,18 +41,18 @@ func TestInventoryVerifiesCacheAfterTransaction(t *testing.T) {
 	if err = tx.Rollback(); err != nil {
 		t.Fatal(err)
 	}
-	roots, candidates, deferred, blocked, err := inventory.Verify(ctx, directory)
-	if err != nil || !blocked || len(roots) != 0 || len(candidates) != 0 || len(deferred) != 1 || deferred[0].Kind != "image_cache" || deferred[0].ID != builder+":"+diffID {
-		t.Fatal("missing layer must block collection", roots, candidates, deferred, blocked, err)
+	report, err := inventory.Verify(ctx, directory)
+	if err != nil || !report.Blocked || len(report.Roots) != 0 || len(report.Candidates) != 0 || len(report.Deferred) != 1 || report.Deferred[0].Kind != "image_cache" || report.Deferred[0].ID != builder+":"+diffID {
+		t.Fatal("missing layer must block collection", report, err)
 	}
 	if err = os.Rename(cacheDir+".saved", cacheDir); err != nil {
 		t.Fatal(err)
 	}
-	roots, candidates, deferred, blocked, err = inventory.Verify(ctx, directory)
-	if err != nil || blocked || len(roots) != 0 || len(deferred) != 0 || len(candidates) != 1 {
-		t.Fatal("restored layer must use the captured liveness", roots, candidates, deferred, blocked, err)
+	report, err = inventory.Verify(ctx, directory)
+	if err != nil || report.Blocked || len(report.Roots) != 0 || len(report.Deferred) != 0 || len(report.Candidates) != 1 {
+		t.Fatal("restored layer must use the captured liveness", report, err)
 	}
-	candidate := candidates[0]
+	candidate := report.Candidates[0]
 	if candidate.Kind != "image_cache" || candidate.CacheBuilder != builder || candidate.CacheDiffID != diffID || candidate.Proof == "" {
 		t.Fatal("candidate lost its frozen cache identity", candidate)
 	}

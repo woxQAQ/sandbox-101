@@ -21,8 +21,8 @@ func NewWarmQueue() *WarmQueue {
 	}
 }
 
-// Publish indexes a committed refill if the current pool still has room.
-func (q *WarmQueue) Publish(refillID string, target WarmTarget) {
+// publish indexes a committed refill if the current pool still has room.
+func (q *WarmQueue) publish(refillID string, target WarmTarget) {
 	if q == nil {
 		return
 	}
@@ -39,8 +39,8 @@ func (q *WarmQueue) Publish(refillID string, target WarmTarget) {
 	q.refills[key] = append(q.refills[key], refillID)
 }
 
-// Candidates copies one pool's refill IDs in publication order.
-func (q *WarmQueue) Candidates(tenantID, snapshotID string) []string {
+// candidates copies one pool's refill IDs in publication order.
+func (q *WarmQueue) candidates(tenantID, snapshotID string) []string {
 	if q == nil {
 		return nil
 	}
@@ -49,8 +49,8 @@ func (q *WarmQueue) Candidates(tenantID, snapshotID string) []string {
 	return slices.Clone(q.refills[refillPoolKey(tenantID, snapshotID)])
 }
 
-// Remove drops a refill after its selection or retirement commits.
-func (q *WarmQueue) Remove(refillID string) {
+// remove drops a refill after its selection or retirement commits.
+func (q *WarmQueue) remove(refillID string) {
 	if q == nil {
 		return
 	}

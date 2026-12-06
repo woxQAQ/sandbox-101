@@ -14,9 +14,9 @@ import (
 	"github.com/woxQAQ/haven/protocol"
 )
 
-// Dial connects an explicitly selected host portal. Authorization and portal
-// selection belong to the caller; tenant relays must always select PortWorkload.
-func Dial(ctx context.Context, socket string, port int) (net.Conn, error) {
+// dial connects an explicitly selected host portal. Authorization and portal
+// selection belong to the caller; tenant relays must always select portWorkload.
+func dial(ctx context.Context, socket string, port int) (net.Conn, error) {
 	if port < 1 || port > 65535 {
 		return nil, errors.New("invalid guest portal")
 	}
@@ -61,20 +61,20 @@ func Dial(ctx context.Context, socket string, port int) (net.Conn, error) {
 	return conn, nil
 }
 
-// ControlRequest is one correlated control frame. Portal authorization and
+// controlRequest is one correlated control frame. Portal authorization and
 // durable mutation identities remain the caller's responsibility.
-type ControlRequest struct {
+type controlRequest struct {
 	ID     string
 	Method string
 	Params map[string]any
 }
 
-// Control performs one bounded, correlated control exchange. Diagnostics
+// control performs one bounded, correlated control exchange. Diagnostics
 // contain no guest-provided text or request values. An error cannot prove that a
 // mutation did not happen, and keyed exec callers retain their original identity.
-func Control(ctx context.Context, socket string, port int, call ControlRequest) (map[string]any, error) {
+func control(ctx context.Context, socket string, port int, call controlRequest) (map[string]any, error) {
 	id, method, params := call.ID, call.Method, call.Params
-	conn, err := Dial(ctx, socket, port)
+	conn, err := dial(ctx, socket, port)
 	if err != nil {
 		return nil, err
 	}

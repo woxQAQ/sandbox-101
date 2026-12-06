@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/woxQAQ/haven/internal/unixsock"
+	"github.com/woxQAQ/haven/types"
 )
 
 func TestOwnedStaleSocketRecoveryAndLiveSocketProtection(t *testing.T) {
@@ -47,7 +48,7 @@ func TestOwnedStaleSocketRecoveryAndLiveSocketProtection(t *testing.T) {
 		SandboxID: "s",
 		TenantID:  "t",
 		VSockPath: base,
-	}, Policy{
+	}, types.Policy{
 		Mode: "proxy",
 	}, nil); err != nil {
 		t.Fatal(err)
@@ -71,7 +72,7 @@ func TestOwnedStaleSocketRecoveryAndLiveSocketProtection(t *testing.T) {
 		SandboxID: "s",
 		TenantID:  "t",
 		VSockPath: base,
-	}, Policy{
+	}, types.Policy{
 		Mode: "proxy",
 	}, nil); err == nil {
 		t.Fatal("replaced a live socket")

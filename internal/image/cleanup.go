@@ -16,7 +16,7 @@ import (
 )
 
 type (
-	ImageCleanupRequest struct {
+	CleanupRequest struct {
 		ImportOperationID string `json:"import_operation_id,omitempty"`
 		CacheBuilder      string `json:"cache_builder,omitempty"`
 		CacheDiffID       string `json:"cache_diff_id,omitempty"`
@@ -73,7 +73,7 @@ func readImageCleanup(ctx context.Context, q *sql.Tx, id string) (imageCleanupSt
 		return step, err
 	}
 	for _, path := range paths {
-		intent, err := store.ReadDeletionHistory(ctx, q, id, "image_cleanup", path)
+		intent, err := store.LoadDeletionHistoryInTx(ctx, q, id, "image_cleanup", path)
 		if err != nil {
 			return step, err
 		}
@@ -104,7 +104,7 @@ func imageCleanupFence(ctx context.Context, q store.DBTX, kind, id string) error
 	return nil
 }
 
-func (i *Images) AdmitCleanup(ctx context.Context, principal auth.Principal, key string, request ImageCleanupRequest) (workflow.State, error) {
+func (i *Images) AdmitCleanup(ctx context.Context, principal auth.Principal, key string, request CleanupRequest) (workflow.State, error) {
 	var empty workflow.State
 	if !principal.Root || principal.TenantID == "" || principal.SandboxID != "" {
 		return empty, fmt.Errorf("%w: not found", errs.ErrNotFound)
@@ -124,7 +124,7 @@ func (i *Images) AdmitCleanup(ctx context.Context, principal auth.Principal, key
 			CacheDiffID:       request.CacheDiffID,
 		},
 	}
-	if existing, found, err := workflow.New(i.database).FindByIdempotencyKey(ctx, workflow.Scope{
+	if existing, found, err := workflow.NewRepository(i.database).FindByIdempotencyKey(ctx, workflow.Scope{
 		Kind: "node",
 	}, key, frozen); found || err != nil {
 		if found && err == nil && !workflow.IsTerminal(existing.Status) {
@@ -205,7 +205,7 @@ func (i *Images) AdmitCleanup(ctx context.Context, principal auth.Principal, key
 			Status: "pending",
 		}
 		payload := workflow.Encode(input)
-		operations := workflow.NewInTx(tx)
+		operations := workflow.NewRepositoryInTx(tx)
 		if err := operations.RecordAdmission(ctx, workflow.Admission{
 			ID:        accepted.ID,
 			ScopeKind: "node",

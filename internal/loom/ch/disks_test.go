@@ -38,7 +38,7 @@ func TestRestoreDisksPreserveFsmetaDeviceTableOrder(t *testing.T) {
 		"path",
 	} {
 		t.Run(name, func(t *testing.T) {
-			saved := append([]DiskConfig(nil), disks...)
+			saved := append([]diskConfig(nil), disks...)
 			switch name {
 			case "swapped":
 				saved[1], saved[2] = saved[2], saved[1]

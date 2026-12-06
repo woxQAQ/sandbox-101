@@ -125,7 +125,7 @@ func ReadImageImportPlan(ctx context.Context, state string, options ImageImportO
 	}
 	var compressed int64
 	for index, layer := range manifest.Layers {
-		if layer.Size < 0 || !SupportedLayerMedia(layer.MediaType) {
+		if layer.Size < 0 || !supportedLayerMedia(layer.MediaType) {
 			return plan, errors.New("unsupported OCI layer media or size")
 		}
 		if layer.Size > options.MaxBytes*2-compressed {
@@ -146,7 +146,7 @@ func ReadImageImportPlan(ctx context.Context, state string, options ImageImportO
 			Size:      layer.Size,
 		}
 		if options.Materialization == LayeredEROFSLayout {
-			cache, err := LoadLayerCache(state, builder, diff)
+			cache, err := loadLayerCache(state, builder, diff)
 			if err == nil {
 				entry.Cached = &cache
 			} else if !os.IsNotExist(err) {

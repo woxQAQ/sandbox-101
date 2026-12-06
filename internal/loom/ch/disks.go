@@ -17,7 +17,7 @@ type DiskRateLimiterOptions struct {
 	RefillTimeMs   int64
 }
 
-func (o DiskRateLimiterOptions) rateLimiterConfig() *RateLimiterConfig {
+func (o DiskRateLimiterOptions) rateLimiterConfig() *rateLimiterConfig {
 	bw := o.BandwidthBytes
 	if bw <= 0 {
 		bw = 64 << 20
@@ -30,27 +30,27 @@ func (o DiskRateLimiterOptions) rateLimiterConfig() *RateLimiterConfig {
 	if refill <= 0 {
 		refill = 100
 	}
-	return &RateLimiterConfig{
-		Bandwidth: &TokenBucket{
+	return &rateLimiterConfig{
+		Bandwidth: &tokenBucket{
 			Size:       bw,
 			RefillTime: refill,
 		},
-		Ops: &TokenBucket{
+		Ops: &tokenBucket{
 			Size:       ops,
 			RefillTime: refill,
 		},
 	}
 }
 
-func cloudDisks(bindings []erofs.ImageBinding, limiterOpts DiskRateLimiterOptions) []DiskConfig {
+func cloudDisks(bindings []erofs.ImageBinding, limiterOpts DiskRateLimiterOptions) []diskConfig {
 	limiter := limiterOpts.rateLimiterConfig()
-	disks := make([]DiskConfig, 0, len(bindings)+1)
+	disks := make([]diskConfig, 0, len(bindings)+1)
 	for i, binding := range bindings {
 		id := "root"
 		if i > 0 {
 			id = fmt.Sprintf("data-%04d", i-1)
 		}
-		disks = append(disks, DiskConfig{
+		disks = append(disks, diskConfig{
 			ID:          id,
 			Path:        binding.GuestPath,
 			ReadOnly:    true,
@@ -60,7 +60,7 @@ func cloudDisks(bindings []erofs.ImageBinding, limiterOpts DiskRateLimiterOption
 			RateLimiter: limiter,
 		})
 	}
-	return append(disks, DiskConfig{
+	return append(disks, diskConfig{
 		ID:          "upper",
 		Path:        "/disks/upper.raw",
 		Serial:      "sandbox-write",
@@ -70,7 +70,7 @@ func cloudDisks(bindings []erofs.ImageBinding, limiterOpts DiskRateLimiterOption
 	})
 }
 
-func validateSnapshotDisks(saved, expected []DiskConfig) error {
+func validateSnapshotDisks(saved, expected []diskConfig) error {
 	if len(saved) != len(expected) {
 		return errors.New("snapshot disk count differs from image materialization")
 	}

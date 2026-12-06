@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	"github.com/woxQAQ/haven/internal/auth"
-	"github.com/woxQAQ/haven/internal/egress"
 	"github.com/woxQAQ/haven/internal/errs"
 	"github.com/woxQAQ/haven/internal/sandbox"
 	"github.com/woxQAQ/haven/internal/store"
@@ -27,7 +26,7 @@ func TestHavenForkRequiresExactlyOneSource(t *testing.T) {
 	}
 	claim := (testfixture.SandboxClaims{
 		App: service,
-	}).Claim(t, "source", nil, egress.Policy{
+	}).Claim(t, "source", nil, types.Policy{
 		Mode: "none",
 	})
 	checkpoint, err := service.CommandAdmission.Execute(ctx, principal, "checkpoint", workflow.Intent{
@@ -82,7 +81,7 @@ func TestHavenForkRetainsForecastOnDamagedSnapshotProof(t *testing.T) {
 	}
 	source := (testfixture.SandboxClaims{
 		App: service,
-	}).Claim(t, "source", nil, egress.Policy{
+	}).Claim(t, "source", nil, types.Policy{
 		Mode: "none",
 	})
 	checkpoint, err := service.CommandAdmission.Execute(ctx, principal, "checkpoint", workflow.Intent{
@@ -111,7 +110,7 @@ func TestHavenForkRetainsForecastOnDamagedSnapshotProof(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tenantBefore, err := tenant.TenantUsage(ctx, db, principal.TenantID)
+	tenantBefore, err := tenant.CurrentUsage(ctx, db, principal.TenantID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,7 +131,7 @@ func TestHavenForkRetainsForecastOnDamagedSnapshotProof(t *testing.T) {
 	if host, err := store.HostUsage(ctx, db); err != nil || host != hostBefore {
 		t.Fatal("proof error changed host forecast", host, hostBefore, err)
 	}
-	if tenantUsage, err := tenant.TenantUsage(ctx, db, principal.TenantID); err != nil || tenantUsage != tenantBefore {
+	if tenantUsage, err := tenant.CurrentUsage(ctx, db, principal.TenantID); err != nil || tenantUsage != tenantBefore {
 		t.Fatal("proof error changed tenant charges", tenantUsage, tenantBefore, err)
 	}
 	if runtime.Count("launch") != 1 {
@@ -148,7 +147,7 @@ func TestHavenForkBatchAdmissionIsAtomic(t *testing.T) {
 	}
 	source := (testfixture.SandboxClaims{
 		App: service,
-	}).Claim(t, "source", nil, egress.Policy{
+	}).Claim(t, "source", nil, types.Policy{
 		Mode: "none",
 	})
 	if _, err := service.Tenants.PutTenant(context.Background(), auth.Principal{
