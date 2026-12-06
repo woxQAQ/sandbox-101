@@ -4,7 +4,6 @@ ignores:
   - "**/*_test.go"
   - "**/third_party/**"
   - "**/testdata/**"
-  - "references/**"
 rule:
   all:
     - regex: "^[A-Z]"

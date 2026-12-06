@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-SKIP_DIRS = {".git", "references", "third_party", "target", "build", "bin", "tools"}
+SKIP_DIRS = {".git", "third_party", "target", "build", "bin", "tools"}
 SQL_QUOTED = re.compile(
     r"'(?:(?:'')|[^'])*'|\"(?:(?:\"\")|[^\"])*\"|"
     r"`(?:(?:``)|[^`])*`|\[[^\]]*\]|--[^\n]*|/\*.*?\*/", re.S

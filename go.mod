@@ -3,7 +3,6 @@ module github.com/woxQAQ/haven
 go 1.26.5
 
 ignore (
-	./references
 	./third_party
 )
 

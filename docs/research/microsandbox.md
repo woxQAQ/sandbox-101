@@ -1,6 +1,6 @@
 # Microsandbox 架构分析
 
-本文分析 `references/microsandbox` 的部署、网络、磁盘、快照和引导实现。
+本文分析 Microsandbox 的部署、网络、磁盘、快照和引导实现。
 
 源码版本为 `0feec23228e3fd2a94ae5e4719acf5e5667365ec`，对应 `v0.7.8-23-g0feec232`，workspace package version 为 `0.7.8`。固件子模块版本为 `21f169f7e94798c8916315f8ac6f5999d5b88566`，使用 Linux `6.12.111`。VMM 依赖为 `msb_krun = 0.1.41`，其内部实现仅讨论调用接口和固件补丁能确认的部分。
 

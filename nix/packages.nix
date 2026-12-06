@@ -14,8 +14,7 @@ let
         rel = pkgs.lib.removePrefix (toString self + "/") (toString path);
       in
       !(
-        pkgs.lib.hasPrefix "references" rel
-        || pkgs.lib.hasPrefix "target" rel
+        pkgs.lib.hasPrefix "target" rel
         || pkgs.lib.hasPrefix "build" rel
         || pkgs.lib.hasPrefix "bin" rel
         || pkgs.lib.hasPrefix "tools" rel

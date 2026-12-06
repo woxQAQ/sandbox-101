@@ -18,7 +18,7 @@
 - **单对象故障隔离**：单个坏掉的 VM/sandbox 标记为 `quarantined` 并拒绝启动/接管，绝不阻断 daemon 启动或其他租户服务。
 - **单写者与最小架构**：写事务统一经 `store.Database.WriteTx` / `store.WithWriteTx`；租户配额与宿主容量直接从活跃资源表聚合，不维护独立的复式账本或通用 DAG 引擎；未发布内部细节直接重整，不增加推断式兼容路径。
 - Haven daemon 使用真实 runtime，替身经测试显式注入。测试使用自建私有状态与有归属的资源，保留现有 daemon、`.local-run/` 与真实旧数据库；secret 只经私有输入提供，诊断和文档使用无实际用途的值。
-- `references/` 仅作只读机制参考，`third_party/` 的变更按其 provenance 独立评估；普通构建不初始化或修改参考子模块。
+- `third_party/` 的变更按其 provenance 独立评估。
 
 ## 包边界与导出 API
 
