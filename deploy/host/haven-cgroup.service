@@ -1,0 +1,15 @@
+[Unit]
+Description=Provision persistent cgroup v2 root for Haven microVMs
+DefaultDependencies=no
+After=local-fs.target
+Before=haven.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# Keep VM cgroups outside haven.service so daemon restarts do not signal or
+# remove live Cloud Hypervisor processes.
+ExecStart=/bin/sh -eu -c 'mkdir -p /sys/fs/cgroup/haven && for ctrl in cpu memory io pids; do printf "+%s" "$ctrl" > /sys/fs/cgroup/cgroup.subtree_control 2>/dev/null || true; printf "+%s" "$ctrl" > /sys/fs/cgroup/haven/cgroup.subtree_control; done'
+
+[Install]
+WantedBy=multi-user.target

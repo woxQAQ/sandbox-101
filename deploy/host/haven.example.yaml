@@ -1,6 +1,6 @@
 # haven --config /etc/haven/config.yaml
 # Explicit flags > HAVEN_* environment > this file > defaults.
-# Initialization is an explicit first-start command, omitted from the service.
+# First-time initialization uses an explicit one-shot `haven --config ... --init`.
 state-dir: /var/lib/haven
 socket: /run/haven/management.sock
 listen: 127.0.0.1:7777
@@ -8,12 +8,12 @@ root-token-file: /etc/haven/root-token
 mode: serve
 log-level: info
 log-format: json
-cloud-hypervisor: /usr/local/libexec/sandbox/cloud-hypervisor
-build-receipt: /usr/local/libexec/sandbox/cloud-hypervisor.json
-cgroup-root: /sys/fs/cgroup/sandbox-vms
-host-policy: /etc/haven/host-policy.json
-# Supply the actual backing-device budget through HAVEN_IO_MAX in haven.env.
+cloud-hypervisor: /usr/local/libexec/haven/cloud-hypervisor
+build-receipt: /usr/local/libexec/haven/cloud-hypervisor.json
+cgroup-root: /sys/fs/cgroup/haven
+# Set the actual backing-device major:minor budget here or via HAVEN_IO_MAX in haven.env.
 io-max: ""
+# Replace with the dedicated non-root haven-vmm user/group granted /dev/kvm and /dev/net/tun access.
 vmm-uid: 65534
 vmm-gid: 65534
 max-memory-mib: 0
@@ -25,6 +25,6 @@ gc-batch: 16
 max-ttl: 1h
 paused-ttl: 24h
 max-warm: 32
-# Example entry for a published snapshot
+# Example warm-pool entry for a published snapshot:
 #   - {tenant: team-a, snapshot: snap-0123456789abcdef0123456789abcdef, target: 2}
 warm-targets: []

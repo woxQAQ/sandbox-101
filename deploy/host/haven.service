@@ -1,11 +1,12 @@
 [Unit]
 Description=Haven single-host sandbox control and workload relay
-After=network.target
+Wants=network-online.target haven-cgroup.service
+After=network-online.target nftables.service haven-cgroup.service
 RequiresMountsFor=/var/lib/haven
 
 [Service]
 Type=simple
-EnvironmentFile=/etc/haven/haven.env
+EnvironmentFile=-/etc/haven/haven.env
 ExecStart=/usr/local/bin/haven --config=/etc/haven/config.yaml
 StateDirectory=haven
 StateDirectoryMode=0700
@@ -14,7 +15,7 @@ RuntimeDirectoryMode=0700
 UMask=0077
 Restart=on-failure
 RestartSec=2
-# VMMs use separately provisioned cgroups and survive control process exit.
+# VMMs run in /sys/fs/cgroup/haven and survive daemon restarts.
 KillMode=process
 SendSIGKILL=no
 TimeoutStopSec=60

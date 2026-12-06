@@ -15,102 +15,39 @@
         system:
         let
           pkgs = import nixpkgs { inherit system; };
-          tools = with pkgs; [
-            go
-            rustc
-            cargo
-            rustfmt
-            clippy
-            protobuf
-            just
-            gnumake
-            ripgrep
-            golangci-lint
-            nushell
-            python3
-            util-linux
-            coreutils
-            file
-            git
-            erofs-utils
-            e2fsprogs
-            umoci
-            skopeo
-            iproute2
-            nftables
-            cpio
-            binutils
-            systemd
-            bindfs
-            procps
-            gnutar
-            gzip
-          ];
         in
         {
-          default = pkgs.mkShell {
-            packages = tools;
-          };
+          default = import ./nix/devshell.nix { inherit pkgs; };
         }
       );
+
       packages = eachSystem (
         system:
         let
           pkgs = import nixpkgs { inherit system; };
-          cross =
-            if system == "x86_64-linux" then
-              pkgs.pkgsCross.musl64
-            else
-              pkgs.pkgsCross.aarch64-multiplatform-musl;
+        in
+        import ./nix/packages.nix { inherit pkgs self; }
+      );
+
+      apps = eachSystem (
+        system:
+        let
+          pkg = self.packages.${system}.haven;
         in
         {
-          guest-static = cross.pkgsStatic.rustPlatform.buildRustPackage {
-            pname = "sandbox-guest";
-            version = "0.1.0";
-            src = pkgs.lib.cleanSourceWith {
-              src = ./.;
-              filter =
-                path: type:
-                let
-                  relative = pkgs.lib.removePrefix (toString ./. + "/") (toString path);
-                in
-                toString path == toString ./.
-                || builtins.elem relative [
-                  "Cargo.toml"
-                  "Cargo.lock"
-                  "guest"
-                  "protocol"
-                  "protocol/sandbox.proto"
-                ]
-                || pkgs.lib.hasPrefix "guest/" relative;
-            };
-            cargoLock.lockFile = ./Cargo.lock;
-            nativeBuildInputs = [
-              pkgs.protobuf
-              pkgs.binutils
-            ];
-            PROTOC = "${pkgs.protobuf}/bin/protoc";
-            postInstall = ''
-              for executable in sandbox-agent sandbox-init; do
-                if readelf -l "$out/bin/$executable" | grep -q INTERP; then
-                  echo "guest executable has a dynamic interpreter: $executable" >&2
-                  exit 1
-                fi
-                if readelf -d "$out/bin/$executable" | grep -q NEEDED; then
-                  echo "guest executable has dynamic dependencies: $executable" >&2
-                  exit 1
-                fi
-              done
-            '';
-            cargoBuildFlags = [
-              "-p"
-              "sandbox-agent"
-              "-p"
-              "sandbox-init"
-            ];
-            doCheck = false; # Host-side tests run separately; this package is cross compiled.
+          haven = {
+            type = "app";
+            program = "${pkg}/bin/haven";
+            meta.description = "Haven single-host microVM sandbox daemon";
+          };
+          havenctl = {
+            type = "app";
+            program = "${pkg}/bin/havenctl";
+            meta.description = "Haven business and local administration CLI";
           };
         }
       );
+
+      nixosModules.haven = import ./nix/module.nix self;
     };
 }
