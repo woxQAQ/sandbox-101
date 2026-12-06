@@ -129,91 +129,20 @@ Native source research used the Nix-pinned erofs-utils 1.9.4 archive (sha256 `7d
 
 ## Validation
 
-Tests use the caller's prepared toolchain under the same contract for every
-environment provider. `just test` is the quick entrypoint and may skip native
-tests for missing tools or privileges. `just test-native` forces `SANDBOX_REQUIRE_EROFS_TESTS=1` and runs every host workspace module independently
-with `-json -race ./... -count=1 -timeout=300s`;
-missing prerequisites fail, and stdout contains only Go JSON. The required native
-pass events come from `github.com/woxQAQ/haven/image` for materialization and
-`github.com/woxQAQ/haven/gc` for cache reclamation.
+Tests use the caller's prepared toolchain under the same contract for every environment provider. `just test` is the quick entrypoint and may skip native tests when EROFS/umoci tools or ownership privileges are unavailable. `just test-native` sets `SANDBOX_REQUIRE_EROFS_TESTS=1` and runs `go test -race ./... -count=1 -timeout=5m` so missing prerequisites fail immediately instead of skipping.
 
-The gate additionally checks the original command exit code and individual
-pass events for `TestActualLayeredEROFSImportAndExtraction`,
-`TestActualSharedOCIHardlinksAndMetadata`,
-`TestActualMergedOCIHardlinksAndMetadata`, and
-`TestGCActualLayerCacheAndCompletedImport`. A package pass alone is insufficient.
-It rejects non-JSON output and skipped native tests (`TestHavenActual*`, `TestActual*`,
-`TestGCActual*`, `TestLayerValidation*`, `TestLegacyNativeLayered*`,
-`TestSharedCached*`, `TestMergedOCI*`), with no ownership skip exception. Other skips,
-including package skips for packages without tests and unrelated guest image or capture
-tests, are recorded separately in `skips.json` and do not supply native coverage.
+Prepare Go with race/C compiler support, `just`, `golangci-lint`, matching `mkfs.erofs`/`fsck.erofs` (**>=1.9.4 and <2**), `dump.erofs`, and `umoci` **0.6.0** (or enter `nix develop`). Full merged-layout ownership and xattr validation additionally requires effective UID 0 and host ownership/xattr support.
 
-Prepare Go with race/C compiler support, just, git, Python >=3.11, coreutils,
-golangci-lint, matching mkfs/fsck.erofs **>=1.9.4 and <2**, dump.erofs and umoci
-**0.6.0**. Full merged/metadata validation requires effective UID 0 and host
-ownership/xattr support. Executable realpaths and versions are retained as evidence.
-No namespace or subordinate-ID mapping preparation is required.
-
-```sh
-python3 scripts/check-native-gate.py --negative
-python3 scripts/check-native-gate.py
+```nu
+just test-native
+# Rootfs import + extraction across both OCI layouts (requires UID 0 for full merged ownership/xattrs):
+with-env {SANDBOX_REQUIRE_EROFS_TESTS: "1"} {
+    go test -tags=guest_image ./test/e2e/guestimage -run '^TestGuestRootfsOCI$' -count=1 -v
+}
 ```
 
-Use a newly created private temporary root for test state. Unix listeners
-and guest transports support long runtime directories through anchored parent
-FDs; filesystem ownership and explicit inode cleanup remain verified. A short
-private tmpfs is convenient for large SQLite/resource fixtures, independently of
-the JSON/race/300s gate semantics.
+The GitHub Actions `native-image` job builds source-pinned `erofs-utils` 1.9.4 and `umoci` 0.6.0 on Ubuntu 24.04 into a controlled prefix, runs `just test-native` and `TestGuestRootfsOCI` under `sudo env -i` with a private `HOME`, and then runs `just lint` as the ordinary runner user.
 
-`--negative` retains the normal compiler/base-tool PATH projection except
-for mkfs.erofs, then actually runs the single required layered test. Success means
-the child failed and emitted the exact `required OCI tool missing: mkfs.erofs`
-test diagnostic, not a compiler error or some other missing tool. The view is
-private to that command and removed on normal success or failure.
+Native catalog tests (`test/component/image_catalog_test.go`) verify layered EROFS manifest validation, missing/unsafe artifact rejection, and frozen legacy-native catalog verification; image lifecycle and GC tests (`test/component/image_service_test.go`, `test/component/gc_test.go`) exercise artifact reclamation and grace-period cleanup; `TestGuestRootfsOCI` (`test/e2e/guestimage/rootfs_oci_test.go`) imports and extracts a generated guest rootfs across both `layered-erofs-v1` and `merged-oci-erofs-v1`, including absolute guest symlinks and boot overlays.
 
-On a **prepared, disposable root CI runner**, also run:
-
-```sh
-python3 scripts/check-native-gate.py --preflight
-```
-
-Preflight checks effective UID, versions and actual executable paths, then runs
-`TestActualMergedOCIExplicitSelectionAndVerification` through the Loom
-host-tool helper. Full shared/merged coverage still comes from the complete gate.
-Preflight never switches identity or changes host policy.
-
-The GitHub `native-image` job uses Ubuntu 24.04, source-pinned erofs-utils
-1.9.4, umoci 0.6.0, golangci-lint 2.14.0,
-and distribution Python/coreutils. The gate uses only Python's standard
-library; Nushell is neither installed nor invoked.
-Separate preparation steps install tools;
-the official `golangci/golangci-lint-action@v9.3.0` supplies the fixed lint version
-using `install-only`, and the existing `just lint` remains the single lint entrypoint.
-Lint runs without sudo after native validation, so its `go fix` cannot rewrite the
-checkout before the native tests. The native probes/tests receive only
-the controlled PATH and `GOTOOLCHAIN=local` through `sudo env -i`. The gate
-creates private runtime HOME when none is supplied, rather than forwarding
-runner credentials. Cache keys include workflow/tool-source identity, Go
-module sums and Cargo.lock; restored caches never bypass the gate.
-The cache identity is computed before privileged tests and reused verbatim in
-the cache post step, so hashing never traverses root-owned private runtime HOME.
-
-Each invocation retains separate stdout/stderr/exit-code files, source
-revision, entrypoint hashes and its verdict in a fresh, gitignored
-`build/native-gate/run.*` directory. The CI artifact allowlist includes only
-diagnostic files, not private runtime HOME, PATH views, databases, tokens or
-the full environment. Its results cover native host materialization and GC. Committed
-workflow configuration is not evidence that GitHub has executed it.
-
-`python3 -I scripts/test_native_gate.py` exercises the public gate CLI in private
-workspaces with a closed fixture PATH, without Nushell or privileges. It checks
-raw logs/statuses, exact pass/skip/failure rules, negative PATH cleanup and a
-clean runtime HOME.
-
-Actual shared tool tests import gzip/uncompressed OCI fixtures, read the final external-device filesystem with native fsck, inspect chunk layout and UID/GID using native dump, and verify file contents, reversed layer order, boot extraction, repeated layers and the 16-device boundary. Broader namespace regressions cover root ownership/mode/xattrs/nanosecond time, inherited directories, implicit parents, cross-layer and symlink inode identity, forward chains, old inode retention through duplicate replacement, overwritten pending links, ancestor replacement, root/nonroot opaque, whiteout/replacement in either order, setuid/setgid, native v2/v3 capabilities and named-user ACLs. Cache-only rebuild repeats forward-link content checks after deleting original tar blobs. Independent imports compare complete output hashes for determinism. A legacy-native fixture is built with the frozen old profile, verified and reimported from its existing catalog unchanged.
-
-Integrity tests cover cache corruption/missing receipts, manifest order/hash/profile checks and unsafe artifact paths. Invalid namespace tests ensure unresolved/cyclic/directory hardlinks and symlink-parent traversal publish no catalog entry. GC tests also exercise actual default imports. Rejection tests document limits; they do not establish support for those inputs.
-
-Additional actual umoci tests exercise its separate merged layout, including root attributes, cross-layer links, capabilities/ACLs, whiteout and duplicate ordering, symlink confinement, boot symlink refusal, digest/descriptor/resource limits, invalid ownership, immutable manifests and layout conflicts. Its forward-hardlink refusal checks that no catalog entry is published.
-
-`just guest-image-e2e` boots both layouts with the pinned VMM, matching kernel and packaged guest. It checks serial-based EROFS mounts, initramfs handoff to systemd, file metadata, links, xattrs, ACLs, capabilities and rejection of writes through readonly devices. Guest-agent tree transfer, retained private RAM and a second snapshot restore exercise the running guest across generations. See [runner inputs](../scripts/README.md#vm-test-inputs) and [historical test results](verification-history.md).
+`just e2e-guest-image` boots both layouts with the pinned VMM, matching kernel, and packaged guest. It checks serial-based EROFS mounts, initramfs handoff to systemd, file metadata, links, xattrs, ACLs, capabilities, and rejection of writes through readonly devices. Guest-agent tree transfer, retained private RAM, and a second snapshot restore exercise the running guest across generations. See [runner inputs](../scripts/README.md#vm-test-inputs) and [historical test results](verification-history.md).

@@ -6,7 +6,7 @@ For current commands and prerequisites, see the [runner guide](../scripts/README
 
 ## Reading the earlier suite names
 
-In these records, `kvm-e2e` booted a guest to inspect the image and snapshot restores. `kernel-isolation-e2e` exercised host networking and cgroup limits. `production-e2e` ran the daemon lifecycle in a private test deployment. The current equivalents are `guest-image-e2e`, `host-policy-e2e` and `runtime-e2e`. When describing tenant-facing behavior, use the Sandbox API or the specific operation, such as claim, fork or resume. The word *acceptance* in an old report identifies the checks its authors required for that revision. Deployment qualification also depends on the target host and its configured budgets.
+In these records, `kvm-e2e` booted a guest to inspect the image and snapshot restores. `kernel-isolation-e2e` exercised host networking and cgroup limits. `production-e2e` ran the daemon lifecycle in a private test deployment. The current equivalents are `e2e-guest-image`, `kernel-host-policy`, and `e2e-runtime`. When describing tenant-facing behavior, use the Sandbox API or the specific operation, such as claim, fork or resume. The word *acceptance* in an old report identifies the checks its authors required for that revision. Deployment qualification also depends on the target host and its configured budgets.
 
 ## Historical HEAD revalidation — 2026-11-08
 

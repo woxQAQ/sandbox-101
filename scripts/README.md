@@ -1,83 +1,66 @@
-# Integration tests
+# Scripts and E2E Runners
 
-Choose a runner by the behavior it exercises. KVM is the Linux virtualization interface used by Cloud Hypervisor. A Haven deployment may use the same interface as a standalone guest image test.
+Choose a `just` entrypoint by the behavior it exercises. KVM is the Linux virtualization interface used by Cloud Hypervisor.
 
-| Command | What runs | What the test observes |
+| Command | Script / Target | What it observes |
 |---|---|---|
-| `just integration` | Haven/SQLite and the Rust Unix fixture | Guest RPC through Haven HTTP and the sandbox relay |
-| `just smoke` | One daemon and both `havenctl` protocols in private state | Writer exclusion, daemon restart, GC and offline backup |
-| `just guest-image-e2e` | A standalone Cloud Hypervisor VM booted with each OCI layout | Guest file metadata, guest RPC and independent disk and RAM state across clone and restore |
-| `just host-policy-e2e` | TCP peers and cgroup workers in private Linux namespaces, without a VM | Network allow/deny and flow limits, CPU throttling, PID exhaustion, memory limits and block I/O throttling |
-| `just runtime-e2e` | A new private Haven daemon launches VMs | Provisioning, adoption of a live VM after daemon restart, sandbox lifecycle and guest TCP over TAP |
-| `just privileged-e2e` | A caller-provisioned private Haven deployment | Sandbox lifecycle through the business API, with read-only VM observations |
+| `just check-sql` | `scripts/check-sql.py` | Verifies checked-in `*/internal/dbgen` matches `sqlc.yaml` and rejects `REPLACE INTO` or mixed sqlc placeholders |
+| `just test` | `internal/...`, `test/component/`, `tools/`, `guest/` | Self-contained package unit tests plus in-process control-plane component specs (`test/fake`, `test/oci`, `test/harness`) |
+| `just test-native` | `go test -race ./...` with `SANDBOX_REQUIRE_EROFS_TESTS=1` | Native EROFS/umoci materialization and GC (`test/component/image_*_test.go`, fails if native tools are missing) |
+| `just integration` | `test/integration/` (`-tags=integration`) | Real Rust Unix fixture (`unix_fixture`) through Haven HTTP/relay, plus black-box `haven` + `havenctl` protocols, writer exclusion, restart, GC, `doctor`, and offline backup/restore |
+| `just kernel-capture-isolation` | `scripts/run-capture-isolation.sh` | Cross-UID snapshot capture isolation (`internal/loom/storage`) in fresh user/mount/PID namespaces |
+| `just kernel-guest-fs` | `scripts/run-guest-fs-isolation.sh` | Cross-UID guest agent filesystem isolation (`guest/agent/tests/fs_identity.rs`) in fresh namespaces |
+| `just kernel-host-policy [artifacts_dir]` | `scripts/run-host-policy.sh` | Linux network policy (`internal/loom/net`) and cgroup v2 limits (`internal/loom/ch`) in a transient delegated user systemd unit |
+| `just e2e-guest-image <materials> <rootfs> [guest_dir] [artifacts_dir]` | `scripts/run-guest-image.sh` | Standalone Cloud Hypervisor VM (`test/e2e/guestimage/`) booted with both OCI layouts, guest metadata, RPC, and snapshot COW restore |
+| `just e2e-runtime <materials> <oci_layout> [artifacts_dir]` | `scripts/run-runtime.sh` | Private Haven daemon (`test/e2e/runtime/`) exercising live VM adoption, lifecycle, warm pool, direct TCP over TAP, and HTTPS proxy/secret injection |
+| `just e2e-external` | `test/e2e/runtime/` (`-tags=privileged`) | Sandbox lifecycle against a caller-provisioned private Haven deployment (`SANDBOX_E2E_*`) |
 
-Deployment qualification applies to a particular host, including its storage budget, firewall and delegated controllers. Historical run records identify the source, inputs and outcome for each execution. See [host deployment](../deploy/host/README.md) and [historical test results](../docs/verification-history.md).
+Deployment qualification applies to a particular host, including its storage budget, firewall, and delegated controllers. See [host deployment](../deploy/host/README.md) and [historical test results](../docs/verification-history.md).
 
-## Go package tests and integration scenarios
+## Guest packaging and kernel check
 
-`just integration` builds the Rust fixture and selects `integration/` with the `integration` build tag. The fixture supplies owned host, System and Admin effects. Haven persists control intents, witnesses and accounting in SQLite. Missing `SANDBOX_AGENT_FIXTURE` fails the tagged run.
-
-Package tests live beside the implementation they exercise. `internal/image/` tests OCI import and materialization, and `internal/gc/` tests reclamation against real artifacts. `integration/workflows` covers in-process scenarios spanning multiple services and runs in the ordinary test suite. Tests under `integration/` select external runtime dependencies with build tags.
-
-The native gate captures the Go JSON stream from `just test-native` and requires explicit pass events for its native test inventory. `just --quiet` suppresses that stream. Missing tools or runner capabilities fail a required run. The negative gate checks that deliberately removing a required tool produces the expected diagnostic. See [build and local verification](../README.md#build-and-local-verification).
+- `scripts/package-guest.sh ARTIFACT_DIR`: verifies `sandbox-agent` and `sandbox-init` are static ELFs via `readelf`, copies them to `build/guest/`, and packs a reproducible `initramfs` with GNU `cpio`. Invoked by `just guest` and `just package-guest`.
+- `scripts/check-kernel.sh KERNEL_CONFIG`: verifies every required built-in option in [image/kernel.config](../image/kernel.config) is present.
 
 ## VM test inputs
 
-The VM runners consume prepared tools and artifacts. On x86_64 Linux, supply a dedicated writable `VM_MATERIALS_DIR` with the following files.
+The VM runners (`e2e-guest-image` and `e2e-runtime`) consume a prepared `materials` directory on x86_64 Linux:
 
 | File | Required input |
 |---|---|
-| `cloud-hypervisor` | Static x86_64 ELF matching the [deployment revision](../deploy/host/cloud-hypervisor-revision), built with `kvm,io_uring` and compiled-in seccomp |
-| `bzImage` | The x86_64 Linux boot image from the chosen guest kernel build |
-| `vmlinux` | That kernel's uncompressed static ELF, retaining symbols |
-| `kernel.config` | That build's config, satisfying [the built-in driver requirements](../image/kernel.config) |
-| `kernel-source.json` | Source identity with nonempty `version` and `source_hash` strings |
-
-Keep each build's files and provenance together. The following command verifies architecture, static linkage, the CH version pin, kernel config, symbols and boot header. It records hashes in `materials.json` and writes `cloud-hypervisor.json`. Building the artifacts, verifying their origin and booting the guest are separate steps.
-
-```nu
-bash scripts/prepare-vm-materials.sh /absolute/path/to/materials
-```
+| `cloud-hypervisor` | Static x86_64 ELF matching [cloud-hypervisor-revision](../deploy/host/cloud-hypervisor-revision), built with `kvm,io_uring` and compiled-in seccomp |
+| `cloud-hypervisor.json` | Build receipt (`commit`, `sha256`, `features`) generated by [build-cloud-hypervisor.sh](../deploy/host/build-cloud-hypervisor.sh) (required by `e2e-runtime`) |
+| `bzImage` | x86_64 Linux boot image for the guest kernel |
+| `kernel.config` | Kernel `.config` satisfying [image/kernel.config](../image/kernel.config) |
 
 ### Guest image and snapshot restore
 
-`GUEST_ROOTFS_DIR` must contain a complete guest userspace, including genuine systemd at `/usr/lib/systemd/systemd`, vendor units, `/bin/sh`, `/bin/{cat,stat,id,readlink,sync,dd,getfattr,getfacl}` and all required interpreters, libraries and symlink targets. Absolute symlinks resolve inside this tree. Supply a dedicated guest root. The fixture copies it with root ownership and normalized timestamps, then overlays its kernel, static agent/initramfs, accounts and systemd units. Keep `/boot`, `/etc` and `/usr/local/libexec` as real directories when present. Exclude devices, sockets, credentials and live runtime state.
+`rootfs` must contain a complete guest userspace (genuine systemd at `/usr/lib/systemd/systemd`, vendor units, `/bin/sh`, `/bin/{cat,stat,id,readlink,sync,dd,getfattr,getfacl}`, and all libraries/symlinks resolved inside the tree). Keep `/boot`, `/etc`, and `/usr/local/libexec` as real directories; exclude devices, sockets, credentials, and live runtime state.
 
-The optional [fixture Dockerfile](fixtures/guest-rootfs.Dockerfile) prepares this userspace. The runner reads packaged guest binaries from `GUEST_DIR` (default `build/guest`) and writes artifacts to `GUEST_IMAGE_ARTIFACTS_DIR` (default `build/guest-image`).
+The optional [fixture Dockerfile](fixtures/guest-rootfs.Dockerfile) builds this userspace:
 
 ```nu
 docker buildx build --output type=local,dest=build/guest-rootfs -f scripts/fixtures/guest-rootfs.Dockerfile .
 just guest
-just VM_MATERIALS_DIR=/absolute/path/to/materials GUEST_ROOTFS_DIR=build/guest-rootfs GUEST_IMAGE_ARTIFACTS_DIR=/dev/shm/haven-guest-image guest-image-e2e
+just e2e-guest-image /absolute/path/to/materials build/guest-rootfs build/guest /dev/shm/haven-guest-image
 ```
 
-The invoking user needs access to `/dev/kvm`, namespaces/mappings, e2fsprogs and the [native image tools](../docs/image-materialization.md#validation) on an administrator-controlled PATH. Artifact storage must report the same device identity through `stat` and `/proc/PID/maps`. The test uses the Haven importer and boots the VMM directly. The combined run currently uses one identity for both steps. VM launch requires a nonroot caller, while the merged OCI importer requires effective UID 0 to preserve ownership. This blocks the merged boot scenario for an ordinary caller. The rootfs regression below exercises import and extraction independently.
+The caller needs `/dev/kvm`, namespaces/mappings, `e2fsprogs`, and native EROFS/umoci tools on `PATH`. Artifact storage must report identical device identity through `stat` and `/proc/PID/maps`. To exercise OCI rootfs import and extraction without booting a VM (requires native image tools and UID 0 for full ownership/xattr verification):
+
+```nu
+with-env {SANDBOX_REQUIRE_EROFS_TESTS: "1"} {
+    go test -tags=guest_image ./test/e2e/guestimage -run '^TestGuestRootfsOCI$' -count=1 -v
+}
+```
 
 ### Host network policy and cgroup limits
 
-`just host-policy-e2e` exercises both `internal/loom/net` (`TestHostPolicyRootlessNetwork`) and `internal/loom/ch` (`TestHostPolicyRootlessCgroup`) using TUN, util-linux, test fixture tools (`ip`/`nft` for test peer setup & tamper injection), and a user systemd manager delegating cpu/memory/io/pids. Set `HOST_POLICY_ARTIFACTS_DIR` (default `build/host-policy`) to block-backed storage so the I/O probe can observe device accounting. The runner creates and cleans up its own transient service and namespaces.
+`just kernel-host-policy` exercises `internal/loom/net` (`TestHostPolicyRootlessNetwork`) and `internal/loom/ch` (`TestHostPolicyRootlessCgroup`) using TUN, `util-linux`, `ip`/`nft`, and a user systemd manager delegating `cpu memory io pids`. Point `artifacts_dir` (default `build/host-policy`) to block-backed storage so the I/O probe can observe block-device accounting.
 
 ### Haven daemon and VM lifecycle
 
-`just runtime-e2e` takes `VM_MATERIALS_DIR`, a bootable `RUNTIME_OCI_LAYOUT` and `RUNTIME_ARTIFACTS_DIR` (default `build/runtime`). Supply `SANDBOX_RUNTIME_IO_MAX` with the verified block-device budget. This runner also needs usable KVM/TUN and network tools, bindfs, `/dev/fuse`, subordinate UID/GID mappings, delegated cgroup controllers, procps, tar and gzip. It resolves PATH before masking `/run`, starts one Haven, imports through the management UDS, checks node status through both protocols, kills and restarts the daemon, and checks the live VMM and guest state.
+`just e2e-runtime` requires `SANDBOX_RUNTIME_IO_MAX` (explicit block-device `io.max` budget), KVM/TUN, network tools, `bindfs`, `/dev/fuse`, subordinate UID/GID mappings, delegated cgroup controllers, `procps`, `tar`, and `gzip`. It resolves `PATH` before masking `/run`, starts Haven, imports the OCI layout over the management UDS, kills and restarts the daemon, and verifies live VMM adoption, lifecycle, warm pool, direct guest TCP, and HTTPS proxy secret injection.
 
 ### Caller-provisioned private deployment
 
-`just privileged-e2e` takes `SANDBOX_E2E_ENDPOINT`, `SANDBOX_E2E_TOKEN_FILE`, `SANDBOX_E2E_IMAGE_DIGEST` and `SANDBOX_E2E_STATE_DIR`. Supply the exact `SANDBOX_E2E_HYPERVISOR`, `SANDBOX_E2E_BUILD_RECEIPT`, `SANDBOX_E2E_CGROUP_ROOT`, `SANDBOX_E2E_IO_MAX`, `SANDBOX_E2E_VMM_UID` and `SANDBOX_E2E_VMM_GID` for read-only VM inspection. `SANDBOX_E2E_TENANT` selects the owner for root HTTP requests. Lifecycle operations use the running daemon.
-
-## Runner regressions without VMs
-
-These entrypoint tests use a closed PATH without a package manager, synthetic ELFs checked by real binutils and recorded Go/service invocations. The native gate regression also checks that the installed `just` forwards Go JSON through a private recipe.
-
-```nu
-python3 -I scripts/test_runner_environment.py
-python3 -I scripts/test_native_gate.py
-```
-
-The rootfs regression imports and extracts the generated OCI layer through both materializers, including absolute guest symlinks and boot overlays. It needs native image tools and ownership support.
-
-```nu
-with-env {GOWORK: "off", SANDBOX_REQUIRE_EROFS_TESTS: "1"} {
-    go -C haven test -tags=guest_image ./integration -run '^TestGuestRootfsOCI$' -count=1
-}
-```
+`just e2e-external` reads `SANDBOX_E2E_ENDPOINT`, `SANDBOX_E2E_TOKEN_FILE`, `SANDBOX_E2E_IMAGE_DIGEST`, `SANDBOX_E2E_STATE_DIR`, plus `SANDBOX_E2E_HYPERVISOR`, `SANDBOX_E2E_BUILD_RECEIPT`, `SANDBOX_E2E_CGROUP_ROOT`, `SANDBOX_E2E_IO_MAX`, `SANDBOX_E2E_VMM_UID`, `SANDBOX_E2E_VMM_GID`, and optional `SANDBOX_E2E_TENANT`.

@@ -4,56 +4,48 @@
 
 A single-host microVM engine and sandbox service implementing the [resource architecture](docs/architecture.md) and [sandbox architecture](docs/sandbox-architecture.md). Start with the [documentation index](docs/README.md) for contracts and deployment.
 
-Haven owns tenant and resource workflows in one SQLite store: golden builds, warm pools, leases, hibernation, checkpoints, fork, images, VM generations, cleanup and accounting. Loom performs explicit Cloud Hypervisor, Linux and filesystem effects without a control database. `havenctl` uses the business HTTP API; `havenctl admin` uses the same daemon's private management socket. The Rust guest separates System, Admin and unprivileged Workload RPC; a small Rust PID 1 mounts the EROFS/ext4/OverlayFS root and execs systemd.
+Haven manages tenant and resource state in one SQLite database using a resource-centric state machine and background reconciler: golden builds, warm pools, leases, hibernation, checkpoints, fork, images, cleanup, and quota aggregation. Loom performs explicit Cloud Hypervisor, Linux, and filesystem effects without a control database. `havenctl` uses the business HTTP API; `havenctl admin` uses the same daemon's private management socket. The Rust guest separates System, Admin, and unprivileged Workload RPC; a small Rust PID 1 mounts the EROFS/ext4/OverlayFS root and execs systemd.
 
 ## Workspace
 
-The repository is a single root Go module (`github.com/woxQAQ/haven`) plus an isolated `tools/` dev-tool module and a Rust Cargo workspace for the guest binaries. Only published public contracts and entrypoints live at the repository root; all Haven control-plane and Loom host-runtime packages live under `internal/`. Haven's `internal/application.App` composes `image`, `machine`, `sandbox` (via `sandbox.System`), `supply`, `dataplane`, `gc`, `auth`, and `tenant` capabilities under one shared `internal/workflow.Runtime` and a single declarative step registry (`storeValidation` + `Reconciler`).
+The repository is a single root Go module (`github.com/woxQAQ/haven`) plus an isolated `tools/` dev-tool module and a Rust Cargo workspace for the guest binaries. Only published public contracts and entrypoints live at the repository root; all Haven control-plane and Loom host-runtime packages live under `internal/`. `internal/application.App` wires `auth`, `tenant`, `image`, `sandbox`, `dataplane`, `gc`, and the startup/background `Reconciler` directly over `internal/store`.
 
 | Directory | Responsibility |
 |---|---|
-| `cmd/{haven,havenctl}` | Daemon entrypoint (config, flags, `slog` setup) and business/admin CLI (flags, JSON file I/O) |
-| `internal/{api,application,auth,tenant,workflow,store,machine,sandbox,supply,image,gc,dataplane,egress,config,errs,fsutil,unixsock}` | Durable Haven control plane, HTTP/UDS adapters, SQLite + credential store, acyclic domain workflows, unified step registry & recovery |
-| `internal/loom/{types,storage,erofs,guest,net,ch}` | Explicit host effects: typed Cloud Hypervisor client & cgroup v2 launcher (`ch`), native netlink/nftables networking (`net`), OCI/EROFS materialization (`erofs`), unified Admin/System/Workload vsock client (`guest`), and inode-pinned artifact storage (`storage`) |
+| `cmd/{haven,havenctl}` | Daemon entrypoint (config, flags, `slog` setup) and business/admin CLI (flags, strict JSON file I/O) |
+| `internal/{api,application,auth,tenant,store,sandbox,image,gc,dataplane,egress,config,errs,fsutil,syncutil,unixsock}` | Haven control plane: HTTP/UDS adapters, SQLite + credential store, resource lifecycle & reconciler, GC, egress proxy |
+| `internal/loom/{types,storage,erofs,guest,net,ch}` | Explicit host effects: typed Cloud Hypervisor client & cgroup v2 launcher (`ch`), native netlink/nftables networking (`net`), OCI/EROFS materialization (`erofs`), unified Admin/System/Workload vsock client (`guest`), and artifact storage (`storage`) |
 | `guest/` | Rust guest binaries (`agent/`, `init/`, `systemd/`) |
 | `image/` | Guest VM image build recipe (`Dockerfile`) and required Linux kernel config (`kernel.config`) |
 | `protocol/` | Length-prefixed JSON+binary guest wire frame codec (`package protocol`) |
 | `sdk/` | Business and management clients, guest RPC |
 | `types/` | Shared wire data, including sanitized error payloads |
-| `tools/` | Pinned development tools, including `calltree`, `longcond`, `sqlfmt`, `structfmt`, and `sqlc` |
+| `tools/` | Pinned development tools, including `calltree`, `longcond`, `sqlfmt`, `structfmt`, `long-funcparam-detectorgo`, and `sqlc` |
 
 Daemon configuration and `slog` initialization live in `cmd/haven/{config,logging}.go`; CLI settings, flag parsing, and strict JSON I/O live in `cmd/havenctl/`. Shared file/env/flag decoding lives in `internal/config`.
 
 ## Build and local verification
 
-Use Linux with Go matching `go.mod`, Rust/Cargo, and `just`. Scripts also need Bash, Python >=3.11, GNU coreutils and ripgrep; binary checks need file and binutils. Lint and formatting need golangci-lint. Prepare these tools on `PATH`, or use the [optional Nix shell](nix/README.md). Ordinary builds do not initialize or modify `references/` submodules.
+Use Linux with Go matching `go.mod`, Rust/Cargo, and `just`. Scripts also need Bash, Python >=3.11, GNU coreutils, and ripgrep; guest packaging needs `readelf` and GNU `cpio`; lint and formatting need `golangci-lint`. Prepare these tools on `PATH`, or use the [optional Nix shell](nix/README.md). Ordinary builds do not initialize or modify `references/` submodules.
 
 ```nu
 just build
 just test check test-race
 just lint
 just integration
-just smoke
 ```
 
-Binaries go to `bin/{haven,havenctl}`. Test, vet, lint and race recipes cover the root Go module, `tools/`, and the Rust guest workspace. `just test-race` retains the 10-minute per-package timeout. `just integration` builds the actual Rust Unix fixture and tests Haven/SQLite, HTTP and guest RPC. `just smoke` starts one real daemon in private state and checks both CLI entry points, writer exclusion, configuration, restart, GC and offline backup. Neither boots a VM.
+Binaries go to `bin/{haven,havenctl}`. `just test`, `just check`, `just lint`, and `just test-race` cover package unit tests under `internal/`, in-process control-plane component specs under `test/component/` (using `test/fake`, `test/oci`, and `test/harness`), `tools/`, and the Rust guest workspace. `just integration` builds `bin/{haven,havenctl}` and the Rust Unix fixture, then runs the unprivileged cross-process suite under `test/integration/` (Go relay ↔ Rust agent RPC, plus black-box daemon/CLI protocols, writer exclusion, restart, GC, `doctor`, and offline backup/restore). None of these boot a VM.
 
-`just check-funcparams` runs the pinned Go function parameter detector from the tools module. It reports functions with at least five parameters across the repository while excluding generated sqlc code. Findings exit with status 1; scan errors exit with status 2. Extra detector flags can be passed as `just check-funcparams -min 8 -output json`.
+`just check-funcparams` and `just check-longconds` run the pinned AST detectors from `tools/` across project Go sources (excluding generated `dbgen`, `references/`, and `third_party/`).
 
-Haven's version-zero development baseline is the shared SQL input for runtime initialization and sqlc (`sqlc.yaml` at repo root). After changing domain SQL, run `just generate-sql` and `just check-sql`; generated bindings are checked in, so ordinary builds do not need sqlc. The check generates in a private temporary directory and detects missing, changed and unexpected files. See [store migrations](internal/store/README.md) for version and transaction boundaries.
+Haven's schema baseline (`internal/store/migrations/000000_baseline.up.sql`) is shared by runtime initialization and `sqlc.yaml`. After changing SQL queries or schema, run `just generate-sql` and `just check-sql`; generated bindings are checked in so ordinary builds do not need `sqlc`.
 
-Quick tests may skip native checks when tools or ownership privileges are unavailable. `just test-native` requires EROFS coverage and emits Go test JSON with the existing race/count=1/300s settings. The native gate additionally requires actual shared/merged materialization and GC pass events:
-
-```nu
-python3 -I scripts/check-native-gate.py --negative
-python3 -I scripts/check-native-gate.py
-```
-
-Required tools include matching mkfs/fsck.erofs >=1.9.4 and <2, dump.erofs, umoci 0.6.0 and a C compiler. Image tools execute directly; full merged/metadata validation requires effective UID 0 and native ownership/xattr support. The gate never installs tools or elevates privileges. The negative run uses a private PATH without mkfs.erofs. Logs and original exit codes go to fresh `build/native-gate/run.*` directories. See [native verification](docs/image-materialization.md#validation).
+Quick `just test` may skip native EROFS tests when tools or ownership privileges are unavailable. `just test-native` sets `SANDBOX_REQUIRE_EROFS_TESTS=1` and runs `go test -race ./...` so missing native tools fail the run. Required tools include matching `mkfs.erofs`/`fsck.erofs` (>=1.9.4 and <2), `dump.erofs`, `umoci` 0.6.0, and a C compiler; full merged-layout ownership/xattr verification requires effective UID 0. See [native verification](docs/image-materialization.md#validation).
 
 ## HTTP and configuration
 
-Haven serves business HTTP and a private management UDS. Files selected with `--config FILE` accept flat, hyphenated YAML/JSON/TOML keys. Precedence is explicit flags → prefixed environment → selected file → defaults. Prefixes are `HAVEN_`, `HAVENCTL_` and `HAVENCTL_ADMIN_`; `_CONFIG` selects a file. Unknown/null keys, invalid numeric bounds, incomplete TLS and retired flags are rejected.
+Haven serves business HTTP and a private management UDS. Files selected with `--config FILE` accept flat, hyphenated YAML/JSON/TOML keys. Precedence is explicit flags -> prefixed environment -> selected file -> defaults. Prefixes are `HAVEN_`, `HAVENCTL_`, and `HAVENCTL_ADMIN_`; `_CONFIG` selects a file. Unknown/null keys, invalid numeric bounds, incomplete TLS, and unknown flags are rejected.
 
 ```nu
 haven --config /private/haven.yaml
@@ -64,41 +56,50 @@ havenctl --config /private/havenctl.yaml --key claim-001 --request-file /private
 havenctl admin gc --config /private/havenctl-admin.yaml --dry-run
 ```
 
-Business intents (`tenant`, `claim`, `build`, `change ID`, `fork-checkpoint ID`) and generic management `request` use an explicit `--request-file FILE`. Each file must contain one JSON value, at most 1 MiB, with no unknown fields. Stdin is never read. Simple management commands use named flags. Keep tokens and secret-bearing request files private. Daemon logs go to stderr; `--log-level` accepts debug/info/warn/error and `--log-format` accepts text/json.
+Mutation commands (`tenant`, `credentials`, `claim`, `build`, `configure`, `renew`, `rollback`, `fork`, `fork-checkpoint`) and generic management `request` take an explicit `--request-file FILE` (one JSON value, at most 1 MiB, no unknown fields; stdin is never read). `--key` supplies an optional `Idempotency-Key` header for retry deduplication. Daemon logs go to stderr; `--log-level` accepts `debug`/`info`/`warn`/`error` and `--log-format` accepts `text`/`json`.
 
-Use `--init` only for the first start in a new empty private state directory. Full startup, HTTP, management and recovery contracts are in [Haven control](docs/haven-control.md). Deployment examples: [daemon](deploy/host/haven.example.yaml), [service](deploy/host/haven.service), [havenctl](deploy/client/havenctl.example.yaml), [havenctl admin](deploy/client/havenctl-admin.example.yaml).
+Use `--init` only for the first start in a new empty private state directory. Full startup, HTTP, management, and recovery contracts are in [Haven control](docs/haven-control.md). Host deployment examples live in [deploy/host/](deploy/host/README.md) ([daemon config](deploy/host/haven.example.yaml), [systemd unit](deploy/host/haven.service)); run `havenctl --help` / `havenctl admin --help` for CLI options.
 
 ## Static guest and image
 
 ```nu
-just GUEST_TARGET=x86_64-unknown-linux-musl guest
-# Package prepared static binaries instead of compiling them.
-just GUEST_ARTIFACT_DIR=/absolute/path/to/static-binaries guest
+# Build the reproducible guest boot carrier (pinned Linux kernel + static sandbox-init/agent):
+just boot-image
+# Build the systemd guest OCI image on top of the boot carrier:
+just image
+
+# Or build/package standalone static guest binaries into build/guest/ (for VM E2E tests):
+just guest
+just package-guest /absolute/path/to/static-binaries
 ```
 
-Guest builds need Rust musl support, readelf and GNU cpio. Packaging rejects dynamic executables and produces `build/guest/{sandbox-agent,sandbox-init,initramfs}`. See the [guest contract](guest/README.md). With a kernel and matching `build/kernel.config` satisfying [built-in driver requirements](image/kernel.config), `just image` builds the systemd guest image. Import its exported OCI layout using `havenctl admin import --key KEY --oci-layout PATH --digest DIGEST`.
+`image/boot/Dockerfile` builds the pinned guest kernel (`image/boot/kernel-version`, `image/boot/kernel-sha256`, `image/kernel.config`), static musl `sandbox-init` (`initramfs`), and `sandbox-agent` into a `scratch` carrier image (`guest-boot`), which `image/Dockerfile` consumes via `COPY --from=boot`. Export the resulting OCI layout and import it with `havenctl admin import --oci-layout PATH --digest DIGEST`. See the [guest contract](guest/README.md) and [host deployment guide](deploy/host/README.md) (including `haven --config /etc/haven/config.yaml --mode doctor` host preflight).
 
-Default `layered-erofs-v1` shares immutable layer payloads. Explicit `merged-oci-erofs-v1` uses an isolated umoci materializer. Published digest/materialization identity is fixed; invalid data never silently falls back to another profile.
+Default `layered-erofs-v1` shares immutable layer payloads. Explicit `merged-oci-erofs-v1` uses an isolated `umoci` materializer. Published digest/materialization identity is fixed; invalid data never silently falls back to another profile.
 
 ## Runtime integration checks
 
-Read [runner inputs and boundaries](scripts/README.md) before native, cross-UID or VM runs. Guest image tests need the pinned static VMM, matching kernel, complete guest systemd userspace, packaged guest, usable `/dev/kvm` and namespaces/mappings. Artifact storage must expose matching stat and `/proc/PID/maps` device identities.
+Read [runner inputs and boundaries](scripts/README.md) before native, cross-UID, or VM runs. Guest image tests need the pinned static VMM, matching kernel, complete guest systemd userspace, packaged guest, usable `/dev/kvm`, and namespaces/mappings. Artifact storage must expose matching `stat` and `/proc/PID/maps` device identities.
 
 ```nu
-bash scripts/prepare-vm-materials.sh /absolute/path/to/materials
-just VM_MATERIALS_DIR=/absolute/path/to/materials GUEST_ROOTFS_DIR=/absolute/path/to/rootfs GUEST_IMAGE_ARTIFACTS_DIR=/dev/shm/haven-guest-image guest-image-e2e
-just host-policy-e2e
+# L2 · Kernel / namespace boundary tests (no Haven daemon, no VM)
+just kernel-capture-isolation
+just kernel-guest-fs
+just kernel-host-policy
+
+# L4 · Real-KVM / Cloud Hypervisor E2E suites
+just e2e-guest-image /absolute/path/to/materials /absolute/path/to/rootfs
 with-env {SANDBOX_RUNTIME_IO_MAX: $env.HAVEN_IO_MAX} {
-    just VM_MATERIALS_DIR=/absolute/path/to/materials RUNTIME_OCI_LAYOUT=/absolute/path/to/oci RUNTIME_ARTIFACTS_DIR=/private/new-runtime runtime-e2e
+    just e2e-runtime /absolute/path/to/materials /absolute/path/to/oci /private/new-runtime
 }
 ```
 
-`guest-image-e2e` boots both OCI layouts and checks guest file metadata and snapshot recovery. `host-policy-e2e` checks Linux network policy and cgroup limits using TUN, networking tools and a delegated user systemd manager. `runtime-e2e` starts a private Haven daemon and exercises VM provisioning, restart adoption and guest TCP. It also needs bindfs, `/dev/fuse`, subordinate UID/GID mappings and an explicit block-device I/O budget. `just privileged-e2e` exercises the sandbox lifecycle on a private deployment selected through `SANDBOX_E2E_*`. Missing required inputs fail the run. See [historical test results](docs/verification-history.md).
+`kernel-capture-isolation`, `kernel-guest-fs`, and `kernel-host-policy` verify kernel-level isolation primitives (cross-UID capture, cross-UID guest agent filesystem, nftables/SNAT, and cgroup v2 hard limits) in fresh namespaces/delegated units without starting a VM. `e2e-guest-image` (`test/e2e/guestimage/`) boots both OCI layouts in Cloud Hypervisor and checks guest file metadata and snapshot COW recovery. `e2e-runtime` (`test/e2e/runtime/`) starts a private Haven daemon and exercises live restart adoption, full sandbox lifecycle, warm-pool reuse, direct virtio/TAP TCP, and HTTPS proxy + host-only secret injection. `just e2e-external` runs the sandbox lifecycle suite against a caller-provisioned deployment selected via `SANDBOX_E2E_*`. Missing required inputs fail the run. See [historical test results](docs/verification-history.md).
 
 ## Persistence and current boundaries
 
-Accepted operations retain fixed requests, idempotency identities and terminal results. Canceling a wait does not cancel accepted work. Unknown effects retain resources and charges until trusted inspection proves retirement. Captures use independent disks and immutable RAM backings retained while clones reference them.
+Mutating HTTP endpoints execute synchronously and return the resulting resource state directly; optional `Idempotency-Key` caches responses with a fixed request hash. On daemon restart, the reconciler probes live VMMs by PID + `start_time` + cgroup, adopts live instances, preserves state on uncertain probes (`ErrUnknown`), and isolates broken objects as `quarantined` without blocking startup or other tenants. Captures use independent disks and immutable RAM backings retained while clones reference them.
 
-Offline metadata backup includes a SQLite snapshot and re-deliverable credential files with a checksum for each file. Resource backups cover disks and RAM separately. Restore requires explicit review, which grants no replay, data or GC authority. GC retires proven resources through durable inode deletion intents and atomic responsibility transfer.
+Offline metadata backup takes an exclusive writer lock, snapshots SQLite (`haven.db`), and writes a manifest with SHA-256 digests. Resource disks and RAM are backed up separately. GC reclaims tombstoned (`deleting`) and unreferenced artifacts after verifying no live process or reference holds them and confirming controlled-root path confinement without symlink escape.
 
-Network none/proxy leaves the NIC off. Direct mode verifies instance-bound IPv4 CIDR/flow rules before enabling it; hostname filtering and credential injection require proxy. Secret versions live in the node-private credential store and are referenced by immutable version ID. Preview uses signed paths without per-sandbox browser origins. Recursive file watch, cross-node recovery, remote snapshot archives and gossip placement remain outside the implemented scope. See the [control contract](docs/haven-control.md) and [Sandbox contract](docs/sandbox-api.md).
+Network `none`/`proxy` leaves the NIC off. `direct` mode verifies instance-bound IPv4 CIDR/flow rules before enabling the NIC; hostname filtering and credential injection require `proxy`. Secret values live only in the node-private `credentials/secrets/` directory (never in SQLite, backups, or the guest) and are referenced by immutable version ID. Preview uses signed paths without per-sandbox browser origins. Recursive file watch, cross-node recovery, remote snapshot archives, and gossip placement remain outside the implemented scope. See the [control contract](docs/haven-control.md) and [Sandbox contract](docs/sandbox-api.md).
