@@ -1,6 +1,6 @@
 # Direct network policy contract
 
-Haven owns desired policy, activation generation and retirement responsibility. Loom performs explicit `Network`, `InstallNetworkPolicy` and `VerifyNetworkPolicy` effects on the frozen `loom.Resource`. VM lifecycle work retains the shared VM guard. Policy binding and retirement retain their existing configuration serialization; retirement recovery acquires the configuration guard, and binding teardown runs within its caller's lifecycle/configuration boundary. Long host effects run outside global admission/ownership locks. There is no public engine network operation API.
+Haven owns desired policy, activation state, and teardown responsibility. Loom performs explicit `SetNetworkEnabled`, `InstallNetworkPolicy`, and `VerifyNetworkPolicy` effects on the frozen `loomtypes.Resource` (`internal/loom/types`). Per-VM lifecycle work is serialized by `vmLocks`, and per-sandbox configuration and data admission are serialized by `lifecycleLocks` and `configLocks`. Long host effects run outside SQLite write transactions. There is no public engine network operation API.
 
 ## Policy and packet limits
 
@@ -18,25 +18,27 @@ Mandatory denial covers unspecified/this-network, RFC1918, CGNAT, loopback, link
 
 The namespace-local nft `ct count` budget is shared across outbound/reply traffic and all destinations. It counts TCP/UDP/ICMP flows under kernel lifetime rules, not requests, FDs or guest sockets. Completed TCP can leave the count before conntrack expiration; close does not promise an immediate free slot. Both directions enforce the same count after replacement. Host deployment separately provides bandwidth, packet-rate and conntrack allocation quotas; forward filtering does not bound allocations before the hook.
 
-## Haven activation and exact retirement
+## Haven activation and teardown
 
-`machine.DirectPolicies` owns binding verification, immutable teardown and retirement recovery. `ArmDirectRetirement`, `CompleteDirectReplacement`, and `sandbox.ResourceProofs.RetireVMPolicy` coordinate responsibility in the caller's original transaction. Arming consumes the original `DirectRetirementInput`; replacement names the prior and succeeding operations together with the exact VM/instance in `DirectPolicyReplacement`. These values preserve the existing frozen format and add no policy modes. `internal/machine` consumes private network-policy, retirement-step and cleanup queries; `internal/sandbox` owns activation and business binding (`sandbox.DirectBindings`).
+`sandbox.Activations` (`internal/sandbox/activation.go`) coordinates in-process egress bindings and `BindVerifiedDirect` verification/teardown callbacks. Persisted direct policy state lives on `vms` (`network_mode`, `network_policy`) and `sandboxes` (`settings`, `config_revision`, `fenced`).
 
-Haven activates a sandbox in the following order in `internal/sandbox/activation_workflow.go`.
+Haven activates a VM in the following order in `Service.activateVM` (`internal/sandbox/activation.go`):
 
-1. Verify the original resource/instance and ensure every effective interface is off.
-2. Install and verify the frozen policy through Loom while off, recording its exact instance and durable activation/retirement relationship.
-3. Configure through Control 2046, confirm Workload 2048, and establish the binding for that exact settings generation.
-4. Verify policy, receipt, current ownership and live/Control-ready instance before enabling links.
-5. Under the final configuration guard, recheck lease/fence/instance/settings and atomically publish delivery.
+1. Bring and keep every effective VM interface down (`SetNetworkEnabled(ctx, resource, false)`).
+2. In `direct` mode, install and verify the frozen IPv4 policy (`InstallNetworkPolicy`, `VerifyNetworkPolicy`) while links are down; when leaving `direct` mode, revoke prior direct rules (`InstallNetworkPolicy(ctx, resource, nil)`).
+3. Activate guest identity, environment (placeholders only), and network mode through Control 2046, then confirm Workload 2048 readiness via `Info`.
+4. Revoke any prior egress binding, register the pending direct target, and call `egress.Bind` (which invokes `Activations.BindVerifiedDirect` to verify the installed rules on that exact candidate VM and bind teardown to it), then record the in-process binding fingerprint.
+5. Enable the direct NIC (`SetNetworkEnabled(ctx, resource, true)`) only after policy verification, guest activation, and egress bind succeed; if enabling fails, revoke the egress binding.
 
-`BindVerifiedDirect` verifies the policy already installed by that activation and returns teardown bound to its original step, policy and instance. Even partial/unknown installation retains explicit retirement responsibility. The callback never chooses a current successor by VM ID alone.
+`BindVerifiedDirect` verifies the policy already installed on the candidate VM and returns a teardown callback bound to that exact `loomtypes.Resource`. When revoked, teardown inspects the instance and, if still alive, brings the NIC down and installs a nil (deny-all) policy.
 
 New cold/restore/clone instances start off with no inherited policy. Installing an identical policy is a verified no-op only while all effective links remain off. Replacement/revocation refuses effective active interfaces; it does not silently shut them down to satisfy the precondition. Nil policy installs deny-all.
 
-Retirement freezes its own immutable input before effects, turns the original instance off, then verifies/revokes its policy. An uncertain query/effect keeps the pending step and fence. Restart retries the same responsibility. A matching prior retirement/replacement or verified original-instance teardown can complete it; stale callback cannot revoke a successor. SQL completion failure retains the old responsibility. Cached terminal results remain history and do not reapply effects.
+`Configure` (`internal/sandbox/service.go`) holds the sandbox's lifecycle and configuration locks, commits `fenced=1`, closes tracked data connections, and revokes the old egress binding before re-running `activateVM`, updating `vms` network metadata, and clearing the fence while incrementing `config_revision`. Any networking, guest, binding, or SQL failure leaves `fenced=1` blocking data admission; automatic rebind never clears an explicit fence.
 
-Configure admission commits its fence and revokes old data/proxy before saving new settings. Any networking/guest/bind/SQL failure retains blocking; automatic rebind does not clear an explicit fence. Final data admission verifies actual policy and current generation, not only last committed metadata.
+During VM retirement (`cleanupVM` in `internal/sandbox/vm.go`), Haven inspects the instance under its VM lock, disables the NIC, revokes direct policy (`InstallNetworkPolicy(ctx, resource, nil)`), stops the VMM, and removes runtime resources. Uncertain host inspection (`ErrUnknown`) stops cleanup without deleting files or the `deleting` tombstone so GC retries safely.
+
+Final data admission (`dataplane.Plane.admit` / `verifyDirectNetwork` in `internal/dataplane/`) checks both the persisted `vms.network_mode`/`vms.network_policy` record and the live kernel ruleset via `VerifyNetworkPolicy` against the current settings generation, and schedules a background `Rebind` on mismatch.
 
 ## Kernel identity and restart
 

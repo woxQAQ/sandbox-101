@@ -16,17 +16,17 @@ The repository is a single root Go module (`github.com/woxQAQ/haven`) plus an is
 | `internal/{api,application,auth,tenant,store,sandbox,image,gc,dataplane,egress,config,errs,fsutil,syncutil,unixsock}` | Haven control plane: HTTP/UDS adapters, SQLite + credential store, resource lifecycle & reconciler, GC, egress proxy |
 | `internal/loom/{types,storage,erofs,guest,net,ch}` | Explicit host effects: typed Cloud Hypervisor client & cgroup v2 launcher (`ch`), native netlink/nftables networking (`net`), OCI/EROFS materialization (`erofs`), unified Control/Workload vsock client (`guest`), and artifact storage (`storage`) |
 | `guest/` | Rust guest binaries (`agent/`, `init/`, `systemd/`) |
-| `image/` | Guest VM image build recipe (`Dockerfile`) and required Linux kernel config (`kernel.config`) |
+| `image/` | Guest boot carrier (`boot/`), systemd OCI image build recipe (`Dockerfile`), and required Linux kernel config (`kernel.config`) |
 | `protocol/` | Length-prefixed JSON+binary guest wire frame codec (`package protocol`) |
 | `sdk/` | Business and management clients, guest RPC |
 | `types/` | Shared wire data, including sanitized error payloads |
-| `tools/` | Pinned development tools, including `calltree`, `longcond`, `sqlfmt`, `structfmt`, `long-funcparam-detectorgo`, and `sqlc` |
+| `tools/` | Isolated `tools/go.mod` pinning `github.com/woxQAQ/go-tools` (`loong`, `structfmt`) and `sqlc` |
 
 Daemon configuration and `slog` initialization live in `cmd/haven/{config,logging}.go`; CLI settings, flag parsing, and strict JSON I/O live in `cmd/havenctl/`. Shared file/env/flag decoding lives in `internal/config`.
 
 ## Build and local verification
 
-Use Linux with Go matching `go.mod`, Rust/Cargo, and `just`. Scripts also need Bash, Python >=3.11, GNU coreutils, and ripgrep; guest packaging needs `readelf` and GNU `cpio`; lint and formatting need `golangci-lint`. Prepare these tools on `PATH`, or use the [optional Nix shell](nix/README.md). Ordinary builds do not initialize or modify `references/` submodules.
+Use Linux with Go matching `go.mod`, Rust/Cargo, and `just`. Scripts also need Bash, Python >=3.11, GNU coreutils, and ripgrep; guest packaging needs `readelf` and GNU `cpio`; lint and formatting need `golangci-lint`. Prepare these tools on `PATH`, or use the [optional Nix shell](nix/README.md).
 
 ```nu
 just build
@@ -35,9 +35,9 @@ just lint
 just integration
 ```
 
-Binaries go to `bin/{haven,havenctl}`. `just test`, `just check`, `just lint`, and `just test-race` cover package unit tests under `internal/`, in-process control-plane component specs under `test/component/` (using `test/fake`, `test/oci`, and `test/harness`), `tools/`, and the Rust guest workspace. `just integration` builds `bin/{haven,havenctl}` and the Rust Unix fixture, then runs the unprivileged cross-process suite under `test/integration/` (Go relay ↔ Rust agent RPC, plus black-box daemon/CLI protocols, writer exclusion, restart, GC, `doctor`, and offline backup/restore). None of these boot a VM.
+Binaries go to `bin/{haven,havenctl}`. `just test`, `just check`, `just lint`, and `just test-race` cover Go packages across the root module (including unit tests under `internal/` and in-process control-plane component specs under `test/component/` using `test/fake`, `test/oci`, and `test/harness`) and the Rust guest workspace. `just integration` builds `bin/{haven,havenctl}` and the Rust Unix fixture, then runs the unprivileged cross-process suite under `test/integration/` (Go relay ↔ Rust agent RPC, plus black-box daemon/CLI protocols, writer exclusion, restart, GC, `doctor`, and offline backup/restore). None of these boot a VM.
 
-`just check-funcparams` and `just check-longconds` run the pinned AST detectors from `tools/` across project Go sources (excluding generated `dbgen`, `references/`, and `third_party/`).
+`just check-loong` runs the pinned `loong` AST detector from `github.com/woxQAQ/go-tools` (checking long conditions and parameter lists) across project Go sources (excluding generated `dbgen` and `third_party/`). `just fmt` formats Go sources with `structfmt` and `golangci-lint fmt`, plus `cargo fmt`.
 
 Haven's schema baseline (`internal/store/migrations/000000_baseline.up.sql`) is shared by runtime initialization and `sqlc.yaml`. After changing SQL queries or schema, run `just generate-sql` and `just check-sql`; generated bindings are checked in so ordinary builds do not need `sqlc`.
 
@@ -56,7 +56,7 @@ havenctl --config /private/havenctl.yaml --key claim-001 --request-file /private
 havenctl admin gc --config /private/havenctl-admin.yaml --dry-run
 ```
 
-Mutation commands (`tenant`, `credentials`, `claim`, `build`, `configure`, `renew`, `rollback`, `fork`, `fork-checkpoint`) and generic management `request` take an explicit `--request-file FILE` (one JSON value, at most 1 MiB, no unknown fields; stdin is never read). `--key` supplies an optional `Idempotency-Key` header for retry deduplication. Daemon logs go to stderr; `--log-level` accepts `debug`/`info`/`warn`/`error` and `--log-format` accepts `text`/`json`.
+Mutation commands (`tenant`, `credentials`, `claim`, `build`, `configure`, `rollback`) and generic management `request` require `--request-file FILE`, while `renew`, `fork`, and `fork-checkpoint` accept it optionally (one JSON value, at most 1 MiB, no unknown fields; stdin is never read). `--key` supplies an optional `Idempotency-Key` header for retry deduplication. Daemon logs go to stderr; `--log-level` accepts `debug`/`info`/`warn`/`error` and `--log-format` accepts `text`/`json`.
 
 Use `--init` only for the first start in a new empty private state directory. Full startup, HTTP, management, and recovery contracts are in [Haven control](docs/haven-control.md). Host deployment examples live in [deploy/host/](deploy/host/README.md) ([daemon config](deploy/host/haven.example.yaml), [systemd unit](deploy/host/haven.service)); run `havenctl --help` / `havenctl admin --help` for CLI options.
 

@@ -6,7 +6,7 @@ Haven 将 VM 与快照资源编排为租户独占、可领取、休眠、分支�
 
 | 实体 | 职责与状态 |
 |---|---|
-| `sandboxes` | 租户可见逻辑环境，保存归属、生命周期状态（`provisioning`/`running`/`paused`/`deleting`/`terminated`/`quarantined`）、当前 `vm_id` 或 `snapshot_id`、租约与配置（`settings`、`config_revision`、`fenced`） |
+| `sandboxes` | 租户可见逻辑环境，保存归属、生命周期状态（`provisioning`/`running`/`paused`/`failed`/`deleting`/`terminated`/`quarantined`）、当前 `vm_id` 或 `snapshot_id`、租约与配置（`settings`、`config_revision`、`fenced`） |
 | `vms` | 逻辑物理 VM 与单调 `generation`（`creating`/`running`/`stopped`/`deleting`/`quarantined`），承载槽位、目录、运行预算、RAM COW backing 与 direct 策略；每次 `resume`/`rollback` 分配新 VM 并将旧 VM 标 `deleting` 回收 |
 | `snapshots` | 统一承载 published checkpoint / golden snapshot 与内部 sleep / fork 快照（`capturing`/`ready`/`deleting`） |
 | `images` / `image_caches` | 已导入的 OCI/EROFS 镜像与可复用层缓存 |
@@ -29,7 +29,7 @@ Haven 将 VM 与快照资源编排为租户独占、可领取、休眠、分支�
 
 ## 配额与容量
 
-- **租户配额**：直接由 `sandboxes`（非 `terminated`）计数与磁盘，加上活跃 `snapshots`（非 `deleting`）的 `storage_mib` 聚合；同一 snapshot 主键唯一，天然去重。
+- **租户配额**：直接由活跃 `sandboxes`（非 `terminated`）与在途 build VM（`purpose='build'` 且非 `deleting`）的计数与磁盘，加上活跃 `snapshots`（非 `deleting`）的 `storage_mib` 聚合；同一 snapshot 主键唯一，天然去重。
 - **宿主容量**：由 `vms`、`snapshots`、`images`、`image_caches` 的 `host_bytes`/`host_memory_mib`/`host_vcpus` 求和，叠加磁盘 `safety_bytes` 余量做准入检查。
 
 ## 配置、数据接纳与出网

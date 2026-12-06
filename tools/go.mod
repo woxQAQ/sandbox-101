@@ -4,14 +4,9 @@ go 1.26.5
 
 tool (
 	github.com/sqlc-dev/sqlc/cmd/sqlc
-	github.com/woxQAQ/haven/tools/calltree
-	github.com/woxQAQ/haven/tools/longcond
-	github.com/woxQAQ/haven/tools/sqlfmt
-	github.com/woxQAQ/haven/tools/structfmt
-	github.com/woxQAQ/long-funcparam-detectorgo
+	github.com/woxQAQ/go-tools/cmd/loong
+	github.com/woxQAQ/go-tools/cmd/structfmt
 )
-
-require golang.org/x/tools v0.52.1-0.20261106145633-d407941a339a
 
 require (
 	cel.dev/expr v0.24.0 // indirect
@@ -46,13 +41,12 @@ require (
 	github.com/tetratelabs/wazero v1.9.0 // indirect
 	github.com/wasilibs/go-pgquery v0.0.0-20250409022910-10ac41983c07 // indirect
 	github.com/wasilibs/wazero-helpers v0.0.0-20240620070341-3dff1577cd52 // indirect
-	github.com/woxQAQ/long-funcparam-detectorgo v0.0.0-20261113055126-cdb409678806 // indirect
+	github.com/woxQAQ/go-tools v0.0.0-20261130141657-6b40bb7ad14f // indirect
 	go.uber.org/atomic v1.11.0 // indirect
 	go.uber.org/multierr v1.11.0 // indirect
 	go.uber.org/zap v1.27.0 // indirect
 	golang.org/x/crypto v0.58.0 // indirect
 	golang.org/x/exp v0.0.0-20250620022241-b7579e27df2b // indirect
-	golang.org/x/mod v0.42.0 // indirect
 	golang.org/x/net v0.61.0 // indirect
 	golang.org/x/sync v0.24.0 // indirect
 	golang.org/x/sys v0.49.0 // indirect

@@ -1,7 +1,7 @@
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
 root := justfile_directory()
-go_roots := "../cmd ../internal ../protocol ../sdk ../test ../types ."
+go_roots := "cmd internal protocol sdk test types"
 
 default: build
 
@@ -15,18 +15,16 @@ build:
 # Remove local build binaries, Rust target outputs, test/packaging artifacts, and profile files.
 clean:
     rm -rf -- '{{root}}/bin' '{{root}}/build' '{{root}}/target'
-    (rg --files --no-ignore -g '*.prof' -g '!references/**' -g '!third_party/**' -0 . || [ $? -eq 1 ]) | xargs -0 -r rm -f --
+    (rg --files --no-ignore -g '*.prof' -g '!third_party/**' -0 . || [ $? -eq 1 ]) | xargs -0 -r rm -f --
 
-# Run Go, tools, and Rust unit/component tests.
+# Run Go and Rust unit/component tests.
 test:
     go test ./... -count=1 -timeout=2m
-    go -C tools test ./... -count=1 -timeout=2m
     cargo test --locked --workspace --all-targets
 
-# Run Go and tools tests with the race detector enabled.
+# Run Go tests with the race detector enabled.
 test-race:
     go test -race ./... -count=1 -timeout=10m
-    go -C tools test -race ./... -count=1 -timeout=10m
 
 # Run Go race tests with native EROFS and umoci tools required.
 test-native:
@@ -35,38 +33,30 @@ test-native:
 # Run Go vet, Rust fmt check, and Clippy.
 check:
     go vet ./...
-    go -C tools vet ./...
     cargo fmt --all -- --check
     cargo clippy --locked --workspace --all-targets -- -D warnings
 
-# Run golangci-lint across root and tools modules.
+# Run golangci-lint across the root module.
 lint:
     golangci-lint run ./...
-    (cd tools && golangci-lint run ./...)
 
 # Run golangci-lint with auto-fix.
 lint-fix:
     golangci-lint run --fix ./...
-    (cd tools && golangci-lint run --fix ./...)
 
 # Format Go structs, Go source, and Rust workspace.
 fmt:
-    rg --files "$PWD" -g '*.go' -g '!**/internal/dbgen/**' -g '!references/**' -g '!third_party/**' -g '!target/**' -0 | xargs -0 go -C tools tool structfmt -split-fields -w
+    rg --files "$PWD" -g '*.go' -g '!**/internal/dbgen/**' -g '!third_party/**' -g '!target/**' -0 | xargs -0 go tool -modfile=tools/go.mod structfmt -split-fields -w
     golangci-lint fmt ./...
-    (cd tools && golangci-lint fmt ./...)
     cargo fmt --all
 
-# Report Go functions exceeding the parameter limit (excludes dbgen, references, third_party).
-check-funcparams *args:
-    go -C tools tool long-funcparam-detectorgo -ignore dbgen {{args}} {{go_roots}}
-
-# Report Go conditions exceeding the logical term limit (default 4).
-check-longconds *args:
-    go -C tools tool longcond {{args}} {{go_roots}}
+# Report Go conditions and parameter lists exceeding limits (excludes dbgen and third_party).
+check-loong *args:
+    go tool -modfile=tools/go.mod loong -ignore dbgen {{args}} {{go_roots}}
 
 # Regenerate sqlc bindings from root sqlc.yaml.
 generate-sql:
-    go -C tools tool sqlc generate -f '{{root}}/sqlc.yaml'
+    go tool -modfile=tools/go.mod sqlc generate -f '{{root}}/sqlc.yaml'
 
 # Verify checked-in sqlc bindings match sqlc.yaml without modifying the tree.
 check-sql:

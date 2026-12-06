@@ -1,6 +1,6 @@
 # Host egress portals
 
-`github.com/woxQAQ/haven/internal/egress` implements [sandbox egress architecture](../../docs/sandbox-architecture.md#rpc出网与-preview). It uses Go standard-library `net/http` + `crypto/tls` + `crypto/x509` (with a bounded per-host leaf certificate cache) for HTTP proxy and TLS MITM interception, and `github.com/things-go/go-socks5` for SOCKS5. DNS is resolved and validated once per request with validated IPs pinned into the dial context; `Accept-Encoding: identity` is only forced when secrets are bound. No Loom interfaces or host network devices are changed by this package.
+`github.com/woxQAQ/haven/internal/egress` implements [sandbox egress architecture](../../docs/sandbox-architecture.md#配置数据接纳与出网). It uses Go standard-library `net/http` + `crypto/tls` + `crypto/x509` (with a bounded per-host leaf certificate cache) for HTTP proxy and TLS MITM interception, and `github.com/things-go/go-socks5` for SOCKS5. DNS is resolved and validated once per request with validated IPs pinned into the dial context; `Accept-Encoding: identity` is only forced when secrets are bound. No Loom interfaces or host network devices are changed by this package.
 
 ```go
 manager, err := egress.New(egress.Options{

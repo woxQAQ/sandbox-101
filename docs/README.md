@@ -6,7 +6,7 @@
 
 | 需要回答的问题 | 文档 |
 |---|---|
-| VM、存储、快照、网络与隔离由谁负责？ | [Engine 架构](architecture.md) |
+| VM、存储、快照、网络与隔离由谁负责？ | [资源架构](architecture.md) |
 | golden 构建、租约、分支、配额与数据接纳如何协同？ | [Sandbox 架构](sandbox-architecture.md) |
 | 资源持久化、快照、Reconciler、GC 与备份如何工作？ | [资源集成契约](engine-integration.md) |
 | OCI 支持哪些语义，如何生成和验证 EROFS？ | [镜像物化](image-materialization.md) |

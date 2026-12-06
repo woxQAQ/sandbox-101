@@ -5,7 +5,7 @@ Choose a `just` entrypoint by the behavior it exercises. KVM is the Linux virtua
 | Command | Script / Target | What it observes |
 |---|---|---|
 | `just check-sql` | `scripts/check-sql.py` | Verifies checked-in `*/internal/dbgen` matches `sqlc.yaml` and rejects `REPLACE INTO` or mixed sqlc placeholders |
-| `just test` | `internal/...`, `test/component/`, `tools/`, `guest/` | Self-contained package unit tests plus in-process control-plane component specs (`test/fake`, `test/oci`, `test/harness`) |
+| `just test` | `./...`, `guest/` | Self-contained Go unit tests plus in-process control-plane component specs (`test/component/` with `test/fake`, `test/oci`, `test/harness`) and Rust guest workspace tests |
 | `just test-native` | `go test -race ./...` with `SANDBOX_REQUIRE_EROFS_TESTS=1` | Native EROFS/umoci materialization and GC (`test/component/image_*_test.go`, fails if native tools are missing) |
 | `just integration` | `test/integration/` (`-tags=integration`) | Real Rust Unix fixture (`unix_fixture`) through Haven HTTP/relay, plus black-box `haven` + `havenctl` protocols, writer exclusion, restart, GC, `doctor`, and offline backup/restore |
 | `just kernel-capture-isolation` | `scripts/run-capture-isolation.sh` | Cross-UID snapshot capture isolation (`internal/loom/storage`) in fresh user/mount/PID namespaces |

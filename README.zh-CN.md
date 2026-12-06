@@ -16,17 +16,17 @@ Haven 在唯一 SQLite 数据库中以资源状态机与后台 Reconciler 管理
 | `internal/{api,application,auth,tenant,store,sandbox,image,gc,dataplane,egress,config,errs,fsutil,syncutil,unixsock}` | Haven 控制面：HTTP/UDS adapters、SQLite 与凭据存储、资源生命周期与 Reconciler、GC、egress 代理 |
 | `internal/loom/{types,storage,erofs,guest,net,ch}` | 明确宿主效果：强类型 Cloud Hypervisor 客户端与 cgroup v2 launcher（`ch`）、原生 netlink/nftables 网络与策略（`net`）、OCI/EROFS 物化（`erofs`）、统一 Control/Workload vsock 客户端（`guest`）及产物存储（`storage`） |
 | `guest/` | Rust guest 二进制（`agent/`、`init/`、`systemd/`） |
-| `image/` | Guest VM 镜像构建文件（`Dockerfile`）与内核配置基线（`kernel.config`） |
+| `image/` | Guest 启动载体（`boot/`）、systemd OCI 镜像构建文件（`Dockerfile`）与内核配置基线（`kernel.config`） |
 | `protocol/` | 长度前缀 JSON+二进制 guest wire 帧编解码（`package protocol`） |
 | `sdk/` | 业务与管理客户端、guest RPC |
 | `types/` | 共享 wire 数据，以及经过清理的错误 payload |
-| `tools/` | 固定版本的 `calltree`、`longcond`、`sqlfmt`、`structfmt`、`long-funcparam-detectorgo`、`sqlc` 等开发工具 |
+| `tools/` | 独立的 `tools/go.mod`，固定 `github.com/woxQAQ/go-tools`（`loong`、`structfmt`）与 `sqlc` |
 
 daemon 配置与 `slog` 初始化位于 `cmd/haven/{config,logging}.go`，CLI 配置、参数解析与严格 JSON I/O 位于 `cmd/havenctl/`，`internal/config` 提供共享文件/env/flag 解码。
 
 ## 构建与本地验证
 
-需要 Linux、匹配 `go.mod` 声明的 Go、Rust/Cargo 和 `just`。脚本还需要 Bash、Python >=3.11、GNU coreutils 与 ripgrep；guest 封装需要 `readelf` 和 GNU `cpio`；lint 与格式化需要 `golangci-lint`。预先准备 PATH，或使用[可选 Nix shell](nix/README.md)。普通构建不初始化、不修改 `references/` 子模块。
+需要 Linux、匹配 `go.mod` 声明的 Go、Rust/Cargo 和 `just`。脚本还需要 Bash、Python >=3.11、GNU coreutils 与 ripgrep；guest 封装需要 `readelf` 和 GNU `cpio`；lint 与格式化需要 `golangci-lint`。预先准备 PATH，或使用[可选 Nix shell](nix/README.md)。
 
 ```nu
 just build
@@ -35,9 +35,9 @@ just lint
 just integration
 ```
 
-二进制输出为 `bin/{haven,havenctl}`。`just test`、`just check`、`just lint` 与 `just test-race` 覆盖 `internal/` 下的包级单测、`test/component/` 下的进程内控制面皮下测试（依托 `test/fake`、`test/oci` 与 `test/harness`）、`tools/` 与 Rust guest workspace。`just integration` 构建 `bin/{haven,havenctl}` 与真实 Rust Unix fixture，运行 `test/integration/` 下的无特权跨进程集成测试（Go relay ↔ Rust agent RPC，以及黑盒 daemon/CLI 双协议、writer 排他、配置、重启、GC、`doctor` 和离线备份/还原闭环），均不启动 VM。
+二进制输出为 `bin/{haven,havenctl}`。`just test`、`just check`、`just lint` 与 `just test-race` 覆盖根 Go 模块（含 `internal/` 下的包级单测与 `test/component/` 下的进程内控制面皮下测试，依托 `test/fake`、`test/oci` 与 `test/harness`）和 Rust guest workspace。`just integration` 构建 `bin/{haven,havenctl}` 与真实 Rust Unix fixture，运行 `test/integration/` 下的无特权跨进程集成测试（Go relay ↔ Rust agent RPC，以及黑盒 daemon/CLI 双协议、writer 排他、配置、重启、GC、`doctor` 和离线备份/还原闭环），均不启动 VM。
 
-`just check-funcparams` 与 `just check-longconds` 运行 `tools/` 中的 AST 检查器，只扫描项目自有 Go 代码（自动排除生成的 `dbgen`、`references/` 与 `third_party/`）。
+`just check-loong` 运行固定版本的 `github.com/woxQAQ/go-tools` 中的 `loong` AST 检查器（同时检查超长条件和过多参数），只扫描项目自有 Go 代码（自动排除生成的 `dbgen` 与 `third_party/`）。`just fmt` 运行 `structfmt`、`golangci-lint fmt` 与 `cargo fmt`。
 
 Haven 的单份 baseline schema（`internal/store/migrations/000000_baseline.up.sql`）同时供运行时初始化和根 `sqlc.yaml` 使用。修改 SQL 后运行 `just generate-sql` 和 `just check-sql`；生成绑定纳入版本控制，普通构建不需要 `sqlc`。
 
@@ -56,7 +56,7 @@ havenctl --config /private/havenctl.yaml --key claim-001 --request-file /private
 havenctl admin gc --config /private/havenctl-admin.yaml --dry-run
 ```
 
-变更命令（`tenant`、`credentials`、`claim`、`build`、`configure`、`renew`、`rollback`、`fork`、`fork-checkpoint`）和通用管理 `request` 必须使用 `--request-file FILE`（仅接受单个 JSON 值，上限 1 MiB，拒绝未知字段；CLI 不读 stdin）。`--key` 为可选的 `Idempotency-Key` 幂等键。daemon 日志写 stderr；`--log-level` 接受 `debug`/`info`/`warn`/`error`，`--log-format` 接受 `text`/`json`。
+变更命令（`tenant`、`credentials`、`claim`、`build`、`configure`、`rollback` 及通用管理 `request` 需提供 `--request-file FILE`，`renew`、`fork`、`fork-checkpoint` 可选提供；仅接受单个 JSON 值，上限 1 MiB，拒绝未知字段；CLI 不读 stdin）。`--key` 为可选的 `Idempotency-Key` 幂等键。daemon 日志写 stderr；`--log-level` 接受 `debug`/`info`/`warn`/`error`，`--log-format` 接受 `text`/`json`。
 
 只有首次启动新的空私有 state 目录时使用 `--init`。完整启动、HTTP、管理与恢复契约见 [Haven control](docs/haven-control.md)。宿主部署示例见 [deploy/host/](deploy/host/README.md)（[daemon 配置](deploy/host/haven.example.yaml)、[systemd unit](deploy/host/haven.service)）；CLI 参数见 `havenctl --help` / `havenctl admin --help`。
 
