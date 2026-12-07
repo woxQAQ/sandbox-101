@@ -52,6 +52,12 @@ func (r *Reconciler) RunOnce(ctx context.Context) error {
 		slog.Warn("silo background gc error", errs.LogAttr(err))
 		result = errors.Join(result, err)
 	}
+	if r.app.Audit != nil {
+		if err := r.app.Audit.Prune(); err != nil {
+			slog.Warn("silo audit prune error", errs.LogAttr(err))
+			result = errors.Join(result, err)
+		}
+	}
 	if !r.app.AdmissionGate.Draining() {
 		if err := r.app.Sandbox.MaintainWarmPool(ctx); err != nil {
 			result = errors.Join(result, err)

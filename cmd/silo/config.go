@@ -44,6 +44,8 @@ type Daemon struct {
 	PausedTTL              time.Duration `mapstructure:"paused-ttl"`
 	MaxWarm                int           `mapstructure:"max-warm"`
 	AuditMaxBytes          int64         `mapstructure:"audit-max-bytes"`
+	AuditMaxArchives       int           `mapstructure:"audit-max-archives"`
+	AuditMaxAge            time.Duration `mapstructure:"audit-max-age"`
 	MaintenanceInterval    time.Duration `mapstructure:"maintenance-interval"`
 	GCInterval             time.Duration `mapstructure:"gc-interval"`
 	GCBatch                int           `mapstructure:"gc-batch"`
@@ -93,6 +95,8 @@ func parseConfig(args []string) (Daemon, error) {
 	flags.Duration("gc-interval", time.Minute, "background collection interval (0 disables)")
 	flags.Int("gc-batch", 16, "maximum artifacts per collection pass")
 	flags.Int64("audit-max-bytes", 0, "egress audit segment rotation bound in bytes (0 selects 16 MiB)")
+	flags.Int("audit-max-archives", 0, "maximum rotated egress audit archives retained on disk (0 selects 16)")
+	flags.Duration("audit-max-age", 0, "optional maximum age for rotated egress audit archives (0 disables age-based pruning)")
 	var result Daemon
 	if err := flags.ParseAll(args, func(flag *pflag.Flag, value string) error {
 		if flag.Name == "warm-targets" && value == "" {
@@ -113,8 +117,11 @@ func parseConfig(args []string) (Daemon, error) {
 	default:
 		return result, fmt.Errorf("unsupported --mode %s", result.Mode)
 	}
-	if result.MaxMemoryMiB < 0 || result.MaxVCPUs < 0 || result.StorageMarginBytes < 0 || result.MaxTTL < time.Second || result.PausedTTL < time.Second || result.MaxWarm < 1 || result.MaintenanceInterval <= 0 || result.GCInterval < 0 || result.GCBatch < 1 || result.GCBatch > 1024 || result.AuditMaxBytes < 0 {
+	if result.MaxMemoryMiB < 0 || result.MaxVCPUs < 0 || result.StorageMarginBytes < 0 || result.MaxTTL < time.Second || result.PausedTTL < time.Second || result.MaxWarm < 1 || result.MaintenanceInterval <= 0 || result.GCInterval < 0 || result.GCBatch < 1 || result.GCBatch > 1024 {
 		return result, fmt.Errorf("invalid resource or maintenance bounds")
+	}
+	if result.AuditMaxBytes < 0 || result.AuditMaxArchives < 0 || result.AuditMaxAge < 0 {
+		return result, fmt.Errorf("invalid audit retention bounds")
 	}
 	if result.VMMUID == 0 || result.VMMGID == 0 || uint64(result.VMMUID) > 1<<32-1 || uint64(result.VMMGID) > 1<<32-1 {
 		return result, fmt.Errorf("VMM UID/GID must be nonzero 32-bit IDs")

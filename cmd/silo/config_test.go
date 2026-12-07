@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/woxQAQ/silo/internal/sandbox"
 )
@@ -171,6 +172,65 @@ func TestDaemonAuditMaxBytesSources(t *testing.T) {
 	}
 	if _, err = parseConfig([]string{"--audit-max-bytes", "-1"}); err == nil {
 		t.Error("accepted negative audit-max-bytes")
+	}
+}
+
+func TestDaemonAuditRetentionSources(t *testing.T) {
+	t.Setenv("SILO_CONFIG", "")
+	for _, key := range []string{"SILO_AUDIT_MAX_ARCHIVES", "SILO_AUDIT_MAX_AGE"} {
+		t.Setenv(key, "")
+		if err := os.Unsetenv(key); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg, err := parseConfig(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.AuditMaxArchives != 0 || cfg.AuditMaxAge != 0 {
+		t.Fatalf("default audit retention = (%d, %v), want (0, 0)", cfg.AuditMaxArchives, cfg.AuditMaxAge)
+	}
+
+	t.Setenv("SILO_AUDIT_MAX_ARCHIVES", "32")
+	t.Setenv("SILO_AUDIT_MAX_AGE", "168h")
+	cfg, err = parseConfig(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.AuditMaxArchives != 32 || cfg.AuditMaxAge != 168*time.Hour {
+		t.Fatalf("env audit retention = (%d, %v), want (32, 168h)", cfg.AuditMaxArchives, cfg.AuditMaxAge)
+	}
+	for _, key := range []string{"SILO_AUDIT_MAX_ARCHIVES", "SILO_AUDIT_MAX_AGE"} {
+		if err := os.Unsetenv(key); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	path := filepath.Join(t.TempDir(), "silo.yaml")
+	if err := os.WriteFile(path, []byte("audit-max-archives: 8\naudit-max-age: 24h\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err = parseConfig([]string{"--config", path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.AuditMaxArchives != 8 || cfg.AuditMaxAge != 24*time.Hour {
+		t.Fatalf("file audit retention = (%d, %v), want (8, 24h)", cfg.AuditMaxArchives, cfg.AuditMaxAge)
+	}
+
+	cfg, err = parseConfig([]string{"--config", path, "--audit-max-archives", "4", "--audit-max-age", "12h"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.AuditMaxArchives != 4 || cfg.AuditMaxAge != 12*time.Hour {
+		t.Fatalf("flag audit retention = (%d, %v), want (4, 12h)", cfg.AuditMaxArchives, cfg.AuditMaxAge)
+	}
+
+	if _, err = parseConfig([]string{"--audit-max-archives", "-1"}); err == nil {
+		t.Error("accepted negative audit-max-archives")
+	}
+	if _, err = parseConfig([]string{"--audit-max-age", "-1s"}); err == nil {
+		t.Error("accepted negative audit-max-age")
 	}
 }
 

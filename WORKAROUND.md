@@ -36,10 +36,10 @@
 | **P1** | 2.6 | 批量 `Fork`（1–32 分支）并发启动与激活 | Silo 代码自审 |
 | **P1** | 2.7 | FS-only 快照与快照 TTL 自动回收 | CubeSandbox |
 | **P1** | 2.8 | 网络与磁盘 QoS 精细化（`virtio-net` / 按规格与租户 / proxy 限速） | CubeSandbox |
-| **P1** | 2.9 | Warm Pool 在线动态调参与并发补池 | CocoonStack |
 | **P1** | 2.10 | `quarantined` 隔离对象管理面处置闭环（防宿主配额泄漏） | Silo 代码自审 |
 | **P1** | 2.11 | 网关穿透与预览增强（Workload WebSocket 封装 & Preview 子域名模式） | Silo 代码自审 |
 | **P1** | 2.12 | Egress 协议能力补齐（MITM WebSocket / 连接复用评估 / Direct 内网豁免与 IPv6） | Silo 代码自审 |
+| **P2** | 2.9 | Warm Pool 在线动态调参与并发补池 | CocoonStack |
 | **P2** | 2.13 | OCI 镜像导入能力扩展（`zstd`、突破 16 层、内置 Registry Pull、并发导入） | Silo 代码自审 |
 | **P2** | 2.14 | 受管独立持久化数据卷（Managed / Dataset Volumes） | CubeSandbox & CocoonStack |
 | **P2** | 2.15 | 内存回收（`virtio-balloon`）与可写盘空间回收（DISCARD / `fstrim`） | Silo 代码自审 / CocoonStack |
@@ -122,11 +122,6 @@
   - 将磁盘与网络 QoS 配置提升到 `Shape` 或租户配额策略中，支持按规格/租户差异化限流；
   - 为 `egress` proxy 增加每 sandbox / 每租户吞吐限速。
 
-#### 2.9 Warm Pool 在线动态调参与并发补池
-- **现状定位**：[internal/sandbox/warm_pool.go](internal/sandbox/warm_pool.go) 的 `warmTargets` 仅在启动时静态传入，且 `MaintainWarmPool` 串行补池。
-- **当前影响 / Workaround**：变更热点模板预热池大小必须重启 daemon；突发流量下串行补池追不上消耗速率。
-- **强化方案**（参考 CocoonStack）：提供管理 UDS / API 在线更新 `warmTargets`，支持有界并发补池，以及按需开启克隆后二次预热（post-clone warmup）。
-
 #### 2.10 `quarantined` 隔离对象缺少管理面处置闭环（宿主配额泄漏风险）
 - **现状定位**：[internal/sandbox/reconcile.go](internal/sandbox/reconcile.go#L76-L145)、[internal/sandbox/lifecycle.go](internal/sandbox/lifecycle.go#L602-L637)、[internal/api/management.go](internal/api/management.go)。
 - **当前影响 / Workaround**：管理 UDS 目前仅有 `import` 和 `gc` 两个动作，没有查看/清理 `quarantined` 对象的能力；且若某 sandbox 绑定的 `vms` 行损坏导致 `loadVM` 失败，`Release` 会把 sandbox 标 `terminated`，但损坏的 `quarantined` VM 行不会被标 `deleting`，其 `host_bytes`/`host_memory_mib`/`host_vcpus` 会永久占压宿主预算。
@@ -154,6 +149,12 @@
 ---
 
 ### P2：镜像生态、存储/内存效率、可观测性与治理
+
+#### 2.9 Warm Pool 在线动态调参与并发补池（由 P1 降级）
+- **现状定位**：[internal/sandbox/warm_pool.go](internal/sandbox/warm_pool.go) 的 `warmTargets` 仅在启动时静态传入，且 `MaintainWarmPool` 串行补池。
+- **当前影响 / Workaround**：变更热点模板预热池大小需重启 daemon；大池高突发流量下串行补池可能追不上消耗速率。
+  - *降级原因*：随着 **2.1**（热路径去全量 SHA-256）、**2.2**（PKI 持久化）与 **2.3**（Preview 密钥持久化）落地，按需 golden 克隆延迟与 daemon 无缝重启代价均已大幅降低，单机现阶段并非刚需。
+- **强化方案**（参考 CocoonStack，精简边界）：仅在高频热切换模板或大池突发流量场景下，通过管理 UDS / API 在线更新 `warmTargets`、在 `Claim`/调参后事件唤醒并有界并发补池；**默认不做** post-clone warmup（需绕行 `quiesced` 状态且写脏页破坏 COW 内存共享）与 `warm_max` 自适应水位。
 
 #### 2.13 OCI 镜像导入能力扩展（现代镜像兼容性与并发度）
 - **现状定位**：[docs/image-materialization.md](docs/image-materialization.md#L93)、[docs/image-materialization.md](docs/image-materialization.md#L124)、[internal/host/erofs/plan.go](internal/host/erofs/plan.go#L86-L128)、[internal/image/service.go](internal/image/service.go#L81)。
@@ -284,6 +285,20 @@
   - 契约文档同步更新：[docs/architecture.md](docs/architecture.md)、[docs/silo-control.md](docs/silo-control.md)、[docs/engine-integration.md](docs/engine-integration.md)、[internal/store/README.md](internal/store/README.md)。
 - **测试与验证**：
   - [internal/store/credential/store_linux_test.go](internal/store/credential/store_linux_test.go)、[internal/store/backup_linux_test.go](internal/store/backup_linux_test.go)、[internal/dataplane/preview_keys_test.go](internal/dataplane/preview_keys_test.go)、[test/component/api_data_test.go](test/component/api_data_test.go) 与 [cmd/silo/config_test.go](cmd/silo/config_test.go) 覆盖通用私有文件原语安全边界、离线备份排除、双密钥生成/轮换/吊销及 daemon 重启接管后 Preview URL 连续性。
+
+### 2.4 出网审计日志有界保留与防洪限流（已完成）
+
+- **进程内有界归档清理**：
+  - [internal/dataplane/audit.go](internal/dataplane/audit.go) 将 `OpenAuditLog` 参数收敛为 `AuditOptions`（`MaxBytes` 默认 16 MiB、`MaxArchives` 默认 16 份、可选 `MaxAge` 默认 0 不按时间淘汰），启动扫描 `scanAuditArchives` 校验归档名与常规文件属性并按编号升序追踪。
+  - 在 `rotateLocked()`（新建活跃段之前先行释放空间与 inode）、`OpenAuditLog()`（收紧配置或重启后立即生效）以及新增的 `AuditLog.Prune()`（由 [internal/application/reconcile.go](internal/application/reconcile.go) 在 `RunOnce` 周期维护中调用，无到期项时零 I/O）统一执行 `pruneArchivesLocked()`：按编号从旧到新清理超限或过期的只读 `0400` 归档，并**始终至少保留最新 1 份归档**以维持重启后单调递增编号连续性；单次删除失败记录 warn 并留待下次重试，不因清理抖动阻断已落盘的当前审计记录。
+- **每 Sandbox `deny` 审计防洪与字段裁剪**：
+  - 新增独立无外部依赖限流包 [internal/limiter/limiter.go](internal/limiter/limiter.go)（`TokenBucket`，提供 `Allow` / `AllowAt`），并在 [internal/egress/manager.go](internal/egress/manager.go) 为每个 `binding` 装配令牌桶限制 `deny` 审计速率（默认 `10/s`、`burst 100`，可通过 `Options.DenyAuditRate` / `Options.DenyAuditBurst` 配置），避免失陷 guest 刷爆审计轮转把合法 `inject` 审计挤出保留窗口或拖慢全局 `fsync`；`inject` 与 `allow` 事件永不限流，`inject` 继续保持严格 fail-closed。
+  - 审计字段在凭据脱敏之后再按 UTF-8 边界裁剪 `Host`（上限 253 字节）与 `Method`（上限 32 字节），防止超长字段撑大单条记录或截断绕过脱敏。
+- **配置与文档**：
+  - [cmd/silo/config.go](cmd/silo/config.go)、[cmd/silo/main.go](cmd/silo/main.go) 与 [internal/application/app.go](internal/application/app.go) 新增 `--audit-max-archives`（`SILO_AUDIT_MAX_ARCHIVES`）与 `--audit-max-age`（`SILO_AUDIT_MAX_AGE`），拒绝负值并透传至 `AuditLog`。
+  - 契约文档同步更新：[internal/egress/README.md](internal/egress/README.md)、[docs/silo-control.md](docs/silo-control.md)。
+- **测试与验证**：
+  - [internal/limiter/limiter_test.go](internal/limiter/limiter_test.go)、[internal/dataplane/audit_test.go](internal/dataplane/audit_test.go)、[internal/egress/audit_limit_test.go](internal/egress/audit_limit_test.go) 与 [cmd/silo/config_test.go](cmd/silo/config_test.go) 覆盖令牌桶突增/补桶/封顶/倒退时钟/并发、份数上限淘汰、重启后编号单调性、启动/周期 `MaxAge` 淘汰且保底最新归档、symlink 归档拒绝、每 sandbox `deny` 限流隔离（不影响 `inject`/`allow` 及兄弟 sandbox）、脱敏后裁剪与配置多来源解析。
 
 ### 2.6 批量 `Fork`（1–32 分支）并发启动与激活（已完成）
 

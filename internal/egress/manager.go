@@ -15,8 +15,17 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
+	"github.com/woxQAQ/silo/internal/limiter"
 	"github.com/woxQAQ/silo/types"
+)
+
+const (
+	defaultDenyAuditRate  = 10.0
+	defaultDenyAuditBurst = 100
+	maxAuditHostLen       = 253
+	maxAuditMethodLen     = 32
 )
 
 type closeWriter interface {
@@ -105,6 +114,13 @@ type Options struct {
 	Authority   *SigningAuthority
 	DialTimeout time.Duration
 	IdleTimeout time.Duration
+	// DenyAuditRate caps sustained deny audit events per second per sandbox
+	// binding. Zero selects 10 events/second. Inject and allow events are never
+	// rate-limited.
+	DenyAuditRate float64
+	// DenyAuditBurst sets the per-sandbox token bucket burst for deny audit
+	// events. Zero selects 100 events.
+	DenyAuditBurst int
 }
 
 type Manager struct {
@@ -122,6 +138,7 @@ type binding struct {
 	manager   *Manager
 	policy    compiledPolicy
 	secrets   []credential
+	denyAudit *limiter.TokenBucket
 	ctx       context.Context
 	cancel    context.CancelFunc
 	mu        sync.Mutex
@@ -150,6 +167,15 @@ func New(opts Options) (*Manager, error) {
 	}
 	if opts.DialTimeout < 0 || opts.IdleTimeout < 0 {
 		return nil, errors.New("egress: invalid timeout")
+	}
+	if opts.DenyAuditRate < 0 || opts.DenyAuditBurst < 0 {
+		return nil, errors.New("egress: invalid deny audit rate limit")
+	}
+	if opts.DenyAuditRate == 0 {
+		opts.DenyAuditRate = defaultDenyAuditRate
+	}
+	if opts.DenyAuditBurst == 0 {
+		opts.DenyAuditBurst = defaultDenyAuditBurst
 	}
 	if opts.DialContext == nil {
 		d := &net.Dialer{
@@ -261,12 +287,13 @@ func (m *Manager) Bind(ctx context.Context, target BindingTarget, policy types.P
 			Mode:      p.mode,
 			VSockPath: vsockPath,
 		},
-		manager: m,
-		policy:  p,
-		secrets: creds,
-		ctx:     bctx,
-		cancel:  cancel,
-		conns:   make(map[*trackedConn]struct{}),
+		manager:   m,
+		policy:    p,
+		secrets:   creds,
+		denyAudit: limiter.NewTokenBucket(m.opts.DenyAuditRate, m.opts.DenyAuditBurst),
+		ctx:       bctx,
+		cancel:    cancel,
+		conns:     make(map[*trackedConn]struct{}),
 	}
 	switch p.mode {
 	case "proxy":
@@ -401,6 +428,9 @@ func (b *binding) audit(host, method, action, reason string) error {
 	if opts.AuditRecord == nil {
 		return nil
 	}
+	if action == "deny" && b.denyAudit != nil && !b.denyAudit.Allow() {
+		return nil
+	}
 	scrub := func(s string) string {
 		for _, c := range b.secrets {
 			s = strings.ReplaceAll(s, c.value, "[redacted]")
@@ -411,8 +441,8 @@ func (b *binding) audit(host, method, action, reason string) error {
 		Time:      time.Now().UTC(),
 		SandboxID: scrub(b.info.SandboxID),
 		TenantID:  scrub(b.info.TenantID),
-		Host:      scrub(host),
-		Method:    scrub(method),
+		Host:      clipAuditField(scrub(host), maxAuditHostLen),
+		Method:    clipAuditField(scrub(method), maxAuditMethodLen),
 		Action:    action,
 		Reason:    reason,
 	}
@@ -420,6 +450,17 @@ func (b *binding) audit(host, method, action, reason string) error {
 		return errAudit
 	}
 	return nil
+}
+
+func clipAuditField(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
 }
 
 // Every accepted and upstream socket remains tracked after HTTP hijacking.

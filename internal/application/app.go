@@ -77,9 +77,16 @@ type Options struct {
 	// WarmTargets is the deployment's desired unclaimed warm supply, keyed by
 	// tenant and published snapshot.
 	WarmTargets []sandbox.WarmTarget
-	// AuditMaxBytes caps one egress audit segment before rotation. Nonpositive
-	// values default to 16 MiB.
+	// AuditMaxBytes caps one egress audit segment before rotation. Zero selects
+	// dataplane.DefaultAuditMaxBytes (16 MiB).
 	AuditMaxBytes int64
+	// AuditMaxArchives caps rotated egress audit archives retained on disk.
+	// Zero selects dataplane.DefaultAuditMaxArchives (16).
+	AuditMaxArchives int
+	// AuditMaxAge optionally prunes rotated egress audit archives older than this
+	// duration while keeping at least the newest archive. Zero disables age-based
+	// pruning (count-bounded only).
+	AuditMaxAge time.Duration
 	// CredentialGracePeriod protects newly created secret versions from GC before
 	// they are referenced by a claim or configure. Zero defaults to 10 minutes;
 	// negative values disable the grace period (intended for tests).
@@ -166,7 +173,11 @@ func Open(opts Options) (*App, error) {
 		AdmissionGate: admissionGate,
 	}
 
-	auditLog, err := dataplane.OpenAuditLog(filepath.Join(state.Directory(), "audit"), opts.AuditMaxBytes, lifetime)
+	auditLog, err := dataplane.OpenAuditLog(filepath.Join(state.Directory(), "audit"), dataplane.AuditOptions{
+		MaxBytes:    opts.AuditMaxBytes,
+		MaxArchives: opts.AuditMaxArchives,
+		MaxAge:      opts.AuditMaxAge,
+	}, lifetime)
 	if err != nil {
 		return nil, closeOnInitError(app, err)
 	}
@@ -271,8 +282,14 @@ func normalizeOptions(opts *Options) error {
 	if opts.MaxWarm <= 0 {
 		opts.MaxWarm = 32
 	}
-	if opts.AuditMaxBytes <= 0 {
-		opts.AuditMaxBytes = 16 << 20
+	if opts.AuditMaxBytes < 0 || opts.AuditMaxArchives < 0 || opts.AuditMaxAge < 0 {
+		return errs.Fail(ErrInvalid, "application.options.audit")
+	}
+	if opts.AuditMaxBytes == 0 {
+		opts.AuditMaxBytes = dataplane.DefaultAuditMaxBytes
+	}
+	if opts.AuditMaxArchives == 0 {
+		opts.AuditMaxArchives = dataplane.DefaultAuditMaxArchives
 	}
 	if err := sandbox.ValidateWarmTargets(opts.WarmTargets, opts.MaxWarm); err != nil {
 		return errs.Mark(err, ErrInvalid, "application.options.warm_targets")

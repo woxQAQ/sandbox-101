@@ -3,15 +3,19 @@ package dataplane
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -25,6 +29,10 @@ import (
 const (
 	// AuditActiveName is the segment receiving new egress audit records.
 	AuditActiveName = "audit.jsonl"
+	// DefaultAuditMaxBytes caps one active audit segment before rotation.
+	DefaultAuditMaxBytes int64 = 16 << 20
+	// DefaultAuditMaxArchives caps rotated audit archives retained on disk.
+	DefaultAuditMaxArchives = 16
 	// auditArchivePrefix marks rotated segments; the counter keeps restarts from
 	// ever reusing a name.
 	auditArchivePrefix = "audit-"
@@ -35,34 +43,65 @@ const (
 	maxAuditRecordBytes = 1 << 20
 )
 
-// AuditLog commits sanitized egress proxy events to the node-private append-only
-// JSONL audit log before credential substitution. It owns serialization, size
-// rotation, fsync, startup tail repair, and Lifetime custody so App.Close never
-// closes the file while an append is in flight.
-type AuditLog struct {
-	mu       sync.Mutex
-	dir      string
-	maxBytes int64
-	file     *os.File
-	size     int64
-	counter  int
-	closed   bool
-	lifetime *syncutil.Lifetime
+// AuditOptions configures segment rotation and bounded archive retention.
+// Zero MaxBytes defaults to DefaultAuditMaxBytes (16 MiB); zero MaxArchives
+// defaults to DefaultAuditMaxArchives (16). Positive MaxAge additionally prunes
+// rotated archives older than MaxAge while always retaining at least the newest
+// archive so monotonic counter numbering survives daemon restarts.
+type AuditOptions struct {
+	MaxBytes    int64
+	MaxArchives int
+	MaxAge      time.Duration
 }
 
-// OpenAuditLog repairs any interrupted trailing bytes in the active segment and
-// opens the egress audit log. Corrupt complete records or unexpected entries in
-// the audit directory fail closed with store.ErrRecovery.
-func OpenAuditLog(dir string, maxBytes int64, lifetime *syncutil.Lifetime) (*AuditLog, error) {
-	if maxBytes <= 0 {
+type auditArchive struct {
+	counter int
+	name    string
+	modTime time.Time
+}
+
+// AuditLog commits sanitized egress proxy events to the node-private append-only
+// JSONL audit log before credential substitution. It owns serialization, size
+// rotation, bounded archive retention, fsync, startup tail repair, and Lifetime
+// custody so App.Close never closes the file while an append is in flight.
+type AuditLog struct {
+	mu          sync.Mutex
+	dir         string
+	maxBytes    int64
+	maxArchives int
+	maxAge      time.Duration
+	file        *os.File
+	size        int64
+	counter     int
+	archives    []auditArchive
+	closed      bool
+	lifetime    *syncutil.Lifetime
+}
+
+// OpenAuditLog repairs any interrupted trailing bytes in the active segment,
+// enforces configured archive retention bounds, and opens the egress audit log.
+// Corrupt complete records or unexpected entries in the audit directory fail
+// closed with store.ErrRecovery.
+func OpenAuditLog(dir string, opts AuditOptions, lifetime *syncutil.Lifetime) (*AuditLog, error) {
+	if opts.MaxBytes < 0 || opts.MaxArchives < 0 || opts.MaxAge < 0 {
 		return nil, errs.Fail(ErrInvalid, "dataplane.audit.open")
+	}
+	if opts.MaxBytes == 0 {
+		opts.MaxBytes = DefaultAuditMaxBytes
+	}
+	if opts.MaxArchives == 0 {
+		opts.MaxArchives = DefaultAuditMaxArchives
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
-	maxCounter, err := maxAuditArchiveCounter(dir)
+	archives, err := scanAuditArchives(dir)
 	if err != nil {
 		return nil, err
+	}
+	maxCounter := 0
+	if len(archives) > 0 {
+		maxCounter = archives[len(archives)-1].counter
 	}
 	if err = repairAuditTail(filepath.Join(dir, AuditActiveName)); err != nil {
 		return nil, err
@@ -71,14 +110,28 @@ func OpenAuditLog(dir string, maxBytes int64, lifetime *syncutil.Lifetime) (*Aud
 	if err != nil {
 		return nil, err
 	}
-	return &AuditLog{
-		dir:      dir,
-		maxBytes: maxBytes,
-		file:     file,
-		size:     size,
-		counter:  maxCounter,
-		lifetime: lifetime,
-	}, nil
+	log := &AuditLog{
+		dir:         dir,
+		maxBytes:    opts.MaxBytes,
+		maxArchives: opts.MaxArchives,
+		maxAge:      opts.MaxAge,
+		file:        file,
+		size:        size,
+		counter:     maxCounter,
+		archives:    archives,
+		lifetime:    lifetime,
+	}
+	removed, pruneErr := log.pruneArchivesLocked(time.Now())
+	if pruneErr != nil {
+		slog.Warn("audit archive prune deferred", "dir", dir, "error", pruneErr)
+	}
+	if removed > 0 {
+		if err := fsutil.SyncDir(dir); err != nil {
+			_ = file.Close()
+			return nil, err
+		}
+	}
+	return log, nil
 }
 
 func openActiveAuditFile(dir string) (*os.File, int64, error) {
@@ -146,6 +199,33 @@ func (w *AuditLog) Record(event egress.AuditEvent) error {
 	return nil
 }
 
+// Prune deletes rotated archives exceeding configured retention limits while
+// preserving at least the newest archive for monotonic counter continuity.
+func (w *AuditLog) Prune() error {
+	return w.PruneAt(time.Now())
+}
+
+// PruneAt deletes rotated archives exceeding configured retention limits as of
+// now while preserving at least the newest archive for monotonic continuity.
+func (w *AuditLog) PruneAt(now time.Time) error {
+	if w.lifetime != nil {
+		if !w.lifetime.Begin() {
+			return errs.Fail(syncutil.ErrClosing, "dataplane.audit.prune")
+		}
+		defer w.lifetime.End()
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.closed {
+		return nil
+	}
+	removed, err := w.pruneArchivesLocked(now)
+	if removed > 0 {
+		err = errors.Join(err, fsutil.SyncDir(w.dir))
+	}
+	return err
+}
+
 // Close stops further appends. Callers using Lifetime wait for in-flight calls
 // before closing.
 func (w *AuditLog) Close() error {
@@ -163,9 +243,10 @@ func (w *AuditLog) Close() error {
 	return file.Close()
 }
 
-// rotateLocked publishes the active segment as the next read-only archive and
-// opens a fresh one. If any step after closing fails, w.file remains nil so
-// Close stays safe and a later Record attempts a clean reopen.
+// rotateLocked publishes the active segment as the next read-only archive,
+// prunes expired/excess archives before allocating a fresh active segment, and
+// opens a new active file. If any step after closing fails, w.file remains nil
+// so Close stays safe and a later Record attempts a clean reopen.
 func (w *AuditLog) rotateLocked() error {
 	if err := w.file.Sync(); err != nil {
 		return err
@@ -181,10 +262,19 @@ func (w *AuditLog) rotateLocked() error {
 	if err := os.Rename(filepath.Join(w.dir, AuditActiveName), archivePath); err != nil {
 		return err
 	}
+	now := time.Now()
 	w.counter = nextCounter
 	w.size = 0
+	w.archives = append(w.archives, auditArchive{
+		counter: nextCounter,
+		name:    archive,
+		modTime: now,
+	})
 	if err := os.Chmod(archivePath, 0o400); err != nil {
 		return err
+	}
+	if _, pruneErr := w.pruneArchivesLocked(now); pruneErr != nil {
+		slog.Warn("audit archive prune deferred", "dir", w.dir, "error", pruneErr)
 	}
 	nextFile, size, err := openActiveAuditFile(w.dir)
 	if err != nil {
@@ -193,6 +283,45 @@ func (w *AuditLog) rotateLocked() error {
 	w.file = nextFile
 	w.size = size
 	return fsutil.SyncDir(w.dir)
+}
+
+// pruneArchivesLocked deletes oldest rotated segments that exceed maxArchives
+// or maxAge while always retaining at least the newest archive so restarts
+// never reuse an earlier archive number.
+func (w *AuditLog) pruneArchivesLocked(now time.Time) (int, error) {
+	if len(w.archives) <= 1 {
+		return 0, nil
+	}
+	var cutoff time.Time
+	if w.maxAge > 0 {
+		cutoff = now.Add(-w.maxAge)
+	}
+	kept := make([]auditArchive, 0, len(w.archives))
+	remaining := len(w.archives)
+	lastIdx := len(w.archives) - 1
+	var removed int
+	var pruneErr error
+	for i, archive := range w.archives {
+		if i == lastIdx {
+			kept = append(kept, archive)
+			continue
+		}
+		overCap := remaining > w.maxArchives
+		expired := w.maxAge > 0 && archive.modTime.Before(cutoff)
+		if !overCap && !expired {
+			kept = append(kept, archive)
+			continue
+		}
+		if err := os.Remove(filepath.Join(w.dir, archive.name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			kept = append(kept, archive)
+			pruneErr = errors.Join(pruneErr, err)
+			continue
+		}
+		remaining--
+		removed++
+	}
+	w.archives = kept
+	return removed, pruneErr
 }
 
 // repairAuditTail opens the active segment without following symlinks, validates
@@ -260,35 +389,47 @@ func repairAuditTail(path string) error {
 	return nil
 }
 
-// maxAuditArchiveCounter validates every entry in the audit directory and returns
-// the highest existing archive counter so restarts never collide with archives.
-func maxAuditArchiveCounter(dir string) (int, error) {
+// scanAuditArchives validates every entry in the audit directory and returns
+// all rotated archives sorted ascending by counter.
+func scanAuditArchives(dir string) ([]auditArchive, error) {
 	entries, err := os.ReadDir(dir)
 	if errors.Is(err, os.ErrNotExist) {
-		return 0, nil
+		return nil, nil
 	}
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	maxCounter := 0
+	var archives []auditArchive
 	for _, entry := range entries {
 		name := entry.Name()
 		if name == AuditActiveName {
 			continue
 		}
 		if !strings.HasPrefix(name, auditArchivePrefix) || !strings.HasSuffix(name, auditArchiveSuffix) {
-			return 0, fmt.Errorf("%w: unexpected entry %s in audit directory", store.ErrRecovery, name)
+			return nil, fmt.Errorf("%w: unexpected entry %s in audit directory", store.ErrRecovery, name)
 		}
 		body := strings.TrimSuffix(strings.TrimPrefix(name, auditArchivePrefix), auditArchiveSuffix)
 		counter, ok := parseArchiveCounter(body)
 		if !ok {
-			return 0, fmt.Errorf("%w: unreadable audit archive name %s", store.ErrRecovery, name)
+			return nil, fmt.Errorf("%w: unreadable audit archive name %s", store.ErrRecovery, name)
 		}
-		if counter > maxCounter {
-			maxCounter = counter
+		info, err := entry.Info()
+		if err != nil {
+			return nil, err
 		}
+		if !info.Mode().IsRegular() {
+			return nil, fmt.Errorf("%w: audit archive %s is not a regular file", store.ErrRecovery, name)
+		}
+		archives = append(archives, auditArchive{
+			counter: counter,
+			name:    name,
+			modTime: info.ModTime(),
+		})
 	}
-	return maxCounter, nil
+	slices.SortFunc(archives, func(a, b auditArchive) int {
+		return cmp.Compare(a.counter, b.counter)
+	})
+	return archives, nil
 }
 
 func parseArchiveCounter(body string) (int, bool) {
