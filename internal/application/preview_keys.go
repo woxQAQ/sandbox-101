@@ -3,6 +3,8 @@ package application
 import (
 	"errors"
 	"time"
+
+	"github.com/woxQAQ/silo/internal/dataplane"
 )
 
 // PreviewKeyRotation reports the result of rotating the node's preview URL
@@ -21,7 +23,7 @@ func RotatePreviewKeys(stateDir string) (PreviewKeyRotation, error) {
 	if err != nil {
 		return PreviewKeyRotation{}, err
 	}
-	keys, rotateErr := state.Credentials().RotatePreviewKeys()
+	keys, rotateErr := dataplane.RotatePreviewKeys(state.Credentials())
 	closeErr := state.Close()
 	if err := errors.Join(rotateErr, closeErr); err != nil {
 		return PreviewKeyRotation{}, err

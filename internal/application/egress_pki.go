@@ -13,8 +13,17 @@ import (
 	"github.com/woxQAQ/silo/internal/egress"
 	"github.com/woxQAQ/silo/internal/errs"
 	"github.com/woxQAQ/silo/internal/fsutil"
-	"github.com/woxQAQ/silo/internal/store"
+	"github.com/woxQAQ/silo/internal/store/credential"
 )
+
+const pkiCredentialNamespace = "pki"
+
+type pkiMaterial struct {
+	rootCert         []byte
+	rootKey          []byte
+	intermediateCert []byte
+	intermediateKey  []byte
+}
 
 // EgressPKIOptions configures optional operator-supplied egress MITM PKI files
 // (offline Root CA certificate + node Intermediate CA cert/key). When all fields
@@ -40,7 +49,7 @@ func (o EgressPKIOptions) validate() error {
 	return nil
 }
 
-func ensureEgressAuthority(creds *store.CredentialStore, opts EgressPKIOptions, now time.Time) (*egress.SigningAuthority, error) {
+func ensureEgressAuthority(creds *credential.Store, opts EgressPKIOptions, now time.Time) (*egress.SigningAuthority, error) {
 	if err := opts.validate(); err != nil {
 		return nil, err
 	}
@@ -77,15 +86,15 @@ func loadExternalEgressAuthority(opts EgressPKIOptions, now time.Time) (*egress.
 	return authority, nil
 }
 
-func ensureManagedEgressAuthority(creds *store.CredentialStore, now time.Time) (*egress.SigningAuthority, error) {
-	mat, err := creds.ReadPKI()
+func ensureManagedEgressAuthority(creds *credential.Store, now time.Time) (*egress.SigningAuthority, error) {
+	mat, err := readManagedPKI(creds)
 	if err != nil {
 		return nil, err
 	}
-	hasRootCert := len(mat.RootCert) > 0
-	hasRootKey := len(mat.RootKey) > 0
-	hasInterCert := len(mat.IntermediateCert) > 0
-	hasInterKey := len(mat.IntermediateKey) > 0
+	hasRootCert := len(mat.rootCert) > 0
+	hasRootKey := len(mat.rootKey) > 0
+	hasInterCert := len(mat.intermediateCert) > 0
+	hasInterKey := len(mat.intermediateKey) > 0
 
 	// Fresh state directory: generate persistent Root CA + node Intermediate CA.
 	if !hasRootCert && !hasRootKey && !hasInterCert && !hasInterKey {
@@ -97,11 +106,11 @@ func ensureManagedEgressAuthority(creds *store.CredentialStore, now time.Time) (
 		if err != nil {
 			return nil, err
 		}
-		if err := creds.WritePKI(store.PKIMaterial{
-			RootCert:         rootCert,
-			RootKey:          rootKey,
-			IntermediateCert: interCert,
-			IntermediateKey:  interKey,
+		if err := writeManagedPKI(creds, pkiMaterial{
+			rootCert:         rootCert,
+			rootKey:          rootKey,
+			intermediateCert: interCert,
+			intermediateKey:  interKey,
 		}); err != nil {
 			return nil, err
 		}
@@ -109,46 +118,92 @@ func ensureManagedEgressAuthority(creds *store.CredentialStore, now time.Time) (
 	}
 
 	if !hasRootCert {
-		return nil, fmt.Errorf("%w: egress PKI missing root.crt", store.ErrRecovery)
+		return nil, fmt.Errorf("%w: egress PKI missing root.crt", credential.ErrRecovery)
 	}
 
 	if hasInterCert && hasInterKey {
-		authority, parseErr := egress.ParseSigningAuthority(mat.RootCert, mat.IntermediateCert, mat.IntermediateKey, now)
+		authority, parseErr := egress.ParseSigningAuthority(mat.rootCert, mat.intermediateCert, mat.intermediateKey, now)
 		if parseErr == nil && !authority.NeedsIntermediateRenewal(now, egress.DefaultIntermediateRenewWindow) {
 			return authority, nil
 		}
 		if !hasRootKey {
 			if parseErr != nil {
-				return nil, fmt.Errorf("%w: offline-root egress intermediate CA invalid or expired: %v", store.ErrRecovery, parseErr)
+				return nil, fmt.Errorf("%w: offline-root egress intermediate CA invalid or expired: %v", credential.ErrRecovery, parseErr)
 			}
 			slog.Warn("egress intermediate CA is nearing expiration with offline root CA; provision a rotated intermediate certificate",
 				"not_after", authority.IntermediateNotAfter().UTC().Format(time.RFC3339))
 			return authority, nil
 		}
 		// Local Root CA key is present: automatically rotate expired or expiring Intermediate CA.
-		return issueAndPersistIntermediate(creds, mat.RootCert, mat.RootKey, now)
+		return issueAndPersistIntermediate(creds, mat.rootCert, mat.rootKey, now)
 	}
 
 	// On-demand intermediate rotation: root.crt + root.key exist, intermediate files absent.
 	if hasRootKey && !hasInterCert && !hasInterKey {
-		return issueAndPersistIntermediate(creds, mat.RootCert, mat.RootKey, now)
+		return issueAndPersistIntermediate(creds, mat.rootCert, mat.rootKey, now)
 	}
 
-	return nil, fmt.Errorf("%w: incomplete egress PKI in credentials/pki", store.ErrRecovery)
+	return nil, fmt.Errorf("%w: incomplete egress PKI in credentials/pki", credential.ErrRecovery)
 }
 
-func issueAndPersistIntermediate(creds *store.CredentialStore, rootCert, rootKey []byte, now time.Time) (*egress.SigningAuthority, error) {
+func issueAndPersistIntermediate(creds *credential.Store, rootCert, rootKey []byte, now time.Time) (*egress.SigningAuthority, error) {
 	interCert, interKey, err := egress.IssueIntermediateCA(rootCert, rootKey, now)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", store.ErrRecovery, err)
+		return nil, fmt.Errorf("%w: %v", credential.ErrRecovery, err)
 	}
-	if err := creds.WritePKI(store.PKIMaterial{
-		IntermediateCert: interCert,
-		IntermediateKey:  interKey,
+	if err := writeManagedPKI(creds, pkiMaterial{
+		intermediateCert: interCert,
+		intermediateKey:  interKey,
 	}); err != nil {
 		return nil, err
 	}
 	return egress.ParseSigningAuthority(rootCert, interCert, interKey, now)
+}
+
+func readManagedPKI(creds *credential.Store) (pkiMaterial, error) {
+	readOptional := func(name string) ([]byte, error) {
+		body, err := creds.ReadFile(pkiCredentialNamespace, name)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return body, err
+	}
+	var out pkiMaterial
+	var err error
+	if out.rootCert, err = readOptional("root.crt"); err != nil {
+		return pkiMaterial{}, err
+	}
+	if out.rootKey, err = readOptional("root.key"); err != nil {
+		return pkiMaterial{}, err
+	}
+	if out.intermediateCert, err = readOptional("intermediate.crt"); err != nil {
+		return pkiMaterial{}, err
+	}
+	if out.intermediateKey, err = readOptional("intermediate.key"); err != nil {
+		return pkiMaterial{}, err
+	}
+	return out, nil
+}
+
+func writeManagedPKI(creds *credential.Store, mat pkiMaterial) error {
+	files := []struct {
+		name string
+		data []byte
+	}{
+		{"root.crt", mat.rootCert},
+		{"root.key", mat.rootKey},
+		{"intermediate.crt", mat.intermediateCert},
+		{"intermediate.key", mat.intermediateKey},
+	}
+	for _, f := range files {
+		if len(f.data) == 0 {
+			continue
+		}
+		if err := creds.WriteFile(pkiCredentialNamespace, f.name, f.data); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // ExportEgressRootCA returns ONLY the public Root CA certificate PEM for
@@ -188,14 +243,14 @@ func RotateEgressIntermediateCA(stateDir string) (time.Time, error) {
 	}
 	now := time.Now()
 	var notAfter time.Time
-	mat, readErr := state.Credentials().ReadPKI()
+	mat, readErr := readManagedPKI(state.Credentials())
 	if readErr != nil {
 		return time.Time{}, errors.Join(readErr, state.Close())
 	}
-	if len(mat.RootCert) == 0 || len(mat.RootKey) == 0 {
+	if len(mat.rootCert) == 0 || len(mat.rootKey) == 0 {
 		return time.Time{}, errors.Join(errs.Fail(ErrIncompatible, "application.egress_pki.rotate_missing_root"), state.Close())
 	}
-	authority, err := issueAndPersistIntermediate(state.Credentials(), mat.RootCert, mat.RootKey, now)
+	authority, err := issueAndPersistIntermediate(state.Credentials(), mat.rootCert, mat.rootKey, now)
 	if err == nil {
 		notAfter = authority.IntermediateNotAfter()
 	}

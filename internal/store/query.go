@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+
+	"github.com/woxQAQ/silo/internal/store/credential"
 )
 
 // DBTX is the connection used by domain queries.
@@ -89,7 +91,7 @@ func WithWriteTxIf(ctx context.Context, db TransactionalDB, precheck func() erro
 type Handle struct {
 	Database    TransactionalDB
 	Directory   string
-	Credentials *CredentialStore
+	Credentials *credential.Store
 }
 
 func (state *State) Handle() Handle {

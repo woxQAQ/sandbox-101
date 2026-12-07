@@ -17,6 +17,7 @@ import (
 	"github.com/woxQAQ/silo/internal/image"
 	"github.com/woxQAQ/silo/internal/sandbox/internal/dbgen"
 	"github.com/woxQAQ/silo/internal/store"
+	"github.com/woxQAQ/silo/internal/store/credential"
 	"github.com/woxQAQ/silo/internal/syncutil"
 	"github.com/woxQAQ/silo/internal/tenant"
 	"github.com/woxQAQ/silo/types"
@@ -61,7 +62,7 @@ type Options struct {
 type Service struct {
 	database       store.TransactionalDB
 	stateDir       string
-	credentials    *store.CredentialStore
+	credentials    *credential.Store
 	catalog        *Catalog
 	backend        hosttypes.Backend
 	guest          guest.Agent

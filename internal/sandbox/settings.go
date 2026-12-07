@@ -14,6 +14,7 @@ import (
 	"github.com/woxQAQ/silo/internal/errs"
 	"github.com/woxQAQ/silo/internal/sandbox/internal/dbgen"
 	"github.com/woxQAQ/silo/internal/store"
+	"github.com/woxQAQ/silo/internal/store/credential"
 	"github.com/woxQAQ/silo/types"
 )
 
@@ -141,7 +142,7 @@ func (s *Service) resolveDescriptors(principal auth.Principal, versionID string,
 	return descriptors, nil
 }
 
-func resolveCredentialsVersion(credentialStore *store.CredentialStore, version, tenantID string, descriptors map[string]types.Injection) (map[string]egress.Secret, error) {
+func resolveCredentialsVersion(credentialStore *credential.Store, version, tenantID string, descriptors map[string]types.Injection) (map[string]egress.Secret, error) {
 	if len(descriptors) == 0 {
 		return nil, nil
 	}

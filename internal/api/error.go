@@ -17,6 +17,7 @@ import (
 	"github.com/woxQAQ/silo/internal/image"
 	"github.com/woxQAQ/silo/internal/sandbox"
 	"github.com/woxQAQ/silo/internal/store"
+	"github.com/woxQAQ/silo/internal/store/credential"
 	"github.com/woxQAQ/silo/internal/syncutil"
 	"github.com/woxQAQ/silo/internal/tenant"
 	"github.com/woxQAQ/silo/types"
@@ -58,7 +59,7 @@ func translateError(err error) (int, types.APIError) {
 	case errors.Is(err, tenant.ErrQuotaExceeded),
 		errors.Is(err, sandbox.ErrCapacityExhausted),
 		errors.Is(err, image.ErrCapacityExhausted),
-		errors.Is(err, store.ErrLimitExceeded),
+		errors.Is(err, credential.ErrLimitExceeded),
 		errors.Is(err, hosttypes.ErrExhausted),
 		errors.Is(err, syncutil.ErrDraining):
 		return http.StatusTooManyRequests, types.APIError{
@@ -96,7 +97,7 @@ func translateError(err error) (int, types.APIError) {
 	case errors.Is(err, tenant.ErrInvalid),
 		errors.Is(err, image.ErrInvalid),
 		errors.Is(err, dataplane.ErrInvalid),
-		errors.Is(err, store.ErrInvalid),
+		errors.Is(err, credential.ErrInvalid),
 		errors.Is(err, hosttypes.ErrInvalid):
 		return http.StatusBadRequest, types.APIError{
 			Code:    types.CodeInvalid,

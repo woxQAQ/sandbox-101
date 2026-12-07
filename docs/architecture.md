@@ -41,7 +41,7 @@ flowchart TD
 各核心内部包边界：
 - `internal/auth`：无 SQL 认证叶子包（`Principal`、`Authenticator`、`TokenDigest`），通过接口查询租户与 sandbox token 摘要。
 - `internal/syncutil`：轻量键锁（`KeyedLocks`）与关闭生命周期屏障（`Lifetime`）。
-- `internal/store`：独占 `silo.db`、`writer.lock` 与 `credentials/` 目录；提供 `Database.WriteTx` 写序列化锁、节点宿主容量聚合（`HostUsage`）与基于 `VACUUM INTO` 的离线备份恢复。
+- `internal/store`：独占 `silo.db`、`writer.lock` 与离线备份恢复（`VACUUM INTO` + `credentials/sandboxes/` 白名单）；提供 `Database.WriteTx` 写序列化锁与节点宿主容量聚合（`HostUsage`）；子包 `internal/store/credential` 负责 `<StateDir>/credentials/` 私有文件存储原语（`0700`/`0600`/`O_NOFOLLOW`/原子写），由上层领域包（`dataplane`、`application` 等）各自管理具体密钥结构与轮换策略。
 - `internal/tenant`：拥有 `tenants` 表读写，并直接从活跃 `sandboxes` 与 `snapshots` 聚合租户用量（`CurrentUsage`）。
 - `internal/image`：拥有 `images` 与 `image_caches`，同步执行 OCI/EROFS 物化导入、目录查询与安全清理。
 - `internal/sandbox`：核心控制面，直接拥有 `sandboxes`、`vms`、`snapshots`、`idempotency_keys` 持久化与业务编排（cold/golden/warm 供给、pause/resume、checkpoint/rollback、fork、build、configure+fence、renew/reap、release、进程内 `SnapshotPins` 与资源级清理/对账原语）。

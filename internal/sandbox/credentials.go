@@ -6,7 +6,7 @@ import (
 
 	"github.com/woxQAQ/silo/internal/auth"
 	"github.com/woxQAQ/silo/internal/errs"
-	"github.com/woxQAQ/silo/internal/store"
+	"github.com/woxQAQ/silo/internal/store/credential"
 	"github.com/woxQAQ/silo/internal/syncutil"
 	"github.com/woxQAQ/silo/types"
 )
@@ -17,13 +17,13 @@ const DefaultMaxTenantCredentialVersions = 64
 // Credentials owns host-only credential version creation under admission and
 // lifetime gates with per-tenant version caps.
 type Credentials struct {
-	store         *store.CredentialStore
+	store         *credential.Store
 	admissionGate *syncutil.AdmissionGate
 	lifetime      *syncutil.Lifetime
 	maxPerTenant  int
 }
 
-func NewCredentials(credentialStore *store.CredentialStore, admissionGate *syncutil.AdmissionGate, lifetime *syncutil.Lifetime, maxPerTenant int) *Credentials {
+func NewCredentials(credentialStore *credential.Store, admissionGate *syncutil.AdmissionGate, lifetime *syncutil.Lifetime, maxPerTenant int) *Credentials {
 	if maxPerTenant <= 0 {
 		maxPerTenant = DefaultMaxTenantCredentialVersions
 	}
@@ -54,7 +54,7 @@ func (c *Credentials) Create(_ context.Context, principal auth.Principal, req ty
 	if len(req.Credentials) == 0 || len(req.Credentials) > 64 {
 		return types.CredentialsVersion{}, errs.InvalidInput("sandbox.credentials.create", "credentials require 1..64 entries")
 	}
-	entries := make(map[string]store.SecretEntry, len(req.Credentials))
+	entries := make(map[string]credential.SecretEntry, len(req.Credentials))
 	totalBytes := 0
 	for name, input := range req.Credentials {
 		if name == "" || len(name) > 256 || strings.ContainsAny(name, "=\x00\n") ||
@@ -76,7 +76,7 @@ func (c *Credentials) Create(_ context.Context, principal auth.Principal, req ty
 		if totalBytes > 512<<10 {
 			return types.CredentialsVersion{}, errs.InvalidInput("sandbox.credentials.create", "credentials payload exceeds maximum size")
 		}
-		entries[name] = store.SecretEntry{
+		entries[name] = credential.SecretEntry{
 			Value:       input.Value,
 			Hosts:       append([]string(nil), input.Hosts...),
 			Header:      input.Header,

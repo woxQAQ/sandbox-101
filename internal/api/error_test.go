@@ -16,7 +16,7 @@ import (
 	hosttypes "github.com/woxQAQ/silo/internal/host/types"
 	"github.com/woxQAQ/silo/internal/image"
 	"github.com/woxQAQ/silo/internal/sandbox"
-	"github.com/woxQAQ/silo/internal/store"
+	"github.com/woxQAQ/silo/internal/store/credential"
 	"github.com/woxQAQ/silo/internal/syncutil"
 	"github.com/woxQAQ/silo/internal/tenant"
 	"github.com/woxQAQ/silo/types"
@@ -82,7 +82,7 @@ func TestTranslateErrorDomainAndStatusMapping(t *testing.T) {
 		},
 		{
 			name:       "store-invalid-sanitized",
-			err:        errs.Fail(store.ErrInvalid, "store.read_secret"),
+			err:        errs.Fail(credential.ErrInvalid, "credential.read_secret"),
 			wantStatus: http.StatusBadRequest,
 			wantCode:   types.CodeInvalid,
 			wantMsg:    "invalid request",

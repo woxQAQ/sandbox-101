@@ -12,7 +12,7 @@ import (
 
 	"github.com/woxQAQ/silo/internal/application"
 	"github.com/woxQAQ/silo/internal/sandbox"
-	"github.com/woxQAQ/silo/internal/store"
+	"github.com/woxQAQ/silo/internal/store/credential"
 	"github.com/woxQAQ/silo/test/harness"
 	"github.com/woxQAQ/silo/types"
 )
@@ -73,7 +73,7 @@ func TestSynchronousClaimWithOptionalIdempotencyKey(t *testing.T) {
 func TestClaimReplayDuringDrain(t *testing.T) {
 	t.Parallel()
 	cp := harness.OpenControlPlane(t, nil)
-	version, err := cp.App.State.Credentials().WriteSecretVersion("tenant", map[string]store.SecretEntry{
+	version, err := cp.App.State.Credentials().WriteSecretVersion("tenant", map[string]credential.SecretEntry{
 		"TOKEN": {
 			Value:  "test-value",
 			Hosts:  []string{"example.test"},
@@ -83,7 +83,7 @@ func TestClaimReplayDuringDrain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	replacement, err := cp.App.State.Credentials().WriteSecretVersion("tenant", map[string]store.SecretEntry{
+	replacement, err := cp.App.State.Credentials().WriteSecretVersion("tenant", map[string]credential.SecretEntry{
 		"TOKEN": {
 			Value:  "changed",
 			Hosts:  []string{"example.test"},

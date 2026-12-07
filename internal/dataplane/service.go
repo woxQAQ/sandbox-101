@@ -36,7 +36,7 @@ type PlaneGuest interface {
 
 type PlaneOptions struct {
 	Epoch       string
-	PreviewKeys store.PreviewKeySet
+	PreviewKeys PreviewKeySet
 }
 
 type PlaneDependencies struct {

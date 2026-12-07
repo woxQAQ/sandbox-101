@@ -221,7 +221,7 @@ func Open(opts Options) (*App, error) {
 		CredentialGracePeriod: opts.CredentialGracePeriod,
 	})
 
-	previewKeys, err := state.Credentials().EnsurePreviewKeys()
+	previewKeys, err := dataplane.EnsurePreviewKeys(state.Credentials())
 	if err != nil {
 		return nil, closeOnInitError(app, err)
 	}

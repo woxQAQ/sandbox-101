@@ -273,14 +273,17 @@
 
 ### 2.3 Preview 签名密钥持久化与双密钥轮换窗口（已完成）
 
+- **包边界收口（`internal/store/credential` + 领域归属）**：
+  - 新增 [internal/store/credential](internal/store/credential/store_linux.go) 专注 `<StateDir>/credentials/` 文件型机密存储边界（提供按命名空间的 `ReadFile`/`WriteFile`/`CreateFile`/`DeleteFile`/`ListFiles` 安全私有文件原语，统一 `0700`/`0600`/`O_NOFOLLOW`/属主校验/原子写与 `fsync`，并管理 `sandboxes/` 与 `secrets/`）；`internal/store` 回归纯 SQLite + `writer.lock` + 离线备份白名单（仅导出 `credentials/sandboxes/`）。
+  - Egress PKI 四文件布局收拢回 [internal/application/egress_pki.go](internal/application/egress_pki.go)，直接复用 `credential.Store` 通用原语。
 - **零配置持久化与双密钥窗口**：
-  - [internal/store/credentials_linux.go](internal/store/credentials_linux.go) 新增 `PreviewKeySet` 及 `ReadPreviewKeys` / `EnsurePreviewKeys` / `RotatePreviewKeys`，首次启动自动生成 32 字节 HMAC 主密钥并原子落盘到节点私有 `<StateDir>/credentials/preview/keys.json`（目录 `0700`、文件 `0600`、`O_NOFOLLOW` 与权限/属主 fail-closed 校验），不进入 SQLite、离线备份或 guest。
+  - [internal/dataplane/preview_keys.go](internal/dataplane/preview_keys.go) 拥有 `PreviewKeySet`、`PreviewKeyStore` 窄接口及 `ReadPreviewKeys`/`EnsurePreviewKeys`/`RotatePreviewKeys`，首次启动零配置自动生成 32 字节 HMAC 主密钥并原子落盘到节点私有 `<StateDir>/credentials/preview/keys.json`（不入 SQLite、离线备份或 guest）。
   - [internal/dataplane/service.go](internal/dataplane/service.go)、[internal/dataplane/preview.go](internal/dataplane/preview.go) 与 [internal/application/app.go](internal/application/app.go) 接入持久化密钥集：新签发 Preview URL 始终使用 `Current` 主密钥，验签同时接受 `Current` 与上一轮保留的 `Previous` 备份密钥，未通过仍统一返回 `404`。
 - **离线轮换入口与契约文档**：
   - [internal/application/preview_keys.go](internal/application/preview_keys.go)、[cmd/silo/config.go](cmd/silo/config.go) 与 [cmd/silo/main.go](cmd/silo/main.go) 新增 `--mode rotate-preview-key`（持 `writer.lock` 生成新主密钥并将旧主密钥降级为 `Previous`；连续执行两次可立即彻底吊销旧密钥）。
-  - 契约文档同步更新：[docs/silo-control.md](docs/silo-control.md)、[docs/engine-integration.md](docs/engine-integration.md)、[internal/store/README.md](internal/store/README.md)。
+  - 契约文档同步更新：[docs/architecture.md](docs/architecture.md)、[docs/silo-control.md](docs/silo-control.md)、[docs/engine-integration.md](docs/engine-integration.md)、[internal/store/README.md](internal/store/README.md)。
 - **测试与验证**：
-  - [internal/store/credentials_linux_test.go](internal/store/credentials_linux_test.go)、[test/component/api_data_test.go](test/component/api_data_test.go) 与 [cmd/silo/config_test.go](cmd/silo/config_test.go) 覆盖零配置落盘、权限/符号链接/篡改 fail-closed、离线备份排除、daemon 重启后旧 Preview URL 持续有效，以及单次轮换双密钥兼容与二次轮换旧密钥吊销。
+  - [internal/store/credential/store_linux_test.go](internal/store/credential/store_linux_test.go)、[internal/store/backup_linux_test.go](internal/store/backup_linux_test.go)、[internal/dataplane/preview_keys_test.go](internal/dataplane/preview_keys_test.go)、[test/component/api_data_test.go](test/component/api_data_test.go) 与 [cmd/silo/config_test.go](cmd/silo/config_test.go) 覆盖通用私有文件原语安全边界、离线备份排除、双密钥生成/轮换/吊销及 daemon 重启接管后 Preview URL 连续性。
 
 ### 验证记录
 

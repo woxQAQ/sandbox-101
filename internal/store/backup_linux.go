@@ -17,6 +17,7 @@ import (
 	"github.com/woxQAQ/silo/internal/auth"
 	"github.com/woxQAQ/silo/internal/errs"
 	"github.com/woxQAQ/silo/internal/fsutil"
+	"github.com/woxQAQ/silo/internal/store/credential"
 	"github.com/woxQAQ/silo/internal/store/internal/dbgen"
 )
 
@@ -101,7 +102,7 @@ func syncBackupFile(path string) error {
 	return errors.Join(file.Sync(), file.Close())
 }
 
-func verifyCredentialPairs(ctx context.Context, database *sql.DB, store *CredentialStore) error {
+func verifyCredentialPairs(ctx context.Context, database *sql.DB, store *credential.Store) error {
 	rows, err := dbgen.New(database).ListSandboxTokenDigests(ctx)
 	if err != nil {
 		return err
@@ -118,14 +119,14 @@ func verifyCredentialPairs(ctx context.Context, database *sql.DB, store *Credent
 	return nil
 }
 
-func copyCredentialMaterial(ctx context.Context, store *CredentialStore, destination string) (map[string]string, error) {
+func copyCredentialMaterial(ctx context.Context, store *credential.Store, destination string) (map[string]string, error) {
 	files := map[string]string{}
 	sandboxIDs, err := store.SandboxTokenIDs()
 	if err != nil {
 		return nil, err
 	}
 	for _, id := range sandboxIDs {
-		if !validSandboxTokenID(id) {
+		if !credential.ValidSandboxTokenID(id) {
 			return nil, fmt.Errorf("%w: invalid sandbox credential identity %q", ErrRecovery, id)
 		}
 		relative := credentialRoot + "/sandboxes/" + id
@@ -208,7 +209,7 @@ func readBackup(ctx context.Context, source string) (BackupPoint, error) {
 	database.SetMaxOpenConns(1)
 	err = verifyIdentity(ctx, database)
 	if err == nil {
-		err = verifyCredentialPairs(ctx, database, NewCredentialStore(source))
+		err = verifyCredentialPairs(ctx, database, credential.New(source))
 	}
 	return point, errors.Join(err, database.Close())
 }
@@ -270,7 +271,7 @@ func credentialComponent(relative string) bool {
 	if !strings.HasPrefix(relative, prefix) {
 		return false
 	}
-	return validSandboxTokenID(strings.TrimPrefix(relative, prefix))
+	return credential.ValidSandboxTokenID(strings.TrimPrefix(relative, prefix))
 }
 
 func backupComponentOrder(point BackupPoint) ([]string, error) {

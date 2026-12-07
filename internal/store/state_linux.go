@@ -14,13 +14,12 @@ import (
 	_ "modernc.org/sqlite"
 
 	"github.com/woxQAQ/silo/internal/fsutil"
+	"github.com/woxQAQ/silo/internal/store/credential"
 )
 
 var (
 	ErrRecovery           = errors.New("silo store requires recovery")
 	ErrConflict           = errors.New("silo store already owned or initialized")
-	ErrInvalid            = errors.New("invalid store input")
-	ErrLimitExceeded      = errors.New("store limit exceeded")
 	ErrIncompatibleBackup = errors.New("incompatible metadata backup")
 )
 
@@ -29,7 +28,7 @@ type State struct {
 	db          *Database
 	lock        *os.File
 	directory   string
-	credentials *CredentialStore
+	credentials *credential.Store
 }
 
 // Open owns one writer lock and one SQLite database. When initialize is true,
@@ -64,7 +63,7 @@ func Open(directory string, initialize bool) (*State, error) {
 	}
 	state := &State{
 		directory:   directory,
-		credentials: NewCredentialStore(directory),
+		credentials: credential.New(directory),
 	}
 	if initialize {
 		entries, err := os.ReadDir(directory)
