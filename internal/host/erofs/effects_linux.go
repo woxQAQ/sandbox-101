@@ -132,6 +132,35 @@ func (work ImportWork) MaterializeLayer(ctx context.Context, index int, limits L
 			return proof, errors.New("frozen cache receipt changed")
 		}
 		cache = current
+	} else if prev, repeated := findEarlierDiffID(plan.Layers[:index], layer.DiffID); repeated {
+		if prev.Digest != layer.Digest {
+			file := filepath.Join(boundary.Path, "input", "blobs", "sha256", layer.Digest[7:])
+			n, c, err := ValidateLayer(LayerInput{
+				Path:      file,
+				MediaType: layer.MediaType,
+				DiffID:    layer.DiffID,
+			}, LayerLimits{
+				MaxBytes: bytesLeft,
+				MaxFiles: filesLeft,
+			})
+			if err != nil {
+				return proof, err
+			}
+			current, err := loadLayerCache(state, plan.Builder, layer.DiffID)
+			if err != nil {
+				return proof, err
+			}
+			if n != current.Bytes || c != current.Entries {
+				return proof, errors.New("repeated layer cache stats mismatch")
+			}
+			cache = current
+		} else {
+			current, err := loadLayerCache(state, plan.Builder, layer.DiffID)
+			if err != nil {
+				return proof, err
+			}
+			cache = current
+		}
 	} else {
 		file := filepath.Join(boundary.Path, "input", "blobs", "sha256", layer.Digest[7:])
 		n, c, err := ValidateLayer(LayerInput{
@@ -355,6 +384,15 @@ func (proof ImageImportProof) Publish(ctx context.Context, state, operation stri
 		return err
 	}
 	return errors.Join(fsutil.SyncDir(parent), fsutil.SyncDir(boundary.Path), ctx.Err())
+}
+
+func findEarlierDiffID(layers []ImageImportLayer, diffID string) (ImageImportLayer, bool) {
+	for _, prev := range layers {
+		if prev.DiffID == diffID {
+			return prev, true
+		}
+	}
+	return ImageImportLayer{}, false
 }
 
 // VerifyCacheWitness checks that the landed cache directory and receipt files
