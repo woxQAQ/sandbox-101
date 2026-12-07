@@ -11,6 +11,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"net"
+	"slices"
 	"sync"
 
 	hosttypes "github.com/woxQAQ/silo/internal/host/types"
@@ -34,7 +35,8 @@ type PlaneGuest interface {
 }
 
 type PlaneOptions struct {
-	Epoch string
+	Epoch       string
+	PreviewKeys store.PreviewKeySet
 }
 
 type PlaneDependencies struct {
@@ -61,18 +63,25 @@ type Plane struct {
 	bindingErrorsMu       sync.Mutex
 	bindingErrors         map[string]error
 	epoch                 string
-	// previewKey signs preview capability URLs for this process only. Restart
-	// invalidates every issued link until re-issuance.
-	previewKey  []byte
-	catalog     *sandbox.Catalog
-	sandbox     *sandbox.Service
-	activations *sandbox.Activations
-	backend     InstanceInspector
-	guest       PlaneGuest
+	// previewKey signs newly minted preview capability URLs.
+	// previousPreviewKey (optional) remains accepted during one rotation window.
+	previewKey         []byte
+	previousPreviewKey []byte
+	catalog            *sandbox.Catalog
+	sandbox            *sandbox.Service
+	activations        *sandbox.Activations
+	backend            InstanceInspector
+	guest              PlaneGuest
 }
 
 func NewPlane(state *store.State, dependencies PlaneDependencies, options PlaneOptions) *Plane {
 	handle := state.Handle()
+	currentKey := slices.Clone(options.PreviewKeys.Current)
+	previousKey := slices.Clone(options.PreviewKeys.Previous)
+	if len(currentKey) == 0 {
+		currentKey = newProcessKey()
+		previousKey = nil
+	}
 	return &Plane{
 		store:                 handle,
 		ctx:                   dependencies.Lifetime.Context(),
@@ -82,7 +91,8 @@ func NewPlane(state *store.State, dependencies PlaneDependencies, options PlaneO
 		connections:           dependencies.Connections,
 		bindingErrors:         make(map[string]error),
 		epoch:                 options.Epoch,
-		previewKey:            newProcessKey(),
+		previewKey:            currentKey,
+		previousPreviewKey:    previousKey,
 		catalog:               sandbox.NewCatalog(handle.Database, handle.Directory),
 		sandbox:               dependencies.Sandbox,
 		activations:           dependencies.Activations,
@@ -91,7 +101,8 @@ func NewPlane(state *store.State, dependencies PlaneDependencies, options PlaneO
 	}
 }
 
-// newProcessKey generates the ephemeral preview signing key for this process.
+// newProcessKey generates an ephemeral preview signing key when no persisted
+// key set is supplied (e.g. isolated tests constructing Plane directly).
 func newProcessKey() []byte {
 	var key [32]byte
 	if _, err := rand.Read(key[:]); err != nil {
@@ -100,9 +111,25 @@ func newProcessKey() []byte {
 	return key[:]
 }
 
-// previewMAC signs length-delimited preview fields with the process-local key.
+// previewMAC signs length-delimited preview fields with the active signing key.
 func (p *Plane) previewMAC(context string, parts ...string) string {
-	mac := hmac.New(sha256.New, p.previewKey)
+	return computePreviewMAC(p.previewKey, context, parts...)
+}
+
+// verifyPreviewMAC checks signature against the active signing key and, when
+// present, the prior key retained for one rotation window.
+func (p *Plane) verifyPreviewMAC(signature, context string, parts ...string) bool {
+	if hmac.Equal([]byte(signature), []byte(computePreviewMAC(p.previewKey, context, parts...))) {
+		return true
+	}
+	if len(p.previousPreviewKey) > 0 && hmac.Equal([]byte(signature), []byte(computePreviewMAC(p.previousPreviewKey, context, parts...))) {
+		return true
+	}
+	return false
+}
+
+func computePreviewMAC(key []byte, context string, parts ...string) string {
+	mac := hmac.New(sha256.New, key)
 	_, _ = fmt.Fprintf(mac, "%d:", len(context))
 	_, _ = mac.Write([]byte(context))
 	for _, part := range parts {

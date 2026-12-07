@@ -114,6 +114,16 @@ func run(args []string) (result error) {
 			"rotated":                true,
 			"intermediate_not_after": notAfter.UTC().Format(time.RFC3339),
 		})
+	case "rotate-preview-key":
+		result, err := application.RotatePreviewKeys(cfg.StateDir)
+		if err != nil {
+			return err
+		}
+		return output(map[string]any{
+			"rotated":               true,
+			"rotated_at":            result.RotatedAt.UTC().Format(time.RFC3339),
+			"previous_key_retained": result.PreviousKeyRetained,
+		})
 	}
 	if cfg.AdminTokenFile == "" {
 		return fmt.Errorf("--root-token-file required")

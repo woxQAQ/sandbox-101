@@ -33,6 +33,6 @@
 
 ## 离线备份与恢复
 
-停服后执行 `silo --mode backup --backup DIR`，持有同一 `writer.lock`，通过 `VACUUM INTO` 导出 `silo.db` 并复制可重交付的 `credentials/sandboxes/`（排除 `credentials/secrets/`、`credentials/pki/` 与审计日志），写出带文件 SHA-256 的 `backup.json`。
+停服后执行 `silo --mode backup --backup DIR`，持有同一 `writer.lock`，通过 `VACUUM INTO` 导出 `silo.db` 并复制可重交付的 `credentials/sandboxes/`（排除 `credentials/secrets/`、`credentials/pki/`、`credentials/preview/` 与审计日志），写出带文件 SHA-256 的 `backup.json`。
 
 `silo --mode restore-backup --backup DIR` 校验 `backup.json` 摘要后将数据库与凭据恢复到新的私有目录，恢复完成后即可正常启动与运行 `doctor` 诊断。

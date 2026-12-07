@@ -211,3 +211,123 @@ func TestPKIPersistencePermissionsAndBackupExclusion(t *testing.T) {
 		t.Fatalf("ReadPKI accepted mode 0755 directory: %v", err)
 	}
 }
+
+func TestPreviewKeysPersistenceRotationPermissionsAndBackupExclusion(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "state")
+	state, err := store.Open(dir, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	creds := state.Credentials()
+
+	empty, err := creds.ReadPreviewKeys()
+	if err != nil {
+		t.Fatalf("ReadPreviewKeys on empty dir failed: %v", err)
+	}
+	if len(empty.Current) != 0 || len(empty.Previous) != 0 {
+		t.Fatalf("expected empty PreviewKeySet, got %+v", empty)
+	}
+
+	first, err := creds.EnsurePreviewKeys()
+	if err != nil {
+		t.Fatalf("EnsurePreviewKeys failed: %v", err)
+	}
+	if len(first.Current) != 32 || len(first.Previous) != 0 || first.RotatedAt.IsZero() {
+		t.Fatalf("unexpected initial PreviewKeySet: len(current)=%d len(previous)=%d rotatedAt=%v", len(first.Current), len(first.Previous), first.RotatedAt)
+	}
+	again, err := creds.EnsurePreviewKeys()
+	if err != nil || !bytes.Equal(again.Current, first.Current) || len(again.Previous) != 0 {
+		t.Fatalf("second EnsurePreviewKeys changed keys: %+v vs %+v (err=%v)", again, first, err)
+	}
+
+	previewDir := filepath.Join(creds.Directory(), "preview")
+	keysPath := filepath.Join(previewDir, "keys.json")
+	if info, err := os.Stat(previewDir); err != nil || info.Mode().Perm() != 0o700 {
+		t.Fatalf("preview dir mode = %v, %v; want 0700", info, err)
+	}
+	if info, err := os.Stat(keysPath); err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("preview keys file mode = %v, %v; want 0600", info, err)
+	}
+
+	// First rotation: k1 moves to Previous, fresh k2 becomes Current.
+	rot1, err := creds.RotatePreviewKeys()
+	if err != nil {
+		t.Fatalf("first RotatePreviewKeys failed: %v", err)
+	}
+	if len(rot1.Current) != 32 || bytes.Equal(rot1.Current, first.Current) || !bytes.Equal(rot1.Previous, first.Current) {
+		t.Fatalf("unexpected first rotation result: currentEqualFirst=%v prevEqualFirst=%v", bytes.Equal(rot1.Current, first.Current), bytes.Equal(rot1.Previous, first.Current))
+	}
+
+	// Second rotation: k2 moves to Previous, k1 is evicted from both slots.
+	rot2, err := creds.RotatePreviewKeys()
+	if err != nil {
+		t.Fatalf("second RotatePreviewKeys failed: %v", err)
+	}
+	if len(rot2.Current) != 32 || bytes.Equal(rot2.Current, rot1.Current) || !bytes.Equal(rot2.Previous, rot1.Current) || bytes.Equal(rot2.Previous, first.Current) {
+		t.Fatalf("unexpected second rotation result")
+	}
+
+	// Offline backups must never export node-private preview signing keys.
+	if err := state.Close(); err != nil {
+		t.Fatal(err)
+	}
+	backupDir := filepath.Join(t.TempDir(), "backup")
+	point, err := store.BackupState(context.Background(), dir, backupDir)
+	if err != nil {
+		t.Fatalf("BackupState failed: %v", err)
+	}
+	for rel := range point.Files {
+		if strings.Contains(rel, "preview") {
+			t.Fatalf("offline backup exported private preview key file: %s", rel)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(backupDir, "credentials", "preview")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("offline backup created credentials/preview directory: %v", err)
+	}
+
+	// Permissive modes, malformed JSON, duplicate keys, and symlinks fail closed.
+	if err := os.Chmod(keysPath, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := creds.ReadPreviewKeys(); !errors.Is(err, store.ErrRecovery) {
+		t.Fatalf("ReadPreviewKeys accepted mode 0644 file: %v", err)
+	}
+	if err := os.Chmod(keysPath, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(previewDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := creds.ReadPreviewKeys(); !errors.Is(err, store.ErrRecovery) {
+		t.Fatalf("ReadPreviewKeys accepted mode 0755 dir: %v", err)
+	}
+	if err := os.Chmod(previewDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	sameHex := strings.Repeat("aa", 32)
+	for _, bad := range []string{
+		`not-json`,
+		`{"current":"abcd"}`,
+		`{"current":"` + sameHex + `","previous":"` + sameHex + `"}`,
+	} {
+		if err := os.WriteFile(keysPath, []byte(bad), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := creds.ReadPreviewKeys(); !errors.Is(err, store.ErrRecovery) {
+			t.Fatalf("ReadPreviewKeys accepted malformed body %q: %v", bad, err)
+		}
+	}
+	target := filepath.Join(t.TempDir(), "escaped.json")
+	if err := os.WriteFile(target, []byte(`{"current":"`+sameHex+`"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(keysPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, keysPath); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := creds.ReadPreviewKeys(); err == nil {
+		t.Fatal("ReadPreviewKeys accepted symlinked keys.json")
+	}
+}

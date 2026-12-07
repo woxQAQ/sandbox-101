@@ -204,6 +204,9 @@ func TestDaemonEgressPKIAndModes(t *testing.T) {
 	if _, err := parseConfig([]string{"--mode", "rotate-egress-ca"}); err != nil {
 		t.Fatalf("parseConfig rotate-egress-ca: %v", err)
 	}
+	if _, err := parseConfig([]string{"--mode", "rotate-preview-key"}); err != nil {
+		t.Fatalf("parseConfig rotate-preview-key: %v", err)
+	}
 }
 
 func checkDaemonTargets(t *testing.T, args []string, want []sandbox.WarmTarget) {

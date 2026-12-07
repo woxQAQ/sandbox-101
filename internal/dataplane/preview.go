@@ -2,7 +2,6 @@ package dataplane
 
 import (
 	"context"
-	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -78,7 +77,7 @@ func (p *Plane) PreviewURL(ctx context.Context, principal auth.Principal, reques
 
 func (p *Plane) AdmitPreview(ctx context.Context, body, signature string) (PreviewTarget, error) {
 	denied := errs.Fail(ErrNotFound, "dataplane.admit_preview")
-	if !hmac.Equal([]byte(signature), []byte(p.previewMAC("preview-v1", body))) {
+	if !p.verifyPreviewMAC(signature, "preview-v1", body) {
 		return PreviewTarget{}, denied
 	}
 	payload, err := base64.RawURLEncoding.DecodeString(body)

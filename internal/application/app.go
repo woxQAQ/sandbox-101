@@ -221,6 +221,11 @@ func Open(opts Options) (*App, error) {
 		CredentialGracePeriod: opts.CredentialGracePeriod,
 	})
 
+	previewKeys, err := state.Credentials().EnsurePreviewKeys()
+	if err != nil {
+		return nil, closeOnInitError(app, err)
+	}
+
 	app.Dataplane = dataplane.NewPlane(state, dataplane.PlaneDependencies{
 		Backend:               opts.Backend,
 		Guest:                 opts.Guest,
@@ -231,7 +236,8 @@ func Open(opts Options) (*App, error) {
 		Sandbox:               app.Sandbox,
 		Activations:           activations,
 	}, dataplane.PlaneOptions{
-		Epoch: epoch,
+		Epoch:       epoch,
+		PreviewKeys: previewKeys,
 	})
 
 	app.Reconcile = newReconciler(app)

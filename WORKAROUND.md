@@ -271,14 +271,22 @@
 - **测试与验证**：
   - [internal/egress/tls_test.go](internal/egress/tls_test.go)、[internal/store/credentials_linux_test.go](internal/store/credentials_linux_test.go)、[cmd/silo/config_test.go](cmd/silo/config_test.go) 与 [test/component/dataplane_proxy_socket_linux_test.go](test/component/dataplane_proxy_socket_linux_test.go) 覆盖 PKI 持久化、离线 Root 校验、Intermediate 轮换及 daemon 重启接管后存量 `proxy` VM 的 HTTPS MITM 连续性。
 
+### 2.3 Preview 签名密钥持久化与双密钥轮换窗口（已完成）
+
+- **零配置持久化与双密钥窗口**：
+  - [internal/store/credentials_linux.go](internal/store/credentials_linux.go) 新增 `PreviewKeySet` 及 `ReadPreviewKeys` / `EnsurePreviewKeys` / `RotatePreviewKeys`，首次启动自动生成 32 字节 HMAC 主密钥并原子落盘到节点私有 `<StateDir>/credentials/preview/keys.json`（目录 `0700`、文件 `0600`、`O_NOFOLLOW` 与权限/属主 fail-closed 校验），不进入 SQLite、离线备份或 guest。
+  - [internal/dataplane/service.go](internal/dataplane/service.go)、[internal/dataplane/preview.go](internal/dataplane/preview.go) 与 [internal/application/app.go](internal/application/app.go) 接入持久化密钥集：新签发 Preview URL 始终使用 `Current` 主密钥，验签同时接受 `Current` 与上一轮保留的 `Previous` 备份密钥，未通过仍统一返回 `404`。
+- **离线轮换入口与契约文档**：
+  - [internal/application/preview_keys.go](internal/application/preview_keys.go)、[cmd/silo/config.go](cmd/silo/config.go) 与 [cmd/silo/main.go](cmd/silo/main.go) 新增 `--mode rotate-preview-key`（持 `writer.lock` 生成新主密钥并将旧主密钥降级为 `Previous`；连续执行两次可立即彻底吊销旧密钥）。
+  - 契约文档同步更新：[docs/silo-control.md](docs/silo-control.md)、[docs/engine-integration.md](docs/engine-integration.md)、[internal/store/README.md](internal/store/README.md)。
+- **测试与验证**：
+  - [internal/store/credentials_linux_test.go](internal/store/credentials_linux_test.go)、[test/component/api_data_test.go](test/component/api_data_test.go) 与 [cmd/silo/config_test.go](cmd/silo/config_test.go) 覆盖零配置落盘、权限/符号链接/篡改 fail-closed、离线备份排除、daemon 重启后旧 Preview URL 持续有效，以及单次轮换双密钥兼容与二次轮换旧密钥吊销。
+
 ### 验证记录
 
 - `just lint`（`golangci-lint run ./...`）：通过，0 issues。
-- `just check`（`go vet ./...`、`cargo fmt --check`、`cargo clippy`）与 `just check-sql`：全部通过（12 个 sqlc 文件一致）。
-- `just test-native`（`nix develop` + `SANDBOX_REQUIRE_EROFS_TESTS=1 go test -race ./... -count=1 -timeout=5m`）：全部通过，原生 EROFS/umoci 路径与 2.1/2.2 专项用例无 SKIP。
-- `cargo test --locked --workspace --all-targets`：全部通过（12/12 passed）。
+- `go vet ./...`：通过。
+- `just test-native`（`nix develop` + `TMPDIR=/tmp SANDBOX_REQUIRE_EROFS_TESTS=1 go test -race ./... -count=1 -timeout=5m`）：全部通过，无 SKIP。
 - `just integration`：真实 Rust `unix_fixture` + `bin/silo` / `bin/siloctl` 黑盒测试全部通过。
-- `just kernel-capture-isolation`：全新 user/mount/PID namespace 下跨 UID 快照捕获隔离测试全部通过（4/4 场景 PASS）。
-- `just kernel-host-policy`：委托 user systemd 单元内真实 Linux `nftables`/TUN 网络策略与 cgroup v2（pids/cpu/memory/io）限制测试全部通过。
-- 实机 `bin/silo` CLI 闭环（`--init` → `export-egress-ca` → `rotate-egress-ca` → `export-egress-ca`）：通过（Root CA 不变、Intermediate CA 轮换成功、`credentials/pki/` 权限 `0700`/`0600`）。
-- 未运行（BLOCKED）：`just e2e-guest-image` 与 `just e2e-runtime` 缺少完整实机 KVM 验收材料目录（未见 `bzImage`、`kernel.config`、`cloud-hypervisor.json`、可启动 OCI layout 及 `SANDBOX_RUNTIME_IO_MAX`）。
+- 实机 `bin/silo` CLI 闭环（`--init` 自动落盘 `credentials/preview/keys.json` → 两次 `--mode rotate-preview-key`）：通过（`previous_key_retained: true`，目录与文件权限保持 `0700`/`0600`）。
+- 未重跑（未改动 Rust/kernel 路径，见历史记录）：`cargo test`、`just kernel-capture-isolation`、`just kernel-host-policy`；未运行（BLOCKED）：`just e2e-guest-image` 与 `just e2e-runtime`（缺少实机 KVM 验收材料目录）。

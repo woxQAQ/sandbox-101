@@ -66,7 +66,7 @@ func parseConfig(args []string) (Daemon, error) {
 	flags.String("socket", "/run/silo/management.sock", "local administration socket")
 	flags.String("listen", "127.0.0.1:7777", "business HTTP address")
 	flags.Bool("init", false, "explicitly initialize an empty state directory")
-	flags.String("mode", "serve", "serve, backup, restore-backup, doctor, export-egress-ca, or rotate-egress-ca")
+	flags.String("mode", "serve", "serve, backup, restore-backup, doctor, export-egress-ca, rotate-egress-ca, or rotate-preview-key")
 	flags.String("root-token-file", "", "business HTTP administrator bearer token file; this token creates the first tenant, while the local management socket authenticates by peer UID")
 	flags.String("tls-cert", "", "HTTP TLS certificate")
 	flags.String("tls-key", "", "HTTP TLS private key")
@@ -109,7 +109,7 @@ func parseConfig(args []string) (Daemon, error) {
 		return result, err
 	}
 	switch result.Mode {
-	case "serve", "backup", "restore-backup", "doctor", "export-egress-ca", "rotate-egress-ca":
+	case "serve", "backup", "restore-backup", "doctor", "export-egress-ca", "rotate-egress-ca", "rotate-preview-key":
 	default:
 		return result, fmt.Errorf("unsupported --mode %s", result.Mode)
 	}

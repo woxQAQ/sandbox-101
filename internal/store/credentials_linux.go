@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -23,6 +24,8 @@ import (
 	"github.com/woxQAQ/silo/internal/errs"
 	"github.com/woxQAQ/silo/internal/fsutil"
 )
+
+const previewKeyBytes = 32
 
 var secretVersionPattern = regexp.MustCompile(`^cred-[0-9a-f]{24}$`)
 
@@ -52,6 +55,23 @@ type PKIMaterial struct {
 	RootKey          []byte
 	IntermediateCert []byte
 	IntermediateKey  []byte
+}
+
+// PreviewKeySet holds node-private HMAC signing keys for preview capability
+// URLs stored under <stateDir>/credentials/preview/. Current signs newly minted
+// URLs; Previous (optional) stays valid for verification across one rotation
+// window. Keys stay local to the node and are never stored in SQLite, offline
+// backups, or guests.
+type PreviewKeySet struct {
+	Current   []byte
+	Previous  []byte
+	RotatedAt time.Time
+}
+
+type persistedPreviewKeys struct {
+	Current   string    `json:"current"`
+	Previous  string    `json:"previous,omitempty"`
+	RotatedAt time.Time `json:"rotated_at"`
 }
 
 // CredentialStore owns the node-private credentials/ subdirectory below a State
@@ -367,6 +387,185 @@ func (s *CredentialStore) WritePKI(material PKIMaterial) error {
 		}
 	}
 	return fsutil.SyncDir(s.root)
+}
+
+// ReadPreviewKeys loads the persisted node-private preview HMAC key set from
+// credentials/preview/keys.json. A missing directory or key file returns an
+// empty PreviewKeySet; unexpected permissions, ownership, symlinks, or
+// malformed key material fail closed with ErrRecovery.
+func (s *CredentialStore) ReadPreviewKeys() (PreviewKeySet, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.readPreviewKeysLocked()
+}
+
+// EnsurePreviewKeys returns the persisted preview key set, atomically creating
+// and persisting a fresh 32-byte Current key on first use.
+func (s *CredentialStore) EnsurePreviewKeys() (PreviewKeySet, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	keys, err := s.readPreviewKeysLocked()
+	if err != nil {
+		return PreviewKeySet{}, err
+	}
+	if len(keys.Current) > 0 {
+		return keys, nil
+	}
+	current, err := newPreviewKeyBytes()
+	if err != nil {
+		return PreviewKeySet{}, err
+	}
+	created := PreviewKeySet{
+		Current:   current,
+		RotatedAt: time.Now().UTC(),
+	}
+	if err := s.writePreviewKeysLocked(created); err != nil {
+		return PreviewKeySet{}, err
+	}
+	return clonePreviewKeySet(created), nil
+}
+
+// RotatePreviewKeys generates a fresh 32-byte Current key and demotes the prior
+// Current key (if any) to Previous for one overlap window. Calling Rotate twice
+// evicts the original key from both slots.
+func (s *CredentialStore) RotatePreviewKeys() (PreviewKeySet, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	existing, err := s.readPreviewKeysLocked()
+	if err != nil {
+		return PreviewKeySet{}, err
+	}
+	nextCurrent, err := newPreviewKeyBytes()
+	if err != nil {
+		return PreviewKeySet{}, err
+	}
+	if bytes.Equal(nextCurrent, existing.Current) {
+		if nextCurrent, err = newPreviewKeyBytes(); err != nil {
+			return PreviewKeySet{}, err
+		}
+	}
+	rotated := PreviewKeySet{
+		Current:   nextCurrent,
+		Previous:  slices.Clone(existing.Current),
+		RotatedAt: time.Now().UTC(),
+	}
+	if err := s.writePreviewKeysLocked(rotated); err != nil {
+		return PreviewKeySet{}, err
+	}
+	return clonePreviewKeySet(rotated), nil
+}
+
+func (s *CredentialStore) readPreviewKeysLocked() (PreviewKeySet, error) {
+	previewDir := filepath.Join(s.root, "preview")
+	dir, err := fsutil.OpenDir(previewDir)
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, unix.ENOENT) {
+		return PreviewKeySet{}, nil
+	}
+	if err != nil {
+		return PreviewKeySet{}, fmt.Errorf("%w: preview directory unavailable: %v", ErrRecovery, err)
+	}
+	info, err := dir.Stat()
+	err = errors.Join(err, dir.Close())
+	if err != nil {
+		return PreviewKeySet{}, err
+	}
+	if info.Mode().Perm() != 0o700 || info.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) {
+		return PreviewKeySet{}, fmt.Errorf("%w: preview directory must be owned by this writer and mode 0700", ErrRecovery)
+	}
+	body, err := s.readPrivate(filepath.Join("preview", "keys.json"))
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, unix.ENOENT) {
+		return PreviewKeySet{}, nil
+	}
+	if err != nil {
+		return PreviewKeySet{}, err
+	}
+	var doc persistedPreviewKeys
+	if err := json.Unmarshal(body, &doc); err != nil {
+		return PreviewKeySet{}, fmt.Errorf("%w: preview keys JSON invalid: %v", ErrRecovery, err)
+	}
+	current, err := decodePreviewKeyHex(doc.Current, "current")
+	if err != nil {
+		return PreviewKeySet{}, err
+	}
+	var previous []byte
+	if doc.Previous != "" {
+		previous, err = decodePreviewKeyHex(doc.Previous, "previous")
+		if err != nil {
+			return PreviewKeySet{}, err
+		}
+		if bytes.Equal(current, previous) {
+			return PreviewKeySet{}, fmt.Errorf("%w: preview current and previous keys must differ", ErrRecovery)
+		}
+	}
+	return PreviewKeySet{
+		Current:   current,
+		Previous:  previous,
+		RotatedAt: doc.RotatedAt,
+	}, nil
+}
+
+func (s *CredentialStore) writePreviewKeysLocked(keys PreviewKeySet) error {
+	if len(keys.Current) != previewKeyBytes {
+		return errs.Fail(ErrInvalid, "store.write_preview_keys", slog.String("reason", "current key length"))
+	}
+	if len(keys.Previous) != 0 && (len(keys.Previous) != previewKeyBytes || bytes.Equal(keys.Current, keys.Previous)) {
+		return errs.Fail(ErrInvalid, "store.write_preview_keys", slog.String("reason", "previous key invalid"))
+	}
+	previewDir := filepath.Join(s.root, "preview")
+	if err := os.MkdirAll(previewDir, 0o700); err != nil {
+		return err
+	}
+	dir, err := fsutil.OpenDir(previewDir)
+	if err != nil {
+		return fmt.Errorf("%w: preview directory unavailable: %v", ErrRecovery, err)
+	}
+	info, err := dir.Stat()
+	err = errors.Join(err, dir.Close())
+	if err != nil {
+		return err
+	}
+	if info.Mode().Perm() != 0o700 || info.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) {
+		return fmt.Errorf("%w: preview directory must be owned by this writer and mode 0700", ErrRecovery)
+	}
+	doc := persistedPreviewKeys{
+		Current:   hex.EncodeToString(keys.Current),
+		RotatedAt: keys.RotatedAt.UTC(),
+	}
+	if len(keys.Previous) > 0 {
+		doc.Previous = hex.EncodeToString(keys.Previous)
+	}
+	payload, err := json.Marshal(doc)
+	if err != nil {
+		return err
+	}
+	if err := fsutil.AtomicWrite(filepath.Join(previewDir, "keys.json"), payload, 0o600); err != nil {
+		return err
+	}
+	return fsutil.SyncDir(s.root)
+}
+
+func newPreviewKeyBytes() ([]byte, error) {
+	key := make([]byte, previewKeyBytes)
+	if _, err := rand.Read(key); err != nil {
+		return nil, err
+	}
+	return key, nil
+}
+
+func decodePreviewKeyHex(raw, field string) ([]byte, error) {
+	decoded, err := hex.DecodeString(raw)
+	if err != nil || len(decoded) != previewKeyBytes {
+		return nil, fmt.Errorf("%w: preview %s key must be %d hex-encoded bytes", ErrRecovery, field, previewKeyBytes)
+	}
+	return decoded, nil
+}
+
+func clonePreviewKeySet(keys PreviewKeySet) PreviewKeySet {
+	return PreviewKeySet{
+		Current:   slices.Clone(keys.Current),
+		Previous:  slices.Clone(keys.Previous),
+		RotatedAt: keys.RotatedAt,
+	}
 }
 
 func (s *CredentialStore) listRegularEntries(sub string) ([]string, error) {
