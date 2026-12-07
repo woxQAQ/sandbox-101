@@ -1,5 +1,3 @@
-//go:build linux
-
 package ch
 
 import (
@@ -104,7 +102,17 @@ func (b *CloudHypervisor) process(r hosttypes.Resource) (processReceipt, bool, e
 		)
 	}
 	if start != p.StartTime {
-		return p, false, errs.New("ch.process.pid_reused",
+		procs, x := os.ReadFile(filepath.Join(b.scope(r), "cgroup.procs"))
+		if os.IsNotExist(x) || (x == nil && len(strings.TrimSpace(string(procs))) == 0) {
+			return p, false, nil
+		}
+		if x != nil {
+			return p, false, errs.Uncertain(x, "ch.process.pid_reused_read_cgroup",
+				slog.String("vm", r.VMID),
+				slog.Int("pid", p.PID),
+			)
+		}
+		return p, false, errs.NewUncertain("ch.process.pid_reused_live_scope",
 			slog.String("vm", r.VMID),
 			slog.Int("pid", p.PID),
 		)

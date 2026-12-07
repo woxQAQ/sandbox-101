@@ -165,6 +165,7 @@ func Open(opts Options) (*App, error) {
 		Connections: connections,
 		Node: &NodeControl{
 			admission: admissionGate,
+			db:        db,
 		},
 		Epoch:         epoch,
 		Options:       opts,

@@ -20,9 +20,12 @@ type adminSettings struct {
 	DryRun          bool          `mapstructure:"dry-run"`
 	GCBatch         int           `mapstructure:"gc-batch"`
 	GCBudget        time.Duration `mapstructure:"gc-budget"`
+	Kind            string        `mapstructure:"kind"`
+	ID              string        `mapstructure:"id"`
+	Force           bool          `mapstructure:"force"`
 }
 
-const adminUsage = "usage: siloctl admin {status|import|gc|request} [options]"
+const adminUsage = "usage: siloctl admin {status|import|gc|quarantine {list|inspect|purge}|request} [options]"
 
 func adminFlagSet() *pflag.FlagSet {
 	flags := commandFlags("siloctl admin", adminUsage)
@@ -36,6 +39,9 @@ func adminFlagSet() *pflag.FlagSet {
 	flags.Bool("dry-run", false, "read-only GC inventory")
 	flags.Int("gc-batch", 16, "maximum artifacts per collection pass")
 	flags.Duration("gc-budget", 2*time.Second, "collection time budget")
+	flags.String("kind", "", "quarantine object kind (sandbox or vm)")
+	flags.String("id", "", "quarantine object id")
+	flags.Bool("force", false, "forcibly terminate live processes in quarantined VM scopes during purge")
 	return flags
 }
 

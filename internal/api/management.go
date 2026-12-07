@@ -8,15 +8,17 @@ import (
 	"github.com/woxQAQ/silo/internal/auth"
 	"github.com/woxQAQ/silo/internal/gc"
 	"github.com/woxQAQ/silo/internal/image"
+	"github.com/woxQAQ/silo/internal/sandbox"
 	"github.com/woxQAQ/silo/types"
 )
 
 // ManagementServices names the node capabilities exposed to the local
 // administrator socket. Authentication comes from the unix peer, not tokens.
 type ManagementServices struct {
-	Node   NodeControl
-	Images *image.Service
-	GC     *gc.Collector
+	Node    NodeControl
+	Images  *image.Service
+	GC      *gc.Collector
+	Sandbox *sandbox.Service
 }
 
 // NewManagement adapts authenticated local administration to Silo. The unix
@@ -68,7 +70,7 @@ func (s ManagementServices) manage(c *gin.Context) {
 	owner := principal(c)
 	switch request.Action {
 	case types.ManagementActionImport:
-		if request.Import == nil || request.GC != nil {
+		if request.Import == nil || request.GC != nil || request.Quarantine != nil {
 			invalidRequest(c, "import requires only import options")
 			return
 		}
@@ -81,7 +83,7 @@ func (s ManagementServices) manage(c *gin.Context) {
 			Image: &info,
 		})
 	case types.ManagementActionGC:
-		if request.GC == nil || request.Import != nil {
+		if request.GC == nil || request.Import != nil || request.Quarantine != nil {
 			invalidRequest(c, "gc requires only gc options")
 			return
 		}
@@ -92,6 +94,23 @@ func (s ManagementServices) manage(c *gin.Context) {
 		}
 		c.JSON(http.StatusOK, types.ManagementResponse{
 			GC: &report,
+		})
+	case types.ManagementActionQuarantine:
+		if request.Quarantine == nil || request.Import != nil || request.GC != nil {
+			invalidRequest(c, "quarantine requires only quarantine options")
+			return
+		}
+		if s.Sandbox == nil {
+			internalFailure(c)
+			return
+		}
+		report, err := s.Sandbox.ManageQuarantine(ctx, owner, *request.Quarantine)
+		if err != nil {
+			writeError(c, err)
+			return
+		}
+		c.JSON(http.StatusOK, types.ManagementResponse{
+			Quarantine: &report,
 		})
 	default:
 		invalidRequest(c, "unsupported management action")

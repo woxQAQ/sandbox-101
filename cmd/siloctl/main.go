@@ -39,7 +39,7 @@ func acceptsRequestFile(cmd string) bool {
 
 func runWithOutput(arguments []string, stdout io.Writer) error {
 	if len(arguments) > 0 && arguments[0] == "admin" {
-		return runAdmin(arguments[1:])
+		return runAdminWithOutput(arguments[1:], stdout)
 	}
 	cfg, args, err := parseConfig(arguments)
 	if errors.Is(err, pflag.ErrHelp) {

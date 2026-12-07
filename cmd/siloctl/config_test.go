@@ -67,4 +67,15 @@ func TestSiloctlConfigBindsFlagsEnvAndFiles(t *testing.T) {
 	if len(adminRest) != 1 || adminRest[0] != "import" {
 		t.Fatalf("unexpected admin positional args: %v", adminRest)
 	}
+
+	qCfg, qRest, err := parseAdminConfig([]string{"--kind", "vm", "--id", "vm-123", "--force", "quarantine", "purge"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if qCfg.Kind != "vm" || qCfg.ID != "vm-123" || !qCfg.Force {
+		t.Fatalf("unexpected quarantine admin settings: %+v", qCfg)
+	}
+	if len(qRest) != 2 || qRest[0] != "quarantine" || qRest[1] != "purge" {
+		t.Fatalf("unexpected quarantine positional args: %v", qRest)
+	}
 }

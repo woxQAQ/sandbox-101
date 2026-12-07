@@ -247,9 +247,10 @@ func serve(ctx context.Context, cfg Daemon, service *application.App) error {
 	}
 	localServer := &http.Server{
 		Handler: api.NewManagement(api.ManagementServices{
-			Node:   service.Node,
-			Images: service.Images,
-			GC:     service.GC,
+			Node:    service.Node,
+			Images:  service.Images,
+			GC:      service.GC,
+			Sandbox: service.Sandbox,
 		}),
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       90 * time.Second,

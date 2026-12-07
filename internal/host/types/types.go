@@ -115,3 +115,27 @@ type NetworkPolicyBackend interface {
 	// VerifyNetworkPolicy checks the live rules against the expected instance policy.
 	VerifyNetworkPolicy(ctx context.Context, resource Resource, policy *NetworkPolicy) error
 }
+
+// QuarantineObservation reports physical host diagnostics for a quarantined VM
+// even when normal process-receipt verification fails.
+type QuarantineObservation struct {
+	ProcessAlive   bool
+	InspectError   string
+	LivePIDs       []int
+	CgroupScopes   []string
+	NetworkPresent bool
+	NetworkError   string
+}
+
+// QuarantineBackend provides host-side diagnostics and controlled teardown for
+// quarantined VMs whose standard Inspect/Remove identity checks fail.
+type QuarantineBackend interface {
+	// InspectQuarantine observes cgroup scopes, process receipt state, and network
+	// presence for one quarantined VM without mutating host state.
+	InspectQuarantine(ctx context.Context, resource Resource) QuarantineObservation
+	// PurgeQuarantine tears down host resources for one quarantined VM. When force
+	// is false, it refuses removal with ErrConflict if any live process remains in
+	// owned cgroup scopes. When force is true, it kills remaining processes in
+	// owned scopes and confirms they exited before removing network and cgroup state.
+	PurgeQuarantine(ctx context.Context, resource Resource, force bool) error
+}

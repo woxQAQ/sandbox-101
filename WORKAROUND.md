@@ -26,40 +26,40 @@
 
 ## 2. 强化清单总览
 
-| 优先级 | 编号 | 项目 | 来源 |
-|---|---|---|---|
-| **P0** | 2.1 | 克隆热路径消除重复全量 SHA-256 扫描 | CocoonStack 对标 / 代码自审 |
-| **P0** | 2.2 | Egress MITM PKI 持久化与重启接管连续性 | CocoonStack 对标 |
-| **P0** | 2.3 | Preview 签名密钥持久化（防重启全量失效） | Silo 代码自审 |
-| **P0** | 2.4 | 出网审计日志保留/清理策略（防写满磁盘致 503） | Silo 代码自审 |
-| **P0** | 2.5 | Cloud Hypervisor 快照复用校验、页缓存优化与上游跟进（不依赖第三方 fork，保留自研/自管 vendor 补丁选项） | Silo 代码自审 / 上游 CH |
-| **P1** | 2.6 | 批量 `Fork`（1–32 分支）并发启动与激活 | Silo 代码自审 |
-| **P1** | 2.7 | FS-only 快照（`FIFREEZE`/`FITHAW`）与快照 TTL 自动回收 | CubeSandbox & Microsandbox |
-| **P1** | 2.8 | 网络与磁盘 QoS 精细化（`virtio-net` / 按规格与租户 / proxy 限速与连接准入计数） | CubeSandbox & Microsandbox |
-| **P1** | 2.10 | `quarantined` 隔离对象管理面处置闭环（防宿主配额泄漏） | Silo 代码自审 |
-| **P1** | 2.11 | 网关穿透与预览增强（Workload WebSocket、Preview 子域名、`maskRequestHost` 与防伪造头边界） | Silo 代码自审 / CubeSandbox & Microsandbox |
-| **P1** | 2.12 | Egress 协议能力补齐（MITM HTTP/2 & WebSocket 验真、QUIC 防绕过、DNS 纵深与 Direct 热更新 RST） | Silo 代码自审 / Microsandbox & CubeSandbox |
-| **P1** | 2.24 | 恢复/分叉前的工作负载冻结屏障（Workload Freeze/Thaw）与后恢复一致性补丁 | Microsandbox & CubeSandbox |
-| **P1** | 2.25 | Workload 多路复用按 Exec 信用流控与 Stalled-Guest 接纳闸门 | Microsandbox |
-| **P1** | 2.26 | 凭据防外泄深度加固（编码变体检测、`BlockAndTerminate`、zeroize）与 Agent 友好拒绝响应 | Microsandbox |
-| **P2** | 2.9 | Warm Pool 在线动态调参与并发补池 | CocoonStack |
-| **P2** | 2.13 | OCI 镜像导入能力扩展（`zstd`、单设备拼接突破 16 层、内置 Registry Pull、按层锁并发导入） | Silo 代码自审 / Microsandbox |
-| **P2** | 2.14 | 受管独立持久化数据卷（Owned/Named/单文件卷、Fail-Closed 卸载与 `openat2`/`xattr` 隔离） | CubeSandbox & CocoonStack & Microsandbox |
-| **P2** | 2.15 | 内存回收（`virtio-balloon` + `damon_reclaim`）与可写盘空间回收（DISCARD / `fstrim`） | Silo 代码自审 / CocoonStack & CubeSandbox |
-| **P2** | 2.16 | 可观测性（双视角 `/metrics` + Epoch、租户级指标）、有界控制台日志与 SSRF 安全 Webhook | CubeSandbox & CocoonStack & Microsandbox |
-| **P2** | 2.17 | 安全运维治理（Token/TLS 热轮换、读写分离 API 限流、SQLite 维护与分批安全清理） | Silo 代码自审 / CubeSandbox |
-| **P2** | 2.18 | 快照冷归档（Archive）、增量 `--since` 归档包与跨机导入导出 | CocoonStack & Microsandbox |
-| **P2** | 2.19 | 单模板动态规格扩容（低优先 / 有条件，含 ACPI 槽位与收敛屏障约束） | CubeSandbox & Microsandbox |
-| **P2** | 2.27 | 生命周期语义增强：持续活跃保活、`idle_timeout`/`max_duration` 拆分、`Draining` 态与 `paused` 配额释放 | CubeSandbox & Microsandbox |
-| **P2** | 2.28 | 组件能力声明、冻结前非破坏性预检与变更 Dry-Run 规划器 | CubeSandbox & Microsandbox |
-| **P2** | 2.29 | 结构化崩溃归因、脏盘 `e2fsck` 修复、主动健康探针与模板钩子 | CubeSandbox |
-| **P2** | 2.30 | Sandbox 元数据过滤分页与 Checkpoint/模板稳定别名（Aliases） | CubeSandbox |
-| **P2** | 2.31 | 在线 Root Disk 扩容、宿主全局写回预算与 NUMA 拓扑放置/预热池 | Microsandbox & CubeSandbox |
-| **P3** | 2.20 | Guest 轻量无 `systemd` 直启模式（`agent` PID 1 + 可选 handoff）与进程/会话边界加固 | Silo 代码自审 / Microsandbox |
-| **P3** | 2.21 | Guest Workload 协议增量原语（`tree_*`、`fs_watch`、原始块通道、分片合并、detach stdin、宿主终结 SSH/SFTP） | CocoonStack & CubeSandbox & Microsandbox |
-| **P3** | 2.22 | 多语言 SDK（共享无语言协议包与跨语言 golden fixtures）、MCP Server 与外围薄 E2B 兼容层 | CocoonStack & CubeSandbox & Microsandbox |
-| **P3** | 2.23 | 未来多节点扩展路径（`memberlist` Mesh / K8s L3 APIService） | CocoonStack |
-| **P3** | 2.32 | 客体纵深防御：受限安全档（`Restricted`）与基线/按 Exec `RLIMIT`s | Microsandbox |
+| 优先级 | 编号 | 状态 | 项目 | 来源 |
+|---|---|---|---|---|
+| **P0** | 2.1 | ✅ [已完成](#landed-2-1) | 克隆热路径消除重复全量 SHA-256 扫描 | CocoonStack 对标 / 代码自审 |
+| **P0** | 2.2 | ✅ [已完成](#landed-2-2) | Egress MITM PKI 持久化与重启接管连续性 | CocoonStack 对标 |
+| **P0** | 2.3 | ✅ [已完成](#landed-2-3) | Preview 签名密钥持久化（防重启全量失效） | Silo 代码自审 |
+| **P0** | 2.4 | ✅ [已完成](#landed-2-4) | 出网审计日志保留/清理策略（防写满磁盘致 503） | Silo 代码自审 |
+| **P0** | 2.5 | 🟡 [部分完成](#landed-2-5) | Cloud Hypervisor 快照复用校验、页缓存优化与上游跟进（不依赖第三方 fork，保留自研/自管 vendor 补丁选项） | Silo 代码自审 / 上游 CH |
+| **P1** | 2.6 | ✅ [已完成](#landed-2-6) | 批量 `Fork`（1–32 分支）并发启动与激活 | Silo 代码自审 |
+| **P1** | 2.7 | 未开始 | FS-only 快照（`FIFREEZE`/`FITHAW`）与快照 TTL 自动回收 | CubeSandbox & Microsandbox |
+| **P1** | 2.8 | 未开始 | 网络与磁盘 QoS 精细化（`virtio-net` / 按规格与租户 / proxy 限速与连接准入计数） | CubeSandbox & Microsandbox |
+| **P1** | 2.10 | ✅ [已完成](#landed-2-10) | `quarantined` 隔离对象管理面处置闭环（防宿主配额泄漏） | Silo 代码自审 |
+| **P1** | 2.11 | 未开始 | 网关穿透与预览增强（Workload WebSocket、Preview 子域名、`maskRequestHost` 与防伪造头边界） | Silo 代码自审 / CubeSandbox & Microsandbox |
+| **P1** | 2.12 | 未开始 | Egress 协议能力补齐（MITM HTTP/2 & WebSocket 验真、QUIC 防绕过、DNS 纵深与 Direct 热更新 RST） | Silo 代码自审 / Microsandbox & CubeSandbox |
+| **P1** | 2.24 | 未开始 | 恢复/分叉前的工作负载冻结屏障（Workload Freeze/Thaw）与后恢复一致性补丁 | Microsandbox & CubeSandbox |
+| **P1** | 2.25 | 未开始 | Workload 多路复用按 Exec 信用流控与 Stalled-Guest 接纳闸门 | Microsandbox |
+| **P1** | 2.26 | 未开始 | 凭据防外泄深度加固（编码变体检测、`BlockAndTerminate`、zeroize）与 Agent 友好拒绝响应 | Microsandbox |
+| **P2** | 2.9 | 未开始 | Warm Pool 在线动态调参与并发补池 | CocoonStack |
+| **P2** | 2.13 | 未开始 | OCI 镜像导入能力扩展（`zstd`、单设备拼接突破 16 层、内置 Registry Pull、按层锁并发导入） | Silo 代码自审 / Microsandbox |
+| **P2** | 2.14 | 未开始 | 受管独立持久化数据卷（Owned/Named/单文件卷、Fail-Closed 卸载与 `openat2`/`xattr` 隔离） | CubeSandbox & CocoonStack & Microsandbox |
+| **P2** | 2.15 | 未开始 | 内存回收（`virtio-balloon` + `damon_reclaim`）与可写盘空间回收（DISCARD / `fstrim`） | Silo 代码自审 / CocoonStack & CubeSandbox |
+| **P2** | 2.16 | 未开始 | 可观测性（双视角 `/metrics` + Epoch、租户级指标）、有界控制台日志与 SSRF 安全 Webhook | CubeSandbox & CocoonStack & Microsandbox |
+| **P2** | 2.17 | 未开始 | 安全运维治理（Token/TLS 热轮换、读写分离 API 限流、SQLite 维护与分批安全清理） | Silo 代码自审 / CubeSandbox |
+| **P2** | 2.18 | 未开始 | 快照冷归档（Archive）、增量 `--since` 归档包与跨机导入导出 | CocoonStack & Microsandbox |
+| **P2** | 2.19 | 未开始 | 单模板动态规格扩容（低优先 / 有条件，含 ACPI 槽位与收敛屏障约束） | CubeSandbox & Microsandbox |
+| **P2** | 2.27 | 未开始 | 生命周期语义增强：持续活跃保活、`idle_timeout`/`max_duration` 拆分、`Draining` 态与 `paused` 配额释放 | CubeSandbox & Microsandbox |
+| **P2** | 2.28 | 未开始 | 组件能力声明、冻结前非破坏性预检与变更 Dry-Run 规划器 | CubeSandbox & Microsandbox |
+| **P2** | 2.29 | 未开始 | 结构化崩溃归因、脏盘 `e2fsck` 修复、主动健康探针与模板钩子 | CubeSandbox |
+| **P2** | 2.30 | 未开始 | Sandbox 元数据过滤分页与 Checkpoint/模板稳定别名（Aliases） | CubeSandbox |
+| **P2** | 2.31 | 未开始 | 在线 Root Disk 扩容、宿主全局写回预算与 NUMA 拓扑放置/预热池 | Microsandbox & CubeSandbox |
+| **P3** | 2.20 | 未开始 | Guest 轻量无 `systemd` 直启模式（`agent` PID 1 + 可选 handoff）与进程/会话边界加固 | Silo 代码自审 / Microsandbox |
+| **P3** | 2.21 | 未开始 | Guest Workload 协议增量原语（`tree_*`、`fs_watch`、原始块通道、分片合并、detach stdin、宿主终结 SSH/SFTP） | CocoonStack & CubeSandbox & Microsandbox |
+| **P3** | 2.22 | 未开始 | 多语言 SDK（共享无语言协议包与跨语言 golden fixtures）、MCP Server 与外围薄 E2B 兼容层 | CocoonStack & CubeSandbox & Microsandbox |
+| **P3** | 2.23 | 未开始 | 未来多节点扩展路径（`memberlist` Mesh / K8s L3 APIService） | CocoonStack |
+| **P3** | 2.32 | 未开始 | 客体纵深防御：受限安全档（`Restricted`）与基线/按 Exec `RLIMIT`s | Microsandbox |
 
 ---
 
@@ -367,6 +367,7 @@
 
 ## 5. 落地记录
 
+<a id="landed-2-1"></a>
 ### 2.1 克隆热路径消除重复全量 SHA-256 扫描（已完成）
 
 - **快照封存记录 inode 身份**：
@@ -381,6 +382,7 @@
 - **测试与验证**：
   - [internal/host/storage/restore_linux_test.go](internal/host/storage/restore_linux_test.go) 与 [test/component/sandbox_capture_test.go](test/component/sandbox_capture_test.go) 覆盖热路径克隆校验、篡改检测与 `doctor` 离线全量哈希巡检。
 
+<a id="landed-2-2"></a>
 ### 2.2 Egress MITM PKI 持久化与重启接管连续性（已完成）
 
 - **两级持久化 PKI（Root CA + 节点 Intermediate CA）**：
@@ -394,6 +396,7 @@
 - **测试与验证**：
   - [internal/egress/tls_test.go](internal/egress/tls_test.go)、[internal/store/credentials_linux_test.go](internal/store/credentials_linux_test.go)、[cmd/silo/config_test.go](cmd/silo/config_test.go) 与 [test/component/dataplane_proxy_socket_linux_test.go](test/component/dataplane_proxy_socket_linux_test.go) 覆盖 PKI 持久化、离线 Root 校验、Intermediate 轮换及 daemon 重启接管后存量 `proxy` VM 的 HTTPS MITM 连续性。
 
+<a id="landed-2-3"></a>
 ### 2.3 Preview 签名密钥持久化与双密钥轮换窗口（已完成）
 
 - **包边界收口（`internal/store/credential` + 领域归属）**：
@@ -408,6 +411,7 @@
 - **测试与验证**：
   - [internal/store/credential/store_linux_test.go](internal/store/credential/store_linux_test.go)、[internal/store/backup_linux_test.go](internal/store/backup_linux_test.go)、[internal/dataplane/preview_keys_test.go](internal/dataplane/preview_keys_test.go)、[test/component/api_data_test.go](test/component/api_data_test.go) 与 [cmd/silo/config_test.go](cmd/silo/config_test.go) 覆盖通用私有文件原语安全边界、离线备份排除、双密钥生成/轮换/吊销及 daemon 重启接管后 Preview URL 连续性。
 
+<a id="landed-2-4"></a>
 ### 2.4 出网审计日志有界保留与防洪限流（已完成）
 
 - **进程内有界归档清理**：
@@ -422,6 +426,7 @@
 - **测试与验证**：
   - [internal/limiter/limiter_test.go](internal/limiter/limiter_test.go)、[internal/dataplane/audit_test.go](internal/dataplane/audit_test.go)、[internal/egress/audit_limit_test.go](internal/egress/audit_limit_test.go) 与 [cmd/silo/config_test.go](cmd/silo/config_test.go) 覆盖令牌桶突增/补桶/封顶/倒退时钟/并发、份数上限淘汰、重启后编号单调性、启动/周期 `MaxAge` 淘汰且保底最新归档、symlink 归档拒绝、每 sandbox `deny` 限流隔离（不影响 `inject`/`allow` 及兄弟 sandbox）、脱敏后裁剪与配置多来源解析。
 
+<a id="landed-2-5"></a>
 ### 2.5 Cloud Hypervisor 快照复用校验、页缓存优化与稀疏摘要（宿主侧已完成；上游 CH 持续跟进）
 
 - **规范化稀疏摘要（`sparse-sha256-v1`）与双前缀兼容校验**：
@@ -441,6 +446,7 @@
   - 验证通过：`golangci-lint fmt ./...`、`go vet ./...`、`golangci-lint run ./...`（0 issues）、`TMPDIR=/tmp go test -race ./... -count=1`。
 - **后续保留项**：上游 `cloud-hypervisor` 主线（当前锁定 `a02b114bd`）的新特性（如取消 COW `MADV_HUGEPAGE`、PR #9115 `guest_memory_delta`、`diff` 增量快照等）继续按需跟踪或在实测瓶颈确认后引入最小自管 vendor 补丁集。
 
+<a id="landed-2-6"></a>
 ### 2.6 批量 `Fork`（1–32 分支）并发启动与激活（已完成）
 
 - **节点级有界并发 + `errgroup` Fail-Fast 取消 + 等待退出再回滚**：
@@ -452,6 +458,21 @@
 - **文档与测试**：
   - 同步更新 [docs/sandbox-architecture.md](docs/sandbox-architecture.md)。
   - [test/component/sandbox_lifecycle_test.go](test/component/sandbox_lifecycle_test.go) 修复既有失败用例的并发计数竞争，并新增跨请求节点级并发上限、批量原子可见性，以及失败即时取消、等待在途 worker 退出和 `direct` 策略/egress 绑定零泄漏回滚用例。
+
+<a id="landed-2-10"></a>
+### 2.10 `quarantined` 隔离对象管理面处置闭环与宿主配额回收（已完成）
+
+- **宿主侧 PID 复用判定修复与隔离现场处置原语**：
+  - [internal/host/ch/cloudhypervisor_process_linux.go](internal/host/ch/cloudhypervisor_process_linux.go) 修复 `process()` 遇到 `start != p.StartTime`（PID 复用）直接报永久错误导致误隔离与 GC 卡死的问题：先复核归属 cgroup scope 的 `cgroup.procs`，空/不存在即确定原 VMM 已退出并返回 `alive=false, nil`，仍非空时 fail-closed 返回 `StatusUncertain`。
+  - [internal/host/types/types.go](internal/host/types/types.go) 新增 `QuarantineObservation` 与可选 `QuarantineBackend` 接口，[internal/host/ch/cloudhypervisor_quarantine_linux.go](internal/host/ch/cloudhypervisor_quarantine_linux.go) 实现基于归属 `<vmID>-*` cgroup scope 的 `InspectQuarantine` 与 `PurgeQuarantine`：`force=false` 发现任意存活进程即返 `ErrConflict` 拒绝清理，`force=true` 通过 `cgroup.kill`（降级逐 PID `SIGKILL`）终止并轮询确认 scope 清空后，再执行所有权受控的网络清理与空 cgroup 目录移除。
+- **控制面孤儿泄漏修复与 `ManageQuarantine` 服务**：
+  - [internal/sandbox/models.go](internal/sandbox/models.go)、[internal/sandbox/lifecycle.go](internal/sandbox/lifecycle.go) 与 [internal/sandbox/reconcile.go](internal/sandbox/reconcile.go) 拆分 `vmRecordFromRow`，修复 `releaseLocked` 因损坏 `vms.network_policy` 吞错制造孤儿 VM 与 `Collect` 永久 `Deferred` 的缺陷。
+  - [internal/sandbox/queries.sql](internal/sandbox/queries.sql)（及 `dbgen`）与 [internal/sandbox/quarantine.go](internal/sandbox/quarantine.go) 新增 `ListQuarantinedVMs`、`ListQuarantinedVMsBySandbox`、`DeleteQuarantinedVM`、`CountQuarantinedObjects` 及 `Service.ManageQuarantine`（覆盖 `list` / `inspect` / `purge`，包含 `state='deleting' AND quarantine_reason<>''` 卡死项与无 sandbox 关联的 `warm`/`build` 隔离 VM，遵循 `lifecycleLocks -> configLocks -> vmLocks` 锁序并允许在 `draining` 期间执行，清理后完整释放 `host_bytes`/`host_memory_mib`/`host_vcpus`/slot 与租户配额）。
+- **管理 UDS、`NodeStatus` 与 `siloctl admin` 接入**：
+  - [types/management.go](types/management.go)、[internal/application/management.go](internal/application/management.go)、[internal/api/management.go](internal/api/management.go)、[cmd/silo/main.go](cmd/silo/main.go)、[cmd/siloctl/admin_config.go](cmd/siloctl/admin_config.go) 与 [cmd/siloctl/admin.go](cmd/siloctl/admin.go) 新增 `ManagementActionQuarantine`（`list` / `inspect` / `purge`）、`NodeStatus` 隔离计数与 `siloctl admin quarantine {list|inspect|purge}`（支持 `--kind`/`--id` 或位置参数与 `--force`）。
+  - 契约文档同步更新：[docs/silo-control.md](docs/silo-control.md)、[docs/engine-integration.md](docs/engine-integration.md)。
+- **测试与验证**：
+  - [internal/host/ch/cloudhypervisor_process_linux_test.go](internal/host/ch/cloudhypervisor_process_linux_test.go)、[test/component/sandbox_reconcile_test.go](test/component/sandbox_reconcile_test.go)、[test/component/api_management_test.go](test/component/api_management_test.go)、[cmd/siloctl/config_test.go](cmd/siloctl/config_test.go) 与 [cmd/siloctl/main_test.go](cmd/siloctl/main_test.go) 覆盖 PID 复用 cgroup 判死、损坏 `process.json` 现场诊断与 `force=false/true` 安全清理、损坏 `network_policy` 隔离/释放防泄漏、孤儿 `build` VM 配额回收、`draining` 期管理、UDS 协议校验与 `siloctl admin quarantine` CLI 路径。
 
 ### 验证记录
 

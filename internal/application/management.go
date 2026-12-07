@@ -7,6 +7,7 @@ import (
 	"github.com/woxQAQ/silo/internal/auth"
 	"github.com/woxQAQ/silo/internal/errs"
 	"github.com/woxQAQ/silo/internal/sandbox"
+	"github.com/woxQAQ/silo/internal/store"
 	"github.com/woxQAQ/silo/internal/syncutil"
 	"github.com/woxQAQ/silo/types"
 )
@@ -15,16 +16,26 @@ import (
 // shared control-plane admission gate.
 type NodeControl struct {
 	admission *syncutil.AdmissionGate
+	db        store.DBTX
 }
 
-// Status reports whether node admission is draining.
+// Status reports whether node admission is draining and any quarantined counts.
 func (n *NodeControl) Status(principal auth.Principal) (types.NodeStatus, error) {
 	if !principal.Root || principal.SandboxID != "" {
 		return types.NodeStatus{}, errs.Fail(auth.ErrForbidden, "node.status")
 	}
-	return types.NodeStatus{
+	status := types.NodeStatus{
 		Draining: n.admission.Draining(),
-	}, nil
+	}
+	if n.db != nil {
+		sbs, vms, err := sandbox.QuarantineCounts(context.Background(), n.db)
+		if err != nil {
+			return types.NodeStatus{}, err
+		}
+		status.QuarantinedSandboxes = sbs
+		status.QuarantinedVMs = vms
+	}
+	return status, nil
 }
 
 // Drain closes admission for new workload claims, forks, builds, and warm refills.

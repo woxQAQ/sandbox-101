@@ -47,6 +47,24 @@ func (q *Queries) CompleteIdempotencyKey(ctx context.Context, arg CompleteIdempo
 	return result.RowsAffected()
 }
 
+const countQuarantinedObjects = `-- name: CountQuarantinedObjects :one
+SELECT
+  CAST((SELECT COUNT(*) FROM sandboxes WHERE state='quarantined') AS INTEGER) AS sandboxes,
+  CAST((SELECT COUNT(*) FROM vms WHERE state='quarantined' OR (state='deleting' AND quarantine_reason<>'')) AS INTEGER) AS vms
+`
+
+type CountQuarantinedObjectsRow struct {
+	Sandboxes int64
+	Vms       int64
+}
+
+func (q *Queries) CountQuarantinedObjects(ctx context.Context) (CountQuarantinedObjectsRow, error) {
+	row := q.db.QueryRowContext(ctx, countQuarantinedObjects)
+	var i CountQuarantinedObjectsRow
+	err := row.Scan(&i.Sandboxes, &i.Vms)
+	return i, err
+}
+
 const countSandboxesUsingSnapshot = `-- name: CountSandboxesUsingSnapshot :one
 SELECT COUNT(*) FROM sandboxes WHERE snapshot_id=? AND state<>'terminated'
 `
@@ -80,6 +98,19 @@ type DeleteIdempotencyKeyParams struct {
 
 func (q *Queries) DeleteIdempotencyKey(ctx context.Context, arg DeleteIdempotencyKeyParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, deleteIdempotencyKey, arg.ScopeID, arg.IdemKey)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const deleteQuarantinedVM = `-- name: DeleteQuarantinedVM :execrows
+DELETE FROM vms
+WHERE id=? AND (state='quarantined' OR (state='deleting' AND quarantine_reason<>''))
+`
+
+func (q *Queries) DeleteQuarantinedVM(ctx context.Context, id string) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteQuarantinedVM, id)
 	if err != nil {
 		return 0, err
 	}
@@ -621,6 +652,122 @@ func (q *Queries) ListPublishedSnapshots(ctx context.Context) ([]Snapshot, error
 			&i.Manifest,
 			&i.StorageMib,
 			&i.HostBytes,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listQuarantinedVMs = `-- name: ListQuarantinedVMs :many
+SELECT id, slot, tenant_id, sandbox_id, pool_snapshot_id, purpose, state,
+  generation, instance, directory, image_digest, vcpus, memory_mib, disk_mib,
+  host_bytes, host_memory_mib, host_vcpus, backing_snapshot_id, memory_path,
+  memory_digest, network_mode, network_policy, quarantine_reason, created_at
+FROM vms
+WHERE state='quarantined' OR (state='deleting' AND quarantine_reason<>'')
+ORDER BY created_at ASC, id ASC
+`
+
+func (q *Queries) ListQuarantinedVMs(ctx context.Context) ([]Vm, error) {
+	rows, err := q.db.QueryContext(ctx, listQuarantinedVMs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Vm{}
+	for rows.Next() {
+		var i Vm
+		if err := rows.Scan(
+			&i.ID,
+			&i.Slot,
+			&i.TenantID,
+			&i.SandboxID,
+			&i.PoolSnapshotID,
+			&i.Purpose,
+			&i.State,
+			&i.Generation,
+			&i.Instance,
+			&i.Directory,
+			&i.ImageDigest,
+			&i.Vcpus,
+			&i.MemoryMib,
+			&i.DiskMib,
+			&i.HostBytes,
+			&i.HostMemoryMib,
+			&i.HostVcpus,
+			&i.BackingSnapshotID,
+			&i.MemoryPath,
+			&i.MemoryDigest,
+			&i.NetworkMode,
+			&i.NetworkPolicy,
+			&i.QuarantineReason,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listQuarantinedVMsBySandbox = `-- name: ListQuarantinedVMsBySandbox :many
+SELECT id, slot, tenant_id, sandbox_id, pool_snapshot_id, purpose, state,
+  generation, instance, directory, image_digest, vcpus, memory_mib, disk_mib,
+  host_bytes, host_memory_mib, host_vcpus, backing_snapshot_id, memory_path,
+  memory_digest, network_mode, network_policy, quarantine_reason, created_at
+FROM vms
+WHERE sandbox_id=? AND (state='quarantined' OR (state='deleting' AND quarantine_reason<>''))
+ORDER BY created_at ASC, id ASC
+`
+
+func (q *Queries) ListQuarantinedVMsBySandbox(ctx context.Context, sandboxID string) ([]Vm, error) {
+	rows, err := q.db.QueryContext(ctx, listQuarantinedVMsBySandbox, sandboxID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Vm{}
+	for rows.Next() {
+		var i Vm
+		if err := rows.Scan(
+			&i.ID,
+			&i.Slot,
+			&i.TenantID,
+			&i.SandboxID,
+			&i.PoolSnapshotID,
+			&i.Purpose,
+			&i.State,
+			&i.Generation,
+			&i.Instance,
+			&i.Directory,
+			&i.ImageDigest,
+			&i.Vcpus,
+			&i.MemoryMib,
+			&i.DiskMib,
+			&i.HostBytes,
+			&i.HostMemoryMib,
+			&i.HostVcpus,
+			&i.BackingSnapshotID,
+			&i.MemoryPath,
+			&i.MemoryDigest,
+			&i.NetworkMode,
+			&i.NetworkPolicy,
+			&i.QuarantineReason,
 			&i.CreatedAt,
 		); err != nil {
 			return nil, err

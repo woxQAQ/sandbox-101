@@ -115,6 +115,24 @@ SELECT id, slot, tenant_id, sandbox_id, pool_snapshot_id, purpose, state,
 FROM vms WHERE sandbox_id=? AND state IN ('creating','running')
 ORDER BY created_at DESC, id DESC;
 
+-- name: ListQuarantinedVMs :many
+SELECT id, slot, tenant_id, sandbox_id, pool_snapshot_id, purpose, state,
+  generation, instance, directory, image_digest, vcpus, memory_mib, disk_mib,
+  host_bytes, host_memory_mib, host_vcpus, backing_snapshot_id, memory_path,
+  memory_digest, network_mode, network_policy, quarantine_reason, created_at
+FROM vms
+WHERE state='quarantined' OR (state='deleting' AND quarantine_reason<>'')
+ORDER BY created_at ASC, id ASC;
+
+-- name: ListQuarantinedVMsBySandbox :many
+SELECT id, slot, tenant_id, sandbox_id, pool_snapshot_id, purpose, state,
+  generation, instance, directory, image_digest, vcpus, memory_mib, disk_mib,
+  host_bytes, host_memory_mib, host_vcpus, backing_snapshot_id, memory_path,
+  memory_digest, network_mode, network_policy, quarantine_reason, created_at
+FROM vms
+WHERE sandbox_id=? AND (state='quarantined' OR (state='deleting' AND quarantine_reason<>''))
+ORDER BY created_at ASC, id ASC;
+
 -- name: ListWarmVMsForTarget :many
 SELECT id, slot, tenant_id, sandbox_id, pool_snapshot_id, purpose, state,
   generation, instance, directory, image_digest, vcpus, memory_mib, disk_mib,
@@ -153,6 +171,15 @@ UPDATE vms SET state='deleting' WHERE id=? AND state<>'deleting';
 
 -- name: DeleteVM :execrows
 DELETE FROM vms WHERE id=? AND state='deleting';
+
+-- name: DeleteQuarantinedVM :execrows
+DELETE FROM vms
+WHERE id=? AND (state='quarantined' OR (state='deleting' AND quarantine_reason<>''));
+
+-- name: CountQuarantinedObjects :one
+SELECT
+  CAST((SELECT COUNT(*) FROM sandboxes WHERE state='quarantined') AS INTEGER) AS sandboxes,
+  CAST((SELECT COUNT(*) FROM vms WHERE state='quarantined' OR (state='deleting' AND quarantine_reason<>'')) AS INTEGER) AS vms;
 
 -- name: CountVMsBackingSnapshot :one
 SELECT COUNT(*) FROM vms WHERE backing_snapshot_id=?;

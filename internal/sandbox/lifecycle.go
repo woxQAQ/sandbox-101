@@ -636,7 +636,15 @@ func (s *Service) releaseLocked(ctx context.Context, principal auth.Principal, s
 
 	var vm *VMRecord
 	if row.VmID != "" {
-		if loaded, vmErr := s.loadVM(ctx, row.VmID); vmErr == nil {
+		vmRow, vmErr := dbgen.New(s.database).GetVM(ctx, row.VmID)
+		if vmErr != nil && !errors.Is(vmErr, sql.ErrNoRows) {
+			return types.Sandbox{}, vmErr
+		}
+		if vmErr == nil {
+			loaded, decErr := vmRecordFromRow(vmRow)
+			if decErr != nil {
+				slog.Warn("silo releasing sandbox with corrupted vm metadata", "sandbox", sandboxID, "vm", vmRow.ID, errs.LogAttr(decErr))
+			}
 			vm = &loaded
 		}
 	}

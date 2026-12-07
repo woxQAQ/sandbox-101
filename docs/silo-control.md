@@ -18,14 +18,18 @@ silo --state-dir /private/silo-state --socket /private/silo-run/management.sock 
 
 - **业务 HTTP**：同步 REST 路由见 [Sandbox API](sandbox-api.md)。
 - **本地管理 UDS**（Linux `SO_PEERCRED` 仅允许同 daemon UID 或 root）：
-  - `GET /v1/status`：查询节点状态；
-  - `POST /v1/manage`：支持 `import`（同步导入 OCI 镜像返回 `ImageInfo`）与 `gc`（同步执行或 `--dry-run` 返回 `GCReport`）。
+  - `GET /v1/status`：查询节点状态（含 `draining` 与 `quarantined_sandboxes`/`quarantined_vms` 计数）；
+  - `POST /v1/manage`：支持 `import`（同步导入 OCI 镜像返回 `ImageInfo`）、`gc`（同步执行或 `--dry-run` 返回 `GCReport`）与 `quarantine`（`list` / `inspect` / `purge` 管理隔离对象，即使节点处于 `draining` 也可执行；`purge` 默认核验所有归属 cgroup scope 无活进程后安全清理，显式 `--force` 时先终止残留进程再回收目录、网络、cgroup 与 DB 行并释放宿主容量）。
 
 ```nu
 siloctl admin status --socket /private/silo-run/management.sock
 siloctl admin import --socket /private/silo-run/management.sock --oci-layout /private/oci --digest 'sha256:<manifest-digest>'
 siloctl admin gc --socket /private/silo-run/management.sock --dry-run
 siloctl admin gc --socket /private/silo-run/management.sock
+siloctl admin quarantine list --socket /private/silo-run/management.sock
+siloctl admin quarantine inspect --socket /private/silo-run/management.sock vm vm-xxx
+siloctl admin quarantine purge --socket /private/silo-run/management.sock vm vm-xxx
+siloctl admin quarantine purge --socket /private/silo-run/management.sock sandbox sb-xxx --force
 ```
 
 ## 离线备份、恢复与诊断

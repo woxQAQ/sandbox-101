@@ -14,6 +14,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/woxQAQ/silo/internal/errs"
 	hosttypes "github.com/woxQAQ/silo/internal/host/types"
 )
 
@@ -342,5 +343,52 @@ func (b *Backend) VerifyNetworkPolicy(_ context.Context, r hosttypes.Resource, p
 	if !reflect.DeepEqual(installed, p) {
 		return errors.New("installed direct policy differs from expected")
 	}
+	return nil
+}
+
+func (b *Backend) InspectQuarantine(_ context.Context, resource hosttypes.Resource) hosttypes.QuarantineObservation {
+	var inspectErr error
+	if b.Before != nil {
+		inspectErr = b.Before("inspect", resource)
+	}
+	b.Mu.Lock()
+	defer b.Mu.Unlock()
+	if inspectErr == nil && b.InspectError != nil {
+		inspectErr = b.InspectError
+	}
+	obs := b.Observations[resource.VMID]
+	out := hosttypes.QuarantineObservation{
+		ProcessAlive:   obs.Alive,
+		NetworkPresent: obs.Network,
+	}
+	if obs.Alive && obs.PID > 0 {
+		out.LivePIDs = []int{obs.PID}
+	}
+	if resource.VMID != "" && resource.Instance != "" {
+		out.CgroupScopes = []string{resource.VMID + "-" + resource.Instance}
+	}
+	if inspectErr != nil {
+		out.InspectError = inspectErr.Error()
+	}
+	return out
+}
+
+func (b *Backend) PurgeQuarantine(_ context.Context, resource hosttypes.Resource, force bool) error {
+	if err := b.Effect("purge_quarantine", resource); err != nil {
+		return err
+	}
+	b.Mu.Lock()
+	obs := b.Observations[resource.VMID]
+	if obs.Alive && !force {
+		b.Mu.Unlock()
+		return errs.Fail(hosttypes.ErrConflict, "fake.purge_quarantine.live_process")
+	}
+	delete(b.Observations, resource.VMID)
+	delete(b.Resources, resource.VMID)
+	b.Mu.Unlock()
+
+	b.PolicyMu.Lock()
+	delete(b.InstalledPolicy, resource.VMID)
+	b.PolicyMu.Unlock()
 	return nil
 }

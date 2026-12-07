@@ -124,14 +124,27 @@ func DirectNetworkPolicy(policy types.Policy) (*hosttypes.NetworkPolicy, error) 
 }
 
 func decodeVMRow(row dbgen.Vm) (VMRecord, error) {
+	vm, err := vmRecordFromRow(row)
+	if err != nil {
+		return VMRecord{}, err
+	}
+	return vm, nil
+}
+
+// vmRecordFromRow populates structural VM columns even when optional JSON
+// metadata (network_policy) is corrupted, returning any decode error alongside
+// the usable record for teardown and quarantine inspection.
+func vmRecordFromRow(row dbgen.Vm) (VMRecord, error) {
 	createdAt, _ := time.Parse(time.RFC3339Nano, row.CreatedAt)
 	var netPolicy *hosttypes.NetworkPolicy
+	var decodeErr error
 	if len(row.NetworkPolicy) > 0 {
 		var p hosttypes.NetworkPolicy
 		if err := json.Unmarshal(row.NetworkPolicy, &p); err != nil {
-			return VMRecord{}, fmt.Errorf("decode vm %s network policy: %w", row.ID, err)
+			decodeErr = fmt.Errorf("decode vm %s network policy: %w", row.ID, err)
+		} else {
+			netPolicy = &p
 		}
-		netPolicy = &p
 	}
 	return VMRecord{
 		ID:             row.ID,
@@ -160,7 +173,7 @@ func decodeVMRow(row dbgen.Vm) (VMRecord, error) {
 		NetworkPolicy:     netPolicy,
 		QuarantineReason:  row.QuarantineReason,
 		CreatedAt:         createdAt,
-	}, nil
+	}, decodeErr
 }
 
 func decodeSnapshotManifest(blob []byte) (SnapshotManifest, error) {

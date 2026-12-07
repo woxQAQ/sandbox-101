@@ -209,11 +209,9 @@ func (s *Service) Collect(ctx context.Context, dryRun bool, batch int) (CollectR
 		if dryRun {
 			continue
 		}
-		vm, decErr := decodeVMRow(row)
+		vm, decErr := vmRecordFromRow(row)
 		if decErr != nil {
-			item.Reason = decErr.Error()
-			out.Deferred = append(out.Deferred, item)
-			continue
+			slog.Warn("silo gc cleaning deleting vm with corrupted metadata", "vm", row.ID, errs.LogAttr(decErr))
 		}
 		if cleanErr := s.cleanupVM(ctx, vm); cleanErr != nil {
 			item.Reason = cleanErr.Error()

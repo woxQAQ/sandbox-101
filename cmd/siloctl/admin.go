@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"syscall"
@@ -14,7 +15,7 @@ import (
 	"github.com/woxQAQ/silo/types"
 )
 
-func runAdmin(arguments []string) error {
+func runAdminWithOutput(arguments []string, stdout io.Writer) error {
 	cfg, args, err := parseAdminConfig(arguments)
 	if errors.Is(err, pflag.ErrHelp) {
 		return nil
@@ -66,11 +67,70 @@ func runAdmin(arguments []string) error {
 			}
 		}
 		value, err = client.Manage(ctx, request)
+	case "quarantine":
+		opts, parseErr := parseQuarantineCommand(cfg, args[1:])
+		if parseErr != nil {
+			return parseErr
+		}
+		value, err = client.Manage(ctx, types.ManagementRequest{
+			Action:     types.ManagementActionQuarantine,
+			Quarantine: &opts,
+		})
 	default:
 		return fmt.Errorf("unknown admin command %q", args[0])
 	}
 	if err != nil {
 		return err
 	}
-	return writeJSON(os.Stdout, value)
+	return writeJSON(stdout, value)
+}
+
+func parseQuarantineCommand(cfg adminSettings, subargs []string) (types.QuarantineOptions, error) {
+	if len(subargs) == 0 {
+		return types.QuarantineOptions{}, errors.New("usage: siloctl admin quarantine {list|inspect|purge} [options]")
+	}
+	op := subargs[0]
+	rest := subargs[1:]
+	switch op {
+	case types.QuarantineOpList:
+		if len(rest) != 0 || cfg.Kind != "" || cfg.ID != "" || cfg.Force {
+			return types.QuarantineOptions{}, errors.New("quarantine list takes no target arguments or --force")
+		}
+		return types.QuarantineOptions{
+			Op: types.QuarantineOpList,
+		}, nil
+	case types.QuarantineOpInspect, types.QuarantineOpPurge:
+		if op == types.QuarantineOpInspect && cfg.Force {
+			return types.QuarantineOptions{}, errors.New("quarantine inspect does not accept --force")
+		}
+		kind, id, err := resolveQuarantineTarget(cfg.Kind, cfg.ID, rest)
+		if err != nil {
+			return types.QuarantineOptions{}, err
+		}
+		return types.QuarantineOptions{
+			Op:    op,
+			Kind:  kind,
+			ID:    id,
+			Force: cfg.Force,
+		}, nil
+	default:
+		return types.QuarantineOptions{}, fmt.Errorf("unknown quarantine operation %q", op)
+	}
+}
+
+func resolveQuarantineTarget(flagKind, flagID string, positional []string) (string, string, error) {
+	switch len(positional) {
+	case 0:
+		if flagKind == "" || flagID == "" {
+			return "", "", errors.New("quarantine target requires --kind <sandbox|vm> --id <id> or positional <kind> <id>")
+		}
+		return flagKind, flagID, nil
+	case 2:
+		if flagKind != "" || flagID != "" {
+			return "", "", errors.New("specify quarantine target with either --kind/--id or positional <kind> <id>, not both")
+		}
+		return positional[0], positional[1], nil
+	default:
+		return "", "", errors.New("quarantine target requires --kind <sandbox|vm> --id <id> or positional <kind> <id>")
+	}
 }

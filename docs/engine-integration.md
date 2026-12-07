@@ -26,9 +26,9 @@
 ## 启动对账与 GC
 
 - **启动对账（`Reconciler.Startup`）**：在开放 HTTP/UDS 之前检查 `vms`、`sandboxes`、`snapshots`、`images`：
-  - `vms(state='running')`：经 `Backend.Inspect` 核验 PID/start_time/cgroup/COW 映射，存活则接管并重绑代理/网络，已死则收敛为 `stopped`/`failed`，`errs.StatusUncertain` / `errs.StatusTemporary` 保留原状告警；
+  - `vms(state='running')`：经 `Backend.Inspect` 核验 PID/start_time/cgroup/COW 映射（PID 复用但归属 cgroup scope 已空时直接判定已退出，仅在 scope 仍非空时返回 `StatusUncertain`），存活则接管并重绑代理/网络，已死则收敛为 `stopped`/`failed`，`errs.StatusUncertain` / `errs.StatusTemporary` 保留原状告警；
   - 崩溃残留的 `creating`/`capturing`/`importing` 统一转为 `deleting`；
-  - 单个异常对象标记为 `quarantined` 并跳过，绝不阻塞 daemon 启动。
+  - 单个异常对象标记为 `quarantined` 并跳过，绝不阻塞 daemon 启动；可通过管理 UDS `quarantine list / inspect / purge` 安全核验宿主 cgroup 现场并回收目录、网络、cgroup 与 DB 行，释放被占压的宿主容量与租户配额。
 - **周期维护与 `admin gc`**：同一套清理逻辑处理租约到期、`deleting` 资源、无引用内部快照与 `image_caches`、过宽限期的孤儿 `credentials/secrets/` 与过期 `idempotency_keys`。`--dry-run` 只读枚举候选集，不修改数据库或磁盘。
 
 ## 离线备份与恢复
