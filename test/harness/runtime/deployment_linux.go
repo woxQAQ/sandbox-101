@@ -1,5 +1,3 @@
-//go:build linux
-
 // Package runtime provides the private and external Silo deployment harness,
 // Fresh Tenant fixtures, sandbox drivers, and real Cloud Hypervisor inventory
 // assertions used by full-stack KVM E2E suites.
@@ -149,10 +147,10 @@ func StartPrivate(t *testing.T, ctx context.Context) *Deployment {
 	ioMax := requireEnv(t, "SANDBOX_RUNTIME_IO_MAX")
 	memoryMiB := microVMMemoryMiB(t)
 
-	writeArtifact(t, artifacts, "guest-shape.txt", []byte(fmt.Sprintf(
+	writeArtifact(t, artifacts, "guest-shape.txt", fmt.Appendf(nil,
 		"vcpus=1 memory_mib=%d disk_mib=512\nunchanged VMM memory.max=(memory_mib+128)MiB\nisolated runner defaults to 512MiB; bounded tmpfs storage is served through bindfs to separate snapshot storage charges from VMM RAM\n",
 		memoryMiB,
-	)))
+	))
 	t.Logf("explicit guest shape: memory=%dMiB; unchanged VMM memory.max=%dMiB", memoryMiB, memoryMiB+128)
 
 	for _, dir := range []string{"/run/p", "/run/p/bin", "/run/p/e", "/run/p/backing"} {
@@ -217,10 +215,10 @@ func StartPrivate(t *testing.T, ctx context.Context) *Deployment {
 		},
 	}
 	deviceOut, deviceErr := deviceCheck.CombinedOutput()
-	writeArtifact(t, artifacts, "device-check.txt", []byte(fmt.Sprintf(
+	writeArtifact(t, artifacts, "device-check.txt", fmt.Appendf(nil,
 		"Silo --internal-device-check after UID/GID65534 and empty supplementary groups: %v\n%s",
 		deviceErr, deviceOut,
-	)))
+	))
 	if deviceErr != nil {
 		t.Fatalf("dropped-identity KVM/TUN check: %v: %s", deviceErr, deviceOut)
 	}

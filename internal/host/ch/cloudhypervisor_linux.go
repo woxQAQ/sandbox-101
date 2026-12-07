@@ -1,5 +1,3 @@
-//go:build linux
-
 // Package ch implements the Cloud Hypervisor host backend: preflight
 // qualification, isolated namespace/cgroup launcher, typed VMM REST client,
 // COW snapshot verification, and delegation to host/net, host/erofs, and host/guest.

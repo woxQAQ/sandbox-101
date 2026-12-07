@@ -1,4 +1,4 @@
-//go:build linux && host_policy
+//go:build host_policy
 
 package hostnet
 

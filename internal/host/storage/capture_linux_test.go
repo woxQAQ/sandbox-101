@@ -17,7 +17,9 @@ func TestMaterializeWithReportAndSealPublicationDropCache(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(vmDir, "capture"), 0o711); err != nil {
 		t.Fatal(err)
 	}
-	res := hosttypes.Resource{Dir: vmDir}
+	res := hosttypes.Resource{
+		Dir: vmDir,
+	}
 	boundary, err := PrepareCapture(res, "op-0123456789abcdef0123456789abcdef")
 	if err != nil {
 		t.Fatalf("PrepareCapture: %v", err)
@@ -111,7 +113,9 @@ func TestHashSnapshotTreeAndDualPrefixVerification(t *testing.T) {
 	if _, err := inspectRestoreFile(filepath.Join(dir, "disk.raw"), legacy["disk.raw"], 4<<20, false); err != nil {
 		t.Fatalf("inspectRestoreFile(legacy sha256): %v", err)
 	}
-	if err := VerifyFiles(dir, map[string]string{"disk.raw": "unknown:deadbeef"}); err == nil {
+	if err := VerifyFiles(dir, map[string]string{
+		"disk.raw": "unknown:deadbeef",
+	}); err == nil {
 		t.Fatal("expected unknown digest prefix to fail closed")
 	}
 }

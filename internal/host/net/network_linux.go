@@ -1,5 +1,3 @@
-//go:build linux
-
 // Package hostnet manages per-VM Linux network namespaces, veth/TAP plumbing,
 // host firewall admission sets, and per-namespace nftables egress policies
 // directly over netlink without shelling out to ip, nft, or sysctl.

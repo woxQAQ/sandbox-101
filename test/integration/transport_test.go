@@ -1,4 +1,4 @@
-//go:build linux && integration
+//go:build integration
 
 package integration_test
 

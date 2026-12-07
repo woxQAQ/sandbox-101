@@ -1,5 +1,3 @@
-//go:build linux
-
 // Package guestimage provides OCI rootfs fixture construction and standalone
 // Cloud Hypervisor VM driving utilities for guest-image E2E tests.
 package guestimage

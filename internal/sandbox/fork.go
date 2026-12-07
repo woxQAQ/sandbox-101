@@ -251,7 +251,9 @@ func (s *Service) startForkBranches(ctx context.Context, tenantID string, branch
 			}
 			select {
 			case s.forkSem <- struct{}{}:
-				defer func() { <-s.forkSem }()
+				defer func() {
+					<-s.forkSem
+				}()
 			case <-gctx.Done():
 				return gctx.Err()
 			}
@@ -349,10 +351,7 @@ func (s *Service) rollbackForkBranches(branches []forkBranch, cause error) {
 		slog.Warn("silo failed to mark fork branches terminated during rollback", errs.LogAttr(txErr))
 	}
 
-	limit := min(len(branches), cap(s.forkSem))
-	if limit < 1 {
-		limit = 1
-	}
+	limit := max(min(len(branches), cap(s.forkSem)), 1)
 	cleanupSem := make(chan struct{}, limit)
 	var wg sync.WaitGroup
 	for i := range branches {
@@ -363,7 +362,9 @@ func (s *Service) rollbackForkBranches(branches []forkBranch, cause error) {
 		}
 		wg.Go(func() {
 			cleanupSem <- struct{}{}
-			defer func() { <-cleanupSem }()
+			defer func() {
+				<-cleanupSem
+			}()
 			if cleanErr := s.cleanupVM(bg, vm); cleanErr != nil {
 				slog.Warn("silo deferred failed fork branch VM cleanup", "sandbox", b.sandboxID, "vm", vm.ID, errs.LogAttr(cleanErr))
 			}

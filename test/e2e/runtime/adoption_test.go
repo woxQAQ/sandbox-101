@@ -1,4 +1,4 @@
-//go:build linux && privileged
+//go:build privileged
 
 package runtime_test
 

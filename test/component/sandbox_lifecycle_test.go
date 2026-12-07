@@ -225,7 +225,9 @@ func TestForkRunsConcurrentlyUnderNodeWideLimitAndCommitsAtomically(t *testing.T
 		defer active.Add(-1)
 
 		if started.Add(1) == forkLimit {
-			gateOnce.Do(func() { close(reachedGate) })
+			gateOnce.Do(func() {
+				close(reachedGate)
+			})
 		}
 		<-releaseGate
 		return nil
@@ -249,7 +251,10 @@ func TestForkRunsConcurrentlyUnderNodeWideLimitAndCommitsAtomically(t *testing.T
 					Mode: types.PolicyModeNone,
 				},
 			})
-			outcomes[idx] = forkOutcome{delivery: del, err: forkErr}
+			outcomes[idx] = forkOutcome{
+				delivery: del,
+				err:      forkErr,
+			}
 		})
 	}
 
@@ -344,13 +349,17 @@ func TestForkFailureCancelsQueuedWaitsForInFlightAndRollsBackDirectBindings(t *t
 				branch1VM.Store(res.VMID)
 				return nil
 			case 2:
-				branch2Once.Do(func() { close(branch2In) })
+				branch2Once.Do(func() {
+					close(branch2In)
+				})
 				<-releaseHeld
 				return nil
 			case 3:
 				<-branch1Activated
 				<-branch2In
-				time.AfterFunc(20*time.Millisecond, func() { close(releaseHeld) })
+				time.AfterFunc(20*time.Millisecond, func() {
+					close(releaseHeld)
+				})
 				return branch3Failed
 			}
 		case "network":
@@ -359,7 +368,9 @@ func TestForkFailureCancelsQueuedWaitsForInFlightAndRollsBackDirectBindings(t *t
 			if vmID, ok := branch1VM.Load().(string); ok && res.VMID == vmID && branch1NetCalls.Add(1) == 3 {
 				inFlight.Add(1)
 				defer inFlight.Add(-1)
-				branch1ActOnce.Do(func() { close(branch1Activated) })
+				branch1ActOnce.Do(func() {
+					close(branch1Activated)
+				})
 				<-releaseHeld
 			}
 		case "stop", "remove":

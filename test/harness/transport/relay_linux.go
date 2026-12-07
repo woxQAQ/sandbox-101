@@ -1,5 +1,3 @@
-//go:build linux
-
 // Package transport provides the Go-to-Rust sandbox relay test harness backed
 // by the real compiled Rust unix_fixture process.
 package transport

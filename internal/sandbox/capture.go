@@ -343,10 +343,14 @@ func logCaptureStorageStats(report captureStorageReport) {
 	memStats, memErr := fsutil.InspectFileExtents(filepath.Join(report.snapDir, "ch", "memory-ranges"))
 	diskStats, diskErr := fsutil.InspectFileExtents(filepath.Join(report.snapDir, "disk.raw"))
 	attrs := []any{
-		"snapshot", report.snapshotID,
-		"vm", report.vmID,
-		"disk_reflinked", report.diskReflinked,
-		"memory_materialize_reflinked", report.memoryReflinked,
+		"snapshot",
+		report.snapshotID,
+		"vm",
+		report.vmID,
+		"disk_reflinked",
+		report.diskReflinked,
+		"memory_materialize_reflinked",
+		report.memoryReflinked,
 	}
 	if memErr == nil {
 		attrs = append(attrs,

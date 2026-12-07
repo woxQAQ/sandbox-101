@@ -1,4 +1,4 @@
-//go:build linux && guest_image
+//go:build guest_image
 
 package guestimage_test
 

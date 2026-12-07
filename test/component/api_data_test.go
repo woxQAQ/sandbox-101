@@ -230,7 +230,9 @@ func TestPreviewURLsSurviveRestartAndDualKeyRotation(t *testing.T) {
 	}
 	requestPreview := func(path string, wantStatus int) {
 		t.Helper()
-		handler := api.New(api.Services{Dataplane: cp.App.Dataplane})
+		handler := api.New(api.Services{
+			Dataplane: cp.App.Dataplane,
+		})
 		w := httptest.NewRecorder()
 		handler.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil))
 		if w.Code != wantStatus {

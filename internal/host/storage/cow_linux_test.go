@@ -255,7 +255,9 @@ func TestCOWMappingsDisambiguateBtrfsSubvolumeInodeCollisions(t *testing.T) {
 
 	// Reject zero-value backing identity so anonymous mappings (inode 0) never match.
 	anonMaps := "7f0000000000-7f0000002000 rw-p 00000000 00:00 0\n"
-	if err := VerifyCOWFileMappings(strings.NewReader(anonMaps), COWBacking{Size: 0x2000}); err == nil {
+	if err := VerifyCOWFileMappings(strings.NewReader(anonMaps), COWBacking{
+		Size: 0x2000,
+	}); err == nil {
 		t.Fatal("accepted zero inode backing against anonymous mapping")
 	}
 }
