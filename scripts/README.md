@@ -7,6 +7,7 @@ Choose a `just` entrypoint by the behavior it exercises. KVM is the Linux virtua
 | `just check-sql` | `scripts/check-sql.py` | Verifies checked-in `*/internal/dbgen` matches `sqlc.yaml` and rejects `REPLACE INTO` or mixed sqlc placeholders |
 | `just test` | `./...`, `guest/` | Self-contained Go unit tests plus in-process control-plane component specs (`test/component/` with `test/fake`, `test/oci`, `test/harness`) and Rust guest workspace tests |
 | `just test-native` | `go test -race ./...` with `SANDBOX_REQUIRE_EROFS_TESTS=1` | Native EROFS/umoci materialization and GC (`test/component/image_*_test.go`, fails if native tools are missing) |
+| `just test-btrfs` | `scripts/run-btrfs-storage.sh` | Loopback Btrfs subvolume (`subvol=@silo`) COW mapping verification, `/proc/PID/map_files` root disambiguation, `doctor`, reflink copy, and SQLite WAL store (`internal/host/storage`, `cmd/silo`, `internal/store`) |
 | `just integration` | `test/integration/` (`-tags=integration`) | Real Rust Unix fixture (`unix_fixture`) through Silo HTTP/relay, plus black-box `silo` + `siloctl` protocols, writer exclusion, restart, GC, `doctor`, and offline backup/restore |
 | `just kernel-capture-isolation` | `scripts/run-capture-isolation.sh` | Cross-UID snapshot capture isolation (`internal/host/storage`) in fresh user/mount/PID namespaces |
 | `just kernel-host-policy [artifacts_dir]` | `scripts/run-host-policy.sh` | Linux network policy (`internal/host/net`) and cgroup v2 limits (`internal/host/ch`) in a transient delegated user systemd unit |
@@ -44,7 +45,7 @@ just guest
 just e2e-guest-image /absolute/path/to/materials build/guest-rootfs build/guest /dev/shm/silo-guest-image
 ```
 
-The caller needs `/dev/kvm`, namespaces/mappings, `e2fsprogs`, and native EROFS/umoci tools on `PATH`. Artifact storage must report identical device identity through `stat` and `/proc/PID/maps`. To exercise OCI rootfs import and extraction without booting a VM (requires native image tools and UID 0 for full ownership/xattr verification):
+The caller needs `/dev/kvm`, namespaces/mappings, `e2fsprogs`, and native EROFS/umoci tools on `PATH`. To exercise OCI rootfs import and extraction without booting a VM (requires native image tools and UID 0 for full ownership/xattr verification):
 
 ```nu
 with-env {SANDBOX_REQUIRE_EROFS_TESTS: "1"} {

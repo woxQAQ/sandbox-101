@@ -22,6 +22,13 @@ jobs:
           shared-key: core-${{ hashFiles('Cargo.lock', '.github/workflows/check.yml') }}
       - run: just check-sql
       - run: just test check test-race integration
+      - name: Run Btrfs subvolume storage and doctor tests
+        run: |
+          if ! command -v mkfs.btrfs >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y btrfs-progs
+          fi
+          just test-btrfs
 
   native-image:
     runs-on: ubuntu-24.04

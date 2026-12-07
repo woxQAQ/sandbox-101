@@ -14,18 +14,7 @@ import (
 
 func TestRunDoctorChecksStorageAndState(t *testing.T) {
 	ctx := context.Background()
-	// Use /dev/shm (tmpfs) when available so stat and /proc/self/maps agree on
-	// device identity even when /tmp resides on a Btrfs subvolume or overlayfs.
 	baseDir := t.TempDir()
-	if info, err := os.Stat("/dev/shm"); err == nil && info.IsDir() {
-		shmDir, err := os.MkdirTemp("/dev/shm", "silo-doctor-test-*")
-		if err == nil {
-			t.Cleanup(func() {
-				_ = os.RemoveAll(shmDir)
-			})
-			baseDir = shmDir
-		}
-	}
 	stateDir := filepath.Join(baseDir, "silo-state")
 
 	cfg, err := parseConfig([]string{

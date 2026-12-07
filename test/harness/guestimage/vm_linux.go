@@ -18,8 +18,6 @@ import (
 	"testing"
 	"time"
 
-	"golang.org/x/sys/unix"
-
 	"github.com/woxQAQ/silo/internal/fsutil"
 	"github.com/woxQAQ/silo/internal/host/guest"
 	"github.com/woxQAQ/silo/internal/host/storage"
@@ -311,8 +309,8 @@ func RestoreVM(t *testing.T, hypervisor, dir, capture string) *GuestVM {
 		"prefault":            false,
 		"resume":              false,
 	})
-	var stat unix.Stat_t
-	if err := unix.Stat(backing, &stat); err != nil {
+	backingInfo, err := storage.ResolveCOWBacking(backing)
+	if err != nil {
 		t.Fatal(err)
 	}
 	maps, err := os.ReadFile(fmt.Sprintf("/proc/%d/maps", vm.command.Process.Pid))
@@ -323,14 +321,15 @@ func RestoreVM(t *testing.T, hypervisor, dir, capture string) *GuestVM {
 		t.Fatal(err)
 	}
 	identity, _ := json.Marshal(map[string]any{
-		"device": stat.Dev,
-		"inode":  stat.Ino,
-		"bytes":  stat.Size,
+		"stat_device": backingInfo.StatDev,
+		"maps_device": backingInfo.MapsDev,
+		"inode":       backingInfo.MapsIno,
+		"bytes":       backingInfo.Size,
 	})
 	if err := os.WriteFile(filepath.Join(dir, "backing.json"), identity, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := storage.VerifyCOWFileMappings(bytes.NewReader(maps), &stat, uint64(stat.Size)); err != nil {
+	if err := storage.VerifyCOWFileMappings(bytes.NewReader(maps), backingInfo); err != nil {
 		t.Fatalf("VMM did not retain private file-backed RAM: %v", err)
 	}
 	vm.API(t, "vm.resume", nil)

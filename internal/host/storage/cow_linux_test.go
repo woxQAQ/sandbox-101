@@ -5,6 +5,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"golang.org/x/sys/unix"
@@ -131,57 +132,211 @@ func TestCOWSavedTopologyRejectsEagerFallback(t *testing.T) {
 }
 
 func TestCOWActualMappingsRequireCompletePrivateBacking(t *testing.T) {
-	for _, name := range []string{"private", "shared", "partial", "eager-copy"} {
-		t.Run(name, func(t *testing.T) {
-			// memfd provides a native file identity even when the test's temporary
-			// directory is overlayfs, whose mmap device can differ from stat.
-			fd, err := unix.MemfdCreate("cow-test", unix.MFD_CLOEXEC)
-			if err != nil {
-				t.Fatal(err)
-			}
-			file := os.NewFile(uintptr(fd), "backing")
-			defer file.Close()
-			size := 2 * os.Getpagesize()
-			if err = file.Truncate(int64(size)); err != nil {
-				t.Fatal(err)
-			}
-			var stat unix.Stat_t
-			if err = unix.Fstat(int(file.Fd()), &stat); err != nil {
-				t.Fatal(err)
-			}
-			if name != "eager-copy" {
-				flags, length := unix.MAP_PRIVATE, size
-				if name == "shared" {
-					flags = unix.MAP_SHARED
-				}
-				if name == "partial" {
-					length /= 2
-				}
-				mapping, err := unix.Mmap(int(file.Fd()), 0, length, unix.PROT_READ|unix.PROT_WRITE, flags)
+	sources := []struct {
+		name string
+		open func(t *testing.T) (*os.File, func() (COWBacking, error))
+	}{
+		{
+			name: "memfd",
+			open: func(t *testing.T) (*os.File, func() (COWBacking, error)) {
+				t.Helper()
+				fd, err := unix.MemfdCreate("cow-test", unix.MFD_CLOEXEC)
 				if err != nil {
 					t.Fatal(err)
 				}
-				defer unix.Munmap(mapping)
-				mapping[0] = 42
-				if name == "private" {
-					var original [1]byte
-					if _, err = file.ReadAt(original[:], 0); err != nil || original[0] != 0 {
-						t.Fatal("private write changed retained backing", err)
-					}
+				file := os.NewFile(uintptr(fd), "backing")
+				return file, func() (COWBacking, error) {
+					return ResolveCOWBackingFile(file)
 				}
-			}
-			maps, err := os.Open("/proc/self/maps")
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer maps.Close()
-			err = VerifyCOWFileMappings(maps, &stat, uint64(size))
-			if name == "private" && err != nil {
-				t.Fatal(err)
-			}
-			if name != "private" && err == nil {
-				t.Fatal("non-COW or incomplete actual mappings accepted")
+			},
+		},
+		{
+			name: "tempdir-file",
+			open: func(t *testing.T) (*os.File, func() (COWBacking, error)) {
+				t.Helper()
+				path := filepath.Join(t.TempDir(), "memory-ranges")
+				file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR|os.O_EXCL, 0o600)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return file, func() (COWBacking, error) {
+					return ResolveCOWBacking(path)
+				}
+			},
+		},
+	}
+
+	for _, src := range sources {
+		t.Run(src.name, func(t *testing.T) {
+			for _, name := range []string{"private", "shared", "partial", "eager-copy"} {
+				t.Run(name, func(t *testing.T) {
+					file, resolve := src.open(t)
+					defer file.Close()
+					size := 2 * os.Getpagesize()
+					if err := file.Truncate(int64(size)); err != nil {
+						t.Fatal(err)
+					}
+					backing, err := resolve()
+					if err != nil {
+						t.Fatal(err)
+					}
+					if name != "eager-copy" {
+						flags, length := unix.MAP_PRIVATE, size
+						if name == "shared" {
+							flags = unix.MAP_SHARED
+						}
+						if name == "partial" {
+							length /= 2
+						}
+						mapping, err := unix.Mmap(int(file.Fd()), 0, length, unix.PROT_READ|unix.PROT_WRITE, flags)
+						if err != nil {
+							t.Fatal(err)
+						}
+						defer unix.Munmap(mapping)
+						mapping[0] = 42
+						if name == "private" {
+							var original [1]byte
+							if _, err = file.ReadAt(original[:], 0); err != nil || original[0] != 0 {
+								t.Fatal("private write changed retained backing", err)
+							}
+						}
+					}
+					err = VerifyCOWProcessMappings(os.Getpid(), backing)
+					if name == "private" && err != nil {
+						t.Fatal(err)
+					}
+					if name != "private" && err == nil {
+						t.Fatal("non-COW or incomplete actual mappings accepted")
+					}
+				})
 			}
 		})
+	}
+}
+
+func TestCOWMappingsDisambiguateBtrfsSubvolumeInodeCollisions(t *testing.T) {
+	// Simulate Btrfs where stat returns subvolume anon_dev (0:44), while
+	// /proc/PID/maps reports superblock s_dev (0:32) for two different
+	// subvolumes sharing inode 257.
+	backing := COWBacking{
+		StatDev:            unix.Mkdev(0, 44),
+		StatIno:            257,
+		MapsDev:            unix.Mkdev(0, 32),
+		MapsIno:            257,
+		MapFileDev:         unix.Mkdev(0, 44),
+		MapFileIno:         257,
+		HasMapFileIdentity: true,
+		Size:               0x2000,
+	}
+	mapsText := strings.Join([]string{
+		"00400000-00402000 r--p 00000000 00:20 257 /other-subvol/file",
+		"7f0000000000-7f0000002000 rw-p 00000000 00:20 257 /restore/memory-ranges",
+	}, "\n") + "\n"
+
+	var seenNames []string
+	err := verifyCOWMappings(strings.NewReader(mapsText), backing, func(name string) (bool, error) {
+		seenNames = append(seenNames, name)
+		return name == "7f0000000000-7f0000002000", nil
+	})
+	if err != nil {
+		t.Fatalf("expected matching subvolume VMA to succeed: %v", err)
+	}
+	if len(seenNames) != 2 || seenNames[0] != "400000-402000" || seenNames[1] != "7f0000000000-7f0000002000" {
+		t.Fatalf("unexpected map_files names: %v", seenNames)
+	}
+
+	// Reject when only the wrong subvolume mapped the colliding inode number.
+	wrongSubvol := "7f0000000000-7f0000002000 rw-p 00000000 00:20 257 /other-subvol/file\n"
+	if err := verifyCOWMappings(strings.NewReader(wrongSubvol), backing, func(string) (bool, error) {
+		return false, nil
+	}); err == nil {
+		t.Fatal("accepted VMA from colliding inode in a different subvolume")
+	}
+
+	// Reject zero-value backing identity so anonymous mappings (inode 0) never match.
+	anonMaps := "7f0000000000-7f0000002000 rw-p 00000000 00:00 0\n"
+	if err := VerifyCOWFileMappings(strings.NewReader(anonMaps), COWBacking{Size: 0x2000}); err == nil {
+		t.Fatal("accepted zero inode backing against anonymous mapping")
+	}
+}
+
+func TestCOWBackingOnBtrfsSubvolume(t *testing.T) {
+	requireBtrfs := os.Getenv("SANDBOX_REQUIRE_BTRFS_SUBVOL_TEST") == "1"
+	dir := t.TempDir()
+	path := filepath.Join(dir, "memory-ranges")
+	size := 2 * os.Getpagesize()
+	payload := make([]byte, size)
+	for i := range payload {
+		payload[i] = byte(i%251 + 1)
+	}
+	if err := os.WriteFile(path, payload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var fs unix.Statfs_t
+	if err := unix.Statfs(path, &fs); err != nil {
+		t.Fatal(err)
+	}
+	if int64(fs.Type) != unix.BTRFS_SUPER_MAGIC {
+		if requireBtrfs {
+			t.Fatalf("expected Btrfs filesystem under %s, got fs_type=%#x", dir, fs.Type)
+		}
+		t.Skipf("TMPDIR %s is not on Btrfs (fs_type=%#x)", dir, fs.Type)
+	}
+	backing, err := ResolveCOWBacking(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if backing.StatDev == backing.MapsDev {
+		if requireBtrfs {
+			t.Fatalf("expected Btrfs subvolume stat dev (%#x) to differ from /proc/PID/maps dev (%#x)", backing.StatDev, backing.MapsDev)
+		}
+		t.Skipf("Btrfs path %s reports matching stat/maps device (%#x)", dir, backing.StatDev)
+	}
+	if os.Geteuid() == 0 {
+		if !backing.HasMapFileIdentity {
+			t.Fatal("expected root ResolveCOWBacking to capture /proc/self/map_files identity")
+		}
+		if backing.MapFileDev != backing.StatDev || backing.MapFileIno != backing.StatIno {
+			t.Fatalf("map_files identity (%#x:%d) did not match subvolume stat identity (%#x:%d)",
+				backing.MapFileDev, backing.MapFileIno, backing.StatDev, backing.StatIno)
+		}
+	}
+
+	file, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	mapped, err := unix.Mmap(int(file.Fd()), 0, size, unix.PROT_READ|unix.PROT_WRITE, unix.MAP_PRIVATE)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unix.Munmap(mapped)
+	if err := VerifyCOWProcessMappings(os.Getpid(), backing); err != nil {
+		t.Fatalf("VerifyCOWProcessMappings failed on Btrfs subvolume: %v", err)
+	}
+
+	// Verify reflink-capable CopyFile produces an independent inode with identical bytes.
+	clonePath := filepath.Join(dir, "disk-clone.raw")
+	if err := fsutil.CopyFile(path, clonePath, 0o600); err != nil {
+		t.Fatalf("fsutil.CopyFile on Btrfs subvolume failed: %v", err)
+	}
+	srcInfo, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cloneInfo, err := os.Stat(clonePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if os.SameFile(srcInfo, cloneInfo) {
+		t.Fatal("CopyFile produced a hardlink instead of an independent inode")
+	}
+	gotBytes, err := os.ReadFile(clonePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(gotBytes) != string(payload) {
+		t.Fatal("CopyFile contents mismatch on Btrfs subvolume")
 	}
 }

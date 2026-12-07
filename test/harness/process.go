@@ -332,8 +332,9 @@ func FreePort(t *testing.T) int {
 	return port
 }
 
-// TempDirInSHM creates a private temporary directory under /dev/shm when available
-// (avoiding Btrfs subvolume dev-id mismatches for storage COW checks) and registers cleanup.
+// TempDirInSHM creates a short-path private temporary directory under /dev/shm
+// when available (keeping Unix socket paths well below sun_path limits) and
+// registers cleanup.
 func TempDirInSHM(t *testing.T, prefix string) string {
 	t.Helper()
 	base := "/dev/shm"

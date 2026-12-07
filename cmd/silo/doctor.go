@@ -111,7 +111,7 @@ func checkStorage(stateDir string) (string, error) {
 		return "", fmt.Errorf("state directory %s resides on network filesystem (type=%#x) incompatible with SQLite WAL", probeDir, fs.Type)
 	}
 	if err := probeCOWMapping(probeDir); err != nil {
-		return "", fmt.Errorf("COW mapping identity check in %s failed (stat and /proc/PID/maps device/inode must match; avoid Btrfs subvolumes or overlayfs): %w", probeDir, err)
+		return "", fmt.Errorf("COW mapping verification in %s failed: %w", probeDir, err)
 	}
 	return fmt.Sprintf("path=%s fs_type=%#x cow_maps=verified", probeDir, fs.Type), nil
 }
@@ -141,8 +141,8 @@ func probeCOWMapping(dir string) error {
 	if err := f.Truncate(int64(pageSize)); err != nil {
 		return err
 	}
-	var st unix.Stat_t
-	if err := unix.Fstat(int(f.Fd()), &st); err != nil {
+	backing, err := storage.ResolveCOWBackingFile(f)
+	if err != nil {
 		return err
 	}
 	mapped, err := unix.Mmap(int(f.Fd()), 0, pageSize, unix.PROT_READ|unix.PROT_WRITE, unix.MAP_PRIVATE)
@@ -152,14 +152,7 @@ func probeCOWMapping(dir string) error {
 	defer func() {
 		_ = unix.Munmap(mapped)
 	}()
-	maps, err := os.Open("/proc/self/maps")
-	if err != nil {
-		return err
-	}
-	defer func() {
-		_ = maps.Close()
-	}()
-	return storage.VerifyCOWFileMappings(maps, &st, uint64(pageSize))
+	return storage.VerifyCOWProcessMappings(os.Getpid(), backing)
 }
 
 func checkState(ctx context.Context, stateDir string) (string, error) {

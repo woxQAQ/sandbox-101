@@ -30,6 +30,10 @@ test-race:
 test-native:
     SANDBOX_REQUIRE_EROFS_TESTS=1 go test -race ./... -count=1 -timeout=5m
 
+# Mount a loopback Btrfs subvolume and run COW, doctor, and SQLite store race tests (user + root).
+test-btrfs:
+    bash scripts/run-btrfs-storage.sh
+
 # Run Go vet, Rust fmt check, and Clippy.
 check:
     go vet ./...
