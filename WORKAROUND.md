@@ -1,19 +1,19 @@
 # Silo 架构对标总结与强化清单（WORKAROUND & Roadmap）
 
-> 基于对 **CubeSandbox**（v0.8 / v0.9 演进期）、**CocoonStack**（9 仓库分层体系）两套 MicroVM Agent Sandbox 方案的架构剖析，结合对当前 **Silo** 源码与契约文档的直接审查整理而成。用于记录**当前已知短板与临时约束（Workarounds）**、**按优先级排序的强化清单**，以及**明确不引入的反模式**。
+> 基于对 **CubeSandbox**（v0.8 / v0.9 演进期）、**CocoonStack**（9 仓库分层体系）、**Microsandbox**（v0.7.8+ 本地优先/云端双态运行时）三套 MicroVM Agent Sandbox 方案的架构剖析，结合对当前 **Silo** 源码与契约文档的直接审查整理而成。用于记录**当前已知短板与临时约束（Workarounds）**、**按优先级排序的强化清单**，以及**明确不引入的反模式**。
 
 ---
 
 ## 1. 参考项目架构速览与对标
 
-| 维度 | CubeSandbox | CocoonStack | Silo（当前现状） |
-|---|---|---|---|
-| **定位** | 面向 AI Agent 的集群级 MicroVM 沙箱平台（E2B 兼容） | 分层解耦的多仓库 MicroVM & Agent Sandbox 技术栈 | 强安全、强一致的单节点 MicroVM 沙箱引擎与控制面 |
-| **状态存储** | SQL + Redis（Cluster）+ 节点本地状态 | `cocoon` SQLite/JSON + 可选 PG + `memberlist` gossip / K8s L3 APIService | 单机独占 `0600` SQLite（`WriteTx` 单写者）+ Tombstone + `Reconciler` |
-| **虚拟化与镜像** | `containerd` + `CubeShim`（进程内链接 RustVMM）+ OCI 合成 ext4（`pmem0/1/2` + `virtio-blk`） | `cocoon` CLI（CH fork / Firecracker）+ 多层只读 EROFS + `cow.raw` | 同进程 `internal/host/ch`（CH fork）+ `go-erofs` 单 `fsmeta` lower + `upper.raw` |
-| **客体代理** | 双层：`cube-agent`（vsock ttrpc）+ `envd`/`cube-envd`（49983） | 双层：`cocoon-agent`（:1024）+ `silkd`（:2048，exec/fs/tree/watch/git/lsp） | 单二进制 `sandbox-agent`：Control `2046` / Workload `2048` 走 AF_VSOCK |
-| **网络与出网** | 固定 IP + TC eBPF（`CubeVS`）+ TPROXY → OpenResty（`CubeEgress`） | 默认 `net=none` 走 vsock 2049/2050 代理；离线 Root CA + 节点 Intermediate CA | `none` / `proxy`（vsock 2049/2050 + MITM 注入）/ `direct`（原子 `inet engine_policy` nftables） |
-| **快照与存储** | 全量/增量/Soft-dirty + FS-only + TTL；v0.9 弃用 `CubeS3lvol` 转投 JuiceFS COW | CH fork COW 保页缓存 + KVM dirty logging `diff` 增量快照 + `archive` 冷归档 | 全量 `vm.snapshot` + `MAP_PRIVATE` COW 恢复 + `/proc/PID/maps` 强校验 |
+| 维度 | CubeSandbox | CocoonStack | Microsandbox | Silo（当前现状） |
+|---|---|---|---|---|
+| **定位** | 面向 AI Agent 的集群级 MicroVM 沙箱平台（E2B 兼容） | 分层解耦的多仓库 MicroVM & Agent Sandbox 技术栈 | Daemonless 本地优先 + 云端可嵌入 MicroVM 运行时（Linux/macOS/Windows） | 强安全、强一致的单节点 MicroVM 沙箱引擎与控制面 |
+| **状态存储** | SQL + Redis（Cluster）+ 节点本地状态 | `cocoon` SQLite/JSON + 可选 PG + `memberlist` gossip / K8s L3 APIService | 每 VM 独立 `msb` 进程 + 共享 SQLite 目录 + 文件锁 + 崩溃前滚 journal | 单机独占 `0600` SQLite（`WriteTx` 单写者）+ Tombstone + `Reconciler` |
+| **虚拟化与镜像** | `containerd` + `CubeShim`（进程内链接 RustVMM）+ OCI 合成 ext4（`pmem0/1/2` + `virtio-blk`） | `cocoon` CLI（CH fork / Firecracker）+ 多层只读 EROFS + `cow.raw` | 进程内 `msb_krun` + `libkrunfw`；逐层 EROFS + `fsmeta` 拼成单 VMDK（无 16 层上限）+ ext4/qcow2 滚转链 | 同进程 `internal/host/ch`（上游 CH `a02b114bd`）+ `go-erofs` 单 `fsmeta` lower + `upper.raw` |
+| **客体代理** | 双层：`cube-agent`（vsock ttrpc）+ `envd`/Rust 版 `cube-envd`（49983，cgroup v2 隔离） | 双层：`cocoon-agent`（:1024）+ `silkd`（:2048，exec/fs/tree/watch/git/lsp） | 单静态 Rust `agentd`（默认 PID 1，可选 handoff `systemd`），双端口 `virtio-console` + 按 Exec 信用流控 | 单二进制 `sandbox-agent`：Control `2046` / Workload `2048` 走 AF_VSOCK |
+| **网络与出网** | 固定 IP + TC eBPF（`CubeVS`）+ TPROXY → OpenResty（`CubeEgress`） | 默认 `net=none` 走 vsock 2049/2050 代理；离线 Root CA + 节点 Intermediate CA | 进程内 `smoltcp` + Tokio TCP/UDP/TLS/DNS 中继；HTTP/1.1+HTTP/2+WS MITM + 编码防外泄与 `BlockAndTerminate` | `none` / `proxy`（vsock 2049/2050 + MITM 注入）/ `direct`（原子 `inet engine_policy` nftables） |
+| **快照与存储** | 全量/`SparseFull`/`PagemapAnon`/Soft-dirty + FS-only（`FIFREEZE`）+ TTL；v0.9 弃用 `CubeS3lvol`，转向 JuiceFS COW 与自研 `Cubestor` 混合块存储 | CH fork COW 保页缓存 + KVM dirty logging `diff` 增量快照 + `archive` 冷归档 | cgroup v2 `WorkloadLatch` 冻结 + 同代次捕获 + VMGenID/时钟确认后再解冻；内容寻址 `MemoryManifest` + `memfd` 本地热分叉 + `.msb` 增量归档 | 全量 `vm.snapshot` + `MAP_PRIVATE` COW 恢复 + `/proc/PID/maps` 强校验 |
 
 ### Silo 必须保留的核心优势（演进底线）
 
@@ -32,25 +32,34 @@
 | **P0** | 2.2 | Egress MITM PKI 持久化与重启接管连续性 | CocoonStack 对标 |
 | **P0** | 2.3 | Preview 签名密钥持久化（防重启全量失效） | Silo 代码自审 |
 | **P0** | 2.4 | 出网审计日志保留/清理策略（防写满磁盘致 503） | Silo 代码自审 |
-| **P0** | 2.5 | 升级 Cloud Hypervisor Fork 与增量 / 脏页快照 | CocoonStack & CubeSandbox |
+| **P0** | 2.5 | Cloud Hypervisor 快照复用校验、页缓存优化与上游跟进（不依赖第三方 fork，保留自研/自管 vendor 补丁选项） | Silo 代码自审 / 上游 CH |
 | **P1** | 2.6 | 批量 `Fork`（1–32 分支）并发启动与激活 | Silo 代码自审 |
-| **P1** | 2.7 | FS-only 快照与快照 TTL 自动回收 | CubeSandbox |
-| **P1** | 2.8 | 网络与磁盘 QoS 精细化（`virtio-net` / 按规格与租户 / proxy 限速） | CubeSandbox |
+| **P1** | 2.7 | FS-only 快照（`FIFREEZE`/`FITHAW`）与快照 TTL 自动回收 | CubeSandbox & Microsandbox |
+| **P1** | 2.8 | 网络与磁盘 QoS 精细化（`virtio-net` / 按规格与租户 / proxy 限速与连接准入计数） | CubeSandbox & Microsandbox |
 | **P1** | 2.10 | `quarantined` 隔离对象管理面处置闭环（防宿主配额泄漏） | Silo 代码自审 |
-| **P1** | 2.11 | 网关穿透与预览增强（Workload WebSocket 封装 & Preview 子域名模式） | Silo 代码自审 |
-| **P1** | 2.12 | Egress 协议能力补齐（MITM WebSocket / 连接复用评估 / Direct 内网豁免与 IPv6） | Silo 代码自审 |
+| **P1** | 2.11 | 网关穿透与预览增强（Workload WebSocket、Preview 子域名、`maskRequestHost` 与防伪造头边界） | Silo 代码自审 / CubeSandbox & Microsandbox |
+| **P1** | 2.12 | Egress 协议能力补齐（MITM HTTP/2 & WebSocket 验真、QUIC 防绕过、DNS 纵深与 Direct 热更新 RST） | Silo 代码自审 / Microsandbox & CubeSandbox |
+| **P1** | 2.24 | 恢复/分叉前的工作负载冻结屏障（Workload Freeze/Thaw）与后恢复一致性补丁 | Microsandbox & CubeSandbox |
+| **P1** | 2.25 | Workload 多路复用按 Exec 信用流控与 Stalled-Guest 接纳闸门 | Microsandbox |
+| **P1** | 2.26 | 凭据防外泄深度加固（编码变体检测、`BlockAndTerminate`、zeroize）与 Agent 友好拒绝响应 | Microsandbox |
 | **P2** | 2.9 | Warm Pool 在线动态调参与并发补池 | CocoonStack |
-| **P2** | 2.13 | OCI 镜像导入能力扩展（`zstd`、突破 16 层、内置 Registry Pull、并发导入） | Silo 代码自审 |
-| **P2** | 2.14 | 受管独立持久化数据卷（Managed / Dataset Volumes） | CubeSandbox & CocoonStack |
-| **P2** | 2.15 | 内存回收（`virtio-balloon`）与可写盘空间回收（DISCARD / `fstrim`） | Silo 代码自审 / CocoonStack |
-| **P2** | 2.16 | 可观测性（`/metrics`）、有界控制台日志与生命周期 Webhook | CubeSandbox & CocoonStack |
-| **P2** | 2.17 | 安全运维治理（Token/TLS 热轮换、API 限流、SQLite 长期维护） | Silo 代码自审 |
-| **P2** | 2.18 | 快照冷归档（Archive）与跨机导入导出 | CocoonStack |
-| **P2** | 2.19 | 单模板动态规格扩容（低优先 / 有条件） | CubeSandbox |
-| **P3** | 2.20 | Guest 轻量无 `systemd` 直启模式与进程/会话边界加固 | Silo 代码自审 |
-| **P3** | 2.21 | Guest Workload 协议增量原语（tar-stream `tree_*`、`fs_watch`、restart policy） | CocoonStack & CubeSandbox |
-| **P3** | 2.22 | 多语言 SDK、MCP Server 与外围薄 E2B 兼容层 | CocoonStack & CubeSandbox |
+| **P2** | 2.13 | OCI 镜像导入能力扩展（`zstd`、单设备拼接突破 16 层、内置 Registry Pull、按层锁并发导入） | Silo 代码自审 / Microsandbox |
+| **P2** | 2.14 | 受管独立持久化数据卷（Owned/Named/单文件卷、Fail-Closed 卸载与 `openat2`/`xattr` 隔离） | CubeSandbox & CocoonStack & Microsandbox |
+| **P2** | 2.15 | 内存回收（`virtio-balloon` + `damon_reclaim`）与可写盘空间回收（DISCARD / `fstrim`） | Silo 代码自审 / CocoonStack & CubeSandbox |
+| **P2** | 2.16 | 可观测性（双视角 `/metrics` + Epoch、租户级指标）、有界控制台日志与 SSRF 安全 Webhook | CubeSandbox & CocoonStack & Microsandbox |
+| **P2** | 2.17 | 安全运维治理（Token/TLS 热轮换、读写分离 API 限流、SQLite 维护与分批安全清理） | Silo 代码自审 / CubeSandbox |
+| **P2** | 2.18 | 快照冷归档（Archive）、增量 `--since` 归档包与跨机导入导出 | CocoonStack & Microsandbox |
+| **P2** | 2.19 | 单模板动态规格扩容（低优先 / 有条件，含 ACPI 槽位与收敛屏障约束） | CubeSandbox & Microsandbox |
+| **P2** | 2.27 | 生命周期语义增强：持续活跃保活、`idle_timeout`/`max_duration` 拆分、`Draining` 态与 `paused` 配额释放 | CubeSandbox & Microsandbox |
+| **P2** | 2.28 | 组件能力声明、冻结前非破坏性预检与变更 Dry-Run 规划器 | CubeSandbox & Microsandbox |
+| **P2** | 2.29 | 结构化崩溃归因、脏盘 `e2fsck` 修复、主动健康探针与模板钩子 | CubeSandbox |
+| **P2** | 2.30 | Sandbox 元数据过滤分页与 Checkpoint/模板稳定别名（Aliases） | CubeSandbox |
+| **P2** | 2.31 | 在线 Root Disk 扩容、宿主全局写回预算与 NUMA 拓扑放置/预热池 | Microsandbox & CubeSandbox |
+| **P3** | 2.20 | Guest 轻量无 `systemd` 直启模式（`agent` PID 1 + 可选 handoff）与进程/会话边界加固 | Silo 代码自审 / Microsandbox |
+| **P3** | 2.21 | Guest Workload 协议增量原语（`tree_*`、`fs_watch`、原始块通道、分片合并、detach stdin、宿主终结 SSH/SFTP） | CocoonStack & CubeSandbox & Microsandbox |
+| **P3** | 2.22 | 多语言 SDK（共享无语言协议包与跨语言 golden fixtures）、MCP Server 与外围薄 E2B 兼容层 | CocoonStack & CubeSandbox & Microsandbox |
 | **P3** | 2.23 | 未来多节点扩展路径（`memberlist` Mesh / K8s L3 APIService） | CocoonStack |
+| **P3** | 2.32 | 客体纵深防御：受限安全档（`Restricted`）与基线/按 Exec `RLIMIT`s | Microsandbox |
 
 ---
 
@@ -88,15 +97,30 @@
   - *临时约束*：当前必须依赖宿主机外部运维脚本/cron 手动采集并清理历史归档文件。
 - **强化方案**：增加可配置的最大归档份数 / 最大总占用字节数策略，或提供受控的管理面归档回收/对接外部日志采集后的确认清理机制。
 
-#### 2.5 升级 Cloud Hypervisor Fork 与增量 / 脏页快照
-- **现状定位**：[deploy/host/cloud-hypervisor-revision](deploy/host/cloud-hypervisor-revision) 与 [internal/host/ch/cloudhypervisor_linux.go](internal/host/ch/cloudhypervisor_linux.go#L28) 当前锁在 `a02b114bd`；[internal/sandbox/capture.go](internal/sandbox/capture.go) + [internal/host/ch/cloudhypervisor_execution_linux.go](internal/host/ch/cloudhypervisor_execution_linux.go#L336) + [internal/host/storage/capture_linux.go](internal/host/storage/capture_linux.go#L269) 每次 `vm.snapshot` 均为全量写出与全量哈希。
-- **当前影响 / Workaround**：高频 `checkpoint` / `pause` / `fork` 的冻结窗口与磁盘写放大均与整机 RAM 成正比；并发 COW 恢复存在大 folio 预读放大。
-- **强化方案**（参考 CocoonStack CH fork & CubeSandbox Soft-dirty）：
-  - 评估并同步 CocoonStack CH fork 中的关键补丁（更新 build receipt 与 compatibility ID）：
-    1. 移除 COW 恢复映射的 `MADV_HUGEPAGE`（`b70cb1515`，并发克隆恢复 p50 显著下降）；
-    2. 基于 KVM dirty logging 的 `diff` 增量快照序列（`f9080ab58`、`a550676a0`）；
-    3. COW 克隆再捕获保页缓存共享（`d5acf6684`）、`virtio-balloon` 释放页匿名重映射（`0b17a447d`）、`io_uring` `-EAGAIN` 重试（`e1a1f5fed`）。
-  - 在基底不变时利用 pagemap / soft-dirty 或 CH `diff` 仅写出脏页到 reflink 目标，继续保留现有 `/proc/PID/maps` COW 核验不变量。
+#### 2.5 Cloud Hypervisor 快照复用校验、页缓存优化与上游跟进（不依赖第三方 fork，保留自管 vendor 选项）
+- **现状定位**：[deploy/host/cloud-hypervisor-revision](deploy/host/cloud-hypervisor-revision)、[deploy/host/build-cloud-hypervisor.sh](deploy/host/build-cloud-hypervisor.sh#L15) 与 [internal/host/ch/cloudhypervisor_linux.go](internal/host/ch/cloudhypervisor_linux.go#L25-L28) 当前直接锁定**上游 `cloud-hypervisor/cloud-hypervisor`** 的 `a02b114bd`；[internal/sandbox/capture.go](internal/sandbox/capture.go#L190) 在暂停窗口外对产物执行 `storage.HashTree` 全量校验。
+- **架构约束**：**不采用 CocoonStack 或 CubeSandbox 的第三方 CH fork**，避免绑定外部 fork 的发版节奏与供应链风险；默认优先跟进上游 `cloud-hypervisor` 主线，**但不排除未来由 Silo 自行 vendor 上游源码并维护极小、自控的补丁集**（若关键收益项上游合入过慢，按独立 patch 队列 + build receipt + compatibility ID 自主管控）。
+- **两家 CH Fork 实际新增内容速览（明确不切 fork 时有意延后/观察上游合入的能力清单）**：
+  - **CocoonStack CH Fork**（基于上游主线打的 9 个轻量精准补丁，部分已提交上游 PR）：
+    1. **COW 恢复去掉 `MADV_HUGEPAGE`**（`b70cb1515`）：避免大 folio（~4 MiB）预读放大，16 路并发克隆恢复 p50 由 47.8 ms 降至 8.9 ms（随机读多负载约慢 3.5%）；
+    2. **COW 再快照保留页缓存共享**（`d5acf6684`，上游 PR #9115）：引入 `guest_memory_delta`，使 COW 恢复 VM 再捕获/再恢复后仍共享底层页缓存；
+    3. **KVM dirty logging `diff` 增量快照序列**（`f9080ab58`、`6f4ca3ba8`、`a550676a0`）：支持连续序列增量导出与 `vm.end-snapshot-series`，并拒绝无法观测设备写入的场景；
+    4. **`virtio-balloon` 释放页匿名重映射**（`0b17a447d`）：将 balloon 归还的 COW 文件页重映射为 `MADV_NOHUGEPAGE` 匿名页，防写复用按 2 MiB 膨胀；
+    5. **稳定性与跨机兼容**：`io_uring` `-EAGAIN` 重试（`e1a1f5fed`）、CPUID `0x8000_0021.EAX` 忽略 `VERW_CLEAR` 以支持同型号不同微码版本跨机恢复（`01b35b674`）、允许 Guest OS 分配 PCI BAR 地址（`269588a20`，上游 PR #9529）。
+  - **CubeSandbox CH Fork（`CubeHypervisor`，深度内嵌改造）**：
+    1. **无 KVM dirty-log 内存快照引擎**：`SparseFull`（`2b7d3131`，`pagemap` + `SEEK_DATA` 跳过未映射页与 `≥64 KiB` 零块）、`PagemapAnon`（`d6d664e3`/`23d31267`，仅凭 `pagemap` `!PM_FILE` 判 COW 私有脏页，免 `CAP_SYS_ADMIN`、零运行期缺页开销、适配 ARM64 真实页大小）、`SoftDirty` 周期增量与自动降级（`62e0d56d`/`99c45658`），以及将旧 VM 清理移出 `pause` 关键路径（`4b9c5809`）；
+    2. **原生 `virtiofs` / `host-mount` 集成**：支持 host-mount 快照克隆（`b94139f1`）、预序列化加速（`2bd6e808`）、安全加固（`3b063e75`/`a34f0bcf`）与运行时 `virtiofs` 热插拔（`acd8f3bf`）；
+    3. **设备/恢复稳定性与 I/O 优化**：`virtio-balloon` `free_page_reporting`（`29193d10`）、`virtio-vsock` `EVENT_IDX`（`0fa21a74`）与恢复期旧 vsock 流 RST（`6f722953`）、`virtio-blk` 暂停期排空刷盘（`36432596`）与 `SEG_MAX`/`INDIRECT_DESC`（`593f84bf`）、`guest_reset_shutdown` 防 guest 复位挂死 shim（`6efef129`）、TAP TX `EIO` 丢帧不杀 VM（`3293bead`）、容忍被拒 MSR（`f83d9e66`）及 ARM64 跳过零值恢复 ioctl（`89a9c812`）；
+    4. **私有云耦合改造**：OpenCloudOS PVM 定制内核支持、`ivshmem`、Rust 进程内库链接封装（供 `CubeShim` 调用）。
+- **当前影响 / Workaround**：
+  1. 上游 `a02b114bd` 对 `CopyOnWrite` 恢复后的 VM 在同文件系统（XFS/btrfs）再捕获已自带 reflink + pagemap 脏页复用，但冷启动 VM 首次捕获或非 reflink 文件系统仍为全量写出，且当前缺少运行时观测确认 reflink 确实命中而未静默退化；
+  2. 封存阶段的 `storage.HashTree`（[internal/sandbox/capture.go](internal/sandbox/capture.go#L190)）会顺序读取整块 `memory-ranges`，在高密度高频 `pause`/`checkpoint` 场景下会冲刷宿主机页缓存；
+  3. COW 取消 `MADV_HUGEPAGE`、原生 `diff` 增量快照序列、`SparseFull` 等优化需等上游主线正式合入后方可升级消费。
+- **强化方案**（上游 CH 优先 + Silo 宿主侧优化 + 按需自管 vendor）：
+  - **上游优先 + 按需最小自管 vendor**：优先跟踪 `cloud-hypervisor/cloud-hypervisor` 正式合入的快照与 I/O 优化；若某项高收益改动（如取消 COW `MADV_HUGEPAGE`、`SparseFull`/`PagemapAnon`、`io_uring` `-EAGAIN` 重试、`guest_reset_shutdown`）在上游合入滞后且成为 Silo 实测瓶颈，可由 Silo 自行 vendor 上游源码并施加可审计的最小补丁集，同步更新 build receipt 与 compatibility ID；
+  - **吃满并可观测上游已有 COW + Reflink 复用**：在部署校验与 `silo --mode doctor` / 捕获指标中核验 `vms/` 与 `snapshots/` 同处支持 reflink（XFS/btrfs）的文件系统，观测捕获后实际独占块占比，避免静默退化为全量拷贝；
+  - **宿主侧捕获期页缓存优化**：对封存期全量 `HashTree` 评估稀疏区间感知或校验后通过 `posix_fadvise(POSIX_FADV_DONTNEED)` 释放冷快照页缓存，降低高频捕获对宿主机页缓存的挤压；配合 **2.24** 做好捕获顺序与冻结/解冻屏障，继续保留现有 `/proc/PID/maps` COW 核验不变量；
+  - **按需跟踪上游 `ondemand`（userfaultfd）与 `offload_daemon`**：供远期 **2.18** 冷归档/远程唤醒评估（当前上游限制 `shared=on` 且不支持 `net_fds`，暂不替代本地 `CopyOnWrite` 主路径）。
 
 ---
 
@@ -111,16 +135,18 @@
 - **现状定位**：当前所有 checkpoint 都强绑定内存状态、固定 `Shape` 与 CH 兼容性 ID；`snapshots` 表无过期字段，仅靠人工取消发布或无引用 GC 清理。
 - **当前影响 / Workaround**：无法跨 `Shape` 变更规格重启，升级内核/CH 后旧 checkpoint 难以复用；实验性快照容易长期堆积。
   - *临时约束*：跨规格或升级后需手工导出工作区文件并重新冷启动。
-- **强化方案**（参考 CubeSandbox）：
+- **强化方案**（参考 CubeSandbox & Microsandbox）：
   - 新增 `mode=fs-only` 快照（仅持久化 `disk.raw`，不抓内存，恢复时冷启动），低成本支持长期保留工作区、**跨规格切换**与 CH/内核升级复用；
-  - 为 published checkpoint 增加可选 `ttl_seconds` / `expires_at`，复用 [internal/gc](internal/gc) 与 `SnapshotPins` / `backing_snapshot_id` 引用保护自动回收。
+  - **强一致冻结而非仅 `sync`**：`sync` 会残留非空 ext4 journal（仅崩溃一致），捕获 `fs-only`（或需可冷启提取的盘）时须由 `sandbox-agent` 对可写挂载执行 `FIFREEZE`（校验 `/proc/self/mountinfo` 与 `fstat.st_dev` 一致、拒绝冻结 `/`、仅允许 `ext4`、单次限一个冻结挂载），待宿主 reflink/拷贝完成后幂等 `FITHAW`（`EINVAL` 视为已解冻）；同时支持 `GuestFlush` 策略（`auto` / `required` / `skip`）区分崩溃一致全量抓取与可冷启刷盘语义；
+  - **显式拒绝矩阵与防回卷**：`rollback` 必须拒绝 `fs-only` 快照，挂载可写外部卷时必须拒绝 `fs-only`，跨节点迁移仅信任带 quiesced/frozen 标记的盘快照；可选引入 Snapshot Group 单调 `head`（防止兄弟快照或乱序导入静默回卷）；
+  - 为 published checkpoint 增加可选 `ttl_seconds` / `expires_at`，复用 [internal/gc](internal/gc) 与 `SnapshotPins` / `backing_snapshot_id` 引用保护自动回收，并提供卡死预约的受控 fence 清理入口避免永久阻塞 GC。
 
 #### 2.8 网络与磁盘 QoS 精细化（防多租户 Noisy Neighbor）
 - **现状定位**：[internal/host/ch/disks.go](internal/host/ch/disks.go#L14-L43) 已有 `virtio-blk` 令牌桶，但仅支持 daemon 级默认值；[internal/host/ch/client.go](internal/host/ch/client.go#L104-L112) 的 `netConfig` 尚未接入 CH 的 `rate_limiter_config`；`egress` proxy 目前主要限制并发连接数，缺少带宽/吞吐限流。
-- **强化方案**（参考 CubeSandbox）：
+- **强化方案**（参考 CubeSandbox & Microsandbox）：
   - 在 `netConfig` 补充 `rate_limiter_config`（带宽 + PPS 令牌桶）；
   - 将磁盘与网络 QoS 配置提升到 `Shape` 或租户配额策略中，支持按规格/租户差异化限流；
-  - 为 `egress` proxy 增加每 sandbox / 每租户吞吐限速。
+  - 为 `egress` proxy 增加每 sandbox / 每租户吞吐限速、较深 TCP accept 队列（如 `1024` 应对反向代理突发）以及连接/会话准入拒绝计数指标（`inbound_tcp.rejected` / `outbound_tcp.rejected`），并配合 **2.31** 的宿主全局写回预算避免多 VM 挤爆页缓存。
 
 #### 2.10 `quarantined` 隔离对象缺少管理面处置闭环（宿主配额泄漏风险）
 - **现状定位**：[internal/sandbox/reconcile.go](internal/sandbox/reconcile.go#L76-L145)、[internal/sandbox/lifecycle.go](internal/sandbox/lifecycle.go#L602-L637)、[internal/api/management.go](internal/api/management.go)。
@@ -132,19 +158,59 @@
 - **现状定位**：[internal/api/data.go](internal/api/data.go#L37-L50)（`connectSandbox`）与 [internal/api/data.go](internal/api/data.go#L166-L237)（`preview`）。
 - **当前影响 / Workaround**：
   1. `GET /v1/sandboxes/:id/connect` 强制 `r.ProtoMajor == 1` + 自定义 `Upgrade: sandbox-v1` + `Hijack`，穿过标准 L7 反向代理（Nginx/Envoy/ALB/Cloudflare HTTP/2）时容易被拦截；
-  2. Preview 仅支持路径前缀 `/preview/<cap>/`，且硬编码剥离 `Cookie`/`Set-Cookie`/`Authorization` 并设 `ResponseHeaderTimeout: 30s`，导致 Vite/Next.js（根绝对路径 `/assets/...`）、Jupyter/code-server（依赖 Cookie/WebSocket）和 SSE 应用难以正常预览。
-  - *临时约束*：当前 `connect` 需直连 Silo 或专用 TCP/HTTP1.1 透传入口；Preview 仅适用于无状态、支持相对路径的简单 HTTP 服务。
-- **强化方案**：
+  2. Preview 仅支持路径前缀 `/preview/<cap>/`，且硬编码剥离 `Cookie`/`Set-Cookie`/`Authorization` 并设 `ResponseHeaderTimeout: 30s`，缺少上游 `Host` 重写，导致 Vite/Next.js/Django（根绝对路径 `/assets/...` 与 `Host` 白名单校验）、Jupyter/code-server（依赖 Cookie/WebSocket）和 SSE 应用难以正常预览。
+  - *临时约束*：当前 `connect` 需直连 Silo 或专用 TCP/HTTP1.1 透传入口；Preview 仅适用于无状态、支持相对路径且不校验 `Host` 的简单 HTTP 服务。
+- **强化方案**（参考 CubeSandbox & Microsandbox）：
   - 为 `sandbox-v1` 增加薄 **WebSocket binary 传输封装**（保留原 raw upgrade）；
-  - Preview 支持可选的**独立子域名 Host 路由模式**（`<cap>.preview.example.com`）与可配置的 WebSocket/SSE/Cookie 透传策略。
+  - Preview 支持可选的**独立子域名 Host 路由模式**（`<cap>.preview.example.com`）与可配置的 WebSocket/SSE/Cookie 透传策略；
+  - 支持 **`maskRequestHost`**（如路由后重写上游 `Host: localhost:${PORT}` 并附带 `X-Forwarded-Host`），解决开发服务器 `Host` 白名单拒绝问题；
+  - 建立反向代理头/Cookie 安全不变量：保留 `silo-*`/`x-silo-*` 头与 `__Host-silo_*` Cookie 双向剥离、覆写 `X-Forwarded-*`、剥离 guest 伪造的代理错误头（保证代理 404/429/502/503/504 语义无歧义），并可选支持 per-sandbox 固定入站访问 token（同时覆盖 HTTP/gRPC，不入日志且跨 pause/resume 保持不变）。
 
-#### 2.12 Egress 协议能力补齐（MITM WebSocket / 连接复用 / Direct 内网豁免与 IPv6）
+#### 2.12 Egress 协议能力补齐（MITM HTTP/2 & WebSocket / DNS 纵深 / Direct 热更新与 IPv6）
 - **现状定位**：[internal/egress/README.md](internal/egress/README.md#L67-L80)、[docs/network-policy.md](docs/network-policy.md#L13-L17)。
 - **当前影响 / Workaround**：
   1. `proxy` 模式 MITM 仅支持 HTTP/1.1 且强制拒绝 HTTP Upgrade（WebSocket）与 HTTP/2 / gRPC，导致 Agent 无法连 Realtime WebSocket API 或 gRPC 上游；
   2. `proxy` 模式完全禁用上游 keepalive 连接池，每次请求重做 DNS + TCP + TLS 握手，高频调用延迟偏高；绑定 secret 时彻底禁用 SOCKS5 且强制 `Accept-Encoding: identity` 拒绝压缩响应；
-  3. `direct` 模式仅支持 IPv4 静态 CIDR（最多 256 条），且缺少类似 `proxy` 模式管理员级的 `AllowPrivateCIDRs` 豁免出口。
-- **强化方案**：在保持 fail-closed 原则前提下，分阶段支持 MITM 隧道内 WebSocket 升级、按 host 隔离 SOCKS5 与带凭据 HTTP 规则、可选流式解压脱敏，以及管理员可控的 `direct` 私有 CIDR 豁免与 IPv6 双栈支持。
+  3. `direct` 模式仅支持 IPv4 静态 CIDR（最多 256 条），无端口/协议粒度、无管理员级 `AllowPrivateCIDRs` 豁免出口，策略变更时也缺少对失效存量连接的快速终止。
+- **强化方案**（参考 Microsandbox & CubeSandbox，坚持 fail-closed 原则）：
+  - **MITM 协议扩展与防绕过**：
+    - 支持 **HTTP/2 HPACK 有状态 MITM**（限制单头块 64 KiB / 并发 1024 流）与 **WebSocket `101` 验真升级**（严格校验请求 `Upgrade: websocket` 及上游 `Sec-WebSocket-Accept` SHA-1，防止恶意上游在未协商时强回 `101` 逃逸后续 L7 检查）；
+    - **QUIC / HTTP3 防绕过**：对受 L7 管控的目标强制拦截 UDP/443（`block_quic_on_intercept`），迫使客户端回退 TCP 进入 MITM 代理；
+    - 支持按 host 隔离 SOCKS5 与带凭据 HTTP 规则、按 host 隔离的自定义上游 CA（`ScopedUpstreamCaCert`）、可配置 NAT64 `/96` 前缀、平台级不可放宽底线策略（租户规则只能收窄）以及可选流式解压脱敏。
+  - **DNS 纵深防护**：拦截私网反向解析（`in-addr.arpa`/`ip6.arpa`）及 `.local`/mDNS（5353）/LLMNR（5355）/NetBIOS-NS（137）/DoQ；校验 DNS 全部分区（含 Authority/Additional/CNAME/SVCB/HTTPS/DNAME）；策略拒绝返回 `NXDOMAIN`（避免 stub resolver 重试卡顿），绑定表耗尽返回 `SERVFAIL`，并在 TLS SNI 阶段对过期 DNS 绑定做重验。
+  - **`direct` 模式强化**：支持 `port+proto` 粒度放行（且无端口 `deny` 覆盖全端口，防窄 `allow` 绕过宽 `deny`）、管理员可控私有 CIDR 豁免、IPv6 双栈、交由宿主路由表选路（兼容多网卡/VPN/WireGuard），以及策略热更新递增 `policy_version` 对不再放行的存量流清 conntrack 并回送 **TCP RST** 快速失败（替代静默黑洞超时）。
+
+#### 2.24 恢复/分叉前的工作负载冻结屏障（Workload Freeze/Thaw）与后恢复一致性补丁
+- **现状定位**：[internal/sandbox/capture.go](internal/sandbox/capture.go#L143-L179)、[guest/README.md](guest/README.md#L57)、[guest/agent/src/system.rs](guest/agent/src/system.rs#L14-L71)、[guest/agent/src/system.rs](guest/agent/src/system.rs#L165-L181)、[internal/host/ch/cloudhypervisor_execution_linux.go](internal/host/ch/cloudhypervisor_execution_linux.go#L154-L196)。
+- **当前影响 / Workaround**：
+  1. 当前捕获仅暂停 CH，恢复 `Unpause` 后客体内核与已有业务进程会同时恢复调度，早于 Control `2046` 的 `reseed`/`clock_sync`/`activate` 完成——在 `resume`/`fork` 瞬间，存量租户进程可能读到旧内核熵池、过期时钟或旧主机名；
+  2. `activate(reset_identity=true)` 更新了 `sethostname`、`/etc/machine-id` 和 `/etc/hostname`，但**未刷新 `/etc/hosts`**，导致客体内解析新 hostname 失败；
+  3. 仅在启动/恢复瞬间做一次 `clock_sync`，长驻 VM 缺少持续时钟漂移补偿；VMM 配置尚未显式约束异常 guest 触发的复位行为。
+  - *临时约束*：当前 golden 模板依赖 `prepare_template` 尽量保持无活跃业务请求，但带运行中后台进程的 `pause`/`fork` 仍存在恢复竞态窗口。
+- **强化方案**（参考 Microsandbox `WorkloadLatch` & CubeSandbox）：
+  - 在 guest 内将所有业务进程纳入独立 cgroup v2 子树（在 fork-to-exec 异步信号安全窗口经预打开 `cgroup.procs` FD 写入），捕获前执行带 `attempt_id` 的 cgroup freezer 冻结并排空输出截点；
+  - 恢复/分叉时先仅放开客体内核运行（业务 cgroup 维持冻结），待 **VM Generation ID（`add_vmfork_randomness`）确认处理 + `reseed` + 漂移 >100ms 的 `CLOCK_REALTIME` 校偏 + `activate`（含就地 truncate+write 刷新 `/etc/hosts` 保留 inode）** 全部完成后，再解冻业务 cgroup 并放行网络；
+  - 在 `sandbox-agent` 增加每 30s 采样 `/dev/ptp0`（`PTP_SYS_OFFSET`）做单次 ≤3ms 平滑校偏的后台任务，并在 CH 升级时评估开启 `guest_reset_shutdown` 防止异常 guest 复位导致 VMM 失控。
+
+#### 2.25 Workload 多路复用按 Exec 信用流控与 Stalled-Guest 接纳闸门
+- **现状定位**：[protocol/README.md](protocol/README.md#L35-L37)（每连接 16 并发 RPC、8 帧出站队列、8 块入站队列、30s 输出停滞与 60s 输入空闲直接断连）。
+- **当前影响 / Workaround**：多路复用同一条 Workload `2048` 连接时，单条不及时读取 stdout/stderr 或阻塞 stdin 的慢 exec 容易触发连接级队头阻塞或直接连带终止同连接上其他健康 RPC；同时宿主缺少按 exec 维度的端到端缓冲字节记账。
+- **强化方案**（参考 Microsandbox `EXEC_IO_SPEC`）：
+  - 引入**按 exec 粒度的端到端字节信用流控**（例如 stdin 64 KiB、stdout+stderr 合并 1 MiB 信用窗口），配合合并累计 ACK（`ExecStdinAck`/`ExecOutputAck`，每方向至多 1 条在途），且已退出进程在其保留输出被消费/关闭前继续持有槽位记账，防宿主与 agent 内存膨胀；
+  - 在共享通道上拆分**独立有界控制队列**，保证 `cancel`/信号/流控 ACK 在数据洪峰下仍能前进；
+  - 增加 **Stalled-Guest 接纳闸门**：当 guest 侧输入通道持续阻塞超过阈值（剔除 paused 时段）时，拒绝新客户端接入而不粗暴杀死存量会话，待阻塞排空后恢复。
+
+#### 2.26 凭据防外泄深度加固与 Agent 友好拒绝响应
+- **现状定位**：[internal/egress/secrets.go](internal/egress/secrets.go#L95-L120)、[internal/egress/README.md](internal/egress/README.md#L72-L80)。
+- **当前影响 / Workaround**：
+  1. `validatePlaceholders` 仅对 URL/Header 做原始子串检查，不检查 `PercentDecoded` / `JsonUnescaped` / `BasicAuthDecoded` 等编码变形及请求体中的占位符外泄试探；
+  2. 检测到越权使用占位符仅返回单次 `403`，缺少自动终止失陷沙箱的熔断动作；
+  3. 代理拒绝返回纯文本错误，Coding Agent 难以结构化识别“策略拒绝 vs 上游故障”；宿主内存中的 secret 真值为 Go `string` 无法显式清零。
+- **强化方案**（参考 Microsandbox）：
+  - 增加跨 chunk 滑窗的**编码占位符外泄检测**（`Raw` / `PercentDecoded` / `JsonUnescaped` / `BasicAuthDecoded`），覆盖非授权头与请求体试探；
+  - 为凭据策略增加分级违规动作 **`Block` / `BlockAndLog` / `BlockAndTerminate`**（发现外泄试探可立即吊销并终止失陷沙箱）；
+  - 代理策略拒绝返回面向 Agent 可读的结构化 JSON `403`（`{code: "network_policy_denied" | "secret_policy_denied", message, domain}`，可选定制提示语）；
+  - 宿主内存中的密钥材料改用可显式擦除的字节切片，在 `Revoke`/`Close` 时主动清零。
 
 ---
 
@@ -163,26 +229,36 @@
   2. **拒绝 `zstd` 压缩层**（现代 BuildKit/Docker 镜像越来越普遍）；
   3. **硬上限 16 层**（大量常规 Python/Node/AI 镜像超过 16 层，需外部预先 squash）；
   4. `image.Service.Import` 持有全局单把 `s.mu.Lock()`，多镜像导入完全串行。
-- **强化方案**：补齐 `zstd` 层解压支持；针对超过 16 层的镜像在导入阶段提供自动合并/分层打包选项；将全局导入锁细化为按 digest/layer 的键锁；按需增加受控的 Registry Pull 客户端（含私有仓库凭据接入）。
+- **强化方案**（参考 Microsandbox）：
+  - 补齐流式魔数检测的 `zstd` / `gzip` 层解压支持；
+  - **突破 16 层上限**：除导入期可选 squash 外，评估 Microsandbox 的 **EROFS chunk-indexed `fsmeta` + 单 VMDK（`twoGbMaxExtentFlat`）拼接**方案（或按需扁平 ext4 物化），在保留逐层 `diff_id` 去重缓存的前提下把全部只读层收敛为单块虚拟设备，彻底消除 16 设备 PCI 上限；
+  - 将全局导入锁细化为按 digest/layer 的文件键锁；按需增加受控的 Registry Pull 客户端（含私有仓库凭据接入）。
 
 #### 2.14 受管独立持久化数据卷（Managed / Dataset Volumes）
 - **现状定位**：目前只有随 sandbox 生灭的 `upper.raw`，缺少跨 sandbox 持久复用或只读共享的数据卷（代码仓缓存、依赖缓存、模型权重/数据集）。
-- **强化方案**（参考 CubeSandbox Volume 约束 & CocoonStack Dataset Volume）：
-  - 在单机内优先落地受管 Volume 资源（独立 DB 表 + 引用计数防误删 + 受控根目录路径校验），初期不引入复杂外部 CSI 插件生态；
-  - 只读共享卷采用只读 `virtio-blk` / EROFS，读写卷采用独占 `virtio-blk` 或受控 `virtiofsd`；
-  - **强一致性边界**：明确外部卷不在 VM 内存快照一致性范围内，挂载外部可写卷的实例显式禁止 `fork` / `checkpoint`。
+- **强化方案**（参考 CubeSandbox、CocoonStack & Microsandbox）：
+  - 在单机内优先落地受管 Volume 资源（独立 DB 表 + 跨沙箱引用计数，pause 扣减、resume 重挂、`refcount != 0` 删除返 `409` + 受控根目录路径校验），初期不引入复杂外部 CSI 插件生态；
+  - 区分三类卷语义：**Owned Volume**（随沙箱生灭、可纳入快照/分叉）、**Named Volume**（独立生命周期、多沙箱共享、禁快照）与**单文件只读绑定**（类似 `SingleFileFs`，仅暴露单 inode 不暴露父目录兄弟文件），动态后端凭据仅传 `cred_ref` 引用名而非明文密钥；
+  - 只读共享卷采用只读 `virtio-blk` / EROFS，读写卷采用独占 `virtio-blk` 或受控 `virtiofsd`（支持按需运行时 `virtiofs` 热插拔，frozen 态拒绝、RO 不可原地升 RW、失败回滚 PCI 设备；客体挂载按父先于子排序）；
+  - **Fail-Closed 宿主清理与 `virtiofs` 边界**：
+    - 绝不对包含挂载点的 staging 目录调用 `os.RemoveAll`，须通过 `mountinfo` 规范化路径核验 + `umount2(MNT_DETACH)` 确认零残留挂载后，仅允许自底向上 `rmdir` 空目录，遇非目录/符号链接立即中止，防误删宿主或共享卷数据；
+    - `virtiofs` 后端强制 `openat2(RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS)`、宿主侧只读强制与 `xattr` 白名单过滤（仅放行必要 `user.*`，屏蔽 ACL/SELinux/file caps）；
+  - **强一致性边界**：明确外部 Named 卷不在 VM 内存快照一致性范围内，挂载外部可写卷的实例显式禁止 `fork` / `checkpoint` / `fs-only`。
 
 #### 2.15 内存回收（`virtio-balloon`）与可写盘空间回收（DISCARD / `fstrim`）
 - **现状定位**：[internal/host/ch/cloudhypervisor_execution_linux.go](internal/host/ch/cloudhypervisor_execution_linux.go#L171-L202)、[internal/host/ch/disks.go](internal/host/ch/disks.go#L63-L70)。
 - **当前影响 / Workaround**：长驻沙箱释放的大块空闲内存无法主动返还宿主机；沙箱内构建再删除临时大文件后，稀疏 `upper.raw` 不会通过 discard/punch-hole 收缩，导致后续 `pause`/`checkpoint` 快照体积虚高。
-- **强化方案**：配合 CH fork 升级接入 `virtio-balloon`（含 free-page reporting / 匿名重映射补丁），并为 `upper.raw` 评估启用 `discard` 或在 `quiesce`/`capture` 前执行受控 `fstrim`。
+- **强化方案**（参考上游 CH & CubeSandbox）：基于上游 Cloud Hypervisor 已原生兼容 `CopyOnWrite` 的 `virtio-balloon`（默认 `size: 0, free_page_reporting: true`，利用 `MADV_DONTNEED` 释放私有副本页）接入内存回收，并评估按模板向 guest 内核按需注入 `damon_reclaim` 参数（带 cmdline 冲突校验与 x86_64 3 GiB PCI hole 边界约束）主动回收冷内存；为 `upper.raw` 评估启用 `discard` 或在 `quiesce`/`capture` 前执行受控 `fstrim`。
 
 #### 2.16 可观测性、有界控制台日志与生命周期事件
-- **现状定位**：已有 [internal/dataplane/audit.go](internal/dataplane/audit.go)（JSONL 出网审计）、`GET /v1/status`、`siloctl admin doctor`；[internal/host/ch/cloudhypervisor_linux.go](internal/host/ch/cloudhypervisor_linux.go#L64-L66) 默认 `ConsoleMode="Null"` 防写爆磁盘，但启动排障较盲；无标准指标暴露与事件推送。
-- **强化方案**（参考 CubeSandbox & CocoonStack）：
-  - **Prometheus `/metrics`**：暴露宿主机容量水位、cold/golden/warm 三层交付命中率与耗时直方图、capture/pause 耗时、COW 内存占比、每 VM cgroup CPU throttling / memory current、egress 放行/拒绝/注入计数、GC 清理量与 `quarantined` 计数；
-  - **有界 Guest 控制台日志**：实现按 VM 限额（如 1–4 MiB）的环形/轮转日志捕获器，兼顾磁盘安全边界与排障可见性；
-  - **轻量生命周期 Webhook / 事件流**：遵循“仅观察已提交状态、有界队列、幂等事件 ID、投递失败不回滚主业务”原则，上报 `on_expire=pause/kill`、透明唤醒与 `quarantined` 事件。
+- **现状定位**：已有 [internal/dataplane/audit.go](internal/dataplane/audit.go)（JSONL 出网审计）、`GET /v1/status`、`siloctl admin doctor`；[internal/host/ch/cloudhypervisor_linux.go](internal/host/ch/cloudhypervisor_linux.go#L64-L66) 默认 `ConsoleMode="Null"` 防写爆磁盘，但启动排障较盲；无标准指标暴露、租户级资源查询与事件推送。
+- **强化方案**（参考 CubeSandbox、CocoonStack & Microsandbox）：
+  - **双视角 Prometheus `/metrics` + Metrics Epoch**：
+    - 同时暴露宿主机视角（容量水位、三层交付命中率与耗时直方图、capture/pause 耗时、COW 占比、每 VM cgroup `host_resident`/CPU throttling、egress 放行/拒绝/注入与网络丢包/会话计数、GC 与 `quarantined` 计数）与客体视角（`memory.available`、`upper.used` vs `upper.host_allocated` 稀疏膨胀监控）；
+    - 在 create/clone/resume/rollback 时推进 `metrics_epoch` 并做首样本基线扣减（防模板构建历史污染与回滚 Counter 倒退），暂停/扩容期做新鲜度失效防下溢；后台采样与 scrape 解耦，限制 `/metrics` 最大并发抓取并控制标签基数（默认不含高基数 `run_id`/`pid`）；
+    - 面向租户/SDK 暴露单沙箱轻量资源统计接口（CPU/内存/可写盘用量）。
+  - **有界 Guest 控制台日志与追踪**：实现按 VM 限额（如 1–4 MiB）的环形/轮转 `hvc0` 日志捕获器；可选经 vsock 定期拉取 guest 有界（如 256 条）OTel span，免去 guest 直连采集器。
+  - **轻量生命周期 Webhook / 事件流**：遵循“仅观察已提交状态、有界队列、幂等事件 ID、投递失败不回滚主业务”原则，使用复合游标 `(cursor_ms, cursorSeq)` 防同毫秒漏事件，并对 Webhook 投递实施**严格 SSRF 防护**（禁私网/元数据/混合 DNS 结果、拨号钉死已检 IP、禁重定向与环境代理、响应体 8 KiB 上限）与标准 HMAC 签名。
 
 #### 2.17 安全运维治理：Token / TLS 热轮换、API 限流与 SQLite 长期维护
 - **现状定位**：[cmd/silo/main.go](cmd/silo/main.go#L94-L104)、[cmd/silo/main.go](cmd/silo/main.go#L221-L227)、[internal/auth/authentication.go](internal/auth/authentication.go#L40-L67)、[internal/api/http.go](internal/api/http.go)、[internal/store/state_linux.go](internal/store/state_linux.go#L157-L160)。
@@ -190,18 +266,55 @@
   1. `root` token 与服务端 TLS 证书只在启动时加载，无热重载；租户仅存单个 `token_digest`，轮换瞬间会立即踢掉存量客户端；
   2. HTTP API 层无每租户/每 IP 速率限制与认证失败防爆破；重同步端点（`builds`/`fork`）耗时较长时无异步进度查询；
   3. SQLite WAL 缺少周期性 `PRAGMA wal_checkpoint(TRUNCATE)` 兜底，`terminated` 历史 sandbox 行无自动清理策略。
-- **强化方案**：支持 `SIGHUP` 热重载 TLS 证书与 admin token；租户支持双 token 过渡窗口；增加 API 入口分级限流；在维护周期加入有界 WAL checkpoint 与 `terminated` 记录 TTL 归档清理。
+- **强化方案**（参考 CubeSandbox）：支持 `SIGHUP` 热重载 TLS 证书与 admin token；租户支持双 token 过渡窗口；API 入口实施**读（GET/HEAD）/写（POST/PUT/PATCH/DELETE）分离令牌桶**，防止高频状态轮询饿死生命周期写操作；在维护周期加入有界 WAL checkpoint，并对 `terminated` 历史行采用**单次有上限分批（如 `max_per_pass=5000`、`batch=500`）+ `dry_run` + DELETE 谓词二次校验防复活竞态**的归档清理。
 
 #### 2.18 快照冷归档（Archive）与跨机导入导出
 - **现状定位**：`pause` 产生的 sleep snapshot 与 published checkpoint 均常驻本地磁盘。
-- **强化方案**（参考 CocoonStack `sandboxd archive` & `cocoon` 导出）：
+- **强化方案**（参考 CocoonStack `sandboxd archive` & Microsandbox `.msb`）：
   - 支持将冷快照分代上传至对象存储或共享存储，完成后原子切换 metadata 并释放本地磁盘空间，唤醒时拉回；
-  - 支持稀疏 PAX tar 格式的快照导入/导出，解决本地容量上限与跨机迁移，同时不破坏单机 SQLite 核心。
+  - 支持稀疏 PAX tar 与**增量 `--since` 归档包**（省略共有盘层与 RAM 块、支持无序批量导入）及稀疏感知 BLAKE3 Merkle 完整性校验，解决本地容量上限与跨机迁移，同时不破坏单机 SQLite 核心。
 
 #### 2.19 单模板动态规格扩容（低优先 / 有条件）
 - **现状定位**：[internal/host/ch/cloudhypervisor_execution_linux.go](internal/host/ch/cloudhypervisor_execution_linux.go#L172-L175) 固定 `BootVCPUs == MaxVCPUs`，[internal/host/storage/cow_linux.go](internal/host/storage/cow_linux.go#L86) 严格禁止 `HotplugSize` 与多 zone。
 - **当前 Workaround**：短期优先使用 **2.7 FS-only 快照** 满足跨规格需求，避免动摇静态单 zone 私有 COW 拓扑校验。
-- **强化方案**（参考 CubeSandbox）：仅当确有“同一热快照在线交付多档规格”需求时，再审慎引入受控 `max_vcpus` + ACPI 内存热插槽，并同步扩展 `ValidateCOWTopology`。
+- **强化方案**（参考 CubeSandbox 实测约束 & Microsandbox `ResizeTracker`）：仅当确有“同一热快照在线交付多档规格”需求时，再审慎引入受控 `max_vcpus` + ACPI 内存热插槽，同步扩展 `ValidateCOWTopology`，并明确以下工程约束：
+  - 仅限 `x86_64`（ARM64 显式拒绝）；CH 单 VM 硬上限 **8 个 ACPI 内存热插槽**（超限须经 `fs-only` 重置）；
+  - 严控 `max_vcpus` 上限（实测每多 1 个 possible vCPU 白耗 ~0.5 MiB guest `Percpu`/`Slab` 内存，对小规格沙箱影响显著）；内存扩容后首次快照必退化为全量/`SparseFull`；
+  - 引入类似 `ResizeTracker` 的异步收敛观测屏障（host + guest 双端确认），避免调用方把“请求已受理”误判为“客体规格已生效”。
+
+#### 2.27 生命周期语义增强：持续活跃保活、`idle_timeout`/`max_duration` 拆分、`Draining` 态与 `paused` 配额释放
+- **现状定位**：[types/types.go](types/types.go#L87-L90) 与 [internal/dataplane/admission.go](internal/dataplane/admission.go#L203) 的 `AutoRenew` 仅在连接/预览入场时续租一次，不随长连接/持续流量刷新；租约未拆分空闲超时与绝对寿命上限；无单沙箱 `Draining` 状态；`paused` 态占压宿主配额无弹性释放比例。
+- **强化方案**（参考 CubeSandbox & Microsandbox）：
+  - 支持可选的**流量/活跃度驱动空闲超时**（在预览入口/出口按 1s 合并刷新 `last_active`，或由活跃 exec/job 输出续活），同时明确分离 **`idle_timeout`**（不因健康检查 `ping` 重置，显式 `touch` 才续活）与硬上限 **`max_duration`**；
+  - 区分单调延长语义（剩余时间不足 `N` 秒才延后，绝不缩短更长 deadline）与显式覆写 deadline；
+  - 引入单沙箱 **`Draining`** 状态（拒绝新命令/连接，待在途任务结束后优雅 `pause`/`stop`）；
+  - 支持可配置的 **`paused_resource_release_ratio ∈ [0, 1]`** 按比例释放 `paused` 沙箱占用的 CPU/RAM 预算，唤醒时执行准入检查（宿主容量不足返回可重试 `409`）。
+
+#### 2.28 组件能力声明、冻结前非破坏性预检与变更 Dry-Run 规划器
+- **现状定位**：当前 `pause`/`checkpoint`/`configure` 直接进入冻结或围栏变更路径，缺少统一的构建期能力清单与冻结前只读预检，也没有变更前 `dry-run` 影响分类。
+- **强化方案**（参考 CubeSandbox & Microsandbox）：
+  - 随二进制/宿主运行时暴露静态只增不改语义的能力声明（`capabilities`），配合冻结前非破坏性预检（如 `CheckPauseAllowed` + 稳定错误码），在**不冻结 guest** 前提下提前拒绝不支持或存在阻塞资源的 `pause`/`fs-only`；
+  - 为沙箱配置变更增加 **Dry-Run 规划器**，将每个待改字段分类为 `live` / `next_start` / `requires_restart` / `unsupported`，混合不兼容补丁原子拒绝。
+
+#### 2.29 结构化崩溃归因、脏盘 `e2fsck` 修复、主动健康探针与模板钩子
+- **现状定位**：[types/types.go](types/types.go#L139) 仅有非结构化 `LastError` 字符串；尚无保留可写盘冷重启前的 ext4 修复、无主动健康探针与退避重启状态机。
+- **强化方案**（参考 CubeSandbox）：
+  - 将诊断归因与生命周期解耦，暴露结构化 **`error_reason`**（如 `Completed` / `OOMKilled` / `SandboxCrashed` / `PauseFailed`）与 **`restart_status`**（`Never`/`OnFailure`/`Always`、指数退避、`max_restarts` 与稳定运行自动清零）；
+  - 保留 `upper.raw` 触发冷重启前执行有界 **`e2fsck -fy`** 修复，不可修复时以明确错误转入 `GaveUp` 防止无限崩溃循环；
+  - 可选支持应用级 HTTP/TCP Liveness Probe 与模板级有界预算 `postStart`/`preStop` 钩子（持久化防重入标记，跳过 snapshot/resume 路径）。
+
+#### 2.30 Sandbox 元数据过滤分页与 Checkpoint/模板稳定别名（Aliases）
+- **现状定位**：[types/types.go](types/types.go#L118-L151) 中 `Sandbox` 缺少用户自定义 `metadata`/`labels` 字段，`GET /v1/sandboxes` 与 `GET /v1/checkpoints` 缺少条件过滤与游标分页；golden snapshot 仅靠不可变 ID 引用。
+- **强化方案**（参考 CubeSandbox）：
+  - 为 Sandbox/Checkpoint 增加有界 `metadata` 键值，`GET /v1/sandboxes` 支持按 `metadata` 键值、多 `state` 过滤与游标分页（`next_token`）；
+  - 增加指向已发布 Checkpoint/golden snapshot 的**可变稳定别名（Aliases）**（如 `python-runtime -> snap-xxx`），新构建验活后原子切换别名实现零停机蓝绿发布，不影响存量沙箱。
+
+#### 2.31 在线 Root Disk 扩容、宿主全局写回预算与 NUMA 拓扑放置/预热池
+- **现状定位**：`upper.raw` 大小在创建时按 `Shape.DiskMiB` 写死；多 VM 并发磁盘写缺少宿主全局页缓存写回节流；高密度多路服务器上 VMM 无 NUMA 亲和放置，高频 `Fork` 每次新建/销毁 netns/tap/cgroup。
+- **强化方案**（参考 Microsandbox & CubeSandbox）：
+  - **在线/离线 Root Disk 扩容**：由 `sandbox-init` 预钉挂载/设备 FD，在 `virtio-blk` 扩容后于 guest 内执行 `EXT4_IOC_RESIZE_FS`（配合 `BLKGETSIZE64` 收敛）实现免重启扩盘，避免 Agent 构建写满 `upper.raw` 中断任务；
+  - **宿主全局写回预算（`WritebackPressureGuard`）**：限制并发 VM 聚合脏页写回压力，协同失败时 fail-closed 降额，退出前 `fsync` 保留 FD 再释放预算；
+  - **NUMA 拓扑放置与资源预热池**：在多路宿主机支持 NUMA 亲和 CPU/内存放置（`Spread`/`Compact`/`StrictSingle`）与按 `numa<N>` 子树预热的 Cgroup/TAP 池，降低高并发 `Fork` 时的跨 NUMA 访存抖动与内核锁竞争。
 
 ---
 
@@ -212,25 +325,34 @@
 - **当前影响 / Workaround**：
   1. `sandbox-init` 硬编码最终 `exec /usr/lib/systemd/systemd --system`，提高了复用标准容器镜像（Alpine/Python/Node 官方镜像）的改造成本，也增加了冷启动时间；
   2. 子进程调用 `setsid()` 脱离进程组可逃逸单次 RPC 清理；持久 `session` 写死 `/bin/sh` 且依赖保留 `fd 3`。
-- **强化方案**：支持可选的轻量直启模式（由 `sandbox-init`/`sandbox-agent` 直接承担 PID 1 与僵尸回收，`systemd` 改为按需开启）；评估客体内 per-RPC cgroup 或 `PR_SET_CHILD_SUBREAPER` 收口逃逸进程；支持 `session_create` 选择 shell（如 `/bin/bash`）。
+- **强化方案**（参考 Microsandbox）：
+  - 默认由 `sandbox-agent` 直接承担 PID 1 与僵尸回收（开箱即用标准 Alpine/Python/Node OCI 镜像），保留可选 pre-runtime `fork+exec` handoff 到 `systemd`（支持候选探测）；
+  - 进程管理采用 `(pid, generation)` 防止 PID 复用误杀信号，并采用分批 `waitpid(-1, WNOHANG)` 防止 fork-bomb 饿死主循环；
+  - 结合 **2.24** 的 cgroup v2 `cgroup.procs` FD 归组机制收口 `setsid()` 逃逸子进程；支持 `session_create` 选择 shell（如 `/bin/bash`）。
 
 #### 2.21 Guest Workload 协议增量原语
-- **现状定位**：[protocol/README.md](protocol/README.md) 已覆盖 `exec`、持久 `session`、PTY、基础 `fs_*` 与 `port_forward`。
-- **强化方案**（参考 CocoonStack `silkd` & CubeSandbox `cube-envd`）：
+- **现状定位**：[protocol/README.md](protocol/README.md) 已覆盖 `exec`（含 `detach=true`、1 MiB 环形缓冲、`proc_logs`/`proc_attach`）、持久 `session`、PTY、基础 `fs_*` 与 `port_forward`。
+- **强化方案**（参考 CocoonStack `silkd`、CubeSandbox `cube-envd` & Microsandbox）：
   - **流式目录树推送/拉取（tar-stream `tree_push` / `tree_pull`）**：替代上层拼装 `exec tar`，自带路径穿越边界与传输大小限制；
   - **文件变更监听（`fs_watch`）**：带 ready-ack，服务 Coding Agent 与热重载场景；
-  - **可选异常自动重启策略（restart policy）**。
+  - **大文件传输与分片原语**：为大文件/TCP 增加绕过 JSON 序列化的原始块通道（类似 `BulkRecord`），并支持预签名 Range 下载与原子分片合并（`files/compose`）；
+  - **后台任务增强**：为 `detach` 任务补齐持续流式 stdin（`StreamInput`/`CloseStdin` 半关闭，当前 Silo `detach=true` 会立即关闭 stdin）与 `tag` 选择，配合带租约的多客户端 `proc_attach`（自动重启策略归入 **2.29**）；
+  - **可选宿主终结的 SSH/SFTP 通道**：提供标准 `ssh`/`sftp`/`ProxyCommand` 体验而无需在 guest 内安装 `sshd`。
 
 #### 2.22 多语言 SDK、MCP Server 与外围薄 E2B 兼容层
 - **现状定位**：目前仅有 Go [sdk/](sdk/) 与 `siloctl`。
-- **强化方案**（参考 CocoonStack & CubeSandbox）：
-  - 基于现有 HTTP + `sandbox-v1` 帧协议补齐 **Python（优先纯 stdlib）与 TypeScript SDK**，共享 Go/Rust 跨语言 golden wire fixtures；
+- **强化方案**（参考 CocoonStack、CubeSandbox & Microsandbox）：
+  - 基于现有 HTTP + `sandbox-v1` 帧协议补齐 **Python（优先纯 stdlib）与 TypeScript SDK**，借鉴 Microsandbox 将协议类型、客户端 framing 与 schema 快照拆为语言无关共享包并建设跨语言 golden wire fixtures 自动化校验；
   - 提供 **MCP Server** 方便直接接入各类 Coding Agent；
   - 如有存量框架接入需求，在 Silo 外围提供薄 **E2B 兼容 HTTP 适配层**，保持 Silo 原生 API 简洁稳定。
 
 #### 2.23 未来多节点扩展路径（按需规划，不侵入单机核心）
 - **中小规模无中心 Mesh**（参考 CocoonStack `memberlist`）：在 Silo 外围通过 gossip 广播各节点热池与剩余容量，入口按归属节点重定向/转发，活跃 VM 状态仍由各节点本地 SQLite 独占管理。
 - **K8s 大规模集群**（参考 `sandbox-operator`）：采用 **L3 聚合 APIService** 模式，由聚合层 scatter-gather 各 Silo 节点库存，避免把每个活跃 Sandbox 写入 etcd。
+
+#### 2.32 客体纵深防御：受限安全档（`Restricted`）与基线/按 Exec `RLIMIT`s
+- **现状定位**：[protocol/README.md](protocol/README.md#L14) 已将 workload 命令降权至 UID/GID 1000 + `PR_SET_NO_NEW_PRIVS`，但未按安全档位裁减 capability bounding set 与挂载属性，也缺少 PID 1 基线及按 Exec 透传的 `RLIMIT` 约束。
+- **强化方案**（参考 Microsandbox）：提供可选 `SecurityProfile=restricted`（`PR_CAPBSET_DROP(CAP_SYS_ADMIN)`、用户挂载强制 `nosuid,nodev`），并支持 PID 1 基线与按 Exec 透传 `RLIMIT_CPU`/`NPROC`/`NOFILE`/`AS`/`FSIZE`/`MEMLOCK`，防止单条失控命令在 guest 内 fork bomb 或耗尽文件描述符。
 
 ---
 
@@ -299,6 +421,25 @@
   - 契约文档同步更新：[internal/egress/README.md](internal/egress/README.md)、[docs/silo-control.md](docs/silo-control.md)。
 - **测试与验证**：
   - [internal/limiter/limiter_test.go](internal/limiter/limiter_test.go)、[internal/dataplane/audit_test.go](internal/dataplane/audit_test.go)、[internal/egress/audit_limit_test.go](internal/egress/audit_limit_test.go) 与 [cmd/silo/config_test.go](cmd/silo/config_test.go) 覆盖令牌桶突增/补桶/封顶/倒退时钟/并发、份数上限淘汰、重启后编号单调性、启动/周期 `MaxAge` 淘汰且保底最新归档、symlink 归档拒绝、每 sandbox `deny` 限流隔离（不影响 `inject`/`allow` 及兄弟 sandbox）、脱敏后裁剪与配置多来源解析。
+
+### 2.5 Cloud Hypervisor 快照复用校验、页缓存优化与稀疏摘要（宿主侧已完成；上游 CH 持续跟进）
+
+- **规范化稀疏摘要（`sparse-sha256-v1`）与双前缀兼容校验**：
+  - 新增 [internal/fsutil/sparse_digest_linux.go](internal/fsutil/sparse_digest_linux.go) 实现单层流式 `DigestFileSparseV1` / `DigestFileSparseV1FD`（64 KiB 固定逻辑块 + `SEEK_DATA`/`SEEK_HOLE` O(1) 跳过空洞 + `isAllZero` 归零过滤实现文件系统布局无关等价性 + 显式 header/block/EOF 帧标记），并提供按前缀 fail-closed 分发的 `DigestFileBySchemeFD` / `VerifyFileDigest`（支持 `sha256:` 与 `sparse-sha256-v1:`，拒绝未知前缀）。
+  - [internal/host/storage/storage.go](internal/host/storage/storage.go) 新增 `HashSnapshotTree` 供 [internal/sandbox/capture.go](internal/sandbox/capture.go) 快照封存使用（EROFS 镜像继续走 `HashTree` 保持标准 `sha256:`）；`VerifyFiles` 与 [internal/host/storage/restore_linux.go](internal/host/storage/restore_linux.go) 的 `inspectRestoreFile` 改为在已打开 `O_NOFOLLOW` 描述符上按前缀分发校验，无需升级 `SnapshotManifest.Format` 即兼容存量快照。
+  - [internal/fsutil/fs_linux.go](internal/fsutil/fs_linux.go) 保持平铺 `DigestFile` / `DigestFileContext` 简洁实现，不重复维护两套稀疏扫描状态机。
+- **封存冷页释放、Reflink 退化透出与 FIEMAP 观测**：
+  - [internal/fsutil/fs_linux.go](internal/fsutil/fs_linux.go) 新增 `DropPageCache`（`POSIX_FADV_DONTNEED`）与 `CopyFileReflink`；[internal/host/storage/capture_publication_linux.go](internal/host/storage/capture_publication_linux.go) 在 `SealPublication` 的 `SyncTree`（`fsync`）之后对尚未发布的 `disk.raw` 与 `ch/memory-ranges` 释放冷页缓存，避免高频 `pause`/`checkpoint` 冲刷宿主机活跃 VM 页缓存。
+  - 新增 [internal/fsutil/extent_linux.go](internal/fsutil/extent_linux.go) 提供 `InspectFileExtents`（`fstat` `st_blocks` + Linux `FS_IOC_FIEMAP` 统计 `FIEMAP_EXTENT_SHARED` 共享/独占块与占比，不支持 FIEMAP 时优雅降级）、`ProbeReflink`（1-page 已分配块 `FICLONE` 实测）与 `ProbeHardlink`。
+  - [internal/host/storage/capture_linux.go](internal/host/storage/capture_linux.go) 新增 `MaterializeWithReport`，[internal/host/storage/restore_linux.go](internal/host/storage/restore_linux.go) 新增 `CopyFileReflink`；[internal/sandbox/capture.go](internal/sandbox/capture.go) 在移除临时 `rawDir` 后记录 `memory-ranges`/`disk.raw` 共享与独占块统计并在 reflink 退化时显式告警；[internal/sandbox/vm.go](internal/sandbox/vm.go) 与 [internal/sandbox/service.go](internal/sandbox/service.go) 通过 `cloneReflinkWarnOnce` 在克隆可写盘首次退化时发出告警。
+- **`doctor` 存储布局与 Reflink 预检、部署文档同步**：
+  - [cmd/silo/doctor.go](cmd/silo/doctor.go) 扩展 `checkStorage`：强制校验 `vms/` 与 `snapshots/` 位于同一文件系统/子卷并实测跨目录 `ProbeHardlink`，同时执行 `ProbeReflink` 报告 `reflink=supported` 或明确标注 `unsupported(degraded: ...)`。
+  - 同步更新 [deploy/host/README.md](deploy/host/README.md) 的存储前置要求与 `doctor` 检查说明（已支持 Btrfs subvolume，推荐 XFS `reflink=1`/Btrfs）。
+- **测试、Benchmark 与验证**：
+  - 新增 [internal/fsutil/fs_linux_test.go](internal/fsutil/fs_linux_test.go) 与 [internal/host/storage/capture_linux_test.go](internal/host/storage/capture_linux_test.go)，扩展 [cmd/silo/doctor_test.go](cmd/silo/doctor_test.go)，覆盖 FS 布局无关稀疏摘要等价性、边界防碰撞、双前缀兼容、未知前缀拒绝、`DropPageCache`、Btrfs 真实 `FICLONE` + `FIEMAP` 全共享/部分 COW 写占比及 `doctor` 布局探测。
+  - Btrfs + `i5-12400F` 实测 `BenchmarkDigestFile`（`sparse_sha256_v1` vs `flat_sha256`）：1 GiB 全空洞 `4.47 µs` vs `653 ms`（`146,135×`）、1 GiB / 16 MiB 数据 `11.1 ms` vs `678 ms`（`61.0×`）、512 MiB / 128 MiB 数据 `90.5 ms` vs `349 ms`（`3.85×`）、64 MiB 全稠密 `41.5 ms` vs `41.6 ms`（零回退）。
+  - 验证通过：`golangci-lint fmt ./...`、`go vet ./...`、`golangci-lint run ./...`（0 issues）、`TMPDIR=/tmp go test -race ./... -count=1`。
+- **后续保留项**：上游 `cloud-hypervisor` 主线（当前锁定 `a02b114bd`）的新特性（如取消 COW `MADV_HUGEPAGE`、PR #9115 `guest_memory_delta`、`diff` 增量快照等）继续按需跟踪或在实测瓶颈确认后引入最小自管 vendor 补丁集。
 
 ### 2.6 批量 `Fork`（1–32 分支）并发启动与激活（已完成）
 

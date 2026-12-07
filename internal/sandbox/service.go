@@ -9,6 +9,7 @@ import (
 	"maps"
 	"runtime"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/woxQAQ/silo/internal/auth"
@@ -62,31 +63,32 @@ type Options struct {
 // Service owns Silo's synchronous sandbox lifecycle, provisioning, builds,
 // forks, warm pool maintenance, startup adoption, and tombstone collection.
 type Service struct {
-	database       store.TransactionalDB
-	stateDir       string
-	credentials    *credential.Store
-	catalog        *Catalog
-	backend        hosttypes.Backend
-	guest          guest.Agent
-	egress         Egress
-	activations    *Activations
-	connections    ConnectionCloser
-	admissionGate  *syncutil.AdmissionGate
-	lifetime       *syncutil.Lifetime
-	lifecycleLocks *syncutil.KeyedLocks[string]
-	configLocks    *syncutil.KeyedLocks[string]
-	vmLocks        *syncutil.KeyedLocks[string]
-	idemLocks      *syncutil.ScopedLocks
-	pins           *SnapshotPins
-	forkSem        chan struct{}
-	caPEM          string
-	epoch          string
-	capacity       ProvisionCapacity
-	maxTTL         time.Duration
-	pausedTTL      time.Duration
-	maxWarm        int
-	warmTargets    []WarmTarget
-	faultHook      func(string) error
+	database             store.TransactionalDB
+	stateDir             string
+	credentials          *credential.Store
+	catalog              *Catalog
+	backend              hosttypes.Backend
+	guest                guest.Agent
+	egress               Egress
+	activations          *Activations
+	connections          ConnectionCloser
+	admissionGate        *syncutil.AdmissionGate
+	lifetime             *syncutil.Lifetime
+	lifecycleLocks       *syncutil.KeyedLocks[string]
+	configLocks          *syncutil.KeyedLocks[string]
+	vmLocks              *syncutil.KeyedLocks[string]
+	idemLocks            *syncutil.ScopedLocks
+	pins                 *SnapshotPins
+	forkSem              chan struct{}
+	caPEM                string
+	epoch                string
+	capacity             ProvisionCapacity
+	maxTTL               time.Duration
+	pausedTTL            time.Duration
+	maxWarm              int
+	warmTargets          []WarmTarget
+	faultHook            func(string) error
+	cloneReflinkWarnOnce sync.Once
 }
 
 func NewService(state store.Handle, dependencies Dependencies, options Options) *Service {

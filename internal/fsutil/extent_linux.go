@@ -1,0 +1,239 @@
+package fsutil
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"unsafe"
+
+	"golang.org/x/sys/unix"
+)
+
+const (
+	// Linux <linux/fiemap.h> ioctl and flags.
+	ioctlFIEMAP          = 0xC020660B // _IOWR('f', 11, struct fiemap)
+	fiemapFlagSync       = 0x00000001
+	fiemapExtentLast     = 0x00000001
+	fiemapExtentShared   = 0x00002000
+	fiemapExtentsPerCall = 256
+	fiemapMaxIterations  = 4096
+)
+
+type fiemapHeader struct {
+	Start         uint64
+	Length        uint64
+	Flags         uint32
+	MappedExtents uint32
+	ExtentCount   uint32
+	Reserved      uint32
+}
+
+type fiemapExtent struct {
+	Logical    uint64
+	Physical   uint64
+	Length     uint64
+	Reserved64 [2]uint64
+	Flags      uint32
+	Reserved32 [3]uint32
+}
+
+type fiemapBatch struct {
+	Header  fiemapHeader
+	Extents [fiemapExtentsPerCall]fiemapExtent
+}
+
+// FileExtentStats summarizes logical size, block allocation, and FIEMAP
+// shared vs. exclusive extent coverage for a regular file.
+type FileExtentStats struct {
+	LogicalBytes   int64 `json:"logical_bytes"`
+	AllocatedBytes int64 `json:"allocated_bytes"`
+	SharedBytes    int64 `json:"shared_bytes"`
+	ExclusiveBytes int64 `json:"exclusive_bytes"`
+	ExtentCount    int   `json:"extent_count"`
+	FIEMAPOK       bool  `json:"fiemap_ok"`
+}
+
+// ExclusiveRatio returns the fraction of mapped extent bytes that are exclusive
+// (not shared via reflink). Returns 0 when FIEMAP data is unavailable or empty.
+func (s FileExtentStats) ExclusiveRatio() float64 {
+	total := s.SharedBytes + s.ExclusiveBytes
+	if !s.FIEMAPOK || total <= 0 {
+		return 0
+	}
+	return float64(s.ExclusiveBytes) / float64(total)
+}
+
+// InspectFileExtents queries fstat(2) block allocation and Linux FS_IOC_FIEMAP
+// to distinguish shared (reflinked) from exclusive extents on a regular file.
+// When the filesystem does not support FIEMAP, FIEMAPOK is false and err is nil.
+func InspectFileExtents(path string) (FileExtentStats, error) {
+	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return FileExtentStats{}, err
+	}
+	defer func() {
+		_ = unix.Close(fd)
+	}()
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil {
+		return FileExtentStats{}, err
+	}
+	if st.Mode&unix.S_IFMT != unix.S_IFREG {
+		return FileExtentStats{}, fmt.Errorf("not a regular file: %s", path)
+	}
+	stats := FileExtentStats{
+		LogicalBytes:   st.Size,
+		AllocatedBytes: st.Blocks * 512,
+	}
+	if st.Size <= 0 {
+		stats.FIEMAPOK = true
+		return stats, nil
+	}
+
+	logicalSize := uint64(st.Size)
+	var batch fiemapBatch
+	var nextStart uint64
+
+	for iter := 0; iter < fiemapMaxIterations && nextStart < logicalSize; iter++ {
+		batch.Header = fiemapHeader{
+			Start:       nextStart,
+			Length:      logicalSize - nextStart,
+			Flags:       fiemapFlagSync,
+			ExtentCount: fiemapExtentsPerCall,
+		}
+		_, _, errno := unix.Syscall(
+			unix.SYS_IOCTL,
+			uintptr(fd),
+			uintptr(ioctlFIEMAP),
+			uintptr(unsafe.Pointer(&batch)),
+		)
+		if errno != 0 {
+			if errors.Is(errno, unix.EOPNOTSUPP) || errors.Is(errno, unix.ENOTTY) ||
+				errors.Is(errno, unix.EINVAL) || errors.Is(errno, unix.ENOSYS) {
+				stats.FIEMAPOK = false
+				return stats, nil
+			}
+			return FileExtentStats{}, errno
+		}
+		mapped := int(batch.Header.MappedExtents)
+		if mapped == 0 {
+			break
+		}
+		if mapped > fiemapExtentsPerCall {
+			mapped = fiemapExtentsPerCall
+		}
+		lastSeen := false
+		advanced := nextStart
+		for i := range mapped {
+			ext := batch.Extents[i]
+			if ext.Flags&fiemapExtentLast != 0 {
+				lastSeen = true
+			}
+			if ext.Length == 0 {
+				continue
+			}
+			extEnd := ext.Logical + ext.Length
+			if extEnd < ext.Logical {
+				extEnd = logicalSize
+			}
+			if extEnd > advanced {
+				advanced = extEnd
+			}
+			if ext.Logical >= logicalSize {
+				continue
+			}
+			clampedStart := max(ext.Logical, nextStart)
+			clampedEnd := min(extEnd, logicalSize)
+			if clampedEnd <= clampedStart {
+				continue
+			}
+			contrib := int64(clampedEnd - clampedStart)
+			if ext.Flags&fiemapExtentShared != 0 {
+				stats.SharedBytes += contrib
+			} else {
+				stats.ExclusiveBytes += contrib
+			}
+			stats.ExtentCount++
+		}
+		if lastSeen || advanced <= nextStart {
+			break
+		}
+		nextStart = advanced
+	}
+	stats.FIEMAPOK = true
+	return stats, nil
+}
+
+// ReflinkStatus classifies whether FICLONE works between two directories.
+type ReflinkStatus string
+
+const (
+	ReflinkSupported   ReflinkStatus = "supported"
+	ReflinkUnsupported ReflinkStatus = "unsupported"
+	ReflinkCrossDevice ReflinkStatus = "cross-device"
+)
+
+// ProbeReflink tests whether the kernel supports FICLONE from a temporary
+// allocated 1-page file in srcDir to a temporary file in dstDir.
+func ProbeReflink(srcDir, dstDir string) (ReflinkStatus, error) {
+	pageSize := os.Getpagesize()
+	src, err := os.CreateTemp(srcDir, ".silo-reflink-src-*")
+	if err != nil {
+		return "", err
+	}
+	srcName := src.Name()
+	defer func() {
+		_ = src.Close()
+		_ = os.Remove(srcName)
+	}()
+	if _, err := src.Write(bytes.Repeat([]byte{0x5a}, pageSize)); err != nil {
+		return "", err
+	}
+	if err := src.Sync(); err != nil {
+		return "", err
+	}
+	dst, err := os.CreateTemp(dstDir, ".silo-reflink-dst-*")
+	if err != nil {
+		return "", err
+	}
+	dstName := dst.Name()
+	defer func() {
+		_ = dst.Close()
+		_ = os.Remove(dstName)
+	}()
+	err = unix.IoctlFileClone(int(dst.Fd()), int(src.Fd()))
+	switch {
+	case err == nil:
+		return ReflinkSupported, nil
+	case errors.Is(err, unix.EXDEV):
+		return ReflinkCrossDevice, nil
+	case errors.Is(err, unix.EOPNOTSUPP), errors.Is(err, unix.EINVAL), errors.Is(err, unix.ENOSYS):
+		return ReflinkUnsupported, nil
+	default:
+		return "", err
+	}
+}
+
+// ProbeHardlink tests whether a POSIX hardlink can be created from a temporary
+// file in srcDir into dstDir, verifying they share a mount/filesystem boundary.
+func ProbeHardlink(srcDir, dstDir string) error {
+	src, err := os.CreateTemp(srcDir, ".silo-link-src-*")
+	if err != nil {
+		return err
+	}
+	srcName := src.Name()
+	if closeErr := src.Close(); closeErr != nil {
+		_ = os.Remove(srcName)
+		return closeErr
+	}
+	defer func() {
+		_ = os.Remove(srcName)
+	}()
+	dstName := filepath.Join(dstDir, ".silo-link-dst-"+filepath.Base(srcName))
+	if err := os.Link(srcName, dstName); err != nil {
+		return err
+	}
+	return os.Remove(dstName)
+}

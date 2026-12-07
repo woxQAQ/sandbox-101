@@ -167,7 +167,8 @@ func (s *Service) captureVM(ctx context.Context, params captureParams) (result c
 		return captureResult{}, err
 	}
 	diskDest := filepath.Join(boundary.Path, "publication", "disk.raw")
-	if err = fsutil.CopyFile(resource.Disk, diskDest, 0o600); err != nil {
+	diskReflinked, err := fsutil.CopyFileReflink(resource.Disk, diskDest, 0o600)
+	if err != nil {
 		cleanupFailed()
 		return captureResult{}, err
 	}
@@ -178,7 +179,8 @@ func (s *Service) captureVM(ctx context.Context, params captureParams) (result c
 		}
 	}
 
-	if err = boundary.Materialize(vm.Shape.MemoryMiB); err != nil {
+	matReport, err := boundary.MaterializeWithReport(vm.Shape.MemoryMiB)
+	if err != nil {
 		cleanupFailed()
 		return captureResult{}, err
 	}
@@ -187,7 +189,7 @@ func (s *Service) captureVM(ctx context.Context, params captureParams) (result c
 		cleanupFailed()
 		return captureResult{}, errs.Mark(err, ErrIncompatible, "sandbox.capture.validate_cow", slog.String("snapshot", snapID))
 	}
-	files, err := storage.HashTree(pubDir)
+	files, err := storage.HashSnapshotTree(pubDir)
 	if err != nil {
 		cleanupFailed()
 		return captureResult{}, err
@@ -245,7 +247,17 @@ func (s *Service) captureVM(ctx context.Context, params captureParams) (result c
 	}
 
 	// Best-effort removal of raw capture directory once snapshot is published.
+	// Remove rawDir before FIEMAP inspection so temporary raw CH artifacts do
+	// not inflate FIEMAP_EXTENT_SHARED counts on the published snapshot.
 	_ = storage.SafeRemoveTree(ctx, filepath.Join(s.stateDir, "vms"), rawDir)
+
+	logCaptureStorageStats(captureStorageReport{
+		snapshotID:      snapID,
+		vmID:            vm.ID,
+		snapDir:         snapDir,
+		diskReflinked:   diskReflinked,
+		memoryReflinked: matReport.MemoryReflinked(),
+	})
 
 	row, err := dbgen.New(s.database).GetSnapshot(ctx, snapID)
 	if err != nil {
@@ -308,6 +320,59 @@ func (s *Service) cleanupSnapshot(ctx context.Context, snap dbgen.Snapshot) (boo
 		return false, err
 	}
 	return true, nil
+}
+
+type captureStorageReport struct {
+	snapshotID      string
+	vmID            string
+	snapDir         string
+	diskReflinked   bool
+	memoryReflinked bool
+}
+
+func logCaptureStorageStats(report captureStorageReport) {
+	if !report.diskReflinked || !report.memoryReflinked {
+		slog.Warn(
+			"silo snapshot capture fell back from reflink to sparse copy",
+			"snapshot", report.snapshotID,
+			"vm", report.vmID,
+			"disk_reflinked", report.diskReflinked,
+			"memory_materialize_reflinked", report.memoryReflinked,
+		)
+	}
+	memStats, memErr := fsutil.InspectFileExtents(filepath.Join(report.snapDir, "ch", "memory-ranges"))
+	diskStats, diskErr := fsutil.InspectFileExtents(filepath.Join(report.snapDir, "disk.raw"))
+	attrs := []any{
+		"snapshot", report.snapshotID,
+		"vm", report.vmID,
+		"disk_reflinked", report.diskReflinked,
+		"memory_materialize_reflinked", report.memoryReflinked,
+	}
+	if memErr == nil {
+		attrs = append(attrs,
+			"memory_logical_bytes", memStats.LogicalBytes,
+			"memory_allocated_bytes", memStats.AllocatedBytes,
+			"memory_shared_bytes", memStats.SharedBytes,
+			"memory_exclusive_bytes", memStats.ExclusiveBytes,
+			"memory_exclusive_ratio", memStats.ExclusiveRatio(),
+			"memory_fiemap_ok", memStats.FIEMAPOK,
+		)
+	} else {
+		attrs = append(attrs, "memory_extent_error", memErr.Error())
+	}
+	if diskErr == nil {
+		attrs = append(attrs,
+			"disk_logical_bytes", diskStats.LogicalBytes,
+			"disk_allocated_bytes", diskStats.AllocatedBytes,
+			"disk_shared_bytes", diskStats.SharedBytes,
+			"disk_exclusive_bytes", diskStats.ExclusiveBytes,
+			"disk_exclusive_ratio", diskStats.ExclusiveRatio(),
+			"disk_fiemap_ok", diskStats.FIEMAPOK,
+		)
+	} else {
+		attrs = append(attrs, "disk_extent_error", diskErr.Error())
+	}
+	slog.Info("silo snapshot capture storage reuse", attrs...)
 }
 
 func snapshotDirBytes(root string) int64 {

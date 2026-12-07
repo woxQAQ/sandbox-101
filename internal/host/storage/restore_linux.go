@@ -1,11 +1,8 @@
 package storage
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -117,11 +114,10 @@ func inspectRestoreFile(path, want string, size int64, synchronize bool) (Restor
 	if !info.Mode().IsRegular() || info.Size() <= 0 || size >= 0 && info.Size() != size {
 		return RestoreFileProof{}, fmt.Errorf("candidate regular-file/size mismatch: %s", path)
 	}
-	hash := sha256.New()
-	if _, err = io.Copy(hash, file); err != nil {
+	got, err := fsutil.DigestFileBySchemeFD(file, want)
+	if err != nil {
 		return RestoreFileProof{}, err
 	}
-	got := "sha256:" + hex.EncodeToString(hash.Sum(nil))
 	if got != want {
 		return RestoreFileProof{}, fmt.Errorf("candidate checksum mismatch: %s", path)
 	}
@@ -297,19 +293,29 @@ func (boundary *RestoreBoundary) syncDirectories() error {
 // CopyFile creates a private pending copy, or the immutable RAM hardlink. Each
 // call has a separate control-plane checkpoint before the next physical effect.
 func (boundary *RestoreBoundary) CopyFile(name string) error {
+	_, err := boundary.CopyFileReflink(name)
+	return err
+}
+
+// CopyFileReflink behaves like CopyFile and reports whether a copied payload
+// used FICLONE reflink (or POSIX hardlink for immutable memory-ranges).
+func (boundary *RestoreBoundary) CopyFileReflink(name string) (bool, error) {
 	if _, exists := boundary.Materials.Files[name]; !exists {
-		return errors.New("unknown restore file")
+		return false, errors.New("unknown restore file")
 	}
 	destination := restorePath(boundary.Materials.Resource, name)
 	source := filepath.Join(boundary.source, captureFilePath(name))
 	if name == "memory-ranges" {
-		return os.Link(source, destination)
+		if err := os.Link(source, destination); err != nil {
+			return false, err
+		}
+		return true, nil
 	}
 	mode := os.FileMode(0o444)
 	if name == "disk.raw" {
 		mode = 0o600
 	}
-	return fsutil.CopyFile(source, destination+".pending", mode)
+	return fsutil.CopyFileReflink(source, destination+".pending", mode)
 }
 
 func (boundary *RestoreBoundary) PublishFile(name string) error {

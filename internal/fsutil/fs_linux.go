@@ -174,7 +174,7 @@ func DigestFile(path string) (string, error) {
 	if _, err = io.Copy(h, f); err != nil {
 		return "", err
 	}
-	return "sha256:" + hex.EncodeToString(h.Sum(nil)), nil
+	return DigestPrefixSHA256 + hex.EncodeToString(h.Sum(nil)), nil
 }
 
 type contextReader struct {
@@ -206,7 +206,32 @@ func DigestFileContext(ctx context.Context, path string) (string, error) {
 	}); err != nil {
 		return "", err
 	}
-	return "sha256:" + hex.EncodeToString(hash.Sum(nil)), nil
+	return DigestPrefixSHA256 + hex.EncodeToString(hash.Sum(nil)), nil
+}
+
+// DropPageCache advises the kernel to evict clean cached pages for a regular file
+// using POSIX_FADV_DONTNEED. Callers must fsync dirty data beforehand; unsupported
+// filesystems are ignored.
+func DropPageCache(path string) error {
+	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		_ = unix.Close(fd)
+	}()
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil {
+		return err
+	}
+	if st.Mode&unix.S_IFMT != unix.S_IFREG {
+		return fmt.Errorf("not a regular file: %s", path)
+	}
+	if err := unix.Fadvise(fd, 0, 0, unix.FADV_DONTNEED); err != nil &&
+		!errors.Is(err, unix.EINVAL) && !errors.Is(err, unix.ENOSYS) && !errors.Is(err, unix.EOPNOTSUPP) {
+		return err
+	}
+	return nil
 }
 
 // Regular verifies that path refers directly (no symlink) to a regular file.
@@ -225,9 +250,16 @@ func Regular(path string) error {
 // Its caller must keep the source stable until it returns. It deliberately does
 // not fsync: snapshot capture must resume the source before publication syncing.
 func CopyFile(src, dst string, mode os.FileMode) error {
+	_, err := CopyFileReflink(src, dst, mode)
+	return err
+}
+
+// CopyFileReflink behaves like CopyFile and additionally reports whether the
+// kernel FICLONE reflink succeeded rather than falling back to sparse copy.
+func CopyFileReflink(src, dst string, mode os.FileMode) (bool, error) {
 	fd, err := unix.Open(src, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 	if err != nil {
-		return err
+		return false, err
 	}
 	in := os.NewFile(uintptr(fd), src)
 	defer func() {
@@ -235,14 +267,14 @@ func CopyFile(src, dst string, mode os.FileMode) error {
 	}()
 	st, err := in.Stat()
 	if err != nil {
-		return err
+		return false, err
 	}
 	if !st.Mode().IsRegular() {
-		return fmt.Errorf("not a regular file: %s", src)
+		return false, fmt.Errorf("not a regular file: %s", src)
 	}
 	out, err := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_RDWR, mode)
 	if err != nil {
-		return err
+		return false, err
 	}
 	ok := false
 	defer func() {
@@ -251,19 +283,21 @@ func CopyFile(src, dst string, mode os.FileMode) error {
 			_ = os.Remove(dst)
 		}
 	}()
+	reflinked := true
 	if err = unix.IoctlFileClone(int(out.Fd()), int(in.Fd())); err != nil {
+		reflinked = false
 		if err = CopySparseFD(out, in, st.Size()); err != nil {
-			return err
+			return false, err
 		}
 	}
 	if err = out.Chmod(mode); err != nil {
-		return err
+		return false, err
 	}
 	if err = out.Close(); err != nil {
-		return err
+		return false, err
 	}
 	ok = true
-	return nil
+	return reflinked, nil
 }
 
 // CopySparseFD copies data extents from in to out, preserving sparse holes.

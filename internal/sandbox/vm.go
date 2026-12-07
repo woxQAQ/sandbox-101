@@ -258,8 +258,18 @@ func (s *Service) startClonedVM(ctx context.Context, vm VMRecord, snap dbgen.Sna
 		_ = boundary.Close()
 	}()
 	for _, name := range storage.RestoreFileNames() {
-		if err := boundary.CopyFile(name); err != nil {
+		reflinked, err := boundary.CopyFileReflink(name)
+		if err != nil {
 			return err
+		}
+		if name == "disk.raw" && !reflinked {
+			s.cloneReflinkWarnOnce.Do(func() {
+				slog.Warn(
+					"silo clone disk fell back from reflink to sparse copy; use XFS (reflink=1) or Btrfs for COW disk clones",
+					"vm", vm.ID,
+					"snapshot", snap.ID,
+				)
+			})
 		}
 		if name != "memory-ranges" {
 			if err := boundary.PublishFile(name); err != nil {

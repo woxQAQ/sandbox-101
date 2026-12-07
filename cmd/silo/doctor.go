@@ -13,6 +13,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/woxQAQ/silo/internal/application"
+	"github.com/woxQAQ/silo/internal/fsutil"
 	"github.com/woxQAQ/silo/internal/host/ch"
 	"github.com/woxQAQ/silo/internal/host/storage"
 )
@@ -113,7 +114,64 @@ func checkStorage(stateDir string) (string, error) {
 	if err := probeCOWMapping(probeDir); err != nil {
 		return "", fmt.Errorf("COW mapping verification in %s failed: %w", probeDir, err)
 	}
-	return fmt.Sprintf("path=%s fs_type=%#x cow_maps=verified", probeDir, fs.Type), nil
+	vmsDir, err := existingSubdirOrFallback(filepath.Join(absDir, "vms"), probeDir)
+	if err != nil {
+		return "", err
+	}
+	snapsDir, err := existingSubdirOrFallback(filepath.Join(absDir, "snapshots"), probeDir)
+	if err != nil {
+		return "", err
+	}
+	if err := verifySameFilesystem(vmsDir, snapsDir); err != nil {
+		return "", fmt.Errorf("vms and snapshots layout verification failed: %w", err)
+	}
+	reflinkStatus, err := fsutil.ProbeReflink(snapsDir, vmsDir)
+	if err != nil {
+		return "", fmt.Errorf("reflink probe between %s and %s failed: %w", snapsDir, vmsDir, err)
+	}
+	if reflinkStatus == fsutil.ReflinkCrossDevice {
+		return "", fmt.Errorf("vms (%s) and snapshots (%s) cannot share reflinks across filesystems", vmsDir, snapsDir)
+	}
+	reflinkDetail := string(reflinkStatus)
+	if reflinkStatus == fsutil.ReflinkUnsupported {
+		reflinkDetail = "unsupported(degraded: snapshots fall back to sparse copy; XFS reflink=1 or Btrfs recommended)"
+	}
+	return fmt.Sprintf("path=%s fs_type=%#x cow_maps=verified layout=same-fs reflink=%s", probeDir, fs.Type, reflinkDetail), nil
+}
+
+func existingSubdirOrFallback(path, fallback string) (string, error) {
+	info, err := os.Stat(path)
+	switch {
+	case err == nil:
+		if !info.IsDir() {
+			return "", fmt.Errorf("state subdirectory %s is not a directory", path)
+		}
+		return path, nil
+	case errors.Is(err, os.ErrNotExist):
+		return fallback, nil
+	default:
+		return "", err
+	}
+}
+
+func verifySameFilesystem(vmsDir, snapsDir string) error {
+	vmsInfo, err := os.Stat(vmsDir)
+	if err != nil {
+		return err
+	}
+	snapsInfo, err := os.Stat(snapsDir)
+	if err != nil {
+		return err
+	}
+	vmsDev := vmsInfo.Sys().(*syscall.Stat_t).Dev
+	snapsDev := snapsInfo.Sys().(*syscall.Stat_t).Dev
+	if vmsDev != snapsDev {
+		return fmt.Errorf("vms (%s, dev=%d) and snapshots (%s, dev=%d) reside on different filesystems or subvolumes", vmsDir, vmsDev, snapsDir, snapsDev)
+	}
+	if err := fsutil.ProbeHardlink(snapsDir, vmsDir); err != nil {
+		return fmt.Errorf("hardlink probe between %s and %s failed: %w", snapsDir, vmsDir, err)
+	}
+	return nil
 }
 
 func nearestExistingDir(path string) string {

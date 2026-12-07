@@ -163,43 +163,61 @@ func DelegateCapture(r hosttypes.Resource, dst string, uid, gid int) error {
 	return ch.Sync()
 }
 
+// MaterializeReport records whether each CH capture artifact was cloned via
+// kernel FICLONE reflink rather than falling back to sparse byte copy.
+type MaterializeReport struct {
+	Reflinked map[string]bool `json:"reflinked"`
+}
+
+// MemoryReflinked reports whether memory-ranges was materialized via FICLONE.
+func (r MaterializeReport) MemoryReflinked() bool {
+	return r.Reflinked["memory-ranges"]
+}
+
 // Materialize reads only the fixed CH topology and bounded regular file
 // descriptors. Each destination is a fresh inode; an old writer fd cannot reach it.
 func (c *CaptureBoundary) Materialize(memoryMiB int64) error {
+	_, err := c.MaterializeWithReport(memoryMiB)
+	return err
+}
+
+// MaterializeWithReport behaves like Materialize and additionally reports per-file
+// FICLONE reflink hits so callers can observe silent fallback to sparse copying.
+func (c *CaptureBoundary) MaterializeWithReport(memoryMiB int64) (MaterializeReport, error) {
 	parent, err := c.Open()
 	if err != nil {
-		return err
+		return MaterializeReport{}, err
 	}
 	defer func() {
 		_ = parent.Close()
 	}()
 	stage, err := captureChild(parent, "publication", 0o700)
 	if err != nil {
-		return err
+		return MaterializeReport{}, err
 	}
 	defer func() {
 		_ = stage.Close()
 	}()
 	st, err := stage.Stat()
 	if err != nil {
-		return err
+		return MaterializeReport{}, err
 	}
 	if fsutil.IdentityOf(st) != c.SnapshotDirIdentity {
-		return fmt.Errorf("publication identity changed")
+		return MaterializeReport{}, fmt.Errorf("publication identity changed")
 	}
 	source, err := captureChild(parent, "ch", 0o700)
 	if err != nil {
-		return err
+		return MaterializeReport{}, err
 	}
 	defer func() {
 		_ = source.Close()
 	}()
 	names, err := source.Readdirnames(4)
 	if err != nil && err != io.EOF {
-		return err
+		return MaterializeReport{}, err
 	}
 	if len(names) != 3 {
-		return fmt.Errorf("unexpected capture artifact count")
+		return MaterializeReport{}, fmt.Errorf("unexpected capture artifact count")
 	}
 	limits := map[string]int64{
 		"config.json":   16 << 20,
@@ -221,11 +239,11 @@ func (c *CaptureBoundary) Materialize(memoryMiB int64) error {
 	for _, name := range names {
 		limit, ok := limits[name]
 		if !ok {
-			return fmt.Errorf("unexpected capture artifact %q", name)
+			return MaterializeReport{}, fmt.Errorf("unexpected capture artifact %q", name)
 		}
 		fd, x := unix.Openat(int(source.Fd()), name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 		if x != nil {
-			return x
+			return MaterializeReport{}, x
 		}
 		in := os.NewFile(uintptr(fd), name)
 		st, x := in.Stat()
@@ -234,7 +252,7 @@ func (c *CaptureBoundary) Materialize(memoryMiB int64) error {
 		}
 		if x != nil {
 			_ = in.Close()
-			return x
+			return MaterializeReport{}, x
 		}
 		remaining -= st.Size()
 		opened = append(opened, openedArtifact{
@@ -245,15 +263,18 @@ func (c *CaptureBoundary) Materialize(memoryMiB int64) error {
 	}
 	dest, err := captureChild(stage, "ch", 0o700)
 	if err != nil {
-		return err
+		return MaterializeReport{}, err
 	}
 	defer func() {
 		_ = dest.Close()
 	}()
+	report := MaterializeReport{
+		Reflinked: make(map[string]bool, len(opened)),
+	}
 	for _, item := range opened {
 		// A replay may replace only our private, unpublished destination entries.
 		if x := unix.Unlinkat(int(dest.Fd()), item.name, 0); x != nil && !errors.Is(x, unix.ENOENT) {
-			return x
+			return MaterializeReport{}, x
 		}
 		outfd, x := unix.Openat(
 			int(dest.Fd()),
@@ -262,10 +283,12 @@ func (c *CaptureBoundary) Materialize(memoryMiB int64) error {
 			0o600,
 		)
 		if x != nil {
-			return x
+			return MaterializeReport{}, x
 		}
 		out := os.NewFile(uintptr(outfd), item.name)
+		reflinked := true
 		if x = unix.IoctlFileClone(outfd, int(item.file.Fd())); x != nil {
+			reflinked = false
 			x = fsutil.CopySparseFD(out, item.file, item.size)
 		}
 		// Bound even a reflink raced by a writer extending the source inode.
@@ -273,8 +296,9 @@ func (c *CaptureBoundary) Materialize(memoryMiB int64) error {
 			x = out.Truncate(item.size)
 		}
 		if x = errors.Join(x, out.Close()); x != nil {
-			return x
+			return MaterializeReport{}, x
 		}
+		report.Reflinked[item.name] = reflinked
 	}
-	return nil
+	return report, nil
 }

@@ -6,9 +6,11 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/woxQAQ/silo/internal/application"
+	"github.com/woxQAQ/silo/internal/fsutil"
 	"github.com/woxQAQ/silo/internal/host/ch"
 )
 
@@ -52,6 +54,20 @@ func TestRunDoctorChecksStorageAndState(t *testing.T) {
 	if !byName["storage"].OK {
 		t.Fatalf("expected COW-compatible storage check to pass in %s, got %+v", baseDir, byName["storage"])
 	}
+	if !strings.Contains(byName["storage"].Detail, "layout=same-fs") {
+		t.Fatalf("expected storage detail to report layout=same-fs, got %q", byName["storage"].Detail)
+	}
+	probe, err := fsutil.ProbeReflink(baseDir, baseDir)
+	if err != nil {
+		t.Fatalf("ProbeReflink(%s): %v", baseDir, err)
+	}
+	wantReflink := "reflink=" + string(probe)
+	if !strings.Contains(byName["storage"].Detail, wantReflink) {
+		t.Fatalf("expected storage detail to contain %q, got %q", wantReflink, byName["storage"].Detail)
+	}
+	if os.Getenv("SANDBOX_REQUIRE_BTRFS_SUBVOL_TEST") == "1" && !strings.Contains(byName["storage"].Detail, "reflink=supported") {
+		t.Fatalf("expected Btrfs subvolume doctor check to report reflink=supported, got %q", byName["storage"].Detail)
+	}
 	if !byName["state"].OK {
 		t.Fatalf("expected uninitialized state check to pass, got %+v", byName["state"])
 	}
@@ -73,6 +89,32 @@ func TestRunDoctorChecksStorageAndState(t *testing.T) {
 	}
 	if !initialized["state"].OK {
 		t.Fatalf("expected initialized SQLite state check to pass, got %+v", initialized["state"])
+	}
+
+	// Verify explicit vms/ and snapshots/ directories on the same filesystem pass.
+	for _, sub := range []string{"vms", "snapshots"} {
+		if err := os.MkdirAll(filepath.Join(stateDir, sub), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	withSubdirs := indexDoctorChecks(t, runDoctor(ctx, cfg).Checks)
+	if !withSubdirs["storage"].OK {
+		t.Fatalf("expected storage check with vms/snapshots subdirs to pass, got %+v", withSubdirs["storage"])
+	}
+
+	// A non-directory vms entry must fail storage layout verification.
+	if err := os.Remove(filepath.Join(stateDir, "vms")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stateDir, "vms"), []byte("bad"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	badSubdir := indexDoctorChecks(t, runDoctor(ctx, cfg).Checks)
+	if badSubdir["storage"].OK {
+		t.Fatalf("expected non-directory vms path to fail storage check: %+v", badSubdir["storage"])
+	}
+	if err := os.Remove(filepath.Join(stateDir, "vms")); err != nil {
+		t.Fatal(err)
 	}
 
 	// Overly permissive state directory must fail the storage check.

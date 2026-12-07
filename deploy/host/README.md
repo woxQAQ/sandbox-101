@@ -19,7 +19,7 @@
 
 - **内核与设备**：Linux x86_64/arm64，具备 KVM API 12（`/dev/kvm`）、`/dev/net/tun`、pidfd、`CLONE_INTO_CGROUP`、mount/PID/IPC/UTS/network namespaces、`pivot_root`、seccomp、cgroup v2（`cpu memory io pids`）。
 - **工具链（在 `PATH` 可见）**：`mkfs.ext4`、`mkfs.erofs` 与 `fsck.erofs`（匹配版本 `>=1.9.4` 且 `<2`）、`dump.erofs`；如需使用 `merged-oci-erofs-v1` 兼容物化，另需 `umoci 0.6.0`。
-- **存储文件系统**：`/var/lib/silo` 所在文件系统必须支持本地文件/目录 fsync、sparse file、hardlink（禁止 NFS/CIFS/SMB），且 `stat(2)` 与 `/proc/PID/maps` 报告一致的 device/inode 身份（禁止把 COW 快照放在 device identity 不一致的 Btrfs subvolume 或 overlayfs 上，`silo --mode doctor` 会直接实测验证）。
+- **存储文件系统**：`/var/lib/silo`（及其下 `vms/` 与 `snapshots/`）必须位于同一本地文件系统/子卷，支持本地文件/目录 `fsync`、sparse file 与 POSIX hardlink（禁止 NFS/CIFS/SMB，禁止将 `vms/` 与 `snapshots/` 拆到不同挂载或子卷），并通过 `silo --mode doctor` 的真实 `MAP_PRIVATE` COW 身份探测。推荐使用支持 `FICLONE` reflink 的 XFS（`reflink=1`）或 Btrfs（含 subvolume）以启用快照与克隆的 COW 块复用；不支持 reflink 的本地文件系统（如 ext4）会降级为稀疏拷贝并在 `doctor` 与捕获日志中明确提示。
 - **固定 VMM 制品**：Cloud Hypervisor 精确 revision 由 [cloud-hypervisor-revision](cloud-hypervisor-revision) 固定，需静态链接并启用 `kvm,io_uring`（含内置 seccomp）且附带 [build-cloud-hypervisor.sh](build-cloud-hypervisor.sh) 生成的 `cloud-hypervisor.json` 收据。目标机消费预构建产物，不在生产机现场编译。
 
 ## 首次部署（5 步闭环）
@@ -67,7 +67,7 @@ install -m 0600 deploy/host/silo.example.yaml /etc/silo/config.yaml
 
 ### 4. 执行全项宿主预检（`silo --mode doctor`）
 
-`doctor` 直接复用 `internal/host` 运行时校验，一次性检查 `hypervisor`、`devices`（含以 `vmm-uid`/`vmm-gid` 实测打开 KVM/TUN）、`cgroup`、`network`、`image-tools`、`storage`（含真实 1-page `MAP_PRIVATE` COW 身份探测）与 `state`：
+`doctor` 直接复用 `internal/host` 运行时校验，一次性检查 `hypervisor`、`devices`（含以 `vmm-uid`/`vmm-gid` 实测打开 KVM/TUN）、`cgroup`、`network`、`image-tools`、`storage`（含真实 1-page `MAP_PRIVATE` COW 身份探测、`FICLONE` reflink 探测与 `vms/`/`snapshots/` 同文件系统校验）与 `state`：
 
 ```bash
 silo --config /etc/silo/config.yaml --mode doctor

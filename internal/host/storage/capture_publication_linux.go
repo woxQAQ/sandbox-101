@@ -32,7 +32,8 @@ func (c *CaptureBoundary) PublicationDirectory(final string) (string, error) {
 }
 
 // SealPublication writes the supplied manifest into the original publication
-// directory and syncs its sealed contents before the caller records completion.
+// directory, syncs its sealed contents, and releases cold page-cache pages for
+// large snapshot payloads before the caller records completion.
 func (c *CaptureBoundary) SealPublication(directory string, manifest []byte) error {
 	if err := verifySnapshotDirectory(directory, c.SnapshotDirIdentity); err != nil {
 		return err
@@ -43,7 +44,16 @@ func (c *CaptureBoundary) SealPublication(directory string, manifest []byte) err
 	if err := SealTree(directory); err != nil {
 		return err
 	}
-	return SyncTree(directory)
+	if err := SyncTree(directory); err != nil {
+		return err
+	}
+	// Advisory page-cache eviction after fsync so hashing and sealing cold
+	// snapshots do not evict active VMs' working sets. The publication directory
+	// is private and unpublished, so no running VM shares these inodes yet.
+	for _, rel := range []string{"disk.raw", filepath.Join("ch", "memory-ranges")} {
+		_ = fsutil.DropPageCache(filepath.Join(directory, rel))
+	}
+	return nil
 }
 
 // Publish moves the sealed directory to its frozen snapshot destination. A

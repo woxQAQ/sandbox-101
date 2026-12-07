@@ -59,8 +59,19 @@ func SealTree(root string) error {
 	})
 }
 
-// HashTree hashes all regular files under root except manifest.json.
+// HashTree hashes all regular files under root except manifest.json using
+// standard full-file SHA-256 ("sha256:<hex>").
 func HashTree(root string) (map[string]string, error) {
+	return hashTree(root, fsutil.DigestFile)
+}
+
+// HashSnapshotTree hashes all regular files under a snapshot root except
+// manifest.json using canonical sparse-aware SHA-256 ("sparse-sha256-v1:<hex>").
+func HashSnapshotTree(root string) (map[string]string, error) {
+	return hashTree(root, fsutil.DigestFileSparseV1)
+}
+
+func hashTree(root string, digestFn func(string) (string, error)) (map[string]string, error) {
 	m := map[string]string{}
 	err := filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
 		if err != nil {
@@ -76,7 +87,7 @@ func HashTree(root string) (map[string]string, error) {
 		if rel == "manifest.json" {
 			return nil
 		}
-		h, err := fsutil.DigestFile(p)
+		h, err := digestFn(p)
 		if err == nil {
 			m[rel] = h
 		}
@@ -85,7 +96,8 @@ func HashTree(root string) (map[string]string, error) {
 	return m, err
 }
 
-// VerifyFiles checks that every relative regular file under root matches its expected sha256 digest.
+// VerifyFiles checks that every relative regular file under root matches its
+// expected self-describing digest ("sha256:" or "sparse-sha256-v1:").
 func VerifyFiles(root string, files map[string]string) error {
 	for rel, want := range files {
 		if filepath.IsAbs(rel) || rel == "." || strings.Contains(rel, "\\") || filepath.Clean(rel) != rel ||
@@ -93,15 +105,8 @@ func VerifyFiles(root string, files map[string]string) error {
 			return fmt.Errorf("invalid artifact path")
 		}
 		path := filepath.Join(root, rel)
-		if err := fsutil.Regular(path); err != nil {
-			return err
-		}
-		got, err := fsutil.DigestFile(path)
-		if err != nil {
-			return err
-		}
-		if got != want {
-			return fmt.Errorf("checksum mismatch: %s", rel)
+		if err := fsutil.VerifyFileDigest(path, want); err != nil {
+			return fmt.Errorf("%s: %w", rel, err)
 		}
 	}
 	return nil
