@@ -57,6 +57,13 @@ func (database *Database) WriteLockFree() bool {
 	return true
 }
 
+func (database *Database) vacuumInto(ctx context.Context, destination string) error {
+	database.writeMu.Lock()
+	defer database.writeMu.Unlock()
+	_, err := database.db.ExecContext(ctx, "VACUUM INTO ?", destination)
+	return err
+}
+
 func (database *Database) readStatement(ctx context.Context, query string) *sql.Stmt {
 	database.mu.Lock()
 	defer database.mu.Unlock()

@@ -3,24 +3,30 @@ sql:
   - engine: sqlite
     schema: internal/migration
     queries: internal/tenant/queries.sql
+    strict_function_checks: true
     gen:
       go:
         package: dbgen
         out: internal/tenant/internal/dbgen
+        emit_empty_slices: true
         omit_unused_structs: true
   - engine: sqlite
     schema: internal/migration
     queries: internal/image/queries.sql
+    strict_function_checks: true
     gen:
       go:
         package: dbgen
         out: internal/image/internal/dbgen
+        emit_empty_slices: true
         omit_unused_structs: true
   - engine: sqlite
     schema: internal/migration
     queries: internal/sandbox/queries.sql
+    strict_function_checks: true
     gen:
       go:
         package: dbgen
         out: internal/sandbox/internal/dbgen
+        emit_empty_slices: true
         omit_unused_structs: true

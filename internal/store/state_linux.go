@@ -203,9 +203,10 @@ func CreateWriterLock(directory string) error {
 }
 
 // ExportDatabase writes a consistent, fsynced mode-0600 snapshot of silo.db to
-// destination via SQLite VACUUM INTO under the writer lock held by State.
+// destination via SQLite VACUUM INTO under both State's flock and Database's
+// single writer mutex.
 func (state *State) ExportDatabase(ctx context.Context, destination string) error {
-	if _, err := state.db.ExecContext(ctx, "VACUUM INTO ?", destination); err != nil {
+	if err := state.db.vacuumInto(ctx, destination); err != nil {
 		return err
 	}
 	file, err := os.OpenFile(destination, os.O_RDWR, 0o600)

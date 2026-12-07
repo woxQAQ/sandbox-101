@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -105,5 +106,52 @@ func TestStoreExportReadOnlyAndRejectForeignDatabase(t *testing.T) {
 			_ = opened.Close()
 		}
 		t.Fatalf("foreign database accepted: %v", err)
+	}
+}
+
+func TestExportDatabaseSerializesWithWriteTx(t *testing.T) {
+	directory := filepath.Join(t.TempDir(), "state")
+	state, err := Open(directory, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer state.Close()
+
+	exportDir := filepath.Join(t.TempDir(), "exported")
+	if err := os.Mkdir(exportDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	exportPath := filepath.Join(exportDir, "silo.db")
+
+	txStarted := make(chan struct{})
+	releaseTx := make(chan struct{})
+	txDone := make(chan error, 1)
+	go func() {
+		txDone <- state.Database().WriteTx(t.Context(), func(*sql.Tx) error {
+			close(txStarted)
+			<-releaseTx
+			return nil
+		})
+	}()
+	<-txStarted
+
+	exportDone := make(chan error, 1)
+	go func() {
+		exportDone <- state.ExportDatabase(t.Context(), exportPath)
+	}()
+
+	select {
+	case err := <-exportDone:
+		close(releaseTx)
+		t.Fatalf("ExportDatabase completed while WriteTx held writeMu (err=%v)", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	close(releaseTx)
+	if err := <-txDone; err != nil {
+		t.Fatalf("WriteTx failed: %v", err)
+	}
+	if err := <-exportDone; err != nil {
+		t.Fatalf("ExportDatabase failed after WriteTx released writeMu: %v", err)
 	}
 }
