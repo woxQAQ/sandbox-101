@@ -2,7 +2,6 @@ package sandbox
 
 import (
 	"context"
-	"fmt"
 	"strings"
 
 	"github.com/woxQAQ/silo/internal/auth"
@@ -40,20 +39,20 @@ func NewCredentials(credentialStore *store.CredentialStore, admissionGate *syncu
 // egress injection descriptors for the calling tenant.
 func (c *Credentials) Create(_ context.Context, principal auth.Principal, req types.CredentialsRequest) (types.CredentialsVersion, error) {
 	if principal.TenantID == "" || principal.SandboxID != "" {
-		return types.CredentialsVersion{}, errs.ErrForbidden
+		return types.CredentialsVersion{}, errs.Fail(auth.ErrForbidden, "sandbox.credentials.create")
 	}
 	if err := c.admissionGate.Check(); err != nil {
 		return types.CredentialsVersion{}, err
 	}
 	if c.admissionGate.Draining() {
-		return types.CredentialsVersion{}, fmt.Errorf("%w: node is draining", errs.ErrExhausted)
+		return types.CredentialsVersion{}, errs.Fail(syncutil.ErrDraining, "sandbox.credentials.create")
 	}
 	if !c.lifetime.Begin() {
-		return types.CredentialsVersion{}, fmt.Errorf("%w: Silo is closing", errs.ErrConflict)
+		return types.CredentialsVersion{}, errs.Fail(syncutil.ErrClosing, "sandbox.credentials.create")
 	}
 	defer c.lifetime.End()
 	if len(req.Credentials) == 0 || len(req.Credentials) > 64 {
-		return types.CredentialsVersion{}, errs.InvalidInput("credentials require 1..64 entries")
+		return types.CredentialsVersion{}, errs.InvalidInput("sandbox.credentials.create", "credentials require 1..64 entries")
 	}
 	entries := make(map[string]store.SecretEntry, len(req.Credentials))
 	totalBytes := 0
@@ -63,11 +62,11 @@ func (c *Credentials) Create(_ context.Context, principal auth.Principal, req ty
 			input.Header == "" || strings.ContainsAny(input.Header, "\r\n\x00") ||
 			strings.ContainsRune(input.Placeholder, 0) ||
 			len(input.Hosts) == 0 {
-			return types.CredentialsVersion{}, errs.InvalidInput("credential entry requires a valid name, value, header and authorized hosts")
+			return types.CredentialsVersion{}, errs.InvalidInput("sandbox.credentials.create", "credential entry requires a valid name, value, header and authorized hosts")
 		}
 		for _, host := range input.Hosts {
 			if host == "" || strings.ContainsRune(host, 0) {
-				return types.CredentialsVersion{}, errs.InvalidInput("credential entry requires non-empty authorized hosts")
+				return types.CredentialsVersion{}, errs.InvalidInput("sandbox.credentials.create", "credential entry requires non-empty authorized hosts")
 			}
 		}
 		totalBytes += len(name) + len(input.Value) + len(input.Header) + len(input.Placeholder)
@@ -75,7 +74,7 @@ func (c *Credentials) Create(_ context.Context, principal auth.Principal, req ty
 			totalBytes += len(host)
 		}
 		if totalBytes > 512<<10 {
-			return types.CredentialsVersion{}, errs.InvalidInput("credentials payload exceeds maximum size")
+			return types.CredentialsVersion{}, errs.InvalidInput("sandbox.credentials.create", "credentials payload exceeds maximum size")
 		}
 		entries[name] = store.SecretEntry{
 			Value:       input.Value,

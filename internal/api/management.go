@@ -28,7 +28,7 @@ func NewManagement(services ManagementServices) http.Handler {
 	router.RedirectFixedPath = false
 	router.UseRawPath = true
 	_ = router.SetTrustedProxies(nil)
-	router.Use(noStore, func(c *gin.Context) {
+	router.Use(recoverPanic, noStore, func(c *gin.Context) {
 		if !authorizedLocalPeer(c.Request.Context()) {
 			c.AbortWithStatusJSON(http.StatusForbidden, types.APIError{
 				Code:    types.CodeForbidden,

@@ -5,7 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
-	"fmt"
+	"log/slog"
 	"net"
 	"path/filepath"
 
@@ -46,25 +46,25 @@ func guestControl(ctx context.Context, resource hosttypes.Resource, port int, co
 	if err == nil {
 		return result, nil
 	}
-	// Guest codes remain protocol data. Only the caller assigns their meaning
-	// for admission; no host error hierarchy crosses this boundary.
+	// Guest codes remain protocol data. Only the host boundary translates them
+	// into host-domain outcomes; no HTTP status or API error crosses here.
 	var reason error
 	switch result["error_code"] {
 	case "conflict", "quiesced":
-		reason = errs.ErrConflict
+		reason = hosttypes.ErrConflict
 	case "resource_exhausted":
-		reason = errs.ErrExhausted
+		reason = hosttypes.ErrExhausted
 	case "not_found":
-		reason = errs.ErrIncompatible
+		reason = hosttypes.ErrIncompatible
 	case "invalid":
 		if method == "exec" {
-			reason = errs.ErrInvalid
+			reason = hosttypes.ErrInvalid
 		}
 	}
 	if reason != nil {
-		return result, fmt.Errorf("%w: %w", reason, err)
+		return result, errs.Mark(err, reason, "guest.control", slog.String("method", method))
 	}
-	return result, err
+	return result, errs.Wrap(err, "guest.control", slog.String("method", method))
 }
 
 func (Client) Info(ctx context.Context, resource hosttypes.Resource) error {
@@ -76,7 +76,7 @@ func (Client) Info(ctx context.Context, resource hosttypes.Resource) error {
 		return err
 	}
 	if result["portal"] != "workload" || result["protocol"] != float64(1) {
-		return fmt.Errorf("%w: workload portal mismatch", errs.ErrIncompatible)
+		return errs.Fail(hosttypes.ErrIncompatible, "guest.info.portal_mismatch")
 	}
 	return nil
 }
@@ -109,7 +109,7 @@ func (Client) PrepareTemplate(ctx context.Context, resource hosttypes.Resource) 
 		return err
 	}
 	if result["prepared"] != true || result["quiescent"] != true {
-		return fmt.Errorf("%w: guest template preparation unconfirmed", errs.ErrConflict)
+		return errs.Fail(hosttypes.ErrConflict, "guest.prepare_template.unconfirmed")
 	}
 	return nil
 }
@@ -122,17 +122,17 @@ func (Client) Exec(ctx context.Context, resource hosttypes.Resource, command str
 		},
 	})
 	if err != nil {
-		if errors.Is(err, errs.ErrConflict) || errors.Is(err, errs.ErrExhausted) || errors.Is(err, errs.ErrIncompatible) || errors.Is(err, errs.ErrInvalid) {
+		if errors.Is(err, hosttypes.ErrConflict) || errors.Is(err, hosttypes.ErrExhausted) || errors.Is(err, hosttypes.ErrIncompatible) || errors.Is(err, hosttypes.ErrInvalid) {
 			return err
 		}
-		return fmt.Errorf("%w: guest execution completion unconfirmed", errs.ErrUnknown)
+		return errs.Uncertain(err, "guest.exec.unconfirmed")
 	}
 	code, ok := result["exit_code"].(float64)
 	if !ok {
-		return fmt.Errorf("%w: guest execution omitted exit status", errs.ErrUnknown)
+		return errs.NewUncertain("guest.exec.missing_exit_status")
 	}
 	if code != 0 {
-		return errors.New("guest warmup failed")
+		return errs.Fail(hosttypes.ErrWarmupFailed, "guest.exec.nonzero_exit", slog.Int("exit_code", int(code)))
 	}
 	return nil
 }
@@ -143,7 +143,7 @@ func (Client) Connect(ctx context.Context, resource hosttypes.Resource) (net.Con
 
 func (client Client) Forward(ctx context.Context, resource hosttypes.Resource, port int) (net.Conn, error) {
 	if port < 1 || port > 65535 {
-		return nil, fmt.Errorf("%w: invalid forward port", errs.ErrInvalid)
+		return nil, errs.Fail(hosttypes.ErrInvalid, "guest.forward.invalid_port", slog.Int("port", port))
 	}
 	conn, err := client.Connect(ctx, resource)
 	if err != nil {
@@ -166,7 +166,7 @@ func (client Client) Forward(ctx context.Context, resource hosttypes.Resource, p
 		var reply *protocol.Frame
 		reply, err = protocol.ReadFrame(conn)
 		if err == nil && (reply.ID != id || reply.Error != "" || reply.Params["ready"] != true) {
-			err = fmt.Errorf("%w: guest forward setup unconfirmed", errs.ErrUnknown)
+			err = errs.NewUncertain("guest.forward.unconfirmed", slog.Int("port", port))
 		}
 	}
 	if err != nil {

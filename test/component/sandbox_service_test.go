@@ -10,7 +10,6 @@ import (
 	"testing"
 
 	"github.com/woxQAQ/silo/internal/application"
-	"github.com/woxQAQ/silo/internal/errs"
 	hosttypes "github.com/woxQAQ/silo/internal/host/types"
 	"github.com/woxQAQ/silo/internal/sandbox"
 	"github.com/woxQAQ/silo/test/harness"
@@ -140,7 +139,7 @@ func TestConfigureFenceAndDirectNetworkPolicy(t *testing.T) {
 	if err != nil || !fencedView.Fenced {
 		t.Fatalf("failed configure did not retain fence: %+v, %v", fencedView, err)
 	}
-	if _, err := cp.App.Dataplane.AdmitData(ctx, cp.Tenant, sb.ID); !errors.Is(err, errs.ErrConflict) {
+	if _, err := cp.App.Dataplane.AdmitData(ctx, cp.Tenant, sb.ID); !errors.Is(err, sandbox.ErrConflict) {
 		t.Fatalf("fenced sandbox admitted dataplane traffic: %v", err)
 	}
 
@@ -272,8 +271,8 @@ func TestHostCapacityLimitsRejectOverAllocation(t *testing.T) {
 		Policy: types.Policy{
 			Mode: types.PolicyModeNone,
 		},
-	}); !errors.Is(err, errs.ErrExhausted) {
-		t.Fatalf("over-capacity claim returned %v, want ErrExhausted", err)
+	}); !errors.Is(err, sandbox.ErrCapacityExhausted) {
+		t.Fatalf("over-capacity claim returned %v, want sandbox.ErrCapacityExhausted", err)
 	}
 
 	if _, err := cp.App.Sandbox.Release(ctx, cp.Tenant, "", types.Command{

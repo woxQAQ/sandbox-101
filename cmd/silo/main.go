@@ -23,6 +23,7 @@ import (
 	"github.com/woxQAQ/silo/internal/application"
 	"github.com/woxQAQ/silo/internal/auth"
 	"github.com/woxQAQ/silo/internal/egress"
+	"github.com/woxQAQ/silo/internal/errs"
 	"github.com/woxQAQ/silo/internal/host/ch"
 	"github.com/woxQAQ/silo/internal/host/guest"
 	"github.com/woxQAQ/silo/internal/unixsock"
@@ -305,7 +306,7 @@ func maintain(ctx context.Context, cfg Daemon, service *application.App) {
 			return
 		}
 		if err := service.Reconcile.RunOnce(ctx); err != nil && ctx.Err() == nil {
-			slog.Warn("Silo reconciliation deferred", "error", err)
+			slog.Warn("Silo reconciliation deferred", errs.LogAttr(err))
 		}
 		select {
 		case <-ctx.Done():
@@ -319,7 +320,7 @@ func maintain(ctx context.Context, cfg Daemon, service *application.App) {
 				Batch: cfg.GCBatch,
 			})
 			if err != nil && ctx.Err() == nil {
-				slog.Warn("Silo collection deferred", "error", err)
+				slog.Warn("Silo collection deferred", errs.LogAttr(err))
 			}
 		}
 	}

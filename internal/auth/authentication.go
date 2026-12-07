@@ -5,9 +5,15 @@ import (
 	"crypto/subtle"
 	"database/sql"
 	"errors"
-	"fmt"
 
 	"github.com/woxQAQ/silo/internal/errs"
+)
+
+// Domain errors describing authentication and authorization boundaries.
+var (
+	ErrUnauthenticated = errors.New("unauthenticated")
+	ErrForbidden       = errors.New("forbidden")
+	ErrNotVisible      = errors.New("object outside principal scope")
 )
 
 // TenantTokenReader resolves a tenant ID from the digest of its bearer token.
@@ -39,7 +45,7 @@ func NewAuthenticator(adminToken string, tenants TenantTokenReader, sandboxes Ca
 
 func (a *Authenticator) Authenticate(ctx context.Context, token string) (Principal, error) {
 	if token == "" {
-		return Principal{}, fmt.Errorf("%w: not found", errs.ErrNotFound)
+		return Principal{}, errs.Fail(ErrUnauthenticated, "auth.authenticate")
 	}
 	if a.adminToken != "" && subtle.ConstantTimeCompare([]byte(token), []byte(a.adminToken)) == 1 {
 		return Principal{
@@ -64,5 +70,5 @@ func (a *Authenticator) Authenticate(ctx context.Context, token string) (Princip
 	if !errors.Is(err, sql.ErrNoRows) {
 		return Principal{}, err
 	}
-	return Principal{}, fmt.Errorf("%w: not found", errs.ErrNotFound)
+	return Principal{}, errs.Fail(ErrUnauthenticated, "auth.authenticate")
 }

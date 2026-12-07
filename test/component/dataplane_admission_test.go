@@ -11,9 +11,9 @@ import (
 	"github.com/woxQAQ/silo/internal/application"
 	"github.com/woxQAQ/silo/internal/auth"
 	"github.com/woxQAQ/silo/internal/dataplane"
-	"github.com/woxQAQ/silo/internal/errs"
 	hosttypes "github.com/woxQAQ/silo/internal/host/types"
 	"github.com/woxQAQ/silo/internal/store"
+	"github.com/woxQAQ/silo/internal/syncutil"
 	"github.com/woxQAQ/silo/test/harness"
 	"github.com/woxQAQ/silo/types"
 )
@@ -114,8 +114,8 @@ func TestSiloDataReadinessRenewsWithoutRenewingAttachedStreams(t *testing.T) {
 
 	if _, err = cp.App.Dataplane.Connect(ctx, auth.Principal{
 		TenantID: "other",
-	}, id); !errors.Is(err, errs.ErrNotVisible) {
-		t.Fatalf("foreign tenant Connect returned %v, want ErrNotVisible", err)
+	}, id); !errors.Is(err, auth.ErrNotVisible) {
+		t.Fatalf("foreign tenant Connect returned %v, want auth.ErrNotVisible", err)
 	}
 }
 
@@ -168,7 +168,7 @@ func TestSiloDownstreamHandoffRejectsSupersededConfiguration(t *testing.T) {
 			return one, nil
 		},
 	})
-	if !errors.Is(err, errs.ErrConflict) || accepted || downstream != nil {
+	if !errors.Is(err, dataplane.ErrConflict) || accepted || downstream != nil {
 		t.Fatalf("late handoff accepted superseded upstream: accepted=%v err=%v", accepted, err)
 	}
 }
@@ -255,8 +255,8 @@ func TestSiloDataAdmissionRepeatsFinalGuard(t *testing.T) {
 					_ = res.conn.Close()
 					t.Fatal("late connection escaped final admission guard")
 				}
-				if !errors.Is(res.err, errs.ErrConflict) {
-					t.Fatalf("%s returned %v, want ErrConflict", change, res.err)
+				if !errors.Is(res.err, dataplane.ErrConflict) && !errors.Is(res.err, syncutil.ErrClosing) {
+					t.Fatalf("%s returned %v, want dataplane.ErrConflict or syncutil.ErrClosing", change, res.err)
 				}
 			case <-ctx.Done():
 				t.Fatal(fmt.Errorf("data admission did not finish: %w", ctx.Err()))

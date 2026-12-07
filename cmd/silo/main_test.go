@@ -10,7 +10,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"github.com/woxQAQ/silo/internal/errs"
+	"github.com/woxQAQ/silo/internal/application"
 )
 
 func TestRunPassesWarmTargetsToApplication(t *testing.T) {
@@ -37,11 +37,11 @@ func TestRunPassesWarmTargetsToApplication(t *testing.T) {
 		token,
 		"--max-warm=2",
 	}
-	if err := run(args); !errors.Is(err, errs.ErrInvalid) {
-		t.Fatalf("serve with duplicate targets returned %v, want ErrInvalid", err)
+	if err := run(args); !errors.Is(err, application.ErrInvalid) {
+		t.Fatalf("serve with duplicate targets returned %v, want application.ErrInvalid", err)
 	}
-	if err := run(append(args, "--warm-target=b/golden=3")); !errors.Is(err, errs.ErrInvalid) {
-		t.Fatalf("serve with target above configured ceiling returned %v, want ErrInvalid", err)
+	if err := run(append(args, "--warm-target=b/golden=3")); !errors.Is(err, application.ErrInvalid) {
+		t.Fatalf("serve with target above configured ceiling returned %v, want application.ErrInvalid", err)
 	}
 	if err := os.Unsetenv("SILO_WARM_TARGETS"); err != nil {
 		t.Fatal(err)
@@ -50,7 +50,7 @@ func TestRunPassesWarmTargetsToApplication(t *testing.T) {
 	if err := os.WriteFile(path, []byte("warm-targets: [{tenant: a, target: 1}]"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := run(append(args, "--config", path)); !errors.Is(err, errs.ErrInvalid) {
-		t.Fatalf("serve with missing snapshot in file returned %v, want ErrInvalid", err)
+	if err := run(append(args, "--config", path)); !errors.Is(err, application.ErrInvalid) {
+		t.Fatalf("serve with missing snapshot in file returned %v, want application.ErrInvalid", err)
 	}
 }

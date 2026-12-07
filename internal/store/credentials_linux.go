@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -88,21 +89,21 @@ func validSandboxTokenID(id string) bool {
 
 func validateSecretEntries(entries map[string]SecretEntry) (map[string]SecretEntry, error) {
 	if len(entries) == 0 {
-		return nil, fmt.Errorf("%w: secret version requires entries", errs.ErrInvalid)
+		return nil, errs.Fail(ErrInvalid, "store.validate_secret_entries", slog.String("reason", "empty entries"))
 	}
 	cloned := make(map[string]SecretEntry, len(entries))
 	for name, entry := range entries {
 		if name == "" || len(name) > 256 || strings.ContainsAny(name, "=\x00\n") {
-			return nil, fmt.Errorf("%w: invalid credential name %q", errs.ErrInvalid, name)
+			return nil, errs.Fail(ErrInvalid, "store.validate_secret_entries", slog.String("name", name))
 		}
 		if entry.Value == "" || entry.Header == "" || len(entry.Hosts) == 0 ||
 			strings.ContainsRune(entry.Value, 0) || strings.ContainsAny(entry.Header, "\r\n\x00") ||
 			strings.ContainsRune(entry.Placeholder, 0) {
-			return nil, fmt.Errorf("%w: credential entry %s requires value, header and hosts", errs.ErrInvalid, name)
+			return nil, errs.Fail(ErrInvalid, "store.validate_secret_entries", slog.String("name", name), slog.String("reason", "missing value, header, or hosts"))
 		}
 		for _, host := range entry.Hosts {
 			if host == "" || strings.ContainsRune(host, 0) {
-				return nil, fmt.Errorf("%w: credential entry %s contains empty host", errs.ErrInvalid, name)
+				return nil, errs.Fail(ErrInvalid, "store.validate_secret_entries", slog.String("name", name), slog.String("reason", "empty host"))
 			}
 		}
 		entry.Hosts = slices.Clone(entry.Hosts)
@@ -120,7 +121,7 @@ func (s *CredentialStore) WriteSecretVersion(tenant string, entries map[string]S
 // the store mutex before exclusively creating a new secret version file.
 func (s *CredentialStore) CreateTenantSecretVersion(tenant string, entries map[string]SecretEntry, maxPerTenant int) (string, error) {
 	if tenant == "" {
-		return "", fmt.Errorf("%w: secret version requires tenant", errs.ErrInvalid)
+		return "", errs.Fail(ErrInvalid, "store.create_secret_version", slog.String("reason", "empty tenant"))
 	}
 	cloned, err := validateSecretEntries(entries)
 	if err != nil {
@@ -142,7 +143,10 @@ func (s *CredentialStore) CreateTenantSecretVersion(tenant string, entries map[s
 			if ver.Tenant == tenant {
 				owned++
 				if owned >= maxPerTenant {
-					return "", fmt.Errorf("%w: tenant credential version limit reached", errs.ErrExhausted)
+					return "", errs.Fail(ErrLimitExceeded, "store.create_secret_version",
+						slog.String("tenant", tenant),
+						slog.Int("limit", maxPerTenant),
+					)
 				}
 			}
 		}
@@ -170,7 +174,7 @@ func (s *CredentialStore) CreateTenantSecretVersion(tenant string, entries map[s
 func (s *CredentialStore) ReadSecretVersion(version string) (SecretVersion, error) {
 	var out SecretVersion
 	if !secretVersionPattern.MatchString(version) {
-		return out, fmt.Errorf("%w: credential version identity %q", errs.ErrInvalid, version)
+		return out, errs.Fail(ErrInvalid, "store.read_secret_version", slog.String("version", version))
 	}
 	body, err := s.readPrivate(filepath.Join("secrets", version))
 	if err != nil {
@@ -192,7 +196,7 @@ func (s *CredentialStore) ReadSecretVersion(version string) (SecretVersion, erro
 // its private regular-file identity on an anchored directory descriptor.
 func (s *CredentialStore) DeleteSecretVersion(version string) error {
 	if !secretVersionPattern.MatchString(version) {
-		return fmt.Errorf("%w: credential version identity %q", errs.ErrInvalid, version)
+		return errs.Fail(ErrInvalid, "store.delete_secret_version", slog.String("version", version))
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -256,7 +260,7 @@ func (s *CredentialStore) EnsureSandboxToken(sandboxID, committedDigest string) 
 // ReadSandboxToken verifies the stored file identity before returning the token truth.
 func (s *CredentialStore) ReadSandboxToken(sandboxID string) (string, error) {
 	if !validSandboxTokenID(sandboxID) {
-		return "", fmt.Errorf("%w: invalid sandbox credential identity", errs.ErrInvalid)
+		return "", errs.Fail(ErrInvalid, "store.read_sandbox_token")
 	}
 	body, err := s.readPrivate(filepath.Join("sandboxes", sandboxID))
 	if err != nil {

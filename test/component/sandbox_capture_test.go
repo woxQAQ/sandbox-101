@@ -10,8 +10,8 @@ import (
 	"time"
 
 	"github.com/woxQAQ/silo/internal/application"
-	"github.com/woxQAQ/silo/internal/errs"
 	hosttypes "github.com/woxQAQ/silo/internal/host/types"
+	"github.com/woxQAQ/silo/internal/sandbox"
 	"github.com/woxQAQ/silo/internal/store"
 	"github.com/woxQAQ/silo/test/harness"
 	"github.com/woxQAQ/silo/types"
@@ -178,7 +178,7 @@ func TestCloneHotPathChecksInodeStatsAndDoctorVerifiesSnapshotSHA256(t *testing.
 		Action:       types.ActionFork,
 		CheckpointID: checkpoint.ID,
 		Count:        1,
-	}); !errors.Is(err, errs.ErrIncompatible) {
+	}); !errors.Is(err, sandbox.ErrIncompatible) {
 		t.Fatalf("fork with altered mtime = %v, want ErrIncompatible", err)
 	}
 	if err := os.Chtimes(diskPath, origModTime, origModTime); err != nil {

@@ -13,7 +13,6 @@ import (
 
 	"github.com/woxQAQ/silo/internal/dataplane"
 	"github.com/woxQAQ/silo/internal/egress"
-	"github.com/woxQAQ/silo/internal/errs"
 	"github.com/woxQAQ/silo/internal/store"
 	"github.com/woxQAQ/silo/internal/syncutil"
 )
@@ -173,7 +172,7 @@ func TestAuditLogLifetimeCloseAndRestartContinuity(t *testing.T) {
 	}
 	if err = log.Record(egress.AuditEvent{
 		Action: "second",
-	}); !errors.Is(err, errs.ErrConflict) {
+	}); !errors.Is(err, dataplane.ErrConflict) {
 		t.Fatalf("closed audit log accepted an append: %v", err)
 	}
 	next, err := dataplane.OpenAuditLog(dir, 1, lifetime)

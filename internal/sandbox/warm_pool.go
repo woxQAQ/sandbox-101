@@ -128,7 +128,7 @@ func (s *Service) MaintainWarmPool(ctx context.Context) error {
 			continue
 		}
 		if err := s.markVMDeletingAndCleanup(ctx, vm); err != nil {
-			slog.Warn("silo deferred excess warm VM cleanup", "vm", vm.ID, "error", err)
+			slog.Warn("silo deferred excess warm VM cleanup", "vm", vm.ID, errs.LogAttr(err))
 		}
 	}
 
@@ -154,7 +154,7 @@ func (s *Service) MaintainWarmPool(ctx context.Context) error {
 				return result
 			}
 			if err := s.refillOneWarmVM(ctx, target, snap, manifest); err != nil {
-				if errors.Is(err, errs.ErrExhausted) {
+				if errors.Is(err, ErrCapacityExhausted) {
 					break
 				}
 				result = errors.Join(result, err)

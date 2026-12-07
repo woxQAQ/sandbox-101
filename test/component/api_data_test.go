@@ -104,7 +104,7 @@ func TestPreviewPreservesAdmissionErrorsDuringForward(t *testing.T) {
 		}
 	}
 	cp.Guest.Before = func(string, hosttypes.Resource) error {
-		return errs.ErrUnknown
+		return errs.NewUncertain("test.guest.before")
 	}
 	check(http.StatusBadGateway)
 	cp.Guest.Before = func(effect string, _ hosttypes.Resource) error {

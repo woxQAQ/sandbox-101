@@ -16,8 +16,8 @@ import (
 	"github.com/woxQAQ/silo/internal/auth"
 	"github.com/woxQAQ/silo/internal/dataplane"
 	"github.com/woxQAQ/silo/internal/egress"
-	"github.com/woxQAQ/silo/internal/errs"
 	"github.com/woxQAQ/silo/internal/store"
+	"github.com/woxQAQ/silo/internal/syncutil"
 	"github.com/woxQAQ/silo/test/fake"
 	"github.com/woxQAQ/silo/test/harness"
 	"github.com/woxQAQ/silo/types"
@@ -48,8 +48,8 @@ func TestSiloDrainPreservesReplayAndRunningAdmission(t *testing.T) {
 			SandboxID: original.Sandbox.ID,
 		},
 	} {
-		if err := cp.App.Node.Drain(denied); !errors.Is(err, errs.ErrForbidden) {
-			t.Fatalf("unauthorized drain returned %v, want ErrForbidden", err)
+		if err := cp.App.Node.Drain(denied); !errors.Is(err, auth.ErrForbidden) {
+			t.Fatalf("unauthorized drain returned %v, want auth.ErrForbidden", err)
 		}
 	}
 
@@ -70,7 +70,7 @@ func TestSiloDrainPreservesReplayAndRunningAdmission(t *testing.T) {
 		t.Fatalf("drain broke idempotent replay: %+v vs %+v, %v", replayed, original, err)
 	}
 
-	if _, err := cp.App.Sandbox.Claim(ctx, cp.Tenant, "after-drain", cmd); !errors.Is(err, errs.ErrExhausted) {
+	if _, err := cp.App.Sandbox.Claim(ctx, cp.Tenant, "after-drain", cmd); !errors.Is(err, syncutil.ErrDraining) {
 		t.Fatalf("draining node admitted new claim: %v", err)
 	}
 
@@ -174,7 +174,7 @@ func TestSiloEgressFactoryUsesOwnedCallbacks(t *testing.T) {
 	}
 	if err := host.Audit(egress.AuditEvent{
 		Action: "factory-closed",
-	}); !errors.Is(err, errs.ErrConflict) {
+	}); !errors.Is(err, syncutil.ErrClosing) {
 		t.Fatalf("retained callback bypassed closing barrier: %v", err)
 	}
 	if _, err := application.InspectState(cp.StateDir); err != nil {

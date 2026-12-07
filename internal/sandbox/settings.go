@@ -3,6 +3,7 @@ package sandbox
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"maps"
 	"slices"
 	"strings"
@@ -80,10 +81,10 @@ func (s *Service) prepareSettings(principal auth.Principal, command types.Comman
 		policy.Mode = types.PolicyModeProxy
 	}
 	if policy.Mode != types.PolicyModeNone && policy.Mode != types.PolicyModeProxy && policy.Mode != types.PolicyModeDirect {
-		return Settings{}, errs.InvalidInput("invalid network mode")
+		return Settings{}, errs.InvalidInput("sandbox.settings", "invalid network mode")
 	}
 	if len(descriptors) > 0 && policy.Mode != types.PolicyModeProxy {
-		return Settings{}, errs.InvalidInput("host credentials require proxy mode")
+		return Settings{}, errs.InvalidInput("sandbox.settings", "host credentials require proxy mode")
 	}
 	if policy.Mode == types.PolicyModeDirect {
 		if _, err = DirectNetworkPolicy(policy); err != nil {
@@ -95,14 +96,14 @@ func (s *Service) prepareSettings(principal auth.Principal, command types.Comman
 		ttl = 300
 	}
 	if ttl < 1 || ttl > int64(s.maxTTL.Seconds()) {
-		return Settings{}, errs.InvalidInput("lease duration exceeds host bound")
+		return Settings{}, errs.InvalidInput("sandbox.settings", "lease duration exceeds host bound")
 	}
 	onExpire := command.OnExpire
 	if onExpire == "" {
 		onExpire = types.OnExpireKill
 	}
 	if onExpire != types.OnExpireKill && onExpire != types.OnExpirePause {
-		return Settings{}, errs.InvalidInput("on_expire must be kill or pause")
+		return Settings{}, errs.InvalidInput("sandbox.settings", "on_expire must be kill or pause")
 	}
 	return Settings{
 		Env:                visible,
@@ -117,19 +118,19 @@ func (s *Service) prepareSettings(principal auth.Principal, command types.Comman
 
 func (s *Service) resolveDescriptors(principal auth.Principal, versionID string, plainEnv map[string]string) (map[string]types.Injection, error) {
 	if s.credentials == nil {
-		return nil, fmt.Errorf("%w: credential source unavailable", errs.ErrIncompatible)
+		return nil, errs.Fail(ErrIncompatible, "sandbox.credentials.source_unavailable")
 	}
 	version, err := s.credentials.ReadSecretVersion(versionID)
 	if err != nil {
 		return nil, err
 	}
 	if version.Tenant != principal.TenantID {
-		return nil, fmt.Errorf("%w: credential version belongs to another tenant", errs.ErrNotFound)
+		return nil, errs.Fail(ErrNotFound, "sandbox.credentials.tenant_mismatch", slog.String("version", versionID))
 	}
 	descriptors := make(map[string]types.Injection, len(version.Entries))
 	for name, entry := range version.Entries {
 		if _, collision := plainEnv[name]; collision {
-			return nil, errs.InvalidInput("credential name conflicts with environment variable")
+			return nil, errs.InvalidInput("sandbox.credentials.resolve", "credential name conflicts with environment variable")
 		}
 		descriptors[name] = types.Injection{
 			Hosts:       slices.Clone(entry.Hosts),
@@ -145,20 +146,23 @@ func resolveCredentialsVersion(credentialStore *store.CredentialStore, version, 
 		return nil, nil
 	}
 	if credentialStore == nil {
-		return nil, fmt.Errorf("%w: credential source unavailable", errs.ErrIncompatible)
+		return nil, errs.Fail(ErrIncompatible, "sandbox.credentials.source_unavailable")
 	}
 	frozen, err := credentialStore.ReadSecretVersion(version)
 	if err != nil {
 		return nil, err
 	}
 	if frozen.Tenant != tenantID {
-		return nil, fmt.Errorf("%w: credential version belongs to another tenant", errs.ErrNotFound)
+		return nil, errs.Fail(ErrNotFound, "sandbox.credentials.tenant_mismatch", slog.String("version", version))
 	}
 	out := make(map[string]egress.Secret, len(descriptors))
 	for name := range descriptors {
 		entry, ok := frozen.Entries[name]
 		if !ok || entry.Value == "" {
-			return nil, fmt.Errorf("%w: credential version lacks %s", errs.ErrNotFound, name)
+			return nil, errs.Fail(ErrNotFound, "sandbox.credentials.missing_entry",
+				slog.String("version", version),
+				slog.String("entry", name),
+			)
 		}
 		out[name] = egress.Secret{
 			Value:       entry.Value,
@@ -174,7 +178,7 @@ func validatePlainEnv(env map[string]string) (map[string]string, error) {
 	visible := make(map[string]string, len(env))
 	for key, value := range env {
 		if key == "" || len(key) > 256 || strings.ContainsAny(key, "=\x00\n") || strings.ContainsRune(value, 0) {
-			return nil, errs.InvalidInput("invalid environment variable")
+			return nil, errs.InvalidInput("sandbox.settings.env", "invalid environment variable")
 		}
 		visible[key] = value
 	}

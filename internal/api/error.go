@@ -10,7 +10,15 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/woxQAQ/silo/internal/auth"
+	"github.com/woxQAQ/silo/internal/dataplane"
 	"github.com/woxQAQ/silo/internal/errs"
+	hosttypes "github.com/woxQAQ/silo/internal/host/types"
+	"github.com/woxQAQ/silo/internal/image"
+	"github.com/woxQAQ/silo/internal/sandbox"
+	"github.com/woxQAQ/silo/internal/store"
+	"github.com/woxQAQ/silo/internal/syncutil"
+	"github.com/woxQAQ/silo/internal/tenant"
 	"github.com/woxQAQ/silo/types"
 )
 
@@ -20,45 +28,52 @@ var (
 	errExtraJSON   = errors.New("request must contain one JSON value")
 )
 
-// translateError maps any service error onto the public status and payload.
-// Dependency diagnostics stay private; this message is the whole contract, so
-// both adapters share the one table.
+// translateError is the sole boundary that maps domain errors and recovery
+// status onto HTTP status codes and sanitized wire payloads.
 func translateError(err error) (int, types.APIError) {
+	if errs.IsUncertain(err) {
+		message := "effect outcome unknown"
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			message = "request canceled or timed out"
+		}
+		return http.StatusServiceUnavailable, types.APIError{
+			Code:    types.CodeUnknown,
+			Message: message,
+		}
+	}
 	switch {
-	case errors.Is(err, errs.ErrNotFound), errors.Is(err, errs.ErrNotVisible):
+	case errors.Is(err, auth.ErrUnauthenticated),
+		errors.Is(err, auth.ErrNotVisible),
+		errors.Is(err, sandbox.ErrNotFound),
+		errors.Is(err, dataplane.ErrNotFound):
 		return http.StatusNotFound, types.APIError{
 			Code:    types.CodeNotFound,
 			Message: "not found",
 		}
-	case errors.Is(err, errs.ErrForbidden):
+	case errors.Is(err, auth.ErrForbidden):
 		return http.StatusForbidden, types.APIError{
 			Code:    types.CodeForbidden,
 			Message: "root access required",
 		}
-	case errors.Is(err, errs.ErrConflict):
-		return http.StatusConflict, types.APIError{
-			Code:    types.CodeConflict,
-			Message: "operation conflicts with current state",
-		}
-	case errors.Is(err, errs.ErrInvalid):
-		return http.StatusBadRequest, types.APIError{
-			Code:    types.CodeInvalid,
-			Message: errs.InvalidInputMessage(err),
-		}
-	case errors.Is(err, errs.ErrExhausted):
+	case errors.Is(err, tenant.ErrQuotaExceeded),
+		errors.Is(err, sandbox.ErrCapacityExhausted),
+		errors.Is(err, image.ErrCapacityExhausted),
+		errors.Is(err, store.ErrLimitExceeded),
+		errors.Is(err, hosttypes.ErrExhausted),
+		errors.Is(err, syncutil.ErrDraining):
 		return http.StatusTooManyRequests, types.APIError{
 			Code:    types.CodeExhausted,
 			Message: "admission capacity exhausted",
 		}
-	case errors.Is(err, errs.ErrIncompatible):
-		return http.StatusUnprocessableEntity, types.APIError{
-			Code:    types.CodeIncompatible,
-			Message: "incompatible resource",
-		}
-	case errors.Is(err, errs.ErrUnknown):
-		return http.StatusServiceUnavailable, types.APIError{
-			Code:    types.CodeUnknown,
-			Message: "effect outcome unknown",
+	case errors.Is(err, sandbox.ErrConflict),
+		errors.Is(err, dataplane.ErrConflict),
+		errors.Is(err, image.ErrConflict),
+		errors.Is(err, hosttypes.ErrConflict),
+		errors.Is(err, store.ErrConflict),
+		errors.Is(err, syncutil.ErrClosing):
+		return http.StatusConflict, types.APIError{
+			Code:    types.CodeConflict,
+			Message: "operation conflicts with current state",
 		}
 	case errors.Is(err, errInvalidJSON):
 		return http.StatusBadRequest, types.APIError{
@@ -70,10 +85,37 @@ func translateError(err error) (int, types.APIError) {
 			Code:    types.CodeInvalid,
 			Message: errExtraJSON.Error(),
 		}
-	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+	}
+	if msg, ok := errs.InputMessage(err); ok {
+		return http.StatusBadRequest, types.APIError{
+			Code:    types.CodeInvalid,
+			Message: msg,
+		}
+	}
+	switch {
+	case errors.Is(err, tenant.ErrInvalid),
+		errors.Is(err, image.ErrInvalid),
+		errors.Is(err, dataplane.ErrInvalid),
+		errors.Is(err, store.ErrInvalid),
+		errors.Is(err, hosttypes.ErrInvalid):
+		return http.StatusBadRequest, types.APIError{
+			Code:    types.CodeInvalid,
+			Message: "invalid request",
+		}
+	case errors.Is(err, sandbox.ErrIncompatible),
+		errors.Is(err, image.ErrIncompatible),
+		errors.Is(err, dataplane.ErrIncompatible),
+		errors.Is(err, hosttypes.ErrIncompatible),
+		errors.Is(err, hosttypes.ErrWarmupFailed),
+		errors.Is(err, store.ErrIncompatibleBackup):
+		return http.StatusUnprocessableEntity, types.APIError{
+			Code:    types.CodeIncompatible,
+			Message: "incompatible resource",
+		}
+	case errs.IsTemporary(err):
 		return http.StatusServiceUnavailable, types.APIError{
 			Code:    types.CodeUnknown,
-			Message: "request canceled or timed out",
+			Message: "effect outcome unknown",
 		}
 	default:
 		return http.StatusInternalServerError, types.APIError{
@@ -93,10 +135,31 @@ func writeError(c *gin.Context, err error) {
 			"path", c.Request.URL.Path,
 			"status", status,
 			"code", payload.Code,
-			"error", err,
+			errs.LogAttr(err),
 		)
 	}
 	c.AbortWithStatusJSON(status, payload)
+}
+
+// recoverPanic isolates unexpected panics in HTTP handlers, logs structured
+// diagnostics, and returns a sanitized 500 JSON payload when headers have not
+// yet been written.
+func recoverPanic(c *gin.Context) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			slog.Error("silo handler panic",
+				"method", c.Request.Method,
+				"path", c.Request.URL.Path,
+				"panic", recovered,
+			)
+			if !c.Writer.Written() {
+				internalFailure(c)
+			} else {
+				c.Abort()
+			}
+		}
+	}()
+	c.Next()
 }
 
 // invalidRequest rejects the request with one public client error message.

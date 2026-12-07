@@ -23,26 +23,27 @@ import (
 // handshake and wire frame boundary, using only an owned Unix peer.
 func TestSiloGuestStructuredFailures(t *testing.T) {
 	for _, scenario := range []struct {
-		method string
-		code   string
-		want   error
+		method        string
+		code          string
+		want          error
+		wantUncertain bool
 	}{
-		{"activate", "invalid", nil},
-		{"info", "not_found", errs.ErrIncompatible},
-		{"prepare_template", "conflict", errs.ErrConflict},
-		{"prepare_template", "quiesced", errs.ErrConflict},
-		{"activate", "resource_exhausted", errs.ErrExhausted},
-		{"activate", "unauthorized", nil},
-		{"info", "internal", nil},
-		{"info", "future_code", nil},
-		{"info", "", nil},
-		{"exec", "invalid", errs.ErrInvalid},
-		{"exec", "conflict", errs.ErrConflict},
-		{"exec", "quiesced", errs.ErrConflict},
-		{"exec", "resource_exhausted", errs.ErrExhausted},
-		{"exec", "internal", errs.ErrUnknown},
-		{"exec", "future_code", errs.ErrUnknown},
-		{"exec", "", errs.ErrUnknown},
+		{"activate", "invalid", nil, false},
+		{"info", "not_found", hosttypes.ErrIncompatible, false},
+		{"prepare_template", "conflict", hosttypes.ErrConflict, false},
+		{"prepare_template", "quiesced", hosttypes.ErrConflict, false},
+		{"activate", "resource_exhausted", hosttypes.ErrExhausted, false},
+		{"activate", "unauthorized", nil, false},
+		{"info", "internal", nil, false},
+		{"info", "future_code", nil, false},
+		{"info", "", nil, false},
+		{"exec", "invalid", hosttypes.ErrInvalid, false},
+		{"exec", "conflict", hosttypes.ErrConflict, false},
+		{"exec", "quiesced", hosttypes.ErrConflict, false},
+		{"exec", "resource_exhausted", hosttypes.ErrExhausted, false},
+		{"exec", "internal", nil, true},
+		{"exec", "future_code", nil, true},
+		{"exec", "", nil, true},
 	} {
 		t.Run(scenario.method+"/"+scenario.code, func(t *testing.T) {
 			resource := hosttypes.Resource{
@@ -121,13 +122,19 @@ func TestSiloGuestStructuredFailures(t *testing.T) {
 				if !errors.Is(err, scenario.want) {
 					t.Fatalf("structured failure = %v, want %v", err, scenario.want)
 				}
+			} else if scenario.wantUncertain {
+				if !errs.IsUncertain(err) {
+					t.Fatalf("structured failure = %v, want StatusUncertain (got %v)", err, errs.StatusOf(err))
+				}
 			} else {
+				if errs.IsUncertain(err) {
+					t.Fatalf("untyped failure %s/%s unexpectedly resolved Uncertain: %v", scenario.method, scenario.code, err)
+				}
 				for _, unexpected := range []error{
-					errs.ErrConflict,
-					errs.ErrUnknown,
-					errs.ErrIncompatible,
-					errs.ErrExhausted,
-					errs.ErrInvalid,
+					hosttypes.ErrConflict,
+					hosttypes.ErrIncompatible,
+					hosttypes.ErrExhausted,
+					hosttypes.ErrInvalid,
 				} {
 					if errors.Is(err, unexpected) {
 						t.Fatalf("untyped failure %s/%s unexpectedly matched %v: %v", scenario.method, scenario.code, unexpected, err)

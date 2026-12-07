@@ -2,9 +2,11 @@ package dataplane
 
 import (
 	"context"
+	"log/slog"
 	"time"
 
 	"github.com/woxQAQ/silo/internal/auth"
+	"github.com/woxQAQ/silo/internal/errs"
 	"github.com/woxQAQ/silo/internal/sandbox"
 	"github.com/woxQAQ/silo/types"
 )
@@ -43,6 +45,7 @@ func (p *Plane) ReconcileBindings() error {
 			cancel()
 		}
 		if lookup != nil {
+			slog.Warn("silo background binding reconciliation failed", "sandbox", id, errs.LogAttr(lookup))
 			p.recordBindingError(id, lookup)
 		}
 	}

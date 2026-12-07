@@ -10,18 +10,17 @@ import (
 	"testing"
 
 	"github.com/woxQAQ/silo/internal/auth"
-	"github.com/woxQAQ/silo/internal/errs"
 	"github.com/woxQAQ/silo/internal/store"
 )
 
 func TestEnsureSandboxTokenCreatesOnceVerifiesDigestAndRejectsTraversal(t *testing.T) {
 	creds := store.NewCredentialStore(t.TempDir())
 	for _, bad := range []string{"", "../escape", "a/b", "."} {
-		if _, err := creds.ReadSandboxToken(bad); !errors.Is(err, errs.ErrInvalid) {
-			t.Fatalf("ReadSandboxToken(%q) = %v, want ErrInvalid", bad, err)
+		if _, err := creds.ReadSandboxToken(bad); !errors.Is(err, store.ErrInvalid) {
+			t.Fatalf("ReadSandboxToken(%q) = %v, want store.ErrInvalid", bad, err)
 		}
-		if _, err := creds.EnsureSandboxToken(bad, ""); !errors.Is(err, errs.ErrInvalid) {
-			t.Fatalf("EnsureSandboxToken(%q) = %v, want ErrInvalid", bad, err)
+		if _, err := creds.EnsureSandboxToken(bad, ""); !errors.Is(err, store.ErrInvalid) {
+			t.Fatalf("EnsureSandboxToken(%q) = %v, want store.ErrInvalid", bad, err)
 		}
 	}
 	first, err := creds.EnsureSandboxToken("sandbox_1", "")
@@ -77,8 +76,8 @@ func TestSecretVersionsFreezeDescriptorsCapPerTenantAndDeleteSafely(t *testing.T
 	if _, err = creds.CreateTenantSecretVersion("tenant", entry, 2); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = creds.CreateTenantSecretVersion("tenant", entry, 2); !errors.Is(err, errs.ErrExhausted) {
-		t.Fatalf("expected ErrExhausted above cap, got %v", err)
+	if _, err = creds.CreateTenantSecretVersion("tenant", entry, 2); !errors.Is(err, store.ErrLimitExceeded) {
+		t.Fatalf("expected store.ErrLimitExceeded above cap, got %v", err)
 	}
 	// Another tenant has its own independent cap.
 	if _, err = creds.CreateTenantSecretVersion("other", entry, 2); err != nil {

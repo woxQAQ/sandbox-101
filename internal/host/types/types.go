@@ -5,9 +5,19 @@ package types
 
 import (
 	"context"
+	"errors"
 	"maps"
 
 	"github.com/woxQAQ/silo/types"
+)
+
+// Host-layer domain errors describing physical or guest runtime outcomes.
+var (
+	ErrIncompatible = errors.New("incompatible host or runtime resource")
+	ErrConflict     = errors.New("host runtime state conflict")
+	ErrExhausted    = errors.New("host runtime capacity exhausted")
+	ErrInvalid      = errors.New("invalid host operation input")
+	ErrWarmupFailed = errors.New("guest warmup command failed")
 )
 
 // Config is the frozen resource configuration verified at admission and

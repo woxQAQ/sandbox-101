@@ -19,14 +19,14 @@
    - 启动成功后记录 `vms.backing_snapshot_id` 与 `memory_path`，随后释放内存 `SnapshotPins`。
 3. **安全删除（Tombstone + 幂等清理）**：
    - 逻辑删除将资源行状态置为 `deleting`；
-   - 清理器对 `deleting` VM 先 `Inspect` 确认进程退出（存活则 `Stop`；`ErrUnknown` 暂缓重试），卸载 direct 网络策略，校验目录位于 `<StateDir>/vms/` 内且无 symlink 逃逸后执行幂等 `RemoveAll`，随后删除 `vms` 行；
+   - 清理器对 `deleting` VM 先 `Inspect` 确认进程退出（存活则 `Stop`；`errs.StatusUncertain` / `errs.StatusTemporary` 暂缓重试），卸载 direct 网络策略，校验目录位于 `<StateDir>/vms/` 内且无 symlink 逃逸后执行幂等 `RemoveAll`，随后删除 `vms` 行；
    - 清理器对 `deleting`（或无引用且 `published=0` 的内部）snapshot 核对无 `sandboxes.snapshot_id`、无 `vms.backing_snapshot_id` 且内存 `SnapshotPins==0` 后，校验路径位于 `<StateDir>/snapshots/` 内并幂等 `RemoveAll`，随后删除 `snapshots` 行；
    - 目录已不存在视为删除完成。
 
 ## 启动对账与 GC
 
 - **启动对账（`Reconciler.Startup`）**：在开放 HTTP/UDS 之前检查 `vms`、`sandboxes`、`snapshots`、`images`：
-  - `vms(state='running')`：经 `Backend.Inspect` 核验 PID/start_time/cgroup/COW 映射，存活则接管并重绑代理/网络，已死则收敛为 `stopped`/`failed`，`ErrUnknown` 保留原状告警；
+  - `vms(state='running')`：经 `Backend.Inspect` 核验 PID/start_time/cgroup/COW 映射，存活则接管并重绑代理/网络，已死则收敛为 `stopped`/`failed`，`errs.StatusUncertain` / `errs.StatusTemporary` 保留原状告警；
   - 崩溃残留的 `creating`/`capturing`/`importing` 统一转为 `deleting`；
   - 单个异常对象标记为 `quarantined` 并跳过，绝不阻塞 daemon 启动。
 - **周期维护与 `admin gc`**：同一套清理逻辑处理租约到期、`deleting` 资源、无引用内部快照与 `image_caches`、过宽限期的孤儿 `credentials/secrets/` 与过期 `idempotency_keys`。`--dry-run` 只读枚举候选集，不修改数据库或磁盘。

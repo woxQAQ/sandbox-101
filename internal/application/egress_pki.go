@@ -35,7 +35,7 @@ func (o EgressPKIOptions) validate() error {
 		return nil
 	}
 	if o.RootCertPath == "" || o.IntermediateCertPath == "" || o.IntermediateKeyPath == "" {
-		return fmt.Errorf("%w: egress-root-ca, egress-intermediate-cert, and egress-intermediate-key must be set together", errs.ErrInvalid)
+		return errs.Fail(ErrInvalid, "application.egress_pki.incomplete")
 	}
 	return nil
 }
@@ -68,7 +68,7 @@ func loadExternalEgressAuthority(opts EgressPKIOptions, now time.Time) (*egress.
 	}
 	authority, err := egress.ParseSigningAuthority(rootCert, interCert, interKey, now)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", errs.ErrIncompatible, err)
+		return nil, errs.Mark(err, ErrIncompatible, "application.egress_pki.parse_external")
 	}
 	if authority.NeedsIntermediateRenewal(now, egress.DefaultIntermediateRenewWindow) {
 		slog.Warn("egress intermediate CA is nearing expiration; provision a rotated intermediate certificate",
@@ -193,7 +193,7 @@ func RotateEgressIntermediateCA(stateDir string) (time.Time, error) {
 		return time.Time{}, errors.Join(readErr, state.Close())
 	}
 	if len(mat.RootCert) == 0 || len(mat.RootKey) == 0 {
-		return time.Time{}, errors.Join(fmt.Errorf("%w: local root CA keypair required to rotate intermediate CA", errs.ErrIncompatible), state.Close())
+		return time.Time{}, errors.Join(errs.Fail(ErrIncompatible, "application.egress_pki.rotate_missing_root"), state.Close())
 	}
 	authority, err := issueAndPersistIntermediate(state.Credentials(), mat.RootCert, mat.RootKey, now)
 	if err == nil {

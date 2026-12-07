@@ -55,7 +55,7 @@ type AuditLog struct {
 // the audit directory fail closed with store.ErrRecovery.
 func OpenAuditLog(dir string, maxBytes int64, lifetime *syncutil.Lifetime) (*AuditLog, error) {
 	if maxBytes <= 0 {
-		return nil, fmt.Errorf("%w: audit rotation bound must be positive", errs.ErrInvalid)
+		return nil, errs.Fail(ErrInvalid, "dataplane.audit.open")
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
@@ -106,7 +106,7 @@ func openActiveAuditFile(dir string) (*os.File, int64, error) {
 func (w *AuditLog) Record(event egress.AuditEvent) error {
 	if w.lifetime != nil {
 		if !w.lifetime.Begin() {
-			return fmt.Errorf("%w: sandbox data admission is closed", errs.ErrConflict)
+			return errs.Fail(syncutil.ErrClosing, "dataplane.audit.record")
 		}
 		defer w.lifetime.End()
 	}
@@ -115,13 +115,13 @@ func (w *AuditLog) Record(event egress.AuditEvent) error {
 		return err
 	}
 	if len(body) > maxAuditRecordBytes {
-		return fmt.Errorf("%w: audit record exceeds the bounded size", errs.ErrInvalid)
+		return errs.Fail(ErrInvalid, "dataplane.audit.record_too_large")
 	}
 	line := append(body, '\n')
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.closed {
-		return fmt.Errorf("%w: audit log is closed", errs.ErrConflict)
+		return errs.Fail(ErrConflict, "dataplane.audit.closed")
 	}
 	if w.file == nil {
 		file, size, openErr := openActiveAuditFile(w.dir)

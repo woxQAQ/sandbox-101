@@ -68,7 +68,7 @@ Silo 信任受自身 `flock` 与 `0700/0600` 权限保护的私有 SQLite 数据
 
 1. **资源即状态**：`sandboxes`、`vms`、`snapshots`、`images` 各自携带显式状态（如 `creating`/`running`/`paused`/`deleting`/`terminated`/`quarantined`）与单调 `generation` / `config_revision`。
 2. **先落状态、后做外部效果**：创建前先插入 `creating`/`capturing`/`importing` 行并扣除容量；删除前先标记 `deleting`（Tombstone）；进程崩溃后重启时，统一 `Reconciler` 扫描中间态并按真实宿主观测收敛。
-3. **外部进程与产物核验**：接管或终止 VMM 必须核对 PID + start_time + cgroup；`Inspect` 返回不确定错误（`ErrUnknown`）时不把活 VM 当死 VM 回收。镜像与快照落地经过 digest 校验、fsync 与原子 rename；restore/clone 启动及接管验证 `/proc/PID/maps` 的 writable-private COW 映射。
+3. **外部进程与产物核验**：接管或终止 VMM 必须核对 PID + start_time + cgroup；`Inspect` 返回不确定或瞬时错误（`errs.StatusUncertain` / `errs.StatusTemporary`）时不把活 VM 当死 VM 回收。镜像与快照落地经过 digest 校验、fsync 与原子 rename；restore/clone 启动及接管验证 `/proc/PID/maps` 的 writable-private COW 映射。
 4. **单对象隔离（Quarantine）**：若某台 VM 或 sandbox 在破坏性阶段留下不一致现场，仅将该对象标为 `quarantined` 阻止启动或接管，绝不阻断 daemon 启动或其他健康对象。
 5. **安全删除**：删除遵循「标记 `deleting` → 确认 VMM 已停且无活跃引用（含内存 `SnapshotPins`）→ 校验路径严格位于受控根目录且无 symlink 逃逸 → 幂等 `RemoveAll` → 删除 DB 行」。路径已不存在即视为删除完成。
 6. **网络与凭据边界**：新实例默认 NIC off；direct 模式严格遵循 off → install policy → Control/Workload ready → on → final admission。第三方 secret 真值冻结在节点私有 `credentials/secrets/`，不入 SQLite、不进离线备份、不进 guest；configure 期间保持 `fenced=1` 阻断数据面，并撤销旧代理与活跃连接。

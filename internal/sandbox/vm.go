@@ -5,7 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"time"
@@ -121,10 +121,18 @@ func (s *Service) checkHostBudgetInTx(ctx context.Context, tx *sql.Tx, need stor
 		return err
 	}
 	if held.MemoryMiB+need.MemoryMiB > s.capacity.MaxMemoryMiB {
-		return fmt.Errorf("%w: host memory budget exceeded", errs.ErrExhausted)
+		return errs.Fail(ErrCapacityExhausted, "sandbox.host_budget.memory",
+			slog.Int64("held_mib", held.MemoryMiB),
+			slog.Int64("need_mib", need.MemoryMiB),
+			slog.Int64("limit_mib", s.capacity.MaxMemoryMiB),
+		)
 	}
 	if held.CPUs+need.CPUs > int64(s.capacity.MaxVCPUs) {
-		return fmt.Errorf("%w: host vCPU budget exceeded", errs.ErrExhausted)
+		return errs.Fail(ErrCapacityExhausted, "sandbox.host_budget.vcpus",
+			slog.Int64("held", held.CPUs),
+			slog.Int64("need", need.CPUs),
+			slog.Int("limit", s.capacity.MaxVCPUs),
+		)
 	}
 	if need.Bytes > 0 {
 		freeBytes, err := fsutil.FreeBytes(s.stateDir)
@@ -132,7 +140,10 @@ func (s *Service) checkHostBudgetInTx(ctx context.Context, tx *sql.Tx, need stor
 			return err
 		}
 		if !held.FitsDisk(freeBytes, s.capacity.SafetyBytes, need.Bytes) {
-			return fmt.Errorf("%w: insufficient host disk space", errs.ErrExhausted)
+			return errs.Fail(ErrCapacityExhausted, "sandbox.host_budget.disk",
+				slog.Int64("need_bytes", need.Bytes),
+				slog.Int64("free_bytes", freeBytes),
+			)
 		}
 	}
 	return nil
@@ -155,7 +166,7 @@ func allocateSlotInTx(ctx context.Context, tx *sql.Tx) (int, error) {
 		break
 	}
 	if candidate > maxVMSlots {
-		return 0, fmt.Errorf("%w: no free VM network slots", errs.ErrExhausted)
+		return 0, errs.Fail(ErrCapacityExhausted, "sandbox.allocate_slot", slog.Int("max_slots", maxVMSlots))
 	}
 	return candidate, nil
 }
@@ -165,13 +176,13 @@ func allocateSlotInTx(ctx context.Context, tx *sql.Tx) (int, error) {
 func (s *Service) startColdVM(ctx context.Context, vm VMRecord) error {
 	if _, err := image.LoadVerifiedManifest(ctx, s.database, s.stateDir, vm.ImageDigest); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return fmt.Errorf("%w: image %s not published", errs.ErrNotFound, vm.ImageDigest)
+			return errs.Mark(err, ErrNotFound, "sandbox.start_cold.load_image", slog.String("image", vm.ImageDigest))
 		}
-		return fmt.Errorf("%w: image %s unavailable: %v", errs.ErrIncompatible, vm.ImageDigest, err)
+		return errs.Mark(err, ErrIncompatible, "sandbox.start_cold.load_image", slog.String("image", vm.ImageDigest))
 	}
 	resource := vm.Resource(s.stateDir)
 	if err := s.backend.ValidateHostConfig(ctx, resource.Config); err != nil {
-		return fmt.Errorf("%w: %v", errs.ErrIncompatible, err)
+		return errs.Mark(err, ErrIncompatible, "sandbox.start_cold.validate_host_config", slog.String("vm", vm.ID))
 	}
 	if err := s.fault("vm.prepare"); err != nil {
 		return err
@@ -204,14 +215,21 @@ func (s *Service) startClonedVM(ctx context.Context, vm VMRecord, snap dbgen.Sna
 	defer releasePin()
 
 	if manifest.Compatibility != s.backend.Compatibility() {
-		return fmt.Errorf("%w: snapshot %s compatibility %q differs from host %q", errs.ErrIncompatible, snap.ID, manifest.Compatibility, s.backend.Compatibility())
+		return errs.Fail(ErrIncompatible, "sandbox.start_cloned.compatibility",
+			slog.String("snapshot", snap.ID),
+			slog.String("snapshot_compat", manifest.Compatibility),
+			slog.String("host_compat", s.backend.Compatibility()),
+		)
 	}
 	if _, err := image.LoadVerifiedManifest(ctx, s.database, s.stateDir, manifest.Image); err != nil {
-		return fmt.Errorf("%w: snapshot image %s unavailable: %v", errs.ErrIncompatible, manifest.Image, err)
+		return errs.Mark(err, ErrIncompatible, "sandbox.start_cloned.load_image",
+			slog.String("snapshot", snap.ID),
+			slog.String("image", manifest.Image),
+		)
 	}
 	resource := vm.Resource(s.stateDir)
 	if err := s.backend.ValidateHostConfig(ctx, resource.Config); err != nil {
-		return fmt.Errorf("%w: %v", errs.ErrIncompatible, err)
+		return errs.Mark(err, ErrIncompatible, "sandbox.start_cloned.validate_host_config", slog.String("vm", vm.ID))
 	}
 	if err := storage.VerifyRestoreSourceIdentity(storage.SnapshotSource{
 		Path:        snap.Directory,
@@ -220,7 +238,7 @@ func (s *Service) startClonedVM(ctx context.Context, vm VMRecord, snap dbgen.Sna
 		FileStats:   manifest.FileStats,
 		MemoryBytes: uint64(manifest.Shape.MemoryMiB) << 20,
 	}); err != nil {
-		return fmt.Errorf("%w: snapshot %s verification failed: %v", errs.ErrIncompatible, snap.ID, err)
+		return errs.Mark(err, ErrIncompatible, "sandbox.start_cloned.verify_snapshot", slog.String("snapshot", snap.ID))
 	}
 	if err := os.MkdirAll(filepath.Join(s.stateDir, "vms"), 0o700); err != nil {
 		return err
@@ -351,7 +369,7 @@ func (s *Service) cleanupVM(ctx context.Context, vm VMRecord) error {
 			return err
 		}
 		if after.Alive {
-			return fmt.Errorf("%w: vm %s still alive after stop", errs.ErrUnknown, vm.ID)
+			return errs.NewUncertain("sandbox.cleanup_vm.still_alive", slog.String("vm", vm.ID))
 		}
 	}
 	if err := s.backend.Remove(ctx, resource); err != nil {

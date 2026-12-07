@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	"github.com/woxQAQ/silo/internal/auth"
-	"github.com/woxQAQ/silo/internal/errs"
 	"github.com/woxQAQ/silo/internal/tenant"
 	"github.com/woxQAQ/silo/test/harness"
 	"github.com/woxQAQ/silo/types"
@@ -42,8 +41,8 @@ func TestSandboxCapabilityIssuedOnClaimAndRevokedOnRelease(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := cp.App.Authentication.Authenticate(ctx, delivery.Token); !errors.Is(err, errs.ErrNotFound) {
-		t.Fatalf("retired sandbox token returned %v, want ErrNotFound", err)
+	if _, err := cp.App.Authentication.Authenticate(ctx, delivery.Token); !errors.Is(err, auth.ErrUnauthenticated) {
+		t.Fatalf("retired sandbox token returned %v, want auth.ErrUnauthenticated", err)
 	}
 }
 
@@ -88,8 +87,8 @@ func TestTenantQuotasAggregateAndReclaimAcrossSandboxLifecycle(t *testing.T) {
 		Policy: types.Policy{
 			Mode: types.PolicyModeNone,
 		},
-	}); !errors.Is(err, errs.ErrExhausted) {
-		t.Fatalf("second claim returned %v, want ErrExhausted", err)
+	}); !errors.Is(err, tenant.ErrQuotaExceeded) {
+		t.Fatalf("second claim returned %v, want tenant.ErrQuotaExceeded", err)
 	}
 
 	// Checkpoint consumes disk + mem (64 + 128 = 192 MiB) -> total 256 MiB (fits exactly).
@@ -103,8 +102,8 @@ func TestTenantQuotasAggregateAndReclaimAcrossSandboxLifecycle(t *testing.T) {
 	}
 
 	// Second checkpoint exceeds 256 MiB storage limit.
-	if _, err := cp.App.Sandbox.Checkpoint(ctx, tight, "", first.Sandbox.ID); !errors.Is(err, errs.ErrExhausted) {
-		t.Fatalf("second checkpoint returned %v, want ErrExhausted", err)
+	if _, err := cp.App.Sandbox.Checkpoint(ctx, tight, "", first.Sandbox.ID); !errors.Is(err, tenant.ErrQuotaExceeded) {
+		t.Fatalf("second checkpoint returned %v, want tenant.ErrQuotaExceeded", err)
 	}
 
 	// Release sandbox and delete checkpoint -> usage returns to zero and a new claim succeeds.

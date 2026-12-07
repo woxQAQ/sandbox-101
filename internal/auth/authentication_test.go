@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/woxQAQ/silo/internal/auth"
-	"github.com/woxQAQ/silo/internal/errs"
 )
 
 func TestAuthenticatorResolvesRootTenantAndSandboxCapabilities(t *testing.T) {
@@ -53,8 +52,8 @@ func TestAuthenticatorResolvesRootTenantAndSandboxCapabilities(t *testing.T) {
 	}
 
 	for _, invalid := range []string{"", "unknown-token"} {
-		if _, err := authenticator.Authenticate(ctx, invalid); !errors.Is(err, errs.ErrNotFound) {
-			t.Fatalf("token %q returned %v, want ErrNotFound", invalid, err)
+		if _, err := authenticator.Authenticate(ctx, invalid); !errors.Is(err, auth.ErrUnauthenticated) {
+			t.Fatalf("token %q returned %v, want ErrUnauthenticated", invalid, err)
 		}
 	}
 }

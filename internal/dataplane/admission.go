@@ -2,7 +2,8 @@ package dataplane
 
 import (
 	"context"
-	"fmt"
+	"errors"
+	"log/slog"
 	"net"
 	"time"
 
@@ -11,12 +12,21 @@ import (
 	"github.com/woxQAQ/silo/internal/host/guest"
 	hosttypes "github.com/woxQAQ/silo/internal/host/types"
 	"github.com/woxQAQ/silo/internal/sandbox"
+	"github.com/woxQAQ/silo/internal/syncutil"
 	"github.com/woxQAQ/silo/types"
+)
+
+// Domain errors describing dataplane admission, preview, proxy socket, and audit states.
+var (
+	ErrNotFound     = errors.New("dataplane target not found")
+	ErrConflict     = errors.New("dataplane admission conflict")
+	ErrIncompatible = errors.New("dataplane capability unavailable")
+	ErrInvalid      = errors.New("invalid dataplane request")
 )
 
 func (p *Plane) beginCall() error {
 	if !p.lifetime.Begin() {
-		return fmt.Errorf("%w: sandbox data admission is closed", errs.ErrConflict)
+		return errs.Fail(syncutil.ErrClosing, "dataplane.begin_call")
 	}
 	return nil
 }
@@ -58,7 +68,10 @@ func (p *Plane) admit(ctx context.Context, principal auth.Principal, id string, 
 		return view, err
 	}
 	if view.State != types.StateRunning || !time.Now().Before(view.Deadline) {
-		return view, fmt.Errorf("%w: sandbox lease is not active", errs.ErrConflict)
+		return view, errs.Fail(ErrConflict, "dataplane.admit.lease_inactive",
+			slog.String("sandbox", id),
+			slog.String("state", view.State),
+		)
 	}
 
 	settings, configRev, err := sandbox.LoadSettings(ctx, p.store.Database, id)
@@ -74,14 +87,27 @@ func (p *Plane) admit(ctx context.Context, principal auth.Principal, id string, 
 		return view, err
 	}
 	if !observation.Alive || observation.Paused || !observation.Booted {
-		return view, fmt.Errorf("%w: sandbox runtime readiness unconfirmed", errs.ErrUnknown)
+		return view, errs.NewUncertain("dataplane.admit.runtime_unconfirmed",
+			slog.String("sandbox", id),
+			slog.String("vm", vm.ID),
+			slog.Bool("alive", observation.Alive),
+			slog.Bool("paused", observation.Paused),
+			slog.Bool("booted", observation.Booted),
+		)
 	}
 	switch {
 	case settings.Policy.Mode != types.PolicyModeDirect && observation.Network:
-		return view, fmt.Errorf("%w: sandbox NIC enabled outside direct mode", errs.ErrUnknown)
+		return view, errs.NewUncertain("dataplane.admit.unexpected_nic",
+			slog.String("sandbox", id),
+			slog.String("vm", vm.ID),
+			slog.String("mode", settings.Policy.Mode),
+		)
 	case settings.Policy.Mode == types.PolicyModeDirect:
 		if !observation.Network {
-			return view, fmt.Errorf("%w: direct sandbox NIC is not enabled", errs.ErrUnknown)
+			return view, errs.NewUncertain("dataplane.admit.direct_nic_down",
+				slog.String("sandbox", id),
+				slog.String("vm", vm.ID),
+			)
 		}
 		if err = p.verifyDirectNetwork(ctx, vm, resource, settings); err != nil {
 			return view, p.rejectNetwork(view, configRev, err)
@@ -142,7 +168,7 @@ func (p *Plane) ensureEpochBound(ctx context.Context, principal auth.Principal, 
 func (p *Plane) finalAdmission(ctx context.Context, principal auth.Principal, identity connectionIdentity) (types.Sandbox, sandbox.Settings, int64, error) {
 	id, instance, activeRev := identity.SandboxID, identity.Instance, identity.ActiveRevision
 	if p.lifetime.Closing() {
-		return types.Sandbox{}, sandbox.Settings{}, 0, fmt.Errorf("%w: sandbox data admission is closed", errs.ErrConflict)
+		return types.Sandbox{}, sandbox.Settings{}, 0, errs.Fail(syncutil.ErrClosing, "dataplane.final_admission")
 	}
 	if err := p.catalog.RequireUnfenced(ctx, id); err != nil {
 		return types.Sandbox{}, sandbox.Settings{}, 0, err
@@ -158,7 +184,7 @@ func (p *Plane) finalAdmission(ctx context.Context, principal auth.Principal, id
 	closing := p.connections.Closing()
 	bound := p.activations.Binding(id)
 	if closing || view.State != types.StateRunning || view.Instance != instance || settings.ActiveRevision != activeRev || settings.ActiveEpoch != p.epoch || !time.Now().Before(settings.Deadline) {
-		return view, sandbox.Settings{}, 0, fmt.Errorf("%w: sandbox data admission changed", errs.ErrConflict)
+		return view, sandbox.Settings{}, 0, errs.Fail(ErrConflict, "dataplane.final_admission.changed", slog.String("sandbox", id))
 	}
 	_, resource, err := p.catalog.ReadyVMForData(ctx, view)
 	if err != nil {
@@ -166,7 +192,7 @@ func (p *Plane) finalAdmission(ctx context.Context, principal auth.Principal, id
 	}
 	expectedBinding := sandbox.BindingFingerprint(settings.ActiveRevision, guest.Socket(resource))
 	if settings.Policy.Mode != types.PolicyModeNone && bound != expectedBinding {
-		return view, sandbox.Settings{}, 0, fmt.Errorf("%w: sandbox proxy binding is not ready", errs.ErrConflict)
+		return view, sandbox.Settings{}, 0, errs.Fail(ErrConflict, "dataplane.final_admission.binding_unready", slog.String("sandbox", id))
 	}
 	return view, settings, configRev, nil
 }
@@ -201,7 +227,7 @@ func (p *Plane) open(ctx context.Context, admission streamAdmission, port int) (
 	}
 	defer p.lifetime.End()
 	if p.guest == nil {
-		return nil, AdmissionError{fmt.Errorf("%w: guest workload effects unavailable", errs.ErrIncompatible)}
+		return nil, AdmissionError{errs.Fail(ErrIncompatible, "dataplane.open.guest_unavailable")}
 	}
 	identity, principal := admission.identity, admission.principal
 	var conn net.Conn
@@ -252,13 +278,13 @@ func (p *Plane) Attach(ctx context.Context, principal auth.Principal, request Ha
 	defer p.lifetime.End()
 	up, ok := upstream.(*trackedConnection)
 	if !ok || !up.BelongsTo(p.connections) || up.Identity().SandboxID != id {
-		return nil, fmt.Errorf("%w: connection belongs to another admission", errs.ErrInvalid)
+		return nil, errs.Fail(ErrInvalid, "dataplane.attach.foreign_connection", slog.String("sandbox", id))
 	}
 	unlock := p.sandboxConfigLocks.Lock(id)
 	defer unlock()
 	select {
 	case <-up.Done():
-		return nil, fmt.Errorf("%w: upstream admission is closed", errs.ErrConflict)
+		return nil, errs.Fail(ErrConflict, "dataplane.attach.upstream_closed", slog.String("sandbox", id))
 	default:
 	}
 	identity := up.Identity()

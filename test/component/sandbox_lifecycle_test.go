@@ -10,6 +10,7 @@ import (
 
 	"github.com/woxQAQ/silo/internal/errs"
 	hosttypes "github.com/woxQAQ/silo/internal/host/types"
+	"github.com/woxQAQ/silo/internal/sandbox"
 	"github.com/woxQAQ/silo/test/harness"
 	"github.com/woxQAQ/silo/types"
 )
@@ -210,8 +211,8 @@ func TestLeaseReaperAppliesOnExpirePoliciesAndGuardsDeadline(t *testing.T) {
 	if _, err := cp.App.Sandbox.Release(ctx, cp.Tenant, "", types.Command{
 		SandboxID:     killSB.Sandbox.ID,
 		LeaseDeadline: killSB.Sandbox.Deadline.Add(time.Minute),
-	}); !errors.Is(err, errs.ErrConflict) {
-		t.Fatalf("mismatched LeaseDeadline release returned %v, want ErrConflict", err)
+	}); !errors.Is(err, sandbox.ErrConflict) {
+		t.Fatalf("mismatched LeaseDeadline release returned %v, want sandbox.ErrConflict", err)
 	}
 
 	time.Sleep(1100 * time.Millisecond)
@@ -253,9 +254,9 @@ func TestStartupReconciliationAdoptsLiveFailsDeadAndPreservesUnknown(t *testing.
 		t.Fatalf("dead sandbox after restart = %+v, %v", deadAfter, err)
 	}
 
-	// ErrUnknown preserves VM without killing or deleting its directory.
+	// StatusUncertain preserves VM without killing or deleting its directory.
 	cp.Backend.Mu.Lock()
-	cp.Backend.InspectError = errs.ErrUnknown
+	cp.Backend.InspectError = errs.NewUncertain("test.inspect.uncertain")
 	cp.Backend.Mu.Unlock()
 	cp.Reopen(t, nil)
 	cp.Backend.Mu.Lock()

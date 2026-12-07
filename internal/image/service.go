@@ -9,7 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"sync"
@@ -25,6 +25,14 @@ import (
 	"github.com/woxQAQ/silo/internal/store"
 	"github.com/woxQAQ/silo/internal/syncutil"
 	"github.com/woxQAQ/silo/types"
+)
+
+// Domain errors describing image catalog import and publication states.
+var (
+	ErrConflict          = errors.New("image state conflict")
+	ErrIncompatible      = errors.New("incompatible image input")
+	ErrCapacityExhausted = errors.New("host disk capacity exhausted for image import")
+	ErrInvalid           = errors.New("invalid image import parameters")
 )
 
 type Dependencies struct {
@@ -63,19 +71,19 @@ func NewService(state store.Handle, dependencies Dependencies, options Options) 
 func (s *Service) Import(ctx context.Context, principal auth.Principal, req types.ImageImport) (types.ImageInfo, error) {
 	var empty types.ImageInfo
 	if !principal.Root || principal.SandboxID != "" {
-		return empty, errs.ErrForbidden
+		return empty, errs.Fail(auth.ErrForbidden, "image.import")
 	}
 	if err := s.admissionGate.Check(); err != nil {
 		return empty, err
 	}
 	if !s.lifetime.Begin() {
-		return empty, fmt.Errorf("%w: Silo is closing", errs.ErrConflict)
+		return empty, errs.Fail(syncutil.ErrClosing, "image.import")
 	}
 	defer s.lifetime.End()
 
 	options, err := erofs.NormalizeImageImportOptions(req)
 	if err != nil {
-		return empty, fmt.Errorf("%w: %v", errs.ErrInvalid, err)
+		return empty, errs.Mark(err, ErrInvalid, "image.import.normalize_options")
 	}
 
 	s.mu.Lock()
@@ -83,7 +91,7 @@ func (s *Service) Import(ctx context.Context, principal auth.Principal, req type
 
 	targetDir, err := Directory(s.directory, options.Digest)
 	if err != nil {
-		return empty, fmt.Errorf("%w: %v", errs.ErrInvalid, err)
+		return empty, errs.Mark(err, ErrInvalid, "image.import.target_dir", slog.String("digest", options.Digest))
 	}
 
 	// Fast path: already ready.
@@ -91,7 +99,11 @@ func (s *Service) Import(ctx context.Context, principal auth.Principal, req type
 		switch row.State {
 		case "ready":
 			if row.Layout != options.Materialization {
-				return empty, fmt.Errorf("%w: published digest already uses layout %s", errs.ErrConflict, row.Layout)
+				return empty, errs.Fail(ErrConflict, "image.import.layout_conflict",
+					slog.String("digest", options.Digest),
+					slog.String("existing_layout", row.Layout),
+					slog.String("requested_layout", options.Materialization),
+				)
 			}
 			var manifest erofs.ImageManifest
 			if err := json.Unmarshal(row.Manifest, &manifest); err != nil {
@@ -107,7 +119,10 @@ func (s *Service) Import(ctx context.Context, principal auth.Principal, req type
 				CreatedAt: createdAt,
 			}, nil
 		default:
-			return empty, fmt.Errorf("%w: image %s is currently %s", errs.ErrConflict, options.Digest, row.State)
+			return empty, errs.Fail(ErrConflict, "image.import.state_conflict",
+				slog.String("digest", options.Digest),
+				slog.String("state", row.State),
+			)
 		}
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return empty, err
@@ -115,7 +130,7 @@ func (s *Service) Import(ctx context.Context, principal auth.Principal, req type
 
 	plan, err := erofs.ReadImageImportPlan(ctx, s.directory, options)
 	if err != nil {
-		return empty, fmt.Errorf("%w: %v", errs.ErrIncompatible, err)
+		return empty, errs.Mark(err, ErrIncompatible, "image.import.read_plan", slog.String("digest", options.Digest))
 	}
 
 	workID := newWorkID()
@@ -134,7 +149,11 @@ func (s *Service) Import(ctx context.Context, principal auth.Principal, req type
 			return err
 		}
 		if !held.FitsDisk(freeBytes, s.safetyBytes, reservation) {
-			return fmt.Errorf("%w: insufficient host disk space for image import", errs.ErrExhausted)
+			return errs.Fail(ErrCapacityExhausted, "image.import.disk_budget",
+				slog.String("digest", options.Digest),
+				slog.Int64("need_bytes", reservation),
+				slog.Int64("free_bytes", freeBytes),
+			)
 		}
 		return store.RequireOne(dbgen.New(tx).InsertImportingImage(ctx, dbgen.InsertImportingImageParams{
 			Digest:    options.Digest,
@@ -149,17 +168,24 @@ func (s *Service) Import(ctx context.Context, principal auth.Principal, req type
 
 	// On any failure after reservation, mark deleting and attempt immediate cleanup.
 	cleanupFailed := func() {
-		_ = store.WithWriteTx(context.Background(), s.database, func(tx *sql.Tx) error {
-			_, err := dbgen.New(tx).MarkImageDeleting(context.Background(), options.Digest)
+		bg := context.Background()
+		if err := store.WithWriteTx(bg, s.database, func(tx *sql.Tx) error {
+			_, err := dbgen.New(tx).MarkImageDeleting(bg, options.Digest)
 			return err
-		})
-		errWork := storage.SafeRemoveTree(context.Background(), filepath.Join(s.directory, "imports"), workDir)
-		errTarget := storage.SafeRemoveTree(context.Background(), filepath.Join(s.directory, "images"), targetDir)
+		}); err != nil {
+			slog.Warn("silo failed to mark aborted image deleting", "digest", options.Digest, errs.LogAttr(err))
+		}
+		errWork := storage.SafeRemoveTree(bg, filepath.Join(s.directory, "imports"), workDir)
+		errTarget := storage.SafeRemoveTree(bg, filepath.Join(s.directory, "images"), targetDir)
 		if errWork == nil && errTarget == nil {
-			_ = store.WithWriteTx(context.Background(), s.database, func(tx *sql.Tx) error {
-				_, err := dbgen.New(tx).DeleteImage(context.Background(), options.Digest)
+			if err := store.WithWriteTx(bg, s.database, func(tx *sql.Tx) error {
+				_, err := dbgen.New(tx).DeleteImage(bg, options.Digest)
 				return err
-			})
+			}); err != nil {
+				slog.Warn("silo failed to delete aborted image row", "digest", options.Digest, errs.LogAttr(err))
+			}
+		} else if cleanErr := errs.Join("image.import.cleanup", []error{errWork, errTarget}, slog.String("digest", options.Digest)); cleanErr != nil {
+			slog.Warn("silo deferred failed image import cleanup", "digest", options.Digest, errs.LogAttr(cleanErr))
 		}
 	}
 

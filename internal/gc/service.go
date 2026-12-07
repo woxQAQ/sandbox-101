@@ -4,7 +4,6 @@ package gc
 
 import (
 	"context"
-	"fmt"
 	"sync"
 	"time"
 
@@ -63,18 +62,18 @@ func NewCollector(state *store.State, dependencies CollectorDependencies, option
 // without mutating SQLite or deleting any files.
 func (c *Collector) Collect(ctx context.Context, principal auth.Principal, opts types.GCOptions) (types.GCReport, error) {
 	if !principal.Root || principal.SandboxID != "" {
-		return types.GCReport{}, errs.ErrForbidden
+		return types.GCReport{}, errs.Fail(auth.ErrForbidden, "gc.collect")
 	}
 	if err := c.admissionGate.Check(); err != nil {
 		return types.GCReport{}, err
 	}
 	if !c.lifetime.Begin() {
-		return types.GCReport{}, fmt.Errorf("%w: Silo is closing", errs.ErrConflict)
+		return types.GCReport{}, errs.Fail(syncutil.ErrClosing, "gc.collect")
 	}
 	defer c.lifetime.End()
 
 	if opts.Batch < 0 || opts.Batch > maxBatchSize || opts.Budget < 0 {
-		return types.GCReport{}, errs.InvalidInput("gc batch must be 0..1024 and budget nonnegative")
+		return types.GCReport{}, errs.InvalidInput("gc.collect", "gc batch must be 0..1024 and budget nonnegative")
 	}
 	batch := opts.Batch
 	if batch == 0 {

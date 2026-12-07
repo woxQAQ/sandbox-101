@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,6 +17,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/woxQAQ/silo/internal/errs"
 	"github.com/woxQAQ/silo/internal/fsutil"
 	hosttypes "github.com/woxQAQ/silo/internal/host/types"
 )
@@ -62,18 +64,31 @@ func (b *CloudHypervisor) process(r hosttypes.Resource) (processReceipt, bool, e
 	if errors.Is(err, os.ErrNotExist) {
 		procs, x := os.ReadFile(filepath.Join(b.scope(r), "cgroup.procs"))
 		if x == nil && len(strings.TrimSpace(string(procs))) > 0 {
-			return p, false, errors.New("process exists in scope without identity receipt")
+			return p, false, errs.NewUncertain("ch.process.missing_receipt",
+				slog.String("vm", r.VMID),
+				slog.String("instance", r.Instance),
+			)
 		}
 		if x != nil && !os.IsNotExist(x) {
-			return p, false, x
+			return p, false, errs.Uncertain(x, "ch.process.read_cgroup_procs",
+				slog.String("vm", r.VMID),
+				slog.String("instance", r.Instance),
+			)
 		}
 		return p, false, nil
 	}
 	if err != nil {
-		return p, false, err
+		return p, false, errs.Wrap(err, "ch.process.read_receipt",
+			slog.String("vm", r.VMID),
+			slog.String("instance", r.Instance),
+		)
 	}
 	if p.Instance != r.Instance {
-		return p, false, errors.New("process receipt belongs to another instance")
+		return p, false, errs.New("ch.process.instance_mismatch",
+			slog.String("vm", r.VMID),
+			slog.String("want_instance", r.Instance),
+			slog.String("got_instance", p.Instance),
+		)
 	}
 	if p.BootID != bootID() {
 		return p, false, nil
@@ -83,37 +98,57 @@ func (b *CloudHypervisor) process(r hosttypes.Resource) (processReceipt, bool, e
 		return p, false, nil
 	}
 	if err != nil {
-		return p, false, err
+		return p, false, errs.Uncertain(err, "ch.process.read_proc_stat",
+			slog.String("vm", r.VMID),
+			slog.Int("pid", p.PID),
+		)
 	}
 	if start != p.StartTime {
-		return p, false, errors.New("PID reused: refusing to adopt or signal")
+		return p, false, errs.New("ch.process.pid_reused",
+			slog.String("vm", r.VMID),
+			slog.Int("pid", p.PID),
+		)
 	}
 	if state == 'Z' || state == 'X' {
 		return p, false, nil
 	}
 	src, err := os.Stat(b.opts.Binary)
 	if err != nil {
-		return p, false, err
+		return p, false, errs.Uncertain(err, "ch.process.stat_binary",
+			slog.String("vm", r.VMID),
+		)
 	}
 	exeLink := fmt.Sprintf("/proc/%d/exe", p.PID)
 	actual, err := os.Stat(exeLink)
 	if err != nil {
-		return p, false, err
+		return p, false, errs.Uncertain(err, "ch.process.stat_exe",
+			slog.String("vm", r.VMID),
+			slog.Int("pid", p.PID),
+		)
 	}
 	if !os.SameFile(src, actual) {
 		// Allow surviving VMM processes whose binary was upgraded in place.
 		target, readErr := os.Readlink(exeLink)
 		expected, absErr := filepath.EvalSymlinks(b.opts.Binary)
 		if readErr != nil || absErr != nil || (target != expected && target != expected+" (deleted)") {
-			return p, false, errors.New("VMM executable identity mismatch or launcher did not finish")
+			return p, false, errs.New("ch.process.exe_mismatch",
+				slog.String("vm", r.VMID),
+				slog.Int("pid", p.PID),
+			)
 		}
 	}
 	cgroup, err := os.ReadFile(fmt.Sprintf("/proc/%d/cgroup", p.PID))
 	if err != nil {
-		return p, false, err
+		return p, false, errs.Uncertain(err, "ch.process.read_proc_cgroup",
+			slog.String("vm", r.VMID),
+			slog.Int("pid", p.PID),
+		)
 	}
 	if !strings.Contains(string(cgroup), "/"+filepath.Base(b.scope(r))+"\n") {
-		return p, false, errors.New("VMM cgroup identity mismatch")
+		return p, false, errs.New("ch.process.cgroup_mismatch",
+			slog.String("vm", r.VMID),
+			slog.Int("pid", p.PID),
+		)
 	}
 	return p, true, nil
 }
@@ -121,22 +156,33 @@ func (b *CloudHypervisor) process(r hosttypes.Resource) (processReceipt, bool, e
 func (b *CloudHypervisor) Inspect(ctx context.Context, r hosttypes.Resource) (hosttypes.Observation, error) {
 	entries, x := os.ReadDir(b.opts.CgroupRoot)
 	if x != nil && !os.IsNotExist(x) {
-		return hosttypes.Observation{}, x
+		return hosttypes.Observation{}, errs.Uncertain(x, "ch.inspect.read_cgroup_root",
+			slog.String("vm", r.VMID),
+		)
 	}
 	for _, entry := range entries {
 		if strings.HasPrefix(entry.Name(), r.VMID+"-") && entry.Name() != filepath.Base(b.scope(r)) {
 			procs, x := os.ReadFile(filepath.Join(b.opts.CgroupRoot, entry.Name(), "cgroup.procs"))
 			if x != nil {
-				return hosttypes.Observation{}, x
+				return hosttypes.Observation{}, errs.Uncertain(x, "ch.inspect.read_sibling_cgroup",
+					slog.String("vm", r.VMID),
+					slog.String("scope", entry.Name()),
+				)
 			}
 			if strings.TrimSpace(string(procs)) != "" {
-				return hosttypes.Observation{}, fmt.Errorf("unrecorded live instance scope %s", entry.Name())
+				return hosttypes.Observation{}, errs.NewUncertain("ch.inspect.unrecorded_live_scope",
+					slog.String("vm", r.VMID),
+					slog.String("scope", entry.Name()),
+				)
 			}
 		}
 	}
 	netUp, err := b.netManager().Inspect(ctx, r)
 	if err != nil {
-		return hosttypes.Observation{}, err
+		return hosttypes.Observation{}, errs.Uncertain(err, "ch.inspect.network",
+			slog.String("vm", r.VMID),
+			slog.String("instance", r.Instance),
+		)
 	}
 	p, alive, err := b.process(r)
 	if err != nil {
@@ -156,7 +202,11 @@ func (b *CloudHypervisor) Inspect(ctx context.Context, r hosttypes.Resource) (ho
 		if errors.Is(err, errCHNotFound) {
 			return obs, nil
 		}
-		return obs, fmt.Errorf("live VMM API unreachable: %v", err)
+		return obs, errs.Uncertain(err, "ch.inspect.vm_info",
+			slog.String("vm", r.VMID),
+			slog.String("instance", r.Instance),
+			slog.Int("pid", p.PID),
+		)
 	}
 	obs.Configured = true
 	obs.Paused = info.State == "Paused"

@@ -2,8 +2,7 @@ package dataplane
 
 import (
 	"context"
-	"errors"
-	"fmt"
+	"log/slog"
 	"reflect"
 	"time"
 
@@ -20,11 +19,11 @@ func (p *Plane) verifyDirectNetwork(ctx context.Context, vm sandbox.VMRecord, re
 		return err
 	}
 	if vm.NetworkMode != types.PolicyModeDirect || !reflect.DeepEqual(vm.NetworkPolicy, expected) {
-		return fmt.Errorf("%w: direct admission lacks matching installed policy record", errs.ErrConflict)
+		return errs.Fail(ErrConflict, "dataplane.verify_direct.policy_mismatch", slog.String("vm", vm.ID))
 	}
 	backend, ok := p.backend.(hosttypes.NetworkPolicyBackend)
 	if !ok {
-		return fmt.Errorf("%w: direct policy effects unavailable", errs.ErrIncompatible)
+		return errs.Fail(ErrIncompatible, "dataplane.verify_direct.backend_unavailable")
 	}
 	return backend.VerifyNetworkPolicy(ctx, resource, expected)
 }
@@ -37,7 +36,9 @@ func (p *Plane) rejectNetwork(view types.Sandbox, configRev int64, cause error) 
 		if _, err := p.sandbox.Rebind(ctx, auth.Principal{
 			TenantID: view.TenantID,
 		}, view.ID, configRev); err != nil {
-			p.recordBindingError(view.ID, errors.Join(cause, err))
+			joined := errs.Join("dataplane.reject_network.rebind", []error{cause, err}, slog.String("sandbox", view.ID))
+			slog.Warn("silo background direct-network rebind failed", "sandbox", view.ID, errs.LogAttr(joined))
+			p.recordBindingError(view.ID, joined)
 		}
 	}()
 	return cause

@@ -1,10 +1,16 @@
 package syncutil
 
 import (
-	"fmt"
+	"errors"
 	"sync/atomic"
 
 	"github.com/woxQAQ/silo/internal/errs"
+)
+
+// Domain errors describing admission gate lifecycle states.
+var (
+	ErrClosing  = errors.New("daemon is closing")
+	ErrDraining = errors.New("node is draining")
 )
 
 // AdmissionGate tracks process shutdown and operator drain state.
@@ -26,7 +32,7 @@ func (gate *AdmissionGate) Check() error {
 		return nil
 	}
 	if gate.lifetime != nil && gate.lifetime.Closing() {
-		return fmt.Errorf("%w: Silo is closing", errs.ErrConflict)
+		return errs.Fail(ErrClosing, "admission.check")
 	}
 	return nil
 }
@@ -37,7 +43,7 @@ func (gate *AdmissionGate) CheckWorkload() error {
 		return err
 	}
 	if gate.Draining() {
-		return fmt.Errorf("%w: node is draining", errs.ErrConflict)
+		return errs.Fail(ErrDraining, "admission.workload")
 	}
 	return nil
 }

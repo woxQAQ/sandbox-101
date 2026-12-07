@@ -20,7 +20,7 @@ type NodeControl struct {
 // Status reports whether node admission is draining.
 func (n *NodeControl) Status(principal auth.Principal) (types.NodeStatus, error) {
 	if !principal.Root || principal.SandboxID != "" {
-		return types.NodeStatus{}, errs.ErrForbidden
+		return types.NodeStatus{}, errs.Fail(auth.ErrForbidden, "node.status")
 	}
 	return types.NodeStatus{
 		Draining: n.admission.Draining(),
@@ -30,7 +30,7 @@ func (n *NodeControl) Status(principal auth.Principal) (types.NodeStatus, error)
 // Drain closes admission for new workload claims, forks, builds, and warm refills.
 func (n *NodeControl) Drain(principal auth.Principal) error {
 	if !principal.Root || principal.SandboxID != "" {
-		return errs.ErrForbidden
+		return errs.Fail(auth.ErrForbidden, "node.drain")
 	}
 	n.admission.Drain()
 	return nil

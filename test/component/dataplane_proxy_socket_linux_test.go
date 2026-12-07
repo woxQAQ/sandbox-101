@@ -21,8 +21,8 @@ import (
 	"github.com/woxQAQ/silo/internal/auth"
 	"github.com/woxQAQ/silo/internal/dataplane"
 	"github.com/woxQAQ/silo/internal/egress"
-	"github.com/woxQAQ/silo/internal/errs"
 	"github.com/woxQAQ/silo/internal/host/guest"
+	"github.com/woxQAQ/silo/internal/sandbox"
 	"github.com/woxQAQ/silo/internal/store"
 	"github.com/woxQAQ/silo/internal/unixsock"
 	"github.com/woxQAQ/silo/test/harness"
@@ -140,14 +140,14 @@ func TestProxySocketsRejectsRoguePathForeignTenantAndTerminatedSandbox(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := ps.PrepareProxySocket(ctx, validBinding, extraSocketPath, extraInfo); !errors.Is(err, errs.ErrInvalid) {
+	if err := ps.PrepareProxySocket(ctx, validBinding, extraSocketPath, extraInfo); !errors.Is(err, dataplane.ErrInvalid) {
 		t.Fatalf("PrepareProxySocket on rogue path = %v, want ErrInvalid", err)
 	}
 	if err := ps.PrepareProxySocket(ctx, egress.Binding{
 		SandboxID: sb.ID,
 		TenantID:  "foreign-tenant",
 		VSockPath: vsock,
-	}, vsock+"_2049", extraInfo); !errors.Is(err, errs.ErrConflict) {
+	}, vsock+"_2049", extraInfo); !errors.Is(err, sandbox.ErrConflict) {
 		t.Fatalf("PrepareProxySocket for foreign tenant = %v, want ErrConflict", err)
 	}
 

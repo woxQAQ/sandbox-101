@@ -159,7 +159,7 @@ func createDeferredDeletingVM(t *testing.T, cp *harness.ControlPlane) string {
 		t.Fatal(err)
 	}
 	cp.Backend.Mu.Lock()
-	cp.Backend.InspectError = errs.ErrUnknown
+	cp.Backend.InspectError = errs.NewUncertain("test.gc.inspect")
 	cp.Backend.Mu.Unlock()
 	if _, err := cp.App.Sandbox.Release(ctx, cp.Tenant, "", types.Command{
 		SandboxID: doomed.Sandbox.ID,

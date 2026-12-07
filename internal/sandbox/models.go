@@ -98,20 +98,20 @@ func (vm VMRecord) Resource(stateDir string) hosttypes.Resource {
 // host canonical IPv4 network policy.
 func DirectNetworkPolicy(policy types.Policy) (*hosttypes.NetworkPolicy, error) {
 	if policy.Mode != types.PolicyModeDirect || len(policy.AllowedHosts) != 0 {
-		return nil, errs.InvalidInput("direct mode requires IPv4 CIDRs without hostname rules")
+		return nil, errs.InvalidInput("sandbox.direct_policy", "direct mode requires IPv4 CIDRs without hostname rules")
 	}
 	limit := policy.MaxConnections
 	if limit == 0 {
 		limit = 256
 	}
 	if limit < 1 || limit > 65535 || len(policy.AllowedCIDRs) > 256 {
-		return nil, errs.InvalidInput("invalid direct connection budget")
+		return nil, errs.InvalidInput("sandbox.direct_policy", "invalid direct connection budget")
 	}
 	seen := map[netip.Prefix]bool{}
 	for _, raw := range policy.AllowedCIDRs {
 		prefix, err := netip.ParsePrefix(raw)
 		if err != nil || !prefix.Addr().Is4() || prefix != prefix.Masked() || prefix.String() != raw || seen[prefix] {
-			return nil, errs.InvalidInput("direct mode requires unique canonical IPv4 CIDRs")
+			return nil, errs.InvalidInput("sandbox.direct_policy", "direct mode requires unique canonical IPv4 CIDRs")
 		}
 		seen[prefix] = true
 	}
@@ -189,7 +189,7 @@ func hashBytes(data []byte) string {
 
 func validateShape(shape types.Shape) error {
 	if shape.VCPUs < 1 || shape.VCPUs > 64 || shape.MemoryMiB < 64 || shape.MemoryMiB > 262144 || shape.DiskMiB < 16 || shape.DiskMiB > 1048576 {
-		return errs.InvalidInput("shape dimensions out of bounds")
+		return errs.InvalidInput("sandbox.shape", "shape dimensions out of bounds")
 	}
 	return nil
 }

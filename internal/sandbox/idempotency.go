@@ -6,11 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/woxQAQ/silo/internal/errs"
 	"github.com/woxQAQ/silo/internal/sandbox/internal/dbgen"
 	"github.com/woxQAQ/silo/internal/store"
+	"github.com/woxQAQ/silo/internal/syncutil"
 )
 
 const idempotencyRetention = 24 * time.Hour
@@ -36,12 +38,12 @@ func runIdempotent[T any](
 	var zero T
 	if spec.Key == "" {
 		if spec.RejectDraining && s.admissionGate.Draining() {
-			return zero, fmt.Errorf("%w: node is draining", errs.ErrExhausted)
+			return zero, errs.Fail(syncutil.ErrDraining, "sandbox.idempotency.draining", slog.String("action", spec.Action))
 		}
 		return work()
 	}
 	if len(spec.Key) > 256 {
-		return zero, errs.InvalidInput("Idempotency-Key exceeds 256 bytes")
+		return zero, errs.InvalidInput("sandbox.idempotency", "Idempotency-Key exceeds 256 bytes")
 	}
 	unlock := s.idemLocks.Lock(spec.ScopeID, spec.Key)
 	defer unlock()
@@ -61,10 +63,10 @@ func runIdempotent[T any](
 		})
 		if err == nil {
 			if existing.Action != spec.Action || existing.RequestHash != reqHash {
-				return fmt.Errorf("%w: idempotency key reused with different request", errs.ErrConflict)
+				return errs.Fail(ErrConflict, "sandbox.idempotency.request_mismatch", slog.String("action", spec.Action))
 			}
 			if existing.Status == "in_flight" {
-				return fmt.Errorf("%w: idempotent request already in progress", errs.ErrConflict)
+				return errs.Fail(ErrConflict, "sandbox.idempotency.in_flight", slog.String("action", spec.Action))
 			}
 			cached = existing.Response
 			replayed = true
@@ -74,7 +76,7 @@ func runIdempotent[T any](
 			return err
 		}
 		if spec.RejectDraining && s.admissionGate.Draining() {
-			return fmt.Errorf("%w: node is draining", errs.ErrExhausted)
+			return errs.Fail(syncutil.ErrDraining, "sandbox.idempotency.draining", slog.String("action", spec.Action))
 		}
 		return store.RequireOne(q.InsertIdempotencyKey(ctx, dbgen.InsertIdempotencyKeyParams{
 			ScopeID:     spec.ScopeID,
@@ -100,24 +102,28 @@ func runIdempotent[T any](
 	out, err := work()
 	if err != nil {
 		// Release key on failure so callers may retry cleanly.
-		_ = store.WithWriteTx(context.Background(), s.database, func(tx *sql.Tx) error {
-			_, delErr := dbgen.New(tx).DeleteIdempotencyKey(context.Background(), dbgen.DeleteIdempotencyKeyParams{
+		if delErr := store.WithWriteTx(context.Background(), s.database, func(tx *sql.Tx) error {
+			_, err := dbgen.New(tx).DeleteIdempotencyKey(context.Background(), dbgen.DeleteIdempotencyKeyParams{
 				ScopeID: spec.ScopeID,
 				IdemKey: spec.Key,
 			})
-			return delErr
-		})
+			return err
+		}); delErr != nil {
+			slog.Warn("silo failed to release idempotency key after error", "scope", spec.ScopeID, "action", spec.Action, errs.LogAttr(delErr))
+		}
 		return zero, err
 	}
 
 	body := store.MarshalDoc(out)
-	_ = store.WithWriteTx(context.Background(), s.database, func(tx *sql.Tx) error {
-		_, updErr := dbgen.New(tx).CompleteIdempotencyKey(context.Background(), dbgen.CompleteIdempotencyKeyParams{
+	if updErr := store.WithWriteTx(context.Background(), s.database, func(tx *sql.Tx) error {
+		_, err := dbgen.New(tx).CompleteIdempotencyKey(context.Background(), dbgen.CompleteIdempotencyKeyParams{
 			Response: body,
 			ScopeID:  spec.ScopeID,
 			IdemKey:  spec.Key,
 		})
-		return updErr
-	})
+		return err
+	}); updErr != nil {
+		slog.Warn("silo failed to persist completed idempotency response", "scope", spec.ScopeID, "action", spec.Action, errs.LogAttr(updErr))
+	}
 	return out, nil
 }

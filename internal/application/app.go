@@ -5,7 +5,6 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
-	"fmt"
 	"io"
 	"path/filepath"
 	"time"
@@ -21,6 +20,12 @@ import (
 	"github.com/woxQAQ/silo/internal/store"
 	"github.com/woxQAQ/silo/internal/syncutil"
 	"github.com/woxQAQ/silo/internal/tenant"
+)
+
+// Domain errors describing daemon startup and PKI configuration boundaries.
+var (
+	ErrInvalid      = errors.New("invalid application configuration")
+	ErrIncompatible = errors.New("incompatible application configuration")
 )
 
 // Options requires an explicit host-effects implementation. The daemon
@@ -238,7 +243,7 @@ func Open(opts Options) (*App, error) {
 
 func normalizeOptions(opts *Options) error {
 	if opts.Backend == nil || opts.MaxMemoryMiB <= 0 || opts.MaxVCPUs <= 0 || opts.SafetyBytes < 0 {
-		return fmt.Errorf("%w: runtime and positive host budgets are required", errs.ErrInvalid)
+		return errs.Fail(ErrInvalid, "application.options.budgets")
 	}
 	if opts.MaxTTL <= 0 {
 		opts.MaxTTL = time.Hour
@@ -256,10 +261,10 @@ func normalizeOptions(opts *Options) error {
 		opts.AuditMaxBytes = 16 << 20
 	}
 	if err := sandbox.ValidateWarmTargets(opts.WarmTargets, opts.MaxWarm); err != nil {
-		return fmt.Errorf("%w: %s", errs.ErrInvalid, err)
+		return errs.Mark(err, ErrInvalid, "application.options.warm_targets")
 	}
 	if opts.Egress != nil && opts.EgressFactory != nil {
-		return fmt.Errorf("%w: egress and egress factory are mutually exclusive", errs.ErrInvalid)
+		return errs.Fail(ErrInvalid, "application.options.egress_exclusive")
 	}
 	if err := opts.EgressPKI.validate(); err != nil {
 		return err

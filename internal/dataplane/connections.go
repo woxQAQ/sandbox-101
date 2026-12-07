@@ -1,7 +1,6 @@
 package dataplane
 
 import (
-	"fmt"
 	"net"
 	"sync"
 
@@ -93,7 +92,7 @@ func (c *Connections) track(conn net.Conn, identity connectionIdentity) (*tracke
 	if !c.lifetime.Begin() {
 		c.mu.Unlock()
 		_ = conn.Close()
-		return nil, fmt.Errorf("%w: Silo is closing", errs.ErrConflict)
+		return nil, errs.Fail(syncutil.ErrClosing, "dataplane.connections.track")
 	}
 	tracked := &trackedConnection{
 		Conn:     conn,

@@ -2,11 +2,18 @@ package tenant
 
 import (
 	"context"
-	"fmt"
+	"errors"
+	"log/slog"
 
 	"github.com/woxQAQ/silo/internal/errs"
 	"github.com/woxQAQ/silo/internal/store"
 	"github.com/woxQAQ/silo/internal/tenant/internal/dbgen"
+)
+
+// Domain errors describing tenant quota and administration boundaries.
+var (
+	ErrQuotaExceeded = errors.New("tenant quota exceeded")
+	ErrInvalid       = errors.New("invalid tenant parameters")
 )
 
 // Usage is the current slot and storage usage derived directly from active
@@ -37,10 +44,20 @@ func CheckBudget(ctx context.Context, db store.DBTX, tenantID string, add Usage)
 		return err
 	}
 	if used.Slots+add.Slots > limits.MaxSandboxes {
-		return fmt.Errorf("%w: tenant sandbox limit reached (%d+%d > %d)", errs.ErrExhausted, used.Slots, add.Slots, limits.MaxSandboxes)
+		return errs.Fail(ErrQuotaExceeded, "tenant.check_budget.slots",
+			slog.String("tenant", tenantID),
+			slog.Int64("used", used.Slots),
+			slog.Int64("add", add.Slots),
+			slog.Int64("limit", limits.MaxSandboxes),
+		)
 	}
 	if used.StorageMiB+add.StorageMiB > limits.MaxStorageMiB {
-		return fmt.Errorf("%w: tenant storage limit reached (%d+%d > %d MiB)", errs.ErrExhausted, used.StorageMiB, add.StorageMiB, limits.MaxStorageMiB)
+		return errs.Fail(ErrQuotaExceeded, "tenant.check_budget.storage",
+			slog.String("tenant", tenantID),
+			slog.Int64("used_mib", used.StorageMiB),
+			slog.Int64("add_mib", add.StorageMiB),
+			slog.Int64("limit_mib", limits.MaxStorageMiB),
+		)
 	}
 	return nil
 }

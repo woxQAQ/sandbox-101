@@ -36,7 +36,7 @@ New cold/restore/clone instances start off with no inherited policy. Installing 
 
 `Configure` (`internal/sandbox/service.go`) holds the sandbox's lifecycle and configuration locks, commits `fenced=1`, closes tracked data connections, and revokes the old egress binding before re-running `activateVM`, updating `vms` network metadata, and clearing the fence while incrementing `config_revision`. Any networking, guest, binding, or SQL failure leaves `fenced=1` blocking data admission; automatic rebind never clears an explicit fence.
 
-During VM retirement (`cleanupVM` in `internal/sandbox/vm.go`), Silo inspects the instance under its VM lock, disables the NIC, revokes direct policy (`InstallNetworkPolicy(ctx, resource, nil)`), stops the VMM, and removes runtime resources. Uncertain host inspection (`ErrUnknown`) stops cleanup without deleting files or the `deleting` tombstone so GC retries safely.
+During VM retirement (`cleanupVM` in `internal/sandbox/vm.go`), Silo inspects the instance under its VM lock, disables the NIC, revokes direct policy (`InstallNetworkPolicy(ctx, resource, nil)`), stops the VMM, and removes runtime resources. Uncertain host inspection (`errs.StatusUncertain`) stops cleanup without deleting files or the `deleting` tombstone so GC retries safely.
 
 Final data admission (`dataplane.Plane.admit` / `verifyDirectNetwork` in `internal/dataplane/`) checks both the persisted `vms.network_mode`/`vms.network_policy` record and the live kernel ruleset via `VerifyNetworkPolicy` against the current settings generation, and schedules a background `Rebind` on mismatch.
 

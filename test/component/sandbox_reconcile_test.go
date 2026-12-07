@@ -4,11 +4,14 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/woxQAQ/silo/internal/auth"
+	"github.com/woxQAQ/silo/internal/dataplane"
 	"github.com/woxQAQ/silo/internal/errs"
 	hosttypes "github.com/woxQAQ/silo/internal/host/types"
+	"github.com/woxQAQ/silo/internal/sandbox"
 	"github.com/woxQAQ/silo/internal/store"
 	"github.com/woxQAQ/silo/test/harness"
 	"github.com/woxQAQ/silo/types"
@@ -73,11 +76,17 @@ func TestStartupQuarantineIsolatesCorruptedObjectsWithoutBlockingOtherTenants(t 
 			if view.State != types.StateQuarantined || view.QuarantineReason == "" {
 				t.Fatalf("sandbox %s = state %q reason %q, want quarantined", bad.ID, view.State, view.QuarantineReason)
 			}
-			if _, err := app.Dataplane.AdmitData(ctx, cp.Tenant, bad.ID); !errors.Is(err, errs.ErrConflict) {
-				t.Fatalf("AdmitData on quarantined = %v, want ErrConflict", err)
+			if strings.Contains(view.QuarantineReason, "corrupted runtime state") || strings.Contains(view.QuarantineReason, "invalid character") {
+				t.Fatalf("quarantine_reason leaked raw internal diagnostic: %q", view.QuarantineReason)
 			}
-			if _, err := app.Sandbox.Pause(ctx, cp.Tenant, "pause", bad.ID); !errors.Is(err, errs.ErrConflict) {
-				t.Fatalf("Pause on quarantined = %v, want ErrConflict", err)
+			if strings.Contains(view.LastError, "corrupted runtime state") || strings.Contains(view.LastError, "invalid character") {
+				t.Fatalf("last_error leaked raw internal diagnostic: %q", view.LastError)
+			}
+			if _, err := app.Dataplane.AdmitData(ctx, cp.Tenant, bad.ID); !errors.Is(err, dataplane.ErrConflict) {
+				t.Fatalf("AdmitData on quarantined = %v, want dataplane.ErrConflict", err)
+			}
+			if _, err := app.Sandbox.Pause(ctx, cp.Tenant, "pause", bad.ID); !errors.Is(err, sandbox.ErrConflict) {
+				t.Fatalf("Pause on quarantined = %v, want sandbox.ErrConflict", err)
 			}
 			if _, err := app.Sandbox.Configure(ctx, cp.Tenant, "cfg", types.Command{
 				Action:     types.ActionConfigure,
@@ -86,15 +95,15 @@ func TestStartupQuarantineIsolatesCorruptedObjectsWithoutBlockingOtherTenants(t 
 				Policy: types.Policy{
 					Mode: types.PolicyModeNone,
 				},
-			}); !errors.Is(err, errs.ErrConflict) {
-				t.Fatalf("Configure on quarantined = %v, want ErrConflict", err)
+			}); !errors.Is(err, sandbox.ErrConflict) {
+				t.Fatalf("Configure on quarantined = %v, want sandbox.ErrConflict", err)
 			}
 			if _, err := app.Sandbox.Fork(ctx, cp.Tenant, "fork", types.Command{
 				Action:    types.ActionFork,
 				SandboxID: bad.ID,
 				Count:     1,
-			}); !errors.Is(err, errs.ErrConflict) {
-				t.Fatalf("Fork on quarantined = %v, want ErrConflict", err)
+			}); !errors.Is(err, sandbox.ErrConflict) {
+				t.Fatalf("Fork on quarantined = %v, want sandbox.ErrConflict", err)
 			}
 
 			// Root listing succeeds even when settings JSON on the quarantined row is corrupt.
@@ -121,6 +130,32 @@ func TestStartupQuarantineIsolatesCorruptedObjectsWithoutBlockingOtherTenants(t 
 				t.Fatalf("release quarantined = %+v, %v", released, err)
 			}
 		})
+	}
+}
+
+func TestStartupReconciliationPreservesTemporaryInspectFailure(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	cp := harness.OpenControlPlane(t, nil)
+
+	sb := claimNoneSandbox(t, cp, cp.Tenant, "temp-inspect")
+
+	cp.Backend.Mu.Lock()
+	cp.Backend.InspectError = errs.Temporary(errors.New("transient vmm api timeout"), "ch.inspect.vm_info")
+	cp.Backend.Mu.Unlock()
+
+	app := cp.Reopen(t, nil)
+
+	cp.Backend.Mu.Lock()
+	cp.Backend.InspectError = nil
+	cp.Backend.Mu.Unlock()
+
+	view, err := app.Catalog.Get(ctx, cp.Tenant, sb.ID)
+	if err != nil {
+		t.Fatalf("get sandbox after temporary inspect failure: %v", err)
+	}
+	if view.State != types.StateRunning {
+		t.Fatalf("temporary inspect failure altered sandbox state to %q (reason=%q), want running", view.State, view.QuarantineReason)
 	}
 }
 

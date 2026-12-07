@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"fmt"
 	"log/slog"
 
 	"github.com/woxQAQ/silo/internal/auth"
@@ -21,7 +20,7 @@ import (
 // captures and publishes a golden snapshot, and tears down the build VM.
 func (s *Service) Build(ctx context.Context, principal auth.Principal, key string, cmd types.Command) (types.Checkpoint, error) {
 	if principal.SandboxID != "" || principal.TenantID == "" {
-		return types.Checkpoint{}, errs.ErrForbidden
+		return types.Checkpoint{}, errs.Fail(auth.ErrForbidden, "sandbox.build")
 	}
 	end, err := s.beginMutation(false)
 	if err != nil {
@@ -30,19 +29,19 @@ func (s *Service) Build(ctx context.Context, principal auth.Principal, key strin
 	defer end()
 
 	if cmd.Image == "" {
-		return types.Checkpoint{}, errs.InvalidInput("build requires image")
+		return types.Checkpoint{}, errs.InvalidInput("sandbox.build", "build requires image")
 	}
 	if err := validateShape(cmd.Shape); err != nil {
 		return types.Checkpoint{}, err
 	}
 	if s.guest == nil {
-		return types.Checkpoint{}, fmt.Errorf("%w: guest agent unavailable", errs.ErrIncompatible)
+		return types.Checkpoint{}, errs.Fail(ErrIncompatible, "sandbox.build.guest_unavailable")
 	}
 	if _, err := image.LoadVerifiedManifest(ctx, s.database, s.stateDir, cmd.Image); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return types.Checkpoint{}, fmt.Errorf("%w: image %s not found", errs.ErrNotFound, cmd.Image)
+			return types.Checkpoint{}, errs.Mark(err, ErrNotFound, "sandbox.build.load_image", slog.String("image", cmd.Image))
 		}
-		return types.Checkpoint{}, fmt.Errorf("%w: image %s invalid: %v", errs.ErrIncompatible, cmd.Image, err)
+		return types.Checkpoint{}, errs.Mark(err, ErrIncompatible, "sandbox.build.load_image", slog.String("image", cmd.Image))
 	}
 
 	return runIdempotent(ctx, s, idemSpec{
@@ -78,7 +77,7 @@ func (s *Service) Build(ctx context.Context, principal auth.Principal, key strin
 		defer func() {
 			bg := context.Background()
 			if cleanErr := s.markVMDeletingAndCleanup(bg, vm); cleanErr != nil {
-				slog.Warn("silo deferred build VM cleanup", "vm", vm.ID, "error", cleanErr)
+				slog.Warn("silo deferred build VM cleanup", "vm", vm.ID, errs.LogAttr(cleanErr))
 			}
 		}()
 

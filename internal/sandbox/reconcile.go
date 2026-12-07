@@ -3,7 +3,6 @@ package sandbox
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -76,24 +75,30 @@ func (s *Service) ReconcileStartup(ctx context.Context) error {
 	}
 
 	quarantineObject := func(vmID, sandboxID, reason string) {
-		_ = store.WithWriteTx(ctx, s.database, func(tx *sql.Tx) error {
+		if err := store.WithWriteTx(ctx, s.database, func(tx *sql.Tx) error {
 			q := dbgen.New(tx)
 			if vmID != "" {
-				_, _ = q.MarkVMState(ctx, dbgen.MarkVMStateParams{
+				if _, err := q.MarkVMState(ctx, dbgen.MarkVMStateParams{
 					State:            "quarantined",
 					QuarantineReason: reason,
 					ID:               vmID,
-				})
+				}); err != nil {
+					return err
+				}
 			}
 			if sandboxID != "" {
-				_, _ = q.MarkSandboxQuarantined(ctx, dbgen.MarkSandboxQuarantinedParams{
+				if _, err := q.MarkSandboxQuarantined(ctx, dbgen.MarkSandboxQuarantinedParams{
 					QuarantineReason: reason,
 					LastError:        reason,
 					ID:               sandboxID,
-				})
+				}); err != nil {
+					return err
+				}
 			}
 			return nil
-		})
+		}); err != nil {
+			slog.Warn("silo failed to persist startup quarantine", "sandbox", sandboxID, "vm", vmID, "reason", reason, errs.LogAttr(err))
+		}
 	}
 
 	// Isolate running/paused sandboxes whose persisted metadata is unreadable or
@@ -108,7 +113,7 @@ func (s *Service) ReconcileStartup(ctx context.Context) error {
 			var reason string
 			switch {
 			case decErr != nil:
-				reason = "corrupted sandbox settings: " + decErr.Error()
+				reason = "corrupted sandbox settings"
 			case !present:
 				reason = "empty sandbox settings"
 			case state == types.StateRunning && sb.VmID == "":
@@ -117,7 +122,7 @@ func (s *Service) ReconcileStartup(ctx context.Context) error {
 				reason = "paused sandbox has no sleep snapshot"
 			}
 			if reason != "" {
-				slog.Warn("silo quarantined corrupted sandbox at startup", "sandbox", sb.ID, "vm", sb.VmID, "reason", reason)
+				slog.Warn("silo quarantined corrupted sandbox at startup", "sandbox", sb.ID, "vm", sb.VmID, "reason", reason, errs.LogAttr(decErr))
 				quarantineObject(sb.VmID, sb.ID, reason)
 			}
 		}
@@ -130,19 +135,19 @@ func (s *Service) ReconcileStartup(ctx context.Context) error {
 	for _, row := range runningVMs {
 		vm, err := decodeVMRow(row)
 		if err != nil {
-			reason := "corrupted vm row: " + err.Error()
-			slog.Warn("silo quarantined unreadable vm row during startup", "vm", row.ID, "sandbox", row.SandboxID, "error", err)
+			reason := "corrupted vm metadata"
+			slog.Warn("silo quarantined unreadable vm row during startup", "vm", row.ID, "sandbox", row.SandboxID, errs.LogAttr(err))
 			quarantineObject(row.ID, row.SandboxID, reason)
 			continue
 		}
 		obs, err := s.backend.Inspect(ctx, vm.Resource(s.stateDir))
 		if err != nil {
-			if errors.Is(err, errs.ErrUnknown) {
-				slog.Warn("silo preserved VM with uncertain runtime state at startup", "vm", vm.ID, "error", err)
+			if errs.IsUncertain(err) || errs.IsTemporary(err) {
+				slog.Warn("silo preserved VM with uncertain runtime state at startup", "vm", vm.ID, errs.LogAttr(err))
 				continue
 			}
-			reason := "startup vm inspection failed: " + err.Error()
-			slog.Warn("silo quarantined uninspectable vm at startup", "vm", vm.ID, "sandbox", vm.SandboxID, "error", err)
+			reason := "startup vm inspection failed"
+			slog.Warn("silo quarantined uninspectable vm at startup", "vm", vm.ID, "sandbox", vm.SandboxID, errs.LogAttr(err))
 			quarantineObject(vm.ID, vm.SandboxID, reason)
 			continue
 		}
@@ -151,23 +156,27 @@ func (s *Service) ReconcileStartup(ctx context.Context) error {
 			continue
 		}
 		// Dead VMM: if it was a warm/build VM mark deleting; if bound to a sandbox mark failed + stopped.
-		_ = store.WithWriteTx(ctx, s.database, func(tx *sql.Tx) error {
+		if err := store.WithWriteTx(ctx, s.database, func(tx *sql.Tx) error {
 			q := dbgen.New(tx)
 			if vm.Purpose == "warm" || vm.Purpose == "build" || vm.SandboxID == "" {
-				_, _ = q.MarkVMDeleting(ctx, vm.ID)
-				return nil
+				_, err := q.MarkVMDeleting(ctx, vm.ID)
+				return err
 			}
-			_, _ = q.MarkVMState(ctx, dbgen.MarkVMStateParams{
+			if _, err := q.MarkVMState(ctx, dbgen.MarkVMStateParams{
 				State:            "stopped",
 				QuarantineReason: "",
 				ID:               vm.ID,
-			})
-			_, _ = q.MarkSandboxFailed(ctx, dbgen.MarkSandboxFailedParams{
+			}); err != nil {
+				return err
+			}
+			_, err := q.MarkSandboxFailed(ctx, dbgen.MarkSandboxFailedParams{
 				LastError: "vm exited while daemon was stopped",
 				ID:        vm.SandboxID,
 			})
-			return nil
-		})
+			return err
+		}); err != nil {
+			slog.Warn("silo failed to mark exited vm during startup reconciliation", "vm", vm.ID, "sandbox", vm.SandboxID, errs.LogAttr(err))
+		}
 	}
 	return nil
 }

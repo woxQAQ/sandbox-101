@@ -17,8 +17,11 @@ import (
 )
 
 var (
-	ErrRecovery = errors.New("silo store requires recovery")
-	ErrConflict = errors.New("silo store already owned or initialized")
+	ErrRecovery           = errors.New("silo store requires recovery")
+	ErrConflict           = errors.New("silo store already owned or initialized")
+	ErrInvalid            = errors.New("invalid store input")
+	ErrLimitExceeded      = errors.New("store limit exceeded")
+	ErrIncompatibleBackup = errors.New("incompatible metadata backup")
 )
 
 // State owns the writer lock, database, and private credentials directory.

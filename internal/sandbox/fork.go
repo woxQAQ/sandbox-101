@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"fmt"
 	"log/slog"
 	"time"
 
@@ -24,7 +23,7 @@ const maxForkBranches = 32
 // failure, previously created branches in the batch are cleaned up cleanly.
 func (s *Service) Fork(ctx context.Context, principal auth.Principal, key string, cmd types.Command) (types.ForkDelivery, error) {
 	if principal.SandboxID != "" || principal.TenantID == "" {
-		return types.ForkDelivery{}, errs.ErrForbidden
+		return types.ForkDelivery{}, errs.Fail(auth.ErrForbidden, "sandbox.fork")
 	}
 	end, err := s.beginMutation(false)
 	if err != nil {
@@ -33,14 +32,14 @@ func (s *Service) Fork(ctx context.Context, principal auth.Principal, key string
 	defer end()
 
 	if (cmd.SandboxID == "") == (cmd.CheckpointID == "") {
-		return types.ForkDelivery{}, errs.InvalidInput("fork requires exactly one of sandbox_id or checkpoint_id")
+		return types.ForkDelivery{}, errs.InvalidInput("sandbox.fork", "fork requires exactly one of sandbox_id or checkpoint_id")
 	}
 	count := cmd.Count
 	if count == 0 {
 		count = 1
 	}
 	if count < 1 || count > maxForkBranches {
-		return types.ForkDelivery{}, errs.InvalidInput("fork count must be between 1 and 32")
+		return types.ForkDelivery{}, errs.InvalidInput("sandbox.fork", "fork count must be between 1 and 32")
 	}
 	effectiveCmd := cmd
 	if cmd.SandboxID != "" && effectiveCmd.Policy.Mode == "" {
@@ -88,12 +87,14 @@ func (s *Service) Fork(ctx context.Context, principal auth.Principal, key string
 			}
 			if ephemeral {
 				bg := context.Background()
-				_ = store.WithWriteTx(bg, s.database, func(tx *sql.Tx) error {
-					_, markErr := dbgen.New(tx).MarkSnapshotDeleting(bg, snap.ID)
-					return markErr
-				})
+				if markErr := store.WithWriteTx(bg, s.database, func(tx *sql.Tx) error {
+					_, err := dbgen.New(tx).MarkSnapshotDeleting(bg, snap.ID)
+					return err
+				}); markErr != nil {
+					slog.Warn("silo failed to mark fork source snapshot deleting", "snapshot", snap.ID, errs.LogAttr(markErr))
+				}
 				if _, cleanErr := s.cleanupSnapshot(bg, snap); cleanErr != nil {
-					slog.Warn("silo deferred fork source snapshot cleanup", "snapshot", snap.ID, "error", cleanErr)
+					slog.Warn("silo deferred fork source snapshot cleanup", "snapshot", snap.ID, errs.LogAttr(cleanErr))
 				}
 			}
 		}()
@@ -191,22 +192,29 @@ func (s *Service) Fork(ctx context.Context, principal auth.Principal, key string
 
 		rollbackBatch := func(cause error) (types.ForkDelivery, error) {
 			bg := context.Background()
+			lastErr := publicSandboxFailure(cause)
 			for _, b := range branches {
 				if s.connections != nil {
 					s.connections.CloseSandboxConnections(b.sandboxID)
 				}
-				_ = s.activations.RevokeEgressBinding(b.sandboxID)
-				_ = store.WithWriteTx(bg, s.database, func(tx *sql.Tx) error {
+				if revErr := s.activations.RevokeEgressBinding(b.sandboxID); revErr != nil {
+					slog.Warn("silo failed to revoke egress during fork rollback", "sandbox", b.sandboxID, errs.LogAttr(revErr))
+				}
+				if txErr := store.WithWriteTx(bg, s.database, func(tx *sql.Tx) error {
 					q := dbgen.New(tx)
-					_, _ = q.MarkSandboxTerminated(bg, dbgen.MarkSandboxTerminatedParams{
-						LastError: cause.Error(),
+					if _, err := q.MarkSandboxTerminated(bg, dbgen.MarkSandboxTerminatedParams{
+						LastError: lastErr,
 						ID:        b.sandboxID,
-					})
-					_, _ = q.MarkVMDeleting(bg, b.vm.ID)
-					return nil
-				})
+					}); err != nil {
+						return err
+					}
+					_, err := q.MarkVMDeleting(bg, b.vm.ID)
+					return err
+				}); txErr != nil {
+					slog.Warn("silo failed to mark fork branch terminated during rollback", "sandbox", b.sandboxID, "vm", b.vm.ID, errs.LogAttr(txErr))
+				}
 				if cleanErr := s.cleanupVM(bg, b.vm); cleanErr != nil {
-					slog.Warn("silo deferred failed fork branch VM cleanup", "sandbox", b.sandboxID, "vm", b.vm.ID, "error", cleanErr)
+					slog.Warn("silo deferred failed fork branch VM cleanup", "sandbox", b.sandboxID, "vm", b.vm.ID, errs.LogAttr(cleanErr))
 				}
 			}
 			return types.ForkDelivery{}, cause
@@ -275,7 +283,7 @@ func (s *Service) prepareForkSourceSandbox(ctx context.Context, principal auth.P
 		return forkSource{}, err
 	}
 	if row.Fenced != 0 {
-		return forkSource{}, fmt.Errorf("%w: sandbox %s is fenced", errs.ErrConflict, sandboxID)
+		return forkSource{}, errs.Fail(ErrConflict, "sandbox.fork.source_fenced", slog.String("sandbox", sandboxID))
 	}
 	switch row.State {
 	case types.StateRunning:
@@ -303,11 +311,14 @@ func (s *Service) prepareForkSourceSandbox(ctx context.Context, principal auth.P
 
 	case types.StatePaused:
 		if row.SnapshotID == "" {
-			return forkSource{}, fmt.Errorf("%w: paused sandbox %s lacks sleep snapshot", errs.ErrConflict, sandboxID)
+			return forkSource{}, errs.Fail(ErrConflict, "sandbox.fork.missing_sleep_snapshot", slog.String("sandbox", sandboxID))
 		}
 		snap, err := dbgen.New(s.database).GetSnapshot(ctx, row.SnapshotID)
 		if errors.Is(err, sql.ErrNoRows) {
-			return forkSource{}, fmt.Errorf("%w: sleep snapshot %s missing", errs.ErrNotFound, row.SnapshotID)
+			return forkSource{}, errs.Fail(ErrNotFound, "sandbox.fork.sleep_snapshot_not_found",
+				slog.String("sandbox", sandboxID),
+				slog.String("snapshot", row.SnapshotID),
+			)
 		}
 		if err != nil {
 			return forkSource{}, err
@@ -324,6 +335,9 @@ func (s *Service) prepareForkSourceSandbox(ctx context.Context, principal auth.P
 		}, nil
 
 	default:
-		return forkSource{}, fmt.Errorf("%w: sandbox %s cannot be forked in state %s", errs.ErrConflict, sandboxID, row.State)
+		return forkSource{}, errs.Fail(ErrConflict, "sandbox.fork.invalid_state",
+			slog.String("sandbox", sandboxID),
+			slog.String("state", row.State),
+		)
 	}
 }

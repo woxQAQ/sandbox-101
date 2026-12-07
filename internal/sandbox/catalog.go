@@ -4,7 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/woxQAQ/silo/internal/auth"
@@ -70,7 +70,7 @@ func (c *Catalog) Get(ctx context.Context, principal auth.Principal, id string) 
 	q := dbgen.New(c.db)
 	row, err := q.GetSandbox(ctx, id)
 	if errors.Is(err, sql.ErrNoRows) {
-		return types.Sandbox{}, fmt.Errorf("%w: sandbox %s", errs.ErrNotFound, id)
+		return types.Sandbox{}, errs.Fail(ErrNotFound, "sandbox.catalog.get", slog.String("sandbox", id))
 	}
 	if err != nil {
 		return types.Sandbox{}, err
@@ -83,7 +83,7 @@ func (c *Catalog) Get(ctx context.Context, principal auth.Principal, id string) 
 
 func (c *Catalog) Checkpoints(ctx context.Context, principal auth.Principal) ([]types.Checkpoint, error) {
 	if principal.SandboxID != "" {
-		return nil, errs.ErrForbidden
+		return nil, errs.Fail(auth.ErrForbidden, "sandbox.catalog.checkpoints")
 	}
 	q := dbgen.New(c.db)
 	var rows []dbgen.Snapshot
@@ -109,17 +109,17 @@ func (c *Catalog) Checkpoints(ctx context.Context, principal auth.Principal) ([]
 
 func (c *Catalog) GetCheckpoint(ctx context.Context, principal auth.Principal, id string) (types.Checkpoint, error) {
 	if principal.SandboxID != "" {
-		return types.Checkpoint{}, errs.ErrForbidden
+		return types.Checkpoint{}, errs.Fail(auth.ErrForbidden, "sandbox.catalog.get_checkpoint")
 	}
 	row, err := dbgen.New(c.db).GetSnapshot(ctx, id)
 	if errors.Is(err, sql.ErrNoRows) || row.State != "ready" || row.Published != 1 {
-		return types.Checkpoint{}, fmt.Errorf("%w: checkpoint %s", errs.ErrNotFound, id)
+		return types.Checkpoint{}, errs.Fail(ErrNotFound, "sandbox.catalog.get_checkpoint", slog.String("checkpoint", id))
 	}
 	if err != nil {
 		return types.Checkpoint{}, err
 	}
 	if !principal.Root && row.TenantID != principal.TenantID {
-		return types.Checkpoint{}, fmt.Errorf("%w: checkpoint %s", errs.ErrNotVisible, id)
+		return types.Checkpoint{}, errs.Fail(auth.ErrNotVisible, "sandbox.catalog.get_checkpoint", slog.String("checkpoint", id))
 	}
 	return projectCheckpoint(row)
 }
@@ -131,7 +131,7 @@ func (c *Catalog) RequireUnfenced(ctx context.Context, sandboxID string) error {
 		return err
 	}
 	if row.Fenced != 0 {
-		return fmt.Errorf("%w: sandbox %s is fenced during configuration", errs.ErrConflict, sandboxID)
+		return errs.Fail(ErrConflict, "sandbox.catalog.fenced", slog.String("sandbox", sandboxID))
 	}
 	return nil
 }
@@ -139,7 +139,7 @@ func (c *Catalog) RequireUnfenced(ctx context.Context, sandboxID string) error {
 // ReadyVMForData loads the running VM record and host Resource for dataplane admission.
 func (c *Catalog) ReadyVMForData(ctx context.Context, view types.Sandbox) (VMRecord, hosttypes.Resource, error) {
 	if view.VMID == "" {
-		return VMRecord{}, hosttypes.Resource{}, fmt.Errorf("%w: sandbox has no bound VM", errs.ErrConflict)
+		return VMRecord{}, hosttypes.Resource{}, errs.Fail(ErrConflict, "sandbox.catalog.no_bound_vm", slog.String("sandbox", view.ID))
 	}
 	row, err := dbgen.New(c.db).GetVM(ctx, view.VMID)
 	if err != nil {
@@ -150,7 +150,11 @@ func (c *Catalog) ReadyVMForData(ctx context.Context, view types.Sandbox) (VMRec
 		return VMRecord{}, hosttypes.Resource{}, err
 	}
 	if vm.State != "running" || vm.SandboxID != view.ID {
-		return VMRecord{}, hosttypes.Resource{}, fmt.Errorf("%w: vm %s is not running for sandbox %s", errs.ErrConflict, vm.ID, view.ID)
+		return VMRecord{}, hosttypes.Resource{}, errs.Fail(ErrConflict, "sandbox.catalog.vm_not_running",
+			slog.String("sandbox", view.ID),
+			slog.String("vm", vm.ID),
+			slog.String("state", vm.State),
+		)
 	}
 	return vm, vm.Resource(c.stateDir), nil
 }
@@ -163,18 +167,18 @@ func (c *Catalog) VMForProxyBinding(ctx context.Context, sandboxID, tenantID, vs
 	q := dbgen.New(c.db)
 	row, err := q.GetSandbox(ctx, sandboxID)
 	if errors.Is(err, sql.ErrNoRows) {
-		return hosttypes.Resource{}, fmt.Errorf("%w: sandbox %s", errs.ErrNotFound, sandboxID)
+		return hosttypes.Resource{}, errs.Fail(ErrNotFound, "sandbox.catalog.proxy_binding", slog.String("sandbox", sandboxID))
 	}
 	if err != nil {
 		return hosttypes.Resource{}, err
 	}
 	if row.TenantID != tenantID {
-		return hosttypes.Resource{}, fmt.Errorf("%w: proxy binding ownership changed", errs.ErrConflict)
+		return hosttypes.Resource{}, errs.Fail(ErrConflict, "sandbox.catalog.proxy_owner_changed", slog.String("sandbox", sandboxID))
 	}
 	switch row.State {
 	case types.StateRunning:
 		if row.VmID == "" {
-			return hosttypes.Resource{}, fmt.Errorf("%w: running sandbox has no bound VM", errs.ErrConflict)
+			return hosttypes.Resource{}, errs.Fail(ErrConflict, "sandbox.catalog.proxy_no_vm", slog.String("sandbox", sandboxID))
 		}
 		vmRow, err := q.GetVM(ctx, row.VmID)
 		if err != nil {
@@ -186,7 +190,7 @@ func (c *Catalog) VMForProxyBinding(ctx context.Context, sandboxID, tenantID, vs
 		}
 		resource := vm.Resource(c.stateDir)
 		if vm.State != "running" || vm.SandboxID != sandboxID || vm.TenantID != tenantID || guest.Socket(resource) != vsockPath {
-			return hosttypes.Resource{}, fmt.Errorf("%w: proxy runtime path changed", errs.ErrConflict)
+			return hosttypes.Resource{}, errs.Fail(ErrConflict, "sandbox.catalog.proxy_path_changed", slog.String("sandbox", sandboxID))
 		}
 		return resource, nil
 
@@ -211,10 +215,13 @@ func (c *Catalog) VMForProxyBinding(ctx context.Context, sandboxID, tenantID, vs
 				return resource, nil
 			}
 		}
-		return hosttypes.Resource{}, fmt.Errorf("%w: no matching active VM for proxy binding", errs.ErrConflict)
+		return hosttypes.Resource{}, errs.Fail(ErrConflict, "sandbox.catalog.proxy_no_matching_vm", slog.String("sandbox", sandboxID))
 
 	default:
-		return hosttypes.Resource{}, fmt.Errorf("%w: sandbox %s is %s", errs.ErrConflict, sandboxID, row.State)
+		return hosttypes.Resource{}, errs.Fail(ErrConflict, "sandbox.catalog.proxy_invalid_state",
+			slog.String("sandbox", sandboxID),
+			slog.String("state", row.State),
+		)
 	}
 }
 
@@ -297,7 +304,7 @@ func projectCheckpoint(row dbgen.Snapshot) (types.Checkpoint, error) {
 func authorizeSandbox(principal auth.Principal, sandboxID, ownerTenantID string) error {
 	if principal.SandboxID != "" {
 		if principal.SandboxID != sandboxID {
-			return fmt.Errorf("%w: sandbox %s", errs.ErrNotVisible, sandboxID)
+			return errs.Fail(auth.ErrNotVisible, "sandbox.authorize", slog.String("sandbox", sandboxID))
 		}
 		return nil
 	}
@@ -305,7 +312,7 @@ func authorizeSandbox(principal auth.Principal, sandboxID, ownerTenantID string)
 		return nil
 	}
 	if principal.TenantID != ownerTenantID {
-		return fmt.Errorf("%w: sandbox %s", errs.ErrNotVisible, sandboxID)
+		return errs.Fail(auth.ErrNotVisible, "sandbox.authorize", slog.String("sandbox", sandboxID))
 	}
 	return nil
 }

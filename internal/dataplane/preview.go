@@ -7,7 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
+	"log/slog"
 	"net"
 	"strconv"
 	"time"
@@ -50,17 +50,20 @@ func (p *Plane) PreviewURL(ctx context.Context, principal auth.Principal, reques
 		return "", err
 	}
 	if sb.State != types.StateRunning && sb.State != types.StatePaused {
-		return "", fmt.Errorf("%w: sandbox not available", errs.ErrConflict)
+		return "", errs.Fail(ErrConflict, "dataplane.preview_url.unavailable",
+			slog.String("sandbox", id),
+			slog.String("state", sb.State),
+		)
 	}
 	if port < 1 || port > 65535 || ttl <= 0 {
-		return "", errs.InvalidInput("valid port and positive duration required")
+		return "", errs.InvalidInput("dataplane.preview_url", "valid port and positive duration required")
 	}
 	expires := time.Now().Add(ttl)
 	if expires.After(sb.Deadline) {
 		expires = sb.Deadline
 	}
 	if !expires.After(time.Now()) {
-		return "", fmt.Errorf("%w: lease expired", errs.ErrConflict)
+		return "", errs.Fail(ErrConflict, "dataplane.preview_url.lease_expired", slog.String("sandbox", id))
 	}
 	value := previewCapability{
 		Sandbox: sb.ID,
@@ -74,7 +77,7 @@ func (p *Plane) PreviewURL(ctx context.Context, principal auth.Principal, reques
 }
 
 func (p *Plane) AdmitPreview(ctx context.Context, body, signature string) (PreviewTarget, error) {
-	denied := fmt.Errorf("%w: not found", errs.ErrNotFound)
+	denied := errs.Fail(ErrNotFound, "dataplane.admit_preview")
 	if !hmac.Equal([]byte(signature), []byte(p.previewMAC("preview-v1", body))) {
 		return PreviewTarget{}, denied
 	}

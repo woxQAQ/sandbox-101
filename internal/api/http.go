@@ -44,7 +44,7 @@ func New(services Services) http.Handler {
 	router.HandleMethodNotAllowed = true
 	router.UseRawPath = true
 	_ = router.SetTrustedProxies(nil)
-	router.Use(noStore)
+	router.Use(recoverPanic, noStore)
 	router.NoRoute(func(c *gin.Context) {
 		if strings.HasPrefix(c.Request.URL.Path, "/v1/") {
 			h.authenticate(c)

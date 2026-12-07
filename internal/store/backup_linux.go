@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -182,22 +183,22 @@ func readBackup(ctx context.Context, source string) (BackupPoint, error) {
 		return point, err
 	}
 	if point.Format != backupFormat || !validBackupID(point.ID) || len(point.Files) == 0 || point.Files[databaseComponent] == "" {
-		return point, fmt.Errorf("%w: unsupported metadata backup", errs.ErrIncompatible)
+		return point, errs.Fail(ErrIncompatibleBackup, "store.read_backup", slog.Int("format", point.Format))
 	}
 	for relative, checksum := range point.Files {
 		if relative != databaseComponent && !credentialComponent(relative) {
-			return point, fmt.Errorf("%w: unsupported backup component %s", errs.ErrIncompatible, relative)
+			return point, errs.Fail(ErrIncompatibleBackup, "store.read_backup", slog.String("component", relative))
 		}
 		path := filepath.Join(source, relative)
 		if err := privateStoreFile(path); err != nil {
-			return point, fmt.Errorf("%w: backup component %s is not a private regular file", errs.ErrIncompatible, relative)
+			return point, errs.Mark(err, ErrIncompatibleBackup, "store.read_backup.component", slog.String("component", relative))
 		}
 		hash, err := fsutil.DigestFileContext(ctx, path)
 		if err != nil {
 			return point, err
 		}
 		if hash != checksum {
-			return point, fmt.Errorf("%w: backup component checksum mismatch", errs.ErrIncompatible)
+			return point, errs.Fail(ErrIncompatibleBackup, "store.read_backup.checksum", slog.String("component", relative))
 		}
 	}
 	database, err := sql.Open("sqlite", storeDSN(filepath.Join(source, databaseComponent), "ro", true))
@@ -279,7 +280,7 @@ func backupComponentOrder(point BackupPoint) ([]string, error) {
 			continue
 		}
 		if !credentialComponent(relative) {
-			return nil, fmt.Errorf("%w: unsupported backup component %s", errs.ErrIncompatible, relative)
+			return nil, errs.Fail(ErrIncompatibleBackup, "store.backup_component_order", slog.String("component", relative))
 		}
 		order = append(order, relative)
 	}

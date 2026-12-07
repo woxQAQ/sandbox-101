@@ -3,6 +3,7 @@ package sandbox
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"reflect"
 	"sync"
 	"time"
@@ -121,14 +122,14 @@ func (a *Activations) BindVerifiedDirect(ctx context.Context, binding egress.Bin
 	target, ok := a.pendingDirect[binding.SandboxID]
 	a.mu.Unlock()
 	if !ok {
-		return nil, fmt.Errorf("%w: no pending direct activation for sandbox %s", errs.ErrConflict, binding.SandboxID)
+		return nil, errs.Fail(ErrConflict, "sandbox.direct.no_pending_activation", slog.String("sandbox", binding.SandboxID))
 	}
 	if guest.Socket(target.resource) != binding.VSockPath || !reflect.DeepEqual(target.policy, expected) {
-		return nil, fmt.Errorf("%w: direct binding target mismatch", errs.ErrConflict)
+		return nil, errs.Fail(ErrConflict, "sandbox.direct.target_mismatch", slog.String("sandbox", binding.SandboxID))
 	}
 	netBackend, ok := a.backend.(hosttypes.NetworkPolicyBackend)
 	if !ok {
-		return nil, fmt.Errorf("%w: direct network policy backend unavailable", errs.ErrIncompatible)
+		return nil, errs.Fail(ErrIncompatible, "sandbox.direct.backend_unavailable")
 	}
 	if err := netBackend.VerifyNetworkPolicy(ctx, target.resource, expected); err != nil {
 		return nil, err
@@ -165,7 +166,7 @@ type activationParams struct {
 // ordering before returning the installed direct policy (nil outside direct mode).
 func (s *Service) activateVM(ctx context.Context, params activationParams) (*hosttypes.NetworkPolicy, error) {
 	if s.guest == nil {
-		return nil, fmt.Errorf("%w: guest agent unavailable", errs.ErrIncompatible)
+		return nil, errs.Fail(ErrIncompatible, "sandbox.activate.guest_unavailable")
 	}
 	resource := params.VM.Resource(s.stateDir)
 	policy := params.Settings.Policy
@@ -186,7 +187,7 @@ func (s *Service) activateVM(ctx context.Context, params activationParams) (*hos
 		}
 		netBackend, ok := s.backend.(hosttypes.NetworkPolicyBackend)
 		if !ok {
-			return nil, fmt.Errorf("%w: direct network policy backend unavailable", errs.ErrIncompatible)
+			return nil, errs.Fail(ErrIncompatible, "sandbox.activate.direct_backend_unavailable")
 		}
 		if err := netBackend.InstallNetworkPolicy(ctx, resource, directPolicy); err != nil {
 			return nil, err

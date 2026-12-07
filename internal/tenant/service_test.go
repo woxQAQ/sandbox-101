@@ -8,7 +8,6 @@ import (
 	"testing"
 
 	"github.com/woxQAQ/silo/internal/auth"
-	"github.com/woxQAQ/silo/internal/errs"
 	"github.com/woxQAQ/silo/internal/store"
 	"github.com/woxQAQ/silo/internal/syncutil"
 	"github.com/woxQAQ/silo/internal/tenant"
@@ -96,8 +95,8 @@ func TestPutTenantAuthorizationValidationAndShutdownGate(t *testing.T) {
 			Token:         "secret",
 			MaxSandboxes:  1,
 			MaxStorageMiB: 128,
-		}); !errors.Is(err, errs.ErrForbidden) {
-			t.Fatalf("principal %+v PutTenant returned %v, want ErrForbidden", denied, err)
+		}); !errors.Is(err, auth.ErrForbidden) {
+			t.Fatalf("principal %+v PutTenant returned %v, want auth.ErrForbidden", denied, err)
 		}
 	}
 
@@ -127,8 +126,8 @@ func TestPutTenantAuthorizationValidationAndShutdownGate(t *testing.T) {
 			MaxStorageMiB: -1,
 		},
 	} {
-		if _, err := svc.PutTenant(ctx, root, invalid); !errors.Is(err, errs.ErrInvalid) {
-			t.Fatalf("invalid tenant %+v returned %v, want ErrInvalid", invalid, err)
+		if _, err := svc.PutTenant(ctx, root, invalid); !errors.Is(err, tenant.ErrInvalid) {
+			t.Fatalf("invalid tenant %+v returned %v, want tenant.ErrInvalid", invalid, err)
 		}
 	}
 

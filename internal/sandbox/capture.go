@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"time"
@@ -94,17 +95,23 @@ func (s *Service) captureVM(ctx context.Context, params captureParams) (result c
 
 	cleanupFailed := func() {
 		bg := context.Background()
-		_ = store.WithWriteTx(bg, s.database, func(tx *sql.Tx) error {
-			_, markErr := dbgen.New(tx).MarkSnapshotDeleting(bg, snapID)
-			return markErr
-		})
+		if markErr := store.WithWriteTx(bg, s.database, func(tx *sql.Tx) error {
+			_, err := dbgen.New(tx).MarkSnapshotDeleting(bg, snapID)
+			return err
+		}); markErr != nil {
+			slog.Warn("silo failed to mark aborted capture snapshot deleting", "snapshot", snapID, errs.LogAttr(markErr))
+		}
 		errRaw := storage.SafeRemoveTree(bg, filepath.Join(s.stateDir, "vms"), rawDir)
 		errFinal := storage.SafeRemoveTree(bg, filepath.Join(s.stateDir, "snapshots"), snapDir)
 		if errRaw == nil && errFinal == nil {
-			_ = store.WithWriteTx(bg, s.database, func(tx *sql.Tx) error {
-				_, delErr := dbgen.New(tx).DeleteSnapshot(bg, snapID)
-				return delErr
-			})
+			if delErr := store.WithWriteTx(bg, s.database, func(tx *sql.Tx) error {
+				_, err := dbgen.New(tx).DeleteSnapshot(bg, snapID)
+				return err
+			}); delErr != nil {
+				slog.Warn("silo failed to delete aborted capture snapshot row", "snapshot", snapID, errs.LogAttr(delErr))
+			}
+		} else if cleanErr := errs.Join("sandbox.capture.cleanup", []error{errRaw, errFinal}, slog.String("snapshot", snapID)); cleanErr != nil {
+			slog.Warn("silo deferred aborted capture snapshot cleanup", "snapshot", snapID, errs.LogAttr(cleanErr))
 		}
 	}
 
@@ -178,7 +185,7 @@ func (s *Service) captureVM(ctx context.Context, params captureParams) (result c
 	pubDir := filepath.Join(boundary.Path, "publication")
 	if err = storage.ValidateCOWTopology(filepath.Join(pubDir, "ch"), uint64(vm.Shape.MemoryMiB)<<20); err != nil {
 		cleanupFailed()
-		return captureResult{}, fmt.Errorf("%w: %v", errs.ErrIncompatible, err)
+		return captureResult{}, errs.Mark(err, ErrIncompatible, "sandbox.capture.validate_cow", slog.String("snapshot", snapID))
 	}
 	files, err := storage.HashTree(pubDir)
 	if err != nil {
@@ -187,7 +194,7 @@ func (s *Service) captureVM(ctx context.Context, params captureParams) (result c
 	}
 	if !storage.CompleteCaptureFiles(files) {
 		cleanupFailed()
-		return captureResult{}, fmt.Errorf("%w: incomplete capture artifact set", errs.ErrIncompatible)
+		return captureResult{}, errs.Fail(ErrIncompatible, "sandbox.capture.incomplete_artifacts", slog.String("snapshot", snapID))
 	}
 	if err = storage.SealTree(pubDir); err != nil {
 		cleanupFailed()
@@ -290,12 +297,12 @@ func (s *Service) cleanupSnapshot(ctx context.Context, snap dbgen.Snapshot) (boo
 			return err
 		}
 		if sbCount > 0 || s.pins.Pinned(snap.ID) {
-			return errs.ErrConflict
+			return ErrConflict
 		}
 		_, err = q.DeleteSnapshot(ctx, snap.ID)
 		return err
 	}); err != nil {
-		if errors.Is(err, errs.ErrConflict) {
+		if errors.Is(err, ErrConflict) {
 			return false, nil
 		}
 		return false, err

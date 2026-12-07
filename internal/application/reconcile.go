@@ -3,10 +3,10 @@ package application
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 
 	"github.com/woxQAQ/silo/internal/errs"
+	"github.com/woxQAQ/silo/internal/syncutil"
 )
 
 // Reconciler drives startup convergence and periodic maintenance rounds:
@@ -37,7 +37,7 @@ func (r *Reconciler) Startup(ctx context.Context) error {
 // binding reconciliation, tombstone GC, and warm pool refill when not draining.
 func (r *Reconciler) RunOnce(ctx context.Context) error {
 	if !r.app.Lifetime.Begin() {
-		return fmt.Errorf("%w: sandbox data admission is closed", errs.ErrConflict)
+		return errs.Fail(syncutil.ErrClosing, "reconciler.run_once")
 	}
 	defer r.app.Lifetime.End()
 
@@ -49,7 +49,7 @@ func (r *Reconciler) RunOnce(ctx context.Context) error {
 		result = errors.Join(result, err)
 	}
 	if err := r.app.GC.RunBackground(ctx); err != nil {
-		slog.Warn("silo background gc error", "error", err)
+		slog.Warn("silo background gc error", errs.LogAttr(err))
 		result = errors.Join(result, err)
 	}
 	if !r.app.AdmissionGate.Draining() {
