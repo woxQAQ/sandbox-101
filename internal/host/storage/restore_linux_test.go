@@ -162,15 +162,33 @@ func TestVerifyRestoreSourceIdentityRejectsTamperedStatsAndInodes(t *testing.T) 
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := os.Remove(target); err != nil {
+		// Write the replacement before replacing target so the original inode stays
+		// allocated and cannot be immediately reused by filesystems such as ext4.
+		replacement := filepath.Join(snapDir, "disk.raw.replacement")
+		if err := os.WriteFile(replacement, origBytes, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(target, origBytes, 0o444); err != nil {
+		if err := os.Chmod(replacement, 0o444); err != nil {
 			t.Fatal(err)
 		}
 		ts := time.Unix(0, stats["disk.raw"].ModTimeUnixNano)
-		if err := os.Chtimes(target, ts, ts); err != nil {
+		if err := os.Chtimes(replacement, ts, ts); err != nil {
 			t.Fatal(err)
+		}
+		if err := os.Rename(replacement, target); err != nil {
+			t.Fatal(err)
+		}
+		info, err := os.Lstat(target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := fsutil.StatOf(info)
+		want := stats["disk.raw"]
+		if got.Inode == want.Inode {
+			t.Fatalf("expected replaced file to have a different inode, still %d", got.Inode)
+		}
+		if got.Mode != want.Mode || got.Size != want.Size || got.ModTimeUnixNano != want.ModTimeUnixNano {
+			t.Fatalf("expected only inode to differ: got=%+v want=%+v", got, want)
 		}
 		if err := VerifyRestoreSourceIdentity(SnapshotSource{
 			Path:        snapDir,
