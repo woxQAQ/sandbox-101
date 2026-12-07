@@ -68,7 +68,7 @@ just integration           # 跨进程 Go relay <-> Rust unix_fixture 及黑盒 
 # 格式化、静态检查与 SQL 代码生成（生成的 sqlc 绑定已提交）
 just fmt                   # 运行 structfmt、golangci-lint fmt 与 cargo fmt
 just check-loong           # 运行固定的 go-tools loong（检查超长条件与过多参数）
-just generate-sql          # 基于 internal/store/migrations 与 sqlc.yaml 重新生成 sqlc 绑定
+just generate-sql          # 基于 internal/migration 与 sqlc.yaml 重新生成 sqlc 绑定
 just check-sql             # 校验已提交的 dbgen 绑定与 sqlc.yaml 一致
 
 # 原生 EROFS / umoci 验证

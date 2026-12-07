@@ -47,4 +47,4 @@ silo --state-dir /private/silo-state --mode rotate-preview-key
 
 ## Schema 演进
 
-开发阶段 `user_version` 固定为 0，表结构维护在 [000000_baseline.up.sql](../internal/store/migrations/000000_baseline.up.sql)。打开已有库时校验 `application_id` 与 `user_version`，防止覆盖无关数据库。详见 [store 契约](../internal/store/README.md)。
+开发阶段 `user_version` 固定为 0，表结构维护在 [000000_baseline.up.sql](../internal/migration/000000_baseline.up.sql)。打开已有库时由 `internal/migration` 校验 `application_id` 与 `user_version`，防止覆盖无关数据库。详见 [store 契约](../internal/store/README.md)。

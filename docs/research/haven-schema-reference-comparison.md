@@ -1,6 +1,6 @@
 # Haven 目标表用途与参考实现对照
 
-表中列出前一版 Haven 方案的 24 张目标表，以及另计的 `goose_db_version`（历史设计对照；当前控制面已简化为 7 张资源表并用 `PRAGMA user_version` 管理）。表名和用途描述的是当时设计目标。参考列按实际职责对照，覆盖 SQL、Redis、持久文件和运行期锁。「未核实到」限于所列检出版本。外部计费服务和未检出的实现不在范围内。 [Haven 当前 baseline](../../internal/store/migrations/000000_baseline.up.sql)
+表中列出前一版 Haven 方案的 24 张目标表，以及另计的 `goose_db_version`（历史设计对照；当前控制面已简化为 7 张资源表并用 `PRAGMA user_version` 管理）。表名和用途描述的是当时设计目标。参考列按实际职责对照，覆盖 SQL、Redis、持久文件和运行期锁。「未核实到」限于所列检出版本。外部计费服务和未检出的实现不在范围内。 [Haven 当前 baseline](../../internal/migration/000000_baseline.up.sql)
 
 参考版本为 Cocoonstack 的 Cocoon `b3b40f3b` 与 sandbox `421e4756`、CubeSandbox `5741deb4`、E2B `4ecf3643`、Microsandbox `0feec232`。
 
@@ -30,6 +30,6 @@
 | `image_caches` | 按 builder 和 layer digest 保存可复用层、文件证明和原始操作，供导入复用与 GC 核验回收。 | 按 layer digest 复用 EROFS 层和启动文件。 | 本地压缩层 blob 按 digest 复用并按容量淘汰。 | 对象存储按 scope 和 recipe hash 索引可复用构建层。 | EROFS layer 按 `diff_id` 复用，fsmeta 按 manifest digest 缓存。 |
 | `quota_allocations` | 保存每笔尚未释放的租户 slot、每代 VM 磁盘、snapshot 或预留存储额度。按租户聚合，同一租户的同一个 snapshot 只占一笔。 | 按 live claims 做租户准入，另按 snapshot ID 发存储计量事件。 | 节点汇总用量，快照活动引用阻止回收，未见租户资源台账。 | Redis 原子统计团队现有 Sandbox 和待启动占位，范围是并发准入。 | 有单卷配额，另有按文件身份给硬链接去重的本地用量扫描。 |
 | `host_capacity_reservations`（已删除） | 过去保存工作流和资源预留的宿主磁盘字节、内存和 vCPU。当前节点准入直接从活跃 `vms`、`snapshots`、`images`、`image_caches` 求和，不再有预留表。 [配额与容量](../sandbox-architecture.md#配额与容量) | 启动前保存 CPU placement，协调并发启动。 | 根据节点剩余容量筛选，部分恢复路径做尽力检查。 | Pause 磁盘预留在进程内扣减和释放。 | CPU 和 NUMA 内存按 run 持久分配，写回缓冲另有宿主级 allocation。 |
-| `goose_db_version`（前一版方案另计；当前已改为 `PRAGMA user_version`） | 前一版由 Goose 管理数据库初始化与 schema 版本；当前实现见 [Haven 初始化](../../internal/store/migrations.go)。 | SQLite 初始化和打开时使用 `PRAGMA user_version`。 | 使用 Goose。 | PostgreSQL 迁移使用 Goose。 | 使用 SeaORM migrator。 |
+| `goose_db_version`（前一版方案另计；当前已改为 `PRAGMA user_version`） | 前一版由 Goose 管理数据库初始化与 schema 版本；当前实现见 [Haven 初始化](../../internal/migration/migration.go)。 | SQLite 初始化和打开时使用 `PRAGMA user_version`。 | 使用 Goose。 | PostgreSQL 迁移使用 Goose。 | 使用 SeaORM migrator。 |
 
 这次对照最直接的表设计启发是重新评估 `sandbox_settings` 的拆分。Cocoon、E2B 和 Microsandbox 都把配置嵌入 Sandbox 记录，Microsandbox 还按运行实例核对生效配置的更新。`snapshot_source_leases` 与 `vm_memory_backings` 则分别覆盖在途读取与 VM 运行期，两个时段各有对应的机制。对于两张通用 `refs` 的去重，CubeSandbox 在同一事务里从模板、构建和快照记录查询共享产物的实际持有人。

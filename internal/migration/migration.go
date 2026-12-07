@@ -1,5 +1,6 @@
-// Package store owns the SQLite schema and persistence infrastructure.
-package store
+// Package migration owns the SQLite baseline schema and database identity
+// verification (application_id and user_version).
+package migration
 
 import (
 	"context"
@@ -15,12 +16,12 @@ const (
 	applicationID = 0x53494c4f
 )
 
-//go:embed migrations/000000_baseline.up.sql
+//go:embed 000000_baseline.up.sql
 var baselineSQL string
 
-// installBaseline initializes an empty database with the baseline schema and
+// InstallBaseline initializes an empty database with the baseline schema and
 // Silo's application_id/user_version identity pragmas in one transaction.
-func installBaseline(ctx context.Context, db *sql.DB) error {
+func InstallBaseline(ctx context.Context, db *sql.DB) error {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -36,14 +37,14 @@ func installBaseline(ctx context.Context, db *sql.DB) error {
 		return err
 	}
 	if application != 0 || current != 0 {
-		return fmt.Errorf("store baseline requires an uninitialized database: application=%#x version=%d", application, current)
+		return fmt.Errorf("migration baseline requires an uninitialized database: application=%#x version=%d", application, current)
 	}
 	var objects int
 	if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*'").Scan(&objects); err != nil {
 		return err
 	}
 	if objects != 0 {
-		return errors.New("store baseline requires an empty database")
+		return errors.New("migration baseline requires an empty database")
 	}
 	if _, err := tx.ExecContext(ctx, baselineSQL); err != nil {
 		return err
@@ -57,9 +58,9 @@ func installBaseline(ctx context.Context, db *sql.DB) error {
 	return tx.Commit()
 }
 
-// verifyIdentity confirms an existing database belongs to Silo and matches the
+// VerifyIdentity confirms an existing database belongs to Silo and matches the
 // expected schema version without scanning business rows.
-func verifyIdentity(ctx context.Context, db *sql.DB) error {
+func VerifyIdentity(ctx context.Context, db *sql.DB) error {
 	var application, version int
 	if err := db.QueryRowContext(ctx, "PRAGMA application_id").Scan(&application); err != nil {
 		return err

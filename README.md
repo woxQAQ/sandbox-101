@@ -68,7 +68,7 @@ just integration           # Cross-process Go relay <-> Rust unix_fixture + blac
 # Formatting, static checks & SQL codegen (generated sqlc bindings are checked in)
 just fmt                   # Format with structfmt, golangci-lint fmt, and cargo fmt
 just check-loong           # Run pinned go-tools loong (long conditions & param lists)
-just generate-sql          # Regenerate sqlc bindings from internal/store/migrations + sqlc.yaml
+just generate-sql          # Regenerate sqlc bindings from internal/migration + sqlc.yaml
 just check-sql             # Verify checked-in dbgen bindings match sqlc.yaml
 
 # Native EROFS / umoci verification

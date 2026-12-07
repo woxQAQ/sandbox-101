@@ -17,6 +17,7 @@ import (
 	"github.com/woxQAQ/silo/internal/auth"
 	"github.com/woxQAQ/silo/internal/errs"
 	"github.com/woxQAQ/silo/internal/fsutil"
+	"github.com/woxQAQ/silo/internal/migration"
 	"github.com/woxQAQ/silo/internal/store/credential"
 	"github.com/woxQAQ/silo/internal/store/internal/dbgen"
 )
@@ -207,7 +208,7 @@ func readBackup(ctx context.Context, source string) (BackupPoint, error) {
 		return point, err
 	}
 	database.SetMaxOpenConns(1)
-	err = verifyIdentity(ctx, database)
+	err = migration.VerifyIdentity(ctx, database)
 	if err == nil {
 		err = verifyCredentialPairs(ctx, database, credential.New(source))
 	}

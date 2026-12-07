@@ -1,7 +1,7 @@
 version: "2"
 sql:
   - engine: sqlite
-    schema: internal/store/migrations
+    schema: internal/migration
     queries: internal/store/queries.sql
     gen:
       go:
@@ -9,7 +9,7 @@ sql:
         out: internal/store/internal/dbgen
         omit_unused_structs: true
   - engine: sqlite
-    schema: internal/store/migrations
+    schema: internal/migration
     queries: internal/tenant/queries.sql
     gen:
       go:
@@ -17,7 +17,7 @@ sql:
         out: internal/tenant/internal/dbgen
         omit_unused_structs: true
   - engine: sqlite
-    schema: internal/store/migrations
+    schema: internal/migration
     queries: internal/image/queries.sql
     gen:
       go:
@@ -25,7 +25,7 @@ sql:
         out: internal/image/internal/dbgen
         omit_unused_structs: true
   - engine: sqlite
-    schema: internal/store/migrations
+    schema: internal/migration
     queries: internal/sandbox/queries.sql
     gen:
       go:

@@ -41,6 +41,7 @@ flowchart TD
 各核心内部包边界：
 - `internal/auth`：无 SQL 认证叶子包（`Principal`、`Authenticator`、`TokenDigest`），通过接口查询租户与 sandbox token 摘要。
 - `internal/syncutil`：轻量键锁（`KeyedLocks`）与关闭生命周期屏障（`Lifetime`）。
+- `internal/migration`：维护 SQLite 基线表结构（`000000_baseline.up.sql`）以及 `PRAGMA application_id` / `user_version` 建库与身份校验（`InstallBaseline`、`VerifyIdentity`），作为 `sqlc` 与 `internal/store` 的统一 schema 来源。
 - `internal/store`：独占 `silo.db`、`writer.lock` 与离线备份恢复（`VACUUM INTO` + `credentials/sandboxes/` 白名单）；提供 `Database.WriteTx` 写序列化锁与节点宿主容量聚合（`HostUsage`）；子包 `internal/store/credential` 负责 `<StateDir>/credentials/` 私有文件存储原语（`0700`/`0600`/`O_NOFOLLOW`/原子写），由上层领域包（`dataplane`、`application` 等）各自管理具体密钥结构与轮换策略。
 - `internal/tenant`：拥有 `tenants` 表读写，并直接从活跃 `sandboxes` 与 `snapshots` 聚合租户用量（`CurrentUsage`）。
 - `internal/image`：拥有 `images` 与 `image_caches`，同步执行 OCI/EROFS 物化导入、目录查询与安全清理。

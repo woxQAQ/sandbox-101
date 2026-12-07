@@ -1,3 +1,5 @@
+// Package store owns the SQLite persistence infrastructure, writer lock, and
+// offline metadata backup/restore.
 package store
 
 import (
@@ -14,6 +16,7 @@ import (
 	_ "modernc.org/sqlite"
 
 	"github.com/woxQAQ/silo/internal/fsutil"
+	"github.com/woxQAQ/silo/internal/migration"
 	"github.com/woxQAQ/silo/internal/store/credential"
 )
 
@@ -112,7 +115,7 @@ func Open(directory string, initialize bool) (*State, error) {
 			return fail(err)
 		}
 		probe.SetMaxOpenConns(1)
-		err = verifyIdentity(context.Background(), probe)
+		err = migration.VerifyIdentity(context.Background(), probe)
 		err = errors.Join(err, probe.Close())
 		if err != nil {
 			return fail(fmt.Errorf("%w: unsupported or foreign database: %v", ErrRecovery, err))
@@ -133,7 +136,7 @@ func Open(directory string, initialize bool) (*State, error) {
 		if err = state.initialize(); err != nil {
 			return fail(err)
 		}
-	} else if err = verifyIdentity(context.Background(), state.db.db); err != nil {
+	} else if err = migration.VerifyIdentity(context.Background(), state.db.db); err != nil {
 		return fail(fmt.Errorf("%w: database identity check failed: %v", ErrRecovery, err))
 	}
 	return state, nil
@@ -167,7 +170,7 @@ func storeDSN(path, mode string, immutable bool) string {
 }
 
 func (state *State) initialize() error {
-	if err := installBaseline(context.Background(), state.db.db); err != nil {
+	if err := migration.InstallBaseline(context.Background(), state.db.db); err != nil {
 		return err
 	}
 	var busy, frames, checkpointed int
