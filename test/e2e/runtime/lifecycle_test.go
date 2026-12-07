@@ -41,7 +41,7 @@ func runMicroVMLifecycle(t *testing.T, ctx context.Context, dep *rtharness.Deplo
 	sess.Close()
 
 	// Exercise & Verify 1: Checkpoint publication.
-	cp, err := tenant.Client.Checkpoint(ctx, source.ID(), prefix+"-checkpoint")
+	cp, err := tenant.Client.Checkpoint(ctx, source.ID(), prefix+"-checkpoint", types.Command{})
 	if err != nil {
 		t.Fatalf("checkpoint %s: %v", source.ID(), err)
 	}

@@ -30,7 +30,7 @@
 | `POST /v1/node/drain` | 200 `DrainResult` | root 停止新分配 |
 | `POST /v1/tenants` | 201 `Tenant` | root 创建/更新租户配额与 token |
 | `POST /v1/credentials` | 201 `CredentialsVersion` | tenant 冻结 host-only 凭据版本 |
-| `POST /v1/builds` | 201 `Checkpoint` | 从 `image` + `shape` (+ `warmup`) 构建并发布 golden snapshot |
+| `POST /v1/builds` | 201 `Checkpoint` | 从 `image` + `shape` (+ `warmup` / 可选 `ttl_seconds`) 构建并发布 golden snapshot |
 | `POST /v1/sandboxes` | 201 `SandboxDelivery` | 领取 sandbox（`image`+`shape` 冷启动或 `snapshot_id` 克隆/warm 领取），返回 `{sandbox, token}` |
 | `GET /v1/sandboxes`、`GET /v1/sandboxes/:id` | 200 | 查询可见 sandbox 列表/详情 |
 | `POST /v1/sandboxes/:id/configure` | 200 `Sandbox` | 更新 env/policy/credentials_version（执行期 `fenced=1`） |
@@ -38,7 +38,7 @@
 | `POST /v1/sandboxes/:id/pause` | 200 `Sandbox` | 捕获 sleep snapshot 并回收原 VM |
 | `POST /v1/sandboxes/:id/resume` | 200 `Sandbox` | 从 sleep snapshot 启动新 VM |
 | `POST /v1/sandboxes/:id/rollback` | 200 `Sandbox` | 回滚到指定 `checkpoint_id` |
-| `POST /v1/sandboxes/:id/checkpoint` | 201 `Checkpoint` | 发布 checkpoint（paused 源不唤醒） |
+| `POST /v1/sandboxes/:id/checkpoint` | 201 `Checkpoint` | 发布 checkpoint（paused 源不唤醒；可选 `ttl_seconds`，0 表示永不过期） |
 | `POST /v1/sandboxes/:id/fork` | 201 `ForkDelivery` | 派生 1–32 个分支，返回 `{sandboxes, tokens}` |
 | `DELETE /v1/sandboxes/:id` | 200 `Sandbox` | 释放 sandbox 并清理 VM |
 | `GET /v1/checkpoints`、`DELETE /v1/checkpoints/:id` | 200 / 204 | 列出或取消发布 checkpoint |

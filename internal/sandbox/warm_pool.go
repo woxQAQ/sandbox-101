@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"time"
 
 	"github.com/woxQAQ/silo/internal/errs"
 	"github.com/woxQAQ/silo/internal/sandbox/internal/dbgen"
@@ -98,6 +99,7 @@ func (s *Service) MaintainWarmPool(ctx context.Context) error {
 		return err
 	}
 
+	now := time.Now().UTC()
 	byTarget := map[string][]dbgen.Vm{}
 	var retire []dbgen.Vm
 	for _, row := range existing {
@@ -107,9 +109,9 @@ func (s *Service) MaintainWarmPool(ctx context.Context) error {
 			retire = append(retire, row)
 			continue
 		}
-		// Retire if snapshot was unpublished or deleted.
+		// Retire if snapshot was unpublished, deleted, or expired.
 		snap, snapErr := dbgen.New(s.database).GetSnapshot(ctx, row.PoolSnapshotID)
-		if snapErr != nil || snap.State != "ready" || snap.Published != 1 || snap.TenantID != row.TenantID {
+		if snapErr != nil || !isActivePublishedSnapshotForTenant(snap, row.TenantID, now) {
 			retire = append(retire, row)
 			continue
 		}
@@ -142,7 +144,7 @@ func (s *Service) MaintainWarmPool(ctx context.Context) error {
 			continue
 		}
 		snap, err := dbgen.New(s.database).GetSnapshot(ctx, target.SnapshotID)
-		if err != nil || snap.State != "ready" || snap.Published != 1 || snap.TenantID != target.TenantID {
+		if err != nil || !isActivePublishedSnapshotForTenant(snap, target.TenantID, now) {
 			continue
 		}
 		manifest, err := decodeSnapshotManifest(snap.Manifest)
@@ -163,6 +165,13 @@ func (s *Service) MaintainWarmPool(ctx context.Context) error {
 		}
 	}
 	return result
+}
+
+func isActivePublishedSnapshotForTenant(snap dbgen.Snapshot, tenantID string, now time.Time) bool {
+	if snap.State != "ready" || snap.Published != 1 {
+		return false
+	}
+	return snap.TenantID == tenantID && !isSnapshotExpired(snap, now)
 }
 
 func (s *Service) refillOneWarmVM(ctx context.Context, target WarmTarget, snap dbgen.Snapshot, manifest SnapshotManifest) error {

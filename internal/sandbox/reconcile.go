@@ -3,6 +3,7 @@ package sandbox
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -221,6 +222,7 @@ func (s *Service) Collect(ctx context.Context, dryRun bool, batch int) (CollectR
 		out.Collected = append(out.Collected, item)
 	}
 
+	now := time.Now().UTC()
 	allSnaps, err := q.ListAllSnapshots(ctx)
 	if err != nil {
 		return out, err
@@ -229,7 +231,9 @@ func (s *Service) Collect(ctx context.Context, dryRun bool, batch int) (CollectR
 		if processed >= batch {
 			break
 		}
-		if snap.State != "deleting" && (snap.State != "ready" || snap.Published != 0) {
+		isExpiredCheckpoint := snap.State == "ready" && snap.Published == 1 && isSnapshotExpired(snap, now)
+		canCollect := snap.State == "deleting" || (snap.State == "ready" && snap.Published == 0) || isExpiredCheckpoint
+		if !canCollect {
 			continue
 		}
 		sbCount, err := q.CountSandboxesUsingSnapshot(ctx, snap.ID)
@@ -237,6 +241,11 @@ func (s *Service) Collect(ctx context.Context, dryRun bool, batch int) (CollectR
 			return out, err
 		}
 		if sbCount > 0 || s.pins.Pinned(snap.ID) {
+			if isExpiredCheckpoint && !dryRun {
+				if _, unpubErr := s.retireExpiredSnapshot(ctx, snap.ID, now); unpubErr != nil {
+					slog.Warn("silo failed to unpublish referenced expired snapshot", "snapshot", snap.ID, errs.LogAttr(unpubErr))
+				}
+			}
 			continue
 		}
 		item := types.GCItem{
@@ -248,6 +257,19 @@ func (s *Service) Collect(ctx context.Context, dryRun bool, batch int) (CollectR
 		processed++
 		if dryRun {
 			continue
+		}
+		if isExpiredCheckpoint {
+			canDelete, retireErr := s.retireExpiredSnapshot(ctx, snap.ID, now)
+			if retireErr != nil {
+				item.Reason = retireErr.Error()
+				out.Deferred = append(out.Deferred, item)
+				continue
+			}
+			if !canDelete {
+				item.Reason = "referenced by active sandbox or clone"
+				out.Deferred = append(out.Deferred, item)
+				continue
+			}
 		}
 		removed, cleanErr := s.cleanupSnapshot(ctx, snap)
 		if cleanErr != nil {
@@ -272,6 +294,45 @@ func (s *Service) Collect(ctx context.Context, dryRun bool, batch int) (CollectR
 	}
 
 	return out, nil
+}
+
+// retireExpiredSnapshot atomically transitions an expired published snapshot to
+// state='deleting' when unreferenced (returning canDelete=true), or unpublishes
+// it (published=0) while preserving its files when an active paused sandbox or
+// in-flight clone pin still references it.
+func (s *Service) retireExpiredSnapshot(ctx context.Context, snapID string, now time.Time) (bool, error) {
+	var canDelete bool
+	err := store.WithWriteTx(ctx, s.database, func(tx *sql.Tx) error {
+		q := dbgen.New(tx)
+		current, err := q.GetSnapshot(ctx, snapID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if current.State != "ready" || current.Published != 1 || !isSnapshotExpired(current, now) {
+			return nil
+		}
+		sbCount, err := q.CountSandboxesUsingSnapshot(ctx, snapID)
+		if err != nil {
+			return err
+		}
+		if sbCount > 0 || s.pins.Pinned(snapID) {
+			_, err = q.SetSnapshotPublished(ctx, dbgen.SetSnapshotPublishedParams{
+				Published: 0,
+				ExpiresAt: "",
+				ID:        snapID,
+			})
+			return err
+		}
+		if _, err = q.MarkSnapshotDeleting(ctx, snapID); err != nil {
+			return err
+		}
+		canDelete = true
+		return nil
+	})
+	return canDelete, err
 }
 
 // ActiveReferences returns all image digests and credential version IDs

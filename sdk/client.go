@@ -180,14 +180,13 @@ func (c *Client) Renew(ctx context.Context, id, key string, command types.Comman
 	})
 }
 
-func (c *Client) Checkpoint(ctx context.Context, id, key string) (types.Checkpoint, error) {
+func (c *Client) Checkpoint(ctx context.Context, id, key string, command types.Command) (types.Checkpoint, error) {
+	command.Action = types.ActionCheckpoint
 	return call[types.Checkpoint](ctx, c, controlRequest{
 		Method: "POST",
 		Path:   "/v1/sandboxes/" + url.PathEscape(id) + "/checkpoint",
 		Key:    key,
-		Body: types.Command{
-			Action: types.ActionCheckpoint,
-		},
+		Body:   command,
 	})
 }
 

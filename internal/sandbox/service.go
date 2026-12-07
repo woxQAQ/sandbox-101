@@ -811,7 +811,7 @@ func (s *Service) loadVM(ctx context.Context, vmID string) (VMRecord, error) {
 
 func (s *Service) loadPublishedSnapshot(ctx context.Context, principal auth.Principal, snapID string) (dbgen.Snapshot, SnapshotManifest, error) {
 	row, err := dbgen.New(s.database).GetSnapshot(ctx, snapID)
-	if errors.Is(err, sql.ErrNoRows) || row.State != "ready" || row.Published != 1 {
+	if errors.Is(err, sql.ErrNoRows) || row.State != "ready" || row.Published != 1 || isSnapshotExpired(row, time.Now().UTC()) {
 		return dbgen.Snapshot{}, SnapshotManifest{}, errs.Fail(ErrNotFound, "sandbox.load_snapshot", slog.String("snapshot", snapID))
 	}
 	if err != nil {

@@ -37,7 +37,9 @@ func TestPauseCheckpointWithoutLaunchAndResumeCleansSleepSnapshot(t *testing.T) 
 
 	// Checkpoint while paused publishes the sleep snapshot WITHOUT launching a VM.
 	launchesBefore := cp.Backend.Count("launch")
-	cpPaused, err := cp.App.Sandbox.Checkpoint(ctx, cp.Tenant, "", sb.ID)
+	cpPaused, err := cp.App.Sandbox.Checkpoint(ctx, cp.Tenant, "", types.Command{
+		SandboxID: sb.ID,
+	})
 	if err != nil || cpPaused.ID != paused.SnapshotID {
 		t.Fatalf("paused checkpoint = %+v, %v", cpPaused, err)
 	}
@@ -70,7 +72,9 @@ func TestRollbackReplacesVMAndDeleteCheckpointReclaimsFiles(t *testing.T) {
 	ctx := context.Background()
 
 	sb := claimNoneSandbox(t, cp, cp.Tenant, "")
-	cpRun, err := cp.App.Sandbox.Checkpoint(ctx, cp.Tenant, "", sb.ID)
+	cpRun, err := cp.App.Sandbox.Checkpoint(ctx, cp.Tenant, "", types.Command{
+		SandboxID: sb.ID,
+	})
 	if err != nil || cpRun.ID == "" || cpRun.SandboxID != sb.ID {
 		t.Fatalf("running checkpoint = %+v, %v", cpRun, err)
 	}
@@ -139,7 +143,9 @@ func TestForkPartialFailureCleansUpLaunchedBranches(t *testing.T) {
 	ctx := context.Background()
 
 	source := claimNoneSandbox(t, cp, cp.Tenant, "")
-	shot, err := cp.App.Sandbox.Checkpoint(ctx, cp.Tenant, "", source.ID)
+	shot, err := cp.App.Sandbox.Checkpoint(ctx, cp.Tenant, "", types.Command{
+		SandboxID: source.ID,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -198,7 +204,9 @@ func TestForkRunsConcurrentlyUnderNodeWideLimitAndCommitsAtomically(t *testing.T
 	}
 
 	source := claimNoneSandbox(t, cp, cp.Tenant, "")
-	shot, err := cp.App.Sandbox.Checkpoint(ctx, cp.Tenant, "", source.ID)
+	shot, err := cp.App.Sandbox.Checkpoint(ctx, cp.Tenant, "", types.Command{
+		SandboxID: source.ID,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -320,7 +328,9 @@ func TestForkFailureCancelsQueuedWaitsForInFlightAndRollsBackDirectBindings(t *t
 	ctx := context.Background()
 
 	source := claimNoneSandbox(t, cp, cp.Tenant, "")
-	shot, err := cp.App.Sandbox.Checkpoint(ctx, cp.Tenant, "", source.ID)
+	shot, err := cp.App.Sandbox.Checkpoint(ctx, cp.Tenant, "", types.Command{
+		SandboxID: source.ID,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

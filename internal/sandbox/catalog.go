@@ -96,8 +96,12 @@ func (c *Catalog) Checkpoints(ctx context.Context, principal auth.Principal) ([]
 	if err != nil {
 		return nil, err
 	}
+	now := time.Now().UTC()
 	out := make([]types.Checkpoint, 0, len(rows))
 	for _, row := range rows {
+		if isSnapshotExpired(row, now) {
+			continue
+		}
 		cp, err := projectCheckpoint(row)
 		if err != nil {
 			return nil, err
@@ -112,7 +116,7 @@ func (c *Catalog) GetCheckpoint(ctx context.Context, principal auth.Principal, i
 		return types.Checkpoint{}, errs.Fail(auth.ErrForbidden, "sandbox.catalog.get_checkpoint")
 	}
 	row, err := dbgen.New(c.db).GetSnapshot(ctx, id)
-	if errors.Is(err, sql.ErrNoRows) || row.State != "ready" || row.Published != 1 {
+	if errors.Is(err, sql.ErrNoRows) || row.State != "ready" || row.Published != 1 || isSnapshotExpired(row, time.Now().UTC()) {
 		return types.Checkpoint{}, errs.Fail(ErrNotFound, "sandbox.catalog.get_checkpoint", slog.String("checkpoint", id))
 	}
 	if err != nil {
@@ -291,12 +295,17 @@ func projectCheckpoint(row dbgen.Snapshot) (types.Checkpoint, error) {
 		return types.Checkpoint{}, err
 	}
 	createdAt, _ := time.Parse(time.RFC3339Nano, row.CreatedAt)
+	var expiresAt *time.Time
+	if parsed, ok := parseSnapshotExpiresAt(row.ExpiresAt); ok {
+		expiresAt = &parsed
+	}
 	return types.Checkpoint{
 		ID:         row.ID,
 		TenantID:   row.TenantID,
 		SandboxID:  row.SourceSandboxID,
 		SnapshotID: row.ID,
 		Shape:      manifest.Shape,
+		ExpiresAt:  expiresAt,
 		CreatedAt:  createdAt,
 	}, nil
 }

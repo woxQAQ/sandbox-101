@@ -203,7 +203,7 @@ func (q *Queries) GetSandbox(ctx context.Context, id string) (Sandbox, error) {
 
 const getSnapshot = `-- name: GetSnapshot :one
 SELECT id, tenant_id, source_sandbox_id, state, published, directory, raw_dir,
-  manifest, storage_mib, host_bytes, created_at
+  manifest, storage_mib, host_bytes, expires_at, created_at
 FROM snapshots WHERE id=?
 `
 
@@ -221,6 +221,7 @@ func (q *Queries) GetSnapshot(ctx context.Context, id string) (Snapshot, error) 
 		&i.Manifest,
 		&i.StorageMib,
 		&i.HostBytes,
+		&i.ExpiresAt,
 		&i.CreatedAt,
 	)
 	return i, err
@@ -387,8 +388,8 @@ const insertSnapshot = `-- name: InsertSnapshot :execrows
 
 INSERT INTO snapshots(
   id, tenant_id, source_sandbox_id, state, published, directory, raw_dir,
-  manifest, storage_mib, host_bytes, created_at
-) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  manifest, storage_mib, host_bytes, expires_at, created_at
+) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 `
 
 type InsertSnapshotParams struct {
@@ -402,6 +403,7 @@ type InsertSnapshotParams struct {
 	Manifest        []byte
 	StorageMib      int64
 	HostBytes       int64
+	ExpiresAt       string
 	CreatedAt       string
 }
 
@@ -418,6 +420,7 @@ func (q *Queries) InsertSnapshot(ctx context.Context, arg InsertSnapshotParams) 
 		arg.Manifest,
 		arg.StorageMib,
 		arg.HostBytes,
+		arg.ExpiresAt,
 		arg.CreatedAt,
 	)
 	if err != nil {
@@ -530,7 +533,7 @@ func (q *Queries) ListActiveSandboxSettings(ctx context.Context) ([]ListActiveSa
 
 const listAllSnapshots = `-- name: ListAllSnapshots :many
 SELECT id, tenant_id, source_sandbox_id, state, published, directory, raw_dir,
-  manifest, storage_mib, host_bytes, created_at
+  manifest, storage_mib, host_bytes, expires_at, created_at
 FROM snapshots ORDER BY created_at ASC, id ASC
 `
 
@@ -554,6 +557,7 @@ func (q *Queries) ListAllSnapshots(ctx context.Context) ([]Snapshot, error) {
 			&i.Manifest,
 			&i.StorageMib,
 			&i.HostBytes,
+			&i.ExpiresAt,
 			&i.CreatedAt,
 		); err != nil {
 			return nil, err
@@ -628,7 +632,7 @@ func (q *Queries) ListAllWarmVMs(ctx context.Context) ([]Vm, error) {
 
 const listPublishedSnapshots = `-- name: ListPublishedSnapshots :many
 SELECT id, tenant_id, source_sandbox_id, state, published, directory, raw_dir,
-  manifest, storage_mib, host_bytes, created_at
+  manifest, storage_mib, host_bytes, expires_at, created_at
 FROM snapshots WHERE state='ready' AND published=1 ORDER BY created_at ASC, id ASC
 `
 
@@ -652,6 +656,7 @@ func (q *Queries) ListPublishedSnapshots(ctx context.Context) ([]Snapshot, error
 			&i.Manifest,
 			&i.StorageMib,
 			&i.HostBytes,
+			&i.ExpiresAt,
 			&i.CreatedAt,
 		); err != nil {
 			return nil, err
@@ -915,7 +920,7 @@ func (q *Queries) ListSandboxesByState(ctx context.Context, state string) ([]San
 
 const listTenantPublishedSnapshots = `-- name: ListTenantPublishedSnapshots :many
 SELECT id, tenant_id, source_sandbox_id, state, published, directory, raw_dir,
-  manifest, storage_mib, host_bytes, created_at
+  manifest, storage_mib, host_bytes, expires_at, created_at
 FROM snapshots WHERE tenant_id=? AND state='ready' AND published=1 ORDER BY created_at ASC, id ASC
 `
 
@@ -939,6 +944,7 @@ func (q *Queries) ListTenantPublishedSnapshots(ctx context.Context, tenantID str
 			&i.Manifest,
 			&i.StorageMib,
 			&i.HostBytes,
+			&i.ExpiresAt,
 			&i.CreatedAt,
 		); err != nil {
 			return nil, err
@@ -1323,7 +1329,7 @@ func (q *Queries) MarkSandboxTerminated(ctx context.Context, arg MarkSandboxTerm
 }
 
 const markSnapshotDeleting = `-- name: MarkSnapshotDeleting :execrows
-UPDATE snapshots SET state='deleting', published=0 WHERE id=? AND state<>'deleting'
+UPDATE snapshots SET state='deleting', published=0, expires_at='' WHERE id=? AND state<>'deleting'
 `
 
 func (q *Queries) MarkSnapshotDeleting(ctx context.Context, id string) (int64, error) {
@@ -1449,16 +1455,17 @@ func (q *Queries) SetSandboxFence(ctx context.Context, arg SetSandboxFenceParams
 }
 
 const setSnapshotPublished = `-- name: SetSnapshotPublished :execrows
-UPDATE snapshots SET published=? WHERE id=? AND state='ready'
+UPDATE snapshots SET published=?, expires_at=? WHERE id=? AND state='ready'
 `
 
 type SetSnapshotPublishedParams struct {
 	Published int64
+	ExpiresAt string
 	ID        string
 }
 
 func (q *Queries) SetSnapshotPublished(ctx context.Context, arg SetSnapshotPublishedParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, setSnapshotPublished, arg.Published, arg.ID)
+	result, err := q.db.ExecContext(ctx, setSnapshotPublished, arg.Published, arg.ExpiresAt, arg.ID)
 	if err != nil {
 		return 0, err
 	}

@@ -218,3 +218,59 @@ func runtimeHostMemoryMiB(shape types.Shape) int64 {
 func snapshotStorageMiB(shape types.Shape) int64 {
 	return shape.DiskMiB + shape.MemoryMiB
 }
+
+const maxSnapshotTTLSeconds = int64(10 * 365 * 24 * time.Hour / time.Second)
+
+func validateSnapshotTTL(ttlSeconds int64) error {
+	if ttlSeconds < 0 || ttlSeconds > maxSnapshotTTLSeconds {
+		return errs.InvalidInput("sandbox.snapshot_ttl", "snapshot ttl_seconds must be nonnegative and within 10 years")
+	}
+	return nil
+}
+
+func snapshotExpiresAt(now time.Time, ttlSeconds int64) string {
+	if ttlSeconds <= 0 {
+		return ""
+	}
+	return now.UTC().Add(time.Duration(ttlSeconds) * time.Second).Format(time.RFC3339Nano)
+}
+
+func parseSnapshotExpiresAt(raw string) (time.Time, bool) {
+	if raw == "" {
+		return time.Time{}, false
+	}
+	parsed, err := time.Parse(time.RFC3339Nano, raw)
+	if err != nil {
+		return time.Time{}, false
+	}
+	return parsed.UTC(), true
+}
+
+func isSnapshotExpired(snap dbgen.Snapshot, now time.Time) bool {
+	expiresAt, ok := parseSnapshotExpiresAt(snap.ExpiresAt)
+	return ok && !now.Before(expiresAt)
+}
+
+// mergedPublishedExpiresAt computes the expires_at value when publishing a
+// paused sandbox's sleep snapshot. Because repeated Checkpoint calls on the
+// same paused sandbox return the same snapshot ID (unlike running sandboxes,
+// which capture a fresh snapshot per call), republishing an active checkpoint
+// keeps the longer lifetime (never-expire > later deadline) so a shorter call
+// cannot break an earlier caller's retention guarantee:
+//   - existing permanent (or 24h) + new ttl=60s -> stays permanent (or 24h)
+//   - existing 60s + new ttl=24h -> extends to 24h
+//   - existing 60s + new ttl=0 -> upgrades to permanent
+func mergedPublishedExpiresAt(existing dbgen.Snapshot, now time.Time, ttlSeconds int64) string {
+	if existing.Published == 0 || isSnapshotExpired(existing, now) {
+		return snapshotExpiresAt(now, ttlSeconds)
+	}
+	if ttlSeconds == 0 || existing.ExpiresAt == "" {
+		return ""
+	}
+	candidate := now.UTC().Add(time.Duration(ttlSeconds) * time.Second)
+	prev, ok := parseSnapshotExpiresAt(existing.ExpiresAt)
+	if !ok || candidate.After(prev) {
+		return candidate.Format(time.RFC3339Nano)
+	}
+	return existing.ExpiresAt
+}

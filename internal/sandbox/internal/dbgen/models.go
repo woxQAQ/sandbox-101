@@ -46,6 +46,7 @@ type Snapshot struct {
 	Manifest        []byte
 	StorageMib      int64
 	HostBytes       int64
+	ExpiresAt       string
 	CreatedAt       string
 }
 

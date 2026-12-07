@@ -30,7 +30,7 @@ func run(arguments []string) error {
 
 func acceptsRequestFile(cmd string) bool {
 	switch cmd {
-	case "tenant", "credentials", "claim", "build", "configure", "renew", "rollback", "fork", "fork-checkpoint":
+	case "tenant", "credentials", "claim", "build", "configure", "renew", "checkpoint", "rollback", "fork", "fork-checkpoint":
 		return true
 	default:
 		return false
@@ -161,7 +161,13 @@ func runWithOutput(arguments []string, stdout io.Writer) error {
 		if len(args) != 2 {
 			return errors.New("checkpoint requires a sandbox id")
 		}
-		value, err = client.Checkpoint(ctx, args[1], cfg.Key)
+		var command types.Command
+		if cfg.RequestFile != "" {
+			if err = readRequestFile(cfg.RequestFile, &command); err != nil {
+				return err
+			}
+		}
+		value, err = client.Checkpoint(ctx, args[1], cfg.Key, command)
 	case "rollback":
 		if len(args) != 2 {
 			return errors.New("rollback requires a sandbox id")

@@ -92,7 +92,9 @@ func TestTenantQuotasAggregateAndReclaimAcrossSandboxLifecycle(t *testing.T) {
 	}
 
 	// Checkpoint consumes disk + mem (64 + 128 = 192 MiB) -> total 256 MiB (fits exactly).
-	cpShot, err := cp.App.Sandbox.Checkpoint(ctx, tight, "", first.Sandbox.ID)
+	cpShot, err := cp.App.Sandbox.Checkpoint(ctx, tight, "", types.Command{
+		SandboxID: first.Sandbox.ID,
+	})
 	if err != nil {
 		t.Fatalf("first checkpoint failed: %v", err)
 	}
@@ -102,7 +104,9 @@ func TestTenantQuotasAggregateAndReclaimAcrossSandboxLifecycle(t *testing.T) {
 	}
 
 	// Second checkpoint exceeds 256 MiB storage limit.
-	if _, err := cp.App.Sandbox.Checkpoint(ctx, tight, "", first.Sandbox.ID); !errors.Is(err, tenant.ErrQuotaExceeded) {
+	if _, err := cp.App.Sandbox.Checkpoint(ctx, tight, "", types.Command{
+		SandboxID: first.Sandbox.ID,
+	}); !errors.Is(err, tenant.ErrQuotaExceeded) {
 		t.Fatalf("second checkpoint returned %v, want tenant.ErrQuotaExceeded", err)
 	}
 

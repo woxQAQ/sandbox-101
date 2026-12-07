@@ -84,7 +84,7 @@ type Command struct {
 	Shape              Shape             `json:"shape"`                 // Cold start or build capacity; snapshots carry their own.
 	SnapshotID         string            `json:"snapshot_id,omitempty"` // Published snapshot source for clone/restore.
 	Warmup             string            `json:"warmup,omitempty"`      // Guest command executed while building a golden snapshot.
-	TTLSeconds         int64             `json:"ttl_seconds,omitempty"` // Zero selects the default 300-second lease.
+	TTLSeconds         int64             `json:"ttl_seconds,omitempty"` // Lease duration for claim/renew (0 selects 300s), or optional snapshot retention for checkpoint/build (0 never expires).
 	OnExpire           string            `json:"on_expire,omitempty"`   // pause or kill.
 	AutoRenew          bool              `json:"auto_renew,omitempty"`  // Renew on connection admission, not continuously on an open stream.
 	LeaseDeadline      time.Time         `json:"lease_deadline"`        // Optional expected deadline guard for expiry release.
@@ -142,12 +142,13 @@ type Sandbox struct {
 
 // Checkpoint is an authorized business binding to a published snapshot.
 type Checkpoint struct {
-	ID         string    `json:"id"`
-	TenantID   string    `json:"tenant_id"`
-	SandboxID  string    `json:"sandbox_id,omitempty"`
-	SnapshotID string    `json:"snapshot_id"`
-	Shape      Shape     `json:"shape"`
-	CreatedAt  time.Time `json:"created_at"`
+	ID         string     `json:"id"`
+	TenantID   string     `json:"tenant_id"`
+	SandboxID  string     `json:"sandbox_id,omitempty"`
+	SnapshotID string     `json:"snapshot_id"`
+	Shape      Shape      `json:"shape"`
+	ExpiresAt  *time.Time `json:"expires_at,omitempty"`
+	CreatedAt  time.Time  `json:"created_at"`
 }
 
 // SandboxDelivery is returned synchronously when claiming a sandbox.

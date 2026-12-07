@@ -8,7 +8,7 @@ Silo 将 VM 与快照资源编排为租户独占、可领取、休眠、分支�
 |---|---|
 | `sandboxes` | 租户可见逻辑环境，保存归属、生命周期状态（`provisioning`/`running`/`paused`/`failed`/`deleting`/`terminated`/`quarantined`）、当前 `vm_id` 或 `snapshot_id`、租约与配置（`settings`、`config_revision`、`fenced`） |
 | `vms` | 逻辑物理 VM 与单调 `generation`（`creating`/`running`/`stopped`/`deleting`/`quarantined`），承载槽位、目录、运行预算、RAM COW backing 与 direct 策略；每次 `resume`/`rollback` 分配新 VM 并将旧 VM 标 `deleting` 回收 |
-| `snapshots` | 统一承载 published checkpoint / golden snapshot 与内部 sleep / fork 快照（`capturing`/`ready`/`deleting`） |
+| `snapshots` | 统一承载 published checkpoint / golden snapshot 与内部 sleep / fork 快照（`capturing`/`ready`/`deleting`，可选 `expires_at` 过期时间） |
 | `images` / `image_caches` | 已导入的 OCI/EROFS 镜像与可复用层缓存 |
 
 ## 供给、生命周期与分支
@@ -22,7 +22,7 @@ Silo 将 VM 与快照资源编排为租户独占、可领取、休眠、分支�
   - `pause`：撤销活跃数据连接与代理，pause CH 并捕获完整 sleep snapshot（`published=0`），将原 VM 标 `deleting` 停止清理，sandbox 进入 `paused` 并记录 `snapshot_id`。捕获失败保留原运行态。
   - `resume`（显式或 dataplane 透明唤醒）：基于 `snapshot_id` 克隆启动新 VM 并激活最新 settings/policy，切换 sandbox 至 `running` 后将内部 sleep snapshot 标记清理（若新 VM 仍持有 RAM backing，snapshot 在最后 backing 释放前保留）。
 - **Checkpoint / Rollback / Fork**：
-  - `checkpoint`：running 源捕获新 snapshot 并设 `published=1`；paused 源直接将现有 sleep snapshot 设 `published=1` 而不唤醒。
+  - `checkpoint`：running 源捕获新 snapshot 并设 `published=1`；paused 源直接将现有 sleep snapshot 设 `published=1` 而不唤醒（重复发布未过期 checkpoint 遵循单调不缩短寿命策略）。`checkpoint` 与 `build` 均支持可选请求级 `ttl_seconds`（0 永不过期），过期快照在读路径即时不可见，由后台 GC 在引用归零后自动回收（仍有 paused 沙箱或 `SnapshotPins` 引用时先降级 `published=0` 保留文件），`MaintainWarmPool` 同步淘汰过期目标对应的 warm VM。
   - `rollback`：基于目标 checkpoint 克隆启动并激活新 VM，原子切换 `sandboxes.vm_id` 与 lease，旧 VM 标 `deleting` 回收。
   - `fork`：接受 running/paused sandbox 或 checkpoint，支持 1–32 分支。running 源先捕获一次共享内部快照；先在单事务原子预留整批租户配额、宿主容量与资源行，再在节点级有界并发信号量下并发克隆启动与激活各分支（默认继承 source policy，不继承 env，通过 Control 门户重置身份与 env），全部就绪后在单事务原子切换至 `running`。任一分支失败立即取消其余分支，等待在途分支退出后统一撤销绑定、标 `deleting` 并清理回收。
 - **Release**：撤销连接与代理，将 sandbox 标 `terminated`、关联 VM 标 `deleting`，同步或由 Reconciler 清理物理资源。

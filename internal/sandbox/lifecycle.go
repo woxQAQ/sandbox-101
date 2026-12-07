@@ -265,12 +265,16 @@ func (s *Service) resumeLocked(ctx context.Context, principal auth.Principal, sa
 
 // Checkpoint publishes a durable checkpoint from a running or paused sandbox.
 // Paused sandboxes publish their existing sleep snapshot without waking up.
-func (s *Service) Checkpoint(ctx context.Context, principal auth.Principal, key, sandboxID string) (types.Checkpoint, error) {
+// Optional cmd.TTLSeconds sets an expiration deadline (0 never expires).
+func (s *Service) Checkpoint(ctx context.Context, principal auth.Principal, key string, cmd types.Command) (types.Checkpoint, error) {
 	if principal.SandboxID != "" || principal.TenantID == "" {
 		return types.Checkpoint{}, errs.Fail(auth.ErrForbidden, "sandbox.checkpoint")
 	}
-	if sandboxID == "" {
+	if cmd.SandboxID == "" {
 		return types.Checkpoint{}, errs.InvalidInput("sandbox.checkpoint", "checkpoint requires sandbox_id")
+	}
+	if err := validateSnapshotTTL(cmd.TTLSeconds); err != nil {
+		return types.Checkpoint{}, err
 	}
 	end, err := s.beginMutation(false)
 	if err != nil {
@@ -278,13 +282,12 @@ func (s *Service) Checkpoint(ctx context.Context, principal auth.Principal, key,
 	}
 	defer end()
 
+	sandboxID := cmd.SandboxID
 	return runIdempotent(ctx, s, idemSpec{
 		ScopeID: principal.TenantID,
 		Key:     key,
 		Action:  types.ActionCheckpoint,
-		Request: struct {
-			SandboxID string `json:"sandbox_id"`
-		}{sandboxID},
+		Request: cmd,
 	}, func() (types.Checkpoint, error) {
 		unlockLife := s.lifecycleLocks.Lock(sandboxID)
 		defer unlockLife()
@@ -308,6 +311,7 @@ func (s *Service) Checkpoint(ctx context.Context, principal auth.Principal, key,
 				TenantID:        row.TenantID,
 				SourceSandboxID: sandboxID,
 				Published:       true,
+				TTLSeconds:      cmd.TTLSeconds,
 				CheckQuota:      true,
 				ResumeAfter:     true,
 			})
@@ -321,9 +325,21 @@ func (s *Service) Checkpoint(ctx context.Context, principal auth.Principal, key,
 			if row.SnapshotID == "" {
 				return types.Checkpoint{}, errs.Fail(ErrConflict, "sandbox.checkpoint.missing_sleep_snapshot", slog.String("sandbox", sandboxID))
 			}
+			// Read and update the sleep snapshot atomically so repeated checkpoints
+			// on the same paused sandbox never shorten an active TTL or race GC expiry.
 			if err := store.WithWriteTx(ctx, s.database, func(tx *sql.Tx) error {
-				return store.RequireOne(dbgen.New(tx).SetSnapshotPublished(ctx, dbgen.SetSnapshotPublishedParams{
+				q := dbgen.New(tx)
+				existing, err := q.GetSnapshot(ctx, row.SnapshotID)
+				if errors.Is(err, sql.ErrNoRows) {
+					return errs.Fail(ErrConflict, "sandbox.checkpoint.missing_sleep_snapshot", slog.String("sandbox", sandboxID))
+				}
+				if err != nil {
+					return err
+				}
+				expiresAt := mergedPublishedExpiresAt(existing, time.Now().UTC(), cmd.TTLSeconds)
+				return store.RequireOne(q.SetSnapshotPublished(ctx, dbgen.SetSnapshotPublishedParams{
 					Published: 1,
+					ExpiresAt: expiresAt,
 					ID:        row.SnapshotID,
 				}))
 			}); err != nil {
@@ -382,6 +398,7 @@ func (s *Service) DeleteCheckpoint(ctx context.Context, principal auth.Principal
 			if sbCount > 0 || s.pins.Pinned(snap.ID) {
 				_, err = q.SetSnapshotPublished(ctx, dbgen.SetSnapshotPublishedParams{
 					Published: 0,
+					ExpiresAt: "",
 					ID:        snap.ID,
 				})
 				return err

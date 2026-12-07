@@ -34,6 +34,9 @@ func (s *Service) Build(ctx context.Context, principal auth.Principal, key strin
 	if err := validateShape(cmd.Shape); err != nil {
 		return types.Checkpoint{}, err
 	}
+	if err := validateSnapshotTTL(cmd.TTLSeconds); err != nil {
+		return types.Checkpoint{}, err
+	}
 	if s.guest == nil {
 		return types.Checkpoint{}, errs.Fail(ErrIncompatible, "sandbox.build.guest_unavailable")
 	}
@@ -115,6 +118,7 @@ func (s *Service) Build(ctx context.Context, principal auth.Principal, key strin
 			TenantID:        principal.TenantID,
 			SourceSandboxID: "",
 			Published:       true,
+			TTLSeconds:      cmd.TTLSeconds,
 			CheckQuota:      false,
 			ResumeAfter:     false,
 		})

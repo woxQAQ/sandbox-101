@@ -35,6 +35,7 @@ CREATE TABLE snapshots (
 	manifest BLOB,
 	storage_mib INTEGER NOT NULL DEFAULT 0 CHECK(typeof(storage_mib)='integer' AND storage_mib>=0),
 	host_bytes INTEGER NOT NULL DEFAULT 0 CHECK(typeof(host_bytes)='integer' AND host_bytes>=0),
+	expires_at TEXT NOT NULL DEFAULT '',
 	created_at TEXT NOT NULL CHECK(created_at<>'')
 );
 CREATE INDEX snapshots_by_tenant ON snapshots(tenant_id);

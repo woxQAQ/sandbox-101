@@ -24,6 +24,7 @@ type captureParams struct {
 	TenantID        string
 	SourceSandboxID string
 	Published       bool
+	TTLSeconds      int64
 	CheckQuota      bool
 	ResumeAfter     bool
 }
@@ -51,8 +52,10 @@ func (s *Service) captureVM(ctx context.Context, params captureParams) (result c
 	estHostBytes := (storageMiB << 20) + (64 << 20)
 	now := time.Now().UTC()
 	publishedInt := int64(0)
+	expiresAt := ""
 	if params.Published {
 		publishedInt = 1
+		expiresAt = snapshotExpiresAt(now, params.TTLSeconds)
 	}
 
 	releasePin := s.pins.Acquire(snapID)
@@ -87,6 +90,7 @@ func (s *Service) captureVM(ctx context.Context, params captureParams) (result c
 			Manifest:        nil,
 			StorageMib:      storageMiB,
 			HostBytes:       estHostBytes,
+			ExpiresAt:       expiresAt,
 			CreatedAt:       now.Format(time.RFC3339Nano),
 		}))
 	}); err != nil {

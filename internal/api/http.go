@@ -322,7 +322,7 @@ func (h *Services) checkpointSandbox(c *gin.Context) {
 	if !ok {
 		return
 	}
-	cp, err := h.Sandbox.Checkpoint(c.Request.Context(), principal(c), key, cmd.SandboxID)
+	cp, err := h.Sandbox.Checkpoint(c.Request.Context(), principal(c), key, cmd)
 	if err != nil {
 		writeError(c, err)
 		return

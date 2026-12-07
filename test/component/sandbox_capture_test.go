@@ -72,7 +72,9 @@ func TestCaptureFaultsUnpauseSourceAndReclaimBudget(t *testing.T) {
 			}
 
 			faultPoint.Store(point)
-			if _, err := cp.App.Sandbox.Checkpoint(ctx, cp.Tenant, "cp-"+point, source.ID); !errors.Is(err, injectedErr) {
+			if _, err := cp.App.Sandbox.Checkpoint(ctx, cp.Tenant, "cp-"+point, types.Command{
+				SandboxID: source.ID,
+			}); !errors.Is(err, injectedErr) {
 				t.Fatalf("%s fault = %v, want injected error", point, err)
 			}
 			faultPoint.Store("")
@@ -146,7 +148,9 @@ func TestCloneHotPathChecksInodeStatsAndDoctorVerifiesSnapshotSHA256(t *testing.
 	cp := harness.OpenControlPlane(t, nil)
 
 	source := claimNoneSandbox(t, cp, cp.Tenant, "snap-verify-source")
-	checkpoint, err := cp.App.Sandbox.Checkpoint(ctx, cp.Tenant, "snap-verify-cp", source.ID)
+	checkpoint, err := cp.App.Sandbox.Checkpoint(ctx, cp.Tenant, "snap-verify-cp", types.Command{
+		SandboxID: source.ID,
+	})
 	if err != nil {
 		t.Fatalf("checkpoint failed: %v", err)
 	}

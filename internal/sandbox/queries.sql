@@ -189,27 +189,27 @@ SELECT COUNT(*) FROM vms WHERE backing_snapshot_id=?;
 -- name: InsertSnapshot :execrows
 INSERT INTO snapshots(
   id, tenant_id, source_sandbox_id, state, published, directory, raw_dir,
-  manifest, storage_mib, host_bytes, created_at
-) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+  manifest, storage_mib, host_bytes, expires_at, created_at
+) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 
 -- name: GetSnapshot :one
 SELECT id, tenant_id, source_sandbox_id, state, published, directory, raw_dir,
-  manifest, storage_mib, host_bytes, created_at
+  manifest, storage_mib, host_bytes, expires_at, created_at
 FROM snapshots WHERE id=?;
 
 -- name: ListPublishedSnapshots :many
 SELECT id, tenant_id, source_sandbox_id, state, published, directory, raw_dir,
-  manifest, storage_mib, host_bytes, created_at
+  manifest, storage_mib, host_bytes, expires_at, created_at
 FROM snapshots WHERE state='ready' AND published=1 ORDER BY created_at ASC, id ASC;
 
 -- name: ListTenantPublishedSnapshots :many
 SELECT id, tenant_id, source_sandbox_id, state, published, directory, raw_dir,
-  manifest, storage_mib, host_bytes, created_at
+  manifest, storage_mib, host_bytes, expires_at, created_at
 FROM snapshots WHERE tenant_id=? AND state='ready' AND published=1 ORDER BY created_at ASC, id ASC;
 
 -- name: ListAllSnapshots :many
 SELECT id, tenant_id, source_sandbox_id, state, published, directory, raw_dir,
-  manifest, storage_mib, host_bytes, created_at
+  manifest, storage_mib, host_bytes, expires_at, created_at
 FROM snapshots ORDER BY created_at ASC, id ASC;
 
 -- name: MarkSnapshotReady :execrows
@@ -218,10 +218,10 @@ SET state='ready', published=?, raw_dir='', manifest=?, host_bytes=?
 WHERE id=? AND state='capturing';
 
 -- name: SetSnapshotPublished :execrows
-UPDATE snapshots SET published=? WHERE id=? AND state='ready';
+UPDATE snapshots SET published=?, expires_at=? WHERE id=? AND state='ready';
 
 -- name: MarkSnapshotDeleting :execrows
-UPDATE snapshots SET state='deleting', published=0 WHERE id=? AND state<>'deleting';
+UPDATE snapshots SET state='deleting', published=0, expires_at='' WHERE id=? AND state<>'deleting';
 
 -- name: DeleteSnapshot :execrows
 DELETE FROM snapshots WHERE id=? AND (state='deleting' OR published=0);

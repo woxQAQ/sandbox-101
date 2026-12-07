@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/woxQAQ/silo/types"
 )
@@ -139,6 +140,71 @@ func TestForkCheckpoint(t *testing.T) {
 	var got types.ForkDelivery
 	if err := json.Unmarshal(out.Bytes(), &got); err != nil || len(got.Sandboxes) != 2 {
 		t.Fatalf("unexpected CLI JSON output %q (%v)", out.String(), err)
+	}
+}
+
+func TestCheckpointCommandWithAndWithoutRequestFile(t *testing.T) {
+	expiresAt := time.Date(2026, 12, 8, 4, 0, 0, 0, time.UTC)
+	var seen []types.Command
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/sandboxes/sb-1/checkpoint" {
+			t.Errorf("unexpected checkpoint request %s %s", r.Method, r.URL)
+		}
+		var command types.Command
+		if err := json.NewDecoder(r.Body).Decode(&command); err != nil {
+			t.Errorf("decode checkpoint request: %v", err)
+		}
+		seen = append(seen, command)
+		w.WriteHeader(http.StatusCreated)
+		resp := types.Checkpoint{
+			ID:         "snap-1",
+			SnapshotID: "snap-1",
+		}
+		if command.TTLSeconds > 0 {
+			resp.ExpiresAt = &expiresAt
+		}
+		_ = json.NewEncoder(w).Encode(resp)
+	}))
+	defer server.Close()
+
+	dir := t.TempDir()
+	token := filepath.Join(dir, "token")
+	intent := filepath.Join(dir, "checkpoint.json")
+	if err := os.WriteFile(token, []byte("fixture"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(intent, []byte(`{"ttl_seconds":3600}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var out1 bytes.Buffer
+	if err := runWithOutput([]string{"--endpoint", server.URL, "--token-file", token, "checkpoint", "sb-1"}, &out1); err != nil {
+		t.Fatal(err)
+	}
+	var got1 types.Checkpoint
+	if err := json.Unmarshal(out1.Bytes(), &got1); err != nil || got1.ID != "snap-1" || got1.ExpiresAt != nil {
+		t.Fatalf("unexpected permanent checkpoint output %q (%v)", out1.String(), err)
+	}
+
+	var out2 bytes.Buffer
+	if err := runWithOutput([]string{
+		"--endpoint",
+		server.URL,
+		"--token-file",
+		token,
+		"--request-file",
+		intent,
+		"checkpoint",
+		"sb-1",
+	}, &out2); err != nil {
+		t.Fatal(err)
+	}
+	var got2 types.Checkpoint
+	if err := json.Unmarshal(out2.Bytes(), &got2); err != nil || got2.ExpiresAt == nil || !got2.ExpiresAt.Equal(expiresAt) {
+		t.Fatalf("unexpected timed checkpoint output %q (%v)", out2.String(), err)
+	}
+	if len(seen) != 2 || seen[0].TTLSeconds != 0 || seen[1].TTLSeconds != 3600 {
+		t.Fatalf("unexpected received checkpoint commands: %+v", seen)
 	}
 }
 
