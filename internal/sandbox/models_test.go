@@ -1,10 +1,17 @@
 package sandbox
 
 import (
+	"context"
+	"database/sql"
+	"errors"
+	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/woxQAQ/silo/internal/auth"
 	"github.com/woxQAQ/silo/internal/sandbox/internal/dbgen"
+	"github.com/woxQAQ/silo/internal/store"
+	"github.com/woxQAQ/silo/types"
 )
 
 func TestValidateSnapshotTTL(t *testing.T) {
@@ -95,5 +102,107 @@ func TestMergedPublishedExpiresAt(t *testing.T) {
 	}
 	if got := mergedPublishedExpiresAt(expired, now, 45); got != now.Add(45*time.Second).Format(time.RFC3339Nano) {
 		t.Fatalf("republishing expired snapshot = %q", got)
+	}
+}
+
+func TestLoadAndPinPublishedSnapshotHoldsPinBeforeCloneAndReleasesOnError(t *testing.T) {
+	t.Parallel()
+	state, err := store.Open(filepath.Join(t.TempDir(), "state"), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = state.Close() })
+
+	db := state.Database()
+	ctx := context.Background()
+	svc := &Service{
+		database: db,
+		pins:     &SnapshotPins{},
+	}
+	now := time.Now().UTC()
+	snapID := "snap-pin-unit"
+	manifest := store.MarshalDoc(SnapshotManifest{
+		Format:   1,
+		ID:       snapID,
+		TenantID: "tenant",
+		Image:    "sha256:test",
+		Shape: types.Shape{
+			VCPUs:     1,
+			MemoryMiB: 128,
+			DiskMiB:   64,
+		},
+		CreatedAt: now,
+	})
+	if err := store.WithWriteTx(ctx, db, func(tx *sql.Tx) error {
+		q := dbgen.New(tx)
+		if _, err := tx.ExecContext(ctx, "INSERT INTO tenants(id, token_hash, max_sandboxes, max_storage_mib) VALUES('tenant', 'hash', 4, 1024)"); err != nil {
+			return err
+		}
+		if _, err := q.InsertSnapshot(ctx, dbgen.InsertSnapshotParams{
+			ID:         snapID,
+			TenantID:   "tenant",
+			State:      "capturing",
+			Published:  1,
+			Directory:  "/tmp/snap-pin-unit",
+			StorageMib: 192,
+			HostBytes:  1024,
+			ExpiresAt:  now.Add(60 * time.Second).Format(time.RFC3339Nano),
+			CreatedAt:  now.Format(time.RFC3339Nano),
+		}); err != nil {
+			return err
+		}
+		_, err := q.MarkSnapshotReady(ctx, dbgen.MarkSnapshotReadyParams{
+			Published: 1,
+			Manifest:  manifest,
+			HostBytes: 1024,
+			ID:        snapID,
+		})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Error paths (missing snapshot or wrong tenant) must never leak a pin.
+	if _, _, _, err := svc.loadAndPinPublishedSnapshot(ctx, auth.Principal{TenantID: "tenant"}, "snap-missing"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("missing snapshot err = %v, want ErrNotFound", err)
+	}
+	if svc.pins.Pinned("snap-missing") {
+		t.Fatal("missing snapshot leaked a pin")
+	}
+	if _, _, _, err := svc.loadAndPinPublishedSnapshot(ctx, auth.Principal{TenantID: "other"}, snapID); !errors.Is(err, auth.ErrNotVisible) {
+		t.Fatalf("foreign tenant err = %v, want ErrNotVisible", err)
+	}
+	if svc.pins.Pinned(snapID) {
+		t.Fatal("foreign tenant failure leaked a pin")
+	}
+
+	// Successful load immediately pins the snapshot before any clone starts,
+	// preventing retireExpiredSnapshot from marking it deleting.
+	_, _, releasePin, err := svc.loadAndPinPublishedSnapshot(ctx, auth.Principal{TenantID: "tenant"}, snapID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !svc.pins.Pinned(snapID) {
+		t.Fatal("expected snapshot to be pinned immediately after loadAndPinPublishedSnapshot")
+	}
+
+	canDelete, err := svc.retireExpiredSnapshot(ctx, snapID, now.Add(120*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if canDelete {
+		t.Fatal("retireExpiredSnapshot returned canDelete=true while snapshot was pinned")
+	}
+	row, err := dbgen.New(db).GetSnapshot(ctx, snapID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if row.State != "ready" || row.Published != 0 || row.ExpiresAt != "" {
+		t.Fatalf("pinned expired snapshot state = (%s, pub=%d, exp=%q), want (ready, pub=0, exp=\"\")", row.State, row.Published, row.ExpiresAt)
+	}
+
+	releasePin()
+	if svc.pins.Pinned(snapID) {
+		t.Fatal("pin still held after releasePin")
 	}
 }

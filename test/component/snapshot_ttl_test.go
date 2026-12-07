@@ -270,6 +270,9 @@ func TestExpiredPausedCheckpointUnpublishedWithoutBreakingResume(t *testing.T) {
 	if len(run.Collected) != 0 {
 		t.Fatalf("GC unexpectedly collected referenced snapshot: %+v", run)
 	}
+	if len(run.Deferred) != 1 || run.Deferred[0].Kind != "snapshot" || run.Deferred[0].ID != paused.SnapshotID {
+		t.Fatalf("GC deferred = %+v, want 1 deferred unpublished snapshot %s", run.Deferred, paused.SnapshotID)
+	}
 	if _, err := os.Stat(snapDir); err != nil {
 		t.Fatalf("GC deleted files of paused sandbox's expired checkpoint: %v", err)
 	}
@@ -447,5 +450,190 @@ func TestHTTPCheckpointTTLWireFormat(t *testing.T) {
 	})
 	if wBad.Code != http.StatusBadRequest {
 		t.Fatalf("negative ttl checkpoint returned %d (%s), want 400", wBad.Code, wBad.Body.String())
+	}
+}
+
+func TestGCCollectBatchBoundsReferencedExpiredUnpublish(t *testing.T) {
+	t.Parallel()
+	cp := harness.OpenControlPlane(t, nil)
+	ctx := context.Background()
+
+	sb1 := claimNoneSandbox(t, cp, cp.Tenant, "")
+	p1, err := cp.App.Sandbox.Pause(ctx, cp.Tenant, "", sb1.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cp.App.Sandbox.Checkpoint(ctx, cp.Tenant, "", types.Command{
+		SandboxID:  sb1.ID,
+		TTLSeconds: 60,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	sb2 := claimNoneSandbox(t, cp, cp.Tenant, "")
+	p2, err := cp.App.Sandbox.Pause(ctx, cp.Tenant, "", sb2.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cp.App.Sandbox.Checkpoint(ctx, cp.Tenant, "", types.Command{
+		SandboxID:  sb2.ID,
+		TTLSeconds: 60,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	past := time.Now().UTC().Add(-2 * time.Second)
+	setSnapshotExpiresAt(t, cp, p1.SnapshotID, past)
+	setSnapshotExpiresAt(t, cp, p2.SnapshotID, past)
+
+	// Batch=1 must unpublish at most one referenced expired snapshot per sweep.
+	run1, err := cp.App.GC.Collect(ctx, cp.Root, types.GCOptions{
+		Batch: 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(run1.Collected) != 0 || len(run1.Deferred) != 1 {
+		t.Fatalf("first GC sweep = %+v, want 0 collected and 1 deferred", run1)
+	}
+	var pub1, pub2 int
+	if err := cp.DB.QueryRowContext(ctx, "SELECT published FROM snapshots WHERE id=?", p1.SnapshotID).Scan(&pub1); err != nil {
+		t.Fatal(err)
+	}
+	if err := cp.DB.QueryRowContext(ctx, "SELECT published FROM snapshots WHERE id=?", p2.SnapshotID).Scan(&pub2); err != nil {
+		t.Fatal(err)
+	}
+	if pub1+pub2 != 1 {
+		t.Fatalf("published states after batch=1 sweep = (%d, %d), want exactly one unpublished", pub1, pub2)
+	}
+
+	// Second sweep unpublishes the remaining referenced expired snapshot.
+	run2, err := cp.App.GC.Collect(ctx, cp.Root, types.GCOptions{
+		Batch: 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(run2.Collected) != 0 || len(run2.Deferred) != 1 {
+		t.Fatalf("second GC sweep = %+v, want 0 collected and 1 deferred", run2)
+	}
+	if err := cp.DB.QueryRowContext(ctx, "SELECT published FROM snapshots WHERE id=?", p1.SnapshotID).Scan(&pub1); err != nil {
+		t.Fatal(err)
+	}
+	if err := cp.DB.QueryRowContext(ctx, "SELECT published FROM snapshots WHERE id=?", p2.SnapshotID).Scan(&pub2); err != nil {
+		t.Fatal(err)
+	}
+	if pub1 != 0 || pub2 != 0 {
+		t.Fatalf("published states after second sweep = (%d, %d), want (0, 0)", pub1, pub2)
+	}
+}
+
+func TestClaimAndRollbackProtectedDuringConcurrentExpiryGC(t *testing.T) {
+	t.Parallel()
+	cp := harness.OpenControlPlane(t, nil)
+	ctx := context.Background()
+
+	source := claimNoneSandbox(t, cp, cp.Tenant, "")
+
+	// 1) Claim from expiring checkpoint survives concurrent expiry GC via pin-before-load.
+	claimShot, err := cp.App.Sandbox.Checkpoint(ctx, cp.Tenant, "", types.Command{
+		SandboxID:  source.ID,
+		TTLSeconds: 60,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var claimGCRan atomic.Bool
+	cp.Backend.Before = func(op string, _ hosttypes.Resource) error {
+		if op == "prepare" && !claimGCRan.Swap(true) {
+			setSnapshotExpiresAt(t, cp, claimShot.ID, time.Now().UTC().Add(-2*time.Second))
+			report, gcErr := cp.App.GC.Collect(ctx, cp.Root, types.GCOptions{
+				Batch: 64,
+			})
+			if gcErr != nil {
+				return gcErr
+			}
+			if len(report.Collected) != 0 {
+				t.Errorf("GC collected pinned claim snapshot: %+v", report)
+			}
+		}
+		return nil
+	}
+	claimed, err := cp.App.Sandbox.Claim(ctx, cp.Tenant, "", types.Command{
+		SnapshotID: claimShot.ID,
+		TTLSeconds: 60,
+		Policy: types.Policy{
+			Mode: types.PolicyModeNone,
+		},
+	})
+	if err != nil || claimed.Sandbox.State != types.StateRunning {
+		t.Fatalf("claim failed under concurrent expiry GC: %+v, %v", claimed, err)
+	}
+	if !claimGCRan.Load() {
+		t.Fatal("expected concurrent GC hook during claim")
+	}
+	cp.Backend.Before = nil
+
+	// Once Claim finishes and releases its pin, GC reclaims the expired snapshot.
+	afterClaimGC, err := cp.App.GC.Collect(ctx, cp.Root, types.GCOptions{
+		Batch: 64,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(afterClaimGC.Collected) != 1 || afterClaimGC.Collected[0].ID != claimShot.ID {
+		t.Fatalf("post-claim GC = %+v, want collected %s", afterClaimGC, claimShot.ID)
+	}
+
+	// 2) Rollback from expiring checkpoint survives concurrent expiry GC via pin-before-load.
+	rollbackShot, err := cp.App.Sandbox.Checkpoint(ctx, cp.Tenant, "", types.Command{
+		SandboxID:  source.ID,
+		TTLSeconds: 60,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rollbackGCRan atomic.Bool
+	cp.Backend.Before = func(op string, _ hosttypes.Resource) error {
+		if op == "prepare" && !rollbackGCRan.Swap(true) {
+			setSnapshotExpiresAt(t, cp, rollbackShot.ID, time.Now().UTC().Add(-2*time.Second))
+			report, gcErr := cp.App.GC.Collect(ctx, cp.Root, types.GCOptions{
+				Batch: 64,
+			})
+			if gcErr != nil {
+				return gcErr
+			}
+			if len(report.Collected) != 0 {
+				t.Errorf("GC collected pinned rollback snapshot: %+v", report)
+			}
+		}
+		return nil
+	}
+	rolled, err := cp.App.Sandbox.Rollback(ctx, cp.Tenant, "", types.Command{
+		SandboxID:    source.ID,
+		CheckpointID: rollbackShot.ID,
+	})
+	if err != nil || rolled.State != types.StateRunning {
+		t.Fatalf("rollback failed under concurrent expiry GC: %+v, %v", rolled, err)
+	}
+	if !rollbackGCRan.Load() {
+		t.Fatal("expected concurrent GC hook during rollback")
+	}
+	cp.Backend.Before = nil
+
+	afterRollbackGC, err := cp.App.GC.Collect(ctx, cp.Root, types.GCOptions{
+		Batch: 64,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundRollbackShot := false
+	for _, item := range afterRollbackGC.Collected {
+		if item.Kind == "snapshot" && item.ID == rollbackShot.ID {
+			foundRollbackShot = true
+		}
+	}
+	if !foundRollbackShot {
+		t.Fatalf("post-rollback GC = %+v, want collected %s", afterRollbackGC, rollbackShot.ID)
 	}
 }

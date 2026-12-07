@@ -242,9 +242,35 @@ func (s *Service) Collect(ctx context.Context, dryRun bool, batch int) (CollectR
 		}
 		if sbCount > 0 || s.pins.Pinned(snap.ID) {
 			if isExpiredCheckpoint && !dryRun {
-				if _, unpubErr := s.retireExpiredSnapshot(ctx, snap.ID, now); unpubErr != nil {
-					slog.Warn("silo failed to unpublish referenced expired snapshot", "snapshot", snap.ID, errs.LogAttr(unpubErr))
+				processed++
+				item := types.GCItem{
+					Kind:     "snapshot",
+					ID:       snap.ID,
+					TenantID: snap.TenantID,
 				}
+				canDelete, unpubErr := s.retireExpiredSnapshot(ctx, snap.ID, now)
+				if unpubErr != nil {
+					slog.Warn("silo failed to unpublish referenced expired snapshot", "snapshot", snap.ID, errs.LogAttr(unpubErr))
+					item.Reason = unpubErr.Error()
+					out.Deferred = append(out.Deferred, item)
+					continue
+				}
+				if canDelete {
+					out.Candidates = append(out.Candidates, item)
+					removed, cleanErr := s.cleanupSnapshot(ctx, snap)
+					if cleanErr != nil {
+						item.Reason = cleanErr.Error()
+						out.Deferred = append(out.Deferred, item)
+					} else if !removed {
+						item.Reason = "referenced by active sandbox or clone"
+						out.Deferred = append(out.Deferred, item)
+					} else {
+						out.Collected = append(out.Collected, item)
+					}
+					continue
+				}
+				item.Reason = "unpublished expired snapshot; referenced by active sandbox or clone"
+				out.Deferred = append(out.Deferred, item)
 			}
 			continue
 		}

@@ -36,7 +36,7 @@
 | **P0** | [2.34](#item-2-34) | 未开始 | 幂等键在 `Uncertain` 结果下防误删与结构化 `Should-Retry` 重试契约 | Silo 代码自审 / E2B |
 | **P1** | [2.6](#item-2-6) | ✅ [已完成](#landed-2-6) | 批量 `Fork`（1–32 分支）并发启动与激活 | Silo 代码自审 |
 | **P1** | [2.7](#item-2-7) | ✅ [已完成](#landed-2-7) | 快照 TTL 自动回收（Published Checkpoint 过期治理） | CubeSandbox / Silo 代码自审 |
-| **P1** | [2.8](#item-2-8) | 未开始 | 网络与磁盘 QoS 精细化（`virtio-net` / 按规格与租户 / proxy 限速与连接准入计数） | CubeSandbox & Microsandbox |
+| **P1** | [2.8](#item-2-8) | 未开始 | 网络与磁盘 QoS 精细化（`virtio-net` / 按规格与租户 / proxy 限速 / 在途捕获真实磁盘 Headroom 预留） | CubeSandbox & Microsandbox & E2B |
 | **P1** | [2.10](#item-2-10) | ✅ [已完成](#landed-2-10) | `quarantined` 隔离对象管理面处置闭环（防宿主配额泄漏） | Silo 代码自审 |
 | **P1** | [2.11](#item-2-11) | 未开始 | 网关穿透与预览增强（Workload WebSocket、Preview 子域名、`maskRequestHost`、1s 退役宽限与 Loopback 控制） | Silo 代码自审 / CubeSandbox & Microsandbox & E2B |
 | **P1** | [2.12](#item-2-12) | 未开始 | Egress 协议能力补齐（MITM HTTP/2 & WebSocket 验真、QUIC 防绕过、DNS 纵深与 Direct 热更新 RST / UDP 即时收敛） | Silo 代码自审 / Microsandbox & CubeSandbox & E2B |
@@ -166,10 +166,11 @@
 <a id="item-2-8"></a>
 #### 2.8 网络与磁盘 QoS 精细化（防多租户 Noisy Neighbor）
 - **现状定位**：[internal/host/ch/disks.go](internal/host/ch/disks.go#L14-L43) 已有 `virtio-blk` 令牌桶，但仅支持 daemon 级默认值；[internal/host/ch/client.go](internal/host/ch/client.go#L104-L112) 的 `netConfig` 尚未接入 CH 的 `rate_limiter_config`；`egress` proxy 目前主要限制并发连接数，缺少带宽/吞吐限流。
-- **强化方案**（参考 CubeSandbox & Microsandbox）：
+- **强化方案**（参考 CubeSandbox、Microsandbox & E2B `pause_disk_admission`）：
   - 在 `netConfig` 补充 `rate_limiter_config`（带宽 + PPS 令牌桶）；
   - 将磁盘与网络 QoS 配置提升到 `Shape` 或租户配额策略中，支持按规格/租户差异化限流；
-  - 为 `egress` proxy 增加每 sandbox / 每租户吞吐限速、较深 TCP accept 队列（如 `1024` 应对反向代理突发）以及连接/会话准入拒绝计数指标（`inbound_tcp.rejected` / `outbound_tcp.rejected`），并配合 **[2.31](#item-2-31)** 的宿主全局写回预算避免多 VM 挤爆页缓存。
+  - 为 `egress` proxy 增加每 sandbox / 每租户吞吐限速、较深 TCP accept 队列（如 `1024` 应对反向代理突发）以及连接/会话准入拒绝计数指标（`inbound_tcp.rejected` / `outbound_tcp.rejected`），并配合 **[2.31](#item-2-31)** 的宿主全局写回预算避免多 VM 挤爆页缓存；
+  - **在途捕获两阶段磁盘 Headroom 预留**：在 `pause`/`checkpoint` 进入破坏性写盘前，除现有 DB `HostUsage` 配额外，基于真实文件系统 `statfs.Bavail` 叠加在途捕获预留与安全余量（headroom）执行原子准入检查（防多路并发捕获或外部写盘瞬间写爆宿主机磁盘），落盘完成后缩减预留、归档/清理后全额释放。
 
 <a id="item-2-10"></a>
 #### 2.10 `quarantined` 隔离对象缺少管理面处置闭环（宿主配额泄漏风险）
@@ -328,7 +329,7 @@
   1. `root` token 与服务端 TLS 证书只在启动时加载，无热重载；租户仅存单个 `token_digest`，轮换瞬间会立即踢掉存量客户端；
   2. HTTP API 层无每租户/每 IP 速率限制与认证失败防爆破；重同步端点（`builds`/`fork`）耗时较长时无异步进度查询；
   3. SQLite WAL 缺少周期性 `PRAGMA wal_checkpoint(TRUNCATE)` 兜底，`terminated` 历史 sandbox 行无自动清理策略。
-- **强化方案**（参考 CubeSandbox & E2B）：支持 `SIGHUP` 热重载 TLS 证书与 admin token；租户支持双 token 过渡窗口与可选只读 `viewer` 角色（仅放行读操作并在沙箱详情中自动剥离访问 token 与 egress 注入头）；API 入口实施**读（GET/HEAD）/写（POST/PUT/PATCH/DELETE）分离令牌桶**且支持新限流策略 **`shadow` 观测模式**（仅记录决策与指标不拦截，平滑灰度上线），防止高频状态轮询饿死生命周期写操作（高频列表查询可按需引入极短窗口单机请求合并）；guest 侧访问令牌存放在 mlock/可擦除内存并及时擦除初始化请求体；在维护周期加入有界 WAL checkpoint，并对 `terminated` 历史行采用**单次有上限分批（如 `max_per_pass=5000`、`batch=500`）+ `dry_run` + DELETE 谓词二次校验防复活竞态**的归档清理。
+- **强化方案**（参考 CubeSandbox & E2B）：支持 `SIGHUP` 热重载 TLS 证书与 admin token；租户支持双 token 过渡窗口与可选只读 `viewer` 角色（仅放行读操作并在沙箱详情中自动剥离访问 token 与 egress 注入头）；API 入口实施**读（GET/HEAD）/写（POST/PUT/PATCH/DELETE）分离令牌桶**且支持新限流策略 **`shadow` 观测模式**（仅记录决策与指标不拦截，平滑灰度上线），防止高频状态轮询饿死生命周期写操作（高频列表查询可按需引入极短窗口单机请求合并）；增加按 `(sandbox_id, execution_id)` 的 **Per-Sandbox GCRA Pause 频率限制**（并发重入按 `execution_id` 去重、超时自动 pause 豁免，防高频 pause/resume 抖动打爆存储 I/O）；guest 侧访问令牌存放在 mlock/可擦除内存并及时擦除初始化请求体；在维护周期加入有界 WAL checkpoint，并对 `terminated` 历史行采用**单次有上限分批（如 `max_per_pass=5000`、`batch=500`）+ `dry_run` + DELETE 谓词二次校验防复活竞态**的归档清理。
 
 <a id="item-2-18"></a>
 #### 2.18 快照冷归档（Archive）与跨机导入导出
@@ -582,8 +583,12 @@
 - **HTTP、SDK 与 `siloctl` 接入**：
   - [internal/api/http.go](internal/api/http.go)、[internal/sandbox/lifecycle.go](internal/sandbox/lifecycle.go)、[sdk/client.go](sdk/client.go) 与 [cmd/siloctl/main.go](cmd/siloctl/main.go) 将 `Checkpoint` 签名统一对齐 `Renew`/`Fork`（接收 `types.Command` 并纳入幂等请求哈希），`siloctl checkpoint ID` 支持可选 `--request-file`。
   - 契约文档同步更新：[docs/sandbox-api.md](docs/sandbox-api.md)、[docs/sandbox-architecture.md](docs/sandbox-architecture.md)。
+- **后续并发与批量边界加固**：
+  - [internal/sandbox/service.go](internal/sandbox/service.go)、[internal/sandbox/lifecycle.go](internal/sandbox/lifecycle.go)、[internal/sandbox/fork.go](internal/sandbox/fork.go) 与 [internal/sandbox/warm_pool.go](internal/sandbox/warm_pool.go) 新增 `loadAndPinPublishedSnapshot`（以及 `refillWarmTarget` 先加 pin 再读库），将 `SnapshotPins.Acquire` 前移至 SQLite 可见性校验之前并持至 `startClonedVM` 完成，彻底消除 `Claim`/`Rollback`/`Fork`/`MaintainWarmPool` 与并发过期 GC/`DeleteCheckpoint` 之间的 TOCTOU 删盘窗口；
+  - [internal/sandbox/lifecycle.go](internal/sandbox/lifecycle.go) `paused` 沙箱发布 `Checkpoint` 改为直接基于 `WriteTx` 内已提交行投影返回，消除事务外二次读竞态；
+  - [internal/sandbox/reconcile.go](internal/sandbox/reconcile.go) 将有引用过期快照的降级（`published=0`）计入 `batch` 预算并如实报告到 `Deferred`（若引用在事务前恰巧释放则直接推进清理）。
 - **测试与验证**：
-  - 新增 [internal/sandbox/models_test.go](internal/sandbox/models_test.go)、[test/component/snapshot_ttl_test.go](test/component/snapshot_ttl_test.go) 并扩展 [cmd/siloctl/main_test.go](cmd/siloctl/main_test.go)，覆盖 TTL 边界校验、幂等冲突、整秒/小数秒 RFC3339Nano 比较、读路径即时失效、`dry-run`/mutating GC 配额回收、`paused` 重复发布单调性与不断 `Resume`、Warm Pool 淘汰、`SnapshotPins` 并发保护及 HTTP/CLI 线格式。
+  - 新增 [internal/sandbox/models_test.go](internal/sandbox/models_test.go)、[test/component/snapshot_ttl_test.go](test/component/snapshot_ttl_test.go) 并扩展 [cmd/siloctl/main_test.go](cmd/siloctl/main_test.go)，覆盖 TTL 边界校验、幂等冲突、整秒/小数秒 RFC3339Nano 比较、读路径即时失效、`dry-run`/mutating GC 配额回收、`paused` 重复发布单调性与不断 `Resume`、Warm Pool 淘汰、`SnapshotPins` 先加 pin 防并发 GC（含 `Claim`/`Rollback`/`Fork`）、有引用过期快照 `batch` 上限与 `Deferred` 报告及 HTTP/CLI 线格式。
 
 <a id="landed-2-10"></a>
 ### 2.10 `quarantined` 隔离对象管理面处置闭环与宿主配额回收（已完成）

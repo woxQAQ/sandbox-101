@@ -82,14 +82,14 @@ func (s *Service) Fork(ctx context.Context, principal auth.Principal, key string
 	}, func() (types.ForkDelivery, error) {
 		var source forkSource
 		if cmd.CheckpointID != "" {
-			snap, manifest, loadErr := s.loadPublishedSnapshot(ctx, principal, cmd.CheckpointID)
+			snap, manifest, releasePin, loadErr := s.loadAndPinPublishedSnapshot(ctx, principal, cmd.CheckpointID)
 			if loadErr != nil {
 				return types.ForkDelivery{}, loadErr
 			}
 			source = forkSource{
 				Snapshot:   snap,
 				Manifest:   manifest,
-				ReleasePin: s.pins.Acquire(snap.ID),
+				ReleasePin: releasePin,
 			}
 		} else {
 			var loadErr error

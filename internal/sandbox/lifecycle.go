@@ -327,6 +327,7 @@ func (s *Service) Checkpoint(ctx context.Context, principal auth.Principal, key 
 			}
 			// Read and update the sleep snapshot atomically so repeated checkpoints
 			// on the same paused sandbox never shorten an active TTL or race GC expiry.
+			var publishedSnap dbgen.Snapshot
 			if err := store.WithWriteTx(ctx, s.database, func(tx *sql.Tx) error {
 				q := dbgen.New(tx)
 				existing, err := q.GetSnapshot(ctx, row.SnapshotID)
@@ -337,19 +338,21 @@ func (s *Service) Checkpoint(ctx context.Context, principal auth.Principal, key 
 					return err
 				}
 				expiresAt := mergedPublishedExpiresAt(existing, time.Now().UTC(), cmd.TTLSeconds)
-				return store.RequireOne(q.SetSnapshotPublished(ctx, dbgen.SetSnapshotPublishedParams{
+				if err := store.RequireOne(q.SetSnapshotPublished(ctx, dbgen.SetSnapshotPublishedParams{
 					Published: 1,
 					ExpiresAt: expiresAt,
 					ID:        row.SnapshotID,
-				}))
+				})); err != nil {
+					return err
+				}
+				existing.Published = 1
+				existing.ExpiresAt = expiresAt
+				publishedSnap = existing
+				return nil
 			}); err != nil {
 				return types.Checkpoint{}, err
 			}
-			snap, err := dbgen.New(s.database).GetSnapshot(ctx, row.SnapshotID)
-			if err != nil {
-				return types.Checkpoint{}, err
-			}
-			return projectCheckpoint(snap)
+			return projectCheckpoint(publishedSnap)
 
 		default:
 			return types.Checkpoint{}, errs.Fail(ErrConflict, "sandbox.checkpoint.invalid_state",
@@ -459,10 +462,11 @@ func (s *Service) Rollback(ctx context.Context, principal auth.Principal, key st
 		if row.Fenced != 0 {
 			return types.Sandbox{}, errs.Fail(ErrConflict, "sandbox.rollback.fenced", slog.String("sandbox", row.ID))
 		}
-		snap, manifest, err := s.loadPublishedSnapshot(ctx, principal, cmd.CheckpointID)
+		snap, manifest, releasePin, err := s.loadAndPinPublishedSnapshot(ctx, principal, cmd.CheckpointID)
 		if err != nil {
 			return types.Sandbox{}, err
 		}
+		defer releasePin()
 		if snap.TenantID != row.TenantID {
 			return types.Sandbox{}, errs.Fail(auth.ErrNotVisible, "sandbox.rollback.foreign_checkpoint", slog.String("checkpoint", cmd.CheckpointID))
 		}

@@ -143,28 +143,42 @@ func (s *Service) MaintainWarmPool(ctx context.Context) error {
 		if have >= target.Target {
 			continue
 		}
-		snap, err := dbgen.New(s.database).GetSnapshot(ctx, target.SnapshotID)
-		if err != nil || !isActivePublishedSnapshotForTenant(snap, target.TenantID, now) {
-			continue
+		if err := s.refillWarmTarget(ctx, target, have, now); err != nil {
+			result = errors.Join(result, err)
 		}
-		manifest, err := decodeSnapshotManifest(snap.Manifest)
-		if err != nil {
-			continue
-		}
-		for i := have; i < target.Target; i++ {
-			if ctx.Err() != nil || s.admissionGate.Draining() {
-				return result
-			}
-			if err := s.refillOneWarmVM(ctx, target, snap, manifest); err != nil {
-				if errors.Is(err, ErrCapacityExhausted) {
-					break
-				}
-				result = errors.Join(result, err)
-				break
-			}
+		if ctx.Err() != nil || s.admissionGate.Draining() {
+			return result
 		}
 	}
 	return result
+}
+
+func (s *Service) refillWarmTarget(ctx context.Context, target WarmTarget, have int, now time.Time) error {
+	// Pin before reading so concurrent expiry GC or checkpoint deletion cannot
+	// remove the snapshot files while warm VMs are being cloned from it.
+	releasePin := s.pins.Acquire(target.SnapshotID)
+	defer releasePin()
+
+	snap, err := dbgen.New(s.database).GetSnapshot(ctx, target.SnapshotID)
+	if err != nil || !isActivePublishedSnapshotForTenant(snap, target.TenantID, now) {
+		return nil
+	}
+	manifest, err := decodeSnapshotManifest(snap.Manifest)
+	if err != nil {
+		return nil
+	}
+	for i := have; i < target.Target; i++ {
+		if ctx.Err() != nil || s.admissionGate.Draining() {
+			return nil
+		}
+		if err := s.refillOneWarmVM(ctx, target, snap, manifest); err != nil {
+			if errors.Is(err, ErrCapacityExhausted) {
+				return nil
+			}
+			return err
+		}
+	}
+	return nil
 }
 
 func isActivePublishedSnapshotForTenant(snap dbgen.Snapshot, tenantID string, now time.Time) bool {

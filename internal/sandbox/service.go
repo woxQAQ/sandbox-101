@@ -325,10 +325,11 @@ func (s *Service) claimCold(ctx context.Context, principal auth.Principal, cmd t
 }
 
 func (s *Service) claimFromSnapshot(ctx context.Context, principal auth.Principal, cmd types.Command, settings Settings) (types.SandboxDelivery, error) {
-	snap, manifest, err := s.loadPublishedSnapshot(ctx, principal, cmd.SnapshotID)
+	snap, manifest, releasePin, err := s.loadAndPinPublishedSnapshot(ctx, principal, cmd.SnapshotID)
 	if err != nil {
 		return types.SandboxDelivery{}, err
 	}
+	defer releasePin()
 	zeroShape := types.Shape{}
 	if cmd.Shape != zeroShape && cmd.Shape != manifest.Shape {
 		return types.SandboxDelivery{}, errs.InvalidInput("sandbox.claim_snapshot", "snapshot claim cannot override snapshot shape")
@@ -807,6 +808,19 @@ func (s *Service) loadVM(ctx context.Context, vmID string) (VMRecord, error) {
 		return VMRecord{}, err
 	}
 	return decodeVMRow(row)
+}
+
+// loadAndPinPublishedSnapshot acquires SnapshotPins before reading SQLite so
+// concurrent GC expiry or DeleteCheckpoint cannot delete snapshot files between
+// visibility verification and startClonedVM.
+func (s *Service) loadAndPinPublishedSnapshot(ctx context.Context, principal auth.Principal, snapID string) (dbgen.Snapshot, SnapshotManifest, func(), error) {
+	releasePin := s.pins.Acquire(snapID)
+	snap, manifest, err := s.loadPublishedSnapshot(ctx, principal, snapID)
+	if err != nil {
+		releasePin()
+		return dbgen.Snapshot{}, SnapshotManifest{}, nil, err
+	}
+	return snap, manifest, releasePin, nil
 }
 
 func (s *Service) loadPublishedSnapshot(ctx context.Context, principal auth.Principal, snapID string) (dbgen.Snapshot, SnapshotManifest, error) {
