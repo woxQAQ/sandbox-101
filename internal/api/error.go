@@ -107,8 +107,7 @@ func translateError(err error) (int, types.APIError) {
 		errors.Is(err, image.ErrIncompatible),
 		errors.Is(err, dataplane.ErrIncompatible),
 		errors.Is(err, hosttypes.ErrIncompatible),
-		errors.Is(err, hosttypes.ErrWarmupFailed),
-		errors.Is(err, store.ErrIncompatibleBackup):
+		errors.Is(err, hosttypes.ErrWarmupFailed):
 		return http.StatusUnprocessableEntity, types.APIError{
 			Code:    types.CodeIncompatible,
 			Message: "incompatible resource",

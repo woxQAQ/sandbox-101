@@ -45,49 +45,61 @@ func TestStoreExclusiveWriterAndDupDescriptorHandoff(t *testing.T) {
 	}
 }
 
-func TestStoreRejectsForeignDatabaseAndBackupRoundTrip(t *testing.T) {
+func TestStoreExportReadOnlyAndRejectForeignDatabase(t *testing.T) {
 	directory := filepath.Join(t.TempDir(), "state")
 	state, err := Open(directory, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := state.Credentials().EnsureSandboxToken("sb-1", ""); err != nil {
+
+	exportDir := filepath.Join(t.TempDir(), "exported")
+	if err := os.Mkdir(exportDir, 0o700); err != nil {
 		t.Fatal(err)
+	}
+	exportPath := filepath.Join(exportDir, "silo.db")
+	if err := state.ExportDatabase(t.Context(), exportPath); err != nil {
+		t.Fatalf("ExportDatabase failed: %v", err)
 	}
 	if err := state.Close(); err != nil {
 		t.Fatal(err)
 	}
 
-	backupDir := filepath.Join(t.TempDir(), "backup")
-	if _, err := BackupState(t.Context(), directory, backupDir); err != nil {
-		t.Fatalf("BackupState failed: %v", err)
-	}
-	restoredDir := filepath.Join(t.TempDir(), "restored")
-	if _, err := RestoreBackup(t.Context(), restoredDir, backupDir); err != nil {
-		t.Fatalf("RestoreBackup failed: %v", err)
-	}
-	restored, err := Open(restoredDir, false)
+	ro, err := OpenReadOnly(t.Context(), exportPath)
 	if err != nil {
-		t.Fatalf("Open restored state failed: %v", err)
+		t.Fatalf("OpenReadOnly failed: %v", err)
 	}
-	if _, err := restored.Credentials().ReadSandboxToken("sb-1"); err != nil {
-		t.Fatalf("restored sandbox token missing: %v", err)
+	if err := ro.Close(); err != nil {
+		t.Fatal(err)
 	}
-	_ = restored.Close()
+	if err := CreateWriterLock(exportDir); err != nil {
+		t.Fatalf("CreateWriterLock failed: %v", err)
+	}
+	reopened, err := Open(exportDir, false)
+	if err != nil {
+		t.Fatalf("Open exported state failed: %v", err)
+	}
+	if err := reopened.Close(); err != nil {
+		t.Fatal(err)
+	}
 
 	// Reject a foreign SQLite file with wrong application_id.
 	foreignDir := filepath.Join(t.TempDir(), "foreign")
 	if err := os.Mkdir(foreignDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	db, err := sql.Open("sqlite", filepath.Join(foreignDir, "silo.db"))
+	foreignDB := filepath.Join(foreignDir, "silo.db")
+	db, err := sql.Open("sqlite", foreignDB)
 	if err != nil {
 		t.Fatal(err)
 	}
 	_, _ = db.Exec("CREATE TABLE other(id INTEGER PRIMARY KEY)")
 	_ = db.Close()
-	_ = os.Chmod(filepath.Join(foreignDir, "silo.db"), 0o600)
+	_ = os.Chmod(foreignDB, 0o600)
 	_ = os.WriteFile(filepath.Join(foreignDir, "writer.lock"), nil, 0o600)
+	if roForeign, err := OpenReadOnly(t.Context(), foreignDB); err == nil {
+		_ = roForeign.Close()
+		t.Fatal("OpenReadOnly accepted foreign database")
+	}
 	if opened, err := Open(foreignDir, false); !errors.Is(err, ErrRecovery) {
 		if opened != nil {
 			_ = opened.Close()

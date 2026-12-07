@@ -39,7 +39,7 @@ type vmAllocParams struct {
 // allocateVMInTx checks host memory/vCPU/disk capacity, picks the lowest free
 // slot in 1..32767, and inserts a durable vms row in state='creating'.
 func (s *Service) allocateVMInTx(ctx context.Context, tx *sql.Tx, params vmAllocParams) (VMRecord, error) {
-	if err := s.checkHostBudgetInTx(ctx, tx, store.HostBound{
+	if err := s.checkHostBudgetInTx(ctx, tx, HostBound{
 		Bytes:     params.HostBytes,
 		MemoryMiB: runtimeHostMemoryMiB(params.Shape),
 		CPUs:      int64(params.Shape.VCPUs),
@@ -115,8 +115,8 @@ func (s *Service) allocateVMInTx(ctx context.Context, tx *sql.Tx, params vmAlloc
 	}, nil
 }
 
-func (s *Service) checkHostBudgetInTx(ctx context.Context, tx *sql.Tx, need store.HostBound) error {
-	held, err := store.HostUsage(ctx, tx)
+func (s *Service) checkHostBudgetInTx(ctx context.Context, tx *sql.Tx, need HostBound) error {
+	held, err := HostUsage(ctx, tx)
 	if err != nil {
 		return err
 	}

@@ -1,19 +1,7 @@
 package application
 
-import (
-	"context"
-
-	"github.com/woxQAQ/silo/internal/store"
-)
+import "github.com/woxQAQ/silo/internal/store"
 
 func OpenStore(directory string, initialize bool) (*store.State, error) {
 	return store.Open(directory, initialize)
-}
-
-func BackupState(ctx context.Context, directory, destination string) (store.BackupPoint, error) {
-	return store.BackupState(ctx, directory, destination)
-}
-
-func RestoreBackup(ctx context.Context, destination, source string) (store.BackupPoint, error) {
-	return store.RestoreBackup(ctx, destination, source)
 }

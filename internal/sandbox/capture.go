@@ -71,7 +71,7 @@ func (s *Service) captureVM(ctx context.Context, params captureParams) (result c
 				return err
 			}
 		}
-		if err := s.checkHostBudgetInTx(ctx, tx, store.HostBound{
+		if err := s.checkHostBudgetInTx(ctx, tx, HostBound{
 			Bytes: estHostBytes,
 		}); err != nil {
 			return err

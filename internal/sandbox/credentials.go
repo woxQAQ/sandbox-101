@@ -2,10 +2,13 @@ package sandbox
 
 import (
 	"context"
+	"fmt"
 	"strings"
 
 	"github.com/woxQAQ/silo/internal/auth"
 	"github.com/woxQAQ/silo/internal/errs"
+	"github.com/woxQAQ/silo/internal/sandbox/internal/dbgen"
+	"github.com/woxQAQ/silo/internal/store"
 	"github.com/woxQAQ/silo/internal/store/credential"
 	"github.com/woxQAQ/silo/internal/syncutil"
 	"github.com/woxQAQ/silo/types"
@@ -90,4 +93,23 @@ func (c *Credentials) Create(_ context.Context, principal auth.Principal, req ty
 	return types.CredentialsVersion{
 		Version: version,
 	}, nil
+}
+
+// VerifySandboxTokenCredentials checks that every committed sandbox token
+// digest in db matches the corresponding token file in credentials.
+func VerifySandboxTokenCredentials(ctx context.Context, db store.DBTX, credentials *credential.Store) error {
+	rows, err := dbgen.New(db).ListSandboxTokenDigests(ctx)
+	if err != nil {
+		return err
+	}
+	for _, row := range rows {
+		token, err := credentials.ReadSandboxToken(row.ID)
+		if err != nil {
+			return err
+		}
+		if auth.TokenDigest(token) != row.TokenDigest {
+			return fmt.Errorf("%w: sandbox %s credential disagrees with committed digest", store.ErrRecovery, row.ID)
+		}
+	}
+	return nil
 }

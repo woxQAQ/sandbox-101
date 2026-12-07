@@ -1,4 +1,4 @@
-package store_test
+package application_test
 
 import (
 	"context"
@@ -8,17 +8,21 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/woxQAQ/silo/internal/application"
 	"github.com/woxQAQ/silo/internal/store"
 	"github.com/woxQAQ/silo/internal/store/credential"
 )
 
-func TestBackupExcludesNodePrivateCredentialNamespaces(t *testing.T) {
+func TestBackupRoundTripAndExcludesNodePrivateNamespaces(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "state")
 	state, err := store.Open(dir, true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	creds := state.Credentials()
+	if _, err := creds.EnsureSandboxToken("sb-1", ""); err != nil {
+		t.Fatal(err)
+	}
 	if err := creds.WriteFile("pki", "root.key", []byte("fixture-root-key")); err != nil {
 		t.Fatal(err)
 	}
@@ -39,7 +43,7 @@ func TestBackupExcludesNodePrivateCredentialNamespaces(t *testing.T) {
 	}
 
 	backupDir := filepath.Join(t.TempDir(), "backup")
-	point, err := store.BackupState(context.Background(), dir, backupDir)
+	point, err := application.BackupState(context.Background(), dir, backupDir)
 	if err != nil {
 		t.Fatalf("BackupState failed: %v", err)
 	}
@@ -52,5 +56,18 @@ func TestBackupExcludesNodePrivateCredentialNamespaces(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(backupDir, "credentials", forbidden)); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("offline backup created credentials/%s directory: %v", forbidden, err)
 		}
+	}
+
+	restoredDir := filepath.Join(t.TempDir(), "restored")
+	if _, err := application.RestoreBackup(context.Background(), restoredDir, backupDir); err != nil {
+		t.Fatalf("RestoreBackup failed: %v", err)
+	}
+	restored, err := store.Open(restoredDir, false)
+	if err != nil {
+		t.Fatalf("Open restored state failed: %v", err)
+	}
+	defer restored.Close()
+	if _, err := restored.Credentials().ReadSandboxToken("sb-1"); err != nil {
+		t.Fatalf("restored sandbox token missing: %v", err)
 	}
 }

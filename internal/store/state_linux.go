@@ -1,5 +1,4 @@
-// Package store owns the SQLite persistence infrastructure, writer lock, and
-// offline metadata backup/restore.
+// Package store owns the SQLite persistence infrastructure and writer lock.
 package store
 
 import (
@@ -21,9 +20,8 @@ import (
 )
 
 var (
-	ErrRecovery           = errors.New("silo store requires recovery")
-	ErrConflict           = errors.New("silo store already owned or initialized")
-	ErrIncompatibleBackup = errors.New("incompatible metadata backup")
+	ErrRecovery = errors.New("silo store requires recovery")
+	ErrConflict = errors.New("silo store already owned or initialized")
 )
 
 // State owns the writer lock, database, and private credentials directory.
@@ -110,13 +108,10 @@ func Open(directory string, initialize bool) (*State, error) {
 		}
 	} else {
 		// Verify database identity read-only before opening a writable connection.
-		probe, err := sql.Open("sqlite", storeDSN(path, "ro", true))
-		if err != nil {
-			return fail(err)
+		probe, err := OpenReadOnly(context.Background(), path)
+		if probe != nil {
+			err = errors.Join(err, probe.Close())
 		}
-		probe.SetMaxOpenConns(1)
-		err = migration.VerifyIdentity(context.Background(), probe)
-		err = errors.Join(err, probe.Close())
 		if err != nil {
 			return fail(fmt.Errorf("%w: unsupported or foreign database: %v", ErrRecovery, err))
 		}
@@ -181,6 +176,46 @@ func (state *State) initialize() error {
 		return fmt.Errorf("initial schema checkpoint incomplete")
 	}
 	return nil
+}
+
+// OpenReadOnly opens an existing Silo SQLite database file read-only in
+// immutable mode and verifies its application_id and user_version.
+func OpenReadOnly(ctx context.Context, path string) (*sql.DB, error) {
+	database, err := sql.Open("sqlite", storeDSN(path, "ro", true))
+	if err != nil {
+		return nil, err
+	}
+	database.SetMaxOpenConns(1)
+	if err := migration.VerifyIdentity(ctx, database); err != nil {
+		return nil, errors.Join(err, database.Close())
+	}
+	return database, nil
+}
+
+// CreateWriterLock creates and fsyncs an empty mode-0600 writer.lock file in
+// directory so a restored state directory can be opened by Open.
+func CreateWriterLock(directory string) error {
+	lock, err := os.OpenFile(filepath.Join(directory, "writer.lock"), os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600)
+	if err != nil {
+		return err
+	}
+	return errors.Join(lock.Sync(), lock.Close())
+}
+
+// ExportDatabase writes a consistent, fsynced mode-0600 snapshot of silo.db to
+// destination via SQLite VACUUM INTO under the writer lock held by State.
+func (state *State) ExportDatabase(ctx context.Context, destination string) error {
+	if _, err := state.db.ExecContext(ctx, "VACUUM INTO ?", destination); err != nil {
+		return err
+	}
+	file, err := os.OpenFile(destination, os.O_RDWR, 0o600)
+	if err != nil {
+		return err
+	}
+	if err = file.Chmod(0o600); err != nil {
+		return errors.Join(err, file.Close())
+	}
+	return errors.Join(file.Sync(), file.Close())
 }
 
 func (state *State) Close() error {

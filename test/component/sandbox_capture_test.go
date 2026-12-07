@@ -12,7 +12,6 @@ import (
 	"github.com/woxQAQ/silo/internal/application"
 	hosttypes "github.com/woxQAQ/silo/internal/host/types"
 	"github.com/woxQAQ/silo/internal/sandbox"
-	"github.com/woxQAQ/silo/internal/store"
 	"github.com/woxQAQ/silo/test/harness"
 	"github.com/woxQAQ/silo/types"
 )
@@ -42,7 +41,7 @@ func TestColdLaunchFaultReclaimsHostBudget(t *testing.T) {
 	}); !errors.Is(err, injectedErr) {
 		t.Fatalf("vm.launch fault = %v, want injected error", err)
 	}
-	if usage, err := store.HostUsage(ctx, cp.DB); err != nil || usage.MemoryMiB != 0 || usage.CPUs != 0 {
+	if usage, err := sandbox.HostUsage(ctx, cp.DB); err != nil || usage.MemoryMiB != 0 || usage.CPUs != 0 {
 		t.Fatalf("leaked host budget after vm.launch fault: %+v, %v", usage, err)
 	}
 }
@@ -67,7 +66,7 @@ func TestCaptureFaultsUnpauseSourceAndReclaimBudget(t *testing.T) {
 			})
 
 			source := claimNoneSandbox(t, cp, cp.Tenant, "fault-source")
-			baselineUsage, err := store.HostUsage(ctx, cp.DB)
+			baselineUsage, err := sandbox.HostUsage(ctx, cp.DB)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -82,7 +81,7 @@ func TestCaptureFaultsUnpauseSourceAndReclaimBudget(t *testing.T) {
 			if err != nil || !obs.Alive || obs.Paused {
 				t.Fatalf("after %s fault, source VM not alive/unpaused: %+v, %v", point, obs, err)
 			}
-			afterUsage, err := store.HostUsage(ctx, cp.DB)
+			afterUsage, err := sandbox.HostUsage(ctx, cp.DB)
 			if err != nil || afterUsage.MemoryMiB != baselineUsage.MemoryMiB || afterUsage.CPUs != baselineUsage.CPUs {
 				t.Fatalf("host budget leaked after %s: got %+v want %+v", point, afterUsage, baselineUsage)
 			}

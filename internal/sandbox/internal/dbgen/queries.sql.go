@@ -235,6 +235,38 @@ func (q *Queries) GetVM(ctx context.Context, id string) (Vm, error) {
 	return i, err
 }
 
+const hostUsage = `-- name: HostUsage :one
+
+SELECT
+  CAST(COALESCE(SUM(bytes),0) AS INTEGER) AS bytes,
+  CAST(COALESCE(SUM(memory_mib),0) AS INTEGER) AS memory_mib,
+  CAST(COALESCE(SUM(vcpus),0) AS INTEGER) AS vcpus
+FROM (
+  SELECT host_bytes AS bytes, host_memory_mib AS memory_mib, host_vcpus AS vcpus
+  FROM vms
+  UNION ALL
+  SELECT host_bytes, 0, 0 FROM snapshots
+  UNION ALL
+  SELECT host_bytes, 0, 0 FROM images
+  UNION ALL
+  SELECT host_bytes, 0, 0 FROM image_caches
+)
+`
+
+type HostUsageRow struct {
+	Bytes     int64
+	MemoryMib int64
+	Vcpus     int64
+}
+
+// Host Capacity
+func (q *Queries) HostUsage(ctx context.Context) (HostUsageRow, error) {
+	row := q.db.QueryRowContext(ctx, hostUsage)
+	var i HostUsageRow
+	err := row.Scan(&i.Bytes, &i.MemoryMib, &i.Vcpus)
+	return i, err
+}
+
 const insertIdempotencyKey = `-- name: InsertIdempotencyKey :execrows
 INSERT INTO idempotency_keys(scope_id, idem_key, action, request_hash, status, created_at)
 VALUES(?, ?, ?, ?, 'in_flight', ?)
@@ -591,6 +623,38 @@ func (q *Queries) ListPublishedSnapshots(ctx context.Context) ([]Snapshot, error
 			&i.HostBytes,
 			&i.CreatedAt,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listSandboxTokenDigests = `-- name: ListSandboxTokenDigests :many
+SELECT id, token_digest FROM sandboxes WHERE token_digest<>'' ORDER BY id
+`
+
+type ListSandboxTokenDigestsRow struct {
+	ID          string
+	TokenDigest string
+}
+
+func (q *Queries) ListSandboxTokenDigests(ctx context.Context) ([]ListSandboxTokenDigestsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listSandboxTokenDigests)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListSandboxTokenDigestsRow
+	for rows.Next() {
+		var i ListSandboxTokenDigestsRow
+		if err := rows.Scan(&i.ID, &i.TokenDigest); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

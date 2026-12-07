@@ -1,9 +1,10 @@
-package store
+package sandbox
 
 import (
 	"context"
 
-	"github.com/woxQAQ/silo/internal/store/internal/dbgen"
+	"github.com/woxQAQ/silo/internal/sandbox/internal/dbgen"
+	"github.com/woxQAQ/silo/internal/store"
 )
 
 // HostBound represents host disk bytes, memory MiB, and vCPUs.
@@ -23,7 +24,7 @@ func (held HostBound) FitsDisk(freeBytes, safetyBytes, needBytes int64) bool {
 
 // HostUsage aggregates active node resource usage from durable vms, snapshots,
 // images, and image_caches rows.
-func HostUsage(ctx context.Context, db DBTX) (HostBound, error) {
+func HostUsage(ctx context.Context, db store.DBTX) (HostBound, error) {
 	row, err := dbgen.New(db).HostUsage(ctx)
 	return HostBound{
 		Bytes:     row.Bytes,

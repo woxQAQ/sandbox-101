@@ -3,8 +3,8 @@
 // files, O_NOFOLLOW, owner checks, atomic writes, and fsync).
 //
 // Only the sandboxes/ namespace is exported into offline metadata backups by
-// internal/store; all other namespaces (secrets/, pki/, preview/, ...) stay
-// strictly local to the node.
+// internal/application; all other namespaces (secrets/, pki/, preview/, ...)
+// stay strictly local to the node.
 package credential
 
 import (

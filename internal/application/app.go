@@ -143,6 +143,10 @@ func Open(opts Options) (*App, error) {
 		Images: image.NewService(handle, image.Dependencies{
 			Lifetime:      lifetime,
 			AdmissionGate: admissionGate,
+			HostDiskUsage: func(ctx context.Context, db store.DBTX) (int64, error) {
+				usage, err := sandbox.HostUsage(ctx, db)
+				return usage.Bytes, err
+			},
 		}, image.Options{
 			SafetyBytes: opts.SafetyBytes,
 		}),

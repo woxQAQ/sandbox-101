@@ -38,6 +38,9 @@ var (
 type Dependencies struct {
 	Lifetime      *syncutil.Lifetime
 	AdmissionGate *syncutil.AdmissionGate
+	// HostDiskUsage reports total host disk bytes reserved across active
+	// control-plane resources in db. Required by Import.
+	HostDiskUsage func(ctx context.Context, db store.DBTX) (int64, error)
 }
 
 type Options struct {
@@ -51,6 +54,7 @@ type Service struct {
 	directory     string
 	lifetime      *syncutil.Lifetime
 	admissionGate *syncutil.AdmissionGate
+	hostDiskUsage func(context.Context, store.DBTX) (int64, error)
 	safetyBytes   int64
 	mu            sync.Mutex
 }
@@ -61,6 +65,7 @@ func NewService(state store.Handle, dependencies Dependencies, options Options) 
 		directory:     state.Directory,
 		lifetime:      dependencies.Lifetime,
 		admissionGate: dependencies.AdmissionGate,
+		hostDiskUsage: dependencies.HostDiskUsage,
 		safetyBytes:   options.SafetyBytes,
 	}
 }
@@ -144,11 +149,14 @@ func (s *Service) Import(ctx context.Context, principal auth.Principal, req type
 		if err != nil {
 			return err
 		}
-		held, err := store.HostUsage(ctx, tx)
+		if s.hostDiskUsage == nil {
+			return errors.New("image service requires HostDiskUsage")
+		}
+		heldBytes, err := s.hostDiskUsage(ctx, tx)
 		if err != nil {
 			return err
 		}
-		if !held.FitsDisk(freeBytes, s.safetyBytes, reservation) {
+		if !fitsDisk(heldBytes, freeBytes, s.safetyBytes, reservation) {
 			return errs.Fail(ErrCapacityExhausted, "image.import.disk_budget",
 				slog.String("digest", options.Digest),
 				slog.Int64("need_bytes", reservation),
@@ -423,6 +431,13 @@ func newWorkID() string {
 		panic(err)
 	}
 	return "op-" + hex.EncodeToString(raw[:])
+}
+
+func fitsDisk(heldBytes, freeBytes, safetyBytes, needBytes int64) bool {
+	return heldBytes <= freeBytes &&
+		safetyBytes <= freeBytes-heldBytes &&
+		needBytes >= 0 &&
+		needBytes <= freeBytes-heldBytes-safetyBytes
 }
 
 func availableDiskBytes(path string) (int64, error) {

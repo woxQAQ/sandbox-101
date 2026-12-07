@@ -2,14 +2,6 @@ version: "2"
 sql:
   - engine: sqlite
     schema: internal/migration
-    queries: internal/store/queries.sql
-    gen:
-      go:
-        package: dbgen
-        out: internal/store/internal/dbgen
-        omit_unused_structs: true
-  - engine: sqlite
-    schema: internal/migration
     queries: internal/tenant/queries.sql
     gen:
       go:
