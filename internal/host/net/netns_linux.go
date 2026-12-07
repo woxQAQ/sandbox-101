@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync"
 
 	"golang.org/x/sys/unix"
 
@@ -15,6 +16,8 @@ import (
 )
 
 const netnsRunDir = "/run/netns"
+
+var netnsRunDirMu sync.Mutex
 
 // Endpoints holds the deterministic network namespace, link names, and IPv4
 // addresses derived for a VM resource slot.
@@ -53,6 +56,9 @@ func netnsPath(ns string) string {
 // ensureNetNSRunDir prepares /run/netns using the same shared-mount convention
 // as iproute2 so external `ip netns` invocations do not shadow existing entries.
 func ensureNetNSRunDir() error {
+	netnsRunDirMu.Lock()
+	defer netnsRunDirMu.Unlock()
+
 	if err := os.MkdirAll(netnsRunDir, 0o755); err != nil {
 		return err
 	}

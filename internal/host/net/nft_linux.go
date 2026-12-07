@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/netip"
 	"sort"
+	"sync"
 
 	"github.com/google/nftables"
 	"github.com/google/nftables/binaryutil"
@@ -44,6 +45,8 @@ const (
 )
 
 var (
+	hostAdmissionMu sync.Mutex
+
 	guestIPv4 = net.IPv4(192, 168, 127, 2).To4()
 
 	nfSubsysNFT = uint16(unix.NFNL_SUBSYS_NFTABLES) << 8
@@ -101,6 +104,9 @@ func checkHostAdmissionSets() error {
 }
 
 func hostAdmissionSetElem(present bool, setName string, key []byte) error {
+	hostAdmissionMu.Lock()
+	defer hostAdmissionMu.Unlock()
+
 	conn, err := nftables.New()
 	if err != nil {
 		return fmt.Errorf("host nftables connection failed: %w", err)

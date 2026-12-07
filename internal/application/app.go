@@ -71,6 +71,9 @@ type Options struct {
 	Interval time.Duration
 	// MaxWarm caps each configured warm-pool target. Nonpositive values default to 32.
 	MaxWarm int
+	// ForkConcurrency bounds node-wide concurrent branch startups/activations across Fork calls.
+	// Nonpositive values adapt to host CPU count (clamped to 4..32).
+	ForkConcurrency int
 	// WarmTargets is the deployment's desired unclaimed warm supply, keyed by
 	// tenant and published snapshot.
 	WarmTargets []sandbox.WarmTarget
@@ -208,11 +211,12 @@ func Open(opts Options) (*App, error) {
 			MaxVCPUs:     opts.MaxVCPUs,
 			SafetyBytes:  opts.SafetyBytes,
 		},
-		MaxTTL:      opts.MaxTTL,
-		PausedTTL:   opts.PausedTTL,
-		MaxWarm:     opts.MaxWarm,
-		WarmTargets: opts.WarmTargets,
-		Fault:       opts.Fault,
+		MaxTTL:          opts.MaxTTL,
+		PausedTTL:       opts.PausedTTL,
+		MaxWarm:         opts.MaxWarm,
+		ForkConcurrency: opts.ForkConcurrency,
+		WarmTargets:     opts.WarmTargets,
+		Fault:           opts.Fault,
 	})
 	app.Catalog = app.Sandbox.Catalog()
 

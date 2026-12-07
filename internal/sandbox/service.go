@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"runtime"
 	"slices"
 	"time"
 
@@ -47,14 +48,15 @@ type Dependencies struct {
 
 // Options configures policy bounds, warm targets, and optional test fault injection.
 type Options struct {
-	CAPEM       string
-	Epoch       string
-	Capacity    ProvisionCapacity
-	MaxTTL      time.Duration
-	PausedTTL   time.Duration
-	MaxWarm     int
-	WarmTargets []WarmTarget
-	Fault       func(string) error
+	CAPEM           string
+	Epoch           string
+	Capacity        ProvisionCapacity
+	MaxTTL          time.Duration
+	PausedTTL       time.Duration
+	MaxWarm         int
+	ForkConcurrency int
+	WarmTargets     []WarmTarget
+	Fault           func(string) error
 }
 
 // Service owns Silo's synchronous sandbox lifecycle, provisioning, builds,
@@ -76,6 +78,7 @@ type Service struct {
 	vmLocks        *syncutil.KeyedLocks[string]
 	idemLocks      *syncutil.ScopedLocks
 	pins           *SnapshotPins
+	forkSem        chan struct{}
 	caPEM          string
 	epoch          string
 	capacity       ProvisionCapacity
@@ -99,6 +102,13 @@ func NewService(state store.Handle, dependencies Dependencies, options Options) 
 	if maxWarm <= 0 {
 		maxWarm = 32
 	}
+	forkConcurrency := options.ForkConcurrency
+	if forkConcurrency <= 0 {
+		forkConcurrency = defaultForkConcurrency(runtime.NumCPU())
+	}
+	if forkConcurrency > maxForkBranches {
+		forkConcurrency = maxForkBranches
+	}
 	return &Service{
 		database:       state.Database,
 		stateDir:       state.Directory,
@@ -116,6 +126,7 @@ func NewService(state store.Handle, dependencies Dependencies, options Options) 
 		vmLocks:        dependencies.VMLocks,
 		idemLocks:      dependencies.IdemLocks,
 		pins:           &SnapshotPins{},
+		forkSem:        make(chan struct{}, forkConcurrency),
 		caPEM:          options.CAPEM,
 		epoch:          options.Epoch,
 		capacity:       options.Capacity,

@@ -5,17 +5,36 @@ import (
 	"database/sql"
 	"errors"
 	"log/slog"
+	"sync"
 	"time"
+
+	"golang.org/x/sync/errgroup"
 
 	"github.com/woxQAQ/silo/internal/auth"
 	"github.com/woxQAQ/silo/internal/errs"
+	hosttypes "github.com/woxQAQ/silo/internal/host/types"
 	"github.com/woxQAQ/silo/internal/sandbox/internal/dbgen"
 	"github.com/woxQAQ/silo/internal/store"
 	"github.com/woxQAQ/silo/internal/tenant"
 	"github.com/woxQAQ/silo/types"
 )
 
-const maxForkBranches = 32
+const (
+	maxForkBranches    = 32
+	minForkConcurrency = 4
+)
+
+func defaultForkConcurrency(cpus int) int {
+	return min(max(minForkConcurrency, cpus*2/3), maxForkBranches)
+}
+
+type forkBranch struct {
+	sandboxID    string
+	token        string
+	vm           VMRecord
+	settings     Settings
+	directPolicy *hosttypes.NetworkPolicy
+}
 
 // Fork clones 1-32 independent sandboxes from a running/paused sandbox or from
 // a published checkpoint. When forking a running sandbox, one shared internal
@@ -99,14 +118,7 @@ func (s *Service) Fork(ctx context.Context, principal auth.Principal, key string
 			}
 		}()
 
-		type branchEntry struct {
-			sandboxID string
-			token     string
-			vm        VMRecord
-			settings  Settings
-		}
-
-		branches := make([]branchEntry, 0, count)
+		branches := make([]forkBranch, 0, count)
 		now := time.Now().UTC()
 		perBranchHostBytes := runtimeHostBytes(manifest.Shape)
 
@@ -178,7 +190,7 @@ func (s *Service) Fork(ctx context.Context, principal auth.Principal, key string
 				})); err != nil {
 					return err
 				}
-				branches = append(branches, branchEntry{
+				branches = append(branches, forkBranch{
 					sandboxID: preTokens[i].id,
 					token:     preTokens[i].token,
 					vm:        vm,
@@ -191,64 +203,15 @@ func (s *Service) Fork(ctx context.Context, principal auth.Principal, key string
 		}
 
 		rollbackBatch := func(cause error) (types.ForkDelivery, error) {
-			bg := context.Background()
-			lastErr := publicSandboxFailure(cause)
-			for _, b := range branches {
-				if s.connections != nil {
-					s.connections.CloseSandboxConnections(b.sandboxID)
-				}
-				if revErr := s.activations.RevokeEgressBinding(b.sandboxID); revErr != nil {
-					slog.Warn("silo failed to revoke egress during fork rollback", "sandbox", b.sandboxID, errs.LogAttr(revErr))
-				}
-				if txErr := store.WithWriteTx(bg, s.database, func(tx *sql.Tx) error {
-					q := dbgen.New(tx)
-					if _, err := q.MarkSandboxTerminated(bg, dbgen.MarkSandboxTerminatedParams{
-						LastError: lastErr,
-						ID:        b.sandboxID,
-					}); err != nil {
-						return err
-					}
-					_, err := q.MarkVMDeleting(bg, b.vm.ID)
-					return err
-				}); txErr != nil {
-					slog.Warn("silo failed to mark fork branch terminated during rollback", "sandbox", b.sandboxID, "vm", b.vm.ID, errs.LogAttr(txErr))
-				}
-				if cleanErr := s.cleanupVM(bg, b.vm); cleanErr != nil {
-					slog.Warn("silo deferred failed fork branch VM cleanup", "sandbox", b.sandboxID, "vm", b.vm.ID, errs.LogAttr(cleanErr))
-				}
-			}
+			s.rollbackForkBranches(branches, cause)
 			return types.ForkDelivery{}, cause
 		}
 
-		for i := range branches {
-			b := &branches[i]
-			if err := s.startClonedVM(ctx, b.vm, snap, manifest); err != nil {
-				return rollbackBatch(err)
-			}
-			directPolicy, err := s.activateVM(ctx, activationParams{
-				VM:             b.vm,
-				SandboxID:      b.sandboxID,
-				TenantID:       principal.TenantID,
-				Settings:       b.settings,
-				ActiveRevision: b.settings.ActiveRevision,
-				ResetIdentity:  true,
-			})
-			if err != nil {
-				return rollbackBatch(err)
-			}
-			if err := s.persistVMRunning(ctx, b.vm, b.settings.Policy.Mode, directPolicy); err != nil {
-				return rollbackBatch(err)
-			}
-			b.settings.Deadline = time.Now().UTC().Add(time.Duration(b.settings.TTLSeconds) * time.Second)
-			if err := store.WithWriteTx(ctx, s.database, func(tx *sql.Tx) error {
-				return store.RequireOne(dbgen.New(tx).UpdateSandboxRunning(ctx, dbgen.UpdateSandboxRunningParams{
-					VmID:     b.vm.ID,
-					Settings: store.MarshalDoc(b.settings),
-					ID:       b.sandboxID,
-				}))
-			}); err != nil {
-				return rollbackBatch(err)
-			}
+		if err := s.startForkBranches(ctx, principal.TenantID, branches, source); err != nil {
+			return rollbackBatch(err)
+		}
+		if err := s.commitForkBranches(ctx, branches); err != nil {
+			return rollbackBatch(err)
 		}
 
 		out := types.ForkDelivery{
@@ -272,6 +235,141 @@ type forkSource struct {
 	Manifest   SnapshotManifest
 	Ephemeral  bool
 	ReleasePin func()
+}
+
+// startForkBranches clones and activates all reserved branches concurrently under
+// the node-wide fork semaphore. On the first branch error, it cancels sibling
+// branches immediately and waits for every in-flight worker to exit before
+// returning so rollback never races an active launch or activation.
+func (s *Service) startForkBranches(ctx context.Context, tenantID string, branches []forkBranch, source forkSource) error {
+	g, gctx := errgroup.WithContext(ctx)
+	for i := range branches {
+		b := &branches[i]
+		g.Go(func() error {
+			if err := gctx.Err(); err != nil {
+				return err
+			}
+			select {
+			case s.forkSem <- struct{}{}:
+				defer func() { <-s.forkSem }()
+			case <-gctx.Done():
+				return gctx.Err()
+			}
+			if err := gctx.Err(); err != nil {
+				return err
+			}
+			if err := s.startClonedVM(gctx, b.vm, source.Snapshot, source.Manifest); err != nil {
+				return err
+			}
+			if err := gctx.Err(); err != nil {
+				return err
+			}
+			directPolicy, err := s.activateVM(gctx, activationParams{
+				VM:             b.vm,
+				SandboxID:      b.sandboxID,
+				TenantID:       tenantID,
+				Settings:       b.settings,
+				ActiveRevision: b.settings.ActiveRevision,
+				ResetIdentity:  true,
+			})
+			if err != nil {
+				return err
+			}
+			b.directPolicy = directPolicy
+			b.settings.Deadline = time.Now().UTC().Add(time.Duration(b.settings.TTLSeconds) * time.Second)
+			return nil
+		})
+	}
+	return g.Wait()
+}
+
+// commitForkBranches transitions every branch VM and sandbox to running in one
+// atomic write transaction so partial batches never become externally visible.
+func (s *Service) commitForkBranches(ctx context.Context, branches []forkBranch) error {
+	return store.WithWriteTx(ctx, s.database, func(tx *sql.Tx) error {
+		q := dbgen.New(tx)
+		for i := range branches {
+			b := &branches[i]
+			policyBlob, err := marshalNetworkPolicy(b.directPolicy)
+			if err != nil {
+				return err
+			}
+			if err := store.RequireOne(q.UpdateVMRunning(ctx, dbgen.UpdateVMRunningParams{
+				MemoryPath:    b.vm.MemoryPath,
+				MemoryDigest:  b.vm.MemoryDigest,
+				NetworkMode:   b.settings.Policy.Mode,
+				NetworkPolicy: policyBlob,
+				ID:            b.vm.ID,
+			})); err != nil {
+				return err
+			}
+			if err := store.RequireOne(q.UpdateSandboxRunning(ctx, dbgen.UpdateSandboxRunningParams{
+				VmID:     b.vm.ID,
+				Settings: store.MarshalDoc(b.settings),
+				ID:       b.sandboxID,
+			})); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// rollbackForkBranches revokes bindings, marks all branches terminated/deleting
+// in one write transaction, and tears down branch VMs with bounded concurrency.
+// Caller must wait for startForkBranches to finish before invoking rollback.
+func (s *Service) rollbackForkBranches(branches []forkBranch, cause error) {
+	bg := context.Background()
+	lastErr := publicSandboxFailure(cause)
+	for i := range branches {
+		b := &branches[i]
+		if s.connections != nil {
+			s.connections.CloseSandboxConnections(b.sandboxID)
+		}
+		if revErr := s.activations.RevokeEgressBinding(b.sandboxID); revErr != nil {
+			slog.Warn("silo failed to revoke egress during fork rollback", "sandbox", b.sandboxID, errs.LogAttr(revErr))
+		}
+	}
+	if txErr := store.WithWriteTx(bg, s.database, func(tx *sql.Tx) error {
+		q := dbgen.New(tx)
+		for i := range branches {
+			b := &branches[i]
+			if _, err := q.MarkSandboxTerminated(bg, dbgen.MarkSandboxTerminatedParams{
+				LastError: lastErr,
+				ID:        b.sandboxID,
+			}); err != nil {
+				return err
+			}
+			if _, err := q.MarkVMDeleting(bg, b.vm.ID); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); txErr != nil {
+		slog.Warn("silo failed to mark fork branches terminated during rollback", errs.LogAttr(txErr))
+	}
+
+	limit := min(len(branches), cap(s.forkSem))
+	if limit < 1 {
+		limit = 1
+	}
+	cleanupSem := make(chan struct{}, limit)
+	var wg sync.WaitGroup
+	for i := range branches {
+		b := branches[i]
+		vm := b.vm
+		if b.settings.Policy.Mode == types.PolicyModeDirect {
+			vm.NetworkMode = types.PolicyModeDirect
+		}
+		wg.Go(func() {
+			cleanupSem <- struct{}{}
+			defer func() { <-cleanupSem }()
+			if cleanErr := s.cleanupVM(bg, vm); cleanErr != nil {
+				slog.Warn("silo deferred failed fork branch VM cleanup", "sandbox", b.sandboxID, "vm", vm.ID, errs.LogAttr(cleanErr))
+			}
+		})
+	}
+	wg.Wait()
 }
 
 func (s *Service) prepareForkSourceSandbox(ctx context.Context, principal auth.Principal, sandboxID string) (forkSource, error) {

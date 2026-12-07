@@ -291,14 +291,17 @@ func (s *Service) startClonedVM(ctx context.Context, vm VMRecord, snap dbgen.Sna
 	return s.backend.SetNetworkEnabled(ctx, resource, false)
 }
 
+func marshalNetworkPolicy(directPolicy *hosttypes.NetworkPolicy) ([]byte, error) {
+	if directPolicy == nil {
+		return nil, nil
+	}
+	return json.Marshal(directPolicy)
+}
+
 func (s *Service) persistVMRunning(ctx context.Context, vm VMRecord, networkMode string, directPolicy *hosttypes.NetworkPolicy) error {
-	var policyBlob []byte
-	if directPolicy != nil {
-		var err error
-		policyBlob, err = json.Marshal(directPolicy)
-		if err != nil {
-			return err
-		}
+	policyBlob, err := marshalNetworkPolicy(directPolicy)
+	if err != nil {
+		return err
 	}
 	return store.WithWriteTx(ctx, s.database, func(tx *sql.Tx) error {
 		return store.RequireOne(dbgen.New(tx).UpdateVMRunning(ctx, dbgen.UpdateVMRunningParams{
@@ -312,13 +315,9 @@ func (s *Service) persistVMRunning(ctx context.Context, vm VMRecord, networkMode
 }
 
 func (s *Service) persistVMNetwork(ctx context.Context, vmID, networkMode string, directPolicy *hosttypes.NetworkPolicy) error {
-	var policyBlob []byte
-	if directPolicy != nil {
-		var err error
-		policyBlob, err = json.Marshal(directPolicy)
-		if err != nil {
-			return err
-		}
+	policyBlob, err := marshalNetworkPolicy(directPolicy)
+	if err != nil {
+		return err
 	}
 	return store.WithWriteTx(ctx, s.database, func(tx *sql.Tx) error {
 		return store.RequireOne(dbgen.New(tx).UpdateVMNetwork(ctx, dbgen.UpdateVMNetworkParams{

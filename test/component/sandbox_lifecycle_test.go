@@ -5,9 +5,12 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/woxQAQ/silo/internal/application"
 	"github.com/woxQAQ/silo/internal/errs"
 	hosttypes "github.com/woxQAQ/silo/internal/host/types"
 	"github.com/woxQAQ/silo/internal/sandbox"
@@ -141,13 +144,11 @@ func TestForkPartialFailureCleansUpLaunchedBranches(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	cloneLaunches := 0
+	var cloneLaunches atomic.Int32
+	injectedErr := errors.New("injected branch-2 launch failure")
 	cp.Backend.Before = func(name string, _ hosttypes.Resource) error {
-		if name == "launch" {
-			cloneLaunches++
-			if cloneLaunches == 2 {
-				return errors.New("injected branch-2 launch failure")
-			}
+		if name == "launch" && cloneLaunches.Add(1) == 2 {
+			return injectedErr
 		}
 		return nil
 	}
@@ -158,8 +159,8 @@ func TestForkPartialFailureCleansUpLaunchedBranches(t *testing.T) {
 		Policy: types.Policy{
 			Mode: types.PolicyModeNone,
 		},
-	}); err == nil {
-		t.Fatal("expected partial fork failure")
+	}); !errors.Is(err, injectedErr) {
+		t.Fatalf("partial fork failure = %v, want %v", err, injectedErr)
 	}
 	cp.Backend.Before = nil
 
@@ -175,6 +176,252 @@ func TestForkPartialFailureCleansUpLaunchedBranches(t *testing.T) {
 	}
 	if runningCount != 1 {
 		t.Fatalf("running sandboxes after failed fork = %d, want 1 (source only)", runningCount)
+	}
+}
+
+func TestForkRunsConcurrentlyUnderNodeWideLimitAndCommitsAtomically(t *testing.T) {
+	t.Parallel()
+	const forkLimit = 3
+	cp := harness.OpenControlPlane(t, func(opts *application.Options) {
+		opts.ForkConcurrency = forkLimit
+		opts.MaxMemoryMiB = 16384
+		opts.MaxVCPUs = 64
+	})
+	ctx := context.Background()
+	if _, err := cp.App.Tenants.PutTenant(ctx, cp.Root, types.Tenant{
+		ID:            "tenant",
+		Token:         harness.TenantToken,
+		MaxSandboxes:  32,
+		MaxStorageMiB: 16384,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	source := claimNoneSandbox(t, cp, cp.Tenant, "")
+	shot, err := cp.App.Sandbox.Checkpoint(ctx, cp.Tenant, "", source.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var (
+		active      atomic.Int32
+		peak        atomic.Int32
+		started     atomic.Int32
+		gateOnce    sync.Once
+		reachedGate = make(chan struct{})
+		releaseGate = make(chan struct{})
+	)
+	cp.Backend.Before = func(name string, _ hosttypes.Resource) error {
+		if name != "launch" {
+			return nil
+		}
+		cur := active.Add(1)
+		for {
+			prev := peak.Load()
+			if cur <= prev || peak.CompareAndSwap(prev, cur) {
+				break
+			}
+		}
+		defer active.Add(-1)
+
+		if started.Add(1) == forkLimit {
+			gateOnce.Do(func() { close(reachedGate) })
+		}
+		<-releaseGate
+		return nil
+	}
+
+	// Run two concurrent Fork calls (5 + 5 = 10 branches) to verify the node-wide
+	// semaphore caps total parallel startups across simultaneous requests.
+	type forkOutcome struct {
+		delivery types.ForkDelivery
+		err      error
+	}
+	outcomes := make([]forkOutcome, 2)
+	var wg sync.WaitGroup
+	for idx := range outcomes {
+		wg.Go(func() {
+			del, forkErr := cp.App.Sandbox.Fork(ctx, cp.Tenant, "", types.Command{
+				CheckpointID: shot.ID,
+				Count:        5,
+				TTLSeconds:   60,
+				Policy: types.Policy{
+					Mode: types.PolicyModeNone,
+				},
+			})
+			outcomes[idx] = forkOutcome{delivery: del, err: forkErr}
+		})
+	}
+
+	select {
+	case <-reachedGate:
+	case <-time.After(5 * time.Second):
+		close(releaseGate)
+		t.Fatal("timed out waiting for concurrent fork workers to fill semaphore")
+	}
+
+	// While branches are still launching, none may become externally visible as running.
+	midList, err := cp.App.Catalog.List(ctx, cp.Tenant)
+	if err != nil {
+		close(releaseGate)
+		t.Fatal(err)
+	}
+	midRunning := 0
+	for _, sb := range midList {
+		if sb.State == types.StateRunning {
+			midRunning++
+		}
+	}
+	if midRunning != 1 {
+		close(releaseGate)
+		t.Fatalf("running sandboxes mid-fork = %d, want 1 (source only)", midRunning)
+	}
+
+	close(releaseGate)
+	wg.Wait()
+	cp.Backend.Before = nil
+
+	if got := peak.Load(); got != forkLimit {
+		t.Fatalf("peak concurrent fork launches = %d, want %d", got, forkLimit)
+	}
+	seenIDs := map[string]bool{}
+	for idx, out := range outcomes {
+		if out.err != nil {
+			t.Fatalf("fork[%d] failed: %v", idx, out.err)
+		}
+		if len(out.delivery.Sandboxes) != 5 || len(out.delivery.Tokens) != 5 {
+			t.Fatalf("fork[%d] counts = (%d, %d), want (5, 5)", idx, len(out.delivery.Sandboxes), len(out.delivery.Tokens))
+		}
+		for _, sb := range out.delivery.Sandboxes {
+			if sb.State != types.StateRunning || out.delivery.Tokens[sb.ID] == "" {
+				t.Fatalf("fork[%d] invalid sandbox: %+v", idx, sb)
+			}
+			if seenIDs[sb.ID] {
+				t.Fatalf("duplicate forked sandbox id %s", sb.ID)
+			}
+			seenIDs[sb.ID] = true
+		}
+	}
+}
+
+func TestForkFailureCancelsQueuedWaitsForInFlightAndRollsBackDirectBindings(t *testing.T) {
+	t.Parallel()
+	const forkLimit = 3
+	cp := harness.OpenControlPlane(t, func(opts *application.Options) {
+		opts.ForkConcurrency = forkLimit
+		opts.MaxMemoryMiB = 16384
+		opts.MaxVCPUs = 64
+	})
+	ctx := context.Background()
+
+	source := claimNoneSandbox(t, cp, cp.Tenant, "")
+	shot, err := cp.App.Sandbox.Checkpoint(ctx, cp.Tenant, "", source.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var (
+		launches         atomic.Int32
+		inFlight         atomic.Int32
+		racedCleanup     atomic.Bool
+		branch1VM        atomic.Value
+		branch1NetCalls  atomic.Int32
+		branch1Activated = make(chan struct{})
+		branch1ActOnce   sync.Once
+		branch2In        = make(chan struct{})
+		branch2Once      sync.Once
+		releaseHeld      = make(chan struct{})
+		branch3Failed    = errors.New("injected concurrent branch-3 failure")
+	)
+	cp.Backend.Before = func(name string, res hosttypes.Resource) error {
+		switch name {
+		case "launch":
+			n := launches.Add(1)
+			inFlight.Add(1)
+			defer inFlight.Add(-1)
+			switch n {
+			case 1:
+				branch1VM.Store(res.VMID)
+				return nil
+			case 2:
+				branch2Once.Do(func() { close(branch2In) })
+				<-releaseHeld
+				return nil
+			case 3:
+				<-branch1Activated
+				<-branch2In
+				time.AfterFunc(20*time.Millisecond, func() { close(releaseHeld) })
+				return branch3Failed
+			}
+		case "network":
+			// Branch 1's 3rd SetNetworkEnabled call is Step 5 (enable direct NIC),
+			// after InstallNetworkPolicy and egress.Bind have already succeeded.
+			if vmID, ok := branch1VM.Load().(string); ok && res.VMID == vmID && branch1NetCalls.Add(1) == 3 {
+				inFlight.Add(1)
+				defer inFlight.Add(-1)
+				branch1ActOnce.Do(func() { close(branch1Activated) })
+				<-releaseHeld
+			}
+		case "stop", "remove":
+			if inFlight.Load() > 0 {
+				racedCleanup.Store(true)
+			}
+		}
+		return nil
+	}
+
+	_, err = cp.App.Sandbox.Fork(ctx, cp.Tenant, "", types.Command{
+		CheckpointID: shot.ID,
+		Count:        8,
+		TTLSeconds:   60,
+		Policy: types.Policy{
+			Mode:           types.PolicyModeDirect,
+			AllowedCIDRs:   []string{"1.1.1.0/24"},
+			MaxConnections: 64,
+		},
+	})
+	cp.Backend.Before = nil
+	if !errors.Is(err, branch3Failed) {
+		t.Fatalf("fork error = %v, want %v", err, branch3Failed)
+	}
+	if racedCleanup.Load() {
+		t.Fatal("rollback started cleanup while a fork worker was still in flight")
+	}
+	if got := launches.Load(); got != forkLimit {
+		t.Fatalf("launches before cancellation = %d, want %d (queued branches must not start)", got, forkLimit)
+	}
+
+	cp.Backend.PolicyMu.Lock()
+	leakedPolicies := len(cp.Backend.InstalledPolicy)
+	cp.Backend.PolicyMu.Unlock()
+	if leakedPolicies != 0 {
+		t.Fatalf("direct policies leaked after fork rollback: %d", leakedPolicies)
+	}
+	cp.Egress.Mu.Lock()
+	leakedBinds := len(cp.Egress.Binds)
+	cp.Egress.Mu.Unlock()
+	if leakedBinds != 0 {
+		t.Fatalf("egress bindings leaked after fork rollback: %d", leakedBinds)
+	}
+
+	all, err := cp.App.Catalog.List(ctx, cp.Tenant)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, sb := range all {
+		if sb.ID == source.ID {
+			continue
+		}
+		if sb.State != types.StateTerminated {
+			t.Fatalf("rolled-back branch %s state = %s, want terminated", sb.ID, sb.State)
+		}
+	}
+	vmEntries, err := os.ReadDir(filepath.Join(cp.StateDir, "vms"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(vmEntries) != 1 || vmEntries[0].Name() != source.VMID {
+		t.Fatalf("leaked VM directories after fork rollback: %v (want only %s)", vmEntries, source.VMID)
 	}
 }
 

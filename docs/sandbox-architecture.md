@@ -24,7 +24,7 @@ Silo 将 VM 与快照资源编排为租户独占、可领取、休眠、分支�
 - **Checkpoint / Rollback / Fork**：
   - `checkpoint`：running 源捕获新 snapshot 并设 `published=1`；paused 源直接将现有 sleep snapshot 设 `published=1` 而不唤醒。
   - `rollback`：基于目标 checkpoint 克隆启动并激活新 VM，原子切换 `sandboxes.vm_id` 与 lease，旧 VM 标 `deleting` 回收。
-  - `fork`：接受 running/paused sandbox 或 checkpoint，支持 1–32 分支。running 源先捕获一次共享内部快照；逐分支分配资源并启动激活（默认继承 source policy，不继承 env，通过 Control 门户重置身份与 env）。若中途失败，已创建的分支标 `deleting` 回收并返回错误。
+  - `fork`：接受 running/paused sandbox 或 checkpoint，支持 1–32 分支。running 源先捕获一次共享内部快照；先在单事务原子预留整批租户配额、宿主容量与资源行，再在节点级有界并发信号量下并发克隆启动与激活各分支（默认继承 source policy，不继承 env，通过 Control 门户重置身份与 env），全部就绪后在单事务原子切换至 `running`。任一分支失败立即取消其余分支，等待在途分支退出后统一撤销绑定、标 `deleting` 并清理回收。
 - **Release**：撤销连接与代理，将 sandbox 标 `terminated`、关联 VM 标 `deleting`，同步或由 Reconciler 清理物理资源。
 
 ## 配额与容量

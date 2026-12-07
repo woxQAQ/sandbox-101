@@ -2,9 +2,7 @@ module github.com/woxQAQ/silo
 
 go 1.26.5
 
-ignore (
-	./third_party
-)
+ignore ./third_party
 
 require (
 	github.com/erofs/go-erofs v0.3.3-0.20261101155608-4c135619312a
@@ -19,6 +17,7 @@ require (
 	github.com/things-go/go-socks5 v0.1.4
 	github.com/vishvananda/netlink v1.3.1
 	github.com/vishvananda/netns v0.0.5
+	golang.org/x/sync v0.25.0
 	golang.org/x/sys v0.50.0
 	modernc.org/sqlite v1.62.0
 )
@@ -63,7 +62,6 @@ require (
 	golang.org/x/arch v0.22.0 // indirect
 	golang.org/x/crypto v0.58.0 // indirect
 	golang.org/x/net v0.62.0 // indirect
-	golang.org/x/sync v0.25.0 // indirect
 	golang.org/x/text v0.44.0 // indirect
 	google.golang.org/protobuf v1.36.12 // indirect
 	modernc.org/libc v1.80.2 // indirect

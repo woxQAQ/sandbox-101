@@ -285,11 +285,27 @@
 - **测试与验证**：
   - [internal/store/credential/store_linux_test.go](internal/store/credential/store_linux_test.go)、[internal/store/backup_linux_test.go](internal/store/backup_linux_test.go)、[internal/dataplane/preview_keys_test.go](internal/dataplane/preview_keys_test.go)、[test/component/api_data_test.go](test/component/api_data_test.go) 与 [cmd/silo/config_test.go](cmd/silo/config_test.go) 覆盖通用私有文件原语安全边界、离线备份排除、双密钥生成/轮换/吊销及 daemon 重启接管后 Preview URL 连续性。
 
+### 2.6 批量 `Fork`（1–32 分支）并发启动与激活（已完成）
+
+- **节点级有界并发 + `errgroup` Fail-Fast 取消 + 等待退出再回滚**：
+  - [internal/sandbox/service.go](internal/sandbox/service.go) 与 [internal/application/app.go](internal/application/app.go) 新增 `Options.ForkConcurrency`（未显式设置时按宿主机 CPU 自适应 `clamp(NumCPU*2/3, 4, 32)`，上限 `32`）并在 `sandbox.Service` 维护节点级共享信号量 `forkSem`，避免多租户并发 `Fork` 压垮宿主机 CPU/IO。
+  - [internal/sandbox/fork.go](internal/sandbox/fork.go) 将分支启动与激活拆分为 `startForkBranches`（`errgroup.WithContext` 配合 `forkSem` 并发执行 `startClonedVM` → `activateVM`，首个失败立即取消派生 context 并阻塞等待全部在途 worker 退出）、`commitForkBranches`（全部成功后在单个 `WriteTx` 原子提交所有分支的 `UpdateVMRunning` + `UpdateSandboxRunning`，消除 64 次写事务竞争与中间态 `running` 暴露）与 `rollbackForkBranches`（单事务批量标记 `terminated`/`deleting` 后有界并发清理 VM，并兜底清理 `direct` 策略与 egress 绑定）。
+- **宿主网络层并发加固**：
+  - [internal/host/net/netns_linux.go](internal/host/net/netns_linux.go) 为 `ensureNetNSRunDir()` 加锁，避免首次并发建 netns 叠加重复 `/run/netns` bind mount；
+  - [internal/host/net/nft_linux.go](internal/host/net/nft_linux.go) 为 `hostAdmissionSetElem()` 加锁，序列化并发 `direct` 激活对宿主机共享表 `inet sandbox_engine` 的集合变更。
+- **文档与测试**：
+  - 同步更新 [docs/sandbox-architecture.md](docs/sandbox-architecture.md)。
+  - [test/component/sandbox_lifecycle_test.go](test/component/sandbox_lifecycle_test.go) 修复既有失败用例的并发计数竞争，并新增跨请求节点级并发上限、批量原子可见性，以及失败即时取消、等待在途 worker 退出和 `direct` 策略/egress 绑定零泄漏回滚用例。
+
 ### 验证记录
 
+- `nix build .#silo --no-link`：通过（`vendorHash` 未变化）。
 - `just lint`（`golangci-lint run ./...`）：通过，0 issues。
 - `go vet ./...`：通过。
 - `just test-native`（`nix develop` + `TMPDIR=/tmp SANDBOX_REQUIRE_EROFS_TESTS=1 go test -race ./... -count=1 -timeout=5m`）：全部通过，无 SKIP。
+- `go test -race ./test/component -run "TestFork" -count=5`：5 轮全通过。
+- `just kernel-host-policy`：真实 Linux 命名空间 `TestHostPolicyRootlessNetwork` 与 `TestHostPolicyRootlessCgroup` 全部通过。
 - `just integration`：真实 Rust `unix_fixture` + `bin/silo` / `bin/siloctl` 黑盒测试全部通过。
-- 实机 `bin/silo` CLI 闭环（`--init` 自动落盘 `credentials/preview/keys.json` → 两次 `--mode rotate-preview-key`）：通过（`previous_key_retained: true`，目录与文件权限保持 `0700`/`0600`）。
-- 未重跑（未改动 Rust/kernel 路径，见历史记录）：`cargo test`、`just kernel-capture-isolation`、`just kernel-host-policy`；未运行（BLOCKED）：`just e2e-guest-image` 与 `just e2e-runtime`（缺少实机 KVM 验收材料目录）。
+- `just e2e-guest-image`（私有 24 GiB `tmpfs`、`TMPDIR=/tmp/silo-gi`、Cloud Hypervisor `a02b114bd` + Linux `6.18.56` + 新建 `build/guest` 与 `build/guest-rootfs`）：`TestGuestOCIFileViewAndCOW` 全部通过（16.95s：`layered-erofs-v1` 7.97s、`merged-oci-erofs-v1` 7.52s），无 SKIP。
+- `just e2e-runtime`（`TMPDIR=/tmp`、`SANDBOX_RUNTIME_IO_MAX="259:0 rbps=268435456 wbps=134217728 riops=20000 wiops=10000"`、直接由 `image/Dockerfile` 导出的 11 层含双空层 OCI layout）：`TestSiloRuntimeSuite` 全部通过（131.32s：`adoption` 12.32s、`lifecycle` 33.24s、`provisioning` 16.84s、`network-direct` 39.83s、`network-proxy` 3.98s，512 MiB RAM / 640 MiB VMM cgroup 限制、0 swap），无 SKIP。
+- 未重跑（未改动 Rust/跨 UID 捕获路径，见历史记录）：`cargo test`、`just kernel-capture-isolation`。
