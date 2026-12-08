@@ -51,7 +51,7 @@ flowchart LR
 | `image/` | Guest 启动载体（`boot/`）、systemd OCI 镜像（`Dockerfile`）与内核配置基线（`kernel.config`） |
 | `protocol/`、`sdk/`、`types/` | Guest wire 编解码、Go HTTP/UDS/RPC 客户端及共享 DTO/错误载荷 |
 | `test/` | 进程内组件测试、跨进程集成测试与 KVM E2E 套件 |
-| `tools/` | 独立的 `tools/go.mod`，固定 `loong`、`structfmt` 与 `sqlc` |
+| `tools/` | 独立的 `tools/go.mod`，固定 `funclen`、`loong`、`structfmt` 与 `sqlc` |
 | `deploy/host/`、`nix/` | Linux 宿主部署 unit/模板与可选 Nix flake/devShell/NixOS 模块 |
 
 ## 构建与本地验证
@@ -68,6 +68,7 @@ just integration           # 跨进程 Go relay <-> Rust unix_fixture 及黑盒 
 # 格式化、静态检查与 SQL 代码生成（生成的 sqlc 绑定已提交）
 just fmt                   # 运行 structfmt、golangci-lint fmt 与 cargo fmt
 just check-loong           # 运行固定的 go-tools loong（检查超长条件与过多参数）
+just check-funclen         # 运行固定的 go-tools funclen（检查超长函数与方法）
 just generate-sql          # 基于 internal/migration 与 sqlc.yaml 重新生成 sqlc 绑定
 just check-sql             # 校验已提交的 dbgen 绑定与 sqlc.yaml 一致
 

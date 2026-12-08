@@ -4,6 +4,7 @@ go 1.26.5
 
 tool (
 	github.com/sqlc-dev/sqlc/cmd/sqlc
+	github.com/woxQAQ/go-tools/cmd/funclen
 	github.com/woxQAQ/go-tools/cmd/loong
 	github.com/woxQAQ/go-tools/cmd/structfmt
 )
@@ -39,7 +40,7 @@ require (
 	github.com/tetratelabs/wazero v1.11.0 // indirect
 	github.com/wasilibs/go-pgquery v0.0.0-20250409022910-10ac41983c07 // indirect
 	github.com/wasilibs/wazero-helpers v0.0.0-20240620070341-3dff1577cd52 // indirect
-	github.com/woxQAQ/go-tools v0.0.0-20261130141657-6b40bb7ad14f // indirect
+	github.com/woxQAQ/go-tools v0.0.0-20261208190430-f9f6427a9547 // indirect
 	go.uber.org/atomic v1.11.0 // indirect
 	go.uber.org/multierr v1.11.0 // indirect
 	go.uber.org/zap v1.27.0 // indirect

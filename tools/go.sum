@@ -95,8 +95,8 @@ github.com/wasilibs/go-pgquery v0.0.0-20250409022910-10ac41983c07 h1:mJdDDPblDfP
 github.com/wasilibs/go-pgquery v0.0.0-20250409022910-10ac41983c07/go.mod h1:Ak17IJ037caFp4jpCw/iQQ7/W74Sqpb1YuKJU6HTKfM=
 github.com/wasilibs/wazero-helpers v0.0.0-20240620070341-3dff1577cd52 h1:OvLBa8SqJnZ6P+mjlzc2K7PM22rRUPE1x32G9DTPrC4=
 github.com/wasilibs/wazero-helpers v0.0.0-20240620070341-3dff1577cd52/go.mod h1:jMeV4Vpbi8osrE/pKUxRZkVaA0EX7NZN0A9/oRzgpgY=
-github.com/woxQAQ/go-tools v0.0.0-20261130141657-6b40bb7ad14f h1:qrUerXdRa+oOQpZyHJvaqTnLoGQsVjX1fHWGuVbohKY=
-github.com/woxQAQ/go-tools v0.0.0-20261130141657-6b40bb7ad14f/go.mod h1:41SHRc76NdcrYyQCt8A8BjKCt/4DYyDrR9JUgnp5qSw=
+github.com/woxQAQ/go-tools v0.0.0-20261208190430-f9f6427a9547 h1:FaglifFD+k7e7HQX0jwlhe++TsARmf+uINIzgrL+CuA=
+github.com/woxQAQ/go-tools v0.0.0-20261208190430-f9f6427a9547/go.mod h1:GZAtj3LZOjjBChUKHfN+mM7IpSsGylodQVqQyyjRR1c=
 go.opentelemetry.io/auto/sdk v1.2.1 h1:jXsnJ4Lmnqd11kwkBV2LgLoFMZKizbCi5fNZ/ipaZ64=
 go.opentelemetry.io/auto/sdk v1.2.1/go.mod h1:KRTj+aOaElaLi+wW1kO/DZRXwkF4C5xPbEe3ZiIhN7Y=
 go.opentelemetry.io/otel v1.39.0 h1:8yPrr/S0ND9QEfTfdP9V+SiwT4E0G7Y5MO7p85nis48=

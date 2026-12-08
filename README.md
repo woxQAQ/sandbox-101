@@ -51,7 +51,7 @@ The repository contains one root Go module (`github.com/woxQAQ/silo`), an isolat
 | `image/` | Guest boot carrier (`boot/`), systemd OCI image (`Dockerfile`), and kernel baseline (`kernel.config`) |
 | `protocol/`, `sdk/`, `types/` | Guest wire codec, Go HTTP/UDS/RPC clients, and shared wire DTOs/errors |
 | `test/` | In-process component specs, cross-process integration tests, and KVM E2E suites |
-| `tools/` | Isolated `tools/go.mod` pinning `loong`, `structfmt`, and `sqlc` |
+| `tools/` | Isolated `tools/go.mod` pinning `funclen`, `loong`, `structfmt`, and `sqlc` |
 | `deploy/host/`, `nix/` | Linux host deployment units/templates and optional Nix flake/devShell/NixOS module |
 
 ## Build and local verification
@@ -68,6 +68,7 @@ just integration           # Cross-process Go relay <-> Rust unix_fixture + blac
 # Formatting, static checks & SQL codegen (generated sqlc bindings are checked in)
 just fmt                   # Format with structfmt, golangci-lint fmt, and cargo fmt
 just check-loong           # Run pinned go-tools loong (long conditions & param lists)
+just check-funclen         # Run pinned go-tools funclen (long functions & methods)
 just generate-sql          # Regenerate sqlc bindings from internal/migration + sqlc.yaml
 just check-sql             # Verify checked-in dbgen bindings match sqlc.yaml
 

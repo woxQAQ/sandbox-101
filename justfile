@@ -58,6 +58,10 @@ fmt:
 check-loong *args:
     go tool -modfile=tools/go.mod loong -ignore dbgen {{args}} {{go_roots}}
 
+# Report Go functions and methods exceeding the line limit (excludes dbgen and third_party).
+check-funclen *args:
+    go tool -modfile=tools/go.mod funclen -ignore dbgen {{args}} {{go_roots}}
+
 # Regenerate sqlc bindings from root sqlc.yaml.
 generate-sql:
     go tool -modfile=tools/go.mod sqlc generate -f '{{root}}/sqlc.yaml'
