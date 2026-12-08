@@ -479,7 +479,9 @@ func (s *Service) executeQuarantinePurge(
 			}
 		}
 		if sleepSnap != nil {
-			_, _ = txQ.MarkSnapshotDeleting(ctx, sleepSnap.ID)
+			if _, err := txQ.MarkSnapshotDeleting(ctx, sleepSnap.ID); err != nil {
+				return err
+			}
 		}
 		return nil
 	}); err != nil {

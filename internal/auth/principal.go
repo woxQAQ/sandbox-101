@@ -25,6 +25,12 @@ type Principal struct {
 	Root      bool
 }
 
+// Global reports whether the principal has node-wide administrative scope
+// rather than being restricted to a single tenant or sandbox.
+func (p Principal) Global() bool {
+	return p.Root && p.SandboxID == "" && (p.TenantID == "" || p.TenantID == "root" || p.TenantID == "node-admin")
+}
+
 // Visible reports whether the tenant and sandbox fall within the principal's
 // scope. Data access also requires lease, settings, and resource checks.
 func (p Principal) Visible(tenant, sandbox string) bool {

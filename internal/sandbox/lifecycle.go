@@ -253,7 +253,9 @@ func (s *Service) resumeLocked(ctx context.Context, principal auth.Principal, sa
 			return err
 		}
 		if snap.Published == 0 {
-			_, _ = q.MarkSnapshotDeleting(ctx, snap.ID)
+			if _, err := q.MarkSnapshotDeleting(ctx, snap.ID); err != nil {
+				return err
+			}
 		}
 		return nil
 	}); err != nil {
@@ -597,10 +599,14 @@ func (s *Service) Rollback(ctx context.Context, principal auth.Principal, key st
 				return err
 			}
 			if oldVM != nil {
-				_, _ = q.MarkVMDeleting(ctx, oldVM.ID)
+				if _, err := q.MarkVMDeleting(ctx, oldVM.ID); err != nil {
+					return err
+				}
 			}
 			if oldSleepSnap != nil {
-				_, _ = q.MarkSnapshotDeleting(ctx, oldSleepSnap.ID)
+				if _, err := q.MarkSnapshotDeleting(ctx, oldSleepSnap.ID); err != nil {
+					return err
+				}
 			}
 			return nil
 		}); err != nil {
@@ -719,10 +725,14 @@ func (s *Service) releaseLocked(ctx context.Context, params releaseParams) (type
 			return err
 		}
 		if vm != nil {
-			_, _ = q.MarkVMDeleting(ctx, vm.ID)
+			if _, err := q.MarkVMDeleting(ctx, vm.ID); err != nil {
+				return err
+			}
 		}
 		if sleepSnap != nil {
-			_, _ = q.MarkSnapshotDeleting(ctx, sleepSnap.ID)
+			if _, err := q.MarkSnapshotDeleting(ctx, sleepSnap.ID); err != nil {
+				return err
+			}
 		}
 		return nil
 	}); err != nil {

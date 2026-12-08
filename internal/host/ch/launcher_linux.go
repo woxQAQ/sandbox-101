@@ -54,13 +54,17 @@ func InternalLaunch(specPath string) error {
 	if err != nil {
 		return err
 	}
+	currentBootID, err := bootID()
+	if err != nil {
+		return err
+	}
 	if err = fsutil.WriteJSON(
 		filepath.Join(s.Resource.RunDir, "process.json"),
 		processReceipt{
 			Instance:  s.Resource.Instance,
 			PID:       pid,
 			StartTime: start,
-			BootID:    bootID(),
+			BootID:    currentBootID,
 		},
 	); err != nil {
 		return err

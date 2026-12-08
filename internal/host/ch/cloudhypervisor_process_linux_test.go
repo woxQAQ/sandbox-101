@@ -81,13 +81,17 @@ func TestProcessPIDReuseChecksOwnCgroupScope(t *testing.T) {
 		RunDir:   runDir,
 	}
 
+	currentBootID, err := bootID()
+	if err != nil {
+		t.Fatal(err)
+	}
 	// Simulate an exited VMM whose PID was reused by the current test process
 	// (guaranteed alive with a different start_time than 1).
 	if err := fsutil.WriteJSON(filepath.Join(runDir, "process.json"), processReceipt{
 		Instance:  resource.Instance,
 		PID:       os.Getpid(),
 		StartTime: 1,
-		BootID:    bootID(),
+		BootID:    currentBootID,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -287,5 +291,36 @@ func TestKillScopedPIDHandlesProcessExitAfterPidfdOpen(t *testing.T) {
 	}
 	if err := unix.Kill(alive.Process.Pid, 0); err != nil {
 		t.Fatalf("expected live process to remain untouched after fail-closed error, kill(0) = %v", err)
+	}
+}
+
+func TestProcessFailsClosedWhenBootIDUnreadable(t *testing.T) {
+	runDir := t.TempDir()
+	backend := NewCloudHypervisor(CloudHypervisorOptions{
+		CgroupRoot: t.TempDir(),
+	})
+	resource := hosttypes.Resource{
+		VMID:     "vm-bootid",
+		Instance: "run-a",
+		RunDir:   runDir,
+	}
+	if err := fsutil.WriteJSON(filepath.Join(runDir, "process.json"), processReceipt{
+		Instance:  resource.Instance,
+		PID:       os.Getpid(),
+		StartTime: 1,
+		BootID:    "some-boot-id",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	orig := bootIDPath
+	bootIDPath = filepath.Join(t.TempDir(), "missing-boot-id")
+	t.Cleanup(func() {
+		bootIDPath = orig
+	})
+
+	_, alive, err := backend.process(resource)
+	if !errs.IsUncertain(err) || alive {
+		t.Fatalf("process with unreadable boot_id = alive=%v err=%v, want alive=false StatusUncertain", alive, err)
 	}
 }

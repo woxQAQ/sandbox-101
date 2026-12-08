@@ -100,6 +100,27 @@ func TestAuthenticatorPropagatesBackendErrorsWithoutFallback(t *testing.T) {
 	})
 }
 
+func TestPrincipalGlobal(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		p    auth.Principal
+		want bool
+	}{
+		{name: "root-empty-tenant", p: auth.Principal{Root: true}, want: true},
+		{name: "root-tenant-root", p: auth.Principal{Root: true, TenantID: "root"}, want: true},
+		{name: "root-node-admin", p: auth.Principal{Root: true, TenantID: "node-admin"}, want: true},
+		{name: "root-scoped-tenant", p: auth.Principal{Root: true, TenantID: "tenant-a"}, want: false},
+		{name: "root-scoped-sandbox", p: auth.Principal{Root: true, TenantID: "root", SandboxID: "sb-1"}, want: false},
+		{name: "non-root", p: auth.Principal{TenantID: "root"}, want: false},
+	}
+	for _, tc := range cases {
+		if got := tc.p.Global(); got != tc.want {
+			t.Fatalf("%s: Global() = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
 type tenantReaderStub struct {
 	byDigest map[string]string
 	err      error

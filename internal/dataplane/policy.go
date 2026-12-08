@@ -30,8 +30,12 @@ func (p *Plane) verifyDirectNetwork(ctx context.Context, vm sandbox.VMRecord, re
 
 func (p *Plane) rejectNetwork(view types.Sandbox, configRev int64, cause error) error {
 	// Schedule background rebind without holding the caller's lifecycle lock.
+	if !p.lifetime.Begin() {
+		return cause
+	}
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer p.lifetime.End()
+		ctx, cancel := context.WithTimeout(p.ctx, 10*time.Second)
 		defer cancel()
 		if _, err := p.sandbox.Rebind(ctx, auth.Principal{
 			TenantID: view.TenantID,

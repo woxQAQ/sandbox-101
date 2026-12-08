@@ -44,9 +44,18 @@ func procStart(pid int) (uint64, byte, error) {
 	return start, f[0][0], err
 }
 
-func bootID() string {
-	b, _ := os.ReadFile("/proc/sys/kernel/random/boot_id")
-	return strings.TrimSpace(string(b))
+var bootIDPath = "/proc/sys/kernel/random/boot_id"
+
+func bootID() (string, error) {
+	b, err := os.ReadFile(bootIDPath)
+	if err != nil {
+		return "", err
+	}
+	id := strings.TrimSpace(string(b))
+	if id == "" {
+		return "", errors.New("empty kernel boot_id")
+	}
+	return id, nil
 }
 
 func (b *CloudHypervisor) scope(r hosttypes.Resource) string {
@@ -88,7 +97,14 @@ func (b *CloudHypervisor) process(r hosttypes.Resource) (processReceipt, bool, e
 			slog.String("got_instance", p.Instance),
 		)
 	}
-	if p.BootID != bootID() {
+	currentBootID, err := bootID()
+	if err != nil {
+		return p, false, errs.Uncertain(err, "ch.process.read_boot_id",
+			slog.String("vm", r.VMID),
+			slog.String("instance", r.Instance),
+		)
+	}
+	if p.BootID != currentBootID {
 		return p, false, nil
 	}
 	start, state, err := procStart(p.PID)

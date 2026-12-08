@@ -121,6 +121,9 @@ func (c *Collector) Collect(ctx context.Context, principal auth.Principal, opts 
 	if err != nil {
 		return report, err
 	}
+	if imgResult.Blocked {
+		report.Blocked = true
+	}
 	report.Candidates = append(report.Candidates, imgResult.Candidates...)
 	report.Collected = append(report.Collected, imgResult.Collected...)
 	report.Deferred = append(report.Deferred, imgResult.Deferred...)

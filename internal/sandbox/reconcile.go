@@ -46,12 +46,16 @@ func (s *Service) ReconcileStartup(ctx context.Context) error {
 			return err
 		}
 		for _, sb := range provSandboxes {
-			_, _ = q.MarkSandboxTerminated(ctx, dbgen.MarkSandboxTerminatedParams{
+			if _, err := q.MarkSandboxTerminated(ctx, dbgen.MarkSandboxTerminatedParams{
 				LastError: "interrupted during provisioning",
 				ID:        sb.ID,
-			})
+			}); err != nil {
+				return err
+			}
 			if sb.VmID != "" {
-				_, _ = q.MarkVMDeleting(ctx, sb.VmID)
+				if _, err := q.MarkVMDeleting(ctx, sb.VmID); err != nil {
+					return err
+				}
 			}
 		}
 		creatingVMs, err := q.ListVMsByState(ctx, "creating")
@@ -59,7 +63,9 @@ func (s *Service) ReconcileStartup(ctx context.Context) error {
 			return err
 		}
 		for _, vm := range creatingVMs {
-			_, _ = q.MarkVMDeleting(ctx, vm.ID)
+			if _, err := q.MarkVMDeleting(ctx, vm.ID); err != nil {
+				return err
+			}
 		}
 		allSnaps, err := q.ListAllSnapshots(ctx)
 		if err != nil {
@@ -67,7 +73,9 @@ func (s *Service) ReconcileStartup(ctx context.Context) error {
 		}
 		for _, snap := range allSnaps {
 			if snap.State == "capturing" {
-				_, _ = q.MarkSnapshotDeleting(ctx, snap.ID)
+				if _, err := q.MarkSnapshotDeleting(ctx, snap.ID); err != nil {
+					return err
+				}
 			}
 		}
 		return nil

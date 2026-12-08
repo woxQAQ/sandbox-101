@@ -47,7 +47,7 @@ func (c *Catalog) List(ctx context.Context, principal auth.Principal) ([]types.S
 	q := dbgen.New(c.db)
 	var rows []dbgen.Sandbox
 	var err error
-	if principal.Root && (principal.TenantID == "" || principal.TenantID == "root") {
+	if principal.Global() {
 		rows, err = q.ListSandboxes(ctx)
 	} else {
 		rows, err = q.ListTenantSandboxes(ctx, principal.TenantID)
@@ -88,7 +88,7 @@ func (c *Catalog) Checkpoints(ctx context.Context, principal auth.Principal) ([]
 	q := dbgen.New(c.db)
 	var rows []dbgen.Snapshot
 	var err error
-	if principal.Root && (principal.TenantID == "" || principal.TenantID == "root") {
+	if principal.Global() {
 		rows, err = q.ListPublishedSnapshots(ctx)
 	} else {
 		rows, err = q.ListTenantPublishedSnapshots(ctx, principal.TenantID)
@@ -317,7 +317,7 @@ func authorizeSandbox(principal auth.Principal, sandboxID, ownerTenantID string)
 		}
 		return nil
 	}
-	if principal.Root && (principal.TenantID == "" || principal.TenantID == "root" || principal.TenantID == ownerTenantID) {
+	if principal.Global() || (principal.Root && principal.TenantID == ownerTenantID) {
 		return nil
 	}
 	if principal.TenantID != ownerTenantID {

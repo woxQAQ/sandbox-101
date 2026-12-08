@@ -290,6 +290,7 @@ func (s *Service) ReconcileStartup(ctx context.Context) error {
 
 // CollectResult summarizes candidates, collected, and deferred image GC items.
 type CollectResult struct {
+	Blocked    bool
 	Candidates []types.GCItem
 	Collected  []types.GCItem
 	Deferred   []types.GCItem
@@ -358,7 +359,16 @@ func (s *Service) Collect(ctx context.Context, dryRun bool, activeDigests map[st
 	for _, img := range readyImages {
 		var m erofs.ImageManifest
 		if err := json.Unmarshal(img.Manifest, &m); err != nil {
-			continue
+			// Fail closed: if a ready image's manifest cannot be decoded, skip
+			// layer-cache deletion on this sweep rather than deleting live layers.
+			slog.Warn("silo skipping layer-cache GC due to corrupt ready image manifest", "image", img.Digest, errs.LogAttr(err))
+			out.Blocked = true
+			out.Deferred = append(out.Deferred, types.GCItem{
+				Kind:   "image_cache",
+				ID:     img.Digest,
+				Reason: "ready image manifest could not be decoded",
+			})
+			return out, nil
 		}
 		for _, diffID := range m.DiffIDs {
 			referencedCaches[m.Builder+"\x00"+diffID] = true
@@ -367,16 +377,34 @@ func (s *Service) Collect(ctx context.Context, dryRun bool, activeDigests map[st
 	for _, digest := range deferredDigests {
 		dir, dirErr := Directory(s.directory, digest)
 		if dirErr != nil {
+			out.Blocked = true
+			out.Deferred = append(out.Deferred, types.GCItem{
+				Kind:   "image_cache",
+				ID:     digest,
+				Reason: "deferred active image directory could not be resolved",
+			})
 			return out, nil
 		}
 		raw, readErr := os.ReadFile(filepath.Join(dir, "image.json"))
 		if readErr != nil {
 			// Fail closed: if a deferred active image's manifest cannot be read,
 			// skip layer-cache deletion on this sweep rather than removing live layers.
+			out.Blocked = true
+			out.Deferred = append(out.Deferred, types.GCItem{
+				Kind:   "image_cache",
+				ID:     digest,
+				Reason: "deferred active image manifest could not be read",
+			})
 			return out, nil
 		}
 		var m erofs.ImageManifest
 		if err := json.Unmarshal(raw, &m); err != nil {
+			out.Blocked = true
+			out.Deferred = append(out.Deferred, types.GCItem{
+				Kind:   "image_cache",
+				ID:     digest,
+				Reason: "deferred active image manifest could not be decoded",
+			})
 			return out, nil
 		}
 		for _, diffID := range m.DiffIDs {

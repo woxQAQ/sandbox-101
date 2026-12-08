@@ -135,8 +135,12 @@ func (b *CloudHypervisor) checkCgroup() (string, error) {
 		return "", fmt.Errorf("delegated cgroup v2 root required: %v", err)
 	}
 	active := strings.TrimSpace(string(controllers))
+	enabled := make(map[string]struct{})
+	for _, token := range strings.Fields(active) {
+		enabled[token] = struct{}{}
+	}
 	for _, need := range []string{"cpu", "memory", "io", "pids"} {
-		if !strings.Contains(active, need) {
+		if _, ok := enabled[need]; !ok {
 			return "", fmt.Errorf("cgroup controller %s not enabled", need)
 		}
 	}

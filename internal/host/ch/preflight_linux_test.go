@@ -63,4 +63,12 @@ func TestPreflightReportsItemizedCgroupAndHypervisorFailures(t *testing.T) {
 	if _, err := backend.checkCgroup(); err == nil || !strings.Contains(err.Error(), "controller io") {
 		t.Fatalf("expected missing io controller error, got %v", err)
 	}
+
+	// cpuset must not satisfy the required cpu controller via substring match.
+	if err := os.WriteFile(filepath.Join(cgRoot, "cgroup.subtree_control"), []byte("cpuset memory io pids\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := backend.checkCgroup(); err == nil || !strings.Contains(err.Error(), "controller cpu") {
+		t.Fatalf("expected missing cpu controller error when only cpuset is enabled, got %v", err)
+	}
 }
