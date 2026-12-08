@@ -8,6 +8,9 @@ import (
 	"path/filepath"
 	"strconv"
 	"testing"
+	"time"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/woxQAQ/silo/internal/errs"
 	"github.com/woxQAQ/silo/internal/fsutil"
@@ -161,8 +164,10 @@ func TestQuarantineInspectAndPurgeCgroupSafety(t *testing.T) {
 		t.Fatalf("expected empty scope removed, stat err = %v", err)
 	}
 
-	// Populated scope with a real subprocess: force=false must refuse with ErrConflict,
-	// while force=true kills the process and cleans up once the scope drains.
+	// Populated scope with a real subprocess NOT belonging to ownScope in /proc/<pid>/cgroup:
+	// - force=false must refuse with ErrConflict;
+	// - force=true without cgroup.kill must fail closed with StatusUncertain rather than
+	//   sending SIGKILL to a PID whose /proc/<pid>/cgroup does not match ownScope (PID-reuse guard).
 	if err := os.Mkdir(ownScope, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -170,40 +175,117 @@ func TestQuarantineInspectAndPurgeCgroupSafety(t *testing.T) {
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	procsPath := filepath.Join(ownScope, "cgroup.procs")
-	if err := os.WriteFile(procsPath, []byte(strconv.Itoa(cmd.Process.Pid)+"\n"), 0o600); err != nil {
+	t.Cleanup(func() {
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
+	})
+	procsPath := filepath.Join(ownScope, "cgroup.procs")
+	if err := os.WriteFile(procsPath, []byte(strconv.Itoa(cmd.Process.Pid)+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
 	liveObs := backend.InspectQuarantine(context.Background(), resource)
 	if !liveObs.ProcessAlive || len(liveObs.LivePIDs) != 1 || liveObs.LivePIDs[0] != cmd.Process.Pid {
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
 		t.Fatalf("InspectQuarantine(live scope) = %+v, want pid %d", liveObs, cmd.Process.Pid)
 	}
 	if err := backend.PurgeQuarantine(context.Background(), resource, false); !errors.Is(err, hosttypes.ErrConflict) {
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
 		t.Fatalf("PurgeQuarantine(live scope, force=false) = %v, want hosttypes.ErrConflict", err)
 	}
+	if err := backend.PurgeQuarantine(context.Background(), resource, true); !errs.IsUncertain(err) {
+		t.Fatalf("PurgeQuarantine(mismatched cgroup pid, force=true) = %v, want StatusUncertain", err)
+	}
+	// Process must still be alive because killScope refused to signal an out-of-scope PID.
+	if err := unix.Kill(cmd.Process.Pid, 0); err != nil {
+		t.Fatalf("expected out-of-scope process to remain alive after refused killScope, kill(0) = %v", err)
+	}
 
-	// Simulate kernel cgroupfs behavior: remove cgroup.procs once the killed process exits.
-	reaped := make(chan error, 1)
+	// Simulate kernel cgroup.kill: once cgroup.kill is exposed and the scope drains,
+	// PurgeQuarantine(force=true) writes "1" and removes the empty scope directory.
+	killPath := filepath.Join(ownScope, "cgroup.kill")
+	if err := os.WriteFile(killPath, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	drained := make(chan error, 1)
 	go func() {
-		err := cmd.Wait()
-		_ = os.Remove(procsPath)
-		reaped <- err
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			body, err := os.ReadFile(killPath)
+			if err == nil && string(body) == "1" {
+				_ = cmd.Process.Kill()
+				_ = cmd.Wait()
+				_ = os.Remove(procsPath)
+				_ = os.Remove(killPath)
+				drained <- nil
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		drained <- errors.New("timed out waiting for cgroup.kill write")
 	}()
 	if err := backend.PurgeQuarantine(context.Background(), resource, true); err != nil {
-		_ = cmd.Process.Kill()
-		t.Fatalf("PurgeQuarantine(live scope, force=true) = %v", err)
+		t.Fatalf("PurgeQuarantine(cgroup.kill, force=true) = %v", err)
 	}
-	if waitErr := <-reaped; waitErr == nil {
-		t.Fatalf("expected sleep process to be terminated by SIGKILL, exited cleanly")
+	if err := <-drained; err != nil {
+		t.Fatalf("cgroup.kill simulation failed: %v", err)
 	}
 	if _, err := os.Stat(ownScope); !os.IsNotExist(err) {
 		t.Fatalf("expected drained scope removed after force purge, stat err = %v", err)
+	}
+}
+
+func TestProcCgroupMatchesScope(t *testing.T) {
+	t.Parallel()
+	if !procCgroupMatchesScope("0::/user.slice/silo/vm-1-run-a\n", "vm-1-run-a") {
+		t.Fatal("expected exact scope suffix match")
+	}
+	if procCgroupMatchesScope("0::/user.slice/silo/vm-1-run-ab\n", "vm-1-run-a") {
+		t.Fatal("unexpected prefix match on different scope name")
+	}
+	if procCgroupMatchesScope("0::/user.slice/silo/other\n", "vm-1-run-a") {
+		t.Fatal("unexpected match on unrelated scope")
+	}
+}
+
+func TestKillScopedPIDHandlesProcessExitAfterPidfdOpen(t *testing.T) {
+	t.Parallel()
+	scopePath := filepath.Join(t.TempDir(), "vm-exit-run-a")
+
+	// Process exits and is reaped between PidfdOpen and reading /proc/<pid>/cgroup:
+	// PidfdSendSignal(fd, 0) returns ESRCH, so killScopedPIDWith treats it as exited.
+	exiting := exec.Command("sleep", "60")
+	if err := exiting.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = exiting.Process.Kill()
+		_ = exiting.Wait()
+	})
+	err := killScopedPIDWith(exiting.Process.Pid, scopePath, func(int) ([]byte, error) {
+		_ = exiting.Process.Kill()
+		_ = exiting.Wait()
+		return nil, os.ErrNotExist
+	})
+	if err != nil {
+		t.Fatalf("killScopedPIDWith on exited process = %v, want nil", err)
+	}
+
+	// Process is still alive when /proc/<pid>/cgroup returns ENOENT:
+	// must fail closed with StatusUncertain and leave the process untouched.
+	alive := exec.Command("sleep", "60")
+	if err := alive.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = alive.Process.Kill()
+		_ = alive.Wait()
+	})
+	err = killScopedPIDWith(alive.Process.Pid, scopePath, func(int) ([]byte, error) {
+		return nil, os.ErrNotExist
+	})
+	if !errs.IsUncertain(err) {
+		t.Fatalf("killScopedPIDWith on live process with missing proc cgroup = %v, want StatusUncertain", err)
+	}
+	if err := unix.Kill(alive.Process.Pid, 0); err != nil {
+		t.Fatalf("expected live process to remain untouched after fail-closed error, kill(0) = %v", err)
 	}
 }

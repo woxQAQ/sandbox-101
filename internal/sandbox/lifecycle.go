@@ -700,12 +700,7 @@ func (s *Service) releaseLocked(ctx context.Context, params releaseParams) (type
 			vm = &loaded
 		}
 	}
-	var sleepSnap *dbgen.Snapshot
-	if row.SnapshotID != "" {
-		if loaded, snapErr := dbgen.New(s.database).GetSnapshot(ctx, row.SnapshotID); snapErr == nil && loaded.Published == 0 {
-			sleepSnap = &loaded
-		}
-	}
+	sleepSnap := s.loadUnpublishedSleepSnapshot(ctx, dbgen.New(s.database), row.SnapshotID)
 
 	guard.MarkMutated()
 	if s.connections != nil {

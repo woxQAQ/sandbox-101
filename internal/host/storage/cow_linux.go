@@ -286,10 +286,10 @@ func VerifyCOWFileMappings(maps io.Reader, backing COWBacking) error {
 // /proc/<pid>/map_files/<start>-<end> to rule out cross-subvolume inode
 // collisions on filesystems such as Btrfs.
 func VerifyCOWProcessMappings(pid int, backing COWBacking) error {
-	procBase := "/proc/self"
-	if pid > 0 {
-		procBase = fmt.Sprintf("/proc/%d", pid)
+	if pid <= 0 {
+		return errors.New("invalid process id for COW mapping verification")
 	}
+	procBase := fmt.Sprintf("/proc/%d", pid)
 	maps, err := os.Open(filepath.Join(procBase, "maps"))
 	if err != nil {
 		return err
@@ -300,19 +300,33 @@ func VerifyCOWProcessMappings(pid int, backing COWBacking) error {
 	var matchMapFile func(string) (bool, error)
 	if backing.HasMapFileIdentity {
 		mapFilesDir := filepath.Join(procBase, "map_files")
-		matchMapFile = func(name string) (bool, error) {
+		matchMapFile = newMapFileMatcher(pid, backing, func(name string) (unix.Stat_t, error) {
 			var mf unix.Stat_t
 			err := unix.Stat(filepath.Join(mapFilesDir, name), &mf)
-			if errors.Is(err, unix.EPERM) || errors.Is(err, unix.EACCES) {
-				return true, nil
-			}
-			if err != nil {
-				return false, err
-			}
-			return uint64(mf.Dev) == backing.MapFileDev && mf.Ino == backing.MapFileIno, nil
-		}
+			return mf, err
+		})
 	}
 	return verifyCOWMappings(maps, backing, matchMapFile)
+}
+
+func newMapFileMatcher(pid int, backing COWBacking, statFn func(name string) (unix.Stat_t, error)) func(string) (bool, error) {
+	divergentDev := backing.StatDev != backing.MapsDev
+	return func(name string) (bool, error) {
+		mf, err := statFn(name)
+		if errors.Is(err, unix.EPERM) || errors.Is(err, unix.EACCES) {
+			if divergentDev {
+				// On filesystems where /proc/PID/maps collapses subvolumes onto one
+				// shared superblock dev (e.g. Btrfs), losing map_files access breaks
+				// cross-subvolume disambiguation; fail closed instead of accepting.
+				return false, fmt.Errorf("cannot verify /proc/%d/map_files/%s on divergent-dev filesystem: %w", pid, name, err)
+			}
+			return true, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		return uint64(mf.Dev) == backing.MapFileDev && mf.Ino == backing.MapFileIno, nil
+	}
 }
 
 func verifyCOWMappings(maps io.Reader, backing COWBacking, matchMapFile func(string) (bool, error)) error {

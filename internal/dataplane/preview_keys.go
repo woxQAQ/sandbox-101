@@ -20,15 +20,6 @@ const (
 	previewKeyBytes     = 32
 )
 
-// PreviewKeyStore persists node-private preview signing material inside a
-// verified private credential namespace.
-type PreviewKeyStore interface {
-	// ReadFile reads one bounded private file inside namespace, returning os.ErrNotExist when absent.
-	ReadFile(namespace, name string) ([]byte, error)
-	// WriteFile atomically persists one mode-0600 private file inside namespace.
-	WriteFile(namespace, name string, body []byte) error
-}
-
 // PreviewKeySet holds node-private HMAC signing keys for preview capability
 // URLs. Current signs newly minted links while Previous (optional) stays valid
 // for verification across one rotation window.
@@ -47,8 +38,18 @@ type persistedPreviewKeys struct {
 // ReadPreviewKeys loads the persisted preview HMAC key set from keyStore. A
 // missing key file returns an empty PreviewKeySet; malformed or duplicate key
 // material fails closed with credential.ErrRecovery.
-func ReadPreviewKeys(keyStore PreviewKeyStore) (PreviewKeySet, error) {
-	body, err := keyStore.ReadFile(previewKeyNamespace, previewKeyFileName)
+func ReadPreviewKeys(keyStore *credential.Store) (PreviewKeySet, error) {
+	var out PreviewKeySet
+	err := keyStore.WithLock(func(tx *credential.LockedStore) error {
+		var readErr error
+		out, readErr = readPreviewKeysLocked(tx)
+		return readErr
+	})
+	return out, err
+}
+
+func readPreviewKeysLocked(tx *credential.LockedStore) (PreviewKeySet, error) {
+	body, err := tx.ReadFile(previewKeyNamespace, previewKeyFileName)
 	if errors.Is(err, os.ErrNotExist) {
 		return PreviewKeySet{}, nil
 	}
@@ -80,59 +81,87 @@ func ReadPreviewKeys(keyStore PreviewKeyStore) (PreviewKeySet, error) {
 	}, nil
 }
 
-// EnsurePreviewKeys loads the persisted preview key set, or generates and
-// persists a fresh 32-byte Current key on first use.
-func EnsurePreviewKeys(keyStore PreviewKeyStore) (PreviewKeySet, error) {
-	keys, err := ReadPreviewKeys(keyStore)
-	if err != nil {
-		return PreviewKeySet{}, err
-	}
-	if len(keys.Current) > 0 {
-		return keys, nil
-	}
-	current, err := newPreviewKeyBytes()
-	if err != nil {
-		return PreviewKeySet{}, err
-	}
-	created := PreviewKeySet{
-		Current:   current,
-		RotatedAt: time.Now().UTC(),
-	}
-	if err := writePreviewKeys(keyStore, created); err != nil {
-		return PreviewKeySet{}, err
-	}
-	return clonePreviewKeySet(created), nil
+// EnsurePreviewKeys loads the persisted preview key set, or exclusively creates
+// and persists a fresh 32-byte Current key on first use while holding the
+// credential store lock.
+func EnsurePreviewKeys(keyStore *credential.Store) (PreviewKeySet, error) {
+	var out PreviewKeySet
+	err := keyStore.WithLock(func(tx *credential.LockedStore) error {
+		keys, err := readPreviewKeysLocked(tx)
+		if err != nil {
+			return err
+		}
+		if len(keys.Current) > 0 {
+			out = keys
+			return nil
+		}
+		current, err := newPreviewKeyBytes()
+		if err != nil {
+			return err
+		}
+		created := PreviewKeySet{
+			Current:   current,
+			RotatedAt: time.Now().UTC(),
+		}
+		payload, err := marshalPreviewKeys(created)
+		if err != nil {
+			return err
+		}
+		if err := tx.CreateFile(previewKeyNamespace, previewKeyFileName, payload); err != nil {
+			if errors.Is(err, os.ErrExist) {
+				existing, readErr := readPreviewKeysLocked(tx)
+				if readErr != nil {
+					return readErr
+				}
+				out = existing
+				return nil
+			}
+			return err
+		}
+		out = clonePreviewKeySet(created)
+		return nil
+	})
+	return out, err
 }
 
 // RotatePreviewKeys generates a fresh 32-byte Current key and demotes the prior
 // Current key (if any) to Previous for one overlap window. Calling Rotate twice
 // evicts the original key from both slots.
-func RotatePreviewKeys(keyStore PreviewKeyStore) (PreviewKeySet, error) {
-	existing, err := ReadPreviewKeys(keyStore)
-	if err != nil {
-		return PreviewKeySet{}, err
-	}
-	nextCurrent, err := newPreviewKeyBytes()
-	if err != nil {
-		return PreviewKeySet{}, err
-	}
-	if bytes.Equal(nextCurrent, existing.Current) {
-		if nextCurrent, err = newPreviewKeyBytes(); err != nil {
-			return PreviewKeySet{}, err
+func RotatePreviewKeys(keyStore *credential.Store) (PreviewKeySet, error) {
+	var out PreviewKeySet
+	err := keyStore.WithLock(func(tx *credential.LockedStore) error {
+		existing, err := readPreviewKeysLocked(tx)
+		if err != nil {
+			return err
 		}
-	}
-	rotated := PreviewKeySet{
-		Current:   nextCurrent,
-		Previous:  slices.Clone(existing.Current),
-		RotatedAt: time.Now().UTC(),
-	}
-	if err := writePreviewKeys(keyStore, rotated); err != nil {
-		return PreviewKeySet{}, err
-	}
-	return clonePreviewKeySet(rotated), nil
+		nextCurrent, err := newPreviewKeyBytes()
+		if err != nil {
+			return err
+		}
+		if bytes.Equal(nextCurrent, existing.Current) {
+			if nextCurrent, err = newPreviewKeyBytes(); err != nil {
+				return err
+			}
+		}
+		rotated := PreviewKeySet{
+			Current:   nextCurrent,
+			Previous:  slices.Clone(existing.Current),
+			RotatedAt: time.Now().UTC(),
+		}
+		payload, err := marshalPreviewKeys(rotated)
+		if err != nil {
+			return err
+		}
+		if err := tx.WriteFile(previewKeyNamespace, previewKeyFileName, payload); err != nil {
+			return err
+		}
+		out = clonePreviewKeySet(rotated)
+		return nil
+	})
+	return out, err
 }
 
-func writePreviewKeys(keyStore PreviewKeyStore, keys PreviewKeySet) error {
+func marshalPreviewKeys(keys PreviewKeySet) ([]byte, error) {
 	doc := persistedPreviewKeys{
 		Current:   hex.EncodeToString(keys.Current),
 		RotatedAt: keys.RotatedAt.UTC(),
@@ -140,11 +169,7 @@ func writePreviewKeys(keyStore PreviewKeyStore, keys PreviewKeySet) error {
 	if len(keys.Previous) > 0 {
 		doc.Previous = hex.EncodeToString(keys.Previous)
 	}
-	payload, err := json.Marshal(doc)
-	if err != nil {
-		return err
-	}
-	return keyStore.WriteFile(previewKeyNamespace, previewKeyFileName, payload)
+	return json.Marshal(doc)
 }
 
 func newPreviewKeyBytes() ([]byte, error) {

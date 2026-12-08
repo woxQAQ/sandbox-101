@@ -91,6 +91,26 @@ func TestPrivateFilePrimitivesEnforceModesSymlinksAndTraversal(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// Permissive credentials/ root directory also fails closed across all primitives.
+	if err := os.Chmod(creds.Directory(), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := creds.ReadFile("pki", "root.crt"); !errors.Is(err, credential.ErrRecovery) {
+		t.Fatalf("ReadFile accepted mode 0755 credentials root: %v", err)
+	}
+	if err := creds.WriteFile("pki", "other.key", []byte("x")); !errors.Is(err, credential.ErrRecovery) {
+		t.Fatalf("WriteFile accepted mode 0755 credentials root: %v", err)
+	}
+	if _, err := creds.ListFiles("pki"); !errors.Is(err, credential.ErrRecovery) {
+		t.Fatalf("ListFiles accepted mode 0755 credentials root: %v", err)
+	}
+	if err := creds.DeleteFile("pki", "root.crt"); !errors.Is(err, credential.ErrRecovery) {
+		t.Fatalf("DeleteFile accepted mode 0755 credentials root: %v", err)
+	}
+	if err := os.Chmod(creds.Directory(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
 	// Symlinked file fails closed.
 	outside := filepath.Join(t.TempDir(), "outside")
 	if err := os.WriteFile(outside, []byte("secret"), 0o600); err != nil {

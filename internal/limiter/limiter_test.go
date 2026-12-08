@@ -1,6 +1,7 @@
 package limiter_test
 
 import (
+	"math"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -70,6 +71,16 @@ func TestTokenBucketZeroAndNegativeBounds(t *testing.T) {
 	}
 	if negRate.AllowAt(t0.Add(time.Hour)) {
 		t.Fatal("negative-rate bucket refilled")
+	}
+
+	for _, nonFinite := range []float64{math.NaN(), math.Inf(1), math.Inf(-1)} {
+		tb := limiter.NewTokenBucketAt(nonFinite, 1, t0)
+		if !tb.AllowAt(t0) {
+			t.Fatalf("initial burst token denied for rate %v", nonFinite)
+		}
+		if tb.AllowAt(t0.Add(time.Hour)) {
+			t.Fatalf("nonfinite rate %v bypassed rate limit", nonFinite)
+		}
 	}
 }
 

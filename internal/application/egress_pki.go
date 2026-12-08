@@ -12,7 +12,6 @@ import (
 
 	"github.com/woxQAQ/silo/internal/egress"
 	"github.com/woxQAQ/silo/internal/errs"
-	"github.com/woxQAQ/silo/internal/fsutil"
 	"github.com/woxQAQ/silo/internal/store/credential"
 )
 
@@ -87,7 +86,17 @@ func loadExternalEgressAuthority(opts EgressPKIOptions, now time.Time) (*egress.
 }
 
 func ensureManagedEgressAuthority(creds *credential.Store, now time.Time) (*egress.SigningAuthority, error) {
-	mat, err := readManagedPKI(creds)
+	var authority *egress.SigningAuthority
+	err := creds.WithLock(func(tx *credential.LockedStore) error {
+		var innerErr error
+		authority, innerErr = ensureManagedEgressAuthorityLocked(tx, now)
+		return innerErr
+	})
+	return authority, err
+}
+
+func ensureManagedEgressAuthorityLocked(tx *credential.LockedStore, now time.Time) (*egress.SigningAuthority, error) {
+	mat, err := readManagedPKILocked(tx)
 	if err != nil {
 		return nil, err
 	}
@@ -106,7 +115,7 @@ func ensureManagedEgressAuthority(creds *credential.Store, now time.Time) (*egre
 		if err != nil {
 			return nil, err
 		}
-		if err := writeManagedPKI(creds, pkiMaterial{
+		if err := writeManagedPKILocked(tx, pkiMaterial{
 			rootCert:         rootCert,
 			rootKey:          rootKey,
 			intermediateCert: interCert,
@@ -126,32 +135,37 @@ func ensureManagedEgressAuthority(creds *credential.Store, now time.Time) (*egre
 		if parseErr == nil && !authority.NeedsIntermediateRenewal(now, egress.DefaultIntermediateRenewWindow) {
 			return authority, nil
 		}
+		// Never silently overwrite corrupted, tampered, or mismatched PKI material.
+		if parseErr != nil && !errors.Is(parseErr, egress.ErrIntermediateExpired) {
+			return nil, fmt.Errorf("%w: managed egress PKI invalid: %v", credential.ErrRecovery, parseErr)
+		}
 		if !hasRootKey {
 			if parseErr != nil {
-				return nil, fmt.Errorf("%w: offline-root egress intermediate CA invalid or expired: %v", credential.ErrRecovery, parseErr)
+				return nil, fmt.Errorf("%w: offline-root egress intermediate CA expired: %v", credential.ErrRecovery, parseErr)
 			}
 			slog.Warn("egress intermediate CA is nearing expiration with offline root CA; provision a rotated intermediate certificate",
 				"not_after", authority.IntermediateNotAfter().UTC().Format(time.RFC3339))
 			return authority, nil
 		}
-		// Local Root CA key is present: automatically rotate expired or expiring Intermediate CA.
-		return issueAndPersistIntermediate(creds, mat.rootCert, mat.rootKey, now)
+		// Local Root CA key is present and intermediate CA is valid-but-expired or
+		// nearing expiration: automatically rotate the node Intermediate CA.
+		return issueAndPersistIntermediateLocked(tx, mat.rootCert, mat.rootKey, now)
 	}
 
 	// On-demand intermediate rotation: root.crt + root.key exist, intermediate files absent.
 	if hasRootKey && !hasInterCert && !hasInterKey {
-		return issueAndPersistIntermediate(creds, mat.rootCert, mat.rootKey, now)
+		return issueAndPersistIntermediateLocked(tx, mat.rootCert, mat.rootKey, now)
 	}
 
 	return nil, fmt.Errorf("%w: incomplete egress PKI in credentials/pki", credential.ErrRecovery)
 }
 
-func issueAndPersistIntermediate(creds *credential.Store, rootCert, rootKey []byte, now time.Time) (*egress.SigningAuthority, error) {
+func issueAndPersistIntermediateLocked(tx *credential.LockedStore, rootCert, rootKey []byte, now time.Time) (*egress.SigningAuthority, error) {
 	interCert, interKey, err := egress.IssueIntermediateCA(rootCert, rootKey, now)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", credential.ErrRecovery, err)
 	}
-	if err := writeManagedPKI(creds, pkiMaterial{
+	if err := writeManagedPKILocked(tx, pkiMaterial{
 		intermediateCert: interCert,
 		intermediateKey:  interKey,
 	}); err != nil {
@@ -160,9 +174,9 @@ func issueAndPersistIntermediate(creds *credential.Store, rootCert, rootKey []by
 	return egress.ParseSigningAuthority(rootCert, interCert, interKey, now)
 }
 
-func readManagedPKI(creds *credential.Store) (pkiMaterial, error) {
+func readManagedPKILocked(tx *credential.LockedStore) (pkiMaterial, error) {
 	readOptional := func(name string) ([]byte, error) {
-		body, err := creds.ReadFile(pkiCredentialNamespace, name)
+		body, err := tx.ReadFile(pkiCredentialNamespace, name)
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, nil
 		}
@@ -185,7 +199,7 @@ func readManagedPKI(creds *credential.Store) (pkiMaterial, error) {
 	return out, nil
 }
 
-func writeManagedPKI(creds *credential.Store, mat pkiMaterial) error {
+func writeManagedPKILocked(tx *credential.LockedStore, mat pkiMaterial) error {
 	files := []struct {
 		name string
 		data []byte
@@ -199,7 +213,7 @@ func writeManagedPKI(creds *credential.Store, mat pkiMaterial) error {
 		if len(f.data) == 0 {
 			continue
 		}
-		if err := creds.WriteFile(pkiCredentialNamespace, f.name, f.data); err != nil {
+		if err := tx.WriteFile(pkiCredentialNamespace, f.name, f.data); err != nil {
 			return err
 		}
 	}
@@ -243,26 +257,25 @@ func RotateEgressIntermediateCA(stateDir string) (time.Time, error) {
 	}
 	now := time.Now()
 	var notAfter time.Time
-	mat, readErr := readManagedPKI(state.Credentials())
-	if readErr != nil {
-		return time.Time{}, errors.Join(readErr, state.Close())
-	}
-	if len(mat.rootCert) == 0 || len(mat.rootKey) == 0 {
-		return time.Time{}, errors.Join(errs.Fail(ErrIncompatible, "application.egress_pki.rotate_missing_root"), state.Close())
-	}
-	authority, err := issueAndPersistIntermediate(state.Credentials(), mat.rootCert, mat.rootKey, now)
-	if err == nil {
+	err = state.Credentials().WithLock(func(tx *credential.LockedStore) error {
+		mat, readErr := readManagedPKILocked(tx)
+		if readErr != nil {
+			return readErr
+		}
+		if len(mat.rootCert) == 0 || len(mat.rootKey) == 0 {
+			return errs.Fail(ErrIncompatible, "application.egress_pki.rotate_missing_root")
+		}
+		authority, issueErr := issueAndPersistIntermediateLocked(tx, mat.rootCert, mat.rootKey, now)
+		if issueErr != nil {
+			return issueErr
+		}
 		notAfter = authority.IntermediateNotAfter()
-	}
+		return nil
+	})
 	return notAfter, errors.Join(err, state.Close())
 }
 
 func readBoundedRegularFile(path string, requirePrivate bool) ([]byte, error) {
-	if requirePrivate {
-		if err := fsutil.VerifyPrivateRegularFile(path); err != nil {
-			return nil, err
-		}
-	}
 	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return nil, err
@@ -277,6 +290,9 @@ func readBoundedRegularFile(path string, requirePrivate bool) ([]byte, error) {
 	}
 	if st.Mode&unix.S_IFMT != unix.S_IFREG {
 		return nil, fmt.Errorf("regular file required: %s", path)
+	}
+	if requirePrivate && (st.Mode&0o7777 != 0o600 || st.Uid != uint32(os.Geteuid())) {
+		return nil, fmt.Errorf("private mode-0600 file owned by current user required: %s", path)
 	}
 	body, err := io.ReadAll(io.LimitReader(file, 1<<20+1))
 	if err != nil {

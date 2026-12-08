@@ -107,6 +107,20 @@ SELECT id, slot, tenant_id, sandbox_id, pool_snapshot_id, purpose, state,
   memory_digest, network_mode, network_policy, quarantine_reason, created_at
 FROM vms WHERE state=? ORDER BY created_at ASC, id ASC;
 
+-- name: ListCollectibleDeletingVMs :many
+SELECT id, slot, tenant_id, sandbox_id, pool_snapshot_id, purpose, state,
+  generation, instance, directory, image_digest, vcpus, memory_mib, disk_mib,
+  host_bytes, host_memory_mib, host_vcpus, backing_snapshot_id, memory_path,
+  memory_digest, network_mode, network_policy, quarantine_reason, created_at
+FROM vms
+WHERE state='deleting'
+  AND quarantine_reason=''
+  AND NOT EXISTS (
+    SELECT 1 FROM sandboxes s
+    WHERE s.vm_id = vms.id AND s.state = 'quarantined'
+  )
+ORDER BY created_at ASC, id ASC;
+
 -- name: ListVMsBySandbox :many
 SELECT id, slot, tenant_id, sandbox_id, pool_snapshot_id, purpose, state,
   generation, instance, directory, image_digest, vcpus, memory_mib, disk_mib,

@@ -120,7 +120,7 @@ func checkStorage(stateDir string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if err := verifySameFilesystem(vmsDir, snapsDir); err != nil {
+	if err := verifySameFilesystem(probeDir, vmsDir, snapsDir); err != nil {
 		return "", fmt.Errorf("vms and snapshots layout verification failed: %w", err)
 	}
 	reflinkStatus, err := fsutil.ProbeReflink(snapsDir, vmsDir)
@@ -138,9 +138,12 @@ func checkStorage(stateDir string) (string, error) {
 }
 
 func existingSubdirOrFallback(path, fallback string) (string, error) {
-	info, err := os.Stat(path)
+	info, err := os.Lstat(path)
 	switch {
 	case err == nil:
+		if info.Mode()&os.ModeSymlink != 0 {
+			return "", fmt.Errorf("state subdirectory %s must not be a symlink", path)
+		}
 		if !info.IsDir() {
 			return "", fmt.Errorf("state subdirectory %s is not a directory", path)
 		}
@@ -152,7 +155,16 @@ func existingSubdirOrFallback(path, fallback string) (string, error) {
 	}
 }
 
-func verifySameFilesystem(vmsDir, snapsDir string) error {
+// verifySameFilesystem checks that state, vms, and snapshots reside on the same
+// device. Symlinked vms/ and snapshots/ subdirs are already rejected via Lstat
+// in existingSubdirOrFallback, so all three paths use Stat here to stay
+// consistent when stateDir itself is a cross-filesystem symlink and subdirs
+// fall back to probeDir.
+func verifySameFilesystem(probeDir, vmsDir, snapsDir string) error {
+	probeInfo, err := os.Stat(probeDir)
+	if err != nil {
+		return err
+	}
 	vmsInfo, err := os.Stat(vmsDir)
 	if err != nil {
 		return err
@@ -161,10 +173,14 @@ func verifySameFilesystem(vmsDir, snapsDir string) error {
 	if err != nil {
 		return err
 	}
+	probeDev := probeInfo.Sys().(*syscall.Stat_t).Dev
 	vmsDev := vmsInfo.Sys().(*syscall.Stat_t).Dev
 	snapsDev := snapsInfo.Sys().(*syscall.Stat_t).Dev
-	if vmsDev != snapsDev {
-		return fmt.Errorf("vms (%s, dev=%d) and snapshots (%s, dev=%d) reside on different filesystems or subvolumes", vmsDir, vmsDev, snapsDir, snapsDev)
+	if vmsDev != probeDev || snapsDev != probeDev || vmsDev != snapsDev {
+		return fmt.Errorf(
+			"state (%s, dev=%d), vms (%s, dev=%d), and snapshots (%s, dev=%d) must reside on the same filesystem or subvolume",
+			probeDir, probeDev, vmsDir, vmsDev, snapsDir, snapsDev,
+		)
 	}
 	if err := fsutil.ProbeHardlink(snapsDir, vmsDir); err != nil {
 		return fmt.Errorf("hardlink probe between %s and %s failed: %w", snapsDir, vmsDir, err)

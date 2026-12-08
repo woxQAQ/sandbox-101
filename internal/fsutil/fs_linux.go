@@ -209,25 +209,36 @@ func DigestFileContext(ctx context.Context, path string) (string, error) {
 	return DigestPrefixSHA256 + hex.EncodeToString(hash.Sum(nil)), nil
 }
 
+func openRegularNoFollow(path string) (*os.File, unix.Stat_t, error) {
+	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, unix.Stat_t{}, err
+	}
+	file := os.NewFile(uintptr(fd), path)
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil {
+		_ = file.Close()
+		return nil, unix.Stat_t{}, err
+	}
+	if st.Mode&unix.S_IFMT != unix.S_IFREG {
+		_ = file.Close()
+		return nil, unix.Stat_t{}, fmt.Errorf("not a regular file: %s", path)
+	}
+	return file, st, nil
+}
+
 // DropPageCache advises the kernel to evict clean cached pages for a regular file
 // using POSIX_FADV_DONTNEED. Callers must fsync dirty data beforehand; unsupported
 // filesystems are ignored.
 func DropPageCache(path string) error {
-	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	file, _, err := openRegularNoFollow(path)
 	if err != nil {
 		return err
 	}
 	defer func() {
-		_ = unix.Close(fd)
+		_ = file.Close()
 	}()
-	var st unix.Stat_t
-	if err := unix.Fstat(fd, &st); err != nil {
-		return err
-	}
-	if st.Mode&unix.S_IFMT != unix.S_IFREG {
-		return fmt.Errorf("not a regular file: %s", path)
-	}
-	if err := unix.Fadvise(fd, 0, 0, unix.FADV_DONTNEED); err != nil &&
+	if err := unix.Fadvise(int(file.Fd()), 0, 0, unix.FADV_DONTNEED); err != nil &&
 		!errors.Is(err, unix.EINVAL) && !errors.Is(err, unix.ENOSYS) && !errors.Is(err, unix.EOPNOTSUPP) {
 		return err
 	}

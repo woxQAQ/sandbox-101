@@ -184,21 +184,13 @@ func DigestFileBySchemeFD(file *os.File, expected string) (string, error) {
 // regular file, computes its digest according to expected's prefix, and checks
 // for an exact match.
 func VerifyFileDigest(path, expected string) error {
-	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	file, _, err := openRegularNoFollow(path)
 	if err != nil {
 		return err
 	}
-	file := os.NewFile(uintptr(fd), path)
 	defer func() {
 		_ = file.Close()
 	}()
-	info, err := file.Stat()
-	if err != nil {
-		return err
-	}
-	if !info.Mode().IsRegular() {
-		return fmt.Errorf("not a regular file: %s", path)
-	}
 	got, err := DigestFileBySchemeFD(file, expected)
 	if err != nil {
 		return err

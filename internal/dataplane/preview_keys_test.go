@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/woxQAQ/silo/internal/dataplane"
@@ -66,6 +67,29 @@ func TestPreviewKeysEnsureRotateAndFailClosed(t *testing.T) {
 		}
 		if _, err := dataplane.ReadPreviewKeys(creds); !errors.Is(err, credential.ErrRecovery) {
 			t.Fatalf("ReadPreviewKeys accepted malformed body %q: %v", bad, err)
+		}
+	}
+}
+
+func TestEnsurePreviewKeysConcurrentConsistency(t *testing.T) {
+	t.Parallel()
+	creds := credential.New(t.TempDir())
+	const workers = 8
+	results := make([]dataplane.PreviewKeySet, workers)
+	errs := make([]error, workers)
+	var wg sync.WaitGroup
+	for i := range workers {
+		wg.Go(func() {
+			results[i], errs[i] = dataplane.EnsurePreviewKeys(creds)
+		})
+	}
+	wg.Wait()
+	for i, err := range errs {
+		if err != nil {
+			t.Fatalf("worker %d EnsurePreviewKeys failed: %v", i, err)
+		}
+		if !bytes.Equal(results[i].Current, results[0].Current) {
+			t.Fatalf("worker %d observed divergent preview key", i)
 		}
 	}
 }

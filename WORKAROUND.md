@@ -497,14 +497,14 @@
 
 - **两级持久化 PKI（Root CA + 节点 Intermediate CA）**：
   - [internal/egress/tls.go](internal/egress/tls.go) 与 [internal/egress/manager.go](internal/egress/manager.go) 引入 `SigningAuthority`（`GenerateRootCA`、`IssueIntermediateCA`、`ParseSigningAuthority`、`NeedsIntermediateRenewal`）；MITM leaf 证书由节点 Intermediate CA 签发并在 TLS 握手时携带 `[leaf, intermediate]` 完整链；向 guest 注入的 `/run/sandbox-ca.pem` 固定为稳定 Root CA，保证 daemon 重启接管及 Intermediate CA 轮换不断链。
-  - [internal/store/credentials_linux.go](internal/store/credentials_linux.go) 在节点私有 `<StateDir>/credentials/pki/`（目录 `0700`、证书与私钥均 `0600`，`O_NOFOLLOW` 防符号链接逃逸）持久化 PKI 材料，严格不入 SQLite、离线备份或 guest。
+  - [internal/store/credential/store_linux.go](internal/store/credential/store_linux.go) 在节点私有 `<StateDir>/credentials/pki/`（目录 `0700`、证书与私钥均 `0600`，`O_NOFOLLOW` 防符号链接逃逸）持久化 PKI 材料，严格不入 SQLite、离线备份或 guest。
   - [internal/application/egress_pki.go](internal/application/egress_pki.go)、[internal/application/app.go](internal/application/app.go) 与 [internal/application/egress_callbacks.go](internal/application/egress_callbacks.go) 实现自管 PKI 初始化/到期自动轮换，以及外置离线 Root + 节点 Intermediate 加载（`--egress-root-ca`、`--egress-intermediate-cert`、`--egress-intermediate-key`）。
 - **运维入口与基础镜像预埋**：
   - [cmd/silo/config.go](cmd/silo/config.go) 与 [cmd/silo/main.go](cmd/silo/main.go) 新增 `--mode export-egress-ca`（仅导出公开 Root CA PEM）与 `--mode rotate-egress-ca`（在不改动 Root CA 前提下轮换节点 Intermediate CA）。
   - [image/Dockerfile](image/Dockerfile) 与 [justfile](justfile) 新增 `EGRESS_ROOT_CA_PEM` / `egress_root_ca` 构建参数，支持将 Root CA 预埋进基础镜像系统信任库（`update-ca-certificates --fresh`），解决忽略 `SSL_CERT_FILE` 的二进制/运行时信任问题。
   - 契约文档同步更新：[internal/egress/README.md](internal/egress/README.md)、[docs/silo-control.md](docs/silo-control.md)。
 - **测试与验证**：
-  - [internal/egress/tls_test.go](internal/egress/tls_test.go)、[internal/store/credentials_linux_test.go](internal/store/credentials_linux_test.go)、[cmd/silo/config_test.go](cmd/silo/config_test.go) 与 [test/component/dataplane_proxy_socket_linux_test.go](test/component/dataplane_proxy_socket_linux_test.go) 覆盖 PKI 持久化、离线 Root 校验、Intermediate 轮换及 daemon 重启接管后存量 `proxy` VM 的 HTTPS MITM 连续性。
+  - [internal/egress/tls_test.go](internal/egress/tls_test.go)、[internal/store/credential/store_linux_test.go](internal/store/credential/store_linux_test.go)、[internal/application/egress_pki_test.go](internal/application/egress_pki_test.go)、[cmd/silo/config_test.go](cmd/silo/config_test.go) 与 [test/component/dataplane_proxy_socket_linux_test.go](test/component/dataplane_proxy_socket_linux_test.go) 覆盖 PKI 持久化、离线 Root 校验、损坏 fail-closed、Intermediate 轮换及 daemon 重启接管后存量 `proxy` VM 的 HTTPS MITM 连续性。
 
 <a id="landed-2-3"></a>
 ### 2.3 Preview 签名密钥持久化与双密钥轮换窗口（已完成）
@@ -513,7 +513,7 @@
   - 新增 [internal/store/credential](internal/store/credential/store_linux.go) 专注 `<StateDir>/credentials/` 文件型机密存储边界（提供按命名空间的 `ReadFile`/`WriteFile`/`CreateFile`/`DeleteFile`/`ListFiles` 安全私有文件原语，统一 `0700`/`0600`/`O_NOFOLLOW`/属主校验/原子写与 `fsync`，并管理 `sandboxes/` 与 `secrets/`）；`internal/store` 回归纯 SQLite + `writer.lock` + 离线备份白名单（仅导出 `credentials/sandboxes/`）。
   - Egress PKI 四文件布局收拢回 [internal/application/egress_pki.go](internal/application/egress_pki.go)，直接复用 `credential.Store` 通用原语。
 - **零配置持久化与双密钥窗口**：
-  - [internal/dataplane/preview_keys.go](internal/dataplane/preview_keys.go) 拥有 `PreviewKeySet`、`PreviewKeyStore` 窄接口及 `ReadPreviewKeys`/`EnsurePreviewKeys`/`RotatePreviewKeys`，首次启动零配置自动生成 32 字节 HMAC 主密钥并原子落盘到节点私有 `<StateDir>/credentials/preview/keys.json`（不入 SQLite、离线备份或 guest）。
+  - [internal/dataplane/preview_keys.go](internal/dataplane/preview_keys.go) 拥有 `PreviewKeySet` 及 `ReadPreviewKeys`/`EnsurePreviewKeys`/`RotatePreviewKeys`（均在 `credential.Store.WithLock` 下串行执行，首次创建走 `O_EXCL`），零配置自动生成 32 字节 HMAC 主密钥并原子落盘到节点私有 `<StateDir>/credentials/preview/keys.json`（不入 SQLite、离线备份或 guest）。
   - [internal/dataplane/service.go](internal/dataplane/service.go)、[internal/dataplane/preview.go](internal/dataplane/preview.go) 与 [internal/application/app.go](internal/application/app.go) 接入持久化密钥集：新签发 Preview URL 始终使用 `Current` 主密钥，验签同时接受 `Current` 与上一轮保留的 `Previous` 备份密钥，未通过仍统一返回 `404`。
 - **离线轮换入口与契约文档**：
   - [internal/application/preview_keys.go](internal/application/preview_keys.go)、[cmd/silo/config.go](cmd/silo/config.go) 与 [cmd/silo/main.go](cmd/silo/main.go) 新增 `--mode rotate-preview-key`（持 `writer.lock` 生成新主密钥并将旧主密钥降级为 `Previous`；连续执行两次可立即彻底吊销旧密钥）。

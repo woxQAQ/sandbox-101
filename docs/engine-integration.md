@@ -11,10 +11,10 @@
 1. **捕获（Capture）**：
    - 先插入 `snapshots(state='capturing')` 并准备 root-owned `0711` 父目录与 VMM-owned `ch` 子目录；
    - pause CH、执行状态捕获与独立 writable disk 拷贝，随即 unpause 源 VM；
-   - 在暂停窗口外完成产物全量 SHA-256 hash、`SealTree` 封存（`0444` 只读）并记录各产物 `(dev, ino, mode, size, mtime)` 到 `file_stats`，写 `manifest.json`、fsync 并原子 rename 到最终快照目录，更新 `snapshots(state='ready', manifest=...)`。
+   - 在暂停窗口外完成产物内容摘要（`sparse-sha256-v1:`，按前缀与历史 `sha256:` 兼容校验）、`SealTree` 封存（`0444` 只读，并在 `fsync` 后对冷快照页执行 `POSIX_FADV_DONTNEED`）并记录各产物 `(dev, ino, mode, size, mtime)` 到 `file_stats`，写 `manifest.json`、fsync 并原子 rename 到最终快照目录，更新 `snapshots(state='ready', manifest=...)`。
 2. **恢复与克隆（Restore / Clone）**：
-   - 从 `snapshots` 读取 manifest 并获取进程内 `SnapshotPins`；
-   - 克隆热路径经 `internal/host/storage` 校验快照目录与封存产物的 `(dev, ino, mode, size, mtime)` 身份，拷贝独立可写盘与私有 config/state（fsync 后原子发布），对不可变 RAM 建立 hardlink 并复核精确 inode 身份，不在热路径重复全量 SHA-256 扫描；全量 SHA-256 校验保留在快照封存发布与离线 `silo --mode doctor`；
+   - 先获取进程内 `SnapshotPins` 再从 `snapshots` 校验发布/过期可见性并读取 manifest（消除加载到加 pin 之间的并发 GC 删盘竞态）；
+   - 克隆热路径经 `internal/host/storage` 校验快照目录与封存产物的 `(dev, ino, mode, size, mtime)` 身份，拷贝独立可写盘（优先 `FICLONE` reflink）与私有 config/state（fsync 后原子发布），对不可变 RAM 建立 hardlink 并复核精确 inode 身份，不在热路径重复全量内容哈希扫描；完整内容摘要校验保留在快照封存发布与离线 `silo --mode doctor`；
    - 启动及重启接管均校验真实 `/proc/PID/maps` 的 writable-private COW 映射，拒绝 shared mapping 或 eager fallback；
    - 启动成功后记录 `vms.backing_snapshot_id` 与 `memory_path`，随后释放内存 `SnapshotPins`。
 3. **安全删除（Tombstone + 幂等清理）**：

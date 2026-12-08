@@ -318,10 +318,15 @@ func TestCOWBackingOnBtrfsSubvolume(t *testing.T) {
 		t.Fatalf("VerifyCOWProcessMappings failed on Btrfs subvolume: %v", err)
 	}
 
-	// Verify reflink-capable CopyFile produces an independent inode with identical bytes.
+	// Verify reflink copy hits FICLONE (no silent sparse-copy fallback) and produces
+	// an independent inode with identical bytes.
 	clonePath := filepath.Join(dir, "disk-clone.raw")
-	if err := fsutil.CopyFile(path, clonePath, 0o600); err != nil {
-		t.Fatalf("fsutil.CopyFile on Btrfs subvolume failed: %v", err)
+	reflinked, err := fsutil.CopyFileReflink(path, clonePath, 0o600)
+	if err != nil {
+		t.Fatalf("fsutil.CopyFileReflink on Btrfs subvolume failed: %v", err)
+	}
+	if !reflinked {
+		t.Fatal("expected fsutil.CopyFileReflink to use FICLONE reflink on Btrfs subvolume, fell back to copy")
 	}
 	srcInfo, err := os.Stat(path)
 	if err != nil {
@@ -340,5 +345,37 @@ func TestCOWBackingOnBtrfsSubvolume(t *testing.T) {
 	}
 	if string(gotBytes) != string(payload) {
 		t.Fatal("CopyFile contents mismatch on Btrfs subvolume")
+	}
+}
+
+func TestVerifyCOWMappingsMapFilesPermissionPolicy(t *testing.T) {
+	t.Parallel()
+	const mapsLine = "7f0000000000-7f0000002000 rw-p 00000000 00:30 256 /var/lib/silo/snapshots/s1/memory-ranges\n"
+	mapsDev := unix.Mkdev(0, 0x30)
+	epermStat := func(string) (unix.Stat_t, error) {
+		return unix.Stat_t{}, unix.EPERM
+	}
+
+	// Divergent StatDev != MapsDev (Btrfs subvolumes): EPERM on map_files must fail closed.
+	btrfsBacking := COWBacking{
+		StatDev:            unix.Mkdev(0, 0x32),
+		StatIno:            256,
+		MapsDev:            mapsDev,
+		MapsIno:            256,
+		MapFileDev:         unix.Mkdev(0, 0x32),
+		MapFileIno:         256,
+		HasMapFileIdentity: true,
+		Size:               0x2000,
+	}
+	if err := verifyCOWMappings(strings.NewReader(mapsLine), btrfsBacking, newMapFileMatcher(1234, btrfsBacking, epermStat)); err == nil {
+		t.Fatal("expected EPERM on map_files with divergent StatDev!=MapsDev to fail closed")
+	}
+
+	// Same StatDev == MapsDev (ext4/XFS): EPERM on map_files falls back to (MapsDev, MapsIno).
+	sameDevBacking := btrfsBacking
+	sameDevBacking.StatDev = mapsDev
+	sameDevBacking.MapFileDev = mapsDev
+	if err := verifyCOWMappings(strings.NewReader(mapsLine), sameDevBacking, newMapFileMatcher(1234, sameDevBacking, epermStat)); err != nil {
+		t.Fatalf("expected EPERM fallback when StatDev==MapsDev, got %v", err)
 	}
 }

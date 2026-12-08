@@ -446,6 +446,124 @@ func TestForkFailureCancelsQueuedWaitsForInFlightAndRollsBackDirectBindings(t *t
 	}
 }
 
+func TestForkCommitUnifiedDeadlineAndDeferredDirectGCRetry(t *testing.T) {
+	t.Parallel()
+	cp := harness.OpenControlPlane(t, nil)
+	ctx := context.Background()
+
+	// 1. Successful batch fork assigns an identical commit-time Deadline to all branches.
+	src := claimNoneSandbox(t, cp, cp.Tenant, "src-direct")
+	shot, err := cp.App.Sandbox.Checkpoint(ctx, cp.Tenant, "shot-direct", types.Command{
+		SandboxID: src.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var bootIdx atomic.Int32
+	cp.Backend.Before = func(op string, _ hosttypes.Resource) error {
+		if op == "boot" && bootIdx.Add(1) == 1 {
+			time.Sleep(40 * time.Millisecond)
+		}
+		return nil
+	}
+	forked, err := cp.App.Sandbox.Fork(ctx, cp.Tenant, "fork-unified-deadline", types.Command{
+		CheckpointID: shot.ID,
+		Count:        2,
+		TTLSeconds:   600,
+		Policy: types.Policy{
+			Mode:           types.PolicyModeDirect,
+			AllowedCIDRs:   []string{"1.1.1.0/24"},
+			MaxConnections: 64,
+		},
+	})
+	cp.Backend.Before = nil
+	if err != nil || len(forked.Sandboxes) != 2 {
+		t.Fatalf("batch fork = %+v, %v", forked, err)
+	}
+	if !forked.Sandboxes[0].Deadline.Equal(forked.Sandboxes[1].Deadline) {
+		t.Fatalf("expected identical commit-time deadlines across batch branches: %v vs %v",
+			forked.Sandboxes[0].Deadline, forked.Sandboxes[1].Deadline)
+	}
+
+	// 2. Failed direct fork whose immediate cleanupVM fails before policy teardown must
+	// persist network_mode='direct' so deferred GC retry still revokes direct policies.
+	var (
+		branch1ReadyOnce sync.Once
+		branch1Ready     = make(chan struct{})
+		prepareCalls     atomic.Int32
+		branch1NetCalls  atomic.Int32
+		branch1PolicyVM  atomic.Value
+		blockInspect     atomic.Bool
+	)
+	blockInspect.Store(true)
+	cp.Backend.Before = func(op string, r hosttypes.Resource) error {
+		switch op {
+		case "prepare":
+			n := prepareCalls.Add(1)
+			if n == 1 {
+				branch1PolicyVM.Store(r.VMID)
+				return nil
+			}
+			if n == 2 {
+				<-branch1Ready
+				return errors.New("branch 2 prepare failed")
+			}
+		case "network":
+			// 3rd SetNetworkEnabled call on branch 1 runs right after InstallNetworkPolicy.
+			if vmID, ok := branch1PolicyVM.Load().(string); ok && r.VMID == vmID && branch1NetCalls.Add(1) == 3 {
+				branch1ReadyOnce.Do(func() {
+					close(branch1Ready)
+				})
+			}
+		case "inspect":
+			if blockInspect.Load() {
+				return errs.NewUncertain("test.rollback.inspect_uncertain")
+			}
+		}
+		return nil
+	}
+	if _, err := cp.App.Sandbox.Fork(ctx, cp.Tenant, "fork-direct-gc-retry", types.Command{
+		CheckpointID: shot.ID,
+		Count:        2,
+		TTLSeconds:   600,
+		Policy: types.Policy{
+			Mode:           types.PolicyModeDirect,
+			AllowedCIDRs:   []string{"1.1.1.0/24"},
+			MaxConnections: 64,
+		},
+	}); err == nil {
+		t.Fatal("expected second fork to fail and roll back")
+	}
+
+	deferredVMID, _ := branch1PolicyVM.Load().(string)
+	if deferredVMID == "" {
+		t.Fatal("expected branch 1 to install direct policy before rollback")
+	}
+	cp.Backend.PolicyMu.Lock()
+	_, stillInstalled := cp.Backend.InstalledPolicy[deferredVMID]
+	cp.Backend.PolicyMu.Unlock()
+	if !stillInstalled {
+		t.Fatalf("expected direct policy for %s to remain installed while rollback inspect failed", deferredVMID)
+	}
+
+	// Unblock inspect and run GC; verify deferred direct branch VM has its policy revoked.
+	blockInspect.Store(false)
+	cp.Backend.Before = nil
+	report, err := cp.App.GC.Collect(ctx, cp.Root, types.GCOptions{Batch: 32})
+	if err != nil {
+		t.Fatalf("GC Collect after deferred direct fork rollback = %v", err)
+	}
+	if len(report.Collected) != 2 {
+		t.Fatalf("expected GC to collect both deferred fork branch VMs, got %+v", report)
+	}
+	cp.Backend.PolicyMu.Lock()
+	if _, leaked := cp.Backend.InstalledPolicy[deferredVMID]; leaked {
+		cp.Backend.PolicyMu.Unlock()
+		t.Fatalf("direct policy leaked for rolled-back fork VM %s after GC retry", deferredVMID)
+	}
+	cp.Backend.PolicyMu.Unlock()
+}
+
 func TestLeaseReaperAppliesOnExpirePoliciesAndGuardsDeadline(t *testing.T) {
 	t.Parallel()
 	cp := harness.OpenControlPlane(t, nil)

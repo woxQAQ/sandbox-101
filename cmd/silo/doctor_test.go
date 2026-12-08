@@ -115,6 +115,22 @@ func TestRunDoctorChecksStorageAndState(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// A symlinked vms subdirectory must also fail storage layout verification.
+	otherDir := filepath.Join(baseDir, "external-vms")
+	if err := os.MkdirAll(otherDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(otherDir, filepath.Join(stateDir, "vms")); err != nil {
+		t.Fatal(err)
+	}
+	symlinkSubdir := indexDoctorChecks(t, runDoctor(ctx, cfg).Checks)
+	if symlinkSubdir["storage"].OK {
+		t.Fatalf("expected symlinked vms path to fail storage check: %+v", symlinkSubdir["storage"])
+	}
+	if err := os.Remove(filepath.Join(stateDir, "vms")); err != nil {
+		t.Fatal(err)
+	}
+
 	// Overly permissive state directory must fail the storage check.
 	if err := os.Chmod(stateDir, 0o755); err != nil {
 		t.Fatal(err)
@@ -122,6 +138,20 @@ func TestRunDoctorChecksStorageAndState(t *testing.T) {
 	badPerms := indexDoctorChecks(t, runDoctor(ctx, cfg).Checks)
 	if badPerms["storage"].OK {
 		t.Fatalf("expected mode 0755 state directory to fail storage check: %+v", badPerms["storage"])
+	}
+
+	// A symlinked state directory pointing at a 0700 target directory (before vms/ or
+	// snapshots/ exist) must pass storage verification consistently via os.Stat.
+	realStateDir := filepath.Join(baseDir, "real-state")
+	if err := os.MkdirAll(realStateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	symlinkStateDir := filepath.Join(baseDir, "symlink-state")
+	if err := os.Symlink(realStateDir, symlinkStateDir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := checkStorage(symlinkStateDir); err != nil {
+		t.Fatalf("expected symlinked state directory to pass checkStorage, got: %v", err)
 	}
 }
 

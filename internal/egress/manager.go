@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"log"
+	"math"
 	"net"
 	"net/http"
 	"net/netip"
@@ -168,7 +169,7 @@ func New(opts Options) (*Manager, error) {
 	if opts.DialTimeout < 0 || opts.IdleTimeout < 0 {
 		return nil, errors.New("egress: invalid timeout")
 	}
-	if opts.DenyAuditRate < 0 || opts.DenyAuditBurst < 0 {
+	if math.IsNaN(opts.DenyAuditRate) || math.IsInf(opts.DenyAuditRate, 0) || opts.DenyAuditRate < 0 || opts.DenyAuditBurst < 0 {
 		return nil, errors.New("egress: invalid deny audit rate limit")
 	}
 	if opts.DenyAuditRate == 0 {
@@ -194,7 +195,7 @@ func New(opts Options) (*Manager, error) {
 		if err != nil {
 			return nil, err
 		}
-	} else if authority.rootCert == nil || authority.intermediate.Leaf == nil || authority.intermediate.PrivateKey == nil {
+	} else if !authority.valid() {
 		return nil, errors.New("egress: invalid signing authority")
 	}
 	return &Manager{
@@ -219,7 +220,7 @@ func (m *Manager) CACertPEM() []byte {
 // trusted Root CA. Subsequent TLS handshakes mint leaf certificates under the new
 // Intermediate CA while live VMs and existing snapshots continue trusting Root CA.
 func (m *Manager) RotateAuthority(next *SigningAuthority) error {
-	if next == nil || next.rootCert == nil || next.intermediate.Leaf == nil || next.intermediate.PrivateKey == nil {
+	if !next.valid() {
 		return errors.New("egress: invalid signing authority")
 	}
 	m.mu.Lock()

@@ -60,15 +60,15 @@ func (b *CloudHypervisor) process(r hosttypes.Resource) (processReceipt, bool, e
 	}
 	err := fsutil.ReadJSON(filepath.Join(r.RunDir, "process.json"), &p)
 	if errors.Is(err, os.ErrNotExist) {
-		procs, x := os.ReadFile(filepath.Join(b.scope(r), "cgroup.procs"))
-		if x == nil && len(strings.TrimSpace(string(procs))) > 0 {
-			return p, false, errs.NewUncertain("ch.process.missing_receipt",
+		pids, x := readScopePIDs(b.scope(r))
+		if x != nil {
+			return p, false, errs.Uncertain(x, "ch.process.read_cgroup_procs",
 				slog.String("vm", r.VMID),
 				slog.String("instance", r.Instance),
 			)
 		}
-		if x != nil && !os.IsNotExist(x) {
-			return p, false, errs.Uncertain(x, "ch.process.read_cgroup_procs",
+		if len(pids) > 0 {
+			return p, false, errs.NewUncertain("ch.process.missing_receipt",
 				slog.String("vm", r.VMID),
 				slog.String("instance", r.Instance),
 			)
@@ -102,15 +102,15 @@ func (b *CloudHypervisor) process(r hosttypes.Resource) (processReceipt, bool, e
 		)
 	}
 	if start != p.StartTime {
-		procs, x := os.ReadFile(filepath.Join(b.scope(r), "cgroup.procs"))
-		if os.IsNotExist(x) || (x == nil && len(strings.TrimSpace(string(procs))) == 0) {
-			return p, false, nil
-		}
+		pids, x := readScopePIDs(b.scope(r))
 		if x != nil {
 			return p, false, errs.Uncertain(x, "ch.process.pid_reused_read_cgroup",
 				slog.String("vm", r.VMID),
 				slog.Int("pid", p.PID),
 			)
+		}
+		if len(pids) == 0 {
+			return p, false, nil
 		}
 		return p, false, errs.NewUncertain("ch.process.pid_reused_live_scope",
 			slog.String("vm", r.VMID),
@@ -455,27 +455,5 @@ func (b *CloudHypervisor) Remove(ctx context.Context, r hosttypes.Resource) erro
 		return err
 	}
 	// All historical instance scopes must be empty before release of ownership.
-	entries, err := os.ReadDir(b.opts.CgroupRoot)
-	if os.IsNotExist(err) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	for _, entry := range entries {
-		if strings.HasPrefix(entry.Name(), r.VMID+"-") {
-			p := filepath.Join(b.opts.CgroupRoot, entry.Name())
-			procs, x := os.ReadFile(filepath.Join(p, "cgroup.procs"))
-			if x != nil {
-				return x
-			}
-			if len(strings.TrimSpace(string(procs))) > 0 {
-				return errors.New("historical VMM scope still populated")
-			}
-			if x = os.Remove(p); x != nil {
-				return x
-			}
-		}
-	}
-	return nil
+	return b.removeEmptyScopes(r.VMID, "ch.remove.historical_scope_populated")
 }

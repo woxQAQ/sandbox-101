@@ -435,3 +435,92 @@ func TestReleaseDoesNotLeakCorruptedVMRow(t *testing.T) {
 		t.Fatalf("host usage after releasing corrupt-vm sandbox = %+v, want baseline %+v", afterUsage, baseline)
 	}
 }
+
+func TestQuarantineMultiVMInspectAndNonDestructiveConflict(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	cp := harness.OpenControlPlane(t, nil)
+
+	sb := claimNoneSandbox(t, cp, cp.Tenant, "multi-vm-quarantine")
+	// Add a second dead historical quarantined VM attached to the same sandbox,
+	// with a lexicographically smaller ID so it would be visited first.
+	deadVMID := "000-vm-dead-history"
+	deadDir := filepath.Join(cp.StateDir, "vms", deadVMID)
+	if err := os.MkdirAll(deadDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.WithWriteTx(ctx, cp.DB, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `UPDATE sandboxes SET state='quarantined', quarantine_reason='test' WHERE id=?`, sb.ID); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE vms SET state='quarantined', quarantine_reason='test' WHERE id=?`, sb.VMID); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `
+INSERT INTO vms(
+  id, slot, tenant_id, sandbox_id, pool_snapshot_id, purpose, state,
+  generation, instance, directory, image_digest, vcpus, memory_mib, disk_mib,
+  host_bytes, host_memory_mib, host_vcpus, backing_snapshot_id, memory_path,
+  memory_digest, network_mode, network_policy, quarantine_reason, created_at
+) VALUES(
+  ?, 98, 'tenant', ?, '', 'sandbox', 'quarantined',
+  1, 'run-old', ?, ?, 1, 128, 64,
+  134217728, 192, 1, '', '', '', 'none', NULL, 'older failure', '2026-01-01T00:00:00Z'
+)`, deadVMID, sb.ID, deadDir, harness.DefaultImage)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cp.Backend.Mu.Lock()
+	cp.Backend.Observations[deadVMID] = hosttypes.Observation{Alive: false}
+	cp.Backend.Observations[sb.VMID] = hosttypes.Observation{Alive: true, PID: 4242}
+	cp.Backend.Mu.Unlock()
+
+	// Point sb.vm_id to the dead VM so live VM is only discoverable through extra quarantined VMs.
+	if err := store.WithWriteTx(ctx, cp.DB, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `UPDATE sandboxes SET vm_id=? WHERE id=?`, deadVMID, sb.ID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Inspecting the sandbox must aggregate host state across all associated VMs.
+	inspected, err := cp.App.Sandbox.ManageQuarantine(ctx, cp.Root, types.QuarantineOptions{
+		Op:   types.QuarantineOpInspect,
+		Kind: types.QuarantineKindSandbox,
+		ID:   sb.ID,
+	})
+	if err != nil || inspected.Item == nil || inspected.Item.Host == nil {
+		t.Fatalf("inspect multi-vm quarantined sandbox = %+v, %v", inspected, err)
+	}
+	if !inspected.Item.Host.ProcessAlive || len(inspected.Item.Host.LivePIDs) != 1 || inspected.Item.Host.LivePIDs[0] != 4242 {
+		t.Fatalf("expected aggregated live pid 4242 from secondary quarantined VM, got %+v", inspected.Item.Host)
+	}
+
+	// force=false must fail with ErrConflict before deleting deadVMID's directory.
+	if _, err := cp.App.Sandbox.ManageQuarantine(ctx, cp.Root, types.QuarantineOptions{
+		Op:    types.QuarantineOpPurge,
+		Kind:  types.QuarantineKindSandbox,
+		ID:    sb.ID,
+		Force: false,
+	}); !errors.Is(err, hosttypes.ErrConflict) {
+		t.Fatalf("purge live multi-vm sandbox force=false = %v, want hosttypes.ErrConflict", err)
+	}
+	if _, err := os.Stat(deadDir); err != nil {
+		t.Fatalf("expected dead sibling VM directory preserved on failed force=false purge, stat err = %v", err)
+	}
+
+	// force=true purges both VMs cleanly.
+	purged, err := cp.App.Sandbox.ManageQuarantine(ctx, cp.Root, types.QuarantineOptions{
+		Op:    types.QuarantineOpPurge,
+		Kind:  types.QuarantineKindSandbox,
+		ID:    sb.ID,
+		Force: true,
+	})
+	if err != nil || purged.Purged == nil || len(purged.Purged.RemovedVMIDs) != 2 {
+		t.Fatalf("purge multi-vm sandbox force=true = %+v, %v", purged, err)
+	}
+	if _, err := os.Stat(deadDir); !os.IsNotExist(err) {
+		t.Fatalf("expected dead VM directory removed after force purge, stat err = %v", err)
+	}
+}

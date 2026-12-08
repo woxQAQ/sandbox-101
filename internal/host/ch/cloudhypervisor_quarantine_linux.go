@@ -3,6 +3,7 @@ package ch
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -114,7 +115,7 @@ func (b *CloudHypervisor) PurgeQuarantine(ctx context.Context, r hosttypes.Resou
 		return err
 	}
 
-	return b.removeEmptyScopes(r.VMID)
+	return b.removeEmptyScopes(r.VMID, "ch.purge_quarantine.scope_repopulated")
 }
 
 func (b *CloudHypervisor) matchingScopes(vmID string) ([]string, error) {
@@ -228,17 +229,94 @@ func killScope(scopePath string) error {
 		return err
 	}
 	for _, pid := range pids {
-		if err := unix.Kill(pid, unix.SIGKILL); err != nil && !errors.Is(err, unix.ESRCH) {
-			return errs.Uncertain(err, "ch.purge_quarantine.kill_pid",
-				slog.String("scope", filepath.Base(scopePath)),
-				slog.Int("pid", pid),
-			)
+		if err := killScopedPID(pid, scopePath); err != nil {
+			return err
 		}
 	}
 	return nil
 }
 
-func (b *CloudHypervisor) removeEmptyScopes(vmID string) error {
+// killScopedPID sends SIGKILL through a pidfd only after confirming that the
+// pinned process still belongs to scopePath in /proc/<pid>/cgroup, preventing
+// PID-reuse races when cgroup.kill is unavailable.
+func killScopedPID(pid int, scopePath string) error {
+	return killScopedPIDWith(pid, scopePath, readProcCgroupFile)
+}
+
+func killScopedPIDWith(pid int, scopePath string, readProcCgroup func(int) ([]byte, error)) error {
+	fd, err := unix.PidfdOpen(pid, 0)
+	if errors.Is(err, unix.ESRCH) {
+		return nil
+	}
+	if err != nil {
+		return errs.Uncertain(err, "ch.purge_quarantine.pidfd_open",
+			slog.String("scope", filepath.Base(scopePath)),
+			slog.Int("pid", pid),
+		)
+	}
+	defer func() {
+		_ = unix.Close(fd)
+	}()
+	inScope, err := pidInCgroupScope(pid, scopePath, readProcCgroup)
+	if os.IsNotExist(err) || errors.Is(err, unix.ESRCH) {
+		// /proc/<pid>/cgroup returns ENOENT (gone before open) or ESRCH (reaped during
+		// read) if the process exited after PidfdOpen. Confirm via the pinned pidfd
+		// rather than treating it as pid_scope_mismatch; if still alive, fail closed.
+		if sigErr := unix.PidfdSendSignal(fd, 0, nil, 0); errors.Is(sigErr, unix.ESRCH) {
+			return nil
+		}
+		return errs.Uncertain(err, "ch.purge_quarantine.read_proc_cgroup",
+			slog.String("scope", filepath.Base(scopePath)),
+			slog.Int("pid", pid),
+		)
+	}
+	if err != nil {
+		return errs.Uncertain(err, "ch.purge_quarantine.read_proc_cgroup",
+			slog.String("scope", filepath.Base(scopePath)),
+			slog.Int("pid", pid),
+		)
+	}
+	if !inScope {
+		return errs.NewUncertain("ch.purge_quarantine.pid_scope_mismatch",
+			slog.String("scope", filepath.Base(scopePath)),
+			slog.Int("pid", pid),
+		)
+	}
+	if err := unix.PidfdSendSignal(fd, unix.SIGKILL, nil, 0); err != nil && !errors.Is(err, unix.ESRCH) {
+		return errs.Uncertain(err, "ch.purge_quarantine.kill_pid",
+			slog.String("scope", filepath.Base(scopePath)),
+			slog.Int("pid", pid),
+		)
+	}
+	return nil
+}
+
+func readProcCgroupFile(pid int) ([]byte, error) {
+	return os.ReadFile(fmt.Sprintf("/proc/%d/cgroup", pid))
+}
+
+func pidInCgroupScope(pid int, scopePath string, readProcCgroup func(int) ([]byte, error)) (bool, error) {
+	data, err := readProcCgroup(pid)
+	if err != nil {
+		return false, err
+	}
+	return procCgroupMatchesScope(string(data), filepath.Base(scopePath)), nil
+}
+
+func procCgroupMatchesScope(procCgroup, scopeName string) bool {
+	if scopeName == "" {
+		return false
+	}
+	suffix := "/" + scopeName
+	for line := range strings.SplitSeq(procCgroup, "\n") {
+		if strings.HasSuffix(line, suffix) {
+			return true
+		}
+	}
+	return false
+}
+
+func (b *CloudHypervisor) removeEmptyScopes(vmID, populatedOp string) error {
 	scopes, err := b.matchingScopes(vmID)
 	if err != nil {
 		return err
@@ -249,7 +327,7 @@ func (b *CloudHypervisor) removeEmptyScopes(vmID string) error {
 			return err
 		}
 		if len(pids) > 0 {
-			return errs.NewUncertain("ch.purge_quarantine.scope_repopulated",
+			return errs.NewUncertain(populatedOp,
 				slog.String("vm", vmID),
 				slog.String("scope", filepath.Base(scopePath)),
 			)

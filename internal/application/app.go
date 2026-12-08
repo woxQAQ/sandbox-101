@@ -283,15 +283,17 @@ func normalizeOptions(opts *Options) error {
 	if opts.MaxWarm <= 0 {
 		opts.MaxWarm = 32
 	}
-	if opts.AuditMaxBytes < 0 || opts.AuditMaxArchives < 0 || opts.AuditMaxAge < 0 {
-		return errs.Fail(ErrInvalid, "application.options.audit")
+	auditOpts, err := (dataplane.AuditOptions{
+		MaxBytes:    opts.AuditMaxBytes,
+		MaxArchives: opts.AuditMaxArchives,
+		MaxAge:      opts.AuditMaxAge,
+	}).Normalize()
+	if err != nil {
+		return errs.Mark(err, ErrInvalid, "application.options.audit")
 	}
-	if opts.AuditMaxBytes == 0 {
-		opts.AuditMaxBytes = dataplane.DefaultAuditMaxBytes
-	}
-	if opts.AuditMaxArchives == 0 {
-		opts.AuditMaxArchives = dataplane.DefaultAuditMaxArchives
-	}
+	opts.AuditMaxBytes = auditOpts.MaxBytes
+	opts.AuditMaxArchives = auditOpts.MaxArchives
+	opts.AuditMaxAge = auditOpts.MaxAge
 	if err := sandbox.ValidateWarmTargets(opts.WarmTargets, opts.MaxWarm); err != nil {
 		return errs.Mark(err, ErrInvalid, "application.options.warm_targets")
 	}

@@ -11,6 +11,8 @@ import (
 	"github.com/woxQAQ/silo/internal/auth"
 	"github.com/woxQAQ/silo/internal/sandbox/internal/dbgen"
 	"github.com/woxQAQ/silo/internal/store"
+	"github.com/woxQAQ/silo/internal/syncutil"
+	"github.com/woxQAQ/silo/test/fake"
 	"github.com/woxQAQ/silo/types"
 )
 
@@ -186,12 +188,12 @@ func TestLoadAndPinPublishedSnapshotHoldsPinBeforeCloneAndReleasesOnError(t *tes
 		t.Fatal("expected snapshot to be pinned immediately after loadAndPinPublishedSnapshot")
 	}
 
-	canDelete, err := svc.retireExpiredSnapshot(ctx, snapID, now.Add(120*time.Second))
+	outcome, err := svc.retireExpiredSnapshot(ctx, snapID, now.Add(120*time.Second))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if canDelete {
-		t.Fatal("retireExpiredSnapshot returned canDelete=true while snapshot was pinned")
+	if outcome != retireUnpublished {
+		t.Fatalf("retireExpiredSnapshot while pinned = %v, want retireUnpublished", outcome)
 	}
 	row, err := dbgen.New(db).GetSnapshot(ctx, snapID)
 	if err != nil {
@@ -201,8 +203,159 @@ func TestLoadAndPinPublishedSnapshotHoldsPinBeforeCloneAndReleasesOnError(t *tes
 		t.Fatalf("pinned expired snapshot state = (%s, pub=%d, exp=%q), want (ready, pub=0, exp=\"\")", row.State, row.Published, row.ExpiresAt)
 	}
 
+	// Re-calling retireExpiredSnapshot after unpublish must report retireNoop
+	// (no write, no false Deferred report).
+	secondOutcome, err := svc.retireExpiredSnapshot(ctx, snapID, now.Add(120*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if secondOutcome != retireNoop {
+		t.Fatalf("retireExpiredSnapshot on already-unpublished snapshot = %v, want retireNoop", secondOutcome)
+	}
+
 	releasePin()
 	if svc.pins.Pinned(snapID) {
 		t.Fatal("pin still held after releasePin")
+	}
+
+	// Re-publishing with a past deadline and zero references transitions directly to retireDeleting.
+	if err := store.WithWriteTx(ctx, db, func(tx *sql.Tx) error {
+		_, err := dbgen.New(tx).SetSnapshotPublished(ctx, dbgen.SetSnapshotPublishedParams{
+			Published: 1,
+			ExpiresAt: now.Add(-time.Second).Format(time.RFC3339Nano),
+			ID:        snapID,
+		})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	deleteOutcome, err := svc.retireExpiredSnapshot(ctx, snapID, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if deleteOutcome != retireDeleting {
+		t.Fatalf("retireExpiredSnapshot unreferenced expired = %v, want retireDeleting", deleteOutcome)
+	}
+}
+
+func TestCollectSkipsQuarantinedDeletingVMs(t *testing.T) {
+	t.Parallel()
+	stateDir := filepath.Join(t.TempDir(), "state")
+	state, err := store.Open(stateDir, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = state.Close() })
+
+	db := state.Database()
+	ctx := context.Background()
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+
+	insertDeletingVM := func(tx *sql.Tx, id string, slot int64, sandboxID, quarantineReason string) error {
+		q := dbgen.New(tx)
+		if _, err := q.InsertVM(ctx, dbgen.InsertVMParams{
+			ID:            id,
+			Slot:          slot,
+			TenantID:      "tenant",
+			SandboxID:     sandboxID,
+			Purpose:       "sandbox",
+			State:         "deleting",
+			Generation:    1,
+			Instance:      "run-1",
+			Directory:     filepath.Join(stateDir, "vms", id),
+			ImageDigest:   "sha256:test",
+			Vcpus:         1,
+			MemoryMib:     128,
+			DiskMib:       64,
+			HostBytes:     1024,
+			HostMemoryMib: 128,
+			HostVcpus:     1,
+			NetworkMode:   types.PolicyModeNone,
+			NetworkPolicy: []byte(`{}`),
+			CreatedAt:     now,
+		}); err != nil {
+			return err
+		}
+		if quarantineReason != "" {
+			if _, err := tx.ExecContext(ctx, "UPDATE vms SET quarantine_reason = ? WHERE id = ?", quarantineReason, id); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+
+	if err := store.WithWriteTx(ctx, db, func(tx *sql.Tx) error {
+		q := dbgen.New(tx)
+		if _, err := tx.ExecContext(ctx, "INSERT INTO tenants(id, token_hash, max_sandboxes, max_storage_mib) VALUES('tenant', 'hash', 4, 1024)"); err != nil {
+			return err
+		}
+		// 1. Deleting VM carrying a quarantine_reason (e.g., interrupted quarantine purge).
+		if err := insertDeletingVM(tx, "vm-q-reason", 1, "", "corrupt"); err != nil {
+			return err
+		}
+		// 2. Normal deleting VM (empty quarantine_reason) still referenced by a quarantined sandbox.
+		if err := insertDeletingVM(tx, "vm-q-sandbox", 2, "sb-q", ""); err != nil {
+			return err
+		}
+		if _, err := q.InsertSandbox(ctx, dbgen.InsertSandboxParams{
+			ID:               "sb-q",
+			TenantID:         "tenant",
+			State:            types.StateQuarantined,
+			VmID:             "vm-q-sandbox",
+			ImageDigest:      "sha256:test",
+			Vcpus:            1,
+			MemoryMib:        128,
+			DiskMib:          64,
+			ProvisionSource:  "cold",
+			CreationEpoch:    "epoch-1",
+			TokenDigest:      "tok",
+			Settings:         []byte(`{}`),
+			ConfigRevision:   1,
+			QuarantineReason: "corrupt",
+			CreatedAt:        now,
+		}); err != nil {
+			return err
+		}
+		// 3. Normal unowned deleting VM that GC should collect.
+		return insertDeletingVM(tx, "vm-normal", 3, "", "")
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	svc := &Service{
+		database:       db,
+		stateDir:       stateDir,
+		backend:        fake.NewBackend(),
+		activations:    NewActivations(nil, nil),
+		lifecycleLocks: &syncutil.KeyedLocks[string]{},
+		configLocks:    &syncutil.KeyedLocks[string]{},
+		vmLocks:        &syncutil.KeyedLocks[string]{},
+		pins:           &SnapshotPins{},
+	}
+
+	dry, err := svc.Collect(ctx, true, 16)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(dry.Candidates) != 1 || dry.Candidates[0].ID != "vm-normal" {
+		t.Fatalf("dry-run Collect candidates = %+v, want only vm-normal", dry.Candidates)
+	}
+
+	res, err := svc.Collect(ctx, false, 16)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Collected) != 1 || res.Collected[0].ID != "vm-normal" || len(res.Deferred) != 0 {
+		t.Fatalf("Collect result = %+v, want only vm-normal collected", res)
+	}
+
+	q := dbgen.New(db)
+	if _, err := q.GetVM(ctx, "vm-normal"); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("expected vm-normal deleted by GC, got err=%v", err)
+	}
+	for _, kept := range []string{"vm-q-reason", "vm-q-sandbox"} {
+		if _, err := q.GetVM(ctx, kept); err != nil {
+			t.Fatalf("expected quarantined deleting VM %s preserved by GC, got err=%v", kept, err)
+		}
 	}
 }

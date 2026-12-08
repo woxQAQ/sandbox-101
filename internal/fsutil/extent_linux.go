@@ -3,7 +3,6 @@ package fsutil
 import (
 	"bytes"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"unsafe"
@@ -69,20 +68,14 @@ func (s FileExtentStats) ExclusiveRatio() float64 {
 // to distinguish shared (reflinked) from exclusive extents on a regular file.
 // When the filesystem does not support FIEMAP, FIEMAPOK is false and err is nil.
 func InspectFileExtents(path string) (FileExtentStats, error) {
-	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	file, st, err := openRegularNoFollow(path)
 	if err != nil {
 		return FileExtentStats{}, err
 	}
 	defer func() {
-		_ = unix.Close(fd)
+		_ = file.Close()
 	}()
-	var st unix.Stat_t
-	if err := unix.Fstat(fd, &st); err != nil {
-		return FileExtentStats{}, err
-	}
-	if st.Mode&unix.S_IFMT != unix.S_IFREG {
-		return FileExtentStats{}, fmt.Errorf("not a regular file: %s", path)
-	}
+	fd := int(file.Fd())
 	stats := FileExtentStats{
 		LogicalBytes:   st.Size,
 		AllocatedBytes: st.Blocks * 512,
@@ -95,6 +88,7 @@ func InspectFileExtents(path string) (FileExtentStats, error) {
 	logicalSize := uint64(st.Size)
 	var batch fiemapBatch
 	var nextStart uint64
+	complete := false
 
 	for iter := 0; iter < fiemapMaxIterations && nextStart < logicalSize; iter++ {
 		batch.Header = fiemapHeader{
@@ -119,6 +113,7 @@ func InspectFileExtents(path string) (FileExtentStats, error) {
 		}
 		mapped := int(batch.Header.MappedExtents)
 		if mapped == 0 {
+			complete = true
 			break
 		}
 		if mapped > fiemapExtentsPerCall {
@@ -157,10 +152,26 @@ func InspectFileExtents(path string) (FileExtentStats, error) {
 			}
 			stats.ExtentCount++
 		}
-		if lastSeen || advanced <= nextStart {
+		if lastSeen {
+			complete = true
+			break
+		}
+		if advanced <= nextStart {
 			break
 		}
 		nextStart = advanced
+	}
+	if nextStart >= logicalSize {
+		complete = true
+	}
+	if !complete {
+		// Truncated FIEMAP walk (e.g., hit fiemapMaxIterations): degrade cleanly
+		// rather than returning skewed shared/exclusive ratios.
+		stats.SharedBytes = 0
+		stats.ExclusiveBytes = 0
+		stats.ExtentCount = 0
+		stats.FIEMAPOK = false
+		return stats, nil
 	}
 	stats.FIEMAPOK = true
 	return stats, nil

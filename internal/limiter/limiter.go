@@ -2,6 +2,7 @@
 package limiter
 
 import (
+	"math"
 	"sync"
 	"time"
 )
@@ -23,8 +24,9 @@ func NewTokenBucket(rate float64, burst int) *TokenBucket {
 }
 
 // NewTokenBucketAt creates a token bucket anchored at start.
+// Nonfinite (NaN/Inf) or negative rates are clamped to zero (no refill).
 func NewTokenBucketAt(rate float64, burst int, start time.Time) *TokenBucket {
-	if rate < 0 {
+	if math.IsNaN(rate) || math.IsInf(rate, 0) || rate < 0 {
 		rate = 0
 	}
 	if burst < 0 {

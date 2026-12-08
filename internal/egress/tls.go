@@ -31,6 +31,11 @@ const (
 	DefaultIntermediateRenewWindow = 30 * 24 * time.Hour
 )
 
+// ErrIntermediateExpired reports that an Intermediate CA certificate has valid
+// structure and chains cryptographically to the Root CA, but is expired at the
+// requested validation time.
+var ErrIntermediateExpired = errors.New("egress: intermediate CA expired")
+
 // SigningAuthority holds a validated public Root CA certificate and a node-level
 // Intermediate CA keypair used to mint per-host MITM leaf certificates. Only the
 // public Root CA certificate is distributed to guests.
@@ -38,6 +43,10 @@ type SigningAuthority struct {
 	rootCertPEM  []byte
 	rootCert     *x509.Certificate
 	intermediate tls.Certificate
+}
+
+func (a *SigningAuthority) valid() bool {
+	return a != nil && a.rootCert != nil && a.intermediate.Leaf != nil && a.intermediate.PrivateKey != nil
 }
 
 // RootCertPEM returns a copy of the public Root CA certificate PEM.
@@ -237,6 +246,10 @@ func ParseSigningAuthority(rootCertPEM, intermediateCertPEM, intermediateKeyPEM 
 		CurrentTime: now,
 		KeyUsages:   []x509.ExtKeyUsage{x509.ExtKeyUsageAny},
 	}); err != nil {
+		var certErr x509.CertificateInvalidError
+		if errors.As(err, &certErr) && certErr.Reason == x509.Expired && now.After(intermediateLeaf.NotAfter) && intermediateLeaf.CheckSignatureFrom(rootCert) == nil {
+			return nil, ErrIntermediateExpired
+		}
 		return nil, errors.New("egress: intermediate CA does not verify against root CA")
 	}
 	pair.Leaf = intermediateLeaf

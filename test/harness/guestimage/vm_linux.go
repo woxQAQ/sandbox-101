@@ -327,7 +327,7 @@ func RestoreVM(t *testing.T, hypervisor, dir, capture string) *GuestVM {
 	if err := os.WriteFile(filepath.Join(dir, "backing.json"), identity, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := storage.VerifyCOWFileMappings(bytes.NewReader(maps), backingInfo); err != nil {
+	if err := storage.VerifyCOWProcessMappings(vm.command.Process.Pid, backingInfo); err != nil {
 		t.Fatalf("VMM did not retain private file-backed RAM: %v", err)
 	}
 	vm.API(t, "vm.resume", nil)

@@ -78,19 +78,28 @@ type AuditLog struct {
 	lifetime    *syncutil.Lifetime
 }
 
+// Normalize validates audit options and populates default retention bounds.
+func (o AuditOptions) Normalize() (AuditOptions, error) {
+	if o.MaxBytes < 0 || o.MaxArchives < 0 || o.MaxAge < 0 {
+		return AuditOptions{}, errs.Fail(ErrInvalid, "dataplane.audit.options")
+	}
+	if o.MaxBytes == 0 {
+		o.MaxBytes = DefaultAuditMaxBytes
+	}
+	if o.MaxArchives == 0 {
+		o.MaxArchives = DefaultAuditMaxArchives
+	}
+	return o, nil
+}
+
 // OpenAuditLog repairs any interrupted trailing bytes in the active segment,
 // enforces configured archive retention bounds, and opens the egress audit log.
 // Corrupt complete records or unexpected entries in the audit directory fail
 // closed with store.ErrRecovery.
 func OpenAuditLog(dir string, opts AuditOptions, lifetime *syncutil.Lifetime) (*AuditLog, error) {
-	if opts.MaxBytes < 0 || opts.MaxArchives < 0 || opts.MaxAge < 0 {
-		return nil, errs.Fail(ErrInvalid, "dataplane.audit.open")
-	}
-	if opts.MaxBytes == 0 {
-		opts.MaxBytes = DefaultAuditMaxBytes
-	}
-	if opts.MaxArchives == 0 {
-		opts.MaxArchives = DefaultAuditMaxArchives
+	opts, err := opts.Normalize()
+	if err != nil {
+		return nil, err
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err

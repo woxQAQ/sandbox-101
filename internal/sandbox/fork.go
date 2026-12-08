@@ -279,7 +279,6 @@ func (s *Service) startForkBranches(ctx context.Context, tenantID string, branch
 				return err
 			}
 			b.directPolicy = directPolicy
-			b.settings.Deadline = time.Now().UTC().Add(time.Duration(b.settings.TTLSeconds) * time.Second)
 			return nil
 		})
 	}
@@ -289,21 +288,13 @@ func (s *Service) startForkBranches(ctx context.Context, tenantID string, branch
 // commitForkBranches transitions every branch VM and sandbox to running in one
 // atomic write transaction so partial batches never become externally visible.
 func (s *Service) commitForkBranches(ctx context.Context, branches []forkBranch) error {
+	now := time.Now().UTC()
 	return store.WithWriteTx(ctx, s.database, func(tx *sql.Tx) error {
 		q := dbgen.New(tx)
 		for i := range branches {
 			b := &branches[i]
-			policyBlob, err := marshalNetworkPolicy(b.directPolicy)
-			if err != nil {
-				return err
-			}
-			if err := store.RequireOne(q.UpdateVMRunning(ctx, dbgen.UpdateVMRunningParams{
-				MemoryPath:    b.vm.MemoryPath,
-				MemoryDigest:  b.vm.MemoryDigest,
-				NetworkMode:   b.settings.Policy.Mode,
-				NetworkPolicy: policyBlob,
-				ID:            b.vm.ID,
-			})); err != nil {
+			b.settings.Deadline = now.Add(time.Duration(b.settings.TTLSeconds) * time.Second)
+			if err := updateVMRunningInTx(ctx, q, b.vm, b.settings.Policy.Mode, b.directPolicy); err != nil {
 				return err
 			}
 			if err := store.RequireOne(q.UpdateSandboxRunning(ctx, dbgen.UpdateSandboxRunningParams{
@@ -342,6 +333,16 @@ func (s *Service) rollbackForkBranches(branches []forkBranch, cause error) {
 				ID:        b.sandboxID,
 			}); err != nil {
 				return err
+			}
+			// Persist direct mode before marking deleting so deferred GC retries
+			// still tear down any direct firewall policy installed during activation.
+			if b.settings.Policy.Mode == types.PolicyModeDirect {
+				if _, err := q.UpdateVMNetwork(bg, dbgen.UpdateVMNetworkParams{
+					NetworkMode: types.PolicyModeDirect,
+					ID:          b.vm.ID,
+				}); err != nil {
+					return err
+				}
 			}
 			if _, err := q.MarkVMDeleting(bg, b.vm.ID); err != nil {
 				return err

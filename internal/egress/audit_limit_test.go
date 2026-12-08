@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/x509"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -143,10 +144,10 @@ func TestDenyAuditRateLimitIsolatesSandboxesAndPreservesInject(t *testing.T) {
 }
 
 func TestAuditClipsFieldsAfterSecretScrubbingAndRejectsInvalidRates(t *testing.T) {
-	if _, err := New(Options{
-		DenyAuditRate: -1,
-	}); err == nil {
-		t.Fatal("accepted negative DenyAuditRate")
+	for _, bad := range []float64{-1, math.NaN(), math.Inf(1), math.Inf(-1)} {
+		if _, err := New(Options{DenyAuditRate: bad}); err == nil {
+			t.Fatalf("accepted invalid DenyAuditRate %v", bad)
+		}
 	}
 	if _, err := New(Options{
 		DenyAuditBurst: -1,

@@ -258,6 +258,9 @@ func (s *Service) startClonedVM(ctx context.Context, vm VMRecord, snap dbgen.Sna
 		_ = boundary.Close()
 	}()
 	for _, name := range storage.RestoreFileNames() {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		reflinked, err := boundary.CopyFileReflink(name)
 		if err != nil {
 			return err
@@ -276,6 +279,9 @@ func (s *Service) startClonedVM(ctx context.Context, vm VMRecord, snap dbgen.Sna
 				return err
 			}
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	if err := boundary.SyncMaterials(); err != nil {
 		return err
@@ -308,19 +314,23 @@ func marshalNetworkPolicy(directPolicy *hosttypes.NetworkPolicy) ([]byte, error)
 	return json.Marshal(directPolicy)
 }
 
-func (s *Service) persistVMRunning(ctx context.Context, vm VMRecord, networkMode string, directPolicy *hosttypes.NetworkPolicy) error {
+func updateVMRunningInTx(ctx context.Context, q *dbgen.Queries, vm VMRecord, networkMode string, directPolicy *hosttypes.NetworkPolicy) error {
 	policyBlob, err := marshalNetworkPolicy(directPolicy)
 	if err != nil {
 		return err
 	}
+	return store.RequireOne(q.UpdateVMRunning(ctx, dbgen.UpdateVMRunningParams{
+		MemoryPath:    vm.MemoryPath,
+		MemoryDigest:  vm.MemoryDigest,
+		NetworkMode:   networkMode,
+		NetworkPolicy: policyBlob,
+		ID:            vm.ID,
+	}))
+}
+
+func (s *Service) persistVMRunning(ctx context.Context, vm VMRecord, networkMode string, directPolicy *hosttypes.NetworkPolicy) error {
 	return store.WithWriteTx(ctx, s.database, func(tx *sql.Tx) error {
-		return store.RequireOne(dbgen.New(tx).UpdateVMRunning(ctx, dbgen.UpdateVMRunningParams{
-			MemoryPath:    vm.MemoryPath,
-			MemoryDigest:  vm.MemoryDigest,
-			NetworkMode:   networkMode,
-			NetworkPolicy: policyBlob,
-			ID:            vm.ID,
-		}))
+		return updateVMRunningInTx(ctx, dbgen.New(tx), vm, networkMode, directPolicy)
 	})
 }
 
