@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/netip"
 	"sort"
@@ -148,6 +149,73 @@ func hostAdmissionSetElem(present bool, setName string, key []byte) error {
 	return conn.Flush()
 }
 
+func loadIPv4HeaderAddr(offset uint32) *expr.Payload {
+	return &expr.Payload{
+		DestRegister: 1,
+		Base:         expr.PayloadBaseNetworkHeader,
+		Offset:       offset,
+		Len:          4,
+	}
+}
+
+func natDNATExprs(mappedKey []byte) []expr.Any {
+	return []expr.Any{
+		&expr.Meta{
+			Key:      expr.MetaKeyIIFNAME,
+			Register: 1,
+		},
+		&expr.Cmp{
+			Op:       expr.CmpOpEq,
+			Register: 1,
+			Data:     ifNameKey("uplink"),
+		},
+		loadIPv4HeaderAddr(16),
+		&expr.Cmp{
+			Op:       expr.CmpOpEq,
+			Register: 1,
+			Data:     mappedKey,
+		},
+		&expr.Immediate{
+			Register: 1,
+			Data:     guestIPv4,
+		},
+		&expr.NAT{
+			Type:       expr.NATTypeDestNAT,
+			Family:     unix.NFPROTO_IPV4,
+			RegAddrMin: 1,
+		},
+	}
+}
+
+func natSNATExprs(mappedKey []byte) []expr.Any {
+	return []expr.Any{
+		&expr.Meta{
+			Key:      expr.MetaKeyOIFNAME,
+			Register: 1,
+		},
+		&expr.Cmp{
+			Op:       expr.CmpOpEq,
+			Register: 1,
+			Data:     ifNameKey("uplink"),
+		},
+		loadIPv4HeaderAddr(12),
+		&expr.Cmp{
+			Op:       expr.CmpOpEq,
+			Register: 1,
+			Data:     guestIPv4,
+		},
+		&expr.Immediate{
+			Register: 1,
+			Data:     mappedKey,
+		},
+		&expr.NAT{
+			Type:       expr.NATTypeSourceNAT,
+			Family:     unix.NFPROTO_IPV4,
+			RegAddrMin: 1,
+		},
+	}
+}
+
 // installNamespaceNAT configures the per-VM SNAT/DNAT table `ip engine_vm`
 // inside nsFd using google/nftables over netlink.
 func installNamespaceNAT(nsFd int, mappedIP string) error {
@@ -183,72 +251,12 @@ func installNamespaceNAT(nsFd int, mappedIP string) error {
 	conn.AddRule(&nftables.Rule{
 		Table: table,
 		Chain: pre,
-		Exprs: []expr.Any{
-			&expr.Meta{
-				Key:      expr.MetaKeyIIFNAME,
-				Register: 1,
-			},
-			&expr.Cmp{
-				Op:       expr.CmpOpEq,
-				Register: 1,
-				Data:     ifNameKey("uplink"),
-			},
-			&expr.Payload{
-				DestRegister: 1,
-				Base:         expr.PayloadBaseNetworkHeader,
-				Offset:       16,
-				Len:          4,
-			},
-			&expr.Cmp{
-				Op:       expr.CmpOpEq,
-				Register: 1,
-				Data:     mappedKey,
-			},
-			&expr.Immediate{
-				Register: 1,
-				Data:     guestIPv4,
-			},
-			&expr.NAT{
-				Type:       expr.NATTypeDestNAT,
-				Family:     unix.NFPROTO_IPV4,
-				RegAddrMin: 1,
-			},
-		},
+		Exprs: natDNATExprs(mappedKey),
 	})
 	conn.AddRule(&nftables.Rule{
 		Table: table,
 		Chain: post,
-		Exprs: []expr.Any{
-			&expr.Meta{
-				Key:      expr.MetaKeyOIFNAME,
-				Register: 1,
-			},
-			&expr.Cmp{
-				Op:       expr.CmpOpEq,
-				Register: 1,
-				Data:     ifNameKey("uplink"),
-			},
-			&expr.Payload{
-				DestRegister: 1,
-				Base:         expr.PayloadBaseNetworkHeader,
-				Offset:       12,
-				Len:          4,
-			},
-			&expr.Cmp{
-				Op:       expr.CmpOpEq,
-				Register: 1,
-				Data:     guestIPv4,
-			},
-			&expr.Immediate{
-				Register: 1,
-				Data:     mappedKey,
-			},
-			&expr.NAT{
-				Type:       expr.NATTypeSourceNAT,
-				Family:     unix.NFPROTO_IPV4,
-				RegAddrMin: 1,
-			},
-		},
+		Exprs: natSNATExprs(mappedKey),
 	})
 	return conn.Flush()
 }
@@ -495,47 +503,17 @@ func (b *policyBatch) addBaseDropChain(table, name string, hook uint32, priority
 	)
 }
 
-func (b *policyBatch) addSet(table, name string, id, keyType, keyLen, flags uint32, elems []nftables.SetElement) {
-	if b.err != nil {
-		return
-	}
-	attrs := []mdnetlink.Attribute{
-		{
-			Type: unix.NFTA_SET_TABLE,
-			Data: []byte(table + "\x00"),
-		},
-		{
-			Type: unix.NFTA_SET_NAME,
-			Data: []byte(name + "\x00"),
-		},
-		{
-			Type: unix.NFTA_SET_ID,
-			Data: binaryutil.BigEndian.PutUint32(id),
-		},
-		{
-			Type: unix.NFTA_SET_KEY_TYPE,
-			Data: binaryutil.BigEndian.PutUint32(keyType),
-		},
-		{
-			Type: unix.NFTA_SET_KEY_LEN,
-			Data: binaryutil.BigEndian.PutUint32(keyLen),
-		},
-	}
-	if flags != 0 {
-		attrs = append(attrs, mdnetlink.Attribute{
-			Type: unix.NFTA_SET_FLAGS,
-			Data: binaryutil.BigEndian.PutUint32(flags),
-		})
-	}
-	b.add(
-		nftMsgNewSet,
-		mdnetlink.Request|mdnetlink.Acknowledge|mdnetlink.Create,
-		unix.NFPROTO_INET,
-		attrs,
-	)
-	if len(elems) == 0 || b.err != nil {
-		return
-	}
+type nftSetSpec struct {
+	table   string
+	name    string
+	id      uint32
+	keyType uint32
+	keyLen  uint32
+	flags   uint32
+	elems   []nftables.SetElement
+}
+
+func marshalSetElements(elems []nftables.SetElement) ([]byte, error) {
 	elemAttrs := make([]mdnetlink.Attribute, 0, len(elems))
 	for _, elem := range elems {
 		keyData, err := mdnetlink.MarshalAttributes([]mdnetlink.Attribute{
@@ -545,8 +523,7 @@ func (b *policyBatch) addSet(table, name string, id, keyType, keyLen, flags uint
 			},
 		})
 		if err != nil {
-			b.err = err
-			return
+			return nil, err
 		}
 		item := []mdnetlink.Attribute{
 			{
@@ -562,15 +539,18 @@ func (b *policyBatch) addSet(table, name string, id, keyType, keyLen, flags uint
 		}
 		encoded, err := mdnetlink.MarshalAttributes(item)
 		if err != nil {
-			b.err = err
-			return
+			return nil, err
 		}
 		elemAttrs = append(elemAttrs, mdnetlink.Attribute{
 			Type: unix.NLA_F_NESTED | unix.NFTA_LIST_ELEM,
 			Data: encoded,
 		})
 	}
-	listData, err := mdnetlink.MarshalAttributes(elemAttrs)
+	return mdnetlink.MarshalAttributes(elemAttrs)
+}
+
+func (b *policyBatch) addSetElements(spec nftSetSpec) {
+	listData, err := marshalSetElements(spec.elems)
 	if err != nil {
 		b.err = err
 		return
@@ -582,15 +562,15 @@ func (b *policyBatch) addSet(table, name string, id, keyType, keyLen, flags uint
 		[]mdnetlink.Attribute{
 			{
 				Type: unix.NFTA_SET_ELEM_LIST_TABLE,
-				Data: []byte(table + "\x00"),
+				Data: []byte(spec.table + "\x00"),
 			},
 			{
 				Type: unix.NFTA_SET_ELEM_LIST_SET,
-				Data: []byte(name + "\x00"),
+				Data: []byte(spec.name + "\x00"),
 			},
 			{
 				Type: unix.NFTA_SET_ELEM_LIST_SET_ID,
-				Data: binaryutil.BigEndian.PutUint32(id),
+				Data: binaryutil.BigEndian.PutUint32(spec.id),
 			},
 			{
 				Type: unix.NLA_F_NESTED | unix.NFTA_SET_ELEM_LIST_ELEMENTS,
@@ -598,6 +578,50 @@ func (b *policyBatch) addSet(table, name string, id, keyType, keyLen, flags uint
 			},
 		},
 	)
+}
+
+func (b *policyBatch) addSet(spec nftSetSpec) {
+	if b.err != nil {
+		return
+	}
+	attrs := []mdnetlink.Attribute{
+		{
+			Type: unix.NFTA_SET_TABLE,
+			Data: []byte(spec.table + "\x00"),
+		},
+		{
+			Type: unix.NFTA_SET_NAME,
+			Data: []byte(spec.name + "\x00"),
+		},
+		{
+			Type: unix.NFTA_SET_ID,
+			Data: binaryutil.BigEndian.PutUint32(spec.id),
+		},
+		{
+			Type: unix.NFTA_SET_KEY_TYPE,
+			Data: binaryutil.BigEndian.PutUint32(spec.keyType),
+		},
+		{
+			Type: unix.NFTA_SET_KEY_LEN,
+			Data: binaryutil.BigEndian.PutUint32(spec.keyLen),
+		},
+	}
+	if spec.flags != 0 {
+		attrs = append(attrs, mdnetlink.Attribute{
+			Type: unix.NFTA_SET_FLAGS,
+			Data: binaryutil.BigEndian.PutUint32(spec.flags),
+		})
+	}
+	b.add(
+		nftMsgNewSet,
+		mdnetlink.Request|mdnetlink.Acknowledge|mdnetlink.Create,
+		unix.NFPROTO_INET,
+		attrs,
+	)
+	if len(spec.elems) == 0 || b.err != nil {
+		return
+	}
+	b.addSetElements(spec)
 }
 
 func (b *policyBatch) addRuleRaw(table, chain string, rawExprs [][]byte) {
@@ -649,11 +673,365 @@ func encodeExprs(items ...any) ([][]byte, error) {
 				return nil, err
 			}
 			out = append(out, b)
+		case []expr.Any:
+			for _, e := range v {
+				b, err := marshalStandardExpr(unix.NFPROTO_INET, e)
+				if err != nil {
+					return nil, err
+				}
+				out = append(out, b)
+			}
+		case []any:
+			nested, err := encodeExprs(v...)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, nested...)
 		default:
 			return nil, fmt.Errorf("unsupported nftables expression item %T", item)
 		}
 	}
 	return out, nil
+}
+
+func (b *policyBatch) addRule(chain string, items ...any) error {
+	raw, err := encodeExprs(items...)
+	if err != nil {
+		return err
+	}
+	b.addRuleRaw(vmPolicyTable, chain, raw)
+	return b.err
+}
+
+func matchIfaceExprs(key expr.MetaKey, name string) []expr.Any {
+	return []expr.Any{
+		&expr.Meta{
+			Key:      key,
+			Register: 1,
+		},
+		&expr.Cmp{
+			Op:       expr.CmpOpEq,
+			Register: 1,
+			Data:     ifNameKey(name),
+		},
+	}
+}
+
+func matchNFProtoIPv4Exprs(op expr.CmpOp) []expr.Any {
+	return []expr.Any{
+		&expr.Meta{
+			Key:      expr.MetaKeyNFPROTO,
+			Register: 1,
+		},
+		&expr.Cmp{
+			Op:       op,
+			Register: 1,
+			Data:     []byte{unix.NFPROTO_IPV4},
+		},
+	}
+}
+
+func matchCTStateExprs(stateMask uint32) []expr.Any {
+	mask := binaryutil.NativeEndian.PutUint32(stateMask)
+	zero32 := binaryutil.NativeEndian.PutUint32(0)
+	return []expr.Any{
+		&expr.Ct{
+			Key:      expr.CtKeySTATE,
+			Register: 1,
+		},
+		&expr.Bitwise{
+			SourceRegister: 1,
+			DestRegister:   1,
+			Len:            4,
+			Mask:           mask,
+			Xor:            zero32,
+		},
+		&expr.Cmp{
+			Op:       expr.CmpOpNeq,
+			Register: 1,
+			Data:     zero32,
+		},
+	}
+}
+
+func (b *policyBatch) addPolicySetsAndChains(p *hosttypes.NetworkPolicy) error {
+	allowedElems, err := ipv4IntervalElements(p.AllowedCIDRs)
+	if err != nil {
+		return err
+	}
+	deniedElems, err := ipv4IntervalElements(hosttypes.DirectDeniedCIDRs())
+	if err != nil {
+		return err
+	}
+	b.addSet(nftSetSpec{
+		table:   vmPolicyTable,
+		name:    "allowed",
+		id:      1,
+		keyType: 7, // ipv4_addr
+		keyLen:  4,
+		flags:   unix.NFT_SET_INTERVAL,
+		elems:   allowedElems,
+	})
+	b.addSet(nftSetSpec{
+		table:   vmPolicyTable,
+		name:    "denied",
+		id:      2,
+		keyType: 7, // ipv4_addr
+		keyLen:  4,
+		flags:   unix.NFT_SET_INTERVAL,
+		elems:   deniedElems,
+	})
+	b.addSet(nftSetSpec{
+		table:   vmPolicyTable,
+		name:    "allowed_protos",
+		id:      3,
+		keyType: 12, // inet_proto
+		keyLen:  1,
+		flags:   unix.NFT_SET_CONSTANT,
+		elems: []nftables.SetElement{
+			{
+				Key: []byte{unix.IPPROTO_ICMP},
+			},
+			{
+				Key: []byte{unix.IPPROTO_TCP},
+			},
+			{
+				Key: []byte{unix.IPPROTO_UDP},
+			},
+		},
+	})
+	b.addRegularChain(vmPolicyTable, "egress")
+	b.addRegularChain(vmPolicyTable, "budget")
+	return b.err
+}
+
+func (b *policyBatch) addEgressRules() error {
+	// chain egress:
+	//  ip daddr @denied drop
+	if err := b.addRule("egress",
+		matchNFProtoIPv4Exprs(expr.CmpOpEq),
+		loadIPv4HeaderAddr(16),
+		&expr.Lookup{
+			SourceRegister: 1,
+			SetName:        "denied",
+			SetID:          2,
+		},
+		&expr.Verdict{
+			Kind: expr.VerdictDrop,
+		},
+	); err != nil {
+		return err
+	}
+	//  ip daddr != @allowed drop
+	if err := b.addRule("egress",
+		matchNFProtoIPv4Exprs(expr.CmpOpEq),
+		loadIPv4HeaderAddr(16),
+		&expr.Lookup{
+			SourceRegister: 1,
+			SetName:        "allowed",
+			SetID:          1,
+			Invert:         true,
+		},
+		&expr.Verdict{
+			Kind: expr.VerdictDrop,
+		},
+	); err != nil {
+		return err
+	}
+	//  meta l4proto != { tcp, udp, icmp } drop
+	if err := b.addRule("egress",
+		&expr.Meta{
+			Key:      expr.MetaKeyL4PROTO,
+			Register: 1,
+		},
+		&expr.Lookup{
+			SourceRegister: 1,
+			SetName:        "allowed_protos",
+			SetID:          3,
+			Invert:         true,
+		},
+		&expr.Verdict{
+			Kind: expr.VerdictDrop,
+		},
+	); err != nil {
+		return err
+	}
+	//  jump budget
+	return b.addRule("egress",
+		&expr.Verdict{
+			Kind:  expr.VerdictJump,
+			Chain: "budget",
+		},
+	)
+}
+
+func (b *policyBatch) addBudgetRules(maxConnections int) error {
+	// chain budget (shared across egress and reply):
+	//  ct count over <MaxConnections> drop
+	if err := b.addRule("budget",
+		&expr.Connlimit{
+			Count: uint32(maxConnections),
+			Flags: expr.NFT_CONNLIMIT_F_INV,
+		},
+		&expr.Verdict{
+			Kind: expr.VerdictDrop,
+		},
+	); err != nil {
+		return err
+	}
+	//  ct state { new, established, related } accept
+	validStates := uint32(expr.CtStateBitNEW | expr.CtStateBitESTABLISHED | expr.CtStateBitRELATED)
+	return b.addRule("budget",
+		matchCTStateExprs(validStates),
+		&expr.Verdict{
+			Kind: expr.VerdictAccept,
+		},
+	)
+}
+
+func replyForwardPrefix(ctOrigSrc []byte) []any {
+	estRel := uint32(expr.CtStateBitESTABLISHED | expr.CtStateBitRELATED)
+	return []any{
+		matchIfaceExprs(expr.MetaKeyIIFNAME, "uplink"),
+		matchIfaceExprs(expr.MetaKeyOIFNAME, "tap0"),
+		matchNFProtoIPv4Exprs(expr.CmpOpEq),
+		loadIPv4HeaderAddr(16),
+		&expr.Cmp{
+			Op:       expr.CmpOpEq,
+			Register: 1,
+			Data:     guestIPv4,
+		},
+		&expr.Ct{
+			Key:      expr.CtKeyDIRECTION,
+			Register: 1,
+		},
+		&expr.Cmp{
+			Op:       expr.CmpOpEq,
+			Register: 1,
+			Data:     []byte{ipCTDirReply},
+		},
+		matchCTStateExprs(estRel),
+		ctOrigSrc,
+		&expr.Cmp{
+			Op:       expr.CmpOpEq,
+			Register: 1,
+			Data:     guestIPv4,
+		},
+	}
+}
+
+func (b *policyBatch) addForwardReplyRules() error {
+	ctOrigSrc, err := marshalCTOriginalIP(nftCTKeySrcIP, 1)
+	if err != nil {
+		return err
+	}
+	ctOrigDst, err := marshalCTOriginalIP(nftCTKeyDstIP, 1)
+	if err != nil {
+		return err
+	}
+	prefix := replyForwardPrefix(ctOrigSrc)
+	//  iifname "uplink" oifname "tap0" ip daddr 192.168.127.2 ct direction reply
+	//    ct state { established, related } ct original ip saddr 192.168.127.2
+	//    ct original ip daddr @denied drop
+	if err := b.addRule("forward",
+		prefix,
+		ctOrigDst,
+		&expr.Lookup{
+			SourceRegister: 1,
+			SetName:        "denied",
+			SetID:          2,
+		},
+		&expr.Verdict{
+			Kind: expr.VerdictDrop,
+		},
+	); err != nil {
+		return err
+	}
+	//  iifname "uplink" oifname "tap0" ip daddr 192.168.127.2 ct direction reply
+	//    ct state { established, related } ct original ip saddr 192.168.127.2
+	//    ct original ip daddr @allowed meta l4proto { tcp, udp, icmp } jump budget
+	return b.addRule("forward",
+		prefix,
+		ctOrigDst,
+		&expr.Lookup{
+			SourceRegister: 1,
+			SetName:        "allowed",
+			SetID:          1,
+		},
+		&expr.Meta{
+			Key:      expr.MetaKeyL4PROTO,
+			Register: 1,
+		},
+		&expr.Lookup{
+			SourceRegister: 1,
+			SetName:        "allowed_protos",
+			SetID:          3,
+		},
+		&expr.Verdict{
+			Kind:  expr.VerdictJump,
+			Chain: "budget",
+		},
+	)
+}
+
+func (b *policyBatch) addForwardRules() error {
+	// chain forward:
+	//  meta nfproto != ipv4 drop
+	if err := b.addRule("forward",
+		matchNFProtoIPv4Exprs(expr.CmpOpNeq),
+		&expr.Verdict{
+			Kind: expr.VerdictDrop,
+		},
+	); err != nil {
+		return err
+	}
+	//  ct state invalid drop
+	if err := b.addRule("forward",
+		matchCTStateExprs(expr.CtStateBitINVALID),
+		&expr.Verdict{
+			Kind: expr.VerdictDrop,
+		},
+	); err != nil {
+		return err
+	}
+	//  iifname "tap0" oifname "uplink" ip saddr 192.168.127.2 jump egress
+	if err := b.addRule("forward",
+		matchIfaceExprs(expr.MetaKeyIIFNAME, "tap0"),
+		matchIfaceExprs(expr.MetaKeyOIFNAME, "uplink"),
+		matchNFProtoIPv4Exprs(expr.CmpOpEq),
+		loadIPv4HeaderAddr(12),
+		&expr.Cmp{
+			Op:       expr.CmpOpEq,
+			Register: 1,
+			Data:     guestIPv4,
+		},
+		&expr.Verdict{
+			Kind:  expr.VerdictJump,
+			Chain: "egress",
+		},
+	); err != nil {
+		return err
+	}
+	return b.addForwardReplyRules()
+}
+
+func (b *policyBatch) addLoopbackRules() error {
+	// chain output: oifname "lo" accept
+	if err := b.addRule("output",
+		matchIfaceExprs(expr.MetaKeyOIFNAME, "lo"),
+		&expr.Verdict{
+			Kind: expr.VerdictAccept,
+		},
+	); err != nil {
+		return err
+	}
+	// chain input: iifname "lo" accept
+	return b.addRule("input",
+		matchIfaceExprs(expr.MetaKeyIIFNAME, "lo"),
+		&expr.Verdict{
+			Kind: expr.VerdictAccept,
+		},
+	)
 }
 
 // buildPolicyBatch constructs the atomic netlink batch that replaces
@@ -667,489 +1045,28 @@ func buildPolicyBatch(p *hosttypes.NetworkPolicy) ([]mdnetlink.Message, error) {
 	b.addTable(vmPolicyTable)
 
 	if p != nil {
-		allowedElems, err := ipv4IntervalElements(p.AllowedCIDRs)
-		if err != nil {
+		if err := b.addPolicySetsAndChains(p); err != nil {
 			return nil, err
 		}
-		deniedElems, err := ipv4IntervalElements(hosttypes.DirectDeniedCIDRs())
-		if err != nil {
-			return nil, err
-		}
-		b.addSet(vmPolicyTable, "allowed", 1, 7 /* ipv4_addr */, 4, unix.NFT_SET_INTERVAL, allowedElems)
-		b.addSet(vmPolicyTable, "denied", 2, 7 /* ipv4_addr */, 4, unix.NFT_SET_INTERVAL, deniedElems)
-		b.addSet(vmPolicyTable, "allowed_protos", 3, 12 /* inet_proto */, 1, unix.NFT_SET_CONSTANT, []nftables.SetElement{
-			{
-				Key: []byte{unix.IPPROTO_ICMP},
-			},
-			{
-				Key: []byte{unix.IPPROTO_TCP},
-			},
-			{
-				Key: []byte{unix.IPPROTO_UDP},
-			},
-		})
-		b.addRegularChain(vmPolicyTable, "egress")
-		b.addRegularChain(vmPolicyTable, "budget")
 	}
 
 	b.addBaseDropChain(vmPolicyTable, "forward", unix.NF_INET_FORWARD, 0)
 	b.addBaseDropChain(vmPolicyTable, "output", unix.NF_INET_LOCAL_OUT, 0)
 	b.addBaseDropChain(vmPolicyTable, "input", unix.NF_INET_LOCAL_IN, 0)
 
-	addRule := func(chain string, items ...any) error {
-		raw, err := encodeExprs(items...)
-		if err != nil {
-			return err
-		}
-		b.addRuleRaw(vmPolicyTable, chain, raw)
-		return b.err
-	}
-
 	if p != nil {
-		// chain egress:
-		//  ip daddr @denied drop
-		if err := addRule("egress",
-			&expr.Meta{
-				Key:      expr.MetaKeyNFPROTO,
-				Register: 1,
-			},
-			&expr.Cmp{
-				Op:       expr.CmpOpEq,
-				Register: 1,
-				Data:     []byte{unix.NFPROTO_IPV4},
-			},
-			&expr.Payload{
-				DestRegister: 1,
-				Base:         expr.PayloadBaseNetworkHeader,
-				Offset:       16,
-				Len:          4,
-			},
-			&expr.Lookup{
-				SourceRegister: 1,
-				SetName:        "denied",
-				SetID:          2,
-			},
-			&expr.Verdict{
-				Kind: expr.VerdictDrop,
-			},
-		); err != nil {
+		if err := b.addEgressRules(); err != nil {
 			return nil, err
 		}
-		//  ip daddr != @allowed drop
-		if err := addRule("egress",
-			&expr.Meta{
-				Key:      expr.MetaKeyNFPROTO,
-				Register: 1,
-			},
-			&expr.Cmp{
-				Op:       expr.CmpOpEq,
-				Register: 1,
-				Data:     []byte{unix.NFPROTO_IPV4},
-			},
-			&expr.Payload{
-				DestRegister: 1,
-				Base:         expr.PayloadBaseNetworkHeader,
-				Offset:       16,
-				Len:          4,
-			},
-			&expr.Lookup{
-				SourceRegister: 1,
-				SetName:        "allowed",
-				SetID:          1,
-				Invert:         true,
-			},
-			&expr.Verdict{
-				Kind: expr.VerdictDrop,
-			},
-		); err != nil {
+		if err := b.addBudgetRules(p.MaxConnections); err != nil {
 			return nil, err
 		}
-		//  meta l4proto != { tcp, udp, icmp } drop
-		if err := addRule("egress",
-			&expr.Meta{
-				Key:      expr.MetaKeyL4PROTO,
-				Register: 1,
-			},
-			&expr.Lookup{
-				SourceRegister: 1,
-				SetName:        "allowed_protos",
-				SetID:          3,
-				Invert:         true,
-			},
-			&expr.Verdict{
-				Kind: expr.VerdictDrop,
-			},
-		); err != nil {
-			return nil, err
-		}
-		//  jump budget
-		if err := addRule("egress",
-			&expr.Verdict{
-				Kind:  expr.VerdictJump,
-				Chain: "budget",
-			},
-		); err != nil {
-			return nil, err
-		}
-
-		// chain budget (shared across egress and reply):
-		//  ct count over <MaxConnections> drop
-		if err := addRule("budget",
-			&expr.Connlimit{
-				Count: uint32(p.MaxConnections),
-				Flags: expr.NFT_CONNLIMIT_F_INV,
-			},
-			&expr.Verdict{
-				Kind: expr.VerdictDrop,
-			},
-		); err != nil {
-			return nil, err
-		}
-		//  ct state { new, established, related } accept
-		validStates := binaryutil.NativeEndian.PutUint32(
-			expr.CtStateBitNEW | expr.CtStateBitESTABLISHED | expr.CtStateBitRELATED,
-		)
-		zero32 := binaryutil.NativeEndian.PutUint32(0)
-		if err := addRule("budget",
-			&expr.Ct{
-				Key:      expr.CtKeySTATE,
-				Register: 1,
-			},
-			&expr.Bitwise{
-				SourceRegister: 1,
-				DestRegister:   1,
-				Len:            4,
-				Mask:           validStates,
-				Xor:            zero32,
-			},
-			&expr.Cmp{
-				Op:       expr.CmpOpNeq,
-				Register: 1,
-				Data:     zero32,
-			},
-			&expr.Verdict{
-				Kind: expr.VerdictAccept,
-			},
-		); err != nil {
-			return nil, err
-		}
-
-		// chain forward:
-		//  meta nfproto != ipv4 drop
-		if err := addRule("forward",
-			&expr.Meta{
-				Key:      expr.MetaKeyNFPROTO,
-				Register: 1,
-			},
-			&expr.Cmp{
-				Op:       expr.CmpOpNeq,
-				Register: 1,
-				Data:     []byte{unix.NFPROTO_IPV4},
-			},
-			&expr.Verdict{
-				Kind: expr.VerdictDrop,
-			},
-		); err != nil {
-			return nil, err
-		}
-		//  ct state invalid drop
-		invalidState := binaryutil.NativeEndian.PutUint32(expr.CtStateBitINVALID)
-		if err := addRule("forward",
-			&expr.Ct{
-				Key:      expr.CtKeySTATE,
-				Register: 1,
-			},
-			&expr.Bitwise{
-				SourceRegister: 1,
-				DestRegister:   1,
-				Len:            4,
-				Mask:           invalidState,
-				Xor:            zero32,
-			},
-			&expr.Cmp{
-				Op:       expr.CmpOpNeq,
-				Register: 1,
-				Data:     zero32,
-			},
-			&expr.Verdict{
-				Kind: expr.VerdictDrop,
-			},
-		); err != nil {
-			return nil, err
-		}
-		//  iifname "tap0" oifname "uplink" ip saddr 192.168.127.2 jump egress
-		if err := addRule("forward",
-			&expr.Meta{
-				Key:      expr.MetaKeyIIFNAME,
-				Register: 1,
-			},
-			&expr.Cmp{
-				Op:       expr.CmpOpEq,
-				Register: 1,
-				Data:     ifNameKey("tap0"),
-			},
-			&expr.Meta{
-				Key:      expr.MetaKeyOIFNAME,
-				Register: 1,
-			},
-			&expr.Cmp{
-				Op:       expr.CmpOpEq,
-				Register: 1,
-				Data:     ifNameKey("uplink"),
-			},
-			&expr.Meta{
-				Key:      expr.MetaKeyNFPROTO,
-				Register: 1,
-			},
-			&expr.Cmp{
-				Op:       expr.CmpOpEq,
-				Register: 1,
-				Data:     []byte{unix.NFPROTO_IPV4},
-			},
-			&expr.Payload{
-				DestRegister: 1,
-				Base:         expr.PayloadBaseNetworkHeader,
-				Offset:       12,
-				Len:          4,
-			},
-			&expr.Cmp{
-				Op:       expr.CmpOpEq,
-				Register: 1,
-				Data:     guestIPv4,
-			},
-			&expr.Verdict{
-				Kind:  expr.VerdictJump,
-				Chain: "egress",
-			},
-		); err != nil {
-			return nil, err
-		}
-
-		ctOrigSrc, err := marshalCTOriginalIP(nftCTKeySrcIP, 1)
-		if err != nil {
-			return nil, err
-		}
-		ctOrigDst, err := marshalCTOriginalIP(nftCTKeyDstIP, 1)
-		if err != nil {
-			return nil, err
-		}
-		estRel := binaryutil.NativeEndian.PutUint32(expr.CtStateBitESTABLISHED | expr.CtStateBitRELATED)
-
-		//  iifname "uplink" oifname "tap0" ip daddr 192.168.127.2 ct direction reply
-		//    ct state { established, related } ct original ip saddr 192.168.127.2
-		//    ct original ip daddr @denied drop
-		if err := addRule("forward",
-			&expr.Meta{
-				Key:      expr.MetaKeyIIFNAME,
-				Register: 1,
-			},
-			&expr.Cmp{
-				Op:       expr.CmpOpEq,
-				Register: 1,
-				Data:     ifNameKey("uplink"),
-			},
-			&expr.Meta{
-				Key:      expr.MetaKeyOIFNAME,
-				Register: 1,
-			},
-			&expr.Cmp{
-				Op:       expr.CmpOpEq,
-				Register: 1,
-				Data:     ifNameKey("tap0"),
-			},
-			&expr.Meta{
-				Key:      expr.MetaKeyNFPROTO,
-				Register: 1,
-			},
-			&expr.Cmp{
-				Op:       expr.CmpOpEq,
-				Register: 1,
-				Data:     []byte{unix.NFPROTO_IPV4},
-			},
-			&expr.Payload{
-				DestRegister: 1,
-				Base:         expr.PayloadBaseNetworkHeader,
-				Offset:       16,
-				Len:          4,
-			},
-			&expr.Cmp{
-				Op:       expr.CmpOpEq,
-				Register: 1,
-				Data:     guestIPv4,
-			},
-			&expr.Ct{
-				Key:      expr.CtKeyDIRECTION,
-				Register: 1,
-			},
-			&expr.Cmp{
-				Op:       expr.CmpOpEq,
-				Register: 1,
-				Data:     []byte{ipCTDirReply},
-			},
-			&expr.Ct{
-				Key:      expr.CtKeySTATE,
-				Register: 1,
-			},
-			&expr.Bitwise{
-				SourceRegister: 1,
-				DestRegister:   1,
-				Len:            4,
-				Mask:           estRel,
-				Xor:            zero32,
-			},
-			&expr.Cmp{
-				Op:       expr.CmpOpNeq,
-				Register: 1,
-				Data:     zero32,
-			},
-			ctOrigSrc,
-			&expr.Cmp{
-				Op:       expr.CmpOpEq,
-				Register: 1,
-				Data:     guestIPv4,
-			},
-			ctOrigDst,
-			&expr.Lookup{
-				SourceRegister: 1,
-				SetName:        "denied",
-				SetID:          2,
-			},
-			&expr.Verdict{
-				Kind: expr.VerdictDrop,
-			},
-		); err != nil {
-			return nil, err
-		}
-
-		//  iifname "uplink" oifname "tap0" ip daddr 192.168.127.2 ct direction reply
-		//    ct state { established, related } ct original ip saddr 192.168.127.2
-		//    ct original ip daddr @allowed meta l4proto { tcp, udp, icmp } jump budget
-		if err := addRule("forward",
-			&expr.Meta{
-				Key:      expr.MetaKeyIIFNAME,
-				Register: 1,
-			},
-			&expr.Cmp{
-				Op:       expr.CmpOpEq,
-				Register: 1,
-				Data:     ifNameKey("uplink"),
-			},
-			&expr.Meta{
-				Key:      expr.MetaKeyOIFNAME,
-				Register: 1,
-			},
-			&expr.Cmp{
-				Op:       expr.CmpOpEq,
-				Register: 1,
-				Data:     ifNameKey("tap0"),
-			},
-			&expr.Meta{
-				Key:      expr.MetaKeyNFPROTO,
-				Register: 1,
-			},
-			&expr.Cmp{
-				Op:       expr.CmpOpEq,
-				Register: 1,
-				Data:     []byte{unix.NFPROTO_IPV4},
-			},
-			&expr.Payload{
-				DestRegister: 1,
-				Base:         expr.PayloadBaseNetworkHeader,
-				Offset:       16,
-				Len:          4,
-			},
-			&expr.Cmp{
-				Op:       expr.CmpOpEq,
-				Register: 1,
-				Data:     guestIPv4,
-			},
-			&expr.Ct{
-				Key:      expr.CtKeyDIRECTION,
-				Register: 1,
-			},
-			&expr.Cmp{
-				Op:       expr.CmpOpEq,
-				Register: 1,
-				Data:     []byte{ipCTDirReply},
-			},
-			&expr.Ct{
-				Key:      expr.CtKeySTATE,
-				Register: 1,
-			},
-			&expr.Bitwise{
-				SourceRegister: 1,
-				DestRegister:   1,
-				Len:            4,
-				Mask:           estRel,
-				Xor:            zero32,
-			},
-			&expr.Cmp{
-				Op:       expr.CmpOpNeq,
-				Register: 1,
-				Data:     zero32,
-			},
-			ctOrigSrc,
-			&expr.Cmp{
-				Op:       expr.CmpOpEq,
-				Register: 1,
-				Data:     guestIPv4,
-			},
-			ctOrigDst,
-			&expr.Lookup{
-				SourceRegister: 1,
-				SetName:        "allowed",
-				SetID:          1,
-			},
-			&expr.Meta{
-				Key:      expr.MetaKeyL4PROTO,
-				Register: 1,
-			},
-			&expr.Lookup{
-				SourceRegister: 1,
-				SetName:        "allowed_protos",
-				SetID:          3,
-			},
-			&expr.Verdict{
-				Kind:  expr.VerdictJump,
-				Chain: "budget",
-			},
-		); err != nil {
+		if err := b.addForwardRules(); err != nil {
 			return nil, err
 		}
 	}
 
-	// chain output: oifname "lo" accept
-	if err := addRule("output",
-		&expr.Meta{
-			Key:      expr.MetaKeyOIFNAME,
-			Register: 1,
-		},
-		&expr.Cmp{
-			Op:       expr.CmpOpEq,
-			Register: 1,
-			Data:     ifNameKey("lo"),
-		},
-		&expr.Verdict{
-			Kind: expr.VerdictAccept,
-		},
-	); err != nil {
-		return nil, err
-	}
-	// chain input: iifname "lo" accept
-	if err := addRule("input",
-		&expr.Meta{
-			Key:      expr.MetaKeyIIFNAME,
-			Register: 1,
-		},
-		&expr.Cmp{
-			Op:       expr.CmpOpEq,
-			Register: 1,
-			Data:     ifNameKey("lo"),
-		},
-		&expr.Verdict{
-			Kind: expr.VerdictAccept,
-		},
-	); err != nil {
+	if err := b.addLoopbackRules(); err != nil {
 		return nil, err
 	}
 	if b.err != nil {
@@ -1418,7 +1335,122 @@ var (
 		unix.NFTA_RULE_POSITION: true,
 		unix.NFTA_RULE_ID:       true,
 	}
+	dropSetElemAttrs = map[uint16]bool{
+		unix.NFTA_SET_ELEM_EXPIRATION: true,
+		unix.NFTA_SET_ELEM_TIMEOUT:    true,
+	}
 )
+
+func writeHashedItems(w io.Writer, header string, items [][]byte) {
+	_, _ = io.WriteString(w, header)
+	var n [4]byte
+	for _, item := range items {
+		binary.BigEndian.PutUint32(n[:], uint32(len(item)))
+		_, _ = w.Write(n[:])
+		_, _ = w.Write(item)
+	}
+}
+
+func writeSortedHashedSection(w io.Writer, tag string, items [][]byte) {
+	sort.Slice(items, func(i, j int) bool {
+		return bytes.Compare(items[i], items[j]) < 0
+	})
+	writeHashedItems(w, fmt.Sprintf("%s:%d\n", tag, len(items)), items)
+}
+
+func encodeCanonicalMessages(msgs []mdnetlink.Message, drop map[uint16]bool) ([][]byte, error) {
+	out := make([][]byte, 0, len(msgs))
+	for _, m := range msgs {
+		if len(m.Data) < 4 {
+			return nil, errors.New("truncated nfnetlink message")
+		}
+		attrs, err := decodeFilteredAttrs(m.Data[4:], drop)
+		if err != nil {
+			return nil, err
+		}
+		rec := append([]byte{m.Data[0]}, encodeCanonicalAttrs(attrs)...)
+		out = append(out, rec)
+	}
+	return out, nil
+}
+
+func decodeSetElemMessages(msgs []mdnetlink.Message) ([][]byte, error) {
+	var elems [][]byte
+	for _, msg := range msgs {
+		if len(msg.Data) < 4 {
+			return nil, errors.New("truncated nft set element message")
+		}
+		ad, err := mdnetlink.NewAttributeDecoder(msg.Data[4:])
+		if err != nil {
+			return nil, err
+		}
+		for ad.Next() {
+			if ad.Type() != unix.NFTA_SET_ELEM_LIST_ELEMENTS {
+				continue
+			}
+			ad.Do(func(listBytes []byte) error {
+				lad, err := mdnetlink.NewAttributeDecoder(listBytes)
+				if err != nil {
+					return err
+				}
+				for lad.Next() {
+					attrs, err := decodeFilteredAttrs(lad.Bytes(), dropSetElemAttrs)
+					if err != nil {
+						return err
+					}
+					elems = append(elems, encodeCanonicalAttrs(attrs))
+				}
+				return lad.Err()
+			})
+		}
+		if err := ad.Err(); err != nil {
+			return nil, err
+		}
+	}
+	return elems, nil
+}
+
+func hashSetElements(w io.Writer, setElems map[string][]mdnetlink.Message) error {
+	elemKeys := make([]string, 0, len(setElems))
+	for k := range setElems {
+		elemKeys = append(elemKeys, k)
+	}
+	sort.Strings(elemKeys)
+	for _, key := range elemKeys {
+		elems, err := decodeSetElemMessages(setElems[key])
+		if err != nil {
+			return err
+		}
+		writeSortedHashedSection(w, "set_elems:"+key, elems)
+	}
+	return nil
+}
+
+func hashRulesByChain(w io.Writer, rules []mdnetlink.Message) error {
+	// Preserve kernel rule evaluation order within each (family, table, chain).
+	byChain := make(map[string][][]byte)
+	for _, msg := range rules {
+		key, err := extractRuleChainKey(msg)
+		if err != nil {
+			return err
+		}
+		attrs, err := decodeFilteredAttrs(msg.Data[4:], dropRuleAttrs)
+		if err != nil {
+			return err
+		}
+		byChain[key] = append(byChain[key], encodeCanonicalAttrs(attrs))
+	}
+	chainKeys := make([]string, 0, len(byChain))
+	for k := range byChain {
+		chainKeys = append(chainKeys, k)
+	}
+	sort.Strings(chainKeys)
+	for _, key := range chainKeys {
+		chainRules := byChain[key]
+		writeHashedItems(w, fmt.Sprintf("rules:%s:%d\n", key, len(chainRules)), chainRules)
+	}
+	return nil
+}
 
 // hashRulesetSnapshot computes a deterministic SHA-256 fingerprint over the
 // entire kernel nftables ruleset from raw netlink messages. Only kernel
@@ -1431,125 +1463,31 @@ func hashRulesetSnapshot(snap rawRulesetSnapshot) (string, error) {
 		return "", errors.New("namespace nft ruleset is empty")
 	}
 	h := sha256.New()
-	writeSection := func(tag string, items [][]byte) {
-		sort.Slice(items, func(i, j int) bool {
-			return bytes.Compare(items[i], items[j]) < 0
-		})
-		_, _ = fmt.Fprintf(h, "%s:%d\n", tag, len(items))
-		var n [4]byte
-		for _, item := range items {
-			binary.BigEndian.PutUint32(n[:], uint32(len(item)))
-			h.Write(n[:])
-			h.Write(item)
-		}
-	}
-	encodeMsgs := func(msgs []mdnetlink.Message, drop map[uint16]bool) ([][]byte, error) {
-		out := make([][]byte, 0, len(msgs))
-		for _, m := range msgs {
-			if len(m.Data) < 4 {
-				return nil, errors.New("truncated nfnetlink message")
-			}
-			attrs, err := decodeFilteredAttrs(m.Data[4:], drop)
-			if err != nil {
-				return nil, err
-			}
-			rec := append([]byte{m.Data[0]}, encodeCanonicalAttrs(attrs)...)
-			out = append(out, rec)
-		}
-		return out, nil
-	}
 
-	tables, err := encodeMsgs(snap.Tables, dropTableAttrs)
+	tables, err := encodeCanonicalMessages(snap.Tables, dropTableAttrs)
 	if err != nil {
 		return "", err
 	}
-	writeSection("tables", tables)
+	writeSortedHashedSection(h, "tables", tables)
 
-	chains, err := encodeMsgs(snap.Chains, dropChainAttrs)
+	chains, err := encodeCanonicalMessages(snap.Chains, dropChainAttrs)
 	if err != nil {
 		return "", err
 	}
-	writeSection("chains", chains)
+	writeSortedHashedSection(h, "chains", chains)
 
-	sets, err := encodeMsgs(snap.Sets, dropSetAttrs)
+	sets, err := encodeCanonicalMessages(snap.Sets, dropSetAttrs)
 	if err != nil {
 		return "", err
 	}
-	writeSection("sets", sets)
+	writeSortedHashedSection(h, "sets", sets)
 
-	elemKeys := make([]string, 0, len(snap.SetElems))
-	for k := range snap.SetElems {
-		elemKeys = append(elemKeys, k)
+	if err := hashSetElements(h, snap.SetElems); err != nil {
+		return "", err
 	}
-	sort.Strings(elemKeys)
-	for _, key := range elemKeys {
-		var elems [][]byte
-		for _, msg := range snap.SetElems[key] {
-			if len(msg.Data) < 4 {
-				return "", errors.New("truncated nft set element message")
-			}
-			ad, err := mdnetlink.NewAttributeDecoder(msg.Data[4:])
-			if err != nil {
-				return "", err
-			}
-			for ad.Next() {
-				if ad.Type() != unix.NFTA_SET_ELEM_LIST_ELEMENTS {
-					continue
-				}
-				ad.Do(func(listBytes []byte) error {
-					lad, err := mdnetlink.NewAttributeDecoder(listBytes)
-					if err != nil {
-						return err
-					}
-					for lad.Next() {
-						attrs, err := decodeFilteredAttrs(lad.Bytes(), map[uint16]bool{
-							unix.NFTA_SET_ELEM_EXPIRATION: true,
-							unix.NFTA_SET_ELEM_TIMEOUT:    true,
-						})
-						if err != nil {
-							return err
-						}
-						elems = append(elems, encodeCanonicalAttrs(attrs))
-					}
-					return lad.Err()
-				})
-			}
-			if err := ad.Err(); err != nil {
-				return "", err
-			}
-		}
-		writeSection("set_elems:"+key, elems)
+	if err := hashRulesByChain(h, snap.Rules); err != nil {
+		return "", err
 	}
-
-	// Preserve kernel rule evaluation order within each (family, table, chain).
-	byChain := make(map[string][][]byte)
-	for _, msg := range snap.Rules {
-		key, err := extractRuleChainKey(msg)
-		if err != nil {
-			return "", err
-		}
-		attrs, err := decodeFilteredAttrs(msg.Data[4:], dropRuleAttrs)
-		if err != nil {
-			return "", err
-		}
-		byChain[key] = append(byChain[key], encodeCanonicalAttrs(attrs))
-	}
-	chainKeys := make([]string, 0, len(byChain))
-	for k := range byChain {
-		chainKeys = append(chainKeys, k)
-	}
-	sort.Strings(chainKeys)
-	for _, key := range chainKeys {
-		rules := byChain[key]
-		_, _ = fmt.Fprintf(h, "rules:%s:%d\n", key, len(rules))
-		var n [4]byte
-		for _, rule := range rules {
-			binary.BigEndian.PutUint32(n[:], uint32(len(rule)))
-			h.Write(n[:])
-			h.Write(rule)
-		}
-	}
-
 	return "sha256:" + hex.EncodeToString(h.Sum(nil)), nil
 }
 

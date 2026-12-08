@@ -177,11 +177,40 @@ func (s *Service) activateVM(ctx context.Context, params activationParams) (*hos
 	}
 
 	// Step 2: install or revoke direct kernel network policy while links are down.
-	var directPolicy *hosttypes.NetworkPolicy
-	switch policy.Mode {
-	case types.PolicyModeDirect:
-		var err error
-		directPolicy, err = DirectNetworkPolicy(policy)
+	directPolicy, err := s.configureVMNetworkPolicy(ctx, resource, params.VM.NetworkMode, policy)
+	if err != nil {
+		return nil, err
+	}
+
+	// Step 3: activate guest identity, env (placeholders only), and network mode.
+	if err := s.activateGuest(ctx, resource, params); err != nil {
+		return nil, err
+	}
+
+	// Step 4: bind or revoke host egress portal and record binding fingerprint.
+	if err := s.bindVMEgress(ctx, resource, params, directPolicy); err != nil {
+		return nil, err
+	}
+
+	// Step 5: enable direct NIC only after policy verification, guest activation, and egress bind succeed.
+	if policy.Mode == types.PolicyModeDirect {
+		if err := s.backend.SetNetworkEnabled(ctx, resource, true); err != nil {
+			_ = s.activations.RevokeEgressBinding(params.SandboxID)
+			return nil, err
+		}
+	}
+
+	return directPolicy, nil
+}
+
+func (s *Service) configureVMNetworkPolicy(
+	ctx context.Context,
+	resource hosttypes.Resource,
+	prevMode string,
+	policy types.Policy,
+) (*hosttypes.NetworkPolicy, error) {
+	if policy.Mode == types.PolicyModeDirect {
+		directPolicy, err := DirectNetworkPolicy(policy)
 		if err != nil {
 			return nil, err
 		}
@@ -195,17 +224,20 @@ func (s *Service) activateVM(ctx context.Context, params activationParams) (*hos
 		if err := netBackend.VerifyNetworkPolicy(ctx, resource, directPolicy); err != nil {
 			return nil, err
 		}
-	default:
-		if params.VM.NetworkMode == types.PolicyModeDirect {
-			if netBackend, ok := s.backend.(hosttypes.NetworkPolicyBackend); ok {
-				if err := netBackend.InstallNetworkPolicy(ctx, resource, nil); err != nil {
-					return nil, err
-				}
+		return directPolicy, nil
+	}
+	if prevMode == types.PolicyModeDirect {
+		if netBackend, ok := s.backend.(hosttypes.NetworkPolicyBackend); ok {
+			if err := netBackend.InstallNetworkPolicy(ctx, resource, nil); err != nil {
+				return nil, err
 			}
 		}
 	}
+	return nil, nil
+}
 
-	// Step 3: activate guest identity, env (placeholders only), and network mode.
+func (s *Service) activateGuest(ctx context.Context, resource hosttypes.Resource, params activationParams) error {
+	policy := params.Settings.Policy
 	caPEM := ""
 	if policy.Mode == types.PolicyModeProxy {
 		caPEM = s.caPEM
@@ -218,56 +250,53 @@ func (s *Service) activateVM(ctx context.Context, params activationParams) (*hos
 		Network:       policy.Mode,
 		CAPEM:         caPEM,
 	}); err != nil {
-		return nil, err
+		return err
 	}
-	if err := s.guest.Info(ctx, resource); err != nil {
-		return nil, err
-	}
+	return s.guest.Info(ctx, resource)
+}
 
-	// Step 4: bind or revoke host egress portal and record binding fingerprint.
+func (s *Service) bindVMEgress(
+	ctx context.Context,
+	resource hosttypes.Resource,
+	params activationParams,
+	directPolicy *hosttypes.NetworkPolicy,
+) error {
 	if err := s.activations.RevokeEgressBinding(params.SandboxID); err != nil {
-		return nil, err
+		return err
+	}
+	policy := params.Settings.Policy
+	if policy.Mode != types.PolicyModeProxy && policy.Mode != types.PolicyModeDirect {
+		return nil
 	}
 	vsockPath := guest.Socket(resource)
-	if policy.Mode == types.PolicyModeProxy || policy.Mode == types.PolicyModeDirect {
-		if s.egress != nil {
-			var secrets map[string]egress.Secret
-			if policy.Mode == types.PolicyModeProxy {
-				var err error
-				secrets, err = resolveCredentialsVersion(s.credentials, params.Settings.CredentialsVersion, params.TenantID, params.Settings.Secrets)
-				if err != nil {
-					return nil, err
-				}
-			}
-			var clearPending func()
-			if policy.Mode == types.PolicyModeDirect {
-				clearPending = s.activations.setPendingDirect(params.SandboxID, pendingDirectTarget{
-					resource: resource,
-					policy:   directPolicy,
-				})
-			}
-			err := s.egress.Bind(ctx, egress.BindingTarget{
-				SandboxID: params.SandboxID,
-				TenantID:  params.TenantID,
-				VSockPath: vsockPath,
-			}, policy, secrets)
-			if clearPending != nil {
-				clearPending()
-			}
+	if s.egress != nil {
+		var secrets map[string]egress.Secret
+		if policy.Mode == types.PolicyModeProxy {
+			var err error
+			secrets, err = resolveCredentialsVersion(s.credentials, params.Settings.CredentialsVersion, params.TenantID, params.Settings.Secrets)
 			if err != nil {
-				return nil, err
+				return err
 			}
 		}
-		s.activations.setBinding(params.SandboxID, BindingFingerprint(params.ActiveRevision, vsockPath))
-	}
-
-	// Step 5: enable direct NIC only after policy verification, guest activation, and egress bind succeed.
-	if policy.Mode == types.PolicyModeDirect {
-		if err := s.backend.SetNetworkEnabled(ctx, resource, true); err != nil {
-			_ = s.activations.RevokeEgressBinding(params.SandboxID)
-			return nil, err
+		var clearPending func()
+		if policy.Mode == types.PolicyModeDirect {
+			clearPending = s.activations.setPendingDirect(params.SandboxID, pendingDirectTarget{
+				resource: resource,
+				policy:   directPolicy,
+			})
+		}
+		err := s.egress.Bind(ctx, egress.BindingTarget{
+			SandboxID: params.SandboxID,
+			TenantID:  params.TenantID,
+			VSockPath: vsockPath,
+		}, policy, secrets)
+		if clearPending != nil {
+			clearPending()
+		}
+		if err != nil {
+			return err
 		}
 	}
-
-	return directPolicy, nil
+	s.activations.setBinding(params.SandboxID, BindingFingerprint(params.ActiveRevision, vsockPath))
+	return nil
 }

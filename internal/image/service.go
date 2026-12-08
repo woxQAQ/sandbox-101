@@ -70,6 +70,15 @@ func NewService(state store.Handle, dependencies Dependencies, options Options) 
 	}
 }
 
+type importAttempt struct {
+	options     erofs.ImageImportOptions
+	workID      string
+	workDir     string
+	targetDir   string
+	reservation int64
+	now         time.Time
+}
+
 // Import synchronously materializes an OCI image layout into Silo's sealed
 // image catalog. Re-importing an already ready digest with the same layout
 // verifies its files and succeeds idempotently.
@@ -100,37 +109,8 @@ func (s *Service) Import(ctx context.Context, principal auth.Principal, req type
 	}
 
 	// Fast path: already ready.
-	if row, err := dbgen.New(s.database).GetImage(ctx, options.Digest); err == nil {
-		switch row.State {
-		case "ready":
-			if row.Layout != options.Materialization {
-				return empty, errs.Fail(ErrConflict, "image.import.layout_conflict",
-					slog.String("digest", options.Digest),
-					slog.String("existing_layout", row.Layout),
-					slog.String("requested_layout", options.Materialization),
-				)
-			}
-			var manifest erofs.ImageManifest
-			if err := json.Unmarshal(row.Manifest, &manifest); err != nil {
-				return empty, err
-			}
-			if err := VerifyFiles(manifest, targetDir); err != nil {
-				return empty, err
-			}
-			createdAt, _ := time.Parse(time.RFC3339Nano, row.CreatedAt)
-			return types.ImageInfo{
-				Digest:    row.Digest,
-				Layout:    row.Layout,
-				CreatedAt: createdAt,
-			}, nil
-		default:
-			return empty, errs.Fail(ErrConflict, "image.import.state_conflict",
-				slog.String("digest", options.Digest),
-				slog.String("state", row.State),
-			)
-		}
-	} else if !errors.Is(err, sql.ErrNoRows) {
-		return empty, err
+	if info, ok, err := s.lookupExistingImport(ctx, options, targetDir); err != nil || ok {
+		return info, err
 	}
 
 	plan, err := erofs.ReadImageImportPlan(ctx, s.directory, options)
@@ -139,12 +119,74 @@ func (s *Service) Import(ctx context.Context, principal auth.Principal, req type
 	}
 
 	workID := newWorkID()
-	workDir := filepath.Join(s.directory, "imports", workID)
-	reservation := options.MaxBytes*4 + options.MaxFiles*8192 + 32<<20
-	now := time.Now().UTC()
+	attempt := importAttempt{
+		options:     options,
+		workID:      workID,
+		workDir:     filepath.Join(s.directory, "imports", workID),
+		targetDir:   targetDir,
+		reservation: options.MaxBytes*4 + options.MaxFiles*8192 + 32<<20,
+		now:         time.Now().UTC(),
+	}
+	if err := s.reserveImport(ctx, attempt); err != nil {
+		return empty, err
+	}
+	if err := s.executeImport(ctx, plan, attempt); err != nil {
+		s.cleanupFailedImport(attempt)
+		return empty, err
+	}
 
-	// Reserve capacity and record importing state before touching disk.
-	if err := store.WithWriteTxIf(ctx, s.database, s.admissionGate.Check, func(tx *sql.Tx) error {
+	// Best-effort removal of staging workspace after publication commits.
+	_ = storage.SafeRemoveTree(ctx, filepath.Join(s.directory, "imports"), attempt.workDir)
+
+	return types.ImageInfo{
+		Digest:    options.Digest,
+		Layout:    options.Materialization,
+		CreatedAt: attempt.now,
+	}, nil
+}
+
+func (s *Service) lookupExistingImport(ctx context.Context, options erofs.ImageImportOptions, targetDir string) (types.ImageInfo, bool, error) {
+	var empty types.ImageInfo
+	row, err := dbgen.New(s.database).GetImage(ctx, options.Digest)
+	if errors.Is(err, sql.ErrNoRows) {
+		return empty, false, nil
+	}
+	if err != nil {
+		return empty, false, err
+	}
+	switch row.State {
+	case "ready":
+		if row.Layout != options.Materialization {
+			return empty, false, errs.Fail(ErrConflict, "image.import.layout_conflict",
+				slog.String("digest", options.Digest),
+				slog.String("existing_layout", row.Layout),
+				slog.String("requested_layout", options.Materialization),
+			)
+		}
+		var manifest erofs.ImageManifest
+		if err := json.Unmarshal(row.Manifest, &manifest); err != nil {
+			return empty, false, err
+		}
+		if err := VerifyFiles(manifest, targetDir); err != nil {
+			return empty, false, err
+		}
+		createdAt, _ := time.Parse(time.RFC3339Nano, row.CreatedAt)
+		return types.ImageInfo{
+			Digest:    row.Digest,
+			Layout:    row.Layout,
+			CreatedAt: createdAt,
+		}, true, nil
+	default:
+		return empty, false, errs.Fail(ErrConflict, "image.import.state_conflict",
+			slog.String("digest", options.Digest),
+			slog.String("state", row.State),
+		)
+	}
+}
+
+// reserveImport reserves capacity and records importing state before touching disk.
+func (s *Service) reserveImport(ctx context.Context, attempt importAttempt) error {
+	return store.WithWriteTxIf(ctx, s.database, s.admissionGate.Check, func(tx *sql.Tx) error {
 		freeBytes, err := availableDiskBytes(s.directory)
 		if err != nil {
 			return err
@@ -156,73 +198,95 @@ func (s *Service) Import(ctx context.Context, principal auth.Principal, req type
 		if err != nil {
 			return err
 		}
-		if !fitsDisk(heldBytes, freeBytes, s.safetyBytes, reservation) {
+		if !fitsDisk(heldBytes, freeBytes, s.safetyBytes, attempt.reservation) {
 			return errs.Fail(ErrCapacityExhausted, "image.import.disk_budget",
-				slog.String("digest", options.Digest),
-				slog.Int64("need_bytes", reservation),
+				slog.String("digest", attempt.options.Digest),
+				slog.Int64("need_bytes", attempt.reservation),
 				slog.Int64("free_bytes", freeBytes),
 			)
 		}
 		return store.RequireOne(dbgen.New(tx).InsertImportingImage(ctx, dbgen.InsertImportingImageParams{
-			Digest:    options.Digest,
-			Layout:    options.Materialization,
-			WorkDir:   workDir,
-			HostBytes: reservation,
-			CreatedAt: now.Format(time.RFC3339Nano),
+			Digest:    attempt.options.Digest,
+			Layout:    attempt.options.Materialization,
+			WorkDir:   attempt.workDir,
+			HostBytes: attempt.reservation,
+			CreatedAt: attempt.now.Format(time.RFC3339Nano),
 		}))
-	}); err != nil {
-		return empty, err
-	}
+	})
+}
 
-	// On any failure after reservation, mark deleting and attempt immediate cleanup.
-	cleanupFailed := func() {
-		bg := context.Background()
+// cleanupFailedImport marks a failed reservation deleting and attempts immediate cleanup.
+func (s *Service) cleanupFailedImport(attempt importAttempt) {
+	bg := context.Background()
+	digest := attempt.options.Digest
+	if err := store.WithWriteTx(bg, s.database, func(tx *sql.Tx) error {
+		_, err := dbgen.New(tx).MarkImageDeleting(bg, digest)
+		return err
+	}); err != nil {
+		slog.Warn("silo failed to mark aborted image deleting", "digest", digest, errs.LogAttr(err))
+	}
+	errWork := storage.SafeRemoveTree(bg, filepath.Join(s.directory, "imports"), attempt.workDir)
+	errTarget := storage.SafeRemoveTree(bg, filepath.Join(s.directory, "images"), attempt.targetDir)
+	if errWork == nil && errTarget == nil {
 		if err := store.WithWriteTx(bg, s.database, func(tx *sql.Tx) error {
-			_, err := dbgen.New(tx).MarkImageDeleting(bg, options.Digest)
+			_, err := dbgen.New(tx).DeleteImage(bg, digest)
 			return err
 		}); err != nil {
-			slog.Warn("silo failed to mark aborted image deleting", "digest", options.Digest, errs.LogAttr(err))
+			slog.Warn("silo failed to delete aborted image row", "digest", digest, errs.LogAttr(err))
 		}
-		errWork := storage.SafeRemoveTree(bg, filepath.Join(s.directory, "imports"), workDir)
-		errTarget := storage.SafeRemoveTree(bg, filepath.Join(s.directory, "images"), targetDir)
-		if errWork == nil && errTarget == nil {
-			if err := store.WithWriteTx(bg, s.database, func(tx *sql.Tx) error {
-				_, err := dbgen.New(tx).DeleteImage(bg, options.Digest)
-				return err
-			}); err != nil {
-				slog.Warn("silo failed to delete aborted image row", "digest", options.Digest, errs.LogAttr(err))
-			}
-		} else if cleanErr := errs.Join("image.import.cleanup", []error{errWork, errTarget}, slog.String("digest", options.Digest)); cleanErr != nil {
-			slog.Warn("silo deferred failed image import cleanup", "digest", options.Digest, errs.LogAttr(cleanErr))
-		}
+	} else if cleanErr := errs.Join("image.import.cleanup", []error{errWork, errTarget}, slog.String("digest", digest)); cleanErr != nil {
+		slog.Warn("silo deferred failed image import cleanup", "digest", digest, errs.LogAttr(cleanErr))
 	}
+}
 
-	boundary, err := erofs.PrepareImageImport(s.directory, workID)
+func (s *Service) executeImport(ctx context.Context, plan erofs.ImageImportPlan, attempt importAttempt) error {
+	boundary, err := erofs.PrepareImageImport(s.directory, attempt.workID)
 	if err != nil {
-		cleanupFailed()
-		return empty, err
+		return err
 	}
 	work := erofs.ImportWork{
 		StateRoot:   s.directory,
-		OperationID: workID,
+		OperationID: attempt.workID,
 		Plan:        plan,
 		Boundary:    boundary,
 	}
 	if err := work.Stage(ctx); err != nil {
-		cleanupFailed()
-		return empty, err
+		return err
 	}
+	layers, err := s.materializeImportLayers(ctx, work, attempt.options)
+	if err != nil {
+		return err
+	}
+	proof, err := work.BuildOutput(ctx, layers)
+	if err != nil {
+		return err
+	}
+	if err := proof.Verify(ctx, s.directory, filepath.Join(attempt.workDir, "output"), boundary); err != nil {
+		return err
+	}
+	if err := proof.Publish(ctx, s.directory, attempt.workID, boundary); err != nil {
+		return err
+	}
+	finalBytes := dirDiskBytes(attempt.targetDir)
+	return store.WithWriteTx(ctx, s.database, func(tx *sql.Tx) error {
+		return store.RequireOne(dbgen.New(tx).PublishImage(ctx, dbgen.PublishImageParams{
+			Manifest:  store.MarshalDoc(proof.Manifest),
+			HostBytes: finalBytes,
+			Digest:    attempt.options.Digest,
+		}))
+	})
+}
 
-	layers := make([]erofs.ImageLayerProof, 0, len(plan.Layers))
+func (s *Service) materializeImportLayers(ctx context.Context, work erofs.ImportWork, options erofs.ImageImportOptions) ([]erofs.ImageLayerProof, error) {
+	layers := make([]erofs.ImageLayerProof, 0, len(work.Plan.Layers))
 	var usedBytes, usedFiles int64
-	for idx := range plan.Layers {
+	for idx := range work.Plan.Layers {
 		proof, err := work.MaterializeLayer(ctx, idx, erofs.LayerLimits{
 			MaxBytes: options.MaxBytes - usedBytes,
 			MaxFiles: options.MaxFiles - usedFiles,
 		})
 		if err != nil {
-			cleanupFailed()
-			return empty, err
+			return nil, err
 		}
 		usedBytes += proof.Bytes
 		usedFiles += proof.Entries
@@ -237,46 +301,11 @@ func (s *Service) Import(ctx context.Context, principal auth.Principal, req type
 				})
 				return err
 			}); err != nil {
-				cleanupFailed()
-				return empty, err
+				return nil, err
 			}
 		}
 	}
-
-	proof, err := work.BuildOutput(ctx, layers)
-	if err != nil {
-		cleanupFailed()
-		return empty, err
-	}
-	if err := proof.Verify(ctx, s.directory, filepath.Join(workDir, "output"), boundary); err != nil {
-		cleanupFailed()
-		return empty, err
-	}
-	if err := proof.Publish(ctx, s.directory, workID, boundary); err != nil {
-		cleanupFailed()
-		return empty, err
-	}
-
-	finalBytes := dirDiskBytes(targetDir)
-	if err := store.WithWriteTx(ctx, s.database, func(tx *sql.Tx) error {
-		return store.RequireOne(dbgen.New(tx).PublishImage(ctx, dbgen.PublishImageParams{
-			Manifest:  store.MarshalDoc(proof.Manifest),
-			HostBytes: finalBytes,
-			Digest:    options.Digest,
-		}))
-	}); err != nil {
-		cleanupFailed()
-		return empty, err
-	}
-
-	// Best-effort removal of staging workspace after publication commits.
-	_ = storage.SafeRemoveTree(ctx, filepath.Join(s.directory, "imports"), workDir)
-
-	return types.ImageInfo{
-		Digest:    options.Digest,
-		Layout:    options.Materialization,
-		CreatedAt: now,
-	}, nil
+	return layers, nil
 }
 
 // ReconcileStartup marks any interrupted importing images as deleting so GC
@@ -303,10 +332,26 @@ func (s *Service) Collect(ctx context.Context, dryRun bool, activeDigests map[st
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	q := dbgen.New(s.database)
-	deleting, err := q.ListImagesByState(ctx, "deleting")
+	deferredDigests, err := s.collectDeletingImages(ctx, dryRun, activeDigests, &out)
 	if err != nil {
 		return out, err
+	}
+	// Collect unreferenced layer caches. Both ready images and any deferred
+	// deleting images still referenced by live VMs/snapshots retain their layers.
+	referencedCaches, blocked, err := s.collectReferencedCaches(ctx, deferredDigests, &out)
+	if err != nil || blocked {
+		return out, err
+	}
+	if err := s.collectUnreferencedCaches(ctx, dryRun, referencedCaches, &out); err != nil {
+		return out, err
+	}
+	return out, nil
+}
+
+func (s *Service) collectDeletingImages(ctx context.Context, dryRun bool, activeDigests map[string]bool, out *CollectResult) ([]string, error) {
+	deleting, err := dbgen.New(s.database).ListImagesByState(ctx, "deleting")
+	if err != nil {
+		return nil, err
 	}
 	var deferredDigests []string
 	for _, img := range deleting {
@@ -348,17 +393,17 @@ func (s *Service) Collect(ctx context.Context, dryRun bool, activeDigests map[st
 		}
 		out.Collected = append(out.Collected, item)
 	}
+	return deferredDigests, nil
+}
 
-	// Collect unreferenced layer caches. Both ready images and any deferred
-	// deleting images still referenced by live VMs/snapshots retain their layers.
-	readyImages, err := q.ListReadyImages(ctx)
+func (s *Service) collectReferencedCaches(ctx context.Context, deferredDigests []string, out *CollectResult) (map[string]bool, bool, error) {
+	readyImages, err := dbgen.New(s.database).ListReadyImages(ctx)
 	if err != nil {
-		return out, err
+		return nil, false, err
 	}
 	referencedCaches := map[string]bool{}
 	for _, img := range readyImages {
-		var m erofs.ImageManifest
-		if err := json.Unmarshal(img.Manifest, &m); err != nil {
+		if err := addManifestCaches(referencedCaches, img.Manifest); err != nil {
 			// Fail closed: if a ready image's manifest cannot be decoded, skip
 			// layer-cache deletion on this sweep rather than deleting live layers.
 			slog.Warn("silo skipping layer-cache GC due to corrupt ready image manifest", "image", img.Digest, errs.LogAttr(err))
@@ -368,10 +413,7 @@ func (s *Service) Collect(ctx context.Context, dryRun bool, activeDigests map[st
 				ID:     img.Digest,
 				Reason: "ready image manifest could not be decoded",
 			})
-			return out, nil
-		}
-		for _, diffID := range m.DiffIDs {
-			referencedCaches[m.Builder+"\x00"+diffID] = true
+			return nil, true, nil
 		}
 	}
 	for _, digest := range deferredDigests {
@@ -383,7 +425,7 @@ func (s *Service) Collect(ctx context.Context, dryRun bool, activeDigests map[st
 				ID:     digest,
 				Reason: "deferred active image directory could not be resolved",
 			})
-			return out, nil
+			return nil, true, nil
 		}
 		raw, readErr := os.ReadFile(filepath.Join(dir, "image.json"))
 		if readErr != nil {
@@ -395,25 +437,36 @@ func (s *Service) Collect(ctx context.Context, dryRun bool, activeDigests map[st
 				ID:     digest,
 				Reason: "deferred active image manifest could not be read",
 			})
-			return out, nil
+			return nil, true, nil
 		}
-		var m erofs.ImageManifest
-		if err := json.Unmarshal(raw, &m); err != nil {
+		if err := addManifestCaches(referencedCaches, raw); err != nil {
 			out.Blocked = true
 			out.Deferred = append(out.Deferred, types.GCItem{
 				Kind:   "image_cache",
 				ID:     digest,
 				Reason: "deferred active image manifest could not be decoded",
 			})
-			return out, nil
-		}
-		for _, diffID := range m.DiffIDs {
-			referencedCaches[m.Builder+"\x00"+diffID] = true
+			return nil, true, nil
 		}
 	}
-	caches, err := q.ListCaches(ctx)
+	return referencedCaches, false, nil
+}
+
+func addManifestCaches(referenced map[string]bool, raw []byte) error {
+	var m erofs.ImageManifest
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return err
+	}
+	for _, diffID := range m.DiffIDs {
+		referenced[m.Builder+"\x00"+diffID] = true
+	}
+	return nil
+}
+
+func (s *Service) collectUnreferencedCaches(ctx context.Context, dryRun bool, referencedCaches map[string]bool, out *CollectResult) error {
+	caches, err := dbgen.New(s.database).ListCaches(ctx)
 	if err != nil {
-		return out, err
+		return err
 	}
 	for _, row := range caches {
 		if referencedCaches[row.Builder+"\x00"+row.DiffID] {
@@ -450,7 +503,7 @@ func (s *Service) Collect(ctx context.Context, dryRun bool, activeDigests map[st
 		}
 		out.Collected = append(out.Collected, item)
 	}
-	return out, nil
+	return nil
 }
 
 func newWorkID() string {

@@ -95,7 +95,6 @@ func (work ImportWork) Stage(ctx context.Context) error {
 
 func (work ImportWork) MaterializeLayer(ctx context.Context, index int, limits LayerLimits) (ImageLayerProof, error) {
 	state, operation, plan, boundary := work.StateRoot, work.OperationID, work.Plan, work.Boundary
-	bytesLeft, filesLeft := limits.MaxBytes, limits.MaxFiles
 	var proof ImageLayerProof
 	if err := verifyImageImportBoundary(state, operation, boundary, true); err != nil {
 		return proof, err
@@ -105,15 +104,7 @@ func (work ImportWork) MaterializeLayer(ctx context.Context, index int, limits L
 	}
 	layer := plan.Layers[index]
 	if plan.Options.Materialization == MergedOCIEROFSLayout {
-		file := filepath.Join(boundary.Path, "input", "blobs", "sha256", layer.Digest[7:])
-		n, c, err := ValidateLayer(LayerInput{
-			Path:      file,
-			MediaType: layer.MediaType,
-			DiffID:    layer.DiffID,
-		}, LayerLimits{
-			MaxBytes: bytesLeft,
-			MaxFiles: filesLeft,
-		})
+		n, c, err := ValidateLayer(work.stagedLayerInput(layer), limits)
 		if err != nil {
 			return proof, err
 		}
@@ -122,73 +113,11 @@ func (work ImportWork) MaterializeLayer(ctx context.Context, index int, limits L
 			Entries: c,
 		}, nil
 	}
-	var cache LayerCache
-	if layer.Cached != nil {
-		current, err := loadLayerCache(state, plan.Builder, layer.DiffID)
-		if err != nil {
-			return proof, err
-		}
-		if !reflect.DeepEqual(current, *layer.Cached) {
-			return proof, errors.New("frozen cache receipt changed")
-		}
-		cache = current
-	} else if prev, repeated := findEarlierDiffID(plan.Layers[:index], layer.DiffID); repeated {
-		if prev.Digest != layer.Digest {
-			file := filepath.Join(boundary.Path, "input", "blobs", "sha256", layer.Digest[7:])
-			n, c, err := ValidateLayer(LayerInput{
-				Path:      file,
-				MediaType: layer.MediaType,
-				DiffID:    layer.DiffID,
-			}, LayerLimits{
-				MaxBytes: bytesLeft,
-				MaxFiles: filesLeft,
-			})
-			if err != nil {
-				return proof, err
-			}
-			current, err := loadLayerCache(state, plan.Builder, layer.DiffID)
-			if err != nil {
-				return proof, err
-			}
-			if n != current.Bytes || c != current.Entries {
-				return proof, errors.New("repeated layer cache stats mismatch")
-			}
-			cache = current
-		} else {
-			current, err := loadLayerCache(state, plan.Builder, layer.DiffID)
-			if err != nil {
-				return proof, err
-			}
-			cache = current
-		}
-	} else {
-		file := filepath.Join(boundary.Path, "input", "blobs", "sha256", layer.Digest[7:])
-		n, c, err := ValidateLayer(LayerInput{
-			Path:      file,
-			MediaType: layer.MediaType,
-			DiffID:    layer.DiffID,
-		}, LayerLimits{
-			MaxBytes: bytesLeft,
-			MaxFiles: filesLeft,
-		})
-		if err != nil {
-			return proof, err
-		}
-		cache, err = buildSharedLayerCache(ctx, state, LayerCacheRequest{
-			Input: LayerInput{
-				Path:      file,
-				MediaType: layer.MediaType,
-				DiffID:    layer.DiffID,
-			},
-			Builder: plan.Builder,
-			Bytes:   n,
-			Entries: c,
-		})
-		if err != nil {
-			return proof, err
-		}
+	cache, err := work.resolveSharedLayerCache(ctx, index, limits)
+	if err != nil {
+		return proof, err
 	}
-	if cache.Bytes > bytesLeft || cache.Entries > filesLeft {
+	if cache.Bytes > limits.MaxBytes || cache.Entries > limits.MaxFiles {
 		return proof, errors.New("cached OCI layer exceeds import bounds")
 	}
 	artifact, err := cache.Artifact(state, index)
@@ -196,28 +125,7 @@ func (work ImportWork) MaterializeLayer(ctx context.Context, index int, limits L
 		return proof, err
 	}
 	directory := filepath.Join(state, filepath.Dir(artifact.Path))
-	info, err := os.Lstat(directory)
-	if err != nil {
-		return proof, err
-	}
-	witness := ImageCacheWitness{
-		Path:      directory,
-		Directory: fsutil.IdentityOf(info),
-		Cache:     cache,
-	}
-	info, err = os.Lstat(filepath.Join(directory, "layer.erofs"))
-	if err != nil {
-		return proof, err
-	}
-	witness.Data = fsutil.IdentityOf(info)
-	witness.PhysicalBytes = info.Size()
-	info, err = os.Lstat(filepath.Join(directory, "layer.json"))
-	if err != nil {
-		return proof, err
-	}
-	witness.Receipt = fsutil.IdentityOf(info)
-	witness.PhysicalBytes += info.Size()
-	witness.ReceiptSHA256, err = fsutil.DigestFileContext(ctx, filepath.Join(directory, "layer.json"))
+	witness, err := buildLayerCacheWitness(ctx, directory, cache)
 	if err != nil {
 		return proof, err
 	}
@@ -227,6 +135,86 @@ func (work ImportWork) MaterializeLayer(ctx context.Context, index int, limits L
 		Cache:    &witness,
 		Artifact: &artifact,
 	}, nil
+}
+
+func (work ImportWork) stagedLayerInput(layer ImageImportLayer) LayerInput {
+	return LayerInput{
+		Path:      filepath.Join(work.Boundary.Path, "input", "blobs", "sha256", layer.Digest[7:]),
+		MediaType: layer.MediaType,
+		DiffID:    layer.DiffID,
+	}
+}
+
+func (work ImportWork) resolveSharedLayerCache(ctx context.Context, index int, limits LayerLimits) (LayerCache, error) {
+	state, plan := work.StateRoot, work.Plan
+	layer := plan.Layers[index]
+	if layer.Cached != nil {
+		current, err := loadLayerCache(state, plan.Builder, layer.DiffID)
+		if err != nil {
+			return LayerCache{}, err
+		}
+		if !reflect.DeepEqual(current, *layer.Cached) {
+			return LayerCache{}, errors.New("frozen cache receipt changed")
+		}
+		return current, nil
+	}
+	if prev, repeated := findEarlierDiffID(plan.Layers[:index], layer.DiffID); repeated {
+		if prev.Digest != layer.Digest {
+			n, c, err := ValidateLayer(work.stagedLayerInput(layer), limits)
+			if err != nil {
+				return LayerCache{}, err
+			}
+			current, err := loadLayerCache(state, plan.Builder, layer.DiffID)
+			if err != nil {
+				return LayerCache{}, err
+			}
+			if n != current.Bytes || c != current.Entries {
+				return LayerCache{}, errors.New("repeated layer cache stats mismatch")
+			}
+			return current, nil
+		}
+		return loadLayerCache(state, plan.Builder, layer.DiffID)
+	}
+	input := work.stagedLayerInput(layer)
+	n, c, err := ValidateLayer(input, limits)
+	if err != nil {
+		return LayerCache{}, err
+	}
+	return buildSharedLayerCache(ctx, state, LayerCacheRequest{
+		Input:   input,
+		Builder: plan.Builder,
+		Bytes:   n,
+		Entries: c,
+	})
+}
+
+func buildLayerCacheWitness(ctx context.Context, directory string, cache LayerCache) (ImageCacheWitness, error) {
+	info, err := os.Lstat(directory)
+	if err != nil {
+		return ImageCacheWitness{}, err
+	}
+	witness := ImageCacheWitness{
+		Path:      directory,
+		Directory: fsutil.IdentityOf(info),
+		Cache:     cache,
+	}
+	info, err = os.Lstat(filepath.Join(directory, "layer.erofs"))
+	if err != nil {
+		return ImageCacheWitness{}, err
+	}
+	witness.Data = fsutil.IdentityOf(info)
+	witness.PhysicalBytes = info.Size()
+	info, err = os.Lstat(filepath.Join(directory, "layer.json"))
+	if err != nil {
+		return ImageCacheWitness{}, err
+	}
+	witness.Receipt = fsutil.IdentityOf(info)
+	witness.PhysicalBytes += info.Size()
+	witness.ReceiptSHA256, err = fsutil.DigestFileContext(ctx, filepath.Join(directory, "layer.json"))
+	if err != nil {
+		return ImageCacheWitness{}, err
+	}
+	return witness, nil
 }
 
 func (work ImportWork) BuildOutput(ctx context.Context, layers []ImageLayerProof) (ImageImportProof, error) {
@@ -262,9 +250,42 @@ func (work ImportWork) BuildOutput(ctx context.Context, layers []ImageLayerProof
 	if err != nil {
 		return proof, err
 	}
-	name, err := SHAName(plan.Options.Digest)
+	manifest, err := buildImportManifest(plan, hashes, artifacts)
 	if err != nil {
 		return proof, err
+	}
+	if err = fsutil.WriteJSON(filepath.Join(output, "image.json"), manifest); err != nil {
+		return proof, err
+	}
+	if err = storage.SealTree(output); err != nil {
+		return proof, err
+	}
+	if manifest.Layout == MergedOCIEROFSLayout {
+		err = manifest.VerifyMergedOCIArtifacts(output)
+	} else {
+		err = manifest.VerifyLayeredArtifacts(state, output)
+	}
+	if err != nil {
+		return proof, err
+	}
+	if err = storage.SyncTree(output); err != nil {
+		return proof, err
+	}
+	hash, err := fsutil.DigestFileContext(ctx, filepath.Join(output, "image.json"))
+	if err != nil {
+		return proof, err
+	}
+	return ImageImportProof{
+		Manifest:       manifest,
+		ManifestSHA256: hash,
+		Synced:         true,
+	}, ctx.Err()
+}
+
+func buildImportManifest(plan ImageImportPlan, hashes map[string]string, artifacts []ImageArtifact) (ImageManifest, error) {
+	name, err := SHAName(plan.Options.Digest)
+	if err != nil {
+		return ImageManifest{}, err
 	}
 	manifest := ImageManifest{
 		Format:       2,
@@ -293,32 +314,7 @@ func (work ImportWork) BuildOutput(ctx context.Context, layers []ImageLayerProof
 		manifest.Layout = MergedOCIEROFSLayout
 		manifest.Artifacts = nil
 	}
-	if err = fsutil.WriteJSON(filepath.Join(output, "image.json"), manifest); err != nil {
-		return proof, err
-	}
-	if err = storage.SealTree(output); err != nil {
-		return proof, err
-	}
-	if manifest.Layout == MergedOCIEROFSLayout {
-		err = manifest.VerifyMergedOCIArtifacts(output)
-	} else {
-		err = manifest.VerifyLayeredArtifacts(state, output)
-	}
-	if err != nil {
-		return proof, err
-	}
-	if err = storage.SyncTree(output); err != nil {
-		return proof, err
-	}
-	hash, err := fsutil.DigestFileContext(ctx, filepath.Join(output, "image.json"))
-	if err != nil {
-		return proof, err
-	}
-	return ImageImportProof{
-		Manifest:       manifest,
-		ManifestSHA256: hash,
-		Synced:         true,
-	}, ctx.Err()
+	return manifest, nil
 }
 
 func (proof ImageImportProof) Verify(ctx context.Context, state, path string, boundary ImageImportBoundary) error {

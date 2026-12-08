@@ -208,6 +208,16 @@ func (s *Service) startClonedVM(ctx context.Context, vm VMRecord, snap dbgen.Sna
 	releasePin := s.pins.Acquire(snap.ID)
 	defer releasePin()
 
+	if err := s.validateCloneInputs(ctx, vm, snap, manifest); err != nil {
+		return err
+	}
+	if err := s.materializeCloneInputs(ctx, vm, snap, manifest); err != nil {
+		return err
+	}
+	return s.bootClonedVM(ctx, vm.Resource(s.stateDir))
+}
+
+func (s *Service) validateCloneInputs(ctx context.Context, vm VMRecord, snap dbgen.Snapshot, manifest SnapshotManifest) error {
 	if manifest.Compatibility != s.backend.Compatibility() {
 		return errs.Fail(ErrIncompatible, "sandbox.start_cloned.compatibility",
 			slog.String("snapshot", snap.ID),
@@ -234,9 +244,14 @@ func (s *Service) startClonedVM(ctx context.Context, vm VMRecord, snap dbgen.Sna
 	}); err != nil {
 		return errs.Mark(err, ErrIncompatible, "sandbox.start_cloned.verify_snapshot", slog.String("snapshot", snap.ID))
 	}
+	return nil
+}
+
+func (s *Service) materializeCloneInputs(ctx context.Context, vm VMRecord, snap dbgen.Snapshot, manifest SnapshotManifest) error {
 	if err := os.MkdirAll(filepath.Join(s.stateDir, "vms"), 0o700); err != nil {
 		return err
 	}
+	resource := vm.Resource(s.stateDir)
 	opID := filepath.Base(filepath.Dir(resource.RestoreDir))
 	boundary, err := storage.PrepareClone(storage.RestorePreparation{
 		Resource:    resource,
@@ -277,9 +292,10 @@ func (s *Service) startClonedVM(ctx context.Context, vm VMRecord, snap dbgen.Sna
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := boundary.SyncMaterials(); err != nil {
-		return err
-	}
+	return boundary.SyncMaterials()
+}
+
+func (s *Service) bootClonedVM(ctx context.Context, resource hosttypes.Resource) error {
 	if err := s.fault("vm.clone.prepare"); err != nil {
 		return err
 	}

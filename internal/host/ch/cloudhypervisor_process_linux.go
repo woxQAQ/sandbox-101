@@ -62,7 +62,7 @@ func (b *CloudHypervisor) scope(r hosttypes.Resource) string {
 	return filepath.Join(b.opts.CgroupRoot, r.VMID+"-"+r.Instance)
 }
 
-func (b *CloudHypervisor) process(r hosttypes.Resource) (processReceipt, bool, error) {
+func (b *CloudHypervisor) readProcessReceipt(r hosttypes.Resource) (processReceipt, bool, error) {
 	var p processReceipt
 	if r.Instance == "" {
 		return p, false, nil
@@ -107,6 +107,56 @@ func (b *CloudHypervisor) process(r hosttypes.Resource) (processReceipt, bool, e
 	if p.BootID != currentBootID {
 		return p, false, nil
 	}
+	return p, true, nil
+}
+
+func (b *CloudHypervisor) verifyProcessIdentity(r hosttypes.Resource, p processReceipt) error {
+	src, err := os.Stat(b.opts.Binary)
+	if err != nil {
+		return errs.Uncertain(err, "ch.process.stat_binary",
+			slog.String("vm", r.VMID),
+		)
+	}
+	exeLink := fmt.Sprintf("/proc/%d/exe", p.PID)
+	actual, err := os.Stat(exeLink)
+	if err != nil {
+		return errs.Uncertain(err, "ch.process.stat_exe",
+			slog.String("vm", r.VMID),
+			slog.Int("pid", p.PID),
+		)
+	}
+	if !os.SameFile(src, actual) {
+		// Allow surviving VMM processes whose binary was upgraded in place.
+		target, readErr := os.Readlink(exeLink)
+		expected, absErr := filepath.EvalSymlinks(b.opts.Binary)
+		if readErr != nil || absErr != nil || (target != expected && target != expected+" (deleted)") {
+			return errs.New("ch.process.exe_mismatch",
+				slog.String("vm", r.VMID),
+				slog.Int("pid", p.PID),
+			)
+		}
+	}
+	cgroup, err := os.ReadFile(fmt.Sprintf("/proc/%d/cgroup", p.PID))
+	if err != nil {
+		return errs.Uncertain(err, "ch.process.read_proc_cgroup",
+			slog.String("vm", r.VMID),
+			slog.Int("pid", p.PID),
+		)
+	}
+	if !strings.Contains(string(cgroup), "/"+filepath.Base(b.scope(r))+"\n") {
+		return errs.New("ch.process.cgroup_mismatch",
+			slog.String("vm", r.VMID),
+			slog.Int("pid", p.PID),
+		)
+	}
+	return nil
+}
+
+func (b *CloudHypervisor) process(r hosttypes.Resource) (processReceipt, bool, error) {
+	p, ok, err := b.readProcessReceipt(r)
+	if !ok || err != nil {
+		return p, false, err
+	}
 	start, state, err := procStart(p.PID)
 	if os.IsNotExist(err) {
 		return p, false, nil
@@ -136,43 +186,8 @@ func (b *CloudHypervisor) process(r hosttypes.Resource) (processReceipt, bool, e
 	if state == 'Z' || state == 'X' {
 		return p, false, nil
 	}
-	src, err := os.Stat(b.opts.Binary)
-	if err != nil {
-		return p, false, errs.Uncertain(err, "ch.process.stat_binary",
-			slog.String("vm", r.VMID),
-		)
-	}
-	exeLink := fmt.Sprintf("/proc/%d/exe", p.PID)
-	actual, err := os.Stat(exeLink)
-	if err != nil {
-		return p, false, errs.Uncertain(err, "ch.process.stat_exe",
-			slog.String("vm", r.VMID),
-			slog.Int("pid", p.PID),
-		)
-	}
-	if !os.SameFile(src, actual) {
-		// Allow surviving VMM processes whose binary was upgraded in place.
-		target, readErr := os.Readlink(exeLink)
-		expected, absErr := filepath.EvalSymlinks(b.opts.Binary)
-		if readErr != nil || absErr != nil || (target != expected && target != expected+" (deleted)") {
-			return p, false, errs.New("ch.process.exe_mismatch",
-				slog.String("vm", r.VMID),
-				slog.Int("pid", p.PID),
-			)
-		}
-	}
-	cgroup, err := os.ReadFile(fmt.Sprintf("/proc/%d/cgroup", p.PID))
-	if err != nil {
-		return p, false, errs.Uncertain(err, "ch.process.read_proc_cgroup",
-			slog.String("vm", r.VMID),
-			slog.Int("pid", p.PID),
-		)
-	}
-	if !strings.Contains(string(cgroup), "/"+filepath.Base(b.scope(r))+"\n") {
-		return p, false, errs.New("ch.process.cgroup_mismatch",
-			slog.String("vm", r.VMID),
-			slog.Int("pid", p.PID),
-		)
+	if err := b.verifyProcessIdentity(r, p); err != nil {
+		return p, false, err
 	}
 	return p, true, nil
 }
@@ -273,30 +288,30 @@ func (b *CloudHypervisor) arm(r hosttypes.Resource) error {
 	)
 }
 
-func (b *CloudHypervisor) Launch(ctx context.Context, r hosttypes.Resource, restore bool) error {
+func (b *CloudHypervisor) prepareLaunchSpec(ctx context.Context, r hosttypes.Resource, restore bool) (string, error) {
 	if _, err := os.Lstat(filepath.Join(r.RunDir, "process.json")); err == nil {
-		return errors.New("this instance previously launched and exited; submit a new intent after inspection")
+		return "", errors.New("this instance previously launched and exited; submit a new intent after inspection")
 	} else if !os.IsNotExist(err) {
-		return err
+		return "", err
 	}
 	if err := b.ValidateHostConfig(ctx, r.Config); err != nil {
-		return err
+		return "", err
 	}
 	if err := b.setupScope(r, restore); err != nil {
-		return err
+		return "", err
 	}
 	if err := os.MkdirAll(filepath.Join(r.RunDir, "io"), 0o700); err != nil {
-		return err
+		return "", err
 	}
 	if err := os.Chown(filepath.Join(r.RunDir, "io"), int(b.opts.UID), int(b.opts.GID)); err != nil {
-		return err
+		return "", err
 	}
 	if err := os.Chown(r.Disk, int(b.opts.UID), int(b.opts.GID)); err != nil {
-		return err
+		return "", err
 	}
 	root := filepath.Join(r.RunDir, "root")
 	if err := os.MkdirAll(root, 0o700); err != nil {
-		return err
+		return "", err
 	}
 	spec := launchSpec{
 		Resource: r,
@@ -307,6 +322,38 @@ func (b *CloudHypervisor) Launch(ctx context.Context, r hosttypes.Resource, rest
 	}
 	specPath := filepath.Join(r.RunDir, "launch.json")
 	if err := fsutil.WriteJSON(specPath, spec); err != nil {
+		return "", err
+	}
+	return specPath, nil
+}
+
+func (b *CloudHypervisor) waitLauncherReady(ctx context.Context, r hosttypes.Resource, exited <-chan error) error {
+	client := b.client(r)
+	deadline := time.NewTimer(15 * time.Second)
+	defer deadline.Stop()
+	tick := time.NewTicker(25 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case waitErr := <-exited:
+			return fmt.Errorf("launcher exited before publishing API (preserve scope and console.log): %v", waitErr)
+		case <-deadline.C:
+			return errors.New("launcher did not publish a usable API; preserve scope and console.log")
+		case <-tick.C:
+			if _, alive, x := b.process(r); x == nil && alive {
+				if x = client.ping(ctx); x == nil {
+					return nil
+				}
+			}
+		}
+	}
+}
+
+func (b *CloudHypervisor) Launch(ctx context.Context, r hosttypes.Resource, restore bool) error {
+	specPath, err := b.prepareLaunchSpec(ctx, r, restore)
+	if err != nil {
 		return err
 	}
 	exe, err := os.Executable()
@@ -347,27 +394,7 @@ func (b *CloudHypervisor) Launch(ctx context.Context, r hosttypes.Resource, rest
 	go func() {
 		exited <- cmd.Wait()
 	}()
-	client := b.client(r)
-	deadline := time.NewTimer(15 * time.Second)
-	defer deadline.Stop()
-	tick := time.NewTicker(25 * time.Millisecond)
-	defer tick.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case waitErr := <-exited:
-			return fmt.Errorf("launcher exited before publishing API (preserve scope and console.log): %v", waitErr)
-		case <-deadline.C:
-			return errors.New("launcher did not publish a usable API; preserve scope and console.log")
-		case <-tick.C:
-			if _, alive, x := b.process(r); x == nil && alive {
-				if x = client.ping(ctx); x == nil {
-					return nil
-				}
-			}
-		}
-	}
+	return b.waitLauncherReady(ctx, r, exited)
 }
 
 func pollPidfdExit(ctx context.Context, fd int, timeout time.Duration) (bool, error) {

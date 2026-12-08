@@ -44,63 +44,35 @@ type translatedError struct {
 	retryAfter string
 }
 
-// translateError is the sole boundary that maps domain errors and recovery
-// status onto HTTP status codes, sanitized wire payloads, and Should-Retry
-// guidance.
-func translateError(err error) translatedError {
-	if errors.Is(err, sandbox.ErrIdempotencyOutcomeUnknown) {
-		return translatedError{
-			status: http.StatusServiceUnavailable,
-			payload: types.APIError{
-				Code:    types.CodeUnknown,
-				Message: "idempotent request outcome unknown",
-			},
-			retry: retryForbidden,
-		}
-	}
-	if errs.IsUncertain(err) {
-		message := "effect outcome unknown"
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			message = "request canceled or timed out"
-		}
-		return translatedError{
-			status: http.StatusServiceUnavailable,
-			payload: types.APIError{
-				Code:    types.CodeUnknown,
-				Message: message,
-			},
-			retry: retryForbidden,
-		}
-	}
-	switch {
-	case errors.Is(err, auth.ErrUnauthenticated),
-		errors.Is(err, auth.ErrNotVisible),
-		errors.Is(err, sandbox.ErrNotFound),
-		errors.Is(err, dataplane.ErrNotFound):
-		return translatedError{
-			status: http.StatusNotFound,
-			payload: types.APIError{
-				Code:    types.CodeNotFound,
-				Message: "not found",
-			},
-			retry: retryForbidden,
-		}
-	case errors.Is(err, auth.ErrForbidden):
-		return translatedError{
-			status: http.StatusForbidden,
-			payload: types.APIError{
-				Code:    types.CodeForbidden,
-				Message: "root access required",
-			},
-			retry: retryForbidden,
-		}
-	case errors.Is(err, tenant.ErrQuotaExceeded),
-		errors.Is(err, sandbox.ErrCapacityExhausted),
-		errors.Is(err, image.ErrCapacityExhausted),
-		errors.Is(err, credential.ErrLimitExceeded),
-		errors.Is(err, hosttypes.ErrExhausted),
-		errors.Is(err, syncutil.ErrDraining):
-		return translatedError{
+type sentinelRule struct {
+	sentinels []error
+	result    translatedError
+}
+
+var primaryErrorRules = []sentinelRule{
+	{
+		sentinels: []error{
+			auth.ErrUnauthenticated,
+			auth.ErrNotVisible,
+			sandbox.ErrNotFound,
+			dataplane.ErrNotFound,
+		},
+		result: newTranslatedError(http.StatusNotFound, types.CodeNotFound, "not found", retryForbidden),
+	},
+	{
+		sentinels: []error{auth.ErrForbidden},
+		result:    newTranslatedError(http.StatusForbidden, types.CodeForbidden, "root access required", retryForbidden),
+	},
+	{
+		sentinels: []error{
+			tenant.ErrQuotaExceeded,
+			sandbox.ErrCapacityExhausted,
+			image.ErrCapacityExhausted,
+			credential.ErrLimitExceeded,
+			hosttypes.ErrExhausted,
+			syncutil.ErrDraining,
+		},
+		result: translatedError{
 			status: http.StatusTooManyRequests,
 			payload: types.APIError{
 				Code:    types.CodeExhausted,
@@ -108,9 +80,11 @@ func translateError(err error) translatedError {
 			},
 			retry:      retryAllowed,
 			retryAfter: "1",
-		}
-	case errors.Is(err, sandbox.ErrIdempotencyInFlight):
-		return translatedError{
+		},
+	},
+	{
+		sentinels: []error{sandbox.ErrIdempotencyInFlight},
+		result: translatedError{
 			status: http.StatusConflict,
 			payload: types.APIError{
 				Code:    types.CodeConflict,
@@ -118,97 +92,110 @@ func translateError(err error) translatedError {
 			},
 			retry:      retryAllowed,
 			retryAfter: "1",
+		},
+	},
+	{
+		sentinels: []error{
+			sandbox.ErrConflict,
+			dataplane.ErrConflict,
+			image.ErrConflict,
+			hosttypes.ErrConflict,
+			store.ErrConflict,
+			syncutil.ErrClosing,
+		},
+		result: newTranslatedError(http.StatusConflict, types.CodeConflict, "operation conflicts with current state", retryForbidden),
+	},
+	{
+		sentinels: []error{errInvalidJSON},
+		result:    newTranslatedError(http.StatusBadRequest, types.CodeInvalid, errInvalidJSON.Error(), retryForbidden),
+	},
+	{
+		sentinels: []error{errExtraJSON},
+		result:    newTranslatedError(http.StatusBadRequest, types.CodeInvalid, errExtraJSON.Error(), retryForbidden),
+	},
+}
+
+var fallbackErrorRules = []sentinelRule{
+	{
+		sentinels: []error{
+			tenant.ErrInvalid,
+			image.ErrInvalid,
+			dataplane.ErrInvalid,
+			credential.ErrInvalid,
+			hosttypes.ErrInvalid,
+		},
+		result: newTranslatedError(http.StatusBadRequest, types.CodeInvalid, "invalid request", retryForbidden),
+	},
+	{
+		sentinels: []error{
+			sandbox.ErrIncompatible,
+			image.ErrIncompatible,
+			dataplane.ErrIncompatible,
+			hosttypes.ErrIncompatible,
+			hosttypes.ErrWarmupFailed,
+		},
+		result: newTranslatedError(http.StatusUnprocessableEntity, types.CodeIncompatible, "incompatible resource", retryForbidden),
+	},
+}
+
+func newTranslatedError(status int, code, message string, retry retryability) translatedError {
+	return translatedError{
+		status: status,
+		payload: types.APIError{
+			Code:    code,
+			Message: message,
+		},
+		retry: retry,
+	}
+}
+
+func matchSentinelRules(err error, rules []sentinelRule) (translatedError, bool) {
+	for _, rule := range rules {
+		for _, target := range rule.sentinels {
+			if errors.Is(err, target) {
+				return rule.result, true
+			}
 		}
-	case errors.Is(err, sandbox.ErrConflict),
-		errors.Is(err, dataplane.ErrConflict),
-		errors.Is(err, image.ErrConflict),
-		errors.Is(err, hosttypes.ErrConflict),
-		errors.Is(err, store.ErrConflict),
-		errors.Is(err, syncutil.ErrClosing):
-		return translatedError{
-			status: http.StatusConflict,
-			payload: types.APIError{
-				Code:    types.CodeConflict,
-				Message: "operation conflicts with current state",
-			},
-			retry: retryForbidden,
-		}
-	case errors.Is(err, errInvalidJSON):
-		return translatedError{
-			status: http.StatusBadRequest,
-			payload: types.APIError{
-				Code:    types.CodeInvalid,
-				Message: errInvalidJSON.Error(),
-			},
-			retry: retryForbidden,
-		}
-	case errors.Is(err, errExtraJSON):
-		return translatedError{
-			status: http.StatusBadRequest,
-			payload: types.APIError{
-				Code:    types.CodeInvalid,
-				Message: errExtraJSON.Error(),
-			},
-			retry: retryForbidden,
-		}
+	}
+	return translatedError{}, false
+}
+
+func translateUncertainError(err error) (translatedError, bool) {
+	if errors.Is(err, sandbox.ErrIdempotencyOutcomeUnknown) {
+		return newTranslatedError(http.StatusServiceUnavailable, types.CodeUnknown, "idempotent request outcome unknown", retryForbidden), true
+	}
+	if !errs.IsUncertain(err) {
+		return translatedError{}, false
+	}
+	message := "effect outcome unknown"
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		message = "request canceled or timed out"
+	}
+	return newTranslatedError(http.StatusServiceUnavailable, types.CodeUnknown, message, retryForbidden), true
+}
+
+// translateError is the sole boundary that maps domain errors and recovery
+// status onto HTTP status codes, sanitized wire payloads, and Should-Retry
+// guidance.
+func translateError(err error) translatedError {
+	if translated, ok := translateUncertainError(err); ok {
+		return translated
+	}
+	if translated, ok := matchSentinelRules(err, primaryErrorRules); ok {
+		return translated
 	}
 	if msg, ok := errs.InputMessage(err); ok {
-		return translatedError{
-			status: http.StatusBadRequest,
-			payload: types.APIError{
-				Code:    types.CodeInvalid,
-				Message: msg,
-			},
-			retry: retryForbidden,
-		}
+		return newTranslatedError(http.StatusBadRequest, types.CodeInvalid, msg, retryForbidden)
 	}
-	switch {
-	case errors.Is(err, tenant.ErrInvalid),
-		errors.Is(err, image.ErrInvalid),
-		errors.Is(err, dataplane.ErrInvalid),
-		errors.Is(err, credential.ErrInvalid),
-		errors.Is(err, hosttypes.ErrInvalid):
-		return translatedError{
-			status: http.StatusBadRequest,
-			payload: types.APIError{
-				Code:    types.CodeInvalid,
-				Message: "invalid request",
-			},
-			retry: retryForbidden,
-		}
-	case errors.Is(err, sandbox.ErrIncompatible),
-		errors.Is(err, image.ErrIncompatible),
-		errors.Is(err, dataplane.ErrIncompatible),
-		errors.Is(err, hosttypes.ErrIncompatible),
-		errors.Is(err, hosttypes.ErrWarmupFailed):
-		return translatedError{
-			status: http.StatusUnprocessableEntity,
-			payload: types.APIError{
-				Code:    types.CodeIncompatible,
-				Message: "incompatible resource",
-			},
-			retry: retryForbidden,
-		}
-	case errs.IsTemporary(err):
-		return translatedError{
-			status: http.StatusServiceUnavailable,
-			payload: types.APIError{
-				Code:    types.CodeUnavailable,
-				Message: "temporary service failure",
-			},
-			retry:      retryAllowed,
-			retryAfter: "1",
-		}
-	default:
-		return translatedError{
-			status: http.StatusInternalServerError,
-			payload: types.APIError{
-				Code:    types.CodeInternal,
-				Message: "internal service error",
-			},
-			retry: retryUndefined,
-		}
+	if translated, ok := matchSentinelRules(err, fallbackErrorRules); ok {
+		return translated
 	}
+	if errs.IsTemporary(err) {
+		translated := newTranslatedError(http.StatusServiceUnavailable, types.CodeUnavailable, "temporary service failure", retryAllowed)
+		translated.retryAfter = "1"
+		return translated
+	}
+	return newTranslatedError(http.StatusInternalServerError, types.CodeInternal, "internal service error", retryUndefined)
 }
 
 func applyRetryHeaders(c *gin.Context, retry retryability, retryAfter string) {

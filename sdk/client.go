@@ -389,34 +389,7 @@ func (c *Client) Connect(ctx context.Context, id string) (*Connection, error) {
 	if endpoint.Scheme != "http" && endpoint.Scheme != "https" {
 		return nil, errors.New("HTTP(S) endpoint required")
 	}
-	address := endpoint.Host
-	if endpoint.Port() == "" {
-		port := "80"
-		if endpoint.Scheme == "https" {
-			port = "443"
-		}
-		address = net.JoinHostPort(endpoint.Hostname(), port)
-	}
-	var conn net.Conn
-	if endpoint.Scheme == "https" {
-		config := c.TLS
-		if config != nil {
-			config = config.Clone()
-		} else {
-			config = &tls.Config{
-				MinVersion: tls.VersionTLS12,
-			}
-		}
-		if config.ServerName == "" {
-			config.ServerName = endpoint.Hostname()
-		}
-		conn, err = (&tls.Dialer{
-			NetDialer: &net.Dialer{},
-			Config:    config,
-		}).DialContext(ctx, "tcp", address)
-	} else {
-		conn, err = (&net.Dialer{}).DialContext(ctx, "tcp", address)
-	}
+	conn, err := c.dialEndpoint(ctx, endpoint)
 	if err != nil {
 		return nil, err
 	}
@@ -462,6 +435,35 @@ func (c *Client) Connect(ctx context.Context, id string) (*Connection, error) {
 			reader: reader,
 		},
 	}, nil
+}
+
+func (c *Client) dialEndpoint(ctx context.Context, endpoint *url.URL) (net.Conn, error) {
+	address := endpoint.Host
+	if endpoint.Port() == "" {
+		port := "80"
+		if endpoint.Scheme == "https" {
+			port = "443"
+		}
+		address = net.JoinHostPort(endpoint.Hostname(), port)
+	}
+	if endpoint.Scheme != "https" {
+		return (&net.Dialer{}).DialContext(ctx, "tcp", address)
+	}
+	config := c.TLS
+	if config != nil {
+		config = config.Clone()
+	} else {
+		config = &tls.Config{
+			MinVersion: tls.VersionTLS12,
+		}
+	}
+	if config.ServerName == "" {
+		config.ServerName = endpoint.Hostname()
+	}
+	return (&tls.Dialer{
+		NetDialer: &net.Dialer{},
+		Config:    config,
+	}).DialContext(ctx, "tcp", address)
 }
 
 type bufferedConn struct {

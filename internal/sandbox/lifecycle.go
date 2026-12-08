@@ -153,58 +153,44 @@ func (s *Service) Resume(ctx context.Context, principal auth.Principal, key, san
 	})
 }
 
+type resumeTarget struct {
+	row      dbgen.Sandbox
+	settings Settings
+	snap     dbgen.Snapshot
+	manifest SnapshotManifest
+}
+
+type replacementVMParams struct {
+	row      dbgen.Sandbox
+	snap     dbgen.Snapshot
+	manifest SnapshotManifest
+	guard    *idemGuard
+}
+
+type resumeCommitParams struct {
+	sandboxID string
+	vmID      string
+	settings  Settings
+	snap      dbgen.Snapshot
+}
+
 func (s *Service) resumeLocked(ctx context.Context, principal auth.Principal, sandboxID string, guard *idemGuard) (types.Sandbox, error) {
 	unlockLife := s.lifecycleLocks.Lock(sandboxID)
 	defer unlockLife()
 	unlockCfg := s.configLocks.Lock(sandboxID)
 	defer unlockCfg()
 
-	row, settings, err := s.loadAuthorizedSandbox(ctx, principal, sandboxID)
+	target, err := s.loadResumeTarget(ctx, principal, sandboxID)
 	if err != nil {
 		return types.Sandbox{}, err
 	}
-	if row.State != types.StatePaused || row.SnapshotID == "" {
-		return types.Sandbox{}, errs.Fail(ErrConflict, "sandbox.resume.not_paused",
-			slog.String("sandbox", sandboxID),
-			slog.String("state", row.State),
-		)
-	}
-	if row.Fenced != 0 {
-		return types.Sandbox{}, errs.Fail(ErrConflict, "sandbox.resume.fenced", slog.String("sandbox", sandboxID))
-	}
-	if !time.Now().UTC().Before(settings.PausedUntil) {
-		return types.Sandbox{}, errs.Fail(ErrConflict, "sandbox.resume.paused_expired", slog.String("sandbox", sandboxID))
-	}
-
-	snap, err := dbgen.New(s.database).GetSnapshot(ctx, row.SnapshotID)
+	newVM, err := s.allocateReplacementVM(ctx, replacementVMParams{
+		row:      target.row,
+		snap:     target.snap,
+		manifest: target.manifest,
+		guard:    guard,
+	})
 	if err != nil {
-		return types.Sandbox{}, err
-	}
-	manifest, err := decodeSnapshotManifest(snap.Manifest)
-	if err != nil {
-		return types.Sandbox{}, err
-	}
-
-	var newVM VMRecord
-	if err := store.WithWriteTxIf(ctx, s.database, s.admissionGate.Check, func(tx *sql.Tx) error {
-		var allocErr error
-		newVM, allocErr = s.allocateVMInTx(ctx, tx, vmAllocParams{
-			TenantID:          row.TenantID,
-			SandboxID:         sandboxID,
-			Purpose:           "sandbox",
-			Generation:        row.ConfigRevision + 1,
-			ImageDigest:       manifest.Image,
-			Shape:             manifest.Shape,
-			BackingSnapshotID: snap.ID,
-			MemoryDigest:      manifest.Files["ch/memory-ranges"],
-			HostBytes:         runtimeHostBytes(manifest.Shape),
-		})
-		if allocErr != nil {
-			return allocErr
-		}
-		guard.MarkMutated()
-		return nil
-	}); err != nil {
 		return types.Sandbox{}, err
 	}
 
@@ -219,20 +205,20 @@ func (s *Service) resumeLocked(ctx context.Context, principal auth.Principal, sa
 		return types.Sandbox{}, cause
 	}
 
-	if err := s.startClonedVM(ctx, newVM, snap, manifest); err != nil {
+	if err := s.startClonedVM(ctx, newVM, target.snap, target.manifest); err != nil {
 		return cleanupCandidate(err)
 	}
 
-	nextSettings := settings
-	nextSettings.Deadline = time.Now().UTC().Add(time.Duration(settings.TTLSeconds) * time.Second)
+	nextSettings := target.settings
+	nextSettings.Deadline = time.Now().UTC().Add(time.Duration(target.settings.TTLSeconds) * time.Second)
 	nextSettings.PausedUntil = time.Time{}
 	nextSettings.ActiveEpoch = s.epoch
-	nextSettings.ActiveRevision = settings.ActiveRevision + 1
+	nextSettings.ActiveRevision = target.settings.ActiveRevision + 1
 
 	directPolicy, err := s.activateVM(ctx, activationParams{
 		VM:             newVM,
 		SandboxID:      sandboxID,
-		TenantID:       row.TenantID,
+		TenantID:       target.row.TenantID,
 		Settings:       nextSettings,
 		ActiveRevision: nextSettings.ActiveRevision,
 		ResetIdentity:  false,
@@ -243,32 +229,98 @@ func (s *Service) resumeLocked(ctx context.Context, principal auth.Principal, sa
 	if err := s.persistVMRunning(ctx, newVM, nextSettings.Policy.Mode, directPolicy); err != nil {
 		return cleanupCandidate(err)
 	}
-	if err := store.WithWriteTx(ctx, s.database, func(tx *sql.Tx) error {
-		q := dbgen.New(tx)
-		if err := store.RequireOne(q.UpdateSandboxRunning(ctx, dbgen.UpdateSandboxRunningParams{
-			VmID:     newVM.ID,
-			Settings: store.MarshalDoc(nextSettings),
-			ID:       sandboxID,
-		})); err != nil {
-			return err
-		}
-		if snap.Published == 0 {
-			if _, err := q.MarkSnapshotDeleting(ctx, snap.ID); err != nil {
-				return err
-			}
-		}
-		return nil
+	if err := s.commitResumedSandbox(ctx, resumeCommitParams{
+		sandboxID: sandboxID,
+		vmID:      newVM.ID,
+		settings:  nextSettings,
+		snap:      target.snap,
 	}); err != nil {
 		return cleanupCandidate(err)
 	}
 
-	if snap.Published == 0 {
-		if _, err := s.cleanupSnapshot(context.WithoutCancel(ctx), snap); err != nil {
-			slog.Warn("silo deferred sleep snapshot cleanup", "sandbox", sandboxID, "snapshot", snap.ID, errs.LogAttr(err))
+	if target.snap.Published == 0 {
+		if _, err := s.cleanupSnapshot(context.WithoutCancel(ctx), target.snap); err != nil {
+			slog.Warn("silo deferred sleep snapshot cleanup", "sandbox", sandboxID, "snapshot", target.snap.ID, errs.LogAttr(err))
 		}
 	}
 
 	return s.catalog.Get(ctx, principal, sandboxID)
+}
+
+func (s *Service) loadResumeTarget(ctx context.Context, principal auth.Principal, sandboxID string) (resumeTarget, error) {
+	row, settings, err := s.loadAuthorizedSandbox(ctx, principal, sandboxID)
+	if err != nil {
+		return resumeTarget{}, err
+	}
+	if row.State != types.StatePaused || row.SnapshotID == "" {
+		return resumeTarget{}, errs.Fail(ErrConflict, "sandbox.resume.not_paused",
+			slog.String("sandbox", sandboxID),
+			slog.String("state", row.State),
+		)
+	}
+	if row.Fenced != 0 {
+		return resumeTarget{}, errs.Fail(ErrConflict, "sandbox.resume.fenced", slog.String("sandbox", sandboxID))
+	}
+	if !time.Now().UTC().Before(settings.PausedUntil) {
+		return resumeTarget{}, errs.Fail(ErrConflict, "sandbox.resume.paused_expired", slog.String("sandbox", sandboxID))
+	}
+	snap, err := dbgen.New(s.database).GetSnapshot(ctx, row.SnapshotID)
+	if err != nil {
+		return resumeTarget{}, err
+	}
+	manifest, err := decodeSnapshotManifest(snap.Manifest)
+	if err != nil {
+		return resumeTarget{}, err
+	}
+	return resumeTarget{
+		row:      row,
+		settings: settings,
+		snap:     snap,
+		manifest: manifest,
+	}, nil
+}
+
+func (s *Service) allocateReplacementVM(ctx context.Context, params replacementVMParams) (VMRecord, error) {
+	var newVM VMRecord
+	err := store.WithWriteTxIf(ctx, s.database, s.admissionGate.Check, func(tx *sql.Tx) error {
+		var allocErr error
+		newVM, allocErr = s.allocateVMInTx(ctx, tx, vmAllocParams{
+			TenantID:          params.row.TenantID,
+			SandboxID:         params.row.ID,
+			Purpose:           "sandbox",
+			Generation:        params.row.ConfigRevision + 1,
+			ImageDigest:       params.manifest.Image,
+			Shape:             params.manifest.Shape,
+			BackingSnapshotID: params.snap.ID,
+			MemoryDigest:      params.manifest.Files["ch/memory-ranges"],
+			HostBytes:         runtimeHostBytes(params.manifest.Shape),
+		})
+		if allocErr != nil {
+			return allocErr
+		}
+		params.guard.MarkMutated()
+		return nil
+	})
+	return newVM, err
+}
+
+func (s *Service) commitResumedSandbox(ctx context.Context, params resumeCommitParams) error {
+	return store.WithWriteTx(ctx, s.database, func(tx *sql.Tx) error {
+		q := dbgen.New(tx)
+		if err := store.RequireOne(q.UpdateSandboxRunning(ctx, dbgen.UpdateSandboxRunningParams{
+			VmID:     params.vmID,
+			Settings: store.MarshalDoc(params.settings),
+			ID:       params.sandboxID,
+		})); err != nil {
+			return err
+		}
+		if params.snap.Published == 0 {
+			if _, err := q.MarkSnapshotDeleting(ctx, params.snap.ID); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // Checkpoint publishes a durable checkpoint from a running or paused sandbox.
@@ -290,87 +342,95 @@ func (s *Service) Checkpoint(ctx context.Context, principal auth.Principal, key 
 	}
 	defer end()
 
-	sandboxID := cmd.SandboxID
 	return runIdempotent(ctx, s, idemSpec{
 		ScopeID: principal.TenantID,
 		Key:     key,
 		Action:  types.ActionCheckpoint,
 		Request: cmd,
 	}, func(guard *idemGuard) (types.Checkpoint, error) {
-		unlockLife := s.lifecycleLocks.Lock(sandboxID)
-		defer unlockLife()
+		return s.checkpointLocked(ctx, principal, cmd, guard)
+	})
+}
 
-		row, _, err := s.loadAuthorizedSandbox(ctx, principal, sandboxID)
+func (s *Service) checkpointLocked(ctx context.Context, principal auth.Principal, cmd types.Command, guard *idemGuard) (types.Checkpoint, error) {
+	sandboxID := cmd.SandboxID
+	unlockLife := s.lifecycleLocks.Lock(sandboxID)
+	defer unlockLife()
+
+	row, _, err := s.loadAuthorizedSandbox(ctx, principal, sandboxID)
+	if err != nil {
+		return types.Checkpoint{}, err
+	}
+	if row.Fenced != 0 {
+		return types.Checkpoint{}, errs.Fail(ErrConflict, "sandbox.checkpoint.fenced", slog.String("sandbox", sandboxID))
+	}
+
+	switch row.State {
+	case types.StateRunning:
+		vm, err := s.loadVM(ctx, row.VmID)
 		if err != nil {
 			return types.Checkpoint{}, err
 		}
-		if row.Fenced != 0 {
-			return types.Checkpoint{}, errs.Fail(ErrConflict, "sandbox.checkpoint.fenced", slog.String("sandbox", sandboxID))
+		captured, err := s.captureVM(ctx, captureParams{
+			VM:              vm,
+			TenantID:        row.TenantID,
+			SourceSandboxID: sandboxID,
+			Published:       true,
+			TTLSeconds:      cmd.TTLSeconds,
+			CheckQuota:      true,
+			ResumeAfter:     true,
+			Guard:           guard,
+		})
+		if err != nil {
+			return types.Checkpoint{}, err
 		}
+		defer captured.ReleasePin()
+		return projectCheckpoint(captured.Snapshot)
 
-		switch row.State {
-		case types.StateRunning:
-			vm, err := s.loadVM(ctx, row.VmID)
-			if err != nil {
-				return types.Checkpoint{}, err
-			}
-			captured, err := s.captureVM(ctx, captureParams{
-				VM:              vm,
-				TenantID:        row.TenantID,
-				SourceSandboxID: sandboxID,
-				Published:       true,
-				TTLSeconds:      cmd.TTLSeconds,
-				CheckQuota:      true,
-				ResumeAfter:     true,
-				Guard:           guard,
-			})
-			if err != nil {
-				return types.Checkpoint{}, err
-			}
-			defer captured.ReleasePin()
-			return projectCheckpoint(captured.Snapshot)
+	case types.StatePaused:
+		return s.publishPausedSnapshot(ctx, row, cmd.TTLSeconds, guard)
 
-		case types.StatePaused:
-			if row.SnapshotID == "" {
-				return types.Checkpoint{}, errs.Fail(ErrConflict, "sandbox.checkpoint.missing_sleep_snapshot", slog.String("sandbox", sandboxID))
-			}
-			// Read and update the sleep snapshot atomically so repeated checkpoints
-			// on the same paused sandbox never shorten an active TTL or race GC expiry.
-			var publishedSnap dbgen.Snapshot
-			if err := store.WithWriteTx(ctx, s.database, func(tx *sql.Tx) error {
-				q := dbgen.New(tx)
-				existing, err := q.GetSnapshot(ctx, row.SnapshotID)
-				if errors.Is(err, sql.ErrNoRows) {
-					return errs.Fail(ErrConflict, "sandbox.checkpoint.missing_sleep_snapshot", slog.String("sandbox", sandboxID))
-				}
-				if err != nil {
-					return err
-				}
-				expiresAt := mergedPublishedExpiresAt(existing, time.Now().UTC(), cmd.TTLSeconds)
-				if err := store.RequireOne(q.SetSnapshotPublished(ctx, dbgen.SetSnapshotPublishedParams{
-					Published: 1,
-					ExpiresAt: expiresAt,
-					ID:        row.SnapshotID,
-				})); err != nil {
-					return err
-				}
-				existing.Published = 1
-				existing.ExpiresAt = expiresAt
-				publishedSnap = existing
-				guard.MarkMutated()
-				return nil
-			}); err != nil {
-				return types.Checkpoint{}, err
-			}
-			return projectCheckpoint(publishedSnap)
+	default:
+		return types.Checkpoint{}, errs.Fail(ErrConflict, "sandbox.checkpoint.invalid_state",
+			slog.String("sandbox", sandboxID),
+			slog.String("state", row.State),
+		)
+	}
+}
 
-		default:
-			return types.Checkpoint{}, errs.Fail(ErrConflict, "sandbox.checkpoint.invalid_state",
-				slog.String("sandbox", sandboxID),
-				slog.String("state", row.State),
-			)
+func (s *Service) publishPausedSnapshot(ctx context.Context, row dbgen.Sandbox, ttlSeconds int64, guard *idemGuard) (types.Checkpoint, error) {
+	if row.SnapshotID == "" {
+		return types.Checkpoint{}, errs.Fail(ErrConflict, "sandbox.checkpoint.missing_sleep_snapshot", slog.String("sandbox", row.ID))
+	}
+	// Read and update the sleep snapshot atomically so repeated checkpoints
+	// on the same paused sandbox never shorten an active TTL or race GC expiry.
+	var publishedSnap dbgen.Snapshot
+	if err := store.WithWriteTx(ctx, s.database, func(tx *sql.Tx) error {
+		q := dbgen.New(tx)
+		existing, err := q.GetSnapshot(ctx, row.SnapshotID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return errs.Fail(ErrConflict, "sandbox.checkpoint.missing_sleep_snapshot", slog.String("sandbox", row.ID))
 		}
-	})
+		if err != nil {
+			return err
+		}
+		expiresAt := mergedPublishedExpiresAt(existing, time.Now().UTC(), ttlSeconds)
+		if err := store.RequireOne(q.SetSnapshotPublished(ctx, dbgen.SetSnapshotPublishedParams{
+			Published: 1,
+			ExpiresAt: expiresAt,
+			ID:        row.SnapshotID,
+		})); err != nil {
+			return err
+		}
+		existing.Published = 1
+		existing.ExpiresAt = expiresAt
+		publishedSnap = existing
+		guard.MarkMutated()
+		return nil
+	}); err != nil {
+		return types.Checkpoint{}, err
+	}
+	return projectCheckpoint(publishedSnap)
 }
 
 // DeleteCheckpoint unpublishes checkpointID and immediately removes its files
@@ -438,6 +498,24 @@ func (s *Service) DeleteCheckpoint(ctx context.Context, principal auth.Principal
 	return err
 }
 
+type rollbackTarget struct {
+	row          dbgen.Sandbox
+	settings     Settings
+	snap         dbgen.Snapshot
+	manifest     SnapshotManifest
+	oldVM        *VMRecord
+	oldSleepSnap *dbgen.Snapshot
+	releasePin   func()
+}
+
+type rollbackCommitParams struct {
+	sandboxID    string
+	newVMID      string
+	settings     Settings
+	oldVM        *VMRecord
+	oldSleepSnap *dbgen.Snapshot
+}
+
 // Rollback replaces a running or paused sandbox's state with a fresh VM cloned
 // from checkpointID (owned by the same tenant and compatible shape), then tears
 // down the old VM or unpublished sleep snapshot.
@@ -460,172 +538,206 @@ func (s *Service) Rollback(ctx context.Context, principal auth.Principal, key st
 		Action:  types.ActionRollback,
 		Request: cmd,
 	}, func(guard *idemGuard) (types.Sandbox, error) {
-		unlockLife := s.lifecycleLocks.Lock(cmd.SandboxID)
-		defer unlockLife()
-		unlockCfg := s.configLocks.Lock(cmd.SandboxID)
-		defer unlockCfg()
+		return s.rollbackLocked(ctx, principal, cmd, guard)
+	})
+}
 
-		row, settings, err := s.loadAuthorizedSandbox(ctx, principal, cmd.SandboxID)
-		if err != nil {
-			return types.Sandbox{}, err
-		}
-		if row.State != types.StateRunning && row.State != types.StatePaused {
-			return types.Sandbox{}, errs.Fail(ErrConflict, "sandbox.rollback.invalid_state",
-				slog.String("sandbox", row.ID),
-				slog.String("state", row.State),
-			)
-		}
-		if row.Fenced != 0 {
-			return types.Sandbox{}, errs.Fail(ErrConflict, "sandbox.rollback.fenced", slog.String("sandbox", row.ID))
-		}
-		snap, manifest, releasePin, err := s.loadAndPinPublishedSnapshot(ctx, principal, cmd.CheckpointID)
-		if err != nil {
-			return types.Sandbox{}, err
-		}
-		defer releasePin()
-		if snap.TenantID != row.TenantID {
-			return types.Sandbox{}, errs.Fail(auth.ErrNotVisible, "sandbox.rollback.foreign_checkpoint", slog.String("checkpoint", cmd.CheckpointID))
-		}
-		if snap.SourceSandboxID != "" && snap.SourceSandboxID != row.ID {
-			return types.Sandbox{}, errs.Fail(ErrConflict, "sandbox.rollback.other_sandbox_checkpoint",
-				slog.String("sandbox", row.ID),
-				slog.String("checkpoint", cmd.CheckpointID),
-			)
-		}
-		currentShape := types.Shape{
-			VCPUs:     int(row.Vcpus),
-			MemoryMiB: row.MemoryMib,
-			DiskMiB:   row.DiskMib,
-		}
-		if manifest.Shape != currentShape || manifest.Image != row.ImageDigest {
-			return types.Sandbox{}, errs.Fail(ErrIncompatible, "sandbox.rollback.shape_or_image_mismatch",
-				slog.String("sandbox", row.ID),
-				slog.String("checkpoint", cmd.CheckpointID),
-			)
-		}
+func (s *Service) rollbackLocked(ctx context.Context, principal auth.Principal, cmd types.Command, guard *idemGuard) (types.Sandbox, error) {
+	unlockLife := s.lifecycleLocks.Lock(cmd.SandboxID)
+	defer unlockLife()
+	unlockCfg := s.configLocks.Lock(cmd.SandboxID)
+	defer unlockCfg()
 
-		var oldVM *VMRecord
-		if row.VmID != "" {
-			loaded, vmErr := s.loadVM(ctx, row.VmID)
-			if vmErr != nil {
-				return types.Sandbox{}, vmErr
-			}
-			oldVM = &loaded
-		}
-		var oldSleepSnap *dbgen.Snapshot
-		if row.State == types.StatePaused && row.SnapshotID != "" && row.SnapshotID != snap.ID {
-			if loaded, snapErr := dbgen.New(s.database).GetSnapshot(ctx, row.SnapshotID); snapErr == nil && loaded.Published == 0 {
-				oldSleepSnap = &loaded
-			}
-		}
+	target, err := s.prepareRollbackTarget(ctx, principal, cmd)
+	if err != nil {
+		return types.Sandbox{}, err
+	}
+	defer target.releasePin()
 
-		var newVM VMRecord
-		if err := store.WithWriteTxIf(ctx, s.database, s.admissionGate.Check, func(tx *sql.Tx) error {
-			var allocErr error
-			newVM, allocErr = s.allocateVMInTx(ctx, tx, vmAllocParams{
-				TenantID:          row.TenantID,
-				SandboxID:         row.ID,
-				Purpose:           "sandbox",
-				Generation:        row.ConfigRevision + 1,
-				ImageDigest:       manifest.Image,
-				Shape:             manifest.Shape,
-				BackingSnapshotID: snap.ID,
-				MemoryDigest:      manifest.Files["ch/memory-ranges"],
-				HostBytes:         runtimeHostBytes(manifest.Shape),
-			})
-			if allocErr != nil {
-				return allocErr
-			}
-			guard.MarkMutated()
-			return nil
-		}); err != nil {
-			return types.Sandbox{}, err
-		}
+	row := target.row
+	newVM, err := s.allocateReplacementVM(ctx, replacementVMParams{
+		row:      row,
+		snap:     target.snap,
+		manifest: target.manifest,
+		guard:    guard,
+	})
+	if err != nil {
+		return types.Sandbox{}, err
+	}
 
-		cleanupCandidate := func(cause error, revoked bool) (types.Sandbox, error) {
-			bg := context.Background()
-			if revoked {
-				if revErr := s.activations.RevokeEgressBinding(row.ID); revErr != nil {
-					slog.Warn("silo failed to revoke egress during rollback cleanup", "sandbox", row.ID, errs.LogAttr(revErr))
-				}
-			}
-			if cleanErr := s.markVMDeletingAndCleanup(bg, newVM); cleanErr != nil {
-				slog.Warn("silo deferred failed rollback candidate VM cleanup", "sandbox", row.ID, "vm", newVM.ID, errs.LogAttr(cleanErr))
-			}
-			return types.Sandbox{}, cause
-		}
+	cleanupCandidate := func(cause error, revoked bool) (types.Sandbox, error) {
+		s.cleanupRollbackCandidate(row.ID, newVM, revoked)
+		return types.Sandbox{}, cause
+	}
 
-		if err := s.startClonedVM(ctx, newVM, snap, manifest); err != nil {
-			return cleanupCandidate(err, false)
-		}
+	if err := s.startClonedVM(ctx, newVM, target.snap, target.manifest); err != nil {
+		return cleanupCandidate(err, false)
+	}
 
-		// Close active data connections and revoke egress only after the candidate
-		// VM is cloned and ready to take over, so allocation or clone failures
-		// leave the running sandbox intact.
-		if s.connections != nil {
-			s.connections.CloseSandboxConnections(row.ID)
-		}
-		if err := s.activations.RevokeEgressBinding(row.ID); err != nil {
-			return cleanupCandidate(err, false)
-		}
+	// Close active data connections and revoke egress only after the candidate
+	// VM is cloned and ready to take over, so allocation or clone failures
+	// leave the running sandbox intact.
+	if s.connections != nil {
+		s.connections.CloseSandboxConnections(row.ID)
+	}
+	if err := s.activations.RevokeEgressBinding(row.ID); err != nil {
+		return cleanupCandidate(err, false)
+	}
 
-		nextSettings := settings
-		nextSettings.Deadline = time.Now().UTC().Add(time.Duration(settings.TTLSeconds) * time.Second)
-		nextSettings.PausedUntil = time.Time{}
-		nextSettings.ActiveEpoch = s.epoch
-		nextSettings.ActiveRevision = settings.ActiveRevision + 1
+	nextSettings := target.settings
+	nextSettings.Deadline = time.Now().UTC().Add(time.Duration(target.settings.TTLSeconds) * time.Second)
+	nextSettings.PausedUntil = time.Time{}
+	nextSettings.ActiveEpoch = s.epoch
+	nextSettings.ActiveRevision = target.settings.ActiveRevision + 1
 
-		directPolicy, err := s.activateVM(ctx, activationParams{
-			VM:             newVM,
-			SandboxID:      row.ID,
-			TenantID:       row.TenantID,
-			Settings:       nextSettings,
-			ActiveRevision: nextSettings.ActiveRevision,
-			ResetIdentity:  false,
-		})
-		if err != nil {
-			return cleanupCandidate(err, true)
+	directPolicy, err := s.activateVM(ctx, activationParams{
+		VM:             newVM,
+		SandboxID:      row.ID,
+		TenantID:       row.TenantID,
+		Settings:       nextSettings,
+		ActiveRevision: nextSettings.ActiveRevision,
+		ResetIdentity:  false,
+	})
+	if err != nil {
+		return cleanupCandidate(err, true)
+	}
+	if err := s.persistVMRunning(ctx, newVM, nextSettings.Policy.Mode, directPolicy); err != nil {
+		return cleanupCandidate(err, true)
+	}
+	if err := s.commitRollbackSandbox(ctx, rollbackCommitParams{
+		sandboxID:    row.ID,
+		newVMID:      newVM.ID,
+		settings:     nextSettings,
+		oldVM:        target.oldVM,
+		oldSleepSnap: target.oldSleepSnap,
+	}); err != nil {
+		return cleanupCandidate(err, true)
+	}
+
+	s.cleanupRollbackArtifacts(ctx, row.ID, target.oldVM, target.oldSleepSnap)
+	return s.catalog.Get(ctx, principal, row.ID)
+}
+
+func (s *Service) prepareRollbackTarget(ctx context.Context, principal auth.Principal, cmd types.Command) (rollbackTarget, error) {
+	row, settings, err := s.loadAuthorizedSandbox(ctx, principal, cmd.SandboxID)
+	if err != nil {
+		return rollbackTarget{}, err
+	}
+	if row.State != types.StateRunning && row.State != types.StatePaused {
+		return rollbackTarget{}, errs.Fail(ErrConflict, "sandbox.rollback.invalid_state",
+			slog.String("sandbox", row.ID),
+			slog.String("state", row.State),
+		)
+	}
+	if row.Fenced != 0 {
+		return rollbackTarget{}, errs.Fail(ErrConflict, "sandbox.rollback.fenced", slog.String("sandbox", row.ID))
+	}
+	snap, manifest, releasePin, err := s.loadAndPinPublishedSnapshot(ctx, principal, cmd.CheckpointID)
+	if err != nil {
+		return rollbackTarget{}, err
+	}
+	transferPin := false
+	defer func() {
+		if !transferPin {
+			releasePin()
 		}
-		if err := s.persistVMRunning(ctx, newVM, nextSettings.Policy.Mode, directPolicy); err != nil {
-			return cleanupCandidate(err, true)
+	}()
+
+	if snap.TenantID != row.TenantID {
+		return rollbackTarget{}, errs.Fail(auth.ErrNotVisible, "sandbox.rollback.foreign_checkpoint", slog.String("checkpoint", cmd.CheckpointID))
+	}
+	if snap.SourceSandboxID != "" && snap.SourceSandboxID != row.ID {
+		return rollbackTarget{}, errs.Fail(ErrConflict, "sandbox.rollback.other_sandbox_checkpoint",
+			slog.String("sandbox", row.ID),
+			slog.String("checkpoint", cmd.CheckpointID),
+		)
+	}
+	currentShape := types.Shape{
+		VCPUs:     int(row.Vcpus),
+		MemoryMiB: row.MemoryMib,
+		DiskMiB:   row.DiskMib,
+	}
+	if manifest.Shape != currentShape || manifest.Image != row.ImageDigest {
+		return rollbackTarget{}, errs.Fail(ErrIncompatible, "sandbox.rollback.shape_or_image_mismatch",
+			slog.String("sandbox", row.ID),
+			slog.String("checkpoint", cmd.CheckpointID),
+		)
+	}
+
+	var oldVM *VMRecord
+	if row.VmID != "" {
+		loaded, vmErr := s.loadVM(ctx, row.VmID)
+		if vmErr != nil {
+			return rollbackTarget{}, vmErr
 		}
-		if err := store.WithWriteTx(ctx, s.database, func(tx *sql.Tx) error {
-			q := dbgen.New(tx)
-			if err := store.RequireOne(q.UpdateSandboxRunning(ctx, dbgen.UpdateSandboxRunningParams{
-				VmID:     newVM.ID,
-				Settings: store.MarshalDoc(nextSettings),
-				ID:       row.ID,
-			})); err != nil {
+		oldVM = &loaded
+	}
+	var oldSleepSnap *dbgen.Snapshot
+	if row.State == types.StatePaused && row.SnapshotID != "" && row.SnapshotID != snap.ID {
+		if loaded, snapErr := dbgen.New(s.database).GetSnapshot(ctx, row.SnapshotID); snapErr == nil && loaded.Published == 0 {
+			oldSleepSnap = &loaded
+		}
+	}
+
+	transferPin = true
+	return rollbackTarget{
+		row:          row,
+		settings:     settings,
+		snap:         snap,
+		manifest:     manifest,
+		oldVM:        oldVM,
+		oldSleepSnap: oldSleepSnap,
+		releasePin:   releasePin,
+	}, nil
+}
+
+func (s *Service) commitRollbackSandbox(ctx context.Context, params rollbackCommitParams) error {
+	return store.WithWriteTx(ctx, s.database, func(tx *sql.Tx) error {
+		q := dbgen.New(tx)
+		if err := store.RequireOne(q.UpdateSandboxRunning(ctx, dbgen.UpdateSandboxRunningParams{
+			VmID:     params.newVMID,
+			Settings: store.MarshalDoc(params.settings),
+			ID:       params.sandboxID,
+		})); err != nil {
+			return err
+		}
+		if params.oldVM != nil {
+			if _, err := q.MarkVMDeleting(ctx, params.oldVM.ID); err != nil {
 				return err
 			}
-			if oldVM != nil {
-				if _, err := q.MarkVMDeleting(ctx, oldVM.ID); err != nil {
-					return err
-				}
-			}
-			if oldSleepSnap != nil {
-				if _, err := q.MarkSnapshotDeleting(ctx, oldSleepSnap.ID); err != nil {
-					return err
-				}
-			}
-			return nil
-		}); err != nil {
-			return cleanupCandidate(err, true)
 		}
-
-		if oldVM != nil {
-			if err := s.cleanupVM(context.WithoutCancel(ctx), *oldVM); err != nil {
-				slog.Warn("silo deferred rollback old VM cleanup", "sandbox", row.ID, "vm", oldVM.ID, errs.LogAttr(err))
+		if params.oldSleepSnap != nil {
+			if _, err := q.MarkSnapshotDeleting(ctx, params.oldSleepSnap.ID); err != nil {
+				return err
 			}
 		}
-		if oldSleepSnap != nil {
-			if _, err := s.cleanupSnapshot(context.WithoutCancel(ctx), *oldSleepSnap); err != nil {
-				slog.Warn("silo deferred rollback sleep snapshot cleanup", "sandbox", row.ID, "snapshot", oldSleepSnap.ID, errs.LogAttr(err))
-			}
-		}
-
-		return s.catalog.Get(ctx, principal, row.ID)
+		return nil
 	})
+}
+
+func (s *Service) cleanupRollbackCandidate(sandboxID string, newVM VMRecord, revoked bool) {
+	bg := context.Background()
+	if revoked {
+		if revErr := s.activations.RevokeEgressBinding(sandboxID); revErr != nil {
+			slog.Warn("silo failed to revoke egress during rollback cleanup", "sandbox", sandboxID, errs.LogAttr(revErr))
+		}
+	}
+	if cleanErr := s.markVMDeletingAndCleanup(bg, newVM); cleanErr != nil {
+		slog.Warn("silo deferred failed rollback candidate VM cleanup", "sandbox", sandboxID, "vm", newVM.ID, errs.LogAttr(cleanErr))
+	}
+}
+
+func (s *Service) cleanupRollbackArtifacts(ctx context.Context, sandboxID string, oldVM *VMRecord, oldSleepSnap *dbgen.Snapshot) {
+	if oldVM != nil {
+		if err := s.cleanupVM(context.WithoutCancel(ctx), *oldVM); err != nil {
+			slog.Warn("silo deferred rollback old VM cleanup", "sandbox", sandboxID, "vm", oldVM.ID, errs.LogAttr(err))
+		}
+	}
+	if oldSleepSnap != nil {
+		if _, err := s.cleanupSnapshot(context.WithoutCancel(ctx), *oldSleepSnap); err != nil {
+			slog.Warn("silo deferred rollback sleep snapshot cleanup", "sandbox", sandboxID, "snapshot", oldSleepSnap.ID, errs.LogAttr(err))
+		}
+	}
 }
 
 // Release terminates a sandbox, revokes its connections and egress binding,
@@ -692,19 +804,9 @@ func (s *Service) releaseLocked(ctx context.Context, params releaseParams) (type
 		}
 	}
 
-	var vm *VMRecord
-	if row.VmID != "" {
-		vmRow, vmErr := dbgen.New(s.database).GetVM(ctx, row.VmID)
-		if vmErr != nil && !errors.Is(vmErr, sql.ErrNoRows) {
-			return types.Sandbox{}, vmErr
-		}
-		if vmErr == nil {
-			loaded, decErr := vmRecordFromRow(vmRow)
-			if decErr != nil {
-				slog.Warn("silo releasing sandbox with corrupted vm metadata", "sandbox", sandboxID, "vm", vmRow.ID, errs.LogAttr(decErr))
-			}
-			vm = &loaded
-		}
+	vm, err := s.loadVMForRelease(ctx, sandboxID, row.VmID)
+	if err != nil {
+		return types.Sandbox{}, err
 	}
 	sleepSnap := s.loadUnpublishedSleepSnapshot(ctx, dbgen.New(s.database), row.SnapshotID)
 
@@ -716,7 +818,44 @@ func (s *Service) releaseLocked(ctx context.Context, params releaseParams) (type
 		return types.Sandbox{}, err
 	}
 
-	if err := store.WithWriteTx(ctx, s.database, func(tx *sql.Tx) error {
+	if err := s.commitSandboxRelease(ctx, sandboxID, vm, sleepSnap); err != nil {
+		return types.Sandbox{}, err
+	}
+
+	if vm != nil {
+		if err := s.cleanupVM(context.WithoutCancel(ctx), *vm); err != nil {
+			slog.Warn("silo deferred released VM cleanup", "sandbox", sandboxID, "vm", vm.ID, errs.LogAttr(err))
+		}
+	}
+	if sleepSnap != nil {
+		if _, err := s.cleanupSnapshot(context.WithoutCancel(ctx), *sleepSnap); err != nil {
+			slog.Warn("silo deferred released sleep snapshot cleanup", "sandbox", sandboxID, "snapshot", sleepSnap.ID, errs.LogAttr(err))
+		}
+	}
+
+	return s.catalog.Get(ctx, principal, sandboxID)
+}
+
+func (s *Service) loadVMForRelease(ctx context.Context, sandboxID, vmID string) (*VMRecord, error) {
+	if vmID == "" {
+		return nil, nil
+	}
+	vmRow, err := dbgen.New(s.database).GetVM(ctx, vmID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	loaded, decErr := vmRecordFromRow(vmRow)
+	if decErr != nil {
+		slog.Warn("silo releasing sandbox with corrupted vm metadata", "sandbox", sandboxID, "vm", vmRow.ID, errs.LogAttr(decErr))
+	}
+	return &loaded, nil
+}
+
+func (s *Service) commitSandboxRelease(ctx context.Context, sandboxID string, vm *VMRecord, sleepSnap *dbgen.Snapshot) error {
+	return store.WithWriteTx(ctx, s.database, func(tx *sql.Tx) error {
 		q := dbgen.New(tx)
 		if err := store.RequireOne(q.MarkSandboxTerminated(ctx, dbgen.MarkSandboxTerminatedParams{
 			LastError: "",
@@ -735,22 +874,7 @@ func (s *Service) releaseLocked(ctx context.Context, params releaseParams) (type
 			}
 		}
 		return nil
-	}); err != nil {
-		return types.Sandbox{}, err
-	}
-
-	if vm != nil {
-		if err := s.cleanupVM(context.WithoutCancel(ctx), *vm); err != nil {
-			slog.Warn("silo deferred released VM cleanup", "sandbox", sandboxID, "vm", vm.ID, errs.LogAttr(err))
-		}
-	}
-	if sleepSnap != nil {
-		if _, err := s.cleanupSnapshot(context.WithoutCancel(ctx), *sleepSnap); err != nil {
-			slog.Warn("silo deferred released sleep snapshot cleanup", "sandbox", sandboxID, "snapshot", sleepSnap.ID, errs.LogAttr(err))
-		}
-	}
-
-	return s.catalog.Get(ctx, principal, sandboxID)
+	})
 }
 
 // ReapExpired pauses or releases running sandboxes whose lease deadline has

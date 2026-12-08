@@ -33,39 +33,8 @@ func (b *binding) serveTunnel(client net.Conn, initialReader *bufio.Reader, conn
 		_ = client.Close()
 	}()
 
-	if err := client.SetDeadline(time.Now().Add(b.manager.opts.DialTimeout)); err != nil {
-		return
-	}
-	if _, err := io.WriteString(client, "HTTP/1.1 200 Connection established\r\n\r\n"); err != nil {
-		return
-	}
-	reader := initialReader
-	if reader == nil {
-		reader = bufio.NewReaderSize(client, 4096)
-	}
-	first, err := reader.Peek(1)
-	if err != nil {
-		return
-	}
-	// A TLS handshake record starts with 0x16. Reject plaintext without parsing
-	// any request line or headers, and retain any buffered handshake bytes.
-	if first[0] != 0x16 {
-		_ = b.audit("", "CONNECT", "deny", "tls_required")
-		_ = deniedResponse(connectReq, http.StatusForbidden, "egress: request denied\n").Write(client)
-		return
-	}
-	cfg, err := b.tunnelTLSConfig(t)
-	if err != nil {
-		return
-	}
-	secure := tls.Server(&bufferedTunnelConn{
-		Conn:   client,
-		reader: reader,
-	}, cfg)
-	if err := secure.HandshakeContext(b.ctx); err != nil {
-		return
-	}
-	if err := secure.SetDeadline(time.Time{}); err != nil {
+	secure := b.handshakeTunnel(client, initialReader, connectReq, t)
+	if secure == nil {
 		return
 	}
 
@@ -109,6 +78,45 @@ func (b *binding) serveTunnel(client net.Conn, initialReader *bufio.Reader, conn
 		_ = server.Close()
 	}()
 	_ = server.Serve(listener)
+}
+
+func (b *binding) handshakeTunnel(client net.Conn, initialReader *bufio.Reader, connectReq *http.Request, t tunnel) *tls.Conn {
+	if err := client.SetDeadline(time.Now().Add(b.manager.opts.DialTimeout)); err != nil {
+		return nil
+	}
+	if _, err := io.WriteString(client, "HTTP/1.1 200 Connection established\r\n\r\n"); err != nil {
+		return nil
+	}
+	reader := initialReader
+	if reader == nil {
+		reader = bufio.NewReaderSize(client, 4096)
+	}
+	first, err := reader.Peek(1)
+	if err != nil {
+		return nil
+	}
+	// A TLS handshake record starts with 0x16. Reject plaintext without parsing
+	// any request line or headers, and retain any buffered handshake bytes.
+	if first[0] != 0x16 {
+		_ = b.audit("", "CONNECT", "deny", "tls_required")
+		_ = deniedResponse(connectReq, http.StatusForbidden, "egress: request denied\n").Write(client)
+		return nil
+	}
+	cfg, err := b.tunnelTLSConfig(t)
+	if err != nil {
+		return nil
+	}
+	secure := tls.Server(&bufferedTunnelConn{
+		Conn:   client,
+		reader: reader,
+	}, cfg)
+	if err := secure.HandshakeContext(b.ctx); err != nil {
+		return nil
+	}
+	if err := secure.SetDeadline(time.Time{}); err != nil {
+		return nil
+	}
+	return secure
 }
 
 func (b *binding) tunnelTLSConfig(t tunnel) (*tls.Config, error) {

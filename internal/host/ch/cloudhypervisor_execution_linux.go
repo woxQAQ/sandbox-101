@@ -115,80 +115,14 @@ func (b *CloudHypervisor) Boot(ctx context.Context, r hosttypes.Resource, restor
 		if obs.Configured {
 			return errors.New("partially loaded restore state requires inspection before retry")
 		}
-		if err = b.validateCOW(r); err != nil {
-			return err
-		}
-		if err = client.vmRestore(ctx, restoreConfig{
-			SourceURL:         "file:///restore",
-			Prefault:          false,
-			MemoryRestoreMode: "CopyOnWrite",
-			Resume:            false,
-			NetFDs: []restoreNetFDs{
-				{
-					ID:     "net0",
-					NumFDs: 1,
-					FDs:    []int{int(tap.Fd())},
-				},
-			},
-		}, int(tap.Fd())); err != nil {
-			return err
-		}
-		if err = b.verifyCOWMappings(r); err != nil {
-			return err
-		}
-		if err = b.arm(r); err != nil {
-			return err
-		}
-		return b.Unpause(ctx, r)
+		return b.restoreVM(ctx, r, client, tap)
 	}
-	image, bindings, err := erofs.RuntimeImage(r)
+	cfg, err := b.coldVMConfig(r)
 	if err != nil {
 		return err
-	}
-	dataParameter, err := image.DataKernelParameter()
-	if err != nil {
-		return err
-	}
-	cmdline := fmt.Sprintf(
-		"console=hvc0 panic=-1 reboot=k ip=192.168.127.2::192.168.127.1:255.255.255.252:sandbox:eth0:off sandbox.lower_serial=sandbox-root sandbox.upper_serial=sandbox-write sandbox.dns=%s",
-		b.guestDNS(),
-	)
-	if dataParameter != "" {
-		cmdline += " " + dataParameter
 	}
 	if !obs.Configured {
-		if err = client.vmCreate(ctx, vmConfig{
-			CPUs: cpusConfig{
-				BootVCPUs: r.Config.Shape.VCPUs,
-				MaxVCPUs:  r.Config.Shape.VCPUs,
-			},
-			Memory: memoryConfig{
-				Size:      r.Config.Shape.MemoryMiB << 20,
-				Shared:    false,
-				Hugepages: false,
-				Mergeable: false,
-			},
-			Payload: payloadConfig{
-				Kernel:    "/boot/kernel",
-				Initramfs: "/boot/initramfs",
-				Cmdline:   cmdline,
-			},
-			Disks: cloudDisks(bindings, b.opts.DiskRateLimiter),
-			Vsock: vsockConfig{
-				ID:     "vsock0",
-				CID:    3,
-				Socket: "/run/vsock",
-			},
-			Rng: rngConfig{
-				Src: "/dev/urandom",
-			},
-			Console: consoleConfig{
-				Mode: b.consoleMode(),
-			},
-			Serial: consoleConfig{
-				Mode: "Null",
-			},
-		}); err != nil {
+		if err = client.vmCreate(ctx, cfg); err != nil {
 			return err
 		}
 	}
@@ -199,6 +133,89 @@ func (b *CloudHypervisor) Boot(ctx context.Context, r hosttypes.Resource, restor
 		return err
 	}
 	return client.vmBoot(ctx)
+}
+
+func (b *CloudHypervisor) restoreVM(
+	ctx context.Context,
+	r hosttypes.Resource,
+	client chClient,
+	tap *os.File,
+) error {
+	if err := b.validateCOW(r); err != nil {
+		return err
+	}
+	if err := client.vmRestore(ctx, restoreConfig{
+		SourceURL:         "file:///restore",
+		Prefault:          false,
+		MemoryRestoreMode: "CopyOnWrite",
+		Resume:            false,
+		NetFDs: []restoreNetFDs{
+			{
+				ID:     "net0",
+				NumFDs: 1,
+				FDs:    []int{int(tap.Fd())},
+			},
+		},
+	}, int(tap.Fd())); err != nil {
+		return err
+	}
+	if err := b.verifyCOWMappings(r); err != nil {
+		return err
+	}
+	if err := b.arm(r); err != nil {
+		return err
+	}
+	return b.Unpause(ctx, r)
+}
+
+func (b *CloudHypervisor) coldVMConfig(r hosttypes.Resource) (vmConfig, error) {
+	image, bindings, err := erofs.RuntimeImage(r)
+	if err != nil {
+		return vmConfig{}, err
+	}
+	dataParameter, err := image.DataKernelParameter()
+	if err != nil {
+		return vmConfig{}, err
+	}
+	cmdline := fmt.Sprintf(
+		"console=hvc0 panic=-1 reboot=k ip=192.168.127.2::192.168.127.1:255.255.255.252:sandbox:eth0:off sandbox.lower_serial=sandbox-root sandbox.upper_serial=sandbox-write sandbox.dns=%s",
+		b.guestDNS(),
+	)
+	if dataParameter != "" {
+		cmdline += " " + dataParameter
+	}
+	return vmConfig{
+		CPUs: cpusConfig{
+			BootVCPUs: r.Config.Shape.VCPUs,
+			MaxVCPUs:  r.Config.Shape.VCPUs,
+		},
+		Memory: memoryConfig{
+			Size:      r.Config.Shape.MemoryMiB << 20,
+			Shared:    false,
+			Hugepages: false,
+			Mergeable: false,
+		},
+		Payload: payloadConfig{
+			Kernel:    "/boot/kernel",
+			Initramfs: "/boot/initramfs",
+			Cmdline:   cmdline,
+		},
+		Disks: cloudDisks(bindings, b.opts.DiskRateLimiter),
+		Vsock: vsockConfig{
+			ID:     "vsock0",
+			CID:    3,
+			Socket: "/run/vsock",
+		},
+		Rng: rngConfig{
+			Src: "/dev/urandom",
+		},
+		Console: consoleConfig{
+			Mode: b.consoleMode(),
+		},
+		Serial: consoleConfig{
+			Mode: "Null",
+		},
+	}, nil
 }
 
 // vm.create deliberately discards SCM_RIGHTS in the pinned CH API. Cold-add the

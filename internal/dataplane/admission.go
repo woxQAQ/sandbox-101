@@ -78,40 +78,9 @@ func (p *Plane) admit(ctx context.Context, principal auth.Principal, id string, 
 	if err != nil {
 		return view, err
 	}
-	vm, resource, err := p.catalog.ReadyVMForData(ctx, view)
+	resource, err := p.verifyAdmittedRuntime(ctx, view, settings, configRev)
 	if err != nil {
 		return view, err
-	}
-	observation, err := p.backend.Inspect(ctx, resource)
-	if err != nil {
-		return view, err
-	}
-	if !observation.Alive || observation.Paused || !observation.Booted {
-		return view, errs.NewUncertain("dataplane.admit.runtime_unconfirmed",
-			slog.String("sandbox", id),
-			slog.String("vm", vm.ID),
-			slog.Bool("alive", observation.Alive),
-			slog.Bool("paused", observation.Paused),
-			slog.Bool("booted", observation.Booted),
-		)
-	}
-	switch {
-	case settings.Policy.Mode != types.PolicyModeDirect && observation.Network:
-		return view, errs.NewUncertain("dataplane.admit.unexpected_nic",
-			slog.String("sandbox", id),
-			slog.String("vm", vm.ID),
-			slog.String("mode", settings.Policy.Mode),
-		)
-	case settings.Policy.Mode == types.PolicyModeDirect:
-		if !observation.Network {
-			return view, errs.NewUncertain("dataplane.admit.direct_nic_down",
-				slog.String("sandbox", id),
-				slog.String("vm", vm.ID),
-			)
-		}
-		if err = p.verifyDirectNetwork(ctx, vm, resource, settings); err != nil {
-			return view, p.rejectNetwork(view, configRev, err)
-		}
 	}
 	if view.Policy.Mode == types.PolicyModeNone {
 		if err = p.activations.RevokeEgressBinding(id); err != nil {
@@ -139,6 +108,45 @@ func (p *Plane) admit(ctx context.Context, principal auth.Principal, id string, 
 		}
 	}
 	return view, err
+}
+
+func (p *Plane) verifyAdmittedRuntime(ctx context.Context, view types.Sandbox, settings sandbox.Settings, configRev int64) (hosttypes.Resource, error) {
+	vm, resource, err := p.catalog.ReadyVMForData(ctx, view)
+	if err != nil {
+		return hosttypes.Resource{}, err
+	}
+	observation, err := p.backend.Inspect(ctx, resource)
+	if err != nil {
+		return hosttypes.Resource{}, err
+	}
+	if !observation.Alive || observation.Paused || !observation.Booted {
+		return hosttypes.Resource{}, errs.NewUncertain("dataplane.admit.runtime_unconfirmed",
+			slog.String("sandbox", view.ID),
+			slog.String("vm", vm.ID),
+			slog.Bool("alive", observation.Alive),
+			slog.Bool("paused", observation.Paused),
+			slog.Bool("booted", observation.Booted),
+		)
+	}
+	switch {
+	case settings.Policy.Mode != types.PolicyModeDirect && observation.Network:
+		return hosttypes.Resource{}, errs.NewUncertain("dataplane.admit.unexpected_nic",
+			slog.String("sandbox", view.ID),
+			slog.String("vm", vm.ID),
+			slog.String("mode", settings.Policy.Mode),
+		)
+	case settings.Policy.Mode == types.PolicyModeDirect:
+		if !observation.Network {
+			return hosttypes.Resource{}, errs.NewUncertain("dataplane.admit.direct_nic_down",
+				slog.String("sandbox", view.ID),
+				slog.String("vm", vm.ID),
+			)
+		}
+		if err = p.verifyDirectNetwork(ctx, vm, resource, settings); err != nil {
+			return hosttypes.Resource{}, p.rejectNetwork(view, configRev, err)
+		}
+	}
+	return resource, nil
 }
 
 func (p *Plane) ensureEpochBound(ctx context.Context, principal auth.Principal, id string) error {

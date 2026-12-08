@@ -364,7 +364,14 @@ func (s *Service) purgeQuarantinedVM(ctx context.Context, vmID string, force boo
 	}
 
 	vm, _ := vmRecordFromRow(row)
-	return s.executeQuarantinePurge(ctx, types.QuarantineKindVM, vm.ID, force, []VMRecord{vm}, terminateSandbox, sleepSnap)
+	return s.executeQuarantinePurge(ctx, quarantinePurgeParams{
+		Kind:             types.QuarantineKindVM,
+		ID:               vm.ID,
+		Force:            force,
+		VMs:              []VMRecord{vm},
+		TerminateSandbox: terminateSandbox,
+		SleepSnap:        sleepSnap,
+	})
 }
 
 func validateSandboxForVMPurge(sb dbgen.Sandbox, vmID string) error {
@@ -406,109 +413,134 @@ func (s *Service) purgeQuarantinedSandbox(ctx context.Context, sandboxID string,
 	}
 	sleepSnap := s.loadUnpublishedSleepSnapshot(ctx, q, row.SnapshotID)
 
-	return s.executeQuarantinePurge(ctx, types.QuarantineKindSandbox, sandboxID, force, vms, &row, sleepSnap)
+	return s.executeQuarantinePurge(ctx, quarantinePurgeParams{
+		Kind:             types.QuarantineKindSandbox,
+		ID:               sandboxID,
+		Force:            force,
+		VMs:              vms,
+		TerminateSandbox: &row,
+		SleepSnap:        sleepSnap,
+	})
+}
+
+type quarantinePurgeParams struct {
+	Kind             string
+	ID               string
+	Force            bool
+	VMs              []VMRecord
+	TerminateSandbox *dbgen.Sandbox
+	SleepSnap        *dbgen.Snapshot
 }
 
 // executeQuarantinePurge performs quarantine teardown while the caller holds
-// lifecycleLocks -> configLocks -> vmLocks for every VM in vms. When force is
-// false, all VMs are checked for liveness before touching connections, egress
+// lifecycleLocks -> configLocks -> vmLocks for every VM in params.VMs. When force
+// is false, all VMs are checked for liveness before touching connections, egress
 // bindings, directories, or database state.
-func (s *Service) executeQuarantinePurge(
-	ctx context.Context,
-	kind, id string,
-	force bool,
-	vms []VMRecord,
-	terminateSandbox *dbgen.Sandbox,
-	sleepSnap *dbgen.Snapshot,
-) (types.QuarantinePurgeResult, error) {
-	if !force {
-		if err := s.ensureQuarantineVMsNotLive(ctx, vms); err != nil {
+func (s *Service) executeQuarantinePurge(ctx context.Context, params quarantinePurgeParams) (types.QuarantinePurgeResult, error) {
+	if !params.Force {
+		if err := s.ensureQuarantineVMsNotLive(ctx, params.VMs); err != nil {
 			return types.QuarantinePurgeResult{}, err
 		}
 	}
 
-	for _, vm := range vms {
-		if err := s.purgeVMHost(ctx, vm, force); err != nil {
+	for _, vm := range params.VMs {
+		if err := s.purgeVMHost(ctx, vm, params.Force); err != nil {
 			return types.QuarantinePurgeResult{}, err
 		}
 	}
 
-	if terminateSandbox != nil {
+	if params.TerminateSandbox != nil {
 		if s.connections != nil {
-			s.connections.CloseSandboxConnections(terminateSandbox.ID)
+			s.connections.CloseSandboxConnections(params.TerminateSandbox.ID)
 		}
-		if err := s.activations.RevokeEgressBinding(terminateSandbox.ID); err != nil {
+		if err := s.activations.RevokeEgressBinding(params.TerminateSandbox.ID); err != nil {
 			return types.QuarantinePurgeResult{}, err
 		}
 	}
 
-	// Tombstone every VM as deleting before removing directories so a crash
-	// mid-cleanup leaves durable deleting tombstones instead of orphan stopped VMs.
-	if len(vms) > 0 {
-		if err := store.WithWriteTx(ctx, s.database, func(tx *sql.Tx) error {
-			txQ := dbgen.New(tx)
-			for _, vm := range vms {
-				if _, err := txQ.MarkVMDeleting(ctx, vm.ID); err != nil {
-					return err
-				}
-			}
-			return nil
-		}); err != nil {
-			return types.QuarantinePurgeResult{}, err
-		}
-		for _, vm := range vms {
-			if err := storage.SafeRemoveTree(ctx, filepath.Join(s.stateDir, "vms"), s.quarantineVMDir(vm)); err != nil {
-				return types.QuarantinePurgeResult{}, err
-			}
+	if err := s.tombstoneAndRemoveQuarantinedVMs(ctx, params.VMs); err != nil {
+		return types.QuarantinePurgeResult{}, err
+	}
+	if err := s.commitQuarantinePurge(ctx, params); err != nil {
+		return types.QuarantinePurgeResult{}, err
+	}
+
+	if params.SleepSnap != nil {
+		if _, err := s.cleanupSnapshot(context.WithoutCancel(ctx), *params.SleepSnap); err != nil {
+			slog.Warn("silo deferred purged sleep snapshot cleanup", "snapshot", params.SleepSnap.ID, errs.LogAttr(err))
 		}
 	}
 
+	return buildQuarantinePurgeResult(params), nil
+}
+
+// tombstoneAndRemoveQuarantinedVMs marks every VM deleting before removing its
+// directory so a crash mid-cleanup leaves durable deleting tombstones instead of
+// orphan stopped VMs.
+func (s *Service) tombstoneAndRemoveQuarantinedVMs(ctx context.Context, vms []VMRecord) error {
+	if len(vms) == 0 {
+		return nil
+	}
 	if err := store.WithWriteTx(ctx, s.database, func(tx *sql.Tx) error {
 		txQ := dbgen.New(tx)
 		for _, vm := range vms {
-			if err := store.RequireOne(txQ.DeleteVM(ctx, vm.ID)); err != nil {
-				return err
-			}
-		}
-		if terminateSandbox != nil {
-			if err := store.RequireOne(txQ.MarkSandboxTerminated(ctx, dbgen.MarkSandboxTerminatedParams{
-				LastError: "purged by administrator",
-				ID:        terminateSandbox.ID,
-			})); err != nil {
-				return err
-			}
-		}
-		if sleepSnap != nil {
-			if _, err := txQ.MarkSnapshotDeleting(ctx, sleepSnap.ID); err != nil {
+			if _, err := txQ.MarkVMDeleting(ctx, vm.ID); err != nil {
 				return err
 			}
 		}
 		return nil
 	}); err != nil {
-		return types.QuarantinePurgeResult{}, err
-	}
-
-	if sleepSnap != nil {
-		if _, err := s.cleanupSnapshot(context.WithoutCancel(ctx), *sleepSnap); err != nil {
-			slog.Warn("silo deferred purged sleep snapshot cleanup", "snapshot", sleepSnap.ID, errs.LogAttr(err))
-		}
-	}
-
-	result := types.QuarantinePurgeResult{
-		Kind:   kind,
-		ID:     id,
-		Forced: force,
-	}
-	if terminateSandbox != nil {
-		result.TerminatedSandboxID = terminateSandbox.ID
+		return err
 	}
 	for _, vm := range vms {
+		if err := storage.SafeRemoveTree(ctx, filepath.Join(s.stateDir, "vms"), s.quarantineVMDir(vm)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Service) commitQuarantinePurge(ctx context.Context, params quarantinePurgeParams) error {
+	return store.WithWriteTx(ctx, s.database, func(tx *sql.Tx) error {
+		txQ := dbgen.New(tx)
+		for _, vm := range params.VMs {
+			if err := store.RequireOne(txQ.DeleteVM(ctx, vm.ID)); err != nil {
+				return err
+			}
+		}
+		if params.TerminateSandbox != nil {
+			if err := store.RequireOne(txQ.MarkSandboxTerminated(ctx, dbgen.MarkSandboxTerminatedParams{
+				LastError: "purged by administrator",
+				ID:        params.TerminateSandbox.ID,
+			})); err != nil {
+				return err
+			}
+		}
+		if params.SleepSnap != nil {
+			if _, err := txQ.MarkSnapshotDeleting(ctx, params.SleepSnap.ID); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+func buildQuarantinePurgeResult(params quarantinePurgeParams) types.QuarantinePurgeResult {
+	result := types.QuarantinePurgeResult{
+		Kind:   params.Kind,
+		ID:     params.ID,
+		Forced: params.Force,
+	}
+	if params.TerminateSandbox != nil {
+		result.TerminatedSandboxID = params.TerminateSandbox.ID
+	}
+	for _, vm := range params.VMs {
 		result.RemovedVMIDs = append(result.RemovedVMIDs, vm.ID)
 		result.ReleasedBytes += vm.HostBytes
 		result.ReleasedMemoryMiB += vm.HostMemoryMiB
 		result.ReleasedVCPUs += vm.HostVCPUs
 	}
-	return result, nil
+	return result
 }
 
 func (s *Service) ensureQuarantineVMsNotLive(ctx context.Context, vms []VMRecord) error {

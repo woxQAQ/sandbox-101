@@ -91,21 +91,9 @@ func InspectFileExtents(path string) (FileExtentStats, error) {
 	complete := false
 
 	for iter := 0; iter < fiemapMaxIterations && nextStart < logicalSize; iter++ {
-		batch.Header = fiemapHeader{
-			Start:       nextStart,
-			Length:      logicalSize - nextStart,
-			Flags:       fiemapFlagSync,
-			ExtentCount: fiemapExtentsPerCall,
-		}
-		_, _, errno := unix.Syscall(
-			unix.SYS_IOCTL,
-			uintptr(fd),
-			uintptr(ioctlFIEMAP),
-			uintptr(unsafe.Pointer(&batch)),
-		)
+		errno := queryFIEMAPBatch(fd, &batch, nextStart, logicalSize-nextStart)
 		if errno != 0 {
-			if errors.Is(errno, unix.EOPNOTSUPP) || errors.Is(errno, unix.ENOTTY) ||
-				errors.Is(errno, unix.EINVAL) || errors.Is(errno, unix.ENOSYS) {
+			if isFIEMAPUnsupported(errno) {
 				stats.FIEMAPOK = false
 				return stats, nil
 			}
@@ -119,39 +107,7 @@ func InspectFileExtents(path string) (FileExtentStats, error) {
 		if mapped > fiemapExtentsPerCall {
 			mapped = fiemapExtentsPerCall
 		}
-		lastSeen := false
-		advanced := nextStart
-		for i := range mapped {
-			ext := batch.Extents[i]
-			if ext.Flags&fiemapExtentLast != 0 {
-				lastSeen = true
-			}
-			if ext.Length == 0 {
-				continue
-			}
-			extEnd := ext.Logical + ext.Length
-			if extEnd < ext.Logical {
-				extEnd = logicalSize
-			}
-			if extEnd > advanced {
-				advanced = extEnd
-			}
-			if ext.Logical >= logicalSize {
-				continue
-			}
-			clampedStart := max(ext.Logical, nextStart)
-			clampedEnd := min(extEnd, logicalSize)
-			if clampedEnd <= clampedStart {
-				continue
-			}
-			contrib := int64(clampedEnd - clampedStart)
-			if ext.Flags&fiemapExtentShared != 0 {
-				stats.SharedBytes += contrib
-			} else {
-				stats.ExclusiveBytes += contrib
-			}
-			stats.ExtentCount++
-		}
+		advanced, lastSeen := accumulateFIEMAPExtents(&stats, batch.Extents[:mapped], nextStart, logicalSize)
 		if lastSeen {
 			complete = true
 			break
@@ -175,6 +131,65 @@ func InspectFileExtents(path string) (FileExtentStats, error) {
 	}
 	stats.FIEMAPOK = true
 	return stats, nil
+}
+
+func queryFIEMAPBatch(fd int, batch *fiemapBatch, start, length uint64) unix.Errno {
+	batch.Header = fiemapHeader{
+		Start:       start,
+		Length:      length,
+		Flags:       fiemapFlagSync,
+		ExtentCount: fiemapExtentsPerCall,
+	}
+	_, _, errno := unix.Syscall(
+		unix.SYS_IOCTL,
+		uintptr(fd),
+		uintptr(ioctlFIEMAP),
+		uintptr(unsafe.Pointer(batch)),
+	)
+	return errno
+}
+
+func isFIEMAPUnsupported(errno unix.Errno) bool {
+	return errors.Is(errno, unix.EOPNOTSUPP) ||
+		errors.Is(errno, unix.ENOTTY) ||
+		errors.Is(errno, unix.EINVAL) ||
+		errors.Is(errno, unix.ENOSYS)
+}
+
+func accumulateFIEMAPExtents(stats *FileExtentStats, extents []fiemapExtent, nextStart, logicalSize uint64) (uint64, bool) {
+	lastSeen := false
+	advanced := nextStart
+	for _, ext := range extents {
+		if ext.Flags&fiemapExtentLast != 0 {
+			lastSeen = true
+		}
+		if ext.Length == 0 {
+			continue
+		}
+		extEnd := ext.Logical + ext.Length
+		if extEnd < ext.Logical {
+			extEnd = logicalSize
+		}
+		if extEnd > advanced {
+			advanced = extEnd
+		}
+		if ext.Logical >= logicalSize {
+			continue
+		}
+		clampedStart := max(ext.Logical, nextStart)
+		clampedEnd := min(extEnd, logicalSize)
+		if clampedEnd <= clampedStart {
+			continue
+		}
+		contrib := int64(clampedEnd - clampedStart)
+		if ext.Flags&fiemapExtentShared != 0 {
+			stats.SharedBytes += contrib
+		} else {
+			stats.ExclusiveBytes += contrib
+		}
+		stats.ExtentCount++
+	}
+	return advanced, lastSeen
 }
 
 // ReflinkStatus classifies whether FICLONE works between two directories.

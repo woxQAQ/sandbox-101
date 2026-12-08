@@ -161,29 +161,10 @@ func ValidateLayer(input LayerInput, limits LayerLimits) (int64, int64, error) {
 		if count > maxFiles {
 			return 0, 0, errors.New("OCI file count exceeds bound")
 		}
-		if e = tarPath(h.Name); e != nil {
+		if e = validateLayerTarEntry(h, maxBytes, size); e != nil {
 			return 0, 0, e
-		}
-		switch h.Typeflag {
-		case tar.TypeReg, tar.TypeDir, tar.TypeSymlink:
-		case tar.TypeLink:
-			if e = tarPath(h.Linkname); e != nil {
-				return 0, 0, e
-			}
-		default:
-			return 0, 0, fmt.Errorf("unsupported OCI tar special file %q", h.Name)
-		}
-		if h.Size < 0 || h.Size > maxBytes-size {
-			return 0, 0, errors.New("OCI expanded size exceeds bound")
 		}
 		size += h.Size
-		if strings.HasPrefix(path.Base(h.Name), ".wh.") && (h.Typeflag != tar.TypeReg || h.Size != 0) {
-			return 0, 0, errors.New("invalid whiteout marker")
-		}
-		e = validateMergedOCIEntry(h)
-		if e != nil {
-			return 0, 0, e
-		}
 		if _, e = io.Copy(io.Discard, tr); e != nil {
 			return 0, 0, e
 		}
@@ -200,4 +181,26 @@ func ValidateLayer(input LayerInput, limits LayerLimits) (int64, int64, error) {
 		return 0, 0, errors.New("OCI diff_id mismatch")
 	}
 	return hash.bytes, count, nil
+}
+
+func validateLayerTarEntry(h *tar.Header, maxBytes, size int64) error {
+	if err := tarPath(h.Name); err != nil {
+		return err
+	}
+	switch h.Typeflag {
+	case tar.TypeReg, tar.TypeDir, tar.TypeSymlink:
+	case tar.TypeLink:
+		if err := tarPath(h.Linkname); err != nil {
+			return err
+		}
+	default:
+		return fmt.Errorf("unsupported OCI tar special file %q", h.Name)
+	}
+	if h.Size < 0 || h.Size > maxBytes-size {
+		return errors.New("OCI expanded size exceeds bound")
+	}
+	if strings.HasPrefix(path.Base(h.Name), ".wh.") && (h.Typeflag != tar.TypeReg || h.Size != 0) {
+		return errors.New("invalid whiteout marker")
+	}
+	return validateMergedOCIEntry(h)
 }

@@ -28,23 +28,8 @@ func (s *Service) Build(ctx context.Context, principal auth.Principal, key strin
 	}
 	defer end()
 
-	if cmd.Image == "" {
-		return types.Checkpoint{}, errs.InvalidInput("sandbox.build", "build requires image")
-	}
-	if err := validateShape(cmd.Shape); err != nil {
+	if err := s.validateBuildCommand(ctx, cmd); err != nil {
 		return types.Checkpoint{}, err
-	}
-	if err := validateSnapshotTTL(cmd.TTLSeconds); err != nil {
-		return types.Checkpoint{}, err
-	}
-	if s.guest == nil {
-		return types.Checkpoint{}, errs.Fail(ErrIncompatible, "sandbox.build.guest_unavailable")
-	}
-	if _, err := image.LoadVerifiedManifest(ctx, s.database, s.stateDir, cmd.Image); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return types.Checkpoint{}, errs.Mark(err, ErrNotFound, "sandbox.build.load_image", slog.String("image", cmd.Image))
-		}
-		return types.Checkpoint{}, errs.Mark(err, ErrIncompatible, "sandbox.build.load_image", slog.String("image", cmd.Image))
 	}
 
 	return runIdempotent(ctx, s, idemSpec{
@@ -54,82 +39,117 @@ func (s *Service) Build(ctx context.Context, principal auth.Principal, key strin
 		RejectDraining: true,
 		Request:        cmd,
 	}, func(guard *idemGuard) (types.Checkpoint, error) {
-		var vm VMRecord
-		if err := store.WithWriteTxIf(ctx, s.database, s.admissionGate.Check, func(tx *sql.Tx) error {
-			// Reserve slot + disk for the build VM plus final snapshot storage.
-			if err := tenant.CheckBudget(ctx, tx, principal.TenantID, tenant.Usage{
-				Slots:      1,
-				StorageMiB: cmd.Shape.DiskMiB + snapshotStorageMiB(cmd.Shape),
-			}); err != nil {
-				return err
-			}
-			var allocErr error
-			vm, allocErr = s.allocateVMInTx(ctx, tx, vmAllocParams{
-				TenantID:    principal.TenantID,
-				Purpose:     "build",
-				Generation:  1,
-				ImageDigest: cmd.Image,
-				Shape:       cmd.Shape,
-				HostBytes:   runtimeHostBytes(cmd.Shape),
-			})
-			if allocErr != nil {
-				return allocErr
-			}
-			guard.MarkMutated()
-			return nil
-		}); err != nil {
-			return types.Checkpoint{}, err
-		}
-
-		defer func() {
-			bg := context.Background()
-			if cleanErr := s.markVMDeletingAndCleanup(bg, vm); cleanErr != nil {
-				slog.Warn("silo deferred build VM cleanup", "vm", vm.ID, errs.LogAttr(cleanErr))
-			}
-		}()
-
-		if err := s.startColdVM(ctx, vm); err != nil {
-			return types.Checkpoint{}, err
-		}
-		if err := s.persistVMRunning(ctx, vm, types.PolicyModeNone, nil); err != nil {
-			return types.Checkpoint{}, err
-		}
-
-		resource := vm.Resource(s.stateDir)
-		if err := s.guest.Activate(ctx, resource, guest.Activation{
-			SandboxID:     vm.ID,
-			Hostname:      vm.ID,
-			ResetIdentity: false,
-			Env:           map[string]string{},
-			Network:       types.PolicyModeNone,
-		}); err != nil {
-			return types.Checkpoint{}, err
-		}
-		if err := s.guest.Info(ctx, resource); err != nil {
-			return types.Checkpoint{}, err
-		}
-		if cmd.Warmup != "" {
-			if err := s.guest.Exec(ctx, resource, cmd.Warmup); err != nil {
-				return types.Checkpoint{}, err
-			}
-		}
-		if err := s.guest.PrepareTemplate(ctx, resource); err != nil {
-			return types.Checkpoint{}, err
-		}
-
-		captured, err := s.captureVM(ctx, captureParams{
-			VM:              vm,
-			TenantID:        principal.TenantID,
-			SourceSandboxID: "",
-			Published:       true,
-			TTLSeconds:      cmd.TTLSeconds,
-			CheckQuota:      false,
-			ResumeAfter:     false,
-		})
-		if err != nil {
-			return types.Checkpoint{}, err
-		}
-		defer captured.ReleasePin()
-		return projectCheckpoint(captured.Snapshot)
+		return s.executeBuild(ctx, principal.TenantID, cmd, guard)
 	})
+}
+
+func (s *Service) validateBuildCommand(ctx context.Context, cmd types.Command) error {
+	if cmd.Image == "" {
+		return errs.InvalidInput("sandbox.build", "build requires image")
+	}
+	if err := validateShape(cmd.Shape); err != nil {
+		return err
+	}
+	if err := validateSnapshotTTL(cmd.TTLSeconds); err != nil {
+		return err
+	}
+	if s.guest == nil {
+		return errs.Fail(ErrIncompatible, "sandbox.build.guest_unavailable")
+	}
+	if _, err := image.LoadVerifiedManifest(ctx, s.database, s.stateDir, cmd.Image); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return errs.Mark(err, ErrNotFound, "sandbox.build.load_image", slog.String("image", cmd.Image))
+		}
+		return errs.Mark(err, ErrIncompatible, "sandbox.build.load_image", slog.String("image", cmd.Image))
+	}
+	return nil
+}
+
+func (s *Service) executeBuild(ctx context.Context, tenantID string, cmd types.Command, guard *idemGuard) (types.Checkpoint, error) {
+	vm, err := s.allocateBuildVM(ctx, tenantID, cmd, guard)
+	if err != nil {
+		return types.Checkpoint{}, err
+	}
+	defer func() {
+		bg := context.Background()
+		if cleanErr := s.markVMDeletingAndCleanup(bg, vm); cleanErr != nil {
+			slog.Warn("silo deferred build VM cleanup", "vm", vm.ID, errs.LogAttr(cleanErr))
+		}
+	}()
+
+	if err := s.prepareBuildTemplate(ctx, vm, cmd.Warmup); err != nil {
+		return types.Checkpoint{}, err
+	}
+
+	captured, err := s.captureVM(ctx, captureParams{
+		VM:              vm,
+		TenantID:        tenantID,
+		SourceSandboxID: "",
+		Published:       true,
+		TTLSeconds:      cmd.TTLSeconds,
+		CheckQuota:      false,
+		ResumeAfter:     false,
+	})
+	if err != nil {
+		return types.Checkpoint{}, err
+	}
+	defer captured.ReleasePin()
+	return projectCheckpoint(captured.Snapshot)
+}
+
+func (s *Service) allocateBuildVM(ctx context.Context, tenantID string, cmd types.Command, guard *idemGuard) (VMRecord, error) {
+	var vm VMRecord
+	err := store.WithWriteTxIf(ctx, s.database, s.admissionGate.Check, func(tx *sql.Tx) error {
+		// Reserve slot + disk for the build VM plus final snapshot storage.
+		if err := tenant.CheckBudget(ctx, tx, tenantID, tenant.Usage{
+			Slots:      1,
+			StorageMiB: cmd.Shape.DiskMiB + snapshotStorageMiB(cmd.Shape),
+		}); err != nil {
+			return err
+		}
+		var allocErr error
+		vm, allocErr = s.allocateVMInTx(ctx, tx, vmAllocParams{
+			TenantID:    tenantID,
+			Purpose:     "build",
+			Generation:  1,
+			ImageDigest: cmd.Image,
+			Shape:       cmd.Shape,
+			HostBytes:   runtimeHostBytes(cmd.Shape),
+		})
+		if allocErr != nil {
+			return allocErr
+		}
+		guard.MarkMutated()
+		return nil
+	})
+	return vm, err
+}
+
+func (s *Service) prepareBuildTemplate(ctx context.Context, vm VMRecord, warmup string) error {
+	if err := s.startColdVM(ctx, vm); err != nil {
+		return err
+	}
+	if err := s.persistVMRunning(ctx, vm, types.PolicyModeNone, nil); err != nil {
+		return err
+	}
+
+	resource := vm.Resource(s.stateDir)
+	if err := s.guest.Activate(ctx, resource, guest.Activation{
+		SandboxID:     vm.ID,
+		Hostname:      vm.ID,
+		ResetIdentity: false,
+		Env:           map[string]string{},
+		Network:       types.PolicyModeNone,
+	}); err != nil {
+		return err
+	}
+	if err := s.guest.Info(ctx, resource); err != nil {
+		return err
+	}
+	if warmup != "" {
+		if err := s.guest.Exec(ctx, resource, warmup); err != nil {
+			return err
+		}
+	}
+	return s.guest.PrepareTemplate(ctx, resource)
 }

@@ -37,7 +37,17 @@ type CollectResult struct {
 //   - Inspects running VMs: adopts live ones; marks dead ones stopped (and their sandboxes failed);
 //     leaves uncertain (ErrUnknown) observations untouched with a warning.
 func (s *Service) ReconcileStartup(ctx context.Context) error {
-	if err := store.WithWriteTx(ctx, s.database, func(tx *sql.Tx) error {
+	if err := s.reconcileInterruptedWrites(ctx); err != nil {
+		return err
+	}
+	if err := s.quarantineBrokenSandboxes(ctx); err != nil {
+		return err
+	}
+	return s.reconcileRunningVMs(ctx)
+}
+
+func (s *Service) reconcileInterruptedWrites(ctx context.Context) error {
+	return store.WithWriteTx(ctx, s.database, func(tx *sql.Tx) error {
 		q := dbgen.New(tx)
 		if _, err := q.MarkInFlightIdempotencyKeysOutcomeUnknown(ctx); err != nil {
 			return err
@@ -80,39 +90,39 @@ func (s *Service) ReconcileStartup(ctx context.Context) error {
 			}
 		}
 		return nil
-	}); err != nil {
-		return err
-	}
+	})
+}
 
-	quarantineObject := func(vmID, sandboxID, reason string) {
-		if err := store.WithWriteTx(ctx, s.database, func(tx *sql.Tx) error {
-			q := dbgen.New(tx)
-			if vmID != "" {
-				if _, err := q.MarkVMState(ctx, dbgen.MarkVMStateParams{
-					State:            "quarantined",
-					QuarantineReason: reason,
-					ID:               vmID,
-				}); err != nil {
-					return err
-				}
+func (s *Service) quarantineStartupObject(ctx context.Context, vmID, sandboxID, reason string) {
+	if err := store.WithWriteTx(ctx, s.database, func(tx *sql.Tx) error {
+		q := dbgen.New(tx)
+		if vmID != "" {
+			if _, err := q.MarkVMState(ctx, dbgen.MarkVMStateParams{
+				State:            "quarantined",
+				QuarantineReason: reason,
+				ID:               vmID,
+			}); err != nil {
+				return err
 			}
-			if sandboxID != "" {
-				if _, err := q.MarkSandboxQuarantined(ctx, dbgen.MarkSandboxQuarantinedParams{
-					QuarantineReason: reason,
-					LastError:        reason,
-					ID:               sandboxID,
-				}); err != nil {
-					return err
-				}
-			}
-			return nil
-		}); err != nil {
-			slog.Warn("silo failed to persist startup quarantine", "sandbox", sandboxID, "vm", vmID, "reason", reason, errs.LogAttr(err))
 		}
+		if sandboxID != "" {
+			if _, err := q.MarkSandboxQuarantined(ctx, dbgen.MarkSandboxQuarantinedParams{
+				QuarantineReason: reason,
+				LastError:        reason,
+				ID:               sandboxID,
+			}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		slog.Warn("silo failed to persist startup quarantine", "sandbox", sandboxID, "vm", vmID, "reason", reason, errs.LogAttr(err))
 	}
+}
 
-	// Isolate running/paused sandboxes whose persisted metadata is unreadable or
-	// structurally broken before inspecting live VMs.
+// quarantineBrokenSandboxes isolates running/paused sandboxes whose persisted
+// metadata is unreadable or structurally broken before inspecting live VMs.
+func (s *Service) quarantineBrokenSandboxes(ctx context.Context) error {
 	for _, state := range []string{types.StateRunning, types.StatePaused} {
 		sbs, err := dbgen.New(s.database).ListSandboxesByState(ctx, state)
 		if err != nil {
@@ -133,11 +143,14 @@ func (s *Service) ReconcileStartup(ctx context.Context) error {
 			}
 			if reason != "" {
 				slog.Warn("silo quarantined corrupted sandbox at startup", "sandbox", sb.ID, "vm", sb.VmID, "reason", reason, errs.LogAttr(decErr))
-				quarantineObject(sb.VmID, sb.ID, reason)
+				s.quarantineStartupObject(ctx, sb.VmID, sb.ID, reason)
 			}
 		}
 	}
+	return nil
+}
 
+func (s *Service) reconcileRunningVMs(ctx context.Context) error {
 	runningVMs, err := dbgen.New(s.database).ListVMsByState(ctx, "running")
 	if err != nil {
 		return err
@@ -145,9 +158,8 @@ func (s *Service) ReconcileStartup(ctx context.Context) error {
 	for _, row := range runningVMs {
 		vm, err := decodeVMRow(row)
 		if err != nil {
-			reason := "corrupted vm metadata"
 			slog.Warn("silo quarantined unreadable vm row during startup", "vm", row.ID, "sandbox", row.SandboxID, errs.LogAttr(err))
-			quarantineObject(row.ID, row.SandboxID, reason)
+			s.quarantineStartupObject(ctx, row.ID, row.SandboxID, "corrupted vm metadata")
 			continue
 		}
 		obs, err := s.backend.Inspect(ctx, vm.Resource(s.stateDir))
@@ -156,9 +168,8 @@ func (s *Service) ReconcileStartup(ctx context.Context) error {
 				slog.Warn("silo preserved VM with uncertain runtime state at startup", "vm", vm.ID, errs.LogAttr(err))
 				continue
 			}
-			reason := "startup vm inspection failed"
 			slog.Warn("silo quarantined uninspectable vm at startup", "vm", vm.ID, "sandbox", vm.SandboxID, errs.LogAttr(err))
-			quarantineObject(vm.ID, vm.SandboxID, reason)
+			s.quarantineStartupObject(ctx, vm.ID, vm.SandboxID, "startup vm inspection failed")
 			continue
 		}
 		if obs.Alive {
@@ -166,29 +177,33 @@ func (s *Service) ReconcileStartup(ctx context.Context) error {
 			continue
 		}
 		// Dead VMM: if it was a warm/build VM mark deleting; if bound to a sandbox mark failed + stopped.
-		if err := store.WithWriteTx(ctx, s.database, func(tx *sql.Tx) error {
-			q := dbgen.New(tx)
-			if vm.Purpose == "warm" || vm.Purpose == "build" || vm.SandboxID == "" {
-				_, err := q.MarkVMDeleting(ctx, vm.ID)
-				return err
-			}
-			if _, err := q.MarkVMState(ctx, dbgen.MarkVMStateParams{
-				State:            "stopped",
-				QuarantineReason: "",
-				ID:               vm.ID,
-			}); err != nil {
-				return err
-			}
-			_, err := q.MarkSandboxFailed(ctx, dbgen.MarkSandboxFailedParams{
-				LastError: "vm exited while daemon was stopped",
-				ID:        vm.SandboxID,
-			})
-			return err
-		}); err != nil {
-			slog.Warn("silo failed to mark exited vm during startup reconciliation", "vm", vm.ID, "sandbox", vm.SandboxID, errs.LogAttr(err))
-		}
+		s.markExitedVMAtStartup(ctx, vm)
 	}
 	return nil
+}
+
+func (s *Service) markExitedVMAtStartup(ctx context.Context, vm VMRecord) {
+	if err := store.WithWriteTx(ctx, s.database, func(tx *sql.Tx) error {
+		q := dbgen.New(tx)
+		if vm.Purpose == "warm" || vm.Purpose == "build" || vm.SandboxID == "" {
+			_, err := q.MarkVMDeleting(ctx, vm.ID)
+			return err
+		}
+		if _, err := q.MarkVMState(ctx, dbgen.MarkVMStateParams{
+			State:            "stopped",
+			QuarantineReason: "",
+			ID:               vm.ID,
+		}); err != nil {
+			return err
+		}
+		_, err := q.MarkSandboxFailed(ctx, dbgen.MarkSandboxFailedParams{
+			LastError: "vm exited while daemon was stopped",
+			ID:        vm.SandboxID,
+		})
+		return err
+	}); err != nil {
+		slog.Warn("silo failed to mark exited vm during startup reconciliation", "vm", vm.ID, "sandbox", vm.SandboxID, errs.LogAttr(err))
+	}
 }
 
 // Collect cleans up deleting VMs, deleting/unreferenced unpublished snapshots,
@@ -198,15 +213,34 @@ func (s *Service) Collect(ctx context.Context, dryRun bool, batch int) (CollectR
 	if batch <= 0 {
 		batch = 64
 	}
-	q := dbgen.New(s.database)
-	processed := 0
 
-	deletingVMs, err := q.ListCollectibleDeletingVMs(ctx)
+	processed, err := s.collectDeletingVMs(ctx, dryRun, batch, &out)
 	if err != nil {
 		return out, err
 	}
+	if err := s.collectSnapshots(ctx, dryRun, batch-processed, &out); err != nil {
+		return out, err
+	}
+
+	if !dryRun {
+		retentionCutoff := time.Now().UTC().Add(-idempotencyRetention).Format(time.RFC3339Nano)
+		_ = store.WithWriteTx(ctx, s.database, func(tx *sql.Tx) error {
+			_, err := dbgen.New(tx).PurgeOldIdempotencyKeys(ctx, retentionCutoff)
+			return err
+		})
+	}
+
+	return out, nil
+}
+
+func (s *Service) collectDeletingVMs(ctx context.Context, dryRun bool, limit int, out *CollectResult) (int, error) {
+	deletingVMs, err := dbgen.New(s.database).ListCollectibleDeletingVMs(ctx)
+	if err != nil {
+		return 0, err
+	}
+	processed := 0
 	for _, row := range deletingVMs {
-		if processed >= batch {
+		if processed >= limit {
 			break
 		}
 		item := types.GCItem{
@@ -230,14 +264,19 @@ func (s *Service) Collect(ctx context.Context, dryRun bool, batch int) (CollectR
 		}
 		out.Collected = append(out.Collected, item)
 	}
+	return processed, nil
+}
 
+func (s *Service) collectSnapshots(ctx context.Context, dryRun bool, limit int, out *CollectResult) error {
+	q := dbgen.New(s.database)
 	now := time.Now().UTC()
 	allSnaps, err := q.ListAllSnapshots(ctx)
 	if err != nil {
-		return out, err
+		return err
 	}
+	processed := 0
 	for _, snap := range allSnaps {
-		if processed >= batch {
+		if processed >= limit {
 			break
 		}
 		isExpiredCheckpoint := snap.State == "ready" && snap.Published == 1 && isSnapshotExpired(snap, now)
@@ -251,33 +290,14 @@ func (s *Service) Collect(ctx context.Context, dryRun bool, batch int) (CollectR
 			TenantID: snap.TenantID,
 		}
 		if isExpiredCheckpoint && !dryRun {
-			outcome, retireErr := s.retireExpiredSnapshot(ctx, snap.ID, now)
-			if retireErr != nil {
+			if s.retireAndCollectExpiredSnapshot(ctx, snap, now, out) {
 				processed++
-				slog.Warn("silo failed to retire expired snapshot", "snapshot", snap.ID, errs.LogAttr(retireErr))
-				item.Reason = retireErr.Error()
-				out.Deferred = append(out.Deferred, item)
-				continue
 			}
-			switch outcome {
-			case retireNoop:
-				// Snapshot was concurrently renewed, unpublished, or deleted.
-				continue
-			case retireUnpublished:
-				processed++
-				item.Reason = "unpublished expired snapshot; referenced by active sandbox or clone"
-				out.Deferred = append(out.Deferred, item)
-				continue
-			case retireDeleting:
-				out.Candidates = append(out.Candidates, item)
-				processed++
-				s.collectSnapshotItem(ctx, &out, snap, item)
-				continue
-			}
+			continue
 		}
 		sbCount, err := q.CountSandboxesUsingSnapshot(ctx, snap.ID)
 		if err != nil {
-			return out, err
+			return err
 		}
 		if sbCount > 0 || s.pins.Pinned(snap.ID) {
 			continue
@@ -287,18 +307,39 @@ func (s *Service) Collect(ctx context.Context, dryRun bool, batch int) (CollectR
 		if dryRun {
 			continue
 		}
-		s.collectSnapshotItem(ctx, &out, snap, item)
+		s.collectSnapshotItem(ctx, out, snap, item)
 	}
+	return nil
+}
 
-	if !dryRun {
-		retentionCutoff := time.Now().UTC().Add(-idempotencyRetention).Format(time.RFC3339Nano)
-		_ = store.WithWriteTx(ctx, s.database, func(tx *sql.Tx) error {
-			_, err := dbgen.New(tx).PurgeOldIdempotencyKeys(ctx, retentionCutoff)
-			return err
-		})
+func (s *Service) retireAndCollectExpiredSnapshot(ctx context.Context, snap dbgen.Snapshot, now time.Time, out *CollectResult) bool {
+	item := types.GCItem{
+		Kind:     "snapshot",
+		ID:       snap.ID,
+		TenantID: snap.TenantID,
 	}
-
-	return out, nil
+	outcome, retireErr := s.retireExpiredSnapshot(ctx, snap.ID, now)
+	if retireErr != nil {
+		slog.Warn("silo failed to retire expired snapshot", "snapshot", snap.ID, errs.LogAttr(retireErr))
+		item.Reason = retireErr.Error()
+		out.Deferred = append(out.Deferred, item)
+		return true
+	}
+	switch outcome {
+	case retireNoop:
+		// Snapshot was concurrently renewed, unpublished, or deleted.
+		return false
+	case retireUnpublished:
+		item.Reason = "unpublished expired snapshot; referenced by active sandbox or clone"
+		out.Deferred = append(out.Deferred, item)
+		return true
+	case retireDeleting:
+		out.Candidates = append(out.Candidates, item)
+		s.collectSnapshotItem(ctx, out, snap, item)
+		return true
+	default:
+		return false
+	}
 }
 
 type retireOutcome int

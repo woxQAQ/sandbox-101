@@ -87,7 +87,6 @@ func buildSharedLayerCache(ctx context.Context, state string, request LayerCache
 	return publishLayerCache(state, stage, cached)
 }
 
-//nolint:staticcheck // Preserve binary xattrs while regenerating PAX records for renamed payloads.
 func normalizeLayerPayloads(input, media, output string) error {
 	f, err := os.Open(input)
 	if err != nil {
@@ -115,7 +114,22 @@ func normalizeLayerPayloads(input, media, output string) error {
 		_ = out.Close()
 	}()
 	tw := tar.NewWriter(out)
-	if err = tw.WriteHeader(
+	headers, err := writeNormalizedPayloads(tw, r)
+	if err != nil {
+		return err
+	}
+	if err = writeCachedHeaders(tw, headers); err != nil {
+		return err
+	}
+	if err = tw.Close(); err != nil {
+		return err
+	}
+	return out.Close()
+}
+
+//nolint:staticcheck // Preserve binary xattrs while regenerating PAX records for renamed payloads.
+func writeNormalizedPayloads(tw *tar.Writer, r io.Reader) ([]cachedHeader, error) {
+	if err := tw.WriteHeader(
 		&tar.Header{
 			Name:     "data",
 			Typeflag: tar.TypeDir,
@@ -123,17 +137,17 @@ func normalizeLayerPayloads(input, media, output string) error {
 			ModTime:  time.Unix(0, 0),
 		},
 	); err != nil {
-		return err
+		return nil, err
 	}
 	var headers []cachedHeader
 	tr := tar.NewReader(r)
 	for {
-		h, x := tr.Next()
-		if x == io.EOF {
-			break
+		h, err := tr.Next()
+		if err == io.EOF {
+			return headers, nil
 		}
-		if x != nil {
-			return x
+		if err != nil {
+			return nil, err
 		}
 		headers = append(headers, cacheHeader(*h))
 		if h.Typeflag != tar.TypeReg || strings.HasPrefix(path.Base(h.Name), ".wh.") {
@@ -143,19 +157,22 @@ func normalizeLayerPayloads(input, media, output string) error {
 		payload.Name = payloadName(len(headers) - 1)
 		payload.PAXRecords = nil // tar.Writer regenerates path/time/xattr PAX fields.
 		if err = tw.WriteHeader(&payload); err != nil {
-			return err
+			return nil, err
 		}
 		if _, err = io.Copy(tw, tr); err != nil {
-			return err
+			return nil, err
 		}
 	}
+}
+
+func writeCachedHeaders(tw *tar.Writer, headers []cachedHeader) error {
 	// gob preserves arbitrary xattr bytes in tar.Header strings. JSON would
 	// silently replace non-UTF8 capability and ACL bytes.
 	var metadata bytes.Buffer
-	if err = gob.NewEncoder(&metadata).Encode(headers); err != nil {
+	if err := gob.NewEncoder(&metadata).Encode(headers); err != nil {
 		return err
 	}
-	if err = tw.WriteHeader(
+	if err := tw.WriteHeader(
 		&tar.Header{
 			Name:     "headers.gob",
 			Typeflag: tar.TypeReg,
@@ -166,13 +183,8 @@ func normalizeLayerPayloads(input, media, output string) error {
 	); err != nil {
 		return err
 	}
-	if _, err = metadata.WriteTo(tw); err != nil {
-		return err
-	}
-	if err = tw.Close(); err != nil {
-		return err
-	}
-	return out.Close()
+	_, err := metadata.WriteTo(tw)
+	return err
 }
 
 func payloadName(i int) string {
@@ -400,7 +412,6 @@ func currentMetadata(w *erofs.Writer, n string) (fs.FileInfo, error) {
 	}, nil
 }
 
-//nolint:staticcheck // Cached tar headers retain legacy regular-file types.
 func materializeSharedFsmeta(ctx context.Context, input FsmetaLayers, builder string) error {
 	state, out, artifacts := input.StateRoot, input.Output, input.Artifacts
 	f, err := os.OpenFile(filepath.Join(out, "fsmeta.erofs"), os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600)
@@ -416,109 +427,14 @@ func materializeSharedFsmeta(ctx context.Context, input FsmetaLayers, builder st
 		if err = ctx.Err(); err != nil {
 			return err
 		}
+		if err = applySharedLayer(w, state, builder, a); err != nil {
+			return err
+		}
 		file := filepath.Join(state, a.Path)
-		layer, x := os.Open(file)
-		if x != nil {
-			return x
-		}
-		defer func() {
-			_ = layer.Close()
-		}()
-		img, x := erofs.Open(layer)
-		if x != nil {
-			return x
-		}
-		receipt, x := loadLayerCache(state, builder, a.DiffID)
-		if x != nil {
-			return x
-		}
-		headers, x := sharedHeaders(img, receipt)
-		if x != nil {
-			return x
-		}
-		// Whiteouts operate only on the view preceding this layer, regardless
-		// of their position relative to same-layer replacement entries.
-		if err = applySharedWhiteouts(w, headers); err != nil {
-			return err
-		}
-		prefix := ".sandbox-payload-"
-		for {
-			_, x = w.Stat(prefix)
-			collision := !errors.Is(x, fs.ErrNotExist)
-			for _, h := range headers {
-				collision = collision || strings.HasPrefix(path.Clean(h.Name), prefix) ||
-					strings.HasPrefix(path.Clean(h.Linkname), prefix)
-			}
-			if !collision {
-				break
-			}
-			prefix += "x"
-		}
-		root, x := currentMetadata(w, ".")
-		if x != nil {
-			return x
-		}
-		st, x := layer.Stat()
-		if x != nil {
-			return x
-		}
-		source := metadataFS{
-			nodes: map[string]fs.FileInfo{
-				".": root,
-			},
-			blocks: uint64(st.Size() / 4096),
-		}
-		for j, h := range headers {
-			if h.Typeflag != tar.TypeReg || strings.HasPrefix(path.Base(h.Name), ".wh.") {
-				continue
-			}
-			info, x := fs.Stat(img, payloadName(j))
-			if x != nil {
-				return x
-			}
-			if !info.Mode().IsRegular() || info.Size() != h.Size || info.Sys().(*erofs.Stat).InodeLayout != 0 {
-				return errors.New("cached OCI payload geometry mismatch")
-			}
-			name := fmt.Sprintf("%s%08x", prefix, j)
-			source.nodes[name] = metadataInfo{
-				FileInfo: info,
-				name:     name,
-			}
-		}
-		if err = w.CopyFrom(source, erofs.MetadataOnly()); err != nil {
-			return err
-		}
-		if err = applySharedEntries(w, headers, prefix); err != nil {
-			return err
-		}
-		for n := range source.nodes {
-			if n != "." {
-				if err = w.Remove(n); err != nil {
-					return err
-				}
-			}
-		}
 		devices = append(devices, "--device="+file)
 		layers, diffs = append(layers, file), append(diffs, a.DiffID)
 	}
-	// CopyFrom preserves source nlinks; merged directory counts are derived
-	// from the final namespace, including implicit parents and replacements.
-	if err = fs.WalkDir(w, ".", func(n string, d fs.DirEntry, x error) error {
-		if x != nil || !d.IsDir() {
-			return x
-		}
-		children, x := fs.ReadDir(w, n)
-		if x != nil {
-			return x
-		}
-		links := uint32(2)
-		for _, child := range children {
-			if child.IsDir() {
-				links++
-			}
-		}
-		return w.SetNlink(n, links)
-	}); err != nil {
+	if err = recalculateDirNlinks(w); err != nil {
 		return err
 	}
 	if err = w.Close(); err != nil {
@@ -531,6 +447,126 @@ func materializeSharedFsmeta(ctx context.Context, input FsmetaLayers, builder st
 		return err
 	}
 	return extractImageBoot(ctx, out, devices, filepath.Join(out, "fsmeta.erofs"))
+}
+
+func applySharedLayer(w *erofs.Writer, state, builder string, artifact ImageArtifact) error {
+	file := filepath.Join(state, artifact.Path)
+	layer, err := os.Open(file)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		_ = layer.Close()
+	}()
+	img, err := erofs.Open(layer)
+	if err != nil {
+		return err
+	}
+	receipt, err := loadLayerCache(state, builder, artifact.DiffID)
+	if err != nil {
+		return err
+	}
+	headers, err := sharedHeaders(img, receipt)
+	if err != nil {
+		return err
+	}
+	// Whiteouts operate only on the view preceding this layer, regardless
+	// of their position relative to same-layer replacement entries.
+	if err = applySharedWhiteouts(w, headers); err != nil {
+		return err
+	}
+	prefix := sharedPayloadPrefix(w, headers)
+	st, err := layer.Stat()
+	if err != nil {
+		return err
+	}
+	source, err := buildSharedPayloadFS(w, img, headers, prefix)
+	if err != nil {
+		return err
+	}
+	source.blocks = uint64(st.Size() / 4096)
+	if err = w.CopyFrom(source, erofs.MetadataOnly()); err != nil {
+		return err
+	}
+	if err = applySharedEntries(w, headers, prefix); err != nil {
+		return err
+	}
+	for n := range source.nodes {
+		if n != "." {
+			if err = w.Remove(n); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func sharedPayloadPrefix(w *erofs.Writer, headers []tar.Header) string {
+	prefix := ".sandbox-payload-"
+	for {
+		_, err := w.Stat(prefix)
+		collision := !errors.Is(err, fs.ErrNotExist)
+		for _, h := range headers {
+			collision = collision || strings.HasPrefix(path.Clean(h.Name), prefix) ||
+				strings.HasPrefix(path.Clean(h.Linkname), prefix)
+		}
+		if !collision {
+			return prefix
+		}
+		prefix += "x"
+	}
+}
+
+//nolint:staticcheck // Cached tar headers retain legacy regular-file types.
+func buildSharedPayloadFS(w *erofs.Writer, img fs.FS, headers []tar.Header, prefix string) (metadataFS, error) {
+	root, err := currentMetadata(w, ".")
+	if err != nil {
+		return metadataFS{}, err
+	}
+	source := metadataFS{
+		nodes: map[string]fs.FileInfo{
+			".": root,
+		},
+	}
+	for j, h := range headers {
+		if h.Typeflag != tar.TypeReg || strings.HasPrefix(path.Base(h.Name), ".wh.") {
+			continue
+		}
+		info, err := fs.Stat(img, payloadName(j))
+		if err != nil {
+			return metadataFS{}, err
+		}
+		if !info.Mode().IsRegular() || info.Size() != h.Size || info.Sys().(*erofs.Stat).InodeLayout != 0 {
+			return metadataFS{}, errors.New("cached OCI payload geometry mismatch")
+		}
+		name := fmt.Sprintf("%s%08x", prefix, j)
+		source.nodes[name] = metadataInfo{
+			FileInfo: info,
+			name:     name,
+		}
+	}
+	return source, nil
+}
+
+func recalculateDirNlinks(w *erofs.Writer) error {
+	// CopyFrom preserves source nlinks; merged directory counts are derived
+	// from the final namespace, including implicit parents and replacements.
+	return fs.WalkDir(w, ".", func(n string, d fs.DirEntry, x error) error {
+		if x != nil || !d.IsDir() {
+			return x
+		}
+		children, err := fs.ReadDir(w, n)
+		if err != nil {
+			return err
+		}
+		links := uint32(2)
+		for _, child := range children {
+			if child.IsDir() {
+				links++
+			}
+		}
+		return w.SetNlink(n, links)
+	})
 }
 
 func applySharedWhiteouts(w *erofs.Writer, headers []tar.Header) error {
@@ -637,29 +673,6 @@ func sharedDirectory(w *erofs.Writer, h tar.Header) error {
 //nolint:staticcheck // Apply the persisted legacy tar type and binary xattr fields without changing cache identity.
 func applySharedEntries(w *erofs.Writer, headers []tar.Header, prefix string) error {
 	pending := map[string]string{}
-	resolve := func() error {
-		for {
-			progress := false
-			for n, target := range pending {
-				if _, waiting := pending[target]; waiting {
-					continue
-				}
-				if _, err := w.Stat(target); errors.Is(err, fs.ErrNotExist) {
-					continue
-				} else if err != nil {
-					return err
-				}
-				if err := w.Link(target, n); err != nil {
-					return err
-				}
-				delete(pending, n)
-				progress = true
-			}
-			if !progress {
-				return nil
-			}
-		}
-	}
 	for j, h := range headers {
 		n := path.Clean(h.Name)
 		if strings.HasPrefix(path.Base(n), ".wh.") {
@@ -702,30 +715,62 @@ func applySharedEntries(w *erofs.Writer, headers []tar.Header, prefix string) er
 			case tar.TypeLink:
 				pending[n] = path.Clean(h.Linkname)
 			case tar.TypeSymlink:
-				if err := w.Symlink(h.Linkname, n); err != nil {
+				if err := createSharedSymlink(w, h, n); err != nil {
 					return err
-				}
-				if err := w.Chown(n, h.Uid, h.Gid); err != nil {
-					return err
-				}
-				if err := w.Chtimes(n, h.ModTime, h.ModTime); err != nil {
-					return err
-				}
-				for k, v := range h.Xattrs {
-					if err := w.Setxattr(n, k, v); err != nil {
-						return err
-					}
 				}
 			default:
 				return fmt.Errorf("unsupported cached OCI entry %q", n)
 			}
 		}
-		if err := resolve(); err != nil {
+		if err := resolveSharedHardlinks(w, pending); err != nil {
 			return err
 		}
 	}
 	if len(pending) != 0 {
 		return errors.New("unresolved or cyclic OCI hardlinks")
+	}
+	return nil
+}
+
+func resolveSharedHardlinks(w *erofs.Writer, pending map[string]string) error {
+	for {
+		progress := false
+		for n, target := range pending {
+			if _, waiting := pending[target]; waiting {
+				continue
+			}
+			if _, err := w.Stat(target); errors.Is(err, fs.ErrNotExist) {
+				continue
+			} else if err != nil {
+				return err
+			}
+			if err := w.Link(target, n); err != nil {
+				return err
+			}
+			delete(pending, n)
+			progress = true
+		}
+		if !progress {
+			return nil
+		}
+	}
+}
+
+//nolint:staticcheck // Symlink xattrs come from the persisted tar header representation.
+func createSharedSymlink(w *erofs.Writer, h tar.Header, n string) error {
+	if err := w.Symlink(h.Linkname, n); err != nil {
+		return err
+	}
+	if err := w.Chown(n, h.Uid, h.Gid); err != nil {
+		return err
+	}
+	if err := w.Chtimes(n, h.ModTime, h.ModTime); err != nil {
+		return err
+	}
+	for k, v := range h.Xattrs {
+		if err := w.Setxattr(n, k, v); err != nil {
+			return err
+		}
 	}
 	return nil
 }

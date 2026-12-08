@@ -28,24 +28,29 @@ type cowMemoryRange struct {
 	Length uint64 `json:"length"`
 }
 
-// These fields mirror the pinned CH MemoryManagerSnapshotData and SnapshotData.
-// Static private RAM snapshots must contain one full range per anonymous region;
-// this excludes every saved-range condition that triggers CH's eager fallback.
-// ValidateCOWTopology rejects saved layouts that permit eager-copy fallback.
-func ValidateCOWTopology(dir string, memoryBytes uint64) error {
+type cowMemoryManagerState struct {
+	MemoryRanges struct {
+		Data []cowMemoryRange `json:"data"`
+	} `json:"memory_ranges"`
+	Mappings   []cowRAMMapping `json:"guest_ram_mappings"`
+	BootRAM    uint64          `json:"boot_ram"`
+	CurrentRAM uint64          `json:"current_ram"`
+}
+
+func loadCOWMemoryState(dir string) (cowMemoryManagerState, error) {
 	file, err := os.Open(filepath.Join(dir, "state.json"))
 	if err != nil {
-		return err
+		return cowMemoryManagerState{}, err
 	}
 	defer func() {
 		_ = file.Close()
 	}()
 	data, err := io.ReadAll(io.LimitReader(file, (64<<20)+1))
 	if err != nil {
-		return err
+		return cowMemoryManagerState{}, err
 	}
 	if len(data) > 64<<20 {
-		return errors.New("snapshot state exceeds validation limit")
+		return cowMemoryManagerState{}, errors.New("snapshot state exceeds validation limit")
 	}
 	var snapshot struct {
 		Snapshots map[string]struct {
@@ -55,22 +60,27 @@ func ValidateCOWTopology(dir string, memoryBytes uint64) error {
 		} `json:"snapshots"`
 	}
 	if err = json.Unmarshal(data, &snapshot); err != nil {
-		return errors.New("invalid snapshot state")
+		return cowMemoryManagerState{}, errors.New("invalid snapshot state")
 	}
 	manager := snapshot.Snapshots["memory-manager"]
 	if manager.Data == nil {
-		return errors.New("snapshot memory manager state missing")
+		return cowMemoryManagerState{}, errors.New("snapshot memory manager state missing")
 	}
-	var state struct {
-		MemoryRanges struct {
-			Data []cowMemoryRange `json:"data"`
-		} `json:"memory_ranges"`
-		Mappings   []cowRAMMapping `json:"guest_ram_mappings"`
-		BootRAM    uint64          `json:"boot_ram"`
-		CurrentRAM uint64          `json:"current_ram"`
-	}
+	var state cowMemoryManagerState
 	if err = json.Unmarshal([]byte(manager.Data.State), &state); err != nil {
-		return errors.New("invalid saved RAM topology")
+		return cowMemoryManagerState{}, errors.New("invalid saved RAM topology")
+	}
+	return state, nil
+}
+
+// These fields mirror the pinned CH MemoryManagerSnapshotData and SnapshotData.
+// Static private RAM snapshots must contain one full range per anonymous region;
+// this excludes every saved-range condition that triggers CH's eager fallback.
+// ValidateCOWTopology rejects saved layouts that permit eager-copy fallback.
+func ValidateCOWTopology(dir string, memoryBytes uint64) error {
+	state, err := loadCOWMemoryState(dir)
+	if err != nil {
+		return err
 	}
 	if state.BootRAM != memoryBytes || state.CurrentRAM != memoryBytes || len(state.Mappings) == 0 ||
 		len(state.Mappings) != len(state.MemoryRanges.Data) {

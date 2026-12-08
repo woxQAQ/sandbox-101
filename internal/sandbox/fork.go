@@ -36,6 +36,27 @@ type forkBranch struct {
 	directPolicy *hosttypes.NetworkPolicy
 }
 
+type forkExecPlan struct {
+	principal auth.Principal
+	cmd       types.Command
+	count     int
+	guard     *idemGuard
+}
+
+type preIssuedToken struct {
+	id     string
+	token  string
+	digest string
+}
+
+type forkReserveParams struct {
+	tenantID string
+	count    int
+	settings Settings
+	source   forkSource
+	guard    *idemGuard
+}
+
 // Fork clones 1-32 independent sandboxes from a running/paused sandbox or from
 // a published checkpoint. When forking a running sandbox, one shared internal
 // snapshot is captured and then cleaned up after all branches finish. On any
@@ -67,168 +88,209 @@ func (s *Service) Fork(ctx context.Context, principal auth.Principal, key string
 		RejectDraining: true,
 		Request:        canonicalForkCommand(cmd, count),
 	}, func(guard *idemGuard) (types.ForkDelivery, error) {
-		effectiveCmd := cmd
-		if cmd.SandboxID != "" && effectiveCmd.Policy.Mode == "" {
-			_, sourceSettings, err := s.loadAuthorizedSandbox(ctx, principal, cmd.SandboxID)
-			if err != nil {
-				return types.ForkDelivery{}, err
-			}
-			effectiveCmd.Policy = sourceSettings.Policy
+		return s.executeFork(ctx, forkExecPlan{
+			principal: principal,
+			cmd:       cmd,
+			count:     count,
+			guard:     guard,
+		})
+	})
+}
+
+func (s *Service) executeFork(ctx context.Context, plan forkExecPlan) (types.ForkDelivery, error) {
+	settings, err := s.resolveForkSettings(ctx, plan.principal, plan.cmd)
+	if err != nil {
+		return types.ForkDelivery{}, err
+	}
+	source, err := s.loadForkSource(ctx, plan.principal, plan.cmd, plan.guard)
+	if err != nil {
+		return types.ForkDelivery{}, err
+	}
+	defer s.releaseForkSource(source)
+
+	branches, err := s.reserveForkBranches(ctx, forkReserveParams{
+		tenantID: plan.principal.TenantID,
+		count:    plan.count,
+		settings: settings,
+		source:   source,
+		guard:    plan.guard,
+	})
+	if err != nil {
+		return types.ForkDelivery{}, err
+	}
+
+	rollbackBatch := func(cause error) (types.ForkDelivery, error) {
+		s.rollbackForkBranches(branches, cause)
+		return types.ForkDelivery{}, cause
+	}
+	if err := s.startForkBranches(ctx, plan.principal.TenantID, branches, source); err != nil {
+		return rollbackBatch(err)
+	}
+	if err := s.commitForkBranches(ctx, branches); err != nil {
+		return rollbackBatch(err)
+	}
+	out, err := s.buildForkDelivery(ctx, plan.principal, branches)
+	if err != nil {
+		return rollbackBatch(err)
+	}
+	return out, nil
+}
+
+func (s *Service) resolveForkSettings(ctx context.Context, principal auth.Principal, cmd types.Command) (Settings, error) {
+	effectiveCmd := cmd
+	if cmd.SandboxID != "" && effectiveCmd.Policy.Mode == "" {
+		_, sourceSettings, err := s.loadAuthorizedSandbox(ctx, principal, cmd.SandboxID)
+		if err != nil {
+			return Settings{}, err
 		}
-		settings, err := s.prepareSettings(principal, effectiveCmd)
+		effectiveCmd.Policy = sourceSettings.Policy
+	}
+	return s.prepareSettings(principal, effectiveCmd)
+}
+
+func (s *Service) loadForkSource(ctx context.Context, principal auth.Principal, cmd types.Command, guard *idemGuard) (forkSource, error) {
+	if cmd.CheckpointID != "" {
+		snap, manifest, releasePin, err := s.loadAndPinPublishedSnapshot(ctx, principal, cmd.CheckpointID)
+		if err != nil {
+			return forkSource{}, err
+		}
+		return forkSource{
+			Snapshot:   snap,
+			Manifest:   manifest,
+			ReleasePin: releasePin,
+		}, nil
+	}
+	return s.prepareForkSourceSandbox(ctx, principal, cmd.SandboxID, guard)
+}
+
+func (s *Service) releaseForkSource(source forkSource) {
+	if source.ReleasePin != nil {
+		source.ReleasePin()
+	}
+	if !source.Ephemeral {
+		return
+	}
+	bg := context.Background()
+	snap := source.Snapshot
+	if markErr := store.WithWriteTx(bg, s.database, func(tx *sql.Tx) error {
+		_, err := dbgen.New(tx).MarkSnapshotDeleting(bg, snap.ID)
+		return err
+	}); markErr != nil {
+		slog.Warn("silo failed to mark fork source snapshot deleting", "snapshot", snap.ID, errs.LogAttr(markErr))
+	}
+	if _, cleanErr := s.cleanupSnapshot(bg, snap); cleanErr != nil {
+		slog.Warn("silo deferred fork source snapshot cleanup", "snapshot", snap.ID, errs.LogAttr(cleanErr))
+	}
+}
+
+func (s *Service) issueForkTokens(count int) ([]preIssuedToken, error) {
+	preTokens := make([]preIssuedToken, count)
+	for i := range count {
+		sbID := newID("sb-")
+		tok, digest, err := s.issueSandboxToken(sbID)
+		if err != nil {
+			return nil, err
+		}
+		preTokens[i] = preIssuedToken{
+			id:     sbID,
+			token:  tok,
+			digest: digest,
+		}
+	}
+	return preTokens, nil
+}
+
+// reserveForkBranches pre-issues branch tokens and atomically reserves tenant
+// quota, host capacity, sandbox rows, and VM rows for the whole batch.
+func (s *Service) reserveForkBranches(ctx context.Context, params forkReserveParams) ([]forkBranch, error) {
+	preTokens, err := s.issueForkTokens(params.count)
+	if err != nil {
+		return nil, err
+	}
+
+	branches := make([]forkBranch, 0, params.count)
+	now := time.Now().UTC()
+	manifest := params.source.Manifest
+	perBranchHostBytes := runtimeHostBytes(manifest.Shape)
+
+	err = store.WithWriteTxIf(ctx, s.database, s.admissionGate.Check, func(tx *sql.Tx) error {
+		if err := tenant.CheckBudget(ctx, tx, params.tenantID, tenant.Usage{
+			Slots:      int64(params.count),
+			StorageMiB: int64(params.count) * manifest.Shape.DiskMiB,
+		}); err != nil {
+			return err
+		}
+		for i := range params.count {
+			branchSettings := params.settings
+			branchSettings.Deadline = now.Add(time.Duration(params.settings.TTLSeconds) * time.Second)
+			branchSettings.ActiveEpoch = s.epoch
+			branchSettings.ActiveRevision = 1
+
+			vm, allocErr := s.allocateVMInTx(ctx, tx, vmAllocParams{
+				TenantID:          params.tenantID,
+				SandboxID:         preTokens[i].id,
+				Purpose:           "sandbox",
+				Generation:        1,
+				ImageDigest:       manifest.Image,
+				Shape:             manifest.Shape,
+				BackingSnapshotID: params.source.Snapshot.ID,
+				MemoryDigest:      manifest.Files["ch/memory-ranges"],
+				HostBytes:         perBranchHostBytes,
+			})
+			if allocErr != nil {
+				return allocErr
+			}
+			if err := store.RequireOne(dbgen.New(tx).InsertSandbox(ctx, dbgen.InsertSandboxParams{
+				ID:              preTokens[i].id,
+				TenantID:        params.tenantID,
+				State:           types.StateProvisioning,
+				VmID:            vm.ID,
+				SnapshotID:      "",
+				ImageDigest:     manifest.Image,
+				Vcpus:           int64(manifest.Shape.VCPUs),
+				MemoryMib:       manifest.Shape.MemoryMiB,
+				DiskMib:         manifest.Shape.DiskMiB,
+				ProvisionSource: "fork",
+				CreationEpoch:   s.epoch,
+				TokenDigest:     preTokens[i].digest,
+				Settings:        store.MarshalDoc(branchSettings),
+				ConfigRevision:  1,
+				Fenced:          0,
+				LastError:       "",
+				CreatedAt:       now.Format(time.RFC3339Nano),
+			})); err != nil {
+				return err
+			}
+			branches = append(branches, forkBranch{
+				sandboxID: preTokens[i].id,
+				token:     preTokens[i].token,
+				vm:        vm,
+				settings:  branchSettings,
+			})
+		}
+		params.guard.MarkMutated()
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return branches, nil
+}
+
+func (s *Service) buildForkDelivery(ctx context.Context, principal auth.Principal, branches []forkBranch) (types.ForkDelivery, error) {
+	out := types.ForkDelivery{
+		Sandboxes: make([]types.Sandbox, 0, len(branches)),
+		Tokens:    make(map[string]string, len(branches)),
+	}
+	for _, b := range branches {
+		view, err := s.catalog.Get(ctx, principal, b.sandboxID)
 		if err != nil {
 			return types.ForkDelivery{}, err
 		}
-
-		var source forkSource
-		if cmd.CheckpointID != "" {
-			snap, manifest, releasePin, loadErr := s.loadAndPinPublishedSnapshot(ctx, principal, cmd.CheckpointID)
-			if loadErr != nil {
-				return types.ForkDelivery{}, loadErr
-			}
-			source = forkSource{
-				Snapshot:   snap,
-				Manifest:   manifest,
-				ReleasePin: releasePin,
-			}
-		} else {
-			var loadErr error
-			source, loadErr = s.prepareForkSourceSandbox(ctx, principal, cmd.SandboxID, guard)
-			if loadErr != nil {
-				return types.ForkDelivery{}, loadErr
-			}
-		}
-		snap, manifest, ephemeral, sourcePinned := source.Snapshot, source.Manifest, source.Ephemeral, source.ReleasePin
-
-		defer func() {
-			if sourcePinned != nil {
-				sourcePinned()
-			}
-			if ephemeral {
-				bg := context.Background()
-				if markErr := store.WithWriteTx(bg, s.database, func(tx *sql.Tx) error {
-					_, err := dbgen.New(tx).MarkSnapshotDeleting(bg, snap.ID)
-					return err
-				}); markErr != nil {
-					slog.Warn("silo failed to mark fork source snapshot deleting", "snapshot", snap.ID, errs.LogAttr(markErr))
-				}
-				if _, cleanErr := s.cleanupSnapshot(bg, snap); cleanErr != nil {
-					slog.Warn("silo deferred fork source snapshot cleanup", "snapshot", snap.ID, errs.LogAttr(cleanErr))
-				}
-			}
-		}()
-
-		branches := make([]forkBranch, 0, count)
-		now := time.Now().UTC()
-		perBranchHostBytes := runtimeHostBytes(manifest.Shape)
-
-		// Pre-issue tokens outside the DB transaction.
-		preTokens := make([]struct {
-			id     string
-			token  string
-			digest string
-		}, count)
-		for i := range count {
-			sbID := newID("sb-")
-			tok, digest, tokErr := s.issueSandboxToken(sbID)
-			if tokErr != nil {
-				return types.ForkDelivery{}, tokErr
-			}
-			preTokens[i] = struct {
-				id     string
-				token  string
-				digest string
-			}{sbID, tok, digest}
-		}
-
-		// Reserve tenant quota, host capacity, sandbox rows, and VM rows atomically for the whole batch.
-		if err := store.WithWriteTxIf(ctx, s.database, s.admissionGate.Check, func(tx *sql.Tx) error {
-			if err := tenant.CheckBudget(ctx, tx, principal.TenantID, tenant.Usage{
-				Slots:      int64(count),
-				StorageMiB: int64(count) * manifest.Shape.DiskMiB,
-			}); err != nil {
-				return err
-			}
-			for i := range count {
-				branchSettings := settings
-				branchSettings.Deadline = now.Add(time.Duration(settings.TTLSeconds) * time.Second)
-				branchSettings.ActiveEpoch = s.epoch
-				branchSettings.ActiveRevision = 1
-
-				vm, allocErr := s.allocateVMInTx(ctx, tx, vmAllocParams{
-					TenantID:          principal.TenantID,
-					SandboxID:         preTokens[i].id,
-					Purpose:           "sandbox",
-					Generation:        1,
-					ImageDigest:       manifest.Image,
-					Shape:             manifest.Shape,
-					BackingSnapshotID: snap.ID,
-					MemoryDigest:      manifest.Files["ch/memory-ranges"],
-					HostBytes:         perBranchHostBytes,
-				})
-				if allocErr != nil {
-					return allocErr
-				}
-				if err := store.RequireOne(dbgen.New(tx).InsertSandbox(ctx, dbgen.InsertSandboxParams{
-					ID:              preTokens[i].id,
-					TenantID:        principal.TenantID,
-					State:           types.StateProvisioning,
-					VmID:            vm.ID,
-					SnapshotID:      "",
-					ImageDigest:     manifest.Image,
-					Vcpus:           int64(manifest.Shape.VCPUs),
-					MemoryMib:       manifest.Shape.MemoryMiB,
-					DiskMib:         manifest.Shape.DiskMiB,
-					ProvisionSource: "fork",
-					CreationEpoch:   s.epoch,
-					TokenDigest:     preTokens[i].digest,
-					Settings:        store.MarshalDoc(branchSettings),
-					ConfigRevision:  1,
-					Fenced:          0,
-					LastError:       "",
-					CreatedAt:       now.Format(time.RFC3339Nano),
-				})); err != nil {
-					return err
-				}
-				branches = append(branches, forkBranch{
-					sandboxID: preTokens[i].id,
-					token:     preTokens[i].token,
-					vm:        vm,
-					settings:  branchSettings,
-				})
-			}
-			guard.MarkMutated()
-			return nil
-		}); err != nil {
-			return types.ForkDelivery{}, err
-		}
-
-		rollbackBatch := func(cause error) (types.ForkDelivery, error) {
-			s.rollbackForkBranches(branches, cause)
-			return types.ForkDelivery{}, cause
-		}
-
-		if err := s.startForkBranches(ctx, principal.TenantID, branches, source); err != nil {
-			return rollbackBatch(err)
-		}
-		if err := s.commitForkBranches(ctx, branches); err != nil {
-			return rollbackBatch(err)
-		}
-
-		out := types.ForkDelivery{
-			Sandboxes: make([]types.Sandbox, 0, len(branches)),
-			Tokens:    make(map[string]string, len(branches)),
-		}
-		for _, b := range branches {
-			view, err := s.catalog.Get(ctx, principal, b.sandboxID)
-			if err != nil {
-				return rollbackBatch(err)
-			}
-			out.Sandboxes = append(out.Sandboxes, view)
-			out.Tokens[b.sandboxID] = b.token
-		}
-		return out, nil
-	})
+		out.Sandboxes = append(out.Sandboxes, view)
+		out.Tokens[b.sandboxID] = b.token
+	}
+	return out, nil
 }
 
 type forkSource struct {

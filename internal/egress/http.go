@@ -134,22 +134,16 @@ func (b *binding) handleConnect(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (b *binding) serveHTTPRequest(w http.ResponseWriter, r *http.Request) {
-	deny := func(reason string) {
-		_ = b.audit("", safeMethod(r.Method), "deny", reason)
-		writeDenied(w, http.StatusForbidden, "egress: request denied\n")
+func (b *binding) validateHTTPRequest(r *http.Request) (resolvedTarget, string) {
+	if b.ctx.Err() != nil || r.URL == nil || r.URL.User != nil || r.URL.Fragment != "" {
+		return resolvedTarget{}, "request"
 	}
-	if b.ctx.Err() != nil || r.URL == nil || r.URL.User != nil || r.URL.Fragment != "" ||
-		r.Method == http.MethodConnect ||
-		r.Header.Get("Upgrade") != "" ||
-		len(r.Trailer) != 0 ||
-		r.Header.Get("Trailer") != "" {
-		deny("request")
-		return
+	if r.Method == http.MethodConnect || r.Header.Get("Upgrade") != "" ||
+		len(r.Trailer) != 0 || r.Header.Get("Trailer") != "" {
+		return resolvedTarget{}, "request"
 	}
 	if r.URL.Scheme != "http" && r.URL.Scheme != "https" {
-		deny("scheme")
-		return
+		return resolvedTarget{}, "scheme"
 	}
 	defaultPort := "80"
 	if r.URL.Scheme == "https" {
@@ -158,28 +152,36 @@ func (b *binding) serveHTTPRequest(w http.ResponseWriter, r *http.Request) {
 	host, port, err := authority(r.URL.Host, defaultPort)
 	rh, rp, herr := authority(r.Host, defaultPort)
 	if err != nil || herr != nil || rh != host || rp != port {
-		deny("host")
-		return
+		return resolvedTarget{}, "host"
 	}
 	if t, ok := r.Context().Value(tunnelContextKey{}).(tunnel); ok {
 		if r.URL.Scheme != "https" || t.host != host || t.port != port {
-			deny("tunnel_host")
-			return
+			return resolvedTarget{}, "tunnel_host"
 		}
 	} else if r.URL.Scheme != "http" {
-		deny("tls_required")
-		return
+		return resolvedTarget{}, "tls_required"
 	}
 	// Resolve and validate once per request; pin the validated IPs into the
 	// dial context so RoundTrip dials those exact addresses without repeating DNS.
 	ips, err := b.resolveChecked(r.Context(), host)
 	if err != nil {
-		deny("destination")
-		return
+		return resolvedTarget{}, "destination"
 	}
 	// Inspect placeholders before removing proxy/hop-by-hop headers.
 	if err := b.validatePlaceholders(r, host); err != nil {
-		deny("placeholder")
+		return resolvedTarget{}, "placeholder"
+	}
+	return resolvedTarget{
+		host: host,
+		ips:  ips,
+	}, ""
+}
+
+func (b *binding) serveHTTPRequest(w http.ResponseWriter, r *http.Request) {
+	target, denyReason := b.validateHTTPRequest(r)
+	if denyReason != "" {
+		_ = b.audit("", safeMethod(r.Method), "deny", denyReason)
+		writeDenied(w, http.StatusForbidden, "egress: request denied\n")
 		return
 	}
 
@@ -189,31 +191,28 @@ func (b *binding) serveHTTPRequest(w http.ResponseWriter, r *http.Request) {
 		stop()
 		cancel()
 	}()
-	requestCtx = context.WithValue(requestCtx, resolvedIPsContextKey{}, resolvedTarget{
-		host: host,
-		ips:  ips,
-	})
+	requestCtx = context.WithValue(requestCtx, resolvedIPsContextKey{}, target)
 	out := r.Clone(requestCtx)
 	out.RequestURI = ""
 	stripHopHeaders(out.Header)
 	if len(b.secrets) > 0 {
 		out.Header.Set("Accept-Encoding", "identity")
 	}
-	if err := b.inject(out, host); err != nil {
+	if err := b.inject(out, target.host); err != nil {
 		writeDenied(w, http.StatusServiceUnavailable, "egress: audit unavailable\n")
 		return
 	}
 
 	resp, err := b.transport.RoundTrip(out)
 	if err != nil {
-		_ = b.audit(host, safeMethod(out.Method), "deny", "upstream")
+		_ = b.audit(target.host, safeMethod(out.Method), "deny", "upstream")
 		writeDenied(w, http.StatusBadGateway, "egress: upstream unavailable\n")
 		return
 	}
 	defer func() {
 		_ = resp.Body.Close()
 	}()
-	_ = b.audit(host, safeMethod(out.Method), "allow", "")
+	_ = b.audit(target.host, safeMethod(out.Method), "allow", "")
 
 	if resp.StatusCode == http.StatusSwitchingProtocols || resp.Header.Get("Upgrade") != "" {
 		writeDenied(w, http.StatusBadGateway, "egress: upstream unavailable\n")

@@ -58,88 +58,25 @@ func resolveStateDirectory(directory string, initialize bool) (string, error) {
 // directory must be absent or empty; otherwise an existing Silo database is
 // verified by application_id and user_version.
 func Open(directory string, initialize bool) (*State, error) {
-	directory, err := resolveStateDirectory(directory, initialize)
-	if err != nil {
-		if !initialize {
-			return nil, fmt.Errorf("%w: private state directory unavailable: %v", ErrRecovery, err)
-		}
-		return nil, err
-	}
-	if initialize {
-		parent, err := fsutil.OpenDir(filepath.Dir(directory))
-		if err != nil {
-			return nil, err
-		}
-		_ = parent.Close()
-		if err = os.Mkdir(directory, 0o700); err != nil && !os.IsExist(err) {
-			return nil, err
-		}
-	}
-	root, err := fsutil.OpenDir(directory)
-	if err != nil {
-		return nil, fmt.Errorf("%w: private state directory unavailable: %v", ErrRecovery, err)
-	}
-	info, err := root.Stat()
-	_ = root.Close()
+	directory, err := prepareStateDirectory(directory, initialize)
 	if err != nil {
 		return nil, err
 	}
-	if info.Mode().Perm() != 0o700 || info.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) {
-		return nil, fmt.Errorf("%w: state directory must be owned by this writer and mode 0700", ErrRecovery)
+	lock, err := acquireWriterLock(directory, initialize)
+	if err != nil {
+		return nil, err
 	}
 	state := &State{
+		lock:        lock,
 		directory:   directory,
 		credentials: credential.New(directory),
-	}
-	if initialize {
-		entries, err := os.ReadDir(directory)
-		if err != nil {
-			return nil, err
-		}
-		if len(entries) != 0 {
-			return nil, fmt.Errorf("%w: initialization requires an empty private directory", ErrRecovery)
-		}
-	} else {
-		for _, name := range []string{"silo.db", "writer.lock"} {
-			if err = privateStoreFile(filepath.Join(directory, name)); err != nil {
-				return nil, fmt.Errorf("%w: incomplete store: %v", ErrRecovery, err)
-			}
-		}
-	}
-	flags := unix.O_RDWR | unix.O_NOFOLLOW | unix.O_CLOEXEC
-	if initialize {
-		flags |= unix.O_CREAT | unix.O_EXCL
-	}
-	fd, err := unix.Open(filepath.Join(directory, "writer.lock"), flags, 0o600)
-	if err != nil {
-		return nil, err
-	}
-	state.lock = os.NewFile(uintptr(fd), "writer.lock")
-	if err = unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB); err != nil {
-		_ = state.lock.Close()
-		return nil, fmt.Errorf("%w: another writer holds this store", ErrConflict)
 	}
 	fail := func(err error) (*State, error) {
 		return nil, errors.Join(err, state.Close())
 	}
 	path := filepath.Join(directory, "silo.db")
-	if initialize {
-		file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600)
-		if err != nil {
-			return fail(err)
-		}
-		if err = file.Close(); err != nil {
-			return fail(err)
-		}
-	} else {
-		// Verify database identity read-only before opening a writable connection.
-		probe, err := OpenReadOnly(context.Background(), path)
-		if probe != nil {
-			err = errors.Join(err, probe.Close())
-		}
-		if err != nil {
-			return fail(fmt.Errorf("%w: unsupported or foreign database: %v", ErrRecovery, err))
-		}
+	if err := prepareDatabaseFile(path, initialize); err != nil {
+		return fail(err)
 	}
 	database, err := sql.Open("sqlite", storeDSN(path, "rw", false))
 	if err != nil {
@@ -160,6 +97,90 @@ func Open(directory string, initialize bool) (*State, error) {
 		return fail(fmt.Errorf("%w: database identity check failed: %v", ErrRecovery, err))
 	}
 	return state, nil
+}
+
+func prepareStateDirectory(directory string, initialize bool) (string, error) {
+	directory, err := resolveStateDirectory(directory, initialize)
+	if err != nil {
+		if !initialize {
+			return "", fmt.Errorf("%w: private state directory unavailable: %v", ErrRecovery, err)
+		}
+		return "", err
+	}
+	if initialize {
+		parent, err := fsutil.OpenDir(filepath.Dir(directory))
+		if err != nil {
+			return "", err
+		}
+		_ = parent.Close()
+		if err = os.Mkdir(directory, 0o700); err != nil && !os.IsExist(err) {
+			return "", err
+		}
+	}
+	root, err := fsutil.OpenDir(directory)
+	if err != nil {
+		return "", fmt.Errorf("%w: private state directory unavailable: %v", ErrRecovery, err)
+	}
+	info, err := root.Stat()
+	_ = root.Close()
+	if err != nil {
+		return "", err
+	}
+	if info.Mode().Perm() != 0o700 || info.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) {
+		return "", fmt.Errorf("%w: state directory must be owned by this writer and mode 0700", ErrRecovery)
+	}
+	if initialize {
+		entries, err := os.ReadDir(directory)
+		if err != nil {
+			return "", err
+		}
+		if len(entries) != 0 {
+			return "", fmt.Errorf("%w: initialization requires an empty private directory", ErrRecovery)
+		}
+		return directory, nil
+	}
+	for _, name := range []string{"silo.db", "writer.lock"} {
+		if err = privateStoreFile(filepath.Join(directory, name)); err != nil {
+			return "", fmt.Errorf("%w: incomplete store: %v", ErrRecovery, err)
+		}
+	}
+	return directory, nil
+}
+
+func acquireWriterLock(directory string, initialize bool) (*os.File, error) {
+	flags := unix.O_RDWR | unix.O_NOFOLLOW | unix.O_CLOEXEC
+	if initialize {
+		flags |= unix.O_CREAT | unix.O_EXCL
+	}
+	fd, err := unix.Open(filepath.Join(directory, "writer.lock"), flags, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	lock := os.NewFile(uintptr(fd), "writer.lock")
+	if err = unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		_ = lock.Close()
+		return nil, fmt.Errorf("%w: another writer holds this store", ErrConflict)
+	}
+	return lock, nil
+}
+
+func prepareDatabaseFile(path string, initialize bool) error {
+	if initialize {
+		file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600)
+		if err != nil {
+			return err
+		}
+		return file.Close()
+	}
+	// Verify database identity read-only before opening a writable connection.
+	probe, err := OpenReadOnly(context.Background(), path)
+	if probe != nil {
+		err = errors.Join(err, probe.Close())
+	}
+	if err != nil {
+		return fmt.Errorf("%w: unsupported or foreign database: %v", ErrRecovery, err)
+	}
+	return nil
 }
 
 func privateStoreFile(path string) error {

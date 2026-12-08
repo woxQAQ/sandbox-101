@@ -40,6 +40,32 @@ func InternalLaunch(specPath string) error {
 	if s.UID == 0 || s.GID == 0 {
 		return fmt.Errorf("refusing privileged VMM identity")
 	}
+	if err := writeProcessReceipt(s.Resource); err != nil {
+		return err
+	}
+	if err := enterNetNS(s.Resource); err != nil {
+		return err
+	}
+	if err := mountRootSkeleton(s.Root); err != nil {
+		return err
+	}
+	if err := bindLaunchMounts(s); err != nil {
+		return err
+	}
+	if err := pivotLaunchRoot(s.Root); err != nil {
+		return err
+	}
+	if err := dropLaunchPrivileges(s.UID, s.GID); err != nil {
+		return err
+	}
+	return unix.Exec(
+		"/bin/cloud-hypervisor",
+		[]string{"cloud-hypervisor", "--api-socket", "/run/api.sock", "--seccomp", "true"},
+		[]string{"PATH=/bin", "RUST_BACKTRACE=1"},
+	)
+}
+
+func writeProcessReceipt(r hosttypes.Resource) error {
 	// /proc still refers to the host mount here, giving the host PID even though
 	// getpid() is 1 in our new PID namespace.
 	stat, err := os.ReadFile("/proc/self/stat")
@@ -58,18 +84,19 @@ func InternalLaunch(specPath string) error {
 	if err != nil {
 		return err
 	}
-	if err = fsutil.WriteJSON(
-		filepath.Join(s.Resource.RunDir, "process.json"),
+	return fsutil.WriteJSON(
+		filepath.Join(r.RunDir, "process.json"),
 		processReceipt{
-			Instance:  s.Resource.Instance,
+			Instance:  r.Instance,
 			PID:       pid,
 			StartTime: start,
 			BootID:    currentBootID,
 		},
-	); err != nil {
-		return err
-	}
-	ns := hostnet.Names(s.Resource).Namespace
+	)
+}
+
+func enterNetNS(r hosttypes.Resource) error {
+	ns := hostnet.Names(r).Namespace
 	netfd, err := unix.Open("/run/netns/"+ns, unix.O_RDONLY|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return err
@@ -78,14 +105,15 @@ func InternalLaunch(specPath string) error {
 		_ = unix.Close(netfd)
 		return err
 	}
-	if err = unix.Close(netfd); err != nil {
-		return err
-	}
-	if err = unix.Mount("", "/", "", unix.MS_REC|unix.MS_PRIVATE, ""); err != nil {
+	return unix.Close(netfd)
+}
+
+func mountRootSkeleton(root string) error {
+	if err := unix.Mount("", "/", "", unix.MS_REC|unix.MS_PRIVATE, ""); err != nil {
 		return err
 	}
 	// tmpfs prevents access through the mountpoint's old directory entries.
-	if err = unix.Mount("tmpfs", s.Root, "tmpfs", unix.MS_NOSUID|unix.MS_NODEV, "mode=0755,size=16m"); err != nil {
+	if err := unix.Mount("tmpfs", root, "tmpfs", unix.MS_NOSUID|unix.MS_NODEV, "mode=0755,size=16m"); err != nil {
 		return err
 	}
 	for _, d := range []string{
@@ -102,41 +130,43 @@ func InternalLaunch(specPath string) error {
 		"tmp",
 		"bin",
 	} {
-		if err = os.MkdirAll(filepath.Join(s.Root, d), 0o755); err != nil {
+		if err := os.MkdirAll(filepath.Join(root, d), 0o755); err != nil {
 			return err
 		}
 	}
-	if err = os.Chmod(filepath.Join(s.Root, "tmp"), 0o1777); err != nil {
+	return os.Chmod(filepath.Join(root, "tmp"), 0o1777)
+}
+
+func bindMount(root, src, rel string, ro bool) error {
+	dst := filepath.Join(root, rel)
+	st, err := os.Stat(src)
+	if err != nil {
 		return err
 	}
-	bind := func(src, rel string, ro bool) error {
-		dst := filepath.Join(s.Root, rel)
-		st, err := os.Stat(src)
-		if err != nil {
+	if st.IsDir() {
+		if err = os.MkdirAll(dst, 0o755); err != nil {
 			return err
 		}
-		if st.IsDir() {
-			if err = os.MkdirAll(dst, 0o755); err != nil {
-				return err
-			}
-		} else {
-			f, e := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY, 0o600)
-			if e != nil {
-				return e
-			}
-			if e = f.Close(); e != nil {
-				return e
-			}
+	} else {
+		f, e := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY, 0o600)
+		if e != nil {
+			return e
 		}
-		if err = unix.Mount(src, dst, "", unix.MS_BIND, ""); err != nil {
-			return err
+		if e = f.Close(); e != nil {
+			return e
 		}
-		flags := uintptr(unix.MS_BIND | unix.MS_REMOUNT | unix.MS_NOSUID)
-		if ro {
-			flags |= unix.MS_RDONLY
-		}
-		return unix.Mount("", dst, "", flags, "")
 	}
+	if err = unix.Mount(src, dst, "", unix.MS_BIND, ""); err != nil {
+		return err
+	}
+	flags := uintptr(unix.MS_BIND | unix.MS_REMOUNT | unix.MS_NOSUID)
+	if ro {
+		flags |= unix.MS_RDONLY
+	}
+	return unix.Mount("", dst, "", flags, "")
+}
+
+func bindLaunchMounts(s launchSpec) error {
 	for _, item := range []struct {
 		src string
 		dst string
@@ -154,7 +184,7 @@ func InternalLaunch(specPath string) error {
 		{"/dev/zero", "dev/zero", false},
 		{"/dev/urandom", "dev/urandom", false},
 	} {
-		if err = bind(item.src, item.dst, item.ro); err != nil {
+		if err := bindMount(s.Root, item.src, item.dst, item.ro); err != nil {
 			return fmt.Errorf("bind %s: %w", item.dst, err)
 		}
 	}
@@ -163,20 +193,24 @@ func InternalLaunch(specPath string) error {
 		return err
 	}
 	for _, binding := range bindings {
-		if err = bind(binding.HostPath, strings.TrimPrefix(binding.GuestPath, "/"), true); err != nil {
+		if err = bindMount(s.Root, binding.HostPath, strings.TrimPrefix(binding.GuestPath, "/"), true); err != nil {
 			return fmt.Errorf("bind image device %s: %w", binding.Serial, err)
 		}
 	}
 	if s.Resource.RestoreDir != "" {
 		for _, name := range []string{"config.json", "state.json", "memory-ranges"} {
-			if err = bind(filepath.Join(s.Resource.RestoreDir, name), "restore/"+name, true); err != nil {
+			if err = bindMount(s.Root, filepath.Join(s.Resource.RestoreDir, name), "restore/"+name, true); err != nil {
 				return err
 			}
 		}
 	}
-	if err = unix.Mount(
+	return nil
+}
+
+func pivotLaunchRoot(root string) error {
+	if err := unix.Mount(
 		"proc",
-		filepath.Join(s.Root, "proc"),
+		filepath.Join(root, "proc"),
 		"proc",
 		unix.MS_NOSUID|unix.MS_NODEV|unix.MS_NOEXEC,
 		"",
@@ -184,53 +218,47 @@ func InternalLaunch(specPath string) error {
 		return err
 	}
 	// pivot_root removes the old host root from the process's namespace entirely.
-	old := filepath.Join(s.Root, ".oldroot")
-	if err = os.Mkdir(old, 0o700); err != nil {
+	old := filepath.Join(root, ".oldroot")
+	if err := os.Mkdir(old, 0o700); err != nil {
 		return err
 	}
-	if err = unix.Chdir(s.Root); err != nil {
+	if err := unix.Chdir(root); err != nil {
 		return err
 	}
-	if err = unix.PivotRoot(".", ".oldroot"); err != nil {
+	if err := unix.PivotRoot(".", ".oldroot"); err != nil {
 		return err
 	}
-	if err = unix.Chdir("/"); err != nil {
+	if err := unix.Chdir("/"); err != nil {
 		return err
 	}
-	if err = unix.Unmount("/.oldroot", unix.MNT_DETACH); err != nil {
+	if err := unix.Unmount("/.oldroot", unix.MNT_DETACH); err != nil {
 		return err
 	}
-	if err = os.Remove("/.oldroot"); err != nil {
-		return err
-	}
-	if err = unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0); err != nil {
+	return os.Remove("/.oldroot")
+}
+
+func dropLaunchPrivileges(uid, gid uint32) error {
+	if err := unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0); err != nil {
 		return err
 	}
 	for capNum := 0; ; capNum++ {
-		if err = unix.Prctl(unix.PR_CAPBSET_DROP, uintptr(capNum), 0, 0, 0); err != nil {
+		if err := unix.Prctl(unix.PR_CAPBSET_DROP, uintptr(capNum), 0, 0, 0); err != nil {
 			if errors.Is(err, unix.EINVAL) {
 				break
 			}
 			return err
 		}
 	}
-	if err = unix.Setgroups([]int{}); err != nil {
+	if err := unix.Setgroups([]int{}); err != nil {
 		return err
 	}
-	if err = unix.Setresgid(int(s.GID), int(s.GID), int(s.GID)); err != nil {
+	if err := unix.Setresgid(int(gid), int(gid), int(gid)); err != nil {
 		return err
 	}
-	if err = unix.Setresuid(int(s.UID), int(s.UID), int(s.UID)); err != nil {
+	if err := unix.Setresuid(int(uid), int(uid), int(uid)); err != nil {
 		return err
 	}
 	// Go runtime descriptors are CLOEXEC. Explicitly close any accidental inherited
 	// descriptor as well, preserving only stdin/out/err for serial diagnostics.
-	if err = unix.CloseRange(3, ^uint(0), unix.CLOSE_RANGE_CLOEXEC); err != nil {
-		return err
-	}
-	return unix.Exec(
-		"/bin/cloud-hypervisor",
-		[]string{"cloud-hypervisor", "--api-socket", "/run/api.sock", "--seccomp", "true"},
-		[]string{"PATH=/bin", "RUST_BACKTRACE=1"},
-	)
+	return unix.CloseRange(3, ^uint(0), unix.CLOSE_RANGE_CLOEXEC)
 }

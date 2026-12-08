@@ -181,6 +181,96 @@ func (c *CaptureBoundary) Materialize(memoryMiB int64) error {
 	return err
 }
 
+type captureArtifact struct {
+	name string
+	file *os.File
+	size int64
+}
+
+func closeCaptureArtifacts(items []captureArtifact) {
+	for _, item := range items {
+		_ = item.file.Close()
+	}
+}
+
+func openCaptureArtifacts(source *os.File, memoryMiB int64) ([]captureArtifact, error) {
+	names, err := source.Readdirnames(4)
+	if err != nil && err != io.EOF {
+		return nil, err
+	}
+	if len(names) != 3 {
+		return nil, fmt.Errorf("unexpected capture artifact count")
+	}
+	limits := map[string]int64{
+		"config.json":   16 << 20,
+		"state.json":    64 << 20,
+		"memory-ranges": memoryMiB << 20,
+	}
+	remaining := (memoryMiB << 20) + (80 << 20)
+	opened := make([]captureArtifact, 0, len(names))
+	for _, name := range names {
+		limit, ok := limits[name]
+		if !ok {
+			closeCaptureArtifacts(opened)
+			return nil, fmt.Errorf("unexpected capture artifact %q", name)
+		}
+		fd, x := unix.Openat(int(source.Fd()), name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+		if x != nil {
+			closeCaptureArtifacts(opened)
+			return nil, x
+		}
+		in := os.NewFile(uintptr(fd), name)
+		st, x := in.Stat()
+		if x != nil {
+			_ = in.Close()
+			closeCaptureArtifacts(opened)
+			return nil, x
+		}
+		if !st.Mode().IsRegular() || st.Size() < 0 || st.Size() > limit || st.Size() > remaining {
+			_ = in.Close()
+			closeCaptureArtifacts(opened)
+			return nil, fmt.Errorf("nonregular or oversized capture artifact %s", name)
+		}
+		remaining -= st.Size()
+		opened = append(opened, captureArtifact{
+			name: name,
+			file: in,
+			size: st.Size(),
+		})
+	}
+	return opened, nil
+}
+
+func materializeArtifact(dest *os.File, item captureArtifact) (bool, error) {
+	// A replay may replace only our private, unpublished destination entries.
+	if x := unix.Unlinkat(int(dest.Fd()), item.name, 0); x != nil && !errors.Is(x, unix.ENOENT) {
+		return false, x
+	}
+	outfd, x := unix.Openat(
+		int(dest.Fd()),
+		item.name,
+		unix.O_CREAT|unix.O_EXCL|unix.O_RDWR|unix.O_NOFOLLOW|unix.O_CLOEXEC,
+		0o600,
+	)
+	if x != nil {
+		return false, x
+	}
+	out := os.NewFile(uintptr(outfd), item.name)
+	reflinked := true
+	if x = unix.IoctlFileClone(outfd, int(item.file.Fd())); x != nil {
+		reflinked = false
+		x = fsutil.CopySparseFD(out, item.file, item.size)
+	}
+	// Bound even a reflink raced by a writer extending the source inode.
+	if x == nil {
+		x = out.Truncate(item.size)
+	}
+	if x = errors.Join(x, out.Close()); x != nil {
+		return false, x
+	}
+	return reflinked, nil
+}
+
 // MaterializeWithReport behaves like Materialize and additionally reports per-file
 // FICLONE reflink hits so callers can observe silent fallback to sparse copying.
 func (c *CaptureBoundary) MaterializeWithReport(memoryMiB int64) (MaterializeReport, error) {
@@ -212,55 +302,11 @@ func (c *CaptureBoundary) MaterializeWithReport(memoryMiB int64) (MaterializeRep
 	defer func() {
 		_ = source.Close()
 	}()
-	names, err := source.Readdirnames(4)
-	if err != nil && err != io.EOF {
+	opened, err := openCaptureArtifacts(source, memoryMiB)
+	if err != nil {
 		return MaterializeReport{}, err
 	}
-	if len(names) != 3 {
-		return MaterializeReport{}, fmt.Errorf("unexpected capture artifact count")
-	}
-	limits := map[string]int64{
-		"config.json":   16 << 20,
-		"state.json":    64 << 20,
-		"memory-ranges": memoryMiB << 20,
-	}
-	remaining := (memoryMiB << 20) + (80 << 20)
-	type openedArtifact struct {
-		name string
-		file *os.File
-		size int64
-	}
-	opened := make([]openedArtifact, 0, len(names))
-	defer func() {
-		for _, item := range opened {
-			_ = item.file.Close()
-		}
-	}()
-	for _, name := range names {
-		limit, ok := limits[name]
-		if !ok {
-			return MaterializeReport{}, fmt.Errorf("unexpected capture artifact %q", name)
-		}
-		fd, x := unix.Openat(int(source.Fd()), name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
-		if x != nil {
-			return MaterializeReport{}, x
-		}
-		in := os.NewFile(uintptr(fd), name)
-		st, x := in.Stat()
-		if x == nil && (!st.Mode().IsRegular() || st.Size() < 0 || st.Size() > limit || st.Size() > remaining) {
-			x = fmt.Errorf("nonregular or oversized capture artifact %s", name)
-		}
-		if x != nil {
-			_ = in.Close()
-			return MaterializeReport{}, x
-		}
-		remaining -= st.Size()
-		opened = append(opened, openedArtifact{
-			name: name,
-			file: in,
-			size: st.Size(),
-		})
-	}
+	defer closeCaptureArtifacts(opened)
 	dest, err := captureChild(stage, "ch", 0o700)
 	if err != nil {
 		return MaterializeReport{}, err
@@ -272,30 +318,8 @@ func (c *CaptureBoundary) MaterializeWithReport(memoryMiB int64) (MaterializeRep
 		Reflinked: make(map[string]bool, len(opened)),
 	}
 	for _, item := range opened {
-		// A replay may replace only our private, unpublished destination entries.
-		if x := unix.Unlinkat(int(dest.Fd()), item.name, 0); x != nil && !errors.Is(x, unix.ENOENT) {
-			return MaterializeReport{}, x
-		}
-		outfd, x := unix.Openat(
-			int(dest.Fd()),
-			item.name,
-			unix.O_CREAT|unix.O_EXCL|unix.O_RDWR|unix.O_NOFOLLOW|unix.O_CLOEXEC,
-			0o600,
-		)
+		reflinked, x := materializeArtifact(dest, item)
 		if x != nil {
-			return MaterializeReport{}, x
-		}
-		out := os.NewFile(uintptr(outfd), item.name)
-		reflinked := true
-		if x = unix.IoctlFileClone(outfd, int(item.file.Fd())); x != nil {
-			reflinked = false
-			x = fsutil.CopySparseFD(out, item.file, item.size)
-		}
-		// Bound even a reflink raced by a writer extending the source inode.
-		if x == nil {
-			x = out.Truncate(item.size)
-		}
-		if x = errors.Join(x, out.Close()); x != nil {
 			return MaterializeReport{}, x
 		}
 		report.Reflinked[item.name] = reflinked

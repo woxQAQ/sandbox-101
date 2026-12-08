@@ -41,7 +41,7 @@ func output(value any) error {
 	return json.NewEncoder(os.Stdout).Encode(value)
 }
 
-func run(args []string) (result error) {
+func run(args []string) error {
 	if len(args) == 2 && args[0] == "--internal-launch" {
 		return ch.InternalLaunch(args[1])
 	}
@@ -63,6 +63,13 @@ func run(args []string) (result error) {
 	gin.SetMode(gin.ReleaseMode)
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
+	if cfg.Mode != "serve" {
+		return runOfflineMode(ctx, cfg)
+	}
+	return runServe(ctx, cfg)
+}
+
+func runOfflineMode(ctx context.Context, cfg Daemon) error {
 	switch cfg.Mode {
 	case "backup":
 		if cfg.Backup == "" {
@@ -115,27 +122,67 @@ func run(args []string) (result error) {
 			"intermediate_not_after": notAfter.UTC().Format(time.RFC3339),
 		})
 	case "rotate-preview-key":
-		result, err := application.RotatePreviewKeys(cfg.StateDir)
+		rotated, err := application.RotatePreviewKeys(cfg.StateDir)
 		if err != nil {
 			return err
 		}
 		return output(map[string]any{
 			"rotated":               true,
-			"rotated_at":            result.RotatedAt.UTC().Format(time.RFC3339),
-			"previous_key_retained": result.PreviousKeyRetained,
+			"rotated_at":            rotated.RotatedAt.UTC().Format(time.RFC3339),
+			"previous_key_retained": rotated.PreviousKeyRetained,
 		})
+	default:
+		return fmt.Errorf("unsupported --mode %s", cfg.Mode)
 	}
-	if cfg.AdminTokenFile == "" {
-		return fmt.Errorf("--root-token-file required")
-	}
-	rawToken, err := os.ReadFile(cfg.AdminTokenFile)
+}
+
+func runServe(ctx context.Context, cfg Daemon) (result error) {
+	token, err := loadAdminToken(cfg.AdminTokenFile)
 	if err != nil {
-		return fmt.Errorf("read administrator token: %w", err)
+		return err
+	}
+	if err := resolveHostLimits(&cfg); err != nil {
+		return err
+	}
+	backend := ch.NewCloudHypervisor(ch.CloudHypervisorOptions{
+		Binary:       cfg.CloudHypervisor,
+		BuildReceipt: cfg.BuildReceipt,
+		CgroupRoot:   cfg.CgroupRoot,
+		UID:          uint32(cfg.VMMUID),
+		GID:          uint32(cfg.VMMGID),
+		IOMax:        cfg.IOMax,
+	})
+	defer func() {
+		_ = backend.Close()
+	}()
+	service, err := application.Open(buildAppOptions(ctx, cfg, backend, token))
+	if err != nil {
+		return err
+	}
+	defer func() {
+		closeCtx, stop := context.WithTimeout(context.Background(), 30*time.Second)
+		defer stop()
+		result = errors.Join(result, service.Close(closeCtx))
+	}()
+	return serve(ctx, cfg, service)
+}
+
+func loadAdminToken(path string) (string, error) {
+	if path == "" {
+		return "", fmt.Errorf("--root-token-file required")
+	}
+	rawToken, err := os.ReadFile(path)
+	if err != nil {
+		return "", fmt.Errorf("read administrator token: %w", err)
 	}
 	token := strings.TrimSpace(string(rawToken))
 	if len(token) < 32 {
-		return fmt.Errorf("administrator token must contain at least 32 characters")
+		return "", fmt.Errorf("administrator token must contain at least 32 characters")
 	}
+	return token, nil
+}
+
+func resolveHostLimits(cfg *Daemon) error {
 	if cfg.MaxMemoryMiB == 0 {
 		var memory unix.Sysinfo_t
 		if err := unix.Sysinfo(&memory); err != nil {
@@ -150,18 +197,11 @@ func run(args []string) (result error) {
 	if cfg.MaxVCPUs == 0 {
 		cfg.MaxVCPUs = runtime.NumCPU()
 	}
-	backend := ch.NewCloudHypervisor(ch.CloudHypervisorOptions{
-		Binary:       cfg.CloudHypervisor,
-		BuildReceipt: cfg.BuildReceipt,
-		CgroupRoot:   cfg.CgroupRoot,
-		UID:          uint32(cfg.VMMUID),
-		GID:          uint32(cfg.VMMGID),
-		IOMax:        cfg.IOMax,
-	})
-	defer func() {
-		_ = backend.Close()
-	}()
-	service, err := application.Open(application.Options{
+	return nil
+}
+
+func buildAppOptions(ctx context.Context, cfg Daemon, backend *ch.CloudHypervisor, token string) application.Options {
+	return application.Options{
 		Context:          ctx,
 		StateDir:         cfg.StateDir,
 		Initialize:       cfg.Init,
@@ -201,16 +241,7 @@ func run(args []string) (result error) {
 			}
 			return manager, string(manager.CACertPEM()), nil
 		},
-	})
-	if err != nil {
-		return err
 	}
-	defer func() {
-		closeCtx, stop := context.WithTimeout(context.Background(), 30*time.Second)
-		defer stop()
-		result = errors.Join(result, service.Close(closeCtx))
-	}()
-	return serve(ctx, cfg, service)
 }
 
 func serve(ctx context.Context, cfg Daemon, service *application.App) error {
@@ -228,38 +259,8 @@ func serve(ctx context.Context, cfg Daemon, service *application.App) error {
 	defer func() {
 		_ = business.Close()
 	}()
-	httpServer := &http.Server{
-		Handler: api.New(api.Services{
-			Authentication: service.Authentication,
-			Catalog:        service.Catalog,
-			Sandbox:        service.Sandbox,
-			Tenants:        service.Tenants,
-			Dataplane:      service.Dataplane,
-			Node:           service.Node,
-			Credentials:    service.Credentials,
-		}),
-		ReadHeaderTimeout: 5 * time.Second,
-		IdleTimeout:       90 * time.Second,
-		MaxHeaderBytes:    32 << 10,
-		BaseContext: func(net.Listener) context.Context {
-			return ctx
-		},
-	}
-	localServer := &http.Server{
-		Handler: api.NewManagement(api.ManagementServices{
-			Node:    service.Node,
-			Images:  service.Images,
-			GC:      service.GC,
-			Sandbox: service.Sandbox,
-		}),
-		ReadHeaderTimeout: 5 * time.Second,
-		IdleTimeout:       90 * time.Second,
-		MaxHeaderBytes:    32 << 10,
-		ConnContext:       api.LocalPeerContext,
-		BaseContext: func(net.Listener) context.Context {
-			return ctx
-		},
-	}
+	httpServer := newBusinessServer(ctx, service)
+	localServer := newManagementServer(ctx, service)
 	done := make(chan error, 2)
 	go func() {
 		if cfg.TLSCert != "" {
@@ -285,6 +286,52 @@ func serve(ctx context.Context, cfg Daemon, service *application.App) error {
 	}
 	service.AdmissionGate.Drain()
 	stopWork()
+	httpErr, localErr := shutdownServers(httpServer, localServer, workDone)
+	if errors.Is(serveErr, http.ErrServerClosed) {
+		serveErr = nil
+	}
+	return errors.Join(serveErr, httpErr, localErr)
+}
+
+func newBusinessServer(ctx context.Context, service *application.App) *http.Server {
+	return &http.Server{
+		Handler: api.New(api.Services{
+			Authentication: service.Authentication,
+			Catalog:        service.Catalog,
+			Sandbox:        service.Sandbox,
+			Tenants:        service.Tenants,
+			Dataplane:      service.Dataplane,
+			Node:           service.Node,
+			Credentials:    service.Credentials,
+		}),
+		ReadHeaderTimeout: 5 * time.Second,
+		IdleTimeout:       90 * time.Second,
+		MaxHeaderBytes:    32 << 10,
+		BaseContext: func(net.Listener) context.Context {
+			return ctx
+		},
+	}
+}
+
+func newManagementServer(ctx context.Context, service *application.App) *http.Server {
+	return &http.Server{
+		Handler: api.NewManagement(api.ManagementServices{
+			Node:    service.Node,
+			Images:  service.Images,
+			GC:      service.GC,
+			Sandbox: service.Sandbox,
+		}),
+		ReadHeaderTimeout: 5 * time.Second,
+		IdleTimeout:       90 * time.Second,
+		MaxHeaderBytes:    32 << 10,
+		ConnContext:       api.LocalPeerContext,
+		BaseContext: func(net.Listener) context.Context {
+			return ctx
+		},
+	}
+}
+
+func shutdownServers(httpServer, localServer *http.Server, workDone <-chan struct{}) (error, error) {
 	shutdownCtx, stop := context.WithTimeout(context.Background(), 5*time.Second)
 	defer stop()
 	httpErr := httpServer.Shutdown(shutdownCtx)
@@ -299,10 +346,7 @@ func serve(ctx context.Context, cfg Daemon, service *application.App) error {
 	case <-workDone:
 	case <-shutdownCtx.Done():
 	}
-	if errors.Is(serveErr, http.ErrServerClosed) {
-		serveErr = nil
-	}
-	return errors.Join(serveErr, httpErr, localErr)
+	return httpErr, localErr
 }
 
 func maintain(ctx context.Context, cfg Daemon, service *application.App) {

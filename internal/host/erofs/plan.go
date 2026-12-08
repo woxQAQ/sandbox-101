@@ -67,42 +67,9 @@ func ReadImageImportPlan(ctx context.Context, state string, options ImageImportO
 	if err != nil {
 		return plan, err
 	}
-	source := options.Layout
-	manifestPath, err := Blob(source, options.Digest)
+	manifest, config, err := readImportManifestAndConfig(options.Layout, options.Digest)
 	if err != nil {
 		return plan, err
-	}
-	info, err := os.Stat(manifestPath)
-	if err != nil {
-		return plan, err
-	}
-	if info.Size() > 16<<20 {
-		return plan, errors.New("OCI manifest exceeds metadata bound")
-	}
-	var manifest specs.Manifest
-	if err = ReadBlobJSON(manifestPath, options.Digest, &manifest); err != nil {
-		return plan, err
-	}
-	if manifest.SchemaVersion != 2 || len(manifest.Layers) == 0 || len(manifest.Layers) > MaxImageDataDevices {
-		return plan, fmt.Errorf("OCI image requires 1..%d layers", MaxImageDataDevices)
-	}
-	configPath, err := Blob(source, manifest.Config.Digest.String())
-	if err != nil {
-		return plan, err
-	}
-	info, err = os.Stat(configPath)
-	if err != nil {
-		return plan, err
-	}
-	if manifest.Config.Size < 0 || info.Size() != manifest.Config.Size || info.Size() > 16<<20 {
-		return plan, errors.New("OCI config descriptor size mismatch or metadata bound")
-	}
-	var config specs.Image
-	if err = ReadBlobJSON(configPath, manifest.Config.Digest.String(), &config); err != nil {
-		return plan, err
-	}
-	if config.OS != "linux" || config.Architecture != runtime.GOARCH || config.RootFS.Type != "layers" || len(config.RootFS.DiffIDs) != len(manifest.Layers) {
-		return plan, errors.New("OCI platform/rootfs mismatch")
 	}
 	tools, err := ImageTools(ctx)
 	if err != nil {
@@ -123,21 +90,71 @@ func ReadImageImportPlan(ctx context.Context, state string, options ImageImportO
 		Tools:        tools,
 		Builder:      builder,
 	}
+	layers, err := planImportLayers(state, plan, manifest, config)
+	if err != nil {
+		return plan, err
+	}
+	plan.Layers = layers
+	return plan, ctx.Err()
+}
+
+func readImportManifestAndConfig(source, digest string) (specs.Manifest, specs.Image, error) {
+	var manifest specs.Manifest
+	var config specs.Image
+	manifestPath, err := Blob(source, digest)
+	if err != nil {
+		return manifest, config, err
+	}
+	info, err := os.Stat(manifestPath)
+	if err != nil {
+		return manifest, config, err
+	}
+	if info.Size() > 16<<20 {
+		return manifest, config, errors.New("OCI manifest exceeds metadata bound")
+	}
+	if err = ReadBlobJSON(manifestPath, digest, &manifest); err != nil {
+		return manifest, config, err
+	}
+	if manifest.SchemaVersion != 2 || len(manifest.Layers) == 0 || len(manifest.Layers) > MaxImageDataDevices {
+		return manifest, config, fmt.Errorf("OCI image requires 1..%d layers", MaxImageDataDevices)
+	}
+	configPath, err := Blob(source, manifest.Config.Digest.String())
+	if err != nil {
+		return manifest, config, err
+	}
+	info, err = os.Stat(configPath)
+	if err != nil {
+		return manifest, config, err
+	}
+	if manifest.Config.Size < 0 || info.Size() != manifest.Config.Size || info.Size() > 16<<20 {
+		return manifest, config, errors.New("OCI config descriptor size mismatch or metadata bound")
+	}
+	if err = ReadBlobJSON(configPath, manifest.Config.Digest.String(), &config); err != nil {
+		return manifest, config, err
+	}
+	if config.OS != "linux" || config.Architecture != runtime.GOARCH || config.RootFS.Type != "layers" || len(config.RootFS.DiffIDs) != len(manifest.Layers) {
+		return manifest, config, errors.New("OCI platform/rootfs mismatch")
+	}
+	return manifest, config, nil
+}
+
+func planImportLayers(state string, plan ImageImportPlan, manifest specs.Manifest, config specs.Image) ([]ImageImportLayer, error) {
+	var layers []ImageImportLayer
 	var compressed int64
 	for index, layer := range manifest.Layers {
 		if layer.Size < 0 || !supportedLayerMedia(layer.MediaType) {
-			return plan, errors.New("unsupported OCI layer media or size")
+			return nil, errors.New("unsupported OCI layer media or size")
 		}
-		if layer.Size > options.MaxBytes*2-compressed {
-			return plan, errors.New("OCI compressed staging bound exceeded")
+		if layer.Size > plan.Options.MaxBytes*2-compressed {
+			return nil, errors.New("OCI compressed staging bound exceeded")
 		}
 		compressed += layer.Size
 		diff := config.RootFS.DiffIDs[index].String()
-		if _, err = SHAName(layer.Digest.String()); err != nil {
-			return plan, err
+		if _, err := SHAName(layer.Digest.String()); err != nil {
+			return nil, err
 		}
-		if _, err = SHAName(diff); err != nil {
-			return plan, err
+		if _, err := SHAName(diff); err != nil {
+			return nil, err
 		}
 		entry := ImageImportLayer{
 			Digest:    layer.Digest.String(),
@@ -145,17 +162,17 @@ func ReadImageImportPlan(ctx context.Context, state string, options ImageImportO
 			MediaType: layer.MediaType,
 			Size:      layer.Size,
 		}
-		if options.Materialization == LayeredEROFSLayout {
-			cache, err := loadLayerCache(state, builder, diff)
+		if plan.Options.Materialization == LayeredEROFSLayout {
+			cache, err := loadLayerCache(state, plan.Builder, diff)
 			if err == nil {
 				entry.Cached = &cache
 			} else if !os.IsNotExist(err) {
-				return plan, err
+				return nil, err
 			}
 		}
-		plan.Layers = append(plan.Layers, entry)
+		layers = append(layers, entry)
 	}
-	return plan, ctx.Err()
+	return layers, nil
 }
 
 type (

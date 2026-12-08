@@ -276,10 +276,23 @@ func (m *Manager) Bind(ctx context.Context, target BindingTarget, policy types.P
 		cancel:    cancel,
 		conns:     make(map[*trackedConn]struct{}),
 	}
-	switch p.mode {
+	if err := b.activate(ctx, policy); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		_ = b.close()
+		return err
+	}
+	m.bindings[sandboxID] = b
+	return nil
+}
+
+func (b *binding) activate(ctx context.Context, policy types.Policy) error {
+	switch b.policy.mode {
 	case "proxy":
+		vsockPath := b.info.VSockPath
 		if !filepath.IsAbs(vsockPath) || filepath.Clean(vsockPath) != vsockPath {
-			cancel()
+			b.cancel()
 			return errors.New("egress: absolute clean vsock path required")
 		}
 		b.info.HTTPPath, b.info.SOCKSPath = vsockPath+"_2049", vsockPath+"_2050"
@@ -294,7 +307,8 @@ func (m *Manager) Bind(ctx context.Context, target BindingTarget, policy types.P
 		b.startHTTP()
 		b.startSOCKS()
 	case "direct":
-		b.cleanup, err = m.opts.BindVerifiedDirect(ctx, b.info, copyPolicy(policy))
+		var err error
+		b.cleanup, err = b.manager.opts.BindVerifiedDirect(ctx, b.info, copyPolicy(policy))
 		if err != nil {
 			_ = b.close()
 			return errors.New("egress: direct policy binding failed")
@@ -304,11 +318,6 @@ func (m *Manager) Bind(ctx context.Context, target BindingTarget, policy types.P
 			return errors.New("egress: direct policy binding requires teardown")
 		}
 	}
-	if err := ctx.Err(); err != nil {
-		_ = b.close()
-		return err
-	}
-	m.bindings[sandboxID] = b
 	return nil
 }
 

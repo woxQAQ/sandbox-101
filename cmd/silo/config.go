@@ -54,6 +54,29 @@ type Daemon struct {
 }
 
 func parseConfig(args []string) (Daemon, error) {
+	flags, warmTargets := newDaemonFlagSet()
+	var result Daemon
+	if err := flags.ParseAll(args, func(flag *pflag.Flag, value string) error {
+		if flag.Name == "warm-targets" && value == "" {
+			*warmTargets = nil
+		}
+		return flags.Set(flag.Name, value)
+	}); err != nil {
+		return result, err
+	}
+	if flags.NArg() != 0 {
+		return result, fmt.Errorf("unexpected positional arguments")
+	}
+	if err := loader.Load(flags, "SILO", &result, decodeWarmTargets); err != nil {
+		return result, err
+	}
+	if err := validateConfig(result); err != nil {
+		return result, err
+	}
+	return result, nil
+}
+
+func newDaemonFlagSet() (*pflag.FlagSet, *[]string) {
 	flags := pflag.NewFlagSet("silo", pflag.ContinueOnError)
 	flags.SetInterspersed(false)
 	// Bind repeated --warm-target flags to the same list as the file and environment.
@@ -97,43 +120,43 @@ func parseConfig(args []string) (Daemon, error) {
 	flags.Int64("audit-max-bytes", 0, "egress audit segment rotation bound in bytes (0 selects 16 MiB)")
 	flags.Int("audit-max-archives", 0, "maximum rotated egress audit archives retained on disk (0 selects 16)")
 	flags.Duration("audit-max-age", 0, "optional maximum age for rotated egress audit archives (0 disables age-based pruning)")
-	var result Daemon
-	if err := flags.ParseAll(args, func(flag *pflag.Flag, value string) error {
-		if flag.Name == "warm-targets" && value == "" {
-			*warmTargets = nil
-		}
-		return flags.Set(flag.Name, value)
-	}); err != nil {
-		return result, err
-	}
-	if flags.NArg() != 0 {
-		return result, fmt.Errorf("unexpected positional arguments")
-	}
-	if err := loader.Load(flags, "SILO", &result, decodeWarmTargets); err != nil {
-		return result, err
-	}
+	return flags, warmTargets
+}
+
+func validateConfig(result Daemon) error {
 	switch result.Mode {
 	case "serve", "backup", "restore-backup", "doctor", "export-egress-ca", "rotate-egress-ca", "rotate-preview-key":
 	default:
-		return result, fmt.Errorf("unsupported --mode %s", result.Mode)
+		return fmt.Errorf("unsupported --mode %s", result.Mode)
 	}
-	if result.MaxMemoryMiB < 0 || result.MaxVCPUs < 0 || result.StorageMarginBytes < 0 || result.MaxTTL < time.Second || result.PausedTTL < time.Second || result.MaxWarm < 1 || result.MaintenanceInterval <= 0 || result.GCInterval < 0 || result.GCBatch < 1 || result.GCBatch > 1024 {
-		return result, fmt.Errorf("invalid resource or maintenance bounds")
+	if !validResourceBounds(result) || !validMaintenanceBounds(result) {
+		return fmt.Errorf("invalid resource or maintenance bounds")
 	}
 	if result.AuditMaxBytes < 0 || result.AuditMaxArchives < 0 || result.AuditMaxAge < 0 {
-		return result, fmt.Errorf("invalid audit retention bounds")
+		return fmt.Errorf("invalid audit retention bounds")
 	}
 	if result.VMMUID == 0 || result.VMMGID == 0 || uint64(result.VMMUID) > 1<<32-1 || uint64(result.VMMGID) > 1<<32-1 {
-		return result, fmt.Errorf("VMM UID/GID must be nonzero 32-bit IDs")
+		return fmt.Errorf("VMM UID/GID must be nonzero 32-bit IDs")
 	}
 	if (result.TLSCert == "") != (result.TLSKey == "") {
-		return result, fmt.Errorf("TLS certificate and key must be provided together")
+		return fmt.Errorf("TLS certificate and key must be provided together")
 	}
 	hasEgressPKI := result.EgressRootCA != "" || result.EgressIntermediateCert != "" || result.EgressIntermediateKey != ""
 	if hasEgressPKI && (result.EgressRootCA == "" || result.EgressIntermediateCert == "" || result.EgressIntermediateKey == "") {
-		return result, fmt.Errorf("egress-root-ca, egress-intermediate-cert, and egress-intermediate-key must be provided together")
+		return fmt.Errorf("egress-root-ca, egress-intermediate-cert, and egress-intermediate-key must be provided together")
 	}
-	return result, nil
+	return nil
+}
+
+func validResourceBounds(cfg Daemon) bool {
+	if cfg.MaxMemoryMiB < 0 || cfg.MaxVCPUs < 0 || cfg.StorageMarginBytes < 0 {
+		return false
+	}
+	return cfg.MaxTTL >= time.Second && cfg.PausedTTL >= time.Second && cfg.MaxWarm >= 1
+}
+
+func validMaintenanceBounds(cfg Daemon) bool {
+	return cfg.MaintenanceInterval > 0 && cfg.GCInterval >= 0 && cfg.GCBatch >= 1 && cfg.GCBatch <= 1024
 }
 
 // The environment supplies one comma-separated string, repeated flags supply

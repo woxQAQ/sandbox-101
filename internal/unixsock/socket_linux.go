@@ -100,51 +100,11 @@ func ListenOwned(ctx context.Context, path string, opts OwnedOptions) (*OwnedLis
 		return nil, fmt.Errorf("unix socket path must be absolute and clean")
 	}
 	if opts.RequirePrivateParent {
-		parent := filepath.Dir(path)
-		if err := os.MkdirAll(parent, 0o700); err != nil {
+		if err := ensurePrivateParent(filepath.Dir(path)); err != nil {
 			return nil, err
-		}
-		directory, err := os.Lstat(parent)
-		if err != nil {
-			return nil, err
-		}
-		owner, ok := directory.Sys().(*syscall.Stat_t)
-		if !ok || !directory.IsDir() || directory.Mode()&os.ModeSymlink != 0 || directory.Mode().Perm()&0o022 != 0 || owner.Uid != uint32(os.Geteuid()) {
-			return nil, fmt.Errorf("socket parent directory is not privately controlled")
 		}
 	}
-	if previous, err := os.Lstat(path); err == nil {
-		if previous.Mode()&os.ModeSocket == 0 || opts.RecoverStale == nil || !opts.RecoverStale(path, previous) {
-			return nil, fmt.Errorf("unix socket path already exists or has unknown owner")
-		}
-		timeout := opts.ProbeTimeout
-		if timeout <= 0 {
-			timeout = 250 * time.Millisecond
-		}
-		probeCtx, cancel := context.WithTimeout(ctx, timeout)
-		conn, dialErr := Dial(probeCtx, path)
-		cancel()
-		if conn != nil {
-			_ = conn.Close()
-		}
-		if dialErr == nil {
-			return nil, fmt.Errorf("unix socket already serves requests")
-		}
-		if !errors.Is(dialErr, syscall.ECONNREFUSED) && !errors.Is(dialErr, os.ErrNotExist) {
-			return nil, dialErr
-		}
-		current, err := os.Lstat(path)
-		if err == nil {
-			if !os.SameFile(previous, current) {
-				return nil, fmt.Errorf("unix socket identity changed")
-			}
-			if err = os.Remove(path); err != nil {
-				return nil, err
-			}
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return nil, err
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
+	if err := recoverStaleSocket(ctx, path, opts); err != nil {
 		return nil, err
 	}
 	socket, err := Listen(path)
@@ -161,37 +121,98 @@ func ListenOwned(ctx context.Context, path string, opts OwnedOptions) (*OwnedLis
 		path:         path,
 		identity:     identity,
 	}
-	fd, err := unix.Open(path, unix.O_PATH|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
-	if err != nil {
+	if err := hardenOwnedSocket(owned, opts); err != nil {
 		_ = owned.Close()
 		return nil, err
+	}
+	return owned, nil
+}
+
+func ensurePrivateParent(parent string) error {
+	if err := os.MkdirAll(parent, 0o700); err != nil {
+		return err
+	}
+	directory, err := os.Lstat(parent)
+	if err != nil {
+		return err
+	}
+	owner, ok := directory.Sys().(*syscall.Stat_t)
+	if !ok || !directory.IsDir() || directory.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("socket parent directory is not privately controlled")
+	}
+	if directory.Mode().Perm()&0o022 != 0 || owner.Uid != uint32(os.Geteuid()) {
+		return fmt.Errorf("socket parent directory is not privately controlled")
+	}
+	return nil
+}
+
+func recoverStaleSocket(ctx context.Context, path string, opts OwnedOptions) error {
+	previous, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if previous.Mode()&os.ModeSocket == 0 || opts.RecoverStale == nil || !opts.RecoverStale(path, previous) {
+		return fmt.Errorf("unix socket path already exists or has unknown owner")
+	}
+	timeout := opts.ProbeTimeout
+	if timeout <= 0 {
+		timeout = 250 * time.Millisecond
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, timeout)
+	conn, dialErr := Dial(probeCtx, path)
+	cancel()
+	if conn != nil {
+		_ = conn.Close()
+	}
+	if dialErr == nil {
+		return fmt.Errorf("unix socket already serves requests")
+	}
+	if !errors.Is(dialErr, syscall.ECONNREFUSED) && !errors.Is(dialErr, os.ErrNotExist) {
+		return dialErr
+	}
+	current, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(previous, current) {
+		return fmt.Errorf("unix socket identity changed")
+	}
+	return os.Remove(path)
+}
+
+func hardenOwnedSocket(owned *OwnedListener, opts OwnedOptions) error {
+	fd, err := unix.Open(owned.path, unix.O_PATH|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return err
 	}
 	anchorFile := os.NewFile(uintptr(fd), "owned-socket")
 	defer func() {
 		_ = anchorFile.Close()
 	}()
 	current, err := anchorFile.Stat()
-	if err != nil || current.Mode()&os.ModeSocket == 0 || !os.SameFile(identity, current) {
-		_ = owned.Close()
-		return nil, fmt.Errorf("unix socket identity changed after bind")
+	if err != nil || current.Mode()&os.ModeSocket == 0 || !os.SameFile(owned.identity, current) {
+		return fmt.Errorf("unix socket identity changed after bind")
 	}
 	// proc's descriptor link targets this exact inode even if the directory entry
 	// changes. O_NOFOLLOW above prevents chmod of a replacement symlink target.
 	if err = os.Chmod("/proc/self/fd/"+strconv.Itoa(fd), 0o600); err != nil {
-		_ = owned.Close()
-		return nil, err
+		return err
 	}
 	if opts.Prepare != nil {
-		if err = opts.Prepare(path, current); err != nil {
-			_ = owned.Close()
-			return nil, err
+		if err = opts.Prepare(owned.path, current); err != nil {
+			return err
 		}
 	}
-	if final, err := os.Lstat(path); err != nil || !os.SameFile(identity, final) {
-		_ = owned.Close()
-		return nil, fmt.Errorf("unix socket identity changed during setup")
+	if final, err := os.Lstat(owned.path); err != nil || !os.SameFile(owned.identity, final) {
+		return fmt.Errorf("unix socket identity changed during setup")
 	}
-	return owned, nil
+	return nil
 }
 
 // ListenPrivate opens a private mode-0600 Unix listener owned by the current euid

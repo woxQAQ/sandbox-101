@@ -118,6 +118,22 @@ type App struct {
 	AdmissionGate  *syncutil.AdmissionGate
 }
 
+type appLocks struct {
+	lifecycle *syncutil.KeyedLocks[string]
+	config    *syncutil.KeyedLocks[string]
+	vm        *syncutil.KeyedLocks[string]
+	idem      *syncutil.ScopedLocks
+}
+
+func newAppLocks() appLocks {
+	return appLocks{
+		lifecycle: new(syncutil.KeyedLocks[string]),
+		config:    new(syncutil.KeyedLocks[string]),
+		vm:        new(syncutil.KeyedLocks[string]),
+		idem:      new(syncutil.ScopedLocks),
+	}
+}
+
 // Open opens the store at opts.StateDir, wires all domain services, and runs
 // single-pass startup reconciliation before returning. The caller must close
 // the returned App to drain connections and release the store writer lock.
@@ -129,24 +145,38 @@ func Open(opts Options) (*App, error) {
 	if err != nil {
 		return nil, err
 	}
+	app := newBaseApp(opts, state)
+	if err := initAuditAndEgress(app); err != nil {
+		return nil, closeOnInitError(app, err)
+	}
+	locks := newAppLocks()
+	app.Sandbox = newSandboxService(app, locks)
+	app.Catalog = app.Sandbox.Catalog()
+	app.GC = gc.NewCollector(state, gc.CollectorDependencies{
+		AdmissionGate: app.AdmissionGate,
+		Lifetime:      app.Lifetime,
+		Sandbox:       app.Sandbox,
+		Images:        app.Images,
+	}, gc.CollectorOptions{
+		CredentialGracePeriod: opts.CredentialGracePeriod,
+	})
+	if err := initDataplane(app, locks); err != nil {
+		return nil, closeOnInitError(app, err)
+	}
+	app.Reconcile = newReconciler(app)
+	if err := app.Reconcile.Startup(app.Lifetime.Context()); err != nil {
+		return nil, closeOnInitError(app, err)
+	}
+	return app, nil
+}
 
+func newBaseApp(opts Options, state *store.State) *App {
 	lifetime := syncutil.NewLifetime(opts.Context)
 	admissionGate := syncutil.NewAdmissionGate(lifetime)
-	lifecycleLocks := new(syncutil.KeyedLocks[string])
-	configLocks := new(syncutil.KeyedLocks[string])
-	vmLocks := new(syncutil.KeyedLocks[string])
-	idemLocks := new(syncutil.ScopedLocks)
-
 	handle := state.Handle()
 	db := state.Database()
-	epoch := newDaemonEpoch()
-
-	activations := sandbox.NewActivations(opts.Backend, opts.Egress)
-	connections := dataplane.NewConnections(lifetime)
-	authentication := auth.NewAuthenticator(opts.AdminToken, tenant.NewRepository(db), sandbox.NewCapabilityLookup(db))
-
-	app := &App{
-		Authentication: authentication,
+	return &App{
+		Authentication: auth.NewAuthenticator(opts.AdminToken, tenant.NewRepository(db), sandbox.NewCapabilityLookup(db)),
 		Tenants: tenant.NewService(db, tenant.Dependencies{
 			AdmissionGate: admissionGate,
 		}),
@@ -161,63 +191,70 @@ func Open(opts Options) (*App, error) {
 			SafetyBytes: opts.SafetyBytes,
 		}),
 		Credentials: sandbox.NewCredentials(handle.Credentials, admissionGate, lifetime, sandbox.DefaultMaxTenantCredentialVersions),
-		Activations: activations,
-		Connections: connections,
+		Activations: sandbox.NewActivations(opts.Backend, opts.Egress),
+		Connections: dataplane.NewConnections(lifetime),
 		Node: &NodeControl{
 			admission: admissionGate,
 			db:        db,
 		},
-		Epoch:         epoch,
+		Epoch:         newDaemonEpoch(),
 		Options:       opts,
 		State:         state,
 		Lifetime:      lifetime,
 		AdmissionGate: admissionGate,
 	}
+}
 
-	auditLog, err := dataplane.OpenAuditLog(filepath.Join(state.Directory(), "audit"), dataplane.AuditOptions{
+func initAuditAndEgress(app *App) error {
+	opts := app.Options
+	auditLog, err := dataplane.OpenAuditLog(filepath.Join(app.State.Directory(), "audit"), dataplane.AuditOptions{
 		MaxBytes:    opts.AuditMaxBytes,
 		MaxArchives: opts.AuditMaxArchives,
 		MaxAge:      opts.AuditMaxAge,
-	}, lifetime)
+	}, app.Lifetime)
 	if err != nil {
-		return nil, closeOnInitError(app, err)
+		return err
 	}
 	app.Audit = auditLog
-
-	proxySockets := dataplane.NewProxySockets(lifetime.Context(), state, opts.Backend)
-	if opts.EgressFactory != nil {
-		authority, err := ensureEgressAuthority(state.Credentials(), opts.EgressPKI, time.Now())
-		if err != nil {
-			return nil, closeOnInitError(app, err)
-		}
-		app.Options.Egress, app.Options.CAPEM, err = opts.EgressFactory(EgressCallbacks{
-			Audit:              auditLog.Record,
-			PrepareProxySocket: proxySockets.PrepareProxySocket,
-			RecoverStaleSocket: proxySockets.RecoverStaleSocket,
-			BindVerifiedDirect: activations.BindVerifiedDirect,
-			Authority:          authority,
-		})
-		if err != nil {
-			return nil, closeOnInitError(app, err)
-		}
-		activations.AttachEgress(app.Options.Egress)
+	proxySockets := dataplane.NewProxySockets(app.Lifetime.Context(), app.State, opts.Backend)
+	if opts.EgressFactory == nil {
+		return nil
 	}
+	authority, err := ensureEgressAuthority(app.State.Credentials(), opts.EgressPKI, time.Now())
+	if err != nil {
+		return err
+	}
+	app.Options.Egress, app.Options.CAPEM, err = opts.EgressFactory(EgressCallbacks{
+		Audit:              auditLog.Record,
+		PrepareProxySocket: proxySockets.PrepareProxySocket,
+		RecoverStaleSocket: proxySockets.RecoverStaleSocket,
+		BindVerifiedDirect: app.Activations.BindVerifiedDirect,
+		Authority:          authority,
+	})
+	if err != nil {
+		return err
+	}
+	app.Activations.AttachEgress(app.Options.Egress)
+	return nil
+}
 
-	app.Sandbox = sandbox.NewService(handle, sandbox.Dependencies{
+func newSandboxService(app *App, locks appLocks) *sandbox.Service {
+	opts := app.Options
+	return sandbox.NewService(app.State.Handle(), sandbox.Dependencies{
 		Backend:        opts.Backend,
 		Guest:          opts.Guest,
-		Egress:         app.Options.Egress,
-		Activations:    activations,
-		Connections:    connections,
-		AdmissionGate:  admissionGate,
-		Lifetime:       lifetime,
-		LifecycleLocks: lifecycleLocks,
-		ConfigLocks:    configLocks,
-		VMLocks:        vmLocks,
-		IdemLocks:      idemLocks,
+		Egress:         opts.Egress,
+		Activations:    app.Activations,
+		Connections:    app.Connections,
+		AdmissionGate:  app.AdmissionGate,
+		Lifetime:       app.Lifetime,
+		LifecycleLocks: locks.lifecycle,
+		ConfigLocks:    locks.config,
+		VMLocks:        locks.vm,
+		IdemLocks:      locks.idem,
 	}, sandbox.Options{
-		CAPEM: app.Options.CAPEM,
-		Epoch: epoch,
+		CAPEM: opts.CAPEM,
+		Epoch: app.Epoch,
 		Capacity: sandbox.ProvisionCapacity{
 			MaxMemoryMiB: opts.MaxMemoryMiB,
 			MaxVCPUs:     opts.MaxVCPUs,
@@ -230,41 +267,27 @@ func Open(opts Options) (*App, error) {
 		WarmTargets:     opts.WarmTargets,
 		Fault:           opts.Fault,
 	})
-	app.Catalog = app.Sandbox.Catalog()
+}
 
-	app.GC = gc.NewCollector(state, gc.CollectorDependencies{
-		AdmissionGate: admissionGate,
-		Lifetime:      lifetime,
-		Sandbox:       app.Sandbox,
-		Images:        app.Images,
-	}, gc.CollectorOptions{
-		CredentialGracePeriod: opts.CredentialGracePeriod,
-	})
-
-	previewKeys, err := dataplane.EnsurePreviewKeys(state.Credentials())
+func initDataplane(app *App, locks appLocks) error {
+	previewKeys, err := dataplane.EnsurePreviewKeys(app.State.Credentials())
 	if err != nil {
-		return nil, closeOnInitError(app, err)
+		return err
 	}
-
-	app.Dataplane = dataplane.NewPlane(state, dataplane.PlaneDependencies{
-		Backend:               opts.Backend,
-		Guest:                 opts.Guest,
-		SandboxLifecycleLocks: lifecycleLocks,
-		SandboxConfigLocks:    configLocks,
-		Lifetime:              lifetime,
-		Connections:           connections,
+	app.Dataplane = dataplane.NewPlane(app.State, dataplane.PlaneDependencies{
+		Backend:               app.Options.Backend,
+		Guest:                 app.Options.Guest,
+		SandboxLifecycleLocks: locks.lifecycle,
+		SandboxConfigLocks:    locks.config,
+		Lifetime:              app.Lifetime,
+		Connections:           app.Connections,
 		Sandbox:               app.Sandbox,
-		Activations:           activations,
+		Activations:           app.Activations,
 	}, dataplane.PlaneOptions{
-		Epoch:       epoch,
+		Epoch:       app.Epoch,
 		PreviewKeys: previewKeys,
 	})
-
-	app.Reconcile = newReconciler(app)
-	if err := app.Reconcile.Startup(lifetime.Context()); err != nil {
-		return nil, closeOnInitError(app, err)
-	}
-	return app, nil
+	return nil
 }
 
 func normalizeOptions(opts *Options) error {
