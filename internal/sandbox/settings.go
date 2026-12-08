@@ -64,6 +64,12 @@ func LoadSettings(ctx context.Context, db store.DBTX, sandboxID string) (Setting
 	return s, row.ConfigRevision, nil
 }
 
+const (
+	defaultPolicyMode      = types.PolicyModeProxy
+	defaultLeaseTTLSeconds = int64(300)
+	defaultOnExpire        = types.OnExpireKill
+)
+
 // prepareSettings validates env, policy, credentials_version, ttl and on_expire.
 func (s *Service) prepareSettings(principal auth.Principal, command types.Command) (Settings, error) {
 	visible, err := validatePlainEnv(command.Env)
@@ -79,7 +85,7 @@ func (s *Service) prepareSettings(principal auth.Principal, command types.Comman
 	}
 	policy := command.Policy
 	if policy.Mode == "" {
-		policy.Mode = types.PolicyModeProxy
+		policy.Mode = defaultPolicyMode
 	}
 	if policy.Mode != types.PolicyModeNone && policy.Mode != types.PolicyModeProxy && policy.Mode != types.PolicyModeDirect {
 		return Settings{}, errs.InvalidInput("sandbox.settings", "invalid network mode")
@@ -94,14 +100,14 @@ func (s *Service) prepareSettings(principal auth.Principal, command types.Comman
 	}
 	ttl := command.TTLSeconds
 	if ttl == 0 {
-		ttl = 300
+		ttl = defaultLeaseTTLSeconds
 	}
 	if ttl < 1 || ttl > int64(s.maxTTL.Seconds()) {
 		return Settings{}, errs.InvalidInput("sandbox.settings", "lease duration exceeds host bound")
 	}
 	onExpire := command.OnExpire
 	if onExpire == "" {
-		onExpire = types.OnExpireKill
+		onExpire = defaultOnExpire
 	}
 	if onExpire != types.OnExpireKill && onExpire != types.OnExpirePause {
 		return Settings{}, errs.InvalidInput("sandbox.settings", "on_expire must be kill or pause")

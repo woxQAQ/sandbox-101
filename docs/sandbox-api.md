@@ -5,19 +5,21 @@
 ## 鉴权、可选幂等与错误
 
 - 使用 `Authorization: Bearer TOKEN`。`root` 管理租户与节点状态，并可通过 `X-Tenant-ID` 指定 owner；`tenant` 管理自身 sandbox/checkpoint/build；`sandbox` token 仅能访问自身并调用 `renew`/`release`。未知与外来对象统一返回 404。
-- **可选 `Idempotency-Key`**：客户端可在写请求附带 1–256 字节 `Idempotency-Key`。若传入，同键同参在保留期内返回缓存结果，同键异参或并发在途返回 409；不传则直接同步执行。
+- **可选 `Idempotency-Key`**：客户端可在写请求附带 1–256 字节 `Idempotency-Key`。若传入，同键同参（含解析后的隐式默认配置）在保留期内返回缓存结果；并发在途返回 `409 conflict` + `Should-Retry: true`；同键异参返回 `409 conflict` + `Should-Retry: false`。**仅确定零副作用的前置失败**才会释放幂等键允许同键重试；凡 `Uncertain`、越过副作用边界后的失败、panic、超预期完成时间（15 分钟）或进程崩溃遗留的 `in_flight` 键均转为 `outcome_unknown` 保留占位，同键重放返回 `503 result_unknown` + `Should-Retry: false`（不传则直接同步执行）。
+- **结构化重试头 `Should-Retry`**：错误响应按三态语义写入 `Should-Retry` 头：`true` 表示确定可安全重试（通常附带 `Retry-After`），`false` 表示禁止或无意义重试，未分类的 `500 internal` 与 panic 恢复路径不输出重试头（并清除已写入的重试头）。
 - **凭据版本（`POST /v1/credentials`）**：冻结一组不可变 `{value, hosts, header, placeholder}` 至节点私有存储并返回 `version`，不进入 SQLite 和离线备份；`claim`/`configure` 通过 `credentials_version` 引用。`env` 键名与凭据名冲突返回 400。
 
-| Code | HTTP | 说明 |
-|---|---:|---|
-| `not_found` | 404 | 对象不存在或无权可见 |
-| `forbidden` | 403 | 需要 root 权限 |
-| `invalid` | 400 | 请求参数或 JSON 非法 |
-| `conflict` | 409 | 生命周期/fence/幂等冲突 |
-| `resource_exhausted` | 429 | 租户配额或宿主容量不足 |
-| `incompatible` | 422 | 不支持的配置或宿主不兼容 |
-| `result_unknown` | 503 | 宿主探测结果不确定，保留现场 |
-| `internal` | 500 | 内部错误（不泄漏私有路径或 secret） |
+| Code | HTTP | `Should-Retry` | 说明 |
+|---|---:|---|---|
+| `not_found` | 404 | `false` | 对象不存在或无权可见 |
+| `forbidden` | 403 | `false` | 需要 root 权限 |
+| `invalid` | 400 | `false` | 请求参数或 JSON 非法 |
+| `conflict` | 409 | `true`（仅 `in_flight`）/ `false` | 并发在途幂等键可重试；其余生命周期/fence/同键异参冲突不可重试 |
+| `resource_exhausted` | 429 | `true` | 租户配额或宿主容量不足（附 `Retry-After`） |
+| `incompatible` | 422 | `false` | 不支持的配置或宿主不兼容 |
+| `temporarily_unavailable` | 503 | `true` | 明确零副作用的瞬态故障（附 `Retry-After`） |
+| `result_unknown` | 503 | `false` | 宿主探测或幂等结果不确定，保留现场禁止盲目重试 |
+| `internal` | 500 | *（省略）* | 未分类内部错误（不泄漏私有路径或 secret） |
 
 ## 同步 REST 路由
 

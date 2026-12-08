@@ -30,7 +30,7 @@ type CollectResult struct {
 }
 
 // ReconcileStartup performs fast single-pass startup convergence:
-//   - Purges crash-interrupted in_flight idempotency keys.
+//   - Marks crash-interrupted in_flight idempotency keys as outcome_unknown so retries never bypass deduplication.
 //   - Marks interrupted provisioning sandboxes, creating VMs, and capturing snapshots as deleting/terminated.
 //   - Isolates single corrupted or unadoptable VM/sandbox objects as quarantined without blocking startup.
 //   - Inspects running VMs: adopts live ones; marks dead ones stopped (and their sandboxes failed);
@@ -38,7 +38,7 @@ type CollectResult struct {
 func (s *Service) ReconcileStartup(ctx context.Context) error {
 	if err := store.WithWriteTx(ctx, s.database, func(tx *sql.Tx) error {
 		q := dbgen.New(tx)
-		if _, err := q.PurgeInFlightIdempotencyKeys(ctx); err != nil {
+		if _, err := q.MarkInFlightIdempotencyKeysOutcomeUnknown(ctx); err != nil {
 			return err
 		}
 		provSandboxes, err := q.ListSandboxesByState(ctx, types.StateProvisioning)
@@ -312,9 +312,15 @@ func (s *Service) Collect(ctx context.Context, dryRun bool, batch int) (CollectR
 	}
 
 	if !dryRun {
-		cutoff := time.Now().UTC().Add(-idempotencyRetention).Format(time.RFC3339Nano)
+		now := time.Now().UTC()
+		overdueCutoff := now.Add(-idempotencyInFlightTimeout).Format(time.RFC3339Nano)
+		retentionCutoff := now.Add(-idempotencyRetention).Format(time.RFC3339Nano)
 		_ = store.WithWriteTx(ctx, s.database, func(tx *sql.Tx) error {
-			_, err := dbgen.New(tx).PurgeOldIdempotencyKeys(ctx, cutoff)
+			q := dbgen.New(tx)
+			if _, err := q.MarkOverdueInFlightIdempotencyKeysOutcomeUnknown(ctx, overdueCutoff); err != nil {
+				return err
+			}
+			_, err := q.PurgeOldIdempotencyKeys(ctx, retentionCutoff)
 			return err
 		})
 	}

@@ -27,10 +27,34 @@ type closeWriter interface {
 }
 
 // APIError is a structured HTTP error returned by Silo control endpoints.
+// ShouldRetry is nil when the server did not emit a Should-Retry header.
 type APIError struct {
-	StatusCode int
-	Code       string
-	Message    string
+	StatusCode  int
+	Code        string
+	Message     string
+	ShouldRetry *bool
+	RetryAfter  string
+}
+
+func parseAPIError(response *http.Response) *APIError {
+	apiErr := &APIError{
+		StatusCode: response.StatusCode,
+		RetryAfter: strings.TrimSpace(response.Header.Get("Retry-After")),
+	}
+	switch strings.ToLower(strings.TrimSpace(response.Header.Get(types.HeaderShouldRetry))) {
+	case "true":
+		v := true
+		apiErr.ShouldRetry = &v
+	case "false":
+		v := false
+		apiErr.ShouldRetry = &v
+	}
+	var failure types.APIError
+	if json.NewDecoder(io.LimitReader(response.Body, 1<<20)).Decode(&failure) == nil {
+		apiErr.Code = failure.Code
+		apiErr.Message = failure.Message
+	}
+	return apiErr
 }
 
 func (e *APIError) Error() string {
@@ -132,17 +156,7 @@ func call[T any](ctx context.Context, c *Client, message controlRequest) (T, err
 		_ = response.Body.Close()
 	}()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		var failure types.APIError
-		if json.NewDecoder(io.LimitReader(response.Body, 1<<20)).Decode(&failure) != nil {
-			return result, &APIError{
-				StatusCode: response.StatusCode,
-			}
-		}
-		return result, &APIError{
-			StatusCode: response.StatusCode,
-			Code:       failure.Code,
-			Message:    failure.Message,
-		}
+		return result, parseAPIError(response)
 	}
 	if response.StatusCode == http.StatusNoContent {
 		return result, nil
@@ -440,17 +454,7 @@ func (c *Client) Connect(ctx context.Context, id string) (*Connection, error) {
 		defer func() {
 			_ = conn.Close()
 		}()
-		var failure types.APIError
-		if json.NewDecoder(io.LimitReader(response.Body, 1<<20)).Decode(&failure) == nil {
-			return nil, &APIError{
-				StatusCode: response.StatusCode,
-				Code:       failure.Code,
-				Message:    failure.Message,
-			}
-		}
-		return nil, &APIError{
-			StatusCode: response.StatusCode,
-		}
+		return nil, parseAPIError(response)
 	}
 	return &Connection{
 		conn: &bufferedConn{

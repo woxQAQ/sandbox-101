@@ -35,17 +35,17 @@ func (h *Services) connectSandbox(c *gin.Context) {
 	id := c.Param("id")
 	owner := principal(c)
 	if !strings.EqualFold(r.Header.Get("Upgrade"), "sandbox-v1") || !hasToken(r.Header.Get("Connection"), "upgrade") {
-		c.AbortWithStatusJSON(http.StatusUpgradeRequired, types.APIError{
+		writeAPIError(c, http.StatusUpgradeRequired, types.APIError{
 			Code:    types.CodeInvalid,
 			Message: "Connection: Upgrade and Upgrade: sandbox-v1 required",
-		})
+		}, retryForbidden)
 		return
 	}
 	if r.ProtoMajor != 1 {
-		c.AbortWithStatusJSON(http.StatusUnprocessableEntity, types.APIError{
+		writeAPIError(c, http.StatusUnprocessableEntity, types.APIError{
 			Code:    types.CodeIncompatible,
 			Message: "HTTP/1.1 Upgrade required",
-		})
+		}, retryForbidden)
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
@@ -228,10 +228,10 @@ func (h *Services) preview(c *gin.Context, transport *http.Transport) {
 				writeError(c, admission)
 				return
 			}
-			c.AbortWithStatusJSON(http.StatusBadGateway, types.APIError{
+			writeAPIError(c, http.StatusBadGateway, types.APIError{
 				Code:    types.CodeInternal,
 				Message: "preview upstream unavailable",
-			})
+			}, retryUndefined)
 		},
 	}
 	proxy.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), previewTargetKey{}, target)))
@@ -242,10 +242,10 @@ func (h *Services) preview(c *gin.Context, transport *http.Transport) {
 func (h *Services) postCredentials(c *gin.Context) {
 	owner := principal(c)
 	if owner.TenantID == "" || owner.SandboxID != "" {
-		c.AbortWithStatusJSON(http.StatusForbidden, types.APIError{
+		writeAPIError(c, http.StatusForbidden, types.APIError{
 			Code:    types.CodeForbidden,
 			Message: "tenant authority required",
-		})
+		}, retryForbidden)
 		return
 	}
 	var request types.CredentialsRequest

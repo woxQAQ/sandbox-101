@@ -32,10 +32,10 @@ func NewManagement(services ManagementServices) http.Handler {
 	_ = router.SetTrustedProxies(nil)
 	router.Use(recoverPanic, noStore, func(c *gin.Context) {
 		if !authorizedLocalPeer(c.Request.Context()) {
-			c.AbortWithStatusJSON(http.StatusForbidden, types.APIError{
+			writeAPIError(c, http.StatusForbidden, types.APIError{
 				Code:    types.CodeForbidden,
 				Message: "local administrator peer required",
-			})
+			}, retryForbidden)
 			return
 		}
 		c.Set("principal", auth.Principal{

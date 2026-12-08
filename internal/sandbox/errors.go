@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"errors"
+	"fmt"
 
 	"github.com/woxQAQ/silo/internal/errs"
 	hosttypes "github.com/woxQAQ/silo/internal/host/types"
@@ -11,10 +12,12 @@ import (
 
 // Domain errors describing sandbox lifecycle, catalog, capacity, and snapshot states.
 var (
-	ErrNotFound          = errors.New("sandbox resource not found")
-	ErrConflict          = errors.New("sandbox state conflict")
-	ErrCapacityExhausted = errors.New("host runtime capacity exhausted")
-	ErrIncompatible      = errors.New("incompatible sandbox resource")
+	ErrNotFound                  = errors.New("sandbox resource not found")
+	ErrConflict                  = errors.New("sandbox state conflict")
+	ErrCapacityExhausted         = errors.New("host runtime capacity exhausted")
+	ErrIncompatible              = errors.New("incompatible sandbox resource")
+	ErrIdempotencyInFlight       = fmt.Errorf("%w: idempotent request already in flight", ErrConflict)
+	ErrIdempotencyOutcomeUnknown = errors.New("idempotent request outcome unknown")
 )
 
 // publicSandboxFailure maps internal provisioning or lifecycle failures to a
@@ -24,7 +27,7 @@ func publicSandboxFailure(err error) string {
 	switch {
 	case err == nil:
 		return ""
-	case errs.IsUncertain(err):
+	case errs.IsUncertain(err), errors.Is(err, ErrIdempotencyOutcomeUnknown):
 		return "runtime outcome unknown"
 	case errs.IsTemporary(err):
 		return "temporary runtime failure"

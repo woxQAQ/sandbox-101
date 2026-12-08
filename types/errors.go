@@ -7,6 +7,11 @@ type APIError struct {
 	Message string `json:"message"`
 }
 
+// HeaderShouldRetry carries structured retryability guidance on HTTP error
+// responses: "true" when safe to retry, "false" when retrying is forbidden or
+// futile, and omitted when retryability is unclassified.
+const HeaderShouldRetry = "Should-Retry"
+
 // Error codes are stable wire values shared by HTTP clients.
 const (
 	CodeNotFound     = "not_found"
@@ -15,6 +20,7 @@ const (
 	CodeInvalid      = "invalid"
 	CodeExhausted    = "resource_exhausted"
 	CodeIncompatible = "incompatible"
+	CodeUnavailable  = "temporarily_unavailable"
 	CodeUnknown      = "result_unknown"
 	CodeInternal     = "internal"
 )

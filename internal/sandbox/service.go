@@ -185,20 +185,34 @@ func (s *Service) Claim(ctx context.Context, principal auth.Principal, key strin
 		Key:            key,
 		Action:         types.ActionClaim,
 		RejectDraining: true,
-		Request:        cmd,
-	}, func() (types.SandboxDelivery, error) {
+		Request:        canonicalClaimCommand(cmd),
+	}, func(guard *idemGuard) (types.SandboxDelivery, error) {
 		settings, err := s.prepareSettings(principal, cmd)
 		if err != nil {
 			return types.SandboxDelivery{}, err
 		}
-		if cmd.SnapshotID != "" {
-			return s.claimFromSnapshot(ctx, principal, cmd, settings)
+		params := claimParams{
+			Principal: principal,
+			Command:   cmd,
+			Settings:  settings,
+			Guard:     guard,
 		}
-		return s.claimCold(ctx, principal, cmd, settings)
+		if cmd.SnapshotID != "" {
+			return s.claimFromSnapshot(ctx, params)
+		}
+		return s.claimCold(ctx, params)
 	})
 }
 
-func (s *Service) claimCold(ctx context.Context, principal auth.Principal, cmd types.Command, settings Settings) (types.SandboxDelivery, error) {
+type claimParams struct {
+	Principal auth.Principal
+	Command   types.Command
+	Settings  Settings
+	Guard     *idemGuard
+}
+
+func (s *Service) claimCold(ctx context.Context, params claimParams) (types.SandboxDelivery, error) {
+	principal, cmd, settings, guard := params.Principal, params.Command, params.Settings, params.Guard
 	if err := validateShape(cmd.Shape); err != nil {
 		return types.SandboxDelivery{}, err
 	}
@@ -241,7 +255,7 @@ func (s *Service) claimCold(ctx context.Context, principal auth.Principal, cmd t
 		if allocErr != nil {
 			return allocErr
 		}
-		return store.RequireOne(dbgen.New(tx).InsertSandbox(ctx, dbgen.InsertSandboxParams{
+		if err := store.RequireOne(dbgen.New(tx).InsertSandbox(ctx, dbgen.InsertSandboxParams{
 			ID:              sbID,
 			TenantID:        principal.TenantID,
 			State:           types.StateProvisioning,
@@ -259,7 +273,11 @@ func (s *Service) claimCold(ctx context.Context, principal auth.Principal, cmd t
 			Fenced:          0,
 			LastError:       "",
 			CreatedAt:       now.Format(time.RFC3339Nano),
-		}))
+		})); err != nil {
+			return err
+		}
+		guard.MarkMutated()
+		return nil
 	}); err != nil {
 		return types.SandboxDelivery{}, err
 	}
@@ -324,7 +342,8 @@ func (s *Service) claimCold(ctx context.Context, principal auth.Principal, cmd t
 	}, nil
 }
 
-func (s *Service) claimFromSnapshot(ctx context.Context, principal auth.Principal, cmd types.Command, settings Settings) (types.SandboxDelivery, error) {
+func (s *Service) claimFromSnapshot(ctx context.Context, params claimParams) (types.SandboxDelivery, error) {
+	principal, cmd, settings, guard := params.Principal, params.Command, params.Settings, params.Guard
 	snap, manifest, releasePin, err := s.loadAndPinPublishedSnapshot(ctx, principal, cmd.SnapshotID)
 	if err != nil {
 		return types.SandboxDelivery{}, err
@@ -386,7 +405,7 @@ func (s *Service) claimFromSnapshot(ctx context.Context, principal auth.Principa
 				return allocErr
 			}
 		}
-		return store.RequireOne(dbgen.New(tx).InsertSandbox(ctx, dbgen.InsertSandboxParams{
+		if err := store.RequireOne(dbgen.New(tx).InsertSandbox(ctx, dbgen.InsertSandboxParams{
 			ID:              sbID,
 			TenantID:        principal.TenantID,
 			State:           types.StateProvisioning,
@@ -404,7 +423,11 @@ func (s *Service) claimFromSnapshot(ctx context.Context, principal auth.Principa
 			Fenced:          0,
 			LastError:       "",
 			CreatedAt:       now.Format(time.RFC3339Nano),
-		}))
+		})); err != nil {
+			return err
+		}
+		guard.MarkMutated()
+		return nil
 	}); err != nil {
 		return types.SandboxDelivery{}, err
 	}
@@ -496,8 +519,8 @@ func (s *Service) Configure(ctx context.Context, principal auth.Principal, key s
 		ScopeID: principal.TenantID,
 		Key:     key,
 		Action:  types.ActionConfigure,
-		Request: cmd,
-	}, func() (types.Sandbox, error) {
+		Request: canonicalConfigureCommand(cmd, prepared),
+	}, func(guard *idemGuard) (types.Sandbox, error) {
 		unlockLife := s.lifecycleLocks.Lock(cmd.SandboxID)
 		defer unlockLife()
 		unlockCfg := s.configLocks.Lock(cmd.SandboxID)
@@ -523,10 +546,14 @@ func (s *Service) Configure(ctx context.Context, principal auth.Principal, key s
 
 		// Fence before mutating live egress/network state.
 		if err := store.WithWriteTx(ctx, s.database, func(tx *sql.Tx) error {
-			return store.RequireOne(dbgen.New(tx).SetSandboxFence(ctx, dbgen.SetSandboxFenceParams{
+			if err := store.RequireOne(dbgen.New(tx).SetSandboxFence(ctx, dbgen.SetSandboxFenceParams{
 				Fenced: 1,
 				ID:     row.ID,
-			}))
+			})); err != nil {
+				return err
+			}
+			guard.MarkMutated()
+			return nil
 		}); err != nil {
 			return types.Sandbox{}, err
 		}
@@ -677,7 +704,7 @@ func (s *Service) Renew(ctx context.Context, principal auth.Principal, key strin
 		Key:     key,
 		Action:  types.ActionRenew,
 		Request: cmd,
-	}, func() (types.Sandbox, error) {
+	}, func(guard *idemGuard) (types.Sandbox, error) {
 		unlockCfg := s.configLocks.Lock(cmd.SandboxID)
 		defer unlockCfg()
 
@@ -727,12 +754,16 @@ func (s *Service) Renew(ctx context.Context, principal auth.Principal, key strin
 		}
 
 		if err := store.WithWriteTx(ctx, s.database, func(tx *sql.Tx) error {
-			return store.RequireOne(dbgen.New(tx).UpdateSandboxSettings(ctx, dbgen.UpdateSandboxSettingsParams{
+			if err := store.RequireOne(dbgen.New(tx).UpdateSandboxSettings(ctx, dbgen.UpdateSandboxSettingsParams{
 				Settings:       store.MarshalDoc(settings),
 				Fenced:         0,
 				ID:             row.ID,
 				ConfigRevision: row.ConfigRevision,
-			}))
+			})); err != nil {
+				return err
+			}
+			guard.MarkMutated()
+			return nil
 		}); err != nil {
 			return types.Sandbox{}, err
 		}

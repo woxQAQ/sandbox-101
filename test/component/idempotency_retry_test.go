@@ -1,0 +1,243 @@
+package component_test
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/woxQAQ/silo/internal/errs"
+	hosttypes "github.com/woxQAQ/silo/internal/host/types"
+	"github.com/woxQAQ/silo/test/harness"
+	"github.com/woxQAQ/silo/types"
+)
+
+func TestIdempotencyUncertainOutcomePreservesKeyAndForbidsRetry(t *testing.T) {
+	t.Parallel()
+	cp := harness.OpenControlPlane(t, nil)
+	handler := cp.HTTPHandler()
+	body := fmt.Sprintf(`{"image":%q,`+claimShapeJSON+`,"ttl_seconds":60,"policy":{"mode":"none"}}`, harness.DefaultImage)
+
+	var bootCalls atomic.Int32
+	var failBoot atomic.Bool
+	failBoot.Store(true)
+	cp.Backend.Before = func(op string, _ hosttypes.Resource) error {
+		if op == "boot" {
+			bootCalls.Add(1)
+			if failBoot.Load() {
+				return errs.Uncertain(errors.New("vmm start unconfirmed"), "test.boot_uncertain")
+			}
+		}
+		return nil
+	}
+
+	// First attempt hits Uncertain -> 503 result_unknown with Should-Retry: false.
+	first := callClaimWithHeaders(handler, "idem-uncertain", body)
+	assertAPIErrorResponse(t, first, wantAPIError{
+		status:      http.StatusServiceUnavailable,
+		code:        types.CodeUnknown,
+		shouldRetry: "false",
+	})
+
+	// Even after the underlying failure clears, replaying the same Idempotency-Key
+	// must NOT bypass deduplication or boot another VM.
+	failBoot.Store(false)
+	replay := callClaimWithHeaders(handler, "idem-uncertain", body)
+	assertAPIErrorResponse(t, replay, wantAPIError{
+		status:      http.StatusServiceUnavailable,
+		code:        types.CodeUnknown,
+		shouldRetry: "false",
+	})
+	if bootCalls.Load() != 1 {
+		t.Fatalf("bootCalls = %d, want 1 (outcome_unknown must block re-execution)", bootCalls.Load())
+	}
+
+	// Reusing the same key with different parameters still returns 409 conflict + Should-Retry: false.
+	mismatch := callClaimWithHeaders(handler, "idem-uncertain", strings.Replace(body, "60", "61", 1))
+	assertAPIErrorResponse(t, mismatch, wantAPIError{
+		status:      http.StatusConflict,
+		code:        types.CodeConflict,
+		shouldRetry: "false",
+	})
+}
+
+func TestIdempotencyZeroSideEffectFailureReleasesKeyForRetry(t *testing.T) {
+	t.Parallel()
+	cp := harness.OpenControlPlane(t, nil)
+	if _, err := cp.App.Tenants.PutTenant(t.Context(), cp.Root, types.Tenant{
+		ID:            "tenant",
+		Token:         harness.TenantToken,
+		MaxSandboxes:  1,
+		MaxStorageMiB: 1024,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	handler := cp.HTTPHandler()
+	body := fmt.Sprintf(`{"image":%q,`+claimShapeJSON+`,"ttl_seconds":60,"policy":{"mode":"none"}}`, harness.DefaultImage)
+
+	// Fill the single quota slot.
+	holder := mustClaimHTTP(t, handler, harness.TenantToken, body)
+
+	// Second claim fails pre-effect quota check -> 429 with Should-Retry: true, key released.
+	exhausted := callClaimWithHeaders(handler, "idem-quota", body)
+	assertAPIErrorResponse(t, exhausted, wantAPIError{
+		status:      http.StatusTooManyRequests,
+		code:        types.CodeExhausted,
+		shouldRetry: "true",
+		retryAfter:  "1",
+	})
+
+	// Release the first sandbox and retry with the exact same Idempotency-Key.
+	if _, err := cp.App.Sandbox.Release(t.Context(), cp.Tenant, "", types.Command{
+		Action:    types.ActionRelease,
+		SandboxID: holder.Sandbox.ID,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	retried := callClaimWithHeaders(handler, "idem-quota", body)
+	if retried.Code != http.StatusCreated {
+		t.Fatalf("retry after zero-side-effect 429 returned %d (%s), want 201", retried.Code, retried.Body.String())
+	}
+}
+
+func TestIdempotencyInFlightConcurrentReturns409ShouldRetryTrue(t *testing.T) {
+	t.Parallel()
+	cp := harness.OpenControlPlane(t, nil)
+	handler := cp.HTTPHandler()
+	body := fmt.Sprintf(`{"image":%q,`+claimShapeJSON+`,"ttl_seconds":60,"policy":{"mode":"none"}}`, harness.DefaultImage)
+
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	cp.Backend.Before = func(op string, _ hosttypes.Resource) error {
+		if op == "boot" {
+			close(entered)
+			<-release
+		}
+		return nil
+	}
+
+	firstDone := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		firstDone <- callClaimWithHeaders(handler, "idem-inflight", body)
+	}()
+
+	<-entered
+
+	// Concurrent request with identical key & payload must immediately receive 409 + Should-Retry: true.
+	inflight := callClaimWithHeaders(handler, "idem-inflight", body)
+	assertAPIErrorResponse(t, inflight, wantAPIError{
+		status:      http.StatusConflict,
+		code:        types.CodeConflict,
+		shouldRetry: "true",
+		retryAfter:  "1",
+	})
+
+	close(release)
+	firstResp := <-firstDone
+	if firstResp.Code != http.StatusCreated {
+		t.Fatalf("first claim returned %d (%s), want 201", firstResp.Code, firstResp.Body.String())
+	}
+	var first, replayed types.SandboxDelivery
+	if err := json.Unmarshal(firstResp.Body.Bytes(), &first); err != nil {
+		t.Fatal(err)
+	}
+	replayResp := callClaimWithHeaders(handler, "idem-inflight", body)
+	if replayResp.Code != http.StatusCreated {
+		t.Fatalf("completed replay returned %d (%s), want 201", replayResp.Code, replayResp.Body.String())
+	}
+	if err := json.Unmarshal(replayResp.Body.Bytes(), &replayed); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(first, replayed) {
+		t.Fatalf("completed replay diverged: %+v vs %+v", replayed, first)
+	}
+}
+
+func TestForkIdempotencyFingerprintTracksInheritedSourcePolicy(t *testing.T) {
+	t.Parallel()
+	cp := harness.OpenControlPlane(t, nil)
+	handler := cp.HTTPHandler()
+	claimBody := fmt.Sprintf(`{"image":%q,`+claimShapeJSON+`,"ttl_seconds":60,"policy":{"mode":"none"}}`, harness.DefaultImage)
+
+	source := mustClaimHTTP(t, handler, harness.TenantToken, claimBody)
+
+	forkReq := func(key string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/v1/sandboxes/"+source.Sandbox.ID+"/fork", strings.NewReader(`{"count":1}`))
+		req.Header.Set("Authorization", "Bearer "+harness.TenantToken)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Idempotency-Key", key)
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, req)
+		return w
+	}
+
+	first := forkReq("idem-fork-policy")
+	if first.Code != http.StatusCreated {
+		t.Fatalf("first fork returned %d (%s), want 201", first.Code, first.Body.String())
+	}
+
+	// Change the source sandbox's policy; replaying the omitted-policy fork under the
+	// same Idempotency-Key must conflict because the effective inherited policy changed.
+	if _, err := cp.App.Sandbox.Configure(t.Context(), cp.Tenant, "", types.Command{
+		Action:    types.ActionConfigure,
+		SandboxID: source.Sandbox.ID,
+		Policy: types.Policy{
+			Mode: types.PolicyModeProxy,
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	changed := forkReq("idem-fork-policy")
+	assertAPIErrorResponse(t, changed, wantAPIError{
+		status:      http.StatusConflict,
+		code:        types.CodeConflict,
+		shouldRetry: "false",
+	})
+}
+
+type wantAPIError struct {
+	status      int
+	code        string
+	shouldRetry string
+	retryAfter  string
+}
+
+func callClaimWithHeaders(handler http.Handler, key, body string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodPost, "/v1/sandboxes", strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+harness.RootToken)
+	req.Header.Set("X-Tenant-ID", "tenant")
+	req.Header.Set("Content-Type", "application/json")
+	if key != "" {
+		req.Header.Set("Idempotency-Key", key)
+	}
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, req)
+	return w
+}
+
+func assertAPIErrorResponse(t *testing.T, rec *httptest.ResponseRecorder, want wantAPIError) {
+	t.Helper()
+	if rec.Code != want.status {
+		t.Fatalf("HTTP status = %d (%s), want %d", rec.Code, rec.Body.String(), want.status)
+	}
+	var payload types.APIError
+	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("decode error JSON: %v (%s)", err, rec.Body.String())
+	}
+	if payload.Code != want.code {
+		t.Fatalf("error code = %q, want %q (body=%s)", payload.Code, want.code, rec.Body.String())
+	}
+	if got := rec.Header().Get(types.HeaderShouldRetry); got != want.shouldRetry {
+		t.Fatalf("%s = %q, want %q", types.HeaderShouldRetry, got, want.shouldRetry)
+	}
+	if got := rec.Header().Get("Retry-After"); got != want.retryAfter {
+		t.Fatalf("Retry-After = %q, want %q", got, want.retryAfter)
+	}
+}

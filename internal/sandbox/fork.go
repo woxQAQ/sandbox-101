@@ -78,8 +78,8 @@ func (s *Service) Fork(ctx context.Context, principal auth.Principal, key string
 		Key:            key,
 		Action:         types.ActionFork,
 		RejectDraining: true,
-		Request:        cmd,
-	}, func() (types.ForkDelivery, error) {
+		Request:        canonicalForkCommand(effectiveCmd, count, settings),
+	}, func(guard *idemGuard) (types.ForkDelivery, error) {
 		var source forkSource
 		if cmd.CheckpointID != "" {
 			snap, manifest, releasePin, loadErr := s.loadAndPinPublishedSnapshot(ctx, principal, cmd.CheckpointID)
@@ -93,7 +93,7 @@ func (s *Service) Fork(ctx context.Context, principal auth.Principal, key string
 			}
 		} else {
 			var loadErr error
-			source, loadErr = s.prepareForkSourceSandbox(ctx, principal, cmd.SandboxID)
+			source, loadErr = s.prepareForkSourceSandbox(ctx, principal, cmd.SandboxID, guard)
 			if loadErr != nil {
 				return types.ForkDelivery{}, loadErr
 			}
@@ -197,6 +197,7 @@ func (s *Service) Fork(ctx context.Context, principal auth.Principal, key string
 					settings:  branchSettings,
 				})
 			}
+			guard.MarkMutated()
 			return nil
 		}); err != nil {
 			return types.ForkDelivery{}, err
@@ -373,7 +374,7 @@ func (s *Service) rollbackForkBranches(branches []forkBranch, cause error) {
 	wg.Wait()
 }
 
-func (s *Service) prepareForkSourceSandbox(ctx context.Context, principal auth.Principal, sandboxID string) (forkSource, error) {
+func (s *Service) prepareForkSourceSandbox(ctx context.Context, principal auth.Principal, sandboxID string, guard *idemGuard) (forkSource, error) {
 	unlockLife := s.lifecycleLocks.Lock(sandboxID)
 	defer unlockLife()
 
@@ -397,6 +398,7 @@ func (s *Service) prepareForkSourceSandbox(ctx context.Context, principal auth.P
 			Published:       false,
 			CheckQuota:      false,
 			ResumeAfter:     true,
+			Guard:           guard,
 		})
 		if err != nil {
 			return forkSource{}, err

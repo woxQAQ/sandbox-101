@@ -88,7 +88,7 @@ func (q *Queries) CountVMsBackingSnapshot(ctx context.Context, backingSnapshotID
 }
 
 const deleteIdempotencyKey = `-- name: DeleteIdempotencyKey :execrows
-DELETE FROM idempotency_keys WHERE scope_id=? AND idem_key=?
+DELETE FROM idempotency_keys WHERE scope_id=? AND idem_key=? AND status='in_flight'
 `
 
 type DeleteIdempotencyKeyParams struct {
@@ -1270,6 +1270,50 @@ func (q *Queries) ListWarmVMsForTarget(ctx context.Context, arg ListWarmVMsForTa
 	return items, nil
 }
 
+const markIdempotencyKeyOutcomeUnknown = `-- name: MarkIdempotencyKeyOutcomeUnknown :execrows
+UPDATE idempotency_keys SET status='outcome_unknown', response=NULL
+WHERE scope_id=? AND idem_key=? AND status='in_flight'
+`
+
+type MarkIdempotencyKeyOutcomeUnknownParams struct {
+	ScopeID string
+	IdemKey string
+}
+
+func (q *Queries) MarkIdempotencyKeyOutcomeUnknown(ctx context.Context, arg MarkIdempotencyKeyOutcomeUnknownParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, markIdempotencyKeyOutcomeUnknown, arg.ScopeID, arg.IdemKey)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const markInFlightIdempotencyKeysOutcomeUnknown = `-- name: MarkInFlightIdempotencyKeysOutcomeUnknown :execrows
+UPDATE idempotency_keys SET status='outcome_unknown', response=NULL
+WHERE status='in_flight'
+`
+
+func (q *Queries) MarkInFlightIdempotencyKeysOutcomeUnknown(ctx context.Context) (int64, error) {
+	result, err := q.db.ExecContext(ctx, markInFlightIdempotencyKeysOutcomeUnknown)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const markOverdueInFlightIdempotencyKeysOutcomeUnknown = `-- name: MarkOverdueInFlightIdempotencyKeysOutcomeUnknown :execrows
+UPDATE idempotency_keys SET status='outcome_unknown', response=NULL
+WHERE status='in_flight' AND created_at<?
+`
+
+func (q *Queries) MarkOverdueInFlightIdempotencyKeysOutcomeUnknown(ctx context.Context, createdAt string) (int64, error) {
+	result, err := q.db.ExecContext(ctx, markOverdueInFlightIdempotencyKeysOutcomeUnknown, createdAt)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const markSandboxFailed = `-- name: MarkSandboxFailed :execrows
 UPDATE sandboxes
 SET state='failed', last_error=?
@@ -1396,20 +1440,8 @@ func (q *Queries) MarkVMState(ctx context.Context, arg MarkVMStateParams) (int64
 	return result.RowsAffected()
 }
 
-const purgeInFlightIdempotencyKeys = `-- name: PurgeInFlightIdempotencyKeys :execrows
-DELETE FROM idempotency_keys WHERE status='in_flight'
-`
-
-func (q *Queries) PurgeInFlightIdempotencyKeys(ctx context.Context) (int64, error) {
-	result, err := q.db.ExecContext(ctx, purgeInFlightIdempotencyKeys)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
 const purgeOldIdempotencyKeys = `-- name: PurgeOldIdempotencyKeys :execrows
-DELETE FROM idempotency_keys WHERE status='completed' AND created_at<?
+DELETE FROM idempotency_keys WHERE status IN ('completed','outcome_unknown') AND created_at<?
 `
 
 func (q *Queries) PurgeOldIdempotencyKeys(ctx context.Context, createdAt string) (int64, error) {

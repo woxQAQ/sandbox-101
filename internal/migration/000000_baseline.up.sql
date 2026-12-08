@@ -100,7 +100,7 @@ CREATE TABLE idempotency_keys (
 	idem_key TEXT NOT NULL CHECK(idem_key<>''),
 	action TEXT NOT NULL CHECK(action<>''),
 	request_hash TEXT NOT NULL CHECK(request_hash<>''),
-	status TEXT NOT NULL CHECK(status IN ('in_flight','completed')),
+	status TEXT NOT NULL CHECK(status IN ('in_flight','completed','outcome_unknown')),
 	response BLOB,
 	created_at TEXT NOT NULL CHECK(created_at<>''),
 	PRIMARY KEY(scope_id, idem_key)

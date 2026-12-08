@@ -53,7 +53,7 @@ func (s *Service) Build(ctx context.Context, principal auth.Principal, key strin
 		Action:         types.ActionBuild,
 		RejectDraining: true,
 		Request:        cmd,
-	}, func() (types.Checkpoint, error) {
+	}, func(guard *idemGuard) (types.Checkpoint, error) {
 		var vm VMRecord
 		if err := store.WithWriteTxIf(ctx, s.database, s.admissionGate.Check, func(tx *sql.Tx) error {
 			// Reserve slot + disk for the build VM plus final snapshot storage.
@@ -72,7 +72,11 @@ func (s *Service) Build(ctx context.Context, principal auth.Principal, key strin
 				Shape:       cmd.Shape,
 				HostBytes:   runtimeHostBytes(cmd.Shape),
 			})
-			return allocErr
+			if allocErr != nil {
+				return allocErr
+			}
+			guard.MarkMutated()
+			return nil
 		}); err != nil {
 			return types.Checkpoint{}, err
 		}

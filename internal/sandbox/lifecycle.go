@@ -37,12 +37,12 @@ func (s *Service) Pause(ctx context.Context, principal auth.Principal, key, sand
 		Request: struct {
 			SandboxID string `json:"sandbox_id"`
 		}{sandboxID},
-	}, func() (types.Sandbox, error) {
-		return s.pauseLocked(ctx, principal, sandboxID)
+	}, func(guard *idemGuard) (types.Sandbox, error) {
+		return s.pauseLocked(ctx, principal, sandboxID, guard)
 	})
 }
 
-func (s *Service) pauseLocked(ctx context.Context, principal auth.Principal, sandboxID string) (types.Sandbox, error) {
+func (s *Service) pauseLocked(ctx context.Context, principal auth.Principal, sandboxID string, guard *idemGuard) (types.Sandbox, error) {
 	unlockLife := s.lifecycleLocks.Lock(sandboxID)
 	defer unlockLife()
 	unlockCfg := s.configLocks.Lock(sandboxID)
@@ -71,6 +71,7 @@ func (s *Service) pauseLocked(ctx context.Context, principal auth.Principal, san
 		return types.Sandbox{}, err
 	}
 
+	guard.MarkMutated()
 	if s.connections != nil {
 		s.connections.CloseSandboxConnections(sandboxID)
 	}
@@ -85,6 +86,7 @@ func (s *Service) pauseLocked(ctx context.Context, principal auth.Principal, san
 		Published:       false,
 		CheckQuota:      true,
 		ResumeAfter:     false,
+		Guard:           guard,
 	})
 	if err != nil {
 		return types.Sandbox{}, err
@@ -146,12 +148,12 @@ func (s *Service) Resume(ctx context.Context, principal auth.Principal, key, san
 		Request: struct {
 			SandboxID string `json:"sandbox_id"`
 		}{sandboxID},
-	}, func() (types.Sandbox, error) {
-		return s.resumeLocked(ctx, principal, sandboxID)
+	}, func(guard *idemGuard) (types.Sandbox, error) {
+		return s.resumeLocked(ctx, principal, sandboxID, guard)
 	})
 }
 
-func (s *Service) resumeLocked(ctx context.Context, principal auth.Principal, sandboxID string) (types.Sandbox, error) {
+func (s *Service) resumeLocked(ctx context.Context, principal auth.Principal, sandboxID string, guard *idemGuard) (types.Sandbox, error) {
 	unlockLife := s.lifecycleLocks.Lock(sandboxID)
 	defer unlockLife()
 	unlockCfg := s.configLocks.Lock(sandboxID)
@@ -197,7 +199,11 @@ func (s *Service) resumeLocked(ctx context.Context, principal auth.Principal, sa
 			MemoryDigest:      manifest.Files["ch/memory-ranges"],
 			HostBytes:         runtimeHostBytes(manifest.Shape),
 		})
-		return allocErr
+		if allocErr != nil {
+			return allocErr
+		}
+		guard.MarkMutated()
+		return nil
 	}); err != nil {
 		return types.Sandbox{}, err
 	}
@@ -288,7 +294,7 @@ func (s *Service) Checkpoint(ctx context.Context, principal auth.Principal, key 
 		Key:     key,
 		Action:  types.ActionCheckpoint,
 		Request: cmd,
-	}, func() (types.Checkpoint, error) {
+	}, func(guard *idemGuard) (types.Checkpoint, error) {
 		unlockLife := s.lifecycleLocks.Lock(sandboxID)
 		defer unlockLife()
 
@@ -314,6 +320,7 @@ func (s *Service) Checkpoint(ctx context.Context, principal auth.Principal, key 
 				TTLSeconds:      cmd.TTLSeconds,
 				CheckQuota:      true,
 				ResumeAfter:     true,
+				Guard:           guard,
 			})
 			if err != nil {
 				return types.Checkpoint{}, err
@@ -348,6 +355,7 @@ func (s *Service) Checkpoint(ctx context.Context, principal auth.Principal, key 
 				existing.Published = 1
 				existing.ExpiresAt = expiresAt
 				publishedSnap = existing
+				guard.MarkMutated()
 				return nil
 			}); err != nil {
 				return types.Checkpoint{}, err
@@ -386,7 +394,7 @@ func (s *Service) DeleteCheckpoint(ctx context.Context, principal auth.Principal
 		Request: struct {
 			CheckpointID string `json:"checkpoint_id"`
 		}{checkpointID},
-	}, func() (struct{}, error) {
+	}, func(guard *idemGuard) (struct{}, error) {
 		snap, _, err := s.loadPublishedSnapshot(ctx, principal, checkpointID)
 		if err != nil {
 			return struct{}{}, err
@@ -399,16 +407,22 @@ func (s *Service) DeleteCheckpoint(ctx context.Context, principal auth.Principal
 				return err
 			}
 			if sbCount > 0 || s.pins.Pinned(snap.ID) {
-				_, err = q.SetSnapshotPublished(ctx, dbgen.SetSnapshotPublishedParams{
+				if _, err := q.SetSnapshotPublished(ctx, dbgen.SetSnapshotPublishedParams{
 					Published: 0,
 					ExpiresAt: "",
 					ID:        snap.ID,
-				})
-				return err
+				}); err != nil {
+					return err
+				}
+				guard.MarkMutated()
+				return nil
 			}
 			canDeleteNow = true
-			_, err = q.MarkSnapshotDeleting(ctx, snap.ID)
-			return err
+			if _, err := q.MarkSnapshotDeleting(ctx, snap.ID); err != nil {
+				return err
+			}
+			guard.MarkMutated()
+			return nil
 		}); err != nil {
 			return struct{}{}, err
 		}
@@ -443,7 +457,7 @@ func (s *Service) Rollback(ctx context.Context, principal auth.Principal, key st
 		Key:     key,
 		Action:  types.ActionRollback,
 		Request: cmd,
-	}, func() (types.Sandbox, error) {
+	}, func(guard *idemGuard) (types.Sandbox, error) {
 		unlockLife := s.lifecycleLocks.Lock(cmd.SandboxID)
 		defer unlockLife()
 		unlockCfg := s.configLocks.Lock(cmd.SandboxID)
@@ -517,7 +531,11 @@ func (s *Service) Rollback(ctx context.Context, principal auth.Principal, key st
 				MemoryDigest:      manifest.Files["ch/memory-ranges"],
 				HostBytes:         runtimeHostBytes(manifest.Shape),
 			})
-			return allocErr
+			if allocErr != nil {
+				return allocErr
+			}
+			guard.MarkMutated()
+			return nil
 		}); err != nil {
 			return types.Sandbox{}, err
 		}
@@ -627,12 +645,25 @@ func (s *Service) Release(ctx context.Context, principal auth.Principal, key str
 		Key:     key,
 		Action:  types.ActionRelease,
 		Request: cmd,
-	}, func() (types.Sandbox, error) {
-		return s.releaseLocked(ctx, principal, cmd.SandboxID, cmd.LeaseDeadline)
+	}, func(guard *idemGuard) (types.Sandbox, error) {
+		return s.releaseLocked(ctx, releaseParams{
+			Principal:        principal,
+			SandboxID:        cmd.SandboxID,
+			ExpectedDeadline: cmd.LeaseDeadline,
+			Guard:            guard,
+		})
 	})
 }
 
-func (s *Service) releaseLocked(ctx context.Context, principal auth.Principal, sandboxID string, expectedDeadline time.Time) (types.Sandbox, error) {
+type releaseParams struct {
+	Principal        auth.Principal
+	SandboxID        string
+	ExpectedDeadline time.Time
+	Guard            *idemGuard
+}
+
+func (s *Service) releaseLocked(ctx context.Context, params releaseParams) (types.Sandbox, error) {
+	principal, sandboxID, expectedDeadline, guard := params.Principal, params.SandboxID, params.ExpectedDeadline, params.Guard
 	unlockLife := s.lifecycleLocks.Lock(sandboxID)
 	defer unlockLife()
 	unlockCfg := s.configLocks.Lock(sandboxID)
@@ -676,6 +707,7 @@ func (s *Service) releaseLocked(ctx context.Context, principal auth.Principal, s
 		}
 	}
 
+	guard.MarkMutated()
 	if s.connections != nil {
 		s.connections.CloseSandboxConnections(sandboxID)
 	}
@@ -737,11 +769,15 @@ func (s *Service) ReapExpired(ctx context.Context) error {
 		}
 		switch settings.OnExpire {
 		case types.OnExpirePause:
-			if _, err := s.pauseLocked(ctx, principal, row.ID); err != nil && !errors.Is(err, ErrConflict) {
+			if _, err := s.pauseLocked(ctx, principal, row.ID, nil); err != nil && !errors.Is(err, ErrConflict) {
 				result = errors.Join(result, err)
 			}
 		default:
-			if _, err := s.releaseLocked(ctx, principal, row.ID, settings.Deadline); err != nil && !errors.Is(err, ErrConflict) {
+			if _, err := s.releaseLocked(ctx, releaseParams{
+				Principal:        principal,
+				SandboxID:        row.ID,
+				ExpectedDeadline: settings.Deadline,
+			}); err != nil && !errors.Is(err, ErrConflict) {
 				result = errors.Join(result, err)
 			}
 		}
@@ -760,7 +796,11 @@ func (s *Service) ReapExpired(ctx context.Context) error {
 			Root:     true,
 			TenantID: row.TenantID,
 		}
-		if _, err := s.releaseLocked(ctx, principal, row.ID, settings.PausedUntil); err != nil && !errors.Is(err, ErrConflict) {
+		if _, err := s.releaseLocked(ctx, releaseParams{
+			Principal:        principal,
+			SandboxID:        row.ID,
+			ExpectedDeadline: settings.PausedUntil,
+		}); err != nil && !errors.Is(err, ErrConflict) {
 			result = errors.Join(result, err)
 		}
 	}

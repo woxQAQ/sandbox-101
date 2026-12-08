@@ -243,14 +243,23 @@ VALUES(?, ?, ?, ?, 'in_flight', ?);
 UPDATE idempotency_keys SET status='completed', response=?
 WHERE scope_id=? AND idem_key=? AND status='in_flight';
 
+-- name: MarkIdempotencyKeyOutcomeUnknown :execrows
+UPDATE idempotency_keys SET status='outcome_unknown', response=NULL
+WHERE scope_id=? AND idem_key=? AND status='in_flight';
+
 -- name: DeleteIdempotencyKey :execrows
-DELETE FROM idempotency_keys WHERE scope_id=? AND idem_key=?;
+DELETE FROM idempotency_keys WHERE scope_id=? AND idem_key=? AND status='in_flight';
 
 -- name: PurgeOldIdempotencyKeys :execrows
-DELETE FROM idempotency_keys WHERE status='completed' AND created_at<?;
+DELETE FROM idempotency_keys WHERE status IN ('completed','outcome_unknown') AND created_at<?;
 
--- name: PurgeInFlightIdempotencyKeys :execrows
-DELETE FROM idempotency_keys WHERE status='in_flight';
+-- name: MarkInFlightIdempotencyKeysOutcomeUnknown :execrows
+UPDATE idempotency_keys SET status='outcome_unknown', response=NULL
+WHERE status='in_flight';
+
+-- name: MarkOverdueInFlightIdempotencyKeysOutcomeUnknown :execrows
+UPDATE idempotency_keys SET status='outcome_unknown', response=NULL
+WHERE status='in_flight' AND created_at<?;
 
 -- Host Capacity
 

@@ -27,6 +27,7 @@ type captureParams struct {
 	TTLSeconds      int64
 	CheckQuota      bool
 	ResumeAfter     bool
+	Guard           *idemGuard
 }
 
 type captureResult struct {
@@ -79,7 +80,7 @@ func (s *Service) captureVM(ctx context.Context, params captureParams) (result c
 		}); err != nil {
 			return err
 		}
-		return store.RequireOne(dbgen.New(tx).InsertSnapshot(ctx, dbgen.InsertSnapshotParams{
+		if err := store.RequireOne(dbgen.New(tx).InsertSnapshot(ctx, dbgen.InsertSnapshotParams{
 			ID:              snapID,
 			TenantID:        params.TenantID,
 			SourceSandboxID: params.SourceSandboxID,
@@ -92,7 +93,11 @@ func (s *Service) captureVM(ctx context.Context, params captureParams) (result c
 			HostBytes:       estHostBytes,
 			ExpiresAt:       expiresAt,
 			CreatedAt:       now.Format(time.RFC3339Nano),
-		}))
+		})); err != nil {
+			return err
+		}
+		params.Guard.MarkMutated()
+		return nil
 	}); err != nil {
 		return captureResult{}, err
 	}

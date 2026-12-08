@@ -33,7 +33,7 @@
 | **P0** | [2.3](#item-2-3) | ✅ [已完成](#landed-2-3) | Preview 签名密钥持久化（防重启全量失效） | Silo 代码自审 |
 | **P0** | [2.4](#item-2-4) | ✅ [已完成](#landed-2-4) | 出网审计日志保留/清理策略（防写满磁盘致 503） | Silo 代码自审 |
 | **P0** | [2.5](#item-2-5) | 🟡 [部分完成](#landed-2-5) | Cloud Hypervisor 快照复用校验、页缓存优化与上游跟进（不依赖第三方 fork，保留自研/自管 vendor 补丁选项） | Silo 代码自审 / 上游 CH / E2B |
-| **P0** | [2.34](#item-2-34) | 未开始 | 幂等键在 `Uncertain` 结果下防误删与结构化 `Should-Retry` 重试契约 | Silo 代码自审 / E2B |
+| **P0** | [2.34](#item-2-34) | ✅ [已完成](#landed-2-34) | 幂等键在 `Uncertain` 结果下防误删与结构化 `Should-Retry` 重试契约 | Silo 代码自审 / E2B |
 | **P1** | [2.6](#item-2-6) | ✅ [已完成](#landed-2-6) | 批量 `Fork`（1–32 分支）并发启动与激活 | Silo 代码自审 |
 | **P1** | [2.7](#item-2-7) | ✅ [已完成](#landed-2-7) | 快照 TTL 自动回收（Published Checkpoint 过期治理） | CubeSandbox / Silo 代码自审 |
 | **P1** | [2.8](#item-2-8) | 未开始 | 网络与磁盘 QoS 精细化（`virtio-net` / 按规格与租户 / proxy 限速 / 在途捕获真实磁盘 Headroom 预留） | CubeSandbox & Microsandbox & E2B |
@@ -604,6 +604,20 @@
   - 契约文档同步更新：[docs/silo-control.md](docs/silo-control.md)、[docs/engine-integration.md](docs/engine-integration.md)。
 - **测试与验证**：
   - [internal/host/ch/cloudhypervisor_process_linux_test.go](internal/host/ch/cloudhypervisor_process_linux_test.go)、[test/component/sandbox_reconcile_test.go](test/component/sandbox_reconcile_test.go)、[test/component/api_management_test.go](test/component/api_management_test.go)、[cmd/siloctl/config_test.go](cmd/siloctl/config_test.go) 与 [cmd/siloctl/main_test.go](cmd/siloctl/main_test.go) 覆盖 PID 复用 cgroup 判死、损坏 `process.json` 现场诊断与 `force=false/true` 安全清理、损坏 `network_policy` 隔离/释放防泄漏、孤儿 `build` VM 配额回收、`draining` 期管理、UDS 协议校验与 `siloctl admin quarantine` CLI 路径。
+
+<a id="landed-2-34"></a>
+### 2.34 幂等键在 `Uncertain` 结果下防误删与结构化 `Should-Retry` 重试契约（已完成）
+
+- **幂等状态机与零副作用边界加固**：
+  - [internal/migration/000000_baseline.up.sql](internal/migration/000000_baseline.up.sql) 与 [internal/sandbox/queries.sql](internal/sandbox/queries.sql)（及 `dbgen`）为 `idempotency_keys.status` 新增 `outcome_unknown` 终态，新增 `MarkIdempotencyKeyOutcomeUnknown`、`MarkInFlightIdempotencyKeysOutcomeUnknown` 与 `MarkOverdueInFlightIdempotencyKeysOutcomeUnknown`，`DeleteIdempotencyKey` 约束仅删 `in_flight` 行，`PurgeOldIdempotencyKeys` 覆盖到期 `completed` 与 `outcome_unknown` 记录；[internal/sandbox/reconcile.go](internal/sandbox/reconcile.go) 在启动对账时将崩溃遗留的 `in_flight` 键、在运行期 `Collect` 与 `acquireIdempotencyKey` 中将超预期完成时间（15m）的 `in_flight` 键转为 `outcome_unknown` 而非直接删除。
+  - [internal/sandbox/idempotency.go](internal/sandbox/idempotency.go) 与 [internal/sandbox/errors.go](internal/sandbox/errors.go) 新增 `idemGuard`、`ErrIdempotencyInFlight` 与 `ErrIdempotencyOutcomeUnknown`：仅在未越过副作用边界（`!guard.mutated`）、非 `StatusUncertain` 且属于明确零副作用前置错误时删除幂等键；其余失败、panic 与完成写库异常一律转为 `outcome_unknown` 保留占位（若越过副作用边界后出现可重试类错误则同步提升为 `StatusUncertain`）。
+  - 缩窄 `idemLocks` 持锁区间至状态检查/切换事务，避免并发同键请求阻塞在长耗时 `work` 后；并发同键即时返回 `ErrIdempotencyInFlight`（`409` + `Should-Retry: true`），重放 `outcome_unknown` 返回 `503 result_unknown` + `Should-Retry: false`。
+  - 全部写操作（[internal/sandbox/service.go](internal/sandbox/service.go)、[internal/sandbox/lifecycle.go](internal/sandbox/lifecycle.go)、[internal/sandbox/fork.go](internal/sandbox/fork.go)、[internal/sandbox/build.go](internal/sandbox/build.go)、[internal/sandbox/capture.go](internal/sandbox/capture.go)）接入 `guard.MarkMutated()` 副作用边界标记；[internal/sandbox/settings.go](internal/sandbox/settings.go) 与 [internal/sandbox/idempotency.go](internal/sandbox/idempotency.go) 将解析后的隐式默认配置（`Policy.Mode` / `TTLSeconds` / `OnExpire` / `Count` 及 `Fork` 继承的源沙箱策略）纳入请求指纹。
+- **三态 `Should-Retry` 响应头与 SDK 契约**：
+  - [types/errors.go](types/errors.go) 新增 `HeaderShouldRetry`（`Should-Retry`）与 `CodeUnavailable`（`temporarily_unavailable`）；[internal/api/error.go](internal/api/error.go) 将 `errs.IsTemporary` 独立映射为 `503 temporarily_unavailable` + `Should-Retry: true` + `Retry-After: 1`，将 `errs.IsUncertain` 与 `ErrIdempotencyOutcomeUnknown` 映射为 `503 result_unknown` + `Should-Retry: false`，未分类 `500 internal` 省略重试头，并在 `recoverPanic` / `internalFailure` 清除已写入的 `Should-Retry` 与 `Retry-After` 头。
+  - [sdk/client.go](sdk/client.go) 在 `sdk.APIError` 中解析并暴露三态 `ShouldRetry *bool` 与 `RetryAfter`；同步更新 [docs/sandbox-api.md](docs/sandbox-api.md)。
+- **测试与验证**：
+  - 新增 [internal/sandbox/idempotency_test.go](internal/sandbox/idempotency_test.go) 与 [test/component/idempotency_retry_test.go](test/component/idempotency_retry_test.go)，扩展 [internal/api/error_test.go](internal/api/error_test.go) 与 [sdk/client_test.go](sdk/client_test.go)，覆盖零副作用删键、`Uncertain`/越界失败/panic/重启遗留转 `outcome_unknown`、并发 `in_flight` `409 + Should-Retry: true`、三态 `Should-Retry` 与 panic 头部清理、隐式默认值与 `Fork` 继承策略指纹变更冲突检测。
 
 ### 验证记录
 

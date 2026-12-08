@@ -61,10 +61,10 @@ func New(services Services) http.Handler {
 				return
 			}
 		}
-		c.AbortWithStatusJSON(http.StatusMethodNotAllowed, types.APIError{
+		writeAPIError(c, http.StatusMethodNotAllowed, types.APIError{
 			Code:    types.CodeInvalid,
 			Message: "method not allowed",
-		})
+		}, retryForbidden)
 	})
 	router.Match([]string{http.MethodGet, http.MethodHead}, "/healthz", func(c *gin.Context) {
 		c.JSON(http.StatusOK, map[string]string{
@@ -140,10 +140,10 @@ func optionalIdemKey(c *gin.Context) (string, bool) {
 func (h *Services) putTenant(c *gin.Context) {
 	owner := principal(c)
 	if !owner.Root {
-		c.AbortWithStatusJSON(http.StatusForbidden, types.APIError{
+		writeAPIError(c, http.StatusForbidden, types.APIError{
 			Code:    types.CodeForbidden,
 			Message: "root access required",
-		})
+		}, retryForbidden)
 		return
 	}
 	var value types.Tenant
