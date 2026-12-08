@@ -31,6 +31,16 @@ func TestPrepareCloneUsesInodeIdentityWithoutHashing(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("VerifyRestoreSourceIdentity failed: %v", err)
 	}
+	// Ephemeral fork snapshots skip content hashing (Files=nil) while keeping sealed FileStats.
+	if err := VerifyRestoreSourceIdentity(SnapshotSource{
+		Path:        snapDir,
+		Directory:   dirID,
+		Files:       nil,
+		FileStats:   stats,
+		MemoryBytes: memBytes,
+	}); err != nil {
+		t.Fatalf("VerifyRestoreSourceIdentity with nil Files failed: %v", err)
+	}
 	// Offline full SHA-256 verification must still reject the placeholder digests.
 	if err := VerifyRestoreSourceFiles(snapDir, dirID, placeholderDigests, memBytes); err == nil {
 		t.Fatal("VerifyRestoreSourceFiles accepted placeholder digests")

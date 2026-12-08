@@ -206,10 +206,16 @@ func (b *Backend) Remove(_ context.Context, resource hosttypes.Resource) error {
 		return err
 	}
 	b.Mu.Lock()
-	defer b.Mu.Unlock()
 	if b.Observations[resource.VMID].Alive {
+		b.Mu.Unlock()
 		return fmt.Errorf("refusing live removal")
 	}
+	b.Mu.Unlock()
+
+	// Removing a VM destroys its network namespace and any installed direct policy.
+	b.PolicyMu.Lock()
+	delete(b.InstalledPolicy, resource.VMID)
+	b.PolicyMu.Unlock()
 	return nil
 }
 

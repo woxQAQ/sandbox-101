@@ -216,26 +216,6 @@ func (m *Manager) CACertPEM() []byte {
 	return authority.RootCertPEM()
 }
 
-// RotateAuthority replaces the active node Intermediate CA without changing the
-// trusted Root CA. Subsequent TLS handshakes mint leaf certificates under the new
-// Intermediate CA while live VMs and existing snapshots continue trusting Root CA.
-func (m *Manager) RotateAuthority(next *SigningAuthority) error {
-	if !next.valid() {
-		return errors.New("egress: invalid signing authority")
-	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.closed {
-		return errClosed
-	}
-	if !m.authority.SameRoot(next) {
-		return errors.New("egress: intermediate CA rotation requires matching root CA")
-	}
-	m.authority = next
-	m.certs.setCA(next.intermediate)
-	return nil
-}
-
 // BindingTarget identifies the sandbox, tenant and verified vsock endpoint to
 // which one policy and its ephemeral credentials will be bound.
 type BindingTarget struct {

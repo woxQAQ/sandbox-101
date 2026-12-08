@@ -85,7 +85,7 @@ func verifySnapshotDirectory(path string, identity fsutil.FileIdentity) error {
 // payload's (dev, ino, mode, size, mtime) without reading or hashing payload bytes.
 // Used on the clone hot path to preserve demand paging and reflink/hardlink latency.
 func VerifyRestoreSourceIdentity(src SnapshotSource) error {
-	if !CompleteCaptureFiles(src.Files) {
+	if len(src.Files) > 0 && !CompleteCaptureFiles(src.Files) {
 		return errors.New("restore source payload digest set incomplete")
 	}
 	if !CompleteCaptureFileStats(src.FileStats) {

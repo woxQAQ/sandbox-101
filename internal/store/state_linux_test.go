@@ -155,3 +155,40 @@ func TestExportDatabaseSerializesWithWriteTx(t *testing.T) {
 		t.Fatalf("ExportDatabase failed after WriteTx released writeMu: %v", err)
 	}
 }
+
+func TestStoreOpenResolvesSymlinkedParentHierarchy(t *testing.T) {
+	base := t.TempDir()
+	realParent := filepath.Join(base, "real-parent")
+	if err := os.Mkdir(realParent, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	linkParent := filepath.Join(base, "link-parent")
+	if err := os.Symlink(realParent, linkParent); err != nil {
+		t.Fatal(err)
+	}
+
+	stateViaLink := filepath.Join(linkParent, "state")
+	st, err := Open(stateViaLink, true)
+	if err != nil {
+		t.Fatalf("Open(init=true) through symlinked parent failed: %v", err)
+	}
+	wantDir := filepath.Join(realParent, "state")
+	if st.Directory() != wantDir {
+		t.Fatalf("State.Directory() = %q, want resolved %q", st.Directory(), wantDir)
+	}
+	if err := st.Credentials().WriteFile("secrets", "v1", []byte("ok")); err != nil {
+		t.Fatalf("credential WriteFile under resolved state dir failed: %v", err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	reopened, err := Open(stateViaLink, false)
+	if err != nil {
+		t.Fatalf("Open(init=false) through symlinked parent failed: %v", err)
+	}
+	defer reopened.Close()
+	if reopened.Directory() != wantDir {
+		t.Fatalf("reopened Directory() = %q, want %q", reopened.Directory(), wantDir)
+	}
+}

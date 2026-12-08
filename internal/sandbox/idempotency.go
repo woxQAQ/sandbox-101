@@ -21,8 +21,7 @@ import (
 )
 
 const (
-	idempotencyRetention       = 24 * time.Hour
-	idempotencyInFlightTimeout = 15 * time.Minute
+	idempotencyRetention = 24 * time.Hour
 
 	idemStatusInFlight       = "in_flight"
 	idemStatusCompleted      = "completed"
@@ -116,21 +115,12 @@ func runIdempotent[T any](
 	return out, nil
 }
 
-func isIdempotencyInFlightOverdue(createdAt string, now time.Time) bool {
-	ts, err := time.Parse(time.RFC3339Nano, createdAt)
-	if err != nil {
-		return true
-	}
-	return !now.Before(ts.Add(idempotencyInFlightTimeout))
-}
-
 func (s *Service) acquireIdempotencyKey(ctx context.Context, spec idemSpec, reqHash string) ([]byte, bool, error) {
 	unlock := s.idemLocks.Lock(spec.ScopeID, spec.Key)
 	defer unlock()
 
 	var cached []byte
 	var replayed bool
-	var overdue bool
 	now := time.Now().UTC()
 	err := store.WithWriteTx(ctx, s.database, func(tx *sql.Tx) error {
 		q := dbgen.New(tx)
@@ -148,16 +138,6 @@ func (s *Service) acquireIdempotencyKey(ctx context.Context, spec idemSpec, reqH
 				replayed = true
 				return nil
 			case idemStatusInFlight:
-				if isIdempotencyInFlightOverdue(existing.CreatedAt, now) {
-					if _, err := q.MarkIdempotencyKeyOutcomeUnknown(ctx, dbgen.MarkIdempotencyKeyOutcomeUnknownParams{
-						ScopeID: spec.ScopeID,
-						IdemKey: spec.Key,
-					}); err != nil {
-						return err
-					}
-					overdue = true
-					return nil
-				}
 				return errs.Fail(ErrIdempotencyInFlight, "sandbox.idempotency.in_flight", slog.String("action", spec.Action))
 			case idemStatusOutcomeUnknown:
 				return errs.Fail(ErrIdempotencyOutcomeUnknown, "sandbox.idempotency.outcome_unknown", slog.String("action", spec.Action))
@@ -184,9 +164,6 @@ func (s *Service) acquireIdempotencyKey(ctx context.Context, spec idemSpec, reqH
 	})
 	if err != nil {
 		return nil, false, err
-	}
-	if overdue {
-		return nil, false, errs.Fail(ErrIdempotencyOutcomeUnknown, "sandbox.idempotency.in_flight_overdue", slog.String("action", spec.Action))
 	}
 	return cached, replayed, nil
 }
@@ -220,12 +197,11 @@ func (s *Service) completeIdempotencyKey(spec idemSpec, body []byte) {
 	defer unlock()
 
 	if updErr := store.WithWriteTx(context.Background(), s.database, func(tx *sql.Tx) error {
-		_, err := dbgen.New(tx).CompleteIdempotencyKey(context.Background(), dbgen.CompleteIdempotencyKeyParams{
+		return store.RequireOne(dbgen.New(tx).CompleteIdempotencyKey(context.Background(), dbgen.CompleteIdempotencyKeyParams{
 			Response: body,
 			ScopeID:  spec.ScopeID,
 			IdemKey:  spec.Key,
-		})
-		return err
+		}))
 	}); updErr != nil {
 		slog.Warn("silo failed to persist completed idempotency response",
 			"scope", spec.ScopeID, "action", spec.Action, errs.LogAttr(updErr))
@@ -326,14 +302,17 @@ func canonicalConfigureCommand(cmd types.Command, settings Settings) types.Comma
 	return out
 }
 
-func canonicalForkCommand(cmd types.Command, count int, settings Settings) types.Command {
+func canonicalForkCommand(cmd types.Command, count int) types.Command {
 	out := cmd
-	out.Env = settings.Env
-	out.Policy = settings.Policy
-	out.TTLSeconds = settings.TTLSeconds
-	out.OnExpire = settings.OnExpire
-	out.AutoRenew = settings.AutoRenew
-	out.CredentialsVersion = settings.CredentialsVersion
+	if out.SandboxID == "" && out.Policy.Mode == "" {
+		out.Policy.Mode = defaultPolicyMode
+	}
+	if out.TTLSeconds == 0 {
+		out.TTLSeconds = defaultLeaseTTLSeconds
+	}
+	if out.OnExpire == "" {
+		out.OnExpire = defaultOnExpire
+	}
 	out.Count = count
 	return out
 }

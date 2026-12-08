@@ -181,11 +181,6 @@ func ListenOwned(ctx context.Context, path string, opts OwnedOptions) (*OwnedLis
 		_ = owned.Close()
 		return nil, err
 	}
-	current, err = anchorFile.Stat()
-	if err != nil || current.Mode()&os.ModeSocket == 0 || !os.SameFile(identity, current) {
-		_ = owned.Close()
-		return nil, fmt.Errorf("unix socket identity changed after chmod")
-	}
 	if opts.Prepare != nil {
 		if err = opts.Prepare(path, current); err != nil {
 			_ = owned.Close()

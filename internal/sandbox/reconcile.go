@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"path/filepath"
 	"time"
 
 	"github.com/woxQAQ/silo/internal/errs"
@@ -290,15 +291,9 @@ func (s *Service) Collect(ctx context.Context, dryRun bool, batch int) (CollectR
 	}
 
 	if !dryRun {
-		now := time.Now().UTC()
-		overdueCutoff := now.Add(-idempotencyInFlightTimeout).Format(time.RFC3339Nano)
-		retentionCutoff := now.Add(-idempotencyRetention).Format(time.RFC3339Nano)
+		retentionCutoff := time.Now().UTC().Add(-idempotencyRetention).Format(time.RFC3339Nano)
 		_ = store.WithWriteTx(ctx, s.database, func(tx *sql.Tx) error {
-			q := dbgen.New(tx)
-			if _, err := q.MarkOverdueInFlightIdempotencyKeysOutcomeUnknown(ctx, overdueCutoff); err != nil {
-				return err
-			}
-			_, err := q.PurgeOldIdempotencyKeys(ctx, retentionCutoff)
+			_, err := dbgen.New(tx).PurgeOldIdempotencyKeys(ctx, retentionCutoff)
 			return err
 		})
 	}
@@ -449,8 +444,14 @@ func VerifyReadySnapshots(ctx context.Context, db store.DBTX) (int, error) {
 		}); err != nil {
 			return verified, fmt.Errorf("snapshot %s identity verification failed: %w", snap.ID, err)
 		}
-		if err := storage.VerifyRestoreSourceFiles(snap.Directory, manifest.Directory, manifest.Files, memoryBytes); err != nil {
-			return verified, fmt.Errorf("snapshot %s checksum verification failed: %w", snap.ID, err)
+		if snap.Published == 1 || len(manifest.Files) > 0 {
+			if err := storage.VerifyRestoreSourceFiles(snap.Directory, manifest.Directory, manifest.Files, memoryBytes); err != nil {
+				return verified, fmt.Errorf("snapshot %s checksum verification failed: %w", snap.ID, err)
+			}
+		} else {
+			if err := storage.ValidateCOWTopology(filepath.Join(snap.Directory, "ch"), memoryBytes); err != nil {
+				return verified, fmt.Errorf("snapshot %s topology verification failed: %w", snap.ID, err)
+			}
 		}
 		verified++
 	}

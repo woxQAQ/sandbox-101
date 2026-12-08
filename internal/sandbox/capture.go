@@ -24,6 +24,7 @@ type captureParams struct {
 	TenantID        string
 	SourceSandboxID string
 	Published       bool
+	SkipContentHash bool
 	TTLSeconds      int64
 	CheckQuota      bool
 	ResumeAfter     bool
@@ -198,14 +199,17 @@ func (s *Service) captureVM(ctx context.Context, params captureParams) (result c
 		cleanupFailed()
 		return captureResult{}, errs.Mark(err, ErrIncompatible, "sandbox.capture.validate_cow", slog.String("snapshot", snapID))
 	}
-	files, err := storage.HashSnapshotTree(pubDir)
-	if err != nil {
-		cleanupFailed()
-		return captureResult{}, err
-	}
-	if !storage.CompleteCaptureFiles(files) {
-		cleanupFailed()
-		return captureResult{}, errs.Fail(ErrIncompatible, "sandbox.capture.incomplete_artifacts", slog.String("snapshot", snapID))
+	var files map[string]string
+	if !params.SkipContentHash {
+		files, err = storage.HashSnapshotTree(pubDir)
+		if err != nil {
+			cleanupFailed()
+			return captureResult{}, err
+		}
+		if !storage.CompleteCaptureFiles(files) {
+			cleanupFailed()
+			return captureResult{}, errs.Fail(ErrIncompatible, "sandbox.capture.incomplete_artifacts", slog.String("snapshot", snapID))
+		}
 	}
 	if err = storage.SealTree(pubDir); err != nil {
 		cleanupFailed()
@@ -215,6 +219,10 @@ func (s *Service) captureVM(ctx context.Context, params captureParams) (result c
 	if err != nil {
 		cleanupFailed()
 		return captureResult{}, fmt.Errorf("stat snapshot payloads %s: %w", snapID, err)
+	}
+	if !storage.CompleteCaptureFileStats(fileStats) {
+		cleanupFailed()
+		return captureResult{}, errs.Fail(ErrIncompatible, "sandbox.capture.incomplete_artifacts", slog.String("snapshot", snapID))
 	}
 
 	manifest := SnapshotManifest{

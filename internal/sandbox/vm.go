@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"errors"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -171,15 +170,10 @@ func allocateSlotInTx(ctx context.Context, tx *sql.Tx) (int, error) {
 	return candidate, nil
 }
 
-// startColdVM verifies the published image, validates host config, and starts a
-// fresh VM from cold disk through the host Prepare -> Launch -> Boot -> Agent pipeline.
+// startColdVM validates host config and starts a fresh VM from cold disk
+// through the host Prepare -> Launch -> Boot -> Agent pipeline. Callers must
+// verify the published image manifest before reserving DB rows.
 func (s *Service) startColdVM(ctx context.Context, vm VMRecord) error {
-	if _, err := image.LoadVerifiedManifest(ctx, s.database, s.stateDir, vm.ImageDigest); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return errs.Mark(err, ErrNotFound, "sandbox.start_cold.load_image", slog.String("image", vm.ImageDigest))
-		}
-		return errs.Mark(err, ErrIncompatible, "sandbox.start_cold.load_image", slog.String("image", vm.ImageDigest))
-	}
 	resource := vm.Resource(s.stateDir)
 	if err := s.backend.ValidateHostConfig(ctx, resource.Config); err != nil {
 		return errs.Mark(err, ErrIncompatible, "sandbox.start_cold.validate_host_config", slog.String("vm", vm.ID))

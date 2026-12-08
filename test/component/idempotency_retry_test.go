@@ -159,7 +159,7 @@ func TestIdempotencyInFlightConcurrentReturns409ShouldRetryTrue(t *testing.T) {
 	}
 }
 
-func TestForkIdempotencyFingerprintTracksInheritedSourcePolicy(t *testing.T) {
+func TestForkIdempotencyReplaysAfterSourcePolicyChanges(t *testing.T) {
 	t.Parallel()
 	cp := harness.OpenControlPlane(t, nil)
 	handler := cp.HTTPHandler()
@@ -167,8 +167,8 @@ func TestForkIdempotencyFingerprintTracksInheritedSourcePolicy(t *testing.T) {
 
 	source := mustClaimHTTP(t, handler, harness.TenantToken, claimBody)
 
-	forkReq := func(key string) *httptest.ResponseRecorder {
-		req := httptest.NewRequest(http.MethodPost, "/v1/sandboxes/"+source.Sandbox.ID+"/fork", strings.NewReader(`{"count":1}`))
+	forkReq := func(key, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/v1/sandboxes/"+source.Sandbox.ID+"/fork", strings.NewReader(body))
 		req.Header.Set("Authorization", "Bearer "+harness.TenantToken)
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Idempotency-Key", key)
@@ -177,13 +177,13 @@ func TestForkIdempotencyFingerprintTracksInheritedSourcePolicy(t *testing.T) {
 		return w
 	}
 
-	first := forkReq("idem-fork-policy")
+	first := forkReq("idem-fork-policy", `{"count":1}`)
 	if first.Code != http.StatusCreated {
 		t.Fatalf("first fork returned %d (%s), want 201", first.Code, first.Body.String())
 	}
 
-	// Change the source sandbox's policy; replaying the omitted-policy fork under the
-	// same Idempotency-Key must conflict because the effective inherited policy changed.
+	// Mutating the source sandbox's policy after Fork succeeds must not break an
+	// identical client retry using the same Idempotency-Key.
 	if _, err := cp.App.Sandbox.Configure(t.Context(), cp.Tenant, "", types.Command{
 		Action:    types.ActionConfigure,
 		SandboxID: source.Sandbox.ID,
@@ -194,7 +194,16 @@ func TestForkIdempotencyFingerprintTracksInheritedSourcePolicy(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	changed := forkReq("idem-fork-policy")
+	replayed := forkReq("idem-fork-policy", `{"count":1}`)
+	if replayed.Code != http.StatusCreated {
+		t.Fatalf("replayed fork returned %d (%s), want 201", replayed.Code, replayed.Body.String())
+	}
+	if replayed.Body.String() != first.Body.String() {
+		t.Fatalf("replayed fork body diverged:\ngot:  %s\nwant: %s", replayed.Body.String(), first.Body.String())
+	}
+
+	// Changing the client's explicit request payload under the same key still conflicts.
+	changed := forkReq("idem-fork-policy", `{"count":2}`)
 	assertAPIErrorResponse(t, changed, wantAPIError{
 		status:      http.StatusConflict,
 		code:        types.CodeConflict,

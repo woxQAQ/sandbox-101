@@ -32,12 +32,37 @@ type State struct {
 	credentials *credential.Store
 }
 
+func resolveStateDirectory(directory string, initialize bool) (string, error) {
+	directory, err := filepath.Abs(directory)
+	if err != nil {
+		return "", err
+	}
+	resolved, err := filepath.EvalSymlinks(directory)
+	if err == nil {
+		return resolved, nil
+	}
+	if !initialize || !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	if info, lerr := os.Lstat(directory); lerr == nil && info.Mode()&os.ModeSymlink != 0 {
+		return "", err
+	}
+	resolvedParent, err := filepath.EvalSymlinks(filepath.Dir(directory))
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(resolvedParent, filepath.Base(directory)), nil
+}
+
 // Open owns one writer lock and one SQLite database. When initialize is true,
 // directory must be absent or empty; otherwise an existing Silo database is
 // verified by application_id and user_version.
 func Open(directory string, initialize bool) (*State, error) {
-	directory, err := filepath.Abs(directory)
+	directory, err := resolveStateDirectory(directory, initialize)
 	if err != nil {
+		if !initialize {
+			return nil, fmt.Errorf("%w: private state directory unavailable: %v", ErrRecovery, err)
+		}
 		return nil, err
 	}
 	if initialize {

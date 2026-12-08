@@ -60,26 +60,26 @@ func (s *Service) Fork(ctx context.Context, principal auth.Principal, key string
 	if count < 1 || count > maxForkBranches {
 		return types.ForkDelivery{}, errs.InvalidInput("sandbox.fork", "fork count must be between 1 and 32")
 	}
-	effectiveCmd := cmd
-	if cmd.SandboxID != "" && effectiveCmd.Policy.Mode == "" {
-		_, sourceSettings, err := s.loadAuthorizedSandbox(ctx, principal, cmd.SandboxID)
-		if err != nil {
-			return types.ForkDelivery{}, err
-		}
-		effectiveCmd.Policy = sourceSettings.Policy
-	}
-	settings, err := s.prepareSettings(principal, effectiveCmd)
-	if err != nil {
-		return types.ForkDelivery{}, err
-	}
-
 	return runIdempotent(ctx, s, idemSpec{
 		ScopeID:        principal.TenantID,
 		Key:            key,
 		Action:         types.ActionFork,
 		RejectDraining: true,
-		Request:        canonicalForkCommand(effectiveCmd, count, settings),
+		Request:        canonicalForkCommand(cmd, count),
 	}, func(guard *idemGuard) (types.ForkDelivery, error) {
+		effectiveCmd := cmd
+		if cmd.SandboxID != "" && effectiveCmd.Policy.Mode == "" {
+			_, sourceSettings, err := s.loadAuthorizedSandbox(ctx, principal, cmd.SandboxID)
+			if err != nil {
+				return types.ForkDelivery{}, err
+			}
+			effectiveCmd.Policy = sourceSettings.Policy
+		}
+		settings, err := s.prepareSettings(principal, effectiveCmd)
+		if err != nil {
+			return types.ForkDelivery{}, err
+		}
+
 		var source forkSource
 		if cmd.CheckpointID != "" {
 			snap, manifest, releasePin, loadErr := s.loadAndPinPublishedSnapshot(ctx, principal, cmd.CheckpointID)
@@ -334,16 +334,6 @@ func (s *Service) rollbackForkBranches(branches []forkBranch, cause error) {
 			}); err != nil {
 				return err
 			}
-			// Persist direct mode before marking deleting so deferred GC retries
-			// still tear down any direct firewall policy installed during activation.
-			if b.settings.Policy.Mode == types.PolicyModeDirect {
-				if _, err := q.UpdateVMNetwork(bg, dbgen.UpdateVMNetworkParams{
-					NetworkMode: types.PolicyModeDirect,
-					ID:          b.vm.ID,
-				}); err != nil {
-					return err
-				}
-			}
 			if _, err := q.MarkVMDeleting(bg, b.vm.ID); err != nil {
 				return err
 			}
@@ -359,9 +349,6 @@ func (s *Service) rollbackForkBranches(branches []forkBranch, cause error) {
 	for i := range branches {
 		b := branches[i]
 		vm := b.vm
-		if b.settings.Policy.Mode == types.PolicyModeDirect {
-			vm.NetworkMode = types.PolicyModeDirect
-		}
 		wg.Go(func() {
 			cleanupSem <- struct{}{}
 			defer func() {
@@ -397,6 +384,7 @@ func (s *Service) prepareForkSourceSandbox(ctx context.Context, principal auth.P
 			TenantID:        row.TenantID,
 			SourceSandboxID: sandboxID,
 			Published:       false,
+			SkipContentHash: true,
 			CheckQuota:      false,
 			ResumeAfter:     true,
 			Guard:           guard,

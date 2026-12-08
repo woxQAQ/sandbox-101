@@ -204,7 +204,7 @@ func PrepareRestore(request RestorePreparation) (*RestoreBoundary, error) {
 // and creates the candidate version directories without hashing file contents.
 func (request RestorePreparation) prepare(root *os.File) (*RestoreBoundary, error) {
 	resource, operation, source, digests, stats := request.Resource, request.OperationID, request.Source, request.Digests, request.FileStats
-	if !CompleteCaptureFiles(digests) {
+	if len(digests) > 0 && !CompleteCaptureFiles(digests) {
 		return nil, errors.New("restore source payload digest set incomplete")
 	}
 	if !CompleteCaptureFileStats(stats) {

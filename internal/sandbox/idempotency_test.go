@@ -519,17 +519,17 @@ func TestRunIdempotentMarshalPanicMarksOutcomeUnknown(t *testing.T) {
 	}
 }
 
-func TestRunIdempotentOverdueInFlightTransitionsToOutcomeUnknown(t *testing.T) {
+func TestRunIdempotentLongRunningInFlightPreservedAcrossGCAndCompletes(t *testing.T) {
 	t.Parallel()
 	svc := openTestIdemService(t)
 	ctx := context.Background()
 
 	req := map[string]string{
-		"op": "overdue",
+		"op": "long-running",
 	}
 	spec := idemSpec{
 		ScopeID: "tenant",
-		Key:     "overdue-replay-key",
+		Key:     "long-running-inflight-key",
 		Action:  types.ActionClaim,
 		Request: req,
 	}
@@ -539,9 +539,8 @@ func TestRunIdempotentOverdueInFlightTransitionsToOutcomeUnknown(t *testing.T) {
 	}{spec.Action, spec.Request}))
 
 	now := time.Now().UTC()
-	overdueAt := now.Add(-idempotencyInFlightTimeout - time.Minute).Format(time.RFC3339Nano)
+	oldAt := now.Add(-30 * time.Minute).Format(time.RFC3339Nano)
 	expiredAt := now.Add(-2 * idempotencyRetention).Format(time.RFC3339Nano)
-	freshAt := now.Format(time.RFC3339Nano)
 
 	if err := store.WithWriteTx(ctx, svc.database, func(tx *sql.Tx) error {
 		q := dbgen.New(tx)
@@ -551,64 +550,59 @@ func TestRunIdempotentOverdueInFlightTransitionsToOutcomeUnknown(t *testing.T) {
 				IdemKey:     spec.Key,
 				Action:      spec.Action,
 				RequestHash: reqHash,
-				CreatedAt:   overdueAt,
+				CreatedAt:   oldAt,
 			},
 			{
 				ScopeID:     spec.ScopeID,
-				IdemKey:     "overdue-gc-keep",
-				Action:      types.ActionClaim,
-				RequestHash: "h-keep",
-				CreatedAt:   overdueAt,
-			},
-			{
-				ScopeID:     spec.ScopeID,
-				IdemKey:     "overdue-gc-purge",
+				IdemKey:     "expired-completed-gc-purge",
 				Action:      types.ActionClaim,
 				RequestHash: "h-purge",
 				CreatedAt:   expiredAt,
-			},
-			{
-				ScopeID:     spec.ScopeID,
-				IdemKey:     "fresh-inflight",
-				Action:      types.ActionClaim,
-				RequestHash: "h-fresh",
-				CreatedAt:   freshAt,
 			},
 		} {
 			if _, err := q.InsertIdempotencyKey(ctx, item); err != nil {
 				return err
 			}
 		}
-		return nil
+		_, err := q.CompleteIdempotencyKey(ctx, dbgen.CompleteIdempotencyKeyParams{
+			Response: []byte(`"done"`),
+			ScopeID:  spec.ScopeID,
+			IdemKey:  "expired-completed-gc-purge",
+		})
+		return err
 	}); err != nil {
 		t.Fatal(err)
 	}
 
-	// Replaying an overdue in_flight key transitions it to outcome_unknown and returns ErrIdempotencyOutcomeUnknown.
+	// Replaying an active long-running in_flight key returns ErrIdempotencyInFlight without
+	// prematurely flipping it to outcome_unknown.
 	_, err := runIdempotent(ctx, svc, spec, func(_ *idemGuard) (string, error) {
-		t.Fatal("overdue in_flight key must not re-run work")
+		t.Fatal("in_flight key must not re-run work")
 		return "", nil
 	})
-	if !errors.Is(err, ErrIdempotencyOutcomeUnknown) {
-		t.Fatalf("overdue replay err = %v, want ErrIdempotencyOutcomeUnknown", err)
-	}
-	row, err := getIdemRow(t, svc, spec.ScopeID, spec.Key)
-	if err != nil || row.Status != idemStatusOutcomeUnknown {
-		t.Fatalf("overdue replay row = (%+v, %v), want status %q", row, err, idemStatusOutcomeUnknown)
+	if !errors.Is(err, ErrIdempotencyInFlight) {
+		t.Fatalf("long-running replay err = %v, want ErrIdempotencyInFlight", err)
 	}
 
-	// Collect transitions remaining overdue in_flight keys to outcome_unknown and purges expired ones,
-	// while leaving fresh in_flight keys untouched.
+	// Collect purges expired completed/outcome_unknown keys while preserving active in_flight keys.
 	if _, err := svc.Collect(ctx, false, 10); err != nil {
 		t.Fatalf("Collect: %v", err)
 	}
-	if row, err := getIdemRow(t, svc, spec.ScopeID, "overdue-gc-keep"); err != nil || row.Status != idemStatusOutcomeUnknown {
-		t.Fatalf("overdue-gc-keep = (%+v, %v), want outcome_unknown", row, err)
+	if _, err := getIdemRow(t, svc, spec.ScopeID, "expired-completed-gc-purge"); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("expired-completed-gc-purge was not purged: err=%v", err)
 	}
-	if _, err := getIdemRow(t, svc, spec.ScopeID, "overdue-gc-purge"); !errors.Is(err, sql.ErrNoRows) {
-		t.Fatalf("overdue-gc-purge was not purged: err=%v", err)
+	row, err := getIdemRow(t, svc, spec.ScopeID, spec.Key)
+	if err != nil || row.Status != idemStatusInFlight {
+		t.Fatalf("long-running in_flight row = (%+v, %v), want status %q", row, err, idemStatusInFlight)
 	}
-	if row, err := getIdemRow(t, svc, spec.ScopeID, "fresh-inflight"); err != nil || row.Status != idemStatusInFlight {
-		t.Fatalf("fresh-inflight = (%+v, %v), want in_flight", row, err)
+
+	// Once the original work finishes, its result can still be persisted and replayed.
+	svc.completeIdempotencyKey(spec, store.MarshalDoc("finished"))
+	replayed, err := runIdempotent(ctx, svc, spec, func(_ *idemGuard) (string, error) {
+		t.Fatal("completed key must replay cached result")
+		return "", nil
+	})
+	if err != nil || replayed != "finished" {
+		t.Fatalf("completed replay = (%q, %v), want (%q, nil)", replayed, err, "finished")
 	}
 }

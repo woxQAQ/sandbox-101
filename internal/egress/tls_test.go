@@ -109,7 +109,7 @@ func TestSigningAuthorityChainAndIntermediateRotation(t *testing.T) {
 		t.Fatal("first handshake did not present intermediate CA #1")
 	}
 
-	// Issue Intermediate CA #2 under the SAME Root CA and rotate in-place.
+	// Issue Intermediate CA #2 under the SAME Root CA and simulate daemon restart.
 	inter2Cert, inter2Key, err := IssueIntermediateCA(rootCert, rootKey, now.Add(time.Minute))
 	if err != nil {
 		t.Fatal(err)
@@ -117,33 +117,6 @@ func TestSigningAuthorityChainAndIntermediateRotation(t *testing.T) {
 	auth2, err := ParseSigningAuthority(rootCert, inter2Cert, inter2Key, now.Add(time.Minute))
 	if err != nil {
 		t.Fatal(err)
-	}
-	if !auth1.SameRoot(auth2) {
-		t.Fatal("rotated intermediate authority reported mismatched root")
-	}
-	if err := m1.RotateAuthority(auth2); err != nil {
-		t.Fatalf("RotateAuthority failed: %v", err)
-	}
-	seenInter2 := verifyHandshake(b1.HTTPPath)
-	if !bytes.Equal(seenInter2.Raw, auth2.intermediate.Leaf.Raw) {
-		t.Fatal("post-rotation handshake did not present intermediate CA #2")
-	}
-
-	// Rotating to an authority from a different Root CA must fail closed.
-	otherRoot, otherRootKey, err := GenerateRootCA(now)
-	if err != nil {
-		t.Fatal(err)
-	}
-	otherInter, otherInterKey, err := IssueIntermediateCA(otherRoot, otherRootKey, now)
-	if err != nil {
-		t.Fatal(err)
-	}
-	otherAuth, err := ParseSigningAuthority(otherRoot, otherInter, otherInterKey, now)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := m1.RotateAuthority(otherAuth); err == nil {
-		t.Fatal("RotateAuthority accepted an intermediate from a different root CA")
 	}
 
 	// Simulate daemon restart: close Manager #1, open Manager #2 with auth2, and

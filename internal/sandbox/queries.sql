@@ -186,10 +186,6 @@ UPDATE vms SET state='deleting' WHERE id=? AND state<>'deleting';
 -- name: DeleteVM :execrows
 DELETE FROM vms WHERE id=? AND state='deleting';
 
--- name: DeleteQuarantinedVM :execrows
-DELETE FROM vms
-WHERE id=? AND (state='quarantined' OR (state='deleting' AND quarantine_reason<>''));
-
 -- name: CountQuarantinedObjects :one
 SELECT
   CAST((SELECT COUNT(*) FROM sandboxes WHERE state='quarantined') AS INTEGER) AS sandboxes,
@@ -270,10 +266,6 @@ DELETE FROM idempotency_keys WHERE status IN ('completed','outcome_unknown') AND
 -- name: MarkInFlightIdempotencyKeysOutcomeUnknown :execrows
 UPDATE idempotency_keys SET status='outcome_unknown', response=NULL
 WHERE status='in_flight';
-
--- name: MarkOverdueInFlightIdempotencyKeysOutcomeUnknown :execrows
-UPDATE idempotency_keys SET status='outcome_unknown', response=NULL
-WHERE status='in_flight' AND created_at<?;
 
 -- Host Capacity
 

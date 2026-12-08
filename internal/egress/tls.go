@@ -57,14 +57,6 @@ func (a *SigningAuthority) RootCertPEM() []byte {
 	return append([]byte(nil), a.rootCertPEM...)
 }
 
-// SameRoot reports whether a and other share the exact same Root CA certificate.
-func (a *SigningAuthority) SameRoot(other *SigningAuthority) bool {
-	if a == nil || other == nil || a.rootCert == nil || other.rootCert == nil {
-		return false
-	}
-	return bytes.Equal(a.rootCert.Raw, other.rootCert.Raw)
-}
-
 // IntermediateNotAfter returns the node Intermediate CA expiration timestamp.
 func (a *SigningAuthority) IntermediateNotAfter() time.Time {
 	if a == nil || a.intermediate.Leaf == nil {
@@ -325,14 +317,6 @@ func newLeafCertCache(ca tls.Certificate) *leafCertCache {
 	}
 }
 
-func (c *leafCertCache) setCA(ca tls.Certificate) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.ca = ca
-	c.certs = make(map[string]*tls.Certificate)
-	c.order = nil
-}
-
 func (c *leafCertCache) get(host string) (*tls.Certificate, error) {
 	now := time.Now()
 	c.mu.Lock()
@@ -350,10 +334,6 @@ func (c *leafCertCache) get(host string) (*tls.Certificate, error) {
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	// Discard stale signature if the signing intermediate CA rotated concurrently.
-	if c.ca.Leaf != ca.Leaf {
-		return cert, nil
-	}
 	if existing, ok := c.certs[host]; ok && existing.Leaf != nil && now.Add(leafCertRenewMargin).Before(existing.Leaf.NotAfter) {
 		return existing, nil
 	}
