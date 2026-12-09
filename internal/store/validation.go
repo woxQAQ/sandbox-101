@@ -4,8 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-
-	"github.com/woxQAQ/silo/internal/store/credential"
 )
 
 // QuickCheck runs SQLite's quick_check integrity check and foreign_key_check
@@ -33,17 +31,4 @@ func HasForeignKeyViolations(ctx context.Context, database DBTX) (bool, error) {
 	}
 	invalid := rows.Next()
 	return invalid, errors.Join(rows.Err(), rows.Close())
-}
-
-func (state *State) Database() *Database {
-	return state.db
-}
-
-func (state *State) Directory() string {
-	return state.directory
-}
-
-// Credentials exposes the private credential store rooted in this state.
-func (state *State) Credentials() *credential.Store {
-	return state.credentials
 }

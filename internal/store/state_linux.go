@@ -248,6 +248,19 @@ func CreateWriterLock(directory string) error {
 	return errors.Join(lock.Sync(), lock.Close())
 }
 
+func (state *State) Database() *Database {
+	return state.db
+}
+
+func (state *State) Directory() string {
+	return state.directory
+}
+
+// Credentials exposes the private credential store rooted in this state.
+func (state *State) Credentials() *credential.Store {
+	return state.credentials
+}
+
 // ExportDatabase writes a consistent, fsynced mode-0600 snapshot of silo.db to
 // destination via SQLite VACUUM INTO under both State's flock and Database's
 // single writer mutex.
