@@ -20,11 +20,13 @@ import (
 	hosttypes "github.com/woxQAQ/silo/internal/host/types"
 )
 
-// This exact upstream tree includes CopyOnWrite restore and reflink/pagemap
-// snapshot reuse. Upgrades require a new build receipt and compatibility ID.
+// This exact upstream release includes CopyOnWrite restore and reflink/pagemap
+// snapshot reuse. Upgrades require updating the pinned release metadata,
+// build receipt, and compatibility ID.
 const (
-	CloudHypervisorCommit = "a02b114bd42c65b73033231a27bd23f3c487fc4c"
-	cloudBuildFeatures    = "kvm,io_uring,seccomp"
+	CloudHypervisorVersion = "v55.0"
+	CloudHypervisorCommit  = "96bd3afd6d618102dcd4ca4782276468bb62f3ab"
+	cloudBuildFeatures     = "kvm,io_uring,seccomp"
 )
 
 // CgroupLimitsOptions configures per-VM cgroup v2 resource ceilings.
@@ -74,6 +76,7 @@ type CloudHypervisorOptions struct {
 }
 
 type buildReceipt struct {
+	Version  string `json:"version,omitempty"`
 	Commit   string `json:"commit"`
 	SHA256   string `json:"sha256"`
 	Features string `json:"features"`

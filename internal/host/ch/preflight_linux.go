@@ -80,6 +80,9 @@ func (b *CloudHypervisor) checkHypervisor() (string, error) {
 	if receipt.Commit != CloudHypervisorCommit || receipt.Features != cloudBuildFeatures {
 		return "", errors.New("CH revision or build configuration is not pinned baseline")
 	}
+	if receipt.Version != "" && receipt.Version != CloudHypervisorVersion {
+		return "", errors.New("CH release version is not pinned baseline")
+	}
 	hash, err := fsutil.DigestFile(b.opts.Binary)
 	if err != nil || hash != receipt.SHA256 {
 		return "", errors.New("CH binary digest does not match trusted build receipt")
@@ -88,12 +91,19 @@ func (b *CloudHypervisor) checkHypervisor() (string, error) {
 	if err != nil {
 		return "", err
 	}
+	hasInterp := false
+	for _, prog := range f.Progs {
+		if prog.Type == elf.PT_INTERP {
+			hasInterp = true
+			break
+		}
+	}
 	libs, err := f.ImportedLibraries()
 	err = errors.Join(err, f.Close())
-	if err != nil || len(libs) != 0 {
+	if err != nil || hasInterp || len(libs) != 0 {
 		return "", errors.New("CH must be statically linked for the restricted root")
 	}
-	return fmt.Sprintf("%s commit=%s features=%s", b.opts.Binary, receipt.Commit[:12], receipt.Features), nil
+	return fmt.Sprintf("%s version=%s commit=%s features=%s", b.opts.Binary, CloudHypervisorVersion, receipt.Commit[:12], receipt.Features), nil
 }
 
 func (b *CloudHypervisor) checkDevices(ctx context.Context) (string, error) {

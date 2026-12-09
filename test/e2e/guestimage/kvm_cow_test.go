@@ -42,7 +42,8 @@ func TestGuestOCIFileViewAndCOW(t *testing.T) {
 	}
 	t.Logf("persistent guest image test artifacts: %s", run)
 	version, err := exec.Command(hypervisor, "--version").CombinedOutput()
-	if err != nil || !strings.Contains(string(version), ch.CloudHypervisorCommit) {
+	versionText := strings.TrimSpace(string(version))
+	if err != nil || (versionText != "cloud-hypervisor "+ch.CloudHypervisorVersion && !strings.Contains(versionText, ch.CloudHypervisorCommit)) {
 		t.Fatalf("wrong pinned hypervisor: %s: %v", version, err)
 	}
 	guestimage.RunImageTool(t, "readelf", "-l", hypervisor)

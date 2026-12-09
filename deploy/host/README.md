@@ -20,13 +20,13 @@
 - **内核与设备**：Linux x86_64/arm64，具备 KVM API 12（`/dev/kvm`）、`/dev/net/tun`、pidfd、`CLONE_INTO_CGROUP`、mount/PID/IPC/UTS/network namespaces、`pivot_root`、seccomp、cgroup v2（`cpu memory io pids`）。
 - **工具链（在 `PATH` 可见）**：`mkfs.ext4`、`mkfs.erofs` 与 `fsck.erofs`（匹配版本 `>=1.9.4` 且 `<2`）、`dump.erofs`；如需使用 `merged-oci-erofs-v1` 兼容物化，另需 `umoci 0.6.0`。
 - **存储文件系统**：`/var/lib/silo`（及其下 `vms/` 与 `snapshots/`）必须位于同一本地文件系统/子卷，支持本地文件/目录 `fsync`、sparse file 与 POSIX hardlink（禁止 NFS/CIFS/SMB，禁止将 `vms/` 与 `snapshots/` 拆到不同挂载或子卷），并通过 `silo --mode doctor` 的真实 `MAP_PRIVATE` COW 身份探测。推荐使用支持 `FICLONE` reflink 的 XFS（`reflink=1`）或 Btrfs（含 subvolume）以启用快照与克隆的 COW 块复用；不支持 reflink 的本地文件系统（如 ext4）会降级为稀疏拷贝并在 `doctor` 与捕获日志中明确提示。
-- **固定 VMM 制品**：Cloud Hypervisor 精确 revision 由 [cloud-hypervisor-revision](cloud-hypervisor-revision) 固定，需静态链接并启用 `kvm,io_uring`（含内置 seccomp）且附带 [build-cloud-hypervisor.sh](build-cloud-hypervisor.sh) 生成的 `cloud-hypervisor.json` 收据。目标机消费预构建产物，不在生产机现场编译。
+- **固定 VMM 制品**：Cloud Hypervisor 精确版本与校验和由 [cloud-hypervisor-version](cloud-hypervisor-version)、[cloud-hypervisor-revision](cloud-hypervisor-revision) 与 [cloud-hypervisor-sha256](cloud-hypervisor-sha256) 固定，直接消费上游官方 musl 静态 release（`cloud-hypervisor-static` / `cloud-hypervisor-static-aarch64`，默认启用 `kvm,io_uring` 且内置 seccomp），由 [fetch-cloud-hypervisor.sh](fetch-cloud-hypervisor.sh) 下载校验并生成 `cloud-hypervisor.json` 收据。目标机消费校验后的预构建产物，无需在宿主机编译 Rust/CH。
 
 ## 首次部署（5 步闭环）
 
 ### 1. 准备二进制与非特权 VMM 身份
 
-安装 `silo`、`siloctl` 到 `/usr/local/bin/`，安装预构建的 `cloud-hypervisor` 和 `cloud-hypervisor.json` 到 `/usr/local/libexec/silo/`。
+安装 `silo`、`siloctl` 到 `/usr/local/bin/`，通过 `deploy/host/fetch-cloud-hypervisor.sh /usr/local/libexec/silo` 拉取校验并安装固定版本的 `cloud-hypervisor` 与 `cloud-hypervisor.json` 到 `/usr/local/libexec/silo/`。
 
 创建专用非 root VMM 账号，将**主组（primary GID）**设为 `kvm`（注意 Silo 启动 VMM 前会清空 supplementary groups，因此不能仅靠 `usermod -aG kvm` 附加组，或需另配窄 udev ACL 授权 `/dev/kvm`）：
 

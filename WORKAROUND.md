@@ -10,7 +10,7 @@
 |---|---|---|---|---|---|
 | **定位** | 面向 AI Agent 的集群级 MicroVM 沙箱平台（E2B 兼容） | 分层解耦的多仓库 MicroVM & Agent Sandbox 技术栈 | Daemonless 本地优先 + 云端可嵌入 MicroVM 运行时（Linux/macOS/Windows） | 云原生多节点 Firecracker 沙箱平台（控制面/数据面分离、流量透明唤醒） | 强安全、强一致的单节点 MicroVM 沙箱引擎与控制面 |
 | **状态存储** | SQL + Redis（Cluster）+ 节点本地状态 | `cocoon` SQLite/JSON + 可选 PG + `memberlist` gossip / K8s L3 APIService | 每 VM 独立 `msb` 进程 + 共享 SQLite 目录 + 文件锁 + 崩溃前滚 journal | PostgreSQL（+ River 队列）+ Redis（运行态/路由/幂等/限流/P2P）+ ClickHouse + GCS/S3 | 单机独占 `0600` SQLite（`WriteTx` 单写者）+ Tombstone + `Reconciler` |
-| **虚拟化与镜像** | `containerd` + `CubeShim`（进程内链接 RustVMM）+ OCI 合成 ext4（`pmem0/1/2` + `virtio-blk`） | `cocoon` CLI（CH fork / Firecracker）+ 多层只读 EROFS + `cow.raw` | 进程内 `msb_krun` + `libkrunfw`；逐层 EROFS + `fsmeta` 拼成单 VMDK（无 16 层上限）+ ext4/qcow2 滚转链 | 自研 `e2b-firecracker` fork（`use_memfd`/`use_sync_wp`/`virtio-mem`/`acpi_poweroff`）+ 用户态 NBD COW 盘与分层模板构建 | 同进程 `internal/host/ch`（上游 CH `a02b114bd`）+ `go-erofs` 单 `fsmeta` lower + `upper.raw` |
+| **虚拟化与镜像** | `containerd` + `CubeShim`（进程内链接 RustVMM）+ OCI 合成 ext4（`pmem0/1/2` + `virtio-blk`） | `cocoon` CLI（CH fork / Firecracker）+ 多层只读 EROFS + `cow.raw` | 进程内 `msb_krun` + `libkrunfw`；逐层 EROFS + `fsmeta` 拼成单 VMDK（无 16 层上限）+ ext4/qcow2 滚转链 | 自研 `e2b-firecracker` fork（`use_memfd`/`use_sync_wp`/`virtio-mem`/`acpi_poweroff`）+ 用户态 NBD COW 盘与分层模板构建 | 同进程 `internal/host/ch`（上游 CH `v55.0` 官方静态版）+ `go-erofs` 单 `fsmeta` lower + `upper.raw` |
 | **客体代理** | 双层：`cube-agent`（vsock ttrpc）+ `envd`/Rust 版 `cube-envd`（49983，cgroup v2 隔离） | 双层：`cocoon-agent`（:1024）+ `silkd`（:2048，exec/fs/tree/watch/git/lsp） | 单静态 Rust `agentd`（默认 PID 1，可选 handoff `systemd`），双端口 `virtio-console` + 按 Exec 信用流控 | 单 Go 二进制 `envd`（:49983，Connect RPC + REST），支持同 PID `execve` 热升级与离线 jailed `debugfs` 替换 | 单二进制 `sandbox-agent`：Control `2046` / Workload `2048` 走 AF_VSOCK |
 | **网络与出网** | 固定 IP + TC eBPF（`CubeVS`）+ TPROXY → OpenResty（`CubeEgress`） | 默认 `net=none` 走 vsock 2049/2050 代理；离线 Root CA + 节点 Intermediate CA | 进程内 `smoltcp` + Tokio TCP/UDP/TLS/DNS 中继；HTTP/1.1+HTTP/2+WS MITM + 编码防外泄与 `BlockAndTerminate` | 槽位 netns + slot nftables + 宿主 O(1) 集合 nftables + 三端口 SNI/Host TCP 代理；`iam.tokens` 身份与占位符出网注入 | `none` / `proxy`（vsock 2049/2050 + MITM 注入）/ `direct`（原子 `inet engine_policy` nftables） |
 | **快照与存储** | 全量/`SparseFull`/`PagemapAnon`/Soft-dirty + FS-only（`FIFREEZE`）+ TTL；v0.9 弃用 `CubeS3lvol`，转向 JuiceFS COW 与自研 `Cubestor` 混合块存储 | CH fork COW 保页缓存 + KVM dirty logging `diff` 增量快照 + `archive` 冷归档 | cgroup v2 `WorkloadLatch` 冻结 + 同代次捕获 + VMGenID/时钟确认后再解冻；内容寻址 `MemoryManifest` + `memfd` 本地热分叉 + `.msb` 增量归档 | UFFD 懒加载内存 + Sync-WP 后台 CoW 导出 + `skip_thaw` Prefetch Harvest + 4 KiB 去重 `.header` diff 链 + P2P 优先级迁移 + Deferred Rootfs Export | 全量 `vm.snapshot` + `MAP_PRIVATE` COW 恢复 + `/proc/PID/maps` 强校验 |
@@ -109,7 +109,7 @@
 
 <a id="item-2-5"></a>
 #### 2.5 Cloud Hypervisor 快照复用校验、页缓存优化与上游跟进（不依赖第三方 fork，保留自管 vendor 选项）
-- **现状定位**：[deploy/host/cloud-hypervisor-revision](deploy/host/cloud-hypervisor-revision)、[deploy/host/build-cloud-hypervisor.sh](deploy/host/build-cloud-hypervisor.sh#L15) 与 [internal/host/ch/cloudhypervisor_linux.go](internal/host/ch/cloudhypervisor_linux.go#L25-L28) 当前直接锁定**上游 `cloud-hypervisor/cloud-hypervisor`** 的 `a02b114bd`；[internal/sandbox/capture.go](internal/sandbox/capture.go#L190) 在暂停窗口外对产物执行 `storage.HashTree` 全量校验。
+- **现状定位**：[deploy/host/cloud-hypervisor-version](deploy/host/cloud-hypervisor-version)、[deploy/host/cloud-hypervisor-revision](deploy/host/cloud-hypervisor-revision)、[deploy/host/cloud-hypervisor-sha256](deploy/host/cloud-hypervisor-sha256)、[deploy/host/fetch-cloud-hypervisor.sh](deploy/host/fetch-cloud-hypervisor.sh) 与 [internal/host/ch/cloudhypervisor_linux.go](internal/host/ch/cloudhypervisor_linux.go#L25-L29) 当前直接锁定**上游 `cloud-hypervisor/cloud-hypervisor`** 的 `v55.0` 官方静态 release（`96bd3afd6d`）；[internal/sandbox/capture.go](internal/sandbox/capture.go#L190) 在暂停窗口外对产物执行 `storage.HashTree` 全量校验。
 - **架构约束**：**不采用 CocoonStack 或 CubeSandbox 的第三方 CH fork**，避免绑定外部 fork 的发版节奏与供应链风险；默认优先跟进上游 `cloud-hypervisor` 主线，**但不排除未来由 Silo 自行 vendor 上游源码并维护极小、自控的补丁集**（若关键收益项上游合入过慢，按独立 patch 队列 + build receipt + compatibility ID 自主管控）。
 - **两家 CH Fork 实际新增内容速览（明确不切 fork 时有意延后/观察上游合入的能力清单）**：
   - **CocoonStack CH Fork**（基于上游主线打的 9 个轻量精准补丁，部分已提交上游 PR）：
@@ -124,7 +124,7 @@
     3. **设备/恢复稳定性与 I/O 优化**：`virtio-balloon` `free_page_reporting`（`29193d10`）、`virtio-vsock` `EVENT_IDX`（`0fa21a74`）与恢复期旧 vsock 流 RST（`6f722953`）、`virtio-blk` 暂停期排空刷盘（`36432596`）与 `SEG_MAX`/`INDIRECT_DESC`（`593f84bf`）、`guest_reset_shutdown` 防 guest 复位挂死 shim（`6efef129`）、TAP TX `EIO` 丢帧不杀 VM（`3293bead`）、容忍被拒 MSR（`f83d9e66`）及 ARM64 跳过零值恢复 ioctl（`89a9c812`）；
     4. **私有云耦合改造**：OpenCloudOS PVM 定制内核支持、`ivshmem`、Rust 进程内库链接封装（供 `CubeShim` 调用）。
 - **当前影响 / Workaround**：
-  1. 上游 `a02b114bd` 对 `CopyOnWrite` 恢复后的 VM 在同文件系统（XFS/btrfs）再捕获已自带 reflink + pagemap 脏页复用，但冷启动 VM 首次捕获或非 reflink 文件系统仍为全量写出，且当前缺少运行时观测确认 reflink 确实命中而未静默退化；
+  1. 上游 `v55.0`（`96bd3afd6d`）对 `CopyOnWrite` 恢复后的 VM 在同文件系统（XFS/btrfs）再捕获已自带 reflink + pagemap 脏页复用，但冷启动 VM 首次捕获或非 reflink 文件系统仍为全量写出，且当前缺少运行时观测确认 reflink 确实命中而未静默退化；
   2. 封存阶段的 `storage.HashTree`（[internal/sandbox/capture.go](internal/sandbox/capture.go#L190)）会顺序读取整块 `memory-ranges`，在高密度高频 `pause`/`checkpoint` 场景下会冲刷宿主机页缓存；
   3. COW 取消 `MADV_HUGEPAGE`、原生 `diff` 增量快照序列、`SparseFull` 等优化需等上游主线正式合入后方可升级消费。
 - **强化方案**（上游 CH 优先 + Silo 宿主侧优化 + 按需自管 vendor）：
@@ -554,7 +554,7 @@
   - 新增 [internal/fsutil/fs_linux_test.go](internal/fsutil/fs_linux_test.go) 与 [internal/host/storage/capture_linux_test.go](internal/host/storage/capture_linux_test.go)，扩展 [cmd/silo/doctor_test.go](cmd/silo/doctor_test.go)，覆盖 FS 布局无关稀疏摘要等价性、边界防碰撞、双前缀兼容、未知前缀拒绝、`DropPageCache`、Btrfs 真实 `FICLONE` + `FIEMAP` 全共享/部分 COW 写占比及 `doctor` 布局探测。
   - Btrfs + `i5-12400F` 实测 `BenchmarkDigestFile`（`sparse_sha256_v1` vs `flat_sha256`）：1 GiB 全空洞 `4.47 µs` vs `653 ms`（`146,135×`）、1 GiB / 16 MiB 数据 `11.1 ms` vs `678 ms`（`61.0×`）、512 MiB / 128 MiB 数据 `90.5 ms` vs `349 ms`（`3.85×`）、64 MiB 全稠密 `41.5 ms` vs `41.6 ms`（零回退）。
   - 验证通过：`golangci-lint fmt ./...`、`go vet ./...`、`golangci-lint run ./...`（0 issues）、`TMPDIR=/tmp go test -race ./... -count=1`。
-- **后续保留项**：上游 `cloud-hypervisor` 主线（当前锁定 `a02b114bd`）的新特性（如取消 COW `MADV_HUGEPAGE`、PR #9115 `guest_memory_delta`、`diff` 增量快照等）继续按需跟踪或在实测瓶颈确认后引入最小自管 vendor 补丁集。
+- **后续保留项**：上游 `cloud-hypervisor` 主线（当前锁定 `v55.0` / `96bd3afd6d`）的新特性（如取消 COW `MADV_HUGEPAGE`、PR #9115 `guest_memory_delta`、`diff` 增量快照等）继续按需跟踪或在实测瓶颈确认后引入最小自管 vendor 补丁集。
 
 <a id="landed-2-6"></a>
 ### 2.6 批量 `Fork`（1–32 分支）并发启动与激活（已完成）

@@ -30,6 +30,7 @@ func TestPreflightReportsItemizedCgroupAndHypervisorFailures(t *testing.T) {
 	}
 	receiptPath := filepath.Join(dir, "cloud-hypervisor.json")
 	if err := fsutil.WriteJSON(receiptPath, buildReceipt{
+		Version:  CloudHypervisorVersion,
 		Commit:   CloudHypervisorCommit,
 		SHA256:   digest,
 		Features: cloudBuildFeatures,
@@ -70,5 +71,36 @@ func TestPreflightReportsItemizedCgroupAndHypervisorFailures(t *testing.T) {
 	}
 	if _, err := backend.checkCgroup(); err == nil || !strings.Contains(err.Error(), "controller cpu") {
 		t.Fatalf("expected missing cpu controller error when only cpuset is enabled, got %v", err)
+	}
+
+	// Mismatched receipt release version must fail hypervisor check.
+	if err := fsutil.WriteJSON(receiptPath, buildReceipt{
+		Version:  "v0.0.0",
+		Commit:   CloudHypervisorCommit,
+		SHA256:   digest,
+		Features: cloudBuildFeatures,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := backend.checkHypervisor(); err == nil || !strings.Contains(err.Error(), "release version") {
+		t.Fatalf("expected mismatched release version error, got %v", err)
+	}
+}
+
+func TestPinnedCloudHypervisorMetadataMatchesDeployHost(t *testing.T) {
+	deployDir := filepath.Join("..", "..", "..", "deploy", "host")
+	versionBytes, err := os.ReadFile(filepath.Join(deployDir, "cloud-hypervisor-version"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.TrimSpace(string(versionBytes)); got != CloudHypervisorVersion {
+		t.Fatalf("deploy/host/cloud-hypervisor-version=%q, want %q", got, CloudHypervisorVersion)
+	}
+	revisionBytes, err := os.ReadFile(filepath.Join(deployDir, "cloud-hypervisor-revision"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.TrimSpace(string(revisionBytes)); got != CloudHypervisorCommit {
+		t.Fatalf("deploy/host/cloud-hypervisor-revision=%q, want %q", got, CloudHypervisorCommit)
 	}
 }
