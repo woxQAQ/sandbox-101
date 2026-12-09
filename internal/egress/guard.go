@@ -185,7 +185,7 @@ func (p compiledPolicy) checkIP(ip netip.Addr) error {
 	return nil
 }
 
-func (b *binding) resolve(ctx context.Context, host string) ([]netip.Addr, error) {
+func (b *activeBinding) resolve(ctx context.Context, host string) ([]netip.Addr, error) {
 	if len(b.policy.hosts) != 0 {
 		if _, ok := b.policy.hosts[host]; !ok {
 			return nil, errDenied
@@ -213,7 +213,7 @@ func (b *binding) resolve(ctx context.Context, host string) ([]netip.Addr, error
 	return ips, nil
 }
 
-func (b *binding) dial(ctx context.Context, network, address string) (net.Conn, error) {
+func (b *activeBinding) dial(ctx context.Context, network, address string) (net.Conn, error) {
 	if network != "tcp" && network != "tcp4" && network != "tcp6" {
 		return nil, errDenied
 	}
@@ -257,7 +257,7 @@ func (b *binding) dial(ctx context.Context, network, address string) (net.Conn, 
 
 // resolveChecked shares the same bounded, revoke-aware timeout as numeric dialing
 // and returns the validated IP list for reuse within the same request.
-func (b *binding) resolveChecked(parent context.Context, host string) ([]netip.Addr, error) {
+func (b *activeBinding) resolveChecked(parent context.Context, host string) ([]netip.Addr, error) {
 	ctx, cancel := context.WithTimeout(parent, b.manager.opts.DialTimeout)
 	defer cancel()
 	stop := context.AfterFunc(b.ctx, cancel)

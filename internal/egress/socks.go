@@ -18,7 +18,7 @@ func (deferredResolver) Resolve(ctx context.Context, _ string) (context.Context,
 }
 
 type socksRules struct {
-	b *binding
+	b *activeBinding
 }
 
 func (s socksRules) Allow(ctx context.Context, req *socks5.Request) (context.Context, bool) {
@@ -29,7 +29,7 @@ func (s socksRules) Allow(ctx context.Context, req *socks5.Request) (context.Con
 	return ctx, allowed
 }
 
-func (b *binding) startSOCKS() {
+func (b *activeBinding) startSOCKS() {
 	server := socks5.NewServer(
 		socks5.WithLogger(socks5.NewLogger(discardLogger)),
 		socks5.WithResolver(deferredResolver{}),

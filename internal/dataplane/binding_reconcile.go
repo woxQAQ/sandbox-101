@@ -33,7 +33,7 @@ func (p *Plane) ReconcileBindings() error {
 			}
 		}
 		if lookup == nil && (settings.Policy.Mode == types.PolicyModeNone || (len(settings.Secrets) > 0 && settings.ActiveEpoch != p.epoch) || !time.Now().Before(settings.Deadline)) {
-			lookup = p.activations.RevokeEgressBinding(id)
+			lookup = p.revokeEgress(id)
 		}
 		rebind := lookup == nil && settings.ActiveEpoch != p.epoch && time.Now().Before(settings.Deadline) && p.guest != nil
 		unlock()

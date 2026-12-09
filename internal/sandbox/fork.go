@@ -382,7 +382,7 @@ func (s *Service) rollbackForkBranches(branches []forkBranch, cause error) {
 		if s.connections != nil {
 			s.connections.CloseSandboxConnections(b.sandboxID)
 		}
-		if revErr := s.activations.RevokeEgressBinding(b.sandboxID); revErr != nil {
+		if revErr := s.revokeEgress(b.sandboxID); revErr != nil {
 			slog.Warn("silo failed to revoke egress during fork rollback", "sandbox", b.sandboxID, errs.LogAttr(revErr))
 		}
 	}

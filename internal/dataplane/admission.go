@@ -83,7 +83,7 @@ func (p *Plane) admit(ctx context.Context, principal auth.Principal, id string, 
 		return view, err
 	}
 	if view.Policy.Mode == types.PolicyModeNone {
-		if err = p.activations.RevokeEgressBinding(id); err != nil {
+		if err = p.revokeEgress(id); err != nil {
 			return view, err
 		}
 	}
@@ -190,7 +190,6 @@ func (p *Plane) finalAdmission(ctx context.Context, principal auth.Principal, id
 		return view, sandbox.Settings{}, 0, err
 	}
 	closing := p.connections.Closing()
-	bound := p.activations.Binding(id)
 	if closing || view.State != types.StateRunning || view.Instance != instance || settings.ActiveRevision != activeRev || settings.ActiveEpoch != p.epoch || !time.Now().Before(settings.Deadline) {
 		return view, sandbox.Settings{}, 0, errs.Fail(ErrConflict, "dataplane.final_admission.changed", slog.String("sandbox", id))
 	}
@@ -198,11 +197,28 @@ func (p *Plane) finalAdmission(ctx context.Context, principal auth.Principal, id
 	if err != nil {
 		return view, sandbox.Settings{}, 0, err
 	}
-	expectedBinding := sandbox.BindingFingerprint(settings.ActiveRevision, guest.Socket(resource))
-	if settings.Policy.Mode != types.PolicyModeNone && bound != expectedBinding {
+	if settings.Policy.Mode != types.PolicyModeNone && !p.bindingMatches(id, settings, guest.Socket(resource)) {
 		return view, sandbox.Settings{}, 0, errs.Fail(ErrConflict, "dataplane.final_admission.binding_unready", slog.String("sandbox", id))
 	}
 	return view, settings, configRev, nil
+}
+
+func (p *Plane) revokeEgress(sandboxID string) error {
+	if p.egress == nil {
+		return nil
+	}
+	return p.egress.Revoke(sandboxID)
+}
+
+func (p *Plane) bindingMatches(sandboxID string, settings sandbox.Settings, vsockPath string) bool {
+	if p.egress == nil {
+		return false
+	}
+	bound, ok := p.egress.Binding(sandboxID)
+	if !ok {
+		return false
+	}
+	return bound.Mode == settings.Policy.Mode && bound.Revision == settings.ActiveRevision && bound.VSockPath == vsockPath
 }
 
 // renewLease runs only for a fresh readiness admission while the same

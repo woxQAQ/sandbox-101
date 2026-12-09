@@ -14,6 +14,7 @@ import (
 	"slices"
 	"sync"
 
+	"github.com/woxQAQ/silo/internal/egress"
 	hosttypes "github.com/woxQAQ/silo/internal/host/types"
 	"github.com/woxQAQ/silo/internal/sandbox"
 	"github.com/woxQAQ/silo/internal/store"
@@ -34,6 +35,14 @@ type PlaneGuest interface {
 	Forward(ctx context.Context, resource hosttypes.Resource, port int) (net.Conn, error)
 }
 
+// Egress observes and revokes in-process host egress bindings for admitted sandboxes.
+type Egress interface {
+	// Binding returns the currently active egress binding metadata for sandboxID, if any.
+	Binding(sandboxID string) (egress.Binding, bool)
+	// Revoke tears down any active egress binding for sandboxID.
+	Revoke(sandboxID string) error
+}
+
 type PlaneOptions struct {
 	Epoch       string
 	PreviewKeys PreviewKeySet
@@ -47,7 +56,7 @@ type PlaneDependencies struct {
 	Lifetime              *syncutil.Lifetime
 	Connections           *Connections
 	Sandbox               *sandbox.Service
-	Activations           *sandbox.Activations
+	Egress                Egress
 }
 
 // Plane owns live admission, tracked socket handoff, lease enforcement, and preview
@@ -69,7 +78,7 @@ type Plane struct {
 	previousPreviewKey []byte
 	catalog            *sandbox.Catalog
 	sandbox            *sandbox.Service
-	activations        *sandbox.Activations
+	egress             Egress
 	backend            InstanceInspector
 	guest              PlaneGuest
 }
@@ -95,7 +104,7 @@ func NewPlane(state *store.State, dependencies PlaneDependencies, options PlaneO
 		previousPreviewKey:    previousKey,
 		catalog:               sandbox.NewCatalog(handle.Database, handle.Directory),
 		sandbox:               dependencies.Sandbox,
-		activations:           dependencies.Activations,
+		egress:                dependencies.Egress,
 		backend:               dependencies.Backend,
 		guest:                 dependencies.Guest,
 	}

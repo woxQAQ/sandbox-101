@@ -168,7 +168,7 @@ func TestAuditClipsFieldsAfterSecretScrubbingAndRejectsInvalidRates(t *testing.T
 	defer func() {
 		_ = m.Close()
 	}()
-	b := &binding{
+	b := &activeBinding{
 		info: Binding{
 			SandboxID: "sb-1",
 			TenantID:  "tenant-1",

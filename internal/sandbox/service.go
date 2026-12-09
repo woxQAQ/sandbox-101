@@ -37,7 +37,7 @@ type Dependencies struct {
 	Backend        hosttypes.Backend
 	Guest          guest.Agent
 	Egress         Egress
-	Activations    *Activations
+	DirectBinder   *DirectBinder
 	Connections    ConnectionCloser
 	AdmissionGate  *syncutil.AdmissionGate
 	Lifetime       *syncutil.Lifetime
@@ -70,7 +70,7 @@ type Service struct {
 	backend              hosttypes.Backend
 	guest                guest.Agent
 	egress               Egress
-	activations          *Activations
+	directBinder         *DirectBinder
 	connections          ConnectionCloser
 	admissionGate        *syncutil.AdmissionGate
 	lifetime             *syncutil.Lifetime
@@ -119,7 +119,7 @@ func NewService(state store.Handle, dependencies Dependencies, options Options) 
 		backend:        dependencies.Backend,
 		guest:          dependencies.Guest,
 		egress:         dependencies.Egress,
-		activations:    dependencies.Activations,
+		directBinder:   dependencies.DirectBinder,
 		connections:    dependencies.Connections,
 		admissionGate:  dependencies.AdmissionGate,
 		lifetime:       dependencies.Lifetime,
@@ -454,7 +454,7 @@ func (s *Service) reserveSnapshotClaim(ctx context.Context, params claimReserveP
 
 func (s *Service) rollbackFailedClaim(sandboxID string, vm VMRecord, cause error) {
 	bg := context.Background()
-	if revErr := s.activations.RevokeEgressBinding(sandboxID); revErr != nil {
+	if revErr := s.revokeEgress(sandboxID); revErr != nil {
 		slog.Warn("silo failed to revoke egress during claim rollback", "sandbox", sandboxID, errs.LogAttr(revErr))
 	}
 	if txErr := store.WithWriteTx(bg, s.database, func(tx *sql.Tx) error {
@@ -597,7 +597,7 @@ func (s *Service) configureLocked(ctx context.Context, params configureParams) (
 	if s.connections != nil {
 		s.connections.CloseSandboxConnections(row.ID)
 	}
-	if err := s.activations.RevokeEgressBinding(row.ID); err != nil {
+	if err := s.revokeEgress(row.ID); err != nil {
 		return types.Sandbox{}, err
 	}
 
@@ -683,7 +683,7 @@ func (s *Service) Rebind(ctx context.Context, principal auth.Principal, sandboxI
 	if s.connections != nil {
 		s.connections.CloseSandboxConnections(row.ID)
 	}
-	if err := s.activations.RevokeEgressBinding(row.ID); err != nil {
+	if err := s.revokeEgress(row.ID); err != nil {
 		return types.Sandbox{}, err
 	}
 

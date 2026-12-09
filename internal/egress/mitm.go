@@ -19,7 +19,7 @@ const (
 
 // serveTunnel keeps the original tracked/idle connection underneath TLS. The
 // worker is registered under the same lock that prevents additions at revoke.
-func (b *binding) serveTunnel(client net.Conn, initialReader *bufio.Reader, connectReq *http.Request, t tunnel) {
+func (b *activeBinding) serveTunnel(client net.Conn, initialReader *bufio.Reader, connectReq *http.Request, t tunnel) {
 	b.mu.Lock()
 	if b.closed {
 		b.mu.Unlock()
@@ -80,7 +80,7 @@ func (b *binding) serveTunnel(client net.Conn, initialReader *bufio.Reader, conn
 	_ = server.Serve(listener)
 }
 
-func (b *binding) handshakeTunnel(client net.Conn, initialReader *bufio.Reader, connectReq *http.Request, t tunnel) *tls.Conn {
+func (b *activeBinding) handshakeTunnel(client net.Conn, initialReader *bufio.Reader, connectReq *http.Request, t tunnel) *tls.Conn {
 	if err := client.SetDeadline(time.Now().Add(b.manager.opts.DialTimeout)); err != nil {
 		return nil
 	}
@@ -119,7 +119,7 @@ func (b *binding) handshakeTunnel(client net.Conn, initialReader *bufio.Reader, 
 	return secure
 }
 
-func (b *binding) tunnelTLSConfig(t tunnel) (*tls.Config, error) {
+func (b *activeBinding) tunnelTLSConfig(t tunnel) (*tls.Config, error) {
 	cert, err := b.manager.certs.get(t.host)
 	if err != nil {
 		return nil, errDenied

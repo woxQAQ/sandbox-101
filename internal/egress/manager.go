@@ -63,6 +63,7 @@ type Binding struct {
 	TenantID  string `json:"tenant_id"`
 	Mode      string `json:"mode"`
 	VSockPath string `json:"vsock_path"`
+	Revision  int64  `json:"revision,omitempty"`
 	HTTPPath  string `json:"http_path,omitempty"`
 	SOCKSPath string `json:"socks_path,omitempty"`
 }
@@ -129,11 +130,11 @@ type Manager struct {
 	readHeaderTimeout time.Duration
 	authority         *SigningAuthority
 	certs             *leafCertCache
-	bindings          map[string]*binding
+	bindings          map[string]*activeBinding
 	closed            bool
 }
 
-type binding struct {
+type activeBinding struct {
 	info      Binding
 	manager   *Manager
 	policy    compiledPolicy
@@ -202,7 +203,7 @@ func New(opts Options) (*Manager, error) {
 		opts:      opts,
 		authority: authority,
 		certs:     newLeafCertCache(authority.intermediate),
-		bindings:  make(map[string]*binding),
+		bindings:  make(map[string]*activeBinding),
 	}, nil
 }
 
@@ -222,6 +223,7 @@ type BindingTarget struct {
 	SandboxID string
 	TenantID  string
 	VSockPath string
+	Revision  int64
 }
 
 // Bind opens both relay sockets for proxy mode or verifies the active policy and
@@ -261,12 +263,13 @@ func (m *Manager) Bind(ctx context.Context, target BindingTarget, policy types.P
 		return errors.New("egress: sandbox already bound")
 	}
 	bctx, cancel := context.WithCancel(context.Background())
-	b := &binding{
+	b := &activeBinding{
 		info: Binding{
 			SandboxID: sandboxID,
 			TenantID:  tenantID,
 			Mode:      p.mode,
 			VSockPath: vsockPath,
+			Revision:  target.Revision,
 		},
 		manager:   m,
 		policy:    p,
@@ -288,7 +291,7 @@ func (m *Manager) Bind(ctx context.Context, target BindingTarget, policy types.P
 	return nil
 }
 
-func (b *binding) activate(ctx context.Context, policy types.Policy) error {
+func (b *activeBinding) activate(ctx context.Context, policy types.Policy) error {
 	switch b.policy.mode {
 	case "proxy":
 		vsockPath := b.info.VSockPath
@@ -330,9 +333,15 @@ func copyPolicy(p types.Policy) types.Policy {
 
 func (m *Manager) Binding(sandboxID string) (Binding, bool) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	b, ok := m.bindings[sandboxID]
+	m.mu.Unlock()
 	if !ok {
+		return Binding{}, false
+	}
+	b.mu.Lock()
+	closed := b.closed
+	b.mu.Unlock()
+	if closed {
 		return Binding{}, false
 	}
 	return b.info, true
@@ -375,7 +384,7 @@ func (m *Manager) Close() error {
 	return errors.Join(errs...)
 }
 
-func (b *binding) close() error {
+func (b *activeBinding) close() error {
 	b.closeOnce.Do(func() {
 		b.mu.Lock()
 		b.closed = true
@@ -414,7 +423,7 @@ func (b *binding) close() error {
 	return b.closeErr
 }
 
-func (b *binding) audit(host, method, action, reason string) error {
+func (b *activeBinding) audit(host, method, action, reason string) error {
 	opts := b.manager.opts
 	if opts.AuditRecord == nil {
 		return nil
@@ -453,7 +462,7 @@ func clipAuditField(s string, maxBytes int) string {
 type trackedConn struct {
 	net.Conn
 
-	b       *binding
+	b       *activeBinding
 	inbound bool
 	once    sync.Once
 }
@@ -478,7 +487,7 @@ func (c *trackedConn) Close() error {
 	return err
 }
 
-func (b *binding) track(c net.Conn, inbound bool) (*trackedConn, error) {
+func (b *activeBinding) track(c net.Conn, inbound bool) (*trackedConn, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.closed {
@@ -566,7 +575,7 @@ func (c *idleConn) SetDeadline(t time.Time) error {
 type guardedListener struct {
 	net.Listener
 
-	b *binding
+	b *activeBinding
 }
 
 func (l guardedListener) Accept() (net.Conn, error) {

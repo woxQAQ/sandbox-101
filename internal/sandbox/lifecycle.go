@@ -103,7 +103,7 @@ func (s *Service) pauseLocked(ctx context.Context, principal auth.Principal, san
 	if s.connections != nil {
 		s.connections.CloseSandboxConnections(sandboxID)
 	}
-	revErr := s.activations.RevokeEgressBinding(sandboxID)
+	revErr := s.revokeEgress(sandboxID)
 	if revErr != nil {
 		slog.Warn("silo failed to revoke egress after pause commit", "sandbox", sandboxID, "vm", vm.ID, errs.LogAttr(revErr))
 	}
@@ -112,7 +112,7 @@ func (s *Service) pauseLocked(ctx context.Context, principal auth.Principal, san
 	if err := s.cleanupVM(context.WithoutCancel(ctx), vm); err != nil {
 		slog.Warn("silo deferred paused VM cleanup", "sandbox", sandboxID, "vm", vm.ID, errs.LogAttr(err))
 	} else if revErr != nil {
-		_ = s.activations.RevokeEgressBinding(sandboxID)
+		_ = s.revokeEgress(sandboxID)
 	}
 
 	return s.catalog.Get(ctx, principal, sandboxID)
@@ -247,7 +247,7 @@ func (s *Service) resumeLocked(ctx context.Context, principal auth.Principal, sa
 
 	cleanupCandidate := func(cause error) (types.Sandbox, error) {
 		bg := context.Background()
-		if revErr := s.activations.RevokeEgressBinding(sandboxID); revErr != nil {
+		if revErr := s.revokeEgress(sandboxID); revErr != nil {
 			slog.Warn("silo failed to revoke egress during resume cleanup", "sandbox", sandboxID, errs.LogAttr(revErr))
 		}
 		if cleanErr := s.markVMDeletingAndCleanup(bg, newVM); cleanErr != nil {
@@ -631,7 +631,7 @@ func (s *Service) rollbackLocked(ctx context.Context, principal auth.Principal, 
 	if s.connections != nil {
 		s.connections.CloseSandboxConnections(row.ID)
 	}
-	if err := s.activations.RevokeEgressBinding(row.ID); err != nil {
+	if err := s.revokeEgress(row.ID); err != nil {
 		return cleanupCandidate(err, true)
 	}
 
@@ -770,7 +770,7 @@ func (s *Service) cleanupRollbackCandidate(target rollbackTarget, newVM VMRecord
 	bg := context.Background()
 	sandboxID := target.row.ID
 	if revoked {
-		if revErr := s.activations.RevokeEgressBinding(sandboxID); revErr != nil {
+		if revErr := s.revokeEgress(sandboxID); revErr != nil {
 			slog.Warn("silo failed to revoke egress during rollback cleanup", "sandbox", sandboxID, errs.LogAttr(revErr))
 		}
 	}
@@ -803,7 +803,7 @@ func (s *Service) restoreRollbackSourceVM(ctx context.Context, target rollbackTa
 		"vm", target.oldVM.ID,
 		errs.LogAttr(err),
 	)
-	if revErr := s.activations.RevokeEgressBinding(sandboxID); revErr != nil {
+	if revErr := s.revokeEgress(sandboxID); revErr != nil {
 		slog.Warn("silo failed to revoke egress while fencing rollback source VM", "sandbox", sandboxID, errs.LogAttr(revErr))
 	}
 	s.fenceSandbox(ctx, sandboxID)
@@ -896,7 +896,7 @@ func (s *Service) releaseLocked(ctx context.Context, params releaseParams) (type
 	if s.connections != nil {
 		s.connections.CloseSandboxConnections(sandboxID)
 	}
-	if err := s.activations.RevokeEgressBinding(sandboxID); err != nil {
+	if err := s.revokeEgress(sandboxID); err != nil {
 		return types.Sandbox{}, err
 	}
 

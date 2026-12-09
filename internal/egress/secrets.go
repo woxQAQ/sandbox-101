@@ -149,7 +149,7 @@ func validHeader(s string) bool {
 
 // A placeholder may occur only in its configured header on its authorized
 // HTTPS host. Rejecting other occurrences also covers redirect credential reuse.
-func (b *binding) validatePlaceholders(r *http.Request, host string) error {
+func (b *activeBinding) validatePlaceholders(r *http.Request, host string) error {
 	query, err := url.QueryUnescape(r.URL.RawQuery)
 	if err != nil {
 		return errDenied
@@ -176,7 +176,7 @@ func (b *binding) validatePlaceholders(r *http.Request, host string) error {
 	return nil
 }
 
-func (b *binding) inject(r *http.Request, host string) error {
+func (b *activeBinding) inject(r *http.Request, host string) error {
 	var matches []credential
 	for _, s := range b.secrets {
 		if _, ok := s.hosts[host]; !ok || r.URL.Scheme != "https" {
@@ -208,7 +208,7 @@ func (b *binding) inject(r *http.Request, host string) error {
 // Scrub literal credential reflections, including matches spanning read chunks.
 // Authorized upstream endpoints are trusted: no proxy can prevent an endpoint
 // from intentionally encoding a credential into an otherwise ordinary response.
-func (b *binding) scrubResponse(resp *http.Response) *http.Response {
+func (b *activeBinding) scrubResponse(resp *http.Response) *http.Response {
 	if b.scrubber == nil {
 		return resp
 	}

@@ -947,6 +947,7 @@ func TestRollbackProxyPartialRevokeRestoresOldVM(t *testing.T) {
 		if op == "revoke" && failedOnce.CompareAndSwap(false, true) {
 			cp.Egress.Mu.Lock()
 			delete(cp.Egress.Binds, sb.ID)
+			delete(cp.Egress.Bindings, sb.ID)
 			cp.Egress.Mu.Unlock()
 			return errors.New("proxy revoke partially failed")
 		}
@@ -1046,8 +1047,8 @@ func TestRollbackExpiredFailureStaysRevokedAndUnfenced(t *testing.T) {
 	if err != nil || obs.Network {
 		t.Fatalf("expired rollback failure must keep direct NIC revoked: %+v, %v", obs, err)
 	}
-	if cp.App.Activations.Binding(sb.ID) != "" {
-		t.Fatalf("expired rollback failure kept egress binding: %q", cp.App.Activations.Binding(sb.ID))
+	if bound, ok := cp.App.Options.Egress.Binding(sb.ID); ok {
+		t.Fatalf("expired rollback failure kept egress binding: %+v", bound)
 	}
 	if err := cp.App.Sandbox.ReapExpired(ctx); err != nil {
 		t.Fatalf("ReapExpired after expired rollback failure = %v", err)
@@ -1130,8 +1131,8 @@ func TestReapExpiredPauseFailureLeavesUnfencedAndRetriesCleanly(t *testing.T) {
 				t.Fatalf("ReapExpired retry %s = %v", mode, err)
 			}
 			paused, err := cp.App.Catalog.Get(ctx, cp.Tenant, sb.ID)
-			if err != nil || paused.State != types.StatePaused || cp.App.Activations.Binding(sb.ID) != "" {
-				t.Fatalf("expected paused sandbox with revoked binding after ReapExpired retry: %+v, binding=%q, %v", paused, cp.App.Activations.Binding(sb.ID), err)
+			if bound, ok := cp.App.Options.Egress.Binding(sb.ID); err != nil || paused.State != types.StatePaused || ok {
+				t.Fatalf("expected paused sandbox with revoked binding after ReapExpired retry: %+v, binding=%+v (ok=%v), %v", paused, bound, ok, err)
 			}
 		})
 	}

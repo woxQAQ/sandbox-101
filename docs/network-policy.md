@@ -20,14 +20,14 @@ The namespace-local nft `ct count` budget is shared across outbound/reply traffi
 
 ## Silo activation and teardown
 
-`sandbox.Activations` (`internal/sandbox/activation.go`) coordinates in-process egress bindings and `BindVerifiedDirect` verification/teardown callbacks. Persisted direct policy state lives on `vms` (`network_mode`, `network_policy`) and `sandboxes` (`settings`, `config_revision`, `fenced`).
+`egress.Manager` (`internal/egress/manager.go`) is the single in-process source of truth for active host egress bindings (including revision and vsock path), while `sandbox.DirectBinder` (`internal/sandbox/activation.go`) coordinates `BindVerifiedDirect` verification/teardown callbacks. Persisted direct policy state lives on `vms` (`network_mode`, `network_policy`) and `sandboxes` (`settings`, `config_revision`, `fenced`).
 
 Silo activates a VM in the following order in `Service.activateVM` (`internal/sandbox/activation.go`):
 
 1. Bring and keep every effective VM interface down (`SetNetworkEnabled(ctx, resource, false)`).
 2. In `direct` mode, install and verify the frozen IPv4 policy (`InstallNetworkPolicy`, `VerifyNetworkPolicy`) while links are down; when leaving `direct` mode, revoke prior direct rules (`InstallNetworkPolicy(ctx, resource, nil)`).
 3. Activate guest identity, environment (placeholders only), and network mode through Control 2046, then confirm Workload 2048 readiness via `Info`.
-4. Revoke any prior egress binding, register the pending direct target, and call `egress.Bind` (which invokes `Activations.BindVerifiedDirect` to verify the installed rules on that exact candidate VM and bind teardown to it), then record the in-process binding fingerprint.
+4. Revoke any prior egress binding, register the pending direct target, and call `egress.Bind` with the candidate `ActiveRevision` (which invokes `DirectBinder.BindVerifiedDirect` to verify the installed rules on that exact candidate VM and bind teardown to it).
 5. Enable the direct NIC (`SetNetworkEnabled(ctx, resource, true)`) only after policy verification, guest activation, and egress bind succeed; if enabling fails, revoke the egress binding.
 
 `BindVerifiedDirect` verifies the policy already installed on the candidate VM and returns a teardown callback bound to that exact `hosttypes.Resource`. When revoked, teardown inspects the instance and, if still alive, brings the NIC down and installs a nil (deny-all) policy.

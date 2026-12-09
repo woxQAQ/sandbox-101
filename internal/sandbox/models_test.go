@@ -326,7 +326,6 @@ func TestCollectSkipsQuarantinedDeletingVMs(t *testing.T) {
 		database:       db,
 		stateDir:       stateDir,
 		backend:        fake.NewBackend(),
-		activations:    NewActivations(nil, nil),
 		lifecycleLocks: &syncutil.KeyedLocks[string]{},
 		configLocks:    &syncutil.KeyedLocks[string]{},
 		vmLocks:        &syncutil.KeyedLocks[string]{},

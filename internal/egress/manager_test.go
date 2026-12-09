@@ -425,3 +425,56 @@ func mitmClient(t *testing.T, m *Manager, b Binding) *tls.Conn {
 	}
 	return conn
 }
+
+func TestBindingTracksRevisionAndHidesClosingRevocation(t *testing.T) {
+	var failOnce atomic.Bool
+	failOnce.Store(true)
+	var verifiedRev atomic.Int64
+	m, err := New(Options{
+		BindVerifiedDirect: func(_ context.Context, b Binding, _ types.Policy) (func() error, error) {
+			verifiedRev.Store(b.Revision)
+			return func() error {
+				if failOnce.CompareAndSwap(true, false) {
+					return errors.New("teardown transient error")
+				}
+				return nil
+			}, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+
+	if err := m.Bind(context.Background(), BindingTarget{
+		SandboxID: "sb-direct",
+		TenantID:  "tenant-1",
+		VSockPath: "/tmp/vsock",
+		Revision:  7,
+	}, types.Policy{
+		Mode: "direct",
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if verifiedRev.Load() != 7 {
+		t.Fatalf("BindVerifiedDirect revision = %d, want 7", verifiedRev.Load())
+	}
+	b, ok := m.Binding("sb-direct")
+	if !ok || b.Revision != 7 || b.Mode != "direct" || b.VSockPath != "/tmp/vsock" {
+		t.Fatalf("Binding = %+v, %v", b, ok)
+	}
+
+	// Failed teardown retains the entry for retry, but Binding must report it inactive immediately.
+	if err := m.Revoke("sb-direct"); err == nil {
+		t.Fatal("expected first revoke to fail")
+	}
+	if got, ok := m.Binding("sb-direct"); ok {
+		t.Fatalf("Binding reported closing direct binding as active: %+v", got)
+	}
+	if err := m.Revoke("sb-direct"); err != nil {
+		t.Fatalf("second revoke retry = %v", err)
+	}
+	if got, ok := m.Binding("sb-direct"); ok {
+		t.Fatalf("Binding remained active after revoke retry: %+v", got)
+	}
+}

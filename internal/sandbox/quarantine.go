@@ -453,7 +453,7 @@ func (s *Service) executeQuarantinePurge(ctx context.Context, params quarantineP
 		if s.connections != nil {
 			s.connections.CloseSandboxConnections(params.TerminateSandbox.ID)
 		}
-		if err := s.activations.RevokeEgressBinding(params.TerminateSandbox.ID); err != nil {
+		if err := s.revokeEgress(params.TerminateSandbox.ID); err != nil {
 			return types.QuarantinePurgeResult{}, err
 		}
 	}

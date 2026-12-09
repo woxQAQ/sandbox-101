@@ -104,7 +104,6 @@ type App struct {
 	Sandbox        *sandbox.Service
 	Catalog        *sandbox.Catalog
 	Credentials    *sandbox.Credentials
-	Activations    *sandbox.Activations
 	GC             *gc.Collector
 	Dataplane      *dataplane.Plane
 	Connections    *dataplane.Connections
@@ -146,11 +145,12 @@ func Open(opts Options) (*App, error) {
 		return nil, err
 	}
 	app := newBaseApp(opts, state)
-	if err := initAuditAndEgress(app); err != nil {
+	directBinder := sandbox.NewDirectBinder(opts.Backend)
+	if err := initAuditAndEgress(app, directBinder); err != nil {
 		return nil, closeOnInitError(app, err)
 	}
 	locks := newAppLocks()
-	app.Sandbox = newSandboxService(app, locks)
+	app.Sandbox = newSandboxService(app, locks, directBinder)
 	app.Catalog = app.Sandbox.Catalog()
 	app.GC = gc.NewCollector(state, gc.CollectorDependencies{
 		AdmissionGate: app.AdmissionGate,
@@ -191,7 +191,6 @@ func newBaseApp(opts Options, state *store.State) *App {
 			SafetyBytes: opts.SafetyBytes,
 		}),
 		Credentials: sandbox.NewCredentials(handle.Credentials, admissionGate, lifetime, sandbox.DefaultMaxTenantCredentialVersions),
-		Activations: sandbox.NewActivations(opts.Backend, opts.Egress),
 		Connections: dataplane.NewConnections(lifetime),
 		Node: &NodeControl{
 			admission: admissionGate,
@@ -205,7 +204,7 @@ func newBaseApp(opts Options, state *store.State) *App {
 	}
 }
 
-func initAuditAndEgress(app *App) error {
+func initAuditAndEgress(app *App, directBinder *sandbox.DirectBinder) error {
 	opts := app.Options
 	auditLog, err := dataplane.OpenAuditLog(filepath.Join(app.State.Directory(), "audit"), dataplane.AuditOptions{
 		MaxBytes:    opts.AuditMaxBytes,
@@ -228,23 +227,19 @@ func initAuditAndEgress(app *App) error {
 		Audit:              auditLog.Record,
 		PrepareProxySocket: proxySockets.PrepareProxySocket,
 		RecoverStaleSocket: proxySockets.RecoverStaleSocket,
-		BindVerifiedDirect: app.Activations.BindVerifiedDirect,
+		BindVerifiedDirect: directBinder.BindVerifiedDirect,
 		Authority:          authority,
 	})
-	if err != nil {
-		return err
-	}
-	app.Activations.AttachEgress(app.Options.Egress)
-	return nil
+	return err
 }
 
-func newSandboxService(app *App, locks appLocks) *sandbox.Service {
+func newSandboxService(app *App, locks appLocks, directBinder *sandbox.DirectBinder) *sandbox.Service {
 	opts := app.Options
 	return sandbox.NewService(app.State.Handle(), sandbox.Dependencies{
 		Backend:        opts.Backend,
 		Guest:          opts.Guest,
 		Egress:         opts.Egress,
-		Activations:    app.Activations,
+		DirectBinder:   directBinder,
 		Connections:    app.Connections,
 		AdmissionGate:  app.AdmissionGate,
 		Lifetime:       app.Lifetime,
@@ -282,7 +277,7 @@ func initDataplane(app *App, locks appLocks) error {
 		Lifetime:              app.Lifetime,
 		Connections:           app.Connections,
 		Sandbox:               app.Sandbox,
-		Activations:           app.Activations,
+		Egress:                app.Options.Egress,
 	}, dataplane.PlaneOptions{
 		Epoch:       app.Epoch,
 		PreviewKeys: previewKeys,

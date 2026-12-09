@@ -12,6 +12,8 @@ import (
 type Egress interface {
 	// Bind activates the egress policy and in-memory credentials for the given target.
 	Bind(ctx context.Context, target egress.BindingTarget, policy types.Policy, secrets map[string]egress.Secret) error
+	// Binding returns the currently active egress binding metadata for sandboxID, if any.
+	Binding(sandboxID string) (egress.Binding, bool)
 	// Revoke retires the sandbox's active egress binding.
 	Revoke(sandboxID string) error
 	// Close shuts down active portals and releases their host resources.

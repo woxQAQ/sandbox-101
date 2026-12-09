@@ -52,7 +52,7 @@ func writeDenied(w http.ResponseWriter, status int, message string) {
 	_, _ = io.WriteString(w, message)
 }
 
-func (b *binding) startHTTP() {
+func (b *activeBinding) startHTTP() {
 	tr := &http.Transport{
 		Proxy:       nil,
 		DialContext: b.dial,
@@ -89,7 +89,7 @@ func (b *binding) startHTTP() {
 	)
 }
 
-func (b *binding) handleProxy(w http.ResponseWriter, r *http.Request) {
+func (b *activeBinding) handleProxy(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodConnect {
 		b.handleConnect(w, r)
 		return
@@ -101,7 +101,7 @@ func (b *binding) handleProxy(w http.ResponseWriter, r *http.Request) {
 	b.serveHTTPRequest(w, r)
 }
 
-func (b *binding) handleConnect(w http.ResponseWriter, r *http.Request) {
+func (b *activeBinding) handleConnect(w http.ResponseWriter, r *http.Request) {
 	host, port, err := authority(r.Host, "")
 	if err != nil || r.URL == nil {
 		_ = b.audit("", "CONNECT", "deny", "destination")
@@ -134,7 +134,7 @@ func (b *binding) handleConnect(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (b *binding) validateHTTPRequest(r *http.Request) (resolvedTarget, string) {
+func (b *activeBinding) validateHTTPRequest(r *http.Request) (resolvedTarget, string) {
 	if b.ctx.Err() != nil || r.URL == nil || r.URL.User != nil || r.URL.Fragment != "" {
 		return resolvedTarget{}, "request"
 	}
@@ -177,7 +177,7 @@ func (b *binding) validateHTTPRequest(r *http.Request) (resolvedTarget, string) 
 	}, ""
 }
 
-func (b *binding) serveHTTPRequest(w http.ResponseWriter, r *http.Request) {
+func (b *activeBinding) serveHTTPRequest(w http.ResponseWriter, r *http.Request) {
 	target, denyReason := b.validateHTTPRequest(r)
 	if denyReason != "" {
 		_ = b.audit("", safeMethod(r.Method), "deny", denyReason)
