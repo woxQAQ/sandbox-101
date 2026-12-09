@@ -129,7 +129,7 @@ func (s *Service) MaintainWarmPool(ctx context.Context) error {
 			result = errors.Join(result, err)
 			continue
 		}
-		if err := s.markVMDeletingAndCleanup(ctx, vm); err != nil {
+		if err := s.retireWarmVM(ctx, vm); err != nil {
 			slog.Warn("silo deferred excess warm VM cleanup", "vm", vm.ID, errs.LogAttr(err))
 		}
 	}
@@ -217,4 +217,22 @@ func (s *Service) refillOneWarmVM(ctx context.Context, target WarmTarget, snap d
 		return err
 	}
 	return nil
+}
+
+func (s *Service) retireWarmVM(ctx context.Context, vm VMRecord) error {
+	var retired bool
+	if err := store.WithWriteTx(ctx, s.database, func(tx *sql.Tx) error {
+		affected, err := dbgen.New(tx).MarkWarmVMDeleting(ctx, vm.ID)
+		if err != nil {
+			return err
+		}
+		retired = affected == 1
+		return nil
+	}); err != nil {
+		return err
+	}
+	if !retired {
+		return nil
+	}
+	return s.cleanupVM(ctx, vm)
 }

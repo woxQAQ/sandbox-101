@@ -183,6 +183,9 @@ UPDATE vms SET state=?, quarantine_reason=? WHERE id=?;
 -- name: MarkVMDeleting :execrows
 UPDATE vms SET state='deleting' WHERE id=? AND state<>'deleting';
 
+-- name: MarkWarmVMDeleting :execrows
+UPDATE vms SET state='deleting' WHERE id=? AND purpose='warm' AND sandbox_id='' AND state<>'deleting';
+
 -- name: DeleteVM :execrows
 DELETE FROM vms WHERE id=? AND state='deleting';
 

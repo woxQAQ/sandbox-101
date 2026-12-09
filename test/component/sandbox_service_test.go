@@ -91,6 +91,67 @@ func TestBuildGoldenAndWarmPoolSupplyTiers(t *testing.T) {
 	}
 }
 
+func TestMaintainWarmPoolDoesNotRetireConcurrentlyClaimedVM(t *testing.T) {
+	t.Parallel()
+	cp := harness.OpenControlPlane(t, nil)
+	ctx := context.Background()
+
+	built, err := cp.App.Sandbox.Build(ctx, cp.Tenant, "build-warm-race", types.Command{
+		Image: harness.DefaultImage,
+		Shape: harness.DefaultShape,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cp.ReopenWithWarmTargets(t, []sandbox.WarmTarget{
+		{TenantID: "tenant", SnapshotID: built.SnapshotID, Target: 2},
+	})
+	if err := cp.App.Sandbox.MaintainWarmPool(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	// Reopen with empty WarmTargets so MaintainWarmPool schedules both warm VMs
+	// for retirement; while retiring the first VM, Claim takes the second VM.
+	cp.ReopenWithWarmTargets(t, nil)
+	var claimedVMID string
+	var claimErr error
+	claimed := false
+	cp.Backend.Before = func(op string, _ hosttypes.Resource) error {
+		if op == "stop" && !claimed {
+			claimed = true
+			delivery, err := cp.App.Sandbox.Claim(ctx, cp.Tenant, "warm-race-claim", types.Command{
+				SnapshotID: built.SnapshotID,
+				TTLSeconds: 60,
+				Policy:     types.Policy{Mode: types.PolicyModeNone},
+			})
+			if err != nil {
+				claimErr = err
+				return nil
+			}
+			if delivery.Sandbox.ProvisionSource != "warm" {
+				claimErr = errors.New("expected warm claim, got " + delivery.Sandbox.ProvisionSource)
+				return nil
+			}
+			claimedVMID = delivery.Sandbox.VMID
+		}
+		return nil
+	}
+
+	if err := cp.App.Sandbox.MaintainWarmPool(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if claimErr != nil {
+		t.Fatal(claimErr)
+	}
+	if claimedVMID == "" {
+		t.Fatal("expected concurrent warm claim to run during retirement")
+	}
+	obs, err := cp.Backend.Inspect(ctx, cp.Backend.Resources[claimedVMID])
+	if err != nil || !obs.Alive {
+		t.Fatalf("claimed warm VM %s was killed by MaintainWarmPool: obs=%+v err=%v", claimedVMID, obs, err)
+	}
+}
+
 func TestConfigureFenceAndDirectNetworkPolicy(t *testing.T) {
 	t.Parallel()
 	cp := harness.OpenControlPlane(t, nil)

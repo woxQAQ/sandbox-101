@@ -1477,6 +1477,18 @@ func (q *Queries) MarkVMState(ctx context.Context, arg MarkVMStateParams) (int64
 	return result.RowsAffected()
 }
 
+const markWarmVMDeleting = `-- name: MarkWarmVMDeleting :execrows
+UPDATE vms SET state='deleting' WHERE id=? AND purpose='warm' AND sandbox_id='' AND state<>'deleting'
+`
+
+func (q *Queries) MarkWarmVMDeleting(ctx context.Context, id string) (int64, error) {
+	result, err := q.db.ExecContext(ctx, markWarmVMDeleting, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const purgeOldIdempotencyKeys = `-- name: PurgeOldIdempotencyKeys :execrows
 DELETE FROM idempotency_keys WHERE status IN ('completed','outcome_unknown') AND created_at<?
 `
