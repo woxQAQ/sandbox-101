@@ -312,6 +312,13 @@ func (b *Backend) Capture(_ context.Context, resource hosttypes.Resource, direct
 }
 
 func (b *Backend) InstallNetworkPolicy(_ context.Context, r hosttypes.Resource, p *hosttypes.NetworkPolicy) error {
+	op := "install_policy"
+	if p == nil {
+		op = "revoke_policy"
+	}
+	if err := b.Effect(op, r); err != nil {
+		return err
+	}
 	b.Mu.Lock()
 	netActive := b.Observations[r.VMID].Network
 	b.Mu.Unlock()

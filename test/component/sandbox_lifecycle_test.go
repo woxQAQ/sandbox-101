@@ -11,9 +11,11 @@ import (
 	"time"
 
 	"github.com/woxQAQ/silo/internal/application"
+	"github.com/woxQAQ/silo/internal/egress"
 	"github.com/woxQAQ/silo/internal/errs"
 	hosttypes "github.com/woxQAQ/silo/internal/host/types"
 	"github.com/woxQAQ/silo/internal/sandbox"
+	"github.com/woxQAQ/silo/internal/store"
 	"github.com/woxQAQ/silo/test/harness"
 	"github.com/woxQAQ/silo/types"
 )
@@ -549,7 +551,9 @@ func TestForkCommitUnifiedDeadlineAndDeferredDirectGCRetry(t *testing.T) {
 	// Unblock inspect and run GC; verify deferred direct branch VM has its policy revoked.
 	blockInspect.Store(false)
 	cp.Backend.Before = nil
-	report, err := cp.App.GC.Collect(ctx, cp.Root, types.GCOptions{Batch: 32})
+	report, err := cp.App.GC.Collect(ctx, cp.Root, types.GCOptions{
+		Batch: 32,
+	})
 	if err != nil {
 		t.Fatalf("GC Collect after deferred direct fork rollback = %v", err)
 	}
@@ -655,5 +659,480 @@ func TestStartupReconciliationAdoptsLiveFailsDeadAndPreservesUnknown(t *testing.
 	}
 	if _, err := os.Stat(filepath.Join(cp.StateDir, "vms", liveSB.VMID)); err != nil {
 		t.Fatalf("ErrUnknown startup deleted VM directory: %v", err)
+	}
+}
+
+func openLifecycleRealEgressCP(t *testing.T, ctx context.Context, extra func(*application.Options)) *harness.ControlPlane {
+	t.Helper()
+	return harness.OpenControlPlane(t, func(opts *application.Options) {
+		opts.Egress = nil
+		opts.EgressFactory = func(callbacks application.EgressCallbacks) (application.Egress, string, error) {
+			egOpts := egress.Options{
+				Authority:          callbacks.Authority,
+				BindVerifiedDirect: callbacks.BindVerifiedDirect,
+				RecoverStaleSocket: callbacks.RecoverStaleSocket,
+				AuditRecord:        callbacks.Audit,
+			}
+			if os.Geteuid() != 0 && callbacks.PrepareProxySocket != nil {
+				egOpts.PrepareSocket = func(binding egress.Binding, path string, info os.FileInfo) error {
+					prepareCtx, stop := context.WithTimeout(ctx, 3*time.Second)
+					defer stop()
+					return callbacks.PrepareProxySocket(prepareCtx, binding, path, info)
+				}
+			}
+			manager, err := egress.New(egOpts)
+			if err != nil {
+				return nil, "", err
+			}
+			return manager, string(manager.CACertPEM()), nil
+		}
+		if extra != nil {
+			extra(opts)
+		}
+	})
+}
+
+func policyForLifecycleMode(mode string) types.Policy {
+	if mode == types.PolicyModeDirect {
+		return types.Policy{
+			Mode:           types.PolicyModeDirect,
+			AllowedCIDRs:   []string{"1.1.1.0/24"},
+			MaxConnections: 64,
+		}
+	}
+	return types.Policy{
+		Mode:         types.PolicyModeProxy,
+		AllowedHosts: []string{"example.test"},
+	}
+}
+
+type policyClaimSpec struct {
+	mode     string
+	ttl      int64
+	onExpire string
+}
+
+func claimSandboxWithPolicy(t *testing.T, ctx context.Context, cp *harness.ControlPlane, spec policyClaimSpec) types.Sandbox {
+	t.Helper()
+	delivery, err := cp.App.Sandbox.Claim(ctx, cp.Tenant, "", types.Command{
+		Image:      harness.DefaultImage,
+		Shape:      harness.DefaultShape,
+		TTLSeconds: spec.ttl,
+		OnExpire:   spec.onExpire,
+		Policy:     policyForLifecycleMode(spec.mode),
+	})
+	if err != nil {
+		t.Fatalf("claim %s sandbox: %v", spec.mode, err)
+	}
+	return delivery.Sandbox
+}
+
+func assertDataplaneAdmitted(t *testing.T, ctx context.Context, cp *harness.ControlPlane, sandboxID string) {
+	t.Helper()
+	admitted, err := cp.App.Dataplane.AdmitData(ctx, cp.Tenant, sandboxID)
+	if err != nil {
+		t.Fatalf("AdmitData(%s) failed: %v", sandboxID, err)
+	}
+	if admitted.State != types.StateRunning || admitted.Fenced {
+		t.Fatalf("AdmitData(%s) unexpected view: %+v", sandboxID, admitted)
+	}
+	conn, err := cp.App.Dataplane.Connect(ctx, cp.Tenant, sandboxID)
+	if err != nil {
+		t.Fatalf("Connect(%s) failed: %v", sandboxID, err)
+	}
+	_ = conn.Close()
+}
+
+func installPauseCommitFailTrigger(t *testing.T, db *store.Database) func() {
+	t.Helper()
+	ctx := context.Background()
+	const createSQL = `CREATE TRIGGER fail_pause_commit
+		BEFORE UPDATE OF state ON sandboxes
+		WHEN NEW.state = 'paused'
+		BEGIN
+			SELECT RAISE(ABORT, 'injected pause commit failure');
+		END;`
+	if _, err := db.ExecContext(ctx, createSQL); err != nil {
+		t.Fatalf("create pause commit trigger: %v", err)
+	}
+	return func() {
+		if _, err := db.ExecContext(ctx, `DROP TRIGGER IF EXISTS fail_pause_commit`); err != nil {
+			t.Fatalf("drop pause commit trigger: %v", err)
+		}
+	}
+}
+
+func TestPauseFailurePreservesRunningDataplane(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{types.PolicyModeProxy, types.PolicyModeDirect} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			var faultPoint atomic.Value
+			faultPoint.Store("")
+			injectedErr := errors.New("injected pause fault")
+
+			cp := openLifecycleRealEgressCP(t, ctx, func(opts *application.Options) {
+				opts.Fault = func(p string) error {
+					if faultPoint.Load().(string) == p {
+						return injectedErr
+					}
+					return nil
+				}
+			})
+			sb := claimSandboxWithPolicy(t, ctx, cp, policyClaimSpec{
+				mode:     mode,
+				ttl:      300,
+				onExpire: types.OnExpireKill,
+			})
+
+			for _, point := range []string{"capture.pause", "capture.vm"} {
+				faultPoint.Store(point)
+				if _, err := cp.App.Sandbox.Pause(ctx, cp.Tenant, "", sb.ID); !errors.Is(err, injectedErr) {
+					t.Fatalf("Pause %s %s = %v, want injected error", mode, point, err)
+				}
+				faultPoint.Store("")
+				assertDataplaneAdmitted(t, ctx, cp, sb.ID)
+			}
+
+			// UpdateSandboxPaused commit failure must unpause CH, clean up sleep snapshot, and keep dataplane live.
+			dropTrigger := installPauseCommitFailTrigger(t, cp.DB)
+			if _, err := cp.App.Sandbox.Pause(ctx, cp.Tenant, "", sb.ID); err == nil {
+				t.Fatalf("expected %s Pause to fail on UpdateSandboxPaused trigger", mode)
+			}
+			dropTrigger()
+
+			obs, err := cp.Backend.Inspect(ctx, cp.Backend.Resources[sb.VMID])
+			if err != nil || !obs.Alive || obs.Paused {
+				t.Fatalf("after pause commit failure, VM not alive/unpaused: %+v, %v", obs, err)
+			}
+			snaps, err := os.ReadDir(filepath.Join(cp.StateDir, "snapshots"))
+			if err != nil && !os.IsNotExist(err) {
+				t.Fatal(err)
+			}
+			if len(snaps) != 0 {
+				t.Fatalf("unadopted sleep snapshot leaked after pause commit failure: %d", len(snaps))
+			}
+			assertDataplaneAdmitted(t, ctx, cp, sb.ID)
+
+			// If Unpause also fails after commit failure on a valid lease, fence fail-closed.
+			dropTrigger = installPauseCommitFailTrigger(t, cp.DB)
+			cp.Backend.Before = func(op string, _ hosttypes.Resource) error {
+				if op == "resume" {
+					return errors.New("injected unpause failure")
+				}
+				return nil
+			}
+			if _, err := cp.App.Sandbox.Pause(ctx, cp.Tenant, "", sb.ID); err == nil {
+				t.Fatalf("expected %s Pause commit+unpause failure", mode)
+			}
+			cp.Backend.Before = nil
+			dropTrigger()
+
+			got, err := cp.App.Catalog.Get(ctx, cp.Tenant, sb.ID)
+			if err != nil || got.State != types.StateRunning || !got.Fenced {
+				t.Fatalf("expected fenced running sandbox after commit+unpause failure, got %+v, %v", got, err)
+			}
+			if _, err := cp.App.Dataplane.AdmitData(ctx, cp.Tenant, sb.ID); err == nil {
+				t.Fatal("expected AdmitData to reject fenced sandbox after commit+unpause failure")
+			}
+		})
+	}
+}
+
+func TestRollbackCandidateActivateFailureRestoresOldVM(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{types.PolicyModeProxy, types.PolicyModeDirect} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			cp := openLifecycleRealEgressCP(t, ctx, nil)
+			sb := claimSandboxWithPolicy(t, ctx, cp, policyClaimSpec{
+				mode:     mode,
+				ttl:      300,
+				onExpire: types.OnExpireKill,
+			})
+			ckpt, err := cp.App.Sandbox.Checkpoint(ctx, cp.Tenant, "", types.Command{
+				SandboxID: sb.ID,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			cp.Guest.Before = func(op string, res hosttypes.Resource) error {
+				if op == "activate" && res.VMID != sb.VMID {
+					return errors.New("candidate activate failed")
+				}
+				return nil
+			}
+			if _, err := cp.App.Sandbox.Rollback(ctx, cp.Tenant, "", types.Command{
+				SandboxID:    sb.ID,
+				CheckpointID: ckpt.ID,
+			}); err == nil {
+				t.Fatalf("expected %s rollback candidate activation failure", mode)
+			}
+			cp.Guest.Before = nil
+
+			got, err := cp.App.Catalog.Get(ctx, cp.Tenant, sb.ID)
+			if err != nil || got.State != types.StateRunning || got.Fenced {
+				t.Fatalf("unexpected sandbox state after %s rollback recovery: %+v, %v", mode, got, err)
+			}
+			if got.VMID != sb.VMID || got.ConfigRevision != sb.ConfigRevision {
+				t.Fatalf("rollback recovery mutated VM or revision: got=(%s,%d) want=(%s,%d)", got.VMID, got.ConfigRevision, sb.VMID, sb.ConfigRevision)
+			}
+			assertDataplaneAdmitted(t, ctx, cp, sb.ID)
+		})
+	}
+}
+
+func TestRollbackDirectPartialRevokeRestoresOldVM(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	cp := openLifecycleRealEgressCP(t, ctx, nil)
+	sb := claimSandboxWithPolicy(t, ctx, cp, policyClaimSpec{
+		mode:     types.PolicyModeDirect,
+		ttl:      300,
+		onExpire: types.OnExpireKill,
+	})
+	ckpt, err := cp.App.Sandbox.Checkpoint(ctx, cp.Tenant, "", types.Command{
+		SandboxID: sb.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var failedOnce atomic.Bool
+	cp.Backend.Before = func(op string, res hosttypes.Resource) error {
+		if op == "revoke_policy" && res.VMID == sb.VMID && failedOnce.CompareAndSwap(false, true) {
+			return errors.New("nftables revoke failed after NIC down")
+		}
+		return nil
+	}
+	if _, err := cp.App.Sandbox.Rollback(ctx, cp.Tenant, "", types.Command{
+		SandboxID:    sb.ID,
+		CheckpointID: ckpt.ID,
+	}); err == nil {
+		t.Fatal("expected direct rollback partial revoke failure")
+	}
+	cp.Backend.Before = nil
+	if !failedOnce.Load() {
+		t.Fatal("revoke_policy hook never fired during direct rollback")
+	}
+
+	got, err := cp.App.Catalog.Get(ctx, cp.Tenant, sb.ID)
+	if err != nil || got.Fenced || got.ConfigRevision != sb.ConfigRevision {
+		t.Fatalf("direct partial revoke recovery left bad state: %+v, %v", got, err)
+	}
+	assertDataplaneAdmitted(t, ctx, cp, sb.ID)
+}
+
+func TestRollbackProxyPartialRevokeRestoresOldVM(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	cp := harness.OpenControlPlane(t, nil)
+	sb := claimSandboxWithPolicy(t, ctx, cp, policyClaimSpec{
+		mode:     types.PolicyModeProxy,
+		ttl:      300,
+		onExpire: types.OnExpireKill,
+	})
+	ckpt, err := cp.App.Sandbox.Checkpoint(ctx, cp.Tenant, "", types.Command{
+		SandboxID: sb.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var failedOnce atomic.Bool
+	cp.Egress.Before = func(op string) error {
+		if op == "revoke" && failedOnce.CompareAndSwap(false, true) {
+			cp.Egress.Mu.Lock()
+			delete(cp.Egress.Binds, sb.ID)
+			cp.Egress.Mu.Unlock()
+			return errors.New("proxy revoke partially failed")
+		}
+		return nil
+	}
+	if _, err := cp.App.Sandbox.Rollback(ctx, cp.Tenant, "", types.Command{
+		SandboxID:    sb.ID,
+		CheckpointID: ckpt.ID,
+	}); err == nil {
+		t.Fatal("expected proxy rollback revoke failure")
+	}
+	cp.Egress.Before = nil
+	cp.Egress.Mu.Lock()
+	_, rebound := cp.Egress.Binds[sb.ID]
+	cp.Egress.Mu.Unlock()
+	if !rebound {
+		t.Fatal("expected proxy egress binding to be restored after partial revoke failure")
+	}
+	assertDataplaneAdmitted(t, ctx, cp, sb.ID)
+}
+
+func TestRollbackRestoreFailureFencesSandbox(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	cp := openLifecycleRealEgressCP(t, ctx, nil)
+	sb := claimSandboxWithPolicy(t, ctx, cp, policyClaimSpec{
+		mode:     types.PolicyModeDirect,
+		ttl:      300,
+		onExpire: types.OnExpireKill,
+	})
+	ckpt, err := cp.App.Sandbox.Checkpoint(ctx, cp.Tenant, "", types.Command{
+		SandboxID: sb.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cp.Guest.Before = func(op string, _ hosttypes.Resource) error {
+		if op == "activate" {
+			return errors.New("guest activate failed for both candidate and restore")
+		}
+		return nil
+	}
+	if _, err := cp.App.Sandbox.Rollback(ctx, cp.Tenant, "", types.Command{
+		SandboxID:    sb.ID,
+		CheckpointID: ckpt.ID,
+	}); err == nil {
+		t.Fatal("expected rollback failure")
+	}
+	cp.Guest.Before = nil
+
+	got, err := cp.App.Catalog.Get(ctx, cp.Tenant, sb.ID)
+	if err != nil || got.State != types.StateRunning || !got.Fenced {
+		t.Fatalf("expected fenced=true when oldVM restore fails, got %+v, %v", got, err)
+	}
+	if _, err := cp.App.Dataplane.AdmitData(ctx, cp.Tenant, sb.ID); err == nil {
+		t.Fatal("expected AdmitData to reject fenced sandbox")
+	}
+}
+
+func TestRollbackExpiredFailureStaysRevokedAndUnfenced(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	cp := openLifecycleRealEgressCP(t, ctx, nil)
+	sb := claimSandboxWithPolicy(t, ctx, cp, policyClaimSpec{
+		mode:     types.PolicyModeDirect,
+		ttl:      1,
+		onExpire: types.OnExpirePause,
+	})
+	ckpt, err := cp.App.Sandbox.Checkpoint(ctx, cp.Tenant, "", types.Command{
+		SandboxID: sb.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(1100 * time.Millisecond)
+
+	cp.Guest.Before = func(op string, res hosttypes.Resource) error {
+		if op == "activate" && res.VMID != sb.VMID {
+			return errors.New("candidate activate failed after lease expiry")
+		}
+		return nil
+	}
+	if _, err := cp.App.Sandbox.Rollback(ctx, cp.Tenant, "", types.Command{
+		SandboxID:    sb.ID,
+		CheckpointID: ckpt.ID,
+	}); err == nil {
+		t.Fatal("expected rollback failure on expired sandbox")
+	}
+	cp.Guest.Before = nil
+
+	got, err := cp.App.Catalog.Get(ctx, cp.Tenant, sb.ID)
+	if err != nil || got.State != types.StateRunning || got.Fenced {
+		t.Fatalf("expired rollback failure must stay running and unfenced: %+v, %v", got, err)
+	}
+	obs, err := cp.Backend.Inspect(ctx, cp.Backend.Resources[sb.VMID])
+	if err != nil || obs.Network {
+		t.Fatalf("expired rollback failure must keep direct NIC revoked: %+v, %v", obs, err)
+	}
+	if cp.App.Activations.Binding(sb.ID) != "" {
+		t.Fatalf("expired rollback failure kept egress binding: %q", cp.App.Activations.Binding(sb.ID))
+	}
+	if err := cp.App.Sandbox.ReapExpired(ctx); err != nil {
+		t.Fatalf("ReapExpired after expired rollback failure = %v", err)
+	}
+	paused, err := cp.App.Catalog.Get(ctx, cp.Tenant, sb.ID)
+	if err != nil || paused.State != types.StatePaused {
+		t.Fatalf("expected ReapExpired to pause sandbox cleanly, got %+v, %v", paused, err)
+	}
+}
+
+func assertNoSnapshotsOnDisk(t *testing.T, stateDir string) {
+	t.Helper()
+	snaps, err := os.ReadDir(filepath.Join(stateDir, "snapshots"))
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	if len(snaps) != 0 {
+		t.Fatalf("unadopted sleep snapshot leaked on disk: %d", len(snaps))
+	}
+}
+
+func TestReapExpiredPauseFailureLeavesUnfencedAndRetriesCleanly(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{types.PolicyModeProxy, types.PolicyModeDirect} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			var faultPoint atomic.Value
+			faultPoint.Store("")
+			injectedErr := errors.New("injected reap pause fault")
+
+			cp := openLifecycleRealEgressCP(t, ctx, func(opts *application.Options) {
+				opts.Fault = func(p string) error {
+					if faultPoint.Load().(string) == p {
+						return injectedErr
+					}
+					return nil
+				}
+			})
+			sb := claimSandboxWithPolicy(t, ctx, cp, policyClaimSpec{
+				mode:     mode,
+				ttl:      1,
+				onExpire: types.OnExpirePause,
+			})
+			time.Sleep(1100 * time.Millisecond)
+			activationsBefore := len(cp.Guest.Activations)
+
+			// 1) capture.vm failure during ReapExpired must not fence or re-activate egress.
+			faultPoint.Store("capture.vm")
+			if err := cp.App.Sandbox.ReapExpired(ctx); !errors.Is(err, injectedErr) {
+				t.Fatalf("ReapExpired capture.vm %s = %v, want injected error", mode, err)
+			}
+			faultPoint.Store("")
+			got, err := cp.App.Catalog.Get(ctx, cp.Tenant, sb.ID)
+			if err != nil || got.State != types.StateRunning || got.Fenced || len(cp.Guest.Activations) != activationsBefore {
+				t.Fatalf("after ReapExpired capture.vm failure: %+v, activations=%d, %v", got, len(cp.Guest.Activations), err)
+			}
+
+			// 2) UpdateSandboxPaused + Unpause failure on expired lease must still not fence.
+			dropTrigger := installPauseCommitFailTrigger(t, cp.DB)
+			cp.Backend.Before = func(op string, _ hosttypes.Resource) error {
+				if op == "resume" {
+					return errors.New("injected expired unpause failure")
+				}
+				return nil
+			}
+			if err := cp.App.Sandbox.ReapExpired(ctx); err == nil {
+				t.Fatalf("expected ReapExpired %s commit+unpause failure", mode)
+			}
+			cp.Backend.Before = nil
+			dropTrigger()
+			got, err = cp.App.Catalog.Get(ctx, cp.Tenant, sb.ID)
+			if err != nil || got.State != types.StateRunning || got.Fenced || len(cp.Guest.Activations) != activationsBefore {
+				t.Fatalf("expired commit+unpause failure must not fence or re-activate: %+v, %v", got, err)
+			}
+			assertNoSnapshotsOnDisk(t, cp.StateDir)
+
+			// 3) Subsequent ReapExpired retry succeeds cleanly and revokes egress.
+			if err := cp.App.Sandbox.ReapExpired(ctx); err != nil {
+				t.Fatalf("ReapExpired retry %s = %v", mode, err)
+			}
+			paused, err := cp.App.Catalog.Get(ctx, cp.Tenant, sb.ID)
+			if err != nil || paused.State != types.StatePaused || cp.App.Activations.Binding(sb.ID) != "" {
+				t.Fatalf("expected paused sandbox with revoked binding after ReapExpired retry: %+v, binding=%q, %v", paused, cp.App.Activations.Binding(sb.ID), err)
+			}
+		})
 	}
 }

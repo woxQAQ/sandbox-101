@@ -71,14 +71,6 @@ func (s *Service) pauseLocked(ctx context.Context, principal auth.Principal, san
 		return types.Sandbox{}, err
 	}
 
-	guard.MarkMutated()
-	if s.connections != nil {
-		s.connections.CloseSandboxConnections(sandboxID)
-	}
-	if err := s.activations.RevokeEgressBinding(sandboxID); err != nil {
-		return types.Sandbox{}, err
-	}
-
 	captured, err := s.captureVM(ctx, captureParams{
 		VM:              vm,
 		TenantID:        row.TenantID,
@@ -92,33 +84,92 @@ func (s *Service) pauseLocked(ctx context.Context, principal auth.Principal, san
 		return types.Sandbox{}, err
 	}
 	defer captured.ReleasePin()
-	snap := captured.Snapshot
 
-	settings.PausedUntil = time.Now().UTC().Add(s.pausedTTL)
-	settings.ActiveEpoch = ""
-	settings.ActiveRevision++
+	nextSettings := settings
+	nextSettings.PausedUntil = time.Now().UTC().Add(s.pausedTTL)
+	nextSettings.ActiveEpoch = ""
+	nextSettings.ActiveRevision++
 
-	if err := store.WithWriteTx(ctx, s.database, func(tx *sql.Tx) error {
-		q := dbgen.New(tx)
-		if err := store.RequireOne(q.UpdateSandboxPaused(ctx, dbgen.UpdateSandboxPausedParams{
-			SnapshotID: snap.ID,
-			Settings:   store.MarshalDoc(settings),
-			ID:         sandboxID,
-		})); err != nil {
-			return err
-		}
-		_, err := q.MarkVMDeleting(ctx, vm.ID)
-		return err
+	if err := s.commitPausedSandbox(ctx, pauseCommitParams{
+		sandboxID:  sandboxID,
+		snapshotID: captured.Snapshot.ID,
+		vmID:       vm.ID,
+		settings:   nextSettings,
 	}); err != nil {
+		s.recoverFailedPauseCommit(sandboxID, vm, settings, captured)
 		return types.Sandbox{}, err
+	}
+
+	if s.connections != nil {
+		s.connections.CloseSandboxConnections(sandboxID)
+	}
+	revErr := s.activations.RevokeEgressBinding(sandboxID)
+	if revErr != nil {
+		slog.Warn("silo failed to revoke egress after pause commit", "sandbox", sandboxID, "vm", vm.ID, errs.LogAttr(revErr))
 	}
 
 	// Best-effort immediate teardown; any failure leaves the VM deleting for GC.
 	if err := s.cleanupVM(context.WithoutCancel(ctx), vm); err != nil {
 		slog.Warn("silo deferred paused VM cleanup", "sandbox", sandboxID, "vm", vm.ID, errs.LogAttr(err))
+	} else if revErr != nil {
+		_ = s.activations.RevokeEgressBinding(sandboxID)
 	}
 
 	return s.catalog.Get(ctx, principal, sandboxID)
+}
+
+type pauseCommitParams struct {
+	sandboxID  string
+	snapshotID string
+	vmID       string
+	settings   Settings
+}
+
+func (s *Service) commitPausedSandbox(ctx context.Context, params pauseCommitParams) error {
+	return store.WithWriteTx(ctx, s.database, func(tx *sql.Tx) error {
+		q := dbgen.New(tx)
+		if err := store.RequireOne(q.UpdateSandboxPaused(ctx, dbgen.UpdateSandboxPausedParams{
+			SnapshotID: params.snapshotID,
+			Settings:   store.MarshalDoc(params.settings),
+			ID:         params.sandboxID,
+		})); err != nil {
+			return err
+		}
+		_, err := q.MarkVMDeleting(ctx, params.vmID)
+		return err
+	})
+}
+
+func (s *Service) recoverFailedPauseCommit(sandboxID string, vm VMRecord, origSettings Settings, captured captureResult) {
+	bg := context.Background()
+	snap := captured.Snapshot
+	if err := store.WithWriteTx(bg, s.database, func(tx *sql.Tx) error {
+		_, err := dbgen.New(tx).MarkSnapshotDeleting(bg, snap.ID)
+		return err
+	}); err != nil {
+		slog.Warn("silo failed to mark unadopted sleep snapshot deleting", "sandbox", sandboxID, "snapshot", snap.ID, errs.LogAttr(err))
+	}
+	captured.ReleasePin()
+	if _, err := s.cleanupSnapshot(bg, snap); err != nil {
+		slog.Warn("silo deferred unadopted sleep snapshot cleanup", "sandbox", sandboxID, "snapshot", snap.ID, errs.LogAttr(err))
+	}
+	if err := s.backend.Unpause(bg, vm.Resource(s.stateDir)); err != nil {
+		slog.Warn("silo failed to unpause VM after pause commit failure", "sandbox", sandboxID, "vm", vm.ID, errs.LogAttr(err))
+		if time.Now().UTC().Before(origSettings.Deadline) {
+			s.fenceSandbox(bg, sandboxID)
+		}
+	}
+}
+
+func (s *Service) fenceSandbox(ctx context.Context, sandboxID string) {
+	if err := store.WithWriteTx(ctx, s.database, func(tx *sql.Tx) error {
+		return store.RequireOne(dbgen.New(tx).SetSandboxFence(ctx, dbgen.SetSandboxFenceParams{
+			Fenced: 1,
+			ID:     sandboxID,
+		}))
+	}); err != nil {
+		slog.Warn("silo failed to fence sandbox", "sandbox", sandboxID, errs.LogAttr(err))
+	}
 }
 
 // Resume restores a paused sandbox from its sleep snapshot onto a fresh VM and
@@ -566,7 +617,7 @@ func (s *Service) rollbackLocked(ctx context.Context, principal auth.Principal, 
 	}
 
 	cleanupCandidate := func(cause error, revoked bool) (types.Sandbox, error) {
-		s.cleanupRollbackCandidate(row.ID, newVM, revoked)
+		s.cleanupRollbackCandidate(target, newVM, revoked)
 		return types.Sandbox{}, cause
 	}
 
@@ -581,7 +632,7 @@ func (s *Service) rollbackLocked(ctx context.Context, principal auth.Principal, 
 		s.connections.CloseSandboxConnections(row.ID)
 	}
 	if err := s.activations.RevokeEgressBinding(row.ID); err != nil {
-		return cleanupCandidate(err, false)
+		return cleanupCandidate(err, true)
 	}
 
 	nextSettings := target.settings
@@ -715,8 +766,9 @@ func (s *Service) commitRollbackSandbox(ctx context.Context, params rollbackComm
 	})
 }
 
-func (s *Service) cleanupRollbackCandidate(sandboxID string, newVM VMRecord, revoked bool) {
+func (s *Service) cleanupRollbackCandidate(target rollbackTarget, newVM VMRecord, revoked bool) {
 	bg := context.Background()
+	sandboxID := target.row.ID
 	if revoked {
 		if revErr := s.activations.RevokeEgressBinding(sandboxID); revErr != nil {
 			slog.Warn("silo failed to revoke egress during rollback cleanup", "sandbox", sandboxID, errs.LogAttr(revErr))
@@ -725,6 +777,36 @@ func (s *Service) cleanupRollbackCandidate(sandboxID string, newVM VMRecord, rev
 	if cleanErr := s.markVMDeletingAndCleanup(bg, newVM); cleanErr != nil {
 		slog.Warn("silo deferred failed rollback candidate VM cleanup", "sandbox", sandboxID, "vm", newVM.ID, errs.LogAttr(cleanErr))
 	}
+	if revoked && target.oldVM != nil {
+		s.restoreRollbackSourceVM(bg, target)
+	}
+}
+
+func (s *Service) restoreRollbackSourceVM(ctx context.Context, target rollbackTarget) {
+	sandboxID := target.row.ID
+	if !time.Now().UTC().Before(target.settings.Deadline) {
+		return
+	}
+	_, err := s.activateVM(ctx, activationParams{
+		VM:             *target.oldVM,
+		SandboxID:      sandboxID,
+		TenantID:       target.row.TenantID,
+		Settings:       target.settings,
+		ActiveRevision: target.settings.ActiveRevision,
+		ResetIdentity:  false,
+	})
+	if err == nil {
+		return
+	}
+	slog.Warn("silo failed to restore source VM after rollback failure; fencing sandbox",
+		"sandbox", sandboxID,
+		"vm", target.oldVM.ID,
+		errs.LogAttr(err),
+	)
+	if revErr := s.activations.RevokeEgressBinding(sandboxID); revErr != nil {
+		slog.Warn("silo failed to revoke egress while fencing rollback source VM", "sandbox", sandboxID, errs.LogAttr(revErr))
+	}
+	s.fenceSandbox(ctx, sandboxID)
 }
 
 func (s *Service) cleanupRollbackArtifacts(ctx context.Context, sandboxID string, oldVM *VMRecord, oldSleepSnap *dbgen.Snapshot) {
