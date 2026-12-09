@@ -123,7 +123,7 @@ Paths must be absolute and contain no `..` parent traversal. Workload filesystem
 | `fs_stat` | `{path}` | `{path,size:decimal_string,mode,uid,gid,mtime_seconds,directory,symlink}` |
 | `fs_list` | `{path}` | `{entries:[stat_result]}`; max 10,000 entries / 4 MiB JSON-shaped metadata |
 | `fs_mkdir` | `{path}` | Recursive mkdir, `{}` |
-| `fs_rm` | `{path}` | Recursive directory removal or unlink for other entries, `{}` |
+| `fs_rm` | `{path,recursive?:bool}` | Remove directory (`recursive` defaults to `true`; `false` requires empty directory) or unlink other entries, `{}` |
 | `fs_rename` | `{path,destination:absolute_string}` | Native rename and both parent directory syncs, `{}`; cross-filesystem failure propagates |
 
 ### Raw port forwarding

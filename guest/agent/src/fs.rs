@@ -226,9 +226,19 @@ pub async fn dispatch(
                         Ok(json!({}))
                     }
                     "fs_rm" => {
+                        let recursive = match p.get("recursive") {
+                            None => true,
+                            Some(v) => v.as_bool().ok_or_else(|| {
+                                Error::new(ErrorCode::Invalid, "recursive must be a boolean")
+                            })?,
+                        };
                         let m = std::fs::symlink_metadata(&target)?;
                         if m.is_dir() {
-                            std::fs::remove_dir_all(&target)?;
+                            if recursive {
+                                std::fs::remove_dir_all(&target)?;
+                            } else {
+                                std::fs::remove_dir(&target)?;
+                            }
                         } else {
                             std::fs::remove_file(&target)?;
                         }

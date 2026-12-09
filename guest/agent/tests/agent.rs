@@ -482,6 +482,71 @@ async fn files_rollback_and_basic_operations() {
     assert!(!tmp.path().join("nested").exists());
 }
 
+#[tokio::test]
+async fn fs_rm_honors_recursive_flag() {
+    let (tmp, agent) = setup();
+    let mut stream = connection(agent.clone(), Portal::Workload);
+    let dir = tmp.path().join("nonempty");
+    let file = dir.join("keep.txt");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(&file, b"important").unwrap();
+
+    // Non-boolean recursive must fail closed with Invalid.
+    let bad = rpc(
+        &mut stream,
+        request(
+            "rm-bad",
+            "fs_rm",
+            json!({"path": dir, "recursive": "false"}),
+        ),
+    )
+    .await;
+    assert_eq!(bad.last().unwrap().params_json()["error_code"], "invalid");
+    assert!(file.exists());
+
+    // recursive=false on a non-empty directory must fail with Conflict and keep contents intact.
+    let denied = rpc(
+        &mut stream,
+        request(
+            "rm-nonrec",
+            "fs_rm",
+            json!({"path": dir, "recursive": false}),
+        ),
+    )
+    .await;
+    assert_eq!(
+        denied.last().unwrap().params_json()["error_code"],
+        "conflict"
+    );
+    assert!(file.exists());
+
+    // recursive=false on a regular file and then an empty directory succeeds.
+    success(
+        &rpc(
+            &mut stream,
+            request(
+                "rm-file",
+                "fs_rm",
+                json!({"path": file, "recursive": false}),
+            ),
+        )
+        .await,
+    );
+    assert!(!file.exists());
+    success(
+        &rpc(
+            &mut stream,
+            request(
+                "rm-empty",
+                "fs_rm",
+                json!({"path": dir, "recursive": false}),
+            ),
+        )
+        .await,
+    );
+    assert!(!dir.exists());
+}
+
 async fn rpc_timed(s: &mut UnixStream, f: Frame, timeout: Duration) -> Option<Vec<Frame>> {
     let id = f.id.clone();
     write_frame(s, &f).await.unwrap();
