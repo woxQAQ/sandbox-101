@@ -289,10 +289,23 @@ func internalFailure(c *gin.Context) {
 // decodeJSON reads exactly one bounded JSON value: 1 MiB at most, no unknown
 // fields, no trailing values. Callers report the returned error with writeError.
 func decodeJSON(c *gin.Context, value any) error {
+	return decodeJSONBody(c, value, false)
+}
+
+func decodeJSONBody(c *gin.Context, value any, allowEmpty bool) error {
+	if c.Request.Body == nil {
+		if allowEmpty {
+			return nil
+		}
+		return errInvalidJSON
+	}
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 1<<20)
 	decoder := json.NewDecoder(c.Request.Body)
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(value); err != nil {
+		if allowEmpty && errors.Is(err, io.EOF) {
+			return nil
+		}
 		return errInvalidJSON
 	}
 	var extra any

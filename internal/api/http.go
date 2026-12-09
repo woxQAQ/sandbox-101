@@ -472,11 +472,9 @@ type routeTarget struct {
 // repeated action or ID values in the body must agree with it.
 func decode(c *gin.Context, target routeTarget) (types.Command, bool) {
 	var command types.Command
-	if !target.AllowEmpty || c.Request.ContentLength != 0 {
-		if err := decodeJSON(c, &command); err != nil {
-			writeError(c, err)
-			return command, false
-		}
+	if err := decodeJSONBody(c, &command, target.AllowEmpty); err != nil {
+		writeError(c, err)
+		return command, false
 	}
 	if command.Action != "" && command.Action != target.Action {
 		invalidRequest(c, "request action disagrees with the route")

@@ -3,6 +3,7 @@ package component_test
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -469,4 +470,55 @@ func mustClaimHTTP(t *testing.T, router http.Handler, token, body string) types.
 		t.Fatalf("POST /v1/sandboxes: %d %s", w.Code, w.Body.String())
 	}
 	return out
+}
+
+func TestAPIDecodeAllowEmptyChunkedAndInvalidBodies(t *testing.T) {
+	t.Parallel()
+	cp := harness.OpenControlPlane(t, nil)
+	router := cp.HTTPHandler()
+
+	claimBody := fmt.Sprintf(`{"image":%q,`+claimShapeJSON+`,"ttl_seconds":120,"policy":{"mode":"none"}}`, harness.DefaultImage)
+	sb := mustClaimHTTP(t, router, harness.TenantToken, claimBody)
+
+	callRaw := func(method, path string, body io.ReadCloser, contentLength int64) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(method, path, nil)
+		req.Body = body
+		req.ContentLength = contentLength
+		req.Header.Set("Authorization", "Bearer "+harness.TenantToken)
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		return w
+	}
+
+	assertInvalid400 := func(name string, w *httptest.ResponseRecorder) {
+		t.Helper()
+		var apiErr types.APIError
+		if w.Code != http.StatusBadRequest || json.Unmarshal(w.Body.Bytes(), &apiErr) != nil || apiErr.Code != types.CodeInvalid {
+			t.Fatalf("%s: got %d (%s), want 400 invalid", name, w.Code, w.Body.String())
+		}
+	}
+
+	// 1) AllowEmpty: true accepts chunked (ContentLength = -1) empty bodies and nil Body.
+	if w := callRaw(http.MethodPost, "/v1/sandboxes/"+sb.Sandbox.ID+"/renew", io.NopCloser(strings.NewReader("")), -1); w.Code != http.StatusOK {
+		t.Fatalf("chunked empty renew = %d (%s), want 200", w.Code, w.Body.String())
+	}
+	wPause := callRaw(http.MethodPost, "/v1/sandboxes/"+sb.Sandbox.ID+"/pause", io.NopCloser(strings.NewReader("")), -1)
+	var paused types.Sandbox
+	if wPause.Code != http.StatusOK || json.Unmarshal(wPause.Body.Bytes(), &paused) != nil || paused.State != types.StatePaused {
+		t.Fatalf("chunked empty pause = %d (%s), want 200 paused", wPause.Code, wPause.Body.String())
+	}
+	wResume := callRaw(http.MethodPost, "/v1/sandboxes/"+sb.Sandbox.ID+"/resume", nil, 0)
+	var resumed types.Sandbox
+	if wResume.Code != http.StatusOK || json.Unmarshal(wResume.Body.Bytes(), &resumed) != nil || resumed.State != types.StateRunning {
+		t.Fatalf("nil body resume = %d (%s), want 200 running", wResume.Code, wResume.Body.String())
+	}
+
+	// 2) AllowEmpty: true still rejects truncated or trailing JSON.
+	assertInvalid400("allow-empty truncated json", callRaw(http.MethodPost, "/v1/sandboxes/"+sb.Sandbox.ID+"/renew", io.NopCloser(strings.NewReader("{")), -1))
+	assertInvalid400("allow-empty extra json", callRaw(http.MethodPost, "/v1/sandboxes/"+sb.Sandbox.ID+"/renew", io.NopCloser(strings.NewReader("{}{}")), -1))
+
+	// 3) AllowEmpty: false strictly rejects chunked empty body and nil Body.
+	assertInvalid400("disallow-empty chunked empty", callRaw(http.MethodPost, "/v1/sandboxes", io.NopCloser(strings.NewReader("")), -1))
+	assertInvalid400("disallow-empty nil body", callRaw(http.MethodPost, "/v1/sandboxes", nil, 0))
 }
