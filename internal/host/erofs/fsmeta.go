@@ -18,10 +18,43 @@ import (
 const (
 	LayeredEROFSLayout  = "layered-erofs-v1"
 	MaxImageDataDevices = 16
+
 	// Changing the supported tar subset, flags, root policy or block mapping
 	// requires a new profile. Exact tool versions also participate in the key.
-	layerProfile = "erofs-native-rebuild-v2;unix-paths;tar=f;aufs;4096;noinline_data;workers=1;uuid=diff_id;mkfs-time=0;mtime=preserve;root=0:0:0777:0;explicit-parents;backward-regular-hardlinks;ovlfs-strip=1"
+	layerProfileVersion      = "erofs-native-rebuild-v2"
+	layerProfilePathMode     = "unix-paths"
+	layerProfileTarMode      = "tar=f"
+	layerProfileWhiteoutMode = "aufs"
+	layerProfileBlockSize    = "4096"
+	layerProfileExtOpt       = "noinline_data"
+	layerProfileWorkers      = "workers=1"
+	layerProfileUUIDMode     = "uuid=diff_id"
+	layerProfileMkfsTime     = "mkfs-time=0"
+	layerProfileMtimeMode    = "mtime=preserve"
+	layerProfileRootPolicy   = "root=0:0:0777:0"
+	layerProfileParentsMode  = "explicit-parents"
+	layerProfileHardlinkMode = "backward-regular-hardlinks"
+	layerProfileOvlfsStrip   = "ovlfs-strip=1"
 )
+
+func buildLayerProfile() string {
+	return strings.Join([]string{
+		layerProfileVersion,
+		layerProfilePathMode,
+		layerProfileTarMode,
+		layerProfileWhiteoutMode,
+		layerProfileBlockSize,
+		layerProfileExtOpt,
+		layerProfileWorkers,
+		layerProfileUUIDMode,
+		layerProfileMkfsTime,
+		layerProfileMtimeMode,
+		layerProfileRootPolicy,
+		layerProfileParentsMode,
+		layerProfileHardlinkMode,
+		layerProfileOvlfsStrip,
+	}, ";")
+}
 
 // ImageArtifact paths are relative to the engine state directory. DeviceID is
 // zero for fsmeta and 1-based for device_table slots, in OCI bottom-to-top order.
@@ -38,7 +71,7 @@ type ImageArtifact struct {
 }
 
 func ImageBuilder(tools map[string]string) string {
-	profile := layerProfile
+	profile := buildLayerProfile()
 	if tools["go-erofs"] != "" {
 		profile = sharedLayerProfile + "\n" + tools["go-erofs"]
 	}

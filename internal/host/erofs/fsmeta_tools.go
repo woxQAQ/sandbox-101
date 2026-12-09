@@ -137,7 +137,7 @@ func loadLayerCache(state, builder, diff string) (LayerCache, error) {
 	}
 	receipt := filepath.Join(dir, "layer.json")
 	if fsutil.Regular(receipt) != nil || fsutil.ReadJSON(receipt, &cached) != nil || cached.Format != 1 ||
-		cached.Profile != layerProfile && cached.Profile != sharedLayerProfile ||
+		cached.Profile != buildLayerProfile() && cached.Profile != sharedLayerProfile ||
 		cached.Builder != builder ||
 		cached.DiffID != diff ||
 		cached.Bytes < 0 ||
@@ -174,7 +174,7 @@ func BuildLayerCache(ctx context.Context, state string, request LayerCacheReques
 	builder, diff := request.Builder, request.Input.DiffID
 	cached := LayerCache{
 		Format:  1,
-		Profile: layerProfile,
+		Profile: buildLayerProfile(),
 		Builder: builder,
 		DiffID:  diff,
 		Bytes:   request.Bytes,
