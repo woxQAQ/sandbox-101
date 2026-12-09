@@ -327,7 +327,7 @@ func TestPreviewPausedSandboxUsesPausedUntilAndAutoResumes(t *testing.T) {
 		// Advance past running Deadline and reap -> sandbox auto-pauses with
 		// stale Deadline < now < PausedUntil.
 		time.Sleep(61 * time.Second)
-		if err := cp.App.Sandbox.ReapExpired(t.Context()); err != nil {
+		if err := cp.App.Sandbox.ExpireLeases(t.Context()); err != nil {
 			t.Fatal(err)
 		}
 		paused, err := cp.App.Catalog.Get(t.Context(), cp.Tenant, id)

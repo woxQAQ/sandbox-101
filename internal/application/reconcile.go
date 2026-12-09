@@ -43,7 +43,7 @@ func (r *Reconciler) RunOnce(ctx context.Context) error {
 	defer r.app.Lifetime.End()
 
 	var result error
-	if err := r.app.Sandbox.ReapExpired(ctx); err != nil {
+	if err := r.app.Sandbox.ExpireLeases(ctx); err != nil {
 		result = errors.Join(result, err)
 	}
 	if err := r.app.Dataplane.ReconcileBindings(); err != nil {

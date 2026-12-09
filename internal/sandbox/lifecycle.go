@@ -38,11 +38,23 @@ func (s *Service) Pause(ctx context.Context, principal auth.Principal, key, sand
 			SandboxID string `json:"sandbox_id"`
 		}{sandboxID},
 	}, func(guard *idemGuard) (types.Sandbox, error) {
-		return s.pauseLocked(ctx, principal, sandboxID, guard)
+		return s.pauseLocked(ctx, pauseParams{
+			Principal: principal,
+			SandboxID: sandboxID,
+			Guard:     guard,
+		})
 	})
 }
 
-func (s *Service) pauseLocked(ctx context.Context, principal auth.Principal, sandboxID string, guard *idemGuard) (types.Sandbox, error) {
+type pauseParams struct {
+	Principal        auth.Principal
+	SandboxID        string
+	ExpectedDeadline time.Time
+	Guard            *idemGuard
+}
+
+func (s *Service) pauseLocked(ctx context.Context, params pauseParams) (types.Sandbox, error) {
+	principal, sandboxID, expectedDeadline, guard := params.Principal, params.SandboxID, params.ExpectedDeadline, params.Guard
 	unlockLife := s.lifecycleLocks.Lock(sandboxID)
 	defer unlockLife()
 	unlockCfg := s.configLocks.Lock(sandboxID)
@@ -60,6 +72,9 @@ func (s *Service) pauseLocked(ctx context.Context, principal auth.Principal, san
 	}
 	if row.Fenced != 0 {
 		return types.Sandbox{}, errs.Fail(ErrConflict, "sandbox.pause.fenced", slog.String("sandbox", sandboxID))
+	}
+	if !expectedDeadline.IsZero() && !settings.Deadline.Equal(expectedDeadline) {
+		return types.Sandbox{}, errs.Fail(ErrConflict, "sandbox.pause.deadline_changed", slog.String("sandbox", sandboxID))
 	}
 	vm, err := s.loadVM(ctx, row.VmID)
 	if err != nil {
@@ -959,9 +974,9 @@ func (s *Service) commitSandboxRelease(ctx context.Context, sandboxID string, vm
 	})
 }
 
-// ReapExpired pauses or releases running sandboxes whose lease deadline has
+// ExpireLeases pauses or releases running sandboxes whose lease deadline has
 // elapsed and releases paused sandboxes whose paused_until has elapsed.
-func (s *Service) ReapExpired(ctx context.Context) error {
+func (s *Service) ExpireLeases(ctx context.Context) error {
 	now := time.Now().UTC()
 	var result error
 
@@ -980,7 +995,11 @@ func (s *Service) ReapExpired(ctx context.Context) error {
 		}
 		switch settings.OnExpire {
 		case types.OnExpirePause:
-			if _, err := s.pauseLocked(ctx, principal, row.ID, nil); err != nil && !errors.Is(err, ErrConflict) {
+			if _, err := s.pauseLocked(ctx, pauseParams{
+				Principal:        principal,
+				SandboxID:        row.ID,
+				ExpectedDeadline: settings.Deadline,
+			}); err != nil && !errors.Is(err, ErrConflict) {
 				result = errors.Join(result, err)
 			}
 		default:
