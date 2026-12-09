@@ -56,3 +56,33 @@ func TestSafeRemoveTreeBehaviour(t *testing.T) {
 		t.Fatalf("sealed tree still exists: %v", err)
 	}
 }
+
+func TestSealTreeRejectsSymlinkAndVerifyFilesRejectsParent(t *testing.T) {
+	root := t.TempDir()
+	outside := filepath.Join(t.TempDir(), "target.txt")
+	if err := os.WriteFile(outside, []byte("keep-writable"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(root, "escape")); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := storage.SealTree(root); err == nil {
+		t.Fatal("SealTree succeeded on directory containing a symlink")
+	}
+	info, err := os.Stat(outside)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Mode().Perm(); got != 0o644 {
+		t.Fatalf("SealTree mutated symlink target mode: got %o, want 0644", got)
+	}
+
+	if err := storage.VerifyFiles(root, map[string]string{
+		"..": "sha256:00",
+	}); err == nil {
+		t.Fatal("VerifyFiles accepted '..' path")
+	} else if err.Error() != "invalid artifact path" {
+		t.Fatalf("VerifyFiles('..') returned %q, want invalid artifact path", err.Error())
+	}
+}

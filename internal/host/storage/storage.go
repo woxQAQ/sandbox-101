@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/woxQAQ/silo/internal/fsutil"
 )
 
@@ -50,13 +52,41 @@ func SealTree(root string) error {
 			return err
 		}
 		if d.IsDir() {
-			return os.Chmod(p, 0o700)
+			return sealDir(p)
 		}
-		if err = os.Chown(p, 0, 0); err != nil && os.Geteuid() == 0 {
-			return err
+		if !d.Type().IsRegular() {
+			return fmt.Errorf("nonregular artifact %s", p)
 		}
-		return os.Chmod(p, 0o444)
+		return sealRegularFile(p)
 	})
+}
+
+func sealDir(path string) error {
+	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return err
+	}
+	return errors.Join(unix.Fchmod(fd, 0o700), unix.Close(fd))
+}
+
+func sealRegularFile(path string) error {
+	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return err
+	}
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil {
+		return errors.Join(err, unix.Close(fd))
+	}
+	if st.Mode&unix.S_IFMT != unix.S_IFREG {
+		return errors.Join(fmt.Errorf("nonregular artifact %s", path), unix.Close(fd))
+	}
+	if os.Geteuid() == 0 {
+		if err := unix.Fchown(fd, 0, 0); err != nil {
+			return errors.Join(err, unix.Close(fd))
+		}
+	}
+	return errors.Join(unix.Fchmod(fd, 0o444), unix.Close(fd))
 }
 
 // HashTree hashes all regular files under root except manifest.json using
@@ -100,7 +130,7 @@ func hashTree(root string, digestFn func(string) (string, error)) (map[string]st
 // expected self-describing digest ("sha256:" or "sparse-sha256-v1:").
 func VerifyFiles(root string, files map[string]string) error {
 	for rel, want := range files {
-		if filepath.IsAbs(rel) || rel == "." || strings.Contains(rel, "\\") || filepath.Clean(rel) != rel ||
+		if filepath.IsAbs(rel) || rel == "." || rel == ".." || strings.Contains(rel, "\\") || filepath.Clean(rel) != rel ||
 			strings.HasPrefix(rel, "../") {
 			return fmt.Errorf("invalid artifact path")
 		}
