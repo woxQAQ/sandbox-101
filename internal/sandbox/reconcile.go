@@ -279,8 +279,9 @@ func (s *Service) collectSnapshots(ctx context.Context, dryRun bool, limit int, 
 		if processed >= limit {
 			break
 		}
+		isUnpublished := snap.State == "ready" && snap.Published == 0
 		isExpiredCheckpoint := snap.State == "ready" && snap.Published == 1 && isSnapshotExpired(snap, now)
-		canCollect := snap.State == "deleting" || (snap.State == "ready" && snap.Published == 0) || isExpiredCheckpoint
+		canCollect := snap.State == "deleting" || isUnpublished || isExpiredCheckpoint
 		if !canCollect {
 			continue
 		}
@@ -291,6 +292,12 @@ func (s *Service) collectSnapshots(ctx context.Context, dryRun bool, limit int, 
 		}
 		if isExpiredCheckpoint && !dryRun {
 			if s.retireAndCollectExpiredSnapshot(ctx, snap, now, out) {
+				processed++
+			}
+			continue
+		}
+		if isUnpublished && !dryRun {
+			if s.retireAndCollectUnpublishedSnapshot(ctx, snap, out) {
 				processed++
 			}
 			continue
@@ -340,6 +347,60 @@ func (s *Service) retireAndCollectExpiredSnapshot(ctx context.Context, snap dbge
 	default:
 		return false
 	}
+}
+
+func (s *Service) retireAndCollectUnpublishedSnapshot(ctx context.Context, snap dbgen.Snapshot, out *CollectResult) bool {
+	item := types.GCItem{
+		Kind:     "snapshot",
+		ID:       snap.ID,
+		TenantID: snap.TenantID,
+	}
+	marked, retireErr := s.retireUnpublishedSnapshot(ctx, snap.ID)
+	if retireErr != nil {
+		slog.Warn("silo failed to retire unpublished snapshot", "snapshot", snap.ID, errs.LogAttr(retireErr))
+		item.Reason = retireErr.Error()
+		out.Deferred = append(out.Deferred, item)
+		return true
+	}
+	if !marked {
+		return false
+	}
+	out.Candidates = append(out.Candidates, item)
+	s.collectSnapshotItem(ctx, out, snap, item)
+	return true
+}
+
+// retireUnpublishedSnapshot atomically transitions an unreferenced unpublished
+// ready snapshot to state='deleting' before any disk removal. It returns false
+// if the snapshot was concurrently published, referenced, pinned, or removed.
+func (s *Service) retireUnpublishedSnapshot(ctx context.Context, snapID string) (bool, error) {
+	marked := false
+	err := store.WithWriteTx(ctx, s.database, func(tx *sql.Tx) error {
+		q := dbgen.New(tx)
+		current, err := q.GetSnapshot(ctx, snapID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if current.State != "ready" || current.Published != 0 {
+			return nil
+		}
+		sbCount, err := q.CountSandboxesUsingSnapshot(ctx, snapID)
+		if err != nil {
+			return err
+		}
+		if sbCount > 0 || s.pins.Pinned(snapID) {
+			return nil
+		}
+		if _, err = q.MarkSnapshotDeleting(ctx, snapID); err != nil {
+			return err
+		}
+		marked = true
+		return nil
+	})
+	return marked, err
 }
 
 type retireOutcome int

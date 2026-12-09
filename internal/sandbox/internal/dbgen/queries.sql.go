@@ -94,7 +94,7 @@ func (q *Queries) DeleteIdempotencyKey(ctx context.Context, arg DeleteIdempotenc
 }
 
 const deleteSnapshot = `-- name: DeleteSnapshot :execrows
-DELETE FROM snapshots WHERE id=? AND (state='deleting' OR published=0)
+DELETE FROM snapshots WHERE id=? AND state='deleting'
 `
 
 func (q *Queries) DeleteSnapshot(ctx context.Context, id string) (int64, error) {

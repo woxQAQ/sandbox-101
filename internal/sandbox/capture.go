@@ -225,6 +225,7 @@ func (s *Service) cleanupFailedCapture(plan capturePlan) {
 		return err
 	}); markErr != nil {
 		slog.Warn("silo failed to mark aborted capture snapshot deleting", "snapshot", plan.snapID, errs.LogAttr(markErr))
+		return
 	}
 	errRaw := storage.SafeRemoveTree(bg, filepath.Join(s.stateDir, "vms"), plan.rawDir)
 	errFinal := storage.SafeRemoveTree(bg, filepath.Join(s.stateDir, "snapshots"), plan.snapDir)
@@ -352,25 +353,51 @@ func (s *Service) publishAndRecordCapture(
 	})
 }
 
-// cleanupSnapshot removes an unreferenced deleting/unpublished snapshot from
-// disk and SQLite. It refuses deletion while in-process clone pins or
-// non-terminated paused sandboxes still reference the snapshot. Running VMs
-// retain their own POSIX hardlink to memory-ranges and stay independent.
+type snapshotCleanupCheck int
+
+const (
+	snapshotCleanupSkip snapshotCleanupCheck = iota
+	snapshotCleanupProceed
+	snapshotCleanupGone
+)
+
+// cleanupSnapshot removes an unreferenced deleting snapshot from disk and
+// SQLite. It refuses disk removal unless the durable row is already marked
+// state='deleting' and unreferenced by in-process clone pins or non-terminated
+// sandboxes. Running VMs retain their own POSIX hardlink to memory-ranges and
+// stay independent.
 func (s *Service) cleanupSnapshot(ctx context.Context, snap dbgen.Snapshot) (bool, error) {
 	if s.pins.Pinned(snap.ID) {
 		return false, nil
 	}
-	inUse, err := store.WithReadTx(ctx, s.database, func(tx *sql.Tx) (bool, error) {
-		sbCount, err := dbgen.New(tx).CountSandboxesUsingSnapshot(ctx, snap.ID)
-		if err != nil {
-			return false, err
+	check, err := store.WithReadTx(ctx, s.database, func(tx *sql.Tx) (snapshotCleanupCheck, error) {
+		q := dbgen.New(tx)
+		row, err := q.GetSnapshot(ctx, snap.ID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return snapshotCleanupGone, nil
 		}
-		return sbCount > 0, nil
+		if err != nil {
+			return snapshotCleanupSkip, err
+		}
+		if row.State != "deleting" {
+			return snapshotCleanupSkip, nil
+		}
+		sbCount, err := q.CountSandboxesUsingSnapshot(ctx, snap.ID)
+		if err != nil {
+			return snapshotCleanupSkip, err
+		}
+		if sbCount > 0 {
+			return snapshotCleanupSkip, nil
+		}
+		return snapshotCleanupProceed, nil
 	})
 	if err != nil {
 		return false, err
 	}
-	if inUse {
+	switch check {
+	case snapshotCleanupGone:
+		return true, nil
+	case snapshotCleanupSkip:
 		return false, nil
 	}
 	if snap.RawDir != "" {

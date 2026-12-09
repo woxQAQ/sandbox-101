@@ -158,15 +158,19 @@ func (s *Service) commitPausedSandbox(ctx context.Context, params pauseCommitPar
 func (s *Service) recoverFailedPauseCommit(sandboxID string, vm VMRecord, origSettings Settings, captured captureResult) {
 	bg := context.Background()
 	snap := captured.Snapshot
+	markedDeleting := true
 	if err := store.WithWriteTx(bg, s.database, func(tx *sql.Tx) error {
 		_, err := dbgen.New(tx).MarkSnapshotDeleting(bg, snap.ID)
 		return err
 	}); err != nil {
+		markedDeleting = false
 		slog.Warn("silo failed to mark unadopted sleep snapshot deleting", "sandbox", sandboxID, "snapshot", snap.ID, errs.LogAttr(err))
 	}
 	captured.ReleasePin()
-	if _, err := s.cleanupSnapshot(bg, snap); err != nil {
-		slog.Warn("silo deferred unadopted sleep snapshot cleanup", "sandbox", sandboxID, "snapshot", snap.ID, errs.LogAttr(err))
+	if markedDeleting {
+		if _, err := s.cleanupSnapshot(bg, snap); err != nil {
+			slog.Warn("silo deferred unadopted sleep snapshot cleanup", "sandbox", sandboxID, "snapshot", snap.ID, errs.LogAttr(err))
+		}
 	}
 	if err := s.backend.Unpause(bg, vm.Resource(s.stateDir)); err != nil {
 		slog.Warn("silo failed to unpause VM after pause commit failure", "sandbox", sandboxID, "vm", vm.ID, errs.LogAttr(err))

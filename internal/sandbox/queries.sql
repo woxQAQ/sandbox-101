@@ -231,7 +231,7 @@ UPDATE snapshots SET published=?, expires_at=? WHERE id=? AND state='ready';
 UPDATE snapshots SET state='deleting', published=0, expires_at='' WHERE id=? AND state<>'deleting';
 
 -- name: DeleteSnapshot :execrows
-DELETE FROM snapshots WHERE id=? AND (state='deleting' OR published=0);
+DELETE FROM snapshots WHERE id=? AND state='deleting';
 
 -- name: CountSandboxesUsingSnapshot :one
 SELECT COUNT(*) FROM sandboxes WHERE snapshot_id=? AND state<>'terminated';

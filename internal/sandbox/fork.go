@@ -177,6 +177,7 @@ func (s *Service) releaseForkSource(source forkSource) {
 		return err
 	}); markErr != nil {
 		slog.Warn("silo failed to mark fork source snapshot deleting", "snapshot", snap.ID, errs.LogAttr(markErr))
+		return
 	}
 	if _, cleanErr := s.cleanupSnapshot(bg, snap); cleanErr != nil {
 		slog.Warn("silo deferred fork source snapshot cleanup", "snapshot", snap.ID, errs.LogAttr(cleanErr))
