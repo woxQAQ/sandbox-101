@@ -852,3 +852,256 @@ async fn pty_is_real_terminal_and_resize() {
         "pty resize did not take effect: {out:?}"
     );
 }
+
+#[tokio::test]
+async fn session_create_rejects_invalid_shell_env_keys() {
+    let (_tmp, agent) = setup();
+    let mut workload = connection(agent.clone(), Portal::Workload);
+    let mut control = connection(agent.clone(), Portal::Control);
+
+    for bad_key in ["BAD-KEY", "A; echo pwn", "1LEADING_DIGIT"] {
+        let res = rpc(
+            &mut workload,
+            request("sc-bad", "session_create", json!({"env": {bad_key: "1"}})),
+        )
+        .await;
+        assert_eq!(
+            res.last().unwrap().params_json()["error_code"],
+            "invalid",
+            "expected invalid for session_create key {bad_key:?}: {:?}",
+            res.last()
+        );
+    }
+
+    // Activation environment containing an invalid shell key must also reject session_create.
+    success(
+        &rpc(
+            &mut control,
+            request(
+                "act-bad",
+                "activate",
+                json!({"sandbox_id": "S-BAD", "network": "none", "env": {"ACT-BAD": "1"}}),
+            ),
+        )
+        .await,
+    );
+    let res = rpc(
+        &mut workload,
+        request("sc-act", "session_create", json!({})),
+    )
+    .await;
+    assert_eq!(
+        res.last().unwrap().params_json()["error_code"],
+        "invalid",
+        "expected invalid when activation env has bad shell key: {:?}",
+        res.last()
+    );
+
+    let listed = rpc(&mut workload, request("sl", "session_list", json!({}))).await;
+    success(&listed);
+    assert_eq!(listed.last().unwrap().params_json()["sessions"], json!([]));
+}
+
+#[tokio::test]
+async fn session_exec_invalid_params_preserve_healthy_session_and_state() {
+    let (_tmp, agent) = setup();
+    let mut s = connection(agent.clone(), Portal::Workload);
+
+    let created = rpc(
+        &mut s,
+        request(
+            "sc",
+            "session_create",
+            json!({"env": {"SESS_DEFAULT": "from_create"}}),
+        ),
+    )
+    .await;
+    success(&created);
+    let id = created.last().unwrap().params_json()["session_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Establish working directory and user shell variable state.
+    success(
+        &rpc(
+            &mut s,
+            request(
+                "init",
+                "exec",
+                json!({"session_id": id, "command": "cd /tmp; USER_VAR=keep_me"}),
+            ),
+        )
+        .await,
+    );
+
+    // Every pre-execution parameter validation error must return `invalid`,
+    // keep the healthy session alive, and leave `session.injected` untouched.
+    for (name, params) in [
+        ("missing_command", json!({"session_id": id})),
+        (
+            "non_string_command",
+            json!({"session_id": id, "command": 123}),
+        ),
+        (
+            "non_string_cwd",
+            json!({"session_id": id, "command": "true", "cwd": 42}),
+        ),
+        (
+            "bad_env_key",
+            json!({"session_id": id, "command": "true", "env": {"BAD-KEY": "1"}}),
+        ),
+        (
+            "non_string_cwd_with_user_var",
+            json!({"session_id": id, "command": "true", "cwd": 42, "env": {"USER_VAR": "should_not_pollute"}}),
+        ),
+        (
+            "missing_command_with_user_var",
+            json!({"session_id": id, "env": {"USER_VAR": "should_not_pollute"}}),
+        ),
+    ] {
+        let res = rpc(&mut s, request(name, "exec", params)).await;
+        assert_eq!(
+            res.last().unwrap().params_json()["error_code"],
+            "invalid",
+            "{name}: {:?}",
+            res.last()
+        );
+    }
+
+    // Session must still be listed and retain its cwd, user shell var, and defaults.
+    let listed = rpc(&mut s, request("sl", "session_list", json!({}))).await;
+    success(&listed);
+    assert_eq!(
+        listed.last().unwrap().params_json()["sessions"],
+        json!([id])
+    );
+
+    let check = rpc(
+        &mut s,
+        request(
+            "check",
+            "exec",
+            json!({"session_id": id, "command": "printf '%s:%s:%s' \"$PWD\" \"$USER_VAR\" \"$SESS_DEFAULT\""}),
+        ),
+    )
+    .await;
+    success(&check);
+    assert_eq!(output(&check), "/tmp:keep_me:from_create");
+
+    // Dead shell cleanup must still remove the session when the shell exits.
+    let exited = rpc(
+        &mut s,
+        request(
+            "die",
+            "exec",
+            json!({"session_id": id, "command": "exit 0"}),
+        ),
+    )
+    .await;
+    assert_eq!(
+        exited.last().unwrap().params_json()["error_code"],
+        "conflict",
+        "{:?}",
+        exited.last()
+    );
+    let listed_after = rpc(&mut s, request("sl2", "session_list", json!({}))).await;
+    success(&listed_after);
+    assert_eq!(
+        listed_after.last().unwrap().params_json()["sessions"],
+        json!([])
+    );
+}
+
+#[tokio::test]
+async fn session_env_injection_override_and_unset_behavior() {
+    let (_tmp, agent) = setup();
+    let mut control = connection(agent.clone(), Portal::Control);
+    let mut workload = connection(agent.clone(), Portal::Workload);
+
+    success(
+        &rpc(
+            &mut control,
+            request(
+                "act1",
+                "activate",
+                json!({"sandbox_id": "S-ENV", "network": "none", "env": {"ACT_VAR": "act1", "SHARED": "from_act"}}),
+            ),
+        )
+        .await,
+    );
+    let created = rpc(
+        &mut workload,
+        request(
+            "sc",
+            "session_create",
+            json!({"env": {"SESS_VAR": "sess1", "SHARED": "from_sess"}}),
+        ),
+    )
+    .await;
+    success(&created);
+    let id = created.last().unwrap().params_json()["session_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Per-exec env injects EXEC_VAR and overrides SHARED.
+    let r1 = rpc(
+        &mut workload,
+        request(
+            "e1",
+            "exec",
+            json!({
+                "session_id": id,
+                "command": "printf '%s|%s|%s|%s' \"$ACT_VAR\" \"$SESS_VAR\" \"$EXEC_VAR\" \"$SHARED\"",
+                "env": {"EXEC_VAR": "exec1", "SHARED": "from_exec"}
+            }),
+        ),
+    )
+    .await;
+    success(&r1);
+    assert_eq!(output(&r1), "act1|sess1|exec1|from_exec");
+
+    // Next exec omits EXEC_VAR and SHARED override: EXEC_VAR is unset, SHARED returns to session default.
+    let r2 = rpc(
+        &mut workload,
+        request(
+            "e2",
+            "exec",
+            json!({
+                "session_id": id,
+                "command": "printf '%s|%s|%s|%s' \"$ACT_VAR\" \"$SESS_VAR\" \"$EXEC_VAR\" \"$SHARED\""
+            }),
+        ),
+    )
+    .await;
+    success(&r2);
+    assert_eq!(output(&r2), "act1|sess1||from_sess");
+
+    // Updating activation env to drop ACT_VAR causes subsequent exec to unset ACT_VAR.
+    success(
+        &rpc(
+            &mut control,
+            request(
+                "act2",
+                "activate",
+                json!({"sandbox_id": "S-ENV", "network": "none", "env": {}}),
+            ),
+        )
+        .await,
+    );
+    let r3 = rpc(
+        &mut workload,
+        request(
+            "e3",
+            "exec",
+            json!({
+                "session_id": id,
+                "command": "printf '%s|%s|%s|%s' \"$ACT_VAR\" \"$SESS_VAR\" \"$EXEC_VAR\" \"$SHARED\""
+            }),
+        ),
+    )
+    .await;
+    success(&r3);
+    assert_eq!(output(&r3), "|sess1||from_sess");
+}

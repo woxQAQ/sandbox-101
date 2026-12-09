@@ -1,6 +1,6 @@
 use crate::{
     Agent, env_map,
-    process::{command, random_id},
+    process::{command_with_env, random_id},
     server::Output,
     string,
     wire::CHUNK,
@@ -78,14 +78,12 @@ pub async fn dispatch(agent: &Arc<Agent>, out: &Output) -> Result<()> {
             config["command"] = json!("/bin/sh");
             config["argv"] = json!([]);
             let defaults = env_map(&p)?;
-            let injected = agent
-                .environment()
-                .await?
-                .keys()
-                .chain(defaults.keys())
-                .cloned()
-                .collect();
-            let mut cmd = command(agent, &config).await?;
+            let environment = agent.environment().await?;
+            for key in environment.keys().chain(defaults.keys()) {
+                ensure!(shell_key(key), "invalid shell environment key");
+            }
+            let injected = environment.keys().chain(defaults.keys()).cloned().collect();
+            let mut cmd = command_with_env(agent, &config, environment)?;
             cmd.stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped());
@@ -158,6 +156,17 @@ pub async fn execute(agent: &Arc<Agent>, out: &Output) -> Result<()> {
         "session exec requires a shell command, without argv"
     );
     let id = string(&p, "session_id")?;
+    let mut shell = string(&p, "command")?.to_owned();
+    if let Some(cwd) = p.get("cwd") {
+        let cwd = cwd
+            .as_str()
+            .ok_or_else(|| Error::new(ErrorCode::Invalid, "cwd must be a string"))?;
+        shell = format!("cd {} && {{\n{shell}\n}}", quote(cwd));
+    }
+    let request_env = env_map(&p)?;
+    for key in request_env.keys() {
+        ensure!(shell_key(key), "invalid shell environment key");
+    }
     let entry = agent
         .sessions
         .lock()
@@ -165,20 +174,34 @@ pub async fn execute(agent: &Arc<Agent>, out: &Output) -> Result<()> {
         .get(id)
         .cloned()
         .ok_or_else(|| Error::new(ErrorCode::NotFound, format!("unknown session {id}")))?;
-    let mut session = tokio::select! {_=out.cancel.cancelled()=>bail!(Internal => "connection closed"),s=entry.lock()=>s};
+    let mut session = tokio::select! {
+        _ = out.cancel.cancelled() => bail!(Internal => "connection closed"),
+        s = entry.lock() => s,
+    };
     let mut env = agent.environment().await?;
     env.extend(session.defaults.clone());
-    env.extend(env_map(&p)?);
-    let result=tokio::time::timeout(Duration::from_secs(300),async {
+    env.extend(request_env);
+    let mut script = String::new();
+    for old in &session.injected {
+        if !env.contains_key(old) {
+            ensure!(shell_key(old), "invalid shell environment key");
+            script.push_str(&format!("unset {old}\n"));
+        }
+    }
+    for (key, value) in &env {
+        ensure!(shell_key(key), "invalid shell environment key");
+        script.push_str(&format!("export {key}={}\n", quote(value)));
+    }
+    script.push_str(&format!(
+        "eval {}\n__sandbox_status=$?\nprintf '%s\\n' \"$__sandbox_status\" >&3\n",
+        quote(&shell)
+    ));
+    let next_injected: BTreeSet<String> = env.keys().cloned().collect();
+    let result = tokio::time::timeout(Duration::from_secs(300), async {
         ensure!(!session.has_exited(), Conflict => "session {id} shell exited");
-        let mut script=String::new();
-        for old in &session.injected {if !env.contains_key(old){script.push_str(&format!("unset {old}\n"));}}
-        for (key,value) in &env {ensure!(shell_key(key),"invalid shell environment key");script.push_str(&format!("export {key}={}\n",quote(value)));}
-        session.injected=env.keys().cloned().collect();
-        let mut shell=string(&p,"command")?.to_owned();
-        if let Some(cwd)=p.get("cwd"){shell=format!("cd {} && {{\n{shell}\n}}",quote(cwd.as_str().ok_or_else(||Error::new(ErrorCode::Invalid, "cwd must be a string"))?));}
-        script.push_str(&format!("eval {}\n__sandbox_status=$?\nprintf '%s\\n' \"$__sandbox_status\" >&3\n",quote(&shell)));
-        session.stdin.write_all(script.as_bytes()).await?;session.stdin.flush().await?;
+        session.injected = next_injected;
+        session.stdin.write_all(script.as_bytes()).await?;
+        session.stdin.flush().await?;
         let mut stdout=vec![0;CHUNK];let mut stderr=vec![0;CHUNK];let mut status=Vec::new();let mut code=None;
         loop {
             let Session{stdout:out_pipe,stderr:err_pipe,completion,..}=&mut *session;

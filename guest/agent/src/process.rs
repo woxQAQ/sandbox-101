@@ -7,7 +7,7 @@ use crate::{
 use crate::{Error, ErrorCode, Result, ResultContext};
 use serde_json::json;
 use std::{
-    collections::VecDeque,
+    collections::{BTreeMap, VecDeque},
     os::fd::{AsRawFd, FromRawFd, OwnedFd},
     process::Stdio,
     sync::{Arc, Mutex},
@@ -110,6 +110,14 @@ pub fn restrict(command: &mut Command, uid: u32, gid: u32, session: bool) {
 
 pub async fn command(agent: &Arc<Agent>, p: &serde_json::Value) -> Result<Command> {
     let environment = agent.environment().await?;
+    command_with_env(agent, p, environment)
+}
+
+pub fn command_with_env(
+    agent: &Arc<Agent>,
+    p: &serde_json::Value,
+    environment: BTreeMap<String, String>,
+) -> Result<Command> {
     let command = string(p, "command")?;
     ensure!(!command.is_empty(), "empty command");
     let mut cmd =
