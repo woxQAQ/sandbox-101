@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -351,6 +352,68 @@ func TestInspectFileExtentsAndReflink(t *testing.T) {
 		}
 		if ratio := afterCOW.ExclusiveRatio(); ratio <= 0 || ratio >= 1 {
 			t.Fatalf("expected 0 < exclusive ratio < 1, got %v (%+v)", ratio, afterCOW)
+		}
+	}
+}
+
+func TestDirRegularBytes(t *testing.T) {
+	t.Parallel()
+	if got := DirRegularBytes(filepath.Join(t.TempDir(), "missing")); got != 0 {
+		t.Fatalf("DirRegularBytes(missing) = %d, want 0", got)
+	}
+
+	root := t.TempDir()
+	sub := filepath.Join(root, "nested", "deep")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f1 := filepath.Join(root, "a.bin")
+	f2 := filepath.Join(sub, "b.bin")
+	if err := os.WriteFile(f1, bytes.Repeat([]byte("a"), 128), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(f2, bytes.Repeat([]byte("b"), 256), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Symlink to a large external file and broken symlink must both be ignored.
+	outside := filepath.Join(t.TempDir(), "external.bin")
+	if err := os.WriteFile(outside, bytes.Repeat([]byte("x"), 4096), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(root, "link-file")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(root, "nonexistent"), filepath.Join(sub, "link-broken")); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := DirRegularBytes(root); got != 128+256 {
+		t.Fatalf("DirRegularBytes(root) = %d, want %d", got, 128+256)
+	}
+}
+
+func TestFitsDisk(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name                     string
+		held, free, safety, need int64
+		want                     bool
+	}{
+		{"exact_fit", 100, 500, 150, 250, true},
+		{"zero_need_exact", 350, 500, 150, 0, true},
+		{"exceeds_by_one", 100, 500, 150, 251, false},
+		{"held_exceeds_free", 501, 500, 0, 0, false},
+		{"safety_exceeds_remaining", 400, 500, 101, 0, false},
+		{"negative_need", 0, 500, 0, -1, false},
+		{"negative_held_no_overflow", -1, math.MaxInt64, 0, 1, false},
+		{"negative_safety_no_overflow", 0, math.MaxInt64, -1, 1, false},
+		{"negative_free", 0, -10, 0, 0, false},
+		{"max_int64_exact", math.MaxInt64 / 2, math.MaxInt64, 1, math.MaxInt64 - math.MaxInt64/2 - 1, true},
+		{"max_int64_overflow_guard", math.MaxInt64 / 2, math.MaxInt64, 1, math.MaxInt64 - math.MaxInt64/2, false},
+	}
+	for _, tc := range cases {
+		if got := FitsDisk(tc.held, tc.free, tc.safety, tc.need); got != tc.want {
+			t.Errorf("%s: FitsDisk(%d, %d, %d, %d) = %v, want %v", tc.name, tc.held, tc.free, tc.safety, tc.need, got, tc.want)
 		}
 	}
 }

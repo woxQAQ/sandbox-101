@@ -15,10 +15,9 @@ import (
 	"sync"
 	"time"
 
-	"golang.org/x/sys/unix"
-
 	"github.com/woxQAQ/silo/internal/auth"
 	"github.com/woxQAQ/silo/internal/errs"
+	"github.com/woxQAQ/silo/internal/fsutil"
 	"github.com/woxQAQ/silo/internal/host/erofs"
 	"github.com/woxQAQ/silo/internal/host/storage"
 	"github.com/woxQAQ/silo/internal/image/internal/dbgen"
@@ -187,7 +186,7 @@ func (s *Service) lookupExistingImport(ctx context.Context, options erofs.ImageI
 // reserveImport reserves capacity and records importing state before touching disk.
 func (s *Service) reserveImport(ctx context.Context, attempt importAttempt) error {
 	return store.WithWriteTxIf(ctx, s.database, s.admissionGate.Check, func(tx *sql.Tx) error {
-		freeBytes, err := availableDiskBytes(s.directory)
+		freeBytes, err := fsutil.FreeBytes(s.directory)
 		if err != nil {
 			return err
 		}
@@ -198,7 +197,7 @@ func (s *Service) reserveImport(ctx context.Context, attempt importAttempt) erro
 		if err != nil {
 			return err
 		}
-		if !fitsDisk(heldBytes, freeBytes, s.safetyBytes, attempt.reservation) {
+		if !fsutil.FitsDisk(heldBytes, freeBytes, s.safetyBytes, attempt.reservation) {
 			return errs.Fail(ErrCapacityExhausted, "image.import.disk_budget",
 				slog.String("digest", attempt.options.Digest),
 				slog.Int64("need_bytes", attempt.reservation),
@@ -267,7 +266,7 @@ func (s *Service) executeImport(ctx context.Context, plan erofs.ImageImportPlan,
 	if err := proof.Publish(ctx, s.directory, attempt.workID, boundary); err != nil {
 		return err
 	}
-	finalBytes := dirDiskBytes(attempt.targetDir)
+	finalBytes := fsutil.DirRegularBytes(attempt.targetDir)
 	return store.WithWriteTx(ctx, s.database, func(tx *sql.Tx) error {
 		return store.RequireOne(dbgen.New(tx).PublishImage(ctx, dbgen.PublishImageParams{
 			Manifest:  store.MarshalDoc(proof.Manifest),
@@ -512,33 +511,4 @@ func newWorkID() string {
 		panic(err)
 	}
 	return "op-" + hex.EncodeToString(raw[:])
-}
-
-func fitsDisk(heldBytes, freeBytes, safetyBytes, needBytes int64) bool {
-	return heldBytes <= freeBytes &&
-		safetyBytes <= freeBytes-heldBytes &&
-		needBytes >= 0 &&
-		needBytes <= freeBytes-heldBytes-safetyBytes
-}
-
-func availableDiskBytes(path string) (int64, error) {
-	var stat unix.Statfs_t
-	if err := unix.Statfs(path, &stat); err != nil {
-		return 0, err
-	}
-	return int64(stat.Bavail) * int64(stat.Bsize), nil
-}
-
-func dirDiskBytes(root string) int64 {
-	var total int64
-	_ = filepath.WalkDir(root, func(_ string, d os.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
-			return nil
-		}
-		if info, statErr := d.Info(); statErr == nil && info.Mode().IsRegular() {
-			total += info.Size()
-		}
-		return nil
-	})
-	return total
 }

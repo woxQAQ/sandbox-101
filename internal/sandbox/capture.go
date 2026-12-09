@@ -342,7 +342,7 @@ func (s *Service) publishAndRecordCapture(
 	if err := boundary.Publish(plan.snapDir); err != nil {
 		return fmt.Errorf("publish snapshot %s: %w", plan.snapID, err)
 	}
-	actualBytes := snapshotDirBytes(plan.snapDir)
+	actualBytes := fsutil.DirRegularBytes(plan.snapDir)
 	return store.WithWriteTx(ctx, s.database, func(tx *sql.Tx) error {
 		return store.RequireOne(dbgen.New(tx).MarkSnapshotReady(ctx, dbgen.MarkSnapshotReadyParams{
 			Published: plan.publishedInt,
@@ -485,18 +485,4 @@ func logCaptureStorageStats(report captureStorageReport) {
 		attrs = append(attrs, "disk_extent_error", diskErr.Error())
 	}
 	slog.Info("silo snapshot capture storage reuse", attrs...)
-}
-
-func snapshotDirBytes(root string) int64 {
-	var total int64
-	_ = filepath.WalkDir(root, func(_ string, d os.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
-			return nil
-		}
-		if info, statErr := d.Info(); statErr == nil && info.Mode().IsRegular() {
-			total += info.Size()
-		}
-		return nil
-	})
-	return total
 }

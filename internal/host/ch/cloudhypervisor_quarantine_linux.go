@@ -127,7 +127,7 @@ func (b *CloudHypervisor) matchingScopes(vmID string) ([]string, error) {
 		return nil, nil
 	}
 	if err != nil {
-		return nil, errs.Uncertain(err, "ch.quarantine.read_cgroup_root",
+		return nil, errs.Uncertain(err, "ch.cgroup.read_root",
 			slog.String("vm", vmID),
 		)
 	}
@@ -148,7 +148,7 @@ func readScopePIDs(scopePath string) ([]int, error) {
 		return nil, nil
 	}
 	if err != nil {
-		return nil, errs.Uncertain(err, "ch.quarantine.read_cgroup_procs",
+		return nil, errs.Uncertain(err, "ch.cgroup.read_procs",
 			slog.String("scope", filepath.Base(scopePath)),
 		)
 	}
@@ -160,7 +160,7 @@ func readScopePIDs(scopePath string) ([]int, error) {
 	for _, field := range fields {
 		pid, parseErr := strconv.Atoi(field)
 		if parseErr != nil || pid <= 0 {
-			return nil, errs.NewUncertain("ch.quarantine.invalid_cgroup_pid",
+			return nil, errs.NewUncertain("ch.cgroup.invalid_pid",
 				slog.String("scope", filepath.Base(scopePath)),
 				slog.String("token", field),
 			)

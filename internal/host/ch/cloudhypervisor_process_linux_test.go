@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -323,4 +324,77 @@ func TestProcessFailsClosedWhenBootIDUnreadable(t *testing.T) {
 	if !errs.IsUncertain(err) || alive {
 		t.Fatalf("process with unreadable boot_id = alive=%v err=%v, want alive=false StatusUncertain", alive, err)
 	}
+}
+
+func TestInspectSiblingScopeHandling(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+
+	t.Run("ignores_empty_and_disappearing_sibling_scopes", func(t *testing.T) {
+		t.Parallel()
+		cgroupRoot := t.TempDir()
+		runDir := t.TempDir()
+		backend := NewCloudHypervisor(CloudHypervisorOptions{
+			CgroupRoot: cgroupRoot,
+		})
+		resource := hosttypes.Resource{
+			VMID:     "vm-sib-empty",
+			Instance: "run-cur",
+			Dir:      runDir,
+			RunDir:   runDir,
+		}
+
+		// Sibling 1: empty cgroup.procs.
+		sibEmpty := filepath.Join(cgroupRoot, "vm-sib-empty-run-old1")
+		if err := os.MkdirAll(sibEmpty, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(sibEmpty, "cgroup.procs"), []byte(""), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		// Sibling 2: directory exists without cgroup.procs (simulates concurrent teardown ENOENT).
+		sibVanishing := filepath.Join(cgroupRoot, "vm-sib-empty-run-old2")
+		if err := os.MkdirAll(sibVanishing, 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		obs, err := backend.Inspect(ctx, resource)
+		if err != nil {
+			t.Fatalf("Inspect with empty/vanishing sibling scopes = %v, want nil", err)
+		}
+		if obs.Alive || obs.Network {
+			t.Fatalf("Inspect unexpected observation: %+v", obs)
+		}
+	})
+
+	t.Run("fails_closed_on_live_sibling_scope", func(t *testing.T) {
+		t.Parallel()
+		cgroupRoot := t.TempDir()
+		runDir := t.TempDir()
+		backend := NewCloudHypervisor(CloudHypervisorOptions{
+			CgroupRoot: cgroupRoot,
+		})
+		resource := hosttypes.Resource{
+			VMID:     "vm-sib-live",
+			Instance: "run-cur",
+			Dir:      runDir,
+			RunDir:   runDir,
+		}
+
+		sibLive := filepath.Join(cgroupRoot, "vm-sib-live-run-old")
+		if err := os.MkdirAll(sibLive, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(sibLive, "cgroup.procs"), []byte("12345\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		_, err := backend.Inspect(ctx, resource)
+		if !errs.IsUncertain(err) {
+			t.Fatalf("Inspect with live sibling scope = %v, want StatusUncertain", err)
+		}
+		if !strings.Contains(err.Error(), "ch.inspect.unrecorded_live_scope") {
+			t.Fatalf("Inspect live sibling scope err = %v, want op ch.inspect.unrecorded_live_scope", err)
+		}
+	})
 }

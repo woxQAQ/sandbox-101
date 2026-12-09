@@ -353,3 +353,35 @@ func FreeBytes(path string) (int64, error) {
 	err := unix.Statfs(path, &s)
 	return int64(s.Bavail) * int64(s.Bsize), err
 }
+
+// DirRegularBytes sums the byte sizes of all regular files under root.
+// Missing directories, unreadable entries, directories, and symlinks are ignored.
+func DirRegularBytes(root string) int64 {
+	var total int64
+	_ = filepath.WalkDir(root, func(_ string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
+		}
+		if info, statErr := d.Info(); statErr == nil && info.Mode().IsRegular() {
+			total += info.Size()
+		}
+		return nil
+	})
+	return total
+}
+
+// FitsDisk reports whether needBytes fits within freeBytes after accounting for
+// heldBytes and safetyBytes, without signed integer overflow.
+func FitsDisk(heldBytes, freeBytes, safetyBytes, needBytes int64) bool {
+	if heldBytes < 0 || freeBytes < 0 || safetyBytes < 0 || needBytes < 0 {
+		return false
+	}
+	if heldBytes > freeBytes {
+		return false
+	}
+	rem := freeBytes - heldBytes
+	if safetyBytes > rem {
+		return false
+	}
+	return needBytes <= rem-safetyBytes
+}

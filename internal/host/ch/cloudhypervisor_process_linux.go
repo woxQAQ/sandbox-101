@@ -193,27 +193,24 @@ func (b *CloudHypervisor) process(r hosttypes.Resource) (processReceipt, bool, e
 }
 
 func (b *CloudHypervisor) Inspect(ctx context.Context, r hosttypes.Resource) (hosttypes.Observation, error) {
-	entries, x := os.ReadDir(b.opts.CgroupRoot)
-	if x != nil && !os.IsNotExist(x) {
-		return hosttypes.Observation{}, errs.Uncertain(x, "ch.inspect.read_cgroup_root",
-			slog.String("vm", r.VMID),
-		)
+	scopes, err := b.matchingScopes(r.VMID)
+	if err != nil {
+		return hosttypes.Observation{}, err
 	}
-	for _, entry := range entries {
-		if strings.HasPrefix(entry.Name(), r.VMID+"-") && entry.Name() != filepath.Base(b.scope(r)) {
-			procs, x := os.ReadFile(filepath.Join(b.opts.CgroupRoot, entry.Name(), "cgroup.procs"))
-			if x != nil {
-				return hosttypes.Observation{}, errs.Uncertain(x, "ch.inspect.read_sibling_cgroup",
-					slog.String("vm", r.VMID),
-					slog.String("scope", entry.Name()),
-				)
-			}
-			if strings.TrimSpace(string(procs)) != "" {
-				return hosttypes.Observation{}, errs.NewUncertain("ch.inspect.unrecorded_live_scope",
-					slog.String("vm", r.VMID),
-					slog.String("scope", entry.Name()),
-				)
-			}
+	ownScope := b.scope(r)
+	for _, scopePath := range scopes {
+		if scopePath == ownScope {
+			continue
+		}
+		pids, err := readScopePIDs(scopePath)
+		if err != nil {
+			return hosttypes.Observation{}, err
+		}
+		if len(pids) > 0 {
+			return hosttypes.Observation{}, errs.NewUncertain("ch.inspect.unrecorded_live_scope",
+				slog.String("vm", r.VMID),
+				slog.String("scope", filepath.Base(scopePath)),
+			)
 		}
 	}
 	netUp, err := b.netManager().Inspect(ctx, r)
