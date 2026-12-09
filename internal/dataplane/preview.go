@@ -57,11 +57,13 @@ func (p *Plane) PreviewURL(ctx context.Context, principal auth.Principal, reques
 	if port < 1 || port > 65535 || ttl <= 0 {
 		return "", errs.InvalidInput("dataplane.preview_url", "valid port and positive duration required")
 	}
-	expires := time.Now().Add(ttl)
-	if expires.After(sb.Deadline) {
-		expires = sb.Deadline
+	now := time.Now()
+	expires := now.Add(ttl)
+	limit := previewLeaseBound(sb, now)
+	if expires.After(limit) {
+		expires = limit
 	}
-	if !expires.After(time.Now()) {
+	if !expires.After(now) {
 		return "", errs.Fail(ErrConflict, "dataplane.preview_url.lease_expired", slog.String("sandbox", id))
 	}
 	value := previewCapability{
@@ -90,7 +92,7 @@ func (p *Plane) AdmitPreview(ctx context.Context, body, signature string) (Previ
 		SandboxID: value.Sandbox,
 	}
 	sb, err := p.catalog.Get(ctx, principal, value.Sandbox)
-	if err != nil || sb.Epoch != value.Epoch || sb.State == types.StateTerminated || value.Expires > sb.Deadline.Unix() {
+	if err != nil || sb.Epoch != value.Epoch || sb.State == types.StateTerminated || value.Expires > previewPreAdmitLimit(sb).Unix() {
 		return PreviewTarget{}, denied
 	}
 	var stream streamAdmission
@@ -108,6 +110,24 @@ func (p *Plane) AdmitPreview(ctx context.Context, body, signature string) (Previ
 			return p.open(ctx, stream, value.Port)
 		},
 	}, nil
+}
+
+func previewPreAdmitLimit(sb types.Sandbox) time.Time {
+	if sb.State == types.StatePaused {
+		return sb.PausedUntil
+	}
+	return sb.Deadline
+}
+
+func previewLeaseBound(sb types.Sandbox, now time.Time) time.Time {
+	limit := previewPreAdmitLimit(sb)
+	if sb.State == types.StatePaused && sb.TTLSeconds > 0 {
+		resumedLimit := now.Add(time.Duration(sb.TTLSeconds) * time.Second)
+		if resumedLimit.Before(limit) {
+			return resumedLimit
+		}
+	}
+	return limit
 }
 
 // previewPoolKey is the deterministic in-process lookup key for reusable preview

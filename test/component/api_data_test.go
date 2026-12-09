@@ -292,3 +292,64 @@ func TestPreviewURLsSurviveRestartAndDualKeyRotation(t *testing.T) {
 	url3 := mint()
 	requestPreview(url3, http.StatusOK)
 }
+
+func TestPreviewPausedSandboxUsesPausedUntilAndAutoResumes(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cp := harness.OpenControlPlane(t, nil)
+		delivery, err := cp.App.Sandbox.Claim(t.Context(), cp.Tenant, "", types.Command{
+			Image:      harness.DefaultImage,
+			Shape:      harness.DefaultShape,
+			TTLSeconds: 60,
+			OnExpire:   types.OnExpirePause,
+			Policy: types.Policy{
+				Mode: types.PolicyModeNone,
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		id := delivery.Sandbox.ID
+		cp.Guest.OnForward = func(_ context.Context, _ hosttypes.Resource, _ int) (net.Conn, error) {
+			client, server := net.Pipe()
+			go func() {
+				defer func() {
+					_ = server.Close()
+				}()
+				reader := bufio.NewReader(server)
+				if _, err := http.ReadRequest(reader); err != nil {
+					return
+				}
+				_, _ = io.WriteString(server, "HTTP/1.1 200 OK\r\nContent-Length: 9\r\nConnection: close\r\n\r\nresumed!!")
+			}()
+			return client, nil
+		}
+
+		// Advance past running Deadline and reap -> sandbox auto-pauses with
+		// stale Deadline < now < PausedUntil.
+		time.Sleep(61 * time.Second)
+		if err := cp.App.Sandbox.ReapExpired(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		paused, err := cp.App.Catalog.Get(t.Context(), cp.Tenant, id)
+		if err != nil || paused.State != types.StatePaused {
+			t.Fatalf("expected paused sandbox, got %+v (%v)", paused, err)
+		}
+
+		path, err := cp.App.Dataplane.PreviewURL(t.Context(), cp.Tenant, dataplane.PreviewRequest{
+			SandboxID: id,
+			Port:      8080,
+			TTL:       30 * time.Second,
+		})
+		if err != nil {
+			t.Fatalf("PreviewURL on auto-paused sandbox failed: %v", err)
+		}
+		handler := api.New(api.Services{
+			Dataplane: cp.App.Dataplane,
+		})
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil))
+		if w.Code != http.StatusOK || w.Body.String() != "resumed!!" {
+			t.Fatalf("GET %s = HTTP %d %q, want 200 \"resumed!!\"", path, w.Code, w.Body.String())
+		}
+	})
+}
