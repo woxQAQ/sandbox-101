@@ -87,6 +87,52 @@ func TestProxySocketsHandoffAcrossClaimPauseResumeAndConfigure(t *testing.T) {
 	}
 }
 
+func TestProxySocketsHandoffOnRunningRollback(t *testing.T) {
+	requireNonRootEUID(t)
+	ctx := context.Background()
+	cp := openControlPlaneWithRealEgress(t, ctx)
+
+	claimed, err := cp.App.Sandbox.Claim(ctx, cp.Tenant, "proxy-rb-claim", types.Command{
+		Action:     types.ActionClaim,
+		Image:      harness.DefaultImage,
+		Shape:      harness.DefaultShape,
+		TTLSeconds: 300,
+		Policy: types.Policy{
+			Mode:         types.PolicyModeProxy,
+			AllowedHosts: []string{"example.test"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("proxy claim failed: %v", err)
+	}
+	sb := claimed.Sandbox
+	ckpt, err := cp.App.Sandbox.Checkpoint(ctx, cp.Tenant, "proxy-rb-ckpt", types.Command{
+		Action:    types.ActionCheckpoint,
+		SandboxID: sb.ID,
+	})
+	if err != nil {
+		t.Fatalf("proxy checkpoint failed: %v", err)
+	}
+
+	rolled, err := cp.App.Sandbox.Rollback(ctx, cp.Tenant, "proxy-rb", types.Command{
+		Action:       types.ActionRollback,
+		SandboxID:    sb.ID,
+		CheckpointID: ckpt.ID,
+	})
+	if err != nil {
+		t.Fatalf("proxy rollback on running sandbox failed: %v", err)
+	}
+	if rolled.VMID == "" || rolled.VMID == sb.VMID {
+		t.Fatalf("expected new VM after rollback, old=%s new=%s", sb.VMID, rolled.VMID)
+	}
+	rolledVsock := guest.Socket(cp.Backend.Resources[rolled.VMID])
+	for _, suffix := range []string{"_2049", "_2050"} {
+		if _, err := os.Lstat(rolledVsock + suffix); err != nil {
+			t.Fatalf("expected proxy portal %s%s after rollback: %v", rolledVsock, suffix, err)
+		}
+	}
+}
+
 func TestProxySocketsRejectsRoguePathForeignTenantAndTerminatedSandbox(t *testing.T) {
 	requireNonRootEUID(t)
 	ctx := context.Background()
