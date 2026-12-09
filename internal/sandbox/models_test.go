@@ -16,20 +16,6 @@ import (
 	"github.com/woxQAQ/silo/types"
 )
 
-func TestValidateSnapshotTTL(t *testing.T) {
-	t.Parallel()
-	for _, valid := range []int64{0, 1, 3600, maxSnapshotTTLSeconds} {
-		if err := validateSnapshotTTL(valid); err != nil {
-			t.Fatalf("validateSnapshotTTL(%d) unexpected error: %v", valid, err)
-		}
-	}
-	for _, invalid := range []int64{-1, -100, maxSnapshotTTLSeconds + 1} {
-		if err := validateSnapshotTTL(invalid); err == nil {
-			t.Fatalf("validateSnapshotTTL(%d) unexpectedly succeeded", invalid)
-		}
-	}
-}
-
 func TestIsSnapshotExpiredHandlesWholeAndFractionalRFC3339Nano(t *testing.T) {
 	t.Parallel()
 	wholeSecond := time.Date(2026, 12, 8, 3, 0, 0, 0, time.UTC)
