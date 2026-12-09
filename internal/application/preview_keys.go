@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/woxQAQ/silo/internal/dataplane"
+	"github.com/woxQAQ/silo/internal/store"
 )
 
 // PreviewKeyRotation reports the result of rotating the node's preview URL
@@ -19,7 +20,7 @@ type PreviewKeyRotation struct {
 // preview URLs keep validating across daemon restart. Running rotation twice
 // evicts the original key from both slots.
 func RotatePreviewKeys(stateDir string) (PreviewKeyRotation, error) {
-	state, err := OpenStore(stateDir, false)
+	state, err := store.Open(stateDir, false)
 	if err != nil {
 		return PreviewKeyRotation{}, err
 	}

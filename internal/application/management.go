@@ -47,17 +47,10 @@ func (n *NodeControl) Drain(principal auth.Principal) error {
 	return nil
 }
 
-// InspectState verifies offline SQLite integrity and ready snapshot SHA-256
-// checksums under the exclusive writer lock.
-func InspectState(directory string) (types.NodeStatus, error) {
-	_, err := InspectStateReport(context.Background(), directory)
-	return types.NodeStatus{}, err
-}
-
 // InspectStateReport runs offline SQLite quick_check, foreign_key_check, and
 // full SHA-256 verification of all ready snapshots under the exclusive writer lock.
 func InspectStateReport(ctx context.Context, directory string) (int, error) {
-	state, err := OpenStore(directory, false)
+	state, err := store.Open(directory, false)
 	if err != nil {
 		return 0, err
 	}

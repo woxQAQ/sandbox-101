@@ -68,7 +68,6 @@ CREATE TABLE vms (
 );
 CREATE INDEX vms_by_sandbox ON vms(sandbox_id) WHERE sandbox_id<>'';
 CREATE INDEX vms_by_pool ON vms(tenant_id, pool_snapshot_id) WHERE purpose='warm';
-CREATE INDEX vms_by_backing ON vms(backing_snapshot_id) WHERE backing_snapshot_id<>'';
 
 CREATE TABLE sandboxes (
 	id TEXT PRIMARY KEY NOT NULL CHECK(id<>''),

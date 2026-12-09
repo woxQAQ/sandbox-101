@@ -141,7 +141,7 @@ func Open(opts Options) (*App, error) {
 	if err := normalizeOptions(&opts); err != nil {
 		return nil, err
 	}
-	state, err := OpenStore(opts.StateDir, opts.Initialize)
+	state, err := store.Open(opts.StateDir, opts.Initialize)
 	if err != nil {
 		return nil, err
 	}

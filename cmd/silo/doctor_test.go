@@ -7,9 +7,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/woxQAQ/silo/internal/application"
 	"github.com/woxQAQ/silo/internal/fsutil"
 	"github.com/woxQAQ/silo/internal/host/ch"
+	"github.com/woxQAQ/silo/internal/store"
 )
 
 func TestRunDoctorChecksStorageAndState(t *testing.T) {
@@ -74,7 +74,7 @@ func TestRunDoctorChecksStorageAndState(t *testing.T) {
 	}
 
 	// Initialize a real store and verify doctor validates both 0700 storage and SQLite state.
-	st, err := application.OpenStore(stateDir, true)
+	st, err := store.Open(stateDir, true)
 	if err != nil {
 		t.Fatal(err)
 	}

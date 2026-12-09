@@ -63,19 +63,6 @@ func LoadManifest(ctx context.Context, db store.DBTX, digest string) (erofs.Imag
 	return manifest, nil
 }
 
-// PublishedDigests enumerates all ready image digests.
-func PublishedDigests(ctx context.Context, db store.DBTX) ([]string, error) {
-	rows, err := dbgen.New(db).ListReadyImages(ctx)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]string, 0, len(rows))
-	for _, row := range rows {
-		out = append(out, row.Digest)
-	}
-	return out, nil
-}
-
 // VerifyFiles binds the catalog manifest to the sealed on-disk image directory.
 func VerifyFiles(manifest erofs.ImageManifest, directory string) error {
 	var disk erofs.ImageManifest

@@ -38,7 +38,7 @@ func (s *Service) ManageQuarantine(ctx context.Context, principal auth.Principal
 	if !principal.Root || principal.SandboxID != "" {
 		return types.QuarantineReport{}, errs.Fail(auth.ErrForbidden, "sandbox.quarantine")
 	}
-	end, err := s.beginMutation(false)
+	end, err := s.beginMutation()
 	if err != nil {
 		return types.QuarantineReport{}, err
 	}

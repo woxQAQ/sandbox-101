@@ -388,8 +388,8 @@ func TestHostOnlySecretsNeverEnterSQLiteOrOfflineBackup(t *testing.T) {
 	if _, err := application.RestoreBackup(ctx, restoredDir, backupDir); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := application.InspectState(restoredDir); err != nil {
-		t.Fatalf("restored state failed InspectState: %v", err)
+	if _, err := application.InspectStateReport(ctx, restoredDir); err != nil {
+		t.Fatalf("restored state failed InspectStateReport: %v", err)
 	}
 }
 

@@ -30,9 +30,3 @@ type Principal struct {
 func (p Principal) Global() bool {
 	return p.Root && p.SandboxID == "" && (p.TenantID == "" || p.TenantID == "root" || p.TenantID == "node-admin")
 }
-
-// Visible reports whether the tenant and sandbox fall within the principal's
-// scope. Data access also requires lease, settings, and resource checks.
-func (p Principal) Visible(tenant, sandbox string) bool {
-	return (p.Root || p.TenantID == tenant) && (p.SandboxID == "" || p.SandboxID == sandbox)
-}

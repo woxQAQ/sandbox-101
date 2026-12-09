@@ -151,12 +151,9 @@ func (s *Service) fault(point string) error {
 	return s.faultHook(point)
 }
 
-func (s *Service) beginMutation(checkDrain bool) (func(), error) {
+func (s *Service) beginMutation() (func(), error) {
 	if err := s.admissionGate.Check(); err != nil {
 		return nil, err
-	}
-	if checkDrain && s.admissionGate.Draining() {
-		return nil, errs.Fail(syncutil.ErrDraining, "sandbox.begin_mutation")
 	}
 	if !s.lifetime.Begin() {
 		return nil, errs.Fail(syncutil.ErrClosing, "sandbox.begin_mutation")
@@ -170,7 +167,7 @@ func (s *Service) Claim(ctx context.Context, principal auth.Principal, key strin
 	if principal.SandboxID != "" || principal.TenantID == "" {
 		return types.SandboxDelivery{}, errs.Fail(auth.ErrForbidden, "sandbox.claim")
 	}
-	end, err := s.beginMutation(false)
+	end, err := s.beginMutation()
 	if err != nil {
 		return types.SandboxDelivery{}, err
 	}
@@ -533,7 +530,7 @@ func (s *Service) Configure(ctx context.Context, principal auth.Principal, key s
 	if cmd.SandboxID == "" {
 		return types.Sandbox{}, errs.InvalidInput("sandbox.configure", "configure requires sandbox_id")
 	}
-	end, err := s.beginMutation(false)
+	end, err := s.beginMutation()
 	if err != nil {
 		return types.Sandbox{}, err
 	}
@@ -643,7 +640,7 @@ func (s *Service) configureLocked(ctx context.Context, params configureParams) (
 // epoch without extending its lease deadline. Used after daemon restart or when
 // direct network verification detects drift.
 func (s *Service) Rebind(ctx context.Context, principal auth.Principal, sandboxID string, expectedRevision int64) (types.Sandbox, error) {
-	end, err := s.beginMutation(false)
+	end, err := s.beginMutation()
 	if err != nil {
 		return types.Sandbox{}, err
 	}
@@ -727,7 +724,7 @@ func (s *Service) Renew(ctx context.Context, principal auth.Principal, key strin
 	if cmd.SandboxID == "" {
 		return types.Sandbox{}, errs.InvalidInput("sandbox.renew", "renew requires sandbox_id")
 	}
-	end, err := s.beginMutation(false)
+	end, err := s.beginMutation()
 	if err != nil {
 		return types.Sandbox{}, err
 	}

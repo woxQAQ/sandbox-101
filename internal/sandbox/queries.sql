@@ -70,9 +70,6 @@ UPDATE sandboxes
 SET state='quarantined', quarantine_reason=?, last_error=?
 WHERE id=?;
 
--- name: ListActiveSandboxSettings :many
-SELECT id, tenant_id, settings FROM sandboxes WHERE state NOT IN ('terminated');
-
 -- VMs
 
 -- name: ListUsedSlots :many
@@ -193,9 +190,6 @@ DELETE FROM vms WHERE id=? AND state='deleting';
 SELECT
   CAST((SELECT COUNT(*) FROM sandboxes WHERE state='quarantined') AS INTEGER) AS sandboxes,
   CAST((SELECT COUNT(*) FROM vms WHERE state='quarantined' OR (state='deleting' AND quarantine_reason<>'')) AS INTEGER) AS vms;
-
--- name: CountVMsBackingSnapshot :one
-SELECT COUNT(*) FROM vms WHERE backing_snapshot_id=?;
 
 -- Snapshots
 

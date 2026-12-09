@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
 
 	"golang.org/x/sys/unix"
@@ -90,51 +89,6 @@ func statRestoreFile(path string, expected *fsutil.FileStat, size int64, synchro
 	return got, nil
 }
 
-// All checks and syncing refer to the same no-follow descriptor.
-func inspectRestoreFile(path, want string, size int64, synchronize bool) (RestoreFileProof, error) {
-	parent, err := OpenCaptureDir(filepath.Dir(path))
-	if err != nil {
-		return RestoreFileProof{}, err
-	}
-	defer func() {
-		_ = parent.Close()
-	}()
-	fd, err := unix.Openat(int(parent.Fd()), filepath.Base(path), unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
-	if err != nil {
-		return RestoreFileProof{}, err
-	}
-	file := os.NewFile(uintptr(fd), path)
-	defer func() {
-		_ = file.Close()
-	}()
-	info, err := file.Stat()
-	if err != nil {
-		return RestoreFileProof{}, err
-	}
-	if !info.Mode().IsRegular() || info.Size() <= 0 || size >= 0 && info.Size() != size {
-		return RestoreFileProof{}, fmt.Errorf("candidate regular-file/size mismatch: %s", path)
-	}
-	got, err := fsutil.DigestFileBySchemeFD(file, want)
-	if err != nil {
-		return RestoreFileProof{}, err
-	}
-	if got != want {
-		return RestoreFileProof{}, fmt.Errorf("candidate checksum mismatch: %s", path)
-	}
-	if synchronize {
-		if err = file.Sync(); err != nil {
-			return RestoreFileProof{}, err
-		}
-	}
-	return RestoreFileProof{
-		Source:    want,
-		Candidate: got,
-		Size:      info.Size(),
-		Identity:  fsutil.IdentityOf(info),
-		Stat:      fsutil.StatOf(info),
-	}, nil
-}
-
 // RestoreBoundary keeps the candidate directory descriptors pinned for one
 // preparation call. Closing it releases descriptors and never deletes materials.
 type RestoreBoundary struct {
@@ -182,18 +136,6 @@ func PrepareClone(request RestorePreparation) (*RestoreBoundary, error) {
 			root, err = OpenCaptureDir(request.Resource.Dir)
 		}
 	}
-	if err != nil {
-		return nil, err
-	}
-	return request.prepare(root)
-}
-
-// PrepareRestore requires the original logical VM directory to remain present.
-func PrepareRestore(request RestorePreparation) (*RestoreBoundary, error) {
-	if err := request.validate(); err != nil {
-		return nil, err
-	}
-	root, err := OpenCaptureDir(request.Resource.Dir)
 	if err != nil {
 		return nil, err
 	}
@@ -290,15 +232,8 @@ func (boundary *RestoreBoundary) syncDirectories() error {
 	return nil
 }
 
-// CopyFile creates a private pending copy, or the immutable RAM hardlink. Each
-// call has a separate control-plane checkpoint before the next physical effect.
-func (boundary *RestoreBoundary) CopyFile(name string) error {
-	_, err := boundary.CopyFileReflink(name)
-	return err
-}
-
-// CopyFileReflink behaves like CopyFile and reports whether a copied payload
-// used FICLONE reflink (or POSIX hardlink for immutable memory-ranges).
+// CopyFileReflink creates a private pending copy (preferring FICLONE reflink)
+// or the immutable RAM hardlink, reporting whether reflink/hardlink was used.
 func (boundary *RestoreBoundary) CopyFileReflink(name string) (bool, error) {
 	if _, exists := boundary.Materials.Files[name]; !exists {
 		return false, errors.New("unknown restore file")
@@ -361,46 +296,4 @@ func (boundary *RestoreBoundary) SyncMaterials() error {
 		}
 	}
 	return boundary.syncDirectories()
-}
-
-// VerifyRestoreMaterials checks the fixed completion proof. It never rehashes
-// incomplete materials into new authority or verifies a live disk's old digest.
-func VerifyRestoreMaterials(proof *RestoreMaterials, expected hosttypes.Resource, digests map[string]string, disk bool) error {
-	if proof == nil || !proof.Complete || !reflect.DeepEqual(proof.Resource, expected) || len(proof.Files) != len(restoreNames) {
-		return errors.New("restore completion proof missing or inconsistent; legacy handoff requires manual recovery")
-	}
-	for path, identity := range map[string]fsutil.FileIdentity{
-		filepath.Dir(expected.RestoreDir): proof.Version,
-		expected.RestoreDir:               proof.Restore,
-	} {
-		file, err := OpenCaptureDir(path)
-		if err != nil {
-			return err
-		}
-		info, err := file.Stat()
-		err = errors.Join(err, file.Close())
-		if err != nil {
-			return err
-		}
-		if fsutil.IdentityOf(info) != identity {
-			return errors.New("restore directory identity changed")
-		}
-	}
-	for _, name := range restoreNames {
-		file := proof.Files[name]
-		if file.Source != digests[captureFilePath(name)] || file.Candidate != file.Source || file.Size <= 0 {
-			return errors.New("restore fixed source proof mismatch")
-		}
-		if name == "disk.raw" && !disk {
-			continue
-		}
-		got, err := inspectRestoreFile(restorePath(expected, name), file.Source, file.Size, false)
-		if err != nil {
-			return err
-		}
-		if got.Identity != file.Identity {
-			return errors.New("restore artifact inode mismatch")
-		}
-	}
-	return nil
 }

@@ -65,7 +65,7 @@ func (s *Service) Fork(ctx context.Context, principal auth.Principal, key string
 	if principal.SandboxID != "" || principal.TenantID == "" {
 		return types.ForkDelivery{}, errs.Fail(auth.ErrForbidden, "sandbox.fork")
 	}
-	end, err := s.beginMutation(false)
+	end, err := s.beginMutation()
 	if err != nil {
 		return types.ForkDelivery{}, err
 	}

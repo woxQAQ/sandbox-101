@@ -24,7 +24,7 @@ func (s *Service) Pause(ctx context.Context, principal auth.Principal, key, sand
 	if sandboxID == "" {
 		return types.Sandbox{}, errs.InvalidInput("sandbox.pause", "pause requires sandbox_id")
 	}
-	end, err := s.beginMutation(false)
+	end, err := s.beginMutation()
 	if err != nil {
 		return types.Sandbox{}, err
 	}
@@ -130,7 +130,7 @@ func (s *Service) Resume(ctx context.Context, principal auth.Principal, key, san
 	if principal.SandboxID != "" && principal.SandboxID != sandboxID {
 		return types.Sandbox{}, errs.Fail(auth.ErrForbidden, "sandbox.resume", slog.String("sandbox", sandboxID))
 	}
-	end, err := s.beginMutation(false)
+	end, err := s.beginMutation()
 	if err != nil {
 		return types.Sandbox{}, err
 	}
@@ -336,7 +336,7 @@ func (s *Service) Checkpoint(ctx context.Context, principal auth.Principal, key 
 	if err := validateSnapshotTTL(cmd.TTLSeconds); err != nil {
 		return types.Checkpoint{}, err
 	}
-	end, err := s.beginMutation(false)
+	end, err := s.beginMutation()
 	if err != nil {
 		return types.Checkpoint{}, err
 	}
@@ -443,7 +443,7 @@ func (s *Service) DeleteCheckpoint(ctx context.Context, principal auth.Principal
 	if checkpointID == "" {
 		return errs.InvalidInput("sandbox.delete_checkpoint", "delete checkpoint requires checkpoint_id")
 	}
-	end, err := s.beginMutation(false)
+	end, err := s.beginMutation()
 	if err != nil {
 		return err
 	}
@@ -526,7 +526,7 @@ func (s *Service) Rollback(ctx context.Context, principal auth.Principal, key st
 	if cmd.SandboxID == "" || cmd.CheckpointID == "" {
 		return types.Sandbox{}, errs.InvalidInput("sandbox.rollback", "rollback requires sandbox_id and checkpoint_id")
 	}
-	end, err := s.beginMutation(false)
+	end, err := s.beginMutation()
 	if err != nil {
 		return types.Sandbox{}, err
 	}
@@ -747,7 +747,7 @@ func (s *Service) Release(ctx context.Context, principal auth.Principal, key str
 	if cmd.SandboxID == "" {
 		return types.Sandbox{}, errs.InvalidInput("sandbox.release", "release requires sandbox_id")
 	}
-	end, err := s.beginMutation(false)
+	end, err := s.beginMutation()
 	if err != nil {
 		return types.Sandbox{}, err
 	}

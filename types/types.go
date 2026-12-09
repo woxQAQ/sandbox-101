@@ -10,7 +10,6 @@ const (
 	ActionRenew            = "renew"
 	ActionCheckpoint       = "checkpoint"
 	ActionCheckpointDelete = "checkpoint_delete"
-	ActionDeleteCheckpoint = "delete_checkpoint"
 	ActionPause            = "pause"
 	ActionResume           = "resume"
 	ActionRollback         = "rollback"
@@ -57,13 +56,6 @@ type Policy struct {
 	AllowedHosts   []string `json:"allowed_hosts,omitempty"`   // Proxy-only host allowlist.
 	AllowedCIDRs   []string `json:"allowed_cidrs,omitempty"`   // Canonical IPv4 prefixes for direct mode.
 	MaxConnections int      `json:"max_connections,omitempty"` // Direct-mode tracked flow limit.
-}
-
-// Injection supplies a host-only credential to matching proxy HTTP requests.
-type Injection struct {
-	Hosts       []string `json:"hosts"`
-	Header      string   `json:"header"`
-	Placeholder string   `json:"placeholder,omitempty"` // Harmless replacement exposed to the guest.
 }
 
 // Tenant defines the admission quotas and bearer credential for one owner.

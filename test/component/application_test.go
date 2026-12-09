@@ -118,7 +118,7 @@ func TestSiloShutdownBackendDeadlineRetainsWriterLock(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("backend finalization did not start")
 	}
-	if other, err := application.OpenStore(cp.StateDir, false); !errors.Is(err, store.ErrConflict) {
+	if other, err := store.Open(cp.StateDir, false); !errors.Is(err, store.ErrConflict) {
 		if other != nil {
 			_ = other.Close()
 		}
@@ -130,7 +130,7 @@ func TestSiloShutdownBackendDeadlineRetainsWriterLock(t *testing.T) {
 	if err := cp.App.Close(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	state, err := application.OpenStore(cp.StateDir, false)
+	state, err := store.Open(cp.StateDir, false)
 	if err != nil {
 		t.Fatalf("completed finalization did not release writer lock: %v", err)
 	}
@@ -177,7 +177,7 @@ func TestSiloEgressFactoryUsesOwnedCallbacks(t *testing.T) {
 	}); !errors.Is(err, syncutil.ErrClosing) {
 		t.Fatalf("retained callback bypassed closing barrier: %v", err)
 	}
-	if _, err := application.InspectState(cp.StateDir); err != nil {
+	if _, err := application.InspectStateReport(ctx, cp.StateDir); err != nil {
 		t.Fatalf("factory audit did not preserve authenticated store: %v", err)
 	}
 }

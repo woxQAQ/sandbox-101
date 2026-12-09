@@ -12,6 +12,7 @@ import (
 
 	"github.com/woxQAQ/silo/internal/egress"
 	"github.com/woxQAQ/silo/internal/errs"
+	"github.com/woxQAQ/silo/internal/store"
 	"github.com/woxQAQ/silo/internal/store/credential"
 )
 
@@ -234,7 +235,7 @@ func ExportEgressRootCA(stateDir string, pkiOpts EgressPKIOptions) ([]byte, erro
 		}
 		return authority.RootCertPEM(), nil
 	}
-	state, err := OpenStore(stateDir, false)
+	state, err := store.Open(stateDir, false)
 	if err != nil {
 		return nil, err
 	}
@@ -251,7 +252,7 @@ func ExportEgressRootCA(stateDir string, pkiOpts EgressPKIOptions) ([]byte, erro
 // Existing snapshots and running VMs that trust Root CA continue validating MITM
 // leaf certificates after daemon restart.
 func RotateEgressIntermediateCA(stateDir string) (time.Time, error) {
-	state, err := OpenStore(stateDir, false)
+	state, err := store.Open(stateDir, false)
 	if err != nil {
 		return time.Time{}, err
 	}

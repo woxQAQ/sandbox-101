@@ -71,8 +71,8 @@ func TestPrepareCloneUsesInodeIdentityWithoutHashing(t *testing.T) {
 		_ = boundary.Close()
 	}()
 	for _, name := range RestoreFileNames() {
-		if err := boundary.CopyFile(name); err != nil {
-			t.Fatalf("CopyFile(%s): %v", name, err)
+		if _, err := boundary.CopyFileReflink(name); err != nil {
+			t.Fatalf("CopyFileReflink(%s): %v", name, err)
 		}
 		if name != "memory-ranges" {
 			if err := boundary.PublishFile(name); err != nil {

@@ -18,21 +18,28 @@ import (
 	"github.com/woxQAQ/silo/types"
 )
 
+// SecretDescriptor holds non-sensitive injection metadata persisted in sandbox settings.
+type SecretDescriptor struct {
+	Hosts       []string `json:"hosts"`
+	Header      string   `json:"header"`
+	Placeholder string   `json:"placeholder,omitempty"`
+}
+
 // Settings holds the sandbox's desired runtime configuration, lease parameters,
 // and non-sensitive secret injection descriptors. Secret truth values stay
 // exclusively in the node-private CredentialStore.
 type Settings struct {
-	Env                map[string]string          `json:"env"`
-	Policy             types.Policy               `json:"policy"`
-	Secrets            map[string]types.Injection `json:"secrets,omitempty"`
-	CredentialsVersion string                     `json:"credentials_version,omitempty"`
-	TTLSeconds         int64                      `json:"ttl_seconds"`
-	OnExpire           string                     `json:"on_expire"`
-	AutoRenew          bool                       `json:"auto_renew"`
-	Deadline           time.Time                  `json:"deadline"`
-	PausedUntil        time.Time                  `json:"paused_until"`
-	ActiveEpoch        string                     `json:"active_epoch,omitempty"`
-	ActiveRevision     int64                      `json:"active_revision,omitempty"`
+	Env                map[string]string           `json:"env"`
+	Policy             types.Policy                `json:"policy"`
+	Secrets            map[string]SecretDescriptor `json:"secrets,omitempty"`
+	CredentialsVersion string                      `json:"credentials_version,omitempty"`
+	TTLSeconds         int64                       `json:"ttl_seconds"`
+	OnExpire           string                      `json:"on_expire"`
+	AutoRenew          bool                        `json:"auto_renew"`
+	Deadline           time.Time                   `json:"deadline"`
+	PausedUntil        time.Time                   `json:"paused_until"`
+	ActiveEpoch        string                      `json:"active_epoch,omitempty"`
+	ActiveRevision     int64                       `json:"active_revision,omitempty"`
 }
 
 // GuestEnv returns the guest-visible environment variables: plain Env combined
@@ -76,7 +83,7 @@ func (s *Service) prepareSettings(principal auth.Principal, command types.Comman
 	if err != nil {
 		return Settings{}, err
 	}
-	var descriptors map[string]types.Injection
+	var descriptors map[string]SecretDescriptor
 	if command.CredentialsVersion != "" {
 		descriptors, err = s.resolveDescriptors(principal, command.CredentialsVersion, visible)
 		if err != nil {
@@ -123,7 +130,7 @@ func (s *Service) prepareSettings(principal auth.Principal, command types.Comman
 	}, nil
 }
 
-func (s *Service) resolveDescriptors(principal auth.Principal, versionID string, plainEnv map[string]string) (map[string]types.Injection, error) {
+func (s *Service) resolveDescriptors(principal auth.Principal, versionID string, plainEnv map[string]string) (map[string]SecretDescriptor, error) {
 	if s.credentials == nil {
 		return nil, errs.Fail(ErrIncompatible, "sandbox.credentials.source_unavailable")
 	}
@@ -134,12 +141,12 @@ func (s *Service) resolveDescriptors(principal auth.Principal, versionID string,
 	if version.Tenant != principal.TenantID {
 		return nil, errs.Fail(ErrNotFound, "sandbox.credentials.tenant_mismatch", slog.String("version", versionID))
 	}
-	descriptors := make(map[string]types.Injection, len(version.Entries))
+	descriptors := make(map[string]SecretDescriptor, len(version.Entries))
 	for name, entry := range version.Entries {
 		if _, collision := plainEnv[name]; collision {
 			return nil, errs.InvalidInput("sandbox.credentials.resolve", "credential name conflicts with environment variable")
 		}
-		descriptors[name] = types.Injection{
+		descriptors[name] = SecretDescriptor{
 			Hosts:       slices.Clone(entry.Hosts),
 			Header:      entry.Header,
 			Placeholder: entry.Placeholder,
@@ -148,7 +155,7 @@ func (s *Service) resolveDescriptors(principal auth.Principal, versionID string,
 	return descriptors, nil
 }
 
-func resolveCredentialsVersion(credentialStore *credential.Store, version, tenantID string, descriptors map[string]types.Injection) (map[string]egress.Secret, error) {
+func resolveCredentialsVersion(credentialStore *credential.Store, version, tenantID string, descriptors map[string]SecretDescriptor) (map[string]egress.Secret, error) {
 	if len(descriptors) == 0 {
 		return nil, nil
 	}

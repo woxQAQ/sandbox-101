@@ -76,17 +76,6 @@ func (q *Queries) CountSandboxesUsingSnapshot(ctx context.Context, snapshotID st
 	return count, err
 }
 
-const countVMsBackingSnapshot = `-- name: CountVMsBackingSnapshot :one
-SELECT COUNT(*) FROM vms WHERE backing_snapshot_id=?
-`
-
-func (q *Queries) CountVMsBackingSnapshot(ctx context.Context, backingSnapshotID string) (int64, error) {
-	row := q.db.QueryRowContext(ctx, countVMsBackingSnapshot, backingSnapshotID)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
 const deleteIdempotencyKey = `-- name: DeleteIdempotencyKey :execrows
 DELETE FROM idempotency_keys WHERE scope_id=? AND idem_key=? AND status='in_flight'
 `
@@ -483,39 +472,6 @@ func (q *Queries) InsertVM(ctx context.Context, arg InsertVMParams) (int64, erro
 		return 0, err
 	}
 	return result.RowsAffected()
-}
-
-const listActiveSandboxSettings = `-- name: ListActiveSandboxSettings :many
-SELECT id, tenant_id, settings FROM sandboxes WHERE state NOT IN ('terminated')
-`
-
-type ListActiveSandboxSettingsRow struct {
-	ID       string
-	TenantID string
-	Settings []byte
-}
-
-func (q *Queries) ListActiveSandboxSettings(ctx context.Context) ([]ListActiveSandboxSettingsRow, error) {
-	rows, err := q.db.QueryContext(ctx, listActiveSandboxSettings)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []ListActiveSandboxSettingsRow{}
-	for rows.Next() {
-		var i ListActiveSandboxSettingsRow
-		if err := rows.Scan(&i.ID, &i.TenantID, &i.Settings); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
 }
 
 const listAllSnapshots = `-- name: ListAllSnapshots :many

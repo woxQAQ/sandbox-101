@@ -22,7 +22,7 @@ func (s *Service) Build(ctx context.Context, principal auth.Principal, key strin
 	if principal.SandboxID != "" || principal.TenantID == "" {
 		return types.Checkpoint{}, errs.Fail(auth.ErrForbidden, "sandbox.build")
 	}
-	end, err := s.beginMutation(false)
+	end, err := s.beginMutation()
 	if err != nil {
 		return types.Checkpoint{}, err
 	}

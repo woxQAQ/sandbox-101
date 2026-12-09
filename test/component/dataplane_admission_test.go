@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/woxQAQ/silo/internal/application"
 	"github.com/woxQAQ/silo/internal/auth"
 	"github.com/woxQAQ/silo/internal/dataplane"
 	hosttypes "github.com/woxQAQ/silo/internal/host/types"
@@ -240,7 +239,7 @@ func TestSiloDataAdmissionRepeatsFinalGuard(t *testing.T) {
 				shutdownCtx, stop := context.WithTimeout(ctx, 5*time.Millisecond)
 				defer stop()
 				_ = cp.App.Close(shutdownCtx)
-				if unexpected, err := application.OpenStore(cp.StateDir, false); !errors.Is(err, store.ErrConflict) {
+				if unexpected, err := store.Open(cp.StateDir, false); !errors.Is(err, store.ErrConflict) {
 					if unexpected != nil {
 						_ = unexpected.Close()
 					}

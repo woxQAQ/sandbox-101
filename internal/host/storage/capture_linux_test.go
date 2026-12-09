@@ -107,12 +107,6 @@ func TestHashSnapshotTreeAndDualPrefixVerification(t *testing.T) {
 	if err := VerifyFiles(dir, sparse); err != nil {
 		t.Fatalf("VerifyFiles(sparse-sha256-v1): %v", err)
 	}
-	if _, err := inspectRestoreFile(filepath.Join(dir, "disk.raw"), sparse["disk.raw"], 4<<20, false); err != nil {
-		t.Fatalf("inspectRestoreFile(sparse-sha256-v1): %v", err)
-	}
-	if _, err := inspectRestoreFile(filepath.Join(dir, "disk.raw"), legacy["disk.raw"], 4<<20, false); err != nil {
-		t.Fatalf("inspectRestoreFile(legacy sha256): %v", err)
-	}
 	if err := VerifyFiles(dir, map[string]string{
 		"disk.raw": "unknown:deadbeef",
 	}); err == nil {
