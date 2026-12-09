@@ -18,6 +18,63 @@ type credential struct {
 	placeholder string
 }
 
+type secretScrubber struct {
+	values    []string
+	patterns  [][]byte
+	firstByte [256]bool
+}
+
+func newSecretScrubber(creds []credential) *secretScrubber {
+	if len(creds) == 0 {
+		return nil
+	}
+	values := make([]string, 0, len(creds))
+	for _, c := range creds {
+		values = append(values, c.value)
+	}
+	sort.Slice(values, func(i, j int) bool {
+		if len(values[i]) != len(values[j]) {
+			return len(values[i]) > len(values[j])
+		}
+		return values[i] < values[j]
+	})
+	patterns := make([][]byte, len(values))
+	var firstByte [256]bool
+	for i, v := range values {
+		patterns[i] = []byte(v)
+		if len(v) > 0 {
+			firstByte[v[0]] = true
+		}
+	}
+	return &secretScrubber{
+		values:    values,
+		patterns:  patterns,
+		firstByte: firstByte,
+	}
+}
+
+func (s *secretScrubber) scrubString(in string) string {
+	if s == nil {
+		return in
+	}
+	for _, v := range s.values {
+		in = strings.ReplaceAll(in, v, "[redacted]")
+	}
+	return in
+}
+
+func hasEncodedContentEncoding(h http.Header) bool {
+	for _, line := range h.Values("Content-Encoding") {
+		for tok := range strings.SplitSeq(line, ",") {
+			tok = strings.TrimSpace(tok)
+			if tok != "" && !strings.EqualFold(tok, "identity") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func compileSecrets(secrets map[string]Secret) ([]credential, error) {
 	keys := make([]string, 0, len(secrets))
 	for k := range secrets {
@@ -152,55 +209,31 @@ func (b *binding) inject(r *http.Request, host string) error {
 // Authorized upstream endpoints are trusted: no proxy can prevent an endpoint
 // from intentionally encoding a credential into an otherwise ordinary response.
 func (b *binding) scrubResponse(resp *http.Response) *http.Response {
-	if len(b.secrets) == 0 {
+	if b.scrubber == nil {
 		return resp
-	}
-	values := make([]string, 0, len(b.secrets))
-	for _, s := range b.secrets {
-		values = append(values, s.value)
-	}
-	sort.Slice(
-		values,
-		func(i, j int) bool {
-			return len(values[i]) > len(values[j])
-		},
-	)
-	scrub := func(s string) string {
-		for _, v := range values {
-			s = strings.ReplaceAll(s, v, "[redacted]")
-		}
-		return s
 	}
 	for k, vs := range resp.Header {
 		for i, v := range vs {
-			vs[i] = scrub(v)
+			vs[i] = b.scrubber.scrubString(v)
 		}
-		if scrub(k) != k {
+		if b.scrubber.scrubString(k) != k {
 			delete(resp.Header, k)
 		}
 	}
 	// Arbitrary compressed responses cannot be inspected safely as plaintext.
-	if encoding := resp.Header.Get("Content-Encoding"); encoding != "" && !strings.EqualFold(encoding, "identity") {
+	if hasEncodedContentEncoding(resp.Header) {
 		_ = resp.Body.Close()
 		return deniedResponse(resp.Request, http.StatusBadGateway, "egress: encoded response denied\n")
 	}
-	resp.Status = scrub(resp.Status)
+	resp.Status = b.scrubber.scrubString(resp.Status)
 	resp.Header.Del("Content-Length")
 	resp.Header.Del("Trailer")
 	resp.ContentLength = -1
 	resp.Trailer = nil
-	patterns := make([][]byte, len(values))
-	var firstByte [256]bool
-	for i, v := range values {
-		patterns[i] = []byte(v)
-		if len(v) > 0 {
-			firstByte[v[0]] = true
-		}
-	}
 	resp.Body = &redactingBody{
 		source:    resp.Body,
-		patterns:  patterns,
-		firstByte: firstByte,
+		patterns:  b.scrubber.patterns,
+		firstByte: b.scrubber.firstByte,
 		done: func() {
 			resp.Trailer = nil
 		},

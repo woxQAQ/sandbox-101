@@ -174,3 +174,90 @@ func TestCredentialsRequireAuditAndEncodedPlaceholdersAreDenied(t *testing.T) {
 		t.Fatal("encoded placeholder was forwarded")
 	}
 }
+
+func TestMultiHeaderContentEncodingDenied(t *testing.T) {
+	cases := []struct {
+		name    string
+		headers []string
+	}{
+		{
+			name:    "identity_then_gzip",
+			headers: []string{"identity", "gzip"},
+		},
+		{
+			name:    "empty_then_gzip",
+			headers: []string{"", "gzip"},
+		},
+		{
+			name:    "comma_separated",
+			headers: []string{"identity, gzip"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			up := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				for _, h := range tc.headers {
+					w.Header().Add("Content-Encoding", h)
+				}
+				_, _ = io.WriteString(w, "compressed-payload")
+			}))
+			defer up.Close()
+			pool := x509.NewCertPool()
+			pool.AddCert(up.Certificate())
+			m, b := newTestManager(t, Options{
+				RootCAs:     pool,
+				DialContext: targetDialer(up.Listener.Addr().String(), nil),
+			}, types.Policy{
+				Mode: "proxy",
+			}, map[string]Secret{
+				"API_TOKEN": {
+					Value:  "host-secret-value",
+					Hosts:  []string{"example.com"},
+					Header: "Authorization",
+				},
+			})
+			resp, err := proxyClient(t, m, b).Get("https://example.com/")
+			_ = readResponse(t, resp, err)
+			if resp.StatusCode != http.StatusBadGateway {
+				t.Fatalf("expected 502 for Content-Encoding %v, got %d", tc.headers, resp.StatusCode)
+			}
+		})
+	}
+}
+
+func TestAuditScrubsLongestSecretFirst(t *testing.T) {
+	var mu sync.Mutex
+	var events []AuditEvent
+	m, _ := newTestManager(t, Options{
+		AuditRecord: func(e AuditEvent) error {
+			mu.Lock()
+			events = append(events, e)
+			mu.Unlock()
+			return nil
+		},
+	}, types.Policy{
+		Mode: "proxy",
+	}, map[string]Secret{
+		"A": {
+			Value:  "tok",
+			Hosts:  []string{"example.com"},
+			Header: "X-A",
+		},
+		"B": {
+			Value:  "tok-real-secret",
+			Hosts:  []string{"example.com"},
+			Header: "X-B",
+		},
+	})
+	m.mu.Lock()
+	b := m.bindings["sandbox-1"]
+	m.mu.Unlock()
+	if err := b.audit("tok-real-secret", "GET", "allow", ""); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(events) != 1 || events[0].Host != "[redacted]" {
+		t.Fatalf("expected full longest-first redaction, got %+v", events)
+	}
+}

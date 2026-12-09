@@ -13,7 +13,6 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
@@ -139,6 +138,7 @@ type binding struct {
 	manager   *Manager
 	policy    compiledPolicy
 	secrets   []credential
+	scrubber  *secretScrubber
 	denyAudit *limiter.TokenBucket
 	ctx       context.Context
 	cancel    context.CancelFunc
@@ -271,6 +271,7 @@ func (m *Manager) Bind(ctx context.Context, target BindingTarget, policy types.P
 		manager:   m,
 		policy:    p,
 		secrets:   creds,
+		scrubber:  newSecretScrubber(creds),
 		denyAudit: limiter.NewTokenBucket(m.opts.DenyAuditRate, m.opts.DenyAuditBurst),
 		ctx:       bctx,
 		cancel:    cancel,
@@ -421,12 +422,7 @@ func (b *binding) audit(host, method, action, reason string) error {
 	if action == "deny" && b.denyAudit != nil && !b.denyAudit.Allow() {
 		return nil
 	}
-	scrub := func(s string) string {
-		for _, c := range b.secrets {
-			s = strings.ReplaceAll(s, c.value, "[redacted]")
-		}
-		return s
-	}
+	scrub := b.scrubber.scrubString
 	event := AuditEvent{
 		Time:      time.Now().UTC(),
 		SandboxID: scrub(b.info.SandboxID),

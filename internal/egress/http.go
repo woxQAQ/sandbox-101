@@ -138,8 +138,8 @@ func (b *binding) validateHTTPRequest(r *http.Request) (resolvedTarget, string) 
 	if b.ctx.Err() != nil || r.URL == nil || r.URL.User != nil || r.URL.Fragment != "" {
 		return resolvedTarget{}, "request"
 	}
-	if r.Method == http.MethodConnect || r.Header.Get("Upgrade") != "" ||
-		len(r.Trailer) != 0 || r.Header.Get("Trailer") != "" {
+	if r.Method == http.MethodConnect || hasHeaderValue(r.Header, "Upgrade") ||
+		len(r.Trailer) != 0 || hasHeaderValue(r.Header, "Trailer") {
 		return resolvedTarget{}, "request"
 	}
 	if r.URL.Scheme != "http" && r.URL.Scheme != "https" {
@@ -214,7 +214,7 @@ func (b *binding) serveHTTPRequest(w http.ResponseWriter, r *http.Request) {
 	}()
 	_ = b.audit(target.host, safeMethod(out.Method), "allow", "")
 
-	if resp.StatusCode == http.StatusSwitchingProtocols || resp.Header.Get("Upgrade") != "" {
+	if resp.StatusCode == http.StatusSwitchingProtocols || hasHeaderValue(resp.Header, "Upgrade") {
 		writeDenied(w, http.StatusBadGateway, "egress: upstream unavailable\n")
 		return
 	}
@@ -232,6 +232,15 @@ func (b *binding) serveHTTPRequest(w http.ResponseWriter, r *http.Request) {
 	}
 	w.WriteHeader(resp.StatusCode)
 	_, _ = io.Copy(w, resp.Body)
+}
+
+func hasHeaderValue(h http.Header, key string) bool {
+	for _, v := range h.Values(key) {
+		if strings.TrimSpace(v) != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // Methods outside this set remain supported, but are not copied into audit.
