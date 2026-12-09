@@ -155,7 +155,9 @@ func runServe(ctx context.Context, cfg Daemon) (result error) {
 	defer func() {
 		_ = backend.Close()
 	}()
-	service, err := application.Open(buildAppOptions(ctx, cfg, backend, token))
+	appCtx, stopApp := context.WithCancel(context.Background())
+	defer stopApp()
+	service, err := application.Open(buildAppOptions(appCtx, cfg, backend, token))
 	if err != nil {
 		return err
 	}
@@ -259,8 +261,10 @@ func serve(ctx context.Context, cfg Daemon, service *application.App) error {
 	defer func() {
 		_ = business.Close()
 	}()
-	httpServer := newBusinessServer(ctx, service)
-	localServer := newManagementServer(ctx, service)
+	serverCtx, stopServer := context.WithCancel(context.Background())
+	defer stopServer()
+	httpServer := newBusinessServer(serverCtx, service)
+	localServer := newManagementServer(serverCtx, service)
 	done := make(chan error, 2)
 	go func() {
 		if cfg.TLSCert != "" {
@@ -286,7 +290,7 @@ func serve(ctx context.Context, cfg Daemon, service *application.App) error {
 	}
 	service.AdmissionGate.Drain()
 	stopWork()
-	httpErr, localErr := shutdownServers(httpServer, localServer, workDone)
+	httpErr, localErr := shutdownServers(httpServer, localServer, stopServer, workDone)
 	if errors.Is(serveErr, http.ErrServerClosed) {
 		serveErr = nil
 	}
@@ -331,11 +335,14 @@ func newManagementServer(ctx context.Context, service *application.App) *http.Se
 	}
 }
 
-func shutdownServers(httpServer, localServer *http.Server, workDone <-chan struct{}) (error, error) {
+func shutdownServers(httpServer, localServer *http.Server, stopServer context.CancelFunc, workDone <-chan struct{}) (error, error) {
 	shutdownCtx, stop := context.WithTimeout(context.Background(), 5*time.Second)
 	defer stop()
 	httpErr := httpServer.Shutdown(shutdownCtx)
 	localErr := localServer.Shutdown(shutdownCtx)
+	if httpErr != nil || localErr != nil {
+		stopServer()
+	}
 	if httpErr != nil {
 		_ = httpServer.Close()
 	}
@@ -358,27 +365,33 @@ func maintain(ctx context.Context, cfg Daemon, service *application.App) {
 		defer gcTicker.Stop()
 		collect = gcTicker.C
 	}
+	runMaintenancePass(ctx, service)
 	for {
-		if err := ctx.Err(); err != nil {
-			return
-		}
-		if err := service.Reconcile.RunOnce(ctx); err != nil && ctx.Err() == nil {
-			slog.Warn("Silo reconciliation deferred", errs.LogAttr(err))
-		}
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+			runMaintenancePass(ctx, service)
 		case <-collect:
 			_, err := service.GC.Collect(ctx, auth.Principal{
 				Root:     true,
 				TenantID: "node-admin",
 			}, types.GCOptions{
-				Batch: cfg.GCBatch,
+				Batch:  cfg.GCBatch,
+				Budget: 15 * time.Second,
 			})
 			if err != nil && ctx.Err() == nil {
 				slog.Warn("Silo collection deferred", errs.LogAttr(err))
 			}
 		}
+	}
+}
+
+func runMaintenancePass(ctx context.Context, service *application.App) {
+	if ctx.Err() != nil {
+		return
+	}
+	if err := service.Reconcile.RunOnce(ctx); err != nil && ctx.Err() == nil {
+		slog.Warn("Silo reconciliation deferred", errs.LogAttr(err))
 	}
 }

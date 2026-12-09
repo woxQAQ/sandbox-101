@@ -139,15 +139,3 @@ func (c *Collector) Collect(ctx context.Context, principal auth.Principal, opts 
 	report.FinishedAt = time.Now().UTC()
 	return report, nil
 }
-
-// RunBackground executes one bounded non-dry-run sweep for periodic maintenance.
-func (c *Collector) RunBackground(ctx context.Context) error {
-	_, err := c.Collect(ctx, auth.Principal{
-		Root: true,
-	}, types.GCOptions{
-		DryRun: false,
-		Batch:  32,
-		Budget: 15 * time.Second,
-	})
-	return err
-}

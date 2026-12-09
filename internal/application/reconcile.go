@@ -34,7 +34,8 @@ func (r *Reconciler) Startup(ctx context.Context) error {
 }
 
 // RunOnce executes one periodic maintenance pass: lease expiry reaping,
-// binding reconciliation, tombstone GC, and warm pool refill when not draining.
+// binding reconciliation, audit log pruning, and warm pool refill when not
+// draining. Background GC runs on its own configured interval.
 func (r *Reconciler) RunOnce(ctx context.Context) error {
 	if !r.app.Lifetime.Begin() {
 		return errs.Fail(syncutil.ErrClosing, "reconciler.run_once")
@@ -46,10 +47,6 @@ func (r *Reconciler) RunOnce(ctx context.Context) error {
 		result = errors.Join(result, err)
 	}
 	if err := r.app.Dataplane.ReconcileBindings(); err != nil {
-		result = errors.Join(result, err)
-	}
-	if err := r.app.GC.RunBackground(ctx); err != nil {
-		slog.Warn("silo background gc error", errs.LogAttr(err))
 		result = errors.Join(result, err)
 	}
 	if r.app.Audit != nil {
