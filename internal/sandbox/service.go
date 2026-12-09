@@ -37,7 +37,6 @@ type Dependencies struct {
 	Backend        hosttypes.Backend
 	Guest          guest.Agent
 	Egress         Egress
-	DirectBinder   *DirectBinder
 	Connections    ConnectionCloser
 	AdmissionGate  *syncutil.AdmissionGate
 	Lifetime       *syncutil.Lifetime
@@ -70,7 +69,6 @@ type Service struct {
 	backend              hosttypes.Backend
 	guest                guest.Agent
 	egress               Egress
-	directBinder         *DirectBinder
 	connections          ConnectionCloser
 	admissionGate        *syncutil.AdmissionGate
 	lifetime             *syncutil.Lifetime
@@ -119,7 +117,6 @@ func NewService(state store.Handle, dependencies Dependencies, options Options) 
 		backend:        dependencies.Backend,
 		guest:          dependencies.Guest,
 		egress:         dependencies.Egress,
-		directBinder:   dependencies.DirectBinder,
 		connections:    dependencies.Connections,
 		admissionGate:  dependencies.AdmissionGate,
 		lifetime:       dependencies.Lifetime,

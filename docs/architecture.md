@@ -45,10 +45,10 @@ flowchart TD
 - `internal/store`：独占 `silo.db` 与 `writer.lock`，提供 `Database.WriteTx` 写序列化锁、文档编解码与底层导出/只读校验原语（`ExportDatabase`、`OpenReadOnly`、`CreateWriterLock`），不持有业务表 SQL 或备份策略；子包 `internal/store/credential` 负责 `<StateDir>/credentials/` 私有文件存储原语（`0700`/`0600`/`O_NOFOLLOW`/原子写），由上层领域包（`dataplane`、`application` 等）各自管理具体密钥结构与轮换策略。
 - `internal/tenant`：拥有 `tenants` 表读写，并直接从活跃 `sandboxes` 与 `snapshots` 聚合租户用量（`CurrentUsage`）。
 - `internal/image`：拥有 `images` 与 `image_caches`，同步执行 OCI/EROFS 物化导入、目录查询与安全清理（通过消费方 `HostDiskUsage` 端口核验节点磁盘预算）。
-- `internal/sandbox`：核心控制面，直接拥有 `sandboxes`、`vms`、`snapshots`、`idempotency_keys` 持久化、节点宿主容量聚合（`HostUsage`）、备份凭据一致性校验（`VerifySandboxTokenCredentials`）与业务编排（cold/golden/warm 供给、pause/resume、checkpoint/rollback、fork、build、configure+fence、renew/reap、release、进程内 `SnapshotPins` 与资源级清理/对账原语）。
-- `internal/dataplane`：实时数据面准入（`Plane`）、连接追踪与关停屏障（`Connections`）、JSONL 出网审计（`AuditLog`）、proxy socket 校验与签名 Preview。
+- `internal/sandbox`：核心控制面，直接拥有 `sandboxes`、`vms`、`snapshots`、`idempotency_keys` 持久化、节点宿主容量聚合（`HostUsage`）、备份凭据一致性校验（`VerifySandboxTokenCredentials`）、激活期出口宿主集成（`ProxySockets` 代理 socket 属主交接与 direct 模式 `Verify`/`Teardown`）与业务编排（cold/golden/warm 供给、pause/resume、checkpoint/rollback、fork、build、configure+fence、renew/reap、release、进程内 `SnapshotPins` 与资源级清理/对账原语）。
+- `internal/dataplane`：实时数据面准入（`Plane`，直接向 `egress` 核对活跃绑定代际与路径）、连接追踪与关停屏障（`Connections`）、JSONL 出网审计（`AuditLog`）与签名 Preview。
 - `internal/gc`：统一资源清理与只读 `DryRun` 报告，负责回收 `deleting` 资源、无引用内部快照/缓存、过期凭据版本与过期幂等键。
-- `internal/application`：装配应用、承载离线运维命令（`BackupState`/`RestoreBackup`、`InspectStateReport`、`RotateEgressIntermediateCA`、`RotatePreviewKeys`），并驱动启动对账（接管存活 VM、标记崩溃残留为 `deleting`）与周期维护（租约收割、统一清理、warm pool 维持）。
+- `internal/application`：装配应用（含内置默认真实 `egress.Manager` 组装与 `EnableEgress`/`ConfigureEgress` 选项）、承载离线运维命令（`BackupState`/`RestoreBackup`、`InspectStateReport`、`RotateEgressIntermediateCA`、`RotatePreviewKeys`），并驱动启动对账（接管存活 VM、标记崩溃残留为 `deleting`）与周期维护（租约收割、统一清理、warm pool 维持）。
 
 私有 `sqlc` 位于 `internal/{tenant,image,sandbox}`，生成代码在各自 `internal/dbgen/`。
 

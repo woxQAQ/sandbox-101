@@ -1,4 +1,4 @@
-package dataplane
+package sandbox
 
 import (
 	"context"
@@ -23,7 +23,7 @@ func (ps *ProxySockets) proxyResource(ctx context.Context, binding egress.Bindin
 		return resource, err
 	}
 	if !observation.Alive || observation.Paused || !observation.Booted {
-		return resource, errs.Fail(ErrConflict, "dataplane.proxy.instance_not_running",
+		return resource, errs.Fail(ErrConflict, "sandbox.proxy.instance_not_running",
 			slog.String("sandbox", binding.SandboxID),
 			slog.String("vm", resource.VMID),
 		)
@@ -39,7 +39,7 @@ func (ps *ProxySockets) PrepareProxySocket(ctx context.Context, binding egress.B
 		return err
 	}
 	if path != binding.VSockPath+"_2049" && path != binding.VSockPath+"_2050" {
-		return errs.Fail(ErrInvalid, "dataplane.proxy.path_outside_binding", slog.String("sandbox", binding.SandboxID))
+		return errs.Fail(hosttypes.ErrInvalid, "sandbox.proxy.path_outside_binding", slog.String("sandbox", binding.SandboxID))
 	}
 	peer, err := unix.Open(binding.VSockPath, unix.O_PATH|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
@@ -53,7 +53,7 @@ func (ps *ProxySockets) PrepareProxySocket(ctx context.Context, binding egress.B
 		return err
 	}
 	if identity.Mode&unix.S_IFMT != unix.S_IFSOCK || identity.Uid == 0 || identity.Gid == 0 {
-		return errs.Fail(ErrConflict, "dataplane.proxy.unprivileged_owner_required", slog.String("sandbox", binding.SandboxID))
+		return errs.Fail(ErrConflict, "sandbox.proxy.unprivileged_owner_required", slog.String("sandbox", binding.SandboxID))
 	}
 	fd, err := unix.Open(path, unix.O_PATH|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
@@ -68,7 +68,7 @@ func (ps *ProxySockets) PrepareProxySocket(ctx context.Context, binding egress.B
 		return err
 	}
 	if actual.Mode()&os.ModeSocket == 0 || !os.SameFile(info, actual) || actual.Mode().Perm() != 0o600 {
-		return errs.Fail(ErrConflict, "dataplane.proxy.socket_changed", slog.String("sandbox", binding.SandboxID))
+		return errs.Fail(ErrConflict, "sandbox.proxy.socket_changed", slog.String("sandbox", binding.SandboxID))
 	}
 	if err = unix.Fchownat(fd, "", int(identity.Uid), int(identity.Gid), unix.AT_EMPTY_PATH|unix.AT_SYMLINK_NOFOLLOW); err != nil {
 		return err
@@ -78,7 +78,7 @@ func (ps *ProxySockets) PrepareProxySocket(ctx context.Context, binding egress.B
 		return err
 	}
 	if current.Instance != resource.Instance || current.VMID != resource.VMID || current.RunDir != resource.RunDir {
-		return errs.Fail(ErrConflict, "dataplane.proxy.vm_changed", slog.String("sandbox", binding.SandboxID))
+		return errs.Fail(ErrConflict, "sandbox.proxy.vm_changed", slog.String("sandbox", binding.SandboxID))
 	}
 	return nil
 }

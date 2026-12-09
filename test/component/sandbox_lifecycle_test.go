@@ -662,29 +662,15 @@ func TestStartupReconciliationAdoptsLiveFailsDeadAndPreservesUnknown(t *testing.
 	}
 }
 
-func openLifecycleRealEgressCP(t *testing.T, ctx context.Context, extra func(*application.Options)) *harness.ControlPlane {
+func openLifecycleRealEgressCP(t *testing.T, extra func(*application.Options)) *harness.ControlPlane {
 	t.Helper()
 	return harness.OpenControlPlane(t, func(opts *application.Options) {
 		opts.Egress = nil
-		opts.EgressFactory = func(callbacks application.EgressCallbacks) (application.Egress, string, error) {
-			egOpts := egress.Options{
-				Authority:          callbacks.Authority,
-				BindVerifiedDirect: callbacks.BindVerifiedDirect,
-				RecoverStaleSocket: callbacks.RecoverStaleSocket,
-				AuditRecord:        callbacks.Audit,
+		opts.EnableEgress = true
+		if os.Geteuid() == 0 {
+			opts.ConfigureEgress = func(egOpts *egress.Options) {
+				egOpts.PrepareSocket = nil
 			}
-			if os.Geteuid() != 0 && callbacks.PrepareProxySocket != nil {
-				egOpts.PrepareSocket = func(binding egress.Binding, path string, info os.FileInfo) error {
-					prepareCtx, stop := context.WithTimeout(ctx, 3*time.Second)
-					defer stop()
-					return callbacks.PrepareProxySocket(prepareCtx, binding, path, info)
-				}
-			}
-			manager, err := egress.New(egOpts)
-			if err != nil {
-				return nil, "", err
-			}
-			return manager, string(manager.CACertPEM()), nil
 		}
 		if extra != nil {
 			extra(opts)
@@ -772,7 +758,7 @@ func TestPauseFailurePreservesRunningDataplane(t *testing.T) {
 			faultPoint.Store("")
 			injectedErr := errors.New("injected pause fault")
 
-			cp := openLifecycleRealEgressCP(t, ctx, func(opts *application.Options) {
+			cp := openLifecycleRealEgressCP(t, func(opts *application.Options) {
 				opts.Fault = func(p string) error {
 					if faultPoint.Load().(string) == p {
 						return injectedErr
@@ -846,7 +832,7 @@ func TestRollbackCandidateActivateFailureRestoresOldVM(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()
 			ctx := context.Background()
-			cp := openLifecycleRealEgressCP(t, ctx, nil)
+			cp := openLifecycleRealEgressCP(t, nil)
 			sb := claimSandboxWithPolicy(t, ctx, cp, policyClaimSpec{
 				mode:     mode,
 				ttl:      300,
@@ -888,7 +874,7 @@ func TestRollbackCandidateActivateFailureRestoresOldVM(t *testing.T) {
 func TestRollbackDirectPartialRevokeRestoresOldVM(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	cp := openLifecycleRealEgressCP(t, ctx, nil)
+	cp := openLifecycleRealEgressCP(t, nil)
 	sb := claimSandboxWithPolicy(t, ctx, cp, policyClaimSpec{
 		mode:     types.PolicyModeDirect,
 		ttl:      300,
@@ -972,7 +958,7 @@ func TestRollbackProxyPartialRevokeRestoresOldVM(t *testing.T) {
 func TestRollbackRestoreFailureFencesSandbox(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	cp := openLifecycleRealEgressCP(t, ctx, nil)
+	cp := openLifecycleRealEgressCP(t, nil)
 	sb := claimSandboxWithPolicy(t, ctx, cp, policyClaimSpec{
 		mode:     types.PolicyModeDirect,
 		ttl:      300,
@@ -1011,7 +997,7 @@ func TestRollbackRestoreFailureFencesSandbox(t *testing.T) {
 func TestRollbackExpiredFailureStaysRevokedAndUnfenced(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	cp := openLifecycleRealEgressCP(t, ctx, nil)
+	cp := openLifecycleRealEgressCP(t, nil)
 	sb := claimSandboxWithPolicy(t, ctx, cp, policyClaimSpec{
 		mode:     types.PolicyModeDirect,
 		ttl:      1,
@@ -1080,7 +1066,7 @@ func TestReapExpiredPauseFailureLeavesUnfencedAndRetriesCleanly(t *testing.T) {
 			faultPoint.Store("")
 			injectedErr := errors.New("injected reap pause fault")
 
-			cp := openLifecycleRealEgressCP(t, ctx, func(opts *application.Options) {
+			cp := openLifecycleRealEgressCP(t, func(opts *application.Options) {
 				opts.Fault = func(p string) error {
 					if faultPoint.Load().(string) == p {
 						return injectedErr

@@ -1,9 +1,9 @@
-package dataplane
+package sandbox
 
 import (
 	"context"
 
-	"github.com/woxQAQ/silo/internal/sandbox"
+	hosttypes "github.com/woxQAQ/silo/internal/host/types"
 	"github.com/woxQAQ/silo/internal/store"
 )
 
@@ -11,14 +11,14 @@ import (
 // It borrows metadata and inspection; inode mutation stays on the anchored socket.
 type ProxySockets struct {
 	ctx     context.Context
-	catalog *sandbox.Catalog
-	backend InstanceInspector
+	catalog *Catalog
+	backend hosttypes.Backend
 }
 
-func NewProxySockets(ctx context.Context, state *store.State, backend InstanceInspector) *ProxySockets {
+func NewProxySockets(ctx context.Context, state *store.State, backend hosttypes.Backend) *ProxySockets {
 	return &ProxySockets{
 		ctx:     ctx,
-		catalog: sandbox.NewCatalog(state.Database(), state.Directory()),
+		catalog: NewCatalog(state.Database(), state.Directory()),
 		backend: backend,
 	}
 }

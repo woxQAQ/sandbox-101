@@ -78,6 +78,15 @@ type AuditEvent struct {
 	Reason    string    `json:"reason,omitempty"`
 }
 
+// DirectPolicy verifies and tears down host-enforced direct network policy
+// rules for one sandbox binding.
+type DirectPolicy interface {
+	// Verify confirms the direct policy is active on the host VM before binding commits.
+	Verify(ctx context.Context) error
+	// Teardown disables the VM NIC and clears host direct rules when the binding is revoked.
+	Teardown() error
+}
+
 // Resolver resolves hostnames before egress IP/CIDR filtering.
 type Resolver interface {
 	// LookupNetIP resolves a hostname for the specified address family before address filtering.
@@ -98,9 +107,6 @@ type Options struct {
 	// AllowPrivateCIDRs permits explicit AllowedCIDRs exemptions for internal
 	// unicast ranges. Transition, metadata and non-unicast ranges stay blocked.
 	AllowPrivateCIDRs bool
-	// BindVerifiedDirect verifies the policy already installed by activation.
-	// Success returns teardown bound to that activation and VM instance.
-	BindVerifiedDirect func(context.Context, Binding, types.Policy) (func() error, error)
 	// RecoverStaleSocket must prove exclusive ownership of the VM runtime
 	// directory and that the previous binding is dead. Only refused, unchanged
 	// Unix sockets can be recovered; active sockets and regular files cannot.
@@ -224,6 +230,9 @@ type BindingTarget struct {
 	TenantID  string
 	VSockPath string
 	Revision  int64
+	// Direct supplies the host-side direct policy verifier and teardown handle
+	// required when binding a direct-mode policy.
+	Direct DirectPolicy
 }
 
 // Bind opens both relay sockets for proxy mode or verifies the active policy and
@@ -248,8 +257,8 @@ func (m *Manager) Bind(ctx context.Context, target BindingTarget, policy types.P
 	if len(creds) != 0 && m.opts.AuditRecord == nil {
 		return errors.New("egress: credentials require a host audit sink")
 	}
-	if p.mode == "direct" && m.opts.BindVerifiedDirect == nil {
-		return errors.New("egress: direct policy binding callback required")
+	if p.mode == "direct" && target.Direct == nil {
+		return errors.New("egress: direct policy handle required")
 	}
 	if err := ctx.Err(); err != nil {
 		return err
@@ -280,7 +289,7 @@ func (m *Manager) Bind(ctx context.Context, target BindingTarget, policy types.P
 		cancel:    cancel,
 		conns:     make(map[*trackedConn]struct{}),
 	}
-	if err := b.activate(ctx, policy); err != nil {
+	if err := b.activate(ctx, target.Direct); err != nil {
 		return err
 	}
 	if err := ctx.Err(); err != nil {
@@ -291,7 +300,7 @@ func (m *Manager) Bind(ctx context.Context, target BindingTarget, policy types.P
 	return nil
 }
 
-func (b *activeBinding) activate(ctx context.Context, policy types.Policy) error {
+func (b *activeBinding) activate(ctx context.Context, direct DirectPolicy) error {
 	switch b.policy.mode {
 	case "proxy":
 		vsockPath := b.info.VSockPath
@@ -311,24 +320,13 @@ func (b *activeBinding) activate(ctx context.Context, policy types.Policy) error
 		b.startHTTP()
 		b.startSOCKS()
 	case "direct":
-		var err error
-		b.cleanup, err = b.manager.opts.BindVerifiedDirect(ctx, b.info, copyPolicy(policy))
-		if err != nil {
+		if err := direct.Verify(ctx); err != nil {
 			_ = b.close()
 			return errors.New("egress: direct policy binding failed")
 		}
-		if b.cleanup == nil {
-			_ = b.close()
-			return errors.New("egress: direct policy binding requires teardown")
-		}
+		b.cleanup = direct.Teardown
 	}
 	return nil
-}
-
-func copyPolicy(p types.Policy) types.Policy {
-	p.AllowedHosts = append([]string(nil), p.AllowedHosts...)
-	p.AllowedCIDRs = append([]string(nil), p.AllowedCIDRs...)
-	return p
 }
 
 func (m *Manager) Binding(sandboxID string) (Binding, bool) {

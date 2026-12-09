@@ -6,11 +6,13 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
+	"os"
 	"path/filepath"
 	"time"
 
 	"github.com/woxQAQ/silo/internal/auth"
 	"github.com/woxQAQ/silo/internal/dataplane"
+	"github.com/woxQAQ/silo/internal/egress"
 	"github.com/woxQAQ/silo/internal/errs"
 	"github.com/woxQAQ/silo/internal/gc"
 	"github.com/woxQAQ/silo/internal/host/guest"
@@ -20,7 +22,20 @@ import (
 	"github.com/woxQAQ/silo/internal/store"
 	"github.com/woxQAQ/silo/internal/syncutil"
 	"github.com/woxQAQ/silo/internal/tenant"
+	"github.com/woxQAQ/silo/types"
 )
+
+// Egress is the portal lifecycle supplied by application construction.
+type Egress interface {
+	// Bind activates the egress policy and in-memory credentials for the given target.
+	Bind(ctx context.Context, target egress.BindingTarget, policy types.Policy, secrets map[string]egress.Secret) error
+	// Binding returns the currently active egress binding metadata for sandboxID, if any.
+	Binding(sandboxID string) (egress.Binding, bool)
+	// Revoke retires the sandbox's active egress binding.
+	Revoke(sandboxID string) error
+	// Close shuts down active portals and releases their host resources.
+	Close() error
+}
 
 // Domain errors describing daemon startup and PKI configuration boundaries.
 var (
@@ -49,19 +64,22 @@ type Options struct {
 	SafetyBytes int64
 	// Guest provides the guest-agent RPCs for activation, template preparation, and workload access.
 	Guest guest.Agent
-	// Egress supplies an existing egress manager that App.Close will close.
-	// Set at most one of Egress and EgressFactory.
+	// Egress supplies an existing egress manager (such as a test double) that App.Close will close.
+	// Mutually exclusive with EnableEgress and ConfigureEgress.
 	Egress Egress
-	// EgressFactory receives host callbacks and returns the egress manager and
-	// its PEM-encoded CA certificate before startup reconciliation.
-	EgressFactory func(EgressCallbacks) (Egress, string, error)
+	// EnableEgress constructs the real host egress manager with Silo's owned
+	// audit, PKI, and proxy-socket callbacks before startup reconciliation.
+	EnableEgress bool
+	// ConfigureEgress optionally adjusts the real egress manager options after
+	// Silo populates its default callbacks and signing authority. Requires EnableEgress.
+	ConfigureEgress func(*egress.Options)
 	// EgressPKI optionally supplies an external offline Root CA + node Intermediate CA.
 	// When empty, Silo persists a managed Root + Intermediate CA in <StateDir>/credentials/pki/.
 	EgressPKI EgressPKIOptions
 	// AdminToken is the bearer token for root API access. An empty value disables this authentication path.
 	AdminToken string
 	// CAPEM is the egress CA certificate sent to guests during activation.
-	// EgressFactory supplies this value when configured.
+	// EnableEgress supplies this value from the constructed egress manager.
 	CAPEM string
 	// MaxTTL caps a running sandbox lease. Nonpositive values default to one hour.
 	MaxTTL time.Duration
@@ -145,12 +163,11 @@ func Open(opts Options) (*App, error) {
 		return nil, err
 	}
 	app := newBaseApp(opts, state)
-	directBinder := sandbox.NewDirectBinder(opts.Backend)
-	if err := initAuditAndEgress(app, directBinder); err != nil {
+	if err := initAuditAndEgress(app); err != nil {
 		return nil, closeOnInitError(app, err)
 	}
 	locks := newAppLocks()
-	app.Sandbox = newSandboxService(app, locks, directBinder)
+	app.Sandbox = newSandboxService(app, locks)
 	app.Catalog = app.Sandbox.Catalog()
 	app.GC = gc.NewCollector(state, gc.CollectorDependencies{
 		AdmissionGate: app.AdmissionGate,
@@ -204,7 +221,7 @@ func newBaseApp(opts Options, state *store.State) *App {
 	}
 }
 
-func initAuditAndEgress(app *App, directBinder *sandbox.DirectBinder) error {
+func initAuditAndEgress(app *App) error {
 	opts := app.Options
 	auditLog, err := dataplane.OpenAuditLog(filepath.Join(app.State.Directory(), "audit"), dataplane.AuditOptions{
 		MaxBytes:    opts.AuditMaxBytes,
@@ -215,31 +232,42 @@ func initAuditAndEgress(app *App, directBinder *sandbox.DirectBinder) error {
 		return err
 	}
 	app.Audit = auditLog
-	proxySockets := dataplane.NewProxySockets(app.Lifetime.Context(), app.State, opts.Backend)
-	if opts.EgressFactory == nil {
+	if !opts.EnableEgress {
 		return nil
 	}
 	authority, err := ensureEgressAuthority(app.State.Credentials(), opts.EgressPKI, time.Now())
 	if err != nil {
 		return err
 	}
-	app.Options.Egress, app.Options.CAPEM, err = opts.EgressFactory(EgressCallbacks{
-		Audit:              auditLog.Record,
-		PrepareProxySocket: proxySockets.PrepareProxySocket,
+	proxySockets := sandbox.NewProxySockets(app.Lifetime.Context(), app.State, opts.Backend)
+	egOpts := egress.Options{
+		Authority: authority,
+		PrepareSocket: func(binding egress.Binding, path string, info os.FileInfo) error {
+			prepareCtx, stop := context.WithTimeout(app.Lifetime.Context(), 3*time.Second)
+			defer stop()
+			return proxySockets.PrepareProxySocket(prepareCtx, binding, path, info)
+		},
 		RecoverStaleSocket: proxySockets.RecoverStaleSocket,
-		BindVerifiedDirect: directBinder.BindVerifiedDirect,
-		Authority:          authority,
-	})
-	return err
+		AuditRecord:        auditLog.Record,
+	}
+	if opts.ConfigureEgress != nil {
+		opts.ConfigureEgress(&egOpts)
+	}
+	manager, err := egress.New(egOpts)
+	if err != nil {
+		return err
+	}
+	app.Options.Egress = manager
+	app.Options.CAPEM = string(manager.CACertPEM())
+	return nil
 }
 
-func newSandboxService(app *App, locks appLocks, directBinder *sandbox.DirectBinder) *sandbox.Service {
+func newSandboxService(app *App, locks appLocks) *sandbox.Service {
 	opts := app.Options
 	return sandbox.NewService(app.State.Handle(), sandbox.Dependencies{
 		Backend:        opts.Backend,
 		Guest:          opts.Guest,
 		Egress:         opts.Egress,
-		DirectBinder:   directBinder,
 		Connections:    app.Connections,
 		AdmissionGate:  app.AdmissionGate,
 		Lifetime:       app.Lifetime,
@@ -315,8 +343,11 @@ func normalizeOptions(opts *Options) error {
 	if err := sandbox.ValidateWarmTargets(opts.WarmTargets, opts.MaxWarm); err != nil {
 		return errs.Mark(err, ErrInvalid, "application.options.warm_targets")
 	}
-	if opts.Egress != nil && opts.EgressFactory != nil {
+	if opts.Egress != nil && (opts.EnableEgress || opts.ConfigureEgress != nil) {
 		return errs.Fail(ErrInvalid, "application.options.egress_exclusive")
+	}
+	if !opts.EnableEgress && opts.ConfigureEgress != nil {
+		return errs.Fail(ErrInvalid, "application.options.configure_egress_requires_enable")
 	}
 	if err := opts.EgressPKI.validate(); err != nil {
 		return err

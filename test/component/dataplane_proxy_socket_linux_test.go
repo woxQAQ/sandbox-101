@@ -19,9 +19,9 @@ import (
 
 	"github.com/woxQAQ/silo/internal/application"
 	"github.com/woxQAQ/silo/internal/auth"
-	"github.com/woxQAQ/silo/internal/dataplane"
 	"github.com/woxQAQ/silo/internal/egress"
 	"github.com/woxQAQ/silo/internal/host/guest"
+	hosttypes "github.com/woxQAQ/silo/internal/host/types"
 	"github.com/woxQAQ/silo/internal/sandbox"
 	"github.com/woxQAQ/silo/internal/store"
 	"github.com/woxQAQ/silo/internal/unixsock"
@@ -32,7 +32,7 @@ import (
 func TestProxySocketsHandoffAcrossClaimPauseResumeAndConfigure(t *testing.T) {
 	requireNonRootEUID(t)
 	ctx := context.Background()
-	cp := openControlPlaneWithRealEgress(t, ctx)
+	cp := openControlPlaneWithRealEgress(t)
 
 	// Claim in proxy mode exercises PrepareProxySocket while sandbox='provisioning' and vm='creating'.
 	claimed, err := cp.App.Sandbox.Claim(ctx, cp.Tenant, "proxy-claim", types.Command{
@@ -90,7 +90,7 @@ func TestProxySocketsHandoffAcrossClaimPauseResumeAndConfigure(t *testing.T) {
 func TestProxySocketsHandoffOnRunningRollback(t *testing.T) {
 	requireNonRootEUID(t)
 	ctx := context.Background()
-	cp := openControlPlaneWithRealEgress(t, ctx)
+	cp := openControlPlaneWithRealEgress(t)
 
 	claimed, err := cp.App.Sandbox.Claim(ctx, cp.Tenant, "proxy-rb-claim", types.Command{
 		Action:     types.ActionClaim,
@@ -136,7 +136,7 @@ func TestProxySocketsHandoffOnRunningRollback(t *testing.T) {
 func TestProxySocketsRejectsRoguePathForeignTenantAndTerminatedSandbox(t *testing.T) {
 	requireNonRootEUID(t)
 	ctx := context.Background()
-	cp := openControlPlaneWithRealEgress(t, ctx)
+	cp := openControlPlaneWithRealEgress(t)
 
 	claimed, err := cp.App.Sandbox.Claim(ctx, cp.Tenant, "proxy-guard", types.Command{
 		Action:     types.ActionClaim,
@@ -153,7 +153,7 @@ func TestProxySocketsRejectsRoguePathForeignTenantAndTerminatedSandbox(t *testin
 	}
 	sb := claimed.Sandbox
 	vsock := guest.Socket(cp.Backend.Resources[sb.VMID])
-	ps := dataplane.NewProxySockets(ctx, cp.App.State, cp.Backend)
+	ps := sandbox.NewProxySockets(ctx, cp.App.State, cp.Backend)
 	validBinding := egress.Binding{
 		SandboxID: sb.ID,
 		TenantID:  cp.Tenant.TenantID,
@@ -186,8 +186,8 @@ func TestProxySocketsRejectsRoguePathForeignTenantAndTerminatedSandbox(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := ps.PrepareProxySocket(ctx, validBinding, extraSocketPath, extraInfo); !errors.Is(err, dataplane.ErrInvalid) {
-		t.Fatalf("PrepareProxySocket on rogue path = %v, want ErrInvalid", err)
+	if err := ps.PrepareProxySocket(ctx, validBinding, extraSocketPath, extraInfo); !errors.Is(err, hosttypes.ErrInvalid) {
+		t.Fatalf("PrepareProxySocket on rogue path = %v, want hosttypes.ErrInvalid", err)
 	}
 	if err := ps.PrepareProxySocket(ctx, egress.Binding{
 		SandboxID: sb.ID,
@@ -211,7 +211,7 @@ func TestProxySocketsRejectsRoguePathForeignTenantAndTerminatedSandbox(t *testin
 func TestProxySocketsForkInheritsPolicyAndQuarantinedSandboxRejected(t *testing.T) {
 	requireNonRootEUID(t)
 	ctx := context.Background()
-	cp := openControlPlaneWithRealEgress(t, ctx)
+	cp := openControlPlaneWithRealEgress(t)
 
 	source, err := cp.App.Sandbox.Claim(ctx, cp.Tenant, "proxy-fork-source", types.Command{
 		Action:     types.ActionClaim,
@@ -249,7 +249,7 @@ func TestProxySocketsForkInheritsPolicyAndQuarantinedSandboxRejected(t *testing.
 	}); err != nil {
 		t.Fatal(err)
 	}
-	ps := dataplane.NewProxySockets(ctx, cp.App.State, cp.Backend)
+	ps := sandbox.NewProxySockets(ctx, cp.App.State, cp.Backend)
 	forkedVsock := guest.Socket(cp.Backend.Resources[forked.Sandboxes[0].VMID])
 	if ps.RecoverStaleSocket(egress.Binding{
 		SandboxID: forked.Sandboxes[0].ID,
@@ -273,27 +273,13 @@ func TestProxyMITMPersistentPKISurvivesRestartAndIntermediateRotation(t *testing
 
 	egressOpt := func(opts *application.Options) {
 		opts.Egress = nil
-		opts.EgressFactory = func(callbacks application.EgressCallbacks) (application.Egress, string, error) {
-			manager, err := egress.New(egress.Options{
-				Authority: callbacks.Authority,
-				Resolver:  staticResolver("93.184.216.34"),
-				DialContext: func(dialCtx context.Context, network, _ string) (net.Conn, error) {
-					return (&net.Dialer{}).DialContext(dialCtx, network, upstream.Listener.Addr().String())
-				},
-				RootCAs: upPool,
-				PrepareSocket: func(binding egress.Binding, path string, info os.FileInfo) error {
-					prepareCtx, stop := context.WithTimeout(ctx, 3*time.Second)
-					defer stop()
-					return callbacks.PrepareProxySocket(prepareCtx, binding, path, info)
-				},
-				BindVerifiedDirect: callbacks.BindVerifiedDirect,
-				RecoverStaleSocket: callbacks.RecoverStaleSocket,
-				AuditRecord:        callbacks.Audit,
-			})
-			if err != nil {
-				return nil, "", err
+		opts.EnableEgress = true
+		opts.ConfigureEgress = func(egOpts *egress.Options) {
+			egOpts.Resolver = staticResolver("93.184.216.34")
+			egOpts.DialContext = func(dialCtx context.Context, network, _ string) (net.Conn, error) {
+				return (&net.Dialer{}).DialContext(dialCtx, network, upstream.Listener.Addr().String())
 			}
-			return manager, string(manager.CACertPEM()), nil
+			egOpts.RootCAs = upPool
 		}
 	}
 
@@ -376,7 +362,6 @@ func TestProxyMITMPersistentPKISurvivesRestartAndIntermediateRotation(t *testing
 
 func TestOfflineRootCAExternalPKIOptions(t *testing.T) {
 	requireNonRootEUID(t)
-	ctx := context.Background()
 	now := time.Now()
 
 	rootCert, rootKey, err := egress.GenerateRootCA(now)
@@ -409,24 +394,8 @@ func TestOfflineRootCAExternalPKIOptions(t *testing.T) {
 
 	cp := harness.OpenControlPlane(t, func(opts *application.Options) {
 		opts.Egress = nil
+		opts.EnableEgress = true
 		opts.EgressPKI = pkiOpts
-		opts.EgressFactory = func(callbacks application.EgressCallbacks) (application.Egress, string, error) {
-			manager, err := egress.New(egress.Options{
-				Authority: callbacks.Authority,
-				PrepareSocket: func(binding egress.Binding, path string, info os.FileInfo) error {
-					prepareCtx, stop := context.WithTimeout(ctx, 3*time.Second)
-					defer stop()
-					return callbacks.PrepareProxySocket(prepareCtx, binding, path, info)
-				},
-				BindVerifiedDirect: callbacks.BindVerifiedDirect,
-				RecoverStaleSocket: callbacks.RecoverStaleSocket,
-				AuditRecord:        callbacks.Audit,
-			})
-			if err != nil {
-				return nil, "", err
-			}
-			return manager, string(manager.CACertPEM()), nil
-		}
 	})
 	if cp.App.Options.CAPEM != string(rootCert) {
 		t.Fatal("external offline Root CA was not loaded")
@@ -457,26 +426,10 @@ func requireNonRootEUID(t *testing.T) {
 	}
 }
 
-func openControlPlaneWithRealEgress(t *testing.T, ctx context.Context) *harness.ControlPlane {
+func openControlPlaneWithRealEgress(t *testing.T) *harness.ControlPlane {
 	t.Helper()
 	return harness.OpenControlPlane(t, func(opts *application.Options) {
 		opts.Egress = nil
-		opts.EgressFactory = func(callbacks application.EgressCallbacks) (application.Egress, string, error) {
-			manager, err := egress.New(egress.Options{
-				Authority: callbacks.Authority,
-				PrepareSocket: func(binding egress.Binding, path string, info os.FileInfo) error {
-					prepareCtx, stop := context.WithTimeout(ctx, 3*time.Second)
-					defer stop()
-					return callbacks.PrepareProxySocket(prepareCtx, binding, path, info)
-				},
-				BindVerifiedDirect: callbacks.BindVerifiedDirect,
-				RecoverStaleSocket: callbacks.RecoverStaleSocket,
-				AuditRecord:        callbacks.Audit,
-			})
-			if err != nil {
-				return nil, "", err
-			}
-			return manager, string(manager.CACertPEM()), nil
-		}
+		opts.EnableEgress = true
 	})
 }

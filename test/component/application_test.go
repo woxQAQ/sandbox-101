@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -139,21 +138,26 @@ func TestSiloShutdownBackendDeadlineRetainsWriterLock(t *testing.T) {
 	}
 }
 
-func TestSiloEgressFactoryUsesOwnedCallbacks(t *testing.T) {
+func TestSiloRealEgressUsesOwnedCallbacks(t *testing.T) {
 	t.Parallel()
-	var host application.EgressCallbacks
+	var audit func(egress.AuditEvent) error
+	var configured egress.Options
 	cp := harness.OpenControlPlane(t, func(opts *application.Options) {
 		opts.Egress = nil
-		opts.EgressFactory = func(callbacks application.EgressCallbacks) (application.Egress, string, error) {
-			host = callbacks
-			if host.Audit == nil || host.PrepareProxySocket == nil || host.RecoverStaleSocket == nil || host.BindVerifiedDirect == nil {
-				return nil, "", fmt.Errorf("egress host callback missing")
+		opts.EnableEgress = true
+		opts.ConfigureEgress = func(egOpts *egress.Options) {
+			configured = *egOpts
+			audit = egOpts.AuditRecord
+			if err := audit(egress.AuditEvent{
+				Action: "egress-init",
+			}); err != nil {
+				t.Errorf("initial egress audit failed: %v", err)
 			}
-			return nil, "", host.Audit(egress.AuditEvent{
-				Action: "factory-init",
-			})
 		}
 	})
+	if configured.Authority == nil || configured.AuditRecord == nil || configured.PrepareSocket == nil || configured.RecoverStaleSocket == nil {
+		t.Fatalf("real egress missing default host wiring: %+v", configured)
+	}
 	ctx := context.Background()
 	raw, err := os.ReadFile(filepath.Join(cp.StateDir, "audit", dataplane.AuditActiveName))
 	if err != nil {
@@ -161,24 +165,76 @@ func TestSiloEgressFactoryUsesOwnedCallbacks(t *testing.T) {
 	}
 	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
 	var first egress.AuditEvent
-	if len(lines) != 1 || json.Unmarshal([]byte(lines[0]), &first) != nil || first.Action != "factory-init" {
-		t.Fatalf("factory callback did not commit its audit before startup: %q", string(raw))
+	if len(lines) != 1 || json.Unmarshal([]byte(lines[0]), &first) != nil || first.Action != "egress-init" {
+		t.Fatalf("egress callback did not commit its audit before startup: %q", string(raw))
 	}
-	if err := host.Audit(egress.AuditEvent{
-		Action: "factory-bound",
+	if err := audit(egress.AuditEvent{
+		Action: "egress-bound",
 	}); err != nil {
 		t.Fatal(err)
 	}
 	if err := cp.App.Close(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := host.Audit(egress.AuditEvent{
-		Action: "factory-closed",
+	if err := audit(egress.AuditEvent{
+		Action: "egress-closed",
 	}); !errors.Is(err, syncutil.ErrClosing) {
 		t.Fatalf("retained callback bypassed closing barrier: %v", err)
 	}
 	if _, err := application.InspectStateReport(ctx, cp.StateDir); err != nil {
-		t.Fatalf("factory audit did not preserve authenticated store: %v", err)
+		t.Fatalf("egress audit did not preserve authenticated store: %v", err)
+	}
+}
+
+func TestApplicationRejectsConflictingEgressOptions(t *testing.T) {
+	t.Parallel()
+	base := func() application.Options {
+		return application.Options{
+			StateDir:     t.TempDir(),
+			Initialize:   true,
+			Backend:      fake.NewBackend(),
+			MaxMemoryMiB: 1024,
+			MaxVCPUs:     4,
+			SafetyBytes:  1,
+		}
+	}
+	cases := []struct {
+		name string
+		mod  func(*application.Options)
+	}{
+		{
+			name: "egress_and_enable",
+			mod: func(o *application.Options) {
+				o.Egress = fake.NewEgress()
+				o.EnableEgress = true
+			},
+		},
+		{
+			name: "configure_without_enable",
+			mod: func(o *application.Options) {
+				o.ConfigureEgress = func(*egress.Options) {}
+			},
+		},
+		{
+			name: "egress_and_configure",
+			mod: func(o *application.Options) {
+				o.Egress = fake.NewEgress()
+				o.ConfigureEgress = func(*egress.Options) {}
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := base()
+			tc.mod(&opts)
+			app, err := application.Open(opts)
+			if !errors.Is(err, application.ErrInvalid) {
+				if app != nil {
+					_ = app.Close(context.Background())
+				}
+				t.Fatalf("Open(%s) = %v, want application.ErrInvalid", tc.name, err)
+			}
+		})
 	}
 }
 

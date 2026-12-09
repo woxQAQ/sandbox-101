@@ -129,17 +129,7 @@ func TestModesActivationAndExistingPaths(t *testing.T) {
 		t.Fatal("existing path changed")
 	}
 	var verified, removed atomic.Bool
-	direct, err := New(
-		Options{
-			BindVerifiedDirect: func(context.Context, Binding, types.Policy) (func() error, error) {
-				verified.Store(true)
-				return func() error {
-					removed.Store(true)
-					return nil
-				}, nil
-			},
-		},
-	)
+	direct, err := New(Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -148,6 +138,16 @@ func TestModesActivationAndExistingPaths(t *testing.T) {
 		SandboxID: "direct",
 		TenantID:  "t",
 		VSockPath: base,
+		Direct: testDirectPolicy{
+			verify: func(context.Context) error {
+				verified.Store(true)
+				return nil
+			},
+			teardown: func() error {
+				removed.Store(true)
+				return nil
+			},
+		},
 	}, types.Policy{
 		Mode: "direct",
 	}, nil); err != nil {
@@ -426,21 +426,30 @@ func mitmClient(t *testing.T, m *Manager, b Binding) *tls.Conn {
 	return conn
 }
 
+type testDirectPolicy struct {
+	verify   func(context.Context) error
+	teardown func() error
+}
+
+func (d testDirectPolicy) Verify(ctx context.Context) error {
+	if d.verify == nil {
+		return nil
+	}
+	return d.verify(ctx)
+}
+
+func (d testDirectPolicy) Teardown() error {
+	if d.teardown == nil {
+		return nil
+	}
+	return d.teardown()
+}
+
 func TestBindingTracksRevisionAndHidesClosingRevocation(t *testing.T) {
 	var failOnce atomic.Bool
 	failOnce.Store(true)
-	var verifiedRev atomic.Int64
-	m, err := New(Options{
-		BindVerifiedDirect: func(_ context.Context, b Binding, _ types.Policy) (func() error, error) {
-			verifiedRev.Store(b.Revision)
-			return func() error {
-				if failOnce.CompareAndSwap(true, false) {
-					return errors.New("teardown transient error")
-				}
-				return nil
-			}, nil
-		},
-	})
+	var verified atomic.Bool
+	m, err := New(Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -451,13 +460,25 @@ func TestBindingTracksRevisionAndHidesClosingRevocation(t *testing.T) {
 		TenantID:  "tenant-1",
 		VSockPath: "/tmp/vsock",
 		Revision:  7,
+		Direct: testDirectPolicy{
+			verify: func(context.Context) error {
+				verified.Store(true)
+				return nil
+			},
+			teardown: func() error {
+				if failOnce.CompareAndSwap(true, false) {
+					return errors.New("teardown transient error")
+				}
+				return nil
+			},
+		},
 	}, types.Policy{
 		Mode: "direct",
 	}, nil); err != nil {
 		t.Fatal(err)
 	}
-	if verifiedRev.Load() != 7 {
-		t.Fatalf("BindVerifiedDirect revision = %d, want 7", verifiedRev.Load())
+	if !verified.Load() {
+		t.Fatal("DirectPolicy.Verify was not called")
 	}
 	b, ok := m.Binding("sb-direct")
 	if !ok || b.Revision != 7 || b.Mode != "direct" || b.VSockPath != "/tmp/vsock" {

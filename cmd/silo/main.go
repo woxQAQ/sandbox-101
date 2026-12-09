@@ -22,7 +22,6 @@ import (
 	"github.com/woxQAQ/silo/internal/api"
 	"github.com/woxQAQ/silo/internal/application"
 	"github.com/woxQAQ/silo/internal/auth"
-	"github.com/woxQAQ/silo/internal/egress"
 	"github.com/woxQAQ/silo/internal/errs"
 	"github.com/woxQAQ/silo/internal/host/ch"
 	"github.com/woxQAQ/silo/internal/host/guest"
@@ -226,23 +225,7 @@ func buildAppOptions(ctx context.Context, cfg Daemon, backend *ch.CloudHyperviso
 			IntermediateCertPath: cfg.EgressIntermediateCert,
 			IntermediateKeyPath:  cfg.EgressIntermediateKey,
 		},
-		EgressFactory: func(callbacks application.EgressCallbacks) (application.Egress, string, error) {
-			manager, err := egress.New(egress.Options{
-				Authority: callbacks.Authority,
-				PrepareSocket: func(binding egress.Binding, path string, info os.FileInfo) error {
-					prepareCtx, stop := context.WithTimeout(ctx, 3*time.Second)
-					defer stop()
-					return callbacks.PrepareProxySocket(prepareCtx, binding, path, info)
-				},
-				BindVerifiedDirect: callbacks.BindVerifiedDirect,
-				RecoverStaleSocket: callbacks.RecoverStaleSocket,
-				AuditRecord:        callbacks.Audit,
-			})
-			if err != nil {
-				return nil, "", err
-			}
-			return manager, string(manager.CACertPEM()), nil
-		},
+		EnableEgress: true,
 	}
 }
 

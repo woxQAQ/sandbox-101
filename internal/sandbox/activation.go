@@ -2,9 +2,6 @@ package sandbox
 
 import (
 	"context"
-	"log/slog"
-	"reflect"
-	"sync"
 	"time"
 
 	"github.com/woxQAQ/silo/internal/egress"
@@ -28,86 +25,42 @@ type ConnectionCloser interface {
 	CloseSandboxConnections(sandboxID string)
 }
 
-type pendingDirectTarget struct {
-	resource hosttypes.Resource
-	policy   *hosttypes.NetworkPolicy
-	revision int64
-}
-
-// DirectBinder verifies installed direct-mode nftables rules during egress
-// binding and returns teardown closures bound to the verified VM instance.
-type DirectBinder struct {
-	mu      sync.Mutex
-	backend hosttypes.Backend
-	pending map[string]pendingDirectTarget
-}
-
-func NewDirectBinder(backend hosttypes.Backend) *DirectBinder {
-	return &DirectBinder{
-		backend: backend,
-		pending: make(map[string]pendingDirectTarget),
-	}
-}
-
-func (b *DirectBinder) setPending(sandboxID string, target pendingDirectTarget) func() {
-	b.mu.Lock()
-	b.pending[sandboxID] = target
-	b.mu.Unlock()
-	return func() {
-		b.mu.Lock()
-		delete(b.pending, sandboxID)
-		b.mu.Unlock()
-	}
-}
-
-// BindVerifiedDirect implements egress.Options.BindVerifiedDirect. It verifies
-// that the direct nftables policy was installed on the exact candidate VM and
-// returns a teardown callback that brings the NIC down and revokes direct rules.
-func (b *DirectBinder) BindVerifiedDirect(ctx context.Context, binding egress.Binding, policy types.Policy) (func() error, error) {
-	expected, err := DirectNetworkPolicy(policy)
-	if err != nil {
-		return nil, err
-	}
-	b.mu.Lock()
-	target, ok := b.pending[binding.SandboxID]
-	b.mu.Unlock()
-	if !ok {
-		return nil, errs.Fail(ErrConflict, "sandbox.direct.no_pending_activation", slog.String("sandbox", binding.SandboxID))
-	}
-	if guest.Socket(target.resource) != binding.VSockPath || target.revision != binding.Revision || !reflect.DeepEqual(target.policy, expected) {
-		return nil, errs.Fail(ErrConflict, "sandbox.direct.target_mismatch", slog.String("sandbox", binding.SandboxID))
-	}
-	netBackend, ok := b.backend.(hosttypes.NetworkPolicyBackend)
-	if !ok {
-		return nil, errs.Fail(ErrIncompatible, "sandbox.direct.backend_unavailable")
-	}
-	if err := netBackend.VerifyNetworkPolicy(ctx, target.resource, expected); err != nil {
-		return nil, err
-	}
-	resource := target.resource
-	backend := b.backend
-	return func() error {
-		teardownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		obs, inspectErr := backend.Inspect(teardownCtx, resource)
-		if inspectErr != nil {
-			return inspectErr
-		}
-		if !obs.Alive {
-			return nil
-		}
-		if err := backend.SetNetworkEnabled(teardownCtx, resource, false); err != nil {
-			return err
-		}
-		return netBackend.InstallNetworkPolicy(teardownCtx, resource, nil)
-	}, nil
-}
-
 func (s *Service) revokeEgress(sandboxID string) error {
 	if s.egress == nil {
 		return nil
 	}
 	return s.egress.Revoke(sandboxID)
+}
+
+type directPolicyHandle struct {
+	backend  hosttypes.Backend
+	resource hosttypes.Resource
+	policy   *hosttypes.NetworkPolicy
+}
+
+func (d directPolicyHandle) Verify(ctx context.Context) error {
+	netBackend, ok := d.backend.(hosttypes.NetworkPolicyBackend)
+	if !ok {
+		return errs.Fail(ErrIncompatible, "sandbox.direct.backend_unavailable")
+	}
+	return netBackend.VerifyNetworkPolicy(ctx, d.resource, d.policy)
+}
+
+func (d directPolicyHandle) Teardown() error {
+	netBackend, ok := d.backend.(hosttypes.NetworkPolicyBackend)
+	if !ok {
+		return errs.Fail(ErrIncompatible, "sandbox.direct.backend_unavailable")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	obs, err := d.backend.Inspect(ctx, d.resource)
+	if err != nil || !obs.Alive {
+		return err
+	}
+	if err := d.backend.SetNetworkEnabled(ctx, d.resource, false); err != nil {
+		return err
+	}
+	return netBackend.InstallNetworkPolicy(ctx, d.resource, nil)
 }
 
 type activationParams struct {
@@ -236,22 +189,18 @@ func (s *Service) bindVMEgress(
 			return err
 		}
 	}
-	var clearPending func()
-	if policy.Mode == types.PolicyModeDirect && s.directBinder != nil {
-		clearPending = s.directBinder.setPending(params.SandboxID, pendingDirectTarget{
-			resource: resource,
-			policy:   directPolicy,
-			revision: params.ActiveRevision,
-		})
-	}
-	err := s.egress.Bind(ctx, egress.BindingTarget{
+	target := egress.BindingTarget{
 		SandboxID: params.SandboxID,
 		TenantID:  params.TenantID,
 		VSockPath: guest.Socket(resource),
 		Revision:  params.ActiveRevision,
-	}, policy, secrets)
-	if clearPending != nil {
-		clearPending()
 	}
-	return err
+	if policy.Mode == types.PolicyModeDirect {
+		target.Direct = directPolicyHandle{
+			backend:  s.backend,
+			resource: resource,
+			policy:   directPolicy,
+		}
+	}
+	return s.egress.Bind(ctx, target, policy, secrets)
 }
