@@ -23,6 +23,7 @@ type adminSettings struct {
 	Kind            string        `mapstructure:"kind"`
 	ID              string        `mapstructure:"id"`
 	Force           bool          `mapstructure:"force"`
+	changed         map[string]bool
 }
 
 const adminUsage = "usage: siloctl admin {status|import|gc|quarantine {list|inspect|purge}|request} [options]"
@@ -52,5 +53,9 @@ func parseAdminConfig(args []string) (adminSettings, []string, error) {
 		return result, nil, err
 	}
 	err := loader.Load(flags, "SILOCTL_ADMIN", &result)
+	result.changed = make(map[string]bool)
+	flags.Visit(func(f *pflag.Flag) {
+		result.changed[f.Name] = true
+	})
 	return result, flags.Args(), err
 }

@@ -26,6 +26,9 @@ func runAdminWithOutput(arguments []string, stdout io.Writer) error {
 	if len(args) == 0 {
 		return errors.New(adminUsage)
 	}
+	if err := validateAdminFlags(args[0], cfg.changed); err != nil {
+		return err
+	}
 	if cfg.RequestFile != "" && args[0] != "request" {
 		return errors.New("--request-file is only valid for request")
 	}
@@ -83,6 +86,38 @@ func runAdminWithOutput(arguments []string, stdout io.Writer) error {
 		return err
 	}
 	return writeJSON(stdout, value)
+}
+
+func validateAdminFlags(command string, changed map[string]bool) error {
+	allowed := map[string]bool{
+		"config": true,
+		"socket": true,
+	}
+	switch command {
+	case "status":
+	case "import":
+		for _, name := range []string{"oci-layout", "digest", "materialization", "max-bytes", "max-files"} {
+			allowed[name] = true
+		}
+	case "gc":
+		for _, name := range []string{"dry-run", "gc-batch", "gc-budget"} {
+			allowed[name] = true
+		}
+	case "quarantine":
+		for _, name := range []string{"kind", "id", "force"} {
+			allowed[name] = true
+		}
+	case "request":
+		allowed["request-file"] = true
+	default:
+		return fmt.Errorf("unknown admin command %q", command)
+	}
+	for name := range changed {
+		if !allowed[name] {
+			return fmt.Errorf("--%s is not valid for admin %s", name, command)
+		}
+	}
+	return nil
 }
 
 func parseQuarantineCommand(cfg adminSettings, subargs []string) (types.QuarantineOptions, error) {

@@ -306,10 +306,19 @@ func TestAdminQuarantineCommands(t *testing.T) {
 		{"admin", "--socket", sock, "quarantine", "list", "--force"},
 		{"admin", "--socket", sock, "quarantine", "inspect", "vm", "vm-1", "--force"},
 		{"admin", "--socket", sock, "quarantine", "purge", "--kind", "vm", "vm", "vm-1"},
+		{"admin", "--socket", sock, "quarantine", "purge", "vm", "vm-1", "--dry-run"},
+		{"admin", "--socket", sock, "import", "--dry-run", "--oci-layout", "/tmp/oci", "--digest", "sha256:abc"},
+		{"admin", "--socket", sock, "gc", "--force"},
+		{"admin", "--socket", sock, "status", "--dry-run"},
+		{"admin", "--socket", sock, "request", "--dry-run", "--request-file", "/tmp/req.json"},
 	} {
 		var out bytes.Buffer
+		before := len(received)
 		if err := runWithOutput(bad, &out); err == nil {
 			t.Fatalf("expected validation error for %v", bad)
+		}
+		if len(received) != before {
+			t.Fatalf("command %v unexpectedly sent management request before validation failed", bad)
 		}
 	}
 }
