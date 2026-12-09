@@ -87,7 +87,7 @@ func (s *Service) executeBuild(ctx context.Context, tenantID string, cmd types.C
 		SourceSandboxID: "",
 		Published:       true,
 		TTLSeconds:      cmd.TTLSeconds,
-		CheckQuota:      false,
+		CheckQuota:      true,
 		ResumeAfter:     false,
 	})
 	if err != nil {

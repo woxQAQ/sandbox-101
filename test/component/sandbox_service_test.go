@@ -7,11 +7,14 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/woxQAQ/silo/internal/application"
+	"github.com/woxQAQ/silo/internal/auth"
 	hosttypes "github.com/woxQAQ/silo/internal/host/types"
 	"github.com/woxQAQ/silo/internal/sandbox"
+	"github.com/woxQAQ/silo/internal/tenant"
 	"github.com/woxQAQ/silo/test/harness"
 	"github.com/woxQAQ/silo/types"
 )
@@ -104,7 +107,11 @@ func TestMaintainWarmPoolDoesNotRetireConcurrentlyClaimedVM(t *testing.T) {
 		t.Fatal(err)
 	}
 	cp.ReopenWithWarmTargets(t, []sandbox.WarmTarget{
-		{TenantID: "tenant", SnapshotID: built.SnapshotID, Target: 2},
+		{
+			TenantID:   "tenant",
+			SnapshotID: built.SnapshotID,
+			Target:     2,
+		},
 	})
 	if err := cp.App.Sandbox.MaintainWarmPool(ctx); err != nil {
 		t.Fatal(err)
@@ -122,7 +129,9 @@ func TestMaintainWarmPoolDoesNotRetireConcurrentlyClaimedVM(t *testing.T) {
 			delivery, err := cp.App.Sandbox.Claim(ctx, cp.Tenant, "warm-race-claim", types.Command{
 				SnapshotID: built.SnapshotID,
 				TTLSeconds: 60,
-				Policy:     types.Policy{Mode: types.PolicyModeNone},
+				Policy: types.Policy{
+					Mode: types.PolicyModeNone,
+				},
 			})
 			if err != nil {
 				claimErr = err
@@ -149,6 +158,75 @@ func TestMaintainWarmPoolDoesNotRetireConcurrentlyClaimedVM(t *testing.T) {
 	obs, err := cp.Backend.Inspect(ctx, cp.Backend.Resources[claimedVMID])
 	if err != nil || !obs.Alive {
 		t.Fatalf("claimed warm VM %s was killed by MaintainWarmPool: obs=%+v err=%v", claimedVMID, obs, err)
+	}
+}
+
+func TestConcurrentBuildEnforcesStorageQuota(t *testing.T) {
+	t.Parallel()
+	cp := harness.OpenControlPlane(t, nil)
+	ctx := context.Background()
+
+	// DefaultShape: DiskMiB=64, MemoryMiB=128 -> snapshotStorageMiB=192.
+	// MaxStorageMiB=320 allows two concurrent allocateBuildVM reservations
+	// (0+256<=320 and 64+256<=320) while forbidding two published snapshots
+	// (2*192=384 > 320).
+	if _, err := cp.App.Tenants.PutTenant(ctx, cp.Root, types.Tenant{
+		ID:            "tight",
+		Token:         "tight-tenant-token-0123456789abcdef",
+		MaxSandboxes:  4,
+		MaxStorageMiB: 320,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	principal := auth.Principal{
+		TenantID: "tight",
+	}
+
+	bothAllocated := make(chan struct{})
+	var launched int
+	var mu sync.Mutex
+	cp.Backend.Before = func(op string, _ hosttypes.Resource) error {
+		if op == "launch" {
+			mu.Lock()
+			launched++
+			if launched == 2 {
+				close(bothAllocated)
+			}
+			mu.Unlock()
+			<-bothAllocated
+		}
+		return nil
+	}
+
+	errsCh := make(chan error, 2)
+	var wg sync.WaitGroup
+	for i := range 2 {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			_, err := cp.App.Sandbox.Build(ctx, principal, "concurrent-build-"+string(rune('a'+idx)), types.Command{
+				Image: harness.DefaultImage,
+				Shape: harness.DefaultShape,
+			})
+			errsCh <- err
+		}(i)
+	}
+	wg.Wait()
+	close(errsCh)
+
+	var succeeded, quotaErrors int
+	for err := range errsCh {
+		switch {
+		case err == nil:
+			succeeded++
+		case errors.Is(err, tenant.ErrQuotaExceeded):
+			quotaErrors++
+		default:
+			t.Fatalf("unexpected build error: %v", err)
+		}
+	}
+	if succeeded != 1 || quotaErrors != 1 {
+		t.Fatalf("expected 1 success and 1 quota error, got succeeded=%d quotaErrors=%d", succeeded, quotaErrors)
 	}
 }
 
