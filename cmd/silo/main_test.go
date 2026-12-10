@@ -36,11 +36,13 @@ func TestRunPassesWarmTargetsToApplication(t *testing.T) {
 	// Application.Open validates pool policy before opening the uninitialized
 	// state directory (which would fail with store.ErrRecovery instead of ErrInvalid).
 	t.Setenv("SILO_CONFIG", "")
-	t.Setenv("SILO_WARM_TARGETS", "a/golden=1,a/golden=1")
+	t.Setenv("SILO_WARM_TARGETS", "1x128x64/golden=1,1x128x64/golden=1")
 	args := []string{
 		"--mode=serve",
 		"--init=false",
 		"--state-dir",
+		filepath.Join(dir, "new"),
+		"--data-dir",
 		filepath.Join(dir, "new"),
 		"--root-token-file",
 		token,
@@ -49,18 +51,25 @@ func TestRunPassesWarmTargetsToApplication(t *testing.T) {
 	if err := run(args); !errors.Is(err, application.ErrInvalid) {
 		t.Fatalf("serve with duplicate targets returned %v, want application.ErrInvalid", err)
 	}
-	if err := run(append(args, "--warm-target=b/golden=3")); !errors.Is(err, application.ErrInvalid) {
+	if err := run(append(args, "--warm-target=1x128x64/golden=3")); !errors.Is(err, application.ErrInvalid) {
 		t.Fatalf("serve with target above configured ceiling returned %v, want application.ErrInvalid", err)
 	}
 	if err := os.Unsetenv("SILO_WARM_TARGETS"); err != nil {
 		t.Fatal(err)
 	}
 	path := filepath.Join(dir, "silo.yaml")
-	if err := os.WriteFile(path, []byte("warm-targets: [{tenant: a, target: 1}]"), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte("warm-targets: [{shape: {vcpus: 1, memory_mib: 128, disk_mib: 64}, target: 1}]"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := run(append(args, "--config", path)); !errors.Is(err, application.ErrInvalid) {
 		t.Fatalf("serve with missing snapshot in file returned %v, want application.ErrInvalid", err)
+	}
+	pathMissingShape := filepath.Join(dir, "silo-no-shape.yaml")
+	if err := os.WriteFile(pathMissingShape, []byte("warm-targets: [{snapshot: golden, target: 1}]"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := run(append(args, "--config", pathMissingShape)); !errors.Is(err, application.ErrInvalid) {
+		t.Fatalf("serve with missing shape in file returned %v, want application.ErrInvalid", err)
 	}
 }
 
@@ -122,6 +131,7 @@ func TestServeGracefulDrainPreservesInFlightRequest(t *testing.T) {
 			Listen:              addr,
 			Socket:              sock,
 			StateDir:            cp.StateDir,
+			DataDir:             cp.StateDir,
 			MaintenanceInterval: time.Second,
 			GCInterval:          0,
 			GCBatch:             16,

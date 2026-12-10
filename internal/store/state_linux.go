@@ -17,6 +17,7 @@ import (
 	"github.com/woxQAQ/silo/internal/fsutil"
 	"github.com/woxQAQ/silo/internal/migration"
 	"github.com/woxQAQ/silo/internal/store/credential"
+	"github.com/woxQAQ/silo/internal/store/snapshot"
 )
 
 var (
@@ -24,12 +25,15 @@ var (
 	ErrConflict = errors.New("silo store already owned or initialized")
 )
 
-// State owns the writer lock, database, and private credentials directory.
+// State owns the writer lock, database, private credentials directory, and
+// snapshot/golden data store.
 type State struct {
 	db          *Database
 	lock        *os.File
 	directory   string
+	dataDir     string
 	credentials *credential.Store
+	snapshots   *snapshot.Store
 }
 
 func resolveStateDirectory(directory string, initialize bool) (string, error) {
@@ -54,13 +58,28 @@ func resolveStateDirectory(directory string, initialize bool) (string, error) {
 	return filepath.Join(resolvedParent, filepath.Base(directory)), nil
 }
 
-// Open owns one writer lock and one SQLite database. When initialize is true,
-// directory must be absent or empty; otherwise an existing Silo database is
-// verified by application_id and user_version.
+// Open owns one writer lock and one SQLite database, using directory as both
+// StateDir and DataDir.
 func Open(directory string, initialize bool) (*State, error) {
+	return OpenWithDataDir(directory, directory, initialize)
+}
+
+// OpenWithDataDir opens StateDir (database, writer.lock, credentials) and
+// DataDir (images, vms, snapshots, goldens). Both paths must be non-empty.
+func OpenWithDataDir(directory, dataDir string, initialize bool) (*State, error) {
+	if dataDir == "" {
+		return nil, fmt.Errorf("%w: data directory is required", ErrRecovery)
+	}
 	directory, err := prepareStateDirectory(directory, initialize)
 	if err != nil {
 		return nil, err
+	}
+	resolvedDataDir := directory
+	if dataDir != directory {
+		resolvedDataDir, err = prepareDataDirectory(dataDir, initialize)
+		if err != nil {
+			return nil, err
+		}
 	}
 	lock, err := acquireWriterLock(directory, initialize)
 	if err != nil {
@@ -69,7 +88,9 @@ func Open(directory string, initialize bool) (*State, error) {
 	state := &State{
 		lock:        lock,
 		directory:   directory,
+		dataDir:     resolvedDataDir,
 		credentials: credential.New(directory),
+		snapshots:   snapshot.New(resolvedDataDir),
 	}
 	fail := func(err error) (*State, error) {
 		return nil, errors.Join(err, state.Close())
@@ -100,34 +121,9 @@ func Open(directory string, initialize bool) (*State, error) {
 }
 
 func prepareStateDirectory(directory string, initialize bool) (string, error) {
-	directory, err := resolveStateDirectory(directory, initialize)
-	if err != nil {
-		if !initialize {
-			return "", fmt.Errorf("%w: private state directory unavailable: %v", ErrRecovery, err)
-		}
-		return "", err
-	}
-	if initialize {
-		parent, err := fsutil.OpenDir(filepath.Dir(directory))
-		if err != nil {
-			return "", err
-		}
-		_ = parent.Close()
-		if err = os.Mkdir(directory, 0o700); err != nil && !os.IsExist(err) {
-			return "", err
-		}
-	}
-	root, err := fsutil.OpenDir(directory)
-	if err != nil {
-		return "", fmt.Errorf("%w: private state directory unavailable: %v", ErrRecovery, err)
-	}
-	info, err := root.Stat()
-	_ = root.Close()
+	directory, err := preparePrivateDirectory(directory, "state", initialize)
 	if err != nil {
 		return "", err
-	}
-	if info.Mode().Perm() != 0o700 || info.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) {
-		return "", fmt.Errorf("%w: state directory must be owned by this writer and mode 0700", ErrRecovery)
 	}
 	if initialize {
 		entries, err := os.ReadDir(directory)
@@ -143,6 +139,43 @@ func prepareStateDirectory(directory string, initialize bool) (string, error) {
 		if err = privateStoreFile(filepath.Join(directory, name)); err != nil {
 			return "", fmt.Errorf("%w: incomplete store: %v", ErrRecovery, err)
 		}
+	}
+	return directory, nil
+}
+
+func prepareDataDirectory(directory string, initialize bool) (string, error) {
+	return preparePrivateDirectory(directory, "data", initialize)
+}
+
+func preparePrivateDirectory(directory, label string, initialize bool) (string, error) {
+	directory, err := resolveStateDirectory(directory, initialize)
+	if err != nil {
+		if !initialize {
+			return "", fmt.Errorf("%w: private %s directory unavailable: %v", ErrRecovery, label, err)
+		}
+		return "", err
+	}
+	if initialize {
+		parent, err := fsutil.OpenDir(filepath.Dir(directory))
+		if err != nil {
+			return "", err
+		}
+		_ = parent.Close()
+		if err = os.Mkdir(directory, 0o700); err != nil && !os.IsExist(err) {
+			return "", err
+		}
+	}
+	root, err := fsutil.OpenDir(directory)
+	if err != nil {
+		return "", fmt.Errorf("%w: private %s directory unavailable: %v", ErrRecovery, label, err)
+	}
+	info, err := root.Stat()
+	_ = root.Close()
+	if err != nil {
+		return "", err
+	}
+	if info.Mode().Perm() != 0o700 || info.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) {
+		return "", fmt.Errorf("%w: %s directory must be owned by this writer and mode 0700", ErrRecovery, label)
 	}
 	return directory, nil
 }
@@ -256,9 +289,19 @@ func (state *State) Directory() string {
 	return state.directory
 }
 
+// DataDir returns the directory holding images, VMs, snapshots, and goldens.
+func (state *State) DataDir() string {
+	return state.dataDir
+}
+
 // Credentials exposes the private credential store rooted in this state.
 func (state *State) Credentials() *credential.Store {
 	return state.credentials
+}
+
+// Snapshots exposes the on-disk snapshot/golden store rooted in DataDir.
+func (state *State) Snapshots() *snapshot.Store {
+	return state.snapshots
 }
 
 // ExportDatabase writes a consistent, fsynced mode-0600 snapshot of silo.db to

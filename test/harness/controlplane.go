@@ -95,6 +95,7 @@ func openControlPlane(t *testing.T, stateDir string, customize func(*application
 
 	opts := application.Options{
 		StateDir:              stateDir,
+		DataDir:               stateDir,
 		Initialize:            true,
 		Backend:               backend,
 		Guest:                 guest,

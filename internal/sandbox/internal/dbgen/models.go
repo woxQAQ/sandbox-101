@@ -39,11 +39,11 @@ type Snapshot struct {
 	ID              string
 	TenantID        string
 	SourceSandboxID string
+	PoolKey         string
 	State           string
 	Published       int64
-	Directory       string
 	RawDir          string
-	Manifest        []byte
+	ManifestSha256  string
 	StorageMib      int64
 	HostBytes       int64
 	ExpiresAt       string
@@ -55,10 +55,8 @@ type Vm struct {
 	Slot              int64
 	TenantID          string
 	SandboxID         string
-	PoolSnapshotID    string
 	Purpose           string
 	State             string
-	Generation        int64
 	Instance          string
 	Directory         string
 	ImageDigest       string
@@ -67,10 +65,8 @@ type Vm struct {
 	DiskMib           int64
 	HostBytes         int64
 	HostMemoryMib     int64
-	HostVcpus         int64
 	BackingSnapshotID string
 	MemoryPath        string
-	MemoryDigest      string
 	NetworkMode       string
 	NetworkPolicy     []byte
 	QuarantineReason  string

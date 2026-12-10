@@ -12,7 +12,7 @@
 silo --state-dir /private/silo-state --socket /private/silo-run/management.sock --listen 127.0.0.1:7777 --root-token-file /private/root.token --init
 ```
 
-后续启动移除 `--init`。`warm-targets` 可在配置文件或通过 `--warm-target TENANT/SNAPSHOT=COUNT` / `SILO_WARM_TARGETS` 配置。
+后续启动移除 `--init`。`warm-targets` 可在配置文件或通过 `--warm-target VCPUSxMEMORY_MIBxDISK_MIB/<IMAGE_DIGEST|SNAPSHOT>=COUNT` / `SILO_WARM_TARGETS` 配置。
 
 ## 业务 HTTP 与本地管理 UDS
 

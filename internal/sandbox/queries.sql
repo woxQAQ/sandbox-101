@@ -77,38 +77,38 @@ SELECT slot FROM vms ORDER BY slot ASC;
 
 -- name: InsertVM :execrows
 INSERT INTO vms(
-  id, slot, tenant_id, sandbox_id, pool_snapshot_id, purpose, state,
-  generation, instance, directory, image_digest, vcpus, memory_mib, disk_mib,
-  host_bytes, host_memory_mib, host_vcpus, backing_snapshot_id, memory_path,
-  memory_digest, network_mode, network_policy, quarantine_reason, created_at
-) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+  id, slot, tenant_id, sandbox_id, purpose, state,
+  instance, directory, image_digest, vcpus, memory_mib, disk_mib,
+  host_bytes, host_memory_mib, backing_snapshot_id, memory_path,
+  network_mode, network_policy, quarantine_reason, created_at
+) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 
 -- name: GetVM :one
-SELECT id, slot, tenant_id, sandbox_id, pool_snapshot_id, purpose, state,
-  generation, instance, directory, image_digest, vcpus, memory_mib, disk_mib,
-  host_bytes, host_memory_mib, host_vcpus, backing_snapshot_id, memory_path,
-  memory_digest, network_mode, network_policy, quarantine_reason, created_at
+SELECT id, slot, tenant_id, sandbox_id, purpose, state,
+  instance, directory, image_digest, vcpus, memory_mib, disk_mib,
+  host_bytes, host_memory_mib, backing_snapshot_id, memory_path,
+  network_mode, network_policy, quarantine_reason, created_at
 FROM vms WHERE id=?;
 
 -- name: ListVMs :many
-SELECT id, slot, tenant_id, sandbox_id, pool_snapshot_id, purpose, state,
-  generation, instance, directory, image_digest, vcpus, memory_mib, disk_mib,
-  host_bytes, host_memory_mib, host_vcpus, backing_snapshot_id, memory_path,
-  memory_digest, network_mode, network_policy, quarantine_reason, created_at
+SELECT id, slot, tenant_id, sandbox_id, purpose, state,
+  instance, directory, image_digest, vcpus, memory_mib, disk_mib,
+  host_bytes, host_memory_mib, backing_snapshot_id, memory_path,
+  network_mode, network_policy, quarantine_reason, created_at
 FROM vms ORDER BY created_at ASC, id ASC;
 
 -- name: ListVMsByState :many
-SELECT id, slot, tenant_id, sandbox_id, pool_snapshot_id, purpose, state,
-  generation, instance, directory, image_digest, vcpus, memory_mib, disk_mib,
-  host_bytes, host_memory_mib, host_vcpus, backing_snapshot_id, memory_path,
-  memory_digest, network_mode, network_policy, quarantine_reason, created_at
+SELECT id, slot, tenant_id, sandbox_id, purpose, state,
+  instance, directory, image_digest, vcpus, memory_mib, disk_mib,
+  host_bytes, host_memory_mib, backing_snapshot_id, memory_path,
+  network_mode, network_policy, quarantine_reason, created_at
 FROM vms WHERE state=? ORDER BY created_at ASC, id ASC;
 
 -- name: ListCollectibleDeletingVMs :many
-SELECT id, slot, tenant_id, sandbox_id, pool_snapshot_id, purpose, state,
-  generation, instance, directory, image_digest, vcpus, memory_mib, disk_mib,
-  host_bytes, host_memory_mib, host_vcpus, backing_snapshot_id, memory_path,
-  memory_digest, network_mode, network_policy, quarantine_reason, created_at
+SELECT id, slot, tenant_id, sandbox_id, purpose, state,
+  instance, directory, image_digest, vcpus, memory_mib, disk_mib,
+  host_bytes, host_memory_mib, backing_snapshot_id, memory_path,
+  network_mode, network_policy, quarantine_reason, created_at
 FROM vms
 WHERE state='deleting'
   AND quarantine_reason=''
@@ -119,56 +119,71 @@ WHERE state='deleting'
 ORDER BY created_at ASC, id ASC;
 
 -- name: ListVMsBySandbox :many
-SELECT id, slot, tenant_id, sandbox_id, pool_snapshot_id, purpose, state,
-  generation, instance, directory, image_digest, vcpus, memory_mib, disk_mib,
-  host_bytes, host_memory_mib, host_vcpus, backing_snapshot_id, memory_path,
-  memory_digest, network_mode, network_policy, quarantine_reason, created_at
+SELECT id, slot, tenant_id, sandbox_id, purpose, state,
+  instance, directory, image_digest, vcpus, memory_mib, disk_mib,
+  host_bytes, host_memory_mib, backing_snapshot_id, memory_path,
+  network_mode, network_policy, quarantine_reason, created_at
 FROM vms WHERE sandbox_id=? AND state IN ('creating','running')
 ORDER BY created_at DESC, id DESC;
 
 -- name: ListQuarantinedVMs :many
-SELECT id, slot, tenant_id, sandbox_id, pool_snapshot_id, purpose, state,
-  generation, instance, directory, image_digest, vcpus, memory_mib, disk_mib,
-  host_bytes, host_memory_mib, host_vcpus, backing_snapshot_id, memory_path,
-  memory_digest, network_mode, network_policy, quarantine_reason, created_at
+SELECT id, slot, tenant_id, sandbox_id, purpose, state,
+  instance, directory, image_digest, vcpus, memory_mib, disk_mib,
+  host_bytes, host_memory_mib, backing_snapshot_id, memory_path,
+  network_mode, network_policy, quarantine_reason, created_at
 FROM vms
 WHERE state='quarantined' OR (state='deleting' AND quarantine_reason<>'')
 ORDER BY created_at ASC, id ASC;
 
 -- name: ListQuarantinedVMsBySandbox :many
-SELECT id, slot, tenant_id, sandbox_id, pool_snapshot_id, purpose, state,
-  generation, instance, directory, image_digest, vcpus, memory_mib, disk_mib,
-  host_bytes, host_memory_mib, host_vcpus, backing_snapshot_id, memory_path,
-  memory_digest, network_mode, network_policy, quarantine_reason, created_at
+SELECT id, slot, tenant_id, sandbox_id, purpose, state,
+  instance, directory, image_digest, vcpus, memory_mib, disk_mib,
+  host_bytes, host_memory_mib, backing_snapshot_id, memory_path,
+  network_mode, network_policy, quarantine_reason, created_at
 FROM vms
 WHERE sandbox_id=? AND (state='quarantined' OR (state='deleting' AND quarantine_reason<>''))
 ORDER BY created_at ASC, id ASC;
 
 -- name: ListWarmVMsForTarget :many
-SELECT id, slot, tenant_id, sandbox_id, pool_snapshot_id, purpose, state,
-  generation, instance, directory, image_digest, vcpus, memory_mib, disk_mib,
-  host_bytes, host_memory_mib, host_vcpus, backing_snapshot_id, memory_path,
-  memory_digest, network_mode, network_policy, quarantine_reason, created_at
-FROM vms
-WHERE purpose='warm' AND tenant_id=? AND pool_snapshot_id=? AND state IN ('creating','running')
-ORDER BY created_at ASC, id ASC;
+SELECT v.id, v.slot, v.tenant_id, v.sandbox_id, v.purpose, v.state,
+  v.instance, v.directory, v.image_digest, v.vcpus, v.memory_mib, v.disk_mib,
+  v.host_bytes, v.host_memory_mib, v.backing_snapshot_id, v.memory_path,
+  v.network_mode, v.network_policy, v.quarantine_reason, v.created_at
+FROM vms v
+JOIN snapshots s ON s.id = v.backing_snapshot_id
+WHERE v.purpose='warm' AND v.vcpus=? AND v.memory_mib=? AND v.disk_mib=? AND v.backing_snapshot_id=?
+  AND v.state IN ('creating','running')
+  AND s.state='ready' AND s.published=1 AND s.source_sandbox_id=''
+ORDER BY v.created_at ASC, v.id ASC;
+
+-- name: ListWarmVMsForImageShape :many
+SELECT v.id, v.slot, v.tenant_id, v.sandbox_id, v.purpose, v.state,
+  v.instance, v.directory, v.image_digest, v.vcpus, v.memory_mib, v.disk_mib,
+  v.host_bytes, v.host_memory_mib, v.backing_snapshot_id, v.memory_path,
+  v.network_mode, v.network_policy, v.quarantine_reason, v.created_at
+FROM vms v
+JOIN snapshots s ON s.id = v.backing_snapshot_id
+WHERE v.purpose='warm' AND v.image_digest=? AND v.vcpus=? AND v.memory_mib=? AND v.disk_mib=?
+  AND v.state IN ('creating','running')
+  AND s.state='ready' AND s.published=1 AND s.pool_key<>'' AND s.expires_at=''
+ORDER BY v.created_at ASC, v.id ASC;
 
 -- name: ListAllWarmVMs :many
-SELECT id, slot, tenant_id, sandbox_id, pool_snapshot_id, purpose, state,
-  generation, instance, directory, image_digest, vcpus, memory_mib, disk_mib,
-  host_bytes, host_memory_mib, host_vcpus, backing_snapshot_id, memory_path,
-  memory_digest, network_mode, network_policy, quarantine_reason, created_at
+SELECT id, slot, tenant_id, sandbox_id, purpose, state,
+  instance, directory, image_digest, vcpus, memory_mib, disk_mib,
+  host_bytes, host_memory_mib, backing_snapshot_id, memory_path,
+  network_mode, network_policy, quarantine_reason, created_at
 FROM vms WHERE purpose='warm' AND state IN ('creating','running')
 ORDER BY created_at ASC, id ASC;
 
 -- name: ClaimWarmVM :execrows
 UPDATE vms
-SET purpose='sandbox', sandbox_id=?, pool_snapshot_id=''
+SET purpose='sandbox', tenant_id=?, sandbox_id=?
 WHERE id=? AND purpose='warm' AND state='running' AND sandbox_id='';
 
 -- name: UpdateVMRunning :execrows
 UPDATE vms
-SET state='running', memory_path=?, memory_digest=?, network_mode=?, network_policy=?
+SET state='running', memory_path=?, network_mode=?, network_policy=?
 WHERE id=?;
 
 -- name: UpdateVMNetwork :execrows
@@ -195,33 +210,42 @@ SELECT
 
 -- name: InsertSnapshot :execrows
 INSERT INTO snapshots(
-  id, tenant_id, source_sandbox_id, state, published, directory, raw_dir,
-  manifest, storage_mib, host_bytes, expires_at, created_at
+  id, tenant_id, source_sandbox_id, pool_key, state, published,
+  raw_dir, manifest_sha256, storage_mib, host_bytes, expires_at, created_at
 ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 
 -- name: GetSnapshot :one
-SELECT id, tenant_id, source_sandbox_id, state, published, directory, raw_dir,
-  manifest, storage_mib, host_bytes, expires_at, created_at
+SELECT id, tenant_id, source_sandbox_id, pool_key, state, published,
+  raw_dir, manifest_sha256, storage_mib, host_bytes, expires_at, created_at
 FROM snapshots WHERE id=?;
 
+-- name: GetPoolGoldenSnapshot :one
+SELECT id, tenant_id, source_sandbox_id, pool_key, state, published,
+  raw_dir, manifest_sha256, storage_mib, host_bytes, expires_at, created_at
+FROM snapshots
+WHERE pool_key=? AND state='ready' AND published=1
+LIMIT 1;
+
 -- name: ListPublishedSnapshots :many
-SELECT id, tenant_id, source_sandbox_id, state, published, directory, raw_dir,
-  manifest, storage_mib, host_bytes, expires_at, created_at
+SELECT id, tenant_id, source_sandbox_id, pool_key, state, published,
+  raw_dir, manifest_sha256, storage_mib, host_bytes, expires_at, created_at
 FROM snapshots WHERE state='ready' AND published=1 ORDER BY created_at ASC, id ASC;
 
 -- name: ListTenantPublishedSnapshots :many
-SELECT id, tenant_id, source_sandbox_id, state, published, directory, raw_dir,
-  manifest, storage_mib, host_bytes, expires_at, created_at
-FROM snapshots WHERE tenant_id=? AND state='ready' AND published=1 ORDER BY created_at ASC, id ASC;
+SELECT id, tenant_id, source_sandbox_id, pool_key, state, published,
+  raw_dir, manifest_sha256, storage_mib, host_bytes, expires_at, created_at
+FROM snapshots
+WHERE (tenant_id=? OR pool_key<>'') AND state='ready' AND published=1
+ORDER BY created_at ASC, id ASC;
 
 -- name: ListAllSnapshots :many
-SELECT id, tenant_id, source_sandbox_id, state, published, directory, raw_dir,
-  manifest, storage_mib, host_bytes, expires_at, created_at
+SELECT id, tenant_id, source_sandbox_id, pool_key, state, published,
+  raw_dir, manifest_sha256, storage_mib, host_bytes, expires_at, created_at
 FROM snapshots ORDER BY created_at ASC, id ASC;
 
 -- name: MarkSnapshotReady :execrows
 UPDATE snapshots
-SET state='ready', published=?, raw_dir='', manifest=?, host_bytes=?
+SET state='ready', published=?, raw_dir='', manifest_sha256=?, host_bytes=?
 WHERE id=? AND state='capturing';
 
 -- name: SetSnapshotPublished :execrows
@@ -272,7 +296,7 @@ SELECT
   CAST(COALESCE(SUM(memory_mib),0) AS INTEGER) AS memory_mib,
   CAST(COALESCE(SUM(vcpus),0) AS INTEGER) AS vcpus
 FROM (
-  SELECT host_bytes AS bytes, host_memory_mib AS memory_mib, host_vcpus AS vcpus
+  SELECT host_bytes AS bytes, host_memory_mib AS memory_mib, vcpus
   FROM vms
   UNION ALL
   SELECT host_bytes, 0, 0 FROM snapshots

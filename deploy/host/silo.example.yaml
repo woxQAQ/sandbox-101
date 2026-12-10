@@ -2,6 +2,7 @@
 # Explicit flags > SILO_* environment > this file > defaults.
 # First-time initialization uses an explicit one-shot `silo --config ... --init`.
 state-dir: /var/lib/silo
+data-dir: /var/lib/silo/data
 socket: /run/silo/management.sock
 listen: 127.0.0.1:7777
 root-token-file: /etc/silo/root-token
@@ -25,6 +26,7 @@ gc-batch: 16
 max-ttl: 1h
 paused-ttl: 24h
 max-warm: 32
-# Example warm-pool entry for a published snapshot:
-#   - {tenant: team-a, snapshot: snap-0123456789abcdef0123456789abcdef, target: 2}
+# Example warm-pool entries (by image+shape for one-time auto-built public golden, or explicit snapshot+shape):
+#   - {shape: {vcpus: 1, memory_mib: 128, disk_mib: 64}, image: sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef, target: 2}
+#   - {shape: {vcpus: 1, memory_mib: 128, disk_mib: 64}, snapshot: snap-0123456789abcdef0123456789abcdef, target: 2}
 warm-targets: []

@@ -11,17 +11,18 @@ import (
 
 const claimWarmVM = `-- name: ClaimWarmVM :execrows
 UPDATE vms
-SET purpose='sandbox', sandbox_id=?, pool_snapshot_id=''
+SET purpose='sandbox', tenant_id=?, sandbox_id=?
 WHERE id=? AND purpose='warm' AND state='running' AND sandbox_id=''
 `
 
 type ClaimWarmVMParams struct {
+	TenantID  string
 	SandboxID string
 	ID        string
 }
 
 func (q *Queries) ClaimWarmVM(ctx context.Context, arg ClaimWarmVMParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, claimWarmVM, arg.SandboxID, arg.ID)
+	result, err := q.db.ExecContext(ctx, claimWarmVM, arg.TenantID, arg.SandboxID, arg.ID)
 	if err != nil {
 		return 0, err
 	}
@@ -144,6 +145,34 @@ func (q *Queries) GetIdempotencyKey(ctx context.Context, arg GetIdempotencyKeyPa
 	return i, err
 }
 
+const getPoolGoldenSnapshot = `-- name: GetPoolGoldenSnapshot :one
+SELECT id, tenant_id, source_sandbox_id, pool_key, state, published,
+  raw_dir, manifest_sha256, storage_mib, host_bytes, expires_at, created_at
+FROM snapshots
+WHERE pool_key=? AND state='ready' AND published=1
+LIMIT 1
+`
+
+func (q *Queries) GetPoolGoldenSnapshot(ctx context.Context, poolKey string) (Snapshot, error) {
+	row := q.db.QueryRowContext(ctx, getPoolGoldenSnapshot, poolKey)
+	var i Snapshot
+	err := row.Scan(
+		&i.ID,
+		&i.TenantID,
+		&i.SourceSandboxID,
+		&i.PoolKey,
+		&i.State,
+		&i.Published,
+		&i.RawDir,
+		&i.ManifestSha256,
+		&i.StorageMib,
+		&i.HostBytes,
+		&i.ExpiresAt,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
 const getSandbox = `-- name: GetSandbox :one
 SELECT id, tenant_id, state, vm_id, snapshot_id, image_digest,
   vcpus, memory_mib, disk_mib, provision_source, creation_epoch,
@@ -178,8 +207,8 @@ func (q *Queries) GetSandbox(ctx context.Context, id string) (Sandbox, error) {
 }
 
 const getSnapshot = `-- name: GetSnapshot :one
-SELECT id, tenant_id, source_sandbox_id, state, published, directory, raw_dir,
-  manifest, storage_mib, host_bytes, expires_at, created_at
+SELECT id, tenant_id, source_sandbox_id, pool_key, state, published,
+  raw_dir, manifest_sha256, storage_mib, host_bytes, expires_at, created_at
 FROM snapshots WHERE id=?
 `
 
@@ -190,11 +219,11 @@ func (q *Queries) GetSnapshot(ctx context.Context, id string) (Snapshot, error) 
 		&i.ID,
 		&i.TenantID,
 		&i.SourceSandboxID,
+		&i.PoolKey,
 		&i.State,
 		&i.Published,
-		&i.Directory,
 		&i.RawDir,
-		&i.Manifest,
+		&i.ManifestSha256,
 		&i.StorageMib,
 		&i.HostBytes,
 		&i.ExpiresAt,
@@ -204,10 +233,10 @@ func (q *Queries) GetSnapshot(ctx context.Context, id string) (Snapshot, error) 
 }
 
 const getVM = `-- name: GetVM :one
-SELECT id, slot, tenant_id, sandbox_id, pool_snapshot_id, purpose, state,
-  generation, instance, directory, image_digest, vcpus, memory_mib, disk_mib,
-  host_bytes, host_memory_mib, host_vcpus, backing_snapshot_id, memory_path,
-  memory_digest, network_mode, network_policy, quarantine_reason, created_at
+SELECT id, slot, tenant_id, sandbox_id, purpose, state,
+  instance, directory, image_digest, vcpus, memory_mib, disk_mib,
+  host_bytes, host_memory_mib, backing_snapshot_id, memory_path,
+  network_mode, network_policy, quarantine_reason, created_at
 FROM vms WHERE id=?
 `
 
@@ -219,10 +248,8 @@ func (q *Queries) GetVM(ctx context.Context, id string) (Vm, error) {
 		&i.Slot,
 		&i.TenantID,
 		&i.SandboxID,
-		&i.PoolSnapshotID,
 		&i.Purpose,
 		&i.State,
-		&i.Generation,
 		&i.Instance,
 		&i.Directory,
 		&i.ImageDigest,
@@ -231,10 +258,8 @@ func (q *Queries) GetVM(ctx context.Context, id string) (Vm, error) {
 		&i.DiskMib,
 		&i.HostBytes,
 		&i.HostMemoryMib,
-		&i.HostVcpus,
 		&i.BackingSnapshotID,
 		&i.MemoryPath,
-		&i.MemoryDigest,
 		&i.NetworkMode,
 		&i.NetworkPolicy,
 		&i.QuarantineReason,
@@ -250,7 +275,7 @@ SELECT
   CAST(COALESCE(SUM(memory_mib),0) AS INTEGER) AS memory_mib,
   CAST(COALESCE(SUM(vcpus),0) AS INTEGER) AS vcpus
 FROM (
-  SELECT host_bytes AS bytes, host_memory_mib AS memory_mib, host_vcpus AS vcpus
+  SELECT host_bytes AS bytes, host_memory_mib AS memory_mib, vcpus
   FROM vms
   UNION ALL
   SELECT host_bytes, 0, 0 FROM snapshots
@@ -363,8 +388,8 @@ func (q *Queries) InsertSandbox(ctx context.Context, arg InsertSandboxParams) (i
 const insertSnapshot = `-- name: InsertSnapshot :execrows
 
 INSERT INTO snapshots(
-  id, tenant_id, source_sandbox_id, state, published, directory, raw_dir,
-  manifest, storage_mib, host_bytes, expires_at, created_at
+  id, tenant_id, source_sandbox_id, pool_key, state, published,
+  raw_dir, manifest_sha256, storage_mib, host_bytes, expires_at, created_at
 ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 `
 
@@ -372,11 +397,11 @@ type InsertSnapshotParams struct {
 	ID              string
 	TenantID        string
 	SourceSandboxID string
+	PoolKey         string
 	State           string
 	Published       int64
-	Directory       string
 	RawDir          string
-	Manifest        []byte
+	ManifestSha256  string
 	StorageMib      int64
 	HostBytes       int64
 	ExpiresAt       string
@@ -389,11 +414,11 @@ func (q *Queries) InsertSnapshot(ctx context.Context, arg InsertSnapshotParams) 
 		arg.ID,
 		arg.TenantID,
 		arg.SourceSandboxID,
+		arg.PoolKey,
 		arg.State,
 		arg.Published,
-		arg.Directory,
 		arg.RawDir,
-		arg.Manifest,
+		arg.ManifestSha256,
 		arg.StorageMib,
 		arg.HostBytes,
 		arg.ExpiresAt,
@@ -407,11 +432,11 @@ func (q *Queries) InsertSnapshot(ctx context.Context, arg InsertSnapshotParams) 
 
 const insertVM = `-- name: InsertVM :execrows
 INSERT INTO vms(
-  id, slot, tenant_id, sandbox_id, pool_snapshot_id, purpose, state,
-  generation, instance, directory, image_digest, vcpus, memory_mib, disk_mib,
-  host_bytes, host_memory_mib, host_vcpus, backing_snapshot_id, memory_path,
-  memory_digest, network_mode, network_policy, quarantine_reason, created_at
-) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  id, slot, tenant_id, sandbox_id, purpose, state,
+  instance, directory, image_digest, vcpus, memory_mib, disk_mib,
+  host_bytes, host_memory_mib, backing_snapshot_id, memory_path,
+  network_mode, network_policy, quarantine_reason, created_at
+) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 `
 
 type InsertVMParams struct {
@@ -419,10 +444,8 @@ type InsertVMParams struct {
 	Slot              int64
 	TenantID          string
 	SandboxID         string
-	PoolSnapshotID    string
 	Purpose           string
 	State             string
-	Generation        int64
 	Instance          string
 	Directory         string
 	ImageDigest       string
@@ -431,10 +454,8 @@ type InsertVMParams struct {
 	DiskMib           int64
 	HostBytes         int64
 	HostMemoryMib     int64
-	HostVcpus         int64
 	BackingSnapshotID string
 	MemoryPath        string
-	MemoryDigest      string
 	NetworkMode       string
 	NetworkPolicy     []byte
 	QuarantineReason  string
@@ -447,10 +468,8 @@ func (q *Queries) InsertVM(ctx context.Context, arg InsertVMParams) (int64, erro
 		arg.Slot,
 		arg.TenantID,
 		arg.SandboxID,
-		arg.PoolSnapshotID,
 		arg.Purpose,
 		arg.State,
-		arg.Generation,
 		arg.Instance,
 		arg.Directory,
 		arg.ImageDigest,
@@ -459,10 +478,8 @@ func (q *Queries) InsertVM(ctx context.Context, arg InsertVMParams) (int64, erro
 		arg.DiskMib,
 		arg.HostBytes,
 		arg.HostMemoryMib,
-		arg.HostVcpus,
 		arg.BackingSnapshotID,
 		arg.MemoryPath,
-		arg.MemoryDigest,
 		arg.NetworkMode,
 		arg.NetworkPolicy,
 		arg.QuarantineReason,
@@ -475,8 +492,8 @@ func (q *Queries) InsertVM(ctx context.Context, arg InsertVMParams) (int64, erro
 }
 
 const listAllSnapshots = `-- name: ListAllSnapshots :many
-SELECT id, tenant_id, source_sandbox_id, state, published, directory, raw_dir,
-  manifest, storage_mib, host_bytes, expires_at, created_at
+SELECT id, tenant_id, source_sandbox_id, pool_key, state, published,
+  raw_dir, manifest_sha256, storage_mib, host_bytes, expires_at, created_at
 FROM snapshots ORDER BY created_at ASC, id ASC
 `
 
@@ -493,11 +510,11 @@ func (q *Queries) ListAllSnapshots(ctx context.Context) ([]Snapshot, error) {
 			&i.ID,
 			&i.TenantID,
 			&i.SourceSandboxID,
+			&i.PoolKey,
 			&i.State,
 			&i.Published,
-			&i.Directory,
 			&i.RawDir,
-			&i.Manifest,
+			&i.ManifestSha256,
 			&i.StorageMib,
 			&i.HostBytes,
 			&i.ExpiresAt,
@@ -517,10 +534,10 @@ func (q *Queries) ListAllSnapshots(ctx context.Context) ([]Snapshot, error) {
 }
 
 const listAllWarmVMs = `-- name: ListAllWarmVMs :many
-SELECT id, slot, tenant_id, sandbox_id, pool_snapshot_id, purpose, state,
-  generation, instance, directory, image_digest, vcpus, memory_mib, disk_mib,
-  host_bytes, host_memory_mib, host_vcpus, backing_snapshot_id, memory_path,
-  memory_digest, network_mode, network_policy, quarantine_reason, created_at
+SELECT id, slot, tenant_id, sandbox_id, purpose, state,
+  instance, directory, image_digest, vcpus, memory_mib, disk_mib,
+  host_bytes, host_memory_mib, backing_snapshot_id, memory_path,
+  network_mode, network_policy, quarantine_reason, created_at
 FROM vms WHERE purpose='warm' AND state IN ('creating','running')
 ORDER BY created_at ASC, id ASC
 `
@@ -539,10 +556,8 @@ func (q *Queries) ListAllWarmVMs(ctx context.Context) ([]Vm, error) {
 			&i.Slot,
 			&i.TenantID,
 			&i.SandboxID,
-			&i.PoolSnapshotID,
 			&i.Purpose,
 			&i.State,
-			&i.Generation,
 			&i.Instance,
 			&i.Directory,
 			&i.ImageDigest,
@@ -551,10 +566,8 @@ func (q *Queries) ListAllWarmVMs(ctx context.Context) ([]Vm, error) {
 			&i.DiskMib,
 			&i.HostBytes,
 			&i.HostMemoryMib,
-			&i.HostVcpus,
 			&i.BackingSnapshotID,
 			&i.MemoryPath,
-			&i.MemoryDigest,
 			&i.NetworkMode,
 			&i.NetworkPolicy,
 			&i.QuarantineReason,
@@ -574,10 +587,10 @@ func (q *Queries) ListAllWarmVMs(ctx context.Context) ([]Vm, error) {
 }
 
 const listCollectibleDeletingVMs = `-- name: ListCollectibleDeletingVMs :many
-SELECT id, slot, tenant_id, sandbox_id, pool_snapshot_id, purpose, state,
-  generation, instance, directory, image_digest, vcpus, memory_mib, disk_mib,
-  host_bytes, host_memory_mib, host_vcpus, backing_snapshot_id, memory_path,
-  memory_digest, network_mode, network_policy, quarantine_reason, created_at
+SELECT id, slot, tenant_id, sandbox_id, purpose, state,
+  instance, directory, image_digest, vcpus, memory_mib, disk_mib,
+  host_bytes, host_memory_mib, backing_snapshot_id, memory_path,
+  network_mode, network_policy, quarantine_reason, created_at
 FROM vms
 WHERE state='deleting'
   AND quarantine_reason=''
@@ -602,10 +615,8 @@ func (q *Queries) ListCollectibleDeletingVMs(ctx context.Context) ([]Vm, error) 
 			&i.Slot,
 			&i.TenantID,
 			&i.SandboxID,
-			&i.PoolSnapshotID,
 			&i.Purpose,
 			&i.State,
-			&i.Generation,
 			&i.Instance,
 			&i.Directory,
 			&i.ImageDigest,
@@ -614,10 +625,8 @@ func (q *Queries) ListCollectibleDeletingVMs(ctx context.Context) ([]Vm, error) 
 			&i.DiskMib,
 			&i.HostBytes,
 			&i.HostMemoryMib,
-			&i.HostVcpus,
 			&i.BackingSnapshotID,
 			&i.MemoryPath,
-			&i.MemoryDigest,
 			&i.NetworkMode,
 			&i.NetworkPolicy,
 			&i.QuarantineReason,
@@ -637,8 +646,8 @@ func (q *Queries) ListCollectibleDeletingVMs(ctx context.Context) ([]Vm, error) 
 }
 
 const listPublishedSnapshots = `-- name: ListPublishedSnapshots :many
-SELECT id, tenant_id, source_sandbox_id, state, published, directory, raw_dir,
-  manifest, storage_mib, host_bytes, expires_at, created_at
+SELECT id, tenant_id, source_sandbox_id, pool_key, state, published,
+  raw_dir, manifest_sha256, storage_mib, host_bytes, expires_at, created_at
 FROM snapshots WHERE state='ready' AND published=1 ORDER BY created_at ASC, id ASC
 `
 
@@ -655,11 +664,11 @@ func (q *Queries) ListPublishedSnapshots(ctx context.Context) ([]Snapshot, error
 			&i.ID,
 			&i.TenantID,
 			&i.SourceSandboxID,
+			&i.PoolKey,
 			&i.State,
 			&i.Published,
-			&i.Directory,
 			&i.RawDir,
-			&i.Manifest,
+			&i.ManifestSha256,
 			&i.StorageMib,
 			&i.HostBytes,
 			&i.ExpiresAt,
@@ -679,10 +688,10 @@ func (q *Queries) ListPublishedSnapshots(ctx context.Context) ([]Snapshot, error
 }
 
 const listQuarantinedVMs = `-- name: ListQuarantinedVMs :many
-SELECT id, slot, tenant_id, sandbox_id, pool_snapshot_id, purpose, state,
-  generation, instance, directory, image_digest, vcpus, memory_mib, disk_mib,
-  host_bytes, host_memory_mib, host_vcpus, backing_snapshot_id, memory_path,
-  memory_digest, network_mode, network_policy, quarantine_reason, created_at
+SELECT id, slot, tenant_id, sandbox_id, purpose, state,
+  instance, directory, image_digest, vcpus, memory_mib, disk_mib,
+  host_bytes, host_memory_mib, backing_snapshot_id, memory_path,
+  network_mode, network_policy, quarantine_reason, created_at
 FROM vms
 WHERE state='quarantined' OR (state='deleting' AND quarantine_reason<>'')
 ORDER BY created_at ASC, id ASC
@@ -702,10 +711,8 @@ func (q *Queries) ListQuarantinedVMs(ctx context.Context) ([]Vm, error) {
 			&i.Slot,
 			&i.TenantID,
 			&i.SandboxID,
-			&i.PoolSnapshotID,
 			&i.Purpose,
 			&i.State,
-			&i.Generation,
 			&i.Instance,
 			&i.Directory,
 			&i.ImageDigest,
@@ -714,10 +721,8 @@ func (q *Queries) ListQuarantinedVMs(ctx context.Context) ([]Vm, error) {
 			&i.DiskMib,
 			&i.HostBytes,
 			&i.HostMemoryMib,
-			&i.HostVcpus,
 			&i.BackingSnapshotID,
 			&i.MemoryPath,
-			&i.MemoryDigest,
 			&i.NetworkMode,
 			&i.NetworkPolicy,
 			&i.QuarantineReason,
@@ -737,10 +742,10 @@ func (q *Queries) ListQuarantinedVMs(ctx context.Context) ([]Vm, error) {
 }
 
 const listQuarantinedVMsBySandbox = `-- name: ListQuarantinedVMsBySandbox :many
-SELECT id, slot, tenant_id, sandbox_id, pool_snapshot_id, purpose, state,
-  generation, instance, directory, image_digest, vcpus, memory_mib, disk_mib,
-  host_bytes, host_memory_mib, host_vcpus, backing_snapshot_id, memory_path,
-  memory_digest, network_mode, network_policy, quarantine_reason, created_at
+SELECT id, slot, tenant_id, sandbox_id, purpose, state,
+  instance, directory, image_digest, vcpus, memory_mib, disk_mib,
+  host_bytes, host_memory_mib, backing_snapshot_id, memory_path,
+  network_mode, network_policy, quarantine_reason, created_at
 FROM vms
 WHERE sandbox_id=? AND (state='quarantined' OR (state='deleting' AND quarantine_reason<>''))
 ORDER BY created_at ASC, id ASC
@@ -760,10 +765,8 @@ func (q *Queries) ListQuarantinedVMsBySandbox(ctx context.Context, sandboxID str
 			&i.Slot,
 			&i.TenantID,
 			&i.SandboxID,
-			&i.PoolSnapshotID,
 			&i.Purpose,
 			&i.State,
-			&i.Generation,
 			&i.Instance,
 			&i.Directory,
 			&i.ImageDigest,
@@ -772,10 +775,8 @@ func (q *Queries) ListQuarantinedVMsBySandbox(ctx context.Context, sandboxID str
 			&i.DiskMib,
 			&i.HostBytes,
 			&i.HostMemoryMib,
-			&i.HostVcpus,
 			&i.BackingSnapshotID,
 			&i.MemoryPath,
-			&i.MemoryDigest,
 			&i.NetworkMode,
 			&i.NetworkPolicy,
 			&i.QuarantineReason,
@@ -925,9 +926,11 @@ func (q *Queries) ListSandboxesByState(ctx context.Context, state string) ([]San
 }
 
 const listTenantPublishedSnapshots = `-- name: ListTenantPublishedSnapshots :many
-SELECT id, tenant_id, source_sandbox_id, state, published, directory, raw_dir,
-  manifest, storage_mib, host_bytes, expires_at, created_at
-FROM snapshots WHERE tenant_id=? AND state='ready' AND published=1 ORDER BY created_at ASC, id ASC
+SELECT id, tenant_id, source_sandbox_id, pool_key, state, published,
+  raw_dir, manifest_sha256, storage_mib, host_bytes, expires_at, created_at
+FROM snapshots
+WHERE (tenant_id=? OR pool_key<>'') AND state='ready' AND published=1
+ORDER BY created_at ASC, id ASC
 `
 
 func (q *Queries) ListTenantPublishedSnapshots(ctx context.Context, tenantID string) ([]Snapshot, error) {
@@ -943,11 +946,11 @@ func (q *Queries) ListTenantPublishedSnapshots(ctx context.Context, tenantID str
 			&i.ID,
 			&i.TenantID,
 			&i.SourceSandboxID,
+			&i.PoolKey,
 			&i.State,
 			&i.Published,
-			&i.Directory,
 			&i.RawDir,
-			&i.Manifest,
+			&i.ManifestSha256,
 			&i.StorageMib,
 			&i.HostBytes,
 			&i.ExpiresAt,
@@ -1045,10 +1048,10 @@ func (q *Queries) ListUsedSlots(ctx context.Context) ([]int64, error) {
 }
 
 const listVMs = `-- name: ListVMs :many
-SELECT id, slot, tenant_id, sandbox_id, pool_snapshot_id, purpose, state,
-  generation, instance, directory, image_digest, vcpus, memory_mib, disk_mib,
-  host_bytes, host_memory_mib, host_vcpus, backing_snapshot_id, memory_path,
-  memory_digest, network_mode, network_policy, quarantine_reason, created_at
+SELECT id, slot, tenant_id, sandbox_id, purpose, state,
+  instance, directory, image_digest, vcpus, memory_mib, disk_mib,
+  host_bytes, host_memory_mib, backing_snapshot_id, memory_path,
+  network_mode, network_policy, quarantine_reason, created_at
 FROM vms ORDER BY created_at ASC, id ASC
 `
 
@@ -1066,10 +1069,8 @@ func (q *Queries) ListVMs(ctx context.Context) ([]Vm, error) {
 			&i.Slot,
 			&i.TenantID,
 			&i.SandboxID,
-			&i.PoolSnapshotID,
 			&i.Purpose,
 			&i.State,
-			&i.Generation,
 			&i.Instance,
 			&i.Directory,
 			&i.ImageDigest,
@@ -1078,10 +1079,8 @@ func (q *Queries) ListVMs(ctx context.Context) ([]Vm, error) {
 			&i.DiskMib,
 			&i.HostBytes,
 			&i.HostMemoryMib,
-			&i.HostVcpus,
 			&i.BackingSnapshotID,
 			&i.MemoryPath,
-			&i.MemoryDigest,
 			&i.NetworkMode,
 			&i.NetworkPolicy,
 			&i.QuarantineReason,
@@ -1101,10 +1100,10 @@ func (q *Queries) ListVMs(ctx context.Context) ([]Vm, error) {
 }
 
 const listVMsBySandbox = `-- name: ListVMsBySandbox :many
-SELECT id, slot, tenant_id, sandbox_id, pool_snapshot_id, purpose, state,
-  generation, instance, directory, image_digest, vcpus, memory_mib, disk_mib,
-  host_bytes, host_memory_mib, host_vcpus, backing_snapshot_id, memory_path,
-  memory_digest, network_mode, network_policy, quarantine_reason, created_at
+SELECT id, slot, tenant_id, sandbox_id, purpose, state,
+  instance, directory, image_digest, vcpus, memory_mib, disk_mib,
+  host_bytes, host_memory_mib, backing_snapshot_id, memory_path,
+  network_mode, network_policy, quarantine_reason, created_at
 FROM vms WHERE sandbox_id=? AND state IN ('creating','running')
 ORDER BY created_at DESC, id DESC
 `
@@ -1123,10 +1122,8 @@ func (q *Queries) ListVMsBySandbox(ctx context.Context, sandboxID string) ([]Vm,
 			&i.Slot,
 			&i.TenantID,
 			&i.SandboxID,
-			&i.PoolSnapshotID,
 			&i.Purpose,
 			&i.State,
-			&i.Generation,
 			&i.Instance,
 			&i.Directory,
 			&i.ImageDigest,
@@ -1135,10 +1132,8 @@ func (q *Queries) ListVMsBySandbox(ctx context.Context, sandboxID string) ([]Vm,
 			&i.DiskMib,
 			&i.HostBytes,
 			&i.HostMemoryMib,
-			&i.HostVcpus,
 			&i.BackingSnapshotID,
 			&i.MemoryPath,
-			&i.MemoryDigest,
 			&i.NetworkMode,
 			&i.NetworkPolicy,
 			&i.QuarantineReason,
@@ -1158,10 +1153,10 @@ func (q *Queries) ListVMsBySandbox(ctx context.Context, sandboxID string) ([]Vm,
 }
 
 const listVMsByState = `-- name: ListVMsByState :many
-SELECT id, slot, tenant_id, sandbox_id, pool_snapshot_id, purpose, state,
-  generation, instance, directory, image_digest, vcpus, memory_mib, disk_mib,
-  host_bytes, host_memory_mib, host_vcpus, backing_snapshot_id, memory_path,
-  memory_digest, network_mode, network_policy, quarantine_reason, created_at
+SELECT id, slot, tenant_id, sandbox_id, purpose, state,
+  instance, directory, image_digest, vcpus, memory_mib, disk_mib,
+  host_bytes, host_memory_mib, backing_snapshot_id, memory_path,
+  network_mode, network_policy, quarantine_reason, created_at
 FROM vms WHERE state=? ORDER BY created_at ASC, id ASC
 `
 
@@ -1179,10 +1174,8 @@ func (q *Queries) ListVMsByState(ctx context.Context, state string) ([]Vm, error
 			&i.Slot,
 			&i.TenantID,
 			&i.SandboxID,
-			&i.PoolSnapshotID,
 			&i.Purpose,
 			&i.State,
-			&i.Generation,
 			&i.Instance,
 			&i.Directory,
 			&i.ImageDigest,
@@ -1191,10 +1184,77 @@ func (q *Queries) ListVMsByState(ctx context.Context, state string) ([]Vm, error
 			&i.DiskMib,
 			&i.HostBytes,
 			&i.HostMemoryMib,
-			&i.HostVcpus,
 			&i.BackingSnapshotID,
 			&i.MemoryPath,
-			&i.MemoryDigest,
+			&i.NetworkMode,
+			&i.NetworkPolicy,
+			&i.QuarantineReason,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listWarmVMsForImageShape = `-- name: ListWarmVMsForImageShape :many
+SELECT v.id, v.slot, v.tenant_id, v.sandbox_id, v.purpose, v.state,
+  v.instance, v.directory, v.image_digest, v.vcpus, v.memory_mib, v.disk_mib,
+  v.host_bytes, v.host_memory_mib, v.backing_snapshot_id, v.memory_path,
+  v.network_mode, v.network_policy, v.quarantine_reason, v.created_at
+FROM vms v
+JOIN snapshots s ON s.id = v.backing_snapshot_id
+WHERE v.purpose='warm' AND v.image_digest=? AND v.vcpus=? AND v.memory_mib=? AND v.disk_mib=?
+  AND v.state IN ('creating','running')
+  AND s.state='ready' AND s.published=1 AND s.pool_key<>'' AND s.expires_at=''
+ORDER BY v.created_at ASC, v.id ASC
+`
+
+type ListWarmVMsForImageShapeParams struct {
+	ImageDigest string
+	Vcpus       int64
+	MemoryMib   int64
+	DiskMib     int64
+}
+
+func (q *Queries) ListWarmVMsForImageShape(ctx context.Context, arg ListWarmVMsForImageShapeParams) ([]Vm, error) {
+	rows, err := q.db.QueryContext(ctx, listWarmVMsForImageShape,
+		arg.ImageDigest,
+		arg.Vcpus,
+		arg.MemoryMib,
+		arg.DiskMib,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Vm{}
+	for rows.Next() {
+		var i Vm
+		if err := rows.Scan(
+			&i.ID,
+			&i.Slot,
+			&i.TenantID,
+			&i.SandboxID,
+			&i.Purpose,
+			&i.State,
+			&i.Instance,
+			&i.Directory,
+			&i.ImageDigest,
+			&i.Vcpus,
+			&i.MemoryMib,
+			&i.DiskMib,
+			&i.HostBytes,
+			&i.HostMemoryMib,
+			&i.BackingSnapshotID,
+			&i.MemoryPath,
 			&i.NetworkMode,
 			&i.NetworkPolicy,
 			&i.QuarantineReason,
@@ -1214,22 +1274,32 @@ func (q *Queries) ListVMsByState(ctx context.Context, state string) ([]Vm, error
 }
 
 const listWarmVMsForTarget = `-- name: ListWarmVMsForTarget :many
-SELECT id, slot, tenant_id, sandbox_id, pool_snapshot_id, purpose, state,
-  generation, instance, directory, image_digest, vcpus, memory_mib, disk_mib,
-  host_bytes, host_memory_mib, host_vcpus, backing_snapshot_id, memory_path,
-  memory_digest, network_mode, network_policy, quarantine_reason, created_at
-FROM vms
-WHERE purpose='warm' AND tenant_id=? AND pool_snapshot_id=? AND state IN ('creating','running')
-ORDER BY created_at ASC, id ASC
+SELECT v.id, v.slot, v.tenant_id, v.sandbox_id, v.purpose, v.state,
+  v.instance, v.directory, v.image_digest, v.vcpus, v.memory_mib, v.disk_mib,
+  v.host_bytes, v.host_memory_mib, v.backing_snapshot_id, v.memory_path,
+  v.network_mode, v.network_policy, v.quarantine_reason, v.created_at
+FROM vms v
+JOIN snapshots s ON s.id = v.backing_snapshot_id
+WHERE v.purpose='warm' AND v.vcpus=? AND v.memory_mib=? AND v.disk_mib=? AND v.backing_snapshot_id=?
+  AND v.state IN ('creating','running')
+  AND s.state='ready' AND s.published=1 AND s.source_sandbox_id=''
+ORDER BY v.created_at ASC, v.id ASC
 `
 
 type ListWarmVMsForTargetParams struct {
-	TenantID       string
-	PoolSnapshotID string
+	Vcpus             int64
+	MemoryMib         int64
+	DiskMib           int64
+	BackingSnapshotID string
 }
 
 func (q *Queries) ListWarmVMsForTarget(ctx context.Context, arg ListWarmVMsForTargetParams) ([]Vm, error) {
-	rows, err := q.db.QueryContext(ctx, listWarmVMsForTarget, arg.TenantID, arg.PoolSnapshotID)
+	rows, err := q.db.QueryContext(ctx, listWarmVMsForTarget,
+		arg.Vcpus,
+		arg.MemoryMib,
+		arg.DiskMib,
+		arg.BackingSnapshotID,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -1242,10 +1312,8 @@ func (q *Queries) ListWarmVMsForTarget(ctx context.Context, arg ListWarmVMsForTa
 			&i.Slot,
 			&i.TenantID,
 			&i.SandboxID,
-			&i.PoolSnapshotID,
 			&i.Purpose,
 			&i.State,
-			&i.Generation,
 			&i.Instance,
 			&i.Directory,
 			&i.ImageDigest,
@@ -1254,10 +1322,8 @@ func (q *Queries) ListWarmVMsForTarget(ctx context.Context, arg ListWarmVMsForTa
 			&i.DiskMib,
 			&i.HostBytes,
 			&i.HostMemoryMib,
-			&i.HostVcpus,
 			&i.BackingSnapshotID,
 			&i.MemoryPath,
-			&i.MemoryDigest,
 			&i.NetworkMode,
 			&i.NetworkPolicy,
 			&i.QuarantineReason,
@@ -1379,21 +1445,21 @@ func (q *Queries) MarkSnapshotDeleting(ctx context.Context, id string) (int64, e
 
 const markSnapshotReady = `-- name: MarkSnapshotReady :execrows
 UPDATE snapshots
-SET state='ready', published=?, raw_dir='', manifest=?, host_bytes=?
+SET state='ready', published=?, raw_dir='', manifest_sha256=?, host_bytes=?
 WHERE id=? AND state='capturing'
 `
 
 type MarkSnapshotReadyParams struct {
-	Published int64
-	Manifest  []byte
-	HostBytes int64
-	ID        string
+	Published      int64
+	ManifestSha256 string
+	HostBytes      int64
+	ID             string
 }
 
 func (q *Queries) MarkSnapshotReady(ctx context.Context, arg MarkSnapshotReadyParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, markSnapshotReady,
 		arg.Published,
-		arg.Manifest,
+		arg.ManifestSha256,
 		arg.HostBytes,
 		arg.ID,
 	)
@@ -1595,13 +1661,12 @@ func (q *Queries) UpdateVMNetwork(ctx context.Context, arg UpdateVMNetworkParams
 
 const updateVMRunning = `-- name: UpdateVMRunning :execrows
 UPDATE vms
-SET state='running', memory_path=?, memory_digest=?, network_mode=?, network_policy=?
+SET state='running', memory_path=?, network_mode=?, network_policy=?
 WHERE id=?
 `
 
 type UpdateVMRunningParams struct {
 	MemoryPath    string
-	MemoryDigest  string
 	NetworkMode   string
 	NetworkPolicy []byte
 	ID            string
@@ -1610,7 +1675,6 @@ type UpdateVMRunningParams struct {
 func (q *Queries) UpdateVMRunning(ctx context.Context, arg UpdateVMRunningParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, updateVMRunning,
 		arg.MemoryPath,
-		arg.MemoryDigest,
 		arg.NetworkMode,
 		arg.NetworkPolicy,
 		arg.ID,

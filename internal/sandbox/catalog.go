@@ -13,6 +13,7 @@ import (
 	hosttypes "github.com/woxQAQ/silo/internal/host/types"
 	"github.com/woxQAQ/silo/internal/sandbox/internal/dbgen"
 	"github.com/woxQAQ/silo/internal/store"
+	"github.com/woxQAQ/silo/internal/store/snapshot"
 	"github.com/woxQAQ/silo/types"
 )
 
@@ -25,14 +26,16 @@ type Subject struct {
 // Catalog provides read-only scoped views of sandboxes, checkpoints, and
 // running VM metadata for API handlers and the dataplane.
 type Catalog struct {
-	db       store.TransactionalDB
-	stateDir string
+	db        store.TransactionalDB
+	dataDir   string
+	snapshots *snapshot.Store
 }
 
-func NewCatalog(db store.TransactionalDB, stateDir string) *Catalog {
+func NewCatalog(state store.Handle) *Catalog {
 	return &Catalog{
-		db:       db,
-		stateDir: stateDir,
+		db:        state.Database,
+		dataDir:   state.DataDir,
+		snapshots: state.Snapshots,
 	}
 }
 
@@ -102,11 +105,11 @@ func (c *Catalog) Checkpoints(ctx context.Context, principal auth.Principal) ([]
 		if isSnapshotExpired(row, now) {
 			continue
 		}
-		cp, err := projectCheckpoint(row)
+		manifest, err := c.snapshots.LoadManifest(row.ID, row.ManifestSha256)
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, cp)
+		out = append(out, projectCheckpoint(row, manifest))
 	}
 	return out, nil
 }
@@ -122,10 +125,14 @@ func (c *Catalog) GetCheckpoint(ctx context.Context, principal auth.Principal, i
 	if err != nil {
 		return types.Checkpoint{}, err
 	}
-	if !principal.Root && row.TenantID != principal.TenantID {
+	if !principal.Root && !isPublicGoldenSnapshot(row) && row.TenantID != principal.TenantID {
 		return types.Checkpoint{}, errs.Fail(auth.ErrNotVisible, "sandbox.catalog.get_checkpoint", slog.String("checkpoint", id))
 	}
-	return projectCheckpoint(row)
+	manifest, err := c.snapshots.LoadManifest(row.ID, row.ManifestSha256)
+	if err != nil {
+		return types.Checkpoint{}, err
+	}
+	return projectCheckpoint(row, manifest), nil
 }
 
 // RequireUnfenced returns ErrConflict when sandboxID has an active configuration fence.
@@ -160,7 +167,7 @@ func (c *Catalog) ReadyVMForData(ctx context.Context, view types.Sandbox) (VMRec
 			slog.String("state", vm.State),
 		)
 	}
-	return vm, vm.Resource(c.stateDir), nil
+	return vm, vm.Resource(c.dataDir), nil
 }
 
 // VMForProxyBinding verifies the sandbox/tenant ownership behind an egress
@@ -204,7 +211,7 @@ func (c *Catalog) runningProxyVM(ctx context.Context, row dbgen.Sandbox, vsockPa
 	if err != nil {
 		return hosttypes.Resource{}, err
 	}
-	resource := vm.Resource(c.stateDir)
+	resource := vm.Resource(c.dataDir)
 	if vm.State == "running" && vm.SandboxID == row.ID && vm.TenantID == row.TenantID && guest.Socket(resource) == vsockPath {
 		return resource, nil
 	}
@@ -236,7 +243,7 @@ func (c *Catalog) findProxyVM(ctx context.Context, row dbgen.Sandbox, vsockPath 
 		if vm.TenantID != row.TenantID || vm.SandboxID != row.ID {
 			continue
 		}
-		resource := vm.Resource(c.stateDir)
+		resource := vm.Resource(c.dataDir)
 		if guest.Socket(resource) == vsockPath {
 			return resource, nil
 		}
@@ -304,11 +311,7 @@ func (c *Catalog) projectSandbox(ctx context.Context, q *dbgen.Queries, row dbge
 	}, nil
 }
 
-func projectCheckpoint(row dbgen.Snapshot) (types.Checkpoint, error) {
-	manifest, err := decodeSnapshotManifest(row.Manifest)
-	if err != nil {
-		return types.Checkpoint{}, err
-	}
+func projectCheckpoint(row dbgen.Snapshot, manifest SnapshotManifest) types.Checkpoint {
 	createdAt, _ := time.Parse(time.RFC3339Nano, row.CreatedAt)
 	var expiresAt *time.Time
 	if parsed, ok := parseSnapshotExpiresAt(row.ExpiresAt); ok {
@@ -322,7 +325,7 @@ func projectCheckpoint(row dbgen.Snapshot) (types.Checkpoint, error) {
 		Shape:      manifest.Shape,
 		ExpiresAt:  expiresAt,
 		CreatedAt:  createdAt,
-	}, nil
+	}
 }
 
 func authorizeSandbox(principal auth.Principal, sandboxID, ownerTenantID string) error {

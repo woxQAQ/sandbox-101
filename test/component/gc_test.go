@@ -223,7 +223,7 @@ func TestGCUnpublishedReadySnapshotTombstonesBeforeDiskRemoval(t *testing.T) {
 	sb := claimNoneSandbox(t, cp, cp.Tenant, "")
 
 	snapID, snapDir := createUnpublishedReadySnapshot(t, cp, sb.ID)
-	if verified, err := sandbox.VerifyReadySnapshots(ctx, cp.DB); err != nil || verified != 1 {
+	if verified, err := sandbox.VerifyReadySnapshots(ctx, cp.DB, cp.App.State.Snapshots()); err != nil || verified != 1 {
 		t.Fatalf("initial VerifyReadySnapshots = (%d, %v), want (1, nil)", verified, err)
 	}
 
@@ -246,7 +246,9 @@ func TestGCUnpublishedReadySnapshotTombstonesBeforeDiskRemoval(t *testing.T) {
 	}
 
 	// 2) DryRun reports the unreferenced unpublished snapshot without mutating state.
-	dry, err := cp.App.GC.Collect(ctx, cp.Root, types.GCOptions{DryRun: true})
+	dry, err := cp.App.GC.Collect(ctx, cp.Root, types.GCOptions{
+		DryRun: true,
+	})
 	if err != nil {
 		t.Fatalf("GC DryRun: %v", err)
 	}
@@ -275,7 +277,7 @@ func TestGCUnpublishedReadySnapshotTombstonesBeforeDiskRemoval(t *testing.T) {
 	if state, _ := readSnapshotStateAndPublished(t, cp.DB, snapID); state != "deleting" {
 		t.Fatalf("snapshot state after disk removal = %q, want deleting", state)
 	}
-	if verified, err := sandbox.VerifyReadySnapshots(ctx, cp.DB); err != nil || verified != 0 {
+	if verified, err := sandbox.VerifyReadySnapshots(ctx, cp.DB, cp.App.State.Snapshots()); err != nil || verified != 0 {
 		t.Fatalf("VerifyReadySnapshots after tombstone = (%d, %v), want (0, nil)", verified, err)
 	}
 
@@ -358,7 +360,10 @@ func TestGCUnpublishedReadySnapshotSkipsConcurrentPublishOrReference(t *testing.
 			gcCh := make(chan gcOutcome, 1)
 			go func() {
 				rep, err := cp.App.GC.Collect(ctx, cp.Root, types.GCOptions{})
-				gcCh <- gcOutcome{report: rep, err: err}
+				gcCh <- gcOutcome{
+					report: rep,
+					err:    err,
+				}
 			}()
 
 			deadline := time.Now().Add(5 * time.Second)
@@ -390,7 +395,7 @@ func TestGCUnpublishedReadySnapshotSkipsConcurrentPublishOrReference(t *testing.
 			if _, err := os.Stat(snap2Dir); err != nil {
 				t.Fatalf("snap2 directory was deleted despite concurrent %s: %v", tc.name, err)
 			}
-			if verified, err := sandbox.VerifyReadySnapshots(ctx, cp.DB); err != nil || verified != 1 {
+			if verified, err := sandbox.VerifyReadySnapshots(ctx, cp.DB, cp.App.State.Snapshots()); err != nil || verified != 1 {
 				t.Fatalf("VerifyReadySnapshots after concurrent %s = (%d, %v), want (1, nil)", tc.name, verified, err)
 			}
 		})

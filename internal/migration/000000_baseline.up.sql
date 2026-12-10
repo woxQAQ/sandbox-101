@@ -26,29 +26,31 @@ CREATE TABLE image_caches (
 
 CREATE TABLE snapshots (
 	id TEXT PRIMARY KEY NOT NULL CHECK(id<>''),
-	tenant_id TEXT NOT NULL CHECK(tenant_id<>''),
+	tenant_id TEXT NOT NULL DEFAULT '',
 	source_sandbox_id TEXT NOT NULL DEFAULT '',
+	pool_key TEXT NOT NULL DEFAULT '',
 	state TEXT NOT NULL CHECK(state IN ('capturing','ready','deleting')),
 	published INTEGER NOT NULL DEFAULT 0 CHECK(published IN (0,1)),
-	directory TEXT NOT NULL CHECK(directory<>''),
 	raw_dir TEXT NOT NULL DEFAULT '',
-	manifest BLOB,
+	manifest_sha256 TEXT NOT NULL DEFAULT '',
 	storage_mib INTEGER NOT NULL DEFAULT 0 CHECK(typeof(storage_mib)='integer' AND storage_mib>=0),
 	host_bytes INTEGER NOT NULL DEFAULT 0 CHECK(typeof(host_bytes)='integer' AND host_bytes>=0),
 	expires_at TEXT NOT NULL DEFAULT '',
-	created_at TEXT NOT NULL CHECK(created_at<>'')
+	created_at TEXT NOT NULL CHECK(created_at<>''),
+	CHECK(state<>'ready' OR manifest_sha256<>'')
 );
 CREATE INDEX snapshots_by_tenant ON snapshots(tenant_id);
+CREATE UNIQUE INDEX snapshots_by_pool_key
+ON snapshots(pool_key)
+WHERE pool_key<>'' AND state IN ('capturing','ready');
 
 CREATE TABLE vms (
 	id TEXT PRIMARY KEY NOT NULL CHECK(id<>''),
 	slot INTEGER NOT NULL UNIQUE CHECK(slot>=0),
-	tenant_id TEXT NOT NULL CHECK(tenant_id<>''),
+	tenant_id TEXT NOT NULL DEFAULT '',
 	sandbox_id TEXT NOT NULL DEFAULT '',
-	pool_snapshot_id TEXT NOT NULL DEFAULT '',
 	purpose TEXT NOT NULL DEFAULT 'sandbox' CHECK(purpose IN ('sandbox','warm','build')),
 	state TEXT NOT NULL CHECK(state IN ('creating','running','stopped','deleting','quarantined')),
-	generation INTEGER NOT NULL DEFAULT 1 CHECK(typeof(generation)='integer' AND generation>=1),
 	instance TEXT NOT NULL CHECK(instance<>''),
 	directory TEXT NOT NULL CHECK(directory<>''),
 	image_digest TEXT NOT NULL CHECK(image_digest<>''),
@@ -57,17 +59,21 @@ CREATE TABLE vms (
 	disk_mib INTEGER NOT NULL CHECK(disk_mib>=1),
 	host_bytes INTEGER NOT NULL DEFAULT 0 CHECK(typeof(host_bytes)='integer' AND host_bytes>=0),
 	host_memory_mib INTEGER NOT NULL DEFAULT 0 CHECK(typeof(host_memory_mib)='integer' AND host_memory_mib>=0),
-	host_vcpus INTEGER NOT NULL DEFAULT 0 CHECK(typeof(host_vcpus)='integer' AND host_vcpus>=0),
 	backing_snapshot_id TEXT NOT NULL DEFAULT '',
 	memory_path TEXT NOT NULL DEFAULT '',
-	memory_digest TEXT NOT NULL DEFAULT '',
 	network_mode TEXT NOT NULL DEFAULT 'none' CHECK(network_mode IN ('none','proxy','direct')),
 	network_policy BLOB,
 	quarantine_reason TEXT NOT NULL DEFAULT '',
-	created_at TEXT NOT NULL CHECK(created_at<>'')
+	created_at TEXT NOT NULL CHECK(created_at<>''),
+	CHECK(
+		(purpose='warm' AND tenant_id='' AND sandbox_id='' AND backing_snapshot_id<>'') OR
+		(purpose='build' AND sandbox_id='') OR
+		(purpose='sandbox' AND tenant_id<>'')
+	)
 );
 CREATE INDEX vms_by_sandbox ON vms(sandbox_id) WHERE sandbox_id<>'';
-CREATE INDEX vms_by_pool ON vms(tenant_id, pool_snapshot_id) WHERE purpose='warm';
+CREATE INDEX vms_by_pool ON vms(vcpus, memory_mib, disk_mib, backing_snapshot_id) WHERE purpose='warm';
+CREATE INDEX vms_by_pool_image ON vms(image_digest, vcpus, memory_mib, disk_mib) WHERE purpose='warm';
 
 CREATE TABLE sandboxes (
 	id TEXT PRIMARY KEY NOT NULL CHECK(id<>''),

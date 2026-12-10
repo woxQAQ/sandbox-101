@@ -48,8 +48,10 @@ var (
 type Options struct {
 	// Context is the parent context for application workers. Nil uses context.Background().
 	Context context.Context
-	// StateDir is the private directory holding the database and managed resources.
+	// StateDir is the private directory holding silo.db, writer.lock, credentials, and audit logs.
 	StateDir string
+	// DataDir is the private directory holding images, VMs, snapshots, and goldens.
+	DataDir string
 	// Initialize creates a new store in a missing or empty StateDir.
 	// When false, Open requires an existing store.
 	Initialize bool
@@ -93,7 +95,7 @@ type Options struct {
 	// Nonpositive values adapt to host CPU count (clamped to 4..32).
 	ForkConcurrency int
 	// WarmTargets is the deployment's desired unclaimed warm supply, keyed by
-	// tenant and published snapshot.
+	// VM shape and published snapshot.
 	WarmTargets []sandbox.WarmTarget
 	// AuditMaxBytes caps one egress audit segment before rotation. Zero selects
 	// dataplane.DefaultAuditMaxBytes (16 MiB).
@@ -158,7 +160,7 @@ func Open(opts Options) (*App, error) {
 	if err := normalizeOptions(&opts); err != nil {
 		return nil, err
 	}
-	state, err := store.Open(opts.StateDir, opts.Initialize)
+	state, err := store.OpenWithDataDir(opts.StateDir, opts.DataDir, opts.Initialize)
 	if err != nil {
 		return nil, err
 	}
@@ -314,6 +316,9 @@ func initDataplane(app *App, locks appLocks) error {
 }
 
 func normalizeOptions(opts *Options) error {
+	if opts.StateDir == "" || opts.DataDir == "" {
+		return errs.Fail(ErrInvalid, "application.options.directories")
+	}
 	if opts.Backend == nil || opts.MaxMemoryMiB <= 0 || opts.MaxVCPUs <= 0 || opts.SafetyBytes < 0 {
 		return errs.Fail(ErrInvalid, "application.options.budgets")
 	}

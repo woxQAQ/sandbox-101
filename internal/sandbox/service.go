@@ -16,12 +16,11 @@ import (
 	"github.com/woxQAQ/silo/internal/errs"
 	"github.com/woxQAQ/silo/internal/host/guest"
 	hosttypes "github.com/woxQAQ/silo/internal/host/types"
-	"github.com/woxQAQ/silo/internal/image"
 	"github.com/woxQAQ/silo/internal/sandbox/internal/dbgen"
 	"github.com/woxQAQ/silo/internal/store"
 	"github.com/woxQAQ/silo/internal/store/credential"
+	"github.com/woxQAQ/silo/internal/store/snapshot"
 	"github.com/woxQAQ/silo/internal/syncutil"
-	"github.com/woxQAQ/silo/internal/tenant"
 	"github.com/woxQAQ/silo/types"
 )
 
@@ -63,8 +62,9 @@ type Options struct {
 // forks, warm pool maintenance, startup adoption, and tombstone collection.
 type Service struct {
 	database             store.TransactionalDB
-	stateDir             string
+	dataDir              string
 	credentials          *credential.Store
+	snapshots            *snapshot.Store
 	catalog              *Catalog
 	backend              hosttypes.Backend
 	guest                guest.Agent
@@ -76,7 +76,6 @@ type Service struct {
 	configLocks          *syncutil.KeyedLocks[string]
 	vmLocks              *syncutil.KeyedLocks[string]
 	idemLocks            *syncutil.ScopedLocks
-	pins                 *SnapshotPins
 	forkSem              chan struct{}
 	caPEM                string
 	epoch                string
@@ -111,9 +110,10 @@ func NewService(state store.Handle, dependencies Dependencies, options Options) 
 	}
 	return &Service{
 		database:       state.Database,
-		stateDir:       state.Directory,
+		dataDir:        state.DataDir,
 		credentials:    state.Credentials,
-		catalog:        NewCatalog(state.Database, state.Directory),
+		snapshots:      state.Snapshots,
+		catalog:        NewCatalog(state),
 		backend:        dependencies.Backend,
 		guest:          dependencies.Guest,
 		egress:         dependencies.Egress,
@@ -124,7 +124,6 @@ func NewService(state store.Handle, dependencies Dependencies, options Options) 
 		configLocks:    dependencies.ConfigLocks,
 		vmLocks:        dependencies.VMLocks,
 		idemLocks:      dependencies.IdemLocks,
-		pins:           &SnapshotPins{},
 		forkSem:        make(chan struct{}, forkConcurrency),
 		caPEM:          options.CAPEM,
 		epoch:          options.Epoch,
@@ -156,358 +155,6 @@ func (s *Service) beginMutation() (func(), error) {
 		return nil, errs.Fail(syncutil.ErrClosing, "sandbox.begin_mutation")
 	}
 	return s.lifetime.End, nil
-}
-
-// Claim synchronously provisions a sandbox from either a published OCI image
-// (cold start) or a published snapshot (warm pool first, then golden COW clone).
-func (s *Service) Claim(ctx context.Context, principal auth.Principal, key string, cmd types.Command) (types.SandboxDelivery, error) {
-	if principal.SandboxID != "" || principal.TenantID == "" {
-		return types.SandboxDelivery{}, errs.Fail(auth.ErrForbidden, "sandbox.claim")
-	}
-	end, err := s.beginMutation()
-	if err != nil {
-		return types.SandboxDelivery{}, err
-	}
-	defer end()
-
-	if (cmd.Image == "") == (cmd.SnapshotID == "") {
-		return types.SandboxDelivery{}, errs.InvalidInput("sandbox.claim", "claim requires exactly one of image or snapshot_id")
-	}
-
-	return runIdempotent(ctx, s, idemSpec{
-		ScopeID:        principal.TenantID,
-		Key:            key,
-		Action:         types.ActionClaim,
-		RejectDraining: true,
-		Request:        canonicalClaimCommand(cmd),
-	}, func(guard *idemGuard) (types.SandboxDelivery, error) {
-		settings, err := s.prepareSettings(principal, cmd)
-		if err != nil {
-			return types.SandboxDelivery{}, err
-		}
-		params := claimParams{
-			Principal: principal,
-			Command:   cmd,
-			Settings:  settings,
-			Guard:     guard,
-		}
-		if cmd.SnapshotID != "" {
-			return s.claimFromSnapshot(ctx, params)
-		}
-		return s.claimCold(ctx, params)
-	})
-}
-
-type claimParams struct {
-	Principal auth.Principal
-	Command   types.Command
-	Settings  Settings
-	Guard     *idemGuard
-}
-
-type claimReserveParams struct {
-	tenantID    string
-	sandboxID   string
-	tokenDigest string
-	settings    Settings
-	now         time.Time
-	guard       *idemGuard
-	imageDigest string
-	shape       types.Shape
-	snapshotID  string
-	memoryHash  string
-}
-
-type claimFinalizeParams struct {
-	principal     auth.Principal
-	sandboxID     string
-	token         string
-	vm            VMRecord
-	settings      Settings
-	resetIdentity bool
-}
-
-func (s *Service) claimCold(ctx context.Context, params claimParams) (types.SandboxDelivery, error) {
-	principal, cmd, settings, guard := params.Principal, params.Command, params.Settings, params.Guard
-	if err := validateShape(cmd.Shape); err != nil {
-		return types.SandboxDelivery{}, err
-	}
-	if _, err := image.LoadVerifiedManifest(ctx, s.database, s.stateDir, cmd.Image); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return types.SandboxDelivery{}, errs.Mark(err, ErrNotFound, "sandbox.claim_cold.load_image", slog.String("image", cmd.Image))
-		}
-		return types.SandboxDelivery{}, errs.Mark(err, ErrIncompatible, "sandbox.claim_cold.load_image", slog.String("image", cmd.Image))
-	}
-
-	sbID := newID("sb-")
-	token, tokenDigest, err := s.issueSandboxToken(sbID)
-	if err != nil {
-		return types.SandboxDelivery{}, err
-	}
-
-	now := time.Now().UTC()
-	settings.Deadline = now.Add(time.Duration(settings.TTLSeconds) * time.Second)
-	settings.ActiveEpoch = s.epoch
-	settings.ActiveRevision = 1
-
-	vm, err := s.reserveColdClaim(ctx, claimReserveParams{
-		tenantID:    principal.TenantID,
-		sandboxID:   sbID,
-		tokenDigest: tokenDigest,
-		settings:    settings,
-		now:         now,
-		guard:       guard,
-		imageDigest: cmd.Image,
-		shape:       cmd.Shape,
-	})
-	if err != nil {
-		return types.SandboxDelivery{}, err
-	}
-
-	if err := s.startColdVM(ctx, vm); err != nil {
-		s.rollbackFailedClaim(sbID, vm, err)
-		return types.SandboxDelivery{}, err
-	}
-	return s.finalizeClaimedSandbox(ctx, claimFinalizeParams{
-		principal:     principal,
-		sandboxID:     sbID,
-		token:         token,
-		vm:            vm,
-		settings:      settings,
-		resetIdentity: false,
-	})
-}
-
-func (s *Service) reserveColdClaim(ctx context.Context, params claimReserveParams) (VMRecord, error) {
-	var vm VMRecord
-	err := store.WithWriteTxIf(ctx, s.database, s.admissionGate.Check, func(tx *sql.Tx) error {
-		if err := tenant.CheckBudget(ctx, tx, params.tenantID, tenant.Usage{
-			Slots:      1,
-			StorageMiB: params.shape.DiskMiB,
-		}); err != nil {
-			return err
-		}
-		var allocErr error
-		vm, allocErr = s.allocateVMInTx(ctx, tx, vmAllocParams{
-			TenantID:    params.tenantID,
-			SandboxID:   params.sandboxID,
-			Purpose:     "sandbox",
-			Generation:  1,
-			ImageDigest: params.imageDigest,
-			Shape:       params.shape,
-			HostBytes:   runtimeHostBytes(params.shape),
-		})
-		if allocErr != nil {
-			return allocErr
-		}
-		if err := store.RequireOne(dbgen.New(tx).InsertSandbox(ctx, dbgen.InsertSandboxParams{
-			ID:              params.sandboxID,
-			TenantID:        params.tenantID,
-			State:           types.StateProvisioning,
-			VmID:            vm.ID,
-			SnapshotID:      "",
-			ImageDigest:     params.imageDigest,
-			Vcpus:           int64(params.shape.VCPUs),
-			MemoryMib:       params.shape.MemoryMiB,
-			DiskMib:         params.shape.DiskMiB,
-			ProvisionSource: "cold",
-			CreationEpoch:   s.epoch,
-			TokenDigest:     params.tokenDigest,
-			Settings:        store.MarshalDoc(params.settings),
-			ConfigRevision:  1,
-			Fenced:          0,
-			LastError:       "",
-			CreatedAt:       params.now.Format(time.RFC3339Nano),
-		})); err != nil {
-			return err
-		}
-		params.guard.MarkMutated()
-		return nil
-	})
-	return vm, err
-}
-
-func (s *Service) claimFromSnapshot(ctx context.Context, params claimParams) (types.SandboxDelivery, error) {
-	principal, cmd, settings, guard := params.Principal, params.Command, params.Settings, params.Guard
-	snap, manifest, releasePin, err := s.loadAndPinPublishedSnapshot(ctx, principal, cmd.SnapshotID)
-	if err != nil {
-		return types.SandboxDelivery{}, err
-	}
-	defer releasePin()
-	zeroShape := types.Shape{}
-	if cmd.Shape != zeroShape && cmd.Shape != manifest.Shape {
-		return types.SandboxDelivery{}, errs.InvalidInput("sandbox.claim_snapshot", "snapshot claim cannot override snapshot shape")
-	}
-
-	sbID := newID("sb-")
-	token, tokenDigest, err := s.issueSandboxToken(sbID)
-	if err != nil {
-		return types.SandboxDelivery{}, err
-	}
-
-	now := time.Now().UTC()
-	settings.Deadline = now.Add(time.Duration(settings.TTLSeconds) * time.Second)
-	settings.ActiveEpoch = s.epoch
-	settings.ActiveRevision = 1
-
-	vm, fromWarm, err := s.reserveSnapshotClaim(ctx, claimReserveParams{
-		tenantID:    principal.TenantID,
-		sandboxID:   sbID,
-		tokenDigest: tokenDigest,
-		settings:    settings,
-		now:         now,
-		guard:       guard,
-		imageDigest: manifest.Image,
-		shape:       manifest.Shape,
-		snapshotID:  snap.ID,
-		memoryHash:  manifest.Files["ch/memory-ranges"],
-	})
-	if err != nil {
-		return types.SandboxDelivery{}, err
-	}
-
-	if !fromWarm {
-		if err := s.startClonedVM(ctx, vm, snap, manifest); err != nil {
-			s.rollbackFailedClaim(sbID, vm, err)
-			return types.SandboxDelivery{}, err
-		}
-	}
-	return s.finalizeClaimedSandbox(ctx, claimFinalizeParams{
-		principal:     principal,
-		sandboxID:     sbID,
-		token:         token,
-		vm:            vm,
-		settings:      settings,
-		resetIdentity: true,
-	})
-}
-
-func (s *Service) reserveSnapshotClaim(ctx context.Context, params claimReserveParams) (VMRecord, bool, error) {
-	var (
-		vm              VMRecord
-		fromWarm        bool
-		provisionSource = "golden"
-	)
-	err := store.WithWriteTxIf(ctx, s.database, s.admissionGate.Check, func(tx *sql.Tx) error {
-		if err := tenant.CheckBudget(ctx, tx, params.tenantID, tenant.Usage{
-			Slots:      1,
-			StorageMiB: params.shape.DiskMiB,
-		}); err != nil {
-			return err
-		}
-		if warmVM, ok, warmErr := s.tryClaimWarmVMInTx(ctx, tx, warmClaimParams{
-			TenantID:   params.tenantID,
-			SnapshotID: params.snapshotID,
-			SandboxID:  params.sandboxID,
-		}); warmErr != nil {
-			return warmErr
-		} else if ok {
-			vm = warmVM
-			fromWarm = true
-			provisionSource = "warm"
-		} else {
-			var allocErr error
-			vm, allocErr = s.allocateVMInTx(ctx, tx, vmAllocParams{
-				TenantID:          params.tenantID,
-				SandboxID:         params.sandboxID,
-				Purpose:           "sandbox",
-				Generation:        1,
-				ImageDigest:       params.imageDigest,
-				Shape:             params.shape,
-				BackingSnapshotID: params.snapshotID,
-				MemoryDigest:      params.memoryHash,
-				HostBytes:         runtimeHostBytes(params.shape),
-			})
-			if allocErr != nil {
-				return allocErr
-			}
-		}
-		if err := store.RequireOne(dbgen.New(tx).InsertSandbox(ctx, dbgen.InsertSandboxParams{
-			ID:              params.sandboxID,
-			TenantID:        params.tenantID,
-			State:           types.StateProvisioning,
-			VmID:            vm.ID,
-			SnapshotID:      "",
-			ImageDigest:     params.imageDigest,
-			Vcpus:           int64(params.shape.VCPUs),
-			MemoryMib:       params.shape.MemoryMiB,
-			DiskMib:         params.shape.DiskMiB,
-			ProvisionSource: provisionSource,
-			CreationEpoch:   s.epoch,
-			TokenDigest:     params.tokenDigest,
-			Settings:        store.MarshalDoc(params.settings),
-			ConfigRevision:  1,
-			Fenced:          0,
-			LastError:       "",
-			CreatedAt:       params.now.Format(time.RFC3339Nano),
-		})); err != nil {
-			return err
-		}
-		params.guard.MarkMutated()
-		return nil
-	})
-	return vm, fromWarm, err
-}
-
-func (s *Service) rollbackFailedClaim(sandboxID string, vm VMRecord, cause error) {
-	bg := context.Background()
-	if revErr := s.revokeEgress(sandboxID); revErr != nil {
-		slog.Warn("silo failed to revoke egress during claim rollback", "sandbox", sandboxID, errs.LogAttr(revErr))
-	}
-	if txErr := store.WithWriteTx(bg, s.database, func(tx *sql.Tx) error {
-		if _, err := dbgen.New(tx).MarkSandboxTerminated(bg, dbgen.MarkSandboxTerminatedParams{
-			LastError: publicSandboxFailure(cause),
-			ID:        sandboxID,
-		}); err != nil {
-			return err
-		}
-		_, err := dbgen.New(tx).MarkVMDeleting(bg, vm.ID)
-		return err
-	}); txErr != nil {
-		slog.Warn("silo failed to record claim rollback in db", "sandbox", sandboxID, "vm", vm.ID, errs.LogAttr(txErr))
-	}
-	if cleanErr := s.cleanupVM(bg, vm); cleanErr != nil {
-		slog.Warn("silo deferred failed claim VM cleanup", "sandbox", sandboxID, "vm", vm.ID, errs.LogAttr(cleanErr))
-	}
-}
-
-func (s *Service) finalizeClaimedSandbox(ctx context.Context, params claimFinalizeParams) (types.SandboxDelivery, error) {
-	directPolicy, err := s.activateVM(ctx, activationParams{
-		VM:             params.vm,
-		SandboxID:      params.sandboxID,
-		TenantID:       params.principal.TenantID,
-		Settings:       params.settings,
-		ActiveRevision: params.settings.ActiveRevision,
-		ResetIdentity:  params.resetIdentity,
-	})
-	if err != nil {
-		s.rollbackFailedClaim(params.sandboxID, params.vm, err)
-		return types.SandboxDelivery{}, err
-	}
-	if err := s.persistVMRunning(ctx, params.vm, params.settings.Policy.Mode, directPolicy); err != nil {
-		s.rollbackFailedClaim(params.sandboxID, params.vm, err)
-		return types.SandboxDelivery{}, err
-	}
-	settings := params.settings
-	settings.Deadline = time.Now().UTC().Add(time.Duration(settings.TTLSeconds) * time.Second)
-	if err := store.WithWriteTx(ctx, s.database, func(tx *sql.Tx) error {
-		return store.RequireOne(dbgen.New(tx).UpdateSandboxRunning(ctx, dbgen.UpdateSandboxRunningParams{
-			VmID:     params.vm.ID,
-			Settings: store.MarshalDoc(settings),
-			ID:       params.sandboxID,
-		}))
-	}); err != nil {
-		s.rollbackFailedClaim(params.sandboxID, params.vm, err)
-		return types.SandboxDelivery{}, err
-	}
-	view, err := s.catalog.Get(ctx, params.principal, params.sandboxID)
-	if err != nil {
-		return types.SandboxDelivery{}, err
-	}
-	return types.SandboxDelivery{
-		Sandbox: view,
-		Token:   params.token,
-	}, nil
 }
 
 type configureParams struct {
@@ -890,7 +537,7 @@ func (s *Service) loadVM(ctx context.Context, vmID string) (VMRecord, error) {
 // concurrent GC expiry or DeleteCheckpoint cannot delete snapshot files between
 // visibility verification and startClonedVM.
 func (s *Service) loadAndPinPublishedSnapshot(ctx context.Context, principal auth.Principal, snapID string) (dbgen.Snapshot, SnapshotManifest, func(), error) {
-	releasePin := s.pins.Acquire(snapID)
+	releasePin := s.snapshots.Pin(snapID)
 	snap, manifest, err := s.loadPublishedSnapshot(ctx, principal, snapID)
 	if err != nil {
 		releasePin()
@@ -907,10 +554,10 @@ func (s *Service) loadPublishedSnapshot(ctx context.Context, principal auth.Prin
 	if err != nil {
 		return dbgen.Snapshot{}, SnapshotManifest{}, err
 	}
-	if !principal.Root && row.TenantID != principal.TenantID {
+	if !principal.Root && !isPublicGoldenSnapshot(row) && row.TenantID != principal.TenantID {
 		return dbgen.Snapshot{}, SnapshotManifest{}, errs.Fail(auth.ErrNotVisible, "sandbox.load_snapshot", slog.String("snapshot", snapID))
 	}
-	manifest, err := decodeSnapshotManifest(row.Manifest)
+	manifest, err := s.snapshots.LoadManifest(row.ID, row.ManifestSha256)
 	if err != nil {
 		return dbgen.Snapshot{}, SnapshotManifest{}, err
 	}

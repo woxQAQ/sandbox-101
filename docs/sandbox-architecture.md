@@ -14,9 +14,9 @@ Silo 将 VM 与快照资源编排为租户独占、可领取、休眠、分支�
 ## 供给、生命周期与分支
 
 - **Cold / Golden / Warm 供给**：
-  - `cold`：基于已发布 `image_digest` + `shape` 创建 VM 并执行 Control 激活。
-  - `golden`：对已发布 `snapshot_id` 持有内存 `SnapshotPins`，拷贝独立盘并 hardlink RAM，启动并激活后登记 `vms.backing_snapshot_id`。
-  - `warm`：部署配置通过 `warm-targets` 指定 `(tenant, snapshot)` 目标数；后台维护器预先克隆未领取的 warm VM（`pool_snapshot_id` 非空、`sandbox_id` 为空，NIC off，不接触租户凭据）。`claim` 时从就绪池原子认领并绑定到新 sandbox 后执行激活；池空或坏实例（标 `deleting` 回收）自动回退到 golden 克隆。
+  - `cold`：基于已发布 `image_digest` + `shape` 优先按 `(image_digest, shape)` 命中系统公共 golden 热池（命中后绑定租户并重置客体身份），未命中时冷启创建 VM 并执行 Control 激活。
+  - `golden`：对已发布 `snapshot_id` 持有内存 `SnapshotPins`，拷贝独立盘并 hardlink RAM，启动并激活后登记 `vms.backing_snapshot_id`。快照权限归属发布者（谁发的归谁，仅发布者与 `root` 可见/可删除）；热池为 `(image, shape)` 首次补池自动构建的系统 golden snapshot（`tenant_id=''` 且 `source_sandbox_id=''`）对所有租户公共可读/可认领（仅 `root` 可删除）。
+  - `warm`：部署配置通过 `warm-targets` 指定 `(shape, image)` 或 `(shape, snapshot)` 目标数。对于 `(shape, image)` 热键，首次 `MaintainWarmPool` 自动执行一次性构建生成唯一系统公共 golden snapshot（`snapshots_by_pool_key` 唯一索引保障不重复构建），后续所有补池均从该 golden 克隆；后台维护器预先克隆未领取的 warm VM（`backing_snapshot_id` 非空、`tenant_id` 与 `sandbox_id` 为空，NIC off，不接触租户凭据）。冷启动按 `(image_digest, shape)` 仅命中公共 golden 热池，显式模板认领按 `(shape, snapshot)` 命中；`fork` 与私有 `checkpoint` 不走热池。
 - **Build**：创建临时 VM 执行 warmup 命令与 `prepare_template`，capture 产出的 snapshot 标为 `published=1`，回收临时 VM 后返回 `Checkpoint`。build 期间网络保持 off。
 - **Pause / Resume**：
   - `pause`：撤销活跃数据连接与代理，pause CH 并捕获完整 sleep snapshot（`published=0`），将原 VM 标 `deleting` 停止清理，sandbox 进入 `paused` 并记录 `snapshot_id`。捕获失败保留原运行态。

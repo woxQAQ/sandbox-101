@@ -45,9 +45,9 @@ const (
 // Shape fixes the CPU, RAM and writable-disk capacity of a sandbox or build.
 // Memory and disk sizes use MiB (1 << 20 bytes).
 type Shape struct {
-	VCPUs     int   `json:"vcpus"`
-	MemoryMiB int64 `json:"memory_mib"`
-	DiskMiB   int64 `json:"disk_mib"`
+	VCPUs     int   `json:"vcpus" yaml:"vcpus" mapstructure:"vcpus"`
+	MemoryMiB int64 `json:"memory_mib" yaml:"memory_mib" mapstructure:"memory_mib"`
+	DiskMiB   int64 `json:"disk_mib" yaml:"disk_mib" mapstructure:"disk_mib"`
 }
 
 // Policy controls outbound access. Mode is none, proxy or direct.

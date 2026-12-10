@@ -192,7 +192,7 @@ func TestCloneHotPathChecksInodeStatsAndDoctorVerifiesSnapshotSHA256(t *testing.
 	if err := cp.App.Close(ctx); err != nil {
 		t.Fatal(err)
 	}
-	count, err := application.InspectStateReport(ctx, cp.StateDir)
+	count, err := application.InspectStateReport(ctx, cp.StateDir, cp.StateDir)
 	if err != nil || count != 1 {
 		t.Fatalf("InspectStateReport on intact snapshot = (%d, %v), want (1, nil)", count, err)
 	}
@@ -225,7 +225,7 @@ func TestCloneHotPathChecksInodeStatsAndDoctorVerifiesSnapshotSHA256(t *testing.
 	if err := os.Chtimes(diskPath, origModTime, origModTime); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := application.InspectStateReport(ctx, cp.StateDir); err == nil {
+	if _, err := application.InspectStateReport(ctx, cp.StateDir, cp.StateDir); err == nil {
 		t.Fatal("InspectStateReport accepted bit-rotted snapshot payload")
 	}
 }

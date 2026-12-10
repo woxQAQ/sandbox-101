@@ -259,6 +259,7 @@ func StartPrivate(t *testing.T, ctx context.Context) *Deployment {
 	address := fmt.Sprintf("127.0.0.1:%d", port)
 	siloArgs := []string{
 		"--state-dir=/run/p/e",
+		"--data-dir=/run/p/e",
 		"--socket=/run/p/manage/control.sock",
 		"--listen=" + address,
 		"--root-token-file=/run/p/root-token",

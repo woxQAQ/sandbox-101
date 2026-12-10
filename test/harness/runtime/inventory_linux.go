@@ -138,8 +138,8 @@ func (inv *VMInventory) AssertExited(t *testing.T, ctx context.Context, vmID str
 	}
 }
 
-// WaitWarmVM polls until a ready unclaimed warm VM exists for tenantID/snapshotID.
-func (inv *VMInventory) WaitWarmVM(t *testing.T, ctx context.Context, tenantID, snapshotID string, timeout time.Duration) string {
+// WaitWarmVM polls until a ready unclaimed warm VM exists for shape/snapshotID.
+func (inv *VMInventory) WaitWarmVM(t *testing.T, ctx context.Context, shape types.Shape, snapshotID string, timeout time.Duration) string {
 	t.Helper()
 	waitCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -147,8 +147,8 @@ func (inv *VMInventory) WaitWarmVM(t *testing.T, ctx context.Context, tenantID, 
 		var warmID string
 		err := inv.db.QueryRowContext(
 			waitCtx,
-			`SELECT id FROM vms WHERE purpose='warm' AND tenant_id=? AND pool_snapshot_id=? AND state='running' AND sandbox_id='' LIMIT 1`,
-			tenantID, snapshotID,
+			`SELECT id FROM vms WHERE purpose='warm' AND vcpus=? AND memory_mib=? AND disk_mib=? AND backing_snapshot_id=? AND state='running' AND sandbox_id='' LIMIT 1`,
+			shape.VCPUs, shape.MemoryMiB, shape.DiskMiB, snapshotID,
 		).Scan(&warmID)
 		if err == nil {
 			return warmID
@@ -158,7 +158,7 @@ func (inv *VMInventory) WaitWarmVM(t *testing.T, ctx context.Context, tenantID, 
 		}
 		select {
 		case <-waitCtx.Done():
-			t.Fatalf("warm target for %s/%s never published a ready VM: %v", tenantID, snapshotID, waitCtx.Err())
+			t.Fatalf("warm target for %dx%dx%d/%s never published a ready VM: %v", shape.VCPUs, shape.MemoryMiB, shape.DiskMiB, snapshotID, waitCtx.Err())
 		case <-time.After(100 * time.Millisecond):
 		}
 	}

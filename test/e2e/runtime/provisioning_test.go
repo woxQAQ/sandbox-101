@@ -5,6 +5,7 @@ package runtime_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"testing"
 	"time"
 
@@ -38,15 +39,16 @@ func runProvisioningTiers(t *testing.T, ctx context.Context, dep *rtharness.Depl
 	goldenID := golden.MustMachineID(t)
 	golden.Release(t, ctx, "tier-release-golden")
 
-	// Exercise & Verify 2: Restart Silo with --warm-target=<tenant>/<snapshot>=1,
+	// Exercise & Verify 2: Restart Silo with --warm-target=<vcpus>x<mem>x<disk>/<snapshot>=1,
 	// wait for a ready network-blocked warm VM, and verify warm claim reuses the exact live VMM.
 	t.Cleanup(func() {
 		// Drop the warm target after this scenario finishes so no unclaimed warm VM lingers.
 		dep.KillAndRestart(t, context.Background())
 	})
-	dep.KillAndRestart(t, ctx, "--warm-target="+tenant.TenantID+"/"+snapshotID+"=1")
+	warmSpec := fmt.Sprintf("%dx%dx%d/%s=1", cp.Shape.VCPUs, cp.Shape.MemoryMiB, cp.Shape.DiskMiB, snapshotID)
+	dep.KillAndRestart(t, ctx, "--warm-target="+warmSpec)
 
-	warmID := dep.Inventory.WaitWarmVM(t, ctx, tenant.TenantID, snapshotID, 2*time.Minute)
+	warmID := dep.Inventory.WaitWarmVM(t, ctx, cp.Shape, snapshotID, 2*time.Minute)
 	before := dep.Inventory.AssertVerified(t, ctx, warmID)
 	if before.NetworkActual || before.NetworkEnabled {
 		t.Fatalf("unclaimed warm VM must have network disabled: %+v", before)

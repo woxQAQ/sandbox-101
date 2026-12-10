@@ -102,24 +102,41 @@ func DataArtifact(identity LayerArtifactIdentity, index int) ImageArtifact {
 	}
 }
 
+func (m ImageManifest) validLayeredLayout() bool {
+	if m.Format != 2 || m.Layout != LayeredEROFSLayout || m.Architecture != runtime.GOARCH {
+		return false
+	}
+	if len(m.DiffIDs) < 1 || len(m.DiffIDs) > MaxImageDataDevices {
+		return false
+	}
+	return len(m.Layers) == len(m.DiffIDs) && len(m.Artifacts) == len(m.DiffIDs)+1
+}
+
+func (m ImageManifest) validLayeredTools() bool {
+	if _, err := SHAName(m.Builder); err != nil || m.Builder != ImageBuilder(m.Tools) {
+		return false
+	}
+	if goEROFS := m.Tools["go-erofs"]; goEROFS != "" && goEROFS != sharedEROFSVersion {
+		return false
+	}
+	if !supportedEROFSVersion(m.Tools["mkfs.erofs"]) || !supportedEROFSVersion(m.Tools["fsck.erofs"]) {
+		return false
+	}
+	return erofsVersion.FindString(m.Tools["mkfs.erofs"]) == erofsVersion.FindString(m.Tools["fsck.erofs"])
+}
+
 func (m ImageManifest) validateLayered() error {
 	bad := func() error {
 		return errors.New("invalid layered EROFS materialization identity/order")
 	}
-	if m.Format != 2 || m.Layout != LayeredEROFSLayout || m.Architecture != runtime.GOARCH || len(m.DiffIDs) < 1 ||
-		len(m.DiffIDs) > MaxImageDataDevices ||
-		len(m.Layers) != len(m.DiffIDs) ||
-		len(m.Artifacts) != len(m.DiffIDs)+1 {
+	if !m.validLayeredLayout() {
 		return bad()
 	}
 	name, err := SHAName(m.Digest)
 	if err != nil {
 		return bad()
 	}
-	if _, err = SHAName(
-		m.Builder,
-	); err != nil || m.Builder != ImageBuilder(m.Tools) || m.Tools["go-erofs"] != "" && m.Tools["go-erofs"] != sharedEROFSVersion || !supportedEROFSVersion(m.Tools["mkfs.erofs"]) || !supportedEROFSVersion(m.Tools["fsck.erofs"]) ||
-		erofsVersion.FindString(m.Tools["mkfs.erofs"]) != erofsVersion.FindString(m.Tools["fsck.erofs"]) {
+	if !m.validLayeredTools() {
 		return bad()
 	}
 	if len(m.Files) != 3 {
@@ -220,11 +237,17 @@ func (m ImageManifest) VerifyLayeredArtifacts(state, imageDir string) error {
 	return verifyImageDeviceTable(filepath.Join(imageDir, "fsmeta.erofs"), layers, m.DiffIDs, m.SharedLayered())
 }
 
+func validRelativeArtifactPath(rel string) bool {
+	if filepath.IsAbs(rel) || rel == "." || filepath.Clean(rel) != rel {
+		return false
+	}
+	return !strings.HasPrefix(rel, "../") && !strings.Contains(rel, "\\")
+}
+
 // Refuse symlink components and writable artifacts, not only a final symlink.
 // The daemon owns the private state directory and serializes all mutations.
 func verifyImmutable(root, rel, want string) error {
-	if filepath.IsAbs(rel) || rel == "." || filepath.Clean(rel) != rel || strings.HasPrefix(rel, "../") ||
-		strings.Contains(rel, "\\") {
+	if !validRelativeArtifactPath(rel) {
 		return errors.New("invalid immutable artifact path")
 	}
 	file := root

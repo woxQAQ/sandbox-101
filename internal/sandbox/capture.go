@@ -16,6 +16,7 @@ import (
 	hosttypes "github.com/woxQAQ/silo/internal/host/types"
 	"github.com/woxQAQ/silo/internal/sandbox/internal/dbgen"
 	"github.com/woxQAQ/silo/internal/store"
+	"github.com/woxQAQ/silo/internal/store/snapshot"
 	"github.com/woxQAQ/silo/internal/tenant"
 )
 
@@ -23,6 +24,8 @@ type captureParams struct {
 	VM              VMRecord
 	TenantID        string
 	SourceSandboxID string
+	PoolKey         string
+	Kind            snapshot.Kind
 	Published       bool
 	SkipContentHash bool
 	TTLSeconds      int64
@@ -52,7 +55,18 @@ type capturePlan struct {
 
 func (s *Service) newCapturePlan(params captureParams) capturePlan {
 	vm := params.VM
-	snapID := newID("snap-")
+	kind := params.Kind
+	if kind == "" {
+		switch {
+		case params.PoolKey != "":
+			kind = snapshot.KindGolden
+		case params.SourceSandboxID != "":
+			kind = snapshot.KindCheckpoint
+		default:
+			kind = snapshot.KindSnapshot
+		}
+	}
+	snapID := snapshot.NewID(kind)
 	opID := newID("op-")
 	storageMiB := snapshotStorageMiB(vm.Shape)
 	now := time.Now().UTC()
@@ -66,7 +80,7 @@ func (s *Service) newCapturePlan(params captureParams) capturePlan {
 		params:       params,
 		snapID:       snapID,
 		opID:         opID,
-		snapDir:      filepath.Join(s.stateDir, "snapshots", snapID),
+		snapDir:      s.snapshots.Dir(snapID),
 		rawDir:       filepath.Join(vm.Directory, "capture", opID),
 		storageMiB:   storageMiB,
 		estHostBytes: (storageMiB << 20) + (64 << 20),
@@ -78,14 +92,14 @@ func (s *Service) newCapturePlan(params captureParams) capturePlan {
 
 // captureVM pauses vm, captures VMM state and writable disk inside the host
 // isolated CaptureBoundary, seals and atomically publishes the snapshot under
-// <stateDir>/snapshots/<snapID>, and commits its ready DB record.
+// <dataDir>/{snapshots,goldens}/<snapID>, and commits its ready DB record.
 //
-// The returned snapshot stays pinned in s.pins until the caller invokes
+// The returned snapshot stays pinned in s.snapshots until the caller invokes
 // result.ReleasePin, preventing background GC from collecting an unpublished
 // snapshot before Pause or Fork finishes adopting it.
 func (s *Service) captureVM(ctx context.Context, params captureParams) (result captureResult, err error) {
 	plan := s.newCapturePlan(params)
-	releasePin := s.pins.Acquire(plan.snapID)
+	releasePin := s.snapshots.Pin(plan.snapID)
 	transferPin := false
 	defer func() {
 		if !transferPin {
@@ -101,7 +115,7 @@ func (s *Service) captureVM(ctx context.Context, params captureParams) (result c
 		return captureResult{}, cause
 	}
 
-	resource := params.VM.Resource(s.stateDir)
+	resource := params.VM.Resource(s.dataDir)
 	boundary, err := s.prepareCaptureBoundary(resource, plan.opID)
 	if err != nil {
 		return fail(err)
@@ -159,18 +173,18 @@ func (s *Service) finalizeCapturePublication(
 	boundary *storage.CaptureBoundary,
 	diskReflinked bool,
 ) (SnapshotManifest, error) {
-	manifest, manifestBytes, memoryReflinked, err := s.sealCapturePublication(plan, boundary)
+	manifest, memoryReflinked, err := s.sealCapturePublication(plan, boundary)
 	if err != nil {
 		return SnapshotManifest{}, err
 	}
-	if err := s.publishAndRecordCapture(ctx, plan, boundary, manifestBytes); err != nil {
+	if err := s.publishAndRecordCapture(ctx, plan, boundary, manifest); err != nil {
 		return SnapshotManifest{}, err
 	}
 
 	// Best-effort removal of raw capture directory once snapshot is published.
 	// Remove rawDir before FIEMAP inspection so temporary raw CH artifacts do
 	// not inflate FIEMAP_EXTENT_SHARED counts on the published snapshot.
-	_ = storage.SafeRemoveTree(ctx, filepath.Join(s.stateDir, "vms"), plan.rawDir)
+	_ = storage.SafeRemoveTree(ctx, filepath.Join(s.dataDir, "vms"), plan.rawDir)
 
 	logCaptureStorageStats(captureStorageReport{
 		snapshotID:      plan.snapID,
@@ -201,11 +215,11 @@ func (s *Service) reserveCaptureSnapshot(ctx context.Context, plan capturePlan) 
 			ID:              plan.snapID,
 			TenantID:        params.TenantID,
 			SourceSandboxID: params.SourceSandboxID,
+			PoolKey:         params.PoolKey,
 			State:           "capturing",
 			Published:       plan.publishedInt,
-			Directory:       plan.snapDir,
 			RawDir:          plan.rawDir,
-			Manifest:        nil,
+			ManifestSha256:  "",
 			StorageMib:      plan.storageMiB,
 			HostBytes:       plan.estHostBytes,
 			ExpiresAt:       plan.expiresAt,
@@ -227,17 +241,15 @@ func (s *Service) cleanupFailedCapture(plan capturePlan) {
 		slog.Warn("silo failed to mark aborted capture snapshot deleting", "snapshot", plan.snapID, errs.LogAttr(markErr))
 		return
 	}
-	errRaw := storage.SafeRemoveTree(bg, filepath.Join(s.stateDir, "vms"), plan.rawDir)
-	errFinal := storage.SafeRemoveTree(bg, filepath.Join(s.stateDir, "snapshots"), plan.snapDir)
-	if errRaw == nil && errFinal == nil {
+	if removeErr := s.snapshots.Remove(bg, plan.snapID, plan.rawDir); removeErr == nil {
 		if delErr := store.WithWriteTx(bg, s.database, func(tx *sql.Tx) error {
 			_, err := dbgen.New(tx).DeleteSnapshot(bg, plan.snapID)
 			return err
 		}); delErr != nil {
 			slog.Warn("silo failed to delete aborted capture snapshot row", "snapshot", plan.snapID, errs.LogAttr(delErr))
 		}
-	} else if cleanErr := errs.Join("sandbox.capture.cleanup", []error{errRaw, errFinal}, slog.String("snapshot", plan.snapID)); cleanErr != nil {
-		slog.Warn("silo deferred aborted capture snapshot cleanup", "snapshot", plan.snapID, errs.LogAttr(cleanErr))
+	} else {
+		slog.Warn("silo deferred aborted capture snapshot cleanup", "snapshot", plan.snapID, errs.LogAttr(removeErr))
 	}
 }
 
@@ -280,35 +292,35 @@ func (s *Service) capturePausedArtifacts(
 func (s *Service) sealCapturePublication(
 	plan capturePlan,
 	boundary *storage.CaptureBoundary,
-) (SnapshotManifest, []byte, bool, error) {
+) (SnapshotManifest, bool, error) {
 	vm := plan.params.VM
 	matReport, err := boundary.MaterializeWithReport(vm.Shape.MemoryMiB)
 	if err != nil {
-		return SnapshotManifest{}, nil, false, err
+		return SnapshotManifest{}, false, err
 	}
 	pubDir := filepath.Join(boundary.Path, "publication")
 	if err := storage.ValidateCOWTopology(filepath.Join(pubDir, "ch"), uint64(vm.Shape.MemoryMiB)<<20); err != nil {
-		return SnapshotManifest{}, nil, false, errs.Mark(err, ErrIncompatible, "sandbox.capture.validate_cow", slog.String("snapshot", plan.snapID))
+		return SnapshotManifest{}, false, errs.Mark(err, ErrIncompatible, "sandbox.capture.validate_cow", slog.String("snapshot", plan.snapID))
 	}
 	var files map[string]string
 	if !plan.params.SkipContentHash {
 		files, err = storage.HashSnapshotTree(pubDir)
 		if err != nil {
-			return SnapshotManifest{}, nil, false, err
+			return SnapshotManifest{}, false, err
 		}
 		if !storage.CompleteCaptureFiles(files) {
-			return SnapshotManifest{}, nil, false, errs.Fail(ErrIncompatible, "sandbox.capture.incomplete_artifacts", slog.String("snapshot", plan.snapID))
+			return SnapshotManifest{}, false, errs.Fail(ErrIncompatible, "sandbox.capture.incomplete_artifacts", slog.String("snapshot", plan.snapID))
 		}
 	}
 	if err := storage.SealTree(pubDir); err != nil {
-		return SnapshotManifest{}, nil, false, fmt.Errorf("seal snapshot payloads %s: %w", plan.snapID, err)
+		return SnapshotManifest{}, false, fmt.Errorf("seal snapshot payloads %s: %w", plan.snapID, err)
 	}
 	fileStats, err := storage.StatCaptureFiles(pubDir)
 	if err != nil {
-		return SnapshotManifest{}, nil, false, fmt.Errorf("stat snapshot payloads %s: %w", plan.snapID, err)
+		return SnapshotManifest{}, false, fmt.Errorf("stat snapshot payloads %s: %w", plan.snapID, err)
 	}
 	if !storage.CompleteCaptureFileStats(fileStats) {
-		return SnapshotManifest{}, nil, false, errs.Fail(ErrIncompatible, "sandbox.capture.incomplete_artifacts", slog.String("snapshot", plan.snapID))
+		return SnapshotManifest{}, false, errs.Fail(ErrIncompatible, "sandbox.capture.incomplete_artifacts", slog.String("snapshot", plan.snapID))
 	}
 
 	manifest := SnapshotManifest{
@@ -323,32 +335,26 @@ func (s *Service) sealCapturePublication(
 		FileStats:     fileStats,
 		CreatedAt:     plan.now,
 	}
-	manifestBytes := store.MarshalDoc(manifest)
-	if err := boundary.SealPublication(pubDir, manifestBytes); err != nil {
-		return SnapshotManifest{}, nil, false, fmt.Errorf("seal snapshot %s: %w", plan.snapID, err)
-	}
-	return manifest, manifestBytes, matReport.MemoryReflinked(), nil
+	return manifest, matReport.MemoryReflinked(), nil
 }
 
 func (s *Service) publishAndRecordCapture(
 	ctx context.Context,
 	plan capturePlan,
 	boundary *storage.CaptureBoundary,
-	manifestBytes []byte,
+	manifest SnapshotManifest,
 ) error {
-	if err := os.MkdirAll(filepath.Join(s.stateDir, "snapshots"), 0o700); err != nil {
-		return fmt.Errorf("ensure snapshots dir: %w", err)
+	pubDir := filepath.Join(boundary.Path, "publication")
+	manifestSHA256, actualBytes, err := s.snapshots.SealAndPublish(boundary, pubDir, manifest)
+	if err != nil {
+		return err
 	}
-	if err := boundary.Publish(plan.snapDir); err != nil {
-		return fmt.Errorf("publish snapshot %s: %w", plan.snapID, err)
-	}
-	actualBytes := fsutil.DirRegularBytes(plan.snapDir)
 	return store.WithWriteTx(ctx, s.database, func(tx *sql.Tx) error {
 		return store.RequireOne(dbgen.New(tx).MarkSnapshotReady(ctx, dbgen.MarkSnapshotReadyParams{
-			Published: plan.publishedInt,
-			Manifest:  manifestBytes,
-			HostBytes: actualBytes,
-			ID:        plan.snapID,
+			Published:      plan.publishedInt,
+			ManifestSha256: manifestSHA256,
+			HostBytes:      actualBytes,
+			ID:             plan.snapID,
 		}))
 	})
 }
@@ -367,7 +373,7 @@ const (
 // sandboxes. Running VMs retain their own POSIX hardlink to memory-ranges and
 // stay independent.
 func (s *Service) cleanupSnapshot(ctx context.Context, snap dbgen.Snapshot) (bool, error) {
-	if s.pins.Pinned(snap.ID) {
+	if s.snapshots.Pinned(snap.ID) {
 		return false, nil
 	}
 	check, err := store.WithReadTx(ctx, s.database, func(tx *sql.Tx) (snapshotCleanupCheck, error) {
@@ -400,15 +406,8 @@ func (s *Service) cleanupSnapshot(ctx context.Context, snap dbgen.Snapshot) (boo
 	case snapshotCleanupSkip:
 		return false, nil
 	}
-	if snap.RawDir != "" {
-		if err := storage.SafeRemoveTree(ctx, filepath.Join(s.stateDir, "vms"), snap.RawDir); err != nil {
-			return false, err
-		}
-	}
-	if snap.Directory != "" {
-		if err := storage.SafeRemoveTree(ctx, filepath.Join(s.stateDir, "snapshots"), snap.Directory); err != nil {
-			return false, err
-		}
+	if err := s.snapshots.Remove(ctx, snap.ID, snap.RawDir); err != nil {
+		return false, err
 	}
 	if err := store.WithWriteTx(ctx, s.database, func(tx *sql.Tx) error {
 		q := dbgen.New(tx)
@@ -416,7 +415,7 @@ func (s *Service) cleanupSnapshot(ctx context.Context, snap dbgen.Snapshot) (boo
 		if err != nil {
 			return err
 		}
-		if sbCount > 0 || s.pins.Pinned(snap.ID) {
+		if sbCount > 0 || s.snapshots.Pinned(snap.ID) {
 			return ErrConflict
 		}
 		_, err = q.DeleteSnapshot(ctx, snap.ID)

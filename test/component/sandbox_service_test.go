@@ -51,7 +51,7 @@ func TestBuildGoldenAndWarmPoolSupplyTiers(t *testing.T) {
 	// Reopen with WarmTargets=2 and reconcile warm pool -> 2 warm VMs launch.
 	cp.ReopenWithWarmTargets(t, []sandbox.WarmTarget{
 		{
-			TenantID:   "tenant",
+			Shape:      harness.DefaultShape,
 			SnapshotID: built.SnapshotID,
 			Target:     2,
 		},
@@ -62,6 +62,13 @@ func TestBuildGoldenAndWarmPoolSupplyTiers(t *testing.T) {
 	}
 	if got := cp.Backend.Count("launch") - launchesBefore; got != 2 {
 		t.Fatalf("MaintainWarmPool launched %d VMs, want 2", got)
+	}
+	var warmTenantCount int
+	if err := cp.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM vms WHERE purpose='warm' AND tenant_id='' AND backing_snapshot_id=?`, built.SnapshotID).Scan(&warmTenantCount); err != nil {
+		t.Fatal(err)
+	}
+	if warmTenantCount != 2 {
+		t.Fatalf("unclaimed warm VMs with empty tenant_id = %d, want 2", warmTenantCount)
 	}
 
 	// Claiming from snapshot now reuses a warm VM without launching a new one.
@@ -82,15 +89,40 @@ func TestBuildGoldenAndWarmPoolSupplyTiers(t *testing.T) {
 	if cp.Backend.Count("launch") != launchesBeforeClaim {
 		t.Fatal("warm claim unexpectedly launched a fresh VM")
 	}
+	var claimedTenantID string
+	if err := cp.DB.QueryRowContext(ctx, `SELECT tenant_id FROM vms WHERE id=?`, warm.Sandbox.VMID).Scan(&claimedTenantID); err != nil {
+		t.Fatal(err)
+	}
+	if claimedTenantID != cp.Tenant.TenantID {
+		t.Fatalf("claimed warm VM tenant_id = %q, want %q", claimedTenantID, cp.Tenant.TenantID)
+	}
 
-	// Dropping WarmTargets retires remaining unclaimed warm VMs cleanly.
-	cp.ReopenWithWarmTargets(t, nil)
-	stopsBefore := cp.Backend.Count("stop")
+	// Mismatched shape target does not launch warm VMs and retires old shape warm VMs.
+	otherShape := harness.DefaultShape
+	otherShape.VCPUs++
+	cp.ReopenWithWarmTargets(t, []sandbox.WarmTarget{
+		{
+			Shape:      otherShape,
+			SnapshotID: built.SnapshotID,
+			Target:     1,
+		},
+	})
+	stopsBeforeMismatch := cp.Backend.Count("stop")
+	launchesBeforeMismatch := cp.Backend.Count("launch")
 	if err := cp.App.Sandbox.MaintainWarmPool(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if cp.Backend.Count("stop") <= stopsBefore {
-		t.Fatal("clearing warm targets did not retire unclaimed warm VM")
+	if cp.Backend.Count("stop") <= stopsBeforeMismatch {
+		t.Fatal("changing warm target shape did not retire remaining unclaimed warm VM")
+	}
+	if cp.Backend.Count("launch") != launchesBeforeMismatch {
+		t.Fatal("mismatched warm target shape unexpectedly launched a warm VM")
+	}
+
+	// Dropping WarmTargets cleanly handles empty pool.
+	cp.ReopenWithWarmTargets(t, nil)
+	if err := cp.App.Sandbox.MaintainWarmPool(ctx); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -108,7 +140,7 @@ func TestMaintainWarmPoolDoesNotRetireConcurrentlyClaimedVM(t *testing.T) {
 	}
 	cp.ReopenWithWarmTargets(t, []sandbox.WarmTarget{
 		{
-			TenantID:   "tenant",
+			Shape:      harness.DefaultShape,
 			SnapshotID: built.SnapshotID,
 			Target:     2,
 		},
@@ -388,7 +420,7 @@ func TestHostOnlySecretsNeverEnterSQLiteOrOfflineBackup(t *testing.T) {
 	if _, err := application.RestoreBackup(ctx, restoredDir, backupDir); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := application.InspectStateReport(ctx, restoredDir); err != nil {
+	if _, err := application.InspectStateReport(ctx, restoredDir, restoredDir); err != nil {
 		t.Fatalf("restored state failed InspectStateReport: %v", err)
 	}
 }

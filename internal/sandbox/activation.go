@@ -78,7 +78,7 @@ func (s *Service) activateVM(ctx context.Context, params activationParams) (*hos
 	if s.guest == nil {
 		return nil, errs.Fail(ErrIncompatible, "sandbox.activate.guest_unavailable")
 	}
-	resource := params.VM.Resource(s.stateDir)
+	resource := params.VM.Resource(s.dataDir)
 	policy := params.Settings.Policy
 
 	// Step 1: always keep NIC down before changing network policy or identity.

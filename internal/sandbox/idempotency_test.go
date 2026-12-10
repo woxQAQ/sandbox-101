@@ -28,10 +28,10 @@ func openTestIdemService(t *testing.T) *Service {
 
 	return &Service{
 		database:      state.Database(),
-		stateDir:      state.Directory(),
+		dataDir:       state.DataDir(),
+		snapshots:     state.Snapshots(),
 		admissionGate: &syncutil.AdmissionGate{},
 		idemLocks:     &syncutil.ScopedLocks{},
-		pins:          &SnapshotPins{},
 	}
 }
 

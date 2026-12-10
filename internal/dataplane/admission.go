@@ -174,7 +174,7 @@ func (p *Plane) ensureEpochBound(ctx context.Context, principal auth.Principal, 
 // configuration guard. Verification never renews a lease during socket handoff
 // or periodic connection enforcement.
 func (p *Plane) finalAdmission(ctx context.Context, principal auth.Principal, identity connectionIdentity) (types.Sandbox, sandbox.Settings, int64, error) {
-	id, instance, activeRev := identity.SandboxID, identity.Instance, identity.ActiveRevision
+	id := identity.SandboxID
 	if p.lifetime.Closing() {
 		return types.Sandbox{}, sandbox.Settings{}, 0, errs.Fail(syncutil.ErrClosing, "dataplane.final_admission")
 	}
@@ -189,8 +189,7 @@ func (p *Plane) finalAdmission(ctx context.Context, principal auth.Principal, id
 	if err != nil {
 		return view, sandbox.Settings{}, 0, err
 	}
-	closing := p.connections.Closing()
-	if closing || view.State != types.StateRunning || view.Instance != instance || settings.ActiveRevision != activeRev || settings.ActiveEpoch != p.epoch || !time.Now().Before(settings.Deadline) {
+	if !p.sandboxReadyForStream(view, settings, identity) {
 		return view, sandbox.Settings{}, 0, errs.Fail(ErrConflict, "dataplane.final_admission.changed", slog.String("sandbox", id))
 	}
 	_, resource, err := p.catalog.ReadyVMForData(ctx, view)
@@ -201,6 +200,15 @@ func (p *Plane) finalAdmission(ctx context.Context, principal auth.Principal, id
 		return view, sandbox.Settings{}, 0, errs.Fail(ErrConflict, "dataplane.final_admission.binding_unready", slog.String("sandbox", id))
 	}
 	return view, settings, configRev, nil
+}
+
+func (p *Plane) sandboxReadyForStream(view types.Sandbox, settings sandbox.Settings, identity connectionIdentity) bool {
+	if p.connections.Closing() || view.State != types.StateRunning || view.Instance != identity.Instance {
+		return false
+	}
+	return settings.ActiveRevision == identity.ActiveRevision &&
+		settings.ActiveEpoch == p.epoch &&
+		time.Now().Before(settings.Deadline)
 }
 
 func (p *Plane) revokeEgress(sandboxID string) error {

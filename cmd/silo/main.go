@@ -205,6 +205,7 @@ func buildAppOptions(ctx context.Context, cfg Daemon, backend *ch.CloudHyperviso
 	return application.Options{
 		Context:          ctx,
 		StateDir:         cfg.StateDir,
+		DataDir:          cfg.DataDir,
 		Initialize:       cfg.Init,
 		Backend:          backend,
 		Guest:            guest.Client{},
@@ -265,7 +266,7 @@ func serve(ctx context.Context, cfg Daemon, service *application.App) error {
 		defer close(workDone)
 		maintain(workCtx, cfg, service)
 	}()
-	slog.Info("Silo listening", "http", business.Addr().String(), "management", cfg.Socket, "state", cfg.StateDir)
+	slog.Info("Silo listening", "http", business.Addr().String(), "management", cfg.Socket, "state", cfg.StateDir, "data", cfg.DataDir)
 	var serveErr error
 	select {
 	case <-ctx.Done():

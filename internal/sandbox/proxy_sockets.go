@@ -18,7 +18,7 @@ type ProxySockets struct {
 func NewProxySockets(ctx context.Context, state *store.State, backend hosttypes.Backend) *ProxySockets {
 	return &ProxySockets{
 		ctx:     ctx,
-		catalog: NewCatalog(state.Database(), state.Directory()),
+		catalog: NewCatalog(state.Handle()),
 		backend: backend,
 	}
 }

@@ -123,6 +123,7 @@ func OpenRelay(t *testing.T, opts RelayOptions) *Relay {
 
 	app, err := application.Open(application.Options{
 		StateDir:     root,
+		DataDir:      root,
 		Initialize:   true,
 		Backend:      backend,
 		Guest:        relayGuest{},

@@ -32,7 +32,7 @@ func (p *Plane) ReconcileBindings() error {
 				continue
 			}
 		}
-		if lookup == nil && (settings.Policy.Mode == types.PolicyModeNone || (len(settings.Secrets) > 0 && settings.ActiveEpoch != p.epoch) || !time.Now().Before(settings.Deadline)) {
+		if lookup == nil && p.shouldRevokeBinding(settings, time.Now()) {
 			lookup = p.revokeEgress(id)
 		}
 		rebind := lookup == nil && settings.ActiveEpoch != p.epoch && time.Now().Before(settings.Deadline) && p.guest != nil
@@ -50,6 +50,13 @@ func (p *Plane) ReconcileBindings() error {
 		}
 	}
 	return nil
+}
+
+func (p *Plane) shouldRevokeBinding(settings sandbox.Settings, now time.Time) bool {
+	if settings.Policy.Mode == types.PolicyModeNone || !now.Before(settings.Deadline) {
+		return true
+	}
+	return len(settings.Secrets) > 0 && settings.ActiveEpoch != p.epoch
 }
 
 // BindingError reports the last retained background binding-maintenance error

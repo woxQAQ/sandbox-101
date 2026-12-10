@@ -231,11 +231,9 @@ func (s *Service) reserveForkBranches(ctx context.Context, params forkReservePar
 				TenantID:          params.tenantID,
 				SandboxID:         preTokens[i].id,
 				Purpose:           "sandbox",
-				Generation:        1,
 				ImageDigest:       manifest.Image,
 				Shape:             manifest.Shape,
 				BackingSnapshotID: params.source.Snapshot.ID,
-				MemoryDigest:      manifest.Files["ch/memory-ranges"],
 				HostBytes:         perBranchHostBytes,
 			})
 			if allocErr != nil {
@@ -476,7 +474,7 @@ func (s *Service) prepareForkSourceSandbox(ctx context.Context, principal auth.P
 		if err != nil {
 			return forkSource{}, err
 		}
-		manifest, err := decodeSnapshotManifest(snap.Manifest)
+		manifest, err := s.snapshots.LoadManifest(snap.ID, snap.ManifestSha256)
 		if err != nil {
 			return forkSource{}, err
 		}
@@ -484,7 +482,7 @@ func (s *Service) prepareForkSourceSandbox(ctx context.Context, principal auth.P
 			Snapshot:   snap,
 			Manifest:   manifest,
 			Ephemeral:  false,
-			ReleasePin: s.pins.Acquire(snap.ID),
+			ReleasePin: s.snapshots.Pin(snap.ID),
 		}, nil
 
 	default:

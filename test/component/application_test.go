@@ -181,7 +181,7 @@ func TestSiloRealEgressUsesOwnedCallbacks(t *testing.T) {
 	}); !errors.Is(err, syncutil.ErrClosing) {
 		t.Fatalf("retained callback bypassed closing barrier: %v", err)
 	}
-	if _, err := application.InspectStateReport(ctx, cp.StateDir); err != nil {
+	if _, err := application.InspectStateReport(ctx, cp.StateDir, cp.StateDir); err != nil {
 		t.Fatalf("egress audit did not preserve authenticated store: %v", err)
 	}
 }

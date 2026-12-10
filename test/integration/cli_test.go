@@ -116,7 +116,7 @@ func TestSiloDaemonCLIProtocolsBackupAndRestore(t *testing.T) {
 
 	startDaemon := func(name string, init bool, targetState, targetSock string, targetPort int) *harness.Process {
 		t.Helper()
-		args := []string{"--config", siloCfg, "--state-dir", targetState}
+		args := []string{"--config", siloCfg, "--state-dir", targetState, "--data-dir", targetState}
 		if init {
 			args = append(args, "--listen", fmt.Sprintf("127.0.0.1:%d", targetPort), "--socket", targetSock, "--init")
 		}

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/woxQAQ/silo/internal/sandbox"
+	"github.com/woxQAQ/silo/types"
 )
 
 func TestDaemonWarmTargetSources(t *testing.T) {
@@ -16,14 +17,24 @@ func TestDaemonWarmTargetSources(t *testing.T) {
 	if err := os.Unsetenv("SILO_WARM_TARGETS"); err != nil {
 		t.Fatal(err)
 	}
+	shapeA := types.Shape{
+		VCPUs:     1,
+		MemoryMiB: 128,
+		DiskMiB:   64,
+	}
+	shapeB := types.Shape{
+		VCPUs:     2,
+		MemoryMiB: 256,
+		DiskMiB:   128,
+	}
 	fileTargets := []sandbox.WarmTarget{
 		{
-			TenantID:   "a",
+			Shape:      shapeA,
 			SnapshotID: "golden",
 			Target:     1,
 		},
 		{
-			TenantID:   "b",
+			Shape:      shapeB,
 			SnapshotID: "golden",
 			Target:     2,
 		},
@@ -32,9 +43,9 @@ func TestDaemonWarmTargetSources(t *testing.T) {
 		name string
 		body string
 	}{
-		{"silo.yaml", "warm-targets:\n  - {tenant: a, snapshot: golden, target: 1}\n  - {tenant: b, snapshot: golden, target: 2}\n"},
-		{"silo.json", `{"warm-targets":[{"tenant":"a","snapshot":"golden","target":1},{"tenant":"b","snapshot":"golden","target":2}]}`},
-		{"silo.toml", "[[warm-targets]]\ntenant='a'\nsnapshot='golden'\ntarget=1\n[[warm-targets]]\ntenant='b'\nsnapshot='golden'\ntarget=2\n"},
+		{"silo.yaml", "warm-targets:\n  - {shape: {vcpus: 1, memory_mib: 128, disk_mib: 64}, snapshot: golden, target: 1}\n  - {shape: 2x256x128, snapshot: golden, target: 2}\n"},
+		{"silo.json", `{"warm-targets":[{"shape":{"vcpus":1,"memory_mib":128,"disk_mib":64},"snapshot":"golden","target":1},{"shape":{"vcpus":2,"memory_mib":256,"disk_mib":128},"snapshot":"golden","target":2}]}`},
+		{"silo.toml", "[[warm-targets]]\nsnapshot='golden'\ntarget=1\n[warm-targets.shape]\nvcpus=1\nmemory_mib=128\ndisk_mib=64\n[[warm-targets]]\nsnapshot='golden'\ntarget=2\n[warm-targets.shape]\nvcpus=2\nmemory_mib=256\ndisk_mib=128\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), tc.name)
@@ -46,50 +57,54 @@ func TestDaemonWarmTargetSources(t *testing.T) {
 	}
 	checkDaemonTargets(t, nil, nil)
 	path := filepath.Join(t.TempDir(), "silo.yaml")
-	if err := os.WriteFile(path, []byte("warm-targets: [{tenant: file, snapshot: golden, target: 1}]"), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte("warm-targets: [{shape: {vcpus: 1, memory_mib: 128, disk_mib: 64}, snapshot: golden, target: 1}]"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("SILO_CONFIG", path)
-	t.Setenv("SILO_WARM_TARGETS", "env/first=3,env/second=2")
+	t.Setenv("SILO_WARM_TARGETS", "1x128x64/first=3,2x256x128/second=2")
 	checkDaemonTargets(t, nil, []sandbox.WarmTarget{
 		{
-			TenantID:   "env",
+			Shape:      shapeA,
 			SnapshotID: "first",
 			Target:     3,
 		},
 		{
-			TenantID:   "env",
+			Shape:      shapeB,
 			SnapshotID: "second",
 			Target:     2,
 		},
 	})
-	checkDaemonTargets(t, []string{"--warm-target", "cli/first=2", "--warm-target=cli/second=1"}, []sandbox.WarmTarget{
+	checkDaemonTargets(t, []string{
+		"--warm-target",
+		"1x128x64/first=2",
+		"--warm-target=2x256x128/sha256:0123456789abcdef=1",
+	}, []sandbox.WarmTarget{
 		{
-			TenantID:   "cli",
+			Shape:      shapeA,
 			SnapshotID: "first",
 			Target:     2,
 		},
 		{
-			TenantID:   "cli",
-			SnapshotID: "second",
-			Target:     1,
+			Shape:  shapeB,
+			Image:  "sha256:0123456789abcdef",
+			Target: 1,
 		},
 	})
 	checkDaemonTargets(t, []string{"--warm-target="}, nil)
-	checkDaemonTargets(t, []string{"--warm-target=cli/old=3", "--warm-target="}, nil)
+	checkDaemonTargets(t, []string{"--warm-target=1x128x64/old=3", "--warm-target="}, nil)
 	checkDaemonTargets(t, []string{
-		"--warm-target=cli/old=3",
+		"--warm-target=1x128x64/old=3",
 		"--warm-target=",
-		"--warm-target=cli/first=2",
-		"--warm-target=cli/second=1",
+		"--warm-target=1x128x64/first=2",
+		"--warm-target=2x256x128/second=1",
 	}, []sandbox.WarmTarget{
 		{
-			TenantID:   "cli",
+			Shape:      shapeA,
 			SnapshotID: "first",
 			Target:     2,
 		},
 		{
-			TenantID:   "cli",
+			Shape:      shapeB,
 			SnapshotID: "second",
 			Target:     1,
 		},
@@ -107,7 +122,19 @@ func TestDaemonRejectsMalformedWarmTargets(t *testing.T) {
 	if err := os.Unsetenv("SILO_WARM_TARGETS"); err != nil {
 		t.Fatal(err)
 	}
-	for _, value := range []string{"missing-count", "a/=1", "/s=1", "a/s/extra=2", "a/s=0", "a/s=1.5"} {
+	for _, value := range []string{
+		"missing-count",
+		"1x128x64/=1",
+		"/s=1",
+		"1x128x64/s/extra=2",
+		"1x128x64/s=0",
+		"1x128x64/s=1.5",
+		"1x128/s=1",
+		"0x128x64/s=1",
+		"1x0x64/s=1",
+		"1x128x0/s=1",
+		"tenant/s=1",
+	} {
 		if _, err := parseConfig([]string{"--warm-target", value}); err == nil {
 			t.Errorf("accepted --warm-target %q", value)
 		}
@@ -115,8 +142,10 @@ func TestDaemonRejectsMalformedWarmTargets(t *testing.T) {
 	for _, body := range []string{
 		"warm-target: []",
 		"warm-targets: null",
-		"warm-targets: [{tenant: a, snapshot: s, target: 1.5}]",
-		"warm-targets: [{tenant: a, snapshot: s, target: 1, extra: field}]",
+		"warm-targets: [{shape: {vcpus: 1, memory_mib: 128, disk_mib: 64}, snapshot: s, target: 1.5}]",
+		"warm-targets: [{shape: {vcpus: 1.5, memory_mib: 128, disk_mib: 64}, snapshot: s, target: 1}]",
+		"warm-targets: [{shape: {vcpus: 1, memory_mib: 128, disk_mib: 64}, snapshot: s, target: 1, extra: field}]",
+		"warm-targets: [{tenant: a, snapshot: s, target: 1}]",
 	} {
 		path := filepath.Join(t.TempDir(), "silo.yaml")
 		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {

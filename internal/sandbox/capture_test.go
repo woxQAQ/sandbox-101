@@ -9,6 +9,7 @@ import (
 
 	"github.com/woxQAQ/silo/internal/sandbox/internal/dbgen"
 	"github.com/woxQAQ/silo/internal/store"
+	"github.com/woxQAQ/silo/internal/store/snapshot"
 )
 
 func TestDeleteSnapshotAndCleanupSnapshotRequireDeletingTombstone(t *testing.T) {
@@ -18,7 +19,9 @@ func TestDeleteSnapshotAndCleanupSnapshotRequireDeletingTombstone(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = st.Close() })
+	t.Cleanup(func() {
+		_ = st.Close()
+	})
 
 	db := st.Database()
 	ctx := t.Context()
@@ -43,7 +46,6 @@ func TestDeleteSnapshotAndCleanupSnapshotRequireDeletingTombstone(t *testing.T) 
 			TenantID:   "tenant",
 			State:      "capturing",
 			Published:  0,
-			Directory:  snapDir,
 			StorageMib: 64,
 			HostBytes:  1024,
 			CreatedAt:  now,
@@ -51,10 +53,10 @@ func TestDeleteSnapshotAndCleanupSnapshotRequireDeletingTombstone(t *testing.T) 
 			return err
 		}
 		_, err := q.MarkSnapshotReady(ctx, dbgen.MarkSnapshotReadyParams{
-			Published: 0,
-			Manifest:  []byte(`{}`),
-			HostBytes: 1024,
-			ID:        snapID,
+			Published:      0,
+			ManifestSha256: snapshot.HashManifest([]byte(`{}`)),
+			HostBytes:      1024,
+			ID:             snapID,
 		})
 		return err
 	}); err != nil {
@@ -62,9 +64,9 @@ func TestDeleteSnapshotAndCleanupSnapshotRequireDeletingTombstone(t *testing.T) 
 	}
 
 	svc := &Service{
-		database: db,
-		stateDir: stateDir,
-		pins:     &SnapshotPins{},
+		database:  db,
+		dataDir:   stateDir,
+		snapshots: st.Snapshots(),
 	}
 
 	// 1) DeleteSnapshot SQL must refuse a state='ready', published=0 row.

@@ -388,14 +388,14 @@ func TestQuarantinePurgeSandboxWithBrokenInspectAndOrphanBuildVM(t *testing.T) {
 	if err := store.WithWriteTx(ctx, cp.DB, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, `
 INSERT INTO vms(
-  id, slot, tenant_id, sandbox_id, pool_snapshot_id, purpose, state,
-  generation, instance, directory, image_digest, vcpus, memory_mib, disk_mib,
-  host_bytes, host_memory_mib, host_vcpus, backing_snapshot_id, memory_path,
-  memory_digest, network_mode, network_policy, quarantine_reason, created_at
+  id, slot, tenant_id, sandbox_id, purpose, state,
+  instance, directory, image_digest, vcpus, memory_mib, disk_mib,
+  host_bytes, host_memory_mib, backing_snapshot_id, memory_path,
+  network_mode, network_policy, quarantine_reason, created_at
 ) VALUES(
-  ?, 99, 'tenant', '', '', 'build', 'quarantined',
-  1, 'run-orphan', ?, ?, 1, 128, 64,
-  134217728, 192, 1, '', '', '', 'none', NULL, 'startup vm inspection failed', '2026-01-01T00:00:00Z'
+  ?, 99, 'tenant', '', 'build', 'quarantined',
+  'run-orphan', ?, ?, 1, 128, 64,
+  134217728, 192, '', '', 'none', NULL, 'startup vm inspection failed', '2026-01-01T00:00:00Z'
 )`, orphanVMID, orphanDir, harness.DefaultImage)
 		return err
 	}); err != nil {
@@ -500,14 +500,14 @@ func TestQuarantineMultiVMInspectAndNonDestructiveConflict(t *testing.T) {
 		}
 		_, err := tx.ExecContext(ctx, `
 INSERT INTO vms(
-  id, slot, tenant_id, sandbox_id, pool_snapshot_id, purpose, state,
-  generation, instance, directory, image_digest, vcpus, memory_mib, disk_mib,
-  host_bytes, host_memory_mib, host_vcpus, backing_snapshot_id, memory_path,
-  memory_digest, network_mode, network_policy, quarantine_reason, created_at
+  id, slot, tenant_id, sandbox_id, purpose, state,
+  instance, directory, image_digest, vcpus, memory_mib, disk_mib,
+  host_bytes, host_memory_mib, backing_snapshot_id, memory_path,
+  network_mode, network_policy, quarantine_reason, created_at
 ) VALUES(
-  ?, 98, 'tenant', ?, '', 'sandbox', 'quarantined',
-  1, 'run-old', ?, ?, 1, 128, 64,
-  134217728, 192, 1, '', '', '', 'none', NULL, 'older failure', '2026-01-01T00:00:00Z'
+  ?, 98, 'tenant', ?, 'sandbox', 'quarantined',
+  'run-old', ?, ?, 1, 128, 64,
+  134217728, 192, '', '', 'none', NULL, 'older failure', '2026-01-01T00:00:00Z'
 )`, deadVMID, sb.ID, deadDir, harness.DefaultImage)
 		return err
 	}); err != nil {

@@ -56,11 +56,23 @@ func (c *CaptureBoundary) SealPublication(directory string, manifest []byte) err
 	return nil
 }
 
+func validSnapshotPublishTarget(parentName, name string) bool {
+	switch parentName {
+	case "snapshots":
+		return ValidResourceID(name, "snap-") || ValidResourceID(name, "ckpt-")
+	case "goldens":
+		return ValidResourceID(name, "gold-")
+	default:
+		return false
+	}
+}
+
 // Publish moves the sealed directory to its frozen snapshot destination. A
 // retry after rename verifies the same inode and repeats both directory syncs.
 func (c *CaptureBoundary) Publish(final string) error {
 	dir, name := filepath.Dir(final), filepath.Base(final)
-	if !filepath.IsAbs(final) || filepath.Clean(final) != final || filepath.Base(dir) != "snapshots" || !ValidResourceID(name, "snap-") {
+	parentName := filepath.Base(dir)
+	if !filepath.IsAbs(final) || filepath.Clean(final) != final || !validSnapshotPublishTarget(parentName, name) {
 		return fmt.Errorf("invalid snapshot destination %q", final)
 	}
 	parent, err := c.Open()
@@ -77,7 +89,7 @@ func (c *CaptureBoundary) Publish(final string) error {
 	defer func() {
 		_ = root.Close()
 	}()
-	dest, err := captureChild(root, "snapshots", 0o700)
+	dest, err := captureChild(root, parentName, 0o700)
 	if err != nil {
 		return err
 	}

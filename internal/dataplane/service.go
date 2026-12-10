@@ -102,7 +102,7 @@ func NewPlane(state *store.State, dependencies PlaneDependencies, options PlaneO
 		epoch:                 options.Epoch,
 		previewKey:            currentKey,
 		previousPreviewKey:    previousKey,
-		catalog:               sandbox.NewCatalog(handle.Database, handle.Directory),
+		catalog:               sandbox.NewCatalog(handle),
 		sandbox:               dependencies.Sandbox,
 		egress:                dependencies.Egress,
 		backend:               dependencies.Backend,

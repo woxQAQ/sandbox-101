@@ -172,7 +172,7 @@ func (s *Service) recoverFailedPauseCommit(sandboxID string, vm VMRecord, origSe
 			slog.Warn("silo deferred unadopted sleep snapshot cleanup", "sandbox", sandboxID, "snapshot", snap.ID, errs.LogAttr(err))
 		}
 	}
-	if err := s.backend.Unpause(bg, vm.Resource(s.stateDir)); err != nil {
+	if err := s.backend.Unpause(bg, vm.Resource(s.dataDir)); err != nil {
 		slog.Warn("silo failed to unpause VM after pause commit failure", "sandbox", sandboxID, "vm", vm.ID, errs.LogAttr(err))
 		if time.Now().UTC().Before(origSettings.Deadline) {
 			s.fenceSandbox(bg, sandboxID)
@@ -338,7 +338,7 @@ func (s *Service) loadResumeTarget(ctx context.Context, principal auth.Principal
 	if err != nil {
 		return resumeTarget{}, err
 	}
-	manifest, err := decodeSnapshotManifest(snap.Manifest)
+	manifest, err := s.snapshots.LoadManifest(snap.ID, snap.ManifestSha256)
 	if err != nil {
 		return resumeTarget{}, err
 	}
@@ -358,11 +358,9 @@ func (s *Service) allocateReplacementVM(ctx context.Context, params replacementV
 			TenantID:          params.row.TenantID,
 			SandboxID:         params.row.ID,
 			Purpose:           "sandbox",
-			Generation:        params.row.ConfigRevision + 1,
 			ImageDigest:       params.manifest.Image,
 			Shape:             params.manifest.Shape,
 			BackingSnapshotID: params.snap.ID,
-			MemoryDigest:      params.manifest.Files["ch/memory-ranges"],
 			HostBytes:         runtimeHostBytes(params.manifest.Shape),
 		})
 		if allocErr != nil {
@@ -455,7 +453,7 @@ func (s *Service) checkpointLocked(ctx context.Context, principal auth.Principal
 			return types.Checkpoint{}, err
 		}
 		defer captured.ReleasePin()
-		return projectCheckpoint(captured.Snapshot)
+		return projectCheckpoint(captured.Snapshot, captured.Manifest), nil
 
 	case types.StatePaused:
 		return s.publishPausedSnapshot(ctx, row, cmd.TTLSeconds, guard)
@@ -500,7 +498,11 @@ func (s *Service) publishPausedSnapshot(ctx context.Context, row dbgen.Sandbox, 
 	}); err != nil {
 		return types.Checkpoint{}, err
 	}
-	return projectCheckpoint(publishedSnap)
+	manifest, err := s.snapshots.LoadManifest(publishedSnap.ID, publishedSnap.ManifestSha256)
+	if err != nil {
+		return types.Checkpoint{}, err
+	}
+	return projectCheckpoint(publishedSnap, manifest), nil
 }
 
 // DeleteCheckpoint unpublishes checkpointID and immediately removes its files
@@ -531,6 +533,9 @@ func (s *Service) DeleteCheckpoint(ctx context.Context, principal auth.Principal
 		if err != nil {
 			return struct{}{}, err
 		}
+		if !principal.Root && snap.TenantID != principal.TenantID {
+			return struct{}{}, errs.Fail(auth.ErrNotVisible, "sandbox.delete_checkpoint", slog.String("checkpoint", checkpointID))
+		}
 		var canDeleteNow bool
 		if err := store.WithWriteTx(ctx, s.database, func(tx *sql.Tx) error {
 			q := dbgen.New(tx)
@@ -538,7 +543,7 @@ func (s *Service) DeleteCheckpoint(ctx context.Context, principal auth.Principal
 			if err != nil {
 				return err
 			}
-			if sbCount > 0 || s.pins.Pinned(snap.ID) {
+			if sbCount > 0 || s.snapshots.Pinned(snap.ID) {
 				if _, err := q.SetSnapshotPublished(ctx, dbgen.SetSnapshotPublishedParams{
 					Published: 0,
 					ExpiresAt: "",
@@ -713,7 +718,7 @@ func (s *Service) prepareRollbackTarget(ctx context.Context, principal auth.Prin
 		}
 	}()
 
-	if snap.TenantID != row.TenantID {
+	if !isPublicGoldenSnapshot(snap) && snap.TenantID != row.TenantID {
 		return rollbackTarget{}, errs.Fail(auth.ErrNotVisible, "sandbox.rollback.foreign_checkpoint", slog.String("checkpoint", cmd.CheckpointID))
 	}
 	if snap.SourceSandboxID != "" && snap.SourceSandboxID != row.ID {
@@ -976,67 +981,4 @@ func (s *Service) commitSandboxRelease(ctx context.Context, sandboxID string, vm
 		}
 		return nil
 	})
-}
-
-// ExpireLeases pauses or releases running sandboxes whose lease deadline has
-// elapsed and releases paused sandboxes whose paused_until has elapsed.
-func (s *Service) ExpireLeases(ctx context.Context) error {
-	now := time.Now().UTC()
-	var result error
-
-	running, err := dbgen.New(s.database).ListSandboxesByState(ctx, types.StateRunning)
-	if err != nil {
-		return err
-	}
-	for _, row := range running {
-		settings, present, err := store.UnmarshalDoc[Settings](row.Settings)
-		if err != nil || !present || now.Before(settings.Deadline) {
-			continue
-		}
-		principal := auth.Principal{
-			Root:     true,
-			TenantID: row.TenantID,
-		}
-		switch settings.OnExpire {
-		case types.OnExpirePause:
-			if _, err := s.pauseLocked(ctx, pauseParams{
-				Principal:        principal,
-				SandboxID:        row.ID,
-				ExpectedDeadline: settings.Deadline,
-			}); err != nil && !errors.Is(err, ErrConflict) {
-				result = errors.Join(result, err)
-			}
-		default:
-			if _, err := s.releaseLocked(ctx, releaseParams{
-				Principal:        principal,
-				SandboxID:        row.ID,
-				ExpectedDeadline: settings.Deadline,
-			}); err != nil && !errors.Is(err, ErrConflict) {
-				result = errors.Join(result, err)
-			}
-		}
-	}
-
-	paused, err := dbgen.New(s.database).ListSandboxesByState(ctx, types.StatePaused)
-	if err != nil {
-		return errors.Join(result, err)
-	}
-	for _, row := range paused {
-		settings, present, err := store.UnmarshalDoc[Settings](row.Settings)
-		if err != nil || !present || now.Before(settings.PausedUntil) {
-			continue
-		}
-		principal := auth.Principal{
-			Root:     true,
-			TenantID: row.TenantID,
-		}
-		if _, err := s.releaseLocked(ctx, releaseParams{
-			Principal:        principal,
-			SandboxID:        row.ID,
-			ExpectedDeadline: settings.PausedUntil,
-		}); err != nil && !errors.Is(err, ErrConflict) {
-			result = errors.Join(result, err)
-		}
-	}
-	return result
 }

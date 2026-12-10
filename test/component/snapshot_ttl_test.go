@@ -310,7 +310,7 @@ func TestExpiredCheckpointRetiresWarmPoolVMs(t *testing.T) {
 	}
 	cp.ReopenWithWarmTargets(t, []sandbox.WarmTarget{
 		{
-			TenantID:   "tenant",
+			Shape:      harness.DefaultShape,
 			SnapshotID: built.SnapshotID,
 			Target:     1,
 		},

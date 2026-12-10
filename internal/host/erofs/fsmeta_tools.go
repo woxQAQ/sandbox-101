@@ -136,12 +136,10 @@ func loadLayerCache(state, builder, diff string) (LayerCache, error) {
 		return fmt.Errorf("missing/corrupt layer cache receipt or artifact: %s", diff)
 	}
 	receipt := filepath.Join(dir, "layer.json")
-	if fsutil.Regular(receipt) != nil || fsutil.ReadJSON(receipt, &cached) != nil || cached.Format != 1 ||
-		cached.Profile != buildLayerProfile() && cached.Profile != sharedLayerProfile ||
-		cached.Builder != builder ||
-		cached.DiffID != diff ||
-		cached.Bytes < 0 ||
-		cached.Entries < 0 {
+	if fsutil.Regular(receipt) != nil || fsutil.ReadJSON(receipt, &cached) != nil {
+		return cached, bad()
+	}
+	if !validCachedLayerReceipt(cached, builder, diff) {
 		return cached, bad()
 	}
 	if _, err := SHAName(cached.SHA256); err != nil {
@@ -156,6 +154,16 @@ func loadLayerCache(state, builder, diff string) (LayerCache, error) {
 		return cached, bad()
 	}
 	return cached, nil
+}
+
+func validCachedLayerReceipt(cached LayerCache, builder, diff string) bool {
+	if cached.Format != 1 || cached.Builder != builder || cached.DiffID != diff {
+		return false
+	}
+	if cached.Profile != buildLayerProfile() && cached.Profile != sharedLayerProfile {
+		return false
+	}
+	return cached.Bytes >= 0 && cached.Entries >= 0
 }
 
 func (c LayerCache) Artifact(state string, index int) (ImageArtifact, error) {

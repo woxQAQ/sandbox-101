@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -11,6 +12,7 @@ import (
 	"github.com/woxQAQ/silo/internal/auth"
 	"github.com/woxQAQ/silo/internal/sandbox/internal/dbgen"
 	"github.com/woxQAQ/silo/internal/store"
+	"github.com/woxQAQ/silo/internal/store/snapshot"
 	"github.com/woxQAQ/silo/internal/syncutil"
 	"github.com/woxQAQ/silo/test/fake"
 	"github.com/woxQAQ/silo/types"
@@ -99,16 +101,19 @@ func TestLoadAndPinPublishedSnapshotHoldsPinBeforeCloneAndReleasesOnError(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = state.Close() })
+	t.Cleanup(func() {
+		_ = state.Close()
+	})
 
 	db := state.Database()
 	ctx := context.Background()
 	svc := &Service{
-		database: db,
-		pins:     &SnapshotPins{},
+		database:  db,
+		dataDir:   state.DataDir(),
+		snapshots: state.Snapshots(),
 	}
 	now := time.Now().UTC()
-	snapID := "snap-pin-unit"
+	snapID := "ckpt-pin-unit"
 	manifest := store.MarshalDoc(SnapshotManifest{
 		Format:   1,
 		ID:       snapID,
@@ -121,29 +126,36 @@ func TestLoadAndPinPublishedSnapshotHoldsPinBeforeCloneAndReleasesOnError(t *tes
 		},
 		CreatedAt: now,
 	})
+	snapDir := state.Snapshots().Dir(snapID)
+	if err := os.MkdirAll(snapDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(snapDir, "manifest.json"), manifest, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if err := store.WithWriteTx(ctx, db, func(tx *sql.Tx) error {
 		q := dbgen.New(tx)
 		if _, err := tx.ExecContext(ctx, "INSERT INTO tenants(id, token_hash, max_sandboxes, max_storage_mib) VALUES('tenant', 'hash', 4, 1024)"); err != nil {
 			return err
 		}
 		if _, err := q.InsertSnapshot(ctx, dbgen.InsertSnapshotParams{
-			ID:         snapID,
-			TenantID:   "tenant",
-			State:      "capturing",
-			Published:  1,
-			Directory:  "/tmp/snap-pin-unit",
-			StorageMib: 192,
-			HostBytes:  1024,
-			ExpiresAt:  now.Add(60 * time.Second).Format(time.RFC3339Nano),
-			CreatedAt:  now.Format(time.RFC3339Nano),
+			ID:              snapID,
+			TenantID:        "tenant",
+			SourceSandboxID: "sb-origin",
+			State:           "capturing",
+			Published:       1,
+			StorageMib:      192,
+			HostBytes:       1024,
+			ExpiresAt:       now.Add(60 * time.Second).Format(time.RFC3339Nano),
+			CreatedAt:       now.Format(time.RFC3339Nano),
 		}); err != nil {
 			return err
 		}
 		_, err := q.MarkSnapshotReady(ctx, dbgen.MarkSnapshotReadyParams{
-			Published: 1,
-			Manifest:  manifest,
-			HostBytes: 1024,
-			ID:        snapID,
+			Published:      1,
+			ManifestSha256: snapshot.HashManifest(manifest),
+			HostBytes:      1024,
+			ID:             snapID,
 		})
 		return err
 	}); err != nil {
@@ -151,30 +163,36 @@ func TestLoadAndPinPublishedSnapshotHoldsPinBeforeCloneAndReleasesOnError(t *tes
 	}
 
 	// Error paths (missing snapshot or wrong tenant) must never leak a pin.
-	if _, _, _, err := svc.loadAndPinPublishedSnapshot(ctx, auth.Principal{TenantID: "tenant"}, "snap-missing"); !errors.Is(err, ErrNotFound) {
+	if _, _, _, err := svc.loadAndPinPublishedSnapshot(ctx, auth.Principal{
+		TenantID: "tenant",
+	}, "snap-missing"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("missing snapshot err = %v, want ErrNotFound", err)
 	}
-	if svc.pins.Pinned("snap-missing") {
+	if svc.snapshots.Pinned("snap-missing") {
 		t.Fatal("missing snapshot leaked a pin")
 	}
-	if _, _, _, err := svc.loadAndPinPublishedSnapshot(ctx, auth.Principal{TenantID: "other"}, snapID); !errors.Is(err, auth.ErrNotVisible) {
+	if _, _, _, err := svc.loadAndPinPublishedSnapshot(ctx, auth.Principal{
+		TenantID: "other",
+	}, snapID); !errors.Is(err, auth.ErrNotVisible) {
 		t.Fatalf("foreign tenant err = %v, want ErrNotVisible", err)
 	}
-	if svc.pins.Pinned(snapID) {
+	if svc.snapshots.Pinned(snapID) {
 		t.Fatal("foreign tenant failure leaked a pin")
 	}
 
 	// Successful load immediately pins the snapshot before any clone starts,
 	// preventing retireExpiredSnapshot from marking it deleting.
-	_, _, releasePin, err := svc.loadAndPinPublishedSnapshot(ctx, auth.Principal{TenantID: "tenant"}, snapID)
+	_, _, releasePin, err := svc.loadAndPinPublishedSnapshot(ctx, auth.Principal{
+		TenantID: "tenant",
+	}, snapID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !svc.pins.Pinned(snapID) {
+	if !svc.snapshots.Pinned(snapID) {
 		t.Fatal("expected snapshot to be pinned immediately after loadAndPinPublishedSnapshot")
 	}
 
-	outcome, err := svc.retireExpiredSnapshot(ctx, snapID, now.Add(120*time.Second))
+	outcome, err := svc.retireReadySnapshot(ctx, snapID, retireExpiredMode, now.Add(120*time.Second))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -191,7 +209,7 @@ func TestLoadAndPinPublishedSnapshotHoldsPinBeforeCloneAndReleasesOnError(t *tes
 
 	// Re-calling retireExpiredSnapshot after unpublish must report retireNoop
 	// (no write, no false Deferred report).
-	secondOutcome, err := svc.retireExpiredSnapshot(ctx, snapID, now.Add(120*time.Second))
+	secondOutcome, err := svc.retireReadySnapshot(ctx, snapID, retireExpiredMode, now.Add(120*time.Second))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -200,7 +218,7 @@ func TestLoadAndPinPublishedSnapshotHoldsPinBeforeCloneAndReleasesOnError(t *tes
 	}
 
 	releasePin()
-	if svc.pins.Pinned(snapID) {
+	if svc.snapshots.Pinned(snapID) {
 		t.Fatal("pin still held after releasePin")
 	}
 
@@ -215,7 +233,7 @@ func TestLoadAndPinPublishedSnapshotHoldsPinBeforeCloneAndReleasesOnError(t *tes
 	}); err != nil {
 		t.Fatal(err)
 	}
-	deleteOutcome, err := svc.retireExpiredSnapshot(ctx, snapID, now)
+	deleteOutcome, err := svc.retireReadySnapshot(ctx, snapID, retireExpiredMode, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -231,7 +249,9 @@ func TestCollectSkipsQuarantinedDeletingVMs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = state.Close() })
+	t.Cleanup(func() {
+		_ = state.Close()
+	})
 
 	db := state.Database()
 	ctx := context.Background()
@@ -246,7 +266,6 @@ func TestCollectSkipsQuarantinedDeletingVMs(t *testing.T) {
 			SandboxID:     sandboxID,
 			Purpose:       "sandbox",
 			State:         "deleting",
-			Generation:    1,
 			Instance:      "run-1",
 			Directory:     filepath.Join(stateDir, "vms", id),
 			ImageDigest:   "sha256:test",
@@ -255,7 +274,6 @@ func TestCollectSkipsQuarantinedDeletingVMs(t *testing.T) {
 			DiskMib:       64,
 			HostBytes:     1024,
 			HostMemoryMib: 128,
-			HostVcpus:     1,
 			NetworkMode:   types.PolicyModeNone,
 			NetworkPolicy: []byte(`{}`),
 			CreatedAt:     now,
@@ -310,12 +328,12 @@ func TestCollectSkipsQuarantinedDeletingVMs(t *testing.T) {
 
 	svc := &Service{
 		database:       db,
-		stateDir:       stateDir,
+		dataDir:        stateDir,
+		snapshots:      state.Snapshots(),
 		backend:        fake.NewBackend(),
 		lifecycleLocks: &syncutil.KeyedLocks[string]{},
 		configLocks:    &syncutil.KeyedLocks[string]{},
 		vmLocks:        &syncutil.KeyedLocks[string]{},
-		pins:           &SnapshotPins{},
 	}
 
 	dry, err := svc.Collect(ctx, true, 16)

@@ -272,7 +272,7 @@ func (s *Service) inspectQuarantinedVMHost(ctx context.Context, vm VMRecord) typ
 	if _, err := os.Stat(dir); err == nil {
 		dirExists = true
 	}
-	resource := vm.Resource(s.stateDir)
+	resource := vm.Resource(s.dataDir)
 	if qb, ok := s.backend.(hosttypes.QuarantineBackend); ok {
 		obs := qb.InspectQuarantine(ctx, resource)
 		return types.QuarantineHostState{
@@ -493,7 +493,7 @@ func (s *Service) tombstoneAndRemoveQuarantinedVMs(ctx context.Context, vms []VM
 		return err
 	}
 	for _, vm := range vms {
-		if err := storage.SafeRemoveTree(ctx, filepath.Join(s.stateDir, "vms"), s.quarantineVMDir(vm)); err != nil {
+		if err := storage.SafeRemoveTree(ctx, filepath.Join(s.dataDir, "vms"), s.quarantineVMDir(vm)); err != nil {
 			return err
 		}
 	}
@@ -538,14 +538,14 @@ func buildQuarantinePurgeResult(params quarantinePurgeParams) types.QuarantinePu
 		result.RemovedVMIDs = append(result.RemovedVMIDs, vm.ID)
 		result.ReleasedBytes += vm.HostBytes
 		result.ReleasedMemoryMiB += vm.HostMemoryMiB
-		result.ReleasedVCPUs += vm.HostVCPUs
+		result.ReleasedVCPUs += int64(vm.Shape.VCPUs)
 	}
 	return result
 }
 
 func (s *Service) ensureQuarantineVMsNotLive(ctx context.Context, vms []VMRecord) error {
 	for _, vm := range vms {
-		resource := vm.Resource(s.stateDir)
+		resource := vm.Resource(s.dataDir)
 		if qb, ok := s.backend.(hosttypes.QuarantineBackend); ok {
 			if obs := qb.InspectQuarantine(ctx, resource); obs.ProcessAlive {
 				return errs.Fail(hosttypes.ErrConflict, "sandbox.quarantine.purge.live_vm", slog.String("vm", vm.ID))
@@ -595,7 +595,7 @@ func (s *Service) loadUnpublishedSleepSnapshot(ctx context.Context, q *dbgen.Que
 }
 
 func (s *Service) purgeVMHost(ctx context.Context, vm VMRecord, force bool) error {
-	resource := vm.Resource(s.stateDir)
+	resource := vm.Resource(s.dataDir)
 	if qb, ok := s.backend.(hosttypes.QuarantineBackend); ok {
 		return qb.PurgeQuarantine(ctx, resource, force)
 	}
@@ -630,7 +630,7 @@ func (s *Service) quarantineVMDir(vm VMRecord) string {
 	if vm.Directory != "" {
 		return vm.Directory
 	}
-	return filepath.Join(s.stateDir, "vms", vm.ID)
+	return filepath.Join(s.dataDir, "vms", vm.ID)
 }
 
 func quarantineSandboxItem(row dbgen.Sandbox) types.QuarantineItem {
@@ -668,7 +668,7 @@ func quarantineVMItem(row dbgen.Vm) (types.QuarantineItem, VMRecord) {
 		Directory:         vm.Directory,
 		HostBytes:         vm.HostBytes,
 		HostMemoryMiB:     vm.HostMemoryMiB,
-		HostVCPUs:         vm.HostVCPUs,
+		HostVCPUs:         int64(vm.Shape.VCPUs),
 		Reason:            vm.QuarantineReason,
 		CreatedAt:         vm.CreatedAt,
 	}

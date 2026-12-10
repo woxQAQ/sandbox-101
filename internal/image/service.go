@@ -61,7 +61,7 @@ type Service struct {
 func NewService(state store.Handle, dependencies Dependencies, options Options) *Service {
 	return &Service{
 		database:      state.Database,
-		directory:     state.Directory,
+		directory:     state.DataDir,
 		lifetime:      dependencies.Lifetime,
 		admissionGate: dependencies.AdmissionGate,
 		hostDiskUsage: dependencies.HostDiskUsage,

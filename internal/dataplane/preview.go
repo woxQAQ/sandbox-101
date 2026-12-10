@@ -82,9 +82,8 @@ func (p *Plane) AdmitPreview(ctx context.Context, body, signature string) (Previ
 	if !p.verifyPreviewMAC(signature, "preview-v1", body) {
 		return PreviewTarget{}, denied
 	}
-	payload, err := base64.RawURLEncoding.DecodeString(body)
-	var value previewCapability
-	if err != nil || json.Unmarshal(payload, &value) != nil || value.Port < 1 || value.Port > 65535 || time.Now().Unix() >= value.Expires {
+	value, ok := decodePreviewCapability(body, time.Now())
+	if !ok {
 		return PreviewTarget{}, denied
 	}
 	principal := auth.Principal{
@@ -110,6 +109,21 @@ func (p *Plane) AdmitPreview(ctx context.Context, body, signature string) (Previ
 			return p.open(ctx, stream, value.Port)
 		},
 	}, nil
+}
+
+func decodePreviewCapability(body string, now time.Time) (previewCapability, bool) {
+	payload, err := base64.RawURLEncoding.DecodeString(body)
+	if err != nil {
+		return previewCapability{}, false
+	}
+	var value previewCapability
+	if json.Unmarshal(payload, &value) != nil {
+		return previewCapability{}, false
+	}
+	if value.Port < 1 || value.Port > 65535 || now.Unix() >= value.Expires {
+		return previewCapability{}, false
+	}
+	return value, true
 }
 
 func previewPreAdmitLimit(sb types.Sandbox) time.Time {

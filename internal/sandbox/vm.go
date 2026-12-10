@@ -24,14 +24,11 @@ const maxVMSlots = 32767
 type vmAllocParams struct {
 	TenantID          string
 	SandboxID         string
-	PoolSnapshotID    string
 	Purpose           string
-	Generation        int64
 	ImageDigest       string
 	Shape             types.Shape
 	BackingSnapshotID string
 	MemoryPath        string
-	MemoryDigest      string
 	HostBytes         int64
 }
 
@@ -51,26 +48,20 @@ func (s *Service) allocateVMInTx(ctx context.Context, tx *sql.Tx, params vmAlloc
 	}
 	vmID := newID("vm-")
 	instance := newID("run-")
-	dir := filepath.Join(s.stateDir, "vms", vmID)
+	dir := filepath.Join(s.dataDir, "vms", vmID)
 	memPath := params.MemoryPath
 	if params.BackingSnapshotID != "" && memPath == "" {
 		opID := newID("op-")
 		memPath = filepath.Join(dir, "versions", opID, "restore", "memory-ranges")
 	}
 	now := time.Now().UTC()
-	generation := params.Generation
-	if generation <= 0 {
-		generation = 1
-	}
 	if err := store.RequireOne(dbgen.New(tx).InsertVM(ctx, dbgen.InsertVMParams{
 		ID:                vmID,
 		Slot:              int64(slot),
 		TenantID:          params.TenantID,
 		SandboxID:         params.SandboxID,
-		PoolSnapshotID:    params.PoolSnapshotID,
 		Purpose:           params.Purpose,
 		State:             "creating",
-		Generation:        generation,
 		Instance:          instance,
 		Directory:         dir,
 		ImageDigest:       params.ImageDigest,
@@ -79,10 +70,8 @@ func (s *Service) allocateVMInTx(ctx context.Context, tx *sql.Tx, params vmAlloc
 		DiskMib:           params.Shape.DiskMiB,
 		HostBytes:         params.HostBytes,
 		HostMemoryMib:     runtimeHostMemoryMiB(params.Shape),
-		HostVcpus:         int64(params.Shape.VCPUs),
 		BackingSnapshotID: params.BackingSnapshotID,
 		MemoryPath:        memPath,
-		MemoryDigest:      params.MemoryDigest,
 		NetworkMode:       types.PolicyModeNone,
 		NetworkPolicy:     nil,
 		QuarantineReason:  "",
@@ -95,20 +84,16 @@ func (s *Service) allocateVMInTx(ctx context.Context, tx *sql.Tx, params vmAlloc
 		Slot:              slot,
 		TenantID:          params.TenantID,
 		SandboxID:         params.SandboxID,
-		PoolSnapshotID:    params.PoolSnapshotID,
 		Purpose:           params.Purpose,
 		State:             "creating",
-		Generation:        generation,
 		Instance:          instance,
 		Directory:         dir,
 		ImageDigest:       params.ImageDigest,
 		Shape:             params.Shape,
 		HostBytes:         params.HostBytes,
 		HostMemoryMiB:     runtimeHostMemoryMiB(params.Shape),
-		HostVCPUs:         int64(params.Shape.VCPUs),
 		BackingSnapshotID: params.BackingSnapshotID,
 		MemoryPath:        memPath,
-		MemoryDigest:      params.MemoryDigest,
 		NetworkMode:       types.PolicyModeNone,
 		CreatedAt:         now,
 	}, nil
@@ -134,7 +119,7 @@ func (s *Service) checkHostBudgetInTx(ctx context.Context, tx *sql.Tx, need Host
 		)
 	}
 	if need.Bytes > 0 {
-		freeBytes, err := fsutil.FreeBytes(s.stateDir)
+		freeBytes, err := fsutil.FreeBytes(s.dataDir)
 		if err != nil {
 			return err
 		}
@@ -174,7 +159,7 @@ func allocateSlotInTx(ctx context.Context, tx *sql.Tx) (int, error) {
 // through the host Prepare -> Launch -> Boot -> Agent pipeline. Callers must
 // verify the published image manifest before reserving DB rows.
 func (s *Service) startColdVM(ctx context.Context, vm VMRecord) error {
-	resource := vm.Resource(s.stateDir)
+	resource := vm.Resource(s.dataDir)
 	if err := s.backend.ValidateHostConfig(ctx, resource.Config); err != nil {
 		return errs.Mark(err, ErrIncompatible, "sandbox.start_cold.validate_host_config", slog.String("vm", vm.ID))
 	}
@@ -205,7 +190,7 @@ func (s *Service) startColdVM(ctx context.Context, vm VMRecord) error {
 // startClonedVM pins snapshotID, verifies its manifest and sealed on-disk files,
 // materializes COW clone inputs into vm.Directory/versions/<op>, and boots the restored VM.
 func (s *Service) startClonedVM(ctx context.Context, vm VMRecord, snap dbgen.Snapshot, manifest SnapshotManifest) error {
-	releasePin := s.pins.Acquire(snap.ID)
+	releasePin := s.snapshots.Pin(snap.ID)
 	defer releasePin()
 
 	if err := s.validateCloneInputs(ctx, vm, snap, manifest); err != nil {
@@ -214,7 +199,7 @@ func (s *Service) startClonedVM(ctx context.Context, vm VMRecord, snap dbgen.Sna
 	if err := s.materializeCloneInputs(ctx, vm, snap, manifest); err != nil {
 		return err
 	}
-	return s.bootClonedVM(ctx, vm.Resource(s.stateDir))
+	return s.bootClonedVM(ctx, vm.Resource(s.dataDir))
 }
 
 func (s *Service) validateCloneInputs(ctx context.Context, vm VMRecord, snap dbgen.Snapshot, manifest SnapshotManifest) error {
@@ -225,18 +210,18 @@ func (s *Service) validateCloneInputs(ctx context.Context, vm VMRecord, snap dbg
 			slog.String("host_compat", s.backend.Compatibility()),
 		)
 	}
-	if _, err := image.LoadVerifiedManifest(ctx, s.database, s.stateDir, manifest.Image); err != nil {
+	if _, err := image.LoadVerifiedManifest(ctx, s.database, s.dataDir, manifest.Image); err != nil {
 		return errs.Mark(err, ErrIncompatible, "sandbox.start_cloned.load_image",
 			slog.String("snapshot", snap.ID),
 			slog.String("image", manifest.Image),
 		)
 	}
-	resource := vm.Resource(s.stateDir)
+	resource := vm.Resource(s.dataDir)
 	if err := s.backend.ValidateHostConfig(ctx, resource.Config); err != nil {
 		return errs.Mark(err, ErrIncompatible, "sandbox.start_cloned.validate_host_config", slog.String("vm", vm.ID))
 	}
 	if err := storage.VerifyRestoreSourceIdentity(storage.SnapshotSource{
-		Path:        snap.Directory,
+		Path:        s.snapshots.Dir(snap.ID),
 		Directory:   manifest.Directory,
 		Files:       manifest.Files,
 		FileStats:   manifest.FileStats,
@@ -248,15 +233,15 @@ func (s *Service) validateCloneInputs(ctx context.Context, vm VMRecord, snap dbg
 }
 
 func (s *Service) materializeCloneInputs(ctx context.Context, vm VMRecord, snap dbgen.Snapshot, manifest SnapshotManifest) error {
-	if err := os.MkdirAll(filepath.Join(s.stateDir, "vms"), 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Join(s.dataDir, "vms"), 0o700); err != nil {
 		return err
 	}
-	resource := vm.Resource(s.stateDir)
+	resource := vm.Resource(s.dataDir)
 	opID := filepath.Base(filepath.Dir(resource.RestoreDir))
 	boundary, err := storage.PrepareClone(storage.RestorePreparation{
 		Resource:    resource,
 		OperationID: opID,
-		Source:      snap.Directory,
+		Source:      s.snapshots.Dir(snap.ID),
 		Digests:     manifest.Files,
 		FileStats:   manifest.FileStats,
 	})
@@ -331,7 +316,6 @@ func updateVMRunningInTx(ctx context.Context, q *dbgen.Queries, vm VMRecord, net
 	}
 	return store.RequireOne(q.UpdateVMRunning(ctx, dbgen.UpdateVMRunningParams{
 		MemoryPath:    vm.MemoryPath,
-		MemoryDigest:  vm.MemoryDigest,
 		NetworkMode:   networkMode,
 		NetworkPolicy: policyBlob,
 		ID:            vm.ID,
@@ -378,7 +362,7 @@ func (s *Service) cleanupVM(ctx context.Context, vm VMRecord) error {
 	unlock := s.vmLocks.Lock(vm.ID)
 	defer unlock()
 
-	resource := vm.Resource(s.stateDir)
+	resource := vm.Resource(s.dataDir)
 	obs, err := s.backend.Inspect(ctx, resource)
 	if err != nil {
 		return err
@@ -404,7 +388,7 @@ func (s *Service) cleanupVM(ctx context.Context, vm VMRecord) error {
 	if err := s.backend.Remove(ctx, resource); err != nil {
 		return err
 	}
-	if err := storage.SafeRemoveTree(ctx, filepath.Join(s.stateDir, "vms"), vm.Directory); err != nil {
+	if err := storage.SafeRemoveTree(ctx, filepath.Join(s.dataDir, "vms"), vm.Directory); err != nil {
 		return err
 	}
 	return store.WithWriteTx(ctx, s.database, func(tx *sql.Tx) error {

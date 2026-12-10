@@ -11,6 +11,7 @@ import (
 	"github.com/woxQAQ/silo/internal/host/guest"
 	"github.com/woxQAQ/silo/internal/image"
 	"github.com/woxQAQ/silo/internal/store"
+	"github.com/woxQAQ/silo/internal/store/snapshot"
 	"github.com/woxQAQ/silo/internal/tenant"
 	"github.com/woxQAQ/silo/types"
 )
@@ -56,7 +57,7 @@ func (s *Service) validateBuildCommand(ctx context.Context, cmd types.Command) e
 	if s.guest == nil {
 		return errs.Fail(ErrIncompatible, "sandbox.build.guest_unavailable")
 	}
-	if _, err := image.LoadVerifiedManifest(ctx, s.database, s.stateDir, cmd.Image); err != nil {
+	if _, err := image.LoadVerifiedManifest(ctx, s.database, s.dataDir, cmd.Image); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return errs.Mark(err, ErrNotFound, "sandbox.build.load_image", slog.String("image", cmd.Image))
 		}
@@ -85,6 +86,7 @@ func (s *Service) executeBuild(ctx context.Context, tenantID string, cmd types.C
 		VM:              vm,
 		TenantID:        tenantID,
 		SourceSandboxID: "",
+		Kind:            snapshot.KindSnapshot,
 		Published:       true,
 		TTLSeconds:      cmd.TTLSeconds,
 		CheckQuota:      true,
@@ -94,7 +96,7 @@ func (s *Service) executeBuild(ctx context.Context, tenantID string, cmd types.C
 		return types.Checkpoint{}, err
 	}
 	defer captured.ReleasePin()
-	return projectCheckpoint(captured.Snapshot)
+	return projectCheckpoint(captured.Snapshot, captured.Manifest), nil
 }
 
 func (s *Service) allocateBuildVM(ctx context.Context, tenantID string, cmd types.Command, guard *idemGuard) (VMRecord, error) {
@@ -111,7 +113,6 @@ func (s *Service) allocateBuildVM(ctx context.Context, tenantID string, cmd type
 		vm, allocErr = s.allocateVMInTx(ctx, tx, vmAllocParams{
 			TenantID:    tenantID,
 			Purpose:     "build",
-			Generation:  1,
 			ImageDigest: cmd.Image,
 			Shape:       cmd.Shape,
 			HostBytes:   runtimeHostBytes(cmd.Shape),
@@ -133,7 +134,7 @@ func (s *Service) prepareBuildTemplate(ctx context.Context, vm VMRecord, warmup 
 		return err
 	}
 
-	resource := vm.Resource(s.stateDir)
+	resource := vm.Resource(s.dataDir)
 	if err := s.guest.Activate(ctx, resource, guest.Activation{
 		SandboxID:     vm.ID,
 		Hostname:      vm.ID,

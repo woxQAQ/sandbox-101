@@ -74,9 +74,7 @@ func validateMergedOCIEntry(h *tar.Header) error {
 	if path.Clean(h.Name) == "." && h.Typeflag != tar.TypeDir {
 		return errors.New("OCI root entry must be a directory")
 	}
-	if h.Uid < 0 || uint64(h.Uid) >= 1<<32-1 || h.Gid < 0 || uint64(h.Gid) >= 1<<32-1 || h.Mode < 0 ||
-		h.Mode & ^int64(0o7777) != 0 ||
-		h.ModTime.Unix() < 0 {
+	if !validTarMetadataRange(h) {
 		return bad("metadata outside supported range")
 	}
 	if h.Typeflag == tar.TypeSymlink && h.Mode != 0o777 {
@@ -118,24 +116,50 @@ func validateMergedOCIEntry(h *tar.Header) error {
 	return nil
 }
 
+func validTarMetadataRange(h *tar.Header) bool {
+	if h.Uid < 0 || uint64(h.Uid) >= 1<<32-1 {
+		return false
+	}
+	if h.Gid < 0 || uint64(h.Gid) >= 1<<32-1 {
+		return false
+	}
+	if h.Mode < 0 || h.Mode & ^int64(0o7777) != 0 {
+		return false
+	}
+	return h.ModTime.Unix() >= 0
+}
+
+func (m ImageManifest) validMergedOCILayout() bool {
+	if m.Format != 3 || m.Layout != MergedOCIEROFSLayout || m.Architecture != runtime.GOARCH {
+		return false
+	}
+	if len(m.Artifacts) != 0 || len(m.Files) != 3 {
+		return false
+	}
+	return len(m.DiffIDs) > 0 && len(m.DiffIDs) <= MaxImageDataDevices && len(m.Layers) == len(m.DiffIDs)
+}
+
+func (m ImageManifest) validMergedOCITools() bool {
+	if _, err := SHAName(m.Builder); err != nil || m.Builder != MergedOCIBuilder(m.Tools) {
+		return false
+	}
+	if !supportedUmoci(m.Tools["umoci"]) || !supportedEROFSVersion(m.Tools["mkfs.erofs"]) || !supportedEROFSVersion(m.Tools["fsck.erofs"]) {
+		return false
+	}
+	return erofsVersion.FindString(m.Tools["mkfs.erofs"]) == erofsVersion.FindString(m.Tools["fsck.erofs"])
+}
+
 func (m ImageManifest) validateMergedOCI() error {
 	bad := func() error {
 		return errors.New("invalid OCI merged EROFS materialization identity")
 	}
-	if m.Format != 3 || m.Layout != MergedOCIEROFSLayout || m.Architecture != runtime.GOARCH || len(m.Artifacts) != 0 ||
-		len(m.DiffIDs) == 0 ||
-		len(m.DiffIDs) > MaxImageDataDevices ||
-		len(m.Layers) != len(m.DiffIDs) ||
-		len(m.Files) != 3 {
+	if !m.validMergedOCILayout() {
 		return bad()
 	}
 	if _, err := SHAName(m.Digest); err != nil {
 		return bad()
 	}
-	if _, err := SHAName(
-		m.Builder,
-	); err != nil || m.Builder != MergedOCIBuilder(m.Tools) || !supportedUmoci(m.Tools["umoci"]) || !supportedEROFSVersion(m.Tools["mkfs.erofs"]) || !supportedEROFSVersion(m.Tools["fsck.erofs"]) ||
-		erofsVersion.FindString(m.Tools["mkfs.erofs"]) != erofsVersion.FindString(m.Tools["fsck.erofs"]) {
+	if !m.validMergedOCITools() {
 		return bad()
 	}
 	for _, name := range []string{"kernel", "initramfs", "root.erofs"} {

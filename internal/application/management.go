@@ -49,14 +49,14 @@ func (n *NodeControl) Drain(principal auth.Principal) error {
 
 // InspectStateReport runs offline SQLite quick_check, foreign_key_check, and
 // full SHA-256 verification of all ready snapshots under the exclusive writer lock.
-func InspectStateReport(ctx context.Context, directory string) (int, error) {
-	state, err := store.Open(directory, false)
+func InspectStateReport(ctx context.Context, stateDir, dataDir string) (int, error) {
+	state, err := store.OpenWithDataDir(stateDir, dataDir, false)
 	if err != nil {
 		return 0, err
 	}
 	var verified int
 	if err = state.QuickCheck(ctx); err == nil {
-		verified, err = sandbox.VerifyReadySnapshots(ctx, state.Database())
+		verified, err = sandbox.VerifyReadySnapshots(ctx, state.Database(), state.Snapshots())
 	}
 	return verified, errors.Join(err, state.Close())
 }

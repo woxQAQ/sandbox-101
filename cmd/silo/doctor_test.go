@@ -22,6 +22,8 @@ func TestRunDoctorChecksStorageAndState(t *testing.T) {
 		"doctor",
 		"--state-dir",
 		stateDir,
+		"--data-dir",
+		stateDir,
 		"--cloud-hypervisor",
 		filepath.Join(baseDir, "missing-ch"),
 		"--cgroup-root",
@@ -150,8 +152,41 @@ func TestRunDoctorChecksStorageAndState(t *testing.T) {
 	if err := os.Symlink(realStateDir, symlinkStateDir); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := checkStorage(symlinkStateDir); err != nil {
+	if _, err := checkStorage(symlinkStateDir, symlinkStateDir); err != nil {
 		t.Fatalf("expected symlinked state directory to pass checkStorage, got: %v", err)
+	}
+
+	// When StateDir and DataDir are separated and StateDir is uninitialized,
+	// overly permissive StateDir must still fail the storage check even if DataDir is 0700.
+	sepStateDir := filepath.Join(baseDir, "sep-state")
+	sepDataDir := filepath.Join(baseDir, "sep-data")
+	if err := os.MkdirAll(sepStateDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(sepStateDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(sepDataDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	sepCfg, err := parseConfig([]string{
+		"--mode",
+		"doctor",
+		"--state-dir",
+		sepStateDir,
+		"--data-dir",
+		sepDataDir,
+		"--cloud-hypervisor",
+		filepath.Join(baseDir, "missing-ch"),
+		"--cgroup-root",
+		filepath.Join(baseDir, "missing-cgroup"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sepChecks := indexDoctorChecks(t, runDoctor(ctx, sepCfg).Checks)
+	if sepChecks["storage"].OK {
+		t.Fatalf("expected mode 0755 separate state-dir to fail storage check even when data-dir is 0700: %+v", sepChecks["storage"])
 	}
 }
 

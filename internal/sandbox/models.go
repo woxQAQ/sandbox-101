@@ -14,33 +14,28 @@ import (
 	"time"
 
 	"github.com/woxQAQ/silo/internal/errs"
-	"github.com/woxQAQ/silo/internal/fsutil"
 	hosttypes "github.com/woxQAQ/silo/internal/host/types"
 	"github.com/woxQAQ/silo/internal/sandbox/internal/dbgen"
+	"github.com/woxQAQ/silo/internal/store/snapshot"
 	"github.com/woxQAQ/silo/types"
 )
 
-// WarmTarget configures desired ready warm VM count for one (tenant, snapshot) pair.
+// WarmTarget configures desired ready warm VM count for one (shape, image) or
+// (shape, snapshot) key. Image targets automatically build a one-time public
+// golden snapshot on first pool refill and clone all subsequent warm VMs from it.
 type WarmTarget struct {
-	TenantID   string `json:"tenant" yaml:"tenant" mapstructure:"tenant"`
-	SnapshotID string `json:"snapshot" yaml:"snapshot" mapstructure:"snapshot"`
-	Target     int    `json:"target" yaml:"target" mapstructure:"target"`
+	Shape      types.Shape `json:"shape" yaml:"shape" mapstructure:"shape"`
+	Image      string      `json:"image,omitempty" yaml:"image,omitempty" mapstructure:"image"`
+	SnapshotID string      `json:"snapshot,omitempty" yaml:"snapshot,omitempty" mapstructure:"snapshot"`
+	Target     int         `json:"target" yaml:"target" mapstructure:"target"`
 }
 
-// SnapshotManifest records the immutable disk/RAM files, shape, image digest,
-// and host compatibility of a published or sleep snapshot.
-type SnapshotManifest struct {
-	Format        int                        `json:"format"`
-	ID            string                     `json:"id"`
-	TenantID      string                     `json:"tenant_id"`
-	Image         string                     `json:"image"`
-	Shape         types.Shape                `json:"shape"`
-	Compatibility string                     `json:"compatibility"`
-	Directory     fsutil.FileIdentity        `json:"directory"`
-	Files         map[string]string          `json:"files"`
-	FileStats     map[string]fsutil.FileStat `json:"file_stats"`
-	CreatedAt     time.Time                  `json:"created_at"`
+func isPublicGoldenSnapshot(snap dbgen.Snapshot) bool {
+	return snap.PoolKey != "" || (snap.TenantID == "" && snap.SourceSandboxID == "")
 }
+
+// SnapshotManifest aliases snapshot.Manifest for internal control-plane callers.
+type SnapshotManifest = snapshot.Manifest
 
 // VMRecord is the decoded database representation of one physical VM.
 type VMRecord struct {
@@ -48,20 +43,16 @@ type VMRecord struct {
 	Slot              int
 	TenantID          string
 	SandboxID         string
-	PoolSnapshotID    string
 	Purpose           string
 	State             string
-	Generation        int64
 	Instance          string
 	Directory         string
 	ImageDigest       string
 	Shape             types.Shape
 	HostBytes         int64
 	HostMemoryMiB     int64
-	HostVCPUs         int64
 	BackingSnapshotID string
 	MemoryPath        string
-	MemoryDigest      string
 	NetworkMode       string
 	NetworkPolicy     *hosttypes.NetworkPolicy
 	QuarantineReason  string
@@ -147,17 +138,15 @@ func vmRecordFromRow(row dbgen.Vm) (VMRecord, error) {
 		}
 	}
 	return VMRecord{
-		ID:             row.ID,
-		Slot:           int(row.Slot),
-		TenantID:       row.TenantID,
-		SandboxID:      row.SandboxID,
-		PoolSnapshotID: row.PoolSnapshotID,
-		Purpose:        row.Purpose,
-		State:          row.State,
-		Generation:     row.Generation,
-		Instance:       row.Instance,
-		Directory:      row.Directory,
-		ImageDigest:    row.ImageDigest,
+		ID:          row.ID,
+		Slot:        int(row.Slot),
+		TenantID:    row.TenantID,
+		SandboxID:   row.SandboxID,
+		Purpose:     row.Purpose,
+		State:       row.State,
+		Instance:    row.Instance,
+		Directory:   row.Directory,
+		ImageDigest: row.ImageDigest,
 		Shape: types.Shape{
 			VCPUs:     int(row.Vcpus),
 			MemoryMiB: row.MemoryMib,
@@ -165,26 +154,13 @@ func vmRecordFromRow(row dbgen.Vm) (VMRecord, error) {
 		},
 		HostBytes:         row.HostBytes,
 		HostMemoryMiB:     row.HostMemoryMib,
-		HostVCPUs:         row.HostVcpus,
 		BackingSnapshotID: row.BackingSnapshotID,
 		MemoryPath:        row.MemoryPath,
-		MemoryDigest:      row.MemoryDigest,
 		NetworkMode:       row.NetworkMode,
 		NetworkPolicy:     netPolicy,
 		QuarantineReason:  row.QuarantineReason,
 		CreatedAt:         createdAt,
 	}, decodeErr
-}
-
-func decodeSnapshotManifest(blob []byte) (SnapshotManifest, error) {
-	var m SnapshotManifest
-	if len(blob) == 0 {
-		return m, fmt.Errorf("snapshot manifest absent")
-	}
-	if err := json.Unmarshal(blob, &m); err != nil {
-		return m, fmt.Errorf("decode snapshot manifest: %w", err)
-	}
-	return m, nil
 }
 
 func newID(prefix string) string {

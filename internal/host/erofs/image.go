@@ -30,7 +30,7 @@ func (m ImageManifest) Verify(dir, digest string) error {
 	if m.Layout == MergedOCIEROFSLayout {
 		return m.verifyMergedOCI(dir, digest)
 	}
-	if m.Format != 1 || m.Layout != "merged-erofs-v1" || m.Digest != digest || m.Architecture != runtime.GOARCH || m.Builder != "" || len(m.Artifacts) != 0 {
+	if !m.validLegacyMergedLayout(digest) {
 		return errors.New("image format/platform mismatch")
 	}
 	for _, name := range []string{"kernel", "initramfs", "root.erofs"} {
@@ -39,4 +39,11 @@ func (m ImageManifest) Verify(dir, digest string) error {
 		}
 	}
 	return storage.VerifyFiles(dir, m.Files)
+}
+
+func (m ImageManifest) validLegacyMergedLayout(digest string) bool {
+	if m.Format != 1 || m.Layout != "merged-erofs-v1" || m.Digest != digest {
+		return false
+	}
+	return m.Architecture == runtime.GOARCH && m.Builder == "" && len(m.Artifacts) == 0
 }
