@@ -20,7 +20,7 @@
 3. **安全删除（Tombstone + 幂等清理）**：
    - 逻辑删除将资源行状态置为 `deleting`；
    - 清理器对 `deleting` VM 先 `Inspect` 确认进程退出（存活则 `Stop`；`errs.StatusUncertain` / `errs.StatusTemporary` 暂缓重试），卸载 direct 网络策略，校验目录位于 `<StateDir>/vms/` 内且无 symlink 逃逸后执行幂等 `RemoveAll`，随后删除 `vms` 行；
-   - 清理器对 `deleting`（或无引用且 `published=0` 的内部）snapshot 核对无 `sandboxes.snapshot_id` 且内存 `SnapshotPins==0` 后（克隆 VM 通过独立 POSIX hardlink 引用只读 RAM），校验路径位于 `<StateDir>/snapshots/` 内并幂等 `RemoveAll`，随后删除 `snapshots` 行；
+   - 清理器对 `deleting`（或无引用且 `published=0` 的内部）snapshot 核对无 `sandboxes.snapshot_id` 且内存 `SnapshotPins==0` 后（克隆 VM 通过独立 POSIX hardlink 引用只读 RAM），校验路径位于 `<DataDir>/snapshots/`（`gold-*` 为 `<DataDir>/goldens/`）内并幂等 `RemoveAll`，随后删除 `snapshots` 行；`kind='golden' AND state='ready'` 的系统 golden 永不进入回收候选，只有暖池目标被移除后由维护器先标 `deleting` 再回收；
    - 目录已不存在视为删除完成。
 
 ## 启动对账与 GC

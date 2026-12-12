@@ -30,12 +30,12 @@ func TestDaemonWarmTargetSources(t *testing.T) {
 	fileTargets := []sandbox.WarmTarget{
 		{
 			Shape:      shapeA,
-			SnapshotID: "golden",
+			TemplateID: "tpl-golden",
 			Target:     1,
 		},
 		{
 			Shape:      shapeB,
-			SnapshotID: "golden",
+			TemplateID: "tpl-golden",
 			Target:     2,
 		},
 	}
@@ -43,9 +43,9 @@ func TestDaemonWarmTargetSources(t *testing.T) {
 		name string
 		body string
 	}{
-		{"silo.yaml", "warm-targets:\n  - {shape: {vcpus: 1, memory_mib: 128, disk_mib: 64}, snapshot: golden, target: 1}\n  - {shape: 2x256x128, snapshot: golden, target: 2}\n"},
-		{"silo.json", `{"warm-targets":[{"shape":{"vcpus":1,"memory_mib":128,"disk_mib":64},"snapshot":"golden","target":1},{"shape":{"vcpus":2,"memory_mib":256,"disk_mib":128},"snapshot":"golden","target":2}]}`},
-		{"silo.toml", "[[warm-targets]]\nsnapshot='golden'\ntarget=1\n[warm-targets.shape]\nvcpus=1\nmemory_mib=128\ndisk_mib=64\n[[warm-targets]]\nsnapshot='golden'\ntarget=2\n[warm-targets.shape]\nvcpus=2\nmemory_mib=256\ndisk_mib=128\n"},
+		{"silo.yaml", "warm-targets:\n  - {shape: {vcpus: 1, memory_mib: 128, disk_mib: 64}, template: tpl-golden, target: 1}\n  - {shape: 2x256x128, template: tpl-golden, target: 2}\n"},
+		{"silo.json", `{"warm-targets":[{"shape":{"vcpus":1,"memory_mib":128,"disk_mib":64},"template":"tpl-golden","target":1},{"shape":{"vcpus":2,"memory_mib":256,"disk_mib":128},"template":"tpl-golden","target":2}]}`},
+		{"silo.toml", "[[warm-targets]]\ntemplate='tpl-golden'\ntarget=1\n[warm-targets.shape]\nvcpus=1\nmemory_mib=128\ndisk_mib=64\n[[warm-targets]]\ntemplate='tpl-golden'\ntarget=2\n[warm-targets.shape]\nvcpus=2\nmemory_mib=256\ndisk_mib=128\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), tc.name)
@@ -57,31 +57,31 @@ func TestDaemonWarmTargetSources(t *testing.T) {
 	}
 	checkDaemonTargets(t, nil, nil)
 	path := filepath.Join(t.TempDir(), "silo.yaml")
-	if err := os.WriteFile(path, []byte("warm-targets: [{shape: {vcpus: 1, memory_mib: 128, disk_mib: 64}, snapshot: golden, target: 1}]"), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte("warm-targets: [{shape: {vcpus: 1, memory_mib: 128, disk_mib: 64}, template: tpl-golden, target: 1}]"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("SILO_CONFIG", path)
-	t.Setenv("SILO_WARM_TARGETS", "1x128x64/first=3,2x256x128/second=2")
+	t.Setenv("SILO_WARM_TARGETS", "1x128x64/tpl-first=3,2x256x128/tpl-second=2")
 	checkDaemonTargets(t, nil, []sandbox.WarmTarget{
 		{
 			Shape:      shapeA,
-			SnapshotID: "first",
+			TemplateID: "tpl-first",
 			Target:     3,
 		},
 		{
 			Shape:      shapeB,
-			SnapshotID: "second",
+			TemplateID: "tpl-second",
 			Target:     2,
 		},
 	})
 	checkDaemonTargets(t, []string{
 		"--warm-target",
-		"1x128x64/first=2",
+		"1x128x64/tpl-first=2",
 		"--warm-target=2x256x128/sha256:0123456789abcdef=1",
 	}, []sandbox.WarmTarget{
 		{
 			Shape:      shapeA,
-			SnapshotID: "first",
+			TemplateID: "tpl-first",
 			Target:     2,
 		},
 		{
@@ -91,21 +91,21 @@ func TestDaemonWarmTargetSources(t *testing.T) {
 		},
 	})
 	checkDaemonTargets(t, []string{"--warm-target="}, nil)
-	checkDaemonTargets(t, []string{"--warm-target=1x128x64/old=3", "--warm-target="}, nil)
+	checkDaemonTargets(t, []string{"--warm-target=1x128x64/tpl-old=3", "--warm-target="}, nil)
 	checkDaemonTargets(t, []string{
-		"--warm-target=1x128x64/old=3",
+		"--warm-target=1x128x64/tpl-old=3",
 		"--warm-target=",
-		"--warm-target=1x128x64/first=2",
-		"--warm-target=2x256x128/second=1",
+		"--warm-target=1x128x64/tpl-first=2",
+		"--warm-target=2x256x128/tpl-second=1",
 	}, []sandbox.WarmTarget{
 		{
 			Shape:      shapeA,
-			SnapshotID: "first",
+			TemplateID: "tpl-first",
 			Target:     2,
 		},
 		{
 			Shape:      shapeB,
-			SnapshotID: "second",
+			TemplateID: "tpl-second",
 			Target:     1,
 		},
 	})
@@ -134,6 +134,8 @@ func TestDaemonRejectsMalformedWarmTargets(t *testing.T) {
 		"1x0x64/s=1",
 		"1x128x0/s=1",
 		"tenant/s=1",
+		"1x128x64/gold-abc=1",
+		"1x128x64/ckpt-abc=1",
 	} {
 		if _, err := parseConfig([]string{"--warm-target", value}); err == nil {
 			t.Errorf("accepted --warm-target %q", value)
@@ -142,10 +144,10 @@ func TestDaemonRejectsMalformedWarmTargets(t *testing.T) {
 	for _, body := range []string{
 		"warm-target: []",
 		"warm-targets: null",
-		"warm-targets: [{shape: {vcpus: 1, memory_mib: 128, disk_mib: 64}, snapshot: s, target: 1.5}]",
-		"warm-targets: [{shape: {vcpus: 1.5, memory_mib: 128, disk_mib: 64}, snapshot: s, target: 1}]",
-		"warm-targets: [{shape: {vcpus: 1, memory_mib: 128, disk_mib: 64}, snapshot: s, target: 1, extra: field}]",
-		"warm-targets: [{tenant: a, snapshot: s, target: 1}]",
+		"warm-targets: [{shape: {vcpus: 1, memory_mib: 128, disk_mib: 64}, template: tpl-s, target: 1.5}]",
+		"warm-targets: [{shape: {vcpus: 1.5, memory_mib: 128, disk_mib: 64}, template: tpl-s, target: 1}]",
+		"warm-targets: [{shape: {vcpus: 1, memory_mib: 128, disk_mib: 64}, template: tpl-s, target: 1, extra: field}]",
+		"warm-targets: [{tenant: a, template: tpl-s, target: 1}]",
 	} {
 		path := filepath.Join(t.TempDir(), "silo.yaml")
 		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {

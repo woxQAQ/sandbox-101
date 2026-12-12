@@ -19,19 +19,62 @@ import (
 type Kind string
 
 const (
-	// KindGolden is a system-owned public warm-pool golden snapshot stored under <dataDir>/goldens/gold-*.
+	// KindGolden is a system-owned warm-pool golden snapshot stored under <dataDir>/goldens/gold-*.
 	KindGolden Kind = "gold"
-	// KindSnapshot is a tenant-built template snapshot stored under <dataDir>/snapshots/snap-*.
-	KindSnapshot Kind = "snap"
-	// KindCheckpoint is a sandbox checkpoint or internal sleep/fork snapshot stored under <dataDir>/snapshots/ckpt-*.
+	// KindTemplate is a tenant-built template snapshot stored under <dataDir>/snapshots/tpl-*.
+	KindTemplate Kind = "tpl"
+	// KindCheckpoint is a published checkpoint or internal sleep/fork snapshot stored under <dataDir>/snapshots/ckpt-*.
 	KindCheckpoint Kind = "ckpt"
 )
+
+// Kind names are the durable domain labels recorded in snapshots.kind and in
+// each manifest; prefixes are the shorter on-disk ID conventions.
+const (
+	KindNameGolden     = "golden"
+	KindNameTemplate   = "template"
+	KindNameCheckpoint = "checkpoint"
+)
+
+// Valid reports whether kind names a supported snapshot category.
+func (k Kind) Valid() bool {
+	switch k {
+	case KindGolden, KindTemplate, KindCheckpoint:
+		return true
+	default:
+		return false
+	}
+}
+
+// KindName maps an ID prefix kind to its durable domain label.
+func KindName(kind Kind) string {
+	switch kind {
+	case KindGolden:
+		return KindNameGolden
+	case KindTemplate:
+		return KindNameTemplate
+	case KindCheckpoint:
+		return KindNameCheckpoint
+	default:
+		return ""
+	}
+}
+
+// KindOf resolves the ID prefix convention of id.
+func KindOf(id string) (Kind, bool) {
+	for _, kind := range []Kind{KindGolden, KindTemplate, KindCheckpoint} {
+		if strings.HasPrefix(id, string(kind)+"-") {
+			return kind, true
+		}
+	}
+	return "", false
+}
 
 // Manifest records the immutable disk/RAM files, shape, image digest,
 // and host compatibility of a published golden, template, or checkpoint snapshot.
 type Manifest struct {
 	Format        int                        `json:"format"`
 	ID            string                     `json:"id"`
+	Kind          string                     `json:"kind"`
 	TenantID      string                     `json:"tenant_id"`
 	Image         string                     `json:"image"`
 	Shape         types.Shape                `json:"shape"`
@@ -51,9 +94,19 @@ func NewID(kind Kind) string {
 	return string(kind) + "-" + hex.EncodeToString(raw[:])
 }
 
-// IsGoldenID reports whether id uses the public golden prefix ("gold-").
+// IsGoldenID reports whether id uses the system golden prefix ("gold-").
 func IsGoldenID(id string) bool {
 	return strings.HasPrefix(id, string(KindGolden)+"-")
+}
+
+// IsTemplateID reports whether id uses the tenant template prefix ("tpl-").
+func IsTemplateID(id string) bool {
+	return strings.HasPrefix(id, string(KindTemplate)+"-")
+}
+
+// IsCheckpointID reports whether id uses the checkpoint prefix ("ckpt-").
+func IsCheckpointID(id string) bool {
+	return strings.HasPrefix(id, string(KindCheckpoint)+"-")
 }
 
 // PoolKey formats the canonical unique key for a (imageDigest, shape) warm-pool golden.
@@ -62,7 +115,7 @@ func PoolKey(imageDigest string, shape types.Shape) string {
 }
 
 // ParentDir returns the on-disk parent directory under dataDir for id:
-// <dataDir>/goldens for gold-* IDs, and <dataDir>/snapshots for snap-*/ckpt-* IDs.
+// <dataDir>/goldens for gold-* IDs, and <dataDir>/snapshots for tpl-*/ckpt-* IDs.
 func ParentDir(dataDir, id string) string {
 	if IsGoldenID(id) {
 		return filepath.Join(dataDir, "goldens")

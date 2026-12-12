@@ -119,7 +119,6 @@ func (q *Queries) DeleteVM(ctx context.Context, id string) (int64, error) {
 }
 
 const getIdempotencyKey = `-- name: GetIdempotencyKey :one
-
 SELECT scope_id, idem_key, action, request_hash, status, response, created_at
 FROM idempotency_keys WHERE scope_id=? AND idem_key=?
 `
@@ -129,7 +128,6 @@ type GetIdempotencyKeyParams struct {
 	IdemKey string
 }
 
-// Idempotency Keys
 func (q *Queries) GetIdempotencyKey(ctx context.Context, arg GetIdempotencyKeyParams) (IdempotencyKey, error) {
 	row := q.db.QueryRowContext(ctx, getIdempotencyKey, arg.ScopeID, arg.IdemKey)
 	var i IdempotencyKey
@@ -145,19 +143,20 @@ func (q *Queries) GetIdempotencyKey(ctx context.Context, arg GetIdempotencyKeyPa
 	return i, err
 }
 
-const getPoolGoldenSnapshot = `-- name: GetPoolGoldenSnapshot :one
-SELECT id, tenant_id, source_sandbox_id, pool_key, state, published,
+const getReadyPoolGolden = `-- name: GetReadyPoolGolden :one
+SELECT id, kind, tenant_id, source_sandbox_id, pool_key, state, published,
   raw_dir, manifest_sha256, storage_mib, host_bytes, expires_at, created_at
 FROM snapshots
-WHERE pool_key=? AND state='ready' AND published=1
+WHERE kind='golden' AND pool_key=? AND state='ready'
 LIMIT 1
 `
 
-func (q *Queries) GetPoolGoldenSnapshot(ctx context.Context, poolKey string) (Snapshot, error) {
-	row := q.db.QueryRowContext(ctx, getPoolGoldenSnapshot, poolKey)
+func (q *Queries) GetReadyPoolGolden(ctx context.Context, poolKey string) (Snapshot, error) {
+	row := q.db.QueryRowContext(ctx, getReadyPoolGolden, poolKey)
 	var i Snapshot
 	err := row.Scan(
 		&i.ID,
+		&i.Kind,
 		&i.TenantID,
 		&i.SourceSandboxID,
 		&i.PoolKey,
@@ -207,7 +206,7 @@ func (q *Queries) GetSandbox(ctx context.Context, id string) (Sandbox, error) {
 }
 
 const getSnapshot = `-- name: GetSnapshot :one
-SELECT id, tenant_id, source_sandbox_id, pool_key, state, published,
+SELECT id, kind, tenant_id, source_sandbox_id, pool_key, state, published,
   raw_dir, manifest_sha256, storage_mib, host_bytes, expires_at, created_at
 FROM snapshots WHERE id=?
 `
@@ -217,6 +216,7 @@ func (q *Queries) GetSnapshot(ctx context.Context, id string) (Snapshot, error) 
 	var i Snapshot
 	err := row.Scan(
 		&i.ID,
+		&i.Kind,
 		&i.TenantID,
 		&i.SourceSandboxID,
 		&i.PoolKey,
@@ -388,13 +388,14 @@ func (q *Queries) InsertSandbox(ctx context.Context, arg InsertSandboxParams) (i
 const insertSnapshot = `-- name: InsertSnapshot :execrows
 
 INSERT INTO snapshots(
-  id, tenant_id, source_sandbox_id, pool_key, state, published,
+  id, kind, tenant_id, source_sandbox_id, pool_key, state, published,
   raw_dir, manifest_sha256, storage_mib, host_bytes, expires_at, created_at
-) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 `
 
 type InsertSnapshotParams struct {
 	ID              string
+	Kind            string
 	TenantID        string
 	SourceSandboxID string
 	PoolKey         string
@@ -412,6 +413,7 @@ type InsertSnapshotParams struct {
 func (q *Queries) InsertSnapshot(ctx context.Context, arg InsertSnapshotParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, insertSnapshot,
 		arg.ID,
+		arg.Kind,
 		arg.TenantID,
 		arg.SourceSandboxID,
 		arg.PoolKey,
@@ -492,7 +494,7 @@ func (q *Queries) InsertVM(ctx context.Context, arg InsertVMParams) (int64, erro
 }
 
 const listAllSnapshots = `-- name: ListAllSnapshots :many
-SELECT id, tenant_id, source_sandbox_id, pool_key, state, published,
+SELECT id, kind, tenant_id, source_sandbox_id, pool_key, state, published,
   raw_dir, manifest_sha256, storage_mib, host_bytes, expires_at, created_at
 FROM snapshots ORDER BY created_at ASC, id ASC
 `
@@ -508,6 +510,7 @@ func (q *Queries) ListAllSnapshots(ctx context.Context) ([]Snapshot, error) {
 		var i Snapshot
 		if err := rows.Scan(
 			&i.ID,
+			&i.Kind,
 			&i.TenantID,
 			&i.SourceSandboxID,
 			&i.PoolKey,
@@ -586,6 +589,51 @@ func (q *Queries) ListAllWarmVMs(ctx context.Context) ([]Vm, error) {
 	return items, nil
 }
 
+const listCheckpoints = `-- name: ListCheckpoints :many
+SELECT id, kind, tenant_id, source_sandbox_id, pool_key, state, published,
+  raw_dir, manifest_sha256, storage_mib, host_bytes, expires_at, created_at
+FROM snapshots
+WHERE kind='checkpoint' AND state='ready' AND published=1
+ORDER BY created_at ASC, id ASC
+`
+
+func (q *Queries) ListCheckpoints(ctx context.Context) ([]Snapshot, error) {
+	rows, err := q.db.QueryContext(ctx, listCheckpoints)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Snapshot{}
+	for rows.Next() {
+		var i Snapshot
+		if err := rows.Scan(
+			&i.ID,
+			&i.Kind,
+			&i.TenantID,
+			&i.SourceSandboxID,
+			&i.PoolKey,
+			&i.State,
+			&i.Published,
+			&i.RawDir,
+			&i.ManifestSha256,
+			&i.StorageMib,
+			&i.HostBytes,
+			&i.ExpiresAt,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listCollectibleDeletingVMs = `-- name: ListCollectibleDeletingVMs :many
 SELECT id, slot, tenant_id, sandbox_id, purpose, state,
   instance, directory, image_digest, vcpus, memory_mib, disk_mib,
@@ -645,14 +693,15 @@ func (q *Queries) ListCollectibleDeletingVMs(ctx context.Context) ([]Vm, error) 
 	return items, nil
 }
 
-const listPublishedSnapshots = `-- name: ListPublishedSnapshots :many
-SELECT id, tenant_id, source_sandbox_id, pool_key, state, published,
+const listPoolGoldens = `-- name: ListPoolGoldens :many
+SELECT id, kind, tenant_id, source_sandbox_id, pool_key, state, published,
   raw_dir, manifest_sha256, storage_mib, host_bytes, expires_at, created_at
-FROM snapshots WHERE state='ready' AND published=1 ORDER BY created_at ASC, id ASC
+FROM snapshots
+WHERE kind='golden' ORDER BY created_at ASC, id ASC
 `
 
-func (q *Queries) ListPublishedSnapshots(ctx context.Context) ([]Snapshot, error) {
-	rows, err := q.db.QueryContext(ctx, listPublishedSnapshots)
+func (q *Queries) ListPoolGoldens(ctx context.Context) ([]Snapshot, error) {
+	rows, err := q.db.QueryContext(ctx, listPoolGoldens)
 	if err != nil {
 		return nil, err
 	}
@@ -662,6 +711,7 @@ func (q *Queries) ListPublishedSnapshots(ctx context.Context) ([]Snapshot, error
 		var i Snapshot
 		if err := rows.Scan(
 			&i.ID,
+			&i.Kind,
 			&i.TenantID,
 			&i.SourceSandboxID,
 			&i.PoolKey,
@@ -925,16 +975,16 @@ func (q *Queries) ListSandboxesByState(ctx context.Context, state string) ([]San
 	return items, nil
 }
 
-const listTenantPublishedSnapshots = `-- name: ListTenantPublishedSnapshots :many
-SELECT id, tenant_id, source_sandbox_id, pool_key, state, published,
+const listTemplates = `-- name: ListTemplates :many
+SELECT id, kind, tenant_id, source_sandbox_id, pool_key, state, published,
   raw_dir, manifest_sha256, storage_mib, host_bytes, expires_at, created_at
 FROM snapshots
-WHERE (tenant_id=? OR pool_key<>'') AND state='ready' AND published=1
+WHERE kind='template' AND state='ready' AND published=1
 ORDER BY created_at ASC, id ASC
 `
 
-func (q *Queries) ListTenantPublishedSnapshots(ctx context.Context, tenantID string) ([]Snapshot, error) {
-	rows, err := q.db.QueryContext(ctx, listTenantPublishedSnapshots, tenantID)
+func (q *Queries) ListTemplates(ctx context.Context) ([]Snapshot, error) {
+	rows, err := q.db.QueryContext(ctx, listTemplates)
 	if err != nil {
 		return nil, err
 	}
@@ -944,6 +994,52 @@ func (q *Queries) ListTenantPublishedSnapshots(ctx context.Context, tenantID str
 		var i Snapshot
 		if err := rows.Scan(
 			&i.ID,
+			&i.Kind,
+			&i.TenantID,
+			&i.SourceSandboxID,
+			&i.PoolKey,
+			&i.State,
+			&i.Published,
+			&i.RawDir,
+			&i.ManifestSha256,
+			&i.StorageMib,
+			&i.HostBytes,
+			&i.ExpiresAt,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listTenantCheckpoints = `-- name: ListTenantCheckpoints :many
+SELECT id, kind, tenant_id, source_sandbox_id, pool_key, state, published,
+  raw_dir, manifest_sha256, storage_mib, host_bytes, expires_at, created_at
+FROM snapshots
+WHERE tenant_id=? AND kind='checkpoint' AND state='ready' AND published=1
+ORDER BY created_at ASC, id ASC
+`
+
+func (q *Queries) ListTenantCheckpoints(ctx context.Context, tenantID string) ([]Snapshot, error) {
+	rows, err := q.db.QueryContext(ctx, listTenantCheckpoints, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Snapshot{}
+	for rows.Next() {
+		var i Snapshot
+		if err := rows.Scan(
+			&i.ID,
+			&i.Kind,
 			&i.TenantID,
 			&i.SourceSandboxID,
 			&i.PoolKey,
@@ -1003,6 +1099,51 @@ func (q *Queries) ListTenantSandboxes(ctx context.Context, tenantID string) ([]S
 			&i.Fenced,
 			&i.QuarantineReason,
 			&i.LastError,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listTenantTemplates = `-- name: ListTenantTemplates :many
+SELECT id, kind, tenant_id, source_sandbox_id, pool_key, state, published,
+  raw_dir, manifest_sha256, storage_mib, host_bytes, expires_at, created_at
+FROM snapshots
+WHERE tenant_id=? AND kind='template' AND state='ready' AND published=1
+ORDER BY created_at ASC, id ASC
+`
+
+func (q *Queries) ListTenantTemplates(ctx context.Context, tenantID string) ([]Snapshot, error) {
+	rows, err := q.db.QueryContext(ctx, listTenantTemplates, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Snapshot{}
+	for rows.Next() {
+		var i Snapshot
+		if err := rows.Scan(
+			&i.ID,
+			&i.Kind,
+			&i.TenantID,
+			&i.SourceSandboxID,
+			&i.PoolKey,
+			&i.State,
+			&i.Published,
+			&i.RawDir,
+			&i.ManifestSha256,
+			&i.StorageMib,
+			&i.HostBytes,
+			&i.ExpiresAt,
 			&i.CreatedAt,
 		); err != nil {
 			return nil, err
@@ -1213,7 +1354,7 @@ FROM vms v
 JOIN snapshots s ON s.id = v.backing_snapshot_id
 WHERE v.purpose='warm' AND v.image_digest=? AND v.vcpus=? AND v.memory_mib=? AND v.disk_mib=?
   AND v.state IN ('creating','running')
-  AND s.state='ready' AND s.published=1 AND s.pool_key<>'' AND s.expires_at=''
+  AND s.state='ready' AND s.kind='golden' AND s.pool_key<>''
 ORDER BY v.created_at ASC, v.id ASC
 `
 
@@ -1282,7 +1423,7 @@ FROM vms v
 JOIN snapshots s ON s.id = v.backing_snapshot_id
 WHERE v.purpose='warm' AND v.vcpus=? AND v.memory_mib=? AND v.disk_mib=? AND v.backing_snapshot_id=?
   AND v.state IN ('creating','running')
-  AND s.state='ready' AND s.published=1 AND s.source_sandbox_id=''
+  AND s.state='ready' AND s.kind IN ('golden','template') AND (s.kind='golden' OR s.published=1)
 ORDER BY v.created_at ASC, v.id ASC
 `
 

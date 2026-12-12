@@ -84,6 +84,8 @@ func (c *Catalog) Get(ctx context.Context, principal auth.Principal, id string) 
 	return c.projectSandbox(ctx, q, row)
 }
 
+// Checkpoints lists the tenant-visible published checkpoints. System goldens
+// and tenant templates never appear here.
 func (c *Catalog) Checkpoints(ctx context.Context, principal auth.Principal) ([]types.Checkpoint, error) {
 	if principal.SandboxID != "" {
 		return nil, errs.Fail(auth.ErrForbidden, "sandbox.catalog.checkpoints")
@@ -92,9 +94,9 @@ func (c *Catalog) Checkpoints(ctx context.Context, principal auth.Principal) ([]
 	var rows []dbgen.Snapshot
 	var err error
 	if principal.Global() {
-		rows, err = q.ListPublishedSnapshots(ctx)
+		rows, err = q.ListCheckpoints(ctx)
 	} else {
-		rows, err = q.ListTenantPublishedSnapshots(ctx, principal.TenantID)
+		rows, err = q.ListTenantCheckpoints(ctx, principal.TenantID)
 	}
 	if err != nil {
 		return nil, err
@@ -114,25 +116,70 @@ func (c *Catalog) Checkpoints(ctx context.Context, principal auth.Principal) ([]
 	return out, nil
 }
 
+// GetCheckpoint returns one tenant-visible published checkpoint. Cross-kind,
+// cross-tenant, deleted, and expired IDs all collapse to not-found.
 func (c *Catalog) GetCheckpoint(ctx context.Context, principal auth.Principal, id string) (types.Checkpoint, error) {
 	if principal.SandboxID != "" {
 		return types.Checkpoint{}, errs.Fail(auth.ErrForbidden, "sandbox.catalog.get_checkpoint")
 	}
 	row, err := dbgen.New(c.db).GetSnapshot(ctx, id)
-	if errors.Is(err, sql.ErrNoRows) || row.State != "ready" || row.Published != 1 || isSnapshotExpired(row, time.Now().UTC()) {
+	if err != nil || !publishedSnapshotVisible(principal, row, snapshot.KindNameCheckpoint, time.Now().UTC()) {
 		return types.Checkpoint{}, errs.Fail(ErrNotFound, "sandbox.catalog.get_checkpoint", slog.String("checkpoint", id))
-	}
-	if err != nil {
-		return types.Checkpoint{}, err
-	}
-	if !principal.Root && !isPublicGoldenSnapshot(row) && row.TenantID != principal.TenantID {
-		return types.Checkpoint{}, errs.Fail(auth.ErrNotVisible, "sandbox.catalog.get_checkpoint", slog.String("checkpoint", id))
 	}
 	manifest, err := c.snapshots.LoadManifest(row.ID, row.ManifestSha256)
 	if err != nil {
 		return types.Checkpoint{}, err
 	}
 	return projectCheckpoint(row, manifest), nil
+}
+
+// Templates lists the tenant-visible published templates. System goldens and
+// checkpoints never appear here.
+func (c *Catalog) Templates(ctx context.Context, principal auth.Principal) ([]types.Template, error) {
+	if principal.SandboxID != "" {
+		return nil, errs.Fail(auth.ErrForbidden, "sandbox.catalog.templates")
+	}
+	q := dbgen.New(c.db)
+	var rows []dbgen.Snapshot
+	var err error
+	if principal.Global() {
+		rows, err = q.ListTemplates(ctx)
+	} else {
+		rows, err = q.ListTenantTemplates(ctx, principal.TenantID)
+	}
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now().UTC()
+	out := make([]types.Template, 0, len(rows))
+	for _, row := range rows {
+		if isSnapshotExpired(row, now) {
+			continue
+		}
+		manifest, err := c.snapshots.LoadManifest(row.ID, row.ManifestSha256)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, projectTemplate(row, manifest))
+	}
+	return out, nil
+}
+
+// GetTemplate returns one tenant-visible published template. Cross-kind,
+// cross-tenant, deleted, and expired IDs all collapse to not-found.
+func (c *Catalog) GetTemplate(ctx context.Context, principal auth.Principal, id string) (types.Template, error) {
+	if principal.SandboxID != "" {
+		return types.Template{}, errs.Fail(auth.ErrForbidden, "sandbox.catalog.get_template")
+	}
+	row, err := dbgen.New(c.db).GetSnapshot(ctx, id)
+	if err != nil || !publishedSnapshotVisible(principal, row, snapshot.KindNameTemplate, time.Now().UTC()) {
+		return types.Template{}, errs.Fail(ErrNotFound, "sandbox.catalog.get_template", slog.String("template", id))
+	}
+	manifest, err := c.snapshots.LoadManifest(row.ID, row.ManifestSha256)
+	if err != nil {
+		return types.Template{}, err
+	}
+	return projectTemplate(row, manifest), nil
 }
 
 // RequireUnfenced returns ErrConflict when sandboxID has an active configuration fence.
@@ -215,8 +262,8 @@ func (c *Catalog) runningProxyVM(ctx context.Context, row dbgen.Sandbox, vsockPa
 	if vm.State == "running" && vm.SandboxID == row.ID && vm.TenantID == row.TenantID && guest.Socket(resource) == vsockPath {
 		return resource, nil
 	}
-	// Rollback activates a replacement VM (state='creating') while the sandbox row
-	// still references the running VM until commit.
+	// Claim, fork, and resume activate a replacement VM (state='creating') while
+	// the sandbox row still references the running VM until commit.
 	candidate, err := c.findProxyVM(ctx, row, vsockPath, true)
 	if err == nil {
 		return candidate, nil
@@ -287,7 +334,6 @@ func (c *Catalog) projectSandbox(ctx context.Context, q *dbgen.Queries, row dbge
 		TenantID:        row.TenantID,
 		State:           row.State,
 		VMID:            row.VmID,
-		SnapshotID:      row.SnapshotID,
 		Instance:        instance,
 		Image:           row.ImageDigest,
 		ProvisionSource: row.ProvisionSource,
@@ -312,20 +358,50 @@ func (c *Catalog) projectSandbox(ctx context.Context, q *dbgen.Queries, row dbge
 }
 
 func projectCheckpoint(row dbgen.Snapshot, manifest SnapshotManifest) types.Checkpoint {
-	createdAt, _ := time.Parse(time.RFC3339Nano, row.CreatedAt)
-	var expiresAt *time.Time
-	if parsed, ok := parseSnapshotExpiresAt(row.ExpiresAt); ok {
-		expiresAt = &parsed
-	}
 	return types.Checkpoint{
-		ID:         row.ID,
-		TenantID:   row.TenantID,
-		SandboxID:  row.SourceSandboxID,
-		SnapshotID: row.ID,
-		Shape:      manifest.Shape,
-		ExpiresAt:  expiresAt,
-		CreatedAt:  createdAt,
+		ID:        row.ID,
+		TenantID:  row.TenantID,
+		SandboxID: row.SourceSandboxID,
+		Image:     manifest.Image,
+		Shape:     manifest.Shape,
+		ExpiresAt: snapshotExpiresAtPtr(row),
+		CreatedAt: snapshotCreatedAt(row),
 	}
+}
+
+func projectTemplate(row dbgen.Snapshot, manifest SnapshotManifest) types.Template {
+	return types.Template{
+		ID:        row.ID,
+		TenantID:  row.TenantID,
+		Image:     manifest.Image,
+		Shape:     manifest.Shape,
+		ExpiresAt: snapshotExpiresAtPtr(row),
+		CreatedAt: snapshotCreatedAt(row),
+	}
+}
+
+func snapshotCreatedAt(row dbgen.Snapshot) time.Time {
+	createdAt, _ := time.Parse(time.RFC3339Nano, row.CreatedAt)
+	return createdAt
+}
+
+func snapshotExpiresAtPtr(row dbgen.Snapshot) *time.Time {
+	if parsed, ok := parseSnapshotExpiresAt(row.ExpiresAt); ok {
+		return &parsed
+	}
+	return nil
+}
+
+// publishedSnapshotVisible reports whether row is a live, published snapshot of
+// the requested kind that principal may observe.
+func publishedSnapshotVisible(principal auth.Principal, row dbgen.Snapshot, kind string, now time.Time) bool {
+	if row.Kind != kind || row.State != "ready" || row.Published != 1 || isSnapshotExpired(row, now) {
+		return false
+	}
+	if principal.Global() {
+		return true
+	}
+	return principal.TenantID == row.TenantID
 }
 
 func authorizeSandbox(principal auth.Principal, sandboxID, ownerTenantID string) error {

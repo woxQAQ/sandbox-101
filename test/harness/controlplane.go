@@ -38,6 +38,12 @@ var (
 	}
 )
 
+// ShapePtr returns a pointer to a caller-owned copy of shape, for request
+// literals whose shape is optional.
+func ShapePtr(shape types.Shape) *types.Shape {
+	return &shape
+}
+
 // ControlPlane drives an in-process Silo application over real SQLite with
 // deterministic physical-boundary fakes (VMM, Guest, Egress).
 type ControlPlane struct {

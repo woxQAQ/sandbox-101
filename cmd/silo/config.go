@@ -116,7 +116,7 @@ func newDaemonFlagSet() (*pflag.FlagSet, *[]string) {
 	flags.Duration("max-ttl", time.Hour, "maximum running sandbox lease")
 	flags.Duration("paused-ttl", 24*time.Hour, "maximum paused sandbox lease")
 	flags.Int("max-warm", 32, "per-snapshot warm pool ceiling")
-	warmTargets := flags.StringSlice("warm-targets", nil, "warm pool targets as VCPUSxMEMORY_MIBxDISK_MIB/<IMAGE_DIGEST|SNAPSHOT>=COUNT (repeat --warm-target to append, --warm-target= to clear)")
+	warmTargets := flags.StringSlice("warm-targets", nil, "warm pool targets as VCPUSxMEMORY_MIBxDISK_MIB/<IMAGE_DIGEST|TEMPLATE_ID>=COUNT (repeat --warm-target to append, --warm-target= to clear)")
 	flags.Duration("maintenance-interval", time.Second, "binding, lease, gc and pool maintenance interval")
 	flags.Duration("gc-interval", time.Minute, "background collection interval (0 disables)")
 	flags.Int("gc-batch", 16, "maximum artifacts per collection pass")
@@ -184,7 +184,7 @@ func decodeWarmTargets(_, to reflect.Type, data any) (any, error) {
 		key, count, ok := strings.Cut(value, "=")
 		shapeText, targetRef, split := strings.Cut(key, "/")
 		if !ok || !split || shapeText == "" || targetRef == "" || strings.Contains(targetRef, "/") {
-			return nil, fmt.Errorf("warm target %q must be VCPUSxMEMORY_MIBxDISK_MIB/<IMAGE_DIGEST|SNAPSHOT>=COUNT", value)
+			return nil, fmt.Errorf("warm target %q must be VCPUSxMEMORY_MIBxDISK_MIB/<IMAGE_DIGEST|TEMPLATE_ID>=COUNT", value)
 		}
 		shape, err := parseWarmShape(shapeText)
 		if err != nil {
@@ -198,10 +198,13 @@ func decodeWarmTargets(_, to reflect.Type, data any) (any, error) {
 			Shape:  shape,
 			Target: n,
 		}
-		if strings.HasPrefix(targetRef, "sha256:") {
+		switch {
+		case strings.HasPrefix(targetRef, "sha256:"):
 			wt.Image = targetRef
-		} else {
-			wt.SnapshotID = targetRef
+		case strings.HasPrefix(targetRef, "tpl-"):
+			wt.TemplateID = targetRef
+		default:
+			return nil, fmt.Errorf("warm target %q must reference an image digest or a tpl-* template", value)
 		}
 		return wt, nil
 	}

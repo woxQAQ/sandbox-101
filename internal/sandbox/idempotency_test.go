@@ -65,7 +65,7 @@ func TestRunIdempotentDeletesKeyOnlyOnConfirmedZeroSideEffectErrors(t *testing.T
 			spec := idemSpec{
 				ScopeID: "tenant",
 				Key:     "zero-" + tc.name,
-				Action:  types.ActionClaim,
+				Action:  idemActionClaim,
 				Request: map[string]string{
 					"case": tc.name,
 				},
@@ -145,7 +145,7 @@ func TestRunIdempotentPreservesKeyAsOutcomeUnknownOnUncertainOrMutatedFailure(t 
 			spec := idemSpec{
 				ScopeID: "tenant",
 				Key:     "unknown-" + tc.name,
-				Action:  types.ActionClaim,
+				Action:  idemActionClaim,
 				Request: map[string]string{
 					"case": tc.name,
 				},
@@ -208,7 +208,7 @@ func TestRunIdempotentPanicMarksOutcomeUnknown(t *testing.T) {
 	spec := idemSpec{
 		ScopeID: "tenant",
 		Key:     "panic-key",
-		Action:  types.ActionClaim,
+		Action:  idemActionClaim,
 		Request: map[string]string{
 			"op": "panic",
 		},
@@ -250,7 +250,7 @@ func TestRunIdempotentConcurrentInFlightReturnsImmediatelyWithoutBlocking(t *tes
 	spec := idemSpec{
 		ScopeID: "tenant",
 		Key:     "inflight-key",
-		Action:  types.ActionClaim,
+		Action:  idemActionClaim,
 		Request: map[string]string{
 			"op": "slow",
 		},
@@ -324,21 +324,21 @@ func TestReconcileStartupMarksInFlightKeysOutcomeUnknownAndPurgeCleansBoth(t *te
 			{
 				ScopeID:     "tenant",
 				IdemKey:     "crash-fresh",
-				Action:      types.ActionClaim,
+				Action:      idemActionClaim,
 				RequestHash: "h1",
 				CreatedAt:   freshTime,
 			},
 			{
 				ScopeID:     "tenant",
 				IdemKey:     "crash-old",
-				Action:      types.ActionClaim,
+				Action:      idemActionClaim,
 				RequestHash: "h2",
 				CreatedAt:   oldTime,
 			},
 			{
 				ScopeID:     "tenant",
 				IdemKey:     "done-old",
-				Action:      types.ActionClaim,
+				Action:      idemActionClaim,
 				RequestHash: "h3",
 				CreatedAt:   oldTime,
 			},
@@ -398,22 +398,22 @@ func TestCanonicalFingerprintsNormalizeDefaultsWithoutUnusedConfigureFields(t *t
 	svc := openTestIdemService(t)
 	ctx := context.Background()
 
-	rawCmd := types.Command{
-		Action: types.ActionClaim,
-		Image:  "sha256:test",
-		Shape: types.Shape{
-			VCPUs:     1,
-			MemoryMiB: 128,
-			DiskMiB:   64,
-		},
+	shape := types.Shape{
+		VCPUs:     1,
+		MemoryMiB: 128,
+		DiskMiB:   64,
+	}
+	rawReq := types.ClaimSandboxRequest{
+		Image: "sha256:test",
+		Shape: &shape,
 	}
 
 	// First call fills implicit defaults: policy=proxy, ttl=300, on_expire=kill.
 	first, err := runIdempotent(ctx, svc, idemSpec{
 		ScopeID: "tenant",
 		Key:     "default-fp",
-		Action:  types.ActionClaim,
-		Request: canonicalClaimCommand(rawCmd),
+		Action:  idemActionClaim,
+		Request: canonicalClaimRequest(rawReq),
 	}, func(guard *idemGuard) (string, error) {
 		guard.MarkMutated()
 		return "sb-1", nil
@@ -423,15 +423,15 @@ func TestCanonicalFingerprintsNormalizeDefaultsWithoutUnusedConfigureFields(t *t
 	}
 
 	// Explicit request matching the same defaults replays the cached result.
-	explicitCmd := rawCmd
-	explicitCmd.Policy.Mode = defaultPolicyMode
-	explicitCmd.TTLSeconds = defaultLeaseTTLSeconds
-	explicitCmd.OnExpire = defaultOnExpire
+	explicitReq := rawReq
+	explicitReq.Policy.Mode = defaultPolicyMode
+	explicitReq.TTLSeconds = defaultLeaseTTLSeconds
+	explicitReq.OnExpire = defaultOnExpire
 	replayed, err := runIdempotent(ctx, svc, idemSpec{
 		ScopeID: "tenant",
 		Key:     "default-fp",
-		Action:  types.ActionClaim,
-		Request: canonicalClaimCommand(explicitCmd),
+		Action:  idemActionClaim,
+		Request: canonicalClaimRequest(explicitReq),
 	}, func(_ *idemGuard) (string, error) {
 		t.Fatal("matching explicit defaults must replay")
 		return "", nil
@@ -441,13 +441,13 @@ func TestCanonicalFingerprintsNormalizeDefaultsWithoutUnusedConfigureFields(t *t
 	}
 
 	// Explicit request with a different policy mode must conflict.
-	differentPolicyCmd := explicitCmd
-	differentPolicyCmd.Policy.Mode = types.PolicyModeNone
+	differentPolicyReq := explicitReq
+	differentPolicyReq.Policy.Mode = types.PolicyModeNone
 	_, err = runIdempotent(ctx, svc, idemSpec{
 		ScopeID: "tenant",
 		Key:     "default-fp",
-		Action:  types.ActionClaim,
-		Request: canonicalClaimCommand(differentPolicyCmd),
+		Action:  idemActionClaim,
+		Request: canonicalClaimRequest(differentPolicyReq),
 	}, func(_ *idemGuard) (string, error) {
 		t.Fatal("different policy replay must conflict")
 		return "", nil
@@ -456,26 +456,14 @@ func TestCanonicalFingerprintsNormalizeDefaultsWithoutUnusedConfigureFields(t *t
 		t.Fatalf("replay with different policy err = %v, want ErrConflict", err)
 	}
 
-	// Configure fingerprint normalizes Policy.Mode without injecting unused TTL/OnExpire/AutoRenew defaults.
-	cfgCmd := types.Command{
-		Action:    types.ActionConfigure,
-		SandboxID: "sb-1",
-	}
-	prepared := Settings{
-		Env: map[string]string{},
-		Policy: types.Policy{
-			Mode: defaultPolicyMode,
-		},
-		TTLSeconds: defaultLeaseTTLSeconds,
-		OnExpire:   defaultOnExpire,
-		AutoRenew:  true,
-	}
-	canonicalCfg := canonicalConfigureCommand(cfgCmd, prepared)
+	// Configure fingerprints normalize Policy.Mode and Env without carrying any
+	// lease fields the operation never applies.
+	canonicalCfg := canonicalConfigureRequest(types.ConfigureSandboxRequest{})
 	if canonicalCfg.Policy.Mode != defaultPolicyMode {
-		t.Fatalf("canonicalConfigureCommand Policy.Mode = %q, want %q", canonicalCfg.Policy.Mode, defaultPolicyMode)
+		t.Fatalf("canonicalConfigureRequest Policy.Mode = %q, want %q", canonicalCfg.Policy.Mode, defaultPolicyMode)
 	}
-	if canonicalCfg.TTLSeconds != 0 || canonicalCfg.OnExpire != "" || canonicalCfg.AutoRenew {
-		t.Fatalf("canonicalConfigureCommand leaked unused lease defaults: %+v", canonicalCfg)
+	if canonicalCfg.Env == nil {
+		t.Fatal("canonicalConfigureRequest left Env nil")
 	}
 }
 
@@ -486,7 +474,7 @@ func TestRunIdempotentMarshalPanicMarksOutcomeUnknown(t *testing.T) {
 	spec := idemSpec{
 		ScopeID: "tenant",
 		Key:     "marshal-panic-key",
-		Action:  types.ActionClaim,
+		Action:  idemActionClaim,
 		Request: map[string]string{
 			"op": "marshal-panic",
 		},
@@ -530,7 +518,7 @@ func TestRunIdempotentLongRunningInFlightPreservedAcrossGCAndCompletes(t *testin
 	spec := idemSpec{
 		ScopeID: "tenant",
 		Key:     "long-running-inflight-key",
-		Action:  types.ActionClaim,
+		Action:  idemActionClaim,
 		Request: req,
 	}
 	reqHash := hashBytes(store.MarshalDoc(struct {
@@ -555,7 +543,7 @@ func TestRunIdempotentLongRunningInFlightPreservedAcrossGCAndCompletes(t *testin
 			{
 				ScopeID:     spec.ScopeID,
 				IdemKey:     "expired-completed-gc-purge",
-				Action:      types.ActionClaim,
+				Action:      idemActionClaim,
 				RequestHash: "h-purge",
 				CreatedAt:   expiredAt,
 			},

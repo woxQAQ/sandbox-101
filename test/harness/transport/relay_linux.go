@@ -157,9 +157,10 @@ func OpenRelay(t *testing.T, opts RelayOptions) *Relay {
 	principal := auth.Principal{
 		TenantID: "transport",
 	}
-	delivery, err := app.Sandbox.Claim(ctx, principal, "claim", types.Command{
+	shape := Shape
+	delivery, err := app.Sandbox.Claim(ctx, principal, "claim", types.ClaimSandboxRequest{
 		Image: ImageDigest,
-		Shape: Shape,
+		Shape: &shape,
 		Policy: types.Policy{
 			Mode: types.PolicyModeNone,
 		},

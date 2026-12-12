@@ -19,7 +19,7 @@
 ## Features
 
 - **Resource-centric SQLite control plane** — Synchronous mutating HTTP endpoints with optional `Idempotency-Key` deduplication, real-time tenant quota and host capacity aggregation, and crash-safe startup/background reconciliation.
-- **Full sandbox lifecycle** — Cold boot, golden snapshot clones, pre-warmed pools, pause/resume (including transparent dataplane auto-resume), checkpoints, rollback, and 1–32 branch forks with independent writable disks and immutable COW RAM backings.
+- **Full sandbox lifecycle** — Cold boot, golden snapshot clones, pre-warmed pools, pause/resume (including transparent dataplane auto-resume), templates, checkpoints, and 1–32 branch forks with independent writable disks and immutable COW RAM backings.
 - **Fail-closed host isolation** — Non-root Cloud Hypervisor processes verified by PID, `start_time`, cgroup v2, and `/proc/PID/maps` private COW mappings; uncertain probes (`ErrUnknown`) preserve live state, and broken objects are isolated as `quarantined` without blocking startup or other tenants.
 - **Layered & merged OCI/EROFS images** — Default `layered-erofs-v1` shares immutable per-`diff_id` EROFS layer payloads across images; explicit `merged-oci-erofs-v1` builds self-contained `umoci` rootfs images with zero silent fallback across profiles.
 - **Dual-portal static Rust guest** — Minimal musl `sandbox-init` mounts EROFS/ext4/OverlayFS and execs `systemd`; `sandbox-agent` isolates host Control (`vsock:2046`) from unprivileged tenant Workload (`vsock:2048`) over length-prefixed JSON+binary framing.

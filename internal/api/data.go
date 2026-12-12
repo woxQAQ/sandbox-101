@@ -122,13 +122,6 @@ func relayBytes(left, right net.Conn) {
 // previewSandbox creates a signed preview URL bounded by a lease. It is a
 // dataplane admission, not an accepted operation, so it takes no idempotency key.
 func (h *Services) previewSandbox(c *gin.Context) {
-	if _, ok := decode(c, routeTarget{
-		Action:     "preview",
-		SandboxID:  c.Param("id"),
-		AllowEmpty: true,
-	}); !ok {
-		return
-	}
 	query, err := url.ParseQuery(c.Request.URL.RawQuery)
 	if err != nil {
 		invalidRequest(c, "invalid preview query")

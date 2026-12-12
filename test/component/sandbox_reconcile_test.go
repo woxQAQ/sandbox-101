@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/woxQAQ/silo/internal/auth"
 	"github.com/woxQAQ/silo/internal/dataplane"
@@ -88,23 +89,18 @@ func TestStartupQuarantineIsolatesCorruptedObjectsWithoutBlockingOtherTenants(t 
 			if _, err := app.Dataplane.AdmitData(ctx, cp.Tenant, bad.ID); !errors.Is(err, dataplane.ErrConflict) {
 				t.Fatalf("AdmitData on quarantined = %v, want dataplane.ErrConflict", err)
 			}
-			if _, err := app.Sandbox.Pause(ctx, cp.Tenant, "pause", bad.ID); !errors.Is(err, sandbox.ErrConflict) {
+			if _, err := app.Sandbox.Pause(ctx, cp.Tenant, "pause", bad.ID, time.Time{}); !errors.Is(err, sandbox.ErrConflict) {
 				t.Fatalf("Pause on quarantined = %v, want sandbox.ErrConflict", err)
 			}
-			if _, err := app.Sandbox.Configure(ctx, cp.Tenant, "cfg", types.Command{
-				Action:     types.ActionConfigure,
-				SandboxID:  bad.ID,
-				TTLSeconds: 60,
+			if _, err := app.Sandbox.Configure(ctx, cp.Tenant, "cfg", bad.ID, types.ConfigureSandboxRequest{
 				Policy: types.Policy{
 					Mode: types.PolicyModeNone,
 				},
 			}); !errors.Is(err, sandbox.ErrConflict) {
 				t.Fatalf("Configure on quarantined = %v, want sandbox.ErrConflict", err)
 			}
-			if _, err := app.Sandbox.Fork(ctx, cp.Tenant, "fork", types.Command{
-				Action:    types.ActionFork,
-				SandboxID: bad.ID,
-				Count:     1,
+			if _, err := app.Sandbox.Fork(ctx, cp.Tenant, "fork", bad.ID, types.ForkRequest{
+				Count: 1,
 			}); !errors.Is(err, sandbox.ErrConflict) {
 				t.Fatalf("Fork on quarantined = %v, want sandbox.ErrConflict", err)
 			}
@@ -125,10 +121,7 @@ func TestStartupQuarantineIsolatesCorruptedObjectsWithoutBlockingOtherTenants(t 
 			}
 
 			// Operator can still release quarantined sandbox cleanly.
-			released, err := app.Sandbox.Release(ctx, cp.Root, "release", types.Command{
-				Action:    types.ActionRelease,
-				SandboxID: bad.ID,
-			})
+			released, err := app.Sandbox.Release(ctx, cp.Root, "release", bad.ID, time.Time{})
 			if err != nil || released.State != types.StateTerminated {
 				t.Fatalf("release quarantined = %+v, %v", released, err)
 			}
@@ -206,10 +199,9 @@ func TestStartupReconciliationAdoptsLiveFailsDeadAndPreservesUnknown(t *testing.
 
 func claimNoneSandbox(t *testing.T, cp *harness.ControlPlane, principal auth.Principal, key string) types.Sandbox {
 	t.Helper()
-	delivery, err := cp.App.Sandbox.Claim(context.Background(), principal, key, types.Command{
-		Action:     types.ActionClaim,
+	delivery, err := cp.App.Sandbox.Claim(context.Background(), principal, key, types.ClaimSandboxRequest{
 		Image:      harness.DefaultImage,
-		Shape:      harness.DefaultShape,
+		Shape:      harness.ShapePtr(harness.DefaultShape),
 		TTLSeconds: 300,
 		Policy: types.Policy{
 			Mode: types.PolicyModeNone,
@@ -426,10 +418,7 @@ INSERT INTO vms(
 
 	// Release healthy sandbox and verify total host usage returns cleanly to baseline.
 	cp.Backend.Before = nil
-	if _, err := app.Sandbox.Release(ctx, cp.Tenant, "rel-healthy", types.Command{
-		Action:    types.ActionRelease,
-		SandboxID: healthy.ID,
-	}); err != nil {
+	if _, err := app.Sandbox.Release(ctx, cp.Tenant, "rel-healthy", healthy.ID, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
 	finalUsage, err := sandbox.HostUsage(ctx, cp.DB)
@@ -460,10 +449,7 @@ func TestReleaseDoesNotLeakCorruptedVMRow(t *testing.T) {
 	}
 
 	app := cp.Reopen(t, nil)
-	released, err := app.Sandbox.Release(ctx, cp.Root, "release-corrupt", types.Command{
-		Action:    types.ActionRelease,
-		SandboxID: sb.ID,
-	})
+	released, err := app.Sandbox.Release(ctx, cp.Root, "release-corrupt", sb.ID, time.Time{})
 	if err != nil || released.State != types.StateTerminated {
 		t.Fatalf("release sandbox with corrupt vm metadata = %+v, %v", released, err)
 	}

@@ -25,9 +25,9 @@ import (
 func TestPreviewSigningParameters(t *testing.T) {
 	t.Parallel()
 	cp := harness.OpenControlPlane(t, nil)
-	delivery, err := cp.App.Sandbox.Claim(t.Context(), cp.Tenant, "", types.Command{
+	delivery, err := cp.App.Sandbox.Claim(t.Context(), cp.Tenant, "", types.ClaimSandboxRequest{
 		Image: harness.DefaultImage,
-		Shape: harness.DefaultShape,
+		Shape: harness.ShapePtr(harness.DefaultShape),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -78,9 +78,9 @@ func TestPreviewSigningParameters(t *testing.T) {
 func TestPreviewPreservesAdmissionErrorsDuringForward(t *testing.T) {
 	t.Parallel()
 	cp := harness.OpenControlPlane(t, nil)
-	delivery, err := cp.App.Sandbox.Claim(t.Context(), cp.Tenant, "", types.Command{
+	delivery, err := cp.App.Sandbox.Claim(t.Context(), cp.Tenant, "", types.ClaimSandboxRequest{
 		Image: harness.DefaultImage,
-		Shape: harness.DefaultShape,
+		Shape: harness.ShapePtr(harness.DefaultShape),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -111,9 +111,7 @@ func TestPreviewPreservesAdmissionErrorsDuringForward(t *testing.T) {
 	check(http.StatusBadGateway)
 	cp.Guest.Before = func(effect string, _ hosttypes.Resource) error {
 		if effect == "connect" {
-			_, err := cp.App.Sandbox.Configure(t.Context(), cp.Tenant, "", types.Command{
-				SandboxID: id,
-			})
+			_, err := cp.App.Sandbox.Configure(t.Context(), cp.Tenant, "", id, types.ConfigureSandboxRequest{})
 			return err
 		}
 		return nil
@@ -126,9 +124,9 @@ func TestPreviewBoundsForwardAndResponseHeaders(t *testing.T) {
 		t.Run(stage, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				cp := harness.OpenControlPlane(t, nil)
-				delivery, err := cp.App.Sandbox.Claim(t.Context(), cp.Tenant, "", types.Command{
+				delivery, err := cp.App.Sandbox.Claim(t.Context(), cp.Tenant, "", types.ClaimSandboxRequest{
 					Image:      harness.DefaultImage,
-					Shape:      harness.DefaultShape,
+					Shape:      harness.ShapePtr(harness.DefaultShape),
 					TTLSeconds: 600,
 				})
 				if err != nil {
@@ -208,9 +206,9 @@ func TestPreviewURLsSurviveRestartAndDualKeyRotation(t *testing.T) {
 		}()
 		return client, nil
 	}
-	delivery, err := cp.App.Sandbox.Claim(t.Context(), cp.Tenant, "", types.Command{
+	delivery, err := cp.App.Sandbox.Claim(t.Context(), cp.Tenant, "", types.ClaimSandboxRequest{
 		Image:      harness.DefaultImage,
-		Shape:      harness.DefaultShape,
+		Shape:      harness.ShapePtr(harness.DefaultShape),
 		TTLSeconds: 600,
 	})
 	if err != nil {
@@ -296,9 +294,9 @@ func TestPreviewURLsSurviveRestartAndDualKeyRotation(t *testing.T) {
 func TestPreviewPausedSandboxUsesPausedUntilAndAutoResumes(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		cp := harness.OpenControlPlane(t, nil)
-		delivery, err := cp.App.Sandbox.Claim(t.Context(), cp.Tenant, "", types.Command{
+		delivery, err := cp.App.Sandbox.Claim(t.Context(), cp.Tenant, "", types.ClaimSandboxRequest{
 			Image:      harness.DefaultImage,
-			Shape:      harness.DefaultShape,
+			Shape:      harness.ShapePtr(harness.DefaultShape),
 			TTLSeconds: 60,
 			OnExpire:   types.OnExpirePause,
 			Policy: types.Policy{

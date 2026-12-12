@@ -16,21 +16,20 @@ import (
 	"github.com/woxQAQ/silo/types"
 )
 
-func TestBuildSnapshot(t *testing.T) {
+func TestCreateTemplate(t *testing.T) {
 	var hits atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits.Add(1)
-		var command types.Command
-		if r.URL.Path != "/v1/builds" || r.Method != http.MethodPost || r.Header.Get("Idempotency-Key") != "build-key" {
-			t.Errorf("unexpected build request %s %s", r.Method, r.URL)
+		var request types.CreateTemplateRequest
+		if r.URL.Path != "/v1/templates" || r.Method != http.MethodPost || r.Header.Get("Idempotency-Key") != "build-key" {
+			t.Errorf("unexpected create-template request %s %s", r.Method, r.URL)
 		}
-		if err := json.NewDecoder(r.Body).Decode(&command); err != nil || command.Image != "fixture-image" || command.Shape.VCPUs != 1 {
-			t.Errorf("unexpected build intent %+v, %v", command, err)
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil || request.Image != "fixture-image" || request.Shape.VCPUs != 1 {
+			t.Errorf("unexpected create-template request %+v, %v", request, err)
 		}
 		w.WriteHeader(http.StatusCreated)
-		_ = json.NewEncoder(w).Encode(types.Checkpoint{
-			ID:         "snap-built",
-			SnapshotID: "snap-built",
+		_ = json.NewEncoder(w).Encode(types.Template{
+			ID: "tpl-built",
 		})
 	}))
 	defer server.Close()
@@ -52,22 +51,22 @@ func TestBuildSnapshot(t *testing.T) {
 		"build-key",
 		"--request-file",
 		intent,
-		"build",
+		"create-template",
 	}, &out); err != nil {
 		t.Fatal(err)
 	}
 	if hits.Load() != 1 {
 		t.Fatalf("server received %d requests, want 1", hits.Load())
 	}
-	var got types.Checkpoint
-	if err := json.Unmarshal(out.Bytes(), &got); err != nil || got.ID != "snap-built" {
+	var got types.Template
+	if err := json.Unmarshal(out.Bytes(), &got); err != nil || got.ID != "tpl-built" {
 		t.Fatalf("unexpected CLI JSON output %q (%v)", out.String(), err)
 	}
 }
 
 func TestRequestFileRejectedForUnsupportedCommands(t *testing.T) {
 	dir := t.TempDir()
-	for _, command := range []string{"status", "list", "checkpoints", "get", "exec", "unknown"} {
+	for _, command := range []string{"status", "list", "templates", "checkpoints", "get", "exec", "unknown"} {
 		t.Run(command, func(t *testing.T) {
 			var out bytes.Buffer
 			err := runWithOutput([]string{
@@ -91,9 +90,9 @@ func TestForkCheckpoint(t *testing.T) {
 		if r.Method != http.MethodPost || r.URL.Path != "/v1/checkpoints/source/fork" || r.Header.Get("Idempotency-Key") != "fork-key" || r.Header.Get("X-Tenant-ID") != "tenant" {
 			t.Errorf("unexpected checkpoint request %s %s", r.Method, r.URL)
 		}
-		var command types.Command
-		if err := json.NewDecoder(r.Body).Decode(&command); err != nil || command.Count != 2 {
-			t.Errorf("unexpected fork intent %+v, %v", command, err)
+		var request types.ForkRequest
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil || request.Count != 2 {
+			t.Errorf("unexpected fork request %+v, %v", request, err)
 		}
 		w.WriteHeader(http.StatusCreated)
 		_ = json.NewEncoder(w).Encode(types.ForkDelivery{
@@ -145,22 +144,21 @@ func TestForkCheckpoint(t *testing.T) {
 
 func TestCheckpointCommandWithAndWithoutRequestFile(t *testing.T) {
 	expiresAt := time.Date(2026, 12, 8, 4, 0, 0, 0, time.UTC)
-	var seen []types.Command
+	var seen []types.CreateCheckpointRequest
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost || r.URL.Path != "/v1/sandboxes/sb-1/checkpoint" {
 			t.Errorf("unexpected checkpoint request %s %s", r.Method, r.URL)
 		}
-		var command types.Command
-		if err := json.NewDecoder(r.Body).Decode(&command); err != nil {
+		var request types.CreateCheckpointRequest
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 			t.Errorf("decode checkpoint request: %v", err)
 		}
-		seen = append(seen, command)
+		seen = append(seen, request)
 		w.WriteHeader(http.StatusCreated)
 		resp := types.Checkpoint{
-			ID:         "snap-1",
-			SnapshotID: "snap-1",
+			ID: "ckpt-1",
 		}
-		if command.TTLSeconds > 0 {
+		if request.TTLSeconds > 0 {
 			resp.ExpiresAt = &expiresAt
 		}
 		_ = json.NewEncoder(w).Encode(resp)
@@ -182,7 +180,7 @@ func TestCheckpointCommandWithAndWithoutRequestFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	var got1 types.Checkpoint
-	if err := json.Unmarshal(out1.Bytes(), &got1); err != nil || got1.ID != "snap-1" || got1.ExpiresAt != nil {
+	if err := json.Unmarshal(out1.Bytes(), &got1); err != nil || got1.ID != "ckpt-1" || got1.ExpiresAt != nil {
 		t.Fatalf("unexpected permanent checkpoint output %q (%v)", out1.String(), err)
 	}
 

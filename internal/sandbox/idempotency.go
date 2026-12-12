@@ -15,6 +15,7 @@ import (
 	"github.com/woxQAQ/silo/internal/sandbox/internal/dbgen"
 	"github.com/woxQAQ/silo/internal/store"
 	"github.com/woxQAQ/silo/internal/store/credential"
+	"github.com/woxQAQ/silo/internal/store/snapshot"
 	"github.com/woxQAQ/silo/internal/syncutil"
 	"github.com/woxQAQ/silo/internal/tenant"
 	"github.com/woxQAQ/silo/types"
@@ -276,10 +277,33 @@ func isRetryableError(err error) bool {
 	return errs.IsTemporary(err) || isPreEffectCapacityError(err)
 }
 
-// canonicalClaimCommand fills implicit host defaults so request fingerprints
+// Idempotency actions isolate replay fingerprints per public operation.
+const (
+	idemActionClaim            = "claim"
+	idemActionConfigure        = "configure"
+	idemActionRenew            = "renew"
+	idemActionPause            = "pause"
+	idemActionResume           = "resume"
+	idemActionRelease          = "release"
+	idemActionFork             = "fork"
+	idemActionTemplateCreate   = "template_create"
+	idemActionTemplateDelete   = "template_delete"
+	idemActionCheckpointCreate = "checkpoint_create"
+	idemActionCheckpointDelete = "checkpoint_delete"
+)
+
+// idemActionDelete maps a deletable snapshot kind to its delete action label.
+func idemActionDelete(kind string) string {
+	if kind == snapshot.KindNameTemplate {
+		return idemActionTemplateDelete
+	}
+	return idemActionCheckpointDelete
+}
+
+// canonicalClaimRequest fills implicit host defaults so request fingerprints
 // reflect the effective semantics of the claim.
-func canonicalClaimCommand(cmd types.Command) types.Command {
-	out := cmd
+func canonicalClaimRequest(req types.ClaimSandboxRequest) types.ClaimSandboxRequest {
+	out := req
 	if out.Policy.Mode == "" {
 		out.Policy.Mode = defaultPolicyMode
 	}
@@ -292,21 +316,23 @@ func canonicalClaimCommand(cmd types.Command) types.Command {
 	return out
 }
 
-// canonicalConfigureCommand normalizes only the fields applied by Configure
-// (env, policy, credentials_version) without injecting unused lease defaults.
-func canonicalConfigureCommand(cmd types.Command, settings Settings) types.Command {
-	out := cmd
-	out.Env = settings.Env
-	out.Policy = settings.Policy
-	out.CredentialsVersion = settings.CredentialsVersion
+// canonicalConfigureRequest normalizes the fields applied by Configure (env,
+// policy, credentials_version) without injecting unused lease defaults.
+func canonicalConfigureRequest(req types.ConfigureSandboxRequest) types.ConfigureSandboxRequest {
+	out := req
+	if out.Env == nil {
+		out.Env = map[string]string{}
+	}
+	if out.Policy.Mode == "" {
+		out.Policy.Mode = defaultPolicyMode
+	}
 	return out
 }
 
-func canonicalForkCommand(cmd types.Command, count int) types.Command {
-	out := cmd
-	if out.SandboxID == "" && out.Policy.Mode == "" {
-		out.Policy.Mode = defaultPolicyMode
-	}
+// canonicalForkRequest fills implicit host defaults for a batch fork. Policy
+// mode stays as given so an empty mode keeps meaning "inherit or default".
+func canonicalForkRequest(req types.ForkRequest, count int) types.ForkRequest {
+	out := req
 	if out.TTLSeconds == 0 {
 		out.TTLSeconds = defaultLeaseTTLSeconds
 	}

@@ -3,19 +3,12 @@ package types
 
 import "time"
 
-// Command actions identify the public business intents accepted by Silo.
+// Provision sources identify how a sandbox's initial physical VM was produced.
 const (
-	ActionClaim            = "claim"
-	ActionConfigure        = "configure"
-	ActionRenew            = "renew"
-	ActionCheckpoint       = "checkpoint"
-	ActionCheckpointDelete = "checkpoint_delete"
-	ActionPause            = "pause"
-	ActionResume           = "resume"
-	ActionRollback         = "rollback"
-	ActionRelease          = "release"
-	ActionFork             = "fork"
-	ActionBuild            = "build"
+	ProvisionCold  = "cold"  // Fresh VM booted from the OCI/EROFS image.
+	ProvisionClone = "clone" // Fresh VM restored from an immutable snapshot via COW.
+	ProvisionWarm  = "warm"  // Already-running unbound warm pool VM bound to the tenant.
+	ProvisionFork  = "fork"  // Branch produced by the batch Fork clone path.
 )
 
 // Policy modes select the sandbox outbound network model.
@@ -66,24 +59,65 @@ type Tenant struct {
 	MaxStorageMiB int64  `json:"max_storage_mib"`
 }
 
-// Command is a business intent. Action selects the applicable fields; unused
-// fields do not grant authority. Idempotency-Key is optional on mutation routes.
-type Command struct {
-	Action             string            `json:"action,omitempty"`
-	SandboxID          string            `json:"sandbox_id,omitempty"`
+// CreateTemplateRequest is the request body for POST /v1/templates.
+type CreateTemplateRequest struct {
+	Image      string `json:"image"`                 // Published OCI manifest digest.
+	Shape      Shape  `json:"shape"`                 // Template capacity.
+	Warmup     string `json:"warmup,omitempty"`      // Guest command executed before capture.
+	TTLSeconds int64  `json:"ttl_seconds,omitempty"` // Optional retention TTL; 0 never expires.
+}
+
+// Template is a tenant-owned reusable VM snapshot produced by POST /v1/templates.
+type Template struct {
+	ID        string     `json:"id"` // tpl-*
+	TenantID  string     `json:"tenant_id"`
+	Image     string     `json:"image"`
+	Shape     Shape      `json:"shape"`
+	ExpiresAt *time.Time `json:"expires_at,omitempty"`
+	CreatedAt time.Time  `json:"created_at"`
+}
+
+// CreateCheckpointRequest is the optional request body for POST /v1/sandboxes/:id/checkpoint.
+type CreateCheckpointRequest struct {
+	TTLSeconds int64 `json:"ttl_seconds,omitempty"` // Optional retention TTL; 0 never expires.
+}
+
+// ClaimSandboxRequest is the request body for POST /v1/sandboxes. Exactly one of
+// Image, TemplateID, or CheckpointID selects the provisioning source.
+type ClaimSandboxRequest struct {
+	Image              string            `json:"image,omitempty"`
+	Shape              *Shape            `json:"shape,omitempty"` // Required with Image; optional exact match with TemplateID/CheckpointID.
+	TemplateID         string            `json:"template_id,omitempty"`
 	CheckpointID       string            `json:"checkpoint_id,omitempty"`
-	Image              string            `json:"image,omitempty"`       // Cold start or build source: published OCI manifest digest.
-	Shape              Shape             `json:"shape"`                 // Cold start or build capacity; snapshots carry their own.
-	SnapshotID         string            `json:"snapshot_id,omitempty"` // Published snapshot source for clone/restore.
-	Warmup             string            `json:"warmup,omitempty"`      // Guest command executed while building a golden snapshot.
-	TTLSeconds         int64             `json:"ttl_seconds,omitempty"` // Lease duration for claim/renew (0 selects 300s), or optional snapshot retention for checkpoint/build (0 never expires).
-	OnExpire           string            `json:"on_expire,omitempty"`   // pause or kill.
-	AutoRenew          bool              `json:"auto_renew,omitempty"`  // Renew on connection admission, not continuously on an open stream.
-	LeaseDeadline      time.Time         `json:"lease_deadline"`        // Optional expected deadline guard for expiry release.
-	Env                map[string]string `json:"env,omitempty"`         // Guest-visible environment variables.
+	TTLSeconds         int64             `json:"ttl_seconds,omitempty"` // Lease TTL; 0 selects 300s.
+	OnExpire           string            `json:"on_expire,omitempty"`   // "kill" (default) or "pause".
+	AutoRenew          bool              `json:"auto_renew,omitempty"`
+	Env                map[string]string `json:"env,omitempty"`
 	Policy             Policy            `json:"policy"`
-	Count              int               `json:"count,omitempty"`               // Fork branches: 1-32; zero selects one.
-	CredentialsVersion string            `json:"credentials_version,omitempty"` // Immutable host-side credential reference.
+	CredentialsVersion string            `json:"credentials_version,omitempty"`
+}
+
+// ConfigureSandboxRequest is the request body for POST /v1/sandboxes/:id/configure.
+type ConfigureSandboxRequest struct {
+	Env                map[string]string `json:"env,omitempty"`
+	Policy             Policy            `json:"policy"`
+	CredentialsVersion string            `json:"credentials_version,omitempty"`
+}
+
+// RenewSandboxRequest is the optional request body for POST /v1/sandboxes/:id/renew.
+type RenewSandboxRequest struct {
+	TTLSeconds int64 `json:"ttl_seconds,omitempty"` // Lease extension; 0 selects 300s.
+}
+
+// ForkRequest is the optional request body for POST /v1/{sandboxes,templates,checkpoints}/:id/fork.
+type ForkRequest struct {
+	Count              int               `json:"count,omitempty"` // 1-32; 0 selects 1.
+	TTLSeconds         int64             `json:"ttl_seconds,omitempty"`
+	OnExpire           string            `json:"on_expire,omitempty"`
+	AutoRenew          bool              `json:"auto_renew,omitempty"`
+	Env                map[string]string `json:"env,omitempty"`
+	Policy             Policy            `json:"policy"` // Empty inherits source policy when forking a sandbox.
+	CredentialsVersion string            `json:"credentials_version,omitempty"`
 }
 
 // CredentialInput supplies one host-only secret truth value with its
@@ -112,7 +146,6 @@ type Sandbox struct {
 	TenantID         string            `json:"tenant_id"`
 	State            string            `json:"state"`
 	VMID             string            `json:"vm_id,omitempty"`
-	SnapshotID       string            `json:"snapshot_id,omitempty"`
 	Instance         string            `json:"instance,omitempty"`
 	Image            string            `json:"image"`
 	ProvisionSource  string            `json:"provision_source,omitempty"`
@@ -132,15 +165,15 @@ type Sandbox struct {
 	CreatedAt        time.Time         `json:"created_at"`
 }
 
-// Checkpoint is an authorized business binding to a published snapshot.
+// Checkpoint is a tenant-owned published point-in-time snapshot of one sandbox.
 type Checkpoint struct {
-	ID         string     `json:"id"`
-	TenantID   string     `json:"tenant_id"`
-	SandboxID  string     `json:"sandbox_id,omitempty"`
-	SnapshotID string     `json:"snapshot_id"`
-	Shape      Shape      `json:"shape"`
-	ExpiresAt  *time.Time `json:"expires_at,omitempty"`
-	CreatedAt  time.Time  `json:"created_at"`
+	ID        string     `json:"id"` // ckpt-*
+	TenantID  string     `json:"tenant_id"`
+	SandboxID string     `json:"sandbox_id"` // Always non-empty.
+	Image     string     `json:"image"`
+	Shape     Shape      `json:"shape"`
+	ExpiresAt *time.Time `json:"expires_at,omitempty"`
+	CreatedAt time.Time  `json:"created_at"`
 }
 
 // SandboxDelivery is returned synchronously when claiming a sandbox.

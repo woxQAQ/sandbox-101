@@ -30,10 +30,9 @@ func TestColdLaunchFaultReclaimsHostBudget(t *testing.T) {
 		}
 	})
 
-	if _, err := cp.App.Sandbox.Claim(ctx, cp.Tenant, "fault-launch", types.Command{
-		Action:     types.ActionClaim,
+	if _, err := cp.App.Sandbox.Claim(ctx, cp.Tenant, "fault-launch", types.ClaimSandboxRequest{
 		Image:      harness.DefaultImage,
-		Shape:      harness.DefaultShape,
+		Shape:      harness.ShapePtr(harness.DefaultShape),
 		TTLSeconds: 120,
 		Policy: types.Policy{
 			Mode: types.PolicyModeNone,
@@ -72,9 +71,7 @@ func TestCaptureFaultsUnpauseSourceAndReclaimBudget(t *testing.T) {
 			}
 
 			faultPoint.Store(point)
-			if _, err := cp.App.Sandbox.Checkpoint(ctx, cp.Tenant, "cp-"+point, types.Command{
-				SandboxID: source.ID,
-			}); !errors.Is(err, injectedErr) {
+			if _, err := cp.App.Sandbox.Checkpoint(ctx, cp.Tenant, "cp-"+point, source.ID, types.CreateCheckpointRequest{}); !errors.Is(err, injectedErr) {
 				t.Fatalf("%s fault = %v, want injected error", point, err)
 			}
 			faultPoint.Store("")
@@ -113,10 +110,8 @@ func TestForkSnapshotPinProtectsEphemeralSnapshotFromConcurrentGC(t *testing.T) 
 		return nil
 	}
 
-	forked, err := cp.App.Sandbox.Fork(ctx, cp.Tenant, "gc-race-fork", types.Command{
-		Action:    types.ActionFork,
-		SandboxID: source.ID,
-		Count:     2,
+	forked, err := cp.App.Sandbox.Fork(ctx, cp.Tenant, "gc-race-fork", source.ID, types.ForkRequest{
+		Count: 2,
 	})
 	if err != nil {
 		t.Fatalf("fork failed under concurrent GC sweep: %v", err)
@@ -148,9 +143,7 @@ func TestCloneHotPathChecksInodeStatsAndDoctorVerifiesSnapshotSHA256(t *testing.
 	cp := harness.OpenControlPlane(t, nil)
 
 	source := claimNoneSandbox(t, cp, cp.Tenant, "snap-verify-source")
-	checkpoint, err := cp.App.Sandbox.Checkpoint(ctx, cp.Tenant, "snap-verify-cp", types.Command{
-		SandboxID: source.ID,
-	})
+	checkpoint, err := cp.App.Sandbox.Checkpoint(ctx, cp.Tenant, "snap-verify-cp", source.ID, types.CreateCheckpointRequest{})
 	if err != nil {
 		t.Fatalf("checkpoint failed: %v", err)
 	}
@@ -163,10 +156,8 @@ func TestCloneHotPathChecksInodeStatsAndDoctorVerifiesSnapshotSHA256(t *testing.
 	origModTime := origInfo.ModTime()
 
 	// Forking from the sealed checkpoint succeeds via fast inode identity verification.
-	forked, err := cp.App.Sandbox.Fork(ctx, cp.Tenant, "snap-verify-fork-1", types.Command{
-		Action:       types.ActionFork,
-		CheckpointID: checkpoint.ID,
-		Count:        1,
+	forked, err := cp.App.Sandbox.ForkCheckpoint(ctx, cp.Tenant, "snap-verify-fork-1", checkpoint.ID, types.ForkRequest{
+		Count: 1,
 	})
 	if err != nil || len(forked.Sandboxes) != 1 {
 		t.Fatalf("fork from sealed checkpoint failed: %+v, %v", forked, err)
@@ -177,10 +168,8 @@ func TestCloneHotPathChecksInodeStatsAndDoctorVerifiesSnapshotSHA256(t *testing.
 	if err := os.Chtimes(diskPath, shifted, shifted); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := cp.App.Sandbox.Fork(ctx, cp.Tenant, "snap-verify-fork-bad-mtime", types.Command{
-		Action:       types.ActionFork,
-		CheckpointID: checkpoint.ID,
-		Count:        1,
+	if _, err := cp.App.Sandbox.ForkCheckpoint(ctx, cp.Tenant, "snap-verify-fork-bad-mtime", checkpoint.ID, types.ForkRequest{
+		Count: 1,
 	}); !errors.Is(err, sandbox.ErrIncompatible) {
 		t.Fatalf("fork with altered mtime = %v, want ErrIncompatible", err)
 	}

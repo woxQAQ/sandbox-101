@@ -15,6 +15,7 @@ import (
 	hosttypes "github.com/woxQAQ/silo/internal/host/types"
 	"github.com/woxQAQ/silo/internal/sandbox/internal/dbgen"
 	"github.com/woxQAQ/silo/internal/store"
+	"github.com/woxQAQ/silo/internal/store/snapshot"
 	"github.com/woxQAQ/silo/internal/tenant"
 	"github.com/woxQAQ/silo/types"
 )
@@ -36,9 +37,26 @@ type forkBranch struct {
 	directPolicy *hosttypes.NetworkPolicy
 }
 
+// forkSourceRef names exactly one fork source kind and ID.
+type forkSourceRef struct {
+	sandboxID    string
+	templateID   string
+	checkpointID string
+}
+
+// forkFingerprint is the idempotency request shape for batch forks: the source
+// identity plus the canonical fork request.
+type forkFingerprint struct {
+	SandboxID    string            `json:"sandbox_id,omitempty"`
+	TemplateID   string            `json:"template_id,omitempty"`
+	CheckpointID string            `json:"checkpoint_id,omitempty"`
+	Request      types.ForkRequest `json:"request"`
+}
+
 type forkExecPlan struct {
 	principal auth.Principal
-	cmd       types.Command
+	source    forkSourceRef
+	request   types.ForkRequest
 	count     int
 	guard     *idemGuard
 }
@@ -57,13 +75,61 @@ type forkReserveParams struct {
 	guard    *idemGuard
 }
 
-// Fork clones 1-32 independent sandboxes from a running/paused sandbox or from
-// a published checkpoint. When forking a running sandbox, one shared internal
-// snapshot is captured and then cleaned up after all branches finish. On any
-// failure, previously created branches in the batch are cleaned up cleanly.
-func (s *Service) Fork(ctx context.Context, principal auth.Principal, key string, cmd types.Command) (types.ForkDelivery, error) {
+// Fork clones 1-32 independent sandboxes from a running or paused sandbox. When
+// forking a running sandbox, one shared internal snapshot is captured and then
+// cleaned up after all branches finish. On any failure, previously created
+// branches in the batch are cleaned up cleanly.
+func (s *Service) Fork(
+	ctx context.Context,
+	principal auth.Principal,
+	key, sandboxID string,
+	req types.ForkRequest,
+) (types.ForkDelivery, error) {
+	return s.forkFrom(ctx, principal, key, forkSourceRef{
+		sandboxID: sandboxID,
+	}, req)
+}
+
+// ForkCheckpoint clones 1-32 independent sandboxes from a published checkpoint.
+func (s *Service) ForkCheckpoint(
+	ctx context.Context,
+	principal auth.Principal,
+	key, checkpointID string,
+	req types.ForkRequest,
+) (types.ForkDelivery, error) {
+	return s.forkFrom(ctx, principal, key, forkSourceRef{
+		checkpointID: checkpointID,
+	}, req)
+}
+
+// ForkTemplate clones 1-32 independent sandboxes from a tenant template.
+func (s *Service) ForkTemplate(
+	ctx context.Context,
+	principal auth.Principal,
+	key, templateID string,
+	req types.ForkRequest,
+) (types.ForkDelivery, error) {
+	return s.forkFrom(ctx, principal, key, forkSourceRef{
+		templateID: templateID,
+	}, req)
+}
+
+func (s *Service) forkFrom(
+	ctx context.Context,
+	principal auth.Principal,
+	key string,
+	ref forkSourceRef,
+	req types.ForkRequest,
+) (types.ForkDelivery, error) {
 	if principal.SandboxID != "" || principal.TenantID == "" {
 		return types.ForkDelivery{}, errs.Fail(auth.ErrForbidden, "sandbox.fork")
+	}
+	count := normalizeForkCount(req.Count)
+	if count == 0 {
+		return types.ForkDelivery{}, errs.InvalidInput("sandbox.fork", "fork count must be between 1 and 32")
+	}
+	if ref.sandboxID == "" && ref.templateID == "" && ref.checkpointID == "" {
+		return types.ForkDelivery{}, errs.InvalidInput("sandbox.fork", "fork requires exactly one source")
 	}
 	end, err := s.beginMutation()
 	if err != nil {
@@ -71,38 +137,47 @@ func (s *Service) Fork(ctx context.Context, principal auth.Principal, key string
 	}
 	defer end()
 
-	if (cmd.SandboxID == "") == (cmd.CheckpointID == "") {
-		return types.ForkDelivery{}, errs.InvalidInput("sandbox.fork", "fork requires exactly one of sandbox_id or checkpoint_id")
-	}
-	count := cmd.Count
-	if count == 0 {
-		count = 1
-	}
-	if count < 1 || count > maxForkBranches {
-		return types.ForkDelivery{}, errs.InvalidInput("sandbox.fork", "fork count must be between 1 and 32")
-	}
 	return runIdempotent(ctx, s, idemSpec{
 		ScopeID:        principal.TenantID,
 		Key:            key,
-		Action:         types.ActionFork,
+		Action:         idemActionFork,
 		RejectDraining: true,
-		Request:        canonicalForkCommand(cmd, count),
+		Request: forkFingerprint{
+			SandboxID:    ref.sandboxID,
+			TemplateID:   ref.templateID,
+			CheckpointID: ref.checkpointID,
+			Request:      canonicalForkRequest(req, count),
+		},
 	}, func(guard *idemGuard) (types.ForkDelivery, error) {
 		return s.executeFork(ctx, forkExecPlan{
 			principal: principal,
-			cmd:       cmd,
+			source:    ref,
+			request:   req,
 			count:     count,
 			guard:     guard,
 		})
 	})
 }
 
+// normalizeForkCount maps the implicit zero count to one and reports 0 when the
+// explicit count is outside the supported 1-32 branch range.
+func normalizeForkCount(count int) int {
+	switch {
+	case count == 0:
+		return 1
+	case count < 1 || count > maxForkBranches:
+		return 0
+	default:
+		return count
+	}
+}
+
 func (s *Service) executeFork(ctx context.Context, plan forkExecPlan) (types.ForkDelivery, error) {
-	settings, err := s.resolveForkSettings(ctx, plan.principal, plan.cmd)
+	settings, err := s.resolveForkSettings(ctx, plan.principal, plan.source, plan.request)
 	if err != nil {
 		return types.ForkDelivery{}, err
 	}
-	source, err := s.loadForkSource(ctx, plan.principal, plan.cmd, plan.guard)
+	source, err := s.loadForkSource(ctx, plan.principal, plan.source, plan.guard)
 	if err != nil {
 		return types.ForkDelivery{}, err
 	}
@@ -136,31 +211,60 @@ func (s *Service) executeFork(ctx context.Context, plan forkExecPlan) (types.For
 	return out, nil
 }
 
-func (s *Service) resolveForkSettings(ctx context.Context, principal auth.Principal, cmd types.Command) (Settings, error) {
-	effectiveCmd := cmd
-	if cmd.SandboxID != "" && effectiveCmd.Policy.Mode == "" {
-		_, sourceSettings, err := s.loadAuthorizedSandbox(ctx, principal, cmd.SandboxID)
+func (s *Service) resolveForkSettings(
+	ctx context.Context,
+	principal auth.Principal,
+	ref forkSourceRef,
+	req types.ForkRequest,
+) (Settings, error) {
+	input := settingsInput{
+		Env:                req.Env,
+		Policy:             req.Policy,
+		CredentialsVersion: req.CredentialsVersion,
+		TTLSeconds:         req.TTLSeconds,
+		OnExpire:           req.OnExpire,
+		AutoRenew:          req.AutoRenew,
+	}
+	if ref.sandboxID != "" && input.Policy.Mode == "" {
+		_, sourceSettings, err := s.loadAuthorizedSandbox(ctx, principal, ref.sandboxID)
 		if err != nil {
 			return Settings{}, err
 		}
-		effectiveCmd.Policy = sourceSettings.Policy
+		input.Policy = sourceSettings.Policy
 	}
-	return s.prepareSettings(principal, effectiveCmd)
+	return s.prepareSettings(principal, input)
 }
 
-func (s *Service) loadForkSource(ctx context.Context, principal auth.Principal, cmd types.Command, guard *idemGuard) (forkSource, error) {
-	if cmd.CheckpointID != "" {
-		snap, manifest, releasePin, err := s.loadAndPinPublishedSnapshot(ctx, principal, cmd.CheckpointID)
-		if err != nil {
-			return forkSource{}, err
-		}
-		return forkSource{
-			Snapshot:   snap,
-			Manifest:   manifest,
-			ReleasePin: releasePin,
-		}, nil
+// loadForkSource pins the immutable snapshot a batch will clone from: a
+// template or checkpoint directly, or a temporary capture of a sandbox.
+func (s *Service) loadForkSource(
+	ctx context.Context,
+	principal auth.Principal,
+	ref forkSourceRef,
+	guard *idemGuard,
+) (forkSource, error) {
+	kind := ""
+	switch {
+	case ref.checkpointID != "":
+		kind = snapshot.KindNameCheckpoint
+	case ref.templateID != "":
+		kind = snapshot.KindNameTemplate
+	default:
+		return s.prepareForkSourceSandbox(ctx, principal, ref.sandboxID, guard)
 	}
-	return s.prepareForkSourceSandbox(ctx, principal, cmd.SandboxID, guard)
+	id := ref.checkpointID
+	if id == "" {
+		id = ref.templateID
+	}
+	snap, manifest, releasePin, err := s.loadAndPinPublishedSnapshot(ctx, principal, id, kind)
+	if err != nil {
+		return forkSource{}, err
+	}
+	return forkSource{
+		Snapshot:   snap,
+		Manifest:   manifest,
+		ReleasePin: releasePin,
+	}, nil
 }
 
 func (s *Service) releaseForkSource(source forkSource) {
@@ -444,6 +548,7 @@ func (s *Service) prepareForkSourceSandbox(ctx context.Context, principal auth.P
 			VM:              vm,
 			TenantID:        row.TenantID,
 			SourceSandboxID: sandboxID,
+			Kind:            snapshot.KindCheckpoint,
 			Published:       false,
 			SkipContentHash: true,
 			CheckQuota:      false,

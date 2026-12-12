@@ -35,10 +35,9 @@ func TestProxySocketsHandoffAcrossClaimPauseResumeAndConfigure(t *testing.T) {
 	cp := openControlPlaneWithRealEgress(t)
 
 	// Claim in proxy mode exercises PrepareProxySocket while sandbox='provisioning' and vm='creating'.
-	claimed, err := cp.App.Sandbox.Claim(ctx, cp.Tenant, "proxy-claim", types.Command{
-		Action:     types.ActionClaim,
+	claimed, err := cp.App.Sandbox.Claim(ctx, cp.Tenant, "proxy-claim", types.ClaimSandboxRequest{
 		Image:      harness.DefaultImage,
-		Shape:      harness.DefaultShape,
+		Shape:      harness.ShapePtr(harness.DefaultShape),
 		TTLSeconds: 300,
 		Policy: types.Policy{
 			Mode:         types.PolicyModeProxy,
@@ -61,7 +60,7 @@ func TestProxySocketsHandoffAcrossClaimPauseResumeAndConfigure(t *testing.T) {
 	}
 
 	// Pause -> Resume exercises PrepareProxySocket while sandbox='paused' and replacement vm='creating'.
-	if _, err := cp.App.Sandbox.Pause(ctx, cp.Tenant, "proxy-pause", sb.ID); err != nil {
+	if _, err := cp.App.Sandbox.Pause(ctx, cp.Tenant, "proxy-pause", sb.ID, time.Time{}); err != nil {
 		t.Fatalf("proxy pause: %v", err)
 	}
 	resumed, err := cp.App.Sandbox.Resume(ctx, cp.Tenant, "proxy-resume", sb.ID)
@@ -74,10 +73,7 @@ func TestProxySocketsHandoffAcrossClaimPauseResumeAndConfigure(t *testing.T) {
 	}
 
 	// Configure on a running sandbox exercises PrepareProxySocket while sandbox='running'.
-	if _, err := cp.App.Sandbox.Configure(ctx, cp.Tenant, "proxy-configure", types.Command{
-		Action:     types.ActionConfigure,
-		SandboxID:  sb.ID,
-		TTLSeconds: 300,
+	if _, err := cp.App.Sandbox.Configure(ctx, cp.Tenant, "proxy-configure", sb.ID, types.ConfigureSandboxRequest{
 		Policy: types.Policy{
 			Mode:         types.PolicyModeProxy,
 			AllowedHosts: []string{"api.example.test"},
@@ -87,15 +83,14 @@ func TestProxySocketsHandoffAcrossClaimPauseResumeAndConfigure(t *testing.T) {
 	}
 }
 
-func TestProxySocketsHandoffOnRunningRollback(t *testing.T) {
+func TestProxySocketsHandoffOnCheckpointClaim(t *testing.T) {
 	requireNonRootEUID(t)
 	ctx := context.Background()
 	cp := openControlPlaneWithRealEgress(t)
 
-	claimed, err := cp.App.Sandbox.Claim(ctx, cp.Tenant, "proxy-rb-claim", types.Command{
-		Action:     types.ActionClaim,
+	claimed, err := cp.App.Sandbox.Claim(ctx, cp.Tenant, "proxy-rb-claim", types.ClaimSandboxRequest{
 		Image:      harness.DefaultImage,
-		Shape:      harness.DefaultShape,
+		Shape:      harness.ShapePtr(harness.DefaultShape),
 		TTLSeconds: 300,
 		Policy: types.Policy{
 			Mode:         types.PolicyModeProxy,
@@ -106,29 +101,24 @@ func TestProxySocketsHandoffOnRunningRollback(t *testing.T) {
 		t.Fatalf("proxy claim failed: %v", err)
 	}
 	sb := claimed.Sandbox
-	ckpt, err := cp.App.Sandbox.Checkpoint(ctx, cp.Tenant, "proxy-rb-ckpt", types.Command{
-		Action:    types.ActionCheckpoint,
-		SandboxID: sb.ID,
-	})
+	ckpt, err := cp.App.Sandbox.Checkpoint(ctx, cp.Tenant, "proxy-rb-ckpt", sb.ID, types.CreateCheckpointRequest{})
 	if err != nil {
 		t.Fatalf("proxy checkpoint failed: %v", err)
 	}
 
-	rolled, err := cp.App.Sandbox.Rollback(ctx, cp.Tenant, "proxy-rb", types.Command{
-		Action:       types.ActionRollback,
-		SandboxID:    sb.ID,
+	derived, err := cp.App.Sandbox.Claim(ctx, cp.Tenant, "proxy-rb", types.ClaimSandboxRequest{
 		CheckpointID: ckpt.ID,
 	})
 	if err != nil {
-		t.Fatalf("proxy rollback on running sandbox failed: %v", err)
+		t.Fatalf("claim from running-sandbox checkpoint failed: %v", err)
 	}
-	if rolled.VMID == "" || rolled.VMID == sb.VMID {
-		t.Fatalf("expected new VM after rollback, old=%s new=%s", sb.VMID, rolled.VMID)
+	if derived.Sandbox.VMID == "" || derived.Sandbox.VMID == sb.VMID {
+		t.Fatalf("expected new VM after checkpoint claim, old=%s new=%s", sb.VMID, derived.Sandbox.VMID)
 	}
-	rolledVsock := guest.Socket(cp.Backend.Resources[rolled.VMID])
+	derivedVsock := guest.Socket(cp.Backend.Resources[derived.Sandbox.VMID])
 	for _, suffix := range []string{"_2049", "_2050"} {
-		if _, err := os.Lstat(rolledVsock + suffix); err != nil {
-			t.Fatalf("expected proxy portal %s%s after rollback: %v", rolledVsock, suffix, err)
+		if _, err := os.Lstat(derivedVsock + suffix); err != nil {
+			t.Fatalf("expected proxy portal %s%s after checkpoint claim: %v", derivedVsock, suffix, err)
 		}
 	}
 }
@@ -138,10 +128,9 @@ func TestProxySocketsRejectsRoguePathForeignTenantAndTerminatedSandbox(t *testin
 	ctx := context.Background()
 	cp := openControlPlaneWithRealEgress(t)
 
-	claimed, err := cp.App.Sandbox.Claim(ctx, cp.Tenant, "proxy-guard", types.Command{
-		Action:     types.ActionClaim,
+	claimed, err := cp.App.Sandbox.Claim(ctx, cp.Tenant, "proxy-guard", types.ClaimSandboxRequest{
 		Image:      harness.DefaultImage,
-		Shape:      harness.DefaultShape,
+		Shape:      harness.ShapePtr(harness.DefaultShape),
 		TTLSeconds: 300,
 		Policy: types.Policy{
 			Mode:         types.PolicyModeProxy,
@@ -197,10 +186,7 @@ func TestProxySocketsRejectsRoguePathForeignTenantAndTerminatedSandbox(t *testin
 		t.Fatalf("PrepareProxySocket for foreign tenant = %v, want ErrConflict", err)
 	}
 
-	if _, err := cp.App.Sandbox.Release(ctx, cp.Tenant, "proxy-release", types.Command{
-		Action:    types.ActionRelease,
-		SandboxID: sb.ID,
-	}); err != nil {
+	if _, err := cp.App.Sandbox.Release(ctx, cp.Tenant, "proxy-release", sb.ID, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
 	if ps.RecoverStaleSocket(validBinding, vsock+"_2049", nil) {
@@ -213,10 +199,9 @@ func TestProxySocketsForkInheritsPolicyAndQuarantinedSandboxRejected(t *testing.
 	ctx := context.Background()
 	cp := openControlPlaneWithRealEgress(t)
 
-	source, err := cp.App.Sandbox.Claim(ctx, cp.Tenant, "proxy-fork-source", types.Command{
-		Action:     types.ActionClaim,
+	source, err := cp.App.Sandbox.Claim(ctx, cp.Tenant, "proxy-fork-source", types.ClaimSandboxRequest{
 		Image:      harness.DefaultImage,
-		Shape:      harness.DefaultShape,
+		Shape:      harness.ShapePtr(harness.DefaultShape),
 		TTLSeconds: 300,
 		Policy: types.Policy{
 			Mode:         types.PolicyModeProxy,
@@ -226,10 +211,8 @@ func TestProxySocketsForkInheritsPolicyAndQuarantinedSandboxRejected(t *testing.
 	if err != nil {
 		t.Fatalf("proxy fork source claim: %v", err)
 	}
-	forked, err := cp.App.Sandbox.Fork(ctx, cp.Tenant, "proxy-fork", types.Command{
-		Action:    types.ActionFork,
-		SandboxID: source.Sandbox.ID,
-		Count:     1,
+	forked, err := cp.App.Sandbox.Fork(ctx, cp.Tenant, "proxy-fork", source.Sandbox.ID, types.ForkRequest{
+		Count: 1,
 	})
 	if err != nil {
 		t.Fatalf("proxy fork inheriting proxy policy failed: %v", err)
@@ -284,10 +267,9 @@ func TestProxyMITMPersistentPKISurvivesRestartAndIntermediateRotation(t *testing
 	}
 
 	cp := harness.OpenControlPlane(t, egressOpt)
-	claimed, err := cp.App.Sandbox.Claim(ctx, cp.Tenant, "pki-restart-claim", types.Command{
-		Action:     types.ActionClaim,
+	claimed, err := cp.App.Sandbox.Claim(ctx, cp.Tenant, "pki-restart-claim", types.ClaimSandboxRequest{
 		Image:      harness.DefaultImage,
-		Shape:      harness.DefaultShape,
+		Shape:      harness.ShapePtr(harness.DefaultShape),
 		TTLSeconds: 300,
 		Policy: types.Policy{
 			Mode:         types.PolicyModeProxy,

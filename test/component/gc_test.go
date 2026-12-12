@@ -61,9 +61,9 @@ func TestGCCollectsTombstoneVMsAndOrphanCredentialsWhileKeepingActive(t *testing
 		val:  "drop-val",
 		host: "drop.test",
 	})
-	claimed, err := cp.App.Sandbox.Claim(ctx, cp.Tenant, "", types.Command{
+	claimed, err := cp.App.Sandbox.Claim(ctx, cp.Tenant, "", types.ClaimSandboxRequest{
 		Image:              harness.DefaultImage,
-		Shape:              harness.DefaultShape,
+		Shape:              harness.ShapePtr(harness.DefaultShape),
 		TTLSeconds:         60,
 		CredentialsVersion: refCred,
 		Policy: types.Policy{
@@ -150,9 +150,9 @@ func createTestCredential(t *testing.T, cp *harness.ControlPlane, spec testCrede
 func createDeferredDeletingVM(t *testing.T, cp *harness.ControlPlane) string {
 	t.Helper()
 	ctx := context.Background()
-	doomed, err := cp.App.Sandbox.Claim(ctx, cp.Tenant, "", types.Command{
+	doomed, err := cp.App.Sandbox.Claim(ctx, cp.Tenant, "", types.ClaimSandboxRequest{
 		Image:      harness.DefaultImage,
-		Shape:      harness.DefaultShape,
+		Shape:      harness.ShapePtr(harness.DefaultShape),
 		TTLSeconds: 60,
 		Policy: types.Policy{
 			Mode: types.PolicyModeNone,
@@ -164,9 +164,7 @@ func createDeferredDeletingVM(t *testing.T, cp *harness.ControlPlane) string {
 	cp.Backend.Mu.Lock()
 	cp.Backend.InspectError = errs.NewUncertain("test.gc.inspect")
 	cp.Backend.Mu.Unlock()
-	if _, err := cp.App.Sandbox.Release(ctx, cp.Tenant, "", types.Command{
-		SandboxID: doomed.Sandbox.ID,
-	}); err != nil {
+	if _, err := cp.App.Sandbox.Release(ctx, cp.Tenant, "", doomed.Sandbox.ID, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
 	cp.Backend.Mu.Lock()

@@ -10,6 +10,7 @@ import (
 	"github.com/woxQAQ/silo/internal/errs"
 	"github.com/woxQAQ/silo/internal/sandbox/internal/dbgen"
 	"github.com/woxQAQ/silo/internal/store"
+	"github.com/woxQAQ/silo/internal/store/snapshot"
 	"github.com/woxQAQ/silo/types"
 )
 
@@ -100,9 +101,12 @@ func (s *Service) collectSnapshots(ctx context.Context, dryRun bool, limit int, 
 		if processed >= limit {
 			break
 		}
-		isUnpublished := snap.State == "ready" && snap.Published == 0
-		isExpiredCheckpoint := snap.State == "ready" && snap.Published == 1 && isSnapshotExpired(snap, now)
-		canCollect := snap.State == "deleting" || isUnpublished || isExpiredCheckpoint
+		// Goldens are system infrastructure: only an explicit state='deleting'
+		// (admin delete or an aborted capture) makes them collectible.
+		reclaimable := snap.Kind != snapshot.KindNameGolden
+		isUnpublished := reclaimable && snap.State == "ready" && snap.Published == 0
+		isExpired := reclaimable && snap.State == "ready" && snap.Published == 1 && isSnapshotExpired(snap, now)
+		canCollect := snap.State == "deleting" || isUnpublished || isExpired
 		if !canCollect {
 			continue
 		}
@@ -111,9 +115,9 @@ func (s *Service) collectSnapshots(ctx context.Context, dryRun bool, limit int, 
 			ID:       snap.ID,
 			TenantID: snap.TenantID,
 		}
-		if (isExpiredCheckpoint || isUnpublished) && !dryRun {
+		if (isExpired || isUnpublished) && !dryRun {
 			mode := retireUnpublishedMode
-			if isExpiredCheckpoint {
+			if isExpired {
 				mode = retireExpiredMode
 			}
 			if s.retireAndCollectSnapshot(ctx, out, snapshotRetireRequest{

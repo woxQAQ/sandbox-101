@@ -22,8 +22,7 @@ func TestForkBatchCreatesIndependentBranchesAndCleansEphemeralSnapshot(t *testin
 	ctx := t.Context()
 
 	source := claimNoneSandbox(t, cp, cp.Tenant, "")
-	forked, err := cp.App.Sandbox.Fork(ctx, cp.Tenant, "", types.Command{
-		SandboxID:  source.ID,
+	forked, err := cp.App.Sandbox.Fork(ctx, cp.Tenant, "", source.ID, types.ForkRequest{
 		Count:      3,
 		TTLSeconds: 60,
 		Policy:     policyForLifecycleMode(types.PolicyModeNone),
@@ -58,11 +57,10 @@ func TestForkPartialFailureCleansUpLaunchedBranches(t *testing.T) {
 		}
 		return nil
 	}
-	if _, err := cp.App.Sandbox.Fork(ctx, cp.Tenant, "", types.Command{
-		CheckpointID: shot.ID,
-		Count:        3,
-		TTLSeconds:   60,
-		Policy:       policyForLifecycleMode(types.PolicyModeNone),
+	if _, err := cp.App.Sandbox.ForkCheckpoint(ctx, cp.Tenant, "", shot.ID, types.ForkRequest{
+		Count:      3,
+		TTLSeconds: 60,
+		Policy:     policyForLifecycleMode(types.PolicyModeNone),
 	}); !errors.Is(err, injectedErr) {
 		t.Fatalf("partial fork failure = %v, want %v", err, injectedErr)
 	}
@@ -144,11 +142,10 @@ func TestForkRunsConcurrentlyUnderNodeWideLimitAndCommitsAtomically(t *testing.T
 	var wg sync.WaitGroup
 	for idx := range outcomes {
 		wg.Go(func() {
-			del, forkErr := cp.App.Sandbox.Fork(ctx, cp.Tenant, "", types.Command{
-				CheckpointID: shot.ID,
-				Count:        5,
-				TTLSeconds:   60,
-				Policy:       policyForLifecycleMode(types.PolicyModeNone),
+			del, forkErr := cp.App.Sandbox.ForkCheckpoint(ctx, cp.Tenant, "", shot.ID, types.ForkRequest{
+				Count:      5,
+				TTLSeconds: 60,
+				Policy:     policyForLifecycleMode(types.PolicyModeNone),
 			})
 			outcomes[idx] = forkOutcome{
 				delivery: del,
@@ -277,11 +274,10 @@ func TestForkFailureCancelsQueuedWaitsForInFlightAndRollsBackDirectBindings(t *t
 		return nil
 	}
 
-	_, err := cp.App.Sandbox.Fork(ctx, cp.Tenant, "", types.Command{
-		CheckpointID: shot.ID,
-		Count:        8,
-		TTLSeconds:   60,
-		Policy:       policyForLifecycleMode(types.PolicyModeDirect),
+	_, err := cp.App.Sandbox.ForkCheckpoint(ctx, cp.Tenant, "", shot.ID, types.ForkRequest{
+		Count:      8,
+		TTLSeconds: 60,
+		Policy:     policyForLifecycleMode(types.PolicyModeDirect),
 	})
 	cp.Backend.Before = nil
 	if !errors.Is(err, branch3Failed) {
@@ -344,11 +340,10 @@ func TestForkCommitUnifiedDeadlineAndDeferredDirectGCRetry(t *testing.T) {
 		}
 		return nil
 	}
-	forked, err := cp.App.Sandbox.Fork(ctx, cp.Tenant, "fork-unified-deadline", types.Command{
-		CheckpointID: shot.ID,
-		Count:        2,
-		TTLSeconds:   600,
-		Policy:       policyForLifecycleMode(types.PolicyModeDirect),
+	forked, err := cp.App.Sandbox.ForkCheckpoint(ctx, cp.Tenant, "fork-unified-deadline", shot.ID, types.ForkRequest{
+		Count:      2,
+		TTLSeconds: 600,
+		Policy:     policyForLifecycleMode(types.PolicyModeDirect),
 	})
 	cp.Backend.Before = nil
 	if err != nil || len(forked.Sandboxes) != 2 {
@@ -396,11 +391,10 @@ func TestForkCommitUnifiedDeadlineAndDeferredDirectGCRetry(t *testing.T) {
 		}
 		return nil
 	}
-	if _, err := cp.App.Sandbox.Fork(ctx, cp.Tenant, "fork-direct-gc-retry", types.Command{
-		CheckpointID: shot.ID,
-		Count:        2,
-		TTLSeconds:   600,
-		Policy:       policyForLifecycleMode(types.PolicyModeDirect),
+	if _, err := cp.App.Sandbox.ForkCheckpoint(ctx, cp.Tenant, "fork-direct-gc-retry", shot.ID, types.ForkRequest{
+		Count:      2,
+		TTLSeconds: 600,
+		Policy:     policyForLifecycleMode(types.PolicyModeDirect),
 	}); err == nil {
 		t.Fatal("expected second fork to fail and roll back")
 	}

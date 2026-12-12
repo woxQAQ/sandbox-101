@@ -77,20 +77,31 @@ const (
 	defaultOnExpire        = types.OnExpireKill
 )
 
+// settingsInput names the caller-controlled settings fields a provisioning or
+// configure request may set.
+type settingsInput struct {
+	Env                map[string]string
+	Policy             types.Policy
+	CredentialsVersion string
+	TTLSeconds         int64
+	OnExpire           string
+	AutoRenew          bool
+}
+
 // prepareSettings validates env, policy, credentials_version, ttl and on_expire.
-func (s *Service) prepareSettings(principal auth.Principal, command types.Command) (Settings, error) {
-	visible, err := validatePlainEnv(command.Env)
+func (s *Service) prepareSettings(principal auth.Principal, input settingsInput) (Settings, error) {
+	visible, err := validatePlainEnv(input.Env)
 	if err != nil {
 		return Settings{}, err
 	}
 	var descriptors map[string]SecretDescriptor
-	if command.CredentialsVersion != "" {
-		descriptors, err = s.resolveDescriptors(principal, command.CredentialsVersion, visible)
+	if input.CredentialsVersion != "" {
+		descriptors, err = s.resolveDescriptors(principal, input.CredentialsVersion, visible)
 		if err != nil {
 			return Settings{}, err
 		}
 	}
-	policy := command.Policy
+	policy := input.Policy
 	if policy.Mode == "" {
 		policy.Mode = defaultPolicyMode
 	}
@@ -105,14 +116,14 @@ func (s *Service) prepareSettings(principal auth.Principal, command types.Comman
 			return Settings{}, err
 		}
 	}
-	ttl := command.TTLSeconds
+	ttl := input.TTLSeconds
 	if ttl == 0 {
 		ttl = defaultLeaseTTLSeconds
 	}
 	if ttl < 1 || ttl > int64(s.maxTTL.Seconds()) {
 		return Settings{}, errs.InvalidInput("sandbox.settings", "lease duration exceeds host bound")
 	}
-	onExpire := command.OnExpire
+	onExpire := input.OnExpire
 	if onExpire == "" {
 		onExpire = defaultOnExpire
 	}
@@ -123,10 +134,10 @@ func (s *Service) prepareSettings(principal auth.Principal, command types.Comman
 		Env:                visible,
 		Policy:             policy,
 		Secrets:            descriptors,
-		CredentialsVersion: command.CredentialsVersion,
+		CredentialsVersion: input.CredentialsVersion,
 		TTLSeconds:         ttl,
 		OnExpire:           onExpire,
-		AutoRenew:          command.AutoRenew,
+		AutoRenew:          input.AutoRenew,
 	}, nil
 }
 

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/woxQAQ/silo/internal/errs"
 	hosttypes "github.com/woxQAQ/silo/internal/host/types"
@@ -93,10 +94,7 @@ func TestIdempotencyZeroSideEffectFailureReleasesKeyForRetry(t *testing.T) {
 	})
 
 	// Release the first sandbox and retry with the exact same Idempotency-Key.
-	if _, err := cp.App.Sandbox.Release(t.Context(), cp.Tenant, "", types.Command{
-		Action:    types.ActionRelease,
-		SandboxID: holder.Sandbox.ID,
-	}); err != nil {
+	if _, err := cp.App.Sandbox.Release(t.Context(), cp.Tenant, "", holder.Sandbox.ID, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -184,9 +182,7 @@ func TestForkIdempotencyReplaysAfterSourcePolicyChanges(t *testing.T) {
 
 	// Mutating the source sandbox's policy after Fork succeeds must not break an
 	// identical client retry using the same Idempotency-Key.
-	if _, err := cp.App.Sandbox.Configure(t.Context(), cp.Tenant, "", types.Command{
-		Action:    types.ActionConfigure,
-		SandboxID: source.Sandbox.ID,
+	if _, err := cp.App.Sandbox.Configure(t.Context(), cp.Tenant, "", source.Sandbox.ID, types.ConfigureSandboxRequest{
 		Policy: types.Policy{
 			Mode: types.PolicyModeProxy,
 		},

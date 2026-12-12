@@ -115,9 +115,7 @@ func TestRustAgentThroughSandboxRelay(t *testing.T) {
 	if !bytes.Equal(payload, downloaded.Bytes()) {
 		t.Fatal("streaming file round trip corrupted bytes")
 	}
-	if _, err = relay.App.Sandbox.Release(ctx, relay.Principal, "release", types.Command{
-		SandboxID: relay.SandboxID,
-	}); err != nil {
+	if _, err = relay.App.Sandbox.Release(ctx, relay.Principal, "release", relay.SandboxID, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
 	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
@@ -248,9 +246,10 @@ func TestRustPreviewUsesRawForward(t *testing.T) {
 		return response.Header.Get("Fixture-Peer")
 	}
 	first := fetch(preview(relay.SandboxID))
-	other, err := relay.App.Sandbox.Claim(t.Context(), relay.Principal, "preview-auto-renew", types.Command{
+	shape := transport.Shape
+	other, err := relay.App.Sandbox.Claim(t.Context(), relay.Principal, "preview-auto-renew", types.ClaimSandboxRequest{
 		Image:     transport.ImageDigest,
-		Shape:     transport.Shape,
+		Shape:     &shape,
 		AutoRenew: true,
 		Policy: types.Policy{
 			Mode: types.PolicyModeNone,
@@ -280,8 +279,7 @@ func TestRustPreviewUsesRawForward(t *testing.T) {
 	if peer2 != peer || renewed2.ConfigRevision != renewed.ConfigRevision+1 || !renewed2.Deadline.After(renewed.Deadline) {
 		t.Fatalf("second request must reuse its forward and renew lease exactly once: prev=%+v after=%+v", renewed, renewed2)
 	}
-	_, err = relay.App.Sandbox.Configure(t.Context(), relay.Principal, "preview-reconfigure", types.Command{
-		SandboxID: otherID,
+	_, err = relay.App.Sandbox.Configure(t.Context(), relay.Principal, "preview-reconfigure", otherID, types.ConfigureSandboxRequest{
 		Policy: types.Policy{
 			Mode: types.PolicyModeNone,
 		},

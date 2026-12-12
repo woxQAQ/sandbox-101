@@ -159,7 +159,8 @@ func (s *Service) beginMutation() (func(), error) {
 
 type configureParams struct {
 	principal auth.Principal
-	cmd       types.Command
+	sandboxID string
+	request   types.ConfigureSandboxRequest
 	prepared  Settings
 	guard     *idemGuard
 }
@@ -167,11 +168,16 @@ type configureParams struct {
 // Configure updates env, policy, and credentials_version for a running sandbox.
 // It sets fenced=1 before revoking old connections/egress and clears fenced=0
 // only after activation succeeds; failures keep the sandbox fenced.
-func (s *Service) Configure(ctx context.Context, principal auth.Principal, key string, cmd types.Command) (types.Sandbox, error) {
+func (s *Service) Configure(
+	ctx context.Context,
+	principal auth.Principal,
+	key, sandboxID string,
+	req types.ConfigureSandboxRequest,
+) (types.Sandbox, error) {
 	if principal.SandboxID != "" || principal.TenantID == "" {
 		return types.Sandbox{}, errs.Fail(auth.ErrForbidden, "sandbox.configure")
 	}
-	if cmd.SandboxID == "" {
+	if sandboxID == "" {
 		return types.Sandbox{}, errs.InvalidInput("sandbox.configure", "configure requires sandbox_id")
 	}
 	end, err := s.beginMutation()
@@ -180,7 +186,11 @@ func (s *Service) Configure(ctx context.Context, principal auth.Principal, key s
 	}
 	defer end()
 
-	prepared, err := s.prepareSettings(principal, cmd)
+	prepared, err := s.prepareSettings(principal, settingsInput{
+		Env:                req.Env,
+		Policy:             req.Policy,
+		CredentialsVersion: req.CredentialsVersion,
+	})
 	if err != nil {
 		return types.Sandbox{}, err
 	}
@@ -188,12 +198,13 @@ func (s *Service) Configure(ctx context.Context, principal auth.Principal, key s
 	return runIdempotent(ctx, s, idemSpec{
 		ScopeID: principal.TenantID,
 		Key:     key,
-		Action:  types.ActionConfigure,
-		Request: canonicalConfigureCommand(cmd, prepared),
+		Action:  idemActionConfigure,
+		Request: canonicalConfigureRequest(req),
 	}, func(guard *idemGuard) (types.Sandbox, error) {
 		return s.configureLocked(ctx, configureParams{
 			principal: principal,
-			cmd:       cmd,
+			sandboxID: sandboxID,
+			request:   req,
 			prepared:  prepared,
 			guard:     guard,
 		})
@@ -201,7 +212,7 @@ func (s *Service) Configure(ctx context.Context, principal auth.Principal, key s
 }
 
 func (s *Service) configureLocked(ctx context.Context, params configureParams) (types.Sandbox, error) {
-	sandboxID := params.cmd.SandboxID
+	sandboxID := params.sandboxID
 	unlockLife := s.lifecycleLocks.Lock(sandboxID)
 	defer unlockLife()
 	unlockCfg := s.configLocks.Lock(sandboxID)
@@ -364,8 +375,13 @@ func (s *Service) Rebind(ctx context.Context, principal auth.Principal, sandboxI
 
 // Renew extends a running or paused sandbox lease and increments config_revision
 // without disturbing active data-plane connections or egress bindings.
-func (s *Service) Renew(ctx context.Context, principal auth.Principal, key string, cmd types.Command) (types.Sandbox, error) {
-	if cmd.SandboxID == "" {
+func (s *Service) Renew(
+	ctx context.Context,
+	principal auth.Principal,
+	key, sandboxID string,
+	req types.RenewSandboxRequest,
+) (types.Sandbox, error) {
+	if sandboxID == "" {
 		return types.Sandbox{}, errs.InvalidInput("sandbox.renew", "renew requires sandbox_id")
 	}
 	end, err := s.beginMutation()
@@ -382,25 +398,31 @@ func (s *Service) Renew(ctx context.Context, principal auth.Principal, key strin
 	return runIdempotent(ctx, s, idemSpec{
 		ScopeID: scopeID,
 		Key:     key,
-		Action:  types.ActionRenew,
-		Request: cmd,
+		Action:  idemActionRenew,
+		Request: req,
 	}, func(guard *idemGuard) (types.Sandbox, error) {
-		return s.renewLocked(ctx, principal, cmd, guard)
+		return s.renewLocked(ctx, principal, sandboxID, req.TTLSeconds, guard)
 	})
 }
 
-func (s *Service) renewLocked(ctx context.Context, principal auth.Principal, cmd types.Command, guard *idemGuard) (types.Sandbox, error) {
-	unlockCfg := s.configLocks.Lock(cmd.SandboxID)
+func (s *Service) renewLocked(
+	ctx context.Context,
+	principal auth.Principal,
+	sandboxID string,
+	ttlSeconds int64,
+	guard *idemGuard,
+) (types.Sandbox, error) {
+	unlockCfg := s.configLocks.Lock(sandboxID)
 	defer unlockCfg()
 
-	row, settings, err := s.loadAuthorizedSandbox(ctx, principal, cmd.SandboxID)
+	row, settings, err := s.loadAuthorizedSandbox(ctx, principal, sandboxID)
 	if err != nil {
 		return types.Sandbox{}, err
 	}
 	if row.Fenced != 0 {
 		return types.Sandbox{}, errs.Fail(ErrConflict, "sandbox.renew.fenced", slog.String("sandbox", row.ID))
 	}
-	nextSettings, err := s.computeRenewedSettings(row, settings, cmd.TTLSeconds, time.Now().UTC())
+	nextSettings, err := s.computeRenewedSettings(row, settings, ttlSeconds, time.Now().UTC())
 	if err != nil {
 		return types.Sandbox{}, err
 	}
@@ -534,11 +556,15 @@ func (s *Service) loadVM(ctx context.Context, vmID string) (VMRecord, error) {
 }
 
 // loadAndPinPublishedSnapshot acquires SnapshotPins before reading SQLite so
-// concurrent GC expiry or DeleteCheckpoint cannot delete snapshot files between
+// concurrent GC expiry or a delete cannot remove snapshot files between
 // visibility verification and startClonedVM.
-func (s *Service) loadAndPinPublishedSnapshot(ctx context.Context, principal auth.Principal, snapID string) (dbgen.Snapshot, SnapshotManifest, func(), error) {
+func (s *Service) loadAndPinPublishedSnapshot(
+	ctx context.Context,
+	principal auth.Principal,
+	snapID, kind string,
+) (dbgen.Snapshot, SnapshotManifest, func(), error) {
 	releasePin := s.snapshots.Pin(snapID)
-	snap, manifest, err := s.loadPublishedSnapshot(ctx, principal, snapID)
+	snap, manifest, err := s.loadPublishedSnapshot(ctx, principal, snapID, kind)
 	if err != nil {
 		releasePin()
 		return dbgen.Snapshot{}, SnapshotManifest{}, nil, err
@@ -546,16 +572,17 @@ func (s *Service) loadAndPinPublishedSnapshot(ctx context.Context, principal aut
 	return snap, manifest, releasePin, nil
 }
 
-func (s *Service) loadPublishedSnapshot(ctx context.Context, principal auth.Principal, snapID string) (dbgen.Snapshot, SnapshotManifest, error) {
+// loadPublishedSnapshot resolves one live published snapshot of the requested
+// kind. Wrong kind, wrong tenant, deleted, and expired IDs all read as
+// not-found so callers cannot enumerate other tenants' resources.
+func (s *Service) loadPublishedSnapshot(
+	ctx context.Context,
+	principal auth.Principal,
+	snapID, kind string,
+) (dbgen.Snapshot, SnapshotManifest, error) {
 	row, err := dbgen.New(s.database).GetSnapshot(ctx, snapID)
-	if errors.Is(err, sql.ErrNoRows) || row.State != "ready" || row.Published != 1 || isSnapshotExpired(row, time.Now().UTC()) {
+	if err != nil || !publishedSnapshotVisible(principal, row, kind, time.Now().UTC()) {
 		return dbgen.Snapshot{}, SnapshotManifest{}, errs.Fail(ErrNotFound, "sandbox.load_snapshot", slog.String("snapshot", snapID))
-	}
-	if err != nil {
-		return dbgen.Snapshot{}, SnapshotManifest{}, err
-	}
-	if !principal.Root && !isPublicGoldenSnapshot(row) && row.TenantID != principal.TenantID {
-		return dbgen.Snapshot{}, SnapshotManifest{}, errs.Fail(auth.ErrNotVisible, "sandbox.load_snapshot", slog.String("snapshot", snapID))
 	}
 	manifest, err := s.snapshots.LoadManifest(row.ID, row.ManifestSha256)
 	if err != nil {

@@ -19,7 +19,7 @@
 ## 核心特性
 
 - **资源中心 SQLite 控制面** — 变更 HTTP 端点同步返回，支持可选 `Idempotency-Key` 重试去重、租户配额与宿主容量实时聚合，以及崩溃安全的启动与后台对账。
-- **完整 Sandbox 生命周期** — 支持冷启动、golden 快照克隆、warm pool 预热认领、pause/resume（含数据面透明唤醒）、checkpoint、回滚与 1–32 分支 fork，保持独立可写盘与不可变 COW RAM backing。
+- **完整 Sandbox 生命周期** — 支持冷启动、golden 快照克隆、warm pool 预热认领、pause/resume（含数据面透明唤醒）、template、checkpoint 与 1–32 分支 fork，保持独立可写盘与不可变 COW RAM backing。
 - **Fail-closed 宿主隔离** — 非特权 Cloud Hypervisor 进程按 PID、`start_time`、cgroup v2 与 `/proc/PID/maps` 私有 COW 映射核验；探活不确定（`ErrUnknown`）保留现场，单个损坏对象隔离为 `quarantined`，不阻断启动或其他租户。
 - **分层与合并 OCI/EROFS 镜像** — 默认 `layered-erofs-v1` 在镜像间共享按 `diff_id` 寻址的不可变 EROFS 层载荷；显式 `merged-oci-erofs-v1` 通过隔离 `umoci` 构建自包含根镜像，绝不跨 profile 静默回退。
 - **双门户静态 Rust Guest** — 极简 musl `sandbox-init` 挂载 EROFS/ext4/OverlayFS 后移交 `systemd`；`sandbox-agent` 将宿主 Control（`vsock:2046`）与非特权租户 Workload（`vsock:2048`）隔离在长度前缀 JSON+二进制帧协议之上。

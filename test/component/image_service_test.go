@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/woxQAQ/silo/internal/host/erofs"
 	"github.com/woxQAQ/silo/internal/image"
@@ -39,10 +40,9 @@ func TestImageLifecycleGCProtectsActiveReferencesAndCollectsOrphanCaches(t *test
 		t.Fatalf("imported image manifest missing: %v", err)
 	}
 
-	claimed, err := cp.App.Sandbox.Claim(ctx, cp.Tenant, "img-claim", types.Command{
-		Action:     types.ActionClaim,
+	claimed, err := cp.App.Sandbox.Claim(ctx, cp.Tenant, "img-claim", types.ClaimSandboxRequest{
 		Image:      digest,
-		Shape:      harness.DefaultShape,
+		Shape:      harness.ShapePtr(harness.DefaultShape),
 		TTLSeconds: 120,
 		Policy: types.Policy{
 			Mode: types.PolicyModeNone,
@@ -94,10 +94,7 @@ func TestImageLifecycleGCProtectsActiveReferencesAndCollectsOrphanCaches(t *test
 		t.Fatalf("active image directory was removed while still referenced: %v", err)
 	}
 
-	if _, err := cp.App.Sandbox.Release(ctx, cp.Tenant, "img-release", types.Command{
-		Action:    types.ActionRelease,
-		SandboxID: claimed.Sandbox.ID,
-	}); err != nil {
+	if _, err := cp.App.Sandbox.Release(ctx, cp.Tenant, "img-release", claimed.Sandbox.ID, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
 	report, err = cp.App.GC.Collect(ctx, cp.Root, types.GCOptions{

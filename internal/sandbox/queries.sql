@@ -153,7 +153,7 @@ FROM vms v
 JOIN snapshots s ON s.id = v.backing_snapshot_id
 WHERE v.purpose='warm' AND v.vcpus=? AND v.memory_mib=? AND v.disk_mib=? AND v.backing_snapshot_id=?
   AND v.state IN ('creating','running')
-  AND s.state='ready' AND s.published=1 AND s.source_sandbox_id=''
+  AND s.state='ready' AND s.kind IN ('golden','template') AND (s.kind='golden' OR s.published=1)
 ORDER BY v.created_at ASC, v.id ASC;
 
 -- name: ListWarmVMsForImageShape :many
@@ -165,7 +165,7 @@ FROM vms v
 JOIN snapshots s ON s.id = v.backing_snapshot_id
 WHERE v.purpose='warm' AND v.image_digest=? AND v.vcpus=? AND v.memory_mib=? AND v.disk_mib=?
   AND v.state IN ('creating','running')
-  AND s.state='ready' AND s.published=1 AND s.pool_key<>'' AND s.expires_at=''
+  AND s.state='ready' AND s.kind='golden' AND s.pool_key<>''
 ORDER BY v.created_at ASC, v.id ASC;
 
 -- name: ListAllWarmVMs :many
@@ -210,36 +210,58 @@ SELECT
 
 -- name: InsertSnapshot :execrows
 INSERT INTO snapshots(
-  id, tenant_id, source_sandbox_id, pool_key, state, published,
+  id, kind, tenant_id, source_sandbox_id, pool_key, state, published,
   raw_dir, manifest_sha256, storage_mib, host_bytes, expires_at, created_at
-) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 
 -- name: GetSnapshot :one
-SELECT id, tenant_id, source_sandbox_id, pool_key, state, published,
+SELECT id, kind, tenant_id, source_sandbox_id, pool_key, state, published,
   raw_dir, manifest_sha256, storage_mib, host_bytes, expires_at, created_at
 FROM snapshots WHERE id=?;
 
--- name: GetPoolGoldenSnapshot :one
-SELECT id, tenant_id, source_sandbox_id, pool_key, state, published,
+-- name: GetReadyPoolGolden :one
+SELECT id, kind, tenant_id, source_sandbox_id, pool_key, state, published,
   raw_dir, manifest_sha256, storage_mib, host_bytes, expires_at, created_at
 FROM snapshots
-WHERE pool_key=? AND state='ready' AND published=1
+WHERE kind='golden' AND pool_key=? AND state='ready'
 LIMIT 1;
 
--- name: ListPublishedSnapshots :many
-SELECT id, tenant_id, source_sandbox_id, pool_key, state, published,
-  raw_dir, manifest_sha256, storage_mib, host_bytes, expires_at, created_at
-FROM snapshots WHERE state='ready' AND published=1 ORDER BY created_at ASC, id ASC;
-
--- name: ListTenantPublishedSnapshots :many
-SELECT id, tenant_id, source_sandbox_id, pool_key, state, published,
+-- name: ListPoolGoldens :many
+SELECT id, kind, tenant_id, source_sandbox_id, pool_key, state, published,
   raw_dir, manifest_sha256, storage_mib, host_bytes, expires_at, created_at
 FROM snapshots
-WHERE (tenant_id=? OR pool_key<>'') AND state='ready' AND published=1
+WHERE kind='golden' ORDER BY created_at ASC, id ASC;
+
+-- name: ListTemplates :many
+SELECT id, kind, tenant_id, source_sandbox_id, pool_key, state, published,
+  raw_dir, manifest_sha256, storage_mib, host_bytes, expires_at, created_at
+FROM snapshots
+WHERE kind='template' AND state='ready' AND published=1
+ORDER BY created_at ASC, id ASC;
+
+-- name: ListTenantTemplates :many
+SELECT id, kind, tenant_id, source_sandbox_id, pool_key, state, published,
+  raw_dir, manifest_sha256, storage_mib, host_bytes, expires_at, created_at
+FROM snapshots
+WHERE tenant_id=? AND kind='template' AND state='ready' AND published=1
+ORDER BY created_at ASC, id ASC;
+
+-- name: ListCheckpoints :many
+SELECT id, kind, tenant_id, source_sandbox_id, pool_key, state, published,
+  raw_dir, manifest_sha256, storage_mib, host_bytes, expires_at, created_at
+FROM snapshots
+WHERE kind='checkpoint' AND state='ready' AND published=1
+ORDER BY created_at ASC, id ASC;
+
+-- name: ListTenantCheckpoints :many
+SELECT id, kind, tenant_id, source_sandbox_id, pool_key, state, published,
+  raw_dir, manifest_sha256, storage_mib, host_bytes, expires_at, created_at
+FROM snapshots
+WHERE tenant_id=? AND kind='checkpoint' AND state='ready' AND published=1
 ORDER BY created_at ASC, id ASC;
 
 -- name: ListAllSnapshots :many
-SELECT id, tenant_id, source_sandbox_id, pool_key, state, published,
+SELECT id, kind, tenant_id, source_sandbox_id, pool_key, state, published,
   raw_dir, manifest_sha256, storage_mib, host_bytes, expires_at, created_at
 FROM snapshots ORDER BY created_at ASC, id ASC;
 
@@ -259,8 +281,6 @@ DELETE FROM snapshots WHERE id=? AND state='deleting';
 
 -- name: CountSandboxesUsingSnapshot :one
 SELECT COUNT(*) FROM sandboxes WHERE snapshot_id=? AND state<>'terminated';
-
--- Idempotency Keys
 
 -- name: GetIdempotencyKey :one
 SELECT scope_id, idem_key, action, request_hash, status, response, created_at

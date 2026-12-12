@@ -17,7 +17,7 @@ type settings struct {
 	RequestFile string `mapstructure:"request-file"`
 }
 
-const businessUsage = `usage: siloctl --token-file FILE [options] {status|drain|tenant|credentials|list|checkpoints|get ID|claim|build|configure ID|renew ID|pause ID|resume ID|checkpoint ID|rollback ID|release ID|fork ID|delete-checkpoint ID|fork-checkpoint ID|exec ID COMMAND...}
+const businessUsage = `usage: siloctl --token-file FILE [options] {status|drain|tenant|credentials|list|templates|get-template ID|delete-template ID|fork-template ID|checkpoints|get-checkpoint ID|delete-checkpoint ID|fork-checkpoint ID|get ID|claim|create-template|configure ID|renew ID|pause ID|resume ID|checkpoint ID|release ID|fork ID|exec ID COMMAND...}
        siloctl admin COMMAND [options]  (see siloctl admin --help)`
 
 func commandFlags(name, usage string) *pflag.FlagSet {
@@ -37,7 +37,7 @@ func newFlagSet() *pflag.FlagSet {
 	flags.String("token-file", "", "private bearer token file")
 	flags.String("tenant", "", "root administrator's target tenant")
 	flags.String("key", "", "optional Idempotency-Key header for safe retries")
-	flags.String("request-file", "", "private JSON file containing the tenant or command request")
+	flags.String("request-file", "", "private JSON file containing the typed request body")
 	return flags
 }
 

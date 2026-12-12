@@ -26,7 +26,7 @@ gc-batch: 16
 max-ttl: 1h
 paused-ttl: 24h
 max-warm: 32
-# Example warm-pool entries (by image+shape for one-time auto-built public golden, or explicit snapshot+shape):
+# Example warm-pool entries (by image+shape for a one-time auto-built system golden, or explicit tenant template+shape):
 #   - {shape: {vcpus: 1, memory_mib: 128, disk_mib: 64}, image: sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef, target: 2}
-#   - {shape: {vcpus: 1, memory_mib: 128, disk_mib: 64}, snapshot: snap-0123456789abcdef0123456789abcdef, target: 2}
+#   - {shape: {vcpus: 1, memory_mib: 128, disk_mib: 64}, template: tpl-0123456789abcdef0123456789abcdef, target: 2}
 warm-targets: []

@@ -29,36 +29,34 @@ func (ts *TenantScope) Shape() types.Shape {
 	}
 }
 
-// Build synchronously builds and publishes a golden snapshot from the deployment's image.
-func (ts *TenantScope) Build(t *testing.T, ctx context.Context, key, warmup string) types.Checkpoint {
+// Build synchronously creates a tenant template from the deployment's image.
+func (ts *TenantScope) Build(t *testing.T, ctx context.Context, key, warmup string) types.Template {
 	t.Helper()
-	cp, err := ts.Client.Build(ctx, key, types.Command{
+	tpl, err := ts.Client.CreateTemplate(ctx, key, types.CreateTemplateRequest{
 		Image:  ts.dep.Image,
 		Shape:  ts.Shape(),
 		Warmup: warmup,
 	})
-	if err != nil || cp.SnapshotID == "" {
-		t.Fatalf("build %s failed: %+v: %v", key, cp, err)
+	if err != nil || tpl.ID == "" {
+		t.Fatalf("create template %s failed: %+v: %v", key, tpl, err)
 	}
-	return cp
+	return tpl
 }
 
 // Claim provisions a sandbox and registers automatic Release cleanup on t.
-func (ts *TenantScope) Claim(t *testing.T, ctx context.Context, key string, cmd types.Command) *SandboxHandle {
+func (ts *TenantScope) Claim(t *testing.T, ctx context.Context, key string, req types.ClaimSandboxRequest) *SandboxHandle {
 	t.Helper()
-	if cmd.Action == "" {
-		cmd.Action = types.ActionClaim
+	if req.Image == "" && req.TemplateID == "" && req.CheckpointID == "" {
+		req.Image = ts.dep.Image
 	}
-	if cmd.Image == "" && cmd.SnapshotID == "" {
-		cmd.Image = ts.dep.Image
+	if req.Image != "" && req.Shape == nil {
+		shape := ts.Shape()
+		req.Shape = &shape
 	}
-	if cmd.SnapshotID == "" && cmd.Shape == (types.Shape{}) {
-		cmd.Shape = ts.Shape()
+	if req.TTLSeconds == 0 {
+		req.TTLSeconds = 600
 	}
-	if cmd.TTLSeconds == 0 {
-		cmd.TTLSeconds = 600
-	}
-	delivery, err := ts.Client.Claim(ctx, key, cmd)
+	delivery, err := ts.Client.Claim(ctx, key, req)
 	if err != nil {
 		t.Fatalf("claim %s failed: %v", key, err)
 	}
@@ -66,9 +64,9 @@ func (ts *TenantScope) Claim(t *testing.T, ctx context.Context, key string, cmd 
 }
 
 // Fork clones branches from sandboxID and registers automatic Release cleanup for each.
-func (ts *TenantScope) Fork(t *testing.T, ctx context.Context, key, sandboxID string, cmd types.Command) []*SandboxHandle {
+func (ts *TenantScope) Fork(t *testing.T, ctx context.Context, key, sandboxID string, req types.ForkRequest) []*SandboxHandle {
 	t.Helper()
-	delivery, err := ts.Client.Fork(ctx, sandboxID, key, cmd)
+	delivery, err := ts.Client.Fork(ctx, sandboxID, key, req)
 	if err != nil {
 		t.Fatalf("fork %s from %s failed: %v", key, sandboxID, err)
 	}

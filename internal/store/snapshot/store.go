@@ -78,6 +78,9 @@ func (s *Store) SealAndPublish(
 	pubDir string,
 	manifest Manifest,
 ) (string, int64, error) {
+	if err := verifyManifestKind(manifest.ID, manifest.Kind); err != nil {
+		return "", 0, err
+	}
 	manifestBytes, err := json.Marshal(manifest)
 	if err != nil {
 		return "", 0, fmt.Errorf("marshal snapshot manifest %s: %w", manifest.ID, err)
@@ -141,7 +144,27 @@ func (s *Store) readManifestFromDisk(id, expectedSHA256 string) (Manifest, error
 	if m.ID != "" && m.ID != id {
 		return Manifest{}, fmt.Errorf("snapshot manifest id mismatch: got %q want %q", m.ID, id)
 	}
+	if err := verifyManifestKind(id, m.Kind); err != nil {
+		return Manifest{}, err
+	}
 	return m, nil
+}
+
+// verifyManifestKind rejects manifests whose recorded kind disagrees with the
+// immutable ID prefix convention of the published directory.
+func verifyManifestKind(id, manifestKind string) error {
+	prefixKind, ok := KindOf(id)
+	if !ok {
+		return fmt.Errorf("snapshot %s has no recognized kind prefix", id)
+	}
+	want := KindName(prefixKind)
+	if manifestKind == "" {
+		return fmt.Errorf("snapshot %s manifest kind absent", id)
+	}
+	if manifestKind != want {
+		return fmt.Errorf("snapshot %s manifest kind mismatch: got %q want %q", id, manifestKind, want)
+	}
+	return nil
 }
 
 // Remove deletes both any leftover raw capture directory (under <dataDir>/vms)

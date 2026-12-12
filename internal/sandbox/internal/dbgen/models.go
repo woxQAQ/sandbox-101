@@ -37,6 +37,7 @@ type Sandbox struct {
 
 type Snapshot struct {
 	ID              string
+	Kind            string
 	TenantID        string
 	SourceSandboxID string
 	PoolKey         string

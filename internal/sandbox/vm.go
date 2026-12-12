@@ -32,9 +32,35 @@ type vmAllocParams struct {
 	HostBytes         int64
 }
 
+// validateVMAllocation enforces the purpose-specific ownership contract of a vms
+// row. Allocation is the only insert path, so the check lives here rather than
+// in the schema.
+func validateVMAllocation(params vmAllocParams) error {
+	switch params.Purpose {
+	case "warm":
+		if params.TenantID != "" || params.SandboxID != "" || params.BackingSnapshotID == "" {
+			return errs.InvalidInput("sandbox.allocate_vm", "warm VM requires no tenant or sandbox and a backing snapshot")
+		}
+	case "build":
+		if params.SandboxID != "" {
+			return errs.InvalidInput("sandbox.allocate_vm", "build VM must not belong to a sandbox")
+		}
+	case "sandbox":
+		if params.TenantID == "" {
+			return errs.InvalidInput("sandbox.allocate_vm", "sandbox VM requires a tenant")
+		}
+	default:
+		return errs.InvalidInput("sandbox.allocate_vm", "unknown VM purpose")
+	}
+	return nil
+}
+
 // allocateVMInTx checks host memory/vCPU/disk capacity, picks the lowest free
 // slot in 1..32767, and inserts a durable vms row in state='creating'.
 func (s *Service) allocateVMInTx(ctx context.Context, tx *sql.Tx, params vmAllocParams) (VMRecord, error) {
+	if err := validateVMAllocation(params); err != nil {
+		return VMRecord{}, err
+	}
 	if err := s.checkHostBudgetInTx(ctx, tx, HostBound{
 		Bytes:     params.HostBytes,
 		MemoryMiB: runtimeHostMemoryMiB(params.Shape),

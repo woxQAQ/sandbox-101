@@ -117,6 +117,7 @@ func TestLoadAndPinPublishedSnapshotHoldsPinBeforeCloneAndReleasesOnError(t *tes
 	manifest := store.MarshalDoc(SnapshotManifest{
 		Format:   1,
 		ID:       snapID,
+		Kind:     snapshot.KindNameCheckpoint,
 		TenantID: "tenant",
 		Image:    "sha256:test",
 		Shape: types.Shape{
@@ -140,6 +141,7 @@ func TestLoadAndPinPublishedSnapshotHoldsPinBeforeCloneAndReleasesOnError(t *tes
 		}
 		if _, err := q.InsertSnapshot(ctx, dbgen.InsertSnapshotParams{
 			ID:              snapID,
+			Kind:            snapshot.KindNameCheckpoint,
 			TenantID:        "tenant",
 			SourceSandboxID: "sb-origin",
 			State:           "capturing",
@@ -165,16 +167,16 @@ func TestLoadAndPinPublishedSnapshotHoldsPinBeforeCloneAndReleasesOnError(t *tes
 	// Error paths (missing snapshot or wrong tenant) must never leak a pin.
 	if _, _, _, err := svc.loadAndPinPublishedSnapshot(ctx, auth.Principal{
 		TenantID: "tenant",
-	}, "snap-missing"); !errors.Is(err, ErrNotFound) {
+	}, "ckpt-missing", snapshot.KindNameCheckpoint); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("missing snapshot err = %v, want ErrNotFound", err)
 	}
-	if svc.snapshots.Pinned("snap-missing") {
+	if svc.snapshots.Pinned("ckpt-missing") {
 		t.Fatal("missing snapshot leaked a pin")
 	}
 	if _, _, _, err := svc.loadAndPinPublishedSnapshot(ctx, auth.Principal{
 		TenantID: "other",
-	}, snapID); !errors.Is(err, auth.ErrNotVisible) {
-		t.Fatalf("foreign tenant err = %v, want ErrNotVisible", err)
+	}, snapID, snapshot.KindNameCheckpoint); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("foreign tenant err = %v, want ErrNotFound", err)
 	}
 	if svc.snapshots.Pinned(snapID) {
 		t.Fatal("foreign tenant failure leaked a pin")
@@ -184,7 +186,7 @@ func TestLoadAndPinPublishedSnapshotHoldsPinBeforeCloneAndReleasesOnError(t *tes
 	// preventing retireExpiredSnapshot from marking it deleting.
 	_, _, releasePin, err := svc.loadAndPinPublishedSnapshot(ctx, auth.Principal{
 		TenantID: "tenant",
-	}, snapID)
+	}, snapID, snapshot.KindNameCheckpoint)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -88,11 +89,16 @@ func New(services Services) http.Handler {
 		v1.POST("/sandboxes/:id/pause", h.pauseSandbox)
 		v1.POST("/sandboxes/:id/resume", h.resumeSandbox)
 		v1.POST("/sandboxes/:id/checkpoint", h.checkpointSandbox)
-		v1.POST("/sandboxes/:id/rollback", h.rollbackSandbox)
 		v1.POST("/sandboxes/:id/fork", h.forkSandbox)
 
-		v1.POST("/builds", h.buildSnapshot)
+		v1.POST("/templates", h.createTemplate)
+		v1.GET("/templates", h.listTemplates)
+		v1.GET("/templates/:id", h.getTemplate)
+		v1.DELETE("/templates/:id", h.deleteTemplate)
+		v1.POST("/templates/:id/fork", h.forkTemplate)
+
 		v1.GET("/checkpoints", h.listCheckpoints)
+		v1.GET("/checkpoints/:id", h.getCheckpoint)
 		v1.DELETE("/checkpoints/:id", h.deleteCheckpoint)
 		v1.POST("/checkpoints/:id/fork", h.forkCheckpoint)
 	}
@@ -212,13 +218,12 @@ func (h *Services) claimSandbox(c *gin.Context) {
 	if !ok {
 		return
 	}
-	cmd, ok := decode(c, routeTarget{
-		Action: types.ActionClaim,
-	})
-	if !ok {
+	var request types.ClaimSandboxRequest
+	if err := decodeJSON(c, &request); err != nil {
+		writeError(c, err)
 		return
 	}
-	delivery, err := h.Sandbox.Claim(c.Request.Context(), principal(c), key, cmd)
+	delivery, err := h.Sandbox.Claim(c.Request.Context(), principal(c), key, request)
 	if err != nil {
 		writeError(c, err)
 		return
@@ -231,14 +236,12 @@ func (h *Services) configureSandbox(c *gin.Context) {
 	if !ok {
 		return
 	}
-	cmd, ok := decode(c, routeTarget{
-		Action:    types.ActionConfigure,
-		SandboxID: c.Param("id"),
-	})
-	if !ok {
+	var request types.ConfigureSandboxRequest
+	if err := decodeJSON(c, &request); err != nil {
+		writeError(c, err)
 		return
 	}
-	sb, err := h.Sandbox.Configure(c.Request.Context(), principal(c), key, cmd)
+	sb, err := h.Sandbox.Configure(c.Request.Context(), principal(c), key, c.Param("id"), request)
 	if err != nil {
 		writeError(c, err)
 		return
@@ -251,15 +254,12 @@ func (h *Services) renewSandbox(c *gin.Context) {
 	if !ok {
 		return
 	}
-	cmd, ok := decode(c, routeTarget{
-		Action:     types.ActionRenew,
-		SandboxID:  c.Param("id"),
-		AllowEmpty: true,
-	})
-	if !ok {
+	var request types.RenewSandboxRequest
+	if err := decodeJSONBody(c, &request, true); err != nil {
+		writeError(c, err)
 		return
 	}
-	sb, err := h.Sandbox.Renew(c.Request.Context(), principal(c), key, cmd)
+	sb, err := h.Sandbox.Renew(c.Request.Context(), principal(c), key, c.Param("id"), request)
 	if err != nil {
 		writeError(c, err)
 		return
@@ -272,15 +272,7 @@ func (h *Services) pauseSandbox(c *gin.Context) {
 	if !ok {
 		return
 	}
-	cmd, ok := decode(c, routeTarget{
-		Action:     types.ActionPause,
-		SandboxID:  c.Param("id"),
-		AllowEmpty: true,
-	})
-	if !ok {
-		return
-	}
-	sb, err := h.Sandbox.Pause(c.Request.Context(), principal(c), key, cmd.SandboxID)
+	sb, err := h.Sandbox.Pause(c.Request.Context(), principal(c), key, c.Param("id"), time.Time{})
 	if err != nil {
 		writeError(c, err)
 		return
@@ -293,15 +285,7 @@ func (h *Services) resumeSandbox(c *gin.Context) {
 	if !ok {
 		return
 	}
-	cmd, ok := decode(c, routeTarget{
-		Action:     types.ActionResume,
-		SandboxID:  c.Param("id"),
-		AllowEmpty: true,
-	})
-	if !ok {
-		return
-	}
-	sb, err := h.Sandbox.Resume(c.Request.Context(), principal(c), key, cmd.SandboxID)
+	sb, err := h.Sandbox.Resume(c.Request.Context(), principal(c), key, c.Param("id"))
 	if err != nil {
 		writeError(c, err)
 		return
@@ -314,15 +298,12 @@ func (h *Services) checkpointSandbox(c *gin.Context) {
 	if !ok {
 		return
 	}
-	cmd, ok := decode(c, routeTarget{
-		Action:     types.ActionCheckpoint,
-		SandboxID:  c.Param("id"),
-		AllowEmpty: true,
-	})
-	if !ok {
+	var request types.CreateCheckpointRequest
+	if err := decodeJSONBody(c, &request, true); err != nil {
+		writeError(c, err)
 		return
 	}
-	cp, err := h.Sandbox.Checkpoint(c.Request.Context(), principal(c), key, cmd)
+	cp, err := h.Sandbox.Checkpoint(c.Request.Context(), principal(c), key, c.Param("id"), request)
 	if err != nil {
 		writeError(c, err)
 		return
@@ -330,44 +311,12 @@ func (h *Services) checkpointSandbox(c *gin.Context) {
 	c.JSON(http.StatusCreated, cp)
 }
 
-func (h *Services) rollbackSandbox(c *gin.Context) {
-	key, ok := optionalIdemKey(c)
-	if !ok {
-		return
-	}
-	cmd, ok := decode(c, routeTarget{
-		Action:    types.ActionRollback,
-		SandboxID: c.Param("id"),
-	})
-	if !ok {
-		return
-	}
-	sb, err := h.Sandbox.Rollback(c.Request.Context(), principal(c), key, cmd)
-	if err != nil {
-		writeError(c, err)
-		return
-	}
-	c.JSON(http.StatusOK, sb)
-}
-
 func (h *Services) forkSandbox(c *gin.Context) {
-	key, ok := optionalIdemKey(c)
+	key, request, ok := decodeForkRequest(c)
 	if !ok {
 		return
 	}
-	cmd, ok := decode(c, routeTarget{
-		Action:     types.ActionFork,
-		SandboxID:  c.Param("id"),
-		AllowEmpty: true,
-	})
-	if !ok {
-		return
-	}
-	if cmd.CheckpointID != "" {
-		invalidRequest(c, "sandbox fork source is the route sandbox")
-		return
-	}
-	delivery, err := h.Sandbox.Fork(c.Request.Context(), principal(c), key, cmd)
+	delivery, err := h.Sandbox.Fork(c.Request.Context(), principal(c), key, c.Param("id"), request)
 	if err != nil {
 		writeError(c, err)
 		return
@@ -380,15 +329,7 @@ func (h *Services) releaseSandbox(c *gin.Context) {
 	if !ok {
 		return
 	}
-	cmd, ok := decode(c, routeTarget{
-		Action:     types.ActionRelease,
-		SandboxID:  c.Param("id"),
-		AllowEmpty: true,
-	})
-	if !ok {
-		return
-	}
-	sb, err := h.Sandbox.Release(c.Request.Context(), principal(c), key, cmd)
+	sb, err := h.Sandbox.Release(c.Request.Context(), principal(c), key, c.Param("id"), time.Time{})
 	if err != nil {
 		writeError(c, err)
 		return
@@ -396,27 +337,78 @@ func (h *Services) releaseSandbox(c *gin.Context) {
 	c.JSON(http.StatusOK, sb)
 }
 
-func (h *Services) buildSnapshot(c *gin.Context) {
+func (h *Services) createTemplate(c *gin.Context) {
 	key, ok := optionalIdemKey(c)
 	if !ok {
 		return
 	}
-	cmd, ok := decode(c, routeTarget{
-		Action: types.ActionBuild,
-	})
-	if !ok {
+	var request types.CreateTemplateRequest
+	if err := decodeJSON(c, &request); err != nil {
+		writeError(c, err)
 		return
 	}
-	cp, err := h.Sandbox.Build(c.Request.Context(), principal(c), key, cmd)
+	tpl, err := h.Sandbox.CreateTemplate(c.Request.Context(), principal(c), key, request)
 	if err != nil {
 		writeError(c, err)
 		return
 	}
-	c.JSON(http.StatusCreated, cp)
+	c.JSON(http.StatusCreated, tpl)
+}
+
+func (h *Services) listTemplates(c *gin.Context) {
+	value, err := h.Catalog.Templates(c.Request.Context(), principal(c))
+	if err != nil {
+		writeError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, value)
+}
+
+func (h *Services) getTemplate(c *gin.Context) {
+	value, err := h.Catalog.GetTemplate(c.Request.Context(), principal(c), c.Param("id"))
+	if err != nil {
+		writeError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, value)
+}
+
+func (h *Services) deleteTemplate(c *gin.Context) {
+	key, ok := optionalIdemKey(c)
+	if !ok {
+		return
+	}
+	if err := h.Sandbox.DeleteTemplate(c.Request.Context(), principal(c), key, c.Param("id")); err != nil {
+		writeError(c, err)
+		return
+	}
+	c.Status(http.StatusNoContent)
+}
+
+func (h *Services) forkTemplate(c *gin.Context) {
+	key, request, ok := decodeForkRequest(c)
+	if !ok {
+		return
+	}
+	delivery, err := h.Sandbox.ForkTemplate(c.Request.Context(), principal(c), key, c.Param("id"), request)
+	if err != nil {
+		writeError(c, err)
+		return
+	}
+	c.JSON(http.StatusCreated, delivery)
 }
 
 func (h *Services) listCheckpoints(c *gin.Context) {
 	value, err := h.Catalog.Checkpoints(c.Request.Context(), principal(c))
+	if err != nil {
+		writeError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, value)
+}
+
+func (h *Services) getCheckpoint(c *gin.Context) {
+	value, err := h.Catalog.GetCheckpoint(c.Request.Context(), principal(c), c.Param("id"))
 	if err != nil {
 		writeError(c, err)
 		return
@@ -437,23 +429,11 @@ func (h *Services) deleteCheckpoint(c *gin.Context) {
 }
 
 func (h *Services) forkCheckpoint(c *gin.Context) {
-	key, ok := optionalIdemKey(c)
+	key, request, ok := decodeForkRequest(c)
 	if !ok {
 		return
 	}
-	cmd, ok := decode(c, routeTarget{
-		Action:       types.ActionFork,
-		CheckpointID: c.Param("id"),
-		AllowEmpty:   true,
-	})
-	if !ok {
-		return
-	}
-	if cmd.SandboxID != "" {
-		invalidRequest(c, "checkpoint fork source is the route checkpoint")
-		return
-	}
-	delivery, err := h.Sandbox.Fork(c.Request.Context(), principal(c), key, cmd)
+	delivery, err := h.Sandbox.ForkCheckpoint(c.Request.Context(), principal(c), key, c.Param("id"), request)
 	if err != nil {
 		writeError(c, err)
 		return
@@ -461,39 +441,16 @@ func (h *Services) forkCheckpoint(c *gin.Context) {
 	c.JSON(http.StatusCreated, delivery)
 }
 
-type routeTarget struct {
-	Action       string
-	SandboxID    string
-	CheckpointID string
-	AllowEmpty   bool
-}
-
-// decode strictly reads one public command. The path decides action and target;
-// repeated action or ID values in the body must agree with it.
-func decode(c *gin.Context, target routeTarget) (types.Command, bool) {
-	var command types.Command
-	if err := decodeJSONBody(c, &command, target.AllowEmpty); err != nil {
+// decodeForkRequest reads the optional fork body shared by all fork routes.
+func decodeForkRequest(c *gin.Context) (string, types.ForkRequest, bool) {
+	key, ok := optionalIdemKey(c)
+	if !ok {
+		return "", types.ForkRequest{}, false
+	}
+	var request types.ForkRequest
+	if err := decodeJSONBody(c, &request, true); err != nil {
 		writeError(c, err)
-		return command, false
+		return "", types.ForkRequest{}, false
 	}
-	if command.Action != "" && command.Action != target.Action {
-		invalidRequest(c, "request action disagrees with the route")
-		return command, false
-	}
-	if target.SandboxID != "" && command.SandboxID != "" && command.SandboxID != target.SandboxID {
-		invalidRequest(c, "request sandbox id disagrees with the route")
-		return command, false
-	}
-	if target.CheckpointID != "" && command.CheckpointID != "" && command.CheckpointID != target.CheckpointID {
-		invalidRequest(c, "request checkpoint id disagrees with the route")
-		return command, false
-	}
-	command.Action = target.Action
-	if target.SandboxID != "" {
-		command.SandboxID = target.SandboxID
-	}
-	if target.CheckpointID != "" {
-		command.CheckpointID = target.CheckpointID
-	}
-	return command, true
+	return key, request, true
 }

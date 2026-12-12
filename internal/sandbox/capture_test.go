@@ -26,7 +26,7 @@ func TestDeleteSnapshotAndCleanupSnapshotRequireDeletingTombstone(t *testing.T) 
 	db := st.Database()
 	ctx := t.Context()
 	now := time.Now().UTC().Format(time.RFC3339Nano)
-	snapID := "snap-ready-unpub"
+	snapID := "ckpt-ready-unpub"
 	snapDir := filepath.Join(stateDir, "snapshots", snapID)
 	if err := os.MkdirAll(snapDir, 0o700); err != nil {
 		t.Fatal(err)
@@ -42,13 +42,15 @@ func TestDeleteSnapshotAndCleanupSnapshotRequireDeletingTombstone(t *testing.T) 
 			return err
 		}
 		if _, err := q.InsertSnapshot(ctx, dbgen.InsertSnapshotParams{
-			ID:         snapID,
-			TenantID:   "tenant",
-			State:      "capturing",
-			Published:  0,
-			StorageMib: 64,
-			HostBytes:  1024,
-			CreatedAt:  now,
+			ID:              snapID,
+			Kind:            snapshot.KindNameCheckpoint,
+			TenantID:        "tenant",
+			SourceSandboxID: "sb-origin",
+			State:           "capturing",
+			Published:       0,
+			StorageMib:      64,
+			HostBytes:       1024,
+			CreatedAt:       now,
 		}); err != nil {
 			return err
 		}

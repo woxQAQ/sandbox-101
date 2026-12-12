@@ -23,6 +23,7 @@ func TestStoreManifestIntegrityAndPins(t *testing.T) {
 	want := Manifest{
 		Format: 1,
 		ID:     id,
+		Kind:   KindNameGolden,
 		Image:  "sha256:deadbeef",
 		Shape: types.Shape{
 			VCPUs:     1,

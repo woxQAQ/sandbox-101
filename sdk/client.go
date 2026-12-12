@@ -165,42 +165,51 @@ func call[T any](ctx context.Context, c *Client, message controlRequest) (T, err
 	return result, err
 }
 
-func (c *Client) Claim(ctx context.Context, key string, command types.Command) (types.SandboxDelivery, error) {
+func (c *Client) Claim(ctx context.Context, key string, request types.ClaimSandboxRequest) (types.SandboxDelivery, error) {
 	return call[types.SandboxDelivery](ctx, c, controlRequest{
 		Method: "POST",
 		Path:   "/v1/sandboxes",
 		Key:    key,
-		Body:   command,
+		Body:   request,
 	})
 }
 
-func (c *Client) Configure(ctx context.Context, id, key string, command types.Command) (types.Sandbox, error) {
-	command.Action = types.ActionConfigure
+func (c *Client) Configure(
+	ctx context.Context,
+	id, key string,
+	request types.ConfigureSandboxRequest,
+) (types.Sandbox, error) {
 	return call[types.Sandbox](ctx, c, controlRequest{
 		Method: "POST",
 		Path:   "/v1/sandboxes/" + url.PathEscape(id) + "/configure",
 		Key:    key,
-		Body:   command,
+		Body:   request,
 	})
 }
 
-func (c *Client) Renew(ctx context.Context, id, key string, command types.Command) (types.Sandbox, error) {
-	command.Action = types.ActionRenew
+func (c *Client) Renew(
+	ctx context.Context,
+	id, key string,
+	request types.RenewSandboxRequest,
+) (types.Sandbox, error) {
 	return call[types.Sandbox](ctx, c, controlRequest{
 		Method: "POST",
 		Path:   "/v1/sandboxes/" + url.PathEscape(id) + "/renew",
 		Key:    key,
-		Body:   command,
+		Body:   request,
 	})
 }
 
-func (c *Client) Checkpoint(ctx context.Context, id, key string, command types.Command) (types.Checkpoint, error) {
-	command.Action = types.ActionCheckpoint
+func (c *Client) Checkpoint(
+	ctx context.Context,
+	id, key string,
+	request types.CreateCheckpointRequest,
+) (types.Checkpoint, error) {
 	return call[types.Checkpoint](ctx, c, controlRequest{
 		Method: "POST",
 		Path:   "/v1/sandboxes/" + url.PathEscape(id) + "/checkpoint",
 		Key:    key,
-		Body:   command,
+		Body:   request,
 	})
 }
 
@@ -209,9 +218,6 @@ func (c *Client) Pause(ctx context.Context, id, key string) (types.Sandbox, erro
 		Method: "POST",
 		Path:   "/v1/sandboxes/" + url.PathEscape(id) + "/pause",
 		Key:    key,
-		Body: types.Command{
-			Action: types.ActionPause,
-		},
 	})
 }
 
@@ -220,21 +226,6 @@ func (c *Client) Resume(ctx context.Context, id, key string) (types.Sandbox, err
 		Method: "POST",
 		Path:   "/v1/sandboxes/" + url.PathEscape(id) + "/resume",
 		Key:    key,
-		Body: types.Command{
-			Action: types.ActionResume,
-		},
-	})
-}
-
-func (c *Client) Rollback(ctx context.Context, id, key, checkpointID string) (types.Sandbox, error) {
-	return call[types.Sandbox](ctx, c, controlRequest{
-		Method: "POST",
-		Path:   "/v1/sandboxes/" + url.PathEscape(id) + "/rollback",
-		Key:    key,
-		Body: types.Command{
-			Action:       types.ActionRollback,
-			CheckpointID: checkpointID,
-		},
 	})
 }
 
@@ -243,19 +234,15 @@ func (c *Client) Release(ctx context.Context, id, key string) (types.Sandbox, er
 		Method: "DELETE",
 		Path:   "/v1/sandboxes/" + url.PathEscape(id),
 		Key:    key,
-		Body: types.Command{
-			Action: types.ActionRelease,
-		},
 	})
 }
 
-func (c *Client) Fork(ctx context.Context, id, key string, command types.Command) (types.ForkDelivery, error) {
-	command.Action = types.ActionFork
+func (c *Client) Fork(ctx context.Context, id, key string, request types.ForkRequest) (types.ForkDelivery, error) {
 	return call[types.ForkDelivery](ctx, c, controlRequest{
 		Method: "POST",
 		Path:   "/v1/sandboxes/" + url.PathEscape(id) + "/fork",
 		Key:    key,
-		Body:   command,
+		Body:   request,
 	})
 }
 
@@ -287,13 +274,68 @@ func (c *Client) Get(ctx context.Context, id string) (types.Sandbox, error) {
 	})
 }
 
-func (c *Client) ForkCheckpoint(ctx context.Context, id, key string, command types.Command) (types.ForkDelivery, error) {
-	command.Action = types.ActionFork
+// CreateTemplate synchronously builds and publishes a tenant template from an
+// image digest, shape, and optional warmup command.
+func (c *Client) CreateTemplate(
+	ctx context.Context,
+	key string,
+	request types.CreateTemplateRequest,
+) (types.Template, error) {
+	return call[types.Template](ctx, c, controlRequest{
+		Method: "POST",
+		Path:   "/v1/templates",
+		Key:    key,
+		Body:   request,
+	})
+}
+
+func (c *Client) Templates(ctx context.Context) ([]types.Template, error) {
+	return call[[]types.Template](ctx, c, controlRequest{
+		Method: "GET",
+		Path:   "/v1/templates",
+	})
+}
+
+func (c *Client) GetTemplate(ctx context.Context, id string) (types.Template, error) {
+	return call[types.Template](ctx, c, controlRequest{
+		Method: "GET",
+		Path:   "/v1/templates/" + url.PathEscape(id),
+	})
+}
+
+func (c *Client) DeleteTemplate(ctx context.Context, id, key string) error {
+	_, err := call[struct{}](ctx, c, controlRequest{
+		Method: "DELETE",
+		Path:   "/v1/templates/" + url.PathEscape(id),
+		Key:    key,
+	})
+	return err
+}
+
+func (c *Client) ForkTemplate(
+	ctx context.Context,
+	id, key string,
+	request types.ForkRequest,
+) (types.ForkDelivery, error) {
 	return call[types.ForkDelivery](ctx, c, controlRequest{
 		Method: "POST",
-		Path:   "/v1/checkpoints/" + url.PathEscape(id) + "/fork",
+		Path:   "/v1/templates/" + url.PathEscape(id) + "/fork",
 		Key:    key,
-		Body:   command,
+		Body:   request,
+	})
+}
+
+func (c *Client) Checkpoints(ctx context.Context) ([]types.Checkpoint, error) {
+	return call[[]types.Checkpoint](ctx, c, controlRequest{
+		Method: "GET",
+		Path:   "/v1/checkpoints",
+	})
+}
+
+func (c *Client) GetCheckpoint(ctx context.Context, id string) (types.Checkpoint, error) {
+	return call[types.Checkpoint](ctx, c, controlRequest{
+		Method: "GET",
+		Path:   "/v1/checkpoints/" + url.PathEscape(id),
 	})
 }
 
@@ -306,14 +348,16 @@ func (c *Client) DeleteCheckpoint(ctx context.Context, id, key string) error {
 	return err
 }
 
-// Build synchronously builds and publishes a golden snapshot from an image digest and shape.
-func (c *Client) Build(ctx context.Context, key string, command types.Command) (types.Checkpoint, error) {
-	command.Action = types.ActionBuild
-	return call[types.Checkpoint](ctx, c, controlRequest{
+func (c *Client) ForkCheckpoint(
+	ctx context.Context,
+	id, key string,
+	request types.ForkRequest,
+) (types.ForkDelivery, error) {
+	return call[types.ForkDelivery](ctx, c, controlRequest{
 		Method: "POST",
-		Path:   "/v1/builds",
+		Path:   "/v1/checkpoints/" + url.PathEscape(id) + "/fork",
 		Key:    key,
-		Body:   command,
+		Body:   request,
 	})
 }
 
@@ -333,13 +377,6 @@ func (c *Client) CreateCredentials(ctx context.Context, credentials types.Creden
 		Method: "POST",
 		Path:   "/v1/credentials",
 		Body:   credentials,
-	})
-}
-
-func (c *Client) Checkpoints(ctx context.Context) ([]types.Checkpoint, error) {
-	return call[[]types.Checkpoint](ctx, c, controlRequest{
-		Method: "GET",
-		Path:   "/v1/checkpoints",
 	})
 }
 

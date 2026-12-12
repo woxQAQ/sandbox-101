@@ -271,12 +271,12 @@ func TestCrossTenantIsolationAcrossResources(t *testing.T) {
 		{"pause-foreign-sandbox", http.MethodPost, "/v1/sandboxes/" + sbB.Sandbox.ID + "/pause", `{}`},
 		{"checkpoint-foreign-sandbox", http.MethodPost, "/v1/sandboxes/" + sbB.Sandbox.ID + "/checkpoint", `{}`},
 		{"fork-foreign-sandbox", http.MethodPost, "/v1/sandboxes/" + sbB.Sandbox.ID + "/fork", `{"count":1}`},
-		{"configure-foreign-sandbox", http.MethodPost, "/v1/sandboxes/" + sbB.Sandbox.ID + "/configure", `{"ttl_seconds":60,"policy":{"mode":"none"}}`},
+		{"configure-foreign-sandbox", http.MethodPost, "/v1/sandboxes/" + sbB.Sandbox.ID + "/configure", `{"policy":{"mode":"none"}}`},
 		{"renew-foreign-sandbox", http.MethodPost, "/v1/sandboxes/" + sbB.Sandbox.ID + "/renew", `{"ttl_seconds":60}`},
 		{"release-foreign-sandbox", http.MethodDelete, "/v1/sandboxes/" + sbB.Sandbox.ID, ""},
 		{"fork-foreign-checkpoint", http.MethodPost, "/v1/checkpoints/" + cpB.ID + "/fork", `{"count":1}`},
 		{"delete-foreign-checkpoint", http.MethodDelete, "/v1/checkpoints/" + cpB.ID, ""},
-		{"claim-foreign-snapshot", http.MethodPost, "/v1/sandboxes", fmt.Sprintf(`{"snapshot_id":%q,"ttl_seconds":60,"policy":{"mode":"none"}}`, cpB.SnapshotID)},
+		{"claim-foreign-checkpoint", http.MethodPost, "/v1/sandboxes", fmt.Sprintf(`{"checkpoint_id":%q,"ttl_seconds":60,"policy":{"mode":"none"}}`, cpB.ID)},
 		{"bind-foreign-credential", http.MethodPost, "/v1/sandboxes", fmt.Sprintf(`{"image":%q,`+claimShapeJSON+`,"ttl_seconds":60,"credentials_version":%q}`, harness.DefaultImage, credB.Version)},
 		{"tenant-admin-put", http.MethodPost, "/v1/tenants", `{"id":"evil","token":"0123456789abcdef","max_sandboxes":1,"max_storage_mib":64}`},
 		{"tenant-node-status", http.MethodGet, "/v1/status", ""},
@@ -521,4 +521,85 @@ func TestAPIDecodeAllowEmptyChunkedAndInvalidBodies(t *testing.T) {
 	// 3) AllowEmpty: false strictly rejects chunked empty body and nil Body.
 	assertInvalid400("disallow-empty chunked empty", callRaw(http.MethodPost, "/v1/sandboxes", io.NopCloser(strings.NewReader("")), -1))
 	assertInvalid400("disallow-empty nil body", callRaw(http.MethodPost, "/v1/sandboxes", nil, 0))
+}
+
+func TestSnapshotResourcesSplitAndRemovedRollbackRoute(t *testing.T) {
+	t.Parallel()
+	cp := harness.OpenControlPlane(t, nil)
+	cp.ReopenWithWarmTargets(t, []sandbox.WarmTarget{
+		{Shape: harness.DefaultShape, Image: harness.DefaultImage, Target: 1},
+	})
+	if err := cp.App.Sandbox.MaintainWarmPool(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	var goldenID string
+	if err := cp.DB.QueryRowContext(t.Context(), `SELECT id FROM snapshots WHERE kind='golden' AND state='ready'`).Scan(&goldenID); err != nil {
+		t.Fatal(err)
+	}
+	cp.ReopenWithWarmTargets(t, nil)
+	router := cp.HTTPHandler()
+
+	templateBody := fmt.Sprintf(`{"image":%q,`+claimShapeJSON+`}`, harness.DefaultImage)
+	w := callAPI(router, apiRequest{token: harness.TenantToken, method: http.MethodPost, path: "/v1/templates", body: templateBody})
+	if w.Code != http.StatusCreated {
+		t.Fatalf("POST /v1/templates: %d %s", w.Code, w.Body.String())
+	}
+	var tpl types.Template
+	if err := json.Unmarshal(w.Body.Bytes(), &tpl); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(tpl.ID, "tpl-") {
+		t.Fatalf("template id = %q, want tpl-*", tpl.ID)
+	}
+
+	w = callAPI(router, apiRequest{
+		token:  harness.TenantToken,
+		method: http.MethodPost,
+		path:   "/v1/sandboxes",
+		body:   fmt.Sprintf(`{"image":%q,`+claimShapeJSON+`,"policy":{"mode":"none"}}`, harness.DefaultImage),
+	})
+	if w.Code != http.StatusCreated || strings.Contains(w.Body.String(), `"snapshot_id"`) {
+		t.Fatalf("POST /v1/sandboxes must not expose snapshot_id: %d %s", w.Code, w.Body.String())
+	}
+	var delivery types.SandboxDelivery
+	if err := json.Unmarshal(w.Body.Bytes(), &delivery); err != nil {
+		t.Fatal(err)
+	}
+	w = callAPI(router, apiRequest{token: harness.TenantToken, method: http.MethodPost, path: "/v1/sandboxes/" + delivery.Sandbox.ID + "/checkpoint", body: "{}"})
+	if w.Code != http.StatusCreated {
+		t.Fatalf("POST checkpoint: %d %s", w.Code, w.Body.String())
+	}
+	var ckpt types.Checkpoint
+	if err := json.Unmarshal(w.Body.Bytes(), &ckpt); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(ckpt.ID, "ckpt-") {
+		t.Fatalf("checkpoint id = %q, want ckpt-*", ckpt.ID)
+	}
+
+	denied := []struct {
+		name   string
+		method string
+		path   string
+		body   string
+	}{
+		{"removed-rollback", http.MethodPost, "/v1/sandboxes/" + delivery.Sandbox.ID + "/rollback", `{"checkpoint_id":"` + ckpt.ID + `"}`},
+		{"removed-builds", http.MethodPost, "/v1/builds", templateBody},
+		{"removed-snapshots", http.MethodGet, "/v1/snapshots", ""},
+		{"template-by-checkpoint-id", http.MethodGet, "/v1/templates/" + ckpt.ID, ""},
+		{"checkpoint-by-template-id", http.MethodGet, "/v1/checkpoints/" + tpl.ID, ""},
+		{"template-by-golden-id", http.MethodGet, "/v1/templates/" + goldenID, ""},
+		{"checkpoint-by-golden-id", http.MethodGet, "/v1/checkpoints/" + goldenID, ""},
+		{"claim-golden-as-template", http.MethodPost, "/v1/sandboxes", fmt.Sprintf(`{"template_id":%q,"policy":{"mode":"none"}}`, goldenID)},
+		{"claim-golden-as-checkpoint", http.MethodPost, "/v1/sandboxes", fmt.Sprintf(`{"checkpoint_id":%q,"policy":{"mode":"none"}}`, goldenID)},
+		{"fork-golden-as-template", http.MethodPost, "/v1/templates/" + goldenID + "/fork", `{"count":1}`},
+		{"fork-golden-as-checkpoint", http.MethodPost, "/v1/checkpoints/" + goldenID + "/fork", `{"count":1}`},
+		{"delete-golden-as-template", http.MethodDelete, "/v1/templates/" + goldenID, ""},
+	}
+	for _, tc := range denied {
+		w := callAPI(router, apiRequest{token: harness.TenantToken, method: tc.method, path: tc.path, body: tc.body})
+		if w.Code != http.StatusNotFound {
+			t.Fatalf("%s: %s %s = %d %s, want 404", tc.name, tc.method, tc.path, w.Code, w.Body.String())
+		}
+	}
 }

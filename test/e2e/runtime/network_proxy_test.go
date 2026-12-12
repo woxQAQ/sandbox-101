@@ -107,7 +107,7 @@ func runGuestProxyAndSecrets(t *testing.T, ctx context.Context, dep *rtharness.D
 		},
 	})
 
-	sb := tenant.Claim(t, ctx, "proxy-claim", types.Command{
+	sb := tenant.Claim(t, ctx, "proxy-claim", types.ClaimSandboxRequest{
 		TTLSeconds:         600,
 		CredentialsVersion: cred.Version,
 		Policy: types.Policy{
@@ -196,10 +196,7 @@ func runGuestProxyAndSecrets(t *testing.T, ctx context.Context, dep *rtharness.D
 	}
 
 	// Exercise & Verify 4: Live Configure switching proxy -> none revokes the egress portal.
-	if _, err := tenant.Client.Configure(ctx, sb.ID(), "proxy-to-none", types.Command{
-		Action:     types.ActionConfigure,
-		SandboxID:  sb.ID(),
-		TTLSeconds: 600,
+	if _, err := tenant.Client.Configure(ctx, sb.ID(), "proxy-to-none", types.ConfigureSandboxRequest{
 		Policy: types.Policy{
 			Mode: types.PolicyModeNone,
 		},

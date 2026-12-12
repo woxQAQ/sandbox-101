@@ -55,24 +55,14 @@ type capturePlan struct {
 
 func (s *Service) newCapturePlan(params captureParams) capturePlan {
 	vm := params.VM
-	kind := params.Kind
-	if kind == "" {
-		switch {
-		case params.PoolKey != "":
-			kind = snapshot.KindGolden
-		case params.SourceSandboxID != "":
-			kind = snapshot.KindCheckpoint
-		default:
-			kind = snapshot.KindSnapshot
-		}
-	}
-	snapID := snapshot.NewID(kind)
+	snapID := snapshot.NewID(params.Kind)
 	opID := newID("op-")
 	storageMiB := snapshotStorageMiB(vm.Shape)
 	now := time.Now().UTC()
 	publishedInt := int64(0)
 	expiresAt := ""
-	if params.Published {
+	// Goldens are private system infrastructure: never published, never expiring.
+	if params.Published && params.Kind != snapshot.KindGolden {
 		publishedInt = 1
 		expiresAt = snapshotExpiresAt(now, params.TTLSeconds)
 	}
@@ -97,7 +87,37 @@ func (s *Service) newCapturePlan(params captureParams) capturePlan {
 // The returned snapshot stays pinned in s.snapshots until the caller invokes
 // result.ReleasePin, preventing background GC from collecting an unpublished
 // snapshot before Pause or Fork finishes adopting it.
+// validateCaptureParams enforces the kind-specific ownership contract of a
+// snapshots row. Capture is the only insert path, so the check lives here
+// rather than in the schema.
+func validateCaptureParams(params captureParams) error {
+	if !params.Kind.Valid() {
+		return errs.InvalidInput("sandbox.capture", "capture requires a golden, template, or checkpoint kind")
+	}
+	switch params.Kind {
+	case snapshot.KindGolden:
+		if params.TenantID != "" || params.SourceSandboxID != "" || params.PoolKey == "" {
+			return errs.InvalidInput("sandbox.capture", "golden capture requires a pool key and no tenant or source sandbox")
+		}
+		if params.Published || params.TTLSeconds != 0 {
+			return errs.InvalidInput("sandbox.capture", "golden capture is never published and never expires")
+		}
+	case snapshot.KindTemplate:
+		if params.TenantID == "" || params.SourceSandboxID != "" || params.PoolKey != "" {
+			return errs.InvalidInput("sandbox.capture", "template capture requires a tenant and no source sandbox or pool key")
+		}
+	case snapshot.KindCheckpoint:
+		if params.TenantID == "" || params.SourceSandboxID == "" || params.PoolKey != "" {
+			return errs.InvalidInput("sandbox.capture", "checkpoint capture requires a tenant and a source sandbox")
+		}
+	}
+	return nil
+}
+
 func (s *Service) captureVM(ctx context.Context, params captureParams) (result captureResult, err error) {
+	if err := validateCaptureParams(params); err != nil {
+		return captureResult{}, err
+	}
 	plan := s.newCapturePlan(params)
 	releasePin := s.snapshots.Pin(plan.snapID)
 	transferPin := false
@@ -196,6 +216,15 @@ func (s *Service) finalizeCapturePublication(
 	return manifest, nil
 }
 
+// captureKindName resolves the durable snapshots.kind label of a capture plan.
+func captureKindName(plan capturePlan) string {
+	kind := plan.params.Kind
+	if kind == "" {
+		kind = snapshot.KindTemplate
+	}
+	return snapshot.KindName(kind)
+}
+
 func (s *Service) reserveCaptureSnapshot(ctx context.Context, plan capturePlan) error {
 	params := plan.params
 	return store.WithWriteTxIf(ctx, s.database, s.admissionGate.Check, func(tx *sql.Tx) error {
@@ -213,6 +242,7 @@ func (s *Service) reserveCaptureSnapshot(ctx context.Context, plan capturePlan) 
 		}
 		if err := store.RequireOne(dbgen.New(tx).InsertSnapshot(ctx, dbgen.InsertSnapshotParams{
 			ID:              plan.snapID,
+			Kind:            captureKindName(plan),
 			TenantID:        params.TenantID,
 			SourceSandboxID: params.SourceSandboxID,
 			PoolKey:         params.PoolKey,
@@ -326,6 +356,7 @@ func (s *Service) sealCapturePublication(
 	manifest := SnapshotManifest{
 		Format:        1,
 		ID:            plan.snapID,
+		Kind:          captureKindName(plan),
 		TenantID:      plan.params.TenantID,
 		Image:         vm.ImageDigest,
 		Shape:         vm.Shape,

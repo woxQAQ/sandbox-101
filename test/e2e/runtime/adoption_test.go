@@ -15,8 +15,8 @@ func runLiveDaemonAdoption(t *testing.T, ctx context.Context, dep *rtharness.Dep
 	// Setup: isolated tenant with one golden build + claimed sandbox + live shell state.
 	tenant := dep.NewTenant(t, ctx, "adoption", 2, 4096)
 	cp := tenant.Build(t, ctx, "adoption-build", "")
-	sb := tenant.Claim(t, ctx, "adoption-claim", types.Command{
-		SnapshotID: cp.SnapshotID,
+	sb := tenant.Claim(t, ctx, "adoption-claim", types.ClaimSandboxRequest{
+		TemplateID: cp.ID,
 		TTLSeconds: 900,
 		Policy: types.Policy{
 			Mode: types.PolicyModeNone,

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/woxQAQ/silo/internal/application"
 	"github.com/woxQAQ/silo/internal/auth"
@@ -24,7 +25,7 @@ func TestBuildGoldenAndWarmPoolSupplyTiers(t *testing.T) {
 	cp := harness.OpenControlPlane(t, nil)
 	ctx := context.Background()
 
-	built, err := cp.App.Sandbox.Build(ctx, cp.Tenant, "build-1", types.Command{
+	built, err := cp.App.Sandbox.CreateTemplate(ctx, cp.Tenant, "build-1", types.CreateTemplateRequest{
 		Image:  harness.DefaultImage,
 		Shape:  harness.DefaultShape,
 		Warmup: "echo warmup-ready",
@@ -37,22 +38,22 @@ func TestBuildGoldenAndWarmPoolSupplyTiers(t *testing.T) {
 	}
 
 	// Without warm targets, claiming from snapshot uses golden clone path.
-	golden, err := cp.App.Sandbox.Claim(ctx, cp.Tenant, "", types.Command{
-		SnapshotID: built.SnapshotID,
+	golden, err := cp.App.Sandbox.Claim(ctx, cp.Tenant, "", types.ClaimSandboxRequest{
+		TemplateID: built.ID,
 		TTLSeconds: 60,
 		Policy: types.Policy{
 			Mode: types.PolicyModeNone,
 		},
 	})
-	if err != nil || golden.Sandbox.ProvisionSource != "golden" {
-		t.Fatalf("golden claim = %+v, %v", golden, err)
+	if err != nil || golden.Sandbox.ProvisionSource != types.ProvisionClone {
+		t.Fatalf("clone claim = %+v, %v", golden, err)
 	}
 
 	// Reopen with WarmTargets=2 and reconcile warm pool -> 2 warm VMs launch.
 	cp.ReopenWithWarmTargets(t, []sandbox.WarmTarget{
 		{
 			Shape:      harness.DefaultShape,
-			SnapshotID: built.SnapshotID,
+			TemplateID: built.ID,
 			Target:     2,
 		},
 	})
@@ -64,7 +65,7 @@ func TestBuildGoldenAndWarmPoolSupplyTiers(t *testing.T) {
 		t.Fatalf("MaintainWarmPool launched %d VMs, want 2", got)
 	}
 	var warmTenantCount int
-	if err := cp.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM vms WHERE purpose='warm' AND tenant_id='' AND backing_snapshot_id=?`, built.SnapshotID).Scan(&warmTenantCount); err != nil {
+	if err := cp.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM vms WHERE purpose='warm' AND tenant_id='' AND backing_snapshot_id=?`, built.ID).Scan(&warmTenantCount); err != nil {
 		t.Fatal(err)
 	}
 	if warmTenantCount != 2 {
@@ -73,8 +74,8 @@ func TestBuildGoldenAndWarmPoolSupplyTiers(t *testing.T) {
 
 	// Claiming from snapshot now reuses a warm VM without launching a new one.
 	launchesBeforeClaim := cp.Backend.Count("launch")
-	warm, err := cp.App.Sandbox.Claim(ctx, cp.Tenant, "", types.Command{
-		SnapshotID: built.SnapshotID,
+	warm, err := cp.App.Sandbox.Claim(ctx, cp.Tenant, "", types.ClaimSandboxRequest{
+		TemplateID: built.ID,
 		TTLSeconds: 60,
 		Policy: types.Policy{
 			Mode: types.PolicyModeNone,
@@ -103,7 +104,7 @@ func TestBuildGoldenAndWarmPoolSupplyTiers(t *testing.T) {
 	cp.ReopenWithWarmTargets(t, []sandbox.WarmTarget{
 		{
 			Shape:      otherShape,
-			SnapshotID: built.SnapshotID,
+			TemplateID: built.ID,
 			Target:     1,
 		},
 	})
@@ -131,7 +132,7 @@ func TestMaintainWarmPoolDoesNotRetireConcurrentlyClaimedVM(t *testing.T) {
 	cp := harness.OpenControlPlane(t, nil)
 	ctx := context.Background()
 
-	built, err := cp.App.Sandbox.Build(ctx, cp.Tenant, "build-warm-race", types.Command{
+	built, err := cp.App.Sandbox.CreateTemplate(ctx, cp.Tenant, "build-warm-race", types.CreateTemplateRequest{
 		Image: harness.DefaultImage,
 		Shape: harness.DefaultShape,
 	})
@@ -141,7 +142,7 @@ func TestMaintainWarmPoolDoesNotRetireConcurrentlyClaimedVM(t *testing.T) {
 	cp.ReopenWithWarmTargets(t, []sandbox.WarmTarget{
 		{
 			Shape:      harness.DefaultShape,
-			SnapshotID: built.SnapshotID,
+			TemplateID: built.ID,
 			Target:     2,
 		},
 	})
@@ -158,8 +159,8 @@ func TestMaintainWarmPoolDoesNotRetireConcurrentlyClaimedVM(t *testing.T) {
 	cp.Backend.Before = func(op string, _ hosttypes.Resource) error {
 		if op == "stop" && !claimed {
 			claimed = true
-			delivery, err := cp.App.Sandbox.Claim(ctx, cp.Tenant, "warm-race-claim", types.Command{
-				SnapshotID: built.SnapshotID,
+			delivery, err := cp.App.Sandbox.Claim(ctx, cp.Tenant, "warm-race-claim", types.ClaimSandboxRequest{
+				TemplateID: built.ID,
 				TTLSeconds: 60,
 				Policy: types.Policy{
 					Mode: types.PolicyModeNone,
@@ -236,7 +237,7 @@ func TestConcurrentBuildEnforcesStorageQuota(t *testing.T) {
 		wg.Add(1)
 		go func(idx int) {
 			defer wg.Done()
-			_, err := cp.App.Sandbox.Build(ctx, principal, "concurrent-build-"+string(rune('a'+idx)), types.Command{
+			_, err := cp.App.Sandbox.CreateTemplate(ctx, principal, "concurrent-build-"+string(rune('a'+idx)), types.CreateTemplateRequest{
 				Image: harness.DefaultImage,
 				Shape: harness.DefaultShape,
 			})
@@ -267,9 +268,9 @@ func TestConfigureFenceAndDirectNetworkPolicy(t *testing.T) {
 	cp := harness.OpenControlPlane(t, nil)
 	ctx := context.Background()
 
-	delivery, err := cp.App.Sandbox.Claim(ctx, cp.Tenant, "", types.Command{
+	delivery, err := cp.App.Sandbox.Claim(ctx, cp.Tenant, "", types.ClaimSandboxRequest{
 		Image:      harness.DefaultImage,
-		Shape:      harness.DefaultShape,
+		Shape:      harness.ShapePtr(harness.DefaultShape),
 		TTLSeconds: 60,
 		Policy: types.Policy{
 			Mode:           types.PolicyModeDirect,
@@ -298,8 +299,7 @@ func TestConfigureFenceAndDirectNetworkPolicy(t *testing.T) {
 		}
 		return nil
 	}
-	if _, err := cp.App.Sandbox.Configure(ctx, cp.Tenant, "", types.Command{
-		SandboxID: sb.ID,
+	if _, err := cp.App.Sandbox.Configure(ctx, cp.Tenant, "", sb.ID, types.ConfigureSandboxRequest{
 		Policy: types.Policy{
 			Mode: types.PolicyModeNone,
 		},
@@ -316,8 +316,7 @@ func TestConfigureFenceAndDirectNetworkPolicy(t *testing.T) {
 
 	// Repair with a succeeding Configure -> clears fence, disables NIC, revokes direct policy.
 	cp.Guest.Before = nil
-	repaired, err := cp.App.Sandbox.Configure(ctx, cp.Tenant, "", types.Command{
-		SandboxID: sb.ID,
+	repaired, err := cp.App.Sandbox.Configure(ctx, cp.Tenant, "", sb.ID, types.ConfigureSandboxRequest{
 		Env: map[string]string{
 			"REPAIRED": "yes",
 		},
@@ -365,9 +364,9 @@ func TestHostOnlySecretsNeverEnterSQLiteOrOfflineBackup(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	delivery, err := cp.App.Sandbox.Claim(ctx, cp.Tenant, "", types.Command{
+	delivery, err := cp.App.Sandbox.Claim(ctx, cp.Tenant, "", types.ClaimSandboxRequest{
 		Image:              harness.DefaultImage,
-		Shape:              harness.DefaultShape,
+		Shape:              harness.ShapePtr(harness.DefaultShape),
 		TTLSeconds:         60,
 		CredentialsVersion: credVer.Version,
 		Policy: types.Policy{
@@ -436,9 +435,9 @@ func TestHostCapacityLimitsRejectOverAllocation(t *testing.T) {
 	ctx := context.Background()
 
 	first := claimNoneSandbox(t, cp, cp.Tenant, "")
-	if _, err := cp.App.Sandbox.Claim(ctx, cp.Tenant, "", types.Command{
+	if _, err := cp.App.Sandbox.Claim(ctx, cp.Tenant, "", types.ClaimSandboxRequest{
 		Image: harness.DefaultImage,
-		Shape: harness.DefaultShape,
+		Shape: harness.ShapePtr(harness.DefaultShape),
 		Policy: types.Policy{
 			Mode: types.PolicyModeNone,
 		},
@@ -446,9 +445,7 @@ func TestHostCapacityLimitsRejectOverAllocation(t *testing.T) {
 		t.Fatalf("over-capacity claim returned %v, want sandbox.ErrCapacityExhausted", err)
 	}
 
-	if _, err := cp.App.Sandbox.Release(ctx, cp.Tenant, "", types.Command{
-		SandboxID: first.ID,
-	}); err != nil {
+	if _, err := cp.App.Sandbox.Release(ctx, cp.Tenant, "", first.ID, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
 	claimNoneSandbox(t, cp, cp.Tenant, "")

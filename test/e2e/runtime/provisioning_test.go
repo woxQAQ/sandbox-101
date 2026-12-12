@@ -17,11 +17,11 @@ func runProvisioningTiers(t *testing.T, ctx context.Context, dep *rtharness.Depl
 	// Setup: isolated tenant with golden template built via warmup + prepare_template.
 	tenant := dep.NewTenant(t, ctx, "provisioning", 3, 4096)
 	cp := tenant.Build(t, ctx, "tier-build", "printf prepared > /workspace/template-warmup; sync")
-	snapshotID := cp.SnapshotID
+	templateID := cp.ID
 
-	// Exercise & Verify 1: Golden clone claim preserves template warmup data and activation env.
-	golden := tenant.Claim(t, ctx, "tier-golden", types.Command{
-		SnapshotID: snapshotID,
+	// Exercise & Verify 1: Template clone claim preserves template warmup data and activation env.
+	golden := tenant.Claim(t, ctx, "tier-golden", types.ClaimSandboxRequest{
+		TemplateID: templateID,
 		TTLSeconds: 600,
 		Policy: types.Policy{
 			Mode: types.PolicyModeNone,
@@ -30,8 +30,8 @@ func runProvisioningTiers(t *testing.T, ctx context.Context, dep *rtharness.Depl
 			"PROVISIONING_TIER": "golden",
 		},
 	})
-	if golden.Sandbox.ProvisionSource != "golden" {
-		t.Fatalf("expected golden clone claim, got %q", golden.Sandbox.ProvisionSource)
+	if golden.Sandbox.ProvisionSource != types.ProvisionClone {
+		t.Fatalf("expected template clone claim, got %q", golden.Sandbox.ProvisionSource)
 	}
 	if got := golden.MustExec(t, ctx, `cat /workspace/template-warmup; printf ':%s' "$PROVISIONING_TIER"`); got != "prepared:golden" {
 		t.Fatalf("golden clone lost warmup or env: %q", got)
@@ -45,17 +45,17 @@ func runProvisioningTiers(t *testing.T, ctx context.Context, dep *rtharness.Depl
 		// Drop the warm target after this scenario finishes so no unclaimed warm VM lingers.
 		dep.KillAndRestart(t, context.Background())
 	})
-	warmSpec := fmt.Sprintf("%dx%dx%d/%s=1", cp.Shape.VCPUs, cp.Shape.MemoryMiB, cp.Shape.DiskMiB, snapshotID)
+	warmSpec := fmt.Sprintf("%dx%dx%d/%s=1", cp.Shape.VCPUs, cp.Shape.MemoryMiB, cp.Shape.DiskMiB, templateID)
 	dep.KillAndRestart(t, ctx, "--warm-target="+warmSpec)
 
-	warmID := dep.Inventory.WaitWarmVM(t, ctx, cp.Shape, snapshotID, 2*time.Minute)
+	warmID := dep.Inventory.WaitWarmVM(t, ctx, cp.Shape, templateID, 2*time.Minute)
 	before := dep.Inventory.AssertVerified(t, ctx, warmID)
 	if before.NetworkActual || before.NetworkEnabled {
 		t.Fatalf("unclaimed warm VM must have network disabled: %+v", before)
 	}
 
-	warm := tenant.Claim(t, ctx, "tier-warm", types.Command{
-		SnapshotID: snapshotID,
+	warm := tenant.Claim(t, ctx, "tier-warm", types.ClaimSandboxRequest{
+		TemplateID: templateID,
 		TTLSeconds: 600,
 		Policy: types.Policy{
 			Mode: types.PolicyModeNone,
@@ -78,8 +78,8 @@ func runProvisioningTiers(t *testing.T, ctx context.Context, dep *rtharness.Depl
 
 	dep.Inventory.RecordProof(t, dep.Artifacts, "warm", after)
 	proof, err := json.MarshalIndent(map[string]any{
-		"snapshot_id":     snapshotID,
-		"golden_source":   golden.Sandbox.ProvisionSource,
+		"template_id":     templateID,
+		"template_source": golden.Sandbox.ProvisionSource,
 		"warm_source":     warm.Sandbox.ProvisionSource,
 		"warm_vm_id":      warmID,
 		"warm_pid":        after.PID,

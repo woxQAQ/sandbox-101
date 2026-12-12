@@ -26,9 +26,9 @@ func TestSiloDrainPreservesReplayAndRunningAdmission(t *testing.T) {
 	t.Parallel()
 	cp := harness.OpenControlPlane(t, nil)
 	ctx := context.Background()
-	cmd := types.Command{
+	cmd := types.ClaimSandboxRequest{
 		Image:      harness.DefaultImage,
-		Shape:      harness.DefaultShape,
+		Shape:      harness.ShapePtr(harness.DefaultShape),
 		TTLSeconds: 60,
 		Policy: types.Policy{
 			Mode: types.PolicyModeNone,

@@ -16,60 +16,71 @@ import (
 	"github.com/woxQAQ/silo/types"
 )
 
-// Build synchronously boots a temporary build VM from a published OCI image,
-// optionally runs a warmup command, quiesces the guest via PrepareTemplate,
-// captures and publishes a golden snapshot, and tears down the build VM.
-func (s *Service) Build(ctx context.Context, principal auth.Principal, key string, cmd types.Command) (types.Checkpoint, error) {
+// CreateTemplate synchronously boots a temporary build VM from a published OCI
+// image, optionally runs a warmup command, quiesces the guest via
+// PrepareTemplate, captures and publishes a tenant template, and tears down the
+// build VM.
+func (s *Service) CreateTemplate(
+	ctx context.Context,
+	principal auth.Principal,
+	key string,
+	req types.CreateTemplateRequest,
+) (types.Template, error) {
 	if principal.SandboxID != "" || principal.TenantID == "" {
-		return types.Checkpoint{}, errs.Fail(auth.ErrForbidden, "sandbox.build")
+		return types.Template{}, errs.Fail(auth.ErrForbidden, "sandbox.create_template")
 	}
 	end, err := s.beginMutation()
 	if err != nil {
-		return types.Checkpoint{}, err
+		return types.Template{}, err
 	}
 	defer end()
 
-	if err := s.validateBuildCommand(ctx, cmd); err != nil {
-		return types.Checkpoint{}, err
+	if err := s.validateCreateTemplate(ctx, req); err != nil {
+		return types.Template{}, err
 	}
 
 	return runIdempotent(ctx, s, idemSpec{
 		ScopeID:        principal.TenantID,
 		Key:            key,
-		Action:         types.ActionBuild,
+		Action:         idemActionTemplateCreate,
 		RejectDraining: true,
-		Request:        cmd,
-	}, func(guard *idemGuard) (types.Checkpoint, error) {
-		return s.executeBuild(ctx, principal.TenantID, cmd, guard)
+		Request:        req,
+	}, func(guard *idemGuard) (types.Template, error) {
+		return s.executeCreateTemplate(ctx, principal.TenantID, req, guard)
 	})
 }
 
-func (s *Service) validateBuildCommand(ctx context.Context, cmd types.Command) error {
-	if cmd.Image == "" {
-		return errs.InvalidInput("sandbox.build", "build requires image")
+func (s *Service) validateCreateTemplate(ctx context.Context, req types.CreateTemplateRequest) error {
+	if req.Image == "" {
+		return errs.InvalidInput("sandbox.create_template", "template requires image")
 	}
-	if err := validateShape(cmd.Shape); err != nil {
+	if err := validateShape(req.Shape); err != nil {
 		return err
 	}
-	if err := validateSnapshotTTL(cmd.TTLSeconds); err != nil {
+	if err := validateSnapshotTTL(req.TTLSeconds); err != nil {
 		return err
 	}
 	if s.guest == nil {
-		return errs.Fail(ErrIncompatible, "sandbox.build.guest_unavailable")
+		return errs.Fail(ErrIncompatible, "sandbox.create_template.guest_unavailable")
 	}
-	if _, err := image.LoadVerifiedManifest(ctx, s.database, s.dataDir, cmd.Image); err != nil {
+	if _, err := image.LoadVerifiedManifest(ctx, s.database, s.dataDir, req.Image); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return errs.Mark(err, ErrNotFound, "sandbox.build.load_image", slog.String("image", cmd.Image))
+			return errs.Mark(err, ErrNotFound, "sandbox.create_template.load_image", slog.String("image", req.Image))
 		}
-		return errs.Mark(err, ErrIncompatible, "sandbox.build.load_image", slog.String("image", cmd.Image))
+		return errs.Mark(err, ErrIncompatible, "sandbox.create_template.load_image", slog.String("image", req.Image))
 	}
 	return nil
 }
 
-func (s *Service) executeBuild(ctx context.Context, tenantID string, cmd types.Command, guard *idemGuard) (types.Checkpoint, error) {
-	vm, err := s.allocateBuildVM(ctx, tenantID, cmd, guard)
+func (s *Service) executeCreateTemplate(
+	ctx context.Context,
+	tenantID string,
+	req types.CreateTemplateRequest,
+	guard *idemGuard,
+) (types.Template, error) {
+	vm, err := s.allocateBuildVM(ctx, tenantID, req, guard)
 	if err != nil {
-		return types.Checkpoint{}, err
+		return types.Template{}, err
 	}
 	defer func() {
 		bg := context.Background()
@@ -78,34 +89,39 @@ func (s *Service) executeBuild(ctx context.Context, tenantID string, cmd types.C
 		}
 	}()
 
-	if err := s.prepareBuildTemplate(ctx, vm, cmd.Warmup); err != nil {
-		return types.Checkpoint{}, err
+	if err := s.prepareBuildTemplate(ctx, vm, req.Warmup); err != nil {
+		return types.Template{}, err
 	}
 
 	captured, err := s.captureVM(ctx, captureParams{
 		VM:              vm,
 		TenantID:        tenantID,
 		SourceSandboxID: "",
-		Kind:            snapshot.KindSnapshot,
+		Kind:            snapshot.KindTemplate,
 		Published:       true,
-		TTLSeconds:      cmd.TTLSeconds,
+		TTLSeconds:      req.TTLSeconds,
 		CheckQuota:      true,
 		ResumeAfter:     false,
 	})
 	if err != nil {
-		return types.Checkpoint{}, err
+		return types.Template{}, err
 	}
 	defer captured.ReleasePin()
-	return projectCheckpoint(captured.Snapshot, captured.Manifest), nil
+	return projectTemplate(captured.Snapshot, captured.Manifest), nil
 }
 
-func (s *Service) allocateBuildVM(ctx context.Context, tenantID string, cmd types.Command, guard *idemGuard) (VMRecord, error) {
+func (s *Service) allocateBuildVM(
+	ctx context.Context,
+	tenantID string,
+	req types.CreateTemplateRequest,
+	guard *idemGuard,
+) (VMRecord, error) {
 	var vm VMRecord
 	err := store.WithWriteTxIf(ctx, s.database, s.admissionGate.Check, func(tx *sql.Tx) error {
-		// Reserve slot + disk for the build VM plus final snapshot storage.
+		// Reserve slot + disk for the build VM plus final template storage.
 		if err := tenant.CheckBudget(ctx, tx, tenantID, tenant.Usage{
 			Slots:      1,
-			StorageMiB: cmd.Shape.DiskMiB + snapshotStorageMiB(cmd.Shape),
+			StorageMiB: req.Shape.DiskMiB + snapshotStorageMiB(req.Shape),
 		}); err != nil {
 			return err
 		}
@@ -113,9 +129,9 @@ func (s *Service) allocateBuildVM(ctx context.Context, tenantID string, cmd type
 		vm, allocErr = s.allocateVMInTx(ctx, tx, vmAllocParams{
 			TenantID:    tenantID,
 			Purpose:     "build",
-			ImageDigest: cmd.Image,
-			Shape:       cmd.Shape,
-			HostBytes:   runtimeHostBytes(cmd.Shape),
+			ImageDigest: req.Image,
+			Shape:       req.Shape,
+			HostBytes:   runtimeHostBytes(req.Shape),
 		})
 		if allocErr != nil {
 			return allocErr

@@ -12,8 +12,7 @@ CREATE TABLE images (
 	manifest BLOB,
 	work_dir TEXT NOT NULL DEFAULT '',
 	host_bytes INTEGER NOT NULL DEFAULT 0 CHECK(typeof(host_bytes)='integer' AND host_bytes>=0),
-	created_at TEXT NOT NULL CHECK(created_at<>''),
-	CHECK((state='ready') = (manifest IS NOT NULL))
+	created_at TEXT NOT NULL CHECK(created_at<>'')
 );
 
 CREATE TABLE image_caches (
@@ -26,6 +25,7 @@ CREATE TABLE image_caches (
 
 CREATE TABLE snapshots (
 	id TEXT PRIMARY KEY NOT NULL CHECK(id<>''),
+	kind TEXT NOT NULL CHECK(kind IN ('golden','template','checkpoint')),
 	tenant_id TEXT NOT NULL DEFAULT '',
 	source_sandbox_id TEXT NOT NULL DEFAULT '',
 	pool_key TEXT NOT NULL DEFAULT '',
@@ -36,13 +36,12 @@ CREATE TABLE snapshots (
 	storage_mib INTEGER NOT NULL DEFAULT 0 CHECK(typeof(storage_mib)='integer' AND storage_mib>=0),
 	host_bytes INTEGER NOT NULL DEFAULT 0 CHECK(typeof(host_bytes)='integer' AND host_bytes>=0),
 	expires_at TEXT NOT NULL DEFAULT '',
-	created_at TEXT NOT NULL CHECK(created_at<>''),
-	CHECK(state<>'ready' OR manifest_sha256<>'')
+	created_at TEXT NOT NULL CHECK(created_at<>'')
 );
-CREATE INDEX snapshots_by_tenant ON snapshots(tenant_id);
+CREATE INDEX snapshots_by_tenant_kind ON snapshots(tenant_id, kind) WHERE tenant_id<>'';
 CREATE UNIQUE INDEX snapshots_by_pool_key
 ON snapshots(pool_key)
-WHERE pool_key<>'' AND state IN ('capturing','ready');
+WHERE kind='golden' AND state IN ('capturing','ready');
 
 CREATE TABLE vms (
 	id TEXT PRIMARY KEY NOT NULL CHECK(id<>''),
@@ -64,12 +63,7 @@ CREATE TABLE vms (
 	network_mode TEXT NOT NULL DEFAULT 'none' CHECK(network_mode IN ('none','proxy','direct')),
 	network_policy BLOB,
 	quarantine_reason TEXT NOT NULL DEFAULT '',
-	created_at TEXT NOT NULL CHECK(created_at<>''),
-	CHECK(
-		(purpose='warm' AND tenant_id='' AND sandbox_id='' AND backing_snapshot_id<>'') OR
-		(purpose='build' AND sandbox_id='') OR
-		(purpose='sandbox' AND tenant_id<>'')
-	)
+	created_at TEXT NOT NULL CHECK(created_at<>'')
 );
 CREATE INDEX vms_by_sandbox ON vms(sandbox_id) WHERE sandbox_id<>'';
 CREATE INDEX vms_by_pool ON vms(vcpus, memory_mib, disk_mib, backing_snapshot_id) WHERE purpose='warm';
@@ -85,7 +79,7 @@ CREATE TABLE sandboxes (
 	vcpus INTEGER NOT NULL CHECK(vcpus>=1),
 	memory_mib INTEGER NOT NULL CHECK(memory_mib>=1),
 	disk_mib INTEGER NOT NULL CHECK(disk_mib>=1),
-	provision_source TEXT NOT NULL CHECK(provision_source IN ('cold','golden','warm','fork')),
+	provision_source TEXT NOT NULL CHECK(provision_source IN ('cold','clone','warm','fork')),
 	creation_epoch TEXT NOT NULL CHECK(creation_epoch<>''),
 	token_digest TEXT NOT NULL DEFAULT '',
 	settings BLOB NOT NULL,

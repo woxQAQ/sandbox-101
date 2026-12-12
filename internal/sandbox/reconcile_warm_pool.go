@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/woxQAQ/silo/internal/errs"
@@ -19,7 +20,7 @@ import (
 type warmTargetKey struct {
 	Shape      types.Shape
 	Image      string
-	SnapshotID string
+	TemplateID string
 }
 
 type warmPoolKey struct {
@@ -28,11 +29,19 @@ type warmPoolKey struct {
 }
 
 // ValidateWarmTargets validates configured warm-pool targets before startup.
+// Only images and tenant templates may seed a warm pool; goldens and
+// checkpoints are rejected so operators cannot pin state-specific copies.
 func ValidateWarmTargets(targets []WarmTarget, maxWarm int) error {
 	seen := map[warmTargetKey]bool{}
 	for _, t := range targets {
-		if (t.Image == "") == (t.SnapshotID == "") {
-			return errors.New("warm target requires exactly one of image or snapshot")
+		if (t.Image == "") == (t.TemplateID == "") {
+			return errors.New("warm target requires exactly one of image or template")
+		}
+		if t.Image != "" && !strings.HasPrefix(t.Image, "sha256:") {
+			return fmt.Errorf("warm target image %q must be an OCI digest", t.Image)
+		}
+		if t.TemplateID != "" && !snapshot.IsTemplateID(t.TemplateID) {
+			return fmt.Errorf("warm target template %q must be a tpl-* id", t.TemplateID)
 		}
 		if err := validateShape(t.Shape); err != nil {
 			return fmt.Errorf("warm target shape %dx%dx%d invalid: %w", t.Shape.VCPUs, t.Shape.MemoryMiB, t.Shape.DiskMiB, err)
@@ -43,11 +52,11 @@ func ValidateWarmTargets(targets []WarmTarget, maxWarm int) error {
 		key := warmTargetKey{
 			Shape:      t.Shape,
 			Image:      t.Image,
-			SnapshotID: t.SnapshotID,
+			TemplateID: t.TemplateID,
 		}
 		if seen[key] {
-			return fmt.Errorf("duplicate warm target for shape %dx%dx%d image %q snapshot %q",
-				t.Shape.VCPUs, t.Shape.MemoryMiB, t.Shape.DiskMiB, t.Image, t.SnapshotID)
+			return fmt.Errorf("duplicate warm target for shape %dx%dx%d image %q template %q",
+				t.Shape.VCPUs, t.Shape.MemoryMiB, t.Shape.DiskMiB, t.Image, t.TemplateID)
 		}
 		seen[key] = true
 	}
@@ -63,9 +72,10 @@ type warmReconcileContext struct {
 }
 
 // MaintainWarmPool reconciles active warm VMs against configured WarmTargets:
-// excess or obsolete warm VMs are retired first, any (image, shape) target
-// missing its public golden snapshot builds one once, and missing warm VMs are
-// cloned from the golden snapshot with network disabled and zero tenant credentials.
+// excess or obsolete warm VMs and goldens no target covers any more are retired
+// first, any (image, shape) target missing its golden builds one once, and
+// missing warm VMs are cloned from the golden or template with network disabled
+// and zero tenant credentials.
 func (s *Service) MaintainWarmPool(ctx context.Context) error {
 	if s.admissionGate.Draining() {
 		return nil
@@ -98,7 +108,7 @@ func (s *Service) MaintainWarmPool(ctx context.Context) error {
 			slog.Warn("silo deferred excess warm VM cleanup", "vm", vm.ID, errs.LogAttr(err))
 		}
 	}
-	return errors.Join(result, s.refillConfiguredWarmTargets(ctx, rc))
+	return errors.Join(result, s.retireUnwantedGoldens(ctx), s.refillConfiguredWarmTargets(ctx, rc))
 }
 
 func (s *Service) resolveDesiredWarmTargets(ctx context.Context, rc *warmReconcileContext) error {
@@ -108,9 +118,9 @@ func (s *Service) resolveDesiredWarmTargets(ctx context.Context, rc *warmReconci
 		if t.Target <= 0 {
 			continue
 		}
-		snapID := t.SnapshotID
+		snapID := t.TemplateID
 		if t.Image != "" {
-			snap, err := rc.q.GetPoolGoldenSnapshot(ctx, snapshot.PoolKey(t.Image, t.Shape))
+			snap, err := rc.q.GetReadyPoolGolden(ctx, snapshot.PoolKey(t.Image, t.Shape))
 			if err != nil && !errors.Is(err, sql.ErrNoRows) {
 				return err
 			}
@@ -151,7 +161,7 @@ func (s *Service) classifyWarmVMs(ctx context.Context, rc *warmReconcileContext,
 			continue
 		}
 		snap, snapErr := rc.q.GetSnapshot(ctx, row.BackingSnapshotID)
-		if snapErr != nil || !isActiveWarmTemplateSnapshot(snap, rc.now) || !s.snapshotMatchesShape(snap, key.Shape) || len(rc.byTarget[key]) >= want {
+		if snapErr != nil || !warmSnapshotUsable(snap, rc.now) || !s.snapshotMatchesShape(snap, key.Shape) || len(rc.byTarget[key]) >= want {
 			retire = append(retire, row)
 			continue
 		}
@@ -195,20 +205,67 @@ func (s *Service) refillConfiguredWarmTargets(ctx context.Context, rc *warmRecon
 		}
 		refilled[key] = true
 		resolved := WarmTarget{
-			Shape:      target.Shape,
-			SnapshotID: snapID,
-			Target:     want,
+			Shape:  target.Shape,
+			Target: want,
 		}
-		if err := s.refillWarmTarget(ctx, resolved, len(rc.byTarget[key]), rc.now); err != nil {
+		if target.Image != "" {
+			resolved.Image = target.Image
+		} else {
+			resolved.TemplateID = target.TemplateID
+		}
+		if err := s.refillWarmTarget(ctx, resolved, snapID, len(rc.byTarget[key]), rc.now); err != nil {
 			result = errors.Join(result, err)
 		}
 	}
 	return result
 }
 
-// buildPoolGoldenSnapshot performs the one-time canonical build of a public
-// golden snapshot (tenant_id=”, source_sandbox_id=”) for a (image, shape)
-// warm-pool key. Subsequent MaintainWarmPool passes reuse the durable snapshot.
+// retireUnwantedGoldens drops system goldens that no configured target covers
+// any more. Goldens are a cache of the warm-pool configuration and carry no
+// operator-facing lifecycle of their own: an (image, shape) target existing
+// creates one, the target disappearing retires it.
+func (s *Service) retireUnwantedGoldens(ctx context.Context) error {
+	wanted := make(map[string]bool, len(s.warmTargets))
+	for _, target := range s.warmTargets {
+		if target.Target > 0 && target.Image != "" {
+			wanted[snapshot.PoolKey(target.Image, target.Shape)] = true
+		}
+	}
+	rows, err := dbgen.New(s.database).ListPoolGoldens(ctx)
+	if err != nil {
+		return err
+	}
+	var result error
+	for _, row := range rows {
+		if wanted[row.PoolKey] || row.State == "deleting" {
+			continue
+		}
+		if err := s.retireGolden(ctx, row); err != nil {
+			result = errors.Join(result, err)
+		}
+	}
+	return result
+}
+
+// retireGolden tombstones one system golden and reclaims its files unless an
+// in-flight clone still pins them; background GC finishes the deferred case.
+func (s *Service) retireGolden(ctx context.Context, row dbgen.Snapshot) error {
+	if err := store.WithWriteTx(ctx, s.database, func(tx *sql.Tx) error {
+		_, markErr := dbgen.New(tx).MarkSnapshotDeleting(ctx, row.ID)
+		return markErr
+	}); err != nil {
+		return err
+	}
+	slog.Info("silo retired unused warm pool golden", "golden", row.ID, "pool_key", row.PoolKey)
+	if _, err := s.cleanupSnapshot(ctx, row); err != nil {
+		slog.Warn("silo deferred retired golden cleanup", "golden", row.ID, errs.LogAttr(err))
+	}
+	return nil
+}
+
+// buildPoolGoldenSnapshot performs the one-time canonical build of a system
+// golden (tenant_id=”, source_sandbox_id=”) for an (image, shape) warm-pool
+// key. Subsequent MaintainWarmPool passes reuse the durable snapshot.
 func (s *Service) buildPoolGoldenSnapshot(ctx context.Context, imageDigest string, shape types.Shape) (string, error) {
 	if s.guest == nil {
 		slog.Warn("silo skipped warm golden build: guest client unavailable", "image", imageDigest)
@@ -222,6 +279,7 @@ func (s *Service) buildPoolGoldenSnapshot(ctx context.Context, imageDigest strin
 		return "", errs.Mark(err, ErrIncompatible, "sandbox.warm_golden.load_image", slog.String("image", imageDigest))
 	}
 
+	poolKey := snapshot.PoolKey(imageDigest, shape)
 	var vm VMRecord
 	if err := store.WithWriteTxIf(ctx, s.database, s.admissionGate.Check, func(tx *sql.Tx) error {
 		var allocErr error
@@ -245,21 +303,19 @@ func (s *Service) buildPoolGoldenSnapshot(ctx context.Context, imageDigest strin
 	if err := s.prepareBuildTemplate(ctx, vm, ""); err != nil {
 		return "", err
 	}
-	poolKey := snapshot.PoolKey(imageDigest, shape)
 	captured, err := s.captureVM(ctx, captureParams{
 		VM:              vm,
 		TenantID:        "",
 		SourceSandboxID: "",
 		PoolKey:         poolKey,
 		Kind:            snapshot.KindGolden,
-		Published:       true,
-		TTLSeconds:      0,
+		Published:       false,
 		CheckQuota:      false,
 		ResumeAfter:     false,
 	})
 	if err != nil {
 		// Handle concurrent creation race on snapshots_by_pool_key.
-		if existing, lookupErr := dbgen.New(s.database).GetPoolGoldenSnapshot(ctx, poolKey); lookupErr == nil {
+		if existing, lookupErr := dbgen.New(s.database).GetReadyPoolGolden(ctx, poolKey); lookupErr == nil {
 			return existing.ID, nil
 		}
 		return "", err
@@ -275,14 +331,15 @@ func (s *Service) buildPoolGoldenSnapshot(ctx context.Context, imageDigest strin
 	return captured.Snapshot.ID, nil
 }
 
-func (s *Service) refillWarmTarget(ctx context.Context, target WarmTarget, have int, now time.Time) error {
-	// Pin before reading so concurrent expiry GC or checkpoint deletion cannot
+// refillWarmTarget tops the pool up to target.Target VMs cloned from snapID.
+func (s *Service) refillWarmTarget(ctx context.Context, target WarmTarget, snapID string, have int, now time.Time) error {
+	// Pin before reading so concurrent expiry GC or template deletion cannot
 	// remove the snapshot files while warm VMs are being cloned from it.
-	releasePin := s.snapshots.Pin(target.SnapshotID)
+	releasePin := s.snapshots.Pin(snapID)
 	defer releasePin()
 
-	snap, err := dbgen.New(s.database).GetSnapshot(ctx, target.SnapshotID)
-	if err != nil || !isActiveWarmTemplateSnapshot(snap, now) {
+	snap, err := dbgen.New(s.database).GetSnapshot(ctx, snapID)
+	if err != nil || !warmSnapshotUsable(snap, now) {
 		return nil
 	}
 	manifest, err := s.snapshots.LoadManifest(snap.ID, snap.ManifestSha256)
@@ -291,7 +348,7 @@ func (s *Service) refillWarmTarget(ctx context.Context, target WarmTarget, have 
 	}
 	if manifest.Shape != target.Shape {
 		slog.Warn("silo skipped warm target with shape mismatch",
-			"snapshot", target.SnapshotID,
+			"snapshot", snapID,
 			"target_vcpus", target.Shape.VCPUs,
 			"target_memory_mib", target.Shape.MemoryMiB,
 			"target_disk_mib", target.Shape.DiskMiB,
@@ -313,13 +370,6 @@ func (s *Service) refillWarmTarget(ctx context.Context, target WarmTarget, have 
 		}
 	}
 	return nil
-}
-
-func isActiveWarmTemplateSnapshot(snap dbgen.Snapshot, now time.Time) bool {
-	if snap.State != "ready" || snap.Published != 1 || snap.SourceSandboxID != "" {
-		return false
-	}
-	return !isSnapshotExpired(snap, now)
 }
 
 func (s *Service) snapshotMatchesShape(snap dbgen.Snapshot, shape types.Shape) bool {

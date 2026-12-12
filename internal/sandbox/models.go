@@ -20,18 +20,32 @@ import (
 	"github.com/woxQAQ/silo/types"
 )
 
-// WarmTarget configures desired ready warm VM count for one (shape, image) or
-// (shape, snapshot) key. Image targets automatically build a one-time public
-// golden snapshot on first pool refill and clone all subsequent warm VMs from it.
+// WarmTarget configures the desired ready warm VM count for one image or one
+// tenant template. Image targets build a one-time system golden snapshot on
+// first pool refill and clone subsequent warm VMs from it; template targets
+// clone directly from the tenant-owned template.
 type WarmTarget struct {
 	Shape      types.Shape `json:"shape" yaml:"shape" mapstructure:"shape"`
 	Image      string      `json:"image,omitempty" yaml:"image,omitempty" mapstructure:"image"`
-	SnapshotID string      `json:"snapshot,omitempty" yaml:"snapshot,omitempty" mapstructure:"snapshot"`
+	TemplateID string      `json:"template,omitempty" yaml:"template,omitempty" mapstructure:"template"`
 	Target     int         `json:"target" yaml:"target" mapstructure:"target"`
 }
 
-func isPublicGoldenSnapshot(snap dbgen.Snapshot) bool {
-	return snap.PoolKey != "" || (snap.TenantID == "" && snap.SourceSandboxID == "")
+// warmSnapshotUsable reports whether snap may still seed or back warm pool VMs.
+// Goldens are system infrastructure and never expire; templates must stay
+// published and within their retention TTL.
+func warmSnapshotUsable(snap dbgen.Snapshot, now time.Time) bool {
+	if snap.State != "ready" {
+		return false
+	}
+	switch snap.Kind {
+	case snapshot.KindNameGolden:
+		return true
+	case snapshot.KindNameTemplate:
+		return snap.Published == 1 && !isSnapshotExpired(snap, now)
+	default:
+		return false
+	}
 }
 
 // SnapshotManifest aliases snapshot.Manifest for internal control-plane callers.

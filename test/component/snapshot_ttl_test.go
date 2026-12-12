@@ -38,32 +38,28 @@ func TestSnapshotTTLValidationAndIdempotency(t *testing.T) {
 
 	sb := claimNoneSandbox(t, cp, cp.Tenant, "")
 
-	_, err := cp.App.Sandbox.Checkpoint(ctx, cp.Tenant, "", types.Command{
-		SandboxID:  sb.ID,
+	_, err := cp.App.Sandbox.Checkpoint(ctx, cp.Tenant, "", sb.ID, types.CreateCheckpointRequest{
 		TTLSeconds: -1,
 	})
 	if _, ok := errs.InputMessage(err); !ok {
 		t.Fatalf("negative checkpoint ttl = %v, want invalid input error", err)
 	}
-	_, err = cp.App.Sandbox.Checkpoint(ctx, cp.Tenant, "", types.Command{
-		SandboxID:  sb.ID,
+	_, err = cp.App.Sandbox.Checkpoint(ctx, cp.Tenant, "", sb.ID, types.CreateCheckpointRequest{
 		TTLSeconds: 11 * 365 * 24 * 3600,
 	})
 	if _, ok := errs.InputMessage(err); !ok {
 		t.Fatalf("oversized checkpoint ttl = %v, want invalid input error", err)
 	}
-	_, err = cp.App.Sandbox.Build(ctx, cp.Tenant, "", types.Command{
+	_, err = cp.App.Sandbox.CreateTemplate(ctx, cp.Tenant, "", types.CreateTemplateRequest{
 		Image:      harness.DefaultImage,
 		Shape:      harness.DefaultShape,
 		TTLSeconds: -5,
 	})
 	if _, ok := errs.InputMessage(err); !ok {
-		t.Fatalf("negative build ttl = %v, want invalid input error", err)
+		t.Fatalf("negative template ttl = %v, want invalid input error", err)
 	}
 
-	permanent, err := cp.App.Sandbox.Checkpoint(ctx, cp.Tenant, "", types.Command{
-		SandboxID: sb.ID,
-	})
+	permanent, err := cp.App.Sandbox.Checkpoint(ctx, cp.Tenant, "", sb.ID, types.CreateCheckpointRequest{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,8 +67,7 @@ func TestSnapshotTTLValidationAndIdempotency(t *testing.T) {
 		t.Fatalf("permanent checkpoint unexpectedly set expires_at=%v", permanent.ExpiresAt)
 	}
 
-	timed, err := cp.App.Sandbox.Checkpoint(ctx, cp.Tenant, "cp-ttl-key", types.Command{
-		SandboxID:  sb.ID,
+	timed, err := cp.App.Sandbox.Checkpoint(ctx, cp.Tenant, "cp-ttl-key", sb.ID, types.CreateCheckpointRequest{
 		TTLSeconds: 120,
 	})
 	if err != nil {
@@ -83,22 +78,20 @@ func TestSnapshotTTLValidationAndIdempotency(t *testing.T) {
 	}
 
 	// Replaying the same idempotency key with identical TTL returns the cached checkpoint.
-	replayed, err := cp.App.Sandbox.Checkpoint(ctx, cp.Tenant, "cp-ttl-key", types.Command{
-		SandboxID:  sb.ID,
+	replayed, err := cp.App.Sandbox.Checkpoint(ctx, cp.Tenant, "cp-ttl-key", sb.ID, types.CreateCheckpointRequest{
 		TTLSeconds: 120,
 	})
 	if err != nil || replayed.ID != timed.ID {
 		t.Fatalf("idempotent replay = %+v, %v (want %s)", replayed, err, timed.ID)
 	}
 	// Replaying the same idempotency key with a different TTL must fail with conflict.
-	if _, err := cp.App.Sandbox.Checkpoint(ctx, cp.Tenant, "cp-ttl-key", types.Command{
-		SandboxID:  sb.ID,
+	if _, err := cp.App.Sandbox.Checkpoint(ctx, cp.Tenant, "cp-ttl-key", sb.ID, types.CreateCheckpointRequest{
 		TTLSeconds: 240,
 	}); !errors.Is(err, sandbox.ErrConflict) {
 		t.Fatalf("mismatched ttl replay = %v, want ErrConflict", err)
 	}
 
-	built, err := cp.App.Sandbox.Build(ctx, cp.Tenant, "build-ttl-key", types.Command{
+	built, err := cp.App.Sandbox.CreateTemplate(ctx, cp.Tenant, "build-ttl-key", types.CreateTemplateRequest{
 		Image:      harness.DefaultImage,
 		Shape:      harness.DefaultShape,
 		TTLSeconds: 300,
@@ -107,7 +100,7 @@ func TestSnapshotTTLValidationAndIdempotency(t *testing.T) {
 		t.Fatal(err)
 	}
 	if built.ExpiresAt == nil || built.ExpiresAt.Sub(built.CreatedAt) != 300*time.Second {
-		t.Fatalf("timed build expires_at = %v (created=%v), want +300s", built.ExpiresAt, built.CreatedAt)
+		t.Fatalf("timed template expires_at = %v (created=%v), want +300s", built.ExpiresAt, built.CreatedAt)
 	}
 }
 
@@ -117,14 +110,11 @@ func TestExpiredCheckpointHiddenFromReadsAndReclaimedByGC(t *testing.T) {
 	ctx := context.Background()
 
 	sb := claimNoneSandbox(t, cp, cp.Tenant, "")
-	permanent, err := cp.App.Sandbox.Checkpoint(ctx, cp.Tenant, "", types.Command{
-		SandboxID: sb.ID,
-	})
+	permanent, err := cp.App.Sandbox.Checkpoint(ctx, cp.Tenant, "", sb.ID, types.CreateCheckpointRequest{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	expiring, err := cp.App.Sandbox.Checkpoint(ctx, cp.Tenant, "", types.Command{
-		SandboxID:  sb.ID,
+	expiring, err := cp.App.Sandbox.Checkpoint(ctx, cp.Tenant, "", sb.ID, types.CreateCheckpointRequest{
 		TTLSeconds: 60,
 	})
 	if err != nil {
@@ -147,29 +137,22 @@ func TestExpiredCheckpointHiddenFromReadsAndReclaimedByGC(t *testing.T) {
 	if _, err := cp.App.Catalog.GetCheckpoint(ctx, cp.Tenant, expiring.ID); !errors.Is(err, sandbox.ErrNotFound) {
 		t.Fatalf("GetCheckpoint(expired) = %v, want ErrNotFound", err)
 	}
-	if _, err := cp.App.Sandbox.Claim(ctx, cp.Tenant, "", types.Command{
-		SnapshotID: expiring.ID,
-		TTLSeconds: 60,
+	if _, err := cp.App.Sandbox.Claim(ctx, cp.Tenant, "", types.ClaimSandboxRequest{
+		CheckpointID: expiring.ID,
+		TTLSeconds:   60,
 		Policy: types.Policy{
 			Mode: types.PolicyModeNone,
 		},
 	}); !errors.Is(err, sandbox.ErrNotFound) {
 		t.Fatalf("Claim(expired) = %v, want ErrNotFound", err)
 	}
-	if _, err := cp.App.Sandbox.Fork(ctx, cp.Tenant, "", types.Command{
-		CheckpointID: expiring.ID,
-		Count:        1,
+	if _, err := cp.App.Sandbox.ForkCheckpoint(ctx, cp.Tenant, "", expiring.ID, types.ForkRequest{
+		Count: 1,
 		Policy: types.Policy{
 			Mode: types.PolicyModeNone,
 		},
 	}); !errors.Is(err, sandbox.ErrNotFound) {
 		t.Fatalf("Fork(expired) = %v, want ErrNotFound", err)
-	}
-	if _, err := cp.App.Sandbox.Rollback(ctx, cp.Tenant, "", types.Command{
-		SandboxID:    sb.ID,
-		CheckpointID: expiring.ID,
-	}); !errors.Is(err, sandbox.ErrNotFound) {
-		t.Fatalf("Rollback(expired) = %v, want ErrNotFound", err)
 	}
 	if err := cp.App.Sandbox.DeleteCheckpoint(ctx, cp.Tenant, "", expiring.ID); !errors.Is(err, sandbox.ErrNotFound) {
 		t.Fatalf("DeleteCheckpoint(expired) = %v, want ErrNotFound", err)
@@ -224,13 +207,12 @@ func TestExpiredPausedCheckpointUnpublishedWithoutBreakingResume(t *testing.T) {
 	ctx := context.Background()
 
 	sb := claimNoneSandbox(t, cp, cp.Tenant, "")
-	paused, err := cp.App.Sandbox.Pause(ctx, cp.Tenant, "", sb.ID)
-	if err != nil {
+	if _, err := cp.App.Sandbox.Pause(ctx, cp.Tenant, "", sb.ID, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
+	sleepSnapshotID := sleepSnapshotOf(t, cp, sb.ID)
 
-	cp1, err := cp.App.Sandbox.Checkpoint(ctx, cp.Tenant, "", types.Command{
-		SandboxID:  sb.ID,
+	cp1, err := cp.App.Sandbox.Checkpoint(ctx, cp.Tenant, "", sb.ID, types.CreateCheckpointRequest{
 		TTLSeconds: 120,
 	})
 	if err != nil || cp1.ExpiresAt == nil {
@@ -238,8 +220,7 @@ func TestExpiredPausedCheckpointUnpublishedWithoutBreakingResume(t *testing.T) {
 	}
 
 	// Republishing with a shorter TTL does not shorten the active checkpoint's lifetime.
-	cp2, err := cp.App.Sandbox.Checkpoint(ctx, cp.Tenant, "", types.Command{
-		SandboxID:  sb.ID,
+	cp2, err := cp.App.Sandbox.Checkpoint(ctx, cp.Tenant, "", sb.ID, types.CreateCheckpointRequest{
 		TTLSeconds: 10,
 	})
 	if err != nil || cp2.ExpiresAt == nil || cp2.ExpiresAt.Before(*cp1.ExpiresAt) {
@@ -247,8 +228,8 @@ func TestExpiredPausedCheckpointUnpublishedWithoutBreakingResume(t *testing.T) {
 	}
 
 	// Expire the published sleep snapshot while the paused sandbox still depends on it.
-	setSnapshotExpiresAt(t, cp, paused.SnapshotID, time.Now().UTC().Add(-2*time.Second))
-	snapDir := filepath.Join(cp.StateDir, "snapshots", paused.SnapshotID)
+	setSnapshotExpiresAt(t, cp, sleepSnapshotID, time.Now().UTC().Add(-2*time.Second))
+	snapDir := filepath.Join(cp.StateDir, "snapshots", sleepSnapshotID)
 
 	dry, err := cp.App.GC.Collect(ctx, cp.Root, types.GCOptions{
 		DryRun: true,
@@ -270,15 +251,15 @@ func TestExpiredPausedCheckpointUnpublishedWithoutBreakingResume(t *testing.T) {
 	if len(run.Collected) != 0 {
 		t.Fatalf("GC unexpectedly collected referenced snapshot: %+v", run)
 	}
-	if len(run.Deferred) != 1 || run.Deferred[0].Kind != "snapshot" || run.Deferred[0].ID != paused.SnapshotID {
-		t.Fatalf("GC deferred = %+v, want 1 deferred unpublished snapshot %s", run.Deferred, paused.SnapshotID)
+	if len(run.Deferred) != 1 || run.Deferred[0].Kind != "snapshot" || run.Deferred[0].ID != sleepSnapshotID {
+		t.Fatalf("GC deferred = %+v, want 1 deferred unpublished snapshot %s", run.Deferred, sleepSnapshotID)
 	}
 	if _, err := os.Stat(snapDir); err != nil {
 		t.Fatalf("GC deleted files of paused sandbox's expired checkpoint: %v", err)
 	}
 	var published int
 	var expiresAt string
-	if err := cp.DB.QueryRowContext(ctx, "SELECT published, expires_at FROM snapshots WHERE id=?", paused.SnapshotID).Scan(&published, &expiresAt); err != nil {
+	if err := cp.DB.QueryRowContext(ctx, "SELECT published, expires_at FROM snapshots WHERE id=?", sleepSnapshotID).Scan(&published, &expiresAt); err != nil {
 		t.Fatal(err)
 	}
 	if published != 0 || expiresAt != "" {
@@ -300,7 +281,7 @@ func TestExpiredCheckpointRetiresWarmPoolVMs(t *testing.T) {
 	cp := harness.OpenControlPlane(t, nil)
 	ctx := context.Background()
 
-	built, err := cp.App.Sandbox.Build(ctx, cp.Tenant, "build-warm-ttl", types.Command{
+	built, err := cp.App.Sandbox.CreateTemplate(ctx, cp.Tenant, "build-warm-ttl", types.CreateTemplateRequest{
 		Image:      harness.DefaultImage,
 		Shape:      harness.DefaultShape,
 		TTLSeconds: 60,
@@ -311,7 +292,7 @@ func TestExpiredCheckpointRetiresWarmPoolVMs(t *testing.T) {
 	cp.ReopenWithWarmTargets(t, []sandbox.WarmTarget{
 		{
 			Shape:      harness.DefaultShape,
-			SnapshotID: built.SnapshotID,
+			TemplateID: built.ID,
 			Target:     1,
 		},
 	})
@@ -323,7 +304,7 @@ func TestExpiredCheckpointRetiresWarmPoolVMs(t *testing.T) {
 		t.Fatalf("warm pool launched %d VMs, want 1", got)
 	}
 
-	setSnapshotExpiresAt(t, cp, built.SnapshotID, time.Now().UTC().Add(-2*time.Second))
+	setSnapshotExpiresAt(t, cp, built.ID, time.Now().UTC().Add(-2*time.Second))
 
 	stopsBefore := cp.Backend.Count("stop")
 	launchesBefore := cp.Backend.Count("launch")
@@ -343,8 +324,8 @@ func TestExpiredCheckpointRetiresWarmPoolVMs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(run.Collected) != 1 || run.Collected[0].ID != built.SnapshotID {
-		t.Fatalf("GC after warm pool retirement = %+v, want collected %s", run, built.SnapshotID)
+	if len(run.Collected) != 1 || run.Collected[0].ID != built.ID {
+		t.Fatalf("GC after warm pool retirement = %+v, want collected %s", run, built.ID)
 	}
 }
 
@@ -354,8 +335,7 @@ func TestExpiredCheckpointProtectedBySnapshotPinDuringConcurrentGC(t *testing.T)
 	ctx := context.Background()
 
 	source := claimNoneSandbox(t, cp, cp.Tenant, "")
-	shot, err := cp.App.Sandbox.Checkpoint(ctx, cp.Tenant, "", types.Command{
-		SandboxID:  source.ID,
+	shot, err := cp.App.Sandbox.Checkpoint(ctx, cp.Tenant, "", source.ID, types.CreateCheckpointRequest{
 		TTLSeconds: 60,
 	})
 	if err != nil {
@@ -380,9 +360,8 @@ func TestExpiredCheckpointProtectedBySnapshotPinDuringConcurrentGC(t *testing.T)
 		return nil
 	}
 
-	forked, err := cp.App.Sandbox.Fork(ctx, cp.Tenant, "", types.Command{
-		CheckpointID: shot.ID,
-		Count:        1,
+	forked, err := cp.App.Sandbox.ForkCheckpoint(ctx, cp.Tenant, "", shot.ID, types.ForkRequest{
+		Count: 1,
 		Policy: types.Policy{
 			Mode: types.PolicyModeNone,
 		},
@@ -459,32 +438,30 @@ func TestGCCollectBatchBoundsReferencedExpiredUnpublish(t *testing.T) {
 	ctx := context.Background()
 
 	sb1 := claimNoneSandbox(t, cp, cp.Tenant, "")
-	p1, err := cp.App.Sandbox.Pause(ctx, cp.Tenant, "", sb1.ID)
-	if err != nil {
+	if _, err := cp.App.Sandbox.Pause(ctx, cp.Tenant, "", sb1.ID, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := cp.App.Sandbox.Checkpoint(ctx, cp.Tenant, "", types.Command{
-		SandboxID:  sb1.ID,
+	p1SnapshotID := sleepSnapshotOf(t, cp, sb1.ID)
+	if _, err := cp.App.Sandbox.Checkpoint(ctx, cp.Tenant, "", sb1.ID, types.CreateCheckpointRequest{
 		TTLSeconds: 60,
 	}); err != nil {
 		t.Fatal(err)
 	}
 
 	sb2 := claimNoneSandbox(t, cp, cp.Tenant, "")
-	p2, err := cp.App.Sandbox.Pause(ctx, cp.Tenant, "", sb2.ID)
-	if err != nil {
+	if _, err := cp.App.Sandbox.Pause(ctx, cp.Tenant, "", sb2.ID, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := cp.App.Sandbox.Checkpoint(ctx, cp.Tenant, "", types.Command{
-		SandboxID:  sb2.ID,
+	p2SnapshotID := sleepSnapshotOf(t, cp, sb2.ID)
+	if _, err := cp.App.Sandbox.Checkpoint(ctx, cp.Tenant, "", sb2.ID, types.CreateCheckpointRequest{
 		TTLSeconds: 60,
 	}); err != nil {
 		t.Fatal(err)
 	}
 
 	past := time.Now().UTC().Add(-2 * time.Second)
-	setSnapshotExpiresAt(t, cp, p1.SnapshotID, past)
-	setSnapshotExpiresAt(t, cp, p2.SnapshotID, past)
+	setSnapshotExpiresAt(t, cp, p1SnapshotID, past)
+	setSnapshotExpiresAt(t, cp, p2SnapshotID, past)
 
 	// Batch=1 must unpublish at most one referenced expired snapshot per sweep.
 	run1, err := cp.App.GC.Collect(ctx, cp.Root, types.GCOptions{
@@ -497,10 +474,10 @@ func TestGCCollectBatchBoundsReferencedExpiredUnpublish(t *testing.T) {
 		t.Fatalf("first GC sweep = %+v, want 0 collected and 1 deferred", run1)
 	}
 	var pub1, pub2 int
-	if err := cp.DB.QueryRowContext(ctx, "SELECT published FROM snapshots WHERE id=?", p1.SnapshotID).Scan(&pub1); err != nil {
+	if err := cp.DB.QueryRowContext(ctx, "SELECT published FROM snapshots WHERE id=?", p1SnapshotID).Scan(&pub1); err != nil {
 		t.Fatal(err)
 	}
-	if err := cp.DB.QueryRowContext(ctx, "SELECT published FROM snapshots WHERE id=?", p2.SnapshotID).Scan(&pub2); err != nil {
+	if err := cp.DB.QueryRowContext(ctx, "SELECT published FROM snapshots WHERE id=?", p2SnapshotID).Scan(&pub2); err != nil {
 		t.Fatal(err)
 	}
 	if pub1+pub2 != 1 {
@@ -517,10 +494,10 @@ func TestGCCollectBatchBoundsReferencedExpiredUnpublish(t *testing.T) {
 	if len(run2.Collected) != 0 || len(run2.Deferred) != 1 {
 		t.Fatalf("second GC sweep = %+v, want 0 collected and 1 deferred", run2)
 	}
-	if err := cp.DB.QueryRowContext(ctx, "SELECT published FROM snapshots WHERE id=?", p1.SnapshotID).Scan(&pub1); err != nil {
+	if err := cp.DB.QueryRowContext(ctx, "SELECT published FROM snapshots WHERE id=?", p1SnapshotID).Scan(&pub1); err != nil {
 		t.Fatal(err)
 	}
-	if err := cp.DB.QueryRowContext(ctx, "SELECT published FROM snapshots WHERE id=?", p2.SnapshotID).Scan(&pub2); err != nil {
+	if err := cp.DB.QueryRowContext(ctx, "SELECT published FROM snapshots WHERE id=?", p2SnapshotID).Scan(&pub2); err != nil {
 		t.Fatal(err)
 	}
 	if pub1 != 0 || pub2 != 0 {
@@ -528,7 +505,7 @@ func TestGCCollectBatchBoundsReferencedExpiredUnpublish(t *testing.T) {
 	}
 }
 
-func TestClaimAndRollbackProtectedDuringConcurrentExpiryGC(t *testing.T) {
+func TestClaimAndForkProtectedDuringConcurrentExpiryGC(t *testing.T) {
 	t.Parallel()
 	cp := harness.OpenControlPlane(t, nil)
 	ctx := context.Background()
@@ -536,8 +513,7 @@ func TestClaimAndRollbackProtectedDuringConcurrentExpiryGC(t *testing.T) {
 	source := claimNoneSandbox(t, cp, cp.Tenant, "")
 
 	// 1) Claim from expiring checkpoint survives concurrent expiry GC via pin-before-load.
-	claimShot, err := cp.App.Sandbox.Checkpoint(ctx, cp.Tenant, "", types.Command{
-		SandboxID:  source.ID,
+	claimShot, err := cp.App.Sandbox.Checkpoint(ctx, cp.Tenant, "", source.ID, types.CreateCheckpointRequest{
 		TTLSeconds: 60,
 	})
 	if err != nil {
@@ -559,9 +535,9 @@ func TestClaimAndRollbackProtectedDuringConcurrentExpiryGC(t *testing.T) {
 		}
 		return nil
 	}
-	claimed, err := cp.App.Sandbox.Claim(ctx, cp.Tenant, "", types.Command{
-		SnapshotID: claimShot.ID,
-		TTLSeconds: 60,
+	claimed, err := cp.App.Sandbox.Claim(ctx, cp.Tenant, "", types.ClaimSandboxRequest{
+		CheckpointID: claimShot.ID,
+		TTLSeconds:   60,
 		Policy: types.Policy{
 			Mode: types.PolicyModeNone,
 		},
@@ -585,9 +561,8 @@ func TestClaimAndRollbackProtectedDuringConcurrentExpiryGC(t *testing.T) {
 		t.Fatalf("post-claim GC = %+v, want collected %s", afterClaimGC, claimShot.ID)
 	}
 
-	// 2) Rollback from expiring checkpoint survives concurrent expiry GC via pin-before-load.
-	rollbackShot, err := cp.App.Sandbox.Checkpoint(ctx, cp.Tenant, "", types.Command{
-		SandboxID:  source.ID,
+	// 2) Fork from an expiring checkpoint survives concurrent expiry GC via pin-before-load.
+	rollbackShot, err := cp.App.Sandbox.Checkpoint(ctx, cp.Tenant, "", source.ID, types.CreateCheckpointRequest{
 		TTLSeconds: 60,
 	})
 	if err != nil {
@@ -604,20 +579,22 @@ func TestClaimAndRollbackProtectedDuringConcurrentExpiryGC(t *testing.T) {
 				return gcErr
 			}
 			if len(report.Collected) != 0 {
-				t.Errorf("GC collected pinned rollback snapshot: %+v", report)
+				t.Errorf("GC collected pinned fork snapshot: %+v", report)
 			}
 		}
 		return nil
 	}
-	rolled, err := cp.App.Sandbox.Rollback(ctx, cp.Tenant, "", types.Command{
-		SandboxID:    source.ID,
-		CheckpointID: rollbackShot.ID,
+	forked, err := cp.App.Sandbox.ForkCheckpoint(ctx, cp.Tenant, "", rollbackShot.ID, types.ForkRequest{
+		Count: 1,
+		Policy: types.Policy{
+			Mode: types.PolicyModeNone,
+		},
 	})
-	if err != nil || rolled.State != types.StateRunning {
-		t.Fatalf("rollback failed under concurrent expiry GC: %+v, %v", rolled, err)
+	if err != nil || len(forked.Sandboxes) != 1 {
+		t.Fatalf("fork failed under concurrent expiry GC: %+v, %v", forked, err)
 	}
 	if !rollbackGCRan.Load() {
-		t.Fatal("expected concurrent GC hook during rollback")
+		t.Fatal("expected concurrent GC hook during fork")
 	}
 	cp.Backend.Before = nil
 
@@ -634,6 +611,6 @@ func TestClaimAndRollbackProtectedDuringConcurrentExpiryGC(t *testing.T) {
 		}
 	}
 	if !foundRollbackShot {
-		t.Fatalf("post-rollback GC = %+v, want collected %s", afterRollbackGC, rollbackShot.ID)
+		t.Fatalf("post-fork GC = %+v, want collected %s", afterRollbackGC, rollbackShot.ID)
 	}
 }

@@ -23,9 +23,9 @@ func TestSiloDataReadinessRenewsWithoutRenewingAttachedStreams(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	delivery, err := cp.App.Sandbox.Claim(ctx, cp.Tenant, "", types.Command{
+	delivery, err := cp.App.Sandbox.Claim(ctx, cp.Tenant, "", types.ClaimSandboxRequest{
 		Image:      harness.DefaultImage,
-		Shape:      harness.DefaultShape,
+		Shape:      harness.ShapePtr(harness.DefaultShape),
 		TTLSeconds: 1,
 		AutoRenew:  true,
 		Policy: types.Policy{
@@ -86,8 +86,7 @@ func TestSiloDataReadinessRenewsWithoutRenewingAttachedStreams(t *testing.T) {
 		t.Fatalf("downstream handoff unexpectedly renewed lease: before=%+v after=%+v err=%v", connected, attached, err)
 	}
 
-	renewed, err := cp.App.Sandbox.Renew(ctx, cp.Tenant, "", types.Command{
-		SandboxID:  id,
+	renewed, err := cp.App.Sandbox.Renew(ctx, cp.Tenant, "", id, types.RenewSandboxRequest{
 		TTLSeconds: 60,
 	})
 	if err != nil || !renewed.Deadline.After(connected.Deadline) {
@@ -124,9 +123,9 @@ func TestSiloDownstreamHandoffRejectsSupersededConfiguration(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	delivery, err := cp.App.Sandbox.Claim(ctx, cp.Tenant, "", types.Command{
+	delivery, err := cp.App.Sandbox.Claim(ctx, cp.Tenant, "", types.ClaimSandboxRequest{
 		Image: harness.DefaultImage,
-		Shape: harness.DefaultShape,
+		Shape: harness.ShapePtr(harness.DefaultShape),
 		Policy: types.Policy{
 			Mode: types.PolicyModeNone,
 		},
@@ -144,8 +143,7 @@ func TestSiloDownstreamHandoffRejectsSupersededConfiguration(t *testing.T) {
 		_ = upstream.Close()
 	}()
 
-	if _, err = cp.App.Sandbox.Configure(ctx, cp.Tenant, "", types.Command{
-		SandboxID: id,
+	if _, err = cp.App.Sandbox.Configure(ctx, cp.Tenant, "", id, types.ConfigureSandboxRequest{
 		Policy: types.Policy{
 			Mode: types.PolicyModeNone,
 		},
@@ -181,9 +179,9 @@ func TestSiloDataAdmissionRepeatsFinalGuard(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			defer cancel()
 
-			delivery, err := cp.App.Sandbox.Claim(ctx, cp.Tenant, "", types.Command{
+			delivery, err := cp.App.Sandbox.Claim(ctx, cp.Tenant, "", types.ClaimSandboxRequest{
 				Image: harness.DefaultImage,
-				Shape: harness.DefaultShape,
+				Shape: harness.ShapePtr(harness.DefaultShape),
 				Policy: types.Policy{
 					Mode: types.PolicyModeNone,
 				},
@@ -218,8 +216,7 @@ func TestSiloDataAdmissionRepeatsFinalGuard(t *testing.T) {
 
 			switch change {
 			case "configuration":
-				if _, err := cp.App.Sandbox.Configure(ctx, cp.Tenant, "", types.Command{
-					SandboxID: id,
+				if _, err := cp.App.Sandbox.Configure(ctx, cp.Tenant, "", id, types.ConfigureSandboxRequest{
 					Env: map[string]string{
 						"REVISION": "new",
 					},
@@ -230,9 +227,7 @@ func TestSiloDataAdmissionRepeatsFinalGuard(t *testing.T) {
 					t.Fatal(err)
 				}
 			case "release":
-				if _, err := cp.App.Sandbox.Release(ctx, cp.Tenant, "", types.Command{
-					SandboxID: id,
-				}); err != nil {
+				if _, err := cp.App.Sandbox.Release(ctx, cp.Tenant, "", id, time.Time{}); err != nil {
 					t.Fatal(err)
 				}
 			case "shutdown":
@@ -269,9 +264,9 @@ func TestDataplaneAutoResumeAndRestartRebind(t *testing.T) {
 	cp := harness.OpenControlPlane(t, nil)
 	ctx := context.Background()
 
-	delivery, err := cp.App.Sandbox.Claim(ctx, cp.Tenant, "", types.Command{
+	delivery, err := cp.App.Sandbox.Claim(ctx, cp.Tenant, "", types.ClaimSandboxRequest{
 		Image:      harness.DefaultImage,
-		Shape:      harness.DefaultShape,
+		Shape:      harness.ShapePtr(harness.DefaultShape),
 		TTLSeconds: 60,
 		Policy: types.Policy{
 			Mode: types.PolicyModeProxy,
@@ -282,7 +277,7 @@ func TestDataplaneAutoResumeAndRestartRebind(t *testing.T) {
 	}
 	id := delivery.Sandbox.ID
 
-	paused, err := cp.App.Sandbox.Pause(ctx, cp.Tenant, "", id)
+	paused, err := cp.App.Sandbox.Pause(ctx, cp.Tenant, "", id, time.Time{})
 	if err != nil || paused.State != types.StatePaused {
 		t.Fatalf("pause = %+v, %v", paused, err)
 	}

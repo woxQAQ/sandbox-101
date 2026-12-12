@@ -36,7 +36,7 @@ func TestRunPassesWarmTargetsToApplication(t *testing.T) {
 	// Application.Open validates pool policy before opening the uninitialized
 	// state directory (which would fail with store.ErrRecovery instead of ErrInvalid).
 	t.Setenv("SILO_CONFIG", "")
-	t.Setenv("SILO_WARM_TARGETS", "1x128x64/golden=1,1x128x64/golden=1")
+	t.Setenv("SILO_WARM_TARGETS", "1x128x64/tpl-golden=1,1x128x64/tpl-golden=1")
 	args := []string{
 		"--mode=serve",
 		"--init=false",
@@ -51,7 +51,7 @@ func TestRunPassesWarmTargetsToApplication(t *testing.T) {
 	if err := run(args); !errors.Is(err, application.ErrInvalid) {
 		t.Fatalf("serve with duplicate targets returned %v, want application.ErrInvalid", err)
 	}
-	if err := run(append(args, "--warm-target=1x128x64/golden=3")); !errors.Is(err, application.ErrInvalid) {
+	if err := run(append(args, "--warm-target=1x128x64/tpl-golden=3")); !errors.Is(err, application.ErrInvalid) {
 		t.Fatalf("serve with target above configured ceiling returned %v, want application.ErrInvalid", err)
 	}
 	if err := os.Unsetenv("SILO_WARM_TARGETS"); err != nil {
@@ -62,10 +62,10 @@ func TestRunPassesWarmTargetsToApplication(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := run(append(args, "--config", path)); !errors.Is(err, application.ErrInvalid) {
-		t.Fatalf("serve with missing snapshot in file returned %v, want application.ErrInvalid", err)
+		t.Fatalf("serve with missing template source in file returned %v, want application.ErrInvalid", err)
 	}
 	pathMissingShape := filepath.Join(dir, "silo-no-shape.yaml")
-	if err := os.WriteFile(pathMissingShape, []byte("warm-targets: [{snapshot: golden, target: 1}]"), 0o600); err != nil {
+	if err := os.WriteFile(pathMissingShape, []byte("warm-targets: [{template: tpl-golden, target: 1}]"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := run(append(args, "--config", pathMissingShape)); !errors.Is(err, application.ErrInvalid) {
@@ -149,10 +149,10 @@ func TestServeGracefulDrainPreservesInFlightRequest(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 
-	payload, _ := json.Marshal(types.Command{
-		Action:     types.ActionClaim,
+	shape := harness.DefaultShape
+	payload, _ := json.Marshal(types.ClaimSandboxRequest{
 		Image:      harness.DefaultImage,
-		Shape:      harness.DefaultShape,
+		Shape:      &shape,
 		TTLSeconds: 60,
 		Policy: types.Policy{
 			Mode: types.PolicyModeNone,

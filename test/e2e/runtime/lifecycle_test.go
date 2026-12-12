@@ -21,7 +21,7 @@ func runMicroVMLifecycle(t *testing.T, ctx context.Context, dep *rtharness.Deplo
 	tenant := dep.NewTenant(t, ctx, "lifecycle", 4, 8192)
 	prefix := fmt.Sprintf("e2e-%d", time.Now().UnixNano())
 
-	source := tenant.Claim(t, ctx, prefix+"-claim", types.Command{
+	source := tenant.Claim(t, ctx, prefix+"-claim", types.ClaimSandboxRequest{
 		TTLSeconds: 600,
 		Policy: types.Policy{
 			Mode: types.PolicyModeNone,
@@ -41,7 +41,7 @@ func runMicroVMLifecycle(t *testing.T, ctx context.Context, dep *rtharness.Deplo
 	sess.Close()
 
 	// Exercise & Verify 1: Checkpoint publication.
-	cp, err := tenant.Client.Checkpoint(ctx, source.ID(), prefix+"-checkpoint", types.Command{})
+	cp, err := tenant.Client.Checkpoint(ctx, source.ID(), prefix+"-checkpoint", types.CreateCheckpointRequest{})
 	if err != nil {
 		t.Fatalf("checkpoint %s: %v", source.ID(), err)
 	}
@@ -54,7 +54,7 @@ func runMicroVMLifecycle(t *testing.T, ctx context.Context, dep *rtharness.Deplo
 	})
 
 	// Exercise & Verify 2: 2-way Fork with distinct guest identities and replaced env.
-	branches := tenant.Fork(t, ctx, prefix+"-fork", source.ID(), types.Command{
+	branches := tenant.Fork(t, ctx, prefix+"-fork", source.ID(), types.ForkRequest{
 		Count: 2,
 		Env: map[string]string{
 			"CLAIM_ENV": "branch",
@@ -119,24 +119,28 @@ func runMicroVMLifecycle(t *testing.T, ctx context.Context, dep *rtharness.Deplo
 		t.Fatalf("auto-resume lost session state: got %q, want %q", got, "checkpoint")
 	}
 
-	// Exercise & Verify 5: Mutate state, then Rollback to checkpoint restores prior state.
+	// Exercise & Verify 5: Mutate state, then derive a fresh sandbox from the
+	// checkpoint and release the mutated one; the derivative restores prior state.
 	source.MustExec(t, ctx, "printf mutated > /tmp/rollback-marker")
-	resumedVMID := source.VMID()
-	rolled, err := tenant.Client.Rollback(ctx, source.ID(), prefix+"-rollback", cp.ID)
-	if err != nil {
-		t.Fatalf("rollback %s: %v", source.ID(), err)
+	mutatedVMID := source.VMID()
+	derived := tenant.Claim(t, ctx, prefix+"-restore-claim", types.ClaimSandboxRequest{
+		CheckpointID: cp.ID,
+		Policy: types.Policy{
+			Mode: types.PolicyModeNone,
+		},
+	})
+	if derived.Sandbox.State != types.StateRunning || derived.VMID() == "" || derived.VMID() == mutatedVMID {
+		t.Fatalf("checkpoint claim did not boot a fresh VM: old=%s new=%+v", mutatedVMID, derived.Sandbox)
 	}
-	if rolled.State != types.StateRunning || rolled.VMID == "" || rolled.VMID == resumedVMID {
-		t.Fatalf("rollback did not replace VM: old=%s new=%+v", resumedVMID, rolled)
+	source.Release(t, ctx, prefix+"-release-mutated")
+	dep.Inventory.AssertExited(t, ctx, mutatedVMID)
+	if got := derived.MustExec(t, ctx, "test ! -e /tmp/rollback-marker && printf clean"); got != "clean" {
+		t.Fatalf("checkpoint claim preserved post-checkpoint disk mutation: %q", got)
 	}
-	source.Sandbox = rolled
-	dep.Inventory.AssertExited(t, ctx, resumedVMID)
-	if got := source.MustExec(t, ctx, "test ! -e /tmp/rollback-marker && printf clean"); got != "clean" {
-		t.Fatalf("rollback preserved post-checkpoint disk mutation: %q", got)
+	if got := derived.ExecInSession(t, ctx, sessionID, `printf '%s' "$STATE"`); got != "checkpoint" {
+		t.Fatalf("checkpoint claim lost checkpointed shell state: got %q, want %q", got, "checkpoint")
 	}
-	if got := source.ExecInSession(t, ctx, sessionID, `printf '%s' "$STATE"`); got != "checkpoint" {
-		t.Fatalf("rollback lost checkpointed shell state: got %q, want %q", got, "checkpoint")
-	}
+	source = derived
 
 	// Exercise & Verify 6: Explicit Release tears down VM cleanly.
 	finalVMID := source.VMID()

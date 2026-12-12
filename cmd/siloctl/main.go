@@ -30,7 +30,8 @@ func run(arguments []string) error {
 
 func acceptsRequestFile(cmd string) bool {
 	switch cmd {
-	case "tenant", "credentials", "claim", "build", "configure", "renew", "checkpoint", "rollback", "fork", "fork-checkpoint":
+	case "tenant", "credentials", "claim", "create-template", "configure", "renew", "checkpoint",
+		"fork", "fork-template", "fork-checkpoint":
 		return true
 	default:
 		return false
@@ -81,7 +82,12 @@ func dispatchCommand(ctx context.Context, client *sdk.Client, cfg settings, args
 	return dispatchSandboxCommand(ctx, client, cfg, args)
 }
 
-func dispatchControlCommand(ctx context.Context, client *sdk.Client, cfg settings, args []string) (any, bool, error) {
+func dispatchControlCommand(
+	ctx context.Context,
+	client *sdk.Client,
+	cfg settings,
+	args []string,
+) (any, bool, error) {
 	switch args[0] {
 	case "status":
 		if len(args) != 1 {
@@ -101,11 +107,69 @@ func dispatchControlCommand(ctx context.Context, client *sdk.Client, cfg setting
 		}
 		value, err := client.List(ctx)
 		return value, true, err
+	case "templates":
+		if len(args) != 1 {
+			return nil, true, errors.New("templates takes no arguments")
+		}
+		value, err := client.Templates(ctx)
+		return value, true, err
+	case "get-template":
+		if len(args) != 2 {
+			return nil, true, errors.New("get-template requires a template id")
+		}
+		value, err := client.GetTemplate(ctx, args[1])
+		return value, true, err
+	case "delete-template":
+		if len(args) != 2 {
+			return nil, true, errors.New("delete-template requires a template id")
+		}
+		if err := client.DeleteTemplate(ctx, args[1], cfg.Key); err != nil {
+			return nil, true, err
+		}
+		return map[string]bool{
+			"deleted": true,
+		}, true, nil
+	case "fork-template":
+		if len(args) != 2 {
+			return nil, true, errors.New("fork-template requires a template id")
+		}
+		request, err := readRequest[types.ForkRequest](cfg.RequestFile, false)
+		if err != nil {
+			return nil, true, err
+		}
+		value, err := client.ForkTemplate(ctx, args[1], cfg.Key, request)
+		return value, true, err
 	case "checkpoints":
 		if len(args) != 1 {
 			return nil, true, errors.New("checkpoints takes no arguments")
 		}
 		value, err := client.Checkpoints(ctx)
+		return value, true, err
+	case "get-checkpoint":
+		if len(args) != 2 {
+			return nil, true, errors.New("get-checkpoint requires a checkpoint id")
+		}
+		value, err := client.GetCheckpoint(ctx, args[1])
+		return value, true, err
+	case "delete-checkpoint":
+		if len(args) != 2 {
+			return nil, true, errors.New("delete-checkpoint requires a checkpoint id")
+		}
+		if err := client.DeleteCheckpoint(ctx, args[1], cfg.Key); err != nil {
+			return nil, true, err
+		}
+		return map[string]bool{
+			"deleted": true,
+		}, true, nil
+	case "fork-checkpoint":
+		if len(args) != 2 {
+			return nil, true, errors.New("fork-checkpoint requires a checkpoint id")
+		}
+		request, err := readRequest[types.ForkRequest](cfg.RequestFile, false)
+		if err != nil {
+			return nil, true, err
+		}
+		value, err := client.ForkCheckpoint(ctx, args[1], cfg.Key, request)
 		return value, true, err
 	case "get":
 		if len(args) != 2 {
@@ -117,8 +181,8 @@ func dispatchControlCommand(ctx context.Context, client *sdk.Client, cfg setting
 		if len(args) != 1 {
 			return nil, true, errors.New("tenant requires --request-file FILE and takes no arguments")
 		}
-		var tenant types.Tenant
-		if err := readRequestFile(cfg.RequestFile, &tenant); err != nil {
+		tenant, err := readRequest[types.Tenant](cfg.RequestFile, true)
+		if err != nil {
 			return nil, true, err
 		}
 		value, err := client.PutTenant(ctx, tenant)
@@ -127,31 +191,31 @@ func dispatchControlCommand(ctx context.Context, client *sdk.Client, cfg setting
 		if len(args) != 1 {
 			return nil, true, errors.New("credentials requires --request-file FILE and takes no arguments")
 		}
-		var req types.CredentialsRequest
-		if err := readRequestFile(cfg.RequestFile, &req); err != nil {
+		request, err := readRequest[types.CredentialsRequest](cfg.RequestFile, true)
+		if err != nil {
 			return nil, true, err
 		}
-		value, err := client.CreateCredentials(ctx, req)
+		value, err := client.CreateCredentials(ctx, request)
 		return value, true, err
 	case "claim":
 		if len(args) != 1 {
 			return nil, true, errors.New("claim expects no positional arguments")
 		}
-		command, err := readCommandRequest(cfg.RequestFile, false)
+		request, err := readRequest[types.ClaimSandboxRequest](cfg.RequestFile, true)
 		if err != nil {
 			return nil, true, err
 		}
-		value, err := client.Claim(ctx, cfg.Key, command)
+		value, err := client.Claim(ctx, cfg.Key, request)
 		return value, true, err
-	case "build":
+	case "create-template":
 		if len(args) != 1 {
-			return nil, true, errors.New("build expects no positional arguments")
+			return nil, true, errors.New("create-template expects no positional arguments")
 		}
-		command, err := readCommandRequest(cfg.RequestFile, false)
+		request, err := readRequest[types.CreateTemplateRequest](cfg.RequestFile, true)
 		if err != nil {
 			return nil, true, err
 		}
-		value, err := client.Build(ctx, cfg.Key, command)
+		value, err := client.CreateTemplate(ctx, cfg.Key, request)
 		return value, true, err
 	default:
 		return nil, false, nil
@@ -161,86 +225,84 @@ func dispatchControlCommand(ctx context.Context, client *sdk.Client, cfg setting
 func dispatchSandboxCommand(ctx context.Context, client *sdk.Client, cfg settings, args []string) (any, error) {
 	switch args[0] {
 	case "configure":
-		id, cmd, err := parseTargetCommand(args, "configure requires a sandbox id", cfg.RequestFile, false)
+		id, err := targetID(args, "configure requires a sandbox id")
 		if err != nil {
 			return nil, err
 		}
-		return client.Configure(ctx, id, cfg.Key, cmd)
+		request, err := readRequest[types.ConfigureSandboxRequest](cfg.RequestFile, true)
+		if err != nil {
+			return nil, err
+		}
+		return client.Configure(ctx, id, cfg.Key, request)
 	case "renew":
-		id, cmd, err := parseTargetCommand(args, "renew requires a sandbox id", cfg.RequestFile, true)
+		id, err := targetID(args, "renew requires a sandbox id")
 		if err != nil {
 			return nil, err
 		}
-		return client.Renew(ctx, id, cfg.Key, cmd)
+		request, err := readRequest[types.RenewSandboxRequest](cfg.RequestFile, false)
+		if err != nil {
+			return nil, err
+		}
+		return client.Renew(ctx, id, cfg.Key, request)
 	case "pause":
-		if len(args) != 2 {
-			return nil, errors.New("pause requires a sandbox id")
+		id, err := targetID(args, "pause requires a sandbox id")
+		if err != nil {
+			return nil, err
 		}
-		return client.Pause(ctx, args[1], cfg.Key)
+		return client.Pause(ctx, id, cfg.Key)
 	case "resume":
-		if len(args) != 2 {
-			return nil, errors.New("resume requires a sandbox id")
+		id, err := targetID(args, "resume requires a sandbox id")
+		if err != nil {
+			return nil, err
 		}
-		return client.Resume(ctx, args[1], cfg.Key)
+		return client.Resume(ctx, id, cfg.Key)
 	case "checkpoint":
-		id, cmd, err := parseTargetCommand(args, "checkpoint requires a sandbox id", cfg.RequestFile, true)
+		id, err := targetID(args, "checkpoint requires a sandbox id")
 		if err != nil {
 			return nil, err
 		}
-		return client.Checkpoint(ctx, id, cfg.Key, cmd)
-	case "rollback":
-		id, cmd, err := parseTargetCommand(args, "rollback requires a sandbox id", cfg.RequestFile, false)
+		request, err := readRequest[types.CreateCheckpointRequest](cfg.RequestFile, false)
 		if err != nil {
 			return nil, err
 		}
-		return client.Rollback(ctx, id, cfg.Key, cmd.CheckpointID)
+		return client.Checkpoint(ctx, id, cfg.Key, request)
 	case "release":
-		if len(args) != 2 {
-			return nil, errors.New("release requires a sandbox id")
+		id, err := targetID(args, "release requires a sandbox id")
+		if err != nil {
+			return nil, err
 		}
-		return client.Release(ctx, args[1], cfg.Key)
+		return client.Release(ctx, id, cfg.Key)
 	case "fork":
-		id, cmd, err := parseTargetCommand(args, "fork requires a sandbox id", cfg.RequestFile, true)
+		id, err := targetID(args, "fork requires a sandbox id")
 		if err != nil {
 			return nil, err
 		}
-		return client.Fork(ctx, id, cfg.Key, cmd)
-	case "fork-checkpoint":
-		id, cmd, err := parseTargetCommand(args, "fork-checkpoint requires a checkpoint id", cfg.RequestFile, true)
+		request, err := readRequest[types.ForkRequest](cfg.RequestFile, false)
 		if err != nil {
 			return nil, err
 		}
-		return client.ForkCheckpoint(ctx, id, cfg.Key, cmd)
-	case "delete-checkpoint":
-		if len(args) != 2 {
-			return nil, errors.New("delete-checkpoint requires a checkpoint id")
-		}
-		if err := client.DeleteCheckpoint(ctx, args[1], cfg.Key); err != nil {
-			return nil, err
-		}
-		return map[string]bool{
-			"deleted": true,
-		}, nil
+		return client.Fork(ctx, id, cfg.Key, request)
 	default:
 		return nil, fmt.Errorf("unknown command %q", args[0])
 	}
 }
 
-func parseTargetCommand(args []string, usageErr, requestFile string, optional bool) (string, types.Command, error) {
+func targetID(args []string, usageErr string) (string, error) {
 	if len(args) != 2 {
-		return "", types.Command{}, errors.New(usageErr)
+		return "", errors.New(usageErr)
 	}
-	command, err := readCommandRequest(requestFile, optional)
-	return args[1], command, err
+	return args[1], nil
 }
 
-func readCommandRequest(path string, optional bool) (types.Command, error) {
-	var command types.Command
-	if optional && path == "" {
-		return command, nil
+// readRequest decodes one private JSON request file. A required request must be
+// provided; an optional one leaves the zero value when no file is given.
+func readRequest[T any](path string, required bool) (T, error) {
+	var value T
+	if !required && path == "" {
+		return value, nil
 	}
-	err := readRequestFile(path, &command)
-	return command, err
+	err := readRequestFile(path, &value)
+	return value, err
 }
 
 func runExec(ctx context.Context, client *sdk.Client, args []string) error {

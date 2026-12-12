@@ -32,18 +32,21 @@
 | `POST /v1/node/drain` | 200 `DrainResult` | root 停止新分配 |
 | `POST /v1/tenants` | 201 `Tenant` | root 创建/更新租户配额与 token |
 | `POST /v1/credentials` | 201 `CredentialsVersion` | tenant 冻结 host-only 凭据版本 |
-| `POST /v1/builds` | 201 `Checkpoint` | 从 `image` + `shape` (+ `warmup` / 可选 `ttl_seconds`) 构建并发布 golden snapshot |
-| `POST /v1/sandboxes` | 201 `SandboxDelivery` | 领取 sandbox（`image`+`shape` 冷启动或 `snapshot_id` 克隆/warm 领取），返回 `{sandbox, token}` |
+| `POST /v1/templates` | 201 `Template` | 从 `image` + `shape` (+ `warmup` / 可选 `ttl_seconds`) 构建租户模板（`tpl-*`） |
+| `GET /v1/templates`、`GET /v1/templates/:id` | 200 | 列出/查询租户模板 |
+| `DELETE /v1/templates/:id` | 204 | 取消发布模板并交给 GC 回收 |
+| `POST /v1/templates/:id/fork` | 201 `ForkDelivery` | 从模板派生 1–32 个分支 |
+| `POST /v1/sandboxes` | 201 `SandboxDelivery` | 领取 sandbox：`image`+`shape` 走 warm → golden clone → cold 三级降级；`template_id` 或 `checkpoint_id` 走单一来源；返回 `{sandbox, token}` |
 | `GET /v1/sandboxes`、`GET /v1/sandboxes/:id` | 200 | 查询可见 sandbox 列表/详情 |
 | `POST /v1/sandboxes/:id/configure` | 200 `Sandbox` | 更新 env/policy/credentials_version（执行期 `fenced=1`） |
 | `POST /v1/sandboxes/:id/renew` | 200 `Sandbox` | 延长租约并递增 `config_revision` |
 | `POST /v1/sandboxes/:id/pause` | 200 `Sandbox` | 捕获 sleep snapshot 并回收原 VM |
 | `POST /v1/sandboxes/:id/resume` | 200 `Sandbox` | 从 sleep snapshot 启动新 VM |
-| `POST /v1/sandboxes/:id/rollback` | 200 `Sandbox` | 回滚到指定 `checkpoint_id` |
-| `POST /v1/sandboxes/:id/checkpoint` | 201 `Checkpoint` | 发布 checkpoint（paused 源不唤醒；可选 `ttl_seconds`，0 表示永不过期） |
+| `POST /v1/sandboxes/:id/checkpoint` | 201 `Checkpoint` | 发布 checkpoint（`ckpt-*`；paused 源不唤醒；可选 `ttl_seconds`，0 表示永不过期） |
 | `POST /v1/sandboxes/:id/fork` | 201 `ForkDelivery` | 派生 1–32 个分支，返回 `{sandboxes, tokens}` |
 | `DELETE /v1/sandboxes/:id` | 200 `Sandbox` | 释放 sandbox 并清理 VM |
-| `GET /v1/checkpoints`、`DELETE /v1/checkpoints/:id` | 200 / 204 | 列出或取消发布 checkpoint |
+| `GET /v1/checkpoints`、`GET /v1/checkpoints/:id` | 200 | 列出/查询租户 checkpoint |
+| `DELETE /v1/checkpoints/:id` | 204 | 取消发布 checkpoint 并交给 GC 回收 |
 | `POST /v1/checkpoints/:id/fork` | 201 `ForkDelivery` | 从 checkpoint 派生 1–32 个分支 |
 | `GET /v1/sandboxes/:id/connect` | 101 Upgrade | `sandbox-v1` 字节中继到 Workload 2048 |
 | `POST /v1/sandboxes/:id/preview` | 200 `PreviewLink` | 签发受 lease 约束的签名 Preview URL |
@@ -52,5 +55,5 @@
 ## 原始协议、SDK 与配额
 
 - **Workload 协议**：`Connection: Upgrade` / `Upgrade: sandbox-v1`，长度前缀 JSON + 二进制帧，最大帧 8 MiB、chunk 64 KiB，支持 exec、持久 shell session、PTY、基础文件操作与 port forward；详见 [Protocol](../protocol/README.md) 与 [Guest](../guest/README.md)。
-- **配额计算**：租户已用 slot 为活跃 `sandboxes`（非 `terminated`）与在途 `build` VM（非 `deleting`）数量之和；已用存储为它们的 `disk_mib` 之和加上活跃 `snapshots`（非 `deleting`）的 `storage_mib` 之和。
+- **配额计算**：租户已用 slot 为活跃 `sandboxes`（非 `terminated`）与在途模板构建 VM（`purpose='build'`，非 `deleting`）数量之和；已用存储为它们的 `disk_mib` 之和加上活跃 `snapshots`（非 `deleting`，含 `tpl-*`/`ckpt-*`）的 `storage_mib` 之和；系统 `gold-*` 不计入租户配额。
 - **Egress 与 Preview**：详见 [Egress](../internal/egress/README.md)。每次 Preview 请求通过 `auto_renew` 至多续租一次（可由 `Sandbox.ConfigRevision` 精确观测）。

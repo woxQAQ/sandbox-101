@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/woxQAQ/silo/internal/auth"
 	"github.com/woxQAQ/silo/internal/tenant"
@@ -16,9 +17,9 @@ func TestSandboxCapabilityIssuedOnClaimAndRevokedOnRelease(t *testing.T) {
 	cp := harness.OpenControlPlane(t, nil)
 	ctx := context.Background()
 
-	delivery, err := cp.App.Sandbox.Claim(ctx, cp.Tenant, "", types.Command{
+	delivery, err := cp.App.Sandbox.Claim(ctx, cp.Tenant, "", types.ClaimSandboxRequest{
 		Image: harness.DefaultImage,
-		Shape: harness.DefaultShape,
+		Shape: harness.ShapePtr(harness.DefaultShape),
 		Policy: types.Policy{
 			Mode: types.PolicyModeNone,
 		},
@@ -35,9 +36,7 @@ func TestSandboxCapabilityIssuedOnClaimAndRevokedOnRelease(t *testing.T) {
 		t.Fatalf("Authenticate(sandbox token) = %+v, %v", got, err)
 	}
 
-	if _, err := cp.App.Sandbox.Release(ctx, cp.Tenant, "", types.Command{
-		SandboxID: delivery.Sandbox.ID,
-	}); err != nil {
+	if _, err := cp.App.Sandbox.Release(ctx, cp.Tenant, "", delivery.Sandbox.ID, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -65,9 +64,9 @@ func TestTenantQuotasAggregateAndReclaimAcrossSandboxLifecycle(t *testing.T) {
 	}
 
 	// Claim 1 sandbox -> consumes 1 slot and 64 MiB storage.
-	first, err := cp.App.Sandbox.Claim(ctx, tight, "", types.Command{
+	first, err := cp.App.Sandbox.Claim(ctx, tight, "", types.ClaimSandboxRequest{
 		Image: harness.DefaultImage,
-		Shape: harness.DefaultShape,
+		Shape: harness.ShapePtr(harness.DefaultShape),
 		Policy: types.Policy{
 			Mode: types.PolicyModeNone,
 		},
@@ -81,9 +80,9 @@ func TestTenantQuotasAggregateAndReclaimAcrossSandboxLifecycle(t *testing.T) {
 	}
 
 	// Second claim hits tenant slot limit.
-	if _, err := cp.App.Sandbox.Claim(ctx, tight, "", types.Command{
+	if _, err := cp.App.Sandbox.Claim(ctx, tight, "", types.ClaimSandboxRequest{
 		Image: harness.DefaultImage,
-		Shape: harness.DefaultShape,
+		Shape: harness.ShapePtr(harness.DefaultShape),
 		Policy: types.Policy{
 			Mode: types.PolicyModeNone,
 		},
@@ -92,9 +91,7 @@ func TestTenantQuotasAggregateAndReclaimAcrossSandboxLifecycle(t *testing.T) {
 	}
 
 	// Checkpoint consumes disk + mem (64 + 128 = 192 MiB) -> total 256 MiB (fits exactly).
-	cpShot, err := cp.App.Sandbox.Checkpoint(ctx, tight, "", types.Command{
-		SandboxID: first.Sandbox.ID,
-	})
+	cpShot, err := cp.App.Sandbox.Checkpoint(ctx, tight, "", first.Sandbox.ID, types.CreateCheckpointRequest{})
 	if err != nil {
 		t.Fatalf("first checkpoint failed: %v", err)
 	}
@@ -104,16 +101,12 @@ func TestTenantQuotasAggregateAndReclaimAcrossSandboxLifecycle(t *testing.T) {
 	}
 
 	// Second checkpoint exceeds 256 MiB storage limit.
-	if _, err := cp.App.Sandbox.Checkpoint(ctx, tight, "", types.Command{
-		SandboxID: first.Sandbox.ID,
-	}); !errors.Is(err, tenant.ErrQuotaExceeded) {
+	if _, err := cp.App.Sandbox.Checkpoint(ctx, tight, "", first.Sandbox.ID, types.CreateCheckpointRequest{}); !errors.Is(err, tenant.ErrQuotaExceeded) {
 		t.Fatalf("second checkpoint returned %v, want tenant.ErrQuotaExceeded", err)
 	}
 
 	// Release sandbox and delete checkpoint -> usage returns to zero and a new claim succeeds.
-	if _, err := cp.App.Sandbox.Release(ctx, tight, "", types.Command{
-		SandboxID: first.Sandbox.ID,
-	}); err != nil {
+	if _, err := cp.App.Sandbox.Release(ctx, tight, "", first.Sandbox.ID, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := cp.App.Sandbox.DeleteCheckpoint(ctx, tight, "", cpShot.ID); err != nil {
@@ -123,9 +116,9 @@ func TestTenantQuotasAggregateAndReclaimAcrossSandboxLifecycle(t *testing.T) {
 	if err != nil || usage.Slots != 0 || usage.StorageMiB != 0 {
 		t.Fatalf("usage after release & delete = %+v, %v", usage, err)
 	}
-	if _, err := cp.App.Sandbox.Claim(ctx, tight, "", types.Command{
+	if _, err := cp.App.Sandbox.Claim(ctx, tight, "", types.ClaimSandboxRequest{
 		Image: harness.DefaultImage,
-		Shape: harness.DefaultShape,
+		Shape: harness.ShapePtr(harness.DefaultShape),
 		Policy: types.Policy{
 			Mode: types.PolicyModeNone,
 		},

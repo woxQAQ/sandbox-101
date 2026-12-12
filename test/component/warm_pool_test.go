@@ -5,11 +5,13 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/woxQAQ/silo/internal/application"
 	"github.com/woxQAQ/silo/internal/auth"
+	hosttypes "github.com/woxQAQ/silo/internal/host/types"
 	"github.com/woxQAQ/silo/internal/sandbox"
 	"github.com/woxQAQ/silo/internal/store/snapshot"
 	"github.com/woxQAQ/silo/test/fake"
@@ -75,30 +77,56 @@ func TestWarmPoolBuildsOneTimeGoldenAndRefills(t *testing.T) {
 	}
 
 	var goldenCount int
-	if err := cp.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM snapshots WHERE tenant_id='' AND source_sandbox_id='' AND state='ready' AND published=1`).Scan(&goldenCount); err != nil {
+	if err := cp.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM snapshots WHERE kind='golden' AND state='ready' AND published=0`).Scan(&goldenCount); err != nil {
 		t.Fatal(err)
 	}
 	if goldenCount != 2 {
-		t.Fatalf("public golden snapshots = %d, want 2", goldenCount)
+		t.Fatalf("pool golden snapshots = %d, want 2", goldenCount)
 	}
 
-	// Both tenants can list/get the public golden snapshots, but neither can delete them.
-	listB, err := cp.App.Catalog.Checkpoints(ctx, tenantB)
+	// Background GC never reclaims a ready, unpublished golden.
+	if _, err := cp.App.GC.Collect(ctx, cp.Root, types.GCOptions{Batch: 64}); err != nil {
+		t.Fatal(err)
+	}
+	if err := cp.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM snapshots WHERE kind='golden' AND state='ready'`).Scan(&goldenCount); err != nil {
+		t.Fatal(err)
+	}
+	if goldenCount != 2 {
+		t.Fatalf("GC reclaimed ready goldens: remaining = %d, want 2", goldenCount)
+	}
+
+	// Pool goldens are invisible to every tenant: neither resource listing exposes
+	// them, and direct reads or deletes by gold-* ID report not found.
+	var shapeAGoldenID string
+	if err := cp.DB.QueryRowContext(ctx, `SELECT id FROM snapshots WHERE pool_key=?`, snapshot.PoolKey(harness.DefaultImage, shapeA)).Scan(&shapeAGoldenID); err != nil {
+		t.Fatal(err)
+	}
+	templatesB, err := cp.App.Catalog.Templates(ctx, tenantB)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(listB) != 2 {
-		t.Fatalf("tenant B Checkpoints() = %d, want 2 public goldens", len(listB))
+	checkpointsB, err := cp.App.Catalog.Checkpoints(ctx, tenantB)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if err := cp.App.Sandbox.DeleteCheckpoint(ctx, tenantB, "del-golden-b", listB[0].ID); !errors.Is(err, auth.ErrNotVisible) {
-		t.Fatalf("tenant B DeleteCheckpoint(public golden) = %v, want auth.ErrNotVisible", err)
+	if len(templatesB) != 0 || len(checkpointsB) != 0 {
+		t.Fatalf("tenant B sees golden-backed resources: templates=%+v checkpoints=%+v", templatesB, checkpointsB)
+	}
+	if _, err := cp.App.Catalog.GetTemplate(ctx, tenantB, shapeAGoldenID); !errors.Is(err, sandbox.ErrNotFound) {
+		t.Fatalf("tenant B GetTemplate(golden) = %v, want ErrNotFound", err)
+	}
+	if _, err := cp.App.Catalog.GetCheckpoint(ctx, tenantB, shapeAGoldenID); !errors.Is(err, sandbox.ErrNotFound) {
+		t.Fatalf("tenant B GetCheckpoint(golden) = %v, want ErrNotFound", err)
+	}
+	if err := cp.App.Sandbox.DeleteTemplate(ctx, tenantB, "del-golden-b", shapeAGoldenID); !errors.Is(err, sandbox.ErrNotFound) {
+		t.Fatalf("tenant B DeleteTemplate(golden) = %v, want ErrNotFound", err)
 	}
 
 	// Tenant B cold-starts (Image + ShapeA) -> hits shapeA warm VM without launching.
 	launchesBeforeClaim := cp.Backend.Count("launch")
-	warmCold, err := cp.App.Sandbox.Claim(ctx, tenantB, "cold-warm-hit", types.Command{
+	warmCold, err := cp.App.Sandbox.Claim(ctx, tenantB, "cold-warm-hit", types.ClaimSandboxRequest{
 		Image:      harness.DefaultImage,
-		Shape:      shapeA,
+		Shape:      harness.ShapePtr(shapeA),
 		TTLSeconds: 60,
 		Policy: types.Policy{
 			Mode: types.PolicyModeNone,
@@ -130,17 +158,17 @@ func TestWarmPoolBuildsOneTimeGoldenAndRefills(t *testing.T) {
 	if got := cp.Backend.Count("launch") - launchesBeforeRefill; got != 1 {
 		t.Fatalf("refill MaintainWarmPool launches = %d, want 1 (no golden rebuild)", got)
 	}
-	if err := cp.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM snapshots WHERE tenant_id='' AND source_sandbox_id='' AND state='ready' AND published=1`).Scan(&goldenCount); err != nil {
+	if err := cp.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM snapshots WHERE kind='golden' AND state='ready' AND published=0`).Scan(&goldenCount); err != nil {
 		t.Fatal(err)
 	}
 	if goldenCount != 2 {
-		t.Fatalf("public golden snapshots after refill = %d, want 2", goldenCount)
+		t.Fatalf("pool golden snapshots after refill = %d, want 2", goldenCount)
 	}
 
 	// ShapeC has no warm pool -> cold-start falls back to cold boot.
-	coldMiss, err := cp.App.Sandbox.Claim(ctx, tenantB, "cold-warm-miss", types.Command{
+	coldMiss, err := cp.App.Sandbox.Claim(ctx, tenantB, "cold-warm-miss", types.ClaimSandboxRequest{
 		Image:      harness.DefaultImage,
-		Shape:      shapeC,
+		Shape:      harness.ShapePtr(shapeC),
 		TTLSeconds: 60,
 		Policy: types.Policy{
 			Mode: types.PolicyModeNone,
@@ -153,28 +181,34 @@ func TestWarmPoolBuildsOneTimeGoldenAndRefills(t *testing.T) {
 		t.Fatalf("unmatched shape cold claim ProvisionSource = %q, want cold", coldMiss.Sandbox.ProvisionSource)
 	}
 
-	// Root can delete a public golden snapshot; once deleted, cold-start must NOT
-	// claim stale warm VMs backed by that deleted golden even before MaintainWarmPool runs.
-	var shapeAGoldenID string
-	if err := cp.DB.QueryRowContext(ctx, `SELECT id FROM snapshots WHERE pool_key=?`, snapshot.PoolKey(harness.DefaultImage, shapeA)).Scan(&shapeAGoldenID); err != nil {
-		t.Fatal(err)
+	// Exhaust the two shapeA warm VMs and verify the next claim clones the durable
+	// golden (tier 2) instead of cold booting.
+	for i := 0; i < 2; i++ {
+		drained, err := cp.App.Sandbox.Claim(ctx, tenantB, "warm-drain-"+strconv.Itoa(i), types.ClaimSandboxRequest{
+			Image:      harness.DefaultImage,
+			Shape:      harness.ShapePtr(shapeA),
+			TTLSeconds: 60,
+			Policy: types.Policy{
+				Mode: types.PolicyModeNone,
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if drained.Sandbox.ProvisionSource != types.ProvisionWarm {
+			t.Fatalf("warm drain %d ProvisionSource = %q, want warm", i, drained.Sandbox.ProvisionSource)
+		}
 	}
-	if !strings.HasPrefix(shapeAGoldenID, "gold-") {
-		t.Fatalf("pool golden ID = %q, want gold-* prefix", shapeAGoldenID)
+	cloneLaunches := 0
+	cp.Backend.Before = func(op string, res hosttypes.Resource) error {
+		if op == "launch" && res.RestoreDir != "" {
+			cloneLaunches++
+		}
+		return nil
 	}
-	if _, err := os.Stat(filepath.Join(cp.App.State.DataDir(), "goldens", shapeAGoldenID, "manifest.json")); err != nil {
-		t.Fatalf("expected golden manifest under <dataDir>/goldens/%s: %v", shapeAGoldenID, err)
-	}
-	rootWithTenant := auth.Principal{
-		Root:     true,
-		TenantID: cp.Tenant.TenantID,
-	}
-	if err := cp.App.Sandbox.DeleteCheckpoint(ctx, rootWithTenant, "root-del-golden", shapeAGoldenID); err != nil {
-		t.Fatalf("root DeleteCheckpoint(public golden) failed: %v", err)
-	}
-	afterDelClaim, err := cp.App.Sandbox.Claim(ctx, tenantB, "cold-after-golden-del", types.Command{
+	cloned, err := cp.App.Sandbox.Claim(ctx, tenantB, "clone-from-golden", types.ClaimSandboxRequest{
 		Image:      harness.DefaultImage,
-		Shape:      shapeA,
+		Shape:      harness.ShapePtr(shapeA),
 		TTLSeconds: 60,
 		Policy: types.Policy{
 			Mode: types.PolicyModeNone,
@@ -183,8 +217,65 @@ func TestWarmPoolBuildsOneTimeGoldenAndRefills(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if afterDelClaim.Sandbox.ProvisionSource != "cold" {
-		t.Fatalf("cold claim after golden deletion ProvisionSource = %q, want cold", afterDelClaim.Sandbox.ProvisionSource)
+	if cloned.Sandbox.ProvisionSource != types.ProvisionClone {
+		t.Fatalf("exhausted pool ProvisionSource = %q, want clone", cloned.Sandbox.ProvisionSource)
+	}
+	if cloneLaunches != 1 {
+		t.Fatalf("golden clone launched %d VM restore boots, want 1", cloneLaunches)
+	}
+	cloneLaunchesAtClaim := cloneLaunches
+
+	// A golden is a cache of the warm-pool configuration, not an operator-managed
+	// resource: dropping the (image, shape) target retires it.
+	if !strings.HasPrefix(shapeAGoldenID, "gold-") {
+		t.Fatalf("pool golden ID = %q, want gold-* prefix", shapeAGoldenID)
+	}
+	if _, err := os.Stat(filepath.Join(cp.App.State.DataDir(), "goldens", shapeAGoldenID, "manifest.json")); err != nil {
+		t.Fatalf("expected golden manifest under <dataDir>/goldens/%s: %v", shapeAGoldenID, err)
+	}
+	cp.ReopenWithWarmTargets(t, nil)
+	if err := cp.App.Sandbox.MaintainWarmPool(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if cloneLaunches != cloneLaunchesAtClaim {
+		t.Fatalf("target removal launched %d extra VMs, want none", cloneLaunches-cloneLaunchesAtClaim)
+	}
+	// Nothing pins the retired golden any more, so retirement reclaims it at once;
+	// an in-flight clone would defer the same work to the next GC pass.
+	var remaining int
+	if err := cp.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM snapshots WHERE kind='golden'`).Scan(&remaining); err != nil {
+		t.Fatal(err)
+	}
+	if remaining != 0 {
+		t.Fatalf("goldens left after target removal = %d, want 0", remaining)
+	}
+	if _, err := os.Stat(filepath.Join(cp.App.State.DataDir(), "goldens", shapeAGoldenID)); !os.IsNotExist(err) {
+		t.Fatalf("retired golden files still present: %v", err)
+	}
+	if err := cp.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM vms WHERE purpose='warm'`).Scan(&remaining); err != nil {
+		t.Fatal(err)
+	}
+	if remaining != 0 {
+		t.Fatalf("warm VMs left after target removal = %d, want 0", remaining)
+	}
+	if _, err := cp.App.GC.Collect(ctx, cp.Root, types.GCOptions{Batch: 64}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Without the golden the same claim degrades to a cold boot.
+	coldAfterRetire, err := cp.App.Sandbox.Claim(ctx, tenantB, "cold-after-golden-retire", types.ClaimSandboxRequest{
+		Image:      harness.DefaultImage,
+		Shape:      harness.ShapePtr(shapeA),
+		TTLSeconds: 60,
+		Policy: types.Policy{
+			Mode: types.PolicyModeNone,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if coldAfterRetire.Sandbox.ProvisionSource != types.ProvisionCold {
+		t.Fatalf("cold claim after golden retirement ProvisionSource = %q, want cold", coldAfterRetire.Sandbox.ProvisionSource)
 	}
 }
 
@@ -195,7 +286,7 @@ func TestTenantSnapshotsPrivateAndIsolatedFromColdWarmPool(t *testing.T) {
 	tenantB := createSecondaryTenant(t, cp, "tenant-b")
 
 	// Tenant A builds a custom template snapshot -> belongs to tenant A only.
-	tenantBuilt, err := cp.App.Sandbox.Build(ctx, cp.Tenant, "build-tenant-a", types.Command{
+	tenantBuilt, err := cp.App.Sandbox.CreateTemplate(ctx, cp.Tenant, "build-tenant-a", types.CreateTemplateRequest{
 		Image:  harness.DefaultImage,
 		Shape:  harness.DefaultShape,
 		Warmup: "echo tenant-a-secret-setup",
@@ -204,17 +295,17 @@ func TestTenantSnapshotsPrivateAndIsolatedFromColdWarmPool(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if !strings.HasPrefix(tenantBuilt.ID, "snap-") {
-		t.Fatalf("tenant Build ID = %q, want snap-* prefix", tenantBuilt.ID)
+	if !strings.HasPrefix(tenantBuilt.ID, "tpl-") {
+		t.Fatalf("tenant template ID = %q, want tpl-* prefix", tenantBuilt.ID)
 	}
 	if _, err := os.Stat(filepath.Join(cp.App.State.DataDir(), "snapshots", tenantBuilt.ID, "manifest.json")); err != nil {
-		t.Fatalf("expected build snapshot under <dataDir>/snapshots/%s: %v", tenantBuilt.ID, err)
+		t.Fatalf("expected template under <dataDir>/snapshots/%s: %v", tenantBuilt.ID, err)
 	}
 
 	// Tenant A also takes a sandbox checkpoint -> belongs to tenant A only.
-	sbA, err := cp.App.Sandbox.Claim(ctx, cp.Tenant, "claim-src", types.Command{
+	sbA, err := cp.App.Sandbox.Claim(ctx, cp.Tenant, "claim-src", types.ClaimSandboxRequest{
 		Image:      harness.DefaultImage,
-		Shape:      harness.DefaultShape,
+		Shape:      harness.ShapePtr(harness.DefaultShape),
 		TTLSeconds: 60,
 		Policy: types.Policy{
 			Mode: types.PolicyModeNone,
@@ -223,9 +314,7 @@ func TestTenantSnapshotsPrivateAndIsolatedFromColdWarmPool(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	privateCP, err := cp.App.Sandbox.Checkpoint(ctx, cp.Tenant, "ckpt-private", types.Command{
-		SandboxID: sbA.Sandbox.ID,
-	})
+	privateCP, err := cp.App.Sandbox.Checkpoint(ctx, cp.Tenant, "ckpt-private", sbA.Sandbox.ID, types.CreateCheckpointRequest{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -236,47 +325,57 @@ func TestTenantSnapshotsPrivateAndIsolatedFromColdWarmPool(t *testing.T) {
 		t.Fatalf("expected checkpoint under <dataDir>/snapshots/%s: %v", privateCP.ID, err)
 	}
 
-	// Tenant B cannot see, claim, or delete tenant A's build snapshot or checkpoint.
-	listB, err := cp.App.Catalog.Checkpoints(ctx, tenantB)
+	// Tenant B cannot see, claim, or delete tenant A's template or checkpoint.
+	templatesB, err := cp.App.Catalog.Templates(ctx, tenantB)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(listB) != 0 {
-		t.Fatalf("tenant B Checkpoints() = %+v, want empty", listB)
+	checkpointsB, err := cp.App.Catalog.Checkpoints(ctx, tenantB)
+	if err != nil {
+		t.Fatal(err)
 	}
-	for _, snapID := range []string{tenantBuilt.ID, privateCP.ID} {
-		if _, err := cp.App.Catalog.GetCheckpoint(ctx, tenantB, snapID); !errors.Is(err, auth.ErrNotVisible) {
-			t.Fatalf("tenant B GetCheckpoint(%s) = %v, want auth.ErrNotVisible", snapID, err)
+	if len(templatesB) != 0 || len(checkpointsB) != 0 {
+		t.Fatalf("tenant B sees tenant A state: templates=%+v checkpoints=%+v", templatesB, checkpointsB)
+	}
+	if _, err := cp.App.Catalog.GetTemplate(ctx, tenantB, tenantBuilt.ID); !errors.Is(err, sandbox.ErrNotFound) {
+		t.Fatalf("tenant B GetTemplate = %v, want ErrNotFound", err)
+	}
+	if _, err := cp.App.Catalog.GetCheckpoint(ctx, tenantB, privateCP.ID); !errors.Is(err, sandbox.ErrNotFound) {
+		t.Fatalf("tenant B GetCheckpoint = %v, want ErrNotFound", err)
+	}
+	for _, source := range []struct {
+		name string
+		req  types.ClaimSandboxRequest
+	}{
+		{"template", types.ClaimSandboxRequest{TemplateID: tenantBuilt.ID, TTLSeconds: 60, Policy: types.Policy{Mode: types.PolicyModeNone}}},
+		{"checkpoint", types.ClaimSandboxRequest{CheckpointID: privateCP.ID, TTLSeconds: 60, Policy: types.Policy{Mode: types.PolicyModeNone}}},
+	} {
+		if _, err := cp.App.Sandbox.Claim(ctx, tenantB, "claim-"+source.name, source.req); !errors.Is(err, sandbox.ErrNotFound) {
+			t.Fatalf("tenant B Claim(%s) = %v, want ErrNotFound", source.name, err)
 		}
-		if _, err := cp.App.Sandbox.Claim(ctx, tenantB, "claim-"+snapID, types.Command{
-			SnapshotID: snapID,
-			TTLSeconds: 60,
-			Policy: types.Policy{
-				Mode: types.PolicyModeNone,
-			},
-		}); !errors.Is(err, auth.ErrNotVisible) {
-			t.Fatalf("tenant B Claim(%s) = %v, want auth.ErrNotVisible", snapID, err)
-		}
-		if err := cp.App.Sandbox.DeleteCheckpoint(ctx, tenantB, "del-"+snapID, snapID); !errors.Is(err, auth.ErrNotVisible) {
-			t.Fatalf("tenant B DeleteCheckpoint(%s) = %v, want auth.ErrNotVisible", snapID, err)
-		}
+	}
+	if err := cp.App.Sandbox.DeleteTemplate(ctx, tenantB, "del-template-b", tenantBuilt.ID); !errors.Is(err, sandbox.ErrNotFound) {
+		t.Fatalf("tenant B DeleteTemplate = %v, want ErrNotFound", err)
+	}
+	if err := cp.App.Sandbox.DeleteCheckpoint(ctx, tenantB, "del-ckpt-b", privateCP.ID); !errors.Is(err, sandbox.ErrNotFound) {
+		t.Fatalf("tenant B DeleteCheckpoint = %v, want ErrNotFound", err)
 	}
 
-	// Even if tenant A's custom build snapshot is warmed explicitly by snapshot ID,
-	// tenant B's cold-start Claim(image, shape) must NEVER consume tenant A's warm VM.
+	// Even if tenant A's template is warmed explicitly by template ID, tenant B's
+	// cold-start Claim(image, shape) must NEVER consume tenant A's warm VM.
 	cp.ReopenWithWarmTargets(t, []sandbox.WarmTarget{
 		{
 			Shape:      harness.DefaultShape,
-			SnapshotID: tenantBuilt.SnapshotID,
+			TemplateID: tenantBuilt.ID,
 			Target:     1,
 		},
 	})
 	if err := cp.App.Sandbox.MaintainWarmPool(ctx); err != nil {
 		t.Fatal(err)
 	}
-	coldB, err := cp.App.Sandbox.Claim(ctx, tenantB, "cold-b-no-leak", types.Command{
+	coldB, err := cp.App.Sandbox.Claim(ctx, tenantB, "cold-b-no-leak", types.ClaimSandboxRequest{
 		Image:      harness.DefaultImage,
-		Shape:      harness.DefaultShape,
+		Shape:      harness.ShapePtr(harness.DefaultShape),
 		TTLSeconds: 60,
 		Policy: types.Policy{
 			Mode: types.PolicyModeNone,
@@ -295,16 +394,16 @@ func TestCheckpointAndForkNeverUseWarmPool(t *testing.T) {
 	cp := harness.OpenControlPlane(t, nil)
 	ctx := context.Background()
 
-	golden, err := cp.App.Sandbox.Build(ctx, cp.Tenant, "build-for-fork", types.Command{
+	golden, err := cp.App.Sandbox.CreateTemplate(ctx, cp.Tenant, "build-for-fork", types.CreateTemplateRequest{
 		Image: harness.DefaultImage,
 		Shape: harness.DefaultShape,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	src, err := cp.App.Sandbox.Claim(ctx, cp.Tenant, "claim-for-ckpt", types.Command{
+	src, err := cp.App.Sandbox.Claim(ctx, cp.Tenant, "claim-for-ckpt", types.ClaimSandboxRequest{
 		Image:      harness.DefaultImage,
-		Shape:      harness.DefaultShape,
+		Shape:      harness.ShapePtr(harness.DefaultShape),
 		TTLSeconds: 60,
 		Policy: types.Policy{
 			Mode: types.PolicyModeNone,
@@ -313,27 +412,20 @@ func TestCheckpointAndForkNeverUseWarmPool(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ckpt, err := cp.App.Sandbox.Checkpoint(ctx, cp.Tenant, "ckpt-no-warm", types.Command{
-		SandboxID: src.Sandbox.ID,
-	})
+	ckpt, err := cp.App.Sandbox.Checkpoint(ctx, cp.Tenant, "ckpt-no-warm", src.Sandbox.ID, types.CreateCheckpointRequest{})
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	// Configure both template build and private checkpoint in WarmTargets:
-	// MaintainWarmPool must only warm the template snapshot, never the private checkpoint.
-	cp.ReopenWithWarmTargets(t, []sandbox.WarmTarget{
-		{
-			Shape:      harness.DefaultShape,
-			SnapshotID: golden.SnapshotID,
-			Target:     1,
-		},
-		{
-			Shape:      harness.DefaultShape,
-			SnapshotID: ckpt.SnapshotID,
-			Target:     1,
-		},
-	})
+	// A checkpoint is never a valid warm target: only images and templates are.
+	warmTargets := []sandbox.WarmTarget{
+		{Shape: harness.DefaultShape, TemplateID: golden.ID, Target: 1},
+		{Shape: harness.DefaultShape, TemplateID: ckpt.ID, Target: 1},
+	}
+	if err := sandbox.ValidateWarmTargets(warmTargets, 4); err == nil {
+		t.Fatal("expected checkpoint to be rejected as a warm target")
+	}
+	cp.ReopenWithWarmTargets(t, warmTargets[:1])
 	launchesBefore := cp.Backend.Count("launch")
 	if err := cp.App.Sandbox.MaintainWarmPool(ctx); err != nil {
 		t.Fatal(err)
@@ -342,10 +434,10 @@ func TestCheckpointAndForkNeverUseWarmPool(t *testing.T) {
 		t.Fatalf("MaintainWarmPool launched %d VMs, want 1 (template only, not checkpoint)", got)
 	}
 
-	// Claiming from checkpoint uses golden clone, never warm pool.
-	ckptClaim, err := cp.App.Sandbox.Claim(ctx, cp.Tenant, "claim-ckpt", types.Command{
-		SnapshotID: ckpt.SnapshotID,
-		TTLSeconds: 60,
+	// Claiming from checkpoint always clones, never drawing from the warm pool.
+	ckptClaim, err := cp.App.Sandbox.Claim(ctx, cp.Tenant, "claim-ckpt", types.ClaimSandboxRequest{
+		CheckpointID: ckpt.ID,
+		TTLSeconds:   60,
 		Policy: types.Policy{
 			Mode: types.PolicyModeNone,
 		},
@@ -353,15 +445,14 @@ func TestCheckpointAndForkNeverUseWarmPool(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ckptClaim.Sandbox.ProvisionSource != "golden" {
-		t.Fatalf("checkpoint claim ProvisionSource = %q, want golden", ckptClaim.Sandbox.ProvisionSource)
+	if ckptClaim.Sandbox.ProvisionSource != types.ProvisionClone {
+		t.Fatalf("checkpoint claim ProvisionSource = %q, want clone", ckptClaim.Sandbox.ProvisionSource)
 	}
 
 	// Forking from snapshot does NOT consume the ready warm VM.
-	forked, err := cp.App.Sandbox.Fork(ctx, cp.Tenant, "fork-golden", types.Command{
-		CheckpointID: golden.ID,
-		Count:        1,
-		TTLSeconds:   60,
+	forked, err := cp.App.Sandbox.ForkTemplate(ctx, cp.Tenant, "fork-template", golden.ID, types.ForkRequest{
+		Count:      1,
+		TTLSeconds: 60,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -370,7 +461,7 @@ func TestCheckpointAndForkNeverUseWarmPool(t *testing.T) {
 		t.Fatalf("fork result = %+v, want 1 fork sandbox", forked)
 	}
 	var warmRemaining int
-	if err := cp.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM vms WHERE purpose='warm' AND backing_snapshot_id=?`, golden.SnapshotID).Scan(&warmRemaining); err != nil {
+	if err := cp.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM vms WHERE purpose='warm' AND backing_snapshot_id=?`, golden.ID).Scan(&warmRemaining); err != nil {
 		t.Fatal(err)
 	}
 	if warmRemaining != 1 {
@@ -398,9 +489,9 @@ func TestWarmPoolAdoptAndGCWithEmptyTenantID(t *testing.T) {
 	// Reopen runs Adopt(); live unclaimed warm VMs (tenant_id='') survive restart.
 	cp.ReopenWithWarmTargets(t, targets)
 	launchesBeforeClaim := cp.Backend.Count("launch")
-	claimed, err := cp.App.Sandbox.Claim(ctx, cp.Tenant, "claim-after-adopt", types.Command{
+	claimed, err := cp.App.Sandbox.Claim(ctx, cp.Tenant, "claim-after-adopt", types.ClaimSandboxRequest{
 		Image:      harness.DefaultImage,
-		Shape:      harness.DefaultShape,
+		Shape:      harness.ShapePtr(harness.DefaultShape),
 		TTLSeconds: 60,
 		Policy: types.Policy{
 			Mode: types.PolicyModeNone,
@@ -481,9 +572,9 @@ func TestSeparateStateDirAndDataDirLayout(t *testing.T) {
 	tenantPrincipal := auth.Principal{
 		TenantID: "tenant",
 	}
-	claimed, err := app.Sandbox.Claim(ctx, tenantPrincipal, "sep-claim", types.Command{
+	claimed, err := app.Sandbox.Claim(ctx, tenantPrincipal, "sep-claim", types.ClaimSandboxRequest{
 		Image:      harness.DefaultImage,
-		Shape:      harness.DefaultShape,
+		Shape:      harness.ShapePtr(harness.DefaultShape),
 		TTLSeconds: 60,
 		Policy: types.Policy{
 			Mode: types.PolicyModeNone,
@@ -493,9 +584,7 @@ func TestSeparateStateDirAndDataDirLayout(t *testing.T) {
 		_ = app.Close(ctx)
 		t.Fatalf("claim = %+v, %v", claimed, err)
 	}
-	ckpt, err := app.Sandbox.Checkpoint(ctx, tenantPrincipal, "sep-ckpt", types.Command{
-		SandboxID: claimed.Sandbox.ID,
-	})
+	ckpt, err := app.Sandbox.Checkpoint(ctx, tenantPrincipal, "sep-ckpt", claimed.Sandbox.ID, types.CreateCheckpointRequest{})
 	if err != nil {
 		_ = app.Close(ctx)
 		t.Fatal(err)

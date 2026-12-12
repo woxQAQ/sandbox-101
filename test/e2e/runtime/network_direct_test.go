@@ -109,7 +109,7 @@ func runGuestDirectTCP(t *testing.T, ctx context.Context, dep *rtharness.Deploym
 		}
 	}
 
-	direct := tenant.Claim(t, ctx, "tcp-direct", types.Command{
+	direct := tenant.Claim(t, ctx, "tcp-direct", types.ClaimSandboxRequest{
 		Policy: types.Policy{
 			Mode:           types.PolicyModeDirect,
 			AllowedCIDRs:   []string{allowed + "/32"},
@@ -119,7 +119,7 @@ func runGuestDirectTCP(t *testing.T, ctx context.Context, dep *rtharness.Deploym
 	probe(direct, "source", allowed, true)
 	probe(direct, "denied-cidr", denied, false)
 
-	none := tenant.Claim(t, ctx, "tcp-none", types.Command{
+	none := tenant.Claim(t, ctx, "tcp-none", types.ClaimSandboxRequest{
 		Policy: types.Policy{
 			Mode: types.PolicyModeNone,
 		},
@@ -127,7 +127,7 @@ func runGuestDirectTCP(t *testing.T, ctx context.Context, dep *rtharness.Deploym
 	probe(none, "none-policy", allowed, false)
 	none.Release(t, ctx, "tcp-release-none")
 
-	branches := tenant.Fork(t, ctx, "tcp-fork", direct.ID(), types.Command{
+	branches := tenant.Fork(t, ctx, "tcp-fork", direct.ID(), types.ForkRequest{
 		Count: 1,
 	})
 	probe(branches[0], "fork", allowed, true)

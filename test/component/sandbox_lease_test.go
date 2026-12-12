@@ -31,10 +31,7 @@ func TestExpireLeasesAppliesOnExpirePoliciesAndGuardsDeadline(t *testing.T) {
 		onExpire: types.OnExpirePause,
 	})
 
-	if _, err := cp.App.Sandbox.Release(ctx, cp.Tenant, "", types.Command{
-		SandboxID:     killSB.ID,
-		LeaseDeadline: killSB.Deadline.Add(time.Minute),
-	}); !errors.Is(err, sandbox.ErrConflict) {
+	if _, err := cp.App.Sandbox.Release(ctx, cp.Tenant, "", killSB.ID, killSB.Deadline.Add(time.Minute)); !errors.Is(err, sandbox.ErrConflict) {
 		t.Fatalf("mismatched LeaseDeadline release returned %v, want sandbox.ErrConflict", err)
 	}
 
@@ -140,7 +137,7 @@ func TestExpireLeasesSkipsPauseWhenDeadlineChanged(t *testing.T) {
 				return nil
 			}
 			raced.Do(func() {
-				if _, err := cp.App.Sandbox.Pause(ctx, cp.Tenant, "", target.ID); err != nil {
+				if _, err := cp.App.Sandbox.Pause(ctx, cp.Tenant, "", target.ID, time.Time{}); err != nil {
 					raceErr = err
 					return
 				}
@@ -204,7 +201,7 @@ func holdWriteTx(t *testing.T, db *store.Database) func() {
 
 func assertExplicitPauseWorks(t *testing.T, cp *harness.ControlPlane, sandboxID string) {
 	t.Helper()
-	paused, err := cp.App.Sandbox.Pause(t.Context(), cp.Tenant, "", sandboxID)
+	paused, err := cp.App.Sandbox.Pause(t.Context(), cp.Tenant, "", sandboxID, time.Time{})
 	if err != nil || paused.State != types.StatePaused {
 		t.Fatalf("explicit Pause(%s) = %+v, %v", sandboxID, paused, err)
 	}
@@ -244,8 +241,7 @@ func runExpirePauseConcurrentRenewRace(t *testing.T, autoRenew bool) {
 			renewErrCh <- err
 			return
 		}
-		_, err := cp.App.Sandbox.Renew(ctx, cp.Tenant, "", types.Command{
-			SandboxID:  target.ID,
+		_, err := cp.App.Sandbox.Renew(ctx, cp.Tenant, "", target.ID, types.RenewSandboxRequest{
 			TTLSeconds: 60,
 		})
 		renewErrCh <- err
