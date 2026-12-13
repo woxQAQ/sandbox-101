@@ -11,9 +11,9 @@ import (
 	"time"
 
 	"github.com/woxQAQ/silo/internal/errs"
-	"github.com/woxQAQ/silo/internal/fsutil"
+	"github.com/woxQAQ/silo/internal/fsx"
+	"github.com/woxQAQ/silo/internal/host"
 	"github.com/woxQAQ/silo/internal/host/storage"
-	hosttypes "github.com/woxQAQ/silo/internal/host/types"
 	"github.com/woxQAQ/silo/internal/sandbox/internal/dbgen"
 	"github.com/woxQAQ/silo/internal/store"
 	"github.com/woxQAQ/silo/internal/store/snapshot"
@@ -228,7 +228,7 @@ func (s *Service) cleanupFailedCapture(plan capturePlan) {
 	s.cleanupRetired(bg, plan.snapID)
 }
 
-func (s *Service) prepareCaptureBoundary(resource hosttypes.Resource, opID string) (*storage.CaptureBoundary, error) {
+func (s *Service) prepareCaptureBoundary(resource host.Resource, opID string) (*storage.CaptureBoundary, error) {
 	if err := os.MkdirAll(filepath.Join(resource.Dir, "capture"), 0o711); err != nil {
 		return nil, err
 	}
@@ -238,7 +238,7 @@ func (s *Service) prepareCaptureBoundary(resource hosttypes.Resource, opID strin
 	}
 	captureLeaf := filepath.Join(boundary.Path, "ch")
 	type captureWriterPreparer interface {
-		PrepareCaptureWriter(resource hosttypes.Resource, dst string) error
+		PrepareCaptureWriter(resource host.Resource, dst string) error
 	}
 	if preparer, ok := s.backend.(captureWriterPreparer); ok {
 		if err := preparer.PrepareCaptureWriter(resource, captureLeaf); err != nil {
@@ -250,7 +250,7 @@ func (s *Service) prepareCaptureBoundary(resource hosttypes.Resource, opID strin
 
 func (s *Service) capturePausedArtifacts(
 	ctx context.Context,
-	resource hosttypes.Resource,
+	resource host.Resource,
 	boundary *storage.CaptureBoundary,
 ) (bool, error) {
 	if err := s.fault("capture.vm"); err != nil {
@@ -261,7 +261,7 @@ func (s *Service) capturePausedArtifacts(
 		return false, err
 	}
 	diskDest := filepath.Join(boundary.Path, "publication", "disk.raw")
-	return fsutil.CopyFileReflink(resource.Disk, diskDest, 0o600)
+	return fsx.CopyFileReflink(resource.Disk, diskDest, 0o600)
 }
 
 func (s *Service) sealCapturePublication(
@@ -393,8 +393,8 @@ func logCaptureStorageStats(report captureStorageReport) {
 			"memory_materialize_reflinked", report.memoryReflinked,
 		)
 	}
-	memStats, memErr := fsutil.InspectFileExtents(filepath.Join(report.snapDir, "ch", "memory-ranges"))
-	diskStats, diskErr := fsutil.InspectFileExtents(filepath.Join(report.snapDir, "disk.raw"))
+	memStats, memErr := fsx.InspectFileExtents(filepath.Join(report.snapDir, "ch", "memory-ranges"))
+	diskStats, diskErr := fsx.InspectFileExtents(filepath.Join(report.snapDir, "disk.raw"))
 	attrs := []any{
 		"snapshot",
 		report.snapshotID,

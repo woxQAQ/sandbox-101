@@ -20,7 +20,8 @@ import (
 	"github.com/woxQAQ/silo/internal/errs"
 	"github.com/woxQAQ/silo/internal/registry"
 	"github.com/woxQAQ/silo/internal/store"
-	"github.com/woxQAQ/silo/internal/syncutil"
+	"github.com/woxQAQ/silo/internal/store/sqlite"
+	"github.com/woxQAQ/silo/internal/syncx"
 	"github.com/woxQAQ/silo/test/oci"
 )
 
@@ -73,18 +74,18 @@ func setRegistryTransport(svc *Service, transport http.RoundTripper, bodyWindow 
 
 func newPullService(t *testing.T) *Service {
 	t.Helper()
-	st, err := store.Open(filepath.Join(t.TempDir(), "state"), true)
+	st, err := sqlite.Open(filepath.Join(t.TempDir(), "state"), true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
 		_ = st.Close()
 	})
-	life := syncutil.NewLifetime(t.Context())
+	life := syncx.NewLifetime(t.Context())
 	client := registry.NewClient(registry.Options{})
 	return NewService(st.Handle(), Dependencies{
 		Lifetime:      life,
-		AdmissionGate: syncutil.NewAdmissionGate(life),
+		AdmissionGate: syncx.NewAdmissionGate(life),
 		HostDiskUsage: func(context.Context, store.DBTX) (int64, error) {
 			return 0, nil
 		},

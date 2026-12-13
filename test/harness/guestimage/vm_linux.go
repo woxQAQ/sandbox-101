@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/woxQAQ/silo/internal/fsutil"
+	"github.com/woxQAQ/silo/internal/fsx"
 	"github.com/woxQAQ/silo/internal/host/guest"
 	"github.com/woxQAQ/silo/internal/host/storage"
 	"github.com/woxQAQ/silo/protocol"
@@ -252,7 +252,7 @@ func (vm *GuestVM) Capture(t *testing.T, upper, name string) string {
 	vm.API(t, "vm.snapshot", map[string]any{
 		"destination_url": "file://" + capture,
 	})
-	if err := fsutil.CopyFile(upper, filepath.Join(capture, "disk.raw"), 0o600); err != nil {
+	if err := fsx.CopyFile(upper, filepath.Join(capture, "disk.raw"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := storage.ValidateCOWTopology(capture, 512<<20); err != nil {
@@ -271,7 +271,7 @@ func RestoreVM(t *testing.T, hypervisor, dir, capture string) *GuestVM {
 		t.Fatal(err)
 	}
 	for _, name := range []string{"config.json", "state.json"} {
-		if err := fsutil.CopyFile(filepath.Join(capture, name), filepath.Join(restore, name), 0o600); err != nil {
+		if err := fsx.CopyFile(filepath.Join(capture, name), filepath.Join(restore, name), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -280,7 +280,7 @@ func RestoreVM(t *testing.T, hypervisor, dir, capture string) *GuestVM {
 		t.Fatal(err)
 	}
 	upper := filepath.Join(dir, "upper.raw")
-	if err := fsutil.CopyFile(filepath.Join(capture, "disk.raw"), upper, 0o600); err != nil {
+	if err := fsx.CopyFile(filepath.Join(capture, "disk.raw"), upper, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	var config map[string]any

@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/woxQAQ/silo/internal/application"
-	hosttypes "github.com/woxQAQ/silo/internal/host/types"
+	"github.com/woxQAQ/silo/internal/host"
 	"github.com/woxQAQ/silo/internal/sandbox"
 	"github.com/woxQAQ/silo/test/harness"
 	"github.com/woxQAQ/silo/types"
@@ -97,7 +97,7 @@ func TestForkSnapshotPinProtectsEphemeralSnapshotFromConcurrentGC(t *testing.T) 
 
 	// Only the Fork pin protects the temporary capture during branch preparation.
 	var gcRan atomic.Bool
-	cp.Backend.Before = func(op string, _ hosttypes.Resource) error {
+	cp.Backend.Before = func(op string, _ host.Resource) error {
 		if op == "prepare" && !gcRan.Swap(true) {
 			if _, err := cp.App.GC.Collect(ctx, cp.Root, types.GCOptions{
 				Batch: 64,

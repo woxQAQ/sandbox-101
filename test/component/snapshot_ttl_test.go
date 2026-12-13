@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"github.com/woxQAQ/silo/internal/errs"
-	hosttypes "github.com/woxQAQ/silo/internal/host/types"
+	"github.com/woxQAQ/silo/internal/host"
 	"github.com/woxQAQ/silo/internal/sandbox"
 	"github.com/woxQAQ/silo/test/harness"
 	"github.com/woxQAQ/silo/types"
@@ -319,7 +319,7 @@ func TestClaimAndForkProtectedDuringConcurrentCheckpointRemoval(t *testing.T) {
 				snapID := snapshotOf(t, cp.DB, shot.ID)
 				req := types.ClaimCheckpointRequest{}
 				var ran atomic.Bool
-				cp.Backend.Before = func(name string, _ hosttypes.Resource) error {
+				cp.Backend.Before = func(name string, _ host.Resource) error {
 					if name != "prepare" || ran.Swap(true) {
 						return nil
 					}

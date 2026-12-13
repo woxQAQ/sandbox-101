@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/woxQAQ/silo/internal/errs"
-	"github.com/woxQAQ/silo/internal/fsutil"
+	"github.com/woxQAQ/silo/internal/fsx"
 )
 
 // issued and finished are cumulative across pulls and archive imports. Their
@@ -41,11 +41,11 @@ func (q *stageQuota) sample(ctx context.Context) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	free, err := fsutil.FreeBytes(s.directory)
+	free, err := fsx.FreeBytes(s.directory)
 	if err != nil {
 		return 0, err
 	}
-	if !fsutil.FitsDisk(held, free, s.safetyBytes, 1) {
+	if !fsx.FitsDisk(held, free, s.safetyBytes, 1) {
 		return 0, errs.Fail(ErrCapacityExhausted, "image.staging")
 	}
 	return finished + min(maxStagingBytes, free-held-s.safetyBytes), nil

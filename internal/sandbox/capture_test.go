@@ -10,12 +10,13 @@ import (
 	"github.com/woxQAQ/silo/internal/sandbox/internal/dbgen"
 	"github.com/woxQAQ/silo/internal/store"
 	"github.com/woxQAQ/silo/internal/store/snapshot"
+	"github.com/woxQAQ/silo/internal/store/sqlite"
 )
 
 func TestDeleteSnapshotAndCleanupSnapshotRequireDeletingTombstone(t *testing.T) {
 	t.Parallel()
 	stateDir := filepath.Join(t.TempDir(), "state")
-	st, err := store.Open(stateDir, true)
+	st, err := sqlite.Open(stateDir, true)
 	if err != nil {
 		t.Fatal(err)
 	}

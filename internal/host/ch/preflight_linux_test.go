@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/woxQAQ/silo/internal/fsutil"
+	"github.com/woxQAQ/silo/internal/fsx"
 )
 
 func TestPreflightReportsItemizedCgroupAndHypervisorFailures(t *testing.T) {
@@ -24,12 +24,12 @@ func TestPreflightReportsItemizedCgroupAndHypervisorFailures(t *testing.T) {
 	if err := os.WriteFile(fakeCH, []byte("not-an-elf"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	digest, err := fsutil.DigestFile(fakeCH)
+	digest, err := fsx.DigestFile(fakeCH)
 	if err != nil {
 		t.Fatal(err)
 	}
 	receiptPath := filepath.Join(dir, "cloud-hypervisor.json")
-	if err := fsutil.WriteJSON(receiptPath, buildReceipt{
+	if err := fsx.WriteJSON(receiptPath, buildReceipt{
 		Version:  CloudHypervisorVersion,
 		Commit:   CloudHypervisorCommit,
 		SHA256:   digest,
@@ -74,7 +74,7 @@ func TestPreflightReportsItemizedCgroupAndHypervisorFailures(t *testing.T) {
 	}
 
 	// Mismatched receipt release version must fail hypervisor check.
-	if err := fsutil.WriteJSON(receiptPath, buildReceipt{
+	if err := fsx.WriteJSON(receiptPath, buildReceipt{
 		Version:  "v0.0.0",
 		Commit:   CloudHypervisorCommit,
 		SHA256:   digest,

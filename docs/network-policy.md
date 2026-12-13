@@ -1,6 +1,6 @@
 # Direct network policy contract
 
-Silo owns desired policy, activation state, and teardown responsibility. `internal/host` performs explicit `SetNetworkEnabled`, `InstallNetworkPolicy`, and `VerifyNetworkPolicy` effects on the frozen `hosttypes.Resource` (`internal/host/types`). Per-VM lifecycle work is serialized by `vmLocks`, and per-sandbox configuration and data admission are serialized by `lifecycleLocks` and `configLocks`. Long host effects run outside SQLite write transactions. There is no public engine network operation API.
+Silo owns desired policy, activation state, and teardown responsibility. `internal/host` defines the frozen `host.Resource` contract while `internal/host/ch` and `internal/host/net` perform explicit `SetNetworkEnabled`, `InstallNetworkPolicy`, and `VerifyNetworkPolicy` effects. Per-VM lifecycle work is serialized by `vmLocks`, and per-sandbox configuration and data admission are serialized by `lifecycleLocks` and `configLocks` (`internal/sandbox/locks.go`). Long host effects run outside SQLite write transactions. There is no public engine network operation API.
 
 ## Policy and packet limits
 
@@ -20,7 +20,7 @@ The namespace-local nft `ct count` budget is shared across outbound/reply traffi
 
 ## Silo activation and teardown
 
-`egress.Manager` (`internal/egress/manager.go`) is the single in-process source of truth for active host egress bindings (including revision and vsock path), while `internal/sandbox` owns both activation-time host egress integrations (`proxy_sockets.go` for proxy socket handoff and `directPolicyHandle` in `activation.go` for direct verification/teardown). Persisted direct policy state lives on `vms` (`network_mode`, `network_policy`) and `sandboxes` (`settings`, `config_revision`, `fenced`).
+`proxy.Manager` (`internal/egress/proxy/proxy.go`) is the single in-process source of truth for active host egress bindings (including revision and vsock path), while `internal/sandbox` owns both activation-time host egress integrations (`proxy_sockets.go` for proxy socket handoff and `directPolicyHandle` in `activation.go` for direct verification/teardown). Persisted direct policy state lives on `vms` (`network_mode`, `network_policy`) and `sandboxes` (`settings`, `config_revision`, `fenced`).
 
 Silo activates a VM in the following order in `Service.activateVM` (`internal/sandbox/activation.go`):
 
@@ -30,11 +30,11 @@ Silo activates a VM in the following order in `Service.activateVM` (`internal/sa
 4. Revoke any prior egress binding and call `egress.Bind` with the candidate `ActiveRevision` and `DirectPolicy` handle (which verifies the installed rules on that exact candidate VM via `Verify` and registers `Teardown`).
 5. Enable the direct NIC (`SetNetworkEnabled(ctx, resource, true)`) only after policy verification, guest activation, and egress bind succeed; if enabling fails, revoke the egress binding.
 
-`directPolicyHandle` verifies the policy already installed on the candidate VM (`Verify`) and binds teardown (`Teardown`) to that exact `hosttypes.Resource`. When revoked, teardown inspects the instance and, if still alive, brings the NIC down and installs a nil (deny-all) policy.
+`directPolicyHandle` verifies the policy already installed on the candidate VM (`Verify`) and binds teardown (`Teardown`) to that exact `host.Resource`. When revoked, teardown inspects the instance and, if still alive, brings the NIC down and installs a nil (deny-all) policy.
 
 New cold/restore/clone instances start off with no inherited policy. Installing an identical policy is a verified no-op only while all effective links remain off. Replacement/revocation refuses effective active interfaces; it does not silently shut them down to satisfy the precondition. Nil policy installs deny-all.
 
-`Configure` (`internal/sandbox/service.go`) holds the sandbox's lifecycle and configuration locks, commits `fenced=1`, closes tracked data connections, and revokes the old egress binding before re-running `activateVM`, updating `vms` network metadata, and clearing the fence while incrementing `config_revision`. Any networking, guest, binding, or SQL failure leaves `fenced=1` blocking data admission; automatic rebind never clears an explicit fence.
+`Configure` (`internal/sandbox/configure.go`) holds the sandbox's lifecycle and configuration locks, commits `fenced=1`, closes tracked data connections, and revokes the old egress binding before re-running `activateVM`, updating `vms` network metadata, and clearing the fence while incrementing `config_revision`. Any networking, guest, binding, or SQL failure leaves `fenced=1` blocking data admission; automatic rebind never clears an explicit fence.
 
 During VM retirement (`cleanupVM` in `internal/sandbox/vm.go`), Silo inspects the instance under its VM lock, disables the NIC, revokes direct policy (`InstallNetworkPolicy(ctx, resource, nil)`), stops the VMM, and removes runtime resources. Uncertain host inspection (`errs.StatusUncertain`) stops cleanup without deleting files or the `deleting` tombstone so GC retries safely.
 

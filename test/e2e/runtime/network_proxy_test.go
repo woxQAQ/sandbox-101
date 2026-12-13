@@ -17,7 +17,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/woxQAQ/silo/internal/dataplane"
+	"github.com/woxQAQ/silo/internal/audit"
 	"github.com/woxQAQ/silo/internal/egress"
 	rtharness "github.com/woxQAQ/silo/test/harness/runtime"
 	"github.com/woxQAQ/silo/types"
@@ -171,7 +171,7 @@ func runGuestProxyAndSecrets(t *testing.T, ctx context.Context, dep *rtharness.D
 	}
 
 	// Verify audit.jsonl recorded inject, allow, and deny events for this sandbox.
-	auditPath := filepath.Join(dep.StateDir, "audit", dataplane.AuditActiveName)
+	auditPath := filepath.Join(dep.StateDir, "audit", audit.ActiveName)
 	rawAudit, err := os.ReadFile(auditPath)
 	if err != nil {
 		t.Fatalf("read egress audit log %s: %v", auditPath, err)

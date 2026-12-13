@@ -8,12 +8,12 @@ import (
 
 	"github.com/woxQAQ/silo/internal/auth"
 	"github.com/woxQAQ/silo/internal/errs"
-	hosttypes "github.com/woxQAQ/silo/internal/host/types"
+	"github.com/woxQAQ/silo/internal/host"
 	"github.com/woxQAQ/silo/internal/sandbox"
 	"github.com/woxQAQ/silo/types"
 )
 
-func (p *Plane) verifyDirectNetwork(ctx context.Context, vm sandbox.VMRecord, resource hosttypes.Resource, settings sandbox.Settings) error {
+func (p *Plane) verifyDirectNetwork(ctx context.Context, vm sandbox.VMRecord, resource host.Resource, settings sandbox.Settings) error {
 	expected, err := sandbox.DirectNetworkPolicy(settings.Policy)
 	if err != nil {
 		return err
@@ -21,7 +21,7 @@ func (p *Plane) verifyDirectNetwork(ctx context.Context, vm sandbox.VMRecord, re
 	if vm.NetworkMode != types.PolicyModeDirect || !reflect.DeepEqual(vm.NetworkPolicy, expected) {
 		return errs.Fail(ErrConflict, "dataplane.verify_direct.policy_mismatch", slog.String("vm", vm.ID))
 	}
-	backend, ok := p.backend.(hosttypes.NetworkPolicyBackend)
+	backend, ok := p.backend.(host.NetworkPolicyBackend)
 	if !ok {
 		return errs.Fail(ErrIncompatible, "dataplane.verify_direct.backend_unavailable")
 	}

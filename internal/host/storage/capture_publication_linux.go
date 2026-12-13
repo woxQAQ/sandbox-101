@@ -8,7 +8,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/woxQAQ/silo/internal/fsutil"
+	"github.com/woxQAQ/silo/internal/fsx"
 )
 
 // ErrCaptureBoundaryChanged means the retained directory proof no longer matches.
@@ -38,7 +38,7 @@ func (c *CaptureBoundary) SealPublication(directory string, manifest []byte) err
 	if err := verifySnapshotDirectory(directory, c.SnapshotDirIdentity); err != nil {
 		return err
 	}
-	if err := fsutil.AtomicWrite(filepath.Join(directory, "manifest.json"), manifest, 0o600); err != nil {
+	if err := fsx.AtomicWrite(filepath.Join(directory, "manifest.json"), manifest, 0o600); err != nil {
 		return err
 	}
 	if err := SealTree(directory); err != nil {
@@ -51,7 +51,7 @@ func (c *CaptureBoundary) SealPublication(directory string, manifest []byte) err
 	// snapshots do not evict active VMs' working sets. The publication directory
 	// is private and unpublished, so no running VM shares these inodes yet.
 	for _, rel := range []string{"disk.raw", filepath.Join("ch", "memory-ranges")} {
-		_ = fsutil.DropPageCache(filepath.Join(directory, rel))
+		_ = fsx.DropPageCache(filepath.Join(directory, rel))
 	}
 	return nil
 }

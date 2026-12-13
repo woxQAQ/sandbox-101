@@ -1,6 +1,6 @@
 # Silo 资源架构
 
-Silo 是单宿主唯一持久控制面。`cmd/silo` 同时提供同步业务 HTTP 与本地私有管理 UDS；`internal/` 独占一份 SQLite 数据库和节点私有凭据目录，围绕资源表（`sandboxes`、`vms`、`snapshots`、`images`、`tenants`）直接管理生命周期、配额、恢复与 GC。`internal/host/{types,storage,erofs,guest,net,ch}` 执行明确指定的宿主效果并返回现场观测，不打开控制数据库，也没有自主重试或恢复循环。
+Silo 是单宿主唯一持久控制面。`cmd/silo` 负责 CLI 与配置解析并交由唯一组合根 `internal/application` 启动同步业务 HTTP 与本地私有管理 UDS；`internal/` 独占一份 SQLite 数据库和节点私有凭据目录，围绕资源表（`sandboxes`、`vms`、`snapshots`、`images`、`tenants`）直接管理生命周期、配额、恢复与 GC。顶层契约包 `internal/host` 定义显式宿主边界，子包适配器 `internal/host/{ch,erofs,guest,net,storage}` 执行明确指定的宿主效果并返回现场观测，不打开控制数据库，也没有自主重试或恢复循环。
 
 ```mermaid
 flowchart LR
@@ -15,12 +15,17 @@ flowchart LR
     L --> C2[Control 协作]
 ```
 
-内部职责按无环 DAG 组织，`internal/application.App` 装配组件、启动对账并管理优雅关停顺序：
+内部职责按无环 DAG 组织，`internal/application` 是唯一组合根（Composition Root），负责装配服务图、注入具体驱动适配器、暴露业务/管理 HTTP Handler、驱动启动对账与优雅关停顺序：
 
 ```mermaid
 flowchart TD
-    App["internal/application.App (装配 & Reconciler)"] --> API[internal/api HTTP/UDS]
+    App["internal/application (唯一组合根 & Reconciler)"] --> API[internal/api HTTP/UDS]
     App --> Data[internal/dataplane]
+    App --> Audit[internal/audit]
+    App --> Proxy[internal/egress/proxy]
+    App --> Reg[internal/registry]
+    App --> SQLite[internal/store/sqlite]
+    App --> CH[internal/host/ch + guest]
     App --> GC[internal/gc]
     API --> Data
     API --> GC
@@ -33,28 +38,48 @@ flowchart TD
     Data --> SB
     SB --> Image
     SB --> Tenant
-    SB --> Store[internal/store.State]
+    SB --> Store[internal/store 契约]
     Image --> Store
     Tenant --> Store
 ```
 
 各核心内部包边界：
 - `internal/cli`：基于 `pflag` 的零额外依赖轻量命令树模型（`Command`），供 `cmd/silo` 与 `cmd/siloctl` 统一声明子命令、继承/本地 flag 边界、参数校验与帮助输出。
-- `internal/auth`：无 SQL 认证叶子包（`Principal`、`Authenticator`、`TokenDigest`），通过接口查询租户与 sandbox token 摘要。
-- `internal/syncutil`：轻量键锁（`KeyedLocks`）与关闭生命周期屏障（`Lifetime`）。
-- `internal/migration`：维护 [SQLite baseline](../internal/migration/000000_baseline.up.sql)，提供 `InstallBaseline` 和 `VerifyIdentity`。`sqlc` 与 `internal/store` 共享同一份 schema。
-- `internal/store`：独占 `<StateDir>`（`silo.db`、`writer.lock`、`credentials/`、`audit/`）与 `<DataDir>`（`images/`、`vms/`、`snapshots/`），提供 `Database.WriteTx` 写序列化锁、文档编解码与底层导出/只读校验原语（`ExportDatabase`、`OpenReadOnly`、`CreateWriterLock`），不持有业务表 SQL 或备份策略；子包 `internal/store/credential` 负责 `<StateDir>/credentials/` 私有文件存储原语（`0700`/`0600`/`O_NOFOLLOW`/原子写），子包 `internal/store/snapshot` 负责 `snapshots/snap-*` 的原子落盘、从磁盘校验 manifest 身份和摘要与进程内读者钉扎（`Pin`/`Pinned`）。
-- `internal/tenant`：拥有 `tenants` 表读写，并直接从活跃 `sandboxes` 与 `snapshots` 聚合租户用量（`CurrentUsage`）。
+- `internal/auth`：无 SQL 认证叶子包（`Principal`、`Authenticator`、`TokenDigest`），通过消费端窄接口查询租户与 sandbox token 摘要。
+- `internal/syncx`：轻量键锁（`KeyedLocks`）、关闭生命周期屏障（`Lifetime`）与接纳排空闸门（`AdmissionGate`）。
+- `internal/migration`：维护 [SQLite baseline](../internal/migration/000000_baseline.up.sql)，提供 `InstallBaseline` 和 `VerifyIdentity`。`sqlc` 与 `internal/store/sqlite` 共享同一份 schema。
+- `internal/store`：零 SQLite 驱动依赖的顶层持久化契约包（`DBTX`、`TransactionalDB`、`Handle`、`WithReadTx`、`WithWriteTx`、`WithWriteTxIf`、`ErrWriteTxRequired`、JSON 编解码）；子包适配器 `internal/store/sqlite` 隔离 `modernc.org/sqlite`、`<StateDir>`（`silo.db`、`writer.lock` 排他锁）与 `Database.WriteTx` 单写者互斥锁（并通过 `Handle().Database` 拒绝绕过 `WithWriteTx` 的裸 `ExecContext`/可写 `BeginTx`）；`internal/store/storetest` 提供同级契约测试套件；`internal/store/backup` 封装离线备份与恢复；`internal/store/credential` 负责 `<StateDir>/credentials/` 私有文件存储原语；`internal/store/snapshot` 负责 `snapshots/snap-*` 原子落盘、manifest 校验与进程内读钉扎（`Pin`/`Pinned`）。
+- `internal/host`：零宿主驱动依赖的顶层宿主契约包（`Backend`、`NetworkPolicyBackend`、`QuarantineBackend`、`GuestAgent`、`Resource`、`Config`、`NetworkPolicy`、`GuestActivation`、`GuestSocket`）；子包适配器 `internal/host/{ch,erofs,guest,net,storage}` 隔离 Cloud Hypervisor、`go-erofs`、vsock RPC、`netlink`/`nftables` 与 COW 存储；`internal/host/hosttest` 提供同级契约测试套件。
+- `internal/egress`：零外部依赖的顶层出网契约包（`Secret`、`Binding`、`BindingTarget`、`DirectPolicy`、`AuditEvent`、`Portal`）；子包适配器 `internal/egress/proxy` 隔离 `go-socks5`、HTTP/TLS MITM 代理与托管/外部 PKI 管理；`internal/egress/egresstest` 提供同级契约测试套件。
+- `internal/audit`：拥有独立互斥锁与轮转生命周期的节点私有 JSONL 出网审计日志包（`Log`、`Options`、`Open`），由组合根注入 `egress/proxy` 与 `Reconciler`。
 - `internal/netguard`：供镜像拉取和出网代理共用的目标 IP 校验规则。
-- `internal/registry`：隔离外部 OCI registry 拉取驱动（ORAS）、公网 HTTPS + `netguard` 拨号守卫与慢滴传输监控（32 KiB / 30s），在装配层注入 `internal/image`。
-- `internal/image`：拥有 `images`、`image_references` 与 `image_caches`，执行引用解析、归档导入、OCI/EROFS 物化与安全清理，通过窄接口驱动远端拉取并通过 `HostDiskUsage` 核验节点磁盘预算。
-- `internal/egress/types`：零外部依赖契约叶子包，承载 `Secret`、`Binding`、`BindingTarget`、`DirectPolicy` 与 `AuditEvent`，使控制面与数据面不直接依赖重出网代理实现包 `internal/egress`。
-- `internal/sandbox`：核心控制面，直接拥有 `sandboxes`、`vms`、`snapshots`、`templates`、`checkpoints`、`boot_caches`、`idempotency_keys` 持久化、节点宿主容量聚合（`HostUsage`）、备份凭据一致性校验（`VerifySandboxTokenCredentials`）、激活期出口宿主集成（`ProxySockets` 代理 socket 属主交接与 direct 模式 `Verify`/`Teardown`），并在文件组织上按单一领域动词平铺切片同步 API 路径（`claim.go`、`pause.go`、`resume.go`、`release.go`、`configure.go`、`lease.go`、`checkpoint.go`、`template.go`、`build.go`、`fork.go`、`quarantine.go`）与后台对账路径（`reconcile_startup.go`、`reconcile_leases.go`、`reconcile_warm_pool.go`、`reconcile_gc.go`）。
-- `internal/dataplane`：实时数据面准入（`Plane`，直接向 `egress` 核对活跃绑定代际与路径）、连接追踪与关停屏障（`Connections`）、JSONL 出网审计（`AuditLog`）与签名 Preview。
+- `internal/registry`：隔离外部 OCI registry 拉取驱动（ORAS）、公网 HTTPS + `netguard` 拨号守卫与慢滴传输监控（32 KiB / 30s），在组合根注入 `internal/image`。
+- `internal/tenant`：拥有 `tenants` 表读写，并直接从活跃 `sandboxes` 与 `snapshots` 聚合租户用量（`CurrentUsage`）。
+- `internal/image`：拥有 `images`、`image_references` 与 `image_caches`，执行引用解析、归档导入、OCI/EROFS 物化与安全清理，通过消费端窄接口 `RemoteRepository` 驱动远端拉取并通过 `HostDiskUsage` 核验节点磁盘预算。
+- `internal/sandbox`：核心控制面，直接拥有 `sandboxes`、`vms`、`snapshots`、`templates`、`checkpoints`、`boot_caches`、`idempotency_keys` 持久化、锁层级所有权（`Locks`：`Idem → Lifecycle → Config → VM → WriteTx`）、节点宿主容量聚合（`HostUsage`）、备份凭据一致性校验与激活期出口宿主集成，按单一领域动词与 `<topic>_<subtopic>.go` 二级前缀平铺切片同步 API 路径（`sandbox.go`、`claim.go`、`pause.go`、`resume.go`、`release.go`、`configure.go`、`lease.go`、`checkpoint.go`、`template.go`、`build.go`、`fork.go`、`fork_branch.go`、`quarantine.go`、`quarantine_inspect.go`、`quarantine_purge.go`）与后台对账路径（`reconcile_startup.go`、`reconcile_leases.go`、`reconcile_warm_pool.go`、`reconcile_gc.go`）。
+- `internal/dataplane`：实时数据面准入（`Plane`，借用 `sandbox.Locks` 与 `egress` 核对活跃绑定代际与路径）、连接追踪与关停屏障（`Connections`）与签名 Preview。
 - `internal/gc`：统一资源清理与只读 `DryRun` 报告，负责回收 `deleting` 资源、无引用内部快照/缓存、过期凭据版本与过期幂等键。
-- `internal/application`：装配应用（注入 `internal/registry`、`internal/egress` 与 `EnableEgress`/`ConfigureEgress` 选项）、承载离线运维命令（`BackupState`/`RestoreBackup`、`InspectStateReport`、`RotateEgressIntermediateCA`、`RotatePreviewKeys`），并驱动启动对账（接管存活 VM、标记崩溃残留为 `deleting`）与周期维护（租约收割、统一清理、warm pool 维持）。
+- `internal/application`：唯一组合根，装配全部领域服务、宿主机后端（`OpenHost`）、HTTP/UDS 服务监听与维护循环（`Serve`/`Maintain`）、离线运维薄入口（`ops.go`）以及启动对账与周期维护（`Reconciler`）。
 
 私有 `sqlc` 位于 `internal/{tenant,image,sandbox}`，生成代码在各自 `internal/dbgen/`。
+
+## 包与文件组织规范
+
+本仓遵循以下包与文件划分规则：
+
+### 包划分规则
+1. **端口-适配器 + 重依赖防火墙**：统一遵循「顶层契约包 + 子包适配器 + 同级契约测试包」（如 `internal/host` + `host/{ch,erofs,guest,net,storage}` + `host/hosttest`、`internal/egress` + `egress/proxy` + `egress/egresstest`、`internal/store` + `store/sqlite` + `store/storetest`），不将重外部驱动（`modernc.org/sqlite`、`go-socks5`、`oras-go/v2`、`nftables`/`netlink`/`netns`、`go-erofs`、`gin`）泄漏到顶层契约或领域控制面包。
+2. **唯一的组合根（Composition Root）**：`internal/application` 是唯一装配点，负责实例化具体适配器、注入锁层级并暴露运行入口；`cmd/silo` 仅做 CLI/配置解析，领域/数据面/API 包不直接导入具体驱动适配器。
+3. **按锁与状态所有权边界决定独立成包**：拥有独立互斥锁与生命周期的能力抽成独立 package（如 `internal/audit`、`internal/limiter`、`internal/store/credential`、`internal/store/snapshot`），共享同一套锁和强不变式的核心状态机保持单包平铺。
+4. **谁使用、谁定义接口**：消费端按需定义窄接口（如 `sandbox.Guest`、`sandbox.Egress`、`sandbox.ImageResolver`、`dataplane.InstanceInspector`、`dataplane.PlaneGuest`、`image.RemoteRepository`、`api.NodeControl`），实现适配器包不定义提供方接口。
+
+### 文件划分与命名规则
+1. **包同名主文件 `<pkg>.go` 承载骨架与词汇**：每个非生成生产包以 `<pkg>.go`（或 Linux 专属 `<pkg>_linux.go`）承载包注释、核心类型、错误词汇与构造函数。
+2. **控制面大包按单动词与后台循环横向切片**：同一 Receiver 的大包（如 `internal/sandbox`、`internal/image`）按单个领域动词与后台对账循环平铺切片；复杂动词用 `<topic>_<subtopic>.go` 二级前缀继续劈开（如 `reconcile_*`、`quarantine_{inspect,purge}`、`fork_branch`、`nft_{compile,install,verify}_linux`），不建深目录。
+3. **网络数据面包按数据包处理链路或子组件拆**：如 `internal/egress/proxy`（`socket`、`http`、`socks`、`mitm`、`tls`、`guard`、`secrets`、`pki`）与 `internal/dataplane`（`admission`、`auto_resume`、`binding_reconcile`、`connections`、`policy`、`preview`、`preview_keys`）。
+4. **并发不变式由存储边界与运行时探针兜底**：写事务串行化由 `sqlite.State.Handle().Database` 在存储入口直接拦截非 `WithWriteTx` 写操作（返回 `store.ErrWriteTxRequired`，连 `sqlc` 误传非事务句柄一并拦截）；长耗时外部效果不持写锁由 `test/harness` 在全部组件测试中结合 `sqlite.Database.WriteLockFree()` 与同 goroutine 调用栈探针实时验证；共享键锁层级集中声明在 [internal/sandbox/locks.go](../internal/sandbox/locks.go)。
+5. **跨平台隔离采用标准三文件 Build Tag 模式**：被跨平台纯 Go 包依赖的 OS 边界包（`internal/fsx`、`internal/unixsock`、`internal/store/sqlite`、`internal/store/credential`、`internal/application/host`）采用 `<name>.go` + `<name>_linux.go`（`//go:build linux`）+ `<name>_other.go`（`//go:build !linux`）；纯 Linux 宿主驱动和 CLI/SDK 保持简洁不强凑空壳。
+6. **测试按行为场景与非功能属性拆分，非代码资产就近伴随**：不追求测试文件与源码 1:1 对应（如 `test/component/*`、`audit_limit_test.go`、`pull_isolation_test.go`）；`queries.sql`、SQL baseline 与契约 `README.md` 紧邻所属包存放。
 
 ## 职责与执行边界
 
@@ -80,6 +105,6 @@ Silo 信任受自身 `flock` 与 `0700/0600` 权限保护的私有 SQLite 数据
 
 ## 锁与生命周期
 
-- 单机写事务统一经 `store.Database.WriteTx` 串行化；长耗时外部操作（CH 启停、磁盘拷贝、hash、guest RPC）绝不持有数据库写锁。
-- 业务并发由按资源 ID 粒度的 `syncutil.KeyedLocks` 串行保护；在途快照读取由 `internal/store/snapshot` 进程内读钉扎保护。
+- 单机写事务统一经 `store.WithWriteTx` / `sqlite.Database.WriteTx` 串行化；长耗时外部操作（CH 启停、磁盘拷贝、hash、guest RPC）绝不持有数据库写锁。
+- 业务并发遵循 [internal/sandbox/locks.go](../internal/sandbox/locks.go) 记录的锁层级 `wakeupLocks → Idem → Lifecycle → Config → VM → WriteTx`；在途快照读取由 `internal/store/snapshot` 进程内读钉扎保护。
 - 优雅退出依次关闭接纳、撤销数据连接与代理、等待活跃请求结束、关闭后端与数据库，最后释放 `writer.lock`；退出不终止存活 VM，重启后由 `Reconciler` 接管。

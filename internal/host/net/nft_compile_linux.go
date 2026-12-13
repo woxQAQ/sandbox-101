@@ -13,7 +13,7 @@ import (
 	mdnetlink "github.com/mdlayher/netlink"
 	"golang.org/x/sys/unix"
 
-	hosttypes "github.com/woxQAQ/silo/internal/host/types"
+	"github.com/woxQAQ/silo/internal/host"
 )
 
 const (
@@ -566,12 +566,12 @@ func matchCTStateExprs(stateMask uint32) []expr.Any {
 	}
 }
 
-func (b *policyBatch) addPolicySetsAndChains(p *hosttypes.NetworkPolicy) error {
+func (b *policyBatch) addPolicySetsAndChains(p *host.NetworkPolicy) error {
 	allowedElems, err := ipv4IntervalElements(p.AllowedCIDRs)
 	if err != nil {
 		return err
 	}
-	deniedElems, err := ipv4IntervalElements(hosttypes.DirectDeniedCIDRs())
+	deniedElems, err := ipv4IntervalElements(host.DirectDeniedCIDRs())
 	if err != nil {
 		return err
 	}
@@ -848,7 +848,7 @@ func (b *policyBatch) addLoopbackRules() error {
 
 // buildPolicyBatch constructs the atomic netlink batch that replaces
 // `table inet engine_policy` without ever dropping the default-drop boundary.
-func buildPolicyBatch(p *hosttypes.NetworkPolicy) ([]mdnetlink.Message, error) {
+func buildPolicyBatch(p *host.NetworkPolicy) ([]mdnetlink.Message, error) {
 	var b policyBatch
 	// Add non-exclusively then delete so the same atomic transaction works
 	// whether or not `engine_policy` already exists, without touching other tables.

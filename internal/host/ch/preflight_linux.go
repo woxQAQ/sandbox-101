@@ -12,7 +12,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/woxQAQ/silo/internal/fsutil"
+	"github.com/woxQAQ/silo/internal/fsx"
 	"github.com/woxQAQ/silo/internal/host/erofs"
 )
 
@@ -74,7 +74,7 @@ func (b *CloudHypervisor) checkMkfsExt4() (string, error) {
 
 func (b *CloudHypervisor) checkHypervisor() (string, error) {
 	var receipt buildReceipt
-	if err := fsutil.ReadJSON(b.opts.BuildReceipt, &receipt); err != nil {
+	if err := fsx.ReadJSON(b.opts.BuildReceipt, &receipt); err != nil {
 		return "", fmt.Errorf("pinned CH build receipt: %v", err)
 	}
 	if receipt.Commit != CloudHypervisorCommit || receipt.Features != cloudBuildFeatures {
@@ -83,7 +83,7 @@ func (b *CloudHypervisor) checkHypervisor() (string, error) {
 	if receipt.Version != "" && receipt.Version != CloudHypervisorVersion {
 		return "", errors.New("CH release version is not pinned baseline")
 	}
-	hash, err := fsutil.DigestFile(b.opts.Binary)
+	hash, err := fsx.DigestFile(b.opts.Binary)
 	if err != nil || hash != receipt.SHA256 {
 		return "", errors.New("CH binary digest does not match trusted build receipt")
 	}

@@ -18,7 +18,7 @@ import (
 	v1 "github.com/opencontainers/image-spec/specs-go/v1"
 
 	"github.com/woxQAQ/silo/internal/errs"
-	"github.com/woxQAQ/silo/internal/fsutil"
+	"github.com/woxQAQ/silo/internal/fsx"
 	"github.com/woxQAQ/silo/internal/host/storage"
 )
 
@@ -31,14 +31,14 @@ const (
 // SafeRemoveTree checks mounts at and below its target. Also reject a mount
 // or symlink at the shared parent before creating or enumerating operations.
 func (s *Service) openStaging(create bool) (*os.File, error) {
-	data, err := fsutil.OpenDir(s.directory)
+	data, err := fsx.OpenDir(s.directory)
 	if err != nil {
 		return nil, err
 	}
 	defer func() {
 		_ = data.Close()
 	}()
-	return fsutil.OpenConfinedDir(data, stagingDir, create, 0o700)
+	return fsx.OpenConfinedDir(data, stagingDir, create, 0o700)
 }
 
 func (s *Service) createStage() (string, error) {
@@ -50,7 +50,7 @@ func (s *Service) createStage() (string, error) {
 		_ = parent.Close()
 	}()
 	id := newWorkID()
-	if err := fsutil.MkdirAt(parent, id, 0o700); err != nil {
+	if err := fsx.MkdirAt(parent, id, 0o700); err != nil {
 		return "", err
 	}
 	return filepath.Join(parent.Name(), id), nil
@@ -166,7 +166,7 @@ func (s *imageStage) metadata(desc v1.Descriptor, dst any) error {
 		return errors.New("missing image metadata or size mismatch")
 	}
 	path := filepath.Join(s.blobs(), desc.Digest.Encoded())
-	if err := fsutil.Regular(path); err != nil {
+	if err := fsx.Regular(path); err != nil {
 		return err
 	}
 	data, err := os.ReadFile(path)

@@ -20,7 +20,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	hosttypes "github.com/woxQAQ/silo/internal/host/types"
+	"github.com/woxQAQ/silo/internal/host"
 	"github.com/woxQAQ/silo/types"
 )
 
@@ -73,10 +73,10 @@ func TestHostPolicyRootlessCgroup(t *testing.T) {
 		}
 	}
 	rootlessWrite(t, filepath.Join(root, "cgroup.subtree_control"), "+cpu +memory +pids +io")
-	r := hosttypes.Resource{
+	r := host.Resource{
 		VMID:     "bounded",
 		Instance: "host-policy",
-		Config: hosttypes.Config{
+		Config: host.Config{
 			Shape: types.Shape{
 				VCPUs:     1,
 				MemoryMiB: 64,
@@ -303,7 +303,7 @@ func TestHostPolicyRootlessCgroupWorker(t *testing.T) {
 
 const rootlessIOBytes = 4 << 20
 
-func rootlessCgroupIO(t *testing.T, b *CloudHypervisor, r hosttypes.Resource) {
+func rootlessCgroupIO(t *testing.T, b *CloudHypervisor, r host.Resource) {
 	t.Helper()
 	scope := b.scope(r)
 	if err := b.setupScope(r, false); err != nil {

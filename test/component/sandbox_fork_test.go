@@ -11,7 +11,7 @@ import (
 
 	"github.com/woxQAQ/silo/internal/application"
 	"github.com/woxQAQ/silo/internal/errs"
-	hosttypes "github.com/woxQAQ/silo/internal/host/types"
+	"github.com/woxQAQ/silo/internal/host"
 	"github.com/woxQAQ/silo/test/harness"
 	"github.com/woxQAQ/silo/types"
 )
@@ -74,7 +74,7 @@ func TestForkPartialFailureCleansUpLaunchedBranches(t *testing.T) {
 
 	var cloneLaunches atomic.Int32
 	injectedErr := errors.New("injected branch-2 launch failure")
-	cp.Backend.Before = func(name string, _ hosttypes.Resource) error {
+	cp.Backend.Before = func(name string, _ host.Resource) error {
 		if name == "launch" && cloneLaunches.Add(1) == 2 {
 			return injectedErr
 		}
@@ -137,7 +137,7 @@ func TestForkRunsConcurrentlyUnderNodeWideLimitAndCommitsAtomically(t *testing.T
 		reachedGate = make(chan struct{})
 		releaseGate = make(chan struct{})
 	)
-	cp.Backend.Before = func(name string, _ hosttypes.Resource) error {
+	cp.Backend.Before = func(name string, _ host.Resource) error {
 		if name != "launch" {
 			return nil
 		}
@@ -258,7 +258,7 @@ func TestForkFailureCancelsQueuedWaitsForInFlightAndRollsBackDirectBindings(t *t
 		releaseHeld      = make(chan struct{})
 		branch3Failed    = errors.New("injected concurrent branch-3 failure")
 	)
-	cp.Backend.Before = func(name string, res hosttypes.Resource) error {
+	cp.Backend.Before = func(name string, res host.Resource) error {
 		switch name {
 		case "launch":
 			n := launches.Add(1)
@@ -361,7 +361,7 @@ func TestForkCommitUnifiedDeadlineAndDeferredDirectGCRetry(t *testing.T) {
 	shot := checkpointSandbox(t, cp, src.ID)
 
 	var bootIdx atomic.Int32
-	cp.Backend.Before = func(op string, _ hosttypes.Resource) error {
+	cp.Backend.Before = func(op string, _ host.Resource) error {
 		if op == "boot" && bootIdx.Add(1) == 1 {
 			time.Sleep(40 * time.Millisecond)
 		}
@@ -392,7 +392,7 @@ func TestForkCommitUnifiedDeadlineAndDeferredDirectGCRetry(t *testing.T) {
 		blockInspect     atomic.Bool
 	)
 	blockInspect.Store(true)
-	cp.Backend.Before = func(op string, r hosttypes.Resource) error {
+	cp.Backend.Before = func(op string, r host.Resource) error {
 		switch op {
 		case "prepare":
 			n := prepareCalls.Add(1)

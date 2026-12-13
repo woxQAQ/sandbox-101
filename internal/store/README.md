@@ -1,7 +1,8 @@
 # `internal/store` 契约
 
-`internal/store` 独占单宿主状态目录（`0700`）、`writer.lock`（`flock` 排他锁）、`silo.db`（WAL、`synchronous=FULL`、`foreign_keys=ON`）以及私有凭据目录 `credentials/`。
+`internal/store` 是零 SQLite 驱动依赖的顶层持久化契约包（`DBTX`、`TransactionalDB`、`Handle`、`WithReadTx`、`WithWriteTx`、`WithWriteTxIf`、`ErrWriteTxRequired`、JSON 编解码）；具体驱动与节点私有存储按职责隔离在子包中：
 
-- **打开校验**：核对目录权限 `0700`、非 symlink、排他 `flock`，并经 `internal/migration` 初始化建表或校验已有库的 `PRAGMA application_id` / `user_version`；开发阶段 `user_version` 固定为 0，表结构维护在 `internal/migration/000000_baseline.up.sql`。
-- **写串行化与快照原语**：所有业务写事务统一经 `Database.WriteTx` / `store.WithWriteTx` 持有单写者互斥锁，外部包不直接绕过写锁执行写 SQL；另提供 `ExportDatabase`（在单写者互斥锁下执行 `VACUUM INTO`）、`OpenReadOnly` 与 `CreateWriterLock` 供上层离线备份与恢复编排使用。本包不持有任何业务表 SQL。
-- **私有凭据目录**：节点私有文件存储由子包 `internal/store/credential` 负责（提供按命名空间的 `0700`/`0600`/`O_NOFOLLOW`/原子写原语，以及 `sandboxes/` 与 `secrets/` 管理）；PKI 文件布局与离线备份恢复（`BackupState` / `RestoreBackup`，仅打包 `silo.db` 与 `credentials/sandboxes/`）归属 `internal/application`，Preview 双密钥归属 `internal/dataplane`。
+- **`internal/store/sqlite`**（适配器）+ **`internal/store/storetest`**（契约测试套件）：独占单宿主状态目录（`0700`）、`writer.lock`（`flock` 排他锁）与 `silo.db`（WAL、`synchronous=FULL`、`foreign_keys=ON`），经 `internal/migration` 初始化建表或校验已有库身份，并通过 `Database.WriteTx` 单写者互斥锁串行化全部业务写事务，另提供 `ExportDatabase`（`VACUUM INTO`）、`OpenReadOnly` 与 `CreateWriterLock` 原语。
+- **`internal/store/backup`**：封装离线元数据备份与恢复（仅导出 `silo.db` 与 `credentials/sandboxes/`，通过回调由组合根注入业务凭据一致性校验）。
+- **`internal/store/credential`**：负责 `<StateDir>/credentials/` 私有文件存储原语（`0700`/`0600`/`O_NOFOLLOW`/原子写）以及 `sandboxes/`、`secrets/` 命名空间管理；PKI 策略归属 `internal/egress/proxy`，Preview 双密钥归属 `internal/dataplane`。
+- **`internal/store/snapshot`**：负责 `snapshots/snap-*` 原子落盘、manifest 身份校验与进程内读者钉扎（`Pin`/`Pinned`）。

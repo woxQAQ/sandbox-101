@@ -13,7 +13,7 @@ import (
 	"github.com/woxQAQ/silo/internal/auth"
 	"github.com/woxQAQ/silo/internal/dataplane"
 	"github.com/woxQAQ/silo/internal/errs"
-	hosttypes "github.com/woxQAQ/silo/internal/host/types"
+	"github.com/woxQAQ/silo/internal/host"
 	"github.com/woxQAQ/silo/internal/sandbox"
 	"github.com/woxQAQ/silo/internal/store"
 	"github.com/woxQAQ/silo/internal/tenant"
@@ -30,7 +30,7 @@ func TestStartupQuarantineIsolatesCorruptedObjectsWithoutBlockingOtherTenants(t 
 		{
 			name: "hard-inspect-error",
 			corrupt: func(_ *testing.T, cp *harness.ControlPlane, sb types.Sandbox) {
-				cp.Backend.Before = func(op string, r hosttypes.Resource) error {
+				cp.Backend.Before = func(op string, r host.Resource) error {
 					if op == "inspect" && r.VMID == sb.VMID {
 						return errors.New("corrupted runtime state")
 					}
@@ -165,7 +165,7 @@ func TestStartupReconciliationAdoptsLiveFailsDeadAndPreservesUnknown(t *testing.
 
 	// Simulate deadSB's VMM exiting while daemon was down.
 	cp.Backend.Mu.Lock()
-	cp.Backend.Observations[deadSB.VMID] = hosttypes.Observation{}
+	cp.Backend.Observations[deadSB.VMID] = host.Observation{}
 	cp.Backend.Mu.Unlock()
 
 	cp.Reopen(t, nil)
@@ -276,8 +276,8 @@ func TestQuarantineListInspectPurgeAndCapacityReclamation(t *testing.T) {
 		Kind:  types.QuarantineKindVM,
 		ID:    sb.VMID,
 		Force: false,
-	}); !errors.Is(err, hosttypes.ErrConflict) {
-		t.Fatalf("non-forced purge of live quarantined vm = %v, want hosttypes.ErrConflict", err)
+	}); !errors.Is(err, host.ErrConflict) {
+		t.Fatalf("non-forced purge of live quarantined vm = %v, want host.ErrConflict", err)
 	}
 	if _, err := os.Stat(vmDir); err != nil {
 		t.Fatalf("non-forced purge removed live vm directory: %v", err)
@@ -334,11 +334,11 @@ func TestQuarantinePurgeSandboxWithBrokenInspectAndOrphanBuildVM(t *testing.T) {
 
 	// Simulate dead VMM whose process receipt fails Inspect permanently.
 	cp.Backend.Mu.Lock()
-	cp.Backend.Observations[bad.VMID] = hosttypes.Observation{
+	cp.Backend.Observations[bad.VMID] = host.Observation{
 		Alive: false,
 	}
 	cp.Backend.Mu.Unlock()
-	cp.Backend.Before = func(op string, r hosttypes.Resource) error {
+	cp.Backend.Before = func(op string, r host.Resource) error {
 		if op == "inspect" && r.VMID == bad.VMID {
 			return errors.New("corrupt process receipt")
 		}
@@ -500,10 +500,10 @@ INSERT INTO vms(
 		t.Fatal(err)
 	}
 	cp.Backend.Mu.Lock()
-	cp.Backend.Observations[deadVMID] = hosttypes.Observation{
+	cp.Backend.Observations[deadVMID] = host.Observation{
 		Alive: false,
 	}
-	cp.Backend.Observations[sb.VMID] = hosttypes.Observation{
+	cp.Backend.Observations[sb.VMID] = host.Observation{
 		Alive: true,
 		PID:   4242,
 	}
@@ -536,8 +536,8 @@ INSERT INTO vms(
 		Kind:  types.QuarantineKindSandbox,
 		ID:    sb.ID,
 		Force: false,
-	}); !errors.Is(err, hosttypes.ErrConflict) {
-		t.Fatalf("purge live multi-vm sandbox force=false = %v, want hosttypes.ErrConflict", err)
+	}); !errors.Is(err, host.ErrConflict) {
+		t.Fatalf("purge live multi-vm sandbox force=false = %v, want host.ErrConflict", err)
 	}
 	if _, err := os.Stat(deadDir); err != nil {
 		t.Fatalf("expected dead sibling VM directory preserved on failed force=false purge, stat err = %v", err)

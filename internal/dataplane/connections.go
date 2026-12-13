@@ -5,7 +5,7 @@ import (
 	"sync"
 
 	"github.com/woxQAQ/silo/internal/errs"
-	"github.com/woxQAQ/silo/internal/syncutil"
+	"github.com/woxQAQ/silo/internal/syncx"
 )
 
 type closeWriter interface {
@@ -65,12 +65,12 @@ func (c *trackedConnection) CloseWrite() error {
 // before the lifetime barrier.
 type Connections struct {
 	mu        sync.Mutex
-	lifetime  *syncutil.Lifetime
+	lifetime  *syncx.Lifetime
 	bySandbox map[string]map[*trackedConnection]struct{}
 }
 
 // NewConnections creates a process-local connection tracker bound to lifetime.
-func NewConnections(lifetime *syncutil.Lifetime) *Connections {
+func NewConnections(lifetime *syncx.Lifetime) *Connections {
 	return &Connections{
 		lifetime:  lifetime,
 		bySandbox: make(map[string]map[*trackedConnection]struct{}),
@@ -92,7 +92,7 @@ func (c *Connections) track(conn net.Conn, identity connectionIdentity) (*tracke
 	if !c.lifetime.Begin() {
 		c.mu.Unlock()
 		_ = conn.Close()
-		return nil, errs.Fail(syncutil.ErrClosing, "dataplane.connections.track")
+		return nil, errs.Fail(syncx.ErrClosing, "dataplane.connections.track")
 	}
 	tracked := &trackedConnection{
 		Conn:     conn,

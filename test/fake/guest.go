@@ -5,33 +5,36 @@ import (
 	"net"
 	"sync"
 
-	"github.com/woxQAQ/silo/internal/host/guest"
-	hosttypes "github.com/woxQAQ/silo/internal/host/types"
+	"github.com/woxQAQ/silo/internal/host"
 )
 
 // Guest simulates the in-guest sandbox-agent over in-memory pipes and records
 // activations and exec calls for behavioral assertions.
 type Guest struct {
 	Mu          sync.Mutex
-	Activations []guest.Activation
+	Activations []host.GuestActivation
 	Execs       []string
-	Before      func(op string, resource hosttypes.Resource) error
-	OnForward   func(ctx context.Context, resource hosttypes.Resource, port int) (net.Conn, error)
+	OnEffect    func(op string)
+	Before      func(op string, resource host.Resource) error
+	OnForward   func(ctx context.Context, resource host.Resource, port int) (net.Conn, error)
 	Peers       []net.Conn
 }
 
-func (g *Guest) effect(name string, resource hosttypes.Resource) error {
+func (g *Guest) effect(name string, resource host.Resource) error {
+	if g.OnEffect != nil {
+		g.OnEffect("guest." + name)
+	}
 	if g.Before != nil {
 		return g.Before(name, resource)
 	}
 	return nil
 }
 
-func (g *Guest) Info(_ context.Context, resource hosttypes.Resource) error {
+func (g *Guest) Info(_ context.Context, resource host.Resource) error {
 	return g.effect("info", resource)
 }
 
-func (g *Guest) Activate(_ context.Context, resource hosttypes.Resource, activation guest.Activation) error {
+func (g *Guest) Activate(_ context.Context, resource host.Resource, activation host.GuestActivation) error {
 	if err := g.effect("activate", resource); err != nil {
 		return err
 	}
@@ -41,11 +44,11 @@ func (g *Guest) Activate(_ context.Context, resource hosttypes.Resource, activat
 	return nil
 }
 
-func (g *Guest) PrepareTemplate(_ context.Context, resource hosttypes.Resource) error {
+func (g *Guest) PrepareTemplate(_ context.Context, resource host.Resource) error {
 	return g.effect("prepare", resource)
 }
 
-func (g *Guest) Exec(_ context.Context, resource hosttypes.Resource, command string) error {
+func (g *Guest) Exec(_ context.Context, resource host.Resource, command string) error {
 	if err := g.effect("exec", resource); err != nil {
 		return err
 	}
@@ -55,7 +58,7 @@ func (g *Guest) Exec(_ context.Context, resource hosttypes.Resource, command str
 	return nil
 }
 
-func (g *Guest) Connect(_ context.Context, resource hosttypes.Resource) (net.Conn, error) {
+func (g *Guest) Connect(_ context.Context, resource host.Resource) (net.Conn, error) {
 	if err := g.effect("connect", resource); err != nil {
 		return nil, err
 	}
@@ -66,7 +69,10 @@ func (g *Guest) Connect(_ context.Context, resource hosttypes.Resource) (net.Con
 	return one, nil
 }
 
-func (g *Guest) Forward(ctx context.Context, resource hosttypes.Resource, port int) (net.Conn, error) {
+func (g *Guest) Forward(ctx context.Context, resource host.Resource, port int) (net.Conn, error) {
+	if g.OnEffect != nil {
+		g.OnEffect("guest.forward")
+	}
 	if g.OnForward != nil {
 		return g.OnForward(ctx, resource, port)
 	}

@@ -18,7 +18,7 @@ import (
 	digest "github.com/opencontainers/go-digest"
 	v1 "github.com/opencontainers/image-spec/specs-go/v1"
 
-	"github.com/woxQAQ/silo/internal/fsutil"
+	"github.com/woxQAQ/silo/internal/fsx"
 )
 
 type countedHash struct {
@@ -74,10 +74,10 @@ func Blob(root, digest string) (string, error) {
 		return "", e
 	}
 	p := filepath.Join(root, "blobs", "sha256", n)
-	if e = fsutil.Regular(p); e != nil {
+	if e = fsx.Regular(p); e != nil {
 		return "", e
 	}
-	hash, e := fsutil.DigestFile(p)
+	hash, e := fsx.DigestFile(p)
 	if e != nil {
 		return "", e
 	}

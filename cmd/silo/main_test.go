@@ -17,7 +17,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/woxQAQ/silo/internal/application"
-	hosttypes "github.com/woxQAQ/silo/internal/host/types"
+	"github.com/woxQAQ/silo/internal/host"
 	"github.com/woxQAQ/silo/test/harness"
 	"github.com/woxQAQ/silo/types"
 )
@@ -87,11 +87,11 @@ func TestMaintainRespectsGCIntervalZero(t *testing.T) {
 
 	workCtx, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
 	defer cancel()
-	maintain(workCtx, ServeConfig{
-		MaintenanceInterval: 10 * time.Millisecond,
-		GCInterval:          0,
-		GCBatch:             16,
-	}, cp.App)
+	cp.App.Maintain(workCtx, application.MaintenanceOptions{
+		Interval:   10 * time.Millisecond,
+		GCInterval: 0,
+		GCBatch:    16,
+	})
 
 	var count int
 	if err := cp.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM images WHERE state='deleting'`).Scan(&count); err != nil {
@@ -106,7 +106,7 @@ func TestServeGracefulDrainPreservesInFlightRequest(t *testing.T) {
 	cp := harness.OpenControlPlane(t, nil)
 	inFlight := make(chan struct{})
 	release := make(chan struct{})
-	cp.Backend.Before = func(op string, _ hosttypes.Resource) error {
+	cp.Backend.Before = func(op string, _ host.Resource) error {
 		if op == "launch" {
 			close(inFlight)
 			<-release
@@ -127,17 +127,15 @@ func TestServeGracefulDrainPreservesInFlightRequest(t *testing.T) {
 	defer cancelSig()
 	serveDone := make(chan error, 1)
 	go func() {
-		serveDone <- serve(sigCtx, ServeConfig{
-			CommonConfig: CommonConfig{
-				StateDir: cp.StateDir,
-				DataDir:  cp.StateDir,
+		serveDone <- cp.App.Serve(sigCtx, application.ServeOptions{
+			Listen: addr,
+			Socket: sock,
+			Maintenance: application.MaintenanceOptions{
+				Interval:   time.Second,
+				GCInterval: 0,
+				GCBatch:    16,
 			},
-			Listen:              addr,
-			Socket:              sock,
-			MaintenanceInterval: time.Second,
-			GCInterval:          0,
-			GCBatch:             16,
-		}, cp.App)
+		})
 	}()
 
 	// Wait until the business listener accepts connections.

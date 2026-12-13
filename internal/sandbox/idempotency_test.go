@@ -11,14 +11,15 @@ import (
 	"github.com/woxQAQ/silo/internal/errs"
 	"github.com/woxQAQ/silo/internal/sandbox/internal/dbgen"
 	"github.com/woxQAQ/silo/internal/store"
-	"github.com/woxQAQ/silo/internal/syncutil"
+	"github.com/woxQAQ/silo/internal/store/sqlite"
+	"github.com/woxQAQ/silo/internal/syncx"
 	"github.com/woxQAQ/silo/internal/tenant"
 	"github.com/woxQAQ/silo/types"
 )
 
 func openTestIdemService(t *testing.T) *Service {
 	t.Helper()
-	state, err := store.Open(filepath.Join(t.TempDir(), "state"), true)
+	state, err := sqlite.Open(filepath.Join(t.TempDir(), "state"), true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -30,8 +31,8 @@ func openTestIdemService(t *testing.T) *Service {
 		database:      state.Database(),
 		dataDir:       state.DataDir(),
 		snapshots:     state.Snapshots(),
-		admissionGate: &syncutil.AdmissionGate{},
-		idemLocks:     &syncutil.ScopedLocks{},
+		admissionGate: &syncx.AdmissionGate{},
+		idemLocks:     &syncx.ScopedLocks{},
 	}
 }
 

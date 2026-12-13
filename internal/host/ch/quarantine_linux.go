@@ -15,15 +15,15 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/woxQAQ/silo/internal/errs"
-	hosttypes "github.com/woxQAQ/silo/internal/host/types"
+	"github.com/woxQAQ/silo/internal/host"
 )
 
 const quarantineKillTimeout = 5 * time.Second
 
 // InspectQuarantine observes owned cgroup scopes, process receipt status, and
 // network presence for one quarantined VM without failing on broken receipts.
-func (b *CloudHypervisor) InspectQuarantine(ctx context.Context, r hosttypes.Resource) hosttypes.QuarantineObservation {
-	var obs hosttypes.QuarantineObservation
+func (b *CloudHypervisor) InspectQuarantine(ctx context.Context, r host.Resource) host.QuarantineObservation {
+	var obs host.QuarantineObservation
 	var inspectErrs []string
 
 	scopes, scopeErr := b.matchingScopes(r.VMID)
@@ -72,7 +72,7 @@ func (b *CloudHypervisor) InspectQuarantine(ctx context.Context, r hosttypes.Res
 // or if the verified process receipt still reports a live VMM. When force is
 // true, it kills remaining processes in owned scopes and waits for them to exit
 // before removing network state and empty cgroup directories.
-func (b *CloudHypervisor) PurgeQuarantine(ctx context.Context, r hosttypes.Resource, force bool) error {
+func (b *CloudHypervisor) PurgeQuarantine(ctx context.Context, r host.Resource, force bool) error {
 	if r.VMID == "" {
 		return errs.InvalidInput("ch.purge_quarantine", "vm_id is required")
 	}
@@ -89,7 +89,7 @@ func (b *CloudHypervisor) PurgeQuarantine(ctx context.Context, r hosttypes.Resou
 	_, procAlive, procErr := b.process(r)
 	if procErr == nil && procAlive {
 		if !force {
-			return errs.Fail(hosttypes.ErrConflict, "ch.purge_quarantine.live_process",
+			return errs.Fail(host.ErrConflict, "ch.purge_quarantine.live_process",
 				slog.String("vm", r.VMID),
 			)
 		}
@@ -100,7 +100,7 @@ func (b *CloudHypervisor) PurgeQuarantine(ctx context.Context, r hosttypes.Resou
 
 	if len(livePIDs) > 0 {
 		if !force {
-			return errs.Fail(hosttypes.ErrConflict, "ch.purge_quarantine.live_processes",
+			return errs.Fail(host.ErrConflict, "ch.purge_quarantine.live_processes",
 				slog.String("vm", r.VMID),
 				slog.Int("live_pids", len(livePIDs)),
 			)

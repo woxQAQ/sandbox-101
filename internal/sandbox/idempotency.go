@@ -12,12 +12,12 @@ import (
 
 	"github.com/woxQAQ/silo/internal/auth"
 	"github.com/woxQAQ/silo/internal/errs"
-	hosttypes "github.com/woxQAQ/silo/internal/host/types"
+	"github.com/woxQAQ/silo/internal/host"
 	"github.com/woxQAQ/silo/internal/image"
 	"github.com/woxQAQ/silo/internal/sandbox/internal/dbgen"
 	"github.com/woxQAQ/silo/internal/store"
 	"github.com/woxQAQ/silo/internal/store/credential"
-	"github.com/woxQAQ/silo/internal/syncutil"
+	"github.com/woxQAQ/silo/internal/syncx"
 	"github.com/woxQAQ/silo/internal/tenant"
 	"github.com/woxQAQ/silo/types"
 )
@@ -69,7 +69,7 @@ func runIdempotent[T any](
 	var zero T
 	if spec.Key == "" {
 		if spec.RejectDraining && s.admissionGate.Draining() {
-			return zero, errs.Fail(syncutil.ErrDraining, "sandbox.idempotency.draining", slog.String("action", spec.Action))
+			return zero, errs.Fail(syncx.ErrDraining, "sandbox.idempotency.draining", slog.String("action", spec.Action))
 		}
 		return work(&idemGuard{})
 	}
@@ -154,7 +154,7 @@ func (s *Service) acquireIdempotencyKey(ctx context.Context, spec idemSpec, reqH
 			return err
 		}
 		if spec.RejectDraining && s.admissionGate.Draining() {
-			return errs.Fail(syncutil.ErrDraining, "sandbox.idempotency.draining", slog.String("action", spec.Action))
+			return errs.Fail(syncx.ErrDraining, "sandbox.idempotency.draining", slog.String("action", spec.Action))
 		}
 		return store.RequireOne(q.InsertIdempotencyKey(ctx, dbgen.InsertIdempotencyKeyParams{
 			ScopeID:     spec.ScopeID,
@@ -258,9 +258,9 @@ func isPreEffectCapacityError(err error) bool {
 	return errors.Is(err, tenant.ErrQuotaExceeded) ||
 		errors.Is(err, image.ErrCapacityExhausted) ||
 		errors.Is(err, ErrCapacityExhausted) ||
-		errors.Is(err, hosttypes.ErrExhausted) ||
+		errors.Is(err, host.ErrExhausted) ||
 		errors.Is(err, credential.ErrLimitExceeded) ||
-		errors.Is(err, syncutil.ErrDraining)
+		errors.Is(err, syncx.ErrDraining)
 }
 
 func isPreEffectStateError(err error) bool {
@@ -268,14 +268,14 @@ func isPreEffectStateError(err error) bool {
 		errors.Is(err, image.ErrConflict) ||
 		errors.Is(err, image.ErrInvalid) ||
 		errors.Is(err, image.ErrIncompatible) ||
-		errors.Is(err, hosttypes.ErrConflict) ||
+		errors.Is(err, host.ErrConflict) ||
 		errors.Is(err, store.ErrConflict) ||
-		errors.Is(err, syncutil.ErrClosing) ||
+		errors.Is(err, syncx.ErrClosing) ||
 		errors.Is(err, ErrIncompatible) ||
-		errors.Is(err, hosttypes.ErrIncompatible) ||
+		errors.Is(err, host.ErrIncompatible) ||
 		errors.Is(err, tenant.ErrInvalid) ||
 		errors.Is(err, credential.ErrInvalid) ||
-		errors.Is(err, hosttypes.ErrInvalid)
+		errors.Is(err, host.ErrInvalid)
 }
 
 func isRetryableError(err error) bool {

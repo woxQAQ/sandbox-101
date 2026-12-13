@@ -8,7 +8,7 @@ import (
 
 	"github.com/woxQAQ/silo/internal/auth"
 	"github.com/woxQAQ/silo/internal/errs"
-	hosttypes "github.com/woxQAQ/silo/internal/host/types"
+	"github.com/woxQAQ/silo/internal/host"
 	"github.com/woxQAQ/silo/internal/sandbox/internal/dbgen"
 	"github.com/woxQAQ/silo/internal/store"
 	"github.com/woxQAQ/silo/types"
@@ -63,7 +63,7 @@ type replacementVMParams struct {
 type resumeCommitParams struct {
 	sandboxID string
 	vm        VMRecord
-	policy    *hosttypes.NetworkPolicy
+	policy    *host.NetworkPolicy
 	settings  Settings
 	snap      dbgen.Snapshot
 }

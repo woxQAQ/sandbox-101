@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/woxQAQ/silo/internal/fsutil"
-	hosttypes "github.com/woxQAQ/silo/internal/host/types"
+	"github.com/woxQAQ/silo/internal/fsx"
+	"github.com/woxQAQ/silo/internal/host"
 )
 
 func TestPrepareCloneUsesInodeIdentityWithoutHashing(t *testing.T) {
@@ -52,7 +52,7 @@ func TestPrepareCloneUsesInodeIdentityWithoutHashing(t *testing.T) {
 	vmDir := filepath.Join(t.TempDir(), "vm-1")
 	opID := "op-0123456789abcdef0123456789abcdef"
 	versionDir := filepath.Join(vmDir, "versions", opID)
-	resource := hosttypes.Resource{
+	resource := host.Resource{
 		Dir:        vmDir,
 		Disk:       filepath.Join(versionDir, "disk.raw"),
 		RestoreDir: filepath.Join(versionDir, "restore"),
@@ -190,7 +190,7 @@ func TestVerifyRestoreSourceIdentityRejectsTamperedStatsAndInodes(t *testing.T) 
 		if err != nil {
 			t.Fatal(err)
 		}
-		got := fsutil.StatOf(info)
+		got := fsx.StatOf(info)
 		want := stats["disk.raw"]
 		if got.Inode == want.Inode {
 			t.Fatalf("expected replaced file to have a different inode, still %d", got.Inode)
@@ -246,7 +246,7 @@ func TestVerifyRestoreSourceIdentityRejectsTamperedStatsAndInodes(t *testing.T) 
 	})
 }
 
-func createSealedSnapshotFixture(t *testing.T) (string, fsutil.FileIdentity, map[string]string, map[string]fsutil.FileStat, uint64) {
+func createSealedSnapshotFixture(t *testing.T) (string, fsx.FileIdentity, map[string]string, map[string]fsx.FileStat, uint64) {
 	t.Helper()
 	page := uint64(os.Getpagesize())
 	snapDir := filepath.Join(t.TempDir(), "snap-0123456789abcdef0123456789abcdef")
@@ -284,7 +284,7 @@ func createSealedSnapshotFixture(t *testing.T) (string, fsutil.FileIdentity, map
 	if err != nil {
 		t.Fatal(err)
 	}
-	return snapDir, fsutil.IdentityOf(info), digests, stats, page
+	return snapDir, fsx.IdentityOf(info), digests, stats, page
 }
 
 func itoaUint64(v uint64) string {

@@ -9,10 +9,9 @@ import (
 
 	"github.com/woxQAQ/silo/internal/auth"
 	"github.com/woxQAQ/silo/internal/errs"
-	"github.com/woxQAQ/silo/internal/host/guest"
-	hosttypes "github.com/woxQAQ/silo/internal/host/types"
+	"github.com/woxQAQ/silo/internal/host"
 	"github.com/woxQAQ/silo/internal/sandbox"
-	"github.com/woxQAQ/silo/internal/syncutil"
+	"github.com/woxQAQ/silo/internal/syncx"
 	"github.com/woxQAQ/silo/types"
 )
 
@@ -26,7 +25,7 @@ var (
 
 func (p *Plane) beginCall() error {
 	if !p.lifetime.Begin() {
-		return errs.Fail(syncutil.ErrClosing, "dataplane.begin_call")
+		return errs.Fail(syncx.ErrClosing, "dataplane.begin_call")
 	}
 	return nil
 }
@@ -42,7 +41,7 @@ func (p *Plane) AdmitData(ctx context.Context, principal auth.Principal, id stri
 type streamAdmission struct {
 	principal auth.Principal
 	identity  connectionIdentity
-	resource  hosttypes.Resource
+	resource  host.Resource
 }
 
 func (p *Plane) admit(ctx context.Context, principal auth.Principal, id string, stream *streamAdmission) (types.Sandbox, error) {
@@ -110,17 +109,17 @@ func (p *Plane) admit(ctx context.Context, principal auth.Principal, id string, 
 	return view, err
 }
 
-func (p *Plane) verifyAdmittedRuntime(ctx context.Context, view types.Sandbox, settings sandbox.Settings, configRev int64) (hosttypes.Resource, error) {
+func (p *Plane) verifyAdmittedRuntime(ctx context.Context, view types.Sandbox, settings sandbox.Settings, configRev int64) (host.Resource, error) {
 	vm, resource, err := p.catalog.ReadyVMForData(ctx, view)
 	if err != nil {
-		return hosttypes.Resource{}, err
+		return host.Resource{}, err
 	}
 	observation, err := p.backend.Inspect(ctx, resource)
 	if err != nil {
-		return hosttypes.Resource{}, err
+		return host.Resource{}, err
 	}
 	if !observation.Alive || observation.Paused || !observation.Booted {
-		return hosttypes.Resource{}, errs.NewUncertain("dataplane.admit.runtime_unconfirmed",
+		return host.Resource{}, errs.NewUncertain("dataplane.admit.runtime_unconfirmed",
 			slog.String("sandbox", view.ID),
 			slog.String("vm", vm.ID),
 			slog.Bool("alive", observation.Alive),
@@ -130,20 +129,20 @@ func (p *Plane) verifyAdmittedRuntime(ctx context.Context, view types.Sandbox, s
 	}
 	switch {
 	case settings.Policy.Mode != types.PolicyModeDirect && observation.Network:
-		return hosttypes.Resource{}, errs.NewUncertain("dataplane.admit.unexpected_nic",
+		return host.Resource{}, errs.NewUncertain("dataplane.admit.unexpected_nic",
 			slog.String("sandbox", view.ID),
 			slog.String("vm", vm.ID),
 			slog.String("mode", settings.Policy.Mode),
 		)
 	case settings.Policy.Mode == types.PolicyModeDirect:
 		if !observation.Network {
-			return hosttypes.Resource{}, errs.NewUncertain("dataplane.admit.direct_nic_down",
+			return host.Resource{}, errs.NewUncertain("dataplane.admit.direct_nic_down",
 				slog.String("sandbox", view.ID),
 				slog.String("vm", vm.ID),
 			)
 		}
 		if err = p.verifyDirectNetwork(ctx, vm, resource, settings); err != nil {
-			return hosttypes.Resource{}, p.rejectNetwork(view, configRev, err)
+			return host.Resource{}, p.rejectNetwork(view, configRev, err)
 		}
 	}
 	return resource, nil
@@ -176,7 +175,7 @@ func (p *Plane) ensureEpochBound(ctx context.Context, principal auth.Principal, 
 func (p *Plane) finalAdmission(ctx context.Context, principal auth.Principal, identity connectionIdentity) (types.Sandbox, sandbox.Settings, int64, error) {
 	id := identity.SandboxID
 	if p.lifetime.Closing() {
-		return types.Sandbox{}, sandbox.Settings{}, 0, errs.Fail(syncutil.ErrClosing, "dataplane.final_admission")
+		return types.Sandbox{}, sandbox.Settings{}, 0, errs.Fail(syncx.ErrClosing, "dataplane.final_admission")
 	}
 	if err := p.catalog.RequireUnfenced(ctx, id); err != nil {
 		return types.Sandbox{}, sandbox.Settings{}, 0, err
@@ -196,7 +195,7 @@ func (p *Plane) finalAdmission(ctx context.Context, principal auth.Principal, id
 	if err != nil {
 		return view, sandbox.Settings{}, 0, err
 	}
-	if settings.Policy.Mode != types.PolicyModeNone && !p.bindingMatches(id, settings, guest.Socket(resource)) {
+	if settings.Policy.Mode != types.PolicyModeNone && !p.bindingMatches(id, settings, host.GuestSocket(resource)) {
 		return view, sandbox.Settings{}, 0, errs.Fail(ErrConflict, "dataplane.final_admission.binding_unready", slog.String("sandbox", id))
 	}
 	return view, settings, configRev, nil

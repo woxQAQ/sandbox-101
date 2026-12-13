@@ -8,9 +8,10 @@ import (
 	"testing"
 	"time"
 
-	hosttypes "github.com/woxQAQ/silo/internal/host/types"
+	"github.com/woxQAQ/silo/internal/host"
 	"github.com/woxQAQ/silo/internal/sandbox"
 	"github.com/woxQAQ/silo/internal/store"
+	"github.com/woxQAQ/silo/internal/store/sqlite"
 	"github.com/woxQAQ/silo/test/harness"
 	"github.com/woxQAQ/silo/types"
 )
@@ -80,7 +81,7 @@ func TestExpireLeasesPauseFailureLeavesUnfencedAndRetriesCleanly(t *testing.T) {
 
 			// 2) UpdateSandboxPaused + Unpause failure on expired lease must still not fence.
 			dropTrigger := installPauseCommitFailTrigger(t, cp.DB)
-			cp.Backend.Before = func(op string, _ hosttypes.Resource) error {
+			cp.Backend.Before = func(op string, _ host.Resource) error {
 				if op == "resume" {
 					return errors.New("injected expired unpause failure")
 				}
@@ -132,7 +133,7 @@ func TestExpireLeasesSkipsPauseWhenDeadlineChanged(t *testing.T) {
 		var raced sync.Once
 		var raceErr error
 		var resumedDeadline time.Time
-		cp.Backend.Before = func(op string, res hosttypes.Resource) error {
+		cp.Backend.Before = func(op string, res host.Resource) error {
 			if op != "network" || res.VMID != blocker.VMID {
 				return nil
 			}
@@ -178,7 +179,7 @@ func TestExpireLeasesSkipsPauseWhenDeadlineChanged(t *testing.T) {
 	})
 }
 
-func holdWriteTx(t *testing.T, db *store.Database) func() {
+func holdWriteTx(t *testing.T, db *sqlite.Database) func() {
 	t.Helper()
 	entered := make(chan struct{})
 	release := make(chan struct{})
@@ -236,7 +237,7 @@ func runExpirePauseConcurrentRenewRace(t *testing.T, autoRenew bool) {
 	// Install the hook before auto-renew can inspect the fake backend.
 	scanned := make(chan struct{})
 	var markScanned sync.Once
-	cp.Backend.Before = func(op string, res hosttypes.Resource) error {
+	cp.Backend.Before = func(op string, res host.Resource) error {
 		if op == "network" && res.VMID == blocker.VMID {
 			markScanned.Do(func() {
 				close(scanned)

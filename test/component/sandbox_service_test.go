@@ -13,7 +13,7 @@ import (
 
 	"github.com/woxQAQ/silo/internal/application"
 	"github.com/woxQAQ/silo/internal/auth"
-	hosttypes "github.com/woxQAQ/silo/internal/host/types"
+	"github.com/woxQAQ/silo/internal/host"
 	"github.com/woxQAQ/silo/internal/sandbox"
 	"github.com/woxQAQ/silo/internal/tenant"
 	"github.com/woxQAQ/silo/test/harness"
@@ -156,7 +156,7 @@ func TestMaintainWarmPoolDoesNotRetireConcurrentlyClaimedVM(t *testing.T) {
 	var claimedVMID string
 	var claimErr error
 	claimed := false
-	cp.Backend.Before = func(op string, _ hosttypes.Resource) error {
+	cp.Backend.Before = func(op string, _ host.Resource) error {
 		if op == "stop" && !claimed {
 			claimed = true
 			delivery, err := cp.App.Sandbox.Claim(ctx, cp.Tenant, "warm-race-claim", types.ClaimSandboxRequest{
@@ -218,7 +218,7 @@ func TestConcurrentBuildEnforcesStorageQuota(t *testing.T) {
 	bothAllocated := make(chan struct{})
 	var launched int
 	var mu sync.Mutex
-	cp.Backend.Before = func(op string, _ hosttypes.Resource) error {
+	cp.Backend.Before = func(op string, _ host.Resource) error {
 		if op == "launch" {
 			mu.Lock()
 			launched++
@@ -293,7 +293,7 @@ func TestConfigureFenceAndDirectNetworkPolicy(t *testing.T) {
 	}
 
 	// Configure failure leaves sandbox fenced=true and blocks dataplane admission.
-	cp.Guest.Before = func(name string, _ hosttypes.Resource) error {
+	cp.Guest.Before = func(name string, _ host.Resource) error {
 		if name == "activate" {
 			return errors.New("injected guest activate failure")
 		}

@@ -13,12 +13,12 @@ import (
 	"github.com/woxQAQ/silo/internal/auth"
 	"github.com/woxQAQ/silo/internal/dataplane"
 	"github.com/woxQAQ/silo/internal/errs"
-	hosttypes "github.com/woxQAQ/silo/internal/host/types"
+	"github.com/woxQAQ/silo/internal/host"
 	"github.com/woxQAQ/silo/internal/image"
 	"github.com/woxQAQ/silo/internal/sandbox"
 	"github.com/woxQAQ/silo/internal/store"
 	"github.com/woxQAQ/silo/internal/store/credential"
-	"github.com/woxQAQ/silo/internal/syncutil"
+	"github.com/woxQAQ/silo/internal/syncx"
 	"github.com/woxQAQ/silo/internal/tenant"
 	"github.com/woxQAQ/silo/types"
 )
@@ -69,8 +69,8 @@ var primaryErrorRules = []sentinelRule{
 			sandbox.ErrCapacityExhausted,
 			image.ErrCapacityExhausted,
 			credential.ErrLimitExceeded,
-			hosttypes.ErrExhausted,
-			syncutil.ErrDraining,
+			host.ErrExhausted,
+			syncx.ErrDraining,
 		},
 		result: translatedError{
 			status: http.StatusTooManyRequests,
@@ -99,9 +99,9 @@ var primaryErrorRules = []sentinelRule{
 			sandbox.ErrConflict,
 			dataplane.ErrConflict,
 			image.ErrConflict,
-			hosttypes.ErrConflict,
+			host.ErrConflict,
 			store.ErrConflict,
-			syncutil.ErrClosing,
+			syncx.ErrClosing,
 		},
 		result: newTranslatedError(http.StatusConflict, types.CodeConflict, "operation conflicts with current state", retryForbidden),
 	},
@@ -122,7 +122,7 @@ var fallbackErrorRules = []sentinelRule{
 			image.ErrInvalid,
 			dataplane.ErrInvalid,
 			credential.ErrInvalid,
-			hosttypes.ErrInvalid,
+			host.ErrInvalid,
 		},
 		result: newTranslatedError(http.StatusBadRequest, types.CodeInvalid, "invalid request", retryForbidden),
 	},
@@ -131,8 +131,8 @@ var fallbackErrorRules = []sentinelRule{
 			sandbox.ErrIncompatible,
 			image.ErrIncompatible,
 			dataplane.ErrIncompatible,
-			hosttypes.ErrIncompatible,
-			hosttypes.ErrWarmupFailed,
+			host.ErrIncompatible,
+			host.ErrWarmupFailed,
 		},
 		result: newTranslatedError(http.StatusUnprocessableEntity, types.CodeIncompatible, "incompatible resource", retryForbidden),
 	},

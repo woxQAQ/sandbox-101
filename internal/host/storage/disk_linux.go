@@ -7,23 +7,23 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/woxQAQ/silo/internal/fsutil"
-	hosttypes "github.com/woxQAQ/silo/internal/host/types"
+	"github.com/woxQAQ/silo/internal/fsx"
+	"github.com/woxQAQ/silo/internal/host"
 )
 
 // InspectWritableDisk fixes the independently writable inode after preparation.
 // This is an identity proof; the evolving disk is never hashed into a new proof.
-func InspectWritableDisk(resource hosttypes.Resource) (fsutil.FileIdentity, error) {
+func InspectWritableDisk(resource host.Resource) (fsx.FileIdentity, error) {
 	parent, err := OpenCaptureDir(filepath.Dir(resource.Disk))
 	if err != nil {
-		return fsutil.FileIdentity{}, err
+		return fsx.FileIdentity{}, err
 	}
 	defer func() {
 		_ = parent.Close()
 	}()
 	fd, err := unix.Openat(int(parent.Fd()), filepath.Base(resource.Disk), unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 	if err != nil {
-		return fsutil.FileIdentity{}, err
+		return fsx.FileIdentity{}, err
 	}
 	file := os.NewFile(uintptr(fd), resource.Disk)
 	defer func() {
@@ -31,19 +31,19 @@ func InspectWritableDisk(resource hosttypes.Resource) (fsutil.FileIdentity, erro
 	}()
 	info, err := file.Stat()
 	if err != nil {
-		return fsutil.FileIdentity{}, err
+		return fsx.FileIdentity{}, err
 	}
 	var stat unix.Stat_t
 	if err = unix.Fstat(fd, &stat); err != nil {
-		return fsutil.FileIdentity{}, err
+		return fsx.FileIdentity{}, err
 	}
 	if !info.Mode().IsRegular() || info.Size() != resource.Config.Shape.DiskMiB<<20 || stat.Nlink != 1 {
-		return fsutil.FileIdentity{}, fmt.Errorf("writable disk is not an independent full-size inode")
+		return fsx.FileIdentity{}, fmt.Errorf("writable disk is not an independent full-size inode")
 	}
-	return fsutil.IdentityOf(info), nil
+	return fsx.IdentityOf(info), nil
 }
 
-func VerifyWritableDisk(resource hosttypes.Resource, expected fsutil.FileIdentity) error {
+func VerifyWritableDisk(resource host.Resource, expected fsx.FileIdentity) error {
 	actual, err := InspectWritableDisk(resource)
 	if err != nil {
 		return err

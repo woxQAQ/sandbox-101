@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"syscall"
 
-	"github.com/woxQAQ/silo/internal/fsutil"
+	"github.com/woxQAQ/silo/internal/fsx"
 )
 
 // CompleteCaptureFiles reports whether every capture payload has a frozen digest.
@@ -25,7 +25,7 @@ func CompleteCaptureFiles(files map[string]string) bool {
 
 // CompleteCaptureFileStats reports whether every capture payload has a pinned
 // sealed inode identity (dev, ino, mode, size, mtime).
-func CompleteCaptureFileStats(stats map[string]fsutil.FileStat) bool {
+func CompleteCaptureFileStats(stats map[string]fsx.FileStat) bool {
 	if len(stats) != len(restoreNames) {
 		return false
 	}
@@ -40,8 +40,8 @@ func CompleteCaptureFileStats(stats map[string]fsutil.FileStat) bool {
 
 // StatCaptureFiles records the sealed (dev, ino, mode, size, mtime) identity of
 // every capture payload under root without reading file contents.
-func StatCaptureFiles(root string) (map[string]fsutil.FileStat, error) {
-	stats := make(map[string]fsutil.FileStat, len(restoreNames))
+func StatCaptureFiles(root string) (map[string]fsx.FileStat, error) {
+	stats := make(map[string]fsx.FileStat, len(restoreNames))
 	for _, name := range restoreNames {
 		key := captureFilePath(name)
 		st, err := statRestoreFile(filepath.Join(root, key), nil, -1, false)
@@ -57,13 +57,13 @@ func StatCaptureFiles(root string) (map[string]fsutil.FileStat, error) {
 // digests, file inode stats, and expected RAM size.
 type SnapshotSource struct {
 	Path        string
-	Directory   fsutil.FileIdentity
+	Directory   fsx.FileIdentity
 	Files       map[string]string
-	FileStats   map[string]fsutil.FileStat
+	FileStats   map[string]fsx.FileStat
 	MemoryBytes uint64
 }
 
-func verifySnapshotDirectory(path string, identity fsutil.FileIdentity) error {
+func verifySnapshotDirectory(path string, identity fsx.FileIdentity) error {
 	dir, err := OpenCaptureDir(path)
 	if errors.Is(err, syscall.ENOTDIR) || errors.Is(err, syscall.ELOOP) {
 		return fmt.Errorf("%w: %s: %w", ErrCaptureBoundaryChanged, path, err)
@@ -75,7 +75,7 @@ func verifySnapshotDirectory(path string, identity fsutil.FileIdentity) error {
 	if err = errors.Join(err, dir.Close()); err != nil {
 		return err
 	}
-	if fsutil.IdentityOf(info) != identity {
+	if fsx.IdentityOf(info) != identity {
 		return fmt.Errorf("%w: snapshot directory %s", ErrCaptureBoundaryChanged, path)
 	}
 	return nil
@@ -111,7 +111,7 @@ func VerifyRestoreSourceIdentity(src SnapshotSource) error {
 // VerifyRestoreSourceFiles performs full SHA-256 content verification of the
 // published directory, its payload digests, and saved RAM topology.
 // Used for offline diagnostics (doctor) and external snapshot verification.
-func VerifyRestoreSourceFiles(path string, identity fsutil.FileIdentity, files map[string]string, memoryBytes uint64) error {
+func VerifyRestoreSourceFiles(path string, identity fsx.FileIdentity, files map[string]string, memoryBytes uint64) error {
 	if !CompleteCaptureFiles(files) {
 		return errors.New("restore source payload digest set incomplete")
 	}

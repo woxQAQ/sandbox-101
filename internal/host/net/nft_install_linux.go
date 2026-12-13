@@ -11,7 +11,7 @@ import (
 	mdnetlink "github.com/mdlayher/netlink"
 	"golang.org/x/sys/unix"
 
-	hosttypes "github.com/woxQAQ/silo/internal/host/types"
+	"github.com/woxQAQ/silo/internal/host"
 )
 
 const (
@@ -194,7 +194,7 @@ func installNamespaceNAT(nsFd int, mappedIP string) error {
 	return conn.Flush()
 }
 
-func installNamespacePolicy(nsFd int, p *hosttypes.NetworkPolicy) error {
+func installNamespacePolicy(nsFd int, p *host.NetworkPolicy) error {
 	body, err := buildPolicyBatch(p)
 	if err != nil {
 		return err

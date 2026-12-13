@@ -12,9 +12,9 @@ import (
 	"time"
 
 	"github.com/woxQAQ/silo/internal/errs"
-	"github.com/woxQAQ/silo/internal/fsutil"
+	"github.com/woxQAQ/silo/internal/fsx"
+	"github.com/woxQAQ/silo/internal/host"
 	"github.com/woxQAQ/silo/internal/host/storage"
-	hosttypes "github.com/woxQAQ/silo/internal/host/types"
 	"github.com/woxQAQ/silo/internal/image"
 	"github.com/woxQAQ/silo/internal/sandbox/internal/dbgen"
 	"github.com/woxQAQ/silo/internal/store"
@@ -40,13 +40,13 @@ type VMRecord struct {
 	BackingSnapshotID string
 	MemoryPath        string
 	NetworkMode       string
-	NetworkPolicy     *hosttypes.NetworkPolicy
+	NetworkPolicy     *host.NetworkPolicy
 	QuarantineReason  string
 	CreatedAt         time.Time
 }
 
 // Resource builds the explicit host execution resource for vm under stateDir.
-func (vm VMRecord) Resource(stateDir string) hosttypes.Resource {
+func (vm VMRecord) Resource(stateDir string) host.Resource {
 	imageDir := filepath.Join(stateDir, "images", strings.TrimPrefix(vm.ImageDigest, "sha256:"))
 	disk := filepath.Join(vm.Directory, "disks", "upper.raw")
 	restoreDir := ""
@@ -54,7 +54,7 @@ func (vm VMRecord) Resource(stateDir string) hosttypes.Resource {
 		restoreDir = filepath.Dir(vm.MemoryPath)
 		disk = filepath.Join(filepath.Dir(restoreDir), "disk.raw")
 	}
-	return hosttypes.Resource{
+	return host.Resource{
 		VMID:         vm.ID,
 		Instance:     vm.Instance,
 		Dir:          vm.Directory,
@@ -64,7 +64,7 @@ func (vm VMRecord) Resource(stateDir string) hosttypes.Resource {
 		ImageDir:     imageDir,
 		NetworkToken: "net-" + strings.TrimPrefix(vm.ID, "vm-"),
 		Slot:         vm.Slot,
-		Config: hosttypes.Config{
+		Config: host.Config{
 			Image: vm.ImageDigest,
 			Shape: vm.Shape,
 		},
@@ -84,10 +84,10 @@ func decodeVMRow(row dbgen.Vm) (VMRecord, error) {
 // the usable record for teardown and quarantine inspection.
 func vmRecordFromRow(row dbgen.Vm) (VMRecord, error) {
 	createdAt, _ := time.Parse(time.RFC3339Nano, row.CreatedAt)
-	var netPolicy *hosttypes.NetworkPolicy
+	var netPolicy *host.NetworkPolicy
 	var decodeErr error
 	if len(row.NetworkPolicy) > 0 {
-		var p hosttypes.NetworkPolicy
+		var p host.NetworkPolicy
 		if err := json.Unmarshal(row.NetworkPolicy, &p); err != nil {
 			decodeErr = fmt.Errorf("decode vm %s network policy: %w", row.ID, err)
 		} else {
@@ -259,7 +259,7 @@ func (s *Service) checkHostBudgetInTx(ctx context.Context, tx *sql.Tx, need Host
 		)
 	}
 	if need.Bytes > 0 {
-		freeBytes, err := fsutil.FreeBytes(s.dataDir)
+		freeBytes, err := fsx.FreeBytes(s.dataDir)
 		if err != nil {
 			return err
 		}
@@ -420,7 +420,7 @@ func (s *Service) materializeCloneInputs(ctx context.Context, vm VMRecord, snap 
 	return boundary.SyncMaterials()
 }
 
-func (s *Service) bootClonedVM(ctx context.Context, resource hosttypes.Resource) error {
+func (s *Service) bootClonedVM(ctx context.Context, resource host.Resource) error {
 	if err := s.fault("vm.clone.prepare"); err != nil {
 		return err
 	}
@@ -442,14 +442,14 @@ func (s *Service) bootClonedVM(ctx context.Context, resource hosttypes.Resource)
 	return s.backend.SetNetworkEnabled(ctx, resource, false)
 }
 
-func marshalNetworkPolicy(directPolicy *hosttypes.NetworkPolicy) ([]byte, error) {
+func marshalNetworkPolicy(directPolicy *host.NetworkPolicy) ([]byte, error) {
 	if directPolicy == nil {
 		return nil, nil
 	}
 	return json.Marshal(directPolicy)
 }
 
-func updateVMRunningInTx(ctx context.Context, q *dbgen.Queries, vm VMRecord, networkMode string, directPolicy *hosttypes.NetworkPolicy) error {
+func updateVMRunningInTx(ctx context.Context, q *dbgen.Queries, vm VMRecord, networkMode string, directPolicy *host.NetworkPolicy) error {
 	policyBlob, err := marshalNetworkPolicy(directPolicy)
 	if err != nil {
 		return err
@@ -462,13 +462,13 @@ func updateVMRunningInTx(ctx context.Context, q *dbgen.Queries, vm VMRecord, net
 	}))
 }
 
-func (s *Service) persistVMRunning(ctx context.Context, vm VMRecord, networkMode string, directPolicy *hosttypes.NetworkPolicy) error {
+func (s *Service) persistVMRunning(ctx context.Context, vm VMRecord, networkMode string, directPolicy *host.NetworkPolicy) error {
 	return store.WithWriteTx(ctx, s.database, func(tx *sql.Tx) error {
 		return updateVMRunningInTx(ctx, dbgen.New(tx), vm, networkMode, directPolicy)
 	})
 }
 
-func (s *Service) persistVMNetwork(ctx context.Context, vmID, networkMode string, directPolicy *hosttypes.NetworkPolicy) error {
+func (s *Service) persistVMNetwork(ctx context.Context, vmID, networkMode string, directPolicy *host.NetworkPolicy) error {
 	policyBlob, err := marshalNetworkPolicy(directPolicy)
 	if err != nil {
 		return err
@@ -510,7 +510,7 @@ func (s *Service) cleanupVM(ctx context.Context, vm VMRecord) error {
 	if obs.Alive {
 		_ = s.backend.SetNetworkEnabled(ctx, resource, false)
 		if vm.NetworkMode == types.PolicyModeDirect {
-			if netBackend, ok := s.backend.(hosttypes.NetworkPolicyBackend); ok {
+			if netBackend, ok := s.backend.(host.NetworkPolicyBackend); ok {
 				_ = netBackend.InstallNetworkPolicy(ctx, resource, nil)
 			}
 		}

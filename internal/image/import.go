@@ -11,12 +11,12 @@ import (
 
 	"github.com/woxQAQ/silo/internal/auth"
 	"github.com/woxQAQ/silo/internal/errs"
-	"github.com/woxQAQ/silo/internal/fsutil"
+	"github.com/woxQAQ/silo/internal/fsx"
 	"github.com/woxQAQ/silo/internal/host/erofs"
 	"github.com/woxQAQ/silo/internal/host/storage"
 	"github.com/woxQAQ/silo/internal/image/internal/dbgen"
 	"github.com/woxQAQ/silo/internal/store"
-	"github.com/woxQAQ/silo/internal/syncutil"
+	"github.com/woxQAQ/silo/internal/syncx"
 	"github.com/woxQAQ/silo/types"
 )
 
@@ -41,7 +41,7 @@ func (s *Service) Import(ctx context.Context, principal auth.Principal, req type
 		return empty, err
 	}
 	if !s.lifetime.Begin() {
-		return empty, errs.Fail(syncutil.ErrClosing, "image.import")
+		return empty, errs.Fail(syncx.ErrClosing, "image.import")
 	}
 	defer s.lifetime.End()
 
@@ -163,7 +163,7 @@ func (s *Service) lookupExistingImport(ctx context.Context, options erofs.ImageI
 // reserveImport reserves capacity and records importing state before touching disk.
 func (s *Service) reserveImport(ctx context.Context, attempt importAttempt) error {
 	return store.WithWriteTxIf(ctx, s.database, s.admissionGate.Check, func(tx *sql.Tx) error {
-		freeBytes, err := fsutil.FreeBytes(s.directory)
+		freeBytes, err := fsx.FreeBytes(s.directory)
 		if err != nil {
 			return err
 		}
@@ -174,7 +174,7 @@ func (s *Service) reserveImport(ctx context.Context, attempt importAttempt) erro
 		if err != nil {
 			return err
 		}
-		if !fsutil.FitsDisk(heldBytes, freeBytes, s.safetyBytes, attempt.reservation) {
+		if !fsx.FitsDisk(heldBytes, freeBytes, s.safetyBytes, attempt.reservation) {
 			return errs.Fail(ErrCapacityExhausted, "image.import.disk_budget",
 				slog.String("digest", attempt.options.Digest),
 				slog.Int64("need_bytes", attempt.reservation),
@@ -243,7 +243,7 @@ func (s *Service) executeImport(ctx context.Context, plan erofs.ImageImportPlan,
 	if err := proof.Publish(ctx, s.directory, attempt.workID, boundary); err != nil {
 		return err
 	}
-	finalBytes := fsutil.DirRegularBytes(attempt.targetDir)
+	finalBytes := fsx.DirRegularBytes(attempt.targetDir)
 	return store.WithWriteTx(ctx, s.database, func(tx *sql.Tx) error {
 		if err := bindReference(ctx, tx, attempt.options.Reference, attempt.options.Digest); err != nil {
 			return err

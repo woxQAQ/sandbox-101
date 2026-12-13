@@ -15,7 +15,7 @@ import (
 
 	"github.com/woxQAQ/silo/internal/application"
 	"github.com/woxQAQ/silo/internal/errs"
-	hosttypes "github.com/woxQAQ/silo/internal/host/types"
+	"github.com/woxQAQ/silo/internal/host"
 	"github.com/woxQAQ/silo/test/harness"
 	"github.com/woxQAQ/silo/types"
 )
@@ -29,7 +29,7 @@ func TestIdempotencyUncertainOutcomePreservesKeyAndForbidsRetry(t *testing.T) {
 	var bootCalls atomic.Int32
 	var failBoot atomic.Bool
 	failBoot.Store(true)
-	cp.Backend.Before = func(op string, _ hosttypes.Resource) error {
+	cp.Backend.Before = func(op string, _ host.Resource) error {
 		if op == "boot" {
 			bootCalls.Add(1)
 			if failBoot.Load() {
@@ -163,7 +163,7 @@ func TestIdempotencyInFlightConcurrentReturns409ShouldRetryTrue(t *testing.T) {
 
 	entered := make(chan struct{})
 	release := make(chan struct{})
-	cp.Backend.Before = func(op string, _ hosttypes.Resource) error {
+	cp.Backend.Before = func(op string, _ host.Resource) error {
 		if op == "boot" {
 			close(entered)
 			<-release

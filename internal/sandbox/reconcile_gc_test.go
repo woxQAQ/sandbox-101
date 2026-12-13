@@ -9,7 +9,8 @@ import (
 
 	"github.com/woxQAQ/silo/internal/sandbox/internal/dbgen"
 	"github.com/woxQAQ/silo/internal/store"
-	"github.com/woxQAQ/silo/internal/syncutil"
+	"github.com/woxQAQ/silo/internal/store/sqlite"
+	"github.com/woxQAQ/silo/internal/syncx"
 	"github.com/woxQAQ/silo/test/fake"
 	"github.com/woxQAQ/silo/types"
 )
@@ -17,7 +18,7 @@ import (
 func TestCollectSkipsQuarantinedDeletingVMs(t *testing.T) {
 	t.Parallel()
 	stateDir := filepath.Join(t.TempDir(), "state")
-	state, err := store.Open(stateDir, true)
+	state, err := sqlite.Open(stateDir, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,9 +90,9 @@ func TestCollectSkipsQuarantinedDeletingVMs(t *testing.T) {
 		dataDir:        stateDir,
 		snapshots:      state.Snapshots(),
 		backend:        fake.NewBackend(),
-		lifecycleLocks: &syncutil.KeyedLocks[string]{},
-		configLocks:    &syncutil.KeyedLocks[string]{},
-		vmLocks:        &syncutil.KeyedLocks[string]{},
+		lifecycleLocks: &syncx.KeyedLocks[string]{},
+		configLocks:    &syncx.KeyedLocks[string]{},
+		vmLocks:        &syncx.KeyedLocks[string]{},
 	}
 	dry, err := svc.Collect(ctx, true, 16)
 	if err != nil || len(dry.Candidates) != 1 || dry.Candidates[0].ID != "vm-normal" {

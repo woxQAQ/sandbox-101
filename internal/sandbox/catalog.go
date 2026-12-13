@@ -9,8 +9,7 @@ import (
 
 	"github.com/woxQAQ/silo/internal/auth"
 	"github.com/woxQAQ/silo/internal/errs"
-	"github.com/woxQAQ/silo/internal/host/guest"
-	hosttypes "github.com/woxQAQ/silo/internal/host/types"
+	"github.com/woxQAQ/silo/internal/host"
 	"github.com/woxQAQ/silo/internal/sandbox/internal/dbgen"
 	"github.com/woxQAQ/silo/internal/store"
 	"github.com/woxQAQ/silo/types"
@@ -142,20 +141,20 @@ func (c *Catalog) RequireUnfenced(ctx context.Context, sandboxID string) error {
 }
 
 // ReadyVMForData loads the running VM record and host Resource for dataplane admission.
-func (c *Catalog) ReadyVMForData(ctx context.Context, view types.Sandbox) (VMRecord, hosttypes.Resource, error) {
+func (c *Catalog) ReadyVMForData(ctx context.Context, view types.Sandbox) (VMRecord, host.Resource, error) {
 	if view.VMID == "" {
-		return VMRecord{}, hosttypes.Resource{}, errs.Fail(ErrConflict, "sandbox.catalog.no_bound_vm", slog.String("sandbox", view.ID))
+		return VMRecord{}, host.Resource{}, errs.Fail(ErrConflict, "sandbox.catalog.no_bound_vm", slog.String("sandbox", view.ID))
 	}
 	row, err := dbgen.New(c.db).GetVM(ctx, view.VMID)
 	if err != nil {
-		return VMRecord{}, hosttypes.Resource{}, err
+		return VMRecord{}, host.Resource{}, err
 	}
 	vm, err := decodeVMRow(row)
 	if err != nil {
-		return VMRecord{}, hosttypes.Resource{}, err
+		return VMRecord{}, host.Resource{}, err
 	}
 	if vm.State != "running" || vm.SandboxID != view.ID {
-		return VMRecord{}, hosttypes.Resource{}, errs.Fail(ErrConflict, "sandbox.catalog.vm_not_running",
+		return VMRecord{}, host.Resource{}, errs.Fail(ErrConflict, "sandbox.catalog.vm_not_running",
 			slog.String("sandbox", view.ID),
 			slog.String("vm", vm.ID),
 			slog.String("state", vm.State),
@@ -168,17 +167,17 @@ func (c *Catalog) ReadyVMForData(ctx context.Context, view types.Sandbox) (VMRec
 // proxy socket handoff and returns the matching active VM Resource. During
 // claim, fork, or resume activation, the target VM is already booted
 // in state='creating' before its sandbox points to it as running.
-func (c *Catalog) VMForProxyBinding(ctx context.Context, sandboxID, tenantID, vsockPath string) (hosttypes.Resource, error) {
+func (c *Catalog) VMForProxyBinding(ctx context.Context, sandboxID, tenantID, vsockPath string) (host.Resource, error) {
 	q := dbgen.New(c.db)
 	row, err := q.GetSandbox(ctx, sandboxID)
 	if errors.Is(err, sql.ErrNoRows) {
-		return hosttypes.Resource{}, errs.Fail(ErrNotFound, "sandbox.catalog.proxy_binding", slog.String("sandbox", sandboxID))
+		return host.Resource{}, errs.Fail(ErrNotFound, "sandbox.catalog.proxy_binding", slog.String("sandbox", sandboxID))
 	}
 	if err != nil {
-		return hosttypes.Resource{}, err
+		return host.Resource{}, err
 	}
 	if row.TenantID != tenantID {
-		return hosttypes.Resource{}, errs.Fail(ErrConflict, "sandbox.catalog.proxy_owner_changed", slog.String("sandbox", sandboxID))
+		return host.Resource{}, errs.Fail(ErrConflict, "sandbox.catalog.proxy_owner_changed", slog.String("sandbox", sandboxID))
 	}
 	switch row.State {
 	case types.StateRunning:
@@ -186,27 +185,27 @@ func (c *Catalog) VMForProxyBinding(ctx context.Context, sandboxID, tenantID, vs
 	case types.StateProvisioning, types.StatePaused:
 		return c.findProxyVM(ctx, row, vsockPath, false)
 	default:
-		return hosttypes.Resource{}, errs.Fail(ErrConflict, "sandbox.catalog.proxy_invalid_state",
+		return host.Resource{}, errs.Fail(ErrConflict, "sandbox.catalog.proxy_invalid_state",
 			slog.String("sandbox", sandboxID),
 			slog.String("state", row.State),
 		)
 	}
 }
 
-func (c *Catalog) runningProxyVM(ctx context.Context, row dbgen.Sandbox, vsockPath string) (hosttypes.Resource, error) {
+func (c *Catalog) runningProxyVM(ctx context.Context, row dbgen.Sandbox, vsockPath string) (host.Resource, error) {
 	if row.VmID == "" {
-		return hosttypes.Resource{}, errs.Fail(ErrConflict, "sandbox.catalog.proxy_no_vm", slog.String("sandbox", row.ID))
+		return host.Resource{}, errs.Fail(ErrConflict, "sandbox.catalog.proxy_no_vm", slog.String("sandbox", row.ID))
 	}
 	vmRow, err := dbgen.New(c.db).GetVM(ctx, row.VmID)
 	if err != nil {
-		return hosttypes.Resource{}, err
+		return host.Resource{}, err
 	}
 	vm, err := decodeVMRow(vmRow)
 	if err != nil {
-		return hosttypes.Resource{}, err
+		return host.Resource{}, err
 	}
 	resource := vm.Resource(c.dataDir)
-	if vm.State == "running" && vm.SandboxID == row.ID && vm.TenantID == row.TenantID && guest.Socket(resource) == vsockPath {
+	if vm.State == "running" && vm.SandboxID == row.ID && vm.TenantID == row.TenantID && host.GuestSocket(resource) == vsockPath {
 		return resource, nil
 	}
 	// Claim, fork, and resume activate a replacement VM (state='creating') while
@@ -215,13 +214,13 @@ func (c *Catalog) runningProxyVM(ctx context.Context, row dbgen.Sandbox, vsockPa
 	if err == nil {
 		return candidate, nil
 	}
-	return hosttypes.Resource{}, errs.Fail(ErrConflict, "sandbox.catalog.proxy_path_changed", slog.String("sandbox", row.ID))
+	return host.Resource{}, errs.Fail(ErrConflict, "sandbox.catalog.proxy_path_changed", slog.String("sandbox", row.ID))
 }
 
-func (c *Catalog) findProxyVM(ctx context.Context, row dbgen.Sandbox, vsockPath string, creatingOnly bool) (hosttypes.Resource, error) {
+func (c *Catalog) findProxyVM(ctx context.Context, row dbgen.Sandbox, vsockPath string, creatingOnly bool) (host.Resource, error) {
 	vmRows, err := dbgen.New(c.db).ListVMsBySandbox(ctx, row.ID)
 	if err != nil {
-		return hosttypes.Resource{}, err
+		return host.Resource{}, err
 	}
 	for _, vmRow := range vmRows {
 		if !creatingOnly && row.VmID != "" && vmRow.ID != row.VmID {
@@ -232,17 +231,17 @@ func (c *Catalog) findProxyVM(ctx context.Context, row dbgen.Sandbox, vsockPath 
 		}
 		vm, err := decodeVMRow(vmRow)
 		if err != nil {
-			return hosttypes.Resource{}, err
+			return host.Resource{}, err
 		}
 		if vm.TenantID != row.TenantID || vm.SandboxID != row.ID {
 			continue
 		}
 		resource := vm.Resource(c.dataDir)
-		if guest.Socket(resource) == vsockPath {
+		if host.GuestSocket(resource) == vsockPath {
 			return resource, nil
 		}
 	}
-	return hosttypes.Resource{}, errs.Fail(ErrConflict, "sandbox.catalog.proxy_no_matching_vm", slog.String("sandbox", row.ID))
+	return host.Resource{}, errs.Fail(ErrConflict, "sandbox.catalog.proxy_no_matching_vm", slog.String("sandbox", row.ID))
 }
 
 // RunningSubjects returns all sandboxes currently in state='running'.

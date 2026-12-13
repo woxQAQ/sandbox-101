@@ -8,7 +8,7 @@ import (
 	"path/filepath"
 	"reflect"
 
-	"github.com/woxQAQ/silo/internal/fsutil"
+	"github.com/woxQAQ/silo/internal/fsx"
 	"github.com/woxQAQ/silo/internal/host/erofs"
 	"github.com/woxQAQ/silo/internal/image/internal/dbgen"
 	"github.com/woxQAQ/silo/internal/store"
@@ -66,7 +66,7 @@ func LoadManifest(ctx context.Context, db store.DBTX, digest string) (erofs.Imag
 // VerifyFiles binds the catalog manifest to the sealed on-disk image directory.
 func VerifyFiles(manifest erofs.ImageManifest, directory string) error {
 	var disk erofs.ImageManifest
-	if err := fsutil.ReadJSON(filepath.Join(directory, "image.json"), &disk); err != nil {
+	if err := fsx.ReadJSON(filepath.Join(directory, "image.json"), &disk); err != nil {
 		return err
 	}
 	if !reflect.DeepEqual(disk, manifest) {

@@ -8,15 +8,15 @@ import (
 	"testing"
 
 	"github.com/woxQAQ/silo/internal/application"
-	"github.com/woxQAQ/silo/internal/store"
 	"github.com/woxQAQ/silo/internal/store/snapshot"
+	"github.com/woxQAQ/silo/internal/store/sqlite"
 	"github.com/woxQAQ/silo/types"
 )
 
 func TestInspectStateRequiresHashesUntilLastReferenceRemoved(t *testing.T) {
 	ctx := t.Context()
 	root := filepath.Join(t.TempDir(), "state")
-	state, err := store.Open(root, true)
+	state, err := sqlite.Open(root, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,7 +57,7 @@ func TestInspectStateRequiresHashesUntilLastReferenceRemoved(t *testing.T) {
 	if _, _, err := application.InspectStateReport(ctx, root, root); err == nil || !strings.Contains(err.Error(), "digest set incomplete") {
 		t.Fatalf("expected incomplete payload digests for expired but retained checkpoint, got %v", err)
 	}
-	state, err = store.Open(root, false)
+	state, err = sqlite.Open(root, false)
 	if err != nil {
 		t.Fatal(err)
 	}

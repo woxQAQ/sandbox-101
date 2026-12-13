@@ -28,8 +28,8 @@ import (
 	"github.com/woxQAQ/silo/internal/api"
 	"github.com/woxQAQ/silo/internal/application"
 	"github.com/woxQAQ/silo/internal/auth"
+	"github.com/woxQAQ/silo/internal/host"
 	"github.com/woxQAQ/silo/internal/host/guest"
-	hosttypes "github.com/woxQAQ/silo/internal/host/types"
 	"github.com/woxQAQ/silo/internal/unixsock"
 	pb "github.com/woxQAQ/silo/protocol"
 	"github.com/woxQAQ/silo/sdk"
@@ -115,8 +115,8 @@ func OpenRelay(t *testing.T, opts RelayOptions) *Relay {
 
 	backend := &relayRuntime{
 		workload:     filepath.Join(guestDir, "workload.sock"),
-		resources:    map[string]hosttypes.Resource{},
-		observations: map[string]hosttypes.Observation{},
+		resources:    map[string]host.Resource{},
+		observations: map[string]host.Observation{},
 		listeners:    map[string]*net.UnixListener{},
 	}
 	t.Cleanup(backend.close)
@@ -206,8 +206,8 @@ type relayRuntime struct {
 	mu           sync.Mutex
 	workload     string
 	next         int
-	resources    map[string]hosttypes.Resource
-	observations map[string]hosttypes.Observation
+	resources    map[string]host.Resource
+	observations map[string]host.Observation
 	listeners    map[string]*net.UnixListener
 }
 
@@ -215,11 +215,11 @@ func (backend *relayRuntime) Compatibility() string {
 	return "rust-transport-host-fixture"
 }
 
-func (backend *relayRuntime) ValidateHostConfig(_ context.Context, config hosttypes.Config) error {
-	return hosttypes.CheckConfig(&config)
+func (backend *relayRuntime) ValidateHostConfig(_ context.Context, config host.Config) error {
+	return host.CheckConfig(&config)
 }
 
-func (backend *relayRuntime) Prepare(ctx context.Context, resource hosttypes.Resource) error {
+func (backend *relayRuntime) Prepare(ctx context.Context, resource host.Resource) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -235,19 +235,19 @@ func (backend *relayRuntime) Prepare(ctx context.Context, resource hosttypes.Res
 	return errors.Join(file.Truncate(resource.Config.Shape.DiskMiB<<20), file.Close())
 }
 
-func (backend *relayRuntime) Inspect(ctx context.Context, resource hosttypes.Resource) (hosttypes.Observation, error) {
+func (backend *relayRuntime) Inspect(ctx context.Context, resource host.Resource) (host.Observation, error) {
 	if err := ctx.Err(); err != nil {
-		return hosttypes.Observation{}, err
+		return host.Observation{}, err
 	}
 	backend.mu.Lock()
 	defer backend.mu.Unlock()
 	if original, ok := backend.resources[resource.VMID]; ok && !reflect.DeepEqual(original, resource) {
-		return hosttypes.Observation{}, errors.New("fixture refuses another generation")
+		return host.Observation{}, errors.New("fixture refuses another generation")
 	}
 	return backend.observations[resource.VMID], nil
 }
 
-func (backend *relayRuntime) Launch(ctx context.Context, resource hosttypes.Resource, _ bool) error {
+func (backend *relayRuntime) Launch(ctx context.Context, resource host.Resource, _ bool) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -291,7 +291,7 @@ func (backend *relayRuntime) Launch(ctx context.Context, resource hosttypes.Reso
 	}
 	backend.next++
 	backend.resources[resource.VMID] = resource
-	backend.observations[resource.VMID] = hosttypes.Observation{
+	backend.observations[resource.VMID] = host.Observation{
 		Alive:     true,
 		PID:       1000 + backend.next,
 		StartTime: uint64(backend.next),
@@ -336,7 +336,7 @@ func (backend *relayRuntime) accept(listener *net.UnixListener) {
 	}
 }
 
-func (backend *relayRuntime) Boot(ctx context.Context, resource hosttypes.Resource, _ bool) error {
+func (backend *relayRuntime) Boot(ctx context.Context, resource host.Resource, _ bool) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -351,11 +351,11 @@ func (backend *relayRuntime) Boot(ctx context.Context, resource hosttypes.Resour
 	return nil
 }
 
-func (backend *relayRuntime) Agent(ctx context.Context, _ hosttypes.Resource, _ bool) error {
+func (backend *relayRuntime) Agent(ctx context.Context, _ host.Resource, _ bool) error {
 	return ctx.Err()
 }
 
-func (backend *relayRuntime) SetNetworkEnabled(ctx context.Context, resource hosttypes.Resource, enabled bool) error {
+func (backend *relayRuntime) SetNetworkEnabled(ctx context.Context, resource host.Resource, enabled bool) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -370,7 +370,7 @@ func (backend *relayRuntime) SetNetworkEnabled(ctx context.Context, resource hos
 	return nil
 }
 
-func (backend *relayRuntime) Stop(ctx context.Context, resource hosttypes.Resource) error {
+func (backend *relayRuntime) Stop(ctx context.Context, resource host.Resource) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -383,11 +383,11 @@ func (backend *relayRuntime) Stop(ctx context.Context, resource hosttypes.Resour
 		_ = listener.Close()
 		delete(backend.listeners, resource.VMID)
 	}
-	backend.observations[resource.VMID] = hosttypes.Observation{}
+	backend.observations[resource.VMID] = host.Observation{}
 	return nil
 }
 
-func (backend *relayRuntime) Remove(ctx context.Context, resource hosttypes.Resource) error {
+func (backend *relayRuntime) Remove(ctx context.Context, resource host.Resource) error {
 	obs, err := backend.Inspect(ctx, resource)
 	if err != nil {
 		return err
@@ -398,15 +398,15 @@ func (backend *relayRuntime) Remove(ctx context.Context, resource hosttypes.Reso
 	return nil
 }
 
-func (backend *relayRuntime) Pause(context.Context, hosttypes.Resource) error {
+func (backend *relayRuntime) Pause(context.Context, host.Resource) error {
 	return errors.New("transport fixture does not implement capture")
 }
 
-func (backend *relayRuntime) Unpause(context.Context, hosttypes.Resource) error {
+func (backend *relayRuntime) Unpause(context.Context, host.Resource) error {
 	return errors.New("transport fixture does not implement restore")
 }
 
-func (backend *relayRuntime) Capture(context.Context, hosttypes.Resource, string) error {
+func (backend *relayRuntime) Capture(context.Context, host.Resource, string) error {
 	return errors.New("transport fixture does not implement capture")
 }
 
@@ -422,11 +422,11 @@ type relayGuest struct {
 	guest.Client
 }
 
-func (relayGuest) Activate(context.Context, hosttypes.Resource, guest.Activation) error {
+func (relayGuest) Activate(context.Context, host.Resource, host.GuestActivation) error {
 	return nil
 }
 
-func (relayGuest) PrepareTemplate(context.Context, hosttypes.Resource) error {
+func (relayGuest) PrepareTemplate(context.Context, host.Resource) error {
 	return nil
 }
 

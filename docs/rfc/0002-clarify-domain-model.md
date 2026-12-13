@@ -129,7 +129,7 @@ Resume 失败时保留休眠引用。若删除 B 后还有该 Sandbox 的已启�
 1. 在写事务内计入预算并插入 `capturing`。同一 BootCache 键的并发构建在控制面合并，最终以唯一键决定归属，竞争失败的产物进入回收。
 2. 事务外捕获并封存文件。在同一写事务内转为 `ready` 并建立首个持久引用。临时 Fork 在转为 `ready` 前取得 Pin，直至所有分支完成读取或失败退出。暂停中创建 Checkpoint 则在事务内复核 Sandbox 仍暂停且引用未切换，直接建立新引用。
 
-**读取与预留。** SQLite WAL 允许普通读事务看见尚未提交删除前的 `ready`。Pin 保护文件寿命，接纳顺序由[串行写事务](../../internal/store/tx.go)决定。
+**读取与预留。** SQLite WAL 允许普通读事务看见尚未提交删除前的 `ready`。Pin 保护文件寿命，接纳顺序由[串行写事务](../../internal/store/store.go)决定。
 
 1. 事务外解析候选 ID。需要提前读文件时，在写锁保护下复核映射及 `ready` 并取得 Pin，再于事务外校验 manifest。无需预读时可直接在预留写事务中取得 Pin。等待写锁时不持有 Pin 表的互斥锁。
 2. **在预留 VM 或整批分支的同一写事务内**，以事务内当前时间复核权限、有效期、归属、来源仍指向候选 ID、产物仍为 `ready`，并核对预读的摘要。Claim Template/Checkpoint、从两者 Fork 均按业务 ID 查。Resume 和暂停中 Fork 核对 Sandbox 状态与休眠引用。运行中 Fork 核对受 Pin 保护的本次临时产物。Image Clone、暖池认领与 `MaintainWarmPool` 补建核对目标条目、规格及实际 backing，禁止按镜像领取模板 VM。
@@ -149,7 +149,7 @@ Resume 失败时保留休眠引用。若删除 B 后还有该 Sandbox 的已启�
 
 ### 5.3 GCReport 与 Batch
 
-沿用 [GC 服务](../../internal/gc/service.go)的默认 64、上限 1024。`Batch` 限制 Sandbox 收集器的候选项总数，镜像、凭据和幂等键清理仍按各自规则处理。按待删 VM、过期业务引用、可清盘产物的顺序共享余额。各类按稳定顺序处理，过期引用按到期时间、类型、ID 排序。每个候选消耗一项，失败或延后也计入。
+沿用 [GC 服务](../../internal/gc/gc.go)的默认 64、上限 1024。`Batch` 限制 Sandbox 收集器的候选项总数，镜像、凭据和幂等键清理仍按各自规则处理。按待删 VM、过期业务引用、可清盘产物的顺序共享余额。各类按稳定顺序处理，过期引用按到期时间、类型、ID 排序。每个候选消耗一项，失败或延后也计入。
 
 | `GCItem.Kind` | `ID` | 何时计入 `Collected` |
 |---|---|---|
@@ -165,7 +165,7 @@ Resume 失败时保留休眠引用。若删除 B 后还有该 Sandbox 的已启�
 
 [启动恢复](../../internal/sandbox/reconcile_startup.go)在接纳请求前单趟收敛，此时没有上次进程的 Pin。将未完成的 `capturing` 和四类持久引用均为空的 `ready` 产物同步标为 `deleting`，避免崩溃中断的 Fork 持续占用配额。启动阶段只更新状态，保留所有 `deleting` 记录供后台 GC 幂等重试清盘。`quarantineBrokenSandboxes` 对暂停行检查休眠 ID 非空、目标存在、同租户且为 `ready`，否则隔离并保留现场。损坏的租户状态不得退回镜像启动。
 
-离线 `VerifyReadySnapshots` 在同一数据库视图中按持久引用分类。任一持久引用存在时，强制校验 manifest 摘要、身份、镜像与规格、文件清单完整性（`CompleteCaptureFiles`）、各文件 SHA-256 和 COW 拓扑。空或残缺的 `Files` 一律失败。无引用的 `ready` 残留跳过内容校验。`VerifyReadySnapshots` 分别返回已验证产物数和无引用残留数，由 [`InspectStateReport`](../../internal/application/node.go) 传递给 [doctor](../../cmd/silo/doctor.go) 分项展示，残留不计入已验证数。仅[运行中 Fork 的临时捕获](../../internal/sandbox/fork.go)允许省略内容哈希，此类产物禁止建立持久引用。
+离线 `VerifyReadySnapshots` 在同一数据库视图中按持久引用分类。任一持久引用存在时，强制校验 manifest 摘要、身份、镜像与规格、文件清单完整性（`CompleteCaptureFiles`）、各文件 SHA-256 和 COW 拓扑。空或残缺的 `Files` 一律失败。无引用的 `ready` 残留跳过内容校验。`VerifyReadySnapshots` 分别返回已验证产物数和无引用残留数，由 [`InspectStateReport`](../../internal/application/ops.go) 传递给 [doctor](../../cmd/silo/doctor_linux.go) 分项展示，残留不计入已验证数。仅[运行中 Fork 的临时捕获](../../internal/sandbox/fork.go)允许省略内容哈希，此类产物禁止建立持久引用。
 
 ## 6. 开发基线与取舍
 

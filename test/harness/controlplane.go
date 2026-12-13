@@ -6,7 +6,9 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/woxQAQ/silo/internal/api"
@@ -15,7 +17,7 @@ import (
 	"github.com/woxQAQ/silo/internal/host/erofs"
 	"github.com/woxQAQ/silo/internal/image"
 	"github.com/woxQAQ/silo/internal/sandbox"
-	"github.com/woxQAQ/silo/internal/store"
+	"github.com/woxQAQ/silo/internal/store/sqlite"
 	"github.com/woxQAQ/silo/test/fake"
 	"github.com/woxQAQ/silo/test/oci"
 	"github.com/woxQAQ/silo/types"
@@ -53,8 +55,9 @@ type ControlPlane struct {
 	Egress   *fake.Egress
 	Root     auth.Principal
 	Tenant   auth.Principal
-	DB       *store.Database
+	DB       *sqlite.Database
 	StateDir string
+	activeDB *atomic.Pointer[sqlite.Database]
 }
 
 // OpenControlPlane boots a fresh in-process Silo control plane with a seeded
@@ -94,9 +97,23 @@ func OpenBareControlPlane(t *testing.T, stateDir string) *ControlPlane {
 
 func openControlPlane(t *testing.T, stateDir string, customize func(*application.Options)) *ControlPlane {
 	t.Helper()
+	var activeDB atomic.Pointer[sqlite.Database]
+	guardWriteLock := func(op string) {
+		db := activeDB.Load()
+		if db == nil || db.WriteLockFree() {
+			return
+		}
+		if callerInWriteTx() {
+			t.Errorf("external effect %q invoked while holding SQLite WriteTx lock on the same goroutine", op)
+		}
+	}
 	backend := fake.NewBackend()
-	guest := &fake.Guest{}
+	backend.OnEffect = guardWriteLock
+	guest := &fake.Guest{
+		OnEffect: guardWriteLock,
+	}
 	eg := fake.NewEgress()
+	eg.OnEffect = guardWriteLock
 	t.Cleanup(guest.Close)
 
 	opts := application.Options{
@@ -119,7 +136,9 @@ func openControlPlane(t *testing.T, stateDir string, customize func(*application
 	if err != nil {
 		t.Fatal(err)
 	}
+	activeDB.Store(app.State.Database())
 	t.Cleanup(func() {
+		activeDB.Store(nil)
 		if err := app.Close(context.Background()); err != nil {
 			t.Error(err)
 		}
@@ -135,7 +154,27 @@ func openControlPlane(t *testing.T, stateDir string, customize func(*application
 		},
 		DB:       app.State.Database(),
 		StateDir: app.State.Directory(),
+		activeDB: &activeDB,
 	}
+}
+
+// callerInWriteTx reports whether the current goroutine is executing inside a
+// sqlite.Database.WriteTxIf callback, preventing false positives when another
+// goroutine legitimately holds the write mutex concurrently.
+func callerInWriteTx() bool {
+	var pcs [48]uintptr
+	n := runtime.Callers(2, pcs[:])
+	frames := runtime.CallersFrames(pcs[:n])
+	for {
+		frame, more := frames.Next()
+		if strings.HasSuffix(frame.Function, "(*Database).WriteTxIf") {
+			return true
+		}
+		if !more {
+			break
+		}
+	}
+	return false
 }
 
 // Reopen closes the current App and reopens the same StateDir with optional overrides.
@@ -143,6 +182,9 @@ func (cp *ControlPlane) Reopen(t *testing.T, customize func(*application.Options
 	t.Helper()
 	if err := cp.App.Close(context.Background()); err != nil {
 		t.Fatal(err)
+	}
+	if cp.activeDB != nil {
+		cp.activeDB.Store(nil)
 	}
 	opts := cp.App.Options
 	opts.Initialize = false
@@ -153,7 +195,13 @@ func (cp *ControlPlane) Reopen(t *testing.T, customize func(*application.Options
 	if err != nil {
 		t.Fatal(err)
 	}
+	if cp.activeDB != nil {
+		cp.activeDB.Store(app.State.Database())
+	}
 	t.Cleanup(func() {
+		if cp.activeDB != nil {
+			cp.activeDB.Store(nil)
+		}
 		_ = app.Close(context.Background())
 	})
 	cp.App = app

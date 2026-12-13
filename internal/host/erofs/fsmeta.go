@@ -12,7 +12,7 @@ import (
 	"runtime"
 	"strings"
 
-	"github.com/woxQAQ/silo/internal/fsutil"
+	"github.com/woxQAQ/silo/internal/fsx"
 )
 
 const (
@@ -266,7 +266,7 @@ func verifyImmutable(root, rel, want string) error {
 			return errors.New("artifact must be nonempty, regular and readonly")
 		}
 	}
-	got, err := fsutil.DigestFile(file)
+	got, err := fsx.DigestFile(file)
 	if err == nil && got != want {
 		err = fmt.Errorf("immutable artifact checksum mismatch: %s", rel)
 	}
@@ -276,7 +276,7 @@ func verifyImmutable(root, rel, want string) error {
 // This is a bounded format reader, never an EROFS writer. Native mkfs owns all
 // inodes, xattrs and chunk indexes; native fsck checks them before publication.
 func erofsSuper(file string) ([]byte, int64, error) {
-	if err := fsutil.Regular(file); err != nil {
+	if err := fsx.Regular(file); err != nil {
 		return nil, 0, err
 	}
 	f, err := os.Open(file)

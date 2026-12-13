@@ -11,12 +11,12 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/woxQAQ/silo/internal/fsutil"
+	"github.com/woxQAQ/silo/internal/fsx"
+	"github.com/woxQAQ/silo/internal/host"
 	"github.com/woxQAQ/silo/internal/host/erofs"
 	"github.com/woxQAQ/silo/internal/host/guest"
 	hostnet "github.com/woxQAQ/silo/internal/host/net"
 	"github.com/woxQAQ/silo/internal/host/storage"
-	hosttypes "github.com/woxQAQ/silo/internal/host/types"
 )
 
 func hostToolPath() string {
@@ -40,12 +40,12 @@ func runHostCommand(ctx context.Context, name string, args ...string) ([]byte, e
 	return b, nil
 }
 
-func (b *CloudHypervisor) Prepare(ctx context.Context, r hosttypes.Resource) error {
+func (b *CloudHypervisor) Prepare(ctx context.Context, r host.Resource) error {
 	if err := b.ValidateHostConfig(ctx, r.Config); err != nil {
 		return err
 	}
 	var image erofs.ImageManifest
-	if err := fsutil.ReadJSON(filepath.Join(r.ImageDir, "image.json"), &image); err != nil {
+	if err := fsx.ReadJSON(filepath.Join(r.ImageDir, "image.json"), &image); err != nil {
 		return fmt.Errorf("image not imported: %v", err)
 	}
 	if err := image.Verify(r.ImageDir, r.Config.Image); err != nil {
@@ -77,14 +77,14 @@ func (b *CloudHypervisor) Prepare(ctx context.Context, r hosttypes.Resource) err
 		if x = os.Rename(tmp, r.Disk); x != nil {
 			return x
 		}
-		if x = fsutil.SyncDir(filepath.Dir(r.Disk)); x != nil {
+		if x = fsx.SyncDir(filepath.Dir(r.Disk)); x != nil {
 			return x
 		}
 	}
 	return b.netManager().Prepare(ctx, r)
 }
 
-func (b *CloudHypervisor) Boot(ctx context.Context, r hosttypes.Resource, restore bool) error {
+func (b *CloudHypervisor) Boot(ctx context.Context, r host.Resource, restore bool) error {
 	obs, err := b.Inspect(ctx, r)
 	if err != nil {
 		return err
@@ -137,7 +137,7 @@ func (b *CloudHypervisor) Boot(ctx context.Context, r hosttypes.Resource, restor
 
 func (b *CloudHypervisor) restoreVM(
 	ctx context.Context,
-	r hosttypes.Resource,
+	r host.Resource,
 	client chClient,
 	tap *os.File,
 ) error {
@@ -168,7 +168,7 @@ func (b *CloudHypervisor) restoreVM(
 	return b.Unpause(ctx, r)
 }
 
-func (b *CloudHypervisor) coldVMConfig(r hosttypes.Resource) (vmConfig, error) {
+func (b *CloudHypervisor) coldVMConfig(r host.Resource) (vmConfig, error) {
 	image, bindings, err := erofs.RuntimeImage(r)
 	if err != nil {
 		return vmConfig{}, err
@@ -247,9 +247,9 @@ func (b *CloudHypervisor) ensureColdNetwork(ctx context.Context, client chClient
 	}, int(tap.Fd()))
 }
 
-func (b *CloudHypervisor) validateCOW(r hosttypes.Resource) error {
+func (b *CloudHypervisor) validateCOW(r host.Resource) error {
 	var cfg map[string]json.RawMessage
-	if err := fsutil.ReadJSON(filepath.Join(r.RestoreDir, "config.json"), &cfg); err != nil {
+	if err := fsx.ReadJSON(filepath.Join(r.RestoreDir, "config.json"), &cfg); err != nil {
 		return err
 	}
 	for _, k := range []string{
@@ -307,20 +307,20 @@ func (b *CloudHypervisor) validateCOW(r hosttypes.Resource) error {
 	return storage.ValidateCOWTopology(r.RestoreDir, uint64(mem.Size))
 }
 
-func (b *CloudHypervisor) Pause(ctx context.Context, r hosttypes.Resource) error {
+func (b *CloudHypervisor) Pause(ctx context.Context, r host.Resource) error {
 	return b.client(r).vmPause(ctx)
 }
 
-func (b *CloudHypervisor) Unpause(ctx context.Context, r hosttypes.Resource) error {
+func (b *CloudHypervisor) Unpause(ctx context.Context, r host.Resource) error {
 	return b.client(r).vmResume(ctx)
 }
 
 // PrepareCaptureWriter delegates only the pinned CH leaf, before source pause.
-func (b *CloudHypervisor) PrepareCaptureWriter(r hosttypes.Resource, dst string) error {
+func (b *CloudHypervisor) PrepareCaptureWriter(r host.Resource, dst string) error {
 	return storage.DelegateCapture(r, dst, int(b.opts.UID), int(b.opts.GID))
 }
 
-func (b *CloudHypervisor) Capture(ctx context.Context, r hosttypes.Resource, dst string) error {
+func (b *CloudHypervisor) Capture(ctx context.Context, r host.Resource, dst string) error {
 	rel, err := filepath.Rel(filepath.Join(r.Dir, "capture"), dst)
 	parts := strings.Split(rel, string(filepath.Separator))
 	if err != nil || len(parts) != 2 || !storage.ValidResourceID(parts[0], "op-") || parts[1] != "ch" {
@@ -344,6 +344,6 @@ func (b *CloudHypervisor) Capture(ctx context.Context, r hosttypes.Resource, dst
 	})
 }
 
-func (b *CloudHypervisor) Agent(ctx context.Context, r hosttypes.Resource, restore bool) error {
+func (b *CloudHypervisor) Agent(ctx context.Context, r host.Resource, restore bool) error {
 	return guest.SystemAgent(ctx, filepath.Join(r.RunDir, "io", "vsock"), r.Instance, restore)
 }

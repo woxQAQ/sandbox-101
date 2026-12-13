@@ -6,7 +6,7 @@ import (
 	"log/slog"
 
 	"github.com/woxQAQ/silo/internal/errs"
-	"github.com/woxQAQ/silo/internal/syncutil"
+	"github.com/woxQAQ/silo/internal/syncx"
 )
 
 // Reconciler drives startup convergence and periodic maintenance rounds:
@@ -38,7 +38,7 @@ func (r *Reconciler) Startup(ctx context.Context) error {
 // draining. Background GC runs on its own configured interval.
 func (r *Reconciler) RunOnce(ctx context.Context) error {
 	if !r.app.Lifetime.Begin() {
-		return errs.Fail(syncutil.ErrClosing, "reconciler.run_once")
+		return errs.Fail(syncx.ErrClosing, "reconciler.run_once")
 	}
 	defer r.app.Lifetime.End()
 

@@ -1,5 +1,5 @@
-// Package migration owns the SQLite baseline schema and database identity
-// verification (application_id and user_version).
+// Package migration embeds Silo's SQLite baseline schema and verifies
+// application_id (0x53494c4f) and user_version (0) before opening a store.
 package migration
 
 import (

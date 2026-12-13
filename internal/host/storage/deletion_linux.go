@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/woxQAQ/silo/internal/fsutil"
+	"github.com/woxQAQ/silo/internal/fsx"
 )
 
 // SafeRemoveTree removes target when it is strictly inside rootDir without
@@ -44,7 +44,7 @@ func SafeRemoveTree(ctx context.Context, rootDir, target string) error {
 	if err := os.RemoveAll(target); err != nil {
 		return err
 	}
-	return fsutil.SyncDir(filepath.Dir(target))
+	return fsx.SyncDir(filepath.Dir(target))
 }
 
 func validateNoSymlinks(ctx context.Context, rootDir, relative string) error {

@@ -10,7 +10,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/woxQAQ/silo/internal/fsutil"
+	"github.com/woxQAQ/silo/internal/fsx"
 )
 
 func TestCOWSavedTopologyRejectsEagerFallback(t *testing.T) {
@@ -107,7 +107,7 @@ func TestCOWSavedTopologyRejectsEagerFallback(t *testing.T) {
 					"snapshots": map[string]any{},
 				}
 			}
-			if err = fsutil.WriteJSON(filepath.Join(dir, "state.json"), snapshot); err != nil {
+			if err = fsx.WriteJSON(filepath.Join(dir, "state.json"), snapshot); err != nil {
 				t.Fatal(err)
 			}
 			file, err := os.Create(filepath.Join(dir, "memory-ranges"))
@@ -321,12 +321,12 @@ func TestCOWBackingOnBtrfsSubvolume(t *testing.T) {
 	// Verify reflink copy hits FICLONE (no silent sparse-copy fallback) and produces
 	// an independent inode with identical bytes.
 	clonePath := filepath.Join(dir, "disk-clone.raw")
-	reflinked, err := fsutil.CopyFileReflink(path, clonePath, 0o600)
+	reflinked, err := fsx.CopyFileReflink(path, clonePath, 0o600)
 	if err != nil {
-		t.Fatalf("fsutil.CopyFileReflink on Btrfs subvolume failed: %v", err)
+		t.Fatalf("fsx.CopyFileReflink on Btrfs subvolume failed: %v", err)
 	}
 	if !reflinked {
-		t.Fatal("expected fsutil.CopyFileReflink to use FICLONE reflink on Btrfs subvolume, fell back to copy")
+		t.Fatal("expected fsx.CopyFileReflink to use FICLONE reflink on Btrfs subvolume, fell back to copy")
 	}
 	srcInfo, err := os.Stat(path)
 	if err != nil {

@@ -9,26 +9,26 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/woxQAQ/silo/internal/fsutil"
-	hosttypes "github.com/woxQAQ/silo/internal/host/types"
+	"github.com/woxQAQ/silo/internal/fsx"
+	"github.com/woxQAQ/silo/internal/host"
 )
 
 // RestoreMaterials records delivery bytes, not the evolving writable disk.
 // Complete is set and committed by the control plane after SyncMaterials.
 type RestoreMaterials struct {
-	Resource hosttypes.Resource          `json:"resource"`
-	Version  fsutil.FileIdentity         `json:"version"`
-	Restore  fsutil.FileIdentity         `json:"restore"`
+	Resource host.Resource               `json:"resource"`
+	Version  fsx.FileIdentity            `json:"version"`
+	Restore  fsx.FileIdentity            `json:"restore"`
 	Files    map[string]RestoreFileProof `json:"files"`
 	Complete bool                        `json:"complete"`
 }
 
 type RestoreFileProof struct {
-	Source    string              `json:"source"`
-	Candidate string              `json:"candidate"`
-	Size      int64               `json:"size"`
-	Identity  fsutil.FileIdentity `json:"identity"`
-	Stat      fsutil.FileStat     `json:"stat"`
+	Source    string           `json:"source"`
+	Candidate string           `json:"candidate"`
+	Size      int64            `json:"size"`
+	Identity  fsx.FileIdentity `json:"identity"`
+	Stat      fsx.FileStat     `json:"stat"`
 }
 
 var restoreNames = []string{"config.json", "state.json", "disk.raw", "memory-ranges"}
@@ -37,7 +37,7 @@ func RestoreFileNames() []string {
 	return slices.Clone(restoreNames)
 }
 
-func restorePath(resource hosttypes.Resource, name string) string {
+func restorePath(resource host.Resource, name string) string {
 	if name == "disk.raw" {
 		return resource.Disk
 	}
@@ -54,17 +54,17 @@ func captureFilePath(name string) string {
 // statRestoreFile verifies a regular file's descriptor identity and size
 // without reading or hashing its bytes. When expected is non-nil, the file's
 // (dev, ino, mode, size, mtime) must match exactly.
-func statRestoreFile(path string, expected *fsutil.FileStat, size int64, synchronize bool) (fsutil.FileStat, error) {
+func statRestoreFile(path string, expected *fsx.FileStat, size int64, synchronize bool) (fsx.FileStat, error) {
 	parent, err := OpenCaptureDir(filepath.Dir(path))
 	if err != nil {
-		return fsutil.FileStat{}, err
+		return fsx.FileStat{}, err
 	}
 	defer func() {
 		_ = parent.Close()
 	}()
 	fd, err := unix.Openat(int(parent.Fd()), filepath.Base(path), unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 	if err != nil {
-		return fsutil.FileStat{}, err
+		return fsx.FileStat{}, err
 	}
 	file := os.NewFile(uintptr(fd), path)
 	defer func() {
@@ -72,18 +72,18 @@ func statRestoreFile(path string, expected *fsutil.FileStat, size int64, synchro
 	}()
 	info, err := file.Stat()
 	if err != nil {
-		return fsutil.FileStat{}, err
+		return fsx.FileStat{}, err
 	}
 	if !info.Mode().IsRegular() || info.Size() <= 0 || size >= 0 && info.Size() != size {
-		return fsutil.FileStat{}, fmt.Errorf("candidate regular-file/size mismatch: %s", path)
+		return fsx.FileStat{}, fmt.Errorf("candidate regular-file/size mismatch: %s", path)
 	}
-	got := fsutil.StatOf(info)
+	got := fsx.StatOf(info)
 	if expected != nil && got != *expected {
-		return fsutil.FileStat{}, fmt.Errorf("restore file stat mismatch: %s", path)
+		return fsx.FileStat{}, fmt.Errorf("restore file stat mismatch: %s", path)
 	}
 	if synchronize {
 		if err = file.Sync(); err != nil {
-			return fsutil.FileStat{}, err
+			return fsx.FileStat{}, err
 		}
 	}
 	return got, nil
@@ -109,11 +109,11 @@ func (boundary *RestoreBoundary) Close() error {
 // RestorePreparation binds an explicit version candidate to its fixed snapshot
 // inputs. Clone and existing-VM restore choose distinct directory preparation.
 type RestorePreparation struct {
-	Resource    hosttypes.Resource
+	Resource    host.Resource
 	OperationID string
 	Source      string
 	Digests     map[string]string
-	FileStats   map[string]fsutil.FileStat
+	FileStats   map[string]fsx.FileStat
 }
 
 func (request RestorePreparation) validate() error {
@@ -195,7 +195,7 @@ func (request RestorePreparation) prepare(root *os.File) (*RestoreBoundary, erro
 		boundary.Materials.Files[name] = RestoreFileProof{
 			Source: digests[key],
 			Size:   got.Size,
-			Identity: fsutil.FileIdentity{
+			Identity: fsx.FileIdentity{
 				Device: got.Device,
 				Inode:  got.Inode,
 				Mode:   got.Mode,
@@ -211,12 +211,12 @@ func (request RestorePreparation) prepare(root *os.File) (*RestoreBoundary, erro
 	if err != nil {
 		return nil, err
 	}
-	boundary.Materials.Version = fsutil.IdentityOf(versionInfo)
-	boundary.Materials.Restore = fsutil.IdentityOf(restoreInfo)
+	boundary.Materials.Version = fsx.IdentityOf(versionInfo)
+	boundary.Materials.Restore = fsx.IdentityOf(restoreInfo)
 	if err = boundary.syncDirectories(); err != nil {
 		return nil, err
 	}
-	if err = fsutil.SyncDir(filepath.Dir(resource.Dir)); err != nil {
+	if err = fsx.SyncDir(filepath.Dir(resource.Dir)); err != nil {
 		return nil, err
 	}
 	complete = true
@@ -250,7 +250,7 @@ func (boundary *RestoreBoundary) CopyFileReflink(name string) (bool, error) {
 	if name == "disk.raw" {
 		mode = 0o600
 	}
-	return fsutil.CopyFileReflink(source, destination+".pending", mode)
+	return fsx.CopyFileReflink(source, destination+".pending", mode)
 }
 
 func (boundary *RestoreBoundary) PublishFile(name string) error {
@@ -271,7 +271,7 @@ func (boundary *RestoreBoundary) PublishFile(name string) error {
 func (boundary *RestoreBoundary) SyncMaterials() error {
 	for _, name := range restoreNames {
 		proof := boundary.Materials.Files[name]
-		var expected *fsutil.FileStat
+		var expected *fsx.FileStat
 		if name == "memory-ranges" {
 			expected = &proof.Stat
 		}
@@ -279,7 +279,7 @@ func (boundary *RestoreBoundary) SyncMaterials() error {
 		if err != nil {
 			return err
 		}
-		id := fsutil.FileIdentity{
+		id := fsx.FileIdentity{
 			Device: got.Device,
 			Inode:  got.Inode,
 			Mode:   got.Mode,

@@ -15,7 +15,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/woxQAQ/silo/internal/errs"
-	hosttypes "github.com/woxQAQ/silo/internal/host/types"
+	"github.com/woxQAQ/silo/internal/host"
 )
 
 // Backend simulates host-side VMM lifecycle, static-RAM COW snapshot capture,
@@ -23,24 +23,25 @@ import (
 // All control-plane state, budgets, and reconciliation run on real SQLite.
 type Backend struct {
 	Mu              sync.Mutex
-	Resources       map[string]hosttypes.Resource
-	Observations    map[string]hosttypes.Observation
+	Resources       map[string]host.Resource
+	Observations    map[string]host.Observation
 	Counts          map[string]int
 	FailBoot        bool
 	InspectError    error
-	Before          func(op string, resource hosttypes.Resource) error
+	OnEffect        func(op string)
+	Before          func(op string, resource host.Resource) error
 	PolicyMu        sync.Mutex
-	InstalledPolicy map[string]*hosttypes.NetworkPolicy
+	InstalledPolicy map[string]*host.NetworkPolicy
 	VerifyPolicyErr error
 }
 
 // NewBackend creates a fresh in-memory VMM backend double.
 func NewBackend() *Backend {
 	return &Backend{
-		Resources:       map[string]hosttypes.Resource{},
-		Observations:    map[string]hosttypes.Observation{},
+		Resources:       map[string]host.Resource{},
+		Observations:    map[string]host.Observation{},
 		Counts:          map[string]int{},
-		InstalledPolicy: map[string]*hosttypes.NetworkPolicy{},
+		InstalledPolicy: map[string]*host.NetworkPolicy{},
 	}
 }
 
@@ -48,12 +49,15 @@ func (b *Backend) Compatibility() string {
 	return "fake-vmm-backend"
 }
 
-func (b *Backend) ValidateHostConfig(context.Context, hosttypes.Config) error {
+func (b *Backend) ValidateHostConfig(context.Context, host.Config) error {
 	return nil
 }
 
-// Effect runs b.Before (if configured) and increments the call counter for name.
-func (b *Backend) Effect(name string, resource hosttypes.Resource) error {
+// Effect runs b.OnEffect and b.Before (if configured) and increments the call counter for name.
+func (b *Backend) Effect(name string, resource host.Resource) error {
+	if b.OnEffect != nil {
+		b.OnEffect("backend." + name)
+	}
 	if b.Before != nil {
 		if err := b.Before(name, resource); err != nil {
 			return err
@@ -72,7 +76,7 @@ func (b *Backend) Count(name string) int {
 	return b.Counts[name]
 }
 
-func (b *Backend) Prepare(ctx context.Context, resource hosttypes.Resource) error {
+func (b *Backend) Prepare(ctx context.Context, resource host.Resource) error {
 	if err := b.Effect("prepare", resource); err != nil {
 		return err
 	}
@@ -92,24 +96,24 @@ func (b *Backend) Prepare(ctx context.Context, resource hosttypes.Resource) erro
 	return errors.Join(err, file.Close(), ctx.Err())
 }
 
-func (b *Backend) Inspect(_ context.Context, resource hosttypes.Resource) (hosttypes.Observation, error) {
+func (b *Backend) Inspect(_ context.Context, resource host.Resource) (host.Observation, error) {
 	if b.Before != nil {
 		if err := b.Before("inspect", resource); err != nil {
-			return hosttypes.Observation{}, err
+			return host.Observation{}, err
 		}
 	}
 	b.Mu.Lock()
 	defer b.Mu.Unlock()
 	if b.InspectError != nil {
-		return hosttypes.Observation{}, b.InspectError
+		return host.Observation{}, b.InspectError
 	}
 	if known, exists := b.Resources[resource.VMID]; exists && !reflect.DeepEqual(known, resource) {
-		return hosttypes.Observation{}, fmt.Errorf("unknown instance or sibling")
+		return host.Observation{}, fmt.Errorf("unknown instance or sibling")
 	}
 	return b.Observations[resource.VMID], nil
 }
 
-func (b *Backend) Launch(_ context.Context, resource hosttypes.Resource, _ bool) error {
+func (b *Backend) Launch(_ context.Context, resource host.Resource, _ bool) error {
 	if err := b.Effect("launch", resource); err != nil {
 		return err
 	}
@@ -149,7 +153,7 @@ func (b *Backend) Launch(_ context.Context, resource hosttypes.Resource, _ bool)
 		}
 	}
 	b.Resources[resource.VMID] = resource
-	b.Observations[resource.VMID] = hosttypes.Observation{
+	b.Observations[resource.VMID] = host.Observation{
 		Alive:     true,
 		PID:       1000 + b.Counts["launch"],
 		StartTime: uint64(b.Counts["launch"]),
@@ -157,7 +161,7 @@ func (b *Backend) Launch(_ context.Context, resource hosttypes.Resource, _ bool)
 	return nil
 }
 
-func (b *Backend) Boot(_ context.Context, resource hosttypes.Resource, _ bool) error {
+func (b *Backend) Boot(_ context.Context, resource host.Resource, _ bool) error {
 	if err := b.Effect("boot", resource); err != nil {
 		return err
 	}
@@ -172,11 +176,11 @@ func (b *Backend) Boot(_ context.Context, resource hosttypes.Resource, _ bool) e
 	return nil
 }
 
-func (b *Backend) Agent(_ context.Context, resource hosttypes.Resource, _ bool) error {
+func (b *Backend) Agent(_ context.Context, resource host.Resource, _ bool) error {
 	return b.Effect("agent", resource)
 }
 
-func (b *Backend) Stop(_ context.Context, resource hosttypes.Resource) error {
+func (b *Backend) Stop(_ context.Context, resource host.Resource) error {
 	if err := b.Effect("stop", resource); err != nil {
 		return err
 	}
@@ -185,11 +189,11 @@ func (b *Backend) Stop(_ context.Context, resource hosttypes.Resource) error {
 	if known, exists := b.Resources[resource.VMID]; exists && !reflect.DeepEqual(known, resource) {
 		return fmt.Errorf("refusing another instance")
 	}
-	b.Observations[resource.VMID] = hosttypes.Observation{}
+	b.Observations[resource.VMID] = host.Observation{}
 	return nil
 }
 
-func (b *Backend) SetNetworkEnabled(_ context.Context, resource hosttypes.Resource, enabled bool) error {
+func (b *Backend) SetNetworkEnabled(_ context.Context, resource host.Resource, enabled bool) error {
 	if err := b.Effect("network", resource); err != nil {
 		return err
 	}
@@ -201,7 +205,7 @@ func (b *Backend) SetNetworkEnabled(_ context.Context, resource hosttypes.Resour
 	return nil
 }
 
-func (b *Backend) Remove(_ context.Context, resource hosttypes.Resource) error {
+func (b *Backend) Remove(_ context.Context, resource host.Resource) error {
 	if err := b.Effect("remove", resource); err != nil {
 		return err
 	}
@@ -219,7 +223,7 @@ func (b *Backend) Remove(_ context.Context, resource hosttypes.Resource) error {
 	return nil
 }
 
-func (b *Backend) Pause(_ context.Context, resource hosttypes.Resource) error {
+func (b *Backend) Pause(_ context.Context, resource host.Resource) error {
 	if err := b.Effect("pause", resource); err != nil {
 		return err
 	}
@@ -234,7 +238,7 @@ func (b *Backend) Pause(_ context.Context, resource hosttypes.Resource) error {
 	return nil
 }
 
-func (b *Backend) Unpause(_ context.Context, resource hosttypes.Resource) error {
+func (b *Backend) Unpause(_ context.Context, resource host.Resource) error {
 	if err := b.Effect("resume", resource); err != nil {
 		return err
 	}
@@ -249,7 +253,7 @@ func (b *Backend) Unpause(_ context.Context, resource hosttypes.Resource) error 
 	return nil
 }
 
-func (b *Backend) Capture(_ context.Context, resource hosttypes.Resource, directory string) error {
+func (b *Backend) Capture(_ context.Context, resource host.Resource, directory string) error {
 	if err := b.Effect("capture", resource); err != nil {
 		return err
 	}
@@ -311,7 +315,7 @@ func (b *Backend) Capture(_ context.Context, resource hosttypes.Resource, direct
 	return errors.Join(file.Truncate(size), file.Close())
 }
 
-func (b *Backend) InstallNetworkPolicy(_ context.Context, r hosttypes.Resource, p *hosttypes.NetworkPolicy) error {
+func (b *Backend) InstallNetworkPolicy(_ context.Context, r host.Resource, p *host.NetworkPolicy) error {
 	op := "install_policy"
 	if p == nil {
 		op = "revoke_policy"
@@ -325,13 +329,13 @@ func (b *Backend) InstallNetworkPolicy(_ context.Context, r hosttypes.Resource, 
 	if netActive {
 		return errors.New("all owned interfaces must be down before policy replacement")
 	}
-	if err := hosttypes.ValidateNetworkPolicy(p); err != nil {
+	if err := host.ValidateNetworkPolicy(p); err != nil {
 		return err
 	}
 	b.PolicyMu.Lock()
 	defer b.PolicyMu.Unlock()
 	if b.InstalledPolicy == nil {
-		b.InstalledPolicy = map[string]*hosttypes.NetworkPolicy{}
+		b.InstalledPolicy = map[string]*host.NetworkPolicy{}
 	}
 	if p == nil {
 		delete(b.InstalledPolicy, r.VMID)
@@ -343,7 +347,10 @@ func (b *Backend) InstallNetworkPolicy(_ context.Context, r hosttypes.Resource, 
 	return nil
 }
 
-func (b *Backend) VerifyNetworkPolicy(_ context.Context, r hosttypes.Resource, p *hosttypes.NetworkPolicy) error {
+func (b *Backend) VerifyNetworkPolicy(_ context.Context, r host.Resource, p *host.NetworkPolicy) error {
+	if b.OnEffect != nil {
+		b.OnEffect("backend.verify_policy")
+	}
 	b.PolicyMu.Lock()
 	defer b.PolicyMu.Unlock()
 	if b.VerifyPolicyErr != nil {
@@ -359,7 +366,10 @@ func (b *Backend) VerifyNetworkPolicy(_ context.Context, r hosttypes.Resource, p
 	return nil
 }
 
-func (b *Backend) InspectQuarantine(_ context.Context, resource hosttypes.Resource) hosttypes.QuarantineObservation {
+func (b *Backend) InspectQuarantine(_ context.Context, resource host.Resource) host.QuarantineObservation {
+	if b.OnEffect != nil {
+		b.OnEffect("backend.inspect_quarantine")
+	}
 	var inspectErr error
 	if b.Before != nil {
 		inspectErr = b.Before("inspect", resource)
@@ -370,7 +380,7 @@ func (b *Backend) InspectQuarantine(_ context.Context, resource hosttypes.Resour
 		inspectErr = b.InspectError
 	}
 	obs := b.Observations[resource.VMID]
-	out := hosttypes.QuarantineObservation{
+	out := host.QuarantineObservation{
 		ProcessAlive:   obs.Alive,
 		NetworkPresent: obs.Network,
 	}
@@ -386,7 +396,7 @@ func (b *Backend) InspectQuarantine(_ context.Context, resource hosttypes.Resour
 	return out
 }
 
-func (b *Backend) PurgeQuarantine(_ context.Context, resource hosttypes.Resource, force bool) error {
+func (b *Backend) PurgeQuarantine(_ context.Context, resource host.Resource, force bool) error {
 	if err := b.Effect("purge_quarantine", resource); err != nil {
 		return err
 	}
@@ -394,7 +404,7 @@ func (b *Backend) PurgeQuarantine(_ context.Context, resource hosttypes.Resource
 	obs := b.Observations[resource.VMID]
 	if obs.Alive && !force {
 		b.Mu.Unlock()
-		return errs.Fail(hosttypes.ErrConflict, "fake.purge_quarantine.live_process")
+		return errs.Fail(host.ErrConflict, "fake.purge_quarantine.live_process")
 	}
 	delete(b.Observations, resource.VMID)
 	delete(b.Resources, resource.VMID)

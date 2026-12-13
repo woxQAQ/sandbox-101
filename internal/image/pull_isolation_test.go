@@ -22,10 +22,10 @@ import (
 
 	"github.com/woxQAQ/silo/internal/auth"
 	"github.com/woxQAQ/silo/internal/errs"
-	"github.com/woxQAQ/silo/internal/fsutil"
+	"github.com/woxQAQ/silo/internal/fsx"
 	"github.com/woxQAQ/silo/internal/registry"
 	"github.com/woxQAQ/silo/internal/store"
-	"github.com/woxQAQ/silo/internal/syncutil"
+	"github.com/woxQAQ/silo/internal/syncx"
 	"github.com/woxQAQ/silo/test/oci"
 	"github.com/woxQAQ/silo/types"
 )
@@ -201,7 +201,7 @@ func TestResolveShutdownWaitsForStagingCleanup(t *testing.T) {
 	if err := svc.lifetime.Close(t.Context(), nil, nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.Resolve(t.Context(), "a", "guest"); !errors.Is(err, syncutil.ErrClosing) {
+	if _, err := svc.Resolve(t.Context(), "a", "guest"); !errors.Is(err, syncx.ErrClosing) {
 		t.Fatalf("resolve after shutdown: %v", err)
 	}
 }
@@ -212,8 +212,8 @@ func TestConcurrentPullsShareHostHeadroom(t *testing.T) {
 	svc.safetyBytes = 1 << 20
 	// Model a small disk using the actual files written by both transfers.
 	svc.hostDiskUsage = func(context.Context, store.DBTX) (int64, error) {
-		free, err := fsutil.FreeBytes(svc.directory)
-		used := fsutil.DirRegularBytes(filepath.Join(svc.directory, stagingDir))
+		free, err := fsx.FreeBytes(svc.directory)
+		used := fsx.DirRegularBytes(filepath.Join(svc.directory, stagingDir))
 		return free - svc.safetyBytes - headroom + used, err
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)

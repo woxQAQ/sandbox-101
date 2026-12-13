@@ -13,6 +13,7 @@ type Egress struct {
 	Mu       sync.Mutex
 	Binds    map[string]map[string]egress.Secret
 	Bindings map[string]egress.Binding
+	OnEffect func(op string)
 	Before   func(op string) error
 }
 
@@ -25,6 +26,9 @@ func NewEgress() *Egress {
 }
 
 func (m *Egress) Bind(_ context.Context, target egress.BindingTarget, policy types.Policy, secrets map[string]egress.Secret) error {
+	if m.OnEffect != nil {
+		m.OnEffect("egress.bind")
+	}
 	if m.Before != nil {
 		if err := m.Before("bind"); err != nil {
 			return err
@@ -57,6 +61,9 @@ func (m *Egress) Binding(id string) (egress.Binding, bool) {
 }
 
 func (m *Egress) Revoke(id string) error {
+	if m.OnEffect != nil {
+		m.OnEffect("egress.revoke")
+	}
 	if m.Before != nil {
 		if err := m.Before("revoke"); err != nil {
 			return err

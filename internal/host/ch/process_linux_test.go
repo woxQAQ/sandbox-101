@@ -14,8 +14,8 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/woxQAQ/silo/internal/errs"
-	"github.com/woxQAQ/silo/internal/fsutil"
-	hosttypes "github.com/woxQAQ/silo/internal/host/types"
+	"github.com/woxQAQ/silo/internal/fsx"
+	"github.com/woxQAQ/silo/internal/host"
 )
 
 func TestInspectUncertainAndPermanentProcessOutcomes(t *testing.T) {
@@ -26,7 +26,7 @@ func TestInspectUncertainAndPermanentProcessOutcomes(t *testing.T) {
 		Binary:     "/bin/true",
 		CgroupRoot: cgroupRoot,
 	})
-	resource := hosttypes.Resource{
+	resource := host.Resource{
 		VMID:     "vm-1",
 		Instance: "run-a",
 		RunDir:   runDir,
@@ -57,7 +57,7 @@ func TestInspectUncertainAndPermanentProcessOutcomes(t *testing.T) {
 	}
 
 	// Foreign instance receipt is a definite identity mismatch (StatusPermanent).
-	if err := fsutil.WriteJSON(filepath.Join(runDir, "process.json"), processReceipt{
+	if err := fsx.WriteJSON(filepath.Join(runDir, "process.json"), processReceipt{
 		Instance: "run-foreign",
 		PID:      99999,
 	}); err != nil {
@@ -76,7 +76,7 @@ func TestProcessPIDReuseChecksOwnCgroupScope(t *testing.T) {
 		Binary:     "/bin/true",
 		CgroupRoot: cgroupRoot,
 	})
-	resource := hosttypes.Resource{
+	resource := host.Resource{
 		VMID:     "vm-reused",
 		Instance: "run-a",
 		RunDir:   runDir,
@@ -88,7 +88,7 @@ func TestProcessPIDReuseChecksOwnCgroupScope(t *testing.T) {
 	}
 	// Simulate an exited VMM whose PID was reused by the current test process
 	// (guaranteed alive with a different start_time than 1).
-	if err := fsutil.WriteJSON(filepath.Join(runDir, "process.json"), processReceipt{
+	if err := fsx.WriteJSON(filepath.Join(runDir, "process.json"), processReceipt{
 		Instance:  resource.Instance,
 		PID:       os.Getpid(),
 		StartTime: 1,
@@ -136,7 +136,7 @@ func TestQuarantineInspectAndPurgeCgroupSafety(t *testing.T) {
 		Binary:     "/bin/true",
 		CgroupRoot: cgroupRoot,
 	})
-	resource := hosttypes.Resource{
+	resource := host.Resource{
 		VMID:         "vm-q1",
 		Instance:     "run-a",
 		Dir:          vmDir,
@@ -193,8 +193,8 @@ func TestQuarantineInspectAndPurgeCgroupSafety(t *testing.T) {
 	if !liveObs.ProcessAlive || len(liveObs.LivePIDs) != 1 || liveObs.LivePIDs[0] != cmd.Process.Pid {
 		t.Fatalf("InspectQuarantine(live scope) = %+v, want pid %d", liveObs, cmd.Process.Pid)
 	}
-	if err := backend.PurgeQuarantine(context.Background(), resource, false); !errors.Is(err, hosttypes.ErrConflict) {
-		t.Fatalf("PurgeQuarantine(live scope, force=false) = %v, want hosttypes.ErrConflict", err)
+	if err := backend.PurgeQuarantine(context.Background(), resource, false); !errors.Is(err, host.ErrConflict) {
+		t.Fatalf("PurgeQuarantine(live scope, force=false) = %v, want host.ErrConflict", err)
 	}
 	if err := backend.PurgeQuarantine(context.Background(), resource, true); !errs.IsUncertain(err) {
 		t.Fatalf("PurgeQuarantine(mismatched cgroup pid, force=true) = %v, want StatusUncertain", err)
@@ -300,12 +300,12 @@ func TestProcessFailsClosedWhenBootIDUnreadable(t *testing.T) {
 	backend := NewCloudHypervisor(CloudHypervisorOptions{
 		CgroupRoot: t.TempDir(),
 	})
-	resource := hosttypes.Resource{
+	resource := host.Resource{
 		VMID:     "vm-bootid",
 		Instance: "run-a",
 		RunDir:   runDir,
 	}
-	if err := fsutil.WriteJSON(filepath.Join(runDir, "process.json"), processReceipt{
+	if err := fsx.WriteJSON(filepath.Join(runDir, "process.json"), processReceipt{
 		Instance:  resource.Instance,
 		PID:       os.Getpid(),
 		StartTime: 1,
@@ -337,7 +337,7 @@ func TestInspectSiblingScopeHandling(t *testing.T) {
 		backend := NewCloudHypervisor(CloudHypervisorOptions{
 			CgroupRoot: cgroupRoot,
 		})
-		resource := hosttypes.Resource{
+		resource := host.Resource{
 			VMID:     "vm-sib-empty",
 			Instance: "run-cur",
 			Dir:      runDir,
@@ -374,7 +374,7 @@ func TestInspectSiblingScopeHandling(t *testing.T) {
 		backend := NewCloudHypervisor(CloudHypervisorOptions{
 			CgroupRoot: cgroupRoot,
 		})
-		resource := hosttypes.Resource{
+		resource := host.Resource{
 			VMID:     "vm-sib-live",
 			Instance: "run-cur",
 			Dir:      runDir,

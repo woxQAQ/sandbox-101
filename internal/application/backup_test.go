@@ -9,13 +9,13 @@ import (
 	"testing"
 
 	"github.com/woxQAQ/silo/internal/application"
-	"github.com/woxQAQ/silo/internal/store"
 	"github.com/woxQAQ/silo/internal/store/credential"
+	"github.com/woxQAQ/silo/internal/store/sqlite"
 )
 
 func TestBackupRoundTripAndExcludesNodePrivateNamespaces(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "state")
-	state, err := store.Open(dir, true)
+	state, err := sqlite.Open(dir, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -62,7 +62,7 @@ func TestBackupRoundTripAndExcludesNodePrivateNamespaces(t *testing.T) {
 	if _, err := application.RestoreBackup(context.Background(), restoredDir, backupDir); err != nil {
 		t.Fatalf("RestoreBackup failed: %v", err)
 	}
-	restored, err := store.Open(restoredDir, false)
+	restored, err := sqlite.Open(restoredDir, false)
 	if err != nil {
 		t.Fatalf("Open restored state failed: %v", err)
 	}

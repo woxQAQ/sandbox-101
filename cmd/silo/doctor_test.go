@@ -7,9 +7,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/woxQAQ/silo/internal/fsutil"
+	"github.com/woxQAQ/silo/internal/fsx"
 	"github.com/woxQAQ/silo/internal/host/ch"
-	"github.com/woxQAQ/silo/internal/store"
+	"github.com/woxQAQ/silo/internal/store/sqlite"
 )
 
 func TestRunDoctorChecksStorageAndState(t *testing.T) {
@@ -55,7 +55,7 @@ func TestRunDoctorChecksStorageAndState(t *testing.T) {
 	if !strings.Contains(byName["storage"].Detail, "layout=same-fs") {
 		t.Fatalf("expected storage detail to report layout=same-fs, got %q", byName["storage"].Detail)
 	}
-	probe, err := fsutil.ProbeReflink(baseDir, baseDir)
+	probe, err := fsx.ProbeReflink(baseDir, baseDir)
 	if err != nil {
 		t.Fatalf("ProbeReflink(%s): %v", baseDir, err)
 	}
@@ -74,7 +74,7 @@ func TestRunDoctorChecksStorageAndState(t *testing.T) {
 	}
 
 	// Initialize a real store and verify doctor validates both 0700 storage and SQLite state.
-	st, err := store.Open(stateDir, true)
+	st, err := sqlite.Open(stateDir, true)
 	if err != nil {
 		t.Fatal(err)
 	}

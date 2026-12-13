@@ -14,8 +14,8 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/woxQAQ/silo/internal/host"
 	"github.com/woxQAQ/silo/internal/host/ch"
-	hosttypes "github.com/woxQAQ/silo/internal/host/types"
 	"github.com/woxQAQ/silo/internal/sandbox"
 	"github.com/woxQAQ/silo/types"
 )
@@ -107,7 +107,7 @@ func (inv *VMInventory) InspectVM(ctx context.Context, id string) (VMObservation
 		NetworkActual: obs.Network,
 	}
 	if netMode == types.PolicyModeDirect && len(netPolicyBytes) > 0 {
-		var policy hosttypes.NetworkPolicy
+		var policy host.NetworkPolicy
 		if err := json.Unmarshal(netPolicyBytes, &policy); err != nil {
 			return vm, err
 		}

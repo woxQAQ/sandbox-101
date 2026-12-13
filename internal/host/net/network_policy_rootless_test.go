@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	hosttypes "github.com/woxQAQ/silo/internal/host/types"
+	"github.com/woxQAQ/silo/internal/host"
 )
 
 // The veth guest substitutes for TAP frame injection, but packets traverse the
@@ -31,7 +31,7 @@ func TestHostPolicyRootlessNetwork(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 55*time.Second)
 	defer cancel()
 	dir := t.TempDir()
-	r := hosttypes.Resource{
+	r := host.Resource{
 		VMID:         "host-policy",
 		Instance:     "current-instance",
 		Dir:          dir,
@@ -51,7 +51,7 @@ func TestHostPolicyRootlessNetwork(t *testing.T) {
 		t.Fatal(err)
 	}
 	ep := Names(r)
-	ns, host, mapped, hostIP, peerIP := ep.Namespace, ep.Host, ep.Mapped, ep.HostIP, ep.PeerIP
+	ns, hostIface, mapped, hostIP, peerIP := ep.Namespace, ep.Host, ep.Mapped, ep.HostIP, ep.PeerIP
 	guest := "host-policy-guest"
 	rootlessCommand(t, "ip", "netns", "add", guest)
 	// Keep the host-created namespace, uplink, NAT and ownership receipt;
@@ -109,13 +109,13 @@ func TestHostPolicyRootlessNetwork(t *testing.T) {
 		}
 		rootlessCommand(t, "ip", "-n", ns, "link", "set", "tap0", state)
 		rootlessCommand(t, "ip", "-n", ns, "link", "set", "uplink", state)
-		rootlessCommand(t, "ip", "link", "set", host, state)
+		rootlessCommand(t, "ip", "link", "set", hostIface, state)
 		if up {
 			// This helper is used only for the unfiltered baseline and the
 			// accidental-link-up revocation probe. Recreate routes removed by
 			// link-down so missing topology cannot masquerade as an nft drop.
 			rootlessCommand(t, "ip", "-n", ns, "route", "replace", "default", "via", hostIP, "dev", "uplink", "onlink")
-			rootlessCommand(t, "ip", "route", "replace", mapped+"/32", "via", peerIP, "dev", host, "onlink")
+			rootlessCommand(t, "ip", "route", "replace", mapped+"/32", "via", peerIP, "dev", hostIface, "onlink")
 		}
 	}
 	checkDown := func() {
@@ -138,7 +138,7 @@ func TestHostPolicyRootlessNetwork(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkDown()
-	policy := &hosttypes.NetworkPolicy{
+	policy := &host.NetworkPolicy{
 		Version:        1,
 		AllowedCIDRs:   []string{"1.1.1.1/32"},
 		MaxConnections: 64,
@@ -177,7 +177,7 @@ func TestHostPolicyRootlessNetwork(t *testing.T) {
 	}
 	checkDown()
 	probe(targets[0], false)
-	broad := &hosttypes.NetworkPolicy{
+	broad := &host.NetworkPolicy{
 		Version:        1,
 		AllowedCIDRs:   []string{"0.0.0.0/0"},
 		MaxConnections: 64,
@@ -195,7 +195,7 @@ func TestHostPolicyRootlessNetwork(t *testing.T) {
 	if err := m.SetEnabled(ctx, r, false); err != nil {
 		t.Fatal(err)
 	}
-	limited := &hosttypes.NetworkPolicy{
+	limited := &host.NetworkPolicy{
 		Version:        1,
 		AllowedCIDRs:   []string{"0.0.0.0/0"},
 		MaxConnections: 2,

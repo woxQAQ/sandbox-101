@@ -11,7 +11,7 @@ import (
 	"github.com/woxQAQ/silo/internal/application"
 	"github.com/woxQAQ/silo/internal/errs"
 	"github.com/woxQAQ/silo/internal/sandbox"
-	"github.com/woxQAQ/silo/internal/store"
+	"github.com/woxQAQ/silo/internal/store/sqlite"
 	"github.com/woxQAQ/silo/test/harness"
 	"github.com/woxQAQ/silo/types"
 )
@@ -187,7 +187,7 @@ func orphanReadySnapshot(t *testing.T, cp *harness.ControlPlane, sbID string) (s
 	return id, filepath.Join(cp.StateDir, "snapshots", id)
 }
 
-func installSnapshotTrigger(t *testing.T, db *store.Database, name, ddl string) func() {
+func installSnapshotTrigger(t *testing.T, db *sqlite.Database, name, ddl string) func() {
 	t.Helper()
 	ctx := t.Context()
 	if _, err := db.ExecContext(ctx, ddl); err != nil {
@@ -200,7 +200,7 @@ func installSnapshotTrigger(t *testing.T, db *store.Database, name, ddl string) 
 	}
 }
 
-func snapshotState(t *testing.T, db *store.Database, snapID string) string {
+func snapshotState(t *testing.T, db *sqlite.Database, snapID string) string {
 	t.Helper()
 	var state string
 	if err := db.QueryRowContext(t.Context(), `SELECT state FROM snapshots WHERE id=?`, snapID).Scan(&state); err != nil {

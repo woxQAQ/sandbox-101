@@ -11,22 +11,22 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/woxQAQ/silo/internal/fsutil"
-	hosttypes "github.com/woxQAQ/silo/internal/host/types"
+	"github.com/woxQAQ/silo/internal/fsx"
+	"github.com/woxQAQ/silo/internal/host"
 )
 
 // CaptureBoundary pins the trusted operation parent and the private publication
 // directory. Only its ch child is ever delegated to the VMM identity.
 type CaptureBoundary struct {
-	Path                string              `json:"path"`
-	Parent              fsutil.FileIdentity `json:"parent"`
-	SnapshotDirIdentity fsutil.FileIdentity `json:"publication"`
+	Path                string           `json:"path"`
+	Parent              fsx.FileIdentity `json:"parent"`
+	SnapshotDirIdentity fsx.FileIdentity `json:"publication"`
 }
 
 // OpenCaptureDir resolves every component without following links, including
 // ancestors. Fds, rather than a prior pathname check, authorize later effects.
 func OpenCaptureDir(path string) (*os.File, error) {
-	return fsutil.OpenDir(path)
+	return fsx.OpenDir(path)
 }
 
 func captureChild(parent *os.File, name string, mode uint32) (*os.File, error) {
@@ -51,7 +51,7 @@ func privateCaptureDir(f *os.File, mode os.FileMode) error {
 	return f.Chmod(mode)
 }
 
-func PrepareCapture(r hosttypes.Resource, operation string) (*CaptureBoundary, error) {
+func PrepareCapture(r host.Resource, operation string) (*CaptureBoundary, error) {
 	if !ValidResourceID(operation, "op-") {
 		return nil, fmt.Errorf("invalid capture operation")
 	}
@@ -107,8 +107,8 @@ func PrepareCapture(r hosttypes.Resource, operation string) (*CaptureBoundary, e
 	}
 	return &CaptureBoundary{
 		filepath.Join(r.Dir, "capture", operation),
-		fsutil.IdentityOf(p),
-		fsutil.IdentityOf(s),
+		fsx.IdentityOf(p),
+		fsx.IdentityOf(s),
 	}, nil
 }
 
@@ -118,7 +118,7 @@ func (c *CaptureBoundary) Open() (*os.File, error) {
 		return nil, err
 	}
 	st, err := f.Stat()
-	if err == nil && fsutil.IdentityOf(st) != c.Parent {
+	if err == nil && fsx.IdentityOf(st) != c.Parent {
 		err = fmt.Errorf("%w: capture parent", ErrCaptureBoundaryChanged)
 	}
 	if err == nil {
@@ -131,7 +131,7 @@ func (c *CaptureBoundary) Open() (*os.File, error) {
 	return f, nil
 }
 
-func DelegateCapture(r hosttypes.Resource, dst string, uid, gid int) error {
+func DelegateCapture(r host.Resource, dst string, uid, gid int) error {
 	rel, err := filepath.Rel(filepath.Join(r.Dir, "capture"), dst)
 	parts := strings.Split(rel, string(filepath.Separator))
 	if err != nil || len(parts) != 2 || !ValidResourceID(parts[0], "op-") || parts[1] != "ch" {
@@ -259,7 +259,7 @@ func materializeArtifact(dest *os.File, item captureArtifact) (bool, error) {
 	reflinked := true
 	if x = unix.IoctlFileClone(outfd, int(item.file.Fd())); x != nil {
 		reflinked = false
-		x = fsutil.CopySparseFD(out, item.file, item.size)
+		x = fsx.CopySparseFD(out, item.file, item.size)
 	}
 	// Bound even a reflink raced by a writer extending the source inode.
 	if x == nil {
@@ -292,7 +292,7 @@ func (c *CaptureBoundary) MaterializeWithReport(memoryMiB int64) (MaterializeRep
 	if err != nil {
 		return MaterializeReport{}, err
 	}
-	if fsutil.IdentityOf(st) != c.SnapshotDirIdentity {
+	if fsx.IdentityOf(st) != c.SnapshotDirIdentity {
 		return MaterializeReport{}, fmt.Errorf("publication identity changed")
 	}
 	source, err := captureChild(parent, "ch", 0o700)

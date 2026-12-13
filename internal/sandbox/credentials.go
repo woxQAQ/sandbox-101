@@ -10,7 +10,7 @@ import (
 	"github.com/woxQAQ/silo/internal/sandbox/internal/dbgen"
 	"github.com/woxQAQ/silo/internal/store"
 	"github.com/woxQAQ/silo/internal/store/credential"
-	"github.com/woxQAQ/silo/internal/syncutil"
+	"github.com/woxQAQ/silo/internal/syncx"
 	"github.com/woxQAQ/silo/types"
 )
 
@@ -21,12 +21,12 @@ const DefaultMaxTenantCredentialVersions = 64
 // lifetime gates with per-tenant version caps.
 type Credentials struct {
 	store         *credential.Store
-	admissionGate *syncutil.AdmissionGate
-	lifetime      *syncutil.Lifetime
+	admissionGate *syncx.AdmissionGate
+	lifetime      *syncx.Lifetime
 	maxPerTenant  int
 }
 
-func NewCredentials(credentialStore *credential.Store, admissionGate *syncutil.AdmissionGate, lifetime *syncutil.Lifetime, maxPerTenant int) *Credentials {
+func NewCredentials(credentialStore *credential.Store, admissionGate *syncx.AdmissionGate, lifetime *syncx.Lifetime, maxPerTenant int) *Credentials {
 	if maxPerTenant <= 0 {
 		maxPerTenant = DefaultMaxTenantCredentialVersions
 	}
@@ -48,10 +48,10 @@ func (c *Credentials) Create(_ context.Context, principal auth.Principal, req ty
 		return types.CredentialsVersion{}, err
 	}
 	if c.admissionGate.Draining() {
-		return types.CredentialsVersion{}, errs.Fail(syncutil.ErrDraining, "sandbox.credentials.create")
+		return types.CredentialsVersion{}, errs.Fail(syncx.ErrDraining, "sandbox.credentials.create")
 	}
 	if !c.lifetime.Begin() {
-		return types.CredentialsVersion{}, errs.Fail(syncutil.ErrClosing, "sandbox.credentials.create")
+		return types.CredentialsVersion{}, errs.Fail(syncx.ErrClosing, "sandbox.credentials.create")
 	}
 	defer c.lifetime.End()
 	if len(req.Credentials) == 0 || len(req.Credentials) > 64 {

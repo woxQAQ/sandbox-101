@@ -11,7 +11,7 @@ import (
 
 	"github.com/woxQAQ/silo/internal/application"
 	"github.com/woxQAQ/silo/internal/auth"
-	hosttypes "github.com/woxQAQ/silo/internal/host/types"
+	"github.com/woxQAQ/silo/internal/host"
 	"github.com/woxQAQ/silo/internal/sandbox"
 	"github.com/woxQAQ/silo/test/fake"
 	"github.com/woxQAQ/silo/test/harness"
@@ -187,7 +187,7 @@ func TestWarmPoolBuildsBootCacheAndRefills(t *testing.T) {
 		}
 	}
 	cloneLaunches := 0
-	cp.Backend.Before = func(op string, res hosttypes.Resource) error {
+	cp.Backend.Before = func(op string, res host.Resource) error {
 		if op == "launch" && res.RestoreDir != "" {
 			cloneLaunches++
 		}
@@ -322,7 +322,7 @@ func TestBootCacheInvalidationAndRebuild(t *testing.T) {
 				}
 			}
 			claimCold()
-			cp.Backend.Before = func(op string, _ hosttypes.Resource) error {
+			cp.Backend.Before = func(op string, _ host.Resource) error {
 				if op == "capture" {
 					return errors.New("cache rebuild failed")
 				}
@@ -662,7 +662,7 @@ func TestWarmPoolReleasesTemplatePinsAfterMaintenance(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	cp.Backend.Before = func(op string, _ hosttypes.Resource) error {
+	cp.Backend.Before = func(op string, _ host.Resource) error {
 		if op == "launch" {
 			cancel()
 			return ctx.Err()

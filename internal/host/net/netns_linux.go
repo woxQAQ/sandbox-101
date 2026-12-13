@@ -10,7 +10,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	hosttypes "github.com/woxQAQ/silo/internal/host/types"
+	"github.com/woxQAQ/silo/internal/host"
 )
 
 const netnsRunDir = "/run/netns"
@@ -30,7 +30,7 @@ type Endpoints struct {
 
 // Names derives the deterministic namespace, host/peer veth names, and IPv4
 // addresses for a VM resource slot.
-func Names(r hosttypes.Resource) Endpoints {
+func Names(r host.Resource) Endpoints {
 	n := r.Slot * 2
 	return Endpoints{
 		Namespace: "sbe-" + r.NetworkToken,
@@ -43,7 +43,7 @@ func Names(r hosttypes.Resource) Endpoints {
 }
 
 // alias returns the kernel link alias tying host/namespace interfaces to r.
-func alias(r hosttypes.Resource) string {
+func alias(r host.Resource) string {
 	return "sandbox-engine:" + r.VMID + ":" + r.NetworkToken
 }
 
@@ -215,7 +215,7 @@ func createPersistentTap(name string, ownerUID uint32) error {
 // OpenTapInNamespace attaches to r's network namespace on a locked thread,
 // opens /dev/net/tun bound to tap0, and restores the original namespace before
 // returning the file descriptor for SCM_RIGHTS handoff to Cloud Hypervisor.
-func OpenTapInNamespace(r hosttypes.Resource) (*os.File, error) {
+func OpenTapInNamespace(r host.Resource) (*os.File, error) {
 	ns := Names(r).Namespace
 	var fd int
 	err := runInNetNS(netnsPath(ns), func() error {

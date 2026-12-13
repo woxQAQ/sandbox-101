@@ -11,18 +11,18 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/woxQAQ/silo/internal/fsutil"
+	"github.com/woxQAQ/silo/internal/fsx"
+	"github.com/woxQAQ/silo/internal/host"
 	"github.com/woxQAQ/silo/internal/host/erofs"
 	hostnet "github.com/woxQAQ/silo/internal/host/net"
-	hosttypes "github.com/woxQAQ/silo/internal/host/types"
 )
 
 type launchSpec struct {
-	Resource hosttypes.Resource `json:"resource"`
-	Binary   string             `json:"binary"`
-	Root     string             `json:"root"`
-	UID      uint32             `json:"uid"`
-	GID      uint32             `json:"gid"`
+	Resource host.Resource `json:"resource"`
+	Binary   string        `json:"binary"`
+	Root     string        `json:"root"`
+	UID      uint32        `json:"uid"`
+	GID      uint32        `json:"gid"`
 }
 
 // InternalLaunch is only called by engined's internal child entry. The kernel
@@ -34,7 +34,7 @@ func InternalLaunch(specPath string) error {
 		return fmt.Errorf("internal launcher requires root")
 	}
 	var s launchSpec
-	if err := fsutil.ReadJSON(specPath, &s); err != nil {
+	if err := fsx.ReadJSON(specPath, &s); err != nil {
 		return err
 	}
 	if s.UID == 0 || s.GID == 0 {
@@ -65,7 +65,7 @@ func InternalLaunch(specPath string) error {
 	)
 }
 
-func writeProcessReceipt(r hosttypes.Resource) error {
+func writeProcessReceipt(r host.Resource) error {
 	// /proc still refers to the host mount here, giving the host PID even though
 	// getpid() is 1 in our new PID namespace.
 	stat, err := os.ReadFile("/proc/self/stat")
@@ -84,7 +84,7 @@ func writeProcessReceipt(r hosttypes.Resource) error {
 	if err != nil {
 		return err
 	}
-	return fsutil.WriteJSON(
+	return fsx.WriteJSON(
 		filepath.Join(r.RunDir, "process.json"),
 		processReceipt{
 			Instance:  r.Instance,
@@ -95,7 +95,7 @@ func writeProcessReceipt(r hosttypes.Resource) error {
 	)
 }
 
-func enterNetNS(r hosttypes.Resource) error {
+func enterNetNS(r host.Resource) error {
 	ns := hostnet.Names(r).Namespace
 	netfd, err := unix.Open("/run/netns/"+ns, unix.O_RDONLY|unix.O_CLOEXEC, 0)
 	if err != nil {

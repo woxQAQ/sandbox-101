@@ -5,13 +5,13 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/woxQAQ/silo/internal/fsutil"
-	hosttypes "github.com/woxQAQ/silo/internal/host/types"
+	"github.com/woxQAQ/silo/internal/fsx"
+	"github.com/woxQAQ/silo/internal/host"
 )
 
-func RuntimeImage(r hosttypes.Resource) (ImageManifest, []ImageBinding, error) {
+func RuntimeImage(r host.Resource) (ImageManifest, []ImageBinding, error) {
 	var manifest ImageManifest
-	if err := fsutil.ReadJSON(filepath.Join(r.ImageDir, "image.json"), &manifest); err != nil {
+	if err := fsx.ReadJSON(filepath.Join(r.ImageDir, "image.json"), &manifest); err != nil {
 		return manifest, nil, err
 	}
 	if manifest.Digest != r.Config.Image {

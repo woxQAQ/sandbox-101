@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/woxQAQ/silo/internal/fsutil"
+	"github.com/woxQAQ/silo/internal/fsx"
 	"github.com/woxQAQ/silo/internal/host/erofs"
 	"github.com/woxQAQ/silo/internal/store"
 )
@@ -137,13 +137,13 @@ func SeedReadyImage(t *testing.T, db store.TransactionalDB, stateDir, digest str
 		if err := os.WriteFile(path, []byte("test-"+name), 0o444); err != nil {
 			t.Fatal(err)
 		}
-		sum, err := fsutil.DigestFile(path)
+		sum, err := fsx.DigestFile(path)
 		if err != nil {
 			t.Fatal(err)
 		}
 		manifest.Files[name] = sum
 	}
-	if err := fsutil.WriteJSON(filepath.Join(imageDir, "image.json"), manifest); err != nil {
+	if err := fsx.WriteJSON(filepath.Join(imageDir, "image.json"), manifest); err != nil {
 		t.Fatal(err)
 	}
 	if err := SeedManifest(context.Background(), db, manifest); err != nil {

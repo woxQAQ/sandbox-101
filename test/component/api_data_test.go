@@ -17,7 +17,7 @@ import (
 	"github.com/woxQAQ/silo/internal/application"
 	"github.com/woxQAQ/silo/internal/dataplane"
 	"github.com/woxQAQ/silo/internal/errs"
-	hosttypes "github.com/woxQAQ/silo/internal/host/types"
+	"github.com/woxQAQ/silo/internal/host"
 	"github.com/woxQAQ/silo/test/harness"
 	"github.com/woxQAQ/silo/types"
 )
@@ -105,11 +105,11 @@ func TestPreviewPreservesAdmissionErrorsDuringForward(t *testing.T) {
 			t.Fatalf("HTTP %d, want %d: %s", w.Code, want, w.Body)
 		}
 	}
-	cp.Guest.Before = func(string, hosttypes.Resource) error {
+	cp.Guest.Before = func(string, host.Resource) error {
 		return errs.NewUncertain("test.guest.before")
 	}
 	check(http.StatusBadGateway)
-	cp.Guest.Before = func(effect string, _ hosttypes.Resource) error {
+	cp.Guest.Before = func(effect string, _ host.Resource) error {
 		if effect == "connect" {
 			_, err := cp.App.Sandbox.Configure(t.Context(), cp.Tenant, "", id, types.ConfigureSandboxRequest{})
 			return err
@@ -143,7 +143,7 @@ func TestPreviewBoundsForwardAndResponseHeaders(t *testing.T) {
 				handler := api.New(api.Services{
 					Dataplane: cp.App.Dataplane,
 				})
-				cp.Guest.OnForward = func(ctx context.Context, _ hosttypes.Resource, _ int) (net.Conn, error) {
+				cp.Guest.OnForward = func(ctx context.Context, _ host.Resource, _ int) (net.Conn, error) {
 					if stage == "forward" {
 						<-ctx.Done()
 						return nil, ctx.Err()
@@ -190,7 +190,7 @@ func TestPreviewBoundsForwardAndResponseHeaders(t *testing.T) {
 func TestPreviewURLsSurviveRestartAndDualKeyRotation(t *testing.T) {
 	t.Parallel()
 	cp := harness.OpenControlPlane(t, nil)
-	cp.Guest.OnForward = func(_ context.Context, _ hosttypes.Resource, _ int) (net.Conn, error) {
+	cp.Guest.OnForward = func(_ context.Context, _ host.Resource, _ int) (net.Conn, error) {
 		client, server := net.Pipe()
 		go func() {
 			defer func() {
@@ -307,7 +307,7 @@ func TestPreviewPausedSandboxUsesPausedUntilAndAutoResumes(t *testing.T) {
 			t.Fatal(err)
 		}
 		id := delivery.Sandbox.ID
-		cp.Guest.OnForward = func(_ context.Context, _ hosttypes.Resource, _ int) (net.Conn, error) {
+		cp.Guest.OnForward = func(_ context.Context, _ host.Resource, _ int) (net.Conn, error) {
 			client, server := net.Pipe()
 			go func() {
 				defer func() {

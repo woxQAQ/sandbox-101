@@ -19,7 +19,7 @@ import (
 	"github.com/opencontainers/image-spec/specs-go"
 	v1 "github.com/opencontainers/image-spec/specs-go/v1"
 
-	"github.com/woxQAQ/silo/internal/fsutil"
+	"github.com/woxQAQ/silo/internal/fsx"
 	"github.com/woxQAQ/silo/internal/host/erofs"
 )
 
@@ -162,12 +162,12 @@ func PutManifest(t *testing.T, layout, variant string, layers []Layer) string {
 	manifest.Config = PutBlob(t, layout, b, v1.MediaTypeImageConfig)
 	b, _ = json.Marshal(manifest)
 	desc := PutBlob(t, layout, b, v1.MediaTypeImageManifest)
-	if err := fsutil.WriteJSON(filepath.Join(layout, "oci-layout"), v1.ImageLayout{
+	if err := fsx.WriteJSON(filepath.Join(layout, "oci-layout"), v1.ImageLayout{
 		Version: "1.0.0",
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := fsutil.WriteJSON(
+	if err := fsx.WriteJSON(
 		filepath.Join(layout, "index.json"),
 		v1.Index{
 			Versioned: specs.Versioned{

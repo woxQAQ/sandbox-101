@@ -20,8 +20,8 @@ import (
 	"github.com/woxQAQ/silo/internal/application"
 	"github.com/woxQAQ/silo/internal/auth"
 	"github.com/woxQAQ/silo/internal/egress"
-	"github.com/woxQAQ/silo/internal/host/guest"
-	hosttypes "github.com/woxQAQ/silo/internal/host/types"
+	"github.com/woxQAQ/silo/internal/egress/proxy"
+	"github.com/woxQAQ/silo/internal/host"
 	"github.com/woxQAQ/silo/internal/sandbox"
 	"github.com/woxQAQ/silo/internal/store"
 	"github.com/woxQAQ/silo/internal/unixsock"
@@ -48,7 +48,7 @@ func TestProxySocketsHandoffAcrossClaimPauseResumeAndConfigure(t *testing.T) {
 		t.Fatalf("proxy claim failed: %v", err)
 	}
 	sb := claimed.Sandbox
-	vsock := guest.Socket(cp.Backend.Resources[sb.VMID])
+	vsock := host.GuestSocket(cp.Backend.Resources[sb.VMID])
 	for _, suffix := range []string{"_2049", "_2050"} {
 		info, err := os.Lstat(vsock + suffix)
 		if err != nil {
@@ -67,7 +67,7 @@ func TestProxySocketsHandoffAcrossClaimPauseResumeAndConfigure(t *testing.T) {
 	if err != nil {
 		t.Fatalf("proxy resume failed: %v", err)
 	}
-	resumedVsock := guest.Socket(cp.Backend.Resources[resumed.VMID])
+	resumedVsock := host.GuestSocket(cp.Backend.Resources[resumed.VMID])
 	if _, err := os.Lstat(resumedVsock + "_2049"); err != nil {
 		t.Fatalf("resumed proxy socket missing: %v", err)
 	}
@@ -113,7 +113,7 @@ func TestProxySocketsHandoffOnCheckpointClaim(t *testing.T) {
 	if derived.Sandbox.VMID == "" || derived.Sandbox.VMID == sb.VMID {
 		t.Fatalf("expected new VM after checkpoint claim, old=%s new=%s", sb.VMID, derived.Sandbox.VMID)
 	}
-	derivedVsock := guest.Socket(cp.Backend.Resources[derived.Sandbox.VMID])
+	derivedVsock := host.GuestSocket(cp.Backend.Resources[derived.Sandbox.VMID])
 	for _, suffix := range []string{"_2049", "_2050"} {
 		if _, err := os.Lstat(derivedVsock + suffix); err != nil {
 			t.Fatalf("expected proxy portal %s%s after checkpoint claim: %v", derivedVsock, suffix, err)
@@ -139,8 +139,8 @@ func TestProxySocketsRejectsRoguePathForeignTenantAndTerminatedSandbox(t *testin
 		t.Fatal(err)
 	}
 	sb := claimed.Sandbox
-	vsock := guest.Socket(cp.Backend.Resources[sb.VMID])
-	ps := sandbox.NewProxySockets(ctx, cp.App.State, cp.Backend)
+	vsock := host.GuestSocket(cp.Backend.Resources[sb.VMID])
+	ps := sandbox.NewProxySockets(ctx, cp.App.State.Handle(), cp.Backend)
 	validBinding := egress.Binding{
 		SandboxID: sb.ID,
 		TenantID:  cp.Tenant.TenantID,
@@ -173,8 +173,8 @@ func TestProxySocketsRejectsRoguePathForeignTenantAndTerminatedSandbox(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := ps.PrepareProxySocket(ctx, validBinding, extraSocketPath, extraInfo); !errors.Is(err, hosttypes.ErrInvalid) {
-		t.Fatalf("PrepareProxySocket on rogue path = %v, want hosttypes.ErrInvalid", err)
+	if err := ps.PrepareProxySocket(ctx, validBinding, extraSocketPath, extraInfo); !errors.Is(err, host.ErrInvalid) {
+		t.Fatalf("PrepareProxySocket on rogue path = %v, want host.ErrInvalid", err)
 	}
 	if err := ps.PrepareProxySocket(ctx, egress.Binding{
 		SandboxID: sb.ID,
@@ -230,8 +230,8 @@ func TestProxySocketsForkInheritsPolicyAndQuarantinedSandboxRejected(t *testing.
 	}); err != nil {
 		t.Fatal(err)
 	}
-	ps := sandbox.NewProxySockets(ctx, cp.App.State, cp.Backend)
-	forkedVsock := guest.Socket(cp.Backend.Resources[forked.Sandboxes[0].VMID])
+	ps := sandbox.NewProxySockets(ctx, cp.App.State.Handle(), cp.Backend)
+	forkedVsock := host.GuestSocket(cp.Backend.Resources[forked.Sandboxes[0].VMID])
 	if ps.RecoverStaleSocket(egress.Binding{
 		SandboxID: forked.Sandboxes[0].ID,
 		TenantID:  cp.Tenant.TenantID,
@@ -255,7 +255,7 @@ func TestProxyMITMPersistentPKISurvivesRestartAndIntermediateRotation(t *testing
 	egressOpt := func(opts *application.Options) {
 		opts.Egress = nil
 		opts.EnableEgress = true
-		opts.ConfigureEgress = func(egOpts *egress.Options) {
+		opts.ConfigureEgress = func(egOpts *proxy.Options) {
 			egOpts.Resolver = staticResolver("93.184.216.34")
 			egOpts.DialContext = func(dialCtx context.Context, network, _ string) (net.Conn, error) {
 				return (&net.Dialer{}).DialContext(dialCtx, network, upstream.Listener.Addr().String())
@@ -281,7 +281,7 @@ func TestProxyMITMPersistentPKISurvivesRestartAndIntermediateRotation(t *testing
 	if originalRootCA == "" {
 		t.Fatal("expected non-empty Root CA PEM")
 	}
-	vsock := guest.Socket(cp.Backend.Resources[claimed.Sandbox.VMID])
+	vsock := host.GuestSocket(cp.Backend.Resources[claimed.Sandbox.VMID])
 
 	// Build a single client trusting ONLY the original Root CA (simulating a
 	// long-lived guest process or a base image with pre-baked Root CA).
@@ -344,11 +344,11 @@ func TestOfflineRootCAExternalPKIOptions(t *testing.T) {
 	requireNonRootEUID(t)
 	now := time.Now()
 
-	rootCert, rootKey, err := egress.GenerateRootCA(now)
+	rootCert, rootKey, err := proxy.GenerateRootCA(now)
 	if err != nil {
 		t.Fatal(err)
 	}
-	interCert, interKey, err := egress.IssueIntermediateCA(rootCert, rootKey, now)
+	interCert, interKey, err := proxy.IssueIntermediateCA(rootCert, rootKey, now)
 	if err != nil {
 		t.Fatal(err)
 	}

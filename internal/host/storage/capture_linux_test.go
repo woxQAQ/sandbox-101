@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/woxQAQ/silo/internal/fsutil"
-	hosttypes "github.com/woxQAQ/silo/internal/host/types"
+	"github.com/woxQAQ/silo/internal/fsx"
+	"github.com/woxQAQ/silo/internal/host"
 )
 
 func TestMaterializeWithReportAndSealPublicationDropCache(t *testing.T) {
@@ -17,7 +17,7 @@ func TestMaterializeWithReportAndSealPublicationDropCache(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(vmDir, "capture"), 0o711); err != nil {
 		t.Fatal(err)
 	}
-	res := hosttypes.Resource{
+	res := host.Resource{
 		Dir: vmDir,
 	}
 	boundary, err := PrepareCapture(res, "op-0123456789abcdef0123456789abcdef")
@@ -40,7 +40,7 @@ func TestMaterializeWithReportAndSealPublicationDropCache(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	probe, err := fsutil.ProbeReflink(chDir, pubDir)
+	probe, err := fsx.ProbeReflink(chDir, pubDir)
 	if err != nil {
 		t.Fatalf("ProbeReflink: %v", err)
 	}
@@ -51,7 +51,7 @@ func TestMaterializeWithReportAndSealPublicationDropCache(t *testing.T) {
 	if len(report.Reflinked) != 3 {
 		t.Fatalf("expected 3 materialized entries, got %+v", report.Reflinked)
 	}
-	if want := probe == fsutil.ReflinkSupported; report.MemoryReflinked() != want {
+	if want := probe == fsx.ReflinkSupported; report.MemoryReflinked() != want {
 		t.Fatalf("MemoryReflinked=%v, ProbeReflink=%q", report.MemoryReflinked(), probe)
 	}
 	if err := boundary.SealPublication(pubDir, []byte(`{"id":"snap-test"}`)); err != nil {
@@ -97,7 +97,7 @@ func TestHashSnapshotTreeAndDualPrefixVerification(t *testing.T) {
 		t.Fatalf("HashSnapshotTree: %v", err)
 	}
 	for rel, digest := range sparse {
-		if !strings.HasPrefix(digest, fsutil.DigestPrefixSparseV1) {
+		if !strings.HasPrefix(digest, fsx.DigestPrefixSparseV1) {
 			t.Fatalf("expected sparse-sha256-v1 prefix for %s, got %q", rel, digest)
 		}
 	}

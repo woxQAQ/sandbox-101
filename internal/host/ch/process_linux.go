@@ -16,8 +16,8 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/woxQAQ/silo/internal/errs"
-	"github.com/woxQAQ/silo/internal/fsutil"
-	hosttypes "github.com/woxQAQ/silo/internal/host/types"
+	"github.com/woxQAQ/silo/internal/fsx"
+	"github.com/woxQAQ/silo/internal/host"
 )
 
 type processReceipt struct {
@@ -58,16 +58,16 @@ func bootID() (string, error) {
 	return id, nil
 }
 
-func (b *CloudHypervisor) scope(r hosttypes.Resource) string {
+func (b *CloudHypervisor) scope(r host.Resource) string {
 	return filepath.Join(b.opts.CgroupRoot, r.VMID+"-"+r.Instance)
 }
 
-func (b *CloudHypervisor) readProcessReceipt(r hosttypes.Resource) (processReceipt, bool, error) {
+func (b *CloudHypervisor) readProcessReceipt(r host.Resource) (processReceipt, bool, error) {
 	var p processReceipt
 	if r.Instance == "" {
 		return p, false, nil
 	}
-	err := fsutil.ReadJSON(filepath.Join(r.RunDir, "process.json"), &p)
+	err := fsx.ReadJSON(filepath.Join(r.RunDir, "process.json"), &p)
 	if errors.Is(err, os.ErrNotExist) {
 		pids, x := readScopePIDs(b.scope(r))
 		if x != nil {
@@ -110,7 +110,7 @@ func (b *CloudHypervisor) readProcessReceipt(r hosttypes.Resource) (processRecei
 	return p, true, nil
 }
 
-func (b *CloudHypervisor) verifyProcessIdentity(r hosttypes.Resource, p processReceipt) error {
+func (b *CloudHypervisor) verifyProcessIdentity(r host.Resource, p processReceipt) error {
 	src, err := os.Stat(b.opts.Binary)
 	if err != nil {
 		return errs.Uncertain(err, "ch.process.stat_binary",
@@ -152,7 +152,7 @@ func (b *CloudHypervisor) verifyProcessIdentity(r hosttypes.Resource, p processR
 	return nil
 }
 
-func (b *CloudHypervisor) process(r hosttypes.Resource) (processReceipt, bool, error) {
+func (b *CloudHypervisor) process(r host.Resource) (processReceipt, bool, error) {
 	p, ok, err := b.readProcessReceipt(r)
 	if !ok || err != nil {
 		return p, false, err
@@ -192,10 +192,10 @@ func (b *CloudHypervisor) process(r hosttypes.Resource) (processReceipt, bool, e
 	return p, true, nil
 }
 
-func (b *CloudHypervisor) Inspect(ctx context.Context, r hosttypes.Resource) (hosttypes.Observation, error) {
+func (b *CloudHypervisor) Inspect(ctx context.Context, r host.Resource) (host.Observation, error) {
 	scopes, err := b.matchingScopes(r.VMID)
 	if err != nil {
-		return hosttypes.Observation{}, err
+		return host.Observation{}, err
 	}
 	ownScope := b.scope(r)
 	for _, scopePath := range scopes {
@@ -204,10 +204,10 @@ func (b *CloudHypervisor) Inspect(ctx context.Context, r hosttypes.Resource) (ho
 		}
 		pids, err := readScopePIDs(scopePath)
 		if err != nil {
-			return hosttypes.Observation{}, err
+			return host.Observation{}, err
 		}
 		if len(pids) > 0 {
-			return hosttypes.Observation{}, errs.NewUncertain("ch.inspect.unrecorded_live_scope",
+			return host.Observation{}, errs.NewUncertain("ch.inspect.unrecorded_live_scope",
 				slog.String("vm", r.VMID),
 				slog.String("scope", filepath.Base(scopePath)),
 			)
@@ -215,16 +215,16 @@ func (b *CloudHypervisor) Inspect(ctx context.Context, r hosttypes.Resource) (ho
 	}
 	netUp, err := b.netManager().Inspect(ctx, r)
 	if err != nil {
-		return hosttypes.Observation{}, errs.Uncertain(err, "ch.inspect.network",
+		return host.Observation{}, errs.Uncertain(err, "ch.inspect.network",
 			slog.String("vm", r.VMID),
 			slog.String("instance", r.Instance),
 		)
 	}
 	p, alive, err := b.process(r)
 	if err != nil {
-		return hosttypes.Observation{}, err
+		return host.Observation{}, err
 	}
-	obs := hosttypes.Observation{
+	obs := host.Observation{
 		Alive:   alive,
 		Network: netUp,
 	}
@@ -250,7 +250,7 @@ func (b *CloudHypervisor) Inspect(ctx context.Context, r hosttypes.Resource) (ho
 	return obs, nil
 }
 
-func (b *CloudHypervisor) setupScope(r hosttypes.Resource, loading bool) error {
+func (b *CloudHypervisor) setupScope(r host.Resource, loading bool) error {
 	path := b.scope(r)
 	if err := os.Mkdir(path, 0o700); err != nil && !os.IsExist(err) {
 		return err
@@ -277,7 +277,7 @@ func (b *CloudHypervisor) setupScope(r hosttypes.Resource, loading bool) error {
 	return nil
 }
 
-func (b *CloudHypervisor) arm(r hosttypes.Resource) error {
+func (b *CloudHypervisor) arm(r host.Resource) error {
 	return os.WriteFile(
 		filepath.Join(b.scope(r), "cpu.max"),
 		fmt.Appendf(nil, "%d 100000", r.Config.Shape.VCPUs*100000),
@@ -285,7 +285,7 @@ func (b *CloudHypervisor) arm(r hosttypes.Resource) error {
 	)
 }
 
-func (b *CloudHypervisor) prepareLaunchSpec(ctx context.Context, r hosttypes.Resource, restore bool) (string, error) {
+func (b *CloudHypervisor) prepareLaunchSpec(ctx context.Context, r host.Resource, restore bool) (string, error) {
 	if _, err := os.Lstat(filepath.Join(r.RunDir, "process.json")); err == nil {
 		return "", errors.New("this instance previously launched and exited; submit a new intent after inspection")
 	} else if !os.IsNotExist(err) {
@@ -318,13 +318,13 @@ func (b *CloudHypervisor) prepareLaunchSpec(ctx context.Context, r hosttypes.Res
 		GID:      b.opts.GID,
 	}
 	specPath := filepath.Join(r.RunDir, "launch.json")
-	if err := fsutil.WriteJSON(specPath, spec); err != nil {
+	if err := fsx.WriteJSON(specPath, spec); err != nil {
 		return "", err
 	}
 	return specPath, nil
 }
 
-func (b *CloudHypervisor) waitLauncherReady(ctx context.Context, r hosttypes.Resource, exited <-chan error) error {
+func (b *CloudHypervisor) waitLauncherReady(ctx context.Context, r host.Resource, exited <-chan error) error {
 	client := b.client(r)
 	deadline := time.NewTimer(15 * time.Second)
 	defer deadline.Stop()
@@ -348,7 +348,7 @@ func (b *CloudHypervisor) waitLauncherReady(ctx context.Context, r hosttypes.Res
 	}
 }
 
-func (b *CloudHypervisor) Launch(ctx context.Context, r hosttypes.Resource, restore bool) error {
+func (b *CloudHypervisor) Launch(ctx context.Context, r host.Resource, restore bool) error {
 	specPath, err := b.prepareLaunchSpec(ctx, r, restore)
 	if err != nil {
 		return err
@@ -435,7 +435,7 @@ func pollPidfdExit(ctx context.Context, fd int, timeout time.Duration) (bool, er
 	}
 }
 
-func (b *CloudHypervisor) Stop(ctx context.Context, r hosttypes.Resource) error {
+func (b *CloudHypervisor) Stop(ctx context.Context, r host.Resource) error {
 	p, alive, err := b.process(r)
 	if err != nil {
 		return err
@@ -483,7 +483,7 @@ func (b *CloudHypervisor) Stop(ctx context.Context, r hosttypes.Resource) error 
 	return err
 }
 
-func (b *CloudHypervisor) Remove(ctx context.Context, r hosttypes.Resource) error {
+func (b *CloudHypervisor) Remove(ctx context.Context, r host.Resource) error {
 	_, alive, err := b.process(r)
 	if err != nil {
 		return err

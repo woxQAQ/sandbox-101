@@ -15,7 +15,7 @@ import (
 	"github.com/distribution/reference"
 	v1 "github.com/opencontainers/image-spec/specs-go/v1"
 
-	"github.com/woxQAQ/silo/internal/fsutil"
+	"github.com/woxQAQ/silo/internal/fsx"
 	"github.com/woxQAQ/silo/internal/host/erofs"
 )
 
@@ -27,7 +27,7 @@ func validArchiveEntry(h *tar.Header, name string) bool {
 }
 
 func (s *imageStage) archive(ctx context.Context, file string, ref reference.Named, limit int64) (string, error) {
-	f, err := fsutil.OpenRegularNonBlock(file)
+	f, err := fsx.OpenRegularNonBlock(file)
 	if err != nil {
 		return "", err
 	}

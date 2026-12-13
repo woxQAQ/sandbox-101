@@ -7,7 +7,7 @@ import (
 
 	"github.com/woxQAQ/silo/internal/auth"
 	"github.com/woxQAQ/silo/internal/errs"
-	"github.com/woxQAQ/silo/internal/host/guest"
+	"github.com/woxQAQ/silo/internal/host"
 	"github.com/woxQAQ/silo/internal/sandbox/internal/dbgen"
 	"github.com/woxQAQ/silo/internal/store"
 	"github.com/woxQAQ/silo/internal/tenant"
@@ -147,7 +147,7 @@ func (s *Service) prepareBuildTemplate(ctx context.Context, vm VMRecord, warmup 
 	}
 
 	resource := vm.Resource(s.dataDir)
-	if err := s.guest.Activate(ctx, resource, guest.Activation{
+	if err := s.guest.Activate(ctx, resource, host.GuestActivation{
 		SandboxID:     vm.ID,
 		Hostname:      vm.ID,
 		ResetIdentity: false,

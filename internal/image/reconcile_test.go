@@ -10,14 +10,15 @@ import (
 
 	"github.com/woxQAQ/silo/internal/host/erofs"
 	"github.com/woxQAQ/silo/internal/store"
-	"github.com/woxQAQ/silo/internal/syncutil"
+	"github.com/woxQAQ/silo/internal/store/sqlite"
+	"github.com/woxQAQ/silo/internal/syncx"
 )
 
 func TestCollectSkipsLayerCacheGCWhenReadyManifestCorrupt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	stateDir := filepath.Join(t.TempDir(), "state")
-	st, err := store.Open(stateDir, true)
+	st, err := sqlite.Open(stateDir, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,8 +61,8 @@ func TestCollectSkipsLayerCacheGCWhenReadyManifestCorrupt(t *testing.T) {
 	}
 
 	svc := NewService(st.Handle(), Dependencies{
-		Lifetime:      &syncutil.Lifetime{},
-		AdmissionGate: &syncutil.AdmissionGate{},
+		Lifetime:      &syncx.Lifetime{},
+		AdmissionGate: &syncx.AdmissionGate{},
 	}, Options{})
 
 	res, err := svc.Collect(ctx, false, nil)

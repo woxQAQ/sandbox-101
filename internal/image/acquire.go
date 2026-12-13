@@ -13,7 +13,7 @@ import (
 	"github.com/woxQAQ/silo/internal/errs"
 	"github.com/woxQAQ/silo/internal/host/erofs"
 	"github.com/woxQAQ/silo/internal/image/internal/dbgen"
-	"github.com/woxQAQ/silo/internal/syncutil"
+	"github.com/woxQAQ/silo/internal/syncx"
 	"github.com/woxQAQ/silo/types"
 )
 
@@ -31,7 +31,7 @@ func bindReference(ctx context.Context, tx *sql.Tx, name, digest string) error {
 // repository to fetch from and retain the original local-only semantics.
 func (s *Service) Resolve(ctx context.Context, tenant, input string) (string, error) {
 	if !s.lifetime.Begin() {
-		return "", errs.Fail(syncutil.ErrClosing, "image.resolve")
+		return "", errs.Fail(syncx.ErrClosing, "image.resolve")
 	}
 	defer s.lifetime.End()
 	if strings.HasPrefix(input, "sha256:") {
@@ -96,7 +96,7 @@ func (s *Service) importArchive(ctx context.Context, req types.ImageImport) (typ
 	}
 	lifetime := s.lifetime.Context()
 	if lifetime.Err() != nil {
-		return types.ImageInfo{}, errs.Fail(syncutil.ErrClosing, "image.archive")
+		return types.ImageInfo{}, errs.Fail(syncx.ErrClosing, "image.archive")
 	}
 	ctx, cancel := context.WithTimeout(ctx, acquireTimeout)
 	defer cancel()

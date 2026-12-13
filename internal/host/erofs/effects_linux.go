@@ -9,7 +9,7 @@ import (
 	"reflect"
 	"runtime"
 
-	"github.com/woxQAQ/silo/internal/fsutil"
+	"github.com/woxQAQ/silo/internal/fsx"
 	"github.com/woxQAQ/silo/internal/host/storage"
 )
 
@@ -62,13 +62,13 @@ func (work ImportWork) Stage(ctx context.Context) error {
 		}
 		target := filepath.Join(boundary.Path, "input", "blobs", "sha256", name)
 		if _, err = os.Lstat(target); os.IsNotExist(err) {
-			if err = fsutil.CopyFile(source, target, 0o400); err != nil {
+			if err = fsx.CopyFile(source, target, 0o400); err != nil {
 				return err
 			}
 		} else if err != nil {
 			return err
 		}
-		actual, err := fsutil.DigestFileContext(ctx, target)
+		actual, err := fsx.DigestFileContext(ctx, target)
 		if err != nil {
 			return err
 		}
@@ -195,22 +195,22 @@ func buildLayerCacheWitness(ctx context.Context, directory string, cache LayerCa
 	}
 	witness := ImageCacheWitness{
 		Path:      directory,
-		Directory: fsutil.IdentityOf(info),
+		Directory: fsx.IdentityOf(info),
 		Cache:     cache,
 	}
 	info, err = os.Lstat(filepath.Join(directory, "layer.erofs"))
 	if err != nil {
 		return ImageCacheWitness{}, err
 	}
-	witness.Data = fsutil.IdentityOf(info)
+	witness.Data = fsx.IdentityOf(info)
 	witness.PhysicalBytes = info.Size()
 	info, err = os.Lstat(filepath.Join(directory, "layer.json"))
 	if err != nil {
 		return ImageCacheWitness{}, err
 	}
-	witness.Receipt = fsutil.IdentityOf(info)
+	witness.Receipt = fsx.IdentityOf(info)
 	witness.PhysicalBytes += info.Size()
-	witness.ReceiptSHA256, err = fsutil.DigestFileContext(ctx, filepath.Join(directory, "layer.json"))
+	witness.ReceiptSHA256, err = fsx.DigestFileContext(ctx, filepath.Join(directory, "layer.json"))
 	if err != nil {
 		return ImageCacheWitness{}, err
 	}
@@ -254,7 +254,7 @@ func (work ImportWork) BuildOutput(ctx context.Context, layers []ImageLayerProof
 	if err != nil {
 		return proof, err
 	}
-	if err = fsutil.WriteJSON(filepath.Join(output, "image.json"), manifest); err != nil {
+	if err = fsx.WriteJSON(filepath.Join(output, "image.json"), manifest); err != nil {
 		return proof, err
 	}
 	if err = storage.SealTree(output); err != nil {
@@ -271,7 +271,7 @@ func (work ImportWork) BuildOutput(ctx context.Context, layers []ImageLayerProof
 	if err = storage.SyncTree(output); err != nil {
 		return proof, err
 	}
-	hash, err := fsutil.DigestFileContext(ctx, filepath.Join(output, "image.json"))
+	hash, err := fsx.DigestFileContext(ctx, filepath.Join(output, "image.json"))
 	if err != nil {
 		return proof, err
 	}
@@ -330,10 +330,10 @@ func (proof ImageImportProof) Verify(ctx context.Context, state, path string, bo
 	if err != nil {
 		return err
 	}
-	if fsutil.IdentityOf(info) != boundary.Output {
+	if fsx.IdentityOf(info) != boundary.Output {
 		return errors.New("image publication directory replaced")
 	}
-	hash, err := fsutil.DigestFileContext(ctx, filepath.Join(path, "image.json"))
+	hash, err := fsx.DigestFileContext(ctx, filepath.Join(path, "image.json"))
 	if err != nil {
 		return err
 	}
@@ -368,7 +368,7 @@ func (proof ImageImportProof) Publish(ctx context.Context, state, operation stri
 		if err = proof.Verify(ctx, state, target, boundary); err != nil {
 			return err
 		}
-		return errors.Join(fsutil.SyncDir(parent), fsutil.SyncDir(boundary.Path), ctx.Err())
+		return errors.Join(fsx.SyncDir(parent), fsx.SyncDir(boundary.Path), ctx.Err())
 	} else if !os.IsNotExist(err) {
 		return err
 	}
@@ -379,7 +379,7 @@ func (proof ImageImportProof) Publish(ctx context.Context, state, operation stri
 	if err = os.Rename(output, target); err != nil {
 		return err
 	}
-	return errors.Join(fsutil.SyncDir(parent), fsutil.SyncDir(boundary.Path), ctx.Err())
+	return errors.Join(fsx.SyncDir(parent), fsx.SyncDir(boundary.Path), ctx.Err())
 }
 
 func findEarlierDiffID(layers []ImageImportLayer, diffID string) (ImageImportLayer, bool) {
@@ -406,7 +406,7 @@ func VerifyCacheWitness(ctx context.Context, state string, witness ImageCacheWit
 		return fmt.Errorf("cache ownership path or charge changed")
 	}
 	var bytes int64
-	for path, identity := range map[string]fsutil.FileIdentity{
+	for path, identity := range map[string]fsx.FileIdentity{
 		expected:                               witness.Directory,
 		filepath.Join(expected, "layer.erofs"): witness.Data,
 		filepath.Join(expected, "layer.json"):  witness.Receipt,
@@ -415,7 +415,7 @@ func VerifyCacheWitness(ctx context.Context, state string, witness ImageCacheWit
 		if err != nil {
 			return err
 		}
-		if fsutil.IdentityOf(info) != identity {
+		if fsx.IdentityOf(info) != identity {
 			return fmt.Errorf("cache ownership inode changed")
 		}
 		if info.Mode().IsRegular() {
@@ -425,7 +425,7 @@ func VerifyCacheWitness(ctx context.Context, state string, witness ImageCacheWit
 	if bytes != witness.PhysicalBytes {
 		return fmt.Errorf("cache physical size changed")
 	}
-	hash, err := fsutil.DigestFileContext(ctx, filepath.Join(expected, "layer.json"))
+	hash, err := fsx.DigestFileContext(ctx, filepath.Join(expected, "layer.json"))
 	if err != nil {
 		return err
 	}

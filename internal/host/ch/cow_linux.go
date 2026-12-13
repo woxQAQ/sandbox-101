@@ -4,11 +4,11 @@ import (
 	"errors"
 	"path/filepath"
 
+	"github.com/woxQAQ/silo/internal/host"
 	"github.com/woxQAQ/silo/internal/host/storage"
-	hosttypes "github.com/woxQAQ/silo/internal/host/types"
 )
 
-func (b *CloudHypervisor) verifyCOWMappings(r hosttypes.Resource) error {
+func (b *CloudHypervisor) verifyCOWMappings(r host.Resource) error {
 	process, alive, err := b.process(r)
 	if err != nil {
 		return err

@@ -12,11 +12,13 @@ import (
 	"time"
 
 	"github.com/woxQAQ/silo/internal/application"
+	"github.com/woxQAQ/silo/internal/audit"
 	"github.com/woxQAQ/silo/internal/auth"
-	"github.com/woxQAQ/silo/internal/dataplane"
 	"github.com/woxQAQ/silo/internal/egress"
+	"github.com/woxQAQ/silo/internal/egress/proxy"
 	"github.com/woxQAQ/silo/internal/store"
-	"github.com/woxQAQ/silo/internal/syncutil"
+	"github.com/woxQAQ/silo/internal/store/sqlite"
+	"github.com/woxQAQ/silo/internal/syncx"
 	"github.com/woxQAQ/silo/test/fake"
 	"github.com/woxQAQ/silo/test/harness"
 	"github.com/woxQAQ/silo/types"
@@ -69,7 +71,7 @@ func TestSiloDrainPreservesReplayAndRunningAdmission(t *testing.T) {
 		t.Fatalf("drain broke idempotent replay: %+v vs %+v, %v", replayed, original, err)
 	}
 
-	if _, err := cp.App.Sandbox.Claim(ctx, cp.Tenant, "after-drain", cmd); !errors.Is(err, syncutil.ErrDraining) {
+	if _, err := cp.App.Sandbox.Claim(ctx, cp.Tenant, "after-drain", cmd); !errors.Is(err, syncx.ErrDraining) {
 		t.Fatalf("draining node admitted new claim: %v", err)
 	}
 
@@ -117,7 +119,7 @@ func TestSiloShutdownBackendDeadlineRetainsWriterLock(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("backend finalization did not start")
 	}
-	if other, err := store.Open(cp.StateDir, false); !errors.Is(err, store.ErrConflict) {
+	if other, err := sqlite.Open(cp.StateDir, false); !errors.Is(err, store.ErrConflict) {
 		if other != nil {
 			_ = other.Close()
 		}
@@ -129,7 +131,7 @@ func TestSiloShutdownBackendDeadlineRetainsWriterLock(t *testing.T) {
 	if err := cp.App.Close(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	state, err := store.Open(cp.StateDir, false)
+	state, err := sqlite.Open(cp.StateDir, false)
 	if err != nil {
 		t.Fatalf("completed finalization did not release writer lock: %v", err)
 	}
@@ -140,15 +142,15 @@ func TestSiloShutdownBackendDeadlineRetainsWriterLock(t *testing.T) {
 
 func TestSiloRealEgressUsesOwnedCallbacks(t *testing.T) {
 	t.Parallel()
-	var audit func(egress.AuditEvent) error
-	var configured egress.Options
+	var auditRecord func(egress.AuditEvent) error
+	var configured proxy.Options
 	cp := harness.OpenControlPlane(t, func(opts *application.Options) {
 		opts.Egress = nil
 		opts.EnableEgress = true
-		opts.ConfigureEgress = func(egOpts *egress.Options) {
+		opts.ConfigureEgress = func(egOpts *proxy.Options) {
 			configured = *egOpts
-			audit = egOpts.AuditRecord
-			if err := audit(egress.AuditEvent{
+			auditRecord = egOpts.AuditRecord
+			if err := auditRecord(egress.AuditEvent{
 				Action: "egress-init",
 			}); err != nil {
 				t.Errorf("initial egress audit failed: %v", err)
@@ -159,7 +161,7 @@ func TestSiloRealEgressUsesOwnedCallbacks(t *testing.T) {
 		t.Fatalf("real egress missing default host wiring: %+v", configured)
 	}
 	ctx := context.Background()
-	raw, err := os.ReadFile(filepath.Join(cp.StateDir, "audit", dataplane.AuditActiveName))
+	raw, err := os.ReadFile(filepath.Join(cp.StateDir, "audit", audit.ActiveName))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -168,7 +170,7 @@ func TestSiloRealEgressUsesOwnedCallbacks(t *testing.T) {
 	if len(lines) != 1 || json.Unmarshal([]byte(lines[0]), &first) != nil || first.Action != "egress-init" {
 		t.Fatalf("egress callback did not commit its audit before startup: %q", string(raw))
 	}
-	if err := audit(egress.AuditEvent{
+	if err := auditRecord(egress.AuditEvent{
 		Action: "egress-bound",
 	}); err != nil {
 		t.Fatal(err)
@@ -176,9 +178,9 @@ func TestSiloRealEgressUsesOwnedCallbacks(t *testing.T) {
 	if err := cp.App.Close(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := audit(egress.AuditEvent{
+	if err := auditRecord(egress.AuditEvent{
 		Action: "egress-closed",
-	}); !errors.Is(err, syncutil.ErrClosing) {
+	}); !errors.Is(err, syncx.ErrClosing) {
 		t.Fatalf("retained callback bypassed closing barrier: %v", err)
 	}
 	if _, _, err := application.InspectStateReport(ctx, cp.StateDir, cp.StateDir); err != nil {
@@ -212,14 +214,14 @@ func TestApplicationRejectsConflictingEgressOptions(t *testing.T) {
 		{
 			name: "configure_without_enable",
 			mod: func(o *application.Options) {
-				o.ConfigureEgress = func(*egress.Options) {}
+				o.ConfigureEgress = func(*proxy.Options) {}
 			},
 		},
 		{
 			name: "egress_and_configure",
 			mod: func(o *application.Options) {
 				o.Egress = fake.NewEgress()
-				o.ConfigureEgress = func(*egress.Options) {}
+				o.ConfigureEgress = func(*proxy.Options) {}
 			},
 		},
 	}

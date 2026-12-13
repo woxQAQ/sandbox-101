@@ -9,7 +9,7 @@ import (
 
 	"github.com/woxQAQ/silo/internal/auth"
 	"github.com/woxQAQ/silo/internal/errs"
-	"github.com/woxQAQ/silo/internal/fsutil"
+	"github.com/woxQAQ/silo/internal/fsx"
 	"github.com/woxQAQ/silo/internal/host/storage"
 	"github.com/woxQAQ/silo/internal/sandbox/internal/dbgen"
 	"github.com/woxQAQ/silo/internal/store"
@@ -149,7 +149,7 @@ func validateSnapshotManifest(snap dbgen.Snapshot, m SnapshotManifest) error {
 func (s *Service) loadManifest(snap dbgen.Snapshot) (SnapshotManifest, error) {
 	m, err := s.snapshots.ReadManifestFromDisk(snap.ID, snap.ManifestSha256)
 	if err != nil {
-		if !fsutil.IsTransientIOError(err) {
+		if !fsx.IsTransientIOError(err) {
 			err = errs.Mark(err, ErrIncompatible, "sandbox.snapshot.manifest", slog.String("snapshot", snap.ID))
 		}
 		return SnapshotManifest{}, err

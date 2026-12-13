@@ -10,10 +10,10 @@ import (
 	"time"
 
 	"github.com/woxQAQ/silo/internal/application"
-	"github.com/woxQAQ/silo/internal/egress"
-	hosttypes "github.com/woxQAQ/silo/internal/host/types"
+	"github.com/woxQAQ/silo/internal/egress/proxy"
+	"github.com/woxQAQ/silo/internal/host"
 	"github.com/woxQAQ/silo/internal/sandbox"
-	"github.com/woxQAQ/silo/internal/store"
+	"github.com/woxQAQ/silo/internal/store/sqlite"
 	"github.com/woxQAQ/silo/internal/tenant"
 	"github.com/woxQAQ/silo/test/harness"
 	"github.com/woxQAQ/silo/types"
@@ -152,7 +152,7 @@ func TestPauseFailurePreservesRunningDataplane(t *testing.T) {
 
 			// If Unpause also fails after commit failure on a valid lease, fence fail-closed.
 			dropTrigger = installPauseCommitFailTrigger(t, cp.DB)
-			cp.Backend.Before = func(op string, _ hosttypes.Resource) error {
+			cp.Backend.Before = func(op string, _ host.Resource) error {
 				if op == "resume" {
 					return errors.New("injected unpause failure")
 				}
@@ -215,7 +215,7 @@ func TestCheckpointClaimActivateFailureLeavesSourceRunning(t *testing.T) {
 	})
 	ckpt := checkpointSandbox(t, cp, sb.ID)
 
-	cp.Guest.Before = func(op string, res hosttypes.Resource) error {
+	cp.Guest.Before = func(op string, res host.Resource) error {
 		if op == "activate" && res.VMID != sb.VMID {
 			return errors.New("claim activate failed")
 		}
@@ -239,7 +239,7 @@ func openLifecycleRealEgressCP(t *testing.T, extra func(*application.Options)) *
 		opts.Egress = nil
 		opts.EnableEgress = true
 		if os.Geteuid() == 0 {
-			opts.ConfigureEgress = func(egOpts *egress.Options) {
+			opts.ConfigureEgress = func(egOpts *proxy.Options) {
 				egOpts.PrepareSocket = nil
 			}
 		}
@@ -335,7 +335,7 @@ func assertDataplaneAdmitted(t *testing.T, cp *harness.ControlPlane, sandboxID s
 	_ = conn.Close()
 }
 
-func snapshotOf(t *testing.T, db *store.Database, resourceID string) string {
+func snapshotOf(t *testing.T, db *sqlite.Database, resourceID string) string {
 	t.Helper()
 	var id string
 	err := db.QueryRowContext(t.Context(), `SELECT snapshot_id FROM checkpoints WHERE id=?
@@ -374,7 +374,7 @@ func assertNoSnapshotsOnDisk(t *testing.T, stateDir string) {
 	}
 }
 
-func installPauseCommitFailTrigger(t *testing.T, db *store.Database) func() {
+func installPauseCommitFailTrigger(t *testing.T, db *sqlite.Database) func() {
 	t.Helper()
 	ctx := t.Context()
 	const createSQL = `CREATE TRIGGER fail_pause_commit

@@ -10,9 +10,10 @@ import (
 
 	"github.com/woxQAQ/silo/internal/auth"
 	"github.com/woxQAQ/silo/internal/dataplane"
-	hosttypes "github.com/woxQAQ/silo/internal/host/types"
+	"github.com/woxQAQ/silo/internal/host"
 	"github.com/woxQAQ/silo/internal/store"
-	"github.com/woxQAQ/silo/internal/syncutil"
+	"github.com/woxQAQ/silo/internal/store/sqlite"
+	"github.com/woxQAQ/silo/internal/syncx"
 	"github.com/woxQAQ/silo/test/harness"
 	"github.com/woxQAQ/silo/types"
 )
@@ -192,7 +193,7 @@ func TestSiloDataAdmissionRepeatsFinalGuard(t *testing.T) {
 			id := delivery.Sandbox.ID
 
 			entered, release := make(chan struct{}), make(chan struct{})
-			cp.Guest.Before = func(name string, _ hosttypes.Resource) error {
+			cp.Guest.Before = func(name string, _ host.Resource) error {
 				if name == "connect" {
 					close(entered)
 					<-release
@@ -234,7 +235,7 @@ func TestSiloDataAdmissionRepeatsFinalGuard(t *testing.T) {
 				shutdownCtx, stop := context.WithTimeout(ctx, 5*time.Millisecond)
 				defer stop()
 				_ = cp.App.Close(shutdownCtx)
-				if unexpected, err := store.Open(cp.StateDir, false); !errors.Is(err, store.ErrConflict) {
+				if unexpected, err := sqlite.Open(cp.StateDir, false); !errors.Is(err, store.ErrConflict) {
 					if unexpected != nil {
 						_ = unexpected.Close()
 					}
@@ -249,8 +250,8 @@ func TestSiloDataAdmissionRepeatsFinalGuard(t *testing.T) {
 					_ = res.conn.Close()
 					t.Fatal("late connection escaped final admission guard")
 				}
-				if !errors.Is(res.err, dataplane.ErrConflict) && !errors.Is(res.err, syncutil.ErrClosing) {
-					t.Fatalf("%s returned %v, want dataplane.ErrConflict or syncutil.ErrClosing", change, res.err)
+				if !errors.Is(res.err, dataplane.ErrConflict) && !errors.Is(res.err, syncx.ErrClosing) {
+					t.Fatalf("%s returned %v, want dataplane.ErrConflict or syncx.ErrClosing", change, res.err)
 				}
 			case <-ctx.Done():
 				t.Fatal(fmt.Errorf("data admission did not finish: %w", ctx.Err()))

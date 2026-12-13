@@ -2,20 +2,19 @@ package application
 
 import (
 	"context"
-	"errors"
 
 	"github.com/woxQAQ/silo/internal/auth"
 	"github.com/woxQAQ/silo/internal/errs"
 	"github.com/woxQAQ/silo/internal/sandbox"
 	"github.com/woxQAQ/silo/internal/store"
-	"github.com/woxQAQ/silo/internal/syncutil"
+	"github.com/woxQAQ/silo/internal/syncx"
 	"github.com/woxQAQ/silo/types"
 )
 
 // NodeControl exposes node status inspection and admission draining over the
 // shared control-plane admission gate.
 type NodeControl struct {
-	admission *syncutil.AdmissionGate
+	admission *syncx.AdmissionGate
 	db        store.DBTX
 }
 
@@ -45,17 +44,4 @@ func (n *NodeControl) Drain(principal auth.Principal) error {
 	}
 	n.admission.Drain()
 	return nil
-}
-
-// InspectStateReport runs offline SQLite quick_check, foreign_key_check, and
-// full SHA-256 verification of referenced ready snapshots under the exclusive writer lock.
-func InspectStateReport(ctx context.Context, stateDir, dataDir string) (verified, unreferenced int, err error) {
-	state, err := store.OpenWithDataDir(stateDir, dataDir, false)
-	if err != nil {
-		return 0, 0, err
-	}
-	if err = state.QuickCheck(ctx); err == nil {
-		verified, unreferenced, err = sandbox.VerifyReadySnapshots(ctx, state.Database(), state.Snapshots())
-	}
-	return verified, unreferenced, errors.Join(err, state.Close())
 }

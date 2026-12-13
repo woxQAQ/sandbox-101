@@ -5,17 +5,16 @@ import (
 	"net/netip"
 	"time"
 
-	egresstypes "github.com/woxQAQ/silo/internal/egress/types"
+	"github.com/woxQAQ/silo/internal/egress"
 	"github.com/woxQAQ/silo/internal/errs"
-	"github.com/woxQAQ/silo/internal/host/guest"
-	hosttypes "github.com/woxQAQ/silo/internal/host/types"
+	"github.com/woxQAQ/silo/internal/host"
 	"github.com/woxQAQ/silo/types"
 )
 
 // Egress is the host-side egress portal manager consumed by sandbox activation.
 type Egress interface {
 	// Bind activates the egress policy and in-memory secrets for target.
-	Bind(ctx context.Context, target egresstypes.BindingTarget, policy types.Policy, secrets map[string]egresstypes.Secret) error
+	Bind(ctx context.Context, target egress.BindingTarget, policy types.Policy, secrets map[string]egress.Secret) error
 	// Revoke tears down any active egress binding for sandboxID.
 	Revoke(sandboxID string) error
 }
@@ -34,13 +33,13 @@ func (s *Service) revokeEgress(sandboxID string) error {
 }
 
 type directPolicyHandle struct {
-	backend  hosttypes.Backend
-	resource hosttypes.Resource
-	policy   *hosttypes.NetworkPolicy
+	backend  host.Backend
+	resource host.Resource
+	policy   *host.NetworkPolicy
 }
 
 func (d directPolicyHandle) Verify(ctx context.Context) error {
-	netBackend, ok := d.backend.(hosttypes.NetworkPolicyBackend)
+	netBackend, ok := d.backend.(host.NetworkPolicyBackend)
 	if !ok {
 		return errs.Fail(ErrIncompatible, "sandbox.direct.backend_unavailable")
 	}
@@ -48,7 +47,7 @@ func (d directPolicyHandle) Verify(ctx context.Context) error {
 }
 
 func (d directPolicyHandle) Teardown() error {
-	netBackend, ok := d.backend.(hosttypes.NetworkPolicyBackend)
+	netBackend, ok := d.backend.(host.NetworkPolicyBackend)
 	if !ok {
 		return errs.Fail(ErrIncompatible, "sandbox.direct.backend_unavailable")
 	}
@@ -75,7 +74,7 @@ type activationParams struct {
 
 // activateVM enforces strict network-off -> policy -> guest -> egress -> network-on
 // ordering before returning the installed direct policy (nil outside direct mode).
-func (s *Service) activateVM(ctx context.Context, params activationParams) (*hosttypes.NetworkPolicy, error) {
+func (s *Service) activateVM(ctx context.Context, params activationParams) (*host.NetworkPolicy, error) {
 	if s.guest == nil {
 		return nil, errs.Fail(ErrIncompatible, "sandbox.activate.guest_unavailable")
 	}
@@ -116,16 +115,16 @@ func (s *Service) activateVM(ctx context.Context, params activationParams) (*hos
 
 func (s *Service) configureVMNetworkPolicy(
 	ctx context.Context,
-	resource hosttypes.Resource,
+	resource host.Resource,
 	prevMode string,
 	policy types.Policy,
-) (*hosttypes.NetworkPolicy, error) {
+) (*host.NetworkPolicy, error) {
 	if policy.Mode == types.PolicyModeDirect {
 		directPolicy, err := DirectNetworkPolicy(policy)
 		if err != nil {
 			return nil, err
 		}
-		netBackend, ok := s.backend.(hosttypes.NetworkPolicyBackend)
+		netBackend, ok := s.backend.(host.NetworkPolicyBackend)
 		if !ok {
 			return nil, errs.Fail(ErrIncompatible, "sandbox.activate.direct_backend_unavailable")
 		}
@@ -138,7 +137,7 @@ func (s *Service) configureVMNetworkPolicy(
 		return directPolicy, nil
 	}
 	if prevMode == types.PolicyModeDirect {
-		if netBackend, ok := s.backend.(hosttypes.NetworkPolicyBackend); ok {
+		if netBackend, ok := s.backend.(host.NetworkPolicyBackend); ok {
 			if err := netBackend.InstallNetworkPolicy(ctx, resource, nil); err != nil {
 				return nil, err
 			}
@@ -147,13 +146,13 @@ func (s *Service) configureVMNetworkPolicy(
 	return nil, nil
 }
 
-func (s *Service) activateGuest(ctx context.Context, resource hosttypes.Resource, params activationParams) error {
+func (s *Service) activateGuest(ctx context.Context, resource host.Resource, params activationParams) error {
 	policy := params.Settings.Policy
 	caPEM := ""
 	if policy.Mode == types.PolicyModeProxy {
 		caPEM = s.caPEM
 	}
-	if err := s.guest.Activate(ctx, resource, guest.Activation{
+	if err := s.guest.Activate(ctx, resource, host.GuestActivation{
 		SandboxID:     params.SandboxID,
 		Hostname:      params.SandboxID,
 		ResetIdentity: params.ResetIdentity,
@@ -168,9 +167,9 @@ func (s *Service) activateGuest(ctx context.Context, resource hosttypes.Resource
 
 func (s *Service) bindVMEgress(
 	ctx context.Context,
-	resource hosttypes.Resource,
+	resource host.Resource,
 	params activationParams,
-	directPolicy *hosttypes.NetworkPolicy,
+	directPolicy *host.NetworkPolicy,
 ) error {
 	if err := s.revokeEgress(params.SandboxID); err != nil {
 		return err
@@ -182,7 +181,7 @@ func (s *Service) bindVMEgress(
 	if s.egress == nil {
 		return errs.Fail(ErrIncompatible, "sandbox.activate.egress_unavailable")
 	}
-	var secrets map[string]egresstypes.Secret
+	var secrets map[string]egress.Secret
 	if policy.Mode == types.PolicyModeProxy {
 		var err error
 		secrets, err = resolveCredentialsVersion(s.credentials, params.Settings.CredentialsVersion, params.TenantID, params.Settings.Secrets)
@@ -190,10 +189,10 @@ func (s *Service) bindVMEgress(
 			return err
 		}
 	}
-	target := egresstypes.BindingTarget{
+	target := egress.BindingTarget{
 		SandboxID: params.SandboxID,
 		TenantID:  params.TenantID,
-		VSockPath: guest.Socket(resource),
+		VSockPath: host.GuestSocket(resource),
 		Revision:  params.ActiveRevision,
 	}
 	if policy.Mode == types.PolicyModeDirect {
@@ -208,7 +207,7 @@ func (s *Service) bindVMEgress(
 
 // DirectNetworkPolicy validates and converts a public direct Policy into the
 // host canonical IPv4 network policy.
-func DirectNetworkPolicy(policy types.Policy) (*hosttypes.NetworkPolicy, error) {
+func DirectNetworkPolicy(policy types.Policy) (*host.NetworkPolicy, error) {
 	if policy.Mode != types.PolicyModeDirect || len(policy.AllowedHosts) != 0 {
 		return nil, errs.InvalidInput("sandbox.direct_policy", "direct mode requires IPv4 CIDRs without hostname rules")
 	}
@@ -227,10 +226,10 @@ func DirectNetworkPolicy(policy types.Policy) (*hosttypes.NetworkPolicy, error) 
 		}
 		seen[prefix] = true
 	}
-	result := &hosttypes.NetworkPolicy{
+	result := &host.NetworkPolicy{
 		Version:        1,
 		AllowedCIDRs:   append([]string(nil), policy.AllowedCIDRs...),
 		MaxConnections: limit,
 	}
-	return result, hosttypes.ValidateNetworkPolicy(result)
+	return result, host.ValidateNetworkPolicy(result)
 }

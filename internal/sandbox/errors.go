@@ -5,8 +5,8 @@ import (
 	"fmt"
 
 	"github.com/woxQAQ/silo/internal/errs"
-	hosttypes "github.com/woxQAQ/silo/internal/host/types"
-	"github.com/woxQAQ/silo/internal/syncutil"
+	"github.com/woxQAQ/silo/internal/host"
+	"github.com/woxQAQ/silo/internal/syncx"
 	"github.com/woxQAQ/silo/internal/tenant"
 )
 
@@ -31,11 +31,11 @@ func publicSandboxFailure(err error) string {
 		return "runtime outcome unknown"
 	case errs.IsTemporary(err):
 		return "temporary runtime failure"
-	case errors.Is(err, tenant.ErrQuotaExceeded), errors.Is(err, ErrCapacityExhausted), errors.Is(err, hosttypes.ErrExhausted), errors.Is(err, syncutil.ErrDraining):
+	case errors.Is(err, tenant.ErrQuotaExceeded), errors.Is(err, ErrCapacityExhausted), errors.Is(err, host.ErrExhausted), errors.Is(err, syncx.ErrDraining):
 		return "capacity exhausted"
-	case errors.Is(err, ErrIncompatible), errors.Is(err, hosttypes.ErrIncompatible):
+	case errors.Is(err, ErrIncompatible), errors.Is(err, host.ErrIncompatible):
 		return "incompatible resource"
-	case errors.Is(err, ErrConflict), errors.Is(err, hosttypes.ErrConflict), errors.Is(err, syncutil.ErrClosing):
+	case errors.Is(err, ErrConflict), errors.Is(err, host.ErrConflict), errors.Is(err, syncx.ErrClosing):
 		return "state conflict"
 	case errors.Is(err, ErrNotFound):
 		return "resource not found"

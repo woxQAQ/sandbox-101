@@ -8,7 +8,7 @@ import (
 	"log/slog"
 
 	"github.com/woxQAQ/silo/internal/errs"
-	"github.com/woxQAQ/silo/internal/fsutil"
+	"github.com/woxQAQ/silo/internal/fsx"
 	"github.com/woxQAQ/silo/internal/host/storage"
 	"github.com/woxQAQ/silo/internal/image"
 	"github.com/woxQAQ/silo/internal/sandbox/internal/dbgen"
@@ -71,7 +71,7 @@ func (s *Service) probeBootCache(ctx context.Context, digest string, shape types
 		if err == nil {
 			return b, nil
 		}
-		if !fsutil.IsTransientIOError(err) {
+		if !fsx.IsTransientIOError(err) {
 			err = fmt.Errorf("%w: %w", errInvalidBootCache, err)
 		}
 	}

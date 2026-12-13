@@ -1,10 +1,7 @@
-// Package protocol defines the length-prefixed JSON+binary guest RPC frame format.
-//
-// Wire layout:
-//   - 4-byte big-endian total length N (4 < N <= MaxFrameSize)
-//   - 4-byte big-endian JSON header length H (2 <= H <= N-4)
-//   - H bytes of UTF-8 JSON header (id, method, params, eof, error)
-//   - N-4-H bytes of raw binary payload data
+// Package protocol implements the length-prefixed JSON+binary guest RPC frame
+// codec (4B total len, 4B JSON header len, header, raw payload; bounded by
+// [MaxFrameSize]). Clean EOF returns [io.EOF]; truncated frames return
+// [io.ErrUnexpectedEOF].
 package protocol
 
 import (

@@ -13,11 +13,11 @@ import (
 	"github.com/woxQAQ/silo/internal/auth"
 	"github.com/woxQAQ/silo/internal/dataplane"
 	"github.com/woxQAQ/silo/internal/errs"
-	hosttypes "github.com/woxQAQ/silo/internal/host/types"
+	"github.com/woxQAQ/silo/internal/host"
 	"github.com/woxQAQ/silo/internal/image"
 	"github.com/woxQAQ/silo/internal/sandbox"
 	"github.com/woxQAQ/silo/internal/store/credential"
-	"github.com/woxQAQ/silo/internal/syncutil"
+	"github.com/woxQAQ/silo/internal/syncx"
 	"github.com/woxQAQ/silo/internal/tenant"
 	"github.com/woxQAQ/silo/types"
 )
@@ -68,7 +68,7 @@ func TestTranslateErrorDomainAndStatusMapping(t *testing.T) {
 		},
 		{
 			name:           "draining-exhausted",
-			err:            errs.Fail(syncutil.ErrDraining, "sandbox.claim"),
+			err:            errs.Fail(syncx.ErrDraining, "sandbox.claim"),
 			wantStatus:     http.StatusTooManyRequests,
 			wantCode:       types.CodeExhausted,
 			wantMsg:        "admission capacity exhausted",
@@ -94,7 +94,7 @@ func TestTranslateErrorDomainAndStatusMapping(t *testing.T) {
 		},
 		{
 			name:       "closing-conflict",
-			err:        errs.Fail(syncutil.ErrClosing, "sandbox.begin"),
+			err:        errs.Fail(syncx.ErrClosing, "sandbox.begin"),
 			wantStatus: http.StatusConflict,
 			wantCode:   types.CodeConflict,
 			wantMsg:    "operation conflicts with current state",
@@ -118,7 +118,7 @@ func TestTranslateErrorDomainAndStatusMapping(t *testing.T) {
 		},
 		{
 			name:       "guest-warmup-failed-is-incompatible-not-500",
-			err:        errs.Fail(hosttypes.ErrWarmupFailed, "guest.exec.nonzero_exit"),
+			err:        errs.Fail(host.ErrWarmupFailed, "guest.exec.nonzero_exit"),
 			wantStatus: http.StatusUnprocessableEntity,
 			wantCode:   types.CodeIncompatible,
 			wantMsg:    "incompatible resource",
