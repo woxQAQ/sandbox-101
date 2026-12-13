@@ -14,7 +14,7 @@ import (
 	"slices"
 	"sync"
 
-	"github.com/woxQAQ/silo/internal/egress"
+	egresstypes "github.com/woxQAQ/silo/internal/egress/types"
 	hosttypes "github.com/woxQAQ/silo/internal/host/types"
 	"github.com/woxQAQ/silo/internal/sandbox"
 	"github.com/woxQAQ/silo/internal/store"
@@ -38,7 +38,7 @@ type PlaneGuest interface {
 // Egress observes and revokes in-process host egress bindings for admitted sandboxes.
 type Egress interface {
 	// Binding returns the currently active egress binding metadata for sandboxID, if any.
-	Binding(sandboxID string) (egress.Binding, bool)
+	Binding(sandboxID string) (egresstypes.Binding, bool)
 	// Revoke tears down any active egress binding for sandboxID.
 	Revoke(sandboxID string) error
 }

@@ -20,7 +20,7 @@ import (
 	"github.com/woxQAQ/silo/types"
 )
 
-func TestBuildGoldenAndWarmPoolSupplyTiers(t *testing.T) {
+func TestBuildTemplateAndWarmPoolSupplyTiers(t *testing.T) {
 	t.Parallel()
 	cp := harness.OpenControlPlane(t, nil)
 	ctx := context.Background()
@@ -37,16 +37,16 @@ func TestBuildGoldenAndWarmPoolSupplyTiers(t *testing.T) {
 		t.Fatalf("warmup execs = %v, want [echo warmup-ready]", cp.Guest.Execs)
 	}
 
-	// Without warm targets, claiming from snapshot uses golden clone path.
-	golden, err := cp.App.Sandbox.Claim(ctx, cp.Tenant, "", types.ClaimSandboxRequest{
+	// With no warm targets, Claim clones the template.
+	cloned, err := cp.App.Sandbox.Claim(ctx, cp.Tenant, "", types.ClaimSandboxRequest{
 		TemplateID: built.ID,
 		TTLSeconds: 60,
 		Policy: types.Policy{
 			Mode: types.PolicyModeNone,
 		},
 	})
-	if err != nil || golden.Sandbox.ProvisionSource != types.ProvisionClone {
-		t.Fatalf("clone claim = %+v, %v", golden, err)
+	if err != nil || cloned.Sandbox.ProvisionSource != types.ProvisionClone {
+		t.Fatalf("clone claim = %+v, %v", cloned, err)
 	}
 
 	// Reopen with WarmTargets=2 and reconcile warm pool -> 2 warm VMs launch.
@@ -65,7 +65,7 @@ func TestBuildGoldenAndWarmPoolSupplyTiers(t *testing.T) {
 		t.Fatalf("MaintainWarmPool launched %d VMs, want 2", got)
 	}
 	var warmTenantCount int
-	if err := cp.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM vms WHERE purpose='warm' AND tenant_id='' AND backing_snapshot_id=?`, built.ID).Scan(&warmTenantCount); err != nil {
+	if err := cp.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM vms WHERE purpose='warm' AND tenant_id='' AND backing_snapshot_id=?`, snapshotOf(t, cp.DB, built.ID)).Scan(&warmTenantCount); err != nil {
 		t.Fatal(err)
 	}
 	if warmTenantCount != 2 {
@@ -201,7 +201,7 @@ func TestConcurrentBuildEnforcesStorageQuota(t *testing.T) {
 
 	// DefaultShape: DiskMiB=64, MemoryMiB=128 -> snapshotStorageMiB=192.
 	// MaxStorageMiB=320 allows two concurrent allocateBuildVM reservations
-	// (0+256<=320 and 64+256<=320) while forbidding two published snapshots
+	// (0+256<=320 and 64+256<=320) while forbidding two stored snapshots
 	// (2*192=384 > 320).
 	if _, err := cp.App.Tenants.PutTenant(ctx, cp.Root, types.Tenant{
 		ID:            "tight",
@@ -419,7 +419,7 @@ func TestHostOnlySecretsNeverEnterSQLiteOrOfflineBackup(t *testing.T) {
 	if _, err := application.RestoreBackup(ctx, restoredDir, backupDir); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := application.InspectStateReport(ctx, restoredDir, restoredDir); err != nil {
+	if _, _, err := application.InspectStateReport(ctx, restoredDir, restoredDir); err != nil {
 		t.Fatalf("restored state failed InspectStateReport: %v", err)
 	}
 }

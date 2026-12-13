@@ -1,12 +1,11 @@
-# silo --config /etc/silo/config.yaml
+# silo serve --config /etc/silo/config.yaml
 # Explicit flags > SILO_* environment > this file > defaults.
-# First-time initialization uses an explicit one-shot `silo --config ... --init`.
+# First-time initialization uses an explicit one-shot `silo serve --config ... --init`.
 state-dir: /var/lib/silo
 data-dir: /var/lib/silo/data
 socket: /run/silo/management.sock
 listen: 127.0.0.1:7777
 root-token-file: /etc/silo/root-token
-mode: serve
 log-level: info
 log-format: json
 cloud-hypervisor: /usr/local/libexec/silo/cloud-hypervisor
@@ -26,7 +25,7 @@ gc-batch: 16
 max-ttl: 1h
 paused-ttl: 24h
 max-warm: 32
-# Example warm-pool entries (by image+shape for a one-time auto-built system golden, or explicit tenant template+shape):
+# Warm-pool targets use an image and shape for the boot cache, or a tenant template and shape.
 #   - {shape: {vcpus: 1, memory_mib: 128, disk_mib: 64}, image: sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef, target: 2}
 #   - {shape: {vcpus: 1, memory_mib: 128, disk_mib: 64}, template: tpl-0123456789abcdef0123456789abcdef, target: 2}
 warm-targets: []

@@ -2,34 +2,22 @@
 
 -- name: InsertSandbox :execrows
 INSERT INTO sandboxes(
-  id, tenant_id, state, vm_id, snapshot_id, image_digest,
+  id, tenant_id, state, vm_id, suspended_snapshot_id, image_digest,
   vcpus, memory_mib, disk_mib, provision_source, creation_epoch,
   token_digest, settings, config_revision, fenced, quarantine_reason, last_error, created_at
 ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 
 -- name: GetSandbox :one
-SELECT id, tenant_id, state, vm_id, snapshot_id, image_digest,
-  vcpus, memory_mib, disk_mib, provision_source, creation_epoch,
-  token_digest, settings, config_revision, fenced, quarantine_reason, last_error, created_at
-FROM sandboxes WHERE id=?;
+SELECT * FROM sandboxes WHERE id=?;
 
 -- name: ListSandboxes :many
-SELECT id, tenant_id, state, vm_id, snapshot_id, image_digest,
-  vcpus, memory_mib, disk_mib, provision_source, creation_epoch,
-  token_digest, settings, config_revision, fenced, quarantine_reason, last_error, created_at
-FROM sandboxes ORDER BY created_at ASC, id ASC;
+SELECT * FROM sandboxes ORDER BY created_at ASC, id ASC;
 
 -- name: ListTenantSandboxes :many
-SELECT id, tenant_id, state, vm_id, snapshot_id, image_digest,
-  vcpus, memory_mib, disk_mib, provision_source, creation_epoch,
-  token_digest, settings, config_revision, fenced, quarantine_reason, last_error, created_at
-FROM sandboxes WHERE tenant_id=? ORDER BY created_at ASC, id ASC;
+SELECT * FROM sandboxes WHERE tenant_id=? ORDER BY created_at ASC, id ASC;
 
 -- name: ListSandboxesByState :many
-SELECT id, tenant_id, state, vm_id, snapshot_id, image_digest,
-  vcpus, memory_mib, disk_mib, provision_source, creation_epoch,
-  token_digest, settings, config_revision, fenced, quarantine_reason, last_error, created_at
-FROM sandboxes WHERE state=? ORDER BY created_at ASC, id ASC;
+SELECT * FROM sandboxes WHERE state=? ORDER BY created_at ASC, id ASC;
 
 -- name: SandboxForTokenDigest :one
 SELECT id, tenant_id, state FROM sandboxes WHERE token_digest=?;
@@ -39,13 +27,13 @@ SELECT id, token_digest FROM sandboxes WHERE token_digest<>'' ORDER BY id;
 
 -- name: UpdateSandboxRunning :execrows
 UPDATE sandboxes
-SET state='running', vm_id=?, snapshot_id='', settings=?, config_revision=config_revision+1, fenced=0, last_error=''
+SET state='running', vm_id=?, suspended_snapshot_id=NULL, settings=?, config_revision=config_revision+1, fenced=0, last_error=''
 WHERE id=?;
 
 -- name: UpdateSandboxPaused :execrows
 UPDATE sandboxes
-SET state='paused', vm_id='', snapshot_id=?, settings=?, config_revision=config_revision+1, fenced=0, last_error=''
-WHERE id=?;
+SET state='paused', vm_id='', suspended_snapshot_id=?, settings=?, config_revision=config_revision+1, fenced=0, last_error=''
+WHERE id=? AND tenant_id=? AND state='running' AND vm_id=? AND fenced=0;
 
 -- name: UpdateSandboxSettings :execrows
 UPDATE sandboxes
@@ -57,7 +45,7 @@ UPDATE sandboxes SET fenced=? WHERE id=?;
 
 -- name: MarkSandboxTerminated :execrows
 UPDATE sandboxes
-SET state='terminated', vm_id='', snapshot_id='', fenced=0, last_error=?
+SET state='terminated', vm_id='', suspended_snapshot_id=NULL, fenced=0, last_error=?
 WHERE id=?;
 
 -- name: MarkSandboxFailed :execrows
@@ -153,19 +141,7 @@ FROM vms v
 JOIN snapshots s ON s.id = v.backing_snapshot_id
 WHERE v.purpose='warm' AND v.vcpus=? AND v.memory_mib=? AND v.disk_mib=? AND v.backing_snapshot_id=?
   AND v.state IN ('creating','running')
-  AND s.state='ready' AND s.kind IN ('golden','template') AND (s.kind='golden' OR s.published=1)
-ORDER BY v.created_at ASC, v.id ASC;
-
--- name: ListWarmVMsForImageShape :many
-SELECT v.id, v.slot, v.tenant_id, v.sandbox_id, v.purpose, v.state,
-  v.instance, v.directory, v.image_digest, v.vcpus, v.memory_mib, v.disk_mib,
-  v.host_bytes, v.host_memory_mib, v.backing_snapshot_id, v.memory_path,
-  v.network_mode, v.network_policy, v.quarantine_reason, v.created_at
-FROM vms v
-JOIN snapshots s ON s.id = v.backing_snapshot_id
-WHERE v.purpose='warm' AND v.image_digest=? AND v.vcpus=? AND v.memory_mib=? AND v.disk_mib=?
-  AND v.state IN ('creating','running')
-  AND s.state='ready' AND s.kind='golden' AND s.pool_key<>''
+  AND s.state='ready' AND v.image_digest=s.image_digest AND v.sandbox_id=''
 ORDER BY v.created_at ASC, v.id ASC;
 
 -- name: ListAllWarmVMs :many
@@ -210,77 +186,120 @@ SELECT
 
 -- name: InsertSnapshot :execrows
 INSERT INTO snapshots(
-  id, kind, tenant_id, source_sandbox_id, pool_key, state, published,
-  raw_dir, manifest_sha256, storage_mib, host_bytes, expires_at, created_at
-) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+  id, tenant_id, state, raw_dir, manifest_sha256, storage_mib, host_bytes, created_at,
+  image_digest, vcpus, memory_mib, disk_mib
+) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 
 -- name: GetSnapshot :one
-SELECT id, kind, tenant_id, source_sandbox_id, pool_key, state, published,
-  raw_dir, manifest_sha256, storage_mib, host_bytes, expires_at, created_at
-FROM snapshots WHERE id=?;
-
--- name: GetReadyPoolGolden :one
-SELECT id, kind, tenant_id, source_sandbox_id, pool_key, state, published,
-  raw_dir, manifest_sha256, storage_mib, host_bytes, expires_at, created_at
-FROM snapshots
-WHERE kind='golden' AND pool_key=? AND state='ready'
-LIMIT 1;
-
--- name: ListPoolGoldens :many
-SELECT id, kind, tenant_id, source_sandbox_id, pool_key, state, published,
-  raw_dir, manifest_sha256, storage_mib, host_bytes, expires_at, created_at
-FROM snapshots
-WHERE kind='golden' ORDER BY created_at ASC, id ASC;
-
--- name: ListTemplates :many
-SELECT id, kind, tenant_id, source_sandbox_id, pool_key, state, published,
-  raw_dir, manifest_sha256, storage_mib, host_bytes, expires_at, created_at
-FROM snapshots
-WHERE kind='template' AND state='ready' AND published=1
-ORDER BY created_at ASC, id ASC;
-
--- name: ListTenantTemplates :many
-SELECT id, kind, tenant_id, source_sandbox_id, pool_key, state, published,
-  raw_dir, manifest_sha256, storage_mib, host_bytes, expires_at, created_at
-FROM snapshots
-WHERE tenant_id=? AND kind='template' AND state='ready' AND published=1
-ORDER BY created_at ASC, id ASC;
-
--- name: ListCheckpoints :many
-SELECT id, kind, tenant_id, source_sandbox_id, pool_key, state, published,
-  raw_dir, manifest_sha256, storage_mib, host_bytes, expires_at, created_at
-FROM snapshots
-WHERE kind='checkpoint' AND state='ready' AND published=1
-ORDER BY created_at ASC, id ASC;
-
--- name: ListTenantCheckpoints :many
-SELECT id, kind, tenant_id, source_sandbox_id, pool_key, state, published,
-  raw_dir, manifest_sha256, storage_mib, host_bytes, expires_at, created_at
-FROM snapshots
-WHERE tenant_id=? AND kind='checkpoint' AND state='ready' AND published=1
-ORDER BY created_at ASC, id ASC;
+SELECT * FROM snapshots WHERE id=?;
 
 -- name: ListAllSnapshots :many
-SELECT id, kind, tenant_id, source_sandbox_id, pool_key, state, published,
-  raw_dir, manifest_sha256, storage_mib, host_bytes, expires_at, created_at
-FROM snapshots ORDER BY created_at ASC, id ASC;
+SELECT * FROM snapshots ORDER BY created_at ASC, id ASC;
 
--- name: MarkSnapshotReady :execrows
+-- name: MarkSnapshotReady :one
 UPDATE snapshots
-SET state='ready', published=?, raw_dir='', manifest_sha256=?, host_bytes=?
-WHERE id=? AND state='capturing';
+SET state='ready', raw_dir='', manifest_sha256=?, host_bytes=?
+WHERE id=? AND state='capturing'
+RETURNING *;
 
--- name: SetSnapshotPublished :execrows
-UPDATE snapshots SET published=?, expires_at=? WHERE id=? AND state='ready';
-
--- name: MarkSnapshotDeleting :execrows
-UPDATE snapshots SET state='deleting', published=0, expires_at='' WHERE id=? AND state<>'deleting';
+-- name: AbortCapture :execrows
+UPDATE snapshots SET state='deleting' WHERE id=? AND state='capturing';
 
 -- name: DeleteSnapshot :execrows
 DELETE FROM snapshots WHERE id=? AND state='deleting';
 
--- name: CountSandboxesUsingSnapshot :one
-SELECT COUNT(*) FROM sandboxes WHERE snapshot_id=? AND state<>'terminated';
+-- Templates
+
+-- name: InsertTemplate :execrows
+INSERT INTO templates(id, tenant_id, snapshot_id, created_at, expires_at) VALUES(?, ?, ?, ?, ?);
+
+-- name: GetTemplate :one
+SELECT sqlc.embed(t), sqlc.embed(s) FROM templates t
+JOIN snapshots s ON s.id=t.snapshot_id AND s.tenant_id=t.tenant_id
+WHERE t.id=? AND s.state='ready';
+
+-- name: ListTemplates :many
+SELECT sqlc.embed(t), sqlc.embed(s) FROM templates t
+JOIN snapshots s ON s.id=t.snapshot_id AND s.tenant_id=t.tenant_id
+WHERE s.state='ready' ORDER BY t.created_at, t.id;
+
+-- name: ListTenantTemplates :many
+SELECT sqlc.embed(t), sqlc.embed(s) FROM templates t
+JOIN snapshots s ON s.id=t.snapshot_id AND s.tenant_id=t.tenant_id
+WHERE t.tenant_id=? AND s.state='ready' ORDER BY t.created_at, t.id;
+
+-- name: DeleteTemplate :execrows
+DELETE FROM templates WHERE id=? AND tenant_id=?;
+
+-- Checkpoints
+
+-- name: InsertCheckpoint :execrows
+INSERT INTO checkpoints(id, tenant_id, source_sandbox_id, snapshot_id, created_at, expires_at)
+VALUES(?, ?, ?, ?, ?, ?);
+
+-- name: GetCheckpoint :one
+SELECT sqlc.embed(c), sqlc.embed(s) FROM checkpoints c
+JOIN snapshots s ON s.id=c.snapshot_id AND s.tenant_id=c.tenant_id
+WHERE c.id=? AND s.state='ready';
+
+-- name: ListCheckpoints :many
+SELECT sqlc.embed(c), sqlc.embed(s) FROM checkpoints c
+JOIN snapshots s ON s.id=c.snapshot_id AND s.tenant_id=c.tenant_id
+WHERE s.state='ready' ORDER BY c.created_at, c.id;
+
+-- name: ListTenantCheckpoints :many
+SELECT sqlc.embed(c), sqlc.embed(s) FROM checkpoints c
+JOIN snapshots s ON s.id=c.snapshot_id AND s.tenant_id=c.tenant_id
+WHERE c.tenant_id=? AND s.state='ready' ORDER BY c.created_at, c.id;
+
+-- name: DeleteCheckpoint :execrows
+DELETE FROM checkpoints WHERE id=? AND tenant_id=?;
+
+-- Boot caches
+
+-- name: InsertBootCache :execrows
+INSERT INTO boot_caches(pool_key, snapshot_id) VALUES(?, ?);
+
+-- name: GetBootCacheSnapshot :one
+SELECT s.* FROM snapshots s JOIN boot_caches b ON b.snapshot_id=s.id WHERE b.pool_key=?;
+
+-- name: ListBootCaches :many
+SELECT * FROM boot_caches ORDER BY pool_key;
+
+-- name: DeleteBootCache :execrows
+DELETE FROM boot_caches WHERE pool_key=? AND snapshot_id=?;
+
+-- Snapshot lifetime
+
+-- name: ListExpiringResources :many
+SELECT * FROM expiring_resources;
+
+-- name: ListExpiringResourcesForSnapshot :many
+SELECT * FROM expiring_resources WHERE snapshot_id=?;
+
+-- name: RetireUnusedSnapshot :execrows
+UPDATE snapshots SET state='deleting' WHERE id=? AND state='ready'
+AND NOT EXISTS (SELECT 1 FROM snapshot_references WHERE snapshot_id=snapshots.id);
+
+-- name: RetireInterruptedSnapshots :exec
+UPDATE snapshots SET state='deleting' WHERE state='capturing'
+OR (state='ready' AND NOT EXISTS (SELECT 1 FROM snapshot_references WHERE snapshot_id=snapshots.id));
+
+-- name: ListSnapshotReferenceCounts :many
+SELECT id, tenant_id, CAST((SELECT COUNT(*) FROM snapshot_references WHERE snapshot_id=snapshots.id) AS INTEGER) AS refs
+FROM snapshots WHERE state IN ('ready','deleting') ORDER BY created_at, id;
+
+-- name: GetSnapshotCleanup :one
+SELECT raw_dir, CAST(state='deleting' AND NOT EXISTS (
+  SELECT 1 FROM snapshot_references WHERE snapshot_id=snapshots.id
+) AS INTEGER) AS eligible FROM snapshots WHERE id=?;
+
+-- name: HasReadySnapshot :one
+SELECT CAST(EXISTS(SELECT 1 FROM snapshots WHERE id=? AND tenant_id=? AND state='ready') AS INTEGER);
+
+-- name: ListReadySnapshotsForVerification :many
+SELECT sqlc.embed(s), CAST(EXISTS (SELECT 1 FROM snapshot_references WHERE snapshot_id=s.id) AS INTEGER) AS referenced
+FROM snapshots s WHERE s.state='ready' ORDER BY s.created_at, s.id;
 
 -- name: GetIdempotencyKey :one
 SELECT scope_id, idem_key, action, request_hash, status, response, created_at

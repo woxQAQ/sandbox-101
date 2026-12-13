@@ -7,7 +7,7 @@ RequiresMountsFor=/var/lib/silo
 [Service]
 Type=simple
 EnvironmentFile=-/etc/silo/silo.env
-ExecStart=/usr/local/bin/silo --config=/etc/silo/config.yaml
+ExecStart=/usr/local/bin/silo serve --config=/etc/silo/config.yaml
 StateDirectory=silo
 StateDirectoryMode=0700
 RuntimeDirectory=silo

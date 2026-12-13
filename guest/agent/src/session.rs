@@ -203,6 +203,7 @@ pub async fn execute(agent: &Arc<Agent>, out: &Output) -> Result<()> {
         session.stdin.write_all(script.as_bytes()).await?;
         session.stdin.flush().await?;
         let mut stdout=vec![0;CHUNK];let mut stderr=vec![0;CHUNK];let mut status=Vec::new();let mut code=None;
+        let mut completion_byte = [0u8; 1];
         loop {
             let Session{stdout:out_pipe,stderr:err_pipe,completion,..}=&mut *session;
             tokio::select!{
@@ -210,7 +211,15 @@ pub async fn execute(agent: &Arc<Agent>, out: &Output) -> Result<()> {
                 _=out.cancel.cancelled()=>bail!(Internal => "connection closed"),
                 n=out_pipe.read(&mut stdout)=>{let n=n?;ensure!(n>0, Conflict => "session stdout closed");out.event(json!({"stream":"stdout","session_id":id}),stdout[..n].to_vec()).await?;},
                 n=err_pipe.read(&mut stderr)=>{let n=n?;ensure!(n>0, Conflict => "session stderr closed");out.event(json!({"stream":"stderr","session_id":id}),stderr[..n].to_vec()).await?;},
-                n=completion.read_u8(),if code.is_none()=>{let b=n?;status.push(b);ensure!(status.len()<=16, Conflict => "invalid shell completion");if b==b'\n'{code=Some(std::str::from_utf8(&status)?.trim().parse::<i32>()?);}},
+                n = completion.read(&mut completion_byte), if code.is_none() => {
+                    ensure!(n? > 0, Conflict => "session completion channel closed");
+                    let b = completion_byte[0];
+                    status.push(b);
+                    ensure!(status.len() <= 16, Conflict => "invalid shell completion");
+                    if b == b'\n' {
+                        code = Some(std::str::from_utf8(&status)?.trim().parse::<i32>()?);
+                    }
+                },
                 _=tokio::time::sleep(Duration::from_millis(5)),if code.is_some()=>break,
             }
         }

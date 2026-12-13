@@ -106,9 +106,7 @@ func TestProxySocketsHandoffOnCheckpointClaim(t *testing.T) {
 		t.Fatalf("proxy checkpoint failed: %v", err)
 	}
 
-	derived, err := cp.App.Sandbox.Claim(ctx, cp.Tenant, "proxy-rb", types.ClaimSandboxRequest{
-		CheckpointID: ckpt.ID,
-	})
+	derived, err := cp.App.Sandbox.ClaimCheckpoint(ctx, cp.Tenant, "proxy-rb", ckpt.ID, types.ClaimCheckpointRequest{})
 	if err != nil {
 		t.Fatalf("claim from running-sandbox checkpoint failed: %v", err)
 	}

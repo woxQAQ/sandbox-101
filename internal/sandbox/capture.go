@@ -23,13 +23,10 @@ import (
 type captureParams struct {
 	VM              VMRecord
 	TenantID        string
-	SourceSandboxID string
 	PoolKey         string
-	Kind            snapshot.Kind
-	Published       bool
+	Adopt           func(*sql.Tx, dbgen.Snapshot) error
 	SkipContentHash bool
-	TTLSeconds      int64
-	CheckQuota      bool
+	PauseDeadline   time.Time
 	ResumeAfter     bool
 	Guard           *idemGuard
 }
@@ -49,23 +46,15 @@ type capturePlan struct {
 	storageMiB   int64
 	estHostBytes int64
 	now          time.Time
-	publishedInt int64
-	expiresAt    string
+	row          dbgen.Snapshot
 }
 
 func (s *Service) newCapturePlan(params captureParams) capturePlan {
 	vm := params.VM
-	snapID := snapshot.NewID(params.Kind)
+	snapID := snapshot.NewID()
 	opID := newID("op-")
 	storageMiB := snapshotStorageMiB(vm.Shape)
 	now := time.Now().UTC()
-	publishedInt := int64(0)
-	expiresAt := ""
-	// Goldens are private system infrastructure: never published, never expiring.
-	if params.Published && params.Kind != snapshot.KindGolden {
-		publishedInt = 1
-		expiresAt = snapshotExpiresAt(now, params.TTLSeconds)
-	}
 	return capturePlan{
 		params:       params,
 		snapID:       snapID,
@@ -75,41 +64,18 @@ func (s *Service) newCapturePlan(params captureParams) capturePlan {
 		storageMiB:   storageMiB,
 		estHostBytes: (storageMiB << 20) + (64 << 20),
 		now:          now,
-		publishedInt: publishedInt,
-		expiresAt:    expiresAt,
 	}
 }
 
-// captureVM pauses vm, captures VMM state and writable disk inside the host
-// isolated CaptureBoundary, seals and atomically publishes the snapshot under
-// <dataDir>/{snapshots,goldens}/<snapID>, and commits its ready DB record.
-//
-// The returned snapshot stays pinned in s.snapshots until the caller invokes
-// result.ReleasePin, preventing background GC from collecting an unpublished
-// snapshot before Pause or Fork finishes adopting it.
-// validateCaptureParams enforces the kind-specific ownership contract of a
-// snapshots row. Capture is the only insert path, so the check lives here
-// rather than in the schema.
+// Capture commits the first durable reference with the ready transition.
+// A running fork instead holds the pin until its last branch finishes.
 func validateCaptureParams(params captureParams) error {
-	if !params.Kind.Valid() {
-		return errs.InvalidInput("sandbox.capture", "capture requires a golden, template, or checkpoint kind")
-	}
-	switch params.Kind {
-	case snapshot.KindGolden:
-		if params.TenantID != "" || params.SourceSandboxID != "" || params.PoolKey == "" {
-			return errs.InvalidInput("sandbox.capture", "golden capture requires a pool key and no tenant or source sandbox")
+	if params.PoolKey != "" {
+		if params.TenantID != "" || params.Adopt != nil || params.SkipContentHash || params.PoolKey != bootCacheKey(params.VM.ImageDigest, params.VM.Shape) {
+			return errs.InvalidInput("sandbox.capture", "invalid boot cache capture")
 		}
-		if params.Published || params.TTLSeconds != 0 {
-			return errs.InvalidInput("sandbox.capture", "golden capture is never published and never expires")
-		}
-	case snapshot.KindTemplate:
-		if params.TenantID == "" || params.SourceSandboxID != "" || params.PoolKey != "" {
-			return errs.InvalidInput("sandbox.capture", "template capture requires a tenant and no source sandbox or pool key")
-		}
-	case snapshot.KindCheckpoint:
-		if params.TenantID == "" || params.SourceSandboxID == "" || params.PoolKey != "" {
-			return errs.InvalidInput("sandbox.capture", "checkpoint capture requires a tenant and a source sandbox")
-		}
+	} else if params.TenantID == "" || params.TenantID != params.VM.TenantID || (params.Adopt == nil) != params.SkipContentHash {
+		return errs.InvalidInput("sandbox.capture", "invalid tenant capture")
 	}
 	return nil
 }
@@ -131,6 +97,7 @@ func (s *Service) captureVM(ctx context.Context, params captureParams) (result c
 		return captureResult{}, err
 	}
 	fail := func(cause error) (captureResult, error) {
+		releasePin()
 		s.cleanupFailedCapture(plan)
 		return captureResult{}, cause
 	}
@@ -156,7 +123,9 @@ func (s *Service) captureVM(ctx context.Context, params captureParams) (result c
 	}
 	defer func() {
 		if paused && (params.ResumeAfter || err != nil) {
-			_ = unpause()
+			if unpauseErr := unpause(); unpauseErr != nil && time.Now().Before(params.PauseDeadline) {
+				s.fenceSandbox(context.Background(), params.VM.SandboxID)
+			}
 		}
 	}()
 
@@ -170,18 +139,14 @@ func (s *Service) captureVM(ctx context.Context, params captureParams) (result c
 		}
 	}
 
-	manifest, err := s.finalizeCapturePublication(ctx, plan, boundary, diskReflinked)
+	manifest, err := s.finalizeCapturePublication(ctx, &plan, boundary, diskReflinked)
 	if err != nil {
 		return fail(err)
 	}
 
-	row, err := dbgen.New(s.database).GetSnapshot(ctx, plan.snapID)
-	if err != nil {
-		return captureResult{}, err
-	}
 	transferPin = true
 	return captureResult{
-		Snapshot:   row,
+		Snapshot:   plan.row,
 		Manifest:   manifest,
 		ReleasePin: releasePin,
 	}, nil
@@ -189,11 +154,11 @@ func (s *Service) captureVM(ctx context.Context, params captureParams) (result c
 
 func (s *Service) finalizeCapturePublication(
 	ctx context.Context,
-	plan capturePlan,
+	plan *capturePlan,
 	boundary *storage.CaptureBoundary,
 	diskReflinked bool,
 ) (SnapshotManifest, error) {
-	manifest, memoryReflinked, err := s.sealCapturePublication(plan, boundary)
+	manifest, memoryReflinked, err := s.sealCapturePublication(*plan, boundary)
 	if err != nil {
 		return SnapshotManifest{}, err
 	}
@@ -201,9 +166,8 @@ func (s *Service) finalizeCapturePublication(
 		return SnapshotManifest{}, err
 	}
 
-	// Best-effort removal of raw capture directory once snapshot is published.
-	// Remove rawDir before FIEMAP inspection so temporary raw CH artifacts do
-	// not inflate FIEMAP_EXTENT_SHARED counts on the published snapshot.
+	// Remove rawDir before FIEMAP inspection so temporary capture files
+	// do not inflate FIEMAP_EXTENT_SHARED counts.
 	_ = storage.SafeRemoveTree(ctx, filepath.Join(s.dataDir, "vms"), plan.rawDir)
 
 	logCaptureStorageStats(captureStorageReport{
@@ -216,19 +180,10 @@ func (s *Service) finalizeCapturePublication(
 	return manifest, nil
 }
 
-// captureKindName resolves the durable snapshots.kind label of a capture plan.
-func captureKindName(plan capturePlan) string {
-	kind := plan.params.Kind
-	if kind == "" {
-		kind = snapshot.KindTemplate
-	}
-	return snapshot.KindName(kind)
-}
-
 func (s *Service) reserveCaptureSnapshot(ctx context.Context, plan capturePlan) error {
 	params := plan.params
 	return store.WithWriteTxIf(ctx, s.database, s.admissionGate.Check, func(tx *sql.Tx) error {
-		if params.CheckQuota {
+		if params.TenantID != "" {
 			if err := tenant.CheckBudget(ctx, tx, params.TenantID, tenant.Usage{
 				StorageMiB: plan.storageMiB,
 			}); err != nil {
@@ -241,19 +196,18 @@ func (s *Service) reserveCaptureSnapshot(ctx context.Context, plan capturePlan) 
 			return err
 		}
 		if err := store.RequireOne(dbgen.New(tx).InsertSnapshot(ctx, dbgen.InsertSnapshotParams{
-			ID:              plan.snapID,
-			Kind:            captureKindName(plan),
-			TenantID:        params.TenantID,
-			SourceSandboxID: params.SourceSandboxID,
-			PoolKey:         params.PoolKey,
-			State:           "capturing",
-			Published:       plan.publishedInt,
-			RawDir:          plan.rawDir,
-			ManifestSha256:  "",
-			StorageMib:      plan.storageMiB,
-			HostBytes:       plan.estHostBytes,
-			ExpiresAt:       plan.expiresAt,
-			CreatedAt:       plan.now.Format(time.RFC3339Nano),
+			ID:             plan.snapID,
+			TenantID:       params.TenantID,
+			State:          "capturing",
+			ImageDigest:    params.VM.ImageDigest,
+			Vcpus:          int64(params.VM.Shape.VCPUs),
+			MemoryMib:      params.VM.Shape.MemoryMiB,
+			DiskMib:        params.VM.Shape.DiskMiB,
+			RawDir:         plan.rawDir,
+			ManifestSha256: "",
+			StorageMib:     plan.storageMiB,
+			HostBytes:      plan.estHostBytes,
+			CreatedAt:      plan.now.Format(time.RFC3339Nano),
 		})); err != nil {
 			return err
 		}
@@ -265,22 +219,13 @@ func (s *Service) reserveCaptureSnapshot(ctx context.Context, plan capturePlan) 
 func (s *Service) cleanupFailedCapture(plan capturePlan) {
 	bg := context.Background()
 	if markErr := store.WithWriteTx(bg, s.database, func(tx *sql.Tx) error {
-		_, err := dbgen.New(tx).MarkSnapshotDeleting(bg, plan.snapID)
+		_, err := dbgen.New(tx).AbortCapture(bg, plan.snapID)
 		return err
 	}); markErr != nil {
 		slog.Warn("silo failed to mark aborted capture snapshot deleting", "snapshot", plan.snapID, errs.LogAttr(markErr))
 		return
 	}
-	if removeErr := s.snapshots.Remove(bg, plan.snapID, plan.rawDir); removeErr == nil {
-		if delErr := store.WithWriteTx(bg, s.database, func(tx *sql.Tx) error {
-			_, err := dbgen.New(tx).DeleteSnapshot(bg, plan.snapID)
-			return err
-		}); delErr != nil {
-			slog.Warn("silo failed to delete aborted capture snapshot row", "snapshot", plan.snapID, errs.LogAttr(delErr))
-		}
-	} else {
-		slog.Warn("silo deferred aborted capture snapshot cleanup", "snapshot", plan.snapID, errs.LogAttr(removeErr))
-	}
+	s.cleanupRetired(bg, plan.snapID)
 }
 
 func (s *Service) prepareCaptureBoundary(resource hosttypes.Resource, opID string) (*storage.CaptureBoundary, error) {
@@ -354,9 +299,7 @@ func (s *Service) sealCapturePublication(
 	}
 
 	manifest := SnapshotManifest{
-		Format:        1,
 		ID:            plan.snapID,
-		Kind:          captureKindName(plan),
 		TenantID:      plan.params.TenantID,
 		Image:         vm.ImageDigest,
 		Shape:         vm.Shape,
@@ -371,90 +314,62 @@ func (s *Service) sealCapturePublication(
 
 func (s *Service) publishAndRecordCapture(
 	ctx context.Context,
-	plan capturePlan,
+	plan *capturePlan,
 	boundary *storage.CaptureBoundary,
 	manifest SnapshotManifest,
 ) error {
 	pubDir := filepath.Join(boundary.Path, "publication")
-	manifestSHA256, actualBytes, err := s.snapshots.SealAndPublish(boundary, pubDir, manifest)
+	manifestSHA256, actualBytes, err := s.snapshots.SealAndCommit(boundary, pubDir, manifest)
 	if err != nil {
 		return err
 	}
 	return store.WithWriteTx(ctx, s.database, func(tx *sql.Tx) error {
-		return store.RequireOne(dbgen.New(tx).MarkSnapshotReady(ctx, dbgen.MarkSnapshotReadyParams{
-			Published:      plan.publishedInt,
+		q := dbgen.New(tx)
+		row, err := q.MarkSnapshotReady(ctx, dbgen.MarkSnapshotReadyParams{
 			ManifestSha256: manifestSHA256,
 			HostBytes:      actualBytes,
 			ID:             plan.snapID,
-		}))
-	})
-}
-
-type snapshotCleanupCheck int
-
-const (
-	snapshotCleanupSkip snapshotCleanupCheck = iota
-	snapshotCleanupProceed
-	snapshotCleanupGone
-)
-
-// cleanupSnapshot removes an unreferenced deleting snapshot from disk and
-// SQLite. It refuses disk removal unless the durable row is already marked
-// state='deleting' and unreferenced by in-process clone pins or non-terminated
-// sandboxes. Running VMs retain their own POSIX hardlink to memory-ranges and
-// stay independent.
-func (s *Service) cleanupSnapshot(ctx context.Context, snap dbgen.Snapshot) (bool, error) {
-	if s.snapshots.Pinned(snap.ID) {
-		return false, nil
-	}
-	check, err := store.WithReadTx(ctx, s.database, func(tx *sql.Tx) (snapshotCleanupCheck, error) {
-		q := dbgen.New(tx)
-		row, err := q.GetSnapshot(ctx, snap.ID)
-		if errors.Is(err, sql.ErrNoRows) {
-			return snapshotCleanupGone, nil
-		}
-		if err != nil {
-			return snapshotCleanupSkip, err
-		}
-		if row.State != "deleting" {
-			return snapshotCleanupSkip, nil
-		}
-		sbCount, err := q.CountSandboxesUsingSnapshot(ctx, snap.ID)
-		if err != nil {
-			return snapshotCleanupSkip, err
-		}
-		if sbCount > 0 {
-			return snapshotCleanupSkip, nil
-		}
-		return snapshotCleanupProceed, nil
-	})
-	if err != nil {
-		return false, err
-	}
-	switch check {
-	case snapshotCleanupGone:
-		return true, nil
-	case snapshotCleanupSkip:
-		return false, nil
-	}
-	if err := s.snapshots.Remove(ctx, snap.ID, snap.RawDir); err != nil {
-		return false, err
-	}
-	if err := store.WithWriteTx(ctx, s.database, func(tx *sql.Tx) error {
-		q := dbgen.New(tx)
-		sbCount, err := q.CountSandboxesUsingSnapshot(ctx, snap.ID)
+		})
 		if err != nil {
 			return err
 		}
-		if sbCount > 0 || s.snapshots.Pinned(snap.ID) {
-			return ErrConflict
+		if err := validateSnapshotManifest(row, manifest); err != nil {
+			return err
 		}
-		_, err = q.DeleteSnapshot(ctx, snap.ID)
+		plan.row = row
+		if key := plan.params.PoolKey; key != "" {
+			if !s.bootCacheWanted(key) {
+				return ErrConflict
+			}
+			return store.RequireOne(q.InsertBootCache(ctx, dbgen.InsertBootCacheParams{
+				PoolKey:    key,
+				SnapshotID: plan.snapID,
+			}))
+		}
+		if plan.params.Adopt != nil {
+			return plan.params.Adopt(tx, plan.row)
+		}
+		return nil
+	})
+}
+
+// Deleting is terminal. No new pin or durable reference can be admitted after
+// the tombstone commits. A running clone holds its own link to memory-ranges.
+func (s *Service) cleanupSnapshot(ctx context.Context, id string) (bool, error) {
+	row, err := dbgen.New(s.database).GetSnapshotCleanup(ctx, id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return true, nil
+	}
+	if err != nil || row.Eligible == 0 || s.snapshots.Pinned(id) {
+		return false, err
+	}
+	if err := s.snapshots.Remove(ctx, id, row.RawDir); err != nil {
+		return false, err
+	}
+	if err := store.WithWriteTx(ctx, s.database, func(tx *sql.Tx) error {
+		_, err := dbgen.New(tx).DeleteSnapshot(ctx, id)
 		return err
 	}); err != nil {
-		if errors.Is(err, ErrConflict) {
-			return false, nil
-		}
 		return false, err
 	}
 	return true, nil

@@ -6,6 +6,15 @@ import (
 	"log/slog"
 )
 
+func configureLogging(output io.Writer, level, format string) error {
+	logger, err := newLogger(output, level, format)
+	if err != nil {
+		return err
+	}
+	slog.SetDefault(logger)
+	return nil
+}
+
 func newLogger(output io.Writer, level, format string) (*slog.Logger, error) {
 	var severity slog.Level
 	switch level {

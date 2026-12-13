@@ -36,9 +36,9 @@ func TestRunPassesWarmTargetsToApplication(t *testing.T) {
 	// Application.Open validates pool policy before opening the uninitialized
 	// state directory (which would fail with store.ErrRecovery instead of ErrInvalid).
 	t.Setenv("SILO_CONFIG", "")
-	t.Setenv("SILO_WARM_TARGETS", "1x128x64/tpl-golden=1,1x128x64/tpl-golden=1")
+	t.Setenv("SILO_WARM_TARGETS", "1x128x64/tpl-base=1,1x128x64/tpl-base=1")
 	args := []string{
-		"--mode=serve",
+		"serve",
 		"--init=false",
 		"--state-dir",
 		filepath.Join(dir, "new"),
@@ -51,7 +51,7 @@ func TestRunPassesWarmTargetsToApplication(t *testing.T) {
 	if err := run(args); !errors.Is(err, application.ErrInvalid) {
 		t.Fatalf("serve with duplicate targets returned %v, want application.ErrInvalid", err)
 	}
-	if err := run(append(args, "--warm-target=1x128x64/tpl-golden=3")); !errors.Is(err, application.ErrInvalid) {
+	if err := run(append(args, "--warm-target=1x128x64/tpl-base=3")); !errors.Is(err, application.ErrInvalid) {
 		t.Fatalf("serve with target above configured ceiling returned %v, want application.ErrInvalid", err)
 	}
 	if err := os.Unsetenv("SILO_WARM_TARGETS"); err != nil {
@@ -65,7 +65,7 @@ func TestRunPassesWarmTargetsToApplication(t *testing.T) {
 		t.Fatalf("serve with missing template source in file returned %v, want application.ErrInvalid", err)
 	}
 	pathMissingShape := filepath.Join(dir, "silo-no-shape.yaml")
-	if err := os.WriteFile(pathMissingShape, []byte("warm-targets: [{template: tpl-golden, target: 1}]"), 0o600); err != nil {
+	if err := os.WriteFile(pathMissingShape, []byte("warm-targets: [{template: tpl-base, target: 1}]"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := run(append(args, "--config", pathMissingShape)); !errors.Is(err, application.ErrInvalid) {
@@ -87,7 +87,7 @@ func TestMaintainRespectsGCIntervalZero(t *testing.T) {
 
 	workCtx, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
 	defer cancel()
-	maintain(workCtx, Daemon{
+	maintain(workCtx, ServeConfig{
 		MaintenanceInterval: 10 * time.Millisecond,
 		GCInterval:          0,
 		GCBatch:             16,
@@ -127,11 +127,13 @@ func TestServeGracefulDrainPreservesInFlightRequest(t *testing.T) {
 	defer cancelSig()
 	serveDone := make(chan error, 1)
 	go func() {
-		serveDone <- serve(sigCtx, Daemon{
+		serveDone <- serve(sigCtx, ServeConfig{
+			CommonConfig: CommonConfig{
+				StateDir: cp.StateDir,
+				DataDir:  cp.StateDir,
+			},
 			Listen:              addr,
 			Socket:              sock,
-			StateDir:            cp.StateDir,
-			DataDir:             cp.StateDir,
 			MaintenanceInterval: time.Second,
 			GCInterval:          0,
 			GCBatch:             16,
@@ -161,7 +163,7 @@ func TestServeGracefulDrainPreservesInFlightRequest(t *testing.T) {
 	respCh := make(chan *http.Response, 1)
 	reqErrCh := make(chan error, 1)
 	go func() {
-		req, _ := http.NewRequest(http.MethodPost, "http://"+addr+"/v1/sandboxes", bytes.NewReader(payload))
+		req, _ := http.NewRequest(http.MethodPost, "http://"+addr+"/v1/claim", bytes.NewReader(payload))
 		req.Header.Set("Authorization", "Bearer "+harness.TenantToken)
 		req.Header.Set("Content-Type", "application/json")
 		resp, err := http.DefaultClient.Do(req)

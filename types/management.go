@@ -14,9 +14,11 @@ type DrainResult struct {
 	Draining bool `json:"draining"`
 }
 
-// ImageImport selects a local OCI manifest and bounded materialization profile.
+// ImageImport selects either a local OCI layout and digest or a named archive.
 // Zero MaxBytes/MaxFiles selects importer defaults.
 type ImageImport struct {
+	Reference       string `json:"reference,omitempty"`
+	Archive         string `json:"archive,omitempty"`
 	Layout          string `json:"layout"`
 	Digest          string `json:"digest"`
 	Materialization string `json:"materialization"`

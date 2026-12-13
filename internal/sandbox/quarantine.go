@@ -346,7 +346,6 @@ func (s *Service) purgeQuarantinedVM(ctx context.Context, vmID string, force boo
 	}
 
 	var terminateSandbox *dbgen.Sandbox
-	var sleepSnap *dbgen.Snapshot
 	if row.SandboxID != "" {
 		sbRow, sbErr := q.GetSandbox(ctx, row.SandboxID)
 		if sbErr != nil && !errors.Is(sbErr, sql.ErrNoRows) {
@@ -358,7 +357,6 @@ func (s *Service) purgeQuarantinedVM(ctx context.Context, vmID string, force boo
 			}
 			if sbRow.State == types.StateQuarantined && (sbRow.VmID == vmID || sbRow.VmID == "") {
 				terminateSandbox = &sbRow
-				sleepSnap = s.loadUnpublishedSleepSnapshot(ctx, q, sbRow.SnapshotID)
 			}
 		}
 	}
@@ -370,7 +368,6 @@ func (s *Service) purgeQuarantinedVM(ctx context.Context, vmID string, force boo
 		Force:            force,
 		VMs:              []VMRecord{vm},
 		TerminateSandbox: terminateSandbox,
-		SleepSnap:        sleepSnap,
 	})
 }
 
@@ -411,7 +408,6 @@ func (s *Service) purgeQuarantinedSandbox(ctx context.Context, sandboxID string,
 		unlockVM := s.vmLocks.Lock(vm.ID)
 		defer unlockVM()
 	}
-	sleepSnap := s.loadUnpublishedSleepSnapshot(ctx, q, row.SnapshotID)
 
 	return s.executeQuarantinePurge(ctx, quarantinePurgeParams{
 		Kind:             types.QuarantineKindSandbox,
@@ -419,7 +415,6 @@ func (s *Service) purgeQuarantinedSandbox(ctx context.Context, sandboxID string,
 		Force:            force,
 		VMs:              vms,
 		TerminateSandbox: &row,
-		SleepSnap:        sleepSnap,
 	})
 }
 
@@ -429,7 +424,6 @@ type quarantinePurgeParams struct {
 	Force            bool
 	VMs              []VMRecord
 	TerminateSandbox *dbgen.Sandbox
-	SleepSnap        *dbgen.Snapshot
 }
 
 // executeQuarantinePurge performs quarantine teardown while the caller holds
@@ -461,14 +455,13 @@ func (s *Service) executeQuarantinePurge(ctx context.Context, params quarantineP
 	if err := s.tombstoneAndRemoveQuarantinedVMs(ctx, params.VMs); err != nil {
 		return types.QuarantinePurgeResult{}, err
 	}
-	if err := s.commitQuarantinePurge(ctx, params); err != nil {
+	retired, err := s.commitQuarantinePurge(ctx, params)
+	if err != nil {
 		return types.QuarantinePurgeResult{}, err
 	}
 
-	if params.SleepSnap != nil {
-		if _, err := s.cleanupSnapshot(context.WithoutCancel(ctx), *params.SleepSnap); err != nil {
-			slog.Warn("silo deferred purged sleep snapshot cleanup", "snapshot", params.SleepSnap.ID, errs.LogAttr(err))
-		}
+	if retired != "" {
+		s.cleanupRetired(ctx, retired)
 	}
 
 	return buildQuarantinePurgeResult(params), nil
@@ -500,29 +493,36 @@ func (s *Service) tombstoneAndRemoveQuarantinedVMs(ctx context.Context, vms []VM
 	return nil
 }
 
-func (s *Service) commitQuarantinePurge(ctx context.Context, params quarantinePurgeParams) error {
-	return store.WithWriteTx(ctx, s.database, func(tx *sql.Tx) error {
+func (s *Service) commitQuarantinePurge(ctx context.Context, params quarantinePurgeParams) (string, error) {
+	var retired string
+	err := store.WithWriteTx(ctx, s.database, func(tx *sql.Tx) error {
 		txQ := dbgen.New(tx)
 		for _, vm := range params.VMs {
 			if err := store.RequireOne(txQ.DeleteVM(ctx, vm.ID)); err != nil {
 				return err
 			}
 		}
-		if params.TerminateSandbox != nil {
-			if err := store.RequireOne(txQ.MarkSandboxTerminated(ctx, dbgen.MarkSandboxTerminatedParams{
-				LastError: "purged by administrator",
-				ID:        params.TerminateSandbox.ID,
-			})); err != nil {
-				return err
-			}
+		if params.TerminateSandbox == nil {
+			return nil
 		}
-		if params.SleepSnap != nil {
-			if _, err := txQ.MarkSnapshotDeleting(ctx, params.SleepSnap.ID); err != nil {
-				return err
-			}
+		sb, err := loadQuarantinedSandbox(ctx, txQ, params.TerminateSandbox.ID, "sandbox.quarantine.purge", "sandbox.quarantine.purge.sandbox_not_quarantined")
+		if err != nil {
+			return err
 		}
-		return nil
+		if err := store.RequireOne(txQ.MarkSandboxTerminated(ctx, dbgen.MarkSandboxTerminatedParams{
+			LastError: "purged by administrator",
+			ID:        sb.ID,
+		})); err != nil {
+			return err
+		}
+		id := sb.SuspendedSnapshotID.String
+		marked, err := s.retireSnapshotIfUnusedInTx(ctx, tx, id, true)
+		if marked {
+			retired = id
+		}
+		return err
 	})
+	return retired, err
 }
 
 func buildQuarantinePurgeResult(params quarantinePurgeParams) types.QuarantinePurgeResult {
@@ -583,17 +583,6 @@ func (s *Service) collectVMsForSandboxPurge(ctx context.Context, q *dbgen.Querie
 	return out, nil
 }
 
-func (s *Service) loadUnpublishedSleepSnapshot(ctx context.Context, q *dbgen.Queries, snapshotID string) *dbgen.Snapshot {
-	if snapshotID == "" {
-		return nil
-	}
-	loaded, err := q.GetSnapshot(ctx, snapshotID)
-	if err != nil || loaded.Published != 0 {
-		return nil
-	}
-	return &loaded
-}
-
 func (s *Service) purgeVMHost(ctx context.Context, vm VMRecord, force bool) error {
 	resource := vm.Resource(s.dataDir)
 	if qb, ok := s.backend.(hosttypes.QuarantineBackend); ok {
@@ -641,7 +630,7 @@ func quarantineSandboxItem(row dbgen.Sandbox) types.QuarantineItem {
 		State:      row.State,
 		TenantID:   row.TenantID,
 		VMID:       row.VmID,
-		SnapshotID: row.SnapshotID,
+		SnapshotID: row.SuspendedSnapshotID.String,
 		Reason:     row.QuarantineReason,
 		CreatedAt:  createdAt,
 	}

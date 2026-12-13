@@ -19,8 +19,7 @@ import (
 	"testing"
 	"time"
 
-	"golang.org/x/sys/unix"
-
+	"github.com/woxQAQ/silo/sdk"
 	"github.com/woxQAQ/silo/test/harness"
 	"github.com/woxQAQ/silo/types"
 )
@@ -51,7 +50,7 @@ func TestSiloConfigRejectsMalformedInputs(t *testing.T) {
 			harness.WriteJSONFile(t, invalidCfg, tc.payload, 0o600)
 			harness.MustFail(t, ctx, harness.CommandSpec{
 				Binary: bins.Silo,
-				Args:   []string{"--config", invalidCfg},
+				Args:   []string{"serve", "--config", invalidCfg},
 			}, tc.want)
 		})
 	}
@@ -61,10 +60,10 @@ func TestSiloConfigRejectsMalformedInputs(t *testing.T) {
 		args []string
 		want string
 	}{
-		{"unknown-flag", []string{"--unknown-flag", "unused"}, "unknown flag"},
-		{"partial-tls", []string{"--tls-cert", "unused"}, "provided together"},
-		{"invalid-log-level", []string{"--log-level", "invalid"}, "unsupported log level"},
-		{"invalid-log-format", []string{"--log-format", "invalid"}, "unsupported log format"},
+		{"unknown-flag", []string{"serve", "--unknown-flag", "unused"}, "unknown flag"},
+		{"partial-tls", []string{"serve", "--tls-cert", "unused"}, "provided together"},
+		{"invalid-log-level", []string{"serve", "--log-level", "invalid"}, "unsupported log level"},
+		{"invalid-log-format", []string{"serve", "--log-format", "invalid"}, "unsupported log format"},
 	}
 	for _, tc := range flagCases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -93,6 +92,7 @@ func TestSiloDaemonCLIProtocolsBackupAndRestore(t *testing.T) {
 	siloCfg := filepath.Join(work, "silo.json")
 	harness.WriteJSONFile(t, siloCfg, map[string]any{
 		"state-dir":       stateDir,
+		"data-dir":        stateDir,
 		"socket":          filepath.Join(work, "unused.sock"),
 		"listen":          "127.0.0.1:1",
 		"root-token-file": tokenFile,
@@ -103,20 +103,22 @@ func TestSiloDaemonCLIProtocolsBackupAndRestore(t *testing.T) {
 		"log-level":       "warn",
 	}, 0o600)
 
-	clientCfg := filepath.Join(work, "siloctl.json")
-	harness.WriteJSONFile(t, clientCfg, map[string]any{
-		"endpoint":   "http://127.0.0.1:1",
-		"token-file": tokenFile,
-	}, 0o600)
-
-	adminCfg := filepath.Join(work, "siloctl-admin.json")
-	harness.WriteJSONFile(t, adminCfg, map[string]any{
+	ctlCfg := filepath.Join(work, "siloctl.json")
+	harness.WriteJSONFile(t, ctlCfg, map[string]any{
 		"socket": filepath.Join(work, "unused.sock"),
 	}, 0o600)
 
 	startDaemon := func(name string, init bool, targetState, targetSock string, targetPort int) *harness.Process {
 		t.Helper()
-		args := []string{"--config", siloCfg, "--state-dir", targetState, "--data-dir", targetState}
+		args := []string{
+			"serve",
+			"--config",
+			siloCfg,
+			"--state-dir",
+			targetState,
+			"--data-dir",
+			targetState,
+		}
 		if init {
 			args = append(args, "--listen", fmt.Sprintf("127.0.0.1:%d", targetPort), "--socket", targetSock, "--init")
 		}
@@ -138,39 +140,30 @@ func TestSiloDaemonCLIProtocolsBackupAndRestore(t *testing.T) {
 		return proc
 	}
 
-	siloArgs := []string{"--config", clientCfg, "--endpoint", endpoint}
-	adminArgs := []string{"admin", "--config", adminCfg, "--socket", mgmtSock}
+	rootClient := sdk.New(endpoint, token)
+	ctlArgs := []string{"--config", ctlCfg, "--socket", mgmtSock}
 
 	daemon := startDaemon("silo-1", true, stateDir, mgmtSock, port)
 	var tenantToken string
 
 	t.Run("protocols-status-and-strict-json-errors", func(t *testing.T) {
-		business := harness.MustRunJSON[map[string]any](t, ctx, harness.CommandSpec{
+		business, err := rootClient.Status(ctx)
+		if err != nil {
+			t.Fatalf("business status: %v", err)
+		}
+		local := harness.MustRunJSON[types.NodeStatus](t, ctx, harness.CommandSpec{
 			Binary: bins.Siloctl,
-			Args:   append(append([]string{}, siloArgs...), "status"),
+			Args:   append(append([]string{}, ctlArgs...), "status"),
 			Env: map[string]string{
-				"SILOCTL_ENDPOINT": "http://127.0.0.1:2",
+				"SILOCTL_SOCKET": filepath.Join(work, "wrong.sock"),
 			},
 		})
-		local := harness.MustRunJSON[map[string]any](t, ctx, harness.CommandSpec{
-			Binary: bins.Siloctl,
-			Args:   append(append([]string{}, adminArgs...), "status"),
-			Env: map[string]string{
-				"SILOCTL_ADMIN_SOCKET": filepath.Join(work, "wrong.sock"),
-			},
-		})
-		if !reflect.DeepEqual(business, local) || len(local) != 1 {
-			t.Fatalf("status mismatch: business=%v local=%v", business, local)
+		if !reflect.DeepEqual(business, local) {
+			t.Fatalf("status mismatch: business=%+v local=%+v", business, local)
 		}
-		if _, ok := local["draining"]; !ok {
-			t.Fatalf("status missing draining key: %v", local)
-		}
-		list := harness.MustRunJSON[[]types.Sandbox](t, ctx, harness.CommandSpec{
-			Binary: bins.Siloctl,
-			Args:   append(append([]string{}, siloArgs...), "list"),
-		})
-		if len(list) != 0 {
-			t.Fatalf("initial list = %+v, want empty", list)
+		list, err := rootClient.List(ctx)
+		if err != nil || len(list) != 0 {
+			t.Fatalf("initial list = (%+v, %v), want empty", list, err)
 		}
 
 		// Both TCP and UDS management return the exact same 400 error on trailing JSON tokens.
@@ -182,64 +175,24 @@ func TestSiloDaemonCLIProtocolsBackupAndRestore(t *testing.T) {
 		assertTrailingJSONRejected(t, "http://unix/v1/manage", "", unixHTTPClient(mgmtSock), wantErr)
 	})
 
-	t.Run("tenant-provisioning-and-request-file-guards", func(t *testing.T) {
-		tenantFile := filepath.Join(work, "tenant.json")
-		harness.WriteJSONFile(t, tenantFile, map[string]any{
-			"id":              "smoke",
-			"max_sandboxes":   2,
-			"max_storage_mib": 256,
-		}, 0o600)
-		created := harness.MustRunJSON[types.Tenant](t, ctx, harness.CommandSpec{
-			Binary: bins.Siloctl,
-			Args:   append(append([]string{}, siloArgs...), "--request-file", tenantFile, "tenant"),
+	t.Run("tenant-provisioning", func(t *testing.T) {
+		created, err := rootClient.PutTenant(ctx, types.Tenant{
+			ID:            "smoke",
+			MaxSandboxes:  2,
+			MaxStorageMiB: 256,
 		})
-		if created.ID != "smoke" || created.Token == "" {
-			t.Fatalf("unexpected tenant delivery: %+v", created)
+		if err != nil || created.ID != "smoke" || created.Token == "" {
+			t.Fatalf("unexpected tenant delivery: (%+v, %v)", created, err)
 		}
 		tenantToken = created.Token
 		assertEmptySandboxList(t, endpoint, tenantToken)
-
-		malformed := filepath.Join(work, "malformed.json")
-		for _, payload := range []string{`{"unknown":true}`, `{} {}`, strings.Repeat("x", (1<<20)+1)} {
-			if err := os.WriteFile(malformed, []byte(payload), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			harness.MustFail(t, ctx, harness.CommandSpec{
-				Binary: bins.Siloctl,
-				Args:   append(append([]string{}, siloArgs...), "--request-file", malformed, "tenant"),
-			}, "")
-		}
-		harness.MustFail(t, ctx, harness.CommandSpec{
-			Binary: bins.Siloctl,
-			Args:   append(append([]string{}, siloArgs...), "tenant"),
-			Stdin:  `{"id":"ignored"}`,
-		}, "--request-file")
-		harness.MustFail(t, ctx, harness.CommandSpec{
-			Binary: bins.Siloctl,
-			Args:   append(append([]string{}, siloArgs...), "--request-file", "-", "tenant"),
-		}, "--request-file")
-		harness.MustFail(t, ctx, harness.CommandSpec{
-			Binary: bins.Siloctl,
-			Args:   append(append([]string{}, siloArgs...), "--request-file", work, "tenant"),
-		}, "")
-		fifo := filepath.Join(work, "intent.fifo")
-		if err := unix.Mkfifo(fifo, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		harness.MustFail(t, ctx, harness.CommandSpec{
-			Binary: bins.Siloctl,
-			Args:   append(append([]string{}, siloArgs...), "--request-file", fifo, "tenant"),
-		}, "regular file")
-		harness.MustFail(t, ctx, harness.CommandSpec{
-			Binary: bins.Siloctl,
-			Args:   append(append([]string{}, siloArgs...), "--request-file", tenantFile, "list"),
-		}, "")
 	})
 
 	t.Run("writer-exclusion", func(t *testing.T) {
 		harness.MustFail(t, ctx, harness.CommandSpec{
 			Binary: bins.Silo,
 			Args: []string{
+				"serve",
 				"--config",
 				siloCfg,
 				"--listen",
@@ -251,58 +204,40 @@ func TestSiloDaemonCLIProtocolsBackupAndRestore(t *testing.T) {
 		blockedBackup := filepath.Join(work, "blocked-backup")
 		harness.MustFail(t, ctx, harness.CommandSpec{
 			Binary: bins.Silo,
-			Args: []string{
-				"--state-dir",
-				stateDir,
-				"--mode",
-				"backup",
-				"--backup",
-				blockedBackup,
-			},
+			Args:   []string{"backup", "--state-dir", stateDir, blockedBackup},
 		}, "another writer")
 		if _, err := os.Stat(blockedBackup); !os.IsNotExist(err) {
 			t.Fatalf("blocked backup unexpectedly created %s", blockedBackup)
 		}
 	})
 
-	t.Run("management-gc", func(t *testing.T) {
+	t.Run("management-gc-and-quarantine", func(t *testing.T) {
 		dryRun := harness.MustRunJSON[struct {
 			GC types.GCReport `json:"gc"`
 		}](t, ctx, harness.CommandSpec{
 			Binary: bins.Siloctl,
-			Args:   append(append([]string{}, adminArgs...), "gc", "--dry-run"),
+			Args:   append(append([]string{}, ctlArgs...), "gc", "--dry-run"),
 		})
 		if !dryRun.GC.DryRun {
 			t.Fatalf("gc --dry-run returned DryRun=false: %+v", dryRun.GC)
 		}
-		reqFile := filepath.Join(work, "gc.json")
-		harness.WriteJSONFile(t, reqFile, map[string]any{
-			"action": "gc",
-			"gc": map[string]any{
-				"dry_run": true,
-			},
-		}, 0o600)
-		fromFile := harness.MustRunJSON[struct {
-			GC types.GCReport `json:"gc"`
-		}](t, ctx, harness.CommandSpec{
-			Binary: bins.Siloctl,
-			Args:   append(append([]string{}, adminArgs...), "request", "--request-file", reqFile),
-		})
-		if !fromFile.GC.DryRun {
-			t.Fatalf("admin request gc dry_run returned DryRun=false: %+v", fromFile.GC)
-		}
-		harness.MustFail(t, ctx, harness.CommandSpec{
-			Binary: bins.Siloctl,
-			Args:   append(append([]string{}, adminArgs...), "request"),
-		}, "")
 		collected := harness.MustRunJSON[struct {
 			GC types.GCReport `json:"gc"`
 		}](t, ctx, harness.CommandSpec{
 			Binary: bins.Siloctl,
-			Args:   append(append([]string{}, adminArgs...), "gc"),
+			Args:   append(append([]string{}, ctlArgs...), "gc"),
 		})
 		if collected.GC.DryRun {
 			t.Fatalf("synchronous gc returned DryRun=true: %+v", collected.GC)
+		}
+		quarantine := harness.MustRunJSON[struct {
+			Quarantine types.QuarantineReport `json:"quarantine"`
+		}](t, ctx, harness.CommandSpec{
+			Binary: bins.Siloctl,
+			Args:   append(append([]string{}, ctlArgs...), "quarantine", "list"),
+		})
+		if quarantine.Quarantine.Op != types.QuarantineOpList {
+			t.Fatalf("quarantine list returned %+v", quarantine.Quarantine)
 		}
 	})
 
@@ -310,25 +245,20 @@ func TestSiloDaemonCLIProtocolsBackupAndRestore(t *testing.T) {
 		daemon.Terminate(t)
 		daemon = startDaemon("silo-2", false, stateDir, mgmtSock, port)
 
-		status := harness.MustRunJSON[map[string]any](t, ctx, harness.CommandSpec{
+		status, err := rootClient.Status(ctx)
+		if err != nil {
+			t.Fatalf("restart business status: %v", err)
+		}
+		localStatus := harness.MustRunJSON[types.NodeStatus](t, ctx, harness.CommandSpec{
 			Binary: bins.Siloctl,
-			Args:   []string{"--config", clientCfg, "status"},
+			Args:   []string{"status"},
 			Env: map[string]string{
-				"SILOCTL_ENDPOINT": endpoint,
+				"SILOCTL_CONFIG": ctlCfg,
+				"SILOCTL_SOCKET": mgmtSock,
 			},
 		})
-		adminStatus := harness.MustRunJSON[map[string]any](t, ctx, harness.CommandSpec{
-			Binary: bins.Siloctl,
-			Args:   []string{"admin", "status"},
-			Env: map[string]string{
-				"SILOCTL_CONFIG":       clientCfg,
-				"SILOCTL_TOKEN_FILE":   filepath.Join(work, "missing.token"),
-				"SILOCTL_ADMIN_CONFIG": adminCfg,
-				"SILOCTL_ADMIN_SOCKET": mgmtSock,
-			},
-		})
-		if !reflect.DeepEqual(status, adminStatus) {
-			t.Fatalf("restart status mismatch: %v vs %v", status, adminStatus)
+		if !reflect.DeepEqual(status, localStatus) {
+			t.Fatalf("restart status mismatch: %+v vs %+v", status, localStatus)
 		}
 		assertEmptySandboxList(t, endpoint, tenantToken)
 
@@ -358,7 +288,7 @@ func TestSiloDaemonCLIProtocolsBackupAndRestore(t *testing.T) {
 	t.Run("doctor-preflight-report", func(t *testing.T) {
 		res := harness.RunCommand(ctx, harness.CommandSpec{
 			Binary: bins.Silo,
-			Args:   []string{"--config", siloCfg, "--mode", "doctor"},
+			Args:   []string{"doctor", "--config", siloCfg},
 		})
 		var report struct {
 			Checks []struct {
@@ -404,14 +334,7 @@ func TestSiloDaemonCLIProtocolsBackupAndRestore(t *testing.T) {
 			Files     map[string]string `json:"files"`
 		}](t, ctx, harness.CommandSpec{
 			Binary: bins.Silo,
-			Args: []string{
-				"--state-dir",
-				stateDir,
-				"--mode",
-				"backup",
-				"--backup",
-				backupDir,
-			},
+			Args:   []string{"backup", "--state-dir", stateDir, backupDir},
 		})
 		if point.Format != 5 || len(point.Files) != 1 || point.Files["silo.db"] == "" {
 			t.Fatalf("unexpected backup manifest: %+v", point)
@@ -432,25 +355,19 @@ func TestSiloDaemonCLIProtocolsBackupAndRestore(t *testing.T) {
 		restoredState := filepath.Join(work, "restored-state")
 		harness.MustRunJSON[map[string]any](t, ctx, harness.CommandSpec{
 			Binary: bins.Silo,
-			Args: []string{
-				"--state-dir",
-				restoredState,
-				"--mode",
-				"restore-backup",
-				"--backup",
-				backupDir,
-			},
+			Args:   []string{"restore-backup", "--state-dir", restoredState, backupDir},
 		})
 
 		doctorRes := harness.RunCommand(ctx, harness.CommandSpec{
 			Binary: bins.Silo,
 			Args: []string{
+				"doctor",
 				"--config",
 				siloCfg,
 				"--state-dir",
 				restoredState,
-				"--mode",
-				"doctor",
+				"--data-dir",
+				restoredState,
 			},
 		})
 		var doctorReport struct {

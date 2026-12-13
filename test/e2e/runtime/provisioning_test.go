@@ -14,30 +14,30 @@ import (
 )
 
 func runProvisioningTiers(t *testing.T, ctx context.Context, dep *rtharness.Deployment) {
-	// Setup: isolated tenant with golden template built via warmup + prepare_template.
+	// Build a tenant template via warmup and prepare_template.
 	tenant := dep.NewTenant(t, ctx, "provisioning", 3, 4096)
 	cp := tenant.Build(t, ctx, "tier-build", "printf prepared > /workspace/template-warmup; sync")
 	templateID := cp.ID
 
 	// Exercise & Verify 1: Template clone claim preserves template warmup data and activation env.
-	golden := tenant.Claim(t, ctx, "tier-golden", types.ClaimSandboxRequest{
+	clone := tenant.Claim(t, ctx, "tier-clone", types.ClaimSandboxRequest{
 		TemplateID: templateID,
 		TTLSeconds: 600,
 		Policy: types.Policy{
 			Mode: types.PolicyModeNone,
 		},
 		Env: map[string]string{
-			"PROVISIONING_TIER": "golden",
+			"PROVISIONING_TIER": "clone",
 		},
 	})
-	if golden.Sandbox.ProvisionSource != types.ProvisionClone {
-		t.Fatalf("expected template clone claim, got %q", golden.Sandbox.ProvisionSource)
+	if clone.Sandbox.ProvisionSource != types.ProvisionClone {
+		t.Fatalf("expected template clone claim, got %q", clone.Sandbox.ProvisionSource)
 	}
-	if got := golden.MustExec(t, ctx, `cat /workspace/template-warmup; printf ':%s' "$PROVISIONING_TIER"`); got != "prepared:golden" {
-		t.Fatalf("golden clone lost warmup or env: %q", got)
+	if got := clone.MustExec(t, ctx, `cat /workspace/template-warmup; printf ':%s' "$PROVISIONING_TIER"`); got != "prepared:clone" {
+		t.Fatalf("template clone lost warmup or env: %q", got)
 	}
-	goldenID := golden.MustMachineID(t)
-	golden.Release(t, ctx, "tier-release-golden")
+	cloneID := clone.MustMachineID(t)
+	clone.Release(t, ctx, "tier-release-clone")
 
 	// Exercise & Verify 2: Restart Silo with --warm-target=<vcpus>x<mem>x<disk>/<snapshot>=1,
 	// wait for a ready network-blocked warm VM, and verify warm claim reuses the exact live VMM.
@@ -72,14 +72,14 @@ func runProvisioningTiers(t *testing.T, ctx context.Context, dep *rtharness.Depl
 	if got := warm.MustExec(t, ctx, `cat /workspace/template-warmup; printf ':%s' "$PROVISIONING_TIER"`); got != "prepared:warm" {
 		t.Fatalf("warm claim lost warmup or activation env: %q", got)
 	}
-	if warmIdentity := warm.MustMachineID(t); warmIdentity == goldenID {
-		t.Fatal("golden and warm claims did not receive independent guest identities")
+	if warmIdentity := warm.MustMachineID(t); warmIdentity == cloneID {
+		t.Fatal("clone and warm claims did not receive independent guest identities")
 	}
 
 	dep.Inventory.RecordProof(t, dep.Artifacts, "warm", after)
 	proof, err := json.MarshalIndent(map[string]any{
 		"template_id":     templateID,
-		"template_source": golden.Sandbox.ProvisionSource,
+		"template_source": clone.Sandbox.ProvisionSource,
 		"warm_source":     warm.Sandbox.ProvisionSource,
 		"warm_vm_id":      warmID,
 		"warm_pid":        after.PID,
@@ -90,5 +90,5 @@ func runProvisioningTiers(t *testing.T, ctx context.Context, dep *rtharness.Depl
 		t.Fatal(err)
 	}
 	dep.WriteArtifact(t, "provisioning-tiers.json", proof)
-	t.Logf("real golden build, golden clone, and warm pool target=1 claim passed; warm PID %d reused", after.PID)
+	t.Logf("real template build, clone, and warm pool target=1 claim passed; warm PID %d reused", after.PID)
 }

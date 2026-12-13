@@ -88,6 +88,27 @@ func runMicroVMLifecycle(t *testing.T, ctx context.Context, dep *rtharness.Deplo
 	}
 	dep.Inventory.AssertExited(t, ctx, oldVMID)
 
+	// Both resources share the suspension. Removing them must leave the
+	// original sandbox's RAM and writable disk available for auto-resume.
+	first, err := tenant.Client.Checkpoint(ctx, source.ID(), prefix+"-paused-first", types.CreateCheckpointRequest{
+		TTLSeconds: 300,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := tenant.Client.Checkpoint(ctx, source.ID(), prefix+"-paused-second", types.CreateCheckpointRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.ID == second.ID || first.ExpiresAt == nil || second.ExpiresAt != nil {
+		t.Fatalf("paused checkpoints lack independent identity or TTL: %+v %+v", first, second)
+	}
+	for _, id := range []string{first.ID, second.ID} {
+		if err := tenant.Client.DeleteCheckpoint(ctx, id, prefix+"-delete-"+id); err != nil {
+			t.Fatal(err)
+		}
+	}
+
 	// Exercise & Verify 4: 8-way concurrent Connect triggers single auto-resume
 	// with preserved guest identity and live shell session state.
 	var wg sync.WaitGroup
@@ -123,8 +144,7 @@ func runMicroVMLifecycle(t *testing.T, ctx context.Context, dep *rtharness.Deplo
 	// checkpoint and release the mutated one; the derivative restores prior state.
 	source.MustExec(t, ctx, "printf mutated > /tmp/rollback-marker")
 	mutatedVMID := source.VMID()
-	derived := tenant.Claim(t, ctx, prefix+"-restore-claim", types.ClaimSandboxRequest{
-		CheckpointID: cp.ID,
+	derived := tenant.ClaimCheckpoint(t, ctx, prefix+"-restore-claim", cp.ID, types.ClaimCheckpointRequest{
 		Policy: types.Policy{
 			Mode: types.PolicyModeNone,
 		},

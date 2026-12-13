@@ -25,7 +25,6 @@ let
     socket = cfg.socket;
     listen = cfg.listen;
     root-token-file = cfg.rootTokenFile;
-    mode = "serve";
     log-level = cfg.logLevel;
     log-format = cfg.logFormat;
     cloud-hypervisor = cfg.cloudHypervisor;
@@ -231,7 +230,7 @@ in
       path = [ cfg.runtimeTools ];
       serviceConfig = {
         Type = "simple";
-        ExecStart = "${cfg.package}/bin/silo --config=/etc/silo/config.yaml";
+        ExecStart = "${cfg.package}/bin/silo serve --config=/etc/silo/config.yaml";
         StateDirectory = "silo";
         StateDirectoryMode = "0700";
         RuntimeDirectory = "silo";

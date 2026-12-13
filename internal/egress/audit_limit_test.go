@@ -145,7 +145,9 @@ func TestDenyAuditRateLimitIsolatesSandboxesAndPreservesInject(t *testing.T) {
 
 func TestAuditClipsFieldsAfterSecretScrubbingAndRejectsInvalidRates(t *testing.T) {
 	for _, bad := range []float64{-1, math.NaN(), math.Inf(1), math.Inf(-1)} {
-		if _, err := New(Options{DenyAuditRate: bad}); err == nil {
+		if _, err := New(Options{
+			DenyAuditRate: bad,
+		}); err == nil {
 			t.Fatalf("accepted invalid DenyAuditRate %v", bad)
 		}
 	}

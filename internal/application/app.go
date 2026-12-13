@@ -18,6 +18,7 @@ import (
 	"github.com/woxQAQ/silo/internal/host/guest"
 	hosttypes "github.com/woxQAQ/silo/internal/host/types"
 	"github.com/woxQAQ/silo/internal/image"
+	"github.com/woxQAQ/silo/internal/registry"
 	"github.com/woxQAQ/silo/internal/sandbox"
 	"github.com/woxQAQ/silo/internal/store"
 	"github.com/woxQAQ/silo/internal/syncutil"
@@ -50,7 +51,7 @@ type Options struct {
 	Context context.Context
 	// StateDir is the private directory holding silo.db, writer.lock, credentials, and audit logs.
 	StateDir string
-	// DataDir is the private directory holding images, VMs, snapshots, and goldens.
+	// DataDir is the private directory holding images, VMs, and snapshots.
 	DataDir string
 	// Initialize creates a new store in a missing or empty StateDir.
 	// When false, Open requires an existing store.
@@ -194,6 +195,7 @@ func newBaseApp(opts Options, state *store.State) *App {
 	admissionGate := syncutil.NewAdmissionGate(lifetime)
 	handle := state.Handle()
 	db := state.Database()
+	reg := registry.NewClient(registry.Options{})
 	return &App{
 		Authentication: auth.NewAuthenticator(opts.AdminToken, tenant.NewRepository(db), sandbox.NewCapabilityLookup(db)),
 		Tenants: tenant.NewService(db, tenant.Dependencies{
@@ -205,6 +207,9 @@ func newBaseApp(opts Options, state *store.State) *App {
 			HostDiskUsage: func(ctx context.Context, db store.DBTX) (int64, error) {
 				usage, err := sandbox.HostUsage(ctx, db)
 				return usage.Bytes, err
+			},
+			OpenRegistry: func(name string) (image.RemoteRepository, error) {
+				return reg.Open(name)
 			},
 		}, image.Options{
 			SafetyBytes: opts.SafetyBytes,
@@ -267,6 +272,7 @@ func initAuditAndEgress(app *App) error {
 func newSandboxService(app *App, locks appLocks) *sandbox.Service {
 	opts := app.Options
 	return sandbox.NewService(app.State.Handle(), sandbox.Dependencies{
+		Images:         app.Images,
 		Backend:        opts.Backend,
 		Guest:          opts.Guest,
 		Egress:         opts.Egress,

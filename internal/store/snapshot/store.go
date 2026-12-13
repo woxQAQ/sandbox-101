@@ -1,6 +1,7 @@
 package snapshot
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -13,35 +14,27 @@ import (
 	"github.com/woxQAQ/silo/internal/host/storage"
 )
 
-// Store manages immutable on-disk snapshot/golden directories under dataDir,
-// manifest.json integrity verification and caching, and in-process reader pins.
+// Store manages immutable on-disk snapshots, manifest integrity and reader pins.
 type Store struct {
-	dataDir string
-
-	cacheMu sync.RWMutex
-	cache   map[string]Manifest
+	root   string
+	vmRoot string
 
 	pinMu  sync.Mutex
 	counts map[string]int
 }
 
-// New creates a snapshot Store rooted at dataDir (<dataDir>/snapshots and <dataDir>/goldens).
+// New creates a snapshot Store rooted at dataDir.
 func New(dataDir string) *Store {
 	return &Store{
-		dataDir: dataDir,
-		cache:   make(map[string]Manifest),
-		counts:  make(map[string]int),
+		root:   filepath.Join(dataDir, "snapshots"),
+		vmRoot: filepath.Join(dataDir, "vms"),
+		counts: make(map[string]int),
 	}
-}
-
-// ParentDir returns <dataDir>/goldens for gold-* IDs and <dataDir>/snapshots otherwise.
-func (s *Store) ParentDir(id string) string {
-	return ParentDir(s.dataDir, id)
 }
 
 // Dir returns the canonical on-disk directory for snapshot id.
 func (s *Store) Dir(id string) string {
-	return Dir(s.dataDir, id)
+	return filepath.Join(s.root, id)
 }
 
 // Pin increments the in-memory reader pin count for id and returns an idempotent
@@ -70,16 +63,15 @@ func (s *Store) Pinned(id string) bool {
 	return s.counts[id] > 0
 }
 
-// SealAndPublish writes manifest.json into pubDir, seals and fsyncs the directory,
-// atomically publishes it to <dataDir>/{snapshots,goldens}/<id>, caches the
-// immutable manifest, and returns (manifestSHA256, actualBytes, error).
-func (s *Store) SealAndPublish(
+// SealAndCommit seals a capture and atomically installs it in snapshots/.
+// It returns the manifest SHA-256 and actual bytes on disk.
+func (s *Store) SealAndCommit(
 	boundary *storage.CaptureBoundary,
 	pubDir string,
 	manifest Manifest,
 ) (string, int64, error) {
-	if err := verifyManifestKind(manifest.ID, manifest.Kind); err != nil {
-		return "", 0, err
+	if !storage.ValidResourceID(manifest.ID, "snap-") {
+		return "", 0, fmt.Errorf("invalid snapshot id %q", manifest.ID)
 	}
 	manifestBytes, err := json.Marshal(manifest)
 	if err != nil {
@@ -88,8 +80,7 @@ func (s *Store) SealAndPublish(
 	if err := boundary.SealPublication(pubDir, manifestBytes); err != nil {
 		return "", 0, fmt.Errorf("seal snapshot %s: %w", manifest.ID, err)
 	}
-	parentDir := s.ParentDir(manifest.ID)
-	if err := os.MkdirAll(parentDir, 0o700); err != nil {
+	if err := os.MkdirAll(s.root, 0o700); err != nil {
 		return "", 0, fmt.Errorf("ensure snapshot parent dir: %w", err)
 	}
 	finalDir := s.Dir(manifest.ID)
@@ -97,38 +88,17 @@ func (s *Store) SealAndPublish(
 		return "", 0, fmt.Errorf("publish snapshot %s: %w", manifest.ID, err)
 	}
 	actualBytes := fsutil.DirRegularBytes(finalDir)
-	digest := HashManifest(manifestBytes)
-
-	s.cacheMu.Lock()
-	s.cache[manifest.ID] = manifest
-	s.cacheMu.Unlock()
-	return digest, actualBytes, nil
+	return HashManifest(manifestBytes), actualBytes, nil
 }
 
-// LoadManifest reads and verifies <dir>/manifest.json against expectedSHA256.
-// Immutable verified manifests are cached in memory for hot-path reuse.
-func (s *Store) LoadManifest(id, expectedSHA256 string) (Manifest, error) {
+// ReadManifestFromDisk verifies the current on-disk identity and digest on every read.
+func (s *Store) ReadManifestFromDisk(id, expectedSHA256 string) (Manifest, error) {
+	if !storage.ValidResourceID(id, "snap-") {
+		return Manifest{}, fmt.Errorf("invalid snapshot id %q", id)
+	}
 	if expectedSHA256 == "" {
 		return Manifest{}, fmt.Errorf("snapshot %s manifest digest absent", id)
 	}
-	s.cacheMu.RLock()
-	cached, ok := s.cache[id]
-	s.cacheMu.RUnlock()
-	if ok {
-		return cached, nil
-	}
-
-	manifest, err := s.readManifestFromDisk(id, expectedSHA256)
-	if err != nil {
-		return Manifest{}, err
-	}
-	s.cacheMu.Lock()
-	s.cache[id] = manifest
-	s.cacheMu.Unlock()
-	return manifest, nil
-}
-
-func (s *Store) readManifestFromDisk(id, expectedSHA256 string) (Manifest, error) {
 	path := filepath.Join(s.Dir(id), "manifest.json")
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -137,49 +107,43 @@ func (s *Store) readManifestFromDisk(id, expectedSHA256 string) (Manifest, error
 	if actual := HashManifest(data); actual != expectedSHA256 {
 		return Manifest{}, fmt.Errorf("snapshot %s manifest digest mismatch: got %s want %s", id, actual, expectedSHA256)
 	}
-	var m Manifest
-	if err := json.Unmarshal(data, &m); err != nil {
+	// Distinguish an explicit system tenant ("") from missing or null ownership.
+	var wire struct {
+		Manifest
+
+		TenantID *string `json:"tenant_id"`
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&wire); err != nil {
 		return Manifest{}, fmt.Errorf("decode snapshot manifest %s: %w", id, err)
 	}
-	if m.ID != "" && m.ID != id {
+	m := wire.Manifest
+	if m.ID != id {
 		return Manifest{}, fmt.Errorf("snapshot manifest id mismatch: got %q want %q", m.ID, id)
 	}
-	if err := verifyManifestKind(id, m.Kind); err != nil {
-		return Manifest{}, err
+	if len(bytes.TrimSpace(data[decoder.InputOffset():])) != 0 {
+		return Manifest{}, fmt.Errorf("snapshot %s manifest has trailing data", id)
 	}
+	if wire.TenantID == nil {
+		return Manifest{}, fmt.Errorf("snapshot %s manifest tenant_id absent", id)
+	}
+	m.TenantID = *wire.TenantID
 	return m, nil
 }
 
-// verifyManifestKind rejects manifests whose recorded kind disagrees with the
-// immutable ID prefix convention of the published directory.
-func verifyManifestKind(id, manifestKind string) error {
-	prefixKind, ok := KindOf(id)
-	if !ok {
-		return fmt.Errorf("snapshot %s has no recognized kind prefix", id)
-	}
-	want := KindName(prefixKind)
-	if manifestKind == "" {
-		return fmt.Errorf("snapshot %s manifest kind absent", id)
-	}
-	if manifestKind != want {
-		return fmt.Errorf("snapshot %s manifest kind mismatch: got %q want %q", id, manifestKind, want)
-	}
-	return nil
-}
-
 // Remove deletes both any leftover raw capture directory (under <dataDir>/vms)
-// and the published snapshot directory (under <dataDir>/{snapshots,goldens}),
-// and evicts id from the in-memory manifest cache.
+// and the committed snapshot directory (under <dataDir>/snapshots).
 func (s *Store) Remove(ctx context.Context, id, rawDir string) error {
-	s.cacheMu.Lock()
-	delete(s.cache, id)
-	s.cacheMu.Unlock()
+	if id != "" && !storage.ValidResourceID(id, "snap-") {
+		return fmt.Errorf("invalid snapshot id %q", id)
+	}
 	var errRaw, errFinal error
 	if rawDir != "" {
-		errRaw = storage.SafeRemoveTree(ctx, filepath.Join(s.dataDir, "vms"), rawDir)
+		errRaw = storage.SafeRemoveTree(ctx, s.vmRoot, rawDir)
 	}
 	if id != "" {
-		errFinal = storage.SafeRemoveTree(ctx, s.ParentDir(id), s.Dir(id))
+		errFinal = storage.SafeRemoveTree(ctx, s.root, s.Dir(id))
 	}
 	return errors.Join(errRaw, errFinal)
 }

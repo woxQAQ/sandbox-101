@@ -22,8 +22,8 @@ nix develop --command just test-native
 
 ```nu
 nix build .#silo .#guest-initramfs .#runtime-tools
-nix run .#silo -- --config /etc/silo/config.yaml --mode doctor
-nix shell .#runtime-env -c siloctl admin status
+nix run .#silo -- doctor --config /etc/silo/config.yaml
+nix shell .#runtime-env -c siloctl status
 ```
 
 Pinned Cloud Hypervisor (`deploy/host/cloud-hypervisor-version`, `deploy/host/fetch-cloud-hypervisor.sh`) and the guest kernel (`image/boot/`) remain decoupled heavy assets supplied per [deploy/host/README.md](../deploy/host/README.md).
@@ -47,7 +47,7 @@ For NixOS hosts, `nix/module.nix` maps the exact standard Linux deployment contr
 Initialize and verify with the exact same standard commands:
 
 ```nu
-silo --config /etc/silo/config.yaml --mode doctor
-silo --config /etc/silo/config.yaml --init
+silo doctor --config /etc/silo/config.yaml
+silo serve --config /etc/silo/config.yaml --init
 systemctl restart silo
 ```

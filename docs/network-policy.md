@@ -20,7 +20,7 @@ The namespace-local nft `ct count` budget is shared across outbound/reply traffi
 
 ## Silo activation and teardown
 
-`egress.Manager` (`internal/egress/manager.go`) is the single in-process source of truth for active host egress bindings (including revision and vsock path), while `internal/sandbox` owns both activation-time host egress integrations (`proxy_socket_linux.go` for proxy socket handoff and `directPolicyHandle` in `activation.go` for direct verification/teardown). Persisted direct policy state lives on `vms` (`network_mode`, `network_policy`) and `sandboxes` (`settings`, `config_revision`, `fenced`).
+`egress.Manager` (`internal/egress/manager.go`) is the single in-process source of truth for active host egress bindings (including revision and vsock path), while `internal/sandbox` owns both activation-time host egress integrations (`proxy_sockets.go` for proxy socket handoff and `directPolicyHandle` in `activation.go` for direct verification/teardown). Persisted direct policy state lives on `vms` (`network_mode`, `network_policy`) and `sandboxes` (`settings`, `config_revision`, `fenced`).
 
 Silo activates a VM in the following order in `Service.activateVM` (`internal/sandbox/activation.go`):
 

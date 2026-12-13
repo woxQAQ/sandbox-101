@@ -276,8 +276,8 @@ func TestCrossTenantIsolationAcrossResources(t *testing.T) {
 		{"release-foreign-sandbox", http.MethodDelete, "/v1/sandboxes/" + sbB.Sandbox.ID, ""},
 		{"fork-foreign-checkpoint", http.MethodPost, "/v1/checkpoints/" + cpB.ID + "/fork", `{"count":1}`},
 		{"delete-foreign-checkpoint", http.MethodDelete, "/v1/checkpoints/" + cpB.ID, ""},
-		{"claim-foreign-checkpoint", http.MethodPost, "/v1/sandboxes", fmt.Sprintf(`{"checkpoint_id":%q,"ttl_seconds":60,"policy":{"mode":"none"}}`, cpB.ID)},
-		{"bind-foreign-credential", http.MethodPost, "/v1/sandboxes", fmt.Sprintf(`{"image":%q,`+claimShapeJSON+`,"ttl_seconds":60,"credentials_version":%q}`, harness.DefaultImage, credB.Version)},
+		{"claim-foreign-checkpoint", http.MethodPost, "/v1/checkpoints/" + cpB.ID + "/claim", `{"ttl_seconds":60,"policy":{"mode":"none"}}`},
+		{"bind-foreign-credential", http.MethodPost, "/v1/claim", fmt.Sprintf(`{"image":%q,`+claimShapeJSON+`,"ttl_seconds":60,"credentials_version":%q}`, harness.DefaultImage, credB.Version)},
 		{"tenant-admin-put", http.MethodPost, "/v1/tenants", `{"id":"evil","token":"0123456789abcdef","max_sandboxes":1,"max_storage_mib":64}`},
 		{"tenant-node-status", http.MethodGet, "/v1/status", ""},
 		{"tenant-node-drain", http.MethodPost, "/v1/node/drain", ""},
@@ -348,7 +348,8 @@ func TestSandboxTokenCapabilityBoundaries(t *testing.T) {
 		body   string
 	}{
 		{"sandbox-token-get-other", http.MethodGet, "/v1/sandboxes/" + sbB.Sandbox.ID, ""},
-		{"sandbox-token-claim", http.MethodPost, "/v1/sandboxes", claimBody},
+		{"sandbox-token-claim", http.MethodPost, "/v1/claim", claimBody},
+		{"sandbox-token-claim-checkpoint", http.MethodPost, "/v1/checkpoints/ckpt-private/claim", `{}`},
 		{"sandbox-token-build", http.MethodPost, "/v1/builds", claimBody},
 		{"sandbox-token-fork-self", http.MethodPost, "/v1/sandboxes/" + sbA.Sandbox.ID + "/fork", `{"count":1}`},
 		{"sandbox-token-credentials", http.MethodPost, "/v1/credentials", `{"credentials":{"K":{"value":"v","hosts":["a.test"],"header":"Authorization"}}}`},
@@ -406,6 +407,7 @@ type claimCall struct {
 }
 
 type apiRequest struct {
+	key          string
 	token        string
 	tenantHeader string
 	method       string
@@ -415,7 +417,7 @@ type apiRequest struct {
 
 func postClaim(t *testing.T, handler http.Handler, call claimCall) []byte {
 	t.Helper()
-	req := httptest.NewRequest(http.MethodPost, "/v1/sandboxes", strings.NewReader(call.body))
+	req := httptest.NewRequest(http.MethodPost, "/v1/claim", strings.NewReader(call.body))
 	req.Header.Set("Authorization", "Bearer "+harness.RootToken)
 	req.Header.Set("X-Tenant-ID", "tenant")
 	if call.key != "" {
@@ -431,6 +433,9 @@ func postClaim(t *testing.T, handler http.Handler, call claimCall) []byte {
 
 func callAPI(router http.Handler, reqSpec apiRequest) *httptest.ResponseRecorder {
 	req := httptest.NewRequest(reqSpec.method, reqSpec.path, strings.NewReader(reqSpec.body))
+	if reqSpec.key != "" {
+		req.Header.Set("Idempotency-Key", reqSpec.key)
+	}
 	if reqSpec.token != "" {
 		req.Header.Set("Authorization", "Bearer "+reqSpec.token)
 	}
@@ -463,11 +468,11 @@ func mustClaimHTTP(t *testing.T, router http.Handler, token, body string) types.
 	w := callAPI(router, apiRequest{
 		token:  token,
 		method: http.MethodPost,
-		path:   "/v1/sandboxes",
+		path:   "/v1/claim",
 		body:   body,
 	})
 	if w.Code != http.StatusCreated || json.Unmarshal(w.Body.Bytes(), &out) != nil {
-		t.Fatalf("POST /v1/sandboxes: %d %s", w.Code, w.Body.String())
+		t.Fatalf("POST /v1/claim: %d %s", w.Code, w.Body.String())
 	}
 	return out
 }
@@ -485,6 +490,9 @@ func TestAPIDecodeAllowEmptyChunkedAndInvalidBodies(t *testing.T) {
 		req := httptest.NewRequest(method, path, nil)
 		req.Body = body
 		req.ContentLength = contentLength
+		if contentLength == -1 {
+			req.TransferEncoding = []string{"chunked"}
+		}
 		req.Header.Set("Authorization", "Bearer "+harness.TenantToken)
 		w := httptest.NewRecorder()
 		router.ServeHTTP(w, req)
@@ -514,33 +522,102 @@ func TestAPIDecodeAllowEmptyChunkedAndInvalidBodies(t *testing.T) {
 		t.Fatalf("nil body resume = %d (%s), want 200 running", wResume.Code, wResume.Body.String())
 	}
 
+	checkpoint := checkpointSandbox(t, cp, sb.Sandbox.ID)
+	claimPath := "/v1/checkpoints/" + checkpoint.ID + "/claim"
+	for _, length := range []int64{0, -1} {
+		var body io.ReadCloser
+		if length == -1 {
+			body = io.NopCloser(strings.NewReader(""))
+		}
+		w := callRaw(http.MethodPost, claimPath, body, length)
+		if w.Code != http.StatusCreated {
+			t.Errorf("empty checkpoint claim (ContentLength=%d) = %d (%s), want 201", length, w.Code, w.Body.String())
+		}
+	}
+
 	// 2) AllowEmpty: true still rejects truncated or trailing JSON.
+	assertInvalid400("checkpoint claim truncated json", callRaw(http.MethodPost, claimPath, io.NopCloser(strings.NewReader("{")), -1))
+	assertInvalid400("checkpoint claim extra json", callRaw(http.MethodPost, claimPath, io.NopCloser(strings.NewReader("{}{}")), -1))
 	assertInvalid400("allow-empty truncated json", callRaw(http.MethodPost, "/v1/sandboxes/"+sb.Sandbox.ID+"/renew", io.NopCloser(strings.NewReader("{")), -1))
 	assertInvalid400("allow-empty extra json", callRaw(http.MethodPost, "/v1/sandboxes/"+sb.Sandbox.ID+"/renew", io.NopCloser(strings.NewReader("{}{}")), -1))
 
 	// 3) AllowEmpty: false strictly rejects chunked empty body and nil Body.
-	assertInvalid400("disallow-empty chunked empty", callRaw(http.MethodPost, "/v1/sandboxes", io.NopCloser(strings.NewReader("")), -1))
-	assertInvalid400("disallow-empty nil body", callRaw(http.MethodPost, "/v1/sandboxes", nil, 0))
+	assertInvalid400("disallow-empty chunked empty", callRaw(http.MethodPost, "/v1/claim", io.NopCloser(strings.NewReader("")), -1))
+	assertInvalid400("disallow-empty nil body", callRaw(http.MethodPost, "/v1/claim", nil, 0))
+}
+
+func TestCheckpointClaimRouteAndReplay(t *testing.T) {
+	t.Parallel()
+	cp := harness.OpenControlPlane(t, nil)
+	source := claimNoneSandbox(t, cp, cp.Tenant, "")
+	first := checkpointSandbox(t, cp, source.ID)
+	second := checkpointSandbox(t, cp, source.ID)
+	router := cp.HTTPHandler()
+	claim := func(path, body string, status int) []byte {
+		t.Helper()
+		w := callAPI(router, apiRequest{
+			token:  harness.TenantToken,
+			method: http.MethodPost,
+			path:   path,
+			key:    "restore",
+			body:   body,
+		})
+		if w.Code != status {
+			t.Fatalf("POST %s: got %d %s, want %d", path, w.Code, w.Body.String(), status)
+		}
+		return w.Body.Bytes()
+	}
+	path := "/v1/checkpoints/" + first.ID + "/claim"
+	image := fmt.Sprintf(`{"image":%q,`+claimShapeJSON+`}`, harness.DefaultImage)
+	claim("/v1/sandboxes", image, http.StatusMethodNotAllowed)
+	claim("/v1/claim", `{"checkpoint_id":"`+first.ID+`"}`, http.StatusBadRequest)
+	claim(path, `{"template_id":"tpl-other"}`, http.StatusBadRequest)
+	claim(path, `{"checkpoint_id":"`+second.ID+`"}`, http.StatusBadRequest)
+	claim(path, image, http.StatusBadRequest)
+	var delivery types.SandboxDelivery
+	body := claim(path, `{}`, http.StatusCreated)
+	if err := json.Unmarshal(body, &delivery); err != nil || delivery.Sandbox.ID == source.ID || delivery.Sandbox.ProvisionSource != types.ProvisionClone || delivery.Token == "" {
+		t.Fatalf("checkpoint claim: %s, %v", body, err)
+	}
+	if err := cp.App.Sandbox.DeleteCheckpoint(t.Context(), cp.Tenant, "", first.ID); err != nil {
+		t.Fatal(err)
+	}
+	// A completed replay must not try to resolve the deleted checkpoint again.
+	if replay := claim(path, `{"ttl_seconds":300,"on_expire":"kill","policy":{"mode":"proxy"}}`, http.StatusCreated); string(replay) != string(body) {
+		t.Fatal("claim replay changed delivery")
+	}
+	claim(path, `{"ttl_seconds":600}`, http.StatusConflict)
+	claim("/v1/checkpoints/"+second.ID+"/claim", `{}`, http.StatusConflict)
+	claim("/v1/claim", image, http.StatusConflict)
 }
 
 func TestSnapshotResourcesSplitAndRemovedRollbackRoute(t *testing.T) {
 	t.Parallel()
 	cp := harness.OpenControlPlane(t, nil)
 	cp.ReopenWithWarmTargets(t, []sandbox.WarmTarget{
-		{Shape: harness.DefaultShape, Image: harness.DefaultImage, Target: 1},
+		{
+			Shape:  harness.DefaultShape,
+			Image:  harness.DefaultImage,
+			Target: 1,
+		},
 	})
 	if err := cp.App.Sandbox.MaintainWarmPool(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	var goldenID string
-	if err := cp.DB.QueryRowContext(t.Context(), `SELECT id FROM snapshots WHERE kind='golden' AND state='ready'`).Scan(&goldenID); err != nil {
+	var cacheID string
+	if err := cp.DB.QueryRowContext(t.Context(), `SELECT snapshot_id FROM boot_caches`).Scan(&cacheID); err != nil {
 		t.Fatal(err)
 	}
 	cp.ReopenWithWarmTargets(t, nil)
 	router := cp.HTTPHandler()
 
 	templateBody := fmt.Sprintf(`{"image":%q,`+claimShapeJSON+`}`, harness.DefaultImage)
-	w := callAPI(router, apiRequest{token: harness.TenantToken, method: http.MethodPost, path: "/v1/templates", body: templateBody})
+	w := callAPI(router, apiRequest{
+		token:  harness.TenantToken,
+		method: http.MethodPost,
+		path:   "/v1/templates",
+		body:   templateBody,
+	})
 	if w.Code != http.StatusCreated {
 		t.Fatalf("POST /v1/templates: %d %s", w.Code, w.Body.String())
 	}
@@ -555,17 +632,22 @@ func TestSnapshotResourcesSplitAndRemovedRollbackRoute(t *testing.T) {
 	w = callAPI(router, apiRequest{
 		token:  harness.TenantToken,
 		method: http.MethodPost,
-		path:   "/v1/sandboxes",
+		path:   "/v1/claim",
 		body:   fmt.Sprintf(`{"image":%q,`+claimShapeJSON+`,"policy":{"mode":"none"}}`, harness.DefaultImage),
 	})
 	if w.Code != http.StatusCreated || strings.Contains(w.Body.String(), `"snapshot_id"`) {
-		t.Fatalf("POST /v1/sandboxes must not expose snapshot_id: %d %s", w.Code, w.Body.String())
+		t.Fatalf("POST /v1/claim must not expose snapshot_id: %d %s", w.Code, w.Body.String())
 	}
 	var delivery types.SandboxDelivery
 	if err := json.Unmarshal(w.Body.Bytes(), &delivery); err != nil {
 		t.Fatal(err)
 	}
-	w = callAPI(router, apiRequest{token: harness.TenantToken, method: http.MethodPost, path: "/v1/sandboxes/" + delivery.Sandbox.ID + "/checkpoint", body: "{}"})
+	w = callAPI(router, apiRequest{
+		token:  harness.TenantToken,
+		method: http.MethodPost,
+		path:   "/v1/sandboxes/" + delivery.Sandbox.ID + "/checkpoint",
+		body:   "{}",
+	})
 	if w.Code != http.StatusCreated {
 		t.Fatalf("POST checkpoint: %d %s", w.Code, w.Body.String())
 	}
@@ -585,19 +667,26 @@ func TestSnapshotResourcesSplitAndRemovedRollbackRoute(t *testing.T) {
 	}{
 		{"removed-rollback", http.MethodPost, "/v1/sandboxes/" + delivery.Sandbox.ID + "/rollback", `{"checkpoint_id":"` + ckpt.ID + `"}`},
 		{"removed-builds", http.MethodPost, "/v1/builds", templateBody},
+		{"template-by-snapshot-id", http.MethodGet, "/v1/templates/" + snapshotOf(t, cp.DB, tpl.ID), ""},
+		{"checkpoint-by-snapshot-id", http.MethodGet, "/v1/checkpoints/" + snapshotOf(t, cp.DB, ckpt.ID), ""},
 		{"removed-snapshots", http.MethodGet, "/v1/snapshots", ""},
 		{"template-by-checkpoint-id", http.MethodGet, "/v1/templates/" + ckpt.ID, ""},
 		{"checkpoint-by-template-id", http.MethodGet, "/v1/checkpoints/" + tpl.ID, ""},
-		{"template-by-golden-id", http.MethodGet, "/v1/templates/" + goldenID, ""},
-		{"checkpoint-by-golden-id", http.MethodGet, "/v1/checkpoints/" + goldenID, ""},
-		{"claim-golden-as-template", http.MethodPost, "/v1/sandboxes", fmt.Sprintf(`{"template_id":%q,"policy":{"mode":"none"}}`, goldenID)},
-		{"claim-golden-as-checkpoint", http.MethodPost, "/v1/sandboxes", fmt.Sprintf(`{"checkpoint_id":%q,"policy":{"mode":"none"}}`, goldenID)},
-		{"fork-golden-as-template", http.MethodPost, "/v1/templates/" + goldenID + "/fork", `{"count":1}`},
-		{"fork-golden-as-checkpoint", http.MethodPost, "/v1/checkpoints/" + goldenID + "/fork", `{"count":1}`},
-		{"delete-golden-as-template", http.MethodDelete, "/v1/templates/" + goldenID, ""},
+		{"template-by-cache-id", http.MethodGet, "/v1/templates/" + cacheID, ""},
+		{"checkpoint-by-cache-id", http.MethodGet, "/v1/checkpoints/" + cacheID, ""},
+		{"claim-cache-as-template", http.MethodPost, "/v1/claim", fmt.Sprintf(`{"template_id":%q,"policy":{"mode":"none"}}`, cacheID)},
+		{"claim-cache-as-checkpoint", http.MethodPost, "/v1/checkpoints/" + cacheID + "/claim", `{"policy":{"mode":"none"}}`},
+		{"fork-cache-as-template", http.MethodPost, "/v1/templates/" + cacheID + "/fork", `{"count":1}`},
+		{"fork-cache-as-checkpoint", http.MethodPost, "/v1/checkpoints/" + cacheID + "/fork", `{"count":1}`},
+		{"delete-cache-as-template", http.MethodDelete, "/v1/templates/" + cacheID, ""},
 	}
 	for _, tc := range denied {
-		w := callAPI(router, apiRequest{token: harness.TenantToken, method: tc.method, path: tc.path, body: tc.body})
+		w := callAPI(router, apiRequest{
+			token:  harness.TenantToken,
+			method: tc.method,
+			path:   tc.path,
+			body:   tc.body,
+		})
 		if w.Code != http.StatusNotFound {
 			t.Fatalf("%s: %s %s = %d %s, want 404", tc.name, tc.method, tc.path, w.Code, w.Body.String())
 		}

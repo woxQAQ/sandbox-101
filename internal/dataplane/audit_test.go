@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"github.com/woxQAQ/silo/internal/dataplane"
-	"github.com/woxQAQ/silo/internal/egress"
+	egresstypes "github.com/woxQAQ/silo/internal/egress/types"
 	"github.com/woxQAQ/silo/internal/store"
 	"github.com/woxQAQ/silo/internal/syncutil"
 )
@@ -26,7 +26,7 @@ func TestAuditLogAppendsDurablyAndRotates(t *testing.T) {
 		t.Fatal(err)
 	}
 	for range 20 {
-		if err = log.Record(egress.AuditEvent{
+		if err = log.Record(egresstypes.AuditEvent{
 			Time:      time.Now().UTC(),
 			TenantID:  "tenant",
 			SandboxID: "sandbox",
@@ -89,7 +89,7 @@ func TestAuditLogRepairsUnfinishedTailAndRejectsAnomalies(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = log.Record(egress.AuditEvent{
+	if err = log.Record(egresstypes.AuditEvent{
 		TenantID: "tenant",
 		Action:   "second",
 	}); err != nil {
@@ -207,7 +207,7 @@ func TestAuditLogLifetimeCloseAndRestartContinuity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = log.Record(egress.AuditEvent{
+	if err = log.Record(egresstypes.AuditEvent{
 		Action: "first",
 	}); err != nil {
 		t.Fatal(err)
@@ -215,7 +215,7 @@ func TestAuditLogLifetimeCloseAndRestartContinuity(t *testing.T) {
 	if err = log.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err = log.Record(egress.AuditEvent{
+	if err = log.Record(egresstypes.AuditEvent{
 		Action: "second",
 	}); !errors.Is(err, dataplane.ErrConflict) {
 		t.Fatalf("closed audit log accepted an append: %v", err)
@@ -226,7 +226,7 @@ func TestAuditLogLifetimeCloseAndRestartContinuity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = next.Record(egress.AuditEvent{
+	if err = next.Record(egresstypes.AuditEvent{
 		Action: "after-restart",
 	}); err != nil {
 		t.Fatal(err)
@@ -250,7 +250,7 @@ func TestAuditLogPrunesExcessArchivesAndPreservesMonotonicCounter(t *testing.T) 
 		t.Fatal(err)
 	}
 	for i := range 8 {
-		if err = log.Record(egress.AuditEvent{
+		if err = log.Record(egresstypes.AuditEvent{
 			Action: "inject",
 			Reason: string(rune('a' + i)),
 		}); err != nil {
@@ -287,7 +287,7 @@ func TestAuditLogPrunesExcessArchivesAndPreservesMonotonicCounter(t *testing.T) 
 	if got := listAuditArchives(t, dir); len(got) != 1 || got[0] != "audit-0000000000000007.jsonl" {
 		t.Fatalf("archives after startup prune = %v, want [audit-0000000000000007.jsonl]", got)
 	}
-	if err = next.Record(egress.AuditEvent{
+	if err = next.Record(egresstypes.AuditEvent{
 		Action: "inject",
 		Reason: "i",
 	}); err != nil {
@@ -368,7 +368,7 @@ func listAuditArchives(t *testing.T, dir string) []string {
 	return archives
 }
 
-func readAuditEvents(t *testing.T, dir string) []egress.AuditEvent {
+func readAuditEvents(t *testing.T, dir string) []egresstypes.AuditEvent {
 	t.Helper()
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -389,7 +389,7 @@ func readAuditEvents(t *testing.T, dir string) []egress.AuditEvent {
 	if hasActive {
 		names = append(names, dataplane.AuditActiveName)
 	}
-	var out []egress.AuditEvent
+	var out []egresstypes.AuditEvent
 	for _, name := range names {
 		file, err := os.Open(filepath.Join(dir, name))
 		if err != nil {
@@ -402,7 +402,7 @@ func readAuditEvents(t *testing.T, dir string) []egress.AuditEvent {
 			if len(line) == 0 {
 				continue
 			}
-			var event egress.AuditEvent
+			var event egresstypes.AuditEvent
 			if err = json.Unmarshal(line, &event); err != nil {
 				_ = file.Close()
 				t.Fatal(err)

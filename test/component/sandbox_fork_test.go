@@ -39,6 +39,29 @@ func TestForkBatchCreatesIndependentBranchesAndCleansEphemeralSnapshot(t *testin
 		}
 	}
 	assertNoSnapshotsOnDisk(t, cp.StateDir)
+	if cp.Backend.Count("capture") != 1 {
+		t.Fatal("running fork must capture exactly once")
+	}
+	cp.Reopen(t, nil)
+	for _, branch := range forked.Sandboxes {
+		got, err := cp.App.Catalog.Get(ctx, cp.Tenant, branch.ID)
+		if err != nil || got.ProvisionSource != "fork" {
+			t.Fatalf("branch after restart = %+v, %v", got, err)
+		}
+	}
+	if _, err := cp.App.Sandbox.Pause(ctx, cp.Tenant, "", source.ID, time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	captures := cp.Backend.Count("capture")
+	paused, err := cp.App.Sandbox.Fork(ctx, cp.Tenant, "", source.ID, types.ForkRequest{
+		Count: 2,
+	})
+	if err != nil || len(paused.Sandboxes) != 2 || cp.Backend.Count("capture") != captures {
+		t.Fatalf("paused fork must reuse the suspension: %+v, %v", paused, err)
+	}
+	if list, err := cp.App.Catalog.Checkpoints(ctx, cp.Tenant); err != nil || len(list) != 0 {
+		t.Fatalf("fork leaked checkpoints: %+v, %v", list, err)
+	}
 }
 
 func TestForkPartialFailureCleansUpLaunchedBranches(t *testing.T) {
@@ -66,6 +89,10 @@ func TestForkPartialFailureCleansUpLaunchedBranches(t *testing.T) {
 	}
 	cp.Backend.Before = nil
 
+	if err := cp.App.Sandbox.DeleteCheckpoint(ctx, cp.Tenant, "", shot.ID); err != nil {
+		t.Fatal(err)
+	}
+	assertNoSnapshotsOnDisk(t, cp.StateDir)
 	all, err := cp.App.Catalog.List(ctx, cp.Tenant)
 	if err != nil {
 		t.Fatal(err)

@@ -2,7 +2,6 @@ package component_test
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"os"
 	"path/filepath"
@@ -178,17 +177,14 @@ func createDeferredDeletingVM(t *testing.T, cp *harness.ControlPlane) string {
 	return vmDir
 }
 
-func createUnpublishedReadySnapshot(t *testing.T, cp *harness.ControlPlane, sbID string) (string, string) {
+func orphanReadySnapshot(t *testing.T, cp *harness.ControlPlane, sbID string) (string, string) {
 	t.Helper()
-	ctx := t.Context()
 	ckpt := checkpointSandbox(t, cp, sbID)
-	if err := store.WithWriteTx(ctx, cp.DB, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `UPDATE snapshots SET published=0 WHERE id=?`, ckpt.ID)
-		return err
-	}); err != nil {
-		t.Fatalf("unpublish snapshot %s: %v", ckpt.ID, err)
+	id := snapshotOf(t, cp.DB, ckpt.ID)
+	if _, err := cp.DB.ExecContext(t.Context(), `DELETE FROM checkpoints WHERE id=?`, ckpt.ID); err != nil {
+		t.Fatal(err)
 	}
-	return ckpt.ID, filepath.Join(cp.StateDir, "snapshots", ckpt.ID)
+	return id, filepath.Join(cp.StateDir, "snapshots", id)
 }
 
 func installSnapshotTrigger(t *testing.T, db *store.Database, name, ddl string) func() {
@@ -204,198 +200,114 @@ func installSnapshotTrigger(t *testing.T, db *store.Database, name, ddl string) 
 	}
 }
 
-func readSnapshotStateAndPublished(t *testing.T, db *store.Database, snapID string) (string, int) {
+func snapshotState(t *testing.T, db *store.Database, snapID string) string {
 	t.Helper()
 	var state string
-	var published int
-	if err := db.QueryRowContext(t.Context(), `SELECT state, published FROM snapshots WHERE id=?`, snapID).Scan(&state, &published); err != nil {
+	if err := db.QueryRowContext(t.Context(), `SELECT state FROM snapshots WHERE id=?`, snapID).Scan(&state); err != nil {
 		t.Fatalf("query snapshot %s: %v", snapID, err)
 	}
-	return state, published
+	return state
 }
 
-func TestGCUnpublishedReadySnapshotTombstonesBeforeDiskRemoval(t *testing.T) {
+func assertVerification(t *testing.T, cp *harness.ControlPlane, verified, unreferenced int) {
+	t.Helper()
+	v, u, err := sandbox.VerifyReadySnapshots(t.Context(), cp.DB, cp.App.State.Snapshots())
+	if err != nil || v != verified || u != unreferenced {
+		t.Fatalf("VerifyReadySnapshots = (%d, %d, %v), want %d verified and %d unreferenced", v, u, err, verified, unreferenced)
+	}
+}
+
+func TestGCOrphanReadySnapshotTombstonesBeforeDiskRemoval(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	cp := harness.OpenControlPlane(t, nil)
 	sb := claimNoneSandbox(t, cp, cp.Tenant, "")
+	snapID, snapDir := orphanReadySnapshot(t, cp, sb.ID)
+	assertVerification(t, cp, 0, 1)
+	item := types.GCItem{
+		Kind: "snapshot",
+		ID:   snapID,
+	}
+	collectBatch(t, cp, 64, true, item)
 
-	snapID, snapDir := createUnpublishedReadySnapshot(t, cp, sb.ID)
-	if verified, err := sandbox.VerifyReadySnapshots(ctx, cp.DB, cp.App.State.Snapshots()); err != nil || verified != 1 {
-		t.Fatalf("initial VerifyReadySnapshots = (%d, %v), want (1, nil)", verified, err)
+	// Mark failure must leave the ready snapshot intact. A failed final DELETE
+	// instead leaves a tombstone that survives restart even after disk removal.
+	for _, fault := range []struct {
+		event string
+		state string
+	}{
+		{"UPDATE OF state", "ready"},
+		{"DELETE", "deleting"},
+	} {
+		drop := installSnapshotTrigger(t, cp.DB, "fail_gc", `CREATE TRIGGER fail_gc BEFORE `+fault.event+` ON snapshots
+			BEGIN SELECT RAISE(ABORT, 'injected GC failure'); END`)
+		report, err := cp.App.GC.Collect(ctx, cp.Root, types.GCOptions{})
+		drop()
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertGCItems(t, report.Candidates, item)
+		assertGCItems(t, report.Collected)
+		assertGCItems(t, report.Deferred, item)
+		if state := snapshotState(t, cp.DB, snapID); state != fault.state || report.Deferred[0].Reason == "" {
+			t.Fatalf("after failed %s state=%s, report=%+v", fault.event, state, report)
+		}
+		_, err = os.Stat(snapDir)
+		if (fault.state == "ready" && err != nil) || (fault.state == "deleting" && !os.IsNotExist(err)) {
+			t.Fatalf("after failed %s snapshot stat = %v", fault.event, err)
+		}
 	}
-
-	// 1) If marking deleting fails, GC must NOT remove the snapshot directory on disk.
-	dropMarkFail := installSnapshotTrigger(t, cp.DB, "fail_mark_snap_deleting", `CREATE TRIGGER fail_mark_snap_deleting
-		BEFORE UPDATE OF state ON snapshots
-		WHEN NEW.state = 'deleting'
-		BEGIN
-			SELECT RAISE(ABORT, 'injected mark deleting failure');
-		END;`)
-	if _, err := cp.App.GC.Collect(ctx, cp.Root, types.GCOptions{}); err != nil {
-		t.Fatalf("GC Collect with mark-deleting trigger: %v", err)
+	assertVerification(t, cp, 0, 0)
+	cp.Reopen(t, nil)
+	if state := snapshotState(t, cp.DB, snapID); state != "deleting" {
+		t.Fatalf("state after restart = %q, want deleting", state)
 	}
-	dropMarkFail()
-	if _, err := os.Stat(snapDir); err != nil {
-		t.Fatalf("snapshot directory removed even though MarkSnapshotDeleting failed: %v", err)
-	}
-	if state, _ := readSnapshotStateAndPublished(t, cp.DB, snapID); state != "ready" {
-		t.Fatalf("snapshot state = %q, want ready", state)
-	}
-
-	// 2) DryRun reports the unreferenced unpublished snapshot without mutating state.
-	dry, err := cp.App.GC.Collect(ctx, cp.Root, types.GCOptions{
-		DryRun: true,
-	})
-	if err != nil {
-		t.Fatalf("GC DryRun: %v", err)
-	}
-	if len(dry.Candidates) != 1 || dry.Candidates[0].ID != snapID || len(dry.Collected) != 0 {
-		t.Fatalf("GC DryRun report = %+v, want 1 candidate %s", dry, snapID)
-	}
-	if state, _ := readSnapshotStateAndPublished(t, cp.DB, snapID); state != "ready" {
-		t.Fatalf("GC DryRun mutated snapshot state to %q", state)
-	}
-
-	// 3) If DeleteSnapshot fails after disk removal, the durable state must ALREADY be
-	// 'deleting' so VerifyReadySnapshots never sees a ready row with missing files.
-	dropDeleteFail := installSnapshotTrigger(t, cp.DB, "fail_delete_snap", `CREATE TRIGGER fail_delete_snap
-		BEFORE DELETE ON snapshots
-		BEGIN
-			SELECT RAISE(ABORT, 'injected delete snapshot failure');
-		END;`)
-	report, err := cp.App.GC.Collect(ctx, cp.Root, types.GCOptions{})
-	if err != nil {
-		t.Fatalf("GC Collect with delete trigger: %v", err)
-	}
-	dropDeleteFail()
-	if len(report.Deferred) != 1 || report.Deferred[0].ID != snapID {
-		t.Fatalf("expected deferred snapshot %s on delete failure, got %+v", snapID, report)
-	}
-	if state, _ := readSnapshotStateAndPublished(t, cp.DB, snapID); state != "deleting" {
-		t.Fatalf("snapshot state after disk removal = %q, want deleting", state)
-	}
-	if verified, err := sandbox.VerifyReadySnapshots(ctx, cp.DB, cp.App.State.Snapshots()); err != nil || verified != 0 {
-		t.Fatalf("VerifyReadySnapshots after tombstone = (%d, %v), want (0, nil)", verified, err)
-	}
-
-	// 4) Subsequent GC completes removal cleanly, and another normal unpublished snapshot collects end-to-end.
-	if report, err = cp.App.GC.Collect(ctx, cp.Root, types.GCOptions{}); err != nil || len(report.Collected) != 1 || report.Collected[0].ID != snapID {
-		t.Fatalf("follow-up GC Collect = %+v, %v", report, err)
-	}
-
-	snap2ID, snap2Dir := createUnpublishedReadySnapshot(t, cp, sb.ID)
-	if report, err = cp.App.GC.Collect(ctx, cp.Root, types.GCOptions{}); err != nil || len(report.Collected) != 1 || report.Collected[0].ID != snap2ID {
-		t.Fatalf("normal unpublished GC Collect = %+v, %v", report, err)
-	}
-	if _, err := os.Stat(snap2Dir); !os.IsNotExist(err) {
-		t.Fatalf("unpublished snapshot dir still exists after GC: %v", err)
-	}
-	var count int
-	if err := cp.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM snapshots WHERE id=?`, snap2ID).Scan(&count); err != nil || count != 0 {
-		t.Fatalf("unpublished snapshot row count = (%d, %v), want 0", count, err)
-	}
+	collectBatch(t, cp, 64, false, item)
+	collectBatch(t, cp, 64, false)
 }
 
-func TestGCUnpublishedReadySnapshotSkipsConcurrentPublishOrReference(t *testing.T) {
+func TestGCRechecksReferencesAfterCandidateScan(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name          string
-		wantPublished int
-		mutate        func(ctx context.Context, tx *sql.Tx, snapID, holderSBID string) error
+		name     string
+		mutation string
 	}{
-		{
-			name:          "concurrent_publish",
-			wantPublished: 1,
-			mutate: func(ctx context.Context, tx *sql.Tx, snapID, _ string) error {
-				_, err := tx.ExecContext(ctx, `UPDATE snapshots SET published=1 WHERE id=?`, snapID)
-				return err
-			},
-		},
-		{
-			name:          "concurrent_reference",
-			wantPublished: 0,
-			mutate: func(ctx context.Context, tx *sql.Tx, snapID, holderSBID string) error {
-				_, err := tx.ExecContext(ctx, `UPDATE sandboxes SET state='paused', vm_id='', snapshot_id=? WHERE id=?`, snapID, holderSBID)
-				return err
-			},
-		},
+		{"checkpoint", `INSERT INTO checkpoints(id,tenant_id,source_sandbox_id,snapshot_id,created_at)
+			SELECT 'ckpt-restored',tenant_id,(SELECT id FROM sandboxes),id,created_at FROM snapshots`},
+		{"paused", `UPDATE sandboxes SET state='paused', vm_id='', suspended_snapshot_id=(SELECT id FROM snapshots)`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			ctx := t.Context()
 			cp := harness.OpenControlPlane(t, nil)
 			sb := claimNoneSandbox(t, cp, cp.Tenant, "")
-			holder := claimNoneSandbox(t, cp, cp.Tenant, "")
-
-			// Create blocker snap1 first (state='deleting') so GC scans both snap1 and snap2,
-			// removes snap1Dir from disk, and then blocks on our held WriteTx before touching snap2.
-			snap1ID, snap1Dir := createUnpublishedReadySnapshot(t, cp, sb.ID)
-			if err := store.WithWriteTx(ctx, cp.DB, func(tx *sql.Tx) error {
-				_, err := tx.ExecContext(ctx, `UPDATE snapshots SET state='deleting', published=0 WHERE id=?`, snap1ID)
-				return err
-			}); err != nil {
-				t.Fatalf("mark blocker snap1 deleting: %v", err)
+			first, _ := orphanReadySnapshot(t, cp, sb.ID)
+			second, dir := orphanReadySnapshot(t, cp, sb.ID)
+			// The first deletion commits a new reference after both candidates were scanned.
+			drop := installSnapshotTrigger(t, cp.DB, "restore_reference", `CREATE TRIGGER restore_reference
+				AFTER DELETE ON snapshots BEGIN `+tc.mutation+`; END`)
+			report, err := cp.App.GC.Collect(t.Context(), cp.Root, types.GCOptions{})
+			drop()
+			if err != nil {
+				t.Fatal(err)
 			}
-			snap2ID, snap2Dir := createUnpublishedReadySnapshot(t, cp, sb.ID)
-
-			entered := make(chan struct{})
-			proceed := make(chan struct{})
-			txDone := make(chan error, 1)
-			go func() {
-				txDone <- store.WithWriteTx(context.Background(), cp.DB, func(tx *sql.Tx) error {
-					close(entered)
-					<-proceed
-					return tc.mutate(context.Background(), tx, snap2ID, holder.ID)
-				})
-			}()
-			<-entered
-
-			type gcOutcome struct {
-				report types.GCReport
-				err    error
+			a := types.GCItem{
+				Kind: "snapshot",
+				ID:   first,
 			}
-			gcCh := make(chan gcOutcome, 1)
-			go func() {
-				rep, err := cp.App.GC.Collect(ctx, cp.Root, types.GCOptions{})
-				gcCh <- gcOutcome{
-					report: rep,
-					err:    err,
-				}
-			}()
-
-			deadline := time.Now().Add(5 * time.Second)
-			for {
-				if _, err := os.Stat(snap1Dir); os.IsNotExist(err) {
-					break
-				}
-				if time.Now().After(deadline) {
-					close(proceed)
-					t.Fatalf("timed out waiting for GC to reach snap1 disk removal")
-				}
-				time.Sleep(5 * time.Millisecond)
+			b := types.GCItem{
+				Kind: "snapshot",
+				ID:   second,
 			}
-
-			// Mutate snap2 atomically before releasing WriteTx so GC sees the mutation when tombstoning snap2.
-			close(proceed)
-			if err := <-txDone; err != nil {
-				t.Fatalf("concurrent mutation tx: %v", err)
+			assertGCItems(t, report.Candidates, a, b)
+			assertGCItems(t, report.Collected, a)
+			assertGCItems(t, report.Deferred, b)
+			if report.Deferred[0].Reason == "" || snapshotState(t, cp.DB, second) != "ready" {
+				t.Fatalf("unexpected deferred snapshot: %+v", report)
 			}
-			out := <-gcCh
-			if out.err != nil {
-				t.Fatalf("GC Collect: %v", out.err)
+			if _, err := os.Stat(dir); err != nil {
+				t.Fatal(err)
 			}
-
-			state, pub := readSnapshotStateAndPublished(t, cp.DB, snap2ID)
-			if state != "ready" || pub != tc.wantPublished {
-				t.Fatalf("snap2 after concurrent %s = (state=%q, published=%d), want (ready, %d)", tc.name, state, pub, tc.wantPublished)
-			}
-			if _, err := os.Stat(snap2Dir); err != nil {
-				t.Fatalf("snap2 directory was deleted despite concurrent %s: %v", tc.name, err)
-			}
-			if verified, err := sandbox.VerifyReadySnapshots(ctx, cp.DB, cp.App.State.Snapshots()); err != nil || verified != 1 {
-				t.Fatalf("VerifyReadySnapshots after concurrent %s = (%d, %v), want (1, nil)", tc.name, verified, err)
-			}
+			assertVerification(t, cp, 1, 0)
 		})
 	}
 }

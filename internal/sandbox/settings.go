@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/woxQAQ/silo/internal/auth"
-	"github.com/woxQAQ/silo/internal/egress"
+	egresstypes "github.com/woxQAQ/silo/internal/egress/types"
 	"github.com/woxQAQ/silo/internal/errs"
 	"github.com/woxQAQ/silo/internal/sandbox/internal/dbgen"
 	"github.com/woxQAQ/silo/internal/store"
@@ -166,7 +166,7 @@ func (s *Service) resolveDescriptors(principal auth.Principal, versionID string,
 	return descriptors, nil
 }
 
-func resolveCredentialsVersion(credentialStore *credential.Store, version, tenantID string, descriptors map[string]SecretDescriptor) (map[string]egress.Secret, error) {
+func resolveCredentialsVersion(credentialStore *credential.Store, version, tenantID string, descriptors map[string]SecretDescriptor) (map[string]egresstypes.Secret, error) {
 	if len(descriptors) == 0 {
 		return nil, nil
 	}
@@ -180,7 +180,7 @@ func resolveCredentialsVersion(credentialStore *credential.Store, version, tenan
 	if frozen.Tenant != tenantID {
 		return nil, errs.Fail(ErrNotFound, "sandbox.credentials.tenant_mismatch", slog.String("version", version))
 	}
-	out := make(map[string]egress.Secret, len(descriptors))
+	out := make(map[string]egresstypes.Secret, len(descriptors))
 	for name := range descriptors {
 		entry, ok := frozen.Entries[name]
 		if !ok || entry.Value == "" {
@@ -189,7 +189,7 @@ func resolveCredentialsVersion(credentialStore *credential.Store, version, tenan
 				slog.String("entry", name),
 			)
 		}
-		out[name] = egress.Secret{
+		out[name] = egresstypes.Secret{
 			Value:       entry.Value,
 			Hosts:       slices.Clone(entry.Hosts),
 			Header:      entry.Header,

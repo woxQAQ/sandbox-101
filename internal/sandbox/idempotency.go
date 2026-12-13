@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -12,10 +13,10 @@ import (
 	"github.com/woxQAQ/silo/internal/auth"
 	"github.com/woxQAQ/silo/internal/errs"
 	hosttypes "github.com/woxQAQ/silo/internal/host/types"
+	"github.com/woxQAQ/silo/internal/image"
 	"github.com/woxQAQ/silo/internal/sandbox/internal/dbgen"
 	"github.com/woxQAQ/silo/internal/store"
 	"github.com/woxQAQ/silo/internal/store/credential"
-	"github.com/woxQAQ/silo/internal/store/snapshot"
 	"github.com/woxQAQ/silo/internal/syncutil"
 	"github.com/woxQAQ/silo/internal/tenant"
 	"github.com/woxQAQ/silo/types"
@@ -255,6 +256,7 @@ func isPreEffectAccessError(err error) bool {
 
 func isPreEffectCapacityError(err error) bool {
 	return errors.Is(err, tenant.ErrQuotaExceeded) ||
+		errors.Is(err, image.ErrCapacityExhausted) ||
 		errors.Is(err, ErrCapacityExhausted) ||
 		errors.Is(err, hosttypes.ErrExhausted) ||
 		errors.Is(err, credential.ErrLimitExceeded) ||
@@ -263,6 +265,9 @@ func isPreEffectCapacityError(err error) bool {
 
 func isPreEffectStateError(err error) bool {
 	return errors.Is(err, ErrConflict) ||
+		errors.Is(err, image.ErrConflict) ||
+		errors.Is(err, image.ErrInvalid) ||
+		errors.Is(err, image.ErrIncompatible) ||
 		errors.Is(err, hosttypes.ErrConflict) ||
 		errors.Is(err, store.ErrConflict) ||
 		errors.Is(err, syncutil.ErrClosing) ||
@@ -280,6 +285,7 @@ func isRetryableError(err error) bool {
 // Idempotency actions isolate replay fingerprints per public operation.
 const (
 	idemActionClaim            = "claim"
+	idemActionClaimCheckpoint  = "claim_checkpoint"
 	idemActionConfigure        = "configure"
 	idemActionRenew            = "renew"
 	idemActionPause            = "pause"
@@ -292,28 +298,20 @@ const (
 	idemActionCheckpointDelete = "checkpoint_delete"
 )
 
-// idemActionDelete maps a deletable snapshot kind to its delete action label.
-func idemActionDelete(kind string) string {
-	if kind == snapshot.KindNameTemplate {
-		return idemActionTemplateDelete
-	}
-	return idemActionCheckpointDelete
-}
-
 // canonicalClaimRequest fills implicit host defaults so request fingerprints
 // reflect the effective semantics of the claim.
 func canonicalClaimRequest(req types.ClaimSandboxRequest) types.ClaimSandboxRequest {
-	out := req
-	if out.Policy.Mode == "" {
-		out.Policy.Mode = defaultPolicyMode
-	}
-	if out.TTLSeconds == 0 {
-		out.TTLSeconds = defaultLeaseTTLSeconds
-	}
-	if out.OnExpire == "" {
-		out.OnExpire = defaultOnExpire
-	}
-	return out
+	req.Policy.Mode = cmp.Or(req.Policy.Mode, defaultPolicyMode)
+	req.TTLSeconds = cmp.Or(req.TTLSeconds, defaultLeaseTTLSeconds)
+	req.OnExpire = cmp.Or(req.OnExpire, defaultOnExpire)
+	return req
+}
+
+func canonicalClaimCheckpointRequest(req types.ClaimCheckpointRequest) types.ClaimCheckpointRequest {
+	req.Policy.Mode = cmp.Or(req.Policy.Mode, defaultPolicyMode)
+	req.TTLSeconds = cmp.Or(req.TTLSeconds, defaultLeaseTTLSeconds)
+	req.OnExpire = cmp.Or(req.OnExpire, defaultOnExpire)
+	return req
 }
 
 // canonicalConfigureRequest normalizes the fields applied by Configure (env,

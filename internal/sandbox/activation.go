@@ -2,9 +2,10 @@ package sandbox
 
 import (
 	"context"
+	"net/netip"
 	"time"
 
-	"github.com/woxQAQ/silo/internal/egress"
+	egresstypes "github.com/woxQAQ/silo/internal/egress/types"
 	"github.com/woxQAQ/silo/internal/errs"
 	"github.com/woxQAQ/silo/internal/host/guest"
 	hosttypes "github.com/woxQAQ/silo/internal/host/types"
@@ -14,7 +15,7 @@ import (
 // Egress is the host-side egress portal manager consumed by sandbox activation.
 type Egress interface {
 	// Bind activates the egress policy and in-memory secrets for target.
-	Bind(ctx context.Context, target egress.BindingTarget, policy types.Policy, secrets map[string]egress.Secret) error
+	Bind(ctx context.Context, target egresstypes.BindingTarget, policy types.Policy, secrets map[string]egresstypes.Secret) error
 	// Revoke tears down any active egress binding for sandboxID.
 	Revoke(sandboxID string) error
 }
@@ -181,7 +182,7 @@ func (s *Service) bindVMEgress(
 	if s.egress == nil {
 		return errs.Fail(ErrIncompatible, "sandbox.activate.egress_unavailable")
 	}
-	var secrets map[string]egress.Secret
+	var secrets map[string]egresstypes.Secret
 	if policy.Mode == types.PolicyModeProxy {
 		var err error
 		secrets, err = resolveCredentialsVersion(s.credentials, params.Settings.CredentialsVersion, params.TenantID, params.Settings.Secrets)
@@ -189,7 +190,7 @@ func (s *Service) bindVMEgress(
 			return err
 		}
 	}
-	target := egress.BindingTarget{
+	target := egresstypes.BindingTarget{
 		SandboxID: params.SandboxID,
 		TenantID:  params.TenantID,
 		VSockPath: guest.Socket(resource),
@@ -203,4 +204,33 @@ func (s *Service) bindVMEgress(
 		}
 	}
 	return s.egress.Bind(ctx, target, policy, secrets)
+}
+
+// DirectNetworkPolicy validates and converts a public direct Policy into the
+// host canonical IPv4 network policy.
+func DirectNetworkPolicy(policy types.Policy) (*hosttypes.NetworkPolicy, error) {
+	if policy.Mode != types.PolicyModeDirect || len(policy.AllowedHosts) != 0 {
+		return nil, errs.InvalidInput("sandbox.direct_policy", "direct mode requires IPv4 CIDRs without hostname rules")
+	}
+	limit := policy.MaxConnections
+	if limit == 0 {
+		limit = 256
+	}
+	if limit < 1 || limit > 65535 || len(policy.AllowedCIDRs) > 256 {
+		return nil, errs.InvalidInput("sandbox.direct_policy", "invalid direct connection budget")
+	}
+	seen := map[netip.Prefix]bool{}
+	for _, raw := range policy.AllowedCIDRs {
+		prefix, err := netip.ParsePrefix(raw)
+		if err != nil || !prefix.Addr().Is4() || prefix != prefix.Masked() || prefix.String() != raw || seen[prefix] {
+			return nil, errs.InvalidInput("sandbox.direct_policy", "direct mode requires unique canonical IPv4 CIDRs")
+		}
+		seen[prefix] = true
+	}
+	result := &hosttypes.NetworkPolicy{
+		Version:        1,
+		AllowedCIDRs:   append([]string(nil), policy.AllowedCIDRs...),
+		MaxConnections: limit,
+	}
+	return result, hosttypes.ValidateNetworkPolicy(result)
 }

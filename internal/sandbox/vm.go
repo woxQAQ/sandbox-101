@@ -4,9 +4,11 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/woxQAQ/silo/internal/errs"
@@ -20,6 +22,118 @@ import (
 )
 
 const maxVMSlots = 32767
+
+// VMRecord is the decoded database representation of one physical VM.
+type VMRecord struct {
+	ID                string
+	Slot              int
+	TenantID          string
+	SandboxID         string
+	Purpose           string
+	State             string
+	Instance          string
+	Directory         string
+	ImageDigest       string
+	Shape             types.Shape
+	HostBytes         int64
+	HostMemoryMiB     int64
+	BackingSnapshotID string
+	MemoryPath        string
+	NetworkMode       string
+	NetworkPolicy     *hosttypes.NetworkPolicy
+	QuarantineReason  string
+	CreatedAt         time.Time
+}
+
+// Resource builds the explicit host execution resource for vm under stateDir.
+func (vm VMRecord) Resource(stateDir string) hosttypes.Resource {
+	imageDir := filepath.Join(stateDir, "images", strings.TrimPrefix(vm.ImageDigest, "sha256:"))
+	disk := filepath.Join(vm.Directory, "disks", "upper.raw")
+	restoreDir := ""
+	if vm.MemoryPath != "" {
+		restoreDir = filepath.Dir(vm.MemoryPath)
+		disk = filepath.Join(filepath.Dir(restoreDir), "disk.raw")
+	}
+	return hosttypes.Resource{
+		VMID:         vm.ID,
+		Instance:     vm.Instance,
+		Dir:          vm.Directory,
+		Disk:         disk,
+		RunDir:       filepath.Join(vm.Directory, "runs", vm.Instance),
+		RestoreDir:   restoreDir,
+		ImageDir:     imageDir,
+		NetworkToken: "net-" + strings.TrimPrefix(vm.ID, "vm-"),
+		Slot:         vm.Slot,
+		Config: hosttypes.Config{
+			Image: vm.ImageDigest,
+			Shape: vm.Shape,
+		},
+	}
+}
+
+func decodeVMRow(row dbgen.Vm) (VMRecord, error) {
+	vm, err := vmRecordFromRow(row)
+	if err != nil {
+		return VMRecord{}, err
+	}
+	return vm, nil
+}
+
+// vmRecordFromRow populates structural VM columns even when optional JSON
+// metadata (network_policy) is corrupted, returning any decode error alongside
+// the usable record for teardown and quarantine inspection.
+func vmRecordFromRow(row dbgen.Vm) (VMRecord, error) {
+	createdAt, _ := time.Parse(time.RFC3339Nano, row.CreatedAt)
+	var netPolicy *hosttypes.NetworkPolicy
+	var decodeErr error
+	if len(row.NetworkPolicy) > 0 {
+		var p hosttypes.NetworkPolicy
+		if err := json.Unmarshal(row.NetworkPolicy, &p); err != nil {
+			decodeErr = fmt.Errorf("decode vm %s network policy: %w", row.ID, err)
+		} else {
+			netPolicy = &p
+		}
+	}
+	return VMRecord{
+		ID:          row.ID,
+		Slot:        int(row.Slot),
+		TenantID:    row.TenantID,
+		SandboxID:   row.SandboxID,
+		Purpose:     row.Purpose,
+		State:       row.State,
+		Instance:    row.Instance,
+		Directory:   row.Directory,
+		ImageDigest: row.ImageDigest,
+		Shape: types.Shape{
+			VCPUs:     int(row.Vcpus),
+			MemoryMiB: row.MemoryMib,
+			DiskMiB:   row.DiskMib,
+		},
+		HostBytes:         row.HostBytes,
+		HostMemoryMiB:     row.HostMemoryMib,
+		BackingSnapshotID: row.BackingSnapshotID,
+		MemoryPath:        row.MemoryPath,
+		NetworkMode:       row.NetworkMode,
+		NetworkPolicy:     netPolicy,
+		QuarantineReason:  row.QuarantineReason,
+		CreatedAt:         createdAt,
+	}, decodeErr
+}
+
+func validateShape(shape types.Shape) error {
+	if shape.VCPUs < 1 || shape.VCPUs > 64 || shape.MemoryMiB < 64 || shape.MemoryMiB > 262144 || shape.DiskMiB < 16 || shape.DiskMiB > 1048576 {
+		return errs.InvalidInput("sandbox.shape", "shape dimensions out of bounds")
+	}
+	return nil
+}
+
+func runtimeHostBytes(shape types.Shape) int64 {
+	return (shape.DiskMiB << 20) + (64 << 20)
+}
+
+func runtimeHostMemoryMiB(shape types.Shape) int64 {
+	return shape.MemoryMiB + 64
+}
 
 type vmAllocParams struct {
 	TenantID          string

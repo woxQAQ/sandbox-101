@@ -82,7 +82,7 @@ func New(services Services) http.Handler {
 
 		v1.GET("/sandboxes", h.listSandboxes)
 		v1.GET("/sandboxes/:id", h.getSandbox)
-		v1.POST("/sandboxes", h.claimSandbox)
+		v1.POST("/claim", h.claimSandbox)
 		v1.DELETE("/sandboxes/:id", h.releaseSandbox)
 		v1.POST("/sandboxes/:id/configure", h.configureSandbox)
 		v1.POST("/sandboxes/:id/renew", h.renewSandbox)
@@ -100,6 +100,7 @@ func New(services Services) http.Handler {
 		v1.GET("/checkpoints", h.listCheckpoints)
 		v1.GET("/checkpoints/:id", h.getCheckpoint)
 		v1.DELETE("/checkpoints/:id", h.deleteCheckpoint)
+		v1.POST("/checkpoints/:id/claim", h.claimCheckpoint)
 		v1.POST("/checkpoints/:id/fork", h.forkCheckpoint)
 	}
 
@@ -426,6 +427,24 @@ func (h *Services) deleteCheckpoint(c *gin.Context) {
 		return
 	}
 	c.Status(http.StatusNoContent)
+}
+
+func (h *Services) claimCheckpoint(c *gin.Context) {
+	key, ok := optionalIdemKey(c)
+	if !ok {
+		return
+	}
+	var request types.ClaimCheckpointRequest
+	if err := decodeJSONBody(c, &request, true); err != nil {
+		writeError(c, err)
+		return
+	}
+	delivery, err := h.Sandbox.ClaimCheckpoint(c.Request.Context(), principal(c), key, c.Param("id"), request)
+	if err != nil {
+		writeError(c, err)
+		return
+	}
+	c.JSON(http.StatusCreated, delivery)
 }
 
 func (h *Services) forkCheckpoint(c *gin.Context) {

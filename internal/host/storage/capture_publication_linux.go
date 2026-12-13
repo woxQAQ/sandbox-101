@@ -57,14 +57,7 @@ func (c *CaptureBoundary) SealPublication(directory string, manifest []byte) err
 }
 
 func validSnapshotPublishTarget(parentName, name string) bool {
-	switch parentName {
-	case "snapshots":
-		return ValidResourceID(name, "tpl-") || ValidResourceID(name, "ckpt-")
-	case "goldens":
-		return ValidResourceID(name, "gold-")
-	default:
-		return false
-	}
+	return parentName == "snapshots" && ValidResourceID(name, "snap-")
 }
 
 // Publish moves the sealed directory to its frozen snapshot destination. A

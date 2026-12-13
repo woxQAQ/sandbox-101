@@ -500,8 +500,13 @@ INSERT INTO vms(
 		t.Fatal(err)
 	}
 	cp.Backend.Mu.Lock()
-	cp.Backend.Observations[deadVMID] = hosttypes.Observation{Alive: false}
-	cp.Backend.Observations[sb.VMID] = hosttypes.Observation{Alive: true, PID: 4242}
+	cp.Backend.Observations[deadVMID] = hosttypes.Observation{
+		Alive: false,
+	}
+	cp.Backend.Observations[sb.VMID] = hosttypes.Observation{
+		Alive: true,
+		PID:   4242,
+	}
 	cp.Backend.Mu.Unlock()
 
 	// Point sb.vm_id to the dead VM so live VM is only discoverable through extra quarantined VMs.

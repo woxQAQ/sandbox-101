@@ -12,7 +12,7 @@ import (
 )
 
 func runLiveDaemonAdoption(t *testing.T, ctx context.Context, dep *rtharness.Deployment) {
-	// Setup: isolated tenant with one golden build + claimed sandbox + live shell state.
+	// Build a tenant template, claim a sandbox, and keep a shell session alive.
 	tenant := dep.NewTenant(t, ctx, "adoption", 2, 4096)
 	cp := tenant.Build(t, ctx, "adoption-build", "")
 	sb := tenant.Claim(t, ctx, "adoption-claim", types.ClaimSandboxRequest{

@@ -1,6 +1,7 @@
 package component_test
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/woxQAQ/silo/internal/application"
 	"github.com/woxQAQ/silo/internal/errs"
 	hosttypes "github.com/woxQAQ/silo/internal/host/types"
 	"github.com/woxQAQ/silo/test/harness"
@@ -65,6 +67,55 @@ func TestIdempotencyUncertainOutcomePreservesKeyAndForbidsRetry(t *testing.T) {
 		code:        types.CodeConflict,
 		shouldRetry: "false",
 	})
+}
+
+func TestImagePullCancellationReleasesClaimKey(t *testing.T) {
+	t.Parallel()
+	parent, shutdown := context.WithCancel(t.Context())
+	defer shutdown()
+	cp := harness.OpenControlPlane(t, func(opts *application.Options) {
+		opts.Context = parent
+	})
+	handler := cp.HTTPHandler()
+	shutdown()
+
+	const body = `{"image":"127.0.0.1/guest:v1",` + claimShapeJSON + `}`
+	// A retained outcome_unknown would forbid the second attempt.
+	for range 2 {
+		assertAPIErrorResponse(t, callClaimWithHeaders(handler, "cancel-pull", body), wantAPIError{
+			status:      http.StatusServiceUnavailable,
+			code:        types.CodeUnavailable,
+			shouldRetry: "true",
+			retryAfter:  "1",
+		})
+	}
+	cp.Reopen(t, func(opts *application.Options) {
+		opts.Context = t.Context()
+	})
+	assertAPIErrorResponse(t, callClaimWithHeaders(cp.HTTPHandler(), "cancel-pull", body), wantAPIError{
+		status:      http.StatusUnprocessableEntity,
+		code:        types.CodeIncompatible,
+		shouldRetry: "false",
+	})
+}
+
+func TestRegistryPolicyDenialReleasesClaimKey(t *testing.T) {
+	t.Parallel()
+	cp := harness.OpenControlPlane(t, nil)
+	handler := cp.HTTPHandler()
+	const key = "registry-policy"
+	for _, host := range []string{"127.0.0.1", "10.0.0.1", "169.254.169.254", "[::1]"} {
+		body := fmt.Sprintf(`{"image":"%s/guest:v1",`+claimShapeJSON+`}`, host)
+		assertAPIErrorResponse(t, callClaimWithHeaders(handler, key, body), wantAPIError{
+			status:      http.StatusUnprocessableEntity,
+			code:        types.CodeIncompatible,
+			shouldRetry: "false",
+		})
+	}
+	body := fmt.Sprintf(`{"image":%q,`+claimShapeJSON+`}`, harness.DefaultImage)
+	if got := callClaimWithHeaders(handler, key, body); got.Code != http.StatusCreated {
+		t.Fatalf("corrected claim with same key: %d %s", got.Code, got.Body)
+	}
 }
 
 func TestIdempotencyZeroSideEffectFailureReleasesKeyForRetry(t *testing.T) {
@@ -215,7 +266,7 @@ type wantAPIError struct {
 }
 
 func callClaimWithHeaders(handler http.Handler, key, body string) *httptest.ResponseRecorder {
-	req := httptest.NewRequest(http.MethodPost, "/v1/sandboxes", strings.NewReader(body))
+	req := httptest.NewRequest(http.MethodPost, "/v1/claim", strings.NewReader(body))
 	req.Header.Set("Authorization", "Bearer "+harness.RootToken)
 	req.Header.Set("X-Tenant-ID", "tenant")
 	req.Header.Set("Content-Type", "application/json")

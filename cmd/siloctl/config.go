@@ -1,52 +1,90 @@
 package main
 
 import (
-	"fmt"
+	"time"
 
 	"github.com/spf13/pflag"
 
+	"github.com/woxQAQ/silo/internal/cli"
 	loader "github.com/woxQAQ/silo/internal/config"
 )
 
-type settings struct {
-	Config      string `mapstructure:"config"`
-	Endpoint    string `mapstructure:"endpoint"`
-	TokenFile   string `mapstructure:"token-file"`
-	Tenant      string `mapstructure:"tenant"`
-	Key         string `mapstructure:"key"`
-	RequestFile string `mapstructure:"request-file"`
+type baseConfig struct {
+	Config string `mapstructure:"config"`
+	Socket string `mapstructure:"socket"`
 }
 
-const businessUsage = `usage: siloctl --token-file FILE [options] {status|drain|tenant|credentials|list|templates|get-template ID|delete-template ID|fork-template ID|checkpoints|get-checkpoint ID|delete-checkpoint ID|fork-checkpoint ID|get ID|claim|create-template|configure ID|renew ID|pause ID|resume ID|checkpoint ID|release ID|fork ID|exec ID COMMAND...}
-       siloctl admin COMMAND [options]  (see siloctl admin --help)`
+type imageImportConfig struct {
+	baseConfig `mapstructure:",squash"`
 
-func commandFlags(name, usage string) *pflag.FlagSet {
-	flags := pflag.NewFlagSet(name, pflag.ContinueOnError)
-	flags.Usage = func() {
-		_, _ = fmt.Fprintln(flags.Output(), usage)
-		flags.PrintDefaults()
-	}
-	flags.String("config", "", "explicit configuration file")
-	return flags
+	OCILayout       string `mapstructure:"oci-layout"`
+	Digest          string `mapstructure:"digest"`
+	Materialization string `mapstructure:"materialization"`
+	MaxBytes        int64  `mapstructure:"max-bytes"`
+	MaxFiles        int64  `mapstructure:"max-files"`
 }
 
-func newFlagSet() *pflag.FlagSet {
-	flags := commandFlags("siloctl", businessUsage)
-	flags.SetInterspersed(false)
-	flags.String("endpoint", "http://127.0.0.1:7777", "Silo business HTTP endpoint")
-	flags.String("token-file", "", "private bearer token file")
-	flags.String("tenant", "", "root administrator's target tenant")
-	flags.String("key", "", "optional Idempotency-Key header for safe retries")
-	flags.String("request-file", "", "private JSON file containing the typed request body")
-	return flags
+type gcConfig struct {
+	baseConfig `mapstructure:",squash"`
+
+	DryRun   bool          `mapstructure:"dry-run"`
+	GCBatch  int           `mapstructure:"gc-batch"`
+	GCBudget time.Duration `mapstructure:"gc-budget"`
 }
 
-func parseConfig(args []string) (settings, []string, error) {
-	flags := newFlagSet()
-	var result settings
-	if err := flags.Parse(args); err != nil {
-		return result, nil, err
-	}
-	err := loader.Load(flags, "SILOCTL", &result)
-	return result, flags.Args(), err
+type quarantineTargetConfig struct {
+	baseConfig `mapstructure:",squash"`
+
+	Kind string `mapstructure:"kind"`
+	ID   string `mapstructure:"id"`
+}
+
+type quarantinePurgeConfig struct {
+	quarantineTargetConfig `mapstructure:",squash"`
+
+	Force bool `mapstructure:"force"`
+}
+
+func registerBaseFlags(fs *pflag.FlagSet) {
+	fs.String("config", "", "explicit configuration file")
+	fs.String("socket", "/run/silo/management.sock", "Silo local administration socket")
+}
+
+func registerImageImportFlags(fs *pflag.FlagSet) {
+	fs.String("oci-layout", "", "local OCI layout directory (requires --digest)")
+	fs.String("digest", "", "OCI manifest digest (used with --oci-layout)")
+	fs.String("materialization", "", "layered-erofs-v1 or merged-oci-erofs-v1")
+	fs.Int64("max-bytes", 0, "bounded unpacked image bytes (0 selects importer default)")
+	fs.Int64("max-files", 0, "bounded image entries (0 selects importer default)")
+}
+
+func registerGCFlags(fs *pflag.FlagSet) {
+	fs.Bool("dry-run", false, "read-only GC inventory")
+	fs.Int("gc-batch", 16, "maximum artifacts per collection pass")
+	fs.Duration("gc-budget", 2*time.Second, "collection time budget")
+}
+
+func registerQuarantineTargetFlags(fs *pflag.FlagSet) {
+	fs.String("kind", "", "quarantine object kind (sandbox or vm)")
+	fs.String("id", "", "quarantine object id")
+}
+
+func registerQuarantinePurgeFlags(fs *pflag.FlagSet) {
+	registerQuarantineTargetFlags(fs)
+	fs.Bool("force", false, "forcibly terminate live processes in quarantined VM scopes during purge")
+}
+
+func configSchema() *pflag.FlagSet {
+	fs := pflag.NewFlagSet("siloctl-schema", pflag.ContinueOnError)
+	registerBaseFlags(fs)
+	registerImageImportFlags(fs)
+	registerGCFlags(fs)
+	registerQuarantinePurgeFlags(fs)
+	return fs
+}
+
+func loadConfig(cmd *cli.Command, out any) error {
+	return loader.LoadWithOptions(cmd.FlagSet(), "SILOCTL", out, loader.Options{
+		AllowedKeys: configSchema(),
+	})
 }

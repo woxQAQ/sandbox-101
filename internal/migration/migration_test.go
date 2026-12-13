@@ -25,20 +25,27 @@ func TestInstallBaselineAndVerifyIdentity(t *testing.T) {
 		t.Fatal("InstallBaseline accepted an already-initialized database")
 	}
 
-	// Verify expected resource tables exist.
 	for _, table := range []string{
 		"tenants",
 		"images",
+		"image_references",
 		"image_caches",
 		"snapshots",
+		"templates",
+		"checkpoints",
+		"boot_caches",
 		"vms",
 		"sandboxes",
 		"idempotency_keys",
 	} {
-		var name string
-		err := db.QueryRowContext(t.Context(), "SELECT name FROM sqlite_schema WHERE type='table' AND name=?", table).Scan(&name)
+		var strict bool
+		err := db.QueryRowContext(t.Context(), `SELECT strict FROM pragma_table_list
+			WHERE schema='main' AND type='table' AND name=?`, table).Scan(&strict)
 		if err != nil {
-			t.Fatalf("expected table %q missing: %v", table, err)
+			t.Fatalf("inspect table %q: %v", table, err)
+		}
+		if !strict {
+			t.Errorf("table %q is not STRICT", table)
 		}
 	}
 }

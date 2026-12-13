@@ -1,5 +1,11 @@
 # `internal/image` 契约
 
-`internal/image` 拥有 `images` 与 `image_caches` 表，同步编排 `internal/host/erofs` 完成 OCI 镜像导入、层缓存复用、目录查询与安全清理。
+`internal/image` 拥有 `images`、`image_references` 和 `image_caches` 表，同步编排 `internal/host/erofs` 完成 OCI 镜像导入、层缓存复用、目录查询与安全清理。
+
+- `Resolve` 将 Docker 引用规范化，命中本地记录时直接返回平台 manifest digest。未命中时通过 ORAS 匿名拉取。裸 digest 仅在本地使用。`image_references` 在新镜像发布事务内更新，删除镜像行时级联删除映射。
+- 节点最多同时执行 4 个远端拉取，每个租户最多发起 1 个。按规范化引用合并请求，每个等待者使用自己的请求期限。共享任务受服务生命周期约束，最后一个等待者离开时取消。其他引用超限时直接返回可重试的容量错误。管理员归档导入有独立的串行队列。如果下载期间管理员已导入同名镜像，拉取方在物化锁内复核映射并使用本地结果。
+- 拉取总时限为 15 分钟。每个未结束的响应体每 30 秒至少需要读取 32 KiB，否则中断并返回临时错误。认证和重定向请求也受此约束。远端只访问公网 HTTPS 地址，域名解析到的非公网地址均拒绝连接。
+- 拉取、归档导入和本地物化共用 `erofs.ValidateImageManifest` 和 `erofs.ValidateImageConfig`。拉取时先检查全部层的数量、媒体类型、摘要和累计大小，再请求配置，核对平台与 DiffID 后才下载层。归档流式写入时记录实际摘要、大小与文件头，校验归档引用时直接查表。EROFS 物化仍独立校验输入。
+- 每个操作独占 `image-staging/op-<id>/`。并行拉取按实际写入量共享 16 GiB 暂存额度，本地归档单独限制为 16 GiB，两者在写入前预扣字节，按节点累计写入 16 MiB 或经过 1 秒复核宿主磁盘余量，额度不足时提前复核，仍不足返回 `429`。操作结束与启动恢复都通过 `SafeRemoveTree` 逐项清理。清理失败会记录告警并保留残留项，后续操作使用独立目录。暂存父目录拒绝符号链接和跨挂载点访问。下载与解包期间不持有目录写锁。
 
 - 导入前写入 `images(state='importing')`，产物校验并原子发布后置为 `ready`；失败或崩溃残留标记为 `deleting`，由统一清理器经 `SafeRemoveTree` 幂等回收。

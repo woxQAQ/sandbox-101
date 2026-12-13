@@ -233,6 +233,18 @@ func runExpirePauseConcurrentRenewRace(t *testing.T, autoRenew bool) {
 		time.Sleep(1 * time.Second)
 	}
 
+	// Install the hook before auto-renew can inspect the fake backend.
+	scanned := make(chan struct{})
+	var markScanned sync.Once
+	cp.Backend.Before = func(op string, res hosttypes.Resource) error {
+		if op == "network" && res.VMID == blocker.VMID {
+			markScanned.Do(func() {
+				close(scanned)
+			})
+		}
+		return nil
+	}
+
 	releaseTx := holdWriteTx(t, cp.DB)
 	renewErrCh := make(chan error, 1)
 	go func() {
@@ -248,15 +260,6 @@ func runExpirePauseConcurrentRenewRace(t *testing.T, autoRenew bool) {
 	}()
 
 	time.Sleep(time.Until(target.Deadline) + 100*time.Millisecond)
-
-	scanned := make(chan struct{})
-	var markScanned sync.Once
-	cp.Backend.Before = func(op string, res hosttypes.Resource) error {
-		if op == "network" && res.VMID == blocker.VMID {
-			markScanned.Do(func() { close(scanned) })
-		}
-		return nil
-	}
 
 	expireErrCh := make(chan error, 1)
 	go func() {

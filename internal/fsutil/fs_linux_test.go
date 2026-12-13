@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"golang.org/x/sys/unix"
@@ -395,9 +396,12 @@ func TestDirRegularBytes(t *testing.T) {
 func TestFitsDisk(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
-		name                     string
-		held, free, safety, need int64
-		want                     bool
+		name   string
+		held   int64
+		free   int64
+		safety int64
+		need   int64
+		want   bool
 	}{
 		{"exact_fit", 100, 500, 150, 250, true},
 		{"zero_need_exact", 350, 500, 150, 0, true},
@@ -509,5 +513,95 @@ func BenchmarkDigestFile(b *testing.B) {
 				}
 			})
 		})
+	}
+}
+
+func TestOpenPrivateFileAndReadBoundedRegularFile(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "audit.jsonl")
+
+	file, size, err := OpenPrivateFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY)
+	if err != nil || size != 0 {
+		t.Fatalf("OpenPrivateFile(create) = %v, size=%d", err, size)
+	}
+	if _, err := file.WriteString("hello"); err != nil {
+		_ = file.Close()
+		t.Fatal(err)
+	}
+	_ = file.Close()
+
+	data, err := ReadBoundedRegularFile(path, 5, true)
+	if err != nil || string(data) != "hello" {
+		t.Fatalf("ReadBoundedRegularFile(exact) = %q, %v", data, err)
+	}
+	if _, err := ReadBoundedRegularFile(path, 4, true); !errors.Is(err, ErrFileTooLarge) {
+		t.Fatalf("ReadBoundedRegularFile(over limit) = %v, want ErrFileTooLarge", err)
+	}
+	if err := os.Chmod(path, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := OpenPrivateFile(path, os.O_RDWR); !errors.Is(err, ErrNotPrivateFile) {
+		t.Fatalf("OpenPrivateFile(0644) = %v, want ErrNotPrivateFile", err)
+	}
+	if _, err := ReadBoundedRegularFile(path, 16, true); !errors.Is(err, ErrNotPrivateFile) {
+		t.Fatalf("ReadBoundedRegularFile(0644 private) = %v, want ErrNotPrivateFile", err)
+	}
+	if _, err := ReadBoundedRegularFile(path, 16, false); err != nil {
+		t.Fatalf("ReadBoundedRegularFile(0644 public) = %v", err)
+	}
+}
+
+func TestOpenRegularNonBlockAndConfinedDir(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	fifo := filepath.Join(dir, "pipe")
+	if err := unix.Mkfifo(fifo, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := OpenRegularNonBlock(fifo); !errors.Is(err, ErrNotRegularFile) {
+		t.Fatalf("OpenRegularNonBlock(fifo) = %v, want ErrNotRegularFile", err)
+	}
+
+	parent, err := OpenDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_ = parent.Close()
+	}()
+	sub, err := OpenConfinedDir(parent, "stage", true, 0o700)
+	if err != nil {
+		t.Fatalf("OpenConfinedDir(create) = %v", err)
+	}
+	if err := MkdirAt(sub, "op-1", 0o700); err != nil {
+		_ = sub.Close()
+		t.Fatalf("MkdirAt = %v", err)
+	}
+	_ = sub.Close()
+
+	outside := t.TempDir()
+	if err := os.Symlink(outside, filepath.Join(dir, "escape")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := OpenConfinedDir(parent, "escape", false, 0o700); err == nil {
+		t.Fatal("OpenConfinedDir followed symlink")
+	}
+}
+
+func TestIsTransientIOError(t *testing.T) {
+	t.Parallel()
+	if IsTransientIOError(errors.New("bad manifest")) {
+		t.Fatal("non-errno error reported as transient IO")
+	}
+	for _, definite := range []syscall.Errno{syscall.ENOENT, syscall.ENOTDIR, syscall.EISDIR, syscall.ELOOP} {
+		if IsTransientIOError(definite) {
+			t.Fatalf("%v reported as transient IO", definite)
+		}
+	}
+	for _, transient := range []syscall.Errno{syscall.EIO, syscall.EACCES, syscall.EMFILE} {
+		if !IsTransientIOError(transient) {
+			t.Fatalf("%v not reported as transient IO", transient)
+		}
 	}
 }

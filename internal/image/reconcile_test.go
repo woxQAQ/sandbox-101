@@ -33,7 +33,9 @@ func TestCollectSkipsLayerCacheGCWhenReadyManifestCorrupt(t *testing.T) {
 	if err := os.WriteFile(cacheFile, []byte("layer-data"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	witnessRaw, err := json.Marshal(erofs.ImageCacheWitness{Path: cacheDir})
+	witnessRaw, err := json.Marshal(erofs.ImageCacheWitness{
+		Path: cacheDir,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

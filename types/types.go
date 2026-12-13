@@ -61,7 +61,7 @@ type Tenant struct {
 
 // CreateTemplateRequest is the request body for POST /v1/templates.
 type CreateTemplateRequest struct {
-	Image      string `json:"image"`                 // Published OCI manifest digest.
+	Image      string `json:"image"`                 // Docker image reference or local OCI manifest digest.
 	Shape      Shape  `json:"shape"`                 // Template capacity.
 	Warmup     string `json:"warmup,omitempty"`      // Guest command executed before capture.
 	TTLSeconds int64  `json:"ttl_seconds,omitempty"` // Optional retention TTL; 0 never expires.
@@ -82,16 +82,26 @@ type CreateCheckpointRequest struct {
 	TTLSeconds int64 `json:"ttl_seconds,omitempty"` // Optional retention TTL; 0 never expires.
 }
 
-// ClaimSandboxRequest is the request body for POST /v1/sandboxes. Exactly one of
-// Image, TemplateID, or CheckpointID selects the provisioning source.
+// ClaimSandboxRequest selects an image or template for POST /v1/claim.
 type ClaimSandboxRequest struct {
-	Image              string            `json:"image,omitempty"`
-	Shape              *Shape            `json:"shape,omitempty"` // Required with Image; optional exact match with TemplateID/CheckpointID.
-	TemplateID         string            `json:"template_id,omitempty"`
-	CheckpointID       string            `json:"checkpoint_id,omitempty"`
-	TTLSeconds         int64             `json:"ttl_seconds,omitempty"` // Lease TTL; 0 selects 300s.
+	Image              string            `json:"image,omitempty"`       // Docker image reference or local OCI manifest digest.
+	Shape              *Shape            `json:"shape,omitempty"`       // Required with Image, optional exact match with TemplateID.
+	TemplateID         string            `json:"template_id,omitempty"` // Mutually exclusive with Image.
+	TTLSeconds         int64             `json:"ttl_seconds,omitempty"` // Lease duration in seconds. Zero selects 300s.
 	OnExpire           string            `json:"on_expire,omitempty"`   // "kill" (default) or "pause".
-	AutoRenew          bool              `json:"auto_renew,omitempty"`
+	AutoRenew          bool              `json:"auto_renew,omitempty"`  // Renew the lease on data-plane admission.
+	Env                map[string]string `json:"env,omitempty"`
+	Policy             Policy            `json:"policy"`
+	CredentialsVersion string            `json:"credentials_version,omitempty"`
+}
+
+// ClaimCheckpointRequest sets the new sandbox's lease and runtime settings
+// for POST /v1/checkpoints/:id/claim. The path identifies the checkpoint (ckpt-*).
+type ClaimCheckpointRequest struct {
+	Shape              *Shape            `json:"shape,omitempty"`       // Optional exact match with the checkpoint.
+	TTLSeconds         int64             `json:"ttl_seconds,omitempty"` // Lease duration in seconds. Zero selects 300s.
+	OnExpire           string            `json:"on_expire,omitempty"`   // "kill" (default) or "pause".
+	AutoRenew          bool              `json:"auto_renew,omitempty"`  // Renew the lease on data-plane admission.
 	Env                map[string]string `json:"env,omitempty"`
 	Policy             Policy            `json:"policy"`
 	CredentialsVersion string            `json:"credentials_version,omitempty"`
@@ -165,7 +175,7 @@ type Sandbox struct {
 	CreatedAt        time.Time         `json:"created_at"`
 }
 
-// Checkpoint is a tenant-owned published point-in-time snapshot of one sandbox.
+// Checkpoint is a tenant-owned reference to a sandbox's state at capture time.
 type Checkpoint struct {
 	ID        string     `json:"id"` // ckpt-*
 	TenantID  string     `json:"tenant_id"`

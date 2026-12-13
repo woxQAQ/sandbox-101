@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -11,7 +12,9 @@ import (
 	"github.com/woxQAQ/silo/internal/application"
 	"github.com/woxQAQ/silo/internal/egress"
 	hosttypes "github.com/woxQAQ/silo/internal/host/types"
+	"github.com/woxQAQ/silo/internal/sandbox"
 	"github.com/woxQAQ/silo/internal/store"
+	"github.com/woxQAQ/silo/internal/tenant"
 	"github.com/woxQAQ/silo/test/harness"
 	"github.com/woxQAQ/silo/types"
 )
@@ -37,32 +40,75 @@ func TestPauseCheckpointWithoutLaunchAndResumeCleansSleepSnapshot(t *testing.T) 
 		t.Fatalf("paused VM directory still exists: %v", err)
 	}
 
-	// Checkpoint while paused publishes the sleep snapshot WITHOUT launching a VM.
 	launchesBefore := cp.Backend.Count("launch")
-	cpPaused := checkpointSandbox(t, cp, sb.ID)
-	if cpPaused.SandboxID != sb.ID {
-		t.Fatalf("paused checkpoint = %+v", cpPaused)
+	createA := func() types.Checkpoint {
+		a, err := cp.App.Sandbox.Checkpoint(ctx, cp.Tenant, "paused-a", sb.ID, types.CreateCheckpointRequest{
+			TTLSeconds: 60,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return a
 	}
-	if cp.Backend.Count("launch") != launchesBefore {
-		t.Fatal("checkpointing a paused sandbox unexpectedly launched a VM")
+	a := createA()
+	b, err := cp.App.Sandbox.Checkpoint(ctx, cp.Tenant, "paused-b", sb.ID, types.CreateCheckpointRequest{
+		TTLSeconds: 120,
+	})
+	if err != nil || b.ID == a.ID || b.ExpiresAt == nil || b.ExpiresAt.Sub(b.CreatedAt) != 120*time.Second {
+		t.Fatalf("independent checkpoints A=%+v B=%+v err=%v", a, b, err)
 	}
-
-	// Deleting cpPaused while paused unpublishes it but retains files needed for Resume.
-	if err := cp.App.Sandbox.DeleteCheckpoint(ctx, cp.Tenant, "", cpPaused.ID); err != nil {
+	if replay := createA(); replay.ID != a.ID || !replay.CreatedAt.Equal(a.CreatedAt) {
+		t.Fatalf("replay = %+v, want %+v", replay, a)
+	}
+	for _, shot := range []types.Checkpoint{a, b} {
+		if shot.SandboxID != sb.ID || !strings.HasPrefix(shot.ID, "ckpt-") || snapshotOf(t, cp.DB, shot.ID) != sleepSnapshotID {
+			t.Fatalf("checkpoint %+v must reference %s", shot, sleepSnapshotID)
+		}
+	}
+	if err := cp.App.Sandbox.DeleteCheckpoint(ctx, cp.Tenant, "", a.ID); err != nil {
 		t.Fatal(err)
 	}
-	snapDir := filepath.Join(cp.StateDir, "snapshots", cpPaused.ID)
+	c := checkpointSandbox(t, cp, sb.ID)
+	if c.ID == a.ID || c.ID == b.ID || c.ExpiresAt != nil || snapshotOf(t, cp.DB, c.ID) != sleepSnapshotID {
+		t.Fatalf("new permanent checkpoint = %+v", c)
+	}
+	if replay := createA(); replay.ID != a.ID {
+		t.Fatalf("replay after deletion = %+v, want %s", replay, a.ID)
+	}
+	if _, err := cp.App.Catalog.GetCheckpoint(ctx, cp.Tenant, a.ID); !errors.Is(err, sandbox.ErrNotFound) {
+		t.Fatalf("deleted A became visible: %v", err)
+	}
+	if got, err := cp.App.Catalog.GetCheckpoint(ctx, cp.Tenant, b.ID); err != nil || got.ExpiresAt == nil || !got.ExpiresAt.Equal(*b.ExpiresAt) {
+		t.Fatalf("B expiry changed: %+v, %v", got, err)
+	}
+	if list, err := cp.App.Catalog.Checkpoints(ctx, cp.Tenant); err != nil || len(list) != 2 {
+		t.Fatalf("expected only B and C: %+v, %v", list, err)
+	}
+	if cp.Backend.Count("launch") != launchesBefore || cp.Backend.Count("capture") != 1 {
+		t.Fatal("paused checkpoints must reuse the single Pause capture without launching a VM")
+	}
+	assertStorage(t, cp, 2*sb.Shape.DiskMiB+sb.Shape.MemoryMiB)
+	for _, id := range []string{b.ID, c.ID} {
+		if err := cp.App.Sandbox.DeleteCheckpoint(ctx, cp.Tenant, "", id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	snapDir := filepath.Join(cp.StateDir, "snapshots", sleepSnapshotID)
 	if _, err := os.Stat(snapDir); err != nil {
 		t.Fatalf("snapshot directory deleted while paused sandbox still needs it: %v", err)
 	}
 
-	// Resume restores from sleep snapshot and cleans up the unpublished sleep snapshot directory.
+	cp.Reopen(t, nil)
 	resumed, err := cp.App.Sandbox.Resume(ctx, cp.Tenant, "", sb.ID)
 	if err != nil || resumed.State != types.StateRunning || resumed.VMID == "" || resumed.VMID == origVMID {
 		t.Fatalf("resume = %+v, %v", resumed, err)
 	}
+	assertStorage(t, cp, sb.Shape.DiskMiB)
+	if resumed.ID != sb.ID || resumed.ProvisionSource != sb.ProvisionSource {
+		t.Fatalf("resume changed sandbox identity or initial provision source: %+v", resumed)
+	}
 	if _, err := os.Stat(snapDir); !os.IsNotExist(err) {
-		t.Fatalf("unpublished sleep snapshot was not cleaned after resume: %v", err)
+		t.Fatalf("sleep snapshot was not cleaned after resume: %v", err)
 	}
 }
 
@@ -144,17 +190,16 @@ func TestCheckpointClaimDerivesVMAndDeleteCheckpointReclaimsFiles(t *testing.T) 
 		t.Fatalf("checkpoints list = %+v, %v", list, err)
 	}
 
-	derived, err := cp.App.Sandbox.Claim(ctx, cp.Tenant, "claim-from-ckpt", types.ClaimSandboxRequest{
-		CheckpointID: cpRun.ID,
-	})
+	derived, err := cp.App.Sandbox.ClaimCheckpoint(ctx, cp.Tenant, "claim-from-ckpt", cpRun.ID, types.ClaimCheckpointRequest{})
 	if err != nil || derived.Sandbox.State != types.StateRunning || derived.Sandbox.VMID == sb.VMID {
 		t.Fatalf("claim from checkpoint = %+v, %v", derived, err)
 	}
 
+	snapID := snapshotOf(t, cp.DB, cpRun.ID)
 	if err := cp.App.Sandbox.DeleteCheckpoint(ctx, cp.Tenant, "", cpRun.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(cp.StateDir, "snapshots", cpRun.ID)); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(cp.StateDir, "snapshots", snapID)); !os.IsNotExist(err) {
 		t.Fatalf("deleted checkpoint directory still exists: %v", err)
 	}
 }
@@ -176,9 +221,7 @@ func TestCheckpointClaimActivateFailureLeavesSourceRunning(t *testing.T) {
 		}
 		return nil
 	}
-	if _, err := cp.App.Sandbox.Claim(ctx, cp.Tenant, "claim-activate-failure", types.ClaimSandboxRequest{
-		CheckpointID: ckpt.ID,
-	}); err == nil {
+	if _, err := cp.App.Sandbox.ClaimCheckpoint(ctx, cp.Tenant, "claim-activate-failure", ckpt.ID, types.ClaimCheckpointRequest{}); err == nil {
 		t.Fatal("expected claim from checkpoint to fail when guest activate fails")
 	}
 	cp.Guest.Before = nil
@@ -292,10 +335,29 @@ func assertDataplaneAdmitted(t *testing.T, cp *harness.ControlPlane, sandboxID s
 	_ = conn.Close()
 }
 
+func snapshotOf(t *testing.T, db *store.Database, resourceID string) string {
+	t.Helper()
+	var id string
+	err := db.QueryRowContext(t.Context(), `SELECT snapshot_id FROM checkpoints WHERE id=?
+		UNION ALL SELECT snapshot_id FROM templates WHERE id=?`, resourceID, resourceID).Scan(&id)
+	if err != nil || !strings.HasPrefix(id, "snap-") {
+		t.Fatalf("snapshot for %s = %q, %v", resourceID, id, err)
+	}
+	return id
+}
+
+func assertStorage(t *testing.T, cp *harness.ControlPlane, want int64) {
+	t.Helper()
+	usage, err := tenant.CurrentUsage(t.Context(), cp.DB, cp.Tenant.TenantID)
+	if err != nil || usage.StorageMiB != want {
+		t.Fatalf("tenant usage = %+v, %v, want %d MiB", usage, err, want)
+	}
+}
+
 func sleepSnapshotOf(t *testing.T, cp *harness.ControlPlane, sandboxID string) string {
 	t.Helper()
 	var id string
-	if err := cp.DB.QueryRowContext(t.Context(), `SELECT snapshot_id FROM sandboxes WHERE id = ?`, sandboxID).Scan(&id); err != nil {
+	if err := cp.DB.QueryRowContext(t.Context(), `SELECT suspended_snapshot_id FROM sandboxes WHERE id = ?`, sandboxID).Scan(&id); err != nil {
 		t.Fatal(err)
 	}
 	return id

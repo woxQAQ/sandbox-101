@@ -26,7 +26,7 @@ func TestDeleteSnapshotAndCleanupSnapshotRequireDeletingTombstone(t *testing.T) 
 	db := st.Database()
 	ctx := t.Context()
 	now := time.Now().UTC().Format(time.RFC3339Nano)
-	snapID := "ckpt-ready-unpub"
+	snapID := snapshot.NewID()
 	snapDir := filepath.Join(stateDir, "snapshots", snapID)
 	if err := os.MkdirAll(snapDir, 0o700); err != nil {
 		t.Fatal(err)
@@ -42,20 +42,20 @@ func TestDeleteSnapshotAndCleanupSnapshotRequireDeletingTombstone(t *testing.T) 
 			return err
 		}
 		if _, err := q.InsertSnapshot(ctx, dbgen.InsertSnapshotParams{
-			ID:              snapID,
-			Kind:            snapshot.KindNameCheckpoint,
-			TenantID:        "tenant",
-			SourceSandboxID: "sb-origin",
-			State:           "capturing",
-			Published:       0,
-			StorageMib:      64,
-			HostBytes:       1024,
-			CreatedAt:       now,
+			ID:          snapID,
+			TenantID:    "tenant",
+			ImageDigest: "sha256:test",
+			Vcpus:       1,
+			MemoryMib:   128,
+			DiskMib:     64,
+			State:       "capturing",
+			StorageMib:  64,
+			HostBytes:   1024,
+			CreatedAt:   now,
 		}); err != nil {
 			return err
 		}
 		_, err := q.MarkSnapshotReady(ctx, dbgen.MarkSnapshotReadyParams{
-			Published:      0,
 			ManifestSha256: snapshot.HashManifest([]byte(`{}`)),
 			HostBytes:      1024,
 			ID:             snapID,
@@ -71,7 +71,7 @@ func TestDeleteSnapshotAndCleanupSnapshotRequireDeletingTombstone(t *testing.T) 
 		snapshots: st.Snapshots(),
 	}
 
-	// 1) DeleteSnapshot SQL must refuse a state='ready', published=0 row.
+	// 1) DeleteSnapshot SQL must refuse a state='ready' row.
 	var deleted int64
 	if err := store.WithWriteTx(ctx, db, func(tx *sql.Tx) error {
 		var delErr error
@@ -85,11 +85,7 @@ func TestDeleteSnapshotAndCleanupSnapshotRequireDeletingTombstone(t *testing.T) 
 	}
 
 	// 2) cleanupSnapshot must refuse to remove disk files when state != 'deleting'.
-	row, err := dbgen.New(db).GetSnapshot(ctx, snapID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	removed, err := svc.cleanupSnapshot(ctx, row)
+	removed, err := svc.cleanupSnapshot(ctx, snapID)
 	if err != nil || removed {
 		t.Fatalf("cleanupSnapshot on ready row = (%v, %v), want (false, nil)", removed, err)
 	}
@@ -99,12 +95,12 @@ func TestDeleteSnapshotAndCleanupSnapshotRequireDeletingTombstone(t *testing.T) 
 
 	// 3) Once marked deleting, cleanupSnapshot deletes both disk files and DB row.
 	if err := store.WithWriteTx(ctx, db, func(tx *sql.Tx) error {
-		_, err := dbgen.New(tx).MarkSnapshotDeleting(ctx, snapID)
+		_, err := svc.retireSnapshotIfUnusedInTx(ctx, tx, snapID, true)
 		return err
 	}); err != nil {
 		t.Fatal(err)
 	}
-	removed, err = svc.cleanupSnapshot(ctx, row)
+	removed, err = svc.cleanupSnapshot(ctx, snapID)
 	if err != nil || !removed {
 		t.Fatalf("cleanupSnapshot on deleting row = (%v, %v), want (true, nil)", removed, err)
 	}
@@ -113,7 +109,7 @@ func TestDeleteSnapshotAndCleanupSnapshotRequireDeletingTombstone(t *testing.T) 
 	}
 
 	// 4) Missing row returns (true, nil) without error.
-	removed, err = svc.cleanupSnapshot(ctx, row)
+	removed, err = svc.cleanupSnapshot(ctx, snapID)
 	if err != nil || !removed {
 		t.Fatalf("cleanupSnapshot on missing row = (%v, %v), want (true, nil)", removed, err)
 	}

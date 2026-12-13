@@ -7,7 +7,7 @@
 | 需要回答的问题 | 文档 |
 |---|---|
 | VM、存储、快照、网络与隔离由谁负责？ | [资源架构](architecture.md) |
-| golden 构建、租约、分支、配额与数据接纳如何协同？ | [Sandbox 架构](sandbox-architecture.md) |
+| BootCache、模板构建、租约、分支、配额与数据接纳如何协同？ | [Sandbox 架构](sandbox-architecture.md) |
 | 资源持久化、快照、Reconciler、GC 与备份如何工作？ | [资源集成契约](engine-integration.md) |
 | OCI 支持哪些语义，如何生成和验证 EROFS？ | [镜像物化](image-materialization.md) |
 | Direct CIDR/flow 策略如何安装、核验和撤销？ | [网络策略](network-policy.md) |
@@ -26,6 +26,11 @@
 | Silo 宿主部署、资源预算、密钥与恢复 | [Host](../deploy/host/README.md) |
 | 测试工具、输入材料与各 runner 范围 | [Scripts](../scripts/README.md) |
 | 历史测试使用的源码、材料和运行结果 | [历史验证记录](verification-history.md) |
+
+## RFC
+
+- [RFC 0001 — 供给路径、暖池与快照语义](rfc/0001-provisioning-and-snapshot-semantics.md)
+- [RFC 0002 — Clarify Domain Model](rfc/0002-clarify-domain-model.md)
 
 ## 参考实现研究
 

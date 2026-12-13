@@ -14,12 +14,12 @@
 
 </div>
 
-**Silo** is a single-host control plane that manages tenant sandboxes, golden builds, warm pools, leases, hibernation, checkpoints, forks, OCI/EROFS images, quotas, and garbage collection in one SQLite database. Its stateless in-process host-effects library (`internal/host/`) drives Cloud Hypervisor, cgroup v2, Linux netlink/nftables, EROFS materialization, and `AF_VSOCK`. `siloctl` speaks to Silo's synchronous business HTTP API, while `siloctl admin` talks to the same daemon's peer-authenticated (`SO_PEERCRED`) management Unix socket.
+**Silo** is a single-host control plane that manages tenant sandboxes, boot caches, warm pools, leases, hibernation, checkpoints, forks, OCI/EROFS images, quotas, and garbage collection in one SQLite database. Its stateless in-process host-effects library (`internal/host/`) drives Cloud Hypervisor, cgroup v2, Linux netlink/nftables, EROFS materialization, and `AF_VSOCK`. Tenant workloads use Silo's synchronous business HTTP API and Go `sdk`, while `siloctl` talks to the daemon's peer-authenticated (`SO_PEERCRED`) local management Unix socket.
 
 ## Features
 
 - **Resource-centric SQLite control plane** — Synchronous mutating HTTP endpoints with optional `Idempotency-Key` deduplication, real-time tenant quota and host capacity aggregation, and crash-safe startup/background reconciliation.
-- **Full sandbox lifecycle** — Cold boot, golden snapshot clones, pre-warmed pools, pause/resume (including transparent dataplane auto-resume), templates, checkpoints, and 1–32 branch forks with independent writable disks and immutable COW RAM backings.
+- **Full sandbox lifecycle** — Cold boot, boot cache clones, pre-warmed pools, pause/resume (including transparent dataplane auto-resume), templates, checkpoints, and 1–32 branch forks with independent writable disks and immutable COW RAM backings.
 - **Fail-closed host isolation** — Non-root Cloud Hypervisor processes verified by PID, `start_time`, cgroup v2, and `/proc/PID/maps` private COW mappings; uncertain probes (`ErrUnknown`) preserve live state, and broken objects are isolated as `quarantined` without blocking startup or other tenants.
 - **Layered & merged OCI/EROFS images** — Default `layered-erofs-v1` shares immutable per-`diff_id` EROFS layer payloads across images; explicit `merged-oci-erofs-v1` builds self-contained `umoci` rootfs images with zero silent fallback across profiles.
 - **Dual-portal static Rust guest** — Minimal musl `sandbox-init` mounts EROFS/ext4/OverlayFS and execs `systemd`; `sandbox-agent` isolates host Control (`vsock:2046`) from unprivileged tenant Workload (`vsock:2048`) over length-prefixed JSON+binary framing.
@@ -29,8 +29,8 @@
 
 ```mermaid
 flowchart LR
-    C[siloctl / SDK] --> B[Business HTTP]
-    M[siloctl admin] --> U[Management UDS]
+    C[HTTP Clients / Go SDK] --> B[Business HTTP]
+    M[siloctl] --> U[Management UDS]
     B --> H[Silo Control Plane & Reconciler]
     U --> H
     H --> D[(SQLite + Private Credentials)]
@@ -44,7 +44,7 @@ The repository contains one root Go module (`github.com/woxQAQ/silo`), an isolat
 
 | Path | Responsibility |
 | --- | --- |
-| `cmd/{silo,siloctl}` | Daemon entrypoint (config, `slog`, `doctor`, offline backup/restore) and business/admin CLI |
+| `cmd/{silo,siloctl}` | Daemon entrypoint (`serve`, `doctor`, offline `backup`/`restore-backup`, PKI/key rotation) and local management UDS CLI (`status`, `image`, `gc`, `quarantine`) |
 | `internal/` | Silo control plane: HTTP/UDS API, auth, tenants, SQLite store, lifecycle & `Reconciler`, images, GC, dataplane, egress proxy |
 | `internal/host/` | Explicit host effects: Cloud Hypervisor & cgroup v2 (`ch`), netlink/nftables (`net`), OCI/EROFS (`erofs`), vsock (`guest`), storage (`storage`) |
 | `guest/` | Rust guest workspace: `sandbox-agent`, `sandbox-init`, and `systemd` unit |
@@ -80,33 +80,32 @@ just test-native           # SANDBOX_REQUIRE_EROFS_TESTS=1 go test -race ./...
 
 ## Usage
 
-Config files passed via `--config FILE` accept flat, hyphenated YAML, JSON, or TOML keys with strict validation (precedence: CLI flags > `SILO_`/`SILOCTL_`/`SILOCTL_ADMIN_` env vars > config file > defaults). Logs write to `stderr` (`--log-level`, `--log-format`). See [docs/silo-control.md](docs/silo-control.md) for the full configuration and control contract.
+Config files passed via `--config FILE` accept flat, hyphenated YAML, JSON, or TOML keys with strict validation (precedence: CLI flags > `SILO_`/`SILOCTL_` env vars > config file > defaults). Logs write to `stderr` (`--log-level`, `--log-format`). See [docs/silo-control.md](docs/silo-control.md) for the full configuration and control contract.
 
 ```bash
 # Host preflight check (KVM, TUN, cgroup v2, nftables, image tools, COW storage, state)
-silo --config /etc/silo/config.yaml --mode doctor
+silo doctor --config /etc/silo/config.yaml
 
 # First-time initialization of a new empty 0700 state directory (run once only)
-silo --config /private/silo.yaml --init
+silo serve --config /private/silo.yaml --init
 
 # Normal startup (with optional env overrides)
-SILO_LISTEN="127.0.0.1:8888" SILO_LOG_FORMAT="json" silo --config /private/silo.yaml
+SILO_LISTEN="127.0.0.1:8888" SILO_LOG_FORMAT="json" silo serve --config /private/silo.yaml
 ```
 
 > [!IMPORTANT]
 > Never pass `--init` against an existing state directory.
 
 ```bash
-# Business HTTP API
-siloctl --config /private/siloctl.yaml --key claim-001 --request-file /private/claim.json claim
-
-# Management Unix socket
-siloctl admin status --config /private/siloctl-admin.yaml
-siloctl admin import --config /private/siloctl-admin.yaml --oci-layout /private/oci --digest 'sha256:<manifest-hex>'
-siloctl admin gc --config /private/siloctl-admin.yaml --dry-run
+# Local management Unix socket (SO_PEERCRED)
+siloctl status --config /private/siloctl.yaml
+siloctl image import team/silo-guest:v1 ./guest.tar.gz --config /private/siloctl.yaml
+siloctl image import --config /private/siloctl.yaml --oci-layout /private/oci --digest 'sha256:<manifest-hex>'
+siloctl gc --config /private/siloctl.yaml --dry-run
+siloctl quarantine list --config /private/siloctl.yaml
 ```
 
-`siloctl` reads structured payloads strictly from `--request-file FILE` (single JSON value, `<= 1 MiB`, unknown fields rejected) and never reads `stdin`. Run `siloctl --help` or `siloctl admin --help` for all commands and flags.
+Run `silo --help` or `siloctl --help` for all commands and flags. Business HTTP operations (`claim`, `templates`, `checkpoints`, `fork`, `exec`, etc.) are served over HTTP and wrapped by the Go `sdk` package.
 
 ## Static guest and image
 
@@ -117,7 +116,7 @@ just guest                                         # Standalone static musl gues
 just package-guest /absolute/path/to/binaries      # Package prebuilt static guest binaries -> build/guest/
 ```
 
-`image/boot/Dockerfile` builds the pinned guest kernel (`image/boot/kernel-version`, `image/boot/kernel-sha256`, `image/kernel.config`), static musl `sandbox-init` (`initramfs`), and `sandbox-agent` into a `scratch` carrier image (`guest-boot`), which `image/Dockerfile` consumes via `COPY --from=boot`. Export the resulting OCI layout and import it via `siloctl admin import`. See [guest/README.md](guest/README.md) and [docs/image-materialization.md](docs/image-materialization.md).
+`image/boot/Dockerfile` builds the pinned guest kernel (`image/boot/kernel-version`, `image/boot/kernel-sha256`, `image/kernel.config`), static musl `sandbox-init` (`initramfs`), and `sandbox-agent` into a `scratch` carrier image (`guest-boot`), which `image/Dockerfile` consumes via `COPY --from=boot`. Export the resulting OCI layout or archive and import it via `siloctl image import`. See [guest/README.md](guest/README.md) and [docs/image-materialization.md](docs/image-materialization.md).
 
 ## Runtime integration checks
 
@@ -135,7 +134,7 @@ VM suites require `/dev/kvm`, the pinned static Cloud Hypervisor binary and rece
 
 ## Scope and boundaries
 
-- **Offline backup & GC** — `silo --mode backup` takes the exclusive writer lock, snapshots `silo.db` via `VACUUM INTO`, and writes a SHA-256 manifest (excluding third-party secrets; disks and RAM backings are backed up separately). GC reclaims tombstoned (`deleting`) and unreferenced artifacts after confirming no active process/reference and verifying controlled-root path confinement without symlink escape.
+- **Offline backup & GC** — `silo backup` takes the exclusive writer lock, snapshots `silo.db` via `VACUUM INTO`, and writes a SHA-256 manifest (excluding third-party secrets; disks and RAM backings are backed up separately). GC reclaims tombstoned (`deleting`) and unreferenced artifacts after confirming no active process/reference and verifying controlled-root path confinement without symlink escape.
 - **Current scope** — Single-host only. Preview uses signed URL paths without per-sandbox browser origins. File watch, cross-node recovery, remote snapshot archives, and gossip placement are outside the current scope.
 
 ## Documentation

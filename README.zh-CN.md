@@ -14,12 +14,12 @@
 
 </div>
 
-**Silo** 是单宿主控制面，在唯一 SQLite 数据库中以资源状态机和后台 Reconciler 管理租户 Sandbox、golden 构建、warm pool、租约、休眠、checkpoint、fork、OCI/EROFS 镜像、配额聚合与垃圾回收；其内部的同进程无状态宿主效果库（`internal/host/`）负责驱动 Cloud Hypervisor、cgroup v2、Linux netlink/nftables、EROFS 镜像物化与 `AF_VSOCK`。`siloctl` 访问 Silo 的同步业务 HTTP API，`siloctl admin` 访问同一 daemon 基于 `SO_PEERCRED` 鉴权的私有管理 Unix Socket。
+**Silo** 是单宿主控制面，在唯一 SQLite 数据库中以资源状态机和后台 Reconciler 管理租户 Sandbox、启动缓存、warm pool、租约、休眠、checkpoint、fork、OCI/EROFS 镜像、配额聚合与垃圾回收；其内部的同进程无状态宿主效果库（`internal/host/`）负责驱动 Cloud Hypervisor、cgroup v2、Linux netlink/nftables、EROFS 镜像物化与 `AF_VSOCK`。业务方通过同步 HTTP API 与 Go `sdk` 接入，`siloctl` 则专用于访问本机基于 `SO_PEERCRED` 鉴权的私有管理 Unix Socket。
 
 ## 核心特性
 
 - **资源中心 SQLite 控制面** — 变更 HTTP 端点同步返回，支持可选 `Idempotency-Key` 重试去重、租户配额与宿主容量实时聚合，以及崩溃安全的启动与后台对账。
-- **完整 Sandbox 生命周期** — 支持冷启动、golden 快照克隆、warm pool 预热认领、pause/resume（含数据面透明唤醒）、template、checkpoint 与 1–32 分支 fork，保持独立可写盘与不可变 COW RAM backing。
+- **完整 Sandbox 生命周期** — 支持冷启动、BootCache 克隆、warm pool 预热认领、pause/resume（含数据面透明唤醒）、template、checkpoint 与 1–32 分支 fork，保持独立可写盘与不可变 COW RAM backing。
 - **Fail-closed 宿主隔离** — 非特权 Cloud Hypervisor 进程按 PID、`start_time`、cgroup v2 与 `/proc/PID/maps` 私有 COW 映射核验；探活不确定（`ErrUnknown`）保留现场，单个损坏对象隔离为 `quarantined`，不阻断启动或其他租户。
 - **分层与合并 OCI/EROFS 镜像** — 默认 `layered-erofs-v1` 在镜像间共享按 `diff_id` 寻址的不可变 EROFS 层载荷；显式 `merged-oci-erofs-v1` 通过隔离 `umoci` 构建自包含根镜像，绝不跨 profile 静默回退。
 - **双门户静态 Rust Guest** — 极简 musl `sandbox-init` 挂载 EROFS/ext4/OverlayFS 后移交 `systemd`；`sandbox-agent` 将宿主 Control（`vsock:2046`）与非特权租户 Workload（`vsock:2048`）隔离在长度前缀 JSON+二进制帧协议之上。
@@ -29,8 +29,8 @@
 
 ```mermaid
 flowchart LR
-    C[siloctl / SDK] --> B[业务 HTTP]
-    M[siloctl admin] --> U[私有管理 UDS]
+    C[HTTP 客户端 / Go SDK] --> B[业务 HTTP]
+    M[siloctl] --> U[私有管理 UDS]
     B --> H[Silo 控制面 & Reconciler]
     U --> H
     H --> D[(SQLite + 私有凭据目录)]
@@ -44,7 +44,7 @@ flowchart LR
 
 | 路径 | 职责 |
 | --- | --- |
-| `cmd/{silo,siloctl}` | daemon 入口（配置、`slog`、`doctor`、离线备份/恢复）与业务/管理 CLI |
+| `cmd/{silo,siloctl}` | daemon 入口（`serve`、`doctor`、离线备份/恢复、PKI/密钥轮换）与本地管理 UDS CLI（`status`、`image`、`gc`、`quarantine`） |
 | `internal/` | Silo 控制面：HTTP/UDS API、鉴权、租户、SQLite 存储、生命周期与 `Reconciler`、镜像、GC、数据面、egress 代理 |
 | `internal/host/` | 显式宿主效果：Cloud Hypervisor 与 cgroup v2（`ch`）、netlink/nftables（`net`）、OCI/EROFS（`erofs`）、vsock（`guest`）、产物存储（`storage`） |
 | `guest/` | Rust guest workspace：`sandbox-agent`、`sandbox-init` 与 `systemd` unit |
@@ -80,33 +80,32 @@ just test-native           # SANDBOX_REQUIRE_EROFS_TESTS=1 go test -race ./...
 
 ## 使用与配置
 
-通过 `--config FILE` 指定的配置文件支持平面连字符 YAML/JSON/TOML key 并严格校验（优先级：命令行 flag > `SILO_`/`SILOCTL_`/`SILOCTL_ADMIN_` 环境变量 > 配置文件 > 默认值）。daemon 日志输出至 `stderr`（`--log-level`、`--log-format`）。完整配置与控制契约见 [docs/silo-control.md](docs/silo-control.md)。
+通过 `--config FILE` 指定的配置文件支持平面连字符 YAML/JSON/TOML key 并严格校验（优先级：命令行 flag > `SILO_`/`SILOCTL_` 环境变量 > 配置文件 > 默认值）。daemon 日志输出至 `stderr`（`--log-level`、`--log-format`）。完整配置与控制契约见 [docs/silo-control.md](docs/silo-control.md)。
 
 ```bash
 # 宿主预检（KVM、TUN、cgroup v2、nftables、镜像工具、COW 存储、状态目录）
-silo --config /etc/silo/config.yaml --mode doctor
+silo doctor --config /etc/silo/config.yaml
 
 # 首次初始化新的空 0700 私有状态目录（仅执行一次）
-silo --config /private/silo.yaml --init
+silo serve --config /private/silo.yaml --init
 
 # 常规启动（可叠加环境变量覆盖）
-SILO_LISTEN="127.0.0.1:8888" SILO_LOG_FORMAT="json" silo --config /private/silo.yaml
+SILO_LISTEN="127.0.0.1:8888" SILO_LOG_FORMAT="json" silo serve --config /private/silo.yaml
 ```
 
 > [!IMPORTANT]
 > 切勿对已有状态目录重复传入 `--init`。
 
 ```bash
-# 业务 HTTP API
-siloctl --config /private/siloctl.yaml --key claim-001 --request-file /private/claim.json claim
-
-# 私有管理 Unix Socket
-siloctl admin status --config /private/siloctl-admin.yaml
-siloctl admin import --config /private/siloctl-admin.yaml --oci-layout /private/oci --digest 'sha256:<manifest-hex>'
-siloctl admin gc --config /private/siloctl-admin.yaml --dry-run
+# 私有管理 Unix Socket（SO_PEERCRED）
+siloctl status --config /private/siloctl.yaml
+siloctl image import team/silo-guest:v1 ./guest.tar.gz --config /private/siloctl.yaml
+siloctl image import --config /private/siloctl.yaml --oci-layout /private/oci --digest 'sha256:<manifest-hex>'
+siloctl gc --config /private/siloctl.yaml --dry-run
+siloctl quarantine list --config /private/siloctl.yaml
 ```
 
-`siloctl` 仅通过 `--request-file FILE` 读取结构化请求（单个 JSON 值、`<= 1 MiB`、拒绝未知字段），永不读取 `stdin`。完整命令与参数见 `siloctl --help` / `siloctl admin --help`。
+完整命令与参数见 `silo --help` / `siloctl --help`。业务面操作（`claim`、`templates`、`checkpoints`、`fork`、`exec` 等）通过 HTTP API 与 Go `sdk` 提供。
 
 ## 静态 Guest 与镜像
 
@@ -117,7 +116,7 @@ just guest                                         # 独立构建静态 musl gue
 just package-guest /absolute/path/to/binaries      # 封装预构建静态 guest 二进制 -> build/guest/
 ```
 
-`image/boot/Dockerfile` 按固定版本与校验和（`image/boot/kernel-version`、`image/boot/kernel-sha256`、`image/kernel.config`）构建 guest 内核、静态 musl `sandbox-init`（`initramfs`）和 `sandbox-agent` 为 `scratch` 载体镜像（`guest-boot`），`image/Dockerfile` 通过 `COPY --from=boot` 消费。导出 OCI layout 后经 `siloctl admin import` 导入。详见 [guest/README.md](guest/README.md) 与 [docs/image-materialization.md](docs/image-materialization.md)。
+`image/boot/Dockerfile` 按固定版本与校验和（`image/boot/kernel-version`、`image/boot/kernel-sha256`、`image/kernel.config`）构建 guest 内核、静态 musl `sandbox-init`（`initramfs`）和 `sandbox-agent` 为 `scratch` 载体镜像（`guest-boot`），`image/Dockerfile` 通过 `COPY --from=boot` 消费。导出 OCI layout 或归档后经 `siloctl image import` 导入。详见 [guest/README.md](guest/README.md) 与 [docs/image-materialization.md](docs/image-materialization.md)。
 
 ## 运行时验证入口
 
@@ -135,7 +134,7 @@ VM 套件需要 `/dev/kvm`、固定版本的静态 Cloud Hypervisor 二进制与
 
 ## 范围与边界
 
-- **离线备份与 GC** — `silo --mode backup` 持有独占 writer lock，经 `VACUUM INTO` 导出 `silo.db` 并写入 SHA-256 摘要清单（排除第三方 secret；磁盘与 RAM 单独备份）。GC 在核验无活跃进程/引用、路径位于受控根目录且无 symlink 逃逸后幂等回收 `deleting` 与无引用产物。
+- **离线备份与 GC** — `silo backup` 持有独占 writer lock，经 `VACUUM INTO` 导出 `silo.db` 并写入 SHA-256 摘要清单（排除第三方 secret；磁盘与 RAM 单独备份）。GC 在核验无活跃进程/引用、路径位于受控根目录且无 symlink 逃逸后幂等回收 `deleting` 与无引用产物。
 - **当前范围** — 仅面向单宿主部署。Preview 使用签名路径，不提供每 sandbox 独立浏览器 origin。文件 watch、跨节点恢复、远端快照归档与 gossip placement 不在当前实现范围内。
 
 ## 文档导航

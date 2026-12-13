@@ -7,161 +7,213 @@ import (
 	"strings"
 	"time"
 
+	"github.com/go-viper/mapstructure/v2"
 	"github.com/spf13/pflag"
 
+	"github.com/woxQAQ/silo/internal/cli"
 	loader "github.com/woxQAQ/silo/internal/config"
 	"github.com/woxQAQ/silo/internal/sandbox"
 	"github.com/woxQAQ/silo/types"
 )
 
-// Daemon defines Silo daemon settings parsed from CLI flags, environment variables,
-// and optional YAML/JSON/TOML configuration files.
-type Daemon struct {
-	Config                 string        `mapstructure:"config"`
-	StateDir               string        `mapstructure:"state-dir"`
-	DataDir                string        `mapstructure:"data-dir"`
-	Socket                 string        `mapstructure:"socket"`
-	Listen                 string        `mapstructure:"listen"`
-	Init                   bool          `mapstructure:"init"`
-	Mode                   string        `mapstructure:"mode"`
-	AdminTokenFile         string        `mapstructure:"root-token-file"`
-	TLSCert                string        `mapstructure:"tls-cert"`
-	TLSKey                 string        `mapstructure:"tls-key"`
-	EgressRootCA           string        `mapstructure:"egress-root-ca"`
-	EgressIntermediateCert string        `mapstructure:"egress-intermediate-cert"`
-	EgressIntermediateKey  string        `mapstructure:"egress-intermediate-key"`
-	Backup                 string        `mapstructure:"backup"`
-	LogLevel               string        `mapstructure:"log-level"`
-	LogFormat              string        `mapstructure:"log-format"`
-	CloudHypervisor        string        `mapstructure:"cloud-hypervisor"`
-	BuildReceipt           string        `mapstructure:"build-receipt"`
-	CgroupRoot             string        `mapstructure:"cgroup-root"`
-	IOMax                  string        `mapstructure:"io-max"`
-	VMMUID                 uint          `mapstructure:"vmm-uid"`
-	VMMGID                 uint          `mapstructure:"vmm-gid"`
-	MaxMemoryMiB           int64         `mapstructure:"max-memory-mib"`
-	MaxVCPUs               int           `mapstructure:"max-vcpus"`
-	StorageMarginBytes     int64         `mapstructure:"storage-margin-bytes"`
-	MaxTTL                 time.Duration `mapstructure:"max-ttl"`
-	PausedTTL              time.Duration `mapstructure:"paused-ttl"`
-	MaxWarm                int           `mapstructure:"max-warm"`
-	AuditMaxBytes          int64         `mapstructure:"audit-max-bytes"`
-	AuditMaxArchives       int           `mapstructure:"audit-max-archives"`
-	AuditMaxAge            time.Duration `mapstructure:"audit-max-age"`
-	MaintenanceInterval    time.Duration `mapstructure:"maintenance-interval"`
-	GCInterval             time.Duration `mapstructure:"gc-interval"`
-	GCBatch                int           `mapstructure:"gc-batch"`
-
-	WarmTargets []sandbox.WarmTarget `mapstructure:"warm-targets"`
+// CommonConfig holds settings shared by every silo subcommand.
+type CommonConfig struct {
+	Config    string `mapstructure:"config"`
+	StateDir  string `mapstructure:"state-dir"`
+	DataDir   string `mapstructure:"data-dir"`
+	LogLevel  string `mapstructure:"log-level"`
+	LogFormat string `mapstructure:"log-format"`
 }
 
-func parseConfig(args []string) (Daemon, error) {
-	flags, warmTargets := newDaemonFlagSet()
-	var result Daemon
-	if err := flags.ParseAll(args, func(flag *pflag.Flag, value string) error {
-		if flag.Name == "warm-targets" && value == "" {
-			*warmTargets = nil
-		}
-		return flags.Set(flag.Name, value)
-	}); err != nil {
-		return result, err
-	}
-	if flags.NArg() != 0 {
-		return result, fmt.Errorf("unexpected positional arguments")
-	}
-	if err := loader.Load(flags, "SILO", &result, decodeWarmTargets); err != nil {
-		return result, err
-	}
-	if err := validateConfig(result); err != nil {
-		return result, err
-	}
-	return result, nil
+// HostVMMConfig holds host hypervisor, cgroup, and VMM identity settings shared
+// by serve and doctor.
+type HostVMMConfig struct {
+	CloudHypervisor string `mapstructure:"cloud-hypervisor"`
+	BuildReceipt    string `mapstructure:"build-receipt"`
+	CgroupRoot      string `mapstructure:"cgroup-root"`
+	IOMax           string `mapstructure:"io-max"`
+	VMMUID          uint   `mapstructure:"vmm-uid"`
+	VMMGID          uint   `mapstructure:"vmm-gid"`
 }
 
-func newDaemonFlagSet() (*pflag.FlagSet, *[]string) {
-	flags := pflag.NewFlagSet("silo", pflag.ContinueOnError)
-	flags.SetInterspersed(false)
-	// Bind repeated --warm-target flags to the same list as the file and environment.
-	flags.SetNormalizeFunc(func(_ *pflag.FlagSet, name string) pflag.NormalizedName {
-		if name == "warm-target" {
-			name = "warm-targets"
-		}
-		return pflag.NormalizedName(name)
+// EgressPKIConfig holds optional operator-supplied egress MITM PKI paths shared
+// by serve and egress-ca commands.
+type EgressPKIConfig struct {
+	EgressRootCA           string `mapstructure:"egress-root-ca"`
+	EgressIntermediateCert string `mapstructure:"egress-intermediate-cert"`
+	EgressIntermediateKey  string `mapstructure:"egress-intermediate-key"`
+}
+
+// ServeConfig defines full daemon settings for `silo serve`.
+type ServeConfig struct {
+	CommonConfig    `mapstructure:",squash"`
+	HostVMMConfig   `mapstructure:",squash"`
+	EgressPKIConfig `mapstructure:",squash"`
+
+	Socket              string               `mapstructure:"socket"`
+	Listen              string               `mapstructure:"listen"`
+	Init                bool                 `mapstructure:"init"`
+	AdminTokenFile      string               `mapstructure:"root-token-file"`
+	TLSCert             string               `mapstructure:"tls-cert"`
+	TLSKey              string               `mapstructure:"tls-key"`
+	MaxMemoryMiB        int64                `mapstructure:"max-memory-mib"`
+	MaxVCPUs            int                  `mapstructure:"max-vcpus"`
+	StorageMarginBytes  int64                `mapstructure:"storage-margin-bytes"`
+	MaxTTL              time.Duration        `mapstructure:"max-ttl"`
+	PausedTTL           time.Duration        `mapstructure:"paused-ttl"`
+	MaxWarm             int                  `mapstructure:"max-warm"`
+	AuditMaxBytes       int64                `mapstructure:"audit-max-bytes"`
+	AuditMaxArchives    int                  `mapstructure:"audit-max-archives"`
+	AuditMaxAge         time.Duration        `mapstructure:"audit-max-age"`
+	MaintenanceInterval time.Duration        `mapstructure:"maintenance-interval"`
+	GCInterval          time.Duration        `mapstructure:"gc-interval"`
+	GCBatch             int                  `mapstructure:"gc-batch"`
+	WarmTargets         []sandbox.WarmTarget `mapstructure:"warm-targets"`
+}
+
+// DoctorConfig defines settings for `silo doctor`.
+type DoctorConfig struct {
+	CommonConfig  `mapstructure:",squash"`
+	HostVMMConfig `mapstructure:",squash"`
+}
+
+// EgressCAConfig defines settings for `silo egress-ca` subcommands.
+type EgressCAConfig struct {
+	CommonConfig    `mapstructure:",squash"`
+	EgressPKIConfig `mapstructure:",squash"`
+}
+
+func registerCommonFlags(fs *pflag.FlagSet) {
+	fs.String("config", "", "explicit configuration file")
+	fs.String("state-dir", "/var/lib/silo", "single durable state directory (database, writer lock, credentials, audit)")
+	fs.String("data-dir", "/var/lib/silo/data", "private data directory for images, VMs, and snapshots")
+	fs.String("log-level", "info", "debug, info, warn, or error")
+	fs.String("log-format", "text", "text or json logs on stderr")
+}
+
+func registerHostVMMFlags(fs *pflag.FlagSet) {
+	fs.String("cloud-hypervisor", "/usr/local/libexec/silo/cloud-hypervisor", "pinned Cloud Hypervisor binary")
+	fs.String("build-receipt", "", "trusted CH build receipt (defaults to binary.json)")
+	fs.String("cgroup-root", "/sys/fs/cgroup/silo", "delegated cgroup v2 root")
+	fs.String("io-max", "", "explicit cgroup v2 io.max budget")
+	fs.Uint("vmm-uid", 65534, "unprivileged VMM UID")
+	fs.Uint("vmm-gid", 65534, "unprivileged VMM GID")
+}
+
+func registerEgressPKIFlags(fs *pflag.FlagSet) {
+	fs.String("egress-root-ca", "", "optional operator-supplied egress MITM Root CA certificate PEM (requires intermediate cert and key)")
+	fs.String("egress-intermediate-cert", "", "optional operator-supplied egress MITM node Intermediate CA certificate PEM")
+	fs.String("egress-intermediate-key", "", "optional operator-supplied egress MITM node Intermediate CA private key PEM (mode 0600)")
+}
+
+func registerServeFlags(fs *pflag.FlagSet) {
+	fs.String("socket", "/run/silo/management.sock", "local administration socket")
+	fs.String("listen", "127.0.0.1:7777", "business HTTP address")
+	fs.Bool("init", false, "explicitly initialize an empty state directory")
+	fs.String("root-token-file", "", "business HTTP administrator bearer token file; this token creates the first tenant, while the local management socket authenticates by peer UID")
+	fs.String("tls-cert", "", "HTTP TLS certificate")
+	fs.String("tls-key", "", "HTTP TLS private key")
+	registerEgressPKIFlags(fs)
+	registerHostVMMFlags(fs)
+	fs.Int64("max-memory-mib", 0, "host memory reservation ceiling (0 selects 80 percent of RAM)")
+	fs.Int("max-vcpus", 0, "host CPU reservation ceiling (0 selects logical CPU count)")
+	fs.Int64("storage-margin-bytes", 256<<20, "free filesystem safety margin")
+	fs.Duration("max-ttl", time.Hour, "maximum running sandbox lease")
+	fs.Duration("paused-ttl", 24*time.Hour, "maximum paused sandbox lease")
+	fs.Int("max-warm", 32, "per-snapshot warm pool ceiling")
+	fs.StringSlice("warm-targets", nil, "warm pool targets as VCPUSxMEMORY_MIBxDISK_MIB/<IMAGE_DIGEST|TEMPLATE_ID>=COUNT (repeat --warm-target to append, --warm-target= to clear)")
+	fs.Duration("maintenance-interval", time.Second, "binding, lease, gc and pool maintenance interval")
+	fs.Duration("gc-interval", time.Minute, "background collection interval (0 disables)")
+	fs.Int("gc-batch", 16, "maximum artifacts per collection pass")
+	fs.Int64("audit-max-bytes", 0, "egress audit segment rotation bound in bytes (0 selects 16 MiB)")
+	fs.Int("audit-max-archives", 0, "maximum rotated egress audit archives retained on disk (0 selects 16)")
+	fs.Duration("audit-max-age", 0, "optional maximum age for rotated egress audit archives (0 disables age-based pruning)")
+}
+
+func daemonConfigSchema() *pflag.FlagSet {
+	fs := pflag.NewFlagSet("silo-schema", pflag.ContinueOnError)
+	registerCommonFlags(fs)
+	registerServeFlags(fs)
+	return fs
+}
+
+func loadDaemonConfig(cmd *cli.Command, out any, hooks ...mapstructure.DecodeHookFunc) error {
+	return loader.LoadWithOptions(cmd.FlagSet(), "SILO", out, loader.Options{
+		AllowedKeys: daemonConfigSchema(),
+		Hooks:       hooks,
 	})
-	flags.String("config", "", "explicit configuration file")
-	flags.String("state-dir", "/var/lib/silo", "single durable state directory (database, writer lock, credentials, audit)")
-	flags.String("data-dir", "/var/lib/silo/data", "private data directory for images, VMs, snapshots, and goldens")
-	flags.String("socket", "/run/silo/management.sock", "local administration socket")
-	flags.String("listen", "127.0.0.1:7777", "business HTTP address")
-	flags.Bool("init", false, "explicitly initialize an empty state directory")
-	flags.String("mode", "serve", "serve, backup, restore-backup, doctor, export-egress-ca, rotate-egress-ca, or rotate-preview-key")
-	flags.String("root-token-file", "", "business HTTP administrator bearer token file; this token creates the first tenant, while the local management socket authenticates by peer UID")
-	flags.String("tls-cert", "", "HTTP TLS certificate")
-	flags.String("tls-key", "", "HTTP TLS private key")
-	flags.String("egress-root-ca", "", "optional operator-supplied egress MITM Root CA certificate PEM (requires intermediate cert and key)")
-	flags.String("egress-intermediate-cert", "", "optional operator-supplied egress MITM node Intermediate CA certificate PEM")
-	flags.String("egress-intermediate-key", "", "optional operator-supplied egress MITM node Intermediate CA private key PEM (mode 0600)")
-	flags.String("backup", "", "offline backup input or output directory")
-	flags.String("log-level", "info", "debug, info, warn, or error")
-	flags.String("log-format", "text", "text or json logs on stderr")
-	flags.String("cloud-hypervisor", "/usr/local/libexec/silo/cloud-hypervisor", "pinned Cloud Hypervisor binary")
-	flags.String("build-receipt", "", "trusted CH build receipt (defaults to binary.json)")
-	flags.String("cgroup-root", "/sys/fs/cgroup/silo", "delegated cgroup v2 root")
-	flags.String("io-max", "", "explicit cgroup v2 io.max budget")
-	flags.Uint("vmm-uid", 65534, "unprivileged VMM UID")
-	flags.Uint("vmm-gid", 65534, "unprivileged VMM GID")
-	flags.Int64("max-memory-mib", 0, "host memory reservation ceiling (0 selects 80 percent of RAM)")
-	flags.Int("max-vcpus", 0, "host CPU reservation ceiling (0 selects logical CPU count)")
-	flags.Int64("storage-margin-bytes", 256<<20, "free filesystem safety margin")
-	flags.Duration("max-ttl", time.Hour, "maximum running sandbox lease")
-	flags.Duration("paused-ttl", 24*time.Hour, "maximum paused sandbox lease")
-	flags.Int("max-warm", 32, "per-snapshot warm pool ceiling")
-	warmTargets := flags.StringSlice("warm-targets", nil, "warm pool targets as VCPUSxMEMORY_MIBxDISK_MIB/<IMAGE_DIGEST|TEMPLATE_ID>=COUNT (repeat --warm-target to append, --warm-target= to clear)")
-	flags.Duration("maintenance-interval", time.Second, "binding, lease, gc and pool maintenance interval")
-	flags.Duration("gc-interval", time.Minute, "background collection interval (0 disables)")
-	flags.Int("gc-batch", 16, "maximum artifacts per collection pass")
-	flags.Int64("audit-max-bytes", 0, "egress audit segment rotation bound in bytes (0 selects 16 MiB)")
-	flags.Int("audit-max-archives", 0, "maximum rotated egress audit archives retained on disk (0 selects 16)")
-	flags.Duration("audit-max-age", 0, "optional maximum age for rotated egress audit archives (0 disables age-based pruning)")
-	return flags, warmTargets
 }
 
-func validateConfig(result Daemon) error {
-	switch result.Mode {
-	case "serve", "backup", "restore-backup", "doctor", "export-egress-ca", "rotate-egress-ca", "rotate-preview-key":
-	default:
-		return fmt.Errorf("unsupported --mode %s", result.Mode)
+func normalizeServeFlag(_ *pflag.FlagSet, name string) pflag.NormalizedName {
+	if name == "warm-target" {
+		name = "warm-targets"
 	}
-	if result.StateDir == "" || result.DataDir == "" {
+	return pflag.NormalizedName(name)
+}
+
+func handleServeFlag(fs *pflag.FlagSet, flag *pflag.Flag, value string) error {
+	if flag.Name == "warm-targets" && value == "" {
+		if slice, ok := flag.Value.(pflag.SliceValue); ok {
+			if err := slice.Replace(nil); err != nil {
+				return err
+			}
+		}
+	}
+	return fs.Set(flag.Name, value)
+}
+
+func validateCommon(cfg CommonConfig) error {
+	if cfg.StateDir == "" || cfg.DataDir == "" {
 		return fmt.Errorf("state-dir and data-dir must be non-empty")
 	}
-	if !validResourceBounds(result) || !validMaintenanceBounds(result) {
-		return fmt.Errorf("invalid resource or maintenance bounds")
-	}
-	if result.AuditMaxBytes < 0 || result.AuditMaxArchives < 0 || result.AuditMaxAge < 0 {
-		return fmt.Errorf("invalid audit retention bounds")
-	}
-	if result.VMMUID == 0 || result.VMMGID == 0 || uint64(result.VMMUID) > 1<<32-1 || uint64(result.VMMGID) > 1<<32-1 {
+	return nil
+}
+
+func validateHostVMM(cfg HostVMMConfig) error {
+	if cfg.VMMUID == 0 || cfg.VMMGID == 0 || uint64(cfg.VMMUID) > 1<<32-1 || uint64(cfg.VMMGID) > 1<<32-1 {
 		return fmt.Errorf("VMM UID/GID must be nonzero 32-bit IDs")
 	}
-	if (result.TLSCert == "") != (result.TLSKey == "") {
-		return fmt.Errorf("TLS certificate and key must be provided together")
-	}
-	hasEgressPKI := result.EgressRootCA != "" || result.EgressIntermediateCert != "" || result.EgressIntermediateKey != ""
-	if hasEgressPKI && (result.EgressRootCA == "" || result.EgressIntermediateCert == "" || result.EgressIntermediateKey == "") {
+	return nil
+}
+
+func validateEgressPKI(cfg EgressPKIConfig) error {
+	has := cfg.EgressRootCA != "" || cfg.EgressIntermediateCert != "" || cfg.EgressIntermediateKey != ""
+	if has && (cfg.EgressRootCA == "" || cfg.EgressIntermediateCert == "" || cfg.EgressIntermediateKey == "") {
 		return fmt.Errorf("egress-root-ca, egress-intermediate-cert, and egress-intermediate-key must be provided together")
 	}
 	return nil
 }
 
-func validResourceBounds(cfg Daemon) bool {
+func validateServe(cfg ServeConfig) error {
+	if err := validateCommon(cfg.CommonConfig); err != nil {
+		return err
+	}
+	if err := validateHostVMM(cfg.HostVMMConfig); err != nil {
+		return err
+	}
+	if err := validateEgressPKI(cfg.EgressPKIConfig); err != nil {
+		return err
+	}
+	if !validResourceBounds(cfg) || !validMaintenanceBounds(cfg) {
+		return fmt.Errorf("invalid resource or maintenance bounds")
+	}
+	if cfg.AuditMaxBytes < 0 || cfg.AuditMaxArchives < 0 || cfg.AuditMaxAge < 0 {
+		return fmt.Errorf("invalid audit retention bounds")
+	}
+	if (cfg.TLSCert == "") != (cfg.TLSKey == "") {
+		return fmt.Errorf("TLS certificate and key must be provided together")
+	}
+	return nil
+}
+
+func validResourceBounds(cfg ServeConfig) bool {
 	if cfg.MaxMemoryMiB < 0 || cfg.MaxVCPUs < 0 || cfg.StorageMarginBytes < 0 {
 		return false
 	}
 	return cfg.MaxTTL >= time.Second && cfg.PausedTTL >= time.Second && cfg.MaxWarm >= 1
 }
 
-func validMaintenanceBounds(cfg Daemon) bool {
+func validMaintenanceBounds(cfg ServeConfig) bool {
 	return cfg.MaintenanceInterval > 0 && cfg.GCInterval >= 0 && cfg.GCBatch >= 1 && cfg.GCBatch <= 1024
 }
 
@@ -181,34 +233,38 @@ func decodeWarmTargets(_, to reflect.Type, data any) (any, error) {
 	case reflect.TypeFor[types.Shape]():
 		return parseWarmShape(value)
 	case reflect.TypeFor[sandbox.WarmTarget]():
-		key, count, ok := strings.Cut(value, "=")
-		shapeText, targetRef, split := strings.Cut(key, "/")
-		if !ok || !split || shapeText == "" || targetRef == "" || strings.Contains(targetRef, "/") {
-			return nil, fmt.Errorf("warm target %q must be VCPUSxMEMORY_MIBxDISK_MIB/<IMAGE_DIGEST|TEMPLATE_ID>=COUNT", value)
-		}
-		shape, err := parseWarmShape(shapeText)
-		if err != nil {
-			return nil, fmt.Errorf("warm target %q: %w", value, err)
-		}
-		n, err := strconv.Atoi(count)
-		if err != nil || n < 1 {
-			return nil, fmt.Errorf("warm target %q requires a positive count", value)
-		}
-		wt := sandbox.WarmTarget{
-			Shape:  shape,
-			Target: n,
-		}
-		switch {
-		case strings.HasPrefix(targetRef, "sha256:"):
-			wt.Image = targetRef
-		case strings.HasPrefix(targetRef, "tpl-"):
-			wt.TemplateID = targetRef
-		default:
-			return nil, fmt.Errorf("warm target %q must reference an image digest or a tpl-* template", value)
-		}
-		return wt, nil
+		return parseWarmTargetSpec(value)
 	}
 	return data, nil
+}
+
+func parseWarmTargetSpec(value string) (sandbox.WarmTarget, error) {
+	key, count, ok := strings.Cut(value, "=")
+	shapeText, targetRef, split := strings.Cut(key, "/")
+	if !ok || !split || shapeText == "" || targetRef == "" || strings.Contains(targetRef, "/") {
+		return sandbox.WarmTarget{}, fmt.Errorf("warm target %q must be VCPUSxMEMORY_MIBxDISK_MIB/<IMAGE_DIGEST|TEMPLATE_ID>=COUNT", value)
+	}
+	shape, err := parseWarmShape(shapeText)
+	if err != nil {
+		return sandbox.WarmTarget{}, fmt.Errorf("warm target %q: %w", value, err)
+	}
+	n, err := strconv.Atoi(count)
+	if err != nil || n < 1 {
+		return sandbox.WarmTarget{}, fmt.Errorf("warm target %q requires a positive count", value)
+	}
+	wt := sandbox.WarmTarget{
+		Shape:  shape,
+		Target: n,
+	}
+	switch {
+	case strings.HasPrefix(targetRef, "sha256:"):
+		wt.Image = targetRef
+	case strings.HasPrefix(targetRef, "tpl-"):
+		wt.TemplateID = targetRef
+	default:
+		return sandbox.WarmTarget{}, fmt.Errorf("warm target %q must reference an image digest or a tpl-* template", value)
+	}
+	return wt, nil
 }
 
 func parseWarmShape(raw string) (types.Shape, error) {

@@ -117,7 +117,9 @@ type LockedStore struct {
 func (s *Store) WithLock(fn func(*LockedStore) error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return fn(&LockedStore{store: s})
+	return fn(&LockedStore{
+		store: s,
+	})
 }
 
 // ReadFile reads one bounded mode-0600 regular file while Store.mu is held.

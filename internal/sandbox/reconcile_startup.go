@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"fmt"
 	"log/slog"
-	"path/filepath"
 
 	"github.com/woxQAQ/silo/internal/errs"
 	"github.com/woxQAQ/silo/internal/host/storage"
@@ -18,6 +17,7 @@ import (
 // ReconcileStartup performs fast single-pass startup convergence:
 //   - Marks crash-interrupted in_flight idempotency keys as outcome_unknown so retries never bypass deduplication.
 //   - Marks interrupted provisioning sandboxes, creating VMs, and capturing snapshots as deleting/terminated.
+//   - Marks ready snapshots without durable references as deleting.
 //   - Isolates single corrupted or unadoptable VM/sandbox objects as quarantined without blocking startup.
 //   - Inspects running VMs: adopts live ones; marks dead ones stopped (and their sandboxes failed);
 //     leaves uncertain (ErrUnknown) observations untouched with a warning.
@@ -63,18 +63,8 @@ func (s *Service) reconcileInterruptedWrites(ctx context.Context) error {
 				return err
 			}
 		}
-		allSnaps, err := q.ListAllSnapshots(ctx)
-		if err != nil {
-			return err
-		}
-		for _, snap := range allSnaps {
-			if snap.State == "capturing" {
-				if _, err := q.MarkSnapshotDeleting(ctx, snap.ID); err != nil {
-					return err
-				}
-			}
-		}
-		return nil
+		// No pre-crash pin survives startup. Leave physical removal to GC.
+		return q.RetireInterruptedSnapshots(ctx)
 	})
 }
 
@@ -123,8 +113,19 @@ func (s *Service) quarantineBrokenSandboxes(ctx context.Context) error {
 				reason = "empty sandbox settings"
 			case state == types.StateRunning && sb.VmID == "":
 				reason = "running sandbox has no bound vm"
-			case state == types.StatePaused && sb.SnapshotID == "":
+			case state == types.StatePaused && (!sb.SuspendedSnapshotID.Valid || sb.SuspendedSnapshotID.String == ""):
 				reason = "paused sandbox has no sleep snapshot"
+			case state == types.StatePaused:
+				valid, err := dbgen.New(s.database).HasReadySnapshot(ctx, dbgen.HasReadySnapshotParams{
+					ID:       sb.SuspendedSnapshotID.String,
+					TenantID: sb.TenantID,
+				})
+				if err != nil {
+					return err
+				}
+				if valid == 0 {
+					reason = "paused sandbox has no ready sleep snapshot owned by its tenant"
+				}
 			}
 			if reason != "" {
 				slog.Warn("silo quarantined corrupted sandbox at startup", "sandbox", sb.ID, "vm", sb.VmID, "reason", reason, errs.LogAttr(decErr))
@@ -191,46 +192,47 @@ func (s *Service) markExitedVMAtStartup(ctx context.Context, vm VMRecord) {
 	}
 }
 
-// VerifyReadySnapshots performs full offline SHA-256, inode stat, and COW
-// topology verification for every ready snapshot recorded in db.
-func VerifyReadySnapshots(ctx context.Context, db store.DBTX, snapshots *snapshot.Store) (int, error) {
-	snaps, err := dbgen.New(db).ListAllSnapshots(ctx)
+// VerifyReadySnapshots returns verified durable snapshots and unreferenced
+// ready remnants. A single query classifies each row in the same database view.
+func VerifyReadySnapshots(ctx context.Context, db store.DBTX, snapshots *snapshot.Store) (int, int, error) {
+	rows, err := dbgen.New(db).ListReadySnapshotsForVerification(ctx)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
-	verified := 0
-	for _, snap := range snaps {
-		if snap.State != "ready" {
+	var verified, remnants int
+	for _, row := range rows {
+		if err := ctx.Err(); err != nil {
+			return verified, remnants, err
+		}
+		snap := row.Snapshot
+		if row.Referenced == 0 {
+			remnants++
 			continue
 		}
-		if err := ctx.Err(); err != nil {
-			return verified, err
+		manifest, err := snapshots.ReadManifestFromDisk(snap.ID, snap.ManifestSha256)
+		if err == nil {
+			err = validateSnapshotManifest(snap, manifest)
 		}
-		manifest, err := snapshots.LoadManifest(snap.ID, snap.ManifestSha256)
 		if err != nil {
-			return verified, fmt.Errorf("snapshot %s manifest invalid: %w", snap.ID, err)
+			return verified, remnants, fmt.Errorf("snapshot %s manifest invalid: %w", snap.ID, err)
 		}
-		snapDir := snapshots.Dir(snap.ID)
-		memoryBytes := uint64(manifest.Shape.MemoryMiB) << 20
-		if err := storage.VerifyRestoreSourceIdentity(storage.SnapshotSource{
-			Path:        snapDir,
+		if !storage.CompleteCaptureFiles(manifest.Files) {
+			return verified, remnants, fmt.Errorf("snapshot %s payload digest set incomplete", snap.ID)
+		}
+		source := storage.SnapshotSource{
+			Path:        snapshots.Dir(snap.ID),
 			Directory:   manifest.Directory,
 			Files:       manifest.Files,
 			FileStats:   manifest.FileStats,
-			MemoryBytes: memoryBytes,
-		}); err != nil {
-			return verified, fmt.Errorf("snapshot %s identity verification failed: %w", snap.ID, err)
+			MemoryBytes: uint64(manifest.Shape.MemoryMiB) << 20,
 		}
-		if snap.Published == 1 || len(manifest.Files) > 0 {
-			if err := storage.VerifyRestoreSourceFiles(snapDir, manifest.Directory, manifest.Files, memoryBytes); err != nil {
-				return verified, fmt.Errorf("snapshot %s checksum verification failed: %w", snap.ID, err)
-			}
-		} else {
-			if err := storage.ValidateCOWTopology(filepath.Join(snapDir, "ch"), memoryBytes); err != nil {
-				return verified, fmt.Errorf("snapshot %s topology verification failed: %w", snap.ID, err)
-			}
+		if err := storage.VerifyRestoreSourceIdentity(source); err != nil {
+			return verified, remnants, fmt.Errorf("snapshot %s identity verification failed: %w", snap.ID, err)
+		}
+		if err := storage.VerifyRestoreSourceFiles(source.Path, source.Directory, source.Files, source.MemoryBytes); err != nil {
+			return verified, remnants, fmt.Errorf("snapshot %s checksum or topology verification failed: %w", snap.ID, err)
 		}
 		verified++
 	}
-	return verified, nil
+	return verified, remnants, nil
 }

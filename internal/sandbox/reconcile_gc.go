@@ -1,16 +1,17 @@
 package sandbox
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/woxQAQ/silo/internal/errs"
 	"github.com/woxQAQ/silo/internal/sandbox/internal/dbgen"
 	"github.com/woxQAQ/silo/internal/store"
-	"github.com/woxQAQ/silo/internal/store/snapshot"
 	"github.com/woxQAQ/silo/types"
 )
 
@@ -21,29 +22,37 @@ type ActiveReferences struct {
 	CredentialVersions map[string]bool
 }
 
-// CollectResult summarizes candidates, collected, and deferred sandbox/VM/snapshot GC items.
+// CollectResult reports VM, expired resource and physical snapshot candidates.
 type CollectResult struct {
 	Candidates []types.GCItem
 	Collected  []types.GCItem
 	Deferred   []types.GCItem
 }
 
-// Collect cleans up deleting VMs, deleting/unreferenced unpublished snapshots,
-// and expired idempotency keys. When dryRun is true it only reports candidates.
+func (out *CollectResult) record(item types.GCItem, err error) {
+	if err != nil {
+		item.Reason = err.Error()
+		out.Deferred = append(out.Deferred, item)
+		return
+	}
+	out.Collected = append(out.Collected, item)
+}
+
+// Collect shares one candidate budget across VMs, expired references and files.
 func (s *Service) Collect(ctx context.Context, dryRun bool, batch int) (CollectResult, error) {
 	var out CollectResult
 	if batch <= 0 {
 		batch = 64
 	}
-
-	processed, err := s.collectDeletingVMs(ctx, dryRun, batch, &out)
-	if err != nil {
+	batch = min(batch, 1024)
+	if err := s.collectDeletingVMs(ctx, dryRun, batch, &out); err != nil {
 		return out, err
 	}
-	if err := s.collectSnapshots(ctx, dryRun, batch-processed, &out); err != nil {
-		return out, err
+	if len(out.Candidates) < batch {
+		if err := s.collectSnapshots(ctx, dryRun, batch, &out); err != nil {
+			return out, err
+		}
 	}
-
 	if !dryRun {
 		retentionCutoff := time.Now().UTC().Add(-idempotencyRetention).Format(time.RFC3339Nano)
 		_ = store.WithWriteTx(ctx, s.database, func(tx *sql.Tx) error {
@@ -51,18 +60,16 @@ func (s *Service) Collect(ctx context.Context, dryRun bool, batch int) (CollectR
 			return err
 		})
 	}
-
 	return out, nil
 }
 
-func (s *Service) collectDeletingVMs(ctx context.Context, dryRun bool, limit int, out *CollectResult) (int, error) {
+func (s *Service) collectDeletingVMs(ctx context.Context, dryRun bool, batch int, out *CollectResult) error {
 	deletingVMs, err := dbgen.New(s.database).ListCollectibleDeletingVMs(ctx)
 	if err != nil {
-		return 0, err
+		return err
 	}
-	processed := 0
 	for _, row := range deletingVMs {
-		if processed >= limit {
+		if len(out.Candidates) >= batch {
 			break
 		}
 		item := types.GCItem{
@@ -71,7 +78,6 @@ func (s *Service) collectDeletingVMs(ctx context.Context, dryRun bool, limit int
 			TenantID: row.TenantID,
 		}
 		out.Candidates = append(out.Candidates, item)
-		processed++
 		if dryRun {
 			continue
 		}
@@ -79,194 +85,184 @@ func (s *Service) collectDeletingVMs(ctx context.Context, dryRun bool, limit int
 		if decErr != nil {
 			slog.Warn("silo gc cleaning deleting vm with corrupted metadata", "vm", row.ID, errs.LogAttr(decErr))
 		}
-		if cleanErr := s.cleanupVM(ctx, vm); cleanErr != nil {
-			item.Reason = cleanErr.Error()
-			out.Deferred = append(out.Deferred, item)
-			continue
-		}
-		out.Collected = append(out.Collected, item)
-	}
-	return processed, nil
-}
-
-func (s *Service) collectSnapshots(ctx context.Context, dryRun bool, limit int, out *CollectResult) error {
-	q := dbgen.New(s.database)
-	now := time.Now().UTC()
-	allSnaps, err := q.ListAllSnapshots(ctx)
-	if err != nil {
-		return err
-	}
-	processed := 0
-	for _, snap := range allSnaps {
-		if processed >= limit {
-			break
-		}
-		// Goldens are system infrastructure: only an explicit state='deleting'
-		// (admin delete or an aborted capture) makes them collectible.
-		reclaimable := snap.Kind != snapshot.KindNameGolden
-		isUnpublished := reclaimable && snap.State == "ready" && snap.Published == 0
-		isExpired := reclaimable && snap.State == "ready" && snap.Published == 1 && isSnapshotExpired(snap, now)
-		canCollect := snap.State == "deleting" || isUnpublished || isExpired
-		if !canCollect {
-			continue
-		}
-		item := types.GCItem{
-			Kind:     "snapshot",
-			ID:       snap.ID,
-			TenantID: snap.TenantID,
-		}
-		if (isExpired || isUnpublished) && !dryRun {
-			mode := retireUnpublishedMode
-			if isExpired {
-				mode = retireExpiredMode
-			}
-			if s.retireAndCollectSnapshot(ctx, out, snapshotRetireRequest{
-				snap: snap,
-				mode: mode,
-				now:  now,
-			}) {
-				processed++
-			}
-			continue
-		}
-		sbCount, err := q.CountSandboxesUsingSnapshot(ctx, snap.ID)
-		if err != nil {
-			return err
-		}
-		if sbCount > 0 || s.snapshots.Pinned(snap.ID) {
-			continue
-		}
-		out.Candidates = append(out.Candidates, item)
-		processed++
-		if dryRun {
-			continue
-		}
-		s.collectSnapshotItem(ctx, out, snap, item)
+		out.record(item, s.cleanupVM(ctx, vm))
 	}
 	return nil
 }
 
-type retireMode int
-
-const (
-	retireExpiredMode retireMode = iota
-	retireUnpublishedMode
-)
-
-type retireOutcome int
-
-const (
-	retireNoop retireOutcome = iota
-	retireUnpublished
-	retireDeleting
-)
-
-type snapshotRetireRequest struct {
-	snap dbgen.Snapshot
-	mode retireMode
-	now  time.Time
+type expiredReference struct {
+	item       types.GCItem
+	snapshotID string
+	deadline   time.Time
 }
 
-func (s *Service) retireAndCollectSnapshot(ctx context.Context, out *CollectResult, req snapshotRetireRequest) bool {
-	item := types.GCItem{
-		Kind:     "snapshot",
-		ID:       req.snap.ID,
-		TenantID: req.snap.TenantID,
+func expiredReferences(ctx context.Context, db store.DBTX, snapshotID string, now time.Time) ([]expiredReference, error) {
+	q := dbgen.New(db)
+	var rows []dbgen.ExpiringResource
+	var err error
+	if snapshotID == "" {
+		rows, err = q.ListExpiringResources(ctx)
+	} else {
+		rows, err = q.ListExpiringResourcesForSnapshot(ctx, snapshotID)
 	}
-	outcome, retireErr := s.retireReadySnapshot(ctx, req.snap.ID, req.mode, req.now)
-	if retireErr != nil {
-		label := "expired"
-		if req.mode == retireUnpublishedMode {
-			label = "unpublished"
+	if err != nil {
+		return nil, err
+	}
+	var refs []expiredReference
+	for _, row := range rows {
+		deadline, ok := parseSnapshotExpiresAt(row.ExpiresAt)
+		if ok && now.Before(deadline) {
+			continue
 		}
-		slog.Warn("silo failed to retire "+label+" snapshot", "snapshot", req.snap.ID, errs.LogAttr(retireErr))
-		item.Reason = retireErr.Error()
-		out.Deferred = append(out.Deferred, item)
-		return true
+		refs = append(refs, expiredReference{
+			item: types.GCItem{
+				Kind:     row.Kind,
+				ID:       row.ID,
+				TenantID: row.TenantID,
+			},
+			snapshotID: row.SnapshotID,
+			deadline:   deadline,
+		})
 	}
-	switch outcome {
-	case retireNoop:
-		return false
-	case retireUnpublished:
-		item.Reason = "unpublished expired snapshot; referenced by active sandbox or clone"
-		out.Deferred = append(out.Deferred, item)
-		return true
-	case retireDeleting:
-		out.Candidates = append(out.Candidates, item)
-		s.collectSnapshotItem(ctx, out, req.snap, item)
-		return true
-	default:
-		return false
-	}
+	return refs, nil
 }
 
-func (s *Service) collectSnapshotItem(ctx context.Context, out *CollectResult, snap dbgen.Snapshot, item types.GCItem) {
-	removed, cleanErr := s.cleanupSnapshot(ctx, snap)
-	if cleanErr != nil {
-		item.Reason = cleanErr.Error()
-		out.Deferred = append(out.Deferred, item)
-		return
+func (ref expiredReference) remove(ctx context.Context, tx *sql.Tx) error {
+	resource := resourceRef{
+		kind: ref.item.Kind,
+		id:   ref.item.ID,
 	}
-	if !removed {
-		item.Reason = "referenced by active sandbox or clone"
-		out.Deferred = append(out.Deferred, item)
-		return
-	}
-	out.Collected = append(out.Collected, item)
+	return resource.remove(ctx, dbgen.New(tx), ref.item.TenantID)
 }
 
-// retireReadySnapshot atomically transitions a ready expired or unpublished
-// snapshot to state='deleting' when unreferenced. For expired published
-// snapshots still referenced by an active sandbox or in-process pin, it
-// unpublishes the row (published=0) while preserving its files on disk.
-func (s *Service) retireReadySnapshot(ctx context.Context, snapID string, mode retireMode, now time.Time) (retireOutcome, error) {
-	outcome := retireNoop
-	err := store.WithWriteTx(ctx, s.database, func(tx *sql.Tx) error {
-		q := dbgen.New(tx)
-		current, err := q.GetSnapshot(ctx, snapID)
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil
-		}
+// retireSnapshotIfUnusedInTx releases quota in the same commit as the last
+// reference. Only foreground operations may prune beyond a GC batch.
+func (s *Service) retireSnapshotIfUnusedInTx(ctx context.Context, tx *sql.Tx, id string, pruneExpired bool) (bool, error) {
+	if id == "" {
+		return false, nil
+	}
+	if pruneExpired {
+		refs, err := expiredReferences(ctx, tx, id, time.Now())
 		if err != nil {
-			return err
+			return false, err
 		}
-		if current.State != "ready" {
-			return nil
-		}
-		switch mode {
-		case retireExpiredMode:
-			if current.Published != 1 || !isSnapshotExpired(current, now) {
-				return nil
-			}
-		case retireUnpublishedMode:
-			if current.Published != 0 {
-				return nil
+		for _, ref := range refs {
+			if err := ref.remove(ctx, tx); err != nil {
+				return false, err
 			}
 		}
-		sbCount, err := q.CountSandboxesUsingSnapshot(ctx, snapID)
+	}
+	if s.snapshots.Pinned(id) {
+		return false, nil
+	}
+	n, err := dbgen.New(tx).RetireUnusedSnapshot(ctx, id)
+	return n == 1, err
+}
+
+type snapshotGCPlan struct {
+	refs      []expiredReference
+	snapshots []types.GCItem
+}
+
+func (s *Service) collectSnapshots(ctx context.Context, dryRun bool, batch int, out *CollectResult) error {
+	// Select both phases in one view. A failed removal may block a planned
+	// snapshot, so every physical candidate is checked again under the writer.
+	limit := batch - len(out.Candidates)
+	plan, err := store.WithReadTx(ctx, s.database, func(tx *sql.Tx) (snapshotGCPlan, error) {
+		var plan snapshotGCPlan
+		refs, err := expiredReferences(ctx, tx, "", time.Now())
 		if err != nil {
-			return err
+			return plan, err
 		}
-		if sbCount > 0 || s.snapshots.Pinned(snapID) {
-			if mode == retireExpiredMode {
-				if _, err = q.SetSnapshotPublished(ctx, dbgen.SetSnapshotPublishedParams{
-					Published: 0,
-					ExpiresAt: "",
-					ID:        snapID,
-				}); err != nil {
-					return err
+		// RFC3339Nano has variable precision and does not sort lexically.
+		slices.SortFunc(refs, func(a, b expiredReference) int {
+			return cmp.Or(a.deadline.Compare(b.deadline), cmp.Compare(a.item.Kind, b.item.Kind), cmp.Compare(a.item.ID, b.item.ID))
+		})
+		if len(refs) >= limit {
+			plan.refs = slices.Clone(refs[:limit])
+			return plan, nil
+		}
+		plan.refs = refs
+		removed := make(map[string]int64)
+		for _, ref := range refs {
+			removed[ref.snapshotID]++
+		}
+		rows, err := dbgen.New(tx).ListSnapshotReferenceCounts(ctx)
+		if err != nil {
+			return plan, err
+		}
+		for _, row := range rows {
+			if row.Refs == removed[row.ID] && !s.snapshots.Pinned(row.ID) {
+				plan.snapshots = append(plan.snapshots, types.GCItem{
+					Kind:     "snapshot",
+					ID:       row.ID,
+					TenantID: row.TenantID,
+				})
+				if len(refs)+len(plan.snapshots) == limit {
+					break
 				}
-				outcome = retireUnpublished
 			}
-			return nil
 		}
-		if _, err = q.MarkSnapshotDeleting(ctx, snapID); err != nil {
+		return plan, nil
+	})
+	if err != nil {
+		return err
+	}
+	for _, ref := range plan.refs {
+		out.Candidates = append(out.Candidates, ref.item)
+		if dryRun {
+			continue
+		}
+		err := store.WithWriteTx(ctx, s.database, func(tx *sql.Tx) error {
+			if time.Now().Before(ref.deadline) {
+				return errors.New("resource is no longer expired")
+			}
+			if err := ref.remove(ctx, tx); err != nil {
+				return err
+			}
+			_, err := s.retireSnapshotIfUnusedInTx(ctx, tx, ref.snapshotID, false)
+			return err
+		})
+		out.record(ref.item, err)
+	}
+	out.Candidates = append(out.Candidates, plan.snapshots...)
+	if !dryRun {
+		for _, item := range plan.snapshots {
+			out.record(item, s.collectSnapshot(ctx, item.ID))
+		}
+	}
+	return nil
+}
+
+func (s *Service) collectSnapshot(ctx context.Context, id string) error {
+	err := store.WithWriteTx(ctx, s.database, func(tx *sql.Tx) error {
+		snap, err := dbgen.New(tx).GetSnapshot(ctx, id)
+		if err != nil {
 			return err
 		}
-		outcome = retireDeleting
+		if snap.State == "deleting" {
+			return nil
+		}
+		retired, err := s.retireSnapshotIfUnusedInTx(ctx, tx, id, false)
+		if err != nil {
+			return err
+		}
+		if !retired {
+			return errors.New("snapshot no longer eligible for retirement")
+		}
 		return nil
 	})
-	return outcome, err
+	if err != nil {
+		return err
+	}
+	removed, err := s.cleanupSnapshot(ctx, id)
+	if err != nil {
+		return err
+	}
+	if !removed {
+		return errors.New("snapshot cleanup blocked by a reference or pin")
+	}
+	return nil
 }
 
 // ActiveReferences returns all image digests and credential version IDs
@@ -293,8 +289,8 @@ func (s *Service) ActiveReferences(ctx context.Context) (ActiveReferences, error
 		return refs, err
 	}
 	for _, snap := range snaps {
-		if manifest, decErr := s.snapshots.LoadManifest(snap.ID, snap.ManifestSha256); decErr == nil && manifest.Image != "" {
-			refs.ImageDigests[manifest.Image] = true
+		if snap.ImageDigest != "" {
+			refs.ImageDigests[snap.ImageDigest] = true
 		}
 	}
 

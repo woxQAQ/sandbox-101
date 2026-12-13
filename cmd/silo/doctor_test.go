@@ -17,9 +17,7 @@ func TestRunDoctorChecksStorageAndState(t *testing.T) {
 	baseDir := t.TempDir()
 	stateDir := filepath.Join(baseDir, "silo-state")
 
-	cfg, err := parseConfig([]string{
-		"--mode",
-		"doctor",
+	cfg, err := parseDoctorConfig([]string{
 		"--state-dir",
 		stateDir,
 		"--data-dir",
@@ -80,6 +78,11 @@ func TestRunDoctorChecksStorageAndState(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, err := st.Database().ExecContext(ctx, `INSERT INTO snapshots
+		(id, state, created_at, image_digest, vcpus, memory_mib, disk_mib)
+		VALUES ('snap-0123456789abcdef0123456789abcdef', 'ready', CURRENT_TIMESTAMP, 'image', 1, 1, 1)`); err != nil {
+		t.Fatal(err)
+	}
 	if err := st.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -89,6 +92,9 @@ func TestRunDoctorChecksStorageAndState(t *testing.T) {
 	}
 	if !initialized["state"].OK {
 		t.Fatalf("expected initialized SQLite state check to pass, got %+v", initialized["state"])
+	}
+	if detail := initialized["state"].Detail; !strings.Contains(detail, "snapshots_verified=0 snapshots_unreferenced=1") {
+		t.Fatalf("expected the unreferenced ready snapshot to be counted separately, got %q", detail)
 	}
 
 	// Verify explicit vms/ and snapshots/ directories on the same filesystem pass.
@@ -169,9 +175,7 @@ func TestRunDoctorChecksStorageAndState(t *testing.T) {
 	if err := os.MkdirAll(sepDataDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	sepCfg, err := parseConfig([]string{
-		"--mode",
-		"doctor",
+	sepCfg, err := parseDoctorConfig([]string{
 		"--state-dir",
 		sepStateDir,
 		"--data-dir",

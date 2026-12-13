@@ -3,23 +3,19 @@ package sandbox
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"log/slog"
 
 	"github.com/woxQAQ/silo/internal/auth"
 	"github.com/woxQAQ/silo/internal/errs"
 	"github.com/woxQAQ/silo/internal/host/guest"
-	"github.com/woxQAQ/silo/internal/image"
+	"github.com/woxQAQ/silo/internal/sandbox/internal/dbgen"
 	"github.com/woxQAQ/silo/internal/store"
-	"github.com/woxQAQ/silo/internal/store/snapshot"
 	"github.com/woxQAQ/silo/internal/tenant"
 	"github.com/woxQAQ/silo/types"
 )
 
-// CreateTemplate synchronously boots a temporary build VM from a published OCI
-// image, optionally runs a warmup command, quiesces the guest via
-// PrepareTemplate, captures and publishes a tenant template, and tears down the
-// build VM.
+// CreateTemplate boots a temporary VM from an OCI image, runs any requested
+// warmup, quiesces the guest and captures the template before tearing down the VM.
 func (s *Service) CreateTemplate(
 	ctx context.Context,
 	principal auth.Principal,
@@ -35,7 +31,7 @@ func (s *Service) CreateTemplate(
 	}
 	defer end()
 
-	if err := s.validateCreateTemplate(ctx, req); err != nil {
+	if err := s.validateCreateTemplate(req); err != nil {
 		return types.Template{}, err
 	}
 
@@ -46,11 +42,16 @@ func (s *Service) CreateTemplate(
 		RejectDraining: true,
 		Request:        req,
 	}, func(guard *idemGuard) (types.Template, error) {
+		digest, err := s.resolveImage(ctx, principal.TenantID, req.Image)
+		if err != nil {
+			return types.Template{}, err
+		}
+		req.Image = digest
 		return s.executeCreateTemplate(ctx, principal.TenantID, req, guard)
 	})
 }
 
-func (s *Service) validateCreateTemplate(ctx context.Context, req types.CreateTemplateRequest) error {
+func (s *Service) validateCreateTemplate(req types.CreateTemplateRequest) error {
 	if req.Image == "" {
 		return errs.InvalidInput("sandbox.create_template", "template requires image")
 	}
@@ -62,12 +63,6 @@ func (s *Service) validateCreateTemplate(ctx context.Context, req types.CreateTe
 	}
 	if s.guest == nil {
 		return errs.Fail(ErrIncompatible, "sandbox.create_template.guest_unavailable")
-	}
-	if _, err := image.LoadVerifiedManifest(ctx, s.database, s.dataDir, req.Image); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return errs.Mark(err, ErrNotFound, "sandbox.create_template.load_image", slog.String("image", req.Image))
-		}
-		return errs.Mark(err, ErrIncompatible, "sandbox.create_template.load_image", slog.String("image", req.Image))
 	}
 	return nil
 }
@@ -93,21 +88,22 @@ func (s *Service) executeCreateTemplate(
 		return types.Template{}, err
 	}
 
+	var template types.Template
 	captured, err := s.captureVM(ctx, captureParams{
-		VM:              vm,
-		TenantID:        tenantID,
-		SourceSandboxID: "",
-		Kind:            snapshot.KindTemplate,
-		Published:       true,
-		TTLSeconds:      req.TTLSeconds,
-		CheckQuota:      true,
-		ResumeAfter:     false,
+		VM:       vm,
+		TenantID: tenantID,
+		Adopt: func(tx *sql.Tx, snap dbgen.Snapshot) error {
+			var err error
+			template, err = insertTemplate(ctx, dbgen.New(tx), snap, req.TTLSeconds)
+			return err
+		},
+		ResumeAfter: false,
 	})
 	if err != nil {
 		return types.Template{}, err
 	}
 	defer captured.ReleasePin()
-	return projectTemplate(captured.Snapshot, captured.Manifest), nil
+	return template, nil
 }
 
 func (s *Service) allocateBuildVM(

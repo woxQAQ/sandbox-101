@@ -1,3 +1,11 @@
+-- name: ResolveImageReference :one
+SELECT r.digest FROM image_references r JOIN images i ON i.digest=r.digest
+WHERE r.name=? AND i.state='ready';
+
+-- name: BindImageReference :exec
+INSERT INTO image_references(name, digest) VALUES (?, ?)
+ON CONFLICT(name) DO UPDATE SET digest=excluded.digest;
+
 -- name: GetImage :one
 SELECT digest, layout, state, manifest, work_dir, host_bytes, created_at
 FROM images WHERE digest=?;

@@ -17,6 +17,86 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+var (
+	// ErrNotSocket reports that an anchored path does not refer to a Unix socket.
+	ErrNotSocket = errors.New("unix socket required")
+	// ErrIdentityChanged reports that a socket's inode, type, or permissions no
+	// longer match the expected descriptor.
+	ErrIdentityChanged = errors.New("unix socket identity changed")
+)
+
+// Owner identifies the kernel UID and GID owning a Unix domain socket inode.
+type Owner struct {
+	UID uint32
+	GID uint32
+}
+
+// PeerUID returns the kernel-authenticated peer UID (via SO_PEERCRED) for a
+// Unix domain socket connection.
+func PeerUID(conn net.Conn) (uint32, bool) {
+	socket, ok := conn.(syscall.Conn)
+	if !ok {
+		return 0, false
+	}
+	raw, err := socket.SyscallConn()
+	if err != nil {
+		return 0, false
+	}
+	var peer *unix.Ucred
+	var peerErr error
+	if err = raw.Control(func(fd uintptr) {
+		peer, peerErr = unix.GetsockoptUcred(int(fd), unix.SOL_SOCKET, unix.SO_PEERCRED)
+	}); err != nil || peerErr != nil || peer == nil {
+		return 0, false
+	}
+	return peer.Uid, true
+}
+
+// SocketOwner anchors path without following symlinks, verifies it is a Unix
+// socket, and returns its owning UID and GID.
+func SocketOwner(path string) (Owner, error) {
+	fd, err := unix.Open(path, unix.O_PATH|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return Owner{}, err
+	}
+	defer func() {
+		_ = unix.Close(fd)
+	}()
+	var st unix.Stat_t
+	if err = unix.Fstat(fd, &st); err != nil {
+		return Owner{}, err
+	}
+	if st.Mode&unix.S_IFMT != unix.S_IFSOCK {
+		return Owner{}, ErrNotSocket
+	}
+	return Owner{
+		UID: st.Uid,
+		GID: st.Gid,
+	}, nil
+}
+
+// ChownOwned anchors path without following symlinks, verifies it is still the
+// exact Unix socket inode described by expected with permission bits mode, and
+// transfers ownership to owner via fchownat(AT_EMPTY_PATH).
+func ChownOwned(path string, expected os.FileInfo, mode os.FileMode, owner Owner) error {
+	fd, err := unix.Open(path, unix.O_PATH|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return err
+	}
+	anchorFile := os.NewFile(uintptr(fd), "owned-socket")
+	defer func() {
+		_ = anchorFile.Close()
+	}()
+	actual, err := anchorFile.Stat()
+	if err != nil {
+		return err
+	}
+	if actual.Mode()&os.ModeSocket == 0 || !os.SameFile(expected, actual) || actual.Mode().Perm() != mode {
+		return ErrIdentityChanged
+	}
+	return unix.Fchownat(fd, "", int(owner.UID), int(owner.GID), unix.AT_EMPTY_PATH|unix.AT_SYMLINK_NOFOLLOW)
+}
+
 func anchor(path string) (*os.File, string, error) {
 	if !filepath.IsAbs(path) || filepath.Clean(path) != path || filepath.Base(path) == "/" {
 		return nil, "", fmt.Errorf("unix socket path must be absolute and clean")

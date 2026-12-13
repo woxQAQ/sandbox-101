@@ -3,15 +3,13 @@ package application
 import (
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"os"
 	"time"
 
-	"golang.org/x/sys/unix"
-
 	"github.com/woxQAQ/silo/internal/egress"
 	"github.com/woxQAQ/silo/internal/errs"
+	"github.com/woxQAQ/silo/internal/fsutil"
 	"github.com/woxQAQ/silo/internal/store"
 	"github.com/woxQAQ/silo/internal/store/credential"
 )
@@ -277,30 +275,5 @@ func RotateEgressIntermediateCA(stateDir string) (time.Time, error) {
 }
 
 func readBoundedRegularFile(path string, requirePrivate bool) ([]byte, error) {
-	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
-	if err != nil {
-		return nil, err
-	}
-	file := os.NewFile(uintptr(fd), path)
-	defer func() {
-		_ = file.Close()
-	}()
-	var st unix.Stat_t
-	if err := unix.Fstat(fd, &st); err != nil {
-		return nil, err
-	}
-	if st.Mode&unix.S_IFMT != unix.S_IFREG {
-		return nil, fmt.Errorf("regular file required: %s", path)
-	}
-	if requirePrivate && (st.Mode&0o7777 != 0o600 || st.Uid != uint32(os.Geteuid())) {
-		return nil, fmt.Errorf("private mode-0600 file owned by current user required: %s", path)
-	}
-	body, err := io.ReadAll(io.LimitReader(file, 1<<20+1))
-	if err != nil {
-		return nil, err
-	}
-	if len(body) > 1<<20 {
-		return nil, fmt.Errorf("file %s exceeds bounded size", path)
-	}
-	return body, nil
+	return fsutil.ReadBoundedRegularFile(path, 1<<20, requirePrivate)
 }

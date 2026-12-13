@@ -34,26 +34,54 @@
 | `POST /v1/credentials` | 201 `CredentialsVersion` | tenant 冻结 host-only 凭据版本 |
 | `POST /v1/templates` | 201 `Template` | 从 `image` + `shape` (+ `warmup` / 可选 `ttl_seconds`) 构建租户模板（`tpl-*`） |
 | `GET /v1/templates`、`GET /v1/templates/:id` | 200 | 列出/查询租户模板 |
-| `DELETE /v1/templates/:id` | 204 | 取消发布模板并交给 GC 回收 |
+| `DELETE /v1/templates/:id` | 204 | 删除模板并解除其快照引用 |
 | `POST /v1/templates/:id/fork` | 201 `ForkDelivery` | 从模板派生 1–32 个分支 |
-| `POST /v1/sandboxes` | 201 `SandboxDelivery` | 领取 sandbox：`image`+`shape` 走 warm → golden clone → cold 三级降级；`template_id` 或 `checkpoint_id` 走单一来源；返回 `{sandbox, token}` |
+| `POST /v1/claim` | 201 `SandboxDelivery` | 二选一。`image`+`shape` 按 warm → BootCache clone → cold 供给，`template_id` 按 warm → clone 供给。返回 `{sandbox, token}` |
 | `GET /v1/sandboxes`、`GET /v1/sandboxes/:id` | 200 | 查询可见 sandbox 列表/详情 |
 | `POST /v1/sandboxes/:id/configure` | 200 `Sandbox` | 更新 env/policy/credentials_version（执行期 `fenced=1`） |
 | `POST /v1/sandboxes/:id/renew` | 200 `Sandbox` | 延长租约并递增 `config_revision` |
 | `POST /v1/sandboxes/:id/pause` | 200 `Sandbox` | 捕获 sleep snapshot 并回收原 VM |
 | `POST /v1/sandboxes/:id/resume` | 200 `Sandbox` | 从 sleep snapshot 启动新 VM |
-| `POST /v1/sandboxes/:id/checkpoint` | 201 `Checkpoint` | 发布 checkpoint（`ckpt-*`；paused 源不唤醒；可选 `ttl_seconds`，0 表示永不过期） |
+| `POST /v1/sandboxes/:id/checkpoint` | 201 `Checkpoint` | 新建独立的 `ckpt-*`，暂停时复用休眠状态，无需唤醒 VM。`ttl_seconds` 默认 0，表示永不过期 |
 | `POST /v1/sandboxes/:id/fork` | 201 `ForkDelivery` | 派生 1–32 个分支，返回 `{sandboxes, tokens}` |
 | `DELETE /v1/sandboxes/:id` | 200 `Sandbox` | 释放 sandbox 并清理 VM |
 | `GET /v1/checkpoints`、`GET /v1/checkpoints/:id` | 200 | 列出/查询租户 checkpoint |
-| `DELETE /v1/checkpoints/:id` | 204 | 取消发布 checkpoint 并交给 GC 回收 |
+| `DELETE /v1/checkpoints/:id` | 204 | 删除指定检查点并解除其快照引用 |
+| `POST /v1/checkpoints/:id/claim` | 201 `SandboxDelivery` | 从路径指定的检查点克隆一个新 Sandbox，返回 `{sandbox, token}`，不消耗暖池。请求体可省略，等价于 `{}` |
 | `POST /v1/checkpoints/:id/fork` | 201 `ForkDelivery` | 从 checkpoint 派生 1–32 个分支 |
 | `GET /v1/sandboxes/:id/connect` | 101 Upgrade | `sandbox-v1` 字节中继到 Workload 2048 |
 | `POST /v1/sandboxes/:id/preview` | 200 `PreviewLink` | 签发受 lease 约束的签名 Preview URL |
 | `ANY /preview/*path` | 转发 | 验签、准入、可选单次 `auto_renew` 并转发 |
 
+## 按名称使用镜像
+
+`POST /v1/claim` 和 `POST /v1/templates` 的 `image` 接受 Docker 风格的镜像引用。请求仍需提供 `shape`。例如，`team/silo-guest:v1` 等价于 `docker.io/team/silo-guest:v1`。省略 tag 时默认使用 `latest`，单段名称 `guest` 会解析为 `docker.io/library/guest:latest`。
+
+节点优先使用已保存的名称映射，命中时不访问 Registry，也不检查远端 tag 是否更新。未命中时同步拉取当前 Linux 架构的镜像并物化，成功后持久化映射。首次请求可能需要更长的客户端超时。需要固定版本时，可提供 `registry.example.org/team/guest@sha256:<digest>`。单独的 `sha256:<manifest-digest>` 仍只查本地。Sandbox、Template 返回的 `image` 是选中平台的 manifest digest。
+
+同一镜像引用的并发请求共享一次拉取。每个请求按自己的期限等待，单个请求取消不影响其他等待者。全部等待者离开、节点关停或拉取达到 15 分钟上限时，服务会取消共享拉取。租户或节点的并行拉取额度已满时，新引用的请求返回 `429`。等待超时或 Registry 响应体持续传输过慢时返回 `503`。这些情况可按 `Should-Retry` 与 `Retry-After` 使用原幂等键重试。已缓存的引用直接使用本地镜像。
+
+远程拉取支持匿名 HTTPS Registry。镜像需要满足 [Silo guest 启动契约](../guest/README.md)，包括内核、initramfs 和 sandbox-agent。普通容器镜像通常缺少这些文件。离线环境可以用 [siloctl image import](silo-control.md) 为镜像归档指定名称。
+
+## 同一次暂停中保存多个检查点
+
+对暂停中的 `sb-X` 调用两次 `POST /v1/sandboxes/sb-X/checkpoint`，使用不同幂等键或省略幂等键。
+
+| 请求体 | 示例返回 ID | 保留期限 |
+|---|---|---|
+| `{"ttl_seconds":60}` | `ckpt-A` | 从 A 创建时算起 60 秒 |
+| `{}` | `ckpt-B` | 永久，直到主动删除 |
+
+两个检查点和暂停中的 Sandbox 共用一份状态。删除 A 后再创建会得到新 ID，B 的保留期限不变。幂等记录有效期内，同键同参重放仍返回原始结果，即使 A 已删除。用 GET 确认当前状态。已删除、已过期、其他租户、错误类型或内部 `snap-*` ID 都返回 404。Release 源 Sandbox 后仍可通过 `POST /v1/checkpoints/ckpt-B/claim` 和请求体 `{}` 从 B 创建新 Sandbox。
+
+两个 Claim 接口都接受新 Sandbox 的 `ttl_seconds`、`on_expire`、`auto_renew`、`env`、`policy` 和 `credentials_version`。模板和检查点的 `shape` 可省略，提供时必须与来源一致。检查点 ID 只从路径读取，两个接口都拒绝请求体中的 `checkpoint_id`。幂等键绑定操作、来源和请求参数，换检查点复用同一键会返回 409。
+
+Go SDK 分别使用 `Claim(ctx, key, types.ClaimSandboxRequest{...})` 和 `ClaimCheckpoint(ctx, id, key, types.ClaimCheckpointRequest{})`，后者请求体可省略。
+
+`provision_source` 始终记录首次供给结果。Claim 返回 `cold`、`clone` 或 `warm`，Fork 分支返回 `fork`。Resume 和 daemon 重启都保留原值。
+
 ## 原始协议、SDK 与配额
 
 - **Workload 协议**：`Connection: Upgrade` / `Upgrade: sandbox-v1`，长度前缀 JSON + 二进制帧，最大帧 8 MiB、chunk 64 KiB，支持 exec、持久 shell session、PTY、基础文件操作与 port forward；详见 [Protocol](../protocol/README.md) 与 [Guest](../guest/README.md)。
-- **配额计算**：租户已用 slot 为活跃 `sandboxes`（非 `terminated`）与在途模板构建 VM（`purpose='build'`，非 `deleting`）数量之和；已用存储为它们的 `disk_mib` 之和加上活跃 `snapshots`（非 `deleting`，含 `tpl-*`/`ckpt-*`）的 `storage_mib` 之和；系统 `gold-*` 不计入租户配额。
+- **配额计算**：租户已用 slot 为活跃 `sandboxes`（非 `terminated`）与在途模板构建 VM（`purpose='build'`，非 `deleting`）数量之和；已用存储为它们的 `disk_mib` 之和加上活跃租户 `snapshots`（非 `deleting`）的 `storage_mib` 之和。同一物理快照只计费一次。最后一个引用解除且无在途读取时立即释放额度，清盘可延后重试。系统 BootCache 不计入租户配额。
 - **Egress 与 Preview**：详见 [Egress](../internal/egress/README.md)。每次 Preview 请求通过 `auto_renew` 至多续租一次（可由 `Sandbox.ConfigRevision` 精确观测）。

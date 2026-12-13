@@ -11,6 +11,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/woxQAQ/silo/internal/application"
+	"github.com/woxQAQ/silo/internal/cli"
 	"github.com/woxQAQ/silo/internal/fsutil"
 	"github.com/woxQAQ/silo/internal/host/ch"
 	"github.com/woxQAQ/silo/internal/host/storage"
@@ -27,7 +28,39 @@ type doctorReport struct {
 	Checks []ch.PreflightCheck `json:"checks"`
 }
 
-func runDoctor(ctx context.Context, cfg Daemon) doctorReport {
+func newDoctorCommand() *cli.Command {
+	return &cli.Command{
+		Use:     "doctor",
+		Summary: "Run host preflight, storage, and offline state checks",
+		Flags:   registerHostVMMFlags,
+		Args:    cli.NoArgs,
+		Run: func(ctx context.Context, cmd *cli.Command, _ []string) error {
+			var cfg DoctorConfig
+			if err := loadDaemonConfig(cmd, &cfg); err != nil {
+				return err
+			}
+			if err := validateCommon(cfg.CommonConfig); err != nil {
+				return err
+			}
+			if err := validateHostVMM(cfg.HostVMMConfig); err != nil {
+				return err
+			}
+			if err := configureLogging(cmd.Stderr(), cfg.LogLevel, cfg.LogFormat); err != nil {
+				return err
+			}
+			report := runDoctor(ctx, cfg)
+			if err := writeJSON(cmd.Stdout(), report); err != nil {
+				return err
+			}
+			if !report.OK {
+				return errors.New("doctor checks failed")
+			}
+			return nil
+		},
+	}
+}
+
+func runDoctor(ctx context.Context, cfg DoctorConfig) doctorReport {
 	backend := ch.NewCloudHypervisor(ch.CloudHypervisorOptions{
 		Binary:       cfg.CloudHypervisor,
 		BuildReceipt: cfg.BuildReceipt,
@@ -135,12 +168,8 @@ func checkStorage(stateDir, dataDir string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	goldensDir, err := existingSubdirOrFallback(filepath.Join(absDir, "goldens"), probeDir)
-	if err != nil {
-		return "", err
-	}
-	if err := verifySameFilesystem(probeDir, vmsDir, snapsDir, goldensDir); err != nil {
-		return "", fmt.Errorf("vms, snapshots, and goldens layout verification failed: %w", err)
+	if err := verifySameFilesystem(probeDir, vmsDir, snapsDir); err != nil {
+		return "", fmt.Errorf("VM and snapshot layout verification failed: %w", err)
 	}
 	reflinkStatus, err := fsutil.ProbeReflink(snapsDir, vmsDir)
 	if err != nil {
@@ -179,13 +208,13 @@ func existingSubdirOrFallback(path, fallback string) (string, error) {
 // in existingSubdirOrFallback, so all three paths use Stat here to stay
 // consistent when stateDir itself is a cross-filesystem symlink and subdirs
 // fall back to probeDir.
-func verifySameFilesystem(probeDir, vmsDir, snapsDir, goldensDir string) error {
+func verifySameFilesystem(probeDir, vmsDir, snapsDir string) error {
 	probeInfo, err := os.Stat(probeDir)
 	if err != nil {
 		return err
 	}
 	probeDev := probeInfo.Sys().(*syscall.Stat_t).Dev
-	for _, dir := range []string{vmsDir, snapsDir, goldensDir} {
+	for _, dir := range []string{vmsDir, snapsDir} {
 		info, err := os.Stat(dir)
 		if err != nil {
 			return err
@@ -196,9 +225,6 @@ func verifySameFilesystem(probeDir, vmsDir, snapsDir, goldensDir string) error {
 	}
 	if err := fsutil.ProbeHardlink(snapsDir, vmsDir); err != nil {
 		return fmt.Errorf("hardlink probe between %s and %s failed: %w", snapsDir, vmsDir, err)
-	}
-	if err := fsutil.ProbeHardlink(goldensDir, vmsDir); err != nil {
-		return fmt.Errorf("hardlink probe between %s and %s failed: %w", goldensDir, vmsDir, err)
 	}
 	return nil
 }
@@ -250,9 +276,9 @@ func checkState(ctx context.Context, stateDir, dataDir string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	snapshots, err := application.InspectStateReport(ctx, stateDir, dataDir)
+	verified, unreferenced, err := application.InspectStateReport(ctx, stateDir, dataDir)
 	if err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("initialized SQLite store verified (snapshots=%d)", snapshots), nil
+	return fmt.Sprintf("initialized SQLite store verified (snapshots_verified=%d snapshots_unreferenced=%d)", verified, unreferenced), nil
 }

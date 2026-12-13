@@ -92,24 +92,146 @@ func SyncDir(path string) error {
 	return errors.Join(file.Sync(), file.Close())
 }
 
+var (
+	// ErrNotRegularFile reports that an opened path is not a regular file.
+	ErrNotRegularFile = errors.New("regular file required")
+	// ErrNotPrivateFile reports that an opened file is not a mode-0600 regular
+	// file owned by the current effective user.
+	ErrNotPrivateFile = errors.New("private regular file required")
+	// ErrFileTooLarge reports that a regular file exceeded its bounded read limit.
+	ErrFileTooLarge = errors.New("file exceeds bounded size")
+)
+
+func isPrivateRegular(st unix.Stat_t) bool {
+	return st.Mode&unix.S_IFMT == unix.S_IFREG && st.Mode&0o7777 == 0o600 && st.Uid == uint32(os.Geteuid())
+}
+
+// OpenPrivateFile opens path without following symlinks (using standard os.O_*
+// flags combined with O_NOFOLLOW|O_CLOEXEC and mode 0600 on creation), verifies
+// on the descriptor that it is a mode-0600 regular file owned by the current
+// euid, and returns the opened file and its size in bytes.
+func OpenPrivateFile(path string, flag int) (*os.File, int64, error) {
+	var perm uint32
+	if flag&os.O_CREATE != 0 {
+		perm = 0o600
+	}
+	fd, err := unix.Open(path, flag|unix.O_NOFOLLOW|unix.O_CLOEXEC, perm)
+	if err != nil {
+		return nil, 0, err
+	}
+	file := os.NewFile(uintptr(fd), path)
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil {
+		_ = file.Close()
+		return nil, 0, err
+	}
+	if !isPrivateRegular(st) {
+		_ = file.Close()
+		return nil, 0, fmt.Errorf("%w: %s", ErrNotPrivateFile, path)
+	}
+	return file, st.Size, nil
+}
+
 // VerifyPrivateRegularFile opens path without following symlinks and verifies
 // on the descriptor that it is a mode-0600 regular file owned by the current euid.
 func VerifyPrivateRegularFile(path string) error {
-	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	file, _, err := OpenPrivateFile(path, os.O_RDONLY)
 	if err != nil {
 		return err
 	}
+	return file.Close()
+}
+
+// ReadBoundedRegularFile opens path without following symlinks, checks that it
+// is a regular file (and mode-0600 owned by euid when requirePrivate is true),
+// and reads at most maxBytes bytes.
+func ReadBoundedRegularFile(path string, maxBytes int64, requirePrivate bool) ([]byte, error) {
+	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, err
+	}
+	file := os.NewFile(uintptr(fd), path)
 	defer func() {
-		_ = unix.Close(fd)
+		_ = file.Close()
 	}()
 	var st unix.Stat_t
 	if err := unix.Fstat(fd, &st); err != nil {
-		return err
+		return nil, err
 	}
-	if st.Mode&unix.S_IFMT != unix.S_IFREG || st.Mode&0o7777 != 0o600 || st.Uid != uint32(os.Geteuid()) {
-		return fmt.Errorf("private regular file required: %s", path)
+	if st.Mode&unix.S_IFMT != unix.S_IFREG {
+		return nil, fmt.Errorf("%w: %s", ErrNotRegularFile, path)
 	}
-	return nil
+	if requirePrivate && !isPrivateRegular(st) {
+		return nil, fmt.Errorf("%w: %s", ErrNotPrivateFile, path)
+	}
+	body, err := io.ReadAll(io.LimitReader(file, maxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(body)) > maxBytes {
+		return nil, fmt.Errorf("%w: %s", ErrFileTooLarge, path)
+	}
+	return body, nil
+}
+
+// OpenRegularNonBlock opens path non-blockingly (preventing FIFO stalls) and
+// verifies on the descriptor that it is a regular file.
+func OpenRegularNonBlock(path string) (*os.File, error) {
+	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, err
+	}
+	file := os.NewFile(uintptr(fd), path)
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil {
+		_ = file.Close()
+		return nil, err
+	}
+	if st.Mode&unix.S_IFMT != unix.S_IFREG {
+		_ = file.Close()
+		return nil, fmt.Errorf("%w: %s", ErrNotRegularFile, path)
+	}
+	return file, nil
+}
+
+// OpenConfinedDir opens (and optionally creates) immediate child directory name
+// under anchored parent without following symlinks or crossing mount points.
+func OpenConfinedDir(parent *os.File, name string, create bool, mode os.FileMode) (*os.File, error) {
+	if create {
+		if err := unix.Mkdirat(int(parent.Fd()), name, uint32(mode)); err != nil && !errors.Is(err, unix.EEXIST) {
+			return nil, err
+		}
+	}
+	fd, err := unix.Openat2(int(parent.Fd()), name, &unix.OpenHow{
+		Flags:   unix.O_RDONLY | unix.O_DIRECTORY | unix.O_CLOEXEC,
+		Resolve: unix.RESOLVE_NO_SYMLINKS | unix.RESOLVE_NO_XDEV,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return os.NewFile(uintptr(fd), filepath.Join(parent.Name(), name)), nil
+}
+
+// MkdirAt creates child directory name under anchored parent with permissions mode.
+func MkdirAt(parent *os.File, name string, mode os.FileMode) error {
+	return unix.Mkdirat(int(parent.Fd()), name, uint32(mode))
+}
+
+// IsTransientIOError reports whether err carries an OS errno that prevented
+// reading without proving the target path is missing or structurally invalid
+// (such as EIO, EACCES, or EMFILE). Non-errno errors and deterministic path
+// failures (ENOENT, ENOTDIR, EISDIR, ELOOP) return false.
+func IsTransientIOError(err error) bool {
+	var errno syscall.Errno
+	if !errors.As(err, &errno) {
+		return false
+	}
+	switch errno {
+	case syscall.ENOENT, syscall.ENOTDIR, syscall.EISDIR, syscall.ELOOP:
+		return false
+	default:
+		return true
+	}
 }
 
 // WriteJSON atomically writes indented JSON with mode 0600 and fsyncs both the

@@ -17,9 +17,7 @@ import (
 	"sync"
 	"time"
 
-	"golang.org/x/sys/unix"
-
-	"github.com/woxQAQ/silo/internal/egress"
+	egresstypes "github.com/woxQAQ/silo/internal/egress/types"
 	"github.com/woxQAQ/silo/internal/errs"
 	"github.com/woxQAQ/silo/internal/fsutil"
 	"github.com/woxQAQ/silo/internal/store"
@@ -145,27 +143,20 @@ func OpenAuditLog(dir string, opts AuditOptions, lifetime *syncutil.Lifetime) (*
 
 func openActiveAuditFile(dir string) (*os.File, int64, error) {
 	path := filepath.Join(dir, AuditActiveName)
-	fd, err := unix.Open(path, unix.O_APPEND|unix.O_CREAT|unix.O_WRONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
+	file, size, err := fsutil.OpenPrivateFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY)
+	if errors.Is(err, fsutil.ErrNotPrivateFile) {
+		return nil, 0, fmt.Errorf("%w: active audit segment is not a private regular file", store.ErrRecovery)
+	}
 	if err != nil {
 		return nil, 0, err
 	}
-	file := os.NewFile(uintptr(fd), path)
-	var st unix.Stat_t
-	if err := unix.Fstat(fd, &st); err != nil {
-		_ = file.Close()
-		return nil, 0, err
-	}
-	if st.Mode&unix.S_IFMT != unix.S_IFREG || st.Mode&0o7777 != 0o600 || st.Uid != uint32(os.Geteuid()) {
-		_ = file.Close()
-		return nil, 0, fmt.Errorf("%w: active audit segment is not a private regular file", store.ErrRecovery)
-	}
-	return file, st.Size, nil
+	return file, size, nil
 }
 
 // Record synchronously persists one sanitized egress audit event as a single JSON
 // line and returns only after fsync succeeds. Callers treat any failure as a fixed
 // denial before mutating credential headers.
-func (w *AuditLog) Record(event egress.AuditEvent) error {
+func (w *AuditLog) Record(event egresstypes.AuditEvent) error {
 	if w.lifetime != nil {
 		if !w.lifetime.Begin() {
 			return errs.Fail(syncutil.ErrClosing, "dataplane.audit.record")
@@ -337,24 +328,19 @@ func (w *AuditLog) pruneArchivesLocked(now time.Time) (int, error) {
 // every complete JSON line within a bounded buffer, and truncates only an
 // interrupted final line lacking a trailing newline.
 func repairAuditTail(path string) error {
-	fd, err := unix.Open(path, unix.O_RDWR|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
-	if errors.Is(err, unix.ENOENT) {
+	file, _, err := fsutil.OpenPrivateFile(path, os.O_RDWR)
+	if errors.Is(err, os.ErrNotExist) {
 		return nil
+	}
+	if errors.Is(err, fsutil.ErrNotPrivateFile) {
+		return fmt.Errorf("%w: active audit segment is not a private regular file", store.ErrRecovery)
 	}
 	if err != nil {
 		return err
 	}
-	file := os.NewFile(uintptr(fd), path)
 	defer func() {
 		_ = file.Close()
 	}()
-	var st unix.Stat_t
-	if err := unix.Fstat(fd, &st); err != nil {
-		return err
-	}
-	if st.Mode&unix.S_IFMT != unix.S_IFREG || st.Mode&0o7777 != 0o600 || st.Uid != uint32(os.Geteuid()) {
-		return fmt.Errorf("%w: active audit segment is not a private regular file", store.ErrRecovery)
-	}
 	reader := bufio.NewReaderSize(file, 64<<10)
 	var offset int64
 	var lastComplete int64

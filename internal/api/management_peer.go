@@ -4,9 +4,8 @@ import (
 	"context"
 	"net"
 	"os"
-	"syscall"
 
-	"golang.org/x/sys/unix"
+	"github.com/woxQAQ/silo/internal/unixsock"
 )
 
 type localPeerKey struct{}
@@ -15,22 +14,11 @@ type localPeerKey struct{}
 // daemon's own effective UID), independent of HTTP headers. Pass it as http.Server.ConnContext
 // on the local management socket.
 func LocalPeerContext(ctx context.Context, conn net.Conn) context.Context {
-	socket, ok := conn.(syscall.Conn)
+	uid, ok := unixsock.PeerUID(conn)
 	if !ok {
 		return ctx
 	}
-	raw, err := socket.SyscallConn()
-	if err != nil {
-		return ctx
-	}
-	var peer *unix.Ucred
-	var peerErr error
-	if err = raw.Control(func(fd uintptr) {
-		peer, peerErr = unix.GetsockoptUcred(int(fd), unix.SOL_SOCKET, unix.SO_PEERCRED)
-	}); err != nil || peerErr != nil || peer == nil {
-		return ctx
-	}
-	if peer.Uid != 0 && peer.Uid != uint32(os.Geteuid()) {
+	if uid != 0 && uid != uint32(os.Geteuid()) {
 		return ctx
 	}
 	return context.WithValue(ctx, localPeerKey{}, true)

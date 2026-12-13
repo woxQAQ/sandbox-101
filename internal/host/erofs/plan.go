@@ -67,7 +67,7 @@ func ReadImageImportPlan(ctx context.Context, state string, options ImageImportO
 	if err != nil {
 		return plan, err
 	}
-	manifest, config, err := readImportManifestAndConfig(options.Layout, options.Digest)
+	manifest, config, err := readImportManifestAndConfig(options.Layout, options.Digest, 2*options.MaxBytes)
 	if err != nil {
 		return plan, err
 	}
@@ -98,7 +98,51 @@ func ReadImageImportPlan(ctx context.Context, state string, options ImageImportO
 	return plan, ctx.Err()
 }
 
-func readImportManifestAndConfig(source, digest string) (specs.Manifest, specs.Image, error) {
+// ErrLayerBudget indicates that compressed layers exceed the caller's byte budget.
+var ErrLayerBudget = errors.New("OCI compressed staging bound exceeded")
+
+// ValidateImageManifest checks every descriptor before fetching any blob or
+// opening the materialization toolchain. Subtracting from a bounded budget
+// keeps the combined size check safe from integer overflow.
+func ValidateImageManifest(manifest specs.Manifest, layerBudget int64) error {
+	if manifest.SchemaVersion != 2 || len(manifest.Layers) == 0 || len(manifest.Layers) > MaxImageDataDevices {
+		return fmt.Errorf("OCI image requires 1..%d layers", MaxImageDataDevices)
+	}
+	if manifest.Config.Size <= 0 || manifest.Config.Size > 16<<20 {
+		return errors.New("invalid OCI config descriptor size")
+	}
+	if _, err := SHAName(manifest.Config.Digest.String()); err != nil {
+		return err
+	}
+	for _, layer := range manifest.Layers {
+		if layer.Size < 0 || !supportedLayerMedia(layer.MediaType) {
+			return errors.New("unsupported OCI layer media or size")
+		}
+		if layer.Size > layerBudget {
+			return ErrLayerBudget
+		}
+		layerBudget -= layer.Size
+		if _, err := SHAName(layer.Digest.String()); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ValidateImageConfig checks the platform and layer identities before layer I/O.
+func ValidateImageConfig(manifest specs.Manifest, config specs.Image) error {
+	if config.OS != "linux" || config.Architecture != runtime.GOARCH || config.RootFS.Type != "layers" || len(config.RootFS.DiffIDs) != len(manifest.Layers) {
+		return errors.New("OCI platform/rootfs mismatch")
+	}
+	for _, diff := range config.RootFS.DiffIDs {
+		if _, err := SHAName(diff.String()); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func readImportManifestAndConfig(source, digest string, layerBudget int64) (specs.Manifest, specs.Image, error) {
 	var manifest specs.Manifest
 	var config specs.Image
 	manifestPath, err := Blob(source, digest)
@@ -115,8 +159,8 @@ func readImportManifestAndConfig(source, digest string) (specs.Manifest, specs.I
 	if err = ReadBlobJSON(manifestPath, digest, &manifest); err != nil {
 		return manifest, config, err
 	}
-	if manifest.SchemaVersion != 2 || len(manifest.Layers) == 0 || len(manifest.Layers) > MaxImageDataDevices {
-		return manifest, config, fmt.Errorf("OCI image requires 1..%d layers", MaxImageDataDevices)
+	if err := ValidateImageManifest(manifest, layerBudget); err != nil {
+		return manifest, config, err
 	}
 	configPath, err := Blob(source, manifest.Config.Digest.String())
 	if err != nil {
@@ -126,36 +170,19 @@ func readImportManifestAndConfig(source, digest string) (specs.Manifest, specs.I
 	if err != nil {
 		return manifest, config, err
 	}
-	if manifest.Config.Size < 0 || info.Size() != manifest.Config.Size || info.Size() > 16<<20 {
+	if info.Size() != manifest.Config.Size {
 		return manifest, config, errors.New("OCI config descriptor size mismatch or metadata bound")
 	}
 	if err = ReadBlobJSON(configPath, manifest.Config.Digest.String(), &config); err != nil {
 		return manifest, config, err
 	}
-	if config.OS != "linux" || config.Architecture != runtime.GOARCH || config.RootFS.Type != "layers" || len(config.RootFS.DiffIDs) != len(manifest.Layers) {
-		return manifest, config, errors.New("OCI platform/rootfs mismatch")
-	}
-	return manifest, config, nil
+	return manifest, config, ValidateImageConfig(manifest, config)
 }
 
 func planImportLayers(state string, plan ImageImportPlan, manifest specs.Manifest, config specs.Image) ([]ImageImportLayer, error) {
 	var layers []ImageImportLayer
-	var compressed int64
 	for index, layer := range manifest.Layers {
-		if layer.Size < 0 || !supportedLayerMedia(layer.MediaType) {
-			return nil, errors.New("unsupported OCI layer media or size")
-		}
-		if layer.Size > plan.Options.MaxBytes*2-compressed {
-			return nil, errors.New("OCI compressed staging bound exceeded")
-		}
-		compressed += layer.Size
 		diff := config.RootFS.DiffIDs[index].String()
-		if _, err := SHAName(layer.Digest.String()); err != nil {
-			return nil, err
-		}
-		if _, err := SHAName(diff); err != nil {
-			return nil, err
-		}
 		entry := ImageImportLayer{
 			Digest:    layer.Digest.String(),
 			DiffID:    diff,

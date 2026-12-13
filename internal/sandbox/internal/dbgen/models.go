@@ -4,6 +4,32 @@
 
 package dbgen
 
+import (
+	"database/sql"
+)
+
+type BootCach struct {
+	PoolKey    string
+	SnapshotID string
+}
+
+type Checkpoint struct {
+	ID              string
+	TenantID        string
+	SourceSandboxID string
+	SnapshotID      string
+	CreatedAt       string
+	ExpiresAt       string
+}
+
+type ExpiringResource struct {
+	Kind       string
+	ID         string
+	TenantID   string
+	SnapshotID string
+	ExpiresAt  string
+}
+
 type IdempotencyKey struct {
 	ScopeID     string
 	IdemKey     string
@@ -15,40 +41,47 @@ type IdempotencyKey struct {
 }
 
 type Sandbox struct {
-	ID               string
-	TenantID         string
-	State            string
-	VmID             string
-	SnapshotID       string
-	ImageDigest      string
-	Vcpus            int64
-	MemoryMib        int64
-	DiskMib          int64
-	ProvisionSource  string
-	CreationEpoch    string
-	TokenDigest      string
-	Settings         []byte
-	ConfigRevision   int64
-	Fenced           int64
-	QuarantineReason string
-	LastError        string
-	CreatedAt        string
+	ID                  string
+	TenantID            string
+	State               string
+	VmID                string
+	SuspendedSnapshotID sql.NullString
+	ImageDigest         string
+	Vcpus               int64
+	MemoryMib           int64
+	DiskMib             int64
+	ProvisionSource     string
+	CreationEpoch       string
+	TokenDigest         string
+	Settings            []byte
+	ConfigRevision      int64
+	Fenced              int64
+	QuarantineReason    string
+	LastError           string
+	CreatedAt           string
 }
 
 type Snapshot struct {
-	ID              string
-	Kind            string
-	TenantID        string
-	SourceSandboxID string
-	PoolKey         string
-	State           string
-	Published       int64
-	RawDir          string
-	ManifestSha256  string
-	StorageMib      int64
-	HostBytes       int64
-	ExpiresAt       string
-	CreatedAt       string
+	ID             string
+	TenantID       string
+	State          string
+	RawDir         string
+	ManifestSha256 string
+	StorageMib     int64
+	HostBytes      int64
+	CreatedAt      string
+	ImageDigest    string
+	Vcpus          int64
+	MemoryMib      int64
+	DiskMib        int64
+}
+
+type Template struct {
+	ID         string
+	TenantID   string
+	SnapshotID string
+	CreatedAt  string
+	ExpiresAt  string
 }
 
 type Vm struct {

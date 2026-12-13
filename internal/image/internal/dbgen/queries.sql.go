@@ -9,6 +9,21 @@ import (
 	"context"
 )
 
+const bindImageReference = `-- name: BindImageReference :exec
+INSERT INTO image_references(name, digest) VALUES (?, ?)
+ON CONFLICT(name) DO UPDATE SET digest=excluded.digest
+`
+
+type BindImageReferenceParams struct {
+	Name   string
+	Digest string
+}
+
+func (q *Queries) BindImageReference(ctx context.Context, arg BindImageReferenceParams) error {
+	_, err := q.db.ExecContext(ctx, bindImageReference, arg.Name, arg.Digest)
+	return err
+}
+
 const deleteCache = `-- name: DeleteCache :execrows
 DELETE FROM image_caches WHERE builder=? AND diff_id=?
 `
@@ -245,6 +260,18 @@ func (q *Queries) PublishImage(ctx context.Context, arg PublishImageParams) (int
 		return 0, err
 	}
 	return result.RowsAffected()
+}
+
+const resolveImageReference = `-- name: ResolveImageReference :one
+SELECT r.digest FROM image_references r JOIN images i ON i.digest=r.digest
+WHERE r.name=? AND i.state='ready'
+`
+
+func (q *Queries) ResolveImageReference(ctx context.Context, name string) (string, error) {
+	row := q.db.QueryRowContext(ctx, resolveImageReference, name)
+	var digest string
+	err := row.Scan(&digest)
+	return digest, err
 }
 
 const upsertCache = `-- name: UpsertCache :execrows

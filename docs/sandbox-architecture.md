@@ -1,40 +1,64 @@
 # Sandbox 架构
 
-Silo 将 VM 与快照资源编排为租户独占、可领取、休眠、分支和释放的环境。业务实体与物理资源共享唯一 SQLite；`internal/host` 只执行明确宿主效果。当前范围为单宿主。
+Silo 在单宿主上用 SQLite 管理租户资源和物理状态。`internal/sandbox` 负责接纳、配额和生命周期，`internal/host` 执行 VM 与文件操作。资源契约见 [Sandbox API](sandbox-api.md)，设计依据见 [RFC 0002](rfc/0002-clarify-domain-model.md)。
 
-## 核心实体
+## 身份与持久引用
 
-| 实体 | 职责与状态 |
+```mermaid
+flowchart LR
+    I[Image + Shape] -->|可选 Warmup| T[Template]
+    I -->|暖池维护| B[BootCache]
+    S[Sandbox] -->|保存时间点| C[Checkpoint]
+    S -->|暂停期间| P[Snapshot]
+    C --> P
+    B --> P
+    T --> P
+    F[运行中 Fork] -.->|临时 Pin| P
+    P -->|Clone| V[VM]
+    V -->|绑定| S
+```
+
+图中节点表示类型。每个 Snapshot 只有一个计费归属。系统缓存与租户捕获彼此隔离。不同租户也不能共享同一份私有捕获。
+
+| 表 | 身份与生命周期 |
 |---|---|
-| `sandboxes` | 租户可见逻辑环境，保存归属、生命周期状态（`provisioning`/`running`/`paused`/`failed`/`deleting`/`terminated`/`quarantined`）、当前 `vm_id`（paused 时记录内部休眠快照）、租约与配置（`settings`、`config_revision`、`fenced`）；公开投影不暴露内部休眠快照 ID |
-| `vms` | 逻辑物理 VM 与单调 `generation`（`creating`/`running`/`stopped`/`deleting`/`quarantined`），承载槽位、目录、运行预算、RAM COW backing 与 direct 策略；每次 `resume` 及 clone/fork 领取分配新 VM 并将旧 VM 标 `deleting` 回收 |
-| `snapshots` | 单表承载三类快照，由 `kind` 区分：`golden`（系统暖池快照，租户不可见）、`template`（租户模板 `tpl-*`）、`checkpoint`（租户检查点 `ckpt-*`，含内部休眠/fork 快照）；状态 `capturing`/`ready`/`deleting`，可选 `expires_at` 过期时间；schema CHECK 只承担单列域约束，跨列的 kind 归属契约由唯一写入口（`validateCaptureParams`）与 `kind`/ID 前缀/manifest `kind` 三方交叉校验保证 |
-| `images` / `image_caches` | 已导入的 OCI/EROFS 镜像与可复用层缓存 |
+| `sandboxes` | 执行环境保存租户、租约、配置和首次 `provision_source`。运行时绑定 `vm_id`，暂停时持有 `suspended_snapshot_id`。 |
+| `templates` | 租户构建的 `tpl-*`，带独立创建时间和 TTL。构建 VM 在网络关闭时执行可选 warmup 和 `prepare_template`。 |
+| `checkpoints` | `ckpt-*` 保存 `source_sandbox_id` 作为来源记录。删除源 Sandbox 不影响检查点。 |
+| `boot_caches` | 按镜像摘要与规格维护的节点缓存，指向系统捕获。无租户路由。 |
+| `snapshots` | 不可变 VM 状态，经历 `capturing → ready → deleting`。所有捕获统一存放在 `<DataDir>/snapshots/snap-*`，详见[存储契约](engine-integration.md)。 |
+| `vms` | 运行实例、槽位、目录、宿主预算与网络策略。`backing_snapshot_id` 记录启动来源，独立内存硬链接保证快照清盘后 VM 仍可运行。 |
 
-## 供给、生命周期与分支
+## 供给与接纳
 
-- **三种供给来源**（`Claim(image, shape)` / `Claim(template_id)` / `Claim(checkpoint_id)`）：
-  - **三级降级 `warm → clone(golden) → cold`**：`Claim(image, shape)` 先按 `(image_digest, shape)` 认领未领取的 warm VM；未命中则对同键系统 golden（`kind='golden'`，`pool_key`）做 COW clone；仍无 golden 才冷启创建 VM 并执行 Control 激活，随后由暖池维护器为该键一次性补建 golden。整个选择在单写事务内二次确认 golden 仍 `ready`，避免与并发 GC/删除竞态。
-  - `golden`：`tenant_id=''`、`source_sandbox_id=''`、`published=0`、`pool_key` 唯一，磁盘位于 `<DataDir>/goldens/gold-*`。**golden 是暖池配置的物化缓存，不是对外资源**：没有独立的 HTTP/UDS 操作面，`warm-targets` 中某个 `(image, shape)` 目标存在即由后台维护器一次性构建，目标被删除即自动退役（先标 `state='deleting'` 再回收，被在途 clone 钉扎 `SnapshotPins` 时保留文件直至 pin 释放）；对租户同样完全不可见，不出现在任何列表，`GET`/`DELETE`/`Fork`/`Claim` 传 `gold-*` 一律 404。
-  - `template`：`POST /v1/templates` 创建临时 VM 执行 warmup 与 `prepare_template`，capture 产出 `kind='template'`、`tpl-*`、`published=1`，回收临时 VM 后返回 `Template`；构建期间网络保持 off。`Claim(template_id)` 可命中该模板的 warm VM，否则 clone 模板，**没有冷启动兜底**（模板可能携带任意 warmup 状态）。
-  - `checkpoint`：`Claim(checkpoint_id)` / `ForkCheckpoint` 始终 clone `ckpt-*`，从不使用暖池，也没有冷启动兜底。
-  - `warm`：部署配置通过 `warm-targets` 指定 `(shape, image)` 或 `(shape, template)` 目标数；`gold-*` 与 `ckpt-*` 作为 warm 目标在配置校验期即被拒绝。后台维护器预先克隆未领取的 warm VM（`backing_snapshot_id` 非空、`tenant_id` 与 `sandbox_id` 为空，NIC off，不接触租户凭据），目标数变更或 golden 过期/删除时退役多余 warm VM。
-- **Pause / Resume**：
-  - `pause`：撤销活跃数据连接与代理，pause CH 并捕获完整 sleep snapshot（`published=0`），将原 VM 标 `deleting` 停止清理，sandbox 进入 `paused` 并记录 `snapshot_id`。捕获失败保留原运行态。
-  - `resume`（显式或 dataplane 透明唤醒）：基于 `snapshot_id` 克隆启动新 VM 并激活最新 settings/policy，切换 sandbox 至 `running` 后将内部 sleep snapshot 标记清理（若新 VM 仍持有 RAM backing，snapshot 在最后 backing 释放前保留）。
-- **Checkpoint / Fork**：
-  - `checkpoint`：running 源捕获新 `ckpt-*` 并设 `published=1`；paused 源直接将现有内部休眠快照设 `published=1` 而不唤醒（重复发布未过期 checkpoint 遵循单调不缩短寿命策略）。`checkpoint` 与 `POST /v1/templates` 均支持可选请求级 `ttl_seconds`（0 永不过期），过期快照在读路径即时不可见，由后台 GC 在引用归零后自动回收（仍有 paused 沙箱或 `SnapshotPins` 引用时先降级 `published=0` 保留文件），`MaintainWarmPool` 同步淘汰过期模板目标对应的 warm VM。
-  - **不存在原地 `rollback`**：回退状态统一通过不可变的 `Checkpoint → Claim(checkpoint_id)` 或 `Fork` 派生新 sandbox，再 `Release` 旧 sandbox 完成；`POST /v1/sandboxes/:id/rollback` 已移除（404）。
-  - `fork`：接受 running/paused sandbox、template 或 checkpoint，支持 1–32 分支。running 源先捕获一次共享内部快照；先在单事务原子预留整批租户配额、宿主容量与资源行，再在节点级有界并发信号量下并发克隆启动与激活各分支（默认继承 source policy，不继承 env，通过 Control 门户重置身份与 env），全部就绪后在单事务原子切换至 `running`。任一分支失败立即取消其余分支，等待在途分支退出后统一撤销绑定、标 `deleting` 并清理回收。
-- **Release**：撤销连接与代理，将 sandbox 标 `terminated`、关联 VM 标 `deleting`，同步或由 Reconciler 清理物理资源。
+| 操作 | VM 获取方式 | 创建记录 |
+|---|---|---|
+| Claim Image | 认领匹配的暖 VM → 克隆 BootCache → 冷启 | `warm`、`clone` 或 `cold` |
+| Claim Template | 认领该模板的暖 VM → 克隆模板 | `warm` 或 `clone` |
+| Claim Checkpoint | 克隆精确时间点 | `clone` |
+| Fork | 从同一捕获克隆 1–32 个分支 | `fork` |
+| Resume | 克隆休眠状态，保留 Sandbox 身份 | 保持首次记录 |
 
-## 配额与容量
+预读时先在串行写事务中核对引用并取得 Pin，再于事务外校验 manifest。预留 VM 或整批分支的写事务复核来源、租户、TTL、摘要和实际 backing。降级只发生在预留阶段。分配提交后若启动失败，清理该次分配。已接纳的克隆可在删除后继续读到 Pin 释放。
 
-- **租户配额**：直接由活跃 `sandboxes`（非 `terminated`）与在途 build VM（`purpose='build'` 且非 `deleting`）的计数与磁盘，加上活跃 `snapshots`（非 `deleting`）的 `storage_mib` 聚合；同一 snapshot 主键唯一，天然去重。
-- **宿主容量**：由 `vms`、`snapshots`、`images`、`image_caches` 的 `host_bytes`/`host_memory_mib`/`host_vcpus` 求和，叠加磁盘 `safety_bytes` 余量做准入检查。
+`MaintainWarmPool` 根据 `warm-targets` 维护镜像或模板目标。未领取的 VM 没有租户、Sandbox 或租户凭据。维护器从磁盘校验缓存，按旧映射条件移除损坏的条目并退役相关暖 VM，再补建仍需要的缓存。临时 I/O 错误只暂停使用。Claim 不构建缓存。暖 VM 启动完成时还会复核来源。
 
-## 配置、数据接纳与出网
+## 暂停、检查点与分支
 
-- `configure` 先将 `fenced=1` 并撤销旧数据连接与代理，再完成实例与代理重配；任一步骤失败保持 `fenced=1` 阻断数据面，只有后续成功的 `configure` 清除 fence 并递增 `config_revision`。
-- dataplane `AdmitData` 在 sandbox 锁保护下合并透明 resume、核验未 fence 与有效租约、核验 CH 存活与网络状态、在配置锁内复核 `config_revision` 与进程 `epoch` 后登记连接；`auto_renew` 刷新 deadline 并递增 `config_revision`。
-- 双门户（Control 2046 / Workload 2048）、egress 宿主代理注入（secret 真值仅存私有 `credentials/secrets/`）、direct IPv4 CIDR/flow 策略与签名 Preview 均保持既有安全边界，详见 [Sandbox API](sandbox-api.md) 与 [Egress](../internal/egress/README.md)。
+- Pause 在捕获转为 `ready` 时一并写入休眠引用和旧 VM 的删除标记。提交后撤销连接与代理，清理旧 VM。
+- Resume 启动新 VM 并激活最新配置，完成读取后释放自身 Pin。在同一事务内提交新绑定、清除休眠引用和检查回收条件。失败保留原引用。数据面透明唤醒沿用此路径。
+- 运行中创建 Checkpoint 捕获一次。暂停中每次独立创建只新增一个检查点，复用休眠状态。各自从创建时计算 TTL，0 表示永不过期。恢复历史状态通过 Claim 或 Fork 派生新 Sandbox。
+- Fork 从运行中 Sandbox 临时捕获一次，暂停时直接复用休眠引用。模板和检查点按业务 ID 解析。分支默认继承源网络策略，重置身份和环境变量。节点限制并发启动数，全部就绪后整批提交。任一失败则取消剩余工作、等待在途分支退出并统一回收。
+- Release 撤销连接和代理，将 Sandbox 标为 `terminated`，解除休眠引用并清理 VM。
+
+## 计费与回收
+
+租户按活跃 Sandbox、在途构建 VM 的槽位与磁盘，加上非 `deleting` 的租户 Snapshot 存储计费。多条引用只计算一次捕获。宿主容量还包括系统缓存、镜像和 VM 的预算以及磁盘安全余量。
+
+解除引用时在同一事务内复核四类持久引用及 Pin。前台同时移除该产物上已过期的业务行。最后一个引用解除且无 Pin 时立即标记 `deleting` 并释放租户额度，提交后尝试清盘。仍有 Pin 时由 GC 重查。启动时将中断的捕获和无引用的 `ready` 残留标为 `deleting`。
+
+GC 按待删 VM、过期模板或检查点、物理快照的顺序共享候选预算，默认 64、上限 1024。`dry_run` 模拟选中引用的删除，分别报告业务 ID 与物理 ID。标记 `deleting` 后仍须成功清盘和删行才计入物理回收。
+
+## 配置与数据接纳
+
+`configure` 先设置 `fenced=1` 并撤销旧连接和代理，再重配实例与代理。成功后清除 fence 并递增 `config_revision`。数据面在锁内核验租约、运行状态、网络策略、配置版本和进程 epoch 后登记连接。`auto_renew` 刷新 deadline 并递增配置版本。出网策略和凭据隔离见 [Egress](../internal/egress/README.md)。

@@ -46,7 +46,7 @@ func (ts *TenantScope) Build(t *testing.T, ctx context.Context, key, warmup stri
 // Claim provisions a sandbox and registers automatic Release cleanup on t.
 func (ts *TenantScope) Claim(t *testing.T, ctx context.Context, key string, req types.ClaimSandboxRequest) *SandboxHandle {
 	t.Helper()
-	if req.Image == "" && req.TemplateID == "" && req.CheckpointID == "" {
+	if req.Image == "" && req.TemplateID == "" {
 		req.Image = ts.dep.Image
 	}
 	if req.Image != "" && req.Shape == nil {
@@ -59,6 +59,19 @@ func (ts *TenantScope) Claim(t *testing.T, ctx context.Context, key string, req 
 	delivery, err := ts.Client.Claim(ctx, key, req)
 	if err != nil {
 		t.Fatalf("claim %s failed: %v", key, err)
+	}
+	return ts.track(t, delivery.Sandbox)
+}
+
+// ClaimCheckpoint tracks the newly cloned sandbox for automatic release.
+func (ts *TenantScope) ClaimCheckpoint(t *testing.T, ctx context.Context, key, id string, req types.ClaimCheckpointRequest) *SandboxHandle {
+	t.Helper()
+	if req.TTLSeconds == 0 {
+		req.TTLSeconds = 600
+	}
+	delivery, err := ts.Client.ClaimCheckpoint(ctx, id, key, req)
+	if err != nil {
+		t.Fatalf("claim checkpoint %s failed: %v", id, err)
 	}
 	return ts.track(t, delivery.Sandbox)
 }

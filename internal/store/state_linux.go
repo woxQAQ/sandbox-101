@@ -26,7 +26,7 @@ var (
 )
 
 // State owns the writer lock, database, private credentials directory, and
-// snapshot/golden data store.
+// snapshot store.
 type State struct {
 	db          *Database
 	lock        *os.File
@@ -65,7 +65,7 @@ func Open(directory string, initialize bool) (*State, error) {
 }
 
 // OpenWithDataDir opens StateDir (database, writer.lock, credentials) and
-// DataDir (images, vms, snapshots, goldens). Both paths must be non-empty.
+// DataDir (images, vms, snapshots). Both paths must be non-empty.
 func OpenWithDataDir(directory, dataDir string, initialize bool) (*State, error) {
 	if dataDir == "" {
 		return nil, fmt.Errorf("%w: data directory is required", ErrRecovery)
@@ -289,7 +289,7 @@ func (state *State) Directory() string {
 	return state.directory
 }
 
-// DataDir returns the directory holding images, VMs, snapshots, and goldens.
+// DataDir returns the directory holding images, VMs, and snapshots.
 func (state *State) DataDir() string {
 	return state.dataDir
 }
@@ -299,7 +299,7 @@ func (state *State) Credentials() *credential.Store {
 	return state.credentials
 }
 
-// Snapshots exposes the on-disk snapshot/golden store rooted in DataDir.
+// Snapshots exposes the on-disk snapshot store rooted in DataDir.
 func (state *State) Snapshots() *snapshot.Store {
 	return state.snapshots
 }

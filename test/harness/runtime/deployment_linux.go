@@ -258,6 +258,7 @@ func StartPrivate(t *testing.T, ctx context.Context) *Deployment {
 	port := harness.FreePort(t)
 	address := fmt.Sprintf("127.0.0.1:%d", port)
 	siloArgs := []string{
+		"serve",
 		"--state-dir=/run/p/e",
 		"--data-dir=/run/p/e",
 		"--socket=/run/p/manage/control.sock",

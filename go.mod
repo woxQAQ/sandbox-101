@@ -5,6 +5,7 @@ go 1.26.5
 ignore ./third_party
 
 require (
+	github.com/distribution/reference v0.6.0
 	github.com/erofs/go-erofs v0.3.3-0.20261101155608-4c135619312a
 	github.com/gin-gonic/gin v1.12.0
 	github.com/go-viper/mapstructure/v2 v2.4.0
@@ -20,6 +21,7 @@ require (
 	golang.org/x/sync v0.25.0
 	golang.org/x/sys v0.50.0
 	modernc.org/sqlite v1.62.0
+	oras.land/oras-go/v2 v2.6.0
 )
 
 require (

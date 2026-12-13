@@ -95,9 +95,7 @@ func TestForkSnapshotPinProtectsEphemeralSnapshotFromConcurrentGC(t *testing.T) 
 
 	source := claimNoneSandbox(t, cp, cp.Tenant, "gc-race-source")
 
-	// Trigger a full mutating GC sweep right when Fork prepares its cloned branch VM,
-	// while the ephemeral unpublished fork snapshot exists with published=0 and zero
-	// paused-sandbox references. SnapshotPins must prevent GC from deleting it.
+	// Only the Fork pin protects the temporary capture during branch preparation.
 	var gcRan atomic.Bool
 	cp.Backend.Before = func(op string, _ hosttypes.Resource) error {
 		if op == "prepare" && !gcRan.Swap(true) {
@@ -147,7 +145,7 @@ func TestCloneHotPathChecksInodeStatsAndDoctorVerifiesSnapshotSHA256(t *testing.
 	if err != nil {
 		t.Fatalf("checkpoint failed: %v", err)
 	}
-	snapDir := filepath.Join(cp.StateDir, "snapshots", checkpoint.ID)
+	snapDir := filepath.Join(cp.StateDir, "snapshots", snapshotOf(t, cp.DB, checkpoint.ID))
 	diskPath := filepath.Join(snapDir, "disk.raw")
 	origInfo, err := os.Stat(diskPath)
 	if err != nil {
@@ -181,9 +179,9 @@ func TestCloneHotPathChecksInodeStatsAndDoctorVerifiesSnapshotSHA256(t *testing.
 	if err := cp.App.Close(ctx); err != nil {
 		t.Fatal(err)
 	}
-	count, err := application.InspectStateReport(ctx, cp.StateDir, cp.StateDir)
-	if err != nil || count != 1 {
-		t.Fatalf("InspectStateReport on intact snapshot = (%d, %v), want (1, nil)", count, err)
+	count, orphaned, err := application.InspectStateReport(ctx, cp.StateDir, cp.StateDir)
+	if err != nil || count != 1 || orphaned != 0 {
+		t.Fatalf("InspectStateReport on intact snapshot = (%d, %d, %v), want (1, 0, nil)", count, orphaned, err)
 	}
 
 	// Simulate silent in-place bit-rot preserving inode, size, mode, and mtime:
@@ -214,7 +212,7 @@ func TestCloneHotPathChecksInodeStatsAndDoctorVerifiesSnapshotSHA256(t *testing.
 	if err := os.Chtimes(diskPath, origModTime, origModTime); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := application.InspectStateReport(ctx, cp.StateDir, cp.StateDir); err == nil {
+	if _, _, err := application.InspectStateReport(ctx, cp.StateDir, cp.StateDir); err == nil {
 		t.Fatal("InspectStateReport accepted bit-rotted snapshot payload")
 	}
 }

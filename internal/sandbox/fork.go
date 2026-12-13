@@ -3,7 +3,6 @@ package sandbox
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"log/slog"
 	"sync"
 	"time"
@@ -15,7 +14,6 @@ import (
 	hosttypes "github.com/woxQAQ/silo/internal/host/types"
 	"github.com/woxQAQ/silo/internal/sandbox/internal/dbgen"
 	"github.com/woxQAQ/silo/internal/store"
-	"github.com/woxQAQ/silo/internal/store/snapshot"
 	"github.com/woxQAQ/silo/internal/tenant"
 	"github.com/woxQAQ/silo/types"
 )
@@ -90,7 +88,7 @@ func (s *Service) Fork(
 	}, req)
 }
 
-// ForkCheckpoint clones 1-32 independent sandboxes from a published checkpoint.
+// ForkCheckpoint clones 1-32 independent sandboxes from a checkpoint.
 func (s *Service) ForkCheckpoint(
 	ctx context.Context,
 	principal auth.Principal,
@@ -243,24 +241,27 @@ func (s *Service) loadForkSource(
 	ref forkSourceRef,
 	guard *idemGuard,
 ) (forkSource, error) {
-	kind := ""
+	var resource resourceRef
 	switch {
 	case ref.checkpointID != "":
-		kind = snapshot.KindNameCheckpoint
+		resource = resourceRef{
+			kind: checkpointKind,
+			id:   ref.checkpointID,
+		}
 	case ref.templateID != "":
-		kind = snapshot.KindNameTemplate
+		resource = resourceRef{
+			kind: templateKind,
+			id:   ref.templateID,
+		}
 	default:
 		return s.prepareForkSourceSandbox(ctx, principal, ref.sandboxID, guard)
 	}
-	id := ref.checkpointID
-	if id == "" {
-		id = ref.templateID
-	}
-	snap, manifest, releasePin, err := s.loadAndPinPublishedSnapshot(ctx, principal, id, kind)
+	snap, manifest, releasePin, err := s.loadAndPinResource(ctx, principal, resource)
 	if err != nil {
 		return forkSource{}, err
 	}
 	return forkSource{
+		resource:   resource,
 		Snapshot:   snap,
 		Manifest:   manifest,
 		ReleasePin: releasePin,
@@ -276,15 +277,17 @@ func (s *Service) releaseForkSource(source forkSource) {
 	}
 	bg := context.Background()
 	snap := source.Snapshot
+	var retired bool
 	if markErr := store.WithWriteTx(bg, s.database, func(tx *sql.Tx) error {
-		_, err := dbgen.New(tx).MarkSnapshotDeleting(bg, snap.ID)
+		var err error
+		retired, err = s.retireSnapshotIfUnusedInTx(bg, tx, snap.ID, true)
 		return err
 	}); markErr != nil {
 		slog.Warn("silo failed to mark fork source snapshot deleting", "snapshot", snap.ID, errs.LogAttr(markErr))
 		return
 	}
-	if _, cleanErr := s.cleanupSnapshot(bg, snap); cleanErr != nil {
-		slog.Warn("silo deferred fork source snapshot cleanup", "snapshot", snap.ID, errs.LogAttr(cleanErr))
+	if retired {
+		s.cleanupRetired(bg, snap.ID)
 	}
 }
 
@@ -319,6 +322,9 @@ func (s *Service) reserveForkBranches(ctx context.Context, params forkReservePar
 	perBranchHostBytes := runtimeHostBytes(manifest.Shape)
 
 	err = store.WithWriteTxIf(ctx, s.database, s.admissionGate.Check, func(tx *sql.Tx) error {
+		if err := params.source.recheck(ctx, tx, params.tenantID); err != nil {
+			return err
+		}
 		if err := tenant.CheckBudget(ctx, tx, params.tenantID, tenant.Usage{
 			Slots:      int64(params.count),
 			StorageMiB: int64(params.count) * manifest.Shape.DiskMiB,
@@ -348,7 +354,6 @@ func (s *Service) reserveForkBranches(ctx context.Context, params forkReservePar
 				TenantID:        params.tenantID,
 				State:           types.StateProvisioning,
 				VmID:            vm.ID,
-				SnapshotID:      "",
 				ImageDigest:     manifest.Image,
 				Vcpus:           int64(manifest.Shape.VCPUs),
 				MemoryMib:       manifest.Shape.MemoryMiB,
@@ -396,7 +401,29 @@ func (s *Service) buildForkDelivery(ctx context.Context, principal auth.Principa
 	return out, nil
 }
 
+func (source forkSource) recheck(ctx context.Context, tx *sql.Tx, tenantID string) error {
+	if source.resource.id != "" {
+		return source.resource.recheck(ctx, tx, tenantID, source.Snapshot)
+	}
+	var current dbgen.Snapshot
+	var err error
+	if source.Ephemeral {
+		current, err = dbgen.New(tx).GetSnapshot(ctx, source.Snapshot.ID)
+	} else {
+		current, err = suspendedSnapshot(ctx, tx, source.sandbox)
+	}
+	if err != nil {
+		return err
+	}
+	if current.TenantID != tenantID || current.State != "ready" || current.ManifestSha256 != source.Snapshot.ManifestSha256 {
+		return ErrConflict
+	}
+	return validateSnapshotManifest(current, source.Manifest)
+}
+
 type forkSource struct {
+	resource   resourceRef
+	sandbox    dbgen.Sandbox
 	Snapshot   dbgen.Snapshot
 	Manifest   SnapshotManifest
 	Ephemeral  bool
@@ -547,11 +574,7 @@ func (s *Service) prepareForkSourceSandbox(ctx context.Context, principal auth.P
 		captured, err := s.captureVM(ctx, captureParams{
 			VM:              vm,
 			TenantID:        row.TenantID,
-			SourceSandboxID: sandboxID,
-			Kind:            snapshot.KindCheckpoint,
-			Published:       false,
 			SkipContentHash: true,
-			CheckQuota:      false,
 			ResumeAfter:     true,
 			Guard:           guard,
 		})
@@ -566,28 +589,17 @@ func (s *Service) prepareForkSourceSandbox(ctx context.Context, principal auth.P
 		}, nil
 
 	case types.StatePaused:
-		if row.SnapshotID == "" {
-			return forkSource{}, errs.Fail(ErrConflict, "sandbox.fork.missing_sleep_snapshot", slog.String("sandbox", sandboxID))
-		}
-		snap, err := dbgen.New(s.database).GetSnapshot(ctx, row.SnapshotID)
-		if errors.Is(err, sql.ErrNoRows) {
-			return forkSource{}, errs.Fail(ErrNotFound, "sandbox.fork.sleep_snapshot_not_found",
-				slog.String("sandbox", sandboxID),
-				slog.String("snapshot", row.SnapshotID),
-			)
-		}
-		if err != nil {
-			return forkSource{}, err
-		}
-		manifest, err := s.snapshots.LoadManifest(snap.ID, snap.ManifestSha256)
+		snap, manifest, release, err := s.pinSource(ctx, func(tx *sql.Tx) (dbgen.Snapshot, error) {
+			return suspendedSnapshot(ctx, tx, row)
+		})
 		if err != nil {
 			return forkSource{}, err
 		}
 		return forkSource{
 			Snapshot:   snap,
 			Manifest:   manifest,
-			Ephemeral:  false,
-			ReleasePin: s.snapshots.Pin(snap.ID),
+			sandbox:    row,
+			ReleasePin: release,
 		}, nil
 
 	default:

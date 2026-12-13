@@ -168,7 +168,7 @@ func call[T any](ctx context.Context, c *Client, message controlRequest) (T, err
 func (c *Client) Claim(ctx context.Context, key string, request types.ClaimSandboxRequest) (types.SandboxDelivery, error) {
 	return call[types.SandboxDelivery](ctx, c, controlRequest{
 		Method: "POST",
-		Path:   "/v1/sandboxes",
+		Path:   "/v1/claim",
 		Key:    key,
 		Body:   request,
 	})
@@ -346,6 +346,15 @@ func (c *Client) DeleteCheckpoint(ctx context.Context, id, key string) error {
 		Key:    key,
 	})
 	return err
+}
+
+func (c *Client) ClaimCheckpoint(ctx context.Context, id, key string, request types.ClaimCheckpointRequest) (types.SandboxDelivery, error) {
+	return call[types.SandboxDelivery](ctx, c, controlRequest{
+		Method: "POST",
+		Path:   "/v1/checkpoints/" + url.PathEscape(id) + "/claim",
+		Key:    key,
+		Body:   request,
+	})
 }
 
 func (c *Client) ForkCheckpoint(
