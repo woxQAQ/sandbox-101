@@ -21,9 +21,10 @@ func TestInspectStateRequiresHashesUntilLastReferenceRemoved(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := snapshot.Manifest{
-		ID:       snapshot.NewID(),
-		TenantID: "tenant",
-		Image:    "image",
+		ID:            snapshot.NewID(),
+		TenantID:      "tenant",
+		Image:         "image",
+		GuestFeatures: []string{snapshot.GuestFeatureWorkloadFreezer},
 		Shape: types.Shape{
 			VCPUs:     1,
 			MemoryMiB: 1,

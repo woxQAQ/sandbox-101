@@ -127,11 +127,19 @@ func (s *Service) buildForkDelivery(ctx context.Context, principal auth.Principa
 	return out, nil
 }
 
-// startForkBranches clones and activates all reserved branches concurrently under
-// the node-wide fork semaphore. On the first branch error, it cancels sibling
-// branches immediately and waits for every in-flight worker to exit before
-// returning so rollback never races an active launch or activation.
+// startForkBranches enforces a two-stage batch barrier under the node-wide fork
+// semaphore: Stage 1 boots and runs prepareActivation on all N branches while
+// keeping workloads frozen; Stage 2 runs releaseWorkload only after every branch
+// passes Stage 1. Any Stage 1 error cancels siblings and waits for all workers
+// to exit so rollback tears down still-frozen branches with zero execution.
 func (s *Service) startForkBranches(ctx context.Context, tenantID string, branches []forkBranch, source forkSource) error {
+	if err := s.prepareForkBranches(ctx, tenantID, branches, source); err != nil {
+		return err
+	}
+	return s.releaseForkBranches(ctx, branches)
+}
+
+func (s *Service) prepareForkBranches(ctx context.Context, tenantID string, branches []forkBranch, source forkSource) error {
 	g, gctx := errgroup.WithContext(ctx)
 	for i := range branches {
 		b := &branches[i]
@@ -156,19 +164,46 @@ func (s *Service) startForkBranches(ctx context.Context, tenantID string, branch
 			if err := gctx.Err(); err != nil {
 				return err
 			}
-			directPolicy, err := s.activateVM(gctx, activationParams{
+			prepared, err := s.prepareActivation(gctx, activationParams{
 				VM:             b.vm,
 				SandboxID:      b.sandboxID,
 				TenantID:       tenantID,
 				Settings:       b.settings,
 				ActiveRevision: b.settings.ActiveRevision,
 				ResetIdentity:  true,
+				ExpectFrozen:   true,
 			})
 			if err != nil {
 				return err
 			}
-			b.directPolicy = directPolicy
+			b.prepared = prepared
+			b.directPolicy = prepared.DirectPolicy
 			return nil
+		})
+	}
+	return g.Wait()
+}
+
+func (s *Service) releaseForkBranches(ctx context.Context, branches []forkBranch) error {
+	g, gctx := errgroup.WithContext(ctx)
+	for i := range branches {
+		b := &branches[i]
+		g.Go(func() error {
+			if err := gctx.Err(); err != nil {
+				return err
+			}
+			select {
+			case s.forkSem <- struct{}{}:
+				defer func() {
+					<-s.forkSem
+				}()
+			case <-gctx.Done():
+				return gctx.Err()
+			}
+			if err := gctx.Err(); err != nil {
+				return err
+			}
+			return s.releaseWorkload(gctx, b.prepared)
 		})
 	}
 	return g.Wait()
@@ -177,6 +212,9 @@ func (s *Service) startForkBranches(ctx context.Context, tenantID string, branch
 // commitForkBranches transitions every branch VM and sandbox to running in one
 // atomic write transaction so partial batches never become externally visible.
 func (s *Service) commitForkBranches(ctx context.Context, branches []forkBranch) error {
+	if err := s.fault("fork.commit"); err != nil {
+		return err
+	}
 	now := time.Now().UTC()
 	return store.WithWriteTx(ctx, s.database, func(tx *sql.Tx) error {
 		q := dbgen.New(tx)

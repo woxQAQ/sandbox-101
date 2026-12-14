@@ -2006,16 +2006,17 @@ func (q *Queries) SandboxForTokenDigest(ctx context.Context, tokenDigest string)
 }
 
 const setSandboxFence = `-- name: SetSandboxFence :execrows
-UPDATE sandboxes SET fenced=? WHERE id=?
+UPDATE sandboxes SET fenced=?, settings=? WHERE id=?
 `
 
 type SetSandboxFenceParams struct {
-	Fenced int64
-	ID     string
+	Fenced   int64
+	Settings []byte
+	ID       string
 }
 
 func (q *Queries) SetSandboxFence(ctx context.Context, arg SetSandboxFenceParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, setSandboxFence, arg.Fenced, arg.ID)
+	result, err := q.db.ExecContext(ctx, setSandboxFence, arg.Fenced, arg.Settings, arg.ID)
 	if err != nil {
 		return 0, err
 	}

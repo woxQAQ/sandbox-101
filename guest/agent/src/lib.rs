@@ -14,6 +14,7 @@ macro_rules! ensure {
     };
 }
 
+pub mod freezer;
 pub mod fs;
 pub mod process;
 pub mod proxy;
@@ -22,8 +23,8 @@ pub mod session;
 pub mod system;
 pub mod wire;
 
-use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
-use tokio::sync::{Mutex, Semaphore};
+use std::{collections::BTreeMap, path::PathBuf, sync::Arc, time::Duration};
+use tokio::sync::{Mutex, RwLock, Semaphore};
 
 pub type Result<T> = std::result::Result<T, Error>;
 
@@ -178,6 +179,7 @@ pub struct Config {
     pub machine_id: PathBuf,
     pub uid: u32,
     pub gid: u32,
+    pub workload_cgroup: Option<PathBuf>,
 }
 impl Default for Config {
     fn default() -> Self {
@@ -186,6 +188,7 @@ impl Default for Config {
             machine_id: "/etc/machine-id".into(),
             uid: 1000,
             gid: 1000,
+            workload_cgroup: None,
         }
     }
 }
@@ -203,11 +206,17 @@ pub struct Agent {
     pub requests: Arc<Semaphore>,
     pub control_requests: Arc<Semaphore>,
     pub policy_changed: tokio::sync::watch::Sender<u64>,
-    pub quiesced: std::sync::atomic::AtomicBool,
+    pub manual_quiesced: std::sync::atomic::AtomicBool,
+    pub freezer: freezer::Freezer,
+    pub spawn_barrier: RwLock<()>,
     pub active_streams: std::sync::atomic::AtomicUsize,
 }
 impl Agent {
     pub fn new(config: Config) -> Arc<Self> {
+        Self::with_freezer(config, freezer::Freezer::virtual_default())
+    }
+
+    pub fn with_freezer(config: Config, freezer: freezer::Freezer) -> Arc<Self> {
         Arc::new(Self {
             config,
             activation: Mutex::new(Activation {
@@ -220,9 +229,27 @@ impl Agent {
             requests: Arc::new(Semaphore::new(128)),
             control_requests: Arc::new(Semaphore::new(32)),
             policy_changed: tokio::sync::watch::channel(0).0,
-            quiesced: std::sync::atomic::AtomicBool::new(false),
+            manual_quiesced: std::sync::atomic::AtomicBool::new(false),
+            freezer,
+            spawn_barrier: RwLock::new(()),
             active_streams: std::sync::atomic::AtomicUsize::new(0),
         })
+    }
+
+    pub async fn init(config: Config) -> Result<Arc<Self>> {
+        let freezer = match config.workload_cgroup.as_deref() {
+            Some(dir) => {
+                freezer::Freezer::open_workload_dir(dir, false, Duration::from_secs(5)).await?
+            }
+            None => freezer::Freezer::virtual_default(),
+        };
+        Ok(Self::with_freezer(config, freezer))
+    }
+
+    pub fn is_workload_gated(&self) -> bool {
+        self.manual_quiesced
+            .load(std::sync::atomic::Ordering::SeqCst)
+            || !self.freezer.is_running()
     }
     pub async fn environment(&self) -> Result<BTreeMap<String, String>> {
         let activation = self.activation.lock().await;

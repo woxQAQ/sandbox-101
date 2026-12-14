@@ -18,6 +18,7 @@ import (
 	"github.com/woxQAQ/silo/internal/image"
 	"github.com/woxQAQ/silo/internal/sandbox/internal/dbgen"
 	"github.com/woxQAQ/silo/internal/store"
+	"github.com/woxQAQ/silo/internal/store/snapshot"
 	"github.com/woxQAQ/silo/types"
 )
 
@@ -343,6 +344,11 @@ func (s *Service) startClonedVM(ctx context.Context, vm VMRecord, snap dbgen.Sna
 }
 
 func (s *Service) validateCloneInputs(ctx context.Context, vm VMRecord, snap dbgen.Snapshot, manifest SnapshotManifest) error {
+	if !manifest.HasGuestFeature(snapshot.GuestFeatureWorkloadFreezer) {
+		return errs.Fail(ErrIncompatible, "sandbox.start_cloned.missing_workload_freezer",
+			slog.String("snapshot", snap.ID),
+		)
+	}
 	if manifest.Compatibility != s.backend.Compatibility() {
 		return errs.Fail(ErrIncompatible, "sandbox.start_cloned.compatibility",
 			slog.String("snapshot", snap.ID),

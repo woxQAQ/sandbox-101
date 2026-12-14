@@ -75,6 +75,7 @@ func runProvisioningTiers(t *testing.T, ctx context.Context, dep *rtharness.Depl
 	if warmIdentity := warm.MustMachineID(t); warmIdentity == cloneID {
 		t.Fatal("clone and warm claims did not receive independent guest identities")
 	}
+	assertGuestClockNearHost(t, ctx, warm, "warm claim")
 
 	dep.Inventory.RecordProof(t, dep.Artifacts, "warm", after)
 	proof, err := json.MarshalIndent(map[string]any{

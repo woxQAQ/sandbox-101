@@ -44,6 +44,15 @@ func TestSiloGuestStructuredFailures(t *testing.T) {
 		{"exec", "internal", nil, true},
 		{"exec", "future_code", nil, true},
 		{"exec", "", nil, true},
+		{"freeze", "unauthorized", host.ErrIncompatible, false},
+		{"freeze", "conflict", host.ErrConflict, false},
+		{"freeze", "invalid", host.ErrInvalid, false},
+		{"freeze", "resource_exhausted", host.ErrExhausted, false},
+		{"freeze", "internal", nil, true},
+		{"thaw", "unauthorized", host.ErrIncompatible, false},
+		{"thaw", "conflict", host.ErrConflict, false},
+		{"thaw", "invalid", host.ErrInvalid, false},
+		{"thaw", "internal", nil, true},
 	} {
 		t.Run(scenario.method+"/"+scenario.code, func(t *testing.T) {
 			resource := host.Resource{
@@ -109,7 +118,14 @@ func TestSiloGuestStructuredFailures(t *testing.T) {
 			case "info":
 				err = client.Info(ctx, resource)
 			case "activate":
-				err = client.Activate(ctx, resource, host.GuestActivation{})
+				_, err = client.Activate(ctx, resource, host.GuestActivation{})
+			case "freeze":
+				_, err = client.Freeze(ctx, resource, "op-1")
+			case "thaw":
+				_, err = client.Thaw(ctx, resource, host.GuestThawRequest{
+					OpID:      "op-1",
+					FreezeGen: 1,
+				})
 			case "prepare_template":
 				err = client.PrepareTemplate(ctx, resource)
 			case "exec":
@@ -143,6 +159,131 @@ func TestSiloGuestStructuredFailures(t *testing.T) {
 			}
 			if err := <-done; err != nil && !errors.Is(err, net.ErrClosed) {
 				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestGuestFreezeDialVsPostWriteUncertaintyAndInfoReadiness(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	client := Client{}
+
+	// 1. Pre-write dial failure (missing vsock socket) is NOT StatusUncertain.
+	missing := host.Resource{
+		RunDir: t.TempDir(),
+	}
+	if _, err := client.Freeze(ctx, missing, "op-dial"); err == nil || errs.IsUncertain(err) {
+		t.Fatalf("pre-write dial Freeze = %v (uncertain=%v), want definite non-uncertain error", err, errs.IsUncertain(err))
+	}
+
+	// 2. Post-write EOF (guest dropped reply after receiving freeze frame) IS StatusUncertain.
+	resource := host.Resource{
+		RunDir: t.TempDir(),
+	}
+	if err := os.Mkdir(filepath.Join(resource.RunDir, "io"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	listener, err := unixsock.Listen(host.GuestSocket(resource))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+
+	go func() {
+		conn, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		reader := bufio.NewReader(conn)
+		_, _ = reader.ReadString('\n')
+		_, _ = io.WriteString(conn, "OK 2046\n")
+		_, _ = protocol.ReadFrame(reader)
+		// Drop connection without replying after reading freeze frame.
+	}()
+	if _, err := client.Freeze(ctx, resource, "op-drop"); err == nil || !errs.IsUncertain(err) {
+		t.Fatalf("post-write drop Freeze = %v (uncertain=%v), want StatusUncertain", err, errs.IsUncertain(err))
+	}
+
+	// 3. Info rejects quiesced or frozen workload and accepts active && !quiesced && !frozen.
+	for _, tc := range []struct {
+		name   string
+		params map[string]any
+		want   error
+	}{
+		{
+			name: "ready",
+			params: map[string]any{
+				"protocol": 1,
+				"portal":   "workload",
+				"active":   true,
+				"quiesced": false,
+				"frozen":   false,
+			},
+			want: nil,
+		},
+		{
+			name: "still-frozen",
+			params: map[string]any{
+				"protocol": 1,
+				"portal":   "workload",
+				"active":   true,
+				"quiesced": false,
+				"frozen":   true,
+			},
+			want: host.ErrConflict,
+		},
+		{
+			name: "still-quiesced",
+			params: map[string]any{
+				"protocol": 1,
+				"portal":   "workload",
+				"active":   true,
+				"quiesced": true,
+				"frozen":   false,
+			},
+			want: host.ErrConflict,
+		},
+		{
+			name: "legacy-missing-frozen",
+			params: map[string]any{
+				"protocol": 1,
+				"portal":   "workload",
+				"active":   true,
+				"quiesced": false,
+			},
+			want: host.ErrIncompatible,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			go func() {
+				conn, err := listener.Accept()
+				if err != nil {
+					return
+				}
+				defer conn.Close()
+				reader := bufio.NewReader(conn)
+				_, _ = reader.ReadString('\n')
+				_, _ = io.WriteString(conn, "OK 2048\n")
+				req, err := protocol.ReadFrame(reader)
+				if err != nil {
+					return
+				}
+				_ = protocol.WriteFrame(conn, &protocol.Frame{
+					ID:     req.ID,
+					Method: req.Method,
+					Params: tc.params,
+					EOF:    true,
+				})
+			}()
+			got := client.Info(ctx, resource)
+			if tc.want == nil {
+				if got != nil {
+					t.Fatalf("Info(%s) = %v, want nil", tc.name, got)
+				}
+			} else if !errors.Is(got, tc.want) {
+				t.Fatalf("Info(%s) = %v, want %v", tc.name, got, tc.want)
 			}
 		})
 	}

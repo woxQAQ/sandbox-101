@@ -40,7 +40,7 @@
 | **P1** | [2.10](#item-2-10) | ✅ [已完成](#landed-2-10) | `quarantined` 隔离对象管理面处置闭环（防宿主配额泄漏） | Silo 代码自审 |
 | **P1** | [2.11](#item-2-11) | 未开始 | 网关穿透与预览增强（Workload WebSocket、Preview 子域名、`maskRequestHost`、1s 退役宽限与 Loopback 控制） | Silo 代码自审 / CubeSandbox & Microsandbox & E2B |
 | **P1** | [2.12](#item-2-12) | 未开始 | Egress 协议能力补齐（MITM HTTP/2 & WebSocket 验真、QUIC 防绕过、DNS 纵深与 Direct 热更新 RST / UDP 即时收敛） | Silo 代码自审 / Microsandbox & CubeSandbox & E2B |
-| **P1** | [2.24](#item-2-24) | 未开始 | 恢复/分叉前的工作负载冻结屏障（Workload Freeze/Thaw、Spawn Barrier、`Held /init`）与后恢复一致性补丁 | Microsandbox & CubeSandbox & E2B |
+| **P1** | [2.24](#item-2-24) | 🟡 [部分完成](#landed-2-24) | 恢复/分叉前的工作负载冻结屏障（Workload Freeze/Thaw、Spawn Barrier、`Held /init`）与后恢复一致性补丁 | Microsandbox & CubeSandbox & E2B |
 | **P1** | [2.25](#item-2-25) | 未开始 | Workload 多路复用按 Exec 信用流控与 Stalled-Guest 接纳闸门 | Microsandbox |
 | **P1** | [2.26](#item-2-26) | 未开始 | 凭据防外泄深度加固（编码变体检测、`BlockAndTerminate`、zeroize）与 Agent 友好拒绝响应 | Microsandbox |
 | **P1** | [2.35](#item-2-35) | 未开始 | 流量自动唤醒（Auto-Resume）Singleflight 脱离首请求取消与有界等待队列 | Silo 代码自审 / E2B |
@@ -604,6 +604,28 @@
   - 契约文档同步更新：[docs/silo-control.md](docs/silo-control.md)、[docs/engine-integration.md](docs/engine-integration.md)。
 - **测试与验证**：
   - [internal/host/ch/cloudhypervisor_process_linux_test.go](internal/host/ch/cloudhypervisor_process_linux_test.go)、[test/component/sandbox_reconcile_test.go](test/component/sandbox_reconcile_test.go)、[test/component/api_management_test.go](test/component/api_management_test.go)、[cmd/siloctl/config_test.go](cmd/siloctl/config_test.go) 与 [cmd/siloctl/main_test.go](cmd/siloctl/main_test.go) 覆盖 PID 复用 cgroup 判死、损坏 `process.json` 现场诊断与 `force=false/true` 安全清理、损坏 `network_policy` 隔离/释放防泄漏、孤儿 `build` VM 配额回收、`draining` 期管理、UDS 协议校验与 `siloctl admin quarantine` CLI 路径。
+
+<a id="landed-2-24"></a>
+### 2.24 捕获与激活期 Guest Workload cgroup v2 Freezer（核心冻结/激活屏障已完成；`/etc/hosts` 与 `/dev/ptp0` 留待后续补丁）
+
+> 设计与验收详见 [RFC 0004](docs/rfc/0004-guest-workload-cgroup-freezer.md)。
+
+- **Guest 双兄弟子组、`SpawnBarrier` 与显式 `WorkloadLatch` 状态机**：
+  - [guest/systemd/sandbox-agent.service](guest/systemd/sandbox-agent.service) 声明 `Delegate=yes`；新增 [guest/agent/src/freezer.rs](guest/agent/src/freezer.rs) 在 [guest/agent/src/main.rs](guest/agent/src/main.rs) 监听 vsock 前自举 cgroup v2，显式 `chmod 0755` 拆分 `agent/` 与 `workload/` 兄弟子组，迁移 agent 自身至 `agent/`，预打开 `O_CLOEXEC` 描述符并经 `inotify` 观测 `workload/cgroup.events`，同时回读内核 `workload/cgroup.freeze` 对齐重启后的初始内存状态。
+  - [guest/agent/src/process.rs](guest/agent/src/process.rs) 与 [guest/agent/src/session.rs](guest/agent/src/session.rs) 在 `SpawnBarrier` 读锁保护下于 `pre_exec` 降权前向预打开 `workload/cgroup.procs` FD 写入 `b"0\n"`，确保 `exec`/`pty_open`/`session_create` 及其 `setsid()` 后台后代全部留在 `workload/` 且无法被 UID 1000 改写。
+  - [guest/agent/src/system.rs](guest/agent/src/system.rs) 与 [guest/agent/src/server.rs](guest/agent/src/server.rs) 新增 Control `2046` `freeze` / `thaw`（带 `op_id`、`freeze_gen`、`retired_ops`、`abort`/`reclaim` 与独立 `manual_quiesced`）、扩展 `ping`（声明 `features: ["workload_freezer"]` 与冻结态）、`activate`（新增 `keep_frozen` 返回当前冻结态）、`prepare_template`（冻结后有界非阻塞排空存活 detached 进程管道再清日志环并 `syncfs`）以及 Workload `2048` `info`（增加 `frozen` 并在门控前拒绝控制面方法返回 `unauthorized`）。
+- **快照清单特征、三态补偿、两阶段激活与两类 Fence 崩溃对账**：
+  - [internal/store/snapshot/manifest.go](internal/store/snapshot/manifest.go) 新增 `GuestFeatures`（`"workload_freezer"`）；[internal/sandbox/resources.go](internal/sandbox/resources.go)、[internal/sandbox/vm.go](internal/sandbox/vm.go)、[internal/sandbox/boot_cache.go](internal/sandbox/boot_cache.go)、[internal/sandbox/claim.go](internal/sandbox/claim.go) 与 [internal/sandbox/reconcile_warm_pool.go](internal/sandbox/reconcile_warm_pool.go) 在恢复/暖池准入前强校验该特征，旧模板直接拒绝，旧 BootCache 与旧暖池自动淘汰重建。
+  - [internal/host/guest/control.go](internal/host/guest/control.go)、[internal/host/guest/guest.go](internal/host/guest/guest.go) 与 [internal/host/guest/system.go](internal/host/guest/system.go) 新增 `Freeze`/`Thaw`/`SyncClock`，区分建连前失败与写后 `StatusUncertain`，`clock_sync` 改为 vsock 建连后现采时间戳，恢复期 `SystemAgent(..., restore=true)` 强制核验 `workload_freezer` 且 `frozen=true`，`Info` 强制要求 `active && !quiesced && !frozen`。
+  - [internal/sandbox/capture.go](internal/sandbox/capture.go) 实现“先冻结后暂停”与 10s `detachedRecoveryContext` 三态补偿（`AbortFreeze` 失败或恢复期解冻不可确认即落硬围栏 `FenceReasonUncertainCapture`）。
+  - [internal/sandbox/activation.go](internal/sandbox/activation.go)、[internal/sandbox/claim.go](internal/sandbox/claim.go)、[internal/sandbox/resume.go](internal/sandbox/resume.go)、[internal/sandbox/fork.go](internal/sandbox/fork.go) 与 [internal/sandbox/fork_branch.go](internal/sandbox/fork_branch.go) 落地两阶段激活（`prepareActivation` 在 `keep_frozen=true` 下完成 `reseed` / `clock_sync` / 身份与 Egress/Direct 绑定，Warm Claim 领用瞬间补做 `SyncClock`，批量 `Fork` 全分支过阶段 1 后才统一阶段 2 `releaseWorkload`）与暖池长时冻结驻留。
+  - [internal/sandbox/settings.go](internal/sandbox/settings.go)、[internal/sandbox/queries.sql](internal/sandbox/queries.sql)（及 `dbgen`）、[internal/sandbox/reconcile_startup.go](internal/sandbox/reconcile_startup.go)、[internal/sandbox/configure.go](internal/sandbox/configure.go) 与 [internal/dataplane/admission.go](internal/dataplane/admission.go) / [internal/dataplane/binding_reconcile.go](internal/dataplane/binding_reconcile.go) 实现两类 `FenceReason`（可重入 `rebind_in_progress` vs 硬隔离 `capture_recovery_uncertain` / `configure_failed`），崩溃残留 `Paused` VM 在启动对账中先断网再 `Unpause` 并交由可幂等重入的 `Rebind` 完成 `Thaw(reclaim=true)` 收敛。
+  - 契约文档同步更新：[protocol/README.md](protocol/README.md)、[guest/README.md](guest/README.md)、[docs/engine-integration.md](docs/engine-integration.md)。
+- **测试与验证**：
+  - Rust 单测与真实内核 rootless cgroup v2 测试：[guest/agent/tests/agent.rs](guest/agent/tests/agent.rs)、[guest/agent/tests/cgroup_v2.rs](guest/agent/tests/cgroup_v2.rs)（`systemd-run --user --scope -p Delegate=yes`）。
+  - Go 单元、组件与集成测试：[internal/store/snapshot/snapshot_test.go](internal/store/snapshot/snapshot_test.go)、[internal/host/guest/guest_test.go](internal/host/guest/guest_test.go)、[internal/host/guest/system_test.go](internal/host/guest/system_test.go)、[test/fake/guest.go](test/fake/guest.go)、[test/component/workload_freezer_test.go](test/component/workload_freezer_test.go)、[test/integration/transport_test.go](test/integration/transport_test.go)。
+  - 真实 KVM + Cloud Hypervisor E2E：[test/e2e/guestimage/kvm_cow_test.go](test/e2e/guestimage/kvm_cow_test.go)（`just e2e-guest-image`，双布局全通过，8.42s）与 [test/e2e/runtime/lifecycle_test.go](test/e2e/runtime/lifecycle_test.go) / [test/e2e/runtime/provisioning_test.go](test/e2e/runtime/provisioning_test.go)（`just e2e-runtime`，5 组场景全通过，119.99s）。
+- **后续保留项**：`/etc/hosts` 就地刷新（保留 inode 防截断）、客体 `/dev/ptp0` 周期时钟漂移平滑校偏，以及 CH `guest_reset_shutdown` 评估。
 
 <a id="landed-2-34"></a>
 ### 2.34 幂等键在 `Uncertain` 结果下防误删与结构化 `Should-Retry` 重试契约（已完成）

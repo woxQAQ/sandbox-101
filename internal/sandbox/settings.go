@@ -20,6 +20,19 @@ import (
 	"github.com/woxQAQ/silo/types"
 )
 
+// Fence reasons distinguish re-entrant crash-recovery fences from hard isolation fences.
+const (
+	// FenceReasonRebindInProgress marks a transient re-entrant fence written by
+	// startup recovery and Rebind so repeated daemon crashes converge cleanly.
+	FenceReasonRebindInProgress = "rebind_in_progress"
+	// FenceReasonUncertainCapture marks a hard isolation fence written when
+	// capture rollback or Rebind recovery leaves guest state uncertain.
+	FenceReasonUncertainCapture = "capture_recovery_uncertain"
+	// FenceReasonConfigureFailed marks a hard isolation fence written when
+	// Configure fails mid-flight after revoking live bindings.
+	FenceReasonConfigureFailed = "configure_failed"
+)
+
 // SecretDescriptor holds non-sensitive injection metadata persisted in sandbox settings.
 type SecretDescriptor struct {
 	Hosts       []string `json:"hosts"`
@@ -43,6 +56,7 @@ type Settings struct {
 	PausedUntil        time.Time                   `json:"paused_until"`
 	ActiveEpoch        string                      `json:"active_epoch,omitempty"`
 	ActiveRevision     int64                       `json:"active_revision,omitempty"`
+	FenceReason        string                      `json:"fence_reason,omitempty"`
 }
 
 // GuestEnv returns the guest-visible environment variables: plain Env combined

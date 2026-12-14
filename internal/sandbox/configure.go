@@ -3,6 +3,7 @@ package sandbox
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"log/slog"
 	"maps"
 	"time"
@@ -93,12 +94,9 @@ func (s *Service) configureLocked(ctx context.Context, params configureParams) (
 		return types.Sandbox{}, err
 	}
 
-	// Fence before mutating live egress/network state.
+	// Fence with hard isolation reason before mutating live egress/network state.
 	if err := store.WithWriteTx(ctx, s.database, func(tx *sql.Tx) error {
-		if err := store.RequireOne(dbgen.New(tx).SetSandboxFence(ctx, dbgen.SetSandboxFenceParams{
-			Fenced: 1,
-			ID:     row.ID,
-		})); err != nil {
+		if err := setSandboxFenceInTx(ctx, tx, row.ID, FenceReasonConfigureFailed); err != nil {
 			return err
 		}
 		params.guard.MarkMutated()
@@ -120,6 +118,7 @@ func (s *Service) configureLocked(ctx context.Context, params configureParams) (
 	nextSettings.CredentialsVersion = params.prepared.CredentialsVersion
 	nextSettings.ActiveEpoch = s.epoch
 	nextSettings.ActiveRevision = oldSettings.ActiveRevision + 1
+	nextSettings.FenceReason = ""
 
 	directPolicy, err := s.activateVM(ctx, activationParams{
 		VM:             vm,
@@ -167,7 +166,8 @@ func (s *Service) Rebind(ctx context.Context, principal auth.Principal, sandboxI
 	if err != nil {
 		return types.Sandbox{}, err
 	}
-	if row.State != types.StateRunning || row.VmID == "" || row.Fenced != 0 {
+	if row.State != types.StateRunning || row.VmID == "" ||
+		(row.Fenced != 0 && oldSettings.FenceReason != FenceReasonRebindInProgress) {
 		return types.Sandbox{}, errs.Fail(ErrConflict, "sandbox.rebind.invalid_state",
 			slog.String("sandbox", sandboxID),
 			slog.String("state", row.State),
@@ -185,10 +185,7 @@ func (s *Service) Rebind(ctx context.Context, principal auth.Principal, sandboxI
 	}
 
 	if err := store.WithWriteTx(ctx, s.database, func(tx *sql.Tx) error {
-		return store.RequireOne(dbgen.New(tx).SetSandboxFence(ctx, dbgen.SetSandboxFenceParams{
-			Fenced: 1,
-			ID:     row.ID,
-		}))
+		return setSandboxFenceInTx(ctx, tx, row.ID, FenceReasonRebindInProgress)
 	}); err != nil {
 		return types.Sandbox{}, err
 	}
@@ -202,8 +199,16 @@ func (s *Service) Rebind(ctx context.Context, principal auth.Principal, sandboxI
 	nextSettings := oldSettings
 	nextSettings.ActiveEpoch = s.epoch
 	nextSettings.ActiveRevision = oldSettings.ActiveRevision + 1
+	nextSettings.FenceReason = ""
 
-	directPolicy, err := s.activateVM(ctx, activationParams{
+	if err := s.applyRebindActivation(ctx, row, vm, nextSettings); err != nil {
+		return types.Sandbox{}, err
+	}
+	return s.catalog.Get(ctx, principal, row.ID)
+}
+
+func (s *Service) applyRebindActivation(ctx context.Context, row dbgen.Sandbox, vm VMRecord, nextSettings Settings) error {
+	prepared, err := s.prepareActivation(ctx, activationParams{
 		VM:             vm,
 		SandboxID:      row.ID,
 		TenantID:       row.TenantID,
@@ -212,20 +217,31 @@ func (s *Service) Rebind(ctx context.Context, principal auth.Principal, sandboxI
 		ResetIdentity:  false,
 	})
 	if err != nil {
-		return types.Sandbox{}, err
+		if !errors.Is(err, context.Canceled) {
+			recCtx, recCancel := detachedRecoveryContext(ctx)
+			s.fenceSandbox(recCtx, row.ID, FenceReasonUncertainCapture)
+			recCancel()
+		}
+		return err
 	}
-	if err := s.persistVMNetwork(ctx, vm.ID, nextSettings.Policy.Mode, directPolicy); err != nil {
-		return types.Sandbox{}, err
+	if err := s.fault("rebind.before_release"); err != nil {
+		return err
 	}
-	if err := store.WithWriteTx(ctx, s.database, func(tx *sql.Tx) error {
+	if err := s.releaseWorkload(ctx, prepared); err != nil {
+		recCtx, recCancel := detachedRecoveryContext(ctx)
+		s.fenceSandbox(recCtx, row.ID, FenceReasonUncertainCapture)
+		recCancel()
+		return err
+	}
+	if err := s.persistVMNetwork(ctx, vm.ID, nextSettings.Policy.Mode, prepared.DirectPolicy); err != nil {
+		return err
+	}
+	return store.WithWriteTx(ctx, s.database, func(tx *sql.Tx) error {
 		return store.RequireOne(dbgen.New(tx).UpdateSandboxSettings(ctx, dbgen.UpdateSandboxSettingsParams{
 			Settings:       store.MarshalDoc(nextSettings),
 			Fenced:         0,
 			ID:             row.ID,
 			ConfigRevision: row.ConfigRevision,
 		}))
-	}); err != nil {
-		return types.Sandbox{}, err
-	}
-	return s.catalog.Get(ctx, principal, row.ID)
+	})
 }

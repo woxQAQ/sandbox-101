@@ -422,7 +422,58 @@ type relayGuest struct {
 	guest.Client
 }
 
-func (relayGuest) Activate(context.Context, host.Resource, host.GuestActivation) error {
+func (g relayGuest) Info(ctx context.Context, resource host.Resource) error {
+	conn, err := g.Connect(ctx, resource)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		_ = conn.Close()
+	}()
+	if err := pb.WriteFrame(conn, &pb.Frame{
+		ID:     "relay-info",
+		Method: "info",
+		Params: map[string]any{},
+		EOF:    true,
+	}); err != nil {
+		return err
+	}
+	reply, err := pb.ReadFrame(conn)
+	if err != nil {
+		return err
+	}
+	if reply.Error != "" || reply.Params["portal"] != "workload" || reply.Params["protocol"] != float64(1) {
+		return errors.New("unexpected relay guest info response")
+	}
+	if quiesced, _ := reply.Params["quiesced"].(bool); quiesced {
+		return host.ErrConflict
+	}
+	if frozen, _ := reply.Params["frozen"].(bool); frozen {
+		return host.ErrConflict
+	}
+	return nil
+}
+
+func (relayGuest) Activate(context.Context, host.Resource, host.GuestActivation) (host.GuestFreeze, error) {
+	return host.GuestFreeze{}, nil
+}
+
+func (relayGuest) Freeze(_ context.Context, _ host.Resource, opID string) (host.GuestFreeze, error) {
+	return host.GuestFreeze{
+		Frozen:    true,
+		OpID:      opID,
+		FreezeGen: 1,
+	}, nil
+}
+
+func (relayGuest) Thaw(_ context.Context, _ host.Resource, req host.GuestThawRequest) (host.GuestFreeze, error) {
+	return host.GuestFreeze{
+		Frozen:    false,
+		FreezeGen: req.FreezeGen,
+	}, nil
+}
+
+func (relayGuest) SyncClock(context.Context, host.Resource) error {
 	return nil
 }
 

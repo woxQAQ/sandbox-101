@@ -25,8 +25,9 @@ func TestStoreManifestIntegrityAndPins(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := Manifest{
-		ID:    id,
-		Image: "sha256:deadbeef",
+		ID:            id,
+		Image:         "sha256:deadbeef",
+		GuestFeatures: []string{GuestFeatureWorkloadFreezer},
 		Shape: types.Shape{
 			VCPUs:     1,
 			MemoryMiB: 128,
@@ -46,7 +47,7 @@ func TestStoreManifestIntegrityAndPins(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadManifestFromDisk failed: %v", err)
 	}
-	if got.ID != want.ID || got.Image != want.Image || got.Shape != want.Shape {
+	if got.ID != want.ID || got.Image != want.Image || got.Shape != want.Shape || !got.HasGuestFeature(GuestFeatureWorkloadFreezer) {
 		t.Fatalf("ReadManifestFromDisk = %+v, want %+v", got, want)
 	}
 

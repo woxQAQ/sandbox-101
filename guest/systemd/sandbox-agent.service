@@ -19,6 +19,7 @@ UMask=0077
 # shared cap that would OOM-kill the agent alongside tenant processes.
 OOMScoreAdjust=-500
 NoNewPrivileges=yes
+Delegate=yes
 LimitNOFILE=4096
 TasksMax=1024
 KillMode=control-group

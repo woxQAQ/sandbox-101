@@ -28,6 +28,7 @@ type forkBranch struct {
 	vm           VMRecord
 	settings     Settings
 	directPolicy *host.NetworkPolicy
+	prepared     preparedActivation
 }
 
 // forkSourceRef names exactly one fork source kind and ID.

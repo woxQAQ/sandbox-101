@@ -14,6 +14,7 @@ import (
 	"github.com/woxQAQ/silo/internal/api"
 	"github.com/woxQAQ/silo/internal/application"
 	"github.com/woxQAQ/silo/internal/auth"
+	"github.com/woxQAQ/silo/internal/host"
 	"github.com/woxQAQ/silo/internal/host/erofs"
 	"github.com/woxQAQ/silo/internal/image"
 	"github.com/woxQAQ/silo/internal/sandbox"
@@ -111,6 +112,13 @@ func openControlPlane(t *testing.T, stateDir string, customize func(*application
 	backend.OnEffect = guardWriteLock
 	guest := &fake.Guest{
 		OnEffect: guardWriteLock,
+	}
+	backend.OnLaunch = guest.InitVM
+	backend.OnAgent = func(_ context.Context, resource host.Resource, restore bool) error {
+		if restore {
+			return guest.VerifyRestoredFrozen(resource)
+		}
+		return nil
 	}
 	eg := fake.NewEgress()
 	eg.OnEffect = guardWriteLock

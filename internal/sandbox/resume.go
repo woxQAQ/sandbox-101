@@ -117,6 +117,7 @@ func (s *Service) resumeLocked(ctx context.Context, principal auth.Principal, sa
 		Settings:       nextSettings,
 		ActiveRevision: nextSettings.ActiveRevision,
 		ResetIdentity:  false,
+		ExpectFrozen:   true,
 	})
 	if err != nil {
 		return cleanupCandidate(err)

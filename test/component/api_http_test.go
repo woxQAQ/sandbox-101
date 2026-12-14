@@ -162,8 +162,13 @@ func TestPostCredentialsGateCapAndFreeze(t *testing.T) {
 	}), &claimed); err != nil || claimed.Sandbox.ID == "" {
 		t.Fatalf("claim with frozen credential version failed: %+v, err=%v", claimed, err)
 	}
-	if len(cp.Guest.Activations) != 1 || cp.Guest.Activations[0].Env["API_KEY"] != "placeholder-token" || cp.Guest.Activations[0].Env["VISIBLE"] != "ok" {
-		t.Fatalf("guest did not receive derived placeholder: %+v", cp.Guest.Activations)
+	if len(cp.Guest.Activations) != 2 || !cp.Guest.Activations[0].KeepFrozen || cp.Guest.Activations[1].KeepFrozen {
+		t.Fatalf("guest did not receive two-phase activation: %+v", cp.Guest.Activations)
+	}
+	for _, act := range cp.Guest.Activations {
+		if act.Env["API_KEY"] != "placeholder-token" || act.Env["VISIBLE"] != "ok" {
+			t.Fatalf("guest activation missing derived placeholder env: %+v", act)
+		}
 	}
 	cp.Egress.Mu.Lock()
 	bound := cp.Egress.Binds[claimed.Sandbox.ID]

@@ -247,11 +247,13 @@ func TestGuestOCIFileViewAndCOW(t *testing.T) {
 `
 			}
 			vm.Exec(t, fileViewChecks)
+			verifyWorkloadFreezerTopology(t, vm)
 			vm.FileRoundtrip(t)
 			vm.Exec(t, "printf 'original' > /workspace/branch; sync")
 			capture := vm.Capture(t, upper, "first")
 			clone := guestimage.RestoreVM(t, hypervisor, filepath.Join(dir, "clone"), capture)
 			clone.Ready(t, ctx, true)
+			verifyRestoredFrozenThenRelease(t, clone, "clone-branch")
 			if err := os.RemoveAll(capture); err != nil {
 				t.Fatal(err)
 			}
@@ -262,9 +264,190 @@ func TestGuestOCIFileViewAndCOW(t *testing.T) {
 			vm.Stop()
 			grandchild := guestimage.RestoreVM(t, hypervisor, filepath.Join(dir, "grandchild"), second)
 			grandchild.Ready(t, ctx, true)
+			verifyRestoredFrozenThenRelease(t, grandchild, "grandchild-branch")
 			grandchild.Exec(t, "test \"$(cat /workspace/branch)\" = clone")
 			grandchild.Exec(t, fileViewChecks)
-			t.Log("PASS actual OCI -> EROFS -> initramfs -> systemd -> vsock file view; COW clone, independent disks and COW resnapshot")
+			verifyPrepareTemplateDrain(t, grandchild)
+			t.Log("PASS actual OCI -> EROFS -> initramfs -> systemd -> vsock file view; cgroup v2 freezer topology, COW clone, independent disks, prepare_template drain and COW resnapshot")
 		})
+	}
+}
+
+func verifyWorkloadFreezerTopology(t *testing.T, vm *guestimage.GuestVM) {
+	t.Helper()
+	vm.Exec(t, `set -eux
+export PATH=/bin
+[ "$(id -u)" = 1000 ]
+self_cg=$(cat /proc/self/cgroup)
+case "$self_cg" in
+  0::*/sandbox-agent.service/workload) ;;
+  *) printf 'unexpected workload cgroup: %s\n' "$self_cg" >&2; exit 1 ;;
+esac
+unit_rel=${self_cg#0::}
+unit_rel=${unit_rel%/workload}
+unit_dir="/sys/fs/cgroup${unit_rel}"
+if IFS= read -r leaked < "$unit_dir/cgroup.procs"; then
+  printf 'parent unit cgroup has internal process: %s\n' "$leaked" >&2
+  exit 1
+fi
+agent_found=0
+for comm in /proc/[0-9]*/comm; do
+  if [ "$(cat "$comm" 2>/dev/null || true)" = "sandbox-agent" ]; then
+    pid_dir=${comm%/comm}
+    agent_cg=$(cat "$pid_dir/cgroup")
+    case "$agent_cg" in
+      0::"${unit_rel}/agent") agent_found=1 ;;
+      *) printf 'unexpected agent cgroup: %s\n' "$agent_cg" >&2; exit 1 ;;
+    esac
+  fi
+done
+[ "$agent_found" = 1 ]
+setsid /bin/sh -c 'sleep 30 & printf "%s\n" "$!" > /tmp/setsid-child.pid' </dev/null >/dev/null 2>&1
+i=0
+while [ ! -s /tmp/setsid-child.pid ] && [ "$i" -lt 50 ]; do sleep 0.05; i=$((i + 1)); done
+child_pid=$(cat /tmp/setsid-child.pid)
+child_cg=$(cat "/proc/${child_pid}/cgroup")
+[ "$child_cg" = "$self_cg" ]
+kill -9 "$child_pid" 2>/dev/null || true
+if printf '%s\n' "$$" > "$unit_dir/workload/cgroup.procs" 2>/dev/null; then exit 1; fi
+if printf '0\n' > "$unit_dir/workload/cgroup.freeze" 2>/dev/null; then exit 1; fi
+if printf '%s\n' "$$" > "$unit_dir/agent/cgroup.procs" 2>/dev/null; then exit 1; fi
+printf 'guest-cgroup-v2-freezer-topology-ok\n'
+`)
+	// Verify session_create places interactive shells into .../workload too.
+	sessParams, _ := vm.RPC(t, guestimage.Request{
+		Port:   2048,
+		Method: "session_create",
+		Params: map[string]any{},
+	})
+	sessID, _ := sessParams["session_id"].(string)
+	if sessID == "" {
+		t.Fatalf("session_create did not return session_id: %+v", sessParams)
+	}
+	_, sessOut := vm.RPC(t, guestimage.Request{
+		Port:   2048,
+		Method: "exec",
+		Params: map[string]any{
+			"session_id": sessID,
+			"command":    "cat /proc/self/cgroup",
+		},
+	})
+	if !strings.HasSuffix(strings.TrimSpace(sessOut), "/sandbox-agent.service/workload") {
+		t.Fatalf("session_create shell escaped workload cgroup: %q", sessOut)
+	}
+	vm.RPC(t, guestimage.Request{
+		Port:   2048,
+		Method: "session_rm",
+		Params: map[string]any{
+			"session_id": sessID,
+		},
+	})
+	// Workload portal must reject freeze/thaw with unauthorized.
+	for _, method := range []string{"freeze", "thaw"} {
+		errParams, _, errMsg := vm.TryRPC(t, guestimage.Request{
+			Port:   2048,
+			Method: method,
+			Params: map[string]any{},
+		})
+		if errMsg == "" || errParams["error_code"] != "unauthorized" {
+			t.Fatalf("workload portal %s returned code=%v err=%q, want unauthorized", method, errParams["error_code"], errMsg)
+		}
+	}
+}
+
+func verifyRestoredFrozenThenRelease(t *testing.T, vm *guestimage.GuestVM, sandboxID string) {
+	t.Helper()
+	errParams, _, errMsg := vm.TryRPC(t, guestimage.Request{
+		Port:   2048,
+		Method: "exec",
+		Params: map[string]any{
+			"command": "true",
+		},
+	})
+	if errMsg == "" || errParams["error_code"] != "quiesced" {
+		t.Fatalf("restored frozen VM exec returned code=%v err=%q, want quiesced", errParams["error_code"], errMsg)
+	}
+	actParams, _ := vm.RPC(t, guestimage.Request{
+		Port:   2046,
+		Method: "activate",
+		Params: map[string]any{
+			"sandbox_id":     sandboxID,
+			"network":        "none",
+			"env":            map[string]any{},
+			"reset_identity": true,
+			"hostname":       sandboxID,
+			"keep_frozen":    true,
+		},
+	})
+	if frozen, ok := actParams["frozen"].(bool); !ok || !frozen {
+		t.Fatalf("activate(keep_frozen=true) did not keep guest frozen: %+v", actParams)
+	}
+	freezeGen, ok := actParams["freeze_gen"].(float64)
+	if !ok || freezeGen <= 0 {
+		t.Fatalf("activate(keep_frozen=true) missing freeze_gen: %+v", actParams)
+	}
+	errParams, _, errMsg = vm.TryRPC(t, guestimage.Request{
+		Port:   2048,
+		Method: "exec",
+		Params: map[string]any{
+			"command": "true",
+		},
+	})
+	if errMsg == "" || errParams["error_code"] != "quiesced" {
+		t.Fatalf("frozen VM exec after activate(keep_frozen=true) returned code=%v err=%q, want quiesced", errParams["error_code"], errMsg)
+	}
+	vm.ThawReclaim(t, uint64(freezeGen))
+}
+
+func verifyPrepareTemplateDrain(t *testing.T, vm *guestimage.GuestVM) {
+	t.Helper()
+	started, _ := vm.RPC(t, guestimage.Request{
+		Port:   2048,
+		Method: "exec",
+		Params: map[string]any{
+			"detach":  true,
+			"command": `i=0; while [ "$i" -lt 200 ]; do printf 'burst-line-%04d\n' "$i"; i=$((i + 1)); done; sleep 30`,
+		},
+	})
+	pid, ok := started["process_id"].(string)
+	if !ok || pid == "" {
+		t.Fatalf("detached exec missing process_id: %+v", started)
+	}
+	time.Sleep(150 * time.Millisecond)
+	prep, _ := vm.RPC(t, guestimage.Request{
+		Port:   2046,
+		Method: "prepare_template",
+		Params: map[string]any{},
+	})
+	if frozen, ok := prep["frozen"].(bool); !ok || !frozen {
+		t.Fatalf("prepare_template did not return frozen=true: %+v", prep)
+	}
+	actParams, _ := vm.RPC(t, guestimage.Request{
+		Port:   2046,
+		Method: "activate",
+		Params: map[string]any{
+			"sandbox_id":     "post-template",
+			"network":        "none",
+			"env":            map[string]any{},
+			"reset_identity": true,
+			"hostname":       "post-template",
+			"keep_frozen":    true,
+		},
+	})
+	freezeGen, ok := actParams["freeze_gen"].(float64)
+	if !ok || freezeGen <= 0 {
+		t.Fatalf("activate(keep_frozen=true) after prepare_template missing freeze_gen: %+v", actParams)
+	}
+	vm.ThawReclaim(t, uint64(freezeGen))
+	_, readOut := vm.RPC(t, guestimage.Request{
+		Port:   2048,
+		Method: "proc_logs",
+		Params: map[string]any{
+			"process_id": pid,
+			"follow":     false,
+		},
+	})
+	if strings.Contains(readOut, "burst-line-") {
+		t.Fatalf("prepare_template leaked pre-freeze burst output into ring: %q", readOut)
 	}
 }
