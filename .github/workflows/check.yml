@@ -120,3 +120,28 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y musl-tools cpio ripgrep
       - uses: extractions/setup-just@v3
       - run: just guest
+
+  sdks:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.5'
+          cache-dependency-path: |
+            go.sum
+            tools/go.sum
+      - uses: extractions/setup-just@v3
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: sdks-${{ hashFiles('Cargo.lock', '.github/workflows/check.yml') }}
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          cache-dependency-glob: "sdk/python/uv.lock"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: oven-sh/setup-bun@v2
+      - run: just test-sdks integration-sdks

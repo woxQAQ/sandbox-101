@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -64,6 +65,28 @@ func runScript(t *testing.T, dir string, env []string, name string, args ...stri
 	}
 }
 
+func requireTool(t *testing.T, name string) {
+	t.Helper()
+	if _, err := exec.LookPath(name); err != nil {
+		if os.Getenv("SANDBOX_REQUIRE_SDK_TESTS") == "1" {
+			t.Fatalf("%s not found in $PATH: %v", name, err)
+		}
+		t.Skipf("%s not found in $PATH (set SANDBOX_REQUIRE_SDK_TESTS=1 to require): %v", name, err)
+	}
+}
+
+func requireNodeTypeScript(t *testing.T) {
+	t.Helper()
+	requireTool(t, "node")
+	out, err := exec.Command("node", "-p", "Boolean(process.features && process.features.typescript)").CombinedOutput()
+	if err != nil || strings.TrimSpace(string(out)) != "true" {
+		if os.Getenv("SANDBOX_REQUIRE_SDK_TESTS") == "1" {
+			t.Fatalf("node does not support native TypeScript execution: %v (%s)", err, strings.TrimSpace(string(out)))
+		}
+		t.Skip("node does not support native TypeScript execution (set SANDBOX_REQUIRE_SDK_TESTS=1 to require)")
+	}
+}
+
 func TestNativeSDKsThroughRustAgent(t *testing.T) {
 	relay := transport.OpenRelay(t, transport.RelayOptions{})
 	env := []string{
@@ -73,9 +96,18 @@ func TestNativeSDKsThroughRustAgent(t *testing.T) {
 		"SILO_WORK_DIR=" + t.TempDir(),
 	}
 
-	runScript(t, "", env, "uv", "run", "--project", "../../sdk/python", "python", "testdata/native_sdk_check.py")
-	runScript(t, "", env, "node", "testdata/native_sdk_check.ts")
-	runScript(t, "", env, "bun", "run", "testdata/native_sdk_check.ts")
+	t.Run("python", func(t *testing.T) {
+		requireTool(t, "uv")
+		runScript(t, "", env, "uv", "run", "--locked", "--project", "../../sdk/python", "python", "testdata/native_sdk_check.py")
+	})
+	t.Run("node", func(t *testing.T) {
+		requireNodeTypeScript(t)
+		runScript(t, "", env, "node", "testdata/native_sdk_check.ts")
+	})
+	t.Run("bun", func(t *testing.T) {
+		requireTool(t, "bun")
+		runScript(t, "", env, "bun", "run", "testdata/native_sdk_check.ts")
+	})
 }
 
 func TestOfficialE2BSDKBlackbox(t *testing.T) {

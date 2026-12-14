@@ -24,9 +24,16 @@ test:
 
 # Run Python and JS (Node.js & Bun) native SDK test suites.
 test-sdks:
-    cd sdk/python && uv run pytest -v
+    cd sdk/python && uv run --locked pytest -v
     cd sdk/js && node --test test/wire.test.ts test/client.test.ts
     cd sdk/js && bun test test/
+
+# Build the Rust unix fixture and run Python, Node.js, and Bun native SDK integration tests.
+integration-sdks:
+    cargo build --locked -p sandbox-agent --example unix_fixture
+    SANDBOX_REQUIRE_SDK_TESTS=1 \
+      SANDBOX_AGENT_FIXTURE='{{root}}/target/debug/examples/unix_fixture' \
+      go test -tags=integration ./test/integration -run '^TestNativeSDKsThroughRustAgent$' -count=1 -timeout=2m
 
 # Run Go tests with the race detector enabled.
 test-race:
