@@ -63,6 +63,7 @@ func runServe(ctx context.Context, cfg ServeConfig) (result error) {
 		Socket:  cfg.Socket,
 		TLSCert: cfg.TLSCert,
 		TLSKey:  cfg.TLSKey,
+		E2B:     buildE2BConfig(cfg),
 		Maintenance: application.MaintenanceOptions{
 			Interval:   cfg.MaintenanceInterval,
 			GCInterval: cfg.GCInterval,

@@ -30,7 +30,7 @@ sudo install -d -o 0 -g 0 -m 0700 "$subvol_mnt/root-tmp"
 
 go -C "$root" test -race -c -o "$bin_dir/storage.test" ./internal/host/storage
 go -C "$root" test -race -c -o "$bin_dir/silo.test" ./cmd/silo
-go -C "$root" test -race -c -o "$bin_dir/store.test" ./internal/store
+go -C "$root" test -race -c -o "$bin_dir/store.test" ./internal/store/sqlite
 
 echo "==> Running unprivileged Btrfs subvolume storage/doctor tests"
 SANDBOX_REQUIRE_BTRFS_SUBVOL_TEST=1 TMPDIR="$subvol_mnt/user-tmp" "$bin_dir/storage.test" -test.v -test.count=1 -test.timeout=2m

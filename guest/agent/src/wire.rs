@@ -174,4 +174,94 @@ mod tests {
         let err = read_frame(&mut b).await.unwrap_err();
         assert_eq!(err.code, ErrorCode::Internal);
     }
+
+    fn decode_hex(s: &str) -> Vec<u8> {
+        let bytes = s.as_bytes();
+        assert_eq!(bytes.len() % 2, 0);
+        (0..bytes.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+            .collect()
+    }
+
+    #[derive(Deserialize)]
+    struct GoldenFixture {
+        canonical_encode: Vec<GoldenCase>,
+        decode_equivalence: Vec<GoldenCase>,
+        invalid_wire: Vec<InvalidVector>,
+    }
+
+    #[derive(Deserialize)]
+    struct GoldenCase {
+        name: String,
+        frame: GoldenFrame,
+        wire_hex: String,
+    }
+
+    #[derive(Deserialize)]
+    struct GoldenFrame {
+        #[serde(default)]
+        id: String,
+        #[serde(default)]
+        method: String,
+        #[serde(default)]
+        params: Option<Map<String, Json>>,
+        #[serde(default)]
+        eof: bool,
+        #[serde(default)]
+        error: String,
+        #[serde(default)]
+        data_hex: String,
+    }
+
+    #[derive(Deserialize)]
+    struct InvalidVector {
+        name: String,
+        wire_hex: String,
+    }
+
+    impl GoldenFrame {
+        fn into_frame(self) -> Frame {
+            Frame {
+                id: self.id,
+                method: self.method,
+                params: self.params,
+                eof: self.eof,
+                error: self.error,
+                data: decode_hex(&self.data_hex),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn shared_golden_wire_vectors() {
+        let raw = include_str!("../../../protocol/testdata/wire_v1_golden.json");
+        let fixture: GoldenFixture = serde_json::from_str(raw).unwrap();
+        for case in fixture.canonical_encode {
+            let want = decode_hex(&case.wire_hex);
+            let frame = case.frame.into_frame();
+            let mut encoded = Vec::new();
+            write_frame(&mut encoded, &frame).await.unwrap();
+            assert_eq!(encoded, want, "encode mismatch for {}", case.name);
+            let mut cursor = std::io::Cursor::new(want);
+            let decoded = read_frame(&mut cursor).await.unwrap().unwrap();
+            assert_eq!(decoded, frame, "decode mismatch for {}", case.name);
+        }
+        for case in fixture.decode_equivalence {
+            let wire = decode_hex(&case.wire_hex);
+            let want = case.frame.into_frame();
+            let mut cursor = std::io::Cursor::new(wire);
+            let decoded = read_frame(&mut cursor).await.unwrap().unwrap();
+            assert_eq!(decoded, want, "decode_equiv mismatch for {}", case.name);
+        }
+        for case in fixture.invalid_wire {
+            let wire = decode_hex(&case.wire_hex);
+            let mut cursor = std::io::Cursor::new(wire);
+            assert!(
+                read_frame(&mut cursor).await.is_err(),
+                "expected error for invalid vector {}",
+                case.name
+            );
+        }
+    }
 }

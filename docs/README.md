@@ -31,6 +31,7 @@
 
 - [RFC 0001 — 供给路径、暖池与快照语义](rfc/0001-provisioning-and-snapshot-semantics.md)
 - [RFC 0002 — Clarify Domain Model](rfc/0002-clarify-domain-model.md)
+- [RFC 0003 — E2B SDK 兼容层与原生 Python / JS (Node & Bun) SDK](rfc/0003-e2b-compat-and-polyglot-sdks.md)
 
 ## 参考实现研究
 

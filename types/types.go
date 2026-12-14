@@ -91,6 +91,7 @@ type ClaimSandboxRequest struct {
 	OnExpire           string            `json:"on_expire,omitempty"`   // "kill" (default) or "pause".
 	AutoRenew          bool              `json:"auto_renew,omitempty"`  // Renew the lease on data-plane admission.
 	Env                map[string]string `json:"env,omitempty"`
+	Metadata           map[string]string `json:"metadata,omitempty"`
 	Policy             Policy            `json:"policy"`
 	CredentialsVersion string            `json:"credentials_version,omitempty"`
 }
@@ -103,6 +104,7 @@ type ClaimCheckpointRequest struct {
 	OnExpire           string            `json:"on_expire,omitempty"`   // "kill" (default) or "pause".
 	AutoRenew          bool              `json:"auto_renew,omitempty"`  // Renew the lease on data-plane admission.
 	Env                map[string]string `json:"env,omitempty"`
+	Metadata           map[string]string `json:"metadata,omitempty"`
 	Policy             Policy            `json:"policy"`
 	CredentialsVersion string            `json:"credentials_version,omitempty"`
 }
@@ -126,6 +128,7 @@ type ForkRequest struct {
 	OnExpire           string            `json:"on_expire,omitempty"`
 	AutoRenew          bool              `json:"auto_renew,omitempty"`
 	Env                map[string]string `json:"env,omitempty"`
+	Metadata           map[string]string `json:"metadata,omitempty"`
 	Policy             Policy            `json:"policy"` // Empty inherits source policy when forking a sandbox.
 	CredentialsVersion string            `json:"credentials_version,omitempty"`
 }
@@ -166,6 +169,7 @@ type Sandbox struct {
 	OnExpire         string            `json:"on_expire"`
 	AutoRenew        bool              `json:"auto_renew"`
 	Env              map[string]string `json:"-"` // Never included in public JSON.
+	Metadata         map[string]string `json:"metadata,omitempty"`
 	Policy           Policy            `json:"policy"`
 	ConfigRevision   int64             `json:"config_revision"`
 	Fenced           bool              `json:"fenced,omitempty"`

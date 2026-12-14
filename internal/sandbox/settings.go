@@ -2,12 +2,14 @@ package sandbox
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"maps"
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/woxQAQ/silo/internal/auth"
 	"github.com/woxQAQ/silo/internal/egress"
@@ -30,6 +32,7 @@ type SecretDescriptor struct {
 // exclusively in the node-private CredentialStore.
 type Settings struct {
 	Env                map[string]string           `json:"env"`
+	Metadata           map[string]string           `json:"metadata,omitempty"`
 	Policy             types.Policy                `json:"policy"`
 	Secrets            map[string]SecretDescriptor `json:"secrets,omitempty"`
 	CredentialsVersion string                      `json:"credentials_version,omitempty"`
@@ -81,6 +84,7 @@ const (
 // configure request may set.
 type settingsInput struct {
 	Env                map[string]string
+	Metadata           map[string]string
 	Policy             types.Policy
 	CredentialsVersion string
 	TTLSeconds         int64
@@ -91,6 +95,10 @@ type settingsInput struct {
 // prepareSettings validates env, policy, credentials_version, ttl and on_expire.
 func (s *Service) prepareSettings(principal auth.Principal, input settingsInput) (Settings, error) {
 	visible, err := validatePlainEnv(input.Env)
+	if err != nil {
+		return Settings{}, err
+	}
+	metadata, err := validateMetadata(input.Metadata)
 	if err != nil {
 		return Settings{}, err
 	}
@@ -132,6 +140,7 @@ func (s *Service) prepareSettings(principal auth.Principal, input settingsInput)
 	}
 	return Settings{
 		Env:                visible,
+		Metadata:           metadata,
 		Policy:             policy,
 		Secrets:            descriptors,
 		CredentialsVersion: input.CredentialsVersion,
@@ -208,4 +217,32 @@ func validatePlainEnv(env map[string]string) (map[string]string, error) {
 		visible[key] = value
 	}
 	return visible, nil
+}
+
+const (
+	maxMetadataKeys  = 32
+	maxMetadataKey   = 64
+	maxMetadataValue = 256
+	maxMetadataBytes = 4096
+)
+
+func validateMetadata(metadata map[string]string) (map[string]string, error) {
+	if len(metadata) == 0 {
+		return nil, nil
+	}
+	if len(metadata) > maxMetadataKeys {
+		return nil, errs.InvalidInput("sandbox.settings.metadata", "metadata exceeds 32 keys")
+	}
+	out := make(map[string]string, len(metadata))
+	for key, value := range metadata {
+		if key == "" || len(key) > maxMetadataKey || len(value) > maxMetadataValue || !utf8.ValidString(key) || !utf8.ValidString(value) {
+			return nil, errs.InvalidInput("sandbox.settings.metadata", "invalid metadata entry")
+		}
+		out[key] = value
+	}
+	encoded, err := json.Marshal(out)
+	if err != nil || len(encoded) > maxMetadataBytes {
+		return nil, errs.InvalidInput("sandbox.settings.metadata", "metadata exceeds 4 KiB")
+	}
+	return out, nil
 }

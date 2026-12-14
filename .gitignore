@@ -6,3 +6,9 @@
 /.runtime/
 *.prof
 .direnv/
+__pycache__/
+*.py[cod]
+sdk/python/.venv/
+sdk/python/.pytest_cache/
+sdk/js/node_modules/
+sdk/js/dist/

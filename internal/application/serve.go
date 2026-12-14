@@ -10,6 +10,7 @@ import (
 
 	"github.com/woxQAQ/silo/internal/api"
 	"github.com/woxQAQ/silo/internal/auth"
+	"github.com/woxQAQ/silo/internal/e2b"
 	"github.com/woxQAQ/silo/internal/errs"
 	"github.com/woxQAQ/silo/internal/unixsock"
 	"github.com/woxQAQ/silo/types"
@@ -29,6 +30,7 @@ type ServeOptions struct {
 	Socket      string
 	TLSCert     string
 	TLSKey      string
+	E2B         e2b.Config
 	Maintenance MaintenanceOptions
 }
 
@@ -55,9 +57,23 @@ func (a *App) ManagementHandler() http.Handler {
 	})
 }
 
-// Serve binds the business HTTP and local management UDS listeners, starts
-// periodic maintenance, and drains gracefully when ctx is canceled.
+// E2BHandler wires the optional E2B compatibility HTTP handler.
+func (a *App) E2BHandler(cfg e2b.Config) *e2b.Handler {
+	return e2b.New(e2b.Services{
+		Authentication: a.Authentication,
+		Catalog:        a.Catalog,
+		Sandbox:        a.Sandbox,
+		Dataplane:      a.Dataplane,
+	}, cfg)
+}
+
+// Serve binds the business HTTP and local management UDS listeners (plus the
+// optional E2B adapter listener), starts periodic maintenance, and drains
+// gracefully when ctx is canceled.
 func (a *App) Serve(ctx context.Context, opts ServeOptions) error {
+	if err := opts.E2B.Validate(); err != nil {
+		return err
+	}
 	local, err := unixsock.ListenPrivate(opts.Socket)
 	if err != nil {
 		return err
@@ -72,11 +88,30 @@ func (a *App) Serve(ctx context.Context, opts ServeOptions) error {
 	defer func() {
 		_ = business.Close()
 	}()
+	var e2bListener net.Listener
+	if opts.E2B.Listen != "" {
+		e2bListener, err = net.Listen("tcp", opts.E2B.Listen)
+		if err != nil {
+			return err
+		}
+		defer func() {
+			_ = e2bListener.Close()
+		}()
+	}
 	serverCtx, stopServer := context.WithCancel(context.Background())
 	defer stopServer()
 	httpServer := newBusinessServer(serverCtx, a.BusinessHandler())
 	localServer := newManagementServer(serverCtx, a.ManagementHandler())
-	done := make(chan error, 2)
+	servers := []*http.Server{httpServer, localServer}
+	var e2bHandler *e2b.Handler
+	var e2bServer *http.Server
+	if e2bListener != nil {
+		e2bHandler = a.E2BHandler(opts.E2B)
+		defer e2bHandler.Close()
+		e2bServer = newE2BServer(serverCtx, e2bHandler, opts.TLSCert != "")
+		servers = append(servers, e2bServer)
+	}
+	done := make(chan error, len(servers))
 	go func() {
 		if opts.TLSCert != "" {
 			done <- httpServer.ServeTLS(business, opts.TLSCert, opts.TLSKey)
@@ -87,13 +122,26 @@ func (a *App) Serve(ctx context.Context, opts ServeOptions) error {
 	go func() {
 		done <- localServer.Serve(local)
 	}()
+	if e2bServer != nil {
+		go func() {
+			if opts.TLSCert != "" {
+				done <- e2bServer.ServeTLS(e2bListener, opts.TLSCert, opts.TLSKey)
+			} else {
+				done <- e2bServer.Serve(e2bListener)
+			}
+		}()
+	}
 	workCtx, stopWork := context.WithCancel(ctx)
 	workDone := make(chan struct{})
 	go func() {
 		defer close(workDone)
 		a.Maintain(workCtx, opts.Maintenance)
 	}()
-	slog.Info("Silo listening", "http", business.Addr().String(), "management", opts.Socket, "state", a.Options.StateDir, "data", a.Options.DataDir)
+	e2bAddr := ""
+	if e2bListener != nil {
+		e2bAddr = e2bListener.Addr().String()
+	}
+	slog.Info("Silo listening", "http", business.Addr().String(), "e2b", e2bAddr, "management", opts.Socket, "state", a.Options.StateDir, "data", a.Options.DataDir)
 	var serveErr error
 	select {
 	case <-ctx.Done():
@@ -101,11 +149,11 @@ func (a *App) Serve(ctx context.Context, opts ServeOptions) error {
 	}
 	a.AdmissionGate.Drain()
 	stopWork()
-	httpErr, localErr := shutdownServers(httpServer, localServer, stopServer, workDone)
+	shutdownErr := shutdownAllServers(servers, stopServer, workDone)
 	if errors.Is(serveErr, http.ErrServerClosed) {
 		serveErr = nil
 	}
-	return errors.Join(serveErr, httpErr, localErr)
+	return errors.Join(serveErr, shutdownErr)
 }
 
 // Maintain runs periodic reconciliation and optional background GC until ctx is canceled.
@@ -181,23 +229,40 @@ func newManagementServer(ctx context.Context, handler http.Handler) *http.Server
 	}
 }
 
-func shutdownServers(httpServer, localServer *http.Server, stopServer context.CancelFunc, workDone <-chan struct{}) (error, error) {
+func newE2BServer(ctx context.Context, handler http.Handler, hasTLS bool) *http.Server {
+	protocols := new(http.Protocols)
+	protocols.SetHTTP1(true)
+	if hasTLS {
+		protocols.SetHTTP2(true)
+	} else {
+		protocols.SetUnencryptedHTTP2(true)
+	}
+	return &http.Server{
+		Handler:           handler,
+		Protocols:         protocols,
+		ReadHeaderTimeout: 5 * time.Second,
+		IdleTimeout:       90 * time.Second,
+		MaxHeaderBytes:    32 << 10,
+		BaseContext: func(net.Listener) context.Context {
+			return ctx
+		},
+	}
+}
+
+func shutdownAllServers(servers []*http.Server, stopServer context.CancelFunc, workDone <-chan struct{}) error {
 	shutdownCtx, stop := context.WithTimeout(context.Background(), 5*time.Second)
 	defer stop()
-	httpErr := httpServer.Shutdown(shutdownCtx)
-	localErr := localServer.Shutdown(shutdownCtx)
-	if httpErr != nil || localErr != nil {
-		stopServer()
-	}
-	if httpErr != nil {
-		_ = httpServer.Close()
-	}
-	if localErr != nil {
-		_ = localServer.Close()
+	var errs []error
+	for _, srv := range servers {
+		if err := srv.Shutdown(shutdownCtx); err != nil {
+			errs = append(errs, err)
+			stopServer()
+			_ = srv.Close()
+		}
 	}
 	select {
 	case <-workDone:
 	case <-shutdownCtx.Done():
 	}
-	return httpErr, localErr
+	return errors.Join(errs...)
 }

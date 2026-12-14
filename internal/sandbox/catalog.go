@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"log/slog"
+	"maps"
 	"time"
 
 	"github.com/woxQAQ/silo/internal/auth"
@@ -293,6 +294,7 @@ func (c *Catalog) projectSandbox(ctx context.Context, q *dbgen.Queries, row dbge
 		TTLSeconds:       settings.TTLSeconds,
 		OnExpire:         settings.OnExpire,
 		AutoRenew:        settings.AutoRenew,
+		Metadata:         maps.Clone(settings.Metadata),
 		Policy:           settings.Policy,
 		ConfigRevision:   row.ConfigRevision,
 		Fenced:           row.Fenced != 0,

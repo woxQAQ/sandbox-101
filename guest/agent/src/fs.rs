@@ -1,7 +1,7 @@
 use crate::{Error, ErrorCode, Result, ResultContext};
 use crate::{
     number,
-    server::{Input, Output, next_input},
+    server::{Input, Output, next_upload_input},
     string,
     wire::CHUNK,
 };
@@ -268,7 +268,7 @@ async fn receive(out: &Output, input: &mut Input, file: &File) -> Result<u64> {
     writer.write_all(&out.request.data).await?;
     let mut eof = out.request.eof;
     while !eof {
-        let frame = next_input(input, out).await?;
+        let frame = next_upload_input(input, out).await?;
         total += frame.data.len() as u64;
         ensure!(total <= TRANSFER_LIMIT, ResourceExhausted => "transfer exceeds 1 GiB");
         writer.write_all(&frame.data).await?;

@@ -122,6 +122,18 @@ func newProcessKey() []byte {
 	return key[:]
 }
 
+// SignCapability signs length-delimited capability fields under a domain-separated
+// purpose tag using the node-private signing key set.
+func (p *Plane) SignCapability(purpose string, parts ...string) string {
+	return p.previewMAC(purpose, parts...)
+}
+
+// VerifyCapability validates signature against the active signing key and, when
+// present, the previous key retained for one offline rotation window.
+func (p *Plane) VerifyCapability(signature, purpose string, parts ...string) bool {
+	return p.verifyPreviewMAC(signature, purpose, parts...)
+}
+
 // previewMAC signs length-delimited preview fields with the active signing key.
 func (p *Plane) previewMAC(context string, parts ...string) string {
 	return computePreviewMAC(p.previewKey, context, parts...)
