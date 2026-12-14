@@ -106,5 +106,5 @@ Silo 信任受自身 `flock` 与 `0700/0600` 权限保护的私有 SQLite 数据
 ## 锁与生命周期
 
 - 单机写事务统一经 `store.WithWriteTx` / `sqlite.Database.WriteTx` 串行化；长耗时外部操作（CH 启停、磁盘拷贝、hash、guest RPC）绝不持有数据库写锁。
-- 业务并发遵循 [internal/sandbox/locks.go](../internal/sandbox/locks.go) 记录的锁层级 `wakeupLocks → Idem → Lifecycle → Config → VM → WriteTx`；在途快照读取由 `internal/store/snapshot` 进程内读钉扎保护。
+- 业务并发遵循 [internal/sandbox/locks.go](../internal/sandbox/locks.go) 记录的锁层级 `Idem → Lifecycle → Config → VM → WriteTx`（dataplane 透明唤醒改由 `dataplane.wakeups` singleflight 去重，不在 `Resume` 期间持锁）；在途快照读取由 `internal/store/snapshot` 进程内读钉扎保护。
 - 优雅退出依次关闭接纳、撤销数据连接与代理、等待活跃请求结束、关闭后端与数据库，最后释放 `writer.lock`；退出不终止存活 VM，重启后由 `Reconciler` 接管。

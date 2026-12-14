@@ -7,12 +7,14 @@ import "github.com/woxQAQ/silo/internal/syncx"
 //
 // Lock acquisition order across control plane and dataplane (never reverse):
 //
-//  1. dataplane.wakeupLocks (auto-resume single-flight per sandbox)
-//  2. Idem                  (idempotency-key scope)
-//  3. Lifecycle             (sandbox lifecycle transitions: claim/pause/resume/release/fork)
-//  4. Config                (sandbox policy/egress configuration and live dataplane admission)
-//  5. VM                    (per-VM host start/stop/reconcile/quarantine)
-//  6. store.WithWriteTx     (SQLite single-writer mutex)
+//  1. Idem                  (idempotency-key scope)
+//  2. Lifecycle             (sandbox lifecycle transitions: claim/pause/resume/release/fork)
+//  3. Config                (sandbox policy/egress configuration and live dataplane admission)
+//  4. VM                    (per-VM host start/stop/reconcile/quarantine)
+//  5. store.WithWriteTx     (SQLite single-writer mutex)
+//
+// Transparent dataplane auto-resume deduplicates concurrent wakeups via a
+// singleflight group (dataplane.wakeups) without holding any mutex across Resume.
 type Locks struct {
 	Lifecycle *syncx.KeyedLocks[string]
 	Config    *syncx.KeyedLocks[string]

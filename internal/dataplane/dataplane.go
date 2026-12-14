@@ -13,6 +13,9 @@ import (
 	"net"
 	"slices"
 	"sync"
+	"time"
+
+	"golang.org/x/sync/singleflight"
 
 	"github.com/woxQAQ/silo/internal/egress"
 	"github.com/woxQAQ/silo/internal/host"
@@ -44,8 +47,9 @@ type Egress interface {
 }
 
 type PlaneOptions struct {
-	Epoch       string
-	PreviewKeys PreviewKeySet
+	Epoch             string
+	PreviewKeys       PreviewKeySet
+	AutoResumeTimeout time.Duration
 }
 
 type PlaneDependencies struct {
@@ -66,7 +70,8 @@ type Plane struct {
 	lifetime              *syncx.Lifetime
 	sandboxLifecycleLocks *syncx.KeyedLocks[string]
 	sandboxConfigLocks    *syncx.KeyedLocks[string]
-	wakeupLocks           syncx.KeyedLocks[string]
+	wakeups               singleflight.Group
+	autoResumeTimeout     time.Duration
 	connections           *Connections
 	bindingErrorsMu       sync.Mutex
 	bindingErrors         map[string]error
@@ -93,12 +98,17 @@ func NewPlane(handle store.Handle, dependencies PlaneDependencies, options Plane
 	if locks == nil {
 		locks = sandbox.NewLocks()
 	}
+	autoResumeTimeout := options.AutoResumeTimeout
+	if autoResumeTimeout <= 0 {
+		autoResumeTimeout = DefaultAutoResumeTimeout
+	}
 	return &Plane{
 		store:                 handle,
 		ctx:                   dependencies.Lifetime.Context(),
 		lifetime:              dependencies.Lifetime,
 		sandboxLifecycleLocks: locks.Lifecycle,
 		sandboxConfigLocks:    locks.Config,
+		autoResumeTimeout:     autoResumeTimeout,
 		connections:           dependencies.Connections,
 		bindingErrors:         make(map[string]error),
 		epoch:                 options.Epoch,

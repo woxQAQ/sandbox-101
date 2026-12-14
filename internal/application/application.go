@@ -93,6 +93,9 @@ type Options struct {
 	MaxTTL time.Duration
 	// PausedTTL sets the initial paused lease and caps each renewal. Nonpositive values default to 24 hours.
 	PausedTTL time.Duration
+	// AutoResumeTimeout bounds the detached Resume executed by transparent
+	// dataplane auto-resume. Nonpositive values default to dataplane.DefaultAutoResumeTimeout.
+	AutoResumeTimeout time.Duration
 	// Interval records the configured maintenance cadence. Open defaults it to one second when nonpositive.
 	Interval time.Duration
 	// MaxWarm caps each configured warm-pool target. Nonpositive values default to 32.
@@ -306,8 +309,9 @@ func initDataplane(app *App, locks *sandbox.Locks) error {
 		Sandbox:      app.Sandbox,
 		Egress:       app.Options.Egress,
 	}, dataplane.PlaneOptions{
-		Epoch:       app.Epoch,
-		PreviewKeys: previewKeys,
+		Epoch:             app.Epoch,
+		PreviewKeys:       previewKeys,
+		AutoResumeTimeout: app.Options.AutoResumeTimeout,
 	})
 	return nil
 }

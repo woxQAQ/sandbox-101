@@ -5,11 +5,15 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/woxQAQ/silo/internal/application"
 	"github.com/woxQAQ/silo/internal/auth"
 	"github.com/woxQAQ/silo/internal/dataplane"
+	"github.com/woxQAQ/silo/internal/errs"
 	"github.com/woxQAQ/silo/internal/host"
 	"github.com/woxQAQ/silo/internal/store"
 	"github.com/woxQAQ/silo/internal/store/sqlite"
@@ -299,5 +303,327 @@ func TestDataplaneAutoResumeAndRestartRebind(t *testing.T) {
 	}
 	if _, err := cp.App.Dataplane.AdmitData(ctx, cp.Tenant, id); err != nil {
 		t.Fatalf("admit after restart failed: %v", err)
+	}
+}
+
+func claimPausedSandbox(t *testing.T, cp *harness.ControlPlane) string {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	delivery, err := cp.App.Sandbox.Claim(ctx, cp.Tenant, "", types.ClaimSandboxRequest{
+		Image:      harness.DefaultImage,
+		Shape:      harness.ShapePtr(harness.DefaultShape),
+		TTLSeconds: 60,
+		Policy: types.Policy{
+			Mode: types.PolicyModeNone,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := delivery.Sandbox.ID
+	paused, err := cp.App.Sandbox.Pause(ctx, cp.Tenant, "", id, time.Time{})
+	if err != nil || paused.State != types.StatePaused {
+		t.Fatalf("pause = %+v, %v", paused, err)
+	}
+	return id
+}
+
+type admitResult struct {
+	sb  types.Sandbox
+	err error
+}
+
+func startAdmit(ctx context.Context, cp *harness.ControlPlane, principal auth.Principal, id string) <-chan admitResult {
+	done := make(chan admitResult, 1)
+	go func() {
+		sb, err := cp.App.Dataplane.AdmitData(ctx, principal, id)
+		done <- admitResult{sb, err}
+	}()
+	return done
+}
+
+func hookFirstResumeBoot(cp *harness.ControlPlane) (bootEntered <-chan struct{}, bootCtxCh <-chan context.Context, release func()) {
+	entered := make(chan struct{})
+	ctxCh := make(chan context.Context, 1)
+	unblock := make(chan struct{})
+	var releaseOnce sync.Once
+	var bootCalls atomic.Int32
+	cp.Backend.BeforeCtx = func(opCtx context.Context, op string, _ host.Resource) error {
+		if op == "boot" && bootCalls.Add(1) == 1 {
+			ctxCh <- opCtx
+			close(entered)
+			select {
+			case <-opCtx.Done():
+				return opCtx.Err()
+			case <-unblock:
+			}
+		}
+		return nil
+	}
+	return entered, ctxCh, func() {
+		releaseOnce.Do(func() {
+			close(unblock)
+		})
+	}
+}
+
+func TestDataplaneAutoResumeWaiterExitsOnCallerCancel(t *testing.T) {
+	t.Parallel()
+	cp := harness.OpenControlPlane(t, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	id := claimPausedSandbox(t, cp)
+	launchesBefore := cp.Backend.Count("launch")
+	removesBefore := cp.Backend.Count("remove")
+
+	bootEntered, _, unblockBoot := hookFirstResumeBoot(cp)
+	defer unblockBoot()
+
+	leaderDone := startAdmit(ctx, cp, cp.Tenant, id)
+	select {
+	case <-bootEntered:
+	case res := <-leaderDone:
+		t.Fatalf("leader did not reach resume boot: %+v, %v", res.sb, res.err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+
+	// Timeout waiter must exit promptly without waiting for the in-flight resume.
+	timeoutCtx, stopTimeout := context.WithTimeout(ctx, 50*time.Millisecond)
+	defer stopTimeout()
+	timeoutDone := startAdmit(timeoutCtx, cp, cp.Tenant, id)
+	select {
+	case res := <-timeoutDone:
+		if !errors.Is(res.err, context.DeadlineExceeded) || !errs.IsTemporary(res.err) {
+			t.Fatalf("timeout waiter = %v, want temporary context.DeadlineExceeded", res.err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timeout waiter remained blocked on in-flight auto-resume after deadline exceeded")
+	}
+
+	// Explicitly canceled waiter must also exit promptly.
+	cancelCtx, cancelWaiter := context.WithCancel(ctx)
+	cancelDone := startAdmit(cancelCtx, cp, cp.Tenant, id)
+	time.AfterFunc(20*time.Millisecond, cancelWaiter)
+	select {
+	case res := <-cancelDone:
+		if !errors.Is(res.err, context.Canceled) || !errs.IsTemporary(res.err) {
+			t.Fatalf("canceled waiter = %v, want temporary context.Canceled", res.err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("canceled waiter remained blocked on in-flight auto-resume after cancellation")
+	}
+
+	// Unauthorized caller must reject immediately without waiting on the active flight.
+	unauthDone := startAdmit(ctx, cp, auth.Principal{
+		TenantID: "other",
+	}, id)
+	select {
+	case res := <-unauthDone:
+		if !errors.Is(res.err, auth.ErrNotVisible) {
+			t.Fatalf("unauthorized caller = %v, want auth.ErrNotVisible", res.err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("unauthorized caller blocked on active auto-resume flight")
+	}
+
+	unblockBoot()
+	res := <-leaderDone
+	if res.err != nil || res.sb.State != types.StateRunning {
+		t.Fatalf("leader admit = %+v, %v", res.sb, res.err)
+	}
+	if got := cp.Backend.Count("launch") - launchesBefore; got != 1 {
+		t.Fatalf("resume launches = %d, want 1", got)
+	}
+	if got := cp.Backend.Count("remove") - removesBefore; got != 0 {
+		t.Fatalf("resume candidate removals = %d, want 0", got)
+	}
+}
+
+func TestDataplaneAutoResumeSurvivesLeaderCancelAndSharesSingleflight(t *testing.T) {
+	t.Parallel()
+	cp := harness.OpenControlPlane(t, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	id := claimPausedSandbox(t, cp)
+	launchesBefore := cp.Backend.Count("launch")
+	removesBefore := cp.Backend.Count("remove")
+
+	bootEntered, bootCtxCh, unblockBoot := hookFirstResumeBoot(cp)
+	defer unblockBoot()
+
+	// Leader intentionally has no deadline so we can verify Resume still receives
+	// an independent bounded timeout context.
+	leaderCtx, cancelLeader := context.WithCancel(context.Background())
+	defer cancelLeader()
+
+	leaderDone := startAdmit(leaderCtx, cp, cp.Tenant, id)
+	select {
+	case <-bootEntered:
+	case res := <-leaderDone:
+		t.Fatalf("leader did not reach resume boot: %+v, %v", res.sb, res.err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+
+	bootCtx := <-bootCtxCh
+	if deadline, ok := bootCtx.Deadline(); !ok || time.Until(deadline) <= 0 {
+		t.Fatalf("auto-resume backend ctx missing bounded deadline: ok=%v deadline=%v", ok, deadline)
+	}
+
+	followerDone := startAdmit(ctx, cp, cp.Tenant, id)
+	time.Sleep(20 * time.Millisecond)
+
+	cancelLeader()
+	select {
+	case res := <-leaderDone:
+		if !errors.Is(res.err, context.Canceled) || !errs.IsTemporary(res.err) {
+			t.Fatalf("leader after cancel = %+v, %v, want temporary context.Canceled", res.sb, res.err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("leader stayed blocked after its own context was canceled")
+	}
+	if err := bootCtx.Err(); err != nil {
+		t.Fatalf("leader cancellation aborted shared Resume ctx: %v", err)
+	}
+
+	unblockBoot()
+	select {
+	case res := <-followerDone:
+		if res.err != nil || res.sb.State != types.StateRunning {
+			t.Fatalf("follower admit = %+v, %v", res.sb, res.err)
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	if got := cp.Backend.Count("launch") - launchesBefore; got != 1 {
+		t.Fatalf("resume launches = %d, want 1 (no cold re-resume after leader cancel)", got)
+	}
+	if got := cp.Backend.Count("remove") - removesBefore; got != 0 {
+		t.Fatalf("resume candidate removals = %d, want 0 (no rollback on leader cancel)", got)
+	}
+}
+
+func TestDataplaneAutoResumeShutdownCancelsAndDrainsDetachedFlight(t *testing.T) {
+	t.Parallel()
+	cp := harness.OpenControlPlane(t, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	id := claimPausedSandbox(t, cp)
+
+	bootEntered, bootCanceled, allowExit := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	var exitOnce sync.Once
+	releaseExit := func() {
+		exitOnce.Do(func() {
+			close(allowExit)
+		})
+	}
+	defer releaseExit()
+
+	var bootCalls atomic.Int32
+	cp.Backend.BeforeCtx = func(opCtx context.Context, op string, _ host.Resource) error {
+		if op == "boot" && bootCalls.Add(1) == 1 {
+			close(bootEntered)
+			<-opCtx.Done()
+			close(bootCanceled)
+			<-allowExit
+			return opCtx.Err()
+		}
+		return nil
+	}
+
+	leaderCtx, cancelLeader := context.WithCancel(context.Background())
+	defer cancelLeader()
+	leaderDone := startAdmit(leaderCtx, cp, cp.Tenant, id)
+	select {
+	case <-bootEntered:
+	case res := <-leaderDone:
+		t.Fatalf("leader did not reach resume boot: %v", res.err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+
+	cancelLeader()
+	select {
+	case res := <-leaderDone:
+		if !errors.Is(res.err, context.Canceled) {
+			t.Fatalf("leader after cancel = %v, want context.Canceled", res.err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("leader did not return promptly on cancel")
+	}
+
+	select {
+	case <-bootCanceled:
+		t.Fatal("leader cancel aborted detached auto-resume before daemon shutdown")
+	default:
+	}
+
+	shortCloseCtx, stopShort := context.WithTimeout(ctx, 50*time.Millisecond)
+	defer stopShort()
+	closeErr := cp.App.Close(shortCloseCtx)
+
+	select {
+	case <-bootCanceled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("daemon shutdown did not cancel detached auto-resume ctx")
+	}
+	if !errors.Is(closeErr, context.DeadlineExceeded) {
+		t.Fatalf("early Close = %v, want context.DeadlineExceeded while detached flight is active", closeErr)
+	}
+	if unexpected, err := sqlite.Open(cp.StateDir, false); !errors.Is(err, store.ErrConflict) {
+		if unexpected != nil {
+			_ = unexpected.Close()
+		}
+		t.Fatalf("shutdown released SQLite writer lock before detached auto-resume drained: %v", err)
+	}
+
+	releaseExit()
+	if err := cp.App.Close(ctx); err != nil {
+		t.Fatalf("final Close after detached auto-resume drain = %v", err)
+	}
+}
+
+func TestDataplaneAutoResumeBoundedTimeout(t *testing.T) {
+	t.Parallel()
+	cp := harness.OpenControlPlane(t, func(opts *application.Options) {
+		opts.AutoResumeTimeout = 500 * time.Millisecond
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	id := claimPausedSandbox(t, cp)
+	removesBefore := cp.Backend.Count("remove")
+
+	var blockBoot atomic.Bool
+	blockBoot.Store(true)
+	cp.Backend.BeforeCtx = func(opCtx context.Context, op string, _ host.Resource) error {
+		if op == "boot" && blockBoot.Load() {
+			<-opCtx.Done()
+			return opCtx.Err()
+		}
+		return nil
+	}
+
+	if _, err := cp.App.Dataplane.AdmitData(ctx, cp.Tenant, id); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("stuck auto-resume = %v, want context.DeadlineExceeded", err)
+	}
+	if got := cp.Backend.Count("remove") - removesBefore; got != 1 {
+		t.Fatalf("timed-out candidate removals = %d, want 1", got)
+	}
+	view, err := cp.App.Catalog.Get(ctx, cp.Tenant, id)
+	if err != nil || view.State != types.StatePaused {
+		t.Fatalf("sandbox after auto-resume timeout = %+v, %v, want paused", view, err)
+	}
+
+	// Singleflight key must clear after timeout so a subsequent retry succeeds.
+	blockBoot.Store(false)
+	resumed, err := cp.App.Dataplane.AdmitData(ctx, cp.Tenant, id)
+	if err != nil || resumed.State != types.StateRunning {
+		t.Fatalf("retry after auto-resume timeout = %+v, %v, want running", resumed, err)
 	}
 }

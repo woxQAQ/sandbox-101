@@ -30,6 +30,7 @@ type Backend struct {
 	InspectError    error
 	OnEffect        func(op string)
 	Before          func(op string, resource host.Resource) error
+	BeforeCtx       func(ctx context.Context, op string, resource host.Resource) error
 	PolicyMu        sync.Mutex
 	InstalledPolicy map[string]*host.NetworkPolicy
 	VerifyPolicyErr error
@@ -55,11 +56,20 @@ func (b *Backend) ValidateHostConfig(context.Context, host.Config) error {
 
 // Effect runs b.OnEffect and b.Before (if configured) and increments the call counter for name.
 func (b *Backend) Effect(name string, resource host.Resource) error {
+	return b.effectCtx(context.Background(), name, resource)
+}
+
+func (b *Backend) effectCtx(ctx context.Context, name string, resource host.Resource) error {
 	if b.OnEffect != nil {
 		b.OnEffect("backend." + name)
 	}
 	if b.Before != nil {
 		if err := b.Before(name, resource); err != nil {
+			return err
+		}
+	}
+	if b.BeforeCtx != nil {
+		if err := b.BeforeCtx(ctx, name, resource); err != nil {
 			return err
 		}
 	}
@@ -77,7 +87,7 @@ func (b *Backend) Count(name string) int {
 }
 
 func (b *Backend) Prepare(ctx context.Context, resource host.Resource) error {
-	if err := b.Effect("prepare", resource); err != nil {
+	if err := b.effectCtx(ctx, "prepare", resource); err != nil {
 		return err
 	}
 	for _, directory := range []string{filepath.Dir(resource.Disk), filepath.Join(resource.Dir, "capture")} {
@@ -96,9 +106,14 @@ func (b *Backend) Prepare(ctx context.Context, resource host.Resource) error {
 	return errors.Join(err, file.Close(), ctx.Err())
 }
 
-func (b *Backend) Inspect(_ context.Context, resource host.Resource) (host.Observation, error) {
+func (b *Backend) Inspect(ctx context.Context, resource host.Resource) (host.Observation, error) {
 	if b.Before != nil {
 		if err := b.Before("inspect", resource); err != nil {
+			return host.Observation{}, err
+		}
+	}
+	if b.BeforeCtx != nil {
+		if err := b.BeforeCtx(ctx, "inspect", resource); err != nil {
 			return host.Observation{}, err
 		}
 	}
@@ -113,8 +128,8 @@ func (b *Backend) Inspect(_ context.Context, resource host.Resource) (host.Obser
 	return b.Observations[resource.VMID], nil
 }
 
-func (b *Backend) Launch(_ context.Context, resource host.Resource, _ bool) error {
-	if err := b.Effect("launch", resource); err != nil {
+func (b *Backend) Launch(ctx context.Context, resource host.Resource, _ bool) error {
+	if err := b.effectCtx(ctx, "launch", resource); err != nil {
 		return err
 	}
 	b.Mu.Lock()
@@ -161,8 +176,8 @@ func (b *Backend) Launch(_ context.Context, resource host.Resource, _ bool) erro
 	return nil
 }
 
-func (b *Backend) Boot(_ context.Context, resource host.Resource, _ bool) error {
-	if err := b.Effect("boot", resource); err != nil {
+func (b *Backend) Boot(ctx context.Context, resource host.Resource, _ bool) error {
+	if err := b.effectCtx(ctx, "boot", resource); err != nil {
 		return err
 	}
 	b.Mu.Lock()
@@ -176,12 +191,12 @@ func (b *Backend) Boot(_ context.Context, resource host.Resource, _ bool) error 
 	return nil
 }
 
-func (b *Backend) Agent(_ context.Context, resource host.Resource, _ bool) error {
-	return b.Effect("agent", resource)
+func (b *Backend) Agent(ctx context.Context, resource host.Resource, _ bool) error {
+	return b.effectCtx(ctx, "agent", resource)
 }
 
-func (b *Backend) Stop(_ context.Context, resource host.Resource) error {
-	if err := b.Effect("stop", resource); err != nil {
+func (b *Backend) Stop(ctx context.Context, resource host.Resource) error {
+	if err := b.effectCtx(ctx, "stop", resource); err != nil {
 		return err
 	}
 	b.Mu.Lock()
@@ -193,8 +208,8 @@ func (b *Backend) Stop(_ context.Context, resource host.Resource) error {
 	return nil
 }
 
-func (b *Backend) SetNetworkEnabled(_ context.Context, resource host.Resource, enabled bool) error {
-	if err := b.Effect("network", resource); err != nil {
+func (b *Backend) SetNetworkEnabled(ctx context.Context, resource host.Resource, enabled bool) error {
+	if err := b.effectCtx(ctx, "network", resource); err != nil {
 		return err
 	}
 	b.Mu.Lock()
@@ -205,8 +220,8 @@ func (b *Backend) SetNetworkEnabled(_ context.Context, resource host.Resource, e
 	return nil
 }
 
-func (b *Backend) Remove(_ context.Context, resource host.Resource) error {
-	if err := b.Effect("remove", resource); err != nil {
+func (b *Backend) Remove(ctx context.Context, resource host.Resource) error {
+	if err := b.effectCtx(ctx, "remove", resource); err != nil {
 		return err
 	}
 	b.Mu.Lock()
@@ -223,8 +238,8 @@ func (b *Backend) Remove(_ context.Context, resource host.Resource) error {
 	return nil
 }
 
-func (b *Backend) Pause(_ context.Context, resource host.Resource) error {
-	if err := b.Effect("pause", resource); err != nil {
+func (b *Backend) Pause(ctx context.Context, resource host.Resource) error {
+	if err := b.effectCtx(ctx, "pause", resource); err != nil {
 		return err
 	}
 	b.Mu.Lock()
@@ -238,8 +253,8 @@ func (b *Backend) Pause(_ context.Context, resource host.Resource) error {
 	return nil
 }
 
-func (b *Backend) Unpause(_ context.Context, resource host.Resource) error {
-	if err := b.Effect("resume", resource); err != nil {
+func (b *Backend) Unpause(ctx context.Context, resource host.Resource) error {
+	if err := b.effectCtx(ctx, "resume", resource); err != nil {
 		return err
 	}
 	b.Mu.Lock()
@@ -253,8 +268,8 @@ func (b *Backend) Unpause(_ context.Context, resource host.Resource) error {
 	return nil
 }
 
-func (b *Backend) Capture(_ context.Context, resource host.Resource, directory string) error {
-	if err := b.Effect("capture", resource); err != nil {
+func (b *Backend) Capture(ctx context.Context, resource host.Resource, directory string) error {
+	if err := b.effectCtx(ctx, "capture", resource); err != nil {
 		return err
 	}
 	observation, err := b.Inspect(context.Background(), resource)
@@ -315,12 +330,12 @@ func (b *Backend) Capture(_ context.Context, resource host.Resource, directory s
 	return errors.Join(file.Truncate(size), file.Close())
 }
 
-func (b *Backend) InstallNetworkPolicy(_ context.Context, r host.Resource, p *host.NetworkPolicy) error {
+func (b *Backend) InstallNetworkPolicy(ctx context.Context, r host.Resource, p *host.NetworkPolicy) error {
 	op := "install_policy"
 	if p == nil {
 		op = "revoke_policy"
 	}
-	if err := b.Effect(op, r); err != nil {
+	if err := b.effectCtx(ctx, op, r); err != nil {
 		return err
 	}
 	b.Mu.Lock()
@@ -396,8 +411,8 @@ func (b *Backend) InspectQuarantine(_ context.Context, resource host.Resource) h
 	return out
 }
 
-func (b *Backend) PurgeQuarantine(_ context.Context, resource host.Resource, force bool) error {
-	if err := b.Effect("purge_quarantine", resource); err != nil {
+func (b *Backend) PurgeQuarantine(ctx context.Context, resource host.Resource, force bool) error {
+	if err := b.effectCtx(ctx, "purge_quarantine", resource); err != nil {
 		return err
 	}
 	b.Mu.Lock()
