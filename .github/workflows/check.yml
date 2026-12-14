@@ -20,8 +20,16 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: core-${{ hashFiles('Cargo.lock', '.github/workflows/check.yml') }}
-      - run: just check-sql
-      - run: just test check test-race integration
+      - name: Check generated SQL
+        run: just check-sql
+      - name: Run unit and component tests
+        run: just test
+      - name: Run static checks
+        run: just check
+      - name: Run Go race tests
+        run: just test-race
+      - name: Run integration tests
+        run: just integration
       - name: Run Btrfs subvolume storage and doctor tests
         run: |
           if ! command -v mkfs.btrfs >/dev/null; then
@@ -144,4 +152,7 @@ jobs:
         with:
           node-version: '24'
       - uses: oven-sh/setup-bun@v2
-      - run: just test-sdks integration-sdks
+      - name: Run native SDK unit tests
+        run: just test-sdks
+      - name: Run native SDK integration tests
+        run: just integration-sdks

@@ -32,12 +32,26 @@ go -C "$root" test -race -c -o "$bin_dir/storage.test" ./internal/host/storage
 go -C "$root" test -race -c -o "$bin_dir/silo.test" ./cmd/silo
 go -C "$root" test -race -c -o "$bin_dir/store.test" ./internal/store/sqlite
 
-echo "==> Running unprivileged Btrfs subvolume storage/doctor tests"
-SANDBOX_REQUIRE_BTRFS_SUBVOL_TEST=1 TMPDIR="$subvol_mnt/user-tmp" "$bin_dir/storage.test" -test.v -test.count=1 -test.timeout=2m
-SANDBOX_REQUIRE_BTRFS_SUBVOL_TEST=1 TMPDIR="$subvol_mnt/user-tmp" "$bin_dir/silo.test" -test.v -test.count=1 -test.timeout=2m
-SANDBOX_REQUIRE_BTRFS_SUBVOL_TEST=1 TMPDIR="$subvol_mnt/user-tmp" "$bin_dir/store.test" -test.v -test.count=1 -test.timeout=2m
+failed=()
+run_suite() {
+  local name=$1
+  shift
+  echo "==> $name"
+  if ! "$@"; then
+    failed+=("$name")
+  fi
+}
 
-echo "==> Running privileged (root / map_files) Btrfs subvolume storage/doctor tests"
-sudo env SANDBOX_REQUIRE_BTRFS_SUBVOL_TEST=1 TMPDIR="$subvol_mnt/root-tmp" "$bin_dir/storage.test" -test.v -test.count=1 -test.timeout=2m
-sudo env SANDBOX_REQUIRE_BTRFS_SUBVOL_TEST=1 TMPDIR="$subvol_mnt/root-tmp" "$bin_dir/silo.test" -test.v -test.count=1 -test.timeout=2m
-sudo env SANDBOX_REQUIRE_BTRFS_SUBVOL_TEST=1 TMPDIR="$subvol_mnt/root-tmp" "$bin_dir/store.test" -test.v -test.count=1 -test.timeout=2m
+run_suite "unprivileged storage.test" env SANDBOX_REQUIRE_BTRFS_SUBVOL_TEST=1 TMPDIR="$subvol_mnt/user-tmp" "$bin_dir/storage.test" -test.v -test.count=1 -test.timeout=2m
+run_suite "unprivileged silo.test" env SANDBOX_REQUIRE_BTRFS_SUBVOL_TEST=1 TMPDIR="$subvol_mnt/user-tmp" "$bin_dir/silo.test" -test.v -test.count=1 -test.timeout=2m
+run_suite "unprivileged store.test" env SANDBOX_REQUIRE_BTRFS_SUBVOL_TEST=1 TMPDIR="$subvol_mnt/user-tmp" "$bin_dir/store.test" -test.v -test.count=1 -test.timeout=2m
+
+run_suite "privileged storage.test" sudo env SANDBOX_REQUIRE_BTRFS_SUBVOL_TEST=1 TMPDIR="$subvol_mnt/root-tmp" "$bin_dir/storage.test" -test.v -test.count=1 -test.timeout=2m
+run_suite "privileged silo.test" sudo env SANDBOX_REQUIRE_BTRFS_SUBVOL_TEST=1 TMPDIR="$subvol_mnt/root-tmp" "$bin_dir/silo.test" -test.v -test.count=1 -test.timeout=2m
+run_suite "privileged store.test" sudo env SANDBOX_REQUIRE_BTRFS_SUBVOL_TEST=1 TMPDIR="$subvol_mnt/root-tmp" "$bin_dir/store.test" -test.v -test.count=1 -test.timeout=2m
+
+if (( ${#failed[@]} > 0 )); then
+  printf 'FAILED (%d):\n' "${#failed[@]}" >&2
+  printf '  - %s\n' "${failed[@]}" >&2
+  exit 1
+fi

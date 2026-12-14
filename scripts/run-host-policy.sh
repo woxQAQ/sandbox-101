@@ -12,8 +12,18 @@ go -C "$project_root" test -c -tags=host_policy -o "$net_binary" ./internal/host
 go -C "$project_root" test -c -tags=host_policy -o "$ch_binary" ./internal/host/ch
 
 run_suite() {
-  "$net_binary" -test.run="$test_pattern" -test.v -test.count=1 -test.timeout=3m
-  "$ch_binary" -test.run="$test_pattern" -test.v -test.count=1 -test.timeout=3m
+  local failed=()
+  if ! "$net_binary" -test.run="$test_pattern" -test.v -test.count=1 -test.timeout=3m; then
+    failed+=("host-policy-net")
+  fi
+  if ! "$ch_binary" -test.run="$test_pattern" -test.v -test.count=1 -test.timeout=3m; then
+    failed+=("host-policy-ch")
+  fi
+  if (( ${#failed[@]} > 0 )); then
+    printf 'FAILED (%d):\n' "${#failed[@]}" >&2
+    printf '  - %s\n' "${failed[@]}" >&2
+    return 1
+  fi
 }
 
 # DIRECT is for an already delegated test process. Missing namespaces or
@@ -45,5 +55,14 @@ systemd-run --user --wait --pipe --collect --service-type=exec --unit="$unit" \
   --setenv="PATH=$PATH" --setenv="HOME=$HOME" \
   --setenv="SANDBOX_HOST_POLICY_ARTIFACTS=$artifacts_dir" \
   --setenv="SANDBOX_HOST_POLICY_USER_UNIT=$unit" \
-  bash -euo pipefail -c '"$1" -test.run="$3" -test.v -test.count=1 -test.timeout=3m && "$2" -test.run="$3" -test.v -test.count=1 -test.timeout=3m' \
+  bash -euo pipefail -c '
+    failed=()
+    if ! "$1" -test.run="$3" -test.v -test.count=1 -test.timeout=3m; then failed+=("host-policy-net"); fi
+    if ! "$2" -test.run="$3" -test.v -test.count=1 -test.timeout=3m; then failed+=("host-policy-ch"); fi
+    if (( ${#failed[@]} > 0 )); then
+      printf "FAILED (%d):\n" "${#failed[@]}" >&2
+      printf "  - %s\n" "${failed[@]}" >&2
+      exit 1
+    fi
+  ' \
   -- "$net_binary" "$ch_binary" "$test_pattern" 2>&1 | tee "$artifacts_dir/test.log"

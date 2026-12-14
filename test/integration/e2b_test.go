@@ -144,18 +144,26 @@ func TestOfficialE2BSDKBlackbox(t *testing.T) {
 		"SILO_WORK_DIR=" + t.TempDir(),
 	}
 
-	runScript(t, "", env, "uv", "run", "--with", "e2b", "--with", "httpx", "python", "testdata/e2b_blackbox.py")
+	t.Run("python", func(t *testing.T) {
+		runScript(t, "", env, "uv", "run", "--with", "e2b", "--with", "httpx", "python", "testdata/e2b_blackbox.py")
+	})
 
-	jsDir := t.TempDir()
-	runScript(t, jsDir, nil, "bun", "add", "e2b")
-	rawJS, err := os.ReadFile("testdata/e2b_blackbox.mjs")
-	if err != nil {
-		t.Fatal(err)
-	}
-	jsScript := filepath.Join(jsDir, "e2b_blackbox.mjs")
-	if err := os.WriteFile(jsScript, rawJS, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	runScript(t, jsDir, env, "bun", "run", jsScript)
-	runScript(t, jsDir, env, "node", jsScript)
+	t.Run("js", func(t *testing.T) {
+		jsDir := t.TempDir()
+		runScript(t, jsDir, nil, "bun", "add", "e2b")
+		rawJS, err := os.ReadFile("testdata/e2b_blackbox.mjs")
+		if err != nil {
+			t.Fatal(err)
+		}
+		jsScript := filepath.Join(jsDir, "e2b_blackbox.mjs")
+		if err := os.WriteFile(jsScript, rawJS, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Run("bun", func(t *testing.T) {
+			runScript(t, jsDir, env, "bun", "run", jsScript)
+		})
+		t.Run("node", func(t *testing.T) {
+			runScript(t, jsDir, env, "node", jsScript)
+		})
+	})
 }

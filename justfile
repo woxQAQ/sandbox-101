@@ -19,14 +19,40 @@ clean:
 
 # Run Go and Rust unit/component tests.
 test:
-    go test ./... -count=1 -timeout=2m
-    cargo test --locked --workspace --all-targets
+    #!/usr/bin/env bash
+    set -euo pipefail
+    failed=()
+    run() {
+      local name=$1; shift
+      echo "==> $name"
+      if ! "$@"; then failed+=("$name"); fi
+    }
+    run "go test" go test ./... -count=1 -timeout=2m
+    run "cargo test" cargo test --locked --workspace --all-targets --no-fail-fast
+    if (( ${#failed[@]} > 0 )); then
+      printf 'FAILED (%d):\n' "${#failed[@]}" >&2
+      printf '  - %s\n' "${failed[@]}" >&2
+      exit 1
+    fi
 
 # Run Python and JS (Node.js & Bun) native SDK test suites.
 test-sdks:
-    cd sdk/python && uv run --locked pytest -v
-    cd sdk/js && node --test test/wire.test.ts test/client.test.ts
-    cd sdk/js && bun test test/
+    #!/usr/bin/env bash
+    set -euo pipefail
+    failed=()
+    run_in() {
+      local name=$1 dir=$2; shift 2
+      echo "==> $name"
+      if ! (cd "$dir" && "$@"); then failed+=("$name"); fi
+    }
+    run_in "python sdk (pytest)" sdk/python uv run --locked pytest -v
+    run_in "js sdk (node)" sdk/js node --test test/wire.test.ts test/client.test.ts
+    run_in "js sdk (bun)" sdk/js bun test test/
+    if (( ${#failed[@]} > 0 )); then
+      printf 'FAILED (%d):\n' "${#failed[@]}" >&2
+      printf '  - %s\n' "${failed[@]}" >&2
+      exit 1
+    fi
 
 # Build the Rust unix fixture and run Python, Node.js, and Bun native SDK integration tests.
 integration-sdks:
@@ -49,9 +75,22 @@ test-btrfs:
 
 # Run Go vet, Rust fmt check, and Clippy.
 check:
-    go vet ./...
-    cargo fmt --all -- --check
-    cargo clippy --locked --workspace --all-targets -- -D warnings
+    #!/usr/bin/env bash
+    set -euo pipefail
+    failed=()
+    run() {
+      local name=$1; shift
+      echo "==> $name"
+      if ! "$@"; then failed+=("$name"); fi
+    }
+    run "go vet" go vet ./...
+    run "cargo fmt --check" cargo fmt --all -- --check
+    run "cargo clippy" cargo clippy --locked --workspace --all-targets -- -D warnings
+    if (( ${#failed[@]} > 0 )); then
+      printf 'FAILED (%d):\n' "${#failed[@]}" >&2
+      printf '  - %s\n' "${failed[@]}" >&2
+      exit 1
+    fi
 
 # Run golangci-lint across the root module.
 lint:
