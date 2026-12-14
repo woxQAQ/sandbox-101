@@ -1,6 +1,6 @@
 # Silo Sandbox API 与生命周期
 
-公开 DTO 在 `types/`，Go SDK 在 `sdk/`，HTTP 适配在 `internal/api/`。
+公开 DTO 在 `types/`，Go SDK 在 `sdk/`，原生 Python SDK 在 `sdk/python/`，原生 JS/TS（Node.js & Bun）SDK 在 `sdk/js/`，HTTP 适配在 `internal/api/`，可选宿主机 E2B 协议适配层在 `internal/e2b/`（设计契约见 [RFC 0003](rfc/0003-e2b-compat-and-polyglot-sdks.md)）。
 
 ## 鉴权、可选幂等与错误
 

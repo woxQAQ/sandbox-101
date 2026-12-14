@@ -22,6 +22,12 @@ test:
     go test ./... -count=1 -timeout=2m
     cargo test --locked --workspace --all-targets
 
+# Run Python and JS (Node.js & Bun) native SDK test suites.
+test-sdks:
+    cd sdk/python && uv run pytest -v
+    cd sdk/js && node --test test/wire.test.ts test/client.test.ts
+    cd sdk/js && bun test test/
+
 # Run Go tests with the race detector enabled.
 test-race:
     go test -race ./... -count=1 -timeout=10m

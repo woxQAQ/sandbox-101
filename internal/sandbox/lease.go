@@ -41,8 +41,30 @@ func (s *Service) Renew(
 		Action:  idemActionRenew,
 		Request: req,
 	}, func(guard *idemGuard) (types.Sandbox, error) {
-		return s.renewLocked(ctx, principal, sandboxID, req.TTLSeconds, guard)
+		return s.renewLocked(ctx, principal, sandboxID, req.TTLSeconds, false, guard)
 	})
+}
+
+// SetLeaseTimeout resets a running or paused sandbox lease deadline to now + ttlSeconds
+// (allowing shortening as well as extension within host bounds) for adapters such as E2B.
+func (s *Service) SetLeaseTimeout(
+	ctx context.Context,
+	principal auth.Principal,
+	sandboxID string,
+	ttlSeconds int64,
+) (types.Sandbox, error) {
+	if sandboxID == "" {
+		return types.Sandbox{}, errs.InvalidInput("sandbox.set_timeout", "sandbox_id is required")
+	}
+	if ttlSeconds < 1 {
+		return types.Sandbox{}, errs.InvalidInput("sandbox.set_timeout", "timeout must be positive")
+	}
+	end, err := s.beginMutation()
+	if err != nil {
+		return types.Sandbox{}, err
+	}
+	defer end()
+	return s.renewLocked(ctx, principal, sandboxID, ttlSeconds, true, &idemGuard{})
 }
 
 func (s *Service) renewLocked(
@@ -50,6 +72,7 @@ func (s *Service) renewLocked(
 	principal auth.Principal,
 	sandboxID string,
 	ttlSeconds int64,
+	allowShorten bool,
 	guard *idemGuard,
 ) (types.Sandbox, error) {
 	unlockCfg := s.configLocks.Lock(sandboxID)
@@ -62,7 +85,7 @@ func (s *Service) renewLocked(
 	if row.Fenced != 0 {
 		return types.Sandbox{}, errs.Fail(ErrConflict, "sandbox.renew.fenced", slog.String("sandbox", row.ID))
 	}
-	nextSettings, err := s.computeRenewedSettings(row, settings, ttlSeconds, time.Now().UTC())
+	nextSettings, err := s.computeRenewedSettings(row, settings, ttlSeconds, allowShorten, time.Now().UTC())
 	if err != nil {
 		return types.Sandbox{}, err
 	}
@@ -84,7 +107,13 @@ func (s *Service) renewLocked(
 	return s.catalog.Get(ctx, principal, row.ID)
 }
 
-func (s *Service) computeRenewedSettings(row dbgen.Sandbox, settings Settings, ttlSeconds int64, now time.Time) (Settings, error) {
+func (s *Service) computeRenewedSettings(
+	row dbgen.Sandbox,
+	settings Settings,
+	ttlSeconds int64,
+	allowShorten bool,
+	now time.Time,
+) (Settings, error) {
 	switch row.State {
 	case types.StateRunning:
 		if !now.Before(settings.Deadline) {
@@ -98,7 +127,7 @@ func (s *Service) computeRenewedSettings(row dbgen.Sandbox, settings Settings, t
 			return Settings{}, errs.InvalidInput("sandbox.renew", "lease duration exceeds host bound")
 		}
 		settings.TTLSeconds = ttl
-		if next := now.Add(time.Duration(ttl) * time.Second); next.After(settings.Deadline) {
+		if next := now.Add(time.Duration(ttl) * time.Second); allowShorten || next.After(settings.Deadline) {
 			settings.Deadline = next
 		}
 		return settings, nil
@@ -113,7 +142,7 @@ func (s *Service) computeRenewedSettings(row dbgen.Sandbox, settings Settings, t
 		if ttl < 1 || ttl > int64(s.pausedTTL.Seconds()) {
 			return Settings{}, errs.InvalidInput("sandbox.renew", "paused lease duration exceeds host bound")
 		}
-		if next := now.Add(time.Duration(ttl) * time.Second); next.After(settings.PausedUntil) {
+		if next := now.Add(time.Duration(ttl) * time.Second); allowShorten || next.After(settings.PausedUntil) {
 			settings.PausedUntil = next
 		}
 		return settings, nil

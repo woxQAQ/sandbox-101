@@ -12,6 +12,7 @@ import (
 
 	"github.com/woxQAQ/silo/internal/cli"
 	loader "github.com/woxQAQ/silo/internal/config"
+	"github.com/woxQAQ/silo/internal/e2b"
 	"github.com/woxQAQ/silo/internal/sandbox"
 	"github.com/woxQAQ/silo/types"
 )
@@ -69,6 +70,15 @@ type ServeConfig struct {
 	GCInterval          time.Duration        `mapstructure:"gc-interval"`
 	GCBatch             int                  `mapstructure:"gc-batch"`
 	WarmTargets         []sandbox.WarmTarget `mapstructure:"warm-targets"`
+
+	E2BListen              string                `mapstructure:"e2b-listen"`
+	E2BDomain              string                `mapstructure:"e2b-domain"`
+	E2BAllowImageRefs      bool                  `mapstructure:"e2b-allow-image-refs"`
+	E2BAllowPublicPorts    bool                  `mapstructure:"e2b-allow-public-ports"`
+	E2BDefaultShape        types.Shape           `mapstructure:"e2b-default-shape"`
+	E2BDefaultPolicy       string                `mapstructure:"e2b-default-policy"`
+	E2BDefaultAllowedHosts []string              `mapstructure:"e2b-default-allowed-hosts"`
+	E2BTemplates           []e2b.TemplateMapping `mapstructure:"e2b-templates"`
 }
 
 // DoctorConfig defines settings for `silo doctor`.
@@ -128,6 +138,14 @@ func registerServeFlags(fs *pflag.FlagSet) {
 	fs.Int64("audit-max-bytes", 0, "egress audit segment rotation bound in bytes (0 selects 16 MiB)")
 	fs.Int("audit-max-archives", 0, "maximum rotated egress audit archives retained on disk (0 selects 16)")
 	fs.Duration("audit-max-age", 0, "optional maximum age for rotated egress audit archives (0 disables age-based pruning)")
+	fs.String("e2b-listen", "", "optional E2B protocol adapter HTTP address (disabled when empty)")
+	fs.String("e2b-domain", "", "optional base domain for E2B subdomain routing (<port>-<sandboxID>.<domain>)")
+	fs.Bool("e2b-allow-image-refs", false, "allow E2B templateID to resolve directly as an OCI image reference with e2b-default-shape")
+	fs.Bool("e2b-allow-public-ports", false, "allow unauthenticated access to non-envd E2B sandbox user ports via get_host(port)")
+	fs.String("e2b-default-shape", "2x1024x2048", "default E2B sandbox shape as VCPUSxMEMORY_MIBxDISK_MIB")
+	fs.String("e2b-default-policy", "none", "default E2B outbound network policy mode (none, proxy, or direct)")
+	fs.StringSlice("e2b-default-allowed-hosts", nil, "default E2B proxy allowed hostnames when e2b-default-policy=proxy")
+	fs.StringSlice("e2b-templates", nil, "E2B template alias mappings as ALIAS=VCPUSxMEMORY_MIBxDISK_MIB/<IMAGE> or ALIAS=<TEMPLATE_ID>")
 }
 
 func daemonConfigSchema() *pflag.FlagSet {
@@ -145,14 +163,17 @@ func loadDaemonConfig(cmd *cli.Command, out any, hooks ...mapstructure.DecodeHoo
 }
 
 func normalizeServeFlag(_ *pflag.FlagSet, name string) pflag.NormalizedName {
-	if name == "warm-target" {
+	switch name {
+	case "warm-target":
 		name = "warm-targets"
+	case "e2b-template":
+		name = "e2b-templates"
 	}
 	return pflag.NormalizedName(name)
 }
 
 func handleServeFlag(fs *pflag.FlagSet, flag *pflag.Flag, value string) error {
-	if flag.Name == "warm-targets" && value == "" {
+	if (flag.Name == "warm-targets" || flag.Name == "e2b-templates") && value == "" {
 		if slice, ok := flag.Value.(pflag.SliceValue); ok {
 			if err := slice.Replace(nil); err != nil {
 				return err
@@ -203,7 +224,25 @@ func validateServe(cfg ServeConfig) error {
 	if (cfg.TLSCert == "") != (cfg.TLSKey == "") {
 		return fmt.Errorf("TLS certificate and key must be provided together")
 	}
+	if err := buildE2BConfig(cfg).Validate(); err != nil {
+		return err
+	}
 	return nil
+}
+
+func buildE2BConfig(cfg ServeConfig) e2b.Config {
+	return e2b.Config{
+		Listen:           cfg.E2BListen,
+		Domain:           cfg.E2BDomain,
+		AllowImageRefs:   cfg.E2BAllowImageRefs,
+		AllowPublicPorts: cfg.E2BAllowPublicPorts,
+		DefaultShape:     cfg.E2BDefaultShape,
+		DefaultPolicy: types.Policy{
+			Mode:         cfg.E2BDefaultPolicy,
+			AllowedHosts: cfg.E2BDefaultAllowedHosts,
+		},
+		Templates: cfg.E2BTemplates,
+	}
 }
 
 func validResourceBounds(cfg ServeConfig) bool {
@@ -234,8 +273,41 @@ func decodeWarmTargets(_, to reflect.Type, data any) (any, error) {
 		return parseWarmShape(value)
 	case reflect.TypeFor[sandbox.WarmTarget]():
 		return parseWarmTargetSpec(value)
+	case reflect.TypeFor[[]e2b.TemplateMapping]():
+		if value == "" {
+			return []string{}, nil
+		}
+		return strings.Split(value, ","), nil
+	case reflect.TypeFor[e2b.TemplateMapping]():
+		return parseE2BTemplateSpec(value)
 	}
 	return data, nil
+}
+
+func parseE2BTemplateSpec(value string) (e2b.TemplateMapping, error) {
+	alias, target, ok := strings.Cut(value, "=")
+	if !ok || alias == "" || target == "" {
+		return e2b.TemplateMapping{}, fmt.Errorf("e2b template %q must be ALIAS=VCPUSxMEMORY_MIBxDISK_MIB/<IMAGE> or ALIAS=<tpl-...>", value)
+	}
+	if strings.HasPrefix(target, "tpl-") {
+		return e2b.TemplateMapping{
+			Alias:      alias,
+			TemplateID: target,
+		}, nil
+	}
+	shapeText, imageRef, ok := strings.Cut(target, "/")
+	if !ok || shapeText == "" || imageRef == "" {
+		return e2b.TemplateMapping{}, fmt.Errorf("e2b template %q must be ALIAS=VCPUSxMEMORY_MIBxDISK_MIB/<IMAGE> or ALIAS=<tpl-...>", value)
+	}
+	shape, err := parseWarmShape(shapeText)
+	if err != nil {
+		return e2b.TemplateMapping{}, fmt.Errorf("e2b template %q: %w", value, err)
+	}
+	return e2b.TemplateMapping{
+		Alias: alias,
+		Image: imageRef,
+		Shape: shape,
+	}, nil
 }
 
 func parseWarmTargetSpec(value string) (sandbox.WarmTarget, error) {

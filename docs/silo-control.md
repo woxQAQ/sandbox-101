@@ -16,7 +16,7 @@ silo serve --state-dir /private/silo-state --socket /private/silo-run/management
 
 ## 业务 HTTP 与本地管理 UDS
 
-- **业务 HTTP**：同步 REST 路由见 [Sandbox API](sandbox-api.md)。
+- **业务 HTTP**：同步 REST 路由见 [Sandbox API](sandbox-api.md)。可选通过 `--e2b-listen` / `e2b-templates` 开启宿主机 E2B 协议兼容端口（未配置时默认关闭），详见 [RFC 0003](rfc/0003-e2b-compat-and-polyglot-sdks.md)。
 - **本地管理 UDS**（Linux `SO_PEERCRED` 仅允许同 daemon UID 或 root）：
   - `GET /v1/status`：查询节点状态（含 `draining` 与 `quarantined_sandboxes`/`quarantined_vms` 计数）；
   - `POST /v1/manage`：支持 `import`（同步导入 OCI 镜像返回 `ImageInfo`）、`gc`（同步执行或 `--dry-run` 返回 `GCReport`）与 `quarantine`（`list` / `inspect` / `purge` 管理隔离对象，即使节点处于 `draining` 也可执行；`purge` 默认核验所有归属 cgroup scope 无活进程后安全清理，显式 `--force` 时先终止残留进程再回收目录、网络、cgroup 与 DB 行并释放宿主容量）。

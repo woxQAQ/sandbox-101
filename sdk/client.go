@@ -389,6 +389,23 @@ func (c *Client) CreateCredentials(ctx context.Context, credentials types.Creden
 	})
 }
 
+// PreviewLink is the signed preview path returned by POST /v1/sandboxes/:id/preview.
+type PreviewLink struct {
+	URL string `json:"url"`
+}
+
+// Preview issues a lease-bounded signed preview URL path for a guest loopback port.
+func (c *Client) Preview(ctx context.Context, sandboxID string, port int, ttlSeconds int64) (PreviewLink, error) {
+	query := fmt.Sprintf("?port=%d", port)
+	if ttlSeconds > 0 {
+		query += fmt.Sprintf("&ttl_seconds=%d", ttlSeconds)
+	}
+	return call[PreviewLink](ctx, c, controlRequest{
+		Method: "POST",
+		Path:   "/v1/sandboxes/" + url.PathEscape(sandboxID) + "/preview" + query,
+	})
+}
+
 // Connection speaks the length-delimited Silo guest RPC protocol over an
 // upgraded sandbox stream. Use Forward or RawConn to switch to a raw byte
 // stream after negotiating port forwarding.

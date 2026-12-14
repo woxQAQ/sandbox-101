@@ -111,6 +111,26 @@ func (p *Plane) AdmitPreview(ctx context.Context, body, signature string) (Previ
 	}, nil
 }
 
+// ForwardPort admits a sandbox for an already-authorized principal and returns
+// a pooled port-forward target bound to the admitted instance and revision.
+func (p *Plane) ForwardPort(ctx context.Context, principal auth.Principal, sandboxID string, port int) (PreviewTarget, error) {
+	if port < 1 || port > 65535 {
+		return PreviewTarget{}, errs.InvalidInput("dataplane.forward_port", "port must be between 1 and 65535")
+	}
+	var stream streamAdmission
+	view, err := p.admit(ctx, principal, sandboxID, &stream)
+	if err != nil {
+		return PreviewTarget{}, err
+	}
+	return PreviewTarget{
+		PoolHost: previewPoolKey(view, stream.identity),
+		Port:     port,
+		Forward: func(ctx context.Context) (net.Conn, error) {
+			return p.open(ctx, stream, port)
+		},
+	}, nil
+}
+
 func decodePreviewCapability(body string, now time.Time) (previewCapability, bool) {
 	payload, err := base64.RawURLEncoding.DecodeString(body)
 	if err != nil {

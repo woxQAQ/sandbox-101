@@ -16,6 +16,7 @@ type Guest struct {
 	Execs       []string
 	OnEffect    func(op string)
 	Before      func(op string, resource host.Resource) error
+	OnConnect   func(ctx context.Context, resource host.Resource) (net.Conn, error)
 	OnForward   func(ctx context.Context, resource host.Resource, port int) (net.Conn, error)
 	Peers       []net.Conn
 }
@@ -58,9 +59,12 @@ func (g *Guest) Exec(_ context.Context, resource host.Resource, command string) 
 	return nil
 }
 
-func (g *Guest) Connect(_ context.Context, resource host.Resource) (net.Conn, error) {
+func (g *Guest) Connect(ctx context.Context, resource host.Resource) (net.Conn, error) {
 	if err := g.effect("connect", resource); err != nil {
 		return nil, err
+	}
+	if g.OnConnect != nil {
+		return g.OnConnect(ctx, resource)
 	}
 	one, two := net.Pipe()
 	g.Mu.Lock()

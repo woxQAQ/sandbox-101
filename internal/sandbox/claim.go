@@ -47,6 +47,7 @@ func (s *Service) Claim(
 	}, func(guard *idemGuard) (types.SandboxDelivery, error) {
 		settings, err := s.prepareSettings(principal, settingsInput{
 			Env:                req.Env,
+			Metadata:           req.Metadata,
 			Policy:             req.Policy,
 			CredentialsVersion: req.CredentialsVersion,
 			TTLSeconds:         req.TTLSeconds,
@@ -91,6 +92,7 @@ func (s *Service) ClaimCheckpoint(ctx context.Context, principal auth.Principal,
 	}, func(guard *idemGuard) (types.SandboxDelivery, error) {
 		settings, err := s.prepareSettings(principal, settingsInput{
 			Env:                req.Env,
+			Metadata:           req.Metadata,
 			Policy:             req.Policy,
 			CredentialsVersion: req.CredentialsVersion,
 			TTLSeconds:         req.TTLSeconds,

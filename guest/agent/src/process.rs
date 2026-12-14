@@ -1,6 +1,6 @@
 use crate::{
     Agent, env_map, number,
-    server::{Input, Output, next_input},
+    server::{Input, Output, next_process_input},
     string,
     wire::CHUNK,
 };
@@ -337,7 +337,7 @@ pub async fn execute(agent: &Arc<Agent>, out: &Output, mut input: Input) -> Resu
                     return Ok(());
                 }
                 loop {
-                    let f = next_input(&mut input, &input_out).await?;
+                    let f = next_process_input(&mut input, &input_out).await?;
                     writer.write_all(&f.data).await?;
                     if f.eof {
                         writer.write_all(&[4]).await?;
@@ -377,7 +377,7 @@ pub async fn execute(agent: &Arc<Agent>, out: &Output, mut input: Input) -> Resu
                         return Ok(());
                     }
                     loop {
-                        let f = next_input(&mut input, &input_out).await?;
+                        let f = next_process_input(&mut input, &input_out).await?;
                         stdin.write_all(&f.data).await?;
                         if f.eof {
                             stdin.shutdown().await?;

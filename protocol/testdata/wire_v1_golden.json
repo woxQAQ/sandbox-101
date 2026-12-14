@@ -1,0 +1,114 @@
+{
+  "canonical_encode": [
+    {
+      "name": "ping_with_binary",
+      "frame": {
+        "id": "a",
+        "method": "ping",
+        "eof": true,
+        "data_hex": "0001"
+      },
+      "wire_hex": "0000002b000000257b226964223a2261222c226d6574686f64223a2270696e67222c22656f66223a747275657d0001"
+    },
+    {
+      "name": "continuation_chunk",
+      "frame": {
+        "id": "42",
+        "data_hex": "deadbeef"
+      },
+      "wire_hex": "000000130000000b7b226964223a223432227ddeadbeef"
+    },
+    {
+      "name": "single_param_exec",
+      "frame": {
+        "id": "req-1",
+        "method": "exec",
+        "params": {
+          "command": "echo hi"
+        },
+        "eof": true
+      },
+      "wire_hex": "0000004c000000487b226964223a227265712d31222c226d6574686f64223a2265786563222c22706172616d73223a7b22636f6d6d616e64223a226563686f206869227d2c22656f66223a747275657d"
+    },
+    {
+      "name": "error_frame",
+      "frame": {
+        "id": "req-2",
+        "error": "boom",
+        "eof": true
+      },
+      "wire_hex": "0000002c000000287b226964223a227265712d32222c22656f66223a747275652c226572726f72223a22626f6f6d227d"
+    },
+    {
+      "name": "utf8_param",
+      "frame": {
+        "id": "u-1",
+        "method": "fs_stat",
+        "params": {
+          "path": "/tmp/你好.txt"
+        },
+        "eof": true
+      },
+      "wire_hex": "000000520000004e7b226964223a22752d31222c226d6574686f64223a2266735f73746174222c22706172616d73223a7b2270617468223a222f746d702fe4bda0e5a5bd2e747874227d2c22656f66223a747275657d"
+    }
+  ],
+  "decode_equivalence": [
+    {
+      "name": "multi_key_and_html_chars",
+      "frame": {
+        "id": "r-9",
+        "method": "exec",
+        "params": {
+          "command": "echo <a>&b",
+          "cwd": "/workspace",
+          "count": 42
+        },
+        "eof": true,
+        "data_hex": "ff007f"
+      },
+      "wire_hex": "0000006e000000677b226964223a22722d39222c226d6574686f64223a2265786563222c22706172616d73223a7b22636f6d6d616e64223a226563686f203c613e2662222c22637764223a222f776f726b7370616365222c22636f756e74223a34327d2c22656f66223a747275657dff007f"
+    },
+    {
+      "name": "escaped_html_from_go",
+      "frame": {
+        "id": "r-10",
+        "method": "exec",
+        "params": {
+          "command": "echo <a>&b"
+        },
+        "eof": true
+      },
+      "wire_hex": "0000005d000000597b226964223a22722d3130222c226d6574686f64223a2265786563222c22706172616d73223a7b22636f6d6d616e64223a226563686f205c7530303363615c75303033655c753030323662227d2c22656f66223a747275657d"
+    }
+  ],
+  "invalid_wire": [
+    {
+      "name": "truncated_prefix",
+      "wire_hex": "0000"
+    },
+    {
+      "name": "total_too_small",
+      "wire_hex": "0000000300000002"
+    },
+    {
+      "name": "total_exceeds_max",
+      "wire_hex": "00800001"
+    },
+    {
+      "name": "header_exceeds_total",
+      "wire_hex": "000000060000000a7b7d"
+    },
+    {
+      "name": "header_too_small",
+      "wire_hex": "00000006000000017b7d"
+    },
+    {
+      "name": "truncated_payload",
+      "wire_hex": "00000010000000027b7d"
+    },
+    {
+      "name": "invalid_json_header",
+      "wire_hex": "00000007000000037b217d"
+    }
+  ]
+}

@@ -49,7 +49,7 @@ The repository contains one root Go module (`github.com/woxQAQ/silo`), an isolat
 | `internal/host/` | Explicit host effects: Cloud Hypervisor & cgroup v2 (`ch`), netlink/nftables (`net`), OCI/EROFS (`erofs`), vsock (`guest`), storage (`storage`) |
 | `guest/` | Rust guest workspace: `sandbox-agent`, `sandbox-init`, and `systemd` unit |
 | `image/` | Guest boot carrier (`boot/`), systemd OCI image (`Dockerfile`), and kernel baseline (`kernel.config`) |
-| `protocol/`, `sdk/`, `types/` | Guest wire codec, Go HTTP/UDS/RPC clients, and shared wire DTOs/errors |
+| `protocol/`, `sdk/`, `types/` | Guest wire codec (with shared golden test vectors), Go / Python (`sdk/python/`) / JS (`sdk/js/`, Node & Bun) clients, and shared wire DTOs/errors |
 | `test/` | In-process component specs, cross-process integration tests, and KVM E2E suites |
 | `tools/` | Isolated `tools/go.mod` pinning `funclen`, `loong`, `structfmt`, and `sqlc` |
 | `deploy/host/`, `nix/` | Linux host deployment units/templates and optional Nix flake/devShell/NixOS module |

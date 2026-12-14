@@ -287,11 +287,28 @@ async fn dispatch(agent: Arc<Agent>, portal: Portal, out: &Output, input: Input)
     }
 }
 
-pub async fn next_input(input: &mut Input, out: &Output) -> Result<Frame> {
+pub async fn next_upload_input(input: &mut Input, out: &Output) -> Result<Frame> {
+    next_upload_input_with_timeout(input, out, Duration::from_secs(60)).await
+}
+
+async fn next_upload_input_with_timeout(
+    input: &mut Input,
+    out: &Output,
+    timeout: Duration,
+) -> Result<Frame> {
     tokio::select! {
         _ = out.cancel.cancelled() => bail!(Internal => "connection closed"),
-        result = tokio::time::timeout(Duration::from_secs(60), input.recv()) => {
+        result = tokio::time::timeout(timeout, input.recv()) => {
             result?.ok_or_else(|| Error::new(ErrorCode::Internal, "input closed without eof"))
+        }
+    }
+}
+
+pub async fn next_process_input(input: &mut Input, out: &Output) -> Result<Frame> {
+    tokio::select! {
+        _ = out.cancel.cancelled() => bail!(Internal => "connection closed"),
+        frame = input.recv() => {
+            frame.ok_or_else(|| Error::new(ErrorCode::Internal, "input closed without eof"))
         }
     }
 }
@@ -313,4 +330,56 @@ pub(crate) fn request_context(frame: &Frame) -> String {
         })
         .collect();
     format!("guest {} {}", frame.method, targets.join(" "))
+}
+
+#[cfg(test)]
+mod input_timeout_tests {
+    use super::*;
+
+    fn test_output() -> (Output, mpsc::Receiver<Frame>) {
+        let (tx, rx) = mpsc::channel(4);
+        let out = Output {
+            request: Frame {
+                id: "1".into(),
+                method: "test".into(),
+                ..Default::default()
+            },
+            tx,
+            cancel: CancellationToken::new(),
+        };
+        (out, rx)
+    }
+
+    #[tokio::test]
+    async fn upload_input_times_out_when_idle() {
+        let (_tx, mut rx) = mpsc::channel(1);
+        let (out, _out_rx) = test_output();
+        let err = next_upload_input_with_timeout(&mut rx, &out, Duration::from_millis(20))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::Internal);
+    }
+
+    #[tokio::test]
+    async fn process_input_survives_idle_and_cancels_on_disconnect() {
+        let (tx, mut rx) = mpsc::channel(1);
+        let (out, _out_rx) = test_output();
+        let fut = tokio::spawn(async move { next_process_input(&mut rx, &out).await });
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        assert!(
+            !fut.is_finished(),
+            "process input must not time out while idle"
+        );
+        tx.send(Frame {
+            id: "1".into(),
+            data: b"hi".to_vec(),
+            eof: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        let frame = fut.await.unwrap().unwrap();
+        assert_eq!(frame.data, b"hi");
+        assert!(frame.eof);
+    }
 }

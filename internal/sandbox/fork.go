@@ -212,6 +212,7 @@ func (s *Service) resolveForkSettings(
 ) (Settings, error) {
 	input := settingsInput{
 		Env:                req.Env,
+		Metadata:           req.Metadata,
 		Policy:             req.Policy,
 		CredentialsVersion: req.CredentialsVersion,
 		TTLSeconds:         req.TTLSeconds,
