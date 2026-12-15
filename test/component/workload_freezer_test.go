@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -793,13 +794,13 @@ func TestFreezerFailedStateRecoveryAndExpiredLeaseGuards(t *testing.T) {
 		cp.Guest.Before = nil
 	})
 
-	t.Run("expired_pause_retries_when_vmm_unpaused_and_checkpoint_fork_reject_expired", func(t *testing.T) {
+	t.Run("expired_pause_retries_with_persisted_op_id_without_thaw_and_checkpoint_fork_reject_expired", func(t *testing.T) {
 		t.Parallel()
 		cp := harness.OpenControlPlane(t, nil)
 
 		// 1) Expired running sandbox rejects Checkpoint and Fork with ErrConflict.
 		sbExpired := claimSandboxWithPolicy(t, cp, policyClaimSpec{
-			mode:     types.PolicyModeNone,
+			mode:     types.PolicyModeDirect,
 			ttl:      1,
 			onExpire: types.OnExpirePause,
 		})
@@ -814,45 +815,283 @@ func TestFreezerFailedStateRecoveryAndExpiredLeaseGuards(t *testing.T) {
 			t.Fatalf("Fork on expired running sandbox = %v, want sandbox.ErrConflict", err)
 		}
 
-		// 2) Inject an expired ExpireLeases pause failure where VMM unpaused cleanly
-		// while guest Thaw failed (leaving VMM unpaused and guest Frozen).
+		// 2) Inject an expired ExpireLeases pause failure at capture: recovery must
+		// disable network + Unpause without calling Thaw, keeping PauseOpID frozen.
 		cp.Backend.Before = func(op string, _ host.Resource) error {
 			if op == "capture" {
 				return errors.New("injected expired capture error")
 			}
 			return nil
 		}
-		cp.Guest.Before = func(op string, _ host.Resource) error {
-			if op == "thaw" {
-				return errs.NewUncertain("test.expired_thaw.fail")
-			}
-			return nil
-		}
 		if err := cp.App.Sandbox.ExpireLeases(ctx); err == nil {
-			t.Fatal("expected ExpireLeases failure on injected capture+thaw faults")
+			t.Fatal("expected ExpireLeases failure on injected capture fault")
 		}
 		cp.Backend.Before = nil
-		cp.Guest.Before = nil
 
-		obs, err := cp.Backend.Inspect(ctx, cp.Backend.Resources[sbExpired.VMID])
-		if err != nil || !obs.Alive || obs.Paused {
-			t.Fatalf("expected VMM unpaused before retry, got %+v (%v)", obs, err)
+		if len(cp.Guest.Thaws) != 0 {
+			t.Fatalf("expired pause recovery must never call Thaw, got %+v", cp.Guest.Thaws)
 		}
-		if !cp.Guest.FreezeState(sbExpired.VMID).Frozen {
-			t.Fatal("expected guest to remain frozen before expired retry")
+		obs, err := cp.Backend.Inspect(ctx, cp.Backend.Resources[sbExpired.VMID])
+		if err != nil || !obs.Alive || obs.Paused || obs.Network {
+			t.Fatalf("expected VMM unpaused with network disabled before retry, got %+v (%v)", obs, err)
+		}
+		settings, _, err := sandbox.LoadSettings(ctx, cp.DB, sbExpired.ID)
+		if err != nil || settings.PauseOpID == "" {
+			t.Fatalf("expected persisted PauseOpID before retry, got %q (%v)", settings.PauseOpID, err)
+		}
+		st := cp.Guest.FreezeState(sbExpired.VMID)
+		if !st.Frozen || st.OpID != settings.PauseOpID {
+			t.Fatalf("expected guest frozen under persisted PauseOpID %q, got %+v", settings.PauseOpID, st)
 		}
 		got, err := cp.App.Catalog.Get(ctx, cp.Tenant, sbExpired.ID)
 		if err != nil || got.Fenced || got.State != types.StateRunning {
 			t.Fatalf("expired failure fenced or mutated sandbox: %+v (%v)", got, err)
 		}
 
-		// Retry must succeed cleanly even though VMM was not paused on entry.
+		// Retry must succeed via same-op_id idempotent freeze and clear PauseOpID.
 		if err := cp.App.Sandbox.ExpireLeases(ctx); err != nil {
 			t.Fatalf("ExpireLeases retry failed: %v", err)
+		}
+		if len(cp.Guest.Thaws) != 0 {
+			t.Fatalf("expired pause retry must not call Thaw, got %+v", cp.Guest.Thaws)
+		}
+		if len(cp.Guest.Freezes) != 2 || cp.Guest.Freezes[0] != settings.PauseOpID || cp.Guest.Freezes[1] != settings.PauseOpID {
+			t.Fatalf("expected two idempotent Freeze calls with %q, got %v", settings.PauseOpID, cp.Guest.Freezes)
 		}
 		paused, err := cp.App.Catalog.Get(ctx, cp.Tenant, sbExpired.ID)
 		if err != nil || paused.State != types.StatePaused {
 			t.Fatalf("expected sandbox paused after retry, got %+v (%v)", paused, err)
+		}
+		afterSettings, _, err := sandbox.LoadSettings(ctx, cp.DB, sbExpired.ID)
+		if err != nil || afterSettings.PauseOpID != "" {
+			t.Fatalf("expected PauseOpID cleared on pause commit, got %q (%v)", afterSettings.PauseOpID, err)
+		}
+	})
+
+	t.Run("expired_pause_paused_vm_disables_network_before_unpause_fail_closed", func(t *testing.T) {
+		t.Parallel()
+		cp := harness.OpenControlPlane(t, nil)
+		sb := claimSandboxWithPolicy(t, cp, policyClaimSpec{
+			mode:     types.PolicyModeDirect,
+			ttl:      1,
+			onExpire: types.OnExpirePause,
+		})
+		time.Sleep(1100 * time.Millisecond)
+
+		cp.Backend.Before = func(op string, _ host.Resource) error {
+			if op == "capture" || op == "resume" {
+				return errors.New("injected expired " + op + " failure")
+			}
+			return nil
+		}
+		if err := cp.App.Sandbox.ExpireLeases(ctx); err == nil {
+			t.Fatal("expected ExpireLeases failure leaving VMM paused")
+		}
+		obs, err := cp.Backend.Inspect(ctx, cp.Backend.Resources[sb.VMID])
+		if err != nil || !obs.Alive || !obs.Paused {
+			t.Fatalf("expected VMM paused before retry, got %+v (%v)", obs, err)
+		}
+
+		// Network disable failure must block Unpause fail-closed.
+		resumeCalled := false
+		cp.Backend.Before = func(op string, _ host.Resource) error {
+			if op == "network" {
+				return errors.New("injected network disable failure")
+			}
+			if op == "resume" {
+				resumeCalled = true
+			}
+			return nil
+		}
+		if err := cp.App.Sandbox.ExpireLeases(ctx); err == nil {
+			t.Fatal("expected ExpireLeases failure when SetNetworkEnabled fails")
+		}
+		if resumeCalled {
+			t.Fatal("Unpause must not run when SetNetworkEnabled fails")
+		}
+
+		// Successful retry must run network(false) strictly before resume(Unpause).
+		var mu sync.Mutex
+		var ops []string
+		cp.Backend.Before = func(op string, resource host.Resource) error {
+			if resource.VMID == sb.VMID {
+				mu.Lock()
+				ops = append(ops, op)
+				mu.Unlock()
+			}
+			return nil
+		}
+		if err := cp.App.Sandbox.ExpireLeases(ctx); err != nil {
+			t.Fatalf("ExpireLeases retry failed: %v", err)
+		}
+		cp.Backend.Before = nil
+
+		netIdx := slices.Index(ops, "network")
+		resumeIdx := slices.Index(ops, "resume")
+		if netIdx < 0 || resumeIdx < 0 || netIdx >= resumeIdx {
+			t.Fatalf("expected network before resume on paused VM retry, got ops=%v", ops)
+		}
+		paused, err := cp.App.Catalog.Get(ctx, cp.Tenant, sb.ID)
+		if err != nil || paused.State != types.StatePaused {
+			t.Fatalf("expected sandbox paused after retry, got %+v (%v)", paused, err)
+		}
+	})
+
+	t.Run("expired_pause_rejects_foreign_frozen_conflict", func(t *testing.T) {
+		t.Parallel()
+		cp := harness.OpenControlPlane(t, nil)
+		sb := claimSandboxWithPolicy(t, cp, policyClaimSpec{
+			mode:     types.PolicyModeNone,
+			ttl:      1,
+			onExpire: types.OnExpirePause,
+		})
+		time.Sleep(1100 * time.Millisecond)
+
+		cp.Guest.ForceFrozen(sb.VMID, "foreign-op", 7)
+		err := cp.App.Sandbox.ExpireLeases(ctx)
+		if !errors.Is(err, host.ErrConflict) {
+			t.Fatalf("ExpireLeases on foreign frozen op = %v, want host.ErrConflict", err)
+		}
+		got, getErr := cp.App.Catalog.Get(ctx, cp.Tenant, sb.ID)
+		if getErr != nil || got.State != types.StateRunning {
+			t.Fatalf("sandbox state mutated on foreign conflict: %+v (%v)", got, getErr)
+		}
+		st := cp.Guest.FreezeState(sb.VMID)
+		if !st.Frozen || st.OpID != "foreign-op" {
+			t.Fatalf("foreign freeze unexpectedly modified: %+v", st)
+		}
+		if len(cp.Guest.Thaws) != 0 {
+			t.Fatalf("foreign frozen conflict must not invoke Thaw, got %+v", cp.Guest.Thaws)
+		}
+	})
+
+	t.Run("expired_pause_rejects_failed_conflict", func(t *testing.T) {
+		t.Parallel()
+		cp := harness.OpenControlPlane(t, nil)
+		sb := claimSandboxWithPolicy(t, cp, policyClaimSpec{
+			mode:     types.PolicyModeNone,
+			ttl:      1,
+			onExpire: types.OnExpirePause,
+		})
+		time.Sleep(1100 * time.Millisecond)
+
+		cp.Guest.ForceFailed(sb.VMID, "failed-op", 8)
+		err := cp.App.Sandbox.ExpireLeases(ctx)
+		if !errors.Is(err, host.ErrConflict) {
+			t.Fatalf("ExpireLeases on failed guest state = %v, want host.ErrConflict", err)
+		}
+		got, getErr := cp.App.Catalog.Get(ctx, cp.Tenant, sb.ID)
+		if getErr != nil || got.State != types.StateRunning {
+			t.Fatalf("sandbox state mutated on failed conflict: %+v (%v)", got, getErr)
+		}
+	})
+
+	t.Run("expired_pause_rotates_retired_pause_op_id", func(t *testing.T) {
+		t.Parallel()
+		cp := harness.OpenControlPlane(t, nil)
+		sb := claimSandboxWithPolicy(t, cp, policyClaimSpec{
+			mode:     types.PolicyModeNone,
+			ttl:      1,
+			onExpire: types.OnExpirePause,
+		})
+		time.Sleep(1100 * time.Millisecond)
+
+		cp.Guest.Before = func(op string, _ host.Resource) error {
+			if op == "freeze" {
+				return errs.NewUncertain("test.freeze.timeout")
+			}
+			return nil
+		}
+		if err := cp.App.Sandbox.ExpireLeases(ctx); err == nil {
+			t.Fatal("expected ExpireLeases failure on injected freeze timeout")
+		}
+		cp.Guest.Before = nil
+
+		settings, _, err := sandbox.LoadSettings(ctx, cp.DB, sb.ID)
+		if err != nil || settings.PauseOpID == "" {
+			t.Fatalf("expected persisted PauseOpID after failed freeze, got %q (%v)", settings.PauseOpID, err)
+		}
+		oldPauseOpID := settings.PauseOpID
+
+		if _, err := cp.Guest.Thaw(ctx, cp.Backend.Resources[sb.VMID], host.GuestThawRequest{
+			Mode: host.GuestThawAbort,
+			OpID: oldPauseOpID,
+		}); err != nil {
+			t.Fatalf("retire PauseOpID %q via AbortThaw: %v", oldPauseOpID, err)
+		}
+
+		if err := cp.App.Sandbox.ExpireLeases(ctx); err != nil {
+			t.Fatalf("ExpireLeases retry after retired PauseOpID failed: %v", err)
+		}
+		paused, err := cp.App.Catalog.Get(ctx, cp.Tenant, sb.ID)
+		if err != nil || paused.State != types.StatePaused {
+			t.Fatalf("expected sandbox paused after rotation, got %+v (%v)", paused, err)
+		}
+		if len(cp.Guest.Freezes) < 2 {
+			t.Fatalf("expected Freeze attempts including rotation, got %v", cp.Guest.Freezes)
+		}
+		rotatedOpID := cp.Guest.Freezes[len(cp.Guest.Freezes)-1]
+		if rotatedOpID == "" || rotatedOpID == oldPauseOpID {
+			t.Fatalf("expected rotated Freeze op_id != %q, got %v", oldPauseOpID, cp.Guest.Freezes)
+		}
+		afterSettings, _, err := sandbox.LoadSettings(ctx, cp.DB, sb.ID)
+		if err != nil || afterSettings.PauseOpID != "" {
+			t.Fatalf("expected PauseOpID cleared after paused commit, got %q (%v)", afterSettings.PauseOpID, err)
+		}
+	})
+
+	t.Run("expired_pause_startup_reconcile_leaves_unfenced_and_resumes_pause", func(t *testing.T) {
+		t.Parallel()
+		cp := harness.OpenControlPlane(t, nil)
+		sb := claimSandboxWithPolicy(t, cp, policyClaimSpec{
+			mode:     types.PolicyModeDirect,
+			ttl:      1,
+			onExpire: types.OnExpirePause,
+		})
+		time.Sleep(1100 * time.Millisecond)
+
+		cp.Backend.Before = func(op string, _ host.Resource) error {
+			if op == "capture" || op == "resume" {
+				return errors.New("injected expired " + op + " fault")
+			}
+			return nil
+		}
+		if err := cp.App.Sandbox.ExpireLeases(ctx); err == nil {
+			t.Fatal("expected ExpireLeases failure leaving paused VMM")
+		}
+		cp.Backend.Before = nil
+
+		beforeSettings, _, err := sandbox.LoadSettings(ctx, cp.DB, sb.ID)
+		if err != nil || beforeSettings.PauseOpID == "" {
+			t.Fatalf("expected PauseOpID persisted before crash reconcile, got %q (%v)", beforeSettings.PauseOpID, err)
+		}
+
+		if err := cp.App.Sandbox.ReconcileStartup(ctx); err != nil {
+			t.Fatalf("ReconcileStartup: %v", err)
+		}
+
+		obs, err := cp.Backend.Inspect(ctx, cp.Backend.Resources[sb.VMID])
+		if err != nil || !obs.Alive || obs.Paused || obs.Network {
+			t.Fatalf("expected ReconcileStartup to unpause with network disabled, got %+v (%v)", obs, err)
+		}
+		got, err := cp.App.Catalog.Get(ctx, cp.Tenant, sb.ID)
+		if err != nil || got.Fenced || got.State != types.StateRunning {
+			t.Fatalf("expected expired pause kept unfenced running after ReconcileStartup, got %+v (%v)", got, err)
+		}
+
+		if err := cp.App.Sandbox.ExpireLeases(ctx); err != nil {
+			t.Fatalf("ExpireLeases after ReconcileStartup failed: %v", err)
+		}
+		paused, err := cp.App.Catalog.Get(ctx, cp.Tenant, sb.ID)
+		if err != nil || paused.State != types.StatePaused {
+			t.Fatalf("expected sandbox paused after ExpireLeases, got %+v (%v)", paused, err)
+		}
+		if len(cp.Guest.Freezes) != 2 || cp.Guest.Freezes[0] != beforeSettings.PauseOpID || cp.Guest.Freezes[1] != beforeSettings.PauseOpID {
+			t.Fatalf("expected ExpireLeases to reuse PauseOpID %q, got freezes=%v", beforeSettings.PauseOpID, cp.Guest.Freezes)
+		}
+		afterSettings, _, err := sandbox.LoadSettings(ctx, cp.DB, sb.ID)
+		if err != nil || afterSettings.PauseOpID != "" {
+			t.Fatalf("expected PauseOpID cleared on commit, got %q (%v)", afterSettings.PauseOpID, err)
 		}
 	})
 }

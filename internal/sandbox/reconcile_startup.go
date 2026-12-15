@@ -207,12 +207,15 @@ func (s *Service) reconcilePausedVMAtStartup(ctx context.Context, vm VMRecord) {
 	if settings.HardFenced(sb.Fenced != 0) {
 		return
 	}
-	if err := store.WithWriteTx(ctx, s.database, func(tx *sql.Tx) error {
-		return setSandboxFenceInTx(ctx, tx, sb.ID, FenceReasonRebindInProgress)
-	}); err != nil {
-		slog.Warn("silo failed to mark paused sandbox rebind_in_progress at startup", "vm", vm.ID, "sandbox", sb.ID, errs.LogAttr(err))
-		s.quarantineStartupObject(ctx, vm.ID, sb.ID, "startup paused vm fence update failed")
-		return
+	expiredPauseInFlight := sb.Fenced == 0 && settings.PauseOpID != "" && !time.Now().UTC().Before(settings.Deadline)
+	if !expiredPauseInFlight {
+		if err := store.WithWriteTx(ctx, s.database, func(tx *sql.Tx) error {
+			return setSandboxFenceInTx(ctx, tx, sb.ID, FenceReasonRebindInProgress)
+		}); err != nil {
+			slog.Warn("silo failed to mark paused sandbox rebind_in_progress at startup", "vm", vm.ID, "sandbox", sb.ID, errs.LogAttr(err))
+			s.quarantineStartupObject(ctx, vm.ID, sb.ID, "startup paused vm fence update failed")
+			return
+		}
 	}
 	resource := vm.Resource(s.dataDir)
 	unpauseCtx, cancel := context.WithTimeout(ctx, 5*time.Second)

@@ -226,11 +226,11 @@ pub struct WorkloadLatch {
 | 门户 | 方法 | 请求 `params` | 终帧响应 `params` | 说明 |
 |---|---|---|---|---|
 | `2046` (Control) | `ping` | `{}` | `{protocol:1, service:"sandbox-agent", portal:"control", features:["workload_freezer"], state:"running"\|"freezing"\|"frozen"\|"thawing"\|"failed", frozen:bool, op_id:string, freeze_gen:number}` | 暴露完整冻结状态与能力集；恢复后 `SystemAgent` 据此动态校验 `frozen == true` |
-| `2046` (Control) | `freeze` | `{op_id:string}`（`1..128` ASCII 字符） | `{frozen:true, op_id:string, freeze_gen:number, populated:bool}` | 按 `op_id` 幂等获取冻结所有权并阻塞确认 `frozen 1` |
-| `2046` (Control) | `thaw` | `{op_id?:string, freeze_gen?:number, abort?:bool, reclaim?:bool}` | `{frozen:false, freeze_gen:number}` | 支持正常同操作解冻（`op_id + freeze_gen`）、未知结果撤销（`op_id + abort:true`）与激活/重启接管解冻（`freeze_gen + reclaim:true`） |
-| `2046` (Control) | `activate` | 既有字段 + `keep_frozen?:bool` | `{sandbox_id, network, identity_reset, frozen:bool, op_id:string, freeze_gen:number}` | `keep_frozen:true` 时绝不隐式解冻，维持当前 `WorkloadState`（若原本 `Running` 则置 `manual_quiesced=true` 暂拦新请求，待 `releaseWorkload` 放行）；`keep_frozen:false`（仅限独立测试夹具直调且当前为 `Running` 时）置 `manual_quiesced=false`，**若当前处于 `Frozen` 而未走显式 `thaw` 则返回 `conflict` 拒绝绕过代次校验** |
+| `2046` (Control) | `freeze` | `{op_id:string}`（`1..128` ASCII 字符） | `{frozen:true, op_id:string, freeze_gen:number, populated:bool, state:"frozen"}` | 按 `op_id` 幂等获取冻结所有权并阻塞确认 `frozen 1` |
+| `2046` (Control) | `thaw` | `{op_id?:string, freeze_gen?:number, abort?:bool, reclaim?:bool}` | `{frozen:false, freeze_gen:number, state:"running"}` | 支持正常同操作解冻（`op_id + freeze_gen`）、未知结果撤销（`op_id + abort:true`）与激活/重启接管解冻（`freeze_gen + reclaim:true`） |
+| `2046` (Control) | `activate` | 既有字段 + `keep_frozen?:bool` | `{sandbox_id, network, identity_reset, state:"running"\|"frozen"\|"failed", frozen:bool, op_id:string, freeze_gen:number}` | `keep_frozen:true` 时绝不隐式解冻，维持当前 `WorkloadState`（若原本 `Running` 则置 `manual_quiesced=true` 暂拦新请求，待 `releaseWorkload` 放行）；`keep_frozen:false`（仅限独立测试夹具直调且当前为 `Running` 时）置 `manual_quiesced=false`，**若当前处于 `Frozen` 而未走显式 `thaw` 则返回 `conflict` 拒绝绕过代次校验** |
 | `2046` (Control) | `prepare_template` | `{}` | `{quiescent:true, prepared:true, frozen:true, op_id:"template-prepare", freeze_gen:number}` | 先冻结并有界排空管道，再清理日志/身份并 `syncfs(/)` |
-| `2048` (Workload) | `info` | `{}` | 既有字段 + `frozen:bool` | `quiesced`/`frozen` 期间仍允许只读握手；`releaseWorkload` 最后据此确认 `active && !quiesced && !frozen` |
+| `2048` (Workload) | `info` | `{}` | 既有字段 + `frozen:bool, state:"running"\|"freezing"\|"frozen"\|"thawing"\|"failed"` | `quiesced`/`frozen` 期间仍允许只读握手；`releaseWorkload` 最后据此确认 `active && !quiesced && !frozen && state=="running"` |
 | `2048` (Workload) | `freeze` / `thaw` | 任意 | 失败终帧 `error_code:"unauthorized"` | 严禁租户数据门户调用冻结控制原语 |
 
 ### 4.2 快照清单特征契约（`Manifest.GuestFeatures`）
@@ -305,6 +305,12 @@ func detachedRecoveryContext(parent context.Context) (context.Context, context.C
 | `Freeze` 成功拿到 `(plan.opID, G)`，随后 `backend.Pause` 或 `capturePausedArtifacts` 失败/取消 | **明确已冻结（VMM 可能已暂停）** | 1. 若 `Pause` 已调用（含 `Pause` 返回未知错误）：先在 `10s` 恢复上下文中调用 `backend.Unpause`（幂等确认 VMM 非 Paused）；<br>2. 调用 `Thaw{OpID: plan.opID, FreezeGen: G}` 解冻工作负载 | `Unpause` 或 `Thaw` 任一未能确认成功 → **立即调用 `fenceSandbox(sandboxID, FenceReasonUncertainCapture)`** |
 | `ResumeAfter == true`（在线 `Checkpoint` / 运行中 `Fork`）：产物抓取完成，执行 `Unpause` 或 `Thaw{OpID: plan.opID, FreezeGen: G}` 失败 | **恢复源沙箱结果未知** | 若 `Thaw` 超时，在剩余恢复预算内重试一次同参幂等 `Thaw{OpID: plan.opID, FreezeGen: G}` | 仍未确认成功 → 中止快照发布、回收 `capturing` 快照，并**立即调用 `fenceSandbox(sandboxID, FenceReasonUncertainCapture)`** |
 
+**租约已过期 `Pause`（`OnExpirePause` 且 `now >= settings.Deadline`）重试契约**：
+- 租约过期后不设置 `fenced=1` 隔离，以便 `ExpireLeases` 重试收敛：`pauseLocked` 在 `captureVM` 前向 `Settings.PauseOpID` 持久化本次退场冻结身份（并在 `UpdateSandboxPaused` 提交及 `Resume` 中清零）；`plan.opID` 仍为每次尝试生成独立 `rawDir` staging 路径。
+- `freezeForCapture` 与 `recoverCaptureState` 在执行 `Unpause` / `Freeze` 前必须先调用 `SetNetworkEnabled(false)` 断网（fail-closed）。
+- 过期 `Pause` 在 `Freeze` 阶段之后失败时仅做断网 + `Unpause`，**绝不调用 `Thaw` 或 `AbortFreeze`**，避免唤醒已过期工作负载并保持 `PauseOpID` 未退休；后续 `ExpireLeases` 重试直接沿用 `Settings.PauseOpID` 触发客体原生同 `op_id` 幂等 `Freeze`。
+- 绝不吞并外来 `op_id` 的 `Frozen` 或 `Failed` `ErrConflict`；仅当客体明确返回 `ErrConflict` 且 `state == "running" && !frozen`（证明 `PauseOpID` 因前次客体侧冻结超时回滚而进入 `retired_ops`）时，才轮转一次新 `PauseOpID` 并重调 `Freeze`。
+
 ### 4.5 两阶段激活（`prepareActivation` / `releaseWorkload`）与 `Fork` 批次屏障
 
 将原单体 `activateVM` 拆分为职责边界清晰的两个阶段函数：
@@ -363,7 +369,8 @@ const (
 1. **`reconcileRunningVMs`（启动单趟扫描 `vms(state='running')`）**：
    - 若 `obs.Alive && obs.Paused`：
      - 若 `vm.Purpose != "sandbox" || vm.SandboxID == ""`（暖池或构建残留 VM）：直接标记 `deleting` 交由 GC 回收；
-     - 若绑定运行态 `sandbox`：检查其 `row.Fenced == 0 || settings.FenceReason == FenceReasonRebindInProgress`。满足时，**先在写事务中落盘 `fenced = 1, settings.FenceReason = "rebind_in_progress"`**，再于 `5s` 超时内强制 `SetNetworkEnabled(false)` 并调用 `backend.Unpause`（此时客体网卡 `DOWN`、新进程未绑定 Egress、且客体 `workload/` 仍处于 `frozen 1`）；若断网或 `Unpause` 失败，单对象转入 `quarantined`。
+     - 若绑定运行态 `sandbox` 且为**在途过期 `Pause` 崩溃中断**（`fenced == 0 && settings.PauseOpID != "" && !now.Before(settings.Deadline)`）：保持 `fenced = 0` 不写 `rebind_in_progress`，同样于 `5s` 超时内先 `SetNetworkEnabled(false)` 再 `backend.Unpause`，留待 `ExpireLeases` 凭 `PauseOpID` 幂等完成挂起；
+     - 若绑定其他运行态 `sandbox`：检查其 `row.Fenced == 0 || settings.FenceReason == FenceReasonRebindInProgress`。满足时，**先在写事务中落盘 `fenced = 1, settings.FenceReason = "rebind_in_progress"`**，再于 `5s` 超时内强制 `SetNetworkEnabled(false)` 并调用 `backend.Unpause`（此时客体网卡 `DOWN`、新进程未绑定 Egress、且客体 `workload/` 仍处于 `frozen 1`）；若断网或 `Unpause` 失败，单对象转入 `quarantined`。
 2. **`Rebind` 与后台 `ReconcileBindings` / `ensureEpochBound`**：
    - 准入条件由原来的 `row.Fenced == 0` 精确修正为：
      `row.Fenced == 0 || settings.FenceReason == FenceReasonRebindInProgress`。

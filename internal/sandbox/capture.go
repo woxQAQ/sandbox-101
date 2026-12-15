@@ -26,9 +26,17 @@ type captureParams struct {
 	PoolKey         string
 	Adopt           func(*sql.Tx, dbgen.Snapshot) error
 	SkipContentHash bool
-	PauseDeadline   time.Time
+	ExpiredPause    bool
+	FreezeOpID      string
 	ResumeAfter     bool
 	Guard           *idemGuard
+}
+
+func (p captureParams) effectiveFreezeOpID(planOpID string) string {
+	if p.FreezeOpID != "" {
+		return p.FreezeOpID
+	}
+	return planOpID
 }
 
 type captureResult struct {
@@ -94,7 +102,7 @@ func shouldFenceCaptureFailure(params captureParams) bool {
 	if params.VM.SandboxID == "" {
 		return false
 	}
-	return params.PauseDeadline.IsZero() || time.Now().Before(params.PauseDeadline)
+	return !params.ExpiredPause
 }
 
 func (s *Service) captureVM(ctx context.Context, params captureParams) (result captureResult, err error) {
@@ -127,16 +135,17 @@ func (s *Service) captureVM(ctx context.Context, params captureParams) (result c
 	if err != nil {
 		return fail(err)
 	}
-	freeze, err := s.freezeForCapture(ctx, params, resource, plan.opID)
+	freeze, err := s.freezeForCapture(ctx, params, resource, params.effectiveFreezeOpID(plan.opID))
 	if err != nil {
 		return fail(err)
 	}
 
 	state := &captureRunState{
-		resource:   resource,
-		freezeOpID: freeze.OpID,
-		freezeGen:  freeze.FreezeGen,
-		freezeHeld: true,
+		resource:     resource,
+		freezeOpID:   freeze.OpID,
+		freezeGen:    freeze.FreezeGen,
+		freezeHeld:   true,
+		expiredPause: params.ExpiredPause,
 	}
 	defer func() {
 		if state.needsRecovery(params.ResumeAfter, err) {
@@ -192,6 +201,7 @@ type captureRunState struct {
 	freezeOpID        string
 	freezeGen         uint64
 	freezeHeld        bool
+	expiredPause      bool
 	pauseAttempted    bool
 	pauseConfirmed    bool
 	recoveryAttempted bool
@@ -201,7 +211,20 @@ func (st *captureRunState) needsRecovery(resumeAfter bool, err error) bool {
 	if st.recoveryAttempted {
 		return false
 	}
+	if st.expiredPause {
+		return err != nil && st.pauseAttempted
+	}
 	return (st.pauseAttempted || st.freezeHeld) && (resumeAfter || err != nil)
+}
+
+func confirmGuestFreeze(vmID, opID string, frozen host.GuestFreeze) (host.GuestFreeze, error) {
+	if !frozen.Frozen || frozen.FreezeGen == 0 {
+		return host.GuestFreeze{}, errs.Fail(ErrIncompatible, "sandbox.capture.freeze_unconfirmed", slog.String("vm", vmID))
+	}
+	if frozen.OpID == "" {
+		frozen.OpID = opID
+	}
+	return frozen, nil
 }
 
 func (s *Service) freezeForCapture(
@@ -213,8 +236,10 @@ func (s *Service) freezeForCapture(
 	if err := s.fault("capture.freeze"); err != nil {
 		return host.GuestFreeze{}, err
 	}
-	expiredPause := !params.ResumeAfter && !params.PauseDeadline.IsZero() && !time.Now().Before(params.PauseDeadline)
-	if expiredPause {
+	if params.ExpiredPause {
+		if err := s.backend.SetNetworkEnabled(ctx, resource, false); err != nil {
+			return host.GuestFreeze{}, err
+		}
 		if obs, inspectErr := s.backend.Inspect(ctx, resource); inspectErr == nil && obs.Alive && obs.Paused {
 			if err := s.backend.Unpause(ctx, resource); err != nil {
 				return host.GuestFreeze{}, err
@@ -223,22 +248,31 @@ func (s *Service) freezeForCapture(
 	}
 	frozen, err := s.guest.Freeze(ctx, resource, opID)
 	if err == nil {
-		if !frozen.Frozen || frozen.FreezeGen == 0 {
-			return host.GuestFreeze{}, errs.Fail(ErrIncompatible, "sandbox.capture.freeze_unconfirmed", slog.String("vm", params.VM.ID))
-		}
-		if frozen.OpID == "" {
-			frozen.OpID = opID
-		}
-		return frozen, nil
+		return confirmGuestFreeze(params.VM.ID, opID, frozen)
 	}
-	if expiredPause && errors.Is(err, host.ErrConflict) && frozen.Frozen && frozen.FreezeGen > 0 {
-		if frozen.OpID == "" {
-			frozen.OpID = opID
-		}
-		return frozen, nil
+	if params.ExpiredPause && errors.Is(err, host.ErrConflict) && frozen.State == "running" && !frozen.Frozen {
+		return s.retryRetiredExpiredFreeze(ctx, params, resource)
 	}
-	s.recoverFailedFreeze(ctx, params, resource, opID, err)
+	if !params.ExpiredPause {
+		s.recoverFailedFreeze(ctx, params, resource, opID, err)
+	}
 	return host.GuestFreeze{}, err
+}
+
+func (s *Service) retryRetiredExpiredFreeze(
+	ctx context.Context,
+	params captureParams,
+	resource host.Resource,
+) (host.GuestFreeze, error) {
+	nextOpID, err := s.persistPauseOpID(ctx, params.VM.SandboxID, newID("op-"), true)
+	if err != nil {
+		return host.GuestFreeze{}, err
+	}
+	frozen, err := s.guest.Freeze(ctx, resource, nextOpID)
+	if err != nil {
+		return host.GuestFreeze{}, err
+	}
+	return confirmGuestFreeze(params.VM.ID, nextOpID, frozen)
 }
 
 func (s *Service) recoverFailedFreeze(
@@ -268,6 +302,11 @@ func (s *Service) recoverCaptureState(ctx context.Context, state *captureRunStat
 			needUnpause = inspectErr != nil || (obs.Alive && obs.Paused)
 		}
 		if needUnpause {
+			if state.expiredPause {
+				if err := s.backend.SetNetworkEnabled(ctx, state.resource, false); err != nil {
+					return err
+				}
+			}
 			if err := s.backend.Unpause(ctx, state.resource); err != nil {
 				return err
 			}
@@ -275,7 +314,7 @@ func (s *Service) recoverCaptureState(ctx context.Context, state *captureRunStat
 		state.pauseAttempted = false
 		state.pauseConfirmed = false
 	}
-	if state.freezeHeld {
+	if state.freezeHeld && !state.expiredPause {
 		req := host.GuestThawRequest{
 			Mode:      host.GuestThawOwned,
 			OpID:      state.freezeOpID,

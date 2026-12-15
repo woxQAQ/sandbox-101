@@ -57,6 +57,7 @@ type Settings struct {
 	ActiveEpoch        string                      `json:"active_epoch,omitempty"`
 	ActiveRevision     int64                       `json:"active_revision,omitempty"`
 	FenceReason        string                      `json:"fence_reason,omitempty"`
+	PauseOpID          string                      `json:"pause_op_id,omitempty"`
 }
 
 // GuestEnv returns the guest-visible environment variables: plain Env combined

@@ -107,6 +107,7 @@ func (s *Service) resumeLocked(ctx context.Context, principal auth.Principal, sa
 	nextSettings := target.settings
 	nextSettings.Deadline = time.Now().UTC().Add(time.Duration(target.settings.TTLSeconds) * time.Second)
 	nextSettings.PausedUntil = time.Time{}
+	nextSettings.PauseOpID = ""
 	nextSettings.ActiveEpoch = s.epoch
 	nextSettings.ActiveRevision = target.settings.ActiveRevision + 1
 
