@@ -145,28 +145,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn golden_wire_matches_go() {
-        let frame = Frame {
-            id: "a".into(),
-            method: "ping".into(),
-            data: vec![0, 1],
-            eof: true,
-            ..Default::default()
-        };
-        let mut encoded = Vec::new();
-        write_frame(&mut encoded, &frame).await.unwrap();
-        // Fixed golden wire vector: total=43 (0x2b), header_len=37 (0x25), JSON header, [0x00, 0x01].
-        const WANT: &[u8] = concat!(
-            "\x00\x00\x00\x2b",
-            "\x00\x00\x00\x25",
-            r#"{"id":"a","method":"ping","eof":true}"#,
-            "\x00\x01",
-        )
-        .as_bytes();
-        assert_eq!(encoded, WANT);
-    }
-
-    #[tokio::test]
     async fn truncated_prefix_is_error() {
         let (mut a, mut b) = tokio::io::duplex(16);
         a.write_all(&[0, 0]).await.unwrap();

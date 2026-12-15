@@ -64,50 +64,6 @@ func TestForkBatchCreatesIndependentBranchesAndCleansEphemeralSnapshot(t *testin
 	}
 }
 
-func TestForkPartialFailureCleansUpLaunchedBranches(t *testing.T) {
-	t.Parallel()
-	cp := harness.OpenControlPlane(t, nil)
-	ctx := t.Context()
-
-	source := claimNoneSandbox(t, cp, cp.Tenant, "")
-	shot := checkpointSandbox(t, cp, source.ID)
-
-	var cloneLaunches atomic.Int32
-	injectedErr := errors.New("injected branch-2 launch failure")
-	cp.Backend.Before = func(name string, _ host.Resource) error {
-		if name == "launch" && cloneLaunches.Add(1) == 2 {
-			return injectedErr
-		}
-		return nil
-	}
-	if _, err := cp.App.Sandbox.ForkCheckpoint(ctx, cp.Tenant, "", shot.ID, types.ForkRequest{
-		Count:      3,
-		TTLSeconds: 60,
-		Policy:     policyForLifecycleMode(types.PolicyModeNone),
-	}); !errors.Is(err, injectedErr) {
-		t.Fatalf("partial fork failure = %v, want %v", err, injectedErr)
-	}
-	cp.Backend.Before = nil
-
-	if err := cp.App.Sandbox.DeleteCheckpoint(ctx, cp.Tenant, "", shot.ID); err != nil {
-		t.Fatal(err)
-	}
-	assertNoSnapshotsOnDisk(t, cp.StateDir)
-	all, err := cp.App.Catalog.List(ctx, cp.Tenant)
-	if err != nil {
-		t.Fatal(err)
-	}
-	runningCount := 0
-	for _, sb := range all {
-		if sb.State == types.StateRunning {
-			runningCount++
-		}
-	}
-	if runningCount != 1 {
-		t.Fatalf("running sandboxes after failed fork = %d, want 1 (source only)", runningCount)
-	}
-}
-
 func TestForkRunsConcurrentlyUnderNodeWideLimitAndCommitsAtomically(t *testing.T) {
 	t.Parallel()
 	const forkLimit = 3
@@ -349,6 +305,10 @@ func TestForkFailureCancelsQueuedWaitsForInFlightAndRollsBackDirectBindings(t *t
 	if len(vmEntries) != 1 || vmEntries[0].Name() != source.VMID {
 		t.Fatalf("leaked VM directories after fork rollback: %v (want only %s)", vmEntries, source.VMID)
 	}
+	if err := cp.App.Sandbox.DeleteCheckpoint(ctx, cp.Tenant, "", shot.ID); err != nil {
+		t.Fatal(err)
+	}
+	assertNoSnapshotsOnDisk(t, cp.StateDir)
 }
 
 func TestForkCommitUnifiedDeadlineAndDeferredDirectGCRetry(t *testing.T) {

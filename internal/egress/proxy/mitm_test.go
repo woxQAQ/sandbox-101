@@ -224,6 +224,7 @@ func TestMITMStreamingBodyAndReuse(t *testing.T) {
 
 func TestMITMRevokeClosesParser(t *testing.T) {
 	for _, stage := range []string{
+		"pre_handshake",
 		"header",
 		"body",
 		"idle",
@@ -266,10 +267,12 @@ func TestMITMRevokeClosesParser(t *testing.T) {
 					MaxConnections: 1,
 				}, nil)
 				var conn net.Conn
-				if stage == "handshake" {
+				if stage == "pre_handshake" || stage == "handshake" {
 					conn = connectTunnel(t, b.HTTPPath, "example.com:443")
 					defer conn.Close()
-					_, _ = conn.Write([]byte{0x16})
+					if stage == "handshake" {
+						_, _ = conn.Write([]byte{0x16})
+					}
 				} else {
 					secure := mitmClient(t, m, b)
 					conn = secure

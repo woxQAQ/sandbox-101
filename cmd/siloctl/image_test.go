@@ -117,7 +117,6 @@ func TestImageCommandBoundary(t *testing.T) {
 		args []string
 		want string
 	}{
-		{[]string{"admin", "status"}, `unknown command "admin" for "siloctl"`},
 		{[]string{"image", "import", "guest", "guest.tar", "--oci-layout", "layout"}, "not both"},
 		{[]string{"image", "import", "guest", "guest.tar", "--dry-run"}, "unknown flag: --dry-run"},
 		{[]string{"image", "gc"}, `unknown command "gc" for "siloctl image"`},

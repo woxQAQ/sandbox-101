@@ -259,19 +259,3 @@ func TestCONNECTRejectsPlaintextSNIAndInnerHostMismatch(t *testing.T) {
 		t.Fatal("untrusted tunnel authority or protocol reached upstream")
 	}
 }
-
-func TestRevokeClosesHijackedCONNECT(t *testing.T) {
-	m, b := newTestManager(t, Options{}, types.Policy{
-		Mode: "proxy",
-	}, nil)
-	conn := connectTunnel(t, b.HTTPPath, "example.com:443")
-	defer conn.Close()
-	if err := m.Revoke("sandbox-1"); err != nil {
-		t.Fatal(err)
-	}
-	var one [1]byte
-	_ = conn.SetReadDeadline(time.Now().Add(time.Second))
-	if n, err := conn.Read(one[:]); n != 0 || err == nil {
-		t.Fatal("hijacked CONNECT survived revoke")
-	}
-}

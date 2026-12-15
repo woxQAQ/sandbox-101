@@ -6,6 +6,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -551,6 +553,9 @@ func TestCheckpointClaimRouteAndReplay(t *testing.T) {
 	cp := harness.OpenControlPlane(t, nil)
 	source := claimNoneSandbox(t, cp, cp.Tenant, "")
 	first := checkpointSandbox(t, cp, source.ID)
+	if first.ID == "" || first.SandboxID != source.ID {
+		t.Fatalf("running checkpoint = %+v", first)
+	}
 	second := checkpointSandbox(t, cp, source.ID)
 	router := cp.HTTPHandler()
 	claim := func(path, body string, status int) []byte {
@@ -576,11 +581,20 @@ func TestCheckpointClaimRouteAndReplay(t *testing.T) {
 	claim(path, image, http.StatusBadRequest)
 	var delivery types.SandboxDelivery
 	body := claim(path, `{}`, http.StatusCreated)
-	if err := json.Unmarshal(body, &delivery); err != nil || delivery.Sandbox.ID == source.ID || delivery.Sandbox.ProvisionSource != types.ProvisionClone || delivery.Token == "" {
+	if err := json.Unmarshal(body, &delivery); err != nil ||
+		delivery.Sandbox.ID == source.ID ||
+		delivery.Sandbox.VMID == source.VMID ||
+		delivery.Sandbox.State != types.StateRunning ||
+		delivery.Sandbox.ProvisionSource != types.ProvisionClone ||
+		delivery.Token == "" {
 		t.Fatalf("checkpoint claim: %s, %v", body, err)
 	}
+	snapID := snapshotOf(t, cp.DB, first.ID)
 	if err := cp.App.Sandbox.DeleteCheckpoint(t.Context(), cp.Tenant, "", first.ID); err != nil {
 		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(cp.StateDir, "snapshots", snapID)); !os.IsNotExist(err) {
+		t.Fatalf("deleted checkpoint directory still exists: %v", err)
 	}
 	// A completed replay must not try to resolve the deleted checkpoint again.
 	if replay := claim(path, `{"ttl_seconds":300,"on_expire":"kill","policy":{"mode":"proxy"}}`, http.StatusCreated); string(replay) != string(body) {

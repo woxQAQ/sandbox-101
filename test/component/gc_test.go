@@ -16,35 +16,6 @@ import (
 	"github.com/woxQAQ/silo/types"
 )
 
-func TestGCDryRunReportsCandidatesWithoutMutatingState(t *testing.T) {
-	t.Parallel()
-	cp := harness.OpenControlPlane(t, nil)
-	ctx := context.Background()
-
-	orphanCred := createTestCredential(t, cp, testCredential{
-		key:  "DROP",
-		val:  "drop-val",
-		host: "drop.test",
-	})
-	doomedVMDir := createDeferredDeletingVM(t, cp)
-
-	dry, err := cp.App.GC.Collect(ctx, cp.Root, types.GCOptions{
-		DryRun: true,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !dry.DryRun || len(dry.Collected) != 0 || len(dry.Candidates) != 2 {
-		t.Fatalf("dry-run report = %+v, want 2 candidates and 0 collected", dry)
-	}
-	if _, err := os.Stat(doomedVMDir); err != nil {
-		t.Fatalf("dry-run mutated VM directory: %v", err)
-	}
-	if _, err := cp.App.State.Credentials().ReadSecretVersion(orphanCred); err != nil {
-		t.Fatalf("dry-run mutated orphan credential: %v", err)
-	}
-}
-
 func TestGCCollectsTombstoneVMsAndOrphanCredentialsWhileKeepingActive(t *testing.T) {
 	t.Parallel()
 	cp := harness.OpenControlPlane(t, nil)
@@ -73,6 +44,22 @@ func TestGCCollectsTombstoneVMsAndOrphanCredentialsWhileKeepingActive(t *testing
 		t.Fatal(err)
 	}
 	doomedVMDir := createDeferredDeletingVM(t, cp)
+
+	dry, err := cp.App.GC.Collect(ctx, cp.Root, types.GCOptions{
+		DryRun: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !dry.DryRun || len(dry.Collected) != 0 || len(dry.Candidates) != 2 {
+		t.Fatalf("dry-run report = %+v, want 2 candidates and 0 collected", dry)
+	}
+	if _, err := os.Stat(doomedVMDir); err != nil {
+		t.Fatalf("dry-run mutated VM directory: %v", err)
+	}
+	if _, err := cp.App.State.Credentials().ReadSecretVersion(orphanCred); err != nil {
+		t.Fatalf("dry-run mutated orphan credential: %v", err)
+	}
 
 	run, err := cp.App.GC.Collect(ctx, cp.Root, types.GCOptions{
 		DryRun: false,

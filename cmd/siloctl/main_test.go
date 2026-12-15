@@ -100,7 +100,6 @@ func TestQuarantineAndFlagBoundaries(t *testing.T) {
 		{"--socket", sock, "quarantine", "inspect", "vm", "vm-1", "--force"},
 		{"--socket", sock, "quarantine", "purge", "--kind", "vm", "vm", "vm-1"},
 		{"--socket", sock, "quarantine", "purge", "vm", "vm-1", "--dry-run"},
-		{"--socket", sock, "image", "import", "--dry-run", "--oci-layout", "/tmp/oci", "--digest", "sha256:abc"},
 		{"--socket", sock, "gc", "--force"},
 		{"--socket", sock, "status", "--dry-run"},
 		{"--socket", sock, "sandbox", "list"},

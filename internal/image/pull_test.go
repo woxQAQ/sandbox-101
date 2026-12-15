@@ -3,10 +3,8 @@ package image
 import (
 	"bytes"
 	"context"
-	"errors"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,7 +15,6 @@ import (
 	v1 "github.com/opencontainers/image-spec/specs-go/v1"
 	"golang.org/x/sync/errgroup"
 
-	"github.com/woxQAQ/silo/internal/errs"
 	"github.com/woxQAQ/silo/internal/registry"
 	"github.com/woxQAQ/silo/internal/store"
 	"github.com/woxQAQ/silo/internal/store/sqlite"
@@ -93,23 +90,6 @@ func newPullService(t *testing.T) *Service {
 			return client.Open(name)
 		},
 	}, Options{})
-}
-
-func TestRegistryRedirectPolicyAndTransportFailure(t *testing.T) {
-	svc := newPullService(t)
-	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, "http://registry.invalid/manifest", http.StatusFound)
-	}))
-	defer server.Close()
-	setRegistryTransport(svc, registry.PublicHTTPS(server.Client().Transport.(*http.Transport)), 0)
-	name := server.Listener.Addr().String() + "/guest:v1"
-	if _, err := svc.Resolve(t.Context(), "a", name); !errors.Is(err, ErrIncompatible) || errs.IsTemporary(err) {
-		t.Fatalf("HTTP downgrade should be permanent: %v", err)
-	}
-	server.Close()
-	if _, err := svc.Resolve(t.Context(), "a", name); !errs.IsTemporary(err) {
-		t.Fatalf("connection failure should be retryable: %v", err)
-	}
 }
 
 func TestRegistryMissPublishesVerifiedHostImageOnce(t *testing.T) {

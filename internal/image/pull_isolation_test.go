@@ -413,8 +413,8 @@ func TestRegistryRejectsManifestBeforeBlobRequests(t *testing.T) {
 			if name == "combined size" {
 				want = ErrCapacityExhausted
 			}
-			if _, err := svc.Resolve(t.Context(), "a", "guest"); !errors.Is(err, want) || requests.Load() != 1 {
-				t.Fatalf("expected rejection after manifest, got %v, requests=%d", err, requests.Load())
+			if _, err := svc.Resolve(t.Context(), "a", "guest"); !errors.Is(err, want) || errs.IsTemporary(err) || requests.Load() != 1 {
+				t.Fatalf("expected permanent rejection after manifest, got %v, requests=%d", err, requests.Load())
 			}
 		})
 	}

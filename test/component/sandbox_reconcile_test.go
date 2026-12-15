@@ -129,32 +129,6 @@ func TestStartupQuarantineIsolatesCorruptedObjectsWithoutBlockingOtherTenants(t 
 	}
 }
 
-func TestStartupReconciliationPreservesTemporaryInspectFailure(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	cp := harness.OpenControlPlane(t, nil)
-
-	sb := claimNoneSandbox(t, cp, cp.Tenant, "temp-inspect")
-
-	cp.Backend.Mu.Lock()
-	cp.Backend.InspectError = errs.Temporary(errors.New("transient vmm api timeout"), "ch.inspect.vm_info")
-	cp.Backend.Mu.Unlock()
-
-	app := cp.Reopen(t, nil)
-
-	cp.Backend.Mu.Lock()
-	cp.Backend.InspectError = nil
-	cp.Backend.Mu.Unlock()
-
-	view, err := app.Catalog.Get(ctx, cp.Tenant, sb.ID)
-	if err != nil {
-		t.Fatalf("get sandbox after temporary inspect failure: %v", err)
-	}
-	if view.State != types.StateRunning {
-		t.Fatalf("temporary inspect failure altered sandbox state to %q (reason=%q), want running", view.State, view.QuarantineReason)
-	}
-}
-
 func TestStartupReconciliationAdoptsLiveFailsDeadAndPreservesUnknown(t *testing.T) {
 	t.Parallel()
 	cp := harness.OpenControlPlane(t, nil)
@@ -179,21 +153,29 @@ func TestStartupReconciliationAdoptsLiveFailsDeadAndPreservesUnknown(t *testing.
 		t.Fatalf("dead sandbox after restart = %+v, %v", deadAfter, err)
 	}
 
-	// StatusUncertain preserves VM without killing or deleting its directory.
-	cp.Backend.Mu.Lock()
-	cp.Backend.InspectError = errs.NewUncertain("test.inspect.uncertain")
-	cp.Backend.Mu.Unlock()
-	cp.Reopen(t, nil)
-	cp.Backend.Mu.Lock()
-	cp.Backend.InspectError = nil
-	cp.Backend.Mu.Unlock()
+	// Both StatusUncertain and StatusTemporary inspect failures preserve the VM without deleting its directory.
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{"uncertain", errs.NewUncertain("test.inspect.uncertain")},
+		{"temporary", errs.Temporary(errors.New("transient vmm api timeout"), "ch.inspect.vm_info")},
+	} {
+		cp.Backend.Mu.Lock()
+		cp.Backend.InspectError = tc.err
+		cp.Backend.Mu.Unlock()
+		cp.Reopen(t, nil)
+		cp.Backend.Mu.Lock()
+		cp.Backend.InspectError = nil
+		cp.Backend.Mu.Unlock()
 
-	unknownAfter, err := cp.App.Catalog.Get(ctx, cp.Tenant, liveSB.ID)
-	if err != nil || unknownAfter.State != types.StateRunning {
-		t.Fatalf("ErrUnknown startup unexpectedly altered sandbox: %+v, %v", unknownAfter, err)
-	}
-	if _, err := os.Stat(filepath.Join(cp.StateDir, "vms", liveSB.VMID)); err != nil {
-		t.Fatalf("ErrUnknown startup deleted VM directory: %v", err)
+		after, err := cp.App.Catalog.Get(ctx, cp.Tenant, liveSB.ID)
+		if err != nil || after.State != types.StateRunning {
+			t.Fatalf("%s inspect failure altered sandbox: %+v, %v", tc.name, after, err)
+		}
+		if _, err := os.Stat(filepath.Join(cp.StateDir, "vms", liveSB.VMID)); err != nil {
+			t.Fatalf("%s inspect failure deleted VM directory: %v", tc.name, err)
+		}
 	}
 }
 

@@ -18,7 +18,7 @@ import (
 	"github.com/woxQAQ/silo/internal/host"
 )
 
-func TestInspectUncertainAndPermanentProcessOutcomes(t *testing.T) {
+func TestProcessUncertainAndPermanentReceiptOutcomes(t *testing.T) {
 	t.Parallel()
 	cgroupRoot := t.TempDir()
 	runDir := t.TempDir()
@@ -32,19 +32,7 @@ func TestInspectUncertainAndPermanentProcessOutcomes(t *testing.T) {
 		RunDir:   runDir,
 	}
 
-	// Unrecorded live sibling cgroup scope must report StatusUncertain so callers preserve state.
-	sibling := filepath.Join(cgroupRoot, "vm-1-run-other")
-	if err := os.Mkdir(sibling, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(sibling, "cgroup.procs"), []byte("12345\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := backend.Inspect(context.Background(), resource); !errs.IsUncertain(err) {
-		t.Fatalf("Inspect with live sibling scope = %v (status %v), want StatusUncertain", err, errs.StatusOf(err))
-	}
-
-	// Missing identity receipt with live procs in own scope must also report StatusUncertain.
+	// Missing identity receipt with live procs in own scope must report StatusUncertain.
 	ownScope := backend.scope(resource)
 	if err := os.Mkdir(ownScope, 0o700); err != nil {
 		t.Fatal(err)

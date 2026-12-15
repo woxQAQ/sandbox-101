@@ -175,35 +175,6 @@ func TestPauseFailurePreservesRunningDataplane(t *testing.T) {
 	}
 }
 
-func TestCheckpointClaimDerivesVMAndDeleteCheckpointReclaimsFiles(t *testing.T) {
-	t.Parallel()
-	cp := harness.OpenControlPlane(t, nil)
-	ctx := t.Context()
-
-	sb := claimNoneSandbox(t, cp, cp.Tenant, "")
-	cpRun := checkpointSandbox(t, cp, sb.ID)
-	if cpRun.ID == "" || cpRun.SandboxID != sb.ID {
-		t.Fatalf("running checkpoint = %+v", cpRun)
-	}
-	list, err := cp.App.Catalog.Checkpoints(ctx, cp.Tenant)
-	if err != nil || len(list) != 1 || list[0].ID != cpRun.ID {
-		t.Fatalf("checkpoints list = %+v, %v", list, err)
-	}
-
-	derived, err := cp.App.Sandbox.ClaimCheckpoint(ctx, cp.Tenant, "claim-from-ckpt", cpRun.ID, types.ClaimCheckpointRequest{})
-	if err != nil || derived.Sandbox.State != types.StateRunning || derived.Sandbox.VMID == sb.VMID {
-		t.Fatalf("claim from checkpoint = %+v, %v", derived, err)
-	}
-
-	snapID := snapshotOf(t, cp.DB, cpRun.ID)
-	if err := cp.App.Sandbox.DeleteCheckpoint(ctx, cp.Tenant, "", cpRun.ID); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(filepath.Join(cp.StateDir, "snapshots", snapID)); !os.IsNotExist(err) {
-		t.Fatalf("deleted checkpoint directory still exists: %v", err)
-	}
-}
-
 func TestCheckpointClaimActivateFailureLeavesSourceRunning(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

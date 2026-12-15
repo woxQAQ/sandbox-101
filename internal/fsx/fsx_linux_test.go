@@ -550,6 +550,13 @@ func TestOpenPrivateFileAndReadBoundedRegularFile(t *testing.T) {
 	if _, err := ReadBoundedRegularFile(path, 16, false); err != nil {
 		t.Fatalf("ReadBoundedRegularFile(0644 public) = %v", err)
 	}
+	link := filepath.Join(dir, "audit.link")
+	if err := os.Symlink(path, link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadBoundedRegularFile(link, 16, false); err == nil {
+		t.Fatal("ReadBoundedRegularFile accepted symlink")
+	}
 }
 
 func TestOpenRegularNonBlockAndConfinedDir(t *testing.T) {
