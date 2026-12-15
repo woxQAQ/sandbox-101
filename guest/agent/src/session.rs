@@ -100,7 +100,13 @@ pub async fn dispatch(agent: &Arc<Agent>, out: &Output) -> Result<()> {
             }
             let mut sessions = agent.sessions.lock().await;
             ensure!(sessions.len() < 64, ResourceExhausted => "session capacity exhausted");
+            let spawn_guard = agent.spawn_barrier.read().await;
+            ensure!(
+                !agent.is_workload_gated(),
+                Quiesced => "agent is quiesced"
+            );
             let mut child = cmd.spawn().or_context(|| "spawn session /bin/sh".into())?;
+            drop(spawn_guard);
             drop(child_fd);
             parent.set_nonblocking(true)?;
             let id = format!("s-{}", random_id()?);

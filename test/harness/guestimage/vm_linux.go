@@ -139,8 +139,9 @@ func (vm *GuestVM) Ready(t *testing.T, ctx context.Context, restored bool) {
 	}
 }
 
-// RPC sends one protocol request to vm's vsock port and returns reply params and output.
-func (vm *GuestVM) RPC(t *testing.T, request Request) (map[string]any, string) {
+// TryRPC sends one protocol request to vm's vsock port and returns reply params,
+// output, and any protocol error string without failing the test on protocol errors.
+func (vm *GuestVM) TryRPC(t *testing.T, request Request) (map[string]any, string, string) {
 	port, method, params, data := request.Port, request.Method, request.Params, request.Data
 	t.Helper()
 	conn, err := net.DialTimeout("unix", vm.Vsock, 5*time.Second)
@@ -187,13 +188,89 @@ func (vm *GuestVM) RPC(t *testing.T, request Request) (map[string]any, string) {
 		if err != nil {
 			t.Fatalf("%s: %v; output %q; logs %s", method, err, output.String(), vm.Dir)
 		}
-		if frame.ID != id || frame.Error != "" {
-			t.Fatalf("%s: invalid/error reply %+v; output %q", method, frame, output.String())
+		if frame.ID != id {
+			t.Fatalf("%s: mismatched reply id %+v; output %q", method, frame, output.String())
 		}
 		output.Write(frame.Data)
-		if frame.EOF {
-			return frame.Params, output.String()
+		if frame.Error != "" {
+			return frame.Params, output.String(), frame.Error
 		}
+		if frame.EOF {
+			return frame.Params, output.String(), ""
+		}
+	}
+}
+
+// ProbeControlPing sends one Control 2046 ping without failing t on transient
+// dial or EOF errors, allowing callers to poll across agent restarts.
+func (vm *GuestVM) ProbeControlPing(ctx context.Context) (map[string]any, error) {
+	conn, err := (&net.Dialer{
+		Timeout: 2 * time.Second,
+	}).DialContext(ctx, "unix", vm.Vsock)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		_ = conn.Close()
+	}()
+	_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
+	if _, err := fmt.Fprintf(conn, "CONNECT %d\n", 2046); err != nil {
+		return nil, err
+	}
+	reader := bufio.NewReader(conn)
+	line, err := reader.ReadString('\n')
+	if err != nil {
+		return nil, err
+	}
+	if !strings.HasPrefix(line, "OK ") {
+		return nil, fmt.Errorf("vsock handshake %q", line)
+	}
+	id := fmt.Sprintf("probe-%d", time.Now().UnixNano())
+	if err := protocol.WriteFrame(conn, &protocol.Frame{
+		ID:     id,
+		Method: "ping",
+		Params: map[string]any{},
+		EOF:    true,
+	}); err != nil {
+		return nil, err
+	}
+	frame, err := protocol.ReadFrame(reader)
+	if err != nil {
+		return nil, err
+	}
+	if frame.ID != id {
+		return nil, fmt.Errorf("mismatched ping reply id %+v", frame)
+	}
+	if frame.Error != "" {
+		return frame.Params, fmt.Errorf("ping error %s", frame.Error)
+	}
+	return frame.Params, nil
+}
+
+// RPC sends one protocol request to vm's vsock port and returns reply params and output.
+func (vm *GuestVM) RPC(t *testing.T, request Request) (map[string]any, string) {
+	t.Helper()
+	params, output, errMsg := vm.TryRPC(t, request)
+	if errMsg != "" {
+		t.Fatalf("%s: protocol error %q params=%+v output=%q", request.Method, errMsg, params, output)
+	}
+	return params, output
+}
+
+// ThawReclaim releases a frozen guest workload cgroup using reclaim=true and the
+// freeze_gen observed from activate/ping.
+func (vm *GuestVM) ThawReclaim(t *testing.T, freezeGen uint64) {
+	t.Helper()
+	params, _ := vm.RPC(t, Request{
+		Port:   2046,
+		Method: "thaw",
+		Params: map[string]any{
+			"reclaim":    true,
+			"freeze_gen": freezeGen,
+		},
+	})
+	if frozen, ok := params["frozen"].(bool); !ok || frozen {
+		t.Fatalf("thaw reclaim did not report frozen=false: %+v", params)
 	}
 }
 
@@ -239,16 +316,31 @@ func (vm *GuestVM) FileRoundtrip(t *testing.T) {
 	}
 }
 
-// Capture pauses vm, writes a Cloud Hypervisor snapshot plus disk copy, validates
-// COW memory topology, and resumes vm.
+// Capture freezes the guest workload cgroup, pauses vm, writes a Cloud Hypervisor
+// snapshot plus disk copy, validates COW memory topology, resumes vm, and thaws
+// the source workload.
 func (vm *GuestVM) Capture(t *testing.T, upper, name string) string {
 	t.Helper()
 	capture := filepath.Join(vm.Dir, name)
 	if err := os.Mkdir(capture, 0o700); err != nil {
 		t.Fatal(err)
 	}
+	opID := "capture-" + name
+	freezeParams, _ := vm.RPC(t, Request{
+		Port:   2046,
+		Method: "freeze",
+		Params: map[string]any{
+			"op_id": opID,
+		},
+	})
+	if frozen, ok := freezeParams["frozen"].(bool); !ok || !frozen {
+		t.Fatalf("freeze did not report frozen=true: %+v", freezeParams)
+	}
+	freezeGen, ok := freezeParams["freeze_gen"].(float64)
+	if !ok || freezeGen <= 0 {
+		t.Fatalf("freeze did not report positive freeze_gen: %+v", freezeParams)
+	}
 	vm.API(t, "vm.pause", nil)
-	defer vm.API(t, "vm.resume", nil)
 	vm.API(t, "vm.snapshot", map[string]any{
 		"destination_url": "file://" + capture,
 	})
@@ -257,6 +349,18 @@ func (vm *GuestVM) Capture(t *testing.T, upper, name string) string {
 	}
 	if err := storage.ValidateCOWTopology(capture, 512<<20); err != nil {
 		t.Fatal(err)
+	}
+	vm.API(t, "vm.resume", nil)
+	thawParams, _ := vm.RPC(t, Request{
+		Port:   2046,
+		Method: "thaw",
+		Params: map[string]any{
+			"op_id":      opID,
+			"freeze_gen": uint64(freezeGen),
+		},
+	})
+	if frozen, ok := thawParams["frozen"].(bool); !ok || frozen {
+		t.Fatalf("thaw did not report frozen=false: %+v", thawParams)
 	}
 	return capture
 }

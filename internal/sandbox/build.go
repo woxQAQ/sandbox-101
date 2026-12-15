@@ -147,10 +147,11 @@ func (s *Service) prepareBuildTemplate(ctx context.Context, vm VMRecord, warmup 
 	}
 
 	resource := vm.Resource(s.dataDir)
-	if err := s.guest.Activate(ctx, resource, host.GuestActivation{
+	if _, err := s.guest.Activate(ctx, resource, host.GuestActivation{
 		SandboxID:     vm.ID,
 		Hostname:      vm.ID,
 		ResetIdentity: false,
+		KeepFrozen:    false,
 		Env:           map[string]string{},
 		Network:       types.PolicyModeNone,
 	}); err != nil {

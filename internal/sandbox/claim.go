@@ -149,12 +149,12 @@ func (s *Service) provisionSandbox(ctx context.Context, principal auth.Principal
 		return types.SandboxDelivery{}, err
 	}
 	return s.finalizeClaimedSandbox(ctx, claimFinalizeParams{
-		principal:     principal,
-		sandboxID:     sbID,
-		token:         token,
-		vm:            vm,
-		settings:      settings,
-		resetIdentity: method != types.ProvisionCold,
+		principal: principal,
+		sandboxID: sbID,
+		token:     token,
+		vm:        vm,
+		settings:  settings,
+		method:    method,
 	})
 }
 
@@ -173,12 +173,12 @@ func (s *Service) launchClaim(ctx context.Context, vm VMRecord, method string, c
 }
 
 type claimFinalizeParams struct {
-	principal     auth.Principal
-	sandboxID     string
-	token         string
-	vm            VMRecord
-	settings      Settings
-	resetIdentity bool
+	principal auth.Principal
+	sandboxID string
+	token     string
+	vm        VMRecord
+	settings  Settings
+	method    string
 }
 
 type claimCandidate struct {
@@ -385,9 +385,16 @@ func (s *Service) finalizeClaimedSandbox(ctx context.Context, params claimFinali
 		TenantID:       params.principal.TenantID,
 		Settings:       params.settings,
 		ActiveRevision: params.settings.ActiveRevision,
-		ResetIdentity:  params.resetIdentity,
+		ResetIdentity:  params.method != types.ProvisionCold,
+		ExpectFrozen:   params.method != types.ProvisionCold,
+		ExpectUnfrozen: params.method == types.ProvisionCold,
+		SyncClock:      params.method == types.ProvisionWarm,
 	})
 	if err != nil {
+		s.rollbackFailedClaim(params.sandboxID, params.vm, err)
+		return types.SandboxDelivery{}, err
+	}
+	if err := s.fault("claim.commit"); err != nil {
 		s.rollbackFailedClaim(params.sandboxID, params.vm, err)
 		return types.SandboxDelivery{}, err
 	}

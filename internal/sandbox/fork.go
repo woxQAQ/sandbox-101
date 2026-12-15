@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"log/slog"
+	"time"
 
 	"github.com/woxQAQ/silo/internal/auth"
 	"github.com/woxQAQ/silo/internal/errs"
@@ -28,6 +29,7 @@ type forkBranch struct {
 	vm           VMRecord
 	settings     Settings
 	directPolicy *host.NetworkPolicy
+	prepared     preparedActivation
 }
 
 // forkSourceRef names exactly one fork source kind and ID.
@@ -320,7 +322,7 @@ func (s *Service) prepareForkSourceSandbox(ctx context.Context, principal auth.P
 	unlockLife := s.lifecycleLocks.Lock(sandboxID)
 	defer unlockLife()
 
-	row, _, err := s.loadAuthorizedSandbox(ctx, principal, sandboxID)
+	row, settings, err := s.loadAuthorizedSandbox(ctx, principal, sandboxID)
 	if err != nil {
 		return forkSource{}, err
 	}
@@ -329,6 +331,9 @@ func (s *Service) prepareForkSourceSandbox(ctx context.Context, principal auth.P
 	}
 	switch row.State {
 	case types.StateRunning:
+		if !time.Now().UTC().Before(settings.Deadline) {
+			return forkSource{}, errs.Fail(ErrConflict, "sandbox.fork.lease_expired", slog.String("sandbox", sandboxID))
+		}
 		vm, err := s.loadVM(ctx, row.VmID)
 		if err != nil {
 			return forkSource{}, err

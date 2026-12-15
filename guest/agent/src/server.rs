@@ -63,7 +63,7 @@ where
         agent.active_streams.fetch_add(1, Ordering::SeqCst);
         let _guard = StreamGuard(agent.clone());
         let request = first.take().unwrap();
-        if agent.quiesced.load(Ordering::SeqCst) {
+        if agent.is_workload_gated() {
             wire::write_frame(
                 &mut stream,
                 &request.failure(Error::new(ErrorCode::Quiesced, "agent is quiesced")),
@@ -201,7 +201,10 @@ async fn dispatch(agent: Arc<Agent>, portal: Portal, out: &Output, input: Input)
     let p = f.params_json();
     if portal == Portal::Control {
         return match f.method.as_str() {
-            "ping" | "reseed" | "clock_sync" => out.send(crate::system::dispatch(f)?).await,
+            "ping" => out.send(crate::system::ping(&agent, f)?).await,
+            "reseed" | "clock_sync" => out.send(crate::system::dispatch(f)?).await,
+            "freeze" => out.send(crate::system::freeze(&agent, f).await?).await,
+            "thaw" => out.send(crate::system::thaw(&agent, f).await?).await,
             "activate" => out.send(crate::system::activate(&agent, f).await?).await,
             "prepare_template" => {
                 out.send(crate::system::prepare_template(&agent, f).await?)
@@ -209,7 +212,7 @@ async fn dispatch(agent: Arc<Agent>, portal: Portal, out: &Output, input: Input)
             }
             "quiesce" => {
                 agent
-                    .quiesced
+                    .manual_quiesced
                     .store(true, std::sync::atomic::Ordering::SeqCst);
                 let running = agent
                     .processes
@@ -234,13 +237,30 @@ async fn dispatch(agent: Arc<Agent>, portal: Portal, out: &Output, input: Input)
             _ => bail!(Unauthorized => "method is not authorized on control portal"),
         };
     }
+    if matches!(
+        f.method.as_str(),
+        "ping"
+            | "reseed"
+            | "clock_sync"
+            | "activate"
+            | "quiesce"
+            | "prepare_template"
+            | "freeze"
+            | "thaw"
+    ) {
+        bail!(Unauthorized => "method is not authorized on workload portal");
+    }
     ensure!(
-        !agent.quiesced.load(std::sync::atomic::Ordering::SeqCst) || f.method == "info",
+        !agent.is_workload_gated() || f.method == "info",
         Quiesced => "agent is quiesced"
     );
     match f.method.as_str() {
         "info" => {
             let a = agent.activation.lock().await;
+            let snap = agent.freezer.snapshot();
+            let manual_quiesced = agent
+                .manual_quiesced
+                .load(std::sync::atomic::Ordering::SeqCst);
             out.done(json!({
                 "protocol": 1,
                 "portal": "workload",
@@ -250,12 +270,11 @@ async fn dispatch(agent: Arc<Agent>, portal: Portal, out: &Output, input: Input)
                 "processes": agent.processes.lock().await.len(),
                 "in_flight": (128 - agent.requests.available_permits())
                     + agent.active_streams.load(std::sync::atomic::Ordering::SeqCst),
-                "quiesced": agent.quiesced.load(std::sync::atomic::Ordering::SeqCst),
+                "quiesced": manual_quiesced || (!snap.frozen && snap.state != "running"),
+                "frozen": snap.frozen,
+                "state": snap.state,
             }))
             .await
-        }
-        "ping" | "reseed" | "clock_sync" | "activate" | "quiesce" | "prepare_template" => {
-            bail!(Unauthorized => "method is not authorized on workload portal")
         }
         "exec" if p.get("session_id").is_some() => crate::session::execute(&agent, out).await,
         "exec" | "pty_open" => crate::process::execute(&agent, out, input).await,

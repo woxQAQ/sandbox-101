@@ -200,7 +200,8 @@ func (s *Service) resolveWarmBacking(ctx context.Context, target WarmTarget) (wa
 	if err != nil {
 		return b, err
 	}
-	if snapshotShape(snap) != target.Shape || manifest.Compatibility != s.backend.Compatibility() {
+	if snapshotShape(snap) != target.Shape ||
+		manifest.Compatibility != s.backend.Compatibility() {
 		release()
 		return warmBacking{}, ErrIncompatible
 	}

@@ -31,6 +31,8 @@ type Backend struct {
 	OnEffect        func(op string)
 	Before          func(op string, resource host.Resource) error
 	BeforeCtx       func(ctx context.Context, op string, resource host.Resource) error
+	OnLaunch        func(resource host.Resource, restore bool)
+	OnAgent         func(ctx context.Context, resource host.Resource, restore bool) error
 	PolicyMu        sync.Mutex
 	InstalledPolicy map[string]*host.NetworkPolicy
 	VerifyPolicyErr error
@@ -128,27 +130,30 @@ func (b *Backend) Inspect(ctx context.Context, resource host.Resource) (host.Obs
 	return b.Observations[resource.VMID], nil
 }
 
-func (b *Backend) Launch(ctx context.Context, resource host.Resource, _ bool) error {
+func (b *Backend) Launch(ctx context.Context, resource host.Resource, restore bool) error {
 	if err := b.effectCtx(ctx, "launch", resource); err != nil {
 		return err
 	}
 	b.Mu.Lock()
-	defer b.Mu.Unlock()
 	if b.Observations[resource.VMID].Alive {
+		b.Mu.Unlock()
 		return fmt.Errorf("duplicate live launch")
 	}
 	for _, directory := range []string{filepath.Join(resource.RunDir, "io"), filepath.Join(resource.RunDir, "root")} {
 		if err := os.MkdirAll(directory, 0o700); err != nil {
+			b.Mu.Unlock()
 			return err
 		}
 	}
 	for _, name := range []string{"launch.json", "process.json", "console.log"} {
 		if err := os.WriteFile(filepath.Join(resource.RunDir, name), []byte("fake vmm run"), 0o600); err != nil {
+			b.Mu.Unlock()
 			return err
 		}
 	}
 	directory, err := unix.Open(filepath.Join(resource.RunDir, "io"), unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
 	if err != nil {
+		b.Mu.Unlock()
 		return err
 	}
 	defer func() {
@@ -157,6 +162,7 @@ func (b *Backend) Launch(ctx context.Context, resource host.Resource, _ bool) er
 	for _, sockName := range []string{"api.sock", "vsock"} {
 		socket, err := unix.Socket(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
 		if err != nil {
+			b.Mu.Unlock()
 			return err
 		}
 		bindErr := unix.Bind(socket, &unix.SockaddrUnix{
@@ -164,6 +170,7 @@ func (b *Backend) Launch(ctx context.Context, resource host.Resource, _ bool) er
 		})
 		_ = unix.Close(socket)
 		if bindErr != nil {
+			b.Mu.Unlock()
 			return bindErr
 		}
 	}
@@ -172,6 +179,11 @@ func (b *Backend) Launch(ctx context.Context, resource host.Resource, _ bool) er
 		Alive:     true,
 		PID:       1000 + b.Counts["launch"],
 		StartTime: uint64(b.Counts["launch"]),
+	}
+	onLaunch := b.OnLaunch
+	b.Mu.Unlock()
+	if onLaunch != nil {
+		onLaunch(resource, restore)
 	}
 	return nil
 }
@@ -191,8 +203,14 @@ func (b *Backend) Boot(ctx context.Context, resource host.Resource, _ bool) erro
 	return nil
 }
 
-func (b *Backend) Agent(ctx context.Context, resource host.Resource, _ bool) error {
-	return b.effectCtx(ctx, "agent", resource)
+func (b *Backend) Agent(ctx context.Context, resource host.Resource, restore bool) error {
+	if err := b.effectCtx(ctx, "agent", resource); err != nil {
+		return err
+	}
+	if b.OnAgent != nil {
+		return b.OnAgent(ctx, resource, restore)
+	}
+	return nil
 }
 
 func (b *Backend) Stop(ctx context.Context, resource host.Resource) error {

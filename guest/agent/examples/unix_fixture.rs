@@ -23,6 +23,7 @@ async fn main() -> Result<()> {
         machine_id: dir.join("machine-id"),
         uid: unsafe { libc::geteuid() },
         gid: unsafe { libc::getegid() },
+        workload_cgroup: None,
     });
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     let mut reap = tokio::time::interval(Duration::from_secs(30));

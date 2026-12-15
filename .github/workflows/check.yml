@@ -78,13 +78,28 @@ jobs:
           mkdir -p "$RUNNER_TEMP/native-image-sources"
           sudo install -d -o "$(id -u)" -g "$(id -g)" "$prefix" "$prefix/bin"
           cd "$RUNNER_TEMP/native-image-sources"
-          download() {
-            curl --fail --location --retry 3 --proto '=https' --tlsv1.2 "$1" -o "$2"
-            printf '%s  %s\n' "$3" "$2" | sha256sum --check --strict
-          }
-          download https://git.kernel.org/pub/scm/linux/kernel/git/xiang/erofs-utils.git/snapshot/erofs-utils-1.9.4.tar.gz \
-            erofs.tar.gz 7d135aa2550326a5acf20f53c518aea5a8900015ce50700044e40f818c31dd80
-          tar -xf erofs.tar.gz
+          erofs_repo=https://git.kernel.org/pub/scm/linux/kernel/git/xiang/erofs-utils.git
+          erofs_tag=v1.9.4
+          erofs_tag_oid=20ca6747ae03043895a3120c1ea3c863a573213a
+          erofs_commit=f36cadb5c563995ab3aa8572a60ed6b721b9557d
+          erofs_tree=463eb9202deaf0468ddc13d77671b91c01aab9b9
+          for attempt in 1 2 3; do
+            rm -rf erofs-utils-git
+            mkdir -p erofs-utils-git
+            if git -C erofs-utils-git init --quiet && \
+              git -C erofs-utils-git -c transfer.fsckObjects=true fetch --quiet --depth 1 \
+                "$erofs_repo" "refs/tags/$erofs_tag:refs/tags/$erofs_tag"; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              exit 1
+            fi
+            sleep $((attempt * 5))
+          done
+          test "$(git -C erofs-utils-git rev-parse "refs/tags/$erofs_tag")" = "$erofs_tag_oid"
+          test "$(git -C erofs-utils-git rev-parse "refs/tags/$erofs_tag^{commit}")" = "$erofs_commit"
+          test "$(git -C erofs-utils-git rev-parse "refs/tags/$erofs_tag^{tree}")" = "$erofs_tree"
+          git -C erofs-utils-git archive --format=tar --prefix=erofs-utils-1.9.4/ "$erofs_commit" | tar -x
           (
             cd erofs-utils-1.9.4
             autoreconf -fi

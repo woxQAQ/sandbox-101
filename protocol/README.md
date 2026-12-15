@@ -8,8 +8,8 @@ Management listeners use AF_VSOCK exclusively, reject peers other than host CID 
 
 | Guest port | Caller | Allowed methods |
 |---|---|---|
-| 2046 | Silo host control (`internal/host/guest`), never exposed through tenant relay | `ping`, `reseed`, `clock_sync`, `activate`, `quiesce`, `prepare_template` |
-| 2048 | Authenticated Silo tenant byte relay | Workload methods below; rejects all control methods |
+| 2046 | Silo host control (`internal/host/guest`), never exposed through tenant relay | `ping`, `reseed`, `clock_sync`, `activate`, `quiesce`, `prepare_template`, `freeze`, `thaw` |
+| 2048 | Authenticated Silo tenant byte relay | Workload methods below; rejects all control methods (including `freeze`/`thaw`) with `unauthorized` |
 
 CID 2 identifies the host, not individual host applications. Host permissions on the per-VM UDS are authoritative. Silo must relay tenant traffic only to 2048 and must not permit a user-selected vsock port. Workload commands run with UID/GID 1000 by default, cleared supplementary groups and `PR_SET_NO_NEW_PRIVS`; the production binary refuses workload UID or GID zero. Workload filesystem path resolution and mutations run with the workload's filesystem credentials. These restrictions protect privileged agent configuration inside the guest; the VM and host relay remain the tenant isolation boundary.
 
@@ -60,15 +60,19 @@ The Go host control client returns ordinary Go errors and maps structured codes 
 
 | Method | Request | Terminal params |
 |---|---|---|
-| `ping` | `{}` | `{protocol:1, service:"sandbox-agent", portal:"control"}` |
+| `ping` | `{}` | `{protocol:1, service:"sandbox-agent", portal:"control", features:["workload_freezer"], state:"running"|"freezing"|"frozen"|"thawing"|"failed", frozen:bool, op_id:string, freeze_gen:number}` |
 | `reseed` | `{}`, `data`: 32..4096 bytes of fresh host entropy | `{entropy_bytes:number, reseed_ioctl:bool}` |
 | `clock_sync` | `{unix_seconds:number, nanoseconds:number}`; nanos <1e9 | `{}` |
+| `freeze` | `{op_id:string}` (`1..128` printable ASCII chars; fixed 5000ms timeout) | `{frozen:true, op_id:string, freeze_gen:number, populated:bool, state:"frozen"}` |
+| `thaw` | `{op_id?:string, freeze_gen?:number, abort?:bool, reclaim?:bool}` | `{frozen:false, freeze_gen:number, state:"running"}` |
 
-Reseed uses `RNDADDENTROPY` on `/dev/urandom` and `RNDRESEEDCRNG`. Only ENOTTY from the latter is treated as an older kernel without that ioctl and explicitly returns `reseed_ioctl:false`; other errors fail. It never changes machine-id or user-space RNG state. Clock sync calls `clock_settime(CLOCK_REALTIME)`. Missing device access/capabilities fail; these methods never shell out and never synthesize success.
+Reseed uses `RNDADDENTROPY` on `/dev/urandom` and `RNDRESEEDCRNG`. Only ENOTTY from the latter is treated as an older kernel without that ioctl and explicitly returns `reseed_ioctl:false`; other errors fail. It never changes machine-id or user-space RNG state. Clock sync calls `clock_settime(CLOCK_REALTIME)`; the host samples its wall clock after vsock connection establishment right before sending the frame. Missing device access/capabilities fail; these methods never shell out and never synthesize success.
+
+`freeze` acquires an exclusive `SpawnBarrier` write lock to drain in-flight workload spawns, writes `1` to `<unit_cgroup>/workload/cgroup.freeze`, and awaits kernel `frozen 1` confirmation via `inotify` plus readback within 5s. It rejects empty or invalid `op_id` values (`invalid`) and retired or foreign-owned `op_id` values (`conflict`), is idempotent for the currently active `op_id`, and rolls back + retires `op_id` on timeout. `thaw` supports three explicit modes: normal matched release (`op_id` + `freeze_gen`, idempotent on retry of the most recently thawed pair and `conflict` on stale generations), abort release (`abort:true, op_id`, retiring `op_id` even if already running so a delayed `freeze` cannot re-freeze the sandbox), and reclaim release (`reclaim:true, freeze_gen`, releasing inherited snapshot or restart-recovered freezes whose current generation matches `freeze_gen`). `thaw` never modifies `manual_quiesced`.
 
 ### Sandbox administration
 
-`activate` params: `{sandbox_id:string, hostname?:string, reset_identity?:bool, env?:object<string,string>, network:"none"|"proxy"|"direct", ca_pem?:string}`. Returns `{sandbox_id, network, identity_reset}`.
+`activate` params: `{sandbox_id:string, hostname?:string, reset_identity?:bool, env?:object<string,string>, network:"none"|"proxy"|"direct", ca_pem?:string, keep_frozen?:bool}`. Returns `{sandbox_id, network, identity_reset, state:"running"|"frozen"|"failed", frozen:bool, op_id:string, freeze_gen:number}`. When the workload latch is not `running` (`frozen` or `failed`), `keep_frozen=false` (the default) is rejected with `conflict` so release must go through explicit `thaw`. With `keep_frozen=true`, `activate` accepts `"running"`, `"frozen"`, or `"failed"`, applying identity, env, CA, and proxy bridge state without thawing; if the latch is `frozen` or `failed` it clears `manual_quiesced` so the subsequent `thaw(reclaim=true)` immediately opens workload admission, whereas if `running` (cold boot two-phase activation) it holds `manual_quiesced=true` until a follow-up `activate(keep_frozen=false)`.
 
 Each activation atomically replaces `/run/sandbox.env` with a JSON string-to-string environment object, mode 0600, synced before same-directory rename and directory sync. Omitted/empty env clears previous claim variables. The file is JSON rather than shell syntax; quotes/newlines are represented without shell evaluation. Only guest-visible variables or harmless placeholders belong here; host-only credentials must never be sent. Child processes load it at creation, then apply request env overrides.
 
@@ -80,11 +84,11 @@ A nonempty `ca_pem` (<=128 KiB, certificate PEM envelope) replaces `/run/sandbox
 
 `quiesce` params `{}` gates new workload requests and returns `{quiescent:bool, in_flight:number, running_processes:number, sessions:number}`. It reports true only with no other workload RPCs/raw forwards, no running managed processes, and no persistent sessions. Existing work is not killed. Call again after draining; `activate` opens admission again.
 
-`prepare_template` params `{}` gates admission, requires no workload RPCs/raw forwards or persistent sessions, disables proxy egress, clears sandbox ID, environment, CA, machine-id, exited records and retained agent logs, then `syncfs`s root. Returns `{quiescent:true, prepared:true}`. Running detached application processes are deliberately retained for warm templates. Their memory/env, application logs, shell histories and external registration state cannot be generically scrubbed by this method; the template builder must start from a clean build instance and explicitly clean application-specific material. Failure keeps admission gated. Activated template clones reopen admission.
+`prepare_template` params `{}` gates admission, requires no active workload RPCs/raw forwards or persistent sessions, freezes the workload cgroup (`op_id: "template-prepare"`), performs a bounded nonblocking pipe drain (up to 64 KiB per open stdout/stderr FD) on living detached processes before clearing retained agent logs, disables proxy egress, clears sandbox ID, environment, CA, machine-id, and exited records, then `syncfs`s root. Returns `{quiescent:true, prepared:true, frozen:true, op_id:"template-prepare", freeze_gen:number}`. Running detached application processes remain frozen in `workload/` for warm templates. Their memory/env, application logs, shell histories and external registration state cannot be generically scrubbed by this method; the template builder must start from a clean build instance and explicitly clean application-specific material. Failure keeps admission gated. Activated template clones apply configuration under `keep_frozen=true` and reopen admission on `thaw(reclaim=true)`.
 
 ## Workload methods (2048)
 
-`info {}` returns `{protocol:1, portal:"workload", sandbox_id, network, active:bool, processes:number, in_flight:number, quiesced:bool}`. `in_flight` excludes the info call itself and includes raw forwards. This handshake is permitted while quiesced; it is not an application health check.
+`info {}` returns `{protocol:1, portal:"workload", sandbox_id, network, active:bool, processes:number, in_flight:number, quiesced:bool, frozen:bool, state:"running"|"freezing"|"frozen"|"thawing"|"failed"}`. `in_flight` excludes the info call itself and includes raw forwards. `quiesced` is `true` for manual quiesce or any non-`frozen`, non-`running` freezer state (`freezing`/`thawing`/`failed`). This handshake is permitted while quiesced or frozen; it is not an application health check. Host readiness checks require `active=true && !quiesced && !frozen && state=="running"`.
 
 ### Processes and terminals
 

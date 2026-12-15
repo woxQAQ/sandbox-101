@@ -160,7 +160,7 @@ func (p *Plane) ensureEpochBound(ctx context.Context, principal auth.Principal, 
 	if err != nil {
 		return err
 	}
-	if settings.ActiveEpoch == p.epoch {
+	if !settings.NeedsRebind(view.Fenced, p.epoch) {
 		return nil
 	}
 	_, err = p.sandbox.Rebind(ctx, auth.Principal{

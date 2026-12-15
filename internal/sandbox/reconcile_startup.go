@@ -3,8 +3,10 @@ package sandbox
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"log/slog"
+	"time"
 
 	"github.com/woxQAQ/silo/internal/errs"
 	"github.com/woxQAQ/silo/internal/host/storage"
@@ -159,6 +161,9 @@ func (s *Service) reconcileRunningVMs(ctx context.Context) error {
 			continue
 		}
 		if obs.Alive {
+			if obs.Paused {
+				s.reconcilePausedVMAtStartup(ctx, vm)
+			}
 			// Live VMM survives daemon restart; dataplane ReconcileBindings will rebind egress.
 			continue
 		}
@@ -166,6 +171,64 @@ func (s *Service) reconcileRunningVMs(ctx context.Context) error {
 		s.markExitedVMAtStartup(ctx, vm)
 	}
 	return nil
+}
+
+func (s *Service) reconcilePausedVMAtStartup(ctx context.Context, vm VMRecord) {
+	if vm.Purpose != "sandbox" || vm.SandboxID == "" {
+		if err := store.WithWriteTx(ctx, s.database, func(tx *sql.Tx) error {
+			_, err := dbgen.New(tx).MarkVMDeleting(ctx, vm.ID)
+			return err
+		}); err != nil {
+			slog.Warn("silo failed to mark paused non-sandbox vm deleting at startup", "vm", vm.ID, errs.LogAttr(err))
+		}
+		return
+	}
+	sb, err := dbgen.New(s.database).GetSandbox(ctx, vm.SandboxID)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && (sb.State != types.StateRunning || sb.VmID != vm.ID)) {
+		if markErr := store.WithWriteTx(ctx, s.database, func(tx *sql.Tx) error {
+			_, err := dbgen.New(tx).MarkVMDeleting(ctx, vm.ID)
+			return err
+		}); markErr != nil {
+			slog.Warn("silo failed to mark detached paused vm deleting at startup", "vm", vm.ID, "sandbox", vm.SandboxID, errs.LogAttr(markErr))
+		}
+		return
+	}
+	if err != nil {
+		slog.Warn("silo quarantined paused vm with unreadable sandbox at startup", "vm", vm.ID, "sandbox", vm.SandboxID, errs.LogAttr(err))
+		s.quarantineStartupObject(ctx, vm.ID, vm.SandboxID, "startup paused vm sandbox lookup failed")
+		return
+	}
+	settings, present, decErr := store.UnmarshalDoc[Settings](sb.Settings)
+	if decErr != nil || !present {
+		s.quarantineStartupObject(ctx, vm.ID, vm.SandboxID, "corrupted sandbox settings")
+		return
+	}
+	// Preserve hard-fenced sandboxes untouched; only recover unfenced or rebind_in_progress sandboxes.
+	if settings.HardFenced(sb.Fenced != 0) {
+		return
+	}
+	expiredPauseInFlight := sb.Fenced == 0 && settings.PauseOpID != "" && !time.Now().UTC().Before(settings.Deadline)
+	if !expiredPauseInFlight {
+		if err := store.WithWriteTx(ctx, s.database, func(tx *sql.Tx) error {
+			return setSandboxFenceInTx(ctx, tx, sb.ID, FenceReasonRebindInProgress)
+		}); err != nil {
+			slog.Warn("silo failed to mark paused sandbox rebind_in_progress at startup", "vm", vm.ID, "sandbox", sb.ID, errs.LogAttr(err))
+			s.quarantineStartupObject(ctx, vm.ID, sb.ID, "startup paused vm fence update failed")
+			return
+		}
+	}
+	resource := vm.Resource(s.dataDir)
+	unpauseCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if err := s.backend.SetNetworkEnabled(unpauseCtx, resource, false); err != nil {
+		slog.Warn("silo failed to disable network on paused vm at startup", "vm", vm.ID, "sandbox", sb.ID, errs.LogAttr(err))
+		s.quarantineStartupObject(ctx, vm.ID, sb.ID, "startup paused vm network isolation failed")
+		return
+	}
+	if err := s.backend.Unpause(unpauseCtx, resource); err != nil {
+		slog.Warn("silo failed to unpause crashed capture vm at startup", "vm", vm.ID, "sandbox", sb.ID, errs.LogAttr(err))
+		s.quarantineStartupObject(ctx, vm.ID, sb.ID, "startup paused vm unpause failed")
+	}
 }
 
 func (s *Service) markExitedVMAtStartup(ctx context.Context, vm VMRecord) {

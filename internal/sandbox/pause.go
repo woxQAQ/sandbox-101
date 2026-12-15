@@ -85,12 +85,22 @@ func (s *Service) pauseLocked(ctx context.Context, params pauseParams) (types.Sa
 		return types.Sandbox{}, err
 	}
 
+	expiredPause := !time.Now().UTC().Before(settings.Deadline)
+	if expiredPause {
+		pauseOpID, err := s.ensureExpiredPauseOpID(ctx, sandboxID, settings.PauseOpID)
+		if err != nil {
+			return types.Sandbox{}, err
+		}
+		settings.PauseOpID = pauseOpID
+	}
+
 	captured, err := s.captureVM(ctx, captureParams{
 		VM:       vm,
 		TenantID: row.TenantID,
 		Adopt: func(tx *sql.Tx, snap dbgen.Snapshot) error {
 			settings.PausedUntil = time.Now().UTC().Add(s.pausedTTL)
 			settings.ActiveEpoch = ""
+			settings.PauseOpID = ""
 			settings.ActiveRevision++
 			q := dbgen.New(tx)
 			if err := store.RequireOne(q.UpdateSandboxPaused(ctx, dbgen.UpdateSandboxPausedParams{
@@ -107,9 +117,10 @@ func (s *Service) pauseLocked(ctx context.Context, params pauseParams) (types.Sa
 			}
 			return store.RequireOne(q.MarkVMDeleting(ctx, vm.ID))
 		},
-		PauseDeadline: settings.Deadline,
-		ResumeAfter:   false,
-		Guard:         guard,
+		ExpiredPause: expiredPause,
+		FreezeOpID:   settings.PauseOpID,
+		ResumeAfter:  false,
+		Guard:        guard,
 	})
 	if err != nil {
 		return types.Sandbox{}, err
@@ -132,4 +143,45 @@ func (s *Service) pauseLocked(ctx context.Context, params pauseParams) (types.Sa
 	}
 
 	return s.catalog.Get(ctx, principal, sandboxID)
+}
+
+func (s *Service) ensureExpiredPauseOpID(ctx context.Context, sandboxID, current string) (string, error) {
+	if current != "" {
+		return current, nil
+	}
+	return s.persistPauseOpID(ctx, sandboxID, newID("op-"), false)
+}
+
+func (s *Service) persistPauseOpID(ctx context.Context, sandboxID, opID string, overwrite bool) (string, error) {
+	persistedOpID := opID
+	err := store.WithWriteTxIf(ctx, s.database, s.admissionGate.Check, func(tx *sql.Tx) error {
+		q := dbgen.New(tx)
+		row, err := q.GetSandbox(ctx, sandboxID)
+		if err != nil {
+			return err
+		}
+		if row.State != types.StateRunning || row.Fenced != 0 {
+			return errs.Fail(ErrConflict, "sandbox.pause.invalid_state", slog.String("sandbox", sandboxID))
+		}
+		persisted, present, err := store.UnmarshalDoc[Settings](row.Settings)
+		if err != nil || !present {
+			return errs.Fail(ErrIncompatible, "sandbox.pause.corrupt_settings", slog.String("sandbox", sandboxID))
+		}
+		if !overwrite && persisted.PauseOpID != "" {
+			persistedOpID = persisted.PauseOpID
+			return nil
+		}
+		persisted.PauseOpID = opID
+		// Use SetSandboxFence(fenced=0) under lifecycle+config locks so internal
+		// PauseOpID bookkeeping does not bump config_revision or touch sandboxes.state.
+		return store.RequireOne(q.SetSandboxFence(ctx, dbgen.SetSandboxFenceParams{
+			Fenced:   0,
+			Settings: store.MarshalDoc(persisted),
+			ID:       sandboxID,
+		}))
+	})
+	if err != nil {
+		return "", err
+	}
+	return persistedOpID, nil
 }

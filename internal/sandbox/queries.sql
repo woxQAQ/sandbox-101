@@ -41,7 +41,7 @@ SET settings=?, config_revision=config_revision+1, fenced=?
 WHERE id=? AND config_revision=?;
 
 -- name: SetSandboxFence :execrows
-UPDATE sandboxes SET fenced=? WHERE id=?;
+UPDATE sandboxes SET fenced=?, settings=? WHERE id=?;
 
 -- name: MarkSandboxTerminated :execrows
 UPDATE sandboxes

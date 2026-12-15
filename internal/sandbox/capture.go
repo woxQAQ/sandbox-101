@@ -26,9 +26,17 @@ type captureParams struct {
 	PoolKey         string
 	Adopt           func(*sql.Tx, dbgen.Snapshot) error
 	SkipContentHash bool
-	PauseDeadline   time.Time
+	ExpiredPause    bool
+	FreezeOpID      string
 	ResumeAfter     bool
 	Guard           *idemGuard
+}
+
+func (p captureParams) effectiveFreezeOpID(planOpID string) string {
+	if p.FreezeOpID != "" {
+		return p.FreezeOpID
+	}
+	return planOpID
 }
 
 type captureResult struct {
@@ -80,9 +88,29 @@ func validateCaptureParams(params captureParams) error {
 	return nil
 }
 
+const captureRecoveryTimeout = 10 * time.Second
+
+func (s *Service) detachedRecoveryContext(parent context.Context) (context.Context, context.CancelFunc) {
+	timeout := captureRecoveryTimeout
+	if s.recoveryTimeout > 0 {
+		timeout = s.recoveryTimeout
+	}
+	return context.WithTimeout(context.WithoutCancel(parent), timeout)
+}
+
+func shouldFenceCaptureFailure(params captureParams) bool {
+	if params.VM.SandboxID == "" {
+		return false
+	}
+	return !params.ExpiredPause
+}
+
 func (s *Service) captureVM(ctx context.Context, params captureParams) (result captureResult, err error) {
 	if err := validateCaptureParams(params); err != nil {
 		return captureResult{}, err
+	}
+	if s.guest == nil {
+		return captureResult{}, errs.Fail(ErrIncompatible, "sandbox.capture.guest_unavailable")
 	}
 	plan := s.newCapturePlan(params)
 	releasePin := s.snapshots.Pin(plan.snapID)
@@ -107,35 +135,40 @@ func (s *Service) captureVM(ctx context.Context, params captureParams) (result c
 	if err != nil {
 		return fail(err)
 	}
+	freeze, err := s.freezeForCapture(ctx, params, resource, params.effectiveFreezeOpID(plan.opID))
+	if err != nil {
+		return fail(err)
+	}
+
+	state := &captureRunState{
+		resource:     resource,
+		freezeOpID:   freeze.OpID,
+		freezeGen:    freeze.FreezeGen,
+		freezeHeld:   true,
+		expiredPause: params.ExpiredPause,
+	}
+	defer func() {
+		if state.needsRecovery(params.ResumeAfter, err) {
+			_ = s.recoverAndFenceCapture(ctx, params, state)
+		}
+	}()
+
 	if err = s.fault("capture.pause"); err != nil {
 		return fail(err)
 	}
+	state.pauseAttempted = true
 	if err = s.backend.Pause(ctx, resource); err != nil {
 		return fail(err)
 	}
-	paused := true
-	unpause := func() error {
-		if !paused {
-			return nil
-		}
-		paused = false
-		return s.backend.Unpause(context.WithoutCancel(ctx), resource)
-	}
-	defer func() {
-		if paused && (params.ResumeAfter || err != nil) {
-			if unpauseErr := unpause(); unpauseErr != nil && time.Now().Before(params.PauseDeadline) {
-				s.fenceSandbox(context.Background(), params.VM.SandboxID)
-			}
-		}
-	}()
+	state.pauseConfirmed = true
 
 	diskReflinked, err := s.capturePausedArtifacts(ctx, resource, boundary)
 	if err != nil {
 		return fail(err)
 	}
 	if params.ResumeAfter {
-		if err = unpause(); err != nil {
-			return fail(err)
+		if resumeErr := s.recoverAndFenceCapture(ctx, params, state); resumeErr != nil {
+			return fail(resumeErr)
 		}
 	}
 
@@ -150,6 +183,156 @@ func (s *Service) captureVM(ctx context.Context, params captureParams) (result c
 		Manifest:   manifest,
 		ReleasePin: releasePin,
 	}, nil
+}
+
+func (s *Service) recoverAndFenceCapture(ctx context.Context, params captureParams, state *captureRunState) error {
+	state.recoveryAttempted = true
+	recCtx, recCancel := s.detachedRecoveryContext(ctx)
+	defer recCancel()
+	recErr := s.recoverCaptureState(recCtx, state)
+	if recErr != nil && shouldFenceCaptureFailure(params) {
+		s.fenceSandbox(ctx, params.VM.SandboxID, FenceReasonUncertainCapture)
+	}
+	return recErr
+}
+
+type captureRunState struct {
+	resource          host.Resource
+	freezeOpID        string
+	freezeGen         uint64
+	freezeHeld        bool
+	expiredPause      bool
+	pauseAttempted    bool
+	pauseConfirmed    bool
+	recoveryAttempted bool
+}
+
+func (st *captureRunState) needsRecovery(resumeAfter bool, err error) bool {
+	if st.recoveryAttempted {
+		return false
+	}
+	if st.expiredPause {
+		return err != nil && st.pauseAttempted
+	}
+	return (st.pauseAttempted || st.freezeHeld) && (resumeAfter || err != nil)
+}
+
+func confirmGuestFreeze(vmID, opID string, frozen host.GuestFreeze) (host.GuestFreeze, error) {
+	if !frozen.Frozen || frozen.FreezeGen == 0 {
+		return host.GuestFreeze{}, errs.Fail(ErrIncompatible, "sandbox.capture.freeze_unconfirmed", slog.String("vm", vmID))
+	}
+	if frozen.OpID == "" {
+		frozen.OpID = opID
+	}
+	return frozen, nil
+}
+
+func (s *Service) freezeForCapture(
+	ctx context.Context,
+	params captureParams,
+	resource host.Resource,
+	opID string,
+) (host.GuestFreeze, error) {
+	if err := s.fault("capture.freeze"); err != nil {
+		return host.GuestFreeze{}, err
+	}
+	if params.ExpiredPause {
+		if err := s.backend.SetNetworkEnabled(ctx, resource, false); err != nil {
+			return host.GuestFreeze{}, err
+		}
+		if obs, inspectErr := s.backend.Inspect(ctx, resource); inspectErr == nil && obs.Alive && obs.Paused {
+			if err := s.backend.Unpause(ctx, resource); err != nil {
+				return host.GuestFreeze{}, err
+			}
+		}
+	}
+	frozen, err := s.guest.Freeze(ctx, resource, opID)
+	if err == nil {
+		return confirmGuestFreeze(params.VM.ID, opID, frozen)
+	}
+	if params.ExpiredPause && errors.Is(err, host.ErrConflict) && frozen.State == "running" && !frozen.Frozen {
+		return s.retryRetiredExpiredFreeze(ctx, params, resource)
+	}
+	if !params.ExpiredPause {
+		s.recoverFailedFreeze(ctx, params, resource, opID, err)
+	}
+	return host.GuestFreeze{}, err
+}
+
+func (s *Service) retryRetiredExpiredFreeze(
+	ctx context.Context,
+	params captureParams,
+	resource host.Resource,
+) (host.GuestFreeze, error) {
+	nextOpID, err := s.persistPauseOpID(ctx, params.VM.SandboxID, newID("op-"), true)
+	if err != nil {
+		return host.GuestFreeze{}, err
+	}
+	frozen, err := s.guest.Freeze(ctx, resource, nextOpID)
+	if err != nil {
+		return host.GuestFreeze{}, err
+	}
+	return confirmGuestFreeze(params.VM.ID, nextOpID, frozen)
+}
+
+func (s *Service) recoverFailedFreeze(
+	ctx context.Context,
+	params captureParams,
+	resource host.Resource,
+	opID string,
+	freezeErr error,
+) {
+	uncertain := errs.IsUncertain(freezeErr) || ctx.Err() != nil
+	recCtx, recCancel := s.detachedRecoveryContext(ctx)
+	defer recCancel()
+	_, abortErr := s.guest.Thaw(recCtx, resource, host.GuestThawRequest{
+		Mode: host.GuestThawAbort,
+		OpID: opID,
+	})
+	if uncertain && abortErr != nil && shouldFenceCaptureFailure(params) {
+		s.fenceSandbox(ctx, params.VM.SandboxID, FenceReasonUncertainCapture)
+	}
+}
+
+func (s *Service) recoverCaptureState(ctx context.Context, state *captureRunState) error {
+	if state.pauseAttempted {
+		needUnpause := state.pauseConfirmed
+		if !needUnpause {
+			obs, inspectErr := s.backend.Inspect(ctx, state.resource)
+			needUnpause = inspectErr != nil || (obs.Alive && obs.Paused)
+		}
+		if needUnpause {
+			if state.expiredPause {
+				if err := s.backend.SetNetworkEnabled(ctx, state.resource, false); err != nil {
+					return err
+				}
+			}
+			if err := s.backend.Unpause(ctx, state.resource); err != nil {
+				return err
+			}
+		}
+		state.pauseAttempted = false
+		state.pauseConfirmed = false
+	}
+	if state.freezeHeld && !state.expiredPause {
+		req := host.GuestThawRequest{
+			Mode:      host.GuestThawOwned,
+			OpID:      state.freezeOpID,
+			FreezeGen: state.freezeGen,
+		}
+		thawed, err := s.guest.Thaw(ctx, state.resource, req)
+		if err != nil && errs.IsUncertain(err) && ctx.Err() == nil {
+			thawed, err = s.guest.Thaw(ctx, state.resource, req)
+		}
+		if err != nil {
+			return err
+		}
+		if thawed.Frozen {
+			return errs.NewUncertain("sandbox.capture.thaw_still_frozen", slog.String("vm", state.resource.VMID))
+		}
+		state.freezeHeld = false
+	}
+	return nil
 }
 
 func (s *Service) finalizeCapturePublication(
@@ -304,6 +487,7 @@ func (s *Service) sealCapturePublication(
 		Image:         vm.ImageDigest,
 		Shape:         vm.Shape,
 		Compatibility: s.backend.Compatibility(),
+		GuestFeatures: []string{snapshot.GuestFeatureWorkloadFreezer},
 		Directory:     boundary.SnapshotDirIdentity,
 		Files:         files,
 		FileStats:     fileStats,

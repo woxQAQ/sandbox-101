@@ -1,16 +1,105 @@
-use crate::{Agent, env_map, number, string, wire::Frame};
-use crate::{Error, Result, ResultContext};
+use crate::{
+    Agent, env_map,
+    freezer::{FEATURE_WORKLOAD_FREEZER, TEMPLATE_PREPARE_OP_ID, ThawRequest},
+    number, string,
+    wire::Frame,
+};
+use crate::{Error, ErrorCode, Result, ResultContext};
 use serde_json::json;
-use std::{fs::OpenOptions, io::Read, os::fd::AsRawFd, sync::Arc};
+use std::{fs::OpenOptions, io::Read, os::fd::AsRawFd, sync::Arc, sync::atomic::Ordering};
+
+fn opt_bool(p: &serde_json::Value, key: &str) -> Result<bool> {
+    match p.get(key) {
+        None => Ok(false),
+        Some(value) => value
+            .as_bool()
+            .ok_or_else(|| Error::new(ErrorCode::Invalid, format!("{key} must be a boolean"))),
+    }
+}
+
+pub fn ping(agent: &Arc<Agent>, frame: &Frame) -> Result<Frame> {
+    let snap = agent.freezer.snapshot();
+    Ok(frame.reply(
+        json!({
+            "protocol": 1,
+            "service": "sandbox-agent",
+            "portal": "control",
+            "features": [FEATURE_WORKLOAD_FREEZER],
+            "state": snap.state,
+            "frozen": snap.frozen,
+            "op_id": snap.op_id,
+            "freeze_gen": snap.freeze_gen,
+        }),
+        vec![],
+        true,
+    ))
+}
+
+pub async fn freeze(agent: &Arc<Agent>, frame: &Frame) -> Result<Frame> {
+    let p = frame.params_json();
+    let op_id = string(&p, "op_id")?;
+    let outcome = agent.freezer.freeze(op_id, &agent.spawn_barrier).await?;
+    Ok(frame.reply(
+        json!({
+            "frozen": outcome.frozen,
+            "op_id": outcome.op_id,
+            "freeze_gen": outcome.freeze_gen,
+            "populated": outcome.populated,
+            "state": "frozen",
+        }),
+        vec![],
+        true,
+    ))
+}
+
+pub async fn thaw(agent: &Arc<Agent>, frame: &Frame) -> Result<Frame> {
+    let p = frame.params_json();
+    let op_id = match p.get("op_id") {
+        None => None,
+        Some(_) => Some(string(&p, "op_id")?.to_owned()),
+    };
+    let freeze_gen = match p.get("freeze_gen") {
+        None => None,
+        Some(_) => Some(number(&p, "freeze_gen")?),
+    };
+    let abort = opt_bool(&p, "abort")?;
+    let reclaim = opt_bool(&p, "reclaim")?;
+    ensure!(
+        !(abort && reclaim),
+        "thaw cannot specify both abort and reclaim"
+    );
+    if let Some(id) = op_id.as_deref() {
+        crate::freezer::validate_op_id(id)?;
+    }
+    let req = if abort {
+        let op_id =
+            op_id.ok_or_else(|| Error::new(ErrorCode::Invalid, "abort thaw requires op_id"))?;
+        ThawRequest::Abort { op_id }
+    } else if reclaim {
+        let freeze_gen = freeze_gen
+            .ok_or_else(|| Error::new(ErrorCode::Invalid, "reclaim thaw requires freeze_gen"))?;
+        ThawRequest::Reclaim { freeze_gen }
+    } else {
+        let op_id = op_id.ok_or_else(|| Error::new(ErrorCode::Invalid, "thaw requires op_id"))?;
+        let freeze_gen =
+            freeze_gen.ok_or_else(|| Error::new(ErrorCode::Invalid, "thaw requires freeze_gen"))?;
+        ThawRequest::Owned { op_id, freeze_gen }
+    };
+    let outcome = agent.freezer.thaw(req).await?;
+    Ok(frame.reply(
+        json!({
+            "frozen": outcome.frozen,
+            "freeze_gen": outcome.freeze_gen,
+            "state": "running",
+        }),
+        vec![],
+        true,
+    ))
+}
 
 pub fn dispatch(frame: &Frame) -> Result<Frame> {
     let p = frame.params_json();
     match frame.method.as_str() {
-        "ping" => Ok(frame.reply(
-            json!({"protocol":1,"service":"sandbox-agent","portal":"control"}),
-            vec![],
-            true,
-        )),
         "reseed" => {
             ensure!(
                 (32..=4096).contains(&frame.data.len()),
@@ -74,21 +163,34 @@ pub fn dispatch(frame: &Frame) -> Result<Frame> {
 }
 
 pub async fn prepare_template(agent: &Arc<Agent>, frame: &Frame) -> Result<Frame> {
-    agent
-        .quiesced
-        .store(true, std::sync::atomic::Ordering::SeqCst);
+    agent.manual_quiesced.store(true, Ordering::SeqCst);
     ensure!(
         agent.requests.available_permits() == 128
-            && agent
-                .active_streams
-                .load(std::sync::atomic::Ordering::SeqCst)
-                == 0,
+            && agent.active_streams.load(Ordering::SeqCst) == 0,
         Quiesced => "other RPCs are still in flight; retry after draining"
     );
     ensure!(
         agent.sessions.lock().await.is_empty(),
         Quiesced => "remove persistent sessions before preparing a template"
     );
+    // Freeze workload before draining pipes and clearing logs so detached processes
+    // cannot emit new log chunks or dirty files after scrubbing and syncfs(/).
+    let outcome = agent
+        .freezer
+        .freeze(TEMPLATE_PREPARE_OP_ID, &agent.spawn_barrier)
+        .await?;
+    let living: Vec<_> = agent
+        .processes
+        .lock()
+        .await
+        .values()
+        .filter(|p| p.status.lock().unwrap().exit.is_none())
+        .cloned()
+        .collect();
+    for process in &living {
+        process.drain_outputs().await;
+    }
+
     let mut activation = agent.activation.lock().await;
     activation.network = "none".into();
     activation.sandbox_id.clear();
@@ -117,7 +219,17 @@ pub async fn prepare_template(agent: &Arc<Agent>, frame: &Frame) -> Result<Frame
             Error::from(std::io::Error::last_os_error()).context("syncfs / preparing template")
         );
     }
-    Ok(frame.reply(json!({"quiescent":true,"prepared":true}), vec![], true))
+    Ok(frame.reply(
+        json!({
+            "quiescent": true,
+            "prepared": true,
+            "frozen": true,
+            "op_id": outcome.op_id,
+            "freeze_gen": outcome.freeze_gen,
+        }),
+        vec![],
+        true,
+    ))
 }
 
 pub async fn activate(agent: &Arc<Agent>, frame: &Frame) -> Result<Frame> {
@@ -130,12 +242,8 @@ pub async fn activate(agent: &Arc<Agent>, frame: &Frame) -> Result<Frame> {
         "invalid network mode"
     );
     let env = env_map(&p)?;
-    let reset = p
-        .get("reset_identity")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
-    let mut activation = agent.activation.lock().await;
-    // Validate inputs before mutating host-facing state so invalid requests do not corrupt activation.
+    let reset = opt_bool(&p, "reset_identity")?;
+    let keep_frozen = opt_bool(&p, "keep_frozen")?;
     let ca = p.get("ca_pem").and_then(|v| v.as_str()).unwrap_or("");
     ensure!(ca.len() <= 128 * 1024, ResourceExhausted => "CA PEM exceeds 128 KiB");
     if !ca.is_empty() {
@@ -158,6 +266,24 @@ pub async fn activate(agent: &Arc<Agent>, frame: &Frame) -> Result<Frame> {
     } else {
         None
     };
+
+    let _op_guard = agent.freezer.lock_ops().await;
+    let mut activation = agent.activation.lock().await;
+    let snap = agent.freezer.snapshot();
+    if !keep_frozen {
+        ensure!(
+            snap.state == "running",
+            Conflict => "workload is not running ({}); thaw explicitly before activate",
+            snap.state
+        );
+    } else {
+        ensure!(
+            matches!(snap.state, "running" | "frozen" | "failed"),
+            Conflict => "workload freezer is in {} state",
+            snap.state
+        );
+    }
+
     // Disallow egress while committing activation, including on a partial failure.
     activation.network = "none".into();
     activation.generation += 1;
@@ -196,11 +322,26 @@ pub async fn activate(agent: &Arc<Agent>, frame: &Frame) -> Result<Frame> {
     crate::fs::atomic_write(&agent.config.env_file, &serde_json::to_vec(&env)?, 0o600)?;
     activation.sandbox_id = id.into();
     activation.network = network.into();
-    agent
-        .quiesced
-        .store(false, std::sync::atomic::Ordering::SeqCst);
+    if keep_frozen {
+        // When frozen or failed, WorkloadLatch already gates all workload admission;
+        // clear any manual_quiesced so subsequent thaw(reclaim=true) opens admission.
+        // When running, gate new workload admission until explicit releaseWorkload.
+        agent
+            .manual_quiesced
+            .store(snap.state == "running", Ordering::SeqCst);
+    } else {
+        agent.manual_quiesced.store(false, Ordering::SeqCst);
+    }
     Ok(frame.reply(
-        json!({"sandbox_id":id,"network":network,"identity_reset":reset}),
+        json!({
+            "sandbox_id": id,
+            "network": network,
+            "identity_reset": reset,
+            "state": snap.state,
+            "frozen": snap.frozen,
+            "op_id": snap.op_id,
+            "freeze_gen": snap.freeze_gen,
+        }),
         vec![],
         true,
     ))

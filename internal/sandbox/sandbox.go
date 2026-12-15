@@ -39,11 +39,14 @@ type ImageResolver interface {
 	Resolve(ctx context.Context, tenantID, input string) (string, error)
 }
 
-// Guest drives Control and Workload guest-agent RPCs during sandbox activation
-// and template builds.
+// Guest drives Control and Workload guest-agent RPCs during sandbox activation,
+// capture freeze/thaw barriers, and template builds.
 type Guest interface {
 	Info(ctx context.Context, resource host.Resource) error
-	Activate(ctx context.Context, resource host.Resource, activation host.GuestActivation) error
+	Activate(ctx context.Context, resource host.Resource, activation host.GuestActivation) (host.GuestFreeze, error)
+	Freeze(ctx context.Context, resource host.Resource, opID string) (host.GuestFreeze, error)
+	Thaw(ctx context.Context, resource host.Resource, req host.GuestThawRequest) (host.GuestFreeze, error)
+	SyncClock(ctx context.Context, resource host.Resource) error
 	PrepareTemplate(ctx context.Context, resource host.Resource) error
 	Exec(ctx context.Context, resource host.Resource, command string) error
 }
@@ -101,6 +104,7 @@ type Service struct {
 	maxWarm              int
 	warmTargets          []WarmTarget
 	faultHook            func(string) error
+	recoveryTimeout      time.Duration
 	cloneReflinkWarnOnce sync.Once
 }
 
@@ -178,14 +182,39 @@ func (s *Service) beginMutation() (func(), error) {
 	return s.lifetime.End, nil
 }
 
-func (s *Service) fenceSandbox(ctx context.Context, sandboxID string) {
-	if err := store.WithWriteTx(ctx, s.database, func(tx *sql.Tx) error {
-		return store.RequireOne(dbgen.New(tx).SetSandboxFence(ctx, dbgen.SetSandboxFenceParams{
-			Fenced: 1,
-			ID:     sandboxID,
-		}))
+func setSandboxFenceInTx(ctx context.Context, tx *sql.Tx, sandboxID, reason string) error {
+	q := dbgen.New(tx)
+	row, err := q.GetSandbox(ctx, sandboxID)
+	if err != nil {
+		return err
+	}
+	settings, present, err := store.UnmarshalDoc[Settings](row.Settings)
+	if err != nil {
+		return err
+	}
+	if !present {
+		return fmt.Errorf("sandbox %s has empty settings", sandboxID)
+	}
+	settings.FenceReason = reason
+	return store.RequireOne(q.SetSandboxFence(ctx, dbgen.SetSandboxFenceParams{
+		Fenced:   1,
+		Settings: store.MarshalDoc(settings),
+		ID:       sandboxID,
+	}))
+}
+
+const fencePersistTimeout = 5 * time.Second
+
+func (s *Service) fenceSandbox(ctx context.Context, sandboxID, reason string) {
+	if sandboxID == "" {
+		return
+	}
+	fenceCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), fencePersistTimeout)
+	defer cancel()
+	if err := store.WithWriteTx(fenceCtx, s.database, func(tx *sql.Tx) error {
+		return setSandboxFenceInTx(fenceCtx, tx, sandboxID, reason)
 	}); err != nil {
-		slog.Warn("silo failed to fence sandbox", "sandbox", sandboxID, errs.LogAttr(err))
+		slog.Warn("silo failed to fence sandbox", "sandbox", sandboxID, "reason", reason, errs.LogAttr(err))
 	}
 }
 

@@ -4,9 +4,13 @@ import (
 	"context"
 	"crypto/rand"
 	"fmt"
+	"log/slog"
 	"net"
 	"time"
 
+	"github.com/woxQAQ/silo/internal/errs"
+	"github.com/woxQAQ/silo/internal/host"
+	"github.com/woxQAQ/silo/internal/store/snapshot"
 	"github.com/woxQAQ/silo/protocol"
 )
 
@@ -42,10 +46,10 @@ func (a controlAgent) dialControl(ctx context.Context, method string) (net.Conn,
 	}
 }
 
-func (a controlAgent) call(ctx context.Context, method string, params map[string]any, data []byte) error {
+func (a controlAgent) call(ctx context.Context, method string, paramsFn func() map[string]any, data []byte) (map[string]any, error) {
 	conn, err := a.dialControl(ctx, method)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer func() {
 		_ = conn.Close()
@@ -53,6 +57,10 @@ func (a controlAgent) call(ctx context.Context, method string, params map[string
 	deadline, _ := ctx.Deadline()
 	_ = conn.SetDeadline(deadline)
 	id := a.instance + "/sys-" + rand.Text()
+	var params map[string]any
+	if paramsFn != nil {
+		params = paramsFn()
+	}
 	if err = protocol.WriteFrame(
 		conn,
 		&protocol.Frame{
@@ -63,28 +71,42 @@ func (a controlAgent) call(ctx context.Context, method string, params map[string
 			EOF:    true,
 		},
 	); err != nil {
-		return err
+		return nil, err
 	}
 	frame, err := protocol.ReadFrame(conn)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if frame.ID != id || !frame.EOF {
-		return fmt.Errorf("uncorrelated or nonterminal system agent reply")
+		return nil, fmt.Errorf("uncorrelated or nonterminal system agent reply")
 	}
 	if frame.Error != "" {
-		return fmt.Errorf("agent %s: %s", method, frame.Error)
+		return nil, fmt.Errorf("agent %s: %s", method, frame.Error)
 	}
 	if method == "ping" {
 		if frame.Params == nil || frame.Params["protocol"] != float64(1) || frame.Params["portal"] != "control" {
-			return fmt.Errorf("incompatible control agent portal")
+			return nil, fmt.Errorf("incompatible control agent portal")
 		}
 	}
-	return nil
+	return frame.Params, nil
+}
+
+func hasFeature(raw any, want string) bool {
+	list, ok := raw.([]any)
+	if !ok {
+		return false
+	}
+	for _, entry := range list {
+		if name, ok := entry.(string); ok && name == want {
+			return true
+		}
+	}
+	return false
 }
 
 // SystemAgent verifies the Control portal on the explicit vsock endpoint. On
-// restore it also reseeds the kernel and synchronizes time before returning.
+// restore it dynamically verifies the workload freezer feature and frozen==true
+// before reseeding the kernel and synchronizing time with a post-dial timestamp.
 func SystemAgent(ctx context.Context, socket, instance string, restore bool) error {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
@@ -92,24 +114,36 @@ func SystemAgent(ctx context.Context, socket, instance string, restore bool) err
 		socket:   socket,
 		instance: instance,
 	}
-	if err := agent.call(ctx, "ping", nil, nil); err != nil {
+	pingParams, err := agent.call(ctx, "ping", nil, nil)
+	if err != nil {
 		return err
 	}
 	if restore {
+		if !hasFeature(pingParams["features"], snapshot.GuestFeatureWorkloadFreezer) {
+			return errs.Fail(host.ErrIncompatible, "guest.system.missing_workload_freezer")
+		}
+		frozen, _ := pingParams["frozen"].(bool)
+		if !frozen {
+			return errs.Fail(host.ErrIncompatible, "guest.system.restore_not_frozen",
+				slog.Any("state", pingParams["state"]),
+			)
+		}
 		entropy := make([]byte, 64)
 		if _, err := rand.Read(entropy); err != nil {
 			return err
 		}
-		if err := agent.call(ctx, "reseed", nil, entropy); err != nil {
+		if _, err := agent.call(ctx, "reseed", nil, entropy); err != nil {
 			return err
 		}
-		now := time.Now()
-		if err := agent.call(
+		if _, err := agent.call(
 			ctx,
 			"clock_sync",
-			map[string]any{
-				"unix_seconds": now.Unix(),
-				"nanoseconds":  now.Nanosecond(),
+			func() map[string]any {
+				now := time.Now()
+				return map[string]any{
+					"unix_seconds": now.Unix(),
+					"nanoseconds":  now.Nanosecond(),
+				}
 			},
 			nil,
 		); err != nil {

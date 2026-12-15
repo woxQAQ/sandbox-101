@@ -143,6 +143,9 @@ func validateSnapshotManifest(snap dbgen.Snapshot, m SnapshotManifest) error {
 	if m.ID != snap.ID || m.TenantID != snap.TenantID || m.Image != snap.ImageDigest || m.Shape != snapshotShape(snap) {
 		return errs.Fail(ErrIncompatible, "sandbox.snapshot.metadata", slog.String("snapshot", snap.ID))
 	}
+	if !m.HasGuestFeature(snapshot.GuestFeatureWorkloadFreezer) {
+		return errs.Fail(ErrIncompatible, "sandbox.snapshot.missing_workload_freezer", slog.String("snapshot", snap.ID))
+	}
 	return nil
 }
 

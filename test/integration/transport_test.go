@@ -56,6 +56,12 @@ func TestRustAgentThroughSandboxRelay(t *testing.T) {
 			"session_id": "absent",
 		}, "not_found"},
 		{"ping", map[string]any{}, "unauthorized"},
+		{"freeze", map[string]any{
+			"op_id": "attack",
+		}, "unauthorized"},
+		{"thaw", map[string]any{
+			"op_id": "attack",
+		}, "unauthorized"},
 		{"activate", map[string]any{
 			"sandbox_id": "attack",
 		}, "unauthorized"},

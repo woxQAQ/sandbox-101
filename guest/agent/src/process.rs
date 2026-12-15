@@ -8,7 +8,7 @@ use crate::{Error, ErrorCode, Result, ResultContext};
 use serde_json::json;
 use std::{
     collections::{BTreeMap, VecDeque},
-    os::fd::{AsRawFd, FromRawFd, OwnedFd},
+    os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd},
     process::Stdio,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -16,11 +16,12 @@ use std::{
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
     process::Command,
-    sync::broadcast,
+    sync::{broadcast, mpsc, oneshot},
 };
 use tokio_util::sync::CancellationToken;
 
 const LOG_BYTES: usize = 1024 * 1024;
+const TEMPLATE_PIPE_DRAIN_CAP: usize = 64 * 1024;
 #[derive(Clone)]
 pub struct Log {
     pub sequence: u64,
@@ -42,8 +43,19 @@ pub struct Process {
     pub status: Mutex<Status>,
     pub events: broadcast::Sender<Log>,
     pub changed: tokio::sync::Notify,
+    drain_txs: Mutex<Vec<mpsc::Sender<oneshot::Sender<()>>>>,
 }
 impl Process {
+    pub async fn drain_outputs(&self) {
+        let txs = self.drain_txs.lock().unwrap().clone();
+        for tx in txs {
+            let (ack_tx, ack_rx) = oneshot::channel();
+            if tx.send(ack_tx).await.is_ok() {
+                let _ = tokio::time::timeout(Duration::from_secs(2), ack_rx).await;
+            }
+        }
+    }
+
     pub fn expired(&self) -> bool {
         self.status
             .lock()
@@ -84,9 +96,36 @@ impl Process {
     }
 }
 
-pub fn restrict(command: &mut Command, uid: u32, gid: u32, session: bool) {
+pub fn restrict(
+    command: &mut Command,
+    uid: u32,
+    gid: u32,
+    session: bool,
+    workload_procs_fd: Option<RawFd>,
+) {
     unsafe {
         command.pre_exec(move || {
+            // Attach to the workload cgroup before setsid/setuid while still euid 0.
+            // Uses a pre-opened O_CLOEXEC descriptor so execve never leaks it.
+            if let Some(procs_fd) = workload_procs_fd {
+                let data = b"0\n";
+                let mut written = 0usize;
+                while written < data.len() {
+                    let n = libc::write(
+                        procs_fd,
+                        data.as_ptr().add(written).cast(),
+                        data.len() - written,
+                    );
+                    if n < 0 {
+                        let err = std::io::Error::last_os_error();
+                        if err.raw_os_error() == Some(libc::EINTR) {
+                            continue;
+                        }
+                        return Err(err);
+                    }
+                    written += n as usize;
+                }
+            }
             if session && libc::setsid() < 0 {
                 return Err(std::io::Error::last_os_error());
             }
@@ -152,38 +191,102 @@ pub fn command_with_env(
         );
     }
     cmd.kill_on_drop(true);
-    restrict(&mut cmd, agent.config.uid, agent.config.gid, true);
+    restrict(
+        &mut cmd,
+        agent.config.uid,
+        agent.config.gid,
+        true,
+        agent.freezer.workload_procs_fd(),
+    );
     Ok(cmd)
 }
 
-async fn pump<R: AsyncRead + Unpin>(
+fn drain_pipe_nonblocking(
+    fd: RawFd,
+    process: &Process,
+    stream: &'static str,
+    max_bytes: usize,
+) -> bool {
+    let mut drained = 0usize;
+    let mut buf = [0u8; 8192];
+    while drained < max_bytes {
+        let mut pfd = libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let rc = unsafe { libc::poll(&mut pfd, 1, 0) };
+        if rc <= 0 || (pfd.revents & (libc::POLLIN | libc::POLLHUP)) == 0 {
+            return false;
+        }
+        let want = (max_bytes - drained).min(buf.len());
+        let n = unsafe { libc::read(fd, buf.as_mut_ptr().cast(), want) };
+        if n < 0 {
+            let err = std::io::Error::last_os_error();
+            if err.raw_os_error() == Some(libc::EINTR) {
+                continue;
+            }
+            return false;
+        }
+        if n == 0 {
+            return true;
+        }
+        let n = n as usize;
+        drained += n;
+        process.append(stream, buf[..n].to_vec());
+    }
+    false
+}
+
+async fn pump<R: AsyncRead + AsRawFd + Unpin>(
     mut reader: R,
     process: Arc<Process>,
     stream: &'static str,
     out: Option<Output>,
     cancel: CancellationToken,
+    mut drain_rx: mpsc::Receiver<oneshot::Sender<()>>,
 ) -> Result<()> {
     let mut buf = vec![0; CHUNK];
     loop {
-        let n = tokio::select! { _ = cancel.cancelled() => return Ok(()), result = reader.read(&mut buf) => match result {
-            Ok(n) => n,
-            Err(e) if process.pty.is_some() && e.raw_os_error() == Some(libc::EIO) => 0,
-            Err(e) => {cancel.cancel();return Err(e.into());},
-        }};
-        if n == 0 {
-            return Ok(());
-        }
-        let log = process.append(stream, buf[..n].to_vec());
-        if let Some(out) = &out
-            && let Err(e) = out
-                .event(
-                    json!({"stream":stream,"sequence":log.sequence,"process_id":process.id}),
-                    log.data,
-                )
-                .await
-        {
-            cancel.cancel();
-            return Err(e);
+        tokio::select! {
+            _ = cancel.cancelled() => return Ok(()),
+            Some(ack) = drain_rx.recv() => {
+                let hit_eof = drain_pipe_nonblocking(
+                    reader.as_raw_fd(),
+                    &process,
+                    stream,
+                    TEMPLATE_PIPE_DRAIN_CAP,
+                );
+                let _ = ack.send(());
+                if hit_eof {
+                    return Ok(());
+                }
+            }
+            result = reader.read(&mut buf) => {
+                let n = match result {
+                    Ok(n) => n,
+                    Err(e) if process.pty.is_some() && e.raw_os_error() == Some(libc::EIO) => 0,
+                    Err(e) => {
+                        cancel.cancel();
+                        return Err(e.into());
+                    }
+                };
+                if n == 0 {
+                    return Ok(());
+                }
+                let log = process.append(stream, buf[..n].to_vec());
+                if let Some(out) = &out
+                    && let Err(e) = out
+                        .event(
+                            json!({"stream":stream,"sequence":log.sequence,"process_id":process.id}),
+                            log.data,
+                        )
+                        .await
+                {
+                    cancel.cancel();
+                    return Err(e);
+                }
+            }
         }
     }
 }
@@ -252,9 +355,15 @@ pub async fn execute(agent: &Arc<Agent>, out: &Output, mut input: Input) -> Resu
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     }
+    let spawn_guard = agent.spawn_barrier.read().await;
+    ensure!(
+        !agent.is_workload_gated(),
+        Quiesced => "agent is quiesced"
+    );
     let mut child = cmd
         .spawn()
         .or_context(|| "spawn workload process with restricted identity".into())?;
+    drop(spawn_guard);
     drop(cmd); // Close the parent's retained PTY slave handles before waiting for EOF.
     let pid = child.id().unwrap();
     let raw = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
@@ -291,6 +400,7 @@ pub async fn execute(agent: &Arc<Agent>, out: &Output, mut input: Input) -> Resu
         }),
         events,
         changed: tokio::sync::Notify::new(),
+        drain_txs: Mutex::new(Vec::new()),
     });
     table.insert(id.clone(), process.clone());
     drop(table);
@@ -317,12 +427,15 @@ pub async fn execute(agent: &Arc<Agent>, out: &Output, mut input: Input) -> Resu
     if let Some(master) = master {
         let reader = AsyncPty::new(master.try_clone()?)?;
         let mut writer = AsyncPty::new(master.try_clone()?)?;
+        let (drain_tx, drain_rx) = mpsc::channel(2);
+        process.drain_txs.lock().unwrap().push(drain_tx);
         pumps.push(tokio::spawn(pump(
             reader,
             process.clone(),
             "stdout",
             output.clone(),
             local.clone(),
+            drain_rx,
         )));
         let initial = out.request.clone();
         let input_out = out.clone();
@@ -351,12 +464,20 @@ pub async fn execute(agent: &Arc<Agent>, out: &Output, mut input: Input) -> Resu
             }
         }));
     } else {
+        let (out_drain_tx, out_drain_rx) = mpsc::channel(2);
+        let (err_drain_tx, err_drain_rx) = mpsc::channel(2);
+        {
+            let mut txs = process.drain_txs.lock().unwrap();
+            txs.push(out_drain_tx);
+            txs.push(err_drain_tx);
+        }
         pumps.push(tokio::spawn(pump(
             child.stdout.take().unwrap(),
             process.clone(),
             "stdout",
             output.clone(),
             local.clone(),
+            out_drain_rx,
         )));
         pumps.push(tokio::spawn(pump(
             child.stderr.take().unwrap(),
@@ -364,6 +485,7 @@ pub async fn execute(agent: &Arc<Agent>, out: &Output, mut input: Input) -> Resu
             "stderr",
             output.clone(),
             local.clone(),
+            err_drain_rx,
         )));
         input_task = child.stdin.take().map(|mut stdin| {
             let initial = out.request.clone();
@@ -588,6 +710,11 @@ pub async fn dispatch(agent: &Arc<Agent>, out: &Output) -> Result<()> {
 // Nonblocking PTY master avoids blocking the async runtime or leaking blocked
 // filesystem worker threads when a terminal is idle.
 pub struct AsyncPty(tokio::io::unix::AsyncFd<OwnedFd>);
+impl AsRawFd for AsyncPty {
+    fn as_raw_fd(&self) -> RawFd {
+        self.0.as_raw_fd()
+    }
+}
 impl AsyncPty {
     fn new(fd: OwnedFd) -> Result<Self> {
         let flags = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_GETFL) };

@@ -71,19 +71,34 @@ func dial(ctx context.Context, socket string, port int) (net.Conn, error) {
 // controlRequest is one correlated control frame. Portal authorization and
 // durable mutation identities remain the caller's responsibility.
 type controlRequest struct {
-	ID     string
-	Method string
-	Params map[string]any
+	ID       string
+	Method   string
+	Params   map[string]any
+	ParamsFn func() map[string]any
+}
+
+type preWriteError struct {
+	err error
+}
+
+func (e preWriteError) Error() string {
+	return e.err.Error()
+}
+
+func (e preWriteError) Unwrap() error {
+	return e.err
 }
 
 // control performs one bounded, correlated control exchange. Diagnostics
 // contain no guest-provided text or request values. An error cannot prove that a
-// mutation did not happen.
+// mutation did not happen unless it occurred before writing the request frame.
 func control(ctx context.Context, socket string, port int, call controlRequest) (map[string]any, error) {
-	id, method, params := call.ID, call.Method, call.Params
+	id, method := call.ID, call.Method
 	conn, err := dial(ctx, socket, port)
 	if err != nil {
-		return nil, err
+		return nil, preWriteError{
+			err: err,
+		}
 	}
 	defer func() {
 		_ = conn.Close()
@@ -92,6 +107,10 @@ func control(ctx context.Context, socket string, port int, call controlRequest) 
 		_ = conn.Close()
 	})
 	defer stop()
+	params := call.Params
+	if call.ParamsFn != nil {
+		params = call.ParamsFn()
+	}
 	request := &protocol.Frame{
 		ID:     id,
 		Method: method,
