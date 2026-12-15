@@ -167,7 +167,7 @@ func (s *Service) Rebind(ctx context.Context, principal auth.Principal, sandboxI
 		return types.Sandbox{}, err
 	}
 	if row.State != types.StateRunning || row.VmID == "" ||
-		(row.Fenced != 0 && oldSettings.FenceReason != FenceReasonRebindInProgress) {
+		oldSettings.HardFenced(row.Fenced != 0) {
 		return types.Sandbox{}, errs.Fail(ErrConflict, "sandbox.rebind.invalid_state",
 			slog.String("sandbox", sandboxID),
 			slog.String("state", row.State),

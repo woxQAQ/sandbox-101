@@ -13,7 +13,6 @@ import (
 	"github.com/woxQAQ/silo/internal/image"
 	"github.com/woxQAQ/silo/internal/sandbox/internal/dbgen"
 	"github.com/woxQAQ/silo/internal/store"
-	"github.com/woxQAQ/silo/internal/store/snapshot"
 	"github.com/woxQAQ/silo/types"
 )
 
@@ -57,7 +56,7 @@ func (s *Service) probeBootCache(ctx context.Context, digest string, shape types
 	})
 	if err == nil {
 		b.manifest, err = s.loadManifest(b.snap)
-		if err == nil && (b.manifest.Compatibility != s.backend.Compatibility() || !b.manifest.HasGuestFeature(snapshot.GuestFeatureWorkloadFreezer)) {
+		if err == nil && b.manifest.Compatibility != s.backend.Compatibility() {
 			err = ErrIncompatible
 		}
 		if err == nil {

@@ -229,82 +229,68 @@ func (g *Guest) Freeze(ctx context.Context, resource host.Resource, opID string)
 	return out, nil
 }
 
+func (s *vmGuestState) unfreeze(retireOp string) host.GuestFreeze {
+	gen := s.freezeGen
+	s.state = "running"
+	s.opID = ""
+	if retireOp != "" {
+		s.retiredOps[retireOp] = true
+	}
+	return host.GuestFreeze{
+		Frozen:    false,
+		FreezeGen: gen,
+	}
+}
+
+func (s *vmGuestState) thaw(req host.GuestThawRequest) (host.GuestFreeze, error) {
+	switch req.Mode {
+	case host.GuestThawAbort:
+		if s.state == "running" {
+			s.retiredOps[req.OpID] = true
+			return host.GuestFreeze{
+				Frozen:    false,
+				FreezeGen: s.lastGen,
+			}, nil
+		}
+		if s.state == "frozen" && s.opID == req.OpID {
+			return s.unfreeze(req.OpID), nil
+		}
+		s.retiredOps[req.OpID] = true
+		return s.freezeSnapshot(), errs.Fail(host.ErrConflict, "fake.guest.thaw.abort_conflict")
+	case host.GuestThawReclaim:
+		if s.state == "frozen" && s.freezeGen == req.FreezeGen {
+			return s.unfreeze(s.opID), nil
+		}
+		if s.state == "running" && req.FreezeGen > 0 && s.lastGen == req.FreezeGen {
+			return host.GuestFreeze{
+				Frozen:    false,
+				FreezeGen: req.FreezeGen,
+			}, nil
+		}
+		return s.freezeSnapshot(), errs.Fail(host.ErrConflict, "fake.guest.thaw.reclaim_conflict")
+	case host.GuestThawOwned:
+		if s.state == "frozen" && s.opID == req.OpID && s.freezeGen == req.FreezeGen {
+			return s.unfreeze(req.OpID), nil
+		}
+		if s.state == "running" && s.retiredOps[req.OpID] && s.lastGen == req.FreezeGen {
+			return host.GuestFreeze{
+				Frozen:    false,
+				FreezeGen: req.FreezeGen,
+			}, nil
+		}
+		return s.freezeSnapshot(), errs.Fail(host.ErrConflict, "fake.guest.thaw.conflict")
+	default:
+		return s.freezeSnapshot(), errs.Fail(host.ErrInvalid, "fake.guest.thaw.invalid_mode")
+	}
+}
+
 func (g *Guest) Thaw(ctx context.Context, resource host.Resource, req host.GuestThawRequest) (host.GuestFreeze, error) {
 	if err := g.effectCtx(ctx, "thaw", resource); err != nil {
 		return host.GuestFreeze{}, err
 	}
 	g.Mu.Lock()
 	g.Thaws = append(g.Thaws, req)
-	st := g.vmLocked(resource)
-	var out host.GuestFreeze
-	var err error
-	switch {
-	case req.Abort:
-		switch {
-		case st.state == "running":
-			st.retiredOps[req.OpID] = true
-			out = host.GuestFreeze{
-				Frozen:    false,
-				FreezeGen: st.lastGen,
-			}
-		case st.state == "frozen" && st.opID == req.OpID:
-			gen := st.freezeGen
-			st.state = "running"
-			st.opID = ""
-			st.retiredOps[req.OpID] = true
-			out = host.GuestFreeze{
-				Frozen:    false,
-				FreezeGen: gen,
-			}
-		default:
-			st.retiredOps[req.OpID] = true
-			out = st.freezeSnapshot()
-			err = errs.Fail(host.ErrConflict, "fake.guest.thaw.abort_conflict")
-		}
-	case req.Reclaim:
-		switch {
-		case st.state == "frozen" && st.freezeGen == req.FreezeGen:
-			oldOp := st.opID
-			gen := st.freezeGen
-			st.state = "running"
-			st.opID = ""
-			if oldOp != "" {
-				st.retiredOps[oldOp] = true
-			}
-			out = host.GuestFreeze{
-				Frozen:    false,
-				FreezeGen: gen,
-			}
-		case st.state == "running" && req.FreezeGen > 0 && st.lastGen == req.FreezeGen:
-			out = host.GuestFreeze{
-				Frozen:    false,
-				FreezeGen: req.FreezeGen,
-			}
-		default:
-			out = st.freezeSnapshot()
-			err = errs.Fail(host.ErrConflict, "fake.guest.thaw.reclaim_conflict")
-		}
-	default:
-		switch {
-		case st.state == "frozen" && st.opID == req.OpID && st.freezeGen == req.FreezeGen:
-			gen := st.freezeGen
-			st.state = "running"
-			st.opID = ""
-			st.retiredOps[req.OpID] = true
-			out = host.GuestFreeze{
-				Frozen:    false,
-				FreezeGen: gen,
-			}
-		case st.state == "running" && st.retiredOps[req.OpID] && st.lastGen == req.FreezeGen:
-			out = host.GuestFreeze{
-				Frozen:    false,
-				FreezeGen: req.FreezeGen,
-			}
-		default:
-			out = st.freezeSnapshot()
-			err = errs.Fail(host.ErrConflict, "fake.guest.thaw.conflict")
-		}
-	}
+	out, err := g.vmLocked(resource).thaw(req)
 	afterHook := g.AfterThaw
 	g.Mu.Unlock()
 

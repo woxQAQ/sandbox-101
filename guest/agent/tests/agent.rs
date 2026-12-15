@@ -1481,6 +1481,7 @@ async fn restart_recovery_reconciles_kernel_freeze_state_and_timeouts() {
         &cgroup_dir,
         false,
         Duration::from_millis(60),
+        None,
     )
     .await
     .unwrap();
@@ -1503,6 +1504,25 @@ async fn restart_recovery_reconciles_kernel_freeze_state_and_timeouts() {
     assert_eq!(
         blocked2.last().unwrap().params_json()["error_code"],
         "quiesced"
+    );
+    // Freeze cannot bypass Failed state even if reclaim=true is passed; only thaw(reclaim=true) recovers.
+    let failed_freeze = rpc(
+        &mut ctrl2,
+        request(
+            "fr-fail",
+            "freeze",
+            json!({"op_id": "op-failed-reclaim", "reclaim": true}),
+        ),
+    )
+    .await;
+    assert_eq!(
+        failed_freeze.last().unwrap().params_json()["error_code"],
+        "conflict"
+    );
+    let ping2_still_failed = rpc(&mut ctrl2, request("p2f", "ping", json!({}))).await;
+    assert_eq!(
+        ping2_still_failed.last().unwrap().params_json()["state"],
+        "failed"
     );
     // Reclaim thaw recovers Failed -> Running.
     success(
@@ -1542,6 +1562,56 @@ async fn restart_recovery_reconciles_kernel_freeze_state_and_timeouts() {
     assert_eq!(
         retry_retired.last().unwrap().params_json()["error_code"],
         "conflict"
+    );
+
+    // Case 4: Restart with empty/pruned workload cgroup (cgroup.freeze == 0) while latch_file exists
+    // re-arms cgroup.freeze = 1 and initializes into Frozen(agent-restart-recovered); thaw clears it.
+    let latch_file = tmp.path().join("sandbox-agent.freeze");
+    std::fs::write(&latch_file, b"1\n").unwrap();
+    std::fs::write(cgroup_dir.join("cgroup.freeze"), b"0\n").unwrap();
+    std::fs::write(cgroup_dir.join("cgroup.events"), b"populated 0\nfrozen 0\n").unwrap();
+    let freezer_marker = sandbox_agent::freezer::Freezer::open_workload_dir(
+        &cgroup_dir,
+        false,
+        Duration::from_millis(200),
+        Some(latch_file.clone()),
+    )
+    .await
+    .unwrap();
+    let agent_marker = Agent::with_freezer(
+        Config {
+            env_file: tmp.path().join("sandbox3.env"),
+            machine_id: tmp.path().join("machine-id3"),
+            uid: unsafe { libc::geteuid() },
+            gid: unsafe { libc::getegid() },
+            workload_cgroup: Some(cgroup_dir.clone()),
+        },
+        freezer_marker,
+    );
+    assert_eq!(
+        std::fs::read_to_string(cgroup_dir.join("cgroup.freeze")).unwrap(),
+        "1\n"
+    );
+    let mut ctrl3 = connection(agent_marker.clone(), Portal::Control);
+    let ping4 = rpc(&mut ctrl3, request("p4", "ping", json!({}))).await;
+    success(&ping4);
+    assert_eq!(ping4.last().unwrap().params_json()["state"], "frozen");
+    assert_eq!(
+        ping4.last().unwrap().params_json()["op_id"],
+        "agent-restart-recovered"
+    );
+    success(
+        &rpc(
+            &mut ctrl3,
+            request("th4", "thaw", json!({"freeze_gen": 1, "reclaim": true})),
+        )
+        .await,
+    );
+    assert!(!latch_file.exists());
+    let ping4_after = rpc(&mut ctrl3, request("p4b", "ping", json!({}))).await;
+    assert_eq!(
+        ping4_after.last().unwrap().params_json()["state"],
+        "running"
     );
 }
 

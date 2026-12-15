@@ -156,6 +156,30 @@ func (h *SandboxHandle) MustExec(t *testing.T, ctx context.Context, command stri
 	return stdout
 }
 
+// StartDetached launches command as a detached guest process and returns its process_id.
+func (h *SandboxHandle) StartDetached(t *testing.T, ctx context.Context, command string) string {
+	t.Helper()
+	conn, err := h.scope.Client.Connect(ctx, h.Sandbox.ID)
+	if err != nil {
+		t.Fatalf("connect for detached exec on %s: %v", h.Sandbox.ID, err)
+	}
+	defer func() {
+		_ = conn.Close()
+	}()
+	reply, err := conn.Call(ctx, "exec", map[string]any{
+		"command": command,
+		"detach":  true,
+	}, nil)
+	if err != nil {
+		t.Fatalf("detached exec on %s failed: %v (reply=%+v)", h.Sandbox.ID, err, reply)
+	}
+	id, _ := reply["process_id"].(string)
+	if id == "" {
+		t.Fatalf("detached exec on %s missing process_id: %+v", h.Sandbox.ID, reply)
+	}
+	return id
+}
+
 // Exec runs command inside the guest and returns exit code, stdout, stderr, and error.
 func (h *SandboxHandle) Exec(ctx context.Context, command string) (int, string, string, error) {
 	conn, err := h.scope.Client.Connect(ctx, h.Sandbox.ID)

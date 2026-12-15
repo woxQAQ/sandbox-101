@@ -123,6 +123,7 @@ func TestSiloGuestStructuredFailures(t *testing.T) {
 				_, err = client.Freeze(ctx, resource, "op-1")
 			case "thaw":
 				_, err = client.Thaw(ctx, resource, host.GuestThawRequest{
+					Mode:      host.GuestThawOwned,
 					OpID:      "op-1",
 					FreezeGen: 1,
 				})
@@ -284,6 +285,101 @@ func TestGuestFreezeDialVsPostWriteUncertaintyAndInfoReadiness(t *testing.T) {
 				}
 			} else if !errors.Is(got, tc.want) {
 				t.Fatalf("Info(%s) = %v, want %v", tc.name, got, tc.want)
+			}
+		})
+	}
+}
+
+func captureThawParams(t *testing.T, ctx context.Context, req host.GuestThawRequest) map[string]any {
+	t.Helper()
+	resource := host.Resource{
+		RunDir: t.TempDir(),
+	}
+	if err := os.Mkdir(filepath.Join(resource.RunDir, "io"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	listener, err := unixsock.Listen(host.GuestSocket(resource))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+
+	reqCh := make(chan *protocol.Frame, 1)
+	go func() {
+		conn, acceptErr := listener.Accept()
+		if acceptErr != nil {
+			return
+		}
+		defer conn.Close()
+		reader := bufio.NewReader(conn)
+		_, _ = reader.ReadString('\n')
+		_, _ = io.WriteString(conn, "OK 2046\n")
+		frame, readErr := protocol.ReadFrame(reader)
+		if readErr != nil {
+			return
+		}
+		reqCh <- frame
+		_ = protocol.WriteFrame(conn, &protocol.Frame{
+			ID:     frame.ID,
+			Method: frame.Method,
+			Params: map[string]any{
+				"frozen":     false,
+				"freeze_gen": req.FreezeGen,
+			},
+			EOF: true,
+		})
+	}()
+
+	got, err := (Client{}).Thaw(ctx, resource, req)
+	if err != nil {
+		t.Fatalf("Thaw failed: %v", err)
+	}
+	if got.Frozen {
+		t.Fatalf("Thaw returned frozen=true")
+	}
+	return (<-reqCh).Params
+}
+
+func TestGuestThawModeEncodingAndValidation(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if _, err := (Client{}).Thaw(ctx, host.Resource{
+		RunDir: t.TempDir(),
+	}, host.GuestThawRequest{
+		Mode: host.GuestThawMode(99),
+	}); !errors.Is(err, host.ErrInvalid) {
+		t.Fatalf("invalid GuestThawMode = %v, want host.ErrInvalid", err)
+	}
+
+	for _, tc := range []struct {
+		name        string
+		req         host.GuestThawRequest
+		wantAbort   bool
+		wantReclaim bool
+	}{
+		{
+			name: "abort",
+			req: host.GuestThawRequest{
+				Mode: host.GuestThawAbort,
+				OpID: "op-abort",
+			},
+			wantAbort: true,
+		},
+		{
+			name: "reclaim",
+			req: host.GuestThawRequest{
+				Mode:      host.GuestThawReclaim,
+				FreezeGen: 2,
+			},
+			wantReclaim: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			params := captureThawParams(t, ctx, tc.req)
+			abortVal, _ := params["abort"].(bool)
+			reclaimVal, _ := params["reclaim"].(bool)
+			if abortVal != tc.wantAbort || reclaimVal != tc.wantReclaim {
+				t.Fatalf("Thaw(%s) wire params = %+v, want abort=%v reclaim=%v", tc.name, params, tc.wantAbort, tc.wantReclaim)
 			}
 		})
 	}

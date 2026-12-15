@@ -226,7 +226,7 @@ func StartPrivate(t *testing.T, ctx context.Context) *Deployment {
 
 	writeArtifact(t, artifacts, "quota-provisioning.txt", []byte(
 		"engine storage: bindfs over private tmpfs size=24g,nr_inodes=300000; unchanged permissions and real backing quotas\n"+
-			"transient service: MemoryMax=8G,MemorySwapMax=0,TasksMax=2048\n"+
+			"transient service: MemoryMax=10G,MemorySwapMax=0,TasksMax=2048\n"+
 			"network: fresh disconnected netns, forwarding policy DROP, admission sets size=1024\n"+
 			"io.max="+ioMax+" (backing is tmpfs; block-I/O enforcement is proved by kernel-host-policy)\n",
 	))
@@ -270,8 +270,8 @@ func StartPrivate(t *testing.T, ctx context.Context) *Deployment {
 		"--io-max=" + ioMax,
 		"--vmm-uid=65534",
 		"--vmm-gid=65534",
-		"--max-memory-mib=4096",
-		"--max-vcpus=8",
+		"--max-memory-mib=6144",
+		"--max-vcpus=12",
 	}
 	siloEnv := map[string]string{
 		"SSL_CERT_FILE": caPEMPath,

@@ -88,6 +88,103 @@ impl WorkloadLatch {
         self.retired_ops.push_back(op_id.to_owned());
     }
 
+    fn plan_thaw_abort(&mut self, op_id: &str) -> Result<ThawAction> {
+        match &self.state {
+            WorkloadState::Running => {
+                self.retire_op(op_id);
+                Ok(ThawAction::AlreadyRunning(self.last_gen))
+            }
+            WorkloadState::Frozen {
+                op_id: cur,
+                freeze_gen: g,
+            }
+            | WorkloadState::Failed {
+                op_id: cur,
+                last_gen: g,
+            } if cur == op_id => {
+                let freeze_gen = *g;
+                self.state = WorkloadState::Thawing {
+                    op_id: op_id.to_owned(),
+                    freeze_gen,
+                };
+                Ok(ThawAction::DriveThaw {
+                    retire: op_id.to_owned(),
+                    freeze_gen,
+                })
+            }
+            _ => {
+                self.retire_op(op_id);
+                let snap = self.snapshot();
+                Err(Error::new(
+                    ErrorCode::Conflict,
+                    "abort thaw rejected: freeze is owned by another operation",
+                )
+                .with_params(conflict_params(&snap)))
+            }
+        }
+    }
+
+    fn plan_thaw_reclaim(&mut self, freeze_gen: u64) -> Result<ThawAction> {
+        match &self.state {
+            WorkloadState::Frozen {
+                op_id: cur,
+                freeze_gen: g,
+            }
+            | WorkloadState::Failed {
+                op_id: cur,
+                last_gen: g,
+            } if *g == freeze_gen => {
+                let cur = cur.clone();
+                self.state = WorkloadState::Thawing {
+                    op_id: cur.clone(),
+                    freeze_gen,
+                };
+                Ok(ThawAction::DriveThaw {
+                    retire: cur,
+                    freeze_gen,
+                })
+            }
+            WorkloadState::Running if self.last_gen == freeze_gen => {
+                Ok(ThawAction::AlreadyRunning(freeze_gen))
+            }
+            _ => {
+                let snap = self.snapshot();
+                Err(
+                    Error::new(ErrorCode::Conflict, "reclaim thaw freeze_gen mismatch")
+                        .with_params(conflict_params(&snap)),
+                )
+            }
+        }
+    }
+
+    fn plan_thaw_owned(&mut self, op_id: &str, freeze_gen: u64) -> Result<ThawAction> {
+        match &self.state {
+            WorkloadState::Frozen {
+                op_id: cur,
+                freeze_gen: g,
+            } if cur == op_id && *g == freeze_gen => {
+                self.state = WorkloadState::Thawing {
+                    op_id: op_id.to_owned(),
+                    freeze_gen,
+                };
+                Ok(ThawAction::DriveThaw {
+                    retire: op_id.to_owned(),
+                    freeze_gen,
+                })
+            }
+            WorkloadState::Running if self.is_retired(op_id) && self.last_gen == freeze_gen => {
+                Ok(ThawAction::AlreadyRunning(freeze_gen))
+            }
+            _ => {
+                let snap = self.snapshot();
+                Err(
+                    Error::new(ErrorCode::Conflict, "thaw op_id or freeze_gen mismatch")
+                        .with_params(conflict_params(&snap)),
+                )
+            }
+        }
+    }
+
     pub fn snapshot(&self) -> LatchSnapshot {
         match &self.state {
             WorkloadState::Running => LatchSnapshot {
@@ -144,12 +241,16 @@ pub struct ThawOutcome {
     pub freeze_gen: u64,
 }
 
-#[derive(Debug, Clone, Default)]
-pub struct ThawRequest {
-    pub op_id: Option<String>,
-    pub freeze_gen: Option<u64>,
-    pub abort: bool,
-    pub reclaim: bool,
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ThawRequest {
+    Owned { op_id: String, freeze_gen: u64 },
+    Abort { op_id: String },
+    Reclaim { freeze_gen: u64 },
+}
+
+enum ThawAction {
+    AlreadyRunning(u64),
+    DriveThaw { retire: String, freeze_gen: u64 },
 }
 
 struct CgroupHandles {
@@ -175,6 +276,7 @@ pub struct Freezer {
     pub latch: Mutex<WorkloadLatch>,
     op_lock: tokio::sync::Mutex<()>,
     timeout: Duration,
+    latch_file: Option<PathBuf>,
 }
 
 impl Freezer {
@@ -184,27 +286,13 @@ impl Freezer {
             latch: Mutex::new(WorkloadLatch::new(WorkloadState::Running, 0)),
             op_lock: tokio::sync::Mutex::new(()),
             timeout: DEFAULT_FREEZE_TIMEOUT,
+            latch_file: None,
         }
     }
 
-    pub fn with_timeout(mut self, timeout: Duration) -> Self {
-        self.timeout = timeout;
-        self
-    }
-
-    /// Bootstraps production cgroup v2 topology:
-    /// resolves `<unit_cgroup>` (from `cgroup_root` or `/proc/self/cgroup`),
-    /// verifies `CGROUP2_SUPER_MAGIC`, creates sibling `agent/` and `workload/`
-    /// subdirectories (0755), migrates this process into `agent/`, pre-opens
-    /// `workload/` control FDs + inotify, and reconciles initial latch state
-    /// against kernel `workload/cgroup.freeze`.
-    pub async fn bootstrap_unit(cgroup_root: Option<&Path>) -> Result<Self> {
-        Self::bootstrap_unit_with_timeout(cgroup_root, DEFAULT_FREEZE_TIMEOUT).await
-    }
-
-    pub async fn bootstrap_unit_with_timeout(
+    pub async fn bootstrap_unit(
         cgroup_root: Option<&Path>,
-        timeout: Duration,
+        latch_file: Option<PathBuf>,
     ) -> Result<Self> {
         let unit_dir = resolve_unit_cgroup(cgroup_root)?;
         verify_cgroup2(&unit_dir)?;
@@ -215,7 +303,7 @@ impl Freezer {
         ensure_cgroup_dir(&workload_dir)?;
 
         migrate_self_to_cgroup(&agent_dir)?;
-        Self::open_workload_dir(&workload_dir, true, timeout).await
+        Self::open_workload_dir(&workload_dir, true, DEFAULT_FREEZE_TIMEOUT, latch_file).await
     }
 
     /// Opens an existing workload cgroup directory (real cgroup v2 or simulated
@@ -225,6 +313,7 @@ impl Freezer {
         workload_dir: &Path,
         require_cgroup2: bool,
         timeout: Duration,
+        latch_file: Option<PathBuf>,
     ) -> Result<Self> {
         let is_cgroup2 = check_is_cgroup2(workload_dir)?;
         if require_cgroup2 && !is_cgroup2 {
@@ -258,7 +347,12 @@ impl Freezer {
             is_cgroup2,
         };
 
-        let kernel_freeze = handles.read_freeze()?;
+        let mut kernel_freeze = handles.read_freeze()?;
+        let marker_present = latch_file.as_ref().is_some_and(|p| p.exists());
+        if !kernel_freeze && marker_present {
+            handles.write_freeze(true)?;
+            kernel_freeze = true;
+        }
         let (initial_state, initial_gen) = if kernel_freeze {
             match handles.wait_frozen_state(true, timeout).await {
                 Ok(_) => (
@@ -294,7 +388,25 @@ impl Freezer {
             latch: Mutex::new(WorkloadLatch::new(initial_state, initial_gen)),
             op_lock: tokio::sync::Mutex::new(()),
             timeout,
+            latch_file,
         })
+    }
+
+    fn mark_latch_file(&self) -> Result<()> {
+        if let Some(path) = &self.latch_file {
+            crate::fs::atomic_write(path, b"1\n", 0o600)?;
+        }
+        Ok(())
+    }
+
+    fn clear_latch_file(&self) {
+        if let Some(path) = &self.latch_file {
+            match std::fs::remove_file(path) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => eprintln!("clear freezer latch {}: {e}", path.display()),
+            }
+        }
     }
 
     pub fn workload_procs_fd(&self) -> Option<RawFd> {
@@ -323,7 +435,6 @@ impl Freezer {
     pub async fn freeze(
         &self,
         op_id: &str,
-        reclaim: bool,
         spawn_barrier: &tokio::sync::RwLock<()>,
     ) -> Result<FreezeOutcome> {
         validate_op_id(op_id)?;
@@ -374,7 +485,7 @@ impl Freezer {
                     )
                     .with_params(conflict_params(&snap)));
                 }
-                WorkloadState::Failed { .. } if !reclaim => {
+                WorkloadState::Failed { .. } => {
                     let snap = latch.snapshot();
                     return Err(Error::new(
                         ErrorCode::Conflict,
@@ -382,7 +493,7 @@ impl Freezer {
                     )
                     .with_params(conflict_params(&snap)));
                 }
-                WorkloadState::Running | WorkloadState::Failed { .. } => {
+                WorkloadState::Running => {
                     let next_gen = latch.last_gen + 1;
                     latch.state = WorkloadState::Freezing {
                         op_id: op_id.to_owned(),
@@ -442,6 +553,7 @@ impl Freezer {
                 }
 
                 let freeze_result = async {
+                    self.mark_latch_file()?;
                     self.write_freeze(true)?;
                     self.wait_frozen_state(true).await
                 }
@@ -467,6 +579,7 @@ impl Freezer {
                             && self.wait_frozen_state(false).await.is_ok();
                         let mut latch = self.latch.lock().unwrap();
                         if rollback_ok {
+                            self.clear_latch_file();
                             latch.state = WorkloadState::Running;
                             latch.retire_op(op_id);
                         } else {
@@ -484,220 +597,41 @@ impl Freezer {
     }
 
     pub async fn thaw(&self, req: ThawRequest) -> Result<ThawOutcome> {
-        ensure!(
-            !(req.abort && req.reclaim),
-            "thaw cannot specify both abort and reclaim"
-        );
-        if let Some(op_id) = req.op_id.as_deref() {
-            validate_op_id(op_id)?;
+        match &req {
+            ThawRequest::Owned { op_id, freeze_gen } => {
+                validate_op_id(op_id)?;
+                ensure!(*freeze_gen >= 1, "thaw requires freeze_gen >= 1");
+            }
+            ThawRequest::Abort { op_id } => {
+                validate_op_id(op_id)?;
+            }
+            ThawRequest::Reclaim { freeze_gen } => {
+                ensure!(*freeze_gen >= 1, "reclaim thaw requires freeze_gen >= 1");
+            }
         }
         let _op_guard = self.op_lock.lock().await;
 
-        if req.abort {
-            let op_id = req
-                .op_id
-                .as_deref()
-                .ok_or_else(|| Error::new(ErrorCode::Invalid, "abort thaw requires op_id"))?;
-            return self.thaw_abort_locked(op_id).await;
-        }
-        if req.reclaim {
-            let freeze_gen = req.freeze_gen.ok_or_else(|| {
-                Error::new(ErrorCode::Invalid, "reclaim thaw requires freeze_gen")
-            })?;
-            ensure!(freeze_gen >= 1, "reclaim thaw requires freeze_gen >= 1");
-            return self.thaw_reclaim_locked(freeze_gen).await;
-        }
-
-        let op_id = req
-            .op_id
-            .as_deref()
-            .ok_or_else(|| Error::new(ErrorCode::Invalid, "thaw requires op_id"))?;
-        let freeze_gen = req
-            .freeze_gen
-            .ok_or_else(|| Error::new(ErrorCode::Invalid, "thaw requires freeze_gen"))?;
-        ensure!(freeze_gen >= 1, "thaw requires freeze_gen >= 1");
-        self.thaw_owned_locked(op_id, freeze_gen).await
-    }
-
-    async fn thaw_abort_locked(&self, op_id: &str) -> Result<ThawOutcome> {
-        enum Action {
-            AlreadyRunning(u64),
-            DriveThaw { retire: String, freeze_gen: u64 },
-        }
         let action = {
             let mut latch = self.latch.lock().unwrap();
-            match &latch.state {
-                WorkloadState::Running => {
-                    latch.retire_op(op_id);
-                    Action::AlreadyRunning(latch.last_gen)
+            match &req {
+                ThawRequest::Abort { op_id } => latch.plan_thaw_abort(op_id)?,
+                ThawRequest::Reclaim { freeze_gen } => latch.plan_thaw_reclaim(*freeze_gen)?,
+                ThawRequest::Owned { op_id, freeze_gen } => {
+                    latch.plan_thaw_owned(op_id, *freeze_gen)?
                 }
-                WorkloadState::Frozen {
-                    op_id: cur,
+            }
+        };
+
+        match action {
+            ThawAction::AlreadyRunning(freeze_gen) => {
+                let events = self.read_events()?;
+                ensure!(!events.frozen, Internal => "workload cgroup is frozen while latch is running");
+                Ok(ThawOutcome {
+                    frozen: false,
                     freeze_gen,
-                } if cur == op_id => {
-                    let freeze_gen = *freeze_gen;
-                    latch.state = WorkloadState::Thawing {
-                        op_id: op_id.to_owned(),
-                        freeze_gen,
-                    };
-                    Action::DriveThaw {
-                        retire: op_id.to_owned(),
-                        freeze_gen,
-                    }
-                }
-                WorkloadState::Failed {
-                    op_id: cur,
-                    last_gen,
-                } if cur == op_id => {
-                    let freeze_gen = *last_gen;
-                    latch.state = WorkloadState::Thawing {
-                        op_id: op_id.to_owned(),
-                        freeze_gen,
-                    };
-                    Action::DriveThaw {
-                        retire: op_id.to_owned(),
-                        freeze_gen,
-                    }
-                }
-                _ => {
-                    latch.retire_op(op_id);
-                    let snap = latch.snapshot();
-                    return Err(Error::new(
-                        ErrorCode::Conflict,
-                        "abort thaw rejected: freeze is owned by another operation",
-                    )
-                    .with_params(conflict_params(&snap)));
-                }
-            }
-        };
-
-        match action {
-            Action::AlreadyRunning(last_gen) => {
-                let events = self.read_events()?;
-                ensure!(!events.frozen, Internal => "workload cgroup is frozen while latch is running");
-                Ok(ThawOutcome {
-                    frozen: false,
-                    freeze_gen: last_gen,
                 })
             }
-            Action::DriveThaw { retire, freeze_gen } => {
-                self.drive_thaw_locked(&retire, freeze_gen).await
-            }
-        }
-    }
-
-    async fn thaw_reclaim_locked(&self, freeze_gen: u64) -> Result<ThawOutcome> {
-        enum Action {
-            AlreadyRunning(u64),
-            DriveThaw { retire: String, freeze_gen: u64 },
-        }
-        let action = {
-            let mut latch = self.latch.lock().unwrap();
-            match &latch.state {
-                WorkloadState::Frozen {
-                    op_id: cur,
-                    freeze_gen: g,
-                } if *g == freeze_gen => {
-                    let cur = cur.clone();
-                    latch.state = WorkloadState::Thawing {
-                        op_id: cur.clone(),
-                        freeze_gen,
-                    };
-                    Action::DriveThaw {
-                        retire: cur,
-                        freeze_gen,
-                    }
-                }
-                WorkloadState::Failed {
-                    op_id: cur,
-                    last_gen: g,
-                } if *g == freeze_gen => {
-                    let cur = cur.clone();
-                    latch.state = WorkloadState::Thawing {
-                        op_id: cur.clone(),
-                        freeze_gen,
-                    };
-                    Action::DriveThaw {
-                        retire: cur,
-                        freeze_gen,
-                    }
-                }
-                WorkloadState::Running if latch.last_gen == freeze_gen => {
-                    Action::AlreadyRunning(freeze_gen)
-                }
-                _ => {
-                    let snap = latch.snapshot();
-                    return Err(Error::new(
-                        ErrorCode::Conflict,
-                        "reclaim thaw freeze_gen mismatch",
-                    )
-                    .with_params(conflict_params(&snap)));
-                }
-            }
-        };
-
-        match action {
-            Action::AlreadyRunning(g) => {
-                let events = self.read_events()?;
-                ensure!(!events.frozen, Internal => "workload cgroup is frozen while latch is running");
-                Ok(ThawOutcome {
-                    frozen: false,
-                    freeze_gen: g,
-                })
-            }
-            Action::DriveThaw { retire, freeze_gen } => {
-                self.drive_thaw_locked(&retire, freeze_gen).await
-            }
-        }
-    }
-
-    async fn thaw_owned_locked(&self, op_id: &str, freeze_gen: u64) -> Result<ThawOutcome> {
-        enum Action {
-            IdempotentRunning(u64),
-            DriveThaw { retire: String, freeze_gen: u64 },
-        }
-        let action = {
-            let mut latch = self.latch.lock().unwrap();
-            match &latch.state {
-                WorkloadState::Frozen {
-                    op_id: cur,
-                    freeze_gen: g,
-                } if cur == op_id && *g == freeze_gen => {
-                    latch.state = WorkloadState::Thawing {
-                        op_id: op_id.to_owned(),
-                        freeze_gen,
-                    };
-                    Action::DriveThaw {
-                        retire: op_id.to_owned(),
-                        freeze_gen,
-                    }
-                }
-                WorkloadState::Running
-                    if latch.is_retired(op_id) && latch.last_gen == freeze_gen =>
-                {
-                    Action::IdempotentRunning(freeze_gen)
-                }
-                _ => {
-                    let snap = latch.snapshot();
-                    return Err(Error::new(
-                        ErrorCode::Conflict,
-                        "thaw op_id or freeze_gen mismatch",
-                    )
-                    .with_params(conflict_params(&snap)));
-                }
-            }
-        };
-
-        match action {
-            Action::IdempotentRunning(g) => {
-                let events = self.read_events()?;
-                ensure!(!events.frozen, Internal => "workload cgroup is frozen while latch is running");
-                Ok(ThawOutcome {
-                    frozen: false,
-                    freeze_gen: g,
-                })
-            }
-            Action::DriveThaw { retire, freeze_gen } => {
+            ThawAction::DriveThaw { retire, freeze_gen } => {
                 self.drive_thaw_locked(&retire, freeze_gen).await
             }
         }
@@ -713,6 +647,7 @@ impl Freezer {
         let mut latch = self.latch.lock().unwrap();
         match thaw_result {
             Ok(_) => {
+                self.clear_latch_file();
                 latch.retire_op(retire_op);
                 latch.state = WorkloadState::Running;
                 Ok(ThawOutcome {

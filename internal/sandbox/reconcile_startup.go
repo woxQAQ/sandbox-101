@@ -204,7 +204,7 @@ func (s *Service) reconcilePausedVMAtStartup(ctx context.Context, vm VMRecord) {
 		return
 	}
 	// Preserve hard-fenced sandboxes untouched; only recover unfenced or rebind_in_progress sandboxes.
-	if sb.Fenced != 0 && settings.FenceReason != FenceReasonRebindInProgress {
+	if settings.HardFenced(sb.Fenced != 0) {
 		return
 	}
 	if err := store.WithWriteTx(ctx, s.database, func(tx *sql.Tx) error {

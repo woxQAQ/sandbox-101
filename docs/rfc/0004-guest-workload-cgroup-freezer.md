@@ -119,7 +119,7 @@ sequenceDiagram
 为兼容当前客体基础镜像 Debian Bookworm（`systemd 252`，早于 `systemd 254` 的 `DelegateSubgroup=`），在 [`guest/systemd/sandbox-agent.service`](../../guest/systemd/sandbox-agent.service) 的 `[Service]` 段新增 `Delegate=yes`。`sandbox-agent`（以 `root` 启动）在绑定 `AF_VSOCK` 监听器**之前**完成 cgroup v2 自举与状态对齐：
 
 1. 读取 `/proc/self/cgroup` 解析当前 `0::<rel_path>`（若代理因 `Restart=on-failure` 重启且此前已位于 `.../agent` 子目录，自动向上归一到 `<unit_cgroup>` 父目录；支持 `--cgroup-root` 显式覆盖），通过 `statfs` 校验魔数 `CGROUP2_SUPER_MAGIC`（`0x63677270`）。
-2. 幂等创建 `0755`（`root:root`）兄弟子目录 `<unit_cgroup>/agent` 与 `<unit_cgroup>/workload`，向 `agent/cgroup.procs` 写入 `b"0\n"` 将自身全部线程迁入 `agent/`。父目录无内部进程，满足 cgroup v2 **No Internal Processes Rule**，并完整继承 `sandbox-agent.service` 顶层的 `TasksMax=1024` 与 `KillMode=control-group`。
+2. 幂等创建 `0755`（`root:root`）兄弟子目录 `<unit_cgroup>/agent` 与 `<unit_cgroup>/workload`，向 `agent/cgroup.procs` 写入 `b"0\n"` 将自身全部线程迁入 `agent/`。父目录无内部进程，满足 cgroup v2 **No Internal Processes Rule**，并完整继承 `sandbox-agent.service` 顶层的 `TasksMax=1024`，同时使用 `KillMode=process` 确保代理 `Restart=on-failure` 重启时保留冻结中的 `workload/` 进程树与 `cgroup.freeze == 1`。
 3. 预打开并持有 `O_CLOEXEC` 描述符：`procs_fd`（`workload/cgroup.procs`, `O_WRONLY`）、`freeze_fd`（`workload/cgroup.freeze`, `O_RDWR`）、`events_fd`（`workload/cgroup.events`, `O_RDONLY`）以及监听 `workload/cgroup.events` `IN_MODIFY` 的 `inotify` `AsyncFd`。
 4. **回读内核真实冻结态（防 `Restart=on-failure` 脑裂）**：
    - 读取 `workload/cgroup.freeze` 当前值：
@@ -170,7 +170,6 @@ stateDiagram-v2
     Thawing --> Running: cgroup.events 确认 frozen 0（op_id 记入 retired_ops）
     Thawing --> Failed: 写 0 或等待 frozen 0 超时
 
-    Failed --> Frozen: freeze(reclaim=true) 重新确认 frozen 1
     Failed --> Thawing: thaw(reclaim=true) 重新驱动解冻
 ```
 

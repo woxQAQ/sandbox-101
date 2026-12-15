@@ -99,6 +99,59 @@ printf writable > /workspace/file-view-check
 printf 'guest-file-view-ok\n'
 `
 
+// agentKillerScript waits for workload/cgroup.freeze == 1 + frozen 1, lets
+// sandbox-agent flush its freeze reply over vsock, records the agent PID, and
+// SIGKILLs it so systemd Restart=on-failure exercises frozen-state recovery.
+const agentKillerScript = `set -eu
+export PATH=/bin:/usr/bin LC_ALL=C
+[ -e /tmp/kill-sandbox-agent-when-frozen ] || exit 0
+i=0
+while [ "$i" -lt 100 ]; do
+  agent_pid=""
+  unit_dir=""
+  for comm in /proc/[0-9]*/comm; do
+    [ -r "$comm" ] || continue
+    if [ "$(cat "$comm" 2>/dev/null || true)" = "sandbox-agent" ]; then
+      pid_dir=${comm%/comm}
+      cg=$(cat "$pid_dir/cgroup" 2>/dev/null || true)
+      case "$cg" in
+        0::*/sandbox-agent.service/agent)
+          rel=${cg#0::}
+          unit_dir="/sys/fs/cgroup${rel%/agent}"
+          agent_pid=${pid_dir#/proc/}
+          break
+          ;;
+      esac
+    fi
+  done
+  if [ -n "$agent_pid" ] && [ -n "$unit_dir" ]; then
+    fr=$(cat "$unit_dir/workload/cgroup.freeze" 2>/dev/null || true)
+    ev=$(cat "$unit_dir/workload/cgroup.events" 2>/dev/null || true)
+    frozen_ok=0
+    while IFS= read -r line; do
+      if [ "$line" = "frozen 1" ]; then
+        frozen_ok=1
+        break
+      fi
+    done <<EOF
+$ev
+EOF
+    if [ "$fr" = "1" ] && [ "$frozen_ok" = 1 ]; then
+      sleep 0.5
+      if [ "$(cat "$unit_dir/workload/cgroup.freeze" 2>/dev/null || true)" = "1" ]; then
+        printf '%s\n' "$agent_pid" > /tmp/killed-agent.pid
+        rm -f /tmp/kill-sandbox-agent-when-frozen
+        kill -9 "$agent_pid"
+        exit 0
+      fi
+    fi
+  fi
+  sleep 0.05
+  i=$((i + 1))
+done
+exit 1
+`
+
 // Materials locates the kernel, packaged guest binaries, and rootfs tree used
 // to synthesize an OCI runtime layer.
 type Materials struct {
@@ -344,9 +397,20 @@ func RuntimeLayer(t *testing.T, layout string, materials Materials) oci.Layer {
 	}
 	text("etc/systemd/system/sandbox-agent.service", string(unit), 0o644)
 	text("usr/local/libexec/fixture-raw-protection", RawWriteChecks, 0o644)
+	text("usr/local/libexec/fixture-agent-killer", agentKillerScript, 0o755)
 	text(
 		"etc/systemd/system/sandbox-agent.service.d/console.conf",
 		"[Service]\nExecStartPre=/bin/sh /usr/local/libexec/fixture-raw-protection\nStandardOutput=tty\nStandardError=tty\nTTYPath=/dev/ttyS0\n",
+		0o644,
+	)
+	text(
+		"etc/systemd/system/fixture-agent-killer.service",
+		"[Unit]\nDescription=SIGKILL sandbox-agent once workload/cgroup.freeze == 1\nDefaultDependencies=no\n\n[Service]\nType=oneshot\nExecStart=/bin/sh /usr/local/libexec/fixture-agent-killer\nStandardOutput=tty\nStandardError=tty\nTTYPath=/dev/ttyS0\n",
+		0o644,
+	)
+	text(
+		"etc/systemd/system/fixture-agent-killer.path",
+		"[Unit]\nDescription=Watch for test trigger to SIGKILL sandbox-agent while workload is frozen\nDefaultDependencies=no\nAfter=sandbox-agent.service\n\n[Path]\nPathExists=/tmp/kill-sandbox-agent-when-frozen\nUnit=fixture-agent-killer.service\n\n[Install]\nWantedBy=fixture.target\n",
 		0o644,
 	)
 	text(
@@ -356,6 +420,7 @@ func RuntimeLayer(t *testing.T, layout string, materials Materials) oci.Layer {
 	)
 	link("etc/systemd/system/default.target", "fixture.target")
 	link("etc/systemd/system/sysinit.target.wants/sandbox-agent.service", "../sandbox-agent.service")
+	link("etc/systemd/system/fixture.target.wants/fixture-agent-killer.path", "../fixture-agent-killer.path")
 	if err := writer.Close(); err != nil {
 		t.Fatal(err)
 	}

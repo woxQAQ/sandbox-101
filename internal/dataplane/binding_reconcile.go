@@ -26,8 +26,10 @@ func (p *Plane) ReconcileBindings() error {
 			continue
 		}
 		settings, configRev, lookup := sandbox.LoadSettings(p.ctx, p.store.Database, id)
+		var fenced bool
 		if lookup == nil {
-			if fenceErr := p.catalog.RequireUnfenced(p.ctx, id); fenceErr != nil && settings.FenceReason != sandbox.FenceReasonRebindInProgress {
+			fenced = p.catalog.RequireUnfenced(p.ctx, id) != nil
+			if settings.HardFenced(fenced) {
 				unlock()
 				continue
 			}
@@ -36,7 +38,7 @@ func (p *Plane) ReconcileBindings() error {
 			lookup = p.revokeEgress(id)
 		}
 		rebind := lookup == nil &&
-			(settings.ActiveEpoch != p.epoch || settings.FenceReason == sandbox.FenceReasonRebindInProgress) &&
+			settings.NeedsRebind(fenced, p.epoch) &&
 			time.Now().Before(settings.Deadline) &&
 			p.guest != nil
 		unlock()

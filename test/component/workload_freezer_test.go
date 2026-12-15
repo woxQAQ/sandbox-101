@@ -50,7 +50,7 @@ func TestFreezerCaptureDroppedReplyAbortsAndFencesWhenUnrecoverable(t *testing.T
 		}
 		foundAbort := false
 		for _, req := range cp.Guest.Thaws {
-			if req.Abort && req.OpID == droppedOpID {
+			if req.Mode == host.GuestThawAbort && req.OpID == droppedOpID {
 				foundAbort = true
 			}
 		}
@@ -685,8 +685,8 @@ func TestFreezerLegacyManifestRejectionAndWarmPoolAdmission(t *testing.T) {
 		if _, err := cp.Guest.Thaw(ctx, host.Resource{
 			VMID: warmVMID,
 		}, host.GuestThawRequest{
+			Mode:      host.GuestThawReclaim,
 			FreezeGen: 1,
-			Reclaim:   true,
 		}); err != nil {
 			t.Fatal(err)
 		}

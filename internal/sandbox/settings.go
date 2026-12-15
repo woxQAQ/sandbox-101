@@ -72,6 +72,27 @@ func (s Settings) GuestEnv() map[string]string {
 	return out
 }
 
+// RebindInProgress reports whether s records a transient re-entrant rebind fence.
+func (s Settings) RebindInProgress() bool {
+	return s.FenceReason == FenceReasonRebindInProgress
+}
+
+// HardFenced reports whether a sandbox fenced in SQLite is under a hard
+// isolation fence (including an unspecified reason, fail-closed) rather than
+// a transient re-entrant rebind fence.
+func (s Settings) HardFenced(fenced bool) bool {
+	return fenced && !s.RebindInProgress()
+}
+
+// NeedsRebind reports whether a running sandbox requires an epoch rebind and
+// is not blocked by a hard isolation fence.
+func (s Settings) NeedsRebind(fenced bool, epoch string) bool {
+	if s.HardFenced(fenced) {
+		return false
+	}
+	return s.ActiveEpoch != epoch || s.RebindInProgress()
+}
+
 // LoadSettings decodes the persisted settings for sandboxID.
 func LoadSettings(ctx context.Context, db store.DBTX, sandboxID string) (Settings, int64, error) {
 	row, err := dbgen.New(db).GetSandbox(ctx, sandboxID)

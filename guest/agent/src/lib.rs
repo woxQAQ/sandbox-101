@@ -239,7 +239,14 @@ impl Agent {
     pub async fn init(config: Config) -> Result<Arc<Self>> {
         let freezer = match config.workload_cgroup.as_deref() {
             Some(dir) => {
-                freezer::Freezer::open_workload_dir(dir, false, Duration::from_secs(5)).await?
+                let latch_file = config.env_file.with_file_name("sandbox-agent.freeze");
+                freezer::Freezer::open_workload_dir(
+                    dir,
+                    false,
+                    Duration::from_secs(5),
+                    Some(latch_file),
+                )
+                .await?
             }
             None => freezer::Freezer::virtual_default(),
         };

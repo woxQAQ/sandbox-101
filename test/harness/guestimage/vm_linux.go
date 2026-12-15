@@ -201,6 +201,52 @@ func (vm *GuestVM) TryRPC(t *testing.T, request Request) (map[string]any, string
 	}
 }
 
+// ProbeControlPing sends one Control 2046 ping without failing t on transient
+// dial or EOF errors, allowing callers to poll across agent restarts.
+func (vm *GuestVM) ProbeControlPing(ctx context.Context) (map[string]any, error) {
+	conn, err := (&net.Dialer{
+		Timeout: 2 * time.Second,
+	}).DialContext(ctx, "unix", vm.Vsock)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		_ = conn.Close()
+	}()
+	_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
+	if _, err := fmt.Fprintf(conn, "CONNECT %d\n", 2046); err != nil {
+		return nil, err
+	}
+	reader := bufio.NewReader(conn)
+	line, err := reader.ReadString('\n')
+	if err != nil {
+		return nil, err
+	}
+	if !strings.HasPrefix(line, "OK ") {
+		return nil, fmt.Errorf("vsock handshake %q", line)
+	}
+	id := fmt.Sprintf("probe-%d", time.Now().UnixNano())
+	if err := protocol.WriteFrame(conn, &protocol.Frame{
+		ID:     id,
+		Method: "ping",
+		Params: map[string]any{},
+		EOF:    true,
+	}); err != nil {
+		return nil, err
+	}
+	frame, err := protocol.ReadFrame(reader)
+	if err != nil {
+		return nil, err
+	}
+	if frame.ID != id {
+		return nil, fmt.Errorf("mismatched ping reply id %+v", frame)
+	}
+	if frame.Error != "" {
+		return frame.Params, fmt.Errorf("ping error %s", frame.Error)
+	}
+	return frame.Params, nil
+}
+
 // RPC sends one protocol request to vm's vsock port and returns reply params and output.
 func (vm *GuestVM) RPC(t *testing.T, request Request) (map[string]any, string) {
 	t.Helper()

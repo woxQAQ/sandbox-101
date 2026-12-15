@@ -268,7 +268,8 @@ func TestGuestOCIFileViewAndCOW(t *testing.T) {
 			grandchild.Exec(t, "test \"$(cat /workspace/branch)\" = clone")
 			grandchild.Exec(t, fileViewChecks)
 			verifyPrepareTemplateDrain(t, grandchild)
-			t.Log("PASS actual OCI -> EROFS -> initramfs -> systemd -> vsock file view; cgroup v2 freezer topology, COW clone, independent disks, prepare_template drain and COW resnapshot")
+			verifyAgentRestartWhileFrozen(t, ctx, grandchild)
+			t.Log("PASS actual OCI -> EROFS -> initramfs -> systemd -> vsock file view; cgroup v2 freezer topology, COW clone, independent disks, prepare_template drain, COW resnapshot, and systemd Restart=on-failure while frozen")
 		})
 	}
 }
@@ -450,4 +451,137 @@ func verifyPrepareTemplateDrain(t *testing.T, vm *guestimage.GuestVM) {
 	if strings.Contains(readOut, "burst-line-") {
 		t.Fatalf("prepare_template leaked pre-freeze burst output into ring: %q", readOut)
 	}
+}
+
+func awaitRestartedFrozenPing(t *testing.T, ctx context.Context, vm *guestimage.GuestVM) map[string]any {
+	t.Helper()
+	deadline := time.Now().Add(25 * time.Second)
+	for {
+		params, err := vm.ProbeControlPing(ctx)
+		if err == nil {
+			opID, _ := params["op_id"].(string)
+			state, _ := params["state"].(string)
+			if opID == "agent-restart-recovered" {
+				return params
+			}
+			if state == "running" && opID == "" {
+				t.Fatalf("sandbox-agent restarted into running state instead of recovering kernel freeze: %+v", params)
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for systemd Restart=on-failure recovery ping (last=%+v err=%v)", params, err)
+		}
+		time.Sleep(150 * time.Millisecond)
+	}
+}
+
+func assertRebindRecovery(t *testing.T, vm *guestimage.GuestVM) {
+	t.Helper()
+	errParams, _, errMsg := vm.TryRPC(t, guestimage.Request{
+		Port:   2048,
+		Method: "exec",
+		Params: map[string]any{
+			"command": "true",
+		},
+	})
+	if errMsg == "" || errParams["error_code"] != "quiesced" {
+		t.Fatalf("workload exec after frozen agent restart returned code=%v err=%q, want quiesced", errParams["error_code"], errMsg)
+	}
+	errParams, _, errMsg = vm.TryRPC(t, guestimage.Request{
+		Port:   2046,
+		Method: "activate",
+		Params: map[string]any{
+			"sandbox_id":  "rebound",
+			"network":     "none",
+			"env":         map[string]any{},
+			"keep_frozen": false,
+		},
+	})
+	if errMsg == "" || errParams["error_code"] != "conflict" {
+		t.Fatalf("activate(keep_frozen=false) while frozen returned code=%v err=%q, want conflict", errParams["error_code"], errMsg)
+	}
+	actParams, _ := vm.RPC(t, guestimage.Request{
+		Port:   2046,
+		Method: "activate",
+		Params: map[string]any{
+			"sandbox_id":  "rebound",
+			"network":     "none",
+			"env":         map[string]any{},
+			"keep_frozen": true,
+		},
+	})
+	if actParams["frozen"] != true || actParams["freeze_gen"] != float64(1) {
+		t.Fatalf("rebind activate(keep_frozen=true) unexpected params: %+v", actParams)
+	}
+	vm.ThawReclaim(t, 1)
+	infoParams, _ := vm.RPC(t, guestimage.Request{
+		Port:   2048,
+		Method: "info",
+		Params: map[string]any{},
+	})
+	if infoParams["active"] != true || infoParams["quiesced"] != false || infoParams["frozen"] != false {
+		t.Fatalf("post-reclaim workload info unexpected: %+v", infoParams)
+	}
+}
+
+func verifyAgentRestartWhileFrozen(t *testing.T, ctx context.Context, vm *guestimage.GuestVM) {
+	t.Helper()
+	vm.Exec(t, "rm -f /tmp/frozen-workload.pid")
+	vm.RPC(t, guestimage.Request{
+		Port:   2048,
+		Method: "exec",
+		Params: map[string]any{
+			"detach":  true,
+			"command": `sh -c 'printf "%s\n" "$$" > /tmp/frozen-workload.pid; exec sleep 60'`,
+		},
+	})
+	vm.Exec(t, "i=0; while [ ! -s /tmp/frozen-workload.pid ] && [ \"$i\" -lt 50 ]; do sleep 0.05; i=$((i + 1)); done; [ -s /tmp/frozen-workload.pid ]; touch /tmp/kill-sandbox-agent-when-frozen")
+	freezeParams, _ := vm.RPC(t, guestimage.Request{
+		Port:   2046,
+		Method: "freeze",
+		Params: map[string]any{
+			"op_id": "restart-freeze",
+		},
+	})
+	if frozen, _ := freezeParams["frozen"].(bool); !frozen {
+		t.Fatalf("freeze before SIGKILL did not report frozen=true: %+v", freezeParams)
+	}
+	if gen, _ := freezeParams["freeze_gen"].(float64); gen <= 0 {
+		t.Fatalf("freeze before SIGKILL missing positive freeze_gen: %+v", freezeParams)
+	}
+	pingParams := awaitRestartedFrozenPing(t, ctx, vm)
+	if pingParams["state"] != "frozen" || pingParams["frozen"] != true || pingParams["freeze_gen"] != float64(1) {
+		t.Fatalf("unexpected restarted ping params: %+v", pingParams)
+	}
+	assertRebindRecovery(t, vm)
+	assertRestartedAgentAndWorkload(t, vm)
+}
+
+func assertRestartedAgentAndWorkload(t *testing.T, vm *guestimage.GuestVM) {
+	t.Helper()
+	vm.Exec(t, `set -eu
+old_pid=$(cat /tmp/killed-agent.pid)
+wl_pid=$(cat /tmp/frozen-workload.pid)
+case "$old_pid" in ""|*[!0-9]*) exit 1 ;; esac
+case "$wl_pid" in ""|*[!0-9]*) exit 1 ;; esac
+self_cg=$(cat /proc/self/cgroup)
+case "$self_cg" in 0::*/sandbox-agent.service/workload) ;; *) exit 1 ;; esac
+unit_rel=${self_cg#0::}
+unit_rel=${unit_rel%/workload}
+new_pid=""
+for comm in /proc/[0-9]*/comm; do
+  if [ "$(cat "$comm" 2>/dev/null || true)" = "sandbox-agent" ]; then
+    pid_dir=${comm%/comm}
+    if [ "$(cat "$pid_dir/cgroup")" = "0::${unit_rel}/agent" ]; then
+      new_pid=${pid_dir#/proc/}
+      break
+    fi
+  fi
+done
+[ -n "$new_pid" ] && [ "$new_pid" != "$old_pid" ]
+kill -0 "$wl_pid"
+[ "$(cat "/proc/${wl_pid}/cgroup")" = "0::${unit_rel}/workload" ]
+kill -9 "$wl_pid" 2>/dev/null || true
+rm -f /tmp/frozen-workload.pid
+printf 'restarted sandbox-agent old_pid=%s new_pid=%s preserved wl_pid=%s\n' "$old_pid" "$new_pid" "$wl_pid"`)
 }

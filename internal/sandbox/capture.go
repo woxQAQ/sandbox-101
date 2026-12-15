@@ -241,8 +241,8 @@ func (s *Service) recoverFailedFreeze(
 	recCtx, recCancel := detachedRecoveryContext(ctx)
 	defer recCancel()
 	_, abortErr := s.guest.Thaw(recCtx, resource, host.GuestThawRequest{
-		OpID:  opID,
-		Abort: true,
+		Mode: host.GuestThawAbort,
+		OpID: opID,
 	})
 	if uncertain && abortErr != nil && shouldFenceCaptureFailure(params) {
 		s.fenceSandbox(recCtx, params.VM.SandboxID, FenceReasonUncertainCapture)
@@ -266,6 +266,7 @@ func (s *Service) recoverCaptureState(ctx context.Context, state *captureRunStat
 	}
 	if state.freezeHeld {
 		req := host.GuestThawRequest{
+			Mode:      host.GuestThawOwned,
 			OpID:      state.freezeOpID,
 			FreezeGen: state.freezeGen,
 		}

@@ -42,7 +42,8 @@ async fn main() -> Result<()> {
         config.uid != 0 && config.gid != 0,
         "workloads must use an unprivileged uid and gid"
     );
-    let freezer = Freezer::bootstrap_unit(cgroup_root.as_deref()).await?;
+    let latch_file = config.env_file.with_file_name("sandbox-agent.freeze");
+    let freezer = Freezer::bootstrap_unit(cgroup_root.as_deref(), Some(latch_file)).await?;
     let agent = Agent::with_freezer(config, freezer);
     let control = VsockListener::bind(VsockAddr::new(VMADDR_CID_ANY, 2046))?;
     let workload = VsockListener::bind(VsockAddr::new(VMADDR_CID_ANY, 2048))?;

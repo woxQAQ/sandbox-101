@@ -98,7 +98,9 @@ async fn real_cgroup_v2_bootstrap_freeze_nested_restart_and_spawn_barrier() {
     };
 
     let tmp = tempfile::tempdir().unwrap();
-    let freezer = Freezer::bootstrap_unit(Some(&unit_dir)).await.unwrap();
+    let freezer = Freezer::bootstrap_unit(Some(&unit_dir), None)
+        .await
+        .unwrap();
     let agent = Agent::with_freezer(
         Config {
             env_file: tmp.path().join("sandbox.env"),
@@ -244,7 +246,7 @@ async fn real_cgroup_v2_bootstrap_freeze_nested_restart_and_spawn_barrier() {
 
     // 5. Simulate agent restart while kernel workload/cgroup.freeze == 1:
     // second Agent bootstrapping the same unit_dir (already in .../agent) must read frozen=1 and fail-closed.
-    let freezer_restarted = Freezer::bootstrap_unit(None).await.unwrap();
+    let freezer_restarted = Freezer::bootstrap_unit(None, None).await.unwrap();
     let agent_restarted = Agent::with_freezer(
         Config {
             env_file: tmp.path().join("sandbox.env"),

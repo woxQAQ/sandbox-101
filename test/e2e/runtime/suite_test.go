@@ -34,6 +34,9 @@ func TestSiloRuntimeSuite(t *testing.T) {
 	t.Run("network-proxy", func(t *testing.T) {
 		runGuestProxyAndSecrets(t, ctx, dep)
 	})
+	t.Run("freezer-wake", func(t *testing.T) {
+		runFreezerDaemonWake(t, ctx, dep)
+	})
 }
 
 // TestExternalMicroVMLifecycle runs the black-box microVM lifecycle suite

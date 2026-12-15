@@ -38,11 +38,7 @@ pub fn ping(agent: &Arc<Agent>, frame: &Frame) -> Result<Frame> {
 pub async fn freeze(agent: &Arc<Agent>, frame: &Frame) -> Result<Frame> {
     let p = frame.params_json();
     let op_id = string(&p, "op_id")?;
-    let reclaim = opt_bool(&p, "reclaim")?;
-    let outcome = agent
-        .freezer
-        .freeze(op_id, reclaim, &agent.spawn_barrier)
-        .await?;
+    let outcome = agent.freezer.freeze(op_id, &agent.spawn_barrier).await?;
     Ok(frame.reply(
         json!({
             "frozen": outcome.frozen,
@@ -67,15 +63,28 @@ pub async fn thaw(agent: &Arc<Agent>, frame: &Frame) -> Result<Frame> {
     };
     let abort = opt_bool(&p, "abort")?;
     let reclaim = opt_bool(&p, "reclaim")?;
-    let outcome = agent
-        .freezer
-        .thaw(ThawRequest {
-            op_id,
-            freeze_gen,
-            abort,
-            reclaim,
-        })
-        .await?;
+    ensure!(
+        !(abort && reclaim),
+        "thaw cannot specify both abort and reclaim"
+    );
+    if let Some(id) = op_id.as_deref() {
+        crate::freezer::validate_op_id(id)?;
+    }
+    let req = if abort {
+        let op_id =
+            op_id.ok_or_else(|| Error::new(ErrorCode::Invalid, "abort thaw requires op_id"))?;
+        ThawRequest::Abort { op_id }
+    } else if reclaim {
+        let freeze_gen = freeze_gen
+            .ok_or_else(|| Error::new(ErrorCode::Invalid, "reclaim thaw requires freeze_gen"))?;
+        ThawRequest::Reclaim { freeze_gen }
+    } else {
+        let op_id = op_id.ok_or_else(|| Error::new(ErrorCode::Invalid, "thaw requires op_id"))?;
+        let freeze_gen =
+            freeze_gen.ok_or_else(|| Error::new(ErrorCode::Invalid, "thaw requires freeze_gen"))?;
+        ThawRequest::Owned { op_id, freeze_gen }
+    };
+    let outcome = agent.freezer.thaw(req).await?;
     Ok(frame.reply(
         json!({
             "frozen": outcome.frozen,
@@ -166,7 +175,7 @@ pub async fn prepare_template(agent: &Arc<Agent>, frame: &Frame) -> Result<Frame
     // cannot emit new log chunks or dirty files after scrubbing and syncfs(/).
     let outcome = agent
         .freezer
-        .freeze(TEMPLATE_PREPARE_OP_ID, false, &agent.spawn_barrier)
+        .freeze(TEMPLATE_PREPARE_OP_ID, &agent.spawn_barrier)
         .await?;
     let living: Vec<_> = agent
         .processes

@@ -183,11 +183,14 @@ func (Client) Thaw(ctx context.Context, resource host.Resource, req host.GuestTh
 	if req.FreezeGen > 0 {
 		params["freeze_gen"] = req.FreezeGen
 	}
-	if req.Abort {
+	switch req.Mode {
+	case host.GuestThawOwned:
+	case host.GuestThawAbort:
 		params["abort"] = true
-	}
-	if req.Reclaim {
+	case host.GuestThawReclaim:
 		params["reclaim"] = true
+	default:
+		return host.GuestFreeze{}, errs.Fail(host.ErrInvalid, "guest.thaw.invalid_mode")
 	}
 	result, err := guestControl(ctx, resource, portControl, guestCommand{
 		Method: "thaw",
@@ -246,7 +249,7 @@ func (Client) Exec(ctx context.Context, resource host.Resource, command string) 
 		},
 	})
 	if err != nil {
-		if errors.Is(err, host.ErrConflict) || errors.Is(err, host.ErrExhausted) || errors.Is(err, host.ErrIncompatible) || errors.Is(err, host.ErrInvalid) {
+		if isDefiniteGuestRejection(err) {
 			return err
 		}
 		return errs.Uncertain(err, "guest.exec.unconfirmed")

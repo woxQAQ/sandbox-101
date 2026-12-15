@@ -143,8 +143,8 @@ func (s *Service) releaseWorkload(ctx context.Context, prepared preparedActivati
 	resource := prepared.Params.VM.Resource(s.dataDir)
 	if prepared.Freeze.Frozen {
 		thawed, err := s.guest.Thaw(ctx, resource, host.GuestThawRequest{
+			Mode:      host.GuestThawReclaim,
 			FreezeGen: prepared.Freeze.FreezeGen,
-			Reclaim:   true,
 		})
 		if err != nil {
 			return err

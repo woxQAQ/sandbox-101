@@ -139,7 +139,7 @@ func (s *Service) startForkBranches(ctx context.Context, tenantID string, branch
 	return s.releaseForkBranches(ctx, branches)
 }
 
-func (s *Service) prepareForkBranches(ctx context.Context, tenantID string, branches []forkBranch, source forkSource) error {
+func (s *Service) runForkBranchStage(ctx context.Context, branches []forkBranch, step func(context.Context, *forkBranch) error) error {
 	g, gctx := errgroup.WithContext(ctx)
 	for i := range branches {
 		b := &branches[i]
@@ -158,55 +158,42 @@ func (s *Service) prepareForkBranches(ctx context.Context, tenantID string, bran
 			if err := gctx.Err(); err != nil {
 				return err
 			}
-			if err := s.startClonedVM(gctx, b.vm, source.Snapshot, source.Manifest); err != nil {
-				return err
-			}
-			if err := gctx.Err(); err != nil {
-				return err
-			}
-			prepared, err := s.prepareActivation(gctx, activationParams{
-				VM:             b.vm,
-				SandboxID:      b.sandboxID,
-				TenantID:       tenantID,
-				Settings:       b.settings,
-				ActiveRevision: b.settings.ActiveRevision,
-				ResetIdentity:  true,
-				ExpectFrozen:   true,
-			})
-			if err != nil {
-				return err
-			}
-			b.prepared = prepared
-			b.directPolicy = prepared.DirectPolicy
-			return nil
+			return step(gctx, b)
 		})
 	}
 	return g.Wait()
 }
 
-func (s *Service) releaseForkBranches(ctx context.Context, branches []forkBranch) error {
-	g, gctx := errgroup.WithContext(ctx)
-	for i := range branches {
-		b := &branches[i]
-		g.Go(func() error {
-			if err := gctx.Err(); err != nil {
-				return err
-			}
-			select {
-			case s.forkSem <- struct{}{}:
-				defer func() {
-					<-s.forkSem
-				}()
-			case <-gctx.Done():
-				return gctx.Err()
-			}
-			if err := gctx.Err(); err != nil {
-				return err
-			}
-			return s.releaseWorkload(gctx, b.prepared)
+func (s *Service) prepareForkBranches(ctx context.Context, tenantID string, branches []forkBranch, source forkSource) error {
+	return s.runForkBranchStage(ctx, branches, func(gctx context.Context, b *forkBranch) error {
+		if err := s.startClonedVM(gctx, b.vm, source.Snapshot, source.Manifest); err != nil {
+			return err
+		}
+		if err := gctx.Err(); err != nil {
+			return err
+		}
+		prepared, err := s.prepareActivation(gctx, activationParams{
+			VM:             b.vm,
+			SandboxID:      b.sandboxID,
+			TenantID:       tenantID,
+			Settings:       b.settings,
+			ActiveRevision: b.settings.ActiveRevision,
+			ResetIdentity:  true,
+			ExpectFrozen:   true,
 		})
-	}
-	return g.Wait()
+		if err != nil {
+			return err
+		}
+		b.prepared = prepared
+		b.directPolicy = prepared.DirectPolicy
+		return nil
+	})
+}
+
+func (s *Service) releaseForkBranches(ctx context.Context, branches []forkBranch) error {
+	return s.runForkBranchStage(ctx, branches, func(gctx context.Context, b *forkBranch) error {
+		return s.releaseWorkload(gctx, b.prepared)
+	})
 }
 
 // commitForkBranches transitions every branch VM and sandbox to running in one

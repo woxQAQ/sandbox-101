@@ -94,7 +94,7 @@ unit="sandbox-runtime-$(date +%s)-$$.service"
 printf '%s\n' "$unit" > "$run_dir/systemd-unit.txt"
 systemd-run --user --wait --pipe --collect --service-type=exec --unit="$unit" \
   --property='Delegate=cpu memory io pids' --property=DelegateSubgroup=runner \
-  --property=MemoryMax=8G --property=MemorySwapMax=0 --property=TasksMax=2048 \
+  --property=MemoryMax=10G --property=MemorySwapMax=0 --property=TasksMax=2048 \
   --property=TimeoutStopSec=10s --property=RuntimeMaxSec=1300s \
   --setenv="PATH=$PATH" --setenv="HOME=$HOME" --setenv=GOMAXPROCS=2 \
   --setenv="SANDBOX_RUNTIME_USER_UNIT=$unit" \

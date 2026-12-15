@@ -25,12 +25,23 @@ type GuestFreeze struct {
 	FreezeGen uint64
 }
 
+// GuestThawMode selects how the guest releases a workload freeze.
+type GuestThawMode uint8
+
+const (
+	// GuestThawOwned releases a freeze matching both OpID and FreezeGen.
+	GuestThawOwned GuestThawMode = iota
+	// GuestThawAbort aborts and retires OpID even if already running.
+	GuestThawAbort
+	// GuestThawReclaim releases an inherited or restart-recovered freeze matching FreezeGen.
+	GuestThawReclaim
+)
+
 // GuestThawRequest selects how the guest should release a workload freeze.
 type GuestThawRequest struct {
+	Mode      GuestThawMode
 	OpID      string
 	FreezeGen uint64
-	Abort     bool
-	Reclaim   bool
 }
 
 // GuestSocket returns the vsock endpoint path for an already verified resource;

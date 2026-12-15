@@ -12,7 +12,6 @@ import (
 	"github.com/woxQAQ/silo/internal/image"
 	"github.com/woxQAQ/silo/internal/sandbox/internal/dbgen"
 	"github.com/woxQAQ/silo/internal/store"
-	"github.com/woxQAQ/silo/internal/store/snapshot"
 	"github.com/woxQAQ/silo/internal/tenant"
 	"github.com/woxQAQ/silo/types"
 )
@@ -246,7 +245,7 @@ func (s *Service) resolveSnapshotClaim(ctx context.Context, principal auth.Princ
 	if err != nil {
 		return claimCandidate{}, err
 	}
-	if manifest.Compatibility != s.backend.Compatibility() || !manifest.HasGuestFeature(snapshot.GuestFeatureWorkloadFreezer) {
+	if manifest.Compatibility != s.backend.Compatibility() {
 		release()
 		return claimCandidate{}, errs.Fail(ErrIncompatible, "sandbox.claim_snapshot.compatibility")
 	}
