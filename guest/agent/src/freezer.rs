@@ -376,9 +376,9 @@ impl Freezer {
                 Err(_) => (
                     WorkloadState::Failed {
                         op_id: RESTART_RECOVERED_OP_ID.to_owned(),
-                        last_gen: 0,
+                        last_gen: 1,
                     },
-                    0,
+                    1,
                 ),
             }
         };
@@ -542,10 +542,10 @@ impl Freezer {
                             latch.state = WorkloadState::Running;
                             latch.retire_op(op_id);
                         } else {
-                            let last_gen = latch.last_gen;
+                            latch.last_gen = next_gen;
                             latch.state = WorkloadState::Failed {
                                 op_id: op_id.to_owned(),
-                                last_gen,
+                                last_gen: next_gen,
                             };
                         }
                         bail!(Internal => "timed out draining spawn barrier before freeze");
@@ -583,10 +583,10 @@ impl Freezer {
                             latch.state = WorkloadState::Running;
                             latch.retire_op(op_id);
                         } else {
-                            let last_gen = latch.last_gen;
+                            latch.last_gen = next_gen;
                             latch.state = WorkloadState::Failed {
                                 op_id: op_id.to_owned(),
-                                last_gen,
+                                last_gen: next_gen,
                             };
                         }
                         Err(freeze_err)

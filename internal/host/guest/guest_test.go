@@ -225,6 +225,54 @@ func TestGuestFreezeDialVsPostWriteUncertaintyAndInfoReadiness(t *testing.T) {
 			want: nil,
 		},
 		{
+			name: "ready-with-state",
+			params: map[string]any{
+				"protocol": 1,
+				"portal":   "workload",
+				"active":   true,
+				"quiesced": false,
+				"frozen":   false,
+				"state":    "running",
+			},
+			want: nil,
+		},
+		{
+			name: "freezing-state",
+			params: map[string]any{
+				"protocol": 1,
+				"portal":   "workload",
+				"active":   true,
+				"quiesced": false,
+				"frozen":   false,
+				"state":    "freezing",
+			},
+			want: host.ErrConflict,
+		},
+		{
+			name: "thawing-state",
+			params: map[string]any{
+				"protocol": 1,
+				"portal":   "workload",
+				"active":   true,
+				"quiesced": false,
+				"frozen":   false,
+				"state":    "thawing",
+			},
+			want: host.ErrConflict,
+		},
+		{
+			name: "failed-state",
+			params: map[string]any{
+				"protocol": 1,
+				"portal":   "workload",
+				"active":   true,
+				"quiesced": false,
+				"frozen":   false,
+				"state":    "failed",
+			},
+			want: host.ErrConflict,
+		},
+		{
 			name: "still-frozen",
 			params: map[string]any{
 				"protocol": 1,
@@ -382,5 +430,91 @@ func TestGuestThawModeEncodingAndValidation(t *testing.T) {
 				t.Fatalf("Thaw(%s) wire params = %+v, want abort=%v reclaim=%v", tc.name, params, tc.wantAbort, tc.wantReclaim)
 			}
 		})
+	}
+
+	reclaimZero := captureThawParams(t, ctx, host.GuestThawRequest{
+		Mode:      host.GuestThawReclaim,
+		FreezeGen: 0,
+	})
+	if gen, ok := reclaimZero["freeze_gen"].(float64); !ok || gen != 0 || reclaimZero["reclaim"] != true {
+		t.Fatalf("Thaw(reclaim, gen=0) wire params = %+v, want explicit freeze_gen=0 and reclaim=true", reclaimZero)
+	}
+}
+
+func TestGuestActivateFailedStateAndThawStillFailed(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	resource := host.Resource{
+		RunDir: t.TempDir(),
+	}
+	if err := os.Mkdir(filepath.Join(resource.RunDir, "io"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	listener, err := unixsock.Listen(host.GuestSocket(resource))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+
+	go func() {
+		for range 2 {
+			conn, acceptErr := listener.Accept()
+			if acceptErr != nil {
+				return
+			}
+			reader := bufio.NewReader(conn)
+			_, _ = reader.ReadString('\n')
+			_, _ = io.WriteString(conn, "OK 2046\n")
+			frame, readErr := protocol.ReadFrame(reader)
+			if readErr != nil {
+				_ = conn.Close()
+				return
+			}
+			var params map[string]any
+			if frame.Method == "activate" {
+				params = map[string]any{
+					"sandbox_id":     "sb-failed",
+					"network":        "none",
+					"identity_reset": false,
+					"state":          "failed",
+					"frozen":         false,
+					"op_id":          "op-fail",
+					"freeze_gen":     1,
+				}
+			} else {
+				params = map[string]any{
+					"state":      "failed",
+					"frozen":     false,
+					"freeze_gen": 1,
+				}
+			}
+			_ = protocol.WriteFrame(conn, &protocol.Frame{
+				ID:     frame.ID,
+				Method: frame.Method,
+				Params: params,
+				EOF:    true,
+			})
+			_ = conn.Close()
+		}
+	}()
+
+	client := Client{}
+	act, err := client.Activate(ctx, resource, host.GuestActivation{
+		SandboxID:  "sb-failed",
+		Network:    "none",
+		KeepFrozen: true,
+	})
+	if err != nil {
+		t.Fatalf("Activate failed: %v", err)
+	}
+	if act.State != "failed" || act.Frozen || act.FreezeGen != 1 || !act.NeedsReclaim() {
+		t.Fatalf("Activate parsed %+v, want State=failed Frozen=false FreezeGen=1 NeedsReclaim=true", act)
+	}
+
+	if _, err := client.Thaw(ctx, resource, host.GuestThawRequest{
+		Mode:      host.GuestThawReclaim,
+		FreezeGen: 1,
+	}); err == nil || !errs.IsUncertain(err) {
+		t.Fatalf("Thaw returning state=failed = %v, want StatusUncertain", err)
 	}
 }

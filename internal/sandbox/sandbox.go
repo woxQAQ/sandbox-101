@@ -104,6 +104,7 @@ type Service struct {
 	maxWarm              int
 	warmTargets          []WarmTarget
 	faultHook            func(string) error
+	recoveryTimeout      time.Duration
 	cloneReflinkWarnOnce sync.Once
 }
 
@@ -202,12 +203,16 @@ func setSandboxFenceInTx(ctx context.Context, tx *sql.Tx, sandboxID, reason stri
 	}))
 }
 
+const fencePersistTimeout = 5 * time.Second
+
 func (s *Service) fenceSandbox(ctx context.Context, sandboxID, reason string) {
 	if sandboxID == "" {
 		return
 	}
-	if err := store.WithWriteTx(ctx, s.database, func(tx *sql.Tx) error {
-		return setSandboxFenceInTx(ctx, tx, sandboxID, reason)
+	fenceCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), fencePersistTimeout)
+	defer cancel()
+	if err := store.WithWriteTx(fenceCtx, s.database, func(tx *sql.Tx) error {
+		return setSandboxFenceInTx(fenceCtx, tx, sandboxID, reason)
 	}); err != nil {
 		slog.Warn("silo failed to fence sandbox", "sandbox", sandboxID, "reason", reason, errs.LogAttr(err))
 	}

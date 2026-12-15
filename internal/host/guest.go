@@ -20,9 +20,16 @@ type GuestActivation struct {
 
 // GuestFreeze reports the guest workload freezer state observed by a Control RPC.
 type GuestFreeze struct {
+	State     string
 	Frozen    bool
 	OpID      string
 	FreezeGen uint64
+}
+
+// NeedsReclaim reports whether the guest workload latch is Frozen or Failed
+// and requires an explicit reclaim thaw to return to Running.
+func (f GuestFreeze) NeedsReclaim() bool {
+	return f.Frozen || f.State == "failed"
 }
 
 // GuestThawMode selects how the guest releases a workload freeze.

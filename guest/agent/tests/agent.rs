@@ -1616,6 +1616,249 @@ async fn restart_recovery_reconciles_kernel_freeze_state_and_timeouts() {
 }
 
 #[tokio::test]
+async fn failed_state_recovers_via_reclaim_with_nonzero_gen_and_info_reports_gated_states() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let cgroup_dir = tmp.path().join("workload");
+    std::fs::create_dir(&cgroup_dir).unwrap();
+    std::fs::write(cgroup_dir.join("cgroup.procs"), b"").unwrap();
+
+    // Case 1: Startup with kernel_freeze=0 while events stay frozen=1 times out into Failed(last_gen=1),
+    // reports info.quiesced=true, and recovers via activate(keep_frozen=true) + thaw(reclaim=true).
+    std::fs::write(cgroup_dir.join("cgroup.freeze"), b"0\n").unwrap();
+    std::fs::write(cgroup_dir.join("cgroup.events"), b"populated 1\nfrozen 1\n").unwrap();
+    let freezer_startup_failed = sandbox_agent::freezer::Freezer::open_workload_dir(
+        &cgroup_dir,
+        false,
+        Duration::from_millis(60),
+        None,
+    )
+    .await
+    .unwrap();
+    let agent1 = Agent::with_freezer(
+        Config {
+            env_file: tmp.path().join("sandbox1.env"),
+            machine_id: tmp.path().join("machine-id1"),
+            uid: unsafe { libc::geteuid() },
+            gid: unsafe { libc::getegid() },
+            workload_cgroup: Some(cgroup_dir.clone()),
+        },
+        freezer_startup_failed,
+    );
+    let mut ctrl1 = connection(agent1.clone(), Portal::Control);
+    let mut wl1 = connection(agent1.clone(), Portal::Workload);
+
+    let ping1 = rpc(&mut ctrl1, request("p1", "ping", json!({}))).await;
+    success(&ping1);
+    let pp1 = ping1.last().unwrap().params_json();
+    assert_eq!(pp1["state"], "failed");
+    assert_eq!(pp1["frozen"], false);
+    assert_eq!(pp1["freeze_gen"], 1);
+
+    let info1 = rpc(&mut wl1, request("i1", "info", json!({}))).await;
+    success(&info1);
+    let ip1 = info1.last().unwrap().params_json();
+    assert_eq!(ip1["state"], "failed");
+    assert_eq!(ip1["quiesced"], true);
+    assert_eq!(ip1["frozen"], false);
+
+    let act1_no_keep = rpc(
+        &mut ctrl1,
+        request(
+            "a1-bad",
+            "activate",
+            json!({"sandbox_id": "sb-1", "network": "none", "keep_frozen": false}),
+        ),
+    )
+    .await;
+    assert_eq!(
+        act1_no_keep.last().unwrap().params_json()["error_code"],
+        "conflict"
+    );
+
+    let act1 = rpc(
+        &mut ctrl1,
+        request(
+            "a1-ok",
+            "activate",
+            json!({"sandbox_id": "sb-1", "network": "none", "keep_frozen": true}),
+        ),
+    )
+    .await;
+    success(&act1);
+    let ap1 = act1.last().unwrap().params_json();
+    assert_eq!(ap1["state"], "failed");
+    assert_eq!(ap1["frozen"], false);
+    assert_eq!(ap1["freeze_gen"], 1);
+
+    std::fs::write(cgroup_dir.join("cgroup.events"), b"populated 0\nfrozen 0\n").unwrap();
+    let th1 = rpc(
+        &mut ctrl1,
+        request("th1", "thaw", json!({"freeze_gen": 1, "reclaim": true})),
+    )
+    .await;
+    success(&th1);
+    assert_eq!(th1.last().unwrap().params_json()["state"], "running");
+
+    let info1_after = rpc(&mut wl1, request("i1-ok", "info", json!({}))).await;
+    success(&info1_after);
+    let ip1_after = info1_after.last().unwrap().params_json();
+    assert_eq!(ip1_after["active"], true);
+    assert_eq!(ip1_after["quiesced"], false);
+    assert_eq!(ip1_after["frozen"], false);
+    assert_eq!(ip1_after["state"], "running");
+
+    let ex1 = rpc(
+        &mut wl1,
+        request("ex1", "exec", json!({"command": "printf ok"})),
+    )
+    .await;
+    success(&ex1);
+    assert_eq!(output(&ex1), "ok");
+
+    // Case 2: First freeze fails AND rollback fails -> Failed(last_gen=1), recoverable via Rebind/Configure.
+    std::fs::write(cgroup_dir.join("cgroup.freeze"), b"0\n").unwrap();
+    std::fs::write(cgroup_dir.join("cgroup.events"), b"populated 0\nfrozen 0\n").unwrap();
+    let freezer2 = sandbox_agent::freezer::Freezer::open_workload_dir(
+        &cgroup_dir,
+        false,
+        Duration::from_millis(60),
+        None,
+    )
+    .await
+    .unwrap();
+    let agent2 = Agent::with_freezer(
+        Config {
+            env_file: tmp.path().join("sandbox2.env"),
+            machine_id: tmp.path().join("machine-id2"),
+            uid: unsafe { libc::geteuid() },
+            gid: unsafe { libc::getegid() },
+            workload_cgroup: Some(cgroup_dir.clone()),
+        },
+        freezer2,
+    );
+    let mut ctrl2 = connection(agent2.clone(), Portal::Control);
+    let mut wl2 = connection(agent2.clone(), Portal::Workload);
+
+    // Corrupt cgroup.events and make it read-only so both freeze verification and rollback fail.
+    let events_path = cgroup_dir.join("cgroup.events");
+    std::fs::write(&events_path, b"").unwrap();
+    std::fs::set_permissions(&events_path, std::fs::Permissions::from_mode(0o444)).unwrap();
+    let fr2 = rpc(
+        &mut ctrl2,
+        request("fr2", "freeze", json!({"op_id": "op-first-fail"})),
+    )
+    .await;
+    assert_eq!(fr2.last().unwrap().params_json()["error_code"], "internal");
+
+    let ping2 = rpc(&mut ctrl2, request("p2", "ping", json!({}))).await;
+    success(&ping2);
+    assert_eq!(ping2.last().unwrap().params_json()["state"], "failed");
+    assert_eq!(ping2.last().unwrap().params_json()["freeze_gen"], 1);
+
+    std::fs::set_permissions(&events_path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    std::fs::write(&events_path, b"populated 0\nfrozen 1\n").unwrap();
+
+    let act2 = rpc(
+        &mut ctrl2,
+        request(
+            "a2",
+            "activate",
+            json!({"sandbox_id": "sb-2", "network": "none", "keep_frozen": true}),
+        ),
+    )
+    .await;
+    success(&act2);
+    assert_eq!(act2.last().unwrap().params_json()["state"], "failed");
+    assert_eq!(act2.last().unwrap().params_json()["freeze_gen"], 1);
+
+    success(
+        &rpc(
+            &mut ctrl2,
+            request("th2", "thaw", json!({"freeze_gen": 1, "reclaim": true})),
+        )
+        .await,
+    );
+    let info2 = rpc(&mut wl2, request("i2", "info", json!({}))).await;
+    success(&info2);
+    let ip2 = info2.last().unwrap().params_json();
+    assert_eq!(ip2["active"], true);
+    assert_eq!(ip2["quiesced"], false);
+    assert_eq!(ip2["frozen"], false);
+    assert_eq!(ip2["state"], "running");
+
+    // Case 3: info reports quiesced=true, frozen=false during Freezing and Thawing transitions.
+    // 3a) Freezing: hold spawn_barrier read lock while freeze awaits exclusive write lock.
+    let barrier_guard = agent2.spawn_barrier.read().await;
+    let mut ctrl2_bg = connection(agent2.clone(), Portal::Control);
+    let freeze_task = tokio::spawn(async move {
+        rpc(
+            &mut ctrl2_bg,
+            request("fr3", "freeze", json!({"op_id": "op-freezing"})),
+        )
+        .await
+    });
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while agent2.freezer.snapshot().state != "freezing" {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("freezer did not enter freezing state");
+    let info_freezing = rpc(&mut wl2, request("ifrz", "info", json!({}))).await;
+    success(&info_freezing);
+    assert_eq!(
+        info_freezing.last().unwrap().params_json()["state"],
+        "freezing"
+    );
+    assert_eq!(
+        info_freezing.last().unwrap().params_json()["quiesced"],
+        true
+    );
+    assert_eq!(info_freezing.last().unwrap().params_json()["frozen"], false);
+    drop(barrier_guard);
+    let freeze_res = freeze_task.await.unwrap();
+    success(&freeze_res);
+    let freeze_gen = freeze_res.last().unwrap().params_json()["freeze_gen"]
+        .as_u64()
+        .unwrap();
+
+    // 3b) Thawing: keep cgroup.events read-only at frozen=1 while thaw waits.
+    std::fs::set_permissions(&events_path, std::fs::Permissions::from_mode(0o444)).unwrap();
+    let mut ctrl2_thaw = connection(agent2.clone(), Portal::Control);
+    let thaw_task = tokio::spawn(async move {
+        rpc(
+            &mut ctrl2_thaw,
+            request(
+                "th3",
+                "thaw",
+                json!({"op_id": "op-freezing", "freeze_gen": freeze_gen}),
+            ),
+        )
+        .await
+    });
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while agent2.freezer.snapshot().state != "thawing" {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("freezer did not enter thawing state");
+    let info_thawing = rpc(&mut wl2, request("ithw", "info", json!({}))).await;
+    success(&info_thawing);
+    assert_eq!(
+        info_thawing.last().unwrap().params_json()["state"],
+        "thawing"
+    );
+    assert_eq!(info_thawing.last().unwrap().params_json()["quiesced"], true);
+    assert_eq!(info_thawing.last().unwrap().params_json()["frozen"], false);
+    std::fs::set_permissions(&events_path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    std::fs::write(&events_path, b"populated 0\nfrozen 0\n").unwrap();
+    success(&thaw_task.await.unwrap());
+}
+
+#[tokio::test]
 async fn prepare_template_freezes_drains_detached_pipes_and_allows_capture_takeover() {
     let (_tmp, agent) = setup();
     let mut control = connection(agent.clone(), Portal::Control);

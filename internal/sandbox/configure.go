@@ -218,9 +218,7 @@ func (s *Service) applyRebindActivation(ctx context.Context, row dbgen.Sandbox, 
 	})
 	if err != nil {
 		if !errors.Is(err, context.Canceled) {
-			recCtx, recCancel := detachedRecoveryContext(ctx)
-			s.fenceSandbox(recCtx, row.ID, FenceReasonUncertainCapture)
-			recCancel()
+			s.fenceSandbox(ctx, row.ID, FenceReasonUncertainCapture)
 		}
 		return err
 	}
@@ -228,9 +226,7 @@ func (s *Service) applyRebindActivation(ctx context.Context, row dbgen.Sandbox, 
 		return err
 	}
 	if err := s.releaseWorkload(ctx, prepared); err != nil {
-		recCtx, recCancel := detachedRecoveryContext(ctx)
-		s.fenceSandbox(recCtx, row.ID, FenceReasonUncertainCapture)
-		recCancel()
+		s.fenceSandbox(ctx, row.ID, FenceReasonUncertainCapture)
 		return err
 	}
 	if err := s.persistVMNetwork(ctx, vm.ID, nextSettings.Policy.Mode, prepared.DirectPolicy); err != nil {

@@ -77,6 +77,7 @@ func parseFreezeResult(result map[string]any) (host.GuestFreeze, bool) {
 	if result == nil {
 		return host.GuestFreeze{}, false
 	}
+	state, _ := result["state"].(string)
 	frozen, hasFrozen := result["frozen"].(bool)
 	opID, _ := result["op_id"].(string)
 	var freezeGen uint64
@@ -84,6 +85,7 @@ func parseFreezeResult(result map[string]any) (host.GuestFreeze, bool) {
 		freezeGen = uint64(raw)
 	}
 	return host.GuestFreeze{
+		State:     state,
 		Frozen:    frozen,
 		OpID:      opID,
 		FreezeGen: freezeGen,
@@ -111,14 +113,17 @@ func (Client) Info(ctx context.Context, resource host.Resource) error {
 	active, _ := result["active"].(bool)
 	quiesced, _ := result["quiesced"].(bool)
 	frozen, hasFrozen := result["frozen"].(bool)
+	state, hasState := result["state"].(string)
+	notRunning := hasState && state != "running"
 	if !hasFrozen {
 		return errs.Fail(host.ErrIncompatible, "guest.info.missing_freezer")
 	}
-	if !active || quiesced || frozen {
+	if !active || quiesced || frozen || notRunning {
 		return errs.Fail(host.ErrConflict, "guest.info.not_ready",
 			slog.Bool("active", active),
 			slog.Bool("quiesced", quiesced),
 			slog.Bool("frozen", frozen),
+			slog.String("state", state),
 		)
 	}
 	return nil
@@ -180,7 +185,7 @@ func (Client) Thaw(ctx context.Context, resource host.Resource, req host.GuestTh
 	if req.OpID != "" {
 		params["op_id"] = req.OpID
 	}
-	if req.FreezeGen > 0 {
+	if req.FreezeGen > 0 || req.Mode == host.GuestThawReclaim {
 		params["freeze_gen"] = req.FreezeGen
 	}
 	switch req.Mode {
@@ -203,7 +208,8 @@ func (Client) Thaw(ctx context.Context, resource host.Resource, req host.GuestTh
 		}
 		return freeze, errs.Uncertain(err, "guest.thaw.unconfirmed")
 	}
-	if !hasFrozen || freeze.Frozen {
+	notRunning := freeze.State != "" && freeze.State != "running"
+	if !hasFrozen || freeze.Frozen || notRunning {
 		return freeze, errs.NewUncertain("guest.thaw.still_frozen")
 	}
 	return freeze, nil

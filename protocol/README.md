@@ -72,7 +72,7 @@ Reseed uses `RNDADDENTROPY` on `/dev/urandom` and `RNDRESEEDCRNG`. Only ENOTTY f
 
 ### Sandbox administration
 
-`activate` params: `{sandbox_id:string, hostname?:string, reset_identity?:bool, env?:object<string,string>, network:"none"|"proxy"|"direct", ca_pem?:string, keep_frozen?:bool}`. Returns `{sandbox_id, network, identity_reset, frozen:bool, op_id:string|null, freeze_gen:number}`. When the workload latch is `frozen`, `keep_frozen=false` (the default) is rejected with `conflict` so release must go through explicit `thaw`. With `keep_frozen=true`, `activate` applies identity, env, CA, and proxy bridge state without thawing; if the latch is frozen it clears `manual_quiesced` so the subsequent `thaw` immediately opens workload admission, whereas if running (cold boot two-phase activation) it holds `manual_quiesced=true` until a follow-up `activate(keep_frozen=false)`.
+`activate` params: `{sandbox_id:string, hostname?:string, reset_identity?:bool, env?:object<string,string>, network:"none"|"proxy"|"direct", ca_pem?:string, keep_frozen?:bool}`. Returns `{sandbox_id, network, identity_reset, state:"running"|"frozen"|"failed", frozen:bool, op_id:string|null, freeze_gen:number}`. When the workload latch is not `running` (`frozen` or `failed`), `keep_frozen=false` (the default) is rejected with `conflict` so release must go through explicit `thaw`. With `keep_frozen=true`, `activate` accepts `"running"`, `"frozen"`, or `"failed"`, applying identity, env, CA, and proxy bridge state without thawing; if the latch is `frozen` or `failed` it clears `manual_quiesced` so the subsequent `thaw(reclaim=true)` immediately opens workload admission, whereas if `running` (cold boot two-phase activation) it holds `manual_quiesced=true` until a follow-up `activate(keep_frozen=false)`.
 
 Each activation atomically replaces `/run/sandbox.env` with a JSON string-to-string environment object, mode 0600, synced before same-directory rename and directory sync. Omitted/empty env clears previous claim variables. The file is JSON rather than shell syntax; quotes/newlines are represented without shell evaluation. Only guest-visible variables or harmless placeholders belong here; host-only credentials must never be sent. Child processes load it at creation, then apply request env overrides.
 
@@ -88,7 +88,7 @@ A nonempty `ca_pem` (<=128 KiB, certificate PEM envelope) replaces `/run/sandbox
 
 ## Workload methods (2048)
 
-`info {}` returns `{protocol:1, portal:"workload", sandbox_id, network, active:bool, processes:number, in_flight:number, quiesced:bool, frozen:bool}`. `in_flight` excludes the info call itself and includes raw forwards. This handshake is permitted while quiesced or frozen; it is not an application health check. Host readiness checks require `active=true && !quiesced && !frozen`.
+`info {}` returns `{protocol:1, portal:"workload", sandbox_id, network, active:bool, processes:number, in_flight:number, quiesced:bool, frozen:bool, state:"running"|"freezing"|"frozen"|"thawing"|"failed"}`. `in_flight` excludes the info call itself and includes raw forwards. `quiesced` is `true` for manual quiesce or any non-`frozen`, non-`running` freezer state (`freezing`/`thawing`/`failed`). This handshake is permitted while quiesced or frozen; it is not an application health check. Host readiness checks require `active=true && !quiesced && !frozen && state=="running"`.
 
 ### Processes and terminals
 

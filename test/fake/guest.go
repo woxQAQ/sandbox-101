@@ -10,7 +10,7 @@ import (
 )
 
 type vmGuestState struct {
-	state          string // "running" | "frozen"
+	state          string // "running" | "frozen" | "failed"
 	opID           string
 	freezeGen      uint64
 	lastGen        uint64
@@ -36,16 +36,27 @@ func newVMGuestState(restore, restoreUnfrozen bool) *vmGuestState {
 }
 
 func (s *vmGuestState) freezeSnapshot() host.GuestFreeze {
-	if s.state == "frozen" {
+	switch s.state {
+	case "frozen":
 		return host.GuestFreeze{
+			State:     "frozen",
 			Frozen:    true,
 			OpID:      s.opID,
 			FreezeGen: s.freezeGen,
 		}
-	}
-	return host.GuestFreeze{
-		Frozen:    false,
-		FreezeGen: s.lastGen,
+	case "failed":
+		return host.GuestFreeze{
+			State:     "failed",
+			Frozen:    false,
+			OpID:      s.opID,
+			FreezeGen: s.lastGen,
+		}
+	default:
+		return host.GuestFreeze{
+			State:     "running",
+			Frozen:    false,
+			FreezeGen: s.lastGen,
+		}
 	}
 }
 
@@ -138,6 +149,26 @@ func (g *Guest) ForceFrozen(vmID, opID string, gen uint64) {
 	}
 }
 
+// ForceFailed sets vmID directly into Failed state for recovery tests.
+func (g *Guest) ForceFailed(vmID, opID string, gen uint64) {
+	g.Mu.Lock()
+	defer g.Mu.Unlock()
+	if g.vms == nil {
+		g.vms = map[string]*vmGuestState{}
+	}
+	st := g.vms[vmID]
+	if st == nil {
+		st = newVMGuestState(false, false)
+		g.vms[vmID] = st
+	}
+	st.state = "failed"
+	st.opID = opID
+	st.freezeGen = gen
+	if gen > st.lastGen {
+		st.lastGen = gen
+	}
+}
+
 func (g *Guest) effectCtx(ctx context.Context, name string, resource host.Resource) error {
 	if g.OnEffect != nil {
 		g.OnEffect("guest." + name)
@@ -162,7 +193,7 @@ func (g *Guest) Info(ctx context.Context, resource host.Resource) error {
 	g.Mu.Lock()
 	defer g.Mu.Unlock()
 	st := g.vmLocked(resource)
-	if !st.active || st.manualQuiesced || st.state == "frozen" {
+	if !st.active || st.manualQuiesced || st.state != "running" {
 		return errs.Fail(host.ErrConflict, "fake.guest.info.not_ready")
 	}
 	return nil
@@ -175,12 +206,12 @@ func (g *Guest) Activate(ctx context.Context, resource host.Resource, activation
 	g.Mu.Lock()
 	defer g.Mu.Unlock()
 	st := g.vmLocked(resource)
-	if !activation.KeepFrozen && st.state == "frozen" {
-		return st.freezeSnapshot(), errs.Fail(host.ErrConflict, "fake.guest.activate.frozen")
+	if !activation.KeepFrozen && st.state != "running" {
+		return st.freezeSnapshot(), errs.Fail(host.ErrConflict, "fake.guest.activate.not_running")
 	}
 	st.active = true
 	if activation.KeepFrozen {
-		st.manualQuiesced = st.state != "frozen"
+		st.manualQuiesced = st.state == "running"
 	} else {
 		st.manualQuiesced = false
 	}
@@ -211,6 +242,10 @@ func (g *Guest) Freeze(ctx context.Context, resource host.Resource, opID string)
 		snap := st.freezeSnapshot()
 		g.Mu.Unlock()
 		return snap, errs.Fail(host.ErrConflict, "fake.guest.freeze.conflict")
+	case st.state == "failed":
+		snap := st.freezeSnapshot()
+		g.Mu.Unlock()
+		return snap, errs.Fail(host.ErrConflict, "fake.guest.freeze.failed")
 	default:
 		st.lastGen++
 		st.state = "frozen"
@@ -237,6 +272,7 @@ func (s *vmGuestState) unfreeze(retireOp string) host.GuestFreeze {
 		s.retiredOps[retireOp] = true
 	}
 	return host.GuestFreeze{
+		State:     "running",
 		Frozen:    false,
 		FreezeGen: gen,
 	}
@@ -248,21 +284,25 @@ func (s *vmGuestState) thaw(req host.GuestThawRequest) (host.GuestFreeze, error)
 		if s.state == "running" {
 			s.retiredOps[req.OpID] = true
 			return host.GuestFreeze{
+				State:     "running",
 				Frozen:    false,
 				FreezeGen: s.lastGen,
 			}, nil
 		}
-		if s.state == "frozen" && s.opID == req.OpID {
+		if (s.state == "frozen" || s.state == "failed") && s.opID == req.OpID {
 			return s.unfreeze(req.OpID), nil
 		}
 		s.retiredOps[req.OpID] = true
 		return s.freezeSnapshot(), errs.Fail(host.ErrConflict, "fake.guest.thaw.abort_conflict")
 	case host.GuestThawReclaim:
-		if s.state == "frozen" && s.freezeGen == req.FreezeGen {
+		reclaimFrozen := s.state == "frozen" && s.freezeGen == req.FreezeGen
+		reclaimFailed := s.state == "failed" && req.FreezeGen > 0 && s.lastGen == req.FreezeGen
+		if reclaimFrozen || reclaimFailed {
 			return s.unfreeze(s.opID), nil
 		}
 		if s.state == "running" && req.FreezeGen > 0 && s.lastGen == req.FreezeGen {
 			return host.GuestFreeze{
+				State:     "running",
 				Frozen:    false,
 				FreezeGen: req.FreezeGen,
 			}, nil
@@ -274,6 +314,7 @@ func (s *vmGuestState) thaw(req host.GuestThawRequest) (host.GuestFreeze, error)
 		}
 		if s.state == "running" && s.retiredOps[req.OpID] && s.lastGen == req.FreezeGen {
 			return host.GuestFreeze{
+				State:     "running",
 				Frozen:    false,
 				FreezeGen: req.FreezeGen,
 			}, nil

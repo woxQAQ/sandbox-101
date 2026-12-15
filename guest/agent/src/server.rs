@@ -257,6 +257,10 @@ async fn dispatch(agent: Arc<Agent>, portal: Portal, out: &Output, input: Input)
     match f.method.as_str() {
         "info" => {
             let a = agent.activation.lock().await;
+            let snap = agent.freezer.snapshot();
+            let manual_quiesced = agent
+                .manual_quiesced
+                .load(std::sync::atomic::Ordering::SeqCst);
             out.done(json!({
                 "protocol": 1,
                 "portal": "workload",
@@ -266,8 +270,9 @@ async fn dispatch(agent: Arc<Agent>, portal: Portal, out: &Output, input: Input)
                 "processes": agent.processes.lock().await.len(),
                 "in_flight": (128 - agent.requests.available_permits())
                     + agent.active_streams.load(std::sync::atomic::Ordering::SeqCst),
-                "quiesced": agent.manual_quiesced.load(std::sync::atomic::Ordering::SeqCst),
-                "frozen": agent.freezer.is_frozen(),
+                "quiesced": manual_quiesced || (!snap.frozen && snap.state != "running"),
+                "frozen": snap.frozen,
+                "state": snap.state,
             }))
             .await
         }

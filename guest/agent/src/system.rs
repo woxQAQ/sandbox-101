@@ -45,6 +45,7 @@ pub async fn freeze(agent: &Arc<Agent>, frame: &Frame) -> Result<Frame> {
             "op_id": outcome.op_id,
             "freeze_gen": outcome.freeze_gen,
             "populated": outcome.populated,
+            "state": "frozen",
         }),
         vec![],
         true,
@@ -89,6 +90,7 @@ pub async fn thaw(agent: &Arc<Agent>, frame: &Frame) -> Result<Frame> {
         json!({
             "frozen": outcome.frozen,
             "freeze_gen": outcome.freeze_gen,
+            "state": "running",
         }),
         vec![],
         true,
@@ -276,7 +278,7 @@ pub async fn activate(agent: &Arc<Agent>, frame: &Frame) -> Result<Frame> {
         );
     } else {
         ensure!(
-            snap.state == "running" || snap.state == "frozen",
+            matches!(snap.state, "running" | "frozen" | "failed"),
             Conflict => "workload freezer is in {} state",
             snap.state
         );
@@ -321,10 +323,12 @@ pub async fn activate(agent: &Arc<Agent>, frame: &Frame) -> Result<Frame> {
     activation.sandbox_id = id.into();
     activation.network = network.into();
     if keep_frozen {
-        // When frozen, WorkloadLatch already gates all workload admission; clear
-        // any manual_quiesced set by prepare_template so subsequent thaw opens admission.
+        // When frozen or failed, WorkloadLatch already gates all workload admission;
+        // clear any manual_quiesced so subsequent thaw(reclaim=true) opens admission.
         // When running, gate new workload admission until explicit releaseWorkload.
-        agent.manual_quiesced.store(!snap.frozen, Ordering::SeqCst);
+        agent
+            .manual_quiesced
+            .store(snap.state == "running", Ordering::SeqCst);
     } else {
         agent.manual_quiesced.store(false, Ordering::SeqCst);
     }
@@ -333,6 +337,7 @@ pub async fn activate(agent: &Arc<Agent>, frame: &Frame) -> Result<Frame> {
             "sandbox_id": id,
             "network": network,
             "identity_reset": reset,
+            "state": snap.state,
             "frozen": snap.frozen,
             "op_id": snap.op_id,
             "freeze_gen": snap.freeze_gen,

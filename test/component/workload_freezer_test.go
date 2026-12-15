@@ -167,8 +167,10 @@ func TestFreezerCaptureDroppedReplyAbortsAndFencesWhenUnrecoverable(t *testing.T
 		cp := harness.OpenControlPlane(t, nil)
 		sb := claimNoneSandbox(t, cp, cp.Tenant, "thaw-fail")
 
+		var thawAttempts atomic.Int32
 		cp.Guest.Before = func(op string, _ host.Resource) error {
 			if op == "thaw" {
+				thawAttempts.Add(1)
 				return errs.NewUncertain("test.thaw.failed")
 			}
 			return nil
@@ -177,6 +179,9 @@ func TestFreezerCaptureDroppedReplyAbortsAndFencesWhenUnrecoverable(t *testing.T
 			t.Fatal("expected checkpoint failure when Thaw fails permanently")
 		}
 		cp.Guest.Before = nil
+		if got := thawAttempts.Load(); got != 2 {
+			t.Fatalf("expected single recovery pass (2 Thaw attempts with 1 retry), got %d", got)
+		}
 
 		assertNoSnapshotsOnDisk(t, cp.StateDir)
 		got, err := cp.App.Catalog.Get(ctx, cp.Tenant, sb.ID)
@@ -695,6 +700,159 @@ func TestFreezerLegacyManifestRejectionAndWarmPoolAdmission(t *testing.T) {
 			Policy:     policyForLifecycleMode(types.PolicyModeNone),
 		}); !errors.Is(err, sandbox.ErrIncompatible) {
 			t.Fatalf("Warm Claim of anomalously unfrozen warm VM = %v, want sandbox.ErrIncompatible", err)
+		}
+	})
+}
+
+func TestFreezerFailedStateRecoveryAndExpiredLeaseGuards(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+
+	t.Run("failed_workload_recovers_via_rebind_and_configure_but_claims_reject", func(t *testing.T) {
+		t.Parallel()
+		cp := harness.OpenControlPlane(t, nil)
+
+		// 1) Rebind recovers Failed state after daemon restart / rebind_in_progress.
+		sbRebind := claimNoneSandbox(t, cp, cp.Tenant, "failed-rebind")
+		cp.Guest.ForceFailed(sbRebind.VMID, "failed-rebind-op", 1)
+		cp.Reopen(t, nil)
+		if err := cp.App.Dataplane.ReconcileBindings(); err != nil {
+			t.Fatal(err)
+		}
+		if st := cp.Guest.FreezeState(sbRebind.VMID); st.State != "running" || st.Frozen {
+			t.Fatalf("Rebind did not recover Failed guest state: %+v", st)
+		}
+		gotRebind, err := cp.App.Catalog.Get(ctx, cp.Tenant, sbRebind.ID)
+		if err != nil || gotRebind.Fenced || gotRebind.State != types.StateRunning {
+			t.Fatalf("Rebind left sandbox broken after Failed recovery: %+v, %v", gotRebind, err)
+		}
+		assertDataplaneAdmitted(t, cp, sbRebind.ID)
+
+		// 2) Configure recovers Failed state even when sandbox is hard-fenced.
+		sbCfg := claimNoneSandbox(t, cp, cp.Tenant, "failed-configure")
+		cp.Guest.ForceFailed(sbCfg.VMID, "failed-cfg-op", 2)
+		if err := store.WithWriteTx(ctx, cp.DB, func(tx *sql.Tx) error {
+			var raw []byte
+			if err := tx.QueryRowContext(ctx, `SELECT settings FROM sandboxes WHERE id=?`, sbCfg.ID).Scan(&raw); err != nil {
+				return err
+			}
+			var settings sandbox.Settings
+			if err := json.Unmarshal(raw, &settings); err != nil {
+				return err
+			}
+			settings.FenceReason = sandbox.FenceReasonUncertainCapture
+			encoded, err := json.Marshal(settings)
+			if err != nil {
+				return err
+			}
+			_, err = tx.ExecContext(ctx, `UPDATE sandboxes SET fenced=1, settings=? WHERE id=?`, encoded, sbCfg.ID)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		repaired, err := cp.App.Sandbox.Configure(ctx, cp.Tenant, "cfg-recover-failed", sbCfg.ID, types.ConfigureSandboxRequest{
+			Policy: types.Policy{
+				Mode: types.PolicyModeNone,
+			},
+		})
+		if err != nil || repaired.Fenced {
+			t.Fatalf("Configure repair from Failed state failed: %+v, %v", repaired, err)
+		}
+		if st := cp.Guest.FreezeState(sbCfg.VMID); st.State != "running" || st.Frozen {
+			t.Fatalf("Configure did not recover Failed guest state: %+v", st)
+		}
+		assertDataplaneAdmitted(t, cp, sbCfg.ID)
+
+		// 3) Cold and Clone Claims must still reject VMs reporting Failed state.
+		tpl, err := cp.App.Sandbox.CreateTemplate(ctx, cp.Tenant, "failed-claim-tpl", types.CreateTemplateRequest{
+			Image: harness.DefaultImage,
+			Shape: harness.DefaultShape,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		cp.Guest.Before = func(op string, resource host.Resource) error {
+			if op == "activate" {
+				cp.Guest.ForceFailed(resource.VMID, "claim-failed-op", 1)
+			}
+			return nil
+		}
+		if _, err := cp.App.Sandbox.Claim(ctx, cp.Tenant, "cold-claim-failed", types.ClaimSandboxRequest{
+			Image:  harness.DefaultImage,
+			Shape:  harness.ShapePtr(harness.DefaultShape),
+			Policy: policyForLifecycleMode(types.PolicyModeNone),
+		}); !errors.Is(err, sandbox.ErrConflict) {
+			t.Fatalf("Cold Claim on Failed VM = %v, want sandbox.ErrConflict", err)
+		}
+		if _, err := cp.App.Sandbox.Claim(ctx, cp.Tenant, "clone-claim-failed", types.ClaimSandboxRequest{
+			TemplateID: tpl.ID,
+			Policy:     policyForLifecycleMode(types.PolicyModeNone),
+		}); !errors.Is(err, sandbox.ErrIncompatible) {
+			t.Fatalf("Clone Claim on Failed VM = %v, want sandbox.ErrIncompatible", err)
+		}
+		cp.Guest.Before = nil
+	})
+
+	t.Run("expired_pause_retries_when_vmm_unpaused_and_checkpoint_fork_reject_expired", func(t *testing.T) {
+		t.Parallel()
+		cp := harness.OpenControlPlane(t, nil)
+
+		// 1) Expired running sandbox rejects Checkpoint and Fork with ErrConflict.
+		sbExpired := claimSandboxWithPolicy(t, cp, policyClaimSpec{
+			mode:     types.PolicyModeNone,
+			ttl:      1,
+			onExpire: types.OnExpirePause,
+		})
+		time.Sleep(1100 * time.Millisecond)
+
+		if _, err := cp.App.Sandbox.Checkpoint(ctx, cp.Tenant, "cp-expired", sbExpired.ID, types.CreateCheckpointRequest{}); !errors.Is(err, sandbox.ErrConflict) {
+			t.Fatalf("Checkpoint on expired running sandbox = %v, want sandbox.ErrConflict", err)
+		}
+		if _, err := cp.App.Sandbox.Fork(ctx, cp.Tenant, "fork-expired", sbExpired.ID, types.ForkRequest{
+			Count: 1,
+		}); !errors.Is(err, sandbox.ErrConflict) {
+			t.Fatalf("Fork on expired running sandbox = %v, want sandbox.ErrConflict", err)
+		}
+
+		// 2) Inject an expired ExpireLeases pause failure where VMM unpaused cleanly
+		// while guest Thaw failed (leaving VMM unpaused and guest Frozen).
+		cp.Backend.Before = func(op string, _ host.Resource) error {
+			if op == "capture" {
+				return errors.New("injected expired capture error")
+			}
+			return nil
+		}
+		cp.Guest.Before = func(op string, _ host.Resource) error {
+			if op == "thaw" {
+				return errs.NewUncertain("test.expired_thaw.fail")
+			}
+			return nil
+		}
+		if err := cp.App.Sandbox.ExpireLeases(ctx); err == nil {
+			t.Fatal("expected ExpireLeases failure on injected capture+thaw faults")
+		}
+		cp.Backend.Before = nil
+		cp.Guest.Before = nil
+
+		obs, err := cp.Backend.Inspect(ctx, cp.Backend.Resources[sbExpired.VMID])
+		if err != nil || !obs.Alive || obs.Paused {
+			t.Fatalf("expected VMM unpaused before retry, got %+v (%v)", obs, err)
+		}
+		if !cp.Guest.FreezeState(sbExpired.VMID).Frozen {
+			t.Fatal("expected guest to remain frozen before expired retry")
+		}
+		got, err := cp.App.Catalog.Get(ctx, cp.Tenant, sbExpired.ID)
+		if err != nil || got.Fenced || got.State != types.StateRunning {
+			t.Fatalf("expired failure fenced or mutated sandbox: %+v (%v)", got, err)
+		}
+
+		// Retry must succeed cleanly even though VMM was not paused on entry.
+		if err := cp.App.Sandbox.ExpireLeases(ctx); err != nil {
+			t.Fatalf("ExpireLeases retry failed: %v", err)
+		}
+		paused, err := cp.App.Catalog.Get(ctx, cp.Tenant, sbExpired.ID)
+		if err != nil || paused.State != types.StatePaused {
+			t.Fatalf("expected sandbox paused after retry, got %+v (%v)", paused, err)
 		}
 	})
 }

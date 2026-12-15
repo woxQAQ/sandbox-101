@@ -59,7 +59,7 @@ func (s *Service) checkpointLocked(
 	unlockLife := s.lifecycleLocks.Lock(sandboxID)
 	defer unlockLife()
 
-	row, _, err := s.loadAuthorizedSandbox(ctx, principal, sandboxID)
+	row, settings, err := s.loadAuthorizedSandbox(ctx, principal, sandboxID)
 	if err != nil {
 		return types.Checkpoint{}, err
 	}
@@ -75,6 +75,9 @@ func (s *Service) checkpointLocked(
 	}
 	switch row.State {
 	case types.StateRunning:
+		if !time.Now().UTC().Before(settings.Deadline) {
+			return types.Checkpoint{}, errs.Fail(ErrConflict, "sandbox.checkpoint.lease_expired", slog.String("sandbox", sandboxID))
+		}
 		vm, err := s.loadVM(ctx, row.VmID)
 		if err != nil {
 			return types.Checkpoint{}, err

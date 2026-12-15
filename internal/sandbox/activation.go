@@ -141,7 +141,7 @@ func (s *Service) releaseWorkload(ctx context.Context, prepared preparedActivati
 		return errs.Fail(ErrIncompatible, "sandbox.release_workload.guest_unavailable")
 	}
 	resource := prepared.Params.VM.Resource(s.dataDir)
-	if prepared.Freeze.Frozen {
+	if prepared.Freeze.NeedsReclaim() {
 		thawed, err := s.guest.Thaw(ctx, resource, host.GuestThawRequest{
 			Mode:      host.GuestThawReclaim,
 			FreezeGen: prepared.Freeze.FreezeGen,
@@ -149,7 +149,7 @@ func (s *Service) releaseWorkload(ctx context.Context, prepared preparedActivati
 		if err != nil {
 			return err
 		}
-		if thawed.Frozen {
+		if thawed.NeedsReclaim() {
 			return errs.NewUncertain("sandbox.release_workload.still_frozen", slog.String("vm", prepared.Params.VM.ID))
 		}
 	} else {
@@ -157,7 +157,7 @@ func (s *Service) releaseWorkload(ctx context.Context, prepared preparedActivati
 		if err != nil {
 			return err
 		}
-		if after.Frozen {
+		if after.NeedsReclaim() {
 			return errs.NewUncertain("sandbox.release_workload.unexpected_frozen", slog.String("vm", prepared.Params.VM.ID))
 		}
 	}
@@ -235,8 +235,13 @@ func (s *Service) activateGuestPrepared(ctx context.Context, resource host.Resou
 			slog.String("vm", params.VM.ID),
 		)
 	}
-	if params.ExpectUnfrozen && freeze.Frozen {
+	if params.ExpectUnfrozen && freeze.NeedsReclaim() {
 		return host.GuestFreeze{}, errs.Fail(ErrConflict, "sandbox.activate.unexpected_frozen",
+			slog.String("vm", params.VM.ID),
+		)
+	}
+	if freeze.NeedsReclaim() && freeze.FreezeGen == 0 {
+		return host.GuestFreeze{}, errs.Fail(ErrIncompatible, "sandbox.activate.missing_freeze_gen",
 			slog.String("vm", params.VM.ID),
 		)
 	}
