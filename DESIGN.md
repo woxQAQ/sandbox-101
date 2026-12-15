@@ -17,7 +17,7 @@ Silo 是一个单节点 Agent Sandbox 引擎：为不可信代码与 AI Agent �
 | `artifact` | OCI 镜像拉取/导入、只读 EROFS 根基座与启动包（kernel/init）物化、按 `diff_id` 复用的内容寻址层缓存、COW 可写根盘派生。 | 沙箱/快照生命周期、镜像构建器（Dockerfile/BuildKit）、跨节点镜像分发。 |
 | `snapshot` | **唯一的不可变机器状态原语**（`disk` 或 `memory+disk` 封存目录、完整性与硬件/VMM 兼容性元数据）、通用 `Lease` 引用计数与无业务语义 `Labels`。 | `Template` / `Checkpoint` / `BootCache` / `Suspended` 等平行实体表与特化状态机（统一由 `Labels + Lease` 表达）。 |
 | `sandbox` | 控制面唯一状态写权威：`Sandbox` 状态机（`creating` / `running` / `paused` / `stopped` / `killed` / `quarantined`）、租约与超时策略（TTL/`on_expire`）、每沙箱串行 Actor 协调、`Pause/Resume/Snapshot/Fork` 编排、宿主机硬容量预留、幂等表、启动与周期收敛（Reconciler）。 | 平行暴露的 `VM` 业务实体（VMM 只是瞬态运行句柄）；实时工作负载流转发；明文凭据保管与 L7 代理实现。 |
-| `workspace` | 数据面接入守门人：校验沙箱存活/未隔离/代数一致/租约有效、维护活跃流连接表与驱逐钩子、透传到 Guest `Workload` 通道的原始流（`exec`/`fs`/`port_forward`）。 | 直接修改沙箱状态或租约（不自发续租、不修补宿主机策略）；直接操作底层 VMM 或读取密钥。 |
+| `dataplane` | 数据面接入守门人：校验沙箱存活/未隔离/代数一致/租约有效、维护活跃流连接表与驱逐钩子、透传到 Guest `Workload` 通道的原始流（`exec`/`fs`/`port_forward`）。 | 直接修改沙箱状态或租约（不自发续租、不修补宿主机策略）；直接操作底层 VMM 或读取密钥。 |
 | `runtime` | 无状态宿主机执行驱动：VMM（Cloud Hypervisor/Firecracker）进程托管、jail/seccomp/降权 UID、cgroup v2、COW 磁盘挂载、netns 与 L3/L4 默认拒绝防火墙（nftables/eBPF）、外部代理 socket 挂载、基于进程收据的物理观测（`Inspect`）。 | 数据库状态、业务目录、重试循环、密钥真值。所有动作基于控制面传入的冻结资源描述符执行。 |
 | `store` & `gc` | 单写者 SQLite 事务边界（`WithWriteTx`）、节点排他文件锁、按依赖拓扑执行的垃圾回收器。 | 跨 SQL 事务持有阻塞 I/O；依赖业务含义决定保留与否（只认活跃引用与 `Lease`）。 |
 
@@ -88,7 +88,7 @@ Silo 是一个单节点 Agent Sandbox 引擎：为不可信代码与 AI Agent �
 - **外部调用方 → `edge`**（HTTP / 运维 UDS / 可选兼容适配）：无状态协议解码与鉴权。
 - **`edge` → 核心模块**：
   - 生命周期、快照、运维隔离 → `sandbox`
-  - `Exec` / `FS` / `PortForward` → `workspace`
+  - `Exec` / `FS` / `PortForward` → `dataplane`
   - 镜像导入 → `artifact`；显式回收 → `gc`
 - **`sandbox`（特权控制面）→ 下游协作**：
   - 根盘派生 → `artifact`
@@ -97,14 +97,14 @@ Silo 是一个单节点 Agent Sandbox 引擎：为不可信代码与 AI Agent �
   - VMM / cgroup / netns / nftables 执行与 `Inspect` → `runtime`
   - 激活 / 静默 / 恢复重置 → `guest/agent (Control 通道)`
   - 策略与真密绑定 / 撤销 → `silo-egress (egress)`
-  - 变更前驱逐活跃连接 → `workspace`（单向回调钩子）
-- **`workspace`（数据面）→ 下游协作**：
+  - 变更前驱逐活跃连接 → `dataplane`（单向回调钩子）
+- **`dataplane`（数据面）→ 下游协作**：
   - 只读校验状态、租约与 `generation` → `store`
   - 实例收据验活 → `runtime`
   - 打开原始双工流 → `guest/agent (Workload 通道)`
 - **`artifact` / `snapshot` → `store`**；**`gc` → `store` + `runtime`**（按拓扑序清理物理文件与元数据）。
 - **`guest` ↔ `silo-egress`**：受控出站流量经隔离的 UDS/vsock 代理端点进入 `silo-egress`，二者均无 `store` 访问权。
-- **禁止边**：`runtime` 与 `egress` 互不感知且均不碰控制面数据库；`workspace` 不写控制面状态；任何底层模块不得反向依赖 `edge`。
+- **禁止边**：`runtime` 与 `egress` 互不感知且均不碰控制面数据库；`dataplane` 不写控制面状态；任何底层模块不得反向依赖 `edge`。
 
 ### 3.2 关键数据流
 
@@ -115,8 +115,8 @@ Silo 是一个单节点 Agent Sandbox 引擎：为不可信代码与 AI Agent �
 4. `sandbox` 在短 `WithWriteTx` 中提交 `Sandbox=running` 并写回幂等响应；释放操作级内存 Pin。
 
 #### B. 工作负载数据流与控制面打断流
-1. **数据面准入与建流**：调用方经 `edge` 进入 `workspace` → 只读校验目标沙箱为 `running`、未 `quarantined` 且租约未过期 → 调用 `runtime.Inspect` 确认 VMM 存活且实例收据匹配 → 二次核验 `generation` 未漂移并登记到连接表 → 打开 `guest/agent` 的 `Workload` 通道双工流。
-2. **控制面并发打断**：`sandbox` 在单实例 Actor 内执行 `Pause`/`Kill`/`Reconfigure` 时，先标记过渡态或递增 `generation` → 同步调用 `workspace.Evict(sandbox_id)` 切断该沙箱全部已追踪连接 → 再撤销 `egress` 绑定并执行宿主机停机或抓拍。
+1. **数据面准入与建流**：调用方经 `edge` 进入 `dataplane` → 只读校验目标沙箱为 `running`、未 `quarantined` 且租约未过期 → 调用 `runtime.Inspect` 确认 VMM 存活且实例收据匹配 → 二次核验 `generation` 未漂移并登记到连接表 → 打开 `guest/agent` 的 `Workload` 通道双工流。
+2. **控制面并发打断**：`sandbox` 在单实例 Actor 内执行 `Pause`/`Kill`/`Reconfigure` 时，先标记过渡态或递增 `generation` → 同步调用 `dataplane.Evict(sandbox_id)` 切断该沙箱全部已追踪连接 → 再撤销 `egress` 绑定并执行宿主机停机或抓拍。
 
 #### C. 快照捕获与休眠流（Snapshot / Pause）
 1. `sandbox` 在单实例 Actor 内先驱逐活跃数据面流（如 Pause）或冻结写操作，通过 `Control` 通道要求 Guest 执行 `quiesce` 落盘静默。
