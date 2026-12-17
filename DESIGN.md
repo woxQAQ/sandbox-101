@@ -12,7 +12,7 @@ Silo 是一个单节点 Agent Sandbox 引擎：在单台 Linux 宿主机上为�
 
 ### 1.2 系统外边界
 以下能力位于核心引擎之外，通过公开协议与引擎协作：
-- **基础设施与多机编排**：VMM 自身实现（消费 Cloud Hypervisor / Firecracker）、容器编排（CRI/Pod/Service Mesh）、通用镜像构建器（Dockerfile/BuildKit）、多节点集群调度、跨机迁移、跨节点镜像/快照分发、全局 IAM 与商业计费。
+- **基础设施与多机编排**：VMM 自身实现（直接基于 Cloud Hypervisor，不设跨 Hypervisor 抽象层）、容器编排（CRI/Pod/Service Mesh）、通用镜像构建器（Dockerfile/BuildKit）、多节点集群调度、跨机迁移、跨节点镜像/快照分发、全局 IAM 与商业计费。
 - **弹性容量策略（Autoscaler / 调度器）**：流量预测与预热水位决策位于引擎外；外部系统仅向引擎声明期望的待命水位，实例补齐、冻结待命、低优抢占与创建接管由引擎内部闭环。
 - **边缘接入网关与协议生态（Preview 反向代理、E2B 兼容层等）**：泛域名路由、HTTP Cookie/CORS 隔离、WebSocket 代理及第三方协议的有状态会话翻译均作为独立非特权网关运行在引擎外，底层消费引擎的控制接口与受限流接入原语。
 
@@ -140,20 +140,20 @@ Silo 的持久化领域模型由 **四类核心对象** 构成，辅以区分激
 
 | 组件 | 性质 | 核心职责 | 边界约束 |
 |---|---|---|---|
-| **`sandbox`** | 核心状态域 | `Sandbox` 生命周期与 `generation` 演进、声明式 `WarmPool` 水位收敛与抢占、`Instance` 状态与节点硬容量账本、运行态准入控制与连接驱逐、幂等记录、启动与周期收敛。 | 不对外暴露 `Instance`，不存储明文凭据，不承载 L7 代理转发。 |
-| **`storage`** | 核心状态域 | `Image` 与 `Snapshot` 生命周期、按 `diff_id` 复用的内容寻址层缓存、低权限 OCI 物化、面向 `Instance` 的 COW 可写卷派生与回收、基于持久引用图的垃圾回收。 | 不参与 VMM 进程控制、沙箱租约策略或跨节点分发。 |
-| **`egress`** | 核心状态域（`silo-egress`） | 信封私钥与 MITM CA 私钥保管、每沙箱隔离出站代理端点、域名白名单与 DNS 解析后 IP 守卫（阻断私网/环回/云元数据地址及 DNS Rebinding）、精确主机名凭据注入、同步落盘审计。 | 不持有宿主机特权，不访问控制面状态库，不支持通配符凭据注入或降级放通。 |
-| **`runtime`** | 宿主机执行机制 | 基于冻结的 `Instance` 描述符执行 VMM 进程托管、jail/seccomp/降权 UID、专属 `cgroup v2` 隔离与资源限额、挂载与默认全拒绝网络命名空间隔离、基于专属 cgroup / 收据 / `pidfd` 的存活观测与退出通知、以专属 cgroup 为边界的进程强杀与宿主机现场清退校验。 | 无持久化状态，无业务重试决策，不接触凭据真值，不凭裸 PID 操作宿主机进程。 |
+| **`core`** | 核心状态域 | `Image`、`Snapshot`（含 `Lease`）、`WarmPool`、`Sandbox` 与 `Instance` 全生命周期状态演进与 `generation` 推进、节点硬容量账本、基于持久引用图的垃圾回收决策、运行态准入控制与连接驱逐、幂等记录、启动与周期收敛。 | 独占控制面状态库 `store` 读写权；不对外暴露 `Instance`，不存储明文凭据，不承载 L7 代理转发。 |
+| **`storage`** | 宿主机存储机制 | 调用低权限物化进程执行 OCI 解包与只读 EROFS 构建、按 `diff_id` 内容寻址层文件管理、快照载荷落盘封存与完整性校验、面向 `Instance` 的 reflink COW 可写卷派生与物理目录清理。 | 无持久化状态（不访问状态库 `store`），不参与引用计数或容量账本决策，不跨节点分发。 |
+| **`runtime`** | 宿主机虚拟化机制 | 基于冻结的 `Instance` 描述符驱动 Cloud Hypervisor 进程托管（含 vCPU 冻结/解冻与快照捕获/映射恢复）、jail/seccomp/降权 UID、专属 `cgroup v2` 隔离与资源限额、挂载与默认全拒绝网络命名空间隔离、基于专属 cgroup / 收据 / `pidfd` 的存活观测与退出通知、以专属 cgroup 为边界的进程强杀与宿主机现场清退校验。 | 无持久化状态，单一绑定 Cloud Hypervisor（不设多 VMM 插件抽象），无业务重试决策，不接触凭据真值，不凭裸 PID 操作宿主机进程。 |
+| **`egress`** | 独立出站与凭据域（`silo-egress`） | 信封私钥与 MITM CA 私钥保管、每沙箱隔离出站代理端点、域名白名单与 DNS 解析后 IP 守卫（阻断私网/环回/云元数据地址及 DNS Rebinding）、精确主机名凭据注入、同步落盘审计。 | 不持有宿主机特权，不访问控制面状态库，不支持通配符凭据注入或降级放通。 |
 | **`guest`** | 客户机内执行机制 | `init` 挂载只读下层 + COW 上层根文件系统、收割僵尸进程并守护 `agent`；`agent` 分离承载 `Control`（激活、卫生重置、静默刷盘）与 `Workload`（进程/PTY、文件、端口流转发）。 | 无宿主机状态或配额权威，不接触真实外部凭据，`Workload` 流量不可触达 `Control` 通道。 |
 | **`api`** | 协议接入边界 | 承载原生控制与多路复用流协议（TCP `Capability` 接入与本机 UDS `SO_PEERCRED` 运维接入）、身份认证与 `Principal(namespace, capabilities)` 提取、请求校验、错误语义映射与出口统一脱敏。 | 无业务持久化状态，不承载热池策略、HTTP Preview 反代或第三方有状态兼容会话。 |
 
 ### 6.3 组件依赖方向
 - **调用拓扑**：
-  - `外部调用方 / 外置网关 / 外置弹性控制器` → `api` → `sandbox` / `storage`
-  - `sandbox` → `storage` / `runtime` / `egress` / `guest` / `store`
-  - `storage` → `store` / 低权限物化进程 / 本地 COW 文件系统
+  - `外部调用方 / 外置网关 / 外置弹性控制器` → `api` → `core`
+  - `core` → `store` / `storage` / `runtime` / `egress` / `guest`
+  - `storage` → 低权限物化进程 / 本地 COW 文件系统
   - `guest` ↔ `egress`（受控隔离出站端点）
-- **隔离约束**：内部组件不反向依赖 `api`；`runtime`、`egress`、`guest` 均不访问控制面状态库 `store`，且 `runtime` 与 `egress` 互不直连。
+- **隔离约束**：`core` 是主控进程内唯一读写控制面状态库 `store` 的组件；内部组件不反向依赖 `api`；`storage`、`runtime`、`egress`、`guest` 均无状态库访问权，且 `storage`、`runtime`、`egress` 彼此互不直连。
 
 ---
 
