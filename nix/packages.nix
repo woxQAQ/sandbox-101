@@ -19,7 +19,7 @@ let
         || pkgs.lib.hasPrefix "bin" rel
         || pkgs.lib.hasPrefix "tools" rel
         || pkgs.lib.hasPrefix "guest" rel
-        || pkgs.lib.hasPrefix "docs" rel
+        || pkgs.lib.hasPrefix "e2e" rel
         || pkgs.lib.hasPrefix ".git" rel
       );
   };
@@ -44,10 +44,11 @@ let
     pname = "silo";
     version = "0.1.0";
     src = goSrc;
-    vendorHash = "sha256-RbDPrOm2NwJXyrjJKXRhp3xfnzhqkBoGrDqXrMuEess=";
+    vendorHash = null;
     env.CGO_ENABLED = 0;
     subPackages = [
       "cmd/silo"
+      "cmd/silo-egress"
       "cmd/siloctl"
     ];
     ldflags = [
@@ -103,7 +104,6 @@ let
       e2fsprogs
       umoci
       iproute2
-      nftables
       procps
       util-linux
     ];

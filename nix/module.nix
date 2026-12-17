@@ -40,7 +40,7 @@ in
     package = lib.mkOption {
       type = lib.types.package;
       default = defaultPackages.silo;
-      description = "Package providing bin/silo and bin/siloctl.";
+      description = "Package providing bin/silo, bin/silo-egress, and bin/siloctl.";
     };
 
     runtimeTools = lib.mkOption {

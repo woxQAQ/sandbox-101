@@ -1,4 +1,3 @@
-
 version: "2"
 
 run:
@@ -9,14 +8,206 @@ run:
 linters:
   default: standard
   enable:
+    - depguard
     - misspell
     - forbidigo
     - embeddedstructfieldcheck
   settings:
     misspell:
       locale: US
+    depguard:
+      rules:
+        store-only-in-core:
+          files:
+            - "$all"
+            - "!**/internal/core/**"
+            - "!**/internal/store/**"
+          deny:
+            - pkg: github.com/woxQAQ/silo/internal/store
+              desc: only internal/core may import internal/store
+        egress-process-boundary:
+          files:
+            - "$all"
+            - "!**/cmd/silo-egress/**"
+            - "!**/internal/egress/**"
+          deny:
+            - pkg: github.com/woxQAQ/silo/internal/egress
+              desc: only cmd/silo-egress may import internal/egress
+        types-leaf:
+          files:
+            - "**/types/**"
+          deny:
+            - pkg: github.com/woxQAQ/silo/protocol
+              desc: types must not import protocol
+            - pkg: github.com/woxQAQ/silo/sdk
+              desc: types must not import sdk
+            - pkg: github.com/woxQAQ/silo/internal
+              desc: types must not import internal packages
+            - pkg: github.com/woxQAQ/silo/cmd
+              desc: types must not import cmd packages
+        protocol-layer:
+          files:
+            - "**/protocol/**"
+          deny:
+            - pkg: github.com/woxQAQ/silo/sdk
+              desc: protocol must not import sdk
+            - pkg: github.com/woxQAQ/silo/internal
+              desc: protocol must not import internal packages
+            - pkg: github.com/woxQAQ/silo/cmd
+              desc: protocol must not import cmd packages
+        sdk-layer:
+          files:
+            - "**/sdk/**"
+          deny:
+            - pkg: github.com/woxQAQ/silo/internal
+              desc: sdk must not import internal packages
+            - pkg: github.com/woxQAQ/silo/cmd
+              desc: sdk must not import cmd packages
+        internal-store-leaf:
+          files:
+            - "**/internal/store/**"
+          deny:
+            - pkg: github.com/woxQAQ/silo/protocol
+              desc: internal/store must not import protocol
+            - pkg: github.com/woxQAQ/silo/sdk
+              desc: internal/store must not import sdk
+            - pkg: github.com/woxQAQ/silo/cmd
+              desc: internal/store must not import cmd packages
+            - pkg: github.com/woxQAQ/silo/internal/api
+              desc: internal/store must not import internal/api
+            - pkg: github.com/woxQAQ/silo/internal/core
+              desc: internal/store must not import internal/core
+            - pkg: github.com/woxQAQ/silo/internal/storage
+              desc: internal/store must not import internal/storage
+            - pkg: github.com/woxQAQ/silo/internal/runtime
+              desc: internal/store must not import internal/runtime
+            - pkg: github.com/woxQAQ/silo/internal/egress
+              desc: internal/store must not import internal/egress
+        internal-storage-leaf:
+          files:
+            - "**/internal/storage/**"
+          deny:
+            - pkg: github.com/woxQAQ/silo/protocol
+              desc: internal/storage must not import protocol
+            - pkg: github.com/woxQAQ/silo/sdk
+              desc: internal/storage must not import sdk
+            - pkg: github.com/woxQAQ/silo/cmd
+              desc: internal/storage must not import cmd packages
+            - pkg: github.com/woxQAQ/silo/internal/api
+              desc: internal/storage must not import internal/api
+            - pkg: github.com/woxQAQ/silo/internal/core
+              desc: internal/storage must not import internal/core
+            - pkg: github.com/woxQAQ/silo/internal/store
+              desc: internal/storage must not import internal/store
+            - pkg: github.com/woxQAQ/silo/internal/runtime
+              desc: internal/storage must not import internal/runtime
+            - pkg: github.com/woxQAQ/silo/internal/egress
+              desc: internal/storage must not import internal/egress
+        internal-runtime-leaf:
+          files:
+            - "**/internal/runtime/**"
+          deny:
+            - pkg: github.com/woxQAQ/silo/sdk
+              desc: internal/runtime must not import sdk
+            - pkg: github.com/woxQAQ/silo/cmd
+              desc: internal/runtime must not import cmd packages
+            - pkg: github.com/woxQAQ/silo/internal/api
+              desc: internal/runtime must not import internal/api
+            - pkg: github.com/woxQAQ/silo/internal/core
+              desc: internal/runtime must not import internal/core
+            - pkg: github.com/woxQAQ/silo/internal/store
+              desc: internal/runtime must not import internal/store
+            - pkg: github.com/woxQAQ/silo/internal/storage
+              desc: internal/runtime must not import internal/storage
+            - pkg: github.com/woxQAQ/silo/internal/egress
+              desc: internal/runtime must not import internal/egress
+        internal-egress-leaf:
+          files:
+            - "**/internal/egress/**"
+          deny:
+            - pkg: github.com/woxQAQ/silo/sdk
+              desc: internal/egress must not import sdk
+            - pkg: github.com/woxQAQ/silo/cmd
+              desc: internal/egress must not import cmd packages
+            - pkg: github.com/woxQAQ/silo/internal/api
+              desc: internal/egress must not import internal/api
+            - pkg: github.com/woxQAQ/silo/internal/core
+              desc: internal/egress must not import internal/core
+            - pkg: github.com/woxQAQ/silo/internal/store
+              desc: internal/egress must not import internal/store
+            - pkg: github.com/woxQAQ/silo/internal/storage
+              desc: internal/egress must not import internal/storage
+            - pkg: github.com/woxQAQ/silo/internal/runtime
+              desc: internal/egress must not import internal/runtime
+        internal-core-layer:
+          files:
+            - "**/internal/core/**"
+          deny:
+            - pkg: github.com/woxQAQ/silo/sdk
+              desc: internal/core must not import sdk
+            - pkg: github.com/woxQAQ/silo/cmd
+              desc: internal/core must not import cmd packages
+            - pkg: github.com/woxQAQ/silo/internal/api
+              desc: internal/core must not import internal/api
+            - pkg: github.com/woxQAQ/silo/internal/egress
+              desc: internal/core must not import internal/egress
+        internal-api-layer:
+          files:
+            - "**/internal/api/**"
+          deny:
+            - pkg: github.com/woxQAQ/silo/sdk
+              desc: internal/api must not import sdk
+            - pkg: github.com/woxQAQ/silo/cmd
+              desc: internal/api must not import cmd packages
+            - pkg: github.com/woxQAQ/silo/internal/store
+              desc: internal/api must not import internal/store
+            - pkg: github.com/woxQAQ/silo/internal/storage
+              desc: internal/api must not import internal/storage
+            - pkg: github.com/woxQAQ/silo/internal/runtime
+              desc: internal/api must not import internal/runtime
+            - pkg: github.com/woxQAQ/silo/internal/egress
+              desc: internal/api must not import internal/egress
+        cmd-silo-layer:
+          files:
+            - "**/cmd/silo/**"
+          deny:
+            - pkg: github.com/woxQAQ/silo/sdk
+              desc: cmd/silo must not import sdk
+            - pkg: github.com/woxQAQ/silo/cmd
+              desc: cmd/silo must not import cmd packages
+            - pkg: github.com/woxQAQ/silo/internal/store
+              desc: cmd/silo must not import internal/store
+            - pkg: github.com/woxQAQ/silo/internal/egress
+              desc: cmd/silo must not import internal/egress
+        cmd-silo-egress-layer:
+          files:
+            - "**/cmd/silo-egress/**"
+          deny:
+            - pkg: github.com/woxQAQ/silo/sdk
+              desc: cmd/silo-egress must not import sdk
+            - pkg: github.com/woxQAQ/silo/cmd
+              desc: cmd/silo-egress must not import cmd packages
+            - pkg: github.com/woxQAQ/silo/internal/api
+              desc: cmd/silo-egress must not import internal/api
+            - pkg: github.com/woxQAQ/silo/internal/core
+              desc: cmd/silo-egress must not import internal/core
+            - pkg: github.com/woxQAQ/silo/internal/store
+              desc: cmd/silo-egress must not import internal/store
+            - pkg: github.com/woxQAQ/silo/internal/storage
+              desc: cmd/silo-egress must not import internal/storage
+            - pkg: github.com/woxQAQ/silo/internal/runtime
+              desc: cmd/silo-egress must not import internal/runtime
+        cmd-siloctl-layer:
+          files:
+            - "**/cmd/siloctl/**"
+          deny:
+            - pkg: github.com/woxQAQ/silo/internal
+              desc: cmd/siloctl must not import internal packages
+            - pkg: github.com/woxQAQ/silo/cmd
+              desc: cmd/siloctl must not import cmd packages
   exclusions:
     paths:
+      - '^e2e/'
       - '^references/'
       - '^third_party/'
     presets:
@@ -33,6 +224,7 @@ linters:
 formatters:
   exclusions:
     paths:
+      - '^e2e/'
       - '^references/'
       - '^third_party/'
   enable:

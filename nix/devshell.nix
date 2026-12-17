@@ -20,7 +20,6 @@ pkgs.mkShell {
     umoci
     skopeo
     iproute2
-    nftables
     cpio
     binutils
     systemd
