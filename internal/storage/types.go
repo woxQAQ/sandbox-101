@@ -1,0 +1,166 @@
+package storage
+
+import (
+	"time"
+
+	"github.com/woxQAQ/silo/types"
+)
+
+// Default archive extraction bounds, EROFS device cap (matching guest/init),
+// and snapshot manifest format version.
+const (
+	DefaultMaxArchiveBytes   int64 = 4 << 30
+	DefaultMaxExtractedBytes int64 = 8 << 30
+	DefaultMaxEntries              = 200_000
+	DefaultUnpackTimeout           = 5 * time.Minute
+	MaxDataLayerDevices            = 16
+	SnapshotFormatVersion          = 1
+)
+
+// Config configures the stateless host storage manager.
+type Config struct {
+	DataDir           string
+	HostArch          string
+	CompatFingerprint string
+	Unpack            UnpackConfig
+	MkfsExt4Binary    string
+}
+
+// ImageSourceKind identifies the input packaging format for ImportImage.
+type ImageSourceKind string
+
+const (
+	ImageSourceLayout  ImageSourceKind = "oci-layout"
+	ImageSourceArchive ImageSourceKind = "oci-tar"
+)
+
+// Valid reports whether k is a supported ImageSourceKind.
+func (k ImageSourceKind) Valid() bool {
+	panic("unimplemented")
+}
+
+// ImportImageRequest describes an OCI layout directory or tar archive to
+// materialize via the unprivileged unpack subprocess.
+type ImportImageRequest struct {
+	Kind           ImageSourceKind
+	SourcePath     string
+	ExpectedDigest string
+	ExistingLayers []string
+}
+
+// Validate verifies input source kind, path presence, and optional digest syntax.
+func (r ImportImageRequest) Validate() error {
+	panic("unimplemented")
+}
+
+// LayerMeta records one content-addressed read-only EROFS layer file.
+type LayerMeta struct {
+	DiffID    string `json:"diff_id"`
+	Path      string `json:"path"`
+	SizeBytes uint64 `json:"size_bytes"`
+}
+
+// ImageStorageMeta is the host-local storage descriptor persisted by core in
+// store.ImageRecord.StorageMeta. All paths are relative to DataDir.
+type ImageStorageMeta struct {
+	RootEROFS     string      `json:"root_erofs"`
+	KernelPath    string      `json:"kernel_path"`
+	InitramfsPath string      `json:"initramfs_path"`
+	Layers        []LayerMeta `json:"layers"`
+}
+
+// ImageArtifact is returned by ImportImage once the image's EROFS root, layers,
+// and boot carrier files are fsynced and atomically committed.
+type ImageArtifact struct {
+	Digest       string
+	Arch         string
+	DefaultGuest types.GuestConfig
+	SizeBytes    uint64
+	Meta         ImageStorageMeta
+}
+
+// WritableVolume describes an exclusive COW ext4 writable disk provisioned for
+// one execution Instance.
+type WritableVolume struct {
+	InstanceID  string
+	Dir         string
+	DiskPath    string
+	SizeBytes   uint64
+	UsedReflink bool
+}
+
+// SealSnapshotRequest specifies the staged VMM state files and quiesced source
+// writable disk to seal atomically into an immutable read-only Snapshot.
+type SealSnapshotRequest struct {
+	SnapshotID            string
+	ImageDigest           string
+	Shape                 types.Shape
+	StagingDir            string
+	MemoryFile            string
+	StateFile             string
+	SourceWritablePath    string
+	HostCompatFingerprint string
+}
+
+// Validate checks required identifiers, shape, and staging file paths.
+func (r SealSnapshotRequest) Validate() error {
+	panic("unimplemented")
+}
+
+// SnapshotFileDigest records the verified size and SHA-256 checksum of one file
+// inside an immutable Snapshot directory.
+type SnapshotFileDigest struct {
+	RelPath   string `json:"rel_path"`
+	SizeBytes uint64 `json:"size_bytes"`
+	SHA256    string `json:"sha256"`
+}
+
+// SnapshotManifest is fsynced and stored as manifest.json inside each committed
+// Snapshot directory for compatibility and integrity verification before restore.
+type SnapshotManifest struct {
+	FormatVersion     int                `json:"format_version"`
+	SnapshotID        string             `json:"snapshot_id"`
+	ImageDigest       string             `json:"image_digest"`
+	Arch              string             `json:"arch"`
+	CompatFingerprint string             `json:"compat_fingerprint"`
+	Shape             types.Shape        `json:"shape"`
+	Memory            SnapshotFileDigest `json:"memory"`
+	DeviceState       SnapshotFileDigest `json:"device_state"`
+	WritableDisk      SnapshotFileDigest `json:"writable_disk"`
+}
+
+// SnapshotStorageMeta is the host-local descriptor persisted by core in
+// store.SnapshotRecord.StorageMeta. All paths are relative to DataDir.
+type SnapshotStorageMeta struct {
+	Dir          string `json:"dir"`
+	ManifestPath string `json:"manifest_path"`
+	MemoryPath   string `json:"memory_path"`
+	StatePath    string `json:"state_path"`
+	WritablePath string `json:"writable_path"`
+}
+
+// SnapshotArtifact is returned by SealSnapshot after fsync and atomic commit.
+type SnapshotArtifact struct {
+	SnapshotID        string
+	CompatFingerprint string
+	SizeBytes         uint64
+	Manifest          SnapshotManifest
+	Meta              SnapshotStorageMeta
+}
+
+// VerifySnapshotRequest checks a committed Snapshot against the current host
+// architecture, VMM/kernel compatibility fingerprint, source image, and shape.
+// Mismatches return types.ErrCodeIncompatible.
+type VerifySnapshotRequest struct {
+	SnapshotID                string
+	ExpectedImageDigest       string
+	ExpectedShape             types.Shape
+	ExpectedArch              string
+	ExpectedCompatFingerprint string
+	VerifyDigests             bool
+}
+
+// Validate checks required snapshot verification parameters.
+func (r VerifySnapshotRequest) Validate() error {
+	panic("unimplemented")
+}
