@@ -3,3 +3,98 @@
 //   sqlc v1.31.1
 
 package dbgen
+
+import (
+	"database/sql"
+)
+
+type IdempotencyKey struct {
+	Namespace      string
+	IdempotencyKey string
+	Op             string
+	RequestHash    []byte
+	TargetID       string
+	Phase          string
+	ResponseJson   string
+	ErrorCode      string
+	CreatedAt      string
+	UpdatedAt      string
+}
+
+type Image struct {
+	Digest           string
+	State            string
+	Arch             string
+	DefaultGuestJson string
+	StorageMetaJson  string
+	SizeBytes        int64
+	CreatedAt        string
+	UpdatedAt        string
+}
+
+type Instance struct {
+	ID               string
+	State            string
+	SandboxID        sql.NullString
+	ImageDigest      string
+	SourceSnapshotID sql.NullString
+	ShapeVcpus       int64
+	ShapeMemoryMib   int64
+	ShapeDiskMib     int64
+	CgroupPath       string
+	BootID           string
+	ReceiptJson      string
+	CreatedAt        string
+	UpdatedAt        string
+}
+
+type NodeState struct {
+	ID        int64
+	Draining  int64
+	BootID    string
+	UpdatedAt string
+}
+
+type Sandbox struct {
+	ID               string
+	Namespace        string
+	State            string
+	PendingOp        string
+	PendingMetaJson  string
+	Revision         int64
+	SourceKind       string
+	SourceID         string
+	BaseImageDigest  string
+	ShapeVcpus       int64
+	ShapeMemoryMib   int64
+	ShapeDiskMib     int64
+	LabelsJson       string
+	GuestJson        string
+	OnExpire         string
+	AutoRenew        int64
+	WakeOnAccess     int64
+	AllowedHostsJson string
+	SealedBlob       []byte
+	SleepSnapshotID  sql.NullString
+	ExpiresAt        string
+	FailureReason    string
+	CreatedAt        string
+	UpdatedAt        string
+}
+
+type Snapshot struct {
+	ID                string
+	Namespace         string
+	State             string
+	SourceSandboxID   string
+	ImageDigest       string
+	ShapeVcpus        int64
+	ShapeMemoryMib    int64
+	ShapeDiskMib      int64
+	CompatFingerprint string
+	StorageMetaJson   string
+	SizeBytes         int64
+	InternalSandboxID sql.NullString
+	CreatedAt         string
+	UpdatedAt         string
+}

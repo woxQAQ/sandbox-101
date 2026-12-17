@@ -1,3 +1,145 @@
-// Package store owns Silo's SQLite migrations, queries, and sqlc persistence
-// layer. Only internal/core may import this package.
+// Package store owns Silo's embedded SQLite schema, migrations, sqlc bindings,
+// and short serialized write transactions. Only internal/core may import this
+// package (enforced by depguard).
 package store
+
+import (
+	"context"
+	"encoding/json"
+	"time"
+
+	"github.com/woxQAQ/silo/types"
+)
+
+// Default SQLite connection pool and lock wait parameters.
+const (
+	DefaultBusyTimeout  = 5 * time.Second
+	DefaultReadPoolSize = 4
+)
+
+// Config configures the embedded SQLite state store.
+type Config struct {
+	Path         string
+	BusyTimeout  time.Duration
+	ReadPoolSize int
+}
+
+// Store encapsulates Silo's single-writer BEGIN IMMEDIATE SQLite connection and
+// read-only query_only pool.
+type Store struct{}
+
+// Open opens and migrates the SQLite store with WAL mode, foreign_keys=ON,
+// busy_timeout, a single serialized write connection, and a read-only pool.
+func Open(ctx context.Context, cfg Config) (*Store, error) {
+	panic("unimplemented")
+}
+
+// Close releases all SQLite read and write connections.
+func (s *Store) Close() error {
+	panic("unimplemented")
+}
+
+// ReadTx executes fn against a read-only snapshot transaction on the read pool.
+func (s *Store) ReadTx(ctx context.Context, fn func(Reader) error) error {
+	panic("unimplemented")
+}
+
+// WriteTx serializes fn under the single-writer lock inside a BEGIN IMMEDIATE
+// transaction. Callbacks expose strictly synchronous SQL methods and must never
+// perform external host, VMM, unpack, IPC, or guest I/O.
+func (s *Store) WriteTx(ctx context.Context, fn func(Tx) error) error {
+	panic("unimplemented")
+}
+
+// Reader exposes synchronous read-only queries bound to an active transaction.
+// Namespace-scoped lookups return types.ErrCodeNotFound for missing or
+// cross-namespace targets (and hide internal sleep snapshots from visible APIs).
+type Reader interface {
+	GetNodeState() (NodeState, error)
+
+	GetImage(digest string) (ImageRecord, error)
+	ListImages(req types.ListImagesRequest) ([]ImageRecord, string, error)
+	ListDeletingImages() ([]ImageRecord, error)
+
+	GetSnapshot(namespace, id string) (SnapshotRecord, error)
+	GetInternalSnapshot(id string) (SnapshotRecord, error)
+	ListSnapshots(namespace string, req types.ListSnapshotsRequest) ([]SnapshotRecord, string, error)
+	ListDeletingSnapshots() ([]SnapshotRecord, error)
+
+	GetSandbox(namespace, id string) (SandboxRecord, error)
+	GetSandboxByID(id string) (SandboxRecord, error)
+	ListSandboxes(namespace string, req types.ListSandboxesRequest) ([]SandboxRecord, string, error)
+	ListExpiredSandboxes(now time.Time, limit int) ([]SandboxRecord, error)
+	ListPendingSandboxes() ([]SandboxRecord, error)
+	ListRunningSandboxes() ([]SandboxRecord, error)
+
+	GetInstance(id string) (InstanceRecord, error)
+	GetLiveInstanceForSandbox(sandboxID string) (InstanceRecord, error)
+	ListUnreleasedInstances() ([]InstanceRecord, error)
+	ListReleasingInstances(limit int) ([]InstanceRecord, error)
+	ListStandbyInstances(imageDigest string, shape types.Shape) ([]InstanceRecord, error)
+	ListEvictableStandbyInstances(limit int) ([]InstanceRecord, error)
+	CountUnreleasedInstancesForImage(digest string) (int64, error)
+	CountUnreleasedInstancesForSnapshot(snapshotID string) (int64, error)
+
+	GetIdempotency(namespace, key string) (IdempotencyRecord, error)
+
+	ComputeCapacityLedger() (CapacityLedger, error)
+}
+
+// Tx exposes synchronous read/write operations inside a single serialized
+// BEGIN IMMEDIATE transaction, enforcing OCC revisions, reference integrity,
+// one-way Instance transitions, and idempotency side-effect boundaries.
+type Tx interface {
+	Reader
+
+	UpsertNodeState(state NodeState) error
+
+	CreateImage(rec ImageRecord) error
+	MarkImageReady(update ImageReadyUpdate) error
+	// MarkImageDeleting rejects with Conflict if any non-destroyed Sandbox or
+	// unremoved Snapshot references digest; otherwise marks the Image deleting
+	// and atomically invalidates its Standby Cache instances to releasing.
+	MarkImageDeleting(digest string, now time.Time) (int64, error)
+	// DeleteImageRecord removes a deleting Image row only after all referencing
+	// Sandboxes are destroyed, Snapshots are removed, and Instances are released.
+	DeleteImageRecord(digest string) error
+
+	CreateSnapshot(rec SnapshotRecord) error
+	MarkSnapshotReady(update SnapshotReadyUpdate) error
+	// MarkSnapshotDeleting verifies namespace ownership and user visibility
+	// (internal_sandbox_id IS NULL -> NotFound otherwise), rejects with Conflict
+	// if any non-destroyed Sandbox or unreleased Instance references it, then
+	// marks the Snapshot deleting.
+	MarkSnapshotDeleting(namespace, id string, now time.Time) error
+	MarkInternalSnapshotDeleting(id string, now time.Time) error
+	// DeleteSnapshotRecord removes a deleting/aborted Snapshot row only when no
+	// non-destroyed Sandbox or unreleased Instance references it.
+	DeleteSnapshotRecord(id string) error
+
+	CreateSandbox(rec SandboxRecord) error
+	SetSandboxPending(update SandboxPendingUpdate) (SandboxRecord, error)
+	ClearSandboxPending(id string, now time.Time) error
+	RenewSandbox(update RenewSandboxUpdate) (SandboxRecord, error)
+	SetSandboxEgress(update SetEgressUpdate) (SandboxRecord, error)
+	CommitSandboxTransition(update SandboxTransitionUpdate) (SandboxRecord, error)
+
+	CreateInstance(rec InstanceRecord) error
+	MarkInstanceStandby(id string, receipt json.RawMessage, now time.Time) error
+	ClaimStandbyInstance(req ClaimStandbyRequest) (InstanceRecord, error)
+	MarkInstanceActive(id string, receipt json.RawMessage, now time.Time) error
+	MarkInstanceReleasing(id string, now time.Time) error
+	MarkInstanceReleased(id string, now time.Time) error
+	MarkAllStandbyReleasing(now time.Time) (int64, error)
+	DeleteReleasedInstancesBefore(cutoff time.Time) (int64, error)
+
+	// ReserveIdempotency inserts a pre_effect entry for (namespace, key) when
+	// absent (returning reserved=true). When an entry exists with a different
+	// RequestHash it returns types.ErrCodeConflict; with an identical hash it
+	// returns the existing record with reserved=false.
+	ReserveIdempotency(rec IdempotencyRecord) (IdempotencyRecord, bool, error)
+	MarkIdempotencyCrossedEffect(namespace, key string, now time.Time) error
+	CompleteIdempotency(update CompleteIdempotencyUpdate) error
+	DeletePreEffectIdempotency(namespace, key string) error
+	SealCrossedEffectIdempotency(now time.Time) (int64, error)
+}

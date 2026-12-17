@@ -7,17 +7,1934 @@ package dbgen
 
 import (
 	"context"
+	"database/sql"
 )
 
-const getNodeMetadata = `-- name: GetNodeMetadata :one
-SELECT value
-FROM node_metadata
-WHERE key = ?1
+const aggregateInstanceCapacity = `-- name: AggregateInstanceCapacity :one
+
+SELECT
+	CAST(COALESCE(SUM(CASE WHEN NOT (sandbox_id IS NULL AND state IN ('starting', 'standby')) THEN shape_vcpus ELSE 0 END), 0) AS INTEGER) AS committed_vcpus,
+	CAST(COALESCE(SUM(CASE WHEN NOT (sandbox_id IS NULL AND state IN ('starting', 'standby')) THEN shape_memory_mib ELSE 0 END), 0) AS INTEGER) AS committed_memory_mib,
+	CAST(COALESCE(SUM(CASE WHEN NOT (sandbox_id IS NULL AND state IN ('starting', 'standby')) THEN shape_disk_mib ELSE 0 END), 0) AS INTEGER) AS committed_disk_mib,
+	CAST(COALESCE(SUM(CASE WHEN sandbox_id IS NULL AND state IN ('starting', 'standby') THEN shape_vcpus ELSE 0 END), 0) AS INTEGER) AS standby_vcpus,
+	CAST(COALESCE(SUM(CASE WHEN sandbox_id IS NULL AND state IN ('starting', 'standby') THEN shape_memory_mib ELSE 0 END), 0) AS INTEGER) AS standby_memory_mib,
+	CAST(COALESCE(SUM(CASE WHEN sandbox_id IS NULL AND state IN ('starting', 'standby') THEN shape_disk_mib ELSE 0 END), 0) AS INTEGER) AS standby_disk_mib
+FROM instances
+WHERE state <> 'released'
 `
 
-func (q *Queries) GetNodeMetadata(ctx context.Context, key string) (string, error) {
-	row := q.db.QueryRowContext(ctx, getNodeMetadata, key)
-	var value string
-	err := row.Scan(&value)
-	return value, err
+type AggregateInstanceCapacityRow struct {
+	CommittedVcpus     int64
+	CommittedMemoryMib int64
+	CommittedDiskMib   int64
+	StandbyVcpus       int64
+	StandbyMemoryMib   int64
+	StandbyDiskMib     int64
+}
+
+// Hard capacity ledger aggregation queries.
+func (q *Queries) AggregateInstanceCapacity(ctx context.Context) (AggregateInstanceCapacityRow, error) {
+	row := q.db.QueryRowContext(ctx, aggregateInstanceCapacity)
+	var i AggregateInstanceCapacityRow
+	err := row.Scan(
+		&i.CommittedVcpus,
+		&i.CommittedMemoryMib,
+		&i.CommittedDiskMib,
+		&i.StandbyVcpus,
+		&i.StandbyMemoryMib,
+		&i.StandbyDiskMib,
+	)
+	return i, err
+}
+
+const aggregateStaticDiskBytes = `-- name: AggregateStaticDiskBytes :one
+SELECT
+	CAST(COALESCE((SELECT SUM(size_bytes) FROM images), 0) AS INTEGER) AS image_disk_bytes,
+	CAST(COALESCE((SELECT SUM(size_bytes) FROM snapshots), 0) AS INTEGER) AS snapshot_disk_bytes
+`
+
+type AggregateStaticDiskBytesRow struct {
+	ImageDiskBytes    int64
+	SnapshotDiskBytes int64
+}
+
+func (q *Queries) AggregateStaticDiskBytes(ctx context.Context) (AggregateStaticDiskBytesRow, error) {
+	row := q.db.QueryRowContext(ctx, aggregateStaticDiskBytes)
+	var i AggregateStaticDiskBytesRow
+	err := row.Scan(&i.ImageDiskBytes, &i.SnapshotDiskBytes)
+	return i, err
+}
+
+const claimStandbyInstanceByID = `-- name: ClaimStandbyInstanceByID :execrows
+UPDATE instances
+SET
+	sandbox_id = ?1,
+	state = 'starting',
+	updated_at = ?2
+WHERE id = ?3
+	AND sandbox_id IS NULL
+	AND state = 'standby'
+`
+
+type ClaimStandbyInstanceByIDParams struct {
+	SandboxID sql.NullString
+	UpdatedAt string
+	ID        string
+}
+
+func (q *Queries) ClaimStandbyInstanceByID(ctx context.Context, arg ClaimStandbyInstanceByIDParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, claimStandbyInstanceByID, arg.SandboxID, arg.UpdatedAt, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const clearSandboxPending = `-- name: ClearSandboxPending :execrows
+UPDATE sandboxes
+SET
+	pending_op = '',
+	pending_meta_json = '{}',
+	updated_at = ?1
+WHERE id = ?2
+`
+
+type ClearSandboxPendingParams struct {
+	UpdatedAt string
+	ID        string
+}
+
+func (q *Queries) ClearSandboxPending(ctx context.Context, arg ClearSandboxPendingParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, clearSandboxPending, arg.UpdatedAt, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const commitSandboxTransition = `-- name: CommitSandboxTransition :execrows
+UPDATE sandboxes
+SET
+	state = ?1,
+	pending_op = '',
+	pending_meta_json = '{}',
+	sleep_snapshot_id = ?2,
+	failure_reason = ?3,
+	revision = revision + 1,
+	updated_at = ?4
+WHERE id = ?5
+	AND namespace = ?6
+	AND (?7 = 0 OR revision = ?7)
+`
+
+type CommitSandboxTransitionParams struct {
+	NextState        string
+	SleepSnapshotID  sql.NullString
+	FailureReason    string
+	UpdatedAt        string
+	ID               string
+	Namespace        string
+	ExpectedRevision interface{}
+}
+
+func (q *Queries) CommitSandboxTransition(ctx context.Context, arg CommitSandboxTransitionParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, commitSandboxTransition,
+		arg.NextState,
+		arg.SleepSnapshotID,
+		arg.FailureReason,
+		arg.UpdatedAt,
+		arg.ID,
+		arg.Namespace,
+		arg.ExpectedRevision,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const completeIdempotency = `-- name: CompleteIdempotency :execrows
+UPDATE idempotency_keys
+SET
+	phase = 'completed',
+	response_json = ?1,
+	error_code = ?2,
+	updated_at = ?3
+WHERE namespace = ?4
+	AND idempotency_key = ?5
+	AND phase IN ('pre_effect', 'crossed_effect')
+`
+
+type CompleteIdempotencyParams struct {
+	ResponseJson   string
+	ErrorCode      string
+	UpdatedAt      string
+	Namespace      string
+	IdempotencyKey string
+}
+
+func (q *Queries) CompleteIdempotency(ctx context.Context, arg CompleteIdempotencyParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, completeIdempotency,
+		arg.ResponseJson,
+		arg.ErrorCode,
+		arg.UpdatedAt,
+		arg.Namespace,
+		arg.IdempotencyKey,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const countActiveSandboxesForImage = `-- name: CountActiveSandboxesForImage :one
+SELECT COUNT(*) AS count
+FROM sandboxes
+WHERE base_image_digest = ?1 AND state <> 'destroyed'
+`
+
+func (q *Queries) CountActiveSandboxesForImage(ctx context.Context, digest string) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countActiveSandboxesForImage, digest)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const countActiveSandboxesForSnapshot = `-- name: CountActiveSandboxesForSnapshot :one
+SELECT COUNT(*) AS count
+FROM sandboxes
+WHERE state <> 'destroyed'
+	AND ((source_kind = 'snapshot' AND source_id = ?1)
+		OR sleep_snapshot_id = ?1)
+`
+
+func (q *Queries) CountActiveSandboxesForSnapshot(ctx context.Context, snapshotID string) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countActiveSandboxesForSnapshot, snapshotID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const countSnapshotsForImage = `-- name: CountSnapshotsForImage :one
+SELECT COUNT(*) AS count
+FROM snapshots
+WHERE image_digest = ?1
+`
+
+func (q *Queries) CountSnapshotsForImage(ctx context.Context, digest string) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countSnapshotsForImage, digest)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const countUnreleasedInstancesForImage = `-- name: CountUnreleasedInstancesForImage :one
+SELECT COUNT(*) AS count
+FROM instances
+WHERE image_digest = ?1 AND state <> 'released'
+`
+
+func (q *Queries) CountUnreleasedInstancesForImage(ctx context.Context, digest string) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countUnreleasedInstancesForImage, digest)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const countUnreleasedInstancesForSnapshot = `-- name: CountUnreleasedInstancesForSnapshot :one
+SELECT COUNT(*) AS count
+FROM instances
+WHERE source_snapshot_id = ?1 AND state <> 'released'
+`
+
+func (q *Queries) CountUnreleasedInstancesForSnapshot(ctx context.Context, snapshotID sql.NullString) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countUnreleasedInstancesForSnapshot, snapshotID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const createImage = `-- name: CreateImage :exec
+
+INSERT INTO images (
+	digest, state, arch, default_guest_json, storage_meta_json, size_bytes, created_at, updated_at
+) VALUES (
+	?1, ?2, ?3, ?4,
+	?5, ?6, ?7, ?8
+)
+`
+
+type CreateImageParams struct {
+	Digest           string
+	State            string
+	Arch             string
+	DefaultGuestJson string
+	StorageMetaJson  string
+	SizeBytes        int64
+	CreatedAt        string
+	UpdatedAt        string
+}
+
+// Image queries (node-public, no namespace, no TTL).
+func (q *Queries) CreateImage(ctx context.Context, arg CreateImageParams) error {
+	_, err := q.db.ExecContext(ctx, createImage,
+		arg.Digest,
+		arg.State,
+		arg.Arch,
+		arg.DefaultGuestJson,
+		arg.StorageMetaJson,
+		arg.SizeBytes,
+		arg.CreatedAt,
+		arg.UpdatedAt,
+	)
+	return err
+}
+
+const createInstance = `-- name: CreateInstance :exec
+
+INSERT INTO instances (
+	id, state, sandbox_id, image_digest, source_snapshot_id,
+	shape_vcpus, shape_memory_mib, shape_disk_mib,
+	cgroup_path, boot_id, receipt_json, created_at, updated_at
+) VALUES (
+	?1, ?2, ?3, ?4, ?5,
+	?6, ?7, ?8,
+	?9, ?10, ?11, ?12, ?13
+)
+`
+
+type CreateInstanceParams struct {
+	ID               string
+	State            string
+	SandboxID        sql.NullString
+	ImageDigest      string
+	SourceSnapshotID sql.NullString
+	ShapeVcpus       int64
+	ShapeMemoryMib   int64
+	ShapeDiskMib     int64
+	CgroupPath       string
+	BootID           string
+	ReceiptJson      string
+	CreatedAt        string
+	UpdatedAt        string
+}
+
+// Instance queries (hidden internal carrier; strictly one-way Standby -> Sandbox -> releasing -> released).
+func (q *Queries) CreateInstance(ctx context.Context, arg CreateInstanceParams) error {
+	_, err := q.db.ExecContext(ctx, createInstance,
+		arg.ID,
+		arg.State,
+		arg.SandboxID,
+		arg.ImageDigest,
+		arg.SourceSnapshotID,
+		arg.ShapeVcpus,
+		arg.ShapeMemoryMib,
+		arg.ShapeDiskMib,
+		arg.CgroupPath,
+		arg.BootID,
+		arg.ReceiptJson,
+		arg.CreatedAt,
+		arg.UpdatedAt,
+	)
+	return err
+}
+
+const createSandbox = `-- name: CreateSandbox :exec
+
+INSERT INTO sandboxes (
+	id, namespace, state, pending_op, pending_meta_json, revision,
+	source_kind, source_id, base_image_digest,
+	shape_vcpus, shape_memory_mib, shape_disk_mib,
+	labels_json, guest_json, on_expire, auto_renew, wake_on_access,
+	allowed_hosts_json, sealed_blob, sleep_snapshot_id,
+	expires_at, failure_reason, created_at, updated_at
+) VALUES (
+	?1, ?2, ?3, ?4, ?5, ?6,
+	?7, ?8, ?9,
+	?10, ?11, ?12,
+	?13, ?14, ?15, ?16, ?17,
+	?18, ?19, ?20,
+	?21, ?22, ?23, ?24
+)
+`
+
+type CreateSandboxParams struct {
+	ID               string
+	Namespace        string
+	State            string
+	PendingOp        string
+	PendingMetaJson  string
+	Revision         int64
+	SourceKind       string
+	SourceID         string
+	BaseImageDigest  string
+	ShapeVcpus       int64
+	ShapeMemoryMib   int64
+	ShapeDiskMib     int64
+	LabelsJson       string
+	GuestJson        string
+	OnExpire         string
+	AutoRenew        int64
+	WakeOnAccess     int64
+	AllowedHostsJson string
+	SealedBlob       []byte
+	SleepSnapshotID  sql.NullString
+	ExpiresAt        string
+	FailureReason    string
+	CreatedAt        string
+	UpdatedAt        string
+}
+
+// Sandbox queries (namespace-private aggregate root with monotonic OCC revision).
+func (q *Queries) CreateSandbox(ctx context.Context, arg CreateSandboxParams) error {
+	_, err := q.db.ExecContext(ctx, createSandbox,
+		arg.ID,
+		arg.Namespace,
+		arg.State,
+		arg.PendingOp,
+		arg.PendingMetaJson,
+		arg.Revision,
+		arg.SourceKind,
+		arg.SourceID,
+		arg.BaseImageDigest,
+		arg.ShapeVcpus,
+		arg.ShapeMemoryMib,
+		arg.ShapeDiskMib,
+		arg.LabelsJson,
+		arg.GuestJson,
+		arg.OnExpire,
+		arg.AutoRenew,
+		arg.WakeOnAccess,
+		arg.AllowedHostsJson,
+		arg.SealedBlob,
+		arg.SleepSnapshotID,
+		arg.ExpiresAt,
+		arg.FailureReason,
+		arg.CreatedAt,
+		arg.UpdatedAt,
+	)
+	return err
+}
+
+const createSnapshot = `-- name: CreateSnapshot :exec
+
+INSERT INTO snapshots (
+	id, namespace, state, source_sandbox_id, image_digest,
+	shape_vcpus, shape_memory_mib, shape_disk_mib,
+	compat_fingerprint, storage_meta_json, size_bytes,
+	internal_sandbox_id, created_at, updated_at
+) VALUES (
+	?1, ?2, ?3, ?4, ?5,
+	?6, ?7, ?8,
+	?9, ?10, ?11,
+	?12, ?13, ?14
+)
+`
+
+type CreateSnapshotParams struct {
+	ID                string
+	Namespace         string
+	State             string
+	SourceSandboxID   string
+	ImageDigest       string
+	ShapeVcpus        int64
+	ShapeMemoryMib    int64
+	ShapeDiskMib      int64
+	CompatFingerprint string
+	StorageMetaJson   string
+	SizeBytes         int64
+	InternalSandboxID sql.NullString
+	CreatedAt         string
+	UpdatedAt         string
+}
+
+// Snapshot queries (namespace-private, unified visible Capture & internal Pause).
+func (q *Queries) CreateSnapshot(ctx context.Context, arg CreateSnapshotParams) error {
+	_, err := q.db.ExecContext(ctx, createSnapshot,
+		arg.ID,
+		arg.Namespace,
+		arg.State,
+		arg.SourceSandboxID,
+		arg.ImageDigest,
+		arg.ShapeVcpus,
+		arg.ShapeMemoryMib,
+		arg.ShapeDiskMib,
+		arg.CompatFingerprint,
+		arg.StorageMetaJson,
+		arg.SizeBytes,
+		arg.InternalSandboxID,
+		arg.CreatedAt,
+		arg.UpdatedAt,
+	)
+	return err
+}
+
+const deleteImageRecord = `-- name: DeleteImageRecord :execrows
+DELETE FROM images
+WHERE digest = ?1 AND state = 'deleting'
+`
+
+func (q *Queries) DeleteImageRecord(ctx context.Context, digest string) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteImageRecord, digest)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const deletePreEffectIdempotency = `-- name: DeletePreEffectIdempotency :execrows
+DELETE FROM idempotency_keys
+WHERE namespace = ?1
+	AND idempotency_key = ?2
+	AND phase = 'pre_effect'
+`
+
+type DeletePreEffectIdempotencyParams struct {
+	Namespace      string
+	IdempotencyKey string
+}
+
+func (q *Queries) DeletePreEffectIdempotency(ctx context.Context, arg DeletePreEffectIdempotencyParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deletePreEffectIdempotency, arg.Namespace, arg.IdempotencyKey)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const deleteReleasedInstancesBefore = `-- name: DeleteReleasedInstancesBefore :execrows
+DELETE FROM instances
+WHERE state = 'released' AND updated_at < ?1
+`
+
+func (q *Queries) DeleteReleasedInstancesBefore(ctx context.Context, cutoff string) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteReleasedInstancesBefore, cutoff)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const deleteSnapshotRecord = `-- name: DeleteSnapshotRecord :execrows
+DELETE FROM snapshots
+WHERE id = ?1 AND state IN ('capturing', 'deleting')
+`
+
+func (q *Queries) DeleteSnapshotRecord(ctx context.Context, id string) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteSnapshotRecord, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const getIdempotency = `-- name: GetIdempotency :one
+
+SELECT
+	namespace, idempotency_key, op, request_hash, target_id,
+	phase, response_json, error_code, created_at, updated_at
+FROM idempotency_keys
+WHERE namespace = ?1 AND idempotency_key = ?2
+`
+
+type GetIdempotencyParams struct {
+	Namespace      string
+	IdempotencyKey string
+}
+
+// Idempotency queries (partitioned by (namespace, idempotency_key)).
+func (q *Queries) GetIdempotency(ctx context.Context, arg GetIdempotencyParams) (IdempotencyKey, error) {
+	row := q.db.QueryRowContext(ctx, getIdempotency, arg.Namespace, arg.IdempotencyKey)
+	var i IdempotencyKey
+	err := row.Scan(
+		&i.Namespace,
+		&i.IdempotencyKey,
+		&i.Op,
+		&i.RequestHash,
+		&i.TargetID,
+		&i.Phase,
+		&i.ResponseJson,
+		&i.ErrorCode,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const getImage = `-- name: GetImage :one
+SELECT digest, state, arch, default_guest_json, storage_meta_json, size_bytes, created_at, updated_at
+FROM images
+WHERE digest = ?1
+`
+
+func (q *Queries) GetImage(ctx context.Context, digest string) (Image, error) {
+	row := q.db.QueryRowContext(ctx, getImage, digest)
+	var i Image
+	err := row.Scan(
+		&i.Digest,
+		&i.State,
+		&i.Arch,
+		&i.DefaultGuestJson,
+		&i.StorageMetaJson,
+		&i.SizeBytes,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const getInstance = `-- name: GetInstance :one
+SELECT
+	id, state, sandbox_id, image_digest, source_snapshot_id,
+	shape_vcpus, shape_memory_mib, shape_disk_mib,
+	cgroup_path, boot_id, receipt_json, created_at, updated_at
+FROM instances
+WHERE id = ?1
+`
+
+func (q *Queries) GetInstance(ctx context.Context, id string) (Instance, error) {
+	row := q.db.QueryRowContext(ctx, getInstance, id)
+	var i Instance
+	err := row.Scan(
+		&i.ID,
+		&i.State,
+		&i.SandboxID,
+		&i.ImageDigest,
+		&i.SourceSnapshotID,
+		&i.ShapeVcpus,
+		&i.ShapeMemoryMib,
+		&i.ShapeDiskMib,
+		&i.CgroupPath,
+		&i.BootID,
+		&i.ReceiptJson,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const getLiveInstanceForSandbox = `-- name: GetLiveInstanceForSandbox :one
+SELECT
+	id, state, sandbox_id, image_digest, source_snapshot_id,
+	shape_vcpus, shape_memory_mib, shape_disk_mib,
+	cgroup_path, boot_id, receipt_json, created_at, updated_at
+FROM instances
+WHERE sandbox_id = ?1 AND state IN ('starting', 'active')
+`
+
+func (q *Queries) GetLiveInstanceForSandbox(ctx context.Context, sandboxID sql.NullString) (Instance, error) {
+	row := q.db.QueryRowContext(ctx, getLiveInstanceForSandbox, sandboxID)
+	var i Instance
+	err := row.Scan(
+		&i.ID,
+		&i.State,
+		&i.SandboxID,
+		&i.ImageDigest,
+		&i.SourceSnapshotID,
+		&i.ShapeVcpus,
+		&i.ShapeMemoryMib,
+		&i.ShapeDiskMib,
+		&i.CgroupPath,
+		&i.BootID,
+		&i.ReceiptJson,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const getNodeState = `-- name: GetNodeState :one
+
+SELECT id, draining, boot_id, updated_at
+FROM node_state
+WHERE id = 1
+`
+
+// Node state queries.
+func (q *Queries) GetNodeState(ctx context.Context) (NodeState, error) {
+	row := q.db.QueryRowContext(ctx, getNodeState)
+	var i NodeState
+	err := row.Scan(
+		&i.ID,
+		&i.Draining,
+		&i.BootID,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const getSandbox = `-- name: GetSandbox :one
+SELECT
+	id, namespace, state, pending_op, pending_meta_json, revision,
+	source_kind, source_id, base_image_digest,
+	shape_vcpus, shape_memory_mib, shape_disk_mib,
+	labels_json, guest_json, on_expire, auto_renew, wake_on_access,
+	allowed_hosts_json, sealed_blob, sleep_snapshot_id,
+	expires_at, failure_reason, created_at, updated_at
+FROM sandboxes
+WHERE id = ?1 AND namespace = ?2
+`
+
+type GetSandboxParams struct {
+	ID        string
+	Namespace string
+}
+
+func (q *Queries) GetSandbox(ctx context.Context, arg GetSandboxParams) (Sandbox, error) {
+	row := q.db.QueryRowContext(ctx, getSandbox, arg.ID, arg.Namespace)
+	var i Sandbox
+	err := row.Scan(
+		&i.ID,
+		&i.Namespace,
+		&i.State,
+		&i.PendingOp,
+		&i.PendingMetaJson,
+		&i.Revision,
+		&i.SourceKind,
+		&i.SourceID,
+		&i.BaseImageDigest,
+		&i.ShapeVcpus,
+		&i.ShapeMemoryMib,
+		&i.ShapeDiskMib,
+		&i.LabelsJson,
+		&i.GuestJson,
+		&i.OnExpire,
+		&i.AutoRenew,
+		&i.WakeOnAccess,
+		&i.AllowedHostsJson,
+		&i.SealedBlob,
+		&i.SleepSnapshotID,
+		&i.ExpiresAt,
+		&i.FailureReason,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const getSandboxByID = `-- name: GetSandboxByID :one
+SELECT
+	id, namespace, state, pending_op, pending_meta_json, revision,
+	source_kind, source_id, base_image_digest,
+	shape_vcpus, shape_memory_mib, shape_disk_mib,
+	labels_json, guest_json, on_expire, auto_renew, wake_on_access,
+	allowed_hosts_json, sealed_blob, sleep_snapshot_id,
+	expires_at, failure_reason, created_at, updated_at
+FROM sandboxes
+WHERE id = ?1
+`
+
+func (q *Queries) GetSandboxByID(ctx context.Context, id string) (Sandbox, error) {
+	row := q.db.QueryRowContext(ctx, getSandboxByID, id)
+	var i Sandbox
+	err := row.Scan(
+		&i.ID,
+		&i.Namespace,
+		&i.State,
+		&i.PendingOp,
+		&i.PendingMetaJson,
+		&i.Revision,
+		&i.SourceKind,
+		&i.SourceID,
+		&i.BaseImageDigest,
+		&i.ShapeVcpus,
+		&i.ShapeMemoryMib,
+		&i.ShapeDiskMib,
+		&i.LabelsJson,
+		&i.GuestJson,
+		&i.OnExpire,
+		&i.AutoRenew,
+		&i.WakeOnAccess,
+		&i.AllowedHostsJson,
+		&i.SealedBlob,
+		&i.SleepSnapshotID,
+		&i.ExpiresAt,
+		&i.FailureReason,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const getSnapshotByID = `-- name: GetSnapshotByID :one
+SELECT
+	id, namespace, state, source_sandbox_id, image_digest,
+	shape_vcpus, shape_memory_mib, shape_disk_mib,
+	compat_fingerprint, storage_meta_json, size_bytes,
+	internal_sandbox_id, created_at, updated_at
+FROM snapshots
+WHERE id = ?1
+`
+
+func (q *Queries) GetSnapshotByID(ctx context.Context, id string) (Snapshot, error) {
+	row := q.db.QueryRowContext(ctx, getSnapshotByID, id)
+	var i Snapshot
+	err := row.Scan(
+		&i.ID,
+		&i.Namespace,
+		&i.State,
+		&i.SourceSandboxID,
+		&i.ImageDigest,
+		&i.ShapeVcpus,
+		&i.ShapeMemoryMib,
+		&i.ShapeDiskMib,
+		&i.CompatFingerprint,
+		&i.StorageMetaJson,
+		&i.SizeBytes,
+		&i.InternalSandboxID,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const getVisibleSnapshot = `-- name: GetVisibleSnapshot :one
+SELECT
+	id, namespace, state, source_sandbox_id, image_digest,
+	shape_vcpus, shape_memory_mib, shape_disk_mib,
+	compat_fingerprint, storage_meta_json, size_bytes,
+	internal_sandbox_id, created_at, updated_at
+FROM snapshots
+WHERE id = ?1
+	AND namespace = ?2
+	AND internal_sandbox_id IS NULL
+`
+
+type GetVisibleSnapshotParams struct {
+	ID        string
+	Namespace string
+}
+
+func (q *Queries) GetVisibleSnapshot(ctx context.Context, arg GetVisibleSnapshotParams) (Snapshot, error) {
+	row := q.db.QueryRowContext(ctx, getVisibleSnapshot, arg.ID, arg.Namespace)
+	var i Snapshot
+	err := row.Scan(
+		&i.ID,
+		&i.Namespace,
+		&i.State,
+		&i.SourceSandboxID,
+		&i.ImageDigest,
+		&i.ShapeVcpus,
+		&i.ShapeMemoryMib,
+		&i.ShapeDiskMib,
+		&i.CompatFingerprint,
+		&i.StorageMetaJson,
+		&i.SizeBytes,
+		&i.InternalSandboxID,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const insertIdempotency = `-- name: InsertIdempotency :exec
+INSERT INTO idempotency_keys (
+	namespace, idempotency_key, op, request_hash, target_id,
+	phase, response_json, error_code, created_at, updated_at
+) VALUES (
+	?1, ?2, ?3, ?4, ?5,
+	?6, ?7, ?8, ?9, ?10
+)
+`
+
+type InsertIdempotencyParams struct {
+	Namespace      string
+	IdempotencyKey string
+	Op             string
+	RequestHash    []byte
+	TargetID       string
+	Phase          string
+	ResponseJson   string
+	ErrorCode      string
+	CreatedAt      string
+	UpdatedAt      string
+}
+
+func (q *Queries) InsertIdempotency(ctx context.Context, arg InsertIdempotencyParams) error {
+	_, err := q.db.ExecContext(ctx, insertIdempotency,
+		arg.Namespace,
+		arg.IdempotencyKey,
+		arg.Op,
+		arg.RequestHash,
+		arg.TargetID,
+		arg.Phase,
+		arg.ResponseJson,
+		arg.ErrorCode,
+		arg.CreatedAt,
+		arg.UpdatedAt,
+	)
+	return err
+}
+
+const listDeletingImages = `-- name: ListDeletingImages :many
+SELECT digest, state, arch, default_guest_json, storage_meta_json, size_bytes, created_at, updated_at
+FROM images
+WHERE state = 'deleting'
+ORDER BY updated_at ASC, digest ASC
+`
+
+func (q *Queries) ListDeletingImages(ctx context.Context) ([]Image, error) {
+	rows, err := q.db.QueryContext(ctx, listDeletingImages)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Image{}
+	for rows.Next() {
+		var i Image
+		if err := rows.Scan(
+			&i.Digest,
+			&i.State,
+			&i.Arch,
+			&i.DefaultGuestJson,
+			&i.StorageMetaJson,
+			&i.SizeBytes,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listDeletingSnapshots = `-- name: ListDeletingSnapshots :many
+SELECT
+	id, namespace, state, source_sandbox_id, image_digest,
+	shape_vcpus, shape_memory_mib, shape_disk_mib,
+	compat_fingerprint, storage_meta_json, size_bytes,
+	internal_sandbox_id, created_at, updated_at
+FROM snapshots
+WHERE state = 'deleting'
+ORDER BY updated_at ASC, id ASC
+`
+
+func (q *Queries) ListDeletingSnapshots(ctx context.Context) ([]Snapshot, error) {
+	rows, err := q.db.QueryContext(ctx, listDeletingSnapshots)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Snapshot{}
+	for rows.Next() {
+		var i Snapshot
+		if err := rows.Scan(
+			&i.ID,
+			&i.Namespace,
+			&i.State,
+			&i.SourceSandboxID,
+			&i.ImageDigest,
+			&i.ShapeVcpus,
+			&i.ShapeMemoryMib,
+			&i.ShapeDiskMib,
+			&i.CompatFingerprint,
+			&i.StorageMetaJson,
+			&i.SizeBytes,
+			&i.InternalSandboxID,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listEvictableStandbyInstances = `-- name: ListEvictableStandbyInstances :many
+SELECT
+	id, state, sandbox_id, image_digest, source_snapshot_id,
+	shape_vcpus, shape_memory_mib, shape_disk_mib,
+	cgroup_path, boot_id, receipt_json, created_at, updated_at
+FROM instances
+WHERE sandbox_id IS NULL AND state IN ('starting', 'standby')
+ORDER BY created_at ASC, id ASC
+LIMIT ?1
+`
+
+func (q *Queries) ListEvictableStandbyInstances(ctx context.Context, maxRows int64) ([]Instance, error) {
+	rows, err := q.db.QueryContext(ctx, listEvictableStandbyInstances, maxRows)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Instance{}
+	for rows.Next() {
+		var i Instance
+		if err := rows.Scan(
+			&i.ID,
+			&i.State,
+			&i.SandboxID,
+			&i.ImageDigest,
+			&i.SourceSnapshotID,
+			&i.ShapeVcpus,
+			&i.ShapeMemoryMib,
+			&i.ShapeDiskMib,
+			&i.CgroupPath,
+			&i.BootID,
+			&i.ReceiptJson,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listExpiredSandboxes = `-- name: ListExpiredSandboxes :many
+SELECT
+	id, namespace, state, pending_op, pending_meta_json, revision,
+	source_kind, source_id, base_image_digest,
+	shape_vcpus, shape_memory_mib, shape_disk_mib,
+	labels_json, guest_json, on_expire, auto_renew, wake_on_access,
+	allowed_hosts_json, sealed_blob, sleep_snapshot_id,
+	expires_at, failure_reason, created_at, updated_at
+FROM sandboxes
+WHERE state IN ('running', 'paused', 'failed')
+	AND expires_at <= ?1
+ORDER BY expires_at ASC, id ASC
+LIMIT ?2
+`
+
+type ListExpiredSandboxesParams struct {
+	Now     string
+	MaxRows int64
+}
+
+func (q *Queries) ListExpiredSandboxes(ctx context.Context, arg ListExpiredSandboxesParams) ([]Sandbox, error) {
+	rows, err := q.db.QueryContext(ctx, listExpiredSandboxes, arg.Now, arg.MaxRows)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Sandbox{}
+	for rows.Next() {
+		var i Sandbox
+		if err := rows.Scan(
+			&i.ID,
+			&i.Namespace,
+			&i.State,
+			&i.PendingOp,
+			&i.PendingMetaJson,
+			&i.Revision,
+			&i.SourceKind,
+			&i.SourceID,
+			&i.BaseImageDigest,
+			&i.ShapeVcpus,
+			&i.ShapeMemoryMib,
+			&i.ShapeDiskMib,
+			&i.LabelsJson,
+			&i.GuestJson,
+			&i.OnExpire,
+			&i.AutoRenew,
+			&i.WakeOnAccess,
+			&i.AllowedHostsJson,
+			&i.SealedBlob,
+			&i.SleepSnapshotID,
+			&i.ExpiresAt,
+			&i.FailureReason,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listImages = `-- name: ListImages :many
+SELECT digest, state, arch, default_guest_json, storage_meta_json, size_bytes, created_at, updated_at
+FROM images
+ORDER BY created_at ASC, digest ASC
+`
+
+func (q *Queries) ListImages(ctx context.Context) ([]Image, error) {
+	rows, err := q.db.QueryContext(ctx, listImages)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Image{}
+	for rows.Next() {
+		var i Image
+		if err := rows.Scan(
+			&i.Digest,
+			&i.State,
+			&i.Arch,
+			&i.DefaultGuestJson,
+			&i.StorageMetaJson,
+			&i.SizeBytes,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listPendingSandboxes = `-- name: ListPendingSandboxes :many
+SELECT
+	id, namespace, state, pending_op, pending_meta_json, revision,
+	source_kind, source_id, base_image_digest,
+	shape_vcpus, shape_memory_mib, shape_disk_mib,
+	labels_json, guest_json, on_expire, auto_renew, wake_on_access,
+	allowed_hosts_json, sealed_blob, sleep_snapshot_id,
+	expires_at, failure_reason, created_at, updated_at
+FROM sandboxes
+WHERE pending_op <> ''
+ORDER BY updated_at ASC, id ASC
+`
+
+func (q *Queries) ListPendingSandboxes(ctx context.Context) ([]Sandbox, error) {
+	rows, err := q.db.QueryContext(ctx, listPendingSandboxes)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Sandbox{}
+	for rows.Next() {
+		var i Sandbox
+		if err := rows.Scan(
+			&i.ID,
+			&i.Namespace,
+			&i.State,
+			&i.PendingOp,
+			&i.PendingMetaJson,
+			&i.Revision,
+			&i.SourceKind,
+			&i.SourceID,
+			&i.BaseImageDigest,
+			&i.ShapeVcpus,
+			&i.ShapeMemoryMib,
+			&i.ShapeDiskMib,
+			&i.LabelsJson,
+			&i.GuestJson,
+			&i.OnExpire,
+			&i.AutoRenew,
+			&i.WakeOnAccess,
+			&i.AllowedHostsJson,
+			&i.SealedBlob,
+			&i.SleepSnapshotID,
+			&i.ExpiresAt,
+			&i.FailureReason,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listReleasingInstances = `-- name: ListReleasingInstances :many
+SELECT
+	id, state, sandbox_id, image_digest, source_snapshot_id,
+	shape_vcpus, shape_memory_mib, shape_disk_mib,
+	cgroup_path, boot_id, receipt_json, created_at, updated_at
+FROM instances
+WHERE state = 'releasing'
+ORDER BY updated_at ASC, id ASC
+LIMIT ?1
+`
+
+func (q *Queries) ListReleasingInstances(ctx context.Context, maxRows int64) ([]Instance, error) {
+	rows, err := q.db.QueryContext(ctx, listReleasingInstances, maxRows)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Instance{}
+	for rows.Next() {
+		var i Instance
+		if err := rows.Scan(
+			&i.ID,
+			&i.State,
+			&i.SandboxID,
+			&i.ImageDigest,
+			&i.SourceSnapshotID,
+			&i.ShapeVcpus,
+			&i.ShapeMemoryMib,
+			&i.ShapeDiskMib,
+			&i.CgroupPath,
+			&i.BootID,
+			&i.ReceiptJson,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listRunningSandboxes = `-- name: ListRunningSandboxes :many
+SELECT
+	id, namespace, state, pending_op, pending_meta_json, revision,
+	source_kind, source_id, base_image_digest,
+	shape_vcpus, shape_memory_mib, shape_disk_mib,
+	labels_json, guest_json, on_expire, auto_renew, wake_on_access,
+	allowed_hosts_json, sealed_blob, sleep_snapshot_id,
+	expires_at, failure_reason, created_at, updated_at
+FROM sandboxes
+WHERE state = 'running'
+ORDER BY created_at ASC, id ASC
+`
+
+func (q *Queries) ListRunningSandboxes(ctx context.Context) ([]Sandbox, error) {
+	rows, err := q.db.QueryContext(ctx, listRunningSandboxes)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Sandbox{}
+	for rows.Next() {
+		var i Sandbox
+		if err := rows.Scan(
+			&i.ID,
+			&i.Namespace,
+			&i.State,
+			&i.PendingOp,
+			&i.PendingMetaJson,
+			&i.Revision,
+			&i.SourceKind,
+			&i.SourceID,
+			&i.BaseImageDigest,
+			&i.ShapeVcpus,
+			&i.ShapeMemoryMib,
+			&i.ShapeDiskMib,
+			&i.LabelsJson,
+			&i.GuestJson,
+			&i.OnExpire,
+			&i.AutoRenew,
+			&i.WakeOnAccess,
+			&i.AllowedHostsJson,
+			&i.SealedBlob,
+			&i.SleepSnapshotID,
+			&i.ExpiresAt,
+			&i.FailureReason,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listSandboxesByNamespace = `-- name: ListSandboxesByNamespace :many
+SELECT
+	id, namespace, state, pending_op, pending_meta_json, revision,
+	source_kind, source_id, base_image_digest,
+	shape_vcpus, shape_memory_mib, shape_disk_mib,
+	labels_json, guest_json, on_expire, auto_renew, wake_on_access,
+	allowed_hosts_json, sealed_blob, sleep_snapshot_id,
+	expires_at, failure_reason, created_at, updated_at
+FROM sandboxes
+WHERE namespace = ?1
+ORDER BY created_at ASC, id ASC
+`
+
+func (q *Queries) ListSandboxesByNamespace(ctx context.Context, namespace string) ([]Sandbox, error) {
+	rows, err := q.db.QueryContext(ctx, listSandboxesByNamespace, namespace)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Sandbox{}
+	for rows.Next() {
+		var i Sandbox
+		if err := rows.Scan(
+			&i.ID,
+			&i.Namespace,
+			&i.State,
+			&i.PendingOp,
+			&i.PendingMetaJson,
+			&i.Revision,
+			&i.SourceKind,
+			&i.SourceID,
+			&i.BaseImageDigest,
+			&i.ShapeVcpus,
+			&i.ShapeMemoryMib,
+			&i.ShapeDiskMib,
+			&i.LabelsJson,
+			&i.GuestJson,
+			&i.OnExpire,
+			&i.AutoRenew,
+			&i.WakeOnAccess,
+			&i.AllowedHostsJson,
+			&i.SealedBlob,
+			&i.SleepSnapshotID,
+			&i.ExpiresAt,
+			&i.FailureReason,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listStandbyInstancesForSource = `-- name: ListStandbyInstancesForSource :many
+SELECT
+	id, state, sandbox_id, image_digest, source_snapshot_id,
+	shape_vcpus, shape_memory_mib, shape_disk_mib,
+	cgroup_path, boot_id, receipt_json, created_at, updated_at
+FROM instances
+WHERE sandbox_id IS NULL
+	AND state = 'standby'
+	AND image_digest = ?1
+	AND shape_vcpus = ?2
+	AND shape_memory_mib = ?3
+	AND shape_disk_mib = ?4
+ORDER BY created_at ASC, id ASC
+`
+
+type ListStandbyInstancesForSourceParams struct {
+	ImageDigest    string
+	ShapeVcpus     int64
+	ShapeMemoryMib int64
+	ShapeDiskMib   int64
+}
+
+func (q *Queries) ListStandbyInstancesForSource(ctx context.Context, arg ListStandbyInstancesForSourceParams) ([]Instance, error) {
+	rows, err := q.db.QueryContext(ctx, listStandbyInstancesForSource,
+		arg.ImageDigest,
+		arg.ShapeVcpus,
+		arg.ShapeMemoryMib,
+		arg.ShapeDiskMib,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Instance{}
+	for rows.Next() {
+		var i Instance
+		if err := rows.Scan(
+			&i.ID,
+			&i.State,
+			&i.SandboxID,
+			&i.ImageDigest,
+			&i.SourceSnapshotID,
+			&i.ShapeVcpus,
+			&i.ShapeMemoryMib,
+			&i.ShapeDiskMib,
+			&i.CgroupPath,
+			&i.BootID,
+			&i.ReceiptJson,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listUnreleasedInstances = `-- name: ListUnreleasedInstances :many
+SELECT
+	id, state, sandbox_id, image_digest, source_snapshot_id,
+	shape_vcpus, shape_memory_mib, shape_disk_mib,
+	cgroup_path, boot_id, receipt_json, created_at, updated_at
+FROM instances
+WHERE state <> 'released'
+ORDER BY created_at ASC, id ASC
+`
+
+func (q *Queries) ListUnreleasedInstances(ctx context.Context) ([]Instance, error) {
+	rows, err := q.db.QueryContext(ctx, listUnreleasedInstances)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Instance{}
+	for rows.Next() {
+		var i Instance
+		if err := rows.Scan(
+			&i.ID,
+			&i.State,
+			&i.SandboxID,
+			&i.ImageDigest,
+			&i.SourceSnapshotID,
+			&i.ShapeVcpus,
+			&i.ShapeMemoryMib,
+			&i.ShapeDiskMib,
+			&i.CgroupPath,
+			&i.BootID,
+			&i.ReceiptJson,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listVisibleSnapshotsByNamespace = `-- name: ListVisibleSnapshotsByNamespace :many
+SELECT
+	id, namespace, state, source_sandbox_id, image_digest,
+	shape_vcpus, shape_memory_mib, shape_disk_mib,
+	compat_fingerprint, storage_meta_json, size_bytes,
+	internal_sandbox_id, created_at, updated_at
+FROM snapshots
+WHERE namespace = ?1
+	AND internal_sandbox_id IS NULL
+ORDER BY created_at ASC, id ASC
+`
+
+func (q *Queries) ListVisibleSnapshotsByNamespace(ctx context.Context, namespace string) ([]Snapshot, error) {
+	rows, err := q.db.QueryContext(ctx, listVisibleSnapshotsByNamespace, namespace)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Snapshot{}
+	for rows.Next() {
+		var i Snapshot
+		if err := rows.Scan(
+			&i.ID,
+			&i.Namespace,
+			&i.State,
+			&i.SourceSandboxID,
+			&i.ImageDigest,
+			&i.ShapeVcpus,
+			&i.ShapeMemoryMib,
+			&i.ShapeDiskMib,
+			&i.CompatFingerprint,
+			&i.StorageMetaJson,
+			&i.SizeBytes,
+			&i.InternalSandboxID,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const markAllStandbyReleasing = `-- name: MarkAllStandbyReleasing :execrows
+UPDATE instances
+SET
+	state = 'releasing',
+	updated_at = ?1
+WHERE sandbox_id IS NULL AND state IN ('starting', 'standby')
+`
+
+func (q *Queries) MarkAllStandbyReleasing(ctx context.Context, updatedAt string) (int64, error) {
+	result, err := q.db.ExecContext(ctx, markAllStandbyReleasing, updatedAt)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const markIdempotencyCrossedEffect = `-- name: MarkIdempotencyCrossedEffect :execrows
+UPDATE idempotency_keys
+SET
+	phase = 'crossed_effect',
+	updated_at = ?1
+WHERE namespace = ?2
+	AND idempotency_key = ?3
+	AND phase = 'pre_effect'
+`
+
+type MarkIdempotencyCrossedEffectParams struct {
+	UpdatedAt      string
+	Namespace      string
+	IdempotencyKey string
+}
+
+func (q *Queries) MarkIdempotencyCrossedEffect(ctx context.Context, arg MarkIdempotencyCrossedEffectParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, markIdempotencyCrossedEffect, arg.UpdatedAt, arg.Namespace, arg.IdempotencyKey)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const markImageDeleting = `-- name: MarkImageDeleting :execrows
+UPDATE images
+SET
+	state = 'deleting',
+	updated_at = ?1
+WHERE digest = ?2 AND state IN ('importing', 'ready')
+`
+
+type MarkImageDeletingParams struct {
+	UpdatedAt string
+	Digest    string
+}
+
+func (q *Queries) MarkImageDeleting(ctx context.Context, arg MarkImageDeletingParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, markImageDeleting, arg.UpdatedAt, arg.Digest)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const markImageReady = `-- name: MarkImageReady :execrows
+UPDATE images
+SET
+	state = 'ready',
+	arch = ?1,
+	default_guest_json = ?2,
+	storage_meta_json = ?3,
+	size_bytes = ?4,
+	updated_at = ?5
+WHERE digest = ?6 AND state = 'importing'
+`
+
+type MarkImageReadyParams struct {
+	Arch             string
+	DefaultGuestJson string
+	StorageMetaJson  string
+	SizeBytes        int64
+	UpdatedAt        string
+	Digest           string
+}
+
+func (q *Queries) MarkImageReady(ctx context.Context, arg MarkImageReadyParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, markImageReady,
+		arg.Arch,
+		arg.DefaultGuestJson,
+		arg.StorageMetaJson,
+		arg.SizeBytes,
+		arg.UpdatedAt,
+		arg.Digest,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const markInstanceActive = `-- name: MarkInstanceActive :execrows
+UPDATE instances
+SET
+	state = 'active',
+	receipt_json = ?1,
+	updated_at = ?2
+WHERE id = ?3
+	AND sandbox_id IS NOT NULL
+	AND state = 'starting'
+`
+
+type MarkInstanceActiveParams struct {
+	ReceiptJson string
+	UpdatedAt   string
+	ID          string
+}
+
+func (q *Queries) MarkInstanceActive(ctx context.Context, arg MarkInstanceActiveParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, markInstanceActive, arg.ReceiptJson, arg.UpdatedAt, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const markInstanceReleased = `-- name: MarkInstanceReleased :execrows
+UPDATE instances
+SET
+	state = 'released',
+	updated_at = ?1
+WHERE id = ?2 AND state = 'releasing'
+`
+
+type MarkInstanceReleasedParams struct {
+	UpdatedAt string
+	ID        string
+}
+
+func (q *Queries) MarkInstanceReleased(ctx context.Context, arg MarkInstanceReleasedParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, markInstanceReleased, arg.UpdatedAt, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const markInstanceReleasing = `-- name: MarkInstanceReleasing :execrows
+UPDATE instances
+SET
+	state = 'releasing',
+	updated_at = ?1
+WHERE id = ?2 AND state <> 'released'
+`
+
+type MarkInstanceReleasingParams struct {
+	UpdatedAt string
+	ID        string
+}
+
+func (q *Queries) MarkInstanceReleasing(ctx context.Context, arg MarkInstanceReleasingParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, markInstanceReleasing, arg.UpdatedAt, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const markInstanceStandby = `-- name: MarkInstanceStandby :execrows
+UPDATE instances
+SET
+	state = 'standby',
+	receipt_json = ?1,
+	updated_at = ?2
+WHERE id = ?3
+	AND sandbox_id IS NULL
+	AND state = 'starting'
+`
+
+type MarkInstanceStandbyParams struct {
+	ReceiptJson string
+	UpdatedAt   string
+	ID          string
+}
+
+func (q *Queries) MarkInstanceStandby(ctx context.Context, arg MarkInstanceStandbyParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, markInstanceStandby, arg.ReceiptJson, arg.UpdatedAt, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const markInternalSnapshotDeleting = `-- name: MarkInternalSnapshotDeleting :execrows
+UPDATE snapshots
+SET
+	state = 'deleting',
+	updated_at = ?1
+WHERE id = ?2
+	AND internal_sandbox_id IS NOT NULL
+	AND state IN ('capturing', 'ready')
+`
+
+type MarkInternalSnapshotDeletingParams struct {
+	UpdatedAt string
+	ID        string
+}
+
+func (q *Queries) MarkInternalSnapshotDeleting(ctx context.Context, arg MarkInternalSnapshotDeletingParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, markInternalSnapshotDeleting, arg.UpdatedAt, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const markSnapshotReady = `-- name: MarkSnapshotReady :execrows
+UPDATE snapshots
+SET
+	state = 'ready',
+	compat_fingerprint = ?1,
+	storage_meta_json = ?2,
+	size_bytes = ?3,
+	updated_at = ?4
+WHERE id = ?5 AND state = 'capturing'
+`
+
+type MarkSnapshotReadyParams struct {
+	CompatFingerprint string
+	StorageMetaJson   string
+	SizeBytes         int64
+	UpdatedAt         string
+	ID                string
+}
+
+func (q *Queries) MarkSnapshotReady(ctx context.Context, arg MarkSnapshotReadyParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, markSnapshotReady,
+		arg.CompatFingerprint,
+		arg.StorageMetaJson,
+		arg.SizeBytes,
+		arg.UpdatedAt,
+		arg.ID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const markStandbyReleasingForImage = `-- name: MarkStandbyReleasingForImage :execrows
+UPDATE instances
+SET
+	state = 'releasing',
+	updated_at = ?1
+WHERE image_digest = ?2
+	AND sandbox_id IS NULL
+	AND state IN ('starting', 'standby')
+`
+
+type MarkStandbyReleasingForImageParams struct {
+	UpdatedAt   string
+	ImageDigest string
+}
+
+func (q *Queries) MarkStandbyReleasingForImage(ctx context.Context, arg MarkStandbyReleasingForImageParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, markStandbyReleasingForImage, arg.UpdatedAt, arg.ImageDigest)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const markVisibleSnapshotDeleting = `-- name: MarkVisibleSnapshotDeleting :execrows
+UPDATE snapshots
+SET
+	state = 'deleting',
+	updated_at = ?1
+WHERE id = ?2
+	AND namespace = ?3
+	AND internal_sandbox_id IS NULL
+	AND state IN ('capturing', 'ready')
+`
+
+type MarkVisibleSnapshotDeletingParams struct {
+	UpdatedAt string
+	ID        string
+	Namespace string
+}
+
+func (q *Queries) MarkVisibleSnapshotDeleting(ctx context.Context, arg MarkVisibleSnapshotDeletingParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, markVisibleSnapshotDeleting, arg.UpdatedAt, arg.ID, arg.Namespace)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const renewSandbox = `-- name: RenewSandbox :execrows
+UPDATE sandboxes
+SET
+	expires_at = ?1,
+	revision = revision + 1,
+	updated_at = ?2
+WHERE id = ?3
+	AND namespace = ?4
+	AND state IN ('running', 'paused')
+	AND (?5 = 0 OR revision = ?5)
+`
+
+type RenewSandboxParams struct {
+	ExpiresAt        string
+	UpdatedAt        string
+	ID               string
+	Namespace        string
+	ExpectedRevision interface{}
+}
+
+func (q *Queries) RenewSandbox(ctx context.Context, arg RenewSandboxParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, renewSandbox,
+		arg.ExpiresAt,
+		arg.UpdatedAt,
+		arg.ID,
+		arg.Namespace,
+		arg.ExpectedRevision,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const sealCrossedEffectIdempotency = `-- name: SealCrossedEffectIdempotency :execrows
+UPDATE idempotency_keys
+SET
+	phase = 'outcome_unknown',
+	error_code = 'OutcomeUnknown',
+	updated_at = ?1
+WHERE phase = 'crossed_effect'
+`
+
+func (q *Queries) SealCrossedEffectIdempotency(ctx context.Context, updatedAt string) (int64, error) {
+	result, err := q.db.ExecContext(ctx, sealCrossedEffectIdempotency, updatedAt)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const setSandboxEgress = `-- name: SetSandboxEgress :execrows
+UPDATE sandboxes
+SET
+	allowed_hosts_json = ?1,
+	sealed_blob = ?2,
+	pending_op = '',
+	pending_meta_json = '{}',
+	revision = revision + 1,
+	updated_at = ?3
+WHERE id = ?4
+	AND namespace = ?5
+	AND state IN ('running', 'paused')
+	AND (?6 = 0 OR revision = ?6)
+`
+
+type SetSandboxEgressParams struct {
+	AllowedHostsJson string
+	SealedBlob       []byte
+	UpdatedAt        string
+	ID               string
+	Namespace        string
+	ExpectedRevision interface{}
+}
+
+func (q *Queries) SetSandboxEgress(ctx context.Context, arg SetSandboxEgressParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, setSandboxEgress,
+		arg.AllowedHostsJson,
+		arg.SealedBlob,
+		arg.UpdatedAt,
+		arg.ID,
+		arg.Namespace,
+		arg.ExpectedRevision,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const setSandboxPending = `-- name: SetSandboxPending :execrows
+UPDATE sandboxes
+SET
+	pending_op = ?1,
+	pending_meta_json = ?2,
+	updated_at = ?3
+WHERE id = ?4
+	AND namespace = ?5
+	AND pending_op = ''
+	AND (?6 = 0 OR revision = ?6)
+`
+
+type SetSandboxPendingParams struct {
+	PendingOp        string
+	PendingMetaJson  string
+	UpdatedAt        string
+	ID               string
+	Namespace        string
+	ExpectedRevision interface{}
+}
+
+func (q *Queries) SetSandboxPending(ctx context.Context, arg SetSandboxPendingParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, setSandboxPending,
+		arg.PendingOp,
+		arg.PendingMetaJson,
+		arg.UpdatedAt,
+		arg.ID,
+		arg.Namespace,
+		arg.ExpectedRevision,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const upsertNodeState = `-- name: UpsertNodeState :exec
+INSERT INTO node_state (id, draining, boot_id, updated_at)
+VALUES (1, ?1, ?2, ?3)
+ON CONFLICT(id) DO UPDATE SET
+	draining = excluded.draining,
+	boot_id = excluded.boot_id,
+	updated_at = excluded.updated_at
+`
+
+type UpsertNodeStateParams struct {
+	Draining  int64
+	BootID    string
+	UpdatedAt string
+}
+
+func (q *Queries) UpsertNodeState(ctx context.Context, arg UpsertNodeStateParams) error {
+	_, err := q.db.ExecContext(ctx, upsertNodeState, arg.Draining, arg.BootID, arg.UpdatedAt)
+	return err
 }
