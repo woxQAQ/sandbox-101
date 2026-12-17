@@ -15,7 +15,9 @@ CREATE TABLE images (
 	storage_meta_json TEXT NOT NULL DEFAULT '{}',
 	size_bytes INTEGER NOT NULL DEFAULT 0 CHECK (size_bytes >= 0),
 	created_at TEXT NOT NULL CHECK (created_at <> ''),
-	updated_at TEXT NOT NULL CHECK (updated_at <> '')
+	updated_at TEXT NOT NULL CHECK (updated_at <> ''),
+	CHECK (json_valid(default_guest_json)),
+	CHECK (json_valid(storage_meta_json))
 ) STRICT;
 CREATE INDEX images_by_state ON images(state, created_at, digest);
 
@@ -34,6 +36,7 @@ CREATE TABLE snapshots (
 	internal_sandbox_id TEXT,
 	created_at TEXT NOT NULL CHECK (created_at <> ''),
 	updated_at TEXT NOT NULL CHECK (updated_at <> ''),
+	CHECK (json_valid(storage_meta_json)),
 	CHECK (internal_sandbox_id IS NULL OR internal_sandbox_id <> '')
 ) STRICT;
 CREATE INDEX snapshots_by_namespace
@@ -70,8 +73,10 @@ CREATE TABLE sandboxes (
 	failure_reason TEXT NOT NULL DEFAULT '',
 	created_at TEXT NOT NULL CHECK (created_at <> ''),
 	updated_at TEXT NOT NULL CHECK (updated_at <> ''),
+	CHECK (json_valid(pending_meta_json)),
+	CHECK (json_valid(labels_json) AND json_valid(guest_json) AND json_valid(allowed_hosts_json)),
 	CHECK (sleep_snapshot_id IS NULL OR sleep_snapshot_id <> ''),
-	CHECK (NOT (state = 'destroyed' AND sleep_snapshot_id IS NOT NULL))
+	CHECK ((state = 'paused') = (sleep_snapshot_id IS NOT NULL))
 ) STRICT;
 CREATE INDEX sandboxes_by_namespace ON sandboxes(namespace, created_at, id);
 CREATE INDEX sandboxes_by_base_image
@@ -104,6 +109,7 @@ CREATE TABLE instances (
 	receipt_json TEXT NOT NULL DEFAULT '{}',
 	created_at TEXT NOT NULL CHECK (created_at <> ''),
 	updated_at TEXT NOT NULL CHECK (updated_at <> ''),
+	CHECK (json_valid(receipt_json)),
 	CHECK (sandbox_id IS NULL OR sandbox_id <> ''),
 	CHECK (source_snapshot_id IS NULL OR source_snapshot_id <> ''),
 	CHECK (NOT (state = 'standby' AND sandbox_id IS NOT NULL)),

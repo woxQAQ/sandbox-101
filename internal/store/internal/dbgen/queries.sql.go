@@ -120,7 +120,7 @@ SET
 	pending_meta_json = '{}',
 	sleep_snapshot_id = ?2,
 	failure_reason = ?3,
-	revision = revision + 1,
+	revision = CASE WHEN state = 'creating' AND ?1 = 'running' THEN revision ELSE revision + 1 END,
 	updated_at = ?4
 WHERE id = ?5
 	AND namespace = ?6
@@ -1073,11 +1073,26 @@ func (q *Queries) ListExpiredSandboxes(ctx context.Context, arg ListExpiredSandb
 const listImages = `-- name: ListImages :many
 SELECT digest, state, arch, default_guest_json, storage_meta_json, size_bytes, created_at, updated_at
 FROM images
+WHERE (created_at, digest) > (?1, ?2)
+	AND (?3 = '' OR instr(?3, ',' || state || ',') > 0)
 ORDER BY created_at ASC, digest ASC
+LIMIT ?4
 `
 
-func (q *Queries) ListImages(ctx context.Context) ([]Image, error) {
-	rows, err := q.db.QueryContext(ctx, listImages)
+type ListImagesParams struct {
+	AfterTime string
+	AfterID   string
+	States    interface{}
+	MaxRows   int64
+}
+
+func (q *Queries) ListImages(ctx context.Context, arg ListImagesParams) ([]Image, error) {
+	rows, err := q.db.QueryContext(ctx, listImages,
+		arg.AfterTime,
+		arg.AfterID,
+		arg.States,
+		arg.MaxRows,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -1288,11 +1303,28 @@ SELECT
 	expires_at, failure_reason, created_at, updated_at
 FROM sandboxes
 WHERE namespace = ?1
+	AND (created_at, id) > (?2, ?3)
+	AND (?4 = '' OR instr(?4, ',' || state || ',') > 0)
 ORDER BY created_at ASC, id ASC
+LIMIT ?5
 `
 
-func (q *Queries) ListSandboxesByNamespace(ctx context.Context, namespace string) ([]Sandbox, error) {
-	rows, err := q.db.QueryContext(ctx, listSandboxesByNamespace, namespace)
+type ListSandboxesByNamespaceParams struct {
+	Namespace string
+	AfterTime string
+	AfterID   string
+	States    interface{}
+	MaxRows   int64
+}
+
+func (q *Queries) ListSandboxesByNamespace(ctx context.Context, arg ListSandboxesByNamespaceParams) ([]Sandbox, error) {
+	rows, err := q.db.QueryContext(ctx, listSandboxesByNamespace,
+		arg.Namespace,
+		arg.AfterTime,
+		arg.AfterID,
+		arg.States,
+		arg.MaxRows,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -1352,6 +1384,7 @@ WHERE sandbox_id IS NULL
 	AND shape_memory_mib = ?3
 	AND shape_disk_mib = ?4
 ORDER BY created_at ASC, id ASC
+LIMIT ?5
 `
 
 type ListStandbyInstancesForSourceParams struct {
@@ -1359,6 +1392,7 @@ type ListStandbyInstancesForSourceParams struct {
 	ShapeVcpus     int64
 	ShapeMemoryMib int64
 	ShapeDiskMib   int64
+	MaxRows        int64
 }
 
 func (q *Queries) ListStandbyInstancesForSource(ctx context.Context, arg ListStandbyInstancesForSourceParams) ([]Instance, error) {
@@ -1367,6 +1401,7 @@ func (q *Queries) ListStandbyInstancesForSource(ctx context.Context, arg ListSta
 		arg.ShapeVcpus,
 		arg.ShapeMemoryMib,
 		arg.ShapeDiskMib,
+		arg.MaxRows,
 	)
 	if err != nil {
 		return nil, err
@@ -1459,11 +1494,31 @@ SELECT
 FROM snapshots
 WHERE namespace = ?1
 	AND internal_sandbox_id IS NULL
+	AND (created_at, id) > (?2, ?3)
+	AND (?4 = '' OR instr(?4, ',' || state || ',') > 0)
+	AND (?5 = '' OR source_sandbox_id = ?5)
 ORDER BY created_at ASC, id ASC
+LIMIT ?6
 `
 
-func (q *Queries) ListVisibleSnapshotsByNamespace(ctx context.Context, namespace string) ([]Snapshot, error) {
-	rows, err := q.db.QueryContext(ctx, listVisibleSnapshotsByNamespace, namespace)
+type ListVisibleSnapshotsByNamespaceParams struct {
+	Namespace string
+	AfterTime string
+	AfterID   string
+	States    interface{}
+	Source    interface{}
+	MaxRows   int64
+}
+
+func (q *Queries) ListVisibleSnapshotsByNamespace(ctx context.Context, arg ListVisibleSnapshotsByNamespaceParams) ([]Snapshot, error) {
+	rows, err := q.db.QueryContext(ctx, listVisibleSnapshotsByNamespace,
+		arg.Namespace,
+		arg.AfterTime,
+		arg.AfterID,
+		arg.States,
+		arg.Source,
+		arg.MaxRows,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -1802,6 +1857,7 @@ SET
 WHERE id = ?3
 	AND namespace = ?4
 	AND state IN ('running', 'paused')
+	AND pending_op = ''
 	AND (?5 = 0 OR revision = ?5)
 `
 
@@ -1856,6 +1912,7 @@ SET
 WHERE id = ?4
 	AND namespace = ?5
 	AND state IN ('running', 'paused')
+	AND pending_op IN ('', 'set_egress')
 	AND (?6 = 0 OR revision = ?6)
 `
 
@@ -1892,6 +1949,7 @@ SET
 WHERE id = ?4
 	AND namespace = ?5
 	AND pending_op = ''
+	AND state <> 'destroyed'
 	AND (?6 = 0 OR revision = ?6)
 `
 

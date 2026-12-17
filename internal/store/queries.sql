@@ -31,7 +31,10 @@ WHERE digest = sqlc.arg(digest);
 -- name: ListImages :many
 SELECT digest, state, arch, default_guest_json, storage_meta_json, size_bytes, created_at, updated_at
 FROM images
-ORDER BY created_at ASC, digest ASC;
+WHERE (created_at, digest) > (sqlc.arg(after_time), sqlc.arg(after_id))
+	AND (sqlc.arg(states) = '' OR instr(sqlc.arg(states), ',' || state || ',') > 0)
+ORDER BY created_at ASC, digest ASC
+LIMIT sqlc.arg(max_rows);
 
 -- name: ListDeletingImages :many
 SELECT digest, state, arch, default_guest_json, storage_meta_json, size_bytes, created_at, updated_at
@@ -120,7 +123,11 @@ SELECT
 FROM snapshots
 WHERE namespace = sqlc.arg(namespace)
 	AND internal_sandbox_id IS NULL
-ORDER BY created_at ASC, id ASC;
+	AND (created_at, id) > (sqlc.arg(after_time), sqlc.arg(after_id))
+	AND (sqlc.arg(states) = '' OR instr(sqlc.arg(states), ',' || state || ',') > 0)
+	AND (sqlc.arg(source) = '' OR source_sandbox_id = sqlc.arg(source))
+ORDER BY created_at ASC, id ASC
+LIMIT sqlc.arg(max_rows);
 
 -- name: ListDeletingSnapshots :many
 SELECT
@@ -228,7 +235,10 @@ SELECT
 	expires_at, failure_reason, created_at, updated_at
 FROM sandboxes
 WHERE namespace = sqlc.arg(namespace)
-ORDER BY created_at ASC, id ASC;
+	AND (created_at, id) > (sqlc.arg(after_time), sqlc.arg(after_id))
+	AND (sqlc.arg(states) = '' OR instr(sqlc.arg(states), ',' || state || ',') > 0)
+ORDER BY created_at ASC, id ASC
+LIMIT sqlc.arg(max_rows);
 
 -- name: ListExpiredSandboxes :many
 SELECT
@@ -277,6 +287,7 @@ SET
 WHERE id = sqlc.arg(id)
 	AND namespace = sqlc.arg(namespace)
 	AND pending_op = ''
+	AND state <> 'destroyed'
 	AND (sqlc.arg(expected_revision) = 0 OR revision = sqlc.arg(expected_revision));
 
 -- name: ClearSandboxPending :execrows
@@ -296,6 +307,7 @@ SET
 WHERE id = sqlc.arg(id)
 	AND namespace = sqlc.arg(namespace)
 	AND state IN ('running', 'paused')
+	AND pending_op = ''
 	AND (sqlc.arg(expected_revision) = 0 OR revision = sqlc.arg(expected_revision));
 
 -- name: SetSandboxEgress :execrows
@@ -310,6 +322,7 @@ SET
 WHERE id = sqlc.arg(id)
 	AND namespace = sqlc.arg(namespace)
 	AND state IN ('running', 'paused')
+	AND pending_op IN ('', 'set_egress')
 	AND (sqlc.arg(expected_revision) = 0 OR revision = sqlc.arg(expected_revision));
 
 -- name: CommitSandboxTransition :execrows
@@ -320,7 +333,7 @@ SET
 	pending_meta_json = '{}',
 	sleep_snapshot_id = sqlc.narg(sleep_snapshot_id),
 	failure_reason = sqlc.arg(failure_reason),
-	revision = revision + 1,
+	revision = CASE WHEN state = 'creating' AND sqlc.arg(next_state) = 'running' THEN revision ELSE revision + 1 END,
 	updated_at = sqlc.arg(updated_at)
 WHERE id = sqlc.arg(id)
 	AND namespace = sqlc.arg(namespace)
@@ -386,7 +399,8 @@ WHERE sandbox_id IS NULL
 	AND shape_vcpus = sqlc.arg(shape_vcpus)
 	AND shape_memory_mib = sqlc.arg(shape_memory_mib)
 	AND shape_disk_mib = sqlc.arg(shape_disk_mib)
-ORDER BY created_at ASC, id ASC;
+ORDER BY created_at ASC, id ASC
+LIMIT sqlc.arg(max_rows);
 
 -- name: ListEvictableStandbyInstances :many
 SELECT

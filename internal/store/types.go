@@ -22,7 +22,11 @@ const (
 
 // Valid reports whether s is a defined InstanceState.
 func (s InstanceState) Valid() bool {
-	panic("unimplemented")
+	switch s {
+	case InstanceStateStarting, InstanceStateStandby, InstanceStateActive, InstanceStateReleasing, InstanceStateReleased:
+		return true
+	}
+	return false
 }
 
 // PendingOp records an in-flight control-plane mutation crossing external
@@ -41,7 +45,11 @@ const (
 
 // Valid reports whether op is a defined PendingOp.
 func (op PendingOp) Valid() bool {
-	panic("unimplemented")
+	switch op {
+	case PendingOpNone, PendingOpCreate, PendingOpFork, PendingOpSetEgress, PendingOpPause, PendingOpResume, PendingOpDestroy:
+		return true
+	}
+	return false
 }
 
 // IdempotencyPhase tracks whether a write request has crossed its first
@@ -57,7 +65,7 @@ const (
 
 // Valid reports whether p is a defined IdempotencyPhase.
 func (p IdempotencyPhase) Valid() bool {
-	panic("unimplemented")
+	return p == IdempotencyPreEffect || p == IdempotencyCrossedEffect || p == IdempotencyCompleted || p == IdempotencyOutcomeUnknown
 }
 
 // NodeState holds single-row node-level recovery and draining anchors.
@@ -188,7 +196,7 @@ type SetEgressUpdate struct {
 
 // SandboxTransitionUpdate commits a Sandbox state transition, clears any
 // pending_op, updates sleep snapshot / failure metadata, and increments
-// Revision by 1.
+// Revision by 1 after initial activation. Create and Fork publish revision 1.
 type SandboxTransitionUpdate struct {
 	Namespace        string
 	SandboxID        string

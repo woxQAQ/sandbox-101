@@ -5,9 +5,12 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"time"
 
+	"github.com/woxQAQ/silo/internal/store/internal/dbgen"
 	"github.com/woxQAQ/silo/types"
 )
 
@@ -26,29 +29,71 @@ type Config struct {
 
 // Store encapsulates Silo's single-writer BEGIN IMMEDIATE SQLite connection and
 // read-only query_only pool.
-type Store struct{}
+type Store struct {
+	writer  *sql.DB
+	readers *sql.DB
+}
+
+type reader struct {
+	ctx context.Context
+	q   *dbgen.Queries
+}
+
+type transaction struct {
+	reader
+}
 
 // Open opens and migrates the SQLite store with WAL mode, foreign_keys=ON,
 // busy_timeout, a single serialized write connection, and a read-only pool.
 func Open(ctx context.Context, cfg Config) (*Store, error) {
-	panic("unimplemented")
+	if cfg.BusyTimeout == 0 {
+		cfg.BusyTimeout = DefaultBusyTimeout
+	}
+	if cfg.ReadPoolSize == 0 {
+		cfg.ReadPoolSize = DefaultReadPoolSize
+	}
+	writer, err := openPool(ctx, cfg, false)
+	if err != nil {
+		return nil, err
+	}
+	if err := migrate(ctx, writer); err != nil {
+		return nil, errors.Join(err, writer.Close())
+	}
+	readers, err := openPool(ctx, cfg, true)
+	if err != nil {
+		return nil, errors.Join(err, writer.Close())
+	}
+	return &Store{
+		writer:  writer,
+		readers: readers,
+	}, nil
 }
 
 // Close releases all SQLite read and write connections.
 func (s *Store) Close() error {
-	panic("unimplemented")
+	return errors.Join(s.readers.Close(), s.writer.Close())
 }
 
 // ReadTx executes fn against a read-only snapshot transaction on the read pool.
 func (s *Store) ReadTx(ctx context.Context, fn func(Reader) error) error {
-	panic("unimplemented")
+	return runTx(ctx, s.readers, true, func(tx *sql.Tx) error {
+		return fn(reader{
+			ctx: ctx,
+			q:   dbgen.New(tx),
+		})
+	})
 }
 
 // WriteTx serializes fn under the single-writer lock inside a BEGIN IMMEDIATE
 // transaction. Callbacks expose strictly synchronous SQL methods and must never
 // perform external host, VMM, unpack, IPC, or guest I/O.
 func (s *Store) WriteTx(ctx context.Context, fn func(Tx) error) error {
-	panic("unimplemented")
+	return runTx(ctx, s.writer, false, func(tx *sql.Tx) error {
+		return fn(transaction{reader{
+			ctx: ctx,
+			q:   dbgen.New(tx),
+		}})
+	})
 }
 
 // Reader exposes synchronous read-only queries bound to an active transaction.
