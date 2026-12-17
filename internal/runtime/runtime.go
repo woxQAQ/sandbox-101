@@ -6,7 +6,11 @@ package runtime
 
 import (
 	"context"
+	"errors"
+	"path/filepath"
 	"time"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/woxQAQ/silo/protocol"
 )
@@ -14,6 +18,10 @@ import (
 // Manager defines Silo's stateless Cloud Hypervisor runtime boundary invoked by
 // internal/core.
 type Manager interface {
+	// PlanInstance provides the canonical paths and host boot ID for the
+	// pre-launch reservation. It allocates no host resources.
+	PlanInstance(instanceID string) (DestroyTarget, error)
+
 	// ValidateHost verifies host prerequisites (/dev/kvm, cgroup v2 controllers,
 	// pinned Cloud Hypervisor binary and receipt, non-root VMMUID/VMMGID).
 	ValidateHost(ctx context.Context) error
@@ -84,87 +92,64 @@ type Manager interface {
 
 // CloudHypervisorManager is the direct Cloud Hypervisor v55.0 implementation of
 // Manager without any cross-hypervisor abstraction layer.
-type CloudHypervisorManager struct{}
+type CloudHypervisorManager struct {
+	cfg Config
+}
 
 var _ Manager = (*CloudHypervisorManager)(nil)
 
 // NewCloudHypervisorManager validates cfg and returns a stateless
 // CloudHypervisorManager.
 func NewCloudHypervisorManager(cfg Config) (*CloudHypervisorManager, error) {
-	panic("unimplemented")
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
+	if cfg.BuildReceiptPath == "" {
+		cfg.BuildReceiptPath = cfg.CloudHypervisorBinary + ".json"
+	}
+	if cfg.ConsoleMode == "" {
+		cfg.ConsoleMode = ConsoleModeNull
+	}
+	if cfg.GracefulShutdownTimeout == 0 {
+		cfg.GracefulShutdownTimeout = DefaultGracefulShutdownTimeout
+	}
+	limits := &cfg.CgroupLimits
+	if limits.MemoryOverheadMiB == 0 {
+		limits.MemoryOverheadMiB = DefaultMemoryOverheadMiB
+	}
+	if limits.CPUWeight == 0 {
+		limits.CPUWeight = DefaultCPUWeight
+	}
+	if limits.PidsMax == 0 {
+		limits.PidsMax = DefaultPidsMax
+	}
+	return &CloudHypervisorManager{
+		cfg: cfg,
+	}, nil
 }
 
-// ValidateHost verifies host KVM, cgroup v2, and Cloud Hypervisor prerequisites.
-func (m *CloudHypervisorManager) ValidateHost(ctx context.Context) error {
-	panic("unimplemented")
+func (m *CloudHypervisorManager) PlanInstance(id string) (DestroyTarget, error) {
+	if !validID(id) {
+		return DestroyTarget{}, errors.New("invalid instance ID")
+	}
+	t := m.target(id)
+	if len(instanceEndpoints(t.RunDir).VsockSocketPath)+len("_2050") >= len(unix.RawSockaddrUnix{}.Path) {
+		return DestroyTarget{}, errors.New("instance socket path too long")
+	}
+	boot, err := readBootID()
+	if err != nil {
+		return DestroyTarget{}, err
+	}
+	t.BootID = boot
+	return t, nil
 }
 
-// CompatFingerprint computes the host VMM/kernel/CPU compatibility fingerprint.
-func (m *CloudHypervisorManager) CompatFingerprint() (string, error) {
-	panic("unimplemented")
-}
-
-// StartInstance cold-boots a jailed Cloud Hypervisor Instance until Control ready.
-func (m *CloudHypervisorManager) StartInstance(ctx context.Context, req StartRequest) (*InstanceReceipt, error) {
-	panic("unimplemented")
-}
-
-// RestoreInstance restores a paused COW-mapped Cloud Hypervisor Instance.
-func (m *CloudHypervisorManager) RestoreInstance(ctx context.Context, req RestoreRequest) (*InstanceReceipt, error) {
-	panic("unimplemented")
-}
-
-// PauseVM pauses the target VMM's vCPUs.
-func (m *CloudHypervisorManager) PauseVM(ctx context.Context, receipt InstanceReceipt) error {
-	panic("unimplemented")
-}
-
-// ResumeVM resumes the target VMM's paused vCPUs.
-func (m *CloudHypervisorManager) ResumeVM(ctx context.Context, receipt InstanceReceipt) error {
-	panic("unimplemented")
-}
-
-// SaveState snapshots a paused VMM into destDir and fsyncs the artifact triple.
-func (m *CloudHypervisorManager) SaveState(ctx context.Context, receipt InstanceReceipt, destDir string) (SaveStateResult, error) {
-	panic("unimplemented")
-}
-
-// PingControl queries guest/agent control readiness on ControlVsockPort (2046).
-func (m *CloudHypervisorManager) PingControl(ctx context.Context, receipt InstanceReceipt) (protocol.ControlPingResponse, error) {
-	panic("unimplemented")
-}
-
-// SyncClock sets guest wall-clock time over ControlVsockPort (2046).
-func (m *CloudHypervisorManager) SyncClock(ctx context.Context, receipt InstanceReceipt, now time.Time) error {
-	panic("unimplemented")
-}
-
-// ReseedCRNG injects host entropy into the guest CRNG over ControlVsockPort (2046).
-func (m *CloudHypervisorManager) ReseedCRNG(ctx context.Context, receipt InstanceReceipt, entropy []byte) (protocol.ControlReseedResponse, error) {
-	panic("unimplemented")
-}
-
-// ActivateGuest sends ControlActivateRequest over ControlVsockPort (2046).
-func (m *CloudHypervisorManager) ActivateGuest(ctx context.Context, receipt InstanceReceipt, req protocol.ControlActivateRequest) (protocol.ControlActivateResponse, error) {
-	panic("unimplemented")
-}
-
-// QuiesceGuest flushes and optionally freezes the guest writable filesystem.
-func (m *CloudHypervisorManager) QuiesceGuest(ctx context.Context, receipt InstanceReceipt, freezeFS bool) (protocol.ControlQuiesceResponse, error) {
-	panic("unimplemented")
-}
-
-// UnquiesceGuest thaws the guest writable filesystem and resumes workload admission.
-func (m *CloudHypervisorManager) UnquiesceGuest(ctx context.Context, receipt InstanceReceipt) (protocol.ControlUnquiesceResponse, error) {
-	panic("unimplemented")
-}
-
-// VerifyAndAdopt verifies host boot_id, cgroup/StartTime, vm.info, and Control Ping.
-func (m *CloudHypervisorManager) VerifyAndAdopt(ctx context.Context, receipt InstanceReceipt) (AdoptResult, error) {
-	panic("unimplemented")
-}
-
-// DestroyInstance terminates the Instance's leaf cgroup and cleans host artifacts.
-func (m *CloudHypervisorManager) DestroyInstance(ctx context.Context, target DestroyTarget) error {
-	panic("unimplemented")
+func (m *CloudHypervisorManager) target(id string) DestroyTarget {
+	dir := filepath.Join(m.cfg.RunDir, id)
+	return DestroyTarget{
+		InstanceID: id,
+		RunDir:     dir,
+		NetNSPath:  filepath.Join(dir, "netns"),
+		CgroupPath: filepath.Join(m.cfg.CgroupRoot, "inst-"+id),
+	}
 }
