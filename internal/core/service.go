@@ -33,25 +33,6 @@ func (s *Service) SetDraining(ctx context.Context, req types.SetDrainingRequest)
 	panic("unimplemented")
 }
 
-// ForkSandbox derives a child Sandbox (Revision=1) from a running or paused
-// same-namespace parent without persisting a Snapshot.
-func (s *Service) ForkSandbox(ctx context.Context, namespace, idempotencyKey string, req types.ForkSandboxRequest) (types.Sandbox, error) {
-	panic("unimplemented")
-}
-
-// ReconcileStartup sweeps staging artifacts, seals crossed_effect idempotency
-// records as OutcomeUnknown, hot-adopts verified running instances, and drives
-// stale instances to released before serving traffic.
-func (s *Service) ReconcileStartup(ctx context.Context) error {
-	panic("unimplemented")
-}
-
-// RunPeriodicMaintenance drives lease expiration, releasing-instance teardown
-// retries, Standby Cache maintenance, and deleting-source reclamation.
-func (s *Service) RunPeriodicMaintenance(ctx context.Context) error {
-	panic("unimplemented")
-}
-
 // Close stops background liveness monitors, closes all open admission gates,
 // and closes any SQLite store opened via Config.StorePath during graceful
 // daemon shutdown.
