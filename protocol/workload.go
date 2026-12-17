@@ -1,5 +1,9 @@
 package protocol
 
+import (
+	"errors"
+)
+
 // Method names authorized on WorkloadVsockPort (2048).
 const (
 	MethodWorkloadInfo          = "info"
@@ -39,7 +43,7 @@ type WorkloadInfoResponse struct {
 // environment, working directory, and user overrides.
 type ExecRequest struct {
 	Command   string            `json:"command"`
-	Args      []string          `json:"args,omitempty"`
+	Args      []string          `json:"argv,omitempty"`
 	Env       map[string]string `json:"env,omitempty"`
 	Cwd       string            `json:"cwd,omitempty"`
 	User      string            `json:"user,omitempty"`
@@ -51,7 +55,7 @@ type ExecRequest struct {
 // PTYOpenRequest starts an interactive terminal session over OpenSession.
 type PTYOpenRequest struct {
 	Command string            `json:"command"`
-	Args    []string          `json:"args,omitempty"`
+	Args    []string          `json:"argv,omitempty"`
 	Env     map[string]string `json:"env,omitempty"`
 	Cwd     string            `json:"cwd,omitempty"`
 	User    string            `json:"user,omitempty"`
@@ -117,8 +121,9 @@ type FSPathRequest struct {
 
 // FSRmRequest removes a guest file or directory.
 type FSRmRequest struct {
-	Path      string `json:"path"`
-	Recursive bool   `json:"recursive,omitempty"`
+	Path string `json:"path"`
+	// The guest defaults to recursive deletion when this field is absent.
+	Recursive bool `json:"recursive"`
 }
 
 // FSRenameRequest renames or moves a guest filesystem entry.
@@ -141,7 +146,10 @@ type PortForwardRequest struct {
 
 // Validate checks that Port is non-zero.
 func (r PortForwardRequest) Validate() error {
-	panic("unimplemented")
+	if r.Port == 0 {
+		return errors.New("invalid guest port")
+	}
+	return nil
 }
 
 // PortForwardReady is the initial reply frame payload confirming guest loopback
@@ -153,11 +161,26 @@ type PortForwardReady struct {
 // NewPortForwardFrame validates port and builds the initial OpenPort handshake
 // frame with empty Data.
 func NewPortForwardFrame(id string, port uint16) (*Frame, error) {
-	panic("unimplemented")
+	return requestFrame(id, MethodWorkloadPortForward, PortForwardRequest{
+		Port: port,
+	})
 }
 
 // DecodePortForwardReady validates and decodes the guest ready frame for
 // OpenPort, surfacing any guest in-stream failure as *GuestError.
 func DecodePortForwardReady(frame *Frame) (PortForwardReady, error) {
-	panic("unimplemented")
+	if err, ok := frame.GuestError(); ok {
+		return PortForwardReady{}, err
+	}
+	if frame == nil || frame.Method != MethodWorkloadPortForward || frame.EOF || len(frame.Data) != 0 {
+		return PortForwardReady{}, errors.New("invalid port handshake")
+	}
+	var response PortForwardReady
+	if err := DecodeParams(frame.Params, &response); err != nil {
+		return PortForwardReady{}, err
+	}
+	if !response.Ready {
+		return PortForwardReady{}, errors.New("guest port not ready")
+	}
+	return response, nil
 }

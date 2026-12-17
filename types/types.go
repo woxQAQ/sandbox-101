@@ -3,7 +3,13 @@
 // canonical error recovery types.
 package types
 
-import "time"
+import (
+	"errors"
+	"regexp"
+	"strings"
+	"time"
+	"unicode/utf8"
+)
 
 // ImageState enumerates the lifecycle states of a node-public immutable Image.
 type ImageState string
@@ -16,7 +22,7 @@ const (
 
 // Valid reports whether s is a defined ImageState.
 func (s ImageState) Valid() bool {
-	panic("unimplemented")
+	return s == ImageStateImporting || s == ImageStateReady || s == ImageStateDeleting
 }
 
 // SnapshotState enumerates the lifecycle states of a namespace-private full
@@ -31,7 +37,7 @@ const (
 
 // Valid reports whether s is a defined SnapshotState.
 func (s SnapshotState) Valid() bool {
-	panic("unimplemented")
+	return s == SnapshotStateCapturing || s == SnapshotStateReady || s == SnapshotStateDeleting
 }
 
 // SandboxState enumerates the lifecycle states of a Sandbox aggregate root.
@@ -47,12 +53,12 @@ const (
 
 // Valid reports whether s is a defined SandboxState.
 func (s SandboxState) Valid() bool {
-	panic("unimplemented")
+	return s == SandboxStateCreating || s == SandboxStateRunning || s == SandboxStatePaused || s.Terminal()
 }
 
 // Terminal reports whether s is a terminal Sandbox state (failed or destroyed).
 func (s SandboxState) Terminal() bool {
-	panic("unimplemented")
+	return s == SandboxStateFailed || s == SandboxStateDestroyed
 }
 
 // ExpireAction selects what happens when a Sandbox's TTL expires.
@@ -65,7 +71,7 @@ const (
 
 // Valid reports whether a is a defined ExpireAction.
 func (a ExpireAction) Valid() bool {
-	panic("unimplemented")
+	return a == ExpireActionPause || a == ExpireActionDestroy
 }
 
 // SandboxSourceKind distinguishes the two immutable read-only sources from
@@ -79,7 +85,7 @@ const (
 
 // Valid reports whether k is a defined SandboxSourceKind.
 func (k SandboxSourceKind) Valid() bool {
-	panic("unimplemented")
+	return k == SandboxSourceImage || k == SandboxSourceSnapshot
 }
 
 // SandboxSource identifies the immutable Image or Snapshot used to create a
@@ -91,7 +97,10 @@ type SandboxSource struct {
 
 // Validate checks that the source kind is valid and its identifier is non-empty.
 func (s SandboxSource) Validate() error {
-	panic("unimplemented")
+	if !s.Kind.Valid() {
+		return errors.New("invalid sandbox source")
+	}
+	return requireID(s.ID)
 }
 
 // Shape defines the immutable compute and writable disk budget of a Sandbox.
@@ -101,9 +110,12 @@ type Shape struct {
 	DiskMiB   uint32 `json:"disk_mib"`
 }
 
-// Validate checks that all shape dimensions are positive and within node limits.
+// Validate checks positive dimensions. The node checks capacity at admission.
 func (s Shape) Validate() error {
-	panic("unimplemented")
+	if s.VCPUs == 0 || s.MemoryMiB == 0 || s.DiskMiB == 0 {
+		return errors.New("invalid shape")
+	}
+	return nil
 }
 
 // GuestConfig defines initial guest process defaults fixed at Sandbox creation
@@ -116,7 +128,18 @@ type GuestConfig struct {
 
 // Validate checks environment variable keys and path/user fields.
 func (c GuestConfig) Validate() error {
-	panic("unimplemented")
+	if c.Workdir != "" && !strings.HasPrefix(c.Workdir, "/") {
+		return errors.New("guest workdir must be absolute")
+	}
+	if !validText(c.Workdir) || !validText(c.User) {
+		return errors.New("invalid guest defaults")
+	}
+	for key, value := range c.Env {
+		if !envName.MatchString(key) || !validText(value) {
+			return errors.New("invalid guest environment")
+		}
+	}
+	return nil
 }
 
 // LifecyclePolicy defines immutable lease-expiration and on-demand wake rules
@@ -129,7 +152,10 @@ type LifecyclePolicy struct {
 
 // Validate checks that OnExpire is a defined ExpireAction.
 func (p LifecyclePolicy) Validate() error {
-	panic("unimplemented")
+	if !p.OnExpire.Valid() {
+		return errors.New("invalid expiration action")
+	}
+	return nil
 }
 
 // Capacity represents node compute and disk resource quantities.
@@ -183,4 +209,17 @@ type Sandbox struct {
 	FailureReason string            `json:"failure_reason,omitempty"`
 	CreatedAt     time.Time         `json:"created_at"`
 	UpdatedAt     time.Time         `json:"updated_at"`
+}
+
+var envName = regexp.MustCompile("^[A-Za-z_][A-Za-z0-9_]*$")
+
+func validText(s string) bool {
+	return utf8.ValidString(s) && !strings.ContainsRune(s, 0)
+}
+
+func requireID(s string) error {
+	if s == "" || strings.TrimSpace(s) != s || !validText(s) || strings.ContainsAny(s, "\r\n\t") {
+		return errors.New("invalid identifier")
+	}
+	return nil
 }

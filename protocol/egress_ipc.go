@@ -1,8 +1,11 @@
 package protocol
 
 import (
+	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"io"
+	"strings"
 
 	"github.com/woxQAQ/silo/types"
 )
@@ -27,7 +30,13 @@ type EgressVsockEndpoint struct {
 
 // Validate checks that SocketPath is non-empty and proxy ports are non-zero.
 func (e EgressVsockEndpoint) Validate() error {
-	panic("unimplemented")
+	if strings.TrimSpace(e.SocketPath) == "" || strings.ContainsRune(e.SocketPath, 0) {
+		return errIPC
+	}
+	if e.HTTPPort == 0 || e.SOCKS5Port == 0 || e.HTTPPort == e.SOCKS5Port {
+		return errIPC
+	}
+	return nil
 }
 
 // BindEgressRequest binds a Sandbox execution instance's outbound policy,
@@ -44,7 +53,10 @@ type BindEgressRequest struct {
 
 // Validate checks namespace, sandbox/instance identity, endpoint, and Egress.
 func (r BindEgressRequest) Validate() error {
-	panic("unimplemented")
+	if err := r.Endpoint.Validate(); err != nil {
+		return err
+	}
+	return validatePolicy(r.Namespace, r.SandboxID, r.InstanceID, r.Egress)
 }
 
 // BindEgressResponse confirms active egress binding in silo-egress.
@@ -65,7 +77,7 @@ type UpdateEgressRequest struct {
 
 // Validate checks namespace, sandbox/instance identity, and Egress.
 func (r UpdateEgressRequest) Validate() error {
-	panic("unimplemented")
+	return validatePolicy(r.Namespace, r.SandboxID, r.InstanceID, r.Egress)
 }
 
 // UpdateEgressResponse confirms atomic swap and reports severed outbound flows.
@@ -84,7 +96,14 @@ type RevokeEgressRequest struct {
 
 // Validate checks that SandboxID and InstanceID are non-empty.
 func (r RevokeEgressRequest) Validate() error {
-	panic("unimplemented")
+	return validateBinding(r.SandboxID, r.InstanceID)
+}
+
+func validateBinding(sandbox, instance string) error {
+	if strings.TrimSpace(sandbox) == "" || strings.TrimSpace(instance) == "" {
+		return errIPC
+	}
+	return nil
 }
 
 // RevokeEgressResponse confirms revocation and reports severed outbound flows.
@@ -129,36 +148,145 @@ type EgressIPCResponse struct {
 
 // NewEgressIPCRequest marshals payload into an EgressIPCRequest envelope.
 func NewEgressIPCRequest(id, method string, payload any) (*EgressIPCRequest, error) {
-	panic("unimplemented")
+	req := &EgressIPCRequest{
+		ID:     id,
+		Method: method,
+	}
+	if payload != nil {
+		raw, err := json.Marshal(payload)
+		if err != nil {
+			return nil, err
+		}
+		req.Payload = raw
+	}
+	if err := req.validate(); err != nil {
+		return nil, err
+	}
+	return req, nil
 }
 
 // DecodeEgressIPCPayload unmarshals an IPC payload into dst.
 func DecodeEgressIPCPayload(raw json.RawMessage, dst any) error {
-	panic("unimplemented")
+	if len(raw) > MaxEgressIPCBytes {
+		return errLength
+	}
+	if err := decodeObject(raw, dst); err != nil {
+		return err
+	}
+	if v, ok := dst.(interface{ Validate() error }); ok {
+		return v.Validate()
+	}
+	return nil
 }
 
 // ReadEgressIPCRequest decodes one 4-byte big-endian length-prefixed JSON
 // request from r, enforcing 1 <= len <= MaxEgressIPCBytes before allocating the
 // payload buffer.
 func ReadEgressIPCRequest(r io.Reader) (*EgressIPCRequest, error) {
-	panic("unimplemented")
+	req := new(EgressIPCRequest)
+	if err := readIPC(r, req); err != nil {
+		return nil, err
+	}
+	return req, nil
 }
 
 // WriteEgressIPCRequest encodes req as a 4-byte big-endian length-prefixed JSON
 // message to w after enforcing MaxEgressIPCBytes.
 func WriteEgressIPCRequest(w io.Writer, req *EgressIPCRequest) error {
-	panic("unimplemented")
+	return writeIPC(w, req)
 }
 
 // ReadEgressIPCResponse decodes one 4-byte big-endian length-prefixed JSON
 // response from r, enforcing 1 <= len <= MaxEgressIPCBytes before allocating
 // the payload buffer.
 func ReadEgressIPCResponse(r io.Reader) (*EgressIPCResponse, error) {
-	panic("unimplemented")
+	resp := new(EgressIPCResponse)
+	if err := readIPC(r, resp); err != nil {
+		return nil, err
+	}
+	return resp, nil
 }
 
 // WriteEgressIPCResponse encodes resp as a 4-byte big-endian length-prefixed
 // JSON message to w after enforcing MaxEgressIPCBytes.
 func WriteEgressIPCResponse(w io.Writer, resp *EgressIPCResponse) error {
-	panic("unimplemented")
+	return writeIPC(w, resp)
+}
+
+var errIPC = errors.New("invalid egress IPC message")
+
+func validatePolicy(ns, sandbox, instance string, spec types.EgressSpec) error {
+	if strings.TrimSpace(ns) == "" {
+		return errIPC
+	}
+	if err := validateBinding(sandbox, instance); err != nil {
+		return err
+	}
+	return spec.Validate()
+}
+
+func (r *EgressIPCRequest) validate() error {
+	if r == nil || strings.TrimSpace(r.ID) == "" || len(r.ID) > MaxRequestIDLen {
+		return errIPC
+	}
+	switch r.Method {
+	case EgressIPCPing:
+		if len(r.Payload) == 0 {
+			return nil
+		}
+		return DecodeEgressIPCPayload(r.Payload, &struct{}{})
+	case EgressIPCBind:
+		return DecodeEgressIPCPayload(r.Payload, &BindEgressRequest{})
+	case EgressIPCUpdate:
+		return DecodeEgressIPCPayload(r.Payload, &UpdateEgressRequest{})
+	case EgressIPCRevoke:
+		return DecodeEgressIPCPayload(r.Payload, &RevokeEgressRequest{})
+	default:
+		return errIPC
+	}
+}
+
+func (r *EgressIPCResponse) validate() error {
+	if r == nil || strings.TrimSpace(r.ID) == "" || len(r.ID) > MaxRequestIDLen {
+		return errIPC
+	}
+	if r.Error != nil {
+		if len(r.Payload) > 0 || !r.Error.Code.Valid() || r.Error.Recovery != r.Error.Code.Recovery() {
+			return errIPC
+		}
+	}
+	return nil
+}
+
+type ipcMessage interface{ validate() error }
+
+func readIPC(r io.Reader, msg ipcMessage) error {
+	n, err := readSize(r, 1, MaxEgressIPCBytes)
+	if err != nil {
+		return err
+	}
+	raw, err := readBytes(r, n)
+	if err != nil {
+		return err
+	}
+	if err := decodeObject(raw, msg); err != nil {
+		return err
+	}
+	return msg.validate()
+}
+
+func writeIPC(w io.Writer, msg ipcMessage) error {
+	if err := msg.validate(); err != nil {
+		return err
+	}
+	raw, err := json.Marshal(msg)
+	if err != nil {
+		return err
+	}
+	if len(raw) > MaxEgressIPCBytes {
+		return errLength
+	}
+	var prefix [4]byte
+	binary.BigEndian.PutUint32(prefix[:], uint32(len(raw)))
+	return writeParts(w, prefix[:], raw)
 }

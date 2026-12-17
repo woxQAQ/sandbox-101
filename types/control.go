@@ -1,5 +1,11 @@
 package types
 
+import (
+	"errors"
+	"math"
+	"time"
+)
+
 // CreateSandboxRequest creates a new Sandbox (Revision=1) from a ready public
 // Image or same-namespace Snapshot. Shape, Labels, Guest, and Lifecycle are
 // fixed at creation time.
@@ -15,7 +21,16 @@ type CreateSandboxRequest struct {
 
 // Validate checks source, shape, guest config, lifecycle, egress, and TTL.
 func (r CreateSandboxRequest) Validate() error {
-	panic("unimplemented")
+	if err := r.Source.Validate(); err != nil {
+		return err
+	}
+	if err := r.Shape.Validate(); err != nil {
+		return err
+	}
+	if err := validateLeaseAndLabels(r.TTLSeconds, r.Labels); err != nil {
+		return err
+	}
+	return validateOverrides(&r.Guest, &r.Lifecycle, &r.Egress)
 }
 
 // ForkSandboxRequest derives an independent child Sandbox (Revision=1) from a
@@ -35,7 +50,13 @@ type ForkSandboxRequest struct {
 
 // Validate checks parent identity, fresh TTL, labels, and any explicit overrides.
 func (r ForkSandboxRequest) Validate() error {
-	panic("unimplemented")
+	if err := requireID(r.ParentSandboxID); err != nil {
+		return err
+	}
+	if err := validateLeaseAndLabels(r.TTLSeconds, r.Labels); err != nil {
+		return err
+	}
+	return validateOverrides(r.Guest, r.Lifecycle, r.Egress)
 }
 
 // RenewSandboxRequest extends a Sandbox's lease expiration and advances its
@@ -48,7 +69,10 @@ type RenewSandboxRequest struct {
 
 // Validate checks sandbox identity and positive TTLSeconds.
 func (r RenewSandboxRequest) Validate() error {
-	panic("unimplemented")
+	if err := requireID(r.SandboxID); err != nil {
+		return err
+	}
+	return validateTTL(r.TTLSeconds)
 }
 
 // SetEgressRequest atomically replaces host-side outbound policy and encrypted
@@ -61,7 +85,10 @@ type SetEgressRequest struct {
 
 // Validate checks sandbox identity and declarative EgressSpec invariants.
 func (r SetEgressRequest) Validate() error {
-	panic("unimplemented")
+	if err := requireID(r.SandboxID); err != nil {
+		return err
+	}
+	return r.Egress.Validate()
 }
 
 // CaptureSnapshotRequest captures an immutable full machine Snapshot from a
@@ -72,7 +99,7 @@ type CaptureSnapshotRequest struct {
 
 // Validate checks that SandboxID is non-empty.
 func (r CaptureSnapshotRequest) Validate() error {
-	panic("unimplemented")
+	return requireID(r.SandboxID)
 }
 
 // PauseSandboxRequest suspends a running Sandbox into paused state and releases
@@ -84,7 +111,7 @@ type PauseSandboxRequest struct {
 
 // Validate checks that SandboxID is non-empty.
 func (r PauseSandboxRequest) Validate() error {
-	panic("unimplemented")
+	return requireID(r.SandboxID)
 }
 
 // ResumeSandboxRequest restores a paused Sandbox into running state on a fresh
@@ -96,7 +123,7 @@ type ResumeSandboxRequest struct {
 
 // Validate checks that SandboxID is non-empty.
 func (r ResumeSandboxRequest) Validate() error {
-	panic("unimplemented")
+	return requireID(r.SandboxID)
 }
 
 // DestroySandboxRequest idempotently terminates any non-destroyed Sandbox and
@@ -108,7 +135,7 @@ type DestroySandboxRequest struct {
 
 // Validate checks that SandboxID is non-empty.
 func (r DestroySandboxRequest) Validate() error {
-	panic("unimplemented")
+	return requireID(r.SandboxID)
 }
 
 // ListSandboxesRequest filters Sandboxes within the caller's namespace.
@@ -149,7 +176,7 @@ type DeleteSnapshotRequest struct {
 
 // Validate checks that SnapshotID is non-empty.
 func (r DeleteSnapshotRequest) Validate() error {
-	panic("unimplemented")
+	return requireID(r.SnapshotID)
 }
 
 // ImportImageRequest imports an OCI image artifact into the node-public Image
@@ -161,7 +188,7 @@ type ImportImageRequest struct {
 
 // Validate checks that Reference is non-empty.
 func (r ImportImageRequest) Validate() error {
-	panic("unimplemented")
+	return requireID(r.Reference)
 }
 
 // ListImagesRequest filters node-public Images over the local admin UDS.
@@ -185,7 +212,7 @@ type DeleteImageRequest struct {
 
 // Validate checks that Digest is non-empty.
 func (r DeleteImageRequest) Validate() error {
-	panic("unimplemented")
+	return requireID(r.Digest)
 }
 
 // SetDrainingRequest toggles node draining mode over the local admin UDS.
@@ -206,4 +233,40 @@ type NodeStatus struct {
 	TotalCapacity       Capacity        `json:"total_capacity"`
 	AvailableCapacity   Capacity        `json:"available_capacity"`
 	StuckReleasingCount int             `json:"stuck_releasing_count,omitempty"`
+}
+
+func validateTTL(seconds uint64) error {
+	if seconds == 0 || seconds > math.MaxInt64/uint64(time.Second) {
+		return errors.New("invalid lease duration")
+	}
+	return nil
+}
+
+func validateLeaseAndLabels(ttl uint64, labels map[string]string) error {
+	if err := validateTTL(ttl); err != nil {
+		return err
+	}
+	for k, v := range labels {
+		if requireID(k) != nil || !validText(v) {
+			return errors.New("invalid label")
+		}
+	}
+	return nil
+}
+
+func validateOverrides(guest *GuestConfig, policy *LifecyclePolicy, egress *EgressSpec) error {
+	if guest != nil {
+		if err := guest.Validate(); err != nil {
+			return err
+		}
+	}
+	if policy != nil {
+		if err := policy.Validate(); err != nil {
+			return err
+		}
+	}
+	if egress != nil {
+		return egress.Validate()
+	}
+	return nil
 }

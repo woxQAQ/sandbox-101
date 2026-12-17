@@ -1,5 +1,15 @@
 package protocol
 
+import (
+	"bytes"
+	"encoding/pem"
+	"errors"
+	"math"
+	"strings"
+
+	"github.com/woxQAQ/silo/types"
+)
+
 // Method names authorized exclusively on ControlVsockPort (2046).
 const (
 	MethodControlPing      = "ping"
@@ -39,7 +49,10 @@ type ControlClockSyncRequest struct {
 
 // Validate checks timestamp bounds (nanoseconds < 1e9 and non-overflowing seconds).
 func (r ControlClockSyncRequest) Validate() error {
-	panic("unimplemented")
+	if r.UnixSeconds > math.MaxInt64 || r.Nanoseconds >= 1e9 {
+		return errors.New("invalid guest clock")
+	}
+	return nil
 }
 
 // ControlActivateRequest performs guest identity, hygiene, and initial process
@@ -60,7 +73,28 @@ type ControlActivateRequest struct {
 // Validate checks sandbox ID, hostname (when ResetIdentity is set), CA PEM size
 // and envelope markers, and environment variable keys.
 func (r ControlActivateRequest) Validate() error {
-	panic("unimplemented")
+	if strings.TrimSpace(r.SandboxID) == "" || len(r.SandboxID) > MaxRequestIDLen {
+		return errors.New("invalid sandbox ID")
+	}
+	if r.ResetIdentity {
+		if len(r.Hostname) > 63 || types.ValidateExactHost(strings.ToLower(r.Hostname)) != nil {
+			return errors.New("invalid guest hostname")
+		}
+	}
+	if len(r.CAPEM) > MaxCAPEMBytes {
+		return errors.New("guest CA too large")
+	}
+	if r.CAPEM != "" {
+		block, rest := pem.Decode([]byte(r.CAPEM))
+		if block == nil || block.Type != "CERTIFICATE" || len(block.Bytes) == 0 || len(rest) > 0 {
+			return errors.New("invalid guest CA")
+		}
+	}
+	return (types.GuestConfig{
+		Env:     r.Env,
+		Workdir: r.Workdir,
+		User:    r.User,
+	}).Validate()
 }
 
 // ControlActivateResponse confirms guest activation and identity state.
@@ -94,31 +128,50 @@ type ControlUnquiesceResponse struct {
 
 // NewControlPingFrame builds a control-portal readiness ping frame.
 func NewControlPingFrame(id string) *Frame {
-	panic("unimplemented")
+	return &Frame{
+		ID:     id,
+		Method: MethodControlPing,
+		EOF:    true,
+	}
 }
 
 // NewControlReseedFrame validates entropy length (MinReseedBytes..MaxReseedBytes)
 // and builds a CRNG reseed frame carrying raw entropy bytes in Frame.Data.
 func NewControlReseedFrame(id string, entropy []byte) (*Frame, error) {
-	panic("unimplemented")
+	if len(entropy) < MinReseedBytes || len(entropy) > MaxReseedBytes {
+		return nil, errors.New("invalid reseed entropy length")
+	}
+	if id == "" || len(id) > MaxRequestIDLen {
+		return nil, errors.New("invalid request ID")
+	}
+	return &Frame{
+		ID:     id,
+		Method: MethodControlReseed,
+		Data:   bytes.Clone(entropy),
+		EOF:    true,
+	}, nil
 }
 
 // NewControlClockSyncFrame validates req and builds a wall-clock sync frame.
 func NewControlClockSyncFrame(id string, req ControlClockSyncRequest) (*Frame, error) {
-	panic("unimplemented")
+	return requestFrame(id, MethodControlClockSync, req)
 }
 
 // NewControlActivateFrame validates req and builds a guest activation frame.
 func NewControlActivateFrame(id string, req ControlActivateRequest) (*Frame, error) {
-	panic("unimplemented")
+	return requestFrame(id, MethodControlActivate, req)
 }
 
 // NewControlQuiesceFrame builds a quiesce/FIFREEZE frame for Capture or Fork.
 func NewControlQuiesceFrame(id string, req ControlQuiesceRequest) (*Frame, error) {
-	panic("unimplemented")
+	return requestFrame(id, MethodControlQuiesce, req)
 }
 
 // NewControlUnquiesceFrame builds an unquiesce/FITHAW frame after Capture or Fork.
 func NewControlUnquiesceFrame(id string) *Frame {
-	panic("unimplemented")
+	return &Frame{
+		ID:     id,
+		Method: MethodControlUnquiesce,
+		EOF:    true,
+	}
 }
