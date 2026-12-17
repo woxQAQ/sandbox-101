@@ -1,0 +1,106 @@
+// Package core owns Silo's domain state machine, strict lock ordering,
+// idempotency side-effect boundaries, hard capacity ledger, admission gate,
+// and reconciliation. Only core imports internal/store (enforced by depguard);
+// workload and outbound byte streams never traverse core.
+package core
+
+import (
+	"context"
+	"time"
+
+	"github.com/woxQAQ/silo/internal/runtime"
+	"github.com/woxQAQ/silo/internal/storage"
+	"github.com/woxQAQ/silo/internal/store"
+	"github.com/woxQAQ/silo/types"
+)
+
+// Default capacity reservation, preemption, and auto-renew throttling bounds.
+const (
+	DefaultImageImportReserveBytes uint64 = 512 << 20
+	DefaultStandbyPreemptTimeout          = 2 * time.Second
+	DefaultAutoRenewThrottle              = 30 * time.Second
+)
+
+// Config wires core's stateless host mechanisms, embedded store, egress IPC
+// client, and node physical capacity ceiling.
+type Config struct {
+	HostArch                string
+	TotalCapacity           types.Capacity
+	Store                   *store.Store
+	Storage                 storage.Manager
+	Runtime                 runtime.Manager
+	Egress                  EgressClient
+	IDGenerator             func(prefix string) (string, error)
+	Clock                   func() time.Time
+	ImageImportReserveBytes uint64
+	StandbyPreemptTimeout   time.Duration
+	AutoRenewThrottle       time.Duration
+}
+
+// Validate checks required dependencies, HostArch, and positive TotalCapacity.
+func (c Config) Validate() error {
+	panic("unimplemented")
+}
+
+// WorkloadTicket is the admission grant issued by core so internal/api can
+// bridge Workload vsock bytes directly without traffic traversing core.
+// Context is canceled synchronously when AdmissionGate.CloseAndSever runs;
+// Release must be called when the stream terminates.
+type WorkloadTicket struct {
+	SandboxID       string
+	InstanceID      string
+	VsockSocketPath string
+	Context         context.Context
+	Release         func()
+}
+
+// WorkloadAccessRequest carries authenticated workload admission inputs
+// verified at the API boundary for OpenSession or OpenPort.
+type WorkloadAccessRequest struct {
+	Namespace         string
+	SandboxID         string
+	Action            types.Action
+	Port              uint16
+	AllowWakeOnAccess bool
+	AllowAutoRenew    bool
+}
+
+// Validate checks namespace, sandbox identity, and workload action invariants.
+func (r WorkloadAccessRequest) Validate() error {
+	panic("unimplemented")
+}
+
+// Engine defines Silo's top-level control and admission service contract
+// consumed by internal/api and cmd/silo.
+type Engine interface {
+	// Node administration and static source lifecycle.
+	GetNodeStatus(ctx context.Context) (types.NodeStatus, error)
+	SetDraining(ctx context.Context, req types.SetDrainingRequest) (types.NodeStatus, error)
+	ImportImage(ctx context.Context, req types.ImportImageRequest) (types.Image, error)
+	GetImage(ctx context.Context, digest string) (types.Image, error)
+	ListImages(ctx context.Context, req types.ListImagesRequest) (types.ListImagesResponse, error)
+	DeleteImage(ctx context.Context, req types.DeleteImageRequest) error
+	CaptureSnapshot(ctx context.Context, namespace, idempotencyKey string, req types.CaptureSnapshotRequest) (types.Snapshot, error)
+	GetSnapshot(ctx context.Context, namespace, snapshotID string) (types.Snapshot, error)
+	ListSnapshots(ctx context.Context, namespace string, req types.ListSnapshotsRequest) (types.ListSnapshotsResponse, error)
+	DeleteSnapshot(ctx context.Context, namespace, idempotencyKey string, req types.DeleteSnapshotRequest) error
+	ReclaimDeletingSources(ctx context.Context) error
+
+	// Sandbox lifecycle and workload admission.
+	CreateSandbox(ctx context.Context, namespace, idempotencyKey string, req types.CreateSandboxRequest) (types.Sandbox, error)
+	GetSandbox(ctx context.Context, namespace, sandboxID string) (types.Sandbox, error)
+	ListSandboxes(ctx context.Context, namespace string, req types.ListSandboxesRequest) (types.ListSandboxesResponse, error)
+	RenewSandbox(ctx context.Context, namespace, idempotencyKey string, req types.RenewSandboxRequest) (types.Sandbox, error)
+	SetEgress(ctx context.Context, namespace, idempotencyKey string, req types.SetEgressRequest) (types.Sandbox, error)
+	PauseSandbox(ctx context.Context, namespace, idempotencyKey string, req types.PauseSandboxRequest) (types.Sandbox, error)
+	ResumeSandbox(ctx context.Context, namespace, idempotencyKey string, req types.ResumeSandboxRequest) (types.Sandbox, error)
+	DestroySandbox(ctx context.Context, namespace, idempotencyKey string, req types.DestroySandboxRequest) error
+	AcquireWorkloadTicket(ctx context.Context, req WorkloadAccessRequest) (*WorkloadTicket, error)
+
+	// Forking, standby maintenance, and reconciliation.
+	ForkSandbox(ctx context.Context, namespace, idempotencyKey string, req types.ForkSandboxRequest) (types.Sandbox, error)
+	ReconcileStartup(ctx context.Context) error
+	RunPeriodicMaintenance(ctx context.Context) error
+
+	Close() error
+}
