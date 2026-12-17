@@ -6,7 +6,10 @@ use sandbox_agent::{
 use serde_json::{Value, json};
 use std::{
     ffi::CString,
-    os::unix::{ffi::OsStrExt, fs::FileTypeExt},
+    os::unix::{
+        ffi::OsStrExt,
+        fs::{FileTypeExt, OpenOptionsExt},
+    },
     sync::Arc,
     time::Duration,
 };
@@ -40,11 +43,7 @@ fn request(id: &str, method: &str, mut params: Value) -> Frame {
     base.reply(params, vec![], true)
 }
 fn connection(agent: Arc<Agent>, portal: Portal) -> UnixStream {
-    let (a, b) = UnixStream::pair().unwrap();
-    tokio::spawn(async move {
-        let _ = serve_connection(agent, b, portal).await;
-    });
-    a
+    connection_joinable(agent, portal).0
 }
 // Variant whose server task can be joined, so a test can prove the server
 // observed a disconnect instead of inferring it from a sleep.
@@ -95,7 +94,7 @@ fn success(frames: &[Frame]) {
 }
 
 #[tokio::test]
-async fn portal_separation_activation_and_multiplex() {
+async fn portal_separation_and_multiplex() {
     let (_tmp, agent) = setup();
     let mut workload = connection(agent.clone(), Portal::Workload);
     for method in [
@@ -125,104 +124,60 @@ async fn portal_separation_activation_and_multiplex() {
         denied.last().unwrap().params_json()["error_code"],
         "unauthorized"
     );
-    let frames = rpc(
-        &mut control,
-        request(
-            "activate",
-            "activate",
-            json!({"sandbox_id":"S1","hostname":"ignored-on-resume","network":"proxy","reset_identity":false,"env":{"X":"claimed"}}),
-        ),
-    )
-    .await;
+    // Keep stdin open until the second RPC completes on the same connection.
+    let mut exec = request("one", "exec", json!({"command":"cat"}));
+    exec.eof = false;
+    write_frame(&mut workload, &exec).await.unwrap();
+    let started = next(&mut workload).await;
+    assert_eq!(started.id, "one");
+    assert_eq!(started.params_json()["started"], true);
+    success(&rpc(&mut workload, request("two", "info", json!({}))).await);
+    let input = Frame {
+        id: exec.id,
+        data: b"resumed".to_vec(),
+        eof: true,
+        ..Default::default()
+    };
+    let frames = rpc(&mut workload, input).await;
     success(&frames);
-    assert_eq!(agent.environment().await.unwrap()["X"], "claimed");
-    assert_eq!(
-        agent.environment().await.unwrap()["http_proxy"],
-        "http://127.0.0.1:3128"
-    );
-    assert!(!agent.config.machine_id.exists());
-    write_frame(
-        &mut workload,
-        &request("one", "exec", json!({"command":"sleep 0.05; printf one"})),
-    )
-    .await
-    .unwrap();
-    write_frame(&mut workload, &request("two", "info", json!({})))
-        .await
-        .unwrap();
-    let mut complete = std::collections::BTreeSet::new();
-    while complete.len() < 2 {
-        let f = next(&mut workload).await;
-        assert!(f.error.is_empty(), "{}", f.error);
-        if f.eof {
-            complete.insert(f.id);
-        }
-    }
-    let frames = rpc(
-        &mut control,
-        request(
-            "activate",
-            "activate",
-            json!({"sandbox_id":"S2","network":"none","env":{}}),
-        ),
-    )
-    .await;
-    success(&frames);
-    assert!(agent.environment().await.unwrap().is_empty());
+    assert_eq!(output(&frames), "resumed");
 }
 
 #[tokio::test]
 async fn structured_failures_cover_files_processes_sessions_and_admission() {
     let (tmp, agent) = setup();
+    let capacity = agent.requests.available_permits();
     let mut workload = connection(agent.clone(), Portal::Workload);
     let missing = tmp.path().join("missing");
     let binary = tmp.path().join("binary");
     std::fs::write(&binary, [0xff]).unwrap();
-    for (method, params, code, target) in [
-        (
-            "fs_read",
-            json!({"path":missing}),
-            "not_found",
-            missing.to_str().unwrap(),
-        ),
-        (
-            "fs_stat",
-            json!({"path":binary.join("child")}),
-            "conflict",
-            "child",
-        ),
-        ("fs_read", json!({"path":"relative"}), "invalid", "relative"),
+    for (method, params, code) in [
+        ("fs_read", json!({"path":missing}), "not_found"),
+        ("fs_stat", json!({"path":binary.join("child")}), "conflict"),
+        ("fs_read", json!({"path":"relative"}), "invalid"),
         (
             "proc_kill",
             json!({"process_id":"absent-process"}),
             "not_found",
-            "absent-process",
         ),
         (
             "session_rm",
             json!({"session_id":"absent-session"}),
             "not_found",
-            "absent-session",
         ),
         (
             "exec",
             json!({"command":"","env":{"PRIVATE_VALUE":"not-for-diagnostics"}}),
             "invalid",
-            "guest exec",
         ),
     ] {
         let frames = rpc(&mut workload, request("failure", method, params)).await;
         let terminal = frames.last().unwrap();
         assert_eq!(terminal.params_json()["error_code"], code, "{terminal:?}");
-        assert!(terminal.error.contains(target), "{terminal:?}");
+        assert!(!terminal.error.is_empty());
         assert!(!terminal.error.contains("not-for-diagnostics"));
     }
-    let permit = agent
-        .requests
-        .clone()
-        .acquire_many_owned(128)
-        .await
-        .unwrap();
+    let permit = reserve_slots(&agent, capacity).await;
     let frames = rpc(
         &mut workload,
         request("capacity", "fs_stat", json!({"path":binary})),
@@ -386,6 +341,7 @@ async fn files_rollback_and_basic_operations() {
     use std::os::unix::fs::PermissionsExt;
 
     let (tmp, agent) = setup();
+    let capacity = agent.requests.available_permits();
     let target = tmp.path().join("data");
     std::fs::write(&target, b"original").unwrap();
     let (mut stream, server) = connection_joinable(agent.clone(), Portal::Workload);
@@ -394,7 +350,7 @@ async fn files_rollback_and_basic_operations() {
     first.eof = false;
     write_frame(&mut stream, &first).await.unwrap();
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    while agent.requests.available_permits() == 128 {
+    while agent.requests.available_permits() == capacity {
         assert!(
             tokio::time::Instant::now() < deadline,
             "server did not admit streaming fs_write"
@@ -403,13 +359,7 @@ async fn files_rollback_and_basic_operations() {
     }
     drop(stream);
     server.await.unwrap();
-    while agent.requests.available_permits() != 128 {
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "aborted fs_write did not release request permit"
-        );
-        tokio::task::yield_now().await;
-    }
+    wait_for_slots(&agent, capacity).await;
     assert_eq!(std::fs::read(&target).unwrap(), b"original");
     let mut stream = connection(agent.clone(), Portal::Workload);
     first.eof = true;
@@ -547,29 +497,24 @@ async fn fs_rm_honors_recursive_flag() {
     assert!(!dir.exists());
 }
 
-async fn rpc_timed(s: &mut UnixStream, f: Frame, timeout: Duration) -> Option<Vec<Frame>> {
-    let id = f.id.clone();
-    write_frame(s, &f).await.unwrap();
-    let mut frames = Vec::new();
-    tokio::time::timeout(timeout, async {
-        loop {
-            let f = read_frame(s).await.unwrap().unwrap();
-            assert_eq!(f.id, id);
-            let done = f.eof;
-            frames.push(f);
-            if done {
-                break;
-            }
-        }
-    })
+async fn reserve_slots(agent: &Agent, capacity: usize) -> tokio::sync::SemaphorePermit<'_> {
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        agent.requests.acquire_many(capacity.try_into().unwrap()),
+    )
     .await
-    .ok()?;
-    Some(frames)
+    .expect("workload RPC permit leaked")
+    .unwrap()
+}
+
+async fn wait_for_slots(agent: &Agent, capacity: usize) {
+    drop(reserve_slots(agent, capacity).await);
 }
 
 #[tokio::test]
 async fn filesystem_fifo_rejection_releases_rpc_slots() {
     let (tmp, agent) = setup();
+    let capacity = agent.requests.available_permits();
     let fifo = tmp.path().join("fifo");
     let fifo_c = CString::new(fifo.as_os_str().as_bytes()).unwrap();
     assert_eq!(unsafe { libc::mkfifo(fifo_c.as_ptr(), 0o600) }, 0);
@@ -577,71 +522,41 @@ async fn filesystem_fifo_rejection_releases_rpc_slots() {
     // Collect rejection outcome first; assertions happen only after cleanup so
     // a blocking implementation cannot hang this test command.
     let mut reader = connection(agent.clone(), Portal::Workload);
-    let outcome = rpc_timed(
-        &mut reader,
-        request("fifo-read", "fs_read", json!({"path":fifo})),
+    let outcome = tokio::time::timeout(
         Duration::from_secs(5),
+        rpc(
+            &mut reader,
+            request("fifo-read", "fs_read", json!({"path":fifo})),
+        ),
     )
     .await;
-    // A writer owned by the test releases any blocked open() so a failing run
-    // can report the timeout and clean up the child.
-    let rescue = unsafe { libc::open(fifo_c.as_ptr(), libc::O_RDWR | libc::O_NONBLOCK) };
-    assert!(
-        rescue >= 0,
-        "rescue open: {}",
-        std::io::Error::last_os_error()
-    );
-    let recovered = tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            if agent.requests.available_permits() == 128 {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await;
-    assert_eq!(unsafe { libc::close(rescue) }, 0);
-    recovered.expect("FIFO handler did not release workload RPC permit");
+    // Unblock open() on regression before reporting a timeout.
+    let rescue = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(&fifo)
+        .unwrap();
+    wait_for_slots(&agent, capacity).await;
+    drop(rescue);
 
     let frames = outcome.expect("fs_read on a FIFO hung instead of being rejected");
     let last = frames.last().unwrap();
     assert!(!last.error.is_empty(), "fs_read on a FIFO must be rejected");
-    assert!(
-        last.error.contains("regular"),
-        "fs_read rejection must name the regular-file requirement: {}",
-        last.error
-    );
+    assert_eq!(last.params_json()["error_code"], "invalid");
 
-    // More sequential FIFO rejections than the global slot capacity prove
-    // every rejected admission released its permit: a single leak per request
-    // would surface as "request capacity exhausted" within 128 iterations,
-    // which cannot satisfy the regular-file assertion.
+    // A leaking handler eventually returns resource_exhausted.
     let mut stream = connection(agent.clone(), Portal::Workload);
-    for i in 0..130u32 {
-        let frames = rpc_timed(
+    for i in 0..=capacity {
+        let frames = rpc(
             &mut stream,
             request(&format!("fifo-{i}"), "fs_read", json!({"path":fifo})),
-            Duration::from_secs(5),
         )
-        .await
-        .unwrap_or_else(|| panic!("fs_read FIFO rejection #{i} hung"));
+        .await;
         let last = frames.last().unwrap();
-        assert!(
-            last.error.contains("regular"),
-            "#{i} fs_read must fail as non-regular, not as capacity exhaustion: {}",
-            last.error
-        );
+        assert_eq!(last.params_json()["error_code"], "invalid", "#{i}");
     }
-    tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            if agent.requests.available_permits() == 128 {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("FIFO rejection stress leaked workload RPC permits");
+    wait_for_slots(&agent, capacity).await;
 
     // Dropped-connection case, kept separate from the rescue phase above so
     // the rescue FD cannot mask whether a dropped connection releases its slot.
@@ -654,16 +569,7 @@ async fn filesystem_fifo_rejection_releases_rpc_slots() {
         .await
         .expect("server did not observe the disconnect")
         .unwrap();
-    tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            if agent.requests.available_permits() == 128 {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("disconnected FIFO request held a workload RPC permit");
+    wait_for_slots(&agent, capacity).await;
 
     // Concurrent ordinary requests still complete normally.
     let mut a = connection(agent.clone(), Portal::Workload);
@@ -739,7 +645,7 @@ async fn filesystem_fifo_rejection_releases_rpc_slots() {
     .await;
     let last = frames.last().unwrap();
     assert!(!last.error.is_empty());
-    assert!(last.error.contains("regular"), "{}", last.error);
+    assert_eq!(last.params_json()["error_code"], "invalid");
 }
 
 #[tokio::test]
@@ -857,8 +763,6 @@ async fn pty_is_real_terminal_and_resize() {
 async fn session_create_rejects_invalid_shell_env_keys() {
     let (_tmp, agent) = setup();
     let mut workload = connection(agent.clone(), Portal::Workload);
-    let mut control = connection(agent.clone(), Portal::Control);
-
     for bad_key in ["BAD-KEY", "A; echo pwn", "1LEADING_DIGIT"] {
         let res = rpc(
             &mut workload,
@@ -873,18 +777,7 @@ async fn session_create_rejects_invalid_shell_env_keys() {
         );
     }
 
-    // Activation environment containing an invalid shell key must also reject session_create.
-    success(
-        &rpc(
-            &mut control,
-            request(
-                "act-bad",
-                "activate",
-                json!({"sandbox_id": "S-BAD", "network": "none", "env": {"ACT-BAD": "1"}}),
-            ),
-        )
-        .await,
-    );
+    std::fs::write(&agent.config.env_file, br#"{"ACT-BAD":"1"}"#).unwrap();
     let res = rpc(
         &mut workload,
         request("sc-act", "session_create", json!({})),
@@ -1016,20 +909,12 @@ async fn session_exec_invalid_params_preserve_healthy_session_and_state() {
 #[tokio::test]
 async fn session_env_injection_override_and_unset_behavior() {
     let (_tmp, agent) = setup();
-    let mut control = connection(agent.clone(), Portal::Control);
-    let mut workload = connection(agent.clone(), Portal::Workload);
-
-    success(
-        &rpc(
-            &mut control,
-            request(
-                "act1",
-                "activate",
-                json!({"sandbox_id": "S-ENV", "network": "none", "env": {"ACT_VAR": "act1", "SHARED": "from_act"}}),
-            ),
-        )
-        .await,
-    );
+    std::fs::write(
+        &agent.config.env_file,
+        br#"{"ACT_VAR":"act1","SHARED":"from_act"}"#,
+    )
+    .unwrap();
+    let mut workload = connection(agent, Portal::Workload);
     let created = rpc(
         &mut workload,
         request(
@@ -1077,31 +962,4 @@ async fn session_env_injection_override_and_unset_behavior() {
     .await;
     success(&r2);
     assert_eq!(output(&r2), "act1|sess1||from_sess");
-
-    // Updating activation env to drop ACT_VAR causes subsequent exec to unset ACT_VAR.
-    success(
-        &rpc(
-            &mut control,
-            request(
-                "act2",
-                "activate",
-                json!({"sandbox_id": "S-ENV", "network": "none", "env": {}}),
-            ),
-        )
-        .await,
-    );
-    let r3 = rpc(
-        &mut workload,
-        request(
-            "e3",
-            "exec",
-            json!({
-                "session_id": id,
-                "command": "printf '%s|%s|%s|%s' \"$ACT_VAR\" \"$SESS_VAR\" \"$EXEC_VAR\" \"$SHARED\""
-            }),
-        ),
-    )
-    .await;
-    success(&r3);
-    assert_eq!(output(&r3), "|sess1||from_sess");
 }

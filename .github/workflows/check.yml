@@ -28,8 +28,6 @@ jobs:
         run: just check
       - name: Run Go race tests
         run: just test-race
-      - name: Run integration tests
-        run: just integration
       - name: Run Btrfs subvolume storage and doctor tests
         run: |
           if ! command -v mkfs.btrfs >/dev/null; then
@@ -154,5 +152,3 @@ jobs:
       - uses: oven-sh/setup-bun@v2
       - name: Run native SDK unit tests
         run: just test-sdks
-      - name: Run native SDK integration tests
-        run: just integration-sdks

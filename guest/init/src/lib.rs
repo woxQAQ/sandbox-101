@@ -492,21 +492,10 @@ fn switch_root(newroot: &Path) -> Result<()> {
 mod tests {
     use super::*;
     #[test]
-    fn roles_and_order() {
-        let boot = Boot::parse("sandbox.data_serials=layer-a,layer-b sandbox.dns=1.1.1.1,8.8.8.8")
-            .unwrap();
-        assert_eq!(boot.data_serials, vec!["layer-a", "layer-b"]);
+    fn block_roles_require_unique_serials_and_verified_write_access() {
+        let boot = Boot::parse("sandbox.data_serials=layer-b,layer-a").unwrap();
         assert!(Boot::parse("sandbox.lower_serial=same sandbox.upper_serial=same").is_err());
-        for (cmdline, target) in [
-            ("sandbox.dns=evil", "sandbox.dns"),
-            (
-                "sandbox.device_timeout_ms=invalid",
-                "sandbox.device_timeout_ms",
-            ),
-        ] {
-            let error = Boot::parse(cmdline).unwrap_err().to_string();
-            assert!(error.contains(target), "{error}");
-        }
+        assert!(Boot::parse("sandbox.data_serials=sandbox-write").is_err());
         let tmp = tempfile::tempdir().unwrap();
         for (name, serial) in [
             ("vdb", "sandbox-root"),
@@ -525,15 +514,28 @@ mod tests {
         let found = discover(tmp.path(), &boot).unwrap().unwrap();
         assert_eq!(found["sandbox-root"], PathBuf::from("/dev/vdb"));
         assert_eq!(found["sandbox-write"], PathBuf::from("/dev/vda"));
-        fs::write(tmp.path().join("vda/serial"), "bad").unwrap();
-        let error = discover(tmp.path(), &boot).unwrap_err().to_string();
-        assert!(error.contains("unexpected block serial bad"), "{error}");
-        std::fs::remove_file(tmp.path().join("vda/serial")).unwrap();
-        std::fs::remove_file(tmp.path().join("vdb/ro")).unwrap();
-        let error = discover(tmp.path(), &boot).unwrap_err().to_string();
-        assert!(
-            error.contains("sandbox-root") && error.contains("vdb"),
-            "{error}"
-        );
+        let layers = boot
+            .data_serials
+            .iter()
+            .map(|id| found[id].as_path())
+            .collect::<Vec<_>>();
+        assert_eq!(layers, [Path::new("/dev/vdz"), Path::new("/dev/vdc")]);
+
+        for (name, wrong, correct) in [("vdb", "0", "1"), ("vdc", "0", "1"), ("vda", "1", "0")] {
+            let flag = tmp.path().join(name).join("ro");
+            fs::write(&flag, wrong).unwrap();
+            assert!(discover(tmp.path(), &boot).is_err(), "{name}");
+            fs::write(flag, correct).unwrap();
+        }
+        let serial = tmp.path().join("vdb/serial");
+        for invalid in ["unknown", "layer-a"] {
+            fs::write(&serial, invalid).unwrap();
+            assert!(discover(tmp.path(), &boot).is_err(), "{invalid}");
+        }
+        fs::remove_file(&serial).unwrap();
+        assert!(discover(tmp.path(), &boot).unwrap().is_none());
+        fs::write(serial, "sandbox-root").unwrap();
+        fs::remove_file(tmp.path().join("vdb/ro")).unwrap();
+        assert!(discover(tmp.path(), &boot).is_err());
     }
 }

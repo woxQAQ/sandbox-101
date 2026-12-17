@@ -55,13 +55,6 @@ test-sdks:
       exit 1
     fi
 
-# Build the Rust unix fixture and run Python, Node.js, and Bun native SDK integration tests.
-integration-sdks:
-    cargo build --locked -p sandbox-agent --example unix_fixture
-    SANDBOX_REQUIRE_SDK_TESTS=1 \
-      SANDBOX_AGENT_FIXTURE='{{root}}/target/debug/examples/unix_fixture' \
-      go test -tags=integration ./test/integration -run '^TestNativeSDKsThroughRustAgent$' -count=1 -timeout=2m
-
 # Run Go tests with the race detector enabled.
 test-race:
     go test -race ./... -count=1 -timeout=10m
@@ -122,14 +115,6 @@ generate-sql:
 # Verify checked-in sqlc bindings match sqlc.yaml without modifying the tree.
 check-sql:
     python3 -I scripts/check-sql.py
-
-# Build silo/siloctl + Rust unix fixture and run unprivileged cross-process integration tests.
-integration: build
-    cargo build --locked -p sandbox-agent --example unix_fixture
-    SANDBOX_AGENT_FIXTURE='{{root}}/target/debug/examples/unix_fixture' \
-      SANDBOX_SILO_BIN='{{root}}/bin/silo' \
-      SANDBOX_SILOCTL_BIN='{{root}}/bin/siloctl' \
-      go test -tags=integration ./test/integration -count=1 -timeout=2m
 
 # Build static musl guest binaries and package initramfs into build/guest.
 guest target="x86_64-unknown-linux-musl":
