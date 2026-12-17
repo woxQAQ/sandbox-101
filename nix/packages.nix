@@ -44,7 +44,7 @@ let
     pname = "silo";
     version = "0.1.0";
     src = goSrc;
-    vendorHash = "sha256-9Y0OOxY4tYURPE7nkZWVjajO+9pL3H2z3O2j2x+BeMc=";
+    vendorHash = "sha256-2YEi05tjOtjcvZ4ZJ/guP1SVgnH1gveaBNJX8RCMiUQ=";
     env.CGO_ENABLED = 0;
     subPackages = [
       "cmd/silo"

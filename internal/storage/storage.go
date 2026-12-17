@@ -4,7 +4,17 @@
 // persistent state.
 package storage
 
-import "context"
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+
+	"golang.org/x/sys/unix"
+)
 
 // Manager defines Silo's stateless host storage boundary invoked by internal/core.
 type Manager interface {
@@ -26,12 +36,12 @@ type Manager interface {
 	CloneWritableVolume(ctx context.Context, instanceID, sourceDiskPath string) (WritableVolume, error)
 
 	// SealSnapshot fsyncs and atomically commits staged VMM memory/state files,
-	// a COW clone of the instance's writable disk, and a signed compatibility
+	// a COW clone of the instance's writable disk, and a compatibility
 	// manifest into an immutable read-only Snapshot directory.
 	SealSnapshot(ctx context.Context, req SealSnapshotRequest) (SnapshotArtifact, error)
 
 	// VerifySnapshotCompat verifies a Snapshot's compatibility fingerprint,
-	// architecture, image digest, shape, and optional file SHA-256 digests,
+	// architecture, image digest, shape, and file SHA-256 digests,
 	// returning types.ErrCodeIncompatible on mismatch.
 	VerifySnapshotCompat(ctx context.Context, req VerifySnapshotRequest) (SnapshotManifest, error)
 
@@ -45,73 +55,151 @@ type Manager interface {
 	// RemoveInstanceVolume idempotently deletes instances/<instanceID>/.
 	RemoveInstanceVolume(ctx context.Context, instanceID string) error
 
-	// CleanStaging sweeps all incomplete staging directories under staging/
+	// CleanStaging sweeps scratch space and hidden publication directories
 	// during daemon startup reconciliation.
 	CleanStaging(ctx context.Context) error
 }
 
 // HostManager is the local Linux filesystem implementation of Manager.
-type HostManager struct{}
+type HostManager struct {
+	layout Layout
+	cfg    Config
+	images sync.Mutex
+}
 
 var _ Manager = (*HostManager)(nil)
 
-// NewHostManager initializes the controlled DataDir directory tree and returns
-// a stateless HostManager.
 func NewHostManager(cfg Config) (*HostManager, error) {
-	panic("unimplemented")
+	l, err := NewLayout(cfg.DataDir)
+	if err != nil {
+		return nil, err
+	}
+	if cfg.HostArch == "" {
+		cfg.HostArch = runtime.GOARCH
+	}
+	if cfg.MkfsExt4Binary == "" {
+		cfg.MkfsExt4Binary = "mkfs.ext4"
+	}
+	if err := cfg.Unpack.defaults(); err != nil {
+		return nil, err
+	}
+	for _, dir := range []string{"images", "layers", "instances", "staging", "snapshots"} {
+		p, err := l.ResolveSafe(dir)
+		if err != nil {
+			return nil, err
+		}
+		if err = os.MkdirAll(p, 0o700); err != nil {
+			return nil, err
+		}
+	}
+	return &HostManager{
+		layout: l,
+		cfg:    cfg,
+	}, nil
 }
 
-// Layout returns the confined host storage layout.
 func (m *HostManager) Layout() Layout {
-	panic("unimplemented")
+	return m.layout
 }
 
-// ImportImage materializes and atomically commits an OCI image via the isolated
-// unpack subprocess.
-func (m *HostManager) ImportImage(ctx context.Context, req ImportImageRequest) (ImageArtifact, error) {
-	panic("unimplemented")
-}
-
-// PrepareWritableVolume creates and formats a fresh ext4 writable volume.
-func (m *HostManager) PrepareWritableVolume(ctx context.Context, instanceID string, diskMiB uint32) (WritableVolume, error) {
-	panic("unimplemented")
-}
-
-// CloneWritableVolume performs a one-way FICLONE (or sparse fallback) COW clone
-// of sourceDiskPath into instanceID's private directory.
-func (m *HostManager) CloneWritableVolume(ctx context.Context, instanceID, sourceDiskPath string) (WritableVolume, error) {
-	panic("unimplemented")
-}
-
-// SealSnapshot fsyncs and atomically commits a full-machine Snapshot directory.
-func (m *HostManager) SealSnapshot(ctx context.Context, req SealSnapshotRequest) (SnapshotArtifact, error) {
-	panic("unimplemented")
-}
-
-// VerifySnapshotCompat verifies Snapshot compatibility and integrity prior to
-// restore.
-func (m *HostManager) VerifySnapshotCompat(ctx context.Context, req VerifySnapshotRequest) (SnapshotManifest, error) {
-	panic("unimplemented")
-}
-
-// RemoveImage idempotently deletes an image directory and core-identified
-// unreferenced EROFS layers under DataDir.
 func (m *HostManager) RemoveImage(ctx context.Context, digest string, unusedDiffIDs []string) error {
-	panic("unimplemented")
+	m.images.Lock()
+	defer m.images.Unlock()
+	dir, err := m.layout.ImageDir(digest)
+	if err != nil {
+		return err
+	}
+	paths := []string{dir}
+	for _, id := range unusedDiffIDs {
+		p, err := m.layout.LayerPath(id)
+		if err != nil {
+			return err
+		}
+		paths = append(paths, p)
+	}
+	for _, p := range paths {
+		if err := remove(ctx, p); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
-// RemoveSnapshot idempotently deletes a Snapshot directory under DataDir.
-func (m *HostManager) RemoveSnapshot(ctx context.Context, snapshotID string) error {
-	panic("unimplemented")
+func (m *HostManager) RemoveSnapshot(ctx context.Context, id string) error {
+	dir, err := m.layout.SnapshotDir(id)
+	if err != nil {
+		return err
+	}
+	return remove(ctx, dir)
 }
 
-// RemoveInstanceVolume idempotently deletes an Instance volume directory under
-// DataDir.
-func (m *HostManager) RemoveInstanceVolume(ctx context.Context, instanceID string) error {
-	panic("unimplemented")
+func (m *HostManager) RemoveInstanceVolume(ctx context.Context, id string) error {
+	dir, err := m.layout.InstanceDir(id)
+	if err != nil {
+		return err
+	}
+	return remove(ctx, dir)
 }
 
-// CleanStaging removes all ephemeral staging subdirectories under DataDir.
 func (m *HostManager) CleanStaging(ctx context.Context) error {
-	panic("unimplemented")
+	for _, area := range []struct {
+		dir    string
+		prefix string
+	}{
+		{"staging", ""},
+		{"images", ".image-"},
+		{"snapshots", ".snapshot-"},
+	} {
+		dir, err := m.layout.ResolveSafe(area.dir)
+		if err != nil {
+			return err
+		}
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			return err
+		}
+		for _, entry := range entries {
+			if !strings.HasPrefix(entry.Name(), area.prefix) {
+				continue
+			}
+			if err := remove(ctx, filepath.Join(dir, entry.Name())); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func remove(ctx context.Context, path string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := removeTree(path); err != nil {
+		return err
+	}
+	return syncDir(filepath.Dir(path))
+}
+
+func removeTree(dir string) error {
+	info, err := os.Lstat(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return os.Remove(dir)
+	}
+	f, err := os.OpenFile(dir, os.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW, 0)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		_ = f.Close()
+	}()
+	if err = f.Chmod(0o700); err != nil {
+		return err
+	}
+	return os.RemoveAll(dir)
 }

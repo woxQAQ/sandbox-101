@@ -1,6 +1,8 @@
 package storage
 
 import (
+	"errors"
+	"path/filepath"
 	"time"
 
 	"github.com/woxQAQ/silo/types"
@@ -36,7 +38,7 @@ const (
 
 // Valid reports whether k is a supported ImageSourceKind.
 func (k ImageSourceKind) Valid() bool {
-	panic("unimplemented")
+	return k == ImageSourceLayout || k == ImageSourceArchive
 }
 
 // ImportImageRequest describes an OCI layout directory or tar archive to
@@ -45,12 +47,14 @@ type ImportImageRequest struct {
 	Kind           ImageSourceKind
 	SourcePath     string
 	ExpectedDigest string
-	ExistingLayers []string
 }
 
 // Validate verifies input source kind, path presence, and optional digest syntax.
 func (r ImportImageRequest) Validate() error {
-	panic("unimplemented")
+	if !r.Kind.Valid() || !filepath.IsAbs(r.SourcePath) || (r.ExpectedDigest != "" && !digestOK(r.ExpectedDigest)) {
+		return errors.New("invalid OCI source")
+	}
+	return nil
 }
 
 // LayerMeta records one content-addressed read-only EROFS layer file.
@@ -96,6 +100,7 @@ type SealSnapshotRequest struct {
 	ImageDigest           string
 	Shape                 types.Shape
 	StagingDir            string
+	ConfigFile            string
 	MemoryFile            string
 	StateFile             string
 	SourceWritablePath    string
@@ -104,7 +109,13 @@ type SealSnapshotRequest struct {
 
 // Validate checks required identifiers, shape, and staging file paths.
 func (r SealSnapshotRequest) Validate() error {
-	panic("unimplemented")
+	if !idOK(r.SnapshotID) || !digestOK(r.ImageDigest) || r.StagingDir == "" || r.HostCompatFingerprint == "" {
+		return errors.New("invalid snapshot identity")
+	}
+	if r.ConfigFile == "" || r.StateFile == "" || r.MemoryFile == "" || r.SourceWritablePath == "" {
+		return errors.New("invalid snapshot input")
+	}
+	return r.Shape.Validate()
 }
 
 // SnapshotFileDigest records the verified size and SHA-256 checksum of one file
@@ -124,6 +135,7 @@ type SnapshotManifest struct {
 	Arch              string             `json:"arch"`
 	CompatFingerprint string             `json:"compat_fingerprint"`
 	Shape             types.Shape        `json:"shape"`
+	Config            SnapshotFileDigest `json:"config"`
 	Memory            SnapshotFileDigest `json:"memory"`
 	DeviceState       SnapshotFileDigest `json:"device_state"`
 	WritableDisk      SnapshotFileDigest `json:"writable_disk"`
@@ -134,6 +146,7 @@ type SnapshotManifest struct {
 type SnapshotStorageMeta struct {
 	Dir          string `json:"dir"`
 	ManifestPath string `json:"manifest_path"`
+	ConfigPath   string `json:"config_path"`
 	MemoryPath   string `json:"memory_path"`
 	StatePath    string `json:"state_path"`
 	WritablePath string `json:"writable_path"`
@@ -157,10 +170,12 @@ type VerifySnapshotRequest struct {
 	ExpectedShape             types.Shape
 	ExpectedArch              string
 	ExpectedCompatFingerprint string
-	VerifyDigests             bool
 }
 
 // Validate checks required snapshot verification parameters.
 func (r VerifySnapshotRequest) Validate() error {
-	panic("unimplemented")
+	if !idOK(r.SnapshotID) || !digestOK(r.ExpectedImageDigest) || r.ExpectedArch == "" || r.ExpectedCompatFingerprint == "" {
+		return errors.New("invalid snapshot expectation")
+	}
+	return r.ExpectedShape.Validate()
 }
