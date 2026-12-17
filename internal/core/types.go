@@ -23,11 +23,16 @@ const (
 )
 
 // Config wires core's stateless host mechanisms, embedded store, egress IPC
-// client, and node physical capacity ceiling.
+// client, and node physical capacity ceiling. Callers outside internal/core
+// supply StorePath so NewService opens and owns the SQLite store internally;
+// Store may be supplied directly when injecting an already-open store.
 type Config struct {
 	HostArch                string
 	TotalCapacity           types.Capacity
 	Store                   *store.Store
+	StorePath               string
+	StoreBusyTimeout        time.Duration
+	StoreReadPoolSize       int
 	Storage                 storage.Manager
 	Runtime                 runtime.Manager
 	Egress                  EgressClient

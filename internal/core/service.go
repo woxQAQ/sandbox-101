@@ -12,8 +12,9 @@ type Service struct{}
 
 var _ Engine = (*Service)(nil)
 
-// NewService validates cfg, initializes lock tables, admission registry,
-// idempotency coordinator, and synchronizes the hard capacity ledger from store.
+// NewService validates cfg, opens StorePath when cfg.Store is nil, initializes
+// lock tables, admission registry, and idempotency coordinator, and
+// synchronizes the hard capacity ledger from store.
 func NewService(cfg Config) (*Service, error) {
 	panic("unimplemented")
 }
@@ -51,8 +52,9 @@ func (s *Service) RunPeriodicMaintenance(ctx context.Context) error {
 	panic("unimplemented")
 }
 
-// Close stops background liveness monitors and closes all open admission gates
-// cleanly during graceful daemon shutdown.
+// Close stops background liveness monitors, closes all open admission gates,
+// and closes any SQLite store opened via Config.StorePath during graceful
+// daemon shutdown.
 func (s *Service) Close() error {
 	panic("unimplemented")
 }
