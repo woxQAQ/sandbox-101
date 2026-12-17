@@ -7,9 +7,14 @@ package egress
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"io/fs"
 	"net"
 	"net/netip"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
 	"time"
 )
 
@@ -58,8 +63,83 @@ type Config struct {
 	LogFormat               string
 }
 
+func (c Config) defaults() Config {
+	if c.SocketMode == 0 {
+		c.SocketMode = DefaultSocketMode
+	}
+	if c.Resolver == nil {
+		c.Resolver = upstreamResolver
+	}
+	if c.UpstreamDialer == nil {
+		c.UpstreamDialer = &net.Dialer{
+			Timeout: DefaultDialTimeout,
+		}
+	}
+	if c.UpstreamTLSConfig == nil {
+		c.UpstreamTLSConfig = &tls.Config{
+			MinVersion: tls.VersionTLS12,
+		}
+	}
+	if c.LeafCertCacheCap == 0 {
+		c.LeafCertCacheCap = DefaultLeafCertCacheCap
+	}
+	if c.LeafCertTTL == 0 {
+		c.LeafCertTTL = DefaultLeafCertTTL
+	}
+	if c.MaxPlaceholderBodyBytes == 0 {
+		c.MaxPlaceholderBodyBytes = DefaultMaxPlaceholderBodyBytes
+	}
+	if c.LogLevel == "" {
+		c.LogLevel = "info"
+	}
+	if c.LogFormat == "" {
+		c.LogFormat = "json"
+	}
+	return c
+}
+
+func validPath(path string) bool {
+	return filepath.IsAbs(path) && path != "/" && filepath.Clean(path) == path && !strings.ContainsRune(path, 0)
+}
+
+func validateSocket(path string, mode fs.FileMode) error {
+	if !validPath(path) || len(path) >= len(syscall.RawSockaddrUnix{}.Path) {
+		return errors.New("invalid Unix socket path")
+	}
+	if mode&^DefaultSocketMode != 0 || mode&0o600 != 0o600 {
+		return errors.New("socket mode requires owner read/write and at most group read/write")
+	}
+	return nil
+}
+
 // Validate checks required socket/key/audit paths, permission bits, and
 // fail-closed privilege constraints.
 func (c Config) Validate() error {
-	panic("unimplemented")
+	if !c.AllowRoot && (os.Geteuid() == 0 || os.Getuid() == 0) {
+		return errors.New("silo-egress requires an unprivileged user")
+	}
+	c = c.defaults()
+	if err := validateSocket(c.ControlSocketPath, c.SocketMode); err != nil {
+		return err
+	}
+	if !validPath(c.KeyDir) || c.KeyDir == c.ControlSocketPath {
+		return errors.New("invalid key directory")
+	}
+	if c.AuditSink == nil || c.AuditLogPath != "" {
+		if !validPath(c.AuditLogPath) || c.AuditLogPath == c.ControlSocketPath || c.AuditLogPath == c.KeyDir || c.AuditLogPath == filepath.Join(c.KeyDir, keyFile) {
+			return errors.New("invalid audit log path")
+		}
+	}
+	if c.LeafCertCacheCap < 0 || c.LeafCertTTL < 0 || c.MaxPlaceholderBodyBytes < 0 {
+		return errors.New("egress limits must be positive")
+	}
+	switch c.LogLevel {
+	case "debug", "info", "warn", "error":
+	default:
+		return errors.New("invalid log level")
+	}
+	if c.LogFormat != "json" && c.LogFormat != "text" {
+		return errors.New("invalid log format")
+	}
+	return nil
 }
