@@ -41,6 +41,7 @@ pub struct Process {
     pub pty: Option<Arc<OwnedFd>>,
     pub status: Mutex<Status>,
     pub events: broadcast::Sender<Log>,
+    pub(crate) cancel: CancellationToken,
     pub changed: tokio::sync::Notify,
 }
 impl Process {
@@ -110,15 +111,35 @@ pub fn restrict(command: &mut Command, uid: u32, gid: u32, session: bool) {
 
 /// Resolves an optional guest user override into concrete (uid, gid).
 /// Empty or absent user values inherit the configured default identity.
-pub fn resolve_user_identity(
+pub(crate) fn resolve_user_identity(
     default_uid: u32,
     default_gid: u32,
     user: Option<&str>,
 ) -> Result<(u32, u32)> {
-    match user {
-        None | Some("") => Ok((default_uid, default_gid)),
-        Some(_) => todo!("resolve guest user override to uid/gid"),
-    }
+    let Some(user) = user.filter(|s| !s.is_empty()) else {
+        return Ok((default_uid, default_gid));
+    };
+    let numeric = |value: &str| !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit());
+    let (uid, gid) = if let Some((uid, gid)) = user.split_once(':') {
+        ensure!(numeric(uid) && numeric(gid), "expected uid:gid");
+        (uid.parse()?, gid.parse()?)
+    } else {
+        // Only local accounts are valid in the offline guest. A bare uid
+        // inherits its primary group from the same account record.
+        let uid = numeric(user).then(|| user.parse::<u32>()).transpose()?;
+        std::fs::read_to_string("/etc/passwd")?
+            .lines()
+            .find_map(|line| {
+                let mut fields = line.split(':');
+                let name = fields.next()?;
+                let id = fields.nth(1)?.parse::<u32>().ok()?;
+                let group = fields.next()?.parse::<u32>().ok()?;
+                uid.map_or(name == user, |u| u == id).then_some((id, group))
+            })
+            .ok_or_else(|| Error::new(ErrorCode::Invalid, "unknown guest account"))?
+    };
+    ensure!((1..u32::MAX).contains(&uid) && (1..u32::MAX).contains(&gid), Unauthorized => "workloads require unprivileged identities");
+    Ok((uid, gid))
 }
 
 pub async fn command(agent: &Arc<Agent>, p: &serde_json::Value) -> Result<Command> {
@@ -289,6 +310,14 @@ pub async fn execute(agent: &Arc<Agent>, out: &Output, mut input: Input) -> Resu
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     }
+    let terminal = if let Some(master) = &master {
+        Some((
+            AsyncPty::new(master.try_clone()?)?,
+            AsyncPty::new(master.try_clone()?)?,
+        ))
+    } else {
+        None
+    };
     let mut child = cmd
         .spawn()
         .or_context(|| "spawn workload process with restricted identity".into())?;
@@ -314,10 +343,16 @@ pub async fn execute(agent: &Arc<Agent>, out: &Output, mut input: Input) -> Resu
     })?;
     let id = format!("p-{pid}-{}", random_id()?);
     let (events, _) = broadcast::channel(256);
+    let local = if detach {
+        CancellationToken::new()
+    } else {
+        out.cancel.child_token()
+    };
     let process = Arc::new(Process {
+        cancel: local.clone(),
         id: id.clone(),
         pid,
-        pty: master.clone(),
+        pty: master,
         status: Mutex::new(Status {
             logs: VecDeque::new(),
             bytes: 0,
@@ -343,17 +378,11 @@ pub async fn execute(agent: &Arc<Agent>, out: &Output, mut input: Input) -> Resu
         agent.processes.lock().await.remove(&id);
         return Err(error);
     }
-    let local = if detach {
-        CancellationToken::new()
-    } else {
-        out.cancel.child_token()
-    };
+
     let output = if detach { None } else { Some(out.clone()) };
     let mut pumps = Vec::new();
     let input_task;
-    if let Some(master) = master {
-        let reader = AsyncPty::new(master.try_clone()?)?;
-        let mut writer = AsyncPty::new(master.try_clone()?)?;
+    if let Some((reader, mut writer)) = terminal {
         pumps.push(tokio::spawn(pump(
             reader,
             process.clone(),

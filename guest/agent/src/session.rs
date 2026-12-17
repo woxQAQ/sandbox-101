@@ -207,8 +207,10 @@ pub async fn execute(agent: &Arc<Agent>, out: &Output) -> Result<()> {
     let result = tokio::time::timeout(Duration::from_secs(300), async {
         ensure!(!session.has_exited(), Conflict => "session {id} shell exited");
         session.injected = next_injected;
-        session.stdin.write_all(script.as_bytes()).await?;
-        session.stdin.flush().await?;
+        tokio::select! {
+            _ = out.cancel.cancelled() => bail!(Internal => "connection closed"),
+            result = session.stdin.write_all(script.as_bytes()) => result?,
+        }
         let mut stdout=vec![0;CHUNK];let mut stderr=vec![0;CHUNK];let mut status=Vec::new();let mut code=None;
         let mut completion_byte = [0u8; 1];
         loop {

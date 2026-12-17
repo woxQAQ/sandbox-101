@@ -18,14 +18,54 @@ use tokio::{
     net::UnixStream,
 };
 
+#[derive(Default)]
+struct Freezer {
+    frozen: std::sync::Mutex<bool>,
+    fail: std::sync::Mutex<Option<&'static str>>,
+}
+impl Freezer {
+    fn step(&self, operation: &str) -> sandbox_agent::Result<()> {
+        let mut fail = self.fail.lock().unwrap();
+        if *fail == Some(operation) {
+            *fail = None;
+            return Err(sandbox_agent::Error::new(
+                sandbox_agent::ErrorCode::Internal,
+                "filesystem failure",
+            ));
+        }
+        Ok(())
+    }
+}
+impl sandbox_agent::FilesystemFreezer for Freezer {
+    fn sync(&self) -> sandbox_agent::Result<()> {
+        assert!(!*self.frozen.lock().unwrap());
+        self.step("sync")
+    }
+    fn freeze(&self) -> sandbox_agent::Result<()> {
+        self.step("freeze")?;
+        assert!(!std::mem::replace(&mut *self.frozen.lock().unwrap(), true));
+        Ok(())
+    }
+    fn thaw(&self) -> sandbox_agent::Result<()> {
+        self.step("thaw")?;
+        assert!(std::mem::take(&mut *self.frozen.lock().unwrap()));
+        Ok(())
+    }
+}
 fn setup() -> (tempfile::TempDir, Arc<Agent>) {
+    setup_with(Arc::new(Freezer::default()))
+}
+fn setup_with(freezer: Arc<Freezer>) -> (tempfile::TempDir, Arc<Agent>) {
     let tmp = tempfile::tempdir().unwrap();
-    let agent = Agent::new(Config {
-        env_file: tmp.path().join("sandbox.env"),
-        machine_id: tmp.path().join("machine-id"),
-        uid: unsafe { libc::geteuid() },
-        gid: unsafe { libc::getegid() },
-    });
+    let agent = Agent::with_freezer(
+        Config {
+            env_file: tmp.path().join("sandbox.env"),
+            machine_id: tmp.path().join("machine-id"),
+            uid: unsafe { libc::geteuid() },
+            gid: unsafe { libc::getegid() },
+        },
+        freezer,
+    );
     (tmp, agent)
 }
 fn request(id: &str, method: &str, mut params: Value) -> Frame {
@@ -52,8 +92,9 @@ fn connection_joinable(
     portal: Portal,
 ) -> (UnixStream, tokio::task::JoinHandle<()>) {
     let (a, b) = UnixStream::pair().unwrap();
+    let connection = serve_connection(agent, b, portal);
     let server = tokio::spawn(async move {
-        let _ = serve_connection(agent, b, portal).await;
+        let _ = connection.await;
     });
     (a, server)
 }
@@ -91,6 +132,193 @@ fn success(frames: &[Frame]) {
         "{:?}",
         frames.last()
     );
+}
+
+#[tokio::test]
+async fn freeze_failures_restore_admission_only_when_safe() {
+    let freezer = Arc::new(Freezer::default());
+    let (_tmp, agent) = setup_with(freezer.clone());
+    let mut control = connection(agent.clone(), Portal::Control);
+    let mut work = connection(agent, Portal::Workload);
+    let freeze = request("q", "quiesce", json!({"freeze_filesystem":true}));
+    let thaw = request("u", "unquiesce", json!({}));
+    let list = request("p", "proc_ps", json!({}));
+    for step in ["sync", "freeze"] {
+        *freezer.fail.lock().unwrap() = Some(step);
+        assert!(!rpc(&mut control, freeze.clone()).await[0].error.is_empty());
+        success(&rpc(&mut work, list.clone()).await);
+    }
+    for _ in 0..2 {
+        assert_eq!(
+            rpc(&mut control, freeze.clone()).await[0].params_json()["frozen"],
+            true
+        );
+    }
+    *freezer.fail.lock().unwrap() = Some("thaw");
+    assert!(!rpc(&mut control, thaw.clone()).await[0].error.is_empty());
+    assert_eq!(
+        rpc(&mut work, list.clone()).await[0].params_json()["error_code"],
+        "quiesced"
+    );
+    for _ in 0..2 {
+        success(&rpc(&mut control, thaw.clone()).await);
+    }
+    assert!(!*freezer.frozen.lock().unwrap());
+    success(&rpc(&mut work, list).await);
+}
+
+#[tokio::test]
+async fn restored_guest_drops_inherited_connections_and_reaps_children_before_ack() {
+    let freezer = Arc::new(Freezer::default());
+    let (_tmp, agent) = setup_with(freezer.clone());
+    let mut control = connection(agent.clone(), Portal::Control);
+    let mut work = connection(agent.clone(), Portal::Workload);
+    let mut pids = vec![];
+    for frame in [
+        request("s", "session_create", json!({})),
+        request(
+            "p",
+            "exec",
+            json!({"command":"exec sleep 60","detach":true}),
+        ),
+    ] {
+        let response = rpc(&mut work, frame).await;
+        success(&response);
+        pids.push(response[0].params_json()["pid"].as_u64().unwrap() as i32);
+    }
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut raw = connection(agent.clone(), Portal::Workload);
+    write_frame(
+        &mut raw,
+        &request(
+            "r",
+            "port_forward",
+            json!({"port":listener.local_addr().unwrap().port()}),
+        ),
+    )
+    .await
+    .unwrap();
+    assert_eq!(next(&mut raw).await.params_json()["ready"], true);
+    let (mut peer, _) = listener.accept().await.unwrap();
+    let q = rpc(
+        &mut control,
+        request("q", "quiesce", json!({"freeze_filesystem":true})),
+    )
+    .await;
+    let counts = q[0].params_json();
+    assert_eq!(counts["running_processes"], 1);
+    assert_eq!(counts["sessions"], 1);
+    assert_eq!(counts["in_flight"], 1);
+    let idle = connection(agent.clone(), Portal::Workload);
+    success(
+        &rpc(
+            &mut control,
+            request(
+                "a",
+                "activate",
+                json!({"sandbox_id":"child","reset_workloads":true}),
+            ),
+        )
+        .await,
+    );
+    assert!(!*freezer.frozen.lock().unwrap());
+    for pid in pids {
+        assert!(!std::path::Path::new(&format!("/proc/{pid}")).exists());
+    }
+    for socket in [work, idle, raw] {
+        use std::io::Read;
+        assert_eq!(socket.into_std().unwrap().read(&mut [0]).unwrap(), 0);
+    }
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(1), peer.read(&mut [0]))
+            .await
+            .unwrap()
+            .unwrap(),
+        0
+    );
+    let mut fresh = connection(agent, Portal::Workload);
+    for (method, key) in [("session_list", "sessions"), ("proc_ps", "processes")] {
+        assert_eq!(
+            rpc(&mut fresh, request(method, method, json!({}))).await[0].params_json()[key],
+            json!([])
+        );
+    }
+}
+
+#[tokio::test]
+async fn activation_defaults_and_per_spawn_overrides_reach_the_shell() {
+    let (tmp, agent) = setup();
+    let mut control = connection(agent.clone(), Portal::Control);
+    let mut work = connection(agent.clone(), Portal::Workload);
+    let uid = if agent.config.uid == 0 {
+        65534
+    } else {
+        agent.config.uid
+    };
+    let name = std::process::Command::new("id")
+        .args(["-nu", &uid.to_string()])
+        .output()
+        .unwrap();
+    assert!(name.status.success());
+    let name = String::from_utf8(name.stdout).unwrap();
+    let name = name.trim();
+    let gid = if agent.config.gid == 0 {
+        65534
+    } else {
+        agent.config.gid
+    };
+    let pair = format!("{uid}:{gid}");
+    let defaults = json!({
+        "sandbox_id":"parent", "user":name,
+        "workdir":tmp.path(), "env":{"MARK":"base"}
+    });
+    success(&rpc(&mut control, request("a", "activate", defaults)).await);
+    let command = "printf '%s|%s|%s|%s' \"$USER\" \"$PWD\" \"$MARK\" \"$(id -u)\"";
+    for method in ["exec", "pty_open", "session_create"] {
+        for custom in [false, true] {
+            let mut params = if custom {
+                json!({"cwd":"/","user":pair,"env":{"MARK":"override"}})
+            } else {
+                json!({})
+            };
+            let expected = if custom {
+                format!("{pair}|/|override|{uid}")
+            } else {
+                format!("{name}|{}|base|{uid}", tmp.path().display())
+            };
+            let frames = if method == "session_create" {
+                let created = rpc(&mut work, request("s", method, params)).await;
+                success(&created);
+                let id = created[0].params_json()["session_id"].clone();
+                let result = rpc(
+                    &mut work,
+                    request("run", "exec", json!({"session_id":id,"command":command})),
+                )
+                .await;
+                success(
+                    &rpc(
+                        &mut work,
+                        request("rm", "session_rm", json!({"session_id":id})),
+                    )
+                    .await,
+                );
+                result
+            } else {
+                params["command"] = json!(command);
+                rpc(&mut work, request("run", method, params)).await
+            };
+            success(&frames);
+            assert_eq!(output(&frames), expected);
+        }
+    }
+    for user in ["root", "0:1", "1:0", "4294967295:1", "no-such-account-silo"] {
+        let result = rpc(
+            &mut work,
+            request("bad", "exec", json!({"user":user,"command":"true"})),
+        )
+        .await;
+        assert!(!result[0].error.is_empty());
+    }
 }
 
 #[tokio::test]

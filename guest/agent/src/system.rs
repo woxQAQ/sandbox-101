@@ -87,23 +87,29 @@ fn optional_string<'a>(p: &'a serde_json::Value, key: &str) -> Result<&'a str> {
     }
 }
 
+fn flag(p: &serde_json::Value, key: &str) -> Result<bool> {
+    match p.get(key) {
+        None => Ok(false),
+        Some(value) => value
+            .as_bool()
+            .ok_or_else(|| Error::new(ErrorCode::Invalid, format!("{key} must be boolean"))),
+    }
+}
+
 pub async fn activate(agent: &Arc<Agent>, frame: &Frame) -> Result<Frame> {
     let p = frame.params_json();
     let id = string(&p, "sandbox_id")?;
     ensure!(!id.is_empty() && id.len() <= 128, "invalid sandbox_id");
     let env = env_map(&p)?;
     let workdir = optional_string(&p, "workdir")?;
-    ensure!(!workdir.contains('\0'), "invalid workdir");
+    ensure!(
+        (workdir.is_empty() || workdir.starts_with('/')) && !workdir.contains('\0'),
+        "invalid workdir"
+    );
     let user = optional_string(&p, "user")?;
     ensure!(!user.contains('\0'), "invalid user");
-    let reset_identity = p
-        .get("reset_identity")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
-    let reset_workloads = p
-        .get("reset_workloads")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
+    let reset_identity = flag(&p, "reset_identity")?;
+    let reset_workloads = flag(&p, "reset_workloads")?;
     let ca = optional_string(&p, "ca_pem")?;
     ensure!(ca.len() <= 128 * 1024, ResourceExhausted => "CA PEM exceeds 128 KiB");
     if !ca.is_empty() {
@@ -127,15 +133,23 @@ pub async fn activate(agent: &Arc<Agent>, frame: &Frame) -> Result<Frame> {
         None
     };
 
+    crate::process::resolve_user_identity(agent.config.uid, agent.config.gid, Some(user))?;
+    let mut frozen = agent.frozen.lock().await;
+    ensure!(reset_workloads || !agent.workloads.closed(), Conflict => "workload reset required");
+    // A restored guest may still have its writable layer frozen. Thaw before
+    // draining pending writes or updating /etc, keeping admission closed.
+    thaw(agent, &mut frozen).await?;
+    agent.quiesced.store(true, Ordering::SeqCst);
     if reset_workloads {
-        agent.reset_workloads().await?;
+        tokio::time::timeout(std::time::Duration::from_secs(10), agent.reset_workloads()).await??;
+    } else {
+        agent.outbound.stop();
+        agent.outbound.drained().await;
     }
 
     let mut activation = agent.activation.lock().await;
-    // Sever any live outbound bridges while committing activation state.
     activation.sandbox_id.clear();
     activation.generation += 1;
-    agent.policy_changed.send_replace(activation.generation);
 
     if let Some(hostname) = hostname {
         if unsafe { libc::sethostname(hostname.as_ptr().cast(), hostname.len()) } < 0 {
@@ -175,6 +189,8 @@ pub async fn activate(agent: &Arc<Agent>, frame: &Frame) -> Result<Frame> {
     activation.sandbox_id = id.into();
     activation.workdir = workdir.into();
     activation.user = user.into();
+    agent.workloads.open();
+    agent.outbound.open();
     agent.quiesced.store(false, Ordering::SeqCst);
 
     Ok(frame.reply(
@@ -190,30 +206,26 @@ pub async fn activate(agent: &Arc<Agent>, frame: &Frame) -> Result<Frame> {
 
 pub async fn quiesce(agent: &Arc<Agent>, frame: &Frame) -> Result<Frame> {
     let p = frame.params_json();
-    let freeze_filesystem = p
-        .get("freeze_filesystem")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
-    agent.quiesced.store(true, Ordering::SeqCst);
-    {
-        let mut activation = agent.activation.lock().await;
-        activation.generation += 1;
-        agent.policy_changed.send_replace(activation.generation);
+    let freeze_filesystem = flag(&p, "freeze_filesystem")?;
+    let mut frozen = agent.frozen.lock().await;
+    let was_quiesced = agent.quiesced.swap(true, Ordering::SeqCst);
+    if !*frozen {
+        let freezer = agent.freezer.clone();
+        let result = tokio::task::spawn_blocking(move || -> Result<()> {
+            freezer.sync()?;
+            if freeze_filesystem {
+                freezer.freeze()?;
+            }
+            Ok(())
+        })
+        .await?;
+        if let Err(error) = result {
+            agent.quiesced.store(was_quiesced, Ordering::SeqCst);
+            return Err(error);
+        }
+        *frozen = freeze_filesystem;
     }
-
-    let root = std::fs::File::open("/").or_context(|| "open / for quiesce syncfs".into())?;
-    if unsafe { libc::syncfs(root.as_raw_fd()) } < 0 {
-        return Err(Error::from(std::io::Error::last_os_error()).context("syncfs / during quiesce"));
-    }
-
-    let frozen = if freeze_filesystem {
-        let did_freeze = agent.freezer.freeze()?;
-        agent.frozen.store(did_freeze, Ordering::SeqCst);
-        did_freeze
-    } else {
-        agent.frozen.load(Ordering::SeqCst)
-    };
-
+    let frozen = *frozen;
     let running = agent
         .processes
         .lock()
@@ -222,8 +234,8 @@ pub async fn quiesce(agent: &Arc<Agent>, frame: &Frame) -> Result<Frame> {
         .filter(|p| p.status.lock().unwrap().exit.is_none())
         .count();
     let sessions = agent.sessions.lock().await.len();
-    let in_flight =
-        128 - agent.requests.available_permits() + agent.active_streams.load(Ordering::SeqCst);
+    let in_flight = crate::REQUEST_SLOTS - agent.requests.available_permits()
+        + agent.active_streams.load(Ordering::SeqCst);
 
     Ok(frame.reply(
         json!({
@@ -238,11 +250,19 @@ pub async fn quiesce(agent: &Arc<Agent>, frame: &Frame) -> Result<Frame> {
     ))
 }
 
-pub async fn unquiesce(agent: &Arc<Agent>, frame: &Frame) -> Result<Frame> {
-    if agent.frozen.load(Ordering::SeqCst) {
-        agent.freezer.thaw()?;
-        agent.frozen.store(false, Ordering::SeqCst);
+async fn thaw(agent: &Agent, frozen: &mut bool) -> Result<()> {
+    if *frozen {
+        let freezer = agent.freezer.clone();
+        tokio::task::spawn_blocking(move || freezer.thaw()).await??;
+        *frozen = false;
     }
+    Ok(())
+}
+
+pub async fn unquiesce(agent: &Arc<Agent>, frame: &Frame) -> Result<Frame> {
+    let mut frozen = agent.frozen.lock().await;
+    ensure!(!agent.workloads.closed(), Conflict => "workload reset required");
+    thaw(agent, &mut frozen).await?;
     agent.quiesced.store(false, Ordering::SeqCst);
     Ok(frame.reply(
         json!({

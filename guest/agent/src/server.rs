@@ -46,7 +46,19 @@ impl Output {
 }
 pub type Input = mpsc::Receiver<Frame>;
 
-pub async fn serve_connection<S>(agent: Arc<Agent>, mut stream: S, portal: Portal) -> Result<()>
+pub fn serve_connection<S>(
+    agent: Arc<Agent>,
+    stream: S,
+    portal: Portal,
+) -> impl Future<Output = Result<()>>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let gate = (portal == Portal::Workload).then_some(&agent.workloads);
+    crate::Streams::track(gate, serve(agent.clone(), stream, portal))
+}
+
+async fn serve<S>(agent: Arc<Agent>, mut stream: S, portal: Portal) -> Result<()>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
@@ -71,14 +83,14 @@ where
             .await?;
             return Ok(());
         }
-        return crate::proxy::raw_port_forward(agent.clone(), stream, request).await;
+        return crate::proxy::raw_port_forward(stream, request).await;
     }
     let (mut read, mut write) = tokio::io::split(stream);
     let (tx, mut rx) = mpsc::channel::<Frame>(8);
     let cancel = CancellationToken::new();
-    let mut workload_reset = agent.workload_reset.subscribe();
+    let _disconnect = cancel.clone().drop_guard();
     let writer_cancel = cancel.clone();
-    let writer = tokio::spawn(async move {
+    let writer = async move {
         loop {
             tokio::select! {
                 _ = writer_cancel.cancelled() => break,
@@ -94,7 +106,7 @@ where
                 }
             }
         }
-    });
+    };
     let active: Arc<Mutex<BTreeMap<String, mpsc::Sender<Frame>>>> =
         Arc::new(Mutex::new(BTreeMap::new()));
     let outcome = async {
@@ -104,7 +116,6 @@ where
             } else {
                 tokio::select! {
                     _ = cancel.cancelled() => break,
-                    _ = workload_reset.changed(), if portal == Portal::Workload => break,
                     result = wire::read_frame(&mut read) => result?
                 }
             };
@@ -191,11 +202,11 @@ where
             });
         }
         Ok(())
+    };
+    tokio::select! {
+        result = outcome => result,
+        () = writer => Ok(()),
     }
-    .await;
-    cancel.cancel();
-    writer.await?;
-    outcome
 }
 
 async fn dispatch(agent: Arc<Agent>, portal: Portal, out: &Output, input: Input) -> Result<()> {
@@ -210,6 +221,12 @@ async fn dispatch(agent: Arc<Agent>, portal: Portal, out: &Output, input: Input)
             _ => bail!(Unauthorized => "method is not authorized on control portal"),
         };
     }
+    if matches!(
+        f.method.as_str(),
+        "ping" | "reseed" | "clock_sync" | "activate" | "quiesce" | "unquiesce"
+    ) {
+        bail!(Unauthorized => "method is not authorized on workload portal")
+    }
     ensure!(
         !agent.quiesced.load(std::sync::atomic::Ordering::SeqCst) || f.method == "info",
         Quiesced => "agent is quiesced"
@@ -223,14 +240,11 @@ async fn dispatch(agent: Arc<Agent>, portal: Portal, out: &Output, input: Input)
                 "sandbox_id": a.sandbox_id,
                 "active": a.is_active(),
                 "processes": agent.processes.lock().await.len(),
-                "in_flight": (128 - agent.requests.available_permits())
+                "in_flight": (crate::REQUEST_SLOTS - agent.requests.available_permits())
                     + agent.active_streams.load(std::sync::atomic::Ordering::SeqCst),
                 "quiesced": agent.quiesced.load(std::sync::atomic::Ordering::SeqCst),
             }))
             .await
-        }
-        "ping" | "reseed" | "clock_sync" | "activate" | "quiesce" | "unquiesce" => {
-            bail!(Unauthorized => "method is not authorized on workload portal")
         }
         "exec" if p.get("session_id").is_some() => crate::session::execute(&agent, out).await,
         "exec" | "pty_open" => crate::process::execute(&agent, out, input).await,

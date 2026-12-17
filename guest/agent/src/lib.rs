@@ -189,13 +189,12 @@ impl Default for Config {
         }
     }
 }
-/// Injectable filesystem freeze/thaw boundary used by `quiesce` and `unquiesce`.
-/// Production invokes Linux `FIFREEZE`/`FITHAW` on the writable root mount,
-/// while unprivileged tests inject a stub to verify freeze/thaw transitions.
+/// The writable ext4 mount is below the overlay exposed as the guest root.
 pub trait FilesystemFreezer: Send + Sync {
-    /// Freezes the writable filesystem and reports whether a freeze took effect.
-    fn freeze(&self) -> Result<bool>;
-    /// Thaws a previously frozen filesystem idempotently.
+    fn sync(&self) -> Result<()>;
+    /// Returns success only after the writable filesystem is frozen.
+    fn freeze(&self) -> Result<()>;
+    /// Thaws a previously frozen filesystem.
     fn thaw(&self) -> Result<()>;
 }
 
@@ -204,15 +203,89 @@ pub struct LinuxFilesystemFreezer {
     pub mount_path: PathBuf,
 }
 
+impl LinuxFilesystemFreezer {
+    fn mount(&self) -> Result<std::fs::File> {
+        use std::os::unix::fs::OpenOptionsExt;
+        Ok(std::fs::File::options()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+            .open(&self.mount_path)?)
+    }
+
+    fn ioctl(&self, request: libc::Ioctl) -> Result<()> {
+        use std::os::fd::AsRawFd;
+        let mount = self.mount()?;
+        if unsafe { libc::ioctl(mount.as_raw_fd(), request, 0) } < 0 {
+            return Err(
+                Error::from(std::io::Error::last_os_error()).context("writable filesystem ioctl")
+            );
+        }
+        Ok(())
+    }
+}
+
 impl FilesystemFreezer for LinuxFilesystemFreezer {
-    fn freeze(&self) -> Result<bool> {
-        todo!("implement Linux FIFREEZE ioctl")
+    fn sync(&self) -> Result<()> {
+        use std::os::fd::AsRawFd;
+        let mount = self.mount()?;
+        if unsafe { libc::syncfs(mount.as_raw_fd()) } < 0 {
+            return Err(
+                Error::from(std::io::Error::last_os_error()).context("syncfs writable filesystem")
+            );
+        }
+        Ok(())
+    }
+
+    fn freeze(&self) -> Result<()> {
+        self.ioctl(libc::_IOWR::<libc::c_int>(b'X' as u32, 119))
     }
 
     fn thaw(&self) -> Result<()> {
-        todo!("implement Linux FITHAW ioctl")
+        self.ioctl(libc::_IOWR::<libc::c_int>(b'X' as u32, 120))
     }
 }
+
+// A receiver is registered at accept time, before spawning. Its lifetime covers
+// the first frame, connection setup and all I/O, including blocked writes.
+pub(crate) struct Streams(tokio::sync::watch::Sender<bool>);
+impl Streams {
+    fn new(closed: bool) -> Self {
+        Self(tokio::sync::watch::channel(closed).0)
+    }
+    pub fn closed(&self) -> bool {
+        *self.0.borrow()
+    }
+    pub fn open(&self) {
+        self.0.send_if_modified(std::mem::take);
+    }
+    pub fn stop(&self) {
+        self.0.send_replace(true);
+    }
+    pub async fn drained(&self) {
+        self.0.closed().await;
+    }
+    pub fn track<F: Future<Output = Result<()>>>(
+        gate: Option<&Self>,
+        io: F,
+    ) -> impl Future<Output = Result<()>> + use<F> {
+        let reset = gate.map(|s| s.0.subscribe());
+        async move {
+            let Some(mut reset) = reset else {
+                return io.await;
+            };
+            if *reset.borrow() {
+                return Ok(());
+            }
+            tokio::select! {
+                biased;
+                _ = reset.changed() => Ok(()),
+                result = io => result,
+            }
+        }
+    }
+}
+
+pub(crate) const REQUEST_SLOTS: usize = 128;
 
 #[derive(Default)]
 pub struct Activation {
@@ -236,10 +309,11 @@ pub struct Agent {
     pub sessions: Mutex<BTreeMap<String, Arc<Mutex<session::Session>>>>,
     pub requests: Arc<Semaphore>,
     pub control_requests: Arc<Semaphore>,
-    pub policy_changed: tokio::sync::watch::Sender<u64>,
-    pub workload_reset: tokio::sync::watch::Sender<u64>,
+    pub(crate) outbound: Streams,
+    pub(crate) workloads: Streams,
+    // Serialize lifecycle changes while syncfs and freeze/thaw run off-thread.
+    pub(crate) frozen: Mutex<bool>,
     pub quiesced: std::sync::atomic::AtomicBool,
-    pub frozen: std::sync::atomic::AtomicBool,
     pub active_streams: std::sync::atomic::AtomicUsize,
 }
 impl Agent {
@@ -247,7 +321,7 @@ impl Agent {
         Self::with_freezer(
             config,
             Arc::new(LinuxFilesystemFreezer {
-                mount_path: PathBuf::from("/"),
+                mount_path: PathBuf::from("/run/sandbox-boot/writable"),
             }),
         )
     }
@@ -259,20 +333,52 @@ impl Agent {
             freezer,
             processes: Mutex::new(BTreeMap::new()),
             sessions: Mutex::new(BTreeMap::new()),
-            requests: Arc::new(Semaphore::new(128)),
+            requests: Arc::new(Semaphore::new(REQUEST_SLOTS)),
             control_requests: Arc::new(Semaphore::new(32)),
-            policy_changed: tokio::sync::watch::channel(0).0,
-            workload_reset: tokio::sync::watch::channel(0).0,
+            outbound: Streams::new(true),
+            workloads: Streams::new(false),
+            frozen: Mutex::new(false),
             quiesced: std::sync::atomic::AtomicBool::new(false),
-            frozen: std::sync::atomic::AtomicBool::new(false),
             active_streams: std::sync::atomic::AtomicUsize::new(0),
         })
     }
 
     /// Terminates inherited workload streams, half-open outbound proxy bridges,
     /// persistent sessions, and tracked processes during reset_workloads activation.
-    pub async fn reset_workloads(&self) -> Result<()> {
-        todo!("terminate inherited workload streams, outbound bridges, sessions, and processes")
+    pub(crate) async fn reset_workloads(&self) -> Result<()> {
+        self.workloads.stop();
+        self.outbound.stop();
+        tokio::join!(self.workloads.drained(), self.outbound.drained());
+        // The transport has stopped producing requests. Drain dispatch before
+        // inspecting either table so a concurrent spawn cannot escape reset.
+        let _slots = self
+            .requests
+            .acquire_many(REQUEST_SLOTS as u32)
+            .await
+            .map_err(|_| Error::new(ErrorCode::Internal, "request pool closed"))?;
+        let mut sessions = self.sessions.lock().await;
+        for entry in sessions.values() {
+            let mut session = entry.lock().await;
+            session.kill();
+            session.child.wait().await?;
+        }
+        sessions.clear();
+        drop(sessions);
+        let mut processes = self.processes.lock().await;
+        for process in processes.values() {
+            process.cancel.cancel();
+        }
+        for process in processes.values() {
+            loop {
+                let done = process.changed.notified();
+                if process.status.lock().unwrap().exit.is_some() {
+                    break;
+                }
+                done.await;
+            }
+        }
+        processes.clear();
+        Ok(())
     }
 
     pub async fn default_workdir_and_user(&self) -> (String, String) {
@@ -339,6 +445,7 @@ impl Agent {
             {
                 s.kill();
                 let _ = s.child.wait().await;
+                drop(s);
                 self.sessions.lock().await.remove(&id);
             }
         }
