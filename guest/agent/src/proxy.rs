@@ -32,7 +32,9 @@ pub async fn listeners(agent: Arc<Agent>) -> Result<()> {
         tokio::spawn(async move {
             let _permit = permit;
             let mut policy = agent.policy_changed.subscribe();
-            if agent.activation.lock().await.network != "proxy" {
+            if !agent.activation.lock().await.is_active()
+                || agent.quiesced.load(std::sync::atomic::Ordering::SeqCst)
+            {
                 return;
             }
             let host = tokio::select! {
@@ -48,10 +50,15 @@ pub async fn listeners(agent: Arc<Agent>) -> Result<()> {
     }
 }
 
-pub async fn raw_port_forward<S>(mut stream: S, request: crate::wire::Frame) -> Result<()>
+pub async fn raw_port_forward<S>(
+    agent: Arc<Agent>,
+    mut stream: S,
+    request: crate::wire::Frame,
+) -> Result<()>
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
+    let mut reset = agent.workload_reset.subscribe();
     let result: Result<tokio::net::TcpStream> = async {
         ensure!(
             !request.id.is_empty() && request.id.len() <= 128 && request.error.is_empty(),
@@ -83,6 +90,11 @@ where
         &request.reply(json!({"ready":true}), vec![], false),
     )
     .await?;
-    tokio::io::copy_bidirectional(&mut stream, &mut guest).await?;
+    tokio::select! {
+        _ = reset.changed() => {}
+        result = tokio::io::copy_bidirectional(&mut stream, &mut guest) => {
+            result?;
+        }
+    }
     Ok(())
 }

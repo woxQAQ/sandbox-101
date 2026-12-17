@@ -62,7 +62,6 @@ macro_rules! init_error_from {
 init_error_from!(std::io::Error);
 init_error_from!(std::ffi::NulError);
 init_error_from!(std::num::ParseIntError);
-init_error_from!(std::net::AddrParseError);
 
 trait InitContext<T> {
     /// Attaches initialization context when the underlying operation fails.
@@ -84,7 +83,6 @@ pub struct Boot {
     pub lower_serial: String,
     pub upper_serial: String,
     pub data_serials: Vec<String>,
-    pub dns: Vec<String>,
     pub timeout: Duration,
 }
 impl Boot {
@@ -113,11 +111,6 @@ impl Boot {
             .filter(|s| !s.is_empty())
             .map(|s| s.split(',').map(str::to_string).collect())
             .unwrap_or_else(Vec::new);
-        let dns = args
-            .get("sandbox.dns")
-            .filter(|s| !s.is_empty())
-            .map(|s| s.split(',').map(str::to_string).collect())
-            .unwrap_or_else(Vec::new);
         let timeout = args
             .get("sandbox.device_timeout_ms")
             .map(|s| s.parse::<u64>())
@@ -132,7 +125,6 @@ impl Boot {
             lower_serial,
             upper_serial,
             data_serials,
-            dns,
             timeout: Duration::from_millis(timeout),
         };
         let mut serials = BTreeSet::new();
@@ -148,10 +140,6 @@ impl Boot {
             ensure!(serials.insert(serial), "duplicate serial role");
         }
         ensure!(boot.data_serials.len() <= 16, "too many EROFS data devices");
-        for dns in &boot.dns {
-            dns.parse::<std::net::Ipv4Addr>()
-                .or_context(|| format!("parse sandbox.dns address {dns:?}"))?;
-        }
         Ok(boot)
     }
     fn serials(&self) -> Vec<&str> {
@@ -404,26 +392,6 @@ pub fn boot() -> Result<()> {
         fs::metadata("/newroot/usr/lib/systemd/systemd").is_ok(),
         "image lacks /usr/lib/systemd/systemd"
     );
-    if !config.dns.is_empty() {
-        // The supported image uses a regular resolver file; reject symlinked
-        // resolv.conf rather than following it into the initramfs view.
-        let resolver = Path::new("/newroot/etc/resolv.conf");
-        if let Ok(meta) = fs::symlink_metadata(resolver) {
-            ensure!(
-                !meta.file_type().is_symlink(),
-                "image resolv.conf must be a regular file"
-            );
-        }
-        fs::write(
-            resolver,
-            config
-                .dns
-                .iter()
-                .map(|ip| format!("nameserver {ip}\n"))
-                .collect::<String>(),
-        )
-        .or_context(|| format!("write DNS configuration {}", resolver.display()))?;
-    }
     loopback()?;
     for name in ["dev", "proc", "sys", "run"] {
         mount(

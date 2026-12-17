@@ -103,7 +103,7 @@ async fn portal_separation_and_multiplex() {
         "ping",
         "activate",
         "quiesce",
-        "prepare_template",
+        "unquiesce",
     ] {
         let frames = rpc(&mut workload, request("deny", method, json!({}))).await;
         assert_eq!(

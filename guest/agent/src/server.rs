@@ -71,11 +71,12 @@ where
             .await?;
             return Ok(());
         }
-        return crate::proxy::raw_port_forward(stream, request).await;
+        return crate::proxy::raw_port_forward(agent.clone(), stream, request).await;
     }
     let (mut read, mut write) = tokio::io::split(stream);
     let (tx, mut rx) = mpsc::channel::<Frame>(8);
     let cancel = CancellationToken::new();
+    let mut workload_reset = agent.workload_reset.subscribe();
     let writer_cancel = cancel.clone();
     let writer = tokio::spawn(async move {
         loop {
@@ -103,6 +104,7 @@ where
             } else {
                 tokio::select! {
                     _ = cancel.cancelled() => break,
+                    _ = workload_reset.changed(), if portal == Portal::Workload => break,
                     result = wire::read_frame(&mut read) => result?
                 }
             };
@@ -203,34 +205,8 @@ async fn dispatch(agent: Arc<Agent>, portal: Portal, out: &Output, input: Input)
         return match f.method.as_str() {
             "ping" | "reseed" | "clock_sync" => out.send(crate::system::dispatch(f)?).await,
             "activate" => out.send(crate::system::activate(&agent, f).await?).await,
-            "prepare_template" => {
-                out.send(crate::system::prepare_template(&agent, f).await?)
-                    .await
-            }
-            "quiesce" => {
-                agent
-                    .quiesced
-                    .store(true, std::sync::atomic::Ordering::SeqCst);
-                let running = agent
-                    .processes
-                    .lock()
-                    .await
-                    .values()
-                    .filter(|p| p.status.lock().unwrap().exit.is_none())
-                    .count();
-                let sessions = agent.sessions.lock().await.len();
-                let in_flight = 128 - agent.requests.available_permits()
-                    + agent
-                        .active_streams
-                        .load(std::sync::atomic::Ordering::SeqCst);
-                out.done(json!({
-                    "quiescent": running == 0 && sessions == 0 && in_flight == 0,
-                    "in_flight": in_flight,
-                    "running_processes": running,
-                    "sessions": sessions,
-                }))
-                .await
-            }
+            "quiesce" => out.send(crate::system::quiesce(&agent, f).await?).await,
+            "unquiesce" => out.send(crate::system::unquiesce(&agent, f).await?).await,
             _ => bail!(Unauthorized => "method is not authorized on control portal"),
         };
     }
@@ -245,8 +221,7 @@ async fn dispatch(agent: Arc<Agent>, portal: Portal, out: &Output, input: Input)
                 "protocol": 1,
                 "portal": "workload",
                 "sandbox_id": a.sandbox_id,
-                "network": a.network,
-                "active": !a.sandbox_id.is_empty(),
+                "active": a.is_active(),
                 "processes": agent.processes.lock().await.len(),
                 "in_flight": (128 - agent.requests.available_permits())
                     + agent.active_streams.load(std::sync::atomic::Ordering::SeqCst),
@@ -254,7 +229,7 @@ async fn dispatch(agent: Arc<Agent>, portal: Portal, out: &Output, input: Input)
             }))
             .await
         }
-        "ping" | "reseed" | "clock_sync" | "activate" | "quiesce" | "prepare_template" => {
+        "ping" | "reseed" | "clock_sync" | "activate" | "quiesce" | "unquiesce" => {
             bail!(Unauthorized => "method is not authorized on workload portal")
         }
         "exec" if p.get("session_id").is_some() => crate::session::execute(&agent, out).await,

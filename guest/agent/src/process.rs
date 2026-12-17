@@ -108,15 +108,31 @@ pub fn restrict(command: &mut Command, uid: u32, gid: u32, session: bool) {
     }
 }
 
-pub async fn command(agent: &Arc<Agent>, p: &serde_json::Value) -> Result<Command> {
-    let environment = agent.environment().await?;
-    command_with_env(agent, p, environment)
+/// Resolves an optional guest user override into concrete (uid, gid).
+/// Empty or absent user values inherit the configured default identity.
+pub fn resolve_user_identity(
+    default_uid: u32,
+    default_gid: u32,
+    user: Option<&str>,
+) -> Result<(u32, u32)> {
+    match user {
+        None | Some("") => Ok((default_uid, default_gid)),
+        Some(_) => todo!("resolve guest user override to uid/gid"),
+    }
 }
 
-pub fn command_with_env(
+pub async fn command(agent: &Arc<Agent>, p: &serde_json::Value) -> Result<Command> {
+    let environment = agent.environment().await?;
+    let (default_workdir, default_user) = agent.default_workdir_and_user().await;
+    command_with_defaults(agent, p, environment, &default_workdir, &default_user)
+}
+
+pub fn command_with_defaults(
     agent: &Arc<Agent>,
     p: &serde_json::Value,
     environment: BTreeMap<String, String>,
+    default_workdir: &str,
+    default_user: &str,
 ) -> Result<Command> {
     let command = string(p, "command")?;
     ensure!(!command.is_empty(), "empty command");
@@ -137,22 +153,43 @@ pub fn command_with_env(
             cmd.arg("-c").arg(command);
             cmd
         };
+    let effective_user = match p.get("user") {
+        None | Some(serde_json::Value::Null) => default_user,
+        Some(value) => value
+            .as_str()
+            .ok_or_else(|| Error::new(ErrorCode::Invalid, "user must be a string"))?,
+    };
+    let (uid, gid) = resolve_user_identity(
+        agent.config.uid,
+        agent.config.gid,
+        (!effective_user.is_empty()).then_some(effective_user),
+    )?;
     cmd.env_clear()
         .env(
             "PATH",
             "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
         )
         .env("HOME", "/home/sandbox")
-        .env("USER", "sandbox");
-    cmd.envs(environment).envs(env_map(p)?);
-    if let Some(cwd) = p.get("cwd") {
-        cmd.current_dir(
-            cwd.as_str()
-                .ok_or_else(|| Error::new(ErrorCode::Invalid, "cwd must be a string"))?,
+        .env(
+            "USER",
+            if effective_user.is_empty() {
+                "sandbox"
+            } else {
+                effective_user
+            },
         );
+    cmd.envs(environment).envs(env_map(p)?);
+    let effective_cwd = match p.get("cwd") {
+        None | Some(serde_json::Value::Null) => default_workdir,
+        Some(value) => value
+            .as_str()
+            .ok_or_else(|| Error::new(ErrorCode::Invalid, "cwd must be a string"))?,
+    };
+    if !effective_cwd.is_empty() {
+        cmd.current_dir(effective_cwd);
     }
     cmd.kill_on_drop(true);
-    restrict(&mut cmd, agent.config.uid, agent.config.gid, true);
+    restrict(&mut cmd, uid, gid, true);
     Ok(cmd)
 }
 

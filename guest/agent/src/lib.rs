@@ -189,40 +189,95 @@ impl Default for Config {
         }
     }
 }
+/// Injectable filesystem freeze/thaw boundary used by `quiesce` and `unquiesce`.
+/// Production invokes Linux `FIFREEZE`/`FITHAW` on the writable root mount,
+/// while unprivileged tests inject a stub to verify freeze/thaw transitions.
+pub trait FilesystemFreezer: Send + Sync {
+    /// Freezes the writable filesystem and reports whether a freeze took effect.
+    fn freeze(&self) -> Result<bool>;
+    /// Thaws a previously frozen filesystem idempotently.
+    fn thaw(&self) -> Result<()>;
+}
+
+/// Production Linux filesystem freezer targeting a writable mount point.
+pub struct LinuxFilesystemFreezer {
+    pub mount_path: PathBuf,
+}
+
+impl FilesystemFreezer for LinuxFilesystemFreezer {
+    fn freeze(&self) -> Result<bool> {
+        todo!("implement Linux FIFREEZE ioctl")
+    }
+
+    fn thaw(&self) -> Result<()> {
+        todo!("implement Linux FITHAW ioctl")
+    }
+}
+
 #[derive(Default)]
 pub struct Activation {
     pub sandbox_id: String,
-    pub network: String,
+    pub hostname: String,
+    pub workdir: String,
+    pub user: String,
     pub generation: u64,
 }
+impl Activation {
+    pub fn is_active(&self) -> bool {
+        !self.sandbox_id.is_empty()
+    }
+}
+
 pub struct Agent {
     pub config: Config,
     pub activation: Mutex<Activation>,
+    pub freezer: Arc<dyn FilesystemFreezer>,
     pub processes: Mutex<BTreeMap<String, Arc<process::Process>>>,
     pub sessions: Mutex<BTreeMap<String, Arc<Mutex<session::Session>>>>,
     pub requests: Arc<Semaphore>,
     pub control_requests: Arc<Semaphore>,
     pub policy_changed: tokio::sync::watch::Sender<u64>,
+    pub workload_reset: tokio::sync::watch::Sender<u64>,
     pub quiesced: std::sync::atomic::AtomicBool,
+    pub frozen: std::sync::atomic::AtomicBool,
     pub active_streams: std::sync::atomic::AtomicUsize,
 }
 impl Agent {
     pub fn new(config: Config) -> Arc<Self> {
+        Self::with_freezer(
+            config,
+            Arc::new(LinuxFilesystemFreezer {
+                mount_path: PathBuf::from("/"),
+            }),
+        )
+    }
+
+    pub fn with_freezer(config: Config, freezer: Arc<dyn FilesystemFreezer>) -> Arc<Self> {
         Arc::new(Self {
             config,
-            activation: Mutex::new(Activation {
-                sandbox_id: String::new(),
-                network: "none".into(),
-                ..Default::default()
-            }),
+            activation: Mutex::new(Activation::default()),
+            freezer,
             processes: Mutex::new(BTreeMap::new()),
             sessions: Mutex::new(BTreeMap::new()),
             requests: Arc::new(Semaphore::new(128)),
             control_requests: Arc::new(Semaphore::new(32)),
             policy_changed: tokio::sync::watch::channel(0).0,
+            workload_reset: tokio::sync::watch::channel(0).0,
             quiesced: std::sync::atomic::AtomicBool::new(false),
+            frozen: std::sync::atomic::AtomicBool::new(false),
             active_streams: std::sync::atomic::AtomicUsize::new(0),
         })
+    }
+
+    /// Terminates inherited workload streams, half-open outbound proxy bridges,
+    /// persistent sessions, and tracked processes during reset_workloads activation.
+    pub async fn reset_workloads(&self) -> Result<()> {
+        todo!("terminate inherited workload streams, outbound bridges, sessions, and processes")
+    }
+
+    pub async fn default_workdir_and_user(&self) -> (String, String) {
+        let activation = self.activation.lock().await;
+        (activation.workdir.clone(), activation.user.clone())
     }
     pub async fn environment(&self) -> Result<BTreeMap<String, String>> {
         let activation = self.activation.lock().await;
@@ -247,7 +302,7 @@ impl Agent {
                 )));
             }
         };
-        if activation.network == "proxy" {
+        if activation.is_active() {
             for k in ["http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY"] {
                 env.insert(k.into(), "http://127.0.0.1:3128".into());
             }
