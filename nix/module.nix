@@ -13,13 +13,6 @@ let
   yamlFormat = pkgs.formats.yaml { };
   defaultPackages = self.packages.${pkgs.stdenv.hostPlatform.system};
 
-  nftTableBody =
-    let
-      raw = builtins.readFile (self + "/deploy/host/sandbox-engine.nft");
-      stripped = builtins.replaceStrings [ "table inet sandbox_engine {" ] [ "" ] raw;
-    in
-    lib.removeSuffix "}" (lib.strings.trim stripped);
-
   baseConfig = {
     state-dir = cfg.stateDir;
     socket = cfg.socket;
@@ -53,7 +46,7 @@ in
     runtimeTools = lib.mkOption {
       type = lib.types.package;
       default = defaultPackages.runtime-tools;
-      description = "Pinned host tool closure (erofs-utils, e2fsprogs, umoci, iproute2, nftables).";
+      description = "Pinned host tool closure (erofs-utils, e2fsprogs, umoci, iproute2).";
     };
 
     stateDir = lib.mkOption {
@@ -155,18 +148,6 @@ in
       description = "Optional EnvironmentFile for runtime overrides such as SILO_IO_MAX.";
     };
 
-    configureNftables = lib.mkOption {
-      type = lib.types.bool;
-      default = true;
-      description = "Load deploy/host/sandbox-engine.nft as networking.nftables.tables.sandbox_engine.";
-    };
-
-    configureSysctl = lib.mkOption {
-      type = lib.types.bool;
-      default = true;
-      description = "Enable net.ipv4.ip_forward = 1 for direct-mode egress.";
-    };
-
     extraConfig = lib.mkOption {
       type = lib.types.attrsOf lib.types.anything;
       default = { };
@@ -185,18 +166,6 @@ in
       uid = cfg.vmmUid;
       group = cfg.vmmGroup;
       description = "Unprivileged Cloud Hypervisor worker identity for Silo";
-    };
-
-    boot.kernel.sysctl = lib.mkIf cfg.configureSysctl {
-      "net.ipv4.ip_forward" = 1;
-    };
-
-    networking.nftables = lib.mkIf cfg.configureNftables {
-      enable = true;
-      tables.sandbox_engine = {
-        family = "inet";
-        content = nftTableBody;
-      };
     };
 
     environment.etc."silo/config.yaml".source = configFile;
@@ -223,7 +192,6 @@ in
       ];
       after = [
         "network-online.target"
-        "nftables.service"
         "silo-cgroup.service"
       ];
       unitConfig.RequiresMountsFor = cfg.stateDir;

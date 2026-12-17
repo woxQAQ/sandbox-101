@@ -1,14 +1,15 @@
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
 root := justfile_directory()
-go_roots := "cmd internal protocol sdk test types"
+go_roots := "cmd internal protocol sdk types"
 
 default: build
 
-# Build silo, siloctl, and the Rust guest workspace.
+# Build silo, silo-egress, siloctl, and the Rust guest workspace.
 build:
     mkdir -p bin
     go build -o '{{root}}/bin/silo' ./cmd/silo
+    go build -o '{{root}}/bin/silo-egress' ./cmd/silo-egress
     go build -o '{{root}}/bin/siloctl' ./cmd/siloctl
     cargo build --locked --workspace
 

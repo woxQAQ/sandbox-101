@@ -1,7 +1,7 @@
 [Unit]
 Description=Silo single-host sandbox control and workload relay
 Wants=network-online.target silo-cgroup.service
-After=network-online.target nftables.service silo-cgroup.service
+After=network-online.target silo-cgroup.service
 RequiresMountsFor=/var/lib/silo
 
 [Service]
