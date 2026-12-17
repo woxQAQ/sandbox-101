@@ -193,14 +193,14 @@ INSERT INTO sandboxes (
 	shape_vcpus, shape_memory_mib, shape_disk_mib,
 	labels_json, guest_json, on_expire, auto_renew, wake_on_access,
 	allowed_hosts_json, sealed_blob, sleep_snapshot_id,
-	expires_at, failure_reason, created_at, updated_at
+	ttl_seconds, expires_at, failure_reason, created_at, updated_at
 ) VALUES (
 	sqlc.arg(id), sqlc.arg(namespace), sqlc.arg(state), sqlc.arg(pending_op), sqlc.arg(pending_meta_json), sqlc.arg(revision),
 	sqlc.arg(source_kind), sqlc.arg(source_id), sqlc.arg(base_image_digest),
 	sqlc.arg(shape_vcpus), sqlc.arg(shape_memory_mib), sqlc.arg(shape_disk_mib),
 	sqlc.arg(labels_json), sqlc.arg(guest_json), sqlc.arg(on_expire), sqlc.arg(auto_renew), sqlc.arg(wake_on_access),
 	sqlc.arg(allowed_hosts_json), sqlc.narg(sealed_blob), sqlc.narg(sleep_snapshot_id),
-	sqlc.arg(expires_at), sqlc.arg(failure_reason), sqlc.arg(created_at), sqlc.arg(updated_at)
+	sqlc.arg(ttl_seconds), sqlc.arg(expires_at), sqlc.arg(failure_reason), sqlc.arg(created_at), sqlc.arg(updated_at)
 );
 
 -- name: GetSandbox :one
@@ -210,7 +210,7 @@ SELECT
 	shape_vcpus, shape_memory_mib, shape_disk_mib,
 	labels_json, guest_json, on_expire, auto_renew, wake_on_access,
 	allowed_hosts_json, sealed_blob, sleep_snapshot_id,
-	expires_at, failure_reason, created_at, updated_at
+	ttl_seconds, expires_at, failure_reason, created_at, updated_at
 FROM sandboxes
 WHERE id = sqlc.arg(id) AND namespace = sqlc.arg(namespace);
 
@@ -221,7 +221,7 @@ SELECT
 	shape_vcpus, shape_memory_mib, shape_disk_mib,
 	labels_json, guest_json, on_expire, auto_renew, wake_on_access,
 	allowed_hosts_json, sealed_blob, sleep_snapshot_id,
-	expires_at, failure_reason, created_at, updated_at
+	ttl_seconds, expires_at, failure_reason, created_at, updated_at
 FROM sandboxes
 WHERE id = sqlc.arg(id);
 
@@ -232,7 +232,7 @@ SELECT
 	shape_vcpus, shape_memory_mib, shape_disk_mib,
 	labels_json, guest_json, on_expire, auto_renew, wake_on_access,
 	allowed_hosts_json, sealed_blob, sleep_snapshot_id,
-	expires_at, failure_reason, created_at, updated_at
+	ttl_seconds, expires_at, failure_reason, created_at, updated_at
 FROM sandboxes
 WHERE namespace = sqlc.arg(namespace)
 	AND (created_at, id) > (sqlc.arg(after_time), sqlc.arg(after_id))
@@ -247,7 +247,7 @@ SELECT
 	shape_vcpus, shape_memory_mib, shape_disk_mib,
 	labels_json, guest_json, on_expire, auto_renew, wake_on_access,
 	allowed_hosts_json, sealed_blob, sleep_snapshot_id,
-	expires_at, failure_reason, created_at, updated_at
+	ttl_seconds, expires_at, failure_reason, created_at, updated_at
 FROM sandboxes
 WHERE state IN ('running', 'paused', 'failed')
 	AND expires_at <= sqlc.arg(now)
@@ -261,7 +261,7 @@ SELECT
 	shape_vcpus, shape_memory_mib, shape_disk_mib,
 	labels_json, guest_json, on_expire, auto_renew, wake_on_access,
 	allowed_hosts_json, sealed_blob, sleep_snapshot_id,
-	expires_at, failure_reason, created_at, updated_at
+	ttl_seconds, expires_at, failure_reason, created_at, updated_at
 FROM sandboxes
 WHERE pending_op <> ''
 ORDER BY updated_at ASC, id ASC;
@@ -273,7 +273,7 @@ SELECT
 	shape_vcpus, shape_memory_mib, shape_disk_mib,
 	labels_json, guest_json, on_expire, auto_renew, wake_on_access,
 	allowed_hosts_json, sealed_blob, sleep_snapshot_id,
-	expires_at, failure_reason, created_at, updated_at
+	ttl_seconds, expires_at, failure_reason, created_at, updated_at
 FROM sandboxes
 WHERE state = 'running'
 ORDER BY created_at ASC, id ASC;
@@ -301,6 +301,7 @@ WHERE id = sqlc.arg(id);
 -- name: RenewSandbox :execrows
 UPDATE sandboxes
 SET
+	ttl_seconds = CASE WHEN sqlc.arg(ttl_seconds) > 0 THEN sqlc.arg(ttl_seconds) ELSE ttl_seconds END,
 	expires_at = sqlc.arg(expires_at),
 	revision = revision + 1,
 	updated_at = sqlc.arg(updated_at)

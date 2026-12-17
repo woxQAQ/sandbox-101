@@ -102,6 +102,7 @@ type SandboxRecord struct {
 	PendingMeta     json.RawMessage
 	SealedBlob      []byte
 	SleepSnapshotID string
+	TTLSeconds      uint64
 }
 
 // InstanceRecord is the persisted record of a hidden host execution carrier
@@ -180,6 +181,7 @@ type RenewSandboxUpdate struct {
 	Namespace        string
 	SandboxID        string
 	ExpectedRevision uint64
+	TTLSeconds       uint64
 	ExpiresAt        time.Time
 	UpdatedAt        time.Time
 }

@@ -70,6 +70,7 @@ func newTestStore(t *testing.T) *Store {
 func box(id string) SandboxRecord {
 	return SandboxRecord{
 		BaseImageDigest: "root",
+		TTLSeconds:      3600,
 		Sandbox: types.Sandbox{
 			Namespace: "a",
 			ID:        id,
@@ -158,6 +159,7 @@ func TestConcurrentRenewalKeepsSnapshotIsolation(t *testing.T) {
 						Namespace:        "a",
 						SandboxID:        "parent",
 						ExpectedRevision: 1,
+						TTLSeconds:       7200,
 						ExpiresAt:        epoch.Add(2 * time.Hour),
 						UpdatedAt:        epoch.Add(time.Second),
 					})
@@ -190,8 +192,42 @@ func TestConcurrentRenewalKeepsSnapshotIsolation(t *testing.T) {
 		u.ExpectedRevision = 2
 		rec, err := tx.SetSandboxEgress(u)
 		must(t, err)
-		if rec.Sandbox.Revision != 3 || !rec.Sandbox.ExpiresAt.Equal(epoch.Add(2*time.Hour)) {
+		if rec.Sandbox.Revision != 3 || rec.TTLSeconds != 7200 || !rec.Sandbox.ExpiresAt.Equal(epoch.Add(2*time.Hour)) {
 			t.Fatal("lost committed renewal")
+		}
+		return nil
+	}))
+}
+
+func TestSandboxTTLWindowValidationAndPreservation(t *testing.T) {
+	s := newTestStore(t)
+	must(t, s.WriteTx(t.Context(), func(tx Tx) error {
+		bad := box("bad")
+		bad.TTLSeconds = 0
+		expectCode(t, tx.CreateSandbox(bad), types.ErrCodeInvalidInput)
+		must(t, tx.CreateSandbox(box("ok")))
+		updated, err := tx.RenewSandbox(RenewSandboxUpdate{
+			Namespace:        "a",
+			SandboxID:        "ok",
+			ExpectedRevision: 1,
+			TTLSeconds:       1800,
+			ExpiresAt:        epoch.Add(30 * time.Minute),
+			UpdatedAt:        epoch.Add(time.Second),
+		})
+		must(t, err)
+		if updated.TTLSeconds != 1800 || updated.Sandbox.Revision != 2 {
+			t.Fatal("explicit ttl update not persisted")
+		}
+		kept, err := tx.RenewSandbox(RenewSandboxUpdate{
+			Namespace:        "a",
+			SandboxID:        "ok",
+			ExpectedRevision: 2,
+			ExpiresAt:        epoch.Add(time.Hour),
+			UpdatedAt:        epoch.Add(2 * time.Second),
+		})
+		must(t, err)
+		if kept.TTLSeconds != 1800 || kept.Sandbox.Revision != 3 {
+			t.Fatal("zero ttl renewal overwrote ttl_seconds")
 		}
 		return nil
 	}))

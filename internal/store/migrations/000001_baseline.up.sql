@@ -69,6 +69,7 @@ CREATE TABLE sandboxes (
 	allowed_hosts_json TEXT NOT NULL DEFAULT '[]',
 	sealed_blob BLOB,
 	sleep_snapshot_id TEXT REFERENCES snapshots(id) ON DELETE RESTRICT,
+	ttl_seconds INTEGER NOT NULL CHECK (ttl_seconds >= 1),
 	expires_at TEXT NOT NULL CHECK (expires_at <> ''),
 	failure_reason TEXT NOT NULL DEFAULT '',
 	created_at TEXT NOT NULL CHECK (created_at <> ''),

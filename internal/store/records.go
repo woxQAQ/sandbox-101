@@ -171,6 +171,7 @@ func sandbox(row dbgen.Sandbox, err error) (SandboxRecord, error) {
 		PendingMeta:     d.meta(row.PendingMetaJson),
 		SealedBlob:      row.SealedBlob,
 		SleepSnapshotID: row.SleepSnapshotID.String,
+		TTLSeconds:      uint64(row.TtlSeconds),
 	}
 	return rec, d.err
 }

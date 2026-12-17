@@ -347,14 +347,14 @@ INSERT INTO sandboxes (
 	shape_vcpus, shape_memory_mib, shape_disk_mib,
 	labels_json, guest_json, on_expire, auto_renew, wake_on_access,
 	allowed_hosts_json, sealed_blob, sleep_snapshot_id,
-	expires_at, failure_reason, created_at, updated_at
+	ttl_seconds, expires_at, failure_reason, created_at, updated_at
 ) VALUES (
 	?1, ?2, ?3, ?4, ?5, ?6,
 	?7, ?8, ?9,
 	?10, ?11, ?12,
 	?13, ?14, ?15, ?16, ?17,
 	?18, ?19, ?20,
-	?21, ?22, ?23, ?24
+	?21, ?22, ?23, ?24, ?25
 )
 `
 
@@ -379,6 +379,7 @@ type CreateSandboxParams struct {
 	AllowedHostsJson string
 	SealedBlob       []byte
 	SleepSnapshotID  sql.NullString
+	TtlSeconds       int64
 	ExpiresAt        string
 	FailureReason    string
 	CreatedAt        string
@@ -408,6 +409,7 @@ func (q *Queries) CreateSandbox(ctx context.Context, arg CreateSandboxParams) er
 		arg.AllowedHostsJson,
 		arg.SealedBlob,
 		arg.SleepSnapshotID,
+		arg.TtlSeconds,
 		arg.ExpiresAt,
 		arg.FailureReason,
 		arg.CreatedAt,
@@ -670,7 +672,7 @@ SELECT
 	shape_vcpus, shape_memory_mib, shape_disk_mib,
 	labels_json, guest_json, on_expire, auto_renew, wake_on_access,
 	allowed_hosts_json, sealed_blob, sleep_snapshot_id,
-	expires_at, failure_reason, created_at, updated_at
+	ttl_seconds, expires_at, failure_reason, created_at, updated_at
 FROM sandboxes
 WHERE id = ?1 AND namespace = ?2
 `
@@ -704,6 +706,7 @@ func (q *Queries) GetSandbox(ctx context.Context, arg GetSandboxParams) (Sandbox
 		&i.AllowedHostsJson,
 		&i.SealedBlob,
 		&i.SleepSnapshotID,
+		&i.TtlSeconds,
 		&i.ExpiresAt,
 		&i.FailureReason,
 		&i.CreatedAt,
@@ -719,7 +722,7 @@ SELECT
 	shape_vcpus, shape_memory_mib, shape_disk_mib,
 	labels_json, guest_json, on_expire, auto_renew, wake_on_access,
 	allowed_hosts_json, sealed_blob, sleep_snapshot_id,
-	expires_at, failure_reason, created_at, updated_at
+	ttl_seconds, expires_at, failure_reason, created_at, updated_at
 FROM sandboxes
 WHERE id = ?1
 `
@@ -748,6 +751,7 @@ func (q *Queries) GetSandboxByID(ctx context.Context, id string) (Sandbox, error
 		&i.AllowedHostsJson,
 		&i.SealedBlob,
 		&i.SleepSnapshotID,
+		&i.TtlSeconds,
 		&i.ExpiresAt,
 		&i.FailureReason,
 		&i.CreatedAt,
@@ -1009,7 +1013,7 @@ SELECT
 	shape_vcpus, shape_memory_mib, shape_disk_mib,
 	labels_json, guest_json, on_expire, auto_renew, wake_on_access,
 	allowed_hosts_json, sealed_blob, sleep_snapshot_id,
-	expires_at, failure_reason, created_at, updated_at
+	ttl_seconds, expires_at, failure_reason, created_at, updated_at
 FROM sandboxes
 WHERE state IN ('running', 'paused', 'failed')
 	AND expires_at <= ?1
@@ -1052,6 +1056,7 @@ func (q *Queries) ListExpiredSandboxes(ctx context.Context, arg ListExpiredSandb
 			&i.AllowedHostsJson,
 			&i.SealedBlob,
 			&i.SleepSnapshotID,
+			&i.TtlSeconds,
 			&i.ExpiresAt,
 			&i.FailureReason,
 			&i.CreatedAt,
@@ -1130,7 +1135,7 @@ SELECT
 	shape_vcpus, shape_memory_mib, shape_disk_mib,
 	labels_json, guest_json, on_expire, auto_renew, wake_on_access,
 	allowed_hosts_json, sealed_blob, sleep_snapshot_id,
-	expires_at, failure_reason, created_at, updated_at
+	ttl_seconds, expires_at, failure_reason, created_at, updated_at
 FROM sandboxes
 WHERE pending_op <> ''
 ORDER BY updated_at ASC, id ASC
@@ -1166,6 +1171,7 @@ func (q *Queries) ListPendingSandboxes(ctx context.Context) ([]Sandbox, error) {
 			&i.AllowedHostsJson,
 			&i.SealedBlob,
 			&i.SleepSnapshotID,
+			&i.TtlSeconds,
 			&i.ExpiresAt,
 			&i.FailureReason,
 			&i.CreatedAt,
@@ -1239,7 +1245,7 @@ SELECT
 	shape_vcpus, shape_memory_mib, shape_disk_mib,
 	labels_json, guest_json, on_expire, auto_renew, wake_on_access,
 	allowed_hosts_json, sealed_blob, sleep_snapshot_id,
-	expires_at, failure_reason, created_at, updated_at
+	ttl_seconds, expires_at, failure_reason, created_at, updated_at
 FROM sandboxes
 WHERE state = 'running'
 ORDER BY created_at ASC, id ASC
@@ -1275,6 +1281,7 @@ func (q *Queries) ListRunningSandboxes(ctx context.Context) ([]Sandbox, error) {
 			&i.AllowedHostsJson,
 			&i.SealedBlob,
 			&i.SleepSnapshotID,
+			&i.TtlSeconds,
 			&i.ExpiresAt,
 			&i.FailureReason,
 			&i.CreatedAt,
@@ -1300,7 +1307,7 @@ SELECT
 	shape_vcpus, shape_memory_mib, shape_disk_mib,
 	labels_json, guest_json, on_expire, auto_renew, wake_on_access,
 	allowed_hosts_json, sealed_blob, sleep_snapshot_id,
-	expires_at, failure_reason, created_at, updated_at
+	ttl_seconds, expires_at, failure_reason, created_at, updated_at
 FROM sandboxes
 WHERE namespace = ?1
 	AND (created_at, id) > (?2, ?3)
@@ -1353,6 +1360,7 @@ func (q *Queries) ListSandboxesByNamespace(ctx context.Context, arg ListSandboxe
 			&i.AllowedHostsJson,
 			&i.SealedBlob,
 			&i.SleepSnapshotID,
+			&i.TtlSeconds,
 			&i.ExpiresAt,
 			&i.FailureReason,
 			&i.CreatedAt,
@@ -1851,17 +1859,19 @@ func (q *Queries) MarkVisibleSnapshotDeleting(ctx context.Context, arg MarkVisib
 const renewSandbox = `-- name: RenewSandbox :execrows
 UPDATE sandboxes
 SET
-	expires_at = ?1,
+	ttl_seconds = CASE WHEN ?1 > 0 THEN ?1 ELSE ttl_seconds END,
+	expires_at = ?2,
 	revision = revision + 1,
-	updated_at = ?2
-WHERE id = ?3
-	AND namespace = ?4
+	updated_at = ?3
+WHERE id = ?4
+	AND namespace = ?5
 	AND state IN ('running', 'paused')
 	AND pending_op = ''
-	AND (?5 = 0 OR revision = ?5)
+	AND (?6 = 0 OR revision = ?6)
 `
 
 type RenewSandboxParams struct {
+	TtlSeconds       interface{}
 	ExpiresAt        string
 	UpdatedAt        string
 	ID               string
@@ -1871,6 +1881,7 @@ type RenewSandboxParams struct {
 
 func (q *Queries) RenewSandbox(ctx context.Context, arg RenewSandboxParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, renewSandbox,
+		arg.TtlSeconds,
 		arg.ExpiresAt,
 		arg.UpdatedAt,
 		arg.ID,

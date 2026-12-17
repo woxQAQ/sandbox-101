@@ -4,7 +4,7 @@ import "context"
 
 // Strict in-memory lock hierarchy (never acquire out of order, and never wait
 // on memory locks or external host/VMM/storage/IPC I/O inside store.WriteTx):
-//   Level 1: in-flight coalescing map short mutex (IdempotencyCoordinator / ImportCoalescer)
+//   Level 1: in-flight coalescing map short mutex (IdempotencyCoordinator / ImportCoalescer / WakeCoalescer)
 //   Level 2: per-Sandbox lifecycle mutex (SandboxLockTable)
 //   Level 3: per-Sandbox binary AdmissionGate mutex (AdmissionRegistry / AdmissionGate)
 //   Level 4: CapacityLedger mutex and store.WriteTx single-writer lock

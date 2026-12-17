@@ -76,6 +76,7 @@ type Sandbox struct {
 	AllowedHostsJson string
 	SealedBlob       []byte
 	SleepSnapshotID  sql.NullString
+	TtlSeconds       int64
 	ExpiresAt        string
 	FailureReason    string
 	CreatedAt        string

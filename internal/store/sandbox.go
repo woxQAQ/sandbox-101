@@ -2,6 +2,7 @@ package store
 
 import (
 	"encoding/json"
+	"math"
 	"time"
 
 	"github.com/woxQAQ/silo/internal/store/internal/dbgen"
@@ -83,6 +84,9 @@ func (t transaction) CreateSandbox(rec SandboxRecord) error {
 	if v.Revision > 1 {
 		return invalid("store.create.revision")
 	}
+	if rec.TTLSeconds == 0 || rec.TTLSeconds > math.MaxInt64 {
+		return invalid("store.create.ttl")
+	}
 	if err := t.checkSource(rec); err != nil {
 		return err
 	}
@@ -128,6 +132,7 @@ func (t transaction) CreateSandbox(rec SandboxRecord) error {
 		AllowedHostsJson: string(hosts),
 		SealedBlob:       rec.SealedBlob,
 		SleepSnapshotID:  optional(rec.SleepSnapshotID),
+		TtlSeconds:       int64(rec.TTLSeconds),
 		ExpiresAt:        stamp(v.ExpiresAt),
 		FailureReason:    v.FailureReason,
 		CreatedAt:        stamp(v.CreatedAt),
@@ -174,10 +179,14 @@ func (t transaction) ClearSandboxPending(id string, now time.Time) error {
 }
 
 func (t transaction) RenewSandbox(u RenewSandboxUpdate) (SandboxRecord, error) {
+	if u.TTLSeconds > math.MaxInt64 {
+		return SandboxRecord{}, invalid("store.renew.ttl")
+	}
 	n, err := t.q.RenewSandbox(t.ctx, dbgen.RenewSandboxParams{
 		ID:               u.SandboxID,
 		Namespace:        u.Namespace,
 		ExpectedRevision: int64(u.ExpectedRevision),
+		TtlSeconds:       int64(u.TTLSeconds),
 		ExpiresAt:        stamp(u.ExpiresAt),
 		UpdatedAt:        stamp(u.UpdatedAt),
 	})

@@ -14,11 +14,12 @@ import (
 	"github.com/woxQAQ/silo/types"
 )
 
-// Default capacity reservation, preemption, and auto-renew throttling bounds.
+// Default capacity reservation, preemption, auto-renew, and liveness bounds.
 const (
 	DefaultImageImportReserveBytes uint64 = 512 << 20
 	DefaultStandbyPreemptTimeout          = 2 * time.Second
 	DefaultAutoRenewThrottle              = 30 * time.Second
+	DefaultMonitorInterval                = 2 * time.Second
 )
 
 // Config wires core's stateless host mechanisms, embedded store, egress IPC
@@ -35,6 +36,7 @@ type Config struct {
 	ImageImportReserveBytes uint64
 	StandbyPreemptTimeout   time.Duration
 	AutoRenewThrottle       time.Duration
+	MonitorInterval         time.Duration
 }
 
 // Validate checks required dependencies, HostArch, and positive TotalCapacity.
