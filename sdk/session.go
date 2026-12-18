@@ -2,14 +2,14 @@ package sdk
 
 import (
 	"context"
-	"io"
+	"errors"
+	"math"
 	"time"
 
 	"github.com/woxQAQ/silo/protocol"
 )
 
-// ExecResult holds the buffered output and exit status of a completed guest
-// process executed over an OpenSession stream.
+// ExecResult holds the buffered output and exit status of a guest process.
 type ExecResult struct {
 	ProcessID string
 	ExitCode  int
@@ -18,129 +18,100 @@ type ExecResult struct {
 	TimedOut  bool
 }
 
-// FileEntry describes a guest filesystem entry returned by FSStat or FSList.
-type FileEntry struct {
-	Name    string
-	Path    string
-	IsDir   bool
-	Size    int64
-	Mode    uint32
-	ModTime time.Time
-}
-
-// PTYStream represents an interactive terminal stream multiplexed inside an
-// OpenSession connection.
-type PTYStream struct{}
-
-// ProcessID returns the guest process identifier assigned to this PTY stream.
-func (p *PTYStream) ProcessID() string {
-	panic("unimplemented")
-}
-
-// Read reads terminal output bytes from the guest PTY.
-func (p *PTYStream) Read(buf []byte) (int, error) {
-	panic("unimplemented")
-}
-
-// Write writes terminal input bytes to the guest PTY.
-func (p *PTYStream) Write(buf []byte) (int, error) {
-	panic("unimplemented")
-}
-
-// Resize updates the guest PTY window dimensions.
-func (p *PTYStream) Resize(ctx context.Context, cols, rows uint16) error {
-	panic("unimplemented")
-}
-
-// Wait blocks until the PTY process exits or ctx expires and returns the exit
-// status.
-func (p *PTYStream) Wait(ctx context.Context) (int, error) {
-	panic("unimplemented")
-}
-
-// Close closes the PTY stream handle.
-func (p *PTYStream) Close() error {
-	panic("unimplemented")
-}
-
-// Session manages multiplexed protocol.Frame RPCs (process execution,
-// interactive PTYs, persistent shell sessions, and filesystem operations) over
-// an upgraded OpenSession connection.
-type Session struct{}
-
 // Info queries guest workload portal runtime metadata.
 func (s *Session) Info(ctx context.Context) (protocol.WorkloadInfoResponse, error) {
-	panic("unimplemented")
+	var info protocol.WorkloadInfoResponse
+	err := s.rpc(ctx, protocol.MethodWorkloadInfo, struct{}{}, &info)
+	return info, err
 }
 
-// Exec runs a guest command with per-call env, cwd, and user overrides and
-// returns its exit status and captured output streams.
+// Exec captures output until completion. Cancellation returns partial output
+// and attempts to stop an attached process. Persistent shell commands have no
+// independently cancellable process ID.
 func (s *Session) Exec(ctx context.Context, req protocol.ExecRequest) (ExecResult, error) {
-	panic("unimplemented")
+	var result ExecResult
+	if req.TimeoutMs > 0 && req.TimeoutMs <= math.MaxInt64/uint64(time.Millisecond) {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, time.Duration(req.TimeoutMs)*time.Millisecond)
+		defer cancel()
+	}
+	c := &sessionCall{
+		method: protocol.MethodWorkloadExec,
+		event:  result.collect,
+	}
+	err := s.start(ctx, c, req)
+	if err == nil {
+		err = s.await(ctx, c, req.SessionID == "" && !req.Detach)
+	}
+	result.ProcessID = c.processID
+	if err != nil {
+		result.TimedOut = errors.Is(err, context.DeadlineExceeded)
+		return result, err
+	}
+	if result.ProcessID == "" {
+		return result, errors.New("missing guest process ID")
+	}
+	if req.Detach {
+		return result, nil
+	}
+	result.ExitCode, result.TimedOut, err = c.status()
+	return result, err
 }
 
-// OpenPTY launches an interactive terminal process inside the session.
-func (s *Session) OpenPTY(ctx context.Context, req protocol.PTYOpenRequest) (*PTYStream, error) {
-	panic("unimplemented")
+func (r *ExecResult) collect(f *protocol.Frame) error {
+	if len(f.Data) == 0 {
+		return nil
+	}
+	switch f.Params["stream"] {
+	case "stdout":
+		r.Stdout = append(r.Stdout, f.Data...)
+	case "stderr":
+		r.Stderr = append(r.Stderr, f.Data...)
+	default:
+		return errors.New("missing or invalid exec output stream")
+	}
+	return nil
+}
+
+func (c *sessionCall) status() (int, bool, error) {
+	var status struct {
+		ExitCode *int `json:"exit_code"`
+		TimedOut bool `json:"timed_out"`
+	}
+	if err := protocol.DecodeParams(c.params, &status); err != nil {
+		return 0, false, err
+	}
+	if status.ExitCode == nil {
+		return 0, false, errors.New("missing guest exit code")
+	}
+	return *status.ExitCode, status.TimedOut, nil
 }
 
 // ResizePTY updates terminal dimensions for an active PTY process.
 func (s *Session) ResizePTY(ctx context.Context, req protocol.PTYResizeRequest) error {
-	panic("unimplemented")
+	return s.rpc(ctx, protocol.MethodWorkloadPTYResize, req, nil)
 }
 
 // CreateShellSession opens a persistent shell session and returns its ID.
 func (s *Session) CreateShellSession(ctx context.Context, req protocol.SessionCreateRequest) (string, error) {
-	panic("unimplemented")
+	var reply struct {
+		ID string `json:"session_id"`
+	}
+	if err := s.rpc(ctx, protocol.MethodWorkloadSessionCreate, req, &reply); err != nil {
+		return "", err
+	}
+	if reply.ID == "" {
+		return "", errors.New("missing guest shell session ID")
+	}
+	return reply.ID, nil
 }
 
 // RemoveShellSession closes and removes a persistent shell session.
 func (s *Session) RemoveShellSession(ctx context.Context, req protocol.SessionRemoveRequest) error {
-	panic("unimplemented")
-}
-
-// FSRead reads bytes from a guest file.
-func (s *Session) FSRead(ctx context.Context, req protocol.FSReadRequest) ([]byte, error) {
-	panic("unimplemented")
-}
-
-// FSWrite streams bytes from data into a guest file.
-func (s *Session) FSWrite(ctx context.Context, req protocol.FSWriteRequest, data io.Reader) error {
-	panic("unimplemented")
-}
-
-// FSStat returns metadata for a guest filesystem path.
-func (s *Session) FSStat(ctx context.Context, req protocol.FSPathRequest) (FileEntry, error) {
-	panic("unimplemented")
-}
-
-// FSList lists directory entries under a guest filesystem path.
-func (s *Session) FSList(ctx context.Context, req protocol.FSPathRequest) ([]FileEntry, error) {
-	panic("unimplemented")
-}
-
-// FSMkdir creates a directory inside the guest.
-func (s *Session) FSMkdir(ctx context.Context, req protocol.FSPathRequest) error {
-	panic("unimplemented")
-}
-
-// FSRm removes a file or directory inside the guest.
-func (s *Session) FSRm(ctx context.Context, req protocol.FSRmRequest) error {
-	panic("unimplemented")
-}
-
-// FSRename renames or moves a guest filesystem entry.
-func (s *Session) FSRename(ctx context.Context, req protocol.FSRenameRequest) error {
-	panic("unimplemented")
+	return s.rpc(ctx, protocol.MethodWorkloadSessionRemove, req, nil)
 }
 
 // Cancel requests cancellation of an in-flight guest process.
 func (s *Session) Cancel(ctx context.Context, req protocol.CancelRequest) error {
-	panic("unimplemented")
-}
-
-// Close closes the underlying upgraded OpenSession stream and fails any
-// pending in-flight RPC calls cleanly.
-func (s *Session) Close() error {
-	panic("unimplemented")
+	return s.rpc(ctx, protocol.MethodWorkloadCancel, req, nil)
 }

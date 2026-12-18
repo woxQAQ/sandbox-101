@@ -1,0 +1,165 @@
+package sdk
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/woxQAQ/silo/types"
+)
+
+func TestUpgradeRetainsReadAheadAndHalfClose(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, _, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer conn.Close()
+		conn.SetDeadline(time.Now().Add(5 * time.Second))
+		io.WriteString(conn, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: silo-v1\r\nX-Silo-Port-Status: ready\r\n\r\nhead")
+		payload, err := io.ReadAll(conn)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		conn.Write(payload)
+	}))
+	defer server.Close()
+	client, err := NewClient(ClientConfig{
+		BaseURL:    server.URL,
+		Token:      "cap",
+		HTTPClient: server.Client(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	conn, err := client.OpenPort(ctx, "box", 8080)
+	cancel()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	conn.SetDeadline(time.Now().Add(5 * time.Second))
+	if _, err = io.WriteString(conn, "tail"); err != nil {
+		t.Fatal(err)
+	}
+	if err = conn.(interface{ CloseWrite() error }).CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+	data, err := io.ReadAll(conn)
+	if err != nil || string(data) != "headtail" {
+		t.Fatalf("after half-close got %q, %v", data, err)
+	}
+}
+
+type controlTransport func(*http.Request) (*http.Response, error)
+
+func (f controlTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	return f(r)
+}
+
+func TestRetryStopsAtUnknownOutcome(t *testing.T) {
+	var bodies []string
+	var key string
+	transport := controlTransport(func(r *http.Request) (*http.Response, error) {
+		data, err := io.ReadAll(r.Body)
+		r.Body.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r.Header.Get("Idempotency-Key") != key {
+			t.Fatal("request changed idempotency key")
+		}
+		bodies = append(bodies, string(data))
+		code, body := 503, `{"code":"Unavailable","recovery":"Retryable"}`
+		if len(bodies) > 1 {
+			code, body = 504, `{"code":"OutcomeUnknown","recovery":"OutcomeUnknown","target_id":"box"}`
+		}
+		return &http.Response{
+			StatusCode: code,
+			Body:       io.NopCloser(strings.NewReader(body)),
+		}, nil
+	})
+	client, err := NewClient(ClientConfig{
+		BaseURL: "https://node",
+		Token:   "cap",
+		HTTPClient: &http.Client{
+			Transport: transport,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := types.RenewSandboxRequest{
+		SandboxID:        "box",
+		TTLSeconds:       60,
+		ExpectedRevision: 4,
+	}
+	_, err = client.RenewSandbox(t.Context(), req)
+	if !IsRetryable(err) || len(bodies) != 1 {
+		t.Fatalf("unkeyed write sent %d times: %v", len(bodies), err)
+	}
+	bodies = nil
+	key = "key"
+	_, err = client.RenewSandbox(t.Context(), req, WithIdempotencyKey(key))
+	e, ok := AsAPIError(err)
+	if !ok || !IsOutcomeUnknown(err) || e.TargetID != "box" {
+		t.Fatalf("lost reconciliation target: %v", err)
+	}
+	if len(bodies) != 2 || bodies[0] == "" || bodies[0] != bodies[1] {
+		t.Fatalf("unexpected replays: %q", bodies)
+	}
+}
+
+func TestCapabilityCannotFollowRedirect(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/elsewhere" {
+			t.Error("followed a redirect with an authenticated request")
+			return
+		}
+		if r.Header.Get("Authorization") == "" {
+			t.Error("missing initial capability")
+		}
+		http.Redirect(w, r, "/elsewhere", http.StatusTemporaryRedirect)
+	}))
+	defer server.Close()
+	client, err := NewClient(ClientConfig{
+		BaseURL:    server.URL,
+		Token:      "cap",
+		HTTPClient: server.Client(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = client.GetSandbox(t.Context(), "box"); err == nil || IsRetryable(err) {
+		t.Fatalf("unexpected redirect result: %v", err)
+	}
+}
+
+func TestAdminNeverFallsBackToCallerTransport(t *testing.T) {
+	called := false
+	transport := controlTransport(func(*http.Request) (*http.Response, error) {
+		called = true
+		return nil, errors.New("unexpected fallback")
+	})
+	client, err := NewAdminClient(AdminConfig{
+		SocketPath: filepath.Join(t.TempDir(), "missing.sock"),
+		HTTPClient: &http.Client{
+			Transport: transport,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = client.GetNodeStatus(t.Context()); err == nil || called {
+		t.Fatalf("missing socket: err=%v, fallback=%t", err, called)
+	}
+}

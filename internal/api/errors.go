@@ -1,7 +1,12 @@
 package api
 
 import (
+	"encoding/json"
 	"net/http"
+	"strconv"
+	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/woxQAQ/silo/types"
 )
@@ -19,7 +24,26 @@ import (
 //   - OutcomeUnknown  -> 504 Gateway Timeout
 //   - Internal        -> 500 Internal Server Error
 func HTTPStatusForCode(code types.ErrorCode) int {
-	panic("unimplemented")
+	switch code {
+	case types.ErrCodeInvalidInput:
+		return http.StatusBadRequest
+	case types.ErrCodeUnauthenticated:
+		return http.StatusUnauthorized
+	case types.ErrCodeForbidden:
+		return http.StatusForbidden
+	case types.ErrCodeNotFound:
+		return http.StatusNotFound
+	case types.ErrCodeConflict:
+		return http.StatusConflict
+	case types.ErrCodeIncompatible:
+		return http.StatusUnprocessableEntity
+	case types.ErrCodeExhausted, types.ErrCodeUnavailable:
+		return http.StatusServiceUnavailable
+	case types.ErrCodeOutcomeUnknown:
+		return http.StatusGatewayTimeout
+	default:
+		return http.StatusInternalServerError
+	}
 }
 
 // WriteError projects err through types.ToAPIError(err, requestID) so raw
@@ -27,17 +51,42 @@ func HTTPStatusForCode(code types.ErrorCode) int {
 // the HTTP boundary, sets Retry-After when RetryAfterMs > 0, and writes the
 // JSON error response.
 func WriteError(w http.ResponseWriter, requestID string, err error) {
-	panic("unimplemented")
+	out := types.ToAPIError(err, requestID)
+	if out.RequestID != "" {
+		w.Header().Set(HeaderRequestID, out.RequestID)
+	} else {
+		w.Header().Del(HeaderRequestID)
+	}
+	if ms := out.RetryAfterMs; ms > 0 {
+		w.Header().Set("Retry-After", strconv.FormatUint(1+(ms-1)/1000, 10))
+	}
+	WriteJSON(w, HTTPStatusForCode(out.Code), out)
 }
 
 // WriteJSON encodes payload as application/json with the given HTTP status.
 func WriteJSON(w http.ResponseWriter, status int, payload any) {
-	panic("unimplemented")
+	data, err := json.Marshal(payload)
+	if err != nil {
+		WriteError(w, w.Header().Get(HeaderRequestID), err)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_, _ = w.Write(data)
 }
 
 // ParseIdempotencyKey validates an optional Idempotency-Key header value,
 // rejecting keys longer than MaxIdempotencyKeyLen bytes or containing control
 // characters with types.ErrCodeInvalidInput.
 func ParseIdempotencyKey(raw string) (string, error) {
-	panic("unimplemented")
+	if len(raw) > MaxIdempotencyKeyLen || !utf8.ValidString(raw) || strings.IndexFunc(raw, unicode.IsControl) >= 0 {
+		return "", invalid
+	}
+	return raw, nil
 }
+
+var (
+	invalid         = types.NewError(types.ErrCodeInvalidInput, "api.request", "", nil)
+	forbidden       = types.NewError(types.ErrCodeForbidden, "api.authorize", "", nil)
+	unauthenticated = types.NewError(types.ErrCodeUnauthenticated, "api.authenticate", "", nil)
+)

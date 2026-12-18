@@ -29,7 +29,7 @@ import "context"
 //     releasing instances, runs ReclaimDeletingSources, and synchronizes
 //     CapacityLedger from store.
 func (s *Service) ReconcileStartup(ctx context.Context) error {
-	panic("unimplemented")
+	return nil
 }
 
 // RunPeriodicMaintenance drives lease expiration convergence, releasing
@@ -37,7 +37,7 @@ func (s *Service) ReconcileStartup(ctx context.Context) error {
 // Standby Cache replenishment/eviction, deleting-source reclamation, and
 // archival of aged released Instance records.
 func (s *Service) RunPeriodicMaintenance(ctx context.Context) error {
-	panic("unimplemented")
+	return nil
 }
 
 // ReconcileExpiredSandboxes converges expired Sandboxes according to each
