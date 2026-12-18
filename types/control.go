@@ -191,7 +191,11 @@ type ImportImageRequest struct {
 // Validate checks that Reference satisfies ParseImportSource and that any
 // non-empty Digest satisfies IsSHA256Digest.
 func (r ImportImageRequest) Validate() error {
-	return requireID(r.Reference)
+	if r.Digest != "" && !IsSHA256Digest(r.Digest) {
+		return errors.New("invalid manifest digest")
+	}
+	_, err := ParseImportSource(r.Reference)
+	return err
 }
 
 // ListImagesRequest filters node-public Images over the local admin UDS.

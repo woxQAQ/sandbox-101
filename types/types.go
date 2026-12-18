@@ -106,6 +106,10 @@ func (s SandboxSource) Validate() error {
 	if !s.Kind.Valid() {
 		return errors.New("invalid sandbox source")
 	}
+	if s.Kind == SandboxSourceImage {
+		_, err := ParseSandboxImageSource(s.ID)
+		return err
+	}
 	return requireID(s.ID)
 }
 

@@ -11,6 +11,7 @@ import (
 	"io"
 	"math"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -55,13 +56,52 @@ type RegistryConfig struct {
 	MaxCompressedPullBytes         uint64        `json:"max_compressed_pull_bytes,omitempty"`
 }
 
-// Validate checks host registry policy allowlists (registry host/prefix entries,
-// private registry hostnames, CIDR prefixes, insecure HTTP allowlist entries),
-// optional clean absolute AuthFile path, concurrency quotas (including
-// MaxConcurrentPullsPerNamespace <= MaxConcurrentPulls), and non-negative pull
-// and stall-guard timeouts.
+func (r *RegistryConfig) defaults() {
+	r.MaxConcurrentPulls = cmp.Or(r.MaxConcurrentPulls, DefaultMaxConcurrentPulls)
+	r.MaxConcurrentPullsPerNamespace = cmp.Or(r.MaxConcurrentPullsPerNamespace, min(DefaultMaxConcurrentPullsPerNamespace, r.MaxConcurrentPulls))
+	r.PullTimeout = cmp.Or(r.PullTimeout, DefaultPullTimeout)
+	r.StallWindow = cmp.Or(r.StallWindow, DefaultPullStallWindow)
+	r.StallMinBytes = cmp.Or(r.StallMinBytes, DefaultPullStallMinBytes)
+}
+
+// Validate checks the policy without touching the network or credentials.
 func (r RegistryConfig) Validate() error {
-	panic("unimplemented")
+	r.defaults()
+	if r.MaxConcurrentPullsPerNamespace < 1 || r.MaxConcurrentPullsPerNamespace > r.MaxConcurrentPulls {
+		return errors.New("invalid registry pull concurrency limits")
+	}
+	if min(r.PullTimeout, r.StallWindow) < 0 {
+		return errors.New("negative registry duration")
+	}
+	if max(r.MaxMetadataBytes, r.MaxCompressedPullBytes, r.StallMinBytes) >= math.MaxInt64 {
+		return errors.New("registry byte limit exceeds stream bounds")
+	}
+	if p := r.AuthFile; p != "" && !validDaemonPath(p) {
+		return errors.New("invalid registry auth_file path")
+	}
+	for _, entry := range r.AllowedRegistries {
+		if err := types.ValidateRegistryPrefix(entry); err != nil {
+			return err
+		}
+	}
+	for _, hosts := range [][]string{r.AllowedPrivateRegistries, r.AllowInsecureHTTPRegistries} {
+		for _, host := range hosts {
+			if strings.Contains(host, "/") || types.ValidateRegistryPrefix(host) != nil {
+				return errors.New("expected exact registry host with optional port")
+			}
+		}
+	}
+	for _, cidr := range r.AllowedPrivateCIDRs {
+		prefix, err := netip.ParsePrefix(cidr)
+		if err != nil || prefix.Bits() == 0 || prefix != prefix.Masked() || prefix.Addr().Is4In6() {
+			return errors.New("invalid private registry network prefix")
+		}
+	}
+	return nil
+}
+
+func validDaemonPath(p string) bool {
+	return filepath.IsAbs(p) && p != "/" && filepath.Clean(p) == p && !strings.ContainsRune(p, 0)
 }
 
 // DaemonConfig defines the startup configuration for the primary silo daemon
@@ -134,6 +174,7 @@ func LoadConfig(args []string) (DaemonConfig, error) {
 	c.EgressDialTimeout = cmp.Or(c.EgressDialTimeout, DefaultEgressDialTimeout)
 	c.MaintenanceInterval = cmp.Or(c.MaintenanceInterval, DefaultMaintenanceInterval)
 	c.ShutdownTimeout = cmp.Or(c.ShutdownTimeout, DefaultShutdownTimeout)
+	c.Registry.defaults()
 	if err := c.Validate(); err != nil {
 		return DaemonConfig{}, err
 	}
@@ -155,6 +196,9 @@ func (c DaemonConfig) runtimeConfig() vmm.Config {
 
 // Validate checks the configuration before any privileged host operations.
 func (c DaemonConfig) Validate() error {
+	if err := c.Registry.Validate(); err != nil {
+		return err
+	}
 	if err := c.runtimeConfig().Validate(); err != nil {
 		return err
 	}
@@ -162,7 +206,7 @@ func (c DaemonConfig) Validate() error {
 		return errors.New("invalid listen_addr")
 	}
 	for _, p := range []string{c.DataDir, c.StorePath, c.AdminSocketPath, c.EgressSocketPath} {
-		if !filepath.IsAbs(p) || p == "/" || filepath.Clean(p) != p || strings.ContainsRune(p, 0) {
+		if !validDaemonPath(p) {
 			return fmt.Errorf("invalid daemon path %q", p)
 		}
 	}

@@ -1,7 +1,9 @@
 package store
 
 import (
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"time"
 
 	"github.com/woxQAQ/silo/internal/store/internal/dbgen"
@@ -13,7 +15,7 @@ func (r reader) GetImage(digest string) (ImageRecord, error) {
 }
 
 func (r reader) ResolveReadyImageByReference(reference string) (ImageRecord, error) {
-	panic("unimplemented")
+	return image(r.q.ResolveReadyImageByReference(r.ctx, reference))
 }
 
 func (r reader) ListDeletingImages() ([]ImageRecord, error) {
@@ -74,15 +76,49 @@ func (t transaction) CreateImage(rec ImageRecord) error {
 }
 
 func (t transaction) EnsureImportingImage(digest string, now time.Time) (ImageRecord, bool, error) {
-	panic("unimplemented")
+	rec, err := t.GetImage(digest)
+	if errors.Is(err, sql.ErrNoRows) {
+		rec = ImageRecord{
+			Image: types.Image{
+				Digest:    digest,
+				State:     types.ImageStateImporting,
+				CreatedAt: now,
+			},
+			UpdatedAt: now,
+		}
+		if err := t.CreateImage(rec); err != nil {
+			return ImageRecord{}, false, err
+		}
+		return rec, true, nil
+	}
+	if rec.Image.State == types.ImageStateDeleting {
+		return ImageRecord{}, false, conflict("store.image.deleting")
+	}
+	return rec, false, err
 }
 
 func (t transaction) UpsertImageReference(reference, digest string, now time.Time) error {
-	panic("unimplemented")
+	if err := t.readyImage(digest); err != nil {
+		return err
+	}
+	return t.bindReference(reference, digest, now)
+}
+
+func (t transaction) bindReference(reference, digest string, now time.Time) error {
+	ref, err := types.ParseImageRef(reference)
+	if err != nil || ref.Canonical() != reference {
+		return invalid("store.image.reference")
+	}
+	return dbError(t.q.UpsertImageReference(t.ctx, dbgen.UpsertImageReferenceParams{
+		Reference: reference,
+		Digest:    digest,
+		UpdatedAt: stamp(now),
+	}))
 }
 
 func (t transaction) MarkImportingImagesDeleting(now time.Time) (int64, error) {
-	panic("unimplemented")
+	n, err := t.q.MarkImportingImagesDeleting(t.ctx, stamp(now))
+	return n, dbError(err)
 }
 
 func (t transaction) MarkImageReady(u ImageReadyUpdate) error {
@@ -90,7 +126,7 @@ func (t transaction) MarkImageReady(u ImageReadyUpdate) error {
 	if err != nil {
 		return err
 	}
-	return changed(t.q.MarkImageReady(t.ctx, dbgen.MarkImageReadyParams{
+	err = changed(t.q.MarkImageReady(t.ctx, dbgen.MarkImageReadyParams{
 		Digest:           u.Digest,
 		Arch:             u.Arch,
 		DefaultGuestJson: string(guest),
@@ -98,6 +134,10 @@ func (t transaction) MarkImageReady(u ImageReadyUpdate) error {
 		SizeBytes:        int64(u.SizeBytes),
 		UpdatedAt:        stamp(u.UpdatedAt),
 	}))
+	if err != nil || u.Reference == "" {
+		return err
+	}
+	return t.bindReference(u.Reference, u.Digest, u.UpdatedAt)
 }
 
 func (r reader) checkImageReferences(digest string) error {
@@ -130,6 +170,9 @@ func (t transaction) MarkImageDeleting(digest string, now time.Time) (int64, err
 		UpdatedAt: stamp(now),
 	})); err != nil {
 		return 0, err
+	}
+	if _, err := t.q.DeleteImageReferencesForDigest(t.ctx, digest); err != nil {
+		return 0, dbError(err)
 	}
 	return t.q.MarkStandbyReleasingForImage(t.ctx, dbgen.MarkStandbyReleasingForImageParams{
 		ImageDigest: digest,

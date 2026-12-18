@@ -1,7 +1,9 @@
 package main
 
 import (
+	"encoding/json"
 	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -16,8 +18,73 @@ func TestDeploymentConfig(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", path, err)
 		}
+		if cfg.Registry.MaxConcurrentPullsPerNamespace < 1 || cfg.Registry.StallWindow <= 0 {
+			t.Fatal("deployment must retain bounded admin pulls")
+		}
 		if cfg.VMMUID == cfg.UnpackUID || cfg.VMMGID == cfg.EgressGID || cfg.VMMGID == cfg.UnpackGID || cfg.UnpackGID == cfg.EgressGID {
 			t.Fatalf("%s: worker, VMM and proxy must have separate privileges", path)
+		}
+	}
+}
+
+func TestRegistryPolicyLoading(t *testing.T) {
+	base, err := os.ReadFile("../../deploy/host/silo.example.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]json.RawMessage
+	if err := json.Unmarshal(base, &doc); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "host.json")
+	load := func(policy string) (DaemonConfig, error) {
+		t.Helper()
+		doc["registry"] = json.RawMessage(policy)
+		data, err := json.Marshal(doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return LoadConfig([]string{"serve", "--config", path})
+	}
+	cfg, err := load(`{}`)
+	if err != nil || cfg.Registry.AllowCreatePull {
+		t.Fatalf("implicit pulls must be opt-in: %v", err)
+	}
+	cfg, err = load(`{
+		"allow_create_pull":true, "max_concurrent_pulls":1,
+		"allowed_registries":["docker.io/library", "build.example:5000/team"],
+		"allowed_private_registries":["build.example:5000"],
+		"allowed_private_cidrs":["10.0.0.0/8", "fd00::/8"],
+		"auth_file":"/run/secrets/auth.json"
+	}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := cfg.Registry
+	if !r.AllowCreatePull || r.MaxConcurrentPullsPerNamespace != 1 || min(r.PullTimeout, r.StallWindow) <= 0 || r.StallMinBytes == 0 {
+		t.Fatal("partial policy lost its limits or left pulls unbounded")
+	}
+	for _, policy := range []string{
+		`{"allowed_registries":["https://reg.example"]}`,
+		`{"allowed_registries":["reg.example/team/../other"]}`,
+		`{"allowed_registries":["reg.example/team:tag"]}`,
+		`{"allowed_private_registries":["*.example"]}`,
+		`{"allow_insecure_http_registries":["host:5000/team"]}`,
+		`{"allowed_private_cidrs":["10.1.2.3/8"]}`,
+		`{"allowed_private_cidrs":["0.0.0.0/0"]}`,
+		`{"auth_file":"relative"}`,
+		`{"auth_file":"/srv/../secret"}`,
+		`{"max_concurrent_pulls":1,"max_concurrent_pulls_per_namespace":2}`,
+		`{"max_concurrent_pulls":-1}`,
+		`{"stall_window":-1}`,
+		`{"pull_timeout":-1}`,
+		`{"allowed_registry":["host"]}`,
+	} {
+		if _, err := load(policy); err == nil {
+			t.Errorf("accepted invalid registry policy %s", policy)
 		}
 	}
 }
