@@ -21,8 +21,9 @@ type Service struct {
 	gates     *AdmissionRegistry
 	idem      *IdempotencyCoordinator
 	imports   *ImportCoalescer
+	pullQuota *PullQuota
 	ledger    *CapacityLedger
-	images    sync.Mutex // protects shared layer references through publication and removal
+	images    sync.Mutex // guards only sub-millisecond catalog commit/DB publish against shared-layer reclamation
 	snapshots sync.Mutex // serializes deletion and collection independently of OCI unpack
 
 	monitor    *InstanceMonitor
@@ -75,6 +76,7 @@ func NewService(cfg Config) (*Service, error) {
 		gates:     NewAdmissionRegistry(),
 		idem:      NewIdempotencyCoordinator(cfg.Store, cfg.Clock),
 		imports:   NewImportCoalescer(),
+		pullQuota: NewPullQuota(cfg.MaxConcurrentPulls, cfg.MaxConcurrentPullsPerNamespace),
 		ledger:    NewCapacityLedger(cfg.TotalCapacity),
 		wake:      NewWakeCoalescer(),
 		autoRenew: NewAutoRenewTracker(cfg.AutoRenewThrottle, cfg.Clock),

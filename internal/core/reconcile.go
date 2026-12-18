@@ -268,8 +268,9 @@ func (s *Service) collectStartup(ctx context.Context) error {
 	return errors.Join(err, s.ReclaimDeletingSources(ctx))
 }
 
-// There are no live writers before the listeners open. Only here can we
-// safely abandon all pre-effect reservations and unfinished captures.
+// There are no live writers before the listeners open. Only here can we safely
+// abandon all pre-effect reservations, unfinished captures, and residual
+// importing images (transitioned to deleting via MarkImportingImagesDeleting).
 func (s *Service) prepareRecovery(ctx context.Context, bootID string) error {
 	now := s.cfg.Clock()
 	return s.db.WriteTx(ctx, func(tx store.Tx) error {

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
-	"path/filepath"
 	"time"
 
 	"github.com/woxQAQ/silo/internal/storage"
@@ -14,15 +13,23 @@ import (
 )
 
 func (s *Service) ImportImage(ctx context.Context, req types.ImportImageRequest) (types.Image, error) {
-	if err := req.Validate(); err != nil || !filepath.IsAbs(req.Reference) {
+	if err := req.Validate(); err != nil {
 		return types.Image{}, types.NewError(types.ErrCodeInvalidInput, "import", "", err)
 	}
-	key := "path:" + req.Reference
-	if req.Digest != "" {
-		key = "digest:" + req.Digest
+	parsed, err := types.ParseImportSource(req.Reference)
+	if err != nil {
+		return types.Image{}, types.NewError(types.ErrCodeInvalidInput, "import", "", err)
 	}
 	if err := s.importAllowed(ctx); err != nil {
 		return types.Image{}, err
+	}
+	if parsed.Kind == types.ImportSourceRef {
+		return s.importRemoteImage(ctx, parsed.Ref, req.Digest)
+	}
+	req.Reference = parsed.Path
+	key := "path:" + req.Reference
+	if req.Digest != "" {
+		key = "digest:" + req.Digest
 	}
 	return s.imports.Do(ctx, key, func(ctx context.Context) (types.Image, error) {
 		return s.importImage(ctx, req)

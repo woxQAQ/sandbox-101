@@ -19,19 +19,21 @@ import (
 	"github.com/woxQAQ/silo/types"
 )
 
-// Default capacity reservation, standby cache, auto-renew, and maintenance
-// bounds.
+// Default capacity reservation, remote pull concurrency, standby cache,
+// auto-renew, and maintenance bounds.
 const (
-	DefaultImageImportReserveBytes uint64 = 512 << 20
-	DefaultStandbyPreemptTimeout          = 2 * time.Second
-	DefaultStandbyMaxPerTuple             = 2
-	DefaultStandbyTotalMax                = 8
-	DefaultStandbyIdleTTL                 = 10 * time.Minute
-	DefaultStandbyHeatWindow              = 10 * time.Minute
-	DefaultAutoRenewThrottle              = 30 * time.Second
-	DefaultMonitorInterval                = 2 * time.Second
-	DefaultStuckReleasingAge              = time.Minute
-	DefaultReleasedRetention              = 24 * time.Hour
+	DefaultImageImportReserveBytes        uint64 = 512 << 20
+	DefaultMaxConcurrentPulls                    = 4
+	DefaultMaxConcurrentPullsPerNamespace        = 2
+	DefaultStandbyPreemptTimeout                 = 2 * time.Second
+	DefaultStandbyMaxPerTuple                    = 2
+	DefaultStandbyTotalMax                       = 8
+	DefaultStandbyIdleTTL                        = 10 * time.Minute
+	DefaultStandbyHeatWindow                     = 10 * time.Minute
+	DefaultAutoRenewThrottle                     = 30 * time.Second
+	DefaultMonitorInterval                       = 2 * time.Second
+	DefaultStuckReleasingAge                     = time.Minute
+	DefaultReleasedRetention                     = 24 * time.Hour
 )
 
 // Config wires core's stateless host mechanisms, embedded store, egress IPC
@@ -39,27 +41,30 @@ const (
 // supply StorePath so NewService opens and owns the SQLite store internally;
 // Store may be supplied directly when injecting an already-open store.
 type Config struct {
-	HostArch                string
-	TotalCapacity           types.Capacity
-	Store                   *store.Store
-	StorePath               string
-	StoreBusyTimeout        time.Duration
-	StoreReadPoolSize       int
-	Storage                 storage.Manager
-	Runtime                 runtime.Manager
-	Egress                  EgressClient
-	IDGenerator             func(prefix string) (string, error)
-	Clock                   func() time.Time
-	ImageImportReserveBytes uint64
-	StandbyPreemptTimeout   time.Duration
-	StandbyMaxPerTuple      int
-	StandbyTotalMax         int
-	StandbyIdleTTL          time.Duration
-	StandbyHeatWindow       time.Duration
-	AutoRenewThrottle       time.Duration
-	MonitorInterval         time.Duration
-	StuckReleasingAge       time.Duration
-	ReleasedRetention       time.Duration
+	HostArch                       string
+	TotalCapacity                  types.Capacity
+	Store                          *store.Store
+	StorePath                      string
+	StoreBusyTimeout               time.Duration
+	StoreReadPoolSize              int
+	Storage                        storage.Manager
+	Runtime                        runtime.Manager
+	Egress                         EgressClient
+	IDGenerator                    func(prefix string) (string, error)
+	Clock                          func() time.Time
+	ImageImportReserveBytes        uint64
+	AllowCreatePull                bool
+	MaxConcurrentPulls             int
+	MaxConcurrentPullsPerNamespace int
+	StandbyPreemptTimeout          time.Duration
+	StandbyMaxPerTuple             int
+	StandbyTotalMax                int
+	StandbyIdleTTL                 time.Duration
+	StandbyHeatWindow              time.Duration
+	AutoRenewThrottle              time.Duration
+	MonitorInterval                time.Duration
+	StuckReleasingAge              time.Duration
+	ReleasedRetention              time.Duration
 }
 
 // Validate checks required dependencies, HostArch, and positive TotalCapacity.
@@ -73,8 +78,10 @@ func (c Config) Validate() error {
 		return errors.New("missing store or store path")
 	case c.Storage == nil || c.Runtime == nil || c.Egress == nil:
 		return errors.New("storage, runtime and egress are required")
-	case min(c.StoreReadPoolSize, c.StandbyMaxPerTuple, c.StandbyTotalMax) < 0:
-		return errors.New("negative pool size or standby limit")
+	case min(c.StoreReadPoolSize, c.StandbyMaxPerTuple, c.StandbyTotalMax, c.MaxConcurrentPulls, c.MaxConcurrentPullsPerNamespace) < 0:
+		return errors.New("negative pool size, pull quota, or standby limit")
+	case c.MaxConcurrentPulls > 0 && c.MaxConcurrentPullsPerNamespace > c.MaxConcurrentPulls:
+		return errors.New("per-namespace pull quota exceeds node pull quota")
 	case min(c.StoreBusyTimeout, c.StandbyPreemptTimeout, c.StandbyIdleTTL, c.StandbyHeatWindow,
 		c.AutoRenewThrottle, c.MonitorInterval, c.StuckReleasingAge, c.ReleasedRetention) < 0:
 		return errors.New("negative core duration")
@@ -94,6 +101,8 @@ func (c *Config) defaults() {
 		}
 	}
 	c.ImageImportReserveBytes = cmp.Or(c.ImageImportReserveBytes, DefaultImageImportReserveBytes)
+	c.MaxConcurrentPulls = cmp.Or(c.MaxConcurrentPulls, DefaultMaxConcurrentPulls)
+	c.MaxConcurrentPullsPerNamespace = cmp.Or(c.MaxConcurrentPullsPerNamespace, min(DefaultMaxConcurrentPullsPerNamespace, c.MaxConcurrentPulls))
 	c.StandbyPreemptTimeout = cmp.Or(c.StandbyPreemptTimeout, DefaultStandbyPreemptTimeout)
 	c.StandbyMaxPerTuple = cmp.Or(c.StandbyMaxPerTuple, DefaultStandbyMaxPerTuple)
 	c.StandbyTotalMax = cmp.Or(c.StandbyTotalMax, DefaultStandbyTotalMax)

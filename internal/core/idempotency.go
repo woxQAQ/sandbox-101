@@ -328,7 +328,10 @@ func unknownOutcome(rec store.IdempotencyRecord, cause error) error {
 	return err
 }
 
-// ImportCoalescer shares only concurrent imports of the same public source.
+// ImportCoalescer shares concurrent imports/pulls of the same canonical input
+// or single-platform digest. Individual waiter cancellations detach only that
+// caller; the underlying in-flight context is canceled only when all active
+// waiters for that flight have canceled.
 type ImportCoalescer struct {
 	imports flights[types.Image]
 }

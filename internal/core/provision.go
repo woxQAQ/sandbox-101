@@ -16,6 +16,13 @@ import (
 )
 
 func (s *Service) create(ctx context.Context, ns string, req types.CreateSandboxRequest, e *IdempotencyExecution) (json.RawMessage, error) {
+	if req.Source.Kind == types.SandboxSourceImage && !types.IsSHA256Digest(req.Source.ID) {
+		digest, err := s.resolveCreateImage(ctx, ns, req.Source)
+		if err != nil {
+			return nil, err
+		}
+		req.Source.ID = digest
+	}
 	now := s.cfg.Clock()
 	box := store.SandboxRecord{
 		PendingOp:  store.PendingOpCreate,
