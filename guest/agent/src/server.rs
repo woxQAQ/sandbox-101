@@ -46,7 +46,19 @@ impl Output {
 }
 pub type Input = mpsc::Receiver<Frame>;
 
-pub async fn serve_connection<S>(agent: Arc<Agent>, mut stream: S, portal: Portal) -> Result<()>
+pub fn serve_connection<S>(
+    agent: Arc<Agent>,
+    stream: S,
+    portal: Portal,
+) -> impl Future<Output = Result<()>>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let gate = (portal == Portal::Workload).then_some(&agent.workloads);
+    crate::Streams::track(gate, serve(agent.clone(), stream, portal))
+}
+
+async fn serve<S>(agent: Arc<Agent>, mut stream: S, portal: Portal) -> Result<()>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
@@ -76,8 +88,9 @@ where
     let (mut read, mut write) = tokio::io::split(stream);
     let (tx, mut rx) = mpsc::channel::<Frame>(8);
     let cancel = CancellationToken::new();
+    let _disconnect = cancel.clone().drop_guard();
     let writer_cancel = cancel.clone();
-    let writer = tokio::spawn(async move {
+    let writer = async move {
         loop {
             tokio::select! {
                 _ = writer_cancel.cancelled() => break,
@@ -93,7 +106,7 @@ where
                 }
             }
         }
-    });
+    };
     let active: Arc<Mutex<BTreeMap<String, mpsc::Sender<Frame>>>> =
         Arc::new(Mutex::new(BTreeMap::new()));
     let outcome = async {
@@ -189,11 +202,11 @@ where
             });
         }
         Ok(())
+    };
+    tokio::select! {
+        result = outcome => result,
+        () = writer => Ok(()),
     }
-    .await;
-    cancel.cancel();
-    writer.await?;
-    outcome
 }
 
 async fn dispatch(agent: Arc<Agent>, portal: Portal, out: &Output, input: Input) -> Result<()> {
@@ -203,36 +216,16 @@ async fn dispatch(agent: Arc<Agent>, portal: Portal, out: &Output, input: Input)
         return match f.method.as_str() {
             "ping" | "reseed" | "clock_sync" => out.send(crate::system::dispatch(f)?).await,
             "activate" => out.send(crate::system::activate(&agent, f).await?).await,
-            "prepare_template" => {
-                out.send(crate::system::prepare_template(&agent, f).await?)
-                    .await
-            }
-            "quiesce" => {
-                agent
-                    .quiesced
-                    .store(true, std::sync::atomic::Ordering::SeqCst);
-                let running = agent
-                    .processes
-                    .lock()
-                    .await
-                    .values()
-                    .filter(|p| p.status.lock().unwrap().exit.is_none())
-                    .count();
-                let sessions = agent.sessions.lock().await.len();
-                let in_flight = 128 - agent.requests.available_permits()
-                    + agent
-                        .active_streams
-                        .load(std::sync::atomic::Ordering::SeqCst);
-                out.done(json!({
-                    "quiescent": running == 0 && sessions == 0 && in_flight == 0,
-                    "in_flight": in_flight,
-                    "running_processes": running,
-                    "sessions": sessions,
-                }))
-                .await
-            }
+            "quiesce" => out.send(crate::system::quiesce(&agent, f).await?).await,
+            "unquiesce" => out.send(crate::system::unquiesce(&agent, f).await?).await,
             _ => bail!(Unauthorized => "method is not authorized on control portal"),
         };
+    }
+    if matches!(
+        f.method.as_str(),
+        "ping" | "reseed" | "clock_sync" | "activate" | "quiesce" | "unquiesce"
+    ) {
+        bail!(Unauthorized => "method is not authorized on workload portal")
     }
     ensure!(
         !agent.quiesced.load(std::sync::atomic::Ordering::SeqCst) || f.method == "info",
@@ -245,17 +238,13 @@ async fn dispatch(agent: Arc<Agent>, portal: Portal, out: &Output, input: Input)
                 "protocol": 1,
                 "portal": "workload",
                 "sandbox_id": a.sandbox_id,
-                "network": a.network,
-                "active": !a.sandbox_id.is_empty(),
+                "active": a.is_active(),
                 "processes": agent.processes.lock().await.len(),
-                "in_flight": (128 - agent.requests.available_permits())
+                "in_flight": (crate::REQUEST_SLOTS - agent.requests.available_permits())
                     + agent.active_streams.load(std::sync::atomic::Ordering::SeqCst),
                 "quiesced": agent.quiesced.load(std::sync::atomic::Ordering::SeqCst),
             }))
             .await
-        }
-        "ping" | "reseed" | "clock_sync" | "activate" | "quiesce" | "prepare_template" => {
-            bail!(Unauthorized => "method is not authorized on workload portal")
         }
         "exec" if p.get("session_id").is_some() => crate::session::execute(&agent, out).await,
         "exec" | "pty_open" => crate::process::execute(&agent, out, input).await,
@@ -288,14 +277,7 @@ async fn dispatch(agent: Arc<Agent>, portal: Portal, out: &Output, input: Input)
 }
 
 pub async fn next_upload_input(input: &mut Input, out: &Output) -> Result<Frame> {
-    next_upload_input_with_timeout(input, out, Duration::from_secs(60)).await
-}
-
-async fn next_upload_input_with_timeout(
-    input: &mut Input,
-    out: &Output,
-    timeout: Duration,
-) -> Result<Frame> {
+    let timeout = Duration::from_secs(60);
     tokio::select! {
         _ = out.cancel.cancelled() => bail!(Internal => "connection closed"),
         result = tokio::time::timeout(timeout, input.recv()) => {
@@ -336,50 +318,32 @@ pub(crate) fn request_context(frame: &Frame) -> String {
 mod input_timeout_tests {
     use super::*;
 
-    fn test_output() -> (Output, mpsc::Receiver<Frame>) {
-        let (tx, rx) = mpsc::channel(4);
+    #[tokio::test(start_paused = true)]
+    async fn idle_upload_expires_while_interactive_input_waits_for_disconnect() {
+        let (_upload_tx, mut upload) = mpsc::channel(1);
+        let (_stdin_tx, mut stdin) = mpsc::channel(1);
         let out = Output {
-            request: Frame {
-                id: "1".into(),
-                method: "test".into(),
-                ..Default::default()
-            },
-            tx,
+            request: Frame::default(),
+            tx: mpsc::channel(1).0,
             cancel: CancellationToken::new(),
         };
-        (out, rx)
-    }
-
-    #[tokio::test]
-    async fn upload_input_times_out_when_idle() {
-        let (_tx, mut rx) = mpsc::channel(1);
-        let (out, _out_rx) = test_output();
-        let err = next_upload_input_with_timeout(&mut rx, &out, Duration::from_millis(20))
+        let process = next_process_input(&mut stdin, &out);
+        tokio::pin!(process);
+        let start = tokio::time::Instant::now();
+        tokio::select! {
+            biased;
+            _ = &mut process => panic!("interactive input ended before disconnect"),
+            result = next_upload_input(&mut upload, &out) => {
+                assert_eq!(result.unwrap_err().code, ErrorCode::Internal);
+                assert!(start.elapsed() >= Duration::from_secs(60));
+            }
+            _ = tokio::time::sleep(Duration::from_secs(65)) => panic!("upload remained open"),
+        }
+        out.cancel.cancel();
+        let err = tokio::time::timeout(Duration::from_secs(1), process)
             .await
+            .unwrap()
             .unwrap_err();
         assert_eq!(err.code, ErrorCode::Internal);
-    }
-
-    #[tokio::test]
-    async fn process_input_survives_idle_and_cancels_on_disconnect() {
-        let (tx, mut rx) = mpsc::channel(1);
-        let (out, _out_rx) = test_output();
-        let fut = tokio::spawn(async move { next_process_input(&mut rx, &out).await });
-        tokio::time::sleep(Duration::from_millis(40)).await;
-        assert!(
-            !fut.is_finished(),
-            "process input must not time out while idle"
-        );
-        tx.send(Frame {
-            id: "1".into(),
-            data: b"hi".to_vec(),
-            eof: true,
-            ..Default::default()
-        })
-        .await
-        .unwrap();
-        let frame = fut.await.unwrap().unwrap();
-        assert_eq!(frame.data, b"hi");
-        assert!(frame.eof);
     }
 }

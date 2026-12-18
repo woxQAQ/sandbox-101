@@ -1,203 +1,235 @@
-// Package types defines Silo's wire data without host execution dependencies.
+// Package types defines Silo's public domain views, control-plane requests,
+// offline capability tokens, declarative egress sealing contracts, and
+// canonical error recovery types.
 package types
 
-import "time"
-
-// Provision sources identify how a sandbox's initial physical VM was produced.
-const (
-	ProvisionCold  = "cold"  // Fresh VM booted from the OCI/EROFS image.
-	ProvisionClone = "clone" // Fresh VM restored from an immutable snapshot via COW.
-	ProvisionWarm  = "warm"  // Already-running unbound warm pool VM bound to the tenant.
-	ProvisionFork  = "fork"  // Branch produced by the batch Fork clone path.
+import (
+	"errors"
+	"regexp"
+	"strings"
+	"time"
+	"unicode/utf8"
 )
 
-// Policy modes select the sandbox outbound network model.
+// ImageState enumerates the lifecycle states of a node-public immutable Image.
+type ImageState string
+
 const (
-	PolicyModeNone   = "none"
-	PolicyModeProxy  = "proxy"
-	PolicyModeDirect = "direct"
+	ImageStateImporting ImageState = "importing"
+	ImageStateReady     ImageState = "ready"
+	ImageStateDeleting  ImageState = "deleting"
 )
 
-// Lease expiration actions choose what happens when a running sandbox lease expires.
+// Valid reports whether s is a defined ImageState.
+func (s ImageState) Valid() bool {
+	return s == ImageStateImporting || s == ImageStateReady || s == ImageStateDeleting
+}
+
+// SnapshotState enumerates the lifecycle states of a namespace-private full
+// machine Snapshot.
+type SnapshotState string
+
 const (
-	OnExpirePause = "pause"
-	OnExpireKill  = "kill"
+	SnapshotStateCapturing SnapshotState = "capturing"
+	SnapshotStateReady     SnapshotState = "ready"
+	SnapshotStateDeleting  SnapshotState = "deleting"
 )
 
-// Sandbox states describe the tenant-visible lifecycle of a logical sandbox.
+// Valid reports whether s is a defined SnapshotState.
+func (s SnapshotState) Valid() bool {
+	return s == SnapshotStateCapturing || s == SnapshotStateReady || s == SnapshotStateDeleting
+}
+
+// SandboxState enumerates the lifecycle states of a Sandbox aggregate root.
+type SandboxState string
+
 const (
-	StateProvisioning = "provisioning"
-	StateRunning      = "running"
-	StatePaused       = "paused"
-	StateFailed       = "failed"
-	StateDeleting     = "deleting"
-	StateTerminated   = "terminated"
-	StateQuarantined  = "quarantined"
+	SandboxStateCreating  SandboxState = "creating"
+	SandboxStateRunning   SandboxState = "running"
+	SandboxStatePaused    SandboxState = "paused"
+	SandboxStateFailed    SandboxState = "failed"
+	SandboxStateDestroyed SandboxState = "destroyed"
 )
 
-// Shape fixes the CPU, RAM and writable-disk capacity of a sandbox or build.
-// Memory and disk sizes use MiB (1 << 20 bytes).
+// Valid reports whether s is a defined SandboxState.
+func (s SandboxState) Valid() bool {
+	return s == SandboxStateCreating || s == SandboxStateRunning || s == SandboxStatePaused || s.Terminal()
+}
+
+// Terminal reports whether s is a terminal Sandbox state (failed or destroyed).
+func (s SandboxState) Terminal() bool {
+	return s == SandboxStateFailed || s == SandboxStateDestroyed
+}
+
+// ExpireAction selects what happens when a Sandbox's TTL expires.
+type ExpireAction string
+
+const (
+	ExpireActionPause   ExpireAction = "pause"
+	ExpireActionDestroy ExpireAction = "destroy"
+)
+
+// Valid reports whether a is a defined ExpireAction.
+func (a ExpireAction) Valid() bool {
+	return a == ExpireActionPause || a == ExpireActionDestroy
+}
+
+// SandboxSourceKind distinguishes the two immutable read-only sources from
+// which a Sandbox may be created.
+type SandboxSourceKind string
+
+const (
+	SandboxSourceImage    SandboxSourceKind = "image"
+	SandboxSourceSnapshot SandboxSourceKind = "snapshot"
+)
+
+// Valid reports whether k is a defined SandboxSourceKind.
+func (k SandboxSourceKind) Valid() bool {
+	return k == SandboxSourceImage || k == SandboxSourceSnapshot
+}
+
+// SandboxSource identifies the immutable Image or Snapshot used to create a
+// Sandbox. When Kind is SandboxSourceImage, creation requests accept either a
+// bare single-platform sha256 digest or a remote OCI reference (never a host
+// filesystem path); persisted Sandbox records always normalize ID to the
+// resolved single-platform BaseImageDigest.
+type SandboxSource struct {
+	Kind SandboxSourceKind `json:"kind"`
+	ID   string            `json:"id"`
+}
+
+// Validate checks that the source kind is valid and its identifier obeys the
+// source-kind contract: SandboxSourceImage requires a valid bare digest or
+// remote OCI reference via ParseSandboxImageSource (rejecting host paths), and
+// SandboxSourceSnapshot requires a non-empty snapshot identifier.
+func (s SandboxSource) Validate() error {
+	if !s.Kind.Valid() {
+		return errors.New("invalid sandbox source")
+	}
+	if s.Kind == SandboxSourceImage {
+		_, err := ParseSandboxImageSource(s.ID)
+		return err
+	}
+	return requireID(s.ID)
+}
+
+// Shape defines the immutable compute and writable disk budget of a Sandbox.
 type Shape struct {
-	VCPUs     int   `json:"vcpus" yaml:"vcpus" mapstructure:"vcpus"`
-	MemoryMiB int64 `json:"memory_mib" yaml:"memory_mib" mapstructure:"memory_mib"`
-	DiskMiB   int64 `json:"disk_mib" yaml:"disk_mib" mapstructure:"disk_mib"`
+	VCPUs     uint32 `json:"vcpus"`
+	MemoryMiB uint32 `json:"memory_mib"`
+	DiskMiB   uint32 `json:"disk_mib"`
 }
 
-// Policy controls outbound access. Mode is none, proxy or direct.
-type Policy struct {
-	Mode           string   `json:"mode"`
-	AllowedHosts   []string `json:"allowed_hosts,omitempty"`   // Proxy-only host allowlist.
-	AllowedCIDRs   []string `json:"allowed_cidrs,omitempty"`   // Canonical IPv4 prefixes for direct mode.
-	MaxConnections int      `json:"max_connections,omitempty"` // Direct-mode tracked flow limit.
+// Validate checks positive dimensions. The node checks capacity at admission.
+func (s Shape) Validate() error {
+	if s.VCPUs == 0 || s.MemoryMiB == 0 || s.DiskMiB == 0 {
+		return errors.New("invalid shape")
+	}
+	return nil
 }
 
-// Tenant defines the admission quotas and bearer credential for one owner.
-type Tenant struct {
-	ID            string `json:"id"`
-	Token         string `json:"token,omitempty"` // Sensitive credential; returned when created or replaced.
-	MaxSandboxes  int64  `json:"max_sandboxes"`
-	MaxStorageMiB int64  `json:"max_storage_mib"`
+// GuestConfig defines initial guest process defaults fixed at Sandbox creation
+// or fork time. Subsequent processes override env/cwd/user per OpenSession call.
+type GuestConfig struct {
+	Env     map[string]string `json:"env,omitempty"`
+	Workdir string            `json:"workdir,omitempty"`
+	User    string            `json:"user,omitempty"`
 }
 
-// CreateTemplateRequest is the request body for POST /v1/templates.
-type CreateTemplateRequest struct {
-	Image      string `json:"image"`                 // Docker image reference or local OCI manifest digest.
-	Shape      Shape  `json:"shape"`                 // Template capacity.
-	Warmup     string `json:"warmup,omitempty"`      // Guest command executed before capture.
-	TTLSeconds int64  `json:"ttl_seconds,omitempty"` // Optional retention TTL; 0 never expires.
+// Validate checks environment variable keys and path/user fields.
+func (c GuestConfig) Validate() error {
+	if c.Workdir != "" && !strings.HasPrefix(c.Workdir, "/") {
+		return errors.New("guest workdir must be absolute")
+	}
+	if !validText(c.Workdir) || !validText(c.User) {
+		return errors.New("invalid guest defaults")
+	}
+	for key, value := range c.Env {
+		if !envName.MatchString(key) || !validText(value) {
+			return errors.New("invalid guest environment")
+		}
+	}
+	return nil
 }
 
-// Template is a tenant-owned reusable VM snapshot produced by POST /v1/templates.
-type Template struct {
-	ID        string     `json:"id"` // tpl-*
-	TenantID  string     `json:"tenant_id"`
-	Image     string     `json:"image"`
-	Shape     Shape      `json:"shape"`
-	ExpiresAt *time.Time `json:"expires_at,omitempty"`
-	CreatedAt time.Time  `json:"created_at"`
+// LifecyclePolicy defines immutable lease-expiration and on-demand wake rules
+// fixed at Sandbox creation or fork time.
+type LifecyclePolicy struct {
+	OnExpire     ExpireAction `json:"on_expire"`
+	AutoRenew    bool         `json:"auto_renew,omitempty"`
+	WakeOnAccess bool         `json:"wake_on_access,omitempty"`
 }
 
-// CreateCheckpointRequest is the optional request body for POST /v1/sandboxes/:id/checkpoint.
-type CreateCheckpointRequest struct {
-	TTLSeconds int64 `json:"ttl_seconds,omitempty"` // Optional retention TTL; 0 never expires.
+// Validate checks that OnExpire is a defined ExpireAction.
+func (p LifecyclePolicy) Validate() error {
+	if !p.OnExpire.Valid() {
+		return errors.New("invalid expiration action")
+	}
+	return nil
 }
 
-// ClaimSandboxRequest selects an image or template for POST /v1/claim.
-type ClaimSandboxRequest struct {
-	Image              string            `json:"image,omitempty"`       // Docker image reference or local OCI manifest digest.
-	Shape              *Shape            `json:"shape,omitempty"`       // Required with Image, optional exact match with TemplateID.
-	TemplateID         string            `json:"template_id,omitempty"` // Mutually exclusive with Image.
-	TTLSeconds         int64             `json:"ttl_seconds,omitempty"` // Lease duration in seconds. Zero selects 300s.
-	OnExpire           string            `json:"on_expire,omitempty"`   // "kill" (default) or "pause".
-	AutoRenew          bool              `json:"auto_renew,omitempty"`  // Renew the lease on data-plane admission.
-	Env                map[string]string `json:"env,omitempty"`
-	Metadata           map[string]string `json:"metadata,omitempty"`
-	Policy             Policy            `json:"policy"`
-	CredentialsVersion string            `json:"credentials_version,omitempty"`
+// Capacity represents node compute and disk resource quantities.
+type Capacity struct {
+	VCPUs     uint32 `json:"vcpus"`
+	MemoryMiB uint64 `json:"memory_mib"`
+	DiskBytes uint64 `json:"disk_bytes"`
 }
 
-// ClaimCheckpointRequest sets the new sandbox's lease and runtime settings
-// for POST /v1/checkpoints/:id/claim. The path identifies the checkpoint (ckpt-*).
-type ClaimCheckpointRequest struct {
-	Shape              *Shape            `json:"shape,omitempty"`       // Optional exact match with the checkpoint.
-	TTLSeconds         int64             `json:"ttl_seconds,omitempty"` // Lease duration in seconds. Zero selects 300s.
-	OnExpire           string            `json:"on_expire,omitempty"`   // "kill" (default) or "pause".
-	AutoRenew          bool              `json:"auto_renew,omitempty"`  // Renew the lease on data-plane admission.
-	Env                map[string]string `json:"env,omitempty"`
-	Metadata           map[string]string `json:"metadata,omitempty"`
-	Policy             Policy            `json:"policy"`
-	CredentialsVersion string            `json:"credentials_version,omitempty"`
+// Image is the public view of a node-public, immutable OCI-imported rootfs
+// image. Images carry neither a namespace nor a TTL.
+type Image struct {
+	Digest       string      `json:"digest"`
+	State        ImageState  `json:"state"`
+	Arch         string      `json:"arch"`
+	DefaultGuest GuestConfig `json:"default_guest"`
+	SizeBytes    uint64      `json:"size_bytes"`
+	CreatedAt    time.Time   `json:"created_at"`
 }
 
-// ConfigureSandboxRequest is the request body for POST /v1/sandboxes/:id/configure.
-type ConfigureSandboxRequest struct {
-	Env                map[string]string `json:"env,omitempty"`
-	Policy             Policy            `json:"policy"`
-	CredentialsVersion string            `json:"credentials_version,omitempty"`
+// Snapshot is the public view of a namespace-private, immutable full machine
+// state capture (memory, device state, and writable disk delta). Snapshots
+// carry no TTL and have no disk-only or cross-namespace public variant.
+type Snapshot struct {
+	ID                string        `json:"id"`
+	Namespace         string        `json:"namespace"`
+	State             SnapshotState `json:"state"`
+	SourceSandboxID   string        `json:"source_sandbox_id,omitempty"`
+	ImageDigest       string        `json:"image_digest"`
+	Shape             Shape         `json:"shape"`
+	CompatFingerprint string        `json:"compat_fingerprint"`
+	SizeBytes         uint64        `json:"size_bytes"`
+	CreatedAt         time.Time     `json:"created_at"`
 }
 
-// RenewSandboxRequest is the optional request body for POST /v1/sandboxes/:id/renew.
-type RenewSandboxRequest struct {
-	TTLSeconds int64 `json:"ttl_seconds,omitempty"` // Lease extension; 0 selects 300s.
-}
-
-// ForkRequest is the optional request body for POST /v1/{sandboxes,templates,checkpoints}/:id/fork.
-type ForkRequest struct {
-	Count              int               `json:"count,omitempty"` // 1-32; 0 selects 1.
-	TTLSeconds         int64             `json:"ttl_seconds,omitempty"`
-	OnExpire           string            `json:"on_expire,omitempty"`
-	AutoRenew          bool              `json:"auto_renew,omitempty"`
-	Env                map[string]string `json:"env,omitempty"`
-	Metadata           map[string]string `json:"metadata,omitempty"`
-	Policy             Policy            `json:"policy"` // Empty inherits source policy when forking a sandbox.
-	CredentialsVersion string            `json:"credentials_version,omitempty"`
-}
-
-// CredentialInput supplies one host-only secret truth value with its
-// authorized injection descriptor.
-type CredentialInput struct {
-	Value       string   `json:"value"`
-	Hosts       []string `json:"hosts"`
-	Header      string   `json:"header"`
-	Placeholder string   `json:"placeholder,omitempty"`
-}
-
-// CredentialsRequest freezes one immutable set of host-only credentials.
-type CredentialsRequest struct {
-	Credentials map[string]CredentialInput `json:"credentials"`
-}
-
-// CredentialsVersion returns the immutable version identifier created for the
-// submitted credentials.
-type CredentialsVersion struct {
-	Version string `json:"version"`
-}
-
-// Sandbox is the tenant-visible state of a logical sandbox.
+// Sandbox is the public view of a namespace-private logical compute aggregate.
+// It is the sole domain object carrying a TTL lease and monotonic OCC Revision.
+// Internal execution carriers (Instance and Standby Cache) are never exposed.
 type Sandbox struct {
-	ID               string            `json:"id"`
-	TenantID         string            `json:"tenant_id"`
-	State            string            `json:"state"`
-	VMID             string            `json:"vm_id,omitempty"`
-	Instance         string            `json:"instance,omitempty"`
-	Image            string            `json:"image"`
-	ProvisionSource  string            `json:"provision_source,omitempty"`
-	Shape            Shape             `json:"shape"`
-	Deadline         time.Time         `json:"deadline"`
-	PausedUntil      time.Time         `json:"paused_until"`
-	TTLSeconds       int64             `json:"ttl_seconds"`
-	OnExpire         string            `json:"on_expire"`
-	AutoRenew        bool              `json:"auto_renew"`
-	Env              map[string]string `json:"-"` // Never included in public JSON.
-	Metadata         map[string]string `json:"metadata,omitempty"`
-	Policy           Policy            `json:"policy"`
-	ConfigRevision   int64             `json:"config_revision"`
-	Fenced           bool              `json:"fenced,omitempty"`
-	QuarantineReason string            `json:"quarantine_reason,omitempty"`
-	Epoch            string            `json:"creation_epoch"`
-	LastError        string            `json:"last_error,omitempty"`
-	CreatedAt        time.Time         `json:"created_at"`
+	ID            string            `json:"id"`
+	Namespace     string            `json:"namespace"`
+	State         SandboxState      `json:"state"`
+	Revision      uint64            `json:"revision"`
+	Source        SandboxSource     `json:"source"`
+	Shape         Shape             `json:"shape"`
+	Labels        map[string]string `json:"labels,omitempty"`
+	Guest         GuestConfig       `json:"guest"`
+	Lifecycle     LifecyclePolicy   `json:"lifecycle"`
+	AllowedHosts  []string          `json:"allowed_hosts"`
+	ExpiresAt     time.Time         `json:"expires_at"`
+	FailureReason string            `json:"failure_reason,omitempty"`
+	CreatedAt     time.Time         `json:"created_at"`
+	UpdatedAt     time.Time         `json:"updated_at"`
 }
 
-// Checkpoint is a tenant-owned reference to a sandbox's state at capture time.
-type Checkpoint struct {
-	ID        string     `json:"id"` // ckpt-*
-	TenantID  string     `json:"tenant_id"`
-	SandboxID string     `json:"sandbox_id"` // Always non-empty.
-	Image     string     `json:"image"`
-	Shape     Shape      `json:"shape"`
-	ExpiresAt *time.Time `json:"expires_at,omitempty"`
-	CreatedAt time.Time  `json:"created_at"`
+var envName = regexp.MustCompile("^[A-Za-z_][A-Za-z0-9_]*$")
+
+func validText(s string) bool {
+	return utf8.ValidString(s) && !strings.ContainsRune(s, 0)
 }
 
-// SandboxDelivery is returned synchronously when claiming a sandbox.
-type SandboxDelivery struct {
-	Sandbox Sandbox `json:"sandbox"`
-	Token   string  `json:"token,omitempty"`
-}
-
-// ForkDelivery is returned synchronously when forking 1-32 sandboxes.
-type ForkDelivery struct {
-	Sandboxes []Sandbox         `json:"sandboxes"`
-	Tokens    map[string]string `json:"tokens,omitempty"`
+func requireID(s string) error {
+	if s == "" || strings.TrimSpace(s) != s || !validText(s) || strings.ContainsAny(s, "\r\n\t") {
+		return errors.New("invalid identifier")
+	}
+	return nil
 }

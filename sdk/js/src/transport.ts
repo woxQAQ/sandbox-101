@@ -1,11 +1,16 @@
-import net from "node:net";
-import tls from "node:tls";
-import { SiloAPIError, SiloTransportError } from "./errors.ts";
+import { request as httpRequest, type IncomingMessage } from "node:http";
+import { request as httpsRequest } from "node:https";
+import type { Socket } from "node:net";
+import { responseError, SiloAPIError, SiloTransportError } from "./errors.ts";
 
-const MAX_HEADER_BYTES = 64 << 10;
-const textEncoder = new TextEncoder();
-const latin1Decoder = new TextDecoder("latin1");
-const utf8Decoder = new TextDecoder("utf-8");
+export const UPGRADE_PROTOCOL = "silo-v1";
+export const HEADER_IDEMPOTENCY_KEY = "Idempotency-Key";
+export const HEADER_REQUEST_ID = "X-Request-Id";
+export const HEADER_STREAM_STATUS = "X-Silo-Stream-Status";
+export const HEADER_PORT_STATUS = "X-Silo-Port-Status";
+export const STREAM_STATUS_READY = "ready";
+export const PORT_STATUS_READY = "ready";
+export const PORT_STATUS_REFUSED = "refused";
 
 export interface TLSOptions {
   ca?: string | Uint8Array | Array<string | Uint8Array>;
@@ -15,265 +20,192 @@ export interface TLSOptions {
   servername?: string;
 }
 
-export interface UpgradedSocket {
-  readonly socket: net.Socket;
-  readonly head: Uint8Array;
+export interface UpgradeRequest {
+  url: string;
+  token: string;
+  headers?: Record<string, string>;
+  timeoutMs?: number;
+  tls?: TLSOptions;
+  signal?: AbortSignal;
 }
 
-export function parseShouldRetry(value: string | null | undefined): boolean | null {
-  if (!value) return null;
-  const v = value.trim().toLowerCase();
-  if (v === "true") return true;
-  if (v === "false") return false;
-  return null;
-}
-
-export function parseRetryAfter(value: string | null | undefined): number | null {
-  if (!value) return null;
-  const n = Number(value.trim());
-  return Number.isFinite(n) ? n : null;
-}
-
-export function buildAPIError(
-  statusCode: number,
-  headers: Record<string, string | undefined>,
-  body: Uint8Array,
-): SiloAPIError {
-  const lower: Record<string, string> = {};
-  for (const [k, v] of Object.entries(headers)) {
-    if (v !== undefined) lower[k.toLowerCase()] = v;
-  }
-  const shouldRetry = parseShouldRetry(lower["should-retry"]);
-  const retryAfter = parseRetryAfter(lower["retry-after"]);
-  let code = "";
-  let message = "";
-  if (body.length > 0) {
-    try {
-      const parsed = JSON.parse(utf8Decoder.decode(body.subarray(0, 1 << 20))) as Record<string, unknown>;
-      if (parsed && typeof parsed === "object") {
-        if (typeof parsed.code === "string") code = parsed.code;
-        if (typeof parsed.message === "string") message = parsed.message;
-      }
-    } catch {
-      // Ignore non-JSON error bodies.
-    }
-  }
-  return new SiloAPIError({ statusCode, code, message, shouldRetry, retryAfter });
-}
-
-function concatBytes(a: Uint8Array, b: Uint8Array): Uint8Array {
-  if (a.length === 0) return b.slice();
-  if (b.length === 0) return a;
-  const out = new Uint8Array(a.length + b.length);
-  out.set(a, 0);
-  out.set(b, a.length);
-  return out;
-}
-
-function findHeaderEnd(buf: Uint8Array): number {
-  for (let i = 0; i + 3 < buf.length; i++) {
-    if (buf[i] === 13 && buf[i + 1] === 10 && buf[i + 2] === 13 && buf[i + 3] === 10) {
-      return i;
-    }
-  }
-  return -1;
-}
-
-function parseHTTPHead(raw: Uint8Array): { statusCode: number; headers: Record<string, string> } {
-  const text = latin1Decoder.decode(raw);
-  const lines = text.split("\r\n");
-  const statusLine = lines[0] ?? "";
-  const parts = statusLine.split(" ");
-  if (parts.length < 2 || !parts[0]?.startsWith("HTTP/1.")) {
-    throw new SiloTransportError(`invalid HTTP status line: ${statusLine}`);
-  }
-  const statusCode = Number.parseInt(parts[1] ?? "", 10);
-  if (!Number.isFinite(statusCode)) {
-    throw new SiloTransportError(`invalid HTTP status code: ${parts[1]}`);
-  }
-  const headers: Record<string, string> = {};
-  for (let i = 1; i < lines.length; i++) {
-    const line = lines[i] ?? "";
-    const idx = line.indexOf(":");
-    if (idx === -1) continue;
-    headers[line.slice(0, idx).trim().toLowerCase()] = line.slice(idx + 1).trim();
-  }
-  return { statusCode, headers };
+export interface UpgradedStream {
+  socket: Socket;
+  head: Uint8Array;
+  headers: Record<string, string>;
 }
 
 /**
- * Opens an upgraded HTTP/1.1 `sandbox-v1` stream directly over `node:net` /
- * `node:tls` (with `allowHalfOpen: true` and `ALPNProtocols: ["http/1.1"]`).
- * Works identically on Node.js >= 20 and Bun >= 1.2 without relying on
- * `node:http` client `'upgrade'` event quirks.
+ * Performs an HTTP/1.1 Upgrade: silo-v1 handshake for OpenSession or OpenPort
+ * and returns the raw hijacked socket, any buffered head bytes, and normalized
+ * lowercase response headers.
  */
-export async function openUpgrade(opts: {
-  endpoint: string;
-  sandboxId: string;
-  token: string;
-  tenant?: string;
-  tls?: TLSOptions;
-  timeoutMs?: number;
-  signal?: AbortSignal;
-}): Promise<UpgradedSocket> {
-  const url = new URL(opts.endpoint);
-  if (url.protocol !== "http:" && url.protocol !== "https:") {
-    throw new SiloTransportError("HTTP(S) endpoint required");
-  }
-  const isTLS = url.protocol === "https:";
-  const host = url.hostname;
-  const port = url.port ? Number.parseInt(url.port, 10) : isTLS ? 443 : 80;
-  const basePath = url.pathname.replace(/\/+$/, "");
-  const path = `${basePath}/v1/sandboxes/${encodeURIComponent(opts.sandboxId)}/connect`;
-  const lines = [
-    `GET ${path} HTTP/1.1`,
-    `Host: ${url.host}`,
-    `Authorization: Bearer ${opts.token}`,
-    "Connection: Upgrade",
-    "Upgrade: sandbox-v1",
-  ];
-  if (opts.tenant) {
-    lines.push(`X-Tenant-ID: ${opts.tenant}`);
-  }
-  const requestBytes = textEncoder.encode(`${lines.join("\r\n")}\r\n\r\n`);
-
-  const socket: net.Socket = isTLS
-    ? tls.connect({
-        host,
-        port,
-        allowHalfOpen: true,
-        ALPNProtocols: ["http/1.1"],
-        servername: opts.tls?.servername ?? host,
-        ca: opts.tls?.ca as tls.ConnectionOptions["ca"],
-        cert: opts.tls?.cert as tls.ConnectionOptions["cert"],
-        key: opts.tls?.key as tls.ConnectionOptions["key"],
-        rejectUnauthorized: opts.tls?.rejectUnauthorized ?? true,
-      })
-    : net.connect({
-        host,
-        port,
-        allowHalfOpen: true,
-      });
-
-  return await new Promise<UpgradedSocket>((resolve, reject) => {
-    let settled = false;
-    let buf = new Uint8Array(0);
-    let errorStatus: { statusCode: number; headers: Record<string, string>; wantLen: number } | null = null;
-
-    const timeoutMs = opts.timeoutMs ?? 30_000;
-    const timer =
-      timeoutMs > 0
-        ? setTimeout(() => {
-            fail(new SiloTransportError("HTTP upgrade handshake timed out"));
-          }, timeoutMs)
-        : null;
-
-    const onAbort = () => {
-      fail(new SiloTransportError("HTTP upgrade aborted"));
-    };
-    if (opts.signal) {
-      if (opts.signal.aborted) {
-        onAbort();
-        return;
-      }
-      opts.signal.addEventListener("abort", onAbort, { once: true });
+export async function openUpgrade(req: UpgradeRequest): Promise<UpgradedStream> {
+  const url = endpointURL(req.url, req.tls);
+  const headers: Record<string, string> = {};
+  for (const [name, value] of Object.entries(req.headers ?? {})) {
+    if (/^(host|authorization|connection|upgrade|content-length|transfer-encoding|expect)$/i.test(name)) {
+      throw new SiloTransportError("Reserved upgrade header");
     }
-
-    const cleanup = () => {
-      if (timer) clearTimeout(timer);
-      opts.signal?.removeEventListener("abort", onAbort);
-      socket.removeListener("connect", onConnect);
-      socket.removeListener("secureConnect", onConnect);
-      socket.removeListener("data", onData);
-      socket.removeListener("error", onError);
-      socket.removeListener("end", onEnd);
-      socket.removeListener("close", onClose);
-    };
-
-    const fail = (err: Error) => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      socket.destroy();
-      reject(err);
-    };
-
-    const finishError = () => {
-      if (!errorStatus) return;
-      const body = errorStatus.wantLen > 0 ? buf.subarray(0, errorStatus.wantLen) : buf;
-      fail(buildAPIError(errorStatus.statusCode, errorStatus.headers, body));
-    };
-
-    const onConnect = () => {
-      socket.write(requestBytes);
-    };
-
-    const onData = (chunk: Uint8Array) => {
-      const bytes = new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength);
-      buf = concatBytes(buf, bytes);
-      if (errorStatus) {
-        if (errorStatus.wantLen >= 0 && buf.length >= errorStatus.wantLen) {
-          finishError();
-        }
-        return;
-      }
-      const sep = findHeaderEnd(buf);
-      if (sep === -1) {
-        if (buf.length > MAX_HEADER_BYTES) {
-          fail(new SiloTransportError("HTTP upgrade headers exceed limit"));
-        }
-        return;
-      }
-      let parsed: { statusCode: number; headers: Record<string, string> };
-      try {
-        parsed = parseHTTPHead(buf.subarray(0, sep));
-      } catch (err) {
-        fail(err instanceof Error ? err : new SiloTransportError(String(err)));
-        return;
-      }
-      const remainder = buf.slice(sep + 4);
-      if (parsed.statusCode === 101 && (parsed.headers.upgrade ?? "").toLowerCase() === "sandbox-v1") {
-        settled = true;
-        cleanup();
-        socket.pause();
-        resolve({ socket, head: remainder });
-        return;
-      }
-      buf = remainder;
-      const cl = parsed.headers["content-length"];
-      const wantLen = cl !== undefined ? Math.min(Number.parseInt(cl, 10) || 0, 1 << 20) : -1;
-      errorStatus = { statusCode: parsed.statusCode, headers: parsed.headers, wantLen };
-      if (wantLen >= 0 && buf.length >= wantLen) {
-        finishError();
-      }
-    };
-
-    const onError = (err: Error) => {
-      fail(new SiloTransportError(`upgrade socket error: ${err.message}`));
-    };
-
-    const onEnd = () => {
-      if (errorStatus) {
-        finishError();
-      } else {
-        fail(new SiloTransportError("EOF during HTTP upgrade handshake"));
-      }
-    };
-
-    const onClose = () => {
-      if (!settled) {
-        if (errorStatus) {
-          finishError();
-        } else {
-          fail(new SiloTransportError("socket closed during HTTP upgrade handshake"));
-        }
-      }
-    };
-
-    socket.once(isTLS ? "secureConnect" : "connect", onConnect);
-    socket.on("data", onData);
-    socket.on("error", onError);
-    socket.on("end", onEnd);
-    socket.on("close", onClose);
+    headers[name] = value;
+  }
+  headers.Authorization = authorization(req.token);
+  headers.Connection = "Upgrade";
+  headers.Upgrade = UPGRADE_PROTOCOL;
+  return exchange({
+    url, method: "GET", headers, tls: req.tls,
+    signal: deadline(req.signal, req.timeoutMs), upgrade: true,
   });
+}
+
+export function endpointURL(value: string, tls?: TLSOptions): URL {
+  if (!/^https?:\/\/[^/@?#]+(?:[/?]|$)/i.test(value) || /[\\#\s\x00-\x1f]/.test(value) || !URL.canParse(value)) {
+    throw new SiloTransportError("Invalid Silo URL");
+  }
+  const url = new URL(value);
+  if (tls && url.protocol !== "https:") throw new SiloTransportError("TLS requires HTTPS");
+  return url;
+}
+
+export function authorization(token: string): string {
+  if (typeof token !== "string" || !/^[!-~]+$/.test(token)) {
+    throw new SiloTransportError("Invalid capability token");
+  }
+  return "Bearer " + token;
+}
+
+export function deadline(signal?: AbortSignal, timeoutMs?: number): AbortSignal | undefined {
+  if (timeoutMs === undefined || timeoutMs === 0) return signal;
+  const timeout = AbortSignal.timeout(timeoutMs);
+  return signal ? AbortSignal.any([signal, timeout]) : timeout;
+}
+
+function pem(value: string | Uint8Array): string | Buffer {
+  return typeof value === "string" ? value : Buffer.from(value);
+}
+
+function tlsOptions({ ca, cert, key, servername, rejectUnauthorized = true }: TLSOptions = {}) {
+  return {
+    ca: Array.isArray(ca) ? ca.map(pem) : ca && pem(ca),
+    cert: cert && pem(cert),
+    key: key && pem(key),
+    servername,
+    rejectUnauthorized,
+    ALPNProtocols: ["http/1.1"],
+  };
+}
+
+interface Exchange {
+  url: URL;
+  method: string;
+  headers: Record<string, string>;
+  signal?: AbortSignal;
+  body?: string;
+  socketPath?: string;
+  tls?: TLSOptions;
+  fetch?: typeof globalThis.fetch;
+  upgrade?: boolean;
+  discard?: boolean;
+}
+
+async function decode(status: number, stream: AsyncIterable<Uint8Array> | null, req: Exchange) {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  if (stream) {
+    for await (const chunk of stream) {
+      size += chunk.length;
+      if (size > 32 * 1024 * 1024) throw new SiloTransportError("Silo response too large");
+      chunks.push(Buffer.from(chunk));
+    }
+  }
+  const ok = status >= 200 && status < 300;
+  if (ok && req.discard) return;
+  // Go encodes nil slices as null, including a sandbox's offline policy.
+  const value = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks)),
+    (key, item) => item === null && ["allowed_hosts", "images", "sandboxes", "snapshots"].includes(key) ? [] : item);
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new SiloTransportError("Invalid Silo response");
+  }
+  if (!ok) throw responseError(status, value);
+  return value;
+}
+
+function upgradeHeaders(res: IncomingMessage): Record<string, string> {
+  const headers: Record<string, string> = Object.create(null);
+  for (let i = 0; i < res.rawHeaders.length; i += 2) {
+    const key = res.rawHeaders[i]!.toLowerCase();
+    const value = res.rawHeaders[i + 1]!;
+    headers[key] = key in headers ? headers[key] + ", " + value : value;
+  }
+  if (res.statusCode !== 101 || res.httpVersion !== "1.1" ||
+      !headers.connection?.toLowerCase().split(",").some(token => token.trim() === "upgrade") ||
+      headers.upgrade?.toLowerCase() !== UPGRADE_PROTOCOL) {
+    throw new SiloTransportError("Invalid Silo upgrade");
+  }
+  return headers;
+}
+
+// A fresh connection excludes implicit replays of keyed writes on stale sockets.
+function direct(req: Exchange): Promise<unknown> {
+  return new Promise((resolve, reject) => {
+    const secure = req.url.protocol === "https:";
+    const request = (secure ? httpsRequest : httpRequest)(req.url, {
+      ...(secure ? tlsOptions(req.tls) : {}),
+      socketPath: req.socketPath,
+      method: req.method,
+      agent: false,
+      headers: req.headers,
+    });
+    const abort = () => {
+      request.destroy();
+      reject(req.signal?.reason);
+    };
+    const detach = () => req.signal?.removeEventListener("abort", abort);
+    req.signal?.addEventListener("abort", abort, { once: true });
+    request.once("error", err => {
+      detach();
+      reject(err);
+    });
+    request.once("response", res => {
+      const status = res.statusCode!;
+      if (status < 400 && (req.upgrade || status < 200 || status >= 300)) {
+        detach();
+        res.destroy();
+        reject(new SiloTransportError("Unexpected HTTP response"));
+        return;
+      }
+      decode(status, res, req).then(resolve, reject).finally(detach);
+    });
+    request.once("upgrade", (res, socket, head) => {
+      detach();
+      try {
+        if (!req.upgrade || req.signal?.aborted) throw new SiloTransportError("Unexpected upgrade");
+        const headers = upgradeHeaders(res);
+        socket.allowHalfOpen = true;
+        resolve({ socket, head, headers });
+      } catch (err) {
+        socket.destroy();
+        reject(err);
+      }
+    });
+    request.end(req.body);
+  });
+}
+
+export function exchange(req: Exchange & { upgrade: true }): Promise<UpgradedStream>;
+export function exchange<T>(req: Exchange): Promise<T>;
+export async function exchange(req: Exchange): Promise<unknown> {
+  req.signal?.throwIfAborted();
+  try {
+    if (!req.fetch) return await direct(req);
+    const response = await req.fetch(req.url.href, {
+      method: req.method, headers: { ...req.headers }, body: req.body,
+      signal: req.signal, redirect: "manual",
+    });
+    return await decode(response.status, response.body, req);
+  } catch (err) {
+    req.signal?.throwIfAborted();
+    if (err instanceof SiloAPIError) throw err;
+    throw new SiloTransportError("Silo HTTP exchange failed");
+  }
 }

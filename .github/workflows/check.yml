@@ -2,6 +2,10 @@ name: check
 on:
   push:
   pull_request:
+
+permissions:
+  contents: read
+
 jobs:
   core:
     runs-on: ubuntu-24.04
@@ -10,9 +14,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: '1.26.5'
-          cache-dependency-path: |
-            go.sum
-            tools/go.sum
+          cache-dependency-path: '**/go.sum'
       - uses: extractions/setup-just@v3
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -20,100 +22,48 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: core-${{ hashFiles('Cargo.lock', '.github/workflows/check.yml') }}
-      - name: Check generated SQL
-        run: just check-sql
-      - name: Run unit and component tests
-        run: just test
-      - name: Run static checks
-        run: just check
-      - name: Run Go race tests
-        run: just test-race
-      - name: Run integration tests
-        run: just integration
-      - name: Run Btrfs subvolume storage and doctor tests
-        run: |
-          if ! command -v mkfs.btrfs >/dev/null; then
-            sudo apt-get update
-            sudo apt-get install -y btrfs-progs
-          fi
-          just test-btrfs
-
-  native-image:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-go@v5
-        with:
-          go-version: '1.26.5'
-          cache: false
-      - uses: extractions/setup-just@v3
-      - name: Install lint toolchain
+      - name: Install golangci-lint
         uses: golangci/golangci-lint-action@v9.3.0
         with:
-          version: v2.14.0
+          version: v2.16.0
           install-only: true
           skip-cache: true
-      - uses: actions/cache@v4
+      - name: Build binaries and standalone e2e module
+        run: just build
+      - name: Check generated SQL
+        run: just check-sql
+      - name: Run static checks
+        run: just check
+      - name: Run Go linter and package DAG rules
+        run: just lint
+      - name: Check Go complexity and function length
+        run: |
+          just check-loong
+          just check-funclen
+      - name: Run unit tests
+        run: just test
+      - name: Run Go race tests
+        run: just test-race
+
+  sdks:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
         with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-          key: native-ubuntu24-go1.26.5-v1-${{ hashFiles('.github/workflows/check.yml', '**/go.sum', 'Cargo.lock') }}
-      - name: Prepare native EROFS and umoci toolchain
-        shell: bash
-        env:
-          GOTOOLCHAIN: local
-        run: |
-          set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y coreutils util-linux build-essential \
-            autoconf automake libtool pkg-config curl ca-certificates xz-utils \
-            jq uuid-dev liblz4-dev liblzma-dev libzstd-dev libdeflate-dev libxxhash-dev zlib1g-dev
-          prefix=/usr/local/native-image-tools
-          mkdir -p "$RUNNER_TEMP/native-image-sources"
-          sudo install -d -o "$(id -u)" -g "$(id -g)" "$prefix" "$prefix/bin"
-          cd "$RUNNER_TEMP/native-image-sources"
-          download() {
-            curl --fail --location --retry 3 --proto '=https' --tlsv1.2 "$1" -o "$2"
-            printf '%s  %s\n' "$3" "$2" | sha256sum --check --strict
-          }
-          download https://git.kernel.org/pub/scm/linux/kernel/git/xiang/erofs-utils.git/snapshot/erofs-utils-1.9.4.tar.gz \
-            erofs.tar.gz 7d135aa2550326a5acf20f53c518aea5a8900015ce50700044e40f818c31dd80
-          tar -xf erofs.tar.gz
-          (
-            cd erofs-utils-1.9.4
-            autoreconf -fi
-            ./configure --prefix="$prefix" --enable-multithreading --disable-fuse --without-selinux MAX_BLOCK_SIZE=4096
-            make -j2
-            make install
-          )
-          umoci_source=$(go mod download -json github.com/opencontainers/umoci@v0.6.0 | jq -er .Dir)
-          cp -a "$umoci_source" umoci-0.6.0
-          chmod -R u+w umoci-0.6.0
-          (
-            cd umoci-0.6.0
-            go build -mod=mod -o "$prefix/bin/umoci" ./cmd/umoci
-          )
-          echo "NATIVE_PATH=$prefix/bin:$(dirname "$(command -v golangci-lint)"):$(dirname "$(command -v go)"):$(dirname "$(command -v just)"):/usr/bin:/bin" >> "$GITHUB_ENV"
-      - name: Run native EROFS and GC race tests
-        run: |
-          mkdir -p "$RUNNER_TEMP/root-home" "$RUNNER_TEMP/root-gocache"
-          sudo env -i PATH="$NATIVE_PATH" HOME="$RUNNER_TEMP/root-home" \
-            GOPATH="$(go env GOPATH)" GOCACHE="$RUNNER_TEMP/root-gocache" \
-            GOTOOLCHAIN=local just test-native
-      - name: Import and extract the guest rootfs with both OCI layouts
-        run: |
-          go test -tags=guest_image -c -o "$RUNNER_TEMP/guest-rootfs.test" ./test/e2e/guestimage
-          cd test/e2e/guestimage
-          sudo env -i PATH="$NATIVE_PATH" HOME="$RUNNER_TEMP/root-home" SANDBOX_REQUIRE_EROFS_TESTS=1 \
-            "$RUNNER_TEMP/guest-rootfs.test" -test.v -test.run='^TestGuestRootfsOCI$'
-      - name: Lint
-        run: PATH="$NATIVE_PATH" GOTOOLCHAIN=local just lint
+          go-version-file: go.mod
+          cache-dependency-path: '**/go.sum'
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: extractions/setup-just@v3
+      - uses: astral-sh/setup-uv@v7
+      - uses: oven-sh/setup-bun@v2
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - run: just build
+      - run: npm install --no-package-lock
+        working-directory: sdk/js
+      - run: just test-sdks
 
   static-guest:
     runs-on: ubuntu-24.04
@@ -128,31 +78,116 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y musl-tools cpio ripgrep
       - uses: extractions/setup-just@v3
       - run: just guest
+      - uses: actions/upload-artifact@v4
+        with:
+          name: static-guest
+          path: build/guest
+          if-no-files-found: error
 
-  sdks:
+  kvm-e2e:
+    needs: [core, sdks, static-guest]
     runs-on: ubuntu-24.04
     steps:
+      - name: Detect KVM
+        id: kvm
+        run: |
+          if [[ -e /dev/kvm ]]; then
+            echo 'available=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'available=false' >> "$GITHUB_OUTPUT"
+            echo '::notice::Skipping microVM and SDK e2e tests because /dev/kvm is absent.'
+          fi
       - uses: actions/checkout@v4
+        if: steps.kvm.outputs.available == 'true'
       - uses: actions/setup-go@v5
+        if: steps.kvm.outputs.available == 'true'
         with:
-          go-version: '1.26.5'
-          cache-dependency-path: |
-            go.sum
-            tools/go.sum
-      - uses: extractions/setup-just@v3
+          go-version-file: go.mod
+          cache-dependency-path: '**/go.sum'
       - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: sdks-${{ hashFiles('Cargo.lock', '.github/workflows/check.yml') }}
-      - uses: astral-sh/setup-uv@v5
-        with:
-          enable-cache: true
-          cache-dependency-glob: "sdk/python/uv.lock"
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '24'
+        if: steps.kvm.outputs.available == 'true'
+      - uses: extractions/setup-just@v3
+        if: steps.kvm.outputs.available == 'true'
+      - uses: astral-sh/setup-uv@v7
+        if: steps.kvm.outputs.available == 'true'
       - uses: oven-sh/setup-bun@v2
-      - name: Run native SDK unit tests
-        run: just test-sdks
-      - name: Run native SDK integration tests
-        run: just integration-sdks
+        if: steps.kvm.outputs.available == 'true'
+      - uses: actions/setup-node@v6
+        if: steps.kvm.outputs.available == 'true'
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v4
+        if: steps.kvm.outputs.available == 'true'
+        with:
+          name: static-guest
+          path: build/guest
+      - uses: docker/setup-buildx-action@v3
+        if: steps.kvm.outputs.available == 'true'
+      - name: Prepare host and SDK dependencies
+        if: steps.kvm.outputs.available == 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y acl curl e2fsprogs iproute2 mount uidmap util-linux
+          npm install --prefix sdk/js --no-package-lock
+          chmod +x build/guest/sandbox-{init,agent}
+          if [[ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+          for kind in uid gid; do
+            file=/etc/sub$kind
+            if ! grep -q "^$(id -un):" "$file"; then
+              start=$(awk -F: 'BEGIN {n=100000} $2+$3>n {n=$2+$3} END {print n}' "$file")
+              sudo usermod "--add-sub${kind}s" "$start-$((start+65535))" "$(id -un)"
+            fi
+          done
+          # Give /dev/kvm base owner/group access for the runner (daemon) and
+          # VMM GID; avoid POSIX ACLs because systemd-logind uaccess can strip
+          # named user entries mid-run. Proxy and unpacker remain excluded.
+          vmm_gid=$(unshare --user --map-auto --map-root-user --mount --net --pid --fork \
+            cat /proc/self/gid_map | awk '$1 <= 1001 && 1001 < $1+$3 {print $2+1001-$1}')
+          test -n "$vmm_gid"
+          sudo chown "$(id -u):$vmm_gid" /dev/kvm
+          sudo chmod 0660 /dev/kvm
+      - name: Fetch pinned Cloud Hypervisor and build receipt
+        if: steps.kvm.outputs.available == 'true'
+        run: bash deploy/host/fetch-cloud-hypervisor.sh build/materials
+      - uses: actions/cache/restore@v4
+        if: steps.kvm.outputs.available == 'true'
+        id: kernel
+        with:
+          path: build/materials/bzImage
+          key: guest-kernel-${{ runner.arch }}-${{ hashFiles('image/boot/*', 'image/kernel.config') }}
+      - name: Export the pinned kernel from the boot image build
+        if: steps.kvm.outputs.available == 'true' && steps.kernel.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          # Export only the kernel so the guest binaries come from static-guest.
+          {
+            cat image/boot/Dockerfile
+            printf '\nFROM scratch\nCOPY --from=kbuild /linux/boot-kernel /bzImage\n'
+          } | docker buildx build -f - --output type=local,dest=build/materials .
+      - uses: actions/cache/save@v4
+        if: steps.kvm.outputs.available == 'true' && steps.kernel.outputs.cache-hit != 'true'
+        with:
+          path: build/materials/bzImage
+          key: guest-kernel-${{ runner.arch }}-${{ hashFiles('image/boot/*', 'image/kernel.config') }}
+      - name: Export Debian systemd as a single uncompressed OCI layer
+        if: steps.kvm.outputs.available == 'true'
+        run: |
+          docker buildx build -f scripts/fixtures/guest-rootfs.Dockerfile \
+            --provenance=false --sbom=false \
+            --output type=oci,dest=build/oci-layout,tar=false,compression=uncompressed,force-compression=true .
+      - name: Run microVM and SDK suites in a delegated cgroup v2 service
+        if: steps.kvm.outputs.available == 'true'
+        run: |
+          # Keep test processes in a sibling of the VMM leaves so their common
+          # ancestor can delegate controllers and permit CLONE_INTO_CGROUP.
+          sudo systemd-run --wait --pipe --collect --unit=silo-e2e \
+            --uid="$(id -un)" --working-directory="$PWD" \
+            --property=Delegate=yes --property=DelegateSubgroup=tests \
+            --setenv="PATH=$PATH" --setenv="HOME=$HOME" \
+            --setenv=SILO_E2E_CGROUP=/sys/fs/cgroup/system.slice/silo-e2e.service \
+            --expand-environment=no /bin/bash -euc '
+              echo "+cpu +memory +pids" > "$SILO_E2E_CGROUP/cgroup.subtree_control"
+              just build && just e2e && just e2e-sdks
+            '

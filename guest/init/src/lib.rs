@@ -62,7 +62,6 @@ macro_rules! init_error_from {
 init_error_from!(std::io::Error);
 init_error_from!(std::ffi::NulError);
 init_error_from!(std::num::ParseIntError);
-init_error_from!(std::net::AddrParseError);
 
 trait InitContext<T> {
     /// Attaches initialization context when the underlying operation fails.
@@ -84,7 +83,6 @@ pub struct Boot {
     pub lower_serial: String,
     pub upper_serial: String,
     pub data_serials: Vec<String>,
-    pub dns: Vec<String>,
     pub timeout: Duration,
 }
 impl Boot {
@@ -113,11 +111,6 @@ impl Boot {
             .filter(|s| !s.is_empty())
             .map(|s| s.split(',').map(str::to_string).collect())
             .unwrap_or_else(Vec::new);
-        let dns = args
-            .get("sandbox.dns")
-            .filter(|s| !s.is_empty())
-            .map(|s| s.split(',').map(str::to_string).collect())
-            .unwrap_or_else(Vec::new);
         let timeout = args
             .get("sandbox.device_timeout_ms")
             .map(|s| s.parse::<u64>())
@@ -132,7 +125,6 @@ impl Boot {
             lower_serial,
             upper_serial,
             data_serials,
-            dns,
             timeout: Duration::from_millis(timeout),
         };
         let mut serials = BTreeSet::new();
@@ -148,10 +140,6 @@ impl Boot {
             ensure!(serials.insert(serial), "duplicate serial role");
         }
         ensure!(boot.data_serials.len() <= 16, "too many EROFS data devices");
-        for dns in &boot.dns {
-            dns.parse::<std::net::Ipv4Addr>()
-                .or_context(|| format!("parse sandbox.dns address {dns:?}"))?;
-        }
         Ok(boot)
     }
     fn serials(&self) -> Vec<&str> {
@@ -404,26 +392,6 @@ pub fn boot() -> Result<()> {
         fs::metadata("/newroot/usr/lib/systemd/systemd").is_ok(),
         "image lacks /usr/lib/systemd/systemd"
     );
-    if !config.dns.is_empty() {
-        // The supported image uses a regular resolver file; reject symlinked
-        // resolv.conf rather than following it into the initramfs view.
-        let resolver = Path::new("/newroot/etc/resolv.conf");
-        if let Ok(meta) = fs::symlink_metadata(resolver) {
-            ensure!(
-                !meta.file_type().is_symlink(),
-                "image resolv.conf must be a regular file"
-            );
-        }
-        fs::write(
-            resolver,
-            config
-                .dns
-                .iter()
-                .map(|ip| format!("nameserver {ip}\n"))
-                .collect::<String>(),
-        )
-        .or_context(|| format!("write DNS configuration {}", resolver.display()))?;
-    }
     loopback()?;
     for name in ["dev", "proc", "sys", "run"] {
         mount(
@@ -492,21 +460,10 @@ fn switch_root(newroot: &Path) -> Result<()> {
 mod tests {
     use super::*;
     #[test]
-    fn roles_and_order() {
-        let boot = Boot::parse("sandbox.data_serials=layer-a,layer-b sandbox.dns=1.1.1.1,8.8.8.8")
-            .unwrap();
-        assert_eq!(boot.data_serials, vec!["layer-a", "layer-b"]);
+    fn block_roles_require_unique_serials_and_verified_write_access() {
+        let boot = Boot::parse("sandbox.data_serials=layer-b,layer-a").unwrap();
         assert!(Boot::parse("sandbox.lower_serial=same sandbox.upper_serial=same").is_err());
-        for (cmdline, target) in [
-            ("sandbox.dns=evil", "sandbox.dns"),
-            (
-                "sandbox.device_timeout_ms=invalid",
-                "sandbox.device_timeout_ms",
-            ),
-        ] {
-            let error = Boot::parse(cmdline).unwrap_err().to_string();
-            assert!(error.contains(target), "{error}");
-        }
+        assert!(Boot::parse("sandbox.data_serials=sandbox-write").is_err());
         let tmp = tempfile::tempdir().unwrap();
         for (name, serial) in [
             ("vdb", "sandbox-root"),
@@ -525,15 +482,28 @@ mod tests {
         let found = discover(tmp.path(), &boot).unwrap().unwrap();
         assert_eq!(found["sandbox-root"], PathBuf::from("/dev/vdb"));
         assert_eq!(found["sandbox-write"], PathBuf::from("/dev/vda"));
-        fs::write(tmp.path().join("vda/serial"), "bad").unwrap();
-        let error = discover(tmp.path(), &boot).unwrap_err().to_string();
-        assert!(error.contains("unexpected block serial bad"), "{error}");
-        std::fs::remove_file(tmp.path().join("vda/serial")).unwrap();
-        std::fs::remove_file(tmp.path().join("vdb/ro")).unwrap();
-        let error = discover(tmp.path(), &boot).unwrap_err().to_string();
-        assert!(
-            error.contains("sandbox-root") && error.contains("vdb"),
-            "{error}"
-        );
+        let layers = boot
+            .data_serials
+            .iter()
+            .map(|id| found[id].as_path())
+            .collect::<Vec<_>>();
+        assert_eq!(layers, [Path::new("/dev/vdz"), Path::new("/dev/vdc")]);
+
+        for (name, wrong, correct) in [("vdb", "0", "1"), ("vdc", "0", "1"), ("vda", "1", "0")] {
+            let flag = tmp.path().join(name).join("ro");
+            fs::write(&flag, wrong).unwrap();
+            assert!(discover(tmp.path(), &boot).is_err(), "{name}");
+            fs::write(flag, correct).unwrap();
+        }
+        let serial = tmp.path().join("vdb/serial");
+        for invalid in ["unknown", "layer-a"] {
+            fs::write(&serial, invalid).unwrap();
+            assert!(discover(tmp.path(), &boot).is_err(), "{invalid}");
+        }
+        fs::remove_file(&serial).unwrap();
+        assert!(discover(tmp.path(), &boot).unwrap().is_none());
+        fs::write(serial, "sandbox-root").unwrap();
+        fs::remove_file(tmp.path().join("vdb/ro")).unwrap();
+        assert!(discover(tmp.path(), &boot).is_err());
     }
 }

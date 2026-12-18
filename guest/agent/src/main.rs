@@ -58,10 +58,10 @@ async fn main() -> Result<()> {
         let Ok(permit) = budget.clone().try_acquire_owned() else {
             continue;
         };
-        let agent = agent.clone();
+        let connection = serve_connection(agent.clone(), stream, portal);
         tokio::spawn(async move {
             let _permit = permit;
-            if let Err(error) = serve_connection(agent, stream, portal).await {
+            if let Err(error) = connection.await {
                 eprintln!("agent connection failed: {error:#}");
             }
         });

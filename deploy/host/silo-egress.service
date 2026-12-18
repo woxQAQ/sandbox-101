@@ -1,0 +1,34 @@
+[Unit]
+Description=Silo outbound proxy and credential broker
+After=systemd-tmpfiles-setup.service
+RequiresMountsFor=/var/lib/silo-egress /var/lib/silo-run
+
+[Service]
+Type=exec
+User=silo-egress
+Group=silo-egress
+ExecStart=/usr/local/bin/silo-egress --control-socket=/run/silo-egress/control.sock --key-dir=/var/lib/silo-egress/keys --audit-log=/var/lib/silo-egress/audit.jsonl --socket-mode=0660
+StateDirectory=silo-egress silo-egress/keys
+StateDirectoryMode=0700
+RuntimeDirectory=silo-egress
+RuntimeDirectoryMode=0700
+UMask=0007
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+ReadWritePaths=/var/lib/silo-egress /run/silo-egress /var/lib/silo-run
+Restart=on-failure
+RestartSec=2
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

@@ -40,6 +40,11 @@
             program = "${pkg}/bin/silo";
             meta.description = "Silo single-host microVM sandbox daemon";
           };
+          silo-egress = {
+            type = "app";
+            program = "${pkg}/bin/silo-egress";
+            meta.description = "Silo unprivileged vsock egress proxy and credential injector";
+          };
           siloctl = {
             type = "app";
             program = "${pkg}/bin/siloctl";
