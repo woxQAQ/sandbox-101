@@ -1,70 +1,136 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from enum import StrEnum
 from typing import Any
 
 
+class ErrorCode(StrEnum):
+    INVALID_INPUT = "InvalidInput"
+    UNAUTHENTICATED = "Unauthenticated"
+    FORBIDDEN = "Forbidden"
+    NOT_FOUND = "NotFound"
+    CONFLICT = "Conflict"
+    INCOMPATIBLE = "Incompatible"
+    EXHAUSTED = "Exhausted"
+    UNAVAILABLE = "Unavailable"
+    OUTCOME_UNKNOWN = "OutcomeUnknown"
+    INTERNAL = "Internal"
+
+
+class RecoveryClass(StrEnum):
+    RETRYABLE = "Retryable"
+    NON_RETRYABLE = "NonRetryable"
+    OUTCOME_UNKNOWN = "OutcomeUnknown"
+
+
+class GuestErrorCode(StrEnum):
+    INVALID = "invalid"
+    NOT_FOUND = "not_found"
+    CONFLICT = "conflict"
+    RESOURCE_EXHAUSTED = "resource_exhausted"
+    QUIESCED = "quiesced"
+    UNAUTHORIZED = "unauthorized"
+    INTERNAL = "internal"
+
+
 class SiloError(Exception):
-    """Base exception for all Silo SDK errors."""
+    """Base error raised by the Silo Python SDK."""
 
 
 class SiloAPIError(SiloError):
-    """Structured HTTP control-plane error preserving Silo's three-state Should-Retry header."""
+    """Sanitized engine API error matching Go types.APIError."""
 
     def __init__(
         self,
+        code: ErrorCode,
+        recovery: RecoveryClass,
+        message: str,
         status_code: int,
-        code: str = "",
-        message: str = "",
-        should_retry: bool | None = None,
-        retry_after: float | None = None,
+        *,
+        target_id: str = "",
+        request_id: str = "",
+        retry_after_ms: int = 0,
     ) -> None:
-        self.status_code = status_code
+        super().__init__(f"{code}: {message}")
         self.code = code
+        self.recovery = recovery
         self.message = message
-        self.should_retry = should_retry
-        self.retry_after = retry_after
-        detail = f"{code}: {message}" if code else f"silo HTTP {status_code}"
-        super().__init__(detail)
-
-
-class GuestRPCError(SiloError):
-    """Structured guest workload RPC error keyed by error_code."""
-
-    def __init__(self, error_code: str, message: str, params: dict[str, Any] | None = None) -> None:
-        self.error_code = error_code or "internal"
-        self.message = message
-        self.params: dict[str, Any] = dict(params or {})
-        super().__init__(f"{self.error_code}: {message}")
+        self.status_code = status_code
+        self.target_id = target_id
+        self.request_id = request_id
+        self.retry_after_ms = retry_after_ms
 
 
 class SiloTransportError(SiloError):
-    """Transport, framing, or handshake error on an upgraded sandbox-v1 stream."""
+    """Local transport or protocol framing failure."""
+
+
+class WorkloadPortRefusedError(SiloError):
+    """Raised by open_port when HTTP 101 upgrade carries X-Silo-Port-Status: refused.
+
+    Strictly distinct from engine SiloAPIError values such as NotFound or
+    Unavailable.
+    """
+
+    def __init__(self, port: int, message: str | None = None) -> None:
+        super().__init__(message or f"guest workload port {port} refused")
+        self.port = port
+
+
+class GuestRPCError(SiloError):
+    """Structured in-stream workload failure reported by the guest agent."""
+
+    def __init__(
+        self,
+        code: GuestErrorCode,
+        message: str,
+        params: dict[str, Any] | None = None,
+    ) -> None:
+        super().__init__(f"{code}: {message}")
+        self.code = code
+        self.message = message
+        self.params = params or {}
 
 
 class StreamOverflowError(SiloError):
-    """Raised on a single multiplexed RPC when its consumer falls behind without stalling peers."""
+    """Raised when buffered workload stream data exceeds protocol bounds."""
+
+
+def is_api_error(err: BaseException, code: ErrorCode | None = None) -> bool:
+    raise NotImplementedError("unimplemented")
+
+
+def is_retryable(err: BaseException) -> bool:
+    raise NotImplementedError("unimplemented")
+
+
+def is_outcome_unknown(err: BaseException) -> bool:
+    raise NotImplementedError("unimplemented")
 
 
 @dataclass(frozen=True, slots=True)
 class RetryPolicy:
-    """Opt-in retry policy enforcing Silo's strict retry safety discipline."""
+    """Bounded backoff retry policy.
+
+    Permits retries only when an error has RecoveryClass.RETRYABLE and the
+    operation is read-only or carries an explicit Idempotency-Key. Never
+    retries RecoveryClass.OUTCOME_UNKNOWN automatically.
+    """
 
     max_attempts: int = 3
-    base_delay: float = 0.25
-    max_delay: float = 5.0
+    base_delay_ms: int = 100
+    max_delay_ms: int = 2000
 
-    def can_retry(self, err: SiloAPIError, *, method: str, idempotency_key: str | None) -> bool:
-        if err.should_retry is not True:
-            return False
-        if err.code == "result_unknown":
-            return False
-        upper = method.upper()
-        if upper in ("GET", "HEAD"):
-            return True
-        return bool(idempotency_key)
+    def can_retry(
+        self,
+        err: BaseException,
+        attempt: int,
+        *,
+        has_idempotency_key: bool,
+        is_read_only: bool,
+    ) -> bool:
+        raise NotImplementedError("unimplemented")
 
-    def delay_for(self, attempt: int, retry_after: float | None) -> float:
-        if retry_after is not None and retry_after >= 0:
-            return min(retry_after, self.max_delay)
-        return min(self.base_delay * (2 ** max(0, attempt - 1)), self.max_delay)
+    def delay_seconds(self, err: BaseException, attempt: int) -> float:
+        raise NotImplementedError("unimplemented")

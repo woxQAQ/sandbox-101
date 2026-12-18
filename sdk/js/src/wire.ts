@@ -1,10 +1,35 @@
-import { SiloTransportError } from "./errors.ts";
+export const PROTOCOL_VERSION = 1;
+export const MAX_FRAME_BYTES = 8 * 1024 * 1024;
+export const MAX_CHUNK_BYTES = 64 * 1024;
+export const MIN_FRAME_TOTAL_BYTES = 6;
+export const MIN_HEADER_BYTES = 2;
+export const MAX_REQUEST_ID_LEN = 128;
+export const MAX_METHOD_LEN = 128;
 
-export const MAX_FRAME_SIZE = 8 << 20;
-export const CHUNK_SIZE = 64 << 10;
+export const WorkloadMethod = {
+  Info: "info",
+  Exec: "exec",
+  PTYOpen: "pty_open",
+  PTYResize: "pty_resize",
+  ProcPS: "proc_ps",
+  ProcKill: "proc_kill",
+  ProcLogs: "proc_logs",
+  ProcAttach: "proc_attach",
+  SessionCreate: "session_create",
+  SessionList: "session_list",
+  SessionRemove: "session_rm",
+  FSRead: "fs_read",
+  FSWrite: "fs_write",
+  FSStat: "fs_stat",
+  FSList: "fs_list",
+  FSMkdir: "fs_mkdir",
+  FSRm: "fs_rm",
+  FSRename: "fs_rename",
+  Cancel: "cancel",
+  PortForward: "port_forward",
+} as const;
 
-const encoder = new TextEncoder();
-const decoder = new TextDecoder("utf-8", { fatal: true });
+export type WorkloadMethod = (typeof WorkloadMethod)[keyof typeof WorkloadMethod];
 
 export interface Frame {
   id?: string;
@@ -15,129 +40,31 @@ export interface Frame {
   data?: Uint8Array;
 }
 
+/**
+ * Encodes a Frame into Silo's canonical wire format:
+ * [4B BE total][4B BE header_len][JSON header][raw data].
+ */
 export function encodeFrame(frame: Frame): Uint8Array {
-  const headerObj: Record<string, unknown> = {};
-  if (frame.id) headerObj.id = frame.id;
-  if (frame.method) headerObj.method = frame.method;
-  if (frame.params !== undefined) headerObj.params = frame.params;
-  if (frame.eof) headerObj.eof = true;
-  if (frame.error) headerObj.error = frame.error;
-
-  const headerBytes = encoder.encode(JSON.stringify(headerObj));
-  const data = frame.data ?? new Uint8Array(0);
-  const total = 4 + headerBytes.length + data.length;
-  if (total < 6 || total > MAX_FRAME_SIZE) {
-    throw new SiloTransportError(`invalid frame size ${total}`);
-  }
-  const out = new Uint8Array(4 + total);
-  const view = new DataView(out.buffer, out.byteOffset, out.byteLength);
-  view.setUint32(0, total, false);
-  view.setUint32(4, headerBytes.length, false);
-  out.set(headerBytes, 8);
-  if (data.length > 0) {
-    out.set(data, 8 + headerBytes.length);
-  }
-  return out;
+  throw new Error("unimplemented");
 }
 
-export function decodeFrameBytes(raw: Uint8Array): { frame: Frame; consumed: number } {
-  if (raw.length < 4) {
-    throw new SiloTransportError("truncated frame length prefix");
-  }
-  const view = new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
-  const total = view.getUint32(0, false);
-  if (total < 6 || total > MAX_FRAME_SIZE) {
-    throw new SiloTransportError(`invalid frame size ${total}`);
-  }
-  const needed = 4 + total;
-  if (raw.length < needed) {
-    throw new SiloTransportError("truncated frame payload");
-  }
-  const headerLen = view.getUint32(4, false);
-  if (headerLen < 2 || headerLen > total - 4) {
-    throw new SiloTransportError(`invalid frame header length ${headerLen}`);
-  }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(decoder.decode(raw.subarray(8, 8 + headerLen)));
-  } catch (err) {
-    throw new SiloTransportError(`invalid frame JSON header: ${String(err)}`);
-  }
-  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
-    throw new SiloTransportError("frame header must be a JSON object");
-  }
-  const obj = parsed as Record<string, unknown>;
-  if (obj.params !== undefined && (obj.params === null || typeof obj.params !== "object" || Array.isArray(obj.params))) {
-    throw new SiloTransportError("frame params must be an object");
-  }
-  const data = raw.slice(8 + headerLen, needed);
-  const frame: Frame = {
-    id: typeof obj.id === "string" ? obj.id : "",
-    method: typeof obj.method === "string" ? obj.method : "",
-    eof: Boolean(obj.eof),
-    error: typeof obj.error === "string" ? obj.error : "",
-    data,
-  };
-  if (obj.params !== undefined) {
-    frame.params = obj.params as Record<string, unknown>;
-  }
-  return { frame, consumed: needed };
+/**
+ * Decodes a single wire-framed message from bytes, validating length bounds
+ * before allocating payload buffers.
+ */
+export function decodeFrameBytes(bytes: Uint8Array): Frame {
+  throw new Error("unimplemented");
 }
 
+/**
+ * Incremental streaming decoder for back-to-back binary frames.
+ */
 export class FrameDecoder {
-  private buf: Uint8Array;
-
-  constructor(initial: Uint8Array = new Uint8Array(0)) {
-    this.buf = initial.length > 0 ? initial.slice() : new Uint8Array(0);
+  push(chunk: Uint8Array): Frame[] {
+    throw new Error("unimplemented");
   }
 
-  feed(chunk: Uint8Array): Frame[] {
-    if (chunk.length > 0) {
-      const next = new Uint8Array(this.buf.length + chunk.length);
-      next.set(this.buf, 0);
-      next.set(chunk, this.buf.length);
-      this.buf = next;
-    }
-    return this.drain();
-  }
-
-  popOne(): Frame | null {
-    if (this.buf.length < 4) {
-      return null;
-    }
-    const view = new DataView(this.buf.buffer, this.buf.byteOffset, this.buf.byteLength);
-    const total = view.getUint32(0, false);
-    if (total < 6 || total > MAX_FRAME_SIZE) {
-      throw new SiloTransportError(`invalid frame size ${total}`);
-    }
-    const needed = 4 + total;
-    if (this.buf.length < needed) {
-      return null;
-    }
-    const { frame, consumed } = decodeFrameBytes(this.buf.subarray(0, needed));
-    this.buf = this.buf.slice(consumed);
-    return frame;
-  }
-
-  drain(): Frame[] {
-    const out: Frame[] = [];
-    for (;;) {
-      const frame = this.popOne();
-      if (frame === null) {
-        break;
-      }
-      out.push(frame);
-    }
-    return out;
-  }
-
-  takeRemainder(): Uint8Array {
-    const rest = this.buf;
-    this.buf = new Uint8Array(0);
-    return rest;
-  }
-
-  hasPartial(): boolean {
-    return this.buf.length > 0;
+  reset(): void {
+    throw new Error("unimplemented");
   }
 }
