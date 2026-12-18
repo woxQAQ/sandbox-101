@@ -71,9 +71,9 @@ func registryBasic(path, host string) (string, error) {
 			Auth string `json:"auth"`
 		} `json:"auths"`
 	}
-	file, err := regular(path)
+	file, err := openRegistryAuth(path)
 	if err != nil {
-		return "", types.NewError(types.ErrCodeUnavailable, "registry.auth", "", nil)
+		return "", err
 	}
 	defer func() {
 		_ = file.Close()

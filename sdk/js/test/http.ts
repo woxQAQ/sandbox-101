@@ -54,6 +54,57 @@ test("only keyed writes replay and OutcomeUnknown retains the reconciliation tar
   }
 });
 
+const imageTag = "registry.example.org:5000/team/base:v2";
+
+test("admin imports a registry tag and a host .tar.zst path over the Unix socket", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "silo-"));
+  const socketPath = join(dir, "admin.sock");
+  const digest = "sha256:" + "a".repeat(64);
+  const requests: unknown[] = [];
+  const server = createServer(async (req, res) => {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    requests.push([req.method, req.url, JSON.parse(body)]);
+    res.end(JSON.stringify({ digest, state: "ready" }));
+  });
+  try {
+    server.listen(socketPath);
+    await once(server, "listening");
+    const admin = new AdminClient({ socketPath, timeoutMs: 3000 });
+    const references = [imageTag, "/srv/images/base.tar.zst"];
+    for (const reference of references) {
+      const image = await admin.importImage({ reference });
+      assert.equal(image.digest, digest);
+    }
+    assert.deepEqual(requests, references.map(reference => ["POST", "/v1/admin/images", { reference }]));
+  } finally {
+    server.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("create sends the image tag and returns the resolved manifest digest", async () => {
+  const digest = "sha256:" + "b".repeat(64);
+  const requests: unknown[] = [];
+  const server = createServer(async (req, res) => {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    requests.push([req.method, req.url, JSON.parse(body).source]);
+    res.end(JSON.stringify({ id: "box", source: { kind: "image", id: digest } }));
+  });
+  try {
+    const client = new SiloClient({ baseUrl: "http://" + await listen(server), token: "cap" });
+    const box = await client.createSandbox({
+      source: { kind: "image", id: imageTag }, ttl_seconds: 300,
+      shape: { vcpus: 1, memory_mib: 384, disk_mib: 128 }, lifecycle: { on_expire: "destroy" },
+    });
+    assert.deepEqual(requests, [["POST", "/v1/sandboxes", { kind: "image", id: imageTag }]]);
+    assert.deepEqual(box.source, { kind: "image", id: digest });
+  } finally {
+    server.close();
+  }
+});
+
 test("admin uses the Unix socket and retries read-only requests", async () => {
   const dir = mkdtempSync(join(tmpdir(), "silo-"));
   const socketPath = join(dir, "admin.sock");

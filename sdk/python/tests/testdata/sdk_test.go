@@ -13,7 +13,7 @@ import (
 )
 
 func runLifecycle(t *testing.T, root string) {
-	n := startNode(t, root)
+	n := startNode(t, root, nil)
 	layout := guestImage(t, root)
 	must(t, os.WriteFile(root+"/seed", n.private.Seed(), 0o600))
 	run := func(target string) {

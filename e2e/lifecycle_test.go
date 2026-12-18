@@ -26,7 +26,9 @@ func expectCode(t *testing.T, err error, code types.ErrorCode) {
 
 func runLifecycle(t *testing.T, root string) {
 	ctx := t.Context()
-	n := startNode(t, root)
+	layout := guestImage(t, root)
+	registry := newRegistry(t, root, layout)
+	n := startNode(t, root, registry.policy)
 	c := n.client(t, types.Capability{
 		Namespace: "tenant",
 		Actions: []types.Action{
@@ -47,8 +49,10 @@ func runLifecycle(t *testing.T, root string) {
 		AllowWakeOnAccess: true,
 	})
 	must(t, c.Healthz(ctx))
-	t.Log("importing guest OS with current boot and workload binaries")
-	box := n.coldBoot(t, c, guestImage(t, root))
+	t.Log("TLS registry, platform selection, zstd layers and tag refresh")
+	registry.checkPulls(t, n, c)
+	t.Log("importing local zstd archive with current guest binaries")
+	box := n.coldBoot(t, c, guestArchive(t, root, layout))
 	s, err := c.OpenSession(ctx, box.ID)
 	must(t, err)
 	defer s.Close()
@@ -298,16 +302,11 @@ func checkSleep(t *testing.T, c *sdk.Client, box types.Sandbox, s *sdk.Session) 
 	return resumed
 }
 
-func (n *node) coldBoot(t *testing.T, c *sdk.Client, imagePath string) types.Sandbox {
-	ctx := t.Context()
-	image, err := n.admin.ImportImage(ctx, types.ImportImageRequest{
-		Reference: imagePath,
-	})
-	must(t, err)
-	req := types.CreateSandboxRequest{
+func guestRequest(source string) types.CreateSandboxRequest {
+	return types.CreateSandboxRequest{
 		Source: types.SandboxSource{
 			Kind: types.SandboxSourceImage,
-			ID:   image.Digest,
+			ID:   source,
 		},
 		Shape: types.Shape{
 			VCPUs:     1,
@@ -323,6 +322,13 @@ func (n *node) coldBoot(t *testing.T, c *sdk.Client, imagePath string) types.San
 		},
 		TTLSeconds: 600,
 	}
+}
+
+func (n *node) coldBoot(t *testing.T, c *sdk.Client, imagePath string) types.Sandbox {
+	ctx := t.Context()
+	image, err := n.admin.ImportImage(ctx, types.ImportImageRequest{Reference: imagePath})
+	must(t, err)
+	req := guestRequest(image.Digest)
 	_, err = n.admin.SetDraining(ctx, types.SetDrainingRequest{
 		Draining: true,
 	})

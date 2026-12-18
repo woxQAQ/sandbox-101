@@ -105,7 +105,7 @@ func TestMicroVM(t *testing.T) {
  mount -t tmpfs -o size=64k,mode=0700,uid=1003,gid=1003 tmpfs "$SILO_E2E_ROOT/log"
  ip link set lo up
  ip addr add 11.22.33.44/32 dev lo
- printf '127.0.0.1 localhost\n11.22.33.44 upstream.test\n' > "$SILO_E2E_ROOT/hosts"
+ printf '127.0.0.1 localhost registry.example.com cdn.example.com\n127.0.0.2 blocked.example.com\n11.22.33.44 upstream.test\n' > "$SILO_E2E_ROOT/hosts"
  mount --bind "$SILO_E2E_ROOT/hosts" /etc/hosts
  exec "$1" -test.run '^TestMicroVM$' -test.v -test.timeout=220s
  `, "sh", exe)
@@ -165,7 +165,7 @@ type node struct {
 	status  types.NodeStatus
 }
 
-func startNode(t *testing.T, root string) *node {
+func startNode(t *testing.T, root string, registry map[string]any) *node {
 	const proxyUID = 1003
 	dir := root + "/proxy"
 	must(t, os.Mkdir(dir, 0700))
@@ -191,6 +191,7 @@ func startNode(t *testing.T, root string) *node {
 	mkfs, err := exec.LookPath("mkfs.ext4")
 	must(t, err)
 	config, err := json.Marshal(map[string]any{
+		"registry":             registry,
 		"admin_allowed_uids":   []uint32{1004},
 		"maintenance_interval": 500 * time.Millisecond,
 		"listen_addr":          endpoint,

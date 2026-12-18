@@ -3,6 +3,7 @@ import json
 import ssl
 import subprocess
 from contextlib import asynccontextmanager
+from email.parser import BytesHeaderParser
 
 import httpx
 import pytest
@@ -196,7 +197,10 @@ async def listener(*responses, tls=None, uds=None):
 
     async def handle(reader, writer):
         try:
-            requests.append(await reader.readuntil(b"\r\n\r\n"))
+            head = await reader.readuntil(b"\r\n\r\n")
+            headers = BytesHeaderParser().parsebytes(head.split(b"\r\n", 1)[1])
+            body = await reader.readexactly(int(headers.get("Content-Length", 0)))
+            requests.append(head + body)
             writer.write(responses[min(len(requests), len(responses)) - 1])
             await writer.drain()
         finally:
@@ -210,6 +214,67 @@ async def listener(*responses, tls=None, uds=None):
         base = f"{'https' if tls else 'http'}://127.0.0.1:{server.sockets[0].getsockname()[1]}"
     async with server:
         yield base, requests
+
+
+IMAGE_TAG = "registry.example.org:5000/team/base:v2"
+
+
+@pytest.mark.parametrize("reference", [IMAGE_TAG, "/srv/images/base.tar.zst"])
+async def test_import_image_reference(tmp_path, reference):
+    digest = "sha256:" + "a" * 64
+    image = {
+        "digest": digest,
+        "state": "ready",
+        "arch": "amd64",
+        "default_guest": {},
+        "size_bytes": 4096,
+        "created_at": "2026-01-01T00:00:00Z",
+    }
+    async with (
+        listener(response(200, image), uds=tmp_path / "admin.sock") as (path, requests),
+        s.AsyncAdminClient(path) as admin,
+    ):
+        imported = await admin.import_image(s.ImportImageRequest(reference))
+    (request,) = requests
+    head, body = request.split(b"\r\n\r\n", 1)
+    assert head.startswith(b"POST /v1/admin/images HTTP/1.1\r\n")
+    assert json.loads(body) == {"reference": reference}
+    assert imported.digest == digest
+
+
+async def test_create_sandbox_resolves_image_tag():
+    digest = "sha256:" + "b" * 64
+    sandbox = {
+        "id": "box",
+        "namespace": "ns",
+        "state": "running",
+        "revision": 1,
+        "source": {"kind": "image", "id": digest},
+        "shape": {"vcpus": 1, "memory_mib": 384, "disk_mib": 128},
+        "guest": {},
+        "lifecycle": {"on_expire": "destroy"},
+        "allowed_hosts": [],
+        "expires_at": "2026-01-01T00:05:00Z",
+        "created_at": "2026-01-01T00:00:00Z",
+        "updated_at": "2026-01-01T00:00:00Z",
+    }
+    async with (
+        listener(response(200, sandbox)) as (base, requests),
+        s.AsyncSiloClient(base, "cap") as client,
+    ):
+        box = await client.create_sandbox(
+            s.CreateSandboxRequest(
+                s.SandboxSource(s.SandboxSourceKind.IMAGE, IMAGE_TAG),
+                s.Shape(1, 384, 128),
+                s.LifecyclePolicy(s.ExpireAction.DESTROY),
+                300,
+            )
+        )
+    (request,) = requests
+    head, body = request.split(b"\r\n\r\n", 1)
+    assert head.startswith(b"POST /v1/sandboxes HTTP/1.1\r\n")
+    assert json.loads(body)["source"] == {"kind": "image", "id": IMAGE_TAG}
+    assert box.source == s.SandboxSource(s.SandboxSourceKind.IMAGE, digest)
 
 
 async def test_admin_stays_on_unix_socket(tmp_path):

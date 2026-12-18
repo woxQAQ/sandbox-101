@@ -37,24 +37,7 @@ func guestImage(t *testing.T, dir string) string {
 	boot := imageBlob(t, blobs, layerMediaType, func(w io.Writer) {
 		writeGuestBoot(t, w)
 	})
-	config := imageBlob(t, blobs, "application/vnd.oci.image.config.v1+json", func(w io.Writer) {
-		must(t, json.NewEncoder(w).Encode(map[string]any{
-			"architecture": runtime.GOARCH,
-			"os":           "linux",
-			"config": map[string]any{
-				"User":       "1000",
-				"WorkingDir": "/workspace",
-				"Env": []string{
-					"HOME=/home/sandbox",
-					"PATH=/usr/local/bin:/usr/bin:/bin",
-				},
-			},
-			"rootfs": map[string]any{
-				"type":     "layers",
-				"diff_ids": []string{base.Digest, boot.Digest},
-			},
-		}))
-	})
+	config := guestConfig(t, blobs, []string{base.Digest, boot.Digest}, "local")
 	const manifestType = "application/vnd.oci.image.manifest.v1+json"
 	manifest := imageBlob(t, blobs, manifestType, func(w io.Writer) {
 		must(t, json.NewEncoder(w).Encode(map[string]any{
@@ -72,6 +55,29 @@ func guestImage(t *testing.T, dir string) string {
 	must(t, os.WriteFile(filepath.Join(layout, "index.json"), index, 0o600))
 	must(t, os.WriteFile(filepath.Join(layout, "oci-layout"), []byte(`{"imageLayoutVersion":"1.0.0"}`), 0o600))
 	return layout
+}
+
+func guestConfig(t *testing.T, blobs string, diffIDs []string, revision string) imageDescriptor {
+	t.Helper()
+	return imageBlob(t, blobs, "application/vnd.oci.image.config.v1+json", func(w io.Writer) {
+		must(t, json.NewEncoder(w).Encode(map[string]any{
+			"architecture": runtime.GOARCH,
+			"os":           "linux",
+			"config": map[string]any{
+				"User":       "1000",
+				"WorkingDir": "/workspace",
+				"Env": []string{
+					"HOME=/home/sandbox",
+					"PATH=/usr/local/bin:/usr/bin:/bin",
+					"IMAGE_REVISION=" + revision,
+				},
+			},
+			"rootfs": map[string]any{
+				"type":     "layers",
+				"diff_ids": diffIDs,
+			},
+		}))
+	})
 }
 
 func imageBlob(t *testing.T, dir, mediaType string, write func(io.Writer)) imageDescriptor {

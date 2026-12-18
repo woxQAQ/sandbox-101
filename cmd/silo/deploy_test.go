@@ -96,6 +96,8 @@ func TestRegistryWiringAndAuthFileIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := DaemonConfig{
+		StorePath: filepath.Join(dir, "node.db"),
+		RunDir:    "/run-silo-test",
 		Registry: RegistryConfig{
 			AllowCreatePull:          true,
 			AllowedRegistries:        []string{"docker.io/library"},
@@ -111,14 +113,14 @@ func TestRegistryWiringAndAuthFileIsolation(t *testing.T) {
 	if reg.AuthFile != priv || len(reg.AllowedPrivateCIDRs) != 1 || reg.AllowedPrivateCIDRs[0].String() != "127.0.0.1/32" {
 		t.Fatalf("unexpected mapped storage registry config: %+v", reg)
 	}
-	if err := cfg.verifyRegistryAuthFile(); err != nil {
-		t.Fatalf("rejected private 0400 auth_file: %v", err)
-	}
-	if err := os.Chmod(priv, 0o640); err != nil {
-		t.Fatal(err)
-	}
-	if err := cfg.verifyRegistryAuthFile(); err == nil {
-		t.Fatal("accepted group-readable auth_file")
+	for _, mode := range []os.FileMode{0o400, 0o600, 0o500, 0o700, 0o640, 0o604, 0o200} {
+		if err := os.Chmod(priv, mode); err != nil {
+			t.Fatal(err)
+		}
+		err := cfg.preparePaths()
+		if (err == nil) != (mode == 0o400 || mode == 0o600) {
+			t.Fatalf("auth_file mode %o: %v", mode, err)
+		}
 	}
 	if err := os.Chmod(priv, 0o600); err != nil {
 		t.Fatal(err)
@@ -128,11 +130,11 @@ func TestRegistryWiringAndAuthFileIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg.Registry.AuthFile = link
-	if err := cfg.verifyRegistryAuthFile(); err == nil {
+	if err := cfg.preparePaths(); err == nil {
 		t.Fatal("accepted symlinked auth_file")
 	}
 	cfg.Registry.AuthFile = dir
-	if err := cfg.verifyRegistryAuthFile(); err == nil {
+	if err := cfg.preparePaths(); err == nil {
 		t.Fatal("accepted directory as auth_file")
 	}
 }
