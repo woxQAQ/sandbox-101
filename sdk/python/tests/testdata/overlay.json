@@ -1,0 +1,5 @@
+{
+  "Replace": {
+    "lifecycle_test.go": "../sdk/python/tests/testdata/sdk_test.go"
+  }
+}

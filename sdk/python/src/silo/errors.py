@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
@@ -97,16 +98,65 @@ class StreamOverflowError(SiloError):
     """Raised when buffered workload stream data exceeds protocol bounds."""
 
 
+def _recovery(code: ErrorCode) -> RecoveryClass:
+    if code in (ErrorCode.UNAVAILABLE, ErrorCode.EXHAUSTED):
+        return RecoveryClass.RETRYABLE
+    if code == ErrorCode.OUTCOME_UNKNOWN:
+        return RecoveryClass.OUTCOME_UNKNOWN
+    return RecoveryClass.NON_RETRYABLE
+
+
+_SUMMARIES = {
+    ErrorCode.INVALID_INPUT: "invalid input",
+    ErrorCode.UNAUTHENTICATED: "authentication required",
+    ErrorCode.FORBIDDEN: "permission denied",
+    ErrorCode.NOT_FOUND: "resource not found",
+    ErrorCode.CONFLICT: "request conflicts with current state",
+    ErrorCode.INCOMPATIBLE: "incompatible resource",
+    ErrorCode.EXHAUSTED: "capacity exhausted",
+    ErrorCode.UNAVAILABLE: "temporarily unavailable",
+    ErrorCode.OUTCOME_UNKNOWN: "operation outcome unknown",
+    ErrorCode.INTERNAL: "internal error",
+}
+
+
+def _api_error(status: int, data: dict[str, Any]) -> SiloAPIError:
+    def safe_id(name: str) -> str:
+        value = data.get(name, "")
+        return value if re.fullmatch(r"[A-Za-z0-9_-]{1,128}", value) else ""
+
+    code = ErrorCode(data["code"])
+    recovery = _recovery(code)
+    delay = data.get("retry_after_ms", 0)
+    if data["recovery"] != recovery or type(delay) is not int or not 0 <= delay < 2**64:
+        raise SiloTransportError("invalid Silo error response")
+    return SiloAPIError(
+        code,
+        recovery,
+        _SUMMARIES[code],
+        status,
+        request_id=safe_id("request_id"),
+        target_id=safe_id("target_id") if code == ErrorCode.OUTCOME_UNKNOWN else "",
+        retry_after_ms=delay if recovery == RecoveryClass.RETRYABLE else 0,
+    )
+
+
 def is_api_error(err: BaseException, code: ErrorCode | None = None) -> bool:
-    raise NotImplementedError("unimplemented")
+    return isinstance(err, SiloAPIError) and (code is None or err.code == code)
 
 
 def is_retryable(err: BaseException) -> bool:
-    raise NotImplementedError("unimplemented")
+    return (
+        isinstance(err, SiloAPIError)
+        and err.recovery == _recovery(err.code) == RecoveryClass.RETRYABLE
+    )
 
 
 def is_outcome_unknown(err: BaseException) -> bool:
-    raise NotImplementedError("unimplemented")
+    return isinstance(err, SiloAPIError) and (
+        err.code == ErrorCode.OUTCOME_UNKNOWN
+        or err.recovery == RecoveryClass.OUTCOME_UNKNOWN
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -122,6 +172,17 @@ class RetryPolicy:
     base_delay_ms: int = 100
     max_delay_ms: int = 2000
 
+    def __post_init__(self) -> None:
+        if (
+            type(self.max_attempts) is not int
+            or self.max_attempts < 1
+            or any(
+                type(ms) is not int or ms < 0
+                for ms in (self.base_delay_ms, self.max_delay_ms)
+            )
+        ):
+            raise ValueError("invalid retry policy")
+
     def can_retry(
         self,
         err: BaseException,
@@ -130,7 +191,16 @@ class RetryPolicy:
         has_idempotency_key: bool,
         is_read_only: bool,
     ) -> bool:
-        raise NotImplementedError("unimplemented")
+        """Attempts are indexed from zero, including the initial request."""
+        return (
+            0 <= attempt < self.max_attempts - 1
+            and (is_read_only or has_idempotency_key)
+            and is_retryable(err)
+        )
 
     def delay_seconds(self, err: BaseException, attempt: int) -> float:
-        raise NotImplementedError("unimplemented")
+        hint = err.retry_after_ms if isinstance(err, SiloAPIError) else 0
+        return (
+            max(0, min(self.max_delay_ms, max(hint, self.base_delay_ms << attempt)))
+            / 1000
+        )

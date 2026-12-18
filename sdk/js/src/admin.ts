@@ -8,6 +8,9 @@ import type {
   NodeStatus,
   SetDrainingRequest,
 } from "./types.ts";
+import { Endpoint, listQuery, segment } from "./http.ts";
+
+const images = "/v1/admin/images";
 
 export interface AdminClientOptions {
   socketPath: string;
@@ -19,31 +22,33 @@ export interface AdminClientOptions {
  * SO_PEERCRED for node status, draining, and public Image catalog operations.
  */
 export class AdminClient {
+  readonly #api: Endpoint;
+
   constructor(options: AdminClientOptions) {
-    throw new Error("unimplemented");
+    this.#api = new Endpoint({ socketPath: options.socketPath, timeoutMs: options.timeoutMs });
   }
 
-  getNodeStatus(opts?: CallOptions): Promise<NodeStatus> {
-    throw new Error("unimplemented");
+  async getNodeStatus(opts?: CallOptions): Promise<NodeStatus> {
+    return this.#api.call("GET", "/v1/admin/status", opts);
   }
 
-  setDraining(req: SetDrainingRequest, opts?: CallOptions): Promise<NodeStatus> {
-    throw new Error("unimplemented");
+  async setDraining(req: SetDrainingRequest, opts?: CallOptions): Promise<NodeStatus> {
+    return this.#api.call("POST", "/v1/admin/drain", opts, req);
   }
 
-  importImage(req: ImportImageRequest, opts?: CallOptions): Promise<Image> {
-    throw new Error("unimplemented");
+  async importImage(req: ImportImageRequest, opts?: CallOptions): Promise<Image> {
+    return this.#api.call("POST", images, opts, req);
   }
 
-  getImage(digest: string, opts?: CallOptions): Promise<Image> {
-    throw new Error("unimplemented");
+  async getImage(digest: string, opts?: CallOptions): Promise<Image> {
+    return this.#api.call("GET", images + "/" + segment(digest), opts);
   }
 
-  listImages(req?: ListImagesRequest, opts?: CallOptions): Promise<ListImagesResponse> {
-    throw new Error("unimplemented");
+  async listImages(req?: ListImagesRequest, opts?: CallOptions): Promise<ListImagesResponse> {
+    return this.#api.call("GET", images + listQuery(req), opts);
   }
 
-  deleteImage(req: DeleteImageRequest, opts?: CallOptions): Promise<void> {
-    throw new Error("unimplemented");
+  async deleteImage(req: DeleteImageRequest, opts?: CallOptions): Promise<void> {
+    return this.#api.call("DELETE", images + "/" + segment(req.digest), opts);
   }
 }

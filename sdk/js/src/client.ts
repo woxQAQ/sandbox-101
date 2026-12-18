@@ -1,6 +1,9 @@
-import type { RetryPolicy } from "./errors.ts";
-import type { PortStream, Session } from "./session.ts";
-import type { TLSOptions } from "./transport.ts";
+import { PortStream, Session } from "./session.ts";
+import { type RetryPolicy, SiloTransportError, WorkloadPortRefusedError } from "./errors.ts";
+import {
+  HEADER_STREAM_STATUS, HEADER_PORT_STATUS, STREAM_STATUS_READY, PORT_STATUS_READY, PORT_STATUS_REFUSED,
+  type TLSOptions,
+} from "./transport.ts";
 import type {
   CallOptions,
   CaptureSnapshotRequest,
@@ -19,6 +22,14 @@ import type {
   SetEgressRequest,
   Snapshot,
 } from "./types.ts";
+import { Endpoint, listQuery, segment } from "./http.ts";
+
+const sandboxes = "/v1/sandboxes";
+const snapshots = "/v1/snapshots";
+
+function sandboxPath(id: string): string {
+  return sandboxes + "/" + segment(id);
+}
 
 export interface SiloClientOptions {
   baseUrl: string;
@@ -26,6 +37,7 @@ export interface SiloClientOptions {
   retryPolicy?: RetryPolicy;
   timeoutMs?: number;
   tls?: TLSOptions;
+  /** Custom control transport owns its TLS configuration. Upgrades always dial directly. */
   fetch?: typeof globalThis.fetch;
 }
 
@@ -34,68 +46,79 @@ export interface SiloClientOptions {
  * direct OpenSession / OpenPort workload streams.
  */
 export class SiloClient {
+  readonly #api: Endpoint;
+
   constructor(options: SiloClientOptions) {
-    throw new Error("unimplemented");
+    this.#api = new Endpoint(options);
   }
 
-  healthz(opts?: CallOptions): Promise<void> {
-    throw new Error("unimplemented");
+  async healthz(opts?: CallOptions): Promise<void> {
+    return this.#api.call("GET", "/healthz", opts);
   }
 
-  createSandbox(req: CreateSandboxRequest, opts?: CallOptions): Promise<Sandbox> {
-    throw new Error("unimplemented");
+  async createSandbox(req: CreateSandboxRequest, opts?: CallOptions): Promise<Sandbox> {
+    return this.#api.call("POST", sandboxes, opts, req);
   }
 
-  forkSandbox(req: ForkSandboxRequest, opts?: CallOptions): Promise<Sandbox> {
-    throw new Error("unimplemented");
+  async forkSandbox(req: ForkSandboxRequest, opts?: CallOptions): Promise<Sandbox> {
+    const { guest, lifecycle, egress } = req;
+    return this.#api.call("POST", sandboxes + "/fork", opts, {
+      ...req, guest: guest ?? undefined, lifecycle: lifecycle ?? undefined, egress: egress ?? undefined,
+    });
   }
 
-  getSandbox(sandboxId: string, opts?: CallOptions): Promise<Sandbox> {
-    throw new Error("unimplemented");
+  async getSandbox(sandboxId: string, opts?: CallOptions): Promise<Sandbox> {
+    return this.#api.call("GET", sandboxPath(sandboxId), opts);
   }
 
-  listSandboxes(req?: ListSandboxesRequest, opts?: CallOptions): Promise<ListSandboxesResponse> {
-    throw new Error("unimplemented");
+  async listSandboxes(req?: ListSandboxesRequest, opts?: CallOptions): Promise<ListSandboxesResponse> {
+    return this.#api.call("GET", sandboxes + listQuery(req), opts);
   }
 
-  renewSandbox(req: RenewSandboxRequest, opts?: CallOptions): Promise<Sandbox> {
-    throw new Error("unimplemented");
+  async renewSandbox(req: RenewSandboxRequest, opts?: CallOptions): Promise<Sandbox> {
+    return this.#api.call("POST", sandboxPath(req.sandbox_id) + "/renew", opts, req);
   }
 
-  setEgress(req: SetEgressRequest, opts?: CallOptions): Promise<Sandbox> {
-    throw new Error("unimplemented");
+  async setEgress(req: SetEgressRequest, opts?: CallOptions): Promise<Sandbox> {
+    return this.#api.call("POST", sandboxPath(req.sandbox_id) + "/egress", opts, req);
   }
 
-  captureSnapshot(req: CaptureSnapshotRequest, opts?: CallOptions): Promise<Snapshot> {
-    throw new Error("unimplemented");
+  async captureSnapshot(req: CaptureSnapshotRequest, opts?: CallOptions): Promise<Snapshot> {
+    return this.#api.call("POST", sandboxPath(req.sandbox_id) + "/capture", opts, req);
   }
 
-  pauseSandbox(req: PauseSandboxRequest, opts?: CallOptions): Promise<Sandbox> {
-    throw new Error("unimplemented");
+  async pauseSandbox(req: PauseSandboxRequest, opts?: CallOptions): Promise<Sandbox> {
+    return this.#api.call("POST", sandboxPath(req.sandbox_id) + "/pause", opts, req);
   }
 
-  resumeSandbox(req: ResumeSandboxRequest, opts?: CallOptions): Promise<Sandbox> {
-    throw new Error("unimplemented");
+  async resumeSandbox(req: ResumeSandboxRequest, opts?: CallOptions): Promise<Sandbox> {
+    return this.#api.call("POST", sandboxPath(req.sandbox_id) + "/resume", opts, req);
   }
 
-  destroySandbox(req: DestroySandboxRequest, opts?: CallOptions): Promise<void> {
-    throw new Error("unimplemented");
+  async destroySandbox(req: DestroySandboxRequest, opts?: CallOptions): Promise<void> {
+    const query = req.expected_revision ? "?expected_revision=" + encodeURIComponent(req.expected_revision) : "";
+    return this.#api.call("DELETE", sandboxPath(req.sandbox_id) + query, opts);
   }
 
-  getSnapshot(snapshotId: string, opts?: CallOptions): Promise<Snapshot> {
-    throw new Error("unimplemented");
+  async getSnapshot(snapshotId: string, opts?: CallOptions): Promise<Snapshot> {
+    return this.#api.call("GET", snapshots + "/" + segment(snapshotId), opts);
   }
 
-  listSnapshots(req?: ListSnapshotsRequest, opts?: CallOptions): Promise<ListSnapshotsResponse> {
-    throw new Error("unimplemented");
+  async listSnapshots(req?: ListSnapshotsRequest, opts?: CallOptions): Promise<ListSnapshotsResponse> {
+    return this.#api.call("GET", snapshots + listQuery(req), opts);
   }
 
-  deleteSnapshot(req: DeleteSnapshotRequest, opts?: CallOptions): Promise<void> {
-    throw new Error("unimplemented");
+  async deleteSnapshot(req: DeleteSnapshotRequest, opts?: CallOptions): Promise<void> {
+    return this.#api.call("DELETE", snapshots + "/" + segment(req.snapshot_id), opts);
   }
 
-  openSession(sandboxId: string, opts?: CallOptions): Promise<Session> {
-    throw new Error("unimplemented");
+  async openSession(sandboxId: string, opts?: CallOptions): Promise<Session> {
+    const stream = await this.#api.upgrade(sandboxPath(sandboxId) + "/session", opts);
+    if (stream.headers[HEADER_STREAM_STATUS.toLowerCase()] !== STREAM_STATUS_READY) {
+      stream.socket.destroy();
+      throw new SiloTransportError("Session not ready");
+    }
+    return new Session(stream);
   }
 
   /**
@@ -104,7 +127,15 @@ export class SiloClient {
    * Throws WorkloadPortRefusedError when the server responds 101 with
    * X-Silo-Port-Status: refused.
    */
-  openPort(sandboxId: string, port: number, opts?: CallOptions): Promise<PortStream> {
-    throw new Error("unimplemented");
+  async openPort(sandboxId: string, port: number, opts?: CallOptions): Promise<PortStream> {
+    if (!Number.isInteger(port) || port < 1 || port > 65535) throw new RangeError("Invalid workload port");
+    const stream = await this.#api.upgrade(sandboxPath(sandboxId) + "/ports/" + port, opts);
+    const status = stream.headers[HEADER_PORT_STATUS.toLowerCase()];
+    if (status !== PORT_STATUS_READY) {
+      stream.socket.destroy();
+      if (status === PORT_STATUS_REFUSED) throw new WorkloadPortRefusedError(port);
+      throw new SiloTransportError("Port not ready");
+    }
+    return new PortStream(stream);
   }
 }
