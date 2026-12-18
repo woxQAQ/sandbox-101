@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -113,6 +114,62 @@ func readCgroupFile(dir *os.File, name string) (string, error) {
 	}()
 	data, err := io.ReadAll(f)
 	return string(data), err
+}
+
+// A paused VMM writes its full guest memory image through buffered file I/O.
+// Temporarily double memory.max to absorb dirty page cache while pinning
+// memory.high at the normal ceiling so reclaim stays active without OOM kills.
+func allowCapturePageCache(path string) (func() error, error) {
+	dir, err := openInstanceFile(unix.AT_FDCWD, path, unix.O_DIRECTORY)
+	if err != nil {
+		return nil, err
+	}
+	rawMax, err := readCgroupFile(dir, "memory.max")
+	if err != nil {
+		return nil, errors.Join(err, dir.Close())
+	}
+	rawMax = strings.TrimSpace(rawMax)
+	if rawMax == "max" {
+		if err := dir.Close(); err != nil {
+			return nil, err
+		}
+		return func() error {
+			return nil
+		}, nil
+	}
+	normalMax, err := strconv.ParseUint(rawMax, 10, 64)
+	if err != nil || normalMax == 0 || normalMax > math.MaxUint64/2 {
+		return nil, errors.Join(errors.New("invalid cgroup memory.max"), dir.Close())
+	}
+	rawHigh, err := readCgroupFile(dir, "memory.high")
+	if err != nil {
+		return nil, errors.Join(err, dir.Close())
+	}
+	rawHigh = strings.TrimSpace(rawHigh)
+	setHigh := rawHigh == "max"
+	if !setHigh {
+		high, err := strconv.ParseUint(rawHigh, 10, 64)
+		if err != nil {
+			return nil, errors.Join(errors.New("invalid cgroup memory.high"), dir.Close())
+		}
+		setHigh = high > normalMax
+	}
+	captureMax := strconv.FormatUint(normalMax*2, 10)
+	if err := writeCgroupFile(dir, "memory.max", captureMax); err != nil {
+		return nil, errors.Join(err, dir.Close())
+	}
+	if setHigh {
+		if err := writeCgroupFile(dir, "memory.high", rawMax); err != nil {
+			return nil, errors.Join(err, writeCgroupFile(dir, "memory.max", rawMax), dir.Close())
+		}
+	}
+	return func() error {
+		err := writeCgroupFile(dir, "memory.max", rawMax)
+		if setHigh {
+			err = errors.Join(err, writeCgroupFile(dir, "memory.high", rawHigh))
+		}
+		return errors.Join(err, dir.Close())
+	}, nil
 }
 
 // An empty procs file alone cannot exclude live descendants. Missing or

@@ -45,12 +45,12 @@ func NewAdminHandler(cfg AdminConfig) (*AdminHandler, error) {
 		cfg: cfg,
 		mux: http.NewServeMux(),
 	}
-	h.mux.HandleFunc("GET /v1/admin/status", route(200, h.cfg.OnInternalError, h.status))
-	h.mux.HandleFunc("POST /v1/admin/drain", route(200, h.cfg.OnInternalError, h.drain))
-	h.mux.HandleFunc("POST /v1/admin/images", route(201, h.cfg.OnInternalError, h.importImage))
-	h.mux.HandleFunc("GET /v1/admin/images", route(200, h.cfg.OnInternalError, h.listImages))
-	h.mux.HandleFunc("GET /v1/admin/images/{digest}", route(200, h.cfg.OnInternalError, h.getImage))
-	h.mux.HandleFunc("DELETE /v1/admin/images/{digest}", route(200, h.cfg.OnInternalError, h.deleteImage))
+	h.mux.HandleFunc("GET /v1/admin/status", route(200, h.status))
+	h.mux.HandleFunc("POST /v1/admin/drain", route(200, h.drain))
+	h.mux.HandleFunc("POST /v1/admin/images", route(201, h.importImage))
+	h.mux.HandleFunc("GET /v1/admin/images", route(200, h.listImages))
+	h.mux.HandleFunc("GET /v1/admin/images/{digest}", route(200, h.getImage))
+	h.mux.HandleFunc("DELETE /v1/admin/images/{digest}", route(200, h.deleteImage))
 	return h, nil
 }
 

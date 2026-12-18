@@ -14,7 +14,7 @@ var captureFiles = [...]string{"config.json", "state.json", "memory-ranges"}
 
 // The VMM always writes to the same jail mount. Publish fresh inodes outside
 // that mount so a later snapshot or an open VMM fd cannot mutate a backing file.
-func (m *CloudHypervisorManager) SaveState(ctx context.Context, r InstanceReceipt, destDir string) (SaveStateResult, error) {
+func (m *CloudHypervisorManager) SaveState(ctx context.Context, r InstanceReceipt, destDir string) (res SaveStateResult, err error) {
 	if err := m.verifyProcess(r); err != nil {
 		return SaveStateResult{}, err
 	}
@@ -33,6 +33,18 @@ func (m *CloudHypervisorManager) SaveState(ctx context.Context, r InstanceReceip
 	if err := clearCapture(capture); err != nil {
 		return SaveStateResult{}, err
 	}
+	restoreMemory, err := allowCapturePageCache(r.CgroupPath)
+	if err != nil {
+		return SaveStateResult{}, err
+	}
+	defer func() {
+		// Unlink the jail's capture files before lowering memory.max so their
+		// page cache is dropped before the kernel enforces the normal ceiling.
+		err = errors.Join(err, clearCapture(capture), restoreMemory())
+		if err != nil {
+			res = SaveStateResult{}
+		}
+	}()
 	if err := api.call(ctx, "vm.snapshot", map[string]string{
 		"destination_url": "file:///capture",
 	}, nil); err != nil {
@@ -60,9 +72,6 @@ func (m *CloudHypervisorManager) SaveState(ctx context.Context, r InstanceReceip
 		}
 	}
 	if err := dest.Sync(); err != nil {
-		return SaveStateResult{}, err
-	}
-	if err := clearCapture(capture); err != nil {
 		return SaveStateResult{}, err
 	}
 	return SaveStateResult{
