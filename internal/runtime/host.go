@@ -92,7 +92,7 @@ func (m *CloudHypervisorManager) ValidateHost(ctx context.Context) error {
 	}
 	fd, err := unix.Open("/dev/kvm", unix.O_RDWR|unix.O_CLOEXEC, 0)
 	if err != nil {
-		return err
+		return fmt.Errorf("open /dev/kvm: %w", err)
 	}
 	defer func() {
 		_ = unix.Close(fd)
@@ -103,7 +103,7 @@ func (m *CloudHypervisorManager) ValidateHost(ctx context.Context) error {
 	}
 	var st unix.Stat_t
 	if err := unix.Fstat(fd, &st); err != nil {
-		return err
+		return fmt.Errorf("stat /dev/kvm: %w", err)
 	}
 	access := st.Mode
 	switch {
@@ -118,7 +118,7 @@ func (m *CloudHypervisorManager) ValidateHost(ctx context.Context) error {
 	}
 	var fs unix.Statfs_t
 	if err := unix.Statfs(m.cfg.CgroupRoot, &fs); err != nil {
-		return err
+		return fmt.Errorf("statfs cgroup root: %w", err)
 	}
 	if fs.Type != unix.CGROUP2_SUPER_MAGIC {
 		return errors.New("cgroup v2 required")
@@ -136,7 +136,7 @@ func (m *CloudHypervisorManager) ValidateHost(ctx context.Context) error {
 		}
 	}
 	if err := unix.Access(m.cfg.CgroupRoot, unix.W_OK|unix.X_OK); err != nil {
-		return err
+		return fmt.Errorf("access cgroup root: %w", err)
 	}
 	return ctx.Err()
 }

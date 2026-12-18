@@ -151,7 +151,7 @@ jobs:
       - name: Fetch pinned Cloud Hypervisor and build receipt
         if: steps.kvm.outputs.available == 'true'
         run: bash deploy/host/fetch-cloud-hypervisor.sh build/materials
-      - uses: actions/cache@v4
+      - uses: actions/cache/restore@v4
         if: steps.kvm.outputs.available == 'true'
         id: kernel
         with:
@@ -166,6 +166,11 @@ jobs:
             cat image/boot/Dockerfile
             printf '\nFROM scratch\nCOPY --from=kbuild /linux/boot-kernel /bzImage\n'
           } | docker buildx build -f - --output type=local,dest=build/materials .
+      - uses: actions/cache/save@v4
+        if: steps.kvm.outputs.available == 'true' && steps.kernel.outputs.cache-hit != 'true'
+        with:
+          path: build/materials/bzImage
+          key: guest-kernel-${{ runner.arch }}-${{ hashFiles('image/boot/*', 'image/kernel.config') }}
       - name: Export Debian systemd as a single uncompressed OCI layer
         if: steps.kvm.outputs.available == 'true'
         run: |
