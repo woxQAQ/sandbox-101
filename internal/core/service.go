@@ -2,40 +2,205 @@ package core
 
 import (
 	"context"
+	"errors"
+	"sync"
 
+	"github.com/woxQAQ/silo/internal/runtime"
+	"github.com/woxQAQ/silo/internal/store"
 	"github.com/woxQAQ/silo/types"
 )
 
 // Service is the concrete Engine implementation coordinating store, storage,
 // runtime, and silo-egress IPC.
-type Service struct{}
+type Service struct {
+	cfg       Config
+	db        *store.Store
+	locks     *SandboxLockTable
+	teardowns *SandboxLockTable // independent per-instance locks, acquired after sandbox locks
+	gates     *AdmissionRegistry
+	idem      *IdempotencyCoordinator
+	imports   *ImportCoalescer
+	ledger    *CapacityLedger
+	images    sync.Mutex // protects shared layer references through publication and removal
+	snapshots sync.Mutex // serializes deletion and collection independently of OCI unpack
+
+	monitor   *InstanceMonitor
+	wake      *WakeCoalescer
+	autoRenew *AutoRenewTracker
+	heat      *StandbyHeatTracker
+	standby   *StandbyManager
+
+	ownsStore bool
+	closeOnce sync.Once
+	closeErr  error
+}
 
 var _ Engine = (*Service)(nil)
 
-// NewService validates cfg, opens StorePath when cfg.Store is nil, initializes
-// lock tables, admission registry, and idempotency coordinator, and
-// synchronizes the hard capacity ledger from store.
+// NewService initializes accounting before any reservations can be made.
 func NewService(cfg Config) (*Service, error) {
-	panic("unimplemented")
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
+	cfg.defaults()
+	ctx := context.Background()
+	ownsStore := cfg.Store == nil
+	if ownsStore {
+		db, err := store.Open(ctx, store.Config{
+			Path:         cfg.StorePath,
+			BusyTimeout:  cfg.StoreBusyTimeout,
+			ReadPoolSize: cfg.StoreReadPoolSize,
+		})
+		if err != nil {
+			return nil, err
+		}
+		cfg.Store = db
+	}
+	s := &Service{
+		cfg:       cfg,
+		db:        cfg.Store,
+		ownsStore: ownsStore,
+		locks:     NewSandboxLockTable(),
+		teardowns: NewSandboxLockTable(),
+		gates:     NewAdmissionRegistry(),
+		idem:      NewIdempotencyCoordinator(cfg.Store, cfg.Clock),
+		imports:   NewImportCoalescer(),
+		ledger:    NewCapacityLedger(cfg.TotalCapacity),
+		// Admission and standby coordinators stay disabled until their workers are wired.
+		wake:      nil,
+		autoRenew: nil,
+		heat:      nil,
+		standby:   nil,
+	}
+	now := cfg.Clock()
+	err := s.ledger.write(ctx, s.db, nil, func(tx store.Tx) error {
+		// A fresh database has no node row. Preserve draining and the last boot
+		// identity on restart until startup reconciliation has examined them.
+		_, err := tx.GetNodeState()
+		if isMissing(err) {
+			return tx.UpsertNodeState(store.NodeState{
+				UpdatedAt: now,
+			})
+		}
+		return err
+	})
+	if err != nil {
+		return nil, errors.Join(err, s.Close())
+	}
+	return s, nil
 }
 
-// GetNodeStatus reports node health, draining state, architecture,
-// compatibility fingerprint, egress sealing public key, total capacity, and
-// schedulable available capacity (raw free + preemptible standby cache).
+// GetNodeStatus includes preemptible standby in schedulable capacity, but
+// excludes instances already in releasing until physical removal succeeds.
 func (s *Service) GetNodeStatus(ctx context.Context) (types.NodeStatus, error) {
-	panic("unimplemented")
+	var status types.NodeStatus
+	cutoff := s.cfg.Clock().Add(-s.cfg.StuckReleasingAge)
+	err := s.db.ReadTx(ctx, func(r store.Reader) error {
+		state, err := r.GetNodeState()
+		if err != nil {
+			return err
+		}
+		status.Draining = state.Draining
+		releasing, err := r.ListReleasingInstances(-1)
+		if err != nil {
+			return err
+		}
+		for _, inst := range releasing {
+			if !inst.UpdatedAt.After(cutoff) {
+				status.StuckReleasingCount++
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return types.NodeStatus{}, err
+	}
+	fingerprint, err := s.cfg.Runtime.CompatFingerprint()
+	if err != nil {
+		return types.NodeStatus{}, types.NewError(types.ErrCodeUnavailable, "node.fingerprint", "", err)
+	}
+	ping, err := s.cfg.Egress.Ping(ctx)
+	if err != nil {
+		return types.NodeStatus{}, types.NewError(types.ErrCodeUnavailable, "node.egress", "", err)
+	}
+	capacity := s.ledger.Snapshot()
+	status.Healthy = ping.Ready && ping.AuditHealthy
+	status.Arch = s.cfg.HostArch
+	status.CompatFingerprint = fingerprint
+	status.EgressPublicKey = ping.PublicKey
+	status.TotalCapacity = capacity.Total
+	status.AvailableCapacity = capacity.Available
+	return status, nil
 }
 
-// SetDraining toggles node draining mode in store. When enabling Draining,
-// standby cache instances are invalidated to releasing so new provisioning and
-// imports are rejected with types.ErrCodeUnavailable.
+// SetDraining invalidates standby in the same transaction as the node flag.
 func (s *Service) SetDraining(ctx context.Context, req types.SetDrainingRequest) (types.NodeStatus, error) {
-	panic("unimplemented")
+	now := s.cfg.Clock()
+	err := s.ledger.write(ctx, s.db, nil, func(tx store.Tx) error {
+		state, err := tx.GetNodeState()
+		if err != nil {
+			return err
+		}
+		state.Draining = req.Draining
+		state.UpdatedAt = now
+		if err := tx.UpsertNodeState(state); err != nil {
+			return err
+		}
+		if req.Draining {
+			_, err = tx.MarkAllStandbyReleasing(now)
+		}
+		return err
+	})
+	if err != nil {
+		return types.NodeStatus{}, err
+	}
+	if req.Draining {
+		if err := s.releaseStandby(ctx, ""); err != nil {
+			return types.NodeStatus{}, err
+		}
+	}
+	return s.GetNodeStatus(ctx)
 }
 
-// Close stops background liveness monitors, closes all open admission gates,
-// and closes any SQLite store opened via Config.StorePath during graceful
-// daemon shutdown.
+// releaseStandby drains invalidated cache entries for one image or, with an
+// empty digest, the whole node. Blocked instances remain charged for retry.
+func (s *Service) releaseStandby(ctx context.Context, digest string) error {
+	var releasing []store.InstanceRecord
+	if err := s.db.ReadTx(ctx, func(r store.Reader) error {
+		var err error
+		releasing, err = r.ListReleasingInstances(-1)
+		return err
+	}); err != nil {
+		return err
+	}
+	var failures error
+	for _, inst := range releasing {
+		if inst.SandboxID != "" || (digest != "" && inst.ImageDigest != digest) {
+			continue
+		}
+		if err := ctx.Err(); err != nil {
+			return errors.Join(failures, err)
+		}
+		attempt, cancel := context.WithTimeout(ctx, s.cfg.StandbyPreemptTimeout)
+		err := s.TeardownReleasingInstance(attempt, inst)
+		cancel()
+		if err != nil && !errors.Is(err, runtime.ErrReleaseBlocked) && !errors.Is(err, context.DeadlineExceeded) {
+			failures = errors.Join(failures, err)
+		}
+	}
+	return errors.Join(failures, ctx.Err())
+}
+
+// Close stops liveness monitoring, severs admission and closes only an owned store.
 func (s *Service) Close() error {
-	panic("unimplemented")
+	s.closeOnce.Do(func() {
+		if s.monitor != nil {
+			s.monitor.Close()
+		}
+		s.gates.CloseAll()
+		if s.ownsStore {
+			s.closeErr = s.db.Close()
+		}
+	})
+	return s.closeErr
 }

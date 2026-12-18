@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 
+	"github.com/woxQAQ/silo/internal/runtime"
 	"github.com/woxQAQ/silo/internal/store"
 	"github.com/woxQAQ/silo/types"
 )
@@ -90,5 +91,40 @@ func (s *Service) DestroySandbox(ctx context.Context, namespace, idempotencyKey 
 // CapacityLedger. If cgroup teardown returns runtime.ErrReleaseBlocked, the
 // Instance stays in releasing so its hard capacity remains charged.
 func (s *Service) TeardownReleasingInstance(ctx context.Context, inst store.InstanceRecord) error {
-	panic("unimplemented")
+	unlock, err := s.teardowns.Acquire(ctx, inst.ID)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
+	// Recheck persisted ownership before destructive I/O. A queued retry may
+	// outlive the release, and an interrupted launch may have no receipt.
+	if err := s.db.ReadTx(ctx, func(r store.Reader) error {
+		var err error
+		inst, err = r.GetInstance(inst.ID)
+		return err
+	}); err != nil {
+		return err
+	}
+	if inst.State == store.InstanceStateReleased {
+		return nil
+	}
+	if inst.State != store.InstanceStateReleasing {
+		return types.NewError(types.ErrCodeConflict, "instance.teardown", "", nil)
+	}
+	target := runtime.DestroyTarget{
+		InstanceID: inst.ID,
+		CgroupPath: inst.CgroupPath,
+		BootID:     inst.BootID,
+	}
+	if err := s.cfg.Runtime.DestroyInstance(ctx, target); err != nil {
+		return err
+	}
+	if err := s.cfg.Storage.RemoveInstanceVolume(ctx, inst.ID); err != nil {
+		return err
+	}
+	now := s.cfg.Clock()
+	return s.ledger.write(ctx, s.db, nil, func(tx store.Tx) error {
+		return tx.MarkInstanceReleased(inst.ID, now)
+	})
 }

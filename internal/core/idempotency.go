@@ -1,8 +1,12 @@
 package core
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"maps"
+	"sync"
 	"time"
 
 	"github.com/woxQAQ/silo/internal/store"
@@ -28,60 +32,321 @@ type IdempotencyOutcome struct {
 
 // IdempotencyExecution exposes the pre-bound deterministic TargetID and
 // side-effect boundary transition to an idempotent operation callback.
-type IdempotencyExecution struct{}
+type IdempotencyExecution struct {
+	coordinator *IdempotencyCoordinator
+	record      store.IdempotencyRecord
+}
 
-// TargetID returns the deterministic resource ID pre-bound in store before
-// crossing any physical side effect.
 func (e *IdempotencyExecution) TargetID() string {
-	panic("unimplemented")
+	return e.record.TargetID
 }
 
-// CrossedEffect advances the persisted idempotency record from pre_effect to
-// crossed_effect right before an irreversible physical side effect. Subsequent
-// uncertain failures seal as OutcomeUnknown while preserving TargetID.
+// CrossedEffect commits the boundary before an irreversible physical effect.
 func (e *IdempotencyExecution) CrossedEffect(ctx context.Context) error {
-	panic("unimplemented")
+	if e.record.Key == "" {
+		return nil
+	}
+	now := e.coordinator.clock()
+	return e.coordinator.st.WriteTx(ctx, func(tx store.Tx) error {
+		return e.CrossedEffectTx(tx, now)
+	})
 }
 
-// IdempotencyCoordinator implements Level 1 in-process (namespace, key) flight
-// coalescing (immediate zero-wait Conflict on mismatched RequestHash; shared
-// wait without holding the map lock on matching RequestHash) paired with
-// persisted pre_effect -> crossed_effect -> completed|outcome_unknown tracking.
-type IdempotencyCoordinator struct{}
+// CrossedEffectTx binds the boundary to the transaction reserving resources.
+func (e *IdempotencyExecution) CrossedEffectTx(tx store.Tx, now time.Time) error {
+	if e.record.Key == "" {
+		return nil
+	}
+	return tx.MarkIdempotencyCrossedEffect(e.record.Namespace, e.record.Key, now)
+}
 
-// NewIdempotencyCoordinator constructs an IdempotencyCoordinator backed by st.
+// CompleteTx commits the response together with the final business writes.
+func (e *IdempotencyExecution) CompleteTx(tx store.Tx, response json.RawMessage, now time.Time) error {
+	if e.record.Key == "" {
+		return nil
+	}
+	return e.complete(tx, response, "", now)
+}
+
+func (e *IdempotencyExecution) complete(tx store.Tx, response json.RawMessage, code types.ErrorCode, now time.Time) error {
+	return tx.CompleteIdempotency(store.CompleteIdempotencyUpdate{
+		Namespace:    e.record.Namespace,
+		Key:          e.record.Key,
+		ResponseJSON: response,
+		ErrorCode:    code,
+		UpdatedAt:    now,
+	})
+}
+
+type flightKey struct {
+	namespace string
+	key       string
+}
+
+type flightRequest struct {
+	op   string
+	hash string
+}
+
+type flight[T any] struct {
+	request flightRequest
+	done    chan struct{}
+	result  T
+	err     error
+}
+
+type flights[T any] struct {
+	mu     sync.Mutex
+	active map[flightKey]*flight[T]
+}
+
+// The mutex protects membership only. Closing done publishes the leader's result.
+func (g *flights[T]) do(ctx context.Context, key flightKey, request flightRequest, run func() (T, error)) (T, error) {
+	var zero T
+	if err := ctx.Err(); err != nil {
+		return zero, err
+	}
+	g.mu.Lock()
+	if f := g.active[key]; f != nil {
+		g.mu.Unlock()
+		if f.request != request {
+			return zero, types.NewError(types.ErrCodeConflict, request.op, "", nil)
+		}
+		select {
+		case <-ctx.Done():
+			return zero, ctx.Err()
+		case <-f.done:
+			return f.result, f.err
+		}
+	}
+	if g.active == nil {
+		g.active = make(map[flightKey]*flight[T])
+	}
+	f := &flight[T]{
+		request: request,
+		done:    make(chan struct{}),
+		// A panicking leader must never publish a successful zero value.
+		err: types.NewError(types.ErrCodeInternal, request.op, "", nil),
+	}
+	g.active[key] = f
+	g.mu.Unlock()
+	defer func() {
+		g.mu.Lock()
+		delete(g.active, key)
+		close(f.done)
+		g.mu.Unlock()
+	}()
+	f.result, f.err = run()
+	return f.result, f.err
+}
+
+// IdempotencyCoordinator coalesces namespace-scoped requests before store access.
+type IdempotencyCoordinator struct {
+	st       *store.Store
+	clock    func() time.Time
+	requests flights[IdempotencyOutcome]
+}
+
 func NewIdempotencyCoordinator(st *store.Store, clock func() time.Time) *IdempotencyCoordinator {
-	panic("unimplemented")
+	if clock == nil {
+		clock = time.Now
+	}
+	return &IdempotencyCoordinator{
+		st:    st,
+		clock: clock,
+	}
 }
 
-// HashRequest computes SHA-256(op + "\x00" + canonicalJSON(req)) for
-// idempotency payload comparison.
+// HashRequest hashes the operation and deterministic JSON separated by NUL.
 func HashRequest(op string, req any) ([]byte, error) {
-	panic("unimplemented")
+	body, err := json.Marshal(req)
+	if err != nil {
+		return nil, err
+	}
+	sum := sha256.Sum256(append([]byte(op+"\x00"), body...))
+	return sum[:], nil
 }
 
-// Execute runs fn under (spec.Namespace, spec.Key) coalescing and persisted
-// side-effect boundary guarantees. Empty spec.Key bypasses persistence and
-// executes fn directly.
-func (c *IdempotencyCoordinator) Execute(
-	ctx context.Context,
-	spec IdempotencySpec,
-	fn func(context.Context, *IdempotencyExecution) (json.RawMessage, error),
-) (IdempotencyOutcome, error) {
-	panic("unimplemented")
+type idempotentOperation = func(context.Context, *IdempotencyExecution) (json.RawMessage, error)
+
+// Execute bypasses both coalescing and persistence when no key is supplied.
+func (c *IdempotencyCoordinator) Execute(ctx context.Context, spec IdempotencySpec, fn idempotentOperation) (IdempotencyOutcome, error) {
+	run := func() (IdempotencyOutcome, error) {
+		e := &IdempotencyExecution{
+			coordinator: c,
+			record: store.IdempotencyRecord{
+				Namespace:   spec.Namespace,
+				Key:         spec.Key,
+				Op:          spec.Op,
+				RequestHash: spec.RequestHash,
+			},
+		}
+		return e.execute(ctx, spec, fn)
+	}
+	if spec.Key == "" {
+		return run()
+	}
+	out, err := c.requests.do(ctx, flightKey{spec.Namespace, spec.Key}, flightRequest{spec.Op, string(spec.RequestHash)}, run)
+	out.ResponseJSON = bytes.Clone(out.ResponseJSON)
+	return out, err
 }
 
-// ImportCoalescer deduplicates concurrent node-public ImportImage calls for
-// the same source or digest using a Level 1 short map mutex without holding
-// the lock while waiting on the leader flight.
-type ImportCoalescer struct{}
+// Look up replays before allocating an ID. ReserveIdempotency rechecks the
+// binding under the writer lock after the generator returns.
+func (c *IdempotencyCoordinator) lookup(ctx context.Context, spec IdempotencySpec) (store.IdempotencyRecord, error) {
+	var rec store.IdempotencyRecord
+	err := c.st.ReadTx(ctx, func(tx store.Reader) error {
+		var err error
+		rec, err = tx.GetIdempotency(spec.Namespace, spec.Key)
+		return err
+	})
+	if isMissing(err) || rec.Phase == store.IdempotencyPreEffect {
+		return store.IdempotencyRecord{}, nil
+	}
+	if err == nil && (rec.Op != spec.Op || !bytes.Equal(rec.RequestHash, spec.RequestHash)) {
+		return store.IdempotencyRecord{}, types.NewError(types.ErrCodeConflict, spec.Op, "", nil)
+	}
+	return rec, err
+}
 
-// NewImportCoalescer constructs an empty ImportCoalescer.
+func (e *IdempotencyExecution) execute(ctx context.Context, spec IdempotencySpec, fn idempotentOperation) (IdempotencyOutcome, error) {
+	if spec.Key != "" && spec.NewTargetID != nil {
+		old, err := e.coordinator.lookup(ctx, spec)
+		if err != nil {
+			return IdempotencyOutcome{}, err
+		}
+		if old.Key != "" {
+			return recordedOutcome(old, true)
+		}
+	}
+	if spec.NewTargetID != nil {
+		id, err := spec.NewTargetID()
+		if err != nil {
+			return IdempotencyOutcome{}, err
+		}
+		e.record.TargetID = id
+	}
+	if spec.Key == "" {
+		response, err := fn(ctx, e)
+		return IdempotencyOutcome{
+			TargetID:     e.TargetID(),
+			ResponseJSON: response,
+		}, err
+	}
+	reserved, err := e.reserve(ctx)
+	if err != nil {
+		return IdempotencyOutcome{}, err
+	}
+	if !reserved {
+		return recordedOutcome(e.record, true)
+	}
+	response, err := fn(ctx, e)
+	return e.finish(context.WithoutCancel(ctx), response, err)
+}
+
+func (e *IdempotencyExecution) reserve(ctx context.Context) (bool, error) {
+	var reserved bool
+	now := e.coordinator.clock()
+	err := e.coordinator.st.WriteTx(ctx, func(tx store.Tx) error {
+		// One coordinator owns the node writer. Any pre-effect row without a
+		// matching in-process flight was abandoned before a physical effect.
+		old, err := tx.GetIdempotency(e.record.Namespace, e.record.Key)
+		if err != nil && !isMissing(err) {
+			return err
+		}
+		if old.Phase == store.IdempotencyPreEffect {
+			if err := tx.DeletePreEffectIdempotency(old.Namespace, old.Key); err != nil {
+				return err
+			}
+		}
+		e.record.CreatedAt, e.record.UpdatedAt = now, now
+		e.record, reserved, err = tx.ReserveIdempotency(e.record)
+		return err
+	})
+	return reserved, err
+}
+
+// A successful Tx method can still be rolled back by the enclosing transaction.
+// Only the phase visible after the callback determines whether retry is safe.
+func (e *IdempotencyExecution) finish(ctx context.Context, response json.RawMessage, cause error) (IdempotencyOutcome, error) {
+	out := IdempotencyOutcome{
+		TargetID: e.TargetID(),
+	}
+	now := e.coordinator.clock()
+	err := e.coordinator.st.WriteTx(ctx, func(tx store.Tx) error {
+		rec, err := tx.GetIdempotency(e.record.Namespace, e.record.Key)
+		if err != nil {
+			return err
+		}
+		if cause == nil && len(response) > 0 && !json.Valid(response) {
+			cause = types.NewError(types.ErrCodeInternal, rec.Op, "", nil)
+		}
+		switch rec.Phase {
+		case store.IdempotencyCompleted, store.IdempotencyOutcomeUnknown:
+			out, cause = recordedOutcome(rec, false)
+			return nil
+		case store.IdempotencyPreEffect:
+			if cause != nil {
+				return tx.DeletePreEffectIdempotency(e.record.Namespace, e.record.Key)
+			}
+		case store.IdempotencyCrossedEffect:
+			if cause != nil {
+				cause = unknownOutcome(rec, cause)
+				return e.complete(tx, nil, types.ErrCodeOutcomeUnknown, now)
+			}
+		}
+		out.ResponseJSON = response
+		return e.CompleteTx(tx, response, now)
+	})
+	if err != nil {
+		return IdempotencyOutcome{
+			TargetID: e.TargetID(),
+		}, unknownOutcome(e.record, err)
+	}
+	return out, cause
+}
+
+func recordedOutcome(rec store.IdempotencyRecord, replay bool) (IdempotencyOutcome, error) {
+	out := IdempotencyOutcome{
+		TargetID:     rec.TargetID,
+		Replayed:     replay,
+		ResponseJSON: rec.ResponseJSON,
+	}
+	switch rec.Phase {
+	case store.IdempotencyCrossedEffect, store.IdempotencyOutcomeUnknown:
+		return out, unknownOutcome(rec, nil)
+	}
+	if rec.ErrorCode != "" {
+		err := types.NewError(rec.ErrorCode, rec.Op, "", nil)
+		err.Namespace, err.TargetID = rec.Namespace, rec.TargetID
+		return out, err
+	}
+	return out, nil
+}
+
+func unknownOutcome(rec store.IdempotencyRecord, cause error) error {
+	err := types.NewError(types.ErrCodeOutcomeUnknown, rec.Op, "", cause)
+	err.Namespace, err.TargetID = rec.Namespace, rec.TargetID
+	return err
+}
+
+// ImportCoalescer shares only concurrent imports of the same public source.
+type ImportCoalescer struct {
+	imports flights[types.Image]
+}
+
 func NewImportCoalescer() *ImportCoalescer {
-	panic("unimplemented")
+	return &ImportCoalescer{}
 }
 
-// Do coalesces concurrent callers sharing key, respecting each caller's ctx.
 func (c *ImportCoalescer) Do(ctx context.Context, key string, fn func(context.Context) (types.Image, error)) (types.Image, error) {
-	panic("unimplemented")
+	img, err := c.imports.do(ctx, flightKey{
+		key: key,
+	}, flightRequest{
+		op: "Import",
+	}, func() (types.Image, error) {
+		return fn(ctx)
+	})
+	img.DefaultGuest.Env = maps.Clone(img.DefaultGuest.Env)
+	return img, err
 }

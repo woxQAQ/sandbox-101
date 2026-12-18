@@ -5,8 +5,13 @@
 package core
 
 import (
+	"cmp"
 	"context"
+	"crypto/rand"
+	"errors"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/woxQAQ/silo/internal/runtime"
 	"github.com/woxQAQ/silo/internal/storage"
@@ -59,7 +64,45 @@ type Config struct {
 
 // Validate checks required dependencies, HostArch, and positive TotalCapacity.
 func (c Config) Validate() error {
-	panic("unimplemented")
+	switch {
+	case strings.TrimSpace(c.HostArch) == "":
+		return errors.New("missing host architecture")
+	case c.TotalCapacity.VCPUs == 0 || c.TotalCapacity.MemoryMiB == 0 || c.TotalCapacity.DiskBytes == 0:
+		return errors.New("node capacity must be positive in every dimension")
+	case c.Store == nil && strings.TrimSpace(c.StorePath) == "":
+		return errors.New("missing store or store path")
+	case c.Storage == nil || c.Runtime == nil || c.Egress == nil:
+		return errors.New("storage, runtime and egress are required")
+	case min(c.StoreReadPoolSize, c.StandbyMaxPerTuple, c.StandbyTotalMax) < 0:
+		return errors.New("negative pool size or standby limit")
+	case min(c.StoreBusyTimeout, c.StandbyPreemptTimeout, c.StandbyIdleTTL, c.StandbyHeatWindow,
+		c.AutoRenewThrottle, c.MonitorInterval, c.StuckReleasingAge, c.ReleasedRetention) < 0:
+		return errors.New("negative core duration")
+	}
+	return nil
+}
+
+func (c *Config) defaults() {
+	if c.Clock == nil {
+		c.Clock = func() time.Time {
+			return time.Now().UTC()
+		}
+	}
+	if c.IDGenerator == nil {
+		c.IDGenerator = func(prefix string) (string, error) {
+			return prefix + rand.Text(), nil
+		}
+	}
+	c.ImageImportReserveBytes = cmp.Or(c.ImageImportReserveBytes, DefaultImageImportReserveBytes)
+	c.StandbyPreemptTimeout = cmp.Or(c.StandbyPreemptTimeout, DefaultStandbyPreemptTimeout)
+	c.StandbyMaxPerTuple = cmp.Or(c.StandbyMaxPerTuple, DefaultStandbyMaxPerTuple)
+	c.StandbyTotalMax = cmp.Or(c.StandbyTotalMax, DefaultStandbyTotalMax)
+	c.StandbyIdleTTL = cmp.Or(c.StandbyIdleTTL, DefaultStandbyIdleTTL)
+	c.StandbyHeatWindow = cmp.Or(c.StandbyHeatWindow, DefaultStandbyHeatWindow)
+	c.AutoRenewThrottle = cmp.Or(c.AutoRenewThrottle, DefaultAutoRenewThrottle)
+	c.MonitorInterval = cmp.Or(c.MonitorInterval, DefaultMonitorInterval)
+	c.StuckReleasingAge = cmp.Or(c.StuckReleasingAge, DefaultStuckReleasingAge)
+	c.ReleasedRetention = cmp.Or(c.ReleasedRetention, DefaultReleasedRetention)
 }
 
 // WorkloadTicket is the admission grant issued by core so internal/api can
@@ -87,7 +130,15 @@ type WorkloadAccessRequest struct {
 
 // Validate checks namespace, sandbox identity, and workload action invariants.
 func (r WorkloadAccessRequest) Validate() error {
-	panic("unimplemented")
+	for _, id := range []string{r.Namespace, r.SandboxID} {
+		if id == "" || strings.TrimSpace(id) != id || !utf8.ValidString(id) || strings.ContainsAny(id, "\x00\r\n\t") {
+			return types.NewError(types.ErrCodeInvalidInput, "workload.identity", "", nil)
+		}
+	}
+	if (r.Action == types.ActionSessionOpen && r.Port == 0) || (r.Action == types.ActionPortOpen && r.Port != 0) {
+		return nil
+	}
+	return types.NewError(types.ErrCodeInvalidInput, "workload.action", "", nil)
 }
 
 // Engine defines Silo's top-level control and admission service contract
