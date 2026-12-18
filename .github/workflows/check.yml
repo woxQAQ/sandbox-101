@@ -191,3 +191,10 @@ jobs:
               echo "+cpu +memory +pids" > "$SILO_E2E_CGROUP/cgroup.subtree_control"
               just build && just e2e && just e2e-sdks
             '
+      - name: Collect host diagnostics on failure
+        if: failure() && steps.kvm.outputs.available == 'true'
+        run: |
+          stat /dev/kvm || true
+          getfacl -p /dev/kvm || true
+          findmnt -T /dev/kvm || true
+          sudo dmesg -T | tail -n 50 || true
