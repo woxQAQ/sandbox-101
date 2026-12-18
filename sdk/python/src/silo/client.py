@@ -70,6 +70,7 @@ class SiloClient:
         req: CreateSandboxRequest,
         options: CallOptions | None = None,
     ) -> Sandbox:
+        """Create a sandbox from a ready image digest, remote OCI reference (IfNotPresent), or snapshot."""
         return self._http.call("POST", _SANDBOXES, Sandbox, options, body=req)
 
     def fork_sandbox(

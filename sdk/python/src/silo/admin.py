@@ -55,6 +55,7 @@ class AdminClient:
         req: ImportImageRequest,
         options: CallOptions | None = None,
     ) -> Image:
+        """Import a local OCI artifact (.tar/.tar.gz/.tar.zst or layout dir) or refresh a remote OCI reference."""
         return self._http.call("POST", _IMAGES, Image, options, body=req)
 
     def get_image(

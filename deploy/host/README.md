@@ -16,6 +16,15 @@ Keep `/var/lib/silo` private to root. Place `/var/lib/silo-run` on disk, outside
 
 The proxy group can traverse the run directory but cannot list it. The daemon adds a write/search ACL for that group on each instance's sticky `io` directory. Setgid assigns the VMM group to new listeners. Mode `0660` lets the VMM connect to these sockets, while `/run/silo-egress` mode `0700` protects the control socket. The admin directory permits traversal for `admin_allowed_uids`. The daemon verifies each local admin's UID via `SO_PEERCRED`.
 
+## Remote OCI registries
+
+The optional `registry` block governs remote OCI image pulls for both UDS `ImportImage` (always enabled for local administrators) and `CreateSandbox` on-demand pulls (`allow_create_pull`, disabled by default).
+
+- Use `allowed_registries` to restrict pulls to canonical registry hosts or repository prefixes (for example `"docker.io/library"` or `"ghcr.io/org"`).
+- Remote pulls enforce public HTTPS and block loopback, link-local, cloud metadata, and private IP ranges after DNS resolution. To reach a self-hosted private registry, explicitly list its exact `host[:port]` in `allowed_private_registries` and its network prefix in `allowed_private_cidrs` (plus `allow_insecure_http_registries` only if plain HTTP is required).
+- To authenticate against private registries, set `registry.auth_file` to an absolute path pointing to a Docker `config.json` or OCI `auth.json` file. Keep `auth_file` a regular file (never a symlink) owned by root with mode `0400` or `0600` and no POSIX access ACLs so `silo-unpack`, `silo-egress`, and `silo-vmm` cannot read it; the daemon refuses to start if permissions are broader. Credentials are matched strictly by exact host and stripped on cross-host redirects.
+- Tune `max_concurrent_pulls`, `max_concurrent_pulls_per_namespace`, `pull_timeout`, `stall_window`, `stall_min_bytes`, `max_metadata_bytes`, and `max_compressed_pull_bytes` to bound concurrent pulls and slow-drip transfers.
+
 ## Installation
 
 1. Install `silo`, `silo-egress` and `siloctl` in `/usr/local/bin`. Run `deploy/host/fetch-cloud-hypervisor.sh /usr/local/libexec/silo` to install the pinned static executable and its verified build receipt.

@@ -58,6 +58,14 @@ class Action(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class SandboxSource:
+    """Immutable image or snapshot source.
+
+    For ``SandboxSourceKind.IMAGE``, creation requests accept either a bare
+    single-platform ``sha256:...`` digest or a remote OCI reference
+    (``[host[:port]/]repo[:tag][@sha256:...]``); persisted sandboxes always
+    normalize ``id`` to the resolved single-platform digest.
+    """
+
     kind: SandboxSourceKind
     id: str
 
@@ -280,6 +288,10 @@ class DeleteSnapshotRequest:
 
 @dataclass(frozen=True, slots=True)
 class ImportImageRequest:
+    """Request to import a local OCI layout/archive (``.tar``/``.tar.gz``/``.tar.zst``)
+    or pull/refresh a remote OCI reference over the local admin UDS.
+    """
+
     reference: str
     digest: str = ""
 

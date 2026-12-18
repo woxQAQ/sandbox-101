@@ -56,6 +56,7 @@ export class SiloClient {
     return this.#api.call("GET", "/healthz", opts);
   }
 
+  /** Create a sandbox from a ready image digest, remote OCI reference (IfNotPresent), or snapshot. */
   async createSandbox(req: CreateSandboxRequest, opts?: CallOptions): Promise<Sandbox> {
     return this.#api.call("POST", sandboxes, opts, req);
   }

@@ -20,6 +20,7 @@ import (
 	"time"
 
 	vmm "github.com/woxQAQ/silo/internal/runtime"
+	"github.com/woxQAQ/silo/internal/storage"
 	"github.com/woxQAQ/silo/types"
 )
 
@@ -192,6 +193,34 @@ func (c DaemonConfig) runtimeConfig() vmm.Config {
 		VMMGID:                c.VMMGID,
 		ConsoleMode:           c.ConsoleMode,
 	}
+}
+
+func (c DaemonConfig) storageRegistryConfig() (storage.RegistryConfig, error) {
+	r := c.Registry
+	r.defaults()
+	if err := r.Validate(); err != nil {
+		return storage.RegistryConfig{}, err
+	}
+	cidrs := make([]netip.Prefix, 0, len(r.AllowedPrivateCIDRs))
+	for _, raw := range r.AllowedPrivateCIDRs {
+		prefix, err := netip.ParsePrefix(raw)
+		if err != nil {
+			return storage.RegistryConfig{}, err
+		}
+		cidrs = append(cidrs, prefix)
+	}
+	return storage.RegistryConfig{
+		AllowedRegistries:           append([]string(nil), r.AllowedRegistries...),
+		AllowedPrivateRegistries:    append([]string(nil), r.AllowedPrivateRegistries...),
+		AllowedPrivateCIDRs:         cidrs,
+		AllowInsecureHTTPRegistries: append([]string(nil), r.AllowInsecureHTTPRegistries...),
+		AuthFile:                    r.AuthFile,
+		MaxMetadataBytes:            int64(r.MaxMetadataBytes),
+		MaxCompressedPullBytes:      int64(r.MaxCompressedPullBytes),
+		PullTimeout:                 r.PullTimeout,
+		StallWindow:                 r.StallWindow,
+		StallMinBytes:               int64(r.StallMinBytes),
+	}, nil
 }
 
 // Validate checks the configuration before any privileged host operations.

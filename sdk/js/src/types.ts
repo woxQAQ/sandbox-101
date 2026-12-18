@@ -25,6 +25,12 @@ export type Action =
   | "session:open"
   | "port:open";
 
+/**
+ * Immutable image or snapshot source. For `kind: "image"`, creation requests
+ * accept either a bare single-platform `sha256:...` digest or a remote OCI
+ * reference (`[host[:port]/]repo[:tag][@sha256:...]`); persisted sandboxes
+ * always normalize `id` to the resolved single-platform digest.
+ */
 export interface SandboxSource {
   kind: SandboxSourceKind;
   id: string;
@@ -222,6 +228,10 @@ export interface DeleteSnapshotRequest {
   snapshot_id: string;
 }
 
+/**
+ * Local OCI layout/archive (`.tar`, `.tar.gz`, `.tar.zst`) or remote OCI
+ * reference import request sent over the local admin UDS.
+ */
 export interface ImportImageRequest {
   reference: string;
   digest?: string;

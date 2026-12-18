@@ -68,7 +68,10 @@ func (c *AdminClient) SetDraining(ctx context.Context, req types.SetDrainingRequ
 	})
 }
 
-// ImportImage calls POST /v1/admin/images.
+// ImportImage calls POST /v1/admin/images. Reference may be an absolute host
+// OCI layout directory, a local .tar/.tar.gz/.tar.zst archive, or a remote OCI
+// reference (explicitly refreshing the local reference index to the latest
+// host-matching single-platform digest).
 func (c *AdminClient) ImportImage(ctx context.Context, req types.ImportImageRequest) (types.Image, error) {
 	return control[types.Image](ctx, c.api, request{
 		method: http.MethodPost,

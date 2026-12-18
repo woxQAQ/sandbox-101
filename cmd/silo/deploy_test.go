@@ -88,3 +88,51 @@ func TestRegistryPolicyLoading(t *testing.T) {
 		}
 	}
 }
+
+func TestRegistryWiringAndAuthFileIsolation(t *testing.T) {
+	dir := t.TempDir()
+	priv := filepath.Join(dir, "auth.json")
+	if err := os.WriteFile(priv, []byte(`{"auths":{}}`), 0o400); err != nil {
+		t.Fatal(err)
+	}
+	cfg := DaemonConfig{
+		Registry: RegistryConfig{
+			AllowCreatePull:          true,
+			AllowedRegistries:        []string{"docker.io/library"},
+			AllowedPrivateRegistries: []string{"127.0.0.1:5000"},
+			AllowedPrivateCIDRs:      []string{"127.0.0.1/32"},
+			AuthFile:                 priv,
+		},
+	}
+	reg, err := cfg.storageRegistryConfig()
+	if err != nil {
+		t.Fatalf("storageRegistryConfig: %v", err)
+	}
+	if reg.AuthFile != priv || len(reg.AllowedPrivateCIDRs) != 1 || reg.AllowedPrivateCIDRs[0].String() != "127.0.0.1/32" {
+		t.Fatalf("unexpected mapped storage registry config: %+v", reg)
+	}
+	if err := cfg.verifyRegistryAuthFile(); err != nil {
+		t.Fatalf("rejected private 0400 auth_file: %v", err)
+	}
+	if err := os.Chmod(priv, 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.verifyRegistryAuthFile(); err == nil {
+		t.Fatal("accepted group-readable auth_file")
+	}
+	if err := os.Chmod(priv, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "link.json")
+	if err := os.Symlink(priv, link); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Registry.AuthFile = link
+	if err := cfg.verifyRegistryAuthFile(); err == nil {
+		t.Fatal("accepted symlinked auth_file")
+	}
+	cfg.Registry.AuthFile = dir
+	if err := cfg.verifyRegistryAuthFile(); err == nil {
+		t.Fatal("accepted directory as auth_file")
+	}
+}

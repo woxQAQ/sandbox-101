@@ -21,5 +21,11 @@
   },
   "capability_public_keys": {
     "example": "Ykf/NdGFtJpmnxNOG5FhJmOHsT9q2LftZ/NdmEuBOBc="
+  },
+  "registry": {
+    "allow_create_pull": false,
+    "allowed_registries": [],
+    "max_concurrent_pulls": 4,
+    "max_concurrent_pulls_per_namespace": 2
   }
 }

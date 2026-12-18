@@ -36,6 +36,7 @@ export class AdminClient {
     return this.#api.call("POST", "/v1/admin/drain", opts, req);
   }
 
+  /** Import a local OCI layout/archive (.tar/.tar.gz/.tar.zst) or pull/refresh a remote OCI reference. */
   async importImage(req: ImportImageRequest, opts?: CallOptions): Promise<Image> {
     return this.#api.call("POST", images, opts, req);
   }

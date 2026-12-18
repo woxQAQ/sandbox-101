@@ -85,6 +85,10 @@ func (c DaemonConfig) openService(ctx context.Context) (*core.Service, error) {
 	if c.CompatFingerprint != "" && c.CompatFingerprint != fingerprint {
 		return nil, errors.New("configured compat_fingerprint differs from host")
 	}
+	regCfg, err := c.storageRegistryConfig()
+	if err != nil {
+		return nil, err
+	}
 	host, err := storage.NewHostManager(storage.Config{
 		DataDir:           c.DataDir,
 		HostArch:          c.HostArch,
@@ -93,6 +97,7 @@ func (c DaemonConfig) openService(ctx context.Context) (*core.Service, error) {
 			UID: &c.UnpackUID,
 			GID: &c.UnpackGID,
 		},
+		Registry:       regCfg,
 		MkfsExt4Binary: c.MkfsExt4Binary,
 	})
 	if err != nil {
@@ -106,15 +111,19 @@ func (c DaemonConfig) openService(ctx context.Context) (*core.Service, error) {
 		return nil, err
 	}
 	return core.NewService(core.Config{
-		HostArch:              c.HostArch,
-		TotalCapacity:         c.TotalCapacity,
-		StorePath:             c.StorePath,
-		Storage:               host,
-		Runtime:               rt,
-		Egress:                client,
-		MonitorInterval:       c.MonitorInterval,
-		AutoRenewThrottle:     c.AutoRenewThrottle,
-		StandbyPreemptTimeout: c.StandbyPreemptTimeout,
+		HostArch:                       c.HostArch,
+		TotalCapacity:                  c.TotalCapacity,
+		StorePath:                      c.StorePath,
+		Storage:                        host,
+		Runtime:                        rt,
+		Egress:                         client,
+		AllowCreatePull:                c.Registry.AllowCreatePull,
+		PullTimeout:                    c.Registry.PullTimeout,
+		MaxConcurrentPulls:             c.Registry.MaxConcurrentPulls,
+		MaxConcurrentPullsPerNamespace: c.Registry.MaxConcurrentPullsPerNamespace,
+		MonitorInterval:                c.MonitorInterval,
+		AutoRenewThrottle:              c.AutoRenewThrottle,
+		StandbyPreemptTimeout:          c.StandbyPreemptTimeout,
 	})
 }
 
@@ -129,6 +138,9 @@ func (c DaemonConfig) preparePaths() error {
 		return err
 	}
 	if err := errors.Join(db.Chmod(0o600), db.Close()); err != nil {
+		return err
+	}
+	if err := c.verifyRegistryAuthFile(); err != nil {
 		return err
 	}
 	for dir := filepath.Dir(c.RunDir); ; dir = filepath.Dir(dir) {
@@ -174,4 +186,30 @@ func (c DaemonConfig) grantTraversal() error {
 		return err
 	}
 	return dir.Chmod(0o710)
+}
+
+// Registry credentials stay private to the daemon identity and must never be
+// redirected via symlinks or exposed to worker/proxy groups or other users.
+func (c DaemonConfig) verifyRegistryAuthFile() error {
+	if c.Registry.AuthFile == "" {
+		return nil
+	}
+	f, err := os.OpenFile(c.Registry.AuthFile, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return fmt.Errorf("open registry auth_file: %w", err)
+	}
+	defer func() {
+		_ = f.Close()
+	}()
+	var st unix.Stat_t
+	if err := unix.Fstat(int(f.Fd()), &st); err != nil {
+		return fmt.Errorf("stat registry auth_file: %w", err)
+	}
+	if st.Mode&unix.S_IFMT != unix.S_IFREG || int(st.Uid) != os.Geteuid() || st.Mode&0o077 != 0 {
+		return errors.New("registry auth_file must be a private regular file owned by the daemon")
+	}
+	if n, err := unix.Fgetxattr(int(f.Fd()), "system.posix_acl_access", nil); err == nil && n > 0 {
+		return errors.New("registry auth_file must not carry POSIX access ACLs")
+	}
+	return nil
 }

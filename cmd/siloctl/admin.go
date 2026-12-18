@@ -57,7 +57,7 @@ func (c *CLI) RunImage(ctx context.Context, args []string) error {
 	count := 1
 	switch op {
 	case "import":
-		f.StringVar(&digest, "digest", "", "expected image digest")
+		f.StringVar(&digest, "digest", "", "expected single-platform manifest digest (sha256:...)")
 	case "list":
 		count = 0
 		f.StringVar(&file, "file", "", "list filters")

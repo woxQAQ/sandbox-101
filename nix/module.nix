@@ -87,12 +87,64 @@ let
     standbyPreemptTimeout = duration "standby_preempt_timeout";
     shutdownTimeout = duration "shutdown_timeout";
   };
+  registryField = key: type: default: description: {
+    inherit key;
+    option = mkOption {
+      inherit type description;
+      default = cfg.extraConfig.registry.${key} or default;
+    };
+  };
+  registryDuration =
+    key:
+    registryField key types.ints.unsigned 0
+      "${key} in nanoseconds. Zero selects the daemon default.";
+  registryFields = {
+    allowCreatePull =
+      registryField "allow_create_pull" types.bool false
+        "Allow CreateSandbox to pull missing remote OCI references on demand.";
+    allowedRegistries =
+      registryField "allowed_registries" (types.listOf types.str) [ ]
+        "Allowed canonical registry host or repository prefix allowlist.";
+    allowedPrivateRegistries =
+      registryField "allowed_private_registries" (types.listOf types.str) [ ]
+        "Exact self-hosted registry host[:port] names allowed to resolve to private CIDRs.";
+    allowedPrivateCIDRs =
+      registryField "allowed_private_cidrs" (types.listOf types.str) [ ]
+        "Canonical private network CIDRs permitted for allowedPrivateRegistries.";
+    allowInsecureHTTPRegistries =
+      registryField "allow_insecure_http_registries" (types.listOf types.str) [ ]
+        "Exact private registry host[:port] names permitted to use plain HTTP.";
+    authFile =
+      registryField "auth_file" (types.nullOr pathType) null
+        "Root-private Docker config.json or OCI auth.json credential file (0400/0600, no symlinks).";
+    maxConcurrentPulls =
+      registryField "max_concurrent_pulls" types.ints.unsigned 0
+        "Maximum concurrent remote pulls across the node. Zero selects the daemon default.";
+    maxConcurrentPullsPerNamespace =
+      registryField "max_concurrent_pulls_per_namespace" types.ints.unsigned 0
+        "Maximum concurrent remote pulls per namespace. Zero selects the daemon default.";
+    pullTimeout = registryDuration "pull_timeout";
+    stallWindow = registryDuration "stall_window";
+    stallMinBytes =
+      registryField "stall_min_bytes" types.ints.unsigned 0
+        "Minimum bytes per stall window before aborting slow-drip remote pulls. Zero selects the daemon default.";
+    maxMetadataBytes =
+      registryField "max_metadata_bytes" types.ints.unsigned 0
+        "Maximum bytes for remote OCI index, manifest, or config blobs. Zero selects the daemon default.";
+    maxCompressedPullBytes =
+      registryField "max_compressed_pull_bytes" types.ints.unsigned 0
+        "Maximum total compressed bytes downloaded per remote pull. Zero selects the daemon default.";
+  };
+  registryRaw = lib.mapAttrs' (
+    name: spec: lib.nameValuePair spec.key cfg.registry.${name}
+  ) registryFields;
   daemon = lib.mapAttrs' (name: spec: lib.nameValuePair spec.key cfg.${name}) fields // {
     total_capacity = {
       inherit (cfg.totalCapacity) vcpus;
       memory_mib = cfg.totalCapacity.memoryMiB;
       disk_bytes = cfg.totalCapacity.diskBytes;
     };
+    registry = lib.filterAttrs (_: value: value != null) registryRaw;
   };
   account =
     user: group: uid:
@@ -155,6 +207,7 @@ in
         default = cfg.extraConfig.total_capacity.disk_bytes or 0;
       };
     };
+    registry = lib.mapAttrs (_: spec: spec.option) registryFields;
     extraConfig = mkOption {
       type = types.attrsOf json.type;
       default = { };
@@ -221,6 +274,9 @@ in
           builtins.removeAttrs cfg.extraConfig (lib.attrNames daemon) == { }
           &&
             builtins.removeAttrs (cfg.extraConfig.total_capacity or { }) (lib.attrNames daemon.total_capacity)
+            == { }
+          &&
+            builtins.removeAttrs (cfg.extraConfig.registry or { }) (lib.attrNames registryRaw)
             == { };
         message = "Silo extraConfig contains unknown daemon fields.";
       }

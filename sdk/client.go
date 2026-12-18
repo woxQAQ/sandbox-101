@@ -91,7 +91,11 @@ func (c *Client) Healthz(ctx context.Context) error {
 	}, nil)
 }
 
-// CreateSandbox calls POST /v1/sandboxes.
+// CreateSandbox calls POST /v1/sandboxes. When req.Source.Kind is
+// SandboxSourceImage, req.Source.ID accepts either a bare single-platform
+// sha256 digest or a remote OCI reference resolved locally first (IfNotPresent)
+// and pulled on demand when allowed by host registry policy. The returned
+// Sandbox.Source.ID is always normalized to the resolved single-platform digest.
 func (c *Client) CreateSandbox(ctx context.Context, req types.CreateSandboxRequest, opts ...CallOption) (types.Sandbox, error) {
 	return control[types.Sandbox](ctx, c.api, request{
 		method: http.MethodPost,

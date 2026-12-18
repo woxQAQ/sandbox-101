@@ -23,12 +23,12 @@ Place options after the subcommand and before positional arguments.
 Local administration (--admin-socket PATH overrides SILO_ADMIN_SOCKET)
   status
   drain on|off
-  image import [--digest DIGEST] REFERENCE
+  image import [--digest DIGEST] REFERENCE          local OCI layout/archive (.tar/.tar.gz/.tar.zst) or remote OCI reference
   image get|delete DIGEST
   image list [--file FILE]
 
 Remote (--base-url URL or SILO_BASE_URL, --token-file FILE or SILO_TOKEN)
-  sandbox create|fork [--file FILE]                 full request JSON
+  sandbox create|fork [--file FILE]                 full request JSON (image source: bare sha256 digest or remote OCI reference)
   sandbox get ID
   sandbox list [--file FILE]
   sandbox renew --ttl-seconds N ID
