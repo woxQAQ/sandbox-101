@@ -80,7 +80,7 @@ func (h *BusinessHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *BusinessHandler) handle(pattern string, action types.Action, status int, fn endpoint) {
-	h.mux.HandleFunc(pattern, route(status, func(w http.ResponseWriter, r *request) (any, error) {
+	h.mux.HandleFunc(pattern, route(status, h.cfg.OnInternalError, func(w http.ResponseWriter, r *request) (any, error) {
 		scheme, token, ok := strings.Cut(r.Header.Get("Authorization"), " ")
 		if !ok || !strings.EqualFold(scheme, "Bearer") || len(r.Header.Values("Authorization")) != 1 {
 			return nil, unauthenticated

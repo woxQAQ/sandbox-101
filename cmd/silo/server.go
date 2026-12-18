@@ -25,15 +25,17 @@ type daemon struct {
 
 func (d daemon) serve(ctx context.Context, keys *api.StaticKeyResolver) error {
 	admin, err := api.NewAdminHandler(api.AdminConfig{
-		Engine:      d.service,
-		AllowedUIDs: d.cfg.AdminAllowedUIDs,
+		Engine:          d.service,
+		AllowedUIDs:     d.cfg.AdminAllowedUIDs,
+		OnInternalError: d.logInternalError,
 	})
 	if err != nil {
 		return err
 	}
 	business, err := api.NewBusinessHandler(api.BusinessConfig{
-		Engine: d.service,
-		Keys:   keys,
+		Engine:          d.service,
+		Keys:            keys,
+		OnInternalError: d.logInternalError,
 	})
 	if err != nil {
 		return err
@@ -194,6 +196,12 @@ func (ep endpoint) shutdown(ctx context.Context) error {
 		return errors.Join(err, ep.server.Close())
 	}
 	return nil
+}
+
+func (d daemon) logInternalError(requestID, pattern string, err error) {
+	if d.stderr != nil {
+		_, _ = fmt.Fprintf(d.stderr, "internal error request_id=%s route=%s: %v\n", requestID, pattern, err)
+	}
 }
 
 func (d daemon) maintain(ctx context.Context) {

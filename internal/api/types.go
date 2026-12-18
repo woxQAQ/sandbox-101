@@ -43,6 +43,7 @@ type BusinessConfig struct {
 	Clock              func() time.Time
 	DialVsock          func(ctx context.Context, socketPath string, port uint32) (net.Conn, error)
 	RequestIDGenerator func() string
+	OnInternalError    func(requestID, pattern string, err error)
 }
 
 // Validate checks required dependencies on BusinessConfig.
@@ -59,6 +60,7 @@ type AdminConfig struct {
 	Engine             core.Engine
 	AllowedUIDs        []uint32
 	RequestIDGenerator func() string
+	OnInternalError    func(requestID, pattern string, err error)
 }
 
 // Validate checks required dependencies on AdminConfig.

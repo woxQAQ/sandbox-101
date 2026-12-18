@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/rand"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -55,13 +56,17 @@ func dispatch(mux *http.ServeMux, generate func() string, w http.ResponseWriter,
 	mux.ServeHTTP(w, r)
 }
 
-func route(status int, fn endpoint) http.HandlerFunc {
+func route(status int, onInternal func(requestID, pattern string, err error), fn endpoint) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		// Keep engine panics and stack traces off the wire. Once an
 		// upgrade is hijacked, its owner closes the connection on exit.
 		defer func() {
-			if recover() != nil {
-				WriteError(w, w.Header().Get(HeaderRequestID), types.NewError(types.ErrCodeInternal, "api.handler", "", nil))
+			if rec := recover(); rec != nil {
+				id := w.Header().Get(HeaderRequestID)
+				if onInternal != nil {
+					onInternal(id, r.Pattern, fmt.Errorf("panic: %v", rec))
+				}
+				WriteError(w, id, types.NewError(types.ErrCodeInternal, "api.handler", "", nil))
 			}
 		}()
 		req := &request{
@@ -69,7 +74,11 @@ func route(status int, fn endpoint) http.HandlerFunc {
 		}
 		out, err := fn(w, req)
 		if err != nil {
-			WriteError(w, w.Header().Get(HeaderRequestID), err)
+			id := w.Header().Get(HeaderRequestID)
+			if onInternal != nil && types.ToAPIError(err, id).Code == types.ErrCodeInternal {
+				onInternal(id, r.Pattern, err)
+			}
+			WriteError(w, id, err)
 			return
 		}
 		if status != http.StatusSwitchingProtocols {
