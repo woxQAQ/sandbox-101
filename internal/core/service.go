@@ -66,9 +66,8 @@ func NewService(cfg Config) (*Service, error) {
 		idem:      NewIdempotencyCoordinator(cfg.Store, cfg.Clock),
 		imports:   NewImportCoalescer(),
 		ledger:    NewCapacityLedger(cfg.TotalCapacity),
-		// Admission and standby coordinators stay disabled until their workers are wired.
-		wake:      nil,
-		autoRenew: nil,
+		wake:      NewWakeCoalescer(),
+		autoRenew: NewAutoRenewTracker(cfg.AutoRenewThrottle, cfg.Clock),
 		heat:      nil,
 		standby:   nil,
 	}
@@ -87,6 +86,9 @@ func NewService(cfg Config) (*Service, error) {
 	if err != nil {
 		return nil, errors.Join(err, s.Close())
 	}
+	s.monitor = NewInstanceMonitor(cfg.Runtime, cfg.MonitorInterval, func(ctx context.Context, sandboxID, instanceID, reason string) {
+		_ = s.HandleInstanceFailure(ctx, sandboxID, instanceID, reason)
+	})
 	return s, nil
 }
 

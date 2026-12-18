@@ -331,6 +331,9 @@ func TestCaptureRecoveryIgnoresCancellationAndFailsClosed(t *testing.T) {
 		}
 		if fail {
 			vm.resumeErr = errors.New("resume failed")
+			s.cfg.Runtime = &releaseRuntime{
+				Manager: vm,
+			}
 		}
 		req := types.CaptureSnapshotRequest{
 			SandboxID: "parent",
@@ -356,6 +359,15 @@ func TestCaptureRecoveryIgnoresCancellationAndFailsClosed(t *testing.T) {
 			}
 			if fail && (p.Sandbox.State != types.SandboxStateFailed || p.Sandbox.Revision != 2) {
 				return errors.New("failed resume left usable parent")
+			}
+			if fail {
+				inst, err := r.GetInstance("instance")
+				if err != nil {
+					return err
+				}
+				if inst.State != store.InstanceStateReleased {
+					return errors.New("failed capture stranded instance")
+				}
 			}
 			if !fail && (p.Sandbox.State != types.SandboxStateRunning || p.Sandbox.Revision != 1) {
 				return errors.New("successful recovery changed parent")

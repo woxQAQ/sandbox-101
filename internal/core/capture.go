@@ -10,7 +10,6 @@ import (
 	"github.com/woxQAQ/silo/internal/runtime"
 	"github.com/woxQAQ/silo/internal/storage"
 	"github.com/woxQAQ/silo/internal/store"
-	"github.com/woxQAQ/silo/protocol"
 	"github.com/woxQAQ/silo/types"
 )
 
@@ -135,10 +134,6 @@ func (s *Service) beginCapture(ctx context.Context, src captureSource, e *Idempo
 }
 
 func (s *Service) freezeAndSeal(ctx context.Context, src captureSource, stage string) (art storage.SnapshotArtifact, err error) {
-	disk, err := s.cfg.Storage.Layout().InstanceWritablePath(src.receipt.InstanceID)
-	if err != nil {
-		return art, err
-	}
 	resumeAdmissions := src.gate.HoldNewAdmissions()
 	defer resumeAdmissions()
 	// Lost RPC replies leave the guest's actual freeze/pause state uncertain.
@@ -149,10 +144,19 @@ func (s *Service) freezeAndSeal(ctx context.Context, src captureSource, stage st
 			err = errors.Join(err, recovery)
 		}
 	}()
+	return s.quiesceAndSeal(ctx, src, stage, &attemptedPause)
+}
+
+func (s *Service) quiesceAndSeal(ctx context.Context, src captureSource, stage string, attemptedPause *bool) (storage.SnapshotArtifact, error) {
+	var art storage.SnapshotArtifact
+	disk, err := s.cfg.Storage.Layout().InstanceWritablePath(src.receipt.InstanceID)
+	if err != nil {
+		return art, err
+	}
 	if _, err := s.cfg.Runtime.QuiesceGuest(ctx, src.receipt, true); err != nil {
 		return art, err
 	}
-	attemptedPause = true
+	*attemptedPause = true
 	if err := s.cfg.Runtime.PauseVM(ctx, src.receipt); err != nil {
 		return art, err
 	}
@@ -188,43 +192,29 @@ func (s *Service) recoverParent(ctx context.Context, src captureSource, attempte
 	if resumeErr == nil && thawErr == nil {
 		return nil
 	}
-	src.gate.CloseAndSever()
-	revoke, cancel := context.WithTimeout(base, 10*time.Second)
-	_, revokeErr := s.cfg.Egress.RevokeEgress(revoke, protocol.RevokeEgressRequest{
-		InstanceID: src.receipt.InstanceID,
-		SandboxID:  src.parent.ID,
-	})
-	cancel()
-	now := s.cfg.Clock()
-	failed, cancel := context.WithTimeout(base, 15*time.Second)
-	defer cancel()
-	err := s.ledger.write(failed, s.db, nil, func(tx store.Tx) error {
-		if err := tx.MarkInstanceReleasing(src.receipt.InstanceID, now); err != nil {
-			return err
-		}
-		_, err := tx.CommitSandboxTransition(store.SandboxTransitionUpdate{
-			Namespace:        src.parent.Namespace,
-			SandboxID:        src.parent.ID,
-			ExpectedRevision: src.parent.Revision,
-			NextState:        types.SandboxStateFailed,
-			FailureReason:    "capture recovery failed",
-			UpdatedAt:        now,
-		})
-		return err
-	})
-	if revokeErr != nil && err == nil {
-		// If the proxy cannot confirm revocation, immediately remove the VM's
-		// transport as well. A blocked release remains charged for reconciliation.
-		err = s.TeardownReleasingInstance(failed, store.InstanceRecord{
-			ID: src.receipt.InstanceID,
-		})
-	}
-	return errors.Join(resumeErr, thawErr, revokeErr, err)
+	err := s.failRunning(ctx, src.parent, src.receipt.InstanceID, "capture recovery failed")
+	return errors.Join(resumeErr, thawErr, err)
 }
 
 func (s *Service) finishCapture(ctx context.Context, snap types.Snapshot, art storage.SnapshotArtifact, e *IdempotencyExecution) (json.RawMessage, error) {
+	ready := snap
+	ready.SizeBytes = art.SizeBytes
+	ready.State = types.SnapshotStateReady
+	response, err := json.Marshal(ready)
+	if err != nil {
+		return nil, err
+	}
+	err = s.commitSnapshot(ctx, snap, art, func(tx store.Tx, now time.Time) error {
+		return e.CompleteTx(tx, response, now)
+	})
+	return response, err
+}
+
+// Both online and sleep snapshots replace the durable estimate with actual
+// bytes in the transaction publishing the snapshot and its operation result.
+func (s *Service) commitSnapshot(ctx context.Context, snap types.Snapshot, art storage.SnapshotArtifact, commit func(store.Tx, time.Time) error) error {
 	if art.SnapshotID != snap.ID || art.CompatFingerprint != snap.CompatFingerprint {
-		return nil, types.NewError(types.ErrCodeIncompatible, "capture.seal", "", nil)
+		return types.NewError(types.ErrCodeIncompatible, "capture.seal", "", nil)
 	}
 	var extra uint64
 	if art.SizeBytes > snap.SizeBytes {
@@ -234,31 +224,24 @@ func (s *Service) finishCapture(ctx context.Context, snap types.Snapshot, art st
 		DiskBytes: extra,
 	})
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer s.ledger.Release(res)
-	snap.SizeBytes = art.SizeBytes
-	snap.State = types.SnapshotStateReady
-	response, err := json.Marshal(snap)
-	if err != nil {
-		return nil, err
-	}
 	meta, err := json.Marshal(art.Meta)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	update := store.SnapshotReadyUpdate{
 		ID:                snap.ID,
 		CompatFingerprint: snap.CompatFingerprint,
 		StorageMeta:       meta,
-		SizeBytes:         snap.SizeBytes,
+		SizeBytes:         art.SizeBytes,
 		UpdatedAt:         s.cfg.Clock(),
 	}
-	err = s.ledger.write(ctx, s.db, res, func(tx store.Tx) error {
+	return s.ledger.write(ctx, s.db, res, func(tx store.Tx) error {
 		if err := tx.MarkSnapshotReady(update); err != nil {
 			return err
 		}
-		return e.CompleteTx(tx, response, update.UpdatedAt)
+		return commit(tx, update.UpdatedAt)
 	})
-	return response, err
 }
