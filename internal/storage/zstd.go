@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"errors"
 	"io"
 
 	"github.com/klauspost/compress/zstd"
@@ -21,5 +22,17 @@ const (
 // maxWindowBytes (defaulting to and never exceeding DefaultZstdMaxWindowBytes)
 // so hostile zstd frame headers cannot exhaust the 512 MiB unpack worker limit.
 func newBoundedZstdDecoder(r io.Reader, maxWindowBytes int) (*zstd.Decoder, error) {
-	panic("unimplemented")
+	if maxWindowBytes == 0 {
+		maxWindowBytes = DefaultZstdMaxWindowBytes
+	}
+	if maxWindowBytes < zstd.MinWindowSize || maxWindowBytes > DefaultZstdMaxWindowBytes {
+		return nil, errors.New("invalid zstd window limit")
+	}
+	return zstd.NewReader(r,
+		zstd.WithDecoderConcurrency(1),
+		zstd.WithDecoderLowmem(true),
+		zstd.WithDecoderMaxWindow(uint64(maxWindowBytes)),
+		zstd.WithDecoderMaxMemory(uint64(maxWindowBytes)),
+		zstd.WithDecodeBuffersBelow(0),
+	)
 }

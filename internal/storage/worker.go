@@ -81,6 +81,7 @@ type unpackSource struct {
 	TargetArch      string
 	ExpectedDigest  string
 	PreseededLayers []string
+	staged          bool
 }
 
 func (c UnpackConfig) run(ctx context.Context, src unpackSource, dir string) (out UnpackResponse, runErr error) {
@@ -117,7 +118,7 @@ func (c UnpackConfig) run(ctx context.Context, src unpackSource, dir string) (ou
 	}()
 	ctx, cancel := context.WithTimeout(ctx, c.Timeout)
 	defer cancel()
-	if src.Kind == ImageSourceLayout && c.UID != nil {
+	if src.Kind == ImageSourceLayout && !src.staged && c.UID != nil {
 		copyDir, err := os.MkdirTemp(filepath.Dir(dir), "input-")
 		if err != nil {
 			return out, err
@@ -202,6 +203,9 @@ func invokeWorker(ctx context.Context, cmd *exec.Cmd, input UnpackRequest, cance
 		return out, err
 	}
 	if out.Error != nil {
+		if out.Error.Code == types.ErrCodeIncompatible {
+			return UnpackResponse{}, types.NewError(types.ErrCodeIncompatible, "storage.import", "incompatible platform", nil)
+		}
 		return UnpackResponse{}, types.NewError(types.ErrCodeInvalidInput, "storage.import", "invalid OCI image", nil)
 	}
 	return out, nil

@@ -1,5 +1,11 @@
 package storage
 
+import (
+	"errors"
+
+	"github.com/woxQAQ/silo/types"
+)
+
 // Multi-arch OCI Image Index / Docker Manifest List traversal bounds and media
 // type identifiers shared by the online Registry Fetcher and offline unpacker.
 const (
@@ -41,5 +47,59 @@ func selectPlatformManifest(
 	expectedDigest string,
 	loadIndex func(descriptor) (ociIndex, error),
 ) (descriptor, error) {
-	panic("unimplemented")
+	var pinMismatch bool
+	var visit func([]descriptor, int) (descriptor, error)
+	visit = func(entries []descriptor, depth int) (descriptor, error) {
+		var fallback descriptor
+		for _, d := range entries {
+			if d.Annotations[AnnotationDockerReferenceType] == AttestationManifestType {
+				continue
+			}
+			if p := d.Platform; p != nil && (p.OS != "linux" || p.Architecture != targetArch) {
+				continue
+			}
+			if isIndexMediaType(d.MediaType) {
+				if depth >= MaxOCIIndexDepth {
+					return descriptor{}, errors.New("nested OCI index exceeds depth limit")
+				}
+				nested, err := loadIndex(d)
+				if err != nil {
+					return descriptor{}, err
+				}
+				if nested.SchemaVersion != 2 || (nested.MediaType != "" && !isIndexMediaType(nested.MediaType)) {
+					return descriptor{}, errors.New("invalid nested OCI index")
+				}
+				selected, err := visit(nested.Manifests, depth+1)
+				if err != nil || selected.Digest != "" {
+					return selected, err
+				}
+				continue
+			}
+			if expectedDigest != "" && d.Digest != expectedDigest {
+				pinMismatch = true
+				continue
+			}
+			if d.MediaType != "" && d.MediaType != MediaTypeOCIManifest && d.MediaType != MediaTypeDockerManifestV2 {
+				continue
+			}
+			if _, err := blobPath(d); err != nil {
+				return descriptor{}, err
+			}
+			if d.Platform != nil {
+				return d, nil
+			}
+			if fallback.Digest == "" {
+				fallback = d
+			}
+		}
+		return fallback, nil
+	}
+	d, err := visit(root, 1)
+	if err == nil && d.Digest == "" {
+		if pinMismatch {
+			return descriptor{}, types.NewError(types.ErrCodeInvalidInput, "import.digest", "", nil)
+		}
+		return descriptor{}, types.NewError(types.ErrCodeIncompatible, "import.platform", "", nil)
+	}
+	return d, err
 }

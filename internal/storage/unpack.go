@@ -58,6 +58,9 @@ func (r UnpackRequest) Validate() error {
 	if r.MaxZstdWindowBytes < 0 || r.MaxZstdWindowBytes > DefaultZstdMaxWindowBytes {
 		return errors.New("invalid zstd window bound")
 	}
+	if len(r.PreseededLayers) > MaxDataLayerDevices || (len(r.PreseededLayers) > 0 && r.Kind != ImageSourceLayout) {
+		return errors.New("invalid preseeded layer list")
+	}
 	for _, id := range r.PreseededLayers {
 		if !digestOK(id) {
 			return errors.New("invalid preseeded layer digest")
@@ -102,7 +105,11 @@ func MaybeRunUnpackWorker(args []string, stdin io.Reader, stdout, stderr io.Writ
 	}
 	out, err := RunUnpackWorker(context.Background(), req)
 	if err != nil {
-		failure := types.NewError(types.ErrCodeInvalidInput, "unpack", "invalid OCI image", err).Public("")
+		code := types.ErrCodeInvalidInput
+		if e, ok := types.AsDomainError(err); ok && e.Code == types.ErrCodeIncompatible {
+			code = e.Code
+		}
+		failure := types.NewError(code, "unpack", "", nil).Public("")
 		out = UnpackResponse{
 			Error: &failure,
 		}

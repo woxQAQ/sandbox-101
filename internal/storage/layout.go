@@ -12,10 +12,12 @@ import (
 	"strings"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/woxQAQ/silo/types"
 )
 
 var (
-	digestOK = regexp.MustCompile(`^sha256:[a-f0-9]{64}$`).MatchString
+	digestOK = types.IsSHA256Digest
 	idOK     = regexp.MustCompile(`^[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,127}$`).MatchString
 )
 

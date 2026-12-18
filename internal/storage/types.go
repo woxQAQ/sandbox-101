@@ -60,14 +60,12 @@ func (r ImportImageRequest) Validate() error {
 		return errors.New("invalid OCI source")
 	}
 	if r.Kind == ImageSourceRegistry {
-		if r.SourcePath != "" || r.Ref.Registry == "" || r.Ref.Repository == "" {
+		ref, err := types.ParseImageRef(r.Ref.Canonical())
+		if r.Ref.Digest != "" {
+			r.Ref.Tag = ""
+		}
+		if err != nil || r.SourcePath != "" || ref != r.Ref {
 			return errors.New("invalid remote OCI reference")
-		}
-		if r.Ref.Tag == "" && r.Ref.Digest == "" {
-			return errors.New("remote OCI reference requires tag or digest")
-		}
-		if r.Ref.Digest != "" && !digestOK(r.Ref.Digest) {
-			return errors.New("invalid remote OCI digest")
 		}
 		return nil
 	}

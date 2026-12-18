@@ -1,13 +1,20 @@
 package storage
 
 import (
+	"cmp"
 	"context"
+	"errors"
+	"math"
+	"net/http"
 	"net/netip"
+	"os"
+	"path/filepath"
+	"strings"
 	"time"
+
+	"github.com/woxQAQ/silo/types"
 )
 
-// Default remote OCI registry pull metadata limits, byte budgets, and
-// slow-drip stall guard thresholds.
 const (
 	DefaultMaxMetadataBytes       int64 = metadataLimit
 	DefaultMaxCompressedPullBytes int64 = DefaultMaxArchiveBytes
@@ -16,10 +23,7 @@ const (
 	DefaultRegistryStallMinBytes  int64 = 64 << 10
 )
 
-// RegistryConfig defines host-side policy, authentication, and transport bounds
-// for the controlled remote OCI registry raw-blob stager. Network I/O strictly
-// transfers opaque bytes and verifies OCI descriptors (Size, SHA-256) without
-// performing decompression or tar parsing.
+// RegistryConfig limits remote byte transfers. Only the offline worker decodes layers.
 type RegistryConfig struct {
 	AllowedRegistries           []string
 	AllowedPrivateRegistries    []string
@@ -33,37 +37,57 @@ type RegistryConfig struct {
 	StallMinBytes               int64
 }
 
-// Validate checks host registry policy allowlists, AuthFile path hygiene, and
-// positive metadata/pull/stall-guard bounds.
+// Validate checks the effective transport bounds and canonical policy entries.
 func (c RegistryConfig) Validate() error {
-	panic("unimplemented")
-}
-
-func (c *RegistryConfig) defaults() error {
-	if c.MaxMetadataBytes == 0 {
-		c.MaxMetadataBytes = DefaultMaxMetadataBytes
+	if min(c.MaxMetadataBytes, c.MaxCompressedPullBytes, c.StallMinBytes) <= 0 || min(c.PullTimeout, c.StallWindow) <= 0 || c.MaxCompressedPullBytes == math.MaxInt64 {
+		return errors.New("invalid registry pull bounds")
 	}
-	if c.MaxCompressedPullBytes == 0 {
-		c.MaxCompressedPullBytes = DefaultMaxCompressedPullBytes
+	if p := c.AuthFile; p != "" {
+		if !filepath.IsAbs(p) || filepath.Clean(p) != p || p == "/" || strings.ContainsRune(p, 0) {
+			return errors.New("invalid registry auth file path")
+		}
 	}
-	if c.PullTimeout == 0 {
-		c.PullTimeout = DefaultRegistryPullTimeout
+	for _, entry := range c.AllowedRegistries {
+		if err := types.ValidateRegistryPrefix(entry); err != nil {
+			return err
+		}
 	}
-	if c.StallWindow == 0 {
-		c.StallWindow = DefaultRegistryStallWindow
+	for _, hosts := range [][]string{c.AllowedPrivateRegistries, c.AllowInsecureHTTPRegistries} {
+		for _, host := range hosts {
+			if strings.Contains(host, "/") || types.ValidateRegistryPrefix(host) != nil {
+				return errors.New("invalid registry host")
+			}
+		}
 	}
-	if c.StallMinBytes == 0 {
-		c.StallMinBytes = DefaultRegistryStallMinBytes
+	for _, prefix := range c.AllowedPrivateCIDRs {
+		if !prefix.IsValid() || prefix.Bits() == 0 || prefix.Masked() != prefix || prefix.Addr().Is4In6() {
+			return errors.New("invalid private registry network prefix")
+		}
 	}
 	return nil
 }
 
-// StagedRegistryLayout describes the local OCI layout staged from a remote
-// registry before handing off to the offline silo-unpack worker. Any layer
-// whose DiffID is already sealed under layers/<diff_id>.erofs is cloned as an
-// independent read-only inode (0440, unpack_gid) into the staged input tree and
-// recorded in PreseededLayers so its remote blob download and decompression are
-// skipped.
+func (c *RegistryConfig) defaults() error {
+	c.MaxMetadataBytes = cmp.Or(c.MaxMetadataBytes, DefaultMaxMetadataBytes)
+	c.MaxCompressedPullBytes = cmp.Or(c.MaxCompressedPullBytes, DefaultMaxCompressedPullBytes)
+	c.PullTimeout = cmp.Or(c.PullTimeout, DefaultRegistryPullTimeout)
+	c.StallWindow = cmp.Or(c.StallWindow, DefaultRegistryStallWindow)
+	c.StallMinBytes = cmp.Or(c.StallMinBytes, DefaultRegistryStallMinBytes)
+	return c.Validate()
+}
+
+func (c RegistryConfig) allows(ref types.ImageRef) bool {
+	name := ref.Registry + "/" + ref.Repository
+	for _, prefix := range c.AllowedRegistries {
+		if name == prefix || strings.HasPrefix(name, prefix+"/") {
+			return true
+		}
+	}
+	return len(c.AllowedRegistries) == 0
+}
+
+// StagedRegistryLayout carries the selected single-platform manifest and local
+// devices to the offline worker. No registry URLs or credentials cross over.
 type StagedRegistryLayout struct {
 	LayoutDir       string
 	ManifestDigest  string
@@ -71,24 +95,86 @@ type StagedRegistryLayout struct {
 	PreseededLayers []string
 }
 
-// stageRegistryImage executes phase 1 of remote image materialization:
-//   - Enforce AllowedRegistries, HTTPS-by-default (unless explicitly listed in
-//     AllowInsecureHTTPRegistries), and Post-DNS IP Guard (blocking loopback,
-//     link-local, cloud metadata, and unauthorized private ranges).
-//   - Load optional read-only Docker config.json / OCI auth.json credentials
-//     with strict exact-hostname matching and strip credentials on cross-host
-//     redirects; credentials never reach the offline unpack worker.
-//   - Resolve multi-arch OCI Index / Docker Manifest List up to
-//     MaxOCIIndexDepth (skipping attestation manifests) to linux/<HostArch>,
-//     mapping platform/arch mismatch to types.ErrCodeIncompatible.
-//   - Verify Manifest and Config descriptors (Size, SHA-256) under
-//     MaxMetadataBytes; clone any locally sealed layers/<diff_id>.erofs as
-//     independent read-only inodes (0440, unpack_gid) to skip remote download;
-//     stream remaining raw compressed layer blobs under MaxCompressedPullBytes
-//     and the Slow-Drip Stall Guard with zero decompression or tar parsing.
-//   - Map upstream errors: 404 -> NotFound, 401/403 -> Forbidden,
-//     429/5xx/network/stall timeout -> Unavailable, policy/digest/size failure
-//     -> InvalidInput, platform mismatch -> Incompatible.
+type registryPull struct {
+	client    *http.Client
+	policy    RegistryConfig
+	base      string
+	dir       string
+	remaining int64
+}
+
+func invalidRegistry(op string) error {
+	return types.NewError(types.ErrCodeInvalidInput, "registry."+op, "", nil)
+}
+
 func (m *HostManager) stageRegistryImage(ctx context.Context, req ImportImageRequest, scratch string) (StagedRegistryLayout, error) {
-	panic("unimplemented")
+	var result StagedRegistryLayout
+	policy := m.cfg.Registry
+	if !policy.allows(req.Ref) {
+		return result, invalidRegistry("policy")
+	}
+	ctx, cancel := context.WithTimeout(ctx, policy.PullTimeout)
+	defer cancel()
+	client, err := policy.client(req.Ref)
+	if err != nil {
+		return result, err
+	}
+	defer client.CloseIdleConnections()
+	host := registryEndpoint(req.Ref)
+	pull := registryPull{
+		client:    client,
+		policy:    policy,
+		base:      registryScheme(policy, host) + "://" + host + "/v2/" + req.Ref.Repository + "/",
+		remaining: min(policy.MaxCompressedPullBytes, m.cfg.Unpack.MaxArchiveBytes),
+		dir:       filepath.Join(scratch, "oci"),
+	}
+	if err := os.MkdirAll(filepath.Join(pull.dir, "blobs/sha256"), 0o700); err != nil {
+		return result, err
+	}
+	d, manifest, config, err := pull.describe(ctx, req, m.cfg.HostArch)
+	if err != nil {
+		return result, err
+	}
+	result.LayoutDir = pull.dir
+	result.ManifestDigest = d.Digest
+	result.Arch = config.Architecture
+	for i, layer := range manifest.Layers {
+		diff := config.RootFS.DiffIDs[i]
+		cached, err := m.preseed(ctx, scratch, diff)
+		if err != nil {
+			return result, err
+		}
+		if cached {
+			result.PreseededLayers = append(result.PreseededLayers, diff)
+		} else if err := pull.layer(ctx, layer); err != nil {
+			return result, err
+		}
+	}
+	return result, m.cfg.Unpack.sealLayout(pull.dir)
+}
+
+func (m *HostManager) preseed(ctx context.Context, scratch, diff string) (bool, error) {
+	path, err := m.layout.LayerPath(diff)
+	if err != nil {
+		return false, err
+	}
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !info.Mode().IsRegular() || info.Mode().Perm() != 0o400 || info.Size() == 0 || info.Size()%layerBlockSize != 0 {
+		return false, errors.New("invalid sealed layer")
+	}
+	// Collection can unlink the source. Once opened, cloneFile holds the inode
+	// until the independent device is complete, without locking the image catalog.
+	dest := filepath.Join(scratch, filepath.Base(path))
+	if _, err = cloneFile(ctx, path, dest); errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	} else if err != nil {
+		return false, err
+	}
+	return true, m.cfg.Unpack.readOnlyInput(dest, 0o440)
 }

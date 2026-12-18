@@ -12,6 +12,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"slices"
 	"strings"
 
 	"golang.org/x/sys/unix"
@@ -29,6 +30,7 @@ type descriptor struct {
 	Annotations map[string]string `json:"annotations,omitempty"`
 }
 type manifest struct {
+	MediaType     string
 	SchemaVersion int
 	Config        descriptor
 	Layers        []descriptor
@@ -216,10 +218,7 @@ func (u *unpacker) describe() (descriptor, manifest, imageConfig, error) {
 	var layout struct {
 		ImageLayoutVersion string
 	}
-	var index struct {
-		SchemaVersion int
-		Manifests     []descriptor
-	}
+	var index ociIndex
 	var d descriptor
 	var m manifest
 	var c imageConfig
@@ -232,36 +231,73 @@ func (u *unpacker) describe() (descriptor, manifest, imageConfig, error) {
 	if layout.ImageLayoutVersion != "1.0.0" || index.SchemaVersion != 2 {
 		return d, m, c, errors.New("unsupported OCI layout")
 	}
-	if len(index.Manifests) > 1 || (len(index.Manifests) == 1 && isIndexMediaType(index.Manifests[0].MediaType)) {
-		var err error
-		d, err = selectPlatformManifest(index.Manifests, u.req.TargetArch, u.req.ExpectedDigest, func(sub descriptor) (ociIndex, error) {
-			var nested ociIndex
-			return nested, u.metadata("", &sub, &nested)
-		})
-		if err != nil {
-			return d, m, c, err
-		}
-	} else {
-		for _, candidate := range index.Manifests {
-			if u.req.ExpectedDigest != "" && candidate.Digest != u.req.ExpectedDigest {
-				continue
-			}
-			d = candidate
-		}
+	d, err := selectPlatformManifest(index.Manifests, u.req.TargetArch, u.req.ExpectedDigest, func(sub descriptor) (ociIndex, error) {
+		var nested ociIndex
+		err := u.metadata("", &sub, &nested)
+		return nested, err
+	})
+	if err != nil {
+		return d, m, c, err
 	}
 	if err := u.metadata("", &d, &m); err != nil {
 		return d, m, c, err
 	}
-	if m.SchemaVersion != 2 || len(m.Layers) == 0 || len(m.Layers) > MaxDataLayerDevices {
-		return d, m, c, errors.New("invalid OCI layer count or schema")
+	if err := m.validate(); err != nil {
+		return d, m, c, err
 	}
 	if err := u.metadata("", &m.Config, &c); err != nil {
 		return d, m, c, err
 	}
-	if c.OS != "linux" || c.Architecture == "" || c.RootFS.Type != "layers" || len(c.RootFS.DiffIDs) != len(m.Layers) {
-		return d, m, c, errors.New("invalid image configuration")
+	return d, m, c, c.validate(u.req.TargetArch, m)
+}
+
+func (m manifest) validate() error {
+	if m.SchemaVersion != 2 || len(m.Layers) == 0 || len(m.Layers) > MaxDataLayerDevices {
+		return errors.New("invalid OCI layer count or schema")
 	}
-	return d, m, c, nil
+	if m.MediaType != "" && m.MediaType != MediaTypeOCIManifest && m.MediaType != MediaTypeDockerManifestV2 {
+		return errors.New("invalid OCI manifest type")
+	}
+	if _, err := blobPath(m.Config); err != nil {
+		return err
+	}
+	for _, layer := range m.Layers {
+		if _, err := blobPath(layer); err != nil {
+			return err
+		}
+		if layer.encoding() == "" {
+			return errors.New("unsupported OCI layer encoding")
+		}
+	}
+	return nil
+}
+
+func (d descriptor) encoding() string {
+	switch d.MediaType {
+	case "application/vnd.oci.image.layer.v1.tar", "application/vnd.docker.image.rootfs.diff.tar":
+		return "tar"
+	case "application/vnd.oci.image.layer.v1.tar+gzip", "application/vnd.docker.image.rootfs.diff.tar.gzip":
+		return "gzip"
+	case mediaTypeOCILayerTarZstd, mediaTypeDockerLayerTarZstd:
+		return "zstd"
+	default:
+		return ""
+	}
+}
+
+func (c imageConfig) validate(targetArch string, m manifest) error {
+	if c.OS != "linux" || c.Architecture == "" || (targetArch != "" && c.Architecture != targetArch) {
+		return types.NewError(types.ErrCodeIncompatible, "import.platform", "", nil)
+	}
+	if c.RootFS.Type != "layers" || len(c.RootFS.DiffIDs) != len(m.Layers) {
+		return errors.New("invalid image configuration")
+	}
+	for _, diff := range c.RootFS.DiffIDs {
+		if !digestOK(diff) {
+			return errors.New("invalid diff ID")
+		}
+	}
+	return nil
 }
 
 func (c imageConfig) guest() (types.GuestConfig, error) {
@@ -297,9 +333,9 @@ func (u *unpacker) layer(d descriptor, diff, dest string) error {
 	}
 	raw, plain := sha256.New(), sha256.New()
 	src := io.TeeReader(io.LimitReader(contextReader{u.ctx, f}, n+1), raw)
-	switch d.MediaType {
-	case "application/vnd.oci.image.layer.v1.tar", "application/vnd.docker.image.rootfs.diff.tar":
-	case "application/vnd.oci.image.layer.v1.tar+gzip", "application/vnd.docker.image.rootfs.diff.tar.gzip":
+	switch d.encoding() {
+	case "tar":
+	case "gzip":
 		gz, err := gzip.NewReader(src)
 		if err != nil {
 			return err
@@ -308,7 +344,7 @@ func (u *unpacker) layer(d descriptor, diff, dest string) error {
 			_ = gz.Close()
 		}()
 		src = gz
-	case mediaTypeOCILayerTarZstd, mediaTypeDockerLayerTarZstd:
+	case "zstd":
 		zs, err := newBoundedZstdDecoder(src, u.req.MaxZstdWindowBytes)
 		if err != nil {
 			return err
@@ -354,16 +390,17 @@ func (u *unpacker) build() (UnpackResponse, error) {
 	}
 	for i, layer := range m.Layers {
 		diff := c.RootFS.DiffIDs[i]
-		if !digestOK(diff) {
-			return out, errors.New("invalid diff ID")
-		}
 		file := diff + ".erofs"
-		if err := u.layer(layer, diff, file); err != nil {
-			return out, err
+		preseeded := slices.Contains(u.req.PreseededLayers, diff)
+		if !preseeded {
+			if err := u.layer(layer, diff, file); err != nil {
+				return out, err
+			}
 		}
 		out.Layers = append(out.Layers, UnpackLayerOutput{
-			DiffID:   diff,
-			TempPath: file,
+			Preseeded: preseeded,
+			DiffID:    diff,
+			TempPath:  file,
 		})
 	}
 	if err := mergeLayers(".", out.Layers); err != nil {

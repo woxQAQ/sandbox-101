@@ -11,7 +11,7 @@ import (
 
 func (m *HostManager) ImportImage(ctx context.Context, req ImportImageRequest) (image ImageArtifact, err error) {
 	if err := req.Validate(); err != nil {
-		return image, err
+		return image, types.NewError(types.ErrCodeInvalidInput, "import.source", "", err)
 	}
 	scratch, err := m.layout.NewStagingDir("unpack-")
 	if err != nil {
@@ -32,6 +32,7 @@ func (m *HostManager) ImportImage(ctx context.Context, req ImportImageRequest) (
 			return image, err
 		}
 		src.Kind = ImageSourceLayout
+		src.staged = true
 		src.SourcePath = staged.LayoutDir
 		src.ExpectedDigest = staged.ManifestDigest
 		src.PreseededLayers = staged.PreseededLayers

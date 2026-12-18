@@ -59,16 +59,19 @@ func (c UnpackConfig) copyLayout(ctx context.Context, source *os.File, dir strin
 			}
 		}
 	}
-	for _, sub := range []string{"blobs/sha256", "blobs", "."} {
-		path := filepath.Join(dir, sub)
-		if err := os.Chown(path, -1, int(*c.GID)); err != nil {
+	return c.sealLayout(dir)
+}
+
+func (c UnpackConfig) sealLayout(dir string) error {
+	return filepath.WalkDir(dir, func(path string, entry os.DirEntry, err error) error {
+		if err != nil {
 			return err
 		}
-		if err := os.Chmod(path, 0o750); err != nil {
-			return err
+		if entry.IsDir() {
+			return c.readOnlyInput(path, 0o750)
 		}
-	}
-	return nil
+		return c.readOnlyInput(path, 0o440)
+	})
 }
 
 func (c *UnpackConfig) copyInput(ctx context.Context, source *os.File, dir, name string) error {
@@ -97,11 +100,14 @@ func (c *UnpackConfig) copyInput(ctx context.Context, source *os.File, dir, name
 		return err
 	}
 	_, err = io.CopyN(out, contextReader{ctx, f}, info.Size())
-	if err = errors.Join(err, out.Close()); err != nil {
-		return err
+	return errors.Join(err, out.Close())
+}
+
+func (c UnpackConfig) readOnlyInput(path string, mode os.FileMode) error {
+	if c.GID != nil {
+		if err := os.Chown(path, -1, int(*c.GID)); err != nil {
+			return err
+		}
 	}
-	if err := os.Chown(dest, -1, int(*c.GID)); err != nil {
-		return err
-	}
-	return os.Chmod(dest, 0o440)
+	return os.Chmod(path, mode)
 }
