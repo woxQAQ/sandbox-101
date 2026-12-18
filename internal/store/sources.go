@@ -121,6 +121,15 @@ func (t transaction) MarkImportingImagesDeleting(now time.Time) (int64, error) {
 	return n, dbError(err)
 }
 
+func (t transaction) RecordImportingImage(u ImageReadyUpdate) error {
+	return changed(t.q.RecordImportingImage(t.ctx, dbgen.RecordImportingImageParams{
+		Digest:          u.Digest,
+		StorageMetaJson: metadata(u.StorageMeta),
+		SizeBytes:       int64(u.SizeBytes),
+		UpdatedAt:       stamp(u.UpdatedAt),
+	}))
+}
+
 func (t transaction) MarkImageReady(u ImageReadyUpdate) error {
 	guest, err := json.Marshal(u.DefaultGuest)
 	if err != nil {

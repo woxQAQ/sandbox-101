@@ -51,6 +51,8 @@ type ImportImageRequest struct {
 	SourcePath     string
 	Ref            types.ImageRef
 	ExpectedDigest string
+	// Resolved pins registry staging to metadata previously verified by this manager.
+	Resolved *RemoteDigestResolution
 }
 
 // Validate verifies input source kind, source path or remote OCI reference,
@@ -69,7 +71,7 @@ func (r ImportImageRequest) Validate() error {
 		}
 		return nil
 	}
-	if !filepath.IsAbs(r.SourcePath) || r.Ref != (types.ImageRef{}) {
+	if r.Resolved != nil || !filepath.IsAbs(r.SourcePath) || r.Ref != (types.ImageRef{}) {
 		return errors.New("invalid local OCI source")
 	}
 	return nil

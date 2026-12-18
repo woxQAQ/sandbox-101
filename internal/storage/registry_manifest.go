@@ -67,39 +67,66 @@ func (p *registryPull) resolve(ctx context.Context, req ImportImageRequest, arch
 	return p.metadata(ctx, "manifests/"+selected.Digest, selected)
 }
 
-func (p *registryPull) describe(ctx context.Context, req ImportImageRequest, arch string) (descriptor, manifest, imageConfig, error) {
+type verifiedManifest struct {
+	manager    *HostManager
+	ref        string
+	desc       descriptor
+	configDesc descriptor
+	body       []byte
+	config     []byte
+	layers     []descriptor
+	diffIDs    []string
+	remaining  int64
+}
+
+func (p *registryPull) describe(ctx context.Context, req ImportImageRequest, manager *HostManager) (RemoteDigestResolution, error) {
+	arch := manager.cfg.HostArch
 	var m manifest
 	var c imageConfig
 	d, body, err := p.resolve(ctx, req, arch)
 	if err != nil {
-		return d, m, c, err
+		return RemoteDigestResolution{}, err
 	}
 	if req.ExpectedDigest != "" && req.ExpectedDigest != d.Digest {
-		return d, m, c, invalidRegistry("pin")
+		return RemoteDigestResolution{}, invalidRegistry("pin")
 	}
 	if d.MediaType != MediaTypeOCIManifest && d.MediaType != MediaTypeDockerManifestV2 {
-		return d, m, c, invalidRegistry("media")
+		return RemoteDigestResolution{}, invalidRegistry("media")
 	}
 	if json.Unmarshal(body, &m) != nil || m.validate() != nil {
-		return d, m, c, invalidRegistry("manifest")
+		return RemoteDigestResolution{}, invalidRegistry("manifest")
 	}
 	_, config, err := p.metadata(ctx, "blobs/"+m.Config.Digest, m.Config)
 	if err != nil {
-		return d, m, c, err
+		return RemoteDigestResolution{}, err
 	}
 	if json.Unmarshal(config, &c) != nil {
-		return d, m, c, invalidRegistry("config")
+		return RemoteDigestResolution{}, invalidRegistry("config")
 	}
 	if err := c.validate(arch, m); err != nil {
 		if e, ok := types.AsDomainError(err); ok && e.Code == types.ErrCodeIncompatible {
-			return d, m, c, e
+			return RemoteDigestResolution{}, e
 		}
-		return d, m, c, invalidRegistry("config")
+		return RemoteDigestResolution{}, invalidRegistry("config")
 	}
 	if _, err := c.guest(); err != nil {
-		return d, m, c, invalidRegistry("guest")
+		return RemoteDigestResolution{}, invalidRegistry("guest")
 	}
-	return d, m, c, p.writeLayout(d, body, m.Config, config)
+	return RemoteDigestResolution{
+		Digest: d.Digest,
+		Arch:   arch,
+		verified: &verifiedManifest{
+			manager:    manager,
+			ref:        req.Ref.Canonical(),
+			desc:       d,
+			body:       body,
+			config:     config,
+			configDesc: m.Config,
+			layers:     m.Layers,
+			diffIDs:    c.RootFS.DiffIDs,
+			remaining:  p.remaining,
+		},
+	}, nil
 }
 
 func (p *registryPull) writeLayout(d descriptor, body []byte, config descriptor, data []byte) error {

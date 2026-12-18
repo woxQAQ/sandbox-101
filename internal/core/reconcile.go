@@ -289,6 +289,9 @@ func (s *Service) prepareRecovery(ctx context.Context, bootID string) error {
 		if err := tx.DeleteAllPreEffectIdempotency(); err != nil {
 			return err
 		}
+		if _, err := tx.MarkImportingImagesDeleting(now); err != nil {
+			return err
+		}
 		return tx.DiscardCapturingSnapshots(now)
 	})
 }

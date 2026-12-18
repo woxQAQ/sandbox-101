@@ -44,12 +44,8 @@ type lifecycleHost struct {
 	activateErr error
 }
 
-func newLifecycle(t *testing.T) (*Service, *lifecycleHost, types.CreateSandboxRequest) {
+func lifecycleMkfs(t *testing.T) string {
 	t.Helper()
-	h := &lifecycleHost{
-		fingerprint: "amd64-ch-test",
-		ping:        lifecyclePing(t),
-	}
 	// HostManager still stages and publishes a full-size sparse disk when
 	// e2fsprogs is unavailable. The simulated VMM never mounts it.
 	mkfs, err := exec.LookPath("mkfs.ext4")
@@ -57,11 +53,21 @@ func newLifecycle(t *testing.T) (*Service, *lifecycleHost, types.CreateSandboxRe
 		mkfs, err = exec.LookPath("true")
 	}
 	sourceOK(t, err)
+	return mkfs
+}
+
+func newLifecycle(t *testing.T) (*Service, *lifecycleHost, types.CreateSandboxRequest) {
+	t.Helper()
+	h := &lifecycleHost{
+		fingerprint: "amd64-ch-test",
+		ping:        lifecyclePing(t),
+	}
+	var err error
 	h.HostManager, err = storage.NewHostManager(storage.Config{
 		DataDir:           t.TempDir(),
 		HostArch:          "amd64",
 		CompatFingerprint: h.fingerprint,
-		MkfsExt4Binary:    mkfs,
+		MkfsExt4Binary:    lifecycleMkfs(t),
 	})
 	sourceOK(t, err)
 	s, err := NewService(Config{

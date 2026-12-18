@@ -54,6 +54,7 @@ type Config struct {
 	Clock                          func() time.Time
 	ImageImportReserveBytes        uint64
 	AllowCreatePull                bool
+	PullTimeout                    time.Duration
 	MaxConcurrentPulls             int
 	MaxConcurrentPullsPerNamespace int
 	StandbyPreemptTimeout          time.Duration
@@ -80,9 +81,9 @@ func (c Config) Validate() error {
 		return errors.New("storage, runtime and egress are required")
 	case min(c.StoreReadPoolSize, c.StandbyMaxPerTuple, c.StandbyTotalMax, c.MaxConcurrentPulls, c.MaxConcurrentPullsPerNamespace) < 0:
 		return errors.New("negative pool size, pull quota, or standby limit")
-	case c.MaxConcurrentPulls > 0 && c.MaxConcurrentPullsPerNamespace > c.MaxConcurrentPulls:
+	case cmp.Or(c.MaxConcurrentPulls, DefaultMaxConcurrentPulls) < c.MaxConcurrentPullsPerNamespace:
 		return errors.New("per-namespace pull quota exceeds node pull quota")
-	case min(c.StoreBusyTimeout, c.StandbyPreemptTimeout, c.StandbyIdleTTL, c.StandbyHeatWindow,
+	case min(c.PullTimeout, c.StoreBusyTimeout, c.StandbyPreemptTimeout, c.StandbyIdleTTL, c.StandbyHeatWindow,
 		c.AutoRenewThrottle, c.MonitorInterval, c.StuckReleasingAge, c.ReleasedRetention) < 0:
 		return errors.New("negative core duration")
 	}
@@ -100,6 +101,7 @@ func (c *Config) defaults() {
 			return prefix + rand.Text(), nil
 		}
 	}
+	c.PullTimeout = cmp.Or(c.PullTimeout, storage.DefaultRegistryPullTimeout)
 	c.ImageImportReserveBytes = cmp.Or(c.ImageImportReserveBytes, DefaultImageImportReserveBytes)
 	c.MaxConcurrentPulls = cmp.Or(c.MaxConcurrentPulls, DefaultMaxConcurrentPulls)
 	c.MaxConcurrentPullsPerNamespace = cmp.Or(c.MaxConcurrentPullsPerNamespace, min(DefaultMaxConcurrentPullsPerNamespace, c.MaxConcurrentPulls))

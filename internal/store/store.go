@@ -151,6 +151,8 @@ type Tx interface {
 	// or ready state it returns that record with created=false; when digest is
 	// draining in deleting state it returns types.ErrCodeConflict.
 	EnsureImportingImage(digest string, now time.Time) (ImageRecord, bool, error)
+	// RecordImportingImage persists the layer inventory and disk charge before installation.
+	RecordImportingImage(update ImageReadyUpdate) error
 	// MarkImageReady transitions an importing Image to ready and, when
 	// update.Reference is non-empty, atomically binds that canonical OCI
 	// reference to update.Digest in the same transaction.

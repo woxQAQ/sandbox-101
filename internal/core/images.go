@@ -20,32 +20,27 @@ func (s *Service) ImportImage(ctx context.Context, req types.ImportImageRequest)
 	if err != nil {
 		return types.Image{}, types.NewError(types.ErrCodeInvalidInput, "import", "", err)
 	}
-	if err := s.importAllowed(ctx); err != nil {
+	if err := s.db.ReadTx(ctx, checkDraining); err != nil {
 		return types.Image{}, err
 	}
 	if parsed.Kind == types.ImportSourceRef {
-		return s.importRemoteImage(ctx, parsed.Ref, req.Digest)
+		return s.pullImage(ctx, "", parsed.Ref, req.Digest)
 	}
-	req.Reference = parsed.Path
-	key := "path:" + req.Reference
-	if req.Digest != "" {
-		key = "digest:" + req.Digest
-	}
+	key := "path:" + parsed.Path + "\x00" + req.Digest
 	return s.imports.Do(ctx, key, func(ctx context.Context) (types.Image, error) {
-		return s.importImage(ctx, req)
-	})
-}
-
-func (s *Service) importAllowed(ctx context.Context) error {
-	return s.db.ReadTx(ctx, func(r store.Reader) error {
-		state, err := r.GetNodeState()
-		if err != nil {
-			return err
+		info, err := os.Lstat(parsed.Path)
+		if err != nil || (!info.IsDir() && !info.Mode().IsRegular()) {
+			return types.Image{}, types.NewError(types.ErrCodeInvalidInput, "import.source", "", err)
 		}
-		if state.Draining {
-			return types.NewError(types.ErrCodeUnavailable, "import.draining", "", nil)
+		src := storage.ImportImageRequest{
+			Kind:           storage.ImageSourceArchive,
+			SourcePath:     parsed.Path,
+			ExpectedDigest: req.Digest,
 		}
-		return nil
+		if info.IsDir() {
+			src.Kind = storage.ImageSourceLayout
+		}
+		return s.importDigest(ctx, src, "")
 	})
 }
 
@@ -54,104 +49,176 @@ func isMissing(err error) bool {
 	return ok && e.Code == types.ErrCodeNotFound
 }
 
-func (s *Service) existingImage(ctx context.Context, digest string) (types.Image, error) {
-	if digest == "" {
-		return types.Image{}, nil
+type imageImport struct {
+	source      storage.ImportImageRequest
+	reference   string
+	reservation *Reservation
+	staged      *storage.StagedImage
+	artifact    storage.ImageArtifact
+	row         store.ImageRecord
+}
+
+func (s *Service) importDigest(ctx context.Context, src storage.ImportImageRequest, ref string) (types.Image, error) {
+	job := &imageImport{
+		source:    src,
+		reference: ref,
 	}
-	im, err := s.GetImage(ctx, digest)
-	if isMissing(err) {
-		return types.Image{}, nil
+	if src.ExpectedDigest == "" {
+		// Unpinned local input reveals its identity only after offline unpack.
+		if err := s.stageImport(ctx, job); err != nil {
+			job.release(s.ledger)
+			return types.Image{}, err
+		}
+		job.source.ExpectedDigest = job.artifact.Digest
 	}
-	if err == nil && im.State != types.ImageStateReady {
-		return types.Image{}, types.NewError(types.ErrCodeConflict, "import.state", "", nil)
+	im, owner, err := s.imports.join(ctx, "digest:"+job.source.ExpectedDigest, func(shared context.Context) (types.Image, error) {
+		defer job.release(s.ledger)
+		return s.materialize(shared, job)
+	})
+	if !owner && job.reservation != nil {
+		job.release(s.ledger)
 	}
+	if err != nil || ref == "" || owner {
+		return im, err
+	}
+	// Another canonical name won the digest flight. Its own binding was
+	// committed with the image; attach this alias only while it is still ready.
+	err = s.db.WriteTx(ctx, func(tx store.Tx) error {
+		return tx.UpsertImageReference(ref, im.Digest, s.cfg.Clock())
+	})
 	return im, err
 }
 
-func (s *Service) importImage(ctx context.Context, req types.ImportImageRequest) (types.Image, error) {
-	if im, err := s.existingImage(ctx, req.Digest); err != nil || im.Digest != "" {
-		return im, err
+func (job *imageImport) release(ledger *CapacityLedger) {
+	if job.staged != nil {
+		_ = job.staged.Abort()
 	}
+	ledger.Release(job.reservation)
+}
+
+func (s *Service) stageImport(ctx context.Context, job *imageImport) error {
 	res, err := s.AcquireCapacityWithPreemption(ctx, types.Capacity{
 		DiskBytes: s.cfg.ImageImportReserveBytes,
 	})
 	if err != nil {
-		return types.Image{}, err
+		return err
 	}
-	defer s.ledger.Release(res)
-	info, err := os.Lstat(req.Reference)
-	if err != nil {
-		return types.Image{}, types.NewError(types.ErrCodeInvalidInput, "import.source", "", err)
+	job.reservation = res
+	if importer, ok := s.cfg.Storage.(storage.StagedImageImporter); ok {
+		job.staged, err = importer.StageImage(ctx, job.source)
+		if err == nil {
+			job.artifact = job.staged.Artifact
+		}
+	} else {
+		job.artifact, err = s.cfg.Storage.ImportImage(ctx, job.source)
 	}
-	src := storage.ImportImageRequest{
-		Kind:           storage.ImageSourceArchive,
-		SourcePath:     req.Reference,
-		ExpectedDigest: req.Digest,
-	}
-	if info.IsDir() {
-		src.Kind = storage.ImageSourceLayout
-	}
-	if err := src.Validate(); err != nil || (!info.IsDir() && !info.Mode().IsRegular()) {
-		return types.Image{}, types.NewError(types.ErrCodeInvalidInput, "import.source", "", err)
-	}
-	// The digest may first be discovered by unpack. Keep newly published layer
-	// files protected from collection until their references commit.
-	s.images.Lock()
-	defer s.images.Unlock()
-	if err := s.importAllowed(ctx); err != nil {
-		return types.Image{}, err
-	}
-	if im, err := s.existingImage(ctx, req.Digest); err != nil || im.Digest != "" {
-		return im, err
-	}
-	art, err := s.cfg.Storage.ImportImage(ctx, src)
-	if err != nil {
-		return types.Image{}, err
-	}
-	if im, err := s.existingImage(context.WithoutCancel(ctx), art.Digest); err != nil || im.Digest != "" {
-		return im, err
-	}
-	return s.publishImage(ctx, res, art)
+	return err
 }
 
-func (s *Service) publishImage(ctx context.Context, res *Reservation, art storage.ImageArtifact) (types.Image, error) {
+func (s *Service) materialize(ctx context.Context, job *imageImport) (types.Image, error) {
+	digest := job.source.ExpectedDigest
 	now := s.cfg.Clock()
-	meta, err := json.Marshal(art.Meta)
-	if err != nil {
-		return types.Image{}, err
+	err := s.db.WriteTx(ctx, func(tx store.Tx) error {
+		if err := checkDraining(tx); err != nil {
+			return err
+		}
+		var err error
+		job.row, _, err = tx.EnsureImportingImage(digest, now)
+		if err == nil && job.row.Image.State == types.ImageStateReady && job.reference != "" {
+			return tx.UpsertImageReference(job.reference, digest, now)
+		}
+		return err
+	})
+	if err != nil || job.row.Image.State == types.ImageStateReady {
+		return job.row.Image, err
 	}
-	rec := store.ImageRecord{
-		Image: types.Image{
-			Digest:       art.Digest,
-			Arch:         art.Arch,
-			State:        types.ImageStateReady,
-			CreatedAt:    now,
-			SizeBytes:    art.SizeBytes,
-			DefaultGuest: art.DefaultGuest,
-		},
-		StorageMeta: meta,
-		UpdatedAt:   now,
+	if job.reservation == nil {
+		if err := s.stageImport(ctx, job); err != nil {
+			return types.Image{}, s.failImport(ctx, job, err)
+		}
+	}
+	art := job.artifact
+	if art.Digest != digest {
+		return types.Image{}, s.failImport(ctx, job, types.NewError(types.ErrCodeInvalidInput, "import.digest", "", nil))
 	}
 	if art.Arch != s.cfg.HostArch {
-		err = types.NewError(types.ErrCodeIncompatible, "import.arch", "", nil)
-	} else {
-		err = s.ledger.write(ctx, s.db, res, func(tx store.Tx) error {
-			return tx.CreateImage(rec)
-		})
+		return types.Image{}, s.failImport(ctx, job, types.NewError(types.ErrCodeIncompatible, "import.arch", "", nil))
 	}
-	if err == nil {
-		return rec.Image, nil
+	if err := s.publishImage(ctx, job); err != nil {
+		return types.Image{}, s.failImport(ctx, job, err)
 	}
-	// Preserve actual occupancy and a retryable deletion target if cleanup fails.
+	return job.row.Image, nil
+}
+
+func (job *imageImport) update(now time.Time) (store.ImageReadyUpdate, error) {
+	art := job.artifact
+	meta, err := json.Marshal(art.Meta)
+	return store.ImageReadyUpdate{
+		Digest:       job.source.ExpectedDigest,
+		Reference:    job.reference,
+		StorageMeta:  meta,
+		Arch:         art.Arch,
+		DefaultGuest: art.DefaultGuest,
+		SizeBytes:    art.SizeBytes,
+		UpdatedAt:    now,
+	}, err
+}
+
+func (s *Service) publishImage(ctx context.Context, job *imageImport) error {
+	update, err := job.update(s.cfg.Clock())
+	if err != nil {
+		return err
+	}
+	s.images.Lock()
+	defer s.images.Unlock()
+	// Persist the inventory before linking even the first shared device. A
+	// crash at any later point leaves enough information for startup cleanup.
+	if err := s.ledger.write(ctx, s.db, job.reservation, func(tx store.Tx) error {
+		if err := checkDraining(tx); err != nil {
+			return err
+		}
+		return tx.RecordImportingImage(update)
+	}); err != nil {
+		return err
+	}
+	if job.staged != nil {
+		if _, err := job.staged.Commit(ctx); err != nil {
+			return err
+		}
+	}
+	return s.db.WriteTx(ctx, func(tx store.Tx) error {
+		if err := tx.MarkImageReady(update); err != nil {
+			return err
+		}
+		var err error
+		job.row, err = tx.GetImage(update.Digest)
+		return err
+	})
+}
+
+func (s *Service) failImport(ctx context.Context, job *imageImport, cause error) error {
 	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
 	defer cancel()
-	rec.Image.State = types.ImageStateDeleting
-	if saveErr := s.ledger.write(cleanup, s.db, nil, func(tx store.Tx) error {
-		return tx.CreateImage(rec)
-	}); saveErr != nil {
-		return types.Image{}, errors.Join(err, saveErr)
+	now := s.cfg.Clock()
+	update, err := job.update(now)
+	if err != nil {
+		return errors.Join(cause, err)
 	}
-	return types.Image{}, errors.Join(err, s.reclaimImage(cleanup, rec))
+	err = s.ledger.write(cleanup, s.db, nil, func(tx store.Tx) error {
+		// A one-step importer may already have installed an artifact whose
+		// actual size exceeds its reservation. Charge it until removal succeeds.
+		if job.staged == nil && job.artifact.Digest == update.Digest {
+			if err := tx.RecordImportingImage(update); err != nil {
+				return err
+			}
+		}
+		_, err := tx.MarkImageDeleting(update.Digest, now)
+		return err
+	})
+	if err != nil {
+		return errors.Join(cause, err)
+	}
+	return errors.Join(cause, s.reclaimImage(cleanup, update.Digest))
 }
 
 func (s *Service) GetImage(ctx context.Context, digest string) (types.Image, error) {
@@ -185,23 +252,23 @@ func (s *Service) DeleteImage(ctx context.Context, req types.DeleteImageRequest)
 	if err := req.Validate(); err != nil {
 		return types.NewError(types.ErrCodeInvalidInput, "delete.image", "", err)
 	}
-	s.images.Lock()
-	defer s.images.Unlock()
 	now := s.cfg.Clock()
-	var rec store.ImageRecord
 	err := s.ledger.write(ctx, s.db, nil, func(tx store.Tx) error {
-		if _, err := tx.MarkImageDeleting(req.Digest, now); err != nil {
+		im, err := tx.GetImage(req.Digest)
+		if err != nil {
 			return err
 		}
-		var err error
-		rec, err = tx.GetImage(req.Digest)
+		if im.Image.State != types.ImageStateReady {
+			return types.NewError(types.ErrCodeConflict, "delete.image", "", nil)
+		}
+		_, err = tx.MarkImageDeleting(req.Digest, now)
 		return err
 	})
 	if err != nil {
 		return err
 	}
 	s.heat.ForgetImage(req.Digest)
-	return errors.Join(s.releaseStandby(ctx, req.Digest), s.reclaimImage(ctx, rec))
+	return errors.Join(s.releaseStandby(ctx, req.Digest), s.reclaimImage(ctx, req.Digest))
 }
 
 func (s *Service) ReclaimDeletingSources(ctx context.Context) error {
@@ -230,8 +297,6 @@ func (s *Service) reclaimSnapshots(ctx context.Context) error {
 }
 
 func (s *Service) reclaimImages(ctx context.Context) error {
-	s.images.Lock()
-	defer s.images.Unlock()
 	var images []store.ImageRecord
 	err := s.db.ReadTx(ctx, func(r store.Reader) error {
 		var err error
@@ -243,18 +308,29 @@ func (s *Service) reclaimImages(ctx context.Context) error {
 	}
 	var failures []error
 	for _, rec := range images {
-		if err := s.reclaimImage(ctx, rec); err != nil {
+		if err := s.reclaimImage(ctx, rec.Image.Digest); err != nil {
 			failures = append(failures, err)
 		}
 	}
 	return errors.Join(failures...)
 }
 
-func (s *Service) reclaimImage(ctx context.Context, rec store.ImageRecord) error {
-	digest := rec.Image.Digest
+func (s *Service) reclaimImage(ctx context.Context, digest string) error {
+	// Standby teardown and the periodic sweep may race. Recheck the row
+	// under the publication lock in case the digest has been re-imported.
+	s.images.Lock()
+	defer s.images.Unlock()
 	var busy bool
 	var unused []string
 	err := s.db.ReadTx(ctx, func(r store.Reader) error {
+		rec, err := r.GetImage(digest)
+		if isMissing(err) || (err == nil && rec.Image.State != types.ImageStateDeleting) {
+			busy = true
+			return nil
+		}
+		if err != nil {
+			return err
+		}
 		n, err := r.CountUnreleasedInstancesForImage(digest)
 		if err != nil {
 			return err

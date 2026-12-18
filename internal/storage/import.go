@@ -6,207 +6,248 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/woxQAQ/silo/types"
+	"golang.org/x/sys/unix"
 )
 
-func (m *HostManager) ImportImage(ctx context.Context, req ImportImageRequest) (image ImageArtifact, err error) {
-	if err := req.Validate(); err != nil {
-		return image, types.NewError(types.ErrCodeInvalidInput, "import.source", "", err)
-	}
-	scratch, err := m.layout.NewStagingDir("unpack-")
-	if err != nil {
-		return image, err
-	}
-	defer func() {
-		err = errors.Join(err, removeTree(scratch))
-	}()
-	src := unpackSource{
-		Kind:           req.Kind,
-		SourcePath:     req.SourcePath,
-		TargetArch:     m.cfg.HostArch,
-		ExpectedDigest: req.ExpectedDigest,
-	}
-	if req.Kind == ImageSourceRegistry {
-		staged, err := m.stageRegistryImage(ctx, req, scratch)
-		if err != nil {
-			return image, err
-		}
-		src.Kind = ImageSourceLayout
-		src.staged = true
-		src.SourcePath = staged.LayoutDir
-		src.ExpectedDigest = staged.ManifestDigest
-		src.PreseededLayers = staged.PreseededLayers
-	}
-	out, err := m.cfg.Unpack.run(ctx, src, scratch)
-	if err != nil {
-		return image, err
-	}
-	if out.Arch != m.cfg.HostArch {
-		return image, types.NewError(types.ErrCodeIncompatible, "import", "incompatible image architecture", nil)
-	}
-	if req.ExpectedDigest != "" && out.Digest != req.ExpectedDigest {
-		return image, errors.New("image digest mismatch")
-	}
-	if len(out.Layers) == 0 || len(out.Layers) > MaxDataLayerDevices {
-		return image, errors.New("invalid layer count")
-	}
-	if err := out.DefaultGuest.Validate(); err != nil {
-		return image, err
-	}
-	dest, err := m.layout.ImageDir(out.Digest)
-	if err != nil {
-		return image, err
-	}
-	image = ImageArtifact{
-		Digest:       out.Digest,
-		Arch:         out.Arch,
-		DefaultGuest: out.DefaultGuest,
-	}
-	stage, err := os.MkdirTemp(filepath.Dir(dest), ".image-")
-	if err != nil {
-		return image, err
-	}
-	defer func() {
-		err = errors.Join(err, removeTree(stage))
-	}()
-	if err := image.stage(ctx, scratch, stage, relative(m.layout.DataDir, dest)); err != nil {
-		return image, err
-	}
-	m.images.Lock()
-	defer m.images.Unlock()
-	commit := imageCommit{
-		manager: m,
-		scratch: scratch,
-		stage:   stage,
-		dest:    dest,
-	}
-	err = commit.publish(ctx, &image, out.Layers)
-	return image, err
+var imageFiles = [...]string{"root.erofs", "boot/vmlinux", "boot/initramfs"}
+
+type fileContent struct {
+	dest string
+	hash string
 }
 
-// Promote only fixed regular files, never a worker-owned directory. Each
-// destination is a fresh inode owned by the daemon, even on a reflink mount.
-func (image *ImageArtifact) stage(ctx context.Context, scratch, stage, rel string) error {
-	image.Meta.RootEROFS = filepath.Join(rel, "root.erofs")
-	image.Meta.KernelPath = filepath.Join(rel, "boot/vmlinux")
-	image.Meta.InitramfsPath = filepath.Join(rel, "boot/initramfs")
-	boot := filepath.Join(stage, "boot")
+// A receipt lives only while imports of the same content overlap. A newly
+// appeared file is trusted only if a sibling published that exact inode.
+type publication struct {
+	users     int       // guarded by pendingMu
+	installed fileStamp // guarded by images
+}
+
+type fileStamp struct {
+	dev     uint64
+	ino     uint64
+	changed unix.Timespec
+}
+
+func stamp(path string) (fileStamp, error) {
+	if err := noLinks(path); err != nil {
+		return fileStamp{}, err
+	}
+	var st unix.Stat_t
+	if err := unix.Lstat(path, &st); err != nil {
+		return fileStamp{}, err
+	}
+	if st.Mode&unix.S_IFMT != unix.S_IFREG || st.Mode&0o777 != 0o400 {
+		return fileStamp{}, errors.New("expected sealed regular file")
+	}
+	return fileStamp{
+		dev:     uint64(st.Dev),
+		ino:     st.Ino,
+		changed: st.Ctim,
+	}, nil
+}
+
+type stagedFile struct {
+	src      string
+	content  fileContent
+	private  fileStamp
+	existing fileStamp
+	pending  *publication
+}
+
+func (s *StagedImage) prepare(ctx context.Context, layers []UnpackLayerOutput) error {
+	layout := s.manager.layout
+	meta := &s.Artifact.Meta
+	rel := relative(layout.DataDir, s.dest)
+	meta.RootEROFS = filepath.Join(rel, "root.erofs")
+	meta.KernelPath = filepath.Join(rel, "boot/vmlinux")
+	meta.InitramfsPath = filepath.Join(rel, "boot/initramfs")
+	boot := filepath.Join(s.stage, "boot")
 	if err := os.Mkdir(boot, 0o700); err != nil {
 		return err
 	}
-	for _, name := range []string{"root.erofs", "boot/vmlinux", "boot/initramfs"} {
-		dest := filepath.Join(stage, name)
-		if _, err := cloneFile(ctx, filepath.Join(scratch, filepath.Base(name)), dest); err != nil {
+	for _, name := range imageFiles {
+		if _, err := s.prepareFile(ctx, filepath.Join(s.stage, name), filepath.Join(s.dest, name)); err != nil {
 			return err
 		}
-		size, err := sealRegular(dest)
-		if err != nil {
-			return err
-		}
-		image.SizeBytes += size
 	}
 	if err := syncDir(boot); err != nil {
 		return err
 	}
-	return os.Chmod(stage, 0o500)
-}
-
-type imageCommit struct {
-	manager *HostManager
-	scratch string
-	stage   string
-	dest    string
-}
-
-func (c imageCommit) publish(ctx context.Context, image *ImageArtifact, layers []UnpackLayerOutput) (err error) {
-	var added []string
-	defer func() {
-		// A failed directory sync may leave a visible, complete image. Never
-		// unlink its devices, or devices shared with a previous import.
-		if _, e := os.Lstat(c.dest); err != nil && errors.Is(e, os.ErrNotExist) {
-			for _, p := range added {
-				err = errors.Join(err, os.Remove(p))
-			}
-		}
-	}()
+	if err := os.Chmod(s.stage, 0o500); err != nil {
+		return err
+	}
+	if err := syncDir(s.stage); err != nil {
+		return err
+	}
 	for _, layer := range layers {
-		path, err := c.manager.layout.LayerPath(layer.DiffID)
+		path, err := layout.LayerPath(layer.DiffID)
 		if err != nil {
 			return err
 		}
-		src := filepath.Join(c.scratch, filepath.Base(path))
-		created, err := installLayer(ctx, src, path)
+		temp := filepath.Join(s.scratch, "publish-"+filepath.Base(path))
+		size, err := s.prepareFile(ctx, temp, path)
 		if err != nil {
 			return err
 		}
-		if created {
-			added = append(added, path)
-		}
-		info, err := os.Lstat(path)
-		if err != nil {
-			return err
-		}
-		meta := LayerMeta{
-			Path:      relative(c.manager.layout.DataDir, path),
+		meta.Layers = append(meta.Layers, LayerMeta{
+			Path:      relative(layout.DataDir, path),
 			DiffID:    layer.DiffID,
-			SizeBytes: uint64(info.Size()),
-		}
-		image.Meta.Layers = append(image.Meta.Layers, meta)
-		image.SizeBytes += meta.SizeBytes
+			SizeBytes: size,
+		})
 	}
-	if err := syncDir(c.manager.layout.LayersDir()); err != nil {
-		return err
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if _, err := os.Lstat(c.dest); errors.Is(err, os.ErrNotExist) {
-		return publish(c.stage, c.dest)
-	} else if err != nil {
-		return err
-	}
-	for _, name := range []string{"root.erofs", "boot/vmlinux", "boot/initramfs"} {
-		path, err := c.manager.layout.ResolveSafe(filepath.Join("images", image.Digest, name))
-		if err != nil {
-			return err
-		}
-		if err := sameContent(ctx, filepath.Join(c.stage, name), path); err != nil {
-			return err
-		}
-	}
-	return nil
+	return ctx.Err()
 }
 
-func installLayer(ctx context.Context, src, dest string) (bool, error) {
-	if _, err := os.Lstat(dest); err == nil {
-		return false, sameContent(ctx, src, dest)
-	} else if !errors.Is(err, os.ErrNotExist) {
+// Clone even cache hits. Collection can remove the original before Commit.
+func (s *StagedImage) prepareFile(ctx context.Context, temp, dest string) (uint64, error) {
+	if _, err := cloneFile(ctx, filepath.Join(s.scratch, filepath.Base(dest)), temp); err != nil {
+		return 0, err
+	}
+	size, err := sealRegular(temp)
+	if err != nil {
+		return 0, err
+	}
+	private, err := stamp(temp)
+	if err != nil {
+		return 0, err
+	}
+	hash, err := fileHash(ctx, temp)
+	if err != nil {
+		return 0, err
+	}
+	content := fileContent{
+		dest: dest,
+		hash: hash,
+	}
+	m := s.manager
+	m.pendingMu.Lock()
+	p := m.pending[content]
+	if p == nil {
+		p = &publication{}
+		m.pending[content] = p
+	}
+	p.users++
+	m.pendingMu.Unlock()
+
+	s.files = append(s.files, stagedFile{
+		src:     temp,
+		content: content,
+		private: private,
+		pending: p,
+	})
+	s.Artifact.SizeBytes += size
+	existing, err := stamp(dest)
+	if errors.Is(err, os.ErrNotExist) {
+		return size, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	got, err := fileHash(ctx, dest)
+	if errors.Is(err, os.ErrNotExist) {
+		return size, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	if got != hash {
+		return 0, errors.New("conflicting immutable storage content")
+	}
+	s.files[len(s.files)-1].existing = existing
+	return size, nil
+}
+
+func (f stagedFile) present() (bool, error) {
+	private, err := stamp(f.src)
+	if err != nil || private != f.private {
+		return false, errors.New("staged file changed")
+	}
+	current, err := stamp(f.content.dest)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
 		return false, err
 	}
-	temp := filepath.Join(filepath.Dir(src), "publish-"+filepath.Base(src))
-	if _, err := cloneFile(ctx, src, temp); err != nil {
-		return false, err
-	}
-	if _, err := sealRegular(temp); err != nil {
-		return false, err
-	}
-	if err := os.Link(temp, dest); err != nil {
-		return false, err
+	if current != f.existing && current != f.pending.installed {
+		return false, errors.New("unverified catalog file")
 	}
 	return true, nil
 }
 
-func sameContent(ctx context.Context, a, b string) error {
-	first, err := fileHash(ctx, a)
-	if err != nil {
+func (f stagedFile) record() error {
+	info, err := stamp(f.content.dest)
+	if err == nil {
+		f.pending.installed = info
+	}
+	return err
+}
+
+func (s *StagedImage) publish(ctx context.Context) (err error) {
+	if err := ctx.Err(); err != nil {
 		return err
 	}
-	second, err := fileHash(ctx, b)
-	if err != nil {
+	if err := noLinks(s.dest); err != nil {
 		return err
 	}
-	if first != second {
-		return errors.New("conflicting immutable storage content")
+	_, err = os.Lstat(s.dest)
+	exists := err == nil
+	if !exists && !errors.Is(err, os.ErrNotExist) {
+		return err
 	}
-	return nil
+	split := len(imageFiles)
+	var missing []stagedFile
+	for i, f := range s.files {
+		present, err := f.present()
+		if err != nil {
+			return err
+		}
+		if i < split {
+			if present != exists {
+				return errors.New("incomplete image directory")
+			}
+		} else if !present {
+			missing = append(missing, f)
+		}
+	}
+	var added []stagedFile
+	defer func() {
+		// Never unlink devices after the directory becomes visible, even if
+		// the parent fsync failed. Private scratch is reclaimed by Abort.
+		if err != nil && !exists {
+			for _, f := range added {
+				err = errors.Join(err, renameNew(f.content.dest, f.src))
+			}
+		}
+	}()
+	for _, f := range missing {
+		if err := renameNew(f.src, f.content.dest); err != nil {
+			return err
+		}
+		added = append(added, f)
+		if err := f.record(); err != nil {
+			return err
+		}
+	}
+	if err := syncDir(s.manager.layout.LayersDir()); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil || exists {
+		return err
+	}
+	if err := renameNew(s.stage, s.dest); err != nil {
+		return err
+	}
+	exists = true
+	for _, f := range s.files[:split] {
+		if err := f.record(); err != nil {
+			return err
+		}
+	}
+	return syncDir(filepath.Dir(s.dest))
+}
+
+func renameNew(src, dest string) error {
+	return unix.Renameat2(unix.AT_FDCWD, src, unix.AT_FDCWD, dest, unix.RENAME_NOREPLACE)
 }

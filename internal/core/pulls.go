@@ -2,61 +2,128 @@ package core
 
 import (
 	"context"
+	"errors"
+	"sync"
 
+	"github.com/woxQAQ/silo/internal/storage"
+	"github.com/woxQAQ/silo/internal/store"
 	"github.com/woxQAQ/silo/types"
 )
 
-// PullQuota gates concurrent remote image pulls against a node-wide ceiling and
-// a per-namespace miss ceiling. Admin UDS imports pass an empty namespace and
-// are bounded only by the node-wide ceiling.
+// PullQuota reserves both limits together. A queued namespace must not hold
+// a node slot that an unrelated namespace or administrator could use.
 type PullQuota struct {
+	mu              sync.Mutex
 	maxTotal        int
 	maxPerNamespace int
+	active          int
+	byNamespace     map[string]int
+	changed         chan struct{}
 }
 
-// NewPullQuota constructs a pull concurrency limiter with the given node-wide
-// and per-namespace ceilings.
 func NewPullQuota(maxTotal, maxPerNamespace int) *PullQuota {
 	return &PullQuota{
 		maxTotal:        maxTotal,
 		maxPerNamespace: maxPerNamespace,
+		byNamespace:     make(map[string]int),
+		changed:         make(chan struct{}),
 	}
 }
 
-// Acquire waits until a node-wide slot and (when namespace is non-empty) a
-// per-namespace slot are available, returning a release function. Context
-// cancellation or deadline expiry maps to types.ErrCodeUnavailable.
+// Acquire charges admin imports (empty namespace) only against the node.
 func (q *PullQuota) Acquire(ctx context.Context, namespace string) (func(), error) {
-	panic("unimplemented")
+	for {
+		q.mu.Lock()
+		if err := ctx.Err(); err != nil {
+			q.mu.Unlock()
+			return nil, types.NewError(types.ErrCodeUnavailable, "pull.quota", "", err)
+		}
+		if q.active < q.maxTotal && (namespace == "" || q.byNamespace[namespace] < q.maxPerNamespace) {
+			q.active++
+			q.byNamespace[namespace]++
+			q.mu.Unlock()
+			return sync.OnceFunc(func() {
+				q.mu.Lock()
+				defer q.mu.Unlock()
+				q.active--
+				q.byNamespace[namespace]--
+				if q.byNamespace[namespace] == 0 {
+					delete(q.byNamespace, namespace)
+				}
+				close(q.changed)
+				q.changed = make(chan struct{})
+			}), nil
+		}
+		changed := q.changed
+		q.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return nil, types.NewError(types.ErrCodeUnavailable, "pull.quota", "", ctx.Err())
+		case <-changed:
+		}
+	}
 }
 
-// resolveCreateImage resolves a SandboxSource(kind=image) remote OCI reference
-// under IfNotPresent semantics before sandbox compute capacity reservation,
-// Sandbox persistence, or lease TTL start:
-//  1. 0ms lookup via store.ResolveReadyImageByReference (honored even when
-//     AllowCreatePull is false).
-//  2. On local miss, reject with InvalidInput when AllowCreatePull is false.
-//  3. Otherwise coalesce by canonical reference and resolved single-platform
-//     digest (canceling the in-flight pull only when all waiters cancel), gate
-//     with PullQuota and disk capacity reservation (supporting Standby Cache
-//     preemption), run lock-free staging via storage.StagedImageImporter, and
-//     commit under the short s.images lock with EnsureImportingImage ->
-//     MarkImageReady + image_references binding.
 func (s *Service) resolveCreateImage(ctx context.Context, namespace string, source types.SandboxSource) (string, error) {
-	panic("unimplemented")
+	ref, err := types.ParseImageRef(source.ID)
+	if err != nil {
+		return "", types.NewError(types.ErrCodeInvalidInput, "create.image", "", err)
+	}
+	var record store.ImageRecord
+	err = s.db.ReadTx(ctx, func(r store.Reader) error {
+		var err error
+		record, err = r.ResolveReadyImageByReference(ref.Canonical())
+		return err
+	})
+	if !isMissing(err) {
+		return record.Image.Digest, err
+	}
+	if !s.cfg.AllowCreatePull {
+		return "", types.NewError(types.ErrCodeInvalidInput, "create.pull_disabled", "", nil)
+	}
+	image, err := s.pullImage(ctx, namespace, ref, "")
+	return image.Digest, err
 }
 
-// importRemoteImage handles explicit UDS admin import of a remote OCI
-// reference:
-//  1. Independent of AllowCreatePull (still enforces node Draining, storage
-//     RegistryConfig policy/network/auth guards, and node-wide PullQuota).
-//  2. Probes remote single-platform digest via ResolveRemoteDigest; when that
-//     digest is already ready locally, atomically refreshes image_references
-//     via UpsertImageReference without re-downloading or re-unpacking layers.
-//  3. Otherwise coalesces by canonical reference and single-platform digest,
-//     reserves disk capacity, persists importing via EnsureImportingImage,
-//     runs lock-free StageImage, and publishes under the short s.images lock
-//     via Commit + MarkImageReady (binding the canonical reference).
-func (s *Service) importRemoteImage(ctx context.Context, ref types.ImageRef, expectedDigest string) (types.Image, error) {
-	panic("unimplemented")
+func (s *Service) pullImage(ctx context.Context, ns string, ref types.ImageRef, pin string) (types.Image, error) {
+	key := ref.Canonical()
+	// Differently pinned requests cannot share the result of verification.
+	image, err := s.imports.Do(ctx, "ref:"+key+"\x00"+pin, func(ctx context.Context) (types.Image, error) {
+		ctx, cancel := context.WithTimeout(ctx, s.cfg.PullTimeout)
+		defer cancel()
+		release, err := s.pullQuota.Acquire(ctx, ns)
+		if err != nil {
+			return types.Image{}, err
+		}
+		defer release()
+		if err := s.db.ReadTx(ctx, checkDraining); err != nil {
+			return types.Image{}, err
+		}
+		importer, ok := s.cfg.Storage.(storage.StagedImageImporter)
+		if !ok {
+			return types.Image{}, types.NewError(types.ErrCodeUnavailable, "pull.storage", "", nil)
+		}
+		src := storage.ImportImageRequest{
+			Kind:           storage.ImageSourceRegistry,
+			Ref:            ref,
+			ExpectedDigest: pin,
+		}
+		resolution, err := importer.ResolveRemoteDigest(ctx, src)
+		if err != nil {
+			return types.Image{}, err
+		}
+		if !types.IsSHA256Digest(resolution.Digest) || (pin != "" && resolution.Digest != pin) {
+			return types.Image{}, types.NewError(types.ErrCodeInvalidInput, "pull.digest", "", nil)
+		}
+		if resolution.Arch != s.cfg.HostArch {
+			return types.Image{}, types.NewError(types.ErrCodeIncompatible, "pull.arch", "", nil)
+		}
+		src.ExpectedDigest = resolution.Digest
+		src.Resolved = &resolution
+		return s.importDigest(ctx, src, key)
+	})
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return types.Image{}, types.NewError(types.ErrCodeUnavailable, "pull.wait", "", err)
+	}
+	return image, err
 }

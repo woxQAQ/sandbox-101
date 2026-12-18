@@ -112,6 +112,9 @@ func (p *provisionPlan) readSource(r store.Reader) error {
 		return err
 	}
 	if im.Image.State != types.ImageStateReady {
+		if v.Source.Kind == types.SandboxSourceImage && v.State == types.SandboxStateCreating {
+			return types.NewError(types.ErrCodeNotFound, "provision.image", "", nil)
+		}
 		return types.NewError(types.ErrCodeConflict, "provision.image", "", nil)
 	}
 	if v.State == types.SandboxStateCreating {

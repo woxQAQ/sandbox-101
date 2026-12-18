@@ -333,21 +333,79 @@ func unknownOutcome(rec store.IdempotencyRecord, cause error) error {
 // caller; the underlying in-flight context is canceled only when all active
 // waiters for that flight have canceled.
 type ImportCoalescer struct {
-	imports flights[types.Image]
+	mu     sync.Mutex
+	active map[string]*imageFlight
+}
+
+type imageFlight struct {
+	waiters int
+	cancel  context.CancelFunc
+	done    chan struct{}
+	image   types.Image
+	err     error
 }
 
 func NewImportCoalescer() *ImportCoalescer {
-	return &ImportCoalescer{}
+	return &ImportCoalescer{
+		active: make(map[string]*imageFlight),
+	}
 }
 
 func (c *ImportCoalescer) Do(ctx context.Context, key string, fn func(context.Context) (types.Image, error)) (types.Image, error) {
-	img, err := c.imports.do(ctx, flightKey{
-		key: key,
-	}, flightRequest{
-		op: "Import",
-	}, func() (types.Image, error) {
-		return fn(ctx)
-	})
-	img.DefaultGuest.Env = maps.Clone(img.DefaultGuest.Env)
+	img, _, err := c.join(ctx, key, fn)
 	return img, err
+}
+
+// The owner transfers any staged files to the shared operation, even if its
+// own caller subsequently detaches. Other callers retain their private files.
+func (c *ImportCoalescer) join(ctx context.Context, key string, fn func(context.Context) (types.Image, error)) (types.Image, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return types.Image{}, false, err
+	}
+	c.mu.Lock()
+	f := c.active[key]
+	owner := f == nil
+	if owner {
+		shared, cancel := context.WithCancel(context.WithoutCancel(ctx))
+		f = &imageFlight{
+			cancel: cancel,
+			done:   make(chan struct{}),
+		}
+		c.active[key] = f
+		go func() {
+			defer cancel()
+			f.image, f.err = fn(shared)
+			c.mu.Lock()
+			delete(c.active, key)
+			close(f.done)
+			c.mu.Unlock()
+		}()
+	} else if f.waiters == 0 {
+		// The abandoned operation still owns its importing row until teardown.
+		c.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return types.Image{}, false, ctx.Err()
+		case <-f.done:
+			return c.join(ctx, key, fn)
+		}
+	}
+	f.waiters++
+	c.mu.Unlock()
+	select {
+	case <-ctx.Done():
+		c.mu.Lock()
+		f.waiters--
+		last := f.waiters == 0
+		c.mu.Unlock()
+		if last {
+			f.cancel()
+			<-f.done
+		}
+		return types.Image{}, owner, ctx.Err()
+	case <-f.done:
+		img := f.image
+		img.DefaultGuest.Env = maps.Clone(img.DefaultGuest.Env)
+		return img, owner, f.err
+	}
 }

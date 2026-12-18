@@ -65,6 +65,10 @@ type HostManager struct {
 	layout Layout
 	cfg    Config
 	images sync.Mutex
+
+	// Overlapping imports can publish identical files between staging and commit.
+	pendingMu sync.Mutex
+	pending   map[fileContent]*publication
 }
 
 var _ Manager = (*HostManager)(nil)
@@ -96,8 +100,9 @@ func NewHostManager(cfg Config) (*HostManager, error) {
 		}
 	}
 	return &HostManager{
-		layout: l,
-		cfg:    cfg,
+		layout:  l,
+		cfg:     cfg,
+		pending: make(map[fileContent]*publication),
 	}, nil
 }
 

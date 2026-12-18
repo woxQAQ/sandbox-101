@@ -42,6 +42,13 @@ FROM images
 WHERE state = 'deleting'
 ORDER BY updated_at ASC, digest ASC;
 
+-- name: RecordImportingImage :execrows
+UPDATE images
+SET storage_meta_json = sqlc.arg(storage_meta_json),
+	size_bytes = sqlc.arg(size_bytes),
+	updated_at = sqlc.arg(updated_at)
+WHERE digest = sqlc.arg(digest) AND state = 'importing';
+
 -- name: MarkImageReady :execrows
 UPDATE images
 SET

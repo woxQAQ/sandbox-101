@@ -107,39 +107,76 @@ func invalidRegistry(op string) error {
 	return types.NewError(types.ErrCodeInvalidInput, "registry."+op, "", nil)
 }
 
+func (m *HostManager) newPull(ref types.ImageRef) (*registryPull, error) {
+	policy := m.cfg.Registry
+	if !policy.allows(ref) {
+		return nil, invalidRegistry("policy")
+	}
+	client, err := policy.client(ref)
+	if err != nil {
+		return nil, err
+	}
+	host := registryEndpoint(ref)
+	return &registryPull{
+		client:    client,
+		policy:    policy,
+		base:      registryScheme(policy, host) + "://" + host + "/v2/" + ref.Repository + "/",
+		remaining: min(policy.MaxCompressedPullBytes, m.cfg.Unpack.MaxArchiveBytes),
+	}, nil
+}
+
+func (m *HostManager) ResolveRemoteDigest(ctx context.Context, req ImportImageRequest) (RemoteDigestResolution, error) {
+	if req.Kind != ImageSourceRegistry || req.Validate() != nil {
+		return RemoteDigestResolution{}, invalidRegistry("source")
+	}
+	pull, err := m.newPull(req.Ref)
+	if err != nil {
+		return RemoteDigestResolution{}, err
+	}
+	defer pull.client.CloseIdleConnections()
+	ctx, cancel := context.WithTimeout(ctx, pull.policy.PullTimeout)
+	defer cancel()
+	return pull.describe(ctx, req, m)
+}
+
 func (m *HostManager) stageRegistryImage(ctx context.Context, req ImportImageRequest, scratch string) (StagedRegistryLayout, error) {
 	var result StagedRegistryLayout
-	policy := m.cfg.Registry
-	if !policy.allows(req.Ref) {
-		return result, invalidRegistry("policy")
-	}
-	ctx, cancel := context.WithTimeout(ctx, policy.PullTimeout)
-	defer cancel()
-	client, err := policy.client(req.Ref)
+	pull, err := m.newPull(req.Ref)
 	if err != nil {
 		return result, err
 	}
-	defer client.CloseIdleConnections()
-	host := registryEndpoint(req.Ref)
-	pull := registryPull{
-		client:    client,
-		policy:    policy,
-		base:      registryScheme(policy, host) + "://" + host + "/v2/" + req.Ref.Repository + "/",
-		remaining: min(policy.MaxCompressedPullBytes, m.cfg.Unpack.MaxArchiveBytes),
-		dir:       filepath.Join(scratch, "oci"),
+	defer pull.client.CloseIdleConnections()
+	ctx, cancel := context.WithTimeout(ctx, pull.policy.PullTimeout)
+	defer cancel()
+	resolved := req.Resolved
+	if resolved == nil {
+		r, err := pull.describe(ctx, req, m)
+		if err != nil {
+			return result, err
+		}
+		resolved = &r
 	}
+	v := resolved.verified
+	if v == nil || v.manager != m || v.ref != req.Ref.Canonical() {
+		return result, invalidRegistry("resolution")
+	}
+	if resolved.Arch != m.cfg.HostArch || resolved.Digest != v.desc.Digest ||
+		(req.ExpectedDigest != "" && req.ExpectedDigest != v.desc.Digest) {
+		return result, invalidRegistry("pin")
+	}
+	pull.remaining = v.remaining
+	pull.dir = filepath.Join(scratch, "oci")
 	if err := os.MkdirAll(filepath.Join(pull.dir, "blobs/sha256"), 0o700); err != nil {
 		return result, err
 	}
-	d, manifest, config, err := pull.describe(ctx, req, m.cfg.HostArch)
-	if err != nil {
+	if err := pull.writeLayout(v.desc, v.body, v.configDesc, v.config); err != nil {
 		return result, err
 	}
 	result.LayoutDir = pull.dir
-	result.ManifestDigest = d.Digest
-	result.Arch = config.Architecture
-	for i, layer := range manifest.Layers {
-		diff := config.RootFS.DiffIDs[i]
+	result.ManifestDigest = v.desc.Digest
+	result.Arch = resolved.Arch
+	for i, layer := range v.layers {
+		diff := v.diffIDs[i]
 		cached, err := m.preseed(ctx, scratch, diff)
 		if err != nil {
 			return result, err

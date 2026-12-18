@@ -1977,6 +1977,34 @@ func (q *Queries) MarkVisibleSnapshotDeleting(ctx context.Context, arg MarkVisib
 	return result.RowsAffected()
 }
 
+const recordImportingImage = `-- name: RecordImportingImage :execrows
+UPDATE images
+SET storage_meta_json = ?1,
+	size_bytes = ?2,
+	updated_at = ?3
+WHERE digest = ?4 AND state = 'importing'
+`
+
+type RecordImportingImageParams struct {
+	StorageMetaJson string
+	SizeBytes       int64
+	UpdatedAt       string
+	Digest          string
+}
+
+func (q *Queries) RecordImportingImage(ctx context.Context, arg RecordImportingImageParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, recordImportingImage,
+		arg.StorageMetaJson,
+		arg.SizeBytes,
+		arg.UpdatedAt,
+		arg.Digest,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const renewSandbox = `-- name: RenewSandbox :execrows
 UPDATE sandboxes
 SET
