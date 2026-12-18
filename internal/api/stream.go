@@ -15,15 +15,6 @@ import (
 	"github.com/woxQAQ/silo/types"
 )
 
-// BridgeConn relays bytes bidirectionally between an upgraded HTTP client
-// connection and a guest Workload vsock connection with CloseWrite half-close
-// propagation. When ctx is canceled (for example, by AdmissionGate.CloseAndSever),
-// both connections are closed immediately so no active stream outlives leaving
-// running state.
-func BridgeConn(ctx context.Context, client, backend net.Conn) error {
-	return bridge(ctx, client, backend, client)
-}
-
 func bridge(ctx context.Context, client, backend net.Conn, input io.Reader) error {
 	closeBoth := func() {
 		_ = client.Close()

@@ -217,6 +217,9 @@ func TestCapacitySyncPreservesHoldsAndRejectsOverflow(t *testing.T) {
 		t.Fatal(err)
 	}
 	l.Release(res)
+	forged := *next
+	l.Release(&forged)
+	l.CommitAndSync(&forged, store.CapacityLedger{})
 	_, err = l.Reserve(types.Capacity{
 		DiskBytes: 1,
 	})

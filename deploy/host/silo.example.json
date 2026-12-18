@@ -1,0 +1,25 @@
+{
+  "listen_addr": "127.0.0.1:8080",
+  "admin_socket_path": "/run/silo/admin.sock",
+  "admin_allowed_uids": [],
+  "data_dir": "/var/lib/silo/data",
+  "run_dir": "/var/lib/silo-run",
+  "store_path": "/var/lib/silo/state.db",
+  "egress_socket_path": "/run/silo-egress/control.sock",
+  "egress_gid": 983,
+  "vmm_uid": 981,
+  "vmm_gid": 302,
+  "unpack_uid": 982,
+  "unpack_gid": 982,
+  "vmm_binary": "/usr/local/libexec/silo/cloud-hypervisor",
+  "build_receipt_path": "/usr/local/libexec/silo/cloud-hypervisor.json",
+  "cgroup_root": "/sys/fs/cgroup/silo",
+  "total_capacity": {
+    "vcpus": 8,
+    "memory_mib": 16384,
+    "disk_bytes": 107374182400
+  },
+  "capability_public_keys": {
+    "example": "Ykf/NdGFtJpmnxNOG5FhJmOHsT9q2LftZ/NdmEuBOBc="
+  }
+}

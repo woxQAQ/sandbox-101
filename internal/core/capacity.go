@@ -12,8 +12,7 @@ import (
 // before external physical I/O so concurrent requests cannot oversubscribe the
 // node ceiling.
 type Reservation struct {
-	ID    uint64
-	Delta types.Capacity
+	ID uint64
 }
 
 // CapacitySnapshot summarizes current hard node accounting.
@@ -71,8 +70,7 @@ func (l *CapacityLedger) Reserve(delta types.Capacity) (*Reservation, error) {
 	}
 	l.nextID++
 	res := &Reservation{
-		ID:    l.nextID,
-		Delta: delta,
+		ID: l.nextID,
 	}
 	l.holds[res] = delta
 	l.inFlight = addCapacity(l.inFlight, delta)

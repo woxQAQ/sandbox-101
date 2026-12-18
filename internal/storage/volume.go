@@ -16,22 +16,22 @@ func (m *HostManager) PrepareWritableVolume(ctx context.Context, instanceID stri
 	if diskMiB == 0 {
 		return WritableVolume{}, errors.New("writable volume size must be positive")
 	}
-	return m.stageVolume(ctx, instanceID, func(path string) (reflink bool, err error) {
+	return m.stageVolume(ctx, instanceID, func(path string) (err error) {
 		disk, err := createDisk(path)
 		if err != nil {
-			return false, err
+			return err
 		}
 		defer func() {
 			err = errors.Join(err, disk.Close())
 		}()
 		if err := disk.Truncate(int64(diskMiB) << 20); err != nil {
-			return false, err
+			return err
 		}
 		cmd := exec.CommandContext(ctx, m.cfg.MkfsExt4Binary, "-q", "-F", path)
 		if err := cmd.Run(); err != nil {
-			return false, errors.Join(ctx.Err(), fmt.Errorf("format ext4: %w", err))
+			return errors.Join(ctx.Err(), fmt.Errorf("format ext4: %w", err))
 		}
-		return false, disk.Sync()
+		return disk.Sync()
 	})
 }
 
@@ -43,8 +43,9 @@ func (m *HostManager) CloneWritableVolume(ctx context.Context, instanceID, sourc
 	if err != nil {
 		return WritableVolume{}, err
 	}
-	return m.stageVolume(ctx, instanceID, func(path string) (bool, error) {
-		return cloneFile(ctx, source, path)
+	return m.stageVolume(ctx, instanceID, func(path string) error {
+		_, err := cloneFile(ctx, source, path)
+		return err
 	})
 }
 
@@ -72,7 +73,7 @@ func (m *HostManager) volumeSource(path string) (string, error) {
 	return "", errors.New("expected an instance or snapshot writable disk")
 }
 
-func (m *HostManager) stageVolume(ctx context.Context, id string, build func(string) (bool, error)) (volume WritableVolume, err error) {
+func (m *HostManager) stageVolume(ctx context.Context, id string, build func(string) error) (volume WritableVolume, err error) {
 	if err := ctx.Err(); err != nil {
 		return WritableVolume{}, err
 	}
@@ -90,8 +91,7 @@ func (m *HostManager) stageVolume(ctx context.Context, id string, build func(str
 		}
 	}()
 	path := filepath.Join(dir, filepath.Base(dest))
-	reflink, err := build(path)
-	if err != nil {
+	if err := build(path); err != nil {
 		return WritableVolume{}, err
 	}
 	info, err := os.Lstat(path)
@@ -108,11 +108,10 @@ func (m *HostManager) stageVolume(ctx context.Context, id string, build func(str
 		return WritableVolume{}, err
 	}
 	return WritableVolume{
-		InstanceID:  id,
-		Dir:         filepath.Dir(dest),
-		DiskPath:    dest,
-		SizeBytes:   uint64(info.Size()),
-		UsedReflink: reflink,
+		InstanceID: id,
+		Dir:        filepath.Dir(dest),
+		DiskPath:   dest,
+		SizeBytes:  uint64(info.Size()),
 	}, nil
 }
 

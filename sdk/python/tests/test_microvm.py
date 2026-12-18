@@ -108,7 +108,7 @@ async def files(session):
     path = directory + "/data"
     data = bytes(range(256)) * 600
     await call(session.fs_mkdir, s.FSPathRequest(directory))
-    await call(session.fs_write, s.FSWriteRequest(path, 0o600, True), data)
+    await call(session.fs_write, s.FSWriteRequest(path, 0o600), data)
     stat, content = await asyncio.gather(
         call(session.fs_stat, s.FSPathRequest(path)),
         call(session.fs_read, s.FSReadRequest(path)),
@@ -143,7 +143,7 @@ async def ports(client, sid, session):
             received = b""
             while chunk := await call(stream.read):
                 received += chunk
-            assert received == b"ping\x00end"
+            assert received == b"ping\x0030 90\n"
         finally:
             await call(stream.close)
         assert await call(pty.wait, 10) == 0

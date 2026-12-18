@@ -79,11 +79,9 @@ type ProcKillRequest struct {
 // ProcLogsRequest reads buffered output from a detached guest process.
 type ProcLogsRequest struct {
 	ProcessID string `json:"process_id"`
-	Follow    bool   `json:"follow,omitempty"`
-	TailBytes uint64 `json:"tail_bytes,omitempty"`
 }
 
-// ProcAttachRequest attaches stdin/stdout streams to a running guest process.
+// ProcAttachRequest replays buffered output and follows a running guest process.
 type ProcAttachRequest struct {
 	ProcessID string `json:"process_id"`
 }
@@ -100,18 +98,17 @@ type SessionRemoveRequest struct {
 	SessionID string `json:"session_id"`
 }
 
-// FSReadRequest reads a guest file slice inside OpenSession.
+// FSReadRequest reads from Offset to EOF unless Length is positive.
 type FSReadRequest struct {
 	Path   string `json:"path"`
 	Offset uint64 `json:"offset,omitempty"`
 	Length uint64 `json:"length,omitempty"`
 }
 
-// FSWriteRequest writes streamed file chunks to a guest path inside OpenSession.
+// FSWriteRequest atomically replaces a guest file when the upload completes.
 type FSWriteRequest struct {
-	Path     string `json:"path"`
-	Mode     uint32 `json:"mode,omitempty"`
-	Truncate bool   `json:"truncate,omitempty"`
+	Path string `json:"path"`
+	Mode uint32 `json:"mode,omitempty"`
 }
 
 // FSPathRequest addresses a single guest filesystem path (stat, list, mkdir).

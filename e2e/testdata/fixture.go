@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"strings"
 	"syscall"
 	"time"
@@ -48,8 +49,12 @@ func echo() error {
 	if _, err := io.Copy(conn, conn); err != nil {
 		return err
 	}
-	_, err = io.WriteString(conn, "end")
-	return err
+	// The client resizes the PTY before connecting. Report its actual size
+	// after EOF to check both resize propagation and TCP half-close.
+	size := exec.Command("/usr/bin/stty", "size")
+	size.Stdin = os.Stdin
+	size.Stdout = conn
+	return size.Run()
 }
 
 func probe(mode string) error {

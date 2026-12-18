@@ -304,8 +304,6 @@ export interface ProcKillRequest {
 
 export interface ProcLogsRequest {
   process_id: string;
-  follow?: boolean;
-  tail_bytes?: number;
 }
 
 export interface ProcAttachRequest {
@@ -331,7 +329,6 @@ export interface FSReadRequest {
 export interface FSWriteRequest {
   path: string;
   mode?: number;
-  truncate?: boolean;
 }
 
 export interface FSPathRequest {

@@ -61,7 +61,6 @@ struct ErrorFrame {
 #[derive(Debug)]
 pub struct Error {
     pub code: ErrorCode,
-    pub params: serde_json::Value,
     frames: Vec<ErrorFrame>,
 }
 impl Error {
@@ -69,7 +68,6 @@ impl Error {
     pub fn new(code: ErrorCode, message: impl Into<String>) -> Self {
         Self {
             code,
-            params: serde_json::json!({}),
             frames: vec![ErrorFrame {
                 message: message.into(),
                 location: std::panic::Location::caller(),
@@ -82,10 +80,6 @@ impl Error {
             message: message.into(),
             location: std::panic::Location::caller(),
         });
-        self
-    }
-    pub fn with_params(mut self, params: serde_json::Value) -> Self {
-        self.params = params;
         self
     }
 }

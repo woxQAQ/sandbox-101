@@ -138,7 +138,7 @@ func TestIdempotencyFlights(t *testing.T) {
 	for range 2 {
 		select {
 		case r := <-results:
-			if r.err != nil || r.out.Replayed || string(r.out.ResponseJSON) != `"box1"` {
+			if r.err != nil || string(r.out.ResponseJSON) != `"box1"` {
 				t.Fatalf("flight: %+v %v", r.out, r.err)
 			}
 		case <-ctx.Done():
@@ -152,8 +152,11 @@ func TestIdempotencyFlights(t *testing.T) {
 	requireIdempotencyCode(t, err, types.ErrCodeConflict)
 }
 
-func unexpectedExecution(context.Context, *IdempotencyExecution) (json.RawMessage, error) {
-	return nil, errors.New("operation executed again")
+func unexpectedExecution(t *testing.T) idempotentOperation {
+	return func(context.Context, *IdempotencyExecution) (json.RawMessage, error) {
+		t.Fatal("operation executed again")
+		return nil, nil
+	}
 }
 
 func TestIdempotencyRollbackAndReplay(t *testing.T) {
@@ -192,7 +195,7 @@ func TestIdempotencyRollbackAndReplay(t *testing.T) {
 			}
 			continue
 		}
-		if err != nil || out.Replayed || string(out.ResponseJSON) != string(response) {
+		if err != nil || out.TargetID != "box1" || string(out.ResponseJSON) != string(response) {
 			t.Fatalf("commit: %+v %v", out, err)
 		}
 	}
@@ -208,8 +211,8 @@ func TestIdempotencyRollbackAndReplay(t *testing.T) {
 	spec.NewTargetID = func() (string, error) {
 		return "", errors.New("allocated on replay")
 	}
-	out, err := NewIdempotencyCoordinator(st, time.Now).Execute(ctx, spec, unexpectedExecution)
-	if err != nil || !out.Replayed || out.TargetID != "box1" || string(out.ResponseJSON) != string(response) {
+	out, err := NewIdempotencyCoordinator(st, time.Now).Execute(ctx, spec, unexpectedExecution(t))
+	if err != nil || out.TargetID != "box1" || string(out.ResponseJSON) != string(response) {
 		t.Fatalf("replay: %+v %v", out, err)
 	}
 }
@@ -240,10 +243,10 @@ func TestIdempotencyCrossedRollback(t *testing.T) {
 		cancel()
 		return nil, err
 	}
-	for i, fn := range []idempotentOperation{run, unexpectedExecution} {
+	for i, fn := range []idempotentOperation{run, unexpectedExecution(t)} {
 		out, err := NewIdempotencyCoordinator(st, time.Now).Execute(ctx, spec, fn)
 		requireIdempotencyCode(t, err, types.ErrCodeOutcomeUnknown)
-		if out.Replayed != (i == 1) || out.TargetID != "box1" || types.ToAPIError(err, "").TargetID != "box1" || len(out.ResponseJSON) != 0 {
+		if out.TargetID != "box1" || types.ToAPIError(err, "").TargetID != "box1" || len(out.ResponseJSON) != 0 {
 			t.Fatalf("attempt %d: %+v %v", i, out, err)
 		}
 		ctx = t.Context()
@@ -287,9 +290,9 @@ func TestIdempotencyPersistedError(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, err := NewIdempotencyCoordinator(st, time.Now).Execute(ctx, spec, unexpectedExecution)
+	out, err := NewIdempotencyCoordinator(st, time.Now).Execute(ctx, spec, unexpectedExecution(t))
 	requireIdempotencyCode(t, err, types.ErrCodeConflict)
-	if !out.Replayed || out.TargetID != "original" {
+	if out.TargetID != "original" {
 		t.Fatalf("lost error binding: %+v", out)
 	}
 }
@@ -371,7 +374,7 @@ func TestIdempotencyWithoutKey(t *testing.T) {
 			}
 			return response, e.CompleteTx(nil, response, time.Now())
 		})
-		if err != nil || out.Replayed || string(out.ResponseJSON) != `"box1"` {
+		if err != nil || string(out.ResponseJSON) != `"box1"` {
 			t.Fatalf("unkeyed: %+v %v", out, err)
 		}
 	}

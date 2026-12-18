@@ -21,8 +21,8 @@ const VMMLauncherFlag = "--internal-vmm-launcher"
 
 // LauncherConfig is the JSON configuration piped to the self-reexec'd launcher
 // child over stdin. The child enters the empty offline netns, constructs a
-// private tmpfs root with minimal bind mounts (zero /dev/net/tun, zero virtual
-// NICs), pivots root, drops capabilities and privileges to non-zero VMMUID/VMMGID,
+// private tmpfs root with only the required mounts and no network devices,
+// pivots root, drops capabilities and privileges to non-zero VMMUID/VMMGID,
 // closes inherited fds >= 3, and execs cloud-hypervisor directly.
 type LauncherConfig struct {
 	InstanceID            string        `json:"instance_id"`

@@ -105,13 +105,9 @@ impl Frame {
     }
 
     pub fn failure(&self, error: Error) -> Frame {
-        self.failure_with(error.code, error.params.clone(), error.to_string())
-    }
-
-    pub fn failure_with(&self, code: ErrorCode, mut params: Json, message: impl ToString) -> Frame {
-        params["error_code"] = serde_json::json!(code.as_str());
+        let params = serde_json::json!({"error_code": error.code.as_str()});
         let mut f = self.reply(params, vec![], true);
-        f.error = message.to_string();
+        f.error = error.to_string();
         f
     }
 }

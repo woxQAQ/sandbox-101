@@ -168,6 +168,15 @@ func TestControlHygiene(t *testing.T) {
 	if _, err := m.ReseedCRNG(ctx, r, entropy); err == nil {
 		t.Fatal("accepted partial entropy injection")
 	}
+	r = controlPeer(t, func(c net.Conn, req *protocol.Frame) {
+		protocol.WriteFrame(c, controlReply(t, req, protocol.ControlReseedResponse{
+			EntropyBytes: len(entropy),
+			ReseedIoctl:  false,
+		}))
+	})
+	if _, err := m.ReseedCRNG(ctx, r, entropy); !errors.Is(err, errControlResponse) {
+		t.Fatalf("unconfirmed CRNG reseed returned %v", err)
+	}
 	activation := protocol.ControlActivateRequest{
 		SandboxID:      "child",
 		ResetIdentity:  true,

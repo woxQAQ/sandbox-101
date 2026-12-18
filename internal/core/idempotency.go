@@ -27,7 +27,6 @@ type IdempotencySpec struct {
 type IdempotencyOutcome struct {
 	ResponseJSON json.RawMessage
 	TargetID     string
-	Replayed     bool
 }
 
 // IdempotencyExecution exposes the pre-bound deterministic TargetID and
@@ -216,7 +215,7 @@ func (e *IdempotencyExecution) execute(ctx context.Context, spec IdempotencySpec
 			return IdempotencyOutcome{}, err
 		}
 		if old.Key != "" {
-			return recordedOutcome(old, true)
+			return recordedOutcome(old)
 		}
 	}
 	if spec.NewTargetID != nil {
@@ -238,7 +237,7 @@ func (e *IdempotencyExecution) execute(ctx context.Context, spec IdempotencySpec
 		return IdempotencyOutcome{}, err
 	}
 	if !reserved {
-		return recordedOutcome(e.record, true)
+		return recordedOutcome(e.record)
 	}
 	response, err := fn(ctx, e)
 	return e.finish(context.WithoutCancel(ctx), response, err)
@@ -283,7 +282,7 @@ func (e *IdempotencyExecution) finish(ctx context.Context, response json.RawMess
 		}
 		switch rec.Phase {
 		case store.IdempotencyCompleted, store.IdempotencyOutcomeUnknown:
-			out, cause = recordedOutcome(rec, false)
+			out, cause = recordedOutcome(rec)
 			return nil
 		case store.IdempotencyPreEffect:
 			if cause != nil {
@@ -306,10 +305,9 @@ func (e *IdempotencyExecution) finish(ctx context.Context, response json.RawMess
 	return out, cause
 }
 
-func recordedOutcome(rec store.IdempotencyRecord, replay bool) (IdempotencyOutcome, error) {
+func recordedOutcome(rec store.IdempotencyRecord) (IdempotencyOutcome, error) {
 	out := IdempotencyOutcome{
 		TargetID:     rec.TargetID,
-		Replayed:     replay,
 		ResponseJSON: rec.ResponseJSON,
 	}
 	switch rec.Phase {

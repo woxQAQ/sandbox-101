@@ -92,7 +92,7 @@ func (m *CloudHypervisorManager) ReseedCRNG(ctx context.Context, receipt Instanc
 	if err := controlRPC(ctx, receipt, req, &resp); err != nil {
 		return protocol.ControlReseedResponse{}, err
 	}
-	if resp.EntropyBytes != len(entropy) {
+	if resp.EntropyBytes != len(entropy) || !resp.ReseedIoctl {
 		return protocol.ControlReseedResponse{}, errControlResponse
 	}
 	return resp, nil

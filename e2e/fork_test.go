@@ -197,9 +197,8 @@ func writeBranch(t *testing.T, s *sdk.Session, value string) {
 	t.Helper()
 	for _, path := range branchPaths {
 		must(t, s.FSWrite(t.Context(), protocol.FSWriteRequest{
-			Path:     path,
-			Mode:     0600,
-			Truncate: true,
+			Path: path,
+			Mode: 0600,
 		}, strings.NewReader(value)))
 	}
 }

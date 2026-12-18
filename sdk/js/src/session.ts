@@ -304,8 +304,9 @@ export class Session {
     await this.#mux.rpc(WorkloadMethod.SessionRemove, req, signal);
   }
 
-  async fsRead(req: FSReadRequest, signal?: AbortSignal): Promise<Uint8Array> {
-    const call = this.#mux.start(WorkloadMethod.FSRead, req, signal);
+  async fsRead({ path, offset, length }: FSReadRequest, signal?: AbortSignal): Promise<Uint8Array> {
+    const params = { path, offset, length: length === 0 ? undefined : length };
+    const call = this.#mux.start(WorkloadMethod.FSRead, params, signal);
     const chunks: Uint8Array[] = [];
     call.onFrame = ({ data }) => {
       if (data?.length) chunks.push(data);
@@ -334,8 +335,10 @@ export class Session {
     await this.#mux.rpc(WorkloadMethod.FSMkdir, req, signal);
   }
 
-  async fsRm(req: FSRmRequest, signal?: AbortSignal): Promise<void> {
-    await this.#mux.rpc(WorkloadMethod.FSRm, req, signal);
+  async fsRm({ path, recursive }: FSRmRequest, signal?: AbortSignal): Promise<void> {
+    // The guest defaults to recursive deletion when the field is absent.
+    if (typeof recursive !== "boolean") throw new TypeError("recursive must be a boolean");
+    await this.#mux.rpc(WorkloadMethod.FSRm, { path, recursive }, signal);
   }
 
   async fsRename(req: FSRenameRequest, signal?: AbortSignal): Promise<void> {

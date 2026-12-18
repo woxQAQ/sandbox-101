@@ -86,11 +86,10 @@ type ImageArtifact struct {
 // WritableVolume describes an exclusive COW ext4 writable disk provisioned for
 // one execution Instance.
 type WritableVolume struct {
-	InstanceID  string
-	Dir         string
-	DiskPath    string
-	SizeBytes   uint64
-	UsedReflink bool
+	InstanceID string
+	Dir        string
+	DiskPath   string
+	SizeBytes  uint64
 }
 
 // SealSnapshotRequest specifies the staged VMM state files and quiesced source

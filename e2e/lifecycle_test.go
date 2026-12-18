@@ -149,9 +149,8 @@ func checkWorkload(t *testing.T, s *sdk.Session) {
 	}))
 	data := bytes.Repeat([]byte("state"), 35000)
 	must(t, s.FSWrite(ctx, protocol.FSWriteRequest{
-		Path:     file,
-		Mode:     0600,
-		Truncate: true,
+		Path: file,
+		Mode: 0600,
 	}, bytes.NewReader(data)))
 	stat, err := s.FSStat(ctx, protocol.FSPathRequest{
 		Path: file,
@@ -200,8 +199,8 @@ func checkPort(t *testing.T, c *sdk.Client, s *sdk.Session, id string) {
 	must(t, conn.(interface{ CloseWrite() error }).CloseWrite())
 	data, err := io.ReadAll(conn)
 	must(t, err)
-	if string(data) != "abc\x00end" {
-		t.Fatalf("lost half-close response %q", data)
+	if string(data) != "abc\x0032 96\n" {
+		t.Fatalf("echo and terminal size after half-close: %q", data)
 	}
 	code, err := p.Wait(ctx)
 	must(t, err)
@@ -222,9 +221,8 @@ func checkCapture(t *testing.T, c *sdk.Client, box types.Sandbox, s *sdk.Session
 		t.Fatal("capture changed parent revision")
 	}
 	must(t, s.FSWrite(ctx, protocol.FSWriteRequest{
-		Path:     file,
-		Truncate: true,
-		Mode:     0600,
+		Path: file,
+		Mode: 0600,
 	}, strings.NewReader("parent")))
 	child, err := c.CreateSandbox(ctx, types.CreateSandboxRequest{
 		Source: types.SandboxSource{

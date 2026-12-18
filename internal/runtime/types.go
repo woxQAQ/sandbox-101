@@ -208,11 +208,6 @@ const (
 	VMStatePaused  VMState = "paused"
 )
 
-// Valid reports whether s is a defined VMState.
-func (s VMState) Valid() bool {
-	return s == VMStateRunning || s == VMStatePaused
-}
-
 // AdoptResult summarizes a verified hot-adopted Instance.
 type AdoptResult struct {
 	State   VMState

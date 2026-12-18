@@ -373,8 +373,6 @@ class ProcKillRequest:
 @dataclass(frozen=True, slots=True)
 class ProcLogsRequest:
     process_id: str
-    follow: bool = False
-    tail_bytes: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -405,7 +403,6 @@ class FSReadRequest:
 class FSWriteRequest:
     path: str
     mode: int = 0
-    truncate: bool = False
 
 
 @dataclass(frozen=True, slots=True)

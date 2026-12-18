@@ -11,7 +11,7 @@ build:
     go build -o '{{root}}/bin/silo' ./cmd/silo
     go build -o '{{root}}/bin/silo-egress' ./cmd/silo-egress
     go build -o '{{root}}/bin/siloctl' ./cmd/siloctl
-    cd '{{root}}/e2e' && go build ./...
+    cd '{{root}}/e2e' && go test -c -o /dev/null ./...
     cargo build --locked --workspace
 
 # Remove local build binaries, Rust target outputs, test/packaging artifacts, and profile files.
@@ -45,6 +45,24 @@ test-race:
 e2e:
     cd '{{root}}/e2e' && go test ./... -count=1
 
+# Keep developer environments reusable without changing either dependency manifest.
+_sdk-deps:
+    cd sdk/python && uv sync --frozen
+    cd sdk/js && if [[ ! -x node_modules/.bin/tsc || ! -d node_modules/@types/node ]]; then npm install --no-package-lock --ignore-scripts --no-audit --no-fund; fi
+
+# Exercise the wire and HTTP contracts without a hypervisor.
+test-sdks: _sdk-deps
+    cd sdk/python && uv run --no-sync pytest tests/test_wire.py tests/test_http.py
+    cd sdk/js && node_modules/.bin/tsc -p tsconfig.json --noEmit && node_modules/.bin/tsc -p tsconfig.build.json
+    cd sdk/js && bun test ./test/wire.test.ts ./test/http.ts
+    cd sdk/js && node --test test/wire.test.ts test/http.ts
+
+# Use the same binaries, guest and delegated cgroup as the Go microVM suite.
+e2e-sdks: _sdk-deps
+    cd sdk/python && uv run --no-sync pytest tests/test_microvm.py
+    cd sdk/js && bun test test/client.test.ts
+    cd sdk/js && node --test test/client.test.ts
+
 # Run Go vet, e2e build check, Rust fmt check, and Clippy.
 check:
     #!/usr/bin/env bash
@@ -56,7 +74,7 @@ check:
       if ! "$@"; then failed+=("$name"); fi
     }
     run "go vet" go vet ./...
-    run "e2e build" bash -c 'cd "{{root}}/e2e" && go build ./...'
+    run "e2e contracts" just _check-e2e
     run "cargo fmt --check" cargo fmt --all -- --check
     run "cargo clippy" cargo clippy --locked --workspace --all-targets -- -D warnings
     if (( ${#failed[@]} > 0 )); then
@@ -64,6 +82,24 @@ check:
       printf '  - %s\n' "${failed[@]}" >&2
       exit 1
     fi
+
+# The standalone test module and SDK overlay are outside the root lint scope.
+_check-e2e:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cd e2e
+    check_suite() {
+      local imports
+      imports=$(go list -deps -test "$@")
+      if [[ $imports == *github.com/woxQAQ/silo/internal/* ]]; then
+        echo 'Black-box tests must exercise public interfaces only' >&2
+        exit 1
+      fi
+      go test -run '^$' "$@"
+    }
+    check_suite ./...
+    check_suite -overlay=../sdk/python/tests/testdata/overlay.json node_test.go image_test.go egress_test.go lifecycle_test.go
+    go vet ./testdata/fixture.go
 
 # Run golangci-lint across the root module.
 lint:

@@ -146,6 +146,8 @@ func (c UnpackConfig) run(ctx context.Context, req ImportImageRequest, dir strin
 			// Reclaim the directory before inspecting or promoting its files.
 			runErr = errors.Join(runErr, scratch.Chown(os.Geteuid(), os.Getegid()), scratch.Chmod(0o700))
 		}()
+		// Landlock confines files. Drop host networking before parsing the image.
+		cmd.SysProcAttr.Cloneflags = unix.CLONE_NEWNET
 		cmd.SysProcAttr.Credential = &syscall.Credential{
 			Uid: *c.UID,
 			Gid: *c.GID,

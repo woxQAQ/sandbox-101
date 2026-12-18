@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import {
-  AdminClient, SiloClient, WorkloadPortRefusedError, isAPIError, isOutcomeUnknown,
+  AdminClient, GuestErrorCode, GuestRPCError, SiloClient, WorkloadPortRefusedError, isAPIError, isOutcomeUnknown,
   isRetryable, mintCapability, sealSecretBundleForNamespace,
   type Action, type CreateSandboxRequest, type EgressPublicKey, type Session,
 } from "../src/index.ts";
@@ -37,14 +37,25 @@ async function files(session: Session) {
   const path = `${directory}/data`;
   const data = Buffer.alloc(150_000, "\0abc");
   await session.fsMkdir({ path: directory });
-  await session.fsWrite({ path, mode: 0o600, truncate: true }, data);
+  await session.fsWrite({ path, mode: 0o600 }, data);
   const [stat, content] = await Promise.all([session.fsStat({ path }), session.fsRead({ path })]);
   assert.equal(stat.size, data.length);
   assert.ok(data.equals(content));
+
+  // @ts-expect-error JavaScript callers can omit recursive.
+  await assert.rejects(session.fsRm({ path: directory }), TypeError);
+  // @ts-expect-error A string must never authorize recursive deletion.
+  await assert.rejects(session.fsRm({ path: directory, recursive: "true" }), TypeError);
+  await assert.rejects(session.fsRm({ path: directory, recursive: false }),
+    (err: unknown) => err instanceof GuestRPCError && err.code === GuestErrorCode.Conflict);
+  const offset = 123;
+  assert.ok(data.subarray(offset).equals(await session.fsRead({ path, offset, length: 0 })));
   await session.fsRename({ path, destination: path + "2" });
   const entries = await session.fsList({ path: directory });
   assert.deepEqual(entries.map(e => e.name), ["data2"]);
   await session.fsRm({ path: directory, recursive: true });
+  await assert.rejects(session.fsStat({ path: directory }),
+    (err: unknown) => err instanceof GuestRPCError && err.code === GuestErrorCode.NotFound);
 }
 
 async function ports(session: Session, sid: string) {
@@ -66,7 +77,7 @@ async function ports(session: Session, sid: string) {
       await stream.closeWrite();
       const received = [];
       for await (const chunk of stream) received.push(chunk);
-      assert.equal(Buffer.concat(received).toString(), "ping\0end");
+      assert.equal(Buffer.concat(received).toString(), "ping\x0030 90\n");
     } finally {
       await stream.close();
     }
