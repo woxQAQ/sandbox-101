@@ -24,7 +24,7 @@ func (s *Service) pause(ctx context.Context, box store.SandboxRecord, e *Idempot
 	if err != nil {
 		return nil, err
 	}
-	res, err := s.ledger.Reserve(types.Capacity{
+	res, err := s.AcquireCapacityWithPreemption(ctx, types.Capacity{
 		DiskBytes: src.snapshot.SizeBytes,
 	})
 	if err != nil {
@@ -103,8 +103,10 @@ func (s *Service) sealSleepSnapshot(ctx context.Context, src captureSource, stag
 	}); err != nil {
 		return storage.SnapshotArtifact{}, err
 	}
-	var attemptedPause bool
-	return s.quiesceAndSeal(ctx, src, stage, &attemptedPause)
+	if _, err := s.freezeGuest(ctx, src.receipt); err != nil {
+		return storage.SnapshotArtifact{}, err
+	}
+	return s.sealFrozen(ctx, src, stage)
 }
 
 func (s *Service) finishPause(ctx context.Context, src captureSource, art storage.SnapshotArtifact, e *IdempotencyExecution) (json.RawMessage, error) {

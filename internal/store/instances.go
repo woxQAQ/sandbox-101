@@ -73,7 +73,7 @@ func (r reader) checkInstance(rec InstanceRecord) error {
 		return err
 	}
 	if rec.SandboxID == "" {
-		if rec.SourceSnapshotID != "" {
+		if rec.SourceSnapshotID != "" || rec.BackingBytes != 0 {
 			return conflict("store.standby.snapshot")
 		}
 		return nil
@@ -113,6 +113,7 @@ func (t transaction) CreateInstance(rec InstanceRecord) error {
 		ShapeDiskMib:     int64(rec.Shape.DiskMiB),
 		CgroupPath:       rec.CgroupPath,
 		BootID:           rec.BootID,
+		BackingBytes:     int64(rec.BackingBytes),
 		ReceiptJson:      metadata(rec.Receipt),
 		CreatedAt:        stamp(rec.CreatedAt),
 		UpdatedAt:        stamp(rec.UpdatedAt),
@@ -194,14 +195,14 @@ func (r reader) ComputeCapacityLedger() (CapacityLedger, error) {
 	if err != nil {
 		return CapacityLedger{}, err
 	}
-	if a.CommittedVcpus > math.MaxUint32 || a.StandbyVcpus > math.MaxUint32 || a.CommittedDiskMib > math.MaxUint64>>20 || a.StandbyDiskMib > math.MaxUint64>>20 {
+	if a.CommittedVcpus > math.MaxUint32 || a.StandbyVcpus > math.MaxUint32 || uint64(a.CommittedDiskMib) > (math.MaxUint64-uint64(a.BackingBytes))>>20 || a.StandbyDiskMib > math.MaxUint64>>20 {
 		return CapacityLedger{}, errors.New("capacity ledger overflow")
 	}
 	return CapacityLedger{
 		Committed: types.Capacity{
 			VCPUs:     uint32(a.CommittedVcpus),
 			MemoryMiB: uint64(a.CommittedMemoryMib),
-			DiskBytes: uint64(a.CommittedDiskMib) << 20,
+			DiskBytes: uint64(a.CommittedDiskMib)<<20 + uint64(a.BackingBytes),
 		},
 		PreemptibleStandby: types.Capacity{
 			VCPUs:     uint32(a.StandbyVcpus),
@@ -211,4 +212,11 @@ func (r reader) ComputeCapacityLedger() (CapacityLedger, error) {
 		ImageDiskBytes:    uint64(b.ImageDiskBytes),
 		SnapshotDiskBytes: uint64(b.SnapshotDiskBytes),
 	}, nil
+}
+
+func (t transaction) SetInstanceBackingBytes(id string, size uint64) error {
+	return changed(t.q.SetInstanceBackingBytes(t.ctx, dbgen.SetInstanceBackingBytesParams{
+		ID:           id,
+		BackingBytes: int64(size),
+	}))
 }

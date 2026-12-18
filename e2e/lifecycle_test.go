@@ -31,6 +31,7 @@ func runLifecycle(t *testing.T, root string) {
 		Namespace: "tenant",
 		Actions: []types.Action{
 			types.ActionSandboxCreate,
+			types.ActionSandboxFork,
 			types.ActionSandboxRead,
 			types.ActionSandboxRenew,
 			types.ActionSandboxSetEgress,
@@ -77,6 +78,15 @@ func runLifecycle(t *testing.T, root string) {
 		SandboxID:        box.ID,
 		ExpectedRevision: box.Revision,
 	}))
+	req := types.CreateSandboxRequest{Shape: box.Shape, Source: box.Source, TTLSeconds: 600, Lifecycle: box.Lifecycle, Labels: box.Labels}
+	t.Log("live and sleeping fork")
+	checkFork(t, c, req)
+	t.Log("daemon crash and capture replay")
+	n.checkCrash(t, c, req)
+	t.Log("lease expiration")
+	checkExpiry(t, c, req)
+	t.Log("standby takeover and eviction")
+	n.checkStandby(t, c, req)
 	must(t, n.admin.DeleteImage(ctx, types.DeleteImageRequest{Digest: box.Source.ID}))
 	status, err := n.admin.GetNodeStatus(ctx)
 	must(t, err)

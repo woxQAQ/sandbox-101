@@ -190,6 +190,7 @@ func instance(row dbgen.Instance, err error) (InstanceRecord, error) {
 		Shape:            shape(row.ShapeVcpus, row.ShapeMemoryMib, row.ShapeDiskMib),
 		CgroupPath:       row.CgroupPath,
 		BootID:           row.BootID,
+		BackingBytes:     uint64(row.BackingBytes),
 		Receipt:          d.meta(row.ReceiptJson),
 		CreatedAt:        d.date(row.CreatedAt),
 		UpdatedAt:        d.date(row.UpdatedAt),

@@ -149,27 +149,7 @@ func (n *node) checkEgress(t *testing.T, client *sdk.Client, box types.Sandbox, 
 		audit.check(t, host, decision)
 	}
 	probe("deny", upstreamHost, "deny")
-	blob, err := sdk.SealSecretBundleForNamespace(n.status.EgressPublicKey, "tenant", types.SecretBundle{
-		Rules: []types.SecretRule{
-			{
-				Host:   upstreamHost,
-				Kind:   types.SecretInjectionHeader,
-				Header: "Authorization",
-				Value:  headerSecret,
-			},
-			{
-				Host:        upstreamHost,
-				Kind:        types.SecretInjectionPlaceholder,
-				Placeholder: "TOKEN_SLOT",
-				Value:       tokenSecret,
-			},
-		},
-	})
-	must(t, err)
-	set(types.EgressSpec{
-		AllowedHosts: []string{upstreamHost},
-		SealedBlob:   blob,
-	})
+	set(probePolicy(t, n))
 	probe("subdomain", "child."+upstreamHost, "deny")
 	probe("reflect", upstreamHost, "inject")
 	checkAuditFailure(t, ctx, s, n.audit)
@@ -324,5 +304,29 @@ func (a auditLog) check(t *testing.T, host, decision string) {
 	must(t, scanner.Err())
 	if !found {
 		t.Fatalf("missing synchronous %s audit for %s", decision, host)
+	}
+}
+
+func probePolicy(t *testing.T, n *node) types.EgressSpec {
+	blob, err := sdk.SealSecretBundleForNamespace(n.status.EgressPublicKey, "tenant", types.SecretBundle{
+		Rules: []types.SecretRule{
+			{
+				Host:   upstreamHost,
+				Kind:   types.SecretInjectionHeader,
+				Header: "Authorization",
+				Value:  headerSecret,
+			},
+			{
+				Host:        upstreamHost,
+				Kind:        types.SecretInjectionPlaceholder,
+				Placeholder: "TOKEN_SLOT",
+				Value:       tokenSecret,
+			},
+		},
+	})
+	must(t, err)
+	return types.EgressSpec{
+		AllowedHosts: []string{upstreamHost},
+		SealedBlob:   blob,
 	}
 }

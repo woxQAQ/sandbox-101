@@ -116,6 +116,7 @@ type Reader interface {
 	ListSandboxes(namespace string, req types.ListSandboxesRequest) ([]SandboxRecord, string, error)
 	ListExpiredSandboxes(now time.Time, limit int) ([]SandboxRecord, error)
 	ListPendingSandboxes() ([]SandboxRecord, error)
+	ListPausedSandboxes() ([]SandboxRecord, error)
 	ListRunningSandboxes() ([]SandboxRecord, error)
 
 	GetInstance(id string) (InstanceRecord, error)
@@ -185,6 +186,9 @@ type Tx interface {
 	ReserveIdempotency(rec IdempotencyRecord) (IdempotencyRecord, bool, error)
 	MarkIdempotencyCrossedEffect(namespace, key string, now time.Time) error
 	CompleteIdempotency(update CompleteIdempotencyUpdate) error
+	DeleteAllPreEffectIdempotency() error
+	DiscardCapturingSnapshots(now time.Time) error
+	SetInstanceBackingBytes(id string, size uint64) error
 	DeletePreEffectIdempotency(namespace, key string) error
 	SealCrossedEffectIdempotency(now time.Time) (int64, error)
 }

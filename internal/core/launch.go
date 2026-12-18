@@ -22,6 +22,8 @@ type launchSource struct {
 	image         store.ImageRecord
 	snapshot      *store.SnapshotRecord
 	resetIdentity bool
+	standby       bool
+	backing       string
 }
 
 // launch runs after reservation. The caller owns revocation and teardown even
@@ -39,7 +41,7 @@ func (s *Service) launch(ctx context.Context, plan provisionPlan) (runtime.Insta
 	if inst.SourceSnapshotID != snapshotID || inst.ImageDigest != box.BaseImageDigest || inst.ImageDigest != src.image.Image.Digest {
 		return zero, errors.New("launch source does not match reservation")
 	}
-	r, err := s.startVM(ctx, inst, src)
+	r, err := s.obtainVM(ctx, inst, src)
 	if err != nil {
 		return zero, err
 	}
@@ -60,7 +62,7 @@ func (s *Service) launch(ctx context.Context, plan provisionPlan) (runtime.Insta
 			return zero, err
 		}
 	}
-	if src.snapshot != nil {
+	if src.standby || src.restored() {
 		if err := s.cfg.Runtime.ResumeVM(ctx, *r); err != nil {
 			return zero, err
 		}
@@ -69,6 +71,25 @@ func (s *Service) launch(ctx context.Context, plan provisionPlan) (runtime.Insta
 		return zero, err
 	}
 	return *r, nil
+}
+
+func (src launchSource) restored() bool {
+	return src.snapshot != nil || src.backing != ""
+}
+
+func (s *Service) obtainVM(ctx context.Context, inst store.InstanceRecord, src launchSource) (*runtime.InstanceReceipt, error) {
+	if src.standby {
+		receipt := watchReceipt(inst)
+		if receipt == nil {
+			return nil, types.NewError(types.ErrCodeUnavailable, "standby.receipt", "", nil)
+		}
+		adopted, err := s.cfg.Runtime.VerifyAndAdopt(ctx, *receipt)
+		if err != nil || adopted.State != runtime.VMStatePaused {
+			return nil, types.NewError(types.ErrCodeUnavailable, "standby.adopt", "", err)
+		}
+		return &adopted.Receipt, nil
+	}
+	return s.startVM(ctx, inst, src)
 }
 
 func (src launchSource) bootSpec(layout storage.Layout, id string) (runtime.ImageBootSpec, error) {
@@ -129,25 +150,27 @@ func (s *Service) startVM(ctx context.Context, inst store.InstanceRecord, src la
 	if err != nil {
 		return nil, err
 	}
-	var vol storage.WritableVolume
-	var dir string
-	if src.snapshot == nil {
-		vol, err = s.cfg.Storage.PrepareWritableVolume(ctx, inst.ID, inst.Shape.DiskMiB)
-	} else {
-		var disk string
-		dir, disk, err = src.restorePaths(layout)
+	dir := src.backing
+	if dir == "" {
+		var vol storage.WritableVolume
+		if src.snapshot == nil {
+			vol, err = s.cfg.Storage.PrepareWritableVolume(ctx, inst.ID, inst.Shape.DiskMiB)
+		} else {
+			var disk string
+			dir, disk, err = src.restorePaths(layout)
+			if err != nil {
+				return nil, err
+			}
+			vol, err = s.cfg.Storage.CloneWritableVolume(ctx, inst.ID, disk)
+		}
 		if err != nil {
 			return nil, err
 		}
-		vol, err = s.cfg.Storage.CloneWritableVolume(ctx, inst.ID, disk)
+		if vol.InstanceID != inst.ID || vol.DiskPath != boot.WritableDiskPath {
+			return nil, errors.New("writable volume does not match reservation")
+		}
 	}
-	if err != nil {
-		return nil, err
-	}
-	if vol.InstanceID != inst.ID || vol.DiskPath != boot.WritableDiskPath {
-		return nil, errors.New("writable volume does not match reservation")
-	}
-	if src.snapshot != nil {
+	if dir != "" {
 		return s.cfg.Runtime.RestoreInstance(ctx, runtime.RestoreRequest{
 			InstanceID: inst.ID,
 			Shape:      inst.Shape,
@@ -198,7 +221,7 @@ func (s *Service) bindLaunchEgress(ctx context.Context, box store.SandboxRecord,
 		User:           b.Guest.User,
 		CAPEM:          ca,
 		ResetIdentity:  src.resetIdentity,
-		ResetWorkloads: src.snapshot != nil,
+		ResetWorkloads: src.restored(),
 	}
 	if src.resetIdentity {
 		// Sandbox IDs need not be valid DNS labels.

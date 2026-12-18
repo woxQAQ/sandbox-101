@@ -16,6 +16,7 @@ SELECT
 	CAST(COALESCE(SUM(CASE WHEN NOT (sandbox_id IS NULL AND state IN ('starting', 'standby')) THEN shape_vcpus ELSE 0 END), 0) AS INTEGER) AS committed_vcpus,
 	CAST(COALESCE(SUM(CASE WHEN NOT (sandbox_id IS NULL AND state IN ('starting', 'standby')) THEN shape_memory_mib ELSE 0 END), 0) AS INTEGER) AS committed_memory_mib,
 	CAST(COALESCE(SUM(CASE WHEN NOT (sandbox_id IS NULL AND state IN ('starting', 'standby')) THEN shape_disk_mib ELSE 0 END), 0) AS INTEGER) AS committed_disk_mib,
+	CAST(COALESCE(SUM(backing_bytes), 0) AS INTEGER) AS backing_bytes,
 	CAST(COALESCE(SUM(CASE WHEN sandbox_id IS NULL AND state IN ('starting', 'standby') THEN shape_vcpus ELSE 0 END), 0) AS INTEGER) AS standby_vcpus,
 	CAST(COALESCE(SUM(CASE WHEN sandbox_id IS NULL AND state IN ('starting', 'standby') THEN shape_memory_mib ELSE 0 END), 0) AS INTEGER) AS standby_memory_mib,
 	CAST(COALESCE(SUM(CASE WHEN sandbox_id IS NULL AND state IN ('starting', 'standby') THEN shape_disk_mib ELSE 0 END), 0) AS INTEGER) AS standby_disk_mib
@@ -27,6 +28,7 @@ type AggregateInstanceCapacityRow struct {
 	CommittedVcpus     int64
 	CommittedMemoryMib int64
 	CommittedDiskMib   int64
+	BackingBytes       int64
 	StandbyVcpus       int64
 	StandbyMemoryMib   int64
 	StandbyDiskMib     int64
@@ -40,6 +42,7 @@ func (q *Queries) AggregateInstanceCapacity(ctx context.Context) (AggregateInsta
 		&i.CommittedVcpus,
 		&i.CommittedMemoryMib,
 		&i.CommittedDiskMib,
+		&i.BackingBytes,
 		&i.StandbyVcpus,
 		&i.StandbyMemoryMib,
 		&i.StandbyDiskMib,
@@ -295,11 +298,11 @@ const createInstance = `-- name: CreateInstance :exec
 INSERT INTO instances (
 	id, state, sandbox_id, image_digest, source_snapshot_id,
 	shape_vcpus, shape_memory_mib, shape_disk_mib,
-	cgroup_path, boot_id, receipt_json, created_at, updated_at
+	backing_bytes, cgroup_path, boot_id, receipt_json, created_at, updated_at
 ) VALUES (
 	?1, ?2, ?3, ?4, ?5,
 	?6, ?7, ?8,
-	?9, ?10, ?11, ?12, ?13
+	?9, ?10, ?11, ?12, ?13, ?14
 )
 `
 
@@ -312,6 +315,7 @@ type CreateInstanceParams struct {
 	ShapeVcpus       int64
 	ShapeMemoryMib   int64
 	ShapeDiskMib     int64
+	BackingBytes     int64
 	CgroupPath       string
 	BootID           string
 	ReceiptJson      string
@@ -330,6 +334,7 @@ func (q *Queries) CreateInstance(ctx context.Context, arg CreateInstanceParams) 
 		arg.ShapeVcpus,
 		arg.ShapeMemoryMib,
 		arg.ShapeDiskMib,
+		arg.BackingBytes,
 		arg.CgroupPath,
 		arg.BootID,
 		arg.ReceiptJson,
@@ -471,6 +476,15 @@ func (q *Queries) CreateSnapshot(ctx context.Context, arg CreateSnapshotParams) 
 	return err
 }
 
+const deleteAllPreEffectIdempotency = `-- name: DeleteAllPreEffectIdempotency :exec
+DELETE FROM idempotency_keys WHERE phase = 'pre_effect'
+`
+
+func (q *Queries) DeleteAllPreEffectIdempotency(ctx context.Context) error {
+	_, err := q.db.ExecContext(ctx, deleteAllPreEffectIdempotency)
+	return err
+}
+
 const deleteImageRecord = `-- name: DeleteImageRecord :execrows
 DELETE FROM images
 WHERE digest = ?1 AND state = 'deleting'
@@ -528,6 +542,16 @@ func (q *Queries) DeleteSnapshotRecord(ctx context.Context, id string) (int64, e
 		return 0, err
 	}
 	return result.RowsAffected()
+}
+
+const discardCapturingSnapshots = `-- name: DiscardCapturingSnapshots :exec
+UPDATE snapshots SET state = 'deleting', updated_at = ?1
+WHERE state = 'capturing'
+`
+
+func (q *Queries) DiscardCapturingSnapshots(ctx context.Context, updatedAt string) error {
+	_, err := q.db.ExecContext(ctx, discardCapturingSnapshots, updatedAt)
+	return err
 }
 
 const getIdempotency = `-- name: GetIdempotency :one
@@ -589,7 +613,7 @@ const getInstance = `-- name: GetInstance :one
 SELECT
 	id, state, sandbox_id, image_digest, source_snapshot_id,
 	shape_vcpus, shape_memory_mib, shape_disk_mib,
-	cgroup_path, boot_id, receipt_json, created_at, updated_at
+	backing_bytes, cgroup_path, boot_id, receipt_json, created_at, updated_at
 FROM instances
 WHERE id = ?1
 `
@@ -606,6 +630,7 @@ func (q *Queries) GetInstance(ctx context.Context, id string) (Instance, error) 
 		&i.ShapeVcpus,
 		&i.ShapeMemoryMib,
 		&i.ShapeDiskMib,
+		&i.BackingBytes,
 		&i.CgroupPath,
 		&i.BootID,
 		&i.ReceiptJson,
@@ -619,7 +644,7 @@ const getLiveInstanceForSandbox = `-- name: GetLiveInstanceForSandbox :one
 SELECT
 	id, state, sandbox_id, image_digest, source_snapshot_id,
 	shape_vcpus, shape_memory_mib, shape_disk_mib,
-	cgroup_path, boot_id, receipt_json, created_at, updated_at
+	backing_bytes, cgroup_path, boot_id, receipt_json, created_at, updated_at
 FROM instances
 WHERE sandbox_id = ?1 AND state IN ('starting', 'active')
 `
@@ -636,6 +661,7 @@ func (q *Queries) GetLiveInstanceForSandbox(ctx context.Context, sandboxID sql.N
 		&i.ShapeVcpus,
 		&i.ShapeMemoryMib,
 		&i.ShapeDiskMib,
+		&i.BackingBytes,
 		&i.CgroupPath,
 		&i.BootID,
 		&i.ReceiptJson,
@@ -962,7 +988,7 @@ const listEvictableStandbyInstances = `-- name: ListEvictableStandbyInstances :m
 SELECT
 	id, state, sandbox_id, image_digest, source_snapshot_id,
 	shape_vcpus, shape_memory_mib, shape_disk_mib,
-	cgroup_path, boot_id, receipt_json, created_at, updated_at
+	backing_bytes, cgroup_path, boot_id, receipt_json, created_at, updated_at
 FROM instances
 WHERE sandbox_id IS NULL AND state IN ('starting', 'standby')
 ORDER BY created_at ASC, id ASC
@@ -987,6 +1013,7 @@ func (q *Queries) ListEvictableStandbyInstances(ctx context.Context, maxRows int
 			&i.ShapeVcpus,
 			&i.ShapeMemoryMib,
 			&i.ShapeDiskMib,
+			&i.BackingBytes,
 			&i.CgroupPath,
 			&i.BootID,
 			&i.ReceiptJson,
@@ -1128,6 +1155,68 @@ func (q *Queries) ListImages(ctx context.Context, arg ListImagesParams) ([]Image
 	return items, nil
 }
 
+const listPausedSandboxes = `-- name: ListPausedSandboxes :many
+SELECT
+	id, namespace, state, pending_op, pending_meta_json, revision,
+	source_kind, source_id, base_image_digest,
+	shape_vcpus, shape_memory_mib, shape_disk_mib,
+	labels_json, guest_json, on_expire, auto_renew, wake_on_access,
+	allowed_hosts_json, sealed_blob, sleep_snapshot_id,
+	ttl_seconds, expires_at, failure_reason, created_at, updated_at
+FROM sandboxes
+WHERE state = 'paused'
+ORDER BY created_at ASC, id ASC
+`
+
+func (q *Queries) ListPausedSandboxes(ctx context.Context) ([]Sandbox, error) {
+	rows, err := q.db.QueryContext(ctx, listPausedSandboxes)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Sandbox{}
+	for rows.Next() {
+		var i Sandbox
+		if err := rows.Scan(
+			&i.ID,
+			&i.Namespace,
+			&i.State,
+			&i.PendingOp,
+			&i.PendingMetaJson,
+			&i.Revision,
+			&i.SourceKind,
+			&i.SourceID,
+			&i.BaseImageDigest,
+			&i.ShapeVcpus,
+			&i.ShapeMemoryMib,
+			&i.ShapeDiskMib,
+			&i.LabelsJson,
+			&i.GuestJson,
+			&i.OnExpire,
+			&i.AutoRenew,
+			&i.WakeOnAccess,
+			&i.AllowedHostsJson,
+			&i.SealedBlob,
+			&i.SleepSnapshotID,
+			&i.TtlSeconds,
+			&i.ExpiresAt,
+			&i.FailureReason,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listPendingSandboxes = `-- name: ListPendingSandboxes :many
 SELECT
 	id, namespace, state, pending_op, pending_meta_json, revision,
@@ -1194,7 +1283,7 @@ const listReleasingInstances = `-- name: ListReleasingInstances :many
 SELECT
 	id, state, sandbox_id, image_digest, source_snapshot_id,
 	shape_vcpus, shape_memory_mib, shape_disk_mib,
-	cgroup_path, boot_id, receipt_json, created_at, updated_at
+	backing_bytes, cgroup_path, boot_id, receipt_json, created_at, updated_at
 FROM instances
 WHERE state = 'releasing'
 ORDER BY updated_at ASC, id ASC
@@ -1219,6 +1308,7 @@ func (q *Queries) ListReleasingInstances(ctx context.Context, maxRows int64) ([]
 			&i.ShapeVcpus,
 			&i.ShapeMemoryMib,
 			&i.ShapeDiskMib,
+			&i.BackingBytes,
 			&i.CgroupPath,
 			&i.BootID,
 			&i.ReceiptJson,
@@ -1383,7 +1473,7 @@ const listStandbyInstancesForSource = `-- name: ListStandbyInstancesForSource :m
 SELECT
 	id, state, sandbox_id, image_digest, source_snapshot_id,
 	shape_vcpus, shape_memory_mib, shape_disk_mib,
-	cgroup_path, boot_id, receipt_json, created_at, updated_at
+	backing_bytes, cgroup_path, boot_id, receipt_json, created_at, updated_at
 FROM instances
 WHERE sandbox_id IS NULL
 	AND state = 'standby'
@@ -1427,6 +1517,7 @@ func (q *Queries) ListStandbyInstancesForSource(ctx context.Context, arg ListSta
 			&i.ShapeVcpus,
 			&i.ShapeMemoryMib,
 			&i.ShapeDiskMib,
+			&i.BackingBytes,
 			&i.CgroupPath,
 			&i.BootID,
 			&i.ReceiptJson,
@@ -1450,7 +1541,7 @@ const listUnreleasedInstances = `-- name: ListUnreleasedInstances :many
 SELECT
 	id, state, sandbox_id, image_digest, source_snapshot_id,
 	shape_vcpus, shape_memory_mib, shape_disk_mib,
-	cgroup_path, boot_id, receipt_json, created_at, updated_at
+	backing_bytes, cgroup_path, boot_id, receipt_json, created_at, updated_at
 FROM instances
 WHERE state <> 'released'
 ORDER BY created_at ASC, id ASC
@@ -1474,6 +1565,7 @@ func (q *Queries) ListUnreleasedInstances(ctx context.Context) ([]Instance, erro
 			&i.ShapeVcpus,
 			&i.ShapeMemoryMib,
 			&i.ShapeDiskMib,
+			&i.BackingBytes,
 			&i.CgroupPath,
 			&i.BootID,
 			&i.ReceiptJson,
@@ -1905,6 +1997,24 @@ WHERE phase = 'crossed_effect'
 
 func (q *Queries) SealCrossedEffectIdempotency(ctx context.Context, updatedAt string) (int64, error) {
 	result, err := q.db.ExecContext(ctx, sealCrossedEffectIdempotency, updatedAt)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const setInstanceBackingBytes = `-- name: SetInstanceBackingBytes :execrows
+UPDATE instances SET backing_bytes = ?1
+WHERE id = ?2 AND state = 'starting' AND backing_bytes > 0
+`
+
+type SetInstanceBackingBytesParams struct {
+	BackingBytes int64
+	ID           string
+}
+
+func (q *Queries) SetInstanceBackingBytes(ctx context.Context, arg SetInstanceBackingBytesParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, setInstanceBackingBytes, arg.BackingBytes, arg.ID)
 	if err != nil {
 		return 0, err
 	}

@@ -278,6 +278,18 @@ FROM sandboxes
 WHERE state = 'running'
 ORDER BY created_at ASC, id ASC;
 
+-- name: ListPausedSandboxes :many
+SELECT
+	id, namespace, state, pending_op, pending_meta_json, revision,
+	source_kind, source_id, base_image_digest,
+	shape_vcpus, shape_memory_mib, shape_disk_mib,
+	labels_json, guest_json, on_expire, auto_renew, wake_on_access,
+	allowed_hosts_json, sealed_blob, sleep_snapshot_id,
+	ttl_seconds, expires_at, failure_reason, created_at, updated_at
+FROM sandboxes
+WHERE state = 'paused'
+ORDER BY created_at ASC, id ASC;
+
 -- name: SetSandboxPending :execrows
 UPDATE sandboxes
 SET
@@ -346,18 +358,18 @@ WHERE id = sqlc.arg(id)
 INSERT INTO instances (
 	id, state, sandbox_id, image_digest, source_snapshot_id,
 	shape_vcpus, shape_memory_mib, shape_disk_mib,
-	cgroup_path, boot_id, receipt_json, created_at, updated_at
+	backing_bytes, cgroup_path, boot_id, receipt_json, created_at, updated_at
 ) VALUES (
 	sqlc.arg(id), sqlc.arg(state), sqlc.narg(sandbox_id), sqlc.arg(image_digest), sqlc.narg(source_snapshot_id),
 	sqlc.arg(shape_vcpus), sqlc.arg(shape_memory_mib), sqlc.arg(shape_disk_mib),
-	sqlc.arg(cgroup_path), sqlc.arg(boot_id), sqlc.arg(receipt_json), sqlc.arg(created_at), sqlc.arg(updated_at)
+	sqlc.arg(backing_bytes), sqlc.arg(cgroup_path), sqlc.arg(boot_id), sqlc.arg(receipt_json), sqlc.arg(created_at), sqlc.arg(updated_at)
 );
 
 -- name: GetInstance :one
 SELECT
 	id, state, sandbox_id, image_digest, source_snapshot_id,
 	shape_vcpus, shape_memory_mib, shape_disk_mib,
-	cgroup_path, boot_id, receipt_json, created_at, updated_at
+	backing_bytes, cgroup_path, boot_id, receipt_json, created_at, updated_at
 FROM instances
 WHERE id = sqlc.arg(id);
 
@@ -365,7 +377,7 @@ WHERE id = sqlc.arg(id);
 SELECT
 	id, state, sandbox_id, image_digest, source_snapshot_id,
 	shape_vcpus, shape_memory_mib, shape_disk_mib,
-	cgroup_path, boot_id, receipt_json, created_at, updated_at
+	backing_bytes, cgroup_path, boot_id, receipt_json, created_at, updated_at
 FROM instances
 WHERE sandbox_id = sqlc.arg(sandbox_id) AND state IN ('starting', 'active');
 
@@ -373,7 +385,7 @@ WHERE sandbox_id = sqlc.arg(sandbox_id) AND state IN ('starting', 'active');
 SELECT
 	id, state, sandbox_id, image_digest, source_snapshot_id,
 	shape_vcpus, shape_memory_mib, shape_disk_mib,
-	cgroup_path, boot_id, receipt_json, created_at, updated_at
+	backing_bytes, cgroup_path, boot_id, receipt_json, created_at, updated_at
 FROM instances
 WHERE state <> 'released'
 ORDER BY created_at ASC, id ASC;
@@ -382,7 +394,7 @@ ORDER BY created_at ASC, id ASC;
 SELECT
 	id, state, sandbox_id, image_digest, source_snapshot_id,
 	shape_vcpus, shape_memory_mib, shape_disk_mib,
-	cgroup_path, boot_id, receipt_json, created_at, updated_at
+	backing_bytes, cgroup_path, boot_id, receipt_json, created_at, updated_at
 FROM instances
 WHERE state = 'releasing'
 ORDER BY updated_at ASC, id ASC
@@ -392,7 +404,7 @@ LIMIT sqlc.arg(max_rows);
 SELECT
 	id, state, sandbox_id, image_digest, source_snapshot_id,
 	shape_vcpus, shape_memory_mib, shape_disk_mib,
-	cgroup_path, boot_id, receipt_json, created_at, updated_at
+	backing_bytes, cgroup_path, boot_id, receipt_json, created_at, updated_at
 FROM instances
 WHERE sandbox_id IS NULL
 	AND state = 'standby'
@@ -407,7 +419,7 @@ LIMIT sqlc.arg(max_rows);
 SELECT
 	id, state, sandbox_id, image_digest, source_snapshot_id,
 	shape_vcpus, shape_memory_mib, shape_disk_mib,
-	cgroup_path, boot_id, receipt_json, created_at, updated_at
+	backing_bytes, cgroup_path, boot_id, receipt_json, created_at, updated_at
 FROM instances
 WHERE sandbox_id IS NULL AND state IN ('starting', 'standby')
 ORDER BY created_at ASC, id ASC
@@ -484,6 +496,7 @@ SELECT
 	CAST(COALESCE(SUM(CASE WHEN NOT (sandbox_id IS NULL AND state IN ('starting', 'standby')) THEN shape_vcpus ELSE 0 END), 0) AS INTEGER) AS committed_vcpus,
 	CAST(COALESCE(SUM(CASE WHEN NOT (sandbox_id IS NULL AND state IN ('starting', 'standby')) THEN shape_memory_mib ELSE 0 END), 0) AS INTEGER) AS committed_memory_mib,
 	CAST(COALESCE(SUM(CASE WHEN NOT (sandbox_id IS NULL AND state IN ('starting', 'standby')) THEN shape_disk_mib ELSE 0 END), 0) AS INTEGER) AS committed_disk_mib,
+	CAST(COALESCE(SUM(backing_bytes), 0) AS INTEGER) AS backing_bytes,
 	CAST(COALESCE(SUM(CASE WHEN sandbox_id IS NULL AND state IN ('starting', 'standby') THEN shape_vcpus ELSE 0 END), 0) AS INTEGER) AS standby_vcpus,
 	CAST(COALESCE(SUM(CASE WHEN sandbox_id IS NULL AND state IN ('starting', 'standby') THEN shape_memory_mib ELSE 0 END), 0) AS INTEGER) AS standby_memory_mib,
 	CAST(COALESCE(SUM(CASE WHEN sandbox_id IS NULL AND state IN ('starting', 'standby') THEN shape_disk_mib ELSE 0 END), 0) AS INTEGER) AS standby_disk_mib
@@ -546,3 +559,14 @@ SET
 	error_code = 'OutcomeUnknown',
 	updated_at = sqlc.arg(updated_at)
 WHERE phase = 'crossed_effect';
+
+-- name: DeleteAllPreEffectIdempotency :exec
+DELETE FROM idempotency_keys WHERE phase = 'pre_effect';
+
+-- name: DiscardCapturingSnapshots :exec
+UPDATE snapshots SET state = 'deleting', updated_at = sqlc.arg(updated_at)
+WHERE state = 'capturing';
+
+-- name: SetInstanceBackingBytes :execrows
+UPDATE instances SET backing_bytes = sqlc.arg(backing_bytes)
+WHERE id = sqlc.arg(id) AND state = 'starting' AND backing_bytes > 0;

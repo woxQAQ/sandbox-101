@@ -114,6 +114,7 @@ type InstanceRecord struct {
 	SandboxID        string
 	ImageDigest      string
 	SourceSnapshotID string
+	BackingBytes     uint64
 	Shape            types.Shape
 	CgroupPath       string
 	BootID           string

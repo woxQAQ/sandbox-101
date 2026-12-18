@@ -48,10 +48,11 @@ func (s *Service) resume(ctx context.Context, box store.SandboxRecord, e *Idempo
 }
 
 type provisionPlan struct {
-	box       store.SandboxRecord
-	source    launchSource
-	instance  store.InstanceRecord
-	execution *IdempotencyExecution
+	backingBytes uint64
+	box          store.SandboxRecord
+	source       launchSource
+	instance     store.InstanceRecord
+	execution    *IdempotencyExecution
 }
 
 func checkDraining(r store.Reader) error {
@@ -149,6 +150,8 @@ func (s *Service) verifySource(ctx context.Context, src launchSource) error {
 }
 
 func (s *Service) provision(ctx context.Context, box store.SandboxRecord, e *IdempotencyExecution) (json.RawMessage, error) {
+	s.foreground.Add(1)
+	defer s.foreground.Add(-1)
 	plan := provisionPlan{
 		box:       box,
 		execution: e,
@@ -159,12 +162,20 @@ func (s *Service) provision(ctx context.Context, box store.SandboxRecord, e *Ide
 	if err := s.verifySource(ctx, plan.source); err != nil {
 		return nil, err
 	}
-	shape := box.Sandbox.Shape
-	res, err := s.ledger.Reserve(types.Capacity{
-		VCPUs:     shape.VCPUs,
-		MemoryMiB: uint64(shape.MemoryMiB),
-		DiskBytes: uint64(shape.DiskMiB) << 20,
-	})
+	if box.Sandbox.State == types.SandboxStateCreating && box.Sandbox.Source.Kind == types.SandboxSourceImage {
+		s.heat.RecordProvision(StandbyTuple{
+			ImageDigest: plan.box.BaseImageDigest,
+			Shape:       box.Sandbox.Shape,
+		})
+		hit, err := s.claimStandby(ctx, &plan)
+		if err != nil {
+			return nil, err
+		}
+		if hit {
+			return s.executePlan(ctx, plan)
+		}
+	}
+	res, err := s.AcquireCapacityWithPreemption(ctx, shapeCapacity(box.Sandbox.Shape))
 	if err != nil {
 		return nil, err
 	}
@@ -172,6 +183,19 @@ func (s *Service) provision(ctx context.Context, box store.SandboxRecord, e *Ide
 	if err := s.reserveInstance(ctx, &plan, res); err != nil {
 		return nil, err
 	}
+	return s.executePlan(ctx, plan)
+}
+
+func shapeCapacity(shape types.Shape) types.Capacity {
+	return types.Capacity{
+		VCPUs:     shape.VCPUs,
+		MemoryMiB: uint64(shape.MemoryMiB),
+		DiskBytes: uint64(shape.DiskMiB) << 20,
+	}
+}
+
+func (s *Service) executePlan(ctx context.Context, plan provisionPlan) (json.RawMessage, error) {
+	box := plan.box
 	receipt, err := s.launch(ctx, plan)
 	var response json.RawMessage
 	if err == nil {
@@ -183,6 +207,40 @@ func (s *Service) provision(ctx context.Context, box store.SandboxRecord, e *Ide
 	s.gates.GetOrCreate(box.Sandbox.ID).Open(receipt.InstanceID, receipt.Endpoints.VsockSocketPath)
 	s.monitor.Watch(box.Sandbox.ID, plan.instance)
 	return response, nil
+}
+
+// The sandbox and the one-way claim must be visible together. A miss
+// rolls the insertion back, so cold provisioning can reserve independently.
+func (s *Service) claimStandby(ctx context.Context, p *provisionPlan) (bool, error) {
+	if s.ledger.Snapshot().PreemptibleStandby.VCPUs == 0 {
+		return false, nil
+	}
+	now := s.cfg.Clock()
+	var miss bool
+	err := s.ledger.write(ctx, s.db, nil, func(tx store.Tx) error {
+		if err := checkDraining(tx); err != nil {
+			return err
+		}
+		if err := tx.CreateSandbox(p.box); err != nil {
+			return err
+		}
+		inst, err := tx.ClaimStandbyInstance(store.ClaimStandbyRequest{
+			SandboxID:   p.box.Sandbox.ID,
+			ImageDigest: p.box.BaseImageDigest,
+			Shape:       p.box.Sandbox.Shape,
+			UpdatedAt:   now,
+		})
+		miss = isMissing(err)
+		if err == nil {
+			p.instance = inst
+			p.source.standby = true
+		}
+		return err
+	})
+	if miss {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 func (s *Service) reserveInstance(ctx context.Context, p *provisionPlan, res *Reservation) error {
@@ -203,15 +261,16 @@ func (s *Service) reserveInstance(ctx context.Context, p *provisionPlan, res *Re
 		return types.NewError(types.ErrCodeConflict, "provision.expired", "", nil)
 	}
 	p.instance = store.InstanceRecord{
-		ID:          id,
-		SandboxID:   v.ID,
-		ImageDigest: p.box.BaseImageDigest,
-		State:       store.InstanceStateStarting,
-		Shape:       v.Shape,
-		CgroupPath:  target.CgroupPath,
-		BootID:      target.BootID,
-		CreatedAt:   now,
-		UpdatedAt:   now,
+		ID:           id,
+		SandboxID:    v.ID,
+		ImageDigest:  p.box.BaseImageDigest,
+		State:        store.InstanceStateStarting,
+		Shape:        v.Shape,
+		BackingBytes: p.backingBytes,
+		CgroupPath:   target.CgroupPath,
+		BootID:       target.BootID,
+		CreatedAt:    now,
+		UpdatedAt:    now,
 	}
 	if p.source.snapshot != nil {
 		p.instance.SourceSnapshotID = p.source.snapshot.Snapshot.ID

@@ -41,6 +41,7 @@ type Instance struct {
 	ShapeVcpus       int64
 	ShapeMemoryMib   int64
 	ShapeDiskMib     int64
+	BackingBytes     int64
 	CgroupPath       string
 	BootID           string
 	ReceiptJson      string

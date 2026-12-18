@@ -122,3 +122,16 @@ func (t transaction) DeletePreEffectIdempotency(ns, key string) error {
 func (t transaction) SealCrossedEffectIdempotency(now time.Time) (int64, error) {
 	return t.q.SealCrossedEffectIdempotency(t.ctx, stamp(now))
 }
+
+func (r reader) ListPausedSandboxes() ([]SandboxRecord, error) {
+	rows, err := r.q.ListPausedSandboxes(r.ctx)
+	return records(rows, err, sandbox)
+}
+
+func (t transaction) DeleteAllPreEffectIdempotency() error {
+	return dbError(t.q.DeleteAllPreEffectIdempotency(t.ctx))
+}
+
+func (t transaction) DiscardCapturingSnapshots(now time.Time) error {
+	return dbError(t.q.DiscardCapturingSnapshots(t.ctx, stamp(now)))
+}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"sync/atomic"
 
 	"github.com/woxQAQ/silo/internal/runtime"
 	"github.com/woxQAQ/silo/internal/store"
@@ -24,11 +25,13 @@ type Service struct {
 	images    sync.Mutex // protects shared layer references through publication and removal
 	snapshots sync.Mutex // serializes deletion and collection independently of OCI unpack
 
-	monitor   *InstanceMonitor
-	wake      *WakeCoalescer
-	autoRenew *AutoRenewTracker
-	heat      *StandbyHeatTracker
-	standby   *StandbyManager
+	monitor    *InstanceMonitor
+	wake       *WakeCoalescer
+	autoRenew  *AutoRenewTracker
+	foreground atomic.Int64
+	retries    releaseRetries
+	heat       *StandbyHeatTracker
+	standby    *StandbyManager
 
 	ownsStore bool
 	closeOnce sync.Once
@@ -56,6 +59,13 @@ func NewService(cfg Config) (*Service, error) {
 		}
 		cfg.Store = db
 	}
+	policy := StandbyPolicy{
+		MaxPerTuple: cfg.StandbyMaxPerTuple,
+		TotalMax:    cfg.StandbyTotalMax,
+		IdleTTL:     cfg.StandbyIdleTTL,
+		HeatWindow:  cfg.StandbyHeatWindow,
+	}
+	heat := NewStandbyHeatTracker(policy, cfg.Clock)
 	s := &Service{
 		cfg:       cfg,
 		db:        cfg.Store,
@@ -68,8 +78,8 @@ func NewService(cfg Config) (*Service, error) {
 		ledger:    NewCapacityLedger(cfg.TotalCapacity),
 		wake:      NewWakeCoalescer(),
 		autoRenew: NewAutoRenewTracker(cfg.AutoRenewThrottle, cfg.Clock),
-		heat:      nil,
-		standby:   nil,
+		heat:      heat,
+		standby:   NewStandbyManager(policy, heat, cfg.Clock),
 	}
 	now := cfg.Clock()
 	err := s.ledger.write(ctx, s.db, nil, func(tx store.Tx) error {

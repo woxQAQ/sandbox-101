@@ -78,7 +78,7 @@ func (s *Service) capture(ctx context.Context, namespace, id string, e *Idempote
 		return nil, err
 	}
 	snap := src.snapshot
-	res, err := s.ledger.Reserve(types.Capacity{
+	res, err := s.AcquireCapacityWithPreemption(ctx, types.Capacity{
 		DiskBytes: snap.SizeBytes,
 	})
 	if err != nil {
@@ -134,6 +134,14 @@ func (s *Service) beginCapture(ctx context.Context, src captureSource, e *Idempo
 }
 
 func (s *Service) freezeAndSeal(ctx context.Context, src captureSource, stage string) (art storage.SnapshotArtifact, err error) {
+	err = s.withFrozenParent(ctx, src, func() error {
+		art, err = s.sealFrozen(ctx, src, stage)
+		return err
+	})
+	return art, err
+}
+
+func (s *Service) withFrozenParent(ctx context.Context, src captureSource, save func() error) (err error) {
 	resumeAdmissions := src.gate.HoldNewAdmissions()
 	defer resumeAdmissions()
 	// Lost RPC replies leave the guest's actual freeze/pause state uncertain.
@@ -144,20 +152,24 @@ func (s *Service) freezeAndSeal(ctx context.Context, src captureSource, stage st
 			err = errors.Join(err, recovery)
 		}
 	}()
-	return s.quiesceAndSeal(ctx, src, stage, &attemptedPause)
+	attemptedPause, err = s.freezeGuest(ctx, src.receipt)
+	if err != nil {
+		return err
+	}
+	return save()
 }
 
-func (s *Service) quiesceAndSeal(ctx context.Context, src captureSource, stage string, attemptedPause *bool) (storage.SnapshotArtifact, error) {
+func (s *Service) freezeGuest(ctx context.Context, r runtime.InstanceReceipt) (attemptedPause bool, err error) {
+	if _, err := s.cfg.Runtime.QuiesceGuest(ctx, r, true); err != nil {
+		return false, err
+	}
+	return true, s.cfg.Runtime.PauseVM(ctx, r)
+}
+
+func (s *Service) sealFrozen(ctx context.Context, src captureSource, stage string) (storage.SnapshotArtifact, error) {
 	var art storage.SnapshotArtifact
 	disk, err := s.cfg.Storage.Layout().InstanceWritablePath(src.receipt.InstanceID)
 	if err != nil {
-		return art, err
-	}
-	if _, err := s.cfg.Runtime.QuiesceGuest(ctx, src.receipt, true); err != nil {
-		return art, err
-	}
-	*attemptedPause = true
-	if err := s.cfg.Runtime.PauseVM(ctx, src.receipt); err != nil {
 		return art, err
 	}
 	files, err := s.cfg.Runtime.SaveState(ctx, src.receipt, stage)
@@ -220,7 +232,7 @@ func (s *Service) commitSnapshot(ctx context.Context, snap types.Snapshot, art s
 	if art.SizeBytes > snap.SizeBytes {
 		extra = art.SizeBytes - snap.SizeBytes
 	}
-	res, err := s.ledger.Reserve(types.Capacity{
+	res, err := s.AcquireCapacityWithPreemption(ctx, types.Capacity{
 		DiskBytes: extra,
 	})
 	if err != nil {

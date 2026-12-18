@@ -105,6 +105,7 @@ CREATE TABLE instances (
 	shape_vcpus INTEGER NOT NULL CHECK (shape_vcpus >= 1),
 	shape_memory_mib INTEGER NOT NULL CHECK (shape_memory_mib >= 1),
 	shape_disk_mib INTEGER NOT NULL CHECK (shape_disk_mib >= 1),
+	backing_bytes INTEGER NOT NULL DEFAULT 0 CHECK (backing_bytes >= 0),
 	cgroup_path TEXT NOT NULL UNIQUE CHECK (cgroup_path <> ''),
 	boot_id TEXT NOT NULL DEFAULT '',
 	receipt_json TEXT NOT NULL DEFAULT '{}',

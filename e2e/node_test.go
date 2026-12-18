@@ -114,7 +114,7 @@ func TestMicroVM(t *testing.T) {
 	must(t, cmd.Run())
 }
 
-func start(t *testing.T, cmd *exec.Cmd, addr string) {
+func start(t *testing.T, cmd *exec.Cmd, addr string) <-chan error {
 	t.Helper()
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	must(t, cmd.Start())
@@ -146,16 +146,19 @@ func start(t *testing.T, cmd *exec.Cmd, addr string) {
 		c, err := net.DialTimeout("unix", addr, time.Second)
 		if err == nil {
 			_ = c.Close()
-			return
+			return done
 		}
 		time.Sleep(30 * time.Millisecond)
 	}
 	t.Fatalf("%s not ready", cmd.Path)
+	return nil
 }
 
 const endpoint = "127.0.0.1:18080"
 
 type node struct {
+	daemon  *exec.Cmd
+	done    <-chan error
 	admin   *sdk.AdminClient
 	private ed25519.PrivateKey
 	audit   string
@@ -188,22 +191,23 @@ func startNode(t *testing.T, root string) *node {
 	mkfs, err := exec.LookPath("mkfs.ext4")
 	must(t, err)
 	config, err := json.Marshal(map[string]any{
-		"admin_allowed_uids": []uint32{1004},
-		"listen_addr":        endpoint,
-		"admin_socket_path":  admin,
-		"egress_socket_path": socket,
-		"data_dir":           root + "/data",
-		"run_dir":            root + "/run",
-		"store_path":         root + "/node.db",
-		"cgroup_root":        os.Getenv("SILO_E2E_LEAVES"),
-		"egress_gid":         proxyUID,
-		"vmm_binary":         materials + "/cloud-hypervisor",
-		"build_receipt_path": materials + "/cloud-hypervisor.json",
-		"vmm_uid":            1001,
-		"vmm_gid":            1001,
-		"unpack_uid":         1002,
-		"unpack_gid":         1002,
-		"mkfs_ext4_binary":   mkfs,
+		"admin_allowed_uids":   []uint32{1004},
+		"maintenance_interval": 500 * time.Millisecond,
+		"listen_addr":          endpoint,
+		"admin_socket_path":    admin,
+		"egress_socket_path":   socket,
+		"data_dir":             root + "/data",
+		"run_dir":              root + "/run",
+		"store_path":           root + "/node.db",
+		"cgroup_root":          os.Getenv("SILO_E2E_LEAVES"),
+		"egress_gid":           proxyUID,
+		"vmm_binary":           materials + "/cloud-hypervisor",
+		"build_receipt_path":   materials + "/cloud-hypervisor.json",
+		"vmm_uid":              1001,
+		"vmm_gid":              1001,
+		"unpack_uid":           1002,
+		"unpack_gid":           1002,
+		"mkfs_ext4_binary":     mkfs,
 		"capability_public_keys": map[string]string{
 			"e2e": base64.StdEncoding.EncodeToString(public),
 		},
@@ -216,7 +220,8 @@ func startNode(t *testing.T, root string) *node {
 	must(t, err)
 	path := root + "/node.json"
 	must(t, os.WriteFile(path, config, 0600))
-	start(t, exec.Command("../bin/silo", "serve", "--config", path), admin)
+	daemon := exec.Command("../bin/silo", "serve", "--config", path)
+	done := start(t, daemon, admin)
 	client, err := sdk.NewAdminClient(sdk.AdminConfig{
 		SocketPath: admin,
 	})
@@ -233,7 +238,7 @@ func startNode(t *testing.T, root string) *node {
 		t.Fatal("unhealthy or inconsistent admin status")
 	}
 	checkPeerUID(t, root, admin)
-	return &node{
+	return &node{daemon: daemon, done: done,
 		admin:   client,
 		private: private,
 		audit:   audit,

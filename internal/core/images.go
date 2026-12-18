@@ -65,7 +65,7 @@ func (s *Service) importImage(ctx context.Context, req types.ImportImageRequest)
 	if im, err := s.existingImage(ctx, req.Digest); err != nil || im.Digest != "" {
 		return im, err
 	}
-	res, err := s.ledger.Reserve(types.Capacity{
+	res, err := s.AcquireCapacityWithPreemption(ctx, types.Capacity{
 		DiskBytes: s.cfg.ImageImportReserveBytes,
 	})
 	if err != nil {
@@ -193,6 +193,7 @@ func (s *Service) DeleteImage(ctx context.Context, req types.DeleteImageRequest)
 	if err != nil {
 		return err
 	}
+	s.heat.ForgetImage(req.Digest)
 	return errors.Join(s.releaseStandby(ctx, req.Digest), s.reclaimImage(ctx, rec))
 }
 
