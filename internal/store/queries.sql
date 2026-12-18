@@ -79,6 +79,31 @@ WHERE image_digest = sqlc.arg(digest) AND state <> 'released';
 DELETE FROM images
 WHERE digest = sqlc.arg(digest) AND state = 'deleting';
 
+-- name: ResolveReadyImageByReference :one
+SELECT
+	i.digest, i.state, i.arch, i.default_guest_json, i.storage_meta_json, i.size_bytes, i.created_at, i.updated_at
+FROM image_references r
+JOIN images i ON i.digest = r.digest
+WHERE r.reference = sqlc.arg(reference) AND i.state = 'ready';
+
+-- name: UpsertImageReference :exec
+INSERT INTO image_references (reference, digest, updated_at)
+VALUES (sqlc.arg(reference), sqlc.arg(digest), sqlc.arg(updated_at))
+ON CONFLICT(reference) DO UPDATE SET
+	digest = excluded.digest,
+	updated_at = excluded.updated_at;
+
+-- name: DeleteImageReferencesForDigest :execrows
+DELETE FROM image_references
+WHERE digest = sqlc.arg(digest);
+
+-- name: MarkImportingImagesDeleting :execrows
+UPDATE images
+SET
+	state = 'deleting',
+	updated_at = sqlc.arg(updated_at)
+WHERE state = 'importing';
+
 -- Snapshot queries (namespace-private, unified visible Capture & internal Pause).
 
 -- name: CreateSnapshot :exec

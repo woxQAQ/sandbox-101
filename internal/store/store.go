@@ -103,6 +103,10 @@ type Reader interface {
 	GetNodeState() (NodeState, error)
 
 	GetImage(digest string) (ImageRecord, error)
+	// ResolveReadyImageByReference looks up the ready Image currently bound to
+	// a canonical OCI reference in image_references, returning NotFound when
+	// unbound or not in ready state.
+	ResolveReadyImageByReference(reference string) (ImageRecord, error)
 	ListImages(req types.ListImagesRequest) ([]ImageRecord, string, error)
 	ListDeletingImages() ([]ImageRecord, error)
 
@@ -142,10 +146,26 @@ type Tx interface {
 	UpsertNodeState(state NodeState) error
 
 	CreateImage(rec ImageRecord) error
+	// EnsureImportingImage inserts a new importing Image row for digest when
+	// absent (returning created=true). When digest already exists in importing
+	// or ready state it returns that record with created=false; when digest is
+	// draining in deleting state it returns types.ErrCodeConflict.
+	EnsureImportingImage(digest string, now time.Time) (ImageRecord, bool, error)
+	// MarkImageReady transitions an importing Image to ready and, when
+	// update.Reference is non-empty, atomically binds that canonical OCI
+	// reference to update.Digest in the same transaction.
 	MarkImageReady(update ImageReadyUpdate) error
+	// UpsertImageReference atomically binds or refreshes a canonical OCI
+	// reference to an existing ready Image digest (returning NotFound if digest
+	// does not exist or Conflict if it is not ready).
+	UpsertImageReference(reference, digest string, now time.Time) error
+	// MarkImportingImagesDeleting batch-transitions any residual importing
+	// Images to deleting during startup reconciliation.
+	MarkImportingImagesDeleting(now time.Time) (int64, error)
 	// MarkImageDeleting rejects with Conflict if any non-destroyed Sandbox or
-	// unremoved Snapshot references digest; otherwise marks the Image deleting
-	// and atomically invalidates its Standby Cache instances to releasing.
+	// unremoved Snapshot references digest; otherwise unbinds all
+	// image_references targeting digest, marks the Image deleting, and
+	// atomically invalidates its Standby Cache instances to releasing.
 	MarkImageDeleting(digest string, now time.Time) (int64, error)
 	// DeleteImageRecord removes a deleting Image row only after all referencing
 	// Sandboxes are destroyed, Snapshots are removed, and Instances are released.

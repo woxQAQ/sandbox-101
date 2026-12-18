@@ -89,13 +89,19 @@ func (k SandboxSourceKind) Valid() bool {
 }
 
 // SandboxSource identifies the immutable Image or Snapshot used to create a
-// Sandbox.
+// Sandbox. When Kind is SandboxSourceImage, creation requests accept either a
+// bare single-platform sha256 digest or a remote OCI reference (never a host
+// filesystem path); persisted Sandbox records always normalize ID to the
+// resolved single-platform BaseImageDigest.
 type SandboxSource struct {
 	Kind SandboxSourceKind `json:"kind"`
 	ID   string            `json:"id"`
 }
 
-// Validate checks that the source kind is valid and its identifier is non-empty.
+// Validate checks that the source kind is valid and its identifier obeys the
+// source-kind contract: SandboxSourceImage requires a valid bare digest or
+// remote OCI reference via ParseSandboxImageSource (rejecting host paths), and
+// SandboxSourceSnapshot requires a non-empty snapshot identifier.
 func (s SandboxSource) Validate() error {
 	if !s.Kind.Valid() {
 		return errors.New("invalid sandbox source")

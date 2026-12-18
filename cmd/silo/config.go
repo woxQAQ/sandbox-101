@@ -22,12 +22,47 @@ import (
 	"github.com/woxQAQ/silo/types"
 )
 
-// Default daemon intervals and graceful shutdown bounds.
+// Default daemon intervals, graceful shutdown bounds, and remote registry pull
+// concurrency/timeout safeguards.
 const (
-	DefaultEgressDialTimeout   = 5 * time.Second
-	DefaultMaintenanceInterval = 5 * time.Second
-	DefaultShutdownTimeout     = 15 * time.Second
+	DefaultEgressDialTimeout              = 5 * time.Second
+	DefaultMaintenanceInterval            = 5 * time.Second
+	DefaultShutdownTimeout                = 15 * time.Second
+	DefaultMaxConcurrentPulls             = 4
+	DefaultMaxConcurrentPullsPerNamespace = 2
+	DefaultPullTimeout                    = 10 * time.Minute
+	DefaultPullStallWindow                = 30 * time.Second
+	DefaultPullStallMinBytes              = 64 << 10
 )
+
+// RegistryConfig defines host-side policy, authentication, concurrency quotas,
+// and timeout/stall-guard bounds for remote OCI registry pulls. Leaving this
+// block omitted preserves full backward compatibility with existing host
+// configurations (CreateSandbox on-demand pull disabled by default).
+type RegistryConfig struct {
+	AllowCreatePull                bool          `json:"allow_create_pull,omitempty"`
+	AllowedRegistries              []string      `json:"allowed_registries,omitempty"`
+	AllowedPrivateRegistries       []string      `json:"allowed_private_registries,omitempty"`
+	AllowedPrivateCIDRs            []string      `json:"allowed_private_cidrs,omitempty"`
+	AllowInsecureHTTPRegistries    []string      `json:"allow_insecure_http_registries,omitempty"`
+	AuthFile                       string        `json:"auth_file,omitempty"`
+	MaxConcurrentPulls             int           `json:"max_concurrent_pulls,omitempty"`
+	MaxConcurrentPullsPerNamespace int           `json:"max_concurrent_pulls_per_namespace,omitempty"`
+	PullTimeout                    time.Duration `json:"pull_timeout,omitempty"`
+	StallWindow                    time.Duration `json:"stall_window,omitempty"`
+	StallMinBytes                  uint64        `json:"stall_min_bytes,omitempty"`
+	MaxMetadataBytes               uint64        `json:"max_metadata_bytes,omitempty"`
+	MaxCompressedPullBytes         uint64        `json:"max_compressed_pull_bytes,omitempty"`
+}
+
+// Validate checks host registry policy allowlists (registry host/prefix entries,
+// private registry hostnames, CIDR prefixes, insecure HTTP allowlist entries),
+// optional clean absolute AuthFile path, concurrency quotas (including
+// MaxConcurrentPullsPerNamespace <= MaxConcurrentPulls), and non-negative pull
+// and stall-guard timeouts.
+func (r RegistryConfig) Validate() error {
+	panic("unimplemented")
+}
 
 // DaemonConfig defines the startup configuration for the primary silo daemon
 // loaded from a JSON configuration file for silo serve.
@@ -59,6 +94,7 @@ type DaemonConfig struct {
 	AutoRenewThrottle     time.Duration     `json:"auto_renew_throttle,omitempty"`
 	StandbyPreemptTimeout time.Duration     `json:"standby_preempt_timeout,omitempty"`
 	ShutdownTimeout       time.Duration     `json:"shutdown_timeout,omitempty"`
+	Registry              RegistryConfig    `json:"registry,omitempty"`
 }
 
 // LoadConfig parses silo serve --config <file>. Durations are in nanoseconds.

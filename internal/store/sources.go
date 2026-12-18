@@ -12,6 +12,10 @@ func (r reader) GetImage(digest string) (ImageRecord, error) {
 	return image(r.q.GetImage(r.ctx, digest))
 }
 
+func (r reader) ResolveReadyImageByReference(reference string) (ImageRecord, error) {
+	panic("unimplemented")
+}
+
 func (r reader) ListDeletingImages() ([]ImageRecord, error) {
 	rows, err := r.q.ListDeletingImages(r.ctx)
 	return records(rows, err, image)
@@ -67,6 +71,18 @@ func (t transaction) CreateImage(rec ImageRecord) error {
 		CreatedAt:        stamp(v.CreatedAt),
 		UpdatedAt:        stamp(rec.UpdatedAt),
 	}))
+}
+
+func (t transaction) EnsureImportingImage(digest string, now time.Time) (ImageRecord, bool, error) {
+	panic("unimplemented")
+}
+
+func (t transaction) UpsertImageReference(reference, digest string, now time.Time) error {
+	panic("unimplemented")
+}
+
+func (t transaction) MarkImportingImagesDeleting(now time.Time) (int64, error) {
+	panic("unimplemented")
 }
 
 func (t transaction) MarkImageReady(u ImageReadyUpdate) error {

@@ -498,6 +498,19 @@ func (q *Queries) DeleteImageRecord(ctx context.Context, digest string) (int64, 
 	return result.RowsAffected()
 }
 
+const deleteImageReferencesForDigest = `-- name: DeleteImageReferencesForDigest :execrows
+DELETE FROM image_references
+WHERE digest = ?1
+`
+
+func (q *Queries) DeleteImageReferencesForDigest(ctx context.Context, digest string) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteImageReferencesForDigest, digest)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const deletePreEffectIdempotency = `-- name: DeletePreEffectIdempotency :execrows
 DELETE FROM idempotency_keys
 WHERE namespace = ?1
@@ -1752,6 +1765,22 @@ func (q *Queries) MarkImageReady(ctx context.Context, arg MarkImageReadyParams) 
 	return result.RowsAffected()
 }
 
+const markImportingImagesDeleting = `-- name: MarkImportingImagesDeleting :execrows
+UPDATE images
+SET
+	state = 'deleting',
+	updated_at = ?1
+WHERE state = 'importing'
+`
+
+func (q *Queries) MarkImportingImagesDeleting(ctx context.Context, updatedAt string) (int64, error) {
+	result, err := q.db.ExecContext(ctx, markImportingImagesDeleting, updatedAt)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const markInstanceActive = `-- name: MarkInstanceActive :execrows
 UPDATE instances
 SET
@@ -1986,6 +2015,30 @@ func (q *Queries) RenewSandbox(ctx context.Context, arg RenewSandboxParams) (int
 	return result.RowsAffected()
 }
 
+const resolveReadyImageByReference = `-- name: ResolveReadyImageByReference :one
+SELECT
+	i.digest, i.state, i.arch, i.default_guest_json, i.storage_meta_json, i.size_bytes, i.created_at, i.updated_at
+FROM image_references r
+JOIN images i ON i.digest = r.digest
+WHERE r.reference = ?1 AND i.state = 'ready'
+`
+
+func (q *Queries) ResolveReadyImageByReference(ctx context.Context, reference string) (Image, error) {
+	row := q.db.QueryRowContext(ctx, resolveReadyImageByReference, reference)
+	var i Image
+	err := row.Scan(
+		&i.Digest,
+		&i.State,
+		&i.Arch,
+		&i.DefaultGuestJson,
+		&i.StorageMetaJson,
+		&i.SizeBytes,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const sealCrossedEffectIdempotency = `-- name: SealCrossedEffectIdempotency :execrows
 UPDATE idempotency_keys
 SET
@@ -2096,6 +2149,25 @@ func (q *Queries) SetSandboxPending(ctx context.Context, arg SetSandboxPendingPa
 		return 0, err
 	}
 	return result.RowsAffected()
+}
+
+const upsertImageReference = `-- name: UpsertImageReference :exec
+INSERT INTO image_references (reference, digest, updated_at)
+VALUES (?1, ?2, ?3)
+ON CONFLICT(reference) DO UPDATE SET
+	digest = excluded.digest,
+	updated_at = excluded.updated_at
+`
+
+type UpsertImageReferenceParams struct {
+	Reference string
+	Digest    string
+	UpdatedAt string
+}
+
+func (q *Queries) UpsertImageReference(ctx context.Context, arg UpsertImageReferenceParams) error {
+	_, err := q.db.ExecContext(ctx, upsertImageReference, arg.Reference, arg.Digest, arg.UpdatedAt)
+	return err
 }
 
 const upsertNodeState = `-- name: UpsertNodeState :exec

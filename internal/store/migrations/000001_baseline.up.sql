@@ -21,6 +21,13 @@ CREATE TABLE images (
 ) STRICT;
 CREATE INDEX images_by_state ON images(state, created_at, digest);
 
+CREATE TABLE image_references (
+	reference TEXT PRIMARY KEY NOT NULL CHECK (reference <> ''),
+	digest TEXT NOT NULL CHECK (digest <> '') REFERENCES images(digest) ON DELETE CASCADE,
+	updated_at TEXT NOT NULL CHECK (updated_at <> '')
+) STRICT;
+CREATE INDEX image_references_by_digest ON image_references(digest);
+
 CREATE TABLE snapshots (
 	id TEXT PRIMARY KEY NOT NULL CHECK (id <> ''),
 	namespace TEXT NOT NULL CHECK (namespace <> ''),

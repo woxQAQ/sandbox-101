@@ -147,9 +147,11 @@ type CapacityLedger struct {
 	SnapshotDiskBytes  uint64
 }
 
-// ImageReadyUpdate finalizes an importing Image into ready state.
+// ImageReadyUpdate finalizes an importing Image into ready state and
+// optionally binds a canonical OCI reference to Digest in the same transaction.
 type ImageReadyUpdate struct {
 	Digest       string
+	Reference    string
 	Arch         string
 	DefaultGuest types.GuestConfig
 	StorageMeta  json.RawMessage

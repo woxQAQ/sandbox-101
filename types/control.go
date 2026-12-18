@@ -180,13 +180,16 @@ func (r DeleteSnapshotRequest) Validate() error {
 }
 
 // ImportImageRequest imports an OCI image artifact into the node-public Image
-// catalog over the local SO_PEERCRED admin UDS.
+// catalog over the local SO_PEERCRED admin UDS. Reference may be either a clean
+// absolute host path (OCI layout directory or .tar/.tar.gz/.tar.zst archive) or
+// a remote OCI reference; optional Digest pins the expected manifest digest.
 type ImportImageRequest struct {
 	Reference string `json:"reference"`
 	Digest    string `json:"digest,omitempty"`
 }
 
-// Validate checks that Reference is non-empty.
+// Validate checks that Reference satisfies ParseImportSource and that any
+// non-empty Digest satisfies IsSHA256Digest.
 func (r ImportImageRequest) Validate() error {
 	return requireID(r.Reference)
 }
