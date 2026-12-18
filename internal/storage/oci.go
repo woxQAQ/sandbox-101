@@ -22,9 +22,11 @@ import (
 const metadataLimit = 4 << 20
 
 type descriptor struct {
-	MediaType string
-	Digest    string
-	Size      int64
+	MediaType   string            `json:"mediaType,omitempty"`
+	Digest      string            `json:"digest"`
+	Size        int64             `json:"size"`
+	Platform    *ociPlatform      `json:"platform,omitempty"`
+	Annotations map[string]string `json:"annotations,omitempty"`
 }
 type manifest struct {
 	SchemaVersion int
@@ -78,7 +80,7 @@ func (u *unpacker) spool() error {
 	}
 	input := bufio.NewReader(contextReader{u.ctx, u.source})
 	var r io.Reader = input
-	if sig, _ := input.Peek(2); string(sig) == "\x1f\x8b" {
+	if sig, _ := input.Peek(4); len(sig) >= 2 && string(sig[:2]) == "\x1f\x8b" {
 		gz, err := gzip.NewReader(input)
 		if err != nil {
 			return err
@@ -87,6 +89,13 @@ func (u *unpacker) spool() error {
 			_ = gz.Close()
 		}()
 		r = gz
+	} else if string(sig) == zstdMagic {
+		zs, err := newBoundedZstdDecoder(input, u.req.MaxZstdWindowBytes)
+		if err != nil {
+			return err
+		}
+		defer zs.Close()
+		r = zs
 	}
 	limit := &io.LimitedReader{
 		R: r,
@@ -223,14 +232,22 @@ func (u *unpacker) describe() (descriptor, manifest, imageConfig, error) {
 	if layout.ImageLayoutVersion != "1.0.0" || index.SchemaVersion != 2 {
 		return d, m, c, errors.New("unsupported OCI layout")
 	}
-	for _, candidate := range index.Manifests {
-		if u.req.ExpectedDigest != "" && candidate.Digest != u.req.ExpectedDigest {
-			continue
+	if len(index.Manifests) > 1 || (len(index.Manifests) == 1 && isIndexMediaType(index.Manifests[0].MediaType)) {
+		var err error
+		d, err = selectPlatformManifest(index.Manifests, u.req.TargetArch, u.req.ExpectedDigest, func(sub descriptor) (ociIndex, error) {
+			var nested ociIndex
+			return nested, u.metadata("", &sub, &nested)
+		})
+		if err != nil {
+			return d, m, c, err
 		}
-		if d.Digest != "" {
-			return d, m, c, errors.New("ambiguous OCI manifest")
+	} else {
+		for _, candidate := range index.Manifests {
+			if u.req.ExpectedDigest != "" && candidate.Digest != u.req.ExpectedDigest {
+				continue
+			}
+			d = candidate
 		}
-		d = candidate
 	}
 	if err := u.metadata("", &d, &m); err != nil {
 		return d, m, c, err
@@ -291,6 +308,13 @@ func (u *unpacker) layer(d descriptor, diff, dest string) error {
 			_ = gz.Close()
 		}()
 		src = gz
+	case mediaTypeOCILayerTarZstd, mediaTypeDockerLayerTarZstd:
+		zs, err := newBoundedZstdDecoder(src, u.req.MaxZstdWindowBytes)
+		if err != nil {
+			return err
+		}
+		defer zs.Close()
+		src = zs
 	default:
 		return errors.New("unsupported OCI layer encoding")
 	}

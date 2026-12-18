@@ -20,7 +20,23 @@ func (m *HostManager) ImportImage(ctx context.Context, req ImportImageRequest) (
 	defer func() {
 		err = errors.Join(err, removeTree(scratch))
 	}()
-	out, err := m.cfg.Unpack.run(ctx, req, scratch)
+	src := unpackSource{
+		Kind:           req.Kind,
+		SourcePath:     req.SourcePath,
+		TargetArch:     m.cfg.HostArch,
+		ExpectedDigest: req.ExpectedDigest,
+	}
+	if req.Kind == ImageSourceRegistry {
+		staged, err := m.stageRegistryImage(ctx, req, scratch)
+		if err != nil {
+			return image, err
+		}
+		src.Kind = ImageSourceLayout
+		src.SourcePath = staged.LayoutDir
+		src.ExpectedDigest = staged.ManifestDigest
+		src.PreseededLayers = staged.PreseededLayers
+	}
+	out, err := m.cfg.Unpack.run(ctx, src, scratch)
 	if err != nil {
 		return image, err
 	}

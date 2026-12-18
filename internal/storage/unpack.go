@@ -20,28 +20,33 @@ const UnpackWorkerFlag = "--internal-unpack-worker"
 // UnpackConfig defines privilege drop and resource bounds for the isolated
 // unpack worker subprocess.
 type UnpackConfig struct {
-	BinaryPath        string
-	UID               *uint32
-	GID               *uint32
-	MaxArchiveBytes   int64
-	MaxExtractedBytes int64
-	MaxEntries        int
-	Timeout           time.Duration
+	BinaryPath         string
+	UID                *uint32
+	GID                *uint32
+	MaxArchiveBytes    int64
+	MaxExtractedBytes  int64
+	MaxEntries         int
+	MaxZstdWindowBytes int
+	Timeout            time.Duration
 }
 
-// UnpackRequest is the JSON request delivered to the isolated unpack worker
-// over stdin.
+// UnpackRequest is the JSON request delivered to the isolated offline unpack
+// worker over stdin. Only local layout/archive inputs are permitted; remote
+// registry inputs are staged into a local layout first.
 type UnpackRequest struct {
-	Kind              ImageSourceKind `json:"kind"`
-	ExpectedDigest    string          `json:"expected_digest,omitempty"`
-	MaxArchiveBytes   int64           `json:"max_archive_bytes"`
-	MaxExtractedBytes int64           `json:"max_extracted_bytes"`
-	MaxEntries        int             `json:"max_entries"`
+	Kind               ImageSourceKind `json:"kind"`
+	TargetArch         string          `json:"target_arch,omitempty"`
+	ExpectedDigest     string          `json:"expected_digest,omitempty"`
+	PreseededLayers    []string        `json:"preseeded_layers,omitempty"`
+	MaxArchiveBytes    int64           `json:"max_archive_bytes"`
+	MaxExtractedBytes  int64           `json:"max_extracted_bytes"`
+	MaxEntries         int             `json:"max_entries"`
+	MaxZstdWindowBytes int             `json:"max_zstd_window_bytes,omitempty"`
 }
 
-// Validate checks source kind and positive extraction bounds.
+// Validate checks offline source kind and positive extraction bounds.
 func (r UnpackRequest) Validate() error {
-	if !r.Kind.Valid() || (r.ExpectedDigest != "" && !digestOK(r.ExpectedDigest)) {
+	if (r.Kind != ImageSourceLayout && r.Kind != ImageSourceArchive) || (r.ExpectedDigest != "" && !digestOK(r.ExpectedDigest)) {
 		return errors.New("invalid image source")
 	}
 	if r.MaxArchiveBytes <= 0 || r.MaxExtractedBytes <= 0 || r.MaxEntries <= 0 {
@@ -50,13 +55,23 @@ func (r UnpackRequest) Validate() error {
 	if r.MaxArchiveBytes == math.MaxInt64 || r.MaxExtractedBytes == math.MaxInt64 {
 		return errors.New("unpack bound overflow")
 	}
+	if r.MaxZstdWindowBytes < 0 || r.MaxZstdWindowBytes > DefaultZstdMaxWindowBytes {
+		return errors.New("invalid zstd window bound")
+	}
+	for _, id := range r.PreseededLayers {
+		if !digestOK(id) {
+			return errors.New("invalid preseeded layer digest")
+		}
+	}
 	return nil
 }
 
-// UnpackLayerOutput describes one EROFS layer built inside StagingDir.
+// UnpackLayerOutput describes one EROFS layer materialized inside StagingDir
+// (or reused from a read-only preseeded host layer when Preseeded is true).
 type UnpackLayerOutput struct {
-	DiffID   string `json:"diff_id"`
-	TempPath string `json:"temp_path"`
+	DiffID    string `json:"diff_id"`
+	TempPath  string `json:"temp_path"`
+	Preseeded bool   `json:"preseeded,omitempty"`
 }
 
 // UnpackResponse is the JSON result written by the isolated unpack worker to
@@ -127,6 +142,12 @@ func (c *UnpackConfig) defaults() error {
 	}
 	if c.MaxEntries == 0 {
 		c.MaxEntries = DefaultMaxEntries
+	}
+	if c.MaxZstdWindowBytes == 0 {
+		c.MaxZstdWindowBytes = DefaultZstdMaxWindowBytes
+	}
+	if c.MaxZstdWindowBytes < 0 || c.MaxZstdWindowBytes > DefaultZstdMaxWindowBytes {
+		return errors.New("invalid unpack zstd window bound")
 	}
 	if c.Timeout == 0 {
 		c.Timeout = DefaultUnpackTimeout

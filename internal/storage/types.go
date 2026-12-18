@@ -25,34 +25,54 @@ type Config struct {
 	HostArch          string
 	CompatFingerprint string
 	Unpack            UnpackConfig
+	Registry          RegistryConfig
 	MkfsExt4Binary    string
 }
 
-// ImageSourceKind identifies the input packaging format for ImportImage.
+// ImageSourceKind identifies the input source format for ImportImage.
 type ImageSourceKind string
 
 const (
-	ImageSourceLayout  ImageSourceKind = "oci-layout"
-	ImageSourceArchive ImageSourceKind = "oci-tar"
+	ImageSourceLayout   ImageSourceKind = "oci-layout"
+	ImageSourceArchive  ImageSourceKind = "oci-tar"
+	ImageSourceRegistry ImageSourceKind = "oci-registry"
 )
 
 // Valid reports whether k is a supported ImageSourceKind.
 func (k ImageSourceKind) Valid() bool {
-	return k == ImageSourceLayout || k == ImageSourceArchive
+	return k == ImageSourceLayout || k == ImageSourceArchive || k == ImageSourceRegistry
 }
 
-// ImportImageRequest describes an OCI layout directory or tar archive to
-// materialize via the unprivileged unpack subprocess.
+// ImportImageRequest describes a local OCI layout directory, local OCI tar
+// archive (.tar/.tar.gz/.tar.zst), or remote OCI registry reference to
+// materialize via the two-phase stager and offline unpack subprocess.
 type ImportImageRequest struct {
 	Kind           ImageSourceKind
 	SourcePath     string
+	Ref            types.ImageRef
 	ExpectedDigest string
 }
 
-// Validate verifies input source kind, path presence, and optional digest syntax.
+// Validate verifies input source kind, source path or remote OCI reference,
+// and optional digest syntax.
 func (r ImportImageRequest) Validate() error {
-	if !r.Kind.Valid() || !filepath.IsAbs(r.SourcePath) || (r.ExpectedDigest != "" && !digestOK(r.ExpectedDigest)) {
+	if !r.Kind.Valid() || (r.ExpectedDigest != "" && !digestOK(r.ExpectedDigest)) {
 		return errors.New("invalid OCI source")
+	}
+	if r.Kind == ImageSourceRegistry {
+		if r.SourcePath != "" || r.Ref.Registry == "" || r.Ref.Repository == "" {
+			return errors.New("invalid remote OCI reference")
+		}
+		if r.Ref.Tag == "" && r.Ref.Digest == "" {
+			return errors.New("remote OCI reference requires tag or digest")
+		}
+		if r.Ref.Digest != "" && !digestOK(r.Ref.Digest) {
+			return errors.New("invalid remote OCI digest")
+		}
+		return nil
+	}
+	if !filepath.IsAbs(r.SourcePath) || r.Ref != (types.ImageRef{}) {
+		return errors.New("invalid local OCI source")
 	}
 	return nil
 }

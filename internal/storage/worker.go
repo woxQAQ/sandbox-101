@@ -75,22 +75,33 @@ func confine(kind ImageSourceKind) error {
 	return restrictThreads(unix.SYS_LANDLOCK_RESTRICT_SELF, rules, 0, 0)
 }
 
-func (c UnpackConfig) run(ctx context.Context, req ImportImageRequest, dir string) (out UnpackResponse, runErr error) {
+type unpackSource struct {
+	Kind            ImageSourceKind
+	SourcePath      string
+	TargetArch      string
+	ExpectedDigest  string
+	PreseededLayers []string
+}
+
+func (c UnpackConfig) run(ctx context.Context, src unpackSource, dir string) (out UnpackResponse, runErr error) {
 	input := UnpackRequest{
-		Kind:              req.Kind,
-		ExpectedDigest:    req.ExpectedDigest,
-		MaxEntries:        c.MaxEntries,
-		MaxArchiveBytes:   c.MaxArchiveBytes,
-		MaxExtractedBytes: c.MaxExtractedBytes,
+		Kind:               src.Kind,
+		TargetArch:         src.TargetArch,
+		ExpectedDigest:     src.ExpectedDigest,
+		PreseededLayers:    src.PreseededLayers,
+		MaxEntries:         c.MaxEntries,
+		MaxArchiveBytes:    c.MaxArchiveBytes,
+		MaxExtractedBytes:  c.MaxExtractedBytes,
+		MaxZstdWindowBytes: c.MaxZstdWindowBytes,
 	}
 	if err := input.Validate(); err != nil {
 		return out, err
 	}
 	flags := unix.O_RDONLY | unix.O_NOFOLLOW | unix.O_NONBLOCK
-	if req.Kind == ImageSourceLayout {
+	if src.Kind == ImageSourceLayout {
 		flags |= unix.O_DIRECTORY
 	}
-	source, err := os.OpenFile(req.SourcePath, flags, 0)
+	source, err := os.OpenFile(src.SourcePath, flags, 0)
 	if err != nil {
 		return out, err
 	}
@@ -106,7 +117,7 @@ func (c UnpackConfig) run(ctx context.Context, req ImportImageRequest, dir strin
 	}()
 	ctx, cancel := context.WithTimeout(ctx, c.Timeout)
 	defer cancel()
-	if req.Kind == ImageSourceLayout && c.UID != nil {
+	if src.Kind == ImageSourceLayout && c.UID != nil {
 		copyDir, err := os.MkdirTemp(filepath.Dir(dir), "input-")
 		if err != nil {
 			return out, err
@@ -126,6 +137,20 @@ func (c UnpackConfig) run(ctx context.Context, req ImportImageRequest, dir strin
 		}()
 		source = copyFD
 	}
+	cmd := c.command(ctx, scratch, source)
+	if c.UID != nil {
+		if err := scratch.Chown(int(*c.UID), int(*c.GID)); err != nil {
+			return out, err
+		}
+		defer func() {
+			// Reclaim the directory before inspecting or promoting its files.
+			runErr = errors.Join(runErr, scratch.Chown(os.Geteuid(), os.Getegid()), scratch.Chmod(0o700))
+		}()
+	}
+	return invokeWorker(ctx, cmd, input, cancel)
+}
+
+func (c UnpackConfig) command(ctx context.Context, scratch, source *os.File) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, c.BinaryPath, UnpackWorkerFlag)
 	cmd.Env = []string{
 		"TZ=UTC",
@@ -139,13 +164,6 @@ func (c UnpackConfig) run(ctx context.Context, req ImportImageRequest, dir strin
 		Pdeathsig: syscall.SIGKILL,
 	}
 	if c.UID != nil {
-		if err := scratch.Chown(int(*c.UID), int(*c.GID)); err != nil {
-			return out, err
-		}
-		defer func() {
-			// Reclaim the directory before inspecting or promoting its files.
-			runErr = errors.Join(runErr, scratch.Chown(os.Geteuid(), os.Getegid()), scratch.Chmod(0o700))
-		}()
 		// Landlock confines files. Drop host networking before parsing the image.
 		cmd.SysProcAttr.Cloneflags = unix.CLONE_NEWNET
 		cmd.SysProcAttr.Credential = &syscall.Credential{
@@ -153,7 +171,7 @@ func (c UnpackConfig) run(ctx context.Context, req ImportImageRequest, dir strin
 			Gid: *c.GID,
 		}
 	}
-	return invokeWorker(ctx, cmd, input, cancel)
+	return cmd
 }
 
 func invokeWorker(ctx context.Context, cmd *exec.Cmd, input UnpackRequest, cancel context.CancelFunc) (UnpackResponse, error) {

@@ -8,6 +8,7 @@ replace github.com/erofs/go-erofs => ./third_party/go-erofs
 
 require (
 	github.com/erofs/go-erofs v0.3.3-0.20261101155608-4c135619312a
+	github.com/klauspost/compress v1.21.0
 	golang.org/x/sys v0.49.0
 	modernc.org/sqlite v1.62.0
 )
