@@ -1,15 +1,17 @@
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
 root := justfile_directory()
-go_roots := "cmd internal protocol sdk test types"
+go_roots := "cmd internal protocol sdk types"
 
 default: build
 
-# Build silo, siloctl, and the Rust guest workspace.
+# Build silo, silo-egress, siloctl, the standalone e2e module, and the Rust guest workspace.
 build:
     mkdir -p bin
     go build -o '{{root}}/bin/silo' ./cmd/silo
+    go build -o '{{root}}/bin/silo-egress' ./cmd/silo-egress
     go build -o '{{root}}/bin/siloctl' ./cmd/siloctl
+    cd '{{root}}/e2e' && go test -c -o /dev/null ./...
     cargo build --locked --workspace
 
 # Remove local build binaries, Rust target outputs, test/packaging artifacts, and profile files.
@@ -35,45 +37,33 @@ test:
       exit 1
     fi
 
-# Run Python and JS (Node.js & Bun) native SDK test suites.
-test-sdks:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    failed=()
-    run_in() {
-      local name=$1 dir=$2; shift 2
-      echo "==> $name"
-      if ! (cd "$dir" && "$@"); then failed+=("$name"); fi
-    }
-    run_in "python sdk (pytest)" sdk/python uv run --locked pytest -v
-    run_in "js sdk (node)" sdk/js node --test test/wire.test.ts test/client.test.ts
-    run_in "js sdk (bun)" sdk/js bun test test/
-    if (( ${#failed[@]} > 0 )); then
-      printf 'FAILED (%d):\n' "${#failed[@]}" >&2
-      printf '  - %s\n' "${failed[@]}" >&2
-      exit 1
-    fi
-
-# Build the Rust unix fixture and run Python, Node.js, and Bun native SDK integration tests.
-integration-sdks:
-    cargo build --locked -p sandbox-agent --example unix_fixture
-    SANDBOX_REQUIRE_SDK_TESTS=1 \
-      SANDBOX_AGENT_FIXTURE='{{root}}/target/debug/examples/unix_fixture' \
-      go test -tags=integration ./test/integration -run '^TestNativeSDKsThroughRustAgent$' -count=1 -timeout=2m
-
 # Run Go tests with the race detector enabled.
 test-race:
     go test -race ./... -count=1 -timeout=10m
 
-# Run Go race tests with native EROFS and umoci tools required.
-test-native:
-    SANDBOX_REQUIRE_EROFS_TESTS=1 go test -race ./... -count=1 -timeout=5m
+# Run standalone top-level black-box e2e suites.
+e2e:
+    cd '{{root}}/e2e' && go test ./... -count=1
 
-# Mount a loopback Btrfs subvolume and run COW, doctor, and SQLite store race tests (user + root).
-test-btrfs:
-    bash scripts/run-btrfs-storage.sh
+# Keep developer environments reusable without changing either dependency manifest.
+_sdk-deps:
+    cd sdk/python && uv sync --frozen
+    cd sdk/js && if [[ ! -x node_modules/.bin/tsc || ! -d node_modules/@types/node ]]; then npm install --no-package-lock --ignore-scripts --no-audit --no-fund; fi
 
-# Run Go vet, Rust fmt check, and Clippy.
+# Exercise the wire and HTTP contracts without a hypervisor.
+test-sdks: _sdk-deps
+    cd sdk/python && uv run --no-sync pytest tests/test_wire.py tests/test_http.py
+    cd sdk/js && node_modules/.bin/tsc -p tsconfig.json --noEmit && node_modules/.bin/tsc -p tsconfig.build.json
+    cd sdk/js && bun test ./test/wire.test.ts ./test/http.ts
+    cd sdk/js && node --test test/wire.test.ts test/http.ts
+
+# Use the same binaries, guest and delegated cgroup as the Go microVM suite.
+e2e-sdks: _sdk-deps
+    cd sdk/python && uv run --no-sync pytest tests/test_microvm.py
+    cd sdk/js && bun test test/client.test.ts
+    cd sdk/js && node --test test/client.test.ts
+
+# Run Go vet, e2e build check, Rust fmt check, and Clippy.
 check:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -84,6 +74,7 @@ check:
       if ! "$@"; then failed+=("$name"); fi
     }
     run "go vet" go vet ./...
+    run "e2e contracts" just _check-e2e
     run "cargo fmt --check" cargo fmt --all -- --check
     run "cargo clippy" cargo clippy --locked --workspace --all-targets -- -D warnings
     if (( ${#failed[@]} > 0 )); then
@@ -91,6 +82,24 @@ check:
       printf '  - %s\n' "${failed[@]}" >&2
       exit 1
     fi
+
+# The standalone test module and SDK overlay are outside the root lint scope.
+_check-e2e:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cd e2e
+    check_suite() {
+      local imports
+      imports=$(go list -deps -test "$@")
+      if [[ $imports == *github.com/woxQAQ/silo/internal/* ]]; then
+        echo 'Black-box tests must exercise public interfaces only' >&2
+        exit 1
+      fi
+      go test -run '^$' "$@"
+    }
+    check_suite ./...
+    check_suite -overlay=../sdk/python/tests/testdata/overlay.json node_test.go image_test.go egress_test.go lifecycle_test.go
+    go vet ./testdata/fixture.go
 
 # Run golangci-lint across the root module.
 lint:
@@ -102,7 +111,7 @@ lint-fix:
 
 # Format Go structs, Go source, and Rust workspace.
 fmt:
-    rg --files "$PWD" -g '*.go' -g '!**/internal/dbgen/**' -g '!third_party/**' -g '!target/**' -0 | xargs -0 go tool -modfile=tools/go.mod structfmt -split-fields -w
+    rg --files "$PWD" -g '*.go' -g '!**/internal/dbgen/**' -g '!third_party/**' -g '!target/**' -g '!e2e/**' -0 | xargs -0 -r go tool -modfile=tools/go.mod structfmt -split-fields -w
     golangci-lint fmt ./...
     cargo fmt --all
 
@@ -121,14 +130,6 @@ generate-sql:
 # Verify checked-in sqlc bindings match sqlc.yaml without modifying the tree.
 check-sql:
     python3 -I scripts/check-sql.py
-
-# Build silo/siloctl + Rust unix fixture and run unprivileged cross-process integration tests.
-integration: build
-    cargo build --locked -p sandbox-agent --example unix_fixture
-    SANDBOX_AGENT_FIXTURE='{{root}}/target/debug/examples/unix_fixture' \
-      SANDBOX_SILO_BIN='{{root}}/bin/silo' \
-      SANDBOX_SILOCTL_BIN='{{root}}/bin/siloctl' \
-      go test -tags=integration ./test/integration -count=1 -timeout=2m
 
 # Build static musl guest binaries and package initramfs into build/guest.
 guest target="x86_64-unknown-linux-musl":
@@ -152,27 +153,3 @@ image tag="silo-guest:local" boot_image="silo-guest-boot:local" egress_root_ca="
     else \
       docker build -f image/Dockerfile --build-arg GUEST_BOOT='{{boot_image}}' -t '{{tag}}' .; \
     fi
-
-# L2 · Kernel/namespace boundary tests (no Silo daemon, no VM).
-
-# Exercise cross-UID snapshot capture isolation in fresh namespaces.
-kernel-capture-isolation:
-    bash scripts/run-capture-isolation.sh
-
-# Exercise Linux network policy and cgroup limits in delegated namespaces.
-kernel-host-policy artifacts_dir=(root / "build/host-policy"):
-    bash scripts/run-host-policy.sh '{{artifacts_dir}}'
-
-# L4 · Real-KVM / Cloud Hypervisor E2E suites.
-
-# Boot both OCI layouts in Cloud Hypervisor and verify file metadata and snapshot COW.
-e2e-guest-image materials_dir rootfs_dir guest_dir=(root / "build/guest") artifacts_dir=(root / "build/guest-image"):
-    GUEST_ROOTFS_DIR='{{rootfs_dir}}' bash scripts/run-guest-image.sh '{{materials_dir}}' '{{guest_dir}}' '{{artifacts_dir}}'
-
-# Start a private Silo daemon and exercise adoption, lifecycle, warm pool, direct TCP, and proxy/secret egress.
-e2e-runtime materials_dir oci_layout artifacts_dir=(root / "build/runtime"):
-    bash scripts/run-runtime.sh '{{materials_dir}}' '{{oci_layout}}' '{{artifacts_dir}}'
-
-# Exercise sandbox lifecycle against a caller-provisioned private Silo deployment (SANDBOX_E2E_*).
-e2e-external:
-    go test -tags=privileged ./test/e2e/runtime -run '^TestExternalMicroVMLifecycle$' -count=1 -timeout=10m

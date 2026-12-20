@@ -1,11 +1,73 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Literal
+from enum import StrEnum
+from typing import Any
 
-PolicyMode = Literal["none", "proxy", "direct"]
-OnExpireMode = Literal["kill", "pause"]
-ProvisionSource = Literal["cold", "clone", "warm", "fork"]
+
+class ImageState(StrEnum):
+    IMPORTING = "importing"
+    READY = "ready"
+    DELETING = "deleting"
+
+
+class SnapshotState(StrEnum):
+    CAPTURING = "capturing"
+    READY = "ready"
+    DELETING = "deleting"
+
+
+class SandboxState(StrEnum):
+    CREATING = "creating"
+    RUNNING = "running"
+    PAUSED = "paused"
+    FAILED = "failed"
+    DESTROYED = "destroyed"
+
+
+class ExpireAction(StrEnum):
+    PAUSE = "pause"
+    DESTROY = "destroy"
+
+
+class SandboxSourceKind(StrEnum):
+    IMAGE = "image"
+    SNAPSHOT = "snapshot"
+
+
+class SecretInjectionKind(StrEnum):
+    HEADER = "header"
+    PLACEHOLDER = "placeholder"
+
+
+class Action(StrEnum):
+    SANDBOX_CREATE = "sandbox:create"
+    SANDBOX_READ = "sandbox:read"
+    SANDBOX_FORK = "sandbox:fork"
+    SANDBOX_RENEW = "sandbox:renew"
+    SANDBOX_SET_EGRESS = "sandbox:set_egress"
+    SANDBOX_CAPTURE = "sandbox:capture"
+    SANDBOX_PAUSE = "sandbox:pause"
+    SANDBOX_RESUME = "sandbox:resume"
+    SANDBOX_DESTROY = "sandbox:destroy"
+    SNAPSHOT_READ = "snapshot:read"
+    SNAPSHOT_DELETE = "snapshot:delete"
+    SESSION_OPEN = "session:open"
+    PORT_OPEN = "port:open"
+
+
+@dataclass(frozen=True, slots=True)
+class SandboxSource:
+    """Immutable image or snapshot source.
+
+    For ``SandboxSourceKind.IMAGE``, creation requests accept either a bare
+    single-platform ``sha256:...`` digest or a remote OCI reference
+    (``[host[:port]/]repo[:tag][@sha256:...]``); persisted sandboxes always
+    normalize ``id`` to the resolved single-platform digest.
+    """
+
+    kind: SandboxSourceKind
+    id: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -14,398 +76,377 @@ class Shape:
     memory_mib: int
     disk_mib: int
 
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "vcpus": self.vcpus,
-            "memory_mib": self.memory_mib,
-            "disk_mib": self.disk_mib,
-        }
 
-    @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> Shape:
-        return cls(
-            vcpus=int(data["vcpus"]),
-            memory_mib=int(data["memory_mib"]),
-            disk_mib=int(data["disk_mib"]),
-        )
+@dataclass(frozen=True, slots=True)
+class GuestConfig:
+    env: dict[str, str] = field(default_factory=dict)
+    workdir: str = ""
+    user: str = ""
 
 
 @dataclass(frozen=True, slots=True)
-class Policy:
-    mode: str = "proxy"
-    allowed_hosts: tuple[str, ...] = ()
-    allowed_cidrs: tuple[str, ...] = ()
-    max_connections: int = 0
-
-    def to_dict(self) -> dict[str, Any]:
-        out: dict[str, Any] = {"mode": self.mode}
-        if self.allowed_hosts:
-            out["allowed_hosts"] = list(self.allowed_hosts)
-        if self.allowed_cidrs:
-            out["allowed_cidrs"] = list(self.allowed_cidrs)
-        if self.max_connections:
-            out["max_connections"] = self.max_connections
-        return out
-
-    @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> Policy:
-        return cls(
-            mode=str(data.get("mode", "")),
-            allowed_hosts=tuple(data.get("allowed_hosts") or ()),
-            allowed_cidrs=tuple(data.get("allowed_cidrs") or ()),
-            max_connections=int(data.get("max_connections", 0)),
-        )
+class LifecyclePolicy:
+    on_expire: ExpireAction
+    auto_renew: bool = False
+    wake_on_access: bool = False
 
 
 @dataclass(frozen=True, slots=True)
-class Tenant:
-    id: str
-    max_sandboxes: int
-    max_storage_mib: int
-    token: str = ""
-
-    def to_dict(self) -> dict[str, Any]:
-        out: dict[str, Any] = {
-            "id": self.id,
-            "max_sandboxes": self.max_sandboxes,
-            "max_storage_mib": self.max_storage_mib,
-        }
-        if self.token:
-            out["token"] = self.token
-        return out
-
-    @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> Tenant:
-        return cls(
-            id=str(data["id"]),
-            token=str(data.get("token", "")),
-            max_sandboxes=int(data["max_sandboxes"]),
-            max_storage_mib=int(data["max_storage_mib"]),
-        )
+class Capacity:
+    vcpus: int
+    memory_mib: int
+    disk_bytes: int
 
 
 @dataclass(frozen=True, slots=True)
-class Template:
-    id: str
-    tenant_id: str
-    image: str
-    shape: Shape
+class SecretRule:
+    host: str
+    kind: SecretInjectionKind
+    value: str
+    header: str = ""
+    placeholder: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class SecretBundle:
+    rules: list[SecretRule]
+
+
+@dataclass(frozen=True, slots=True)
+class EgressSpec:
+    allowed_hosts: list[str] = field(default_factory=list)
+    sealed_blob: bytes | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class EgressPublicKey:
+    key_id: str
+    key: bytes
+
+
+@dataclass(frozen=True, slots=True)
+class Capability:
+    """Offline-verifiable Ed25519 Capability scoped to a single namespace.
+
+    Intentionally omits Sandbox.revision so credentials remain valid across
+    Renew, SetEgress, and Pause/Resume cycles.
+    """
+
+    kid: str
+    ns: str
+    exp: str
+    act: list[Action]
+    sid: str = ""
+    ports: list[int] = field(default_factory=list)
+    wake: bool = False
+    renew: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class Image:
+    digest: str
+    state: ImageState
+    arch: str
+    default_guest: GuestConfig
+    size_bytes: int
     created_at: str
-    expires_at: str | None = None
-
-    @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> Template:
-        return cls(
-            id=str(data["id"]),
-            tenant_id=str(data["tenant_id"]),
-            image=str(data["image"]),
-            shape=Shape.from_dict(data["shape"]),
-            created_at=str(data["created_at"]),
-            expires_at=data.get("expires_at"),
-        )
 
 
 @dataclass(frozen=True, slots=True)
-class Checkpoint:
+class Snapshot:
     id: str
-    tenant_id: str
-    sandbox_id: str
-    image: str
+    namespace: str
+    state: SnapshotState
+    image_digest: str
     shape: Shape
+    compat_fingerprint: str
+    size_bytes: int
     created_at: str
-    expires_at: str | None = None
-
-    @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> Checkpoint:
-        return cls(
-            id=str(data["id"]),
-            tenant_id=str(data["tenant_id"]),
-            sandbox_id=str(data["sandbox_id"]),
-            image=str(data["image"]),
-            shape=Shape.from_dict(data["shape"]),
-            created_at=str(data["created_at"]),
-            expires_at=data.get("expires_at"),
-        )
+    source_sandbox_id: str = ""
 
 
 @dataclass(frozen=True, slots=True)
 class Sandbox:
     id: str
-    tenant_id: str
-    state: str
-    image: str
+    namespace: str
+    state: SandboxState
+    revision: int
+    source: SandboxSource
     shape: Shape
-    deadline: str
-    paused_until: str
-    ttl_seconds: int
-    on_expire: str
-    auto_renew: bool
-    policy: Policy
-    config_revision: int
-    creation_epoch: str
+    guest: GuestConfig
+    lifecycle: LifecyclePolicy
+    allowed_hosts: list[str]
+    expires_at: str
     created_at: str
-    vm_id: str = ""
-    instance: str = ""
-    provision_source: str = ""
-    metadata: dict[str, str] = field(default_factory=dict)
-    fenced: bool = False
-    quarantine_reason: str = ""
-    last_error: str = ""
-
-    @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> Sandbox:
-        return cls(
-            id=str(data["id"]),
-            tenant_id=str(data["tenant_id"]),
-            state=str(data["state"]),
-            vm_id=str(data.get("vm_id", "")),
-            instance=str(data.get("instance", "")),
-            image=str(data["image"]),
-            provision_source=str(data.get("provision_source", "")),
-            shape=Shape.from_dict(data["shape"]),
-            deadline=str(data.get("deadline", "")),
-            paused_until=str(data.get("paused_until", "")),
-            ttl_seconds=int(data.get("ttl_seconds", 0)),
-            on_expire=str(data.get("on_expire", "")),
-            auto_renew=bool(data.get("auto_renew", False)),
-            metadata=dict(data.get("metadata") or {}),
-            policy=Policy.from_dict(data.get("policy") or {}),
-            config_revision=int(data.get("config_revision", 0)),
-            fenced=bool(data.get("fenced", False)),
-            quarantine_reason=str(data.get("quarantine_reason", "")),
-            creation_epoch=str(data.get("creation_epoch", "")),
-            last_error=str(data.get("last_error", "")),
-            created_at=str(data.get("created_at", "")),
-        )
+    updated_at: str
+    labels: dict[str, str] = field(default_factory=dict)
+    failure_reason: str = ""
 
 
 @dataclass(frozen=True, slots=True)
-class SandboxDelivery:
-    sandbox: Sandbox
-    token: str = ""
-
-    @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> SandboxDelivery:
-        return cls(
-            sandbox=Sandbox.from_dict(data["sandbox"]),
-            token=str(data.get("token", "")),
-        )
-
-
-@dataclass(frozen=True, slots=True)
-class ForkDelivery:
-    sandboxes: tuple[Sandbox, ...]
-    tokens: dict[str, str] = field(default_factory=dict)
-
-    @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> ForkDelivery:
-        return cls(
-            sandboxes=tuple(Sandbox.from_dict(s) for s in data.get("sandboxes") or ()),
-            tokens=dict(data.get("tokens") or {}),
-        )
+class NodeStatus:
+    healthy: bool
+    draining: bool
+    arch: str
+    compat_fingerprint: str
+    egress_public_key: EgressPublicKey
+    total_capacity: Capacity
+    available_capacity: Capacity
+    stuck_releasing_count: int = 0
 
 
 @dataclass(frozen=True, slots=True)
-class CredentialInput:
-    value: str
-    hosts: tuple[str, ...]
-    header: str
-    placeholder: str = ""
-
-    def to_dict(self) -> dict[str, Any]:
-        out: dict[str, Any] = {
-            "value": self.value,
-            "hosts": list(self.hosts),
-            "header": self.header,
-        }
-        if self.placeholder:
-            out["placeholder"] = self.placeholder
-        return out
-
-
-@dataclass(frozen=True, slots=True)
-class CredentialsVersion:
-    version: str
-
-    @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> CredentialsVersion:
-        return cls(version=str(data["version"]))
-
-
-@dataclass(frozen=True, slots=True)
-class PreviewLink:
-    url: str
-
-    @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> PreviewLink:
-        return cls(url=str(data["url"]))
-
-
-@dataclass(frozen=True, slots=True)
-class CreateTemplateRequest:
-    image: str
+class CreateSandboxRequest:
+    source: SandboxSource
     shape: Shape
-    warmup: str = ""
-    ttl_seconds: int = 0
-
-    def to_dict(self) -> dict[str, Any]:
-        out: dict[str, Any] = {"image": self.image, "shape": self.shape.to_dict()}
-        if self.warmup:
-            out["warmup"] = self.warmup
-        if self.ttl_seconds:
-            out["ttl_seconds"] = self.ttl_seconds
-        return out
+    lifecycle: LifecyclePolicy
+    ttl_seconds: int
+    labels: dict[str, str] = field(default_factory=dict)
+    guest: GuestConfig | None = None
+    egress: EgressSpec | None = None
 
 
 @dataclass(frozen=True, slots=True)
-class ClaimSandboxRequest:
-    image: str = ""
-    shape: Shape | None = None
-    template_id: str = ""
-    ttl_seconds: int = 0
-    on_expire: str = ""
-    auto_renew: bool = False
-    env: dict[str, str] | None = None
-    metadata: dict[str, str] | None = None
-    policy: Policy = field(default_factory=Policy)
-    credentials_version: str = ""
-
-    def to_dict(self) -> dict[str, Any]:
-        out: dict[str, Any] = {"policy": self.policy.to_dict()}
-        if self.image:
-            out["image"] = self.image
-        if self.shape is not None:
-            out["shape"] = self.shape.to_dict()
-        if self.template_id:
-            out["template_id"] = self.template_id
-        if self.ttl_seconds:
-            out["ttl_seconds"] = self.ttl_seconds
-        if self.on_expire:
-            out["on_expire"] = self.on_expire
-        if self.auto_renew:
-            out["auto_renew"] = True
-        if self.env:
-            out["env"] = dict(self.env)
-        if self.metadata:
-            out["metadata"] = dict(self.metadata)
-        if self.credentials_version:
-            out["credentials_version"] = self.credentials_version
-        return out
+class ForkSandboxRequest:
+    parent_sandbox_id: str
+    ttl_seconds: int
+    labels: dict[str, str] = field(default_factory=dict)
+    guest: GuestConfig | None = None
+    lifecycle: LifecyclePolicy | None = None
+    egress: EgressSpec | None = None
 
 
 @dataclass(frozen=True, slots=True)
-class ClaimCheckpointRequest:
-    shape: Shape | None = None
-    ttl_seconds: int = 0
-    on_expire: str = ""
-    auto_renew: bool = False
-    env: dict[str, str] | None = None
-    metadata: dict[str, str] | None = None
-    policy: Policy = field(default_factory=Policy)
-    credentials_version: str = ""
-
-    def to_dict(self) -> dict[str, Any]:
-        out: dict[str, Any] = {"policy": self.policy.to_dict()}
-        if self.shape is not None:
-            out["shape"] = self.shape.to_dict()
-        if self.ttl_seconds:
-            out["ttl_seconds"] = self.ttl_seconds
-        if self.on_expire:
-            out["on_expire"] = self.on_expire
-        if self.auto_renew:
-            out["auto_renew"] = True
-        if self.env:
-            out["env"] = dict(self.env)
-        if self.metadata:
-            out["metadata"] = dict(self.metadata)
-        if self.credentials_version:
-            out["credentials_version"] = self.credentials_version
-        return out
+class RenewSandboxRequest:
+    sandbox_id: str
+    ttl_seconds: int
+    expected_revision: int = 0
 
 
 @dataclass(frozen=True, slots=True)
-class ConfigureSandboxRequest:
-    policy: Policy = field(default_factory=Policy)
-    env: dict[str, str] | None = None
-    credentials_version: str = ""
-
-    def to_dict(self) -> dict[str, Any]:
-        out: dict[str, Any] = {"policy": self.policy.to_dict()}
-        if self.env:
-            out["env"] = dict(self.env)
-        if self.credentials_version:
-            out["credentials_version"] = self.credentials_version
-        return out
+class SetEgressRequest:
+    sandbox_id: str
+    egress: EgressSpec
+    expected_revision: int = 0
 
 
 @dataclass(frozen=True, slots=True)
-class ForkRequest:
-    count: int = 1
-    ttl_seconds: int = 0
-    on_expire: str = ""
-    auto_renew: bool = False
-    env: dict[str, str] | None = None
-    metadata: dict[str, str] | None = None
-    policy: Policy | None = None
-    credentials_version: str = ""
-
-    def to_dict(self) -> dict[str, Any]:
-        out: dict[str, Any] = {}
-        if self.count:
-            out["count"] = self.count
-        if self.ttl_seconds:
-            out["ttl_seconds"] = self.ttl_seconds
-        if self.on_expire:
-            out["on_expire"] = self.on_expire
-        if self.auto_renew:
-            out["auto_renew"] = True
-        if self.env:
-            out["env"] = dict(self.env)
-        if self.metadata:
-            out["metadata"] = dict(self.metadata)
-        if self.policy is not None:
-            out["policy"] = self.policy.to_dict()
-        if self.credentials_version:
-            out["credentials_version"] = self.credentials_version
-        return out
+class CaptureSnapshotRequest:
+    sandbox_id: str
 
 
 @dataclass(frozen=True, slots=True)
-class ExecChunk:
-    stream: str
-    data: bytes
-    sequence: int = 0
-    process_id: str = ""
+class PauseSandboxRequest:
+    sandbox_id: str
+    expected_revision: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class ResumeSandboxRequest:
+    sandbox_id: str
+    expected_revision: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class DestroySandboxRequest:
+    sandbox_id: str
+    expected_revision: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class ListSandboxesRequest:
+    labels: dict[str, str] = field(default_factory=dict)
+    states: list[SandboxState] = field(default_factory=list)
+    limit: int = 0
+    cursor: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class ListSandboxesResponse:
+    sandboxes: list[Sandbox]
+    next_cursor: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class ListSnapshotsRequest:
+    source_sandbox_id: str = ""
+    states: list[SnapshotState] = field(default_factory=list)
+    limit: int = 0
+    cursor: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class ListSnapshotsResponse:
+    snapshots: list[Snapshot]
+    next_cursor: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class DeleteSnapshotRequest:
+    snapshot_id: str
+
+
+@dataclass(frozen=True, slots=True)
+class ImportImageRequest:
+    """Request to import a local OCI layout/archive (``.tar``/``.tar.gz``/``.tar.zst``)
+    or pull/refresh a remote OCI reference over the local admin UDS.
+    """
+
+    reference: str
+    digest: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class ListImagesRequest:
+    states: list[ImageState] = field(default_factory=list)
+    limit: int = 0
+    cursor: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class ListImagesResponse:
+    images: list[Image]
+    next_cursor: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class DeleteImageRequest:
+    digest: str
+
+
+@dataclass(frozen=True, slots=True)
+class SetDrainingRequest:
+    draining: bool
+
+
+@dataclass(frozen=True, slots=True)
+class CallOptions:
+    idempotency_key: str = ""
+    request_id: str = ""
+    timeout: float | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class WorkloadInfoResponse:
+    protocol: int
+    portal: str
+    sandbox_id: str
+    active: bool
+    processes: int
+    in_flight: int
+    quiesced: bool
+
+
+@dataclass(frozen=True, slots=True)
+class ExecRequest:
+    command: str
+    argv: list[str] = field(default_factory=list)
+    env: dict[str, str] = field(default_factory=dict)
+    cwd: str = ""
+    user: str = ""
+    session_id: str = ""
+    detach: bool = False
+    timeout_ms: int = 0
 
 
 @dataclass(frozen=True, slots=True)
 class ExecResult:
+    process_id: str
     exit_code: int
     stdout: bytes
     stderr: bytes
-    process_id: str = ""
+    timed_out: bool = False
 
 
 @dataclass(frozen=True, slots=True)
-class FileStat:
+class PTYOpenRequest:
+    command: str
+    argv: list[str] = field(default_factory=list)
+    env: dict[str, str] = field(default_factory=dict)
+    cwd: str = ""
+    user: str = ""
+    cols: int = 0
+    rows: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class PTYResizeRequest:
+    process_id: str
+    cols: int
+    rows: int
+
+
+@dataclass(frozen=True, slots=True)
+class ProcKillRequest:
+    process_id: str
+    signal: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class ProcLogsRequest:
+    process_id: str
+
+
+@dataclass(frozen=True, slots=True)
+class ProcAttachRequest:
+    process_id: str
+
+
+@dataclass(frozen=True, slots=True)
+class SessionCreateRequest:
+    env: dict[str, str] = field(default_factory=dict)
+    cwd: str = ""
+    user: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class SessionRemoveRequest:
+    session_id: str
+
+
+@dataclass(frozen=True, slots=True)
+class FSReadRequest:
     path: str
+    offset: int = 0
+    length: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class FSWriteRequest:
+    path: str
+    mode: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class FSPathRequest:
+    path: str
+
+
+@dataclass(frozen=True, slots=True)
+class FSRmRequest:
+    path: str
+    recursive: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class FSRenameRequest:
+    path: str
+    destination: str
+
+
+@dataclass(frozen=True, slots=True)
+class CancelRequest:
+    process_id: str
+
+
+@dataclass(frozen=True, slots=True)
+class FileEntry:
+    name: str
+    path: str
+    is_dir: bool
     size: int
     mode: int
-    uid: int
-    gid: int
-    mtime_seconds: int
-    directory: bool
-    symlink: bool
+    mod_time: str
 
-    @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> FileStat:
-        return cls(
-            path=str(data["path"]),
-            size=int(data["size"]),
-            mode=int(data["mode"]),
-            uid=int(data["uid"]),
-            gid=int(data["gid"]),
-            mtime_seconds=int(data["mtime_seconds"]),
-            directory=bool(data["directory"]),
-            symlink=bool(data["symlink"]),
-        )
+
+JSONObject = dict[str, Any]

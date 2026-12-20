@@ -1,17 +1,17 @@
 [Unit]
 Description=Silo single-host sandbox control and workload relay
-Wants=network-online.target silo-cgroup.service
-After=network-online.target nftables.service silo-cgroup.service
-RequiresMountsFor=/var/lib/silo
+Requires=silo-cgroup.service silo-egress.service
+Wants=network-online.target
+After=network-online.target silo-cgroup.service silo-egress.service
+RequiresMountsFor=/var/lib/silo /var/lib/silo-run
 
 [Service]
-Type=simple
-EnvironmentFile=-/etc/silo/silo.env
-ExecStart=/usr/local/bin/silo serve --config=/etc/silo/config.yaml
+Type=exec
+ExecStart=/usr/local/bin/silo serve --config=/etc/silo/config.json
 StateDirectory=silo
 StateDirectoryMode=0700
 RuntimeDirectory=silo
-RuntimeDirectoryMode=0700
+RuntimeDirectoryMode=0755
 UMask=0077
 Restart=on-failure
 RestartSec=2

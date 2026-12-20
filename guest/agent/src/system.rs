@@ -1,7 +1,12 @@
 use crate::{Agent, env_map, number, string, wire::Frame};
-use crate::{Error, Result, ResultContext};
+use crate::{Error, ErrorCode, Result, ResultContext};
 use serde_json::json;
-use std::{fs::OpenOptions, io::Read, os::fd::AsRawFd, sync::Arc};
+use std::{
+    fs::OpenOptions,
+    io::Read,
+    os::fd::AsRawFd,
+    sync::{Arc, atomic::Ordering},
+};
 
 pub fn dispatch(frame: &Frame) -> Result<Frame> {
     let p = frame.params_json();
@@ -73,70 +78,39 @@ pub fn dispatch(frame: &Frame) -> Result<Frame> {
     }
 }
 
-pub async fn prepare_template(agent: &Arc<Agent>, frame: &Frame) -> Result<Frame> {
-    agent
-        .quiesced
-        .store(true, std::sync::atomic::Ordering::SeqCst);
-    ensure!(
-        agent.requests.available_permits() == 128
-            && agent
-                .active_streams
-                .load(std::sync::atomic::Ordering::SeqCst)
-                == 0,
-        Quiesced => "other RPCs are still in flight; retry after draining"
-    );
-    ensure!(
-        agent.sessions.lock().await.is_empty(),
-        Quiesced => "remove persistent sessions before preparing a template"
-    );
-    let mut activation = agent.activation.lock().await;
-    activation.network = "none".into();
-    activation.sandbox_id.clear();
-    activation.generation += 1;
-    agent.policy_changed.send_replace(activation.generation);
-    crate::fs::atomic_write(&agent.config.env_file, b"{}", 0o600)?;
-    crate::fs::atomic_write(&agent.config.machine_id, b"", 0o444)?;
-    let ca = agent.config.env_file.with_file_name("sandbox-ca.pem");
-    match std::fs::remove_file(&ca) {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => {
-            return Err(Error::from(e).context(format!("remove template CA {}", ca.display())));
-        }
+fn optional_string<'a>(p: &'a serde_json::Value, key: &str) -> Result<&'a str> {
+    match p.get(key) {
+        None | Some(serde_json::Value::Null) => Ok(""),
+        Some(value) => value
+            .as_str()
+            .ok_or_else(|| Error::new(ErrorCode::Invalid, format!("{key} must be a string"))),
     }
-    let mut table = agent.processes.lock().await;
-    table.retain(|_, p| p.status.lock().unwrap().exit.is_none());
-    for process in table.values() {
-        let mut s = process.status.lock().unwrap();
-        s.logs.clear();
-        s.bytes = 0;
+}
+
+fn flag(p: &serde_json::Value, key: &str) -> Result<bool> {
+    match p.get(key) {
+        None => Ok(false),
+        Some(value) => value
+            .as_bool()
+            .ok_or_else(|| Error::new(ErrorCode::Invalid, format!("{key} must be boolean"))),
     }
-    let root = std::fs::File::open("/").or_context(|| "open / for template syncfs".into())?;
-    if unsafe { libc::syncfs(root.as_raw_fd()) } < 0 {
-        return Err(
-            Error::from(std::io::Error::last_os_error()).context("syncfs / preparing template")
-        );
-    }
-    Ok(frame.reply(json!({"quiescent":true,"prepared":true}), vec![], true))
 }
 
 pub async fn activate(agent: &Arc<Agent>, frame: &Frame) -> Result<Frame> {
     let p = frame.params_json();
     let id = string(&p, "sandbox_id")?;
     ensure!(!id.is_empty() && id.len() <= 128, "invalid sandbox_id");
-    let network = string(&p, "network")?;
-    ensure!(
-        ["none", "proxy", "direct"].contains(&network),
-        "invalid network mode"
-    );
     let env = env_map(&p)?;
-    let reset = p
-        .get("reset_identity")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
-    let mut activation = agent.activation.lock().await;
-    // Validate inputs before mutating host-facing state so invalid requests do not corrupt activation.
-    let ca = p.get("ca_pem").and_then(|v| v.as_str()).unwrap_or("");
+    let workdir = optional_string(&p, "workdir")?;
+    ensure!(
+        (workdir.is_empty() || workdir.starts_with('/')) && !workdir.contains('\0'),
+        "invalid workdir"
+    );
+    let user = optional_string(&p, "user")?;
+    ensure!(!user.contains('\0'), "invalid user");
+    let reset_identity = flag(&p, "reset_identity")?;
+    let reset_workloads = flag(&p, "reset_workloads")?;
+    let ca = optional_string(&p, "ca_pem")?;
     ensure!(ca.len() <= 128 * 1024, ResourceExhausted => "CA PEM exceeds 128 KiB");
     if !ca.is_empty() {
         ensure!(
@@ -144,7 +118,7 @@ pub async fn activate(agent: &Arc<Agent>, frame: &Frame) -> Result<Frame> {
             "invalid CA PEM envelope"
         );
     }
-    let hostname = if reset {
+    let hostname = if reset_identity {
         let hostname = string(&p, "hostname")?;
         ensure!(
             !hostname.is_empty()
@@ -158,10 +132,25 @@ pub async fn activate(agent: &Arc<Agent>, frame: &Frame) -> Result<Frame> {
     } else {
         None
     };
-    // Disallow egress while committing activation, including on a partial failure.
-    activation.network = "none".into();
+
+    crate::process::resolve_user_identity(agent.config.uid, agent.config.gid, Some(user))?;
+    let mut frozen = agent.frozen.lock().await;
+    ensure!(reset_workloads || !agent.workloads.closed(), Conflict => "workload reset required");
+    // A restored guest may still have its writable layer frozen. Thaw before
+    // draining pending writes or updating /etc, keeping admission closed.
+    thaw(agent, &mut frozen).await?;
+    agent.quiesced.store(true, Ordering::SeqCst);
+    if reset_workloads {
+        tokio::time::timeout(std::time::Duration::from_secs(10), agent.reset_workloads()).await??;
+    } else {
+        agent.outbound.stop();
+        agent.outbound.drained().await;
+    }
+
+    let mut activation = agent.activation.lock().await;
+    activation.sandbox_id.clear();
     activation.generation += 1;
-    agent.policy_changed.send_replace(activation.generation);
+
     if let Some(hostname) = hostname {
         if unsafe { libc::sethostname(hostname.as_ptr().cast(), hostname.len()) } < 0 {
             return Err(Error::from(std::io::Error::last_os_error())
@@ -178,7 +167,9 @@ pub async fn activate(agent: &Arc<Agent>, frame: &Frame) -> Result<Frame> {
             format!("{hostname}\n").as_bytes(),
             0o644,
         )?;
+        activation.hostname = hostname.into();
     }
+
     let ca_file = agent.config.env_file.with_file_name("sandbox-ca.pem");
     if ca.is_empty() {
         match std::fs::remove_file(&ca_file) {
@@ -193,14 +184,91 @@ pub async fn activate(agent: &Arc<Agent>, frame: &Frame) -> Result<Frame> {
     } else {
         crate::fs::atomic_write(&ca_file, ca.as_bytes(), 0o644)?;
     }
+
     crate::fs::atomic_write(&agent.config.env_file, &serde_json::to_vec(&env)?, 0o600)?;
     activation.sandbox_id = id.into();
-    activation.network = network.into();
-    agent
-        .quiesced
-        .store(false, std::sync::atomic::Ordering::SeqCst);
+    activation.workdir = workdir.into();
+    activation.user = user.into();
+    agent.workloads.open();
+    agent.outbound.open();
+    agent.quiesced.store(false, Ordering::SeqCst);
+
     Ok(frame.reply(
-        json!({"sandbox_id":id,"network":network,"identity_reset":reset}),
+        json!({
+            "sandbox_id": activation.sandbox_id,
+            "hostname": activation.hostname,
+            "generation": activation.generation,
+        }),
+        vec![],
+        true,
+    ))
+}
+
+pub async fn quiesce(agent: &Arc<Agent>, frame: &Frame) -> Result<Frame> {
+    let p = frame.params_json();
+    let freeze_filesystem = flag(&p, "freeze_filesystem")?;
+    let mut frozen = agent.frozen.lock().await;
+    let was_quiesced = agent.quiesced.swap(true, Ordering::SeqCst);
+    if !*frozen {
+        let freezer = agent.freezer.clone();
+        let result = tokio::task::spawn_blocking(move || -> Result<()> {
+            freezer.sync()?;
+            if freeze_filesystem {
+                freezer.freeze()?;
+            }
+            Ok(())
+        })
+        .await?;
+        if let Err(error) = result {
+            agent.quiesced.store(was_quiesced, Ordering::SeqCst);
+            return Err(error);
+        }
+        *frozen = freeze_filesystem;
+    }
+    let frozen = *frozen;
+    let running = agent
+        .processes
+        .lock()
+        .await
+        .values()
+        .filter(|p| p.status.lock().unwrap().exit.is_none())
+        .count();
+    let sessions = agent.sessions.lock().await.len();
+    let in_flight = crate::REQUEST_SLOTS - agent.requests.available_permits()
+        + agent.active_streams.load(Ordering::SeqCst);
+
+    Ok(frame.reply(
+        json!({
+            "quiescent": running == 0 && sessions == 0 && in_flight == 0,
+            "in_flight": in_flight,
+            "running_processes": running,
+            "sessions": sessions,
+            "frozen": frozen,
+        }),
+        vec![],
+        true,
+    ))
+}
+
+async fn thaw(agent: &Agent, frozen: &mut bool) -> Result<()> {
+    if *frozen {
+        let freezer = agent.freezer.clone();
+        tokio::task::spawn_blocking(move || freezer.thaw()).await??;
+        *frozen = false;
+    }
+    Ok(())
+}
+
+pub async fn unquiesce(agent: &Arc<Agent>, frame: &Frame) -> Result<Frame> {
+    let mut frozen = agent.frozen.lock().await;
+    ensure!(!agent.workloads.closed(), Conflict => "workload reset required");
+    thaw(agent, &mut frozen).await?;
+    agent.quiesced.store(false, Ordering::SeqCst);
+    Ok(frame.reply(
+        json!({
+            "quiescent": false,
+            "frozen": false,
+        }),
         vec![],
         true,
     ))

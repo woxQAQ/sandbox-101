@@ -1,55 +1,41 @@
 ---
 name: deslopify
-description: Run a read-only simplification survey of Silo (control plane, host effects, Rust guest, CLI/SDK, tests, scripts), or implement findings selected from a previous round.
+description: Pre-commit architecture, boundary, and anti-slop gate required before every commit in Silo, or read-only whole-repo simplification survey when explicitly requested.
 ---
 
 # Deslopify
 
-## Survey
+## 1. Pre-commit gate (mandatory before every commit)
 
-Default to a read-only survey for simplification requests (including "look for another round"): leave the working tree untouched and create no report files. Inspect the latest `main` commit (fetching when remote access is available) or the caller-specified target, reading the target tree via git without switching branches when it differs from the current checkout, and record the exact inspected short SHA. Check recent commits, relevant open PRs when accessible, `WORKAROUND.md` (for intentional workarounds and tracked items), and any review decisions the user supplied before reviving a proposal. Look beyond the last round's packages when the evidence points elsewhere. Leave `third_party/` out of routine cleanup unless explicitly requested; evaluate vendored changes separately against their upstream provenance (`UPSTREAM.md`).
+1. Inspect `git status -sb`, `git diff`, and `git diff --cached`, then read the full surrounding files for every modified boundary (callers, interfaces, SQL queries, wire messages, and tests).
+2. Audit every touched file against **all five lenses** below. Fix violations in place—tightening data structures, deleting dead glue, rewriting or removing low-signal tests, and updating [`DESIGN.md`](../../../DESIGN.md) in the same commit whenever a domain contract or boundary is refined.
+3. Run `just fmt` and all verification gates in `justfile` applicable to the touched scope (`just build`, `just check`, `just lint`, plus `just check-sql`, `just check-loong`, `just check-funclen`, `just test`, and `e2e` suites when wired; prefix with `nix develop -c` if host tools are absent).
+4. **Completion criterion**: every lens below has zero unresolved violations across the staged diff, `just fmt` leaves zero working-tree diff, and every applicable verification command exits `0`.
 
-Step back from the local history that produced the code and read the codebase as a whole against the architecture and domain contracts indexed in `docs/README.md` (starting with `docs/architecture.md`, `docs/sandbox-architecture.md`, and `docs/engine-integration.md`). Incremental fixes often leave behind patchwork states, redundant glue, or shortsighted abstractions that only look awkward from a global view. Aim for a cleaner mental model and less accidental complexity, matching what "simpler" means to each layer's role:
+## 2. Read-only survey (on explicit request)
 
-- **Control plane (`internal/` outside `internal/host/` and `internal/api/`)**: tight resource state machines, strict single-writer `WriteTx` vs. external-I/O separation, acyclic package DAG, consumer-owned minimal ports, minimal exported surface, and single-object failure isolation (`quarantined`).
-- **Host effects & OS boundary (`internal/host/`, `internal/fsx/`, `internal/unixsock/`)**: stateless, explicit host effects (no DB access, no hidden retry/recovery loops), fail-closed identity and confinement checks, and lean clone/restore hot paths.
-- **Rust guest & wire boundary (`guest/{init,agent}`, `protocol/`)**: minimal static musl attack surface, strict Control (`2046`) vs. Workload (`2048`) portal isolation, bounded framing/IO, and explicit `unsafe`/syscall invariants.
-- **API, CLI & SDK (`internal/api/`, `cmd/{silo,siloctl}`, `sdk/`, `types/`)**: thin transport/argument translation with `types.APIError` built only at the API boundary, strict config/request validation, and clear idempotency/retry contracts.
-- **Tests, fakes, harnesses & scripts (`*_test.go`, `test/`, `scripts/`)**: self-evident behavioral oracles, deterministic coordination, explicit fault injection without mirroring helper internals, and fail-fast prerequisite checks.
+1. Leave the working tree untouched and create no report files. Inspect `main` (or the caller-specified ref/package) and record the exact short SHA and scope. Check file commit history (`git log -p -S`) before proposing changes to fail-closed syscall or isolation guardrails.
+2. Evaluate the scope as a whole against [`DESIGN.md`](../../../DESIGN.md) and **all five lenses** below, tracing each candidate through real call sites and observable tests. Skip cosmetic churn and leave `third_party/` out unless explicitly requested.
+3. **Completion criterion**: report ranked findings in conversation—separating suspected correctness/security bugs, internal simplifications, and contract/schema refinements requiring `DESIGN.md` updates—with exact `path:line` symbols, why the change simplifies that layer's role, behavioral/wire/schema impact, and the `just` verification target. An empty list is a valid result.
 
-Both targeted cleanups and deeper redesigns are in scope when they remove real friction or reveal a stronger underlying invariant. Unify code around shared intent rather than superficial likeness, trace each candidate through real callers and observable tests, and skip purely cosmetic churn. Treat `*/internal/dbgen/` as generated output; propose SQL changes at the source (`internal/migration/`, `*/queries.sql`, `sqlc.yaml`).
+## Audit lenses (apply every lens to the target scope)
 
-Useful starting lenses (not an exhaustive checklist):
-
-- Look for cleaner state representations, lifecycle transitions, or cross-package boundaries that dissolve whole classes of glue code or edge cases — including abstraction slop across `sandboxes`/`vms`/`snapshots`/`images`, duplicated cleanup/reconcile paths, over-broad exports, or speculative compatibility branches for unreleased internals. Check package dependencies against the acyclic DAG in `docs/architecture.md` and keep `internal/host/` free of control-plane state.
-- Trace concurrency, lock ordering, and recovery invariants across `store.WithWriteTx`/`sqlite.Database.WriteTx`, `sandbox.Locks`, `syncx.KeyedLocks`, `syncx.Lifetime`, `SnapshotPins`, and dataplane `Connections`/`config_revision`/`fenced` gates. Confirm long-running host or guest I/O never holds `WriteTx`, `errs.StatusUncertain` / `errs.StatusTemporary` observations preserve live state, and state writes precede external effects (tombstone-first `deleting`, `creating`/`capturing`/`importing` before side effects, `fenced=1` before `configure` teardown).
-- Inspect the commit history of the exact file and symbol before simplifying any fail-closed guardrail in `internal/host/`, `internal/egress/`, `internal/store/credential/`, or `guest/` so security invariants are preserved rather than stripped as boilerplate: PID/`start_time`/cgroup/`/proc/PID/maps` COW verification, controlled-root `O_NOFOLLOW`/symlink-free deletion, `none`/`proxy`/`direct` NIC-off-first transitions, secret confinement to `credentials/secrets/` (never SQLite, backups, or guest), and Control vs. Workload isolation.
-- For `unsafe` and Linux syscall wrappers (`guest/init`, `guest/agent`, `internal/fsx`, `internal/host/{storage,net}`), trace fd ownership (`OwnedFd`/`FD_CLOEXEC`), credential/group switching (`setfsuid`/`setfsgid`/`setgroups`), signal/process-group reaping, and ioctl/struct layouts against commit history before simplifying.
-- Read APIs, CLI commands, and internal helpers from the caller's perspective, watching for hidden state transitions, leaking diagnostics (keep `errs.InvalidInput` for caller-facing validation), or wire/retry drift across `internal/api/`, `sdk/`, `types/`, `protocol/`, and `guest/agent/`.
-- In tests, harnesses, and scripts, check what fixtures keep alive or clean up, whether assertions verify real observable behavior rather than mirroring private helpers, and whether `test/fake` / `test/harness` still reflect production invariants.
-
-Open the report in the conversation with the inspected short SHA, scope, and any round-specific focus or constraints. Rank the worthwhile findings, separating straightforward internal simplifications from broader design, wire/API, or schema proposals. For each, give:
-
-- current code and real call sites (exact file paths, line ranges, symbols, and relevant commits, PRs, or `WORKAROUND.md` entries),
-- why the change helps given that code's role (state/lock/recovery clarity in control plane, fail-closed simplicity or hot-path cost in `internal/host/`, minimal syscall/portal surface in `guest/`, or oracle clarity in tests/scripts),
-- proposed simplification or redesign,
-- any public API, CLI, wire protocol, schema, or behavior impact,
-- the exact behavior or verification target (`just` recipe or test) that distinguishes a correct change.
-
-Surface suspected correctness or security bugs separately and label what has and has not been verified. An empty or short list is a valid result. End the survey after reporting it.
-
-## Implement selected findings
-
-When the user selects items to implement, carry those items and their review constraints forward. Use one reviewable commit per item in one PR by default, following the user's direction on separate PRs or local branch delivery. Confirm a suspected bug with a focused regression test before presenting it as a fix.
-
-Follow the repository workflow in `justfile`, `scripts/README.md`, and `docs/README.md` (running inside `nix develop` when host tools are missing):
-
-- **Codegen, style & docs**: regenerate `sqlc` bindings with `just generate-sql` whenever `internal/migration/`, `*/queries.sql`, or `sqlc.yaml` changes; keep formatting, lints, and complexity budgets green (`just fmt`, `just check`, `just lint`, `just check-sql`, `just check-loong`, `just check-funclen`); update contract docs in `docs/` or component `README.md` only when an observable contract changes.
-- **Verification by boundary**:
-  - Core Go & Rust changes: `just test` and `just test-race`.
-  - Cross-process daemon, CLI, or guest protocol changes: `just integration` (and `just guest` when static musl guest binaries or packaging change).
-  - Native EROFS/umoci or Btrfs COW/subvolume/doctor changes: `just test-native` (`SANDBOX_REQUIRE_EROFS_TESTS=1`) and `just test-btrfs`.
-  - Kernel/namespace or KVM boundary changes: `just kernel-capture-isolation`, `just kernel-host-policy`, or `just e2e-guest-image` / `just e2e-runtime` when required privileges and materials are present.
-  - Hot-path or allocation claims: compare immediately before and after the relevant commit with the same target, toolchain, flags, and workload.
-
-Record exact commands run, PASS/FAIL/SKIP or BLOCKED status (explicitly noting missing tools, privileges, or materials), and any measurements with their limits. Return the commit list (and PR link if opened) alongside validation results for review.
+- **Domain & contract fidelity (`DESIGN.md` §2–§3, §5, §7)**:
+  - Public objects remain strictly `Image` (node-public, no TTL), `Snapshot` (`namespace`-private full machine state, no TTL, no disk-only or public variant), and `Sandbox` (`namespace`-private, sole TTL holder); `Instance` and `Standby Cache` stay hidden internal carriers (`standby -> active -> releasing` takeover is strictly one-way).
+  - Persisted `Sandbox` mutations advance monotonic `revision` (`+1`; unchanged on online `Capture` and daemon hot adoption), honor optional `expected_revision` CAS (`Conflict` on mismatch with zero side effects), and keep `revision` out of offline `Capability` tokens.
+  - Cross-`namespace` access collapses to `NotFound`. Outbound policy uses declarative `(allowed_hosts, SealedBlob)` updated host-side via `SetEgress` (empty `allowed_hosts` = air-gapped; zero guest env touch, zero mode enum).
+  - Errors crossing `internal/api` map to the 10 canonical categories with explicit 3-state recovery (`Retryable`, `NonRetryable`, `OutcomeUnknown`) and strip secret values, auth headers (`Authorization`/`Cookie`), full upstream URLs/queries, host paths, SQL statements, and stack traces.
+- **Trust boundaries & acyclic DAG (`DESIGN.md` §6)**:
+  - Enforce `cmd/* -> internal/api -> internal/core -> internal/{store,storage,runtime}` with zero reverse imports and zero lateral imports across `internal/storage`, `internal/runtime`, and `internal/egress`.
+  - `internal/core` is the sole `internal/store` reader/writer and never proxies workload or outbound byte streams (`internal/api` bridges `Workload` vsock directly after `core` admission grant).
+  - `internal/storage`, `internal/runtime`, and `internal/egress` hold zero persistent state: OCI archive extraction stays isolated in the unprivileged `unpack` subprocess; `runtime` targets Cloud Hypervisor directly (no multi-VMM abstraction, zero virtual NIC/TAP/L3 forwarding, exclusive non-reused leaf `cgroup v2` teardown rather than bare PID kill); `silo-egress` exclusively holds `SealedBlob` and MITM CA private keys in unprivileged memory; `guest` physically isolates `Control` vs. `Workload` vsock portals.
+- **Concurrency, crash consistency & fail-closed invariants (`DESIGN.md` §4)**:
+  - SQLite write transactions never span external host, VMM, `unpack`, IPC, or guest I/O. Transitions crossing physical side effects persist `(state, pending_op, target_id)` and quota reservations first, rolling back cleanly as `Retryable` before the first irreversible business side effect (including `Standby Cache` eviction) and sealing post-boundary interruptions as `OutcomeUnknown`.
+  - `Admission Gate` (`closed | open(instance_id)`) opens only after guest hygiene reset (wall clock, CRNG reseed, hostname, and forced reset of inherited workload sessions & half-open outbound sockets), empty offline `netns`, and `silo-egress` binding succeed, and closes (severing active inbound streams + revoking egress) prior to leaving `running`.
+  - `SetEgress` policy narrowing immediately severs non-compliant live outbound flows; synchronous local audit write failure rejects the outbound flow (fail-closed); hard capacity quota returns to the ledger only after physical `released` / file deletion confirmation.
+- **Data-first simplicity & zero internal debt**:
+  - Dissolve special-case branches and glue code by redesigning state structs and transitions; prune over-broad exports, pass-through wrappers, speculative hooks, and backward-compatibility shims for unpublished internals.
+  - Edit SQLite schema and queries at their `internal/store` SQL source and regenerate via `just generate-sql` rather than editing generated `dbgen` code. For `unsafe` and Linux syscall paths (`guest/{init,agent}`, namespaces, `cgroup v2`, mounts, `O_NOFOLLOW`), verify fd ownership (`FD_CLOEXEC`), uid/gid drop ordering, and error confinement.
+- **Regression-only tests (anti-slop bar)**:
+  - Every test must fail on a real behavioral or invariant regression. Delete or rewrite tests that mirror literals/constants, assert trivial branch wiring, duplicate static type checks, unit-test isolated helper functions without a private invariant, invent throwaway fake daemons before `cmd/silo` + `internal/api` exist, or match non-contractual debug/log strings.
+  - Enforce two-tier placement: Go package tests strictly for private invariants / isolated kernel error paths unreachable from black-box flows, Rust `guest/` tests in existing Cargo test directories (`guest/agent/tests/` and crate tests), and real microVM black-box suites in standalone `e2e/` (`e2e/go.mod`) once the daemon is wired.

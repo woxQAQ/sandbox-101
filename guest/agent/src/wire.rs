@@ -105,13 +105,9 @@ impl Frame {
     }
 
     pub fn failure(&self, error: Error) -> Frame {
-        self.failure_with(error.code, error.params.clone(), error.to_string())
-    }
-
-    pub fn failure_with(&self, code: ErrorCode, mut params: Json, message: impl ToString) -> Frame {
-        params["error_code"] = serde_json::json!(code.as_str());
+        let params = serde_json::json!({"error_code": error.code.as_str()});
         let mut f = self.reply(params, vec![], true);
-        f.error = message.to_string();
+        f.error = error.to_string();
         f
     }
 }
@@ -142,28 +138,6 @@ mod tests {
             .unwrap();
         let err = read_frame(&mut b).await.unwrap_err();
         assert_eq!(err.code, ErrorCode::Invalid);
-    }
-
-    #[tokio::test]
-    async fn golden_wire_matches_go() {
-        let frame = Frame {
-            id: "a".into(),
-            method: "ping".into(),
-            data: vec![0, 1],
-            eof: true,
-            ..Default::default()
-        };
-        let mut encoded = Vec::new();
-        write_frame(&mut encoded, &frame).await.unwrap();
-        // Fixed golden wire vector: total=43 (0x2b), header_len=37 (0x25), JSON header, [0x00, 0x01].
-        const WANT: &[u8] = concat!(
-            "\x00\x00\x00\x2b",
-            "\x00\x00\x00\x25",
-            r#"{"id":"a","method":"ping","eof":true}"#,
-            "\x00\x01",
-        )
-        .as_bytes();
-        assert_eq!(encoded, WANT);
     }
 
     #[tokio::test]

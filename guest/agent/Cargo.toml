@@ -12,3 +12,6 @@ tempfile = "3"
 tokio = { version = "1", features = ["full"] }
 tokio-util = { version = "0.7", features = ["rt"] }
 tokio-vsock = "0.7"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }

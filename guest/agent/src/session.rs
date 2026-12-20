@@ -1,6 +1,6 @@
 use crate::{
     Agent, env_map,
-    process::{command_with_env, random_id},
+    process::{command_with_defaults, random_id},
     server::Output,
     string,
     wire::CHUNK,
@@ -79,11 +79,18 @@ pub async fn dispatch(agent: &Arc<Agent>, out: &Output) -> Result<()> {
             config["argv"] = json!([]);
             let defaults = env_map(&p)?;
             let environment = agent.environment().await?;
+            let (default_workdir, default_user) = agent.default_workdir_and_user().await;
             for key in environment.keys().chain(defaults.keys()) {
                 ensure!(shell_key(key), "invalid shell environment key");
             }
             let injected = environment.keys().chain(defaults.keys()).cloned().collect();
-            let mut cmd = command_with_env(agent, &config, environment)?;
+            let mut cmd = command_with_defaults(
+                agent,
+                &config,
+                environment,
+                &default_workdir,
+                &default_user,
+            )?;
             cmd.stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped());
@@ -200,8 +207,10 @@ pub async fn execute(agent: &Arc<Agent>, out: &Output) -> Result<()> {
     let result = tokio::time::timeout(Duration::from_secs(300), async {
         ensure!(!session.has_exited(), Conflict => "session {id} shell exited");
         session.injected = next_injected;
-        session.stdin.write_all(script.as_bytes()).await?;
-        session.stdin.flush().await?;
+        tokio::select! {
+            _ = out.cancel.cancelled() => bail!(Internal => "connection closed"),
+            result = session.stdin.write_all(script.as_bytes()) => result?,
+        }
         let mut stdout=vec![0;CHUNK];let mut stderr=vec![0;CHUNK];let mut status=Vec::new();let mut code=None;
         let mut completion_byte = [0u8; 1];
         loop {

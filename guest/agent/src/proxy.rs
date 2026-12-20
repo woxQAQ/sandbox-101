@@ -28,24 +28,31 @@ pub async fn listeners(agent: Arc<Agent>) -> Result<()> {
         let Ok(permit) = slots.clone().try_acquire_owned() else {
             continue;
         };
-        let agent = agent.clone();
-        tokio::spawn(async move {
+        let bridge = bridge(&agent, async move {
             let _permit = permit;
-            let mut policy = agent.policy_changed.subscribe();
-            if agent.activation.lock().await.network != "proxy" {
-                return;
-            }
-            let host = tokio::select! {
-                _=policy.changed()=>return,
-                result=tokio::time::timeout(Duration::from_secs(5),VsockStream::connect(VsockAddr::new(2,port)))=>match result{Ok(Ok(s))=>s,_=>return}
-            };
-            let mut host = host;
-            tokio::select! {
-                _=policy.changed()=>{},
-                _=tokio::io::copy_bidirectional(&mut guest,&mut host)=>{},
-            }
+            let mut host = tokio::time::timeout(
+                Duration::from_secs(5),
+                VsockStream::connect(VsockAddr::new(2, port)),
+            )
+            .await??;
+            tokio::io::copy_bidirectional(&mut guest, &mut host).await?;
+            Ok(())
         });
+        tokio::spawn(bridge);
     }
+}
+
+fn bridge(
+    agent: &Arc<Agent>,
+    io: impl Future<Output = Result<()>> + 'static,
+) -> impl Future<Output = Result<()>> + 'static {
+    let state = agent.clone();
+    crate::Streams::track(Some(&agent.outbound), async move {
+        if state.quiesced.load(std::sync::atomic::Ordering::SeqCst) {
+            return Ok(());
+        }
+        io.await
+    })
 }
 
 pub async fn raw_port_forward<S>(mut stream: S, request: crate::wire::Frame) -> Result<()>
@@ -85,4 +92,33 @@ where
     .await?;
     tokio::io::copy_bidirectional(&mut stream, &mut guest).await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn reset_cancels_both_pending_and_unscheduled_dials() {
+        let agent = Agent::new(crate::Config::default());
+        agent.outbound.open();
+        let pending = bridge(&agent, std::future::pending());
+        tokio::pin!(pending);
+        tokio::select! {
+            biased;
+            _ = &mut pending => panic!("dial ended before reset"),
+            _ = tokio::task::yield_now() => {}
+        }
+        let queued = bridge(&agent, async {
+            panic!("inherited dial started during reset")
+        });
+        let (reset, first, second) = tokio::time::timeout(Duration::from_secs(1), async {
+            tokio::join!(biased; agent.reset_workloads(), pending, queued)
+        })
+        .await
+        .unwrap();
+        reset.unwrap();
+        first.unwrap();
+        second.unwrap();
+    }
 }

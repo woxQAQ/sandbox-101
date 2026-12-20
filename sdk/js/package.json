@@ -1,7 +1,7 @@
 {
   "name": "@silo/sdk",
   "version": "0.1.0",
-  "description": "Native TypeScript/JavaScript SDK for Silo microVM sandbox control plane and sandbox-v1 guest RPC (Node.js & Bun)",
+  "description": "Native TypeScript/JavaScript SDK for Silo microVM sandbox control plane and silo-v1 guest RPC (Node.js & Bun)",
   "type": "module",
   "engines": {
     "node": ">=20.0.0"
@@ -18,7 +18,7 @@
     "src"
   ],
   "scripts": {
-    "build": "tsc -p tsconfig.json",
+    "build": "tsc -p tsconfig.build.json",
     "test:bun": "bun test test/",
     "test:node": "node --test test/wire.test.ts test/client.test.ts"
   },
