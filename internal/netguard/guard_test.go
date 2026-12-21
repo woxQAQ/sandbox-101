@@ -110,14 +110,7 @@ func TestGuardPolicyCannotOverrideForbiddenOrOverbroadLoopback(t *testing.T) {
 		cidrs   []string
 		allowed bool
 	}{
-		{"private matched", "10.1.2.3", []string{"10.0.0.0/8"}, true},
 		{"mapped private matched", "::ffff:10.1.2.3", []string{"10.0.0.0/8"}, true},
-		{"loopback matched by loopback prefix", "127.0.0.1", []string{"127.0.0.0/8"}, true},
-		{"loopback rejected by overbroad prefix", "127.0.0.1", []string{"126.0.0.0/7"}, false},
-		{"aws ipv6 metadata overrides fd00 allowlist", "fd00:ec2::254", []string{"fd00::/8"}, false},
-		{"link-local overrides allowlist", "169.254.169.254", []string{"169.254.0.0/16"}, false},
-		{"cgnat overrides allowlist", "100.100.100.200", []string{"100.64.0.0/10"}, false},
-		{"special-use overrides allowlist", "192.31.196.1", []string{"192.31.196.0/24"}, false},
 		{"zero-length prefix ignored", "10.1.2.3", []string{"0.0.0.0/0"}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

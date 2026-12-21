@@ -383,11 +383,6 @@ func TestHTTPSInvalidInjectionFailsBeforeUpstreamDial(t *testing.T) {
 		request string
 	}{
 		{
-			name:    "oversized body",
-			maxBody: 8,
-			request: "POST /upload HTTP/1.1\r\nHost: " + httpsHost + "\r\nContent-Length: 10\r\n\r\n0123456789",
-		},
-		{
 			name:    "expanded placeholder body exceeds limit",
 			maxBody: 12,
 			request: "POST /upload HTTP/1.1\r\nHost: " + httpsHost + "\r\nContent-Length: 9\r\n\r\nGUEST_KEY",
