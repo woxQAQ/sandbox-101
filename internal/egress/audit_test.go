@@ -129,15 +129,15 @@ func TestAuditIOFailureBlocksTCP(t *testing.T) {
 		g := &guardTrace{
 			answers: []netip.Addr{netip.MustParseAddr("8.8.8.8")},
 		}
-		cfg := g.config()
+		guard := g.guard()
 		r := auditFixture()
 		var failure error
-		cfg.BeforeDial = func() error {
+		guard.BeforeDial = func() error {
 			g.steps = append(g.steps, "audit")
 			failure = s.WriteSync(r)
 			return failure
 		}
-		_, _, err = ResolveAndDialVerified(t.Context(), cfg, r.Host, r.Port)
+		_, err = dialVerified(t.Context(), guard, r.Host, r.Port)
 		if failure == nil || !errors.Is(err, failure) || s.Healthy() || !slices.Equal(g.steps, []string{"ip api.example.org", "audit"}) {
 			t.Errorf("%s steps %v, write %v, guard %v", path, g.steps, failure, err)
 		}

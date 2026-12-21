@@ -50,9 +50,6 @@ func ApplySecretRules(req *http.Request, rules []types.SecretRule, maxBodyBytes 
 			return nil, errInjection
 		}
 		if rule.Kind == types.SecretInjectionHeader {
-			if !injectable(rule.Header) {
-				return nil, errInjection
-			}
 			headers.Set(rule.Header, rule.Value)
 		} else {
 			pairs = append(pairs, rule.Placeholder, rule.Value)
@@ -81,14 +78,6 @@ func ApplySecretRules(req *http.Request, rules []types.SecretRule, maxBodyBytes 
 	return names, nil
 }
 
-func injectable(key string) bool {
-	switch http.CanonicalHeaderKey(key) {
-	case "Forwarded", "X-Forwarded-Host", "X-Forwarded-Port", "X-Forwarded-Proto", "X-Original-Url", "X-Rewrite-Url":
-		return false
-	}
-	return types.ValidateInjectionHeader(key) == nil
-}
-
 type substitution struct {
 	replacer  *strings.Replacer
 	remaining int64
@@ -106,7 +95,7 @@ func (s *substitution) injectHeaders(src, dst http.Header) ([]string, error) {
 			continue
 		}
 		dst[key] = values
-		if s.replacer == nil || !injectable(key) {
+		if s.replacer == nil || types.ValidateInjectionHeader(key) != nil {
 			continue
 		}
 		out := slices.Clone(values)

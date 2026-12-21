@@ -254,7 +254,23 @@ func ValidateInjectionHeader(name string) error {
 		}
 	}
 	switch strings.ToLower(name) {
-	case "host", "content-length", "transfer-encoding", "connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "proxy-connection", "te", "trailer", "upgrade":
+	case "host",
+		"content-length",
+		"transfer-encoding",
+		"connection",
+		"keep-alive",
+		"proxy-authenticate",
+		"proxy-authorization",
+		"proxy-connection",
+		"te",
+		"trailer",
+		"upgrade",
+		"forwarded",
+		"x-forwarded-host",
+		"x-forwarded-port",
+		"x-forwarded-proto",
+		"x-original-url",
+		"x-rewrite-url":
 		return errHeader
 	}
 	return nil

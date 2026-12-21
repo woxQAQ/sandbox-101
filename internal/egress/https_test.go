@@ -375,3 +375,41 @@ func TestHTTPSCredentialsRejectPlaintext(t *testing.T) {
 		t.Error("proxy dialed upstream for a plaintext credential request")
 	}
 }
+
+func TestHTTPSInvalidInjectionFailsBeforeUpstreamDial(t *testing.T) {
+	p := httpsBind(t, func(http.ResponseWriter, *http.Request) {
+		t.Error("invalid injection request reached upstream")
+	})
+	p.svc.cfg.MaxPlaceholderBodyBytes = 8
+	conn := p.httpsTunnel(t, protocol.EgressHTTPVsockPort, httpsHost)
+	body := "0123456789"
+	_, err := fmt.Fprintf(conn, "POST /upload HTTP/1.1\r\nHost: %s\r\nContent-Length: %d\r\n\r\n%s", httpsHost, len(body), body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	httpsRejected(t, conn)
+	if p.origin.dials.Load() != 0 {
+		t.Fatalf("proxy dialed upstream %d times despite invalid injection", p.origin.dials.Load())
+	}
+	data, err := os.ReadFile(p.audit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sawDeny, sawInject bool
+	dec := json.NewDecoder(bytes.NewReader(data))
+	for dec.More() {
+		var rec AuditRecord
+		if err := dec.Decode(&rec); err != nil {
+			t.Fatal(err)
+		}
+		if rec.Decision == AuditDecisionDeny && rec.Reason == "invalid_injection" {
+			sawDeny = true
+		}
+		if rec.Decision == AuditDecisionInject {
+			sawInject = true
+		}
+	}
+	if !sawDeny || sawInject {
+		t.Fatalf("expected only invalid_injection deny audit, sawDeny=%v sawInject=%v log=%s", sawDeny, sawInject, data)
+	}
+}

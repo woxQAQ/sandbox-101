@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/woxQAQ/silo/internal/netguard"
 	"github.com/woxQAQ/silo/types"
 )
 
@@ -193,12 +195,10 @@ func (t *registryTransport) hubToken(ctx context.Context) (string, error) {
 }
 
 func registryNetwork(private []netip.Prefix) *http.Transport {
-	resolver := &net.Resolver{
-		PreferGo:     true,
-		StrictErrors: true,
-	}
-	dialer := &net.Dialer{
-		Timeout: 10 * time.Second,
+	guard := netguard.Guard{
+		Policy: netguard.Policy{
+			AllowedPrivateCIDRs: private,
+		},
 	}
 	return &http.Transport{
 		MaxResponseHeaderBytes: metadataLimit,
@@ -206,61 +206,18 @@ func registryNetwork(private []netip.Prefix) *http.Transport {
 		IdleConnTimeout:        30 * time.Second,
 		TLSHandshakeTimeout:    10 * time.Second,
 		DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
-			host, port, err := net.SplitHostPort(address)
-			if err != nil {
+			conn, err := guard.DialContext(ctx, network, address)
+			if err == nil {
+				return conn, nil
+			}
+			switch {
+			case errors.Is(err, netguard.ErrInvalidDestination), errors.Is(err, netguard.ErrForbiddenAddress):
 				return nil, types.NewError(types.ErrCodeInvalidInput, "registry.dial", "", nil)
-			}
-			ips, err := resolver.LookupNetIP(ctx, "ip", host)
-			if err != nil || len(ips) == 0 {
+			case errors.Is(err, netguard.ErrResolveFailed):
 				return nil, types.NewError(types.ErrCodeUnavailable, "registry.resolve", "", nil)
+			default:
+				return nil, types.NewError(types.ErrCodeUnavailable, "registry.dial", "", nil)
 			}
-			// Reject mixed answers before opening any socket. Never resolve again.
-			for _, ip := range ips {
-				if !registryIPAllowed(ip.Unmap(), private) {
-					return nil, types.NewError(types.ErrCodeInvalidInput, "registry.dial", "", nil)
-				}
-			}
-			for _, ip := range ips {
-				conn, err := dialer.DialContext(ctx, network, net.JoinHostPort(ip.Unmap().String(), port))
-				if err == nil {
-					return conn, nil
-				}
-			}
-			return nil, types.NewError(types.ErrCodeUnavailable, "registry.dial", "", nil)
 		},
 	}
-}
-
-var registryReserved = []netip.Prefix{
-	netip.MustParsePrefix("0.0.0.0/8"),
-	netip.MustParsePrefix("100.64.0.0/10"),
-	netip.MustParsePrefix("168.63.129.16/32"),
-	netip.MustParsePrefix("fd00:ec2::254/128"),
-	netip.MustParsePrefix("192.0.0.0/24"),
-	netip.MustParsePrefix("192.0.2.0/24"),
-	netip.MustParsePrefix("192.88.99.0/24"),
-	netip.MustParsePrefix("198.18.0.0/15"),
-	netip.MustParsePrefix("198.51.100.0/24"),
-	netip.MustParsePrefix("203.0.113.0/24"),
-	netip.MustParsePrefix("240.0.0.0/4"),
-	netip.MustParsePrefix("2001::/23"),
-	netip.MustParsePrefix("2001:db8::/32"),
-	netip.MustParsePrefix("2002::/16"),
-	netip.MustParsePrefix("3fff::/20"),
-}
-
-var registryGlobalIPv6 = netip.MustParsePrefix("2000::/3")
-
-func registryIPAllowed(ip netip.Addr, private []netip.Prefix) bool {
-	if ip.Zone() != "" || slices.ContainsFunc(registryReserved, func(p netip.Prefix) bool {
-		return p.Contains(ip)
-	}) {
-		return false
-	}
-	if ip.IsPrivate() || ip.IsLoopback() {
-		return slices.ContainsFunc(private, func(p netip.Prefix) bool {
-			return p.Contains(ip) && (!ip.IsLoopback() || p.Masked().Addr().IsLoopback())
-		})
-	}
-	return ip.IsGlobalUnicast() && (ip.Is4() || registryGlobalIPv6.Contains(ip))
 }

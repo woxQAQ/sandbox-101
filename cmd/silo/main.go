@@ -85,10 +85,6 @@ func (c DaemonConfig) openService(ctx context.Context) (*core.Service, error) {
 	if c.CompatFingerprint != "" && c.CompatFingerprint != fingerprint {
 		return nil, errors.New("configured compat_fingerprint differs from host")
 	}
-	regCfg, err := c.storageRegistryConfig()
-	if err != nil {
-		return nil, err
-	}
 	host, err := storage.NewHostManager(storage.Config{
 		DataDir:           c.DataDir,
 		HostArch:          c.HostArch,
@@ -97,7 +93,7 @@ func (c DaemonConfig) openService(ctx context.Context) (*core.Service, error) {
 			UID: &c.UnpackUID,
 			GID: &c.UnpackGID,
 		},
-		Registry:       regCfg,
+		Registry:       c.Registry.RegistryConfig,
 		MkfsExt4Binary: c.MkfsExt4Binary,
 	})
 	if err != nil {

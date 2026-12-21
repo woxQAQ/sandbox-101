@@ -2,9 +2,12 @@ package main
 
 import (
 	"encoding/json"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/woxQAQ/silo/internal/storage"
 )
 
 // Exercise the same strict decoder for the shipped example and any rendered
@@ -99,19 +102,21 @@ func TestRegistryWiringAndAuthFileIsolation(t *testing.T) {
 		StorePath: filepath.Join(dir, "node.db"),
 		RunDir:    "/run-silo-test",
 		Registry: RegistryConfig{
-			AllowCreatePull:          true,
-			AllowedRegistries:        []string{"docker.io/library"},
-			AllowedPrivateRegistries: []string{"127.0.0.1:5000"},
-			AllowedPrivateCIDRs:      []string{"127.0.0.1/32"},
-			AuthFile:                 priv,
+			RegistryConfig: storage.RegistryConfig{
+				AllowedRegistries:        []string{"docker.io/library"},
+				AllowedPrivateRegistries: []string{"127.0.0.1:5000"},
+				AllowedPrivateCIDRs:      []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")},
+				AuthFile:                 priv,
+			},
+			AllowCreatePull: true,
 		},
 	}
-	reg, err := cfg.storageRegistryConfig()
-	if err != nil {
-		t.Fatalf("storageRegistryConfig: %v", err)
+	if err := cfg.Registry.Validate(); err != nil {
+		t.Fatalf("Registry.Validate: %v", err)
 	}
+	reg := cfg.Registry.RegistryConfig
 	if reg.AuthFile != priv || len(reg.AllowedPrivateCIDRs) != 1 || reg.AllowedPrivateCIDRs[0].String() != "127.0.0.1/32" {
-		t.Fatalf("unexpected mapped storage registry config: %+v", reg)
+		t.Fatalf("unexpected storage registry config: %+v", reg)
 	}
 	for _, mode := range []os.FileMode{0o400, 0o600, 0o500, 0o700, 0o640, 0o604, 0o200} {
 		if err := os.Chmod(priv, mode); err != nil {

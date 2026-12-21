@@ -25,21 +25,31 @@ const (
 
 // RegistryConfig limits remote byte transfers. Only the offline worker decodes layers.
 type RegistryConfig struct {
-	AllowedRegistries           []string
-	AllowedPrivateRegistries    []string
-	AllowedPrivateCIDRs         []netip.Prefix
-	AllowInsecureHTTPRegistries []string
-	AuthFile                    string
-	MaxMetadataBytes            int64
-	MaxCompressedPullBytes      int64
-	PullTimeout                 time.Duration
-	StallWindow                 time.Duration
-	StallMinBytes               int64
+	AllowedRegistries           []string       `json:"allowed_registries,omitempty"`
+	AllowedPrivateRegistries    []string       `json:"allowed_private_registries,omitempty"`
+	AllowedPrivateCIDRs         []netip.Prefix `json:"allowed_private_cidrs,omitempty"`
+	AllowInsecureHTTPRegistries []string       `json:"allow_insecure_http_registries,omitempty"`
+	AuthFile                    string         `json:"auth_file,omitempty"`
+	MaxMetadataBytes            int64          `json:"max_metadata_bytes,omitempty"`
+	MaxCompressedPullBytes      int64          `json:"max_compressed_pull_bytes,omitempty"`
+	PullTimeout                 time.Duration  `json:"pull_timeout,omitempty"`
+	StallWindow                 time.Duration  `json:"stall_window,omitempty"`
+	StallMinBytes               int64          `json:"stall_min_bytes,omitempty"`
+}
+
+// ApplyDefaults fills unset transport limits with host defaults.
+func (c *RegistryConfig) ApplyDefaults() {
+	c.MaxMetadataBytes = cmp.Or(c.MaxMetadataBytes, DefaultMaxMetadataBytes)
+	c.MaxCompressedPullBytes = cmp.Or(c.MaxCompressedPullBytes, DefaultMaxCompressedPullBytes)
+	c.PullTimeout = cmp.Or(c.PullTimeout, DefaultRegistryPullTimeout)
+	c.StallWindow = cmp.Or(c.StallWindow, DefaultRegistryStallWindow)
+	c.StallMinBytes = cmp.Or(c.StallMinBytes, DefaultRegistryStallMinBytes)
 }
 
 // Validate checks the effective transport bounds and canonical policy entries.
 func (c RegistryConfig) Validate() error {
-	if min(c.MaxMetadataBytes, c.MaxCompressedPullBytes, c.StallMinBytes) <= 0 || min(c.PullTimeout, c.StallWindow) <= 0 || c.MaxCompressedPullBytes == math.MaxInt64 {
+	c.ApplyDefaults()
+	if min(c.MaxMetadataBytes, c.MaxCompressedPullBytes, c.StallMinBytes) <= 0 || min(c.PullTimeout, c.StallWindow) <= 0 || max(c.MaxMetadataBytes, c.MaxCompressedPullBytes, c.StallMinBytes) == math.MaxInt64 {
 		return errors.New("invalid registry pull bounds")
 	}
 	if p := c.AuthFile; p != "" {
@@ -68,11 +78,7 @@ func (c RegistryConfig) Validate() error {
 }
 
 func (c *RegistryConfig) defaults() error {
-	c.MaxMetadataBytes = cmp.Or(c.MaxMetadataBytes, DefaultMaxMetadataBytes)
-	c.MaxCompressedPullBytes = cmp.Or(c.MaxCompressedPullBytes, DefaultMaxCompressedPullBytes)
-	c.PullTimeout = cmp.Or(c.PullTimeout, DefaultRegistryPullTimeout)
-	c.StallWindow = cmp.Or(c.StallWindow, DefaultRegistryStallWindow)
-	c.StallMinBytes = cmp.Or(c.StallMinBytes, DefaultRegistryStallMinBytes)
+	c.ApplyDefaults()
 	return c.Validate()
 }
 

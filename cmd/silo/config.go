@@ -11,7 +11,6 @@ import (
 	"io"
 	"math"
 	"net"
-	"net/netip"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -19,22 +18,17 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/woxQAQ/silo/internal/core"
 	vmm "github.com/woxQAQ/silo/internal/runtime"
 	"github.com/woxQAQ/silo/internal/storage"
 	"github.com/woxQAQ/silo/types"
 )
 
-// Default daemon intervals, graceful shutdown bounds, and remote registry pull
-// concurrency/timeout safeguards.
+// Default daemon intervals and graceful shutdown bounds.
 const (
-	DefaultEgressDialTimeout              = 5 * time.Second
-	DefaultMaintenanceInterval            = 5 * time.Second
-	DefaultShutdownTimeout                = 15 * time.Second
-	DefaultMaxConcurrentPulls             = 4
-	DefaultMaxConcurrentPullsPerNamespace = 2
-	DefaultPullTimeout                    = 10 * time.Minute
-	DefaultPullStallWindow                = 30 * time.Second
-	DefaultPullStallMinBytes              = 64 << 10
+	DefaultEgressDialTimeout   = 5 * time.Second
+	DefaultMaintenanceInterval = 5 * time.Second
+	DefaultShutdownTimeout     = 15 * time.Second
 )
 
 // RegistryConfig defines host-side policy, authentication, concurrency quotas,
@@ -42,27 +36,17 @@ const (
 // block omitted preserves full backward compatibility with existing host
 // configurations (CreateSandbox on-demand pull disabled by default).
 type RegistryConfig struct {
-	AllowCreatePull                bool          `json:"allow_create_pull,omitempty"`
-	AllowedRegistries              []string      `json:"allowed_registries,omitempty"`
-	AllowedPrivateRegistries       []string      `json:"allowed_private_registries,omitempty"`
-	AllowedPrivateCIDRs            []string      `json:"allowed_private_cidrs,omitempty"`
-	AllowInsecureHTTPRegistries    []string      `json:"allow_insecure_http_registries,omitempty"`
-	AuthFile                       string        `json:"auth_file,omitempty"`
-	MaxConcurrentPulls             int           `json:"max_concurrent_pulls,omitempty"`
-	MaxConcurrentPullsPerNamespace int           `json:"max_concurrent_pulls_per_namespace,omitempty"`
-	PullTimeout                    time.Duration `json:"pull_timeout,omitempty"`
-	StallWindow                    time.Duration `json:"stall_window,omitempty"`
-	StallMinBytes                  uint64        `json:"stall_min_bytes,omitempty"`
-	MaxMetadataBytes               uint64        `json:"max_metadata_bytes,omitempty"`
-	MaxCompressedPullBytes         uint64        `json:"max_compressed_pull_bytes,omitempty"`
+	storage.RegistryConfig
+
+	AllowCreatePull                bool `json:"allow_create_pull,omitempty"`
+	MaxConcurrentPulls             int  `json:"max_concurrent_pulls,omitempty"`
+	MaxConcurrentPullsPerNamespace int  `json:"max_concurrent_pulls_per_namespace,omitempty"`
 }
 
 func (r *RegistryConfig) defaults() {
-	r.MaxConcurrentPulls = cmp.Or(r.MaxConcurrentPulls, DefaultMaxConcurrentPulls)
-	r.MaxConcurrentPullsPerNamespace = cmp.Or(r.MaxConcurrentPullsPerNamespace, min(DefaultMaxConcurrentPullsPerNamespace, r.MaxConcurrentPulls))
-	r.PullTimeout = cmp.Or(r.PullTimeout, DefaultPullTimeout)
-	r.StallWindow = cmp.Or(r.StallWindow, DefaultPullStallWindow)
-	r.StallMinBytes = cmp.Or(r.StallMinBytes, DefaultPullStallMinBytes)
+	r.ApplyDefaults()
+	r.MaxConcurrentPulls = cmp.Or(r.MaxConcurrentPulls, core.DefaultMaxConcurrentPulls)
+	r.MaxConcurrentPullsPerNamespace = cmp.Or(r.MaxConcurrentPullsPerNamespace, min(core.DefaultMaxConcurrentPullsPerNamespace, r.MaxConcurrentPulls))
 }
 
 // Validate checks the policy without touching the network or credentials.
@@ -71,34 +55,7 @@ func (r RegistryConfig) Validate() error {
 	if r.MaxConcurrentPullsPerNamespace < 1 || r.MaxConcurrentPullsPerNamespace > r.MaxConcurrentPulls {
 		return errors.New("invalid registry pull concurrency limits")
 	}
-	if min(r.PullTimeout, r.StallWindow) < 0 {
-		return errors.New("negative registry duration")
-	}
-	if max(r.MaxMetadataBytes, r.MaxCompressedPullBytes, r.StallMinBytes) >= math.MaxInt64 {
-		return errors.New("registry byte limit exceeds stream bounds")
-	}
-	if p := r.AuthFile; p != "" && !validDaemonPath(p) {
-		return errors.New("invalid registry auth_file path")
-	}
-	for _, entry := range r.AllowedRegistries {
-		if err := types.ValidateRegistryPrefix(entry); err != nil {
-			return err
-		}
-	}
-	for _, hosts := range [][]string{r.AllowedPrivateRegistries, r.AllowInsecureHTTPRegistries} {
-		for _, host := range hosts {
-			if strings.Contains(host, "/") || types.ValidateRegistryPrefix(host) != nil {
-				return errors.New("expected exact registry host with optional port")
-			}
-		}
-	}
-	for _, cidr := range r.AllowedPrivateCIDRs {
-		prefix, err := netip.ParsePrefix(cidr)
-		if err != nil || prefix.Bits() == 0 || prefix != prefix.Masked() || prefix.Addr().Is4In6() {
-			return errors.New("invalid private registry network prefix")
-		}
-	}
-	return nil
+	return r.RegistryConfig.Validate()
 }
 
 func validDaemonPath(p string) bool {
@@ -193,34 +150,6 @@ func (c DaemonConfig) runtimeConfig() vmm.Config {
 		VMMGID:                c.VMMGID,
 		ConsoleMode:           c.ConsoleMode,
 	}
-}
-
-func (c DaemonConfig) storageRegistryConfig() (storage.RegistryConfig, error) {
-	r := c.Registry
-	r.defaults()
-	if err := r.Validate(); err != nil {
-		return storage.RegistryConfig{}, err
-	}
-	cidrs := make([]netip.Prefix, 0, len(r.AllowedPrivateCIDRs))
-	for _, raw := range r.AllowedPrivateCIDRs {
-		prefix, err := netip.ParsePrefix(raw)
-		if err != nil {
-			return storage.RegistryConfig{}, err
-		}
-		cidrs = append(cidrs, prefix)
-	}
-	return storage.RegistryConfig{
-		AllowedRegistries:           append([]string(nil), r.AllowedRegistries...),
-		AllowedPrivateRegistries:    append([]string(nil), r.AllowedPrivateRegistries...),
-		AllowedPrivateCIDRs:         cidrs,
-		AllowInsecureHTTPRegistries: append([]string(nil), r.AllowInsecureHTTPRegistries...),
-		AuthFile:                    r.AuthFile,
-		MaxMetadataBytes:            int64(r.MaxMetadataBytes),
-		MaxCompressedPullBytes:      int64(r.MaxCompressedPullBytes),
-		PullTimeout:                 r.PullTimeout,
-		StallWindow:                 r.StallWindow,
-		StallMinBytes:               int64(r.StallMinBytes),
-	}, nil
 }
 
 // Validate checks the configuration before any privileged host operations.
