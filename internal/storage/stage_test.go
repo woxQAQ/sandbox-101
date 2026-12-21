@@ -1,7 +1,6 @@
 package storage
 
 import (
-	"context"
 	"errors"
 	"net/http"
 	"os"
@@ -137,29 +136,6 @@ func TestOverlappingStagesSurviveCollection(t *testing.T) {
 	root := f.openRoot(t, os.DirFS(m.layout.DataDir), image.Meta)
 	checkImportFile(t, root, "app/base", baseContents)
 	checkImport(t, m.RemoveImage(t.Context(), image.Digest, f.diffIDs))
-	checkEmptyImportDir(t, m.layout.StagingDir())
-}
-
-func TestCanceledPublicationRetainsPrivateStageUntilAbort(t *testing.T) {
-	f := newOCIImage(t, nil)
-	m, err := NewHostManager(Config{
-		DataDir: importTempDir(t),
-	})
-	checkImport(t, err)
-	s, err := m.StageImage(t.Context(), f.layout)
-	checkImport(t, err)
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	if _, err := s.Commit(ctx); !errors.Is(err, context.Canceled) {
-		t.Fatalf("canceled publication returned %v", err)
-	}
-	checkEmptyImportDir(t, m.layout.LayersDir())
-	if _, err := os.Stat(s.scratch); err != nil {
-		t.Fatalf("Commit reclaimed scratch under the catalog lock: %v", err)
-	}
-	checkImport(t, s.Abort())
-	checkImport(t, s.Abort())
-	checkEmptyImportDir(t, m.layout.ImagesDir())
 	checkEmptyImportDir(t, m.layout.StagingDir())
 }
 

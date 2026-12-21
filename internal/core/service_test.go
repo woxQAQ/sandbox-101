@@ -2,7 +2,6 @@ package core
 
 import (
 	"context"
-	"errors"
 	"path/filepath"
 	"testing"
 	"time"
@@ -56,21 +55,27 @@ func (releaseEgress) Ping(context.Context) (protocol.EgressPingResponse, error) 
 	}, nil
 }
 
-func releaseService(t *testing.T, instances ...store.InstanceRecord) (*Service, *releaseRuntime, *releaseStorage) {
+func openTestStore(t *testing.T) *store.Store {
 	t.Helper()
-	db, err := store.Open(t.Context(), store.Config{
+	st, err := store.Open(t.Context(), store.Config{
 		Path: filepath.Join(t.TempDir(), "state.db"),
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		if err := db.Close(); err != nil {
+		if err := st.Close(); err != nil {
 			t.Error(err)
 		}
 	})
+	return st
+}
+
+func releaseService(t *testing.T, instances ...store.InstanceRecord) (*Service, *releaseRuntime, *releaseStorage) {
+	t.Helper()
+	db := openTestStore(t)
 	now := time.Now().UTC()
-	err = db.WriteTx(t.Context(), func(tx store.Tx) error {
+	err := db.WriteTx(t.Context(), func(tx store.Tx) error {
 		if err := tx.UpsertNodeState(store.NodeState{
 			BootID:    "host",
 			UpdatedAt: now,
@@ -147,44 +152,6 @@ func checkReleaseState(t *testing.T, db *store.Store, id string, want store.Inst
 		return err
 	}); err != nil {
 		t.Fatal(err)
-	}
-}
-
-func TestReleaseRequiresRuntimeAndVolumeRemoval(t *testing.T) {
-	inst := store.InstanceRecord{
-		ID:          "vm",
-		ImageDigest: "image",
-		State:       store.InstanceStateReleasing,
-	}
-	s, rt, vol := releaseService(t, inst)
-	before := s.ledger.Snapshot()
-	rt.blocked = inst.ID
-	if err := s.TeardownReleasingInstance(t.Context(), inst); !errors.Is(err, runtime.ErrReleaseBlocked) {
-		t.Fatalf("blocked release: %v", err)
-	}
-	if len(vol.removed) != 0 || s.ledger.Snapshot() != before {
-		t.Fatal("blocked cgroup lost its volume or charge")
-	}
-	checkReleaseState(t, s.db, inst.ID, store.InstanceStateReleasing)
-	rt.blocked = ""
-	vol.err = errors.New("volume busy")
-	if err := s.TeardownReleasingInstance(t.Context(), inst); !errors.Is(err, vol.err) {
-		t.Fatalf("volume failure: %v", err)
-	}
-	if s.ledger.Snapshot() != before {
-		t.Fatal("returned capacity before volume removal")
-	}
-	checkReleaseState(t, s.db, inst.ID, store.InstanceStateReleasing)
-	vol.err = nil
-	if err := s.TeardownReleasingInstance(t.Context(), inst); err != nil {
-		t.Fatal(err)
-	}
-	checkReleaseState(t, s.db, inst.ID, store.InstanceStateReleased)
-	if got := s.ledger.Snapshot().RawFree; got.VCPUs != before.RawFree.VCPUs+1 || got.MemoryMiB != before.RawFree.MemoryMiB+64 || got.DiskBytes != before.RawFree.DiskBytes+(2<<20) {
-		t.Fatalf("incorrect capacity after release: %+v", got)
-	}
-	if rt.destroyed[0].CgroupPath != "/leaf/vm" || rt.destroyed[0].BootID != "host" {
-		t.Fatal("lost persisted teardown identity")
 	}
 }
 

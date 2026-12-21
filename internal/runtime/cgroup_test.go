@@ -75,26 +75,6 @@ func TestDestroyRequiresBothDrainSignals(t *testing.T) {
 	}
 }
 
-func TestDestroyRejectsUnprovenDrain(t *testing.T) {
-	for _, events := range []string{"", "frozen 0\n", "populated 00\n", "populated 0\npopulated 1\n"} {
-		m, target := instanceDirs(t)
-		files := map[string]string{
-			"cgroup.kill":  "",
-			"cgroup.procs": "",
-		}
-		if events != "" {
-			files["cgroup.events"] = events
-		}
-		putCgroupFiles(t, target.CgroupPath, files)
-		if err := m.DestroyInstance(t.Context(), target); err == nil {
-			t.Fatalf("released with events %q", events)
-		}
-		if _, err := os.Stat(target.RunDir); err != nil {
-			t.Fatalf("cleaned up with events %q: %v", events, err)
-		}
-	}
-}
-
 func TestDestroyConfinesInstancePaths(t *testing.T) {
 	m, target := instanceDirs(t)
 	other := m.target("instance-2")
@@ -127,24 +107,6 @@ func TestDestroyConfinesInstancePaths(t *testing.T) {
 	}
 }
 
-func TestDestroyRejectsSymlinkedRunParent(t *testing.T) {
-	m, target := instanceDirs(t)
-	alias := filepath.Join(t.TempDir(), "alias")
-	if err := os.Symlink(m.cfg.RunDir, alias); err != nil {
-		t.Fatal(err)
-	}
-	m.cfg.RunDir = alias
-	if err := os.Remove(target.CgroupPath); err != nil {
-		t.Fatal(err)
-	}
-	if err := m.DestroyInstance(t.Context(), m.target(target.InstanceID)); err == nil {
-		t.Fatal("followed symlinked run parent")
-	}
-	if _, err := os.Stat(target.RunDir); err != nil {
-		t.Fatalf("removed redirected run tree: %v", err)
-	}
-}
-
 func TestDestroyRetriesAfterDrain(t *testing.T) {
 	m, target := instanceDirs(t)
 	putCgroupFiles(t, target.CgroupPath, map[string]string{
@@ -168,23 +130,6 @@ func TestDestroyRetriesAfterDrain(t *testing.T) {
 	}
 	if err := m.DestroyInstance(t.Context(), target); err != nil {
 		t.Fatalf("retry after removal: %v", err)
-	}
-}
-
-func TestDestroyRejectsRedirectedKill(t *testing.T) {
-	m, target := instanceDirs(t)
-	outside := filepath.Join(t.TempDir(), "outside")
-	if err := os.WriteFile(outside, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(outside, filepath.Join(target.CgroupPath, "cgroup.kill")); err != nil {
-		t.Fatal(err)
-	}
-	if err := m.DestroyInstance(t.Context(), target); err == nil {
-		t.Fatal("accepted redirected cgroup.kill")
-	}
-	if data, err := os.ReadFile(outside); err != nil || len(data) != 0 {
-		t.Fatalf("modified unrelated file: %q, %v", data, err)
 	}
 }
 

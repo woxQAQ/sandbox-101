@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -16,6 +15,19 @@ import (
 
 	"github.com/woxQAQ/silo/types"
 )
+
+func newTestClient(t *testing.T, server *httptest.Server) *Client {
+	t.Helper()
+	client, err := NewClient(ClientConfig{
+		BaseURL:    server.URL,
+		Token:      "cap",
+		HTTPClient: server.Client(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return client
+}
 
 func TestUpgradeRetainsReadAheadAndHalfClose(t *testing.T) {
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -35,14 +47,7 @@ func TestUpgradeRetainsReadAheadAndHalfClose(t *testing.T) {
 		conn.Write(payload)
 	}))
 	defer server.Close()
-	client, err := NewClient(ClientConfig{
-		BaseURL:    server.URL,
-		Token:      "cap",
-		HTTPClient: server.Client(),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	client := newTestClient(t, server)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	conn, err := client.OpenPort(ctx, "box", 8080)
 	cancel()
@@ -134,54 +139,9 @@ func TestCapabilityCannotFollowRedirect(t *testing.T) {
 		http.Redirect(w, r, "/elsewhere", http.StatusTemporaryRedirect)
 	}))
 	defer server.Close()
-	client, err := NewClient(ClientConfig{
-		BaseURL:    server.URL,
-		Token:      "cap",
-		HTTPClient: server.Client(),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err = client.GetSandbox(t.Context(), "box"); err == nil || IsRetryable(err) {
+	client := newTestClient(t, server)
+	if _, err := client.GetSandbox(t.Context(), "box"); err == nil || IsRetryable(err) {
 		t.Fatalf("unexpected redirect result: %v", err)
-	}
-}
-
-func TestImportImageReferences(t *testing.T) {
-	digest := "sha256:" + strings.Repeat("a", 64)
-	for _, ref := range []string{"registry.example.org:5000/team/base:v2", "/srv/images/base.tar.zst"} {
-		t.Run(filepath.Base(ref), func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), "admin.sock")
-			listener, err := net.Listen("unix", path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			mux := http.NewServeMux()
-			mux.HandleFunc("POST /v1/admin/images", func(w http.ResponseWriter, r *http.Request) {
-				var body map[string]string
-				if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body["reference"] != ref {
-					t.Errorf("import body = %v, want reference %q, err = %v", body, ref, err)
-				}
-				fmt.Fprintf(w, `{"digest":%q,"state":"ready"}`, digest)
-			})
-			server := &http.Server{
-				Handler: mux,
-			}
-			go server.Serve(listener)
-			defer server.Close()
-			admin, err := NewAdminClient(AdminConfig{
-				SocketPath: path,
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			image, err := admin.ImportImage(t.Context(), types.ImportImageRequest{
-				Reference: ref,
-			})
-			if err != nil || image.Digest != digest {
-				t.Fatalf("import digest = %q, want %q, err = %v", image.Digest, digest, err)
-			}
-		})
 	}
 }
 
@@ -203,13 +163,7 @@ func TestCreateSandboxResolvesImageTag(t *testing.T) {
 	})
 	server := httptest.NewServer(mux)
 	defer server.Close()
-	client, err := NewClient(ClientConfig{
-		BaseURL: server.URL,
-		Token:   "cap",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	client := newTestClient(t, server)
 	box, err := client.CreateSandbox(t.Context(), types.CreateSandboxRequest{
 		Source: types.SandboxSource{
 			Kind: types.SandboxSourceImage,

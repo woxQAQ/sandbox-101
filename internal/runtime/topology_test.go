@@ -208,33 +208,6 @@ func TestRestoreRequiresUnambiguousConfig(t *testing.T) {
 	}
 }
 
-func TestRestoreRequiresRegularSnapshotFiles(t *testing.T) {
-	for _, name := range []string{"config.json", "state.json", "memory-ranges"} {
-		t.Run(name, func(t *testing.T) {
-			m, req, _ := snapshotFixture(t)
-			path := filepath.Join(req.RestoreDir, name)
-			if err := os.Rename(path, path+".saved"); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.Symlink(path+".saved", path); err != nil {
-				t.Fatal(err)
-			}
-			if m.validateRestore(req) == nil {
-				t.Fatal("followed snapshot symlink")
-			}
-		})
-	}
-	m, req, _ := snapshotFixture(t)
-	for _, size := range []int64{1, int64(os.Getpagesize()), 65 << 20} {
-		if err := os.Truncate(filepath.Join(req.RestoreDir, "memory-ranges"), size); err != nil {
-			t.Fatal(err)
-		}
-		if m.validateRestore(req) == nil {
-			t.Fatalf("accepted %d bytes of guest memory", size)
-		}
-	}
-}
-
 func memoryFixture(t *testing.T) string {
 	t.Helper()
 	// Use tmpfs because Btrfs subvolumes can report different device

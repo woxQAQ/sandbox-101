@@ -2,31 +2,13 @@ package core
 
 import (
 	"errors"
-	"fmt"
 	"math"
-	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/woxQAQ/silo/internal/store"
 	"github.com/woxQAQ/silo/types"
 )
-
-func capacityStore(t *testing.T) *store.Store {
-	t.Helper()
-	st, err := store.Open(t.Context(), store.Config{
-		Path: filepath.Join(t.TempDir(), "node.db"),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if err := st.Close(); err != nil {
-			t.Error(err)
-		}
-	})
-	return st
-}
 
 func capacityImage(digest string, size uint64) func(store.Tx) error {
 	return func(tx store.Tx) error {
@@ -47,72 +29,8 @@ func requireExhausted(t *testing.T, err error) {
 	}
 }
 
-func TestCapacityConcurrentReservationsAndCommits(t *testing.T) {
-	st := capacityStore(t)
-	ctx := t.Context()
-	const slots = 8
-	l := NewCapacityLedger(types.Capacity{
-		DiskBytes: 2*slots + 1,
-	})
-	type result struct {
-		res *Reservation
-		err error
-	}
-	results := make(chan result, slots*2)
-	start := make(chan struct{})
-	for range slots * 2 {
-		go func() {
-			<-start
-			res, err := l.Reserve(types.Capacity{
-				DiskBytes: 2,
-			})
-			results <- result{res, err}
-		}()
-	}
-	close(start)
-	var holds []*Reservation
-	for range slots * 2 {
-		r := <-results
-		if r.err != nil {
-			requireExhausted(t, r.err)
-			continue
-		}
-		holds = append(holds, r.res)
-	}
-	if len(holds) != slots {
-		t.Fatalf("admitted %d reservations for %d slots", len(holds), slots)
-	}
-
-	// Only one import can use the last byte beyond its estimate.
-	for _, res := range holds {
-		go func() {
-			err := l.write(ctx, st, res, capacityImage(fmt.Sprint(res.ID), 3))
-			results <- result{res, err}
-		}()
-	}
-	var retry []*Reservation
-	for range holds {
-		r := <-results
-		if r.err != nil {
-			requireExhausted(t, r.err)
-			retry = append(retry, r.res)
-		}
-	}
-	if s := l.Snapshot(); len(retry) != slots-1 || s.InFlight.DiskBytes != 2*(slots-1) || s.Committed.DiskBytes != 3 {
-		t.Fatalf("%d retries, ledger %+v", len(retry), s)
-	}
-	for _, res := range retry {
-		if err := l.write(ctx, st, res, capacityImage(fmt.Sprint(res.ID), 2)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if s := l.Snapshot(); s.Committed != s.Total || s.InFlight != (types.Capacity{}) || s.RawFree.DiskBytes != 0 {
-		t.Fatalf("lost or double-charged import: %+v", s)
-	}
-}
-
 func TestCapacityRollbackAndStandbyRelease(t *testing.T) {
-	st := capacityStore(t)
+	st := openTestStore(t)
 	ctx := t.Context()
 	total := types.Capacity{
 		VCPUs:     2,

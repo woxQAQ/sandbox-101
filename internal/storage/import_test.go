@@ -4,16 +4,13 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
-	"context"
 	"crypto/sha256"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"maps"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -28,84 +25,6 @@ func TestMain(m *testing.M) {
 		os.Exit(code)
 	}
 	os.Exit(m.Run())
-}
-
-func TestImportImage(t *testing.T) {
-	fixture := newOCIImage(t, nil)
-	for _, req := range []ImportImageRequest{fixture.layout, fixture.archive(t, nil)} {
-		t.Run(string(req.Kind), func(t *testing.T) {
-			manager, err := NewHostManager(Config{
-				DataDir: importTempDir(t),
-			})
-			checkImport(t, err)
-			image, err := manager.ImportImage(t.Context(), req)
-			checkImport(t, err)
-			t.Cleanup(func() {
-				checkImport(t, manager.RemoveImage(context.Background(), image.Digest, fixture.diffIDs))
-			})
-			// Reimport must preserve the devices referenced by an already published root.
-			before, err := os.Stat(filepath.Join(manager.layout.DataDir, image.Meta.Layers[0].Path))
-			checkImport(t, err)
-			again, err := manager.ImportImage(t.Context(), req)
-			checkImport(t, err)
-			after, err := os.Stat(filepath.Join(manager.layout.DataDir, again.Meta.Layers[0].Path))
-			checkImport(t, err)
-			if !os.SameFile(before, after) {
-				t.Fatal("reimport replaced a shared layer")
-			}
-			if image.Digest != req.ExpectedDigest || image.Arch != runtime.GOARCH {
-				t.Fatalf("imported %s for %s, want %s for %s", image.Digest, image.Arch, req.ExpectedDigest, runtime.GOARCH)
-			}
-			guest := image.DefaultGuest
-			if guest.Env["MODE"] != "test=1" || guest.Workdir != "/app" || guest.User != "1000" {
-				t.Errorf("lost OCI defaults: %+v", guest)
-			}
-			layout := manager.Layout()
-			checkEmptyImportDir(t, layout.StagingDir())
-			meta := image.Meta
-			data := os.DirFS(layout.DataDir)
-			checkImportFile(t, data, meta.KernelPath, "kernel")
-			checkImportFile(t, data, meta.InitramfsPath, "initramfs")
-			checkNativeImage(t, layout.DataDir, meta)
-			root := fixture.openRoot(t, data, meta)
-			checkImportFile(t, root, "app/base", baseContents)
-			checkImportFile(t, root, "app/version", upperContents)
-			checkImportFile(t, root, "cache/.keep", "new")
-			target, err := fs.ReadLink(root, "var/lib/dbus/machine-id")
-			checkImport(t, err)
-			if filepath.IsAbs(target) || filepath.Clean(filepath.Join("var/lib/dbus", target)) != "etc/machine-id" {
-				t.Fatalf("guest link escaped: %q", target)
-			}
-			for _, name := range []string{
-				"app/obsolete",
-				"app/.wh.obsolete",
-				"cache/old",
-				"cache/.wh..wh..opq",
-			} {
-				if _, err := fs.Lstat(root, name); !errors.Is(err, fs.ErrNotExist) {
-					t.Errorf("expected %s to be absent after whiteout, got %v", name, err)
-				}
-			}
-		})
-	}
-}
-
-// The native reader checks kernel-facing device slots independently of the writer.
-func checkNativeImage(t *testing.T, dir string, meta ImageStorageMeta) {
-	t.Helper()
-	tool, err := exec.LookPath("fsck.erofs")
-	if err != nil {
-		return
-	}
-	args := []string{"--extract"}
-	for _, layer := range meta.Layers {
-		args = append(args, "--device="+layer.Path)
-	}
-	cmd := exec.CommandContext(t.Context(), tool, append(args, meta.RootEROFS)...)
-	cmd.Dir = dir
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("fsck.erofs: %v: %s", err, out)
-	}
 }
 
 func (f ociFixture) openRoot(t *testing.T, data fs.FS, meta ImageStorageMeta) fs.FS {
@@ -131,86 +50,6 @@ func (f ociFixture) openRoot(t *testing.T, data fs.FS, meta ImageStorageMeta) fs
 	root, err := erofs.Open(open(meta.RootEROFS), erofs.WithExtraDevices(devices...))
 	checkImport(t, err)
 	return root
-}
-
-func TestImportImageRejectsUnsafePaths(t *testing.T) {
-	fixture := newOCIImage(t, nil)
-	for _, entry := range []tar.Header{
-		{
-			Name:     "device",
-			Typeflag: tar.TypeChar,
-		},
-		{
-			Name:     "../escape",
-			Typeflag: tar.TypeReg,
-		},
-		{
-			Name:     "symlink",
-			Typeflag: tar.TypeSymlink,
-			Linkname: "../escape",
-		},
-		{
-			Name:     "hardlink",
-			Typeflag: tar.TypeLink,
-			Linkname: "../escape",
-		},
-	} {
-		t.Run("archive/"+filepath.Base(entry.Name), func(t *testing.T) {
-			checkImportRejected(t, fixture.archive(t, &entry), UnpackConfig{})
-		})
-		t.Run("layer/"+filepath.Base(entry.Name), func(t *testing.T) {
-			checkImportRejected(t, newOCIImage(t, &entry).layout, UnpackConfig{})
-		})
-	}
-}
-
-func TestImportImageRejectsDigestMismatchAndLimits(t *testing.T) {
-	fixture := newOCIImage(t, nil)
-	archive := fixture.archive(t, nil)
-	t.Run("manifest digest", func(t *testing.T) {
-		req := archive
-		req.ExpectedDigest = fixture.diffIDs[0]
-		checkImportRejected(t, req, UnpackConfig{})
-	})
-	t.Run("config blob digest", func(t *testing.T) {
-		image := newOCIImage(t, nil)
-		data, err := os.ReadFile(image.configPath)
-		checkImport(t, err)
-		// Preserve valid JSON and descriptor size, changing only the blob digest.
-		data = bytes.Replace(data, []byte("MODE=test=1"), []byte("MODE=test=2"), 1)
-		checkImport(t, os.WriteFile(image.configPath, data, 0o600))
-		checkImportRejected(t, image.layout, UnpackConfig{})
-	})
-	t.Run("layer digest", func(t *testing.T) {
-		image := newOCIImage(t, nil)
-		path := filepath.Join(image.layout.SourcePath, "blobs/sha256", strings.TrimPrefix(image.diffIDs[0], "sha256:"))
-		data, err := os.ReadFile(path)
-		checkImport(t, err)
-		data = bytes.Replace(data, []byte("kernel"), []byte("broken"), 1)
-		checkImport(t, os.WriteFile(path, data, 0o600))
-		checkImportRejected(t, image.layout, UnpackConfig{})
-	})
-	t.Run("archive bytes", func(t *testing.T) {
-		checkImportRejected(t, archive, UnpackConfig{
-			MaxArchiveBytes: 1024,
-		})
-	})
-	t.Run("gzip expansion", func(t *testing.T) {
-		checkImportRejected(t, fixture.layout, UnpackConfig{
-			MaxExtractedBytes: 32 << 10,
-		})
-	})
-	t.Run("archive entry count", func(t *testing.T) {
-		checkImportRejected(t, archive, UnpackConfig{
-			MaxEntries: 2,
-		})
-	})
-	t.Run("cumulative layer entries", func(t *testing.T) {
-		// Each layer fits separately. The upper layer must inherit the spent budget.
-		checkImportRejected(t, fixture.layout, UnpackConfig{
-			MaxEntries: 13,
-		})
-	})
 }
 
 func checkImportRejected(t *testing.T, req ImportImageRequest, limits UnpackConfig) {

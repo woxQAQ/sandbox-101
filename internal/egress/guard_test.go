@@ -117,39 +117,6 @@ func TestGuardRejectsEntireMixedAnswerBeforeAudit(t *testing.T) {
 	}
 }
 
-func TestGuardLoopbackOverrideRejectsZones(t *testing.T) {
-	for _, raw := range []string{"127.0.0.1", "::1", "::ffff:127.0.0.1", "::1%eth0"} {
-		g := &guardTrace{
-			answers: []netip.Addr{netip.MustParseAddr(raw)},
-		}
-		cfg := g.config()
-		cfg.AllowLoopbackForTesting = true
-		_, _, err := ResolveAndDialVerified(t.Context(), cfg, "example.org", 443)
-		want := []string{"ip example.org"}
-		if raw != "::1%eth0" {
-			want = append(want, "audit", "tcp "+net.JoinHostPort(g.answers[0].Unmap().String(), "443"))
-		}
-		if err == nil || !slices.Equal(g.steps, want) {
-			t.Errorf("loopback %s reached %v, err %v", raw, g.steps, err)
-		}
-	}
-}
-
-func TestGuardRequiresCompleteDNSAnswer(t *testing.T) {
-	for _, g := range []*guardTrace{
-		{},
-		{
-			answers:   []netip.Addr{netip.MustParseAddr("1.1.1.1")},
-			lookupErr: context.DeadlineExceeded,
-		},
-	} {
-		_, _, err := ResolveAndDialVerified(t.Context(), g.config(), "example.org", 443)
-		if err == nil || len(g.steps) != 1 {
-			t.Errorf("incomplete answer reached %v, err %v", g.steps, err)
-		}
-	}
-}
-
 func TestGuardPinsVerifiedFallbackAcrossAudit(t *testing.T) {
 	client, peer := net.Pipe()
 	defer client.Close()

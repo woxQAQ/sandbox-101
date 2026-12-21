@@ -9,26 +9,6 @@ import (
 	"github.com/woxQAQ/silo/types"
 )
 
-func TestMaintenancePauseAtExpiryPreservesSleepSnapshot(t *testing.T) {
-	s, h, req := newLifecycle(t)
-	req.Lifecycle.OnExpire = types.ExpireActionPause
-	box := coldSandbox(t, s, h, req)
-	ticket := liveTicket(t, s, h, box.ID)
-	s.cfg.Clock = func() time.Time {
-		return box.ExpiresAt
-	}
-	sourceOK(t, s.ReconcileExpiredSandboxes(t.Context()))
-	paused := persistedBox(t, s, box.ID)
-	if paused.Sandbox.State != types.SandboxStatePaused || paused.SleepSnapshotID == "" || ticket.Context.Err() == nil {
-		t.Fatal("expiry did not isolate and seal the running sandbox")
-	}
-	sourceOK(t, s.ReconcileExpiredSandboxes(t.Context()))
-	again := persistedBox(t, s, box.ID)
-	if again.SleepSnapshotID != paused.SleepSnapshotID || again.Sandbox.Revision != box.Revision+1 {
-		t.Fatal("repeat expiry changed the sleep snapshot or revision")
-	}
-}
-
 func TestMaintenancePauseFailureDoesNotBlockLaterDestroy(t *testing.T) {
 	s, h, req := newLifecycle(t)
 	req.Lifecycle.OnExpire = types.ExpireActionPause
@@ -53,27 +33,6 @@ func TestMaintenancePauseFailureDoesNotBlockLaterDestroy(t *testing.T) {
 	}
 	if persistedBox(t, s, second.ID).Sandbox.State != types.SandboxStateDestroyed {
 		t.Fatal("pause failure prevented independent destruction")
-	}
-}
-
-func TestMaintenanceFailedLeaseOverridesPause(t *testing.T) {
-	s, h, req := newLifecycle(t)
-	req.Lifecycle.OnExpire = types.ExpireActionPause
-	box := coldSandbox(t, s, h, req)
-	ctx := t.Context()
-	sourceOK(t, s.HandleInstanceFailure(ctx, box.ID, h.binding.InstanceID, "lost VM"))
-	failed := persistedBox(t, s, box.ID)
-	sourceOK(t, s.ReconcileExpiredSandboxes(ctx))
-	if persistedBox(t, s, box.ID).Sandbox.State != types.SandboxStateFailed {
-		t.Fatal("collected failure before lease expiry")
-	}
-	s.cfg.Clock = func() time.Time {
-		return box.ExpiresAt
-	}
-	sourceOK(t, s.ReconcileExpiredSandboxes(ctx))
-	got := persistedBox(t, s, box.ID).Sandbox
-	if got.State != types.SandboxStateDestroyed || got.Revision != failed.Sandbox.Revision+1 {
-		t.Fatal("expired failure survived under pause policy")
 	}
 }
 

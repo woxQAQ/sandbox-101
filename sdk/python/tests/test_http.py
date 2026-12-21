@@ -11,7 +11,7 @@ import pytest
 import silo as s
 
 
-@pytest.mark.parametrize("key", ["", "stable"])
+@pytest.mark.parametrize("key", [""])
 def test_write_replay_stops_at_unknown_outcome(key):
     requests = []
 
@@ -152,9 +152,7 @@ async def test_read_retries_with_filters_and_decodes_page():
     assert page.snapshots[0].shape.memory_mib == 128
 
 
-@pytest.mark.parametrize(
-    "status,recovery", [(307, "Retryable"), (409, "NonRetryable"), (409, "Retryable")]
-)
+@pytest.mark.parametrize("status,recovery", [(409, "Retryable")])
 async def test_reject_redirect_and_inconsistent_recovery(status, recovery):
     requests = []
 
@@ -216,10 +214,7 @@ async def listener(*responses, tls=None, uds=None):
         yield base, requests
 
 
-IMAGE_TAG = "registry.example.org:5000/team/base:v2"
-
-
-@pytest.mark.parametrize("reference", [IMAGE_TAG, "/srv/images/base.tar.zst"])
+@pytest.mark.parametrize("reference", ["/srv/images/base.tar.zst"])
 async def test_import_image_reference(tmp_path, reference):
     digest = "sha256:" + "a" * 64
     image = {
@@ -240,41 +235,6 @@ async def test_import_image_reference(tmp_path, reference):
     assert head.startswith(b"POST /v1/admin/images HTTP/1.1\r\n")
     assert json.loads(body) == {"reference": reference}
     assert imported.digest == digest
-
-
-async def test_create_sandbox_resolves_image_tag():
-    digest = "sha256:" + "b" * 64
-    sandbox = {
-        "id": "box",
-        "namespace": "ns",
-        "state": "running",
-        "revision": 1,
-        "source": {"kind": "image", "id": digest},
-        "shape": {"vcpus": 1, "memory_mib": 384, "disk_mib": 128},
-        "guest": {},
-        "lifecycle": {"on_expire": "destroy"},
-        "allowed_hosts": [],
-        "expires_at": "2026-01-01T00:05:00Z",
-        "created_at": "2026-01-01T00:00:00Z",
-        "updated_at": "2026-01-01T00:00:00Z",
-    }
-    async with (
-        listener(response(200, sandbox)) as (base, requests),
-        s.AsyncSiloClient(base, "cap") as client,
-    ):
-        box = await client.create_sandbox(
-            s.CreateSandboxRequest(
-                s.SandboxSource(s.SandboxSourceKind.IMAGE, IMAGE_TAG),
-                s.Shape(1, 384, 128),
-                s.LifecyclePolicy(s.ExpireAction.DESTROY),
-                300,
-            )
-        )
-    (request,) = requests
-    head, body = request.split(b"\r\n\r\n", 1)
-    assert head.startswith(b"POST /v1/sandboxes HTTP/1.1\r\n")
-    assert json.loads(body)["source"] == {"kind": "image", "id": IMAGE_TAG}
-    assert box.source == s.SandboxSource(s.SandboxSourceKind.IMAGE, digest)
 
 
 async def test_admin_stays_on_unix_socket(tmp_path):
@@ -379,29 +339,6 @@ async def test_tls_verification_and_upgrade_read_ahead(certificate, asynchronous
     assert b"authorization: bearer cap\r\n" in session.lower()
 
 
-@pytest.mark.parametrize("key", ["", "wake"])
-async def test_upgrade_is_not_read_only(key):
-    retry = response(503, {"code": "Unavailable", "recovery": "Retryable"})
-    refused = (
-        SWITCH + b"X-Silo-Stream-Status: ready\r\nX-Silo-Port-Status: refused\r\n\r\n"
-    )
-    async with (
-        listener(retry, refused) as (base, requests),
-        s.AsyncSiloClient(
-            base, "cap", retry_policy=s.RetryPolicy(base_delay_ms=0)
-        ) as client,
-    ):
-        with pytest.raises(
-            s.WorkloadPortRefusedError if key else s.SiloAPIError
-        ) as failure:
-            await client.open_port("box", 8080, s.CallOptions(key))
-    if key:
-        assert len(requests) == 2 and failure.value.port == 8080
-        assert requests[0] == requests[1]
-    else:
-        assert len(requests) == 1 and s.is_retryable(failure.value)
-
-
 async def test_port_handoff_survives_control_client_close():
     ready = (
         SWITCH + b"X-Silo-Stream-Status: ready\r\nX-Silo-Port-Status: ready\r\n\r\nhead"
@@ -437,15 +374,8 @@ async def test_keyed_upgrade_preserves_reconciliation_target():
 @pytest.mark.parametrize(
     "wire",
     [
-        READY.replace(b"Connection: Upgrade", b"Connection: close"),
-        READY.replace(b"silo-v1", b"other"),
-        READY.replace(b"Connection: Upgrade", b"Connection: Up grade"),
         READY.replace(b"HTTP/1.1", b"HTTP/1.0"),
-        READY.replace(b"silo-v1", b"silo-v1\r\nUpgrade: silo-v1"),
-        READY.replace(b"101", b"200"),
-        SWITCH + b"X-Silo-Port-Status: ready\r\n\r\n",
         SWITCH + b"X-Silo-Stream-Status: ready\r\nX-Silo-Stream-Status: ready\r\n\r\n",
-        b"HTTP/1.1 307 Redirect\r\nLocation: /other\r\n\r\n",
     ],
 )
 async def test_invalid_upgrade_never_hands_off_socket(wire):

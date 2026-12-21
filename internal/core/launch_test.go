@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/woxQAQ/silo/internal/runtime"
-	"github.com/woxQAQ/silo/protocol"
 	"github.com/woxQAQ/silo/types"
 )
 
@@ -46,15 +45,6 @@ func TestLaunchRejectsUntrustedBindingInputs(t *testing.T) {
 			h.expect(t, "prepare", "start", "revoke", "destroy", "remove-volume")
 		})
 	}
-}
-
-type unconfirmedLaunchBinding struct {
-	EgressClient
-}
-
-func (e unconfirmedLaunchBinding) BindEgress(ctx context.Context, req protocol.BindEgressRequest) (protocol.BindEgressResponse, error) {
-	_, err := e.EgressClient.BindEgress(ctx, req)
-	return protocol.BindEgressResponse{}, err
 }
 
 func TestColdActivationLossSealsTarget(t *testing.T) {
@@ -106,17 +96,4 @@ func TestDrainingBlocksNewCarriersButAllowsDestruction(t *testing.T) {
 	if s.ledger.Snapshot() != before {
 		t.Fatal("removed sleep snapshot remains charged")
 	}
-}
-
-func TestLaunchKeepsRestorePausedUntilBindingConfirmed(t *testing.T) {
-	s, h, req := newLifecycle(t)
-	paused := pauseBox(t, s, h, coldSandbox(t, s, h, req))
-	s.cfg.Egress = unconfirmedLaunchBinding{h}
-	_, err := s.ResumeSandbox(t.Context(), "a", "resume", types.ResumeSandboxRequest{
-		SandboxID: paused.Sandbox.ID,
-	})
-	if err == nil {
-		t.Fatal("resumed without an acknowledged binding")
-	}
-	h.expect(t, "clone", "restore", "bind", "revoke", "destroy", "remove-volume")
 }

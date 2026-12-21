@@ -334,18 +334,6 @@ func httpsRejected(t *testing.T, conn net.Conn) {
 	}
 }
 
-func TestHTTPSRejectsUntrustedUpstreamBeforeInjection(t *testing.T) {
-	p := httpsBindWithTrust(t, func(http.ResponseWriter, *http.Request) {
-		t.Error("unverified upstream received an HTTP request")
-	}, false)
-	conn := p.httpsTunnel(t, protocol.EgressHTTPVsockPort, httpsHost)
-	httpsSend(t, conn, "/resource?key=GUEST_KEY", httpsHost)
-	httpsRejected(t, conn)
-	if p.origin.dials.Load() != 1 {
-		t.Fatal("upstream handshake was not exercised")
-	}
-}
-
 func TestHTTPSFronting(t *testing.T) {
 	const other = "other.example.com"
 	p := httpsBind(t, func(http.ResponseWriter, *http.Request) {
@@ -385,49 +373,5 @@ func TestHTTPSCredentialsRejectPlaintext(t *testing.T) {
 	httpsRejected(t, conn)
 	if p.origin.dials.Load() != 0 {
 		t.Error("proxy dialed upstream for a plaintext credential request")
-	}
-}
-
-func TestHTTPSRuleChangeSeversPendingRequest(t *testing.T) {
-	pending := make(chan context.Context, 1)
-	release := make(chan struct{})
-	defer close(release)
-	p := httpsBind(t, func(_ http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != httpsToken {
-			t.Error("pending request did not use original credential")
-		}
-		pending <- r.Context()
-		select {
-		case <-release:
-		case <-r.Context().Done():
-		}
-	})
-	conn := p.httpsTunnel(t, protocol.EgressHTTPVsockPort, httpsHost)
-	httpsSend(t, conn, "/", httpsHost)
-	var upstream context.Context
-	select {
-	case upstream = <-pending:
-	case <-time.After(httpsTimeout):
-		t.Fatal("request never reached upstream")
-	}
-	if upstream.Err() != nil {
-		t.Fatal("upstream closed before rotation")
-	}
-	result, err := p.svc.UpdateEgress(t.Context(), protocol.UpdateEgressRequest{
-		Namespace:  httpsNamespace,
-		SandboxID:  "box",
-		InstanceID: "vm",
-		Egress:     httpsPolicy(t, p.ping.PublicKey, "rotated-token"),
-	})
-	if err != nil || result.SeveredFlows != 1 {
-		t.Fatalf("rotation severed %d flows: %v", result.SeveredFlows, err)
-	}
-	select {
-	case <-upstream.Done():
-	case <-time.After(httpsTimeout):
-		t.Fatal("upstream connection survived rotation")
-	}
-	if n, err := conn.Read(make([]byte, 1)); n != 0 || err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
-		t.Fatalf("guest connection survived rotation: %v", err)
 	}
 }

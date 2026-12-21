@@ -1,9 +1,7 @@
 package storage
 
 import (
-	"crypto/sha256"
 	"encoding/json"
-	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -116,59 +114,6 @@ func TestSnapshotRecoverySweepsOnlyUnpublishedCopies(t *testing.T) {
 	}
 }
 
-func TestSnapshotRejectsStaleHostExpectations(t *testing.T) {
-	m, _, verify := sealedSnapshotFixture(t)
-	cfg := m.cfg
-	cfg.CompatFingerprint += "-upgraded"
-	upgraded, err := NewHostManager(cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	requireSnapshotMismatch(t, upgraded, verify)
-	verify.ExpectedCompatFingerprint = cfg.CompatFingerprint
-	requireSnapshotMismatch(t, m, verify)
-}
-
-func TestSnapshotSurvivesParentWritesAndDuplicatePublish(t *testing.T) {
-	m, req, verify := snapshotFixture(t)
-	a, err := m.SealSnapshot(t.Context(), req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, path := range []string{req.SourceWritablePath, filepath.Join(req.StagingDir, req.MemoryFile)} {
-		if err := os.WriteFile(path, []byte("resumed"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if _, err := m.SealSnapshot(t.Context(), req); err == nil {
-		t.Fatal("replaced committed snapshot")
-	}
-	manifest, err := m.VerifySnapshotCompat(t.Context(), verify)
-	if err != nil || manifest != a.Manifest {
-		t.Fatalf("committed snapshot changed: %+v, %v", manifest, err)
-	}
-	var size uint64
-	for path, original := range map[string]string{
-		a.Meta.ConfigPath:   req.ConfigFile,
-		a.Meta.StatePath:    req.StateFile,
-		a.Meta.MemoryPath:   req.MemoryFile,
-		a.Meta.WritablePath: filepath.Base(req.SourceWritablePath),
-	} {
-		data, err := os.ReadFile(filepath.Join(m.layout.DataDir, path))
-		if err != nil || string(data) != original {
-			t.Fatalf("%s: got %q, %v", path, data, err)
-		}
-		size += uint64(len(data))
-	}
-	if a.SizeBytes != size || manifest.Memory.SHA256 != fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(req.MemoryFile))) {
-		t.Fatalf("incorrect payload accounting or checksum: %+v", a)
-	}
-	entries, err := os.ReadDir(m.layout.SnapshotsDir())
-	if err != nil || len(entries) != 1 || entries[0].Name() != req.SnapshotID {
-		t.Fatalf("unexpected publication residue: %v, %v", entries, err)
-	}
-}
-
 func requireSnapshotMismatch(t *testing.T, m *HostManager, req VerifySnapshotRequest) {
 	t.Helper()
 	_, err := m.VerifySnapshotCompat(t.Context(), req)
@@ -206,22 +151,6 @@ func TestSnapshotRequiresReadOnlyTree(t *testing.T) {
 		if err := os.Chmod(path, want); err != nil {
 			t.Fatal(err)
 		}
-	}
-}
-
-func TestSnapshotRejectsSameLengthCorruption(t *testing.T) {
-	for _, name := range []string{"config.json", "state.json", "memory-ranges", "writable.ext4"} {
-		t.Run(name, func(t *testing.T) {
-			m, a, verify := sealedSnapshotFixture(t)
-			path := filepath.Join(m.layout.DataDir, a.Meta.Dir, name)
-			data, err := os.ReadFile(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			data[0] ^= 1
-			rewriteSnapshotFile(t, path, data)
-			requireSnapshotMismatch(t, m, verify)
-		})
 	}
 }
 

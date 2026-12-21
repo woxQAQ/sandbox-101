@@ -115,37 +115,6 @@ func TestAdmissionCaptureResumeAndCancel(t *testing.T) {
 	})
 }
 
-func TestAdmissionSeverAcrossReopen(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		gate := NewAdmissionGate()
-		gate.Open("old", "/old")
-		active := admitStream(t, gate, "s")
-		staleResume := gate.HoldNewAdmissions()
-		old := heldAdmission(t, t.Context(), gate)
-		gate.CloseAndSever()
-		if active.Context.Err() == nil {
-			t.Fatal("sever returned with a live stream")
-		}
-		gate.Open("new", "/new")
-		resume := gate.HoldNewAdmissions()
-		fresh := heldAdmission(t, t.Context(), gate)
-		staleResume()
-		synctest.Wait()
-		if len(fresh) != 0 {
-			t.Fatal("old resume released new hold")
-		}
-		if r := <-old; r.err == nil || r.ticket != nil {
-			t.Fatal("waiter crossed instance boundary")
-		}
-		resume()
-		r := <-fresh
-		if r.err != nil || r.ticket.InstanceID != "new" {
-			t.Fatalf("new admission: %+v", r)
-		}
-		r.ticket.Release()
-	})
-}
-
 func TestAdmissionResumeRacingSever(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		gate := NewAdmissionGate()

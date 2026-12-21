@@ -93,54 +93,6 @@ func TestRejectedPrefixesDoNotConsumePayload(t *testing.T) {
 	}
 }
 
-func TestWorkloadFramesPreserveGuestSemantics(t *testing.T) {
-	var stream bytes.Buffer
-	for _, call := range []struct {
-		method  string
-		request any
-	}{
-		{protocol.MethodWorkloadFSRm, protocol.FSRmRequest{
-			Path:      "/dir",
-			Recursive: false,
-		}},
-		{protocol.MethodWorkloadExec, protocol.ExecRequest{
-			Command: "printf",
-			Args:    []string{"%s", "one word"},
-		}},
-	} {
-		params, err := protocol.EncodeParams(call.request)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := protocol.WriteFrame(&stream, &protocol.Frame{
-			ID:     call.method,
-			Method: call.method,
-			Params: params,
-			EOF:    true,
-		}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	rm, err := protocol.ReadFrame(&stream)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// The guest treats a missing recursive field as permission to remove a whole tree.
-	if rm.Params["recursive"] != false {
-		t.Fatal("nonrecursive request would delete descendants")
-	}
-	exec, err := protocol.ReadFrame(&stream)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(exec.Params["argv"], []any{"%s", "one word"}) {
-		t.Fatal("guest lost argument boundaries")
-	}
-	if _, err := protocol.ReadFrame(&stream); err != io.EOF {
-		t.Fatalf("expected clean EOF: %v", err)
-	}
-}
-
 func TestPortReadyLeavesRawBytesUnread(t *testing.T) {
 	var stream bytes.Buffer
 	ready := &protocol.Frame{

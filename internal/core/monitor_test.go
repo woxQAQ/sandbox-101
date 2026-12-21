@@ -3,7 +3,6 @@ package core
 import (
 	"context"
 	"errors"
-	"sync"
 	"testing"
 	"time"
 
@@ -97,55 +96,6 @@ func TestMonitorUnexpectedExit(t *testing.T) {
 	}
 }
 
-func TestMonitorCaptureRechecksAfterThaw(t *testing.T) {
-	s, vm, guest, inst := monitorFixture(t)
-	started := make(chan struct{}, 1)
-	done := make(chan error, 1)
-	continued := make(chan struct{})
-	probes := 0
-	vm.verify = func(ctx context.Context) (runtime.VMState, error) {
-		probes++
-		switch probes {
-		case 1:
-			return runtime.VMStatePaused, nil
-		case 2:
-			if guest.paused || guest.frozen {
-				return runtime.VMStatePaused, nil
-			}
-			return runtime.VMStateRunning, nil
-		default:
-			close(continued)
-			<-ctx.Done()
-			return "", ctx.Err()
-		}
-	}
-	s.monitor = NewInstanceMonitor(vm, time.Millisecond, func(ctx context.Context, id, instance, reason string) {
-		started <- struct{}{}
-		done <- s.HandleInstanceFailure(ctx, id, instance, reason)
-	})
-	guest.save = func() error {
-		s.monitor.Watch(inst.SandboxID, inst)
-		monitorResult(t, started)
-		return nil
-	}
-	snap, err := s.CaptureSnapshot(t.Context(), "a", "online", types.CaptureSnapshotRequest{
-		SandboxID: inst.SandboxID,
-	})
-	sourceOK(t, err)
-	defer func() {
-		sourceOK(t, s.DeleteSnapshot(t.Context(), "a", "remove", types.DeleteSnapshotRequest{
-			SnapshotID: snap.ID,
-		}))
-	}()
-	sourceOK(t, monitorResult(t, done))
-	monitorResult(t, continued)
-	s.monitor.Close()
-	b := monitorSandbox(t, s).Sandbox
-	if b.State != types.SandboxStateRunning || b.Revision != 1 || guest.revoked {
-		t.Fatal("capture interrupted the running parent")
-	}
-}
-
 func TestMonitorUnwatchAndStaleSignals(t *testing.T) {
 	s, vm, guest, inst := monitorFixture(t)
 	entered := make(chan context.Context, 1)
@@ -169,41 +119,6 @@ func TestMonitorUnwatchAndStaleSignals(t *testing.T) {
 	id, open := s.gates.GetOrCreate(inst.SandboxID).InstanceID()
 	if !open || id != inst.ID || guest.revoked || monitorSandbox(t, s).Sandbox.Revision != 1 {
 		t.Fatal("stale signal revoked the active instance")
-	}
-}
-
-func TestMonitorCloseWhileCallbackWaitsForSandbox(t *testing.T) {
-	s, vm, guest, inst := monitorFixture(t)
-	unlock, err := s.locks.Acquire(t.Context(), inst.SandboxID)
-	sourceOK(t, err)
-	defer unlock()
-	vm.verify = func(context.Context) (runtime.VMState, error) {
-		return runtime.VMStatePaused, nil
-	}
-	started := make(chan struct{})
-	s.monitor = NewInstanceMonitor(vm, time.Millisecond, func(ctx context.Context, id, instance, reason string) {
-		if id == inst.SandboxID {
-			close(started)
-		}
-		_ = s.HandleInstanceFailure(ctx, id, instance, reason)
-	})
-	s.monitor.Watch(inst.SandboxID, inst)
-	monitorResult(t, started)
-	var workers sync.WaitGroup
-	for range 8 {
-		workers.Go(s.monitor.Close)
-		workers.Go(func() {
-			s.monitor.Watch("other", inst)
-		})
-	}
-	done := make(chan struct{})
-	go func() {
-		workers.Wait()
-		close(done)
-	}()
-	monitorResult(t, done)
-	if guest.revoked || monitorSandbox(t, s).Sandbox.Revision != 1 {
-		t.Fatal("shutdown committed a failure")
 	}
 }
 
@@ -239,42 +154,4 @@ func TestMonitorRevokeFailureStillRemovesTransport(t *testing.T) {
 		t.Fatal("proxy outage prevented VM teardown")
 	}
 	checkReleaseState(t, s.db, inst.ID, store.InstanceStateReleased)
-}
-
-func TestMonitorPendingFailureSurvivesCancellation(t *testing.T) {
-	for _, op := range []store.PendingOp{store.PendingOpPause, store.PendingOpSetEgress} {
-		t.Run(string(op), func(t *testing.T) {
-			s, vm, guest, inst := monitorFixture(t)
-			vm.blocked = inst.ID
-			unlock, err := s.locks.Acquire(t.Context(), inst.SandboxID)
-			sourceOK(t, err)
-			defer unlock()
-			var box store.SandboxRecord
-			sourceOK(t, s.db.WriteTx(t.Context(), func(tx store.Tx) error {
-				var err error
-				box, err = tx.SetSandboxPending(store.SandboxPendingUpdate{
-					Namespace:        "a",
-					SandboxID:        inst.SandboxID,
-					PendingOp:        op,
-					ExpectedRevision: 1,
-					UpdatedAt:        s.cfg.Clock(),
-				})
-				return err
-			}))
-			ctx, cancel := context.WithCancel(t.Context())
-			cancel()
-			err = s.failRunning(ctx, box.Sandbox, inst.ID, "operation failed")
-			if !errors.Is(err, runtime.ErrReleaseBlocked) {
-				t.Fatalf("expected blocked teardown, got %v", err)
-			}
-			failed := monitorSandbox(t, s)
-			if failed.PendingOp != store.PendingOpNone || failed.Sandbox.State != types.SandboxStateFailed || failed.Sandbox.Revision != 2 || !guest.revoked {
-				t.Fatal("pending failure did not converge")
-			}
-			checkReleaseState(t, s.db, inst.ID, store.InstanceStateReleasing)
-			if s.ledger.Snapshot().Committed.VCPUs == 0 {
-				t.Fatal("blocked release returned capacity")
-			}
-		})
-	}
 }

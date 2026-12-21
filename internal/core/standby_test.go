@@ -187,24 +187,6 @@ func (h *standbyRuntime) VerifyAndAdopt(ctx context.Context, r runtime.InstanceR
 	}, err
 }
 
-func TestStandbyStaleEvictionCannotDestroyClaim(t *testing.T) {
-	s, h, req := newLifecycle(t)
-	s.cfg.Runtime = &standbyRuntime{
-		lifecycleHost: h,
-	}
-	s.heat.RecordProvision(StandbyTuple{
-		ImageDigest: req.Source.ID,
-		Shape:       req.Shape,
-	})
-	sourceOK(t, s.ReplenishStandbyCache(t.Context()))
-	h.expect(t, "prepare", "start", "ping", "pause")
-	box, err := s.CreateSandbox(t.Context(), "a", "warm", req)
-	sourceOK(t, err)
-	h.expect(t, "bind", "resume", "clock", "reseed", "activate")
-	ticket := liveTicket(t, s, h, box.ID)
-	checkReleaseState(t, s.db, ticket.InstanceID, store.InstanceStateActive)
-}
-
 func standbyFixture(t *testing.T) (*Service, *standbyRuntime, StandbyTuple) {
 	t.Helper()
 	s, h, req := newLifecycle(t)

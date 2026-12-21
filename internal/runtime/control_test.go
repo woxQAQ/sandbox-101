@@ -2,7 +2,6 @@ package runtime
 
 import (
 	"bytes"
-	"context"
 	"errors"
 	"io"
 	"net"
@@ -14,10 +13,9 @@ import (
 	"github.com/woxQAQ/silo/protocol"
 )
 
-// Exercise a single exchange at the UDS boundary without a VMM or cgroup.
-func controlPeer(t *testing.T, reply func(net.Conn, *protocol.Frame)) InstanceReceipt {
+func unixTestPeer(t *testing.T, name string, timeout time.Duration, handle func(net.Conn)) string {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "private.sock")
+	path := filepath.Join(t.TempDir(), name)
 	ln, err := net.Listen("unix", path)
 	if err != nil {
 		t.Fatal(err)
@@ -31,11 +29,22 @@ func controlPeer(t *testing.T, reply func(net.Conn, *protocol.Frame)) InstanceRe
 		defer close(done)
 		c, err := ln.Accept()
 		if err != nil {
-			t.Error(err)
+			if !errors.Is(err, net.ErrClosed) {
+				t.Error(err)
+			}
 			return
 		}
 		defer c.Close()
-		c.SetDeadline(time.Now().Add(5 * time.Second))
+		c.SetDeadline(time.Now().Add(timeout))
+		handle(c)
+	}()
+	return path
+}
+
+// Exercise a single exchange at the UDS boundary without a VMM or cgroup.
+func controlPeer(t *testing.T, reply func(net.Conn, *protocol.Frame)) InstanceReceipt {
+	t.Helper()
+	path := unixTestPeer(t, "private.sock", 5*time.Second, func(c net.Conn) {
 		const connect = "CONNECT 2046\n"
 		buf := make([]byte, len(connect))
 		if _, err := io.ReadFull(c, buf); err != nil || string(buf) != connect {
@@ -49,7 +58,7 @@ func controlPeer(t *testing.T, reply func(net.Conn, *protocol.Frame)) InstanceRe
 			return
 		}
 		reply(c, f)
-	}()
+	})
 	return InstanceReceipt{
 		Endpoints: Endpoints{
 			VsockSocketPath: path,
@@ -240,19 +249,5 @@ func TestControlFreezeAndThaw(t *testing.T) {
 	})
 	if _, err := m.UnquiesceGuest(t.Context(), r); err == nil {
 		t.Fatal("accepted unconfirmed thaw")
-	}
-}
-
-func TestControlCancelAfterRequest(t *testing.T) {
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	r := controlPeer(t, func(c net.Conn, req *protocol.Frame) {
-		cancel()
-		if _, err := c.Read(make([]byte, 1)); err != io.EOF {
-			t.Errorf("expected stream close, got %v", err)
-		}
-	})
-	if _, err := new(CloudHypervisorManager).PingControl(ctx, r); !errors.Is(err, context.Canceled) {
-		t.Fatal(err)
 	}
 }

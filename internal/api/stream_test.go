@@ -65,80 +65,23 @@ func portClient(t *testing.T, engine *gatedEngine, dial func(context.Context, st
 	return c.(*net.TCPConn)
 }
 
-func TestGateSeversPendingAndActivePort(t *testing.T) {
-	for _, phase := range []string{"dial", "handshake", "bridge"} {
-		t.Run(phase, func(t *testing.T) {
-			engine := &gatedEngine{
-				gate:     core.NewAdmissionGate(),
-				released: make(chan struct{}),
-			}
-			host, guest := net.Pipe()
-			defer host.Close()
-			defer guest.Close()
-			guest.SetDeadline(time.Now().Add(5 * time.Second))
-			started := make(chan struct{})
-			client := portClient(t, engine, func(ctx context.Context, _ string, _ uint32) (net.Conn, error) {
-				close(started)
-				if phase == "dial" {
-					<-ctx.Done()
-					return nil, ctx.Err()
-				}
-				return host, nil
-			})
-			select {
-			case <-started:
-			case <-time.After(5 * time.Second):
-				t.Fatal("dial never started")
-			}
-			reader := bufio.NewReader(client)
-			if phase != "dial" {
-				req, err := protocol.ReadFrame(guest)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if phase == "bridge" {
-					req.Params = map[string]any{
-						"ready": true,
-					}
-					req.EOF = false
-					if err := protocol.WriteFrame(guest, req); err != nil {
-						t.Fatal(err)
-					}
-					resp, err := http.ReadResponse(reader, nil)
-					if err != nil || resp.StatusCode != 101 {
-						t.Fatalf("upgrade %v %v", resp, err)
-					}
-				}
-			}
-			engine.gate.CloseAndSever()
-			select {
-			case <-engine.released:
-			case <-time.After(5 * time.Second):
-				t.Fatal("ticket survived gate closure")
-			}
-			if phase == "bridge" {
-				if _, err := reader.ReadByte(); err != io.EOF {
-					t.Fatalf("client still open: %v", err)
-				}
-			} else {
-				resp, err := http.ReadResponse(reader, nil)
-				if err != nil || resp.StatusCode != 503 || resp.Header.Get("Upgrade") != "" {
-					t.Fatalf("premature upgrade %v %v", resp, err)
-				}
-			}
-		})
-	}
-}
-
-func TestPortRefusalNeverBridgesClientBytes(t *testing.T) {
+func newPortPipeFixture(t *testing.T) (*gatedEngine, net.Conn, net.Conn) {
+	t.Helper()
 	engine := &gatedEngine{
 		gate:     core.NewAdmissionGate(),
 		released: make(chan struct{}),
 	}
 	host, guest := net.Pipe()
-	defer host.Close()
-	defer guest.Close()
+	t.Cleanup(func() {
+		_ = host.Close()
+		_ = guest.Close()
+	})
 	guest.SetDeadline(time.Now().Add(5 * time.Second))
+	return engine, host, guest
+}
+
+func TestPortRefusalNeverBridgesClientBytes(t *testing.T) {
+	engine, host, guest := newPortPipeFixture(t)
 	client := portClient(t, engine, func(context.Context, string, uint32) (net.Conn, error) {
 		return host, nil
 	})

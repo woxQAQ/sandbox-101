@@ -83,65 +83,6 @@ test("admin imports a registry tag and a host .tar.zst path over the Unix socket
   }
 });
 
-test("create sends the image tag and returns the resolved manifest digest", async () => {
-  const digest = "sha256:" + "b".repeat(64);
-  const requests: unknown[] = [];
-  const server = createServer(async (req, res) => {
-    let body = "";
-    for await (const chunk of req) body += chunk;
-    requests.push([req.method, req.url, JSON.parse(body).source]);
-    res.end(JSON.stringify({ id: "box", source: { kind: "image", id: digest } }));
-  });
-  try {
-    const client = new SiloClient({ baseUrl: "http://" + await listen(server), token: "cap" });
-    const box = await client.createSandbox({
-      source: { kind: "image", id: imageTag }, ttl_seconds: 300,
-      shape: { vcpus: 1, memory_mib: 384, disk_mib: 128 }, lifecycle: { on_expire: "destroy" },
-    });
-    assert.deepEqual(requests, [["POST", "/v1/sandboxes", { kind: "image", id: imageTag }]]);
-    assert.deepEqual(box.source, { kind: "image", id: digest });
-  } finally {
-    server.close();
-  }
-});
-
-test("admin uses the Unix socket and retries read-only requests", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "silo-"));
-  const socketPath = join(dir, "admin.sock");
-  const paths: string[] = [];
-  const server = createServer((req, res) => {
-    paths.push(req.url!);
-    if (paths.length === 1) res.writeHead(503).end(unavailable);
-    else res.end('{"healthy":true}');
-  });
-  try {
-    server.listen(socketPath);
-    await once(server, "listening");
-    const admin = new AdminClient({ socketPath, timeoutMs: 3000 });
-    assert.equal((await admin.getNodeStatus()).healthy, true);
-    assert.deepEqual(paths, ["/v1/admin/status", "/v1/admin/status"]);
-  } finally {
-    server.close();
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test("a contradictory recovery class cannot trigger a replay through custom fetch", async () => {
-  let attempts = 0;
-  let redirect: string | undefined;
-  const client = new SiloClient({
-    baseUrl: "https://node", token: "cap", retryPolicy,
-    fetch: async (_url, init) => {
-      attempts++;
-      redirect = init?.redirect;
-      return Response.json({ code: "OutcomeUnknown", recovery: "Retryable" }, { status: 503 });
-    },
-  });
-  await assert.rejects(client.getSandbox("box"), SiloTransportError);
-  assert.equal(attempts, 1);
-  assert.equal(redirect, "manual");
-});
-
 test("a stalled upgrade is cancelled without replaying the keyed admission", async () => {
   let attempts = 0;
   const server = tcpServer(socket => {

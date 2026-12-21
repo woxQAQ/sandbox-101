@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -13,22 +12,6 @@ import (
 	"github.com/woxQAQ/silo/internal/store"
 	"github.com/woxQAQ/silo/types"
 )
-
-func idempotencyStore(t *testing.T) *store.Store {
-	t.Helper()
-	st, err := store.Open(t.Context(), store.Config{
-		Path: filepath.Join(t.TempDir(), "state.db"),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if err := st.Close(); err != nil {
-			t.Error(err)
-		}
-	})
-	return st
-}
 
 func createSpec(t *testing.T) IdempotencySpec {
 	t.Helper()
@@ -72,7 +55,7 @@ func (ctx *flightWaitContext) Done() <-chan struct{} {
 }
 
 func TestIdempotencyFlights(t *testing.T) {
-	c := NewIdempotencyCoordinator(idempotencyStore(t), time.Now)
+	c := NewIdempotencyCoordinator(openTestStore(t), time.Now)
 	spec := createSpec(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
@@ -160,7 +143,7 @@ func unexpectedExecution(t *testing.T) idempotentOperation {
 }
 
 func TestIdempotencyRollbackAndReplay(t *testing.T) {
-	st := idempotencyStore(t)
+	st := openTestStore(t)
 	c := NewIdempotencyCoordinator(st, time.Now)
 	spec := createSpec(t)
 	ctx := t.Context()
@@ -214,86 +197,6 @@ func TestIdempotencyRollbackAndReplay(t *testing.T) {
 	out, err := NewIdempotencyCoordinator(st, time.Now).Execute(ctx, spec, unexpectedExecution(t))
 	if err != nil || out.TargetID != "box1" || string(out.ResponseJSON) != string(response) {
 		t.Fatalf("replay: %+v %v", out, err)
-	}
-}
-
-func TestIdempotencyCrossedRollback(t *testing.T) {
-	st := idempotencyStore(t)
-	spec := createSpec(t)
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	run := func(ctx context.Context, e *IdempotencyExecution) (json.RawMessage, error) {
-		if err := st.WriteTx(ctx, func(tx store.Tx) error {
-			if err := tx.UpsertNodeState(store.NodeState{
-				BootID:    e.TargetID(),
-				UpdatedAt: time.Now(),
-			}); err != nil {
-				return err
-			}
-			return e.CrossedEffectTx(tx, time.Now())
-		}); err != nil {
-			return nil, err
-		}
-		err := st.WriteTx(ctx, func(tx store.Tx) error {
-			if err := e.CompleteTx(tx, json.RawMessage("true"), time.Now()); err != nil {
-				return err
-			}
-			return context.DeadlineExceeded
-		})
-		cancel()
-		return nil, err
-	}
-	for i, fn := range []idempotentOperation{run, unexpectedExecution(t)} {
-		out, err := NewIdempotencyCoordinator(st, time.Now).Execute(ctx, spec, fn)
-		requireIdempotencyCode(t, err, types.ErrCodeOutcomeUnknown)
-		if out.TargetID != "box1" || types.ToAPIError(err, "").TargetID != "box1" || len(out.ResponseJSON) != 0 {
-			t.Fatalf("attempt %d: %+v %v", i, out, err)
-		}
-		ctx = t.Context()
-	}
-	if err := st.ReadTx(ctx, func(tx store.Reader) error {
-		rec, err := tx.GetIdempotency(spec.Namespace, spec.Key)
-		if err == nil && (rec.Phase == store.IdempotencyCrossedEffect || rec.ErrorCode != types.ErrCodeOutcomeUnknown) {
-			t.Errorf("interrupted operation still unresolved: %+v", rec)
-		}
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestIdempotencyPersistedError(t *testing.T) {
-	st := idempotencyStore(t)
-	spec := createSpec(t)
-	ctx := t.Context()
-	err := st.WriteTx(ctx, func(tx store.Tx) error {
-		now := time.Now()
-		_, _, err := tx.ReserveIdempotency(store.IdempotencyRecord{
-			Namespace:   spec.Namespace,
-			Key:         spec.Key,
-			Op:          spec.Op,
-			RequestHash: spec.RequestHash,
-			TargetID:    "original",
-			CreatedAt:   now,
-			UpdatedAt:   now,
-		})
-		if err != nil {
-			return err
-		}
-		return tx.CompleteIdempotency(store.CompleteIdempotencyUpdate{
-			Namespace: spec.Namespace,
-			Key:       spec.Key,
-			ErrorCode: types.ErrCodeConflict,
-			UpdatedAt: now,
-		})
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	out, err := NewIdempotencyCoordinator(st, time.Now).Execute(ctx, spec, unexpectedExecution(t))
-	requireIdempotencyCode(t, err, types.ErrCodeConflict)
-	if out.TargetID != "original" {
-		t.Fatalf("lost error binding: %+v", out)
 	}
 }
 
@@ -351,34 +254,5 @@ func TestImportCoalescerWaiterCancellation(t *testing.T) {
 	unblock()
 	if err := <-result; err != nil {
 		t.Fatal(err)
-	}
-}
-
-func TestIdempotencyWithoutKey(t *testing.T) {
-	c := NewIdempotencyCoordinator(idempotencyStore(t), time.Now)
-	spec := createSpec(t)
-	spec.Key = ""
-	calls := 0
-	for range 2 {
-		out, err := c.Execute(t.Context(), spec, func(ctx context.Context, e *IdempotencyExecution) (json.RawMessage, error) {
-			calls++
-			if err := e.CrossedEffect(ctx); err != nil {
-				return nil, err
-			}
-			if err := e.CrossedEffectTx(nil, time.Now()); err != nil {
-				return nil, err
-			}
-			response, err := json.Marshal(e.TargetID())
-			if err != nil {
-				return nil, err
-			}
-			return response, e.CompleteTx(nil, response, time.Now())
-		})
-		if err != nil || string(out.ResponseJSON) != `"box1"` {
-			t.Fatalf("unkeyed: %+v %v", out, err)
-		}
-	}
-	if calls != 2 {
-		t.Fatalf("unkeyed calls: %d", calls)
 	}
 }

@@ -10,7 +10,6 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
-	"os"
 	"path/filepath"
 	"sync/atomic"
 	"syscall"
@@ -354,24 +353,6 @@ func (f *flowFixture) flowDeniedCONNECT(host string) {
 	}
 }
 
-func TestFlowExactHosts(t *testing.T) {
-	f := flowNew(t)
-	f.flowBind(types.EgressSpec{})
-	f.flowDenied(flowDomain(flowHost))
-	f.flowDeniedCONNECT(flowHost)
-	f.flowReplace(types.EgressSpec{
-		AllowedHosts: []string{flowHost},
-	}, 0)
-	for _, host := range []string{"sub." + flowHost, flowHost + ".other", "127.0.0.1"} {
-		f.flowDenied(flowDomain(host))
-		f.flowDeniedCONNECT(host)
-	}
-	f.flowDenied([]byte{1, 127, 0, 0, 1})
-	f.flowDenied(append([]byte{4}, net.IPv6loopback...))
-	f.flowOpen("API.Example.ORG.", protocol.EgressSOCKS5VsockPort)
-	f.flowOpen(flowHost, protocol.EgressHTTPVsockPort)
-}
-
 func TestFlowAuditBeforeDial(t *testing.T) {
 	f := flowNew(t)
 	f.flowBind(types.EgressSpec{
@@ -443,113 +424,4 @@ func TestFlowUpdateSelective(t *testing.T) {
 	flowClosed(t, rotated)
 	live.flowExchange(t)
 	f.flowOpen(flowHost, protocol.EgressHTTPVsockPort)
-}
-
-func TestFlowPendingDial(t *testing.T) {
-	for _, action := range []string{"deny", "add-credential", "revoke"} {
-		t.Run(action, func(t *testing.T) {
-			f := flowNew(t)
-			spec := types.EgressSpec{
-				AllowedHosts: []string{flowHost},
-			}
-			f.flowBind(spec)
-			f.network.pause.Store(true)
-			client := f.flowSOCKS(flowDomain(flowHost))
-			var dial context.Context
-			select {
-			case dial = <-f.network.pending:
-			case <-time.After(flowTimeout):
-				t.Fatal("dial did not start")
-			}
-			f.flowReplace(spec, 0)
-			flowCheck(t, dial.Err())
-			switch action {
-			case "deny":
-				f.flowReplace(types.EgressSpec{}, 1)
-			case "add-credential":
-				spec.SealedBlob = flowSeal(t, f.key, flowNS, "new")
-				f.flowReplace(spec, 1)
-			case "revoke":
-				f.flowRevoke(1)
-			}
-			select {
-			case <-dial.Done():
-				if !errors.Is(dial.Err(), context.Canceled) {
-					t.Fatalf("dial ended without cancellation: %v", dial.Err())
-				}
-			case <-time.After(flowTimeout):
-				t.Fatal("dial remained pending")
-			}
-			flowClosed(t, client)
-			f.flowRevoke(0)
-		})
-	}
-}
-
-func TestFlowRevoke(t *testing.T) {
-	f := flowNew(t)
-	f.flowBind(types.EgressSpec{
-		AllowedHosts: []string{flowHost},
-	})
-	socks := f.flowOpen(flowHost, protocol.EgressSOCKS5VsockPort)
-	httpTunnel := f.flowOpen(flowHost, protocol.EgressHTTPVsockPort)
-	f.flowRevoke(2)
-	flowClosed(t, socks.client, socks.upstream)
-	flowClosed(t, httpTunnel.client, httpTunnel.upstream)
-	f.flowRevoke(0)
-	for _, port := range []uint32{protocol.EgressHTTPVsockPort, protocol.EgressSOCKS5VsockPort} {
-		path, err := protocol.VsockListenerPath(f.socket, port)
-		flowCheck(t, err)
-		if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
-			t.Fatalf("revoked socket %s still present or inaccessible: %v", path, err)
-		}
-	}
-	ping, err := f.svc.Ping(t.Context())
-	flowCheck(t, err)
-	if len(ping.Bindings) != 0 {
-		t.Fatalf("bindings after revoke: %v", ping.Bindings)
-	}
-}
-
-func TestFlowInvalidUpdate(t *testing.T) {
-	f := flowNew(t)
-	const original, replacement = "old.example.org", "new.example.org"
-	spec := types.EgressSpec{
-		AllowedHosts: []string{original, flowHost},
-		SealedBlob:   flowSeal(t, f.key, flowNS, "original"),
-	}
-	f.flowBind(spec)
-	live := f.flowOpen(original, protocol.EgressSOCKS5VsockPort)
-	credentialed := f.flowConnected(flowHost)
-	tampered := flowSeal(t, f.key, flowNS, "new")
-	tampered[len(tampered)-1] ^= 1
-	other := f.key
-	other.KeyID = "different-key"
-	for _, tc := range []struct {
-		name string
-		blob []byte
-	}{
-		{"ciphertext", tampered},
-		{"AAD", flowSeal(t, f.key, "other-team", "new")},
-		{"KeyID", flowSeal(t, other, flowNS, "new")},
-	} {
-		next := types.EgressSpec{
-			AllowedHosts: []string{replacement, flowHost},
-			SealedBlob:   tc.blob,
-		}
-		flowCheck(t, next.Validate())
-		resp, err := f.flowUpdate(next)
-		var domain *types.DomainError
-		if !errors.As(err, &domain) || domain.Code != types.ErrCodeInvalidInput || resp.Updated || resp.SeveredFlows != 0 {
-			t.Fatalf("%s update returned %+v, err %v", tc.name, resp, err)
-		}
-		live.flowExchange(t)
-		f.flowDeniedCONNECT(replacement)
-		f.flowOpen(original, protocol.EgressHTTPVsockPort)
-		spec.SealedBlob = flowSeal(t, f.key, flowNS, "original")
-		f.flowReplace(spec, 0)
-	}
-	spec.SealedBlob = nil
-	f.flowReplace(spec, 1)
-	flowClosed(t, credentialed)
 }

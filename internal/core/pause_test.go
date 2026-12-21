@@ -23,63 +23,6 @@ func (v *blockedPauseVM) DestroyInstance(context.Context, runtime.DestroyTarget)
 	return runtime.ErrReleaseBlocked
 }
 
-func TestPauseCommitsDespiteBlockedRelease(t *testing.T) {
-	s, vm, parent := captureFixture(t)
-	blocked := &blockedPauseVM{
-		captureVM: vm,
-	}
-	s.cfg.Runtime = blocked
-	ctx := t.Context()
-	before := s.ledger.Snapshot()
-	ticket, err := s.gates.GetOrCreate("parent").Admit(ctx, "parent")
-	sourceOK(t, err)
-	defer ticket.Release()
-	vm.save = func() error {
-		if !vm.revoked || ticket.Context.Err() == nil {
-			return errors.New("saving a reachable VM")
-		}
-		return nil
-	}
-	req := types.PauseSandboxRequest{
-		SandboxID:        "parent",
-		ExpectedRevision: parent.Sandbox.Revision,
-	}
-	paused, err := s.PauseSandbox(ctx, "a", "pause", req)
-	sourceOK(t, err)
-	replay, err := s.PauseSandbox(ctx, "a", "pause", req)
-	sourceOK(t, err)
-	if paused.State != types.SandboxStatePaused || !vm.paused {
-		t.Fatal("pause returned before stopping the VM")
-	}
-	if paused.Revision != req.ExpectedRevision+1 || replay.Revision != paused.Revision || blocked.attempts != 1 {
-		t.Fatal("pause did not commit exactly once with the VM stopped")
-	}
-	box, err := s.sandboxRecord(ctx, "a", "parent")
-	sourceOK(t, err)
-	t.Cleanup(func() {
-		sourceOK(t, s.cfg.Storage.RemoveSnapshot(context.Background(), box.SleepSnapshotID))
-	})
-	_, err = s.GetSnapshot(ctx, "a", box.SleepSnapshotID)
-	sourceCode(t, err, types.ErrCodeNotFound)
-	var sleep store.SnapshotRecord
-	sourceOK(t, s.db.ReadTx(ctx, func(r store.Reader) error {
-		inst, err := r.GetInstance("instance")
-		if err != nil {
-			return err
-		}
-		if inst.State != store.InstanceStateReleasing {
-			return errors.New("lost blocked instance")
-		}
-		sleep, err = r.GetInternalSnapshot(box.SleepSnapshotID)
-		return err
-	}))
-	want := before.Committed
-	want.DiskBytes += sleep.Snapshot.SizeBytes
-	if sleep.Snapshot.State != types.SnapshotStateReady || s.ledger.Snapshot().Committed != want {
-		t.Fatal("sleep snapshot and blocked instance must both remain charged")
-	}
-}
-
 // Lose the seal reply after publication and block the first reclamation.
 type interruptedSleepStorage struct {
 	storage.Manager

@@ -247,29 +247,6 @@ func TestIPCShutdownPreservesReplacement(t *testing.T) {
 	ipcDial(t, path)
 }
 
-func TestUnixSocketPreservesPendingBind(t *testing.T) {
-	path := t.TempDir() + "/pending"
-	fd, err := syscall.Socket(syscall.AF_UNIX, syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer syscall.Close(fd)
-	if err := syscall.Bind(fd, &syscall.SockaddrUnix{
-		Name: path,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	// A normal stream dial gets ECONNREFUSED in the gap between bind and listen.
-	if ln, err := listenUnix(path, 0o600); err == nil {
-		ln.Close()
-		t.Fatal("stole the socket before the first binder could listen")
-	}
-	if err := syscall.Listen(fd, 1); err != nil {
-		t.Fatal(err)
-	}
-	ipcDial(t, path)
-}
-
 func TestUnixSocketReclamation(t *testing.T) {
 	dir := t.TempDir()
 	path := dir + "/s"

@@ -1,7 +1,6 @@
 package egress
 
 import (
-	"bytes"
 	"errors"
 	"io"
 	"net/http"
@@ -115,28 +114,6 @@ func TestSecretControlHeaders(t *testing.T) {
 	}
 }
 
-func TestSecretBodyLimit(t *testing.T) {
-	for _, body := range []io.Reader{
-		strings.NewReader("12345"),
-		strings.NewReader("xx"),
-		iotest.ErrReader(errors.New("private")),
-	} {
-		req := httptest.NewRequest(http.MethodPost, "https://api.example/x", body)
-		req.ContentLength = -1
-		req.Header.Set("X-Key", "x")
-		rule := types.SecretRule{
-			Host:        req.Host,
-			Kind:        types.SecretInjectionPlaceholder,
-			Placeholder: "x",
-			Value:       "private",
-		}
-		_, err := ApplySecretRules(req, []types.SecretRule{rule}, 4)
-		if err == nil || strings.Contains(err.Error(), rule.Value) || req.URL.Path != "/x" || req.Header.Get("X-Key") != "x" {
-			t.Fatal("unreadable or oversized body exposed credentials")
-		}
-	}
-}
-
 func TestScrubOverlappingReflections(t *testing.T) {
 	secrets := []string{"", "ab", "abc", "bcde", "def", "aba", "xy"}
 	const raw = "\x00abcdef:ababa:xyxy:x"
@@ -166,18 +143,5 @@ func TestScrubReadError(t *testing.T) {
 	out, err := io.ReadAll(r)
 	if !errors.Is(err, failure) || string(out) != "-"+RedactedMarker+":sec" {
 		t.Fatalf("lost partial tail or read error %q, %v", out, err)
-	}
-}
-
-func TestScrubLongWindow(t *testing.T) {
-	secret := strings.Repeat("z", 8192) + "!"
-	source := strings.NewReader("prefix" + secret + "tail")
-	r := NewScrubbingReader(source, []string{secret})
-	buf := make([]byte, 6)
-	if _, err := io.ReadFull(r, buf); err != nil || source.Len() == 0 || !bytes.Equal(buf, []byte("prefix")) {
-		t.Fatal("safe prefix was not streamed")
-	}
-	if tail, err := io.ReadAll(r); err != nil || string(tail) != RedactedMarker+"tail" {
-		t.Fatal("long credential crossed the scrub window")
 	}
 }

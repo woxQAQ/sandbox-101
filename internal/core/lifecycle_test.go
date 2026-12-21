@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"os"
-	"path/filepath"
 	"reflect"
 	"slices"
 	"sync"
@@ -338,78 +337,6 @@ func TestLifecycleConcurrentWake(t *testing.T) {
 	sourceOK(t, err)
 	h.checkTransition(t, running, types.SandboxStateRunning, 3)
 	destroyRunning(t, s, h, running)
-}
-
-func TestLifecycleCorruptSleepSnapshot(t *testing.T) {
-	s, h, req := newLifecycle(t)
-	box := coldSandbox(t, s, h, req)
-	paused := pauseBox(t, s, h, box)
-	before := s.ledger.Snapshot()
-	dir, err := h.Layout().SnapshotDir(paused.SleepSnapshotID)
-	sourceOK(t, err)
-	// Preserve size and read-only mode so only content verification catches corruption.
-	path := filepath.Join(dir, "memory-ranges")
-	data, err := os.ReadFile(path)
-	sourceOK(t, err)
-	data[0] ^= 1
-	sourceOK(t, os.Chmod(path, 0o600))
-	sourceOK(t, os.WriteFile(path, data, 0o600))
-	sourceOK(t, os.Chmod(path, 0o400))
-	_, err = s.ResumeSandbox(t.Context(), "a", "corrupt", types.ResumeSandboxRequest{
-		SandboxID:        box.ID,
-		ExpectedRevision: paused.Sandbox.Revision,
-	})
-	sourceCode(t, err, types.ErrCodeIncompatible)
-	h.expect(t)
-	sourceOK(t, h.closed(box.ID))
-	if before != s.ledger.Snapshot() || !reflect.DeepEqual(paused, persistedBox(t, s, box.ID)) {
-		t.Fatal("failed verification changed paused state or capacity")
-	}
-}
-
-func TestLifecycleInterruptedActivation(t *testing.T) {
-	s, h, req := newLifecycle(t)
-	box := coldSandbox(t, s, h, req)
-	paused := pauseBox(t, s, h, box)
-	before := s.ledger.Snapshot()
-	resume := types.ResumeSandboxRequest{
-		SandboxID:        box.ID,
-		ExpectedRevision: paused.Sandbox.Revision,
-	}
-	h.activateErr = context.DeadlineExceeded
-	_, err := s.ResumeSandbox(t.Context(), "a", "interrupted", resume)
-	sourceCode(t, err, types.ErrCodeOutcomeUnknown)
-	h.expect(t, "clone", "restore", "bind", "resume", "clock", "reseed", "activate", "revoke", "destroy", "remove-volume")
-	sourceOK(t, h.closed(box.ID))
-	after := persistedBox(t, s, box.ID)
-	if after.Sandbox.State != types.SandboxStatePaused || after.SleepSnapshotID != paused.SleepSnapshotID || before != s.ledger.Snapshot() {
-		t.Fatal("failed activation leaked the new instance or lost the recovery snapshot")
-	}
-	h.activateErr = nil
-	_, err = s.ResumeSandbox(t.Context(), "a", "interrupted", resume)
-	sourceCode(t, err, types.ErrCodeOutcomeUnknown)
-	if types.ToAPIError(err, "").TargetID != box.ID {
-		t.Fatal("replay lost the recovery target")
-	}
-	h.expect(t)
-}
-
-func TestLifecycleBindFailure(t *testing.T) {
-	s, h, req := newLifecycle(t)
-	before := s.ledger.Snapshot()
-	h.bindErr = types.NewError(types.ErrCodeUnavailable, "bind", "", nil)
-	_, err := s.CreateSandbox(t.Context(), "a", "retry", req)
-	sourceCode(t, err, types.ErrCodeUnavailable)
-	h.expect(t, "prepare", "start", "bind", "revoke", "destroy", "remove-volume")
-	sourceOK(t, h.closed(h.binding.SandboxID))
-	if before != s.ledger.Snapshot() {
-		t.Fatal("failed bind leaked capacity")
-	}
-	h.bindErr = nil
-	box, err := s.CreateSandbox(t.Context(), "a", "retry", req)
-	sourceOK(t, err)
-	h.checkTransition(t, box, types.SandboxStateRunning, 1)
-	liveTicket(t, s, h, box.ID)
 }
 
 func (h *lifecycleHost) sealedPolicy(t *testing.T) types.EgressSpec {

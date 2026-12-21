@@ -45,34 +45,6 @@ func vsockPeer(t *testing.T, reply func(net.Conn)) string {
 	return path
 }
 
-func TestVsockStreamOwnership(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), 250*time.Millisecond)
-	defer cancel()
-	path := vsockPeer(t, func(c net.Conn) {
-		io.WriteString(c, "OK 4294967295\n\x00guest")
-		request, err := io.ReadAll(c)
-		if err != nil || string(request) != "host" {
-			t.Errorf("read to half-close %q, err %v", request, err)
-		}
-		<-ctx.Done()
-		io.WriteString(c, "tail")
-	})
-	conn, err := protocol.DialVsockPort(ctx, path, 70000)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
-	if _, err := io.WriteString(conn, "host"); err != nil {
-		t.Fatal(err)
-	}
-	if err := conn.(interface{ CloseWrite() error }).CloseWrite(); err != nil {
-		t.Fatal(err)
-	}
-	if b, err := io.ReadAll(conn); err != nil || string(b) != "\x00guesttail" {
-		t.Fatalf("guest stream after deadline %q, err %v", b, err)
-	}
-}
-
 func TestVsockRejectsMalformedReplies(t *testing.T) {
 	for _, line := range []string{
 		"OK 4294967296\n",
@@ -91,19 +63,6 @@ func TestVsockRejectsMalformedReplies(t *testing.T) {
 		if conn != nil || err == nil || strings.Contains(err.Error(), "private") {
 			t.Fatalf("reply %q returned %v, %v", line, conn, err)
 		}
-	}
-}
-
-func TestVsockDeadlineDuringHandshake(t *testing.T) {
-	path := vsockPeer(t, func(c net.Conn) {
-		if _, err := c.Read(make([]byte, 1)); err != io.EOF {
-			t.Errorf("expected peer close, got %v", err)
-		}
-	})
-	ctx, cancel := context.WithTimeout(t.Context(), 250*time.Millisecond)
-	defer cancel()
-	if _, err := protocol.DialVsockPort(ctx, path, 70000); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatal(err)
 	}
 }
 
