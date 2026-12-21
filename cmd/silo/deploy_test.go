@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/woxQAQ/silo/internal/core"
 	"github.com/woxQAQ/silo/internal/storage"
 )
 
@@ -108,13 +109,16 @@ func TestRegistryWiringAndAuthFileIsolation(t *testing.T) {
 				AllowedPrivateCIDRs:      []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")},
 				AuthFile:                 priv,
 			},
-			AllowCreatePull: true,
+			PullConfig: core.PullConfig{
+				AllowCreatePull: true,
+			},
 		},
 	}
-	if err := cfg.Registry.Validate(); err != nil {
-		t.Fatalf("Registry.Validate: %v", err)
+	resolved, err := cfg.Registry.resolve()
+	if err != nil {
+		t.Fatalf("Registry.resolve: %v", err)
 	}
-	reg := cfg.Registry.RegistryConfig
+	reg := resolved.RegistryConfig
 	if reg.AuthFile != priv || len(reg.AllowedPrivateCIDRs) != 1 || reg.AllowedPrivateCIDRs[0].String() != "127.0.0.1/32" {
 		t.Fatalf("unexpected storage registry config: %+v", reg)
 	}

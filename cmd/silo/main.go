@@ -107,19 +107,17 @@ func (c DaemonConfig) openService(ctx context.Context) (*core.Service, error) {
 		return nil, err
 	}
 	return core.NewService(core.Config{
-		HostArch:                       c.HostArch,
-		TotalCapacity:                  c.TotalCapacity,
-		StorePath:                      c.StorePath,
-		Storage:                        host,
-		Runtime:                        rt,
-		Egress:                         client,
-		AllowCreatePull:                c.Registry.AllowCreatePull,
-		PullTimeout:                    c.Registry.PullTimeout,
-		MaxConcurrentPulls:             c.Registry.MaxConcurrentPulls,
-		MaxConcurrentPullsPerNamespace: c.Registry.MaxConcurrentPullsPerNamespace,
-		MonitorInterval:                c.MonitorInterval,
-		AutoRenewThrottle:              c.AutoRenewThrottle,
-		StandbyPreemptTimeout:          c.StandbyPreemptTimeout,
+		HostArch:              c.HostArch,
+		TotalCapacity:         c.TotalCapacity,
+		StorePath:             c.StorePath,
+		Storage:               host,
+		Runtime:               rt,
+		Egress:                client,
+		Pull:                  c.Registry.PullConfig,
+		PullTimeout:           c.Registry.PullTimeout,
+		MonitorInterval:       c.MonitorInterval,
+		AutoRenewThrottle:     c.AutoRenewThrottle,
+		StandbyPreemptTimeout: c.StandbyPreemptTimeout,
 	})
 }
 

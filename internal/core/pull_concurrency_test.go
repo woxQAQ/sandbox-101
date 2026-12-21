@@ -155,7 +155,7 @@ func TestPullLastCancellationAbortsAndAllowsRetry(t *testing.T) {
 func TestPullQuotaDoesNotBlockOtherNamespaces(t *testing.T) {
 	s, h, req := newLifecycle(t)
 	r := newPullRegistry(t, h)
-	s.cfg.AllowCreatePull = true
+	s.cfg.Pull.AllowCreatePull = true
 	s.pullQuota = NewPullQuota(2, 1)
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()

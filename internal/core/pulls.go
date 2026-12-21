@@ -78,7 +78,7 @@ func (s *Service) resolveCreateImage(ctx context.Context, namespace string, sour
 	if !isMissing(err) {
 		return record.Image.Digest, err
 	}
-	if !s.cfg.AllowCreatePull {
+	if !s.cfg.Pull.AllowCreatePull {
 		return "", types.NewError(types.ErrCodeInvalidInput, "create.pull_disabled", "", nil)
 	}
 	image, err := s.pullImage(ctx, namespace, ref, "")

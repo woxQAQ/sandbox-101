@@ -37,25 +37,22 @@ const (
 // configurations (CreateSandbox on-demand pull disabled by default).
 type RegistryConfig struct {
 	storage.RegistryConfig
-
-	AllowCreatePull                bool `json:"allow_create_pull,omitempty"`
-	MaxConcurrentPulls             int  `json:"max_concurrent_pulls,omitempty"`
-	MaxConcurrentPullsPerNamespace int  `json:"max_concurrent_pulls_per_namespace,omitempty"`
+	core.PullConfig
 }
 
-func (r *RegistryConfig) defaults() {
-	r.ApplyDefaults()
-	r.MaxConcurrentPulls = cmp.Or(r.MaxConcurrentPulls, core.DefaultMaxConcurrentPulls)
-	r.MaxConcurrentPullsPerNamespace = cmp.Or(r.MaxConcurrentPullsPerNamespace, min(core.DefaultMaxConcurrentPullsPerNamespace, r.MaxConcurrentPulls))
-}
-
-// Validate checks the policy without touching the network or credentials.
-func (r RegistryConfig) Validate() error {
-	r.defaults()
-	if r.MaxConcurrentPullsPerNamespace < 1 || r.MaxConcurrentPullsPerNamespace > r.MaxConcurrentPulls {
-		return errors.New("invalid registry pull concurrency limits")
+func (r RegistryConfig) resolve() (RegistryConfig, error) {
+	reg, err := r.RegistryConfig.Resolve()
+	if err != nil {
+		return RegistryConfig{}, err
 	}
-	return r.RegistryConfig.Validate()
+	pull, err := r.PullConfig.Resolve()
+	if err != nil {
+		return RegistryConfig{}, err
+	}
+	return RegistryConfig{
+		RegistryConfig: reg,
+		PullConfig:     pull,
+	}, nil
 }
 
 func validDaemonPath(p string) bool {
@@ -132,7 +129,10 @@ func LoadConfig(args []string) (DaemonConfig, error) {
 	c.EgressDialTimeout = cmp.Or(c.EgressDialTimeout, DefaultEgressDialTimeout)
 	c.MaintenanceInterval = cmp.Or(c.MaintenanceInterval, DefaultMaintenanceInterval)
 	c.ShutdownTimeout = cmp.Or(c.ShutdownTimeout, DefaultShutdownTimeout)
-	c.Registry.defaults()
+	c.Registry, err = c.Registry.resolve()
+	if err != nil {
+		return DaemonConfig{}, err
+	}
 	if err := c.Validate(); err != nil {
 		return DaemonConfig{}, err
 	}
@@ -154,7 +154,7 @@ func (c DaemonConfig) runtimeConfig() vmm.Config {
 
 // Validate checks the configuration before any privileged host operations.
 func (c DaemonConfig) Validate() error {
-	if err := c.Registry.Validate(); err != nil {
+	if _, err := c.Registry.resolve(); err != nil {
 		return err
 	}
 	if err := c.runtimeConfig().Validate(); err != nil {

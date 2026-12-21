@@ -37,49 +37,40 @@ type RegistryConfig struct {
 	StallMinBytes               int64          `json:"stall_min_bytes,omitempty"`
 }
 
-// ApplyDefaults fills unset transport limits with host defaults.
-func (c *RegistryConfig) ApplyDefaults() {
+// Resolve fills unset transport limits with host defaults and validates all
+// bounds and canonical policy entries.
+func (c RegistryConfig) Resolve() (RegistryConfig, error) {
 	c.MaxMetadataBytes = cmp.Or(c.MaxMetadataBytes, DefaultMaxMetadataBytes)
 	c.MaxCompressedPullBytes = cmp.Or(c.MaxCompressedPullBytes, DefaultMaxCompressedPullBytes)
 	c.PullTimeout = cmp.Or(c.PullTimeout, DefaultRegistryPullTimeout)
 	c.StallWindow = cmp.Or(c.StallWindow, DefaultRegistryStallWindow)
 	c.StallMinBytes = cmp.Or(c.StallMinBytes, DefaultRegistryStallMinBytes)
-}
-
-// Validate checks the effective transport bounds and canonical policy entries.
-func (c RegistryConfig) Validate() error {
-	c.ApplyDefaults()
 	if min(c.MaxMetadataBytes, c.MaxCompressedPullBytes, c.StallMinBytes) <= 0 || min(c.PullTimeout, c.StallWindow) <= 0 || max(c.MaxMetadataBytes, c.MaxCompressedPullBytes, c.StallMinBytes) == math.MaxInt64 {
-		return errors.New("invalid registry pull bounds")
+		return RegistryConfig{}, errors.New("invalid registry pull bounds")
 	}
 	if p := c.AuthFile; p != "" {
 		if !filepath.IsAbs(p) || filepath.Clean(p) != p || p == "/" || strings.ContainsRune(p, 0) {
-			return errors.New("invalid registry auth file path")
+			return RegistryConfig{}, errors.New("invalid registry auth file path")
 		}
 	}
 	for _, entry := range c.AllowedRegistries {
 		if err := types.ValidateRegistryPrefix(entry); err != nil {
-			return err
+			return RegistryConfig{}, err
 		}
 	}
 	for _, hosts := range [][]string{c.AllowedPrivateRegistries, c.AllowInsecureHTTPRegistries} {
 		for _, host := range hosts {
 			if strings.Contains(host, "/") || types.ValidateRegistryPrefix(host) != nil {
-				return errors.New("invalid registry host")
+				return RegistryConfig{}, errors.New("invalid registry host")
 			}
 		}
 	}
 	for _, prefix := range c.AllowedPrivateCIDRs {
 		if !prefix.IsValid() || prefix.Bits() == 0 || prefix.Masked() != prefix || prefix.Addr().Is4In6() {
-			return errors.New("invalid private registry network prefix")
+			return RegistryConfig{}, errors.New("invalid private registry network prefix")
 		}
 	}
-	return nil
-}
-
-func (c *RegistryConfig) defaults() error {
-	c.ApplyDefaults()
-	return c.Validate()
+	return c, nil
 }
 
 func (c RegistryConfig) allows(ref types.ImageRef) bool {

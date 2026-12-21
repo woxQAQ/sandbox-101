@@ -76,7 +76,7 @@ func NewService(cfg Config) (*Service, error) {
 		gates:     NewAdmissionRegistry(),
 		idem:      NewIdempotencyCoordinator(cfg.Store, cfg.Clock),
 		imports:   NewImportCoalescer(),
-		pullQuota: NewPullQuota(cfg.MaxConcurrentPulls, cfg.MaxConcurrentPullsPerNamespace),
+		pullQuota: NewPullQuota(cfg.Pull.MaxConcurrentPulls, cfg.Pull.MaxConcurrentPullsPerNamespace),
 		ledger:    NewCapacityLedger(cfg.TotalCapacity),
 		wake:      NewWakeCoalescer(),
 		autoRenew: NewAutoRenewTracker(cfg.AutoRenewThrottle, cfg.Clock),

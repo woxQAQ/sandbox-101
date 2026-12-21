@@ -87,9 +87,11 @@ func NewHostManager(cfg Config) (*HostManager, error) {
 	if err := cfg.Unpack.defaults(); err != nil {
 		return nil, err
 	}
-	if err := cfg.Registry.defaults(); err != nil {
+	reg, err := cfg.Registry.Resolve()
+	if err != nil {
 		return nil, err
 	}
+	cfg.Registry = reg
 	for _, dir := range []string{"images", "layers", "instances", "staging", "snapshots"} {
 		p, err := l.ResolveSafe(dir)
 		if err != nil {
