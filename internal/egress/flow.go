@@ -230,6 +230,27 @@ func (f *flow) relay(reader *bufio.Reader, upstream net.Conn) {
 	<-done
 }
 
+func (f *flow) requestRuleSpecs() ([]ruleSpec, error) {
+	b := f.binding
+	b.service.mu.Lock()
+	defer b.service.mu.Unlock()
+	creds := b.policy[f.host]
+	if f.ctx.Err() != nil || len(creds) == 0 {
+		return nil, errors.New("credentials revoked")
+	}
+	specs := make([]ruleSpec, len(creds))
+	for i, c := range creds {
+		specs[i] = ruleSpec{
+			host:        c.rule.Host,
+			kind:        c.rule.Kind,
+			header:      c.rule.Header,
+			placeholder: c.rule.Placeholder,
+			valueLen:    len(c.value),
+		}
+	}
+	return specs, nil
+}
+
 func (f *flow) requestRules() ([]types.SecretRule, error) {
 	b := f.binding
 	b.service.mu.Lock()

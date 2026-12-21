@@ -53,20 +53,29 @@ func (f *flow) intercept(reader *bufio.Reader, d destination) {
 		reject(server, false)
 		return
 	}
-	rules, err := f.requestRules()
+	specs, err := f.requestRuleSpecs()
 	if err != nil {
 		return
 	}
-	defer clear(rules)
 	stripHopHeaders(req.Header)
-	injectedHeaders, err := ApplySecretRules(req, rules, s.cfg.MaxPlaceholderBodyBytes)
+	plan, err := prepareInjection(req, specs, s.cfg.MaxPlaceholderBodyBytes)
 	if err != nil {
 		_ = f.audit(d, AuditDecisionDeny, "invalid_injection")
 		reject(server, false)
 		return
 	}
-	upstream, err := f.verifiedTLS(d, injectedHeaders, len(rules))
+	upstream, err := f.verifiedTLS(d, plan.injectedHeaders, plan.ruleCount)
 	if err != nil {
+		reject(server, false)
+		return
+	}
+	rules, err := f.requestRules()
+	if err != nil {
+		return
+	}
+	defer clear(rules)
+	if err := plan.apply(req, rules, s.cfg.MaxPlaceholderBodyBytes); err != nil {
+		_ = f.audit(d, AuditDecisionDeny, "invalid_injection")
 		reject(server, false)
 		return
 	}

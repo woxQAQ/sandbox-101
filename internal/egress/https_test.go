@@ -377,39 +377,115 @@ func TestHTTPSCredentialsRejectPlaintext(t *testing.T) {
 }
 
 func TestHTTPSInvalidInjectionFailsBeforeUpstreamDial(t *testing.T) {
-	p := httpsBind(t, func(http.ResponseWriter, *http.Request) {
-		t.Error("invalid injection request reached upstream")
-	})
-	p.svc.cfg.MaxPlaceholderBodyBytes = 8
-	conn := p.httpsTunnel(t, protocol.EgressHTTPVsockPort, httpsHost)
-	body := "0123456789"
-	_, err := fmt.Fprintf(conn, "POST /upload HTTP/1.1\r\nHost: %s\r\nContent-Length: %d\r\n\r\n%s", httpsHost, len(body), body)
-	if err != nil {
-		t.Fatal(err)
+	for _, tc := range []struct {
+		name    string
+		maxBody int64
+		request string
+	}{
+		{
+			name:    "oversized body",
+			maxBody: 8,
+			request: "POST /upload HTTP/1.1\r\nHost: " + httpsHost + "\r\nContent-Length: 10\r\n\r\n0123456789",
+		},
+		{
+			name:    "expanded placeholder body exceeds limit",
+			maxBody: 12,
+			request: "POST /upload HTTP/1.1\r\nHost: " + httpsHost + "\r\nContent-Length: 9\r\n\r\nGUEST_KEY",
+		},
+		{
+			name:    "invalid url escape",
+			maxBody: DefaultMaxPlaceholderBodyBytes,
+			request: "GET /upload?k=%ZZ HTTP/1.1\r\nHost: " + httpsHost + "\r\n\r\n",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := httpsBind(t, func(http.ResponseWriter, *http.Request) {
+				t.Error("invalid injection request reached upstream")
+			})
+			p.svc.cfg.MaxPlaceholderBodyBytes = tc.maxBody
+			conn := p.httpsTunnel(t, protocol.EgressHTTPVsockPort, httpsHost)
+			if _, err := io.WriteString(conn, tc.request); err != nil {
+				t.Fatal(err)
+			}
+			httpsRejected(t, conn)
+			if p.origin.dials.Load() != 0 {
+				t.Fatalf("proxy dialed upstream %d times despite invalid injection", p.origin.dials.Load())
+			}
+			data, err := os.ReadFile(p.audit)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var sawDeny, sawInject bool
+			dec := json.NewDecoder(bytes.NewReader(data))
+			for dec.More() {
+				var rec AuditRecord
+				if err := dec.Decode(&rec); err != nil {
+					t.Fatal(err)
+				}
+				if rec.Decision == AuditDecisionDeny && rec.Reason == "invalid_injection" {
+					sawDeny = true
+				}
+				if rec.Decision == AuditDecisionInject {
+					sawInject = true
+				}
+			}
+			if !sawDeny || sawInject {
+				t.Fatalf("expected only invalid_injection deny audit, sawDeny=%v sawInject=%v log=%s", sawDeny, sawInject, data)
+			}
+		})
 	}
-	httpsRejected(t, conn)
-	if p.origin.dials.Load() != 0 {
-		t.Fatalf("proxy dialed upstream %d times despite invalid injection", p.origin.dials.Load())
-	}
-	data, err := os.ReadFile(p.audit)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var sawDeny, sawInject bool
-	dec := json.NewDecoder(bytes.NewReader(data))
-	for dec.More() {
-		var rec AuditRecord
-		if err := dec.Decode(&rec); err != nil {
+}
+
+func TestHTTPSPlaceholderBodyAndUntrustedUpstream(t *testing.T) {
+	t.Run("buffered placeholder body reaches upstream substituted", func(t *testing.T) {
+		p := httpsBind(t, func(w http.ResponseWriter, r *http.Request) {
+			body, err := io.ReadAll(r.Body)
+			if err != nil || string(body) != "token="+httpsKey {
+				t.Errorf("unexpected substituted body %q, %v", body, err)
+			}
+			_, _ = io.WriteString(w, "ok")
+		})
+		conn := p.httpsTunnel(t, protocol.EgressHTTPVsockPort, httpsHost)
+		raw := "token=GUEST_KEY"
+		if _, err := fmt.Fprintf(conn, "POST /submit HTTP/1.1\r\nHost: %s\r\nContent-Length: %d\r\n\r\n%s", httpsHost, len(raw), raw); err != nil {
 			t.Fatal(err)
 		}
-		if rec.Decision == AuditDecisionDeny && rec.Reason == "invalid_injection" {
-			sawDeny = true
+		resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+		if err != nil {
+			t.Fatal(err)
 		}
-		if rec.Decision == AuditDecisionInject {
-			sawInject = true
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("unexpected status %d", resp.StatusCode)
 		}
-	}
-	if !sawDeny || sawInject {
-		t.Fatalf("expected only invalid_injection deny audit, sawDeny=%v sawInject=%v log=%s", sawDeny, sawInject, data)
-	}
+	})
+
+	t.Run("untrusted upstream TLS fails after inject audit", func(t *testing.T) {
+		p := httpsBindWithTrust(t, func(http.ResponseWriter, *http.Request) {
+			t.Error("untrusted upstream should not receive injected request")
+		}, false)
+		conn := p.httpsTunnel(t, protocol.EgressHTTPVsockPort, httpsHost)
+		httpsSend(t, conn, "/secret", httpsHost)
+		httpsRejected(t, conn)
+		if p.origin.dials.Load() != 1 {
+			t.Fatalf("expected 1 upstream dial attempt, got %d", p.origin.dials.Load())
+		}
+		data, err := os.ReadFile(p.audit)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var decisions []string
+		dec := json.NewDecoder(bytes.NewReader(data))
+		for dec.More() {
+			var rec AuditRecord
+			if err := dec.Decode(&rec); err != nil {
+				t.Fatal(err)
+			}
+			decisions = append(decisions, string(rec.Decision)+":"+rec.Reason)
+		}
+		want := []string{"inject:", "deny:upstream_tls"}
+		if len(decisions) != len(want) || decisions[0] != want[0] || decisions[1] != want[1] {
+			t.Fatalf("expected audit sequence %v, got %v", want, decisions)
+		}
+	})
 }
