@@ -91,26 +91,26 @@ func (c *Client) Healthz(ctx context.Context) error {
 	}, nil)
 }
 
+func postRequest(path string, body any) request {
+	return request{
+		method: http.MethodPost,
+		path:   path,
+		body:   body,
+	}
+}
+
 // CreateSandbox calls POST /v1/sandboxes. When req.Source.Kind is
 // SandboxSourceImage, req.Source.ID accepts either a bare single-platform
 // sha256 digest or a remote OCI reference resolved locally first (IfNotPresent)
 // and pulled on demand when allowed by host registry policy. The returned
 // Sandbox.Source.ID is always normalized to the resolved single-platform digest.
 func (c *Client) CreateSandbox(ctx context.Context, req types.CreateSandboxRequest, opts ...CallOption) (types.Sandbox, error) {
-	return control[types.Sandbox](ctx, c.api, request{
-		method: http.MethodPost,
-		path:   sandboxes,
-		body:   req,
-	}, opts...)
+	return control[types.Sandbox](ctx, c.api, postRequest(sandboxes, req), opts...)
 }
 
 // ForkSandbox calls POST /v1/sandboxes/fork.
 func (c *Client) ForkSandbox(ctx context.Context, req types.ForkSandboxRequest, opts ...CallOption) (types.Sandbox, error) {
-	return control[types.Sandbox](ctx, c.api, request{
-		method: http.MethodPost,
-		path:   sandboxes + "/fork",
-		body:   req,
-	}, opts...)
+	return control[types.Sandbox](ctx, c.api, postRequest(sandboxes+"/fork", req), opts...)
 }
 
 // GetSandbox calls GET /v1/sandboxes/{id}.
@@ -139,47 +139,27 @@ func (c *Client) ListSandboxes(ctx context.Context, req types.ListSandboxesReque
 
 // RenewSandbox calls POST /v1/sandboxes/{id}/renew.
 func (c *Client) RenewSandbox(ctx context.Context, req types.RenewSandboxRequest, opts ...CallOption) (types.Sandbox, error) {
-	return control[types.Sandbox](ctx, c.api, request{
-		method: http.MethodPost,
-		path:   sandboxPath(req.SandboxID) + "/renew",
-		body:   req,
-	}, opts...)
+	return control[types.Sandbox](ctx, c.api, postRequest(sandboxPath(req.SandboxID)+"/renew", req), opts...)
 }
 
 // SetEgress calls POST /v1/sandboxes/{id}/egress.
 func (c *Client) SetEgress(ctx context.Context, req types.SetEgressRequest, opts ...CallOption) (types.Sandbox, error) {
-	return control[types.Sandbox](ctx, c.api, request{
-		method: http.MethodPost,
-		path:   sandboxPath(req.SandboxID) + "/egress",
-		body:   req,
-	}, opts...)
+	return control[types.Sandbox](ctx, c.api, postRequest(sandboxPath(req.SandboxID)+"/egress", req), opts...)
 }
 
 // CaptureSnapshot calls POST /v1/sandboxes/{id}/capture.
 func (c *Client) CaptureSnapshot(ctx context.Context, req types.CaptureSnapshotRequest, opts ...CallOption) (types.Snapshot, error) {
-	return control[types.Snapshot](ctx, c.api, request{
-		method: http.MethodPost,
-		path:   sandboxPath(req.SandboxID) + "/capture",
-		body:   req,
-	}, opts...)
+	return control[types.Snapshot](ctx, c.api, postRequest(sandboxPath(req.SandboxID)+"/capture", req), opts...)
 }
 
 // PauseSandbox calls POST /v1/sandboxes/{id}/pause.
 func (c *Client) PauseSandbox(ctx context.Context, req types.PauseSandboxRequest, opts ...CallOption) (types.Sandbox, error) {
-	return control[types.Sandbox](ctx, c.api, request{
-		method: http.MethodPost,
-		path:   sandboxPath(req.SandboxID) + "/pause",
-		body:   req,
-	}, opts...)
+	return control[types.Sandbox](ctx, c.api, postRequest(sandboxPath(req.SandboxID)+"/pause", req), opts...)
 }
 
 // ResumeSandbox calls POST /v1/sandboxes/{id}/resume.
 func (c *Client) ResumeSandbox(ctx context.Context, req types.ResumeSandboxRequest, opts ...CallOption) (types.Sandbox, error) {
-	return control[types.Sandbox](ctx, c.api, request{
-		method: http.MethodPost,
-		path:   sandboxPath(req.SandboxID) + "/resume",
-		body:   req,
-	}, opts...)
+	return control[types.Sandbox](ctx, c.api, postRequest(sandboxPath(req.SandboxID)+"/resume", req), opts...)
 }
 
 // DestroySandbox calls DELETE /v1/sandboxes/{id}.

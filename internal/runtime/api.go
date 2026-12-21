@@ -41,6 +41,16 @@ func (a vmmAPI) dial(ctx context.Context) (net.Conn, error) {
 	return conn, nil
 }
 
+func closeOnCancel(ctx context.Context, c io.Closer) func() {
+	stop := context.AfterFunc(ctx, func() {
+		_ = c.Close()
+	})
+	return func() {
+		stop()
+		_ = c.Close()
+	}
+}
+
 func (a vmmAPI) call(ctx context.Context, method string, input, output any) error {
 	var body bytes.Buffer
 	if input != nil {
@@ -64,13 +74,7 @@ func (a vmmAPI) call(ctx context.Context, method string, input, output any) erro
 	if err != nil {
 		return err
 	}
-	defer func() {
-		_ = conn.Close()
-	}()
-	stop := context.AfterFunc(ctx, func() {
-		_ = conn.Close()
-	})
-	defer stop()
+	defer closeOnCancel(ctx, conn)()
 	if err := req.Write(conn); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()

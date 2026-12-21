@@ -311,8 +311,8 @@ func (m *CloudHypervisorManager) DestroyInstance(ctx context.Context, target Des
 	return removeDirectory(root, name)
 }
 
-func drainCgroup(ctx context.Context, root *os.File, name string) error {
-	dir, err := openInstanceFile(int(root.Fd()), name, unix.O_DIRECTORY)
+func withOptionalDir(parent *os.File, name string, fn func(*os.File) error) error {
+	dir, err := openInstanceFile(int(parent.Fd()), name, unix.O_DIRECTORY)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
@@ -322,28 +322,34 @@ func drainCgroup(ctx context.Context, root *os.File, name string) error {
 	defer func() {
 		_ = dir.Close()
 	}()
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if err := writeCgroupFile(dir, "cgroup.kill", "1"); err != nil {
-		return err
-	}
-	ticker := time.NewTicker(10 * time.Millisecond)
-	defer ticker.Stop()
-	for {
-		procs, populated, err := cgroupState(dir)
-		if err != nil {
+	return fn(dir)
+}
+
+func drainCgroup(ctx context.Context, root *os.File, name string) error {
+	return withOptionalDir(root, name, func(dir *os.File) error {
+		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if len(procs) == 0 && !populated {
-			return ctx.Err()
+		if err := writeCgroupFile(dir, "cgroup.kill", "1"); err != nil {
+			return err
 		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-ticker.C:
+		ticker := time.NewTicker(10 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			procs, populated, err := cgroupState(dir)
+			if err != nil {
+				return err
+			}
+			if len(procs) == 0 && !populated {
+				return ctx.Err()
+			}
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-ticker.C:
+			}
 		}
-	}
+	})
 }
 
 // The namespace itself may be a mount, but its parent must be on the
@@ -433,29 +439,21 @@ func removeRunDir(path string) error {
 
 // Stay on the run filesystem even when a stale or unrelated mount is present.
 func removeRunTree(parent *os.File, name string) error {
-	dir, err := openInstanceFile(int(parent.Fd()), name, unix.O_DIRECTORY)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	defer func() {
-		_ = dir.Close()
-	}()
-	entries, err := dir.ReadDir(-1)
-	if err != nil {
-		return err
-	}
-	for _, entry := range entries {
-		if entry.IsDir() {
-			err = removeRunTree(dir, entry.Name())
-		} else {
-			err = unix.Unlinkat(int(dir.Fd()), entry.Name(), 0)
-		}
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
+	return withOptionalDir(parent, name, func(dir *os.File) error {
+		entries, err := dir.ReadDir(-1)
+		if err != nil {
 			return err
 		}
-	}
-	return removeDirectory(parent, name)
+		for _, entry := range entries {
+			if entry.IsDir() {
+				err = removeRunTree(dir, entry.Name())
+			} else {
+				err = unix.Unlinkat(int(dir.Fd()), entry.Name(), 0)
+			}
+			if err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+		}
+		return removeDirectory(parent, name)
+	})
 }

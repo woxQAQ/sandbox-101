@@ -65,23 +65,15 @@ func portClient(t *testing.T, engine *gatedEngine, dial func(context.Context, st
 	return c.(*net.TCPConn)
 }
 
-func newPortPipeFixture(t *testing.T) (*gatedEngine, net.Conn, net.Conn) {
-	t.Helper()
+func TestPortRefusalNeverBridgesClientBytes(t *testing.T) {
 	engine := &gatedEngine{
 		gate:     core.NewAdmissionGate(),
 		released: make(chan struct{}),
 	}
 	host, guest := net.Pipe()
-	t.Cleanup(func() {
-		_ = host.Close()
-		_ = guest.Close()
-	})
+	defer host.Close()
+	defer guest.Close()
 	guest.SetDeadline(time.Now().Add(5 * time.Second))
-	return engine, host, guest
-}
-
-func TestPortRefusalNeverBridgesClientBytes(t *testing.T) {
-	engine, host, guest := newPortPipeFixture(t)
 	client := portClient(t, engine, func(context.Context, string, uint32) (net.Conn, error) {
 		return host, nil
 	})

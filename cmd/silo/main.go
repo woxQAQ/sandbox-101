@@ -145,7 +145,8 @@ func (c DaemonConfig) preparePaths() error {
 	}
 	for dir := filepath.Dir(c.RunDir); ; dir = filepath.Dir(dir) {
 		if dir == c.DataDir {
-			if err := c.grantTraversal(); err != nil {
+			// Only the dedicated data directory may be changed. Runtime owns RunDir itself.
+			if err := runtime.GrantEgressTraversal(c.DataDir, c.EgressGID); err != nil {
 				return err
 			}
 		}
@@ -164,26 +165,4 @@ func (c DaemonConfig) preparePaths() error {
 			return nil
 		}
 	}
-}
-
-// Only the dedicated data directory may be changed. Runtime owns RunDir itself.
-func (c DaemonConfig) grantTraversal() error {
-	dir, err := os.OpenFile(c.DataDir, os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW, 0)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		_ = dir.Close()
-	}()
-	var st unix.Stat_t
-	if err := unix.Fstat(int(dir.Fd()), &st); err != nil {
-		return err
-	}
-	if st.Uid != 0 || st.Mode&0o022 != 0 {
-		return errors.New("unsafe data directory")
-	}
-	if err := dir.Chown(-1, int(c.EgressGID)); err != nil {
-		return err
-	}
-	return dir.Chmod(0o710)
 }

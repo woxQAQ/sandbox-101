@@ -21,13 +21,7 @@ func controlRPC(ctx context.Context, receipt InstanceReceipt, req *protocol.Fram
 	if err != nil {
 		return err
 	}
-	defer func() {
-		_ = conn.Close()
-	}()
-	stop := context.AfterFunc(ctx, func() {
-		_ = conn.Close()
-	})
-	defer stop()
+	defer closeOnCancel(ctx, conn)()
 	if err := protocol.WriteFrame(conn, req); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()

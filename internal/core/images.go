@@ -275,44 +275,42 @@ func (s *Service) ReclaimDeletingSources(ctx context.Context) error {
 	return errors.Join(s.reclaimSnapshots(ctx), s.reclaimImages(ctx))
 }
 
-func (s *Service) reclaimSnapshots(ctx context.Context) error {
-	s.snapshots.Lock()
-	defer s.snapshots.Unlock()
-	var snapshots []store.SnapshotRecord
-	err := s.db.ReadTx(ctx, func(r store.Reader) error {
+func reclaimDeleting[T any](
+	ctx context.Context,
+	db *store.Store,
+	list func(store.Reader) ([]T, error),
+	reclaim func(context.Context, T) error,
+) error {
+	var records []T
+	err := db.ReadTx(ctx, func(r store.Reader) error {
 		var err error
-		snapshots, err = r.ListDeletingSnapshots()
+		records, err = list(r)
 		return err
 	})
 	if err != nil {
 		return err
 	}
 	var failures []error
-	for _, rec := range snapshots {
-		if err := s.reclaimSnapshot(ctx, rec.Snapshot.ID); err != nil {
+	for _, rec := range records {
+		if err := reclaim(ctx, rec); err != nil {
 			failures = append(failures, err)
 		}
 	}
 	return errors.Join(failures...)
 }
 
-func (s *Service) reclaimImages(ctx context.Context) error {
-	var images []store.ImageRecord
-	err := s.db.ReadTx(ctx, func(r store.Reader) error {
-		var err error
-		images, err = r.ListDeletingImages()
-		return err
+func (s *Service) reclaimSnapshots(ctx context.Context) error {
+	s.snapshots.Lock()
+	defer s.snapshots.Unlock()
+	return reclaimDeleting(ctx, s.db, store.Reader.ListDeletingSnapshots, func(ctx context.Context, rec store.SnapshotRecord) error {
+		return s.reclaimSnapshot(ctx, rec.Snapshot.ID)
 	})
-	if err != nil {
-		return err
-	}
-	var failures []error
-	for _, rec := range images {
-		if err := s.reclaimImage(ctx, rec.Image.Digest); err != nil {
-			failures = append(failures, err)
-		}
-	}
-	return errors.Join(failures...)
+}
+
+func (s *Service) reclaimImages(ctx context.Context) error {
+	return reclaimDeleting(ctx, s.db, store.Reader.ListDeletingImages, func(ctx context.Context, rec store.ImageRecord) error {
+		return s.reclaimImage(ctx, rec.Image.Digest)
+	})
 }
 
 func (s *Service) reclaimImage(ctx context.Context, digest string) error {

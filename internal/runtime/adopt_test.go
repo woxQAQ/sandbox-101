@@ -116,24 +116,7 @@ func TestAdoptionRejectsReusedProcessIdentity(t *testing.T) {
 // One UDS exchange exercises SO_PEERCRED and the real HTTP parser together.
 func vmInfoSocket(t *testing.T, body string) string {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "api")
-	ln, err := net.Listen("unix", path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	done := make(chan struct{})
-	t.Cleanup(func() {
-		ln.Close()
-		<-done
-	})
-	go func() {
-		defer close(done)
-		c, err := ln.Accept()
-		if err != nil {
-			return
-		}
-		defer c.Close()
-		c.SetDeadline(time.Now().Add(3 * time.Second))
+	return unixTestPeer(t, "api", 3*time.Second, func(c net.Conn) {
 		req, err := http.ReadRequest(bufio.NewReader(c))
 		if err != nil {
 			return
@@ -144,8 +127,7 @@ func vmInfoSocket(t *testing.T, body string) string {
 			return
 		}
 		fmt.Fprintf(c, "HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n%s", len(body), body)
-	}()
-	return path
+	})
 }
 
 func TestAdoptionRequiresVMMAndGuestHealth(t *testing.T) {

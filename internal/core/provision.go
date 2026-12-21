@@ -253,18 +253,27 @@ func (s *Service) claimStandby(ctx context.Context, p *provisionPlan) (bool, err
 	return err == nil, err
 }
 
-func (s *Service) reserveInstance(ctx context.Context, p *provisionPlan, res *Reservation) error {
+func (s *Service) planInstance(op string) (runtime.DestroyTarget, error) {
 	id, err := s.cfg.IDGenerator("inst")
 	if err != nil {
-		return err
+		return runtime.DestroyTarget{}, err
 	}
 	target, err := s.cfg.Runtime.PlanInstance(id)
 	if err != nil {
-		return err
+		return runtime.DestroyTarget{}, err
 	}
 	if target.InstanceID != id || target.BootID == "" || target.CgroupPath == "" {
-		return types.NewError(types.ErrCodeUnavailable, "provision.plan", "", nil)
+		return runtime.DestroyTarget{}, types.NewError(types.ErrCodeUnavailable, op, "", nil)
 	}
+	return target, nil
+}
+
+func (s *Service) reserveInstance(ctx context.Context, p *provisionPlan, res *Reservation) error {
+	target, err := s.planInstance("provision.plan")
+	if err != nil {
+		return err
+	}
+	id := target.InstanceID
 	now := s.cfg.Clock()
 	v := p.box.Sandbox
 	if !now.Before(v.ExpiresAt) {

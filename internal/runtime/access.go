@@ -2,19 +2,16 @@ package runtime
 
 import (
 	"encoding/binary"
-	"errors"
+	"fmt"
 	"os"
 
 	"golang.org/x/sys/unix"
 )
 
-// RunDir is the dedicated instance root. Its ancestors must already permit
-// traversal by the configured proxy group.
-func (m *CloudHypervisorManager) prepareRunRoot() error {
-	if err := os.MkdirAll(m.cfg.RunDir, 0o700); err != nil {
-		return err
-	}
-	dir, err := openInstanceFile(unix.AT_FDCWD, m.cfg.RunDir, unix.O_DIRECTORY)
+// GrantEgressTraversal verifies path is a root-owned directory without group or
+// world write permission and, when gid is non-zero, grants 0710 traversal to it.
+func GrantEgressTraversal(path string, gid uint32) error {
+	dir, err := openInstanceFile(unix.AT_FDCWD, path, unix.O_DIRECTORY)
 	if err != nil {
 		return err
 	}
@@ -26,15 +23,24 @@ func (m *CloudHypervisorManager) prepareRunRoot() error {
 		return err
 	}
 	if st.Uid != 0 || st.Mode&0o022 != 0 {
-		return errors.New("unsafe instance root")
+		return fmt.Errorf("unsafe directory %s", path)
 	}
-	if m.cfg.EgressGID == 0 {
+	if gid == 0 {
 		return nil
 	}
-	if err := dir.Chown(-1, int(m.cfg.EgressGID)); err != nil {
+	if err := dir.Chown(-1, int(gid)); err != nil {
 		return err
 	}
 	return dir.Chmod(0o710)
+}
+
+// RunDir is the dedicated instance root. Its ancestors must already permit
+// traversal by the configured proxy group.
+func (m *CloudHypervisorManager) prepareRunRoot() error {
+	if err := os.MkdirAll(m.cfg.RunDir, 0o700); err != nil {
+		return err
+	}
+	return GrantEgressTraversal(m.cfg.RunDir, m.cfg.EgressGID)
 }
 
 // The sticky directory protects CH's private sockets from replacement. Setgid

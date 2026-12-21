@@ -58,17 +58,11 @@ func (s *Service) ReplenishStandbyCache(ctx context.Context) error {
 }
 
 func (s *Service) prewarm(ctx context.Context, tuple StandbyTuple) error {
-	id, err := s.cfg.IDGenerator("inst")
+	target, err := s.planInstance("standby.plan")
 	if err != nil {
 		return err
 	}
-	target, err := s.cfg.Runtime.PlanInstance(id)
-	if err != nil {
-		return err
-	}
-	if target.InstanceID != id || target.BootID == "" || target.CgroupPath == "" {
-		return types.NewError(types.ErrCodeUnavailable, "standby.plan", "", nil)
-	}
+	id := target.InstanceID
 	// Fence even the first externally visible starting row. Invalidation can
 	// proceed during boot, but physical teardown must wait for the last I/O.
 	unlock, err := s.teardowns.Acquire(ctx, id)

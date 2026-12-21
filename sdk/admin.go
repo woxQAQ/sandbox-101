@@ -61,11 +61,7 @@ func (c *AdminClient) GetNodeStatus(ctx context.Context) (types.NodeStatus, erro
 
 // SetDraining calls POST /v1/admin/drain.
 func (c *AdminClient) SetDraining(ctx context.Context, req types.SetDrainingRequest) (types.NodeStatus, error) {
-	return control[types.NodeStatus](ctx, c.api, request{
-		method: http.MethodPost,
-		path:   "/v1/admin/drain",
-		body:   req,
-	})
+	return control[types.NodeStatus](ctx, c.api, postRequest("/v1/admin/drain", req))
 }
 
 // ImportImage calls POST /v1/admin/images. Reference may be an absolute host
@@ -73,11 +69,7 @@ func (c *AdminClient) SetDraining(ctx context.Context, req types.SetDrainingRequ
 // reference (explicitly refreshing the local reference index to the latest
 // host-matching single-platform digest).
 func (c *AdminClient) ImportImage(ctx context.Context, req types.ImportImageRequest) (types.Image, error) {
-	return control[types.Image](ctx, c.api, request{
-		method: http.MethodPost,
-		path:   images,
-		body:   req,
-	})
+	return control[types.Image](ctx, c.api, postRequest(images, req))
 }
 
 // GetImage calls GET /v1/admin/images/{digest}.

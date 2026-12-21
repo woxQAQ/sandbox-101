@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"strconv"
 	"strings"
@@ -131,54 +132,45 @@ func (h *BusinessHandler) getSandbox(_ http.ResponseWriter, r *request) (any, er
 	return h.cfg.Engine.GetSandbox(r.Context(), r.cap.Namespace, r.PathValue("id"))
 }
 
-func (h *BusinessHandler) renewSandbox(_ http.ResponseWriter, r *request) (any, error) {
-	req := types.RenewSandboxRequest{
-		SandboxID: r.PathValue("id"),
-	}
+func decodeSandboxAction[Req, Resp any](
+	r *request,
+	req Req,
+	call func(context.Context, string, string, Req) (Resp, error),
+) (any, error) {
 	if r.decode(&req, "sandbox_id") != nil {
 		return nil, invalid
 	}
-	return h.cfg.Engine.RenewSandbox(r.Context(), r.cap.Namespace, r.key, req)
+	return call(r.Context(), r.cap.Namespace, r.key, req)
+}
+
+func (h *BusinessHandler) renewSandbox(_ http.ResponseWriter, r *request) (any, error) {
+	return decodeSandboxAction(r, types.RenewSandboxRequest{
+		SandboxID: r.PathValue("id"),
+	}, h.cfg.Engine.RenewSandbox)
 }
 
 func (h *BusinessHandler) setEgress(_ http.ResponseWriter, r *request) (any, error) {
-	req := types.SetEgressRequest{
+	return decodeSandboxAction(r, types.SetEgressRequest{
 		SandboxID: r.PathValue("id"),
-	}
-	if r.decode(&req, "sandbox_id") != nil {
-		return nil, invalid
-	}
-	return h.cfg.Engine.SetEgress(r.Context(), r.cap.Namespace, r.key, req)
+	}, h.cfg.Engine.SetEgress)
 }
 
 func (h *BusinessHandler) captureSnapshot(_ http.ResponseWriter, r *request) (any, error) {
-	req := types.CaptureSnapshotRequest{
+	return decodeSandboxAction(r, types.CaptureSnapshotRequest{
 		SandboxID: r.PathValue("id"),
-	}
-	if r.decode(&req, "sandbox_id") != nil {
-		return nil, invalid
-	}
-	return h.cfg.Engine.CaptureSnapshot(r.Context(), r.cap.Namespace, r.key, req)
+	}, h.cfg.Engine.CaptureSnapshot)
 }
 
 func (h *BusinessHandler) pauseSandbox(_ http.ResponseWriter, r *request) (any, error) {
-	req := types.PauseSandboxRequest{
+	return decodeSandboxAction(r, types.PauseSandboxRequest{
 		SandboxID: r.PathValue("id"),
-	}
-	if r.decode(&req, "sandbox_id") != nil {
-		return nil, invalid
-	}
-	return h.cfg.Engine.PauseSandbox(r.Context(), r.cap.Namespace, r.key, req)
+	}, h.cfg.Engine.PauseSandbox)
 }
 
 func (h *BusinessHandler) resumeSandbox(_ http.ResponseWriter, r *request) (any, error) {
-	req := types.ResumeSandboxRequest{
+	return decodeSandboxAction(r, types.ResumeSandboxRequest{
 		SandboxID: r.PathValue("id"),
-	}
-	if r.decode(&req, "sandbox_id") != nil {
-		return nil, invalid
-	}
-	return h.cfg.Engine.ResumeSandbox(r.Context(), r.cap.Namespace, r.key, req)
+	}, h.cfg.Engine.ResumeSandbox)
 }
 
 func (h *BusinessHandler) destroySandbox(_ http.ResponseWriter, r *request) (any, error) {
