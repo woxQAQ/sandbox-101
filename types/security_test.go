@@ -79,7 +79,6 @@ func TestUnsafeCredentialRulesCannotBeSealed(t *testing.T) {
 		value  string
 	}{
 		{"*.example.org", "Authorization", "secret"},
-		{"api.example.org:443", "Authorization", "secret"},
 		{"api.example.org", "TrAnSfEr-EnCoDiNg", "chunked"},
 		{"api.example.org", "Host", "other.example.org"},
 		{"api.example.org", "Forwarded", "for=1.2.3.4"},

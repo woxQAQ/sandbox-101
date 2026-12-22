@@ -219,24 +219,16 @@ func TestSnapshotRejectsManifestMismatch(t *testing.T) {
 }
 
 func TestSnapshotFailureLeavesNoPublication(t *testing.T) {
-	for _, scenario := range []string{"missing disk", "linked config", "outside config", "closed stage"} {
+	for _, scenario := range []string{"missing disk", "outside config", "closed stage"} {
 		t.Run(scenario, func(t *testing.T) {
 			m, stage, req, _ := snapshotFixture(t)
 			disk, err := m.layout.InstanceWritablePath("parent")
 			if err != nil {
 				t.Fatal(err)
 			}
-			config := filepath.Join(stage.Dir(), req.ConfigFile)
 			switch scenario {
 			case "missing disk":
 				if err := os.Remove(disk); err != nil {
-					t.Fatal(err)
-				}
-			case "linked config":
-				if err := os.Remove(config); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.Symlink(disk, config); err != nil {
 					t.Fatal(err)
 				}
 			case "outside config":

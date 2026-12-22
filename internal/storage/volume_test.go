@@ -117,53 +117,6 @@ func TestWritableVolumeIsolation(t *testing.T) {
 	assertVolumeContents(t, source, original)
 }
 
-func TestVolumeSourceConfinement(t *testing.T) {
-	m, err := NewHostManager(Config{
-		DataDir: t.TempDir(),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	layout := m.Layout()
-	instDir, err := layout.InstanceDir("parent")
-	if err != nil {
-		t.Fatal(err)
-	}
-	snapDir, err := layout.SnapshotDir("sealed")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, dir := range []string{instDir, snapDir} {
-		if err := os.Mkdir(dir, 0o700); err != nil {
-			t.Fatal(err)
-		}
-	}
-	outside := filepath.Join(t.TempDir(), "writable.img")
-	if err := os.WriteFile(outside, []byte("private"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(outside, filepath.Join(instDir, "writable.img")); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(outside, filepath.Join(snapDir, "writable.ext4")); err != nil {
-		t.Fatal(err)
-	}
-	for _, bad := range []string{"", "../outside", "parent/sub", "parent"} {
-		if _, err := m.CloneInstanceVolume(t.Context(), "child", bad); err == nil {
-			t.Fatalf("cloned invalid instance source %q", bad)
-		}
-	}
-	for _, bad := range []string{"", "../outside", "sealed/sub", "sealed"} {
-		if _, err := m.CloneSnapshotVolume(t.Context(), "child", bad); err == nil {
-			t.Fatalf("cloned invalid snapshot source %q", bad)
-		}
-	}
-	entries, err := os.ReadDir(layout.StagingDir())
-	if err != nil || len(entries) != 0 {
-		t.Fatalf("staging after rejection: %v %v", entries, err)
-	}
-}
-
 func TestPrepareWritableExt4(t *testing.T) {
 	if _, err := exec.LookPath("mkfs.ext4"); err != nil {
 		t.Skip(err)

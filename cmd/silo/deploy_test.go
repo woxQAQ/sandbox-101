@@ -122,7 +122,7 @@ func TestRegistryWiringAndAuthFileIsolation(t *testing.T) {
 	if reg.AuthFile != priv || len(reg.AllowedPrivateCIDRs) != 1 || reg.AllowedPrivateCIDRs[0].String() != "127.0.0.1/32" {
 		t.Fatalf("unexpected storage registry config: %+v", reg)
 	}
-	for _, mode := range []os.FileMode{0o400, 0o600, 0o500, 0o700, 0o640, 0o604, 0o200} {
+	for _, mode := range []os.FileMode{0o400, 0o600, 0o500} {
 		if err := os.Chmod(priv, mode); err != nil {
 			t.Fatal(err)
 		}

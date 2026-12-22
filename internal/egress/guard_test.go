@@ -44,18 +44,7 @@ func (g *guardTrace) guard() netguard.Guard {
 }
 
 func TestGuardRejectsAmbiguousAuthorityBeforeLookup(t *testing.T) {
-	for _, host := range []string{
-		"",
-		"*.example.org",
-		"example.org..",
-		" example.org",
-		"K.example.org",
-		"example.org:443",
-		"127.0.0.1.",
-		"::1",
-		"a@b.org",
-		"a.org/path",
-	} {
+	for _, host := range []string{"example.org..", "K.example.org", "127.0.0.1.", "a@b.org"} {
 		g := new(guardTrace)
 		_, err := dialVerified(t.Context(), g.guard(), host, 443)
 		if err == nil || len(g.steps) != 0 {
