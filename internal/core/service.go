@@ -79,8 +79,11 @@ func NewService(cfg Config) (*Service, error) {
 		autoRenew: NewAutoRenewTracker(cfg.AutoRenewThrottle, cfg.Clock),
 		standby:   newStandbyCache(policy, cfg.Clock),
 	}
+	if err := s.ledger.load(ctx, s.db); err != nil {
+		return nil, errors.Join(err, s.Close())
+	}
 	now := cfg.Clock()
-	err := s.ledger.write(ctx, s.db, nil, func(tx store.Tx) error {
+	err := s.writeTx(ctx, func(tx store.Tx) error {
 		// A fresh database has no node row. Preserve draining and the last boot
 		// identity on restart until startup reconciliation has examined them.
 		_, err := tx.GetNodeState()
@@ -143,10 +146,23 @@ func (s *Service) GetNodeStatus(ctx context.Context) (types.NodeStatus, error) {
 	return status, nil
 }
 
+// writeTx runs a write transaction through the capacity ledger so any
+// capacity-affecting store mutation refreshes the in-memory ledger
+// automatically without callers needing to know SQL aggregation rules.
+func (s *Service) writeTx(ctx context.Context, fn func(tx store.Tx) error) error {
+	return s.ledger.write(ctx, s.db, nil, fn)
+}
+
+// commitCapacity runs a write transaction that consumes an in-flight
+// reservation and enforces the node capacity ceiling before committing.
+func (s *Service) commitCapacity(ctx context.Context, res *Reservation, fn func(tx store.Tx) error) error {
+	return s.ledger.write(ctx, s.db, res, fn)
+}
+
 // SetDraining invalidates standby in the same transaction as the node flag.
 func (s *Service) SetDraining(ctx context.Context, req types.SetDrainingRequest) (types.NodeStatus, error) {
 	now := s.cfg.Clock()
-	err := s.ledger.write(ctx, s.db, nil, func(tx store.Tx) error {
+	err := s.writeTx(ctx, func(tx store.Tx) error {
 		state, err := tx.GetNodeState()
 		if err != nil {
 			return err

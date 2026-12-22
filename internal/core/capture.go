@@ -100,7 +100,7 @@ func (s *Service) capture(ctx context.Context, namespace, id string, e *Idempote
 // The capturing row carries the durable reservation. Capture does not mutate
 // the parent's revision, pending operation, lease, or last update timestamp.
 func (s *Service) beginCapture(ctx context.Context, src captureSource, e *IdempotencyExecution, res *Reservation) error {
-	return s.ledger.write(ctx, s.db, res, func(tx store.Tx) error {
+	return s.commitCapacity(ctx, res, func(tx store.Tx) error {
 		p := src.parent
 		rec, err := tx.GetSandbox(p.Namespace, p.ID)
 		if err != nil {
@@ -237,7 +237,7 @@ func (s *Service) commitSnapshot(ctx context.Context, snap types.Snapshot, art s
 		SizeBytes:         art.SizeBytes,
 		UpdatedAt:         s.cfg.Clock(),
 	}
-	return s.ledger.write(ctx, s.db, res, func(tx store.Tx) error {
+	return s.commitCapacity(ctx, res, func(tx store.Tx) error {
 		if err := tx.MarkSnapshotReady(update); err != nil {
 			return err
 		}

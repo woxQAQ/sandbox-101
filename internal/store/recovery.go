@@ -24,7 +24,7 @@ func (r reader) GetNodeState() (NodeState, error) {
 	}, err
 }
 
-func (t transaction) UpsertNodeState(state NodeState) error {
+func (t *transaction) UpsertNodeState(state NodeState) error {
 	return dbError(t.q.UpsertNodeState(t.ctx, dbgen.UpsertNodeStateParams{
 		BootID:    state.BootID,
 		Draining:  flag(state.Draining),
@@ -58,7 +58,7 @@ func (r reader) GetIdempotency(ns, key string) (IdempotencyRecord, error) {
 	return rec, d.err
 }
 
-func (t transaction) ReserveIdempotency(rec IdempotencyRecord) (IdempotencyRecord, bool, error) {
+func (t *transaction) ReserveIdempotency(rec IdempotencyRecord) (IdempotencyRecord, bool, error) {
 	old, err := t.GetIdempotency(rec.Namespace, rec.Key)
 	if err == nil {
 		if old.Op != rec.Op || !bytes.Equal(old.RequestHash, rec.RequestHash) {
@@ -88,7 +88,7 @@ func (t transaction) ReserveIdempotency(rec IdempotencyRecord) (IdempotencyRecor
 	return rec, true, nil
 }
 
-func (t transaction) MarkIdempotencyCrossedEffect(ns, key string, now time.Time) error {
+func (t *transaction) MarkIdempotencyCrossedEffect(ns, key string, now time.Time) error {
 	return changed(t.q.MarkIdempotencyCrossedEffect(t.ctx, dbgen.MarkIdempotencyCrossedEffectParams{
 		Namespace:      ns,
 		IdempotencyKey: key,
@@ -96,7 +96,7 @@ func (t transaction) MarkIdempotencyCrossedEffect(ns, key string, now time.Time)
 	}))
 }
 
-func (t transaction) CompleteIdempotency(u CompleteIdempotencyUpdate) error {
+func (t *transaction) CompleteIdempotency(u CompleteIdempotencyUpdate) error {
 	if len(u.ResponseJSON) > 0 && !json.Valid(u.ResponseJSON) {
 		return invalid("store.idempotency.response")
 	}
@@ -112,14 +112,14 @@ func (t transaction) CompleteIdempotency(u CompleteIdempotencyUpdate) error {
 	}))
 }
 
-func (t transaction) DeletePreEffectIdempotency(ns, key string) error {
+func (t *transaction) DeletePreEffectIdempotency(ns, key string) error {
 	return changed(t.q.DeletePreEffectIdempotency(t.ctx, dbgen.DeletePreEffectIdempotencyParams{
 		Namespace:      ns,
 		IdempotencyKey: key,
 	}))
 }
 
-func (t transaction) SealCrossedEffectIdempotency(now time.Time) (int64, error) {
+func (t *transaction) SealCrossedEffectIdempotency(now time.Time) (int64, error) {
 	return t.q.SealCrossedEffectIdempotency(t.ctx, stamp(now))
 }
 
@@ -128,10 +128,10 @@ func (r reader) ListPausedSandboxes() ([]SandboxRecord, error) {
 	return records(rows, err, sandbox)
 }
 
-func (t transaction) DeleteAllPreEffectIdempotency() error {
+func (t *transaction) DeleteAllPreEffectIdempotency() error {
 	return dbError(t.q.DeleteAllPreEffectIdempotency(t.ctx))
 }
 
-func (t transaction) DiscardCapturingSnapshots(now time.Time) error {
+func (t *transaction) DiscardCapturingSnapshots(now time.Time) error {
 	return dbError(t.q.DiscardCapturingSnapshots(t.ctx, stamp(now)))
 }

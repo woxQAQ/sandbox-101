@@ -114,7 +114,7 @@ func (s *Service) renewOnAccess(ctx context.Context, box store.SandboxRecord, no
 	if expires.Before(v.ExpiresAt) {
 		expires = v.ExpiresAt
 	}
-	err := s.db.WriteTx(ctx, func(tx store.Tx) error {
+	err := s.writeTx(ctx, func(tx store.Tx) error {
 		_, err := tx.RenewSandbox(store.RenewSandboxUpdate{
 			Namespace:        v.Namespace,
 			SandboxID:        v.ID,

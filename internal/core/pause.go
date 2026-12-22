@@ -61,7 +61,7 @@ func (s *Service) pause(ctx context.Context, box store.SandboxRecord, e *Idempot
 
 func (s *Service) beginPause(ctx context.Context, src captureSource, e *IdempotencyExecution, res *Reservation) (store.InstanceRecord, error) {
 	var inst store.InstanceRecord
-	err := s.ledger.write(ctx, s.db, res, func(tx store.Tx) error {
+	err := s.commitCapacity(ctx, res, func(tx store.Tx) error {
 		var err error
 		inst, err = tx.GetLiveInstanceForSandbox(src.parent.ID)
 		if err != nil {
@@ -142,7 +142,7 @@ func (s *Service) abortSleepSnapshot(ctx context.Context, id string, stage stora
 	s.snapshots.Lock()
 	defer s.snapshots.Unlock()
 	now := s.cfg.Clock()
-	if err := s.db.WriteTx(cleanup, func(tx store.Tx) error {
+	if err := s.writeTx(cleanup, func(tx store.Tx) error {
 		return tx.MarkInternalSnapshotDeleting(id, now)
 	}); err != nil {
 		return err

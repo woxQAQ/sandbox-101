@@ -108,7 +108,7 @@ func (s *Service) reserveStandby(ctx context.Context, inst store.InstanceRecord)
 	}
 	defer s.ledger.Release(res)
 	var image *store.ImageRecord
-	err = s.ledger.write(ctx, s.db, res, func(tx store.Tx) error {
+	err = s.commitCapacity(ctx, res, func(tx store.Tx) error {
 		state, err := tx.GetNodeState()
 		if err != nil || state.Draining || s.foreground.Load() != 0 {
 			return err
@@ -150,7 +150,7 @@ func (s *Service) bootStandby(ctx context.Context, inst store.InstanceRecord, im
 		return err
 	}
 	now := s.cfg.Clock()
-	return s.ledger.write(ctx, s.db, nil, func(tx store.Tx) error {
+	return s.writeTx(ctx, func(tx store.Tx) error {
 		current, err := tx.GetInstance(inst.ID)
 		if err != nil {
 			return err

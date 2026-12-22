@@ -92,7 +92,7 @@ func (s *Service) DeleteSnapshot(ctx context.Context, namespace, key string, req
 		defer s.snapshots.Unlock()
 		now := s.cfg.Clock()
 		response := json.RawMessage(`{}`)
-		err := s.db.WriteTx(ctx, func(tx store.Tx) error {
+		err := s.writeTx(ctx, func(tx store.Tx) error {
 			rec, err := tx.GetSnapshot(namespace, id)
 			if err != nil {
 				return err
@@ -112,7 +112,7 @@ func (s *Service) DeleteSnapshot(ctx context.Context, namespace, key string, req
 			return nil, err
 		}
 		completed := s.cfg.Clock()
-		return response, s.ledger.write(ctx, s.db, nil, func(tx store.Tx) error {
+		return response, s.writeTx(ctx, func(tx store.Tx) error {
 			if err := tx.DeleteSnapshotRecord(id); err != nil {
 				return err
 			}
@@ -135,7 +135,7 @@ func (s *Service) reclaimSnapshot(ctx context.Context, id string) error {
 	if err := s.cfg.Storage.RemoveSnapshot(ctx, id); err != nil {
 		return err
 	}
-	return s.ledger.write(ctx, s.db, nil, func(tx store.Tx) error {
+	return s.writeTx(ctx, func(tx store.Tx) error {
 		return tx.DeleteSnapshotRecord(id)
 	})
 }
@@ -148,7 +148,7 @@ func (s *Service) abortCapture(ctx context.Context, snap types.Snapshot) error {
 	s.snapshots.Lock()
 	defer s.snapshots.Unlock()
 	now := s.cfg.Clock()
-	if err := s.db.WriteTx(cleanup, func(tx store.Tx) error {
+	if err := s.writeTx(cleanup, func(tx store.Tx) error {
 		rec, err := tx.GetSnapshot(snap.Namespace, snap.ID)
 		if err != nil {
 			return err

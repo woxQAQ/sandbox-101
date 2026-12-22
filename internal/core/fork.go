@@ -180,7 +180,7 @@ func (s *Service) accountBacking(ctx context.Context, p provisionPlan, size uint
 		return err
 	}
 	defer s.ledger.Release(res)
-	return s.ledger.write(ctx, s.db, res, func(tx store.Tx) error {
+	return s.commitCapacity(ctx, res, func(tx store.Tx) error {
 		return tx.SetInstanceBackingBytes(p.instance.ID, size)
 	})
 }

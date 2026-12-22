@@ -41,7 +41,7 @@ func (s *Service) destroy(ctx context.Context, box store.SandboxRecord, e *Idemp
 		revokeErr = errors.Join(revokeErr, err)
 	}
 	now := s.cfg.Clock()
-	err = s.ledger.write(cleanup, s.db, nil, func(tx store.Tx) error {
+	err = s.writeTx(cleanup, func(tx store.Tx) error {
 		for _, inst := range insts {
 			if inst.State != store.InstanceStateReleasing {
 				if err := tx.MarkInstanceReleasing(inst.ID, now); err != nil {
@@ -79,7 +79,7 @@ func (s *Service) beginDestroy(ctx context.Context, box store.SandboxRecord, e *
 	v := box.Sandbox
 	now := s.cfg.Clock()
 	var instances []store.InstanceRecord
-	err := s.db.WriteTx(ctx, func(tx store.Tx) error {
+	err := s.writeTx(ctx, func(tx store.Tx) error {
 		all, err := tx.ListUnreleasedInstances()
 		if err != nil {
 			return err

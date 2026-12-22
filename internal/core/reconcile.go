@@ -182,7 +182,7 @@ func (s *Service) recoverSandbox(ctx context.Context, b *startupSandbox) error {
 		return nil
 	}
 	now := s.cfg.Clock()
-	return s.db.WriteTx(ctx, func(tx store.Tx) error {
+	return s.writeTx(ctx, func(tx store.Tx) error {
 		if b.live.ID != "" {
 			if err := tx.MarkInstanceReleasing(b.live.ID, now); err != nil {
 				return err
@@ -258,7 +258,7 @@ func (s *Service) collectStartup(ctx context.Context) error {
 	// This write refreshes the ledger even when there is nothing to collect.
 	// Each confirmed teardown or source deletion synchronizes it again.
 	now := s.cfg.Clock()
-	if err := s.ledger.write(ctx, s.db, nil, func(tx store.Tx) error {
+	if err := s.writeTx(ctx, func(tx store.Tx) error {
 		_, err := tx.MarkAllStandbyReleasing(now)
 		return err
 	}); err != nil {
@@ -273,7 +273,7 @@ func (s *Service) collectStartup(ctx context.Context) error {
 // importing images (transitioned to deleting via MarkImportingImagesDeleting).
 func (s *Service) prepareRecovery(ctx context.Context, bootID string) error {
 	now := s.cfg.Clock()
-	return s.db.WriteTx(ctx, func(tx store.Tx) error {
+	return s.writeTx(ctx, func(tx store.Tx) error {
 		node, err := tx.GetNodeState()
 		if err != nil {
 			return err
@@ -303,7 +303,7 @@ func (s *Service) RunPeriodicMaintenance(ctx context.Context) error {
 	standby := s.ReplenishStandbyCache(ctx)
 	sources := s.ReclaimDeletingSources(ctx)
 	cutoff := s.cfg.Clock().Add(-s.cfg.ReleasedRetention)
-	archive := s.db.WriteTx(ctx, func(tx store.Tx) error {
+	archive := s.writeTx(ctx, func(tx store.Tx) error {
 		_, err := tx.DeleteReleasedInstancesBefore(cutoff)
 		return err
 	})

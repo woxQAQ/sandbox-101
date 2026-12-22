@@ -214,7 +214,7 @@ func (s *Service) failRunning(ctx context.Context, b types.Sandbox, instanceID, 
 	cleanup, cancel := context.WithTimeout(base, time.Minute)
 	defer cancel()
 	now := s.cfg.Clock()
-	err := s.ledger.write(cleanup, s.db, nil, func(tx store.Tx) error {
+	err := s.writeTx(cleanup, func(tx store.Tx) error {
 		if err := tx.MarkInstanceReleasing(instanceID, now); err != nil {
 			return err
 		}

@@ -79,7 +79,7 @@ func (r reader) checkSleep(v types.Sandbox, id string) error {
 	return nil
 }
 
-func (t transaction) CreateSandbox(rec SandboxRecord) error {
+func (t *transaction) CreateSandbox(rec SandboxRecord) error {
 	v := rec.Sandbox
 	if v.Revision > 1 {
 		return invalid("store.create.revision")
@@ -142,7 +142,7 @@ func (t transaction) CreateSandbox(rec SandboxRecord) error {
 
 // Resolve a failed compare-and-swap in the same namespace. Missing rows must
 // never be distinguishable from another namespace's rows.
-func (t transaction) updated(ns, id string, n int64, err error) (SandboxRecord, error) {
+func (t *transaction) updated(ns, id string, n int64, err error) (SandboxRecord, error) {
 	if err != nil {
 		return SandboxRecord{}, dbError(err)
 	}
@@ -156,7 +156,7 @@ func (t transaction) updated(ns, id string, n int64, err error) (SandboxRecord, 
 	return rec, nil
 }
 
-func (t transaction) SetSandboxPending(u SandboxPendingUpdate) (SandboxRecord, error) {
+func (t *transaction) SetSandboxPending(u SandboxPendingUpdate) (SandboxRecord, error) {
 	if u.PendingOp == PendingOpNone {
 		return SandboxRecord{}, invalid("store.pending")
 	}
@@ -171,14 +171,14 @@ func (t transaction) SetSandboxPending(u SandboxPendingUpdate) (SandboxRecord, e
 	return t.updated(u.Namespace, u.SandboxID, n, err)
 }
 
-func (t transaction) ClearSandboxPending(id string, now time.Time) error {
+func (t *transaction) ClearSandboxPending(id string, now time.Time) error {
 	return changed(t.q.ClearSandboxPending(t.ctx, dbgen.ClearSandboxPendingParams{
 		ID:        id,
 		UpdatedAt: stamp(now),
 	}))
 }
 
-func (t transaction) RenewSandbox(u RenewSandboxUpdate) (SandboxRecord, error) {
+func (t *transaction) RenewSandbox(u RenewSandboxUpdate) (SandboxRecord, error) {
 	if u.TTLSeconds > math.MaxInt64 {
 		return SandboxRecord{}, invalid("store.renew.ttl")
 	}
@@ -193,7 +193,7 @@ func (t transaction) RenewSandbox(u RenewSandboxUpdate) (SandboxRecord, error) {
 	return t.updated(u.Namespace, u.SandboxID, n, err)
 }
 
-func (t transaction) SetSandboxEgress(u SetEgressUpdate) (SandboxRecord, error) {
+func (t *transaction) SetSandboxEgress(u SetEgressUpdate) (SandboxRecord, error) {
 	if err := u.Egress.Validate(); err != nil {
 		return SandboxRecord{}, invalid("store.egress")
 	}
@@ -226,7 +226,7 @@ func canTransition(from, to types.SandboxState) bool {
 	return false
 }
 
-func (t transaction) CommitSandboxTransition(u SandboxTransitionUpdate) (SandboxRecord, error) {
+func (t *transaction) CommitSandboxTransition(u SandboxTransitionUpdate) (SandboxRecord, error) {
 	rec, err := t.GetSandbox(u.Namespace, u.SandboxID)
 	if err != nil {
 		return SandboxRecord{}, err
