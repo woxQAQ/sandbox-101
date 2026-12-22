@@ -45,10 +45,7 @@ func (s *Service) launch(ctx context.Context, plan provisionPlan) (runtime.Insta
 	if err != nil {
 		return zero, err
 	}
-	if r == nil || r.InstanceID != inst.ID || r.CgroupPath != inst.CgroupPath || r.BootID != inst.BootID {
-		return zero, errors.New("VMM receipt does not match reservation")
-	}
-	if err := r.Validate(); err != nil {
+	if err := verifyReceipt(inst, r); err != nil {
 		return zero, err
 	}
 	activation, err := s.bindLaunchEgress(ctx, box, *r, src)
@@ -79,9 +76,9 @@ func (src launchSource) restored() bool {
 
 func (s *Service) obtainVM(ctx context.Context, inst store.InstanceRecord, src launchSource) (*runtime.InstanceReceipt, error) {
 	if src.standby {
-		receipt := watchReceipt(inst)
-		if receipt == nil {
-			return nil, types.NewError(types.ErrCodeUnavailable, "standby.receipt", "", nil)
+		receipt, err := decodeReceipt(inst)
+		if err != nil {
+			return nil, types.NewError(types.ErrCodeUnavailable, "standby.receipt", "", err)
 		}
 		adopted, err := s.cfg.Runtime.VerifyAndAdopt(ctx, *receipt)
 		if err != nil || adopted.State != runtime.VMStatePaused {

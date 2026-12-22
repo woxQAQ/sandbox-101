@@ -218,8 +218,12 @@ func TestStandbyOnlyWarmsIdleCapacity(t *testing.T) {
 	h.expect(t, "prepare", "start", "ping", "pause")
 	sourceOK(t, s.db.ReadTx(ctx, func(r store.Reader) error {
 		rows, err := r.ListStandbyInstances(tuple.ImageDigest, tuple.Shape)
-		if err == nil && (len(rows) != 1 || watchReceipt(rows[0]) == nil) {
+		if err == nil && len(rows) != 1 {
 			t.Errorf("missing paused receipt: %v", rows)
+		} else if err == nil {
+			if _, recErr := decodeReceipt(rows[0]); recErr != nil {
+				t.Errorf("invalid paused receipt: %v", recErr)
+			}
 		}
 		return err
 	}))

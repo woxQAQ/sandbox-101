@@ -135,8 +135,8 @@ func (s *Service) adoptRunning(ctx context.Context, b *startupSandbox) bool {
 	if inst.State != store.InstanceStateActive || inst.Shape != v.Shape || inst.ImageDigest != b.box.BaseImageDigest {
 		return false
 	}
-	r := watchReceipt(inst)
-	if !instanceRunning(ctx, s.cfg.Runtime, r) {
+	r, err := decodeReceipt(inst)
+	if err != nil || !instanceRunning(ctx, s.cfg.Runtime, r) {
 		return false
 	}
 	// Capture and fork can leave FIFREEZE in effect with vCPUs running.

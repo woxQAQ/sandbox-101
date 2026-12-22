@@ -37,15 +37,9 @@ func (s *Service) captureSource(ctx context.Context, namespace, id, target strin
 	if err != nil {
 		return captureSource{}, err
 	}
-	var receipt runtime.InstanceReceipt
-	if err := json.Unmarshal(inst.Receipt, &receipt); err != nil {
-		return captureSource{}, err
-	}
-	if err := receipt.Validate(); err != nil {
-		return captureSource{}, err
-	}
-	if inst.State != store.InstanceStateActive || receipt.InstanceID != inst.ID || receipt.CgroupPath != inst.CgroupPath || receipt.BootID != inst.BootID {
-		return captureSource{}, types.NewError(types.ErrCodeUnavailable, "capture.receipt", "", nil)
+	receipt, err := decodeReceipt(inst)
+	if err != nil || inst.State != store.InstanceStateActive {
+		return captureSource{}, types.NewError(types.ErrCodeUnavailable, "capture.receipt", "", err)
 	}
 	gate := s.gates.GetOrCreate(id)
 	if active, open := gate.InstanceID(); !open || active != inst.ID {
@@ -65,7 +59,7 @@ func (s *Service) captureSource(ctx context.Context, namespace, id, target strin
 	}
 	return captureSource{
 		parent:   box.Sandbox,
-		receipt:  receipt,
+		receipt:  *receipt,
 		snapshot: snap,
 		gate:     gate,
 	}, nil

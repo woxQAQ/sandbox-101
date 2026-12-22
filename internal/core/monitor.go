@@ -51,7 +51,7 @@ func (m *InstanceMonitor) Watch(sandboxID string, inst store.InstanceRecord) {
 }
 
 func (m *InstanceMonitor) watch(previous context.Context, sandboxID string, inst store.InstanceRecord) {
-	receipt := watchReceipt(inst)
+	receipt, _ := decodeReceipt(inst)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	// A successful recheck must not resurrect a superseded watch.
@@ -97,15 +97,28 @@ func (m *InstanceMonitor) probe(ctx context.Context, sandboxID, instanceID strin
 	}
 }
 
-func watchReceipt(inst store.InstanceRecord) *runtime.InstanceReceipt {
-	var receipt runtime.InstanceReceipt
-	if json.Unmarshal(inst.Receipt, &receipt) != nil || receipt.Validate() != nil {
-		return nil
+func verifyReceipt(inst store.InstanceRecord, receipt *runtime.InstanceReceipt) error {
+	if receipt == nil {
+		return errors.New("missing VMM receipt")
+	}
+	if err := receipt.Validate(); err != nil {
+		return err
 	}
 	if receipt.InstanceID != inst.ID || receipt.CgroupPath != inst.CgroupPath || receipt.BootID != inst.BootID {
-		return nil
+		return errors.New("VMM receipt does not match reservation")
 	}
-	return &receipt
+	return nil
+}
+
+func decodeReceipt(inst store.InstanceRecord) (*runtime.InstanceReceipt, error) {
+	var receipt runtime.InstanceReceipt
+	if err := json.Unmarshal(inst.Receipt, &receipt); err != nil {
+		return nil, err
+	}
+	if err := verifyReceipt(inst, &receipt); err != nil {
+		return nil, err
+	}
+	return &receipt, nil
 }
 
 func instanceRunning(ctx context.Context, rt runtime.Manager, receipt *runtime.InstanceReceipt) bool {
@@ -169,9 +182,11 @@ func (s *Service) HandleInstanceFailure(ctx context.Context, sandboxID, instance
 	}
 	// Capture can pause vCPUs or interrupt a control ping. Only a probe
 	// under L2 observes the VM after the parent has been thawed.
-	if reason == livenessFailure && instanceRunning(ctx, s.cfg.Runtime, watchReceipt(inst)) {
-		s.monitor.watch(ctx, sandboxID, inst)
-		return nil
+	if reason == livenessFailure {
+		if receipt, err := decodeReceipt(inst); err == nil && instanceRunning(ctx, s.cfg.Runtime, receipt) {
+			s.monitor.watch(ctx, sandboxID, inst)
+			return nil
+		}
 	}
 	if err := ctx.Err(); err != nil {
 		return err

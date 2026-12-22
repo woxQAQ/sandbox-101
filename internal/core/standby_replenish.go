@@ -134,10 +134,7 @@ func (s *Service) bootStandby(ctx context.Context, inst store.InstanceRecord, im
 	if err != nil {
 		return err
 	}
-	if r == nil || r.InstanceID != inst.ID || r.CgroupPath != inst.CgroupPath || r.BootID != inst.BootID {
-		return errors.New("standby receipt does not match reservation")
-	}
-	if err := r.Validate(); err != nil {
+	if err := verifyReceipt(inst, r); err != nil {
 		return err
 	}
 	if _, err := s.cfg.Runtime.PingControl(ctx, *r); err != nil {
