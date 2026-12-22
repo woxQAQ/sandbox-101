@@ -31,8 +31,7 @@ type Service struct {
 	autoRenew  *AutoRenewTracker
 	foreground atomic.Int64
 	retries    releaseRetries
-	heat       *StandbyHeatTracker
-	standby    *StandbyManager
+	standby    *standbyCache
 
 	ownsStore bool
 	closeOnce sync.Once
@@ -60,13 +59,12 @@ func NewService(cfg Config) (*Service, error) {
 		}
 		cfg.Store = db
 	}
-	policy := StandbyPolicy{
+	policy := standbyPolicy{
 		MaxPerTuple: cfg.StandbyMaxPerTuple,
 		TotalMax:    cfg.StandbyTotalMax,
 		IdleTTL:     cfg.StandbyIdleTTL,
 		HeatWindow:  cfg.StandbyHeatWindow,
 	}
-	heat := NewStandbyHeatTracker(policy, cfg.Clock)
 	s := &Service{
 		cfg:       cfg,
 		db:        cfg.Store,
@@ -80,8 +78,7 @@ func NewService(cfg Config) (*Service, error) {
 		ledger:    NewCapacityLedger(cfg.TotalCapacity),
 		wake:      NewWakeCoalescer(),
 		autoRenew: NewAutoRenewTracker(cfg.AutoRenewThrottle, cfg.Clock),
-		heat:      heat,
-		standby:   NewStandbyManager(policy, heat, cfg.Clock),
+		standby:   newStandbyCache(policy, cfg.Clock),
 	}
 	now := cfg.Clock()
 	err := s.ledger.write(ctx, s.db, nil, func(tx store.Tx) error {

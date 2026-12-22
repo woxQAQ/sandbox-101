@@ -242,7 +242,7 @@ func (s *Service) DeleteImage(ctx context.Context, req types.DeleteImageRequest)
 	if err != nil {
 		return err
 	}
-	s.heat.ForgetImage(req.Digest)
+	s.standby.forgetImage(req.Digest)
 	return errors.Join(s.releaseStandby(ctx, req.Digest), s.reclaimImage(ctx, req.Digest))
 }
 

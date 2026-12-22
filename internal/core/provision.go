@@ -173,7 +173,7 @@ func (s *Service) provision(ctx context.Context, box store.SandboxRecord, e *Ide
 		return nil, err
 	}
 	if box.Sandbox.State == types.SandboxStateCreating && box.Sandbox.Source.Kind == types.SandboxSourceImage {
-		s.heat.RecordProvision(StandbyTuple{
+		s.standby.recordProvision(standbyTuple{
 			ImageDigest: plan.box.BaseImageDigest,
 			Shape:       box.Sandbox.Shape,
 		})
