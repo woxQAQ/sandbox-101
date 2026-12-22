@@ -44,10 +44,11 @@ type Manager interface {
 	// targetInstanceID from a sealed Snapshot's immutable writable disk.
 	CloneSnapshotVolume(ctx context.Context, targetInstanceID, snapshotID string) (WritableVolume, error)
 
-	// SealSnapshot fsyncs and atomically commits staged VMM memory/state files,
-	// a COW clone of the instance's writable disk, and a compatibility
-	// manifest into an immutable read-only Snapshot directory.
-	SealSnapshot(ctx context.Context, req SealSnapshotRequest) (SnapshotArtifact, error)
+	// BeginSnapshot allocates a private staging directory bound to
+	// sourceInstanceID so the caller can export VMM state files and atomically
+	// seal them alongside a COW clone of that instance's writable disk.
+	// Callers must always call Close on the returned SnapshotStage.
+	BeginSnapshot(ctx context.Context, sourceInstanceID string) (SnapshotStage, error)
 
 	// VerifySnapshotCompat verifies a Snapshot's compatibility fingerprint,
 	// architecture, image digest, shape, and file SHA-256 digests,

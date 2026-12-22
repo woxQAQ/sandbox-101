@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"os"
 	"time"
 
 	"github.com/woxQAQ/silo/internal/runtime"
@@ -85,15 +84,15 @@ func (s *Service) capture(ctx context.Context, namespace, id string, e *Idempote
 		return nil, err
 	}
 	defer s.ledger.Release(res)
-	stage, err := s.cfg.Storage.Layout().NewStagingDir("capture-")
+	stage, err := s.cfg.Storage.BeginSnapshot(ctx, src.receipt.InstanceID)
 	if err != nil {
 		return nil, err
 	}
 	if err := s.beginCapture(ctx, src, e, res); err != nil {
-		return nil, errors.Join(err, os.RemoveAll(stage))
+		return nil, errors.Join(err, stage.Close())
 	}
 	art, err := s.freezeAndSeal(ctx, src, stage)
-	err = errors.Join(err, os.RemoveAll(stage))
+	err = errors.Join(err, stage.Close())
 	var response json.RawMessage
 	if err == nil {
 		response, err = s.finishCapture(ctx, snap, art, e)
@@ -133,7 +132,7 @@ func (s *Service) beginCapture(ctx context.Context, src captureSource, e *Idempo
 	})
 }
 
-func (s *Service) freezeAndSeal(ctx context.Context, src captureSource, stage string) (art storage.SnapshotArtifact, err error) {
+func (s *Service) freezeAndSeal(ctx context.Context, src captureSource, stage storage.SnapshotStage) (art storage.SnapshotArtifact, err error) {
 	err = s.withFrozenParent(ctx, src, func() error {
 		art, err = s.sealFrozen(ctx, src, stage)
 		return err
@@ -166,26 +165,20 @@ func (s *Service) freezeGuest(ctx context.Context, r runtime.InstanceReceipt) (a
 	return true, s.cfg.Runtime.PauseVM(ctx, r)
 }
 
-func (s *Service) sealFrozen(ctx context.Context, src captureSource, stage string) (storage.SnapshotArtifact, error) {
+func (s *Service) sealFrozen(ctx context.Context, src captureSource, stage storage.SnapshotStage) (storage.SnapshotArtifact, error) {
 	var art storage.SnapshotArtifact
-	disk, err := s.cfg.Storage.Layout().InstanceWritablePath(src.receipt.InstanceID)
-	if err != nil {
-		return art, err
-	}
-	files, err := s.cfg.Runtime.SaveState(ctx, src.receipt, stage)
+	files, err := s.cfg.Runtime.SaveState(ctx, src.receipt, stage.Dir())
 	if err != nil {
 		return art, err
 	}
 	snap := src.snapshot
-	return s.cfg.Storage.SealSnapshot(ctx, storage.SealSnapshotRequest{
+	return stage.Seal(ctx, storage.SealSnapshotRequest{
 		SnapshotID:            snap.ID,
 		ImageDigest:           snap.ImageDigest,
 		Shape:                 snap.Shape,
-		StagingDir:            stage,
 		ConfigFile:            files.ConfigPath,
 		MemoryFile:            files.MemoryPath,
 		StateFile:             files.StatePath,
-		SourceWritablePath:    disk,
 		HostCompatFingerprint: snap.CompatFingerprint,
 	})
 }

@@ -11,7 +11,7 @@ import (
 	"github.com/woxQAQ/silo/types"
 )
 
-func snapshotFixture(t *testing.T) (*HostManager, SealSnapshotRequest, VerifySnapshotRequest) {
+func snapshotFixture(t *testing.T) (*HostManager, SnapshotStage, SealSnapshotRequest, VerifySnapshotRequest) {
 	t.Helper()
 	cfg := Config{
 		DataDir:           t.TempDir(),
@@ -22,13 +22,16 @@ func snapshotFixture(t *testing.T) (*HostManager, SealSnapshotRequest, VerifySna
 	if err != nil {
 		t.Fatal(err)
 	}
-	req := stageSnapshotInputs(t, m)
+	stage, req := stageSnapshotInputs(t, m)
 	t.Cleanup(func() {
+		if err := stage.Close(); err != nil {
+			t.Error(err)
+		}
 		if err := removeTree(filepath.Join(m.layout.SnapshotsDir(), req.SnapshotID)); err != nil {
 			t.Error(err)
 		}
 	})
-	return m, req, VerifySnapshotRequest{
+	return m, stage, req, VerifySnapshotRequest{
 		SnapshotID:                req.SnapshotID,
 		ExpectedImageDigest:       req.ImageDigest,
 		ExpectedShape:             req.Shape,
@@ -37,17 +40,17 @@ func snapshotFixture(t *testing.T) (*HostManager, SealSnapshotRequest, VerifySna
 	}
 }
 
-func stageSnapshotInputs(t *testing.T, m *HostManager) SealSnapshotRequest {
+func stageSnapshotInputs(t *testing.T, m *HostManager) (SnapshotStage, SealSnapshotRequest) {
 	t.Helper()
-	stage, err := m.layout.NewStagingDir("capture-")
-	if err != nil {
-		t.Fatal(err)
-	}
 	disk, err := m.layout.InstanceWritablePath("parent")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := os.MkdirAll(filepath.Dir(disk), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	stage, err := m.BeginSnapshot(t.Context(), "parent")
+	if err != nil {
 		t.Fatal(err)
 	}
 	req := SealSnapshotRequest{
@@ -58,39 +61,40 @@ func stageSnapshotInputs(t *testing.T, m *HostManager) SealSnapshotRequest {
 			MemoryMiB: 128,
 			DiskMiB:   64,
 		},
-		StagingDir:            stage,
 		ConfigFile:            "config.json",
 		StateFile:             "state.json",
 		MemoryFile:            "memory-ranges",
-		SourceWritablePath:    disk,
 		HostCompatFingerprint: m.cfg.CompatFingerprint,
 	}
 	for _, path := range []string{
 		disk,
-		filepath.Join(stage, req.ConfigFile),
-		filepath.Join(stage, req.StateFile),
-		filepath.Join(stage, req.MemoryFile),
+		filepath.Join(stage.Dir(), req.ConfigFile),
+		filepath.Join(stage.Dir(), req.StateFile),
+		filepath.Join(stage.Dir(), req.MemoryFile),
 	} {
 		if err := os.WriteFile(path, []byte(filepath.Base(path)), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	return req
+	return stage, req
 }
 
 func sealedSnapshotFixture(t *testing.T) (*HostManager, SnapshotArtifact, VerifySnapshotRequest) {
 	t.Helper()
-	m, req, verify := snapshotFixture(t)
-	a, err := m.SealSnapshot(t.Context(), req)
+	m, stage, req, verify := snapshotFixture(t)
+	a, err := stage.Seal(t.Context(), req)
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stage.Close(); err != nil {
 		t.Fatal(err)
 	}
 	return m, a, verify
 }
 
 func TestSnapshotRecoverySweepsOnlyUnpublishedCopies(t *testing.T) {
-	m, req, verify := snapshotFixture(t)
-	a, err := m.SealSnapshot(t.Context(), req)
+	m, stage, req, verify := snapshotFixture(t)
+	a, err := stage.Seal(t.Context(), req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -99,7 +103,10 @@ func TestSnapshotRecoverySweepsOnlyUnpublishedCopies(t *testing.T) {
 	if err := os.Rename(filepath.Join(m.layout.DataDir, a.Meta.Dir), orphan); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := m.SealSnapshot(t.Context(), req); err != nil {
+	if _, err := stage.Seal(t.Context(), req); err != nil {
+		t.Fatal(err)
+	}
+	if err := stage.Close(); err != nil {
 		t.Fatal(err)
 	}
 	if err := m.CleanStaging(t.Context()); err != nil {
@@ -212,32 +219,37 @@ func TestSnapshotRejectsManifestMismatch(t *testing.T) {
 }
 
 func TestSnapshotFailureLeavesNoPublication(t *testing.T) {
-	for _, scenario := range []string{"missing disk", "linked config", "wrong disk root", "foreign stage"} {
+	for _, scenario := range []string{"missing disk", "linked config", "outside config", "closed stage"} {
 		t.Run(scenario, func(t *testing.T) {
-			m, req, _ := snapshotFixture(t)
-			config := filepath.Join(req.StagingDir, req.ConfigFile)
+			m, stage, req, _ := snapshotFixture(t)
+			disk, err := m.layout.InstanceWritablePath("parent")
+			if err != nil {
+				t.Fatal(err)
+			}
+			config := filepath.Join(stage.Dir(), req.ConfigFile)
 			switch scenario {
 			case "missing disk":
-				if err := os.Remove(req.SourceWritablePath); err != nil {
+				if err := os.Remove(disk); err != nil {
 					t.Fatal(err)
 				}
 			case "linked config":
 				if err := os.Remove(config); err != nil {
 					t.Fatal(err)
 				}
-				if err := os.Symlink(req.SourceWritablePath, config); err != nil {
+				if err := os.Symlink(disk, config); err != nil {
 					t.Fatal(err)
 				}
-			case "wrong disk root":
-				req.SourceWritablePath = config
-			case "foreign stage":
-				foreign := filepath.Join(m.layout.InstancesDir(), "capture")
-				if err := os.CopyFS(foreign, os.DirFS(req.StagingDir)); err != nil {
+			case "outside config":
+				req.ConfigFile = disk
+			case "closed stage":
+				if err := stage.Close(); err != nil {
 					t.Fatal(err)
 				}
-				req.StagingDir = foreign
+				if err := stage.Close(); err != nil {
+					t.Fatal(err)
+				}
 			}
-			if _, err := m.SealSnapshot(t.Context(), req); err == nil {
+			if _, err := stage.Seal(t.Context(), req); err == nil {
 				t.Fatal("sealed invalid snapshot")
 			}
 			entries, err := os.ReadDir(m.layout.SnapshotsDir())

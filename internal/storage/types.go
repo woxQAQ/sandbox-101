@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"context"
 	"errors"
 	"path/filepath"
 	"time"
@@ -114,26 +115,32 @@ type WritableVolume struct {
 	SizeBytes  uint64
 }
 
-// SealSnapshotRequest specifies the staged VMM state files and quiesced source
-// writable disk to seal atomically into an immutable read-only Snapshot.
+// SnapshotStage owns a private staging directory bound to one source instance.
+// Always call Close to release staging files, even after Seal succeeds.
+type SnapshotStage interface {
+	Dir() string
+	Seal(ctx context.Context, req SealSnapshotRequest) (SnapshotArtifact, error)
+	Close() error
+}
+
+// SealSnapshotRequest specifies the VMM state files inside a SnapshotStage
+// directory to seal atomically into an immutable read-only Snapshot.
 type SealSnapshotRequest struct {
 	SnapshotID            string
 	ImageDigest           string
 	Shape                 types.Shape
-	StagingDir            string
 	ConfigFile            string
 	MemoryFile            string
 	StateFile             string
-	SourceWritablePath    string
 	HostCompatFingerprint string
 }
 
-// Validate checks required identifiers, shape, and staging file paths.
+// Validate checks required identifiers, shape, and staging file names/paths.
 func (r SealSnapshotRequest) Validate() error {
-	if !idOK(r.SnapshotID) || !digestOK(r.ImageDigest) || r.StagingDir == "" || r.HostCompatFingerprint == "" {
+	if !idOK(r.SnapshotID) || !digestOK(r.ImageDigest) || r.HostCompatFingerprint == "" {
 		return errors.New("invalid snapshot identity")
 	}
-	if r.ConfigFile == "" || r.StateFile == "" || r.MemoryFile == "" || r.SourceWritablePath == "" {
+	if r.ConfigFile == "" || r.StateFile == "" || r.MemoryFile == "" {
 		return errors.New("invalid snapshot input")
 	}
 	return r.Shape.Validate()
@@ -173,7 +180,7 @@ type SnapshotStorageMeta struct {
 	WritablePath string `json:"writable_path"`
 }
 
-// SnapshotArtifact is returned by SealSnapshot after fsync and atomic commit.
+// SnapshotArtifact is returned by SnapshotStage.Seal after fsync and atomic commit.
 type SnapshotArtifact struct {
 	SnapshotID        string
 	CompatFingerprint string
