@@ -260,7 +260,7 @@ func TestCaptureSealsBeforeThawAndPreservesRevision(t *testing.T) {
 	if vm.frozen || vm.paused || ticket.Context.Err() != nil || s.ledger.Snapshot().StaticDiskBytes != snap.SizeBytes {
 		t.Fatal("capture leaked a hold or interrupted parent")
 	}
-	dir, err := s.cfg.Storage.Layout().SnapshotDir(snap.ID)
+	dir, err := s.cfg.Storage.(*storage.HostManager).Layout().SnapshotDir(snap.ID)
 	sourceOK(t, err)
 	data, err := os.ReadFile(filepath.Join(dir, "writable.ext4"))
 	sourceOK(t, err)

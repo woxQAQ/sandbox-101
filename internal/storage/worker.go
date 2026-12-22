@@ -42,7 +42,7 @@ func allowTree(rules uintptr, fd int32, access uint64) error {
 	return nil
 }
 
-func confine(kind ImageSourceKind) error {
+func confine(kind unpackInputKind) error {
 	if os.Geteuid() == 0 || os.Getegid() == 0 {
 		return errors.New("privileged unpack worker")
 	}
@@ -67,7 +67,7 @@ func confine(kind ImageSourceKind) error {
 	if err := allowTree(rules, 3, read|write); err != nil {
 		return err
 	}
-	if kind == ImageSourceLayout {
+	if kind == unpackInputDir {
 		if err := allowTree(rules, 4, read); err != nil {
 			return err
 		}
@@ -76,7 +76,6 @@ func confine(kind ImageSourceKind) error {
 }
 
 type unpackSource struct {
-	Kind            ImageSourceKind
 	SourcePath      string
 	TargetArch      string
 	ExpectedDigest  string
@@ -84,9 +83,36 @@ type unpackSource struct {
 	staged          bool
 }
 
-func (c UnpackConfig) run(ctx context.Context, src unpackSource, dir string) (out UnpackResponse, runErr error) {
-	input := UnpackRequest{
-		Kind:               src.Kind,
+func openLocalSource(path string, requireDir bool) (*os.File, unpackInputKind, error) {
+	source, err := os.OpenFile(path, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, "", types.NewError(types.ErrCodeInvalidInput, "import.source", "", err)
+	}
+	info, err := source.Stat()
+	if err != nil {
+		_ = source.Close()
+		return nil, "", types.NewError(types.ErrCodeInvalidInput, "import.source", "", err)
+	}
+	if info.IsDir() {
+		return source, unpackInputDir, nil
+	}
+	if !requireDir && info.Mode().IsRegular() {
+		return source, unpackInputArchive, nil
+	}
+	_ = source.Close()
+	return nil, "", types.NewError(types.ErrCodeInvalidInput, "import.source", "", nil)
+}
+
+func (c UnpackConfig) run(ctx context.Context, src unpackSource, dir string) (out unpackResponse, runErr error) {
+	source, kind, err := openLocalSource(src.SourcePath, src.staged)
+	if err != nil {
+		return out, err
+	}
+	defer func(f *os.File) {
+		_ = f.Close()
+	}(source)
+	input := unpackRequest{
+		Kind:               kind,
 		TargetArch:         src.TargetArch,
 		ExpectedDigest:     src.ExpectedDigest,
 		PreseededLayers:    src.PreseededLayers,
@@ -95,20 +121,9 @@ func (c UnpackConfig) run(ctx context.Context, src unpackSource, dir string) (ou
 		MaxExtractedBytes:  c.MaxExtractedBytes,
 		MaxZstdWindowBytes: c.MaxZstdWindowBytes,
 	}
-	if err := input.Validate(); err != nil {
+	if err := input.validate(); err != nil {
 		return out, err
 	}
-	flags := unix.O_RDONLY | unix.O_NOFOLLOW | unix.O_NONBLOCK
-	if src.Kind == ImageSourceLayout {
-		flags |= unix.O_DIRECTORY
-	}
-	source, err := os.OpenFile(src.SourcePath, flags, 0)
-	if err != nil {
-		return out, err
-	}
-	defer func(f *os.File) {
-		_ = f.Close()
-	}(source)
 	scratch, err := os.Open(dir)
 	if err != nil {
 		return out, err
@@ -118,7 +133,7 @@ func (c UnpackConfig) run(ctx context.Context, src unpackSource, dir string) (ou
 	}()
 	ctx, cancel := context.WithTimeout(ctx, c.Timeout)
 	defer cancel()
-	if src.Kind == ImageSourceLayout && !src.staged && c.UID != nil {
+	if kind == unpackInputDir && !src.staged && c.UID != nil {
 		copyDir, err := os.MkdirTemp(filepath.Dir(dir), "input-")
 		if err != nil {
 			return out, err
@@ -175,8 +190,8 @@ func (c UnpackConfig) command(ctx context.Context, scratch, source *os.File) *ex
 	return cmd
 }
 
-func invokeWorker(ctx context.Context, cmd *exec.Cmd, input UnpackRequest, cancel context.CancelFunc) (UnpackResponse, error) {
-	var out UnpackResponse
+func invokeWorker(ctx context.Context, cmd *exec.Cmd, input unpackRequest, cancel context.CancelFunc) (unpackResponse, error) {
+	var out unpackResponse
 	data, err := json.Marshal(input)
 	if err != nil {
 		return out, err
@@ -204,9 +219,9 @@ func invokeWorker(ctx context.Context, cmd *exec.Cmd, input UnpackRequest, cance
 	}
 	if out.Error != nil {
 		if out.Error.Code == types.ErrCodeIncompatible {
-			return UnpackResponse{}, types.NewError(types.ErrCodeIncompatible, "storage.import", "incompatible platform", nil)
+			return unpackResponse{}, types.NewError(types.ErrCodeIncompatible, "storage.import", "incompatible platform", nil)
 		}
-		return UnpackResponse{}, types.NewError(types.ErrCodeInvalidInput, "storage.import", "invalid OCI image", nil)
+		return unpackResponse{}, types.NewError(types.ErrCodeInvalidInput, "storage.import", "invalid OCI image", nil)
 	}
 	return out, nil
 }

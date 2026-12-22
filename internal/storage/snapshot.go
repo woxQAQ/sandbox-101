@@ -208,6 +208,32 @@ func (s SnapshotManifest) artifact(dir string) SnapshotArtifact {
 	}
 }
 
+// ResolveSnapshotRestore resolves and verifies the host restore directory for
+// snapshotID against persisted metadata.
+func (m *HostManager) ResolveSnapshotRestore(ctx context.Context, snapshotID string, meta SnapshotStorageMeta) (SnapshotRestoreFiles, error) {
+	if err := ctx.Err(); err != nil {
+		return SnapshotRestoreFiles{}, err
+	}
+	dir, err := m.layout.ResolveSafe(meta.Dir)
+	if err != nil {
+		return SnapshotRestoreFiles{}, err
+	}
+	disk, err := m.layout.ResolveSafe(meta.WritablePath)
+	if err != nil {
+		return SnapshotRestoreFiles{}, err
+	}
+	expected, err := m.layout.SnapshotDir(snapshotID)
+	if err != nil {
+		return SnapshotRestoreFiles{}, err
+	}
+	if expected != dir || filepath.Dir(disk) != dir {
+		return SnapshotRestoreFiles{}, errors.New("snapshot paths do not match reservation")
+	}
+	return SnapshotRestoreFiles{
+		RestoreDir: dir,
+	}, nil
+}
+
 // VerifySnapshotCompat checks all payloads before allowing restore.
 func (m *HostManager) VerifySnapshotCompat(ctx context.Context, req VerifySnapshotRequest) (SnapshotManifest, error) {
 	if err := req.Validate(); err != nil {

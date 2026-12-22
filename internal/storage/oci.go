@@ -51,7 +51,7 @@ type imageConfig struct {
 
 type unpacker struct {
 	ctx        context.Context
-	req        UnpackRequest
+	req        unpackRequest
 	source     *os.File
 	entries    int
 	compressed int64
@@ -152,7 +152,7 @@ func spoolFile(dest string, r io.Reader) error {
 }
 
 func (u *unpacker) open(name string) (*os.File, error) {
-	if u.req.Kind == ImageSourceArchive {
+	if u.req.Kind == unpackInputArchive {
 		flat, err := archiveName(name)
 		if err != nil {
 			return nil, err
@@ -371,9 +371,9 @@ func (u *unpacker) layer(d descriptor, diff, dest string) error {
 	return nil
 }
 
-func (u *unpacker) build() (UnpackResponse, error) {
-	var out UnpackResponse
-	if u.req.Kind == ImageSourceArchive {
+func (u *unpacker) build() (unpackResponse, error) {
+	var out unpackResponse
+	if u.req.Kind == unpackInputArchive {
 		if err := u.spool(); err != nil {
 			return out, err
 		}
@@ -397,7 +397,7 @@ func (u *unpacker) build() (UnpackResponse, error) {
 				return out, err
 			}
 		}
-		out.Layers = append(out.Layers, UnpackLayerOutput{
+		out.Layers = append(out.Layers, unpackLayerOutput{
 			Preseeded: preseeded,
 			DiffID:    diff,
 			TempPath:  file,

@@ -181,7 +181,7 @@ func newOCIImage(t *testing.T, unsafeEntry *tar.Header) ociFixture {
 	checkImport(t, os.WriteFile(filepath.Join(dir, "index.json"), index, 0o600))
 	return ociFixture{
 		layout: ImportImageRequest{
-			Kind:           ImageSourceLayout,
+			Kind:           ImageSourceLocal,
 			SourcePath:     dir,
 			ExpectedDigest: desc.Digest,
 		},
@@ -224,7 +224,7 @@ func (f ociFixture) archive(t *testing.T, unsafeEntry *tar.Header) ImportImageRe
 	checkImport(t, w.Close())
 	checkImport(t, file.Close())
 	return ImportImageRequest{
-		Kind:           ImageSourceArchive,
+		Kind:           ImageSourceLocal,
 		SourcePath:     path,
 		ExpectedDigest: f.layout.ExpectedDigest,
 	}

@@ -80,7 +80,7 @@ func TestInterruptedPauseRetainsChargeUntilRemoval(t *testing.T) {
 	if box.Sandbox.State != types.SandboxStateFailed || box.SleepSnapshotID != "" || box.PendingOp != store.PendingOpNone {
 		t.Fatal("interrupted pause left a live or bound sandbox")
 	}
-	dir, err := host.Layout().SnapshotDir(host.sealed)
+	dir, err := host.Manager.(*storage.HostManager).Layout().SnapshotDir(host.sealed)
 	sourceOK(t, err)
 	_, err = os.Stat(dir)
 	sourceOK(t, err)

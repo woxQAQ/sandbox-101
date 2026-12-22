@@ -55,7 +55,7 @@ type stagedFile struct {
 	pending  *publication
 }
 
-func (s *stagedImage) prepare(ctx context.Context, layers []UnpackLayerOutput) error {
+func (s *stagedImage) prepare(ctx context.Context, layers []unpackLayerOutput) error {
 	layout := s.manager.layout
 	meta := &s.artifact.Meta
 	rel := relative(layout.DataDir, s.dest)

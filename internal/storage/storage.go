@@ -18,8 +18,6 @@ import (
 
 // Manager defines Silo's stateless host storage boundary invoked by internal/core.
 type Manager interface {
-	Layout() Layout
-
 	// ResolveRemoteDigest fetches and verifies only the remote OCI index/manifest
 	// and image config to resolve the host-matching single-platform manifest
 	// digest and architecture without downloading layer blobs.
@@ -54,6 +52,14 @@ type Manager interface {
 	// architecture, image digest, shape, and file SHA-256 digests,
 	// returning types.ErrCodeIncompatible on mismatch.
 	VerifySnapshotCompat(ctx context.Context, req VerifySnapshotRequest) (SnapshotManifest, error)
+
+	// ResolveImageBoot resolves and verifies the host paths of an image's
+	// kernel, initramfs, root EROFS, and data layer files from persisted metadata.
+	ResolveImageBoot(ctx context.Context, meta ImageStorageMeta) (ImageBootFiles, error)
+
+	// ResolveSnapshotRestore resolves and verifies the host restore directory
+	// for snapshotID against persisted metadata.
+	ResolveSnapshotRestore(ctx context.Context, snapshotID string, meta SnapshotStorageMeta) (SnapshotRestoreFiles, error)
 
 	// RemoveImage idempotently deletes images/<digest>/ and any unreferenced
 	// content-addressed EROFS layers explicitly supplied by core.
@@ -120,6 +126,34 @@ func NewHostManager(cfg Config) (*HostManager, error) {
 
 func (m *HostManager) Layout() Layout {
 	return m.layout
+}
+
+func (m *HostManager) ResolveImageBoot(ctx context.Context, meta ImageStorageMeta) (ImageBootFiles, error) {
+	if err := ctx.Err(); err != nil {
+		return ImageBootFiles{}, err
+	}
+	var out ImageBootFiles
+	var err error
+	if out.KernelPath, err = m.layout.ResolveSafe(meta.KernelPath); err != nil {
+		return ImageBootFiles{}, err
+	}
+	if out.InitramfsPath, err = m.layout.ResolveSafe(meta.InitramfsPath); err != nil {
+		return ImageBootFiles{}, err
+	}
+	if out.RootEROFSPath, err = m.layout.ResolveSafe(meta.RootEROFS); err != nil {
+		return ImageBootFiles{}, err
+	}
+	if len(meta.Layers) > 0 {
+		out.DataLayerPaths = make([]string, 0, len(meta.Layers))
+		for _, layer := range meta.Layers {
+			p, err := m.layout.ResolveSafe(layer.Path)
+			if err != nil {
+				return ImageBootFiles{}, err
+			}
+			out.DataLayerPaths = append(out.DataLayerPaths, p)
+		}
+	}
+	return out, nil
 }
 
 func (m *HostManager) RemoveImage(ctx context.Context, digest string, unusedDiffIDs []string) error {

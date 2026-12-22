@@ -30,11 +30,19 @@ type UnpackConfig struct {
 	Timeout            time.Duration
 }
 
-// UnpackRequest is the JSON request delivered to the isolated offline unpack
-// worker over stdin. Only local layout/archive inputs are permitted; remote
-// registry inputs are staged into a local layout first.
-type UnpackRequest struct {
-	Kind               ImageSourceKind `json:"kind"`
+type unpackInputKind string
+
+const (
+	unpackInputDir     unpackInputKind = "dir"
+	unpackInputArchive unpackInputKind = "archive"
+)
+
+// unpackRequest is the JSON request delivered to the isolated offline unpack
+// worker over stdin. Both carriers hold an OCI Image Layout (either as an
+// unpacked directory or a tar/tar.gz/tar.zst archive); remote registry inputs
+// are staged into a local layout directory first.
+type unpackRequest struct {
+	Kind               unpackInputKind `json:"kind"`
 	TargetArch         string          `json:"target_arch,omitempty"`
 	ExpectedDigest     string          `json:"expected_digest,omitempty"`
 	PreseededLayers    []string        `json:"preseeded_layers,omitempty"`
@@ -44,9 +52,8 @@ type UnpackRequest struct {
 	MaxZstdWindowBytes int             `json:"max_zstd_window_bytes,omitempty"`
 }
 
-// Validate checks offline source kind and positive extraction bounds.
-func (r UnpackRequest) Validate() error {
-	if (r.Kind != ImageSourceLayout && r.Kind != ImageSourceArchive) || (r.ExpectedDigest != "" && !digestOK(r.ExpectedDigest)) {
+func (r unpackRequest) validate() error {
+	if (r.Kind != unpackInputDir && r.Kind != unpackInputArchive) || (r.ExpectedDigest != "" && !digestOK(r.ExpectedDigest)) {
 		return errors.New("invalid image source")
 	}
 	if r.MaxArchiveBytes <= 0 || r.MaxExtractedBytes <= 0 || r.MaxEntries <= 0 {
@@ -58,7 +65,7 @@ func (r UnpackRequest) Validate() error {
 	if r.MaxZstdWindowBytes < 0 || r.MaxZstdWindowBytes > DefaultZstdMaxWindowBytes {
 		return errors.New("invalid zstd window bound")
 	}
-	if len(r.PreseededLayers) > MaxDataLayerDevices || (len(r.PreseededLayers) > 0 && r.Kind != ImageSourceLayout) {
+	if len(r.PreseededLayers) > MaxDataLayerDevices || (len(r.PreseededLayers) > 0 && r.Kind != unpackInputDir) {
 		return errors.New("invalid preseeded layer list")
 	}
 	for _, id := range r.PreseededLayers {
@@ -69,21 +76,17 @@ func (r UnpackRequest) Validate() error {
 	return nil
 }
 
-// UnpackLayerOutput describes one EROFS layer materialized inside StagingDir
-// (or reused from a read-only preseeded host layer when Preseeded is true).
-type UnpackLayerOutput struct {
+type unpackLayerOutput struct {
 	DiffID    string `json:"diff_id"`
 	TempPath  string `json:"temp_path"`
 	Preseeded bool   `json:"preseeded,omitempty"`
 }
 
-// UnpackResponse is the JSON result written by the isolated unpack worker to
-// stdout.
-type UnpackResponse struct {
+type unpackResponse struct {
 	Digest       string              `json:"digest,omitempty"`
 	Arch         string              `json:"arch,omitempty"`
 	DefaultGuest types.GuestConfig   `json:"default_guest"`
-	Layers       []UnpackLayerOutput `json:"layers,omitempty"`
+	Layers       []unpackLayerOutput `json:"layers,omitempty"`
 	Error        *types.APIError     `json:"error,omitempty"`
 }
 
@@ -96,21 +99,21 @@ func MaybeRunUnpackWorker(args []string, stdin io.Reader, stdout, stderr io.Writ
 	}
 	// Descriptors 3 and 4 are the private output directory and read-only OCI input.
 	runtime.LockOSThread()
-	var req UnpackRequest
+	var req unpackRequest
 	if err := json.NewDecoder(io.LimitReader(stdin, 4096)).Decode(&req); err != nil {
 		return true, 2
 	}
 	if err := confine(req.Kind); err != nil {
 		return true, 3
 	}
-	out, err := RunUnpackWorker(context.Background(), req)
+	out, err := runUnpackWorker(context.Background(), req)
 	if err != nil {
 		code := types.ErrCodeInvalidInput
 		if e, ok := types.AsDomainError(err); ok && e.Code == types.ErrCodeIncompatible {
 			code = e.Code
 		}
 		failure := types.NewError(code, "unpack", "", nil).Public("")
-		out = UnpackResponse{
+		out = unpackResponse{
 			Error: &failure,
 		}
 	}
@@ -120,10 +123,10 @@ func MaybeRunUnpackWorker(args []string, stdin io.Reader, stdout, stderr io.Writ
 	return true, 0
 }
 
-// RunUnpackWorker consumes only the inherited input and scratch descriptors.
-func RunUnpackWorker(ctx context.Context, req UnpackRequest) (UnpackResponse, error) {
-	if err := req.Validate(); err != nil {
-		return UnpackResponse{}, err
+// runUnpackWorker consumes only the inherited input and scratch descriptors.
+func runUnpackWorker(ctx context.Context, req unpackRequest) (unpackResponse, error) {
+	if err := req.validate(); err != nil {
+		return unpackResponse{}, err
 	}
 	source := os.NewFile(4, "oci")
 	defer func() {

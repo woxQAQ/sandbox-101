@@ -9,7 +9,6 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
-	"path/filepath"
 
 	"github.com/woxQAQ/silo/internal/runtime"
 	"github.com/woxQAQ/silo/internal/storage"
@@ -93,84 +92,68 @@ func (s *Service) obtainVM(ctx context.Context, inst store.InstanceRecord, src l
 	return s.startVM(ctx, inst, src)
 }
 
-func (src launchSource) bootSpec(layout storage.Layout, id string) (runtime.ImageBootSpec, error) {
+func (s *Service) resolveImageBoot(ctx context.Context, img store.ImageRecord) (storage.ImageBootFiles, error) {
 	var meta storage.ImageStorageMeta
-	var boot runtime.ImageBootSpec
-	if err := json.Unmarshal(src.image.StorageMeta, &meta); err != nil {
-		return boot, err
+	if err := json.Unmarshal(img.StorageMeta, &meta); err != nil {
+		return storage.ImageBootFiles{}, err
 	}
-	var err error
-	if boot.KernelPath, err = layout.ResolveSafe(meta.KernelPath); err != nil {
-		return boot, err
-	}
-	if boot.InitramfsPath, err = layout.ResolveSafe(meta.InitramfsPath); err != nil {
-		return boot, err
-	}
-	if boot.RootEROFSPath, err = layout.ResolveSafe(meta.RootEROFS); err != nil {
-		return boot, err
-	}
-	for _, layer := range meta.Layers {
-		path, err := layout.ResolveSafe(layer.Path)
-		if err != nil {
-			return boot, err
-		}
-		boot.DataLayerPaths = append(boot.DataLayerPaths, path)
-	}
-	if boot.WritableDiskPath, err = layout.InstanceWritablePath(id); err != nil {
-		return boot, err
-	}
-	return boot, boot.Validate()
+	return s.cfg.Storage.ResolveImageBoot(ctx, meta)
 }
 
-func (src launchSource) restorePaths(layout storage.Layout) (string, string, error) {
-	var meta storage.SnapshotStorageMeta
-	if err := json.Unmarshal(src.snapshot.StorageMeta, &meta); err != nil {
-		return "", "", err
+func (s *Service) prepareStartVolume(ctx context.Context, inst store.InstanceRecord, src launchSource) (string, string, error) {
+	if src.backing != "" {
+		if src.writableDisk == "" {
+			return "", "", errors.New("writable volume does not match reservation")
+		}
+		return src.backing, src.writableDisk, nil
 	}
-	dir, err := layout.ResolveSafe(meta.Dir)
+	var restoreDir string
+	var vol storage.WritableVolume
+	var err error
+	if src.snapshot == nil {
+		vol, err = s.cfg.Storage.PrepareWritableVolume(ctx, inst.ID, inst.Shape.DiskMiB)
+	} else {
+		var meta storage.SnapshotStorageMeta
+		if err := json.Unmarshal(src.snapshot.StorageMeta, &meta); err != nil {
+			return "", "", err
+		}
+		restored, err := s.cfg.Storage.ResolveSnapshotRestore(ctx, src.snapshot.Snapshot.ID, meta)
+		if err != nil {
+			return "", "", err
+		}
+		restoreDir = restored.RestoreDir
+		vol, err = s.cfg.Storage.CloneSnapshotVolume(ctx, inst.ID, src.snapshot.Snapshot.ID)
+		if err != nil {
+			return "", "", err
+		}
+	}
 	if err != nil {
 		return "", "", err
 	}
-	disk, err := layout.ResolveSafe(meta.WritablePath)
-	if err != nil {
-		return "", "", err
+	if vol.InstanceID != inst.ID || vol.DiskPath == "" {
+		return "", "", errors.New("writable volume does not match reservation")
 	}
-	expected, err := layout.SnapshotDir(src.snapshot.Snapshot.ID)
-	if err != nil {
-		return "", "", err
-	}
-	if expected != dir || filepath.Dir(disk) != dir {
-		return "", "", errors.New("snapshot paths do not match reservation")
-	}
-	return dir, disk, nil
+	return restoreDir, vol.DiskPath, nil
 }
 
 func (s *Service) startVM(ctx context.Context, inst store.InstanceRecord, src launchSource) (*runtime.InstanceReceipt, error) {
-	layout := s.cfg.Storage.Layout()
-	boot, err := src.bootSpec(layout, inst.ID)
+	files, err := s.resolveImageBoot(ctx, src.image)
 	if err != nil {
 		return nil, err
 	}
-	dir := src.backing
-	if dir == "" {
-		var vol storage.WritableVolume
-		if src.snapshot == nil {
-			vol, err = s.cfg.Storage.PrepareWritableVolume(ctx, inst.ID, inst.Shape.DiskMiB)
-		} else {
-			dir, _, err = src.restorePaths(layout)
-			if err != nil {
-				return nil, err
-			}
-			vol, err = s.cfg.Storage.CloneSnapshotVolume(ctx, inst.ID, src.snapshot.Snapshot.ID)
-		}
-		if err != nil {
-			return nil, err
-		}
-		if vol.InstanceID != inst.ID || vol.DiskPath != boot.WritableDiskPath {
-			return nil, errors.New("writable volume does not match reservation")
-		}
-	} else if src.writableDisk != "" && src.writableDisk != boot.WritableDiskPath {
-		return nil, errors.New("writable volume does not match reservation")
+	dir, disk, err := s.prepareStartVolume(ctx, inst, src)
+	if err != nil {
+		return nil, err
+	}
+	boot := runtime.ImageBootSpec{
+		KernelPath:       files.KernelPath,
+		InitramfsPath:    files.InitramfsPath,
+		RootEROFSPath:    files.RootEROFSPath,
+		DataLayerPaths:   files.DataLayerPaths,
+		WritableDiskPath: disk,
+	}
+	if err := boot.Validate(); err != nil {
+		return nil, err
 	}
 	if dir != "" {
 		return s.cfg.Runtime.RestoreInstance(ctx, runtime.RestoreRequest{

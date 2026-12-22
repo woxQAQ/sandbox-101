@@ -80,9 +80,8 @@ func (m *HostManager) StageImage(ctx context.Context, req ImportImageRequest) (_
 	return s, nil
 }
 
-func (m *HostManager) unpackImage(ctx context.Context, req ImportImageRequest, scratch string) (UnpackResponse, error) {
+func (m *HostManager) unpackImage(ctx context.Context, req ImportImageRequest, scratch string) (unpackResponse, error) {
 	src := unpackSource{
-		Kind:           req.Kind,
 		SourcePath:     req.SourcePath,
 		TargetArch:     m.cfg.HostArch,
 		ExpectedDigest: req.ExpectedDigest,
@@ -90,9 +89,8 @@ func (m *HostManager) unpackImage(ctx context.Context, req ImportImageRequest, s
 	if req.Kind == ImageSourceRegistry {
 		staged, err := m.stageRegistryImage(ctx, req, scratch)
 		if err != nil {
-			return UnpackResponse{}, err
+			return unpackResponse{}, err
 		}
-		src.Kind = ImageSourceLayout
 		src.staged = true
 		src.SourcePath = staged.LayoutDir
 		src.ExpectedDigest = staged.ManifestDigest
@@ -100,19 +98,19 @@ func (m *HostManager) unpackImage(ctx context.Context, req ImportImageRequest, s
 	}
 	out, err := m.cfg.Unpack.run(ctx, src, scratch)
 	if err != nil {
-		return UnpackResponse{}, err
+		return unpackResponse{}, err
 	}
 	if out.Arch != m.cfg.HostArch {
-		return UnpackResponse{}, types.NewError(types.ErrCodeIncompatible, "import", "incompatible image architecture", nil)
+		return unpackResponse{}, types.NewError(types.ErrCodeIncompatible, "import", "incompatible image architecture", nil)
 	}
 	if src.ExpectedDigest != "" && out.Digest != src.ExpectedDigest {
-		return UnpackResponse{}, errors.New("image digest mismatch")
+		return unpackResponse{}, errors.New("image digest mismatch")
 	}
 	if len(out.Layers) == 0 || len(out.Layers) > MaxDataLayerDevices {
-		return UnpackResponse{}, errors.New("invalid layer count")
+		return unpackResponse{}, errors.New("invalid layer count")
 	}
 	if err := out.DefaultGuest.Validate(); err != nil {
-		return UnpackResponse{}, err
+		return unpackResponse{}, err
 	}
 	return out, nil
 }

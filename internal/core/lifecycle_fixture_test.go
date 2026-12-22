@@ -141,7 +141,7 @@ func lifecyclePing(t *testing.T) protocol.EgressPingResponse {
 
 func lifecycleImage(t *testing.T, s *Service) string {
 	t.Helper()
-	layout := s.cfg.Storage.Layout()
+	layout := s.cfg.Storage.(*lifecycleHost).Layout()
 	digest := "sha256:" + strings.Repeat("b", 64)
 	dir, err := layout.ImageDir(digest)
 	sourceOK(t, err)

@@ -30,23 +30,22 @@ type Config struct {
 	MkfsExt4Binary    string
 }
 
-// ImageSourceKind identifies the input source format for StageImage.
+// ImageSourceKind identifies an image input source for StageImage.
 type ImageSourceKind string
 
 const (
-	ImageSourceLayout   ImageSourceKind = "oci-layout"
-	ImageSourceArchive  ImageSourceKind = "oci-tar"
+	ImageSourceLocal    ImageSourceKind = "oci-local"
 	ImageSourceRegistry ImageSourceKind = "oci-registry"
 )
 
 // Valid reports whether k is a supported ImageSourceKind.
 func (k ImageSourceKind) Valid() bool {
-	return k == ImageSourceLayout || k == ImageSourceArchive || k == ImageSourceRegistry
+	return k == ImageSourceLocal || k == ImageSourceRegistry
 }
 
-// ImportImageRequest describes a local OCI layout directory, local OCI tar
-// archive (.tar/.tar.gz/.tar.zst), or remote OCI registry reference to
-// materialize via the two-phase stager and offline unpack subprocess.
+// ImportImageRequest describes a local OCI path (layout directory or
+// .tar/.tar.gz/.tar.zst archive) or remote OCI registry reference to
+// materialize via StageImage and the offline unpack subprocess.
 type ImportImageRequest struct {
 	Kind           ImageSourceKind
 	SourcePath     string
@@ -92,6 +91,20 @@ type ImageStorageMeta struct {
 	KernelPath    string      `json:"kernel_path"`
 	InitramfsPath string      `json:"initramfs_path"`
 	Layers        []LayerMeta `json:"layers"`
+}
+
+// ImageBootFiles holds verified host paths resolved from persisted ImageStorageMeta.
+type ImageBootFiles struct {
+	KernelPath     string
+	InitramfsPath  string
+	RootEROFSPath  string
+	DataLayerPaths []string
+}
+
+// SnapshotRestoreFiles holds the verified host restore directory resolved from
+// persisted SnapshotStorageMeta.
+type SnapshotRestoreFiles struct {
+	RestoreDir string
 }
 
 // ImageArtifact describes a staged image's EROFS root, layers, and boot
