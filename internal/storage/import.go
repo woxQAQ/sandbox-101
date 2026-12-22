@@ -55,9 +55,9 @@ type stagedFile struct {
 	pending  *publication
 }
 
-func (s *StagedImage) prepare(ctx context.Context, layers []UnpackLayerOutput) error {
+func (s *stagedImage) prepare(ctx context.Context, layers []UnpackLayerOutput) error {
 	layout := s.manager.layout
-	meta := &s.Artifact.Meta
+	meta := &s.artifact.Meta
 	rel := relative(layout.DataDir, s.dest)
 	meta.RootEROFS = filepath.Join(rel, "root.erofs")
 	meta.KernelPath = filepath.Join(rel, "boot/vmlinux")
@@ -100,7 +100,7 @@ func (s *StagedImage) prepare(ctx context.Context, layers []UnpackLayerOutput) e
 }
 
 // Clone even cache hits. Collection can remove the original before Commit.
-func (s *StagedImage) prepareFile(ctx context.Context, temp, dest string) (uint64, error) {
+func (s *stagedImage) prepareFile(ctx context.Context, temp, dest string) (uint64, error) {
 	if _, err := cloneFile(ctx, filepath.Join(s.scratch, filepath.Base(dest)), temp); err != nil {
 		return 0, err
 	}
@@ -136,7 +136,7 @@ func (s *StagedImage) prepareFile(ctx context.Context, temp, dest string) (uint6
 		private: private,
 		pending: p,
 	})
-	s.Artifact.SizeBytes += size
+	s.artifact.SizeBytes += size
 	existing, err := stamp(dest)
 	if errors.Is(err, os.ErrNotExist) {
 		return size, nil
@@ -184,7 +184,7 @@ func (f stagedFile) record() error {
 	return err
 }
 
-func (s *StagedImage) publish(ctx context.Context) (err error) {
+func (s *stagedImage) publish(ctx context.Context) (err error) {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -214,7 +214,7 @@ func (s *StagedImage) publish(ctx context.Context) (err error) {
 	var added []stagedFile
 	defer func() {
 		// Never unlink devices after the directory becomes visible, even if
-		// the parent fsync failed. Private scratch is reclaimed by Abort.
+		// the parent fsync failed. Private scratch is reclaimed by Close.
 		if err != nil && !exists {
 			for _, f := range added {
 				err = errors.Join(err, renameNew(f.content.dest, f.src))

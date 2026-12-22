@@ -18,9 +18,15 @@ type RemoteDigestResolution struct {
 }
 
 // StagedImage owns both worker scratch and daemon-sealed publication files.
-// Always defer Abort, including after a successful Commit, outside catalog locks.
-type StagedImage struct {
-	Artifact ImageArtifact
+// Always defer Close, including after a successful Commit, outside catalog locks.
+type StagedImage interface {
+	Artifact() ImageArtifact
+	Commit(ctx context.Context) error
+	Close() error
+}
+
+type stagedImage struct {
+	artifact ImageArtifact
 
 	mu       sync.Mutex
 	finished bool
@@ -31,35 +37,7 @@ type StagedImage struct {
 	files    []stagedFile
 }
 
-// StagedImageImporter is an optional interface implemented by HostManager that
-// separates lock-free remote staging and offline unpack from sub-millisecond
-// catalog publication, and exposes a lightweight remote manifest digest probe.
-type StagedImageImporter interface {
-	// ResolveRemoteDigest fetches and verifies only the remote OCI index/manifest
-	// and image config to resolve the host-matching single-platform manifest
-	// digest and architecture without downloading layer blobs.
-	ResolveRemoteDigest(ctx context.Context, req ImportImageRequest) (RemoteDigestResolution, error)
-
-	// StageImage runs optional remote raw-blob staging and offline unpack into
-	// private staging directories without holding any catalog lock. The caller
-	// must call Abort after use, even if Commit succeeds.
-	StageImage(ctx context.Context, req ImportImageRequest) (*StagedImage, error)
-}
-
-var _ StagedImageImporter = (*HostManager)(nil)
-
-func (m *HostManager) ImportImage(ctx context.Context, req ImportImageRequest) (image ImageArtifact, err error) {
-	s, err := m.StageImage(ctx, req)
-	if err != nil {
-		return image, err
-	}
-	defer func() {
-		err = errors.Join(err, s.Abort())
-	}()
-	return s.Commit(ctx)
-}
-
-func (m *HostManager) StageImage(ctx context.Context, req ImportImageRequest) (_ *StagedImage, err error) {
+func (m *HostManager) StageImage(ctx context.Context, req ImportImageRequest) (_ StagedImage, err error) {
 	if err := req.Validate(); err != nil {
 		return nil, types.NewError(types.ErrCodeInvalidInput, "import.source", "", err)
 	}
@@ -70,20 +48,20 @@ func (m *HostManager) StageImage(ctx context.Context, req ImportImageRequest) (_
 	if err != nil {
 		return nil, err
 	}
-	s := &StagedImage{
+	s := &stagedImage{
 		manager: m,
 		scratch: scratch,
 	}
 	defer func() {
 		if err != nil {
-			err = errors.Join(err, s.Abort())
+			err = errors.Join(err, s.Close())
 		}
 	}()
 	out, err := m.unpackImage(ctx, req, scratch)
 	if err != nil {
 		return nil, err
 	}
-	s.Artifact = ImageArtifact{
+	s.artifact = ImageArtifact{
 		Digest:       out.Digest,
 		Arch:         out.Arch,
 		DefaultGuest: out.DefaultGuest,
@@ -139,24 +117,25 @@ func (m *HostManager) unpackImage(ctx context.Context, req ImportImageRequest, s
 	return out, nil
 }
 
-// Commit publishes once. Cleanup is intentionally left to Abort.
-func (s *StagedImage) Commit(ctx context.Context) (ImageArtifact, error) {
+func (s *stagedImage) Artifact() ImageArtifact {
+	return s.artifact
+}
+
+// Commit publishes once. Cleanup is intentionally left to Close.
+func (s *stagedImage) Commit(ctx context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.finished || s.manager == nil {
-		return ImageArtifact{}, errors.New("image stage is closed")
+		return errors.New("image stage is closed")
 	}
 	s.finished = true
 	s.manager.images.Lock()
 	defer s.manager.images.Unlock()
-	if err := s.publish(ctx); err != nil {
-		return ImageArtifact{}, err
-	}
-	return s.Artifact, nil
+	return s.publish(ctx)
 }
 
-// Abort releases only private paths. Published inodes belong to the catalog.
-func (s *StagedImage) Abort() error {
+// Close releases only private paths. Published inodes belong to the catalog.
+func (s *stagedImage) Close() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.finished = true

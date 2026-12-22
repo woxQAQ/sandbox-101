@@ -29,7 +29,7 @@ type Config struct {
 	MkfsExt4Binary    string
 }
 
-// ImageSourceKind identifies the input source format for ImportImage.
+// ImageSourceKind identifies the input source format for StageImage.
 type ImageSourceKind string
 
 const (
@@ -93,8 +93,8 @@ type ImageStorageMeta struct {
 	Layers        []LayerMeta `json:"layers"`
 }
 
-// ImageArtifact is returned by ImportImage once the image's EROFS root, layers,
-// and boot carrier files are fsynced and atomically committed.
+// ImageArtifact describes a staged image's EROFS root, layers, and boot
+// carrier files once prepared for atomic publication.
 type ImageArtifact struct {
 	Digest       string
 	Arch         string

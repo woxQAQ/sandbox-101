@@ -4,8 +4,10 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -52,6 +54,20 @@ func (f ociFixture) openRoot(t *testing.T, data fs.FS, meta ImageStorageMeta) fs
 	return root
 }
 
+func stageAndCommitImage(ctx context.Context, m *HostManager, req ImportImageRequest) (image ImageArtifact, err error) {
+	s, err := m.StageImage(ctx, req)
+	if err != nil {
+		return image, err
+	}
+	defer func() {
+		err = errors.Join(err, s.Close())
+	}()
+	if err := s.Commit(ctx); err != nil {
+		return image, err
+	}
+	return s.Artifact(), nil
+}
+
 func checkImportRejected(t *testing.T, req ImportImageRequest, limits UnpackConfig) {
 	t.Helper()
 	manager, err := NewHostManager(Config{
@@ -59,7 +75,7 @@ func checkImportRejected(t *testing.T, req ImportImageRequest, limits UnpackConf
 		Unpack:  limits,
 	})
 	checkImport(t, err)
-	if _, err := manager.ImportImage(t.Context(), req); err == nil {
+	if _, err := stageAndCommitImage(t.Context(), manager, req); err == nil {
 		t.Error("unsafe image import succeeded")
 	}
 	layout := manager.Layout()

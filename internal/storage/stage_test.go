@@ -57,7 +57,7 @@ func TestResolvedImportPinsVerifiedMetadata(t *testing.T) {
 	}
 	s, err := m.StageImage(t.Context(), req)
 	checkImport(t, err)
-	image := s.Artifact
+	image := s.Artifact()
 	if downloads.Load() != int32(len(f.diffIDs)) {
 		t.Fatalf("unexpected number of layer downloads: %d", downloads.Load())
 	}
@@ -68,10 +68,9 @@ func TestResolvedImportPinsVerifiedMetadata(t *testing.T) {
 	if _, err := os.Lstat(filepath.Join(cfg.DataDir, image.Meta.RootEROFS)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("root visible before publication: %v", err)
 	}
-	_, err = s.Commit(t.Context())
-	checkImport(t, err)
-	checkImport(t, s.Abort())
-	checkImport(t, s.Abort())
+	checkImport(t, s.Commit(t.Context()))
+	checkImport(t, s.Close())
+	checkImport(t, s.Close())
 	checkEmptyImportDir(t, m.layout.StagingDir())
 	checkStagedSize(t, cfg.DataDir, image)
 	root := f.openRoot(t, os.DirFS(cfg.DataDir), image.Meta)
@@ -108,21 +107,20 @@ func TestOverlappingStagesSurviveCollection(t *testing.T) {
 		DataDir: importTempDir(t),
 	})
 	checkImport(t, err)
-	stage := func() *StagedImage {
+	stage := func() StagedImage {
 		s, err := m.StageImage(t.Context(), f.layout)
 		checkImport(t, err)
 		return s
 	}
 	first, second := stage(), stage()
-	image, err := first.Commit(t.Context())
-	checkImport(t, err)
-	checkImport(t, first.Abort())
+	image := first.Artifact()
+	checkImport(t, first.Commit(t.Context()))
+	checkImport(t, first.Close())
 	path := filepath.Join(m.layout.DataDir, image.Meta.Layers[0].Path)
 	before, err := os.Stat(path)
 	checkImport(t, err)
-	_, err = second.Commit(t.Context())
-	checkImport(t, err)
-	checkImport(t, second.Abort())
+	checkImport(t, second.Commit(t.Context()))
+	checkImport(t, second.Close())
 	after, err := os.Stat(path)
 	checkImport(t, err)
 	if !os.SameFile(before, after) {
@@ -130,9 +128,8 @@ func TestOverlappingStagesSurviveCollection(t *testing.T) {
 	}
 	third := stage()
 	checkImport(t, m.RemoveImage(t.Context(), image.Digest, f.diffIDs))
-	_, err = third.Commit(t.Context())
-	checkImport(t, err)
-	checkImport(t, third.Abort())
+	checkImport(t, third.Commit(t.Context()))
+	checkImport(t, third.Close())
 	root := f.openRoot(t, os.DirFS(m.layout.DataDir), image.Meta)
 	checkImportFile(t, root, "app/base", baseContents)
 	checkImport(t, m.RemoveImage(t.Context(), image.Digest, f.diffIDs))
@@ -145,7 +142,7 @@ func TestStageRejectsCatalogChanges(t *testing.T) {
 		DataDir: importTempDir(t),
 	})
 	checkImport(t, err)
-	image, err := m.ImportImage(t.Context(), f.layout)
+	image, err := stageAndCommitImage(t.Context(), m, f.layout)
 	checkImport(t, err)
 	s, err := m.StageImage(t.Context(), f.layout)
 	checkImport(t, err)
@@ -153,10 +150,10 @@ func TestStageRejectsCatalogChanges(t *testing.T) {
 	checkImport(t, os.Chmod(kernel, 0o600))
 	checkImport(t, os.WriteFile(kernel, []byte("broken"), 0o600))
 	checkImport(t, os.Chmod(kernel, 0o400))
-	if _, err := s.Commit(t.Context()); err == nil {
+	if err := s.Commit(t.Context()); err == nil {
 		t.Fatal("reused modified kernel")
 	}
-	checkImport(t, s.Abort())
+	checkImport(t, s.Close())
 	if _, err := m.StageImage(t.Context(), f.layout); err == nil {
 		t.Fatal("staged conflicting kernel")
 	}
@@ -166,10 +163,10 @@ func TestStageRejectsCatalogChanges(t *testing.T) {
 	checkImport(t, err)
 	layer := filepath.Join(m.layout.DataDir, image.Meta.Layers[1].Path)
 	checkImport(t, os.Symlink(f.configPath, layer))
-	if _, err := s.Commit(t.Context()); err == nil {
+	if err := s.Commit(t.Context()); err == nil {
 		t.Fatal("published through a symlink")
 	}
-	checkImport(t, s.Abort())
+	checkImport(t, s.Close())
 	if target, err := os.Readlink(layer); err != nil || target != f.configPath {
 		t.Fatal("replaced existing symlink")
 	}

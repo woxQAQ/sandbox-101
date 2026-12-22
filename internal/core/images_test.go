@@ -19,35 +19,68 @@ import (
 type importHost struct {
 	storage.Manager
 
-	calls   atomic.Int32
-	started chan struct{}
-	resume  chan struct{}
-	arch    string
-	size    uint64
-	blocked bool
-	removed []string
+	calls     atomic.Int32
+	commits   atomic.Int32
+	closes    atomic.Int32
+	started   chan struct{}
+	resume    chan struct{}
+	digest    string
+	arch      string
+	size      uint64
+	commitErr error
+	blocked   bool
+	removed   []string
 }
 
-func (h *importHost) ImportImage(ctx context.Context, req storage.ImportImageRequest) (storage.ImageArtifact, error) {
+type stagedImageStub struct {
+	host     *importHost
+	artifact storage.ImageArtifact
+	closed   atomic.Bool
+}
+
+func (s *stagedImageStub) Artifact() storage.ImageArtifact {
+	return s.artifact
+}
+
+func (s *stagedImageStub) Commit(context.Context) error {
+	s.host.commits.Add(1)
+	return s.host.commitErr
+}
+
+func (s *stagedImageStub) Close() error {
+	if s.closed.CompareAndSwap(false, true) {
+		s.host.closes.Add(1)
+	}
+	return nil
+}
+
+func (h *importHost) StageImage(ctx context.Context, req storage.ImportImageRequest) (storage.StagedImage, error) {
 	if h.calls.Add(1) == 1 && h.started != nil {
 		close(h.started)
 		select {
 		case <-ctx.Done():
-			return storage.ImageArtifact{}, ctx.Err()
+			return nil, ctx.Err()
 		case <-h.resume:
 		}
 	}
-	return storage.ImageArtifact{
-		Digest:    req.ExpectedDigest,
-		Arch:      h.arch,
-		SizeBytes: h.size,
-		Meta: storage.ImageStorageMeta{
-			Layers: []storage.LayerMeta{
-				{
-					DiffID: "shared",
-				},
-				{
-					DiffID: req.ExpectedDigest,
+	digest := req.ExpectedDigest
+	if digest == "" {
+		digest = h.digest
+	}
+	return &stagedImageStub{
+		host: h,
+		artifact: storage.ImageArtifact{
+			Digest:    digest,
+			Arch:      h.arch,
+			SizeBytes: h.size,
+			Meta: storage.ImageStorageMeta{
+				Layers: []storage.LayerMeta{
+					{
+						DiffID: "shared",
+					},
+					{
+						DiffID: digest,
+					},
 				},
 			},
 		},
@@ -130,9 +163,8 @@ func TestConcurrentImportAndSharedLayerReclamation(t *testing.T) {
 
 func TestImportReconcilesRejectedArtifacts(t *testing.T) {
 	host := &importHost{
-		arch:    "arm64",
-		size:    2048,
-		blocked: true,
+		arch: "arm64",
+		size: 2048,
 	}
 	s := sourceService(t, host, &captureVM{})
 	ctx := t.Context()
@@ -140,19 +172,34 @@ func TestImportReconcilesRejectedArtifacts(t *testing.T) {
 		Reference: t.TempDir(),
 		Digest:    "sha256:" + strings.Repeat("a", 64),
 	}
+	// Pre-commit rejections (arch mismatch, capacity exhaustion) must never
+	// publish to the catalog and must close their private staging handle.
 	_, err := s.ImportImage(ctx, req)
 	sourceCode(t, err, types.ErrCodeIncompatible)
-	if s.ledger.Snapshot().StaticDiskBytes != host.size {
-		t.Fatal("unremoved rejected image lost its charge")
+	if host.commits.Load() != 0 || host.closes.Load() != 1 || s.ledger.Snapshot().RawFree != s.cfg.TotalCapacity {
+		t.Fatal("incompatible image committed or retained capacity")
 	}
-	host.blocked = false
-	sourceOK(t, s.ReclaimDeletingSources(ctx))
 	host.arch = "amd64"
 	host.size = s.cfg.TotalCapacity.DiskBytes + 1
 	_, err = s.ImportImage(ctx, req)
 	sourceCode(t, err, types.ErrCodeExhausted)
+	if host.commits.Load() != 0 || host.closes.Load() != 2 || s.ledger.Snapshot().RawFree != s.cfg.TotalCapacity {
+		t.Fatal("oversized image committed or retained capacity")
+	}
+	// Commit failure occurs after inventory persistence: keep the charge until
+	// physical removal succeeds, while still closing private staging files.
+	host.size = 2048
+	host.blocked = true
+	host.commitErr = errors.New("publish interrupted")
+	_, err = s.ImportImage(ctx, req)
+	if err == nil || host.commits.Load() != 1 || host.closes.Load() != 3 || s.ledger.Snapshot().StaticDiskBytes != host.size {
+		t.Fatalf("commit failure lost persisted inventory or leaked stage: err=%v commits=%d closes=%d disk=%d", err, host.commits.Load(), host.closes.Load(), s.ledger.Snapshot().StaticDiskBytes)
+	}
+	host.commitErr = nil
+	host.blocked = false
+	sourceOK(t, s.ReclaimDeletingSources(ctx))
 	if s.ledger.Snapshot().RawFree != s.cfg.TotalCapacity {
-		t.Fatal("oversized artifact retained after successful cleanup")
+		t.Fatal("reclaimed image retained capacity")
 	}
 	sourceOK(t, s.db.WriteTx(ctx, func(tx store.Tx) error {
 		return tx.UpsertNodeState(store.NodeState{
@@ -162,7 +209,7 @@ func TestImportReconcilesRejectedArtifacts(t *testing.T) {
 	}))
 	_, err = s.ImportImage(ctx, req)
 	sourceCode(t, err, types.ErrCodeUnavailable)
-	if host.calls.Load() != 2 {
+	if host.calls.Load() != 3 {
 		t.Fatal("draining allowed materialization")
 	}
 }

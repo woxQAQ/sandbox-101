@@ -20,10 +20,15 @@ import (
 type Manager interface {
 	Layout() Layout
 
-	// ImportImage runs the unprivileged unpack worker to verify and materialize
-	// an OCI layout or archive into content-addressed EROFS layers, a merged
-	// root.erofs metadata image, and boot files, committing them atomically.
-	ImportImage(ctx context.Context, req ImportImageRequest) (ImageArtifact, error)
+	// ResolveRemoteDigest fetches and verifies only the remote OCI index/manifest
+	// and image config to resolve the host-matching single-platform manifest
+	// digest and architecture without downloading layer blobs.
+	ResolveRemoteDigest(ctx context.Context, req ImportImageRequest) (RemoteDigestResolution, error)
+
+	// StageImage runs optional remote raw-blob staging and offline unpack into
+	// private staging directories without holding any catalog lock. The caller
+	// must call Close after use, even if Commit succeeds.
+	StageImage(ctx context.Context, req ImportImageRequest) (StagedImage, error)
 
 	// PrepareWritableVolume provisions a fresh ext4 writable image sized to
 	// diskMiB for a cold-boot or Standby Cache Instance.

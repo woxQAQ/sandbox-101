@@ -115,7 +115,7 @@ func TestRegistryPullAndReuse(t *testing.T) {
 	req.Ref.Digest = pin
 	manager, err := NewHostManager(cfg)
 	checkImport(t, err)
-	image, err := manager.ImportImage(t.Context(), req)
+	image, err := stageAndCommitImage(t.Context(), manager, req)
 	checkImport(t, err)
 	if image.Digest != f.layout.ExpectedDigest || downloads.Load() != 2 {
 		t.Fatal("pull did not materialize the selected platform")
@@ -139,7 +139,7 @@ func TestRegistryPullAndReuse(t *testing.T) {
 			t.Fatal("worker received writable or shared layer inode")
 		}
 	}
-	_, err = manager.ImportImage(t.Context(), req)
+	_, err = stageAndCommitImage(t.Context(), manager, req)
 	checkImport(t, err)
 	if downloads.Load() != 2 {
 		t.Fatal("cached layer fetched again")
@@ -152,7 +152,7 @@ func requireRegistryError(t *testing.T, cfg Config, req ImportImageRequest, code
 	t.Helper()
 	manager, err := NewHostManager(cfg)
 	checkImport(t, err)
-	_, err = manager.ImportImage(t.Context(), req)
+	_, err = stageAndCommitImage(t.Context(), manager, req)
 	if e, ok := types.AsDomainError(err); !ok || e.Code != code {
 		t.Fatalf("want %s, got %v", code, err)
 	}
