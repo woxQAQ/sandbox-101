@@ -27,7 +27,7 @@ type Service struct {
 	snapshots sync.Mutex // serializes deletion and collection independently of OCI unpack
 
 	monitor    *InstanceMonitor
-	wake       *WakeCoalescer
+	wake       flights[struct{}]
 	autoRenew  *AutoRenewTracker
 	foreground atomic.Int64
 	retries    releaseRetries
@@ -76,7 +76,6 @@ func NewService(cfg Config) (*Service, error) {
 		imports:   NewImportCoalescer(),
 		pullQuota: NewPullQuota(cfg.Pull.MaxConcurrentPulls, cfg.Pull.MaxConcurrentPullsPerNamespace),
 		ledger:    NewCapacityLedger(cfg.TotalCapacity),
-		wake:      NewWakeCoalescer(),
 		autoRenew: NewAutoRenewTracker(cfg.AutoRenewThrottle, cfg.Clock),
 		standby:   newStandbyCache(policy, cfg.Clock),
 	}

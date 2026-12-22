@@ -40,22 +40,28 @@ func (s *Service) AcquireWorkloadTicket(ctx context.Context, req WorkloadAccessR
 	}
 }
 
+// wakeOnAccess shares one Resume outcome per sandbox, never a stream ticket.
 func (s *Service) wakeOnAccess(ctx context.Context, req WorkloadAccessRequest, revision uint64) error {
-	return s.wake.Do(ctx, req.SandboxID, func(ctx context.Context) error {
+	_, err := s.wake.do(ctx, flightKey{
+		key: req.SandboxID,
+	}, flightRequest{
+		op: "wake",
+	}, func() (struct{}, error) {
 		// A prior flight may have finished between observing paused and joining.
 		box, err := s.workloadSandbox(ctx, req)
 		if err != nil || box.Sandbox.State == types.SandboxStateRunning {
-			return err
+			return struct{}{}, err
 		}
 		if box.Sandbox.Revision != revision {
-			return types.NewError(types.ErrCodeConflict, "admit.wake", "", nil)
+			return struct{}{}, types.NewError(types.ErrCodeConflict, "admit.wake", "", nil)
 		}
 		_, err = s.ResumeSandbox(ctx, req.Namespace, "", types.ResumeSandboxRequest{
 			SandboxID:        req.SandboxID,
 			ExpectedRevision: revision,
 		})
-		return err
+		return struct{}{}, err
 	})
+	return err
 }
 
 func (s *Service) workloadSandbox(ctx context.Context, req WorkloadAccessRequest) (store.SandboxRecord, error) {
@@ -121,26 +127,6 @@ func (s *Service) renewOnAccess(ctx context.Context, box store.SandboxRecord, no
 	if err == nil {
 		s.autoRenew.RecordRenewed(v.ID, now)
 	}
-	return err
-}
-
-// WakeCoalescer shares one Resume outcome per sandbox, never a stream ticket.
-type WakeCoalescer struct {
-	wakes flights[struct{}]
-}
-
-func NewWakeCoalescer() *WakeCoalescer {
-	return &WakeCoalescer{}
-}
-
-func (c *WakeCoalescer) Do(ctx context.Context, sandboxID string, fn func(context.Context) error) error {
-	_, err := c.wakes.do(ctx, flightKey{
-		key: sandboxID,
-	}, flightRequest{
-		op: "wake",
-	}, func() (struct{}, error) {
-		return struct{}{}, fn(ctx)
-	})
 	return err
 }
 
