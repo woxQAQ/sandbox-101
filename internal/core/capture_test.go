@@ -67,15 +67,18 @@ func (v *captureVM) SaveState(_ context.Context, _ runtime.InstanceReceipt, dir 
 			return runtime.SaveStateResult{}, err
 		}
 	}
+	var total uint64
 	for _, name := range []string{"config.json", "state.json", "memory-ranges"} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(name), 0o600); err != nil {
 			return runtime.SaveStateResult{}, err
 		}
+		total += uint64(len(name))
 	}
 	return runtime.SaveStateResult{
 		ConfigPath: filepath.Join(dir, "config.json"),
 		StatePath:  filepath.Join(dir, "state.json"),
 		MemoryPath: filepath.Join(dir, "memory-ranges"),
+		SizeBytes:  total,
 	}, nil
 }
 

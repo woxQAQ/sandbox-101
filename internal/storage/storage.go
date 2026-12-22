@@ -34,11 +34,15 @@ type Manager interface {
 	// diskMiB for a cold-boot or Standby Cache Instance.
 	PrepareWritableVolume(ctx context.Context, instanceID string, diskMiB uint32) (WritableVolume, error)
 
-	// CloneWritableVolume creates a one-way COW writable disk for instanceID
-	// from sourceDiskPath (a sealed Snapshot disk or quiesced parent Instance
-	// disk), attempting FICLONE reflink first and falling back to sparse-aware
-	// copy when the underlying filesystem does not support reflinks.
-	CloneWritableVolume(ctx context.Context, instanceID, sourceDiskPath string) (WritableVolume, error)
+	// CloneInstanceVolume creates a one-way COW writable disk and private
+	// backing directory for targetInstanceID from a quiesced parent instance's
+	// writable disk, attempting FICLONE reflink first and falling back to
+	// sparse-aware copy when reflinks are unsupported.
+	CloneInstanceVolume(ctx context.Context, targetInstanceID, sourceInstanceID string) (WritableVolume, error)
+
+	// CloneSnapshotVolume creates a one-way COW writable disk for
+	// targetInstanceID from a sealed Snapshot's immutable writable disk.
+	CloneSnapshotVolume(ctx context.Context, targetInstanceID, snapshotID string) (WritableVolume, error)
 
 	// SealSnapshot fsyncs and atomically commits staged VMM memory/state files,
 	// a COW clone of the instance's writable disk, and a compatibility

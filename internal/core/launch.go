@@ -24,6 +24,7 @@ type launchSource struct {
 	resetIdentity bool
 	standby       bool
 	backing       string
+	writableDisk  string
 }
 
 // launch runs after reservation. The caller owns revocation and teardown even
@@ -156,12 +157,11 @@ func (s *Service) startVM(ctx context.Context, inst store.InstanceRecord, src la
 		if src.snapshot == nil {
 			vol, err = s.cfg.Storage.PrepareWritableVolume(ctx, inst.ID, inst.Shape.DiskMiB)
 		} else {
-			var disk string
-			dir, disk, err = src.restorePaths(layout)
+			dir, _, err = src.restorePaths(layout)
 			if err != nil {
 				return nil, err
 			}
-			vol, err = s.cfg.Storage.CloneWritableVolume(ctx, inst.ID, disk)
+			vol, err = s.cfg.Storage.CloneSnapshotVolume(ctx, inst.ID, src.snapshot.Snapshot.ID)
 		}
 		if err != nil {
 			return nil, err
@@ -169,6 +169,8 @@ func (s *Service) startVM(ctx context.Context, inst store.InstanceRecord, src la
 		if vol.InstanceID != inst.ID || vol.DiskPath != boot.WritableDiskPath {
 			return nil, errors.New("writable volume does not match reservation")
 		}
+	} else if src.writableDisk != "" && src.writableDisk != boot.WritableDiskPath {
+		return nil, errors.New("writable volume does not match reservation")
 	}
 	if dir != "" {
 		return s.cfg.Runtime.RestoreInstance(ctx, runtime.RestoreRequest{

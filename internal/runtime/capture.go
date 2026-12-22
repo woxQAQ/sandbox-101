@@ -63,13 +63,16 @@ func (m *CloudHypervisorManager) SaveState(ctx context.Context, r InstanceReceip
 	defer func() {
 		_ = dest.Close()
 	}()
+	var total uint64
 	for i, name := range captureFiles {
-		if err := exportFile(ctx, capture, dest, name); err != nil {
+		size, err := exportFile(ctx, capture, dest, name)
+		if err != nil {
 			for _, written := range captureFiles[:i] {
 				_ = unix.Unlinkat(int(dest.Fd()), written, 0)
 			}
 			return SaveStateResult{}, err
 		}
+		total += size
 	}
 	if err := dest.Sync(); err != nil {
 		return SaveStateResult{}, err
@@ -78,6 +81,7 @@ func (m *CloudHypervisorManager) SaveState(ctx context.Context, r InstanceReceip
 		ConfigPath: filepath.Join(destDir, "config.json"),
 		StatePath:  filepath.Join(destDir, "state.json"),
 		MemoryPath: filepath.Join(destDir, "memory-ranges"),
+		SizeBytes:  total,
 	}, nil
 }
 
@@ -97,28 +101,29 @@ func clearCapture(path string) error {
 	return dir.Sync()
 }
 
-func exportFile(ctx context.Context, capture string, dest *os.File, name string) (err error) {
+func exportFile(ctx context.Context, capture string, dest *os.File, name string) (size uint64, err error) {
 	if err := ctx.Err(); err != nil {
-		return err
+		return 0, err
 	}
 	src, stat, err := openSnapshotFile(capture, name)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer func() {
 		_ = src.Close()
 	}()
-	if stat.Nlink != 1 {
-		return errors.New("linked VMM capture artifact")
+	if stat.Nlink != 1 || stat.Size < 0 {
+		return 0, errors.New("linked VMM capture artifact")
 	}
 	fd, err := unix.Openat(int(dest.Fd()), name, unix.O_CREAT|unix.O_EXCL|unix.O_RDWR|unix.O_CLOEXEC, 0o600)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	output := os.NewFile(uintptr(fd), name)
 	defer func() {
 		err = errors.Join(err, output.Close())
 		if err != nil {
+			size = 0
 			_ = unix.Unlinkat(int(dest.Fd()), name, 0)
 		}
 	}()
@@ -127,20 +132,23 @@ func exportFile(ctx context.Context, capture string, dest *os.File, name string)
 	case unix.EXDEV, unix.EOPNOTSUPP, unix.EINVAL, unix.ENOTTY, unix.ENOSYS:
 		for remaining := stat.Size; remaining > 0; {
 			if err := ctx.Err(); err != nil {
-				return err
+				return 0, err
 			}
 			n, err := io.CopyN(output, src, min(remaining, 8<<20))
 			if err != nil {
-				return err
+				return 0, err
 			}
 			remaining -= n
 		}
 	case nil:
 	default:
-		return err
+		return 0, err
 	}
 	if err := output.Chmod(0o400); err != nil {
-		return err
+		return 0, err
 	}
-	return output.Sync()
+	if err := output.Sync(); err != nil {
+		return 0, err
+	}
+	return uint64(stat.Size), nil
 }

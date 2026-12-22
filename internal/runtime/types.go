@@ -193,11 +193,12 @@ func (r RestoreRequest) Validate() error {
 }
 
 // SaveStateResult holds the fsynced Cloud Hypervisor snapshot artifact paths
-// written into the caller-specified destination directory.
+// and their total persisted size in bytes.
 type SaveStateResult struct {
 	ConfigPath string
 	StatePath  string
 	MemoryPath string
+	SizeBytes  uint64
 }
 
 // VMState reports the observed Cloud Hypervisor execution state on adoption.

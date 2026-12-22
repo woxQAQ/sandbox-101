@@ -205,9 +205,14 @@ func (h *lifecycleHost) PrepareWritableVolume(ctx context.Context, id string, si
 	return h.HostManager.PrepareWritableVolume(ctx, id, size)
 }
 
-func (h *lifecycleHost) CloneWritableVolume(ctx context.Context, id, path string) (storage.WritableVolume, error) {
+func (h *lifecycleHost) CloneInstanceVolume(ctx context.Context, targetID, sourceID string) (storage.WritableVolume, error) {
 	h.record("clone")
-	return h.HostManager.CloneWritableVolume(ctx, id, path)
+	return h.HostManager.CloneInstanceVolume(ctx, targetID, sourceID)
+}
+
+func (h *lifecycleHost) CloneSnapshotVolume(ctx context.Context, targetID, snapshotID string) (storage.WritableVolume, error) {
+	h.record("clone")
+	return h.HostManager.CloneSnapshotVolume(ctx, targetID, snapshotID)
 }
 
 func (h *lifecycleHost) SealSnapshot(ctx context.Context, r storage.SealSnapshotRequest) (storage.SnapshotArtifact, error) {

@@ -16,7 +16,7 @@ func (m *HostManager) PrepareWritableVolume(ctx context.Context, instanceID stri
 	if diskMiB == 0 {
 		return WritableVolume{}, errors.New("writable volume size must be positive")
 	}
-	return m.stageVolume(ctx, instanceID, func(path string) (err error) {
+	return m.stageVolume(ctx, instanceID, false, func(path string) (err error) {
 		disk, err := createDisk(path)
 		if err != nil {
 			return err
@@ -35,45 +35,35 @@ func (m *HostManager) PrepareWritableVolume(ctx context.Context, instanceID stri
 	})
 }
 
-func (m *HostManager) CloneWritableVolume(ctx context.Context, instanceID, sourceDiskPath string) (WritableVolume, error) {
+func (m *HostManager) CloneInstanceVolume(ctx context.Context, targetInstanceID, sourceInstanceID string) (WritableVolume, error) {
 	if err := ctx.Err(); err != nil {
 		return WritableVolume{}, err
 	}
-	source, err := m.volumeSource(sourceDiskPath)
+	source, err := m.layout.InstanceWritablePath(sourceInstanceID)
 	if err != nil {
 		return WritableVolume{}, err
 	}
-	return m.stageVolume(ctx, instanceID, func(path string) error {
+	return m.stageVolume(ctx, targetInstanceID, true, func(path string) error {
 		_, err := cloneFile(ctx, source, path)
 		return err
 	})
 }
 
-func (m *HostManager) volumeSource(path string) (string, error) {
-	if filepath.Clean(path) != path {
-		return "", os.ErrInvalid
+func (m *HostManager) CloneSnapshotVolume(ctx context.Context, targetInstanceID, snapshotID string) (WritableVolume, error) {
+	if err := ctx.Err(); err != nil {
+		return WritableVolume{}, err
 	}
-	if filepath.IsAbs(path) {
-		path = relative(m.layout.DataDir, path)
-	}
-	source, err := m.layout.ResolveSafe(path)
+	source, err := m.layout.SnapshotWritablePath(snapshotID)
 	if err != nil {
-		return "", err
+		return WritableVolume{}, err
 	}
-	dir := filepath.Dir(source)
-	if !idOK(filepath.Base(dir)) {
-		return "", os.ErrInvalid
-	}
-	root := filepath.Dir(dir)
-	name := filepath.Base(source)
-	if (root == m.layout.InstancesDir() && name == "writable.img") ||
-		(root == m.layout.SnapshotsDir() && name == "writable.ext4") {
-		return source, nil
-	}
-	return "", errors.New("expected an instance or snapshot writable disk")
+	return m.stageVolume(ctx, targetInstanceID, false, func(path string) error {
+		_, err := cloneFile(ctx, source, path)
+		return err
+	})
 }
 
-func (m *HostManager) stageVolume(ctx context.Context, id string, build func(string) error) (volume WritableVolume, err error) {
+func (m *HostManager) stageVolume(ctx context.Context, id string, withBacking bool, build func(string) error) (volume WritableVolume, err error) {
 	if err := ctx.Err(); err != nil {
 		return WritableVolume{}, err
 	}
@@ -101,6 +91,13 @@ func (m *HostManager) stageVolume(ctx context.Context, id string, build func(str
 	if !info.Mode().IsRegular() || info.Size() == 0 {
 		return WritableVolume{}, errors.New("invalid writable disk")
 	}
+	var backingDir string
+	if withBacking {
+		if err := os.Mkdir(filepath.Join(dir, "backing"), 0o700); err != nil {
+			return WritableVolume{}, err
+		}
+		backingDir = filepath.Join(filepath.Dir(dest), "backing")
+	}
 	if err := ctx.Err(); err != nil {
 		return WritableVolume{}, err
 	}
@@ -111,6 +108,7 @@ func (m *HostManager) stageVolume(ctx context.Context, id string, build func(str
 		InstanceID: id,
 		Dir:        filepath.Dir(dest),
 		DiskPath:   dest,
+		BackingDir: backingDir,
 		SizeBytes:  uint64(info.Size()),
 	}, nil
 }

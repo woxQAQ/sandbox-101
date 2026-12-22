@@ -104,11 +104,13 @@ type ImageArtifact struct {
 }
 
 // WritableVolume describes an exclusive COW ext4 writable disk provisioned for
-// one execution Instance.
+// one execution Instance, plus an optional private backing directory for
+// running-fork state files.
 type WritableVolume struct {
 	InstanceID string
 	Dir        string
 	DiskPath   string
+	BackingDir string
 	SizeBytes  uint64
 }
 
