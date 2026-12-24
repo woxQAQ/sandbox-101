@@ -41,6 +41,12 @@ type reader struct {
 
 type transaction struct {
 	reader
+
+	capacityDirty bool
+}
+
+func (t *transaction) CapacityDirty() bool {
+	return t.capacityDirty
 }
 
 // Open opens and migrates the SQLite store with WAL mode, foreign_keys=ON,
@@ -89,10 +95,12 @@ func (s *Store) ReadTx(ctx context.Context, fn func(Reader) error) error {
 // perform external host, VMM, unpack, IPC, or guest I/O.
 func (s *Store) WriteTx(ctx context.Context, fn func(Tx) error) error {
 	return runTx(ctx, s.writer, false, func(tx *sql.Tx) error {
-		return fn(transaction{reader{
-			ctx: ctx,
-			q:   dbgen.New(tx),
-		}})
+		return fn(&transaction{
+			reader: reader{
+				ctx: ctx,
+				q:   dbgen.New(tx),
+			},
+		})
 	})
 }
 
@@ -142,6 +150,10 @@ type Reader interface {
 // one-way Instance transitions, and idempotency side-effect boundaries.
 type Tx interface {
 	Reader
+
+	// CapacityDirty reports whether this transaction executed any mutation that
+	// may change ComputeCapacityLedger().
+	CapacityDirty() bool
 
 	UpsertNodeState(state NodeState) error
 

@@ -138,7 +138,7 @@ func TestCreatePullFailureAndTagRefresh(t *testing.T) {
 	if r.probes.Load() != 0 {
 		t.Fatal("disabled create reached registry")
 	}
-	s.cfg.AllowCreatePull = true
+	s.cfg.Pull.AllowCreatePull = true
 	r.fail.Store(true)
 	r.release()
 	before := s.ledger.Snapshot()
@@ -164,7 +164,7 @@ func TestCreatePullFailureAndTagRefresh(t *testing.T) {
 		t.Fatal("mutable tag persisted")
 	}
 	r.current.Store(1)
-	s.cfg.AllowCreatePull = false
+	s.cfg.Pull.AllowCreatePull = false
 	cached, err := s.CreateSandbox(ctx, "a", "cached", req)
 	sourceOK(t, err)
 	if cached.Source.ID != first || r.probes.Load() != 2 {
@@ -192,7 +192,7 @@ func TestCreatePullDoesNotSpendLeaseOrCompute(t *testing.T) {
 	r := newPullRegistry(t, h)
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	s.cfg.AllowCreatePull = true
+	s.cfg.Pull.AllowCreatePull = true
 	req.Source.ID = r.ref
 	var elapsed atomic.Int64
 	start := time.Now().UTC()

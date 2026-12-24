@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"context"
 	"errors"
 	"path/filepath"
 	"time"
@@ -29,23 +30,22 @@ type Config struct {
 	MkfsExt4Binary    string
 }
 
-// ImageSourceKind identifies the input source format for ImportImage.
+// ImageSourceKind identifies an image input source for StageImage.
 type ImageSourceKind string
 
 const (
-	ImageSourceLayout   ImageSourceKind = "oci-layout"
-	ImageSourceArchive  ImageSourceKind = "oci-tar"
+	ImageSourceLocal    ImageSourceKind = "oci-local"
 	ImageSourceRegistry ImageSourceKind = "oci-registry"
 )
 
 // Valid reports whether k is a supported ImageSourceKind.
 func (k ImageSourceKind) Valid() bool {
-	return k == ImageSourceLayout || k == ImageSourceArchive || k == ImageSourceRegistry
+	return k == ImageSourceLocal || k == ImageSourceRegistry
 }
 
-// ImportImageRequest describes a local OCI layout directory, local OCI tar
-// archive (.tar/.tar.gz/.tar.zst), or remote OCI registry reference to
-// materialize via the two-phase stager and offline unpack subprocess.
+// ImportImageRequest describes a local OCI path (layout directory or
+// .tar/.tar.gz/.tar.zst archive) or remote OCI registry reference to
+// materialize via StageImage and the offline unpack subprocess.
 type ImportImageRequest struct {
 	Kind           ImageSourceKind
 	SourcePath     string
@@ -93,8 +93,22 @@ type ImageStorageMeta struct {
 	Layers        []LayerMeta `json:"layers"`
 }
 
-// ImageArtifact is returned by ImportImage once the image's EROFS root, layers,
-// and boot carrier files are fsynced and atomically committed.
+// ImageBootFiles holds verified host paths resolved from persisted ImageStorageMeta.
+type ImageBootFiles struct {
+	KernelPath     string
+	InitramfsPath  string
+	RootEROFSPath  string
+	DataLayerPaths []string
+}
+
+// SnapshotRestoreFiles holds the verified host restore directory resolved from
+// persisted SnapshotStorageMeta.
+type SnapshotRestoreFiles struct {
+	RestoreDir string
+}
+
+// ImageArtifact describes a staged image's EROFS root, layers, and boot
+// carrier files once prepared for atomic publication.
 type ImageArtifact struct {
 	Digest       string
 	Arch         string
@@ -104,34 +118,42 @@ type ImageArtifact struct {
 }
 
 // WritableVolume describes an exclusive COW ext4 writable disk provisioned for
-// one execution Instance.
+// one execution Instance, plus an optional private backing directory for
+// running-fork state files.
 type WritableVolume struct {
 	InstanceID string
 	Dir        string
 	DiskPath   string
+	BackingDir string
 	SizeBytes  uint64
 }
 
-// SealSnapshotRequest specifies the staged VMM state files and quiesced source
-// writable disk to seal atomically into an immutable read-only Snapshot.
+// SnapshotStage owns a private staging directory bound to one source instance.
+// Always call Close to release staging files, even after Seal succeeds.
+type SnapshotStage interface {
+	Dir() string
+	Seal(ctx context.Context, req SealSnapshotRequest) (SnapshotArtifact, error)
+	Close() error
+}
+
+// SealSnapshotRequest specifies the VMM state files inside a SnapshotStage
+// directory to seal atomically into an immutable read-only Snapshot.
 type SealSnapshotRequest struct {
 	SnapshotID            string
 	ImageDigest           string
 	Shape                 types.Shape
-	StagingDir            string
 	ConfigFile            string
 	MemoryFile            string
 	StateFile             string
-	SourceWritablePath    string
 	HostCompatFingerprint string
 }
 
-// Validate checks required identifiers, shape, and staging file paths.
+// Validate checks required identifiers, shape, and staging file names/paths.
 func (r SealSnapshotRequest) Validate() error {
-	if !idOK(r.SnapshotID) || !digestOK(r.ImageDigest) || r.StagingDir == "" || r.HostCompatFingerprint == "" {
+	if !idOK(r.SnapshotID) || !digestOK(r.ImageDigest) || r.HostCompatFingerprint == "" {
 		return errors.New("invalid snapshot identity")
 	}
-	if r.ConfigFile == "" || r.StateFile == "" || r.MemoryFile == "" || r.SourceWritablePath == "" {
+	if r.ConfigFile == "" || r.StateFile == "" || r.MemoryFile == "" {
 		return errors.New("invalid snapshot input")
 	}
 	return r.Shape.Validate()
@@ -171,7 +193,7 @@ type SnapshotStorageMeta struct {
 	WritablePath string `json:"writable_path"`
 }
 
-// SnapshotArtifact is returned by SealSnapshot after fsync and atomic commit.
+// SnapshotArtifact is returned by SnapshotStage.Seal after fsync and atomic commit.
 type SnapshotArtifact struct {
 	SnapshotID        string
 	CompatFingerprint string

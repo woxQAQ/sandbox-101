@@ -126,7 +126,7 @@ Silo 对外暴露 **`Image`、`Snapshot`、`Sandbox` 三类公开领域对象**�
 
 ### 6.3 依赖方向与跨边界通道
 - **宿主机装配**：`cmd/silo` 负责配置解析、组件创建和两个子进程的自重入入口。`silo-vmm` 使用 `kvm` 组，`silo-unpack` 在空网络命名空间中解析镜像，`silo-egress` 使用独立身份。数据库、制品目录及可选只读 Registry 凭据文件仅限主控访问。实例运行目录独立落盘，避免快照内存文件写入 tmpfs 耗尽 VMM 的内存限额。目录和套接字权限见 [宿主机部署说明](deploy/host/README.md)。
-- **进程内控制链**：`外部调用方 / 外置网关 / 本机节点代理` → `api` → `core` → `store` / `storage` / `runtime`（严禁反向依赖，`storage` / `runtime` / `egress` 互不直连）。
+- **进程内控制链**：`外部调用方 / 外置网关 / 本机节点代理` → `api` → `core` → `store` / `storage` / `runtime`（严禁反向依赖，`storage` / `runtime` / `egress` 互不直连；`storage` 与 `egress` 仅共享无持久化状态、零业务依赖的 `netguard` 叶子模块以统一 Post-DNS IP 分类与已验证 IP 直连拨号机制）。
 - **跨隔离域通道**：`storage` → `unpack` 子进程；`core` → `silo-egress`（本地 IPC，`runtime` 锚定移交 vsock）；`runtime` ↔ `cloud-hypervisor` / `guest Control vsock`；`api` ↔ `guest Workload vsock`（经 `core` 授票后直连桥接）；`guest` ↔ `silo-egress`（出站代理 vsock）。
 
 ---

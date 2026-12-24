@@ -4,8 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"os"
-	"path/filepath"
 	"time"
 
 	"github.com/woxQAQ/silo/internal/store"
@@ -86,9 +84,11 @@ func (s *Service) prepareFork(ctx context.Context, ns string, req types.ForkSand
 		return p, err
 	}
 	if p.source.snapshot == nil {
-		p.source.backing, err = s.forkBacking(ctx, parent.Sandbox, p.instance.ID)
+		backing, err := s.forkBacking(ctx, parent.Sandbox, p.instance.ID)
 		if err == nil {
-			err = s.accountBacking(ctx, p)
+			p.source.backing = backing.dir
+			p.source.writableDisk = backing.diskPath
+			err = s.accountBacking(ctx, p, backing.sizeBytes)
 		}
 		if err != nil {
 			return p, errors.Join(err, s.rollbackInstance(ctx, p))
@@ -133,49 +133,46 @@ func forkChild(parent store.SandboxRecord, req types.ForkSandboxRequest, id stri
 	return child
 }
 
-func (s *Service) forkBacking(ctx context.Context, parent types.Sandbox, id string) (string, error) {
+type forkBackingState struct {
+	dir       string
+	diskPath  string
+	sizeBytes uint64
+}
+
+func (s *Service) forkBacking(ctx context.Context, parent types.Sandbox, id string) (forkBackingState, error) {
 	src, err := s.captureSource(ctx, parent.Namespace, parent.ID, "")
 	if err != nil {
-		return "", err
+		return forkBackingState{}, err
 	}
-	disk, err := s.cfg.Storage.Layout().InstanceWritablePath(src.receipt.InstanceID)
-	if err != nil {
-		return "", err
-	}
-	var dir string
+	var out forkBackingState
 	err = s.withFrozenParent(ctx, src, func() error {
-		vol, err := s.cfg.Storage.CloneWritableVolume(ctx, id, disk)
+		vol, err := s.cfg.Storage.CloneInstanceVolume(ctx, id, src.receipt.InstanceID)
 		if err != nil {
 			return err
 		}
-		expected, err := s.cfg.Storage.Layout().InstanceWritablePath(id)
-		if err != nil {
-			return err
-		}
-		if vol.InstanceID != id || vol.DiskPath != expected || vol.Dir != filepath.Dir(expected) {
+		if vol.InstanceID != id || vol.DiskPath == "" || vol.BackingDir == "" {
 			return errors.New("fork volume does not match reservation")
 		}
-		dir = filepath.Join(vol.Dir, "backing")
-		if err := os.Mkdir(dir, 0o700); err != nil {
+		saved, err := s.cfg.Runtime.SaveState(ctx, src.receipt, vol.BackingDir)
+		if err != nil {
 			return err
 		}
-		_, err = s.cfg.Runtime.SaveState(ctx, src.receipt, dir)
-		return err
+		if saved.SizeBytes == 0 {
+			return errors.New("fork state size missing")
+		}
+		out = forkBackingState{
+			dir:       vol.BackingDir,
+			diskPath:  vol.DiskPath,
+			sizeBytes: saved.SizeBytes,
+		}
+		return nil
 	})
-	return dir, err
+	return out, err
 }
 
 // The memory image dominates the up-front reservation. Include CH device
 // state and configuration in the final charge before starting the child.
-func (s *Service) accountBacking(ctx context.Context, p provisionPlan) error {
-	var size uint64
-	for _, name := range []string{"memory-ranges", "config.json", "state.json"} {
-		info, err := os.Stat(filepath.Join(p.source.backing, name))
-		if err != nil {
-			return err
-		}
-		size += uint64(info.Size())
-	}
+func (s *Service) accountBacking(ctx context.Context, p provisionPlan, size uint64) error {
 	res, err := s.AcquireCapacityWithPreemption(ctx, types.Capacity{
 		DiskBytes: size - min(size, p.backingBytes),
 	})
@@ -183,7 +180,7 @@ func (s *Service) accountBacking(ctx context.Context, p provisionPlan) error {
 		return err
 	}
 	defer s.ledger.Release(res)
-	return s.ledger.write(ctx, s.db, res, func(tx store.Tx) error {
+	return s.commitCapacity(ctx, res, func(tx store.Tx) error {
 		return tx.SetInstanceBackingBytes(p.instance.ID, size)
 	})
 }

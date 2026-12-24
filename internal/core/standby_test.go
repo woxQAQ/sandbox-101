@@ -18,14 +18,13 @@ func TestStandbyHeatAndCapacity(t *testing.T) {
 	clock := func() time.Time {
 		return now
 	}
-	policy := StandbyPolicy{
+	policy := standbyPolicy{
 		MaxPerTuple: 2,
 		TotalMax:    3,
 		HeatWindow:  time.Minute,
 	}
-	heat := NewStandbyHeatTracker(policy, clock)
-	manager := NewStandbyManager(policy, heat, clock)
-	small := StandbyTuple{
+	cache := newStandbyCache(policy, clock)
+	small := standbyTuple{
 		ImageDigest: "one",
 		Shape: types.Shape{
 			VCPUs:     1,
@@ -37,17 +36,17 @@ func TestStandbyHeatAndCapacity(t *testing.T) {
 	large.Shape.DiskMiB++
 	other := small
 	other.ImageDigest = "two"
-	heat.RecordProvision(small)
-	if heat.DesiredCount(small) != 1 {
+	cache.recordProvision(small)
+	if cache.heat.desiredCount(small) != 1 {
 		t.Fatal("first demand did not request exactly one spare")
 	}
 	for range 3 {
-		heat.RecordProvision(large)
+		cache.recordProvision(large)
 	}
 	now = now.Add(time.Second)
-	heat.RecordProvision(small)
-	heat.RecordProvision(other)
-	if heat.DesiredCount(large) != 2 || !slices.Equal(heat.HotTuples(), []StandbyTuple{large, small, other}) {
+	cache.recordProvision(small)
+	cache.recordProvision(other)
+	if cache.heat.desiredCount(large) != 2 || !slices.Equal(cache.heat.hotTuples(), []standbyTuple{large, small, other}) {
 		t.Fatal("target saturation lost demand order")
 	}
 	starting := []store.InstanceRecord{
@@ -62,31 +61,31 @@ func TestStandbyHeatAndCapacity(t *testing.T) {
 		MemoryMiB: 256,
 		DiskBytes: 5 << 20,
 	}
-	if got := manager.PlanReplenish(starting, free); !slices.Equal(got, []StandbyTuple{large, small}) {
+	if got := cache.planReplenish(starting, free); !slices.Equal(got, []standbyTuple{large, small}) {
 		t.Fatalf("plan %v", got)
 	}
 	free.DiskBytes = (3 << 20) - 1
-	if got := manager.PlanReplenish(nil, free); !slices.Equal(got, []StandbyTuple{small}) {
+	if got := cache.planReplenish(nil, free); !slices.Equal(got, []standbyTuple{small}) {
 		t.Fatalf("disk-limited plan %v", got)
 	}
 	now = now.Add(59 * time.Second)
-	if heat.DesiredCount(small) != 1 || heat.DesiredCount(large) != 0 {
+	if cache.heat.desiredCount(small) != 1 || cache.heat.desiredCount(large) != 0 {
 		t.Fatal("request timestamps did not expire independently")
 	}
-	heat.RecordProvision(large)
-	heat.ForgetImage(small.ImageDigest)
-	if !slices.Equal(heat.HotTuples(), []StandbyTuple{other}) {
+	cache.recordProvision(large)
+	cache.forgetImage(small.ImageDigest)
+	if !slices.Equal(cache.heat.hotTuples(), []standbyTuple{other}) {
 		t.Fatal("image invalidation crossed digest boundaries or missed a shape")
 	}
 }
 
 func TestStandbyEvictionOrder(t *testing.T) {
 	now := time.Now()
-	m := NewStandbyManager(StandbyPolicy{
+	m := newStandbyCache(standbyPolicy{
 		MaxPerTuple: 1,
 		TotalMax:    2,
 		IdleTTL:     time.Minute,
-	}, nil, func() time.Time {
+	}, func() time.Time {
 		return now
 	})
 	entry := func(id, digest string, age time.Duration) store.InstanceRecord {
@@ -108,14 +107,14 @@ func TestStandbyEvictionOrder(t *testing.T) {
 		entry("extra", "one", time.Second),
 		entry("keep", "three", 2*time.Second),
 	}
-	got := m.SelectEvictions(entries, false)
+	got := m.selectEvictions(entries, false)
 	if len(got) != 3 || got[0].ID != "expired" || got[1].ID != "old" || got[2].ID != "extra" {
 		t.Fatalf("evictions %v", got)
 	}
-	if got := m.SelectEvictions(entries, true); len(got) != 5 || got[0].ID != "expired" {
+	if got := m.selectEvictions(entries, true); len(got) != 5 || got[0].ID != "expired" {
 		t.Fatalf("drain %v", got)
 	}
-	if got := m.SelectEvictions(entries[2:3], false); len(got) != 1 {
+	if got := m.selectEvictions(entries[2:3], false); len(got) != 1 {
 		t.Fatal("idle entry survived below both limits")
 	}
 }
@@ -187,18 +186,18 @@ func (h *standbyRuntime) VerifyAndAdopt(ctx context.Context, r runtime.InstanceR
 	}, err
 }
 
-func standbyFixture(t *testing.T) (*Service, *standbyRuntime, StandbyTuple) {
+func standbyFixture(t *testing.T) (*Service, *standbyRuntime, standbyTuple) {
 	t.Helper()
 	s, h, req := newLifecycle(t)
 	vm := &standbyRuntime{
 		lifecycleHost: h,
 	}
 	s.cfg.Runtime = vm
-	tuple := StandbyTuple{
+	tuple := standbyTuple{
 		ImageDigest: req.Source.ID,
 		Shape:       req.Shape,
 	}
-	s.heat.RecordProvision(tuple)
+	s.standby.recordProvision(tuple)
 	return s, vm, tuple
 }
 
@@ -218,8 +217,12 @@ func TestStandbyOnlyWarmsIdleCapacity(t *testing.T) {
 	h.expect(t, "prepare", "start", "ping", "pause")
 	sourceOK(t, s.db.ReadTx(ctx, func(r store.Reader) error {
 		rows, err := r.ListStandbyInstances(tuple.ImageDigest, tuple.Shape)
-		if err == nil && (len(rows) != 1 || watchReceipt(rows[0]) == nil) {
+		if err == nil && len(rows) != 1 {
 			t.Errorf("missing paused receipt: %v", rows)
+		} else if err == nil {
+			if _, recErr := decodeReceipt(rows[0]); recErr != nil {
+				t.Errorf("invalid paused receipt: %v", recErr)
+			}
 		}
 		return err
 	}))
@@ -278,7 +281,7 @@ func TestStandbyRefusedBindingRetiresClaim(t *testing.T) {
 		lifecycleHost: h,
 	}
 	before := s.ledger.Snapshot()
-	s.heat.RecordProvision(StandbyTuple{
+	s.standby.recordProvision(standbyTuple{
 		ImageDigest: req.Source.ID,
 		Shape:       req.Shape,
 	})

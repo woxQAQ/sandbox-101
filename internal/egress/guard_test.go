@@ -7,6 +7,8 @@ import (
 	"net/netip"
 	"slices"
 	"testing"
+
+	"github.com/woxQAQ/silo/internal/netguard"
 )
 
 type guardTrace struct {
@@ -30,8 +32,8 @@ func (g *guardTrace) DialContext(_ context.Context, network, address string) (ne
 	return g.conn, nil
 }
 
-func (g *guardTrace) config() DialGuardConfig {
-	return DialGuardConfig{
+func (g *guardTrace) guard() netguard.Guard {
+	return netguard.Guard{
 		Resolver: g,
 		Dialer:   g,
 		BeforeDial: func() error {
@@ -42,100 +44,26 @@ func (g *guardTrace) config() DialGuardConfig {
 }
 
 func TestGuardRejectsAmbiguousAuthorityBeforeLookup(t *testing.T) {
-	for _, host := range []string{
-		"",
-		"*.example.org",
-		"example.org..",
-		" example.org",
-		"K.example.org",
-		"example.org:443",
-		"127.0.0.1.",
-		"::1",
-		"a@b.org",
-		"a.org/path",
-	} {
+	for _, host := range []string{"example.org..", "K.example.org", "127.0.0.1.", "a@b.org"} {
 		g := new(guardTrace)
-		_, _, err := ResolveAndDialVerified(t.Context(), g.config(), host, 443)
+		_, err := dialVerified(t.Context(), g.guard(), host, 443)
 		if err == nil || len(g.steps) != 0 {
 			t.Errorf("host %q reached %v, err %v", host, g.steps, err)
 		}
 	}
 }
 
-func TestGuardRejectsEntireMixedAnswerBeforeAudit(t *testing.T) {
-	public := netip.MustParseAddr("8.8.8.8")
-	for _, raw := range []string{
-		"",
-		"0.0.0.0",
-		"0.1.2.3",
-		"10.0.0.1",
-		"100.100.100.200",
-		"127.0.0.2",
-		"168.63.129.16",
-		"169.254.169.254",
-		"172.31.255.255",
-		"192.168.0.1",
-		"192.0.0.8",
-		"192.0.2.1",
-		"192.88.99.1",
-		"198.19.255.255",
-		"198.51.100.5",
-		"203.0.113.1",
-		"224.0.0.1",
-		"240.0.0.1",
-		"255.255.255.255",
-		"::",
-		"::1",
-		"::ffff:169.254.169.254",
-		"::ffff:10.1.2.3",
-		"::127.0.0.1",
-		"64:ff9b::a9fe:a9fe",
-		"2001::1",
-		"2001:2::1",
-		"2001:db8::1",
-		"2002:7f00:1::",
-		"3fff::1",
-		"fd00:ec2::254",
-		"fe80::1",
-		"fec0::1",
-		"ff02::1",
-		"2606:4700:4700::1111%eth0",
-	} {
-		var addr netip.Addr
-		if raw != "" {
-			addr = netip.MustParseAddr(raw)
-		}
-		g := &guardTrace{
-			answers: []netip.Addr{public, addr},
-		}
-		cfg := g.config()
-		cfg.AllowLoopbackForTesting = !addr.IsLoopback()
-		conn, ip, err := ResolveAndDialVerified(t.Context(), cfg, "example.org", 443)
-		if err == nil || conn != nil || ip.IsValid() || !slices.Equal(g.steps, []string{"ip example.org"}) {
-			t.Errorf("unsafe answer %q reached %v, ip %v, err %v", raw, g.steps, ip, err)
-		}
-	}
-}
-
-func TestGuardPinsVerifiedFallbackAcrossAudit(t *testing.T) {
+func TestGuardNormalizesCanonicalHostBeforeDial(t *testing.T) {
 	client, peer := net.Pipe()
 	defer client.Close()
 	defer peer.Close()
-	v6 := netip.MustParseAddr("2606:4700:4700::1111")
 	g := &guardTrace{
-		answers:     []netip.Addr{netip.MustParseAddr("::ffff:1.1.1.1"), v6},
-		unreachable: "1.1.1.1:8443",
-		conn:        client,
+		answers: []netip.Addr{netip.MustParseAddr("1.1.1.1")},
+		conn:    client,
 	}
-	cfg := g.config()
-	cfg.BeforeDial = func() error {
-		g.steps = append(g.steps, "audit")
-		g.answers[1] = netip.MustParseAddr("169.254.169.254")
-		return nil
-	}
-	conn, ip, err := ResolveAndDialVerified(t.Context(), cfg, "EXAMPLE.Org.", 8443)
-	want := []string{"ip example.org", "audit", "tcp 1.1.1.1:8443", "tcp [2606:4700:4700::1111]:8443"}
-	if err != nil || conn != client || ip != v6 || !slices.Equal(g.steps, want) {
-		t.Fatalf("steps %v, connected to %v, err %v", g.steps, ip, err)
+	conn, err := dialVerified(t.Context(), g.guard(), "EXAMPLE.Org.", 8443)
+	want := []string{"ip example.org", "audit", "tcp 1.1.1.1:8443"}
+	if err != nil || conn != client || !slices.Equal(g.steps, want) {
+		t.Fatalf("steps %v, err %v", g.steps, err)
 	}
 }

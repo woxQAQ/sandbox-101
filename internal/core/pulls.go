@@ -78,7 +78,7 @@ func (s *Service) resolveCreateImage(ctx context.Context, namespace string, sour
 	if !isMissing(err) {
 		return record.Image.Digest, err
 	}
-	if !s.cfg.AllowCreatePull {
+	if !s.cfg.Pull.AllowCreatePull {
 		return "", types.NewError(types.ErrCodeInvalidInput, "create.pull_disabled", "", nil)
 	}
 	image, err := s.pullImage(ctx, namespace, ref, "")
@@ -99,16 +99,12 @@ func (s *Service) pullImage(ctx context.Context, ns string, ref types.ImageRef, 
 		if err := s.db.ReadTx(ctx, checkDraining); err != nil {
 			return types.Image{}, err
 		}
-		importer, ok := s.cfg.Storage.(storage.StagedImageImporter)
-		if !ok {
-			return types.Image{}, types.NewError(types.ErrCodeUnavailable, "pull.storage", "", nil)
-		}
 		src := storage.ImportImageRequest{
 			Kind:           storage.ImageSourceRegistry,
 			Ref:            ref,
 			ExpectedDigest: pin,
 		}
-		resolution, err := importer.ResolveRemoteDigest(ctx, src)
+		resolution, err := s.cfg.Storage.ResolveRemoteDigest(ctx, src)
 		if err != nil {
 			return types.Image{}, err
 		}

@@ -7,9 +7,9 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"slices"
 	"time"
 
+	"github.com/woxQAQ/silo/internal/netguard"
 	"github.com/woxQAQ/silo/types"
 )
 
@@ -89,31 +89,18 @@ func (f *flow) route(host string) (allowed, inject bool) {
 	return true, len(rules) > 0
 }
 
-func (f *flow) audit(d destination, decision AuditDecision, reason string) error {
+type dialAudit struct {
+	decision        AuditDecision
+	injectedHeaders []string
+	ruleCount       int
+}
+
+func (f *flow) writeAudit(rec AuditRecord) error {
 	b := f.binding
-	rec := AuditRecord{
-		Timestamp:  time.Now().UTC(),
-		Namespace:  b.id.Namespace,
-		SandboxID:  b.id.SandboxID,
-		InstanceID: b.id.InstanceID,
-		Protocol:   d.protocol,
-		Host:       d.host,
-		Port:       d.port,
-		Decision:   decision,
-		Reason:     reason,
-	}
-	if decision == AuditDecisionInject {
-		b.service.mu.Lock()
-		rules := b.policy[d.host]
-		rec.RuleCount = len(rules)
-		for _, r := range rules {
-			if r.rule.Header != "" {
-				rec.InjectedHeaders = append(rec.InjectedHeaders, http.CanonicalHeaderKey(r.rule.Header))
-			}
-		}
-		b.service.mu.Unlock()
-		slices.Sort(rec.InjectedHeaders)
-	}
+	rec.Timestamp = time.Now().UTC()
+	rec.Namespace = b.id.Namespace
+	rec.SandboxID = b.id.SandboxID
+	rec.InstanceID = b.id.InstanceID
 	if err := f.ctx.Err(); err != nil {
 		return err
 	}
@@ -122,21 +109,42 @@ func (f *flow) audit(d destination, decision AuditDecision, reason string) error
 	return err
 }
 
-func (f *flow) dial(d destination, decision AuditDecision) (net.Conn, error) {
+func (f *flow) audit(d destination, decision AuditDecision, reason string) error {
+	return f.writeAudit(AuditRecord{
+		Protocol: d.protocol,
+		Host:     d.host,
+		Port:     d.port,
+		Decision: decision,
+		Reason:   reason,
+	})
+}
+
+func (f *flow) dial(d destination, meta dialAudit) (net.Conn, error) {
 	s := f.binding.service
 	ctx, cancel := context.WithTimeout(f.ctx, DefaultDialTimeout)
 	defer cancel()
 	audited := false
-	cfg := DialGuardConfig{
-		Resolver:                s.cfg.Resolver,
-		Dialer:                  s.cfg.UpstreamDialer,
-		AllowLoopbackForTesting: s.cfg.AllowLoopbackForTesting,
+	var policy netguard.Policy
+	if s.cfg.AllowLoopbackForTesting {
+		policy = testingLoopbackPolicy
+	}
+	guard := netguard.Guard{
+		Resolver: s.cfg.Resolver,
+		Dialer:   s.cfg.UpstreamDialer,
+		Policy:   policy,
 		BeforeDial: func() error {
 			audited = true
-			return f.audit(d, decision, "")
+			return f.writeAudit(AuditRecord{
+				Protocol:        d.protocol,
+				Host:            d.host,
+				Port:            d.port,
+				Decision:        meta.decision,
+				InjectedHeaders: meta.injectedHeaders,
+				RuleCount:       meta.ruleCount,
+			})
 		},
 	}
-	conn, _, err := ResolveAndDialVerified(ctx, cfg, d.host, d.port)
+	conn, err := dialVerified(ctx, guard, d.host, d.port)
 	if err != nil {
 		if !audited {
 			_ = f.audit(d, AuditDecisionDeny, "destination_rejected")
@@ -182,7 +190,9 @@ func (f *flow) serve(socks bool) {
 		f.intercept(reader, d)
 		return
 	}
-	upstream, err := f.dial(d, AuditDecisionAllow)
+	upstream, err := f.dial(d, dialAudit{
+		decision: AuditDecisionAllow,
+	})
 	if err != nil {
 		reject(f.client, socks)
 		return
@@ -218,6 +228,27 @@ func (f *flow) relay(reader *bufio.Reader, upstream net.Conn) {
 		_ = f.client.CloseWrite()
 	}
 	<-done
+}
+
+func (f *flow) requestRuleSpecs() ([]ruleSpec, error) {
+	b := f.binding
+	b.service.mu.Lock()
+	defer b.service.mu.Unlock()
+	creds := b.policy[f.host]
+	if f.ctx.Err() != nil || len(creds) == 0 {
+		return nil, errors.New("credentials revoked")
+	}
+	specs := make([]ruleSpec, len(creds))
+	for i, c := range creds {
+		specs[i] = ruleSpec{
+			host:        c.rule.Host,
+			kind:        c.rule.Kind,
+			header:      c.rule.Header,
+			placeholder: c.rule.Placeholder,
+			valueLen:    len(c.value),
+		}
+	}
+	return specs, nil
 }
 
 func (f *flow) requestRules() ([]types.SecretRule, error) {

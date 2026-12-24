@@ -97,7 +97,7 @@ func TestOfflineZstdAndPlatformSelection(t *testing.T) {
 		checkImport(t, err)
 		for _, req := range []ImportImageRequest{f.layout, zstdArchive(t, f, false)} {
 			req.ExpectedDigest = ""
-			image, err := manager.ImportImage(t.Context(), req)
+			image, err := stageAndCommitImage(t.Context(), manager, req)
 			checkImport(t, err)
 			if image.Digest != f.layout.ExpectedDigest {
 				t.Fatal("selected the wrong platform manifest")

@@ -181,7 +181,7 @@ func (s *Service) TeardownReleasingInstance(ctx context.Context, inst store.Inst
 		return err
 	}
 	now := s.cfg.Clock()
-	return s.ledger.write(ctx, s.db, nil, func(tx store.Tx) error {
+	return s.writeTx(ctx, func(tx store.Tx) error {
 		return tx.MarkInstanceReleased(inst.ID, now)
 	})
 }
@@ -270,7 +270,7 @@ func (s *Service) renew(ctx context.Context, box store.SandboxRecord, ttl uint64
 		return nil, types.NewError(types.ErrCodeConflict, "renew.expired", "", nil)
 	}
 	var response json.RawMessage
-	err := s.db.WriteTx(ctx, func(tx store.Tx) error {
+	err := s.writeTx(ctx, func(tx store.Tx) error {
 		renewed, err := tx.RenewSandbox(store.RenewSandboxUpdate{
 			Namespace:        p.Namespace,
 			SandboxID:        p.ID,

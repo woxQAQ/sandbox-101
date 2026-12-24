@@ -260,7 +260,7 @@ func (d layerDevice) ReadDir(name string) ([]fs.DirEntry, error) {
 	return entries, nil
 }
 
-func mergeLayers(dir string, layers []UnpackLayerOutput) error {
+func mergeLayers(dir string, layers []unpackLayerOutput) error {
 	if len(layers) == 0 || len(layers) > MaxDataLayerDevices {
 		return errors.New("invalid EROFS device count")
 	}

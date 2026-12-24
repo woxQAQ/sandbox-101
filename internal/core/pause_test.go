@@ -30,13 +30,30 @@ type interruptedSleepStorage struct {
 	sealed string
 }
 
-func (m *interruptedSleepStorage) SealSnapshot(ctx context.Context, req storage.SealSnapshotRequest) (storage.SnapshotArtifact, error) {
-	art, err := m.Manager.SealSnapshot(ctx, req)
+type interruptedSleepStage struct {
+	storage.SnapshotStage
+
+	host *interruptedSleepStorage
+}
+
+func (s interruptedSleepStage) Seal(ctx context.Context, req storage.SealSnapshotRequest) (storage.SnapshotArtifact, error) {
+	art, err := s.SnapshotStage.Seal(ctx, req)
 	if err != nil {
 		return art, err
 	}
-	m.sealed = art.SnapshotID
+	s.host.sealed = art.SnapshotID
 	return storage.SnapshotArtifact{}, context.DeadlineExceeded
+}
+
+func (m *interruptedSleepStorage) BeginSnapshot(ctx context.Context, sourceInstanceID string) (storage.SnapshotStage, error) {
+	stage, err := m.Manager.BeginSnapshot(ctx, sourceInstanceID)
+	if err != nil {
+		return nil, err
+	}
+	return interruptedSleepStage{
+		SnapshotStage: stage,
+		host:          m,
+	}, nil
 }
 
 func (m *interruptedSleepStorage) RemoveSnapshot(context.Context, string) error {
@@ -63,7 +80,7 @@ func TestInterruptedPauseRetainsChargeUntilRemoval(t *testing.T) {
 	if box.Sandbox.State != types.SandboxStateFailed || box.SleepSnapshotID != "" || box.PendingOp != store.PendingOpNone {
 		t.Fatal("interrupted pause left a live or bound sandbox")
 	}
-	dir, err := host.Layout().SnapshotDir(host.sealed)
+	dir, err := host.Manager.(*storage.HostManager).Layout().SnapshotDir(host.sealed)
 	sourceOK(t, err)
 	_, err = os.Stat(dir)
 	sourceOK(t, err)

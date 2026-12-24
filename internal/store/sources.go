@@ -57,12 +57,13 @@ func (r reader) readyImage(digest string) error {
 	return nil
 }
 
-func (t transaction) CreateImage(rec ImageRecord) error {
+func (t *transaction) CreateImage(rec ImageRecord) error {
 	v := rec.Image
 	guest, err := json.Marshal(v.DefaultGuest)
 	if err != nil {
 		return err
 	}
+	t.capacityDirty = true
 	return dbError(t.q.CreateImage(t.ctx, dbgen.CreateImageParams{
 		Digest:           v.Digest,
 		State:            string(v.State),
@@ -75,7 +76,7 @@ func (t transaction) CreateImage(rec ImageRecord) error {
 	}))
 }
 
-func (t transaction) EnsureImportingImage(digest string, now time.Time) (ImageRecord, bool, error) {
+func (t *transaction) EnsureImportingImage(digest string, now time.Time) (ImageRecord, bool, error) {
 	rec, err := t.GetImage(digest)
 	if errors.Is(err, sql.ErrNoRows) {
 		rec = ImageRecord{
@@ -97,14 +98,14 @@ func (t transaction) EnsureImportingImage(digest string, now time.Time) (ImageRe
 	return rec, false, err
 }
 
-func (t transaction) UpsertImageReference(reference, digest string, now time.Time) error {
+func (t *transaction) UpsertImageReference(reference, digest string, now time.Time) error {
 	if err := t.readyImage(digest); err != nil {
 		return err
 	}
 	return t.bindReference(reference, digest, now)
 }
 
-func (t transaction) bindReference(reference, digest string, now time.Time) error {
+func (t *transaction) bindReference(reference, digest string, now time.Time) error {
 	ref, err := types.ParseImageRef(reference)
 	if err != nil || ref.Canonical() != reference {
 		return invalid("store.image.reference")
@@ -116,12 +117,13 @@ func (t transaction) bindReference(reference, digest string, now time.Time) erro
 	}))
 }
 
-func (t transaction) MarkImportingImagesDeleting(now time.Time) (int64, error) {
+func (t *transaction) MarkImportingImagesDeleting(now time.Time) (int64, error) {
 	n, err := t.q.MarkImportingImagesDeleting(t.ctx, stamp(now))
 	return n, dbError(err)
 }
 
-func (t transaction) RecordImportingImage(u ImageReadyUpdate) error {
+func (t *transaction) RecordImportingImage(u ImageReadyUpdate) error {
+	t.capacityDirty = true
 	return changed(t.q.RecordImportingImage(t.ctx, dbgen.RecordImportingImageParams{
 		Digest:          u.Digest,
 		StorageMetaJson: metadata(u.StorageMeta),
@@ -130,11 +132,12 @@ func (t transaction) RecordImportingImage(u ImageReadyUpdate) error {
 	}))
 }
 
-func (t transaction) MarkImageReady(u ImageReadyUpdate) error {
+func (t *transaction) MarkImageReady(u ImageReadyUpdate) error {
 	guest, err := json.Marshal(u.DefaultGuest)
 	if err != nil {
 		return err
 	}
+	t.capacityDirty = true
 	err = changed(t.q.MarkImageReady(t.ctx, dbgen.MarkImageReadyParams{
 		Digest:           u.Digest,
 		Arch:             u.Arch,
@@ -167,7 +170,7 @@ func (r reader) checkImageReferences(digest string) error {
 	return nil
 }
 
-func (t transaction) MarkImageDeleting(digest string, now time.Time) (int64, error) {
+func (t *transaction) MarkImageDeleting(digest string, now time.Time) (int64, error) {
 	if _, err := t.GetImage(digest); err != nil {
 		return 0, err
 	}
@@ -183,13 +186,14 @@ func (t transaction) MarkImageDeleting(digest string, now time.Time) (int64, err
 	if _, err := t.q.DeleteImageReferencesForDigest(t.ctx, digest); err != nil {
 		return 0, dbError(err)
 	}
+	t.capacityDirty = true
 	return t.q.MarkStandbyReleasingForImage(t.ctx, dbgen.MarkStandbyReleasingForImageParams{
 		ImageDigest: digest,
 		UpdatedAt:   stamp(now),
 	})
 }
 
-func (t transaction) DeleteImageRecord(digest string) error {
+func (t *transaction) DeleteImageRecord(digest string) error {
 	if err := t.checkImageReferences(digest); err != nil {
 		return err
 	}
@@ -200,10 +204,11 @@ func (t transaction) DeleteImageRecord(digest string) error {
 	if n > 0 {
 		return conflict("store.image.instances")
 	}
+	t.capacityDirty = true
 	return changed(t.q.DeleteImageRecord(t.ctx, digest))
 }
 
-func (t transaction) CreateSnapshot(rec SnapshotRecord) error {
+func (t *transaction) CreateSnapshot(rec SnapshotRecord) error {
 	v := rec.Snapshot
 	if err := t.readyImage(v.ImageDigest); err != nil {
 		return err
@@ -220,6 +225,7 @@ func (t transaction) CreateSnapshot(rec SnapshotRecord) error {
 			return conflict("store.snapshot.source")
 		}
 	}
+	t.capacityDirty = true
 	return dbError(t.q.CreateSnapshot(t.ctx, dbgen.CreateSnapshotParams{
 		ID:                v.ID,
 		Namespace:         v.Namespace,
@@ -238,7 +244,8 @@ func (t transaction) CreateSnapshot(rec SnapshotRecord) error {
 	}))
 }
 
-func (t transaction) MarkSnapshotReady(u SnapshotReadyUpdate) error {
+func (t *transaction) MarkSnapshotReady(u SnapshotReadyUpdate) error {
+	t.capacityDirty = true
 	return changed(t.q.MarkSnapshotReady(t.ctx, dbgen.MarkSnapshotReadyParams{
 		ID:                u.ID,
 		CompatFingerprint: u.CompatFingerprint,
@@ -273,7 +280,7 @@ func (r reader) checkSnapshotReferences(id string) error {
 	return nil
 }
 
-func (t transaction) MarkSnapshotDeleting(ns, id string, now time.Time) error {
+func (t *transaction) MarkSnapshotDeleting(ns, id string, now time.Time) error {
 	if _, err := t.GetSnapshot(ns, id); err != nil {
 		return err
 	}
@@ -287,7 +294,7 @@ func (t transaction) MarkSnapshotDeleting(ns, id string, now time.Time) error {
 	}))
 }
 
-func (t transaction) MarkInternalSnapshotDeleting(id string, now time.Time) error {
+func (t *transaction) MarkInternalSnapshotDeleting(id string, now time.Time) error {
 	if _, err := t.GetInternalSnapshot(id); err != nil {
 		return err
 	}
@@ -302,9 +309,10 @@ func (t transaction) MarkInternalSnapshotDeleting(id string, now time.Time) erro
 	}))
 }
 
-func (t transaction) DeleteSnapshotRecord(id string) error {
+func (t *transaction) DeleteSnapshotRecord(id string) error {
 	if err := t.checkSnapshotReferences(id); err != nil {
 		return err
 	}
+	t.capacityDirty = true
 	return changed(t.q.DeleteSnapshotRecord(t.ctx, id))
 }

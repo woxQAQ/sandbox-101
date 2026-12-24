@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"os"
 	"time"
 
 	"github.com/woxQAQ/silo/internal/runtime"
@@ -38,15 +37,9 @@ func (s *Service) captureSource(ctx context.Context, namespace, id, target strin
 	if err != nil {
 		return captureSource{}, err
 	}
-	var receipt runtime.InstanceReceipt
-	if err := json.Unmarshal(inst.Receipt, &receipt); err != nil {
-		return captureSource{}, err
-	}
-	if err := receipt.Validate(); err != nil {
-		return captureSource{}, err
-	}
-	if inst.State != store.InstanceStateActive || receipt.InstanceID != inst.ID || receipt.CgroupPath != inst.CgroupPath || receipt.BootID != inst.BootID {
-		return captureSource{}, types.NewError(types.ErrCodeUnavailable, "capture.receipt", "", nil)
+	receipt, err := decodeReceipt(inst)
+	if err != nil || inst.State != store.InstanceStateActive {
+		return captureSource{}, types.NewError(types.ErrCodeUnavailable, "capture.receipt", "", err)
 	}
 	gate := s.gates.GetOrCreate(id)
 	if active, open := gate.InstanceID(); !open || active != inst.ID {
@@ -66,7 +59,7 @@ func (s *Service) captureSource(ctx context.Context, namespace, id, target strin
 	}
 	return captureSource{
 		parent:   box.Sandbox,
-		receipt:  receipt,
+		receipt:  *receipt,
 		snapshot: snap,
 		gate:     gate,
 	}, nil
@@ -85,15 +78,15 @@ func (s *Service) capture(ctx context.Context, namespace, id string, e *Idempote
 		return nil, err
 	}
 	defer s.ledger.Release(res)
-	stage, err := s.cfg.Storage.Layout().NewStagingDir("capture-")
+	stage, err := s.cfg.Storage.BeginSnapshot(ctx, src.receipt.InstanceID)
 	if err != nil {
 		return nil, err
 	}
 	if err := s.beginCapture(ctx, src, e, res); err != nil {
-		return nil, errors.Join(err, os.RemoveAll(stage))
+		return nil, errors.Join(err, stage.Close())
 	}
 	art, err := s.freezeAndSeal(ctx, src, stage)
-	err = errors.Join(err, os.RemoveAll(stage))
+	err = errors.Join(err, stage.Close())
 	var response json.RawMessage
 	if err == nil {
 		response, err = s.finishCapture(ctx, snap, art, e)
@@ -107,7 +100,7 @@ func (s *Service) capture(ctx context.Context, namespace, id string, e *Idempote
 // The capturing row carries the durable reservation. Capture does not mutate
 // the parent's revision, pending operation, lease, or last update timestamp.
 func (s *Service) beginCapture(ctx context.Context, src captureSource, e *IdempotencyExecution, res *Reservation) error {
-	return s.ledger.write(ctx, s.db, res, func(tx store.Tx) error {
+	return s.commitCapacity(ctx, res, func(tx store.Tx) error {
 		p := src.parent
 		rec, err := tx.GetSandbox(p.Namespace, p.ID)
 		if err != nil {
@@ -133,7 +126,7 @@ func (s *Service) beginCapture(ctx context.Context, src captureSource, e *Idempo
 	})
 }
 
-func (s *Service) freezeAndSeal(ctx context.Context, src captureSource, stage string) (art storage.SnapshotArtifact, err error) {
+func (s *Service) freezeAndSeal(ctx context.Context, src captureSource, stage storage.SnapshotStage) (art storage.SnapshotArtifact, err error) {
 	err = s.withFrozenParent(ctx, src, func() error {
 		art, err = s.sealFrozen(ctx, src, stage)
 		return err
@@ -166,26 +159,20 @@ func (s *Service) freezeGuest(ctx context.Context, r runtime.InstanceReceipt) (a
 	return true, s.cfg.Runtime.PauseVM(ctx, r)
 }
 
-func (s *Service) sealFrozen(ctx context.Context, src captureSource, stage string) (storage.SnapshotArtifact, error) {
+func (s *Service) sealFrozen(ctx context.Context, src captureSource, stage storage.SnapshotStage) (storage.SnapshotArtifact, error) {
 	var art storage.SnapshotArtifact
-	disk, err := s.cfg.Storage.Layout().InstanceWritablePath(src.receipt.InstanceID)
-	if err != nil {
-		return art, err
-	}
-	files, err := s.cfg.Runtime.SaveState(ctx, src.receipt, stage)
+	files, err := s.cfg.Runtime.SaveState(ctx, src.receipt, stage.Dir())
 	if err != nil {
 		return art, err
 	}
 	snap := src.snapshot
-	return s.cfg.Storage.SealSnapshot(ctx, storage.SealSnapshotRequest{
+	return stage.Seal(ctx, storage.SealSnapshotRequest{
 		SnapshotID:            snap.ID,
 		ImageDigest:           snap.ImageDigest,
 		Shape:                 snap.Shape,
-		StagingDir:            stage,
 		ConfigFile:            files.ConfigPath,
 		MemoryFile:            files.MemoryPath,
 		StateFile:             files.StatePath,
-		SourceWritablePath:    disk,
 		HostCompatFingerprint: snap.CompatFingerprint,
 	})
 }
@@ -250,7 +237,7 @@ func (s *Service) commitSnapshot(ctx context.Context, snap types.Snapshot, art s
 		SizeBytes:         art.SizeBytes,
 		UpdatedAt:         s.cfg.Clock(),
 	}
-	return s.ledger.write(ctx, s.db, res, func(tx store.Tx) error {
+	return s.commitCapacity(ctx, res, func(tx store.Tx) error {
 		if err := tx.MarkSnapshotReady(update); err != nil {
 			return err
 		}

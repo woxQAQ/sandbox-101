@@ -22,7 +22,7 @@ func (s *Service) changeEgress(ctx context.Context, box store.SandboxRecord, pol
 	}
 	now := s.cfg.Clock()
 	var inst store.InstanceRecord
-	err := s.db.WriteTx(ctx, func(tx store.Tx) error {
+	err := s.writeTx(ctx, func(tx store.Tx) error {
 		var err error
 		inst, err = tx.GetLiveInstanceForSandbox(v.ID)
 		if err != nil {
@@ -57,7 +57,7 @@ func (s *Service) changeEgress(ctx context.Context, box store.SandboxRecord, pol
 	settle, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 	defer cancel()
 	if de, ok := types.AsDomainError(err); ok && de.Code == types.ErrCodeInvalidInput {
-		cleared := s.db.WriteTx(settle, func(tx store.Tx) error {
+		cleared := s.writeTx(settle, func(tx store.Tx) error {
 			if err := tx.ClearSandboxPending(v.ID, v.UpdatedAt); err != nil {
 				return err
 			}
@@ -87,7 +87,7 @@ func (s *Service) changeEgress(ctx context.Context, box store.SandboxRecord, pol
 func (s *Service) persistPolicy(ctx context.Context, v types.Sandbox, policy types.EgressSpec, e *IdempotencyExecution) (json.RawMessage, error) {
 	now := s.cfg.Clock()
 	var response json.RawMessage
-	err := s.db.WriteTx(ctx, func(tx store.Tx) error {
+	err := s.writeTx(ctx, func(tx store.Tx) error {
 		box, err := tx.SetSandboxEgress(store.SetEgressUpdate{
 			Namespace:        v.Namespace,
 			SandboxID:        v.ID,

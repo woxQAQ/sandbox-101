@@ -33,6 +33,39 @@ linters:
           deny:
             - pkg: github.com/woxQAQ/silo/internal/egress
               desc: only cmd/silo-egress may import internal/egress
+        netguard-allowed-callers:
+          files:
+            - "$all"
+            - "!**/internal/egress/**"
+            - "!**/internal/storage/**"
+            - "!**/internal/netguard/**"
+          deny:
+            - pkg: github.com/woxQAQ/silo/internal/netguard
+              desc: only internal/egress and internal/storage may import internal/netguard
+        internal-netguard-leaf:
+          files:
+            - "**/internal/netguard/**"
+          deny:
+            - pkg: github.com/woxQAQ/silo/types
+              desc: internal/netguard must depend only on the Go standard library
+            - pkg: github.com/woxQAQ/silo/protocol
+              desc: internal/netguard must depend only on the Go standard library
+            - pkg: github.com/woxQAQ/silo/sdk
+              desc: internal/netguard must depend only on the Go standard library
+            - pkg: github.com/woxQAQ/silo/cmd
+              desc: internal/netguard must depend only on the Go standard library
+            - pkg: github.com/woxQAQ/silo/internal/api
+              desc: internal/netguard must depend only on the Go standard library
+            - pkg: github.com/woxQAQ/silo/internal/core
+              desc: internal/netguard must depend only on the Go standard library
+            - pkg: github.com/woxQAQ/silo/internal/store
+              desc: internal/netguard must depend only on the Go standard library
+            - pkg: github.com/woxQAQ/silo/internal/storage
+              desc: internal/netguard must depend only on the Go standard library
+            - pkg: github.com/woxQAQ/silo/internal/runtime
+              desc: internal/netguard must depend only on the Go standard library
+            - pkg: github.com/woxQAQ/silo/internal/egress
+              desc: internal/netguard must depend only on the Go standard library
         types-leaf:
           files:
             - "**/types/**"

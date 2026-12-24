@@ -67,15 +67,18 @@ func (v *captureVM) SaveState(_ context.Context, _ runtime.InstanceReceipt, dir 
 			return runtime.SaveStateResult{}, err
 		}
 	}
+	var total uint64
 	for _, name := range []string{"config.json", "state.json", "memory-ranges"} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(name), 0o600); err != nil {
 			return runtime.SaveStateResult{}, err
 		}
+		total += uint64(len(name))
 	}
 	return runtime.SaveStateResult{
 		ConfigPath: filepath.Join(dir, "config.json"),
 		StatePath:  filepath.Join(dir, "state.json"),
 		MemoryPath: filepath.Join(dir, "memory-ranges"),
+		SizeBytes:  total,
 	}, nil
 }
 
@@ -257,7 +260,7 @@ func TestCaptureSealsBeforeThawAndPreservesRevision(t *testing.T) {
 	if vm.frozen || vm.paused || ticket.Context.Err() != nil || s.ledger.Snapshot().StaticDiskBytes != snap.SizeBytes {
 		t.Fatal("capture leaked a hold or interrupted parent")
 	}
-	dir, err := s.cfg.Storage.Layout().SnapshotDir(snap.ID)
+	dir, err := s.cfg.Storage.(*storage.HostManager).Layout().SnapshotDir(snap.ID)
 	sourceOK(t, err)
 	data, err := os.ReadFile(filepath.Join(dir, "writable.ext4"))
 	sourceOK(t, err)

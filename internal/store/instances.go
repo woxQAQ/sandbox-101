@@ -98,10 +98,11 @@ func (r reader) checkInstance(rec InstanceRecord) error {
 	return nil
 }
 
-func (t transaction) CreateInstance(rec InstanceRecord) error {
+func (t *transaction) CreateInstance(rec InstanceRecord) error {
 	if err := t.checkInstance(rec); err != nil {
 		return err
 	}
+	t.capacityDirty = true
 	return dbError(t.q.CreateInstance(t.ctx, dbgen.CreateInstanceParams{
 		ID:               rec.ID,
 		State:            string(rec.State),
@@ -120,7 +121,8 @@ func (t transaction) CreateInstance(rec InstanceRecord) error {
 	}))
 }
 
-func (t transaction) MarkInstanceStandby(id string, receipt json.RawMessage, now time.Time) error {
+func (t *transaction) MarkInstanceStandby(id string, receipt json.RawMessage, now time.Time) error {
+	t.capacityDirty = true
 	return changed(t.q.MarkInstanceStandby(t.ctx, dbgen.MarkInstanceStandbyParams{
 		ID:          id,
 		ReceiptJson: metadata(receipt),
@@ -128,7 +130,7 @@ func (t transaction) MarkInstanceStandby(id string, receipt json.RawMessage, now
 	}))
 }
 
-func (t transaction) ClaimStandbyInstance(req ClaimStandbyRequest) (InstanceRecord, error) {
+func (t *transaction) ClaimStandbyInstance(req ClaimStandbyRequest) (InstanceRecord, error) {
 	owner, err := t.checkOwner(req.SandboxID, req.ImageDigest, req.Shape)
 	if err != nil {
 		return InstanceRecord{}, err
@@ -146,6 +148,7 @@ func (t transaction) ClaimStandbyInstance(req ClaimStandbyRequest) (InstanceReco
 		return InstanceRecord{}, dbError(sql.ErrNoRows)
 	}
 	id := rows[0].ID
+	t.capacityDirty = true
 	if err := changed(t.q.ClaimStandbyInstanceByID(t.ctx, dbgen.ClaimStandbyInstanceByIDParams{
 		ID:        id,
 		SandboxID: optional(req.SandboxID),
@@ -156,7 +159,8 @@ func (t transaction) ClaimStandbyInstance(req ClaimStandbyRequest) (InstanceReco
 	return t.GetInstance(id)
 }
 
-func (t transaction) MarkInstanceActive(id string, receipt json.RawMessage, now time.Time) error {
+func (t *transaction) MarkInstanceActive(id string, receipt json.RawMessage, now time.Time) error {
+	t.capacityDirty = true
 	return changed(t.q.MarkInstanceActive(t.ctx, dbgen.MarkInstanceActiveParams{
 		ID:          id,
 		ReceiptJson: metadata(receipt),
@@ -164,25 +168,28 @@ func (t transaction) MarkInstanceActive(id string, receipt json.RawMessage, now 
 	}))
 }
 
-func (t transaction) MarkInstanceReleasing(id string, now time.Time) error {
+func (t *transaction) MarkInstanceReleasing(id string, now time.Time) error {
+	t.capacityDirty = true
 	return changed(t.q.MarkInstanceReleasing(t.ctx, dbgen.MarkInstanceReleasingParams{
 		ID:        id,
 		UpdatedAt: stamp(now),
 	}))
 }
 
-func (t transaction) MarkInstanceReleased(id string, now time.Time) error {
+func (t *transaction) MarkInstanceReleased(id string, now time.Time) error {
+	t.capacityDirty = true
 	return changed(t.q.MarkInstanceReleased(t.ctx, dbgen.MarkInstanceReleasedParams{
 		ID:        id,
 		UpdatedAt: stamp(now),
 	}))
 }
 
-func (t transaction) MarkAllStandbyReleasing(now time.Time) (int64, error) {
+func (t *transaction) MarkAllStandbyReleasing(now time.Time) (int64, error) {
+	t.capacityDirty = true
 	return t.q.MarkAllStandbyReleasing(t.ctx, stamp(now))
 }
 
-func (t transaction) DeleteReleasedInstancesBefore(cutoff time.Time) (int64, error) {
+func (t *transaction) DeleteReleasedInstancesBefore(cutoff time.Time) (int64, error) {
 	return t.q.DeleteReleasedInstancesBefore(t.ctx, stamp(cutoff))
 }
 
@@ -214,7 +221,8 @@ func (r reader) ComputeCapacityLedger() (CapacityLedger, error) {
 	}, nil
 }
 
-func (t transaction) SetInstanceBackingBytes(id string, size uint64) error {
+func (t *transaction) SetInstanceBackingBytes(id string, size uint64) error {
+	t.capacityDirty = true
 	return changed(t.q.SetInstanceBackingBytes(t.ctx, dbgen.SetInstanceBackingBytesParams{
 		ID:           id,
 		BackingBytes: int64(size),

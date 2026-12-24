@@ -47,7 +47,7 @@ func (s *Service) AcquireCapacityWithPreemption(ctx context.Context, delta types
 func (s *Service) evictStandby(ctx context.Context, candidate store.InstanceRecord) error {
 	now := s.cfg.Clock()
 	var release bool
-	err := s.ledger.write(ctx, s.db, nil, func(tx store.Tx) error {
+	err := s.writeTx(ctx, func(tx store.Tx) error {
 		inst, err := tx.GetInstance(candidate.ID)
 		if isMissing(err) {
 			return nil

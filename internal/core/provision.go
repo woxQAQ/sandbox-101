@@ -173,7 +173,7 @@ func (s *Service) provision(ctx context.Context, box store.SandboxRecord, e *Ide
 		return nil, err
 	}
 	if box.Sandbox.State == types.SandboxStateCreating && box.Sandbox.Source.Kind == types.SandboxSourceImage {
-		s.heat.RecordProvision(StandbyTuple{
+		s.standby.recordProvision(standbyTuple{
 			ImageDigest: plan.box.BaseImageDigest,
 			Shape:       box.Sandbox.Shape,
 		})
@@ -227,7 +227,7 @@ func (s *Service) claimStandby(ctx context.Context, p *provisionPlan) (bool, err
 	}
 	now := s.cfg.Clock()
 	var miss bool
-	err := s.ledger.write(ctx, s.db, nil, func(tx store.Tx) error {
+	err := s.writeTx(ctx, func(tx store.Tx) error {
 		if err := checkDraining(tx); err != nil {
 			return err
 		}
@@ -294,7 +294,7 @@ func (s *Service) reserveInstance(ctx context.Context, p *provisionPlan, res *Re
 	if p.source.snapshot != nil {
 		p.instance.SourceSnapshotID = p.source.snapshot.Snapshot.ID
 	}
-	return s.ledger.write(ctx, s.db, res, func(tx store.Tx) error {
+	return s.commitCapacity(ctx, res, func(tx store.Tx) error {
 		if err := checkDraining(tx); err != nil {
 			return err
 		}
@@ -331,7 +331,7 @@ func (s *Service) publishInstance(ctx context.Context, p *provisionPlan, receipt
 		return nil, types.NewError(types.ErrCodeConflict, "publish.expired", "", nil)
 	}
 	var response json.RawMessage
-	err = s.ledger.write(ctx, s.db, nil, func(tx store.Tx) error {
+	err = s.writeTx(ctx, func(tx store.Tx) error {
 		if err := tx.MarkInstanceActive(p.instance.ID, raw, now); err != nil {
 			return err
 		}
@@ -375,7 +375,7 @@ func (s *Service) rollbackInstance(ctx context.Context, p provisionPlan) error {
 	cleanup, cancel := context.WithTimeout(base, time.Minute)
 	defer cancel()
 	now := s.cfg.Clock()
-	err := s.ledger.write(cleanup, s.db, nil, func(tx store.Tx) error {
+	err := s.writeTx(cleanup, func(tx store.Tx) error {
 		current, err := tx.GetInstance(p.instance.ID)
 		if err != nil {
 			return err

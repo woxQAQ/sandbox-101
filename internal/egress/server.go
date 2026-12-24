@@ -78,10 +78,6 @@ func (s *Service) openPolicy(ns string, spec types.EgressSpec) (policy, error) {
 	}
 	defer clear(bundle.Rules)
 	for _, rule := range bundle.Rules {
-		if rule.Kind == types.SecretInjectionHeader && !injectable(rule.Header) {
-			p.wipe()
-			return nil, invalidPolicy()
-		}
 		if _, ok := p[rule.Host]; !ok {
 			continue
 		}

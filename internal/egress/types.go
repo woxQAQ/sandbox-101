@@ -5,17 +5,16 @@
 package egress
 
 import (
-	"context"
 	"crypto/tls"
 	"errors"
 	"io/fs"
-	"net"
-	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/woxQAQ/silo/internal/netguard"
 )
 
 // Default filesystem permissions, MITM leaf certificate bounds, and scrubbing
@@ -26,21 +25,9 @@ const (
 	DefaultLeafCertCacheCap                    = 1024
 	DefaultLeafCertTTL                         = 24 * time.Hour
 	DefaultMaxPlaceholderBodyBytes int64       = 16 << 20
-	DefaultDialTimeout                         = 10 * time.Second
+	DefaultDialTimeout                         = netguard.DefaultDialTimeout
 	RedactedMarker                             = "[REDACTED]"
 )
-
-// HostResolver resolves destination hostnames to IP addresses prior to
-// post-DNS IP guard evaluation.
-type HostResolver interface {
-	LookupNetIP(ctx context.Context, network, host string) ([]netip.Addr, error)
-}
-
-// UpstreamDialer opens verified TCP connections directly to validated
-// (ip, port) endpoints without re-resolving hostnames.
-type UpstreamDialer interface {
-	DialContext(ctx context.Context, network, addr string) (net.Conn, error)
-}
 
 // Config configures the unprivileged silo-egress process and its proxy/IPC
 // server. AllowRoot and AllowLoopbackForTesting default to false (fail-closed)
@@ -53,8 +40,8 @@ type Config struct {
 	SocketMode              fs.FileMode
 	AllowRoot               bool
 	AllowLoopbackForTesting bool
-	Resolver                HostResolver
-	UpstreamDialer          UpstreamDialer
+	Resolver                netguard.Resolver
+	UpstreamDialer          netguard.Dialer
 	UpstreamTLSConfig       *tls.Config
 	LeafCertCacheCap        int
 	LeafCertTTL             time.Duration
@@ -66,14 +53,6 @@ type Config struct {
 func (c Config) defaults() Config {
 	if c.SocketMode == 0 {
 		c.SocketMode = DefaultSocketMode
-	}
-	if c.Resolver == nil {
-		c.Resolver = upstreamResolver
-	}
-	if c.UpstreamDialer == nil {
-		c.UpstreamDialer = &net.Dialer{
-			Timeout: DefaultDialTimeout,
-		}
 	}
 	if c.UpstreamTLSConfig == nil {
 		c.UpstreamTLSConfig = &tls.Config{

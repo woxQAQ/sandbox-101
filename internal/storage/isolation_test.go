@@ -22,7 +22,7 @@ func TestUnpackIsolation(t *testing.T) {
 		// Establish that DAC alone permits this read before applying Landlock.
 		_, err = os.ReadFile("/etc/hosts")
 		checkImport(t, err)
-		checkImport(t, confine(ImageSourceLayout))
+		checkImport(t, confine(unpackInputDir))
 		if _, err = os.ReadFile("/etc/hosts"); !errors.Is(err, os.ErrPermission) {
 			t.Fatalf("host read was not confined: %v", err)
 		}

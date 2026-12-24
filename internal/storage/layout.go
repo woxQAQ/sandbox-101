@@ -103,6 +103,13 @@ func (l Layout) SnapshotDir(id string) (string, error) {
 	return l.ResolveSafe("snapshots/" + id)
 }
 
+func (l Layout) SnapshotWritablePath(id string) (string, error) {
+	if !idOK(id) {
+		return "", errors.New("invalid snapshot id")
+	}
+	return l.ResolveSafe("snapshots/" + id + "/writable.ext4")
+}
+
 func (l Layout) InstanceDir(id string) (string, error) {
 	if !idOK(id) {
 		return "", errors.New("invalid instance id")

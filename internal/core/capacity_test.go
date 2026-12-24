@@ -110,43 +110,67 @@ func TestCapacityRollbackAndStandbyRelease(t *testing.T) {
 }
 
 func TestCapacitySyncPreservesHoldsAndRejectsOverflow(t *testing.T) {
+	st := openTestStore(t)
+	ctx := t.Context()
 	l := NewCapacityLedger(types.Capacity{
-		DiskBytes: math.MaxUint64,
+		DiskBytes: 10,
 	})
 	res, err := l.Reserve(types.Capacity{
-		DiskBytes: 1,
+		DiskBytes: 4,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	l.SyncFromStore(store.CapacityLedger{
-		ImageDiskBytes:    math.MaxUint64 - 2,
-		SnapshotDiskBytes: 1,
-	})
-	_, err = l.Reserve(types.Capacity{
-		DiskBytes: 1,
-	})
-	requireExhausted(t, err)
-	l.Release(res)
-	next, err := l.Reserve(types.Capacity{
-		DiskBytes: 1,
-	})
-	if err != nil {
+	// Non-capacity writes must leave CapacityDirty false and preserve holds.
+	var dirty bool
+	if err := l.write(ctx, st, nil, func(tx store.Tx) error {
+		if err := tx.UpsertNodeState(store.NodeState{
+			UpdatedAt: time.Now(),
+		}); err != nil {
+			return err
+		}
+		dirty = tx.CapacityDirty()
+		return nil
+	}); err != nil {
 		t.Fatal(err)
 	}
-	l.Release(res)
-	forged := *next
+	if dirty || l.Snapshot().InFlight.DiskBytes != 4 {
+		t.Fatalf("metadata write marked dirty=%v or altered hold %+v", dirty, l.Snapshot())
+	}
+	// Forged or already-released reservations must be rejected without losing holds.
+	forged := *res
 	l.Release(&forged)
-	l.CommitAndSync(&forged, store.CapacityLedger{})
-	_, err = l.Reserve(types.Capacity{
-		DiskBytes: 1,
-	})
-	requireExhausted(t, err)
-	l.CommitAndSync(next, store.CapacityLedger{
+	err = l.write(ctx, st, &forged, capacityImage("forged", 1))
+	sourceCode(t, err, types.ErrCodeConflict)
+	if l.Snapshot().InFlight.DiskBytes != 4 || l.Snapshot().StaticDiskBytes != 0 {
+		t.Fatalf("forged write disturbed ledger: %+v", l.Snapshot())
+	}
+	// A write committing more bytes than reserved must still fit under total.
+	if err := l.write(ctx, st, res, capacityImage("big", 11)); err == nil {
+		t.Fatal("oversubscribed commit succeeded")
+	} else {
+		requireExhausted(t, err)
+	}
+	if err := l.write(ctx, st, res, func(tx store.Tx) error {
+		if err := capacityImage("fit", 10)(tx); err != nil {
+			return err
+		}
+		dirty = tx.CapacityDirty()
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !dirty || l.Snapshot().InFlight.DiskBytes != 0 || l.Snapshot().StaticDiskBytes != 10 {
+		t.Fatalf("capacity write did not sync: dirty=%v snap=%+v", dirty, l.Snapshot())
+	}
+	// Separate charge deduction must reject overflow at math.MaxUint64.
+	free, fits := remainingCapacity(types.Capacity{
+		DiskBytes: math.MaxUint64,
+	}, store.CapacityLedger{
 		ImageDiskBytes:    math.MaxUint64,
 		SnapshotDiskBytes: 1,
-	})
-	if s := l.Snapshot(); s.InFlight.DiskBytes != 0 || s.RawFree.DiskBytes != 0 {
-		t.Fatalf("overflow refunded disk: %+v", s)
+	}, types.Capacity{})
+	if fits || free.DiskBytes != 0 {
+		t.Fatalf("overflow treated as valid fit: free=%+v fits=%v", free, fits)
 	}
 }

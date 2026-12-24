@@ -14,50 +14,52 @@ var errStandbyInvalidated = errors.New("standby invalidated during boot")
 // ReplenishStandbyCache allows only one maintenance pass to spend a plan.
 // Foreground reservations and claims never wait for this lock.
 func (s *Service) ReplenishStandbyCache(ctx context.Context) error {
-	if !s.standby.maintenance.TryLock() {
-		return ctx.Err()
-	}
-	defer s.standby.maintenance.Unlock()
-	var entries []store.InstanceRecord
-	var draining bool
-	read := func(r store.Reader) error {
-		state, err := r.GetNodeState()
-		if err != nil {
+	ran, err := s.standby.tryMaintain(func() error {
+		var entries []store.InstanceRecord
+		var draining bool
+		read := func(r store.Reader) error {
+			state, err := r.GetNodeState()
+			if err != nil {
+				return err
+			}
+			draining = state.Draining
+			entries, err = r.ListEvictableStandbyInstances(-1)
 			return err
 		}
-		draining = state.Draining
-		entries, err = r.ListEvictableStandbyInstances(-1)
-		return err
-	}
-	if err := s.db.ReadTx(ctx, read); err != nil {
-		return err
-	}
-	evict := s.standby.SelectEvictions(entries, draining)
-	for _, inst := range evict {
-		if err := s.evictStandby(ctx, inst); err != nil {
+		if err := s.db.ReadTx(ctx, read); err != nil {
 			return err
 		}
-	}
-	if draining || s.foreground.Load() != 0 {
-		return ctx.Err()
-	}
-	if len(evict) > 0 {
-		if err := s.db.ReadTx(ctx, read); err != nil || draining {
-			return err
+		evict := s.standby.selectEvictions(entries, draining)
+		for _, inst := range evict {
+			if err := s.evictStandby(ctx, inst); err != nil {
+				return err
+			}
 		}
-	}
-	for _, tuple := range s.standby.PlanReplenish(entries, s.ledger.Snapshot().RawFree) {
-		if s.foreground.Load() != 0 {
+		if draining || s.foreground.Load() != 0 {
 			return ctx.Err()
 		}
-		if err := s.prewarm(ctx, tuple); err != nil {
-			return err
+		if len(evict) > 0 {
+			if err := s.db.ReadTx(ctx, read); err != nil || draining {
+				return err
+			}
 		}
+		for _, tuple := range s.standby.planReplenish(entries, s.ledger.Snapshot().RawFree) {
+			if s.foreground.Load() != 0 {
+				return ctx.Err()
+			}
+			if err := s.prewarm(ctx, tuple); err != nil {
+				return err
+			}
+		}
+		return ctx.Err()
+	})
+	if !ran {
+		return ctx.Err()
 	}
-	return ctx.Err()
+	return err
 }
 
-func (s *Service) prewarm(ctx context.Context, tuple StandbyTuple) error {
+func (s *Service) prewarm(ctx context.Context, tuple standbyTuple) error {
 	target, err := s.planInstance("standby.plan")
 	if err != nil {
 		return err
@@ -106,7 +108,7 @@ func (s *Service) reserveStandby(ctx context.Context, inst store.InstanceRecord)
 	}
 	defer s.ledger.Release(res)
 	var image *store.ImageRecord
-	err = s.ledger.write(ctx, s.db, res, func(tx store.Tx) error {
+	err = s.commitCapacity(ctx, res, func(tx store.Tx) error {
 		state, err := tx.GetNodeState()
 		if err != nil || state.Draining || s.foreground.Load() != 0 {
 			return err
@@ -134,10 +136,7 @@ func (s *Service) bootStandby(ctx context.Context, inst store.InstanceRecord, im
 	if err != nil {
 		return err
 	}
-	if r == nil || r.InstanceID != inst.ID || r.CgroupPath != inst.CgroupPath || r.BootID != inst.BootID {
-		return errors.New("standby receipt does not match reservation")
-	}
-	if err := r.Validate(); err != nil {
+	if err := verifyReceipt(inst, r); err != nil {
 		return err
 	}
 	if _, err := s.cfg.Runtime.PingControl(ctx, *r); err != nil {
@@ -151,7 +150,7 @@ func (s *Service) bootStandby(ctx context.Context, inst store.InstanceRecord, im
 		return err
 	}
 	now := s.cfg.Clock()
-	return s.ledger.write(ctx, s.db, nil, func(tx store.Tx) error {
+	return s.writeTx(ctx, func(tx store.Tx) error {
 		current, err := tx.GetInstance(inst.ID)
 		if err != nil {
 			return err

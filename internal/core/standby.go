@@ -11,37 +11,37 @@ import (
 	"github.com/woxQAQ/silo/types"
 )
 
-// StandbyTuple identifies a public image and immutable machine shape.
-type StandbyTuple struct {
+// standbyTuple identifies a public image and immutable machine shape.
+type standbyTuple struct {
 	ImageDigest string
 	Shape       types.Shape
 }
 
-type StandbyPolicy struct {
+type standbyPolicy struct {
 	MaxPerTuple int
 	TotalMax    int
 	IdleTTL     time.Duration
 	HeatWindow  time.Duration
 }
 
-// StandbyHeatTracker keeps individual demand times so each request ages out
+// standbyHeatTracker keeps individual demand times so each request ages out
 // independently. Ranking uses the full count even after the target saturates.
-type StandbyHeatTracker struct {
+type standbyHeatTracker struct {
 	mu     sync.Mutex
-	policy StandbyPolicy
+	policy standbyPolicy
 	clock  func() time.Time
-	demand map[StandbyTuple][]time.Time
+	demand map[standbyTuple][]time.Time
 }
 
-func NewStandbyHeatTracker(policy StandbyPolicy, clock func() time.Time) *StandbyHeatTracker {
-	return &StandbyHeatTracker{
+func newStandbyHeatTracker(policy standbyPolicy, clock func() time.Time) *standbyHeatTracker {
+	return &standbyHeatTracker{
 		policy: policy,
 		clock:  clock,
-		demand: make(map[StandbyTuple][]time.Time),
+		demand: make(map[standbyTuple][]time.Time),
 	}
 }
 
-func (t *StandbyHeatTracker) recent(tuple StandbyTuple, now time.Time) []time.Time {
+func (t *standbyHeatTracker) recent(tuple standbyTuple, now time.Time) []time.Time {
 	cutoff := now.Add(-t.policy.HeatWindow)
 	times := t.demand[tuple]
 	for len(times) > 0 && !times[0].After(cutoff) {
@@ -55,7 +55,7 @@ func (t *StandbyHeatTracker) recent(tuple StandbyTuple, now time.Time) []time.Ti
 	return times
 }
 
-func (t *StandbyHeatTracker) RecordProvision(tuple StandbyTuple) {
+func (t *standbyHeatTracker) recordProvision(tuple standbyTuple) {
 	if tuple.ImageDigest == "" || tuple.Shape.Validate() != nil {
 		return
 	}
@@ -65,23 +65,23 @@ func (t *StandbyHeatTracker) RecordProvision(tuple StandbyTuple) {
 	t.demand[tuple] = append(t.recent(tuple, now), now)
 }
 
-func (t *StandbyHeatTracker) DesiredCount(tuple StandbyTuple) int {
+func (t *standbyHeatTracker) desiredCount(tuple standbyTuple) int {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return min(len(t.recent(tuple, t.clock())), t.policy.MaxPerTuple)
 }
 
-func (t *StandbyHeatTracker) HotTuples() []StandbyTuple {
+func (t *standbyHeatTracker) hotTuples() []standbyTuple {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	now := t.clock()
-	var hot []StandbyTuple
+	var hot []standbyTuple
 	for tuple := range t.demand {
 		if len(t.recent(tuple, now)) > 0 && t.policy.MaxPerTuple > 0 {
 			hot = append(hot, tuple)
 		}
 	}
-	slices.SortFunc(hot, func(a, b StandbyTuple) int {
+	slices.SortFunc(hot, func(a, b standbyTuple) int {
 		x, y := t.demand[a], t.demand[b]
 		return cmp.Or(cmp.Compare(len(y), len(x)), y[len(y)-1].Compare(x[len(x)-1]),
 			cmp.Compare(a.ImageDigest, b.ImageDigest), cmp.Compare(a.Shape.VCPUs, b.Shape.VCPUs),
@@ -90,53 +90,71 @@ func (t *StandbyHeatTracker) HotTuples() []StandbyTuple {
 	return hot
 }
 
-func (t *StandbyHeatTracker) ForgetImage(imageDigest string) {
+func (t *standbyHeatTracker) forgetImage(imageDigest string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	maps.DeleteFunc(t.demand, func(tuple StandbyTuple, _ []time.Time) bool {
+	maps.DeleteFunc(t.demand, func(tuple standbyTuple, _ []time.Time) bool {
 		return tuple.ImageDigest == imageDigest
 	})
 }
 
-type StandbyManager struct {
-	maintenance sync.Mutex
-	policy      StandbyPolicy
-	heat        *StandbyHeatTracker
+// standbyCache owns standby policy, demand heat tracking, and maintenance
+// serialization without taking over store or runtime lifecycle coordination.
+type standbyCache struct {
+	policy      standbyPolicy
+	heat        *standbyHeatTracker
 	clock       func() time.Time
+	maintenance sync.Mutex
 }
 
-func NewStandbyManager(policy StandbyPolicy, heat *StandbyHeatTracker, clock func() time.Time) *StandbyManager {
-	return &StandbyManager{
+func newStandbyCache(policy standbyPolicy, clock func() time.Time) *standbyCache {
+	return &standbyCache{
 		policy: policy,
-		heat:   heat,
+		heat:   newStandbyHeatTracker(policy, clock),
 		clock:  clock,
 	}
+}
+
+func (c *standbyCache) recordProvision(tuple standbyTuple) {
+	c.heat.recordProvision(tuple)
+}
+
+func (c *standbyCache) forgetImage(imageDigest string) {
+	c.heat.forgetImage(imageDigest)
+}
+
+func (c *standbyCache) tryMaintain(fn func() error) (bool, error) {
+	if !c.maintenance.TryLock() {
+		return false, nil
+	}
+	defer c.maintenance.Unlock()
+	return true, fn()
 }
 
 func cacheMember(inst store.InstanceRecord) bool {
 	return inst.SandboxID == "" && (inst.State == store.InstanceStateStarting || inst.State == store.InstanceStateStandby)
 }
 
-// SelectEvictions keeps the newest entries that satisfy both limits. Claimed
+// selectEvictions keeps the newest entries that satisfy both limits. Claimed
 // instances never return, so creation order is also the cache's LRU order.
-func (m *StandbyManager) SelectEvictions(standby []store.InstanceRecord, draining bool) []store.InstanceRecord {
+func (c *standbyCache) selectEvictions(standby []store.InstanceRecord, draining bool) []store.InstanceRecord {
 	ordered := slices.Clone(standby)
 	slices.SortFunc(ordered, func(a, b store.InstanceRecord) int {
 		return cmp.Or(a.CreatedAt.Compare(b.CreatedAt), cmp.Compare(a.ID, b.ID))
 	})
-	cutoff := m.clock().Add(-m.policy.IdleTTL)
-	counts := make(map[StandbyTuple]int)
-	remaining := m.policy.TotalMax
+	cutoff := c.clock().Add(-c.policy.IdleTTL)
+	counts := make(map[standbyTuple]int)
+	remaining := c.policy.TotalMax
 	var evict []store.InstanceRecord
 	for _, inst := range slices.Backward(ordered) {
 		if !cacheMember(inst) {
 			continue
 		}
-		tuple := StandbyTuple{
+		tuple := standbyTuple{
 			ImageDigest: inst.ImageDigest,
 			Shape:       inst.Shape,
 		}
-		if draining || !inst.CreatedAt.After(cutoff) || remaining <= 0 || counts[tuple] >= m.policy.MaxPerTuple {
+		if draining || !inst.CreatedAt.After(cutoff) || remaining <= 0 || counts[tuple] >= c.policy.MaxPerTuple {
 			evict = append(evict, inst)
 			continue
 		}
@@ -147,27 +165,27 @@ func (m *StandbyManager) SelectEvictions(standby []store.InstanceRecord, drainin
 	return evict
 }
 
-// PlanReplenish charges starting entries against both limits and skips shapes
+// planReplenish charges starting entries against both limits and skips shapes
 // that cannot fit, leaving room for smaller requests later in heat order.
-func (m *StandbyManager) PlanReplenish(standby []store.InstanceRecord, rawFree types.Capacity) []StandbyTuple {
-	remaining := m.policy.TotalMax
-	counts := make(map[StandbyTuple]int)
+func (c *standbyCache) planReplenish(standby []store.InstanceRecord, rawFree types.Capacity) []standbyTuple {
+	remaining := c.policy.TotalMax
+	counts := make(map[standbyTuple]int)
 	for _, inst := range standby {
 		if cacheMember(inst) {
-			counts[StandbyTuple{
+			counts[standbyTuple{
 				ImageDigest: inst.ImageDigest,
 				Shape:       inst.Shape,
 			}]++
 			remaining--
 		}
 	}
-	var plan []StandbyTuple
-	for _, tuple := range m.heat.HotTuples() {
+	var plan []standbyTuple
+	for _, tuple := range c.heat.hotTuples() {
 		if remaining <= 0 {
 			break
 		}
 		charge := shapeCapacity(tuple.Shape)
-		missing := min(remaining, m.heat.DesiredCount(tuple)-counts[tuple])
+		missing := min(remaining, c.heat.desiredCount(tuple)-counts[tuple])
 		for range missing {
 			if !capacityFits(rawFree, charge) {
 				break

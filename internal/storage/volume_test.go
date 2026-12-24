@@ -83,16 +83,20 @@ func TestWritableVolumeIsolation(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, err := m.CloneWritableVolume(ctx, "parent", source); !errors.Is(err, context.Canceled) {
+	if _, err := m.CloneSnapshotVolume(ctx, "parent", "sealed"); !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled clone: %v", err)
 	}
-	parent, err := m.CloneWritableVolume(t.Context(), "parent", source)
+	parent, err := m.CloneSnapshotVolume(t.Context(), "parent", "sealed")
+	if err != nil || parent.BackingDir != "" {
+		t.Fatalf("snapshot clone: vol=%+v err=%v", parent, err)
+	}
+	child, err := m.CloneInstanceVolume(t.Context(), "child", "parent")
 	if err != nil {
 		t.Fatal(err)
 	}
-	child, err := m.CloneWritableVolume(t.Context(), "child", parent.DiskPath)
-	if err != nil {
-		t.Fatal(err)
+	backing, err := os.Stat(child.BackingDir)
+	if err != nil || !backing.IsDir() || backing.Mode().Perm() != 0o700 {
+		t.Fatalf("missing private fork backing dir: %v %v", backing, err)
 	}
 	if err := os.WriteFile(parent.DiskPath, []byte("parent writes"), 0o600); err != nil {
 		t.Fatal(err)
@@ -105,49 +109,12 @@ func TestWritableVolumeIsolation(t *testing.T) {
 	if err := os.WriteFile(child.DiskPath, []byte("child writes"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := m.CloneWritableVolume(t.Context(), "child", source); err == nil {
+	if _, err := m.CloneSnapshotVolume(t.Context(), "child", "sealed"); err == nil {
 		t.Fatal("reused an existing instance")
 	}
 	assertVolumeContents(t, child.DiskPath, []byte("child writes"))
 	assertVolumeContents(t, parent.DiskPath, []byte("parent writes"))
 	assertVolumeContents(t, source, original)
-}
-
-func TestVolumeSourceConfinement(t *testing.T) {
-	m, err := NewHostManager(Config{
-		DataDir: t.TempDir(),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	layout := m.Layout()
-	dir, err := layout.InstanceDir("parent")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Mkdir(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	wrong := filepath.Join(dir, "writable.ext4")
-	outside := filepath.Join(t.TempDir(), "writable.img")
-	link := filepath.Join(dir, "writable.img")
-	for _, path := range []string{wrong, outside} {
-		if err := os.WriteFile(path, []byte("private"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := os.Symlink(outside, link); err != nil {
-		t.Fatal(err)
-	}
-	for _, path := range []string{wrong, outside, link} {
-		if _, err := m.CloneWritableVolume(t.Context(), "child", path); err == nil {
-			t.Fatalf("cloned invalid source %s", path)
-		}
-	}
-	entries, err := os.ReadDir(layout.StagingDir())
-	if err != nil || len(entries) != 0 {
-		t.Fatalf("staging after rejection: %v %v", entries, err)
-	}
 }
 
 func TestPrepareWritableExt4(t *testing.T) {

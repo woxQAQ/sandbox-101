@@ -18,32 +18,48 @@ import (
 
 // Manager defines Silo's stateless host storage boundary invoked by internal/core.
 type Manager interface {
-	Layout() Layout
+	// ResolveRemoteDigest fetches and verifies only the remote OCI index/manifest
+	// and image config to resolve the host-matching single-platform manifest
+	// digest and architecture without downloading layer blobs.
+	ResolveRemoteDigest(ctx context.Context, req ImportImageRequest) (RemoteDigestResolution, error)
 
-	// ImportImage runs the unprivileged unpack worker to verify and materialize
-	// an OCI layout or archive into content-addressed EROFS layers, a merged
-	// root.erofs metadata image, and boot files, committing them atomically.
-	ImportImage(ctx context.Context, req ImportImageRequest) (ImageArtifact, error)
+	// StageImage runs optional remote raw-blob staging and offline unpack into
+	// private staging directories without holding any catalog lock. The caller
+	// must call Close after use, even if Commit succeeds.
+	StageImage(ctx context.Context, req ImportImageRequest) (StagedImage, error)
 
 	// PrepareWritableVolume provisions a fresh ext4 writable image sized to
 	// diskMiB for a cold-boot or Standby Cache Instance.
 	PrepareWritableVolume(ctx context.Context, instanceID string, diskMiB uint32) (WritableVolume, error)
 
-	// CloneWritableVolume creates a one-way COW writable disk for instanceID
-	// from sourceDiskPath (a sealed Snapshot disk or quiesced parent Instance
-	// disk), attempting FICLONE reflink first and falling back to sparse-aware
-	// copy when the underlying filesystem does not support reflinks.
-	CloneWritableVolume(ctx context.Context, instanceID, sourceDiskPath string) (WritableVolume, error)
+	// CloneInstanceVolume creates a one-way COW writable disk and private
+	// backing directory for targetInstanceID from a quiesced parent instance's
+	// writable disk, attempting FICLONE reflink first and falling back to
+	// sparse-aware copy when reflinks are unsupported.
+	CloneInstanceVolume(ctx context.Context, targetInstanceID, sourceInstanceID string) (WritableVolume, error)
 
-	// SealSnapshot fsyncs and atomically commits staged VMM memory/state files,
-	// a COW clone of the instance's writable disk, and a compatibility
-	// manifest into an immutable read-only Snapshot directory.
-	SealSnapshot(ctx context.Context, req SealSnapshotRequest) (SnapshotArtifact, error)
+	// CloneSnapshotVolume creates a one-way COW writable disk for
+	// targetInstanceID from a sealed Snapshot's immutable writable disk.
+	CloneSnapshotVolume(ctx context.Context, targetInstanceID, snapshotID string) (WritableVolume, error)
+
+	// BeginSnapshot allocates a private staging directory bound to
+	// sourceInstanceID so the caller can export VMM state files and atomically
+	// seal them alongside a COW clone of that instance's writable disk.
+	// Callers must always call Close on the returned SnapshotStage.
+	BeginSnapshot(ctx context.Context, sourceInstanceID string) (SnapshotStage, error)
 
 	// VerifySnapshotCompat verifies a Snapshot's compatibility fingerprint,
 	// architecture, image digest, shape, and file SHA-256 digests,
 	// returning types.ErrCodeIncompatible on mismatch.
 	VerifySnapshotCompat(ctx context.Context, req VerifySnapshotRequest) (SnapshotManifest, error)
+
+	// ResolveImageBoot resolves and verifies the host paths of an image's
+	// kernel, initramfs, root EROFS, and data layer files from persisted metadata.
+	ResolveImageBoot(ctx context.Context, meta ImageStorageMeta) (ImageBootFiles, error)
+
+	// ResolveSnapshotRestore resolves and verifies the host restore directory
+	// for snapshotID against persisted metadata.
+	ResolveSnapshotRestore(ctx context.Context, snapshotID string, meta SnapshotStorageMeta) (SnapshotRestoreFiles, error)
 
 	// RemoveImage idempotently deletes images/<digest>/ and any unreferenced
 	// content-addressed EROFS layers explicitly supplied by core.
@@ -87,9 +103,11 @@ func NewHostManager(cfg Config) (*HostManager, error) {
 	if err := cfg.Unpack.defaults(); err != nil {
 		return nil, err
 	}
-	if err := cfg.Registry.defaults(); err != nil {
+	reg, err := cfg.Registry.Resolve()
+	if err != nil {
 		return nil, err
 	}
+	cfg.Registry = reg
 	for _, dir := range []string{"images", "layers", "instances", "staging", "snapshots"} {
 		p, err := l.ResolveSafe(dir)
 		if err != nil {
@@ -108,6 +126,34 @@ func NewHostManager(cfg Config) (*HostManager, error) {
 
 func (m *HostManager) Layout() Layout {
 	return m.layout
+}
+
+func (m *HostManager) ResolveImageBoot(ctx context.Context, meta ImageStorageMeta) (ImageBootFiles, error) {
+	if err := ctx.Err(); err != nil {
+		return ImageBootFiles{}, err
+	}
+	var out ImageBootFiles
+	var err error
+	if out.KernelPath, err = m.layout.ResolveSafe(meta.KernelPath); err != nil {
+		return ImageBootFiles{}, err
+	}
+	if out.InitramfsPath, err = m.layout.ResolveSafe(meta.InitramfsPath); err != nil {
+		return ImageBootFiles{}, err
+	}
+	if out.RootEROFSPath, err = m.layout.ResolveSafe(meta.RootEROFS); err != nil {
+		return ImageBootFiles{}, err
+	}
+	if len(meta.Layers) > 0 {
+		out.DataLayerPaths = make([]string, 0, len(meta.Layers))
+		for _, layer := range meta.Layers {
+			p, err := m.layout.ResolveSafe(layer.Path)
+			if err != nil {
+				return ImageBootFiles{}, err
+			}
+			out.DataLayerPaths = append(out.DataLayerPaths, p)
+		}
+	}
+	return out, nil
 }
 
 func (m *HostManager) RemoveImage(ctx context.Context, digest string, unusedDiffIDs []string) error {

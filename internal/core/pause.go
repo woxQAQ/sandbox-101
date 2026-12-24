@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"os"
 	"time"
 
 	"github.com/woxQAQ/silo/internal/storage"
@@ -31,18 +30,18 @@ func (s *Service) pause(ctx context.Context, box store.SandboxRecord, e *Idempot
 		return nil, err
 	}
 	defer s.ledger.Release(res)
-	stage, err := s.cfg.Storage.Layout().NewStagingDir("pause-")
+	stage, err := s.cfg.Storage.BeginSnapshot(ctx, src.receipt.InstanceID)
 	if err != nil {
 		return nil, err
 	}
 	inst, err := s.beginPause(ctx, src, e, res)
 	if err != nil {
-		return nil, errors.Join(err, os.RemoveAll(stage))
+		return nil, errors.Join(err, stage.Close())
 	}
 
 	art, err := s.sealSleepSnapshot(ctx, src, stage)
 	if err == nil {
-		err = os.RemoveAll(stage)
+		err = stage.Close()
 	}
 	var response json.RawMessage
 	if err == nil {
@@ -62,7 +61,7 @@ func (s *Service) pause(ctx context.Context, box store.SandboxRecord, e *Idempot
 
 func (s *Service) beginPause(ctx context.Context, src captureSource, e *IdempotencyExecution, res *Reservation) (store.InstanceRecord, error) {
 	var inst store.InstanceRecord
-	err := s.ledger.write(ctx, s.db, res, func(tx store.Tx) error {
+	err := s.commitCapacity(ctx, res, func(tx store.Tx) error {
 		var err error
 		inst, err = tx.GetLiveInstanceForSandbox(src.parent.ID)
 		if err != nil {
@@ -93,7 +92,7 @@ func (s *Service) beginPause(ctx context.Context, src captureSource, e *Idempote
 	return inst, err
 }
 
-func (s *Service) sealSleepSnapshot(ctx context.Context, src captureSource, stage string) (storage.SnapshotArtifact, error) {
+func (s *Service) sealSleepSnapshot(ctx context.Context, src captureSource, stage storage.SnapshotStage) (storage.SnapshotArtifact, error) {
 	s.monitor.Unwatch(src.parent.ID, src.receipt.InstanceID)
 	src.gate.CloseAndSever()
 	s.autoRenew.Forget(src.parent.ID)
@@ -133,17 +132,17 @@ func (s *Service) finishPause(ctx context.Context, src captureSource, art storag
 	return response, err
 }
 
-func (s *Service) abortSleepSnapshot(ctx context.Context, id, stage string) error {
+func (s *Service) abortSleepSnapshot(ctx context.Context, id string, stage storage.SnapshotStage) error {
 	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
 	defer cancel()
 	// Keep the capturing charge for startup cleanup if staging files remain.
-	if err := os.RemoveAll(stage); err != nil {
+	if err := stage.Close(); err != nil {
 		return errors.Join(err, s.cfg.Storage.RemoveSnapshot(cleanup, id))
 	}
 	s.snapshots.Lock()
 	defer s.snapshots.Unlock()
 	now := s.cfg.Clock()
-	if err := s.db.WriteTx(cleanup, func(tx store.Tx) error {
+	if err := s.writeTx(cleanup, func(tx store.Tx) error {
 		return tx.MarkInternalSnapshotDeleting(id, now)
 	}); err != nil {
 		return err

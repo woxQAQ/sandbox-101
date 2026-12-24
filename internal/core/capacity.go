@@ -51,11 +51,20 @@ func NewCapacityLedger(total types.Capacity) *CapacityLedger {
 	}
 }
 
-// SyncFromStore aligns persisted occupancy from store.ComputeCapacityLedger().
-func (l *CapacityLedger) SyncFromStore(persisted store.CapacityLedger) {
+// load initializes persisted occupancy from store.ComputeCapacityLedger().
+func (l *CapacityLedger) load(ctx context.Context, st *store.Store) error {
+	var persisted store.CapacityLedger
+	if err := st.ReadTx(ctx, func(r store.Reader) error {
+		var err error
+		persisted, err = r.ComputeCapacityLedger()
+		return err
+	}); err != nil {
+		return err
+	}
 	l.mu.Lock()
-	defer l.mu.Unlock()
 	l.persisted = persisted
+	l.mu.Unlock()
+	return nil
 }
 
 // Reserve atomically deducts delta from available hard capacity or returns
@@ -83,18 +92,6 @@ func (l *CapacityLedger) Release(res *Reservation) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.release(res)
-}
-
-// CommitAndSync releases res and updates persisted occupancy atomically under
-// the ledger lock once a physical operation commits to store.
-func (l *CapacityLedger) CommitAndSync(res *Reservation, persisted store.CapacityLedger) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if _, active := l.holds[res]; res != nil && !active {
-		return
-	}
-	l.release(res)
-	l.persisted = persisted
 }
 
 // Snapshot computes the current hard accounting and schedulable Available
@@ -125,7 +122,9 @@ func (l *CapacityLedger) release(res *Reservation) {
 }
 
 // write takes the ledger lock before SQLite's writer lock. The callback must
-// only use tx. A nil reservation permits reclamation even above a lowered limit.
+// only use tx. When tx executes any capacity-affecting mutation (or consumes
+// res), persisted occupancy is recomputed automatically before commit; pure
+// metadata, lease, and idempotency writes skip the aggregation query.
 func (l *CapacityLedger) write(ctx context.Context, st *store.Store, res *Reservation, fn func(tx store.Tx) error) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -136,14 +135,22 @@ func (l *CapacityLedger) write(ctx context.Context, st *store.Store, res *Reserv
 	}
 	remaining := subCapacity(l.inFlight, delta)
 	var persisted store.CapacityLedger
+	var synced bool
 	err := st.WriteTx(ctx, func(tx store.Tx) error {
 		if err := fn(tx); err != nil {
 			return err
 		}
+		if !tx.CapacityDirty() && res == nil {
+			return nil
+		}
 		var err error
 		persisted, err = tx.ComputeCapacityLedger()
-		if err != nil || res == nil {
+		if err != nil {
 			return err
+		}
+		synced = true
+		if res == nil {
+			return nil
 		}
 		if _, fits := remainingCapacity(l.total, persisted, remaining); !fits {
 			return types.NewError(types.ErrCodeExhausted, "capacity.write", "", nil)
@@ -153,7 +160,9 @@ func (l *CapacityLedger) write(ctx context.Context, st *store.Store, res *Reserv
 	if err != nil {
 		return err
 	}
-	l.persisted = persisted
+	if synced {
+		l.persisted = persisted
+	}
 	l.inFlight = remaining
 	delete(l.holds, res)
 	return nil

@@ -8,10 +8,18 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strings"
+	"sync"
 
 	"github.com/woxQAQ/silo/types"
 )
+
+type snapshotStage struct {
+	mu               sync.Mutex
+	manager          *HostManager
+	sourceInstanceID string
+	dir              string
+	closed           bool
+}
 
 type snapshotFile struct {
 	name   string
@@ -28,15 +36,57 @@ func (s *SnapshotManifest) files() []snapshotFile {
 	}
 }
 
-// SealSnapshot builds a private copy so open descriptors in the VMM cannot
-// modify the published files, even after the source instance resumes.
-func (m *HostManager) SealSnapshot(ctx context.Context, req SealSnapshotRequest) (SnapshotArtifact, error) {
+func (m *HostManager) BeginSnapshot(ctx context.Context, sourceInstanceID string) (SnapshotStage, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if _, err := m.layout.InstanceWritablePath(sourceInstanceID); err != nil {
+		return nil, err
+	}
+	dir, err := m.layout.NewStagingDir("snapshot-")
+	if err != nil {
+		return nil, err
+	}
+	return &snapshotStage{
+		manager:          m,
+		sourceInstanceID: sourceInstanceID,
+		dir:              dir,
+	}, nil
+}
+
+func (s *snapshotStage) Dir() string {
+	return s.dir
+}
+
+func (s *snapshotStage) Close() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.closed = true
+	if s.dir == "" {
+		return nil
+	}
+	if err := removeTree(s.dir); err != nil {
+		return err
+	}
+	s.dir = ""
+	return nil
+}
+
+// Seal builds a private copy so open descriptors in the VMM cannot modify the
+// published files, even after the source instance resumes.
+func (s *snapshotStage) Seal(ctx context.Context, req SealSnapshotRequest) (SnapshotArtifact, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || s.dir == "" || s.manager == nil {
+		return SnapshotArtifact{}, errors.New("snapshot stage is closed")
+	}
 	if err := req.Validate(); err != nil {
 		return SnapshotArtifact{}, err
 	}
 	if err := ctx.Err(); err != nil {
 		return SnapshotArtifact{}, err
 	}
+	m := s.manager
 	if req.HostCompatFingerprint != m.cfg.CompatFingerprint {
 		return SnapshotArtifact{}, types.NewError(types.ErrCodeIncompatible, "storage.seal", "", nil)
 	}
@@ -44,7 +94,7 @@ func (m *HostManager) SealSnapshot(ctx context.Context, req SealSnapshotRequest)
 	if err != nil {
 		return SnapshotArtifact{}, err
 	}
-	sources, err := m.snapshotSources(req)
+	sources, err := s.sources(req)
 	if err != nil {
 		return SnapshotArtifact{}, err
 	}
@@ -71,18 +121,15 @@ func (m *HostManager) SealSnapshot(ctx context.Context, req SealSnapshotRequest)
 	return manifest.artifact(relative(m.layout.DataDir, dest)), nil
 }
 
-func (m *HostManager) snapshotSources(req SealSnapshotRequest) (map[string]string, error) {
-	stage := req.StagingDir
-	if filepath.Clean(stage) != stage || !strings.HasPrefix(stage, m.layout.StagingDir()+"/") {
-		return nil, errors.New("expected a private staging directory")
-	}
+func (s *snapshotStage) sources(req SealSnapshotRequest) (map[string]string, error) {
+	m := s.manager
 	sources := map[string]string{
 		"config.json":   req.ConfigFile,
 		"state.json":    req.StateFile,
 		"memory-ranges": req.MemoryFile,
 	}
 	for name, input := range sources {
-		path := filepath.Join(stage, name)
+		path := filepath.Join(s.dir, name)
 		if input != name && input != path {
 			return nil, fmt.Errorf("invalid staged snapshot path for %s", name)
 		}
@@ -92,12 +139,9 @@ func (m *HostManager) snapshotSources(req SealSnapshotRequest) (map[string]strin
 		}
 		sources[name] = source
 	}
-	disk, err := m.layout.InstanceWritablePath(filepath.Base(filepath.Dir(req.SourceWritablePath)))
+	disk, err := m.layout.InstanceWritablePath(s.sourceInstanceID)
 	if err != nil {
 		return nil, err
-	}
-	if req.SourceWritablePath != disk {
-		return nil, errors.New("expected an instance writable disk")
 	}
 	sources["writable.ext4"] = disk
 	return sources, nil
@@ -162,6 +206,32 @@ func (s SnapshotManifest) artifact(dir string) SnapshotArtifact {
 			WritablePath: filepath.Join(dir, s.WritableDisk.RelPath),
 		},
 	}
+}
+
+// ResolveSnapshotRestore resolves and verifies the host restore directory for
+// snapshotID against persisted metadata.
+func (m *HostManager) ResolveSnapshotRestore(ctx context.Context, snapshotID string, meta SnapshotStorageMeta) (SnapshotRestoreFiles, error) {
+	if err := ctx.Err(); err != nil {
+		return SnapshotRestoreFiles{}, err
+	}
+	dir, err := m.layout.ResolveSafe(meta.Dir)
+	if err != nil {
+		return SnapshotRestoreFiles{}, err
+	}
+	disk, err := m.layout.ResolveSafe(meta.WritablePath)
+	if err != nil {
+		return SnapshotRestoreFiles{}, err
+	}
+	expected, err := m.layout.SnapshotDir(snapshotID)
+	if err != nil {
+		return SnapshotRestoreFiles{}, err
+	}
+	if expected != dir || filepath.Dir(disk) != dir {
+		return SnapshotRestoreFiles{}, errors.New("snapshot paths do not match reservation")
+	}
+	return SnapshotRestoreFiles{
+		RestoreDir: dir,
+	}, nil
 }
 
 // VerifySnapshotCompat checks all payloads before allowing restore.

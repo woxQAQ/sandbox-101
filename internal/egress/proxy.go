@@ -1,6 +1,7 @@
 package egress
 
 import (
+	"bytes"
 	"errors"
 	"io"
 	"net/http"
@@ -16,6 +17,108 @@ var (
 	errInjectionBody = errors.New("credential substitution body unavailable or too large")
 )
 
+// ruleSpec captures credential metadata needed to validate a request and
+// compute audit headers before copying plaintext secret values.
+type ruleSpec struct {
+	host        string
+	kind        types.SecretInjectionKind
+	header      string
+	placeholder string
+	valueLen    int
+}
+
+type injectionPlan struct {
+	injectedHeaders []string
+	ruleCount       int
+	body            []byte
+	hasBody         bool
+}
+
+func validateInjectionTarget(req *http.Request) (url.URL, string, error) {
+	if req == nil || req.URL == nil || req.URL.Scheme != "https" {
+		return url.URL{}, "", errInjection
+	}
+	u := *req.URL
+	if u.User != nil || u.Opaque != "" || req.Method == http.MethodConnect {
+		return url.URL{}, "", errInjection
+	}
+	host, port, err := authority(u.Host, 443)
+	if err != nil {
+		return url.URL{}, "", errInjection
+	}
+	name, requestPort, err := authority(req.Host, 443)
+	if err != nil || name != host || port != requestPort {
+		return url.URL{}, "", errInjection
+	}
+	return u, host, nil
+}
+
+// prepareInjection validates request target, URL structure, header rules, and
+// bounded placeholder bodies before audit and upstream dialing, without
+// reading plaintext secret values.
+func prepareInjection(req *http.Request, specs []ruleSpec, maxBodyBytes int64) (*injectionPlan, error) {
+	if len(specs) == 0 {
+		return &injectionPlan{}, nil
+	}
+	u, host, err := validateInjectionTarget(req)
+	if err != nil {
+		return nil, err
+	}
+	headers := make(http.Header)
+	var pairs []string
+	for _, spec := range specs {
+		if spec.host != host {
+			return nil, errInjection
+		}
+		if spec.kind == types.SecretInjectionHeader {
+			headers.Set(spec.header, "")
+		} else {
+			// NUL bytes cannot appear in valid placeholders, so replacement
+			// always detects matches while preserving exact output length.
+			pairs = append(pairs, spec.placeholder, strings.Repeat("\x00", spec.valueLen))
+		}
+	}
+	sub := substitution{
+		remaining: DefaultMaxPlaceholderBodyBytes,
+	}
+	if len(pairs) > 0 {
+		sub.replacer = strings.NewReplacer(pairs...)
+		if err := sub.replaceURL(&u); err != nil {
+			return nil, err
+		}
+	}
+	names, err := sub.injectHeaders(req.Header, headers)
+	if err != nil {
+		return nil, err
+	}
+	plan := &injectionPlan{
+		injectedHeaders: names,
+		ruleCount:       len(specs),
+	}
+	if sub.replacer != nil && req.Body != nil && req.Body != http.NoBody {
+		body, err := readBoundedBody(req, maxBodyBytes)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := substituteBody(body, sub.replacer, maxBodyBytes); err != nil {
+			return nil, err
+		}
+		plan.body = body
+		plan.hasBody = true
+	}
+	return plan, nil
+}
+
+func (p *injectionPlan) apply(req *http.Request, rules []types.SecretRule, maxBodyBytes int64) error {
+	if p.hasBody {
+		req.Body = io.NopCloser(bytes.NewReader(p.body))
+		req.ContentLength = int64(len(p.body))
+		req.GetBody = nil
+	}
+	_, err := ApplySecretRules(req, rules, maxBodyBytes)
+	return err
+}
+
 // ApplySecretRules takes the rules selected for one verified HTTPS destination.
 // It returns sorted, unique canonical header names for audit. On failure
 // the request must be discarded, as its body may have been consumed.
@@ -23,20 +126,9 @@ func ApplySecretRules(req *http.Request, rules []types.SecretRule, maxBodyBytes 
 	if len(rules) == 0 {
 		return nil, nil
 	}
-	if req == nil || req.URL == nil || req.URL.Scheme != "https" {
-		return nil, errInjection
-	}
-	u := *req.URL
-	if u.User != nil || u.Opaque != "" || req.Method == http.MethodConnect {
-		return nil, errInjection
-	}
-	host, port, err := authority(u.Host, 443)
+	u, host, err := validateInjectionTarget(req)
 	if err != nil {
-		return nil, errInjection
-	}
-	name, requestPort, err := authority(req.Host, 443)
-	if err != nil || name != host || port != requestPort {
-		return nil, errInjection
+		return nil, err
 	}
 	if err := (types.SecretBundle{
 		Rules: rules,
@@ -50,9 +142,6 @@ func ApplySecretRules(req *http.Request, rules []types.SecretRule, maxBodyBytes 
 			return nil, errInjection
 		}
 		if rule.Kind == types.SecretInjectionHeader {
-			if !injectable(rule.Header) {
-				return nil, errInjection
-			}
 			headers.Set(rule.Header, rule.Value)
 		} else {
 			pairs = append(pairs, rule.Placeholder, rule.Value)
@@ -81,14 +170,6 @@ func ApplySecretRules(req *http.Request, rules []types.SecretRule, maxBodyBytes 
 	return names, nil
 }
 
-func injectable(key string) bool {
-	switch http.CanonicalHeaderKey(key) {
-	case "Forwarded", "X-Forwarded-Host", "X-Forwarded-Port", "X-Forwarded-Proto", "X-Original-Url", "X-Rewrite-Url":
-		return false
-	}
-	return types.ValidateInjectionHeader(key) == nil
-}
-
 type substitution struct {
 	replacer  *strings.Replacer
 	remaining int64
@@ -106,7 +187,7 @@ func (s *substitution) injectHeaders(src, dst http.Header) ([]string, error) {
 			continue
 		}
 		dst[key] = values
-		if s.replacer == nil || !injectable(key) {
+		if s.replacer == nil || types.ValidateInjectionHeader(key) != nil {
 			continue
 		}
 		out := slices.Clone(values)
@@ -194,28 +275,44 @@ func (b *boundedText) Write(p []byte) (int, error) {
 	return b.data.Write(p)
 }
 
-func replaceBody(req *http.Request, replace *strings.Replacer, limit int64) error {
-	if req.Body == nil || req.Body == http.NoBody {
-		return nil
-	}
+func readBoundedBody(req *http.Request, limit int64) ([]byte, error) {
 	if limit < 0 || req.ContentLength > limit {
-		return errInjectionBody
+		return nil, errInjectionBody
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(nil, req.Body, limit))
 	if err != nil {
-		return errInjectionBody
+		return nil, errInjectionBody
 	}
+	if err := req.Body.Close(); err != nil {
+		return nil, errInjectionBody
+	}
+	return body, nil
+}
+
+func substituteBody(body []byte, replace *strings.Replacer, limit int64) (string, error) {
 	out := boundedText{
 		limit: limit,
 	}
 	if _, err := replace.WriteString(&out, string(body)); err != nil {
-		return errInjectionBody
+		return "", errInjectionBody
 	}
-	if err := req.Body.Close(); err != nil {
-		return errInjectionBody
+	return out.data.String(), nil
+}
+
+func replaceBody(req *http.Request, replace *strings.Replacer, limit int64) error {
+	if req.Body == nil || req.Body == http.NoBody {
+		return nil
 	}
-	req.Body = io.NopCloser(strings.NewReader(out.data.String()))
-	req.ContentLength = int64(out.data.Len())
+	body, err := readBoundedBody(req, limit)
+	if err != nil {
+		return err
+	}
+	replaced, err := substituteBody(body, replace, limit)
+	if err != nil {
+		return err
+	}
+	req.Body = io.NopCloser(strings.NewReader(replaced))
+	req.ContentLength = int64(len(replaced))
 	req.GetBody = nil
 	return nil
 }

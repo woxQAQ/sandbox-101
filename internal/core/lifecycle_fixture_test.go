@@ -141,7 +141,7 @@ func lifecyclePing(t *testing.T) protocol.EgressPingResponse {
 
 func lifecycleImage(t *testing.T, s *Service) string {
 	t.Helper()
-	layout := s.cfg.Storage.Layout()
+	layout := s.cfg.Storage.(*lifecycleHost).Layout()
 	digest := "sha256:" + strings.Repeat("b", 64)
 	dir, err := layout.ImageDir(digest)
 	sourceOK(t, err)
@@ -205,14 +205,36 @@ func (h *lifecycleHost) PrepareWritableVolume(ctx context.Context, id string, si
 	return h.HostManager.PrepareWritableVolume(ctx, id, size)
 }
 
-func (h *lifecycleHost) CloneWritableVolume(ctx context.Context, id, path string) (storage.WritableVolume, error) {
+func (h *lifecycleHost) CloneInstanceVolume(ctx context.Context, targetID, sourceID string) (storage.WritableVolume, error) {
 	h.record("clone")
-	return h.HostManager.CloneWritableVolume(ctx, id, path)
+	return h.HostManager.CloneInstanceVolume(ctx, targetID, sourceID)
 }
 
-func (h *lifecycleHost) SealSnapshot(ctx context.Context, r storage.SealSnapshotRequest) (storage.SnapshotArtifact, error) {
-	h.record("seal")
-	return h.HostManager.SealSnapshot(ctx, r)
+func (h *lifecycleHost) CloneSnapshotVolume(ctx context.Context, targetID, snapshotID string) (storage.WritableVolume, error) {
+	h.record("clone")
+	return h.HostManager.CloneSnapshotVolume(ctx, targetID, snapshotID)
+}
+
+type lifecycleSnapshotStage struct {
+	storage.SnapshotStage
+
+	host *lifecycleHost
+}
+
+func (s lifecycleSnapshotStage) Seal(ctx context.Context, r storage.SealSnapshotRequest) (storage.SnapshotArtifact, error) {
+	s.host.record("seal")
+	return s.SnapshotStage.Seal(ctx, r)
+}
+
+func (h *lifecycleHost) BeginSnapshot(ctx context.Context, sourceInstanceID string) (storage.SnapshotStage, error) {
+	stage, err := h.HostManager.BeginSnapshot(ctx, sourceInstanceID)
+	if err != nil {
+		return nil, err
+	}
+	return lifecycleSnapshotStage{
+		SnapshotStage: stage,
+		host:          h,
+	}, nil
 }
 
 func (h *lifecycleHost) RemoveInstanceVolume(ctx context.Context, id string) error {
