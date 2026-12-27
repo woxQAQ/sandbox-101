@@ -73,6 +73,12 @@ check:
       echo "==> $name"
       if ! "$@"; then failed+=("$name"); fi
     }
+    check_gopls() {
+      rg --files "$PWD" -g '*.go' -g '!**/internal/dbgen/**' -g '!third_party/**' -g '!target/**' -g '!e2e/**' -0 \
+        | xargs -0 -r gopls check
+    }
+
+    run "gopls check" check_gopls
     run "go vet" go vet ./...
     run "e2e contracts" just _check-e2e
     run "cargo fmt --check" cargo fmt --all -- --check
